@@ -144,8 +144,16 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
 // 主应用组件
 function AppContent() {
   // 从URL路径初始化页面状态
-  const getPageFromPath = () => {
+  const getPageFromPath = (navMenuItems?: NavMenuItem[] | null) => {
     const path = window.location.pathname;
+    // 优先从 navItems 中查找 route 匹配（支持动态路由）
+    if (navMenuItems && navMenuItems.length > 0) {
+      const match = navMenuItems.find(item => item.route === path);
+      if (match) {
+        return match.page_component || match.route.replace('/', '') || 'home';
+      }
+    }
+    // 回退硬编码路径
     if (path === '/' || path === '') return 'home';
     if (path === '/test/week2-components-test') return 'week2-components-test';
     if (path === '/auth') return 'auth';
@@ -155,10 +163,12 @@ function AppContent() {
     if (path === '/book-gallery') return 'book-gallery';
     if (path === '/gallery') return 'gallery';
     if (path === '/workshop') return 'workshop';
-    return 'home';
+    // 尝试从路径提取页面名
+    const segments = path.split('/').filter(Boolean);
+    return segments[0] || 'home';
   };
 
-  const [currentPage, setCurrentPage] = useState(getPageFromPath());
+  const [currentPage, setCurrentPage] = useState('home');
   const [user, setUser] = useState<User | null>(null);
 
   // nav_menus API 数据（空 = 回退硬编码模式）
@@ -172,17 +182,23 @@ function AppContent() {
     }
   }, []);
 
-  // 加载导航菜单数据
+  // 加载导航菜单数据，并初始化当前页面（支持动态路由）
   useEffect(() => {
     fetchNavMenus()
       .then(items => {
         if (items && items.length > 0) {
           setNavItems(items);
+          // 根据 API 数据初始化当前页面（支持动态路由）
+          setCurrentPage(getPageFromPath(items));
+        } else {
+          // API 返回空，使用硬编码路径初始化
+          setCurrentPage(getPageFromPath());
         }
       })
       .catch(() => {
         // API 不可用，继续使用硬编码回退
         console.debug('导航菜单 API 不可用，使用硬编码回退');
+        setCurrentPage(getPageFromPath());
       });
   }, []);
 

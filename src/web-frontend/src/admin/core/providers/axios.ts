@@ -16,8 +16,9 @@ declare module 'axios' {
   }
 }
 
-// API 基础 URL（从环境变量读取）
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+// API 基础 URL（从环境变量读取，默认走 Vite 代理）
+// 注：使用相对路径 /api/v1 避免跨域请求，Vite 开发服务器会自动代理到后端
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
 // 创建 Axios 实例
 const axiosInstance: AxiosInstance = axios.create({
