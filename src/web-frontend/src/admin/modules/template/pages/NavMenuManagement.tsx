@@ -287,24 +287,39 @@ export const NavMenuManagement: React.FC = () => {
   ];
 
   return (
-    <Card
-      title={<Space><MenuOutlined /> 导航菜单管理</Space>}
-      extra={
+    <div>
+      {/* 紧凑标题栏 */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 12,
+        }}
+      >
+        <Space><MenuOutlined /> <span style={{ fontWeight: 600, fontSize: 16 }}>导航菜单管理</span></Space>
         <Space>
-          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} onClick={fetchMenus} /></Tooltip>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openEdit(null)}>新增菜单</Button>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} onClick={fetchMenus} size="small" /></Tooltip>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openEdit(null)} size="small">新增菜单</Button>
         </Space>
-      }
-    >
-      <UnifiedTable
-        storageKey="admin_nav_menu_list"
-        columns={columns}
-        dataSource={menus}
-        rowKey="id"
-        loading={loading}
-        scroll={{ x: 1100 }}
-        pagination={false}
-      />
+      </div>
+      <Card size="small" bordered bodyStyle={{ padding: '12px 16px' }}>
+        <UnifiedTable
+          storageKey="admin_nav_menu_list"
+          columns={columns}
+          dataSource={menus}
+          rowKey="id"
+          loading={loading}
+          scroll={{ x: 1100 }}
+          pagination={{
+            pageSize: 10,
+            showSizeChanger: true,
+            showQuickJumper: true,
+            showTotal: (total: number) => `共 ${total} 条`,
+            pageSizeOptions: [10, 20, 50],
+          }}
+        />
+      </Card>
 
       <Drawer
         title={editingMenu ? '编辑导航菜单' : '新增导航菜单'}
@@ -378,7 +393,7 @@ export const NavMenuManagement: React.FC = () => {
           options={templates.map(t => ({ value: t.id, label: t.name }))}
         />
       </Modal>
-    </Card>
+    </div>
   );
 };
 

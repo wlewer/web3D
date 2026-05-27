@@ -30,9 +30,11 @@ const queryClient = new QueryClient({
 // 受保护的路由组件
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const token = localStorage.getItem('access_token');
+  const userInfo = localStorage.getItem('user_info');
+  console.log('[ProtectedRoute]', { token: token ? token.slice(0, 20) + '...' : 'null', hasUserInfo: !!userInfo });
   
   if (!token) {
-    // 使用 window.location 跳转，避免嵌套路由问题
+    console.warn('[ProtectedRoute] No token found, redirecting to login');
     window.location.href = '/admin/login';
     return null;
   }

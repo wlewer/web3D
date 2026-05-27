@@ -1,0 +1,45 @@
+{
+	"locale.auto": "系统",
+	"locale.en": "English",
+	"locale.zh-hans": "简体中文",
+	"locale.zh-hant": "繁体中文",
+	"locale.ja": "日语",
+
+	"app.name": "3D 模型库",
+	"app.slogan": "探索三维数字世界",
+
+	"tab.home": "首页",
+	"tab.gallery": "模型画廊",
+	"tab.profile": "我的",
+
+	"home.title": "3D 模型库",
+	"home.subtitle": "探索精彩的三维模型世界",
+	"home.loading": "加载中...",
+	"home.retry": "重试",
+	"home.noModels": "暂无模型数据",
+	"home.viewDetail": "查看详情",
+	"home.viewGallery": "浏览画廊",
+
+	"gallery.title": "模型画廊",
+	"gallery.loading": "加载中...",
+	"gallery.loadMore": "加载更多",
+	"gallery.noMore": "没有更多了",
+	"gallery.noData": "暂无模型",
+	"gallery.retry": "重试",
+	"gallery.filter.all": "全部",
+	"gallery.detail": "模型详情",
+	"gallery.format.video": "视频",
+	"gallery.format.model": "3D模型",
+	"gallery.format.splat": "高斯泼溅",
+	"gallery.unknownFormat": "未知格式",
+
+	"model.name": "名称",
+	"model.category": "分类",
+	"model.format": "格式",
+	"model.loading": "模型加载中...",
+	"model.loadError": "模型加载失败",
+
+	"error.network": "网络错误，请检查网络连接",
+	"error.server": "服务器错误，请稍后重试",
+	"error.unknown": "未知错误"
+}

@@ -1,0 +1,45 @@
+{
+  "locale.auto": "System",
+  "locale.en": "English",
+  "locale.zh-hans": "简体中文",
+  "locale.zh-hant": "繁体中文",
+  "locale.ja": "日语",
+
+  "app.name": "3D Model Gallery",
+  "app.slogan": "Explore the 3D Digital World",
+
+  "tab.home": "Home",
+  "tab.gallery": "Gallery",
+  "tab.profile": "Profile",
+
+  "home.title": "3D Model Gallery",
+  "home.subtitle": "Explore the amazing 3D model world",
+  "home.loading": "Loading...",
+  "home.retry": "Retry",
+  "home.noModels": "No models available",
+  "home.viewDetail": "View Detail",
+  "home.viewGallery": "Browse Gallery",
+
+  "gallery.title": "Model Gallery",
+  "gallery.loading": "Loading...",
+  "gallery.loadMore": "Load More",
+  "gallery.noMore": "No More",
+  "gallery.noData": "No models",
+  "gallery.retry": "Retry",
+  "gallery.filter.all": "All",
+  "gallery.detail": "Model Detail",
+  "gallery.format.video": "Video",
+  "gallery.format.model": "3D Model",
+  "gallery.format.splat": "Gaussian Splat",
+  "gallery.unknownFormat": "Unknown",
+
+  "model.name": "Name",
+  "model.category": "Category",
+  "model.format": "Format",
+  "model.loading": "Loading model...",
+  "model.loadError": "Failed to load model",
+
+  "error.network": "Network error, please check connection",
+  "error.server": "Server error, please try later",
+  "error.unknown": "Unknown error"
+}

@@ -20,6 +20,7 @@ import {
   Switch,
   Modal,
   Upload,
+  Alert,
 } from 'antd';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
@@ -35,7 +36,6 @@ import {
   EditOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
-import { useList } from '@refinedev/core';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
@@ -175,6 +175,46 @@ export const ModelList: React.FC = () => {
   const [dragIndex, setDragIndex] = useState<number>(-1);
   const [reordering, setReordering] = useState(false);
 
+  // 模型数据状态
+  const [data, setData] = useState<IModel[]>([]);
+  const [total, setTotal] = useState(0);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // 获取列表数据（使用直接的axios调用，与NavMenuManagement一致）
+  const fetchData = React.useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const params: Record<string, any> = { page: current, page_size: pageSize };
+      if (searchText) params.name = searchText;
+      if (categoryFilter) params.category = categoryFilter;
+      if (statusFilter) params.status = statusFilter;
+      const res = await modelApi.getList(params);
+      const body = res.data as any;
+      setData(body.data || []);
+      setTotal(body.total || 0);
+    } catch (err: any) {
+      console.warn('获取模型列表失败:', err);
+      // 401 会由 axios 拦截器自动刷新，此处仅处理非401错误
+      const status = err?.response?.status;
+      if (status !== 401) {
+        setLoadError(
+          err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          err?.message ||
+          '加载失败，请刷新页面重试'
+        );
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  }, [current, pageSize, searchText, categoryFilter, statusFilter]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
+
   // 获取统计信息
   useEffect(() => {
     modelApi.getStats()
@@ -182,25 +222,8 @@ export const ModelList: React.FC = () => {
       .catch(err => console.warn('获取模型统计失败:', err));
   }, [refreshKey]);
 
-  // 获取数据
-  const listHook: any = useList<IModel>({
-    resource: 'models',
-    pagination: {
-      current,
-      pageSize,
-    },
-    filters: [
-      ...(searchText ? [{ field: 'name', operator: 'contains' as const, value: searchText }] : []),
-      ...(categoryFilter ? [{ field: 'category', operator: 'eq' as const, value: categoryFilter }] : []),
-      ...(statusFilter ? [{ field: 'status', operator: 'eq' as const, value: statusFilter }] : []),
-    ],
-  });
-
-  const data = listHook?.data?.data || [];
-  const total = listHook?.data?.total || 0;
-  const isLoading = listHook?.isLoading;
   const refetchData = () => {
-    listHook?.refetch();
+    fetchData();
     setRefreshKey(k => k + 1);
   };
 
@@ -792,6 +815,24 @@ export const ModelList: React.FC = () => {
       </div>
 
 
+
+      {/* 错误提示 */}
+      {loadError && (
+        <Alert
+          type="error"
+          message="加载失败"
+          description={loadError}
+          showIcon
+          closable
+          onClose={() => setLoadError(null)}
+          action={
+            <Button size="small" onClick={refetchData}>
+              重试
+            </Button>
+          }
+          style={{ marginBottom: 12 }}
+        />
+      )}
 
       {/* 数据表格 */}
       <div style={{ flex: 1, minHeight: 0 }}>

@@ -9,6 +9,53 @@ import axiosInstance from './axios';
 import type { IUser } from '../types';
 
 /**
+ * 解析 JWT payload（不验证签名，仅读取 exp 字段）
+ */
+function parseJwtPayload(token: string): Record<string, any> | null {
+  try {
+    const base64Url = token.split('.')[1];
+    if (!base64Url) return null;
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(base64));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 判断 access_token 是否已过期（提前 60 秒判为过期，为刷新留余量）
+ */
+function isTokenExpired(token: string): boolean {
+  const payload = parseJwtPayload(token);
+  if (!payload || typeof payload.exp !== 'number') return true;
+  const nowSec = Math.floor(Date.now() / 1000);
+  return payload.exp - nowSec < 60; // 60 秒缓冲
+}
+
+/**
+ * 尝试用 refresh_token 刷新 access_token（无副作用版，供 check 调用）
+ */
+async function tryRefreshToken(): Promise<boolean> {
+  const refreshToken = localStorage.getItem('refresh_token');
+  if (!refreshToken) return false;
+  // 检查 refresh_token 是否过期
+  if (isTokenExpired(refreshToken)) return false;
+  try {
+    const res = await axiosInstance.post('/auth/refresh', { refresh_token: refreshToken });
+    const resData = res.data;
+    const tokenData = resData.data || resData;
+    if (!tokenData.access_token) return false;
+    localStorage.setItem('access_token', tokenData.access_token);
+    if (tokenData.refresh_token) {
+      localStorage.setItem('refresh_token', tokenData.refresh_token);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 认证提供者
  */
 export const authProvider: AuthProvider = {
@@ -33,6 +80,11 @@ export const authProvider: AuthProvider = {
       // 存储 token 和用户信息
       localStorage.setItem('access_token', access_token);
       localStorage.setItem('user_info', JSON.stringify(user));
+      // 保存 refresh_token（用于自动续期）
+      const refresh_token = loginData.refresh_token;
+      if (refresh_token) {
+        localStorage.setItem('refresh_token', refresh_token);
+      }
 
       return {
         success: true,
@@ -60,6 +112,7 @@ export const authProvider: AuthProvider = {
     } finally {
       // 清除本地存储
       localStorage.removeItem('access_token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('user_info');
     }
 
@@ -76,32 +129,40 @@ export const authProvider: AuthProvider = {
     if (!token) {
       return {
         authenticated: false,
-        error: {
-          message: '未登录',
-          name: 'NotAuthenticated',
-        },
+        error: { message: '未登录', name: 'NotAuthenticated' },
         logout: true,
         redirectTo: '/admin/login',
       };
     }
 
-    // 可选：验证 token 是否有效
     try {
       const userInfo = localStorage.getItem('user_info');
       if (!userInfo) {
         throw new Error('User info not found');
       }
+
+      // 如果 access_token 已接近过期，提前刷新
+      if (isTokenExpired(token)) {
+        const refreshed = await tryRefreshToken();
+        if (!refreshed) {
+          // 刷新失败，清除并跳转登录
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+          localStorage.removeItem('user_info');
+          return {
+            authenticated: false,
+            error: { message: '登录已过期，请重新登录', name: 'TokenExpired' },
+            logout: true,
+            redirectTo: '/admin/login',
+          };
+        }
+      }
       
-      return {
-        authenticated: true,
-      };
+      return { authenticated: true };
     } catch {
       return {
         authenticated: false,
-        error: {
-          message: 'Token 无效或已过期',
-          name: 'InvalidToken',
-        },
+        error: { message: 'Token 无效或已过期', name: 'InvalidToken' },
         logout: true,
         redirectTo: '/admin/login',
       };
@@ -207,15 +268,13 @@ export const authProvider: AuthProvider = {
     }
   },
 
-  // 错误处理
+  // 错误处理（axios 层已处理 401 刷新，这里仅作最终兜底）
   onError: async (error) => {
-    if (error.status === 401 || error.status === 403) {
-      return {
-        logout: true,
-        redirectTo: '/admin/login',
-      };
+    // 403 权限不足时提示，但不强制登出
+    if (error.status === 403) {
+      return { error };
     }
-
+    // 401 已由 axios 拦截器处理（自动刷新），这里不再重复处理
     return {};
   },
 };

@@ -110,6 +110,7 @@ class ModelVersionsConfig:
 
     def __init__(self):
         self._cache: Dict[str, ModelVersionConfig] = {}
+        self._db_secrets_cache: Dict[str, str] = {}  # 数据库密钥覆盖缓存
 
     def _build_config(self, name: str) -> ModelVersionConfig:
         """构建单个版本配置（从环境变量读取，默认值兜底）"""
@@ -214,6 +215,7 @@ class ModelVersionsConfig:
     def invalidate_cache(self):
         """清除缓存（下次查询会重新从环境变量读取）"""
         self._cache.clear()
+        self._db_secrets_cache.clear()
 
     def get_mock_file_path(self, name: str, default_path: str = '') -> str:
         """获取指定版本的 mock GLB 文件路径
@@ -251,7 +253,9 @@ class ModelVersionsConfig:
     def get_secrets(self, name: str) -> tuple:
         """获取指定版本的 API 密钥对
 
-        优先级：版本级 SECRET_ID/SECRET_KEY > 全局 HUNYUAN3D_SECRET_ID/SECRET_KEY
+        优先级：数据库密钥配置(is_active) > 版本级 SECRET_ID/SECRET_KEY > 全局 HUNYUAN3D_SECRET_ID/SECRET_KEY
+
+        注意：数据库覆盖层的读取通过 _db_secrets_cache 实现，由 invalidate_cache() 清除。
 
         Args:
             name: 版本标识
@@ -259,6 +263,13 @@ class ModelVersionsConfig:
         Returns:
             (secret_id, secret_key) 元组，均为 None 表示未配置
         """
+        # 0. 尝试数据库密钥覆盖（缓存）
+        if self._db_secrets_cache.get("HUNYUAN3D_SECRET_ID") and self._db_secrets_cache.get("HUNYUAN3D_SECRET_KEY"):
+            return (
+                self._db_secrets_cache["HUNYUAN3D_SECRET_ID"],
+                self._db_secrets_cache["HUNYUAN3D_SECRET_KEY"],
+            )
+
         vc = self.get(name)
 
         # 1. 尝试版本级密钥
@@ -270,6 +281,30 @@ class ModelVersionsConfig:
         global_id = os.getenv('HUNYUAN3D_SECRET_ID')
         global_key = os.getenv('HUNYUAN3D_SECRET_KEY')
         return (global_id, global_key)
+
+    async def load_db_secrets(self):
+        """从数据库加载密钥覆盖值到缓存（异步方法）
+
+        在应用启动时或密钥更新后调用。
+        """
+        try:
+            from app.database import async_session_maker
+            from app.models.settings import ApiKeyConfig
+            from sqlalchemy import select
+
+            async with async_session_maker() as session:
+                result = await session.execute(
+                    select(ApiKeyConfig).where(ApiKeyConfig.is_active == True)
+                )
+                configs = result.scalars().all()
+                for cfg in configs:
+                    if cfg.value:
+                        self._db_secrets_cache[cfg.config_key] = cfg.value
+
+            if self._db_secrets_cache:
+                logger.info(f"Loaded {len(self._db_secrets_cache)} DB secret overrides")
+        except Exception as e:
+            logger.warning(f"Failed to load DB secrets: {e}")
 
 
 # 全局单例
