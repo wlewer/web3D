@@ -21,7 +21,7 @@ export const modelApi = {
    * 获取模型列表（分页）
    */
   getList: (params?: IModelListParams) => {
-    return axiosInstance.get<IPaginatedResponse<IModel>>('/models', { params });
+    return axiosInstance.get<IPaginatedResponse<IModel>>('/models/', { params });
   },
 
   /**
@@ -35,7 +35,7 @@ export const modelApi = {
    * 创建模型
    */
   create: (data: IModelCreateDTO) => {
-    return axiosInstance.post<IModel>('/models', data);
+    return axiosInstance.post<IModel>('/models/', data);
   },
 
   /**

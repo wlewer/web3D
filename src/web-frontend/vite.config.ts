@@ -49,6 +49,11 @@ export default defineConfig({
         target: 'http://localhost:8000',
         changeOrigin: true,
       },
+      // 代理 SuperSplat 下载模型文件到后端
+      '/supersplat-models': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
       // ★ 代理 /models/ 到后端的 /static-models/（兼容旧路径 + 兜底）
       '/models': {
         target: 'http://localhost:8000',

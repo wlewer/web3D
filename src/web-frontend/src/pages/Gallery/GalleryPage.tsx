@@ -1,14 +1,19 @@
-// 画廊页面组件 - 全屏3D卡片展示 + 左侧导航
+// 画廊页面组件 - 全屏 3D 卡片展示 + 左侧导航
 // 使用 V3 组件 UniversalGaussianCardV3 + 后端 API 数据
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import { useTranslation } from '../../i18n';
-import { fetchPublicModels, CATEGORY_LABELS, formatFileSize } from './gallery.api';
+import { 
+  fetchPublicModels, 
+  CATEGORY_LABELS, 
+  formatFileSize,
+  fetchGalleryLayouts,
+  DEFAULT_LAYOUTS,
+  type LayoutConfig
+} from './gallery.api';
 import type { GalleryModelItem } from './gallery.api';
 import './GalleryPage.css';
-
-const PAGE_SIZE = 6; // 固定每页6个模型
 
 // 分类图标映射
 const CATEGORY_ICONS: Record<string, string> = {
@@ -31,6 +36,10 @@ export function GalleryPage() {
   const { t, language } = useTranslation();
   const isZh = language === 'zh-CN';
 
+  // 布局配置状态
+  const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-3x2']);
+  const [layoutLoading, setLayoutLoading] = useState(true);
+
   // 状态
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,6 +48,48 @@ export function GalleryPage() {
   const [currentPage, setCurrentPage] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
   const [detailModel, setDetailModel] = useState<GalleryModelItem | null>(null);
+
+  // 加载布局配置
+  useEffect(() => {
+    const loadLayoutConfig = async () => {
+      try {
+        const res = await fetchGalleryLayouts();
+        if (res.value && res.value.layouts) {
+          const currentKey = res.value.currentLayout || 'grid-3x2';
+          const config = res.value.layouts[currentKey] || DEFAULT_LAYOUTS['grid-3x2'];
+          setLayoutConfig(config);
+        }
+      } catch (err) {
+        console.warn('使用默认布局配置', err);
+      } finally {
+        setLayoutLoading(false);
+      }
+    };
+    loadLayoutConfig();
+  }, []);
+
+  // 根据布局配置更新 CSS 变量（响应式断点）
+  useEffect(() => {
+    const root = document.documentElement;
+    const responsive = layoutConfig.responsive || [];
+    
+    // 设置默认值
+    root.style.setProperty('--gallery-columns-md', '2');
+    root.style.setProperty('--gallery-rows-md', '3');
+    root.style.setProperty('--gallery-columns-sm', '1');
+    root.style.setProperty('--gallery-rows-sm', '6');
+    
+    // 根据响应式配置更新
+    responsive.forEach(bp => {
+      if (bp.breakpoint === 1200) {
+        root.style.setProperty('--gallery-columns-md', String(bp.columns));
+        root.style.setProperty('--gallery-rows-md', String(bp.rows));
+      } else if (bp.breakpoint === 900) {
+        root.style.setProperty('--gallery-columns-sm', String(bp.columns));
+        root.style.setProperty('--gallery-rows-sm', String(bp.rows));
+      }
+    });
+  }, [layoutConfig]);
 
   // 从后端获取模型列表
   const loadModels = useCallback(async () => {
@@ -80,12 +131,13 @@ export function GalleryPage() {
     return items;
   }, [models, selectedCategory]);
 
-  // 分页
-  const totalPages = Math.ceil(filteredModels.length / PAGE_SIZE);
+  // 分页（使用动态配置的 pageSize）
+  const pageSize = layoutConfig.pageSize;
+  const totalPages = Math.ceil(filteredModels.length / pageSize);
   const safePage = Math.min(currentPage, Math.max(0, totalPages - 1));
   const pageItems = filteredModels.slice(
-    safePage * PAGE_SIZE,
-    (safePage + 1) * PAGE_SIZE
+    safePage * pageSize,
+    (safePage + 1) * pageSize
   );
 
   // 页码范围（带省略号折叠）
@@ -192,9 +244,17 @@ export function GalleryPage() {
           </div>
         )}
 
-        {/* 3D卡片网格 + 两侧悬浮翻页按钮 */}
+        {/* 3D 卡片网格 + 两侧悬浮翻页按钮 */}
         {!loading && !error && pageItems.length > 0 && (
-          <div className="gallery-grid-container">
+          <div 
+            className="gallery-grid-container"
+            style={{
+              '--gallery-columns': layoutConfig.columns,
+              '--gallery-rows': layoutConfig.rows,
+              '--gallery-gap': `${layoutConfig.gap}px`,
+              '--gallery-padding': `${layoutConfig.padding}px`,
+            } as React.CSSProperties}
+          >
             {/* 左侧悬浮上一页 */}
             <button
               className={`gallery-nav-arrow gallery-nav-prev ${safePage > 0 ? 'visible' : ''}`}

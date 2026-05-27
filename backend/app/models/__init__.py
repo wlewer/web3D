@@ -3,7 +3,8 @@ from app.models.user import User
 from app.models.model import Model3D
 from app.models.model_asset import ModelAsset
 from app.models.quota import UserQuota
-from app.models.settings import HomepageSettings, UserSettings
+from app.models.settings import HomepageSettings, UserSettings, ApiKeyConfig
+from app.models.supersplat_task import SuperSplatTask
 from app.models.tenant import Tenant, TenantConfig
 from app.models.website_template import (
     WebsiteTemplate, NavMenu, TemplateSlot, RegisteredComponent,

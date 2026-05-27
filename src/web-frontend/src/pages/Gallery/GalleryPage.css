@@ -256,28 +256,30 @@
   right: 16px;
 }
 
-/* 3D卡片网格 */
+/* 3D 卡片网格 - 使用 CSS 变量支持动态布局 */
 .gallery-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: 1fr 1fr;
-  gap: 12px;
-  padding: 12px 60px;
+  /* 使用 CSS 变量，支持动态配置 */
+  grid-template-columns: repeat(var(--gallery-columns, 3), 1fr);
+  grid-template-rows: repeat(var(--gallery-rows, 2), 1fr);
+  gap: var(--gallery-gap, 12px);
+  padding: calc(var(--gallery-padding, 12px)) calc(var(--gallery-padding, 12px) + 48px);
   width: 100%;
   height: 100%;
   min-height: 0;
 }
 
-/* 小屏幕 (900-1200px): 2列 => 3行 */
+/* 小屏幕 (900-1200px): 响应式适配 */
 @media (max-width: 1200px) {
   .gallery-grid {
-    grid-template-columns: repeat(2, 1fr);
-    grid-template-rows: repeat(3, 1fr);
+    /* 使用响应式配置变量 */
+    grid-template-columns: repeat(var(--gallery-columns-md, 2), 1fr);
+    grid-template-rows: repeat(var(--gallery-rows-md, 3), 1fr);
   }
 }
 
-/* 超小屏幕 (<900px): 侧边栏缩小，1列网格 */
+/* 超小屏幕 (<900px): 侧边栏缩小，1 列网格 */
 @media (max-width: 900px) {
   .gallery-sidebar {
     width: 80px;
@@ -312,8 +314,9 @@
   }
 
   .gallery-grid {
-    grid-template-columns: repeat(1, 1fr);
-    grid-template-rows: repeat(6, 1fr);
+    /* 使用响应式配置变量 */
+    grid-template-columns: repeat(var(--gallery-columns-sm, 1), 1fr);
+    grid-template-rows: repeat(var(--gallery-rows-sm, 6), 1fr);
     padding: 12px 50px;
   }
   .gallery-nav-arrow {

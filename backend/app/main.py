@@ -8,10 +8,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 import os
+import uuid
 
 from app.config import settings
 from app.database import engine, Base
-from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages
+from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
 from app.api.v1 import settings as settings_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
@@ -29,6 +30,8 @@ def create_application() -> FastAPI:
         description="Web3D Platform API - 3D模型生成与管理平台",
         docs_url="/docs" if settings.DEBUG else None,
         redoc_url="/redoc" if settings.DEBUG else None,
+        # 关闭尾斜杠重定向，防止 axios 跟随 307 时丢失 Authorization header
+        redirect_slashes=False,
     )
     
     # 先注册API路由（确保优先级高于静态文件）
@@ -40,6 +43,12 @@ def create_application() -> FastAPI:
     application.include_router(experimental.router, prefix="/api/v1", tags=["实验性功能"])
     application.include_router(quota.router, prefix="/api/v1", tags=["额度管理"])
     application.include_router(settings_router.router, prefix="/api/v1/settings", tags=["系统设置"])
+    
+    # SuperSplat 模型下载路由
+    application.include_router(supersplat.router, prefix="/api/v1/settings", tags=["SuperSplat下载"])
+    
+    # 模型格式转换路由
+    application.include_router(model_convert.router, prefix="/api/v1/settings", tags=["模型转换"])
     
     # 租户管理路由（仅平台管理员）
     application.include_router(tenants.router, prefix="/api/v1/tenants", tags=["租户管理"])
@@ -142,6 +151,16 @@ def create_application() -> FastAPI:
         logger.info(f"Static models mounted from: {models_dir_abs}")
     else:
         logger.warning(f"Models directory not found: {models_dir_abs}")
+
+    # ========== 挂载 SuperSplat 下载模型静态文件 ==========
+    # SuperSplat 模型存储在 D:\HBuilderProjects\web3D\models\supersplat\
+    supersplat_models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "supersplat")
+    supersplat_models_dir_abs = os.path.abspath(supersplat_models_dir)
+    if os.path.exists(supersplat_models_dir_abs):
+        application.mount("/supersplat-models", StaticFiles(directory=supersplat_models_dir_abs), name="supersplat-models")
+        logger.info(f"SuperSplat models mounted from: {supersplat_models_dir_abs}")
+    else:
+        logger.warning(f"SuperSplat models directory not found: {supersplat_models_dir_abs}")
     
     # 启动事件
     @application.on_event("startup")
@@ -181,6 +200,39 @@ def create_application() -> FastAPI:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             logger.info("Database tables created (DEBUG mode)")
+
+        # 3.5 加载数据库中的 API 密钥覆盖配置
+        try:
+            from app.services.model_versions import model_versions
+            await model_versions.load_db_secrets()
+        except Exception as e:
+            logger.warning(f"Failed to load DB API key overrides: {e}")
+
+        # 4. 自动创建默认管理员账号（如果不存在）
+        try:
+            from app.database import async_session_maker
+            from app.models.user import User
+            from app.core.security import get_password_hash
+            from sqlalchemy import select
+            async with async_session_maker() as session:
+                result = await session.execute(select(User).where(User.username == "admin"))
+                admin_user = result.scalar_one_or_none()
+                if not admin_user:
+                    admin_user = User(
+                        id=str(uuid.uuid4()),
+                        username="admin",
+                        email="admin@web3d.com",
+                        password_hash=get_password_hash("Admin123456"),
+                        role="admin",
+                        status="active",
+                    )
+                    session.add(admin_user)
+                    await session.commit()
+                    logger.info("Default admin user created: admin / Admin123456")
+                else:
+                    logger.debug("Admin user already exists, skipping seed")
+        except Exception as e:
+            logger.warning(f"Failed to seed admin user: {e}")
     
     # 关闭事件
     @application.on_event("shutdown")

@@ -20,7 +20,7 @@ import {
   GlobalOutlined,
   ExperimentOutlined,
   ApartmentOutlined,
-  FileTextOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useGetIdentity } from '@refinedev/core';
@@ -87,17 +87,6 @@ const menuItems = [
     ],
   },
   {
-    key: 'page-management',
-    icon: <FileTextOutlined />,
-    label: '页面管理',
-    children: [
-      {
-        key: '/admin/pages',
-        label: '页面列表',
-      },
-    ],
-  },
-  {
     key: 'tenant-management',
     icon: <ApartmentOutlined />,
     label: '租户管理',
@@ -132,9 +121,28 @@ const menuItems = [
     ],
   },
   {
-    key: '/admin/settings',
+    key: 'settings-management',
     icon: <SettingOutlined />,
     label: '系统设置',
+    children: [
+      {
+        key: '/admin/settings/api-keys',
+        label: 'API 密钥配置',
+      },
+      {
+        key: '/admin/settings/gallery-layouts',
+        label: 'Gallery 画廊布局',
+      },
+      {
+        key: '/admin/settings/supersplat',
+        label: 'SuperSplat 模型抓取',
+      },
+      {
+        key: '/admin/settings/model-convert',
+        icon: <SwapOutlined />,
+        label: '模型转换工具',
+      },
+    ],
   },
 ];
 
@@ -225,7 +233,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         <Menu
           mode="inline"
           selectedKeys={[location.pathname]}
-          defaultOpenKeys={['/admin/users', '/admin/models', '/admin/templates', '/admin/tenants', '/admin/pages']}
+          defaultOpenKeys={['/admin/users', '/admin/models', '/admin/templates', '/admin/tenants', 'settings-management']}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
           style={{

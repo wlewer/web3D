@@ -133,7 +133,7 @@ async def get_nav_menu(menu_id: str, db: AsyncSession = Depends(get_db)):
 async def create_nav_menu(
     menu_data: NavMenuCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """创建导航菜单项（管理员/编辑）"""
     try:
@@ -176,7 +176,7 @@ async def update_nav_menu(
     menu_id: str,
     menu_data: NavMenuUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """更新导航菜单项"""
     try:
@@ -214,7 +214,7 @@ async def update_nav_menu(
 async def delete_nav_menu(
     menu_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """删除导航菜单项（同时删除子菜单）"""
     try:
@@ -241,7 +241,7 @@ async def delete_nav_menu(
 async def batch_sort_nav_menus(
     sort_data: NavMenuBatchSortRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """批量更新导航菜单排序"""
     try:
@@ -341,7 +341,7 @@ async def get_template(template_id: str, db: AsyncSession = Depends(get_db)):
 async def create_template(
     template_data: TemplateCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """创建新模板"""
     try:
@@ -378,7 +378,7 @@ async def update_template(
     template_id: str,
     template_data: TemplateUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """更新模板"""
     try:
@@ -408,7 +408,7 @@ async def update_template(
 async def delete_template(
     template_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """删除模板（级联删除插槽）"""
     try:
@@ -440,7 +440,7 @@ async def publish_template(
     template_id: str,
     publish_data: Optional[TemplatePublishRequest] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """发布模板（状态 draft->published，可选更新版本号）"""
     try:
@@ -490,7 +490,7 @@ async def create_template_slot(
     template_id: str,
     slot_data: SlotCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """为模板添加插槽"""
     try:
@@ -539,7 +539,7 @@ async def update_template_slot(
     slot_id: str,
     slot_data: SlotUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """更新模板插槽"""
     try:
@@ -574,7 +574,7 @@ async def delete_template_slot(
     template_id: str,
     slot_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """删除模板插槽"""
     try:
@@ -605,7 +605,7 @@ async def batch_update_template_slots(
     template_id: str,
     batch_data: SlotBatchUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(["admin", "editor"])),
+    current_user: User = Depends(require_role("admin", "editor")),
 ):
     """批量替换模板的全部插槽（先删后建）"""
     try:

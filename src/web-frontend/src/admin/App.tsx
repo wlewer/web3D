@@ -14,8 +14,9 @@ import { ModelList, ModelDetail } from './modules/model';
 import { ExperimentalGeneration, ThreepipeEditorPage, SuperSplatPage } from './modules/experimental';
 import { ProfessionalGenerationPage } from './modules/professional';
 import { OfficialTemplateManagement, NavMenuManagement, TemplateListManagement } from './modules/template';
-import { PageList } from './modules/pages';
 import { TenantList, TenantCreate, TenantEdit, TenantDetail } from './modules/tenant';
+import { SettingsPage, SupersplatDownloadPage, ModelConvertPage } from './modules/settings';
+import { GalleryLayoutPanel } from './modules/settings/GalleryLayoutPanel';
 
 // 路由映射
 const routeComponents: Record<string, React.FC> = {
@@ -25,6 +26,7 @@ const routeComponents: Record<string, React.FC> = {
   '/users/edit': UserEdit,
   '/models': ModelList,
   '/models/show': ModelDetail,
+  '/models/review': ModelList,
   '/experimental/generation': ExperimentalGeneration,
   '/experimental/threepipe-editor': ThreepipeEditorPage,
   '/experimental/spark-editor': ThreepipeEditorPage,
@@ -33,9 +35,12 @@ const routeComponents: Record<string, React.FC> = {
   '/templates/nav-menus': NavMenuManagement,
   '/templates': TemplateListManagement,
   '/templates/official': OfficialTemplateManagement,
-  '/pages': PageList,
   '/tenants': TenantList,
   '/tenants/create': TenantCreate,
+  '/settings/api-keys': SettingsPage,
+  '/settings/gallery-layouts': GalleryLayoutPanel,
+  '/settings/supersplat': SupersplatDownloadPage,
+  '/settings/model-convert': ModelConvertPage,
 };
 
 export const AdminApp: React.FC = () => {

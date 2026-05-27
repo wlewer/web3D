@@ -72,7 +72,9 @@ export const dataProvider: DataProvider = {
       });
     }
 
-    const response: AxiosResponse<ApiResponse> = await axiosInstance.get(`/${resource}`, {
+    const url = `/${resource}`;
+    console.log('[dataProvider] getList config:', { baseURL: axiosInstance.defaults.baseURL, url, fullURL: axiosInstance.defaults.baseURL + url });
+    const response: AxiosResponse<ApiResponse> = await axiosInstance.get(url, {
       params,
     });
 

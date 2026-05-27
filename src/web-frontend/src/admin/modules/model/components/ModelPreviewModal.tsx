@@ -50,7 +50,9 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  const modelUrl = resolveModelUrl(model.modelUrl);
+  // 兼容后端 snake_case 字段名 (model_url) 和前端 camelCase 字段名 (modelUrl)
+  const rawUrl = model.modelUrl || model.model_url || '';
+  const modelUrl = resolveModelUrl(rawUrl);
   const format = (model.format || '').toLowerCase();
   // 支持的格式列表
   const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj'];
@@ -84,7 +86,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
           下载模型
         </Button>
       }
-      destroyOnClose
+      destroyOnHidden
     >
       {/* 模型信息 */}
       <div

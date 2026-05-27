@@ -9,10 +9,10 @@ import './Workshop3D.css';
 
 // 3D车间Props
 interface Workshop3DProps {
-  panoramaUrl?: string; // 全景图URL（可选，默认使用本地mob2uecf.png）
+  panoramaUrl?: string; // 全景图URL（可选，默认使用本地workshop.png）
 }
 
-export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
+function Workshop3D({ panoramaUrl }: Workshop3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const panoramaUrlRef = useRef(panoramaUrl); // 保存panoramaUrl的引用
 
@@ -91,8 +91,9 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
           loader.load(
             url,
             (texture) => {
-              texture.mapping = THREE.UVMapping;
-              texture.wrapS = THREE.ClampToEdgeWrapping;
+              // ★ [fix] 全景图必须使用 EquirectangularReflectionMapping 才能正确显示
+              texture.mapping = THREE.EquirectangularReflectionMapping;
+              texture.wrapS = THREE.RepeatWrapping;  // 全景图水平方向需要环绕
               texture.wrapT = THREE.ClampToEdgeWrapping;
               texture.minFilter = THREE.LinearMipmapLinearFilter;
               texture.magFilter = THREE.LinearFilter;
@@ -118,65 +119,15 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
         const ctx = canvas.getContext('2d')!;
 
         // 天空渐变
-        const skyGradient = ctx.createLinearGradient(0, 0, 0, height * 0.55);
-        skyGradient.addColorStop(0, '#0a1a3a');
-        skyGradient.addColorStop(0.25, '#1a3a5c');
-        skyGradient.addColorStop(0.5, '#3a6a9c');
-        skyGradient.addColorStop(0.7, '#7ab8d4');
-        skyGradient.addColorStop(0.85, '#b8d8e8');
-        skyGradient.addColorStop(1, '#c8dce4');
-        ctx.fillStyle = skyGradient;
-        ctx.fillRect(0, 0, width, height * 0.6);
-
-        // 远处建筑轮廓
-        ctx.fillStyle = '#2a3a4a';
-        ctx.beginPath();
-        ctx.moveTo(0, height * 0.55);
-        for (let x = 0; x <= width; x += 30) {
-          const buildingHeight = 15 + Math.sin(x * 0.02) * 25 + Math.sin(x * 0.07) * 18 + Math.random() * 10;
-          const y = height * 0.55 - buildingHeight;
-          ctx.lineTo(x, Math.max(height * 0.3, y));
-        }
-        ctx.lineTo(width, height * 0.55);
-        ctx.closePath();
-        ctx.fill();
-
-        // 建筑窗户光点
-        ctx.fillStyle = '#ffdd88';
-        for (let x = 50; x < width - 50; x += 35) {
-          const bx = x + (Math.sin(x * 0.05) * 12);
-          const bh = 15 + Math.sin(x * 0.02) * 20;
-          const by = height * 0.55 - bh;
-          for (let wy = by + 8; wy < height * 0.53; wy += 12) {
-            if (Math.random() < 0.55) {
-              ctx.fillRect(bx, wy, 4, 3);
-            }
-          }
-        }
-
-        // 地面渐变
-        const groundGradient = ctx.createLinearGradient(0, height * 0.55, 0, height);
-        groundGradient.addColorStop(0, '#5a6a7a');
-        groundGradient.addColorStop(0.15, '#4a5a6a');
-        groundGradient.addColorStop(0.5, '#3a4a5a');
-        groundGradient.addColorStop(1, '#1a2a3a');
-        ctx.fillStyle = groundGradient;
-        ctx.fillRect(0, height * 0.55, width, height * 0.45);
-
-        // 地面标线
-        ctx.strokeStyle = 'rgba(180,190,200,0.3)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([30, 50]);
-        for (let gy = height * 0.6; gy < height * 0.9; gy += height * 0.08) {
-          ctx.beginPath();
-          ctx.moveTo(0, gy);
-          ctx.lineTo(width, gy);
-          ctx.stroke();
-        }
-        ctx.setLineDash([]);
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
+        skyGrad.addColorStop(0, '#1a3a5c');
+        skyGrad.addColorStop(0.5, '#2d5a87');
+        skyGrad.addColorStop(1, '#1a4a6e');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, width, height);
 
         // 太阳光晕
-        const sunGrad = ctx.createRadialGradient(width * 0.15, height * 0.25, 10, width * 0.15, height * 0.25, 120);
+        const sunGrad = ctx.createRadialGradient(width * 0.2, height * 0.2, 0, width * 0.2, height * 0.2, width * 0.4);
         sunGrad.addColorStop(0, 'rgba(255,240,220,0.9)');
         sunGrad.addColorStop(0.3, 'rgba(255,200,150,0.4)');
         sunGrad.addColorStop(0.7, 'rgba(255,150,100,0.05)');
@@ -205,8 +156,8 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
 
       // 初始化全景图
       async function initPanorama() {
-        // 默认使用本地全景图 mob2uecf.png  workshop.jpg
-        const imageUrl = panoramaUrlRef.current || '/models/panoramas/workshop.jpg';
+        // 默认使用本地全景图 workshop.png
+        const imageUrl = panoramaUrlRef.current || '/models/panoramas/workshop.png';
         
         if (imageUrl && imageUrl.trim() !== '') {
           // 用户提供了全景图URL或使用默认本地全景图
@@ -218,8 +169,8 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
             // 加载失败，使用占位图
             const placeholderCanvas = generatePlaceholderPanorama();
             const texture = new THREE.CanvasTexture(placeholderCanvas);
-            texture.mapping = THREE.UVMapping;
-            texture.wrapS = THREE.ClampToEdgeWrapping;
+            texture.mapping = THREE.EquirectangularReflectionMapping;
+            texture.wrapS = THREE.RepeatWrapping;
             texture.wrapT = THREE.ClampToEdgeWrapping;
             texture.minFilter = THREE.LinearMipmapLinearFilter;
             texture.magFilter = THREE.LinearFilter;
@@ -231,8 +182,8 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
           // 使用占位全景图
           const placeholderCanvas = generatePlaceholderPanorama();
           const texture = new THREE.CanvasTexture(placeholderCanvas);
-          texture.mapping = THREE.UVMapping;
-          texture.wrapS = THREE.ClampToEdgeWrapping;
+          texture.mapping = THREE.EquirectangularReflectionMapping;
+          texture.wrapS = THREE.RepeatWrapping;
           texture.wrapT = THREE.ClampToEdgeWrapping;
           texture.minFilter = THREE.LinearMipmapLinearFilter;
           texture.magFilter = THREE.LinearFilter;
@@ -277,540 +228,175 @@ export function Workshop3D({ panoramaUrl }: Workshop3DProps) {
       dirLight.position.set(5, 10, 7);
       dirLight.castShadow = true;
       dirLight.receiveShadow = true;
-      dirLight.shadow.mapSize.width = 1024;
-      dirLight.shadow.mapSize.height = 1024;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
+      dirLight.shadow.camera.near = 0.5;
+      dirLight.shadow.camera.far = 100;
+      dirLight.shadow.camera.left = -20;
+      dirLight.shadow.camera.right = 20;
+      dirLight.shadow.camera.top = 20;
+      dirLight.shadow.camera.bottom = -20;
       scene.add(dirLight);
 
-      const backLight = new THREE.PointLight(0x4466cc, 0.4);
-      backLight.position.set(-3, 2, -4);
-      scene.add(backLight);
-
-      const fillLight = new THREE.PointLight(0xffaa66, 0.3);
-      fillLight.position.set(0, 2, 3);
-      scene.add(fillLight);
-
-      // 地面网格（降低透明度以融入全景背景）
-      const gridHelper = new THREE.GridHelper(20, 20, 0x88aaff, 0x335588);
-      gridHelper.position.y = -0.6;
-      gridHelper.material.opacity = 0.5;
-      gridHelper.material.transparent = true;
+      // --- 地面网格 ---
+      const gridHelper = new THREE.GridHelper(50, 50, 0x444444, 0x222222);
+      gridHelper.position.y = 0.01;
       scene.add(gridHelper);
 
-      // 半透明地面平面
-      const groundPlane = new THREE.Mesh(
-        new THREE.PlaneGeometry(16, 16),
-        new THREE.MeshStandardMaterial({
-          color: 0x1a2a4a,
-          roughness: 0.6,
-          metalness: 0.1,
-          transparent: true,
-          opacity: 0.25,
-          side: THREE.DoubleSide,
-          depthWrite: true,
-        })
-      );
-      groundPlane.rotation.x = -Math.PI / 2;
-      groundPlane.position.y = -0.5;
-      groundPlane.receiveShadow = true;
-      groundPlane.name = 'GroundPlane';
-      scene.add(groundPlane);
+      // --- 加载车间GLB模型 ---
+      let workshopModel: THREE.Object3D | null = null;
+      const gltfLoader = new GLTFLoader();
+      
+      try {
+        const gltf = await gltfLoader.loadAsync('/models/workshop/workshop.glb');
+        workshopModel = gltf.scene;
+        workshopModel.scale.set(1, 1, 1);
+        workshopModel.position.y = 0;
+        workshopModel.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            (child as THREE.Mesh).castShadow = true;
+            (child as THREE.Mesh).receiveShadow = true;
+          }
+        });
+        scene.add(workshopModel);
+        console.log('✅ 车间模型加载成功');
+      } catch (error) {
+        console.warn('⚠️ 车间模型加载失败:', error);
+      }
 
-      // --- 工业车间模型（从模型库精选6个） ---
-      const machines = [
-        { id: 0, name: "混元胶印机", url: "/static-models/车间/混元-胶印机.glb", x: -2.8, z: -2.0, color: 0x66ccff, status: "运行中", statusColor: "#00aa55" },
-        { id: 1, name: "胶印机2", url: "/static-models/车间/胶印机2.glb", x: 2.5, z: -2.2, color: 0xffaa66, status: "待机", statusColor: "#ffaa33" },
-        { id: 2, name: "胶印机3", url: "/static-models/车间/胶印机3.glb", x: 0, z: 1.8, color: 0x88ff88, status: "运行中", statusColor: "#00aa55" },
-        { id: 3, name: "Hunyuan 01", url: "/static-models/hunyuan-01.glb", x: -2.0, z: 3.0, color: 0xff8888, status: "维护中", statusColor: "#aa3333" },
-        { id: 4, name: "正业模型LOGO", url: "/static-models/车间/正业模型logo.glb", x: 3.2, z: 1.5, color: 0xaa88ff, status: "运行中", statusColor: "#00aa55" },
-        { id: 5, name: "混元Cloud", url: "/static-models/generated/3e6f03c9-22ad-4819-b1f0-4de32c437637.glb", x: 0.5, z: -3.0, color: 0x66ffcc, status: "待机", statusColor: "#ffaa33" }
+      // --- 设备状态点 ---
+      const statusPoints: THREE.Mesh[] = [];
+      const devicePositions = [
+        { x: -5, y: 2, z: -3, status: 'running' },
+        { x: 3, y: 2.5, z: -2, status: 'warning' },
+        { x: -2, y: 1.8, z: 4, status: 'running' },
+        { x: 5, y: 2, z: 3, status: 'error' },
+        { x: -4, y: 2.2, z: 2, status: 'running' },
+        { x: 2, y: 1.5, z: -4, status: 'running' },
       ];
 
-      const machineModels: any[] = [];
-
-      // 提取CanvasTexture标签创建函数
-      function createTextTexture(text: string, statusColor: string): THREE.CanvasTexture {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d')!;
-        canvas.width = 256;
-        canvas.height = 64;
-        
-        // 背景
-        ctx.fillStyle = 'rgba(0,0,0,0.75)';
-        ctx.beginPath();
-        ctx.roundRect(0, 0, 256, 64, 20);
-        ctx.fill();
-        
-        // 左侧状态条
-        ctx.fillStyle = statusColor;
-        ctx.beginPath();
-        ctx.roundRect(4, 8, 6, 48, 3);
-        ctx.fill();
-        
-        // 文字
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 24px Microsoft YaHei, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text, 20, 32);
-        
-        const texture = new THREE.CanvasTexture(canvas);
-        texture.needsUpdate = true;
-        return texture;
-      }
-
-      const gltfLoader = new GLTFLoader();
-
-      // 创建机床3D模型（几何体占位 + 异步加载真实GLB）
-      console.log('🔧 开始创建机床模型，数量:', machines.length);
-      machines.forEach(m => {
-        console.log(`  - 创建机床: ${m.name} (ID: ${m.id})`);
-        const group = new THREE.Group();
-        group.name = `Machine_${m.id}_${m.name}`;
-
-        // 1. 备用几何体（GLB加载完成前显示，加载成功后移除）
-        const baseGeo = new THREE.BoxGeometry(1.6, 0.2, 1.6);
-        const baseMat = new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.6, roughness: 0.4 });
-        const base = new THREE.Mesh(baseGeo, baseMat);
-        base.position.y = 0.1;
-        base.castShadow = true;
-        base.receiveShadow = true;
-        base.name = 'fallback_base';
-        group.add(base);
-
-        const bodyGeo = new THREE.BoxGeometry(1.2, 0.8, 1.2);
-        const bodyMat = new THREE.MeshStandardMaterial({ color: m.color, metalness: 0.7, roughness: 0.3 });
-        const body = new THREE.Mesh(bodyGeo, bodyMat);
-        body.position.y = 0.6;
-        body.castShadow = true;
-        body.receiveShadow = true;
-        body.name = 'fallback_body';
-        group.add(body);
-
-        const topGeo = new THREE.CylinderGeometry(0.5, 0.7, 0.3, 16);
-        const topMat = new THREE.MeshStandardMaterial({ color: 0xccccdd, metalness: 0.8 });
-        const top = new THREE.Mesh(topGeo, topMat);
-        top.position.y = 1.05;
-        top.castShadow = true;
-        top.name = 'fallback_top';
-        group.add(top);
-
-        // 2. 状态指示灯
-        const lampGeo = new THREE.SphereGeometry(0.13, 16, 16);
-        const lampMat = new THREE.MeshStandardMaterial({
-          color: m.status === "运行中" ? 0x00ff88 : (m.status === "待机" ? 0xffaa33 : 0xff3333),
-          emissive: m.status === "运行中" ? 0x00aa44 : 0x331100
-        });
-        const lamp = new THREE.Mesh(lampGeo, lampMat);
-        lamp.position.set(0.55, 1.15, 0.55);
-        lamp.castShadow = true;
-        group.add(lamp);
-
-        // 设置group位置
-        group.position.set(m.x, 0, m.z);
-        group.userData = { id: m.id, name: m.name, status: m.status };
-
-        // 3. 3D标签
-        const statusColor = m.status === "运行中" ? '#00ff88' : (m.status === "待机" ? '#ffaa33' : '#ff6666');
-        const labelTexture = createTextTexture(m.name, statusColor);
-        const labelMaterial = new THREE.SpriteMaterial({ 
-          map: labelTexture, 
-          transparent: true,
-          depthTest: false,
-          depthWrite: false
-        });
-        const labelSprite = new THREE.Sprite(labelMaterial);
-        labelSprite.position.set(0, 1.5, 0);
-        labelSprite.scale.set(1.8, 0.45, 1);
-        group.add(labelSprite);
-        
-        scene.add(group);
-
-        machineModels.push({
-          group,
-          lamp,
-          label: labelSprite,
-          id: m.id,
-          name: m.name,
-          pos: new THREE.Vector3(m.x, 0.6, m.z),
-          status: m.status
-        });
-
-        // 4. 异步加载真实模型（GLB加载成功后替换备用几何体）
-        gltfLoader.load(
-          m.url,
-          (gltf) => {
-            const model = gltf.scene;
-            
-            // 自动缩放：计算包围盒，缩放到统一尺寸
-            const box = new THREE.Box3().setFromObject(model);
-            const size = box.getSize(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z);
-            if (maxDim > 0) {
-              const targetScale = 1.2 / maxDim;
-              model.scale.set(targetScale, targetScale, targetScale);
-              const center = box.getCenter(new THREE.Vector3());
-              model.position.set(-center.x * targetScale, -center.y * targetScale + 0.1, -center.z * targetScale);
-            }
-            
-            model.traverse((child) => {
-              if ((child as THREE.Mesh).isMesh) {
-                child.castShadow = true;
-                child.receiveShadow = true;
-              }
-            });
-            
-            // 移除备用几何体
-            const toRemove: THREE.Object3D[] = [];
-            group.children.forEach(child => {
-              if (child.name && child.name.startsWith('fallback_')) {
-                toRemove.push(child);
-              }
-            });
-            toRemove.forEach(child => group.remove(child));
-            
-            group.add(model);
-            console.log(`✅ 真实模型加载成功: ${m.name}`);
-          },
-          undefined,
-          (error) => {
-            console.warn(`⚠️ 模型 ${m.name} 加载失败，保留备用几何体:`, error);
-          }
-        );
+      devicePositions.forEach((pos, index) => {
+        const geometry = new THREE.SphereGeometry(0.15, 16, 16);
+        const color = pos.status === 'error' ? 0xff4444 : pos.status === 'warning' ? 0xffaa00 : 0x44ff44;
+        const material = new THREE.MeshBasicMaterial({ color });
+        const sphere = new THREE.Mesh(geometry, material);
+        sphere.position.set(pos.x, pos.y, pos.z);
+        sphere.name = `status-point-${index}`;
+        scene.add(sphere);
+        statusPoints.push(sphere);
       });
-
-      // --- 侧边栏和状态面板 ---
-      const machineListDiv = document.getElementById('machineList');
-      const statusContentDiv = document.getElementById('statusContent');
-      let currentActiveMachineId: number | null = null;
-
-      function updateSidebarAndStatus() {
-        if (!statusContentDiv || !machineListDiv) return;
-
-        statusContentDiv.innerHTML = machineModels.map(m => {
-          const machineData = machines.find(md => md.id === m.id);
-          return `<p>🔧 ${m.name}: <span style="color:${machineData?.statusColor}">${machineData?.status}</span></p>`;
-        }).join('');
-
-        machineListDiv.innerHTML = '';
-        machines.forEach(m => {
-          const item = document.createElement('div');
-          item.className = 'machine-item';
-          if (currentActiveMachineId === m.id) item.classList.add('active');
-          item.innerHTML = `
-            <div class="machine-icon">⚙️</div>
-            <div class="machine-info">
-              <div class="machine-name">${m.name}</div>
-              <span class="machine-status" style="background:${m.statusColor}">${m.status}</span>
-            </div>
-          `;
-          item.onclick = (e: any) => {
-            e.stopPropagation();
-            focusOnMachineById(m.id);
-            document.getElementById('machineSidebar')?.classList.remove('open');
-          };
-          machineListDiv.appendChild(item);
-        });
-      }
-
-      // 模拟状态变化
-      function simulateStatusChange() {
-        machines.forEach(m => {
-          const r = Math.random();
-          if (r < 0.7) { m.status = "运行中"; m.statusColor = "#00aa55"; }
-          else if (r < 0.85) { m.status = "待机"; m.statusColor = "#ffaa33"; }
-          else { m.status = "维护中"; m.statusColor = "#aa3333"; }
-
-          const model = machineModels.find(mm => mm.id === m.id);
-          if (model) {
-            const lampMat = model.lamp.material;
-            if (m.status === "运行中") {
-              lampMat.color.setHex(0x00ff88);
-              lampMat.emissive.setHex(0x00aa44);
-            } else if (m.status === "待机") {
-              lampMat.color.setHex(0xffaa33);
-              lampMat.emissive.setHex(0x331100);
-            } else {
-              lampMat.color.setHex(0xff3333);
-              lampMat.emissive.setHex(0x441100);
-            }
-            // 注意：label是Sprite对象，没有element属性，这里注释掉相关代码
-            // 如果需要更新标签样式，应该通过修改Sprite的material来实现
-            /*
-            const borderColor = m.status === "运行中" ? '#00ff88' : (m.status === "待机" ? '#ffaa33' : '#ff6666');
-            if (model.label && (model.label as any).element) {
-              (model.label as any).element.style.borderLeft = `3px solid ${borderColor}`;
-            }
-            */
-          }
-        });
-        updateSidebarAndStatus();
-      }
-
-      setInterval(simulateStatusChange, 4000);
-
-      // --- 相机聚焦和环绕 ---
-      let autoRotateActive = false;
-      let autoRotateInterval: any = null;
-
-      function stopAutoRotate() {
-        if (autoRotateInterval) {
-          clearInterval(autoRotateInterval);
-          autoRotateInterval = null;
-        }
-        autoRotateActive = false;
-        controls.autoRotate = false;
-      }
-
-      function startAutoRotate() {
-        stopAutoRotate();
-        autoRotateActive = true;
-        controls.autoRotate = true;
-        controls.autoRotateSpeed = 1.2;
-      }
-
-      function focusOnMachineById(machineId: number) {
-        const machine = machines.find(m => m.id === machineId);
-        if (!machine) return;
-
-        const targetPos = new THREE.Vector3(machine.x, 0.6, machine.z);
-        const currentTarget = controls.target;
-        const currentCamPos = camera.position.clone();
-
-        const direction = currentCamPos.clone().sub(currentTarget).normalize();
-        const distance = 4.2;
-        const newCamPos = targetPos.clone().add(direction.multiplyScalar(distance));
-        newCamPos.y = Math.max(2.0, currentCamPos.y);
-
-        new TWEEN.Tween(camera.position)
-          .to({ x: newCamPos.x, y: newCamPos.y, z: newCamPos.z }, 700)
-          .easing(TWEEN.Easing.Quadratic.InOut)
-          .start();
-
-        new TWEEN.Tween(controls.target)
-          .to({ x: targetPos.x, y: targetPos.y + 0.3, z: targetPos.z }, 700)
-          .easing(TWEEN.Easing.Quadratic.InOut)
-          .onComplete(() => {
-            startAutoRotate();
-          })
-          .start();
-
-        currentActiveMachineId = machine.id;
-        updateSidebarAndStatus();
-      }
-
-      // --- 鼠标点击检测 ---
-      const raycaster = new THREE.Raycaster();
-      const mouse = new THREE.Vector2();
-
-      function onCanvasClick(event: MouseEvent) {
-        const rect = renderer.domElement.getBoundingClientRect();
-        mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-        mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-        raycaster.setFromCamera(mouse, camera);
-        const clickableObjects: any[] = [];
-        machineModels.forEach(m => {
-          m.group.children.forEach((child: THREE.Object3D) => clickableObjects.push(child));
-          clickableObjects.push(m.group);
-        });
-
-        const intersects = raycaster.intersectObjects(clickableObjects);
-        if (intersects.length > 0) {
-          let hit = intersects[0].object;
-          while (hit.parent && !machineModels.find(m => m.group === hit)) {
-            hit = hit.parent;
-          }
-          const foundModel = machineModels.find(m => m.group === hit);
-          if (foundModel) {
-            focusOnMachineById(foundModel.id);
-          }
-        }
-      }
-
-      renderer.domElement.addEventListener('click', onCanvasClick);
-
-      controls.addEventListener('start', () => {
-        if (autoRotateActive) stopAutoRotate();
-      });
-
-      // --- 侧边栏交互 ---
-      const toggleBtn = document.getElementById('toggleBtn');
-      const machineSidebar = document.getElementById('machineSidebar');
-      const closeBtn = document.getElementById('closeBtn');
-
-      toggleBtn?.addEventListener('click', (e: any) => {
-        e.stopPropagation();
-        machineSidebar?.classList.toggle('open');
-      });
-
-      closeBtn?.addEventListener('click', () => {
-        machineSidebar?.classList.remove('open');
-      });
-
-      document.addEventListener('click', (e: any) => {
-        if (machineSidebar && !machineSidebar.contains(e.target) && toggleBtn && !toggleBtn.contains(e.target) && machineSidebar.classList.contains('open')) {
-          machineSidebar.classList.remove('open');
-        }
-      });
-
-      machineSidebar?.addEventListener('mouseleave', () => {
-        setTimeout(() => {
-          if (machineSidebar && !machineSidebar.matches(':hover') && machineSidebar.classList.contains('open') && toggleBtn && !toggleBtn.matches(':hover')) {
-            machineSidebar.classList.remove('open');
-          }
-        }, 300);
-      });
-
-      // --- 漂浮粒子 ---
-      const starGeometry = new THREE.BufferGeometry();
-      const starCount = 600;
-      const starPositions = new Float32Array(starCount * 3);
-      for (let i = 0; i < starCount; i++) {
-        starPositions[i * 3] = (Math.random() - 0.5) * 160;
-        starPositions[i * 3 + 1] = (Math.random() - 0.5) * 40 + 5;
-        starPositions[i * 3 + 2] = (Math.random() - 0.5) * 80 - 30;
-      }
-      starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-      const starMaterial = new THREE.PointsMaterial({
-        color: 0x88aaff,
-        size: 0.06,
-        transparent: true,
-        opacity: 0.5,
-        fog: true,
-        depthWrite: false,
-      });
-      const stars = new THREE.Points(starGeometry, starMaterial);
-      stars.renderOrder = 1;
-      scene.add(stars);
-
-      function animateStars() {
-        stars.rotation.y += 0.0004;
-        stars.rotation.x += 0.0002;
-        requestAnimationFrame(animateStars);
-      }
-      animateStars();
-
-      // --- 初始化 ---
-      updateSidebarAndStatus();
 
       // --- 动画循环 ---
+      let animationId: number;
+      let time = 0;
+
       function animate() {
-        requestAnimationFrame(animate);
-        TWEEN.update();
+        animationId = requestAnimationFrame(animate);
+        time += 0.016;
+
+        // 更新状态点闪烁
+        statusPoints.forEach((point, i) => {
+          const scale = 1 + Math.sin(time * 3 + i) * 0.2;
+          point.scale.set(scale, scale, scale);
+        });
+
+        // 更新TWEEN动画
+        TWEEN?.update();
+
+        // 更新控制器
         controls.update();
+
+        // 渲染场景
         renderer.render(scene, camera);
-        // labelRenderer.render(scene, camera); // 不再使用
       }
+
       animate();
 
-      // --- 响应窗口大小变化 ---
+      // --- 窗口大小调整 ---
       function handleResize() {
-        const width = containerRef.current?.clientWidth || window.innerWidth;
-        const height = containerRef.current?.clientHeight || window.innerHeight;
-        camera.aspect = width / height;
+        if (!containerRef.current) return;
+        const newWidth = containerRef.current.clientWidth || window.innerWidth;
+        const newHeight = containerRef.current.clientHeight || window.innerHeight;
+        
+        camera.aspect = newWidth / newHeight;
         camera.updateProjectionMatrix();
-        renderer.setSize(width, height);
-        // labelRenderer.setSize(width, height); // 不再使用
-      }
-      window.addEventListener('resize', handleResize);
-      
-      // 标记为已初始化
-      if (containerRef.current) {
-        containerRef.current.dataset.initialized = 'true';
+        renderer.setSize(newWidth, newHeight);
       }
 
-      // 清理函数
+      window.addEventListener('resize', handleResize);
+
+      // --- 标记已初始化 ---
+      containerRef.current.dataset.initialized = 'true';
+
+      // --- 清理函数 ---
       return () => {
-        // 移除初始化标记
-        if (containerRef.current) {
-          delete containerRef.current.dataset.initialized;
-        }
-        
         window.removeEventListener('resize', handleResize);
-        renderer.domElement.removeEventListener('click', onCanvasClick);
+        cancelAnimationFrame(animationId);
         
-        // 清理所有标签
-        machineModels.forEach(m => {
-          if (m.label) {
-            // 从场景中移除
-            if (m.label.parent) {
-              m.label.parent.remove(m.label);
-            }
-            // 清理DOM元素
-            if (m.label.element && m.label.element.parentNode) {
-              m.label.element.parentNode.removeChild(m.label.element);
-            }
-          }
-        });
-        
-        // 清理场景中的所有机床模型
-        machineModels.forEach(m => {
-          if (m.group && m.group.parent) {
-            m.group.parent.remove(m.group);
-          }
-        });
-        
-        // 清理场景中的天空球
-        const skySphere = scene.getObjectByName('PanoramaSkySphere');
-        if (skySphere) {
-          scene.remove(skySphere);
-        }
-        
-        // 清理渲染器
+        // 清理场景
         if (containerRef.current && renderer.domElement) {
           containerRef.current.removeChild(renderer.domElement);
         }
-        // if (containerRef.current && labelRenderer.domElement) {
-        //   containerRef.current.removeChild(labelRenderer.domElement);
-        // }
         
-        // 释放资源
+        // 清理Three.js资源
         renderer.dispose();
-        // labelRenderer没有dispose方法，直接移除DOM元素即可
-        // if (containerRef.current && labelRenderer.domElement) {
-        //   containerRef.current.removeChild(labelRenderer.domElement);
-        // }
+        skySphereGeo.dispose();
+        skySphereMat.dispose();
+        
+        // 清理模型
+        if (workshopModel) {
+          workshopModel.traverse((child) => {
+            if ((child as THREE.Mesh).geometry) {
+              (child as THREE.Mesh).geometry.dispose();
+            }
+            // ★ [fix] 处理material可能是数组的情况
+            const materials = (child as THREE.Mesh).material;
+            if (Array.isArray(materials)) {
+              materials.forEach(m => m.dispose?.());
+            } else if (materials instanceof THREE.Material) {
+              materials.dispose?.();
+            }
+          });
+        }
+        
+        // 清理状态点
+        statusPoints.forEach(point => {
+          point.geometry.dispose();
+          const mat = point.material as THREE.Material;
+          mat.dispose?.();
+        });
+        
+        console.log('🗑️ 3D车间场景已清理');
       };
     };
 
-    loadThreeJS();
-  }, []); // 空依赖数组，只在组件挂载时初始化一次
+    loadThreeJS().catch(console.error);
+  }, []);
 
   return (
-    <div ref={containerRef} className="workshop-3d-container">
-      {/* 全景图加载提示 */}
-      <div className="panorama-hint" id="panoramaHint">
-        🌐 360°全景背景加载中... | 拖拽旋转查看全景
+    <div
+      ref={containerRef}
+      className="workshop-3d-container"
+      style={{
+        width: '100%',
+        height: '100%',
+        minHeight: '500px',
+        position: 'relative',
+      }}
+    >
+      {/* 加载提示 */}
+      <div className="workshop-loading-overlay">
+        <div className="loading-spinner"></div>
+        <span>加载3D场景中...</span>
       </div>
       
-      {/* 侧边栏切换按钮 */}
-      <div className="floating-toggle" id="toggleBtn">
-        <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" /></svg>
-      </div>
-
-      {/* 右侧侧边栏 */}
-      <div className="machine-sidebar" id="machineSidebar">
-        <div className="sidebar-header">
-          <h3>🔧 机床列表</h3>
-          <button className="close-sidebar" id="closeBtn">×</button>
-        </div>
-        <div className="machine-list" id="machineList"></div>
-      </div>
-
-      {/* 实时数据面板 */}
-      <div className="data-panel" id="dataPanel">
-        <h4>📊 实时设备状态</h4>
-        <div id="statusContent">加载中...</div>
-      </div>
-
       {/* 操作提示 */}
-      <div className="controls-hint">
-        🖱️ 鼠标拖拽旋转 | 右键平移 | 滚动缩放<br />
-        ✨ 点击任意机床模型或列表项，自动聚焦并360°环绕<br />
-        🌐 拖拽旋转查看360°全景背景
+      <div className="workshop-controls-hint">
+        <span>🖱️ 左键旋转 | 滚轮缩放 | 右键平移</span>
       </div>
     </div>
   );
 }
 
+export { Workshop3D };
 export default Workshop3D;

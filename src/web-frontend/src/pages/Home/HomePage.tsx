@@ -373,51 +373,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
           </div>
         </div>
         
-        {/* 左侧快捷操作栏 - 垂直布局，交互时隐藏 */}
-        <div className={`bottom-action-bar ${isInteracting ? 'hidden' : ''}`}>
-          {/* 主要功能组 */}
-          <div className="action-bar-group">
-            <button 
-              className="action-btn-primary"
-              onClick={() => onNavigate?.('upload')}
-            >
-              <span>🚀</span> {t.viewer.startModeling}
-            </button>
-            <button 
-              className="action-btn-secondary"
-              onClick={() => onNavigate?.('official-editor')}
-            >
-              <span>🔧</span> {t.viewer.openEditor}
-            </button>
-            <button 
-              className="action-btn-secondary"
-              onClick={() => onNavigate?.('gallery')}
-            >
-              <span>🖼️</span> {t.viewer.browseGallery}
-            </button>
-          </div>
-          
-          <div className="action-bar-divider" />
-          
-          {/* 次要功能组 */}
-          <div className="action-bar-group">
-
-            <button 
-              className="action-btn-tertiary book-btn"
-              onClick={() => onNavigate?.('book')}
-              style={{ background: 'linear-gradient(135deg, rgba(240, 147, 251, 0.25) 0%, rgba(245, 87, 108, 0.25) 100%)', borderColor: 'rgba(240, 147, 251, 0.3)' }}
-            >
-              <span>📚</span> {isZh ? '3D翻页书' : '3D Book'}
-            </button>
-            <button 
-              className="action-btn-tertiary book-gallery-btn"
-              onClick={() => onNavigate?.('book-gallery')}
-              style={{ background: 'linear-gradient(135deg, rgba(102, 126, 234, 0.25) 0%, rgba(118, 75, 162, 0.25) 100%)', borderColor: 'rgba(102, 126, 234, 0.3)' }}
-            >
-              <span>📖</span> {isZh ? '书籍画廊' : 'Book Gallery'}
-            </button>
-          </div>
-        </div>
+        {/* 左侧快捷操作栏 - 已隐藏（用户要求移除） */}
         
         </>
         )}
