@@ -518,13 +518,23 @@ async def import_to_model_list(
         }
 
     file_size = _Path(ply_path).stat().st_size
+    # 将本地绝对路径转为前端可访问的 /static-models/ URL
+    ply_abs = _Path(ply_path).resolve()
+    models_root = _Path(__file__).resolve().parent.parent.parent.parent / "models"
+    try:
+        relative_path = ply_abs.relative_to(models_root)
+        model_url = f"/static-models/{relative_path.as_posix()}"
+    except ValueError:
+        # 如果路径不在 models 目录下，保留原路径
+        model_url = ply_path
+
     new_model = Model3D(
         id=str(_uuid.uuid4()),
         name=task.title or task.model_id,
         description=f"从 SuperSplat 导入: {task.model_id}",
         category="other",
         status="pending",
-        model_url=ply_path,
+        model_url=model_url,
         format="ply",
         file_size=file_size,
         polygon_count=task.gaussian_count,

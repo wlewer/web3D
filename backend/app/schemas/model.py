@@ -2,7 +2,7 @@
 Web3D Backend - 3D模型Schema
 3D Model request/response schemas
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -123,9 +123,39 @@ class ModelResponse(ModelBase):
     show_in_gallery: bool = False
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
-    
+
     class Config:
         from_attributes = True
+
+    @staticmethod
+    def _fix_model_url(url: str) -> str:
+        """将本地绝对路径转为 /static-models/ URL 路径"""
+        if not url or url.startswith('/') or url.startswith('http'):
+            return url
+        from pathlib import Path
+        try:
+            url_path = Path(url).resolve()
+            parts = url_path.parts
+            models_idx = parts.index('models')
+            url_parts = parts[models_idx + 1:]
+            return '/static-models/' + '/'.join(url_parts).replace('\\', '/')
+        except (ValueError, IndexError):
+            return url
+
+    @model_validator(mode='before')
+    @classmethod
+    def convert_paths(cls, data):
+        """自动修复 model_url 路径（支持 ORM 对象和 dict 两种输入）"""
+        if isinstance(data, dict):
+            if 'model_url' in data:
+                data['model_url'] = cls._fix_model_url(data['model_url'])
+        else:
+            # ORM 对象 → 直接修改属性
+            url = getattr(data, 'model_url', '')
+            fixed = cls._fix_model_url(url)
+            if fixed != url:
+                data.model_url = fixed
+        return data
 
 
 class ModelListResponse(BaseModel):

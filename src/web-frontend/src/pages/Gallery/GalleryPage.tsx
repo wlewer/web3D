@@ -33,7 +33,7 @@ const CATEGORY_ICONS: Record<string, string> = {
 };
 
 export function GalleryPage() {
-  const { t, language } = useTranslation();
+  const { language } = useTranslation();
   const isZh = language === 'zh-CN';
 
   // 布局配置状态
