@@ -12,10 +12,15 @@ export interface GalleryModelItem {
   category: string;
   format: string;
   model_url: string;
+  stream_url?: string;  // 流式渲染URL（优先使用）
+  has_streaming?: boolean;  // 磁盘上是否有 meta.json+.webp 流式渲染文件
+  camera_params?: string;  // 保存的镜头参数JSON
   thumbnail_url?: string;
   tags?: string[];
   file_size: number;
   created_at: string;
+  likes_count?: number;
+  views_count?: number;
 }
 
 export interface GalleryListResponse {
