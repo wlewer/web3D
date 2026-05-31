@@ -65,6 +65,11 @@ export function SuperSplatGalleryPage() {
   const thumbUrl = (m: GalleryModelItem) => {
     const tid = m.id?.slice(0, 8);
     if (!tid) return null;
+    // 检查后端是否返回预览图标志
+    if ((m as any).has_preview || (m as any).thumbnail_url) {
+      return (m as any).thumbnail_url || `/static/previews/${tid}.webp`;
+    }
+    // 尝试默认路径，但未就绪时显示备用图标
     return `/static/previews/${tid}.webp`;
   };
 
@@ -111,14 +116,17 @@ export function SuperSplatGalleryPage() {
         <div className="sg-grid-webp">
           {pageItems.map(model => (
             <div key={model.id} className="sg-card-webp" onClick={() => setPreviewModel(model)}>
-              <div className="sg-card-img-wrap">
+                <div className="sg-card-img-wrap">
                 <img
                   src={thumbUrl(model)}
                   alt={model.name}
                   loading="lazy"
                   onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; (e.currentTarget.parentElement!.querySelector('.sg-fallback') as HTMLElement).style.display = 'flex'; }}
                 />
-                <div className="sg-fallback" style={{ display: 'none', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', fontSize: 48, opacity: 0.3 }}>?</div>
+                <div className="sg-fallback" style={{ display: 'none', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', flexDirection:'column', background: 'rgba(30,30,60,0.6)' }}>
+                  <span style={{fontSize:32,opacity:0.5}}>🧊</span>
+                  <span style={{fontSize:11,opacity:0.35,marginTop:4}}>{model.format?.toUpperCase() || '3D'}</span>
+                </div>
                 <span className="sg-format-badge">{model.format?.toUpperCase()}</span>
               </div>
               <div className="sg-card-webp-info">
