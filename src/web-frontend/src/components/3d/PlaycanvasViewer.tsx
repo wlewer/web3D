@@ -96,29 +96,31 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     return url;
   })();
 
-  // ★ 自动居中（双重保证：postMessage 监听 + 强制轮询）
+  // ★ 自动居中（三重保证：postMessage 监听 + 强制轮询 + 长延时兜底）
   useEffect(() => {
     let cancelled = false;
     const t = timersRef;
 
-    // 1) 监听 viewer-loaded 消息，收到后立即发送 frame
+    // 1) 监听 viewer-loaded 消息，收到后发送重置+frame
     const handler = (event: MessageEvent) => {
       if (cancelled) return;
       if (event.data === 'viewer-loaded') {
-        // 立即 frame + 延迟重试（确保模型已加载完）
-        frame();
-        setTimeout(frame, 200);
-        setTimeout(frame, 800);
-        setTimeout(frame, 2000);
+        // viewer-loaded 在 GSplat 加载完成前发出，所以需要延迟重试
+        [0, 500, 1500, 4000].forEach(d => {
+          t.current.push(setTimeout(() => {
+            if (!cancelled) frame();
+          }, d));
+        });
         onReady?.();
       }
     };
     window.addEventListener('message', handler);
 
-    // 2) ★ 强制轮询 frame（无论有没有收到 viewer-loaded）
-    //    viewer v1.26.0 在 content 加载完成后会自动居中，
-    //    但需要 frame 命令触发。前几次可能会失效，多次重试确保生效。
-    const FORCE_FRAMES = [300, 600, 1200, 2500, 4000, 6000];
+    // 2) ★ 强制轮询 frame（viewer-loaded 可能被跳过）
+    //    CameraManager 在 GSplat 完全加载后才创建并注册事件
+    //    frame 必须到达 CameraManager 创建 + 模型 bounding box 就绪后才能生效
+    //    本地加载约 200-500ms，大文件或慢网络可能需要 5-10s
+    const FORCE_FRAMES = [600, 1200, 2500, 4000, 6000, 10000, 15000];
     FORCE_FRAMES.forEach(delay => {
       t.current.push(setTimeout(() => {
         if (!cancelled) frame();
