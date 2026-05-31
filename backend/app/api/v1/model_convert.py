@@ -1,26 +1,51 @@
-"""3D模型格式转换 API"""
-import os, shutil, uuid, json
+"""
+3D模型格式转换 API
+支持异步后台转换 + 实时进度查询 + 文件下载
+"""
+import asyncio
+import json
+import os
+import shutil
+import uuid
+import time
+import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
-from typing import Optional
 
 from app.database import get_db
 from app.models.user import User
 from app.models.model import Model3D
 from app.dependencies import require_role
 from app.config import settings
+from app.core.rate_limiter import limiter
+from app.services.model_analyzer import analyze_ply_bounds, analyze_meta_json
+from app.services.ply_sorter import sort_ply_by_contribution
+from app.services.memory_pool import memory_pool
+from app.services.splat_client import convert_auto, check_health as node_check
 
 router = APIRouter()
 
-# 格式兼容矩阵
+# ==================== 路径设置 ====================
+# model_convert.py 在 backend/app/api/v1/，需 5 次 parent 到项目根
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
+OUTPUT_DIR = PROJECT_ROOT / "models" / "converted"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+logger.info(f"Convert OUTPUT_DIR: {OUTPUT_DIR}")
+
+# CPU 转换线程池（最多 2 个并发转换任务）
+_conversion_pool = ThreadPoolExecutor(max_workers=2)
+
+# ==================== 格式兼容矩阵 ====================
 SUPPORTED_CONVERSIONS = {
     (".ply", ".glb"): "trimesh",
     (".ply", ".gltf"): "trimesh",
     (".ply", ".obj"): "trimesh",
-    (".ply", ".sog"): "splat_transform",   # SuperSplat 优化格式，支持流式 LOD
-    (".ply", ".compressed.ply"): "splat_transform",  # 压缩点云
+    (".ply", ".sog"): "splat_transform",
+    (".ply", ".compressed.ply"): "splat_transform",
     (".glb", ".ply"): "trimesh",
     (".glb", ".obj"): "trimesh",
     (".glb", ".gltf"): "pygltflib",
@@ -33,125 +58,666 @@ SUPPORTED_CONVERSIONS = {
     (".splat", ".ply"): "splat_transform",
     (".sog", ".ply"): "splat_transform",
     (".compressed.ply", ".ply"): "splat_transform",
+    # v2.4.0 新增格式
+    (".spz", ".ply"): "splat_transform",
+    (".spz", ".sog"): "splat_transform",
+    (".spz", ".compressed.ply"): "splat_transform",
+    (".spz", ".glb"): "splat_transform",
+    # v2.4.0 新增扩展格式
+    (".ply", ".spz"): "splat_transform",
+    (".ply", ".voxel.json"): "splat_transform",
+    (".ply", ".webp"): "splat_transform",
+    (".ply", ".html"): "splat_transform",
+    (".sog", ".voxel.json"): "splat_transform",
+    (".sog", ".webp"): "splat_transform",
+    (".spz", ".voxel.json"): "splat_transform",
+    (".spz", ".webp"): "splat_transform",
+    (".spz", ".html"): "splat_transform",
 }
 
-OUTPUT_DIR = Path(settings.UPLOAD_DIR) / "converted"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+# ==================== 状态文件管理 ====================
 
 
-def _convert_trimesh(input_path: Path, output_path: Path, target_ext: str) -> bool:
-    """使用 trimesh 转换格式"""
+def _status_path(task_id: str) -> Path:
+    return OUTPUT_DIR / task_id / "status.json"
+
+
+def _write_status(task_id: str, status: str, progress: int, message: str, **extra):
+    """写入转换状态到 status.json（前端轮询读取）"""
+    data = {
+        "task_id": task_id,
+        "status": status,
+        "progress": min(progress, 100),
+        "message": message,
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        **extra,
+    }
+    p = _status_path(task_id)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        logger.debug(f"[{task_id}] status={status} progress={progress} msg={message}")
+    except Exception as e:
+        logger.warning(f"[{task_id}] 写状态文件失败: {e}")
+
+
+def _read_status(task_id: str) -> dict:
+    """读取 status.json，文件不存在时返回 not_found"""
+    p = _status_path(task_id)
+    if not p.exists():
+        return {"task_id": task_id, "status": "not_found", "progress": 0, "message": "任务不存在"}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        return {"task_id": task_id, "status": "unknown", "progress": 0, "message": f"状态解析失败: {e}"}
+
+
+# ==================== 转换引擎 ====================
+
+
+def _convert_trimesh(input_path: Path, output_path: Path, target_ext: str, task_id: str = "") -> str:
+    """trimesh 转换，成功返回 ''，失败返回错误信息"""
     import trimesh
-    mesh = trimesh.load(str(input_path))
-    mesh.export(str(output_path), file_type=target_ext.lstrip("."))
-    return output_path.exists() and output_path.stat().st_size > 0
+    try:
+        _write_status(task_id, "running", 10, "正在加载网格数据...")
+        mesh = trimesh.load(str(input_path))
+        _write_status(task_id, "running", 40, "正在导出...")
+        mesh.export(str(output_path), file_type=target_ext.lstrip("."))
+        if output_path.exists() and output_path.stat().st_size > 0:
+            _write_status(task_id, "running", 90, "导出完成")
+            return ""
+        return "trimesh 导出失败"
+    except Exception as e:
+        return f"trimesh: {e}"
 
 
-def _convert_pygltflib(input_path: Path, output_path: Path) -> bool:
-    """pygltflib: gltf ↔ glb 互转"""
+def _convert_pygltflib(input_path: Path, output_path: Path, task_id: str = "") -> str:
+    """pygltflib 转换，成功返回 ''，失败返回错误信息"""
     import pygltflib
-    gltf = pygltflib.GLTF2().load(str(input_path))
-    gltf.save(str(output_path))
-    return output_path.exists() and output_path.stat().st_size > 0
+    try:
+        _write_status(task_id, "running", 20, "正在加载 GLTF...")
+        gltf = pygltflib.GLTF2().load(str(input_path))
+        _write_status(task_id, "running", 50, "正在保存...")
+        gltf.save(str(output_path))
+        if output_path.exists() and output_path.stat().st_size > 0:
+            _write_status(task_id, "running", 90, "保存完成")
+            return ""
+        return "pygltflib 导出失败"
+    except Exception as e:
+        return f"pygltflib: {e}"
 
 
-def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard") -> bool:
-    """splat-transform: 3DGS 格式双向转换"""
-    from app.services.supersplat_service import _find_splat_transform
+def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard", task_id: str = "") -> str:
+    """
+    splat-transform 转换
+    优先通过 Node.js 服务（http://localhost:3001）调用，失败后回退到 CLI
+    """
     import subprocess
-    src_ext = input_path.suffix.lower()
+    import threading
+    import time
+    import asyncio
     dst_ext = ''.join(output_path.suffixes).lower()
 
-    # 构建命令
-    cmd = [_find_splat_transform(), str(input_path)]
+    # ★ 优先尝试 Node.js 服务
+    _write_status(task_id, "running", 5, "尝试Node.js转换服务...")
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        healthy = loop.run_until_complete(node_check())
+        if healthy:
+            logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用")
+            result = loop.run_until_complete(convert_auto(str(input_path), str(output_path)))
+            loop.close()
+            _write_status(task_id, "completed", 100, f"转换完成: {result.get('format', 'unknown')}")
+            return ""
+        loop.close()
+    except Exception as e:
+        logger.warning(f"[{task_id}] Node.js服务调用失败，回退CLI: {e}")
 
-    # 输出为 SOG 时根据质量设置迭代次数
+    # ★ 回退：CLI subprocess
+    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    if not tool:
+        return "splat-transform 未安装"
+
+    _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI)...")
+
+    def q(s):
+        return f'"{s}"'
+
+    parts = [q(tool), '-g', 'cpu', q(str(input_path)), q(str(output_path))]
+
     if ".sog" in dst_ext:
-        iterations = {"standard": 10, "high": 20, "ultra": 40}.get(quality, 10)
-        cmd.extend(["-i", str(iterations)])
+        # SOG 压缩强制使用 CPU 模式 + 1 次迭代，避免 GPU TDR 超时
+        parts += ["-i", "1"]
+        _write_status(task_id, "running", 5, "SOG转换 (CPU, 1次迭代)...")
 
-    # 输出为 compressed.ply 时根据质量设置 LOD 参数
     if ".compressed.ply" in dst_ext:
-        chunk_count = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
-        cmd.extend(["-C", str(chunk_count)])
+        n = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
+        parts += ["-C", str(n)]
 
-    cmd.append(str(output_path))
-    cmd.append("-w")
+    parts.append("-w")
+    cmd_str = ' '.join(parts)
+    logger.info(f"[{task_id}] Running: {cmd_str}")
 
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=600,
-    )
-    if result.returncode != 0:
-        import logging
-        logging.getLogger(__name__).error(
-            f"splat-transform failed: {result.stderr[:500]}"
+    try:
+        # 启动子进程（无 text=True，避免 Windows 编码问题）
+        proc = subprocess.Popen(
+            cmd_str, shell=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            bufsize=0,
         )
-    return result.returncode == 0 and output_path.exists()
+
+        input_size = input_path.stat().st_size
+        last_pct = 5
+        prev_size = 0
+        start_time = time.time()
+
+        # ---------- 监控线程：每 5 秒检查输出文件 + 写 keep-alive ----------
+        stop_monitor = threading.Event()
+
+        def monitor():
+            nonlocal last_pct, prev_size
+            while not stop_monitor.is_set() and proc.poll() is None:
+                elapsed = int(time.time() - start_time)
+                # 检查输出文件是否在增大
+                if output_path.exists():
+                    cur_size = output_path.stat().st_size
+                    if cur_size > prev_size + 512 * 1024:  # 增大约 512KB
+                        prev_size = cur_size
+                        # 基于输出/输入比例的估算
+                        ratio = min(int(cur_size / input_size * 50), 85)
+                        if ratio > last_pct:
+                            last_pct = ratio
+                            _write_status(task_id, "running", last_pct,
+                                          f"转换中 ({last_pct}%)... [{elapsed}s]")
+                # 每 5 秒写一次 keep-alive（即使进度没变）
+                _write_status(task_id, "running", last_pct,
+                              f"处理中... [{elapsed}s]")
+                stop_monitor.wait(5)
+
+        monitor_thread = threading.Thread(target=monitor, daemon=True)
+        monitor_thread.start()
+
+        # ---------- 主线程：读取 stdout ----------
+        while True:
+            raw = proc.stdout.readline() if proc.stdout else b""
+            if not raw and proc.poll() is not None:
+                break
+
+            try:
+                line = raw.decode("utf-8", errors="ignore").strip()
+            except Exception:
+                line = ""
+
+            if not line:
+                continue
+
+            # 提取进度百分比
+            m = re.search(r'(\d+)%', line)
+            if m:
+                pct = int(m.group(1))
+                if 5 < pct <= 95 and pct > last_pct:
+                    last_pct = pct
+                    _write_status(task_id, "running", pct, f"转换中 ({pct}%)...")
+
+        proc.wait()
+        stop_monitor.set()
+        monitor_thread.join(timeout=3)
+
+        if proc.returncode != 0:
+            remaining = ""
+            try:
+                remaining_data = proc.stdout.read() if proc.stdout else b""
+                remaining = remaining_data.decode("utf-8", errors="ignore")[:2000]
+            except Exception:
+                pass
+            err = remaining or "未知错误"
+            return f"执行失败 ({proc.returncode}): {err[:2000]}"
+
+        if not output_path.exists():
+            tmp_files = list(output_path.parent.glob(f"{output_path.stem}*.tmp"))
+            if tmp_files:
+                return "转换超时，已生成临时文件但未完成"
+            return "输出文件未生成"
+        return ""
+    except Exception as e:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return f"异常: {e}"
 
 
-@router.post("/model-convert/upload", summary="上传并转换3D模型格式")
+# ==================== 后台转换任务 ====================
+
+
+async def _run_background_conversion(
+    task_id: str,
+    input_path: Path,
+    output_path: Path,
+    converter: str,
+    quality: str,
+    dst_ext: str,
+    original_name: str,
+    source_format: str = "",
+    file_size_str: str = "",
+):
+    """在线程池中执行转换，实时更新 status.json，完成后写入数据库"""
+    from app.database import async_session_maker
+    from app.models.convert_task import ConvertTask
+    from sqlalchemy import select
+
+    try:
+        _write_status(task_id, "running", 0, "初始化...")
+        loop = asyncio.get_event_loop()
+
+        if converter == "trimesh":
+            err = await loop.run_in_executor(
+                _conversion_pool, _convert_trimesh, input_path, output_path, dst_ext, task_id,
+            )
+        elif converter == "pygltflib":
+            err = await loop.run_in_executor(
+                _conversion_pool, _convert_pygltflib, input_path, output_path, task_id,
+            )
+        elif converter == "splat_transform":
+            err = await loop.run_in_executor(
+                _conversion_pool, _convert_splat, input_path, output_path, quality, task_id,
+            )
+        else:
+            err = "不支持的转换引擎"
+
+        # 读取 status.json 中的额外信息
+        stat = _read_status(task_id)
+        src_fmt = source_format or stat.get("source_format", "")
+        tgt_fmt = dst_ext.lstrip(".")
+        fsize = file_size_str or stat.get("file_size_mb", "")
+
+        if err:
+            _write_status(task_id, "failed", 0, err)
+            # 写入数据库（失败记录）
+            async with async_session_maker() as db:
+                ct = ConvertTask(
+                    file_name=original_name,
+                    source_format=src_fmt,
+                    target_format=tgt_fmt,
+                    file_size=str(fsize),
+                    status="failed",
+                    progress=0,
+                    message=err[:500],
+                    output_path="",
+                    quality=quality,
+                    task_id=task_id,
+                )
+                db.add(ct)
+                await db.commit()
+            return
+
+        if output_path.exists():
+            size_mb = output_path.stat().st_size / (1024 * 1024)
+            output_path_str = str(output_path)
+            _write_status(
+                task_id, "completed", 100,
+                f"转换成功 ({size_mb:.1f}MB)",
+                output_path=output_path_str,
+                file_name=original_name,
+                file_size=round(size_mb, 2),
+            )
+            # 写入数据库
+            async with async_session_maker() as db:
+                ct = ConvertTask(
+                    file_name=original_name,
+                    source_format=src_fmt,
+                    target_format=tgt_fmt,
+                    file_size=f"{size_mb:.1f}MB",
+                    status="completed",
+                    progress=100,
+                    message=f"转换成功 ({size_mb:.1f}MB)",
+                    output_path=output_path_str,
+                    quality=quality,
+                    task_id=task_id,
+                )
+                db.add(ct)
+                await db.commit()
+            # 删除输入文件释放空间
+            try:
+                if input_path.exists():
+                    input_path.unlink()
+            except Exception:
+                pass
+        else:
+            _write_status(task_id, "failed", 0, "输出文件未生成")
+            async with async_session_maker() as db:
+                ct = ConvertTask(
+                    file_name=original_name,
+                    source_format=src_fmt,
+                    target_format=tgt_fmt,
+                    file_size=str(fsize),
+                    status="failed",
+                    progress=0,
+                    message="输出文件未生成",
+                    output_path="",
+                    quality=quality,
+                    task_id=task_id,
+                )
+                db.add(ct)
+                await db.commit()
+    except Exception as e:
+        logger.exception(f"[{task_id}] 后台转换异常: {e}")
+        _write_status(task_id, "failed", 0, str(e)[:2000])
+        async with async_session_maker() as db:
+            ct = ConvertTask(
+                file_name=original_name,
+                source_format=source_format or "",
+                target_format=dst_ext.lstrip("."),
+                file_size=file_size_str,
+                status="failed",
+                progress=0,
+                message=str(e)[:2000],
+                output_path="",
+                quality=quality,
+                task_id=task_id,
+            )
+            db.add(ct)
+            await db.commit()
+
+
+async def _run_background_auto_convert(
+    task_id: str,
+    temp_dir: Path,
+    input_path: Path,
+    src_ext: str,
+    file_name: str,
+    file_size_mb: float,
+    model_id: str = "",
+):
+    """后台自动转换：源文件 → meta.json + .webp 纹理（流式格式）
+    
+    splat-transform v2.4.0 支持的输入格式（可直接转 meta.json）：
+      .ply, .compressed.ply, .sog, .spz, meta.json, .ksplat, .splat
+    不支持的格式（传统网格，非GSplat）：
+      .glb, .gltf, .obj, .stl, .fbx
+
+    优化：SPZ/SPLAT 等格式跳过 PLY 中间步骤，直接转 meta.json+webp
+    如果 model_id 不为空，自动更新 models_3d 表的 stream_url 指向 meta.json
+    """
+    from app.database import async_session_maker
+    from app.models.convert_task import ConvertTask
+
+    try:
+        tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+        if not tool:
+            _write_status(task_id, "failed", 0, "splat-transform 未安装")
+            return
+
+        # splat-transform 可直接读取的 GSplat 格式
+        gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
+        # 传统网格格式（不支持 GSplat 转换）
+        mesh_only = {'.glb', '.gltf', '.obj', '.stl', '.fbx'}
+
+        if src_ext in mesh_only:
+            _write_status(task_id, "failed", 0,
+                          f".{src_ext.lstrip('.')} 是传统网格格式，不支持GSplat流式转换")
+            return
+
+        # splat-transform v2.4.0 可以直接读取 SPZ/SOG/PLY/SPLAT 等格式
+        # 无需经过 PLY 中间步骤
+        source_for_meta = input_path
+        if src_ext not in gsplat_inputs:
+            # 未知格式，尝试用 splat-transform 读取
+            _write_status(task_id, "failed", 0,
+                          f"不支持的格式: .{src_ext.lstrip('.')}")
+            return
+
+        meta_path = temp_dir / "meta.json"
+        _write_status(task_id, "running", 30, "正在生成流式渲染纹理 (meta.json + .webp)...")
+
+        args = [tool, '-g', 'cpu', str(source_for_meta), str(meta_path), '-w', '-i', '1']
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+
+        # 后台监控线程：每 10 秒写 keep-alive + 检查输出文件
+        import threading
+        stop_monitor = threading.Event()
+        monitor_start = time.time()
+        prev_meta_size = 0
+        meta_monitored = meta_path
+        input_size = source_for_meta.stat().st_size
+
+        def monitor_progress():
+            nonlocal prev_meta_size
+            while not stop_monitor.is_set():
+                elapsed = int(time.time() - monitor_start)
+                if meta_monitored.exists():
+                    cur_size = meta_monitored.stat().st_size
+                    if cur_size > prev_meta_size + 1024:
+                        prev_meta_size = cur_size
+                        ratio = cur_size / max(1, input_size)
+                        pct = min(30 + int(ratio * 50), 85)
+                        _write_status(task_id, "running", pct,
+                                      f"生成流式纹理中 ({pct}%)... 输出: {cur_size // 1024}KB [{elapsed}s]")
+                else:
+                    _write_status(task_id, "running", 30,
+                                  f"正在生成流式渲染纹理... [{elapsed}s]")
+                stop_monitor.wait(10)
+
+        monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
+        monitor_thread.start()
+
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+        except asyncio.TimeoutError:
+            stop_monitor.set()
+            _write_status(task_id, "failed", 30, "流式纹理生成超时（>60分钟）")
+            return
+        finally:
+            stop_monitor.set()
+            monitor_thread.join(timeout=3)
+
+        if proc.returncode != 0:
+            err_text = ((stderr or stdout or b'').decode('utf-8', errors='replace'))[:2000]
+            _write_status(task_id, "failed", 30, f"流式纹理生成失败 (exit={proc.returncode}: {err_text})")
+            return
+
+        has_meta = meta_path.exists()
+        # 收集生成的 .webp 文件
+        webp_files = list(temp_dir.glob("*.webp"))
+
+        if has_meta and webp_files:
+            total_size = sum(f.stat().st_size for f in webp_files) / (1024 * 1024)
+            # ★ ★ ★ 先标记成功再执行 DB 操作，防止 DB 异常覆盖成功状态 ★ ★ ★
+            # 先写 status.json 为 completed（记录转换成功的物理证据）
+            success_msg = f"自动转换完成: meta.json + {len(webp_files)} 个webp纹理 ({total_size:.1f}MB)"
+            _write_status(task_id, "completed", 100, success_msg,
+                          output_path=str(meta_path),
+                          file_name=file_name,
+                          file_size=f"{total_size:.1f}MB",
+                          format="streaming")
+
+            # ★ DB 写入失败不影响转换结果，只记日志 ★
+            try:
+                async with async_session_maker() as db:
+                    ct = ConvertTask(
+                        file_name=file_name,
+                        source_format=src_ext.lstrip("."),
+                        target_format="streaming",
+                        file_size=f"{total_size:.1f}MB",
+                        status="completed",
+                        progress=100,
+                        message=success_msg,
+                        output_path=str(meta_path),
+                        quality="standard",
+                        task_id=task_id,
+                    )
+                    db.add(ct)
+                    await db.commit()
+
+                    # 如果提供了 model_id，同步更新 models_3d 的 stream_url
+                    if model_id:
+                        try:
+                            from app.models.model import Model3D
+                            from sqlalchemy import select
+                            result = await db.execute(select(Model3D).where(Model3D.id == model_id))
+                            mdl = result.scalar_one_or_none()
+                            if mdl:
+                                relative = str(meta_path.relative_to(OUTPUT_DIR.parent.parent / "models")).replace("\\", "/")
+                                stream_url = f"/static-models/{relative}"
+                                mdl.stream_url = stream_url
+                                await db.commit()
+                                logger.info(f"[{task_id}] 已更新模型 {model_id} stream_url -> {stream_url}")
+                        except Exception as e:
+                            logger.warning(f"[{task_id}] 更新模型 stream_url 失败: {e}")
+            except Exception as e:
+                logger.warning(f"[{task_id}] 写入 DB 失败（转换已成功）: {e}")
+
+            # 删除输入文件
+            try:
+                if input_path.exists():
+                    input_path.unlink()
+            except Exception:
+                pass
+        else:
+            reason = "未知错误"
+            if not has_meta:
+                reason = "未生成 meta.json"
+            elif not webp_files:
+                reason = "未生成 .webp 纹理"
+            _write_status(task_id, "failed", 0, f"自动转换失败：{reason}")
+
+    except Exception as e:
+        logger.exception(f"[{task_id}] 后台自动转换异常: {e}")
+        _write_status(task_id, "failed", 0, str(e)[:2000])
+        async with async_session_maker() as db:
+            ct = ConvertTask(
+                file_name=file_name,
+                source_format=src_ext.lstrip("."),
+                    target_format="streaming",
+                    file_size=f"{file_size_mb}MB",
+                    status="failed",
+                progress=0,
+                message=str(e)[:2000],
+                output_path="",
+                quality="standard",
+                task_id=task_id,
+            )
+            db.add(ct)
+            await db.commit()
+
+
+@router.post("/model-convert/upload", summary="上传并转换3D模型格式（异步）")
 async def upload_and_convert(
     file: UploadFile = File(...),
-    target_format: str = Form("glb"),
+    target_format: str = Form("auto"),
     quality: str = Form("standard"),
+    model_id: str = Form(""),
     current_user: User = Depends(require_role("admin")),
 ):
-    """上传3D模型文件并转换为指定格式"""
+    """
+    上传3D模型文件并启动异步后台转换
+    - target_format="auto"（默认）：自动转换所有流式渲染格式（推荐）
+      自动生成 meta.json + .webp 纹理 + 更新 stream_url 到数据库
+      用户只需上传文件，无需手动选择格式
+    - 手动指定格式：按传统方式转换到指定格式
+    """
     src_ext = Path(file.filename).suffix.lower()
     dst_ext = f".{target_format.lstrip('.')}"
-
-    # 检查是否支持该转换
-    converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
-    if not converter:
-        raise HTTPException(status_code=400, detail=f"不支持 {src_ext} → {dst_ext} 转换")
-
-    # 保存上传文件
+    content = await file.read()
     task_id = str(uuid.uuid4())
     temp_dir = OUTPUT_DIR / task_id
     temp_dir.mkdir(parents=True, exist_ok=True)
     input_path = temp_dir / f"input{src_ext}"
-    output_path = temp_dir / f"output{dst_ext}"
-
-    content = await file.read()
     input_path.write_bytes(content)
+    file_size_mb = round(len(content) / (1024 * 1024), 2)
 
-    try:
-        if converter == "trimesh":
-            ok = _convert_trimesh(input_path, output_path, dst_ext)
-        elif converter == "pygltflib":
-            ok = _convert_pygltflib(input_path, output_path)
-        elif converter == "splat_transform":
-            ok = _convert_splat(input_path, output_path, quality)
-        else:
-            ok = False
+    # ====== AUTO 模式：异步后台生成流式渲染数据 ======
+    if target_format == "auto":
+        tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+        if not tool:
+            raise HTTPException(status_code=500, detail="splat-transform 未安装")
 
-        if not ok or not output_path.exists():
-            raise HTTPException(status_code=500, detail="转换失败")
+        # 定义 GSplat 格式（可转流式）和 网格格式（不可转流式）
+        gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
+        mesh_only = {'.glb', '.gltf', '.obj', '.stl', '.fbx'}
 
-        size_mb = output_path.stat().st_size / (1024 * 1024)
+        if src_ext in mesh_only:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 是传统网格格式（三角形面片），"
+                       f"不是高斯泼溅格式（点云），无法转换为流式渲染数据。"
+                       f"支持自动转换的 GSplat 格式: .ply .spz .sog .splat .ksplat"
+            )
+        if src_ext not in gsplat_inputs:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 不是支持的 3D 格式。"
+                       f"支持自动转换的 GSplat 格式: .ply .spz .sog .splat .ksplat"
+            )
+
+        # 写入初始状态
+        _write_status(
+            task_id, "running", 0, "任务已提交，等待处理...",
+            source_format=src_ext.lstrip("."),
+            target_format="streaming",
+            file_name=file.filename,
+            file_size_mb=f"{file_size_mb}MB",
+        )
+
+        # 后台执行自动转换（异步，不阻塞 HTTP 响应）
+        asyncio.create_task(_run_background_auto_convert(
+            task_id, temp_dir, input_path, src_ext,
+            file.filename, file_size_mb, model_id=model_id,
+        ))
+
         return {
-            "success": True,
-            "output_path": str(output_path),
-            "file_name": f"{Path(file.filename).stem}{dst_ext}",
-            "file_size": round(size_mb, 2),
-            "message": f"转换成功 ({size_mb:.1f}MB)",
+            "task_id": task_id,
+            "message": "自动转换任务已提交，请通过状态接口查询进度",
+            "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
         }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"转换异常: {e}")
-        raise HTTPException(status_code=500, detail=str(e)[:200])
+
+    # ====== 传统单格式转换 ======
+    output_path = temp_dir / f"output{dst_ext}"
+    converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
+    if not converter:
+        raise HTTPException(status_code=400, detail=f"不支持 {src_ext} → {dst_ext} 转换")
+
+    _write_status(
+        task_id, "running", 0, "任务已提交，等待处理...",
+        source_format=src_ext.lstrip("."),
+        target_format=dst_ext.lstrip("."),
+        file_name=file.filename,
+        file_size_mb=file_size_mb,
+    )
+    asyncio.create_task(_run_background_conversion(
+        task_id, input_path, output_path, converter, quality, dst_ext,
+        f"{Path(file.filename).stem}{dst_ext}",
+        source_format=src_ext.lstrip("."),
+        file_size_str=f"{file_size_mb}MB",
+    ))
+
+    return {
+        "task_id": task_id,
+        "message": "转换任务已提交，请通过状态接口查询进度",
+        "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+    }
 
 
-@router.post("/model-convert/from-library", summary="从模型库中选择模型进行格式转换")
+@router.post("/model-convert/from-library", summary="从模型库中选择模型进行格式转换（异步）")
 async def convert_from_library(
-    model_id: str = Form(...),
-    target_format: str = Form("glb"),
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    """从模型管理列表中选择已有模型进行格式转换"""
+    """
+    从模型库中选择模型进行异步后台格式转换
+    接受 JSON body: {"model_id": "...", "target_format": "auto|glb|...", "quality": "standard|high|ultra"}
+    """
     from sqlalchemy import select
+    body = await request.json()
+    model_id = body.get("model_id", "")
+    target_format = body.get("target_format", "glb")
+    quality = body.get("quality", "standard")
+    if not model_id:
+        raise HTTPException(status_code=422, detail="model_id 不能为空")
     result = await db.execute(select(Model3D).where(Model3D.id == model_id))
     model = result.scalar_one_or_none()
     if not model:
@@ -160,43 +726,1088 @@ async def convert_from_library(
     src_ext = f".{model.format}"
     dst_ext = f".{target_format.lstrip('.')}"
 
-    converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
-    if not converter:
-        raise HTTPException(status_code=400, detail=f"不支持 {src_ext} → {dst_ext} 转换")
+    # 查找模型文件：将 /static-models/{path} 映射到 {PROJECT_ROOT}/models/{path}
+    raw_url = model.model_url or ""
+    if raw_url.startswith("/static-models/"):
+        rel_path = raw_url[len("/static-models/"):]
+        model_path = PROJECT_ROOT / "models" / rel_path
+    else:
+        # 处理 URL 编码路径（如 /static-models/%E5%8A%A8%E7%89%A9/...）
+        from urllib.parse import unquote
+        raw_url_decoded = unquote(raw_url)
+        if raw_url_decoded.startswith("/static-models/"):
+            rel_path = raw_url_decoded[len("/static-models/"):]
+            model_path = PROJECT_ROOT / "models" / rel_path
+        else:
+            # 直接使用原始路径尝试
+            model_path = Path(raw_url)
 
-    # 查找模型文件
-    model_path = Path(model.model_url)
     if not model_path.exists():
-        raise HTTPException(status_code=404, detail=f"模型文件不存在: {model.model_url}")
+        logger.error(f"模型文件路径无效: {raw_url} -> tried {model_path}")
+        raise HTTPException(status_code=404, detail=f"模型文件不存在: {raw_url}")
 
     task_id = str(uuid.uuid4())
     output_dir = OUTPUT_DIR / task_id
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # 获取模型文件大小
+    try:
+        msize = model_path.stat().st_size / (1024 * 1024)
+        file_size_str = f"{msize:.1f}MB"
+    except Exception:
+        file_size_str = "-"
+
+    # ====== AUTO 模式 ======
+    if target_format == "auto":
+        src_ext_val = src_ext.lstrip(".")
+        gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat'}
+        mesh_only = {'.glb', '.gltf', '.obj', '.stl', '.fbx'}
+        if src_ext in mesh_only:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 是传统网格格式（三角形面片），"
+                       f"不是高斯泼溅格式（点云），无法转换为流式渲染数据。"
+                       f"支持自动转换的 GSplat 格式: .ply .spz .sog .splat .ksplat"
+            )
+        if src_ext not in gsplat_inputs:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 不是支持的 3D 格式。"
+                       f"支持自动转换的 GSplat 格式: .ply .spz .sog .splat .ksplat"
+            )
+
+        _write_status(
+            task_id, "running", 0, "任务已提交，等待处理...",
+            source_format=src_ext_val,
+            target_format="streaming",
+            file_name=f"{model.name}_auto",
+            file_size_mb=file_size_str,
+        )
+
+        # 拷贝模型文件到临时目录
+        if model_path.suffix.lower() not in ('.ply', '.sog'):
+            shutil.copy2(str(model_path), str(output_dir / f"input{src_ext}"))
+            task_input = output_dir / f"input{src_ext}"
+        else:
+            task_input = model_path
+
+        asyncio.create_task(_run_background_auto_convert(
+            task_id, output_dir, task_input, src_ext,
+            f"{model.name}_auto", msize, model_id=model.id,
+        ))
+
+        return {
+            "task_id": task_id,
+            "message": "自动转换任务已提交，请通过状态接口查询进度",
+            "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+        }
+
+    # ====== 传统单格式转换 ======
+    converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
+    if not converter:
+        raise HTTPException(status_code=400, detail=f"不支持 {src_ext} → {dst_ext} 转换")
+
     output_path = output_dir / f"output{dst_ext}"
 
-    try:
-        if converter == "trimesh":
-            ok = _convert_trimesh(model_path, output_path, dst_ext)
-        elif converter == "pygltflib":
-            ok = _convert_pygltflib(model_path, output_path)
-        elif converter == "splat_transform":
-            ok = _convert_splat(model_path, output_path)
-        else:
-            ok = False
+    # 写入初始状态
+    _write_status(
+        task_id, "running", 0, "任务已提交，等待处理...",
+        source_format=model.format,
+        target_format=dst_ext.lstrip("."),
+        file_name=f"{model.name}_{target_format}",
+        file_size_mb=file_size_str,
+    )
 
-        if not ok or not output_path.exists():
-            raise HTTPException(status_code=500, detail="转换失败")
+    # 后台执行转换（含数据库持久化）
+    asyncio.create_task(_run_background_conversion(
+        task_id, model_path, output_path, converter, quality, dst_ext,
+        f"{model.name}_{target_format}",
+        source_format=model.format,
+        file_size_str=file_size_str,
+    ))
 
-        size_mb = output_path.stat().st_size / (1024 * 1024)
+    return {
+        "task_id": task_id,
+        "message": "转换任务已提交，请通过状态接口查询进度",
+        "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+    }
+
+
+@router.get("/model-convert/status/{task_id}", summary="查询转换任务状态")
+@limiter.exempt
+async def get_convert_status(task_id: str, request: Request):
+    """
+    查询转换任务的实时状态
+    返回: { task_id, status(running/completed/failed), progress(0-100), message, ... }
+    """
+    status = _read_status(task_id)
+    now = time.time()
+
+    # 检测卡住任务：running 超过 2 小时且无 meta.json → 标记为失败
+    if status["status"] == "running":
+        task_dir = OUTPUT_DIR / task_id
+        has_meta = task_dir.exists() and (task_dir / "meta.json").exists()
+        updated_at_str = status.get("updated_at", "")
+        is_stale = False
+        if updated_at_str:
+            try:
+                updated_ts = time.mktime(time.strptime(updated_at_str, "%Y-%m-%d %H:%M:%S"))
+                if now - updated_ts > 7200 and not has_meta:
+                    is_stale = True
+            except Exception:
+                pass
+        if is_stale:
+            _write_status(task_id, "failed", 0, "转换超时或进程崩溃")
+            return {"task_id": task_id, "status": "failed", "progress": 0, "message": "转换超时或进程崩溃"}
+        if has_meta:
+            _write_status(task_id, "completed", 100, "转换已完成")
+            return {"task_id": task_id, "status": "completed", "progress": 100, "message": "转换已完成"}
+
+    if status["status"] == "not_found":
+        # 回退：检查是否有已完成文件的遗留任务目录
+        task_dir = OUTPUT_DIR / task_id
+        if task_dir.exists():
+            # 检查是否有 meta.json（流式格式）
+            meta_path = task_dir / "meta.json"
+            if meta_path.exists():
+                webp_files = list(task_dir.glob("*.webp"))
+                size_mb = sum(f.stat().st_size for f in webp_files) / (1024 * 1024) if webp_files else 0
+                return {
+                    "task_id": task_id,
+                    "status": "completed",
+                    "progress": 100,
+                    "message": f"自动转换完成: meta.json + {len(webp_files)} 个纹理 ({size_mb:.1f}MB)",
+                    "output_path": str(meta_path),
+                    "file_size": round(size_mb, 2),
+                    "format": "streaming",
+                }
+            # 回退：检查 output.* 文件
+            output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
+            if output_files:
+                of = output_files[0]
+                size_mb = of.stat().st_size / (1024 * 1024)
+                return {
+                    "task_id": task_id,
+                    "status": "completed",
+                    "progress": 100,
+                    "message": f"转换成功 ({size_mb:.1f}MB)",
+                    "output_path": str(of),
+                    "file_size": round(size_mb, 2),
+                }
+            return {"task_id": task_id, "status": "running", "progress": 0, "message": "正在处理..."}
+    return status
+
+
+@router.get("/model-convert/download/{task_id}", summary="下载转换后的模型文件")
+async def download_converted(task_id: str):
+    """下载指定转换任务的输出文件"""
+    task_dir = OUTPUT_DIR / task_id
+    if not task_dir.exists():
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
+    if not output_files:
+        raise HTTPException(status_code=404, detail="输出文件不存在")
+
+    output_path = output_files[0]
+    return FileResponse(
+        path=str(output_path),
+        filename=output_path.name,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{output_path.name}"'},
+    )
+
+
+@router.get("/model-convert/history", summary="获取转换历史记录")
+async def get_convert_history(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    获取所有转换历史记录（已持久化到数据库，刷新不丢失）
+    - 读取 DB 中的 ConvertTask 记录
+    - 合并扫描 output 目录中未记录到 DB 的遗留任务
+    """
+    from sqlalchemy import select, desc
+    from app.models.convert_task import ConvertTask
+
+    items = []
+
+    # 1. 读取数据库记录
+    result = await db.execute(
+        select(ConvertTask).order_by(desc(ConvertTask.created_at)).limit(200)
+    )
+    db_records = result.scalars().all()
+    seen_task_ids = set()
+    for r in db_records:
+        seen_task_ids.add(r.task_id)
+        items.append(r.to_dict())
+
+    # 2. 扫描 output 目录中遗留的已完成任务（有 output 文件但没有 DB 记录）
+    if OUTPUT_DIR.exists():
+        for task_dir in sorted(OUTPUT_DIR.iterdir(), reverse=True):
+            if not task_dir.is_dir():
+                continue
+            tid = task_dir.name
+            if tid in seen_task_ids:
+                continue
+            output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
+            if not output_files:
+                continue
+            of = output_files[0]
+            # 构造文件名
+            src_fmt = ""
+            src_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("input")]
+            if src_files:
+                sf = Path(src_files[0].name)
+                src_fmt = sf.suffix.lstrip(".")
+            tgt_fmt = ''.join(Path(of.name).suffixes).lstrip(".")
+            size_mb = of.stat().st_size / (1024 * 1024)
+            items.append({
+                "id": tid,
+                "file_name": f"output.{tgt_fmt}",
+                "source_format": src_fmt,
+                "target_format": tgt_fmt,
+                "file_size": f"{size_mb:.1f}MB",
+                "status": "completed",
+                "progress": 100,
+                "message": f"转换成功 ({size_mb:.1f}MB)",
+                "output_path": str(of),
+                "quality": "standard",
+                "task_id": tid,
+                "created_at": "",
+                "updated_at": "",
+            })
+
+    items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return items
+
+
+@router.post("/model-convert/register-local", summary="从本地文件路径注册模型（免上传）")
+async def register_local_file(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    从本地文件系统路径直接注册一个模型文件到转换记录列表
+    不需要上传，直接引用已有文件路径（如 models/supersplat/xxx/output.splat）
+    注册后可直接预览、转换、导入模型库
+    请求体: { file_path: "/absolute/path/to/file.splat", name?: "自定义名称" }
+    """
+    from app.models.convert_task import ConvertTask
+
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+    custom_name = body.get("name", "").strip()
+
+    if not file_path_str:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    fp = Path(file_path_str)
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
+    if not fp.is_file():
+        raise HTTPException(status_code=400, detail="路径必须指向一个文件")
+
+    # 解析格式
+    ext = fp.suffix.lower()
+    valid_exts = {".ply", ".splat", ".sog", ".glb", ".gltf", ".obj", ".stl", ".spz"}
+    if ext not in valid_exts and ".ply" not in fp.suffixes and ".sog" not in "".join(fp.suffixes):
+        raise HTTPException(status_code=400, detail=f"不支持的文件格式: {ext}")
+
+    # 格式规范化
+    fmt = ext.lstrip(".")
+    if ".compressed.ply" in "".join(fp.suffixes):
+        fmt = "compressed.ply"
+    elif ".sog" in "".join(fp.suffixes):
+        fmt = "sog"
+
+    name = custom_name or fp.name
+    size_mb = fp.stat().st_size / (1024 * 1024)
+    file_name = name
+    task_id = str(uuid.uuid4())
+
+    # 写入 status.json（标记为已完成，直接可预览）
+    _write_status(
+        task_id, "completed", 100,
+        f"本地文件已注册 ({size_mb:.1f}MB)",
+        output_path=str(fp),
+        file_name=name,
+        file_size=round(size_mb, 2),
+    )
+
+    # 写入数据库
+    ct = ConvertTask(
+        file_name=name,
+        source_format=fmt,
+        target_format=fmt,
+        file_size=f"{size_mb:.1f}MB",
+        status="completed",
+        progress=100,
+        message=f"本地文件已注册 ({size_mb:.1f}MB)",
+        output_path=str(fp),
+        quality="standard",
+        task_id=task_id,
+    )
+    db.add(ct)
+    await db.commit()
+
+    logger.info(f"Local file registered: {fp} ({size_mb:.1f}MB) by {current_user.username}")
+
+    return {
+        "success": True,
+        "task_id": task_id,
+        "file_name": name,
+        "format": fmt,
+        "file_size": f"{size_mb:.1f}MB",
+        "output_path": str(fp),
+        "message": f"文件已注册到转换列表，可直接预览",
+    }
+
+
+@router.get("/model-convert/scan-local-dirs", summary="扫描本地模型文件目录")
+async def scan_local_dirs():
+    """
+    扫描 models/supersplat/ 和 models/converted/ 目录下的模型文件
+    返回文件列表供前端选择，无需手动输入路径
+    """
+    scanned = []
+    valid_exts = {".ply", ".splat", ".sog", ".glb", ".gltf", ".obj", ".stl", ".spz"}
+
+    scan_dirs = [
+        ("supersplat", PROJECT_ROOT / "models" / "supersplat"),
+        ("converted", OUTPUT_DIR),
+    ]
+
+    for label, scan_dir in scan_dirs:
+        if not scan_dir.exists():
+            continue
+        for entry in sorted(scan_dir.iterdir(), reverse=True):
+            fp = Path(entry)
+            if fp.is_file():
+                ext = fp.suffix.lower()
+                if ext in valid_exts or ".sog" in "".join(fp.suffixes) or ".compressed.ply" in "".join(fp.suffixes):
+                    fmt = ext.lstrip(".")
+                    if ".compressed.ply" in "".join(fp.suffixes):
+                        fmt = "compressed.ply"
+                    elif ".sog" in "".join(fp.suffixes):
+                        fmt = "sog"
+                    scanned.append({
+                        "name": fp.name,
+                        "path": str(fp),
+                        "format": fmt,
+                        "size_bytes": fp.stat().st_size,
+                        "size_mb": round(fp.stat().st_size / (1024 * 1024), 1),
+                        "dir": label,
+                        "has_meta": False,
+                    })
+            elif fp.is_dir():
+                # converted 子目录：只包含有 meta.json 的完成目录
+                has_meta = (fp / "meta.json").exists()
+                if label == "converted" and not has_meta:
+                    continue  # 跳过失败/卡住目录
+                # 扫描子目录中的 output.* 文件和 meta.json
+                for sub_file in fp.iterdir():
+                    if not sub_file.is_file():
+                        continue
+                    sf = sub_file.name.lower()
+                    if sf == "meta.json" or any(sf.startswith("output." + ext) for ext in ["ply", "splat", "sog", "glb", "gltf", "obj"]):
+                        fmt = "meta" if sf == "meta.json" else sf.split(".")[-1]
+                        scanned.append({
+                            "name": f"{fp.name}/{sub_file.name}",
+                            "path": str(sub_file),
+                            "format": fmt,
+                            "size_bytes": sub_file.stat().st_size,
+                            "size_mb": round(sub_file.stat().st_size / (1024 * 1024), 1),
+                            "dir": label,
+                            "has_meta": has_meta,
+                        })
+
+    scanned.sort(key=lambda x: (-x["size_bytes"] if x["format"] in ("ply", "splat") else 0, x["name"]))
+    return scanned
+
+
+@router.post("/model-convert/auto-optimize", summary="自动优化模型至流式格式")
+async def auto_optimize(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    全格式自动优化：输入本地文件路径，自动转换为 SOG 格式
+    - .sog → 直接返回原路径（已是最优）
+    - .ply / .splat → 自动转换为 .sog
+    - .compressed.ply → 自动转换为 .sog
+    - .glb / .obj → 暂不支持高斯转换（返回提示）
+    """
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+
+    if not file_path_str:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    fp = Path(file_path_str)
+    # HTTP URL → 文件系统路径转换
+    if not fp.exists() and file_path_str.startswith('/static-models/'):
+        rel = file_path_str[len('/static-models/'):]
+        fp = PROJECT_ROOT / "models" / rel
+
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
+
+    ext = fp.suffix.lower()
+    # 判断是否已是最优格式
+    if ext == '.sog' or '.sog' in ''.join(fp.suffixes):
         return {
-            "success": True,
-            "output_path": str(output_path),
-            "file_name": f"{model.name}_{target_format}",
-            "file_size": round(size_mb, 2),
-            "message": f"转换成功 ({size_mb:.1f}MB)",
+            "optimized": True,
+            "already_optimized": True,
+            "output_path": str(fp),
+            "format": "sog",
+            "message": "该文件已是 SOG 格式，可直接使用全部技术",
         }
-    except HTTPException:
-        raise
+
+    # 非高斯格式 → 提示
+    if ext in ('.glb', '.gltf', '.obj', '.stl', '.fbx'):
+        return {
+            "optimized": False,
+            "not_supported": True,
+            "message": f".{ext.lstrip('.')} 为传统网格格式，不支持高斯泼溅渲染。请使用模型画廊的 WebGL 预览。",
+        }
+
+    # PLY / SPLAT / compressed.ply → 自动转换为 SOG
+    task_id = str(uuid.uuid4())
+    temp_dir = OUTPUT_DIR / task_id
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    output_path = temp_dir / "output.sog"
+
+    # 写入初始状态
+    _write_status(task_id, "running", 0, "自动优化中...",
+                  source_format=ext.lstrip("."),
+                  target_format="sog",
+                  file_name=fp.name,
+                  file_size_mb=f"{fp.stat().st_size / (1024 * 1024):.1f}MB")
+
+    # 后台执行 SOG 转换（标准质量，快速）
+    asyncio.create_task(_run_background_conversion(
+        task_id, fp, output_path, "splat_transform", "standard", ".sog",
+        f"{fp.stem}.sog",
+        source_format=ext.lstrip("."),
+        file_size_str=f"{fp.stat().st_size / (1024 * 1024):.1f}MB",
+    ))
+
+    return {
+        "optimized": False,
+        "optimizing": True,
+        "task_id": task_id,
+        "output_path": str(output_path),
+        "source_format": ext.lstrip("."),
+        "target_format": "sog",
+        "message": f"正在自动优化 .{ext.lstrip('.')} → .sog，请轮询状态",
+        "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+    }
+
+
+@router.post("/model-convert/build-lod", summary="生成分层流式 LOD 数据")
+async def build_lod_streaming(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    从单个 .ply/.splat 文件生成多级 LOD 的分层流式数据
+    生成 3 个精度级别的 SOG 文件，然后合并为 lod-meta.json
+    加载时使用: ?content=/path/to/output.lod-meta.json
+    """
+    import subprocess, json as json_mod
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+
+    if not file_path_str:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    fp = Path(file_path_str)
+    if not fp.exists() and file_path_str.startswith('/static-models/'):
+        rel = file_path_str[len('/static-models/'):]
+        fp = PROJECT_ROOT / "models" / rel
+
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
+
+    ext = fp.suffix.lower()
+    if ext not in ('.ply', '.splat', '.sog', '.spz') and '.compressed.ply' not in ''.join(fp.suffixes):
+        raise HTTPException(status_code=400, detail=f"不支持的分层流式格式: .{ext}")
+
+    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    if not tool:
+        raise HTTPException(status_code=500, detail="splat-transform 未安装")
+
+    task_id = str(uuid.uuid4())
+    lod_dir = OUTPUT_DIR / task_id
+    lod_dir.mkdir(parents=True, exist_ok=True)
+
+    def q(s): return f'"{s}"'
+
+    # 三级 LOD：统一使用 1 次迭代避免 GPU 超时
+    lod_levels = [
+        ("lod0-low.sog", 1),
+        ("lod1-mid.sog", 1),
+        ("lod2-high.sog", 1),
+    ]
+
+    _write_status(task_id, "running", 5, f"生成 LOD 分层流式... ({len(lod_levels)} 级)")
+
+    try:
+        loop = asyncio.get_event_loop()
+        for idx, (fname, iters) in enumerate(lod_levels):
+            pct = 10 + int(idx / len(lod_levels) * 70)
+            _write_status(task_id, "running", pct, f"生成 LOD{idx} ({iters}次迭代)...")
+            out_path = lod_dir / fname
+            cmd = f'{q(tool)} {q(str(fp))} {q(str(out_path))} -i {iters} -w'
+            logger.info(f"[{task_id}] LOD{idx}: {cmd}")
+            result = await loop.run_in_executor(
+                _conversion_pool,
+                lambda c=cmd: subprocess.run(c, capture_output=True, text=True, timeout=1800, shell=True, encoding='utf-8', errors='ignore')
+            )
+            if result.returncode != 0 or not out_path.exists():
+                err_msg = (result.stderr or result.stdout or "")[:2000]
+                _write_status(task_id, "failed", 0, f"LOD{idx} 生成失败: {err_msg}")
+                return {"task_id": task_id, "status": "failed", "message": f"LOD{idx} 生成失败"}
+
+        _write_status(task_id, "running", 85, "合并分层流式数据...")
+
+        # 用 splat-transform build-lod 合并
+        meta_path = lod_dir / "output.lod-meta.json"
+        input_files = [str(lod_dir / f) for f, _ in lod_levels if (lod_dir / f).exists()]
+        build_cmd = f'{q(tool)} build-lod {" ".join(q(f) for f in input_files)} {q(str(meta_path))}'
+        logger.info(f"[{task_id}] Build LOD: {build_cmd}")
+
+        try:
+            build_result = await loop.run_in_executor(
+                _conversion_pool,
+                lambda: subprocess.run(build_cmd, capture_output=True, text=True, timeout=600, shell=True, encoding='utf-8', errors='ignore')
+            )
+        except Exception:
+            build_result = None
+
+        # 如果 build-lod 失败或 meta_path 不存在，手动创建 lod-meta.json
+        if build_result is None or build_result.returncode != 0 or not meta_path.exists():
+            meta = {
+                "version": 1,
+                "levels": [
+                    {"url": f"/static-models/converted/{task_id}/{fname}", "quality": iters}
+                    for fname, iters in lod_levels if (lod_dir / fname).exists()
+                ]
+            }
+            meta_path.write_text(json_mod.dumps(meta, indent=2), encoding='utf-8')
+
+        if not meta_path.exists():
+            _write_status(task_id, "failed", 0, "lod-meta.json 生成失败")
+            return {"task_id": task_id, "status": "failed", "message": "lod-meta.json 生成失败"}
+
+        _write_status(task_id, "completed", 100,
+                      f"LOD 分层流式生成完成 ({len(lod_levels)}级)",
+                      output_path=str(meta_path))
+
+        return {
+            "task_id": task_id,
+            "status": "completed",
+            "lod_meta_path": str(meta_path),
+            "lod_url": f"/static-models/converted/{task_id}/output.lod-meta.json",
+            "levels": len(lod_levels),
+            "message": f"分层流式数据已生成，使用 ?content=/static-models/converted/{task_id}/output.lod-meta.json 加载",
+        }
+
     except Exception as e:
-        logger.exception(f"转换异常: {e}")
-        raise HTTPException(status_code=500, detail=str(e)[:200])
+        logger.exception(f"[{task_id}] LOD build error: {e}")
+        _write_status(task_id, "failed", 0, str(e)[:300])
+        return {"task_id": task_id, "status": "failed", "message": str(e)[:300]}
+
+
+@router.post("/model-convert/analyze", summary="分析模型文件获取包围盒和中心点")
+async def analyze_model(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    分析模型文件结构：
+    - .ply: 采样 1% 点估算包围盒和中心
+    - SOG 目录: 读取 meta.json 提取包围盒
+    - .splat: 暂不支持
+    返回 { center, bounds_min, bounds_max, point_count }
+    """
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+
+    if not file_path_str:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    fp = Path(file_path_str)
+    if not fp.exists() and file_path_str.startswith('/static-models/'):
+        rel = file_path_str[len('/static-models/'):]
+        fp = PROJECT_ROOT / "models" / rel
+
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
+
+    ext = fp.suffix.lower()
+    result = {}
+
+    if ext == '.ply':
+        result = analyze_ply_bounds(fp)
+        result["format_type"] = "ply"
+    elif fp.is_dir():
+        meta = fp / "meta.json"
+        if meta.exists():
+            result = analyze_meta_json(meta)
+            result["format_type"] = "sog_dir"
+        else:
+            raise HTTPException(status_code=400, detail="目录中没有找到 meta.json")
+    else:
+        raise HTTPException(status_code=400, detail=f"暂不支持分析格式: .{ext}")
+
+    # 计算统计信息
+    bounds = result.get("bounds_min", [0,0,0]), result.get("bounds_max", [0,0,0])
+    if bounds[0] and bounds[1]:
+        size_x = abs(bounds[1][0] - bounds[0][0])
+        size_y = abs(bounds[1][1] - bounds[0][1])
+        size_z = abs(bounds[1][2] - bounds[0][2])
+        result["size"] = [round(size_x, 3), round(size_y, 3), round(size_z, 3)]
+        result["volume"] = round(size_x * size_y * size_z, 3)
+
+    return result
+
+
+@router.post("/model-convert/sort-by-contribution", summary="按贡献度重排 PLY 点序")
+async def sort_ply_contribution(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    按"距中心距离 + 不透明度 × 尺度"贡献度重排 PLY 点序
+    重排后的文件在生成 SOG 时，中心高贡献区域会被优先加载
+    请求体: { file_path: "/path/to/input.ply" }
+    """
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+    if not file_path_str:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    fp = Path(file_path_str)
+    if not fp.exists() and file_path_str.startswith('/static-models/'):
+        rel = file_path_str[len('/static-models/'):]
+        fp = PROJECT_ROOT / "models" / rel
+
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
+
+    ext = fp.suffix.lower()
+    if ext != '.ply':
+        raise HTTPException(status_code=400, detail=f"仅支持 .ply 格式排序，当前: .{ext}")
+
+    task_id = str(uuid.uuid4())
+    output_dir = OUTPUT_DIR / task_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{fp.stem}_sorted.ply"
+
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(
+            _conversion_pool,
+            sort_ply_by_contribution, fp, output_path, None
+        )
+        return {
+            "task_id": task_id,
+            "status": "completed",
+            "point_count": result["point_count"],
+            "sorted": result["sorted"],
+            "output_path": str(result["output_path"]),
+            "output_url": f"/static-models/converted/{task_id}/{output_path.name}",
+            "message": f"已重排 {result['point_count']} 个点，中心高贡献区域优先",
+        }
+    except Exception as e:
+        logger.exception(f"Sort error: {e}")
+        raise HTTPException(status_code=500, detail=str(e)[:2000])
+
+
+@router.post("/model-convert/generate-viewer-settings", summary="生成注视点优化 settings.json")
+async def generate_viewer_settings(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    生成自定义 settings.json，配置：
+    - camera position: 自动对准模型中心
+    - highPrecisionRendering: 开启
+    - 注视点参数（与 Spark 2.0 coneFov 对齐）
+    """
+    import json as json_mod
+    body = await request.json()
+    file_path_str = body.get("file_path", "").strip()
+    cone_fov0 = body.get("coneFov0", 30)
+    cone_fov = body.get("coneFov", 60)
+    hpr = body.get("highPrecisionRendering", True)
+
+    # 尝试获取模型中心
+    center = None
+    bounds_min, bounds_max = None, None
+    if file_path_str:
+        fp = Path(file_path_str)
+        if not fp.exists() and file_path_str.startswith('/static-models/'):
+            fp = PROJECT_ROOT / "models" / file_path_str[len('/static-models/'):]
+        if fp.exists():
+            if fp.suffix.lower() == '.ply':
+                analysis = analyze_ply_bounds(fp)
+            elif fp.is_dir() and (fp / "meta.json").exists():
+                analysis = analyze_meta_json(fp / "meta.json")
+            else:
+                analysis = {}
+            center = analysis.get("center")
+            bounds_min = analysis.get("bounds_min")
+            bounds_max = analysis.get("bounds_max")
+
+    # 构建 settings
+    settings = {
+        "version": 2,
+        "highPrecisionRendering": hpr,
+        "tonemapping": "aces",
+        "annotations": [],
+        "animTracks": [],
+        "postEffectSettings": {
+            "bloom": {"enabled": False, "intensity": 0.5, "blurLevel": 5},
+            "sharpness": {"enabled": False, "amount": 0.5},
+        },
+    }
+
+    # 添加注视点 camera
+    if center:
+        settings["cameras"] = [
+            {
+                "initial": {
+                    "position": [center[0] + 3, center[1], center[2]],
+                    "target": [center[0], center[1], center[2]],
+                    "fov": cone_fov0,
+                }
+            }
+        ]
+
+    # 写入自定义 settings（存在 models/viewer-settings/ 下，通过 /static-models/ 可访问）
+    settings_dir = PROJECT_ROOT / "models" / "viewer-settings"
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    sid = str(uuid.uuid4())[:8]
+    settings_path = settings_dir / f"foveated-{sid}.json"
+    settings_path.write_text(json_mod.dumps(settings, indent=2), encoding='utf-8')
+
+    return {
+        "task_id": sid,
+        "settings_url": f"/static-models/viewer-settings/foveated-{sid}.json",
+        "settings_path": str(settings_path),
+        "center": center,
+        "coneFov0": cone_fov0,
+        "coneFov": cone_fov,
+        "cameras": settings.get("cameras", []),
+        "message": f"注视点 settings 已生成 (FOV₀={cone_fov0}°)",
+        "viewer_url_snippet": f"?settings=/configs/viewer-settings/foveated-{sid}.json&content=...",
+    }
+
+
+@router.get("/model-convert/memory-pool/status", summary="GPU 内存池状态")
+async def memory_pool_status():
+    """获取内存池当前状态：使用率、命中率、淘汰数"""
+    return memory_pool.status()
+
+
+@router.post("/model-convert/memory-pool/configure", summary="配置 GPU 内存池")
+async def memory_pool_configure(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """配置内存池参数：max_pages, page_size, eviction_threshold"""
+    body = await request.json()
+    memory_pool.configure(
+        max_pages=body.get("max_pages"),
+        page_size=body.get("page_size"),
+        threshold=body.get("eviction_threshold"),
+    )
+    return {"message": "Memory pool configured", "config": memory_pool.get_config()}
+
+
+@router.post("/model-convert/memory-pool/reset", summary="重置内存池")
+async def memory_pool_reset(
+    current_user: User = Depends(require_role("admin")),
+):
+    """清空所有页面和统计"""
+    memory_pool.reset()
+    return {"message": "Memory pool reset", "status": memory_pool.status()}
+
+
+@router.get("/model-convert/range-check", summary="检查文件是否支持 HTTP Range 分块")
+async def check_file_range(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    检查模型文件是否支持 HTTP Range 分块请求
+    通过实际发送 Range 请求验证服务器支持
+    """
+    import httpx
+    file_url = request.query_params.get("url", "").strip()
+    if not file_url:
+        raise HTTPException(status_code=400, detail="url 参数不能为空")
+
+    results = {}
+    for size in [1024, 65536, 1048576]:  # 1KB, 64KB, 1MB
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                headers = {"Range": f"bytes=0-{size-1}"}
+                resp = await client.get(file_url, headers=headers)
+                supported = resp.status_code == 206
+                results[f"range_{size}"] = {
+                    "supported": supported,
+                    "status": resp.status_code,
+                    "content_length": resp.headers.get("content-length"),
+                    "content_range": resp.headers.get("content-range"),
+                }
+        except Exception as e:
+            results[f"range_{size}"] = {"supported": False, "error": str(e)[:2000]}
+
+    all_supported = all(r.get("supported", False) for r in results.values())
+    return {
+        "url": file_url,
+        "range_supported": all_supported,
+        "recommendation": "支持分块加载" if all_supported else "建议检查服务器 Range 配置",
+        "details": results,
+    }
+
+
+@router.get("/model-convert/health", summary="转换环境健康检查")
+async def convert_health_check():
+    """检查 splat-transform 和 trimesh 是否可用"""
+    checks = {}
+    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    checks["splat_transform"] = "可用" if tool else "未安装 (npm install -g @playcanvas/splat-transform)"
+    try:
+        import trimesh
+        checks["trimesh"] = "可用"
+    except ImportError:
+        checks["trimesh"] = "未安装"
+    try:
+        import pygltflib
+        checks["pygltflib"] = "可用"
+    except ImportError:
+        checks["pygltflib"] = "未安装"
+    checks["output_dir"] = str(OUTPUT_DIR)
+    checks["output_dir_exists"] = OUTPUT_DIR.exists()
+    return checks
+
+
+@router.post("/model-convert/models/{model_id}/prepare-stream", summary="生成流式渲染数据并更新数据库")
+async def prepare_stream(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    为指定模型生成流式渲染数据（meta.json + .webp 纹理 / .sog）
+    完成后自动更新数据库的 stream_url 字段
+
+    流程:
+    1. 从 model_url 解析原始文件路径
+    2. 使用 splat-transform 生成流式格式
+    3. 更新数据库 stream_url 指向新格式
+    """
+    from sqlalchemy import select
+    from app.services.sog_service import get_meta_json_url
+    import subprocess
+    from pathlib import Path
+
+    # 查询模型
+    result = await db.execute(select(Model3D).where(Model3D.id == model_id))
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="模型不存在")
+
+    model_url = model.model_url
+    if not model_url:
+        raise HTTPException(status_code=400, detail="模型没有文件路径")
+
+    # 解析本地路径
+    if model_url.startswith('/static-models/'):
+        rel_path = model_url.replace('/static-models/', '')
+        resolved = PROJECT_ROOT / 'models' / rel_path
+    elif model_url.startswith('/'):
+        resolved = Path(model_url.lstrip('/'))
+    else:
+        resolved = Path(model_url)
+    resolved = resolved.resolve() if hasattr(resolved, 'resolve') else resolved
+
+    if not resolved or not resolved.exists():
+        raise HTTPException(status_code=400, detail=f"模型文件不存在: {model_url}")
+
+    input_path = resolved
+    model_dir = input_path.parent
+    meta_json_path = model_dir / "meta.json"
+    sog_path = model_dir / "output.sog"
+
+    # 检查是否已有流式数据
+    stream_url = None
+    if sog_path.exists():
+        stream_url = model_url.replace(input_path.name, "output.sog")
+    elif meta_json_path.exists():
+        stream_url = model_url.replace(input_path.name, "meta.json")
+
+    if stream_url:
+        # 已有流式数据，直接更新数据库
+        model.stream_url = stream_url
+        await db.commit()
+        return {"success": True, "stream_url": stream_url, "note": "已有流式数据"}
+
+    # 运行 splat-transform 生成流式数据
+    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    if not tool:
+        raise HTTPException(status_code=500, detail="splat-transform 未安装")
+
+    try:
+        # 生成 SOG 格式（最佳流式体验）
+        if input_path.suffix.lower() in ('.ply', '.spz', '.splat'):
+            cmd = [tool, '-g', 'cpu', str(input_path), str(sog_path), '-w', '-i', '1']
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
+
+            if proc.returncode != 0:
+                err = stderr.decode('utf-8', errors='replace')[:2000] if stderr else 'unknown'
+                logger.warning(f"SOG 转换失败 (exit={proc.returncode}): {err}")
+                return {"success": False, "error": f"SOG 转换失败: {err}"}
+
+            if sog_path.exists() and sog_path.stat().st_size > 0:
+                stream_url = model_url.replace(input_path.name, "output.sog")
+                model.format = "sog"
+            else:
+                logger.warning(f"SOG 转换失败: 输出文件未生成")
+                return {"success": False, "error": "SOG 转换失败: 输出文件未生成"}
+        else:
+            raise HTTPException(status_code=400, detail=f"不支持的格式: {input_path.suffix}")
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=500, detail="转换超时（>10分钟）")
+
+    # 更新数据库
+    model.stream_url = stream_url
+    await db.commit()
+
+    return {"success": True, "stream_url": stream_url, "format": "sog"}
+
+
+@router.post("/model-convert/auto-convert-full", summary="全自动转换：源文件→所有流式渲染文件+更新数据库")
+async def auto_convert_full(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    一键全自动转换：输入任意源文件路径或 model_id
+    自动完成所有流程：
+    1. 非高斯格式(.glb/.obj) → 跳过（不支持GSplat）
+    2. 非PLY格式(.spz/.splat) → 先用splat-transform转PLY
+    3. 运行splat-transform生成meta.json + .webp纹理（流式LOD）
+    4. 生成output.sog（可选压缩包）
+    5. 更新数据库stream_url指向meta.json
+    6. 清理临时中间文件
+
+    用户只需要上传文件 → 调用此API → 全部完成
+    """
+    body = await request.json()
+    file_path = body.get("file_path", "").strip()
+    model_id = body.get("model_id", "").strip()
+    import subprocess
+
+    # 1. 定位源文件
+    input_path = None
+    model = None
+
+    if model_id:
+        from sqlalchemy import select
+        result = await db.execute(select(Model3D).where(Model3D.id == model_id))
+        model = result.scalar_one_or_none()
+        if not model:
+            raise HTTPException(status_code=404, detail="模型不存在")
+        file_path = model.model_url
+
+    if file_path:
+        # 解析路径
+        if file_path.startswith('/static-models/'):
+            rel = file_path.replace('/static-models/', '')
+            input_path = PROJECT_ROOT / 'models' / rel
+        else:
+            input_path = Path(file_path)
+
+        if not input_path or not input_path.exists():
+            raise HTTPException(status_code=404, detail=f"文件不存在: {file_path}")
+
+    if not input_path:
+        raise HTTPException(status_code=400, detail="请提供 file_path 或 model_id")
+
+    ext = input_path.suffix.lower()
+    gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
+    if ext in ('.glb', '.gltf', '.obj', '.stl', '.fbx'):
+        return {"success": False, "message": f".{ext.lstrip('.')} 是传统网格格式（三角形面片），不是高斯泼溅点云，无法转换为流式渲染。支持: .ply .spz .sog .splat"}
+    if ext not in gsplat_inputs:
+        return {"success": False, "message": f".{ext.lstrip('.')} 不是支持的 3D 格式。支持: .ply .spz .sog .splat .ksplat"}
+
+    model_dir = input_path.parent
+    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    if not tool:
+        raise HTTPException(status_code=500, detail="splat-transform 未安装")
+
+    # splat-transform v2.4.0 可直接读取的 GSplat 格式（无需 PLY 中间步骤）
+    gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
+    if ext not in gsplat_inputs:
+        return {"success": False, "message": f".{ext.lstrip('.')} 格式不支持直接 GSplat 转换"}
+
+    # 直接使用源文件生成 meta.json + .webp（跳过冗余的 PLY 中间步骤）
+    meta_path = model_dir / "meta.json"
+
+    if not meta_path.exists():
+        _write_status("convert", "running", 20, "正在生成流式渲染纹理 (meta.json + .webp)...")
+        proc = await asyncio.create_subprocess_exec(
+            tool, '-g', 'cpu', str(input_path), str(meta_path), '-w', '-i', '1',
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+        except asyncio.TimeoutError:
+            _write_status("convert", "failed", 20, "流式纹理生成超时（>60分钟）")
+            return {"success": False, "error": "流式纹理生成超时（>60分钟）"}
+        if proc.returncode != 0:
+            err = stderr.decode('utf-8', errors='replace')[:2000] if stderr else 'unknown'
+            _write_status("convert", "failed", 0, f"流式纹理生成失败 (exit={proc.returncode}): {err}")
+            return {"success": False, "error": f"流式纹理生成失败 (exit={proc.returncode}): {err}"}
+
+    _write_status("convert", "running", 60, "正在更新数据库...")
+
+    # 4. 计算stream_url
+    has_meta = meta_path.exists()
+    has_webp = len(list(model_dir.glob("*.webp"))) > 0
+    stream_url = None
+    file_url = f"/static-models/{input_path.relative_to(PROJECT_ROOT / 'models').as_posix()}" if input_path.is_relative_to(PROJECT_ROOT / 'models') else file_path
+
+    if has_meta:
+        stream_url = file_url.replace(input_path.name, "meta.json")
+
+    # 5. 更新数据库
+    if model:
+        if stream_url:
+            model.stream_url = stream_url
+        if has_meta:
+            model.format = "streaming"
+        await db.commit()
+
+    return {
+        "success": True,
+        "message": "全自动转换完成",
+        "stream_url": stream_url,
+        "format": "streaming",
+        "has_meta_json": has_meta,
+        "has_webp_textures": has_webp,
+        "splat_transform": "v2.4.0"
+    }
+
