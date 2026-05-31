@@ -16,7 +16,7 @@ echo ========================================
 echo.
 
 REM ─── 第一步：Python 自动探测 ───
-echo [1/4] 检查Python环境...
+echo [1/5] 检查Python环境...
 set PYTHON_CMD=
 
 REM 尝试多个可能的 Python 路径
@@ -77,42 +77,102 @@ if not exist "%ROOT%.venv312\Scripts\python.exe" (
     echo ✅ Python虚拟环境已存在
 )
 
-REM ─── 检查端口并清理 ───
+REM ─── 检查端口并清理（增强版：强制杀除旧 uvicorn + node 进程） ───
 echo.
-echo [2/4] 检查端口占用...
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8000 "') do (
+echo [2/5] 检查端口占用...
+
+:PORT_CLEANUP
+REM 杀除所有已有的 uvicorn 进程（防止 --reload 子进程残留）
+taskkill /f /im python.exe 2>nul | findstr /i "成功" >nul && echo ✅ 已清理残留 Python 进程
+timeout /t 1 /nobreak >nul
+
+REM 检测端口 8000
+set PORT8000_CLEARED=0
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
     echo ⚠️  端口 8000 被 PID %%a 占用，正在释放...
     taskkill /f /pid %%a >nul 2>&1
+    set PORT8000_CLEARED=1
 )
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5173 "') do (
+REM 第二次检测确保已释放（某些进程需要时间退出）
+if !PORT8000_CLEARED! equ 1 (
+    timeout /t 2 /nobreak >nul
+    for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
+        echo ⚠️  端口 8000 仍被 PID %%a 占用，再次强制杀除...
+        taskkill /f /pid %%a >nul 2>&1
+        timeout /t 1 /nobreak >nul
+    )
+)
+
+REM 检测端口 3001（Node.js 转换服务）
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
+    echo ⚠️  端口 3001 被 PID %%a 占用，正在释放...
+    taskkill /f /pid %%a >nul 2>&1
+)
+
+REM 检测端口 5173
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":5173 "') do (
     echo ⚠️  端口 5173 被 PID %%a 占用，正在释放...
     taskkill /f /pid %%a >nul 2>&1
 )
 
-REM ─── 启动后端（后台运行，输出到日志文件） ───
+REM ─── 启动 Python 后端 ───
 echo.
-echo [3/4] 启动后端API服务...
+echo [3/5] 启动 Python 后端API服务...
 cd /d "%ROOT%backend"
-start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload > "%ROOT%backend\uvicorn.log" 2>&1
+start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > "%ROOT%backend\uvicorn.log" 2>&1
 echo ℹ️  后端日志: backend\uvicorn.log
 
-REM 等待后端就绪（最多 10 秒）
+REM 等待 Python 后端就绪
 set BACKEND_WAIT=0
 :BACKEND_WAIT_LOOP
->nul 2>&1 timeout /t 1
+timeout /t 1 /nobreak >nul
 set /a BACKEND_WAIT+=1
-netstat -ano 2>nul | findstr ":8000 " >nul 2>&1
+>nul 2>&1 curl -s http://localhost:8000/health
 if !errorlevel! neq 0 (
-    if !BACKEND_WAIT! lss 10 goto :BACKEND_WAIT_LOOP
-    echo ⚠️  后端启动超过 10 秒，检查日志: backend\uvicorn.log
-    echo    按任意键继续启动前端...
+    if !BACKEND_WAIT! lss 15 goto :BACKEND_WAIT_LOOP
+    echo ⚠️  后端启动超过 15 秒，检查日志: backend\uvicorn.log
+    type "%ROOT%backend\uvicorn.log" 2>nul
+    echo.
+    echo    按任意键继续启动...
     pause >nul
 )
-echo ✅ 后端就绪
+echo ✅ Python后端就绪 (http://localhost:8000)
+
+REM ─── 启动 Node.js 转换服务 ───
+echo.
+echo [4/5] 启动 Node.js 格式转换服务...
+if not exist "%ROOT%backend-node\node_modules" (
+    echo ⚠️  Node.js 依赖未安装，正在安装...
+    cd /d "%ROOT%backend-node"
+    call npm install
+    if !errorlevel! neq 0 (
+        echo ❌ Node.js 依赖安装失败，跳过转换服务
+        echo    模型格式转换功能不可用，其他服务不受影响
+        goto :NODE_SKIP
+    )
+    echo ✅ Node.js 依赖安装完成
+)
+cd /d "%ROOT%backend-node"
+start /b "" node src/index.js > "%ROOT%backend-node\service.log" 2>&1
+echo ℹ️  Node.js 服务日志: backend-node\service.log
+
+REM 等待 Node.js 服务就绪
+set NODE_WAIT=0
+:NODE_WAIT_LOOP
+timeout /t 1 /nobreak >nul
+set /a NODE_WAIT+=1
+>nul 2>&1 curl -s http://localhost:3001/api/health
+if !errorlevel! neq 0 (
+    if !NODE_WAIT! lss 10 goto :NODE_WAIT_LOOP
+    echo ⚠️  Node.js 启动超时，检查日志: backend-node\service.log
+) else (
+    echo ✅ Node.js 转换服务就绪 (http://localhost:3001)
+)
+:NODE_SKIP
 
 REM ─── 检查前端依赖 ───
 echo.
-echo [4/4] 启动前端服务...
+echo [5/5] 启动前端服务...
 cd /d "%ROOT%src\web-frontend"
 if not exist "node_modules" (
     echo ⚠️  前端依赖未安装，正在安装...
@@ -128,11 +188,12 @@ if not exist "node_modules" (
 REM ─── 启动前端（前台运行，Ctrl+C 停止后自动清理后端） ───
 echo.
 echo ========================================
-echo   => Frontend: http://localhost:5173
-echo   => Backend:  http://localhost:8000
-echo   => Admin:    http://localhost:5173/admin/login
+echo   => Frontend:  http://localhost:5173
+echo   => Backend:   http://localhost:8000
+echo   => SplatSrv:  http://localhost:3001  (格式转换)
+echo   => Admin:     http://localhost:5173/admin/login
 echo.
-echo   => Account: admin / Admin123456
+echo   => Account:   admin / Admin123456
 echo.
 echo   => Press Ctrl+C to stop all services
 echo ========================================
@@ -140,11 +201,15 @@ echo.
 
 call npm run dev
 
-REM ─── 前端停止后，清理后端 ───
+REM ─── 前端停止后，清理所有后台服务 ───
 echo.
-echo 正在停止后端服务...
-taskkill /f /fi "WINDOWTITLE eq *python*" >nul 2>&1
-taskkill /f /im python.exe >nul 2>&1
+echo 正在停止后台服务...
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
+    taskkill /f /pid %%a >nul 2>&1
+)
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
+    taskkill /f /pid %%a >nul 2>&1
+)
 echo ✅ 所有服务已停止
 echo.
 
