@@ -4,7 +4,7 @@
  * 基于 supersplat-viewer v1.26.0 的 iframe 嵌入
  * 支持 WebGPU/WebGL2 双渲染、后处理、碰撞检测、XR
  *
- * @version 1.1.0
+ * @version 2.0.0
  */
 import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 
@@ -57,8 +57,13 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   onReady,
 }, ref) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const readyRef = useRef(false);
   const srcRef = useRef('');
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  // ★ 强制居中：发送 frame 命令
+  const frame = useCallback(() => {
+    try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+  }, []);
 
   // postMessage 控制
   const postMsg = useCallback((cmd: string) => {
@@ -68,7 +73,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   useImperativeHandle(ref, () => ({
     postMsg,
     reload: () => {
-      if (iframeRef.current) {
+      if (iframeRef.current && srcRef.current) {
         iframeRef.current.src = srcRef.current;
       }
     },
@@ -91,29 +96,42 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     return url;
   })();
 
-  // 自动居中 + 就绪通知
+  // ★ 自动居中（双重保证：postMessage 监听 + 强制轮询）
   useEffect(() => {
-    const timeouts: ReturnType<typeof setTimeout>[] = [];
     let cancelled = false;
+    const t = timersRef;
 
+    // 1) 监听 viewer-loaded 消息，收到后立即发送 frame
     const handler = (event: MessageEvent) => {
       if (cancelled) return;
-      if (event.data === 'viewer-loaded' && !readyRef.current) {
-        readyRef.current = true;
-        [500, 1500, 3000].forEach(d => {
-          timeouts.push(setTimeout(() => postMsg('frame'), d));
-        });
+      if (event.data === 'viewer-loaded') {
+        // 立即 frame + 延迟重试（确保模型已加载完）
+        frame();
+        setTimeout(frame, 200);
+        setTimeout(frame, 800);
+        setTimeout(frame, 2000);
         onReady?.();
       }
     };
     window.addEventListener('message', handler);
 
+    // 2) ★ 强制轮询 frame（无论有没有收到 viewer-loaded）
+    //    viewer v1.26.0 在 content 加载完成后会自动居中，
+    //    但需要 frame 命令触发。前几次可能会失效，多次重试确保生效。
+    const FORCE_FRAMES = [300, 600, 1200, 2500, 4000, 6000];
+    FORCE_FRAMES.forEach(delay => {
+      t.current.push(setTimeout(() => {
+        if (!cancelled) frame();
+      }, delay));
+    });
+
     return () => {
       cancelled = true;
       window.removeEventListener('message', handler);
-      timeouts.forEach(t => clearTimeout(t));
+      t.current.forEach(tid => clearTimeout(tid));
+      t.current = [];
     };
-  }, [postMsg, onReady]);
+  }, [modelUrl, frame, onReady]);  // ★ modelUrl 变化时重置整个效果
 
   return (
     <div className={`playcanvas-viewer ${className}`} style={{ width: '100%', height: '100%', position: 'relative', background: '#000' }}>
