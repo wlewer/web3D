@@ -2107,13 +2107,20 @@
 .tooltips {
   position: absolute;
   background-color: #181818;
-  border-radius: 3px;
-  padding: 1px;
+  border: 1px solid #333;
+  padding: 4px;
+  box-sizing: border-box;
 }
 
 .tooltips-content {
+  display: block;
+  box-sizing: border-box;
+  max-width: min(260px, 100vw - 24px);
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
   color: #b3aaac;
-  margin: 2px;
+  margin: 0;
 }
 
 .panel {
@@ -2729,19 +2736,8 @@
   z-index: 10;
 }
 
-#data-panel-popup-container {
-  position: absolute;
-  left: 50px;
-  top: 50px;
-}
-
-#data-panel-popup-label {
-  background-color: #282828;
-  color: #fff;
-}
-
 #data-controls-container {
-  width: 256px;
+  width: 200px;
   flex-grow: 0;
   flex-shrink: 0;
   display: flex;
@@ -2815,6 +2811,16 @@
 #histogram-container {
   flex-grow: 1;
   flex-shrink: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#histogram-canvas-area {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 #histogram-canvas {
@@ -2830,6 +2836,96 @@
   right: 0;
   bottom: 0;
   left: 0;
+}
+
+#histogram-info-row {
+  position: relative;
+  flex: 0 0 18px;
+  height: 18px;
+  pointer-events: none;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: #aaa;
+  background-color: #202020;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.histogram-info-min,
+.histogram-info-max {
+  position: absolute;
+  top: 0;
+}
+
+.histogram-info-min {
+  left: 4px;
+}
+
+.histogram-info-max {
+  right: 4px;
+}
+
+.histogram-info-anchor,
+.histogram-info-cursor {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+.histogram-info-anchor.align-left,
+.histogram-info-cursor.align-left {
+  transform: translateX(0);
+}
+.histogram-info-anchor.align-right,
+.histogram-info-cursor.align-right {
+  transform: translateX(-100%);
+}
+.histogram-info-anchor:empty,
+.histogram-info-cursor:empty {
+  display: none;
+}
+
+.histogram-info-anchor {
+  color: #f60;
+}
+
+.histogram-info-cursor {
+  color: #fff;
+  background-color: #282828;
+}
+
+#histogram-stats-overlay {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  pointer-events: none;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+  padding: 3px 6px;
+  border-radius: 2px;
+  background-color: rgba(0, 0, 0, 0.55);
+  font-size: 10px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.histogram-stats-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.histogram-stats-label {
+  color: #aaa;
+}
+
+.histogram-stats-value {
+  color: #fff;
 }
 
 #popup {
@@ -3657,6 +3753,17 @@
   stroke-dasharray: 5, 5;
   stroke-dashoffset: 0;
 }
+.tool-svg#bound-dimensions-svg {
+  pointer-events: none;
+}
+.tool-svg#bound-dimensions-svg > text {
+  font-family: monospace;
+  font-size: 11px;
+  fill: white;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 3px;
+}
 .tool-svg#measure-tool-svg > #measure-line-bottom {
   stroke: black;
   stroke-width: 6;
@@ -3883,3 +3990,5 @@ body {
   font-weight: bold;
   font-style: normal;
 }
+
+/*# sourceMappingURL=index.css.map */
