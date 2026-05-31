@@ -1,4 +1,4 @@
-var version = "2.24.5";
+var version = "2.27.3";
 
 const cacheName = `superSplat-v${version}`;
 const cacheUrls = [
