@@ -85457,9 +85457,25 @@ class Viewer {
             const gsplat = results[0].gsplat;
             const collision = results[2];
             // get scene bounding box
-            const gsplatBbox = gsplat.customAabb;
+            // priority: customAabb > aabb > default from GSplat data
+            let gsplatBbox = gsplat.customAabb;
+            if (!gsplatBbox) {
+                gsplatBbox = gsplat.aabb ?? gsplat.localData?.boundingBox;
+            }
             if (gsplatBbox) {
                 sceneBound.setFromTransformedAabb(gsplatBbox, results[0].getWorldTransform());
+            }
+            else {
+                // ★ fallback: compute from entity's world-space bounding box
+                const entityBound = results[0].gsplat?.boundingBox;
+                if (entityBound && entityBound.halfExtents.length() > 0.001) {
+                    sceneBound.setFromTransformedAabb(entityBound, results[0].getWorldTransform());
+                }
+                else {
+                    // last resort: small default so camera isn't at origin
+                    sceneBound.center.set(0, 0, 0);
+                    sceneBound.halfExtents.set(3, 3, 3);
+                }
             }
             if (!config.noui) {
                 this.annotations = new Annotations(global, this.cameraFrame != null);
