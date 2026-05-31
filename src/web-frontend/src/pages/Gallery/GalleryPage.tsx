@@ -32,6 +32,45 @@ const CATEGORY_ICONS: Record<string, string> = {
   other: '📂',
 };
 
+
+// ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
+const FRAME_DELAYS = [300, 800, 2000, 4000];
+
+function GalleryStreamCard({ streamUrl, name }: { streamUrl: string; name: string }) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    const timeouts: ReturnType<typeof setTimeout>[] = [];
+    const handler = (event: MessageEvent) => {
+      if (event.data === 'viewer-loaded') {
+        FRAME_DELAYS.forEach((delay) => {
+          timeouts.push(setTimeout(() => {
+            try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+          }, delay));
+        });
+      }
+    };
+    window.addEventListener('message', handler);
+    timeouts.push(setTimeout(() => {
+      try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+    }, 2000));
+    return () => {
+      window.removeEventListener('message', handler);
+      timeouts.forEach(t => clearTimeout(t));
+    };
+  }, []);
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <iframe
+        ref={iframeRef}
+        src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=true&noanim=true`}
+        style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+        title={name}
+        allow="xr-spatial-tracking"
+      />
+      <span className="gallery-card-gs-badge">3DGS</span>
+    </div>
+  );
+}
 export function GalleryPage() {
   const { language } = useTranslation();
   const isZh = language === 'zh-CN';
@@ -268,8 +307,7 @@ export function GalleryPage() {
             <section className="gallery-grid">
               {pageItems.map(model => {
                 const isStreaming = !!(model.has_streaming || model.stream_url);
-                const VIEWER_BASE = '/app/supersplat-viewer/index.html';
-                const streamUrl = model.stream_url || model.model_url;
+                                const streamUrl = model.stream_url || model.model_url;
                 return (
                 <div
                   key={model.id}
@@ -277,19 +315,7 @@ export function GalleryPage() {
                   onClick={() => openDetail(model)}
                 >
                   <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    {isStreaming ? (
-                      <>
-                        <iframe
-                          src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=true&noanim=true`}
-                          style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
-                          title={model.name}
-                          allow="xr-spatial-tracking"
-                        />
-                        <span className="gallery-card-gs-badge">3DGS</span>
-                      </>
-                    ) : (
-                      <UniversalGaussianCardV3
-                        modelUrl={model.model_url}
+                    {{isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> :                        modelUrl={model.model_url}
                         modelFormat={model.format}
                         layout="compact"
                         autoCenter={true}
