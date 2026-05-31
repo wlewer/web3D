@@ -266,37 +266,47 @@ export function GalleryPage() {
             </button>
 
             <section className="gallery-grid">
-              {pageItems.map(model => (
+              {pageItems.map(model => {
+                const isStreaming = !!(model.has_streaming || model.stream_url);
+                const VIEWER_BASE = '/app/supersplat-viewer/index.html';
+                const streamUrl = model.stream_url || model.model_url;
+                return (
                 <div
                   key={model.id}
                   className="gallery-card-wrapper"
                   onClick={() => openDetail(model)}
                 >
                   <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    <UniversalGaussianCardV3
-                      modelUrl={model.model_url}
-                      modelFormat={model.format}
-                      layout="compact"
-                      autoCenter={true}
-                      margin={1.8}
-                      enableControls={true}
-                      autoRotate={true}
-                      autoRotateSpeed={0.5}
-                      showParticles={true}
-                      particleSize={0.05}
-                      showPlatform={false}
-                      showLabels={false}
-                      showTitle={true}
-                      title={model.name}
-                      subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
-                      showStats={true}
-                      onScreenshot={(dataUrl) => {
-                        const a = document.createElement('a');
-                        a.href = dataUrl;
-                        a.download = `${model.name}-${Date.now()}.png`;
-                        a.click();
-                      }}
-                    />
+                    {isStreaming ? (
+                      <>
+                        <iframe
+                          src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=true&noanim=true`}
+                          style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+                          title={model.name}
+                          allow="xr-spatial-tracking"
+                        />
+                        <span className="gallery-card-gs-badge">3DGS</span>
+                      </>
+                    ) : (
+                      <UniversalGaussianCardV3
+                        modelUrl={model.model_url}
+                        modelFormat={model.format}
+                        layout="compact"
+                        autoCenter={true}
+                        margin={1.8}
+                        enableControls={true}
+                        autoRotate={true}
+                        autoRotateSpeed={0.5}
+                        showParticles={true}
+                        particleSize={0.05}
+                        showPlatform={false}
+                        showLabels={false}
+                        showTitle={true}
+                        title={model.name}
+                        subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
+                        showStats={true}
+                      />
+                    )}
                     <button
                       className="gallery-card-detail-btn"
                       onClick={(e) => { e.stopPropagation(); openDetail(model); }}
@@ -305,8 +315,8 @@ export function GalleryPage() {
                     </button>
                   </div>
                 </div>
-              ))}
-            </section>
+                );
+              })}</section>
 
             {/* 右侧悬浮下一页 */}
             <button
