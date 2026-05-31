@@ -56,6 +56,7 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
   // 核心
   modelUrl,
   modelFormat,
+  isStreaming,           // ★ 数据驱动流式标识
   // 相机控制
   autoCenter = true,
   margin = 2.5,
@@ -170,6 +171,7 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
           ref={viewerRef}
           modelUrl={modelUrl}
           modelFormat={modelFormat}
+          isStreaming={isStreaming}
           autoCenter={autoCenter}
           margin={margin}
           layout={layout}
@@ -202,15 +204,7 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
           onInteraction={onInteraction}
         />
         
-        {/* 加载状态 */}
-        {loading && (
-          <div className="loading-overlay">
-            <div className="loading-spinner"></div>
-            <div className="loading-text">加载中...</div>
-          </div>
-        )}
-        
-        {/* 错误提示 */}
+        {/* 错误提示（仅当 Base3DViewer 自身已隐藏加载状态且模型未加载时显示） */}
         {!loading && modelLoaded === false && (
           <div className="error-overlay">
             <div className="error-icon">⚠️</div>
