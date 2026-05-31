@@ -38,6 +38,8 @@ export interface UniversalGaussianCardV3Props extends
   onScreenshot?: (dataUrl: string) => void;
   /** 保存相机配置回调（对齐V2） */
   onCameraConfigSave?: (config: CameraConfig) => void;
+  /** 显示相机模式工具栏（环绕/飞行/步行） */
+  showCameraToolbar?: boolean;
 }
 
 // ==================== 主组件 ====================
@@ -65,6 +67,8 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
   autoRotate,
   autoRotateSpeed,
   fov,
+  cameraMode,
+  showCameraToolbar,
   // UI配置
   backgroundColor,
   showTitle,
@@ -172,6 +176,8 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
           modelUrl={modelUrl}
           modelFormat={modelFormat}
           isStreaming={isStreaming}
+          cameraMode={cameraMode}
+          showCameraToolbar={showCameraToolbar}
           autoCenter={autoCenter}
           margin={margin}
           layout={layout}

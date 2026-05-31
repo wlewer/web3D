@@ -19,6 +19,7 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { FlyControls } from 'three/examples/jsm/controls/FlyControls.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';  // ✅ 对齐V2：PLY 加载
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
@@ -62,8 +63,12 @@ export interface Base3DViewerProps {
   modelFormat?: string;
   /** 模型类型（默认 auto 自动检测） */
   modelType?: 'auto' | 'splat' | 'ply-mesh' | 'glb';
+  /** ★ 数据驱动流式标识：true 表示有 stream_url/3DGS 流式模型，走 PCSOGS 流式渲染 */
+  isStreaming?: boolean;
   
   // ========== 相机控制 ==========
+  cameraMode?: 'orbit' | 'fly' | 'walk'; // 相机模式：orbit(环绕) fly(点击飞行) walk(步行游览)，默认 orbit
+  showCameraToolbar?: boolean; // 显示相机模式切换工具栏，默认 false
   autoCenter?: boolean;     // 智能居中，默认true
   margin?: number;          // 相机距离倍数，默认2.5
   layout?: LayoutMode;      // 布局模式，默认 'featured'（影响极角限制和CSS）
@@ -120,6 +125,8 @@ export interface Base3DViewerProps {
   onInteraction?: () => void;     // ✅ 对齐V2：用户交互通知
   /** 保存相机配置回调 */
   onCameraConfigSave?: (config: CameraConfig) => void;
+  /** 相机模式变化回调 */
+  onCameraModeChange?: (mode: 'orbit' | 'fly') => void;
 }
 
 export interface Base3DViewerRef {
@@ -143,6 +150,10 @@ export interface Base3DViewerRef {
   stopOrbit: () => void;
   /** ★ 获取环绕控制器实例（直接操作，如切换模式、设置参数等） */
   getOrbitController: () => import('./orbits').OrbitController | null;
+  /** ★ 切换相机模式（orbit / fly / walk） */
+  setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => void;
+  /** ★ 获取当前相机模式 */
+  getCameraMode: () => 'orbit' | 'fly' | 'walk';
 }
 
 /**
@@ -151,6 +162,9 @@ export interface Base3DViewerRef {
 export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   modelUrl,
   modelFormat,
+  isStreaming = false,    // ★ 数据驱动流式标识：默认 false（源文件加载）
+  cameraMode: cameraModeProp = 'orbit',
+  showCameraToolbar = false,
   autoCenter = true,
   margin = 2.5,
   layout = 'featured' as LayoutMode,
@@ -184,6 +198,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onDoubleClick,
   onInteraction,
   onCameraConfigSave,
+  onCameraModeChange,
 }, ref) => {
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
   const effectiveDecorations = useMemo(() => {
@@ -197,6 +212,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const flyControlsRef = useRef<FlyControls | null>(null);
+  const cameraModeRef = useRef<'orbit' | 'fly'>('orbit');
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   const frameIdRef = useRef<number>(0);
@@ -226,6 +243,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const [cameraReady, setCameraReady] = useState(false);  // ✅ 对齐V2：相机就绪状态
   const [loadingStage, setLoadingStage] = useState<'initializing' | 'loading' | 'processing' | 'rendering'>('initializing');  // ✅ 对齐V2：加载阶段
   const [isFadingOut, setIsFadingOut] = useState(false);  // ✅ 对齐V2：加载完成淡出状态
+  
+  // ★ 相机模式 UI 状态（与 prop cameraMode 同步，供工具栏切换和动态提示）
+  const [cameraUIMode, setCameraUIMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
   
   // ✅ 对齐V2：使用状态机管理加载生命周期（防止重复加载和并发问题）
   const [stateMachine, setStateMachine] = useState<{
@@ -411,6 +431,61 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [margin]);
   
+  // ★ 相机模式切换（orbit ↔ fly ↔ walk）
+  // 切换时启用目标控制器，禁用另一个
+  useEffect(() => {
+    cameraModeRef.current = cameraModeProp;
+    setCameraUIMode(cameraModeProp);
+    const oc = controlsRef.current;
+    const fc = flyControlsRef.current;
+    if (!oc || !fc) return;
+
+    // ★ 停止所有控制器
+    oc.enabled = false;
+    (fc as any).enabled = false;
+    if (orbitControllerRef.current?.isActive) orbitControllerRef.current.stop();
+
+    if (cameraModeProp === 'orbit') {
+      // 轨道模式：标准 OrbitControls
+      oc.enabled = true;
+      oc.autoRotate = autoRotate;
+      oc.target.set(0, 0, 0);
+      oc.update();
+    } else if (cameraModeProp === 'fly') {
+      // 飞行模式：点击即飞 + 轻量 WASD
+      oc.enabled = true;  // 保留 OrbitControls 用于 drag-to-look
+      oc.autoRotate = false;
+      // 禁用 pan，保留 rotate
+      oc.enablePan = false;
+      oc.update();
+      (fc as any).enabled = true;
+      if (cameraRef.current) {
+        fc.position0?.copy?.(cameraRef.current.position);
+      }
+    } else if (cameraModeProp === 'walk') {
+      // 步行模式：FlyControls WASD 漫游
+      (fc as any).enabled = true;
+      fc.movementSpeed = 3.0;
+      fc.rollSpeed = 0.003;
+      if (cameraRef.current) {
+        fc.position0?.copy?.(cameraRef.current.position);
+      }
+    }
+    onCameraModeChange?.(cameraModeProp);
+  }, [cameraModeProp, autoRotate, onCameraModeChange]);
+
+  // ★ 键盘快捷键：1=轨道模式，2=飞行模式，3=步行模式
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
+      if (e.key === '1') { cameraModeRef.current = 'orbit'; setCameraUIMode('orbit'); setStateMachine(prev => ({ ...prev })); }
+      if (e.key === '2') { cameraModeRef.current = 'fly'; setCameraUIMode('fly'); setStateMachine(prev => ({ ...prev })); }
+      if (e.key === '3') { cameraModeRef.current = 'walk'; setCameraUIMode('walk'); setStateMachine(prev => ({ ...prev })); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
   // ★ 模型加载完成后：如果切换前环绕正在运行，自动重启（以新相机位置重建上下文）
   useEffect(() => {
     if (!modelLoaded) {
@@ -611,6 +686,18 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       console.log('🎮 OrbitControls已配置完成');
     }
 
+    // ★ FlyControls：飞行模式（WASD 漫游）
+    if (enableControls) {
+      const flyControls = new FlyControls(camera, renderer.domElement);
+      flyControls.movementSpeed = 2.0;
+      flyControls.rollSpeed = 0.005;
+      flyControls.dragToLook = true;
+      // 初始禁用，由相机模式切换控制
+      (flyControls as any).enabled = false;
+      flyControlsRef.current = flyControls;
+      console.log('✈️ FlyControls已初始化');
+    }
+
     // ✅ 对齐V2：标记相机和控制器已就绪
     setCameraReady(true);
     console.log(' 相机和控制器已初始化完成');
@@ -744,7 +831,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       let splat: SplatMesh;
 
-      const plyFormat = (modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply');
+      // ★ [优先级] isStreaming 优先于 modelFormat 判断
+      //   如果 isStreaming=true（有 stream_url/3DGS 标识），直接走 ModelLoader 流式路径
+      //   此时 modelFormat 可能是 'ply'（源文件格式），但 URL 是 meta.json，不能按 PLY 加载
+      const plyFormat = !isStreaming && ((modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply'));
       if (plyFormat) {
         // ★ 关键修复：高斯泼溅PLY使用原生SplatMesh（ModelLoader.loadPLY返回THREE.Points）
         console.log('🌟 使用原生SplatMesh加载高斯PLY文件');
@@ -759,7 +849,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           if (loadingTimedOut) return;
           setProgress(progress.progress);
           if (progress.stage === 'loading') progressReceived = true;
-        }, modelFormat as any));
+        }, modelFormat as any, { isStreaming }));
 
         splat = loadResult.model as SplatMesh;
       }
@@ -832,7 +922,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 对于PLY文件，向上传播错误以便 loadSplatWithFallback 降级到标准PLY
       if (modelUrl.endsWith('.ply')) throw err;
     }
-  }, [modelUrl, modelFormat, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError, effectiveDecorations]);
+  }, [modelUrl, modelFormat, isStreaming, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError, effectiveDecorations]);
 
   /**
    * 加载GLB模型 - 完全对齐V2第1009-1113行
@@ -1172,6 +1262,18 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       return;
     }
 
+    // ★ [数据驱动] 流式模型判断逻辑
+    //   优先级：
+    //   1. isStreaming=true（前端从 stream_url 数据字段明确传入）→ 走流式 PCSOGS
+    //   2. URL 含 /meta.json（降级匹配老代码场景）→ 走流式
+    //   3. 否则 → 根据 modelFormat/sourceFile 走正常加载
+    const isStreamByUrl = modelUrl.includes('/meta.json') || modelUrl.match(/\.json(?:\?.*)?$/i);
+    if (isStreaming || isStreamByUrl) {
+      console.log(`🌊 [loadModel] 流式模式: isStreaming=${isStreaming}, isStreamByUrl=${isStreamByUrl}`);
+      loadSplatModel();
+      return;
+    }
+
     const fmt = (modelFormat || '').toLowerCase() || detectFormat(modelUrl);
     
     if (fmt === 'spz' || fmt === 'splat') {
@@ -1183,7 +1285,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // GLB/GLTF/STL/OBJ等使用Three.js场景加载
       loadGLBModel();
     }
-  }, [modelUrl, modelFormat, loadSplatModel, loadSplatWithFallback, loadGLBModel, onError]);
+  }, [modelUrl, modelFormat, isStreaming, loadSplatModel, loadSplatWithFallback, loadGLBModel, onError]);
 
   /**
    * 动画循环（集成SparkRenderer渲染）
@@ -1249,8 +1351,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 使用 ref 获取实时环绕状态，避免闭包过期
       // （animate 的 useCallback 依赖为 []，闭包中 orbitEnabled 始终为初始值）
 
-      // 更新控制器（★ 环绕进行中：Tween的onUpdate已在OrbitController内调用controls.update()，跳过避免干扰）
-      if (controls && !isOrbitRunning) {
+      // 更新控制器：根据当前相机模式切换 OrbitControls / FlyControls
+      const currentMode = cameraModeRef.current;
+      if (currentMode === 'fly') {
+        // 飞行模式：使用 FlyControls（自带 delta 时间管理）
+        const fc = flyControlsRef.current;
+        if (fc) fc.update(performance.now());
+      } else if (controls && !isOrbitRunning) {
+        // 轨道模式：使用 OrbitControls（★ 环绕进行中跳过，避免干扰）
         controls.update();
       }
 
@@ -1363,6 +1471,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       }
       if (controlsRef.current) {
         controlsRef.current.dispose();
+      }
+      if (flyControlsRef.current) {
+        (flyControlsRef.current as any).dispose?.();
+        flyControlsRef.current = null;
       }
       if (sceneRef.current) {
         sceneRef.current.clear();
@@ -1478,6 +1590,210 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       clearTimeout(interactionTimeout);
     };
   }, [autoRotate]);
+
+  // 注入标记动画 CSS
+  useEffect(() => {
+    if (document.getElementById('__gallery_marker_anim')) return;
+    const s = document.createElement('style');
+    s.id = '__gallery_marker_anim';
+    s.textContent = `@keyframes gallery-marker-fade {
+      0% { opacity:1; transform:translate(-50%,-50%) scale(0.5); }
+      30% { opacity:1; transform:translate(-50%,-50%) scale(1.2); }
+      60% { opacity:0.8; transform:translate(-50%,-50%) scale(1); }
+      100% { opacity:0; transform:translate(-50%,-50%) scale(0.3); }
+    }`;
+    document.head.appendChild(s);
+  }, []);
+
+  // ★ 点击定位 + 悬浮标记：复刻官方交互
+  //   [Orbit 模式] 点击 → 以点击位置为新环绕中心（Tween 平滑过渡 target）
+  //   [Fly 模式]   点击 → 相机沿视线方向飞向点击点，到达后以点击点为中心
+  //   高斯泼溅（SplatMesh）无三角面，无法用标准 raycaster 检测表面，
+  //   改用模型包围球 + 包围盒混合检测，确保任何点击都返回有效 3D 坐标。
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    const clickMarkerRef = { el: null as HTMLDivElement | null };
+    let clickTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** 获取鼠标点击的 3D 坐标（支持 SplatMesh/GLB 两种模型类型） */
+    const getClickPoint = (e: MouseEvent): THREE.Vector3 | null => {
+      const rect = canvas.getBoundingClientRect();
+      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      const camera = cameraRef.current;
+      const model = modelRef.current;
+      if (!camera || !model) return null;
+
+      raycaster.setFromCamera(mouse, camera);
+
+      // 方案 1：尝试标准 raycaster 检测（对 GLB/Mesh 有效）
+      const hits = raycaster.intersectObject(model, true);
+      if (hits.length > 0) return hits[0].point.clone();
+
+      // 方案 2：高斯泼溅无三角面，用包围球计算点击点
+      const box = new THREE.Box3().setFromObject(model);
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const radius = Math.max(size.x, size.y, size.z) / 2;
+      if (radius < 0.01) return null;
+
+      const sphere = new THREE.Sphere(center, radius);
+      const pt = new THREE.Vector3();
+      const hit = raycaster.ray.intersectSphere(sphere, pt);
+      if (hit) return pt;
+
+      // 方案 3：包围盒表面（兜底）
+      const boxPt = new THREE.Vector3();
+      const boxHit = raycaster.ray.intersectBox(box, boxPt);
+      if (boxHit) return boxPt;
+
+      return null;
+    };
+
+    /** 在 3D 坐标位置显示悬浮标记 */
+    const showMarker = (worldPos: THREE.Vector3) => {
+      removeMarker();
+      const el = document.createElement('div');
+      el.style.cssText = `
+        position:fixed; pointer-events:none; z-index:999;
+        width:24px; height:24px; border-radius:50%;
+        border:2.5px solid #667eea;
+        box-shadow:0 0 12px rgba(102,126,234,0.6), 0 0 4px rgba(102,126,234,0.3) inset;
+        transform:translate(-50%,-50%);
+        animation:gallery-marker-fade 1.8s ease-out forwards;
+      `;
+      // 添加十字准星
+      const dot = document.createElement('div');
+      dot.style.cssText = `
+        position:absolute; top:50%; left:50%;
+        width:4px; height:4px; border-radius:50%;
+        background:#667eea; transform:translate(-50%,-50%);
+        box-shadow:0 0 6px rgba(102,126,234,0.9);
+      `;
+      el.appendChild(dot);
+
+      // 投影到屏幕坐标（从 canvasRef 实时读取尺寸）
+      const camera = cameraRef.current;
+      if (!camera) return;
+      const vec = worldPos.clone().project(camera);
+      const cw = canvasRef.current?.clientWidth || 800;
+      const ch = canvasRef.current?.clientHeight || 600;
+      const x = (vec.x * 0.5 + 0.5) * cw;
+      const y = (-vec.y * 0.5 + 0.5) * ch;
+      el.style.left = x + 'px';
+      el.style.top = y + 'px';
+      document.body.appendChild(el);
+      clickMarkerRef.el = el;
+
+      // 动画帧更新位置（相机移动时标记跟随）
+      let animId = 0;
+      const update = () => {
+        if (!clickMarkerRef.el) return;
+        const cam = cameraRef.current;
+        if (!cam) return;
+        const v = worldPos.clone().project(cam);
+        const cw2 = canvasRef.current?.clientWidth || 800;
+        const ch2 = canvasRef.current?.clientHeight || 600;
+        el.style.left = ((v.x * 0.5 + 0.5) * cw2) + 'px';
+        el.style.top = ((-v.y * 0.5 + 0.5) * ch2) + 'px';
+        animId = requestAnimationFrame(update);
+      };
+      update();
+      // 1.8 秒后自动清理
+      setTimeout(() => {
+        cancelAnimationFrame(animId);
+        removeMarker();
+      }, 1800);
+    };
+
+    const removeMarker = () => {
+      if (clickMarkerRef.el) {
+        clickMarkerRef.el.remove();
+        clickMarkerRef.el = null;
+      }
+    };
+
+    const handleClick = (e: MouseEvent) => {
+      const point = getClickPoint(e);
+      const controls = controlsRef.current;
+      if (!point || !controls) return;
+
+      // ★ 停止当前所有 Tween
+      if (currentTweenRef.current) { currentTweenRef.current.stop(); currentTweenRef.current = null; }
+      const wasOrbitActive = orbitControllerRef.current?.isActive ?? false;
+      if (wasOrbitActive) orbitControllerRef.current?.stop();
+
+      // 显示点击标记
+      showMarker(point);
+
+      const mode = cameraModeRef.current;
+      const camera = cameraRef.current;
+      if (!camera) return;
+
+      if (mode === 'orbit') {
+        // Orbit：平滑迁移环绕中心到点击位置
+        const curT = controls.target.clone();
+        const dist = curT.distanceTo(point);
+        const dur = Math.min(Math.max(dist * 400, 400), 1500);
+        const tween = new Tween({ x: curT.x, y: curT.y, z: curT.z })
+          .to({ x: point.x, y: point.y, z: point.z }, dur)
+          .easing(Easing.Quadratic.InOut)
+          .onUpdate(({ x, y, z }) => { controls.target.set(x, y, z); controls.update(); })
+          .onComplete(() => { controls.target.copy(point); controls.update(); if (wasOrbitActive) orbitControllerRef.current?.start(); })
+          .start();
+        currentTweenRef.current = tween;
+        TWEEN.add(tween);
+      } else {
+        // Fly：相机沿视线飞向点击点
+        const cameraPos = camera.position.clone();
+        const dir = new THREE.Vector3().subVectors(point, cameraPos).normalize();
+        const endDist = Math.max(1.5, point.distanceTo(cameraPos) * 0.15);
+        const endPos = point.clone().add(dir.clone().multiplyScalar(-endDist)).add(new THREE.Vector3(0, endDist * 0.5, 0));
+        const dist = cameraPos.distanceTo(endPos);
+        const dur = Math.min(Math.max(dist * 400, 600), 2500);
+        const tween = new Tween({
+          px: cameraPos.x, py: cameraPos.y, pz: cameraPos.z,
+          tx: controls.target.x, ty: controls.target.y, tz: controls.target.z,
+        })
+          .to({
+            px: endPos.x, py: endPos.y, pz: endPos.z,
+            tx: point.x, ty: point.y, tz: point.z,
+          }, dur)
+          .easing(Easing.Quadratic.InOut)
+          .onUpdate(({ px, py, pz, tx, ty, tz }) => {
+            camera.position.set(px, py, pz);
+            controls.target.set(tx, ty, tz);
+            controls.update();
+          })
+          .onComplete(() => {
+            camera.position.copy(endPos);
+            controls.target.copy(point);
+            controls.update();
+            if (wasOrbitActive) orbitControllerRef.current?.start();
+          })
+          .start();
+        currentTweenRef.current = tween;
+        TWEEN.add(tween);
+      }
+    };
+
+    // 防抖单击
+    container.addEventListener('click', (e: MouseEvent) => {
+      if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
+      clickTimer = setTimeout(() => { handleClick(e); clickTimer = null; }, 250);
+    });
+
+    return () => {
+      if (clickTimer) clearTimeout(clickTimer);
+      removeMarker();
+    };
+  }, []);
 
   // ✅ 对齐V2：相机配置应用函数（第1590-1725行）
   const applyCameraConfig = useCallback((config: CameraConfig) => {
@@ -1703,6 +2019,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         controlsRef.current.dispose();
         controlsRef.current = null;
       }
+      if (flyControlsRef.current) {
+        (flyControlsRef.current as any).dispose?.();
+        flyControlsRef.current = null;
+      }
       if (sceneRef.current) {
         sceneRef.current.clear();
         sceneRef.current = null;
@@ -1735,6 +2055,18 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 重置错误状态，允许加载新模型
       setError(null);
       sparkFailedRef.current = false;
+    } else if (stateMachine.state === 'LOADING' || stateMachine.state === 'INITIALIZING') {
+      // ★ 修复：正在加载中但 URL 相同时，不阻塞（Gallery 重渲染会触发相同 URL 的 effect）
+      if (modelUrl === stateMachine.currentModelUrl) {
+        console.log('⏳ 加载中且URL未变，继续等待');
+        return;
+      }
+      // URL 变化了但还在加载中 → 记录日志但不立即中断（等加载完会自动检测）
+      console.log('⚠️ 正在加载中但收到新URL，将在加载完成后切换:', {
+        from: stateMachine.currentModelUrl,
+        to: modelUrl
+      });
+      return;
     } else if (stateMachine.state !== 'READY' && stateMachine.state !== 'LOADED') {
       console.log('⚠️ 当前状态不允许加载模型:', stateMachine.state);
       return;
@@ -1902,6 +2234,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         controlsRef.current.dispose();
         controlsRef.current = null;
       }
+      if (flyControlsRef.current) {
+        (flyControlsRef.current as any).dispose?.();
+        flyControlsRef.current = null;
+      }
       if (rendererRef.current) {
         rendererRef.current.dispose();
       }
@@ -1996,26 +2332,27 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       },
 
       loadCameraConfig: (config: CameraConfig) => {
+        // ★ 支持多次重试（50ms、500ms、2s），适配不同场景初始化时序
+        const tryApply = (delay: number, nextDelay: number | null) => {
+          setTimeout(() => {
+            if (cameraRef.current) {
+              console.log(`✅ [相机配置] 延迟${delay}ms后成功，应用配置`);
+              applyCameraConfig(config);
+            } else if (nextDelay) {
+              tryApply(nextDelay, null);
+            } else {
+              console.warn('⚠️ [相机配置] 多次重试后相机仍未就绪，配置丢弃');
+            }
+          }, delay);
+        };
         if (cameraRef.current) {
           applyCameraConfig(config);
           return;
         }
-        console.warn('⚠️ [相机配置] 相机未就绪，延迟500ms后重试');
-        // ★ 相机尚未初始化（可能因 StrictMode 双挂载或时序问题），延迟重试
-        const retryTimer = setTimeout(() => {
-          if (cameraRef.current) {
-            console.log('✅ [相机配置] 延迟重试成功，应用配置');
-            applyCameraConfig(config);
-          } else {
-            console.warn('⚠️ [相机配置] 延迟重试后相机仍未就绪，配置丢弃');
-          }
-        }, 500);
-        // ★ 将 timer 存入 cleanupRef 以便组件卸载时清理
-        const prevCleanup = cleanupRef.current;
-        cleanupRef.current = () => {
-          clearTimeout(retryTimer);
-          prevCleanup?.();
-        };
+        console.warn('⚠️ [相机配置] 相机未就绪，启动三重延迟重试: 50ms→500ms→2s');
+        tryApply(50, 500);   // 第一次 50ms
+        tryApply(500, 2000); // 第二次 500ms
+        tryApply(2000, null); // 第三次 2s（最后一次，放弃）
       },
 
       stopOrbit: () => { orbitControllerRef.current?.stop(); },
@@ -2023,6 +2360,23 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       startOrbit: (duration) => { orbitControllerRef.current?.start(duration); },
 
       getOrbitController: () => orbitControllerRef.current,
+
+      setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => {
+        cameraModeRef.current = mode;
+        setCameraUIMode(mode);
+        const oc = controlsRef.current;
+        const fc = flyControlsRef.current;
+        if (oc && fc) {
+          oc.enabled = mode === 'orbit' || mode === 'fly';
+          oc.autoRotate = mode === 'orbit' ? autoRotate : false;
+          oc.enablePan = mode === 'orbit';
+          (fc as any).enabled = mode === 'fly' || mode === 'walk';
+          if ((mode === 'fly' || mode === 'walk') && cameraRef.current) {
+            fc.position0?.copy?.(cameraRef.current.position);
+          }
+        }
+      },
+      getCameraMode: () => cameraModeRef.current,
 
       resetCamera: () => {
         if (orbitControllerRef.current) orbitControllerRef.current.stop();
@@ -2163,11 +2517,11 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         </div>
       )}
       
-      {/* ✅ 对齐V2：控制提示 */}
+      {/* ✅ 对齐V2：控制提示（随相机模式动态变化） */}
       {modelLoaded && enableControls && (
         <div style={{
           position: 'absolute',
-          bottom: '20px',
+          bottom: showCameraToolbar ? '56px' : '20px',
           left: '20px',
           color: 'rgba(255,255,255,0.6)',
           fontSize: '11px',
@@ -2178,12 +2532,85 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           zIndex: 20,
           textShadow: '0 0 6px rgba(0,0,0,0.8)'
         }}>
-          <span>拖拽旋转</span>
-          <span>·</span>
-          <span>滚轮缩放</span>
+          {cameraUIMode === 'orbit' && (
+            <><span>拖拽旋转</span><span>·</span><span>滚轮缩放</span><span>·</span><span>点击聚焦</span></>
+          )}
+          {cameraUIMode === 'fly' && (
+            <><span>点击飞行</span><span>·</span><span>拖拽环视</span><span>·</span><span>滚轮速度</span></>
+          )}
+          {cameraUIMode === 'walk' && (
+            <><span>WASD 移动</span><span>·</span><span>拖拽环视</span><span>·</span><span>Shift 加速</span></>
+          )}
         </div>
       )}
       
+      {/* ★ 相机模式工具栏（官方风格） */}
+      {showCameraToolbar && modelLoaded && (
+        <div style={{
+          position: 'absolute',
+          bottom: '16px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+          padding: '4px 6px',
+          background: 'rgba(0,0,0,0.6)',
+          borderRadius: '10px',
+          backdropFilter: 'blur(12px)',
+          zIndex: 30,
+          border: '1px solid rgba(255,255,255,0.08)',
+        }}>
+          {([
+            { key: 'orbit' as const, icon: '🔄', label: '环绕' },
+            { key: 'fly' as const, icon: '✈', label: '飞行' },
+            { key: 'walk' as const, icon: '🚶', label: '步行' },
+          ]).map(({ key, icon, label }) => (
+            <button
+              key={key}
+              onClick={() => {
+                cameraModeRef.current = key;
+                setCameraUIMode(key);
+                const oc = controlsRef.current;
+                const fc = flyControlsRef.current;
+                if (oc) {
+                  oc.enabled = key === 'orbit' || key === 'fly';
+                  oc.autoRotate = key === 'orbit' ? autoRotate : false;
+                  oc.enablePan = key === 'orbit';
+                }
+                if (fc) (fc as any).enabled = key === 'fly' || key === 'walk';
+                if (key === 'fly' || key === 'walk') {
+                  fc?.position0?.copy?.(cameraRef.current?.position || new THREE.Vector3());
+                }
+                if (orbitControllerRef.current?.isActive) orbitControllerRef.current.stop();
+                onCameraModeChange?.(key);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 10px',
+                border: 'none',
+                borderRadius: '7px',
+                cursor: 'pointer',
+                fontSize: '11px',
+                fontWeight: 600,
+                color: cameraUIMode === key ? '#fff' : 'rgba(255,255,255,0.5)',
+                background: cameraUIMode === key
+                  ? 'linear-gradient(135deg, rgba(102,126,234,0.4), rgba(118,75,162,0.4))'
+                  : 'transparent',
+                transition: 'all 0.2s ease',
+                whiteSpace: 'nowrap',
+              }}
+              title={key === 'orbit' ? '轨道环绕 (1)' : key === 'fly' ? '点击飞行 (2)' : '步行游览 (3)'}
+            >
+              <span style={{ fontSize: '14px' }}>{icon}</span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* DEV FPS 已移除（与截图按钮冲突，FPS信息由 3DGS 面板提供） */}
     </div>
   );
