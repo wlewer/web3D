@@ -2332,27 +2332,26 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       },
 
       loadCameraConfig: (config: CameraConfig) => {
-        // ★ 支持多次重试（50ms、500ms、2s），适配不同场景初始化时序
-        const tryApply = (delay: number, nextDelay: number | null) => {
+        // ★ 七重延迟重试：适合卡片页面多个组件同时初始化场景
+        const RETRIES = [100, 300, 800, 1500, 3000, 5000, 10000];
+        const tryApply = (index: number) => {
+          if (index >= RETRIES.length) {
+            console.warn('⚠️ [相机配置] 7次重试后相机仍未就绪，配置丢弃');
+            return;
+          }
           setTimeout(() => {
             if (cameraRef.current) {
-              console.log(`✅ [相机配置] 延迟${delay}ms后成功，应用配置`);
               applyCameraConfig(config);
-            } else if (nextDelay) {
-              tryApply(nextDelay, null);
             } else {
-              console.warn('⚠️ [相机配置] 多次重试后相机仍未就绪，配置丢弃');
+              tryApply(index + 1);
             }
-          }, delay);
+          }, RETRIES[index]);
         };
         if (cameraRef.current) {
           applyCameraConfig(config);
           return;
         }
-        console.warn('⚠️ [相机配置] 相机未就绪，启动三重延迟重试: 50ms→500ms→2s');
-        tryApply(50, 500);   // 第一次 50ms
-        tryApply(500, 2000); // 第二次 500ms
-        tryApply(2000, null); // 第三次 2s（最后一次，放弃）
+        tryApply(0);
       },
 
       stopOrbit: () => { orbitControllerRef.current?.stop(); },
