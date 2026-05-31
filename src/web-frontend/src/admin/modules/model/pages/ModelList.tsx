@@ -256,7 +256,7 @@ export const ModelList: React.FC = () => {
       width: 250,
       render: (_: string, record: IModel) => (
         <Space style={{ cursor: 'pointer' }} onClick={() => handleView(record)}>
-          {record.thumbnailUrl ? (
+          {record.thumbnailUrl && (
             <Image
               src={record.thumbnailUrl}
               width={60}
@@ -265,8 +265,6 @@ export const ModelList: React.FC = () => {
               fallback="/placeholder-3d.png"
               preview={false}
             />
-          ) : (
-            <FormatPlaceholder format={record.format} fileSize={record.fileSize} />
           )}
           <div>
             <div style={{ fontWeight: 500, color: '#1677ff' }}>{record.name}</div>

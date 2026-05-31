@@ -25,7 +25,8 @@ const FORMAT_OPTIONS = [
   { value: 'glb', label: 'GLB', desc: 'GLTF 二进制格式', color: '#1677ff' },
   { value: 'gltf', label: 'GLTF', desc: 'GLTF JSON格式', color: '#722ed1' },
   { value: 'obj', label: 'OBJ', desc: 'Wavefront 格式', color: '#fa8c16' },
-  { value: 'splat', label: 'SPLAT', desc: '3DGS 格式', color: '#eb2f96' },
+  { value: 'sog', label: 'SOG', desc: 'SuperSplat 优化格式（支持 LOD 流式）', color: '#eb2f96' },
+  { value: 'compressed.ply', label: 'C-PLY', desc: '压缩点云格式', color: '#13c2c2' },
 ];
 
 // 质量等级

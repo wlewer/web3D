@@ -19,6 +19,8 @@ SUPPORTED_CONVERSIONS = {
     (".ply", ".glb"): "trimesh",
     (".ply", ".gltf"): "trimesh",
     (".ply", ".obj"): "trimesh",
+    (".ply", ".sog"): "splat_transform",   # SuperSplat 优化格式，支持流式 LOD
+    (".ply", ".compressed.ply"): "splat_transform",  # 压缩点云
     (".glb", ".ply"): "trimesh",
     (".glb", ".obj"): "trimesh",
     (".glb", ".gltf"): "pygltflib",
@@ -29,6 +31,8 @@ SUPPORTED_CONVERSIONS = {
     (".stl", ".ply"): "trimesh",
     (".stl", ".glb"): "trimesh",
     (".splat", ".ply"): "splat_transform",
+    (".sog", ".ply"): "splat_transform",
+    (".compressed.ply", ".ply"): "splat_transform",
 }
 
 OUTPUT_DIR = Path(settings.UPLOAD_DIR) / "converted"
@@ -51,16 +55,37 @@ def _convert_pygltflib(input_path: Path, output_path: Path) -> bool:
     return output_path.exists() and output_path.stat().st_size > 0
 
 
-def _convert_splat(input_path: Path, output_path: Path) -> bool:
-    """splat-transform: .splat → .ply"""
+def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard") -> bool:
+    """splat-transform: 3DGS 格式双向转换"""
     from app.services.supersplat_service import _find_splat_transform
     import subprocess
-    # 先用 splat-transform 转为 .splat → .ply
-    # .splat 文件里面包含 meta.json 所需的数据
+    src_ext = input_path.suffix.lower()
+    dst_ext = ''.join(output_path.suffixes).lower()
+
+    # 构建命令
+    cmd = [_find_splat_transform(), str(input_path)]
+
+    # 输出为 SOG 时根据质量设置迭代次数
+    if ".sog" in dst_ext:
+        iterations = {"standard": 10, "high": 20, "ultra": 40}.get(quality, 10)
+        cmd.extend(["-i", str(iterations)])
+
+    # 输出为 compressed.ply 时根据质量设置 LOD 参数
+    if ".compressed.ply" in dst_ext:
+        chunk_count = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
+        cmd.extend(["-C", str(chunk_count)])
+
+    cmd.append(str(output_path))
+    cmd.append("-w")
+
     result = subprocess.run(
-        [_find_splat_transform(), str(input_path), str(output_path), "-w"],
-        capture_output=True, text=True, timeout=600,
+        cmd, capture_output=True, text=True, timeout=600,
     )
+    if result.returncode != 0:
+        import logging
+        logging.getLogger(__name__).error(
+            f"splat-transform failed: {result.stderr[:500]}"
+        )
     return result.returncode == 0 and output_path.exists()
 
 
@@ -96,7 +121,7 @@ async def upload_and_convert(
         elif converter == "pygltflib":
             ok = _convert_pygltflib(input_path, output_path)
         elif converter == "splat_transform":
-            ok = _convert_splat(input_path, output_path)
+            ok = _convert_splat(input_path, output_path, quality)
         else:
             ok = False
 

@@ -50,7 +50,7 @@ import {
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { supersplatApi, type SuperSplatTask } from './api';
-import { SupersplatPreviewModal } from '@/components/3d/SupersplatPreviewModal';
+import { UnifiedSplatPreview } from '@/components/3d/UnifiedSplatPreview';
 
 const { Title, Text } = Typography;
 
@@ -897,11 +897,14 @@ const SupersplatDownloadPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* 3D 模型预览弹窗 */}
-      <SupersplatPreviewModal
+      {/* 3D 模型预览弹窗 — 统一渲染组件 */}
+      <UnifiedSplatPreview
         visible={preview3DVisible}
         model={previewModel}
         onClose={() => { setPreview3DVisible(false); setPreviewModel(null); }}
+        onImport={async (modelId) => {
+          await handleImport(modelId);
+        }}
       />
 
       {/* 错误详情弹窗 */}

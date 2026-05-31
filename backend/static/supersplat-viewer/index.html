@@ -471,6 +471,11 @@
                 document.documentElement.style.setProperty('--canvas-opacity', '0');
             }
 
+            // Helper to notify parent when Frame is triggered (module-level, shared by all scopes)
+            const notifyParentFrame = () => {
+                try { window.parent.postMessage('frame-triggered', '*'); } catch (e) {}
+            };
+
             document.addEventListener('DOMContentLoaded', async () => {
                 const canvas = document.getElementById('application-canvas');
                 const settingsJson = await settings;
@@ -479,107 +484,54 @@
                 // Expose viewer globally
                 window.__viewer = viewer;
 
-                // Auto-position camera using official createFrameCamera algorithm
-                // After firstFrame fires (all data loaded + first frame rendered), compute camera
-                // from model bounding box: position = normalize(2,1,2)*distance + center
-                if (urlParams.has('autoframe')) {
-                    // Utility to compute halfExtents length safely (plain obj or pc.Vec3)
-                    const halfLen = (he) => Math.sqrt((he?.x || 0) ** 2 + (he?.y || 0) ** 2 + (he?.z || 0) ** 2);
+                // Hook into viewer's input events to detect frame from keyboard/settings panel
+                try {
+                    const ev = viewer?.global?.events;
+                    if (ev && typeof ev.on === 'function') {
+                        ev.on('inputEvent', (type) => {
+                            if (type === 'frame') notifyParentFrame();
+                        });
+                    }
+                } catch (e) {}
 
-                    const autoFrameCamera = () => {
-                        try {
-                            const camera = viewer?.global?.camera;
-                            const app = viewer?.global?.app;
-                            if (!camera || !app) return;
-
-                            // Find GSplat entity and get its bounding box
-                            // Official API: entity.gsplat.customAabb (PlayCanvas >= 2.12)
-                            let aabb = null;
-
-                            // Method 1: gsplat component on entities (most reliable)
-                            try {
-                                const entities = app.root.findByComponent?.('gsplat') || [];
-                                for (const ent of entities) {
-                                    const bb = ent.gsplat?.customAabb || ent.gsplat?.aabb;
-                                    if (bb && bb.halfExtents && halfLen(bb.halfExtents) > 0.001) {
-                                        aabb = bb; break;
-                                    }
-                                }
-                            } catch (e) {}
-
-                            // Method 2: gsplat system instances
-                            if (!aabb) {
-                                try {
-                                    const gs = app.systems?.gsplat;
-                                    if (gs?.instances?.length > 0) {
-                                        const bb = gs.instances[0].aabb;
-                                        if (bb && bb.halfExtents && halfLen(bb.halfExtents) > 0.001) aabb = bb;
-                                    }
-                                } catch (e) {}
+                // ================ Notify parent of camera mode changes ================
+                try {
+                    const state = viewer?.global?.state;
+                    if (state) {
+                        let lastMode = state.cameraMode || 'orbit';
+                        setInterval(() => {
+                            const cur = state.cameraMode;
+                            if (cur && cur !== lastMode) {
+                                lastMode = cur;
+                                try { window.parent.postMessage('mode-changed:' + cur, '*'); } catch (e) {}
                             }
+                        }, 300);
+                    }
+                } catch (e) {}
+            });
 
-                            // Method 3: mesh instances
-                            if (!aabb) {
-                                try {
-                                    const children = app.root.getChildren?.() || [];
-                                    for (const child of children) {
-                                        // Check gsplat again (redundant but safe)
-                                        const bb = child.gsplat?.customAabb || child.gsplat?.aabb;
-                                        if (bb && bb.halfExtents && halfLen(bb.halfExtents) > 0.001) { aabb = bb; break; }
-                                        // Check meshInstances
-                                        const mis = child.meshInstances || [];
-                                        for (const mi of mis) {
-                                            if (mi?.aabb?.halfExtents && halfLen(mi.aabb.halfExtents) > 0.001) {
-                                                aabb = mi.aabb; break;
-                                            }
-                                        }
-                                        if (aabb) break;
-                                    }
-                                } catch (e) {}
-                            }
-
-                            if (aabb && aabb.halfExtents) {
-                                // ===== Official CameraManager.createFrameCamera algorithm =====
-                                const sx = aabb.halfExtents.x || 0;
-                                const sy = aabb.halfExtents.y || 0;
-                                const sz = aabb.halfExtents.z || 0;
-                                const sceneSize = Math.sqrt(sx*sx + sy*sy + sz*sz);
-                                if (sceneSize < 0.001) return;
-
-                                const fov = camera.camera?.fov || 60;
-                                const distance = sceneSize / Math.sin(fov / 180 * Math.PI * 0.5);
-
-                                const dirLen = 3; // sqrt(4+1+4)
-                                const dx = 2 / dirLen;
-                                const dy = 1 / dirLen;
-                                const dz = 2 / dirLen;
-
-                                const cx = aabb.center.x || 0;
-                                const cy = aabb.center.y || 0;
-                                const cz = aabb.center.z || 0;
-
-                                camera.setPosition(
-                                    cx + dx * distance,
-                                    cy + dy * distance,
-                                    cz + dz * distance
-                                );
-                                camera.lookAt(cx, cy, cz);
-                            }
-                        } catch (e) {}
-                    };
-
-                    // Trigger after firstFrame (all data loaded + first frame rendered)
-                    try {
-                        const ev = viewer?.global?.events;
-                        if (ev && typeof ev.on === 'function') {
-                            ev.on('firstFrame', () => {
-                                // Small delay for bounds to stabilize
-                                setTimeout(autoFrameCamera, 200);
-                            });
-                        }
-                    } catch (e) {}
-                }
-
+            // Listen for postMessage commands from parent frame (React overlay controls)
+            window.addEventListener('message', (event) => {
+                const cmd = event.data;
+                const v = window.__viewer;
+                if (!v) return;
+                try {
+                    const events = v.global?.events;
+                    const state = v.global?.state;
+                    if (cmd === 'frame' && events) {
+                        events.fire('inputEvent', 'frame', null);
+                        notifyParentFrame();
+                    } else if (cmd === 'resetCamera' && events) {
+                        state.cameraMode = 'orbit';
+                        events.fire('inputEvent', 'reset', null);
+                    } else if (cmd === 'mode:orbit' && state) {
+                        state.cameraMode = 'orbit';
+                    } else if (cmd === 'mode:fly' && state) {
+                        state.cameraMode = 'fly';
+                    } else if (cmd === 'mode:walk' && state) {
+                        state.cameraMode = 'walk';
+                    }
+                } catch (e) {}
             });
         </script>
     </body>
