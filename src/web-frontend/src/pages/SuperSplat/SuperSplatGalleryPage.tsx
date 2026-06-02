@@ -13,6 +13,7 @@ import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Galler
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import { PlaycanvasViewer } from '../../components/3d/PlaycanvasViewer';
+import type { PlaycanvasViewerRef } from '../../components/3d/PlaycanvasViewer';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
@@ -20,24 +21,28 @@ const PAGE_SIZE = 8;
 
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
-/** 画廊流式模型卡片 - 直接加载 iframe，支持即时交互 + 缓存 + 模型渐进渲染 */
-const Hover3DPreviewCard = ({ streamUrl, name, cameraParams }: { 
+/** 画廊流式模型卡片 - 支持全局缓存，切换分类不重新加载 */
+const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache }: { 
   streamUrl: string; 
   name: string;
   cameraParams?: string;
+  cacheKey: string;
+  loadedCache: React.MutableRefObject<Map<string, boolean>>;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [is3DReady, setIs3DReady] = useState(false); // ★ 3D 是否已渲染完成
-  const [hasLoaded, setHasLoaded] = useState(false); // ★ 标记是否已加载过（用于缓存）
-  const [iframeError, setIframeError] = useState(false); // ★ 标记 iframe 加载失败
+  const [is3DReady, setIs3DReady] = useState(loadedCache.current.get(cacheKey) || false); // ★ 从缓存读取
+  const [hasLoaded, setHasLoaded] = useState(loadedCache.current.get(cacheKey) || false);
+  const [iframeError, setIframeError] = useState(false);
 
   // ★ 监听 viewer 加载完成事件
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
-        // viewer 已初始化,标记 3D 已就绪
         setIs3DReady(true);
-        setHasLoaded(true); // ★ 标记已加载，用于缓存
+        if (!hasLoaded) {
+          setHasLoaded(true);
+          loadedCache.current.set(cacheKey, true); // ★ 写入全局缓存
+        }
         // ★ 发送 frame 命令确保模型居中
         try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
       }
@@ -46,7 +51,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams }: {
     return () => {
       window.removeEventListener('message', handler);
     };
-  }, []);
+  }, []); // 仅挂载时注册
 
   // ★ 监听 iframe 加载错误（网络错误、CORS 等）
   const handleIframeError = useCallback(() => {
@@ -90,16 +95,18 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams }: {
 };
 
 /** 非流式模型 hover 3D 预览卡片 - 支持 GLB/SPZ/STL 等格式 */
-const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl }: { 
+const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey, loadedCache }: { 
   modelUrl: string; 
   modelFormat?: string;
   name: string;
   thumbnailUrl?: string;
+  cacheKey: string;
+  loadedCache: React.MutableRefObject<Map<string, boolean>>;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isHovering, setIsHovering] = useState(false);
   const [shouldShowIframe, setShouldShowIframe] = useState(false);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(loadedCache.current.get(cacheKey) || false);
   const [is3DReady, setIs3DReady] = useState(false);
   const [posterError, setPosterError] = useState(false); // ★ 标记海报加载失败
   const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,6 +116,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl }: {
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
+        loadedCache.current.set(cacheKey, true); // ★ 写入全局缓存
         posterFadeTimeoutRef.current = setTimeout(() => {
           setIs3DReady(true);
         }, 200);
@@ -277,6 +285,35 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [previewModel, setPreviewModel] = useState<GalleryModelItem | null>(null);
   const [isLiked, setIsLiked] = useState(false);  // ★ 点赞状态
   const [viewCount, setViewCount] = useState(0);  // ★ 观看次数
+  const [savingThumb, setSavingThumb] = useState(false); // ★ 保存截图状态
+  const [saveMsg, setSaveMsg] = useState<string | null>(null); // ★ 保存结果消息
+
+  // ★ 全局缓存：已加载过的卡片不会在切换分类时重新加载
+  const loadedCache = useRef(new Map<string, boolean>());
+
+  // ★ PlaycanvasViewer ref（用于发送 capture-thumbnail 命令）
+  const viewerRef = useRef<PlaycanvasViewerRef>(null);
+
+  // ★ 保存截图到后端
+  const saveThumbnail = useCallback(async (modelId: string, base64: string) => {
+    setSavingThumb(true);
+    setSaveMsg(null);
+    try {
+      const resp = await fetch(`/api/v1/models/${modelId}/thumbnail`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ thumbnail: base64 }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      setSaveMsg('✅ 截图已保存');
+      setTimeout(() => setSaveMsg(null), 3000);
+    } catch (e: any) {
+      setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
+      setTimeout(() => setSaveMsg(null), 3000);
+    } finally {
+      setSavingThumb(false);
+    }
+  }, []);
 
   // 动态布局配置
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-4x2']);
@@ -425,26 +462,18 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     streamUrl={streamUrl} 
                     name={model.name || 'unnamed'}
                     cameraParams={camParams}
+                    cacheKey={model.id}
+                    loadedCache={loadedCache}
                   />
                 ) : (
-                  /* 非流式模型 - 使用 UniversalGaussianCardV3 加载 3D（参考画廊页面） */
-                  <UniversalGaussianCardV3
+                  /* 非流式模型 - 使用 hover 3D 预览卡片 */
+                  <Hover3DModelCard
                     modelUrl={model.model_url}
                     modelFormat={model.format}
-                    layout="compact"
-                    autoCenter={true}
-                    margin={1.8}
-                    enableControls={true}
-                    autoRotate={true}
-                    autoRotateSpeed={0.5}
-                    showParticles={true}
-                    particleSize={0.05}
-                    showPlatform={false}
-                    showLabels={false}
-                    showTitle={true}
-                    title={model.name}
-                    subtitle={`${model.format?.toUpperCase() || '3D'} · ${CATEGORY_LABELS[model.category] || model.category || ''}`}
-                    showStats={true}
+                    name={model.name || 'unnamed'}
+                    thumbnailUrl={tUrl}
+                    cacheKey={model.id}
+                    loadedCache={loadedCache}
                   />
                 )}
                 
@@ -500,6 +529,40 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 </button>
                 
                 {/* ★ 关闭按钮 */}
+                {saveMsg && (
+                  <span style={{fontSize:12, color: saveMsg.includes('✅') ? '#4ade80' : '#f87171', marginRight:8}}>{saveMsg}</span>
+                )}
+                <button
+                  className="sg-modal-save-btn"
+                  onClick={() => {
+                    if (!previewModel) return;
+                    const isStreaming = !!(previewModel.has_streaming || previewModel.stream_url);
+                    if (isStreaming) {
+                      // ★ 流式模型：通过 PlaycanvasViewer 发送 capture-thumbnail
+                      viewerRef.current?.postMsg('capture-thumbnail');
+                    } else {
+                      // ★ 非流式模型：将当前模型标记为需要保存截图
+                      setPreviewModel({ ...previewModel, needsThumbnail: true } as any);
+                    }
+                  }}
+                  disabled={savingThumb}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 12px',
+                    borderRadius: 6,
+                    fontSize: 13,
+                    cursor: savingThumb ? 'wait' : 'pointer',
+                    background: 'rgba(59,130,246,0.2)',
+                    color: 'rgba(255,255,255,0.8)',
+                    border: '1px solid rgba(59,130,246,0.3)',
+                    transition: 'all 0.2s',
+                    opacity: savingThumb ? 0.6 : 1,
+                  }}
+                >
+                  {savingThumb ? '⏳' : '📷'} {savingThumb ? '保存中...' : '保存截图'}
+                </button>
                 <button
                   className="sg-modal-close-btn"
                   onClick={closePreview}
@@ -539,11 +602,15 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 return isStreaming ? (
                   /* 流式模型 - 使用 PlaycanvasViewer（官方 v1.26.0 + 自动居中 + 全部UI） */
                   <PlaycanvasViewer
+                    ref={viewerRef}
                     key={previewModel.id}
                     modelUrl={streamUrl}
                     hideUI={false}
                     showStats={true}
                     forceWebGL={true}
+                    onThumbnailCaptured={(dataUrl) => {
+                      saveThumbnail(previewModel.id, dataUrl);
+                    }}
                   />
                 ) : (
                   /* 非流式模型 - 使用 UniversalGaussianCardV3（Three.js Spark.js） */
@@ -566,10 +633,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     subtitle={`${previewModel.format?.toUpperCase() || '3D'} · 详情预览`}
                     showStats={true}
                     onScreenshot={(dataUrl) => {
-                      const a = document.createElement('a');
-                      a.href = dataUrl;
-                      a.download = `${previewModel.name}-${Date.now()}.png`;
-                      a.click();
+                      saveThumbnail(previewModel.id, dataUrl);
                     }}
                   />
                 );
