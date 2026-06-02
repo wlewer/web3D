@@ -12,8 +12,6 @@ import { useTranslation } from '../../i18n';
 import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Gallery/gallery.api';
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
-import { PlaycanvasViewer } from '../../components/3d/PlaycanvasViewer';
-import type { PlaycanvasViewerRef } from '../../components/3d/PlaycanvasViewer';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
@@ -288,11 +286,33 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [savingThumb, setSavingThumb] = useState(false); // ★ 保存截图状态
   const [saveMsg, setSaveMsg] = useState<string | null>(null); // ★ 保存结果消息
 
-  // ★ 全局缓存：已加载过的卡片不会在切换分类时重新加载
-  const loadedCache = useRef(new Map<string, boolean>());
+  // ★ 预览弹框的 iframe ref
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
-  // ★ PlaycanvasViewer ref（用于发送 postMessage 命令）
-  const viewerRef = useRef<PlaycanvasViewerRef>(null);
+  // ★ 预览弹框消息监听（viewer-loaded / camera-saved / thumbnail-data）
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (!previewModel) return;
+      if (event.source !== previewIframeRef.current?.contentWindow) return;
+
+      if (event.data === 'viewer-loaded') {
+        // viewer 就绪后发送一次 frame 居中
+        try { previewIframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+      } else if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
+        try {
+          const jsonStr = event.data.slice('camera-saved:'.length);
+          const data = JSON.parse(jsonStr);
+          handleCameraSaved(data);
+        } catch {}
+      } else if (typeof event.data === 'string' && event.data.startsWith('thumbnail-data:')) {
+        const dataUrl = event.data.slice('thumbnail-data:'.length);
+        handleThumbnailCaptured(dataUrl);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [previewModel, handleCameraSaved, handleThumbnailCaptured]);
+  const loadedCache = useRef(new Map<string, boolean>());
 
   // ★ 待保存的快照数据（协调 save-camera + capture-thumbnail 两个异步操作）
   const pendingSave = useRef<{
@@ -306,7 +326,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     if (pendingSave.current) {
       pendingSave.current.cameraData = data;
       // camera 已保存，接着发 capture-thumbnail
-      viewerRef.current?.postMsg('capture-thumbnail');
+      try { previewIframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
     }
   }, []);
 
@@ -572,9 +592,9 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     if (isStreaming) {
                       // ★ 流式模型：先保存相机坐标 → 再保存截图 → POST 到后端
                       pendingSave.current = { modelId: previewModel.id, cameraData: null, thumbnailData: null };
-                      viewerRef.current?.postMsg('save-camera');   // 1) 触发 camera-saved 消息
+                      try { previewIframeRef.current?.contentWindow?.postMessage('save-camera', '*'); } catch {}
                       setTimeout(() => {
-                        viewerRef.current?.postMsg('capture-thumbnail'); // 2) 兜底：3s 后如果 camera 没回复也发
+                        try { previewIframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
                       }, 3000);
                     } else {
                       // ★ 非流式模型：直接触发截图
@@ -636,16 +656,13 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 const camParams = (previewModel as any).camera_params;
                 
                 return isStreaming ? (
-                  /* 流式模型 - 使用 PlaycanvasViewer（官方 v1.26.0 + 自动居中 + 全部UI） */
-                  <PlaycanvasViewer
-                    ref={viewerRef}
-                    key={previewModel.id}
-                    modelUrl={streamUrl}
-                    hideUI={false}
-                    showStats={true}
-                    forceWebGL={true}
-                    onCameraSaved={handleCameraSaved}
-                    onThumbnailCaptured={handleThumbnailCaptured}
+                  /* 流式模型 - 使用与列表一致的 iframe 渲染（官方 v1.26.0 原生 viewer） */
+                  <iframe
+                    ref={previewIframeRef}
+                    src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${camParams ? `&camera=${encodeURIComponent(camParams)}` : ''}&webgl=1`}
+                    style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+                    title={previewModel.name}
+                    allow="xr-spatial-tracking; fullscreen"
                   />
                 ) : (
                   /* 非流式模型 - 使用 UniversalGaussianCardV3（Three.js Spark.js） */
