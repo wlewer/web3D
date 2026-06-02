@@ -78727,13 +78727,15 @@ const initAnnotationNav = (dom, events, state, annotations) => {
 const initPoster = (events) => {
     const poster = document.getElementById('poster');
     events.on('loaded:changed', () => {
-        poster.style.display = 'none';
+        if (poster)
+            poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
         // ★ 清除 canvas 模糊 - 模型渲染完成
         document.documentElement.style.setProperty('--canvas-blur', '0px');
     });
     const blur = (progress) => {
-        poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
+        if (poster)
+            poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
         // ★ 更新 canvas 模糊 - 模型渐进渲染（从模糊到高清）
         document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.2)}px`);
     };
