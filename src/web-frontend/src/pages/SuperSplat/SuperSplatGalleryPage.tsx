@@ -277,6 +277,18 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const previewModelRef = useRef<string | null>(null);
   useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
 
+  // ★ 预览打开时发送 frame 确保全屏居中
+  useEffect(() => {
+    if (!previewModel) return;
+    const id = previewModel.id;
+    [200, 800, 2000].forEach(d => {
+      setTimeout(() => {
+        const iframe = document.querySelector(`[data-model-id="${id}"] iframe`) as HTMLIFrameElement;
+        if (iframe) try { iframe.contentWindow?.postMessage('frame', '*'); } catch {}
+      }, d);
+    });
+  }, [previewModel]);
+
   // ★ 关闭预览
   const closePreview = useCallback(() => {
     setPreviewModel(null);
@@ -503,9 +515,10 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
         </div>
       )}
 
-      {/* ★ 预览模态框 - 仅遮罩层 + 标题栏，卡片本身通过 CSS expanded 全屏 */}
+      {/* ★ 预览模态框 - 遮罩层 + 顶栏（分离，顶栏必须高于卡片） */}
       {previewModel && (
-        <div className="sg-modal-overlay" onClick={closePreview}>
+        <>
+          <div className="sg-modal-overlay" onClick={closePreview} />
           <div className="sg-modal-expanded-bar" onClick={e => e.stopPropagation()}>
             <span className="sg-modal-name">{previewModel.name || 'unnamed'}</span>
             <div className="sg-modal-actions">
@@ -537,7 +550,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
               </button>
             </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
