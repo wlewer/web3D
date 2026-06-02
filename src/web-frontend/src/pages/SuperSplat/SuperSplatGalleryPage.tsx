@@ -328,12 +328,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
-      // ★ 立即用新镜头更新 iframe（不等 viewer-loaded）
-      const savedIframe = getActiveIframe(p.modelId);
-      if (savedIframe && p.cameraData) {
-        try { savedIframe.contentWindow?.postMessage('restore-camera:' + JSON.stringify(p.cameraData), '*'); } catch {}
-      }
-      // ★ 清除缓存，下次卡片重建时采用新镜头
+      // ★ 清除缓存 + 刷新列表 → 卡片用新 &camera= URL 参数重新加载
       loadedCache.current.delete(p.modelId);
       await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
