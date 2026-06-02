@@ -38,6 +38,8 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams }: {
         // viewer 已初始化,标记 3D 已就绪
         setIs3DReady(true);
         setHasLoaded(true); // ★ 标记已加载，用于缓存
+        // ★ 发送 frame 命令确保模型居中
+        try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
       }
     };
     window.addEventListener('message', handler);

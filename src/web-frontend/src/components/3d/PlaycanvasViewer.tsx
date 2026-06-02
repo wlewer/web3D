@@ -16,13 +16,15 @@ export interface PlaycanvasViewerProps {
   modelUrl: string;
   /** 自定义 settings.json URL */
   settingsUrl?: string;
+  /** 加载海报 URL（显示在模型加载前，提升用户体验） */
+  posterUrl?: string;
   /** 是否隐藏 UI（默认 false） */
   hideUI?: boolean;
   /** 是否暂停动画（默认 false） */
   pauseAnim?: boolean;
   /** 是否显示性能统计（默认 false） */
   showStats?: boolean;
-  /** 强制 WebGL（默认 true，避免 WebGPU 兼容问题） */
+  /** 强制 WebGL（默认 false，使用 WebGPU 获得与官方一致的颜色输出） */
   forceWebGL?: boolean;
   /** 初始相机模式 */
   cameraMode?: 'orbit' | 'fly' | 'walk';
@@ -30,10 +32,16 @@ export interface PlaycanvasViewerProps {
   skyboxUrl?: string;
   /** 碰撞数据 URL（可选，用于行走模式） */
   collisionUrl?: string;
+  /** 初始相机参数 JSON 字符串（viewer 格式：{"p":[x,y,z],"a":[pitch,yaw,roll],"d":dist,"f":fov}） */
+  initialCamera?: string;
   /** 额外样式 */
   className?: string;
   /** viewer 就绪回调 */
   onReady?: () => void;
+  /** 相机保存回调（用户点击“保存镜头”后触发） */
+  onCameraSaved?: (data: CameraSavedData) => void;
+  /** 缩略图截取回调（viewer 返回 base64 data URL） */
+  onThumbnailCaptured?: (dataUrl: string) => void;
 }
 
 export interface PlaycanvasViewerRef {
@@ -43,22 +51,46 @@ export interface PlaycanvasViewerRef {
   reload: () => void;
 }
 
+/**
+ * camera-saved 消息解析后的数据结构
+ */
+export interface CameraSavedData {
+  p: [number, number, number]; // position
+  a: [number, number, number]; // angles (pitch, yaw, roll)
+  d: number;                    // distance
+  f: number;                    // fov
+  ap?: boolean;                 // animation paused
+  at?: number;                  // animation time
+  cm?: string;                  // camera mode
+}
+
 export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewerProps>(({
   modelUrl,
   settingsUrl,
+  posterUrl,
   hideUI = false,
   pauseAnim = false,
   showStats = false,
-  forceWebGL = true,
+  forceWebGL = false,
   cameraMode,
   skyboxUrl,
   collisionUrl,
+  initialCamera,
   className = '',
   onReady,
+  onCameraSaved,
+  onThumbnailCaptured,
 }, ref) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const srcRef = useRef('');
-  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  // ★ 用 ref 保存回调，避免 useEffect 因回调变化而反复重建
+  const onReadyRef = useRef(onReady);
+  const onCameraSavedRef = useRef(onCameraSaved);
+  const onThumbnailCapturedRef = useRef(onThumbnailCaptured);
+  useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
+  useEffect(() => { onCameraSavedRef.current = onCameraSaved; }, [onCameraSaved]);
+  useEffect(() => { onThumbnailCapturedRef.current = onThumbnailCaptured; }, [onThumbnailCaptured]);
 
   // ★ 强制居中：发送 frame 命令
   const frame = useCallback(() => {
@@ -84,11 +116,16 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     const p = new URLSearchParams();
     p.set('content', modelUrl);
     p.set('settings', settingsUrl || DEFAULT_SETTINGS);
+    if (posterUrl) p.set('poster', posterUrl);
     if (hideUI) p.set('noui', '1');
     if (pauseAnim) p.set('noanim', '1');
     if (showStats) p.set('ministats', '1');
     if (forceWebGL) p.set('webgl', '1');
-    if (cameraMode) p.set('camera', cameraMode);
+    if (initialCamera) {
+      p.set('camera', initialCamera);
+    } else if (cameraMode) {
+      p.set('camera', cameraMode);
+    }
     if (skyboxUrl) p.set('skybox', skyboxUrl);
     if (collisionUrl) p.set('collision', collisionUrl);
     const url = `${VIEWER_BASE}?${p.toString()}`;
@@ -96,52 +133,93 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     return url;
   })();
 
-  // ★ 自动居中（三重保证：postMessage 监听 + 强制轮询 + 长延时兜底）
+  // ★ 自动居中：双重保证（viewer-loaded 响应式 + 强制轮询兜底）
+  // ★ 重要：有 initialCamera 时跳过 auto-frame，避免覆盖已保存的相机位置
   useEffect(() => {
     let cancelled = false;
-    const t = timersRef;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const t = timers;
 
-    // 1) 监听 viewer-loaded 消息，收到后发送重置+frame
+    // 监听 viewer 消息
     const handler = (event: MessageEvent) => {
       if (cancelled) return;
+
+      // 处理 camera-saved 消息（viewer 发送的相机保存数据）
+      if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
+        try {
+          const jsonStr = event.data.slice('camera-saved:'.length);
+          const data = JSON.parse(jsonStr) as CameraSavedData;
+          onCameraSavedRef.current?.(data);
+        } catch { /* 解析失败忽略 */ }
+        return;
+      }
+
+      // 处理 thumbnail-data 消息（viewer 截取的缩略图 base64）
+      if (typeof event.data === 'string' && event.data.startsWith('thumbnail-data:')) {
+        const dataUrl = event.data.slice('thumbnail-data:'.length);
+        onThumbnailCapturedRef.current?.(dataUrl);
+        return;
+      }
+
+      // 有保存的相机时，不做自动居中
+      if (initialCamera) return;
+
       if (event.data === 'viewer-loaded') {
-        // viewer-loaded 在 GSplat 加载完成前发出，所以需要延迟重试
+        // viewer-loaded 在 GSplat 加载完成前发出，延迟多次重试确保生效
         [0, 500, 1500, 4000].forEach(d => {
-          t.current.push(setTimeout(() => {
+          t.push(setTimeout(() => {
             if (!cancelled) frame();
           }, d));
         });
-        onReady?.();
+        onReadyRef.current?.();
       }
     };
     window.addEventListener('message', handler);
 
-    // 2) ★ 强制轮询 frame（viewer-loaded 可能被跳过）
-    //    CameraManager 在 GSplat 完全加载后才创建并注册事件
-    //    frame 必须到达 CameraManager 创建 + 模型 bounding box 就绪后才能生效
-    //    本地加载约 200-500ms，大文件或慢网络可能需要 5-10s
-    const FORCE_FRAMES = [600, 1200, 2500, 4000, 6000, 10000, 15000];
-    FORCE_FRAMES.forEach(delay => {
-      t.current.push(setTimeout(() => {
-        if (!cancelled) frame();
-      }, delay));
-    });
+    // ★ 强制轮询 frame（即使 viewer-loaded 被跳过，也能确保镜头居中）
+    //    GSplat 流式加载可能需 2-10s，所以轮询到 15s 为止
+    if (!initialCamera) {
+      const FORCE_FRAMES = [600, 1200, 2500, 4000, 6000, 10000, 15000];
+      FORCE_FRAMES.forEach(delay => {
+        t.push(setTimeout(() => {
+          if (!cancelled) frame();
+        }, delay));
+      });
+    }
 
     return () => {
       cancelled = true;
       window.removeEventListener('message', handler);
-      t.current.forEach(tid => clearTimeout(tid));
-      t.current = [];
+      t.forEach(tid => clearTimeout(tid));
     };
-  }, [modelUrl, frame, onReady]);  // ★ modelUrl 变化时重置整个效果
+  }, [modelUrl, frame, initialCamera]);
+
+  // ★ iframe 自动聚焦：确保 viewer 内的键盘/鼠标事件正常工作
+  // 避免父页面截取 WASD/滚轮事件导致“拖拽/缩放失灵”
+  const focusIframe = useCallback(() => {
+    try { iframeRef.current?.contentWindow?.focus(); } catch { /* 跨域忽略 */ }
+  }, []);
+
+  // ★ wheel 事件转发：当用户在容器上滚轮时，聚焦 iframe 使事件传递到 viewer
+  // 解决“滚轮缩放经常失灵”的问题
+  const handleWheel = useCallback((e: React.WheelEvent) => {
+    focusIframe();
+  }, [focusIframe]);
 
   return (
-    <div className={`playcanvas-viewer ${className}`} style={{ width: '100%', height: '100%', position: 'relative', background: '#000' }}>
+    <div
+      className={`playcanvas-viewer ${className}`}
+      style={{ width: '100%', height: '100%', position: 'relative', background: '#000', touchAction: 'none', userSelect: 'none' }}
+      onMouseDown={focusIframe}
+      onWheel={handleWheel}
+      onContextMenu={e => e.preventDefault()}
+    >
       <iframe
         ref={iframeRef}
         src={viewerSrc}
-        style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+        style={{ width: '100%', height: '100%', border: 'none', display: 'block', pointerEvents: 'auto' }}
         allow="xr-spatial-tracking; fullscreen"
+        onLoad={focusIframe}
       />
     </div>
   );
