@@ -20,15 +20,16 @@ const PAGE_SIZE = 8;
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 /** 画廊流式模型卡片 - 支持全局缓存，切换分类不重新加载 */
-const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache }: { 
+const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache, iframePool }: { 
   streamUrl: string; 
   name: string;
   cameraParams?: string;
   cacheKey: string;
   loadedCache: React.MutableRefObject<Map<string, boolean>>;
+  iframePool: React.MutableRefObject<Map<string, HTMLIFrameElement>>;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [is3DReady, setIs3DReady] = useState(loadedCache.current.get(cacheKey) || false); // ★ 从缓存读取
+  const [is3DReady, setIs3DReady] = useState(loadedCache.current.get(cacheKey) || false);
   const [hasLoaded, setHasLoaded] = useState(loadedCache.current.get(cacheKey) || false);
   const [iframeError, setIframeError] = useState(false);
 
@@ -39,17 +40,17 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
         setIs3DReady(true);
         if (!hasLoaded) {
           setHasLoaded(true);
-          loadedCache.current.set(cacheKey, true); // ★ 写入全局缓存
+          loadedCache.current.set(cacheKey, true);
+          // ★ 将 iframe 注册到缓存池（供预览复用）
+          if (iframeRef.current) iframePool.current.set(cacheKey, iframeRef.current);
         }
-        // ★ 发送 frame 命令确保模型居中
+        // ★ 发送一次 frame 居中
         try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
       }
     };
     window.addEventListener('message', handler);
-    return () => {
-      window.removeEventListener('message', handler);
-    };
-  }, []); // 仅挂载时注册
+    return () => window.removeEventListener('message', handler);
+  }, []);
 
   // ★ 监听 iframe 加载错误（网络错误、CORS 等）
   const handleIframeError = useCallback(() => {
@@ -286,15 +287,48 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [savingThumb, setSavingThumb] = useState(false); // ★ 保存截图状态
   const [saveMsg, setSaveMsg] = useState<string | null>(null); // ★ 保存结果消息
 
-  // ★ 预览弹框的 iframe ref
-  const previewIframeRef = useRef<HTMLIFrameElement>(null);
-
   const loadedCache = useRef(new Map<string, boolean>());
+
+  // ★ 卡片 iframe 缓存池：预览时复用已加载的 iframe，零重载
+  const cardIframePool = useRef(new Map<string, HTMLIFrameElement>());
+
+  // ★ 打开预览：将卡片 iframe 移动到模态框
+  const openPreview = useCallback((model: GalleryModelItem) => {
+    setPreviewModel(model);
+    // 从卡片中取已加载的 iframe，移动到模态框
+    const cachedIframe = cardIframePool.current.get(model.id);
+    if (cachedIframe) {
+      const modalViewer = document.querySelector('.sg-modal-viewer') as HTMLElement;
+      if (modalViewer) {
+        modalViewer.innerHTML = '';          // 清空占位
+        modalViewer.appendChild(cachedIframe); // 移动 iframe → 零重载！
+      }
+    }
+  }, []);
+
+  // ★ 关闭预览：将 iframe 移回卡片
+  const closePreview = useCallback(() => {
+    const prevModel = previewModel;
+    setPreviewModel(null);
+    if (prevModel) {
+      const iframe = document.querySelector('.sg-modal-viewer iframe') as HTMLIFrameElement;
+      const cardIframe = document.querySelector(`[data-model-id="${prevModel.id}"] .sg-card-iframe`) as HTMLElement;
+      if (iframe && cardIframe) {
+        cardIframe.innerHTML = '';        // 清空卡片占位
+        cardIframe.appendChild(iframe);   // 移回卡片 → 保持加载状态！
+      }
+    }
+  }, [previewModel]);
+
+  // ★ 获取当前显示的 iframe（在卡片或模态框中）
+  const getActiveIframe = useCallback((modelId: string): HTMLIFrameElement | null => {
+    return document.querySelector(`.sg-modal-viewer iframe, [data-model-id="${modelId}"] iframe`) as HTMLIFrameElement | null;
+  }, []);
 
   // ★ 待保存的快照数据（协调 save-camera + capture-thumbnail 两个异步操作）
   const pendingSave = useRef<{
     modelId: string;
-    cameraData: any;       // CameraSavedData 格式
+    cameraData: any;
     thumbnailData: string | null;
   } | null>(null);
 
@@ -302,31 +336,27 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const handleCameraSaved = useCallback((data: any) => {
     if (pendingSave.current) {
       pendingSave.current.cameraData = data;
-      // camera 已保存，接着发 capture-thumbnail
-      try { previewIframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
+      // 找到当 iframe 发 capture-thumbnail
+      const iframe = getActiveIframe(pendingSave.current.modelId);
+      if (iframe) try { iframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
     }
-  }, []);
+  }, [getActiveIframe]);
 
   // ★ 处理缩略图捕获事件 + 发送到后端
   const handleThumbnailCaptured = useCallback(async (dataUrl: string) => {
     const p = pendingSave.current;
     if (!p) return;
-
     setSavingThumb(true);
     setSaveMsg(null);
     try {
-      // ★ 组合发送：data_url(缩略图) + camera_params(镜头坐标JSON)
       const body: any = { data_url: dataUrl };
-      if (p.cameraData) {
-        body.camera_params = JSON.stringify(p.cameraData);
-      }
+      if (p.cameraData) body.camera_params = JSON.stringify(p.cameraData);
       const resp = await fetch(`/api/v1/models/${p.modelId}/thumbnail`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const result = await resp.json();
       setSaveMsg('✅ 截图+镜头已保存');
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
@@ -339,22 +369,15 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   }, []);
 
   // ★ 非流式模型：直接保存截图（无 camera 数据）
-  const saveThumbnailDirect = useCallback(async (modelId: string) => {
-    // 通过 UniversalGaussianCardV3 的 onScreenshot 回调处理
-    // 该回调已在下方传入 handleThumbnailCaptured
-  }, []);
+  const saveThumbnailDirect = useCallback(async (modelId: string) => {}, []);
 
-  // ★ 预览弹框消息监听（viewer-loaded / camera-saved / thumbnail-data）
-  // ★ 必须放在 handleCameraSaved / handleThumbnailCaptured 之后
+  // ★ 消息监听（camera-saved / thumbnail-data）
+  // ★ iframe 可能在卡片中也可能在模态框中，不限定 source
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (!previewModel) return;
-      if (event.source !== previewIframeRef.current?.contentWindow) return;
 
-      if (event.data === 'viewer-loaded') {
-        // viewer 就绪后发送一次 frame 居中
-        try { previewIframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
-      } else if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
+      if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
         try {
           const jsonStr = event.data.slice('camera-saved:'.length);
           const data = JSON.parse(jsonStr);
@@ -437,8 +460,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
 
   useEffect(() => { setPage(0); }, [activeCat, search, sort]);
 
-  const closePreview = useCallback(() => { setPreviewModel(null); }, []);
-
   const thumbUrl = (m: GalleryModelItem): string | undefined => {
     const tid = m.id?.slice(0, 8);
     if (!tid) return undefined;
@@ -508,7 +529,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
             const camParams = (model as any).camera_params;
             
             return (
-              <div key={model.id} className="sg-card-webp">
+              <div key={model.id} className="sg-card-webp" data-model-id={model.id}>
                 {/* ★ 根据 has_streaming 状态区分渲染通道 */}
                 {isStreaming ? (
                   /* 流式模型 - 直接加载 iframe viewer，支持即时交互 + 模型渐进渲染 */
@@ -518,6 +539,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     cameraParams={camParams}
                     cacheKey={model.id}
                     loadedCache={loadedCache}
+                    iframePool={cardIframePool}
                   />
                 ) : (
                   /* 非流式模型 - 使用 hover 3D 预览卡片 */
@@ -534,7 +556,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 {/* ★ 查看详情按钮（参考画廊页面） */}
                 <button
                   className="sg-card-detail-btn"
-                  onClick={(e) => { e.stopPropagation(); setPreviewModel(model); }}
+                  onClick={(e) => { e.stopPropagation(); openPreview(model); }}
                 >
                   🔍 查看详情
                 </button>
@@ -594,10 +616,13 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     if (isStreaming) {
                       // ★ 流式模型：先保存相机坐标 → 再保存截图 → POST 到后端
                       pendingSave.current = { modelId: previewModel.id, cameraData: null, thumbnailData: null };
-                      try { previewIframeRef.current?.contentWindow?.postMessage('save-camera', '*'); } catch {}
-                      setTimeout(() => {
-                        try { previewIframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
-                      }, 3000);
+                      const activeIframe = getActiveIframe(previewModel.id);
+                      if (activeIframe) {
+                        try { activeIframe.contentWindow?.postMessage('save-camera', '*'); } catch {}
+                        setTimeout(() => {
+                          try { activeIframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
+                        }, 3000);
+                      }
                     } else {
                       // ★ 非流式模型：直接触发截图
                       saveThumbnailDirect(previewModel.id);
@@ -652,22 +677,22 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
               </div>
             </div>
             <div className="sg-modal-viewer">
+              {/* ★ 流式模型：iframe 从卡片 DOM 移动而来（零重载） */}
+              {/* ★ 非流式模型：下述 UniversalGaussianCardV3 */}
               {(() => {
                 const isStreaming = !!(previewModel.has_streaming || previewModel.stream_url);
                 const streamUrl = previewModel.stream_url || previewModel.model_url;
-                const camParams = (previewModel as any).camera_params;
                 
                 return isStreaming ? (
-                  /* 流式模型 - 使用与列表一致的 iframe 渲染（官方 v1.26.0 原生 viewer） */
-                  <iframe
-                    ref={previewIframeRef}
-                    src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${camParams ? `&camera=${encodeURIComponent(camParams)}` : ''}&webgl=1`}
-                    style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
-                    title={previewModel.name}
-                    allow="xr-spatial-tracking; fullscreen"
-                  />
+                  /* ★ 占位 div：真正的 iframe 由 openPreview() 从卡片移动过来 */
+                  <div style={{ width: '100%', height: '100%', background: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'rgba(255,255,255,0.3)', fontSize: 14 }}>
+                    {/* ★ 如果卡片 iframe 尚未加载完成，显示加载提示 */}
+                    {!cardIframePool.current.has(previewModel.id) && (
+                      <span>🔄 等待卡片模型加载...</span>
+                    )}
+                  </div>
                 ) : (
-                  /* 非流式模型 - 使用 UniversalGaussianCardV3（Three.js Spark.js） */
+                  /* 非流式模型 - 使用 UniversalGaussianCardV3 */
                   <UniversalGaussianCardV3
                     key={previewModel.id}
                     modelUrl={previewModel.model_url}
@@ -687,7 +712,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     subtitle={`${previewModel.format?.toUpperCase() || '3D'} · 详情预览`}
                     showStats={true}
                     onScreenshot={(dataUrl) => {
-                      // ★ 非流式模型：直接截图 + POST 到后端（无 camera 数据）
                       fetch(`/api/v1/models/${previewModel.id}/thumbnail`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
