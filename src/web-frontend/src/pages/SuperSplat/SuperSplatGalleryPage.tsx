@@ -289,29 +289,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   // ★ 预览弹框的 iframe ref
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
-  // ★ 预览弹框消息监听（viewer-loaded / camera-saved / thumbnail-data）
-  useEffect(() => {
-    const handler = (event: MessageEvent) => {
-      if (!previewModel) return;
-      if (event.source !== previewIframeRef.current?.contentWindow) return;
-
-      if (event.data === 'viewer-loaded') {
-        // viewer 就绪后发送一次 frame 居中
-        try { previewIframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
-      } else if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
-        try {
-          const jsonStr = event.data.slice('camera-saved:'.length);
-          const data = JSON.parse(jsonStr);
-          handleCameraSaved(data);
-        } catch {}
-      } else if (typeof event.data === 'string' && event.data.startsWith('thumbnail-data:')) {
-        const dataUrl = event.data.slice('thumbnail-data:'.length);
-        handleThumbnailCaptured(dataUrl);
-      }
-    };
-    window.addEventListener('message', handler);
-    return () => window.removeEventListener('message', handler);
-  }, [previewModel, handleCameraSaved, handleThumbnailCaptured]);
   const loadedCache = useRef(new Map<string, boolean>());
 
   // ★ 待保存的快照数据（协调 save-camera + capture-thumbnail 两个异步操作）
@@ -366,6 +343,31 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     // 通过 UniversalGaussianCardV3 的 onScreenshot 回调处理
     // 该回调已在下方传入 handleThumbnailCaptured
   }, []);
+
+  // ★ 预览弹框消息监听（viewer-loaded / camera-saved / thumbnail-data）
+  // ★ 必须放在 handleCameraSaved / handleThumbnailCaptured 之后
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (!previewModel) return;
+      if (event.source !== previewIframeRef.current?.contentWindow) return;
+
+      if (event.data === 'viewer-loaded') {
+        // viewer 就绪后发送一次 frame 居中
+        try { previewIframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+      } else if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
+        try {
+          const jsonStr = event.data.slice('camera-saved:'.length);
+          const data = JSON.parse(jsonStr);
+          handleCameraSaved(data);
+        } catch {}
+      } else if (typeof event.data === 'string' && event.data.startsWith('thumbnail-data:')) {
+        const dataUrl = event.data.slice('thumbnail-data:'.length);
+        handleThumbnailCaptured(dataUrl);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [previewModel, handleCameraSaved, handleThumbnailCaptured]);
 
   // 动态布局配置
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-4x2']);
