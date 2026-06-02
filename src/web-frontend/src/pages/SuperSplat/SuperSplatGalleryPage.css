@@ -528,7 +528,7 @@
   left: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
-  z-index: 999 !important;
+  z-index: 1002 !important; /* ★ 高于遮罩层和顶栏 */
   margin: 0 !important;
 }
 
@@ -536,19 +536,29 @@
   width: 100% !important;
   height: 100% !important;
   border-radius: 0 !important;
+  pointer-events: auto !important;
+}
+
+.sg-card-webp-expanded .sg-card-iframe,
+.sg-card-webp-expanded .sg-card-iframe iframe {
+  pointer-events: auto !important;
 }
 
 .sg-card-webp-expanded .sg-card-detail-btn {
   display: none !important;
 }
 
-/* ★ 预览模态框顶栏 */
+.sg-card-webp-expanded .sg-card-overlay {
+  display: none !important;
+}
+
+/* ★ 预览模态框顶栏 - 独立于遮罩层，z-index 必须高于展开卡片 */
 .sg-modal-expanded-bar {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  z-index: 1000;
+  z-index: 1003; /* ★ 高于卡片(1002) */
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -556,6 +566,18 @@
   background: linear-gradient(180deg, rgba(0,0,0,0.8) 0%, transparent 100%);
   color: #fff;
   pointer-events: auto;
+}
+
+/* ★ 遮罩层 - 穿透点击到展开卡片 */
+.sg-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+  background: rgba(0,0,0,0.7);
+  pointer-events: none; /* ★ 穿透，让点击到展开卡片 */
 }
 
 .sg-modal-expanded-bar .sg-modal-name {
