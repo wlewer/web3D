@@ -298,6 +298,18 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     }
   }, [getActiveIframe]);
 
+  // ★ 刷新模型列表（保存截图后调用）
+  const refreshModels = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/v1/models/public?page_size=100');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      setModels(data.data || []);
+    } catch (e) {
+      console.warn('刷新模型列表失败:', e);
+    }
+  }, []);
+
   // ★ 处理缩略图捕获事件
   const handleThumbnailCaptured = useCallback(async (dataUrl: string) => {
     const p = pendingSave.current;
@@ -311,6 +323,10 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
+      // ★ 清除该模型的缓存，强制 iframe 用新镜头重新加载
+      loadedCache.current.delete(p.modelId);
+      // ★ 刷新模型列表，使新 camera_params 生效
+      await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
       setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
@@ -319,7 +335,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       setSavingThumb(false);
       pendingSave.current = null;
     }
-  }, []);
+  }, [refreshModels]);
 
   // ★ 消息监听（camera-saved / thumbnail-data）
   useEffect(() => {
