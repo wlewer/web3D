@@ -292,33 +292,31 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   // ★ 卡片 iframe 缓存池：预览时复用已加载的 iframe，零重载
   const cardIframePool = useRef(new Map<string, HTMLIFrameElement>());
 
-  // ★ 打开预览：将卡片 iframe 移动到模态框
+  // ★ 打开预览：设置状态，DOM 移动由 useEffect 轮询处理
   const openPreview = useCallback((model: GalleryModelItem) => {
     setPreviewModel(model);
-    // 从卡片中取已加载的 iframe，移动到模态框
-    const cachedIframe = cardIframePool.current.get(model.id);
-    if (cachedIframe) {
-      const modalViewer = document.querySelector('.sg-modal-viewer') as HTMLElement;
-      if (modalViewer) {
-        modalViewer.innerHTML = '';          // 清空占位
-        modalViewer.appendChild(cachedIframe); // 移动 iframe → 零重载！
-      }
-    }
   }, []);
 
   // ★ 关闭预览：将 iframe 移回卡片
+  const previewModelRef = useRef<string | null>(null);
+  // ★ 同步 ref，供 closePreview 使用
+  useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
+
   const closePreview = useCallback(() => {
-    const prevModel = previewModel;
-    setPreviewModel(null);
-    if (prevModel) {
+    const modelId = previewModelRef.current;
+    // ★ 在 React 卸载模态框之前同步移回 iframe
+    if (modelId) {
       const iframe = document.querySelector('.sg-modal-viewer iframe') as HTMLIFrameElement;
-      const cardIframe = document.querySelector(`[data-model-id="${prevModel.id}"] .sg-card-iframe`) as HTMLElement;
-      if (iframe && cardIframe) {
-        cardIframe.innerHTML = '';        // 清空卡片占位
-        cardIframe.appendChild(iframe);   // 移回卡片 → 保持加载状态！
+      const cardContainer = document.querySelector(`[data-model-id="${modelId}"] .sg-card-iframe`) as HTMLElement;
+      if (iframe && cardContainer) {
+        iframe.style.width = '';
+        iframe.style.height = '';
+        cardContainer.innerHTML = '';
+        cardContainer.appendChild(iframe);
       }
     }
-  }, [previewModel]);
+    setPreviewModel(null);
+  }, []);
 
   // ★ 获取当前显示的 iframe（在卡片或模态框中）
   const getActiveIframe = useCallback((modelId: string): HTMLIFrameElement | null => {
@@ -370,6 +368,38 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
 
   // ★ 非流式模型：直接保存截图（无 camera 数据）
   const saveThumbnailDirect = useCallback(async (modelId: string) => {}, []);
+
+  // ★ 预览时轮询卡片 iframe 池：一旦加载完成立刻移入模态框
+  useEffect(() => {
+    if (!previewModel) return;
+    const id = previewModel.id;
+    const modalViewer = document.querySelector('.sg-modal-viewer') as HTMLElement;
+    if (!modalViewer) return;
+    // 先尝试已有缓存
+    const cached = cardIframePool.current.get(id);
+    if (cached && !modalViewer.querySelector('iframe')) {
+      modalViewer.innerHTML = '';
+      cached.style.width = '100%';
+      cached.style.height = '100%';
+      modalViewer.appendChild(cached);
+      return;
+    }
+    // 轮询等待
+    const timer = setInterval(() => {
+      const iframe = cardIframePool.current.get(id);
+      const mv = document.querySelector('.sg-modal-viewer') as HTMLElement;
+      if (iframe && mv && !mv.querySelector('iframe')) {
+        clearInterval(timer);
+        mv.innerHTML = '';
+        iframe.style.width = '100%';
+        iframe.style.height = '100%';
+        mv.appendChild(iframe);
+      }
+    }, 300);
+    // 15秒超时
+    const timeout = setTimeout(() => clearInterval(timer), 15000);
+    return () => { clearInterval(timer); clearTimeout(timeout); };
+  }, [previewModel]);
 
   // ★ 消息监听（camera-saved / thumbnail-data）
   // ★ iframe 可能在卡片中也可能在模态框中，不限定 source
