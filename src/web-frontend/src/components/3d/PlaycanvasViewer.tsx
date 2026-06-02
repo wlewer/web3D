@@ -177,9 +177,10 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     window.addEventListener('message', handler);
 
     // ★ 强制轮询 frame（即使 viewer-loaded 被跳过，也能确保镜头居中）
-    //    GSplat 流式加载可能需 2-10s，所以轮询到 15s 为止
+    //    GSplat 流式加载可能需 2-10s，0.5-5s 区间密集轮询确保 model 一加载完就居中
     if (!initialCamera) {
-      const FORCE_FRAMES = [600, 1200, 2500, 4000, 6000, 10000, 15000];
+      // ★ 更密集的 frame 间隔：0.3s-8s 区间每 500-800ms 一次，确保 model 加载完后立即居中
+      const FORCE_FRAMES = [300, 600, 1000, 1500, 2000, 2500, 3000, 3800, 4500, 5500, 7000, 8500, 10000, 13000, 16000];
       FORCE_FRAMES.forEach(delay => {
         t.push(setTimeout(() => {
           if (!cancelled) frame();

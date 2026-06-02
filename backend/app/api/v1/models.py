@@ -10,13 +10,15 @@ from typing import Optional
 import math
 import os
 import uuid
+import base64
+import hashlib
 import urllib.parse
 from pathlib import Path
 from datetime import datetime
 
 from app.database import get_db
 from app.models.user import User
-from app.models.model import Model3D
+from app.models.model import Model3D, ModelLike
 from app.schemas.model import (
     ModelCreate,
     ModelUpdate,
@@ -153,6 +155,7 @@ async def publish_homepage(
     return {"version": _homepage_version, "message": "首页配置已发布"}
 
 
+@router.get("", response_model=ModelListResponse)
 @router.get("/", response_model=ModelListResponse)
 async def list_models(
     db: AsyncSession = Depends(get_db),
@@ -163,6 +166,7 @@ async def list_models(
     category: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
     format_filter: Optional[str] = Query(None, alias="format"),
+    has_streaming: Optional[bool] = None,  # ★ 流式渲染筛选
     created_by: Optional[str] = None,
 ):
     """
@@ -189,22 +193,68 @@ async def list_models(
         if current_user.role not in ["admin", "editor"]:
             query = query.where(Model3D.status == "approved")
         
-        # 获取总数
-        count_query = select(sa_func.count()).select_from(query.subquery())
-        total_result = await db.execute(count_query)
-        total = total_result.scalar() or 0
+        # ★ 提前定义 project_root（has_streaming 筛选需要）
+        from pathlib import Path
+        current_file = Path(__file__).resolve()
+        project_root = current_file.parent.parent.parent.parent
         
-        # 分页 - 默认按 sort_order 降序排列（支持拖拽持久化），同权重按创建时间降序
-        offset = (page - 1) * page_size
-        query = query.order_by(Model3D.sort_order.desc(), Model3D.created_at.desc()).offset(offset).limit(page_size)
-        result = await db.execute(query)
-        models = result.scalars().all()
-        
-        # 计算总页数
-        total_pages = math.ceil(total / page_size) if total > 0 else 0
-        
+        # ★ has_streaming 筛选需要在内存中过滤（因为动态计算）
+        # 先执行基础查询，再过滤
+        if has_streaming is not None:
+            # 获取所有模型（不分页）
+            all_result = await db.execute(query)
+            all_models = all_result.scalars().all()
+            
+            # 过滤 has_streaming
+            filtered_models = []
+            for model in all_models:
+                raw_url = model.model_url or ""
+                has_stream = False
+                if raw_url.startswith("/static-models/"):
+                    rel_path = raw_url[len("/static-models/"):]
+                    model_file = project_root / "models" / rel_path
+                    model_dir = model_file.parent
+                    has_stream = (model_dir / "meta.json").exists()
+                
+                if has_streaming == has_stream:
+                    filtered_models.append(model)
+            
+            models = filtered_models
+            total = len(filtered_models)
+            total_pages = math.ceil(total / page_size) if total > 0 else 0
+            
+            # 手动分页
+            offset = (page - 1) * page_size
+            models = models[offset:offset + page_size]
+        else:
+            # 获取总数
+            count_query = select(sa_func.count()).select_from(query.subquery())
+            total_result = await db.execute(count_query)
+            total = total_result.scalar() or 0
+            
+            # 分页 - 默认按 sort_order 降序排列（支持拖拽持久化），同权重按创建时间降序
+            offset = (page - 1) * page_size
+            query = query.order_by(Model3D.sort_order.desc(), Model3D.created_at.desc()).offset(offset).limit(page_size)
+            result = await db.execute(query)
+            models = result.scalars().all()
+            
+            # 计算总页数
+            total_pages = math.ceil(total / page_size) if total > 0 else 0
+
+        model_responses = []
+        for model in models:
+            resp = ModelResponse.model_validate(model)
+            # 解析 model_url 获取文件目录，检查 meta.json
+            raw_url = model.model_url or ""
+            if raw_url.startswith("/static-models/"):
+                rel_path = raw_url[len("/static-models/"):]
+                model_file = project_root / "models" / rel_path
+                model_dir = model_file.parent
+                resp.has_streaming = (model_dir / "meta.json").exists()
+            model_responses.append(resp)
+
         return ModelListResponse(
-            data=[ModelResponse.model_validate(model) for model in models],
+            data=model_responses,
             total=total,
             page=page,
             page_size=page_size,
@@ -227,6 +277,11 @@ async def get_model_stats(
     获取模型统计信息
     Get model statistics
     """
+    # ★ 定义 project_root
+    from pathlib import Path
+    current_file = Path(__file__).resolve()
+    project_root = current_file.parent.parent.parent.parent
+    
     # 使用异步查询
     total_result = await db.execute(
         select(func.count(Model3D.id))
@@ -270,6 +325,21 @@ async def get_model_stats(
     )
     total_size = size_result.scalar() or 0
     
+    # ★ 流式模型统计（需要动态计算）
+    all_models_result = await db.execute(
+        select(Model3D).where(Model3D.status == "approved")
+    )
+    all_models = all_models_result.scalars().all()
+    streaming_count = 0
+    for model in all_models:
+        raw_url = model.model_url or ""
+        if raw_url.startswith("/static-models/"):
+            rel_path = raw_url[len("/static-models/"):]
+            model_file = project_root / "models" / rel_path
+            model_dir = model_file.parent
+            if (model_dir / "meta.json").exists():
+                streaming_count += 1
+    
     return {
         "total": total,
         "pending": pending,
@@ -277,6 +347,7 @@ async def get_model_stats(
         "rejected": rejected,
         "archived": archived,
         "disabled": disabled,
+        "streaming": streaming_count,  # ★ 流式模型数量
         "byCategory": by_category,
         "totalSize": total_size,
     }
@@ -837,6 +908,217 @@ async def upload_model(
     await db.flush()
     await db.refresh(new_model)
     
-    logger.info(f"Model uploaded and saved: {safe_filename} ({fmt}) by {current_user.username}")
-    
     return ModelResponse.model_validate(new_model)
+
+
+@router.post("/import", summary="通过文件路径导入模型到模型库")
+async def import_model_by_path(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    通过文件路径直接导入模型到模型库（用于模型格式转换后的导入）
+    请求体: { name, format, file_path, file_size?, category? }
+    """
+    body = await request.json()
+    name = body.get("name", "未命名模型")
+    fmt = body.get("format", "ply")
+    file_path_val = body.get("file_path", "")
+    file_size = body.get("file_size", 0)
+    category = body.get("category", "other")
+
+    if not file_path_val:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    # 验证模型文件是否存在
+    model_file = Path(file_path_val)
+    if not model_file.exists():
+        raise HTTPException(status_code=404, detail=f"模型文件不存在: {file_path_val}")
+
+    if not file_size:
+        file_size = model_file.stat().st_size
+
+    # 将本地绝对路径转为 /static-models/ URL
+    models_root = Path(__file__).resolve().parent.parent.parent.parent.parent / "models"
+    try:
+        relative_path = model_file.resolve().relative_to(models_root.resolve())
+        model_url = f"/static-models/{relative_path.as_posix()}"
+    except ValueError:
+        model_url = file_path_val
+
+    new_model = Model3D(
+        id=str(uuid.uuid4()),
+        name=name,
+        description=f"从格式转换导入: {fmt}",
+        category=category if category != "other" else "other",
+        status="pending",
+        model_url=model_url,
+        format=fmt,
+        file_size=file_size,
+        created_by=current_user.id,
+    )
+
+    db.add(new_model)
+    await db.commit()
+    await db.refresh(new_model)
+
+    logger.info(f"Model imported from conversion: {name} ({fmt}, {file_size} bytes) by {current_user.username}")
+
+    return {
+        "success": True,
+        "id": new_model.id,
+        "name": new_model.name,
+        "format": new_model.format,
+        "model_url": model_url,
+        "file_size": file_size,
+        "status": new_model.status,
+        "message": f"模型 {name} 已导入到模型库，等待审核",
+    }
+
+
+# ======================== 社交互动 ========================
+
+
+def _get_visitor_id(request: Request) -> str:
+    """
+    根据请求生成访客标识（用于点赞去重）
+    基于 IP + UserAgent 哈希，无需登录
+    """
+    ip = request.client.host if request.client else "unknown"
+    ua = request.headers.get("user-agent", "unknown")
+    raw = f"{ip}:{ua}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+@router.post("/{model_id}/like")
+async def toggle_model_like(
+    model_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    切换点赞状态（无需登录）
+    如果已点赞则取消点赞，未点赞则添加点赞
+    Toggle like status on a model (no auth required)
+    """
+    # 1. 查找模型
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id)
+    )
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    visitor_id = _get_visitor_id(request)
+
+    # 2. 检查是否已点赞
+    like_result = await db.execute(
+        select(ModelLike).where(
+            ModelLike.model_id == model_id,
+            ModelLike.visitor_id == visitor_id,
+        )
+    )
+    existing_like = like_result.scalar_one_or_none()
+
+    if existing_like:
+        # 已点赞 → 取消点赞
+        await db.delete(existing_like)
+        model.likes_count = max(0, (model.likes_count or 0) - 1)
+        await db.flush()
+        return {"liked": False, "likes_count": model.likes_count}
+    else:
+        # 未点赞 → 添加点赞
+        new_like = ModelLike(
+            id=str(uuid.uuid4()),
+            model_id=model_id,
+            visitor_id=visitor_id,
+        )
+        db.add(new_like)
+        model.likes_count = (model.likes_count or 0) + 1
+        await db.flush()
+        return {"liked": True, "likes_count": model.likes_count}
+
+
+@router.post("/{model_id}/view")
+async def increment_model_view(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    增加模型观看数（无需登录）
+    每次打开查看器时调用
+    Increment view count on a model (no auth required)
+    """
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id)
+    )
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    model.views_count = (model.views_count or 0) + 1
+    await db.flush()
+
+    return {"views_count": model.views_count, "likes_count": model.likes_count}
+
+
+@router.post("/{model_id}/thumbnail")
+async def upload_model_thumbnail(
+    model_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    上传模型缩略图（无需登录，由前端 viewer 自动截取）
+    接受 base64 图片数据，保存到 /static/covers/ 目录
+    Upload model thumbnail from viewer capture
+    """
+    # 1. 查找模型
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id)
+    )
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    try:
+        body = await request.json()
+        data_url = body.get("data_url", "")
+        camera_params = body.get("camera_params", None)
+
+        if not data_url or not data_url.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="Invalid image data")
+
+        # 2. 解码 base64
+        header, encoded = data_url.split(",", 1)
+        img_data = base64.b64decode(encoded)
+
+        # 3. 确定保存路径
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
+        covers_dir = os.path.join(project_root, "backend", "static", "covers")
+        os.makedirs(covers_dir, exist_ok=True)
+
+        # 4. 生成文件名并保存
+        filename = f"{model_id[:8]}_thumb.jpg"
+        filepath = os.path.join(covers_dir, filename)
+        with open(filepath, "wb") as f:
+            f.write(img_data)
+
+        # 5. 更新模型的 thumbnail_url 和 camera_params
+        thumbnail_url = f"/app/covers/{filename}"
+        model.thumbnail_url = thumbnail_url
+        if camera_params:
+            model.camera_params = camera_params
+        await db.flush()
+
+        logger.info(f"Thumbnail saved for model {model.name}: {thumbnail_url} ({len(img_data)} bytes)")
+
+        return {"thumbnail_url": thumbnail_url, "success": True}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to save thumbnail for model {model_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

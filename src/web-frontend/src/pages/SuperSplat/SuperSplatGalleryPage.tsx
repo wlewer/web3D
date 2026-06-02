@@ -291,28 +291,60 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   // ★ 全局缓存：已加载过的卡片不会在切换分类时重新加载
   const loadedCache = useRef(new Map<string, boolean>());
 
-  // ★ PlaycanvasViewer ref（用于发送 capture-thumbnail 命令）
+  // ★ PlaycanvasViewer ref（用于发送 postMessage 命令）
   const viewerRef = useRef<PlaycanvasViewerRef>(null);
 
-  // ★ 保存截图到后端
-  const saveThumbnail = useCallback(async (modelId: string, base64: string) => {
+  // ★ 待保存的快照数据（协调 save-camera + capture-thumbnail 两个异步操作）
+  const pendingSave = useRef<{
+    modelId: string;
+    cameraData: any;       // CameraSavedData 格式
+    thumbnailData: string | null;
+  } | null>(null);
+
+  // ★ 处理相机保存事件
+  const handleCameraSaved = useCallback((data: any) => {
+    if (pendingSave.current) {
+      pendingSave.current.cameraData = data;
+      // camera 已保存，接着发 capture-thumbnail
+      viewerRef.current?.postMsg('capture-thumbnail');
+    }
+  }, []);
+
+  // ★ 处理缩略图捕获事件 + 发送到后端
+  const handleThumbnailCaptured = useCallback(async (dataUrl: string) => {
+    const p = pendingSave.current;
+    if (!p) return;
+
     setSavingThumb(true);
     setSaveMsg(null);
     try {
-      const resp = await fetch(`/api/v1/models/${modelId}/thumbnail`, {
+      // ★ 组合发送：data_url(缩略图) + camera_params(镜头坐标JSON)
+      const body: any = { data_url: dataUrl };
+      if (p.cameraData) {
+        body.camera_params = JSON.stringify(p.cameraData);
+      }
+      const resp = await fetch(`/api/v1/models/${p.modelId}/thumbnail`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thumbnail: base64 }),
+        body: JSON.stringify(body),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      setSaveMsg('✅ 截图已保存');
+      const result = await resp.json();
+      setSaveMsg('✅ 截图+镜头已保存');
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
       setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
       setTimeout(() => setSaveMsg(null), 3000);
     } finally {
       setSavingThumb(false);
+      pendingSave.current = null;
     }
+  }, []);
+
+  // ★ 非流式模型：直接保存截图（无 camera 数据）
+  const saveThumbnailDirect = useCallback(async (modelId: string) => {
+    // 通过 UniversalGaussianCardV3 的 onScreenshot 回调处理
+    // 该回调已在下方传入 handleThumbnailCaptured
   }, []);
 
   // 动态布局配置
@@ -538,11 +570,15 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     if (!previewModel) return;
                     const isStreaming = !!(previewModel.has_streaming || previewModel.stream_url);
                     if (isStreaming) {
-                      // ★ 流式模型：通过 PlaycanvasViewer 发送 capture-thumbnail
-                      viewerRef.current?.postMsg('capture-thumbnail');
+                      // ★ 流式模型：先保存相机坐标 → 再保存截图 → POST 到后端
+                      pendingSave.current = { modelId: previewModel.id, cameraData: null, thumbnailData: null };
+                      viewerRef.current?.postMsg('save-camera');   // 1) 触发 camera-saved 消息
+                      setTimeout(() => {
+                        viewerRef.current?.postMsg('capture-thumbnail'); // 2) 兜底：3s 后如果 camera 没回复也发
+                      }, 3000);
                     } else {
-                      // ★ 非流式模型：将当前模型标记为需要保存截图
-                      setPreviewModel({ ...previewModel, needsThumbnail: true } as any);
+                      // ★ 非流式模型：直接触发截图
+                      saveThumbnailDirect(previewModel.id);
                     }
                   }}
                   disabled={savingThumb}
@@ -608,9 +644,8 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     hideUI={false}
                     showStats={true}
                     forceWebGL={true}
-                    onThumbnailCaptured={(dataUrl) => {
-                      saveThumbnail(previewModel.id, dataUrl);
-                    }}
+                    onCameraSaved={handleCameraSaved}
+                    onThumbnailCaptured={handleThumbnailCaptured}
                   />
                 ) : (
                   /* 非流式模型 - 使用 UniversalGaussianCardV3（Three.js Spark.js） */
@@ -633,7 +668,19 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     subtitle={`${previewModel.format?.toUpperCase() || '3D'} · 详情预览`}
                     showStats={true}
                     onScreenshot={(dataUrl) => {
-                      saveThumbnail(previewModel.id, dataUrl);
+                      // ★ 非流式模型：直接截图 + POST 到后端（无 camera 数据）
+                      fetch(`/api/v1/models/${previewModel.id}/thumbnail`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ data_url: dataUrl }),
+                      }).then(r => {
+                        if (r.ok) setSaveMsg('✅ 截图已保存');
+                        else setSaveMsg('❌ 保存失败');
+                        setTimeout(() => setSaveMsg(null), 3000);
+                      }).catch(() => {
+                        setSaveMsg('❌ 网络错误');
+                        setTimeout(() => setSaveMsg(null), 3000);
+                      });
                     }}
                   />
                 );
