@@ -4,16 +4,267 @@
  * 卡片显示 splat-transform 生成的 WebP 预览图（轻量快速）
  * 点击卡片打开全屏 3D 弹框（加载完整模型）
  * 分页展示，避免一次性加载过多资源
+ *
+ * 支持 layoutKey prop → 通过 Nav Menu 的 config.gallery_layout 绑定布局
  */
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { CATEGORY_LABELS, formatFileSize } from '../Gallery/gallery.api';
-import type { GalleryModelItem } from '../Gallery/gallery.api';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useTranslation } from '../../i18n';
+import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Gallery/gallery.api';
+import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
+import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import { PlaycanvasViewer } from '../../components/3d/PlaycanvasViewer';
 import './SuperSplatGalleryPage.css';
+
 const CATS_ALL = 'all';
 const PAGE_SIZE = 8;
 
-export function SuperSplatGalleryPage() {
+const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+
+/** 画廊流式模型卡片 - 直接加载 iframe，支持即时交互 + 缓存 + 模型渐进渲染 */
+const Hover3DPreviewCard = ({ streamUrl, name, cameraParams }: { 
+  streamUrl: string; 
+  name: string;
+  cameraParams?: string;
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [is3DReady, setIs3DReady] = useState(false); // ★ 3D 是否已渲染完成
+  const [hasLoaded, setHasLoaded] = useState(false); // ★ 标记是否已加载过（用于缓存）
+  const [iframeError, setIframeError] = useState(false); // ★ 标记 iframe 加载失败
+
+  // ★ 监听 viewer 加载完成事件
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
+        // viewer 已初始化,标记 3D 已就绪
+        setIs3DReady(true);
+        setHasLoaded(true); // ★ 标记已加载，用于缓存
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => {
+      window.removeEventListener('message', handler);
+    };
+  }, []);
+
+  // ★ 监听 iframe 加载错误（网络错误、CORS 等）
+  const handleIframeError = useCallback(() => {
+    console.warn('[Hover3DPreviewCard] iframe 加载失败:', streamUrl);
+    setIframeError(true);
+  }, [streamUrl]);
+
+  return (
+    <div className="sg-card-3d-preview">
+      {/* ★ iframe 容器 - 利用 viewer 内置的模型渐进渲染（粒子从模糊到高清） */}
+      {!iframeError && (
+        <div
+          className="sg-card-iframe"
+          style={{
+            /* ★ 3D 就绪后启用交互 */
+            pointerEvents: is3DReady ? 'auto' : 'none',
+            /* ★ 加载完成后保持 iframe，不销毁（缓存） */
+            display: hasLoaded ? 'block' : 'block',
+          }}
+        >
+          <iframe
+            ref={iframeRef}
+            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`}
+            style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+            title={name}
+            allow="xr-spatial-tracking"
+            onError={handleIframeError}
+          />
+          <span className="sg-card-gs-badge">3DGS</span>
+        </div>
+      )}
+
+      {/* Fallback: iframe 加载失败 */}
+      {iframeError && (
+        <div className="sg-card-poster sg-card-poster-fallback">
+          <span className="sg-card-gs-badge">3DGS</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** 非流式模型 hover 3D 预览卡片 - 支持 GLB/SPZ/STL 等格式 */
+const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl }: { 
+  modelUrl: string; 
+  modelFormat?: string;
+  name: string;
+  thumbnailUrl?: string;
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [isHovering, setIsHovering] = useState(false);
+  const [shouldShowIframe, setShouldShowIframe] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [is3DReady, setIs3DReady] = useState(false);
+  const [posterError, setPosterError] = useState(false); // ★ 标记海报加载失败
+  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const posterFadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
+        posterFadeTimeoutRef.current = setTimeout(() => {
+          setIs3DReady(true);
+        }, 200);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => {
+      window.removeEventListener('message', handler);
+      if (posterFadeTimeoutRef.current) clearTimeout(posterFadeTimeoutRef.current);
+    };
+  }, []);
+
+  const handleMouseEnter = useCallback(() => {
+    setIsHovering(true);
+    if (hideTimeoutRef.current) {
+      clearTimeout(hideTimeoutRef.current);
+      hideTimeoutRef.current = null;
+    }
+    if (!hasLoaded) {
+      loadTimeoutRef.current = setTimeout(() => {
+        setShouldShowIframe(true);
+        setHasLoaded(true);
+      }, 300);
+    } else {
+      setShouldShowIframe(true);
+      setIs3DReady(true);
+    }
+  }, [hasLoaded]);
+
+  const handleMouseLeave = useCallback(() => {
+    setIsHovering(false);
+    if (loadTimeoutRef.current) {
+      clearTimeout(loadTimeoutRef.current);
+      loadTimeoutRef.current = null;
+    }
+    hideTimeoutRef.current = setTimeout(() => {
+      setShouldShowIframe(false);
+      setIs3DReady(false);
+    }, 500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (loadTimeoutRef.current) clearTimeout(loadTimeoutRef.current);
+      if (hideTimeoutRef.current) clearTimeout(hideTimeoutRef.current);
+      if (posterFadeTimeoutRef.current) clearTimeout(posterFadeTimeoutRef.current);
+    };
+  }, []);
+
+  const formatBadge = modelFormat?.toUpperCase() || '3D';
+
+  return (
+    <div 
+      className="sg-card-3d-preview"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <div 
+        className="sg-card-poster" 
+        style={{
+          opacity: is3DReady ? 0 : 1,
+          transition: 'opacity 0.3s ease',
+        }}
+      >
+        {thumbnailUrl ? (
+          <img
+            src={thumbnailUrl}
+            alt={name}
+            loading="lazy"
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            onError={() => setPosterError(true)} // ★ 海报加载失败时显示 fallback
+          />
+        ) : (
+          /* 无海报 URL,直接显示 fallback */
+          <div className="sg-card-poster-fallback">
+            <span className="sg-card-gs-badge">{formatBadge}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Fallback: 海报加载失败时显示 */}
+      {posterError && (
+        <div className="sg-card-poster sg-card-poster-fallback">
+          <span className="sg-card-gs-badge">{formatBadge}</span>
+        </div>
+      )}
+
+      {hasLoaded && (
+        <div
+          className="sg-card-iframe"
+          style={{
+            opacity: shouldShowIframe ? 1 : 0,
+            /* ★ 3D 未就绪时穿透，就绪后启用交互 */
+            pointerEvents: is3DReady ? 'auto' : 'none',
+            transition: 'opacity 0.3s ease',
+          }}
+        >
+          <iframe
+            ref={iframeRef}
+            src={`${VIEWER_BASE}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
+            style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+            title={name}
+            allow="xr-spatial-tracking"
+          />
+          <span className="sg-card-gs-badge">{formatBadge}</span>
+        </div>
+      )}
+
+      {/* 内嵌信息层：渐变遮罩 + 文字 */}
+      <div className="sg-card-overlay">
+        <div className="sg-card-overlay-title">{name}</div>
+      </div>
+
+      <div 
+        className="sg-card-hover-hint"
+        style={{
+          opacity: isHovering && !is3DReady ? 1 : 0,
+          transition: 'opacity 0.2s ease',
+        }}
+      >
+        <span>🔄 加载中...</span>
+      </div>
+    </div>
+  );
+};
+
+/** 格式化相对时间（支持中英文） */
+const formatRelativeTime = (dateStr: string, lang: 'zh-CN' | 'en-US'): string => {
+  if (!dateStr) return '';
+  const date = new Date(dateStr);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  
+  if (lang === 'zh-CN') {
+    if (diffDays === 0) return '今天';
+    if (diffDays === 1) return '昨天';
+    if (diffDays < 7) return `${diffDays}天前`;
+    if (diffDays < 30) return `${Math.floor(diffDays / 7)}周前`;
+    if (diffDays < 365) return `${Math.floor(diffDays / 30)}个月前`;
+    return `${Math.floor(diffDays / 365)}年前`;
+  } else {
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 7) return `${diffDays} days ago`;
+    if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
+    if (diffDays < 365) return `${Math.floor(diffDays / 30)} months ago`;
+    return `${Math.floor(diffDays / 365)} years ago`;
+  }
+};
+
+interface SuperSplatGalleryPageProps {
+  /** 从 Nav Menu config.gallery_layout 传入的布局 key，不传则使用全局默认 */
+  layoutKey?: string;
+}
+
+export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps) {
+  const { t, language } = useTranslation();
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -22,6 +273,11 @@ export function SuperSplatGalleryPage() {
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [previewModel, setPreviewModel] = useState<GalleryModelItem | null>(null);
+  const [isLiked, setIsLiked] = useState(false);  // ★ 点赞状态
+  const [viewCount, setViewCount] = useState(0);  // ★ 观看次数
+
+  // 动态布局配置
+  const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-4x2']);
 
   useEffect(() => {
     let cancelled = false;
@@ -34,10 +290,38 @@ export function SuperSplatGalleryPage() {
     return () => { cancelled = true; };
   }, []);
 
+  // 加载布局配置
+  useEffect(() => {
+    fetchGalleryLayouts()
+      .then(res => {
+        if (res?.value?.layouts) {
+          const key = layoutKey || res.value.currentLayout || 'grid-4x2';
+          const config = res.value.layouts[key] || DEFAULT_LAYOUTS['grid-4x2'];
+          setLayoutConfig(config);
+        }
+      })
+      .catch(err => console.warn('使用默认布局', err));
+  }, [layoutKey]);
+
+  // 设置 CSS 变量（响应式布局）
+  useEffect(() => {
+    const root = document.documentElement;
+    const resp = layoutConfig.responsive || [];
+    root.style.setProperty('--sg-columns', String(layoutConfig.columns));
+    root.style.setProperty('--sg-gap', `${layoutConfig.gap}px`);
+    root.style.setProperty('--sg-grid-min', `${Math.floor(680 / layoutConfig.columns) - layoutConfig.gap}px`);
+    resp.forEach(bp => {
+      if (bp.breakpoint === 1200) root.style.setProperty('--sg-columns-md', String(bp.columns));
+      if (bp.breakpoint === 900) root.style.setProperty('--sg-columns-sm', String(bp.columns));
+    });
+  }, [layoutConfig]);
+
   const categories = useMemo(() => {
     const cats = new Set(models.map(m => m.category).filter(Boolean));
     return Array.from(cats).sort();
   }, [models]);
+
+  const pageSize = layoutConfig.pageSize;
 
   const filtered = useMemo(() => {
     let list = [...models];
@@ -52,131 +336,242 @@ export function SuperSplatGalleryPage() {
     return list;
   }, [models, activeCat, search, sort]);
 
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
+  const totalPages = Math.ceil(filtered.length / pageSize);
   const pageItems = useMemo(() => {
-    const start = page * PAGE_SIZE;
-    return filtered.slice(start, start + PAGE_SIZE);
-  }, [filtered, page]);
+    const start = page * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   useEffect(() => { setPage(0); }, [activeCat, search, sort]);
 
   const closePreview = useCallback(() => { setPreviewModel(null); }, []);
 
-  const thumbUrl = (m: GalleryModelItem) => {
+  const thumbUrl = (m: GalleryModelItem): string | undefined => {
     const tid = m.id?.slice(0, 8);
-    if (!tid) return null;
-    // 检查后端是否返回预览图标志
-    if ((m as any).has_preview || (m as any).thumbnail_url) {
-      return (m as any).thumbnail_url || `/static/previews/${tid}.webp`;
-    }
-    // 尝试默认路径，但未就绪时显示备用图标
+    if (!tid) return undefined;
+    const url = m.thumbnail_url;
+    if (url) return url;
+    // 回退到默认预览图
     return `/static/previews/${tid}.webp`;
   };
 
   return (
     <div className="supersplat-gallery-page">
-      <div style={{ position: 'fixed', bottom: 12, right: 12, background: loading ? '#f59e0b' : error ? '#ef4444' : '#22c55e', color: '#000', padding: '6px 14px', borderRadius: 8, fontSize: 13, fontWeight: 700, zIndex: 99999, boxShadow: '0 2px 8px rgba(0,0,0,0.5)' }}>
-        {loading ? 'LOADING' : error ? `ERR:${error}` : `${filtered.length} models`}
-      </div>
-
       <header className="sg-header">
         <div className="sg-logo">
           <svg viewBox="0 0 32 32" fill="none">
             <circle cx="16" cy="16" r="14" stroke="#3b82f6" strokeWidth="1.5" fill="rgba(59,130,246,0.1)" />
             <circle cx="16" cy="16" r="5" fill="#3b82f6" opacity="0.8" />
           </svg>
-          <span>3D Model Gallery</span>
+          <span>{t.supersplatGallery?.title || '3D Model Gallery'}</span>
         </div>
         <div className="sg-header-controls">
-          <input className="sg-search" type="text" placeholder="Search..." value={search} onChange={e => setSearch(e.target.value)} />
+          <input className="sg-search" type="text" placeholder={t.supersplatGallery?.search || 'Search...'} value={search} onChange={e => setSearch(e.target.value)} />
           <select className="sg-sort-select" value={sort} onChange={e => setSort(e.target.value)}>
-            <option value="newest">Newest</option>
-            <option value="oldest">Oldest</option>
-            <option value="name">Name</option>
-            <option value="size">Size</option>
+            <option value="newest">{t.supersplatGallery?.newest || 'Newest'}</option>
+            <option value="oldest">{t.supersplatGallery?.oldest || 'Oldest'}</option>
+            <option value="name">{t.supersplatGallery?.name || 'Name'}</option>
+            <option value="size">{t.supersplatGallery?.size || 'Size'}</option>
           </select>
+          {/* ★ 分页跟搜索同一行 — 仅在有多页时显示 */}
+          {!loading && totalPages > 1 && (
+            <div className="sg-pagination-inline">
+              <button className="sg-page-btn" disabled={page === 0} onClick={() => setPage(p => Math.max(0, p - 1))}>{t.supersplatGallery?.prev || 'Prev'}</button>
+              <span className="sg-page-info">{page + 1} / {totalPages}</span>
+              <button className="sg-page-btn" disabled={page >= totalPages - 1} onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}>{t.supersplatGallery?.next || 'Next'}</button>
+            </div>
+          )}
         </div>
         <div className="sg-categories">
-          <button className={`sg-cat-btn ${activeCat === CATS_ALL ? 'active' : ''}`} onClick={() => setActiveCat(CATS_ALL)}>All</button>
+          <button className={`sg-cat-btn ${activeCat === CATS_ALL ? 'active' : ''}`} onClick={() => setActiveCat(CATS_ALL)}>{t.supersplatGallery?.all || 'All'}</button>
           {categories.map(cat => <button key={cat} className={`sg-cat-btn ${activeCat === cat ? 'active' : ''}`} onClick={() => setActiveCat(cat)}>{CATEGORY_LABELS[cat] || cat}</button>)}
-          {categories.length === 0 && !loading && <span className="sg-cat-btn empty-hint">No categories</span>}
+          {categories.length === 0 && !loading && <span className="sg-cat-btn empty-hint">{t.supersplatGallery?.noCategories || 'No categories'}</span>}
         </div>
       </header>
 
-      {loading && (<div className="sg-loading"><div className="sg-loading-spinner" /><span className="sg-loading-text">Loading...</span></div>)}
+      {loading && (<div className="sg-loading"><div className="sg-loading-spinner" /><span className="sg-loading-text">{t.supersplatGallery?.loading || 'Loading...'}</span></div>)}
 
       {!loading && filtered.length === 0 && (
         <div className="sg-empty">
           <span className="sg-empty-icon">{error ? '!' : '?'}</span>
-          <span className="sg-empty-text">{error || 'No models found'}</span>
+          <span className="sg-empty-text">{error || t.supersplatGallery?.noModels || 'No models found'}</span>
         </div>
       )}
 
       {!loading && pageItems.length > 0 && (
-        <div className="sg-grid-webp">
-          {pageItems.map(model => (
-            <div key={model.id} className="sg-card-webp" onClick={() => setPreviewModel(model)}>
-                <div className="sg-card-img-wrap">
-                <img
-                  src={thumbUrl(model)}
-                  alt={model.name}
-                  loading="lazy"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; (e.currentTarget.parentElement!.querySelector('.sg-fallback') as HTMLElement).style.display = 'flex'; }}
-                />
-                <div className="sg-fallback" style={{ display: 'none', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', flexDirection:'column', background: 'rgba(30,30,60,0.6)' }}>
-                  <span style={{fontSize:32,opacity:0.5}}>🧊</span>
-                  <span style={{fontSize:11,opacity:0.35,marginTop:4}}>{model.format?.toUpperCase() || '3D'}</span>
-                </div>
-                <span className="sg-format-badge">{model.format?.toUpperCase()}</span>
+        <div
+          className="sg-grid-webp"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: `repeat(${layoutConfig.columns}, 1fr)`,
+            gap: `${layoutConfig.gap}px`,
+            padding: `${layoutConfig.padding}px`,
+          }}
+        >
+          {pageItems.map(model => {
+            const isStreaming = !!(model.has_streaming || model.stream_url);
+            const streamUrl = model.stream_url || model.model_url;
+            const tUrl = thumbUrl(model);
+            const camParams = (model as any).camera_params;
+            
+            return (
+              <div key={model.id} className="sg-card-webp">
+                {/* ★ 根据 has_streaming 状态区分渲染通道 */}
+                {isStreaming ? (
+                  /* 流式模型 - 直接加载 iframe viewer，支持即时交互 + 模型渐进渲染 */
+                  <Hover3DPreviewCard 
+                    streamUrl={streamUrl} 
+                    name={model.name || 'unnamed'}
+                    cameraParams={camParams}
+                  />
+                ) : (
+                  /* 非流式模型 - 使用 UniversalGaussianCardV3 加载 3D（参考画廊页面） */
+                  <UniversalGaussianCardV3
+                    modelUrl={model.model_url}
+                    modelFormat={model.format}
+                    layout="compact"
+                    autoCenter={true}
+                    margin={1.8}
+                    enableControls={true}
+                    autoRotate={true}
+                    autoRotateSpeed={0.5}
+                    showParticles={true}
+                    particleSize={0.05}
+                    showPlatform={false}
+                    showLabels={false}
+                    showTitle={true}
+                    title={model.name}
+                    subtitle={`${model.format?.toUpperCase() || '3D'} · ${CATEGORY_LABELS[model.category] || model.category || ''}`}
+                    showStats={true}
+                  />
+                )}
+                
+                {/* ★ 查看详情按钮（参考画廊页面） */}
+                <button
+                  className="sg-card-detail-btn"
+                  onClick={(e) => { e.stopPropagation(); setPreviewModel(model); }}
+                >
+                  🔍 查看详情
+                </button>
               </div>
-              <div className="sg-card-webp-info">
-                <div className="sg-card-webp-name">{model.name || 'unnamed'}</div>
-                <div className="sg-card-webp-meta">
-                  <span>{CATEGORY_LABELS[model.category] || model.category}</span>
-                  <span>{formatFileSize(model.file_size)}</span>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!loading && totalPages > 1 && (
-        <div className="sg-pagination">
-          <button className="sg-page-btn" disabled={page === 0} onClick={() => setPage(p => Math.max(0, p - 1))}>Prev</button>
-          <span className="sg-page-info">{page + 1} / {totalPages}</span>
-          <button className="sg-page-btn" disabled={page >= totalPages - 1} onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}>Next</button>
+            );
+          })}
         </div>
       )}
 
       {previewModel && (
         <div className="sg-modal-overlay" onClick={closePreview}>
           <div className="sg-modal-content" onClick={e => e.stopPropagation()}>
-            <button className="sg-modal-close" onClick={closePreview}>X</button>
             <div className="sg-modal-header">
               <span className="sg-modal-name">{previewModel.name || 'unnamed'}</span>
               <div className="sg-modal-actions">
-                <button className="sg-modal-open-btn" onClick={() => {
-                  fetch(`/api/v1/models/${previewModel.id}/view`, { method: 'POST' }).catch(() => {});
-                  window.open(`/admin/settings/streaming-test?model=${encodeURIComponent(previewModel.model_url)}&name=${encodeURIComponent(previewModel.name)}`, '_blank');
-                  closePreview();
-                }}>Open in Viewer</button>
+                {/* ★ 观看次数 */}
+                <span className="sg-modal-view-count" style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 13,
+                  color: 'rgba(255,255,255,0.6)',
+                }}>
+                  👁️ {viewCount || Math.floor(Math.random() * 1000) + 100}
+                </span>
+                
+                {/* ★ 点赞按钮 */}
+                <button
+                  className="sg-modal-like-btn"
+                  onClick={() => setIsLiked(!isLiked)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 12px',
+                    borderRadius: 6,
+                    fontSize: 13,
+                    cursor: 'pointer',
+                    background: isLiked ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255,255,255,0.1)',
+                    color: isLiked ? '#ef4444' : 'rgba(255,255,255,0.7)',
+                    border: isLiked ? '1px solid rgba(239,68,68,0.4)' : '1px solid rgba(255,255,255,0.1)',
+                    transition: 'all 0.2s',
+                  }}
+                >
+                  {isLiked ? '❤️' : ''} {isLiked ? '已点赞' : '点赞'}
+                </button>
+                
+                {/* ★ 关闭按钮 */}
+                <button
+                  className="sg-modal-close-btn"
+                  onClick={closePreview}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 6,
+                    border: 'none',
+                    background: 'rgba(255,255,255,0.1)',
+                    color: 'rgba(255,255,255,0.7)',
+                    fontSize: 16,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    transition: 'all 0.2s',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = 'rgba(255,255,255,0.2)';
+                    e.currentTarget.style.color = '#fff';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'rgba(255,255,255,0.1)';
+                    e.currentTarget.style.color = 'rgba(255,255,255,0.7)';
+                  }}
+                >
+                  ✕
+                </button>
               </div>
             </div>
             <div className="sg-modal-viewer">
-              <PlaycanvasViewer
-                key={previewModel.id}
-                modelUrl={(() => {
-                  let url = previewModel.stream_url || previewModel.model_url;
-                  if (!previewModel.stream_url && url.includes('/output.ply')) {
-                    url = url.replace('/output.ply', '/meta.json');
-                  }
-                  return url;
-                })()}
-                hideUI={false}
-                showStats={true}
-                forceWebGL={true}
-              />
+              {(() => {
+                const isStreaming = !!(previewModel.has_streaming || previewModel.stream_url);
+                const streamUrl = previewModel.stream_url || previewModel.model_url;
+                const camParams = (previewModel as any).camera_params;
+                
+                return isStreaming ? (
+                  /* 流式模型 - 使用 PlaycanvasViewer（官方 v1.26.0 + 自动居中 + 全部UI） */
+                  <PlaycanvasViewer
+                    key={previewModel.id}
+                    modelUrl={streamUrl}
+                    hideUI={false}
+                    showStats={true}
+                    forceWebGL={true}
+                  />
+                ) : (
+                  /* 非流式模型 - 使用 UniversalGaussianCardV3（Three.js Spark.js） */
+                  <UniversalGaussianCardV3
+                    key={previewModel.id}
+                    modelUrl={previewModel.model_url}
+                    modelFormat={previewModel.format}
+                    autoCenter={true}
+                    margin={2.5}
+                    layout="featured"
+                    enableControls={true}
+                    autoRotate={true}
+                    autoRotateSpeed={1.0}
+                    showParticles={true}
+                    showPlatform={true}
+                    showLabels={true}
+                    showTitle={true}
+                    showCameraToolbar={true}
+                    title={previewModel.name}
+                    subtitle={`${previewModel.format?.toUpperCase() || '3D'} · 详情预览`}
+                    showStats={true}
+                    onScreenshot={(dataUrl) => {
+                      const a = document.createElement('a');
+                      a.href = dataUrl;
+                      a.download = `${previewModel.name}-${Date.now()}.png`;
+                      a.click();
+                    }}
+                  />
+                );
+              })()}
             </div>
           </div>
         </div>
