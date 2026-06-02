@@ -41,8 +41,10 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
           setHasLoaded(true);
           loadedCache.current.set(cacheKey, true);
         }
-        // ★ 发送一次 frame 居中
-        try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+        // ★ 仅在无保存镜头时发 frame 居中，否则用数据库保存的镜头位置
+        if (!cameraParams) {
+          try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+        }
       }
     };
     window.addEventListener('message', handler);
