@@ -8,14 +8,10 @@ const path = require('path');
 console.log('=== 1. 前端组件 (Hover3DPreviewCard) ===');
 const tsx = fs.readFileSync('D:/HBuilderProjects/web3D/src/web-frontend/src/pages/SuperSplat/SuperSplatGalleryPage.tsx', 'utf8');
 
-// 检查 iframe src 是否包含 &camera=
-const srcLine = tsx.match(/src=.*VIEWER_BASE.*content.*camera/);
-console.log('iframe src 含 &camera=:', !!srcLine);
-if (srcLine) {
-  // 具体内容
-  const full = tsx.match(/src=.*?`/);
-  if (full) console.log('  src:', full[0].slice(0, 120));
-}
+// 检查 src 是否通过 finalSrc 包含 &camera=
+console.log('iframe 使用 finalSrc:', tsx.includes('src={finalSrc}'));
+console.log('finalSrc 含 &camera=:', tsx.includes('&camera='));
+console.log('useMemo 稳定 src:', tsx.includes('useMemo(() =>'));
 
 // 检查 camRef 同步
 console.log('camRef 同步:', tsx.includes('camRef.current = cameraParams'));
