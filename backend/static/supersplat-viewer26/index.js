@@ -87028,6 +87028,22 @@ window.addEventListener('message', (event) => {
         else if (cmd === 'mode:walk' && state) {
             state.cameraMode = 'walk';
         }
+        else if (cmd && cmd.startsWith('restore-camera:')) {
+            // ★ 恢复保存的镜头（通过 postMessage，不依赖 URL 参数）
+            try {
+                const jsonStr = cmd.slice('restore-camera:'.length);
+                const cp = JSON.parse(jsonStr);
+                const v = window.__viewer;
+                if (v && v.cameraManager) {
+                    v.cameraManager.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
+                    v.cameraManager.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
+                    v.cameraManager.camera.distance = cp.d || 5;
+                    v.cameraManager.camera.fov = cp.f || 60;
+                    v.cameraManager.snap();
+                }
+            }
+            catch (e) { }
+        }
         else if (cmd === 'capture-thumbnail') {
             setTimeout(() => {
                 try {

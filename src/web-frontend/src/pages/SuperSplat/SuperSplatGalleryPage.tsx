@@ -19,21 +19,21 @@ const PAGE_SIZE = 8;
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 /** 画廊流式模型卡片 - 支持 CSS 全屏展开预览 */
-const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache, expanded, forceKey }: { 
+const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache, expanded }: { 
   streamUrl: string; 
   name: string;
   cameraParams?: string;
   cacheKey: string;
   loadedCache: React.MutableRefObject<Map<string, boolean>>;
   expanded: boolean;
-  forceKey: number;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [iframeError, setIframeError] = useState(false);
+  const camRef = useRef(cameraParams);
 
-  // ★ 监听 viewer 加载完成事件
+  // ★ 监听 viewer 加载完成事件 + 恢复保存镜头
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
@@ -42,8 +42,11 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
           setHasLoaded(true);
           loadedCache.current.set(cacheKey, true);
         }
-        // ★ 仅在无保存镜头时发 frame
-        if (!cameraParams) {
+        // ★ 有保存镜头 → 通过 postMessage 恢复（不重建 iframe）
+        if (camRef.current) {
+          try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
+        } else {
+          // ★ 无保存镜头 → 发 frame 居中
           try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
         }
       }
@@ -68,8 +71,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
         >
           <iframe
             ref={iframeRef}
-            key={`${cacheKey}-cam-${forceKey}`}
-            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`}
+            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"
@@ -91,7 +93,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
 };
 
 /** 非流式模型 hover 3D 预览卡片 */
-const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey, loadedCache, expanded, forceKey }: { 
+const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey, loadedCache, expanded }: { 
   modelUrl: string; 
   modelFormat?: string;
   name: string;
@@ -99,7 +101,6 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey,
   cacheKey: string;
   loadedCache: React.MutableRefObject<Map<string, boolean>>;
   expanded: boolean;
-  forceKey: number;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isHovering, setIsHovering] = useState(false);
@@ -209,7 +210,6 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey,
         >
           <iframe
             ref={iframeRef}
-            key={`${cacheKey}-model-${forceKey}`}
             src={`${VIEWER_BASE}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
@@ -280,7 +280,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const loadedCache = useRef(new Map<string, boolean>());
   const pendingSave = useRef<{ modelId: string; cameraData: any; thumbnailData: string | null; } | null>(null);
   const previewModelRef = useRef<string | null>(null);
-  const [forceKey, setForceKey] = useState(0); // ★ 递增计数器，强制卡片 iframe 重建
   useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
 
   // ★ 关闭预览
@@ -327,9 +326,8 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
-      // ★ 清除缓存 + 递增 forceKey → 强制卡片 iframe 用新镜头重建
+      // ★ 清除缓存，下次 viewer-loaded 用新镜头恢复
       loadedCache.current.delete(p.modelId);
-      setForceKey(k => k + 1);
       await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
@@ -498,7 +496,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     cacheKey={model.id}
                     loadedCache={loadedCache}
                     expanded={isExpanded}
-                    forceKey={forceKey}
                   />
                 ) : (
                   <Hover3DModelCard
@@ -509,7 +506,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     cacheKey={model.id}
                     loadedCache={loadedCache}
                     expanded={isExpanded}
-                    forceKey={forceKey}
                   />
                 )}
                 {!isExpanded && (
