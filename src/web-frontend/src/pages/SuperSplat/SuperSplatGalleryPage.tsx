@@ -32,7 +32,12 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
   const [hasLoaded, setHasLoaded] = useState(false);
   const [iframeError, setIframeError] = useState(false);
   const camRef = useRef(cameraParams);
-  // ★ 同步 ref：当 cameraParams prop 更新时（保存截图后），ref 立即更新
+  // ★ 稳定 iframe src：只在首次 mount 时计算（含 &camera=），后续永不改变
+  const finalSrc = useMemo(() => {
+    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`;
+  }, []); // ← 空依赖，永不重新计算
+
+  // ★ 同步 ref：当 cameraParams prop 更新时，ref 立即更新
   useEffect(() => { camRef.current = cameraParams; }, [cameraParams]);
 
   // ★ 监听 viewer 加载完成事件 + 恢复保存镜头
@@ -44,11 +49,10 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
           setHasLoaded(true);
           loadedCache.current.set(cacheKey, true);
         }
-        // ★ 有保存镜头 → 通过 postMessage 恢复（不重建 iframe）
+        // ★ 有保存镜头 → postMessage 恢复（不重建 iframe）
         if (camRef.current) {
           try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
         } else {
-          // ★ 无保存镜头 → 发 frame 居中
           try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
         }
       }
@@ -73,7 +77,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
         >
           <iframe
             ref={iframeRef}
-            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`}
+            src={finalSrc}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"
@@ -328,8 +332,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
-      // ★ 清除缓存 + 刷新列表 → 卡片用新 &camera= URL 参数重新加载
-      loadedCache.current.delete(p.modelId);
+      // ★ 只刷新列表数据，不清除缓存（不中断当前渲染）
       await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
