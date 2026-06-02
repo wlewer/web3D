@@ -55,6 +55,36 @@
     <body>
         <canvas id="application-canvas"></canvas>
 
+        <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
+        <script>
+        (function() {
+            const canvas = document.getElementById('application-canvas');
+            if (!canvas) return;
+
+            // 问题：PlayCanvas 引擎在 pointerleave 时自动释放指针并停止拖拽
+            // 在 iframe 场景中，鼠标离开 canvas 边界就会触发 pointerleave
+            // 导致拖拽中断、镜头跳回
+            //
+            // 修复：拦截 pointerleave，阻止引擎将其当作 pointerup
+
+            // 1. 在捕获阶段拦截 pointerleave，不让它到达引擎的监听器
+            canvas.addEventListener('pointerleave', function(e) {
+                // 仅当指针仍按下时拦截（拖拽中鼠标离开 canvas）
+                if (e.buttons > 0) {
+                    e.stopImmediatePropagation();
+                }
+            }, true);  // ← capture=true，在引擎监听器之前触发
+
+            // 2. 窗口失焦时主动释放指针捕获（安全兆底）
+            window.addEventListener('blur', function() {
+                try {
+                    // 释放所有指针捕获
+                    if (document.pointerLockElement) document.exitPointerLock();
+                } catch(_) {}
+            });
+        })();
+        </script>
+
         <div id="ui">
             <div id="poster"></div>
 
@@ -569,6 +599,10 @@
             const { config, settings } = window.sse;
             const { poster } = config;
 
+            // ★ 始终启用 canvas 模糊渐进渲染（模型从模糊到高清）
+            const root = document.documentElement;
+            root.style.setProperty('--canvas-blur', '20px');
+
             // Show the poster image
             if (poster) {
                 const element = document.getElementById('poster');
@@ -577,7 +611,7 @@
                 element.style.filter = 'blur(40px)';
 
                 // hide the canvas
-                document.documentElement.style.setProperty('--canvas-opacity', '0');
+                root.style.setProperty('--canvas-opacity', '0');
             }
 
             document.addEventListener('DOMContentLoaded', async () => {

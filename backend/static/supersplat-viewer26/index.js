@@ -78729,9 +78729,13 @@ const initPoster = (events) => {
     events.on('loaded:changed', () => {
         poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
+        // ★ 清除 canvas 模糊 - 模型渲染完成
+        document.documentElement.style.setProperty('--canvas-blur', '0px');
     });
     const blur = (progress) => {
         poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
+        // ★ 更新 canvas 模糊 - 模型渐进渲染（从模糊到高清）
+        document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.2)}px`);
     };
     events.on('progress:changed', blur);
 };
@@ -81548,6 +81552,11 @@ class CameraManager {
     // mutating `camera` and/or `state.cameraMode` to make the change
     // visible instantly.
     snap;
+    // Rebuild the animation track from the current camera pose.
+    // Call after restoring a saved camera via URL param so that the
+    // play button animates around the saved position instead of the
+    // auto-frame position.
+    rebuildAnimTrack;
     // holds the camera state
     camera = new Camera();
     constructor(global, bbox, collision = null) {
@@ -81635,6 +81644,21 @@ class CameraManager {
             target.copy(this.camera);
             transitionTimer = 1;
             global.app.renderNextFrame = true;
+        };
+        // ★ Rebuild the animation track from a new camera position.
+        // Called after restoring a saved camera so the play button
+        // animates around the saved position (not the auto-frame position).
+        this.rebuildAnimTrack = (cam) => {
+            const isObj = !bbox.containsPoint(cam.position);
+            cam.calcFocusPoint(tmpv);
+            const track = isObj
+                ? createRotateTrack(cam.position, tmpv, cam.fov)
+                : createFigure8Track(cam.position, tmpv, cam.fov);
+            if (track) {
+                controllers.anim = new AnimController(track);
+                state.hasAnimation = true;
+                state.animationDuration = controllers.anim.animState.cursor.duration;
+            }
         };
         // application update
         this.update = (deltaTime, frame) => {
@@ -86792,10 +86816,8 @@ const main = async (canvas, settingsJson, config) => {
     initCanvas(global);
     // start the application
     app.start();
-    // Initialize the load-time poster
-    if (config.poster) {
-        initPoster(events);
-    }
+    // Initialize progressive rendering (poster blur + canvas blur)
+    initPoster(events);
     camera.addComponent('camera');
     // Initialize XR support (availability detection always runs so the UI can offer
     // a reload into WebGL when the user requests AR/VR under WebGPU)
@@ -86860,7 +86882,12 @@ const main = async (canvas, settingsJson, config) => {
     if (cameraParam) {
         try {
             const cp = JSON.parse(cameraParam);
+            let retryInterval = null;
             const applySavedCamera = () => {
+                // ★ 幂等保护：只执行一次，避免反复 snap/rebuildAnimTrack
+                // 导致用户拖拽后镜头跳回、播放按钮镜头跳变
+                if (cameraRestored)
+                    return;
                 try {
                     state.cameraMode = cp.cm || 'orbit';
                     state.animationPaused = cp.ap ?? true;
@@ -86873,7 +86900,18 @@ const main = async (canvas, settingsJson, config) => {
                         cm.camera.distance = cp.d;
                         cm.camera.fov = cp.f;
                         cm.snap();
+                        // ★ Rebuild animation track from saved camera position
+                        // so the play button animates around the saved view
+                        // instead of the auto-frame (far away) position.
+                        if (cm.rebuildAnimTrack) {
+                            cm.rebuildAnimTrack(cm.camera);
+                        }
                         cameraRestored = true;
+                        // 成功后立即清除重试定时器
+                        if (retryInterval) {
+                            clearInterval(retryInterval);
+                            retryInterval = null;
+                        }
                     }
                 }
                 catch (e) { }
@@ -86881,14 +86919,22 @@ const main = async (canvas, settingsJson, config) => {
             // Wait for CameraManager to be ready: firstFrame fires after CameraManager creation
             events.on('firstFrame', () => setTimeout(applySavedCamera, 100));
             // Fallback: retry periodically until cameraManager exists
-            const retryInterval = setInterval(() => {
+            retryInterval = setInterval(() => {
                 if (viewer.cameraManager) {
                     applySavedCamera();
-                    clearInterval(retryInterval);
+                    if (cameraRestored && retryInterval) {
+                        clearInterval(retryInterval);
+                        retryInterval = null;
+                    }
                 }
             }, 500);
             // Stop retrying after 15s
-            setTimeout(() => clearInterval(retryInterval), 15000);
+            setTimeout(() => {
+                if (retryInterval) {
+                    clearInterval(retryInterval);
+                    retryInterval = null;
+                }
+            }, 15000);
         }
         catch (e) { }
     }
