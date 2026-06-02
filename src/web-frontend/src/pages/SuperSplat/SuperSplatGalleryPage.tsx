@@ -277,18 +277,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const previewModelRef = useRef<string | null>(null);
   useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
 
-  // ★ 预览打开时发送 frame 确保全屏居中
-  useEffect(() => {
-    if (!previewModel) return;
-    const id = previewModel.id;
-    [200, 800, 2000].forEach(d => {
-      setTimeout(() => {
-        const iframe = document.querySelector(`[data-model-id="${id}"] iframe`) as HTMLIFrameElement;
-        if (iframe) try { iframe.contentWindow?.postMessage('frame', '*'); } catch {}
-      }, d);
-    });
-  }, [previewModel]);
-
   // ★ 关闭预览
   const closePreview = useCallback(() => {
     setPreviewModel(null);
