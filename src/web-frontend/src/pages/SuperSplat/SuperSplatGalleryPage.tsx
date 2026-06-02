@@ -32,6 +32,8 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
   const [hasLoaded, setHasLoaded] = useState(false);
   const [iframeError, setIframeError] = useState(false);
   const camRef = useRef(cameraParams);
+  // ★ 同步 ref：当 cameraParams prop 更新时（保存截图后），ref 立即更新
+  useEffect(() => { camRef.current = cameraParams; }, [cameraParams]);
 
   // ★ 监听 viewer 加载完成事件 + 恢复保存镜头
   useEffect(() => {
@@ -326,7 +328,12 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
-      // ★ 清除缓存，下次 viewer-loaded 用新镜头恢复
+      // ★ 立即用新镜头更新 iframe（不等 viewer-loaded）
+      const savedIframe = getActiveIframe(p.modelId);
+      if (savedIframe && p.cameraData) {
+        try { savedIframe.contentWindow?.postMessage('restore-camera:' + JSON.stringify(p.cameraData), '*'); } catch {}
+      }
+      // ★ 清除缓存，下次卡片重建时采用新镜头
       loadedCache.current.delete(p.modelId);
       await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
