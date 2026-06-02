@@ -19,37 +19,31 @@ const PAGE_SIZE = 8;
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 /** 画廊流式模型卡片 - 支持 CSS 全屏展开预览 */
-const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCache, expanded }: { 
+const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: { 
   streamUrl: string; 
   name: string;
   cameraParams?: string;
-  cacheKey: string;
-  loadedCache: React.MutableRefObject<Map<string, boolean>>;
   expanded: boolean;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
-  const [hasLoaded, setHasLoaded] = useState(false);
   const [iframeError, setIframeError] = useState(false);
   const camRef = useRef(cameraParams);
-  // ★ 稳定 iframe src：只在首次 mount 时计算（含 &camera=），后续永不改变
+
+  // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams，永不改变
   const finalSrc = useMemo(() => {
     return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`;
-  }, []); // ← 空依赖，永不重新计算
+  }, []);
 
-  // ★ 同步 ref：当 cameraParams prop 更新时，ref 立即更新
+  // ★ 同步 camRef：cameraParams 变化时 ref 立即更新
   useEffect(() => { camRef.current = cameraParams; }, [cameraParams]);
 
-  // ★ 监听 viewer 加载完成事件 + 恢复保存镜头
+  // ★ 监听 viewer 加载完成事件
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
         setIs3DReady(true);
-        if (!hasLoaded) {
-          setHasLoaded(true);
-          loadedCache.current.set(cacheKey, true);
-        }
-        // ★ 有保存镜头 → postMessage 恢复（不重建 iframe）
+        // 有保存镜头 → postMessage 恢复；否则 frame 居中
         if (camRef.current) {
           try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
         } else {
@@ -99,13 +93,11 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
 };
 
 /** 非流式模型 hover 3D 预览卡片 */
-const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey, loadedCache, expanded }: { 
+const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded }: { 
   modelUrl: string; 
   modelFormat?: string;
   name: string;
   thumbnailUrl?: string;
-  cacheKey: string;
-  loadedCache: React.MutableRefObject<Map<string, boolean>>;
   expanded: boolean;
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -121,7 +113,6 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, cacheKey,
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
-        loadedCache.current.set(cacheKey, true);
         posterFadeTimeoutRef.current = setTimeout(() => {
           setIs3DReady(true);
         }, 200);
@@ -283,7 +274,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [savingThumb, setSavingThumb] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
-  const loadedCache = useRef(new Map<string, boolean>());
   const pendingSave = useRef<{ modelId: string; cameraData: any; thumbnailData: string | null; } | null>(null);
   const previewModelRef = useRef<string | null>(null);
   useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
@@ -332,7 +322,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setSaveMsg('✅ 截图+镜头已保存');
-      // ★ 只刷新列表数据，不清除缓存（不中断当前渲染）
       await refreshModels();
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
@@ -498,8 +487,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     streamUrl={streamUrl} 
                     name={model.name || 'unnamed'}
                     cameraParams={camParams}
-                    cacheKey={model.id}
-                    loadedCache={loadedCache}
                     expanded={isExpanded}
                   />
                 ) : (
@@ -508,8 +495,6 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     modelFormat={model.format}
                     name={model.name || 'unnamed'}
                     thumbnailUrl={tUrl}
-                    cacheKey={model.id}
-                    loadedCache={loadedCache}
                     expanded={isExpanded}
                   />
                 )}
