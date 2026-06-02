@@ -73,7 +73,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, cacheKey, loadedCac
         >
           <iframe
             ref={iframeRef}
-            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true&webgl=1`}
+            src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"
