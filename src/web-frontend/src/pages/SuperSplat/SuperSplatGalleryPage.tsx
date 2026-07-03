@@ -28,32 +28,59 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
   const [iframeError, setIframeError] = useState(false);
-  const camRef = useRef(cameraParams);
+  const camRef = useRef<string | null>(null);
+  const prevExpandedRef = useRef(false);
+
+  // ★ 确保 cameraParams 始终是合法字符串
+  const safeCameraParam = useMemo(() => {
+    if (!cameraParams) return null;
+    if (typeof cameraParams === 'string') return cameraParams;
+    try { return JSON.stringify(cameraParams); } catch { return null; }
+  }, [cameraParams]);
 
   // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams，永不改变
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const finalSrc = useMemo(() => {
-    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cameraParams ? `&camera=${encodeURIComponent(cameraParams)}` : ''}&webgl=1`;
+    const cam = safeCameraParam;
+    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`;
   }, []);
 
-  // ★ 同步 camRef：cameraParams 变化时 ref 立即更新
-  useEffect(() => { camRef.current = cameraParams; }, [cameraParams]);
+  // ★ 同步 camRef：cameraParams 或 cameraData 变化时 ref 立即更新
+  useEffect(() => { camRef.current = safeCameraParam; }, [safeCameraParam]);
 
-  // ★ 监听 viewer 加载完成事件
+  // ★ 监听 viewer 加载完成事件（仅在 iframe 首次加载时触发）
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.data === 'viewer-loaded' && iframeRef.current?.contentWindow === event.source) {
         setIs3DReady(true);
-        // 有保存镜头 → postMessage 恢复；否则 frame 居中
-        if (camRef.current) {
-          try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
-        } else {
-          try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
-        }
+        restoreCameraOrFrame();
+      }
+    };
+    const restoreCameraOrFrame = () => {
+      if (camRef.current) {
+        try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
+      } else {
+        try { iframeRef.current?.contentWindow?.postMessage('frame-retry', '*'); } catch {}
       }
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
   }, []);
+
+  // ★ ★ ★ 展开/关闭预览时恢复镜头（关键修复）
+  // iframe 首次 mount 时 viewer-loaded 已触发，关闭再展开不会重新触发
+  // 必须主动通过 expanded 变化来触发镜头恢复
+  useEffect(() => {
+    const prev = prevExpandedRef.current;
+    prevExpandedRef.current = expanded;
+    if (!prev && expanded && iframeRef.current) {
+      if (camRef.current) {
+        try { iframeRef.current.contentWindow?.postMessage('restore-camera:' + camRef.current, '*'); } catch {}
+      } else {
+        try { iframeRef.current.contentWindow?.postMessage('frame-retry', '*'); } catch {}
+      }
+    }
+  }, [expanded]);
 
   const handleIframeError = useCallback(() => {
     console.warn('[Hover3DPreviewCard] iframe 加载失败:', streamUrl);
@@ -274,9 +301,16 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [savingThumb, setSavingThumb] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
-  const pendingSave = useRef<{ modelId: string; cameraData: any; thumbnailData: string | null; } | null>(null);
+  const pendingSave = useRef<{ modelId: string; cameraData: any; } | null>(null);
   const previewModelRef = useRef<string | null>(null);
   useEffect(() => { previewModelRef.current = previewModel?.id || null; }, [previewModel]);
+
+  // ★ ref 存储回调，避免消息监听器因回调重建而不断重建
+  const handleCameraSavedRef = useRef<((data: any, source: MessageEventSource | null) => void) | null>(null);
+  const handleThumbnailCapturedRef = useRef<((dataUrl: string) => void) | null>(null);
+
+  // ★ 保存时的 iframe source 引用，用于验证 camera-saved 来自正确的 iframe
+  const saveSourceRef = useRef<MessageEventSource | null>(null);
 
   // ★ 关闭预览
   const closePreview = useCallback(() => {
@@ -288,14 +322,29 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     return document.querySelector(`[data-model-id="${modelId}"] iframe`) as HTMLIFrameElement | null;
   }, []);
 
-  // ★ 处理相机保存事件
-  const handleCameraSaved = useCallback((data: any) => {
+  // ★ 处理相机保存事件：收到 camera-saved → 发送 capture-thumbnail
+  // ★ 通过 savedModelId 闭包捕获 + eventSource 双重校验防止竞态
+  const handleCameraSaved = useCallback((data: any, source: MessageEventSource | null) => {
     if (pendingSave.current) {
+      const savedModelId = pendingSave.current.modelId;
+      // ★ 校验 camera-saved 是否来自当前保存请求的 iframe
+      if (source && source !== saveSourceRef.current) {
+        return; // 不是当前保存的 iframe 发来的响应，忽略
+      }
       pendingSave.current.cameraData = data;
-      const iframe = getActiveIframe(pendingSave.current.modelId);
-      if (iframe) try { iframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
+      // ★ 等 viewer 渲染一帧后截图，确保新镜头已应用
+      setTimeout(() => {
+        const ps = pendingSave.current;
+        if (ps && ps.modelId === savedModelId) {
+          const iframe = getActiveIframe(savedModelId);
+          if (iframe) try { iframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
+        }
+      }, 500);
     }
   }, [getActiveIframe]);
+
+  // ★ 同步 ref
+  useEffect(() => { handleCameraSavedRef.current = handleCameraSaved; }, [handleCameraSaved]);
 
   // ★ 刷新模型列表
   const refreshModels = useCallback(async () => {
@@ -309,20 +358,31 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     }
   }, []);
 
-  // ★ 处理缩略图捕获事件
+  // ★ 处理缩略图捕获事件 + 保存到数据库 + 恢复镜头
   const handleThumbnailCaptured = useCallback(async (dataUrl: string) => {
     const p = pendingSave.current;
     if (!p) return;
+    const savedModelId = p.modelId;
+    const savedCameraData = p.cameraData;  // ★ 闭包捕获，防止竞态
     setSavingThumb(true); setSaveMsg(null);
     try {
       const body: any = { data_url: dataUrl };
-      if (p.cameraData) body.camera_params = JSON.stringify(p.cameraData);
-      const resp = await fetch(`/api/v1/models/${p.modelId}/thumbnail`, {
+      if (savedCameraData) body.camera_params = JSON.stringify(savedCameraData);
+      const resp = await fetch(`/api/v1/models/${savedModelId}/thumbnail`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      setSaveMsg('✅ 截图+镜头已保存');
+      // ★ 先恢复镜头再刷新列表：确保 iframe 立即应用新镜头
+      if (savedCameraData) {
+        const iframe = getActiveIframe(savedModelId);
+        if (iframe) {
+          const camStr = typeof savedCameraData === 'string' ? savedCameraData : JSON.stringify(savedCameraData);
+          try { iframe.contentWindow?.postMessage('restore-camera:' + camStr, '*'); } catch {}
+        }
+      }
+      // ★ 刷新列表使新镜头持久化到 UI，并触发 camRef 同步
       await refreshModels();
+      setSaveMsg('✅ 截图+镜头已保存');
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
       setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
@@ -330,22 +390,33 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
     } finally {
       setSavingThumb(false);
       pendingSave.current = null;
+      saveSourceRef.current = null;
     }
-  }, [refreshModels]);
+  }, [refreshModels, getActiveIframe]);
+
+  // ★ 同步 ref
+  useEffect(() => { handleThumbnailCapturedRef.current = handleThumbnailCaptured; }, [handleThumbnailCaptured]);
 
   // ★ 消息监听（camera-saved / thumbnail-data）
+  // ★ 通过 ref 调用回调，避免依赖变化导致监听器频繁重建
+  // ★ 传递 event.source 用于校验 camera-saved 是否来自正确的 iframe
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (!previewModel) return;
       if (typeof event.data === 'string' && event.data.startsWith('camera-saved:')) {
-        try { handleCameraSaved(JSON.parse(event.data.slice('camera-saved:'.length))); } catch {}
+        try {
+          handleCameraSavedRef.current?.(
+            JSON.parse(event.data.slice('camera-saved:'.length)),
+            event.source
+          );
+        } catch {}
       } else if (typeof event.data === 'string' && event.data.startsWith('thumbnail-data:')) {
-        handleThumbnailCaptured(event.data.slice('thumbnail-data:'.length));
+        handleThumbnailCapturedRef.current?.(event.data.slice('thumbnail-data:'.length));
       }
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [previewModel, handleCameraSaved, handleThumbnailCaptured]);
+  }, [previewModel]);
 
   // 动态布局配置
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-4x2']);
@@ -520,7 +591,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
             <span className="sg-modal-name">{previewModel.name || 'unnamed'}</span>
             <div className="sg-modal-actions">
               <span className="sg-modal-view-count" style={{display:'flex',alignItems:'center',gap:4,fontSize:13,color:'rgba(255,255,255,0.6)'}}>
-                👁️ {viewCount || Math.floor(Math.random() * 1000) + 100}
+                👁️ {viewCount > 0 ? viewCount : '—'}
               </span>
               <button className="sg-modal-like-btn" onClick={() => setIsLiked(!isLiked)} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:'pointer',background:isLiked?'rgba(239,68,68,0.2)':'rgba(255,255,255,0.1)',color:isLiked?'#ef4444':'rgba(255,255,255,0.7)',border:isLiked?'1px solid rgba(239,68,68,0.4)':'1px solid rgba(255,255,255,0.1)',transition:'all 0.2s'}}>
                 {isLiked ? '❤️' : ''} {isLiked ? '已点赞' : '点赞'}
@@ -532,11 +603,22 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 if (!previewModel) return;
                 const isStreaming = !!(previewModel.has_streaming || previewModel.stream_url);
                 if (isStreaming) {
-                  pendingSave.current = { modelId: previewModel.id, cameraData: null, thumbnailData: null };
-                  const activeIframe = getActiveIframe(previewModel.id);
+                  const savedModelId = previewModel.id;
+                  pendingSave.current = { modelId: savedModelId, cameraData: null };
+                  const activeIframe = getActiveIframe(savedModelId);
                   if (activeIframe) {
-                    try { activeIframe.contentWindow?.postMessage('save-camera', '*'); } catch {}
-                    setTimeout(() => { try { activeIframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {} }, 3000);
+                    // ★ 记录当前保存的 iframe source，用于校验 camera-saved 响应来源
+                    saveSourceRef.current = activeIframe.contentWindow;
+                    // ★ 发送 JSON 对象格式的 save-camera（viewer 只识别对象格式命令）
+                    try { activeIframe.contentWindow?.postMessage(JSON.stringify({ command: 'save-camera' }), '*'); } catch {}
+                    // ★ 安全超时：5秒后 camera-saved 仍未收到，直接截图（可能无镜头数据）
+                    const savedIframe = activeIframe; // ★ 闭包捕获 iframe，避免竞态
+                    setTimeout(() => {
+                      const ps = pendingSave.current;
+                      if (ps && ps.modelId === savedModelId && !ps.cameraData) {
+                        try { savedIframe.contentWindow?.postMessage('capture-thumbnail', '*'); } catch {}
+                      }
+                    }, 5000);
                   }
                 }
               }} disabled={savingThumb} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:savingThumb?'wait':'pointer',background:'rgba(59,130,246,0.2)',color:'rgba(255,255,255,0.8)',border:'1px solid rgba(59,130,246,0.3)',transition:'all 0.2s',opacity:savingThumb?0.6:1}}>

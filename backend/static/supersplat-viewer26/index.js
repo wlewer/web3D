@@ -86966,21 +86966,28 @@ window.addEventListener('message', (event) => {
         if (typeof parsedCmd === 'object' && parsedCmd !== null) {
             const c = parsedCmd;
             if (c.command === 'save-camera') {
-                const cm = v.cameraManager?.camera;
-                if (cm) {
-                    const data = JSON.stringify({
-                        p: [cm.position.x, cm.position.y, cm.position.z],
-                        a: [cm.angles.x, cm.angles.y, cm.angles.z],
-                        d: cm.distance,
-                        f: cm.fov,
-                        ap: state.animationPaused, // animation paused state
-                        at: state.animationTime, // current animation time
-                        cm: state.cameraMode // 'anim' or 'orbit'
-                    });
-                    try {
-                        window.parent.postMessage('camera-saved:' + data, '*');
+                const doSaveCamera = () => {
+                    const cm = v.cameraManager?.camera;
+                    if (cm && state) {
+                        const data = JSON.stringify({
+                            p: [cm.position.x, cm.position.y, cm.position.z],
+                            a: [cm.angles.x, cm.angles.y, cm.angles.z],
+                            d: cm.distance,
+                            f: cm.fov,
+                            ap: state.animationPaused,
+                            at: state.animationTime,
+                            cm: state.cameraMode
+                        });
+                        try { window.parent.postMessage('camera-saved:' + data, '*'); } catch (e) { }
+                        return true;
                     }
-                    catch (e) { }
+                    return false;
+                };
+                if (!doSaveCamera()) {
+                    // ★ 重试 5 次等 CameraManager 就绪
+                    [300, 800, 1500, 3000, 5000].forEach(d => {
+                        setTimeout(() => { try { doSaveCamera(); } catch {} }, d);
+                    });
                 }
                 return;
             }
@@ -86997,6 +87004,10 @@ window.addEventListener('message', (event) => {
                         v.cameraManager.camera.distance = cp.d;
                         v.cameraManager.camera.fov = cp.f;
                         v.cameraManager.snap();
+                        // ★ 重建动画轨道，使播放按钮围绕保存的镜头旋转（而非默认 auto-frame）
+                        if (v.cameraManager.rebuildAnimTrack) {
+                            v.cameraManager.rebuildAnimTrack(v.cameraManager.camera);
+                        }
                     }
                 }
                 catch (e) { }
@@ -87013,6 +87024,22 @@ window.addEventListener('message', (event) => {
                 events.fire('inputEvent', 'frame', null);
             }
             catch (e) { } }, 200);
+        }
+        else if (cmd === 'frame-retry' && events) {
+            // ★ 带重试的 frame 命令：确保 CameraManager 就绪后才 frame
+            if (state)
+                state.cameraMode = 'orbit';
+            events.fire('inputEvent', 'reset', null);
+            const retryFrame = () => {
+                const v2 = window.__viewer;
+                if (v2 && v2.cameraManager) {
+                    try { events.fire('inputEvent', 'frame', null); } catch (e) { }
+                }
+            };
+            setTimeout(retryFrame, 500);
+            setTimeout(retryFrame, 1500);
+            setTimeout(retryFrame, 3000);
+            setTimeout(retryFrame, 5000);
         }
         else if (cmd === 'resetCamera' && events) {
             if (state)
@@ -87042,6 +87069,10 @@ window.addEventListener('message', (event) => {
                         v.cameraManager.camera.distance = cp.d || 5;
                         v.cameraManager.camera.fov = cp.f || 60;
                         v.cameraManager.snap();
+                        // ★ 重建动画轨道（与 URL param 版本逻辑一致）
+                        if (v.cameraManager.rebuildAnimTrack) {
+                            v.cameraManager.rebuildAnimTrack(v.cameraManager.camera);
+                        }
                         return true;
                     }
                     return false;
@@ -87059,18 +87090,194 @@ window.addEventListener('message', (event) => {
             catch (e) { }
         }
         else if (cmd === 'capture-thumbnail') {
-            setTimeout(() => {
+            // ★★★ 关键修复：PlayCanvas 默认 preserveDrawingBuffer=false，
+            // 必须在 app.once('frameend') 回调里截图（紧跟渲染完成那一帧），
+            // 否则 toDataURL/toBlob 拿到的是空 canvas。直接参考 debug-panel._screenshot() 的做法。
+            // ★ v4 修复：app 引用路径 —— Viewer 类用 this.global，不是 this._global
+            // ★ v5 修复：1) canvas 还停在 1x1 默认尺寸时必须重试（模型加载中）
+            //                2) 截图后判定像素方差，太小（基本纯色）就重试，避免存进去 1x1 灰图
+            const INITIAL_WAIT = 800;        // 首次延迟 800ms（等 iframe 初始化 + canvas setSize）
+            const MAX_RETRY = 8;             // 最多重试 8 次（约 8s，给足时间给大模型加载）
+            const RETRY_INTERVAL = 1000;     // 每次间隔 1s
+
+            const tryCapture = (attempt) => {
                 try {
-                    const c = document.getElementById('application-canvas');
-                    if (c)
-                        window.parent.postMessage('thumbnail-data:' + c.toDataURL('image/jpeg', 0.7), '*');
+                    // ★ 1) 取 app：Viewer 类实例字段叫 this.global（line 85355），不是 _global
+                    //   DebugPanel 类才用 this._global（line 81954）
+                    //   缓存到 window.__viewerApp 避免反复探测
+                    let app = null;
+                    if (window.__viewerApp && window.__viewerApp.app) {
+                        app = window.__viewerApp.app;
+                    }
+                    if (!app) {
+                        const viewer = window.__viewer;
+                        const globalRef = viewer && (viewer.global || viewer._global);
+                        app = globalRef && globalRef.app;
+                    }
+                    if (!app) {
+                        // 兜底：直接从 PlayCanvas 全局注册表取
+                        try {
+                            if (window.pc && window.pc.AppBase && window.pc.AppBase.getApplication) {
+                                app = window.pc.AppBase.getApplication();
+                            }
+                        } catch (e0) { }
+                    }
+                    if (!app) {
+                        try { console.warn('[Viewer] capture-thumbnail: app not found, attempt=' + attempt); } catch (eL) { }
+                        if (attempt < MAX_RETRY) {
+                            return setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                        }
+                        try { window.parent.postMessage('thumbnail-error:app-not-ready', '*'); } catch (e2) { }
+                        return;
+                    }
+                    window.__viewerApp = { app, t: Date.now() };
+
+                    const c = app.graphicsDevice && app.graphicsDevice.canvas;
+                    if (!c) {
+                        if (attempt < MAX_RETRY) {
+                            return setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                        }
+                        try { window.parent.postMessage('thumbnail-error:canvas-not-found', '*'); } catch (e2) { }
+                        return;
+                    }
+
+                    // ★ 2) 检查 canvas 尺寸：1x1 说明还没 setSize（模型还在加载），必须重试
+                    //   > 1 才是真正开始渲染的 canvas
+                    if (c.width <= 1 || c.height <= 1) {
+                        try { console.log('[Viewer] canvas 未初始化 (' + c.width + 'x' + c.height + '), 等待重试 attempt=' + attempt); } catch (eL) { }
+                        if (attempt < MAX_RETRY) {
+                            return setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                        }
+                        try { window.parent.postMessage('thumbnail-error:canvas-not-sized', '*'); } catch (e2) { }
+                        return;
+                    }
+
+                    try { console.log('[Viewer] capture-thumbnail attempt=' + attempt + ' canvas=' + c.width + 'x' + c.height); } catch (eL) { }
+
+                    // ★ 3) 强制下一帧渲染，并在 frameend 回调里同步截图
+                    app.renderNextFrame = true;
+                    app.once('frameend', () => {
+                        try {
+                            c.toBlob((blob) => {
+                                if (!blob) {
+                                    // toBlob 失败 → 退而求其次用 toDataURL
+                                    try {
+                                        const dataUrl = c.toDataURL('image/jpeg', 0.85);
+                                        if (dataUrl && dataUrl.length > 200) {
+                                            // ★ 4) 判定截图是否基本纯色（方差 < 阈值）
+                                            if (!isSolidColorDataURL(dataUrl)) {
+                                                try { console.log('[Viewer] toDataURL fallback ok, len=' + dataUrl.length); } catch (eL) { }
+                                                window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
+                                                return;
+                                            }
+                                        }
+                                    } catch (e2) { }
+                                    if (attempt < MAX_RETRY) {
+                                        return setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                                    }
+                                    try { window.parent.postMessage('thumbnail-error:empty-data', '*'); } catch (e3) { }
+                                    return;
+                                }
+                                // ★ 把 blob 转 base64 dataURL 发回父页
+                                const reader = new FileReader();
+                                reader.onloadend = () => {
+                                    const dataUrl = reader.result;
+                                    if (typeof dataUrl === 'string' && dataUrl.length > 200) {
+                                        // ★ 4) 判定截图是否基本纯色，方差太小则重试
+                                        if (!isSolidColorDataURL(dataUrl)) {
+                                            try { console.log('[Viewer] thumbnail ready, len=' + dataUrl.length); } catch (eL) { }
+                                            window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
+                                            return;
+                                        } else {
+                                            try { console.log('[Viewer] thumbnail is solid color, retry attempt=' + attempt); } catch (eL) { }
+                                        }
+                                    }
+                                    if (attempt < MAX_RETRY) {
+                                        setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                                    } else {
+                                        try { window.parent.postMessage('thumbnail-error:solid-color', '*'); } catch (e3) { }
+                                    }
+                                };
+                                reader.onerror = () => {
+                                    if (attempt < MAX_RETRY) {
+                                        setTimeout(() => tryCapture(attempt + 1), RETRY_INTERVAL);
+                                    } else {
+                                        try { window.parent.postMessage('thumbnail-error:reader-failed', '*'); } catch (e3) { }
+                                    }
+                                };
+                                reader.readAsDataURL(blob);
+                            }, 'image/jpeg', 0.85);
+                        } catch (e) {
+                            try {
+                                window.parent.postMessage('thumbnail-error:' + (e?.name || 'unknown') + ':' + (e?.message || ''), '*');
+                            } catch (e2) { }
+                        }
+                    });
                 }
-                catch (e) { }
-            }, 300);
+                catch (e) {
+                    try {
+                        window.parent.postMessage('thumbnail-error:' + (e?.name || 'unknown') + ':' + (e?.message || ''), '*');
+                    } catch (e2) { }
+                }
+            };
+            setTimeout(() => tryCapture(0), INITIAL_WAIT);
         }
     }
     catch (e) { }
 });
+
+// ★ v5 工具函数：判定 JPEG dataURL 是否基本纯色（方差 < 阈值）
+//   返回 true = 纯色图（应重试），false = 有内容（可用）
+function isSolidColorDataURL(dataUrl) {
+    try {
+        // 截取前 4KB 即可，不必 decode 完整图（性能考虑）
+        // 但更稳妥的方式是用 Image 解码
+        const img = new Image();
+        img.src = dataUrl;
+        // Image 还没同步 load，我们用 fetch + createImageBitmap 不行（Image 加载是异步）
+        // 改用同步近似：拿 dataUrl 的字节分布特征
+        // 1x1 灰色图 base64 后的尺寸 ~ 800-900B
+        // 正常 749x356 JPEG 至少 5KB+
+        // 用 size 做粗略判定 + 取 base64 字节直方图做方差
+        const idx = dataUrl.indexOf(',');
+        const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+        // ★ 启发式 1：长度过短 → 高度怀疑是 1x1
+        if (b64.length < 4000) {
+            // 取所有字节计算方差
+            const sample = b64.slice(0, 2000);
+            const chars = {};
+            for (let i = 0; i < sample.length; i++) {
+                const ch = sample[i];
+                chars[ch] = (chars[ch] || 0) + 1;
+            }
+            // base64 字符集 64 种，纯色 JPEG 通常集中在少数字符（重复性强）
+            const distinct = Object.keys(chars).length;
+            // 1x1 灰色图：distinct 通常 < 20
+            // 正常截图：distinct 通常 > 30
+            if (distinct < 25) return true;
+        }
+        // ★ 启发式 2：取 base64 中段做熵估计
+        const sample = b64.slice(Math.floor(b64.length / 2) - 500, Math.floor(b64.length / 2) + 500);
+        const freq = new Array(256).fill(0);
+        for (let i = 0; i < sample.length; i++) {
+            freq[sample.charCodeAt(i) & 0xff]++;
+        }
+        // 计算简单方差
+        const mean = sample.length / 256;
+        let variance = 0;
+        for (let i = 0; i < 256; i++) {
+            variance += (freq[i] - mean) * (freq[i] - mean);
+        }
+        variance /= 256;
+        // 1x1 纯色图：variance 极高（少数字符频率极高）
+        // 正常截图：variance 较低（分布更均匀）
+        // 阈值：variance > 8000 视为可疑纯色
+        if (variance > 8000) return true;
+        return false;
+    } catch (e) {
+        return false; // 判定失败时当作有效，避免误杀
+    }
+}
 
 export { main };
 //# sourceMappingURL=index.js.map
