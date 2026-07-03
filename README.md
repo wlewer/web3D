@@ -337,4 +337,18 @@ MIT License
 
 ---
 
-*最后更新：2026-05-01*
+## 🚀 近期更新
+
+### 2026-07-03 — 海报截图保存修复 (v5)
+- **修复**：viewer 端截图保存为 1x1 灰图的问题 — PlayCanvas `preserveDrawingBuffer` 导致的空白 canvas 已通过 `frameend` 同步截图 + `isSolidColorDataURL` 启发式检测彻底解决
+- **新增**：纯色图自动重试机制（8次/1s），canvas 尺寸校验，详细 console.log 调试日志
+- **新增**：`fix_orphan_thumbnails.py` 清理脚本，修复 13 条黑图/灰图死链记录
+- **文件**：`index.js?v=5`、`ShowcasePage.tsx`、`fix_orphan_thumbnails.py`
+
+### 2026-06-02 — 分页缓存修复
+- **修复**：彻底移除 `loadedCache`，切换分页时卡片全新挂载无缓存污染
+- **修复**：`finalSrc` useMemo 稳定 iframe 不重载 + camera restore 重试 8 次
+
+---
+
+*最后更新：2026-07-03*
