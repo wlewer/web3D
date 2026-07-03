@@ -594,7 +594,7 @@
 
         <!-- Application Script -->
         <script type="module">
-            import { main } from './index.js?v=2';
+            import { main } from './index.js?v=5';  // v5: 双兜底 + console.log 调试
 
             const { config, settings } = window.sse;
             const { poster } = config;
@@ -613,6 +613,87 @@
                 // hide the canvas
                 root.style.setProperty('--canvas-opacity', '0');
             }
+
+            // ★ 进度通信桥：监听 viewer 内部的加载进度并发送给父页面
+            (function setupProgressBridge() {
+                let lastProgress = -1;
+                let loadedSent = false;
+
+                const sendProgress = (progress) => {
+                    if (progress !== lastProgress) {
+                        lastProgress = progress;
+                        try {
+                            window.parent.postMessage(JSON.stringify({
+                                type: 'viewer:progress',
+                                progress: progress,
+                                isStreaming: true,
+                            }), window.location.origin || '*');
+                        } catch(e) { /* ignore cross-origin */ }
+                    }
+                };
+
+                const sendLoaded = () => {
+                    if (loadedSent) return;
+                    loadedSent = true;
+                    try {
+                        window.parent.postMessage(JSON.stringify({
+                            type: 'viewer:loaded',
+                            progress: 100,
+                            isStreaming: true,
+                        }), window.location.origin || '*');
+                    } catch(e) { /* ignore */ }
+                };
+
+                // 方式1: MutationObserver 监听加载文本变化（最可靠）
+                const observer = new MutationObserver(() => {
+                    const textEl = document.getElementById('loadingText');
+                    const wrapEl = document.getElementById('loadingWrap');
+                    if (!textEl) return;
+
+                    const text = textEl.textContent || '';
+                    const match = text.match(/(\d+)%/);
+                    if (match) {
+                        sendProgress(parseInt(match[1], 10));
+                    }
+
+                    // 检查加载完成
+                    if (wrapEl && wrapEl.classList.contains('hidden')) {
+                        sendProgress(100);
+                        sendLoaded();
+                    }
+                });
+
+                const textEl = document.getElementById('loadingText');
+                if (textEl) {
+                    observer.observe(textEl, { characterData: true, subtree: true, childList: true });
+                }
+                const wrapEl = document.getElementById('loadingWrap');
+                if (wrapEl) {
+                    observer.observe(wrapEl, { attributes: true, attributeFilter: ['class'] });
+                }
+
+                // 方式2: 定时轮询兜底（200ms 间隔，以防止 MutationObserver 漏掉事件）
+                const pollTimer = setInterval(() => {
+                    const textEl = document.getElementById('loadingText');
+                    if (!textEl) return;
+                    const text = textEl.textContent || '';
+                    const match = text.match(/(\d+)%/);
+                    if (match) {
+                        sendProgress(parseInt(match[1], 10));
+                    }
+                    const wrapEl = document.getElementById('loadingWrap');
+                    if (wrapEl && wrapEl.classList.contains('hidden')) {
+                        sendLoaded();
+                        clearInterval(pollTimer);
+                    }
+                }, 200);
+
+                // 页面卸载时清理
+                window.addEventListener('beforeunload', () => {
+                    observer.disconnect();
+                    clearInterval(pollTimer);
+                });
+            })();
 
             document.addEventListener('DOMContentLoaded', async () => {
                 const canvas = document.getElementById('application-canvas');

@@ -1,0 +1,812 @@
+/**
+ * ShowcasePage — 3DGS 官网展示页 v3.0
+ *
+ * ★ 核心改进：
+ *   - 点击模型 → 弹框预览（centered modal，复用 sg-modal 风格）
+ *   - 智能路由：根据 streamUrl / has_streaming 自动选择最佳引擎
+ *   - 流式模型（带 meta.json + *.ply）→ iframe viewer26（流式播放最佳）
+ *   - 静态模型 → EngineManager canvas 渲染（高画质 + 后处理）
+ *   - 模态框内支持引擎快速切换 + 截图保存 + 顶栏 + 底部元数据栏
+ *   - 缩略图兜底：渐变色 + 格式徽章
+ *   - 完全模仿 SuperSplatGalleryPage 的弹框视觉
+ */
+
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { EngineManager } from '../engine/EngineManager';
+import {
+  detectModelFormat,
+  getFormatLabel,
+  resolveModelUrl,
+  selectBestEngine,
+  isValidModelUrl,
+  detectDeviceTier,
+  getEnginesForDevice,
+  getFormatColor,
+} from '../utils/formatDetector';
+import type { EngineType, ModelFormat, DeviceTier } from '../types/showcase';
+import './ShowcasePage.css';
+
+// ─── 引擎选项配置 ───
+type EngineOptionUI = {
+  id: EngineType;
+  label: string;
+  icon: string;
+  desc: string;
+  formats: string[];
+  streamingOnly?: boolean;
+};
+
+const ENGINE_OPTIONS: EngineOptionUI[] = [
+  { id: 'iframe', label: 'iframe', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
+  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
+  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'] },
+  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'] },
+  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
+];
+
+// ★ viewer26 路径（iframe 模式使用）
+const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
+
+// ─── 数据结构 ───
+interface CardItem {
+  id: string;
+  name: string;
+  modelUrl: string;
+  streamUrl?: string;
+  format: ModelFormat;
+  formatLabel: string;
+  thumbnailUrl?: string;
+  category?: string;
+  fileSize?: number;
+  engineHint?: EngineType;
+  isStreaming: boolean;        // ★ 是否有流式 URL（meta.json + 分片 .ply）
+  hasStreamingFlag?: boolean;  // ★ 后端 has_streaming 标记
+  description?: string;
+  createdAt?: string;
+  /** ★ 上次保存的相机参数 JSON（用于下次打开恢复到该视角） */
+  cameraParams?: string;
+  /** ★ 海报版本号，每次截图保存后 +1，强制 canvas 重绘（无刷新替换） */
+  thumbnailVersion?: number;
+}
+
+// ★ 相对路径转绝对路径
+function absoluteUrl(path: string): string {
+  if (!path) return '';
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  const origin = window.location.origin;
+  return `${origin}${path.startsWith('/') ? '' : '/'}${path}`;
+}
+
+// ─── 智能引擎选择（v2.0 — 支持流式路由） ───
+function selectEngineForModel(
+  item: CardItem,
+  preferred: EngineType,
+  deviceTier: DeviceTier
+): EngineType {
+  // ★ 流式模型 → iframe（viewer26 原生支持 meta.json + 分片 .ply 流式）
+  if (item.isStreaming && item.streamUrl) {
+    // 用户明确选了非 iframe → 仍可切换；默认走 iframe
+    if (preferred === 'iframe') return 'iframe';
+  }
+  // 普通静态模型走智能策略
+  return selectBestEngine(item.format, item.fileSize, deviceTier);
+}
+
+// ─── 缩略图占位符（改用纯 CSS，替代原 canvas drawPlaceholder） ───
+// 旧 drawPlaceholder 已废弃：<img onError> 会创建 .showcase-card-placeholder div
+// 这里保留注释空位，便于未来添加 SVG 占位图
+
+// ─── 列表卡片（点击触发模态框） ───
+// ★ 改用 <img> 而非 <canvas>：避免 CSS 强制拉伸 canvas 缓冲区导致图不显示
+function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void }) {
+  // ★ 强制 cache-bust：thumbnailVersion 变化时立即换 URL
+  const cacheBustSrc = useMemo(() => {
+    if (!item.thumbnailUrl) return '';
+    const sep = item.thumbnailUrl.includes('?') ? '&' : '?';
+    return `${item.thumbnailUrl}${sep}_v=${item.thumbnailVersion || 0}&_r=${Math.random().toString(36).slice(2)}`;
+  }, [item.thumbnailUrl, item.thumbnailVersion]);
+
+  return (
+    <div className="showcase-card" onClick={onPreview}>
+      <div className="showcase-card-preview">
+        {item.thumbnailUrl ? (
+          <img
+            key={cacheBustSrc}  // ★ key 变化时 React 强制重渲染 <img>
+            src={cacheBustSrc}
+            alt={item.name}
+            className="showcase-card-thumb"
+            loading="lazy"
+            crossOrigin="anonymous"
+            onError={(e) => {
+              // ★ 图加载失败：画一个占位 div（不用 canvas，避免循环）
+              const target = e.currentTarget;
+              target.style.display = 'none';
+              const parent = target.parentElement;
+              if (parent && !parent.querySelector('.showcase-card-placeholder')) {
+                const ph = document.createElement('div');
+                ph.className = 'showcase-card-placeholder';
+                ph.textContent = item.format.toUpperCase();
+                parent.appendChild(ph);
+              }
+            }}
+          />
+        ) : (
+          <div className="showcase-card-placeholder">{item.format.toUpperCase()}</div>
+        )}
+        {/* ★ 流式标签（绿色脉冲） */}
+        {item.isStreaming && (
+          <div className="showcase-card-stream-badge" title="支持流式播放">
+            <span className="showcase-stream-dot" />
+            STREAM
+          </div>
+        )}
+        {/* ★ 引擎推荐标签 */}
+        {item.engineHint && (
+          <div className="showcase-card-engine-badge">
+            {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.icon} {item.engineHint.toUpperCase()}
+          </div>
+        )}
+        {/* 格式标签 */}
+        <div
+          className="showcase-card-format-badge"
+          style={{ background: getFormatColor(item.format) }}
+        >
+          {item.format.toUpperCase()}
+        </div>
+        {/* 悬停查看按钮 */}
+        <div className="showcase-card-hover-layer">
+          <button className="showcase-card-view-btn">🔍 点击查看</button>
+        </div>
+      </div>
+      <div className="showcase-card-title">{item.name}</div>
+    </div>
+  );
+}
+
+// ─── 弹框预览组件（关键：复用 sg-modal 风格） ───
+interface ModelPreviewModalProps {
+  item: CardItem;
+  deviceTier: DeviceTier;
+  initialEngine: EngineType;
+  onClose: () => void;
+  /** 截图保存成功后回调，用于实时刷新列表缩略图 + 相机参数 */
+  onThumbnailSaved?: (id: string, url: string, cameraParams: any) => void;
+  /** ★ 上次保存的相机参数（为空则使用默认视角） */
+  initialCameraParams?: string | null;
+}
+
+function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbnailSaved, initialCameraParams }: ModelPreviewModalProps) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<EngineManager | null>(null);
+  const [engine, setEngine] = useState<EngineType>(initialEngine);
+  const [is3DReady, setIs3DReady] = useState(false);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  // ★ 暂存 viewer 回传的相机状态 JSON（等截图返回时一起 POST 到后端）
+  const pendingCameraRef = useRef<any>(null);
+  // ★ 用于重置超时定时器
+  const saveTimeoutRef = useRef<number | null>(null);
+  // ★ 防止重复恢复相机（引擎切换时重置）
+  const cameraRestoredRef = useRef(false);
+
+  // ★ iframe src（仅在 iframe 引擎下使用）
+  const iframeSrc = useMemo(() => {
+    // 流式模型用 streamUrl（meta.json），静态模型用 modelUrl（直接 .ply）
+    const contentUrl = item.isStreaming && item.streamUrl
+      ? item.streamUrl
+      : item.modelUrl;
+    const abs = absoluteUrl(contentUrl);
+    const params = new URLSearchParams({
+      content: abs,
+      noui: 'true',
+      autoplay: 'true',
+      webgl: '1',
+    });
+    // ★ 设备自适应 splat budget（控制 LOD 精度上限，平衡性能与画质）
+    const budgetMap: Record<DeviceTier, number> = { high: 50, medium: 25, low: 10 };
+    params.set('budget', String(budgetMap[deviceTier] || 25));
+    return `${VIEWER_HTML}?${params.toString()}`;
+  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier]);
+
+  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
+  useEffect(() => {
+    if (engine !== 'iframe') return;
+    const handler = (e: MessageEvent) => {
+      // 解析 JSON 消息（来自 index.html 的 progress bridge）
+      let msg: { type?: string; progress?: number } | null = null;
+      if (typeof e.data === 'string') {
+        try { msg = JSON.parse(e.data); } catch { /* 非 JSON，跳过 */ }
+      }
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
+        setLoadProgress(msg.progress);
+      }
+      if (msg.type === 'viewer:loaded') {
+        setLoadProgress(100);
+        setTimeout(() => setIs3DReady(true), 200);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [engine]);
+
+  // ★ 模型加载完成 + 有上次保存的相机参数 → 还原到拍摄时的镜头
+  //    1. 只在 iframe 引擎下生效（canvas 引擎无 postMessage 桥）
+  //    2. 每个 modal 会话只还原一次（cameraRestoredRef），避免重复触发
+  //    3. 引擎切换 / item.id 变化 → 重置还原标志
+  useEffect(() => {
+    cameraRestoredRef.current = false;
+  }, [item.id, engine]);
+
+  useEffect(() => {
+    if (!is3DReady) return;
+    if (engine !== 'iframe') return;
+    if (!initialCameraParams) return;
+    if (cameraRestoredRef.current) return;
+
+    const tryRestore = () => {
+      const cw = iframeRef.current?.contentWindow;
+      if (!cw) return false;
+      try {
+        // ★ viewer26 命令格式：restore-camera:<JSON 字符串>
+        cw.postMessage(`restore-camera:${initialCameraParams}`, '*');
+        cameraRestoredRef.current = true;
+        setSaveMsg('📍 已恢复上次保存的镜头');
+        setTimeout(() => setSaveMsg(null), 2000);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // ★ 等 viewer 内 CameraManager 完全就绪（viewer26 内部也有 200ms~10s 重试）
+    setTimeout(() => {
+      if (!tryRestore()) {
+        // 失败再补 2 次重试（800ms / 2000ms）
+        setTimeout(tryRestore, 800);
+        setTimeout(tryRestore, 2000);
+      }
+    }, 400);
+  }, [is3DReady, engine, initialCameraParams, item.id]);
+
+  // ★ 监听截图保存消息（viewer 回传的缩略图 + 相机状态）
+  useEffect(() => {
+    const handler = async (event: MessageEvent) => {
+      const data = event.data;
+      if (typeof data !== 'string') return;
+
+      // 1. viewer 回传的缩略图（base64 JPEG）→ 立即 POST 到后端
+      if (data.startsWith('thumbnail-data:')) {
+        const dataUrl = data.slice('thumbnail-data:'.length);
+        // ★ 防御：空数据 / 长度过短 → 视为失败
+        if (!dataUrl || dataUrl.length < 200) {
+          savingRef.current = false;
+          setSaveMsg(`❌ 截图为空 (${dataUrl.length}B)`);
+          setTimeout(() => setSaveMsg(null), 3000);
+          return;
+        }
+
+        try {
+          // ★ 后端 camera_params 字段是 String，必须发 JSON 字符串（dict/对象在 SQLite/Postgres 中无法直接绑定到 String 列）
+          const cameraJson = pendingCameraRef.current
+            ? (typeof pendingCameraRef.current === 'string'
+                ? pendingCameraRef.current
+                : JSON.stringify(pendingCameraRef.current))
+            : null;
+
+          const resp = await fetch(`/api/v1/models/${item.id}/thumbnail`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              data_url: dataUrl,
+              // ★ 同步保存相机状态（必须是字符串），后端可作为下次打开的默认镜头
+              camera_params: cameraJson,
+            }),
+          });
+          if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            throw new Error(`HTTP ${resp.status} ${errText.slice(0, 200)}`);
+          }
+          const result = await resp.json().catch(() => ({}));
+          const newUrl = result?.thumbnail_url;
+          // ★ 通知主页面更新列表卡片缩略图 + 同步保存相机参数（下次打开 modal 用新视角）
+          //    用 typeof + try-catch 双重防御，避免任何回调异常中断成功消息
+          if (newUrl) {
+            try {
+              if (typeof onThumbnailSaved === 'function') {
+                onThumbnailSaved(item.id, newUrl, cameraJson);
+              } else {
+                console.warn('[Showcase] onThumbnailSaved 未传入，跳过列表刷新');
+              }
+            } catch (cbErr: any) {
+              console.warn('[Showcase] 回调执行失败（不影响已保存）:', cbErr);
+            }
+          }
+          savingRef.current = false;
+          setSaveMsg('✅ 截图已保存为列表海报（镜头已记录）');
+        } catch (err: any) {
+          savingRef.current = false;
+          setSaveMsg(`❌ 保存失败: ${err?.message || '网络错误'}`);
+        } finally {
+          setTimeout(() => setSaveMsg(null), 3000);
+        }
+        return;
+      }
+
+      // 2. viewer 回传的相机状态（JSON 字符串）→ 暂存，等截图请求回来时一起 POST
+      if (data.startsWith('camera-saved:')) {
+        const json = data.slice('camera-saved:'.length);
+        console.log('[Showcase] 收到 camera-saved, len=' + json.length);
+        try {
+          pendingCameraRef.current = JSON.parse(json);
+        } catch {
+          pendingCameraRef.current = json;
+        }
+        // ★ 立即触发截图（viewer 端会在 300ms 内返回 thumbnail-data）
+        try {
+          console.log('[Showcase] 发送 capture-thumbnail 给 viewer');
+          iframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*');
+        } catch (e) {
+          console.error('[Showcase] postMessage 失败:', e);
+        }
+        return;
+      }
+
+      // 3. viewer 端截图失败 → 把错误信息显示给用户
+      if (data.startsWith('thumbnail-error:')) {
+        const errInfo = data.slice('thumbnail-error:'.length);
+        savingRef.current = false;
+        const hint =
+          errInfo.includes('Security') ? '（跨域 canvas 被污染）' :
+          errInfo.includes('canvas-not-found') ? '（找不到 canvas）' :
+          errInfo.includes('canvas-not-sized') ? '（canvas 还在 1x1 初始化，模型未加载完）' :
+          errInfo.includes('canvas-zero-size') ? '（canvas 尺寸为 0）' :
+          errInfo.includes('empty-data') ? '（截图数据为空）' :
+          errInfo.includes('solid-color') ? '（截图基本纯色，模型可能没渲染）' :
+          errInfo.includes('app-not-ready') ? '（viewer 还没初始化好）' :
+          '';
+        console.warn('[Showcase] 截图失败:', errInfo);
+        setSaveMsg(`❌ 截图失败 ${hint}: ${errInfo.slice(0, 60)}`);
+        setTimeout(() => setSaveMsg(null), 5000);
+        return;
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [item.id]);
+
+  // ★ 引擎切换 → canvas 引擎的 mount/loadModel
+  useEffect(() => {
+    if (engine === 'iframe' || !canvasContainerRef.current) return;
+
+    const targetEngine = engine;
+    setLoadProgress(0);
+    setEngineError(null);
+    setIs3DReady(false);
+
+    const em = new EngineManager();
+    engineRef.current = em;
+
+    const unsubscribe = em.subscribe((status, _fps) => {
+      if (status === 'loading') setLoadProgress((p) => Math.min(p + 15, 90));
+      if (status === 'ready') {
+        setLoadProgress(100);
+        setIs3DReady(true);
+      }
+      if (status === 'error') {
+        setEngineError('渲染失败，请尝试切换引擎');
+      }
+    });
+
+    (async () => {
+      try {
+        await em.mount(canvasContainerRef.current!, deviceTier, targetEngine);
+        setLoadProgress(30);
+        await em.loadModel(item.modelUrl);
+      } catch (err) {
+        console.error('[Showcase Modal] EngineManager 加载失败:', err);
+        setEngineError('加载失败，请尝试其他引擎');
+      }
+    })();
+
+    return () => {
+      unsubscribe();
+      em.unmount();
+      engineRef.current = null;
+    };
+  }, [engine, deviceTier, item.modelUrl]);
+
+  // ★ ESC 关闭 + 清理超时定时器
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handler);
+    return () => {
+      window.removeEventListener('keydown', handler);
+      // 卸载时清掉保存超时（避免切换引擎时遗留定时器）
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      savingRef.current = false;
+    };
+  }, [onClose]);
+
+  // ★ 截图功能：发 save-camera → 等 camera-saved 响应 → 立即触发 capture-thumbnail
+  const handleSave = useCallback(() => {
+    if (savingRef.current) return;
+    if (engine !== 'iframe') {
+      setSaveMsg('⚠️ 仅 iframe 引擎支持截屏');
+      setTimeout(() => setSaveMsg(null), 2500);
+      return;
+    }
+
+    // ★ 等待 viewer 加载完毕（不然 canvas 是黑的）
+    if (!is3DReady) {
+      setSaveMsg('⏳ 等待 3D 加载完成…');
+      setTimeout(() => setSaveMsg(null), 2000);
+      return;
+    }
+
+    savingRef.current = true;
+    pendingCameraRef.current = null;
+    setSaveMsg('📷 正在截图…');
+
+    // 清掉旧超时（防御性）
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    // 12s 总超时（save-camera 重试 + toDataURL + POST）
+    saveTimeoutRef.current = window.setTimeout(() => {
+      if (savingRef.current) {
+        savingRef.current = false;
+        setSaveMsg('⏱️ 保存超时（请重试或切换引擎）');
+        setTimeout(() => setSaveMsg(null), 3000);
+      }
+    }, 12000);
+
+    // ★ 1. 请求相机状态（viewer 端会回 camera-saved:...，由上面的 message handler 接手）
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ command: 'save-camera' }),
+        '*'
+      );
+    } catch (e) {
+      savingRef.current = false;
+      setSaveMsg('❌ 无法与 viewer 通信');
+      setTimeout(() => setSaveMsg(null), 3000);
+    }
+  }, [engine, is3DReady]);
+
+  // 引擎切换时重置
+  const handleEngineSwitch = (eid: EngineType) => {
+    setEngine(eid);
+    setIs3DReady(false);
+    setLoadProgress(0);
+    setEngineError(null);
+  };
+
+  // ★ 文件大小格式化
+  const fileSizeText = item.fileSize
+    ? item.fileSize > 1024 * 1024
+      ? `${(item.fileSize / (1024 * 1024)).toFixed(1)}MB`
+      : `${(item.fileSize / 1024).toFixed(0)}KB`
+    : '—';
+
+  return (
+    <>
+      {/* 遮罩层（点击关闭） */}
+      <div className="sg-modal-overlay" onClick={onClose} />
+
+      {/* 顶栏（高于卡片，但点击穿透到 iframe 不影响） */}
+      <div className="sg-modal-expanded-bar" onClick={(e) => e.stopPropagation()}>
+        <div className="sg-modal-bar-left">
+          <span className="sg-modal-name">{item.name}</span>
+          {item.isStreaming && (
+            <span className="sg-modal-stream-tag" title="流式模型">
+              <span className="showcase-stream-dot" /> STREAM
+            </span>
+          )}
+          <span
+            className="sg-modal-format-tag"
+            style={{ background: getFormatColor(item.format) }}
+          >
+            {item.format.toUpperCase()}
+          </span>
+          <span className="sg-modal-meta">{fileSizeText}</span>
+          {item.category && <span className="sg-modal-meta">· {item.category}</span>}
+        </div>
+        <div className="sg-modal-actions">
+          {/* 引擎快速切换 */}
+          {ENGINE_OPTIONS.map((opt) => {
+            // 过滤不可用引擎
+            if (item.isStreaming && opt.id !== 'iframe' && opt.id !== 'spark' && opt.id !== 'playcanvas') {
+              return null;
+            }
+            return (
+              <button
+                key={opt.id}
+                className={`sg-modal-engine-btn ${engine === opt.id ? 'active' : ''}`}
+                onClick={() => handleEngineSwitch(opt.id)}
+                title={opt.desc + ' | 支持: ' + opt.formats.join(', ')}
+              >
+                <span>{opt.icon}</span>
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+          {saveMsg && <span className="sg-modal-save-msg">{saveMsg}</span>}
+          <button className="sg-modal-save-btn" onClick={handleSave} title="保存当前镜头截图">
+            📷
+          </button>
+          <button className="sg-modal-close-btn" onClick={onClose} title="关闭 (ESC)">
+            ✕
+          </button>
+        </div>
+      </div>
+
+      {/* 弹框主体（iframe 引擎时一直存在，canvas 引擎时切换） */}
+      {engine === 'iframe' ? (
+        <div className="sg-modal-viewer" onClick={(e) => e.stopPropagation()}>
+          <iframe
+            ref={iframeRef}
+            src={iframeSrc}
+            className="sg-modal-iframe"
+            title={item.name}
+            data-model-id={item.id}
+            allow="autoplay; cross-origin-isolated; xr-spatial-tracking"
+          />
+          {/* 加载中遮罩 */}
+          {!is3DReady && !engineError && (
+            <div className="sg-modal-loading">
+              <div className="sg-modal-loading-spinner" />
+              <span className="sg-modal-loading-text">
+                {item.isStreaming ? '流式加载中... ' : '加载中... '}{loadProgress}%
+              </span>
+              <div className="sg-modal-loading-bar">
+                <div className="sg-modal-loading-progress" style={{ width: `${loadProgress}%` }} />
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="sg-modal-viewer" onClick={(e) => e.stopPropagation()}>
+          <div ref={canvasContainerRef} className="sg-modal-canvas-container" />
+          {!is3DReady && !engineError && (
+            <div className="sg-modal-loading">
+              <div className="sg-modal-loading-spinner" />
+              <span className="sg-modal-loading-text">加载中... {loadProgress}%</span>
+              <div className="sg-modal-loading-bar">
+                <div className="sg-modal-loading-progress" style={{ width: `${loadProgress}%` }} />
+              </div>
+            </div>
+          )}
+          {engineError && (
+            <div className="sg-modal-error">
+              <span className="sg-modal-error-icon">⚠️</span>
+              <span className="sg-modal-error-text">{engineError}</span>
+              <span className="sg-modal-error-hint">请尝试切换到 iframe 引擎</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 底部元数据栏 */}
+      <div className="sg-modal-footer" onClick={(e) => e.stopPropagation()}>
+        <span className="sg-modal-footer-item">
+          📦 {item.format.toUpperCase()} · {fileSizeText}
+        </span>
+        {item.isStreaming && (
+          <span className="sg-modal-footer-item">
+            <span className="showcase-stream-dot" /> 流式播放
+          </span>
+        )}
+        {item.category && <span className="sg-modal-footer-item">🏷️ {item.category}</span>}
+        {item.engineHint && (
+          <span className="sg-modal-footer-item">
+            🎯 推荐 {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.label || item.engineHint}
+          </span>
+        )}
+        <span className="sg-modal-footer-item sg-modal-footer-engine">
+          当前引擎: {ENGINE_OPTIONS.find((e) => e.id === engine)?.icon} {engine.toUpperCase()}
+        </span>
+      </div>
+    </>
+  );
+}
+
+// ─── 主页面 ───
+export function ShowcasePage() {
+  const [models, setModels] = useState<CardItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [previewItem, setPreviewItem] = useState<CardItem | null>(null);
+  const [category, setCategory] = useState('all');
+  const [categories, setCategories] = useState<string[]>(['all']);
+  const [deviceTier, setDeviceTier] = useState<DeviceTier>('medium');
+  const [preferredEngine, setPreferredEngine] = useState<EngineType>('iframe');
+
+  // ─── 设备检测 + 引擎选择 ───
+  useEffect(() => {
+    const tier = detectDeviceTier();
+    setDeviceTier(tier);
+    const engines = getEnginesForDevice(tier);
+    if (engines.length > 0) {
+      setPreferredEngine(engines[0].id);
+    }
+  }, []);
+
+  // ─── 获取模型数据 ───
+  useEffect(() => {
+    (async () => {
+      try {
+        const resp = await fetch('/api/v1/models/public?page_size=100');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const items: any[] = data?.data || [];
+
+        const cats = new Set<string>(['all']);
+        items.forEach((m: any) => m.category && cats.add(m.category));
+        setCategories([...cats]);
+
+        const mapped: CardItem[] = items.map((m: any) => {
+          const streamUrl = m.stream_url || '';
+          const modelUrl = m.model_url || '';
+          const resolvedUrl = resolveModelUrl(streamUrl, modelUrl);
+          const fmt = detectModelFormat(resolvedUrl, m.format);
+          const size = m.file_size;
+            // ★ 流式检测：has_streaming 标志 或 streamUrl 指向 meta.json
+            const hasStreamingFlag = !!m.has_streaming;
+            const isStreaming = hasStreamingFlag || !!streamUrl;
+            // ★ 相机参数（上次保存的视角）
+            const cameraParams = m.camera_params || null;
+
+            return {
+              id: m.id,
+              name: m.name || m.display_name || 'unnamed',
+              modelUrl: resolvedUrl,
+              streamUrl: streamUrl,
+              format: fmt,
+              formatLabel: getFormatLabel(fmt),
+              thumbnailUrl: m.thumbnail_url,
+              category: m.category,
+              fileSize: size,
+              engineHint: selectBestEngine(fmt, size, deviceTier),
+              isStreaming,
+              hasStreamingFlag,
+              description: m.description,
+              createdAt: m.created_at,
+              cameraParams,
+            };
+        });
+
+        setModels(mapped);
+      } catch (e) {
+        console.warn('[Showcase] 获取模型失败:', e);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [deviceTier]);
+
+  // ★ 流式 + 静态分类统计
+  const stats = useMemo(() => {
+    const streaming = models.filter((m) => m.isStreaming).length;
+    const static_ = models.length - streaming;
+    return { total: models.length, streaming, static: static_ };
+  }, [models]);
+
+  const filtered = category === 'all'
+    ? models
+    : category === 'streaming'
+      ? models.filter((m) => m.isStreaming)
+      : category === 'static'
+        ? models.filter((m) => !m.isStreaming)
+        : models.filter((m) => m.category === category);
+
+  // ★ 模态框打开/关闭
+  const handleOpen = useCallback((item: CardItem) => {
+    setPreviewItem(item);
+    document.body.style.overflow = 'hidden';
+  }, []);
+
+  const handleClose = useCallback(() => {
+    setPreviewItem(null);
+    document.body.style.overflow = '';
+  }, []);
+
+  // ★ modal 截图成功 → 立即更新列表卡片的海报 + 同步记录相机参数
+  //    下次再打开同一模型时，modal 会用这个 cameraParams 还原到拍摄时的镜头
+  const handleThumbnailSaved = useCallback((id: string, url: string, cameraParams: string | null) => {
+    // ★ 加时间戳避免浏览器缓存旧缩略图
+    const cacheBustedUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+    setModels((prev) =>
+      prev.map((m) =>
+        m.id === id
+          ? { ...m, thumbnailUrl: cacheBustedUrl, cameraParams: cameraParams ?? m.cameraParams, thumbnailVersion: (m.thumbnailVersion || 0) + 1 }
+          : m
+      )
+    );
+  }, []);
+
+  // ★ 模态框内的初始引擎
+  const modalInitialEngine: EngineType = previewItem
+    ? (previewItem.isStreaming ? 'iframe' : selectEngineForModel(previewItem, preferredEngine, deviceTier))
+    : 'iframe';
+
+  return (
+    <div className="showcase-page">
+      {/* ─── 顶部栏（标题+统计+分类按钮合并为一行） ─── */}
+      <div className="showcase-topbar">
+        <div className="showcase-topbar-info">
+          <span className="showcase-stream-count">📡 {stats.streaming} 流式</span>
+          <span className="showcase-topbar-divider">·</span>
+          <span>📦 {stats.static} 静态</span>
+          <span className="showcase-topbar-divider">·</span>
+          <span>共 {stats.total} 个</span>
+        </div>
+
+        <div className="showcase-topbar-cats">
+          <button
+            className={`showcase-cat-btn ${category === 'all' ? 'active' : ''}`}
+            onClick={() => setCategory('all')}
+          >
+            全部 ({stats.total})
+          </button>
+          <button
+            className={`showcase-cat-btn showcase-cat-streaming ${category === 'streaming' ? 'active' : ''}`}
+            onClick={() => setCategory('streaming')}
+          >
+            📡 流式 ({stats.streaming})
+          </button>
+          <button
+            className={`showcase-cat-btn ${category === 'static' ? 'active' : ''}`}
+            onClick={() => setCategory('static')}
+          >
+            📦 静态 ({stats.static})
+          </button>
+          <div className="showcase-cat-divider" />
+          {categories.filter((c) => c !== 'all').map((cat) => (
+            <button
+              key={cat}
+              className={`showcase-cat-btn ${category === cat ? 'active' : ''}`}
+              onClick={() => setCategory(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ─── 模型网格 ─── */}
+      {loading ? (
+        <div className="showcase-loading-text">加载模型列表...</div>
+      ) : filtered.length === 0 ? (
+        <div className="showcase-loading-text">暂无模型</div>
+      ) : (
+        <div className="showcase-grid">
+          {filtered.map((item) => (
+            <ModelCard key={item.id} item={item} onPreview={() => handleOpen(item)} />
+          ))}
+        </div>
+      )}
+
+      {/* ─── 模态框预览 ─── */}
+      {previewItem && (
+        <ModelPreviewModal
+          item={previewItem}
+          deviceTier={deviceTier}
+          initialEngine={modalInitialEngine}
+          onClose={handleClose}
+          onThumbnailSaved={handleThumbnailSaved}
+          initialCameraParams={previewItem.cameraParams}
+        />
+      )}
+    </div>
+  );
+}
