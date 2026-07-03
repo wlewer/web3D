@@ -321,4 +321,18 @@ MIT License
 
 ---
 
-*Last updated: 2026-05-01*
+## 🚀 Recent Updates
+
+### 2026-07-03 — Thumbnail Capture Save Fix (v5)
+- **Fix**: Viewer captures saved as 1x1 gray image — PlayCanvas `preserveDrawingBuffer` caused blank canvas, now solved with `frameend` sync capture + `isSolidColorDataURL` heuristic detection
+- **New**: Solid-color auto retry (8×1s), canvas size validation, detailed console.log debugging
+- **New**: `fix_orphan_thumbnails.py` cleanup script for 13 broken thumbnail records
+- **Files**: `index.js?v=5`, `ShowcasePage.tsx`, `fix_orphan_thumbnails.py`
+
+### 2026-06-02 — Pagination Cache Fix
+- **Fix**: Removed `loadedCache`, fresh card mount on pagination switch
+- **Fix**: `finalSrc` useMemo stable iframe + camera restore retry 8×
+
+---
+
+*Last updated: 2026-07-03*
