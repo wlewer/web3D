@@ -150,6 +150,12 @@ class Settings(BaseSettings):
     HUNYUAN3D_API_VERSION: str = "rapid"  # API版本：rapid=标准版，pro=专业版
     HUNYUAN3D_ENDPOINT: str = "domestic"  # API站点：domestic=国内站，intl=国际站
     
+    # ==================== 阿里通义3D云端API配置 ====================
+    TONGYI3D_API_KEY: str = ""           # 阿里云DashScope API Key
+    TONGYI3D_MODEL: str = "tongyi-3d-v1" # 通义3D模型版本
+    TONGYI3D_ENDPOINT: str = "dashscope.aliyuncs.com"  # DashScope API 端点
+    TONGYI3D_ENABLED: bool = False       # 是否启用通义3D
+    
     class Config:
         env_file = ".env"
         case_sensitive = True
