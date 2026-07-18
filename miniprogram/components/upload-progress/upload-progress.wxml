@@ -1,0 +1,26 @@
+<view class="upload-progress" wx:if="{{visible}}">
+  <view class="progress-card card">
+    <text class="progress-title">{{title}}</text>
+
+    <view class="progress-bar-wrap">
+      <view class="progress-bar" style="width: {{progress}}%">
+        <view class="progress-glow"></view>
+      </view>
+    </view>
+
+    <view class="progress-info flex-between">
+      <text class="text-sm text-muted">{{statusText}}</text>
+      <text class="text-sm text-primary">{{progress}}%</text>
+    </view>
+
+    <button
+      wx:if="{{showCancel && status !== 'completed'}}"
+      class="cancel-btn text-sm"
+      bindtap="onCancel"
+    >
+      取消
+    </button>
+  </view>
+
+  <view class="progress-overlay" wx:if="{{showOverlay}}"></view>
+</view>

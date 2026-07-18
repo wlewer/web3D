@@ -1,0 +1,33 @@
+<view class="viewer-page wrap-theme-{{themeClass}}">
+  <web-view wx:if="{{viewerUrl}}" src="{{viewerUrl}}" bindmessage="onMessage" bindload="onWebViewLoad" binderror="onError"></web-view>
+
+  <!-- 瞬加载状态 -->
+  <view class="viewer-loading flex-center flex-column" wx:if="{{loading}}">
+    <view class="load-spinner-wrap">
+      <view class="load-spinner-ring"></view>
+      <view class="load-spinner-inner">
+        <text class="spinner-icon">🔮</text>
+      </view>
+    </view>
+    <text class="loading-title">{{i18n.viewer.loadingScene}}</text>
+    <text class="loading-desc text-sm text-muted" wx:if="{{modelName}}">{{modelName}}</text>
+      <view class="render-mode-tag flex-center">
+        <text class="rmt-icon" wx:if="{{renderMode === 'streaming'}}">🚀</text>
+        <text class="rmt-icon" wx:elif="{{renderMode === 'ply'}}">🔷</text>
+        <text class="rmt-text text-xs">{{renderMode === 'streaming' ? '高斯溅射·流式' : (renderMode === 'ply' ? 'Three.js·源文件' : '')}}</text>
+      </view>
+    <view class="loading-tip">
+      <text class="text-xs text-muted">{{i18n.detail.firstLoad || '首次加载需下载纹理'}}</text>
+    </view>
+  </view>
+
+  <!-- 错误状态 -->
+  <view class="viewer-error flex-center flex-column" wx:if="{{!loading && !viewerUrl}}">
+    <view class="error-icon-bg">
+      <text class="error-icon-lg">⚠️</text>
+    </view>
+    <text class="error-title">{{i18n.viewer.notAvailable}}</text>
+    <text class="error-desc text-sm text-muted mt-sm">{{i18n.viewer.devHint}}</text>
+    <button class="retry-btn mt-lg" bindtap="openInBrowser">{{i18n.viewer.openBrowser}}</button>
+  </view>
+</view>

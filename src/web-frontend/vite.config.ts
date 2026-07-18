@@ -6,6 +6,20 @@ import path from 'path'
 export default defineConfig({
   // GitHub Pages 部署需要设置 base 路径
   base: process.env.NODE_ENV === 'production' ? '/web3D/' : '/',
+  // ★ es2020 确保 WebGL2 / WASM / BigInt 兼容
+  build: {
+    target: 'es2020',
+    rollupOptions: {
+      output: {
+        // ★ manualChunks 用函数形式（兼容 Vite 6 + rolldown）
+        manualChunks(id: string) {
+          if (id.includes('/showcase/')) return 'showcase';
+          if (id.includes('/sparkjsdev/spark')) return 'spark-engine';
+          if (id.includes('/manycore/aholo-viewer')) return 'aholo-engine';
+        },
+      },
+    },
+  },
   plugins: [
     react(),
   ],
@@ -13,6 +27,7 @@ export default defineConfig({
     dedupe: ['three'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@/showcase': path.resolve(__dirname, './src/showcase'),
       '@/admin': path.resolve(__dirname, './src/admin'),
       '@/admin/core': path.resolve(__dirname, './src/admin/core'),
       '@/admin/shared': path.resolve(__dirname, './src/admin/shared'),
@@ -59,6 +74,11 @@ export default defineConfig({
         target: 'http://localhost:8000',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/models/, '/static-models'),
+      },
+      // ★ 代理 /static/ 到后端（previews 缩略图等静态资源）
+      '/static': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
       },
     },
   },

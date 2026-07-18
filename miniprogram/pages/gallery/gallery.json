@@ -1,0 +1,10 @@
+{
+  "usingComponents": {
+    "model-card": "/components/model-card/model-card",
+    "empty-state": "/components/empty-state/empty-state"
+  },
+  "navigationBarTitleText": "模型画廊",
+  "enablePullDownRefresh": true,
+  "onReachBottomDistance": 100,
+  "backgroundTextStyle": "dark"
+}

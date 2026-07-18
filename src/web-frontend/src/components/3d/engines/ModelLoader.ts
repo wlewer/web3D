@@ -51,8 +51,22 @@ export class ModelLoader {
   static async load(
     url: string,
     onProgress?: (progress: LoadProgress) => void,
-    format?: ModelFormat  // ★ 可选：数据库格式，优先于URL检测
+    format?: ModelFormat,  // ★ 可选：数据库格式，优先于URL检测
+    options?: { isStreaming?: boolean }  // ★ 数据驱动流式标识
   ): Promise<LoadResult> {
+    // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
+    //   只要有流式标识（stream_url 存在），明确使用流式格式，不依赖 URL 猜测
+    if (options?.isStreaming) {
+      console.log('🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载:', url);
+      return await this.loadStream(url, onProgress);
+    }
+
+    // ★ [URL 字符串匹配] 降级检测（兼容无 isStreaming 标记的老代码场景）
+    if (url.includes('/meta.json') || url.match(/\.json(?:\?.*)?$/i)) {
+      console.log('🌊 检测到流式格式 (meta.json)，使用原生 SplatMesh 流式加载');
+      return await this.loadStream(url, onProgress);
+    }
+
     const detectedFormat = format || this.detectFormat(url);
     
     console.log(`📦 开始加载模型: ${url} (格式: ${detectedFormat})`);
@@ -132,6 +146,47 @@ export class ModelLoader {
     // ★ 方案2: 下载原始字节后通过 fileBytes 加载（绕过 worker URL 检测限制）
     onProgress?.({ progress: 10, stage: 'loading' });
     return this.tryLoadSPZByBytes(url, onProgress);
+  }
+
+  /**
+   * 加载流式 GSplat 格式（meta.json + .webp PCSOGS 流式纹理）
+   * 
+   * ★ 注意：@sparkjsdev/spark 库的 SplatMesh Worker **不支持** PCSOGS 作为 fileType。
+   *   尝试传 fileType: PCSOGS 会报 "Invalid file type: pcsogs" 错误。
+   *   不传 fileType 也无法自动检测（报 "Unknown file type"）。
+   *   
+   *   此处作为最佳尝试：传入 url + lod="quality"，期望 Worker 通过 URL 路径检测流式协议。
+   *   如果失败，由调用方负责降级到源文件加载。
+   */
+  private static async loadStream(
+    url: string,
+    onProgress?: (progress: LoadProgress) => void
+  ): Promise<LoadResult> {
+    onProgress?.({ progress: 0, stage: 'initializing' });
+    return new Promise((resolve, reject) => {
+      try {
+        const splat = new SplatMesh({
+          url,
+          // ★ 注意：不传 fileType — PCSOGS 不是合法的 fileType（Worker 会拒绝）
+          //   改用 lod: "quality" 启用渐进式 LOD，让 Worker 从 URL 路径检测流式协议
+          lod: "quality",
+          onProgress: (event) => {
+            if (event.lengthComputable) {
+              const progress = 10 + Math.round((event.loaded / event.total) * 80);
+              onProgress?.({ progress, stage: 'loading' });
+            }
+          }
+        });
+        splat.initialized.then(() => {
+          onProgress?.({ progress: 100, stage: 'rendering' });
+          splat.rotation.x = Math.PI;
+          console.log('🌊 流式GSplat模型加载成功');
+          resolve({ model: splat, format: 'spz' });
+        }).catch(reject);
+      } catch (error) {
+        reject(error);
+      }
+    });
   }
 
   /**

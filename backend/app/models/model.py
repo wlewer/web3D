@@ -41,7 +41,7 @@ class Model3D(Base):
     thumbnail_url = Column(String, nullable=True)
     model_url = Column(String, nullable=False)  # 3D模型文件URL
     format = Column(
-        SQLEnum('glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', name='model_format'),
+        SQLEnum('glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', 'sog', 'compressed.ply', name='model_format'),
         nullable=False
     )
     file_size = Column(BigInteger, nullable=False)  # 文件大小（字节）
@@ -62,6 +62,8 @@ class Model3D(Base):
     show_in_gallery = Column(Boolean, default=False)  # 是否在画廊网格展示
     sort_order = Column(Integer, default=0)  # 首页排序权重（越大越靠前）
     model_url_fallback = Column(Text, nullable=True)  # 备用模型文件URL
+    stream_url = Column(String, nullable=True)  # 流式渲染URL（指向 meta.json 或 .sog）
+    camera_params = Column(String, nullable=True)  # 保存的相机参数JSON（{"p":[x,y,z],"a":[pitch,yaw,roll],"d":distance,"f":fov}）
     
     # 租户关联 / Tenant association (nullable for backward compatibility)
     tenant_id = Column(String(36), ForeignKey("tenants.id"), nullable=True, index=True)
@@ -74,6 +76,10 @@ class Model3D(Base):
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
     rejection_reason = Column(Text, nullable=True)
     
+    # 社交统计 / Social statistics
+    likes_count = Column(Integer, default=0, nullable=False)  # 点赞数
+    views_count = Column(Integer, default=0, nullable=False)  # 观看数
+    
     # 时间戳 / Timestamps
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -84,3 +90,22 @@ class Model3D(Base):
     
     def __repr__(self):
         return f"<Model3D(id={self.id}, name={self.name}, status={self.status})>"
+
+
+class ModelLike(Base):
+    """
+    模型点赞记录表
+    Tracks which IPs/visitors have liked which models (no auth required)
+    """
+    __tablename__ = "model_likes"
+    
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    model_id = Column(String(36), ForeignKey("models_3d.id", ondelete="CASCADE"), nullable=False, index=True)
+    visitor_id = Column(String(64), nullable=False, index=True)  # 访客标识（基于 IP + UserAgent 哈希）
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    
+    # 关系
+    model = relationship("Model3D", backref="likes")
+    
+    def __repr__(self):
+        return f"<ModelLike(model_id={self.model_id}, visitor_id={self.visitor_id})>"

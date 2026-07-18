@@ -1,0 +1,75 @@
+.upload-progress {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+  padding: 16rpx 32rpx;
+  padding-bottom: calc(16rpx + constant(safe-area-inset-bottom));
+  padding-bottom: calc(16rpx + env(safe-area-inset-bottom));
+}
+
+.progress-card {
+  position: relative;
+  z-index: 2;
+  border: 1rpx solid var(--color-primary);
+  box-shadow: var(--shadow-primary);
+}
+
+.progress-title {
+  font-size: var(--font-md);
+  color: var(--color-text-primary);
+  font-weight: 500;
+  display: block;
+  margin-bottom: 16rpx;
+}
+
+.progress-bar-wrap {
+  height: 8rpx;
+  background: var(--color-bg-input);
+  border-radius: var(--radius-round);
+  overflow: hidden;
+  margin-bottom: 12rpx;
+}
+
+.progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--color-primary), var(--color-accent));
+  border-radius: var(--radius-round);
+  position: relative;
+  transition: width 0.3s ease;
+}
+
+.progress-glow {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 24rpx;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.3);
+  border-radius: var(--radius-round);
+  box-shadow: 0 0 12rpx var(--color-primary);
+}
+
+.cancel-btn {
+  margin-top: 16rpx;
+  padding: 8rpx 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  border: none;
+  font-size: var(--font-sm);
+}
+
+.cancel-btn::after {
+  border: none;
+}
+
+.progress-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--color-bg-overlay);
+  z-index: 1;
+}

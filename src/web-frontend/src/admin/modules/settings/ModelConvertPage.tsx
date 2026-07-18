@@ -1,40 +1,50 @@
 /**
- * 模型格式转换工具
- * 支持 .splat ↔ .ply, .ply/obj/fbx ↔ .glb 等格式互转
+ * 模型格式转换工具 v3.0
+ * 聚焦 JSON+WebP 流式格式（SOG 非打包模式），这是所有模型流式加载最可靠的方式
+ * 异步后台上传 + 实时进度轮询 + 内联预览 + localStorage 持久化
+ *
+ * 格式转换核心引擎：@playcanvas/splat-transform@2.4.0
+ *   - 开源地址：https://github.com/playcanvas/splat-transform
+ *   - 将 GSplat 数据通过 Google libwebp WASM 编码为 WebP 纹理
+ *   - libwebp 开源地址：https://github.com/webmproject/libwebp
+ *   - 输出格式：SOG 非打包模式 → meta.json + .webp 纹理文件
+ *
+ * 核心设计理念：
+ * - 默认目标格式始终为"自动转流式渲染"（JSON+WebP），全局只有一个核心转换方向
+ * - 支持从文件上传、模型库、本地目录三种来源
+ * - 界面紧凑无浪费空间
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Card, Upload, Button, Select, Radio, Space, Table, Tag, Progress,
-  message, Typography, Empty, Tooltip, Row, Col, Divider, Alert, Modal, List,
+  message, Typography, Empty, Tooltip, Row, Col, Modal, List,
 } from 'antd';
 import {
   InboxOutlined, SwapOutlined, DownloadOutlined,
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, FileTextOutlined, DeleteOutlined,
-  DatabaseOutlined, PlusOutlined,
+  DatabaseOutlined, EyeOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Dragger } = Upload;
 const { Option } = Select;
 
-// 格式选项
+/* ========== 仅保留核心目标格式 ========== */
 const FORMAT_OPTIONS = [
-  { value: 'ply', label: 'PLY', desc: '标准点云格式', color: '#52c41a' },
-  { value: 'glb', label: 'GLB', desc: 'GLTF 二进制格式', color: '#1677ff' },
-  { value: 'gltf', label: 'GLTF', desc: 'GLTF JSON格式', color: '#722ed1' },
-  { value: 'obj', label: 'OBJ', desc: 'Wavefront 格式', color: '#fa8c16' },
-  { value: 'sog', label: 'SOG', desc: 'SuperSplat 优化格式（支持 LOD 流式）', color: '#eb2f96' },
-  { value: 'compressed.ply', label: 'C-PLY', desc: '压缩点云格式', color: '#13c2c2' },
+  { value: 'auto',    label: '🔄 自动转流式', desc: 'GSplat → meta.json + .webp（推荐，全部模型都用这个）', color: '#52c41a' },
+  { value: 'sog',     label: 'SOG',            desc: '超压缩打包格式',                                        color: '#eb2f96' },
+  { value: 'ply',     label: 'PLY',            desc: '标准点云',                                              color: '#52c41a' },
+  { value: 'compressed.ply', label: 'C-PLY',   desc: '压缩点云',                                              color: '#13c2c2' },
+  { value: 'spz',     label: 'SPZ',            desc: 'SuperSplat 压缩格式',                                   color: '#2f54eb' },
+  { value: 'glb',     label: 'GLB',            desc: 'glTF 二进制',                                           color: '#1677ff' },
+  { value: 'html',    label: '独立查看器',      desc: '生成独立 HTML 页面',                                    color: '#1677ff' },
+  { value: 'webp',    label: 'WEBP 截图',       desc: 'GPU 离线渲染为图像',                                    color: '#eb2f96' },
 ];
 
-// 质量等级
-const QUALITY_OPTIONS = [
-  { value: 'standard', label: '标准', desc: '平衡质量和大小' },
-  { value: 'high', label: '高质量', desc: '保留更多细节' },
-  { value: 'ultra', label: '极致', desc: '最大精度' },
-];
+/* ========== 支持的 GSplat 源格式 ========== */
+const GSPLAT_FORMATS = ['ply', 'spz', 'sog', 'splat', 'compressed.ply', 'ksplat'];
 
 interface ConvertRecord {
   id: string;
@@ -46,12 +56,13 @@ interface ConvertRecord {
   progress: number;
   message: string;
   outputPath?: string;
+  taskId?: string;
   createdAt: string;
+  elapsed?: string;
 }
 
 const ModelConvertPage: React.FC = () => {
-  const [sourceFormat, setSourceFormat] = useState('ply');
-  const [targetFormat, setTargetFormat] = useState('glb');
+  const [targetFormat, setTargetFormat] = useState('auto');
   const [quality, setQuality] = useState('standard');
   const [fileList, setFileList] = useState<any[]>([]);
   const [records, setRecords] = useState<ConvertRecord[]>([]);
@@ -59,11 +70,155 @@ const ModelConvertPage: React.FC = () => {
   const [libraryModels, setLibraryModels] = useState<any[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selectedLibraryModels, setSelectedLibraryModels] = useState<string[]>([]);
+  const [previewRecord, setPreviewRecord] = useState<ConvertRecord | null>(null);
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const [localPathModal, setLocalPathModal] = useState(false);
+  const [localScanResults, setLocalScanResults] = useState<any[]>([]);
+  const [localScanLoading, setLocalScanLoading] = useState(false);
+  const [localSelectedFile, setLocalSelectedFile] = useState<string | null>(null);
 
-  // 格式兼容检查
-  const formatCompatible = sourceFormat !== targetFormat;
+  const pollTimers = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
-  // 加载模型库列表
+  // ========== 轮询 ==========
+  const startPolling = useCallback((recordId: string, taskId: string) => {
+    const old = pollTimers.current.get(recordId);
+    if (old) clearInterval(old);
+
+    const startTime = Date.now();
+    let currentInterval = 5000;
+
+    const pollOnce = async () => {
+      try {
+        const res = await axiosInstance.get(`/settings/model-convert/status/${taskId}`, { timeout: 8000 });
+        const data = res.data as any;
+        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        const elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒` : `${elapsed}秒`;
+
+        if (data.status === 'completed') {
+          clearInterval(timer);
+          pollTimers.current.delete(recordId);
+          setRecords(prev => prev.map(r =>
+            r.id === recordId ? {
+              ...r, status: 'completed', progress: 100,
+              message: data.message || '转换完成',
+              outputPath: data.outputPath || '',
+              elapsed: `耗时 ${elapsedStr}`,
+            } : r
+          ));
+          message.success(`转换完成: ${data.message || ''}`);
+          return;
+        }
+        if (data.status === 'failed') {
+          clearInterval(timer);
+          pollTimers.current.delete(recordId);
+          setRecords(prev => prev.map(r =>
+            r.id === recordId ? {
+              ...r, status: 'failed', progress: 0,
+              message: data.message || '转换失败', elapsed: `耗时 ${elapsedStr}`,
+            } : r
+          ));
+          message.error(`转换失败: ${data.message || ''}`);
+          return;
+        }
+        const pct = data.progress || 0;
+        setRecords(prev => prev.map(r =>
+          r.id === recordId ? {
+            ...r, status: 'converting', progress: pct,
+            message: data.message || '转换中...', elapsed: `已运行 ${elapsedStr}`,
+          } : r
+        ));
+
+        const elapsedMs = Date.now() - startTime;
+        if (elapsedMs > 10 * 60 * 1000 && currentInterval !== 30000) {
+          currentInterval = 30000;
+          clearInterval(timer);
+          timer = setInterval(pollOnce, currentInterval);
+        } else if (elapsedMs > 2 * 60 * 1000 && currentInterval !== 10000) {
+          currentInterval = 10000;
+          clearInterval(timer);
+          timer = setInterval(pollOnce, currentInterval);
+        }
+      } catch { /* 轮询失败等下次 */ }
+    };
+
+    let timer = setInterval(pollOnce, currentInterval);
+    pollTimers.current.set(recordId, timer);
+  }, []);
+
+  // ========== 数据持久化 ==========
+  const STORAGE_KEY = 'model_convert_records_v3';
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadData = async () => {
+      try {
+        const res = await axiosInstance.get('/settings/model-convert/history', { timeout: 10000 });
+        const dbRecords: ConvertRecord[] = (res.data || []).map((r: any) => ({
+          id: r.taskId || r.id,
+          fileName: r.fileName || '',
+          sourceFormat: r.sourceFormat || '',
+          targetFormat: r.targetFormat || '',
+          fileSize: r.fileSize || '',
+          status: r.status === 'completed' ? 'completed' : r.status === 'failed' ? 'failed' : 'completed',
+          progress: r.progress || (r.status === 'completed' ? 100 : 0),
+          message: r.message || '',
+          outputPath: r.outputPath || '',
+          taskId: r.taskId,
+          createdAt: r.createdAt || '',
+        }));
+
+        const localRecords: ConvertRecord[] = [];
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) {
+            const parsed = JSON.parse(saved) as ConvertRecord[];
+            for (const r of parsed) {
+              if (r.status === 'converting') {
+                localRecords.push({ ...r, message: '页面刷新，尝试恢复...' });
+              }
+            }
+          }
+        } catch { /* ignore */ }
+
+        const dbIds = new Set(dbRecords.map(r => r.id));
+        const merged = [...dbRecords, ...localRecords.filter(r => !dbIds.has(r.id))];
+        if (!cancelled) setRecords(merged);
+
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch { /* ignore */ }
+
+        for (const r of localRecords) {
+          if (r.taskId) startPolling(r.id, r.taskId);
+        }
+      } catch {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) {
+            const parsed = JSON.parse(saved) as ConvertRecord[];
+            const fixed = parsed.map(r =>
+              r.status === 'converting'
+                ? { ...r, status: 'failed' as const, progress: 0, message: '后端不可用，任务状态丢失' }
+                : r
+            );
+            if (!cancelled) setRecords(fixed);
+          }
+        } catch { /* ignore */ }
+      }
+    };
+    loadData();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); } catch { /* ignore */ }
+  }, [records]);
+
+  useEffect(() => {
+    return () => {
+      pollTimers.current.forEach(t => clearInterval(t));
+      pollTimers.current.clear();
+    };
+  }, []);
+
   const fetchLibraryModels = useCallback(async () => {
     setLibraryLoading(true);
     try {
@@ -77,118 +232,235 @@ const ModelConvertPage: React.FC = () => {
     }
   }, []);
 
-  // 上传配置
-  const uploadProps = {
-    name: 'file',
-    multiple: true,
-    accept: '.ply,.glb,.gltf,.obj,.fbx,.splat,.spz',
-    fileList,
-    beforeUpload: (file: File) => {
-      const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const supported = ['ply', 'glb', 'gltf', 'obj', 'fbx', 'splat', 'spz'];
-      if (!supported.includes(ext)) {
-        message.error(`不支持 ${ext} 格式`);
-        return Upload.LIST_IGNORE;
-      }
-      setFileList(prev => [...prev, file as any]);
-      return false;
-    },
-    onRemove: (file: any) => {
-      setFileList(prev => prev.filter(f => f.uid !== file.uid));
-    },
-  };
-
-  // 提交单个转换任务
-  const submitConvert = async (file: File, ext: string): Promise<ConvertRecord> => {
-    const record: ConvertRecord = {
-      id: Date.now().toString() + Math.random().toString(36).slice(2),
-      fileName: file.name,
-      sourceFormat: ext,
-      targetFormat,
+  // ========== 提交转换 ==========
+  const submitConvert = async (file: File, ext: string) => {
+    const recordId = Date.now().toString() + Math.random().toString(36).slice(2);
+    const pending: ConvertRecord = {
+      id: recordId, fileName: file.name,
+      sourceFormat: ext, targetFormat,
       fileSize: (file.size / 1024 / 1024).toFixed(1) + 'MB',
-      status: 'converting',
-      progress: 30,
-      message: '正在转换...',
+      status: 'converting', progress: 0,
+      message: '正在提交任务...',
       createdAt: new Date().toLocaleString('zh-CN'),
+      elapsed: '0秒',
     };
+    setRecords(prev => [pending, ...prev]);
 
     try {
       const formData = new FormData();
-      formData.append('file', file as any);
+      formData.append('file', file);
       formData.append('target_format', targetFormat);
       formData.append('quality', quality);
       const res = await axiosInstance.post('/settings/model-convert/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 300000,
       });
-      return { ...record, status: 'completed', progress: 100, message: '转换完成', outputPath: res.data.output_path };
+      const taskId = res.data.taskId;
+      if (!taskId) {
+        setRecords(prev => prev.map(r =>
+          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: `未获取到 task_id` } : r
+        ));
+        return;
+      }
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? { ...r, taskId, message: '任务已提交，等待处理...' } : r
+      ));
+      startPolling(recordId, taskId);
     } catch (err: any) {
-      return { ...record, status: 'failed', progress: 0, message: err?.response?.data?.detail || '转换失败' };
+      const msg = err?.response?.data?.detail || err?.message || '提交失败';
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? { ...r, status: 'failed', progress: 0, message: msg } : r
+      ));
     }
   };
 
-  // 提交模型库转换任务
-  const submitLibraryConvert = async (model: any) => {
-    const ext = `.${model.format}`;
-    const record: ConvertRecord = {
-      id: Date.now().toString() + Math.random().toString(36).slice(2),
-      fileName: model.name,
-      sourceFormat: model.format,
-      targetFormat,
-      fileSize: model.file_size ? (model.file_size / 1024 / 1024).toFixed(1) + 'MB' : '-',
-      status: 'converting',
-      progress: 30,
-      message: '正在转换...',
-      createdAt: new Date().toLocaleString('zh-CN'),
-    };
-
-    try {
-      const formData = new FormData();
-      formData.append('model_id', model.id);
-      formData.append('target_format', targetFormat);
-      const res = await axiosInstance.post('/settings/model-convert/from-library', formData);
-      return { ...record, status: 'completed', progress: 100, message: '转换完成', outputPath: res.data.output_path };
-    } catch (err: any) {
-      return { ...record, status: 'failed', progress: 0, message: err?.response?.data?.detail || '转换失败' };
-    }
-  };
-
-  // 开始转换（上传文件）
   const handleConvert = async () => {
     if (fileList.length === 0) { message.warning('请先上传文件'); return; }
-    if (!formatCompatible) { message.warning('源格式和目标格式相同'); return; }
-
-    const newRecords: ConvertRecord[] = [];
-    for (const file of fileList) {
+    const files = [...fileList];
+    for (const file of files) {
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const r = await submitConvert(file, ext);
-      newRecords.push(r);
+      await submitConvert(file, ext);
     }
-    setRecords(prev => [...newRecords, ...prev]);
     setFileList([]);
-    const success = newRecords.filter(r => r.status === 'completed').length;
-    message.success(`${success}/${newRecords.length} 转换成功`);
   };
 
-  // 开始转换（模型库）
+  const submitLibraryConvert = async (model: any) => {
+    const recordId = Date.now().toString() + Math.random().toString(36).slice(2);
+    const pending: ConvertRecord = {
+      id: recordId, fileName: model.name,
+      sourceFormat: model.format, targetFormat,
+      fileSize: model.fileSize ? (model.fileSize / 1024 / 1024).toFixed(1) + 'MB' : '-',
+      status: 'converting', progress: 0,
+      message: '正在提交任务...',
+      createdAt: new Date().toLocaleString('zh-CN'), elapsed: '0秒',
+    };
+    setRecords(prev => [pending, ...prev]);
+
+    try {
+      const res = await axiosInstance.post('/settings/model-convert/from-library', {
+        model_id: model.id,
+        target_format: targetFormat,
+        quality: quality,
+      }, { timeout: 180000 });
+      const taskId = res.data.taskId;
+      if (!taskId) {
+        setRecords(prev => prev.map(r =>
+          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: '未获取到 task_id' } : r
+        ));
+        return;
+      }
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? { ...r, taskId, message: '任务已提交，等待处理...' } : r
+      ));
+      startPolling(recordId, taskId);
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || '提交失败';
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? { ...r, status: 'failed', progress: 0, message: msg } : r
+      ));
+    }
+  };
+
   const handleLibraryConvert = async () => {
     if (selectedLibraryModels.length === 0) { message.warning('请选择模型'); return; }
-    if (!formatCompatible) { message.warning('源格式和目标格式相同'); return; }
-
     setLibraryModalOpen(false);
-    const newRecords: ConvertRecord[] = [];
     for (const modelId of selectedLibraryModels) {
       const model = libraryModels.find((m: any) => m.id === modelId);
-      if (!model) continue;
-      const r = await submitLibraryConvert(model);
-      newRecords.push(r);
+      if (model) await submitLibraryConvert(model);
     }
-    setRecords(prev => [...newRecords, ...prev]);
     setSelectedLibraryModels([]);
-    const success = newRecords.filter(r => r.status === 'completed').length;
-    message.success(`${success}/${newRecords.length} 转换成功`);
   };
 
-  // 状态配置
+  // ========== 下载 ==========
+  const handleDownload = (record: ConvertRecord) => {
+    if (record.taskId) {
+      const a = document.createElement('a');
+      a.href = `/api/v1/settings/model-convert/download/${record.taskId}`;
+      a.download = record.fileName.replace(/\.[^.]+$/, '') + '.' + record.targetFormat;
+      a.click();
+    } else if (record.outputPath) {
+      const match = record.outputPath.match(/models[\\/](converted[\\/].+)$/);
+      if (match) {
+        const a = document.createElement('a');
+        a.href = `/static-models/${match[1].replace(/\\/g, '/')}`;
+        a.download = record.fileName.replace(/\.[^.]+$/, '') + '.' + record.targetFormat;
+        a.click();
+      } else {
+        message.warning('无法确定文件下载地址');
+      }
+    } else {
+      message.warning('文件目录不可用');
+    }
+  };
+
+  // ========== 导入模型库 ==========
+  const handleImportToLibrary = async (record: ConvertRecord) => {
+    const filePath = record.outputPath || '';
+    if (!filePath) { message.warning('无法获取文件路径'); return; }
+    try {
+      const res = await axiosInstance.post('/models/import', {
+        name: record.fileName, format: record.targetFormat, file_path: filePath,
+      });
+      message.success(res.data?.message || '已导入模型库');
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || '导入失败');
+    }
+  };
+
+  // ========== 本地目录扫描 ==========
+  const loadLocalDirs = useCallback(async () => {
+    setLocalScanLoading(true);
+    try {
+      const res = await axiosInstance.get('/settings/model-convert/scan-local-dirs', { timeout: 10000 });
+      setLocalScanResults(res.data || []);
+    } catch {
+      message.error('扫描本地目录失败');
+      setLocalScanResults([]);
+    } finally {
+      setLocalScanLoading(false);
+    }
+  }, []);
+
+  const handleRegisterSelected = async () => {
+    if (!localSelectedFile) { message.warning('请先选择一个文件'); return; }
+    const recordId = Date.now().toString() + Math.random().toString(36).slice(2);
+    setRecords(prev => [{
+      id: recordId, fileName: localSelectedFile.split(/[\\/]/).pop() || localSelectedFile,
+      sourceFormat: localSelectedFile.split('.').pop()?.toLowerCase() || '',
+      targetFormat: localSelectedFile.split('.').pop()?.toLowerCase() || '',
+      fileSize: '-',
+      status: 'converting', progress: 50,
+      message: '正在注册本地文件...',
+      createdAt: new Date().toLocaleString('zh-CN'), elapsed: '0秒',
+    }, ...prev]);
+
+    try {
+      const res = await axiosInstance.post('/settings/model-convert/register-local', {
+        file_path: localSelectedFile,
+        name: localSelectedFile.split(/[\\/]/).pop() || '本地模型',
+      }, { timeout: 10000 });
+      const data = res.data;
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? {
+          id: data.taskId || recordId,
+          fileName: data.fileName || '',
+          sourceFormat: data.format || '',
+          targetFormat: data.format || '',
+          fileSize: data.fileSize || '',
+          status: 'completed' as const, progress: 100,
+          message: data.message || '已注册',
+          outputPath: data.outputPath || localSelectedFile,
+          taskId: data.taskId,
+          createdAt: new Date().toLocaleString('zh-CN'),
+          elapsed: '即时',
+        } : r
+      ));
+      message.success(data.message || '文件已注册到列表');
+      setLocalSelectedFile(null);
+      setLocalPathModal(false);
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || '注册失败';
+      setRecords(prev => prev.map(r =>
+        r.id === recordId ? { ...r, status: 'failed' as const, progress: 0, message: msg } : r
+      ));
+      message.error(`注册失败: ${msg}`);
+    }
+  };
+
+  // ========== 预览 ==========
+  const buildViewerUrl = (record: ConvertRecord): string => {
+    if (!record.outputPath) return '';
+    const outputLower = record.outputPath.toLowerCase();
+    const match = record.outputPath.match(/models[\\/](.+)$/);
+    if (match) {
+      const relativeUrl = '/static-models/' + match[1].replace(/\\/g, '/');
+      return `/app/supersplat-viewer/index.html?content=${encodeURIComponent(relativeUrl)}&webgl=1&ministats=true`;
+    }
+    return `/app/supersplat-viewer/index.html?content=${encodeURIComponent(record.outputPath)}&webgl=1&ministats=true`;
+  };
+
+  const handlePreview = (record: ConvertRecord) => {
+    const url = buildViewerUrl(record);
+    if (!url) { message.warning('无法解析预览路径'); return; }
+    setPreviewRecord(record);
+    setPreviewVisible(true);
+  };
+
+  // ========== 上传配置 ==========
+  const uploadProps = {
+    name: 'file',
+    multiple: true,
+    accept: `.${GSPLAT_FORMATS.join(',.')}`,
+    fileList,
+    beforeUpload: (file: File) => {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      if (!GSPLAT_FORMATS.includes(ext)) { message.error(`不支持 ${ext} 格式，仅支持 GSplat 格式`); return Upload.LIST_IGNORE; }
+      setFileList(prev => [...prev, file as any]);
+      return false;
+    },
+    onRemove: (file: any) => setFileList(prev => prev.filter(f => f.uid !== file.uid)),
+  };
+
   const statusConfig: Record<string, { color: string; icon: React.ReactNode; label: string }> = {
     pending: { color: 'default', icon: <ClockCircleOutlined />, label: '等待中' },
     converting: { color: 'processing', icon: <LoadingOutlined />, label: '转换中' },
@@ -196,198 +468,320 @@ const ModelConvertPage: React.FC = () => {
     failed: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
   };
 
-  // 表格列
   const columns = [
     {
-      title: '文件名', dataIndex: 'fileName', key: 'fileName', width: 200, ellipsis: true,
+      title: '文件名', dataIndex: 'fileName', key: 'fileName', width: 170, ellipsis: true,
       render: (text: string) => (
-        <Space size={4}>
-          <FileTextOutlined />
-          <Text ellipsis style={{ maxWidth: 160 }}>{text}</Text>
-        </Space>
+        <Space size={4}><FileTextOutlined /><Text ellipsis style={{ maxWidth: 130 }}>{text}</Text></Space>
       ),
     },
     {
-      title: '格式', key: 'format', width: 120,
+      title: '格式', key: 'format', width: 110,
       render: (_: any, r: ConvertRecord) => (
         <Space size={4}>
           <Tag color="blue">{r.sourceFormat.toUpperCase()}</Tag>
-          <SwapOutlined style={{ fontSize: 12, color: '#999' }} />
-          <Tag color="green">{r.targetFormat.toUpperCase()}</Tag>
+          <SwapOutlined style={{ fontSize: 11, color: '#999' }} />
+          <Tag color="green">{r.targetFormat === 'auto' ? '流式' : r.targetFormat.toUpperCase()}</Tag>
         </Space>
       ),
     },
-    { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 80 },
+    { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 75 },
     {
-      title: '状态', dataIndex: 'status', key: 'status', width: 100,
-      render: (status: string, record: ConvertRecord) => (
-        record.status === 'converting' ? (
-          <Space size={4}>
-            <Progress type="circle" percent={record.progress} size={20} />
-            <Text style={{ fontSize: 12 }}>{record.progress}%</Text>
+      title: '进度/状态', key: 'progressCol', width: 130,
+      render: (_: any, r: ConvertRecord) => (
+        r.status === 'converting' ? (
+          <Space size={6}>
+            <Progress type="circle" percent={r.progress} size={24}
+              strokeColor={{ '0%': '#1677ff', '100%': '#52c41a' }} />
+            <div>
+              <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', display: 'block' }}>{r.progress}%</Text>
+              {r.elapsed && <Text type="secondary" style={{ fontSize: 10 }}>{r.elapsed}</Text>}
+            </div>
           </Space>
         ) : (
-          <Tag color={statusConfig[status]?.color}>
-            {statusConfig[status]?.icon} {statusConfig[status]?.label}
+          <Tag color={statusConfig[r.status]?.color}>
+            {statusConfig[r.status]?.icon} {statusConfig[r.status]?.label}
           </Tag>
         )
       ),
     },
     {
-      title: '信息', dataIndex: 'message', key: 'message', width: 200, ellipsis: true,
-    },
-    {
-      title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 140,
-    },
-    {
-      title: '操作', key: 'actions', width: 120, fixed: 'right' as const,
-      render: (_: any, record: ConvertRecord) => (
-        <Space size="small">
-          {record.status === 'completed' && (
-            <Tooltip title="下载转换结果">
-              <Button type="link" size="small" icon={<DownloadOutlined />} />
+      title: '路径/消息', key: 'outputPath', width: 230, ellipsis: true,
+      render: (_: any, r: ConvertRecord) => {
+        if (r.outputPath && r.status === 'completed') {
+          const pathMatch = r.outputPath.match(/models[\\/](.+)$/);
+          const displayPath = pathMatch ? pathMatch[1] : r.outputPath.split(/[\\/]/).pop();
+          const fullUrl = pathMatch ? `/static-models/${pathMatch[1].replace(/\\/g, '/')}` : '';
+          return (
+            <Tooltip title={fullUrl || r.outputPath}>
+              <Text copyable={{ text: fullUrl || r.outputPath }} style={{ fontSize: 11, color: '#1677ff' }}>
+                {displayPath}
+              </Text>
             </Tooltip>
+          );
+        }
+        const msg = r.message?.length > 50 ? r.message.slice(0, 50) + '...' : r.message;
+        return <Text type="secondary" style={{ fontSize: 11 }}>{msg || '-'}</Text>;
+      },
+    },
+    { title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 120 },
+    {
+      title: '操作', key: 'actions', width: 150, fixed: 'right' as const,
+      render: (_: any, record: ConvertRecord) => (
+        <Space size="small" wrap>
+          {record.status === 'completed' && (
+            <>
+              <Tooltip title="下载"><Button type="link" size="small" icon={<DownloadOutlined />}
+                onClick={() => handleDownload(record)} /></Tooltip>
+              <Tooltip title="预览"><Button type="link" size="small" icon={<EyeOutlined />}
+                onClick={() => handlePreview(record)} /></Tooltip>
+              {record.outputPath && (
+                <Tooltip title="导入模型库"><Button type="link" size="small" icon={<DatabaseOutlined />}
+                  onClick={() => handleImportToLibrary(record)} /></Tooltip>
+              )}
+            </>
           )}
-          <Tooltip title="删除记录">
-            <Button type="link" size="small" icon={<DeleteOutlined />} danger
-              onClick={() => setRecords(prev => prev.filter(r => r.id !== record.id))} />
-          </Tooltip>
+          <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
+            onClick={() => {
+              if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
+              setRecords(prev => prev.filter(r => r.id !== record.id));
+            }} /></Tooltip>
         </Space>
       ),
     },
   ];
 
-  return (
-    <div style={{ padding: '0 0 24px 0' }}>
-      {/* 标题 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <Title level={5} style={{ margin: 0 }}>
-          <SwapOutlined /> 模型格式转换
-        </Title>
-        <Text type="secondary">支持 .splat ↔ .ply ↔ .glb ↔ .obj 等格式互转</Text>
-      </div>
+  const viewerUrl = previewRecord ? buildViewerUrl(previewRecord) : '';
 
-      {/* 上传 + 设置区域 */}
-      <Row gutter={16}>
-        <Col span={14}>
-          <Card size="small" title={<Space><InboxOutlined />上传文件</Space>} style={{ marginBottom: 16 }}>
-            <Dragger {...uploadProps}>
-              <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-              <p className="ant-upload-text">拖拽文件到此处，或点击选择文件</p>
-              <p className="ant-upload-hint">支持格式: .ply .glb .gltf .obj .fbx .splat .spz</p>
-            </Dragger>
-            <Divider style={{ margin: '12px 0', fontSize: 12 }}>或</Divider>
-            <Button
-              icon={<DatabaseOutlined />}
-              onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}
-              block
-            >
-              从模型库选择
-            </Button>
-          </Card>
-        </Col>
-        <Col span={10}>
-          <Card size="small" title={<Space><SwapOutlined />转换设置</Space>} style={{ marginBottom: 16 }}>
-            <Space direction="vertical" style={{ width: '100%' }} size="middle">
-              <div>
-                <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>目标格式</Text>
-                <Select value={targetFormat} onChange={setTargetFormat} style={{ width: '100%' }}>
-                  {FORMAT_OPTIONS.filter(f => f.value !== sourceFormat).map(f => (
-                    <Option key={f.value} value={f.value}>{f.label} — {f.desc}</Option>
-                  ))}
-                </Select>
+  return (
+    <div style={{ padding: '0 12px 24px 12px', height: '100%', overflow: 'auto' }}>
+      {/* ========== 标题栏（紧凑） ========== */}
+      <Row gutter={10} style={{ marginBottom: 10 }}>
+        <Col span={24}>
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '6px 14px',
+            background: 'linear-gradient(135deg, #667eea15, #764ba215)',
+            borderRadius: 8, border: '1px solid rgba(102,126,234,0.1)',
+          }}>
+            <Space size={10}>
+              <div style={{
+                width: 26, height: 26, borderRadius: 6,
+                background: 'linear-gradient(135deg, #667eea, #764ba2)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>
+                <SwapOutlined style={{ color: '#fff', fontSize: 13 }} />
               </div>
-              <div>
-                <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>转换质量</Text>
-                <Radio.Group value={quality} onChange={e => setQuality(e.target.value)}>
-                  {QUALITY_OPTIONS.map(q => (
-                    <Radio.Button key={q.value} value={q.value}>{q.label}</Radio.Button>
-                  ))}
-                </Radio.Group>
-              </div>
-              <Divider style={{ margin: '8px 0' }} />
-              <Button
-                type="primary"
-                icon={<SwapOutlined />}
-                onClick={handleConvert}
-                disabled={!formatCompatible || fileList.length === 0}
-                block
-                size="large"
-              >
-                开始转换 ({fileList.length} 个文件)
-              </Button>
-              {!formatCompatible && fileList.length > 0 && (
-                <Alert type="warning" showIcon message="源格式和目标格式相同，请选择不同的格式" style={{ fontSize: 12 }} />
-              )}
+              <Text strong style={{ fontSize: 14 }}>模型格式转换</Text>
+              <Text type="secondary" style={{ fontSize: 11 }}>GSplat → 流式加载格式 (meta.json + .webp)</Text>
             </Space>
-          </Card>
+            <Space size={6}>
+              <Select value={targetFormat} onChange={setTargetFormat}
+                size="small" style={{ width: 140 }}
+                dropdownStyle={{ minWidth: 200 }}>
+                {FORMAT_OPTIONS.map(f => (
+                  <Option key={f.value} value={f.value}>
+                    <Tooltip title={f.desc}>{f.label}</Tooltip>
+                  </Option>
+                ))}
+              </Select>
+              <Button size="small" icon={<DatabaseOutlined />}
+                onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }} />
+              <Button size="small" icon={<FolderOpenOutlined />}
+                onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }} />
+            </Space>
+          </div>
         </Col>
       </Row>
 
-      {/* 从模型库选择弹窗 */}
-      <Modal
-        title={<Space><DatabaseOutlined />从模型库选择模型</Space>}
+      {/* ========== 上传区 + 操作（一行紧凑布局） ========== */}
+      <Row gutter={10} style={{ marginBottom: 10 }}>
+        <Col span={6}>
+          <Dragger {...uploadProps}
+            style={{ height: 80, overflow: 'hidden', padding: '4px 0' }}>
+            <p className="ant-upload-drag-icon" style={{ margin: 0, fontSize: 16, lineHeight: '20px' }}>
+              <InboxOutlined /></p>
+            <p className="ant-upload-text" style={{ margin: '1px 0', fontSize: 11 }}>拖拽/点击上传 GSplat 模型</p>
+            <p className="ant-upload-hint" style={{ margin: 0, fontSize: 10, lineHeight: '14px' }}>
+              .ply .spz .sog .splat .compressed.ply .ksplat
+            </p>
+          </Dragger>
+        </Col>
+        <Col span={18}>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8, height: '100%',
+            padding: '0 10px', background: 'rgba(102,126,234,0.04)',
+            borderRadius: 8, border: '1px solid rgba(102,126,234,0.08)',
+          }}>
+            <Button type="primary" size="small"
+              icon={<SwapOutlined />}
+              onClick={handleConvert}
+              disabled={fileList.length === 0}>
+              转换 {fileList.length > 0 ? `(${fileList.length})` : ''}
+            </Button>
+            <Radio.Group value={quality} onChange={e => setQuality(e.target.value)} size="small">
+              {[{ v: 'standard', l: '标准' }, { v: 'high', l: '高质量' }, { v: 'ultra', l: '极致' }]
+                .map(q => (<Radio.Button key={q.v} value={q.v}>{q.l}</Radio.Button>))}
+            </Radio.Group>
+            {fileList.length > 0 && (
+              <Text type="secondary" style={{ fontSize: 11 }}>已选 {fileList.length} 文件</Text>
+            )}
+            <div style={{ flex: 1 }} />
+            <Text type="secondary" style={{ fontSize: 10 }}>
+              🔄 <b>自动流式</b> → meta.json + .webp 纹理 &nbsp;|&nbsp; 如需其他输出格式可下拉切换
+            </Text>
+          </div>
+        </Col>
+      </Row>
+
+      {/* ========== 模型库选择弹窗 ========== */}
+      <Modal title={<Space><DatabaseOutlined />从模型库选择</Space>}
         open={libraryModalOpen}
         onCancel={() => { setLibraryModalOpen(false); setSelectedLibraryModels([]); }}
         onOk={handleLibraryConvert}
-        okText={`转换所选 (${selectedLibraryModels.length}个)`}
-        width={600}
-        confirmLoading={false}
-      >
-        <List
-          loading={libraryLoading}
-          dataSource={libraryModels}
-          rowKey="id"
-          style={{ maxHeight: 400, overflow: 'auto' }}
-          renderItem={(item: any) => {
-            const isSelected = selectedLibraryModels.includes(item.id);
-            const ext = `.${item.format}`;
-            const canConvert = SUPPORTED_CONVERSIONS[`${ext}->.${targetFormat}` as any] ||
-              FORMAT_OPTIONS.some(f => f.value === targetFormat && f.value !== item.format);
-            return (
-              <List.Item
-                onClick={() => {
-                  if (!canConvert) { message.warning(`不支持 ${ext} → .${targetFormat} 转换`); return; }
-                  setSelectedLibraryModels(prev =>
+        okText={`转换所选 (${selectedLibraryModels.length})`}
+        width={700} styles={{ body: { padding: '10px' } }}>
+        {libraryLoading ? (
+          <div style={{ textAlign: 'center', padding: 30 }}><LoadingOutlined style={{ fontSize: 28 }} /></div>
+        ) : libraryModels.length === 0 ? (
+          <Empty description="模型库暂无数据" />
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, maxHeight: 400, overflow: 'auto' }}>
+            {libraryModels.map((item: any) => {
+              const isSelected = selectedLibraryModels.includes(item.id);
+              return (
+                <div key={item.id}
+                  onClick={() => setSelectedLibraryModels(prev =>
                     isSelected ? prev.filter(id => id !== item.id) : [...prev, item.id]
-                  );
-                }}
-                style={{ cursor: canConvert ? 'pointer' : 'not-allowed', opacity: canConvert ? 1 : 0.5 }}
-                extra={
-                  <Tag color={isSelected ? 'green' : 'default'}>{isSelected ? '已选' : '选择'}</Tag>
-                }
-              >
-                <List.Item.Meta
-                  avatar={<FileTextOutlined style={{ fontSize: 24, color: '#1677ff' }} />}
-                  title={item.display_name || item.name}
-                  description={
-                    <Space size="small">
-                      <Tag>{item.format?.toUpperCase()}</Tag>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {item.file_size ? `${(item.file_size / 1024 / 1024).toFixed(1)}MB` : '-'}
-                      </Text>
-                      {!canConvert && <Text type="warning" style={{ fontSize: 11 }}>无法转换为 {targetFormat.toUpperCase()}</Text>}
-                    </Space>
-                  }
-                />
-              </List.Item>
-            );
-          }}
-          locale={{ emptyText: <Empty description="模型库暂无数据" /> }}
-        />
+                  )}
+                  style={{
+                    background: isSelected ? '#e6f4ff' : '#14141c',
+                    border: isSelected ? '2px solid #1677ff' : '1px solid rgba(255,255,255,0.06)',
+                    borderRadius: 6, padding: 6, cursor: 'pointer', position: 'relative',
+                  }}>
+                  <div style={{
+                    width: '100%', aspectRatio: '1', borderRadius: 4, overflow: 'hidden',
+                    background: 'linear-gradient(135deg, #1a1a2e, #16213e)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24,
+                  }}>
+                    {item.thumbnailUrl && (
+                      <img src={item.thumbnailUrl}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', inset: 0 }}
+                        onError={(e: any) => { e.target.style.display = 'none'; }} alt="" />
+                    )}
+                    <FileTextOutlined style={{ color: 'rgba(255,255,255,0.6)' }} />
+                  </div>
+                  {isSelected && (
+                    <div style={{
+                      position: 'absolute', top: 3, right: 3, width: 20, height: 20,
+                      borderRadius: '50%', background: '#1677ff', color: '#fff',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 11, fontWeight: 'bold', zIndex: 2,
+                    }}>✓</div>
+                  )}
+                  <div style={{ fontSize: 11, color: '#f0f0f0', fontWeight: 600, marginTop: 4,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.displayName || item.name}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 2 }}>
+                    <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0 }}>
+                      {(item.format || '').toUpperCase()}
+                    </Tag>
+                    <Text style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
+                      {item.fileSize ? `${(item.fileSize / 1024 / 1024).toFixed(1)}MB` : '-'}
+                    </Text>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Modal>
 
-      {/* 转换历史 */}
-      <Card size="small" title="转换记录">
-        <Table
-          columns={columns}
-          dataSource={records}
-          rowKey="id"
-          size="small"
+      {/* ========== 本地路径导入弹窗 ========== */}
+      <Modal title={<Space><FolderOpenOutlined />从本地目录选择</Space>}
+        open={localPathModal}
+        onCancel={() => { setLocalPathModal(false); setLocalSelectedFile(null); }}
+        onOk={handleRegisterSelected}
+        okText={localSelectedFile ? `注册 (${localSelectedFile.split(/[\\/]/).pop()})` : '请先选择文件'}
+        okButtonProps={{ disabled: !localSelectedFile }}
+        width={680}>
+        {localScanLoading ? (
+          <div style={{ textAlign: 'center', padding: '30px 0' }}>
+            <LoadingOutlined style={{ fontSize: 28, color: '#1677ff' }} />
+            <div style={{ marginTop: 10, color: '#999', fontSize: 12 }}>正在扫描模型目录...</div>
+          </div>
+        ) : localScanResults.length === 0 ? (
+          <Empty description="本地未找到模型文件" />
+        ) : (
+          <List
+            dataSource={localScanResults}
+            rowKey="path"
+            style={{ maxHeight: 400, overflow: 'auto' }}
+            renderItem={(item: any) => {
+              const isSelected = localSelectedFile === item.path;
+              const colorMap: Record<string, string> = { ply: '#52c41a', splat: '#1677ff', sog: '#eb2f96', glb: '#722ed1' };
+              return (
+                <List.Item
+                  onClick={() => setLocalSelectedFile(isSelected ? null : item.path)}
+                  style={{ cursor: 'pointer', background: isSelected ? '#e6f4ff' : undefined, borderRadius: 6, padding: '4px 10px' }}
+                  extra={
+                    <Space size={6}>
+                      <Tag color={colorMap[item.format] || 'default'}>{item.format.toUpperCase()}</Tag>
+                      <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{item.size_mb}MB</Text>
+                    </Space>
+                  }>
+                  <List.Item.Meta
+                    avatar={<FileTextOutlined style={{ fontSize: 20, color: isSelected ? '#1677ff' : '#8c8c8c' }} />}
+                    title={
+                      <Space size={6}>
+                        <Text style={{ fontSize: 12 }}>{item.name}</Text>
+                        <Tag style={{ fontSize: 9, lineHeight: '14px' }}>{item.dir}</Tag>
+                      </Space>
+                    }
+                    description={
+                      <Text type="secondary" style={{ fontSize: 10, fontFamily: 'Consolas, monospace' }} ellipsis>
+                        {item.path}
+                      </Text>
+                    }
+                  />
+                </List.Item>
+              );
+            }}
+          />
+        )}
+      </Modal>
+
+      {/* ========== 预览弹窗 ========== */}
+      <Modal title={`预览: ${previewRecord?.fileName || ''}`}
+        open={previewVisible}
+        onCancel={() => { setPreviewVisible(false); setPreviewRecord(null); }}
+        footer={null} width={1000}
+        styles={{ body: { padding: 0, height: 600, overflow: 'hidden' } }}
+        destroyOnClose>
+        {viewerUrl ? (
+          <iframe src={viewerUrl}
+            style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+            allow="xr-spatial-tracking; fullscreen" />
+        ) : (
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#999' }}>
+            无法加载预览
+          </div>
+        )}
+      </Modal>
+
+      {/* ========== 转换记录 ========== */}
+      <Card size="small" styles={{ body: { padding: '8px 12px' } }}
+        title={
+          <Space size={8}>
+            <span style={{ fontSize: 13 }}>转换记录</span>
+            <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
+          </Space>
+        }>
+        <Table columns={columns} dataSource={records} rowKey="id" size="small"
           scroll={{ x: 900 }}
           pagination={records.length > 10 ? { pageSize: 10, showSizeChanger: true } : false}
-          locale={{ emptyText: <Empty description="暂无转换记录，上传文件开始转换" /> }}
-        />
+          locale={{ emptyText: <Empty description="暂无记录，上传文件开始转换" /> }} />
       </Card>
     </div>
   );

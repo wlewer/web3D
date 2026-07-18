@@ -1,0 +1,7 @@
+{
+  "usingComponents": {
+    "engine-selector": "/components/engine-selector/engine-selector",
+    "upload-progress": "/components/upload-progress/upload-progress"
+  },
+  "navigationBarTitleText": "AI 生成"
+}

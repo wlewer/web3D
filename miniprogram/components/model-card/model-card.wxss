@@ -1,0 +1,131 @@
+/* ===== 模型卡片 - 三布局 ===== */
+.model-card {
+  background: var(--color-bg-card);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1rpx solid var(--color-border);
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.25s ease;
+  box-shadow: var(--shadow-card);
+  will-change: transform;
+}
+.model-card:active {
+  transform: scale(0.96);
+  box-shadow: var(--shadow-none);
+}
+.model-card.gaussian-card {
+  border-color: var(--color-primary);
+  border-width: 1.5rpx;
+  box-shadow: 0 0 0 0.5rpx var(--color-primary-subtle);
+}
+
+/* ===== 公用元素 ===== */
+.img-fill { width: 100%; height: 100%; }
+.ico-wrap {
+  display: flex; flex-direction: column; align-items: center; gap: 8rpx;
+}
+.ico-big { font-size: 72rpx; opacity: 0.7; }
+.ico-fmt { font-size: 20rpx; color: rgba(255,255,255,0.4); letter-spacing: 2rpx; }
+
+/* 渲染模式徽章 */
+.render-badge {
+  position: absolute; top: 8rpx; left: 8rpx;
+  width: 44rpx; height: 44rpx; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 26rpx; z-index: 5;
+}
+.rocket-badge {
+  background: rgba(0,0,0,0.45);
+  backdrop-filter: blur(4rpx); -webkit-backdrop-filter: blur(4rpx);
+  animation: rocketFloat 2s ease-in-out infinite;
+}
+.bolt-badge {
+  background: var(--color-warning-subtle);
+  border: 1.5rpx solid var(--color-warning-border);
+}
+.ply-badge {
+  background: var(--color-info-subtle);
+  border: 1.5rpx solid var(--color-info-border);
+}
+.mesh-badge {
+  background: var(--color-success-subtle);
+  border: 1.5rpx solid var(--color-success-border);
+}
+@keyframes rocketFloat {
+  0%,100%{transform:translateY(0)}50%{transform:translateY(-4rpx)}
+}
+
+/* 格式角标 */
+.fmt-badge {
+  position: absolute; top: 12rpx; right: 12rpx;
+  padding: 4rpx 12rpx; border-radius: var(--radius-sm);
+  font-size: 18rpx; color: var(--color-text-white); font-weight: 600;
+  backdrop-filter: blur(4rpx); -webkit-backdrop-filter: blur(4rpx);
+}
+
+/* 3D 快速预览 */
+.quick-3d {
+  position: absolute; bottom: 12rpx; right: 12rpx;
+  width: 48rpx; height: 48rpx; border-radius: 50%;
+  background: var(--color-primary);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: var(--shadow-primary); z-index: 5;
+}
+.quick-3d:active { transform: scale(0.85); }
+.quick-3d text { font-size: 22rpx; color: var(--color-text-white); font-weight: 700; }
+
+/* 分类标签 */
+.tag {
+  color: var(--color-text-muted);
+  background: var(--color-bg-card-hover);
+  padding: 2rpx 12rpx; border-radius: var(--radius-sm);
+  border: 1rpx solid var(--color-border);
+  font-size: 20rpx; white-space: nowrap;
+}
+
+/* 统计项 */
+.s-item { font-size: 22rpx; color: var(--color-text-muted); }
+.s-item.liked { color: var(--color-error); }
+.s-item:active { transform: scale(1.15); }
+
+/* ================================================================
+   模式 1 - 两列网格 (标准)
+   ================================================================ */
+.mode-1 .img-col2 {
+  position: relative; width: 100%; height: 280rpx;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.mode-1 .info-col2 { padding: 14rpx 18rpx; }
+.mode-1 .t2-title {
+  font-size: 26rpx; font-weight: 600; color: var(--color-text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin-bottom: 8rpx; display: block;
+}
+.mode-1 .t2-tags { display: flex; gap: 10rpx; margin-bottom: 10rpx; }
+.mode-1 .t2-bottom {
+  display: flex; align-items: center; justify-content: space-between;
+}
+.mode-1 .t2-stats { display: flex; align-items: center; gap: 14rpx; }
+.mode-1 .t2-date { font-size: 20rpx; color: var(--color-text-muted); opacity: 0.5; white-space: nowrap; }
+
+/* ================================================================
+   模式 2 - 单列大图 (视觉冲击)
+   ================================================================ */
+.mode-2 .img-col1 {
+  position: relative; width: 100%; height: 420rpx;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.mode-2 .info-col1 { padding: 20rpx 24rpx 24rpx; }
+.mode-2 .t1-title {
+  font-size: 32rpx; font-weight: 700; color: var(--color-text-primary);
+  margin-bottom: 10rpx; display: block;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mode-2 .t1-tags { display: flex; gap: 10rpx; margin-bottom: 16rpx; }
+.mode-2 .t1-tags .tag { font-size: 22rpx; padding: 4rpx 16rpx; }
+.mode-2 .t1-row { margin-bottom: 12rpx; }
+.mode-2 .t1-stats { display: flex; align-items: center; gap: 24rpx; }
+.mode-2 .s-lg { font-size: 26rpx; }
+.mode-2 .t1-hint {
+  font-size: 24rpx; color: var(--color-primary-light);
+  font-weight: 500; display: block;
+}

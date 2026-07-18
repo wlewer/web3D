@@ -23,8 +23,8 @@ interface SuperSplatViewerProps {
 
 // SuperSplat Viewer CDN资源
 const SUPERSPLAT_CDN = {
-  css: 'https://cdn.jsdelivr.net/npm/@playcanvas/supersplat-viewer@1.19.1/dist/style.css',
-  js: 'https://cdn.jsdelivr.net/npm/@playcanvas/supersplat-viewer@1.19.1/dist/index.js',
+  css: 'https://cdn.jsdelivr.net/npm/@playcanvas/supersplat-viewer@1.26.0/public/index.css',
+  js: 'https://cdn.jsdelivr.net/npm/@playcanvas/supersplat-viewer@1.26.0/public/index.js',
 };
 
 export function SuperSplatViewer({

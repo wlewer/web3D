@@ -26,6 +26,7 @@ from app.services.model_analyzer import analyze_ply_bounds, analyze_meta_json
 from app.services.ply_sorter import sort_ply_by_contribution
 from app.services.memory_pool import memory_pool
 from app.services.splat_client import convert_auto, check_health as node_check
+from app.services.anchor_compressor import compress_ply, QUALITY_PRESETS
 
 router = APIRouter()
 
@@ -150,7 +151,8 @@ def _convert_pygltflib(input_path: Path, output_path: Path, task_id: str = "") -
 def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard", task_id: str = "") -> str:
     """
     splat-transform 转换
-    优先通过 Node.js 服务（http://localhost:3001）调用，失败后回退到 CLI
+    优先通过 Node.js 服务（http://localhost:3001，使用GPU加速）调用，失败后回退到 CLI
+    CLI 回退时优先使用 GPU 模式（去掉 -g cpu 让 splat-transform 自动检测），仅 GPU 失败时最后尝试 CPU
     """
     import subprocess
     import threading
@@ -158,14 +160,14 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
     import asyncio
     dst_ext = ''.join(output_path.suffixes).lower()
 
-    # ★ 优先尝试 Node.js 服务
-    _write_status(task_id, "running", 5, "尝试Node.js转换服务...")
+    # ★ 优先尝试 Node.js 服务（GPU 加速）
+    _write_status(task_id, "running", 5, "尝试Node.js转换服务（GPU加速）...")
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         healthy = loop.run_until_complete(node_check())
         if healthy:
-            logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用")
+            logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用（GPU加速）")
             result = loop.run_until_complete(convert_auto(str(input_path), str(output_path)))
             loop.close()
             _write_status(task_id, "completed", 100, f"转换完成: {result.get('format', 'unknown')}")
@@ -179,17 +181,18 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
     if not tool:
         return "splat-transform 未安装"
 
-    _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI)...")
+    _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI GPU模式)...")
 
     def q(s):
         return f'"{s}"'
 
-    parts = [q(tool), '-g', 'cpu', q(str(input_path)), q(str(output_path))]
+    # 优先使用 GPU 模式（不指定 -g，让 splat-transform 自动检测 WebGPU）
+    # CPU 模式比 GPU 慢 5-10 倍（根据官方文档）
+    parts = [q(tool), q(str(input_path)), q(str(output_path))]
 
     if ".sog" in dst_ext:
-        # SOG 压缩强制使用 CPU 模式 + 1 次迭代，避免 GPU TDR 超时
         parts += ["-i", "1"]
-        _write_status(task_id, "running", 5, "SOG转换 (CPU, 1次迭代)...")
+        _write_status(task_id, "running", 5, "SOG转换 (GPU, 1次迭代)...")
 
     if ".compressed.ply" in dst_ext:
         n = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
@@ -272,6 +275,31 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
             except Exception:
                 pass
             err = remaining or "未知错误"
+            # ★ GPU 模式失败，自动降级到 CPU 模式重试一次
+            if "gpu" in err.lower() or "webgpu" in err.lower() or "adapter" in err.lower():
+                logger.warning(f"[{task_id}] GPU 模式失败，降级到 CPU 模式重试: {err[:200]}")
+                _write_status(task_id, "running", 5, "GPU不可用，降级到CPU模式重试...")
+                cpu_parts = [q(tool), '-g', 'cpu', q(str(input_path)), q(str(output_path))]
+                if ".sog" in dst_ext:
+                    cpu_parts += ["-i", "1"]
+                cpu_parts.append("-w")
+                cpu_cmd = ' '.join(cpu_parts)
+                logger.info(f"[{task_id}] Retry (CPU): {cpu_cmd}")
+                cpu_proc = subprocess.Popen(
+                    cpu_cmd, shell=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    bufsize=0,
+                )
+                # 简单等待
+                cpu_proc.wait()
+                if cpu_proc.returncode == 0 and output_path.exists():
+                    return ""
+                cpu_err = ""
+                try:
+                    cpu_err = (cpu_proc.stdout.read() if cpu_proc.stdout else b"").decode("utf-8", errors="ignore")[:2000]
+                except Exception:
+                    pass
+                return f"GPU/CPU 均失败 (GPU:{err[:300]} | CPU:{cpu_err[:300]})"
             return f"执行失败 ({proc.returncode}): {err[:2000]}"
 
         if not output_path.exists():
@@ -471,53 +499,93 @@ async def _run_background_auto_convert(
         meta_path = temp_dir / "meta.json"
         _write_status(task_id, "running", 30, "正在生成流式渲染纹理 (meta.json + .webp)...")
 
-        args = [tool, '-g', 'cpu', str(source_for_meta), str(meta_path), '-w', '-i', '1']
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-
-        # 后台监控线程：每 10 秒写 keep-alive + 检查输出文件
-        import threading
-        stop_monitor = threading.Event()
-        monitor_start = time.time()
-        prev_meta_size = 0
-        meta_monitored = meta_path
-        input_size = source_for_meta.stat().st_size
-
-        def monitor_progress():
-            nonlocal prev_meta_size
-            while not stop_monitor.is_set():
-                elapsed = int(time.time() - monitor_start)
-                if meta_monitored.exists():
-                    cur_size = meta_monitored.stat().st_size
-                    if cur_size > prev_meta_size + 1024:
-                        prev_meta_size = cur_size
-                        ratio = cur_size / max(1, input_size)
-                        pct = min(30 + int(ratio * 50), 85)
-                        _write_status(task_id, "running", pct,
-                                      f"生成流式纹理中 ({pct}%)... 输出: {cur_size // 1024}KB [{elapsed}s]")
-                else:
-                    _write_status(task_id, "running", 30,
-                                  f"正在生成流式渲染纹理... [{elapsed}s]")
-                stop_monitor.wait(10)
-
-        monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
-        monitor_thread.start()
-
+        # ★ 优先尝试 Node.js 服务（GPU 加速）
+        node_ok = False
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
-        except asyncio.TimeoutError:
-            stop_monitor.set()
-            _write_status(task_id, "failed", 30, "流式纹理生成超时（>60分钟）")
-            return
-        finally:
-            stop_monitor.set()
-            monitor_thread.join(timeout=3)
+            loop = asyncio.get_event_loop()
+            healthy = await node_check()
+            if healthy:
+                logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用进行流式转换")
+                result = await convert_to_meta(str(source_for_meta), str(meta_path))
+                has_meta = meta_path.exists()
+                webp_files = list(temp_dir.glob("*.webp"))
+                if has_meta and webp_files:
+                    node_ok = True
+                    _write_status(task_id, "running", 70, "Node.js转换完成，写入数据库...")
+                else:
+                    logger.warning(f"[{task_id}] Node.js返回成功但文件未生成，回退CLI")
+        except Exception as e:
+            logger.warning(f"[{task_id}] Node.js服务不可用，回退CLI: {e}")
 
-        if proc.returncode != 0:
-            err_text = ((stderr or stdout or b'').decode('utf-8', errors='replace'))[:2000]
-            _write_status(task_id, "failed", 30, f"流式纹理生成失败 (exit={proc.returncode}: {err_text})")
-            return
+        if not node_ok:
+            # ★ CLI 回退：优先 GPU 模式（去掉 -g cpu），失败则降级 CPU
+            for cli_attempt in range(2):
+                is_gpu = (cli_attempt == 0)
+                mode_label = "GPU" if is_gpu else "CPU"
+                _write_status(task_id, "running", 30, f"正在生成流式渲染纹理 ({mode_label}模式)...")
+
+                args = [tool]
+                if not is_gpu:
+                    args += ['-g', 'cpu']
+                args += [str(source_for_meta), str(meta_path), '-w', '-i', '1']
+
+                proc = await asyncio.create_subprocess_exec(
+                    *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                )
+
+                # 后台监控线程：每 10 秒写 keep-alive + 检查输出文件
+                import threading
+                stop_monitor = threading.Event()
+                monitor_start = time.time()
+                prev_meta_size = 0
+                meta_monitored = meta_path
+                input_size = source_for_meta.stat().st_size
+
+                def monitor_progress():
+                    nonlocal prev_meta_size
+                    while not stop_monitor.is_set():
+                        elapsed = int(time.time() - monitor_start)
+                        if meta_monitored.exists():
+                            cur_size = meta_monitored.stat().st_size
+                            if cur_size > prev_meta_size + 1024:
+                                prev_meta_size = cur_size
+                                ratio = cur_size / max(1, input_size)
+                                pct = min(30 + int(ratio * 50), 85)
+                                elapsed_str = f"{elapsed//60}分{elapsed%60}秒" if elapsed >= 60 else f"{elapsed}秒"
+                                _write_status(task_id, "running", pct,
+                                              f"生成流式纹理中 ({pct}%)... 输出: {cur_size // 1024}KB [{elapsed_str}]")
+                        else:
+                            elapsed_str = f"{elapsed//60}分{elapsed%60}秒" if elapsed >= 60 else f"{elapsed}秒"
+                            _write_status(task_id, "running", 30,
+                                          f"正在生成流式渲染纹理 ({mode_label})... [{elapsed_str}]")
+                        stop_monitor.wait(10)
+
+                monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
+                monitor_thread.start()
+
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+                except asyncio.TimeoutError:
+                    stop_monitor.set()
+                    monitor_thread.join(timeout=3)
+                    _write_status(task_id, "failed", 30, f"流式纹理生成超时（>60分钟）({mode_label})")
+                    return
+                finally:
+                    stop_monitor.set()
+                    monitor_thread.join(timeout=3)
+
+                if proc.returncode == 0:
+                    break  # 成功
+                else:
+                    err_text = ((stderr or stdout or b'').decode('utf-8', errors='replace'))[:2000]
+                    if is_gpu:
+                        # GPU 失败，自动降级 CPU
+                        logger.warning(f"[{task_id}] GPU模式失败 (exit={proc.returncode})，降级CPU重试: {err_text[:200]}")
+                        continue
+                    else:
+                        # CPU 也失败
+                        _write_status(task_id, "failed", 30, f"流式纹理生成失败 ({mode_label} exit={proc.returncode}: {err_text})")
+                        return
 
         has_meta = meta_path.exists()
         # 收集生成的 .webp 文件
@@ -1128,6 +1196,97 @@ async def scan_local_dirs():
     return scanned
 
 
+@router.post("/model-convert/anchor-compress", summary="Anchor 3DGS 压缩")
+async def anchor_compress(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    Anchor-based 3DGS 压缩：通过体素锚点 + 贡献度排序减少高斯数量
+    
+    请求体:
+    {
+        "file_path": "/static-models/supersplat/{id}/output.ply",  // 必填
+        "quality": "balanced",  // ultra | high | balanced | fast (默认 balanced)
+        "voxel_size": null,     // 自定义体素大小(m)，覆盖 quality 预设
+        "target_count": null,   // 自定义目标高斯数，覆盖 quality 预设
+        "reconvert": false      // 压缩后是否自动重新生成流式数据
+    }
+    
+    质量预设:
+    - ultra: 2M → 800K (40%)，体素 0.8cm
+    - high:  2M → 400K (20%)，体素 1.5cm
+    - balanced: 2M → 250K (12.5%)，体素 2cm
+    - fast: 2M → 150K (7.5%)，体素 3cm
+    """
+    body = await request.json()
+    file_path = body.get("file_path", "").strip()
+    quality = body.get("quality", "balanced")
+    voxel_size = body.get("voxel_size")
+    target_count = body.get("target_count")
+    reconvert = body.get("reconvert", False)
+
+    if not file_path:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+
+    if quality not in QUALITY_PRESETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"无效的 quality: {quality}。可选: {list(QUALITY_PRESETS.keys())}"
+        )
+
+    # 映射到绝对路径
+    fp = Path(file_path)
+    if not fp.exists() and file_path.startswith('/static-models/'):
+        fp = PROJECT_ROOT / "models" / file_path[len('/static-models/'):]
+
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path}")
+
+    input_path = str(fp)
+    output_path = str(fp.with_stem(fp.stem + f'_a{quality[:2]}'))
+
+    # 执行压缩
+    stats = compress_ply(
+        input_path=input_path,
+        output_path=output_path,
+        quality=quality,
+        voxel_size=voxel_size,
+        target_count=target_count,
+    )
+
+    if 'error' in stats:
+        raise HTTPException(status_code=500, detail=stats['error'])
+
+    # 如果请求重新转换流式数据
+    stream_result = None
+    if reconvert:
+        try:
+            import subprocess
+            tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+            if not tool:
+                stream_result = {'error': 'splat-transform 未安装'}
+            else:
+                meta_path = str(fp.parent / f"{fp.stem}_a{quality[:2]}.json")
+                cmd = [tool, str(fp), meta_path, '-w', '-i', '1']
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if result.returncode == 0:
+                    rel = fp.relative_to(PROJECT_ROOT / "models")
+                    stream_result = {
+                        'stream_url': f"/static-models/{rel.parent.as_posix()}/{fp.stem}_a{quality[:2]}.json",
+                        'meta_path': meta_path,
+                    }
+                else:
+                    stream_result = {'error': result.stderr[:200]}
+        except Exception as e:
+            stream_result = {'error': str(e)}
+
+    return {
+        **stats,
+        'stream_convert': stream_result,
+    }
+
+
 @router.post("/model-convert/auto-optimize", summary="自动优化模型至流式格式")
 async def auto_optimize(
     request: Request,
@@ -1660,44 +1819,82 @@ async def prepare_stream(
         await db.commit()
         return {"success": True, "stream_url": stream_url, "note": "已有流式数据"}
 
-    # 运行 splat-transform 生成流式数据
+    # splat-transform v2.4.0 可直接读取的 GSplat 格式（无需 PLY 中间步骤）
+    gsplat_supported = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
+    if input_path.suffix.lower() not in gsplat_supported:
+        raise HTTPException(status_code=400, detail=f"不支持的格式: {input_path.suffix}")
+
+    # 运行 splat-transform 生成 meta.json + .webp 纹理（流式 LOD）
+    # ★ 不再生成 .sog（GPU 超时风险高），直接使用 meta.json 流式格式
     tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
     if not tool:
         raise HTTPException(status_code=500, detail="splat-transform 未安装")
 
-    try:
-        # 生成 SOG 格式（最佳流式体验）
-        if input_path.suffix.lower() in ('.ply', '.spz', '.splat'):
-            cmd = [tool, '-g', 'cpu', str(input_path), str(sog_path), '-w', '-i', '1']
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
+    meta_path = model_dir / "meta.json"
+    stream_url = None
 
+    # ★ 优先 GPU 模式，失败后自动降级 CPU
+    for cli_attempt in range(2):
+        is_gpu = (cli_attempt == 0)
+        mode_label = "GPU" if is_gpu else "CPU"
+
+        args = [tool]
+        if not is_gpu:
+            args += ['-g', 'cpu']
+        args += [str(input_path), str(meta_path), '-w', '-i', '1']
+
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+        except asyncio.TimeoutError:
+            if is_gpu:
+                logger.warning(f"prepare_stream GPU 超时，降级 CPU 重试")
+                continue  # 降级 CPU 重试
+            raise HTTPException(status_code=500, detail="流式纹理生成超时（>60分钟）")
+        finally:
             if proc.returncode != 0:
-                err = stderr.decode('utf-8', errors='replace')[:2000] if stderr else 'unknown'
-                logger.warning(f"SOG 转换失败 (exit={proc.returncode}): {err}")
-                return {"success": False, "error": f"SOG 转换失败: {err}"}
+                # 确保子进程已终止
+                if proc.returncode is None:
+                    proc.kill()
 
-            if sog_path.exists() and sog_path.stat().st_size > 0:
-                stream_url = model_url.replace(input_path.name, "output.sog")
-                model.format = "sog"
-            else:
-                logger.warning(f"SOG 转换失败: 输出文件未生成")
-                return {"success": False, "error": "SOG 转换失败: 输出文件未生成"}
+        if proc.returncode == 0:
+            if meta_path.exists() and meta_path.stat().st_size > 0:
+                stream_url = model_url.replace(input_path.name, "meta.json")
+                model.format = "streaming"
+            break  # 成功
         else:
-            raise HTTPException(status_code=400, detail=f"不支持的格式: {input_path.suffix}")
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=500, detail="转换超时（>10分钟）")
+            err = (stderr or stdout or b'').decode('utf-8', errors='replace')[:2000]
+            if is_gpu:
+                # GPU 失败，降级 CPU 重试
+                logger.warning(f"prepare_stream GPU 失败 (exit={proc.returncode})，降级 CPU 重试: {err[:200]}")
+                continue
+            else:
+                # CPU 也失败
+                raise HTTPException(status_code=500, detail=f"流式纹理生成失败 (exit={proc.returncode}): {err}")
+
+    if not stream_url:
+        raise HTTPException(status_code=500, detail="流式纹理生成失败：输出文件未生成")
+
+    # ★ 清理旧 output.sog 文件（避免旧格式"污染"系统，确保只用 meta.json 流式格式）
+    if sog_path.exists():
+        try:
+            sog_path.unlink()
+            logger.info(f"已清理旧 output.sog 文件: {sog_path}")
+        except Exception as e:
+            logger.warning(f"清理旧 output.sog 失败: {e}")
 
     # 更新数据库
     model.stream_url = stream_url
+    model.format = "streaming"
     await db.commit()
 
-    return {"success": True, "stream_url": stream_url, "format": "sog"}
+    return {"success": True, "stream_url": stream_url, "format": "streaming", "source": "meta_json"}
 
 
-@router.post("/model-convert/auto-convert-full", summary="全自动转换：源文件→所有流式渲染文件+更新数据库")
+@router.post("/model-convert/auto-convert-full", summary="全自动转换：源文件→流式渲染+更新数据库")
 async def auto_convert_full(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -1706,19 +1903,18 @@ async def auto_convert_full(
     """
     一键全自动转换：输入任意源文件路径或 model_id
     自动完成所有流程：
-    1. 非高斯格式(.glb/.obj) → 跳过（不支持GSplat）
-    2. 非PLY格式(.spz/.splat) → 先用splat-transform转PLY
-    3. 运行splat-transform生成meta.json + .webp纹理（流式LOD）
-    4. 生成output.sog（可选压缩包）
-    5. 更新数据库stream_url指向meta.json
-    6. 清理临时中间文件
+    1. 非GSplat格式(.glb/.obj) → 跳过
+    2. 直接生成 meta.json + .webp 纹理（流式LOD，-i 1 单次迭代）
+    3. GPU 模式优先，失败自动降级 CPU（消除 GPU 超时 bug）
+    4. 更新数据库 stream_url 指向 meta.json
+    5. 清理临时中间文件
+    ★ 不再生成 .sog（GPU 超时风险高）
 
     用户只需要上传文件 → 调用此API → 全部完成
     """
     body = await request.json()
     file_path = body.get("file_path", "").strip()
     model_id = body.get("model_id", "").strip()
-    import subprocess
 
     # 1. 定位源文件
     input_path = None
@@ -1749,7 +1945,7 @@ async def auto_convert_full(
     ext = input_path.suffix.lower()
     gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
     if ext in ('.glb', '.gltf', '.obj', '.stl', '.fbx'):
-        return {"success": False, "message": f".{ext.lstrip('.')} 是传统网格格式（三角形面片），不是高斯泼溅点云，无法转换为流式渲染。支持: .ply .spz .sog .splat"}
+        return {"success": False, "message": f".{ext.lstrip('.')} 是传统网格格式，不支持GSplat流式转换。支持: .ply .spz .sog .splat"}
     if ext not in gsplat_inputs:
         return {"success": False, "message": f".{ext.lstrip('.')} 不是支持的 3D 格式。支持: .ply .spz .sog .splat .ksplat"}
 
@@ -1758,29 +1954,49 @@ async def auto_convert_full(
     if not tool:
         raise HTTPException(status_code=500, detail="splat-transform 未安装")
 
-    # splat-transform v2.4.0 可直接读取的 GSplat 格式（无需 PLY 中间步骤）
-    gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
-    if ext not in gsplat_inputs:
-        return {"success": False, "message": f".{ext.lstrip('.')} 格式不支持直接 GSplat 转换"}
-
     # 直接使用源文件生成 meta.json + .webp（跳过冗余的 PLY 中间步骤）
+    # ★ GPU→CPU 降级循环：消除 GPU 超时 bug
     meta_path = model_dir / "meta.json"
 
     if not meta_path.exists():
-        _write_status("convert", "running", 20, "正在生成流式渲染纹理 (meta.json + .webp)...")
-        proc = await asyncio.create_subprocess_exec(
-            tool, '-g', 'cpu', str(input_path), str(meta_path), '-w', '-i', '1',
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
-        except asyncio.TimeoutError:
-            _write_status("convert", "failed", 20, "流式纹理生成超时（>60分钟）")
-            return {"success": False, "error": "流式纹理生成超时（>60分钟）"}
-        if proc.returncode != 0:
-            err = stderr.decode('utf-8', errors='replace')[:2000] if stderr else 'unknown'
-            _write_status("convert", "failed", 0, f"流式纹理生成失败 (exit={proc.returncode}): {err}")
-            return {"success": False, "error": f"流式纹理生成失败 (exit={proc.returncode}): {err}"}
+        for cli_attempt in range(2):
+            is_gpu = (cli_attempt == 0)
+            mode_label = "GPU" if is_gpu else "CPU"
+            _write_status("convert", "running", 20, f"正在生成流式渲染纹理 ({mode_label}, -i 1)...")
+
+            args = [tool]
+            if not is_gpu:
+                args += ['-g', 'cpu']
+            args += [str(input_path), str(meta_path), '-w', '-i', '1']
+
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+            except asyncio.TimeoutError:
+                if is_gpu:
+                    _write_status("convert", "running", 20, f"GPU 超时，降级 CPU 重试...")
+                    continue
+                _write_status("convert", "failed", 20, "流式纹理生成超时（>60分钟）")
+                return {"success": False, "error": "流式纹理生成超时（>60分钟）"}
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+
+            if proc.returncode == 0:
+                break  # 成功
+            else:
+                err = (stderr or stdout or b'').decode('utf-8', errors='replace')[:2000]
+                if is_gpu:
+                    _write_status("convert", "running", 20, f"GPU 失败 (exit={proc.returncode})，降级 CPU 重试...")
+                    continue
+                _write_status("convert", "failed", 0, f"流式纹理生成失败 (exit={proc.returncode}): {err}")
+                return {"success": False, "error": f"流式纹理生成失败 (exit={proc.returncode}): {err}"}
+
+        if not meta_path.exists() or meta_path.stat().st_size == 0:
+            _write_status("convert", "failed", 0, "流式纹理生成失败：输出文件未生成")
+            return {"success": False, "error": "流式纹理生成失败：输出文件未生成"}
 
     _write_status("convert", "running", 60, "正在更新数据库...")
 
@@ -1792,6 +2008,14 @@ async def auto_convert_full(
 
     if has_meta:
         stream_url = file_url.replace(input_path.name, "meta.json")
+
+    # ★ 清理旧 output.sog 文件（避免旧格式污染系统）
+    sog_path = model_dir / "output.sog"
+    if sog_path.exists():
+        try:
+            sog_path.unlink()
+        except Exception:
+            pass  # 非致命错误，继续
 
     # 5. 更新数据库
     if model:

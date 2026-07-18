@@ -18,6 +18,11 @@ export interface IModelListParams {
   createdBy?: string;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
+  /** 多字段搜索（名称+标签+描述） */
+  tags?: string;
+  description?: string;
+  /** 流式渲染筛选 */
+  hasStreaming?: boolean;
 }
 
 // 模型统计信息

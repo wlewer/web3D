@@ -1,0 +1,7 @@
+<view class="test-page wrap-theme-{{themeClass}}">
+  <canvas type="webgl" id="webgl" class="webgl-canvas"></canvas>
+  <view class="info-bar">
+    <text class="info-text text-sm">WebGL: {{webglStatus}}</text>
+    <text class="info-text text-sm">FPS: {{fps}}</text>
+  </view>
+</view>

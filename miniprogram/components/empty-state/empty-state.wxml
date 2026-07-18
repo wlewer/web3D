@@ -1,0 +1,14 @@
+<view class="empty-state flex-center flex-column">
+  <view class="empty-icon-bg">
+    <text class="icon-text">{{icon || '📭'}}</text>
+  </view>
+  <text class="empty-title">{{title || '暂无内容'}}</text>
+  <text class="empty-desc text-sm text-muted" wx:if="{{description}}">{{description}}</text>
+  <button
+    wx:if="{{showAction}}"
+    class="empty-action"
+    bindtap="onAction"
+  >
+    {{actionText || '去创建'}}
+  </button>
+</view>

@@ -16,5 +16,10 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "dependencies": {
+    "canvas": "^3.2.3",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.34.5"
+  }
 }

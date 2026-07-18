@@ -31,7 +31,7 @@ body {
 /* 主内容区 */
 .app-main {
   flex: 1;
-  overflow: hidden;
+  overflow: hidden auto;
   position: relative;
 }
 

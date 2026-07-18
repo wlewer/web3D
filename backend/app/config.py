@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     
+    # ==================== 微信小程序配置 ====================
+    WECHAT_APPID: str = ""
+    WECHAT_SECRET: str = ""
+    
     # ==================== MinIO配置 ====================
     MINIO_ENDPOINT: str = "localhost:9000"
     MINIO_ACCESS_KEY: str = "minioadmin"

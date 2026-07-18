@@ -1,0 +1,37 @@
+<view class="engine-selector">
+  <text class="section-title">选择AI引擎</text>
+
+  <view class="engine-list">
+    <view
+      class="engine-item {{selectedEngine === item.id ? 'selected' : ''}}"
+      wx:for="{{engines}}"
+      wx:key="id"
+      data-engine="{{item.id}}"
+      bindtap="onSelectEngine"
+    >
+      <view class="engine-header flex-between">
+        <view class="flex-column">
+          <text class="engine-name">{{item.name}}</text>
+          <text class="engine-desc text-xs text-muted">{{item.description}}</text>
+        </view>
+        <view class="engine-check {{selectedEngine === item.id ? 'checked' : ''}}">
+          <text wx:if="{{selectedEngine === item.id}}">✓</text>
+        </view>
+      </view>
+
+      <!-- 模式选择 -->
+      <view class="mode-list" wx:if="{{selectedEngine === item.id && item.modes.length > 1}}">
+        <view
+          class="mode-item {{selectedMode === mode ? 'active' : ''}}"
+          wx:for="{{item.modes}}"
+          wx:for-item="mode"
+          wx:key="*this"
+          data-mode="{{mode}}"
+          catchtap="onSelectMode"
+        >
+          {{item.modesLabel[mode] || mode}}
+        </view>
+      </view>
+    </view>
+  </view>
+</view>

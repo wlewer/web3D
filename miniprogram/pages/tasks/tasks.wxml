@@ -1,0 +1,113 @@
+<view class="page-tasks container wrap-theme-{{themeClass}}">
+  <!-- 筛选 Tab -->
+  <view class="task-tabs">
+    <view
+      class="tab-item {{activeTab === 'all' ? 'active' : ''}}"
+      data-tab="all"
+      bindtap="onTabChange"
+    >
+      {{i18n.tabs.all}}
+    </view>
+    <view
+      class="tab-item {{activeTab === 'processing' ? 'active' : ''}}"
+      data-tab="processing"
+      bindtap="onTabChange"
+    >
+      {{i18n.tabs.processing}}
+    </view>
+    <view
+      class="tab-item {{activeTab === 'completed' ? 'active' : ''}}"
+      data-tab="completed"
+      bindtap="onTabChange"
+    >
+      {{i18n.tabs.completed}}
+    </view>
+    <view
+      class="tab-item {{activeTab === 'failed' ? 'active' : ''}}"
+      data-tab="failed"
+      bindtap="onTabChange"
+    >
+      {{i18n.tabs.failed}}
+    </view>
+  </view>
+
+  <!-- 任务列表 -->
+  <view class="task-list" wx:if="{{tasks.length > 0}}">
+    <view
+      class="task-card card"
+      wx:for="{{tasks}}"
+      wx:key="uid"
+    >
+      <!-- 缩略图 + 状态 -->
+      <view class="task-header flex-between">
+        <image
+          src="{{item.thumbnail || ''}}"
+          mode="aspectFill"
+          class="task-thumb"
+          wx:if="{{item.thumbnail}}"
+        />
+        <view class="task-thumb-placeholder" wx:else>
+          <text>🎬</text>
+        </view>
+        <view class="task-status" style="background: {{item.statusColor}}20; color: {{item.statusColor}}">
+          <text class="text-xs">{{item.statusText}}</text>
+        </view>
+      </view>
+
+      <!-- 信息 -->
+      <view class="task-info">
+        <text class="task-name text-ellipsis">{{item.name || (i18n.common.unnamed || '未命名任务')}}</text>
+        <view class="task-meta flex-between">
+          <text class="text-xs text-muted">{{item.engineName || (i18n.common.aiGen || 'AI生成')}}</text>
+          <text class="text-xs text-muted">{{item.createdAt}}</text>
+        </view>
+      </view>
+
+      <!-- 进度条（进行中） -->
+      <view class="task-progress-wrap" wx:if="{{item.status === 'processing'}}">
+        <view class="task-progress-bar">
+          <view class="task-progress-fill" style="width: {{item.progress || 0}}%"></view>
+        </view>
+        <text class="text-xs text-muted">{{item.progress || 0}}%</text>
+      </view>
+
+      <!-- 操作 -->
+      <view class="task-actions" wx:if="{{item.status === 'completed'}}">
+        <button class="task-btn task-btn-view" data-task="{{item}}" bindtap="onViewTask">
+          {{i18n.actions.view}}
+        </button>
+        <button class="task-btn task-btn-share" data-task="{{item}}" bindtap="onShareTask">
+          {{i18n.actions.share}}
+        </button>
+      </view>
+
+      <view class="task-actions" wx:if="{{item.status === 'failed'}}">
+        <button class="task-btn task-btn-retry" data-task="{{item}}" bindtap="onRetryTask">
+          {{i18n.actions.retry}}
+        </button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 加载更多 -->
+  <view class="load-more flex-center" wx:if="{{tasks.length > 0 && hasMore}}">
+    <text class="text-sm text-muted" wx:if="{{!loadingMore}}">{{i18n.gallery.loadMore || '上拉加载更多'}}</text>
+    <text class="text-sm text-muted pulse-text" wx:else>{{i18n.gallery.loading || '加载中...'}}</text>
+  </view>
+
+  <!-- 空状态 -->
+  <empty-state
+    wx:if="{{!loading && tasks.length === 0}}"
+    icon="📋"
+    title="{{activeTab === 'all' ? i18n.empty.title : i18n.empty.noMatch}}"
+    description="{{i18n.empty.desc}}"
+    showAction="{{true}}"
+    actionText="{{i18n.empty.goCreate}}"
+    bindaction="goGenerate"
+  />
+
+  <!-- 加载 -->
+  <view class="loading-first flex-center" wx:if="{{loading && tasks.length === 0}}">
+    <text class="text-muted">{{i18n.common.loading}}</text>
+  </view>
+</view>

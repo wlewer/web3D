@@ -97,10 +97,8 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   const [showRipple, setShowRipple] = useState(false);
   const [clickPos, setClickPos] = useState<{ x: number; y: number } | null>(null);
   const [cameraMode, setCameraMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
-  const [overlayPointerEvents, setOverlayPointerEvents] = useState<'auto' | 'none'>('none');
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rippleTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const overlayTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // 注入 CSS 动画
   useEffect(() => { injectCSS(); }, []);
@@ -110,7 +108,10 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
-    return `${VIEWER_BASE}?content=${encodeURIComponent(plyUrl)}&fullload=1&ministats=true`;
+    // 流式加载：自动切换到 meta.json（如果存在）
+    const streamUrl = plyUrl.replace('/output.ply', '/meta.json');
+    // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
+    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
   }, [plyUrl]);
 
   /** 发送 postMessage 到 iframe */
@@ -138,66 +139,76 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     }
   }, []);
 
-  /** 透明捕获层点击处理：显示涟漪并将点击转发到 iframe */
-  const handleOverlayPointerDown = useCallback((e: React.PointerEvent) => {
-    if (overlayPointerEvents !== 'auto') return;
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const relX = e.clientX - rect.left;
-    const relY = e.clientY - rect.top;
-    // 显示涟漪
-    triggerRipple(relX, relY);
-    // 立即让后续事件穿透到 iframe
-    setOverlayPointerEvents('none');
-    // 将 pointerdown 转发到 iframe 内部 canvas（同源）
-    try {
-      const iframe = iframeRef.current;
-      if (iframe?.contentDocument) {
-        const canvas = iframe.contentDocument.querySelector('canvas');
-        if (canvas) {
-          canvas.dispatchEvent(new PointerEvent('pointerdown', {
-            clientX: e.clientX, clientY: e.clientY,
-            pointerId: 1, pointerType: 'mouse', buttons: 1,
-            bubbles: true, cancelable: true,
-          }));
-        }
-      }
-    } catch (err) { /* 跨域忽略 */ }
-  }, [overlayPointerEvents, triggerRipple]);
+  /** 根据归一化坐标在容器中显示涟漪 */
+  const showRippleAtNormalized = useCallback((nx: number, ny: number) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const px = nx * container.clientWidth;
+    const py = ny * container.clientHeight;
+    triggerRipple(px, py);
+  }, [triggerRipple]);
 
-  // 接收 iframe 发来的消息
+  // 接收 iframe 发来的消息（原生事件反馈）
   useEffect(() => {
+    let frameTimeout: NodeJS.Timeout | null = null;
+    let frameAttempts = 0;
+    const FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
+
     const handler = (event: MessageEvent) => {
       const data = event.data;
-      // frame-triggered → 显示涟漪
+      if (typeof data !== 'string') return;
+      // viewer-loaded → 自动居中
+      if (data === 'viewer-loaded') {
+        frameAttempts = 0;
+        const sendFrame = () => {
+          frameAttempts++;
+          postMsg('frame');
+          if (frameAttempts < FRAME_DELAYS.length) {
+            frameTimeout = setTimeout(sendFrame, FRAME_DELAYS[frameAttempts - 1]);
+          }
+        };
+        sendFrame();
+        return;
+      }
+      // frame-triggered → 显示涟漪（居中）
       if (data === 'frame-triggered' && containerRef.current) {
-        const pos = mousePosRef.current;
-        const container = containerRef.current;
-        if (pos.x > 0 && pos.y > 0 && pos.x < container.clientWidth && pos.y < container.clientHeight) {
-          triggerRipple(pos.x, pos.y);
-        } else {
-          triggerRipple(); // 中心
-        }
+        triggerRipple(); // 居中
       }
       // mode-changed → 同步相机模式
-      if (typeof data === 'string' && data.startsWith('mode-changed:')) {
+      if (data.startsWith('mode-changed:')) {
         const mode = data.slice(13) as 'orbit' | 'fly' | 'walk';
         if (mode === 'orbit' || mode === 'fly' || mode === 'walk') {
           setCameraMode(mode);
         }
+        return;
+      }
+      // focus-detect: → 原生双击焦点（显示涟漪 + 聚焦效果）
+      if (data.startsWith('focus-detect:')) {
+        const parts = data.split(':');
+        if (parts.length === 3) {
+          const nx = parseFloat(parts[1]);
+          const ny = parseFloat(parts[2]);
+          if (!isNaN(nx) && !isNaN(ny)) showRippleAtNormalized(nx, ny);
+        }
+        return;
+      }
+      // click-detect: → 原生单击（飞行/步行模式下移动镜头）
+      if (data.startsWith('click-detect:')) {
+        const parts = data.split(':');
+        if (parts.length === 3) {
+          const nx = parseFloat(parts[1]);
+          const ny = parseFloat(parts[2]);
+          if (!isNaN(nx) && !isNaN(ny)) showRippleAtNormalized(nx, ny);
+        }
+        return;
       }
     };
     window.addEventListener('message', handler);
-    return () => window.removeEventListener('message', handler);
-  }, [triggerRipple]);
-
-  // 定时重置捕获层（涟漪结束后恢复）
-  useEffect(() => {
-    if (overlayPointerEvents === 'auto') return;
-    if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
-    overlayTimerRef.current = setTimeout(() => setOverlayPointerEvents('auto'), 2800);
-    return () => { if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current); };
-  }, [overlayPointerEvents]);
+    return () => {
+      window.removeEventListener('message', handler);
+      if (frameTimeout) clearTimeout(frameTimeout);
+    };
+  }, [triggerRipple, showRippleAtNormalized, postMsg]);
 
   // 全屏
   const handleFullscreen = useCallback(() => {
@@ -341,15 +352,13 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               </div>
             )}
 
-            {/* ===== 点击捕获层（点击时显示涟漪并转发到 iframe） ===== */}
+            {/* ===== 透明覆盖层（仅用于涟漪，不拦截事件） ===== */}
             <div
-              onPointerDown={handleOverlayPointerDown}
               onMouseMove={handleMouseMove}
               style={{
                 position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                pointerEvents: overlayPointerEvents,
+                pointerEvents: 'none',
                 zIndex: 150,
-                cursor: overlayPointerEvents === 'auto' ? 'crosshair' : undefined,
               }}
             />
 

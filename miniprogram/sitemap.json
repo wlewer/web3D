@@ -1,0 +1,16 @@
+{
+  "rules": [
+    {
+      "action": "allow",
+      "page": "pages/index/index"
+    },
+    {
+      "action": "allow",
+      "page": "pages/gallery/gallery"
+    },
+    {
+      "action": "disallow",
+      "page": "*"
+    }
+  ]
+}

@@ -21,6 +21,7 @@ import {
   ExperimentOutlined,
   ApartmentOutlined,
   SwapOutlined,
+  DatabaseOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useGetIdentity } from '@refinedev/core';
@@ -141,6 +142,16 @@ const menuItems = [
         key: '/admin/settings/model-convert',
         icon: <SwapOutlined />,
         label: '模型转换工具',
+      },
+      {
+        key: '/admin/settings/streaming-test',
+        icon: <DashboardOutlined />,
+        label: '流式加载测试',
+      },
+      {
+        key: '/admin/settings/schema-dict',
+        icon: <DatabaseOutlined />,
+        label: '数据库字典',
       },
     ],
   },

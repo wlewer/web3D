@@ -1,0 +1,9 @@
+{
+  "usingComponents": {
+    "model-card": "/components/model-card/model-card",
+    "empty-state": "/components/empty-state/empty-state"
+  },
+  "navigationBarTitleText": "Web3D",
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "dark"
+}

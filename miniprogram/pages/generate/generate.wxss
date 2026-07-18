@@ -1,0 +1,154 @@
+.page-generate {
+  background: var(--color-bg-primary);
+  padding-bottom: 100rpx;
+}
+
+/* ===== 上传区 ===== */
+.upload-area {
+  margin-top: 20rpx;
+}
+
+.upload-icon-bg {
+  width: 128rpx;
+  height: 128rpx;
+  border-radius: 50%;
+  background: var(--color-primary-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20rpx;
+}
+
+.upload-placeholder {
+  background: var(--color-bg-card);
+  border: 2rpx dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 60rpx 40rpx;
+  min-height: 400rpx;
+}
+
+.upload-icon {
+  font-size: 80rpx;
+  margin-bottom: 20rpx;
+}
+
+.upload-title {
+  font-size: var(--font-lg);
+  color: var(--color-text-primary);
+  font-weight: 500;
+  margin-bottom: 8rpx;
+}
+
+.upload-desc {
+  margin-bottom: 32rpx;
+}
+
+.upload-btns {
+  display: flex;
+  gap: 24rpx;
+}
+
+.upload-btn {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 20rpx 36rpx;
+  border-radius: var(--radius-round);
+  font-size: var(--font-md);
+  font-weight: 500;
+  border: none;
+}
+
+.upload-btn-camera {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-dark));
+  color: var(--color-text-white);
+}
+
+.upload-btn-album {
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  border: 1rpx solid var(--color-border);
+}
+
+/* ===== 预览区 ===== */
+.preview-area {
+  margin-top: 20rpx;
+}
+
+.preview-image {
+  width: 100%;
+  height: 400rpx;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-secondary);
+}
+
+.preview-actions {
+  display: flex;
+  justify-content: space-between;
+  padding: 16rpx 8rpx;
+}
+
+.preview-action {
+  color: var(--color-primary-light);
+  padding: 8rpx 16rpx;
+}
+
+.text-error {
+  color: var(--color-error);
+}
+
+/* ===== 引擎区 ===== */
+.engine-area {
+  margin-top: 32rpx;
+}
+
+/* ===== 提交区 ===== */
+.submit-area {
+  margin-top: 48rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.submit-btn {
+  width: 100%;
+  padding: 28rpx;
+  background: linear-gradient(135deg, var(--color-primary), var(--color-accent));
+  color: var(--color-text-white);
+  border: none;
+  border-radius: var(--radius-round);
+  font-size: var(--font-lg);
+  font-weight: 600;
+  box-shadow: var(--shadow-primary);
+}
+
+.submit-btn::after {
+  border: none;
+}
+
+.submit-tip {
+  margin-top: 16rpx;
+  text-align: center;
+}
+
+/* ===== 历史入口 ===== */
+.history-entry {
+  margin-top: 48rpx;
+}
+
+.history-card {
+  display: flex;
+  align-items: center;
+}
+
+.history-title {
+  font-size: var(--font-md);
+  color: var(--color-text-primary);
+  font-weight: 500;
+  display: block;
+}
+
+.history-desc {
+  margin-top: 4rpx;
+  display: block;
+}

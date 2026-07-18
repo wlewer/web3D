@@ -1,0 +1,319 @@
+/**
+ * 格式检测与引擎选择工具 — v2.0
+ *
+ * 负责：
+ *   - 从 URL + format 字段检测真实模型格式
+ *   - 判断是否为有效模型 URL（非 meta.json）
+ *   - 解析真实可用的模型 URL（修复 stream_url=meta.json 问题）
+ *   - 为模型选择最佳渲染引擎（智能策略）
+ *   - 设备能力检测与适配
+ */
+
+import type { EngineType, ModelFormat, DeviceTier } from '../types/showcase';
+
+// ─── 设备检测 ─────────────────────────────────────────────
+
+/**
+ * 检测当前设备能力
+ */
+/**
+ * 检测当前设备能力（纯函数版本，非 Hook）
+ * 注意：与 useDeviceDetect.ts 功能重复，后续应统一为单一实现
+ */
+export function detectDeviceTier(): DeviceTier {
+  let canvas: HTMLCanvasElement | null = null;
+  // 检测 WebGL 能力
+  canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+  
+  if (!gl) { canvas.remove(); return 'low'; }
+
+  // 检测 GPU 信息（通过 debug extension）
+  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : '';
+  
+  // 释放 WebGL 上下文和 canvas
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  canvas.remove();
+  
+  // 检测内存（如果支持）
+  const memory = (performance as any).memory;
+  const memoryMB = memory ? memory.jsHeapSizeLimit / (1024 * 1024) : 0;
+
+  // 检测是否为移动设备
+  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+  // 高端设备判断
+  const isHighEnd = 
+    (memoryMB > 4096 && !isMobile) || // 桌面端 + >4GB 内存
+    /NVIDIA|Radeon|GeForce|RTX|GTX/i.test(renderer); // 独立显卡
+
+  // 低端设备判断
+  const isLowEnd = 
+    isMobile || 
+    memoryMB < 2048 || // <2GB 内存
+    /Intel|Mali|Adreno [3-5]/i.test(renderer); // 低端集成显卡
+
+  if (isHighEnd) return 'high';
+  if (isLowEnd) return 'low';
+  return 'medium';
+}
+
+// ─── 格式检测 ───────────────────────────────────────────────
+
+/**
+ * 从 URL 和 format 字段检测真正的模型格式
+ */
+export function detectModelFormat(url: string = '', format?: string): ModelFormat {
+  const lower = url.toLowerCase();
+  const fmt = (format || '').toLowerCase();
+
+  if (lower.endsWith('.ksplat') || fmt === 'ksplat') return 'ksplat';
+  if (lower.endsWith('.rad') || lower.includes('.rad') || fmt === 'rad') return 'rad';
+  if (lower.endsWith('.splat') || lower.includes('.splat') || fmt === 'splat') return 'splat';
+  if (lower.endsWith('.spz') || lower.includes('.spz') || fmt === 'spz') return 'spz';
+  if (lower.endsWith('.ply') || lower.includes('.ply') || fmt === 'ply') return 'ply';
+  if (lower.endsWith('.glb') || fmt === 'glb') return 'glb';
+  if (lower.endsWith('.gltf') || fmt === 'gltf') return 'gltf';
+  if (lower.endsWith('.obj') || fmt === 'obj') return 'obj';
+  if (lower.endsWith('.stl') || fmt === 'stl') return 'stl';
+  return 'unknown';
+}
+
+// ─── 格式标签 ───────────────────────────────────────────────
+
+/**
+ * 获取模型格式的显示标签
+ */
+export function getFormatLabel(fmt: ModelFormat): string {
+  const labels: Record<ModelFormat, string> = {
+    ply: 'PLY',
+    spz: 'SPZ',
+    splat: 'Splat',
+    ksplat: 'KSPLAT',
+    rad: 'RAD',
+    glb: 'GLB',
+    gltf: 'GLTF',
+    obj: 'OBJ',
+    stl: 'STL',
+    unknown: '未知',
+  };
+  return labels[fmt] || '未知';
+}
+
+/**
+ * 获取格式对应的颜色
+ */
+export function getFormatColor(fmt: ModelFormat): string {
+  const colors: Record<ModelFormat, string> = {
+    ply: 'rgba(59,130,246,0.9)',      // 蓝色
+    spz: 'rgba(168,85,247,0.9)',      // 紫色
+    splat: 'rgba(236,72,153,0.9)',    // 粉色
+    ksplat: 'rgba(34,211,238,0.9)',   // 青色
+    rad: 'rgba(16,185,129,0.9)',      // 绿色
+    glb: 'rgba(249,115,22,0.9)',      // 橙色
+    gltf: 'rgba(249,115,22,0.9)',     // 橙色
+    obj: 'rgba(234,179,8,0.9)',       // 黄色
+    stl: 'rgba(239,68,68,0.9)',       // 红色
+    unknown: 'rgba(156,163,175,0.9)', // 灰色
+  };
+  return colors[fmt] || 'rgba(156,163,175,0.9)';
+}
+
+// ─── URL 有效性 ─────────────────────────────────────────────
+
+/**
+ * 判断 URL 是否为有效的模型文件（非 meta.json 等非模型文件）
+ */
+export function isValidModelUrl(url: string | undefined | null): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  if (lower.includes('meta.json') || lower.endsWith('.json')) return false;
+  return /\.(ply|spz|splat|ksplat|rad|glb|gltf|obj|stl)(\?.*)?$/i.test(lower);
+}
+
+// ─── URL 解析（核心修复）───────────────────────────────────
+
+/**
+ * 获取真实可用的模型 URL
+ *
+ * 修复 bug：数据库 stream_url 指向 meta.json 而非 .ply 文件
+ * 策略：
+ *   1. 优先用 modelUrl（数据库里这是真正的 .ply 路径）
+ *   2. 其次用 streamUrl（确保不是 meta.json）
+ *   3. 如果两者都是 meta.json，回退到 streamUrl（iframe viewer 可以处理 meta.json 的 PLY）
+ *   4. 最终回退到任意非空 URL
+ */
+export function resolveModelUrl(streamUrl?: string, modelUrl?: string): string {
+  if (modelUrl && isValidModelUrl(modelUrl)) return modelUrl;
+  if (streamUrl && isValidModelUrl(streamUrl)) return streamUrl;
+  if (modelUrl) return modelUrl;
+  if (streamUrl) return streamUrl;
+  return '';
+}
+
+// ─── 引擎选择（智能策略 v2.0）────────────────────────────────────────────
+
+/**
+ * 引擎选择策略配置
+ */
+const ENGINE_STRATEGY = {
+  // 大文件阈值（100MB）
+  LARGE_FILE_THRESHOLD: 100 * 1024 * 1024,
+  // 超大文件阈值（500MB），强制使用 iframe
+  HUGE_FILE_THRESHOLD: 500 * 1024 * 1024,
+};
+
+/**
+ * 为模型选择最佳渲染引擎（智能策略 v2.0）
+ *
+ * 策略（优先级从高到低）：
+ *   1. 设备能力优先：
+ *      - High 设备：优先 Spark + 后处理
+ *      - Medium 设备：平衡性能
+ *      - Low 设备：优先 iframe
+ *   
+ *   2. 格式专用引擎：
+ *      - KSPLAT/RAD → mkkellogg（专用压缩格式）
+ *      - SPZ/SPLAT → playcanvas（SuperSplat 原生支持）
+ *   
+ *   3. 文件大小策略：
+ *      - >500MB → iframe（稳定性优先）
+ *      - >100MB PLY → playcanvas（流式渲染稳定）
+ *      - ≤100MB PLY → spark（流式 LOD + 后处理）
+ *   
+ *   4. 传统 3D 格式：
+ *      - GLB/GLTF/OBJ/STL → threepipe（支持最全面）
+ *   
+ *   5. 默认 → iframe（兼容性最好）
+ */
+export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier?: DeviceTier): EngineType {
+  // 1. 压缩格式专用引擎
+  if (fmt === 'ksplat' || fmt === 'rad') return 'mkkellogg';
+
+  // 2. SuperSplat 原生格式
+  if (fmt === 'spz' || fmt === 'splat') return 'playcanvas';
+
+  // 3. PLY 文件大小策略
+  if (fmt === 'ply') {
+    // 超大文件强制 iframe
+    if (fileSize && fileSize > ENGINE_STRATEGY.HUGE_FILE_THRESHOLD) return 'iframe';
+    // 大文件使用 playcanvas
+    if (fileSize && fileSize > ENGINE_STRATEGY.LARGE_FILE_THRESHOLD) return 'playcanvas';
+    // 中小文件根据设备选择
+    if (deviceTier === 'high') return 'spark'; // 高端设备用 Spark + 后处理
+    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
+    return 'spark'; // 默认用 Spark
+  }
+
+  // 4. 传统 3D 格式 → Threepipe
+  if (['glb', 'gltf', 'obj', 'stl'].includes(fmt)) {
+    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
+    return 'threepipe';
+  }
+
+  // 5. 未知格式默认 iframe
+  return 'iframe';
+}
+
+/**
+ * 获取引擎优先级（用于回退链排序）
+ */
+export function getEnginePriority(engine: EngineType): number {
+  const priorities: Record<EngineType, number> = {
+    spark: 1,      // 最高优先级（最佳平衡）
+    threepipe: 2,   // 第二优先级（最通用）
+    mkkellogg: 3,   // 压缩格式专用
+    playcanvas: 4,  // SuperSplat 专用
+    iframe: 5,      // 最后回退（兼容性最好）
+    aholo: 6,       // 实验性
+  };
+  return priorities[engine] ?? 99;
+}
+
+// ─── 引擎信息 ─────────────────────────────────────────────
+
+export interface EngineOption {
+  id: EngineType;
+  label: string;
+  icon: string;
+  desc: string;
+  formats: string[];
+  recommended: string[];
+  tier: DeviceTier[]; // 推荐的设备等级
+}
+
+export const ENGINE_OPTIONS: EngineOption[] = [
+  {
+    id: 'spark',
+    label: 'Spark',
+    icon: '⚡',
+    desc: '流式 LOD + 后处理（推荐）',
+    formats: ['PLY', 'GLB', 'OBJ', 'STL', 'GLTF'],
+    recommended: ['ply'],
+    tier: ['high', 'medium'],
+  },
+  {
+    id: 'playcanvas',
+    label: 'PlayCanvas',
+    icon: '🎮',
+    desc: 'SuperSplat 高画质渲染',
+    formats: ['PLY', 'SPZ', 'Splat'],
+    recommended: ['ply', 'spz', 'splat'],
+    tier: ['high', 'medium', 'low'],
+  },
+  {
+    id: 'mkkellogg',
+    label: 'MKelloGG',
+    icon: '🧊',
+    desc: 'KSPLAT/RAD 压缩格式',
+    formats: ['KSPLAT', 'RAD'],
+    recommended: ['ksplat', 'rad'],
+    tier: ['high', 'medium'],
+  },
+  {
+    id: 'threepipe',
+    label: 'Threepipe',
+    icon: '🔧',
+    desc: '多格式通用引擎',
+    formats: ['GLB', 'OBJ', 'STL', 'PLY', 'Splat'],
+    recommended: ['glb', 'gltf', 'obj', 'stl'],
+    tier: ['high', 'medium'],
+  },
+  {
+    id: 'iframe',
+    label: 'iframe',
+    icon: '🖼️',
+    desc: '独立 Viewer（兼容性最好）',
+    formats: ['PLY', 'SPZ', 'Splat', 'GLB', 'OBJ'],
+    recommended: [],
+    tier: ['low', 'medium', 'high'],
+  },
+];
+
+/**
+ * 获取引擎的描述信息
+ */
+export function getEngineInfo(id: EngineType): EngineOption | undefined {
+  return ENGINE_OPTIONS.find((e) => e.id === id);
+}
+
+/**
+ * 获取推荐引擎（用于显示）
+ */
+export function getRecommendedEngine(fmt: ModelFormat): EngineOption | undefined {
+  return ENGINE_OPTIONS.find((e) => e.recommended.includes(fmt));
+}
+
+/**
+ * 获取适合当前设备的引擎列表（按优先级排序）
+ */
+export function getEnginesForDevice(deviceTier: DeviceTier): EngineOption[] {
+  return ENGINE_OPTIONS
+    .filter((e) => e.tier.includes(deviceTier))
+    .sort((a, b) => {
+      const aPrio = getEnginePriority(a.id);
+      const bPrio = getEnginePriority(b.id);
+      return aPrio - bPrio;
+    });
+}

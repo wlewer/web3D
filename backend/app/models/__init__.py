@@ -1,6 +1,6 @@
 """Database models"""
 from app.models.user import User
-from app.models.model import Model3D
+from app.models.model import Model3D, ModelLike
 from app.models.model_asset import ModelAsset
 from app.models.quota import UserQuota
 from app.models.settings import HomepageSettings, UserSettings, ApiKeyConfig
@@ -11,6 +11,7 @@ from app.models.website_template import (
     _register_user_relationships,
 )
 from app.models.page import Page, PageVersion
+from app.models.convert_task import ConvertTask
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()

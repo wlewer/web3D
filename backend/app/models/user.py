@@ -22,10 +22,14 @@ class User(Base):
     
     # 基本信息 / Basic information
     username = Column(String(50), unique=True, nullable=False, index=True)
-    email = Column(String(255), unique=True, nullable=False, index=True)
-    password_hash = Column(String(255), nullable=False)
+    email = Column(String(255), unique=True, nullable=True, index=True)  # 微信登录用户可无邮箱
+    password_hash = Column(String(255), nullable=True)  # 微信登录用户无需密码
     phone = Column(String(20), nullable=True)
     avatar_url = Column(String, nullable=True)
+    
+    # 微信登录字段 / WeChat login fields
+    wechat_openid = Column(String(128), unique=True, nullable=True, index=True)
+    wechat_unionid = Column(String(128), unique=True, nullable=True, index=True)
     
     # 角色与状态 / Role and status
     role = Column(

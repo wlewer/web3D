@@ -1,0 +1,28 @@
+{
+  "name": "gs-renderer-v2",
+  "leadAgentId": "53e3cd77f2db457c8db4f3266f7e5558",
+  "workspacePath": "d:/HBuilderProjects/web3D",
+  "createdAt": "2026-07-02T14:07:37.605Z",
+  "options": {
+    "workspacePath": "d:/HBuilderProjects/web3D",
+    "isAutoTeam": false
+  },
+  "members": [
+    {
+      "memberId": "team-lead@gs-renderer-v2",
+      "name": "team-lead",
+      "role": "Team Lead - coordinates the team and interacts with the user"
+    },
+    {
+      "memberId": "agent-url-fix@gs-renderer-v2",
+      "name": "agent-url-fix",
+      "role": "修复 URL bug + 创建新适配器"
+    },
+    {
+      "memberId": "agent-showcase-rewrite@gs-renderer-v2",
+      "name": "agent-showcase-rewrite",
+      "role": "重构 ShowcasePage + 流式加载器"
+    }
+  ],
+  "isAutoTeam": false
+}

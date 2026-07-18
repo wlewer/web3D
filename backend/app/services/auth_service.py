@@ -19,6 +19,9 @@ from app.core.security import (
     add_token_to_blacklist
 )
 from app.config import settings
+from app.schemas.auth import WeChatLogin
+import httpx
+import uuid
 
 
 class AuthService:
@@ -160,6 +163,130 @@ class AuthService:
         logger.info(f"User logged in: {user.username} (ID: {user.id})")
         
         # 生成Token
+        access_token = create_access_token(data={"sub": str(user.id)})
+        refresh_token = create_refresh_token(data={"sub": str(user.id)})
+        
+        return {
+            "user": user,
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        }
+    
+    @staticmethod
+    async def wechat_login(db: AsyncSession, login_data: WeChatLogin) -> dict:
+        """
+        微信小程序登录
+        WeChat Mini Program login
+        
+        流程：
+        1. 用 wx.login() 返回的 code 调用微信 code2Session 接口
+        2. 获取 openid 和 unionid
+        3. 查找或创建用户
+        4. 返回 JWT Token
+        
+        Args:
+            db: 数据库会话
+            login_data: { code: wx.login()返回的code }
+        
+        Returns:
+            dict: { user, access_token, refresh_token, expires_in }
+        """
+        if not settings.WECHAT_APPID or not settings.WECHAT_SECRET:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="WeChat Mini Program is not configured"
+            )
+        
+        # Step 1: 用 code 换取 openid / session_key
+        async with httpx.AsyncClient() as client:
+            wx_resp = await client.get(
+                "https://api.weixin.qq.com/sns/jscode2session",
+                params={
+                    "appid": settings.WECHAT_APPID,
+                    "secret": settings.WECHAT_SECRET,
+                    "js_code": login_data.code,
+                    "grant_type": "authorization_code"
+                },
+                timeout=10.0
+            )
+            wx_data = wx_resp.json()
+        
+        # 检查微信接口错误
+        if "errcode" in wx_data and wx_data["errcode"] != 0:
+            logger.error(f"WeChat code2Session failed: {wx_data}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"WeChat login failed: {wx_data.get('errmsg', 'unknown error')}"
+            )
+        
+        openid = wx_data.get("openid")
+        unionid = wx_data.get("unionid")
+        
+        if not openid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Failed to get WeChat openid"
+            )
+        
+        # Step 2: 查找现有用户
+        result = await db.execute(
+            select(User).where(User.wechat_openid == openid)
+        )
+        user = result.scalar_one_or_none()
+        
+        # Step 3: 新用户 → 自动注册
+        if not user:
+            # 生成唯一用户名
+            new_username = f"wx_user_{openid[-10:]}"
+            # 防止重复：检查用户名是否存在
+            name_check = await db.execute(
+                select(User).where(User.username == new_username)
+            )
+            while name_check.scalar_one_or_none():
+                new_username = f"wx_user_{str(uuid.uuid4())[:10]}"
+                name_check = await db.execute(
+                    select(User).where(User.username == new_username)
+                )
+            
+            user = User(
+                username=new_username,
+                email=None,  # 微信用户无邮箱
+                password_hash=None,  # 微信用户无密码
+                wechat_openid=openid,
+                wechat_unionid=unionid,
+                role='user',
+                status='active',
+                storage_quota=getattr(settings, 'DEFAULT_STORAGE_QUOTA', 1073741824),
+                storage_used=0
+            )
+            db.add(user)
+            await db.flush()
+            await db.refresh(user)
+            await db.commit()
+            
+            logger.info(f"WeChat user registered: {user.username} (openid: {openid[:8]}...)")
+        else:
+            # 已有用户，更新 unionid（如果这次有而旧数据没有）
+            if unionid and not user.wechat_unionid:
+                user.wechat_unionid = unionid
+            
+            # 更新登录时间
+            from datetime import datetime, timezone
+            user.last_login_at = datetime.now(timezone.utc)
+            await db.flush()
+            await db.commit()
+            
+            logger.info(f"WeChat user logged in: {user.username} (ID: {user.id})")
+        
+        # 检查账户状态
+        if user.status == "banned":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account has been banned"
+            )
+        
+        # Step 4: 生成 JWT Token
         access_token = create_access_token(data={"sub": str(user.id)})
         refresh_token = create_refresh_token(data={"sub": str(user.id)})
         

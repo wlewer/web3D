@@ -44,10 +44,13 @@ async function tryRefreshToken(): Promise<boolean> {
     const res = await axiosInstance.post('/auth/refresh', { refresh_token: refreshToken });
     const resData = res.data;
     const tokenData = resData.data || resData;
-    if (!tokenData.access_token) return false;
-    localStorage.setItem('access_token', tokenData.access_token);
-    if (tokenData.refresh_token) {
-      localStorage.setItem('refresh_token', tokenData.refresh_token);
+    // 兼容 snake_case（后端原始）和 camelCase（axios 转换后）
+    const at = tokenData.accessToken || tokenData.access_token;
+    const rt = tokenData.refreshToken || tokenData.refresh_token;
+    if (!at) return false;
+    localStorage.setItem('access_token', at);
+    if (rt) {
+      localStorage.setItem('refresh_token', rt);
     }
     return true;
   } catch {
@@ -70,8 +73,11 @@ export const authProvider: AuthProvider = {
       // 后端返回格式: { code: 200, message: '...', data: { user, access_token, ... } }
       const responseData = response.data;
       const loginData = responseData.data || responseData;
-      
-      const { access_token, user } = loginData;
+
+      // 兼容 snake_case（后端原始）和 camelCase（axios 转换后）
+      const access_token = loginData.accessToken || loginData.access_token;
+      const user = loginData.user;
+      const refresh_token = loginData.refreshToken || loginData.refresh_token;
 
       if (!access_token || !user) {
         throw new Error('登录响应数据格式错误');
@@ -81,7 +87,6 @@ export const authProvider: AuthProvider = {
       localStorage.setItem('access_token', access_token);
       localStorage.setItem('user_info', JSON.stringify(user));
       // 保存 refresh_token（用于自动续期）
-      const refresh_token = loginData.refresh_token;
       if (refresh_token) {
         localStorage.setItem('refresh_token', refresh_token);
       }

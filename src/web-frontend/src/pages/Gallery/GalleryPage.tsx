@@ -1,6 +1,6 @@
 // 画廊页面组件 - 全屏 3D 卡片展示 + 左侧导航
 // 使用 V3 组件 UniversalGaussianCardV3 + 后端 API 数据
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import { useTranslation } from '../../i18n';
@@ -35,6 +35,8 @@ const CATEGORY_ICONS: Record<string, string> = {
 
 // ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
 const FRAME_DELAYS = [300, 800, 2000, 4000];
+
+const VIEWER_BASE = '/app/supersplat-viewer/index.html';
 
 function GalleryStreamCard({ streamUrl, name }: { streamUrl: string; name: string }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -315,7 +317,9 @@ export function GalleryPage() {
                   onClick={() => openDetail(model)}
                 >
                   <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    {{isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> :                        modelUrl={model.model_url}
+                    {isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> :
+                      <UniversalGaussianCardV3
+                        modelUrl={model.model_url}
                         modelFormat={model.format}
                         layout="compact"
                         autoCenter={true}
@@ -332,7 +336,7 @@ export function GalleryPage() {
                         subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
                         showStats={true}
                       />
-                    )}
+                    }
                     <button
                       className="gallery-card-detail-btn"
                       onClick={(e) => { e.stopPropagation(); openDetail(model); }}

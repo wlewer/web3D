@@ -1,0 +1,100 @@
+<view class="page-index container wrap-theme-{{themeClass}}">
+  <!-- 🚀 顶部 Hero -->
+  <view class="hero-section fade-in">
+    <text class="hero-title">{{i18n.hero.title}}</text>
+    <text class="hero-subtitle text-muted">{{i18n.hero.subtitle}}</text>
+    <view class="hero-actions">
+      <button class="hero-btn hero-btn-primary" bindtap="goGenerate">
+        <text>🎬</text>
+        <text>{{i18n.hero.startCreate}}</text>
+      </button>
+      <button class="hero-btn hero-btn-outline" bindtap="goGallery">
+        <text>{{i18n.hero.exploreGallery}}</text>
+      </button>
+    </view>
+  </view>
+
+  <!-- 快捷功能 -->
+  <view class="quick-actions fade-in" style="animation-delay: 0.1s">
+    <view class="quick-item" bindtap="goGenerate">
+      <view class="quick-icon-wrap" style="background: linear-gradient(135deg, var(--color-gradient-1), var(--color-gradient-2));">
+        <text class="quick-icon">📸</text>
+      </view>
+      <text class="quick-label text-sm">{{i18n.quickActions.capture}}</text>
+    </view>
+    <view class="quick-item" bindtap="goGallery">
+      <view class="quick-icon-wrap" style="background: linear-gradient(135deg, var(--color-gradient-3), var(--color-gradient-4));">
+        <text class="quick-icon">🎨</text>
+      </view>
+      <text class="quick-label text-sm">{{i18n.quickActions.gallery}}</text>
+    </view>
+    <view class="quick-item" bindtap="goTasks">
+      <view class="quick-icon-wrap" style="background: linear-gradient(135deg, var(--color-warning), var(--color-primary-light));">
+        <text class="quick-icon">📋</text>
+      </view>
+      <text class="quick-label text-sm">{{i18n.quickActions.tasks}}</text>
+    </view>
+    <view class="quick-item" bindtap="goUser">
+      <view class="quick-icon-wrap" style="background: linear-gradient(135deg, var(--color-info), var(--color-accent));">
+        <text class="quick-icon">👤</text>
+      </view>
+      <text class="quick-label text-sm">{{i18n.quickActions.profile}}</text>
+    </view>
+  </view>
+
+  <!-- AI 引擎介绍 -->
+  <view class="section fade-in" style="animation-delay: 0.2s">
+    <view class="section-title-bar">
+      <text class="title">{{i18n.sections.aiEngine}}</text>
+      <text class="sub go-link" bindtap="goGenerate">{{i18n.sections.all}}</text>
+    </view>
+    <scroll-view scroll-x class="engine-scroll" show-scrollbar="{{false}}">
+      <view class="engine-scroll-inner">
+        <view class="engine-mini-card" wx:for="{{engines}}" wx:key="id">
+          <view class="engine-mini-header">
+            <text class="engine-mini-name">{{item.name}}</text>
+            <text class="engine-mini-badge text-xs">{{item.modes.length === 1 ? i18n.engine.singleMode : i18n.engine.multiMode}}</text>
+          </view>
+          <text class="engine-mini-desc text-xs text-muted">{{item.description}}</text>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
+  <!-- 精选模型 -->
+  <view class="section fade-in" style="animation-delay: 0.3s">
+    <view class="section-title-bar">
+      <text class="title">{{i18n.sections.featuredModels}}</text>
+      <text class="sub go-link" bindtap="goGallery">{{i18n.sections.viewAll}}</text>
+    </view>
+
+    <view class="model-list" wx:if="{{!loading && featuredModels.length > 0}}">
+      <model-card
+        wx:for="{{featuredModels}}"
+        wx:key="id"
+        model="{{item}}"
+        bind:select="onModelTap"
+      />
+    </view>
+
+    <!-- 加载骨架屏 -->
+    <view class="skeleton-list" wx:if="{{loading}}">
+      <view class="skeleton-item" wx:for="{{6}}" wx:key="*this">
+        <view class="skeleton skeleton-img"></view>
+        <view class="skeleton skeleton-line skeleton-title"></view>
+        <view class="skeleton skeleton-line skeleton-sub"></view>
+      </view>
+    </view>
+
+    <!-- 空状态 -->
+    <empty-state
+      wx:if="{{!loading && featuredModels.length === 0}}"
+      icon="🎨"
+      title="{{i18n.gallery.noModels}}"
+      description="{{i18n.gallery.noPublicModels}}"
+      showAction="{{true}}"
+      actionText="{{i18n.gallery.goCreate}}"
+      bindaction="goGenerate"
+    />
+  </view>
+</view>

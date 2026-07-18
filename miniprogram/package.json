@@ -1,0 +1,21 @@
+{
+  "name": "web3d-miniprogram",
+  "version": "1.0.0",
+  "description": "Web3D 小程序 - 移动端3D模型创作入口",
+  "main": "app.js",
+  "scripts": {
+    "dev": "echo '请在微信开发者工具中打开此项目'",
+    "build:npm": "echo '请在微信开发者工具中: 工具 -> 构建 npm'"
+  },
+  "dependencies": {
+    "three": "^0.184.0",
+    "three-platformize": "^1.133.3"
+  },
+  "keywords": [
+    "web3d",
+    "3d-model",
+    "wechat-miniprogram"
+  ],
+  "author": "",
+  "license": "MIT"
+}

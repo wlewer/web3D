@@ -1,0 +1,67 @@
+<!--
+  模型卡片组件 - 双布局模式
+  layoutMode: 1=两列(默认) 2=单列大图
+-->
+<view class="model-card mode-{{layoutMode}} {{renderMode !== 'none' ? 'gaussian-card' : ''}}" bindtap="onTap">
+
+  <!-- ====== 两列网格 (layoutMode=1, 默认) ====== -->
+  <view class="mode-wrap" wx:if="{{layoutMode === 1}}">
+    <view class="img-col2" style="background: linear-gradient(135deg, {{bgColor1}}, {{bgColor2}});">
+      <image wx:if="{{hasThumbnail && !imageFailed}}" src="{{thumbnail}}" mode="aspectFill" class="img-fill" binderror="onImageError" lazy-load="{{true}}" />
+      <view class="ico-wrap" wx:if="{{!hasThumbnail || imageFailed}}">
+        <text class="ico-big">{{formatIcon}}</text>
+        <text class="ico-fmt text-xs">{{formatLabel}}</text>
+      </view>
+      <view class="render-badge rocket-badge" wx:if="{{renderMode === 'streaming'}}">🚀</view>
+      <view class="render-badge ply-badge" wx:elif="{{renderMode === 'ply'}}">🔷</view>
+      <view class="render-badge mesh-badge" wx:elif="{{renderMode === 'mesh'}}">🧊</view>
+      <view class="fmt-badge" style="background:{{formatColor}}">{{formatLabel}}</view>
+      <view class="quick-3d" wx:if="{{renderMode !== 'none'}}" catchtap="onQuickPreview"><text>3D</text></view>
+    </view>
+    <view class="info-col2">
+      <text class="t2 t2-title">{{title}}</text>
+      <view class="t2-tags">
+        <text class="tag" wx:if="{{category}}">{{category}}</text>
+        <text class="tag">{{sizeText}}</text>
+      </view>
+      <view class="t2-bottom">
+        <view class="t2-stats">
+          <text class="s-item">👁 {{viewsDisplay}}</text>
+          <text class="s-item {{isLiked?'liked':''}}" catchtap="onLikeTap">❤ {{likesDisplay}}</text>
+        </view>
+        <text class="t2-date">{{createdAt}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- ====== 单列大图 (layoutMode=2) ====== -->
+  <view class="mode-wrap" wx:elif="{{layoutMode === 2}}">
+    <view class="img-col1" style="background: linear-gradient(135deg, {{bgColor1}}, {{bgColor2}});">
+      <image wx:if="{{hasThumbnail && !imageFailed}}" src="{{thumbnail}}" mode="aspectFill" class="img-fill" binderror="onImageError" lazy-load="{{true}}" />
+      <view class="ico-wrap" wx:if="{{!hasThumbnail || imageFailed}}">
+        <text class="ico-big">{{formatIcon}}</text>
+        <text class="ico-fmt">{{formatLabel}}</text>
+      </view>
+      <view class="render-badge rocket-badge" wx:if="{{renderMode === 'streaming'}}">🚀</view>
+      <view class="render-badge ply-badge" wx:elif="{{renderMode === 'ply'}}">🔷</view>
+      <view class="render-badge mesh-badge" wx:elif="{{renderMode === 'mesh'}}">🧊</view>
+      <view class="fmt-badge" style="background:{{formatColor}}">{{formatLabel}}</view>
+      <view class="quick-3d" wx:if="{{renderMode !== 'none'}}" catchtap="onQuickPreview"><text>3D</text></view>
+    </view>
+    <view class="info-col1">
+      <text class="t1 t1-title">{{title}}</text>
+      <view class="t1-tags">
+        <text class="tag" wx:if="{{category}}">{{category}}</text>
+        <text class="tag">{{sizeText}}</text>
+        <text class="tag">{{createdAt}}</text>
+      </view>
+      <view class="t1-row flex-between">
+        <view class="t1-stats">
+          <text class="s-item s-lg">👁 {{viewsDisplay}}</text>
+          <text class="s-item s-lg {{isLiked?'liked':''}}" catchtap="onLikeTap">❤ {{likesDisplay}}</text>
+        </view>
+        <text class="t1-hint">{{viewText}}</text>
+      </view>
+    </view>
+  </view>
+</view>

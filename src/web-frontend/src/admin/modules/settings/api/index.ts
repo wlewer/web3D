@@ -2,7 +2,25 @@
  * 系统设置模块 - API 调用
  */
 
+import axios from 'axios';
 import { axiosInstance } from '@/admin/core/providers';
+
+// 为 SuperSplat API 创建专用实例（不经过 camelCase 响应转换）
+// 后端返回 snake_case，前端 SuperSplatTask 接口也使用 snake_case
+const rawAxios = axios.create({
+  baseURL: '/api/v1',
+  timeout: 30000,
+  headers: { 'Content-Type': 'application/json' },
+});
+
+// 只添加 token 请求拦截器（不添加响应转换）
+rawAxios.interceptors.request.use((config) => {
+  const token = localStorage.getItem('access_token');
+  if (token && config.headers) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
 
 export interface ApiKeyItem {
   id: string;
@@ -108,69 +126,69 @@ export interface SuperSplatPreview {
 export const supersplatApi = {
   /** 提交下载任务 */
   startDownload: (modelId: string, version = 1, title?: string) =>
-    axiosInstance.post<{ task: SuperSplatTask; message: string }>(
+    rawAxios.post<{ task: SuperSplatTask; message: string }>(
       '/settings/supersplat/download',
       { model_id: modelId, version, title },
     ),
 
   /** 获取任务列表 */
   getTasks: (params?: { status?: string; page?: number; page_size?: number }) =>
-    axiosInstance.get<SuperSplatTaskListResponse>('/settings/supersplat/tasks', { params }),
+    rawAxios.get<SuperSplatTaskListResponse>('/settings/supersplat/tasks', { params }),
 
   /** 获取单个任务 */
   getTask: (taskId: string) =>
-    axiosInstance.get<SuperSplatTask>(`/settings/supersplat/tasks/${taskId}`),
+    rawAxios.get<SuperSplatTask>(`/settings/supersplat/tasks/${taskId}`),
 
   /** 按模型ID获取任务 */
   getTaskByModel: (modelId: string) =>
-    axiosInstance.get<SuperSplatTask>(`/settings/supersplat/tasks/by-model/${modelId}`),
+    rawAxios.get<SuperSplatTask>(`/settings/supersplat/tasks/by-model/${modelId}`),
 
   /** 删除模型 */
   deleteModel: (modelId: string) =>
-    axiosInstance.delete<{ message: string }>(`/settings/supersplat/models/${modelId}`),
+    rawAxios.delete<{ message: string }>(`/settings/supersplat/models/${modelId}`),
 
   /** 重试失败任务 */
   retryTask: (modelId: string) =>
-    axiosInstance.post<{ task: SuperSplatTask; message: string }>(
+    rawAxios.post<{ task: SuperSplatTask; message: string }>(
       `/settings/supersplat/retry/${modelId}`,
     ),
 
   /** 预览模型信息 */
   previewModel: (modelId: string, version = 1) =>
-    axiosInstance.post<SuperSplatPreview>('/settings/supersplat/preview', {
+    rawAxios.post<SuperSplatPreview>('/settings/supersplat/preview', {
       model_id: modelId,
       version,
     }),
 
   /** 从任意链接/ID 解析模型（含预览信息） */
   resolveUrl: (url: string) =>
-    axiosInstance.post<SuperSplatPreview & { success: boolean; resolved_from: string | null }>(
+    rawAxios.post<SuperSplatPreview & { success: boolean; resolved_from: string | null }>(
       '/settings/supersplat/resolve',
       { url },
     ),
 
   /** 手动触发 PLY 转换 */
   convertToPly: (taskId: string) =>
-    axiosInstance.post<{ success: boolean; message: string }>(
+    rawAxios.post<{ success: boolean; message: string }>(
       `/settings/supersplat/tasks/${taskId}/convert`,
     ),
 
   /** 导入模型到模型管理 */
   importToModelList: (modelId: string) =>
-    axiosInstance.post<{ message: string; model: any }>(
+    rawAxios.post<{ message: string; model: any }>(
       `/settings/supersplat/models/${modelId}/import`,
     ),
 
   /** 更新任务信息 */
   updateTask: (taskId: string, data: { title?: string; remark?: string }) =>
-    axiosInstance.put<{ task: SuperSplatTask; message: string }>(
+    rawAxios.put<{ task: SuperSplatTask; message: string }>(
       `/settings/supersplat/tasks/${taskId}`,
       data,
     ),
 
   /** 环境健康检查 */
   healthCheck: () =>
-    axiosInstance.get<{ healthy: boolean; checks: Record<string, any> }>(
+    rawAxios.get<{ healthy: boolean; checks: Record<string, any> }>(
       '/settings/supersplat/health',
     ),
 };
