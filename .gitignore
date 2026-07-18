@@ -65,3 +65,6 @@ models/
 *.stl
 *.splat
 *.rar
+
+# 外部开源项目源码（本地参考用）
+src/opensource/

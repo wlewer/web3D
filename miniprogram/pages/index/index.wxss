@@ -1,0 +1,251 @@
+.page-index {
+  background: var(--color-bg-primary);
+  padding-bottom: 120rpx;
+}
+
+/* ===== Hero 区域 ===== */
+.hero-section {
+  padding: 40rpx 0 48rpx;
+  margin-bottom: 16rpx;
+  position: relative;
+}
+
+.hero-section::after {
+  content: '';
+  position: absolute;
+  top: -80rpx;
+  right: -60rpx;
+  width: 400rpx;
+  height: 400rpx;
+  background: radial-gradient(circle, var(--color-primary-subtle) 0%, transparent 70%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.hero-title {
+  font-size: 56rpx;
+  font-weight: 800;
+  line-height: 1.25;
+  display: block;
+  margin-bottom: 16rpx;
+  background: var(--color-hero-gradient);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  position: relative;
+  z-index: 1;
+}
+
+.hero-subtitle {
+  display: block;
+  margin-bottom: 36rpx;
+  position: relative;
+  z-index: 1;
+  max-width: 90%;
+}
+
+.hero-actions {
+  display: flex;
+  gap: 20rpx;
+  position: relative;
+  z-index: 1;
+}
+
+.hero-btn {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  padding: 22rpx 40rpx;
+  border-radius: var(--radius-round);
+  font-size: var(--font-md);
+  font-weight: 600;
+  border: none;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.hero-btn:active {
+  transform: scale(0.96);
+}
+
+.hero-btn-primary {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-dark));
+  color: var(--color-text-white);
+  box-shadow: var(--shadow-primary);
+}
+
+.hero-btn-outline {
+  background: transparent;
+  color: var(--color-primary-light);
+  border: 2rpx solid var(--color-primary);
+}
+
+/* ===== 快捷功能 ===== */
+.quick-actions {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 44rpx;
+  position: relative;
+  z-index: 1;
+}
+
+.quick-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.quick-icon-wrap {
+  width: 100rpx;
+  height: 100rpx;
+  border-radius: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s, box-shadow 0.2s;
+  box-shadow: var(--shadow-card);
+  border: 1.5rpx solid var(--color-glass-border);
+  position: relative;
+  overflow: hidden;
+}
+
+/* 图标文字在渐变色上反白显示 */
+.quick-icon-wrap::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 24rpx;
+  background: var(--color-glass-bg);
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.quick-item:active .quick-icon-wrap {
+  transform: scale(0.9);
+}
+
+.quick-icon {
+  font-size: 40rpx;
+}
+
+.quick-label {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+/* ===== Section ===== */
+.section {
+  margin-bottom: 44rpx;
+}
+
+.section-title-bar {
+  margin-bottom: 24rpx;
+}
+
+.go-link {
+  color: var(--color-primary-light);
+  font-weight: 500;
+  padding: 8rpx 16rpx;
+  border-radius: var(--radius-round);
+  transition: background 0.2s;
+}
+.go-link:active {
+  background: var(--color-primary-subtle);
+}
+
+/* ===== 引擎横向滚动 ===== */
+.engine-scroll {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.engine-scroll-inner {
+  display: inline-flex;
+  gap: 16rpx;
+}
+
+.engine-mini-card {
+  width: 260rpx;
+  padding: 24rpx;
+  background: var(--color-glass-bg);
+  backdrop-filter: blur(16rpx);
+  -webkit-backdrop-filter: blur(16rpx);
+  border-radius: var(--radius-md);
+  border: 1rpx solid var(--color-glass-border);
+  flex-shrink: 0;
+  transition: transform 0.2s;
+}
+
+.engine-mini-card:active {
+  transform: scale(0.96);
+}
+
+.engine-mini-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8rpx;
+}
+
+.engine-mini-name {
+  font-size: var(--font-md);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.engine-mini-badge {
+  color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  padding: 4rpx 14rpx;
+  border-radius: var(--radius-round);
+}
+
+.engine-mini-desc {
+  line-height: 1.4;
+  white-space: normal;
+}
+
+/* ===== 网格模型列表 ===== */
+.model-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx;
+}
+
+/* ===== 骨架屏 ===== */
+.skeleton-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx;
+}
+
+.skeleton-item {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-bg-card);
+}
+
+.skeleton-img {
+  height: 240rpx;
+  border-radius: 0;
+}
+
+.skeleton-line {
+  height: 24rpx;
+  margin: 12rpx 16rpx;
+}
+
+.skeleton-title {
+  width: 60%;
+  margin-top: 16rpx;
+}
+
+.skeleton-sub {
+  width: 40%;
+  margin-bottom: 16rpx;
+}
+
+/* ===== 加载态 ===== */
+.loading-state {
+  padding: 80rpx 0;
+}

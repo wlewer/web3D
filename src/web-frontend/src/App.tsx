@@ -1,7 +1,7 @@
 // 应用入口
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { HomePage, GalleryPage, AuthPage, UploadPage, BookViewerPage, BookGalleryPage } from './pages';
+import { HomePage, GalleryPage, AuthPage, UploadPage, BookViewerPage, BookGalleryPage, SuperSplatGalleryPage } from './pages';
 import { Week2ComponentsTest } from './pages/Test';
 import { Workshop3D } from './pages/Workshop3D';
 import { SparkEditor } from './pages/Editor/SparkEditor';
@@ -19,16 +19,19 @@ const LazyEditorApp = lazy(() =>
   import('./editor/EditorApp').then((mod) => ({ default: mod.EditorApp })),
 );
 
+// ★ Showcase 双引擎渲染 - 懒加载（独立分包，不影响首屏体积）
+const LazyShowcasePage = lazy(() =>
+  import('./showcase/pages/ShowcasePage').then((mod) => ({ default: mod.ShowcasePage })),
+);
+
 // 语言切换组件
 function LanguageSwitcher() {
-  const { language, toggleLanguage, languages } = useLanguage();
-  
-  const currentLang = languages[language];
+  const { language, toggleLanguage } = useLanguage();
+  const isZh = language === 'zh-CN';
   
   return (
-    <button className="language-switcher" onClick={toggleLanguage}>
-      <span className="language-flag">{currentLang.flag}</span>
-      <span className="language-name">{currentLang.name}</span>
+    <button className="language-switcher" onClick={toggleLanguage} title={isZh ? 'Switch to English' : '切换到中文'}>
+      {isZh ? '中文' : 'EN'}
     </button>
   );
 }
@@ -78,7 +81,8 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
         if (currentPage === 'home' && item.route === '/') return true;
         if (currentPage.startsWith('/')) return item.route === currentPage;
         const pageRouteMap: Record<string, string> = {
-          'home': '/', 'gallery': '/gallery', 'workshop': '/workshop',
+          'home': '/', 'gallery': '/gallery', 'supersplat-gallery': '/supersplat-gallery',
+          'workshop': '/workshop',
           'upload': '/upload', 'auth': '/auth', 'book': '/book',
           'book-gallery': '/book-gallery', 'spark-editor': '/editor/spark',
           'week2-components-test': '/test/week2-components-test',
@@ -92,19 +96,6 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
       <div className="app-nav-brand">
         <span className="app-nav-logo">🎨</span>
         <span className="app-nav-title">{t.app.name}</span>
-        <span className="app-nav-route">
-          {useDataDriven && currentNavItem
-            ? `${currentNavItem.route} ${getLabel(currentNavItem)}`
-            : currentPage === 'home' ? '/ Home' :
-           currentPage === 'gallery' ? '/ Gallery' :
-           currentPage === 'workshop' ? '/ Workshop' :
-           currentPage === 'upload' ? '/ Upload' :
-           currentPage === 'auth' ? '/ Auth' :
-           currentPage === 'book' ? '/ Book' :
-           currentPage === 'book-gallery' ? '/ Book Gallery' :
-           currentPage === 'spark-editor' ? '/ Editor' :
-           currentPage === 'week2-components-test' ? '/ Test' : ''}
-        </span>
       </div>
       <div className="app-nav-links">
         {/* 数据驱动模式 */}
@@ -129,6 +120,8 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
           <button className={`app-nav-link ${currentPage === 'upload' ? 'active' : ''}`} onClick={() => setCurrentPage('upload')}>{t.nav.upload}</button>
           <button className={`app-nav-link ${currentPage === 'workshop' ? 'active' : ''}`} onClick={() => setCurrentPage('workshop')}>🏭 {language === 'zh-CN' ? '3D车间' : '3D Workshop'}</button>
         </>)}
+        {/* ★ Showcase 入口始终可见，不依赖 navItems API */}
+        <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')} style={{background:'linear-gradient(135deg,rgba(96,165,250,0.15),rgba(167,139,250,0.15))',border:'1px solid rgba(96,165,250,0.2)',borderRadius:6,marginLeft:4}}>🎨 3D Showcase</button>
         {!user ? (
           useDataDriven ? null :
           <button className={`app-nav-link ${currentPage === 'auth' ? 'active' : ''}`} onClick={() => setCurrentPage('auth')}>{t.nav.login}</button>
@@ -162,6 +155,8 @@ function AppContent() {
     if (path === '/book') return 'book';
     if (path === '/book-gallery') return 'book-gallery';
     if (path === '/gallery') return 'gallery';
+    if (path === '/supersplat-gallery') return 'supersplat-gallery';
+    if (path === '/showcase') return 'showcase';
     if (path === '/workshop') return 'workshop';
     // 尝试从路径提取页面名
     const segments = path.split('/').filter(Boolean);
@@ -220,6 +215,10 @@ function AppContent() {
         actualPage = navMatch.page_component || page;
       }
     }
+    // 标准化：去除前导斜杠（currentPage 统一使用无斜杠格式）
+    if (actualPage.startsWith('/')) {
+      actualPage = actualPage.replace(/^\//, '');
+    }
 
     setCurrentPage(actualPage as typeof currentPage);
     
@@ -237,6 +236,8 @@ function AppContent() {
     const pathMap: Record<string, string> = {
       'home': '/',
       'gallery': '/gallery',
+      'showcase': '/showcase',
+      'supersplat-gallery': '/supersplat-gallery',
       'workshop': '/workshop',
       'week2-components-test': '/test/week2-components-test',
       'auth': '/auth',
@@ -255,7 +256,9 @@ function AppContent() {
       return item.route === currentPage;
     }
     const routeMap: Record<string, string> = {
-      'home': '/', 'gallery': '/gallery', 'workshop': '/workshop',
+      'home': '/', 'gallery': '/gallery', 'showcase': '/showcase',
+      'supersplat-gallery': '/supersplat-gallery',
+      'workshop': '/workshop',
       'upload': '/upload', 'auth': '/auth', 'book': '/book',
       'book-gallery': '/book-gallery', 'spark-editor': '/editor/spark',
       'week2-components-test': '/test/week2-components-test',
@@ -263,14 +266,23 @@ function AppContent() {
     return item.route === routeMap[currentPage];
   });
 
- // 页面渲染：page_component(安全模式) > template_id > API不可用时硬编码回退
+  // 页面渲染：page_component(安全模式) > template_id > API不可用时硬编码回退
   const renderPage = () => {
+    // supersplat-gallery 跳过组件加载层直接渲染
+    if (currentPage === 'supersplat-gallery') {
+      // ★ 从当前 navItem 提取 gallery_layout 传给页面
+      const galleryLayoutKey = (currentNavMenuItem?.config as any)?.gallery_layout;
+      return <SuperSplatGalleryPage layoutKey={galleryLayoutKey} />;
+    }
+
     // 安全模式：只要 nav_menu 有 page_component，优先使用 LegacyPage
     // 这样可以安全地在 admin 中绑定 template_id 而不会影响前端渲染
-    if (currentNavMenuItem?.page_component) {
+    // 现在传 navItem 下去，LegacyPage 会提取 config.gallery_layout
+    if (currentNavMenuItem?.page_component && currentNavMenuItem.page_component !== 'supersplat-gallery') {
       return (
         <LegacyPage
           pageComponent={currentNavMenuItem.page_component}
+          navItem={currentNavMenuItem}
           onNavigate={handlePageChange}
         />
       );
@@ -288,8 +300,9 @@ function AppContent() {
       return <TemplateRenderer templateId={currentNavMenuItem.template_id} context={context} />;
     }
 
-    // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"
-    if (navItems && navItems.length > 0 && !currentNavMenuItem) {
+    // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'book-gallery', 'workshop', 'spark-editor', 'week2-components-test'];
+    if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
           <h2 style={{ color: 'rgba(255,255,255,0.6)' }}>页面未找到</h2>
@@ -301,9 +314,15 @@ function AppContent() {
     // 兜底安全网：仅当 navItems API 不可用时使用硬编码组件回退
     return (<>
       {currentPage === 'home' && <HomePage onNavigate={handlePageChange} />}
+      {currentPage === 'showcase' && (
+        <Suspense fallback={<div className="showcase-loading">Loading Showcase...</div>}>
+          <LazyShowcasePage />
+        </Suspense>
+      )}
       {currentPage === 'spark-editor' && <SparkEditor />}
       {currentPage === 'workshop' && <Workshop3D />}
       {currentPage === 'gallery' && <GalleryPage />}
+      {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
       {currentPage === 'auth' && <AuthPage onSuccess={() => handlePageChange('home')} />}
       {currentPage === 'upload' && <UploadPage />}

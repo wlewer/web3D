@@ -44,6 +44,8 @@ class ModelFormat(str, Enum):
     SPLAT = "splat"
     STL = "stl"
     SPZ = "spz"
+    SOG = "sog"
+    COMPRESSED_PLY = "compressed.ply"
 
 
 class ModelBase(BaseModel):
@@ -64,9 +66,8 @@ class ModelBase(BaseModel):
     show_in_gallery: bool = False
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
-
-    class Config:
-        protected_namespaces = ()
+    stream_url: Optional[str] = None  # 流式渲染URL
+    camera_params: Optional[str] = None  # 保存的相机参数JSON
 
 
 class ModelCreate(ModelBase):
@@ -74,6 +75,7 @@ class ModelCreate(ModelBase):
     file_size: int = Field(..., gt=0)
     polygon_count: Optional[int] = None
     texture_count: Optional[int] = None
+    stream_url: Optional[str] = None
 
 
 class ModelUpdate(BaseModel):
@@ -94,6 +96,8 @@ class ModelUpdate(BaseModel):
     show_in_gallery: Optional[bool] = None
     sort_order: Optional[int] = None
     model_url_fallback: Optional[str] = None
+    stream_url: Optional[str] = None
+    camera_params: Optional[str] = None
 
 
 class ModelReviewRequest(BaseModel):
@@ -115,6 +119,9 @@ class ModelResponse(ModelBase):
     rejection_reason: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    # 社交统计
+    likes_count: int = 0
+    views_count: int = 0
     # 首页展示字段（响应中返回）
     display_name: Optional[str] = None
     icon: Optional[str] = None
@@ -123,6 +130,8 @@ class ModelResponse(ModelBase):
     show_in_gallery: bool = False
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
+
+    has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
 
     class Config:
         from_attributes = True

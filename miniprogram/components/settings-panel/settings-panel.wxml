@@ -1,0 +1,79 @@
+<view class="settings-overlay {{show ? 'show' : ''}}" bindtap="close">
+  <!-- 幕布动画 -->
+  <view class="curtain-left" style="width: {{curtainLeft}}"></view>
+  <view class="curtain-right" style="width: {{curtainRight}}"></view>
+
+  <!-- 面板主体 -->
+  <view class="settings-panel {{show ? 'show' : ''}}" catchtap="noop">
+    <!-- 手柄条 -->
+    <view class="panel-handle">
+      <view class="handle-bar"></view>
+    </view>
+
+    <!-- 标题栏 -->
+    <view class="panel-header">
+      <text class="panel-title">{{currentLang === 'zh' ? '主题与语言' : 'Theme & Language'}}</text>
+      <view class="panel-close" bindtap="close">
+        <text class="close-icon">✕</text>
+      </view>
+    </view>
+
+    <!-- 主题切换区域 -->
+    <view class="section-block">
+      <view class="section-label-row">
+        <text class="section-icon">🎨</text>
+        <text class="section-label">{{currentLang === 'zh' ? '主题切换' : 'Theme'}}</text>
+      </view>
+      <view class="theme-grid">
+        <view
+          class="theme-item {{currentTheme === item.id ? 'active' : ''}}"
+          wx:for="{{themes}}"
+          wx:key="id"
+          data-theme="{{item.id}}"
+          bindtap="onThemeSelect"
+        >
+          <view class="theme-preview" style="background: linear-gradient(135deg, {{item.color}}20, {{item.color}}60); border-color: {{item.color}}">
+            <!-- 选中指示器 -->
+            <view class="theme-check" wx:if="{{currentTheme === item.id}}">
+              <text class="check-mark">✓</text>
+            </view>
+          </view>
+          <text class="theme-name">{{item.label}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 分隔线 -->
+    <view class="divider"></view>
+
+    <!-- 语言切换区域 -->
+    <view class="section-block">
+      <view class="section-label-row">
+        <text class="section-icon">🌐</text>
+        <text class="section-label">{{currentLang === 'zh' ? '语言设置' : 'Language'}}</text>
+      </view>
+      <view class="lang-list">
+        <view
+          class="lang-item {{currentLang === item.code ? 'active' : ''}}"
+          wx:for="{{languages}}"
+          wx:key="code"
+          data-lang="{{item.code}}"
+          bindtap="onLangSelect"
+        >
+          <view class="lang-left">
+            <text class="lang-native">{{item.native}}</text>
+            <text class="lang-label">{{item.label}}</text>
+          </view>
+          <view class="lang-check-wrap" wx:if="{{currentLang === item.code}}">
+            <text class="lang-check">✓</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 提示文字 -->
+    <view class="hint-row">
+      <text class="hint-text">{{currentLang === 'zh' ? '部分页面需重新进入生效' : 'Some pages may need relaunching'}}</text>
+    </view>
+  </view>
+</view>

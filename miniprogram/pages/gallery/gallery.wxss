@@ -1,0 +1,184 @@
+.page-gallery {
+  background: var(--color-bg-primary);
+  padding-bottom: 120rpx;
+}
+
+/* ===== 搜索栏 ===== */
+.search-bar {
+  margin-bottom: 20rpx;
+}
+
+.search-bar.glass-card.no-pad {
+  padding: 0;
+  background: var(--color-glass-bg);
+  backdrop-filter: blur(16rpx);
+  -webkit-backdrop-filter: blur(16rpx);
+}
+
+.search-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 20rpx 24rpx;
+}
+
+.search-icon {
+  font-size: 32rpx;
+  flex-shrink: 0;
+}
+
+.search-input {
+  flex: 1;
+  font-size: var(--font-md);
+  color: var(--color-text-primary);
+  background: transparent;
+  border: none;
+  outline: none;
+  height: 48rpx;
+}
+
+.search-clear {
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 50%;
+  background: var(--color-bg-card-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.clear-icon {
+  font-size: 24rpx;
+  color: var(--color-text-muted);
+}
+
+/* ===== 分类滚动 ===== */
+.category-scroll {
+  width: 100%;
+  margin-bottom: 20rpx;
+}
+
+.category-list {
+  display: inline-flex;
+  gap: 12rpx;
+  padding: 4rpx 0;
+}
+
+.category-item {
+  padding: 12rpx 28rpx;
+  border-radius: var(--radius-round);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
+  font-size: var(--font-sm);
+  border: 1rpx solid var(--color-border);
+  white-space: nowrap;
+  transition: all 0.2s;
+}
+
+.category-item.active {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+  border-color: var(--color-primary);
+  font-weight: 600;
+}
+
+.category-item:active {
+  transform: scale(0.95);
+}
+
+/* ===== 排序栏 ===== */
+.sort-bar {
+  margin-bottom: 20rpx;
+}
+
+.sort-options {
+  display: flex;
+  gap: 8rpx;
+}
+
+.sort-option {
+  padding: 8rpx 20rpx;
+  border-radius: var(--radius-round);
+  color: var(--color-text-muted);
+  background: var(--color-bg-card);
+  border: 1rpx solid transparent;
+  transition: all 0.2s;
+}
+
+.sort-option.active {
+  color: var(--color-primary-light);
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary);
+  font-weight: 500;
+}
+
+/* ===== 布局切换按钮 ===== */
+.layout-toggle {
+  width: 60rpx;
+  height: 56rpx;
+  border-radius: var(--radius-round);
+  background: var(--color-bg-card);
+  border: 1rpx solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 30rpx;
+  color: var(--color-text-muted);
+  margin-left: 8rpx;
+  transition: all 0.2s;
+}
+.layout-toggle:active {
+  background: var(--color-bg-card-hover);
+  transform: scale(0.92);
+}
+
+/* ===== 双模式布局容器 ===== */
+.models-wrap { width: 100%; }
+
+.models-inner { display: flex; gap: 20rpx; }
+
+/* 两列 */
+.models-inner.mode-1 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx;
+}
+
+/* 单列大图 */
+.models-inner.mode-2 {
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+}
+
+.m-item {
+  animation: fadeIn 0.3s ease forwards;
+}
+
+/* ===== 加载更多 ===== */
+.load-more {
+  padding: 40rpx 0;
+}
+
+.pulse-text {
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+/* ===== 骨架屏 ===== */
+.skeleton-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx;
+  width: 100%;
+}
+
+.skeleton-card {
+  height: 420rpx;
+  border-radius: var(--radius-md);
+}
+
+/* ===== 加载状态 ===== */
+.loading-first {
+  min-height: 60vh;
+}

@@ -1,0 +1,8 @@
+{
+  "usingComponents": {
+    "settings-panel": "../../components/settings-panel/settings-panel"
+  },
+  "navigationBarTitleText": "我的",
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "dark"
+}

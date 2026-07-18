@@ -1,0 +1,103 @@
+page {
+  background: var(--color-bg-primary);
+}
+
+.detail-page {
+  background: var(--color-bg-primary);
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* 加载状态 */
+.loading-state {
+  min-height: 100vh;
+  background: var(--color-bg-primary);
+}
+
+.load-spinner-wrap {
+  position: relative;
+  width: 160rpx;
+  height: 160rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 32rpx;
+}
+
+.load-spinner-ring {
+  position: absolute;
+  width: 160rpx;
+  height: 160rpx;
+  border-radius: 50%;
+  border: 4rpx solid transparent;
+  border-top-color: var(--color-primary);
+  border-right-color: var(--color-accent);
+  animation: spin 1.2s cubic-bezier(0.6, 0, 0.4, 1) infinite;
+}
+
+.load-spinner-inner {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  background: var(--color-bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-glow);
+}
+
+.spinner-icon {
+  font-size: 56rpx;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.load-text {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.load-desc {
+  opacity: 0.5;
+}
+
+/* 错误状态 */
+.error-state {
+  min-height: 100vh;
+  background: var(--color-bg-primary);
+}
+
+.error-icon-wrap {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  background: var(--color-bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.error-icon-lg {
+  font-size: 56rpx;
+}
+
+.error-text {
+  color: var(--color-text-muted);
+}
+
+.retry-btn {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-dark));
+  color: var(--color-text-white);
+  border: none;
+  border-radius: var(--radius-round);
+  font-size: var(--font-md);
+  font-weight: 600;
+  padding: 20rpx 48rpx;
+}
+.retry-btn:active {
+  opacity: 0.85;
+  transform: scale(0.97);
+}

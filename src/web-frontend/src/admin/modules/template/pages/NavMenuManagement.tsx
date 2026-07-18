@@ -7,13 +7,32 @@ import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
   Button, Space, Tag, Switch, Input, InputNumber, message,
   Popconfirm, Card, Tooltip, Select, Form, Drawer, Modal,
+  Row, Col,
   type TableColumnsType,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined,
   MenuOutlined,
 } from '@ant-design/icons';
-import { axiosInstance } from '@/admin/core/providers';
+import { fetchGalleryLayouts, type LayoutConfig } from '@/pages/Gallery/gallery.api';
+
+// ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
+const API_BASE = '/api/v1';
+async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+  const token = localStorage.getItem('access_token');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const fullUrl = `${API_BASE}${url}`;
+  const res = await fetch(fullUrl, { ...options, headers: { ...headers, ...((options?.headers as Record<string, string>) || {}) } });
+  if (!res.ok) {
+    // 尝试读取响应体中的 detail
+    let detail = `${res.status} ${res.statusText}`;
+    try { const body = await res.json(); if (body?.detail) detail = body.detail; } catch {}
+    console.error(`[apiFetch] ${options?.method || 'GET'} ${fullUrl} → ${res.status}`, detail);
+    throw new Error(detail);
+  }
+  return res.json();
+}
 
 // ===== 类型 =====
 
@@ -42,6 +61,7 @@ interface TemplateOption {
 const PAGE_COMPONENT_OPTIONS = [
   { value: 'home', label: '首页 (HomePage)' },
   { value: 'gallery', label: '画廊 (GalleryPage)' },
+  { value: 'supersplat-gallery', label: '官网模型 (SuperSplatGalleryPage)' },
   { value: 'workshop', label: '3D车间 (Workshop3D)' },
   { value: 'auth', label: '登录 (AuthPage)' },
   { value: 'upload', label: '上传 (UploadPage)' },
@@ -60,14 +80,15 @@ export const NavMenuManagement: React.FC = () => {
   const [templateSelectOpen, setTemplateSelectOpen] = useState(false);
   const [pendingSwitchMenu, setPendingSwitchMenu] = useState<NavMenuItem | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [galleryLayoutOptions, setGalleryLayoutOptions] = useState<Array<{ key: string; name: string }>>([]);
   const [form] = Form.useForm();
 
   // 获取列表
   const fetchMenus = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await axiosInstance.get('nav-menus/flat', { params: { include_hidden: true } });
-      setMenus(resp.data.data || []);
+      const resp = await apiFetch<{ data: NavMenuItem[] }>('/nav-menus/flat', { method: 'GET' } as any);
+      setMenus(resp.data || []);
     } catch (err: any) {
       message.error('获取菜单列表失败: ' + (err?.message || ''));
     } finally {
@@ -78,14 +99,30 @@ export const NavMenuManagement: React.FC = () => {
   // 获取模板选项
   const fetchTemplates = useCallback(async () => {
     try {
-      const resp = await axiosInstance.get('website-templates', { params: { status: 'published', page_size: 100 } });
-      setTemplates((resp.data.data || []).map((t: any) => ({ id: t.id, name: t.name })));
+      const resp = await apiFetch<{ data: any[] }>('/website-templates?status=published&page_size=100');
+      setTemplates((resp.data || []).map((t: any) => ({ id: t.id, name: t.name })));
     } catch {
       // 静默失败
     }
   }, []);
 
-  useEffect(() => { fetchMenus(); fetchTemplates(); }, [fetchMenus, fetchTemplates]);
+  useEffect(() => { fetchMenus(); fetchTemplates(); fetchGalleryLayoutOptions(); }, [fetchMenus, fetchTemplates]);
+
+  // 获取 Gallery 布局选项
+  const fetchGalleryLayoutOptions = useCallback(async () => {
+    try {
+      const res = await fetchGalleryLayouts();
+      if (res?.value?.layouts) {
+        const options = Object.entries(res.value.layouts).map(([key, cfg]: [string, LayoutConfig]) => ({
+          key,
+          name: cfg.name,
+        }));
+        setGalleryLayoutOptions(options);
+      }
+    } catch {
+      console.debug('Gallery layouts API 不可用');
+    }
+  }, []);
 
   // 打开编辑抽屉
   const openEdit = (menu: NavMenuItem | null) => {
@@ -102,6 +139,7 @@ export const NavMenuManagement: React.FC = () => {
         sort_order: menu.sort_order,
         is_visible: menu.is_visible,
         auth_required: menu.auth_required,
+        gallery_layout: (menu.config as any)?.gallery_layout || undefined,
       });
     } else {
       form.resetFields();
@@ -114,7 +152,7 @@ export const NavMenuManagement: React.FC = () => {
   const handleSave = async () => {
     try {
       const values = await form.validateFields();
-      const payload = {
+      const payload: Record<string, any> = {
         label: { zh: values.label_zh, en: values.label_en },
         icon: values.icon || null,
         route: values.route,
@@ -126,18 +164,39 @@ export const NavMenuManagement: React.FC = () => {
         auth_required: values.auth_required,
       };
 
+      // 处理 gallery_layout → config 字段
+      if (values.gallery_layout) {
+        // 选了布局 → 写入 config
+        payload.config = { gallery_layout: values.gallery_layout };
+      } else if (editingMenu) {
+        // 编辑模式且清空了布局 → 从 config 中移除 gallery_layout
+        const existingConfig = editingMenu.config as Record<string, any> | null;
+        if (existingConfig && 'gallery_layout' in existingConfig) {
+          const { gallery_layout: _, ...rest } = existingConfig;
+          payload.config = Object.keys(rest).length > 0 ? rest : {};
+        }
+        // 如果原本就没 gallery_layout，不发送 config 字段
+      }
+      // 新增菜单且没选布局 → 不发送 config 字段（后端用默认值 {}）
+
       if (editingMenu) {
-        await axiosInstance.put(`nav-menus/${editingMenu.id}`, payload);
+        const url = `/nav-menus/${editingMenu.id}`;
+        console.log('[NavMenu Save] PUT', url, JSON.stringify(payload));
+        await apiFetch(url, { method: 'PUT', body: JSON.stringify(payload) } as any);
         message.success('菜单已更新');
       } else {
-        await axiosInstance.post('nav-menus', payload);
+        console.log('[NavMenu Save] POST /nav-menus', JSON.stringify(payload));
+        await apiFetch('/nav-menus', { method: 'POST', body: JSON.stringify(payload) } as any);
         message.success('菜单已创建');
       }
       setDrawerOpen(false);
       fetchMenus();
     } catch (err: any) {
       if (err?.errorFields) return; // 表单验证错误
-      message.error('保存失败: ' + (err?.message || ''));
+      console.error('[NavMenu Save Error]', err);
+      // 尝试从响应体中读取详细错误
+      const detail = err?.response?.detail || err?.message || '未知错误';
+      message.error('保存失败: ' + detail);
     }
   };
 
@@ -146,7 +205,7 @@ export const NavMenuManagement: React.FC = () => {
     // 如果已有 template_id，直接切换
     if (menu.template_id) {
       try {
-        await axiosInstance.put(`nav-menus/${menu.id}`, { page_component: null });
+        await apiFetch(`/nav-menus/${menu.id}`, { method: 'PUT', body: JSON.stringify({ page_component: null }) } as any);
         message.success(`「${menu.label?.zh || menu.route}」已切换到模板模式`);
         fetchMenus();
       } catch (err: any) {
@@ -167,10 +226,10 @@ export const NavMenuManagement: React.FC = () => {
       return;
     }
     try {
-      await axiosInstance.put(`nav-menus/${pendingSwitchMenu.id}`, {
-        template_id: selectedTemplateId,
-        page_component: null,
-      });
+      await apiFetch(`/nav-menus/${pendingSwitchMenu.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ template_id: selectedTemplateId, page_component: null }),
+      } as any);
       message.success(`「${pendingSwitchMenu.label?.zh || pendingSwitchMenu.route}」已切换到模板模式`);
       setTemplateSelectOpen(false);
       setPendingSwitchMenu(null);
@@ -183,7 +242,7 @@ export const NavMenuManagement: React.FC = () => {
   // 删除
   const handleDelete = async (id: string) => {
     try {
-      await axiosInstance.delete(`nav-menus/${id}`);
+      await apiFetch(`/nav-menus/${id}`, { method: 'DELETE' } as any);
       message.success('菜单已删除');
       fetchMenus();
     } catch (err: any) {
@@ -194,7 +253,7 @@ export const NavMenuManagement: React.FC = () => {
   // 切换可见性
   const toggleVisibility = async (menu: NavMenuItem) => {
     try {
-      await axiosInstance.put(`nav-menus/${menu.id}`, { is_visible: !menu.is_visible });
+      await apiFetch(`/nav-menus/${menu.id}`, { method: 'PUT', body: JSON.stringify({ is_visible: !menu.is_visible }) } as any);
       message.success(`菜单已${menu.is_visible ? '隐藏' : '显示'}`);
       fetchMenus();
     } catch (err: any) {
@@ -325,50 +384,102 @@ export const NavMenuManagement: React.FC = () => {
         title={editingMenu ? '编辑导航菜单' : '新增导航菜单'}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        width={500}
+        width={560}
         extra={
           <Button type="primary" onClick={handleSave}>保存</Button>
         }
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="label_zh" label="中文名称" rules={[{ required: true, message: '请输入中文名称' }]}>
-            <Input placeholder="如：画廊" />
-          </Form.Item>
-          <Form.Item name="label_en" label="英文名称" rules={[{ required: true, message: '请输入英文名称' }]}>
-            <Input placeholder="如：Gallery" />
-          </Form.Item>
-          <Form.Item name="icon" label="图标" tooltip="支持 emoji，如 🏭">
-            <Input placeholder="如：🏭" maxLength={10} />
-          </Form.Item>
-          <Form.Item name="route" label="路由路径" rules={[{ required: true, message: '请输入路由' }]}>
-            <Input placeholder="如：/gallery" />
-          </Form.Item>
-          <Form.Item name="page_title" label="页面标题">
-            <Input placeholder="浏览器标签页标题" />
-          </Form.Item>
-          <Form.Item name="template_id" label="绑定模板" tooltip="绑定后使用模板渲染模式">
+        <Form form={form} layout="vertical" size="small">
+          {/* Row 1: 中文名称 + 英文名称 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="label_zh" label="中文名称" rules={[{ required: true, message: '请输入中文名称' }]}>
+                <Input placeholder="如：画廊" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="label_en" label="英文名称" rules={[{ required: true, message: '请输入英文名称' }]}>
+                <Input placeholder="如：Gallery" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* Row 2: 图标 + 排序 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="icon" label="图标" tooltip="支持 emoji，如 🏭">
+                <Input placeholder="如：🏭" maxLength={10} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="sort_order" label="排序" tooltip="数字越小越靠前">
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* Row 3: 路由路径 + 页面标题 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="route" label="路由路径" rules={[{ required: true, message: '请输入路由' }]}>
+                <Input placeholder="如：/gallery" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="page_title" label="页面标题">
+                <Input placeholder="浏览器标签页标题" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* Row 4: 绑定模板 + 遗留页面组件 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="template_id" label="绑定模板" tooltip="绑定后使用模板渲染模式">
+                <Select
+                  allowClear
+                  placeholder="留空 = 使用遗留组件模式"
+                  options={templates.map(t => ({ value: t.id, label: t.name }))}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="page_component" label="遗留页面组件" tooltip="未绑定模板时生效">
+                <Select
+                  allowClear
+                  placeholder="选择已有页面组件"
+                  options={PAGE_COMPONENT_OPTIONS}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* Row 5: Gallery 布局 */}
+          <Form.Item
+            name="gallery_layout"
+            label="Gallery 布局"
+            tooltip="仅对画廊类页面生效（gallery / supersplat-gallery / book-gallery）。选中的布局 key 存储在 config.gallery_layout"
+          >
             <Select
               allowClear
-              placeholder="留空 = 使用遗留组件模式"
-              options={templates.map(t => ({ value: t.id, label: t.name }))}
+              placeholder="默认：使用全局画廊布局"
+              options={galleryLayoutOptions.map(o => ({ value: o.key, label: `${o.name} (${o.key})` }))}
             />
           </Form.Item>
-          <Form.Item name="page_component" label="遗留页面组件" tooltip="未绑定模板时生效">
-            <Select
-              allowClear
-              placeholder="选择已有页面组件"
-              options={PAGE_COMPONENT_OPTIONS}
-            />
-          </Form.Item>
-          <Form.Item name="sort_order" label="排序" tooltip="数字越小越靠前">
-            <InputNumber min={0} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item name="is_visible" label="可见" valuePropName="checked">
-            <Switch />
-          </Form.Item>
-          <Form.Item name="auth_required" label="需要登录" valuePropName="checked">
-            <Switch />
-          </Form.Item>
+
+          {/* Row 6: 可见 + 需要登录 */}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="is_visible" label="可见" valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="auth_required" label="需要登录" valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Col>
+          </Row>
         </Form>
       </Drawer>
 

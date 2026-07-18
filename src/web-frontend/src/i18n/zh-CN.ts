@@ -34,6 +34,30 @@ export const zhCN = {
     learnMore: '了解更多',
   },
 
+  // SuperSplat 画廊
+  supersplatGallery: {
+    title: '3D 模型画廊',
+    search: '搜索...',
+    all: '全部',
+    newest: '最新',
+    oldest: '最早',
+    name: '名称',
+    size: '大小',
+    noCategories: '暂无分类',
+    loading: '加载中...',
+    noModels: '没有找到模型',
+    prev: '上一页',
+    next: '下一页',
+    view: '浏览',
+    like: '点赞',
+    today: '今天',
+    yesterday: '昨天',
+    daysAgo: '{{days}}天前',
+    weeksAgo: '{{weeks}}周前',
+    monthsAgo: '{{months}}个月前',
+    yearsAgo: '{{years}}年前',
+  },
+
   // 画廊
   gallery: {
     title: '3D 模型画廊',

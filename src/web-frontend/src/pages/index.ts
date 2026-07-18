@@ -5,3 +5,4 @@ export { AuthPage } from './Auth';
 export { UploadPage } from './Upload';
 export { BookViewerPage } from './BookViewer';
 export { BookGalleryPage } from './BookGallery';
+export { SuperSplatGalleryPage } from './SuperSplat';

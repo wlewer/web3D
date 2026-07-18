@@ -14,6 +14,8 @@ from app.config import settings
 from app.database import engine, Base
 from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
 from app.api.v1 import settings as settings_router
+from app.api.v1 import system as system_router
+from app.api.v1 import preview as preview_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
@@ -64,6 +66,12 @@ def create_application() -> FastAPI:
     application.include_router(website.template_router, prefix="/api/v1")
     application.include_router(website.component_router, prefix="/api/v1")
     application.include_router(website.public_router, prefix="/api/v1")
+    
+    # 模型预览数据（轻量点云，无认证）
+    application.include_router(preview_router.router, prefix="/api/v1", tags=["模型预览"])
+    
+    # 系统状态/连通性测试（无认证）
+    application.include_router(system_router.router, prefix="/api/v1/system", tags=["系统"])
     
     # 健康检查端点
     @application.get("/health")
@@ -120,8 +128,37 @@ def create_application() -> FastAPI:
     # 最后挂载静态文件到子路径（避免拦截API）
     static_dir = os.path.join(os.path.dirname(__file__), "..", "static")
     if os.path.exists(static_dir):
-        application.mount("/app", StaticFiles(directory=static_dir, html=True), name="static")
-        logger.info(f"Static files mounted from: {static_dir}")
+        # ★ v6: 自定义 StaticFiles 修正 3D 格式的 MIME（GLB/GLTF/SPZ/PLY/SPLAT）
+        from fastapi.staticfiles import StaticFiles
+        from starlette.responses import Response
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        import mimetypes
+
+        # 补全 mimetypes 表
+        mimetypes.add_type('model/gltf-binary', '.glb')
+        mimetypes.add_type('model/gltf+json', '.gltf')
+        mimetypes.add_type('application/octet-stream', '.spz')
+        mimetypes.add_type('application/octet-stream', '.ply')
+        mimetypes.add_type('application/octet-stream', '.splat')
+        mimetypes.add_type('application/octet-stream', '.sog')
+        mimetypes.add_type('application/octet-stream', '.ksplat')
+        mimetypes.add_type('model/obj', '.obj')
+        mimetypes.add_type('model/stl', '.stl')
+
+        class FixedMimeStaticFiles(StaticFiles):
+            """修正 3D 模型文件的 MIME（FastAPI 默认 StaticFiles 经常把未知扩展名当 text/plain）"""
+            def file_response(self, *args, **kwargs):
+                resp = super().file_response(*args, **kwargs)
+                # 从路径猜 mime
+                fp = str(args[0]) if args else kwargs.get('full_path', '')
+                if fp:
+                    mt, _ = mimetypes.guess_type(fp)
+                    if mt:
+                        resp.headers['content-type'] = mt
+                return resp
+
+        application.mount("/app", FixedMimeStaticFiles(directory=static_dir, html=True), name="static")
+        logger.info(f"Static files mounted from: {static_dir} (with fixed MIME for 3D formats)")
     else:
         # Docker 容器内路径
         static_dir_docker = "/app/static"
@@ -147,10 +184,20 @@ def create_application() -> FastAPI:
     models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "models")
     models_dir_abs = os.path.abspath(models_dir)
     if os.path.exists(models_dir_abs):
-        application.mount("/static-models", StaticFiles(directory=models_dir_abs), name="static-models")
-        logger.info(f"Static models mounted from: {models_dir_abs}")
+        # ★ v6: 复用 FixedMimeStaticFiles 修正 GLB/PLY/SPZ 等 3D 格式的 MIME
+        application.mount("/static-models", FixedMimeStaticFiles(directory=models_dir_abs), name="static-models")
+        logger.info(f"Static models mounted from: {models_dir_abs} (with fixed MIME)")
     else:
         logger.warning(f"Models directory not found: {models_dir_abs}")
+
+    # ========== 挂载降采样预览模型（注意不要用 /app/previews，会被 /app 静态文件挂载拦截）==========
+    previews_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "previews")
+    previews_dir_abs = os.path.abspath(previews_dir)
+    if os.path.exists(previews_dir_abs):
+        application.mount("/static/previews", StaticFiles(directory=previews_dir_abs), name="previews")
+        logger.info(f"Previews mounted from: {previews_dir_abs}")
+    else:
+        logger.warning(f"Previews directory not found: {previews_dir_abs}")
 
     # ========== 挂载 SuperSplat 下载模型静态文件 ==========
     # SuperSplat 模型存储在 D:\HBuilderProjects\web3D\models\supersplat\

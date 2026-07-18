@@ -1,8 +1,15 @@
 /**
  * 模型管理 - 模型列表页
+ *
+ * 功能：
+ * - 防抖搜索（多字段：名称/标签/描述）
+ * - 分类/状态/格式/流式渲染 多维度筛选
+ * - 服务端排序 + 客户端列自定义
+ * - 拖拽排序 + 批量操作
+ * - 流式渲染状态展示与服务端筛选
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Button,
   Space,
@@ -21,6 +28,9 @@ import {
   Modal,
   Upload,
   Alert,
+  Empty,
+  Typography,
+  Badge,
 } from 'antd';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
@@ -42,7 +52,12 @@ import { ModelPreviewModal } from '../components/ModelPreviewModal';
 
 const { Option } = Select;
 
-// 状态映射
+// ==================== 常量定义 ====================
+
+/** 防抖延迟（ms） */
+const SEARCH_DEBOUNCE_MS = 400;
+
+/** 状态映射 */
 const statusMap: Record<ModelStatus, { color: string; text: string }> = {
   pending: { color: 'gold', text: '待审核' },
   approved: { color: 'green', text: '已通过' },
@@ -51,7 +66,7 @@ const statusMap: Record<ModelStatus, { color: string; text: string }> = {
   disabled: { color: '#999', text: '已禁用' },
 };
 
-// 分类映射
+/** 分类映射 */
 const categoryMap: Record<ModelCategory, string> = {
   character: '角色',
   scene: '场景',
@@ -68,7 +83,7 @@ const categoryMap: Record<ModelCategory, string> = {
   other: '其他',
 };
 
-// 格式映射
+/** 格式映射 */
 const formatMap: Record<string, string> = {
   glb: 'GLB',
   gltf: 'GLTF',
@@ -80,7 +95,7 @@ const formatMap: Record<string, string> = {
   stl: 'STL',
 };
 
-// 格式对应的颜色
+/** 格式颜色 */
 const formatColors: Record<string, string> = {
   glb: '#1677ff',
   gltf: '#52c41a',
@@ -92,7 +107,65 @@ const formatColors: Record<string, string> = {
   stl: '#ff4d4f',
 };
 
-// 格式缩略图占位组件
+// ==================== 工具函数 ====================
+
+/** 自定义防抖 Hook */
+function useDebounce<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
+/** 格式化文件大小 */
+function formatFileSize(bytes: number): string {
+  if (!bytes && bytes !== 0) return '-';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** 格式化时间 */
+function formatDate(date: string): string {
+  if (!date) return '-';
+  try {
+    const d = new Date(date);
+    if (isNaN(d.getTime())) return date;
+    return d.toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return date;
+  }
+}
+
+/** 可读的文件路径 */
+function formatModelPath(url: string): string {
+  if (!url) return '-';
+  let displayPath = url;
+  const httpIdx = displayPath.indexOf('//');
+  if (httpIdx !== -1) {
+    displayPath = displayPath.substring(httpIdx + 2);
+    const slashIdx = displayPath.indexOf('/');
+    if (slashIdx !== -1) displayPath = displayPath.substring(slashIdx);
+  }
+  const genPrefix = '/generation-models/';
+  if (displayPath.startsWith(genPrefix)) {
+    displayPath = '<生成目录>' + displayPath.substring(genPrefix.length - 1);
+  }
+  return displayPath;
+}
+
+// ==================== 子组件 ====================
+
+/** 格式缩略图占位 */
 const FormatPlaceholder: React.FC<{ format: string; fileSize: number }> = ({ format, fileSize }) => {
   const fmt = (format || 'glb').toLowerCase();
   const color = formatColors[fmt] || '#1677ff';
@@ -121,25 +194,45 @@ const FormatPlaceholder: React.FC<{ format: string; fileSize: number }> = ({ for
       }}
     >
       <span style={{ fontSize: 13, lineHeight: 1.2 }}>{label}</span>
-      {sizeText && <span style={{ fontSize: 9, fontWeight: 400, opacity: 0.7, marginTop: 2 }}>{sizeText}</span>}
+      {sizeText && (
+        <span style={{ fontSize: 9, fontWeight: 400, opacity: 0.7, marginTop: 2 }}>
+          {sizeText}
+        </span>
+      )}
     </div>
   );
 };
 
+// ==================== 主组件 ====================
+
 export const ModelList: React.FC = () => {
-  // const translate = useTranslate();  // 暂未使用，保留以便将来扩展
-  // const navigate = useNavigate();  // 暂未使用，保留以便将来扩展
-  const [searchText, setSearchText] = useState('');
+  // ----- 搜索 & 筛选（防抖） -----
+  const [searchInput, setSearchInput] = useState('');
+  const searchText = useDebounce(searchInput, SEARCH_DEBOUNCE_MS);
+  const [searchMode, setSearchMode] = useState<'name' | 'multi'>('name');
   const [categoryFilter, setCategoryFilter] = useState<ModelCategory | undefined>();
   const [statusFilter, setStatusFilter] = useState<ModelStatus | undefined>();
-  const [previewVisible, setPreviewVisible] = useState(false);
-  const [previewModel, setPreviewModel] = useState<IModel | null>(null);
-  const [statsData, setStatsData] = useState<any>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [formatFilter, setFormatFilter] = useState<string | undefined>();
+  const [streamingFilter, setStreamingFilter] = useState<boolean | undefined>();
+  const [hasActiveFilter, setHasActiveFilter] = useState(false);
+
+  // ----- 排序 -----
+  const [sortField, setSortField] = useState<string>('createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+
+  // ----- 分页 -----
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  // 上传状态
+  // ----- 预览 -----
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const [previewModel, setPreviewModel] = useState<IModel | null>(null);
+
+  // ----- 统计 -----
+  const [statsData, setStatsData] = useState<any>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  // ----- 上传 -----
   const [uploadModalVisible, setUploadModalVisible] = useState(false);
   const [uploadCategory, setUploadCategory] = useState<string>('other');
   const [uploadFileList, setUploadFileList] = useState<any[]>([]);
@@ -150,7 +243,7 @@ export const ModelList: React.FC = () => {
   const [uploadShowOnHomepage, setUploadShowOnHomepage] = useState(false);
   const [uploadSortOrder, setUploadSortOrder] = useState(0);
 
-  // 编辑状态
+  // ----- 编辑 -----
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editingModel, setEditingModel] = useState<IModel | null>(null);
   const [editCategory, setEditCategory] = useState<ModelCategory>('other');
@@ -161,42 +254,71 @@ export const ModelList: React.FC = () => {
   const [editColorHex, setEditColorHex] = useState('');
   const [editSortOrder, setEditSortOrder] = useState(0);
 
-  // 文件替换状态
+  // ----- 文件替换 -----
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replacingModelId = useRef<string | null>(null);
   const [replacing, setReplacing] = useState(false);
 
-  // 批量操作状态
+  // ----- 批量操作 -----
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [batchCategoryModalVisible, setBatchCategoryModalVisible] = useState(false);
   const [batchCategory, setBatchCategory] = useState<ModelCategory>('other');
 
-  // 拖拽排序状态
+  // ----- 拖拽排序 -----
   const [dragIndex, setDragIndex] = useState<number>(-1);
   const [reordering, setReordering] = useState(false);
 
-  // 模型数据状态
+  // ----- 数据 -----
   const [data, setData] = useState<IModel[]>([]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const fetchIdRef = useRef(0);
 
-  // 获取列表数据（使用直接的axios调用，与NavMenuManagement一致）
-  const fetchData = React.useCallback(async () => {
+  // ----- 检测是否有活跃筛选 -----
+  useEffect(() => {
+    setHasActiveFilter(!!(searchInput || categoryFilter || statusFilter || formatFilter || streamingFilter !== undefined));
+  }, [searchInput, categoryFilter, statusFilter, formatFilter, streamingFilter]);
+
+  // ----- 获取列表数据 -----
+  const fetchData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
+    const fetchId = ++fetchIdRef.current;
+
     try {
-      const params: Record<string, any> = { page: current, page_size: pageSize };
-      if (searchText) params.name = searchText;
+      const params: Record<string, any> = {
+        page: current,
+        page_size: pageSize,
+        sort_by: sortField,
+        sort_order: sortOrder,
+      };
+
+      // 防抖后的搜索文本
+      if (searchText) {
+        if (searchMode === 'name') {
+          params.name = searchText;
+        } else {
+          // 多字段搜索：名称 + 标签 + 描述
+          params.name = searchText;
+          params.tags = searchText;
+          params.description = searchText;
+        }
+      }
       if (categoryFilter) params.category = categoryFilter;
       if (statusFilter) params.status = statusFilter;
+      if (formatFilter) params.format = formatFilter;
+      if (streamingFilter !== undefined) params.has_streaming = streamingFilter; // ★ 后端 API 使用下划线式
+
       const res = await modelApi.getList(params);
+      // 确保只应用最新一次的请求结果
+      if (fetchId !== fetchIdRef.current) return;
       const body = res.data as any;
       setData(body.data || []);
       setTotal(body.total || 0);
     } catch (err: any) {
+      if (fetchId !== fetchIdRef.current) return;
       console.warn('获取模型列表失败:', err);
-      // 401 会由 axios 拦截器自动刷新，此处仅处理非401错误
       const status = err?.response?.status;
       if (status !== 401) {
         setLoadError(
@@ -207,28 +329,324 @@ export const ModelList: React.FC = () => {
         );
       }
     } finally {
-      setIsLoading(false);
+      if (fetchId === fetchIdRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [current, pageSize, searchText, categoryFilter, statusFilter]);
+  }, [current, pageSize, searchText, searchMode, categoryFilter, statusFilter, formatFilter, streamingFilter, sortField, sortOrder]);
 
+  // 搜索/筛选/排序/分页变化时自动请求
   useEffect(() => {
     fetchData();
   }, [fetchData]);
 
-  // 获取统计信息
+  // ----- 获取统计信息 -----
   useEffect(() => {
     modelApi.getStats()
       .then(res => setStatsData(res.data))
       .catch(err => console.warn('获取模型统计失败:', err));
   }, [refreshKey]);
 
-  const refetchData = () => {
+  // ----- 刷新（保持分页/筛选状态） -----
+  const refetchData = useCallback(() => {
     fetchData();
     setRefreshKey(k => k + 1);
+  }, [fetchData]);
+
+  // ==================== 事件处理 ====================
+
+  // 重置所有筛选
+  const handleResetFilters = useCallback(() => {
+    setSearchInput('');
+    setCategoryFilter(undefined);
+    setStatusFilter(undefined);
+    setFormatFilter(undefined);
+    setStreamingFilter(undefined);
+    setCurrent(1);
+    // fetchData 会由 useEffect 自动触发（依赖变化导致 useCallback 重建）
+  }, []);
+
+  // 预览模型
+  const handleView = (model: IModel) => {
+    setPreviewModel(model);
+    setPreviewVisible(true);
   };
 
-  // 表格列
-  const columns: any = [
+  const handleClosePreview = () => {
+    setPreviewVisible(false);
+    setPreviewModel(null);
+  };
+
+  // 审核
+  const handleReview = async (id: string, status: 'approved' | 'rejected') => {
+    try {
+      await modelApi.review(id, {
+        status,
+        rejectionReason: status === 'rejected' ? '不符合要求' : undefined,
+      });
+      message.success(status === 'approved' ? '审核通过' : '已驳回');
+      refetchData();
+    } catch {
+      message.error('审核失败');
+    }
+  };
+
+  // 删除
+  const handleDelete = async (id: string) => {
+    try {
+      await modelApi.delete(id);
+      message.success('删除成功');
+      refetchData();
+    } catch {
+      message.error('删除失败');
+    }
+  };
+
+  // 启用/禁用
+  const handleToggleVisibility = async (record: IModel) => {
+    try {
+      const newStatus = record.status === 'approved' ? '禁用' : '启用';
+      await modelApi.toggleVisibility(record.id);
+      message.success(`模型已${newStatus}`);
+      refetchData();
+    } catch {
+      message.error('操作失败');
+    }
+  };
+
+  // 首页展示开关
+  const handleToggleHomepage = async (record: IModel, checked: boolean) => {
+    try {
+      await modelApi.update(record.id, {
+        show_on_homepage: checked,
+        sort_order: checked ? (record.sortOrder || 1) : 0,
+      } as any);
+      message.success(checked ? '已加入首页展示' : '已从首页移除');
+      refetchData();
+    } catch {
+      message.error('操作失败');
+    }
+  };
+
+  // ----- 编辑 -----
+  const handleOpenEdit = (record: IModel) => {
+    setEditingModel(record);
+    setEditCategory(record.category);
+    setEditDescription(record.description || '');
+    setEditTags((record.tags || []).join(', '));
+    setEditDisplayName(record.displayName || '');
+    setEditIcon(record.icon || '');
+    setEditColorHex(record.colorHex || '');
+    setEditSortOrder(record.sortOrder || 0);
+    setEditModalVisible(true);
+  };
+
+  const handleEditCancel = () => {
+    setEditModalVisible(false);
+    setEditingModel(null);
+  };
+
+  const handleEditSave = async () => {
+    if (!editingModel) return;
+    try {
+      await modelApi.update(editingModel.id, {
+        category: editCategory,
+        description: editDescription || undefined,
+        tags: editTags ? editTags.split(',').map(t => t.trim()).filter(Boolean) : [],
+        display_name: editDisplayName || null,
+        icon: editIcon || null,
+        color_hex: editColorHex || null,
+        sort_order: editSortOrder,
+      } as any);
+      message.success('模型信息已更新');
+      setEditModalVisible(false);
+      setEditingModel(null);
+      refetchData();
+    } catch {
+      message.error('保存失败');
+    }
+  };
+
+  // ----- 替换模型文件 -----
+  const handleReplaceFile = (record: IModel) => {
+    replacingModelId.current = record.id;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !replacingModelId.current) return;
+    setReplacing(true);
+    try {
+      await modelApi.replaceFile(replacingModelId.current, file);
+      message.success('模型文件已替换');
+      refetchData();
+    } catch {
+      message.error('文件替换失败，请检查文件格式');
+    } finally {
+      setReplacing(false);
+      replacingModelId.current = null;
+    }
+  };
+
+  // ----- 批量操作 -----
+  const handleBatchDelete = async () => {
+    if (selectedRowKeys.length === 0) return;
+    try {
+      await modelApi.batchDelete(selectedRowKeys as string[]);
+      message.success(`成功删除 ${selectedRowKeys.length} 个模型`);
+      setSelectedRowKeys([]);
+      refetchData();
+    } catch {
+      message.error('批量删除失败');
+    }
+  };
+
+  const handleBatchCategorySave = async () => {
+    if (selectedRowKeys.length === 0) return;
+    const ids = selectedRowKeys as string[];
+    let success = 0;
+    let failed = 0;
+    for (const id of ids) {
+      try {
+        await modelApi.update(id, { category: batchCategory } as any);
+        success++;
+      } catch {
+        failed++;
+      }
+    }
+    if (success > 0) {
+      message.success(`${success} 个模型分类已更新${failed > 0 ? `，${failed} 个失败` : ''}`);
+    } else {
+      message.error('批量修改分类失败');
+    }
+    setBatchCategoryModalVisible(false);
+    setSelectedRowKeys([]);
+    refetchData();
+  };
+
+  // ----- 拖拽排序 -----
+  const handleDragSort = async (fromIndex: number, toIndex: number) => {
+    if (reordering) return;
+    setReordering(true);
+    try {
+      const items = [...data];
+      const fromItem = items[fromIndex];
+      const toItem = items[toIndex];
+      if (!fromItem || !toItem) return;
+      await modelApi.update(fromItem.id, { sort_order: toItem.sortOrder || 0 } as any);
+      await modelApi.update(toItem.id, { sort_order: fromItem.sortOrder || 0 } as any);
+      message.success('排序已更新');
+      refetchData();
+    } catch {
+      message.error('排序失败');
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  // ----- 上传 -----
+  const handleOpenUpload = () => {
+    setUploadModalVisible(true);
+    setUploadFileList([]);
+    setUploadCategory('other');
+  };
+
+  const handleUploadCancel = () => {
+    setUploadModalVisible(false);
+    setUploadFileList([]);
+    setUploadCategory('other');
+    setUploadDisplayName('');
+    setUploadIcon('');
+    setUploadColorHex('');
+    setUploadShowOnHomepage(false);
+    setUploadSortOrder(0);
+  };
+
+  const handleUploadSubmit = async () => {
+    if (uploadFileList.length === 0) {
+      message.warning('请先选择要上传的模型文件');
+      return;
+    }
+    setUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+    for (const file of uploadFileList) {
+      try {
+        await modelApi.upload(file.originFileObj || file, uploadCategory, {
+          displayName: uploadDisplayName || undefined,
+          icon: uploadIcon || undefined,
+          colorHex: uploadColorHex || undefined,
+          showOnHomepage: uploadShowOnHomepage,
+          sortOrder: uploadSortOrder || undefined,
+        });
+        successCount++;
+      } catch (err) {
+        failCount++;
+        console.error('Upload failed:', err);
+      }
+    }
+    setUploading(false);
+    handleUploadCancel();
+
+    if (successCount > 0) {
+      message.success(`上传完成: ${successCount} 个成功${failCount > 0 ? `, ${failCount} 个失败` : ''}`);
+      refetchData();
+    } else {
+      message.error('所有文件上传失败，请检查格式或联系管理员');
+    }
+  };
+
+  const uploadProps = {
+    onRemove: (file: any) => {
+      setUploadFileList((prev: any[]) => prev.filter((f: any) => f.uid !== file.uid));
+    },
+    beforeUpload: (file: any) => {
+      setUploadFileList((prev: any[]) => [...prev, file]);
+      return false;
+    },
+    fileList: uploadFileList,
+    multiple: true,
+    accept: '.glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat',
+  };
+
+  // ==================== 表格列定义 ====================
+
+  const handleTableChange = useCallback(
+    (pagination: any, _filters: any, sorter: any) => {
+      if (pagination.current !== current || pagination.pageSize !== pageSize) {
+        setCurrent(pagination.current);
+        setPageSize(pagination.pageSize);
+      }
+      // 处理排序
+      if (sorter && sorter.field) {
+        // 兼容多字段排序（取第一个）
+        const field = Array.isArray(sorter) ? sorter[0].field : sorter.field;
+        const order = Array.isArray(sorter)
+          ? sorter[0].order === 'ascend' ? 'asc' : 'desc'
+          : sorter.order === 'ascend' ? 'asc' : 'desc';
+
+        // 将展示用的字段名映射为后端API期望的字段名
+        const fieldMap: Record<string, string> = {
+          name: 'name',
+          category: 'category',
+          status: 'status',
+          fileSize: 'file_size',
+          polygonCount: 'polygon_count',
+          createdAt: 'created_at',
+        };
+        const mappedField = fieldMap[field] || field;
+        setSortField(mappedField);
+        setSortOrder(order);
+      }
+    },
+    [current, pageSize]
+  );
+
+  const columns: any = useMemo(() => [
     {
       title: '',
       key: 'drag',
@@ -254,9 +672,11 @@ export const ModelList: React.FC = () => {
       dataIndex: 'name',
       key: 'name',
       width: 250,
+      sorter: true,
+      sortOrder: sortField === 'name' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (_: string, record: IModel) => (
         <Space style={{ cursor: 'pointer' }} onClick={() => handleView(record)}>
-          {record.thumbnailUrl && (
+          {record.thumbnailUrl ? (
             <Image
               src={record.thumbnailUrl}
               width={60}
@@ -265,12 +685,19 @@ export const ModelList: React.FC = () => {
               fallback="/placeholder-3d.png"
               preview={false}
             />
+          ) : (
+            <FormatPlaceholder format={record.format} fileSize={record.fileSize} />
           )}
           <div>
             <div style={{ fontWeight: 500, color: '#1677ff' }}>{record.name}</div>
-            <div style={{ fontSize: 12, color: '#999' }}>
-              {formatMap[record.format] || record.format}
-            </div>
+            <Space size={4}>
+              <Tag style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px' }}>
+                {formatMap[record.format] || record.format}
+              </Tag>
+              {record.status === 'pending' && (
+                <Badge status="processing" color="gold" />
+              )}
+            </Space>
           </div>
         </Space>
       ),
@@ -279,14 +706,22 @@ export const ModelList: React.FC = () => {
       title: '分类',
       dataIndex: 'category',
       key: 'category',
-      width: 100,
-      render: (category: ModelCategory) => categoryMap[category],
+      width: 90,
+      sorter: true,
+      sortOrder: sortField === 'category' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
+      render: (category: ModelCategory) => (
+        <Tag color="default" style={{ border: '1px solid #e8e8e8' }}>
+          {categoryMap[category]}
+        </Tag>
+      ),
     },
     {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      width: 100,
+      width: 90,
+      sorter: true,
+      sortOrder: sortField === 'status' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (status: ModelStatus) => {
         const { color, text } = statusMap[status];
         return <Tag color={color}>{text}</Tag>;
@@ -295,9 +730,8 @@ export const ModelList: React.FC = () => {
     {
       title: '启用',
       key: 'enabled',
-      width: 80,
+      width: 70,
       render: (_: any, record: IModel) => {
-        // 只对已审核通过的模型显示开关
         if (record.status !== 'approved' && record.status !== 'disabled') {
           return <span style={{ color: '#bbb', fontSize: 12 }}>-</span>;
         }
@@ -313,7 +747,7 @@ export const ModelList: React.FC = () => {
     {
       title: '首页',
       key: 'showOnHomepage',
-      width: 80,
+      width: 70,
       render: (_: any, record: IModel) => (
         <Switch
           checked={!!record.showOnHomepage}
@@ -328,42 +762,55 @@ export const ModelList: React.FC = () => {
       title: '展示名',
       dataIndex: 'displayName',
       key: 'displayName',
-      width: 120,
+      width: 110,
       ellipsis: true,
-      render: (name?: string) => name || '-',
-    },
-    {
-      title: '图标',
-      dataIndex: 'icon',
-      key: 'icon',
-      width: 60,
-      render: (icon?: string) => icon || '-',
-    },
-    {
-      title: '主题色',
-      dataIndex: 'colorHex',
-      key: 'colorHex',
-      width: 80,
-      render: (color?: string) => {
-        if (!color) return '-';
-        return (
-          <Space>
-            <span style={{ display: 'inline-block', width: 16, height: 16, borderRadius: 4, background: color, border: '1px solid #ddd' }} />
-            <span style={{ fontSize: 12, fontFamily: 'monospace' }}>{color}</span>
-          </Space>
-        );
-      },
+      render: (name?: string) => name || <span style={{ color: '#ccc' }}>-</span>,
     },
     {
       title: '文件大小',
       dataIndex: 'fileSize',
       key: 'fileSize',
-      width: 120,
-      render: (size: number) => {
-        if (size < 1024 * 1024) {
-          return `${(size / 1024).toFixed(2)} KB`;
-        }
-        return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+      width: 100,
+      sorter: true,
+      sortOrder: sortField === 'file_size' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
+      render: (size: number) => formatFileSize(size),
+    },
+    {
+      title: '流式渲染',
+      key: 'hasStreaming',
+      dataIndex: 'hasStreaming',
+      width: 110,
+      sorter: true,
+      sortOrder: sortField === 'has_streaming' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
+      render: (_: any, record: IModel) => {
+        const hasStreaming = record.hasStreaming || !!record.streamUrl;
+        return hasStreaming ? (
+          <Tooltip
+            title={
+              <div style={{ fontSize: 12 }}>
+                <div>流式渲染已就绪</div>
+                {record.streamUrl && (
+                  <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>
+                    {record.streamUrl}
+                  </div>
+                )}
+                {record.hasStreaming && (
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>
+                    目录下包含流式文件
+                  </div>
+                )}
+              </div>
+            }
+          >
+            <Tag color="purple" style={{ cursor: 'pointer' }}>
+              <CheckCircleOutlined /> 可流式
+            </Tag>
+          </Tooltip>
+        ) : (
+          <Tag style={{ color: '#999', borderColor: '#eee' }}>
+            <CloseCircleOutlined /> 无
+          </Tag>
+        );
       },
     },
     {
@@ -371,6 +818,8 @@ export const ModelList: React.FC = () => {
       dataIndex: 'polygonCount',
       key: 'polygonCount',
       width: 100,
+      sorter: true,
+      sortOrder: sortField === 'polygon_count' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (count?: number) => count?.toLocaleString() || '-',
     },
     {
@@ -381,22 +830,7 @@ export const ModelList: React.FC = () => {
       ellipsis: true,
       render: (url: string) => {
         if (!url) return '-';
-        // 提取可读的路径部分
-        let displayPath = url;
-        // 去除 http:// 或 https:// 前缀
-        const httpIdx = displayPath.indexOf('//');
-        if (httpIdx !== -1) {
-          displayPath = displayPath.substring(httpIdx + 2);
-          const slashIdx = displayPath.indexOf('/');
-          if (slashIdx !== -1) {
-            displayPath = displayPath.substring(slashIdx);
-          }
-        }
-        // 简化 generation-models 路径
-        const genPrefix = '/generation-models/';
-        if (displayPath.startsWith(genPrefix)) {
-          displayPath = '<生成目录>' + displayPath.substring(genPrefix.length - 1);
-        }
+        const displayPath = formatModelPath(url);
         return (
           <Tooltip title={'完整路径: ' + url}>
             <Space
@@ -408,7 +842,15 @@ export const ModelList: React.FC = () => {
               }}
             >
               <FolderOutlined style={{ color: '#faad14' }} />
-              <span style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}>
+              <span
+                style={{
+                  maxWidth: 140,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  display: 'inline-block',
+                }}
+              >
                 {displayPath}
               </span>
               <CopyOutlined style={{ fontSize: 10, color: '#bbb' }} />
@@ -421,30 +863,16 @@ export const ModelList: React.FC = () => {
       title: '创建时间',
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: 180,
-      render: (date: string) => {
-        if (!date) return '-';
-        try {
-          const d = new Date(date);
-          if (isNaN(d.getTime())) return date;
-          return d.toLocaleString('zh-CN', {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          });
-        } catch {
-          return date;
-        }
-      },
+      width: 170,
+      sorter: true,
+      sortOrder: sortField === 'created_at' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
+      render: (date: string) => formatDate(date),
     },
     {
       title: '操作',
       key: 'action',
       fixed: 'right' as const,
-      width: 170,
+      width: 280,
       render: (_: any, record: IModel) => (
         <Space size="small" style={{ display: 'flex', flexWrap: 'nowrap' }}>
           <Tooltip title="编辑信息">
@@ -509,290 +937,53 @@ export const ModelList: React.FC = () => {
         </Space>
       ),
     },
-  ];
+  ], [sortField, sortOrder, replacing, replacingModelId.current]);
 
-  // 事件处理
-  const handleView = (model: IModel) => {
-    // 打开3D预览弹窗
-    setPreviewModel(model);
-    setPreviewVisible(true);
-  };
-
-  const handleClosePreview = () => {
-    setPreviewVisible(false);
-    setPreviewModel(null);
-  };
-
-  const handleReview = async (id: string, status: 'approved' | 'rejected') => {
-    try {
-      await modelApi.review(id, {
-        status,
-        rejectionReason: status === 'rejected' ? '不符合要求' : undefined,
-      });
-      message.success(status === 'approved' ? '审核通过' : '已驳回');
-      refetchData();
-    } catch {
-      message.error('审核失败');
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    try {
-      await modelApi.delete(id);
-      message.success('删除成功');
-      refetchData();
-    } catch {
-      message.error('删除失败');
-    }
-  };
-
-  const handleToggleVisibility = async (record: IModel) => {
-    try {
-      const newStatus = record.status === 'approved' ? '禁用' : '启用';
-      await modelApi.toggleVisibility(record.id);
-      message.success(`模型已${newStatus}`);
-      refetchData();
-    } catch {
-      message.error('操作失败');
-    }
-  };
-
-  const handleToggleHomepage = async (record: IModel, checked: boolean) => {
-    try {
-      await modelApi.update(record.id, {
-        show_on_homepage: checked,
-        sort_order: checked ? (record.sortOrder || 1) : 0,
-      } as any);
-      message.success(checked ? '已加入首页展示' : '已从首页移除');
-      refetchData();
-    } catch {
-      message.error('操作失败');
-    }
-  };
-
-  // ===== 编辑模型 =====
-  const handleOpenEdit = (record: IModel) => {
-    setEditingModel(record);
-    setEditCategory(record.category);
-    setEditDescription(record.description || '');
-    setEditTags((record.tags || []).join(', '));
-    setEditDisplayName(record.displayName || '');
-    setEditIcon(record.icon || '');
-    setEditColorHex(record.colorHex || '');
-    setEditSortOrder(record.sortOrder || 0);
-    setEditModalVisible(true);
-  };
-
-  const handleEditCancel = () => {
-    setEditModalVisible(false);
-    setEditingModel(null);
-  };
-
-  // ===== 替换模型文件 =====
-  const handleReplaceFile = (record: IModel) => {
-    replacingModelId.current = record.id;
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !replacingModelId.current) return;
-    setReplacing(true);
-    try {
-      await modelApi.replaceFile(replacingModelId.current, file);
-      message.success('模型文件已替换');
-      refetchData();
-    } catch {
-      message.error('文件替换失败，请检查文件格式');
-    } finally {
-      setReplacing(false);
-      replacingModelId.current = null;
-    }
-  };
-
-  const handleEditSave = async () => {
-    if (!editingModel) return;
-    try {
-      await modelApi.update(editingModel.id, {
-        category: editCategory,
-        description: editDescription || undefined,
-        tags: editTags ? editTags.split(',').map(t => t.trim()).filter(Boolean) : [],
-        display_name: editDisplayName || null,
-        icon: editIcon || null,
-        color_hex: editColorHex || null,
-        sort_order: editSortOrder,
-      } as any);
-      message.success('模型信息已更新');
-      setEditModalVisible(false);
-      setEditingModel(null);
-      refetchData();
-    } catch {
-      message.error('保存失败');
-    }
-  };
-
-  // ===== 批量操作 =====
-  const handleBatchDelete = async () => {
-    if (selectedRowKeys.length === 0) return;
-    try {
-      await modelApi.batchDelete(selectedRowKeys as string[]);
-      message.success(`成功删除 ${selectedRowKeys.length} 个模型`);
-      setSelectedRowKeys([]);
-      refetchData();
-    } catch {
-      message.error('批量删除失败');
-    }
-  };
-
-  const handleBatchCategorySave = async () => {
-    if (selectedRowKeys.length === 0) return;
-    const ids = selectedRowKeys as string[];
-    let success = 0;
-    let failed = 0;
-    for (const id of ids) {
-      try {
-        await modelApi.update(id, { category: batchCategory } as any);
-        success++;
-      } catch {
-        failed++;
-      }
-    }
-    if (success > 0) {
-      message.success(`${success} 个模型分类已更新${failed > 0 ? `，${failed} 个失败` : ''}`);
-    } else {
-      message.error('批量修改分类失败');
-    }
-    setBatchCategoryModalVisible(false);
-    setSelectedRowKeys([]);
-    refetchData();
-  };
-
-  // ===== 拖拽排序 =====
-  const handleDragSort = async (fromIndex: number, toIndex: number) => {
-    if (reordering) return;
-    setReordering(true);
-    try {
-      const items = [...data];
-      const fromItem = items[fromIndex];
-      const toItem = items[toIndex];
-      if (!fromItem || !toItem) return;
-      // 交换 sort_order
-      await modelApi.update(fromItem.id, { sort_order: toItem.sortOrder || 0 } as any);
-      await modelApi.update(toItem.id, { sort_order: fromItem.sortOrder || 0 } as any);
-      message.success('排序已更新');
-      refetchData();
-    } catch {
-      message.error('排序失败');
-    } finally {
-      setReordering(false);
-    }
-  };
-
-  const handleResetFilters = () => {
-    setSearchText('');
-    setCategoryFilter(undefined);
-    setStatusFilter(undefined);
-    refetchData();
-  };
-
-  // 上传相关
-  const handleOpenUpload = () => {
-    setUploadModalVisible(true);
-    setUploadFileList([]);
-    setUploadCategory('other');
-  };
-
-  const handleUploadCancel = () => {
-    setUploadModalVisible(false);
-    setUploadFileList([]);
-    setUploadCategory('other');
-    setUploadDisplayName('');
-    setUploadIcon('');
-    setUploadColorHex('');
-    setUploadShowOnHomepage(false);
-    setUploadSortOrder(0);
-  };
-
-  const handleUploadSubmit = async () => {
-    if (uploadFileList.length === 0) {
-      message.warning('请先选择要上传的模型文件');
-      return;
-    }
-    setUploading(true);
-    let successCount = 0;
-    let failCount = 0;
-    for (const file of uploadFileList) {
-      try {
-        await modelApi.upload(file.originFileObj || file, uploadCategory, {
-          displayName: uploadDisplayName || undefined,
-          icon: uploadIcon || undefined,
-          colorHex: uploadColorHex || undefined,
-          showOnHomepage: uploadShowOnHomepage,
-          sortOrder: uploadSortOrder || undefined,
-        });
-        successCount++;
-      } catch (err) {
-        failCount++;
-        console.error('Upload failed:', err);
-      }
-    }
-    setUploading(false);
-    handleUploadCancel();
-
-    if (successCount > 0) {
-      message.success(`上传完成: ${successCount} 个成功${failCount > 0 ? `, ${failCount} 个失败` : ''}`);
-      refetchData();
-    } else {
-      message.error('所有文件上传失败，请检查格式或联系管理员');
-    }
-  };
-
-  const uploadProps = {
-    onRemove: (file: any) => {
-      setUploadFileList((prev: any[]) => prev.filter((f: any) => f.uid !== file.uid));
-    },
-    beforeUpload: (file: any) => {
-      setUploadFileList((prev: any[]) => [...prev, file]);
-      return false; // 阻止自动上传
-    },
-    fileList: uploadFileList,
-    multiple: true,
-    accept: '.glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat',
-  };
+  // ==================== 渲染 ====================
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      {/* 统计卡片 + 操作栏 - 一体化紧凑布局 */}
-      <div style={{ flexShrink: 0, marginBottom: 12, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'stretch' }}>
+      {/* ===== 统计卡片 + 快捷操作 ===== */}
+      <div style={{
+        flexShrink: 0, marginBottom: 12, display: 'flex', gap: 12,
+        flexWrap: 'wrap', alignItems: 'stretch',
+      }}>
         <Card size="small" styles={{ body: { padding: '8px 16px' } }} style={{ flex: 1, minWidth: 380 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, justifyContent: 'space-between' }}>
             <Space size={20}>
               <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#1677ff', lineHeight: 1.2 }}>{statsData?.total ?? total}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#1677ff', lineHeight: 1.2 }}>
+                  {statsData?.total ?? total}
+                </div>
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>总模型</div>
               </div>
               <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
               <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#faad14', lineHeight: 1.2 }}>{statsData?.pending ?? 0}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#faad14', lineHeight: 1.2 }}>
+                  {statsData?.pending ?? 0}
+                </div>
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>待审核</div>
               </div>
               <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
               <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a', lineHeight: 1.2 }}>{statsData?.approved ?? 0}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a', lineHeight: 1.2 }}>
+                  {statsData?.approved ?? 0}
+                </div>
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>已通过</div>
               </div>
               <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
               <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#ff4d4f', lineHeight: 1.2 }}>{statsData?.rejected ?? 0}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#ff4d4f', lineHeight: 1.2 }}>
+                  {statsData?.rejected ?? 0}
+                </div>
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>已驳回</div>
               </div>
               <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
               <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#999', lineHeight: 1.2 }}>{statsData?.disabled ?? 0}</div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>已禁用</div>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#eb2f96', lineHeight: 1.2 }}>
+                  {statsData?.streaming ?? 0}
+                </div>
+                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>流式模型</div>
               </div>
             </Space>
             <Space wrap>
@@ -804,7 +995,12 @@ export const ModelList: React.FC = () => {
               >
                 上传模型
               </Button>
-              <Button size="small" icon={<ReloadOutlined />} onClick={handleResetFilters}>
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                onClick={handleResetFilters}
+                disabled={!hasActiveFilter}
+              >
                 重置筛选
               </Button>
             </Space>
@@ -812,9 +1008,7 @@ export const ModelList: React.FC = () => {
         </Card>
       </div>
 
-
-
-      {/* 错误提示 */}
+      {/* ===== 错误提示 ===== */}
       {loadError && (
         <Alert
           type="error"
@@ -832,18 +1026,16 @@ export const ModelList: React.FC = () => {
         />
       )}
 
-      {/* 数据表格 */}
+      {/* ===== 数据表格 ===== */}
       <div style={{ flex: 1, minHeight: 0 }}>
-        <Card
-          styles={{ body: { padding: 0 } }}
-          style={{ height: '100%' }}
-        >
+        <Card styles={{ body: { padding: 0 } }} style={{ height: '100%' }}>
           <UnifiedTable
             storageKey="admin_model_list"
             rowKey="id"
             columns={columns}
             dataSource={data}
-            loading={isLoading || reordering}
+            loading={{ spinning: isLoading || reordering, tip: isLoading ? '加载中...' : undefined }}
+            onChange={handleTableChange}
             rowSelection={{
               selectedRowKeys,
               onChange: (keys: React.Key[]) => setSelectedRowKeys(keys),
@@ -852,13 +1044,45 @@ export const ModelList: React.FC = () => {
               current,
               pageSize,
               total,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50', '100'],
+              showQuickJumper: true,
+              showTotal: (total: number, range: [number, number]) =>
+                `第 ${range[0]}-${range[1]} 条，共 ${total} 条`,
               onChange: (page, size) => {
                 setCurrent(page);
                 setPageSize(size);
               },
             }}
+            locale={{
+              emptyText: (
+                <Empty
+                  description={
+                    hasActiveFilter
+                      ? '没有找到符合条件的模型'
+                      : '暂无模型数据'
+                  }
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                >
+                  <Space direction="vertical" size="small">
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {hasActiveFilter
+                        ? '尝试调整筛选条件或搜索关键词'
+                        : '点击"上传模型"按钮开始添加'
+                      }
+                    </Typography.Text>
+                    {hasActiveFilter && (
+                      <Button size="small" onClick={handleResetFilters}>
+                        重置筛选条件
+                      </Button>
+                    )}
+                  </Space>
+                </Empty>
+              ),
+            }}
             title={() => (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {/* 批量操作栏 */}
                 {selectedRowKeys.length > 0 && (
                   <>
                     <span style={{ fontWeight: 500, color: '#52c41a', fontSize: 13, whiteSpace: 'nowrap' }}>
@@ -888,39 +1112,89 @@ export const ModelList: React.FC = () => {
                     <div style={{ width: 1, height: 22, background: '#e8e8e8' }} />
                   </>
                 )}
+
+                {/* 搜索框 - 防抖搜索 */}
                 <Input.Search
-                  placeholder="搜索模型名称"
+                  placeholder="搜索模型名称（支持防抖）"
                   allowClear
                   size="small"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  onSearch={refetchData}
-                  style={{ width: 200 }}
+                  value={searchInput}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    setCurrent(1);
+                  }}
+                  onSearch={(val) => {
+                    // 用户按回车时立即搜索
+                    setSearchInput(val);
+                  }}
+                  style={{ width: 220 }}
                   prefix={<SearchOutlined />}
                 />
+
+                {/* 搜索模式切换 */}
                 <Select
-                  placeholder="分类筛选"
+                  size="small"
+                  value={searchMode}
+                  onChange={(v) => setSearchMode(v)}
+                  style={{ width: 80 }}
+                >
+                  <Option value="name">名称</Option>
+                  <Option value="multi">多字段</Option>
+                </Select>
+
+                {/* 分类筛选 */}
+                <Select
+                  placeholder="分类"
                   allowClear
                   size="small"
                   value={categoryFilter}
-                  onChange={setCategoryFilter}
-                  style={{ width: 130 }}
+                  onChange={(v) => { setCategoryFilter(v); setCurrent(1); }}
+                  style={{ width: 110 }}
                 >
                   {Object.entries(categoryMap).map(([value, label]) => (
                     <Option key={value} value={value}>{label}</Option>
                   ))}
                 </Select>
+
+                {/* 状态筛选 */}
                 <Select
-                  placeholder="状态筛选"
+                  placeholder="状态"
                   allowClear
                   size="small"
                   value={statusFilter}
-                  onChange={setStatusFilter}
-                  style={{ width: 130 }}
+                  onChange={(v) => { setStatusFilter(v); setCurrent(1); }}
+                  style={{ width: 110 }}
                 >
                   {Object.entries(statusMap).map(([value, { text }]) => (
                     <Option key={value} value={value}>{text}</Option>
                   ))}
+                </Select>
+
+                {/* 格式筛选 */}
+                <Select
+                  placeholder="格式"
+                  allowClear
+                  size="small"
+                  value={formatFilter}
+                  onChange={(v) => { setFormatFilter(v); setCurrent(1); }}
+                  style={{ width: 110 }}
+                >
+                  {Object.entries(formatMap).map(([value, label]) => (
+                    <Option key={value} value={value}>{label}</Option>
+                  ))}
+                </Select>
+
+                {/* 流式渲染筛选 */}
+                <Select
+                  placeholder="流式渲染"
+                  allowClear
+                  size="small"
+                  value={streamingFilter}
+                  onChange={(v) => { setStreamingFilter(v); setCurrent(1); }}
+                  style={{ width: 120 }}
+                >
+                  <Option value={true as any}>可流式</Option>
+                  <Option value={false as any}>无可流式</Option>
                 </Select>
               </div>
             )}
@@ -942,15 +1216,20 @@ export const ModelList: React.FC = () => {
               },
               style: {
                 ...(rowIndex === dragIndex ? { opacity: 0.5, background: '#f0f5ff' } : {}),
-                ...(rowIndex !== undefined && data[rowIndex]?.id && dragIndex >= 0 && data[dragIndex]?.id !== data[rowIndex]?.id && document.querySelector(`[data-row-key="${data[rowIndex]?.id}"]`) ? { borderTop: '2px solid #1677ff' } : {}),
+                ...(rowIndex !== undefined &&
+                  data[rowIndex]?.id &&
+                  dragIndex >= 0 &&
+                  data[dragIndex]?.id !== data[rowIndex]?.id
+                  ? { borderTop: '2px solid #1677ff' }
+                  : {}),
               },
             })}
-            scroll={{ x: 'max-content', y: 'calc(100vh - 355px)' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 400px)' }}
           />
         </Card>
       </div>
 
-      {/* 上传模型弹窗 */}
+      {/* ===== 上传模型弹窗 ===== */}
       <Modal
         title="上传模型"
         open={uploadModalVisible}
@@ -993,17 +1272,9 @@ export const ModelList: React.FC = () => {
                 onChange={setUploadCategory}
                 style={{ width: '100%' }}
               >
-                <Option value="other">其他</Option>
-                <Option value="scene">场景</Option>
-                <Option value="character">角色</Option>
-                <Option value="prop">道具</Option>
-                <Option value="vehicle">载具</Option>
-                <Option value="food">食品</Option>
-                <Option value="industry">工业</Option>
-                <Option value="nature">自然</Option>
-                <Option value="architecture">建筑</Option>
-                <Option value="art">艺术</Option>
-                <Option value="animal">动物</Option>
+                {Object.entries(categoryMap).map(([value, label]) => (
+                  <Option key={value} value={value}>{label}</Option>
+                ))}
               </Select>
             </Col>
             <Col span={12}>
@@ -1052,7 +1323,7 @@ export const ModelList: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* 编辑模型弹窗 */}
+      {/* ===== 编辑模型弹窗 ===== */}
       <Modal
         title={`编辑模型 - ${editingModel?.name || ''}`}
         open={editModalVisible}
@@ -1114,7 +1385,7 @@ export const ModelList: React.FC = () => {
                 <Input
                   value={editIcon}
                   onChange={(e) => setEditIcon(e.target.value)}
-                  placeholder="如：&#x1f98b;"
+                  placeholder="如：🦋"
                 />
               </Col>
               <Col span={8}>
@@ -1135,24 +1406,30 @@ export const ModelList: React.FC = () => {
                 onChange={(e) => setEditColorHex(e.target.value)}
                 placeholder="如: #667eea"
                 maxLength={7}
-                addonBefore={<span style={{
-                  display: 'inline-block',
-                  width: 18, height: 18,
-                  borderRadius: 4,
-                  background: editColorHex || '#ccc',
-                  border: '1px solid #ddd',
-                  verticalAlign: 'middle',
-                }} />}
+                addonBefore={
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      width: 18,
+                      height: 18,
+                      borderRadius: 4,
+                      background: editColorHex || '#ccc',
+                      border: '1px solid #ddd',
+                      verticalAlign: 'middle',
+                    }}
+                  />
+                }
               />
               <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
                 常用色：
-                {['#667eea', '#52c41a', '#722ed1', '#eb2f96', '#fa8c16', '#13c2c2', '#ff4d4f', '#faad14'].map(color => (
+                {['#667eea', '#52c41a', '#722ed1', '#eb2f96', '#fa8c16', '#13c2c2', '#ff4d4f', '#faad14'].map((color) => (
                   <span
                     key={color}
                     onClick={() => setEditColorHex(color)}
                     style={{
                       display: 'inline-block',
-                      width: 18, height: 18,
+                      width: 18,
+                      height: 18,
                       borderRadius: 4,
                       background: color,
                       border: editColorHex === color ? '2px solid #333' : '1px solid #ddd',
@@ -1168,7 +1445,7 @@ export const ModelList: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* 批量修改分类弹窗 */}
+      {/* ===== 批量修改分类弹窗 ===== */}
       <Modal
         title={`批量修改分类 (${selectedRowKeys.length} 个模型)`}
         open={batchCategoryModalVisible}
@@ -1190,7 +1467,7 @@ export const ModelList: React.FC = () => {
         </Select>
       </Modal>
 
-      {/* 隐藏的文件选择器 */}
+      {/* ===== 隐藏的文件选择器 ===== */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1199,7 +1476,7 @@ export const ModelList: React.FC = () => {
         onChange={handleFileChange}
       />
 
-      {/* 3D模型预览弹窗 */}
+      {/* ===== 3D模型预览弹窗 ===== */}
       <ModelPreviewModal
         visible={previewVisible}
         model={previewModel}

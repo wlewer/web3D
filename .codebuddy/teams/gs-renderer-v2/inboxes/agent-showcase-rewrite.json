@@ -1,0 +1,11 @@
+[
+  {
+    "id": "msg-1783001430385-rtxojy",
+    "from": "team-lead",
+    "to": "agent-showcase-rewrite",
+    "type": "message",
+    "content": "请检查当前进展：\n1. ShowcasePage.tsx 是否已完全重写？\n2. 导入路径是否正确（formatDetector、EngineManager）？\n3. CSS 样式是否已添加？\n\n如果文件尚未完全重写，请继续完成。",
+    "timestamp": "2026-07-02T14:10:30.385Z",
+    "read": true
+  }
+]

@@ -3,7 +3,7 @@ Web3D Backend - Pydantic数据模式
 Pydantic schemas for request/response validation
 """
 from pydantic import BaseModel, EmailStr, Field, validator
-from typing import Optional
+from typing import Optional, Union
 from datetime import datetime
 from uuid import UUID
 
@@ -73,6 +73,11 @@ class TokenResponse(BaseModel):
 class TokenRefresh(BaseModel):
     """Token刷新请求 / Token refresh request"""
     refresh_token: str = Field(..., description="Refresh Token")
+
+
+class WeChatLogin(BaseModel):
+    """微信小程序登录请求 / WeChat Mini Program login request"""
+    code: str = Field(..., description="wx.login() 返回的 code")
 
 
 # ==================== 通用响应模式 ====================

@@ -1,0 +1,133 @@
+page {
+  background: var(--color-bg-primary);
+}
+
+.viewer-page {
+  background: var(--color-bg-primary);
+  width: 100%;
+  min-height: 100vh;
+  position: relative;
+}
+
+/* 加载状态 */
+.viewer-loading {
+  min-height: 100vh;
+  background: var(--color-bg-primary);
+  gap: 16rpx;
+}
+
+.load-spinner-wrap {
+  position: relative;
+  width: 160rpx;
+  height: 160rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16rpx;
+}
+
+.load-spinner-ring {
+  position: absolute;
+  width: 160rpx;
+  height: 160rpx;
+  border-radius: 50%;
+  border: 4rpx solid transparent;
+  border-top-color: var(--color-primary);
+  border-right-color: var(--color-accent);
+  animation: spin 1.2s cubic-bezier(0.6, 0, 0.4, 1) infinite;
+}
+
+.load-spinner-inner {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  background: var(--color-bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-glow);
+}
+
+.spinner-icon {
+  font-size: 56rpx;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.loading-title {
+  font-size: var(--font-lg);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.loading-desc {
+  color: var(--color-text-secondary);
+}
+
+.render-mode-tag {
+  gap: 8rpx;
+  padding: 6rpx 18rpx;
+  border-radius: var(--radius-round);
+  background: var(--color-primary-subtle);
+  border: 1rpx solid var(--color-border);
+  margin-top: 8rpx;
+}
+.rmt-icon { font-size: 24rpx; }
+.rmt-text { color: var(--color-text-muted); }
+
+.loading-tip {
+  margin-top: 8rpx;
+  opacity: 0.5;
+}
+
+/* 错误状态 */
+.viewer-error {
+  min-height: 100vh;
+  background: var(--color-bg-primary);
+  padding: 40rpx;
+}
+
+.error-icon-bg {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  background: var(--color-bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16rpx;
+}
+
+.error-icon-lg {
+  font-size: 56rpx;
+}
+
+.error-title {
+  font-size: var(--font-lg);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.error-desc {
+  text-align: center;
+  max-width: 80%;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.retry-btn {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-primary-dark));
+  color: var(--color-text-white);
+  border: none;
+  border-radius: var(--radius-round);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  padding: 20rpx 44rpx;
+  transition: opacity 0.2s;
+}
+.retry-btn:active {
+  opacity: 0.85;
+  transform: scale(0.97);
+}

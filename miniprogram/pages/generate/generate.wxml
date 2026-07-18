@@ -1,0 +1,74 @@
+<view class="page-generate container wrap-theme-{{themeClass}}">
+  <!-- 图片选择区域 -->
+  <view class="upload-area" bindtap="chooseImage" wx:if="{{!selectedImage}}">
+    <view class="upload-placeholder flex-center flex-column">
+      <view class="upload-icon-bg">
+        <text class="upload-icon">📸</text>
+      </view>
+      <text class="upload-title">拍摄或选择图片</text>
+      <text class="upload-desc text-sm text-muted">支持 JPG / PNG / WebP 格式</text>
+      <view class="upload-btns">
+        <button class="upload-btn upload-btn-camera" catchtap="takePhoto">
+          <text>📷 拍照</text>
+        </button>
+        <button class="upload-btn upload-btn-album" catchtap="chooseImage">
+          <text>🖼️ 相册</text>
+        </button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 已选图片预览 -->
+  <view class="preview-area" wx:if="{{selectedImage}}">
+    <image src="{{selectedImage}}" mode="aspectFit" class="preview-image" />
+    <view class="preview-actions">
+      <text class="preview-action text-sm" bindtap="chooseImage">重新选择</text>
+      <text class="preview-action text-sm text-error" bindtap="clearImage">删除</text>
+    </view>
+  </view>
+
+  <!-- 引擎选择 -->
+  <view class="engine-area" wx:if="{{selectedImage}}">
+    <engine-selector
+      id="engineSelector"
+      bindchange="onEngineChange"
+    />
+  </view>
+
+  <!-- 提交按钮 -->
+  <view class="submit-area" wx:if="{{selectedImage}}">
+    <button
+      class="submit-btn"
+      bindtap="submitGeneration"
+      loading="{{submitting}}"
+      disabled="{{submitting}}"
+    >
+      {{submitting ? '生成中...' : '开始生成 3D 模型'}}
+    </button>
+    <text class="submit-tip text-xs text-muted">
+      使用 {{currentEngineName}} · {{currentModeName}} 模式
+    </text>
+  </view>
+
+  <!-- 历史快捷入口 -->
+  <view class="history-entry" wx:if="{{!selectedImage}}">
+    <view class="history-card card flex-between" bindtap="goTasks">
+      <view>
+        <text class="history-title">生成历史</text>
+        <text class="history-desc text-xs text-muted">查看之前的生成任务</text>
+      </view>
+      <text class="text-primary">→</text>
+    </view>
+  </view>
+
+  <!-- 上传进度 -->
+  <upload-progress
+    id="uploadProgress"
+    visible="{{uploadVisible}}"
+    title="{{uploadTitle}}"
+    progress="{{uploadProgress}}"
+    status="{{uploadStatus}}"
+    showCancel="{{uploadStatus !== 'completed'}}"
+    bindcancel="onCancelUpload"
+  />
+</view>

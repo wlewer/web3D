@@ -7,6 +7,24 @@
 import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { message } from 'antd';
 
+// ===== snake_case → camelCase 转换 =====
+function snakeToCamel(str: string): string {
+  return str.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+}
+
+function transformKeys(obj: any): any {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) return obj.map(transformKeys);
+  if (typeof obj === 'object' && !(obj instanceof Date)) {
+    const result: Record<string, any> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      result[snakeToCamel(key)] = transformKeys(value);
+    }
+    return result;
+  }
+  return obj;
+}
+
 // 扩展 AxiosRequestConfig 以支持 metadata 和重试标记
 declare module 'axios' {
   interface InternalAxiosRequestConfig {
@@ -135,6 +153,10 @@ axiosInstance.interceptors.response.use(
     const endTime = new Date();
     const startTime = response.config.metadata?.startTime || endTime;
     const duration = endTime.getTime() - startTime.getTime();
+    // 全局转换 snake_case → camelCase（后端返回 snake_case，前端 IModel 等用 camelCase）
+    if (response.data && typeof response.data === 'object') {
+      response.data = transformKeys(response.data);
+    }
     console.log(`[API Success] ${response.config.method?.toUpperCase()} ${response.config.url} - ${duration}ms`);
     return response;
   },
@@ -210,7 +232,14 @@ axiosInstance.interceptors.response.use(
           message.error(data?.message || data?.detail || '资源冲突');
           break;
         case 422:
-          message.error(data?.message || data?.detail || '数据验证失败');
+          // FastAPI 422 的 detail 可能是数组: [{"type","loc","msg","input"}]
+          if (Array.isArray(data?.detail)) {
+            message.error(data.detail.map((d: any) => d.msg || JSON.stringify(d)).join('; '));
+          } else if (typeof data?.detail === 'string') {
+            message.error(data.detail);
+          } else {
+            message.error(data?.message || '数据验证失败');
+          }
           break;
         case 500:
           message.error('服务器内部错误，请稍后重试');

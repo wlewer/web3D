@@ -13,6 +13,7 @@ from app.schemas.auth import (
     UserResponse,
     TokenResponse,
     TokenRefresh,
+    WeChatLogin,
     ResponseModel
 )
 from app.services.auth_service import auth_service
@@ -106,6 +107,47 @@ async def login(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Login failed"
+        )
+
+
+@router.post(
+    "/wx-login",
+    response_model=ResponseModel,
+    summary="微信小程序登录 / WeChat Mini Program login",
+    description="使用 wx.login() 返回的 code 进行静默登录，自动创建或关联用户账户"
+)
+async def wechat_login(
+    login_data: WeChatLogin,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    微信小程序登录接口
+    WeChat Mini Program login endpoint
+    
+    - **code**: wx.login() 返回的临时登录凭证
+    """
+    try:
+        result = await auth_service.wechat_login(db, login_data)
+        
+        return ResponseModel(
+            code=200,
+            message="Login successful",
+            data={
+                "user": UserResponse.from_orm(result["user"]).dict(),
+                "access_token": result["access_token"],
+                "refresh_token": result["refresh_token"],
+                "token_type": "bearer",
+                "expires_in": result["expires_in"]
+            }
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"WeChat login error: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="WeChat login failed"
         )
 
 

@@ -12,6 +12,8 @@ import os
 import uuid
 import base64
 import hashlib
+import time
+import secrets
 import urllib.parse
 from pathlib import Path
 from datetime import datetime
@@ -1107,13 +1109,29 @@ async def upload_model_thumbnail(
             f.write(img_data)
 
         # 5. 更新模型的 thumbnail_url 和 camera_params
-        thumbnail_url = f"/app/covers/{filename}"
+        # ★ 唯一 token 强制刷新：加时间戳+随机字符绕过浏览器缓存
+        thumbnail_url = f"/app/covers/{filename}?t={int(time.time() * 1000)}_{secrets.token_hex(4)}"
         model.thumbnail_url = thumbnail_url
-        if camera_params:
+
+        # ★ 防御性归一化：camera_params 字段是 String 字符串列
+        #    前端可能发 dict（已修复，但为了健壮性这里再做一次兼容）
+        if camera_params is not None:
+            import json as _json
+            if isinstance(camera_params, (dict, list)):
+                camera_params = _json.dumps(camera_params, ensure_ascii=False)
+            elif not isinstance(camera_params, str):
+                camera_params = str(camera_params)
+            # 长度安全校验：避免脏数据撑爆列（限制 8KB）
+            if len(camera_params) > 8192:
+                camera_params = camera_params[:8192]
             model.camera_params = camera_params
+
         await db.flush()
 
-        logger.info(f"Thumbnail saved for model {model.name}: {thumbnail_url} ({len(img_data)} bytes)")
+        logger.info(
+            f"Thumbnail saved for model {model.name}: {thumbnail_url} "
+            f"({len(img_data)} bytes, camera_params={'yes' if camera_params else 'no'})"
+        )
 
         return {"thumbnail_url": thumbnail_url, "success": True}
 

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "msg-1783001428838-86sdi6",
+    "from": "team-lead",
+    "to": "agent-url-fix",
+    "type": "message",
+    "content": "请检查当前进展：\n1. EngineManager.ts 是否已更新（新增 playcanvas/mkkellogg/threepipe/iframe case）？\n2. MKelloGGEngineAdapter.ts 和 IframeEngineAdapter.ts 是否已创建？\n3. showcase.ts 里的 ModelFormat 类型定义是否正确（我已确认正确）？\n\n如果有任何文件尚未创建，请继续完成。",
+    "timestamp": "2026-07-02T14:10:28.838Z",
+    "read": true
+  }
+]

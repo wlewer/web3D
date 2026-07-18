@@ -1,7 +1,7 @@
 const TRACEID_GPU_TIMINGS = 'GpuTimings';
 
-const version$1 = '2.17.1';
-const revision = 'b60756b';
+const version$1 = '2.19.0-preview.2';
+const revision = '40bc881';
 function extend(target, ex) {
 		for(const prop in ex){
 				const copy = ex[prop];
@@ -3684,6 +3684,7 @@ const FILTER_NEAREST_MIPMAP_LINEAR = 3;
 const FILTER_LINEAR_MIPMAP_NEAREST = 4;
 const FILTER_LINEAR_MIPMAP_LINEAR = 5;
 const FUNC_LESS = 1;
+const FUNC_EQUAL = 2;
 const FUNC_LESSEQUAL = 3;
 const FUNC_ALWAYS = 7;
 const INDEXFORMAT_UINT8 = 0;
@@ -4802,6 +4803,7 @@ uniformTypeToNameWGSL.forEach((names, index)=>{
 });
 const DEVICETYPE_WEBGL2 = 'webgl2';
 const DEVICETYPE_WEBGPU = 'webgpu';
+const DEVICETYPE_WEBGPU_BARE = 'webgpu:bare';
 const DEVICETYPE_NULL = 'null';
 const SHADERSTAGE_VERTEX = 1;
 const SHADERSTAGE_FRAGMENT = 2;
@@ -5444,7 +5446,7 @@ class Texture {
 				this._lockedMode = options.mode;
 				this._lockedLevel = options.level;
 				const levels = this.cubemap ? this._levels[options.face] : this._levels;
-				if (levels[options.level] === null) {
+				if (!levels[options.level]) {
 						const width = Math.max(1, this._width >> options.level);
 						const height = Math.max(1, this._height >> options.level);
 						const depth = Math.max(1, this._depth >> options.level);
@@ -5454,6 +5456,14 @@ class Texture {
 				return levels[options.level];
 		}
 		setSource(source, mipLevel = 0) {
+				if (this.device._isHTMLElementInterface(source)) {
+						if (!this.device.supportsHtmlTextures) {
+								return;
+						}
+						if (this._cubemap || this._volume) {
+								return;
+						}
+				}
 				let invalid = false;
 				let width, height;
 				if (this._cubemap) {
@@ -5488,6 +5498,10 @@ class Texture {
 								if (source instanceof HTMLVideoElement) {
 										width = source.videoWidth;
 										height = source.videoHeight;
+								} else if (this.device._isHTMLElementInterface(source)) {
+										const rect = source.getBoundingClientRect();
+										width = Math.floor(rect.width) || 1;
+										height = Math.floor(rect.height) || 1;
 								} else {
 										width = source.width;
 										height = source.height;
@@ -5998,6 +6012,9 @@ class IndexBuffer {
 		loseContext() {
 				this.impl.loseContext();
 		}
+		restoreContext() {
+				this.unlock();
+		}
 		getFormat() {
 				return this.format;
 		}
@@ -6155,6 +6172,9 @@ class VertexBuffer {
 		}
 		loseContext() {
 				this.impl.loseContext();
+		}
+		restoreContext() {
+				this.unlock();
 		}
 		getFormat() {
 				return this.format;
@@ -6476,6 +6496,10 @@ class GraphicsDevice extends EventHandler {
 				if (this.supportsMultiDraw) capsDefines.set('CAPS_MULTI_DRAW', '');
 				if (this.supportsPrimitiveIndex) capsDefines.set('CAPS_PRIMITIVE_INDEX', '');
 				if (this.supportsShaderF16) capsDefines.set('CAPS_SHADER_F16', '');
+				if (this.supportsSubgroups) capsDefines.set('CAPS_SUBGROUPS', '');
+				if (this.supportsSubgroupId) capsDefines.set('CAPS_SUBGROUP_ID', '');
+				if (this.supportsLinearIndexing) capsDefines.set('CAPS_LINEAR_INDEXING', '');
+				if (this.supportsStorageTextureRead) capsDefines.set('CAPS_STORAGE_TEXTURE_READ', '');
 				if (platform.desktop) capsDefines.set('PLATFORM_DESKTOP', '');
 				if (platform.mobile) capsDefines.set('PLATFORM_MOBILE', '');
 				if (platform.android) capsDefines.set('PLATFORM_ANDROID', '');
@@ -6528,7 +6552,7 @@ class GraphicsDevice extends EventHandler {
 				this.initializeRenderState();
 				this.initializeContextCaches();
 				for (const buffer of this.buffers){
-						buffer.unlock();
+						buffer.restoreContext();
 				}
 				this.gpuProfiler?.restoreContext?.();
 		}
@@ -6597,7 +6621,7 @@ class GraphicsDevice extends EventHandler {
 		}
 		draw(primitive, indexBuffer, numInstances, drawCommands, first = true, last = true) {}
 		_isBrowserInterface(texture) {
-				return this._isImageBrowserInterface(texture) || this._isImageCanvasInterface(texture) || this._isImageVideoInterface(texture);
+				return this._isImageBrowserInterface(texture) || this._isImageCanvasInterface(texture) || this._isImageVideoInterface(texture) || this._isHTMLElementInterface(texture);
 		}
 		_isImageBrowserInterface(texture) {
 				return typeof ImageBitmap !== 'undefined' && texture instanceof ImageBitmap || typeof HTMLImageElement !== 'undefined' && texture instanceof HTMLImageElement;
@@ -6607,6 +6631,9 @@ class GraphicsDevice extends EventHandler {
 		}
 		_isImageVideoInterface(texture) {
 				return typeof HTMLVideoElement !== 'undefined' && texture instanceof HTMLVideoElement;
+		}
+		_isHTMLElementInterface(texture) {
+				return typeof HTMLElement !== 'undefined' && texture instanceof HTMLElement && !(typeof HTMLImageElement !== 'undefined' && texture instanceof HTMLImageElement) && !(typeof HTMLCanvasElement !== 'undefined' && texture instanceof HTMLCanvasElement) && !(typeof HTMLVideoElement !== 'undefined' && texture instanceof HTMLVideoElement);
 		}
 		resizeCanvas(width, height) {
 				const pixelRatio = Math.min(this._maxPixelRatio, platform.browser ? window.devicePixelRatio : 1);
@@ -6701,7 +6728,7 @@ class GraphicsDevice extends EventHandler {
 		validateAttributes(shader, vb0Format, vb1Format) {}
 		constructor(canvas, options){
 				var _this_initOptions, _this_initOptions1, _this_initOptions2, _this_initOptions3, _this_initOptions4, _this_initOptions5;
-				super(), this.backBuffer = null, this.backBufferSize = new Vec2(), this.backBufferAntialias = false, this.isWebGPU = false, this.isWebGL2 = false, this.isNull = false, this.isHdr = false, this.maxIndirectDrawCount = 1024, this.maxIndirectDispatchCount = 256, this.maxColorAttachments = 1, this.maxSamples = 1, this.supportsMultiDraw = true, this.supportsCompute = false, this.supportsStorageTextureRead = false, this.supportsSubgroupUniformity = false, this.supportsSubgroupId = false, this.renderTarget = null, this.shaders = [], this.textures = new Set(), this.texturesToUpload = new Set(), this.targets = new Set(), this.renderVersion = 0, this.insideRenderPass = false, this.supportsUniformBuffers = false, this.supportsClipDistances = false, this.supportsTextureFormatTier1 = false, this.supportsTextureFormatTier2 = false, this.supportsPrimitiveIndex = false, this.supportsShaderF16 = false, this.textureRG11B10Renderable = false, this.textureFloatFilterable = false, this.blendState = new BlendState(), this.depthState = new DepthState(), this.stencilEnabled = false, this.stencilFront = new StencilParameters(), this.stencilBack = new StencilParameters(), this._destroyed = false, this.defaultClearOptions = {
+				super(), this.backBuffer = null, this.backBufferSize = new Vec2(), this.backBufferAntialias = false, this.isWebGPU = false, this.isWebGL2 = false, this.isNull = false, this.isHdr = false, this.maxIndirectDrawCount = 1024, this.maxIndirectDispatchCount = 256, this.maxColorAttachments = 1, this.maxSamples = 1, this.supportsMultiDraw = true, this.supportsCompute = false, this.supportsStorageTextureRead = false, this.supportsSubgroups = false, this.supportsSubgroupUniformity = false, this.supportsSubgroupId = false, this.supportsLinearIndexing = false, this.maxSubgroupSize = 0, this.minSubgroupSize = 0, this.renderTarget = null, this.shaders = [], this.textures = new Set(), this.texturesToUpload = new Set(), this.targets = new Set(), this.renderVersion = 0, this.insideRenderPass = false, this.supportsUniformBuffers = false, this.supportsClipDistances = false, this.supportsTextureFormatTier1 = false, this.supportsTextureFormatTier2 = false, this.supportsPrimitiveIndex = false, this.supportsShaderF16 = false, this.supportsHtmlTextures = false, this.textureRG11B10Renderable = false, this.textureFloatFilterable = false, this.blendState = new BlendState(), this.depthState = new DepthState(), this.stencilEnabled = false, this.stencilFront = new StencilParameters(), this.stencilBack = new StencilParameters(), this._destroyed = false, this.defaultClearOptions = {
 						color: [
 								0,
 								0,
@@ -7219,14 +7246,16 @@ class WebgpuBindGroupFormat {
 class WebgpuBuffer {
 		destroy(device) {
 				if (this.buffer) {
-						this.buffer.destroy();
+						device.deferDestroy(this.buffer);
 						this.buffer = null;
 				}
 		}
 		get initialized() {
 				return !!this.buffer;
 		}
-		loseContext() {}
+		loseContext() {
+				this.buffer = null;
+		}
 		allocate(device, size) {
 				this.buffer = device.wgpu.createBuffer({
 						size,
@@ -7724,15 +7753,15 @@ const getMultisampledTextureCache = (device)=>{
 
 const stringIds = new StringIds();
 class ColorAttachment {
-		destroy() {
-				this.multisampledBuffer?.destroy();
+		destroy(device) {
+				device.deferDestroy(this.multisampledBuffer);
 				this.multisampledBuffer = null;
 		}
 }
 class DepthAttachment {
 		destroy(device) {
 				if (this.depthTextureInternal) {
-						this.depthTexture?.destroy();
+						device.deferDestroy(this.depthTexture);
 						this.depthTexture = null;
 				}
 				if (this.multisampledDepthBuffer) {
@@ -7753,7 +7782,7 @@ class WebgpuRenderTarget {
 				this.initialized = false;
 				this.assignedColorTexture = null;
 				this.colorAttachments.forEach((colorAttachment)=>{
-						colorAttachment.destroy();
+						colorAttachment.destroy(device);
 				});
 				this.colorAttachments.length = 0;
 				this.depthAttachment?.destroy(device);
@@ -9123,6 +9152,10 @@ class WebgpuTexture {
 				const texture = this.texture;
 				const wgpu = device.wgpu;
 				const numLevels = texture.numLevels;
+				if (isCompressedPixelFormat(texture.format) && (texture.width % 4 !== 0 || texture.height % 4 !== 0)) {
+						texture._width = math.roundUp(texture.width, 4);
+						texture._height = math.roundUp(texture.height, 4);
+				}
 				this.desc = {
 						size: {
 								width: texture.width,
@@ -9245,7 +9278,7 @@ class WebgpuTexture {
 		uploadData(device) {
 				const texture = this.texture;
 				if (this.desc && (this.desc.size.width !== texture.width || this.desc.size.height !== texture.height)) {
-						this.gpuTexture.destroy();
+						device.deferDestroy(this.gpuTexture);
 						this.create(device);
 						texture.renderVersionDirty = device.renderVersion;
 				}
@@ -9555,7 +9588,7 @@ class Preprocessor {
 		static RemoveEmptyLines(source) {
 				if (source !== null) {
 						source = source.split(/\r?\n/).map((line)=>line.trim() === '' ? '' : line).join('\n');
-						source = source.replace(/(\n\n){3,}/g, '\n\n');
+				source = source.replace(/(\r?\n){3,}/g, '\n\n');
 				}
 				return source;
 		}
@@ -10250,6 +10283,15 @@ class ShaderDefinitionUtils {
 				}
 				if (shaderType === 'fragment' && device.supportsPrimitiveIndex) {
 						code += 'enable primitive_index;\n';
+				}
+				if (device.supportsSubgroups) {
+						code += 'enable subgroups;\n';
+				}
+				if (device.supportsSubgroupId) {
+						code += 'requires subgroup_id;\n';
+				}
+				if (shaderType === 'compute' && device.supportsLinearIndexing) {
+						code += 'requires linear_indexing;\n';
 				}
 				return code;
 		}
@@ -11109,9 +11151,9 @@ class GpuProfiler {
 
 class WebgpuQuerySet {
 		destroy() {
-				this.querySet?.destroy();
+				this.device.deferDestroy(this.querySet);
 				this.querySet = null;
-				this.queryBuffer?.destroy();
+				this.device.deferDestroy(this.queryBuffer);
 				this.queryBuffer = null;
 				this.activeStagingBuffer = null;
 				this.stagingBuffers.forEach((stagingBuffer)=>{
@@ -11378,8 +11420,14 @@ class StorageBuffer {
 		destroy() {
 				const device = this.device;
 				device.buffers.delete(this);
-				this.adjustVramSizeTracking(device._vram, -this.byteSize);
 				this.impl.destroy(device);
+				this.adjustVramSizeTracking(device._vram, -this.byteSize);
+		}
+		loseContext() {
+				this.impl.loseContext();
+		}
+		restoreContext() {
+				this.impl.allocate(this.device, this.byteSize);
 		}
 		adjustVramSizeTracking(vram, size) {
 				vram.sb += size;
@@ -11405,7 +11453,7 @@ class StorageBuffer {
 				const usage = addStorageUsage ? BUFFERUSAGE_STORAGE | bufferUsage : bufferUsage;
 				this.impl = graphicsDevice.createBufferImpl(usage);
 				this.impl.allocate(graphicsDevice, byteSize);
-				this.device.buffers.add(this);
+				graphicsDevice.buffers.add(this);
 				this.adjustVramSizeTracking(graphicsDevice._vram, this.byteSize);
 		}
 }
@@ -11559,6 +11607,7 @@ class WebgpuGraphicsDevice extends GraphicsDevice {
 				this.supportsStorageTextureRead = wgslFeatures?.has('readonly_and_readwrite_storage_textures');
 				this.supportsSubgroupUniformity = wgslFeatures?.has('subgroup_uniformity');
 				this.supportsSubgroupId = wgslFeatures?.has('subgroup_id');
+				this.supportsLinearIndexing = wgslFeatures?.has('linear_indexing');
 				this.initCapsDefines();
 		}
 		async initWebGpu(glslangUrl, twgslUrl) {
@@ -11584,8 +11633,10 @@ class WebgpuGraphicsDevice extends GraphicsDevice {
 						xrCompatible: this.initOptions.xrCompatible
 				};
 				this.gpuAdapter = await window.navigator.gpu.requestAdapter(adapterOptions);
+				const featureLevel = this.initOptions.featureLevel;
+				const bare = featureLevel === 'bare';
 				const requiredFeatures = [];
-				const requireFeature = (feature)=>{
+				const requireFeature = bare ? ()=>false : (feature)=>{
 						const supported = this.gpuAdapter.features.has(feature);
 						if (supported) {
 								requiredFeatures.push(feature);
@@ -11611,14 +11662,19 @@ class WebgpuGraphicsDevice extends GraphicsDevice {
 				this.supportsTextureFormatTier2 = requireFeature('texture-format-tier2');
 				this.supportsTextureFormatTier1 || (this.supportsTextureFormatTier1 = this.supportsTextureFormatTier2);
 				this.supportsPrimitiveIndex = requireFeature('primitive-index');
-				const adapterLimits = this.gpuAdapter?.limits;
+				this.supportsSubgroups = requireFeature('subgroups');
+				this.maxSubgroupSize = this.supportsSubgroups ? this.gpuAdapter?.info?.subgroupMaxSize ?? 0 : 0;
+				this.minSubgroupSize = this.supportsSubgroups ? this.gpuAdapter?.info?.subgroupMinSize ?? 0 : 0;
 				const requiredLimits = {};
-				if (adapterLimits) {
-						for(const limitName in adapterLimits){
-								if (limitName === 'minSubgroupSize' || limitName === 'maxSubgroupSize') {
-										continue;
+				if (!bare) {
+						const adapterLimits = this.gpuAdapter?.limits;
+						if (adapterLimits) {
+								for(const limitName in adapterLimits){
+										if (limitName === 'minSubgroupSize' || limitName === 'maxSubgroupSize') {
+												continue;
+										}
+										requiredLimits[limitName] = adapterLimits[limitName];
 								}
-								requiredLimits[limitName] = adapterLimits[limitName];
 						}
 				}
 				const deviceDescr = {
@@ -12189,6 +12245,7 @@ class WebgpuGraphicsDevice extends GraphicsDevice {
 				this.backBufferAntialias = options.antialias ?? false;
 				this.isWebGPU = true;
 				this._deviceType = DEVICETYPE_WEBGPU;
+				this.featureLevel = options.featureLevel;
 				this.scope.resolve(UNUSED_UNIFORM_NAME).setValue(0);
 		}
 }
@@ -13047,26 +13104,39 @@ class WebglTexture {
 								}
 						} else {
 								if (device._isBrowserInterface(mipObject)) {
-										if (device._isImageBrowserInterface(mipObject)) {
-												if (mipObject.width > device.maxTextureSize || mipObject.height > device.maxTextureSize) {
-														mipObject = downsampleImage(mipObject, device.maxTextureSize);
-														if (mipLevel === 0) {
-																texture._width = mipObject.width;
-																texture._height = mipObject.height;
-														}
-												}
-										}
-										const w = mipObject.width || mipObject.videoWidth;
-										const h = mipObject.height || mipObject.videoHeight;
-										device.setUnpackFlipY(texture._flipY);
-										device.setUnpackPremultiplyAlpha(texture._premultiplyAlpha);
-										if (this._glCreated && texture._width === w && texture._height === h && !device._isImageVideoInterface(mipObject)) {
-												gl.texSubImage2D(gl.TEXTURE_2D, mipLevel, 0, 0, this._glFormat, this._glPixelType, mipObject);
-										} else {
-												gl.texImage2D(gl.TEXTURE_2D, mipLevel, this._glInternalFormat, this._glFormat, this._glPixelType, mipObject);
+										if (device._isHTMLElementInterface(mipObject) && device.supportsHtmlTextures) {
+												device.setUnpackFlipY(texture._flipY);
+												device.setUnpackPremultiplyAlpha(texture._premultiplyAlpha);
+												const rect = mipObject.getBoundingClientRect();
+												const w = Math.floor(rect.width) || texture._width;
+												const h = Math.floor(rect.height) || texture._height;
+												gl.texElementImage2D(gl.TEXTURE_2D, mipLevel, this._glInternalFormat, this._glFormat, this._glPixelType, mipObject);
 												if (mipLevel === 0) {
 														texture._width = w;
 														texture._height = h;
+												}
+										} else {
+												if (device._isImageBrowserInterface(mipObject)) {
+														if (mipObject.width > device.maxTextureSize || mipObject.height > device.maxTextureSize) {
+																mipObject = downsampleImage(mipObject, device.maxTextureSize);
+																if (mipLevel === 0) {
+																		texture._width = mipObject.width;
+																		texture._height = mipObject.height;
+																}
+														}
+												}
+												const w = mipObject.width || mipObject.videoWidth;
+												const h = mipObject.height || mipObject.videoHeight;
+												device.setUnpackFlipY(texture._flipY);
+												device.setUnpackPremultiplyAlpha(texture._premultiplyAlpha);
+												if (this._glCreated && texture._width === w && texture._height === h && !device._isImageVideoInterface(mipObject)) {
+														gl.texSubImage2D(gl.TEXTURE_2D, mipLevel, 0, 0, this._glFormat, this._glPixelType, mipObject);
+												} else {
+														gl.texImage2D(gl.TEXTURE_2D, mipLevel, this._glInternalFormat, this._glFormat, this._glPixelType, mipObject);
+														if (mipLevel === 0) {
+																texture._width = w;
+																texture._height = h;
+														}
 												}
 										}
 								} else {
@@ -13438,8 +13508,22 @@ class WebglUploadStream {
 				}
 		}
 		uploadDirect(data, target, offset, size) {
-				target._levels[0] = data;
-				target.upload();
+				const device = this.uploadStream.device;
+				const gl = device.gl;
+				const impl = target.impl;
+				device.setTexture(target, 0);
+				device.activeTexture(0);
+				device.bindTexture(target);
+				device.setUnpackFlipY(false);
+				device.setUnpackPremultiplyAlpha(false);
+				device.setUnpackAlignment(data.BYTES_PER_ELEMENT);
+				let src = data;
+				if (impl._glPixelType === gl.UNSIGNED_BYTE && data.BYTES_PER_ELEMENT !== 1) {
+						const byteSize = size * data.BYTES_PER_ELEMENT;
+						src = new Uint8Array(data.buffer, data.byteOffset, byteSize);
+				}
+				gl.texImage2D(gl.TEXTURE_2D, 0, impl._glInternalFormat, target.width, target.height, 0, impl._glFormat, impl._glPixelType, src);
+				impl._glCreated = true;
 		}
 		uploadPBO(data, target, offset, size) {
 				const device = this.uploadStream.device;
@@ -13736,6 +13820,7 @@ class WebglGraphicsDevice extends GraphicsDevice {
 				this.extCompressedTextureATC = this.getExtension('WEBGL_compressed_texture_atc');
 				this.extCompressedTextureASTC = this.getExtension('WEBGL_compressed_texture_astc');
 				this.extTextureCompressionBPTC = this.getExtension('EXT_texture_compression_bptc');
+				this.supportsHtmlTextures = typeof gl.texElementImage2D === 'function';
 		}
 		initializeCapabilities() {
 				const gl = this.gl;
@@ -15343,9 +15428,13 @@ function createGraphicsDevice(canvas, options = {}) {
 		const deviceCreateFuncs = [];
 		for(let i = 0; i < deviceTypes.length; i++){
 				const deviceType = deviceTypes[i];
-				if (deviceType === DEVICETYPE_WEBGPU && window?.navigator?.gpu) {
+				if ((deviceType === DEVICETYPE_WEBGPU || deviceType === DEVICETYPE_WEBGPU_BARE) && window?.navigator?.gpu) {
+						const featureLevel = deviceType === DEVICETYPE_WEBGPU_BARE ? 'bare' : undefined;
 						deviceCreateFuncs.push(()=>{
-								const device = new WebgpuGraphicsDevice(canvas, options);
+								const device = new WebgpuGraphicsDevice(canvas, {
+										...options,
+										featureLevel
+								});
 								return device.initWebGpu(options.glslangUrl, options.twgslUrl);
 						});
 				}
@@ -15403,6 +15492,10 @@ class Compute {
 		deleteParameter(name) {
 				this.parameters.delete(name);
 		}
+		destroy() {
+				this.impl?.destroy();
+				this.impl = null;
+		}
 		applyParameters() {
 				for (const [, param] of this.parameters){
 						param.scopeId.setValue(param.value);
@@ -15424,8 +15517,8 @@ class Compute {
 				if (count <= maxDimension) {
 						return result.set(count, 1);
 				}
-				const x = Math.floor(Math.sqrt(count));
-				return result.set(x, Math.ceil(count / x));
+				const y = Math.ceil(count / maxDimension);
+				return result.set(Math.ceil(count / y), y);
 		}
 		constructor(graphicsDevice, shader, name = 'Unnamed'){
 				this.shader = null;
@@ -15477,6 +15570,58 @@ class DrawCommands {
 		}
 }
 
+class FramePass {
+		set name(value) {
+				this._name = value;
+		}
+		get name() {
+				if (!this._name) {
+						this._name = this.constructor.name;
+				}
+				return this._name;
+		}
+		set enabled(value) {
+				if (this._enabled !== value) {
+						this._enabled = value;
+						if (value) {
+								this.onEnable();
+						} else {
+								this.onDisable();
+						}
+				}
+		}
+		get enabled() {
+				return this._enabled;
+		}
+		onEnable() {}
+		onDisable() {}
+		frameUpdate() {}
+		before() {}
+		execute() {}
+		after() {}
+		destroy() {}
+		render() {
+				if (this.enabled) {
+						this.before();
+						if (this.executeEnabled) {
+								this.execute();
+						}
+						this.after();
+						this.device.renderPassIndex++;
+				}
+		}
+		constructor(graphicsDevice){
+				this._enabled = true;
+				this._skipStart = false;
+				this._skipEnd = false;
+				this.executeEnabled = true;
+				this.requiresCubemaps = false;
+				this.beforePasses = [];
+				this.afterPasses = [];
+				this.device = graphicsDevice;
+		}
+}
+
 class ColorAttachmentOps {
 		constructor(){
 				this.clearValue = new Color(0, 0, 0, 1);
@@ -15498,18 +15643,9 @@ class DepthStencilAttachmentOps {
 				this.storeStencil = false;
 		}
 }
-class RenderPass {
+class RenderPass extends FramePass {
 		get colorOps() {
 				return this.colorArrayOps[0];
-		}
-		set name(value) {
-				this._name = value;
-		}
-		get name() {
-				if (!this._name) {
-						this._name = this.constructor.name;
-				}
-				return this._name;
 		}
 		set scaleX(value) {
 				this._options.scaleX = value;
@@ -15562,7 +15698,6 @@ class RenderPass {
 						}
 				}
 		}
-		destroy() {}
 		postInit() {}
 		frameUpdate() {
 				if (this._options && this.renderTarget) {
@@ -15571,24 +15706,6 @@ class RenderPass {
 						const height = Math.floor(resizeSource.height * this.scaleY);
 						this.renderTarget.resize(width, height);
 				}
-		}
-		before() {}
-		execute() {}
-		after() {}
-		onEnable() {}
-		onDisable() {}
-		set enabled(value) {
-				if (this._enabled !== value) {
-						this._enabled = value;
-						if (value) {
-								this.onEnable();
-						} else {
-								this.onDisable();
-						}
-				}
-		}
-		get enabled() {
-				return this._enabled;
 		}
 		setClearColor(color) {
 				const count = this.colorArrayOps.length;
@@ -15631,18 +15748,8 @@ class RenderPass {
 						device.renderPassIndex++;
 				}
 		}
-		constructor(graphicsDevice){
-				this._enabled = true;
-				this._skipStart = false;
-				this._skipEnd = false;
-				this.executeEnabled = true;
-				this.samples = 0;
-				this.colorArrayOps = [];
-				this.requiresCubemaps = true;
-				this.fullSizeClearRect = true;
-				this.beforePasses = [];
-				this.afterPasses = [];
-				this.device = graphicsDevice;
+		constructor(...args){
+				super(...args), this.samples = 0, this.colorArrayOps = [], this.requiresCubemaps = true, this.fullSizeClearRect = true;
 		}
 }
 
@@ -15996,7 +16103,7 @@ Keyboard.EVENT_KEYUP = 'keyup';
 function isMousePointerLocked() {
 		return !!(document.pointerLockElement || document.mozPointerLockElement || document.webkitPointerLockElement);
 }
-class MouseEvent {
+let MouseEvent$1 = class MouseEvent {
 		constructor(mouse, event){
 				this.x = 0;
 				this.y = 0;
@@ -16054,7 +16161,7 @@ class MouseEvent {
 				this.metaKey = event.metaKey ?? false;
 				this.event = event;
 		}
-}
+};
 
 class Mouse extends EventHandler {
 		static isPointerLocked() {
@@ -16146,25 +16253,25 @@ class Mouse extends EventHandler {
 		}
 		_handleUp(event) {
 				this._buttons[event.button] = false;
-				const e = new MouseEvent(this, event);
+				const e = new MouseEvent$1(this, event);
 				if (!e.event) return;
 				this.fire('mouseup', e);
 		}
 		_handleDown(event) {
 				this._buttons[event.button] = true;
-				const e = new MouseEvent(this, event);
+				const e = new MouseEvent$1(this, event);
 				if (!e.event) return;
 				this.fire('mousedown', e);
 		}
 		_handleMove(event) {
-				const e = new MouseEvent(this, event);
+				const e = new MouseEvent$1(this, event);
 				if (!e.event) return;
 				this.fire('mousemove', e);
 				this._lastX = e.x;
 				this._lastY = e.y;
 		}
 		_handleWheel(event) {
-				const e = new MouseEvent(this, event);
+				const e = new MouseEvent$1(this, event);
 				if (!e.event) return;
 				this.fire('mousewheel', e);
 		}
@@ -16246,7 +16353,7 @@ class TouchEvent {
 		}
 }
 
-class TouchDevice extends EventHandler {
+let TouchDevice$1 = class TouchDevice extends EventHandler {
 		attach(element) {
 				if (this._element) {
 						this.detach();
@@ -16280,19 +16387,18 @@ class TouchDevice extends EventHandler {
 				this.fire('touchcancel', new TouchEvent(this, e));
 		}
 		constructor(element){
-				super();
-				this._element = null;
+				super(), this._element = null;
 				this._startHandler = this._handleTouchStart.bind(this);
 				this._endHandler = this._handleTouchEnd.bind(this);
 				this._moveHandler = this._handleTouchMove.bind(this);
 				this._cancelHandler = this._handleTouchCancel.bind(this);
 				this.attach(element);
 		}
-}
-TouchDevice.EVENT_TOUCHSTART = 'touchstart';
-TouchDevice.EVENT_TOUCHEND = 'touchend';
-TouchDevice.EVENT_TOUCHMOVE = 'touchmove';
-TouchDevice.EVENT_TOUCHCANCEL = 'touchcancel';
+};
+TouchDevice$1.EVENT_TOUCHSTART = 'touchstart';
+TouchDevice$1.EVENT_TOUCHEND = 'touchend';
+TouchDevice$1.EVENT_TOUCHMOVE = 'touchmove';
+TouchDevice$1.EVENT_TOUCHCANCEL = 'touchcancel';
 
 class Http {
 		get(url, options, callback) {
@@ -16881,6 +16987,19 @@ const WORKBUFFER_UPDATE_ALWAYS = 2;
 const GSPLAT_STREAM_RESOURCE = 0;
 const GSPLAT_STREAM_INSTANCE = 1;
 const GSPLATDATA_COMPACT = 'compact';
+const GSPLAT_RENDERER_AUTO = 0;
+const GSPLAT_RENDERER_RASTER_CPU_SORT = 1;
+const GSPLAT_RENDERER_RASTER_GPU_SORT = 2;
+const GSPLAT_RENDERER_COMPUTE = 3;
+const GSPLAT_DEBUG_NONE = 0;
+const GSPLAT_DEBUG_LOD = 1;
+const GSPLAT_DEBUG_SH_UPDATE = 2;
+const GSPLAT_DEBUG_HEATMAP = 3;
+const GSPLAT_DEBUG_AABBS = 4;
+const GSPLAT_DEBUG_NODE_AABBS = 5;
+const RADIX_SORT_AUTO = 0;
+const RADIX_SORT_PORTABLE = 1;
+const RADIX_SORT_ONESWEEP = 2;
 
 class ShaderProcessorOptions {
 		hasUniform(name) {
@@ -17249,7 +17368,7 @@ class QuadRender {
 class RenderPassQuad extends RenderPass {
 		execute() {
 				const { device } = this;
-				device.setDrawStates();
+				device.setDrawStates(device.blendState);
 				this.quad.render(this.rect, this.scissorRect);
 		}
 		constructor(device, quad, rect, scissorRect){
@@ -18339,15 +18458,19 @@ class MeshInstance {
 		}
 		setInstancing(vertexBuffer, cull = false) {
 				if (vertexBuffer) {
-						this.instancingData = new InstancingData(vertexBuffer.numVertices);
-						this.instancingData.vertexBuffer = vertexBuffer;
-						vertexBuffer.format.instancing = true;
+						if (vertexBuffer === true) {
+								this.instancingData = new InstancingData(0);
+						} else {
+								this.instancingData = new InstancingData(vertexBuffer.numVertices);
+								this.instancingData.vertexBuffer = vertexBuffer;
+								vertexBuffer.format.instancing = true;
+						}
 						this.cull = cull;
 				} else {
 						this.instancingData = null;
 						this.cull = true;
 				}
-				this._updateShaderDefs(vertexBuffer ? this._shaderDefs | SHADERDEF_INSTANCING : this._shaderDefs & ~SHADERDEF_INSTANCING);
+				this._updateShaderDefs(vertexBuffer instanceof VertexBuffer ? this._shaderDefs | SHADERDEF_INSTANCING : this._shaderDefs & ~SHADERDEF_INSTANCING);
 		}
 		setIndirect(camera, slot, count = 1) {
 				const key = camera?.camera ?? null;
@@ -18553,7 +18676,7 @@ MeshInstance.lightmapParamNames = [
 ];
 
 const _colorUniformName = 'uSceneColorMap';
-class RenderPassColorGrab extends RenderPass {
+class FramePassColorGrab extends FramePass {
 		destroy() {
 				super.destroy();
 				this.releaseRenderTarget(this.colorRenderTarget);
@@ -18634,7 +18757,7 @@ class RenderPassColorGrab extends RenderPass {
 }
 
 const _depthUniformName = 'uSceneDepthMap';
-class RenderPassDepthGrab extends RenderPass {
+class FramePassDepthGrab extends FramePass {
 		destroy() {
 				super.destroy();
 				this.releaseRenderTarget(this.depthRenderTarget);
@@ -18825,12 +18948,30 @@ const _frustumPoints = [
 		new Vec3()
 ];
 let Camera$1 = class Camera {
+		static applyShaderProjectionTransform(projection, out, flipY, applyWebGpuDepthRange) {
+				if (!flipY && !applyWebGpuDepthRange) {
+						out.copy(projection);
+						return out;
+				}
+				if (flipY && applyWebGpuDepthRange) {
+						const scratch = Camera._applyShaderProjectionScratch;
+						scratch.mul2(Camera._flipYProjectionMatrix, projection);
+						out.mul2(Camera._webGpuDepthRangeMatrix, scratch);
+						return out;
+				}
+				if (flipY) {
+						out.mul2(Camera._flipYProjectionMatrix, projection);
+						return out;
+				}
+				out.mul2(Camera._webGpuDepthRangeMatrix, projection);
+				return out;
+		}
 		destroy() {
 				this.renderPassColorGrab?.destroy();
 				this.renderPassColorGrab = null;
 				this.renderPassDepthGrab?.destroy();
 				this.renderPassDepthGrab = null;
-				this.renderPasses.length = 0;
+				this.framePasses.length = 0;
 		}
 		_storeShaderMatrices(viewProjMat, jitterX, jitterY, renderVersion) {
 				if (this._shaderMatricesVersion !== renderVersion) {
@@ -18856,7 +18997,15 @@ let Camera$1 = class Camera {
 				}
 		}
 		get aspectRatio() {
-				return this.xr?.active ? this._xrProperties.aspectRatio : this._aspectRatio;
+				if (this.xr?.active) return this._xrProperties.aspectRatio;
+				if (this._aspectRatioMode === ASPECT_AUTO) {
+						const newValue = this.calculateAspectRatio();
+						if (this._aspectRatio !== newValue) {
+								this._aspectRatio = newValue;
+								this._projMatDirty = true;
+						}
+				}
+				return this._aspectRatio;
 		}
 		set aspectRatioMode(newValue) {
 				if (this._aspectRatioMode !== newValue) {
@@ -19010,12 +19159,14 @@ let Camera$1 = class Camera {
 		}
 		set rect(newValue) {
 				this._rect.copy(newValue);
+				this._projMatDirty = true;
 		}
 		get rect() {
 				return this._rect;
 		}
 		set renderTarget(newValue) {
 				this._renderTarget = newValue;
+				this._projMatDirty = true;
 		}
 		get renderTarget() {
 				return this._renderTarget;
@@ -19061,8 +19212,14 @@ let Camera$1 = class Camera {
 		get xr() {
 				return this._xr;
 		}
+		calculateAspectRatio(rt) {
+				const target = rt ?? this._renderTarget;
+				const width = target ? target.width : this.device.width;
+				const height = target ? target.height : this.device.height;
+				return width * this._rect.z / (height * this._rect.w);
+		}
 		clone() {
-				return new Camera().copy(this);
+				return new Camera(this.device).copy(this);
 		}
 		copy(other) {
 				this._aspectRatio = other._aspectRatio;
@@ -19104,7 +19261,7 @@ let Camera$1 = class Camera {
 		_enableRenderPassColorGrab(device, enable) {
 				if (enable) {
 						if (!this.renderPassColorGrab) {
-								this.renderPassColorGrab = new RenderPassColorGrab(device);
+								this.renderPassColorGrab = new FramePassColorGrab(device);
 						}
 				} else {
 						this.renderPassColorGrab?.destroy();
@@ -19114,7 +19271,7 @@ let Camera$1 = class Camera {
 		_enableRenderPassDepthGrab(device, renderer, enable) {
 				if (enable) {
 						if (!this.renderPassDepthGrab) {
-								this.renderPassDepthGrab = new RenderPassDepthGrab(device, this);
+								this.renderPassDepthGrab = new FramePassDepthGrab(device, this);
 						}
 				} else {
 						this.renderPassDepthGrab?.destroy();
@@ -19165,15 +19322,16 @@ let Camera$1 = class Camera {
 				return worldCoord;
 		}
 		_evaluateProjectionMatrix() {
+				const aspect = this.aspectRatio;
 				if (this._projMatDirty) {
 						if (this._projection === PROJECTION_PERSPECTIVE) {
-								this._projMat.setPerspective(this.fov, this.aspectRatio, this.nearClip, this.farClip, this.horizontalFov);
+								this._projMat.setPerspective(this.fov, aspect, this.nearClip, this.farClip, this.horizontalFov);
 								this._projMatSkybox.copy(this._projMat);
 						} else {
 								const y = this._orthoHeight;
-								const x = y * this.aspectRatio;
+								const x = y * aspect;
 								this._projMat.setOrtho(-x, x, -y, y, this.nearClip, this.farClip);
-								this._projMatSkybox.setPerspective(this.fov, this.aspectRatio, this.nearClip, this.farClip);
+								this._projMatSkybox.setPerspective(this.fov, aspect, this.nearClip, this.farClip);
 						}
 						this._projMatDirty = false;
 				}
@@ -19262,14 +19420,16 @@ let Camera$1 = class Camera {
 				output[3] = this._projection === PROJECTION_ORTHOGRAPHIC ? 1 : 0;
 				return output;
 		}
-		constructor(){
+		constructor(graphicsDevice){
 				this.shaderPassInfo = null;
 				this.renderPassColorGrab = null;
 				this.renderPassDepthGrab = null;
 				this.fogParams = null;
 				this.shaderParams = new CameraShaderParams();
-				this.renderPasses = [];
+				this.framePasses = [];
+				this.beforePasses = [];
 				this.jitter = 0;
+				this.device = graphicsDevice;
 				this._aspectRatio = 16 / 9;
 				this._aspectRatioMode = ASPECT_AUTO;
 				this._calculateProjection = null;
@@ -19333,6 +19493,26 @@ let Camera$1 = class Camera {
 				};
 		}
 };
+Camera$1._flipYProjectionMatrix = new Mat4().setScale(1, -1, 1);
+Camera$1._webGpuDepthRangeMatrix = new Mat4().set([
+		1,
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		0,
+		0,
+		0.5,
+		0,
+		0,
+		0,
+		0.5,
+		1
+]);
+Camera$1._applyShaderProjectionScratch = new Mat4();
 
 const scaleCompensatePosTransform = new Mat4();
 const scaleCompensatePos = new Vec3();
@@ -19344,7 +19524,7 @@ const tmpMat4 = new Mat4();
 const tmpQuat = new Quat();
 const position = new Vec3();
 const invParentWtm = new Mat4();
-const rotation$5 = new Quat();
+const rotation$4 = new Quat();
 const invParentRot = new Quat();
 const matrix = new Mat4();
 const target = new Vec3();
@@ -19718,16 +19898,16 @@ class GraphNode extends EventHandler {
 		}
 		setRotation(x, y, z, w) {
 				if (x instanceof Quat) {
-						rotation$5.copy(x);
+						rotation$4.copy(x);
 				} else {
-						rotation$5.set(x, y, z, w);
+						rotation$4.set(x, y, z, w);
 				}
 				if (this._parent === null) {
-						this.localRotation.copy(rotation$5);
+						this.localRotation.copy(rotation$4);
 				} else {
 						const parentRot = this._parent.getRotation();
 						invParentRot.copy(parentRot).invert();
-						this.localRotation.copy(invParentRot).mul(rotation$5);
+						this.localRotation.copy(invParentRot).mul(rotation$4);
 				}
 				if (!this._dirtyLocal) {
 						this._dirtifyLocal();
@@ -19892,8 +20072,8 @@ class GraphNode extends EventHandler {
 						up$2.set(ux, uy, uz);
 				}
 				matrix.setLookAt(this.getPosition(), target, up$2);
-				rotation$5.setFromMat4(matrix);
-				this.setRotation(rotation$5);
+				rotation$4.setFromMat4(matrix);
+				this.setRotation(rotation$4);
 		}
 		translate(x, y, z) {
 				if (x instanceof Vec3) {
@@ -19917,23 +20097,23 @@ class GraphNode extends EventHandler {
 				}
 		}
 		rotate(x, y, z) {
-				rotation$5.setFromEulerAngles(x, y, z);
+				rotation$4.setFromEulerAngles(x, y, z);
 				if (this._parent === null) {
-						this.localRotation.mul2(rotation$5, this.localRotation);
+						this.localRotation.mul2(rotation$4, this.localRotation);
 				} else {
 						const rot = this.getRotation();
 						const parentRot = this._parent.getRotation();
 						invParentRot.copy(parentRot).invert();
-						rotation$5.mul2(invParentRot, rotation$5);
-						this.localRotation.mul2(rotation$5, rot);
+						rotation$4.mul2(invParentRot, rotation$4);
+						this.localRotation.mul2(rotation$4, rot);
 				}
 				if (!this._dirtyLocal) {
 						this._dirtifyLocal();
 				}
 		}
 		rotateLocal(x, y, z) {
-				rotation$5.setFromEulerAngles(x, y, z);
-				this.localRotation.mul(rotation$5);
+				rotation$4.setFromEulerAngles(x, y, z);
+				this.localRotation.mul(rotation$4);
 				if (!this._dirtyLocal) {
 						this._dirtifyLocal();
 				}
@@ -19945,11 +20125,11 @@ class GraphNode extends EventHandler {
 }
 
 const _viewMat$1 = new Mat4();
-const _viewProjMat$1 = new Mat4();
+const _viewProjMat$3 = new Mat4();
 const _viewportMatrix = new Mat4();
 class LightCamera {
-		static create(name, lightType, face) {
-				const camera = new Camera$1();
+		static create(device, name, lightType, face) {
+				const camera = new Camera$1(device);
 				camera.node = new GraphNode(name);
 				camera.aspectRatio = 1;
 				camera.aspectRatioMode = ASPECT_MANUAL;
@@ -19972,7 +20152,7 @@ class LightCamera {
 		static evalSpotCookieMatrix(light) {
 				let cookieCamera = LightCamera._spotCookieCamera;
 				if (!cookieCamera) {
-						cookieCamera = LightCamera.create('SpotCookieCamera', LIGHTTYPE_SPOT);
+						cookieCamera = LightCamera.create(light.device, 'SpotCookieCamera', LIGHTTYPE_SPOT);
 						LightCamera._spotCookieCamera = cookieCamera;
 				}
 				cookieCamera.fov = light._outerConeAngle * 2;
@@ -19981,11 +20161,11 @@ class LightCamera {
 				cookieNode.setRotation(light._node.getRotation());
 				cookieNode.rotateLocal(-90, 0, 0);
 				_viewMat$1.setTRS(cookieNode.getPosition(), cookieNode.getRotation(), Vec3.ONE).invert();
-				_viewProjMat$1.mul2(cookieCamera.projectionMatrix, _viewMat$1);
+				_viewProjMat$3.mul2(cookieCamera.projectionMatrix, _viewMat$1);
 				const cookieMatrix = light.cookieMatrix;
 				const rectViewport = light.atlasViewport;
 				_viewportMatrix.setViewport(rectViewport.x, rectViewport.y, rectViewport.z, rectViewport.w);
-				cookieMatrix.mul2(_viewportMatrix, _viewProjMat$1);
+				cookieMatrix.mul2(_viewportMatrix, _viewProjMat$3);
 				return cookieMatrix;
 		}
 }
@@ -20167,7 +20347,7 @@ class LightsBuffer {
 		}
 }
 
-const tmpSize$2 = new Vec2();
+const tmpSize$1 = new Vec2();
 const tempVec3 = new Vec3();
 const tempMin3 = new Vec3();
 const tempMax3 = new Vec3();
@@ -20243,7 +20423,7 @@ class WorldClusters {
 						const cz = this._cells.z;
 						const numCells = cx * cy * cz;
 						const totalPixels = this.maxCellLightCount * numCells;
-						const { x: width, y: height } = TextureUtils.calcTextureSize(totalPixels, tmpSize$2, this.maxCellLightCount);
+						const { x: width, y: height } = TextureUtils.calcTextureSize(totalPixels, tmpSize$1, this.maxCellLightCount);
 						this._clusterCellsMaxData[0] = cx;
 						this._clusterCellsMaxData[1] = cy;
 						this._clusterCellsMaxData[2] = cz;
@@ -21562,8 +21742,8 @@ function gaussWeights(kernelSize) {
 		return values;
 }
 class ShadowRenderer {
-		static createShadowCamera(shadowType, type, face) {
-				const shadowCam = LightCamera.create(SHADOWCAMERA_NAME, type, face);
+		static createShadowCamera(device, shadowType, type, face) {
+				const shadowCam = LightCamera.create(device, SHADOWCAMERA_NAME, type, face);
 				const shadowInfo = shadowTypeInfo.get(shadowType);
 				const isVsm = shadowInfo?.vsm ?? false;
 				const isPcf = shadowInfo?.pcf ?? false;
@@ -21974,7 +22154,7 @@ class RenderPassCookieRenderer extends RenderPass {
 		initInvViewProjMatrices() {
 				if (!_invViewProjMatrices.length) {
 						for(let face = 0; face < 6; face++){
-								const camera = LightCamera.create(null, LIGHTTYPE_OMNI, face);
+								const camera = LightCamera.create(this.device, null, LIGHTTYPE_OMNI, face);
 								const projMat = camera.projectionMatrix;
 								const viewMat = camera.node.getLocalTransform().clone().invert();
 								_invViewProjMatrices[face] = new Mat4().mul2(projMat, viewMat).invert();
@@ -22079,7 +22259,7 @@ class RenderPassShadowLocalClustered extends RenderPass {
 		}
 }
 
-class RenderPassUpdateClustered extends RenderPass {
+class FramePassUpdateClustered extends FramePass {
 		update(frameGraph, shadowsEnabled, cookiesEnabled, lights, localLights) {
 				this.frameGraph = frameGraph;
 				this.cookiesRenderPass.enabled = cookiesEnabled;
@@ -22112,34 +22292,15 @@ class RenderPassUpdateClustered extends RenderPass {
 }
 
 let _skinUpdateIndex = 0;
-const viewProjMat = new Mat4();
+const viewProjMat$1 = new Mat4();
 const viewInvMat = new Mat4();
 const viewMat = new Mat4();
 const viewMat3 = new Mat3();
 const tempSphere = new BoundingSphere();
 const tempFrustum = new Frustum();
-const _flipYMat = new Mat4().setScale(1, -1, 1);
 const _tempLightSet = new Set();
 const _tempLayerSet = new Set();
 const _dynamicBindGroup = new DynamicBindGroup();
-const _fixProjRangeMat = new Mat4().set([
-		1,
-		0,
-		0,
-		0,
-		0,
-		1,
-		0,
-		0,
-		0,
-		0,
-		0.5,
-		0,
-		0,
-		0,
-		0.5,
-		1
-]);
 const _haltonSequence = [
 		new Vec2(0.5, 0.333333),
 		new Vec2(0.25, 0.666667),
@@ -22160,8 +22321,6 @@ const _haltonSequence = [
 ];
 const _tempProjMat0 = new Mat4();
 const _tempProjMat1 = new Mat4();
-const _tempProjMat2 = new Mat4();
-const _tempProjMat3 = new Mat4();
 const _tempProjMat4 = new Mat4();
 const _tempProjMat5 = new Mat4();
 const _tempSet = new Set();
@@ -22217,14 +22376,9 @@ class Renderer {
 								camera.calculateProjection(projMat, VIEW_CENTER);
 						}
 						let projMatSkybox = camera.getProjectionMatrixSkybox();
-						if (flipY) {
-								projMat = _tempProjMat0.mul2(_flipYMat, projMat);
-								projMatSkybox = _tempProjMat1.mul2(_flipYMat, projMatSkybox);
-						}
-						if (this.device.isWebGPU) {
-								projMat = _tempProjMat2.mul2(_fixProjRangeMat, projMat);
-								projMatSkybox = _tempProjMat3.mul2(_fixProjRangeMat, projMatSkybox);
-						}
+						const webgpu = this.device.isWebGPU;
+						projMat = Camera$1.applyShaderProjectionTransform(projMat, _tempProjMat0, flipY, webgpu);
+						projMatSkybox = Camera$1.applyShaderProjectionTransform(projMatSkybox, _tempProjMat1, flipY, webgpu);
 						const { jitter } = camera;
 						let jitterX = 0;
 						let jitterY = 0;
@@ -22265,12 +22419,12 @@ class Renderer {
 						this.viewId.setValue(viewMat.data);
 						viewMat3.setFromMat4(viewMat);
 						this.viewId3.setValue(viewMat3.data);
-						viewProjMat.mul2(projMat, viewMat);
-						this.viewProjId.setValue(viewProjMat.data);
-						camera._storeShaderMatrices(viewProjMat, jitterX, jitterY, this.device.renderVersion);
+						viewProjMat$1.mul2(projMat, viewMat);
+						this.viewProjId.setValue(viewProjMat$1.data);
+						camera._storeShaderMatrices(viewProjMat$1, jitterX, jitterY, this.device.renderVersion);
 						this.flipYId.setValue(flipY ? -1 : 1);
 						this.dispatchViewPos(camera._node.getPosition());
-						camera.frustum.setFromMat4(viewProjMat);
+						camera.frustum.setFromMat4(viewProjMat$1);
 				}
 				this.tbnBasis.setValue(flipY ? -1 : 1);
 				this.cameraParamsId.setValue(camera.fillShaderParams(this.cameraParams));
@@ -22278,7 +22432,7 @@ class Renderer {
 				let viewportHeight = target ? target.height : this.device.height;
 				viewportWidth *= camera.rect.z;
 				viewportHeight *= camera.rect.w;
-				if (camera.xr?.active && camera.xr.views.list.length === 2) {
+				if (camera.xr?.session && camera.xr.views.list.length === 2) {
 						viewportWidth *= 0.5;
 				}
 				this.viewportSize[0] = viewportWidth;
@@ -22322,11 +22476,11 @@ class Renderer {
 		updateCameraFrustum(camera) {
 				if (camera.xr && camera.xr.views.list.length) {
 						const views = camera.xr.views.list;
-						viewProjMat.mul2(views[0].projMat, views[0].viewOffMat);
-						camera.frustum.setFromMat4(viewProjMat);
+						viewProjMat$1.mul2(views[0].projMat, views[0].viewOffMat);
+						camera.frustum.setFromMat4(viewProjMat$1);
 						for(let v = 1; v < views.length; v++){
-								viewProjMat.mul2(views[v].projMat, views[v].viewOffMat);
-								tempFrustum.setFromMat4(viewProjMat);
+								viewProjMat$1.mul2(views[v].projMat, views[v].viewOffMat);
+								tempFrustum.setFromMat4(viewProjMat$1);
 								camera.frustum.add(tempFrustum);
 						}
 						return;
@@ -22344,8 +22498,8 @@ class Renderer {
 						this.viewInvId.setValue(viewInvMat.data);
 				}
 				viewMat.copy(viewInvMat).invert();
-				viewProjMat.mul2(projMat, viewMat);
-				camera.frustum.setFromMat4(viewProjMat);
+				viewProjMat$1.mul2(projMat, viewMat);
+				camera.frustum.setFromMat4(viewProjMat$1);
 		}
 		setBaseConstants(device, material) {
 				device.setCullMode(material.cull);
@@ -22765,7 +22919,7 @@ class Renderer {
 				this._shadowRendererLocal = new ShadowRendererLocal(this, this.shadowRenderer);
 				this._shadowRendererDirectional = new ShadowRendererDirectional(this, this.shadowRenderer);
 				if (this.scene.clusteredLightingEnabled) {
-						this._renderPassUpdateClustered = new RenderPassUpdateClustered(this.device, this, this.shadowRenderer, this._shadowRendererLocal, this.lightTextureAtlas);
+						this._renderPassUpdateClustered = new FramePassUpdateClustered(this.device, this, this.shadowRenderer, this._shadowRendererLocal, this.lightTextureAtlas);
 				}
 				this.viewUniformFormat = null;
 				this.viewBindGroupFormat = null;
@@ -22887,6 +23041,20 @@ class RenderPassForward extends RenderPass {
 				}
 				return index;
 		}
+		updateCameraBeforePasses() {
+				for(let i = 0; i < this.renderActions.length; i++){
+						const ra = this.renderActions[i];
+						if (ra.firstCameraUse) {
+								const camera = ra.camera?.camera;
+								if (camera) {
+										const { beforePasses } = camera;
+										for(let j = 0; j < beforePasses.length; j++){
+												this.beforePasses.push(beforePasses[j]);
+										}
+								}
+						}
+				}
+		}
 		updateDirectionalShadows() {
 				const { renderer, renderActions } = this;
 				for(let i = 0; i < renderActions.length; i++){
@@ -22921,6 +23089,7 @@ class RenderPassForward extends RenderPass {
 		}
 		frameUpdate() {
 				super.frameUpdate();
+				this.updateCameraBeforePasses();
 				this.updateDirectionalShadows();
 				this.updateClears();
 		}
@@ -22989,7 +23158,7 @@ class RenderPassForward extends RenderPass {
 		}
 }
 
-class RenderPassPostprocessing extends RenderPass {
+class FramePassPostprocessing extends FramePass {
 		execute() {
 				const renderAction = this.renderAction;
 				const camera = renderAction.camera;
@@ -22999,7 +23168,6 @@ class RenderPassPostprocessing extends RenderPass {
 				super(device);
 				this.renderer = renderer;
 				this.renderAction = renderAction;
-				this.requiresCubemaps = false;
 		}
 }
 
@@ -23526,7 +23694,7 @@ class ForwardRenderer extends Renderer {
 						const renderAction = renderActions[i];
 						const { layer, camera } = renderAction;
 						if (renderAction.useCameraPasses) {
-								camera.camera.renderPasses.forEach((renderPass)=>{
+								camera.camera.framePasses.forEach((renderPass)=>{
 										frameGraph.addRenderPass(renderPass);
 								});
 						} else {
@@ -23557,7 +23725,7 @@ class ForwardRenderer extends Renderer {
 												}
 										}
 										if (renderAction.triggerPostprocess && camera?.onPostprocessing) {
-												const renderPass = new RenderPassPostprocessing(this.device, this, renderAction);
+												const renderPass = new FramePassPostprocessing(this.device, this, renderAction);
 												frameGraph.addRenderPass(renderPass);
 										}
 										newStart = true;
@@ -24000,6 +24168,15 @@ class Layer {
 				}
 		}
 		constructor(options = {}){
+				this._enabled = true;
+				this._refCounter = 1;
+				this.opaqueSortMode = SORTMODE_MATERIALMESH;
+				this.transparentSortMode = SORTMODE_BACK2FRONT;
+				this.customSortCallback = null;
+				this.customCalculateSortValues = null;
+				this._clearColorBuffer = false;
+				this._clearDepthBuffer = false;
+				this._clearStencilBuffer = false;
 				this.meshInstances = [];
 				this.meshInstancesSet = new Set();
 				this.shadowCasters = [];
@@ -24014,6 +24191,10 @@ class Layer {
 						[]
 				];
 				this._splitLightsDirty = true;
+				this._lightHash = 0;
+				this._lightHashDirty = false;
+				this._lightIdHash = 0;
+				this._lightIdHashDirty = false;
 				this.requiresLightCube = false;
 				this.cameras = [];
 				this.camerasSet = new Set();
@@ -24023,6 +24204,7 @@ class Layer {
 				this.gsplatShadowCastersSet = new Set();
 				this.gsplatPlacementsDirty = true;
 				this._dirtyComposition = false;
+				this._shaderVersion = -1;
 				if (options.id !== undefined) {
 						this.id = options.id;
 						layerCounter = Math.max(this.id + 1, layerCounter);
@@ -24034,9 +24216,6 @@ class Layer {
 				this._refCounter = this._enabled ? 1 : 0;
 				this.opaqueSortMode = options.opaqueSortMode ?? SORTMODE_MATERIALMESH;
 				this.transparentSortMode = options.transparentSortMode ?? SORTMODE_BACK2FRONT;
-				if (options.renderTarget) {
-						this.renderTarget = options.renderTarget;
-				}
 				this._clearColorBuffer = !!options.clearColorBuffer;
 				this._clearDepthBuffer = !!options.clearDepthBuffer;
 				this._clearStencilBuffer = !!options.clearStencilBuffer;
@@ -24045,13 +24224,6 @@ class Layer {
 				if (this._enabled && this.onEnable) {
 						this.onEnable();
 				}
-				this.customSortCallback = null;
-				this.customCalculateSortValues = null;
-				this._lightHash = 0;
-				this._lightHashDirty = false;
-				this._lightIdHash = 0;
-				this._lightIdHashDirty = false;
-				this._shaderVersion = -1;
 		}
 }
 
@@ -24101,7 +24273,7 @@ class LayerComposition extends EventHandler {
 						this.destroyRenderActions();
 						for(let i = 0; i < this.cameras.length; i++){
 								const camera = this.cameras[i];
-								if (camera.camera.renderPasses.length > 0) {
+								if (camera.camera.framePasses.length > 0) {
 										this.addDummyRenderAction(renderActionCount, camera);
 										renderActionCount++;
 										continue;
@@ -24478,7 +24650,7 @@ class LightRenderData {
 		constructor(camera, face, light){
 				this.light = light;
 				this.camera = camera;
-				this.shadowCamera = ShadowRenderer.createShadowCamera(light._shadowType, light._type, face);
+				this.shadowCamera = ShadowRenderer.createShadowCamera(light.device, light._shadowType, light._type, face);
 				this.shadowMatrix = new Mat4();
 				this.shadowViewport = new Vec4(0, 0, 1, 1);
 				this.shadowScissor = new Vec4(0, 0, 1, 1);
@@ -25957,6 +26129,12 @@ fn load{funcName}() -> {returnType} { return textureLoad({name}, splat.uv, 0); }
 fn load{funcName}WithIndex(index: u32) -> {returnType} { return textureLoad({name}, vec2i(i32(index % uniform.splatTextureSize), i32(index / uniform.splatTextureSize)), 0); }
 `;
 
+var wgslComputeStreamDecl = `
+@group(0) @binding({binding}) var {name}: {textureType};
+fn load{funcName}() -> {returnType} { return textureLoad({name}, splat.uv, 0); }
+fn load{funcName}WithIndex(index: u32) -> {returnType} { return textureLoad({name}, vec2i(i32(index % uniforms.splatTextureSize), i32(index / uniforms.splatTextureSize)), 0); }
+`;
+
 var glslStreamOutput = `
 void write{funcName}({returnType} value) {
 #if {defineGuard}
@@ -26007,6 +26185,7 @@ const RE_SAMPLER = /\{sampler\}/g;
 const RE_TEXTURE_TYPE = /\{textureType\}/g;
 const RE_RETURN_TYPE = /\{returnType\}/g;
 const RE_FUNC_NAME = /\{funcName\}/g;
+const RE_BINDING = /\{binding\}/g;
 const RE_INDEX = /\{index\}/g;
 const RE_COLOR_SLOT = /\{colorSlot\}/g;
 const RE_DEFINE_GUARD = /\{defineGuard\}/g;
@@ -26093,13 +26272,55 @@ class GSplatFormat {
 				for (const stream of streams){
 						const info = getShaderType(stream.format);
 						const funcName = stream.name.charAt(0).toUpperCase() + stream.name.slice(1);
-						const decl = template.replace(RE_NAME, stream.name).replace(RE_SAMPLER, info.sampler ?? '').replace(RE_TEXTURE_TYPE, info.textureType ?? '').replace(RE_RETURN_TYPE, info.returnType).replace(RE_FUNC_NAME, funcName);
+						let textureType = info.textureType ?? '';
+						if (isWebGPU && stream.format === PIXELFORMAT_RGBA32F) {
+								textureType = 'texture_2d<uff>';
+						}
+						const decl = template.replace(RE_NAME, stream.name).replace(RE_SAMPLER, info.sampler ?? '').replace(RE_TEXTURE_TYPE, textureType).replace(RE_RETURN_TYPE, info.returnType).replace(RE_FUNC_NAME, funcName);
 						lines.push(decl);
 				}
 				return lines.join('\n');
 		}
 		getReadCode() {
 				return this._read;
+		}
+		getComputeInputDeclarations(startBinding, streamNames) {
+				const lines = [];
+				let streams = [
+						...this.streams,
+						...this._extraStreams
+				];
+				if (streamNames) {
+						streams = streams.filter((s)=>streamNames.includes(s.name));
+				}
+				for(let i = 0; i < streams.length; i++){
+						const stream = streams[i];
+						const info = getWgslShaderType(stream.format);
+						const funcName = stream.name.charAt(0).toUpperCase() + stream.name.slice(1);
+						let textureType = info.textureType ?? '';
+						if (stream.format === PIXELFORMAT_RGBA32F) {
+								textureType = 'texture_2d<uff>';
+						}
+						const decl = wgslComputeStreamDecl.replace(RE_BINDING, String(startBinding + i)).replace(RE_NAME, stream.name).replace(RE_TEXTURE_TYPE, textureType).replace(RE_RETURN_TYPE, info.returnType).replace(RE_FUNC_NAME, funcName);
+						lines.push(decl);
+				}
+				return lines.join('\n');
+		}
+		getComputeBindFormats(streamNames) {
+				let streams = [
+						...this.streams,
+						...this._extraStreams
+				];
+				if (streamNames) {
+						streams = streams.filter((s)=>streamNames.includes(s.name));
+				}
+				return streams.map((stream)=>{
+						const info = pixelFormatInfo.get(stream.format);
+						let sampleType = SAMPLETYPE_FLOAT;
+						if (info?.isUint) sampleType = SAMPLETYPE_UINT;
+						else if (info?.isInt) sampleType = SAMPLETYPE_INT;
+						return new BindTextureFormat(stream.name, SHADERSTAGE_COMPUTE, undefined, sampleType, false);
+				});
 		}
 		setWriteCode(writeGLSL, writeWGSL) {
 				this._write = this._device.isWebGPU ? writeWGSL : writeGLSL;
@@ -26204,35 +26425,35 @@ class GSplatFormat {
 
 var glslCompactRead = `
 uvec4 cachedTransformA;
-uint cachedTransformB;
 vec3 getCenter() {
 	cachedTransformA = loadDataTransformA();
-	cachedTransformB = loadDataTransformB().x;
 	return vec3(uintBitsToFloat(cachedTransformA.r), uintBitsToFloat(cachedTransformA.g), uintBitsToFloat(cachedTransformA.b));
 }
-vec4 getColor() {
-	uint packed = loadDataColor().x;
-	float r = float(packed & 0x7FFu) * (4.0 / 2047.0);
-	float g = float((packed >> 11u) & 0x7FFu) * (4.0 / 2047.0);
-	float b = float((packed >> 22u) & 0x3FFu) * (4.0 / 1023.0);
-	float a = float(cachedTransformB >> 24u) / 255.0;
-	return vec4(r, g, b, a);
+float getOpacity() {
+	return float(cachedTransformA.a >> 24u) / 255.0;
+}
+vec3 getColor() {
+	uint data = loadDataColor().x;
+	float r = float(data & 0x7FFu) * (4.0 / 2047.0);
+	float g = float((data >> 11u) & 0x7FFu) * (4.0 / 2047.0);
+	float b = float((data >> 22u) & 0x3FFu) * (4.0 / 1023.0);
+	return vec3(r, g, b);
 }
 vec4 getRotation() {
-	uint packed = cachedTransformA.a;
+	uint data = loadDataTransformB().x;
 	vec3 p = vec3(
-		float(packed & 0x7FFu) / 2047.0 * 2.0 - 1.0,
-		float((packed >> 11u) & 0x7FFu) / 2047.0 * 2.0 - 1.0,
-		float((packed >> 22u) & 0x3FFu) / 1023.0 * 2.0 - 1.0
+		float(data & 0x7FFu) / 2047.0 * 2.0 - 1.0,
+		float((data >> 11u) & 0x7FFu) / 2047.0 * 2.0 - 1.0,
+		float((data >> 22u) & 0x3FFu) / 1023.0 * 2.0 - 1.0
 	);
 	float d = dot(p, p);
 	return vec4(1.0 - d, sqrt(max(0.0, 2.0 - d)) * p);
 }
 vec3 getScale() {
-	uint packed = cachedTransformB;
-	float sx = float(packed & 0xFFu);
-	float sy = float((packed >> 8u) & 0xFFu);
-	float sz = float((packed >> 16u) & 0xFFu);
+	uint data = cachedTransformA.a;
+	float sx = float(data & 0xFFu);
+	float sy = float((data >> 8u) & 0xFFu);
+	float sz = float((data >> 16u) & 0xFFu);
 	const float logRange = 21.0 / 255.0;
 	const float logMin = -12.0;
 	return vec3(
@@ -26258,15 +26479,15 @@ void writeSplat(vec3 center, vec4 rotation, vec3 scale, vec4 color) {
 		uint bBitsQ = uint(clamp((p.y * 0.5 + 0.5) * 2047.0 + 0.5, 0.0, 2047.0));
 		uint cBitsQ = uint(clamp((p.z * 0.5 + 0.5) * 1023.0 + 0.5, 0.0, 1023.0));
 		uint packedQuat = aBitsQ | (bBitsQ << 11u) | (cBitsQ << 22u);
-		writeDataTransformA(uvec4(floatBitsToUint(center.x), floatBitsToUint(center.y), floatBitsToUint(center.z), packedQuat));
 		const float invLogRange = 255.0 / 21.0;
 		const float logMin = -12.0;
 		uint sxBits = scale.x < 1e-10 ? 0u : uint(clamp((log(scale.x) - logMin) * invLogRange + 0.5, 1.0, 255.0));
 		uint syBits = scale.y < 1e-10 ? 0u : uint(clamp((log(scale.y) - logMin) * invLogRange + 0.5, 1.0, 255.0));
 		uint szBits = scale.z < 1e-10 ? 0u : uint(clamp((log(scale.z) - logMin) * invLogRange + 0.5, 1.0, 255.0));
 		uint alphaBits = uint(clamp(color.a, 0.0, 1.0) * 255.0 + 0.5);
-		uint packedScale = sxBits | (syBits << 8u) | (szBits << 16u) | (alphaBits << 24u);
-		writeDataTransformB(uvec4(packedScale, 0u, 0u, 0u));
+		uint packedScaleAlpha = sxBits | (syBits << 8u) | (szBits << 16u) | (alphaBits << 24u);
+		writeDataTransformA(uvec4(floatBitsToUint(center.x), floatBitsToUint(center.y), floatBitsToUint(center.z), packedScaleAlpha));
+		writeDataTransformB(uvec4(packedQuat, 0u, 0u, 0u));
 	#endif
 }
 `;
@@ -26274,20 +26495,25 @@ void writeSplat(vec3 center, vec4 rotation, vec3 scale, vec4 color) {
 var glslPackedRead = `
 uvec4 cachedTransformA;
 uvec2 cachedTransformB;
+vec4 cachedColor;
 vec3 getCenter() {
 	cachedTransformA = loadDataTransformA();
 	cachedTransformB = loadDataTransformB().xy;
 	return vec3(uintBitsToFloat(cachedTransformA.r), uintBitsToFloat(cachedTransformA.g), uintBitsToFloat(cachedTransformA.b));
 }
-vec4 getColor() {
+float getOpacity() {
 	#ifdef GSPLAT_COLOR_FLOAT
-		return loadDataColor();
+		cachedColor = loadDataColor();
 	#else
 		uvec4 packedColor = loadDataColor();
 		uint packed_rg = packedColor.r | (packedColor.g << 16u);
 		uint packed_ba = packedColor.b | (packedColor.a << 16u);
-		return vec4(unpackHalf2x16(packed_rg), unpackHalf2x16(packed_ba));
+		cachedColor = vec4(unpackHalf2x16(packed_rg), unpackHalf2x16(packed_ba));
 	#endif
+	return cachedColor.a;
+}
+vec3 getColor() {
+	return cachedColor.rgb;
 }
 vec4 getRotation() {
 	vec2 rotXY = unpackHalf2x16(cachedTransformA.a);
@@ -26325,35 +26551,35 @@ void writeSplat(vec3 center, vec4 rotation, vec3 scale, vec4 color) {
 
 var wgslCompactRead = `
 var<private> cachedTransformA: vec4u;
-var<private> cachedTransformB: u32;
 fn getCenter() -> vec3f {
 	cachedTransformA = loadDataTransformA();
-	cachedTransformB = loadDataTransformB().x;
 	return vec3f(bitcast<f32>(cachedTransformA.r), bitcast<f32>(cachedTransformA.g), bitcast<f32>(cachedTransformA.b));
 }
-fn getColor() -> vec4f {
-	let packed = loadDataColor().x;
-	let r = f32(packed & 0x7FFu) * (4.0 / 2047.0);
-	let g = f32((packed >> 11u) & 0x7FFu) * (4.0 / 2047.0);
-	let b = f32((packed >> 22u) & 0x3FFu) * (4.0 / 1023.0);
-	let a = f32(cachedTransformB >> 24u) / 255.0;
-	return vec4f(r, g, b, a);
+fn getOpacity() -> f32 {
+	return f32(cachedTransformA.a >> 24u) / 255.0;
+}
+fn getColor() -> vec3f {
+	let data = loadDataColor().x;
+	let r = f32(data & 0x7FFu) * (4.0 / 2047.0);
+	let g = f32((data >> 11u) & 0x7FFu) * (4.0 / 2047.0);
+	let b = f32((data >> 22u) & 0x3FFu) * (4.0 / 1023.0);
+	return vec3f(r, g, b);
 }
 fn getRotation() -> vec4f {
-	let packed = cachedTransformA.a;
+	let data = loadDataTransformB().x;
 	let p = vec3f(
-		f32(packed & 0x7FFu) / 2047.0 * 2.0 - 1.0,
-		f32((packed >> 11u) & 0x7FFu) / 2047.0 * 2.0 - 1.0,
-		f32((packed >> 22u) & 0x3FFu) / 1023.0 * 2.0 - 1.0
+		f32(data & 0x7FFu) / 2047.0 * 2.0 - 1.0,
+		f32((data >> 11u) & 0x7FFu) / 2047.0 * 2.0 - 1.0,
+		f32((data >> 22u) & 0x3FFu) / 1023.0 * 2.0 - 1.0
 	);
 	let d = dot(p, p);
 	return vec4f(1.0 - d, sqrt(max(0.0, 2.0 - d)) * p);
 }
 fn getScale() -> vec3f {
-	let packed = cachedTransformB;
-	let sx = f32(packed & 0xFFu);
-	let sy = f32((packed >> 8u) & 0xFFu);
-	let sz = f32((packed >> 16u) & 0xFFu);
+	let data = cachedTransformA.a;
+	let sx = f32(data & 0xFFu);
+	let sy = f32((data >> 8u) & 0xFFu);
+	let sz = f32((data >> 16u) & 0xFFu);
 	let logRange = 21.0 / 255.0;
 	let logMin = -12.0;
 	return vec3f(
@@ -26379,15 +26605,15 @@ fn writeSplat(center: vec3f, rotation: vec4f, scale: vec3f, color: vec4f) {
 		let bBitsQ = u32(clamp(p.y * 0.5 + 0.5, 0.0, 1.0) * 2047.0 + 0.5);
 		let cBitsQ = u32(clamp(p.z * 0.5 + 0.5, 0.0, 1.0) * 1023.0 + 0.5);
 		let packedQuat = aBitsQ | (bBitsQ << 11u) | (cBitsQ << 22u);
-		writeDataTransformA(vec4u(bitcast<u32>(center.x), bitcast<u32>(center.y), bitcast<u32>(center.z), packedQuat));
 		let invLogRange = 255.0 / 21.0;
 		let logMin = -12.0;
 		let sxBits = select(u32(clamp((log(scale.x) - logMin) * invLogRange + 0.5, 1.0, 255.0)), 0u, scale.x < 1e-10);
 		let syBits = select(u32(clamp((log(scale.y) - logMin) * invLogRange + 0.5, 1.0, 255.0)), 0u, scale.y < 1e-10);
 		let szBits = select(u32(clamp((log(scale.z) - logMin) * invLogRange + 0.5, 1.0, 255.0)), 0u, scale.z < 1e-10);
 		let alphaBits = u32(clamp(color.a, 0.0, 1.0) * 255.0 + 0.5);
-		let packedScale = sxBits | (syBits << 8u) | (szBits << 16u) | (alphaBits << 24u);
-		writeDataTransformB(vec4u(packedScale, 0u, 0u, 0u));
+		let packedScaleAlpha = sxBits | (syBits << 8u) | (szBits << 16u) | (alphaBits << 24u);
+		writeDataTransformA(vec4u(bitcast<u32>(center.x), bitcast<u32>(center.y), bitcast<u32>(center.z), packedScaleAlpha));
+		writeDataTransformB(vec4u(packedQuat, 0u, 0u, 0u));
 	#endif
 }
 `;
@@ -26395,20 +26621,25 @@ fn writeSplat(center: vec3f, rotation: vec4f, scale: vec3f, color: vec4f) {
 var wgslPackedRead = `
 var<private> cachedTransformA: vec4u;
 var<private> cachedTransformB: vec2u;
+var<private> cachedColor: vec4f;
 fn getCenter() -> vec3f {
 	cachedTransformA = loadDataTransformA();
 	cachedTransformB = loadDataTransformB().xy;
 	return vec3f(bitcast<f32>(cachedTransformA.r), bitcast<f32>(cachedTransformA.g), bitcast<f32>(cachedTransformA.b));
 }
-fn getColor() -> vec4f {
+fn getOpacity() -> f32 {
 	#ifdef GSPLAT_COLOR_FLOAT
-		return loadDataColor();
+		cachedColor = loadDataColor();
 	#else
 		let packedColor = loadDataColor();
 		let packed_rg = packedColor.r | (packedColor.g << 16u);
 		let packed_ba = packedColor.b | (packedColor.a << 16u);
-		return vec4f(unpack2x16float(packed_rg), unpack2x16float(packed_ba));
+		cachedColor = vec4f(unpack2x16float(packed_rg), unpack2x16float(packed_ba));
 	#endif
+	return cachedColor.a;
+}
+fn getColor() -> vec3f {
+	return cachedColor.rgb;
 }
 fn getRotation() -> vec4f {
 	let rotXY = unpack2x16float(cachedTransformA.a);
@@ -26481,23 +26712,53 @@ class GSplatParams {
 				format.allowStreamRemoval = true;
 				return format;
 		}
-		set gpuSorting(value) {
-				if (value !== this._gpuSorting) {
-						this._gpuSorting = value;
-						this._syncNodeIndexStream();
+		set renderer(value) {
+				if (this._renderer !== value) {
+						this._renderer = value;
+						if (value === GSPLAT_RENDERER_AUTO) {
+								this._currentRenderer = GSPLAT_RENDERER_RASTER_CPU_SORT;
+						} else if ((value === GSPLAT_RENDERER_COMPUTE || value === GSPLAT_RENDERER_RASTER_GPU_SORT) && !this._device.isWebGPU) {
+								this._currentRenderer = GSPLAT_RENDERER_RASTER_CPU_SORT;
+						} else {
+								this._currentRenderer = value;
+						}
 				}
 		}
-		get gpuSorting() {
-				return this._gpuSorting;
+		get renderer() {
+				return this._renderer;
+		}
+		get currentRenderer() {
+				return this._currentRenderer;
+		}
+		set debug(value) {
+				if (this._debug !== value) {
+						const prev = this._debug;
+						this._debug = value;
+						if (value === GSPLAT_DEBUG_LOD || prev === GSPLAT_DEBUG_LOD || value === GSPLAT_DEBUG_HEATMAP || prev === GSPLAT_DEBUG_HEATMAP) {
+								this.dirty = true;
+						}
+				}
+		}
+		get debug() {
+				return this._debug;
 		}
 		set colorizeLod(value) {
-				if (this._colorizeLod !== value) {
-						this._colorizeLod = value;
-						this.dirty = true;
-				}
+				this.debug = value ? GSPLAT_DEBUG_LOD : GSPLAT_DEBUG_NONE;
 		}
 		get colorizeLod() {
-				return this._colorizeLod;
+				return this._debug === GSPLAT_DEBUG_LOD;
+		}
+		set debugAabbs(value) {
+				this.debug = value ? GSPLAT_DEBUG_AABBS : GSPLAT_DEBUG_NONE;
+		}
+		get debugAabbs() {
+				return this._debug === GSPLAT_DEBUG_AABBS;
+		}
+		set debugNodeAabbs(value) {
+				this.debug = value ? GSPLAT_DEBUG_NODE_AABBS : GSPLAT_DEBUG_NONE;
+		}
+		get debugNodeAabbs() {
+				return this._debug === GSPLAT_DEBUG_NODE_AABBS;
 		}
 		set enableIds(value) {
 				if (value && !this._enableIds) {
@@ -26519,31 +26780,6 @@ class GSplatParams {
 		}
 		get enableIds() {
 				return this._enableIds;
-		}
-		set culling(value) {
-				if (value !== this._culling) {
-						this._culling = value;
-						this._syncNodeIndexStream();
-				}
-		}
-		get culling() {
-				return this._culling;
-		}
-		_syncNodeIndexStream() {
-				const needsNodeIndex = this._culling && !(this._gpuSorting && this._device.isWebGPU);
-				const hasNodeIndex = !!this._format.getStream('pcNodeIndex');
-				if (needsNodeIndex && !hasNodeIndex) {
-						this._format.addExtraStreams([
-								{
-										name: 'pcNodeIndex',
-										format: PIXELFORMAT_R32U
-								}
-						]);
-				} else if (!needsNodeIndex && hasNodeIndex) {
-						this._format.removeExtraStreams([
-								'pcNodeIndex'
-						]);
-				}
 		}
 		set lodBehindPenalty(value) {
 				if (this._lodBehindPenalty !== value) {
@@ -26599,6 +26835,80 @@ class GSplatParams {
 		get colorRamp() {
 				return this._colorRamp;
 		}
+		set colorizeColorUpdate(value) {
+				this.debug = value ? GSPLAT_DEBUG_SH_UPDATE : GSPLAT_DEBUG_NONE;
+		}
+		get colorizeColorUpdate() {
+				return this._debug === GSPLAT_DEBUG_SH_UPDATE;
+		}
+		set colorUpdateDistance(value) {}
+		get colorUpdateDistance() {
+				return 0;
+		}
+		set colorUpdateDistanceLodScale(value) {}
+		get colorUpdateDistanceLodScale() {
+				return 0;
+		}
+		set colorUpdateAngleLodScale(value) {}
+		get colorUpdateAngleLodScale() {
+				return 0;
+		}
+		set alphaClip(value) {
+				this._material.setParameter('alphaClip', value);
+				this._material.update();
+		}
+		get alphaClip() {
+				return this._material.getParameter('alphaClip')?.data ?? 0.3;
+		}
+		set alphaClipForward(value) {
+				this._material.setParameter('alphaClipForward', value);
+				this._material.update();
+		}
+		get alphaClipForward() {
+				return this._material.getParameter('alphaClipForward')?.data ?? 1.0 / 255.0;
+		}
+		set minPixelSize(value) {
+				this._material.setParameter('minPixelSize', value);
+				this._material.update();
+		}
+		get minPixelSize() {
+				return this._material.getParameter('minPixelSize')?.data ?? 2.0;
+		}
+		set minContribution(value) {
+				this._material.setParameter('minContribution', value);
+				this._material.update();
+		}
+		get minContribution() {
+				return this._material.getParameter('minContribution')?.data ?? 3.0;
+		}
+		set antiAlias(value) {
+				this._material.setDefine('GSPLAT_AA', value);
+				this._material.update();
+		}
+		get antiAlias() {
+				return !!this._material.getDefine('GSPLAT_AA');
+		}
+		set twoDimensional(value) {
+				this._material.setDefine('GSPLAT_2DGS', value);
+				this._material.update();
+		}
+		get twoDimensional() {
+				return !!this._material.getDefine('GSPLAT_2DGS');
+		}
+		set fisheye(value) {
+				if (this._fisheye !== value) {
+						const wasEnabled = this._fisheye > 0;
+						this._fisheye = value;
+						const isEnabled = value > 0;
+						if (wasEnabled !== isEnabled) {
+								this._material.setDefine('GSPLAT_FISHEYE', isEnabled);
+								this._material.update();
+						}
+				}
+		}
+		get fisheye() {
+				return this._fisheye;
+		}
 		set dataFormat(value) {
 				if (this._dataFormat !== value) {
 						this._dataFormat = value;
@@ -26630,14 +26940,12 @@ class GSplatParams {
 		constructor(device){
 				this._material = new ShaderMaterial();
 				this._dataFormat = GSPLATDATA_COMPACT;
-				this.debugAabbs = false;
 				this.radialSorting = false;
-				this._gpuSorting = false;
-				this.debugNodeAabbs = false;
+				this._renderer = GSPLAT_RENDERER_AUTO;
+				this._currentRenderer = GSPLAT_RENDERER_RASTER_CPU_SORT;
 				this.dirty = false;
-				this._colorizeLod = false;
+				this._debug = GSPLAT_DEBUG_NONE;
 				this._enableIds = false;
-				this._culling = false;
 				this.lodUpdateDistance = 1;
 				this.lodUpdateAngle = 0;
 				this._lodBehindPenalty = 1;
@@ -26647,14 +26955,70 @@ class GSplatParams {
 				this._splatBudget = 0;
 				this._colorRamp = null;
 				this.colorRampIntensity = 1;
-				this.colorizeColorUpdate = false;
-				this.colorUpdateDistance = 0.2;
-				this.colorUpdateAngle = 2;
-				this.colorUpdateDistanceLodScale = 2;
-				this.colorUpdateAngleLodScale = 2;
+				this.useFog = true;
+				this.colorUpdateAngle = 10;
+				this._fisheye = 0;
 				this.cooldownTicks = 100;
 				this._device = device;
 				this._format = this._createFormat(GSPLATDATA_COMPACT);
+				this._material.setParameter('alphaClip', 0.3);
+				this._material.setParameter('alphaClipForward', 1.0 / 255.0);
+				this._material.setParameter('minPixelSize', 2.0);
+				this._material.setParameter('minContribution', 3.0);
+		}
+}
+
+class FisheyeProjection {
+		update(t, fov, projMatrix) {
+				if (projMatrix.data[15] === 1) {
+						t = 0;
+				}
+				const p00 = projMatrix.data[0];
+				const p11 = projMatrix.data[5];
+				if (t === this._lastT && fov === this._lastFov && p00 === this._lastP00 && p11 === this._lastP11) {
+						return;
+				}
+				this._lastT = t;
+				this._lastFov = fov;
+				this._lastP00 = p00;
+				this._lastP11 = p11;
+				if (t <= 0) {
+						this.enabled = false;
+						this.k = 1.0;
+						this.invK = 1.0;
+						this.cornerScale = 1.0;
+						this.maxTheta = Math.PI;
+						return;
+				}
+				this.enabled = true;
+				const kMin = fov / 180 + 0.15;
+				const kStart = Math.max(1.0, fov / 180 + 0.05);
+				const k = kStart * Math.pow(kMin / kStart, t);
+				this.k = k;
+				this.invK = 1.0 / k;
+				this.cornerScale = 1.0 + (Math.SQRT2 - 1.0) * t;
+				const maxTheta = Math.min(k * Math.PI / 2, 3.13);
+				const cs = this.cornerScale;
+				const halfFovX = Math.atan2(1.0, p00);
+				const effHalfFovX = Math.min(halfFovX, maxTheta - 0.01);
+				this.projMat00 = cs / (k * Math.tan(effHalfFovX / k));
+				const halfFovY = Math.atan2(1.0, p11);
+				const effHalfFovY = Math.min(halfFovY, maxTheta - 0.01);
+				this.projMat11 = cs / (k * Math.tan(effHalfFovY / k));
+				this.maxTheta = maxTheta;
+		}
+		constructor(){
+				this.enabled = false;
+				this.k = 1.0;
+				this.invK = 1.0;
+				this.cornerScale = 1.0;
+				this.projMat00 = 1.0;
+				this.projMat11 = 1.0;
+				this.maxTheta = Math.PI;
+				this._lastT = -1;
+				this._lastFov = -1;
+				this._lastP00 = 0;
+				this._lastP11 = 0;
 		}
 }
 
@@ -27135,6 +27499,10 @@ class SkyMesh {
 }
 
 class Sky {
+		destroy() {
+				this._preRenderEvt.off();
+				this.resetSkyMesh();
+		}
 		applySettings(render) {
 				this.type = render.skyType ?? SKYTYPE_INFINITE;
 				this.node.setLocalPosition(new Vec3(render.skyMeshPosition ?? [
@@ -27183,12 +27551,31 @@ class Sky {
 		get depthWrite() {
 				return this._depthWrite;
 		}
+		set fisheye(value) {
+				if (this._fisheye !== value) {
+						const wasEnabled = this._fisheye > 0;
+						this._fisheye = value;
+						const isEnabled = value > 0;
+						if (wasEnabled !== isEnabled) {
+								this._fisheyeProj ?? (this._fisheyeProj = new FisheyeProjection());
+								if (this._type === SKYTYPE_INFINITE) {
+										this._setFisheyeDefine(isEnabled);
+								}
+						}
+				}
+		}
+		get fisheye() {
+				return this._fisheye;
+		}
 		updateSkyMesh() {
 				const texture = this.scene._getSkyboxTex();
 				if (texture) {
 						this.resetSkyMesh();
 						this.skyMesh = new SkyMesh(this.device, this.scene, this.node, texture, this.type);
 						this.skyMesh.depthWrite = this._depthWrite;
+						if (this._fisheye > 0 && this.type === SKYTYPE_INFINITE) {
+								this._setFisheyeDefine(true);
+						}
 						this.scene.fire('set:skybox', texture);
 				}
 		}
@@ -27207,17 +27594,39 @@ class Sky {
 						this.projectedSkydomeCenterId.setValue(centerArray);
 				}
 		}
+		_setFisheyeDefine(enabled) {
+				if (this.skyMesh?.meshInstance) {
+						const material = this.skyMesh.meshInstance.material;
+						material.setDefine('SKY_FISHEYE', enabled);
+						material.update();
+				}
+		}
+		_onPreRender(cameraComponent) {
+				if (this._fisheye > 0 && this._fisheyeProj && this.skyMesh?.meshInstance) {
+						const camera = cameraComponent.camera;
+						const proj = this._fisheyeProj;
+						proj.update(this._fisheye, camera.fov, camera.projectionMatrix);
+						const material = this.skyMesh.meshInstance.material;
+						material.setParameter('fisheye_k', proj.k);
+						material.setParameter('fisheye_invK', proj.invK);
+						material.setParameter('fisheye_projMat00', proj.projMat00);
+						material.setParameter('fisheye_projMat11', proj.projMat11);
+				}
+		}
 		constructor(scene){
 				this._type = SKYTYPE_INFINITE;
 				this._center = new Vec3(0, 1, 0);
 				this.skyMesh = null;
 				this._depthWrite = false;
+				this._fisheye = 0;
+				this._fisheyeProj = null;
 				this.node = new GraphNode('SkyMeshNode');
 				this.device = scene.device;
 				this.scene = scene;
 				this.center = new Vec3(0, 1, 0);
 				this.centerArray = new Float32Array(3);
 				this.projectedSkydomeCenterId = this.device.scope.resolve('projectedSkydomeCenter');
+				this._preRenderEvt = scene.on('prerender', this._onPreRender, this);
 		}
 }
 
@@ -27310,7 +27719,7 @@ class ImmediateBatches {
 }
 
 const tempPoints = [];
-const vec$3 = new Vec3();
+const vec$2 = new Vec3();
 class Immediate {
 		createMaterial(depthTest) {
 				const material = new ShaderMaterial({
@@ -27485,9 +27894,9 @@ class Immediate {
 		drawWireAlignedBox(min, max, color, depthTest, layer, mat) {
 				if (mat) {
 						const mulPoint = (x, y, z)=>{
-								vec$3.set(x, y, z);
-								mat.transformPoint(vec$3, vec$3);
-								tempPoints.push(vec$3.x, vec$3.y, vec$3.z);
+								vec$2.set(x, y, z);
+								mat.transformPoint(vec$2, vec$2);
+								tempPoints.push(vec$2.x, vec$2.y, vec$2.z);
 						};
 						mulPoint(min.x, min.y, min.z);
 						mulPoint(min.x, max.y, min.z);
@@ -27875,11 +28284,6 @@ function reprojectTexture(source, target, options = {}) {
 				defines.set('{TARGET_FUNC}', targetFunc);
 				defines.set('{NUM_SAMPLES}', numSamples);
 				defines.set('{NUM_SAMPLES_SQRT}', Math.round(Math.sqrt(numSamples)).toFixed(1));
-				const wgsl = device.isWebGPU;
-				const chunks = ShaderChunks.get(device, wgsl ? SHADERLANGUAGE_WGSL : SHADERLANGUAGE_GLSL);
-				const includes = new Map();
-				includes.set('decodePS', chunks.get('decodePS'));
-				includes.set('encodePS', chunks.get('encodePS'));
 				shader = ShaderUtils.createShader(device, {
 						uniqueName: shaderKey,
 						attributes: {
@@ -27887,7 +28291,6 @@ function reprojectTexture(source, target, options = {}) {
 						},
 						vertexChunk: 'reprojectVS',
 						fragmentChunk: 'reprojectPS',
-						fragmentIncludes: includes,
 						fragmentDefines: defines
 				});
 		}
@@ -28289,7 +28692,7 @@ class Scene extends EventHandler {
 				return this._skyboxRotation;
 		}
 		destroy() {
-				this._resetSkyMesh();
+				this._sky.destroy();
 				this.root = null;
 				this.off();
 		}
@@ -28415,6 +28818,7 @@ class Scene extends EventHandler {
 				this._lightingParams = new LightingParams(this.device.supportsAreaLights, this.device.maxTextureSize, ()=>{
 						this.updateShaders = true;
 				});
+				this.gsplatCentersEnabled = true;
 				this._gsplatParams = new GSplatParams(this.device);
 				this._sky = new Sky(this);
 				this._stats = {
@@ -28529,10 +28933,10 @@ fn add_block_sums(
 }
 `;
 
-const WORKGROUP_SIZE_X$2 = 16;
-const WORKGROUP_SIZE_Y$2 = 16;
-const THREADS_PER_WORKGROUP$2 = WORKGROUP_SIZE_X$2 * WORKGROUP_SIZE_Y$2;
-const ITEMS_PER_WORKGROUP = 2 * THREADS_PER_WORKGROUP$2;
+const WORKGROUP_SIZE_X$1 = 16;
+const WORKGROUP_SIZE_Y$1 = 16;
+const THREADS_PER_WORKGROUP$1 = WORKGROUP_SIZE_X$1 * WORKGROUP_SIZE_Y$1;
+const ITEMS_PER_WORKGROUP = 2 * THREADS_PER_WORKGROUP$1;
 class PrefixSumKernel {
 		destroy() {
 				this.destroyPasses();
@@ -28583,9 +28987,9 @@ class PrefixSumKernel {
 		}
 		_createShader(name, entryPoint) {
 				const cdefines = new Map();
-				cdefines.set('{WORKGROUP_SIZE_X}', WORKGROUP_SIZE_X$2);
-				cdefines.set('{WORKGROUP_SIZE_Y}', WORKGROUP_SIZE_Y$2);
-				cdefines.set('{THREADS_PER_WORKGROUP}', THREADS_PER_WORKGROUP$2);
+				cdefines.set('{WORKGROUP_SIZE_X}', WORKGROUP_SIZE_X$1);
+				cdefines.set('{WORKGROUP_SIZE_Y}', WORKGROUP_SIZE_Y$1);
+				cdefines.set('{THREADS_PER_WORKGROUP}', THREADS_PER_WORKGROUP$1);
 				cdefines.set('{ITEMS_PER_WORKGROUP}', ITEMS_PER_WORKGROUP);
 				return new Shader(this.device, {
 						name: name,
@@ -28685,22 +29089,22 @@ class PrefixSumKernel {
 
 const radixSort4bitSource = `
 @group(0) @binding(0) var<storage, read> input: array<u32>;
-@group(0) @binding(1) var<storage, read_write> local_prefix_sums: array<u32>;
-@group(0) @binding(2) var<storage, read_write> block_sums: array<u32>;
+@group(0) @binding(1) var<storage, read_write> block_sums: array<u32>;
 struct RadixSortUniforms {
 	workgroupCount: u32,
 	elementCount: u32
 };
-@group(0) @binding(3) var<uniform> uniforms: RadixSortUniforms;
+@group(0) @binding(2) var<uniform> uniforms: RadixSortUniforms;
 #ifdef USE_INDIRECT_SORT
-	@group(0) @binding(4) var<storage, read> sortElementCount: array<u32>;
+	@group(0) @binding(3) var<storage, read> sortElementCount: array<u32>;
 #endif
 const THREADS_PER_WORKGROUP: u32 = {THREADS_PER_WORKGROUP}u;
 const WORKGROUP_SIZE_X: u32 = {WORKGROUP_SIZE_X}u;
 const WORKGROUP_SIZE_Y: u32 = {WORKGROUP_SIZE_Y}u;
 const CURRENT_BIT: u32 = {CURRENT_BIT}u;
+const ELEMENTS_PER_THREAD: u32 = {ELEMENTS_PER_THREAD}u;
+const ELEMENTS_PER_WORKGROUP: u32 = THREADS_PER_WORKGROUP * ELEMENTS_PER_THREAD;
 var<workgroup> histogram: array<atomic<u32>, 16>;
-var<workgroup> thread_digits: array<u32, 256>;
 @compute @workgroup_size(WORKGROUP_SIZE_X, WORKGROUP_SIZE_Y, 1)
 fn main(
 	@builtin(workgroup_id) w_id: vec3<u32>,
@@ -28708,8 +29112,7 @@ fn main(
 	@builtin(local_invocation_index) TID: u32,
 ) {
 	let WORKGROUP_ID = w_id.x + w_id.y * w_dim.x;
-	let WID = WORKGROUP_ID * THREADS_PER_WORKGROUP;
-	let GID = WID + TID;
+	let WID = WORKGROUP_ID * ELEMENTS_PER_WORKGROUP;
 	if (TID < 16u) {
 		atomicStore(&histogram[TID], 0u);
 	}
@@ -28719,40 +29122,16 @@ fn main(
 	#else
 		let elementCount = uniforms.elementCount;
 	#endif
-	let is_valid = GID < elementCount && WORKGROUP_ID < uniforms.workgroupCount;
-	let elm = select(0u, input[GID], is_valid);
-	let digit: u32 = select(16u, (elm >> CURRENT_BIT) & 0xFu, is_valid);
-	thread_digits[TID] = digit;
-	if (is_valid) {
-		atomicAdd(&histogram[digit], 1u);
+	for (var r = 0u; r < ELEMENTS_PER_THREAD; r++) {
+		let GID = WID + r * THREADS_PER_WORKGROUP + TID;
+		let is_valid = GID < elementCount && WORKGROUP_ID < uniforms.workgroupCount;
+		if (is_valid) {
+			let elm = input[GID];
+			let digit = (elm >> CURRENT_BIT) & 0xFu;
+			atomicAdd(&histogram[digit], 1u);
+		}
 	}
 	workgroupBarrier();
-	var local_prefix: u32 = 0u;
-	if (is_valid) {
-		let digit_vec = vec4<u32>(digit, digit, digit, digit);
-		let ones = vec4<u32>(1u, 1u, 1u, 1u);
-		let zeros = vec4<u32>(0u, 0u, 0u, 0u);
-		
-		var i: u32 = 0u;
-		let limit = TID & ~3u;
-		for (; i < limit; i += 4u) {
-			let d = vec4<u32>(
-				thread_digits[i],
-				thread_digits[i + 1u],
-				thread_digits[i + 2u],
-				thread_digits[i + 3u]
-			);
-			let matches = select(zeros, ones, d == digit_vec);
-			local_prefix += matches.x + matches.y + matches.z + matches.w;
-		}
-		
-		for (; i < TID; i++) {
-			local_prefix += select(0u, 1u, thread_digits[i] == digit);
-		}
-	}
-	if (is_valid) {
-		local_prefix_sums[GID] = local_prefix;
-	}
 	if (TID < 16u && WORKGROUP_ID < uniforms.workgroupCount) {
 		block_sums[TID * uniforms.workgroupCount + WORKGROUP_ID] = atomicLoad(&histogram[TID]);
 	}
@@ -28762,23 +29141,27 @@ fn main(
 const radixSortReorderSource = `
 @group(0) @binding(0) var<storage, read> inputKeys: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outputKeys: array<u32>;
-@group(0) @binding(2) var<storage, read> local_prefix_sum: array<u32>;
-@group(0) @binding(3) var<storage, read> prefix_block_sum: array<u32>;
-@group(0) @binding(4) var<storage, read> inputValues: array<u32>;
-@group(0) @binding(5) var<storage, read_write> outputValues: array<u32>;
+@group(0) @binding(2) var<storage, read> prefix_block_sum: array<u32>;
+@group(0) @binding(3) var<storage, read> inputValues: array<u32>;
+@group(0) @binding(4) var<storage, read_write> outputValues: array<u32>;
 struct RadixSortUniforms {
 	workgroupCount: u32,
 	elementCount: u32
 };
-@group(0) @binding(6) var<uniform> uniforms: RadixSortUniforms;
+@group(0) @binding(5) var<uniform> uniforms: RadixSortUniforms;
 #ifdef USE_INDIRECT_SORT
-	@group(0) @binding(7) var<storage, read> sortElementCount: array<u32>;
+	@group(0) @binding(6) var<storage, read> sortElementCount: array<u32>;
 #endif
 const THREADS_PER_WORKGROUP: u32 = {THREADS_PER_WORKGROUP}u;
 const WORKGROUP_SIZE_X: u32 = {WORKGROUP_SIZE_X}u;
 const WORKGROUP_SIZE_Y: u32 = {WORKGROUP_SIZE_Y}u;
 const CURRENT_BIT: u32 = {CURRENT_BIT}u;
 const IS_FIRST_PASS: u32 = {IS_FIRST_PASS}u;
+const IS_LAST_PASS: u32 = {IS_LAST_PASS}u;
+const ELEMENTS_PER_THREAD: u32 = {ELEMENTS_PER_THREAD}u;
+const ELEMENTS_PER_WORKGROUP: u32 = THREADS_PER_WORKGROUP * ELEMENTS_PER_THREAD;
+var<workgroup> digit_masks: array<atomic<u32>, 128>;
+var<workgroup> digit_offsets: array<u32, 16>;
 @compute @workgroup_size(WORKGROUP_SIZE_X, WORKGROUP_SIZE_Y, 1)
 fn main(
 	@builtin(workgroup_id) w_id: vec3<u32>,
@@ -28786,157 +29169,218 @@ fn main(
 	@builtin(local_invocation_index) TID: u32,
 ) {
 	let WORKGROUP_ID = w_id.x + w_id.y * w_dim.x;
-	let WID = WORKGROUP_ID * THREADS_PER_WORKGROUP;
-	let GID = WID + TID;
+	let WID = WORKGROUP_ID * ELEMENTS_PER_WORKGROUP;
+	let word_idx = TID >> 5u;
+	let bit_idx = TID & 31u;
+	if (TID < 16u) {
+		digit_offsets[TID] = 0u;
+	}
+	if (TID < 128u) {
+		atomicStore(&digit_masks[TID], 0u);
+	}
+	workgroupBarrier();
 	#ifdef USE_INDIRECT_SORT
 		let elementCount = sortElementCount[0];
 	#else
 		let elementCount = uniforms.elementCount;
 	#endif
-	if (GID >= elementCount) {
-		return;
+	for (var round = 0u; round < ELEMENTS_PER_THREAD; round++) {
+		let GID = WID + round * THREADS_PER_WORKGROUP + TID;
+		let is_valid = GID < elementCount;
+		let k = select(0u, inputKeys[GID], is_valid);
+		let digit = select(16u, (k >> CURRENT_BIT) & 0xFu, is_valid);
+		let v = select(0u, select(inputValues[GID], GID, IS_FIRST_PASS == 1u), is_valid);
+		if (is_valid) {
+			atomicOr(&digit_masks[digit * 8u + word_idx], 1u << bit_idx);
+		}
+		workgroupBarrier();
+		if (is_valid) {
+			let base = digit * 8u;
+			var local_prefix = digit_offsets[digit];
+			for (var w = 0u; w < word_idx; w++) {
+				local_prefix += countOneBits(atomicLoad(&digit_masks[base + w]));
+			}
+			local_prefix += countOneBits(atomicLoad(&digit_masks[base + word_idx]) & ((1u << bit_idx) - 1u));
+			let pid = digit * uniforms.workgroupCount + WORKGROUP_ID;
+			let sorted_position = prefix_block_sum[pid] + local_prefix;
+			if (IS_LAST_PASS == 0u) {
+				outputKeys[sorted_position] = k;
+			}
+			outputValues[sorted_position] = v;
+		}
+		if (round < ELEMENTS_PER_THREAD - 1u) {
+			workgroupBarrier();
+			if (TID < 16u) {
+				var count = 0u;
+				for (var w = 0u; w < 8u; w++) {
+					let idx = TID * 8u + w;
+					count += countOneBits(atomicLoad(&digit_masks[idx]));
+					atomicStore(&digit_masks[idx], 0u);
+				}
+				digit_offsets[TID] += count;
+			}
+			workgroupBarrier();
+		}
 	}
-	let k = inputKeys[GID];
-	let v = select(inputValues[GID], GID, IS_FIRST_PASS == 1u);
-	let local_prefix = local_prefix_sum[GID];
-	let extract_bits = (k >> CURRENT_BIT) & 0xFu;
-	
-	let pid = extract_bits * uniforms.workgroupCount + WORKGROUP_ID;
-	let sorted_position = prefix_block_sum[pid] + local_prefix;
-	outputKeys[sorted_position] = k;
-	outputValues[sorted_position] = v;
 }
 `;
 
+class ComputeRadixSortBase {
+		get sortedIndices() {
+				return this._sortedIndices;
+		}
+		get sortedKeys() {
+				if (!this._keys0) {
+						return null;
+				}
+				const radix = this.radixBits;
+				const numPasses = this._numBits / radix;
+				return numPasses % 2 === 0 ? this._keys1 : this._keys0;
+		}
+		get radixBits() {
+				return 0;
+		}
+		sort(keysBuffer, elementCount, numBits, initialValues, skipLastPassKeyWrite) {
+				return null;
+		}
+		sortIndirect(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite) {
+				return null;
+		}
+		prepareIndirect() {
+				return this._indirectInfo;
+		}
+		_allocatePingPongElementBuffers(effectiveCount) {
+				const elementSize = effectiveCount * 4;
+				const usage = BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST;
+				const device = this.device;
+				this._keys0 = new StorageBuffer(device, elementSize, usage);
+				this._keys1 = new StorageBuffer(device, elementSize, usage);
+				this._values0 = new StorageBuffer(device, elementSize, usage);
+				this._values1 = new StorageBuffer(device, elementSize, usage);
+				this._sortedIndices = new StorageBuffer(device, elementSize, usage);
+		}
+		_destroyPingPongBuffers() {
+				this._keys0?.destroy();
+				this._keys1?.destroy();
+				this._values0?.destroy();
+				this._values1?.destroy();
+				this._sortedIndices?.destroy();
+				this._keys0 = null;
+				this._keys1 = null;
+				this._values0 = null;
+				this._values1 = null;
+				this._sortedIndices = null;
+		}
+		destroy() {}
+		constructor(device, indirect = false){
+				this._indirect = false;
+				this.capacity = 0;
+				this._elementCount = 0;
+				this._numBits = 0;
+				this._hasInitialValues = false;
+				this._skipLastPassKeyWrite = false;
+				this._keys0 = null;
+				this._keys1 = null;
+				this._values0 = null;
+				this._values1 = null;
+				this._sortedIndices = null;
+				this._indirectInfo = new Uint32Array(4);
+				this.device = device;
+				this._indirect = indirect;
+		}
+}
+
+const WORKGROUP_SIZE_X = 16;
+const WORKGROUP_SIZE_Y = 16;
+const THREADS_PER_WORKGROUP = WORKGROUP_SIZE_X * WORKGROUP_SIZE_Y;
+const ELEMENTS_PER_THREAD = 8;
+const ELEMENTS_PER_WORKGROUP = THREADS_PER_WORKGROUP * ELEMENTS_PER_THREAD;
 const BITS_PER_PASS = 4;
 const BUCKET_COUNT = 16;
-const WORKGROUP_SIZE_X$1 = 16;
-const WORKGROUP_SIZE_Y$1 = 16;
-const THREADS_PER_WORKGROUP$1 = WORKGROUP_SIZE_X$1 * WORKGROUP_SIZE_Y$1;
-class ComputeRadixSort {
+class ComputeRadixSortMultipass extends ComputeRadixSortBase {
 		destroy() {
 				this._destroyBuffers();
 				this._destroyPasses();
-				this._blockSumBindGroupFormat?.destroy();
+				this._histogramBindGroupFormat?.destroy();
 				this._reorderBindGroupFormat?.destroy();
-				this._blockSumBindGroupFormat = null;
+				this._histogramBindGroupFormat = null;
 				this._reorderBindGroupFormat = null;
 				this._uniformBufferFormat = null;
+				super.destroy();
 		}
 		_destroyPasses() {
 				for (const pass of this._passes){
-						pass.blockSumCompute.shader?.destroy();
+						pass.histogramCompute.shader?.destroy();
 						pass.reorderCompute.shader?.destroy();
 				}
 				this._passes.length = 0;
 				this._numBits = 0;
 		}
 		_destroyBuffers() {
-				this._keys0?.destroy();
-				this._keys1?.destroy();
-				this._values0?.destroy();
-				this._values1?.destroy();
-				this._localPrefixSums?.destroy();
+				this._destroyPingPongBuffers();
 				this._blockSums?.destroy();
-				this._sortedIndices?.destroy();
 				this._prefixSumKernel?.destroy();
-				this._keys0 = null;
-				this._keys1 = null;
-				this._values0 = null;
-				this._values1 = null;
-				this._localPrefixSums = null;
 				this._blockSums = null;
-				this._sortedIndices = null;
 				this._prefixSumKernel = null;
 				this._workgroupCount = 0;
 				this._allocatedWorkgroupCount = 0;
 		}
-		get sortedIndices() {
-				return this._sortedIndices;
+		get radixBits() {
+				return BITS_PER_PASS;
 		}
-		_ensureBindGroupFormats(indirect) {
-				if (this._blockSumBindGroupFormat && this._indirect === indirect) {
-						return;
-				}
-				this._blockSumBindGroupFormat?.destroy();
-				this._reorderBindGroupFormat?.destroy();
-				const device = this.device;
-				const blockSumEntries = [
-						new BindStorageBufferFormat('input', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('local_prefix_sums', SHADERSTAGE_COMPUTE, false),
-						new BindStorageBufferFormat('block_sums', SHADERSTAGE_COMPUTE, false),
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
-				];
-				const reorderEntries = [
-						new BindStorageBufferFormat('inputKeys', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('outputKeys', SHADERSTAGE_COMPUTE, false),
-						new BindStorageBufferFormat('local_prefix_sum', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('prefix_block_sum', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('inputValues', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('outputValues', SHADERSTAGE_COMPUTE, false),
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
-				];
-				if (indirect) {
-						blockSumEntries.push(new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true));
-						reorderEntries.push(new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true));
-				}
-				this._blockSumBindGroupFormat = new BindGroupFormat(device, blockSumEntries);
-				this._reorderBindGroupFormat = new BindGroupFormat(device, reorderEntries);
-		}
-		_createPasses(numBits, indirect, hasInitialValues) {
+		_createPasses(numBits, hasInitialValues, skipLastPassKeyWrite) {
 				this._destroyPasses();
 				this._numBits = numBits;
-				this._ensureBindGroupFormats(indirect);
-				this._indirect = indirect;
 				this._hasInitialValues = hasInitialValues;
+				this._skipLastPassKeyWrite = skipLastPassKeyWrite;
 				const numPasses = numBits / BITS_PER_PASS;
-				const suffix = indirect ? '-Indirect' : '';
+				const suffix = this._indirect ? '-Indirect' : '';
 				for(let pass = 0; pass < numPasses; pass++){
 						const bitOffset = pass * BITS_PER_PASS;
 						const isFirstPass = pass === 0 && !hasInitialValues;
-						const blockSumShader = this._createShader(`RadixSort4bit-BlockSum${suffix}-${bitOffset}`, radixSort4bitSource, bitOffset, false, this._blockSumBindGroupFormat, indirect);
-						const reorderShader = this._createShader(`RadixSort4bit-Reorder${suffix}-${bitOffset}`, radixSortReorderSource, bitOffset, isFirstPass, this._reorderBindGroupFormat, indirect);
-						const blockSumCompute = new Compute(this.device, blockSumShader, `RadixSort4bit-BlockSum${suffix}-${bitOffset}`);
+						const isLastPass = skipLastPassKeyWrite && pass === numPasses - 1;
+						const histogramShader = this._createShader(`RadixSort4bit-Histogram${suffix}-${bitOffset}`, radixSort4bitSource, bitOffset, false, false, this._histogramBindGroupFormat);
+						const reorderShader = this._createShader(`RadixSort4bit-Reorder${suffix}-${bitOffset}`, radixSortReorderSource, bitOffset, isFirstPass, isLastPass, this._reorderBindGroupFormat);
+						const histogramCompute = new Compute(this.device, histogramShader, `RadixSort4bit-Histogram${suffix}-${bitOffset}`);
 						const reorderCompute = new Compute(this.device, reorderShader, `RadixSort4bit-Reorder${suffix}-${bitOffset}`);
 						this._passes.push({
-								blockSumCompute,
+								histogramCompute,
 								reorderCompute
 						});
 				}
 		}
-		_allocateBuffers(elementCount, numBits, indirect, hasInitialValues) {
-				const workgroupCount = Math.ceil(elementCount / THREADS_PER_WORKGROUP$1);
-				const buffersNeedRealloc = workgroupCount > this._allocatedWorkgroupCount || !this._keys0;
-				const passesNeedRecreate = numBits !== this._numBits || indirect !== this._indirect || hasInitialValues !== this._hasInitialValues;
+		_allocateBuffers(elementCount, numBits, hasInitialValues, skipLastPassKeyWrite) {
+				const effectiveCount = Math.max(elementCount, this.capacity);
+				const allocWorkgroupCount = Math.ceil(effectiveCount / ELEMENTS_PER_WORKGROUP);
+				const currentWorkgroupCount = Math.max(1, Math.ceil(elementCount / ELEMENTS_PER_WORKGROUP));
+				const buffersNeedRealloc = allocWorkgroupCount !== this._allocatedWorkgroupCount || !this._keys0;
+				const passesNeedRecreate = numBits !== this._numBits || hasInitialValues !== this._hasInitialValues || skipLastPassKeyWrite !== this._skipLastPassKeyWrite;
 				if (buffersNeedRealloc) {
 						this._destroyBuffers();
-						this._allocatedWorkgroupCount = workgroupCount;
-						const elementSize = elementCount * 4;
-						const blockSumSize = BUCKET_COUNT * workgroupCount * 4;
-						this._keys0 = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-						this._keys1 = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-						this._values0 = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-						this._values1 = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-						this._localPrefixSums = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
+						this._allocatedWorkgroupCount = allocWorkgroupCount;
+						this.capacity = effectiveCount;
+						const blockSumSize = BUCKET_COUNT * allocWorkgroupCount * 4;
+						this._allocatePingPongElementBuffers(effectiveCount);
 						this._blockSums = new StorageBuffer(this.device, blockSumSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-						this._sortedIndices = new StorageBuffer(this.device, elementSize, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
 						this._prefixSumKernel = new PrefixSumKernel(this.device);
 				}
-				this._workgroupCount = workgroupCount;
-				Compute.calcDispatchSize(workgroupCount, this._dispatchSize, this.device.limits.maxComputeWorkgroupsPerDimension || 65535);
-				this._prefixSumKernel.resize(this._blockSums, BUCKET_COUNT * workgroupCount);
+				this._workgroupCount = currentWorkgroupCount;
+				Compute.calcDispatchSize(currentWorkgroupCount, this._dispatchSize, this.device.limits.maxComputeWorkgroupsPerDimension || 65535);
+				this._prefixSumKernel.resize(this._blockSums, BUCKET_COUNT * currentWorkgroupCount);
 				if (passesNeedRecreate) {
-						this._createPasses(numBits, indirect, hasInitialValues);
+						this._createPasses(numBits, hasInitialValues, skipLastPassKeyWrite);
 				}
 		}
-		_createShader(name, source, currentBit, isFirstPass, bindGroupFormat, indirect) {
+		_createShader(name, source, currentBit, isFirstPass, isLastPass, bindGroupFormat) {
 				const cdefines = new Map();
-				cdefines.set('{WORKGROUP_SIZE_X}', WORKGROUP_SIZE_X$1);
-				cdefines.set('{WORKGROUP_SIZE_Y}', WORKGROUP_SIZE_Y$1);
-				cdefines.set('{THREADS_PER_WORKGROUP}', THREADS_PER_WORKGROUP$1);
+				cdefines.set('{WORKGROUP_SIZE_X}', WORKGROUP_SIZE_X);
+				cdefines.set('{WORKGROUP_SIZE_Y}', WORKGROUP_SIZE_Y);
+				cdefines.set('{THREADS_PER_WORKGROUP}', THREADS_PER_WORKGROUP);
+				cdefines.set('{ELEMENTS_PER_THREAD}', ELEMENTS_PER_THREAD);
 				cdefines.set('{CURRENT_BIT}', currentBit);
 				cdefines.set('{IS_FIRST_PASS}', isFirstPass ? 1 : 0);
-				if (indirect) {
+				cdefines.set('{IS_LAST_PASS}', isLastPass ? 1 : 0);
+				if (this._indirect) {
 						cdefines.set('USE_INDIRECT_SORT', '');
 				}
 				return new Shader(this.device, {
@@ -28950,62 +29394,60 @@ class ComputeRadixSort {
 						}
 				});
 		}
-		sort(keysBuffer, elementCount, numBits = 16) {
-				return this._execute(keysBuffer, elementCount, numBits, false, -1, null, undefined);
+		sort(keysBuffer, elementCount, numBits = 16, initialValues, skipLastPassKeyWrite = false) {
+				return this._execute(keysBuffer, elementCount, numBits, -1, null, initialValues, skipLastPassKeyWrite);
 		}
-		sortIndirect(keysBuffer, maxElementCount, numBits, dispatchSlot, sortElementCountBuffer, initialValues) {
-				return this._execute(keysBuffer, maxElementCount, numBits, true, dispatchSlot, sortElementCountBuffer, initialValues);
+		sortIndirect(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite = false) {
+				return this._execute(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite);
 		}
-		_execute(keysBuffer, elementCount, numBits, indirect, dispatchSlot, sortElementCountBuffer, initialValues) {
+		_execute(keysBuffer, elementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite = false) {
 				this._elementCount = elementCount;
 				const hasInitialValues = !!initialValues;
-				this._allocateBuffers(elementCount, numBits, indirect, hasInitialValues);
+				this._allocateBuffers(elementCount, numBits, hasInitialValues, skipLastPassKeyWrite);
 				const device = this.device;
 				const numPasses = numBits / BITS_PER_PASS;
-				const suffix = indirect ? '-Indirect' : '';
+				const suffix = this._indirect ? '-Indirect' : '';
 				let currentKeys = keysBuffer;
 				let currentValues = initialValues ?? this._values0;
 				let nextKeys = this._keys0;
 				let nextValues = this._values1;
 				for(let pass = 0; pass < numPasses; pass++){
-						const { blockSumCompute, reorderCompute } = this._passes[pass];
+						const { histogramCompute, reorderCompute } = this._passes[pass];
 						const isLastPass = pass === numPasses - 1;
-						if (indirect) {
+						if (this._indirect) {
 								this._blockSums.clear();
 						}
-						blockSumCompute.setParameter('input', currentKeys);
-						blockSumCompute.setParameter('local_prefix_sums', this._localPrefixSums);
-						blockSumCompute.setParameter('block_sums', this._blockSums);
-						blockSumCompute.setParameter('workgroupCount', this._workgroupCount);
-						blockSumCompute.setParameter('elementCount', elementCount);
-						if (indirect) {
-								blockSumCompute.setParameter('sortElementCount', sortElementCountBuffer);
-								blockSumCompute.setupIndirectDispatch(dispatchSlot);
+						histogramCompute.setParameter('input', currentKeys);
+						histogramCompute.setParameter('block_sums', this._blockSums);
+						histogramCompute.setParameter('workgroupCount', this._workgroupCount);
+						histogramCompute.setParameter('elementCount', elementCount);
+						if (this._indirect) {
+								histogramCompute.setParameter('sortElementCount', sortElementCountBuffer);
+								histogramCompute.setupIndirectDispatch(sortSlotBase);
 						} else {
-								blockSumCompute.setupDispatch(this._dispatchSize.x, this._dispatchSize.y, 1);
+								histogramCompute.setupDispatch(this._dispatchSize.x, this._dispatchSize.y, 1);
 						}
 						device.computeDispatch([
-								blockSumCompute
-						], `RadixSort-BlockSum${suffix}`);
+								histogramCompute
+						], `RadixSort4bit-Histogram${suffix}`);
 						this._prefixSumKernel.dispatch(device);
 						const outputValues = isLastPass ? this._sortedIndices : nextValues;
 						reorderCompute.setParameter('inputKeys', currentKeys);
 						reorderCompute.setParameter('outputKeys', nextKeys);
-						reorderCompute.setParameter('local_prefix_sum', this._localPrefixSums);
 						reorderCompute.setParameter('prefix_block_sum', this._blockSums);
 						reorderCompute.setParameter('inputValues', currentValues);
 						reorderCompute.setParameter('outputValues', outputValues);
 						reorderCompute.setParameter('workgroupCount', this._workgroupCount);
 						reorderCompute.setParameter('elementCount', elementCount);
-						if (indirect) {
+						if (this._indirect) {
 								reorderCompute.setParameter('sortElementCount', sortElementCountBuffer);
-								reorderCompute.setupIndirectDispatch(dispatchSlot);
+								reorderCompute.setupIndirectDispatch(sortSlotBase);
 						} else {
 								reorderCompute.setupDispatch(this._dispatchSize.x, this._dispatchSize.y, 1);
 						}
 						device.computeDispatch([
 								reorderCompute
-						], `RadixSort-Reorder${suffix}`);
+						], `RadixSort4bit-Reorder${suffix}`);
 						if (!isLastPass) {
 								currentKeys = nextKeys;
 								nextKeys = currentKeys === this._keys0 ? this._keys1 : this._keys0;
@@ -29016,31 +29458,796 @@ class ComputeRadixSort {
 				}
 				return this._sortedIndices;
 		}
-		constructor(device){
-				this._elementCount = 0;
-				this._workgroupCount = 0;
-				this._allocatedWorkgroupCount = 0;
-				this._numBits = 0;
-				this._keys0 = null;
-				this._keys1 = null;
-				this._values0 = null;
-				this._values1 = null;
-				this._localPrefixSums = null;
-				this._blockSums = null;
-				this._sortedIndices = null;
-				this._prefixSumKernel = null;
-				this._dispatchSize = new Vec2(1, 1);
-				this._blockSumBindGroupFormat = null;
-				this._reorderBindGroupFormat = null;
-				this._uniformBufferFormat = null;
-				this._passes = [];
-				this._indirect = false;
-				this._hasInitialValues = false;
-				this.device = device;
+		constructor(device, indirect = false){
+				super(device, indirect), this._workgroupCount = 0, this._allocatedWorkgroupCount = 0, this._blockSums = null, this._prefixSumKernel = null, this._dispatchSize = new Vec2(1, 1), this._histogramBindGroupFormat = null, this._reorderBindGroupFormat = null, this._uniformBufferFormat = null, this._passes = [];
+				const info = this._indirectInfo;
+				info[0] = 1;
+				info[1] = ELEMENTS_PER_WORKGROUP;
 				this._uniformBufferFormat = new UniformBufferFormat(device, [
 						new UniformFormat('workgroupCount', UNIFORMTYPE_UINT),
 						new UniformFormat('elementCount', UNIFORMTYPE_UINT)
 				]);
+				const histogramEntries = [
+						new BindStorageBufferFormat('input', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('block_sums', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				const reorderEntries = [
+						new BindStorageBufferFormat('inputKeys', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('outputKeys', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('prefix_block_sum', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('inputValues', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('outputValues', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				if (indirect) {
+						histogramEntries.push(new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true));
+						reorderEntries.push(new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true));
+				}
+				this._histogramBindGroupFormat = new BindGroupFormat(device, histogramEntries);
+				this._reorderBindGroupFormat = new BindGroupFormat(device, reorderEntries);
+		}
+}
+
+const onesweepGlobalHistSource = `
+@group(0) @binding(0) var<storage, read> b_sort: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> b_globalHist: array<atomic<u32>>;
+struct OneSweepUniforms {
+	numKeys: u32,
+	threadBlocks: u32,
+	numPasses: u32,
+	_pad: u32
+};
+@group(0) @binding(2) var<uniform> uniforms: OneSweepUniforms;
+#ifdef USE_INDIRECT_SORT
+@group(0) @binding(3) var<storage, read> b_sortElementCount: array<u32>;
+#endif
+const RADIX: u32 = 256u;
+const MAX_PASSES: u32 = 4u;
+const G_HIST_DIM: u32 = {G_HIST_DIM}u;
+const G_HIST_PART_SIZE: u32 = {G_HIST_PART_SIZE}u;
+const G_HIST_PART_SIZE_VEC: u32 = G_HIST_PART_SIZE / 4u;
+const SHARED_HIST_SIZE: u32 = 2u * MAX_PASSES * RADIX;
+var<workgroup> g_gHist: array<atomic<u32>, SHARED_HIST_SIZE>;
+fn histOffset(row: u32, pass_: u32) -> u32 {
+	return row * RADIX + pass_ * 2u * RADIX;
+}
+@compute @workgroup_size(G_HIST_DIM, 1, 1)
+fn main(
+	@builtin(local_invocation_index) gtid: u32,
+	@builtin(workgroup_id) gid: vec3<u32>,
+	@builtin(num_workgroups) nwg: vec3<u32>,
+) {
+	let flatGid = gid.x + gid.y * nwg.x;
+	let numPasses = uniforms.numPasses;
+	#ifdef USE_INDIRECT_SORT
+		let numKeys = b_sortElementCount[0];
+	#else
+		let numKeys = uniforms.numKeys;
+	#endif
+	let sharedEnd = 2u * numPasses * RADIX;
+	for (var i = gtid; i < sharedEnd; i = i + G_HIST_DIM) {
+		atomicStore(&g_gHist[i], 0u);
+	}
+	workgroupBarrier();
+	let row = gtid / 64u;
+	let numKeysVecFull = numKeys >> 2u;
+	let partitionStartVec = flatGid * G_HIST_PART_SIZE_VEC;
+	let partitionEndVec = min(partitionStartVec + G_HIST_PART_SIZE_VEC, numKeysVecFull);
+	for (var i = partitionStartVec + gtid; i < partitionEndVec; i = i + G_HIST_DIM) {
+		let q = b_sort[i];
+		if (numPasses >= 1u) {
+			let off = histOffset(row, 0u);
+			atomicAdd(&g_gHist[(q.x		 & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[(q.y		 & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[(q.z		 & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[(q.w		 & 0xFFu) + off], 1u);
+		}
+		if (numPasses >= 2u) {
+			let off = histOffset(row, 1u);
+			atomicAdd(&g_gHist[((q.x >>  8u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.y >>  8u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.z >>  8u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.w >>  8u) & 0xFFu) + off], 1u);
+		}
+		if (numPasses >= 3u) {
+			let off = histOffset(row, 2u);
+			atomicAdd(&g_gHist[((q.x >> 16u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.y >> 16u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.z >> 16u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.w >> 16u) & 0xFFu) + off], 1u);
+		}
+		if (numPasses >= 4u) {
+			let off = histOffset(row, 3u);
+			atomicAdd(&g_gHist[((q.x >> 24u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.y >> 24u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.z >> 24u) & 0xFFu) + off], 1u);
+			atomicAdd(&g_gHist[((q.w >> 24u) & 0xFFu) + off], 1u);
+		}
+	}
+	let tailIdx = numKeysVecFull;
+	if ((numKeys & 3u) != 0u &&
+		tailIdx >= partitionStartVec &&
+		tailIdx <  partitionStartVec + G_HIST_PART_SIZE_VEC &&
+		(tailIdx - partitionStartVec) % G_HIST_DIM == gtid) {
+		let q = b_sort[tailIdx];
+		let base = tailIdx << 2u;
+		if (numPasses >= 1u) {
+			let off = histOffset(row, 0u);
+			if (base + 0u < numKeys) { atomicAdd(&g_gHist[(q.x & 0xFFu) + off], 1u); }
+			if (base + 1u < numKeys) { atomicAdd(&g_gHist[(q.y & 0xFFu) + off], 1u); }
+			if (base + 2u < numKeys) { atomicAdd(&g_gHist[(q.z & 0xFFu) + off], 1u); }
+		}
+		if (numPasses >= 2u) {
+			let off = histOffset(row, 1u);
+			if (base + 0u < numKeys) { atomicAdd(&g_gHist[((q.x >>  8u) & 0xFFu) + off], 1u); }
+			if (base + 1u < numKeys) { atomicAdd(&g_gHist[((q.y >>  8u) & 0xFFu) + off], 1u); }
+			if (base + 2u < numKeys) { atomicAdd(&g_gHist[((q.z >>  8u) & 0xFFu) + off], 1u); }
+		}
+		if (numPasses >= 3u) {
+			let off = histOffset(row, 2u);
+			if (base + 0u < numKeys) { atomicAdd(&g_gHist[((q.x >> 16u) & 0xFFu) + off], 1u); }
+			if (base + 1u < numKeys) { atomicAdd(&g_gHist[((q.y >> 16u) & 0xFFu) + off], 1u); }
+			if (base + 2u < numKeys) { atomicAdd(&g_gHist[((q.z >> 16u) & 0xFFu) + off], 1u); }
+		}
+		if (numPasses >= 4u) {
+			let off = histOffset(row, 3u);
+			if (base + 0u < numKeys) { atomicAdd(&g_gHist[((q.x >> 24u) & 0xFFu) + off], 1u); }
+			if (base + 1u < numKeys) { atomicAdd(&g_gHist[((q.y >> 24u) & 0xFFu) + off], 1u); }
+			if (base + 2u < numKeys) { atomicAdd(&g_gHist[((q.z >> 24u) & 0xFFu) + off], 1u); }
+		}
+	}
+	workgroupBarrier();
+	for (var i = gtid; i < RADIX; i = i + G_HIST_DIM) {
+		for (var p = 0u; p < numPasses; p = p + 1u) {
+			let row0 = atomicLoad(&g_gHist[i + histOffset(0u, p)]);
+			let row1 = atomicLoad(&g_gHist[i + histOffset(1u, p)]);
+			let total = row0 + row1;
+			if (total != 0u) {
+				atomicAdd(&b_globalHist[i + p * RADIX], total);
+			}
+		}
+	}
+}
+`;
+
+const onesweepScanSource = `
+@group(0) @binding(0) var<storage, read> b_globalHist: array<u32>;
+@group(0) @binding(1) var<storage, read_write> b_passHist: array<atomic<u32>>;
+struct OneSweepScanUniforms {
+	threadBlocks: u32,
+	_pad0: u32,
+	_pad1: u32,
+	_pad2: u32
+};
+@group(0) @binding(2) var<uniform> uniforms: OneSweepScanUniforms;
+#ifdef USE_INDIRECT_SORT
+@group(0) @binding(3) var<storage, read> b_sortElementCount: array<u32>;
+#endif
+const RADIX: u32 = 256u;
+const FLAG_INCLUSIVE: u32 = 2u;
+const PART_SIZE: u32 = {PART_SIZE}u;
+const MAX_SUBGROUPS: u32 = {MAX_SUBGROUPS}u;
+var<workgroup> g_scan: array<u32, RADIX>;
+var<workgroup> sg_totals: array<u32, MAX_SUBGROUPS>;
+@compute @workgroup_size(RADIX, 1, 1)
+fn main(
+	@builtin(local_invocation_index) gtid: u32,
+	@builtin(workgroup_id) gid: vec3<u32>,
+	@builtin(subgroup_invocation_id) sgInvId: u32,
+	@builtin(subgroup_size) sgSize: u32,
+) {
+	let pass_ = gid.x;
+	#ifdef USE_INDIRECT_SORT
+	let numKeys = b_sortElementCount[0];
+	let threadBlocks = (numKeys + PART_SIZE - 1u) / PART_SIZE;
+	#else
+	let threadBlocks = uniforms.threadBlocks;
+	#endif
+	let waveIndex = gtid / sgSize;
+	let t = b_globalHist[gtid + pass_ * RADIX];
+	let sgExcl = subgroupExclusiveAdd(t);
+	let sgTotal = subgroupAdd(t);
+	if (sgInvId == 0u) {
+		sg_totals[waveIndex] = sgTotal;
+	}
+	workgroupBarrier();
+	if (gtid == 0u) {
+		var acc: u32 = 0u;
+		for (var i = 0u; i < MAX_SUBGROUPS; i = i + 1u) {
+			let v = sg_totals[i];
+			sg_totals[i] = acc;
+			acc = acc + v;
+		}
+	}
+	workgroupBarrier();
+	let excl = sgExcl + sg_totals[waveIndex];
+	g_scan[gtid] = excl;
+	let dst = pass_ * threadBlocks * RADIX + gtid;
+	atomicStore(&b_passHist[dst], (excl << 2u) | FLAG_INCLUSIVE);
+}
+`;
+
+const onesweepBinningSource = `
+@group(0) @binding(0) var<storage, read> inputKeys: array<u32>;
+@group(0) @binding(1) var<storage, read_write> outputKeys: array<u32>;
+@group(0) @binding(2) var<storage, read> inputValues: array<u32>;
+@group(0) @binding(3) var<storage, read_write> outputValues: array<u32>;
+@group(0) @binding(4) var<storage, read_write> b_passHist: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> b_index: array<atomic<u32>>;
+struct OneSweepBinningUniforms {
+	numKeys: u32,
+	threadBlocks: u32,
+	pass_: u32,
+	flags: u32
+};
+@group(0) @binding(6) var<uniform> uniforms: OneSweepBinningUniforms;
+#ifdef USE_INDIRECT_SORT
+@group(0) @binding(7) var<storage, read> b_sortElementCount: array<u32>;
+#endif
+const RADIX: u32 = 256u;
+const RADIX_MASK: u32 = 255u;
+const RADIX_LOG: u32 = 8u;
+const D_DIM: u32 = {D_DIM}u;
+const KEYS_PER_THREAD: u32 = {KEYS_PER_THREAD}u;
+const PART_SIZE: u32 = D_DIM * KEYS_PER_THREAD;
+const MAX_SUBGROUPS: u32 = {MAX_SUBGROUPS}u;
+const WAVE_HISTS_SIZE: u32 = MAX_SUBGROUPS * RADIX;
+const G_D_SIZE: u32 = max(PART_SIZE, WAVE_HISTS_SIZE);
+const FLAG_NOT_READY: u32 = 0u;
+const FLAG_REDUCTION: u32 = 1u;
+const FLAG_INCLUSIVE: u32 = 2u;
+const FLAG_MASK: u32 = 3u;
+var<workgroup> g_d: array<atomic<u32>, G_D_SIZE>;
+var<workgroup> digit_base: array<u32, RADIX>;
+var<workgroup> sg_totals: array<u32, MAX_SUBGROUPS>;
+var<workgroup> wg_partIndex: u32;
+fn passHistOffset(tb: u32, pass_: u32, partitionIdx: u32) -> u32 {
+	return pass_ * tb * RADIX + partitionIdx * RADIX;
+}
+@compute @workgroup_size(D_DIM, 1, 1)
+fn main(
+	@builtin(local_invocation_index) TID: u32,
+	@builtin(subgroup_invocation_id) sgInvId: u32,
+	@builtin(subgroup_size) sgSize: u32,
+) {
+	let waveIndex = TID / sgSize;
+	let ltMask = (1u << sgInvId) - 1u;
+	let activeMask = select(0xFFFFFFFFu, (1u << sgSize) - 1u, sgSize < 32u);
+	let pass_ = uniforms.pass_;
+	let currentBit = pass_ << 3u;
+	#ifdef USE_INDIRECT_SORT
+	let numKeys = b_sortElementCount[0];
+	let threadBlocks = (numKeys + PART_SIZE - 1u) / PART_SIZE;
+	#else
+	let numKeys = uniforms.numKeys;
+	let threadBlocks = uniforms.threadBlocks;
+	#endif
+	let isFirstPass = (uniforms.flags & 1u) != 0u;
+	let isLastPass = (uniforms.flags & 2u) != 0u;
+	if (TID == 0u) {
+		wg_partIndex = atomicAdd(&b_index[pass_], 1u);
+	}
+	let partitionIndex = workgroupUniformLoad(&wg_partIndex);
+	for (var i = TID; i < WAVE_HISTS_SIZE; i = i + D_DIM) {
+		atomicStore(&g_d[i], 0u);
+	}
+	workgroupBarrier();
+	let tileStart = partitionIndex * PART_SIZE;
+	let validInBlock = select(
+		0u,
+		min(PART_SIZE, numKeys - tileStart),
+		tileStart < numKeys
+	);
+	let subPartSize = sgSize * KEYS_PER_THREAD;
+	let waveBase = tileStart + waveIndex * subPartSize;
+	var keys: array<u32, {KEYS_PER_THREAD}>;
+	var values: array<u32, {KEYS_PER_THREAD}>;
+	var validMask: u32 = 0u;
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		let gid = waveBase + sgInvId + i * sgSize;
+		let is_valid = gid < numKeys;
+		keys[i] = select(0xFFFFFFFFu, inputKeys[gid], is_valid);
+		values[i] = select(
+			select(0u, inputValues[gid], is_valid),
+			gid,
+			isFirstPass
+		);
+		if (is_valid) {
+			validMask = validMask | (1u << i);
+		}
+	}
+	var offsets: array<u32, {KEYS_PER_THREAD}>;
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		let k = keys[i];
+		let isValid = ((validMask >> i) & 1u) == 1u;
+		let digit = (k >> currentBit) & RADIX_MASK;
+		var waveFlag: u32 = activeMask;
+		for (var b = 0u; b < 8u; b = b + 1u) {
+			let t = ((digit >> b) & 1u) == 1u;
+			let ballot = subgroupBallot(t).x;
+			waveFlag = waveFlag & select(~ballot, ballot, t);
+		}
+		let validBallot = subgroupBallot(isValid).x;
+		waveFlag = waveFlag & validBallot;
+		let peerBits = countOneBits(waveFlag & ltMask);
+		let totalBits = countOneBits(waveFlag);
+		let lowestRankPeer = firstTrailingBit(waveFlag);
+		var preIncrementVal: u32 = 0u;
+		if (isValid && peerBits == 0u) {
+			preIncrementVal = atomicAdd(&g_d[waveIndex * RADIX + digit], totalBits);
+		}
+		offsets[i] = subgroupShuffle(preIncrementVal, lowestRankPeer) + peerBits;
+		workgroupBarrier();
+	}
+	var myHistRed: u32 = 0u;
+	{
+		var histReduction = atomicLoad(&g_d[TID]);
+		for (var w = 1u; w < MAX_SUBGROUPS; w = w + 1u) {
+			let idx = TID + w * RADIX;
+			let cnt = atomicLoad(&g_d[idx]);
+			histReduction = histReduction + cnt;
+			atomicStore(&g_d[idx], histReduction - cnt);
+		}
+		myHistRed = histReduction;
+	}
+	if (partitionIndex + 1u < threadBlocks) {
+		let dst = passHistOffset(threadBlocks, pass_, partitionIndex + 1u) + TID;
+		atomicAdd(&b_passHist[dst], FLAG_REDUCTION | (myHistRed << 2u));
+	}
+	let warpExcl = subgroupExclusiveAdd(myHistRed);
+	let warpTotal = subgroupAdd(myHistRed);
+	if (sgInvId == 0u) {
+		sg_totals[waveIndex] = warpTotal;
+	}
+	workgroupBarrier();
+	if (TID == 0u) {
+		var acc: u32 = 0u;
+		for (var w = 0u; w < MAX_SUBGROUPS; w = w + 1u) {
+			let t = sg_totals[w];
+			sg_totals[w] = acc;
+			acc = acc + t;
+		}
+	}
+	workgroupBarrier();
+	let myDigitBase = warpExcl + sg_totals[waveIndex];
+	var scatterPos: array<u32, {KEYS_PER_THREAD}>;
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		let k = keys[i];
+		let digit = (k >> currentBit) & RADIX_MASK;
+		let warpBase = select(0u, atomicLoad(&g_d[waveIndex * RADIX + digit]), waveIndex > 0u);
+		scatterPos[i] = offsets[i] + warpBase;
+	}
+	digit_base[TID] = myDigitBase;
+	workgroupBarrier();
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		let k = keys[i];
+		let digit = (k >> currentBit) & RADIX_MASK;
+		scatterPos[i] = scatterPos[i] + digit_base[digit];
+	}
+	workgroupBarrier();
+	if (TID < RADIX) {
+		var lookbackReduction: u32 = 0u;
+		var k: u32 = partitionIndex;
+		var done: bool = false;
+		loop {
+			if (done) { break; }
+			let flagPayload = atomicLoad(&b_passHist[passHistOffset(threadBlocks, pass_, k) + TID]);
+			let flag = flagPayload & FLAG_MASK;
+			if (flag == FLAG_INCLUSIVE) {
+				lookbackReduction = lookbackReduction + (flagPayload >> 2u);
+				if (partitionIndex + 1u < threadBlocks) {
+					let dst = passHistOffset(threadBlocks, pass_, partitionIndex + 1u) + TID;
+					atomicAdd(&b_passHist[dst], 1u | (lookbackReduction << 2u));
+				}
+				digit_base[TID] = lookbackReduction - myDigitBase;
+				done = true;
+			} else if (flag == FLAG_REDUCTION) {
+				lookbackReduction = lookbackReduction + (flagPayload >> 2u);
+				if (k == 0u) { done = true; }
+				else { k = k - 1u; }
+			}
+		}
+	}
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		if (((validMask >> i) & 1u) == 1u) {
+			atomicStore(&g_d[scatterPos[i]], keys[i]);
+		}
+	}
+	workgroupBarrier();
+	var linearDigits: array<u32, {KEYS_PER_THREAD}>;
+	for (var r = 0u; r < KEYS_PER_THREAD; r = r + 1u) {
+		let linearIdx = TID + r * D_DIM;
+		if (linearIdx < validInBlock) {
+			let k = atomicLoad(&g_d[linearIdx]);
+			let digit = (k >> currentBit) & RADIX_MASK;
+			linearDigits[r] = digit;
+			let globalPos = digit_base[digit] + linearIdx;
+			if (!isLastPass) {
+				outputKeys[globalPos] = k;
+			}
+		}
+	}
+	workgroupBarrier();
+	for (var i = 0u; i < KEYS_PER_THREAD; i = i + 1u) {
+		if (((validMask >> i) & 1u) == 1u) {
+			atomicStore(&g_d[scatterPos[i]], values[i]);
+		}
+	}
+	workgroupBarrier();
+	for (var r = 0u; r < KEYS_PER_THREAD; r = r + 1u) {
+		let linearIdx = TID + r * D_DIM;
+		if (linearIdx < validInBlock) {
+			let v = atomicLoad(&g_d[linearIdx]);
+			let digit = linearDigits[r];
+			let globalPos = digit_base[digit] + linearIdx;
+			outputValues[globalPos] = v;
+		}
+	}
+}
+`;
+
+const D_DIM = 256;
+const KEYS_PER_THREAD = 15;
+const PART_SIZE = D_DIM * KEYS_PER_THREAD;
+const G_HIST_DIM = 128;
+const G_HIST_PART_SIZE = 32768;
+const RADIX = 256;
+const MAX_PASSES = 4;
+class ComputeRadixSortOneSweep extends ComputeRadixSortBase {
+		destroy() {
+				this._destroyBuffers();
+				this._globalHistShader?.destroy();
+				this._scanShader?.destroy();
+				this._binningShader?.destroy();
+				this._globalHistBindGroupFormat?.destroy();
+				this._scanBindGroupFormat?.destroy();
+				this._binningBindGroupFormat?.destroy();
+				this._globalHistShader = null;
+				this._scanShader = null;
+				this._binningShader = null;
+				this._globalHistCompute = null;
+				this._scanCompute = null;
+				this._binningComputes.length = 0;
+				this._globalHistBindGroupFormat = null;
+				this._scanBindGroupFormat = null;
+				this._binningBindGroupFormat = null;
+				this._globalHistUniformFormat = null;
+				this._scanUniformFormat = null;
+				this._binningUniformFormat = null;
+				super.destroy();
+		}
+		_destroyBuffers() {
+				this._destroyPingPongBuffers();
+				this._globalHist?.destroy();
+				this._passHist?.destroy();
+				this._index?.destroy();
+				this._globalHist = null;
+				this._passHist = null;
+				this._index = null;
+				this._allocatedThreadBlocks = 0;
+				this._threadBlocks = 0;
+		}
+		get radixBits() {
+				return 8;
+		}
+		_ensureBinningComputes(numPasses) {
+				while(this._binningComputes.length < numPasses){
+						this._binningComputes.push(new Compute(this.device, this._binningShader, `OneSweepBinning-${this._binningComputes.length}`));
+				}
+		}
+		_allocateBuffers(elementCount) {
+				const effectiveCount = Math.max(elementCount, this.capacity);
+				const allocThreadBlocks = Math.max(1, Math.ceil(effectiveCount / PART_SIZE));
+				const currentThreadBlocks = Math.max(1, Math.ceil(elementCount / PART_SIZE));
+				const needRealloc = allocThreadBlocks !== this._allocatedThreadBlocks || !this._keys0;
+				if (needRealloc) {
+						this._destroyBuffers();
+						this._allocatedThreadBlocks = allocThreadBlocks;
+						this.capacity = effectiveCount;
+						const device = this.device;
+						this._allocatePingPongElementBuffers(effectiveCount);
+						this._globalHist = new StorageBuffer(device, MAX_PASSES * RADIX * 4, BUFFERUSAGE_COPY_DST);
+						this._passHist = new StorageBuffer(device, MAX_PASSES * allocThreadBlocks * RADIX * 4, BUFFERUSAGE_COPY_DST);
+						this._index = new StorageBuffer(device, MAX_PASSES * 4, BUFFERUSAGE_COPY_DST);
+				}
+				this._threadBlocks = currentThreadBlocks;
+				const maxPerDim = this.device.limits.maxComputeWorkgroupsPerDimension || 65535;
+				Compute.calcDispatchSize(currentThreadBlocks, this._binningDispatchSize, maxPerDim);
+				const histBlocks = Math.max(1, Math.ceil(elementCount / G_HIST_PART_SIZE));
+				Compute.calcDispatchSize(histBlocks, this._globalHistDispatchSize, maxPerDim);
+		}
+		sort(keysBuffer, elementCount, numBits = 16, initialValues, skipLastPassKeyWrite = false) {
+				const numPasses = numBits / 8;
+				const hasInitialValues = !!initialValues;
+				this._elementCount = elementCount;
+				this._numBits = numBits;
+				this._hasInitialValues = hasInitialValues;
+				this._skipLastPassKeyWrite = skipLastPassKeyWrite;
+				this._allocateBuffers(elementCount);
+				this._ensureBinningComputes(numPasses);
+				const device = this.device;
+				this._globalHist.clear();
+				this._passHist.clear(0, MAX_PASSES * this._threadBlocks * RADIX * 4);
+				this._index.clear();
+				const histCompute = this._globalHistCompute;
+				histCompute.setParameter('b_sort', keysBuffer);
+				histCompute.setParameter('b_globalHist', this._globalHist);
+				histCompute.setParameter('numKeys', elementCount);
+				histCompute.setParameter('threadBlocks', this._threadBlocks);
+				histCompute.setParameter('numPasses', numPasses);
+				histCompute.setParameter('_pad', 0);
+				histCompute.setupDispatch(this._globalHistDispatchSize.x, this._globalHistDispatchSize.y, 1);
+				device.computeDispatch([
+						histCompute
+				], 'OneSweep-GlobalHist');
+				const scanCompute = this._scanCompute;
+				scanCompute.setParameter('b_globalHist', this._globalHist);
+				scanCompute.setParameter('b_passHist', this._passHist);
+				scanCompute.setParameter('threadBlocks', this._threadBlocks);
+				scanCompute.setParameter('_pad0', 0);
+				scanCompute.setParameter('_pad1', 0);
+				scanCompute.setParameter('_pad2', 0);
+				scanCompute.setupDispatch(numPasses, 1, 1);
+				device.computeDispatch([
+						scanCompute
+				], 'OneSweep-Scan');
+				let currentKeys = keysBuffer;
+				let currentValues = initialValues ?? this._values0;
+				let nextKeys = this._keys0;
+				let nextValues = this._values1;
+				for(let pass = 0; pass < numPasses; pass++){
+						const isFirstPass = pass === 0 && !hasInitialValues;
+						const isLastPass = pass === numPasses - 1;
+						const outputValues = isLastPass ? this._sortedIndices : nextValues;
+						const flags = (isFirstPass ? 1 : 0) | (isLastPass && skipLastPassKeyWrite ? 2 : 0);
+						const binCompute = this._binningComputes[pass];
+						binCompute.setParameter('inputKeys', currentKeys);
+						binCompute.setParameter('outputKeys', nextKeys);
+						binCompute.setParameter('inputValues', currentValues);
+						binCompute.setParameter('outputValues', outputValues);
+						binCompute.setParameter('b_passHist', this._passHist);
+						binCompute.setParameter('b_index', this._index);
+						binCompute.setParameter('numKeys', elementCount);
+						binCompute.setParameter('threadBlocks', this._threadBlocks);
+						binCompute.setParameter('pass_', pass);
+						binCompute.setParameter('flags', flags);
+						binCompute.setupDispatch(this._binningDispatchSize.x, this._binningDispatchSize.y, 1);
+						device.computeDispatch([
+								binCompute
+						], `OneSweep-Binning-${pass}`);
+						if (!isLastPass) {
+								currentKeys = nextKeys;
+								nextKeys = currentKeys === this._keys0 ? this._keys1 : this._keys0;
+								const t = currentValues;
+								currentValues = nextValues;
+								nextValues = t;
+						}
+				}
+				return this._sortedIndices;
+		}
+		sortIndirect(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite = false) {
+				const numPasses = numBits / 8;
+				const hasInitialValues = !!initialValues;
+				this._elementCount = maxElementCount;
+				this._numBits = numBits;
+				this._hasInitialValues = hasInitialValues;
+				this._skipLastPassKeyWrite = skipLastPassKeyWrite;
+				this._allocateBuffers(maxElementCount);
+				this._ensureBinningComputes(numPasses);
+				const device = this.device;
+				this._globalHist.clear();
+				this._passHist.clear(0, MAX_PASSES * this._allocatedThreadBlocks * RADIX * 4);
+				this._index.clear();
+				const histCompute = this._globalHistCompute;
+				histCompute.setParameter('b_sort', keysBuffer);
+				histCompute.setParameter('b_globalHist', this._globalHist);
+				histCompute.setParameter('b_sortElementCount', sortElementCountBuffer);
+				histCompute.setParameter('numKeys', 0);
+				histCompute.setParameter('threadBlocks', 0);
+				histCompute.setParameter('numPasses', numPasses);
+				histCompute.setParameter('_pad', 0);
+				histCompute.setupIndirectDispatch(sortSlotBase + 1);
+				device.computeDispatch([
+						histCompute
+				], 'OneSweep-GlobalHistIndirect');
+				const scanCompute = this._scanCompute;
+				scanCompute.setParameter('b_globalHist', this._globalHist);
+				scanCompute.setParameter('b_passHist', this._passHist);
+				scanCompute.setParameter('b_sortElementCount', sortElementCountBuffer);
+				scanCompute.setParameter('threadBlocks', 0);
+				scanCompute.setParameter('_pad0', 0);
+				scanCompute.setParameter('_pad1', 0);
+				scanCompute.setParameter('_pad2', 0);
+				scanCompute.setupDispatch(numPasses, 1, 1);
+				device.computeDispatch([
+						scanCompute
+				], 'OneSweep-ScanIndirect');
+				let currentKeys = keysBuffer;
+				let currentValues = initialValues ?? this._values0;
+				let nextKeys = this._keys0;
+				let nextValues = this._values1;
+				for(let pass = 0; pass < numPasses; pass++){
+						const isFirstPass = pass === 0 && !hasInitialValues;
+						const isLastPass = pass === numPasses - 1;
+						const outputValues = isLastPass ? this._sortedIndices : nextValues;
+						const flags = (isFirstPass ? 1 : 0) | (isLastPass && skipLastPassKeyWrite ? 2 : 0);
+						const binCompute = this._binningComputes[pass];
+						binCompute.setParameter('inputKeys', currentKeys);
+						binCompute.setParameter('outputKeys', nextKeys);
+						binCompute.setParameter('inputValues', currentValues);
+						binCompute.setParameter('outputValues', outputValues);
+						binCompute.setParameter('b_passHist', this._passHist);
+						binCompute.setParameter('b_index', this._index);
+						binCompute.setParameter('b_sortElementCount', sortElementCountBuffer);
+						binCompute.setParameter('numKeys', 0);
+						binCompute.setParameter('threadBlocks', 0);
+						binCompute.setParameter('pass_', pass);
+						binCompute.setParameter('flags', flags);
+						binCompute.setupIndirectDispatch(sortSlotBase);
+						device.computeDispatch([
+								binCompute
+						], `OneSweep-BinningIndirect-${pass}`);
+						if (!isLastPass) {
+								currentKeys = nextKeys;
+								nextKeys = currentKeys === this._keys0 ? this._keys1 : this._keys0;
+								const t = currentValues;
+								currentValues = nextValues;
+								nextValues = t;
+						}
+				}
+				return this._sortedIndices;
+		}
+		constructor(device, indirect = false){
+				super(device, indirect), this._threadBlocks = 0, this._allocatedThreadBlocks = 0, this._globalHist = null, this._passHist = null, this._index = null, this._binningDispatchSize = new Vec2(1, 1), this._globalHistDispatchSize = new Vec2(1, 1), this._globalHistBindGroupFormat = null, this._scanBindGroupFormat = null, this._binningBindGroupFormat = null, this._globalHistUniformFormat = null, this._scanUniformFormat = null, this._binningUniformFormat = null, this._globalHistShader = null, this._scanShader = null, this._binningShader = null, this._globalHistCompute = null, this._scanCompute = null, this._binningComputes = [];
+				const info = this._indirectInfo;
+				info[0] = 2;
+				info[1] = PART_SIZE;
+				info[2] = G_HIST_PART_SIZE;
+				this._globalHistUniformFormat = new UniformBufferFormat(device, [
+						new UniformFormat('numKeys', UNIFORMTYPE_UINT),
+						new UniformFormat('threadBlocks', UNIFORMTYPE_UINT),
+						new UniformFormat('numPasses', UNIFORMTYPE_UINT),
+						new UniformFormat('_pad', UNIFORMTYPE_UINT)
+				]);
+				this._scanUniformFormat = new UniformBufferFormat(device, [
+						new UniformFormat('threadBlocks', UNIFORMTYPE_UINT),
+						new UniformFormat('_pad0', UNIFORMTYPE_UINT),
+						new UniformFormat('_pad1', UNIFORMTYPE_UINT),
+						new UniformFormat('_pad2', UNIFORMTYPE_UINT)
+				]);
+				this._binningUniformFormat = new UniformBufferFormat(device, [
+						new UniformFormat('numKeys', UNIFORMTYPE_UINT),
+						new UniformFormat('threadBlocks', UNIFORMTYPE_UINT),
+						new UniformFormat('pass_', UNIFORMTYPE_UINT),
+						new UniformFormat('flags', UNIFORMTYPE_UINT)
+				]);
+				const minSubgroupSize = device.minSubgroupSize || device.maxSubgroupSize || 32;
+				const maxSubgroups = Math.max(1, Math.ceil(256 / minSubgroupSize));
+				const suffix = indirect ? 'Indirect' : '';
+				const histGroupEntries = [
+						new BindStorageBufferFormat('b_sort', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('b_globalHist', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				const scanGroupEntries = [
+						new BindStorageBufferFormat('b_globalHist', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('b_passHist', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				const binGroupEntries = [
+						new BindStorageBufferFormat('inputKeys', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('outputKeys', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('inputValues', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('outputValues', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('b_passHist', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('b_index', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				if (indirect) {
+						histGroupEntries.push(new BindStorageBufferFormat('b_sortElementCount', SHADERSTAGE_COMPUTE, true));
+						scanGroupEntries.push(new BindStorageBufferFormat('b_sortElementCount', SHADERSTAGE_COMPUTE, true));
+						binGroupEntries.push(new BindStorageBufferFormat('b_sortElementCount', SHADERSTAGE_COMPUTE, true));
+				}
+				this._globalHistBindGroupFormat = new BindGroupFormat(device, histGroupEntries);
+				this._scanBindGroupFormat = new BindGroupFormat(device, scanGroupEntries);
+				this._binningBindGroupFormat = new BindGroupFormat(device, binGroupEntries);
+				const histDefines = new Map();
+				histDefines.set('{G_HIST_DIM}', G_HIST_DIM);
+				histDefines.set('{G_HIST_PART_SIZE}', G_HIST_PART_SIZE);
+				if (indirect) histDefines.set('USE_INDIRECT_SORT', '');
+				this._globalHistShader = new Shader(device, {
+						name: `OneSweepGlobalHist${suffix}`,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: onesweepGlobalHistSource,
+						cdefines: histDefines,
+						computeBindGroupFormat: this._globalHistBindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: this._globalHistUniformFormat
+						}
+				});
+				const scanDefines = new Map();
+				scanDefines.set('{MAX_SUBGROUPS}', maxSubgroups);
+				scanDefines.set('{PART_SIZE}', PART_SIZE);
+				if (indirect) scanDefines.set('USE_INDIRECT_SORT', '');
+				this._scanShader = new Shader(device, {
+						name: `OneSweepScan${suffix}`,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: onesweepScanSource,
+						cdefines: scanDefines,
+						computeBindGroupFormat: this._scanBindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: this._scanUniformFormat
+						}
+				});
+				const binDefines = new Map();
+				binDefines.set('{D_DIM}', D_DIM);
+				binDefines.set('{KEYS_PER_THREAD}', KEYS_PER_THREAD);
+				binDefines.set('{MAX_SUBGROUPS}', maxSubgroups);
+				if (indirect) binDefines.set('USE_INDIRECT_SORT', '');
+				this._binningShader = new Shader(device, {
+						name: `OneSweepBinning${suffix}`,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: onesweepBinningSource,
+						cdefines: binDefines,
+						computeBindGroupFormat: this._binningBindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: this._binningUniformFormat
+						}
+				});
+				this._globalHistCompute = new Compute(device, this._globalHistShader, this._globalHistShader.name);
+				this._scanCompute = new Compute(device, this._scanShader, this._scanShader.name);
+		}
+}
+
+class ComputeRadixSort {
+		_canUseOneSweep(device) {
+				if (!device.supportsCompute || !device.supportsSubgroups) return false;
+				const vendor = device.gpuAdapter?.info?.vendor?.toLowerCase?.();
+				if (vendor !== 'nvidia') return false;
+				if (device.minSubgroupSize > 32) return false;
+				return true;
+		}
+		get sortedIndices() {
+				return this._impl.sortedIndices;
+		}
+		get sortedKeys() {
+				return this._impl.sortedKeys;
+		}
+		get radixBits() {
+				return this._impl.radixBits;
+		}
+		set capacity(value) {
+				this._impl.capacity = value;
+		}
+		get capacity() {
+				return this._impl.capacity;
+		}
+		sort(keysBuffer, elementCount, numBits = 16, initialValues, skipLastPassKeyWrite) {
+				return this._impl.sort(keysBuffer, elementCount, numBits, initialValues, skipLastPassKeyWrite);
+		}
+		sortIndirect(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite) {
+				return this._impl.sortIndirect(keysBuffer, maxElementCount, numBits, sortSlotBase, sortElementCountBuffer, initialValues, skipLastPassKeyWrite);
+		}
+		prepareIndirect() {
+				return this._impl.prepareIndirect();
+		}
+		destroy() {
+				this._impl.destroy();
+		}
+		constructor(device, options = {}){
+				const kind = options.kind ?? RADIX_SORT_AUTO;
+				const indirect = options.indirect ?? false;
+				let chosen = kind;
+				if (kind === RADIX_SORT_AUTO) {
+						chosen = this._canUseOneSweep(device) ? RADIX_SORT_ONESWEEP : RADIX_SORT_PORTABLE;
+				}
+				if (chosen === RADIX_SORT_ONESWEEP) {
+						if (!this._canUseOneSweep(device)) ;
+						this._impl = new ComputeRadixSortOneSweep(device, indirect);
+				} else {
+						this._impl = new ComputeRadixSortMultipass(device, indirect);
+				}
 		}
 }
 
@@ -29520,6 +30727,11 @@ class LitShader {
 				this.fDefineSet(true, '{ambientDecode}', ChunkUtils.decodeFunc(options.ambientEncoding));
 				this._setupLightingDefines(hasAreaLights, options.clusteredLightingEnabled);
 		}
+		preparePrepassPass() {
+				const { options } = this;
+				this.fDefineSet(options.alphaTest, 'LIT_ALPHA_TEST');
+				this.fDefineSet(true, 'STD_OPACITY_DITHER', ditherNames[options.opacityShadowDither]);
+		}
 		prepareShadowPass() {
 				const { options } = this;
 				const lightType = this.shaderPassInfo.lightType;
@@ -29535,7 +30747,9 @@ class LitShader {
 				const options = this.options;
 				this.includes.set('frontendDeclPS', frontendDecl ?? '');
 				this.includes.set('frontendCodePS', frontendCode ?? '');
-				if (options.pass === SHADER_PICK || options.pass === SHADER_PREPASS) ; else if (this.shadowPass) {
+				if (options.pass === SHADER_PICK) ; else if (options.pass === SHADER_PREPASS) {
+						this.preparePrepassPass();
+				} else if (this.shadowPass) {
 						this.prepareShadowPass();
 				} else {
 						this.prepareForwardPass(lightingUv);
@@ -31441,12 +32655,6 @@ uniform vec4 model_rotation;
 #ifdef GSPLAT_ID
 	uniform uint uId;
 #endif
-#ifdef GSPLAT_NODE_INDEX
-	uniform uint uBoundsBaseIndex;
-	#ifdef HAS_NODE_MAPPING
-		uniform usampler2D nodeMappingTexture;
-	#endif
-#endif
 void main(void) {
 	int localRow = int(gl_FragCoord.y) - vSubDraw.w;
 	int localCol = int(gl_FragCoord.x) - vSubDraw.y;
@@ -31480,16 +32688,6 @@ void main(void) {
 	#ifdef GSPLAT_ID
 		writePcId(uvec4(uId, 0u, 0u, 0u));
 	#endif
-	#ifdef GSPLAT_NODE_INDEX
-		#ifdef HAS_NODE_MAPPING
-			int srcTextureWidth = int(textureSize(nodeMappingTexture, 0).x);
-			ivec2 sourceCoord = ivec2(int(originalIndex) % srcTextureWidth, int(originalIndex) / srcTextureWidth);
-			uint nodeIndex = texelFetch(nodeMappingTexture, sourceCoord, 0).r;
-			writePcNodeIndex(uvec4(uBoundsBaseIndex + nodeIndex, 0u, 0u, 0u));
-		#else
-			writePcNodeIndex(uvec4(uBoundsBaseIndex, 0u, 0u, 0u));
-		#endif
-	#endif
 }
 `;
 
@@ -31513,12 +32711,6 @@ uniform model_scale: vec3f;
 uniform model_rotation: vec4f;
 #ifdef GSPLAT_ID
 	uniform uId: u32;
-#endif
-#ifdef GSPLAT_NODE_INDEX
-	uniform uBoundsBaseIndex: u32;
-	#ifdef HAS_NODE_MAPPING
-		var nodeMappingTexture: texture_2d<u32>;
-	#endif
 #endif
 @fragment
 fn fragmentMain(input: FragmentInput) -> FragmentOutput {
@@ -31553,16 +32745,6 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 	writeSplat(worldCenter, worldRotation, worldScale, color);
 	#ifdef GSPLAT_ID
 		writePcId(vec4u(uniform.uId, 0u, 0u, 0u));
-	#endif
-	#ifdef GSPLAT_NODE_INDEX
-		#ifdef HAS_NODE_MAPPING
-			let srcTextureWidth = i32(textureDimensions(nodeMappingTexture, 0).x);
-			let sourceCoord = vec2i(i32(originalIndex) % srcTextureWidth, i32(originalIndex) / srcTextureWidth);
-			let nodeIndex = textureLoad(nodeMappingTexture, sourceCoord, 0).r;
-			writePcNodeIndex(vec4u(uniform.uBoundsBaseIndex + nodeIndex, 0u, 0u, 0u));
-		#else
-			writePcNodeIndex(vec4u(uniform.uBoundsBaseIndex, 0u, 0u, 0u));
-		#endif
 	#endif
 	return processOutput;
 }
@@ -31618,169 +32800,114 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 }
 `;
 
-var glslGsplatNodeCullingPS = `
-uniform sampler2D boundsSphereTexture;
-uniform usampler2D boundsTransformIndexTexture;
-uniform sampler2D transformsTexture;
-uniform int boundsTextureWidth;
-uniform int transformsTextureWidth;
-uniform int totalBoundsEntries;
-uniform vec4 frustumPlanes[6];
-void main(void) {
-	int visWidth = boundsTextureWidth / 32;
-	int texelIndex = int(gl_FragCoord.y) * visWidth + int(gl_FragCoord.x);
-	int baseIndex = texelIndex * 32;
-	int baseX = baseIndex % boundsTextureWidth;
-	int boundsY = baseIndex / boundsTextureWidth;
-	uint visBits = 0u;
-	uint cachedTransformIdx = 0xFFFFFFFFu;
-	mat4 worldMatrix;
-	vec4 row0, row1, row2;
-	for (int b = 0; b < 32; b++) {
-		int sphereIndex = baseIndex + b;
-		if (sphereIndex >= totalBoundsEntries) break;
-		ivec2 boundsCoord = ivec2(baseX + b, boundsY);
-		vec4 sphere = texelFetch(boundsSphereTexture, boundsCoord, 0);
-		vec3 localCenter = sphere.xyz;
-		float radius = sphere.w;
-		uint transformIdx = texelFetch(boundsTransformIndexTexture, boundsCoord, 0).r;
-		if (transformIdx != cachedTransformIdx) {
-			cachedTransformIdx = transformIdx;
-			int baseTexel = int(transformIdx) * 3;
-			int tx = baseTexel % transformsTextureWidth;
-			int ty = baseTexel / transformsTextureWidth;
-			row0 = texelFetch(transformsTexture, ivec2(tx,	 ty), 0);
-			row1 = texelFetch(transformsTexture, ivec2(tx + 1, ty), 0);
-			row2 = texelFetch(transformsTexture, ivec2(tx + 2, ty), 0);
-			worldMatrix = mat4(
-				row0.x, row1.x, row2.x, 0,
-				row0.y, row1.y, row2.y, 0,
-				row0.z, row1.z, row2.z, 0,
-				row0.w, row1.w, row2.w, 1
-			);
+const _viewProjMat$2 = new Mat4();
+const _frustum = new Frustum();
+const BOUNDS_ENTRY_FLOATS = 8;
+class GSplatFrustumCuller {
+		destroy() {
+				this.boundsBuffer?.destroy();
+				this.transformsBuffer?.destroy();
 		}
-		vec3 worldCenter = (worldMatrix * vec4(localCenter, 1.0)).xyz;
-		float worldRadius = radius * length(vec3(row0.x, row1.x, row2.x));
-		bool visible = true;
-		for (int p = 0; p < 6; p++) {
-			float dist = dot(frustumPlanes[p].xyz, worldCenter) + frustumPlanes[p].w;
-			if (dist <= -worldRadius) {
-				visible = false;
-				break;
-			}
+		updateBoundsData(boundsGroups) {
+				let totalEntries = 0;
+				for(let i = 0; i < boundsGroups.length; i++){
+						totalEntries += boundsGroups[i].numBoundsEntries;
+				}
+				this.totalBoundsEntries = totalEntries;
+				if (totalEntries === 0) return;
+				if (totalEntries > this._allocatedBoundsEntries) {
+						this.boundsBuffer?.destroy();
+						this._allocatedBoundsEntries = totalEntries;
+						this.boundsBuffer = new StorageBuffer(this.device, totalEntries * BOUNDS_ENTRY_FLOATS * 4, BUFFERUSAGE_COPY_DST);
+						const ab = new ArrayBuffer(totalEntries * BOUNDS_ENTRY_FLOATS * 4);
+						this._boundsFloatView = new Float32Array(ab);
+						this._boundsUintView = new Uint32Array(ab);
+						this._tmpSpheres = new Float32Array(totalEntries * 4);
+				}
+				const floatView = this._boundsFloatView;
+				const uintView = this._boundsUintView;
+				const tmpSpheres = this._tmpSpheres;
+				for(let i = 0; i < boundsGroups.length; i++){
+						const group = boundsGroups[i];
+						const base = group.boundsBaseIndex;
+						const count = group.numBoundsEntries;
+						group.splat.writeBoundsSpheres(tmpSpheres, base * 4);
+						for(let j = 0; j < count; j++){
+								const src = (base + j) * 4;
+								const dst = (base + j) * BOUNDS_ENTRY_FLOATS;
+								floatView[dst + 0] = tmpSpheres[src + 0];
+								floatView[dst + 1] = tmpSpheres[src + 1];
+								floatView[dst + 2] = tmpSpheres[src + 2];
+								floatView[dst + 3] = tmpSpheres[src + 3];
+								uintView[dst + 4] = i;
+						}
+				}
+				this.boundsBuffer.write(0, floatView);
 		}
-		if (visible) {
-			visBits |= (1u << uint(b));
+		updateTransformsData(boundsGroups) {
+				const numMatrices = boundsGroups.length;
+				if (numMatrices === 0) return;
+				if (numMatrices > this._allocatedTransformCount) {
+						this.transformsBuffer?.destroy();
+						this._allocatedTransformCount = numMatrices;
+						this.transformsBuffer = new StorageBuffer(this.device, numMatrices * 12 * 4, BUFFERUSAGE_COPY_DST);
+						this._transformsData = new Float32Array(numMatrices * 12);
+				}
+				const data = this._transformsData;
+				let offset = 0;
+				for(let i = 0; i < boundsGroups.length; i++){
+						const m = boundsGroups[i].splat.node.getWorldTransform().data;
+						data[offset++] = m[0];
+						data[offset++] = m[4];
+						data[offset++] = m[8];
+						data[offset++] = m[12];
+						data[offset++] = m[1];
+						data[offset++] = m[5];
+						data[offset++] = m[9];
+						data[offset++] = m[13];
+						data[offset++] = m[2];
+						data[offset++] = m[6];
+						data[offset++] = m[10];
+						data[offset++] = m[14];
+				}
+				this.transformsBuffer.write(0, data);
 		}
-	}
-	gl_FragColor = visBits;
-}
-`;
-
-var wgslGsplatNodeCullingPS = `
-var boundsSphereTexture: texture_2d<f32>;
-var boundsTransformIndexTexture: texture_2d<u32>;
-var transformsTexture: texture_2d<f32>;
-uniform boundsTextureWidth: i32;
-uniform transformsTextureWidth: i32;
-uniform totalBoundsEntries: i32;
-uniform frustumPlanes: array<vec4f, 6>;
-@fragment
-fn fragmentMain(input: FragmentInput) -> FragmentOutput {
-	var output: FragmentOutput;
-	let visWidth = uniform.boundsTextureWidth / 32;
-	let texelIndex = i32(input.position.y) * visWidth + i32(input.position.x);
-	let baseIndex = texelIndex * 32;
-	let baseX = baseIndex % uniform.boundsTextureWidth;
-	let boundsY = baseIndex / uniform.boundsTextureWidth;
-	var visBits = 0u;
-	var cachedTransformIdx = 0xFFFFFFFFu;
-	var row0: vec4f;
-	var row1: vec4f;
-	var row2: vec4f;
-	var worldMatrix: mat4x4f;
-	for (var b = 0; b < 32; b++) {
-		let sphereIndex = baseIndex + b;
-		if (sphereIndex >= uniform.totalBoundsEntries) { break; }
-		let boundsCoord = vec2i(baseX + b, boundsY);
-		let sphere = textureLoad(boundsSphereTexture, boundsCoord, 0);
-		let localCenter = sphere.xyz;
-		let radius = sphere.w;
-		let transformIdx = textureLoad(boundsTransformIndexTexture, boundsCoord, 0).r;
-		if (transformIdx != cachedTransformIdx) {
-			cachedTransformIdx = transformIdx;
-			let baseTexel = i32(transformIdx) * 3;
-			let tx = baseTexel % uniform.transformsTextureWidth;
-			let ty = baseTexel / uniform.transformsTextureWidth;
-			row0 = textureLoad(transformsTexture, vec2i(tx,	 ty), 0);
-			row1 = textureLoad(transformsTexture, vec2i(tx + 1, ty), 0);
-			row2 = textureLoad(transformsTexture, vec2i(tx + 2, ty), 0);
-			worldMatrix = mat4x4f(
-				row0.x, row1.x, row2.x, 0,
-				row0.y, row1.y, row2.y, 0,
-				row0.z, row1.z, row2.z, 0,
-				row0.w, row1.w, row2.w, 1.0
-			);
+		computeFrustumPlanes(projectionMatrix, viewMatrix) {
+				_viewProjMat$2.mul2(projectionMatrix, viewMatrix);
+				_frustum.setFromMat4(_viewProjMat$2);
+				const planes = this.frustumPlanes;
+				for(let p = 0; p < 6; p++){
+						const plane = _frustum.planes[p];
+						planes[p * 4 + 0] = plane.normal.x;
+						planes[p * 4 + 1] = plane.normal.y;
+						planes[p * 4 + 2] = plane.normal.z;
+						planes[p * 4 + 3] = plane.distance;
+				}
 		}
-		let worldCenter = (worldMatrix * vec4f(localCenter, 1.0)).xyz;
-		let worldRadius = radius * length(vec3f(row0.x, row1.x, row2.x));
-		var visible = true;
-		for (var p = 0; p < 6; p++) {
-			let plane = uniform.frustumPlanes[p];
-			let dist = dot(plane.xyz, worldCenter) + plane.w;
-			if (dist <= -worldRadius) {
-				visible = false;
-				break;
-			}
-		}
-		if (visible) {
-			visBits |= (1u << u32(b));
-		}
-	}
-	output.color = visBits;
-	return output;
-}
-`;
-
-class GSplatNodeCullRenderPass extends RenderPassShaderQuad {
-		setup(boundsSphereTexture, boundsTransformIndexTexture, transformsTexture, totalBoundsEntries, frustumPlanes) {
-				this._boundsSphereTexture = boundsSphereTexture;
-				this._boundsTransformIndexTexture = boundsTransformIndexTexture;
-				this._transformsTexture = transformsTexture;
-				this._totalBoundsEntries = totalBoundsEntries;
-				this._frustumPlanes = frustumPlanes;
-		}
-		execute() {
-				this.boundsSphereTextureId.setValue(this._boundsSphereTexture);
-				this.boundsTransformIndexTextureId.setValue(this._boundsTransformIndexTexture);
-				this.transformsTextureId.setValue(this._transformsTexture);
-				this.boundsTextureWidthId.setValue(this._boundsSphereTexture.width);
-				this.transformsTextureWidthId.setValue(this._transformsTexture.width);
-				this.totalBoundsEntriesId.setValue(this._totalBoundsEntries);
-				this.frustumPlanesId.setValue(this._frustumPlanes);
-				super.execute();
+		setFisheyeData(cameraPos, cameraForward, maxTheta) {
+				this.fisheyeCameraPos[0] = cameraPos.x;
+				this.fisheyeCameraPos[1] = cameraPos.y;
+				this.fisheyeCameraPos[2] = cameraPos.z;
+				this.fisheyeCameraForward[0] = cameraForward.x;
+				this.fisheyeCameraForward[1] = cameraForward.y;
+				this.fisheyeCameraForward[2] = cameraForward.z;
+				this.fisheyeMaxTheta = maxTheta;
 		}
 		constructor(device){
-				super(device), this._totalBoundsEntries = 0;
-				this.shader = ShaderUtils.createShader(device, {
-						uniqueName: 'GSplatNodeCulling',
-						attributes: {
-								aPosition: SEMANTIC_POSITION
-						},
-						vertexChunk: 'quadVS',
-						fragmentGLSL: glslGsplatNodeCullingPS,
-						fragmentWGSL: wgslGsplatNodeCullingPS,
-						fragmentOutputTypes: [
-								'uint'
-						]
-				});
-				this.boundsSphereTextureId = device.scope.resolve('boundsSphereTexture');
-				this.boundsTransformIndexTextureId = device.scope.resolve('boundsTransformIndexTexture');
-				this.transformsTextureId = device.scope.resolve('transformsTexture');
-				this.boundsTextureWidthId = device.scope.resolve('boundsTextureWidth');
-				this.transformsTextureWidthId = device.scope.resolve('transformsTextureWidth');
-				this.totalBoundsEntriesId = device.scope.resolve('totalBoundsEntries');
-				this.frustumPlanesId = device.scope.resolve('frustumPlanes[0]');
+				this.boundsBuffer = null;
+				this.totalBoundsEntries = 0;
+				this._allocatedBoundsEntries = 0;
+				this._boundsFloatView = null;
+				this._boundsUintView = null;
+				this._tmpSpheres = null;
+				this.transformsBuffer = null;
+				this._allocatedTransformCount = 0;
+				this._transformsData = null;
+				this.frustumPlanes = new Float32Array(24);
+				this.fisheyeCameraPos = new Float32Array(3);
+				this.fisheyeCameraForward = new Float32Array(3);
+				this.fisheyeMaxTheta = Math.PI;
+				this.device = device;
 		}
 }
 
@@ -31904,7 +33031,6 @@ class GSplatWorkBufferRenderPass extends RenderPass {
 				scope.resolve('model_scale').setValue(this._modelScaleData);
 				scope.resolve('model_rotation').setValue(this._modelRotationData);
 				scope.resolve('uId').setValue(splatInfo.placementId);
-				scope.resolve('uBoundsBaseIndex').setValue(splatInfo.boundsBaseIndex);
 				if (splatInfo.parameters) {
 						for (const param of splatInfo.parameters.values()){
 								param.scopeId.setValue(param.data);
@@ -32009,10 +33135,6 @@ class GSplatStreams {
 }
 
 let id$1 = 0;
-const tmpSize$1 = new Vec2();
-const _viewProjMat = new Mat4();
-const _frustum = new Frustum();
-const _frustumPlanes = new Float32Array(24);
 class WorkBufferRenderInfo {
 		destroy() {
 				this.material?.destroy();
@@ -32030,9 +33152,6 @@ class WorkBufferRenderInfo {
 				}
 				if (format.getStream('pcId')) {
 						clonedDefines.set('GSPLAT_ID', '');
-				}
-				if (format.getStream('pcNodeIndex')) {
-						clonedDefines.set('GSPLAT_NODE_INDEX', '');
 				}
 				const fragmentIncludes = material.hasShaderChunks ? device.isWebGPU ? material.shaderChunks.wgsl : material.shaderChunks.glsl : undefined;
 				const outputStreams = colorOnly ? [
@@ -32109,12 +33228,7 @@ class GSplatWorkBuffer {
 				this.renderTarget?.destroy();
 				this.colorRenderTarget?.destroy();
 				this.uploadStream.destroy();
-				this.boundsSphereTexture?.destroy();
-				this.boundsTransformIndexTexture?.destroy();
-				this.nodeVisibilityTexture?.destroy();
-				this.cullingRenderTarget?.destroy();
-				this.cullingPass?.destroy();
-				this.transformsTexture?.destroy();
+				this.frustumCuller.destroy();
 		}
 		get textureSize() {
 				return this.streams.textureDimensions.x;
@@ -32146,122 +33260,20 @@ class GSplatWorkBuffer {
 						this.renderPass.render();
 				}
 		}
-		renderColor(splats, cameraNode, colorsByLod) {
-				if (this.colorRenderPass.update(splats, cameraNode, colorsByLod)) {
+		renderColor(splats, cameraNode, colorsByLod, changedAllocIds = null) {
+				if (this.colorRenderPass.update(splats, cameraNode, colorsByLod, changedAllocIds)) {
 						this.colorRenderPass.render();
 				}
 		}
-		updateBoundsTexture(boundsGroups) {
-				let totalEntries = 0;
-				for(let i = 0; i < boundsGroups.length; i++){
-						totalEntries += boundsGroups[i].numBoundsEntries;
-				}
-				this.totalBoundsEntries = totalEntries;
-				if (totalEntries === 0) return;
-				const { x: width, y: height } = TextureUtils.calcTextureSize(totalEntries, tmpSize$1, 32);
-				if (!this.boundsSphereTexture) {
-						this.boundsSphereTexture = Texture.createDataTexture2D(this.device, 'boundsSphereTexture', width, height, PIXELFORMAT_RGBA32F);
-				} else {
-						this.boundsSphereTexture.resize(width, height);
-				}
-				if (!this.boundsTransformIndexTexture) {
-						this.boundsTransformIndexTexture = Texture.createDataTexture2D(this.device, 'boundsTransformIndexTexture', width, height, PIXELFORMAT_R32U);
-				} else {
-						this.boundsTransformIndexTexture.resize(width, height);
-				}
-				const sphereData = this.boundsSphereTexture.lock();
-				const indexData = this.boundsTransformIndexTexture.lock();
-				for(let i = 0; i < boundsGroups.length; i++){
-						const group = boundsGroups[i];
-						const base = group.boundsBaseIndex;
-						const count = group.numBoundsEntries;
-						group.splat.writeBoundsSpheres(sphereData, base * 4);
-						for(let j = 0; j < count; j++){
-								indexData[base + j] = i;
-						}
-				}
-				this.boundsSphereTexture.unlock();
-				this.boundsTransformIndexTexture.unlock();
-		}
-		updateTransformsTexture(boundsGroups) {
-				const numMatrices = boundsGroups.length;
-				if (numMatrices === 0) return;
-				const totalTexels = numMatrices * 3;
-				const { x: width, y: height } = TextureUtils.calcTextureSize(totalTexels, tmpSize$1, 3);
-				if (!this.transformsTexture) {
-						this.transformsTexture = Texture.createDataTexture2D(this.device, 'transformsTexture', width, height, PIXELFORMAT_RGBA32F);
-				} else {
-						this.transformsTexture.resize(width, height);
-				}
-				const data = this.transformsTexture.lock();
-				let offset = 0;
-				for(let i = 0; i < boundsGroups.length; i++){
-						const m = boundsGroups[i].splat.node.getWorldTransform().data;
-						data[offset++] = m[0];
-						data[offset++] = m[4];
-						data[offset++] = m[8];
-						data[offset++] = m[12];
-						data[offset++] = m[1];
-						data[offset++] = m[5];
-						data[offset++] = m[9];
-						data[offset++] = m[13];
-						data[offset++] = m[2];
-						data[offset++] = m[6];
-						data[offset++] = m[10];
-						data[offset++] = m[14];
-				}
-				this.transformsTexture.unlock();
-		}
-		updateNodeVisibility(projectionMatrix, viewMatrix) {
-				if (this.totalBoundsEntries === 0 || !this.boundsSphereTexture || !this.boundsTransformIndexTexture || !this.transformsTexture) {
-						return;
-				}
-				_viewProjMat.mul2(projectionMatrix, viewMatrix);
-				_frustum.setFromMat4(_viewProjMat);
-				for(let p = 0; p < 6; p++){
-						const plane = _frustum.planes[p];
-						_frustumPlanes[p * 4 + 0] = plane.normal.x;
-						_frustumPlanes[p * 4 + 1] = plane.normal.y;
-						_frustumPlanes[p * 4 + 2] = plane.normal.z;
-						_frustumPlanes[p * 4 + 3] = plane.distance;
-				}
-				const width = this.boundsSphereTexture.width / 32;
-				const height = this.boundsSphereTexture.height;
-				if (!this.nodeVisibilityTexture) {
-						this.nodeVisibilityTexture = Texture.createDataTexture2D(this.device, 'nodeVisibilityTexture', width, height, PIXELFORMAT_R32U);
-						this.cullingRenderTarget = new RenderTarget({
-								name: 'NodeCullingRT',
-								colorBuffer: this.nodeVisibilityTexture,
-								depth: false
-						});
-				} else if (this.nodeVisibilityTexture.width !== width || this.nodeVisibilityTexture.height !== height) {
-						this.nodeVisibilityTexture.resize(width, height);
-						this.cullingRenderTarget.resize(width, height);
-				}
-				if (!this.cullingPass) {
-						this.cullingPass = new GSplatNodeCullRenderPass(this.device);
-						this.cullingPass.init(this.cullingRenderTarget);
-						this.cullingPass.colorOps.clear = true;
-						this.cullingPass.colorOps.clearValue.set(0, 0, 0, 0);
-				}
-				this.cullingPass.setup(this.boundsSphereTexture, this.boundsTransformIndexTexture, this.transformsTexture, this.totalBoundsEntries, _frustumPlanes);
-				this.cullingPass.render();
-		}
 		constructor(device, format){
 				this.id = id$1++;
-				this.boundsSphereTexture = null;
-				this.boundsTransformIndexTexture = null;
-				this.nodeVisibilityTexture = null;
-				this.cullingRenderTarget = null;
-				this.cullingPass = null;
-				this.totalBoundsEntries = 0;
-				this.transformsTexture = null;
 				this.device = device;
 				this.format = format;
+				this.frustumCuller = new GSplatFrustumCuller(device);
 				this.streams = new GSplatStreams(device);
 				this.streams.init(format, 1);
 				this._createRenderTargets();
-				this.uploadStream = new UploadStream(device);
+				this.uploadStream = new UploadStream(device, !device.isWebGPU);
 				if (device.isWebGPU) {
 						this.orderBuffer = new StorageBuffer(device, 4, BUFFERUSAGE_COPY_DST);
 				} else {
@@ -32307,6 +33319,15 @@ GSplatResourceCleanup._cache = new DeviceCache();
 let id = 0;
 const tempMap = new Map();
 class GSplatResourceBase {
+		set centers(value) {
+				this._centers = value;
+		}
+		get centers() {
+				return this._centers;
+		}
+		get hasCenters() {
+				return this._centers != null;
+		}
 		destroy() {
 				if (this.refCount > 0) {
 						GSplatResourceCleanup.queueDestroy(this.device, this);
@@ -32317,7 +33338,6 @@ class GSplatResourceBase {
 		_actualDestroy() {
 				this.streams.destroy();
 				this.mesh?.destroy();
-				this.instanceIndices?.destroy();
 				this.workBufferRenderInfos.forEach((info)=>info.destroy());
 				this.workBufferRenderInfos.clear();
 		}
@@ -32334,7 +33354,6 @@ class GSplatResourceBase {
 				if (!this.mesh) {
 						this.mesh = GSplatResourceBase.createMesh(this.device);
 						this.mesh.aabb.copy(this.aabb);
-						this.instanceIndices = GSplatResourceBase.createInstanceIndices(this.device, this.gsplatData.numSplats);
 				}
 				this._meshRefCount++;
 		}
@@ -32342,17 +33361,12 @@ class GSplatResourceBase {
 				this._meshRefCount--;
 				if (this._meshRefCount < 1) {
 						this.mesh = null;
-						this.instanceIndices?.destroy();
-						this.instanceIndices = null;
 				}
 		}
 		getWorkBufferRenderInfo(colorOnly, workBufferModifier, formatHash, formatDeclarations, workBufferFormat) {
 				this.configureMaterialDefines(tempMap);
 				tempMap.set('GSPLAT_LOD', '');
 				if (colorOnly) tempMap.set('GSPLAT_COLOR_ONLY', '');
-				if (this.streams.textures.has('nodeMappingTexture')) {
-						tempMap.set('HAS_NODE_MAPPING', '');
-				}
 				let definesKey = '';
 				for (const [k, v] of tempMap){
 						if (definesKey) definesKey += ';';
@@ -32421,28 +33435,6 @@ class GSplatResourceBase {
 				mesh.update();
 				return mesh;
 		}
-		static createInstanceIndices(device, splatCount) {
-				const splatInstanceSize = GSplatResourceBase.instanceSize;
-				const numSplats = Math.ceil(splatCount / splatInstanceSize) * splatInstanceSize;
-				const numSplatInstances = numSplats / splatInstanceSize;
-				const indexData = new Uint32Array(numSplatInstances);
-				for(let i = 0; i < numSplatInstances; ++i){
-						indexData[i] = i * splatInstanceSize;
-				}
-				const vertexFormat = new VertexFormat(device, [
-						{
-								semantic: SEMANTIC_ATTR13,
-								components: 1,
-								type: TYPE_UINT32,
-								asInt: true
-						}
-				]);
-				const instanceIndices = new VertexBuffer(device, vertexFormat, numSplatInstances, {
-						usage: BUFFER_STATIC,
-						data: indexData.buffer
-				});
-				return instanceIndices;
-		}
 		static get instanceSize() {
 				return 128;
 		}
@@ -32479,10 +33471,10 @@ class GSplatResourceBase {
 		}
 		configureMaterialDefines(defines) {}
 		instantiate() {}
-		constructor(device, gsplatData){
+		constructor(device, gsplatData, options = {}){
+				this._centers = null;
 				this.centersVersion = 0;
 				this.mesh = null;
-				this.instanceIndices = null;
 				this.id = id++;
 				this.workBufferRenderInfos = new Map();
 				this._format = null;
@@ -32492,7 +33484,11 @@ class GSplatResourceBase {
 				this.device = device;
 				this.gsplatData = gsplatData;
 				this.streams = new GSplatStreams(device);
-				this.centers = gsplatData.getCenters();
+				if (options.prepareCenters !== false) {
+						this._centers = gsplatData.getCenters();
+				} else {
+						this._centers = null;
+				}
 				this.aabb = new BoundingBox();
 				gsplatData.calcAabb(this.aabb);
 		}
@@ -32980,15 +33976,12 @@ class GSplatResolveSH {
 				this.device = device;
 				this.gsplatInstance = gsplatInstance;
 				const { resource } = gsplatInstance;
-				const includes = new Map(ShaderChunks.get(device, device.isWebGPU ? 'wgsl' : 'glsl'));
 				this.shader = ShaderUtils.createShader(device, {
 						uniqueName: 'gsplatResolveSH',
 						vertexGLSL,
 						fragmentGLSL,
 						vertexWGSL,
 						fragmentWGSL,
-						vertexIncludes: includes,
-						fragmentIncludes: includes,
 						fragmentDefines: new Map([
 								[
 										'SH_BANDS',
@@ -33356,7 +34349,7 @@ class GSplatSorter extends EventHandler {
 		constructor(device, scene){
 				super(), this.pendingSorted = null;
 				this.scene = scene ?? null;
-				this.uploadStream = new UploadStream(device);
+				this.uploadStream = new UploadStream(device, !device.isWebGPU);
 				const messageHandler = (message)=>{
 						const msgData = message.data ?? message;
 						if (this.scene && msgData.sortTime !== undefined) {
@@ -33392,226 +34385,6 @@ class GSplatSorter extends EventHandler {
 				}
 		}
 }
-
-var glslGsplatSogReorderPS = `
-#include "gsplatPackingPS"
-uniform highp sampler2D means_l;
-uniform highp sampler2D means_u;
-uniform highp sampler2D quats;
-uniform highp sampler2D scales;
-uniform highp sampler2D sh0;
-uniform highp sampler2D sh_labels;
-uniform highp uint numSplats;
-#ifdef REORDER_V1
-	float sigmoid(float x) { return 1.0 / (1.0 + exp(-x)); }
-	vec3 vmin(vec3 v) { return vec3(min(min(v.x, v.y), v.z)); }
-	vec3 vmax(vec3 v) { return vec3(max(max(v.x, v.y), v.z)); }
-	vec3 resolve(vec3 m, vec3 M, vec3 v) { return (mix(m, M, v) - vmin(m)) / (vmax(M) - vmin(m)); }
-	
-	uniform vec3 scalesMins;
-	uniform vec3 scalesMaxs;
-	uniform vec4 sh0Mins;
-	uniform vec4 sh0Maxs;
-#else
-	uniform vec4 scales_codebook[64];
-	uniform vec4 sh0_codebook[64];
-#endif
-void main(void) {
-	int w = int(textureSize(means_l, 0).x);
-	ivec2 uv = ivec2(gl_FragCoord.xy);
-	if (uint(uv.x + uv.y * w) >= numSplats) {
-		discard;
-	}
-	vec3 meansLSample   = texelFetch(means_l, uv, 0).xyz;
-	vec3 meansUSample   = texelFetch(means_u, uv, 0).xyz;
-	vec4 quatsSample	= texelFetch(quats, uv, 0);
-	vec3 scalesSample   = texelFetch(scales, uv, 0).xyz;
-	vec4 sh0Sample	  = texelFetch(sh0, uv, 0);
-	vec2 shLabelsSample = texelFetch(sh_labels, uv, 0).xy;
-	#ifdef REORDER_V1
-		uint scale = pack101010(resolve(scalesMins, scalesMaxs, scalesSample));
-		uint sh0 = pack111110(resolve(sh0Mins.xyz, sh0Maxs.xyz, sh0Sample.xyz));
-		float alpha = sigmoid(mix(sh0Mins.w, sh0Maxs.w, sh0Sample.w));
-	#else
-		uint scale = pack101010(resolveCodebook(scalesSample, scales_codebook));
-		uint sh0 = pack111110(resolveCodebook(sh0Sample.xyz, sh0_codebook));
-		float alpha = sh0Sample.w;
-	#endif
-	uint qmode = uint(quatsSample.w * 255.0) - 252u;
-	pcFragColor0 = uvec4(
-		pack8888(vec4(meansLSample, shLabelsSample.x)),
-		pack8888(vec4(meansUSample, shLabelsSample.y)),
-		pack8888(vec4(quatsSample.xyz, alpha)),
-		(scale << 2u) | qmode
-	);
-	pcFragColor1 = unpack8888(sh0);
-}
-`;
-
-var wgslGsplatSogReorderPS = `
-#include "gsplatPackingPS"
-var means_l: texture_2d<f32>;
-var means_u: texture_2d<f32>;
-var quats: texture_2d<f32>;
-var scales: texture_2d<f32>;
-var sh0: texture_2d<f32>;
-var sh_labels: texture_2d<f32>;
-uniform numSplats: u32;
-#ifdef REORDER_V1
-	fn sigmoid(x: f32) -> f32 { return 1.0 / (1.0 + exp(-x)); }
-	fn vmin(v: vec3f) -> vec3f { return vec3f(min(min(v.x, v.y), v.z)); }
-	fn vmax(v: vec3f) -> vec3f { return vec3f(max(max(v.x, v.y), v.z)); }
-	fn resolve(m: vec3f, M: vec3f, v: vec3f) -> vec3f { return (mix(m, M, v) - vmin(m)) / (vmax(M) - vmin(m)); }
-	uniform scalesMins: vec3f;
-	uniform scalesMaxs: vec3f;
-	uniform sh0Mins: vec4f;
-	uniform sh0Maxs: vec4f;
-#else
-	uniform scales_codebook: array<vec4f, 64>;
-	uniform sh0_codebook: array<vec4f, 64>;
-#endif
-@fragment
-fn fragmentMain(input: FragmentInput) -> FragmentOutput {
-	var output: FragmentOutput;
-	let w: u32 = textureDimensions(means_l, 0).x;
-	let uv: vec2<u32> = vec2<u32>(input.position.xy);
-	if (uv.x + uv.y * w >= uniform.numSplats) {
-		discard;
-		return output;
-	}
-	let meansLSample: vec3<f32> = textureLoad(means_l, uv, 0).xyz;
-	let meansUSample: vec3<f32> = textureLoad(means_u, uv, 0).xyz;
-	let quatsSample: vec4<f32> = textureLoad(quats, uv, 0);
-	let scalesSample: vec3<f32> = textureLoad(scales, uv, 0).xyz;
-	let sh0Sample: vec4f = textureLoad(sh0, uv, 0);
-	let shLabelsSample: vec2<f32> = textureLoad(sh_labels, uv, 0).xy;
-	#ifdef REORDER_V1
-		let scale = pack101010(resolve(uniform.scalesMins, uniform.scalesMaxs, scalesSample));
-		let sh0 = pack111110(resolve(uniform.sh0Mins.xyz, uniform.sh0Maxs.xyz, sh0Sample.xyz));
-		let alpha = sigmoid(mix(uniform.sh0Mins.w, uniform.sh0Maxs.w, sh0Sample.w));
-	#else
-		let scalesIdx = vec3u(scalesSample * 255.0);
-		let scalesV = vec3f(
-			uniform.scales_codebook[scalesIdx.x >> 2u][scalesIdx.x & 3u],
-			uniform.scales_codebook[scalesIdx.y >> 2u][scalesIdx.y & 3u],
-			uniform.scales_codebook[scalesIdx.z >> 2u][scalesIdx.z & 3u]
-		);
-		let scale = pack101010((scalesV - uniform.scales_codebook[0].x) / (uniform.scales_codebook[63].w - uniform.scales_codebook[0].x));
-		let sh0Idx = vec3u(sh0Sample.xyz * 255.0);
-		let sh0V = vec3f(
-			uniform.sh0_codebook[sh0Idx.x >> 2u][sh0Idx.x & 3u],
-			uniform.sh0_codebook[sh0Idx.y >> 2u][sh0Idx.y & 3u],
-			uniform.sh0_codebook[sh0Idx.z >> 2u][sh0Idx.z & 3u]
-		);
-		let sh0 = pack111110((sh0V - uniform.sh0_codebook[0].x) / (uniform.sh0_codebook[63].w - uniform.sh0_codebook[0].x));
-		let alpha = sh0Sample.w;
-	#endif
-	let qmode = u32(quatsSample.w * 255.0) - 252u;
-	output.color = vec4u(
-		pack8888(vec4f(meansLSample, shLabelsSample.x)),
-		pack8888(vec4f(meansUSample, shLabelsSample.y)),
-		pack8888(vec4f(quatsSample.xyz, alpha)),
-		(scale << 2u) | qmode
-	);
-	output.color1 = unpack8888(sh0);
-	return output;
-}
-`;
-
-var glslGsplatSogReorderSh = `
-#include "gsplatPackingPS"
-uniform highp sampler2D sh_centroids;
-uniform vec4 shN_codebook[64];
-void main(void) {
-	ivec2 uv = ivec2(gl_FragCoord.xy);
-	vec3 shNSample = texelFetch(sh_centroids, uv, 0).xyz;
-#ifdef REORDER_V1
-	pcFragColor0 = unpack8888(pack111110(shNSample));
-#else
-	pcFragColor0 = unpack8888(pack111110(resolveCodebook(shNSample, shN_codebook)));
-#endif
-}
-`;
-
-var gsplatPackingPS$1 = `
-uint pack8888(vec4 v) {
-	uvec4 t = uvec4(v * 255.0) << uvec4(24u, 16u, 8u, 0u);
-	return t.x | t.y | t.z | t.w;
-}
-uint pack101010(vec3 v) {
-	uvec3 t = uvec3(v * 1023.0) << uvec3(20u, 10u, 0u);
-	return t.x | t.y | t.z;
-}
-uint pack111110(vec3 v) {
-	uvec3 t = uvec3(v * vec3(2047.0, 2047.0, 1023.0)) << uvec3(21u, 10u, 0u);
-	return t.x | t.y | t.z;
-}
-vec4 unpack8888(uint v) {
-	return vec4((uvec4(v) >> uvec4(24u, 16u, 8u, 0u)) & 0xffu) / 255.0;
-}
-vec3 unpack101010(uint v) {
-	return vec3((uvec3(v) >> uvec3(20u, 10u, 0u)) & 0x3ffu) / 1023.0;
-}
-vec3 unpack111110(uint v) {
-	return vec3((uvec3(v) >> uvec3(21u, 10u, 0u)) & uvec3(0x7ffu, 0x7ffu, 0x3ffu)) / vec3(2047.0, 2047.0, 1023.0);
-}
-vec3 resolveCodebook(vec3 s, vec4 codebook[64]) {
-	uvec3 idx = uvec3(s * 255.0);
-	vec3 v = vec3(
-		codebook[idx.x >> 2u][idx.x & 3u],
-		codebook[idx.y >> 2u][idx.y & 3u],
-		codebook[idx.z >> 2u][idx.z & 3u]
-	);
-	return (v - codebook[0].x) / (codebook[63].w - codebook[0].x);
-}
-`;
-
-var wgslGsplatSogReorderSH = `
-#include "gsplatPackingPS"
-var sh_centroids: texture_2d<f32>;
-uniform shN_codebook: array<vec4f, 64>;
-@fragment
-fn fragmentMain(input: FragmentInput) -> FragmentOutput {
-	var output: FragmentOutput;
-	var uv = vec2i(input.position.xy);
-	var shNSample = textureLoad(sh_centroids, uv, 0).xyz;
-#ifdef REORDER_V1
-	output.color = unpack8888(pack111110(shNSample));
-#else
-	let shNIdx = vec3u(shNSample * 255.0);
-	let shNV = vec3f(
-		uniform.shN_codebook[shNIdx.x >> 2u][shNIdx.x & 3u],
-		uniform.shN_codebook[shNIdx.y >> 2u][shNIdx.y & 3u],
-		uniform.shN_codebook[shNIdx.z >> 2u][shNIdx.z & 3u]
-	);
-	output.color = unpack8888(pack111110((shNV - uniform.shN_codebook[0].x) / (uniform.shN_codebook[63].w - uniform.shN_codebook[0].x)));
-#endif
-	return output;
-}
-`;
-
-var gsplatPackingPS = `
-fn pack8888(v: vec4f) -> u32 {
-	let t = vec4u(v * 255.0) << vec4u(24u, 16u, 8u, 0u);
-	return t.x | t.y | t.z | t.w;
-}
-fn pack101010(v: vec3f) -> u32 {
-	let t = vec3u(v * vec3f(1023.0, 1023.0, 1023.0)) << vec3u(20u, 10u, 0u);
-	return t.x | t.y | t.z;
-}
-fn pack111110(v: vec3f) -> u32 {
-	let t = vec3u(v * vec3f(2047.0, 2047.0, 1023.0)) << vec3u(21u, 10u, 0u);
-	return t.x | t.y | t.z;
-}
-fn unpack8888(v: u32) -> vec4f {
-	return vec4f((vec4u(v) >> vec4u(24u, 16u, 8u, 0u)) & vec4u(0xffu)) / 255.0;
-}
-fn unpack101010(v: u32) -> vec3f {
-	return vec3f((vec3u(v) >> vec3u(20u, 10u, 0u)) & vec3u(0x3ffu)) / 1023.0;
-}
-fn unpack111110(v: u32) -> vec3f {
-	return vec3f((vec3u(v) >> vec3u(21u, 10u, 0u)) & vec3u(0x7ffu, 0x7ffu, 0x3ffu)) / vec3f(2047.0, 2047.0, 1023.0);
-}`;
 
 var glslSogCentersPS = `
 #include "gsplatPackingPS"
@@ -33785,9 +34558,8 @@ class GSplatSogData {
 				this.sh0?.destroy();
 				this.sh_centroids?.destroy();
 				this.sh_labels?.destroy();
-				this.packedTexture?.destroy();
-				this.packedSh0?.destroy();
-				this.packedShN?.destroy();
+				this.codebookTexture?.destroy();
+				this.codebookTexture = null;
 		}
 		static calcBands(centroidsWidth) {
 				const shBandsWidths = {
@@ -33798,8 +34570,6 @@ class GSplatSogData {
 				return shBandsWidths[centroidsWidth] ?? 0;
 		}
 		destroy() {
-				this.deviceRestoredEvent?.off();
-				this.deviceRestoredEvent = null;
 				this.destroyed = true;
 				this._destroyGpuResources();
 		}
@@ -33842,6 +34612,7 @@ class GSplatSogData {
 						'rot_2',
 						'rot_3'
 				];
+				this._patchCodebooks();
 				const { shBands } = this;
 				const { means_l, means_u, quats, scales, sh0, sh_labels, sh_centroids } = this;
 				means_l._levels[0] = await readImageDataAsync(means_l);
@@ -33925,13 +34696,7 @@ class GSplatSogData {
 						fragmentWGSL: wgslSogCentersPS,
 						fragmentOutputTypes: [
 								'uvec4'
-						],
-						fragmentIncludes: new Map([
-								[
-										'gsplatPackingPS',
-										device.isWebGPU ? gsplatPackingPS : gsplatPackingPS$1
-								]
-						])
+						]
 				});
 				const renderTarget = new RenderTarget({
 						colorBuffer: centersTexture,
@@ -33970,148 +34735,35 @@ class GSplatSogData {
 				this._centers = result;
 				centersTexture.destroy();
 		}
-		packGpuMemory() {
-				const { meta, means_l, means_u, quats, scales, sh0, sh_labels, numSplats } = this;
-				const { device } = means_l;
-				const { scope } = device;
-				const shaderKey = meta.version === 2 ? 'v2' : 'v1';
-				const shader = ShaderUtils.createShader(device, {
-						uniqueName: `GsplatSogReorderShader-${shaderKey}`,
-						attributes: {
-								vertex_position: SEMANTIC_POSITION
-						},
-						vertexChunk: 'fullscreenQuadVS',
-						fragmentGLSL: glslGsplatSogReorderPS,
-						fragmentWGSL: wgslGsplatSogReorderPS,
-						fragmentOutputTypes: [
-								'uvec4',
-								'vec4'
-						],
-						fragmentIncludes: new Map([
-								[
-										'gsplatPackingPS',
-										device.isWebGPU ? gsplatPackingPS : gsplatPackingPS$1
-								]
-						]),
-						fragmentDefines: meta.version === 2 ? undefined : new Map([
-								[
-										'REORDER_V1',
-										'1'
-								]
-						])
-				});
-				const renderTarget = new RenderTarget({
-						colorBuffers: [
-								this.packedTexture,
-								this.packedSh0
-						],
-						depth: false,
-						mipLevel: 0
-				});
-				resolve(scope, {
-						means_l,
-						means_u,
-						quats,
-						scales,
-						sh0,
-						sh_labels: sh_labels ?? means_l,
-						numSplats,
-						'scales_codebook[0]': this.meta.scales.codebook,
-						'sh0_codebook[0]': this.meta.sh0.codebook,
-						scalesMins: meta.scales.mins,
-						scalesMaxs: meta.scales.maxs,
-						sh0Mins: meta.sh0.mins,
-						sh0Maxs: meta.sh0.maxs
-				});
-				const quad = new QuadRender(shader);
-				const renderPass = new RenderPassQuad(device, quad);
-				renderPass.name = 'SogPackGpuMemory';
-				renderPass.init(renderTarget);
-				renderPass.colorOps.clear = false;
-				renderPass.depthStencilOps.clearDepth = false;
-				renderPass.render();
-				quad.destroy();
-				renderTarget.destroy();
-		}
-		packShMemory() {
-				const { meta, sh_centroids } = this;
-				const { device } = sh_centroids;
-				const { scope } = device;
-				const shaderKey = meta.version === 2 ? 'v2' : 'v1';
-				const shader = ShaderUtils.createShader(device, {
-						uniqueName: `GsplatSogReorderShShader-${shaderKey}`,
-						attributes: {
-								vertex_position: SEMANTIC_POSITION
-						},
-						vertexChunk: 'fullscreenQuadVS',
-						fragmentGLSL: glslGsplatSogReorderSh,
-						fragmentWGSL: wgslGsplatSogReorderSH,
-						fragmentIncludes: new Map([
-								[
-										'gsplatPackingPS',
-										device.isWebGPU ? gsplatPackingPS : gsplatPackingPS$1
-								]
-						]),
-						fragmentDefines: meta.version === 2 ? undefined : new Map([
-								[
-										'REORDER_V1',
-										'1'
-								]
-						])
-				});
-				const renderTarget = new RenderTarget({
-						colorBuffer: this.packedShN,
-						depth: false,
-						mipLevel: 0
-				});
-				resolve(scope, {
-						sh_centroids,
-						'shN_codebook[0]': this.meta.shN.codebook
-				});
-				const quad = new QuadRender(shader);
-				const renderPass = new RenderPassQuad(device, quad);
-				renderPass.name = 'SogPackShMemory';
-				renderPass.init(renderTarget);
-				renderPass.colorOps.clear = false;
-				renderPass.depthStencilOps.clearDepth = false;
-				renderPass.render();
-				quad.destroy();
-				renderTarget.destroy();
-		}
-		async prepareGpuData() {
-				let device = this.means_l.device;
-				const { height, width } = this.means_l;
-				if (this.destroyed || !device || device._destroyed) return;
-				const urlSuffix = this.url ? `_${this.url}` : '';
-				this.packedTexture = new Texture(device, {
-						name: `sogPackedTexture${urlSuffix}`,
-						width,
-						height,
-						format: PIXELFORMAT_RGBA32U,
-						mipmaps: false
-				});
-				this.packedSh0 = new Texture(device, {
-						name: `sogPackedSh0${urlSuffix}`,
-						width,
-						height,
-						format: PIXELFORMAT_RGBA8,
-						mipmaps: false
-				});
-				this.packedShN = this.sh_centroids && new Texture(device, {
-						name: `sogPackedShN${urlSuffix}`,
-						width: this.sh_centroids.width,
-						height: this.sh_centroids.height,
-						format: PIXELFORMAT_RGBA8,
-						mipmaps: false
-				});
-				if (!this.minimalMemory) {
-						this.deviceRestoredEvent = device.on('devicerestored', ()=>{
-								this.packGpuMemory();
-								if (this.packedShN) {
-										this.packShMemory();
-								}
-						});
+		_createCodebookTexture() {
+				const device = this.means_l.device;
+				const { scales, sh0, shN } = this.meta;
+				const scalesCb = scales.codebook;
+				const sh0Cb = sh0.codebook;
+				const shNCb = shN?.codebook;
+				const data = new Float32Array(256 * 4);
+				for(let i = 0; i < 256; i++)data[i * 4] = scalesCb[i];
+				for(let i = 0; i < 256; i++)data[i * 4 + 1] = sh0Cb[i];
+				if (shNCb) {
+						for(let i = 0; i < 256; i++)data[i * 4 + 2] = shNCb[i];
 				}
+				const urlSuffix = this.url ? `_${this.url}` : '';
+				this.codebookTexture = new Texture(device, {
+						name: `sogCodebook${urlSuffix}`,
+						width: 256,
+						height: 1,
+						format: PIXELFORMAT_RGBA32F,
+						mipmaps: false,
+						minFilter: FILTER_NEAREST,
+						magFilter: FILTER_NEAREST,
+						addressU: ADDRESS_CLAMP_TO_EDGE,
+						addressV: ADDRESS_CLAMP_TO_EDGE,
+						levels: [
+								data
+						]
+				});
+		}
+		_patchCodebooks() {
 				[
 						'scales',
 						'sh0',
@@ -34122,41 +34774,23 @@ class GSplatSogData {
 								codebook[0] = codebook[1] + (codebook[1] - codebook[255]) / 255;
 						}
 				});
-				device = this.means_l?.device;
+		}
+		prepareCodebook() {
+				const device = this.means_l?.device;
+				if (this.destroyed || !device || device._destroyed) return;
+				this._patchCodebooks();
+				if (this.meta.version === 2) {
+						this._createCodebookTexture();
+				}
+		}
+		async prepareGpuData() {
+				const device = this.means_l?.device;
 				if (this.destroyed || !device || device._destroyed) return;
 				await this.generateCenters();
-				device = this.means_l?.device;
-				if (this.destroyed || !device || device._destroyed) return;
-				this.packGpuMemory();
-				if (this.packedShN) {
-						device = this.means_l?.device;
-						if (this.destroyed || !device || device._destroyed) return;
-						this.packShMemory();
-				}
-				if (this.minimalMemory) {
-						this.means_l?.destroy();
-						this.means_u?.destroy();
-						this.quats?.destroy();
-						this.scales?.destroy();
-						this.sh0?.destroy();
-						this.sh_centroids?.destroy();
-						this.sh_labels?.destroy();
-						this.means_l = null;
-						this.means_u = null;
-						this.quats = null;
-						this.scales = null;
-						this.sh0 = null;
-						this.sh_centroids = null;
-						this.sh_labels = null;
-				}
-		}
-		reorderData() {
-				return this.prepareGpuData();
 		}
 		constructor(){
+				this.codebookTexture = null;
 				this.url = '';
-				this.minimalMemory = false;
-				this.deviceRestoredEvent = null;
 				this._centers = null;
 				this.destroyed = false;
 				this.shBands = 0;
@@ -34187,7 +34821,9 @@ class GSplatInstance {
 		set material(value) {
 				if (this._material !== value) {
 						this._material = value;
+						this._material.setDefine('{GSPLAT_INSTANCE_SIZE}', String(GSplatResourceBase.instanceSize));
 						this.setMaterialOrderData(this._material);
+						this._material.setParameter('alphaClipForward', 1.0 / 255.0);
 						if (this.meshInstance) {
 								this.meshInstance.material = value;
 						}
@@ -34198,9 +34834,12 @@ class GSplatInstance {
 		}
 		configureMaterial(material, options = {}) {
 				this.resource.configureMaterial(material, null, this.resource.format.getInputDeclarations());
+				material.setDefine('{GSPLAT_INSTANCE_SIZE}', GSplatResourceBase.instanceSize);
 				material.setParameter('numSplats', 0);
 				this.setMaterialOrderData(material);
 				material.setParameter('alphaClip', 0.3);
+				material.setParameter('alphaClipForward', 1.0 / 255.0);
+				material.setParameter('minPixelSize', 2.0);
 				material.setDefine(`DITHER_${options.dither ? 'BLUENOISE' : 'NONE'}`, '');
 				material.cull = CULLFACE_NONE;
 				material.blendType = options.dither ? BLEND_NONE : BLEND_PREMULTIPLIED;
@@ -34265,7 +34904,9 @@ class GSplatInstance {
 				}
 				if (options.material) {
 						this._material = options.material;
+						this._material.setDefine('{GSPLAT_INSTANCE_SIZE}', String(GSplatResourceBase.instanceSize));
 						this.setMaterialOrderData(this._material);
+						this._material.setParameter('alphaClipForward', 1.0 / 255.0);
 				} else {
 						this._material = new ShaderMaterial({
 								uniqueName: 'SplatMaterial',
@@ -34274,8 +34915,7 @@ class GSplatInstance {
 								vertexWGSL: '#include "gsplatVS"',
 								fragmentWGSL: '#include "gsplatPS"',
 								attributes: {
-										vertex_position: SEMANTIC_POSITION,
-										vertex_id_attrib: SEMANTIC_ATTR13
+										vertex_position: SEMANTIC_POSITION
 								}
 						});
 						this.configureMaterial(this._material);
@@ -34283,14 +34923,16 @@ class GSplatInstance {
 				}
 				resource.ensureMesh();
 				this.meshInstance = new MeshInstance(resource.mesh, this._material);
-				this.meshInstance.setInstancing(resource.instanceIndices, true);
+				this.meshInstance.setInstancing(true, true);
 				this.meshInstance.gsplatInstance = this;
 				this.meshInstance.instancingCount = 0;
-				const centers = resource.centers.slice();
-				const chunks = resource.chunks?.slice();
-				const orderTarget = this.orderBuffer ?? this.orderTexture;
-				this.sorter = new GSplatSorter(device, options.scene);
-				this.sorter.init(orderTarget, numSplats, centers, chunks);
+				if (resource.hasCenters) {
+						const centers = resource.centers.slice();
+						const chunks = resource.chunks?.slice();
+						const orderTarget = this.orderBuffer ?? this.orderTexture;
+						this.sorter = new GSplatSorter(device, options.scene);
+						this.sorter.init(orderTarget, numSplats, centers, chunks);
+				}
 				this.setHighQualitySH(options.highQualitySH ?? false);
 		}
 }
@@ -34429,8 +35071,8 @@ class GSplatResource extends GSplatResourceBase {
 				sh8to11Texture?.unlock();
 				sh12to15Texture?.unlock();
 		}
-		constructor(device, gsplatData){
-				super(device, gsplatData);
+		constructor(device, gsplatData, options = {}){
+				super(device, gsplatData, options);
 				const numSplats = gsplatData.numSplats;
 				this.shBands = gsplatData.shBands;
 				const streams = [
@@ -34489,9 +35131,14 @@ class GSplatResource extends GSplatResourceBase {
 
 class GSplatSogResource extends GSplatResourceBase {
 		_actualDestroy() {
-				this.streams.textures.delete('packedTexture');
-				this.streams.textures.delete('packedSh0');
-				this.streams.textures.delete('packedShN');
+				this.streams.textures.delete('means_l');
+				this.streams.textures.delete('means_u');
+				this.streams.textures.delete('quats');
+				this.streams.textures.delete('scales');
+				this.streams.textures.delete('sh0');
+				this.streams.textures.delete('sh_labels');
+				this.streams.textures.delete('sh_centroids');
+				this.streams.textures.delete('sogCodebook');
 				this.gsplatData.destroy();
 				super._actualDestroy();
 		}
@@ -34501,64 +35148,86 @@ class GSplatSogResource extends GSplatResourceBase {
 						this.parameters.set('means_mins', meta.means.mins);
 						this.parameters.set('means_maxs', meta.means.maxs);
 				}
-				if (meta.version === 2) {
-						[
-								'scales',
-								'sh0',
-								'shN'
-						].forEach((name)=>{
-								const v = meta[name];
-								if (v) {
-										this.parameters.set(`${name}_mins`, v.codebook[0]);
-										this.parameters.set(`${name}_maxs`, v.codebook[255]);
-								}
-						});
-				} else {
-						[
-								'scales',
-								'sh0'
-						].forEach((name)=>{
-								const v = meta[name];
-								if (v) {
-										this.parameters.set(`${name}_mins`, Math.min(...v.mins.slice(0, 3)));
-										this.parameters.set(`${name}_maxs`, Math.max(...v.maxs.slice(0, 3)));
-								}
-						});
-						[
-								'shN'
-						].forEach((name)=>{
-								const v = meta[name];
-								if (v) {
-										this.parameters.set(`${name}_mins`, v.mins);
-										this.parameters.set(`${name}_maxs`, v.maxs);
-								}
-						});
+				if (meta.version !== 2) {
+						if (meta.scales) {
+								this.parameters.set('scales_mins', meta.scales.mins);
+								this.parameters.set('scales_maxs', meta.scales.maxs);
+						}
+						if (meta.sh0) {
+								this.parameters.set('sh0_mins', meta.sh0.mins);
+								this.parameters.set('sh0_maxs', meta.sh0.maxs);
+						}
+						if (meta.shN) {
+								this.parameters.set('shN_mins', meta.shN.mins);
+								this.parameters.set('shN_maxs', meta.shN.maxs);
+						}
 				}
 		}
 		configureMaterialDefines(defines) {
-				defines.set('SH_BANDS', this.gsplatData.shBands);
+				const gsplatData = this.gsplatData;
+				defines.set('SH_BANDS', gsplatData.shBands);
+				if (gsplatData.meta.version === 2) {
+						defines.set('SOG_V2', '');
+				}
 		}
-		constructor(device, gsplatData){
-				super(device, gsplatData);
-				const sizeTexture = gsplatData.means_l || gsplatData.packedTexture;
-				if (sizeTexture) {
-						this.streams.textureDimensions.set(sizeTexture.width, sizeTexture.height);
+		constructor(device, gsplatData, options = {}){
+				super(device, gsplatData, options);
+				const { meta, means_l } = gsplatData;
+				const isV2 = meta.version === 2;
+				const hasSH = gsplatData.shBands > 0;
+				if (means_l) {
+						this.streams.textureDimensions.set(means_l.width, means_l.height);
 				}
-				if (gsplatData.packedTexture) {
-						this.streams.textures.set('packedTexture', gsplatData.packedTexture);
+				this.streams.textures.set('means_l', gsplatData.means_l);
+				this.streams.textures.set('means_u', gsplatData.means_u);
+				this.streams.textures.set('quats', gsplatData.quats);
+				this.streams.textures.set('scales', gsplatData.scales);
+				this.streams.textures.set('sh0', gsplatData.sh0);
+				if (hasSH) {
+						this.streams.textures.set('sh_labels', gsplatData.sh_labels);
+						this.streams.textures.set('sh_centroids', gsplatData.sh_centroids);
 				}
-				if (gsplatData.packedSh0) {
-						this.streams.textures.set('packedSh0', gsplatData.packedSh0);
-				}
-				if (gsplatData.packedShN) {
-						this.streams.textures.set('packedShN', gsplatData.packedShN);
+				if (isV2) {
+						this.streams.textures.set('sogCodebook', gsplatData.codebookTexture);
 				}
 				const streams = [
 						{
-								name: 'packedTexture',
-								format: PIXELFORMAT_RGBA32U
+								name: 'means_l',
+								format: PIXELFORMAT_RGBA8
+						},
+						{
+								name: 'means_u',
+								format: PIXELFORMAT_RGBA8
+						},
+						{
+								name: 'quats',
+								format: PIXELFORMAT_RGBA8
+						},
+						{
+								name: 'scales',
+								format: PIXELFORMAT_RGBA8
+						},
+						{
+								name: 'sh0',
+								format: PIXELFORMAT_RGBA8
 						}
 				];
+				if (hasSH) {
+						streams.push({
+								name: 'sh_labels',
+								format: PIXELFORMAT_RGBA8
+						});
+						streams.push({
+								name: 'sh_centroids',
+								format: PIXELFORMAT_RGBA8
+						});
+				}
+				if (isV2) {
+						streams.push({
+								name: 'sogCodebook',
+								format: PIXELFORMAT_RGBA32F
+						});
+				}
 				this._format = new GSplatFormat(device, streams, {
 						readGLSL: '#include "gsplatSogVS"',
 						readWGSL: '#include "gsplatSogVS"'
@@ -37049,6 +37718,83 @@ class ApplicationStats {
 				const batcher = getApplication()._batcher;
 				return batcher ? batcher._stats : null;
 		}
+		updateBasic(now, dt, ms, renderer, device) {
+				const stats = this.frame;
+				stats.dt = dt;
+				stats.ms = ms;
+				if (now > stats._timeToCountFrames) {
+						stats.fps = stats._fpsAccum;
+						stats._fpsAccum = 0;
+						stats._timeToCountFrames = now + 1000;
+				} else {
+						stats._fpsAccum++;
+				}
+				this.drawCalls.total = device._drawCallsPerFrame;
+				device._drawCallsPerFrame = 0;
+				stats.gsplats = renderer._gsplatCount;
+				stats.gsplatBufferCopy = renderer._gsplatBufferCopy ?? 0;
+		}
+		updateDetailed(renderer, device) {
+				let stats = this.frame;
+				stats.cameras = renderer._camerasRendered;
+				stats.materials = renderer._materialSwitches;
+				stats.shaders = device._shaderSwitchesPerFrame;
+				stats.shadowMapUpdates = renderer._shadowMapUpdates;
+				stats.shadowMapTime = renderer._shadowMapTime;
+				stats.depthMapTime = renderer._depthMapTime;
+				stats.forwardTime = renderer._forwardTime;
+				const prims = device._primsPerFrame;
+				stats.triangles = prims[PRIMITIVE_TRIANGLES] / 3 + Math.max(prims[PRIMITIVE_TRISTRIP] - 2, 0) + Math.max(prims[PRIMITIVE_TRIFAN] - 2, 0);
+				stats.cullTime = renderer._cullTime;
+				stats.sortTime = renderer._sortTime;
+				stats.skinTime = renderer._skinTime;
+				stats.morphTime = renderer._morphTime;
+				stats.lightClusters = renderer._lightClusters;
+				stats.lightClustersTime = renderer._lightClustersTime;
+				stats.otherPrimitives = 0;
+				for(let i = 0; i < prims.length; i++){
+						if (i < PRIMITIVE_TRIANGLES) {
+								stats.otherPrimitives += prims[i];
+						}
+						prims[i] = 0;
+				}
+				renderer._camerasRendered = 0;
+				renderer._materialSwitches = 0;
+				renderer._shadowMapUpdates = 0;
+				device._shaderSwitchesPerFrame = 0;
+				renderer._cullTime = 0;
+				renderer._layerCompositionUpdateTime = 0;
+				renderer._lightClustersTime = 0;
+				renderer._sortTime = 0;
+				renderer._skinTime = 0;
+				renderer._morphTime = 0;
+				renderer._shadowMapTime = 0;
+				renderer._depthMapTime = 0;
+				renderer._forwardTime = 0;
+				stats = this.drawCalls;
+				stats.forward = renderer._forwardDrawCalls;
+				stats.culled = renderer._numDrawCallsCulled;
+				stats.depth = 0;
+				stats.shadow = renderer._shadowDrawCalls;
+				stats.skinned = renderer._skinDrawCalls;
+				stats.immediate = 0;
+				stats.instanced = 0;
+				stats.removedByInstancing = 0;
+				stats.misc = stats.total - (stats.forward + stats.shadow);
+				renderer._depthDrawCalls = 0;
+				renderer._shadowDrawCalls = 0;
+				renderer._forwardDrawCalls = 0;
+				renderer._numDrawCallsCulled = 0;
+				renderer._skinDrawCalls = 0;
+				renderer._immediateRendered = 0;
+				renderer._instancedDrawCalls = 0;
+				this.misc.renderTargetCreationTime = device.renderTargetCreationTime;
+				stats = this.particles;
+				stats.updatesPerFrame = stats._updatesPerFrame;
+				stats.frameTime = stats._frameTime;
+				stats._updatesPerFrame = 0;
+				stats._frameTime = 0;
+		}
 		frameEnd() {
 				this.frame.gsplatSort = 0;
 		}
@@ -38365,8 +39111,12 @@ float dBlendModeFogFactor = 1.0;
 		uniform float fog_density;
 	#endif
 #endif
-float getFogFactor() {
-	float depth = gl_FragCoord.z / gl_FragCoord.w;
+#ifdef VERTEXSHADER
+	float getFogFactor(float depth) {
+#else
+	float getFogFactor() {
+		float depth = gl_FragCoord.z / gl_FragCoord.w;
+#endif
 	float fogFactor = 0.0;
 	#if (FOG == LINEAR)
 		fogFactor = (fog_end - depth) / (fog_end - fog_start);
@@ -38377,12 +39127,21 @@ float getFogFactor() {
 	#endif
 	return clamp(fogFactor, 0.0, 1.0);
 }
-vec3 addFog(vec3 color) {
-	#if (FOG != NONE)
-		return mix(fog_color * dBlendModeFogFactor, color, getFogFactor());
-	#endif
-	return color;
-}
+#ifdef VERTEXSHADER
+	vec3 addFog(vec3 color, float depth) {
+		#if (FOG != NONE)
+			return mix(fog_color * dBlendModeFogFactor, color, getFogFactor(depth));
+		#endif
+		return color;
+	}
+#else
+	vec3 addFog(vec3 color) {
+		#if (FOG != NONE)
+			return mix(fog_color * dBlendModeFogFactor, color, getFogFactor());
+		#endif
+		return color;
+	}
+#endif
 `;
 
 var fresnelSchlickPS$1 = `
@@ -39555,11 +40314,13 @@ var litForwardPostCodePS$1 = `
 	#ifdef LIT_METALNESS
 		#include "metalnessModulatePS"
 	#endif
-	#if LIT_FRESNEL_MODEL == SCHLICK
-		#include "fresnelSchlickPS"
-	#endif
 	#ifdef LIT_IRIDESCENCE
 		#include "iridescenceDiffractionPS"
+	#endif
+#endif
+#if defined(LIT_SPECULAR_OR_REFLECTION) || defined(LIT_REFRACTION)
+	#if LIT_FRESNEL_MODEL == SCHLICK
+		#include "fresnelSchlickPS"
 	#endif
 #endif
 #ifdef LIT_AO
@@ -40506,8 +41267,19 @@ vec4 encodePickOutput(uint id) {
 #endif
 #ifdef DEPTH_PICK_PASS
 	#include "floatAsUintPS"
+	#ifndef CAMERAPLANES
+		#define CAMERAPLANES
+		uniform vec4 camera_params;
+	#endif
 	vec4 getPickDepth() {
-		return float2uint(gl_FragCoord.z);
+		float linearDepth;
+		if (camera_params.w > 0.5) {
+			linearDepth = gl_FragCoord.z;
+		} else {
+			float viewDist = 1.0 / gl_FragCoord.w;
+			linearDepth = (viewDist - camera_params.z) / (camera_params.y - camera_params.z);
+		}
+		return float2uint(linearDepth);
 	}
 #endif
 `;
@@ -41514,6 +42286,15 @@ var skyboxPS$1 = `
 	#endif
 	varying vec3 vViewDir;
 	uniform float skyboxHighlightMultiplier;
+	#if defined(SKY_FISHEYE) && !defined(SKYMESH)
+		uniform float fisheye_k;
+		uniform float fisheye_invK;
+		uniform float fisheye_projMat00;
+		uniform float fisheye_projMat11;
+		uniform mat4 matrix_view;
+		uniform mat3 cubeMapRotationMatrix;
+		varying vec3 vClipXYW;
+	#endif
 	#ifdef SKY_CUBEMAP
 		uniform samplerCube texture_cubeMap;
 		#ifdef SKYMESH
@@ -41531,17 +42312,30 @@ var skyboxPS$1 = `
 		#ifdef PREPASS_PASS
 			gl_FragColor = float2vec4(vLinearDepth);
 		#else
+			#if defined(SKY_FISHEYE) && !defined(SKYMESH)
+				vec2 ndc = vClipXYW.xy / vClipXYW.z;
+				float px = ndc.x / fisheye_projMat00;
+				float py = ndc.y / fisheye_projMat11;
+				float r = sqrt(px * px + py * py);
+				float theta = fisheye_k * atan(r * fisheye_invK);
+				float sinT = sin(theta);
+				float cosT = cos(theta);
+				vec3 camDir = (r > 1e-6)
+					? vec3(px / r * sinT, py / r * sinT, -cosT)
+					: vec3(0.0, 0.0, -1.0);
+				vec3 dir = transpose(mat3(matrix_view)) * camDir;
+				dir = dir * cubeMapRotationMatrix;
+			#elif defined(SKY_CUBEMAP) && defined(SKYMESH)
+				vec3 envDir = normalize(vWorldPos - projectedSkydomeCenter);
+				vec3 dir = envDir * cubeMapRotationMatrix;
+			#else
+				vec3 dir = vViewDir;
+			#endif
 			#ifdef SKY_CUBEMAP
-				#ifdef SKYMESH
-					vec3 envDir = normalize(vWorldPos - projectedSkydomeCenter);
-					vec3 dir = envDir * cubeMapRotationMatrix;
-				#else
-					vec3 dir = vViewDir;
-				#endif
 				dir.x *= -1.0;
 				vec3 linear = {SKYBOX_DECODE_FNC}(textureCube(texture_cubeMap, dir));
 			#else
-				vec3 dir = vViewDir * vec3(-1.0, 1.0, 1.0);
+				dir *= vec3(-1.0, 1.0, 1.0);
 				vec2 uv = toSphericalUv(normalize(dir));
 				vec3 linear = {SKYBOX_DECODE_FNC}(texture2D(texture_envAtlas, mapRoughnessUv(uv, mipLevel)));
 			#endif
@@ -41559,6 +42353,9 @@ uniform mat4 matrix_view;
 uniform mat4 matrix_projectionSkybox;
 uniform mat3 cubeMapRotationMatrix;
 varying vec3 vViewDir;
+#ifdef SKY_FISHEYE
+	varying vec3 vClipXYW;
+#endif
 #ifdef PREPASS_PASS
 	varying float vLinearDepth;
 #endif
@@ -41577,8 +42374,14 @@ void main(void) {
 		#endif
 	#else
 		view[3][0] = view[3][1] = view[3][2] = 0.0;
-		gl_Position = matrix_projectionSkybox * (view * aPosition);
 		vViewDir = aPosition.xyz * cubeMapRotationMatrix;
+		#ifdef SKY_FISHEYE
+			vec4 viewPos = view * aPosition;
+			gl_Position = vec4(viewPos.xy, 0.0, -viewPos.z);
+			vClipXYW = vec3(gl_Position.xy, gl_Position.w);
+		#else
+			gl_Position = matrix_projectionSkybox * (view * aPosition);
+		#endif
 		#ifdef PREPASS_PASS
 			vLinearDepth = -gl_Position.w;
 		#endif
@@ -42022,6 +42825,14 @@ void getThickness() {
 `;
 
 var tonemappingPS$1 = `
+#ifndef TONEMAP_NO_EXPOSURE_UNIFORM
+	#if TONEMAP != NONE
+		uniform float exposure;
+		float getExposure() { return exposure; }
+	#else
+		float getExposure() { return 1.0; }
+	#endif
+#endif
 #if (TONEMAP == NONE)
 	#include "tonemappingNonePS"
 #elif TONEMAP == FILMIC
@@ -42040,20 +42851,18 @@ var tonemappingPS$1 = `
 `;
 
 var tonemappingAcesPS$1 = `
-uniform float exposure;
 vec3 toneMap(vec3 color) {
 	float tA = 2.51;
 	float tB = 0.03;
 	float tC = 2.43;
 	float tD = 0.59;
 	float tE = 0.14;
-	vec3 x = color * exposure;
+	vec3 x = color * getExposure();
 	return (x*(tA*x+tB))/(x*(tC*x+tD)+tE);
 }
 `;
 
 var tonemappingAces2PS$1 = `
-uniform float exposure;
 const mat3 ACESInputMat = mat3(
 	0.59719, 0.35458, 0.04823,
 	0.07600, 0.90834, 0.01566,
@@ -42070,7 +42879,7 @@ vec3 RRTAndODTFit(vec3 v) {
 	return a / b;
 }
 vec3 toneMap(vec3 color) {
-	color *= exposure / 0.6;
+	color *= getExposure() / 0.6;
 	color = color * ACESInputMat;
 	color = RRTAndODTFit(color);
 	color = color * ACESOutputMat;
@@ -42087,12 +42896,11 @@ const float D =  0.20;
 const float E =  0.02;
 const float F =  0.30;
 const float W =  11.2;
-uniform float exposure;
 vec3 uncharted2Tonemap(vec3 x) {
 	 return ((x*(A*x+C*B)+D*E)/(x*(A*x+B)+D*F))-E/F;
 }
 vec3 toneMap(vec3 color) {
-	color = uncharted2Tonemap(color * exposure);
+	color = uncharted2Tonemap(color * getExposure());
 	vec3 whiteScale = 1.0 / uncharted2Tonemap(vec3(W,W,W));
 	color = color * whiteScale;
 	return color;
@@ -42100,9 +42908,8 @@ vec3 toneMap(vec3 color) {
 `;
 
 var tonemappingHejlPS$1 = `
-uniform float exposure;
 vec3 toneMap(vec3 color) {
-	color *= exposure;
+	color *= getExposure();
 	const float  A = 0.22, B = 0.3, C = .1, D = 0.2, E = .01, F = 0.3;
 	const float Scl = 1.25;
 	vec3 h = max( vec3(0.0), color - vec3(0.004) );
@@ -42111,16 +42918,14 @@ vec3 toneMap(vec3 color) {
 `;
 
 var tonemappingLinearPS$1 = `
-uniform float exposure;
 vec3 toneMap(vec3 color) {
-	return color * exposure;
+	return color * getExposure();
 }
 `;
 
 var tonemappingNeutralPS$1 = `
-uniform float exposure;
 vec3 toneMap(vec3 color) {
-	color *= exposure;
+	color *= getExposure();
 	float startCompression = 0.8 - 0.04;
 	float desaturation = 0.15;
 	float x = min(color.r, min(color.g, color.b));
@@ -43712,6 +44517,7 @@ fn float2vec4(value: f32) -> vec4f {
 `;
 
 var fogPS = `
+#include "fogMathPS"
 var<private> dBlendModeFogFactor : f32 = 1.0;
 #if (FOG != NONE)
 	uniform fog_color : vec3f;
@@ -43723,24 +44529,50 @@ var<private> dBlendModeFogFactor : f32 = 1.0;
 		uniform fog_density : f32;
 	#endif
 #endif
-fn getFogFactor() -> f32 {
-	let depth = pcPosition.z / pcPosition.w;
-	var fogFactor : f32 = 0.0;
+#ifdef VERTEXSHADER
+	fn getFogFactor(depth: f32) -> f32 {
+#else
+	fn getFogFactor() -> f32 {
+		let depth = pcPosition.z / pcPosition.w;
+#endif
 	#if (FOG == LINEAR)
-		fogFactor = (uniform.fog_end - depth) / (uniform.fog_end - uniform.fog_start);
+		return evaluateFogFactorLinear(depth, uniform.fog_start, uniform.fog_end);
 	#elif (FOG == EXP)
-		fogFactor = exp(-depth * uniform.fog_density);
+		return evaluateFogFactorExp(depth, uniform.fog_density);
 	#elif (FOG == EXP2)
-		fogFactor = exp(-depth * depth * uniform.fog_density * uniform.fog_density);
-	#endif
-	return clamp(fogFactor, 0.0, 1.0);
-}
-fn addFog(color : vec3f) -> vec3f {
-	#if (FOG != NONE)
-		return mix(uniform.fog_color * dBlendModeFogFactor, color, getFogFactor());
+		return evaluateFogFactorExp2(depth, uniform.fog_density);
 	#else
-		return color;
+		return 1.0;
 	#endif
+}
+#ifdef VERTEXSHADER
+	fn addFog(color: vec3f, depth: f32) -> vec3f {
+		#if (FOG != NONE)
+			return mix(uniform.fog_color * dBlendModeFogFactor, color, getFogFactor(depth));
+		#else
+			return color;
+		#endif
+	}
+#else
+	fn addFog(color: vec3f) -> vec3f {
+		#if (FOG != NONE)
+			return mix(uniform.fog_color * dBlendModeFogFactor, color, getFogFactor());
+		#else
+			return color;
+		#endif
+	}
+#endif
+`;
+
+var fogMathPS = `
+fn evaluateFogFactorLinear(depth: f32, fogStart: f32, fogEnd: f32) -> f32 {
+	return clamp((fogEnd - depth) / (fogEnd - fogStart), 0.0, 1.0);
+}
+fn evaluateFogFactorExp(depth: f32, fogDensity: f32) -> f32 {
+	return clamp(exp(-depth * fogDensity), 0.0, 1.0);
+}
+fn evaluateFogFactorExp2(depth: f32, fogDensity: f32) -> f32 {
+	return clamp(exp(-depth * depth * fogDensity * fogDensity), 0.0, 1.0);
 }
 `;
 
@@ -44065,7 +44897,6 @@ var lightDeclarationPS = `
 		#endif
 		#if LIGHT{i}TYPE == OMNI
 			NOT SUPPORTED
-			
 		#else
 			#if defined(LIGHT{i}SHADOW_PCF)
 				var light{i}_shadowMap: texture_depth_2d;
@@ -44937,11 +45768,13 @@ var litForwardPostCodePS = `
 	#ifdef LIT_METALNESS
 		#include "metalnessModulatePS"
 	#endif
-	#if LIT_FRESNEL_MODEL == SCHLICK
-		#include "fresnelSchlickPS"
-	#endif
 	#ifdef LIT_IRIDESCENCE
 		#include "iridescenceDiffractionPS"
+	#endif
+#endif
+#if defined(LIT_SPECULAR_OR_REFLECTION) || defined(LIT_REFRACTION)
+	#if LIT_FRESNEL_MODEL == SCHLICK
+		#include "fresnelSchlickPS"
 	#endif
 #endif
 #ifdef LIT_AO
@@ -45906,8 +46739,19 @@ fn encodePickOutput(id: u32) -> vec4f {
 #endif
 #ifdef DEPTH_PICK_PASS
 	#include "floatAsUintPS"
+	#ifndef CAMERAPLANES
+		#define CAMERAPLANES
+		uniform camera_params: vec4f;
+	#endif
 	fn getPickDepth() -> vec4f {
-		return float2uint(pcPosition.z);
+		var linearDepth: f32;
+		if (uniform.camera_params.w > 0.5) {
+			linearDepth = pcPosition.z;
+		} else {
+			let viewDist = 1.0 / pcPosition.w;
+			linearDepth = (viewDist - uniform.camera_params.z) / (uniform.camera_params.y - uniform.camera_params.z);
+		}
+		return float2uint(linearDepth);
 	}
 #endif
 `;
@@ -46794,6 +47638,15 @@ var skyboxPS = `
 	#endif
 	varying vViewDir : vec3f;
 	uniform skyboxHighlightMultiplier : f32;
+	#if defined(SKY_FISHEYE) && !defined(SKYMESH)
+		uniform fisheye_k : f32;
+		uniform fisheye_invK : f32;
+		uniform fisheye_projMat00 : f32;
+		uniform fisheye_projMat11 : f32;
+		uniform matrix_view : mat4x4f;
+		uniform cubeMapRotationMatrix : mat3x3f;
+		varying vClipXYW : vec3f;
+	#endif
 	#ifdef SKY_CUBEMAP
 		var texture_cubeMap : texture_cube<f32>;
 		var texture_cubeMap_sampler : sampler;
@@ -46817,17 +47670,38 @@ var skyboxPS = `
 		#else
 			var linear : vec3f;
 			var dir : vec3f;
+			#if defined(SKY_FISHEYE) && !defined(SKYMESH)
+				let ndc : vec2f = input.vClipXYW.xy / input.vClipXYW.z;
+				let px : f32 = ndc.x / uniform.fisheye_projMat00;
+				let py : f32 = ndc.y / uniform.fisheye_projMat11;
+				let r : f32 = sqrt(px * px + py * py);
+				let theta : f32 = uniform.fisheye_k * atan(r * uniform.fisheye_invK);
+				let sinT : f32 = sin(theta);
+				let cosT : f32 = cos(theta);
+				var camDir : vec3f;
+				if (r > 1e-6) {
+					camDir = vec3f(px / r * sinT, py / r * sinT, -cosT);
+				} else {
+					camDir = vec3f(0.0, 0.0, -1.0);
+				}
+				let viewMat3 : mat3x3f = mat3x3f(
+					uniform.matrix_view[0].xyz,
+					uniform.matrix_view[1].xyz,
+					uniform.matrix_view[2].xyz
+				);
+				dir = transpose(viewMat3) * camDir;
+				dir = dir * uniform.cubeMapRotationMatrix;
+			#elif defined(SKY_CUBEMAP) && defined(SKYMESH)
+				var envDir : vec3f = normalize(input.vWorldPos - uniform.projectedSkydomeCenter);
+				dir = envDir * uniform.cubeMapRotationMatrix;
+			#else
+				dir = input.vViewDir;
+			#endif
 			#ifdef SKY_CUBEMAP
-				#ifdef SKYMESH
-					var envDir : vec3f = normalize(input.vWorldPos - uniform.projectedSkydomeCenter);
-					dir = envDir * uniform.cubeMapRotationMatrix;
-				#else
-					dir = input.vViewDir;
-				#endif
 				dir.x *= -1.0;
 				linear = {SKYBOX_DECODE_FNC}(textureSample(texture_cubeMap, texture_cubeMap_sampler, dir));
 			#else
-				dir = input.vViewDir * vec3f(-1.0, 1.0, 1.0);
+				dir *= vec3f(-1.0, 1.0, 1.0);
 				let uv : vec2f = toSphericalUv(normalize(dir));
 				linear = {SKYBOX_DECODE_FNC}(textureSample(texture_envAtlas, texture_envAtlas_sampler, mapRoughnessUv(uv, uniform.mipLevel)));
 			#endif
@@ -46847,6 +47721,9 @@ var skyboxVS = `
 	uniform matrix_projectionSkybox : mat4x4f;
 	uniform cubeMapRotationMatrix : mat3x3f;
 	varying vViewDir : vec3f;
+	#ifdef SKY_FISHEYE
+		varying vClipXYW : vec3f;
+	#endif
 	#ifdef PREPASS_PASS
 		varying vLinearDepth: f32;
 	#endif
@@ -46869,8 +47746,14 @@ var skyboxVS = `
 			view[3][0] = 0.0;
 			view[3][1] = 0.0;
 			view[3][2] = 0.0;
-			output.position = uniform.matrix_projectionSkybox * (view * input.aPosition);
 			output.vViewDir = input.aPosition.xyz * uniform.cubeMapRotationMatrix;
+			#ifdef SKY_FISHEYE
+				var viewPos : vec4f = view * input.aPosition;
+				output.position = vec4f(viewPos.xy, 0.0, -viewPos.z);
+				output.vClipXYW = vec3f(output.position.xy, output.position.w);
+			#else
+				output.position = uniform.matrix_projectionSkybox * (view * input.aPosition);
+			#endif
 			#ifdef PREPASS_PASS
 				output.vLinearDepth = -pcPosition.w;
 			#endif
@@ -46878,6 +47761,40 @@ var skyboxVS = `
 		output.position.z = output.position.w - 1.0e-7;
 		return output;
 	}
+`;
+
+var sortIndirectArgsCS = `
+fn writeSortIndirectArgs(
+	baseSlot: u32,
+	count: u32,
+	slotInfo: vec4<u32>
+) {
+	let n = slotInfo.x;
+	if (n >= 1u) {
+		let g = slotInfo.y;
+		let wc = (count + g - 1u) / g;
+		let off = baseSlot * 3u;
+		indirectDispatchArgs[off + 0u] = wc;
+		indirectDispatchArgs[off + 1u] = 1u;
+		indirectDispatchArgs[off + 2u] = 1u;
+	}
+	if (n >= 2u) {
+		let g = slotInfo.z;
+		let wc = (count + g - 1u) / g;
+		let off = (baseSlot + 1u) * 3u;
+		indirectDispatchArgs[off + 0u] = wc;
+		indirectDispatchArgs[off + 1u] = 1u;
+		indirectDispatchArgs[off + 2u] = 1u;
+	}
+	if (n >= 3u) {
+		let g = slotInfo.w;
+		let wc = (count + g - 1u) / g;
+		let off = (baseSlot + 2u) * 3u;
+		indirectDispatchArgs[off + 0u] = wc;
+		indirectDispatchArgs[off + 1u] = 1u;
+		indirectDispatchArgs[off + 2u] = 1u;
+	}
+}
 `;
 
 var specularPS = `
@@ -47337,6 +48254,20 @@ fn getThickness() {
 `;
 
 var tonemappingPS = `
+#ifndef TONEMAP_NO_EXPOSURE_UNIFORM
+	#if TONEMAP != NONE
+		uniform exposure: f32;
+		fn getExposure() -> f32 { return uniform.exposure; }
+	#else
+		fn getExposure() -> f32 { return 1.0; }
+	#endif
+#else
+	#if TONEMAP != NONE
+		fn getExposure() -> f32 { return uniforms.exposure; }
+	#else
+		fn getExposure() -> f32 { return 1.0; }
+	#endif
+#endif
 #if (TONEMAP == NONE)
 	#include "tonemappingNonePS"
 #elif TONEMAP == FILMIC
@@ -47355,20 +48286,18 @@ var tonemappingPS = `
 `;
 
 var tonemappingAcesPS = `
-uniform exposure: f32;
 fn toneMap(color: vec3f) -> vec3f {
 	let tA: f32 = 2.51;
 	let tB: f32 = 0.03;
 	let tC: f32 = 2.43;
 	let tD: f32 = 0.59;
 	let tE: f32 = 0.14;
-	let x: vec3f = color * uniform.exposure;
+	let x: vec3f = color * getExposure();
 	return (x * (tA * x + tB)) / (x * (tC * x + tD) + tE);
 }
 `;
 
 var tonemappingAces2PS = `
-uniform exposure: f32;
 const ACESInputMat: mat3x3f = mat3x3f(
 	vec3f(0.59719, 0.35458, 0.04823),
 	vec3f(0.07600, 0.90834, 0.01566),
@@ -47385,7 +48314,7 @@ fn RRTAndODTFit(v: vec3f) -> vec3f {
 	return a / b;
 }
 fn toneMap(color: vec3f) -> vec3f {
-	var c: vec3f = color * (uniform.exposure / 0.6);
+	var c: vec3f = color * (getExposure() / 0.6);
 	c = c * ACESInputMat;
 	c = RRTAndODTFit(c);
 	c = c * ACESOutputMat;
@@ -47401,12 +48330,11 @@ const D: f32 = 0.20;
 const E: f32 = 0.02;
 const F: f32 = 0.30;
 const W: f32 = 11.2;
-uniform exposure: f32;
 fn uncharted2Tonemap(x: vec3f) -> vec3f {
 	return ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - vec3f(E / F);
 }
 fn toneMap(color: vec3f) -> vec3f {
-	var c: vec3f = uncharted2Tonemap(color * uniform.exposure);
+	var c: vec3f = uncharted2Tonemap(color * getExposure());
 	let whiteScale: vec3f = vec3f(1.0) / uncharted2Tonemap(vec3f(W, W, W));
 	c *= whiteScale;
 	return c;
@@ -47414,7 +48342,6 @@ fn toneMap(color: vec3f) -> vec3f {
 `;
 
 var tonemappingHejlPS = `
-uniform exposure: f32;
 fn toneMap(color: vec3f) -> vec3f {
 	let A: f32 = 0.22;
 	let B: f32 = 0.3;
@@ -47423,7 +48350,7 @@ fn toneMap(color: vec3f) -> vec3f {
 	let E: f32 = 0.01;
 	let F: f32 = 0.3;
 	let Scl: f32 = 1.25;
-	let adjusted_color = color * uniform.exposure;
+	let adjusted_color = color * getExposure();
 	let h = max(vec3f(0.0), adjusted_color - vec3f(0.004));
 	return (h * ((Scl * A) * h + Scl * vec3f(C * B)) + Scl * vec3f(D * E)) /
 		   (h * (A * h + vec3f(B)) + vec3f(D * F)) -
@@ -47432,16 +48359,14 @@ fn toneMap(color: vec3f) -> vec3f {
 `;
 
 var tonemappingLinearPS = `
-uniform exposure: f32;
 fn toneMap(color: vec3f) -> vec3f {
-	return color * uniform.exposure;
+	return color * getExposure();
 }
 `;
 
 var tonemappingNeutralPS = `
-uniform exposure: f32;
 fn toneMap(col: vec3f) -> vec3f {
-	var color = col * uniform.exposure;
+	var color = col * getExposure();
 	let startCompression = 0.8 - 0.04;
 	let desaturation = 0.15;
 	let x = min(color.r, min(color.g, color.b));
@@ -47696,6 +48621,7 @@ const shaderChunksWGSL = {
 		falloffLinearPS,
 		floatAsUintPS,
 		fogPS,
+		fogMathPS,
 		fresnelSchlickPS,
 		frontendCodePS: '',
 		frontendDeclPS: '',
@@ -47785,6 +48711,7 @@ const shaderChunksWGSL = {
 		skinVS,
 		skyboxPS,
 		skyboxVS,
+		sortIndirectArgsCS,
 		specularPS,
 		sphericalPS,
 		specularityFactorPS,
@@ -47900,21 +48827,8 @@ class AppBase extends EventHandler {
 				});
 				this._visibilityChangeHandler = this.onVisibilityChange.bind(this);
 				if (typeof document !== 'undefined') {
-						if (document.hidden !== undefined) {
-								this._hiddenAttr = 'hidden';
-								document.addEventListener('visibilitychange', this._visibilityChangeHandler, false);
-						} else if (document.mozHidden !== undefined) {
-								this._hiddenAttr = 'mozHidden';
-								document.addEventListener('mozvisibilitychange', this._visibilityChangeHandler, false);
-						} else if (document.msHidden !== undefined) {
-								this._hiddenAttr = 'msHidden';
-								document.addEventListener('msvisibilitychange', this._visibilityChangeHandler, false);
-						} else if (document.webkitHidden !== undefined) {
-								this._hiddenAttr = 'webkitHidden';
-								document.addEventListener('webkitvisibilitychange', this._visibilityChangeHandler, false);
-						}
+						document.addEventListener('visibilitychange', this._visibilityChangeHandler, false);
 				}
-				this.tick = makeTick(this);
 		}
 		static getApplication(id) {
 				return id ? AppBase._applications[id] : getApplication();
@@ -48145,9 +49059,6 @@ class AppBase extends EventHandler {
 				}
 		}
 		inputUpdate(dt) {
-				if (this.controller) {
-						this.controller.update(dt);
-				}
 				if (this.mouse) {
 						this.mouse.update();
 				}
@@ -48191,83 +49102,6 @@ class AppBase extends EventHandler {
 				this.renderer.buildFrameGraph(this.frameGraph, layerComposition);
 				this.frameGraph.render(this.graphicsDevice);
 		}
-		_fillFrameStatsBasic(now, dt, ms) {
-				const stats = this.stats.frame;
-				stats.dt = dt;
-				stats.ms = ms;
-				if (now > stats._timeToCountFrames) {
-						stats.fps = stats._fpsAccum;
-						stats._fpsAccum = 0;
-						stats._timeToCountFrames = now + 1000;
-				} else {
-						stats._fpsAccum++;
-				}
-				this.stats.drawCalls.total = this.graphicsDevice._drawCallsPerFrame;
-				this.graphicsDevice._drawCallsPerFrame = 0;
-				stats.gsplats = this.renderer._gsplatCount;
-				stats.gsplatBufferCopy = this.renderer._gsplatBufferCopy ?? 0;
-		}
-		_fillFrameStats() {
-				let stats = this.stats.frame;
-				stats.cameras = this.renderer._camerasRendered;
-				stats.materials = this.renderer._materialSwitches;
-				stats.shaders = this.graphicsDevice._shaderSwitchesPerFrame;
-				stats.shadowMapUpdates = this.renderer._shadowMapUpdates;
-				stats.shadowMapTime = this.renderer._shadowMapTime;
-				stats.depthMapTime = this.renderer._depthMapTime;
-				stats.forwardTime = this.renderer._forwardTime;
-				const prims = this.graphicsDevice._primsPerFrame;
-				stats.triangles = prims[PRIMITIVE_TRIANGLES] / 3 + Math.max(prims[PRIMITIVE_TRISTRIP] - 2, 0) + Math.max(prims[PRIMITIVE_TRIFAN] - 2, 0);
-				stats.cullTime = this.renderer._cullTime;
-				stats.sortTime = this.renderer._sortTime;
-				stats.skinTime = this.renderer._skinTime;
-				stats.morphTime = this.renderer._morphTime;
-				stats.lightClusters = this.renderer._lightClusters;
-				stats.lightClustersTime = this.renderer._lightClustersTime;
-				stats.otherPrimitives = 0;
-				for(let i = 0; i < prims.length; i++){
-						if (i < PRIMITIVE_TRIANGLES) {
-								stats.otherPrimitives += prims[i];
-						}
-						prims[i] = 0;
-				}
-				this.renderer._camerasRendered = 0;
-				this.renderer._materialSwitches = 0;
-				this.renderer._shadowMapUpdates = 0;
-				this.graphicsDevice._shaderSwitchesPerFrame = 0;
-				this.renderer._cullTime = 0;
-				this.renderer._layerCompositionUpdateTime = 0;
-				this.renderer._lightClustersTime = 0;
-				this.renderer._sortTime = 0;
-				this.renderer._skinTime = 0;
-				this.renderer._morphTime = 0;
-				this.renderer._shadowMapTime = 0;
-				this.renderer._depthMapTime = 0;
-				this.renderer._forwardTime = 0;
-				stats = this.stats.drawCalls;
-				stats.forward = this.renderer._forwardDrawCalls;
-				stats.culled = this.renderer._numDrawCallsCulled;
-				stats.depth = 0;
-				stats.shadow = this.renderer._shadowDrawCalls;
-				stats.skinned = this.renderer._skinDrawCalls;
-				stats.immediate = 0;
-				stats.instanced = 0;
-				stats.removedByInstancing = 0;
-				stats.misc = stats.total - (stats.forward + stats.shadow);
-				this.renderer._depthDrawCalls = 0;
-				this.renderer._shadowDrawCalls = 0;
-				this.renderer._forwardDrawCalls = 0;
-				this.renderer._numDrawCallsCulled = 0;
-				this.renderer._skinDrawCalls = 0;
-				this.renderer._immediateRendered = 0;
-				this.renderer._instancedDrawCalls = 0;
-				this.stats.misc.renderTargetCreationTime = this.graphicsDevice.renderTargetCreationTime;
-				stats = this.stats.particles;
-				stats.updatesPerFrame = stats._updatesPerFrame;
-				stats.frameTime = stats._frameTime;
-				stats._updatesPerFrame = 0;
-				stats._frameTime = 0;
-		}
 		setCanvasFillMode(mode, width, height) {
 				this._fillMode = mode;
 				this.resizeCanvas(width, height);
@@ -48281,7 +49115,7 @@ class AppBase extends EventHandler {
 				this.graphicsDevice.resizeCanvas(width, height);
 		}
 		isHidden() {
-				return document[this._hiddenAttr];
+				return document.hidden;
 		}
 		onVisibilityChange() {
 				if (this.isHidden()) {
@@ -48456,9 +49290,6 @@ class AppBase extends EventHandler {
 				this._gsplatSortedEvt = null;
 				if (typeof document !== 'undefined') {
 						document.removeEventListener('visibilitychange', this._visibilityChangeHandler, false);
-						document.removeEventListener('mozvisibilitychange', this._visibilityChangeHandler, false);
-						document.removeEventListener('msvisibilitychange', this._visibilityChangeHandler, false);
-						document.removeEventListener('webkitvisibilitychange', this._visibilityChangeHandler, false);
 				}
 				this._visibilityChangeHandler = null;
 				this.root.destroy();
@@ -48485,9 +49316,6 @@ class AppBase extends EventHandler {
 				if (this.gamepads) {
 						this.gamepads.destroy();
 						this.gamepads = null;
-				}
-				if (this.controller) {
-						this.controller = null;
 				}
 				this.systems.destroy();
 				if (this.scene.layers) {
@@ -48532,7 +49360,6 @@ class AppBase extends EventHandler {
 				this.scene = null;
 				this.graphicsDevice.destroy();
 				this.graphicsDevice = null;
-				this.tick = null;
 				this.off();
 				this._soundManager?.destroy();
 				this._soundManager = null;
@@ -48558,7 +49385,51 @@ class AppBase extends EventHandler {
 				});
 		}
 		constructor(canvas){
-				super(), this._batcher = null, this._destroyRequested = false, this._inFrameUpdate = false, this._librariesLoaded = false, this._fillMode = FILLMODE_KEEP_ASPECT, this._resolutionMode = RESOLUTION_FIXED, this._allowResize = true, this._skyboxAsset = null, this._entityIndex = {}, this._inTools = false, this._scriptPrefix = '', this._time = 0, this.enableBundles = typeof TextDecoder !== 'undefined', this.timeScale = 1, this.maxDeltaTime = 0.1, this.frame = 0, this.frameGraph = new FrameGraph(), this.scriptsOrder = [], this.autoRender = true, this.renderNextFrame = false, this.lightmapper = null, this.loader = new ResourceLoader(this), this.scenes = new SceneRegistry(this), this.scripts = new ScriptRegistry(this), this.systems = new ComponentSystemRegistry(), this.i18n = new I18n(this), this.keyboard = null, this.mouse = null, this.touch = null, this.gamepads = null, this.elementInput = null, this.xr = null;
+				super(), this._batcher = null, this._destroyRequested = false, this._inFrameUpdate = false, this._librariesLoaded = false, this._fillMode = FILLMODE_KEEP_ASPECT, this._resolutionMode = RESOLUTION_FIXED, this._allowResize = true, this._skyboxAsset = null, this._entityIndex = {}, this._inTools = false, this._scriptPrefix = '', this._time = 0, this.enableBundles = typeof TextDecoder !== 'undefined', this.tick = (timestamp, xrFrame)=>{
+						if (!this.graphicsDevice) {
+								return;
+						}
+						if (this.frameRequestId) {
+								this.xr?.session?.cancelAnimationFrame(this.frameRequestId);
+								cancelAnimationFrame(this.frameRequestId);
+								this.frameRequestId = null;
+						}
+						this._inFrameUpdate = true;
+						setApplication(this);
+						const currentTime = this._processTimestamp(timestamp) || now();
+						const ms = currentTime - (this._time || currentTime);
+						let dt = ms / 1000.0;
+						dt = math.clamp(dt, 0, this.maxDeltaTime);
+						dt *= this.timeScale;
+						this._time = currentTime;
+						this.requestAnimationFrame();
+						if (this.graphicsDevice.contextLost) {
+								return;
+						}
+						this.stats.updateBasic(currentTime, dt, ms, this.renderer, this.graphicsDevice);
+						this.fire('frameupdate', ms);
+						let skipUpdate = false;
+						if (xrFrame) {
+								skipUpdate = !this.xr?.update(xrFrame);
+								this.graphicsDevice.defaultFramebuffer = xrFrame.session.renderState.baseLayer.framebuffer;
+						} else {
+								this.graphicsDevice.defaultFramebuffer = null;
+						}
+						if (!skipUpdate) {
+								this.update(dt);
+								this.fire('framerender');
+								if (this.autoRender || this.renderNextFrame) {
+										this.render();
+										this.renderNextFrame = false;
+								}
+								this.fire('frameend');
+								this.stats.frameEnd();
+						}
+						this._inFrameUpdate = false;
+						if (this._destroyRequested) {
+								this.destroy();
+						}
+				}, this.timeScale = 1, this.maxDeltaTime = 0.1, this.frame = 0, this.frameGraph = new FrameGraph(), this.scriptsOrder = [], this.autoRender = true, this.renderNextFrame = false, this.lightmapper = null, this.loader = new ResourceLoader(this), this.scenes = new SceneRegistry(this), this.scripts = new ScriptRegistry(this), this.systems = new ComponentSystemRegistry(), this.i18n = new I18n(this), this.keyboard = null, this.mouse = null, this.touch = null, this.gamepads = null, this.elementInput = null, this.xr = null;
 				AppBase._applications[canvas.id] = this;
 				setApplication(this);
 				this.root = new Entity();
@@ -48566,54 +49437,6 @@ class AppBase extends EventHandler {
 		}
 }
 AppBase._applications = {};
-const makeTick = function(_app) {
-		const application = _app;
-		return function(timestamp, xrFrame) {
-				if (!application.graphicsDevice) {
-						return;
-				}
-				if (application.frameRequestId) {
-						application.xr?.session?.cancelAnimationFrame(application.frameRequestId);
-						cancelAnimationFrame(application.frameRequestId);
-						application.frameRequestId = null;
-				}
-				application._inFrameUpdate = true;
-				setApplication(application);
-				const currentTime = application._processTimestamp(timestamp) || now();
-				const ms = currentTime - (application._time || currentTime);
-				let dt = ms / 1000.0;
-				dt = math.clamp(dt, 0, application.maxDeltaTime);
-				dt *= application.timeScale;
-				application._time = currentTime;
-				application.requestAnimationFrame();
-				if (application.graphicsDevice.contextLost) {
-						return;
-				}
-				application._fillFrameStatsBasic(currentTime, dt, ms);
-				application.fire('frameupdate', ms);
-				let skipUpdate = false;
-				if (xrFrame) {
-						skipUpdate = !application.xr?.update(xrFrame);
-						application.graphicsDevice.defaultFramebuffer = xrFrame.session.renderState.baseLayer.framebuffer;
-				} else {
-						application.graphicsDevice.defaultFramebuffer = null;
-				}
-				if (!skipUpdate) {
-						application.update(dt);
-						application.fire('framerender');
-						if (application.autoRender || application.renderNextFrame) {
-								application.render();
-								application.renderNextFrame = false;
-						}
-						application.fire('frameend');
-						application.stats.frameEnd();
-				}
-				application._inFrameUpdate = false;
-				if (application._destroyRequested) {
-						application.destroy();
-				}
-		};
-};
 
 class AppOptions {
 		constructor(){
@@ -49663,10 +50486,10 @@ class RenderComponentData {
 		}
 }
 
-const _schema$2 = [
+const _schema$3 = [
 		'enabled'
 ];
-const _properties$1 = [
+const _properties$2 = [
 		'material',
 		'meshInstances',
 		'asset',
@@ -49691,20 +50514,20 @@ class RenderComponentSystem extends ComponentSystem {
 				if (_data.layers && _data.layers.length) {
 						_data.layers = _data.layers.slice(0);
 				}
-				for(let i = 0; i < _properties$1.length; i++){
-						if (_data.hasOwnProperty(_properties$1[i])) {
-								component[_properties$1[i]] = _data[_properties$1[i]];
+				for(let i = 0; i < _properties$2.length; i++){
+						if (_data.hasOwnProperty(_properties$2[i])) {
+								component[_properties$2[i]] = _data[_properties$2[i]];
 						}
 				}
 				if (_data.aabbCenter && _data.aabbHalfExtents) {
 						component.customAabb = new BoundingBox(new Vec3(_data.aabbCenter), new Vec3(_data.aabbHalfExtents));
 				}
-				super.initializeComponentData(component, _data, _schema$2);
+				super.initializeComponentData(component, _data, _schema$3);
 		}
 		cloneComponent(entity, clone) {
 				const data = {};
-				for(let i = 0; i < _properties$1.length; i++){
-						data[_properties$1[i]] = entity.render[_properties$1[i]];
+				for(let i = 0; i < _properties$2.length; i++){
+						data[_properties$2[i]] = entity.render[_properties$2[i]];
 				}
 				data.enabled = entity.render.enabled;
 				delete data.meshInstances;
@@ -49728,12 +50551,12 @@ class RenderComponentSystem extends ComponentSystem {
 				this.id = 'render';
 				this.ComponentType = RenderComponent;
 				this.DataType = RenderComponentData;
-				this.schema = _schema$2;
+				this.schema = _schema$3;
 				this.defaultMaterial = getDefaultMaterial(app.graphicsDevice);
 				this.on('beforeremove', this.onRemove, this);
 		}
 }
-Component._buildAccessors(RenderComponent.prototype, _schema$2);
+Component._buildAccessors(RenderComponent.prototype, _schema$3);
 
 class PostEffectEntry {
 		constructor(effect, inputTarget){
@@ -49965,13 +50788,19 @@ class CameraComponent extends Component {
 		getShaderPass() {
 				return this._camera.shaderPassInfo?.name;
 		}
-		set renderPasses(passes) {
-				this._camera.renderPasses = passes || [];
+		set framePasses(passes) {
+				this._camera.framePasses = passes || [];
 				this.dirtyLayerCompositionCameras();
 				this.system.app.scene.updateShaders = true;
 		}
+		get framePasses() {
+				return this._camera.framePasses;
+		}
+		set renderPasses(passes) {
+				this.framePasses = passes;
+		}
 		get renderPasses() {
-				return this._camera.renderPasses;
+				return this.framePasses;
 		}
 		get shaderParams() {
 				return this._camera.shaderParams;
@@ -50344,10 +51173,7 @@ class CameraComponent extends Component {
 				this.camera.destroy();
 		}
 		calculateAspectRatio(rt) {
-				const device = this.system.app.graphicsDevice;
-				const width = rt ? rt.width : device.width;
-				const height = rt ? rt.height : device.height;
-				return width * this.rect.z / (height * this.rect.w);
+				return this._camera.calculateAspectRatio(rt);
 		}
 		frameUpdate(rt) {
 				if (this.aspectRatioMode === ASPECT_AUTO) {
@@ -50393,7 +51219,8 @@ class CameraComponent extends Component {
 				this.shutter = source.shutter;
 		}
 		constructor(system, entity){
-				super(system, entity), this.onPostprocessing = null, this._renderSceneDepthMap = 0, this._renderSceneColorMap = 0, this._sceneDepthMapRequested = false, this._sceneColorMapRequested = false, this._priority = 0, this._disablePostEffectsLayer = LAYERID_UI, this._camera = new Camera$1(), this._evtLayersChanged = null, this._evtLayerAdded = null, this._evtLayerRemoved = null;
+				super(system, entity), this.onPostprocessing = null, this._renderSceneDepthMap = 0, this._renderSceneColorMap = 0, this._sceneDepthMapRequested = false, this._sceneColorMapRequested = false, this._priority = 0, this._disablePostEffectsLayer = LAYERID_UI, this._evtLayersChanged = null, this._evtLayerAdded = null, this._evtLayerRemoved = null;
+				this._camera = new Camera$1(system.app.graphicsDevice);
 				this._camera.node = entity;
 				this._postEffects = new PostEffectQueue(system.app, this);
 		}
@@ -50405,7 +51232,7 @@ class CameraComponentData {
 		}
 }
 
-const _schema$1 = [
+const _schema$2 = [
 		'enabled'
 ];
 class CameraComponentSystem extends ComponentSystem {
@@ -50537,540 +51364,445 @@ class CameraComponentSystem extends ComponentSystem {
 				this.id = 'camera';
 				this.ComponentType = CameraComponent;
 				this.DataType = CameraComponentData;
-				this.schema = _schema$1;
+				this.schema = _schema$2;
 				this.on('beforeremove', this.onBeforeRemove, this);
 				this.app.on('prerender', this.onAppPrerender, this);
 		}
 }
-Component._buildAccessors(CameraComponent.prototype, _schema$1);
+Component._buildAccessors(CameraComponent.prototype, _schema$2);
 
-class LightComponentData {
-		constructor(){
-				this.enabled = true;
-				this.type = 'directional';
-				this.color = new Color(1, 1, 1);
-				this.intensity = 1;
-				this.luminance = 0;
-				this.shape = LIGHTSHAPE_PUNCTUAL;
-				this.affectSpecularity = true;
-				this.castShadows = false;
-				this.shadowDistance = 40;
-				this.shadowIntensity = 1;
-				this.shadowResolution = 1024;
-				this.shadowBias = 0.05;
-				this.numCascades = 1;
-				this.cascadeBlend = 0;
-				this.bakeNumSamples = 1;
-				this.bakeArea = 0;
-				this.cascadeDistribution = 0.5;
-				this.normalOffsetBias = 0;
-				this.range = 10;
-				this.innerConeAngle = 40;
-				this.outerConeAngle = 45;
-				this.falloffMode = LIGHTFALLOFF_LINEAR;
-				this.shadowType = SHADOW_PCF3_32F;
-				this.vsmBlurSize = 11;
-				this.vsmBlurMode = BLUR_GAUSSIAN;
-				this.vsmBias = 0.01 * 0.25;
-				this.cookieAsset = null;
-				this.cookie = null;
-				this.cookieIntensity = 1;
-				this.cookieFalloff = true;
-				this.cookieChannel = 'rgb';
-				this.cookieAngle = 0;
-				this.cookieScale = null;
-				this.cookieOffset = null;
-				this.shadowUpdateMode = SHADOWUPDATE_REALTIME;
-				this.mask = 1;
-				this.affectDynamic = true;
-				this.affectLightmapped = false;
-				this.bake = false;
-				this.bakeDir = true;
-				this.isStatic = false;
-				this.layers = [
-						LAYERID_WORLD
-				];
-				this.penumbraSize = 1;
-				this.penumbraFalloff = 1;
-				this.shadowSamples = 16;
-				this.shadowBlockerSamples = 16;
-		}
-}
-const properties = Object.keys(new LightComponentData());
-
+const _properties$1 = [
+		'type',
+		'color',
+		'intensity',
+		'luminance',
+		'shape',
+		'affectSpecularity',
+		'castShadows',
+		'shadowDistance',
+		'shadowIntensity',
+		'shadowResolution',
+		'shadowBias',
+		'numCascades',
+		'cascadeBlend',
+		'bakeNumSamples',
+		'bakeArea',
+		'cascadeDistribution',
+		'normalOffsetBias',
+		'range',
+		'innerConeAngle',
+		'outerConeAngle',
+		'falloffMode',
+		'shadowType',
+		'vsmBlurSize',
+		'vsmBlurMode',
+		'vsmBias',
+		'cookieAsset',
+		'cookie',
+		'cookieIntensity',
+		'cookieFalloff',
+		'cookieChannel',
+		'cookieAngle',
+		'cookieScale',
+		'cookieOffset',
+		'shadowUpdateMode',
+		'mask',
+		'affectDynamic',
+		'affectLightmapped',
+		'bake',
+		'bakeDir',
+		'isStatic',
+		'layers',
+		'penumbraSize',
+		'penumbraFalloff',
+		'shadowSamples',
+		'shadowBlockerSamples'
+];
 class LightComponent extends Component {
-		get data() {
-				const record = this.system.store[this.entity.getGuid()];
-				return record ? record.data : null;
-		}
-		set enabled(arg) {
-				this._setValue('enabled', arg, function(newValue, oldValue) {
-						this.onSetEnabled(null, oldValue, newValue);
-				});
-		}
-		get enabled() {
-				return this.data.enabled;
-		}
-		set light(arg) {
-				this._setValue('light', arg);
-		}
 		get light() {
-				return this.data.light;
+				return this._light;
 		}
-		set type(arg) {
-				this._setValue('type', arg, function(newValue, oldValue) {
-						this.system.changeType(this, oldValue, newValue);
-						this.refreshProperties();
-				});
+		set type(value) {
+				if (this._type === value) return;
+				this.removeLightFromLayers();
+				this._type = value;
+				this._light.type = lightTypes[value];
+				this.refreshProperties();
 		}
 		get type() {
-				return this.data.type;
+				return this._type;
 		}
-		set color(arg) {
-				this._setValue('color', arg, function(newValue, oldValue) {
-						this.light.setColor(newValue);
-				}, true);
+		set color(value) {
+				this._light.setColor(value);
 		}
 		get color() {
-				return this.data.color;
+				return this._light.getColor();
 		}
-		set intensity(arg) {
-				this._setValue('intensity', arg, function(newValue, oldValue) {
-						this.light.intensity = newValue;
-				});
+		set intensity(value) {
+				this._light.intensity = value;
 		}
 		get intensity() {
-				return this.data.intensity;
+				return this._light.intensity;
 		}
-		set luminance(arg) {
-				this._setValue('luminance', arg, function(newValue, oldValue) {
-						this.light.luminance = newValue;
-				});
+		set luminance(value) {
+				this._light.luminance = value;
 		}
 		get luminance() {
-				return this.data.luminance;
+				return this._light.luminance;
 		}
-		set shape(arg) {
-				this._setValue('shape', arg, function(newValue, oldValue) {
-						this.light.shape = newValue;
-				});
+		set shape(value) {
+				this._light.shape = value;
 		}
 		get shape() {
-				return this.data.shape;
+				return this._light.shape;
 		}
-		set affectSpecularity(arg) {
-				this._setValue('affectSpecularity', arg, function(newValue, oldValue) {
-						this.light.affectSpecularity = newValue;
-				});
+		set affectSpecularity(value) {
+				this._affectSpecularity = value;
+				this._light.affectSpecularity = value;
 		}
 		get affectSpecularity() {
-				return this.data.affectSpecularity;
+				return this._affectSpecularity;
 		}
-		set castShadows(arg) {
-				this._setValue('castShadows', arg, function(newValue, oldValue) {
-						this.light.castShadows = newValue;
-				});
+		set castShadows(value) {
+				this._castShadows = value;
+				this._light.castShadows = value;
 		}
 		get castShadows() {
-				return this.data.castShadows;
+				return this._castShadows;
 		}
-		set shadowDistance(arg) {
-				this._setValue('shadowDistance', arg, function(newValue, oldValue) {
-						this.light.shadowDistance = newValue;
-				});
+		set shadowDistance(value) {
+				this._light.shadowDistance = value;
 		}
 		get shadowDistance() {
-				return this.data.shadowDistance;
+				return this._light.shadowDistance;
 		}
-		set shadowIntensity(arg) {
-				this._setValue('shadowIntensity', arg, function(newValue, oldValue) {
-						this.light.shadowIntensity = newValue;
-				});
+		set shadowIntensity(value) {
+				this._light.shadowIntensity = value;
 		}
 		get shadowIntensity() {
-				return this.data.shadowIntensity;
+				return this._light.shadowIntensity;
 		}
-		set shadowResolution(arg) {
-				this._setValue('shadowResolution', arg, function(newValue, oldValue) {
-						this.light.shadowResolution = newValue;
-				});
+		set shadowResolution(value) {
+				this._light.shadowResolution = value;
 		}
 		get shadowResolution() {
-				return this.data.shadowResolution;
+				return this._light.shadowResolution;
 		}
-		set shadowBias(arg) {
-				this._setValue('shadowBias', arg, function(newValue, oldValue) {
-						this.light.shadowBias = -0.01 * math.clamp(newValue, 0, 1);
-				});
+		set shadowBias(value) {
+				this._shadowBias = value;
+				this._light.shadowBias = -0.01 * math.clamp(value, 0, 1);
 		}
 		get shadowBias() {
-				return this.data.shadowBias;
+				return this._shadowBias;
 		}
-		set numCascades(arg) {
-				this._setValue('numCascades', arg, function(newValue, oldValue) {
-						this.light.numCascades = math.clamp(Math.floor(newValue), 1, 4);
-				});
+		set numCascades(value) {
+				this._light.numCascades = math.clamp(Math.floor(value), 1, 4);
 		}
 		get numCascades() {
-				return this.data.numCascades;
+				return this._light.numCascades;
 		}
 		set cascadeBlend(value) {
-				this._setValue('cascadeBlend', value, function(newValue, oldValue) {
-						this.light.cascadeBlend = math.clamp(newValue, 0, 1);
-				});
+				this._light.cascadeBlend = math.clamp(value, 0, 1);
 		}
 		get cascadeBlend() {
-				return this.data.cascadeBlend;
+				return this._light.cascadeBlend;
 		}
-		set bakeNumSamples(arg) {
-				this._setValue('bakeNumSamples', arg, function(newValue, oldValue) {
-						this.light.bakeNumSamples = math.clamp(Math.floor(newValue), 1, 255);
-				});
+		set bakeNumSamples(value) {
+				this._light.bakeNumSamples = math.clamp(Math.floor(value), 1, 255);
 		}
 		get bakeNumSamples() {
-				return this.data.bakeNumSamples;
+				return this._light.bakeNumSamples;
 		}
-		set bakeArea(arg) {
-				this._setValue('bakeArea', arg, function(newValue, oldValue) {
-						this.light.bakeArea = math.clamp(newValue, 0, 180);
-				});
+		set bakeArea(value) {
+				this._light.bakeArea = math.clamp(value, 0, 180);
 		}
 		get bakeArea() {
-				return this.data.bakeArea;
+				return this._light.bakeArea;
 		}
-		set cascadeDistribution(arg) {
-				this._setValue('cascadeDistribution', arg, function(newValue, oldValue) {
-						this.light.cascadeDistribution = math.clamp(newValue, 0, 1);
-				});
+		set cascadeDistribution(value) {
+				this._light.cascadeDistribution = math.clamp(value, 0, 1);
 		}
 		get cascadeDistribution() {
-				return this.data.cascadeDistribution;
+				return this._light.cascadeDistribution;
 		}
-		set normalOffsetBias(arg) {
-				this._setValue('normalOffsetBias', arg, function(newValue, oldValue) {
-						this.light.normalOffsetBias = math.clamp(newValue, 0, 1);
-				});
+		set normalOffsetBias(value) {
+				this._light.normalOffsetBias = math.clamp(value, 0, 1);
 		}
 		get normalOffsetBias() {
-				return this.data.normalOffsetBias;
+				return this._light.normalOffsetBias;
 		}
-		set range(arg) {
-				this._setValue('range', arg, function(newValue, oldValue) {
-						this.light.attenuationEnd = newValue;
-				});
+		set range(value) {
+				this._light.attenuationEnd = value;
 		}
 		get range() {
-				return this.data.range;
+				return this._light.attenuationEnd;
 		}
-		set innerConeAngle(arg) {
-				this._setValue('innerConeAngle', arg, function(newValue, oldValue) {
-						this.light.innerConeAngle = newValue;
-				});
+		set innerConeAngle(value) {
+				this._light.innerConeAngle = value;
 		}
 		get innerConeAngle() {
-				return this.data.innerConeAngle;
+				return this._light.innerConeAngle;
 		}
-		set outerConeAngle(arg) {
-				this._setValue('outerConeAngle', arg, function(newValue, oldValue) {
-						this.light.outerConeAngle = newValue;
-				});
+		set outerConeAngle(value) {
+				this._light.outerConeAngle = value;
 		}
 		get outerConeAngle() {
-				return this.data.outerConeAngle;
+				return this._light.outerConeAngle;
 		}
-		set falloffMode(arg) {
-				this._setValue('falloffMode', arg, function(newValue, oldValue) {
-						this.light.falloffMode = newValue;
-				});
+		set falloffMode(value) {
+				this._light.falloffMode = value;
 		}
 		get falloffMode() {
-				return this.data.falloffMode;
+				return this._light.falloffMode;
 		}
-		set shadowType(arg) {
-				this._setValue('shadowType', arg, function(newValue, oldValue) {
-						this.light.shadowType = newValue;
-				});
+		set shadowType(value) {
+				this._light.shadowType = value;
 		}
 		get shadowType() {
-				return this.data.shadowType;
+				return this._light.shadowType;
 		}
-		set vsmBlurSize(arg) {
-				this._setValue('vsmBlurSize', arg, function(newValue, oldValue) {
-						this.light.vsmBlurSize = newValue;
-				});
+		set vsmBlurSize(value) {
+				this._light.vsmBlurSize = value;
 		}
 		get vsmBlurSize() {
-				return this.data.vsmBlurSize;
+				return this._light.vsmBlurSize;
 		}
-		set vsmBlurMode(arg) {
-				this._setValue('vsmBlurMode', arg, function(newValue, oldValue) {
-						this.light.vsmBlurMode = newValue;
-				});
+		set vsmBlurMode(value) {
+				this._light.vsmBlurMode = value;
 		}
 		get vsmBlurMode() {
-				return this.data.vsmBlurMode;
+				return this._light.vsmBlurMode;
 		}
-		set vsmBias(arg) {
-				this._setValue('vsmBias', arg, function(newValue, oldValue) {
-						this.light.vsmBias = math.clamp(newValue, 0, 1);
-				});
+		set vsmBias(value) {
+				this._light.vsmBias = math.clamp(value, 0, 1);
 		}
 		get vsmBias() {
-				return this.data.vsmBias;
+				return this._light.vsmBias;
 		}
-		set cookieAsset(arg) {
-				this._setValue('cookieAsset', arg, function(newValue, oldValue) {
-						if (this._cookieAssetId && (newValue instanceof Asset && newValue.id === this._cookieAssetId || newValue === this._cookieAssetId)) {
-								return;
+		set cookieAsset(value) {
+				if (this._cookieAssetId && (value instanceof Asset && value.id === this._cookieAssetId || value === this._cookieAssetId)) {
+						return;
+				}
+				this.onCookieAssetRemove();
+				this._cookieAssetId = null;
+				if (value instanceof Asset) {
+						this._cookieAssetId = value.id;
+						this.onCookieAssetAdd(value);
+				} else if (typeof value === 'number') {
+						this._cookieAssetId = value;
+						const asset = this.system.app.assets.get(value);
+						if (asset) {
+								this.onCookieAssetAdd(asset);
+						} else {
+								this._cookieAssetAdd = true;
+								this.system.app.assets.on(`add:${this._cookieAssetId}`, this.onCookieAssetAdd, this);
 						}
-						this.onCookieAssetRemove();
-						this._cookieAssetId = null;
-						if (newValue instanceof Asset) {
-								this.data.cookieAsset = newValue.id;
-								this._cookieAssetId = newValue.id;
-								this.onCookieAssetAdd(newValue);
-						} else if (typeof newValue === 'number') {
-								this._cookieAssetId = newValue;
-								const asset = this.system.app.assets.get(newValue);
-								if (asset) {
-										this.onCookieAssetAdd(asset);
-								} else {
-										this._cookieAssetAdd = true;
-										this.system.app.assets.on(`add:${this._cookieAssetId}`, this.onCookieAssetAdd, this);
-								}
-						}
-				});
+				}
 		}
 		get cookieAsset() {
-				return this.data.cookieAsset;
+				return this._cookieAssetId;
 		}
-		set cookie(arg) {
-				this._setValue('cookie', arg, function(newValue, oldValue) {
-						this.light.cookie = newValue;
-				});
+		set cookie(value) {
+				this._light.cookie = value;
 		}
 		get cookie() {
-				return this.data.cookie;
+				return this._light.cookie;
 		}
-		set cookieIntensity(arg) {
-				this._setValue('cookieIntensity', arg, function(newValue, oldValue) {
-						this.light.cookieIntensity = math.clamp(newValue, 0, 1);
-				});
+		set cookieIntensity(value) {
+				this._light.cookieIntensity = math.clamp(value, 0, 1);
 		}
 		get cookieIntensity() {
-				return this.data.cookieIntensity;
+				return this._light.cookieIntensity;
 		}
-		set cookieFalloff(arg) {
-				this._setValue('cookieFalloff', arg, function(newValue, oldValue) {
-						this.light.cookieFalloff = newValue;
-				});
+		set cookieFalloff(value) {
+				this._light.cookieFalloff = value;
 		}
 		get cookieFalloff() {
-				return this.data.cookieFalloff;
+				return this._light.cookieFalloff;
 		}
-		set cookieChannel(arg) {
-				this._setValue('cookieChannel', arg, function(newValue, oldValue) {
-						this.light.cookieChannel = newValue;
-				});
+		set cookieChannel(value) {
+				this._light.cookieChannel = value;
 		}
 		get cookieChannel() {
-				return this.data.cookieChannel;
+				return this._light.cookieChannel;
 		}
-		set cookieAngle(arg) {
-				this._setValue('cookieAngle', arg, function(newValue, oldValue) {
-						if (newValue !== 0 || this.cookieScale !== null) {
-								if (!this._cookieMatrix) this._cookieMatrix = new Vec4();
-								let scx = 1;
-								let scy = 1;
-								if (this.cookieScale) {
-										scx = this.cookieScale.x;
-										scy = this.cookieScale.y;
-								}
-								const c = Math.cos(newValue * math.DEG_TO_RAD);
-								const s = Math.sin(newValue * math.DEG_TO_RAD);
-								this._cookieMatrix.set(c / scx, -s / scx, s / scy, c / scy);
-								this.light.cookieTransform = this._cookieMatrix;
-						} else {
-								this.light.cookieTransform = null;
+		set cookieAngle(value) {
+				if (this._cookieAngle === value) return;
+				this._cookieAngle = value;
+				if (value !== 0 || this._cookieScale !== null) {
+						if (!this._cookieMatrix) this._cookieMatrix = new Vec4();
+						let scx = 1;
+						let scy = 1;
+						if (this._cookieScale) {
+								scx = this._cookieScale.x;
+								scy = this._cookieScale.y;
 						}
-				});
+						const c = Math.cos(value * math.DEG_TO_RAD);
+						const s = Math.sin(value * math.DEG_TO_RAD);
+						this._cookieMatrix.set(c / scx, -s / scx, s / scy, c / scy);
+						this._light.cookieTransform = this._cookieMatrix;
+				} else {
+						this._light.cookieTransform = null;
+				}
 		}
 		get cookieAngle() {
-				return this.data.cookieAngle;
+				return this._cookieAngle;
 		}
-		set cookieScale(arg) {
-				this._setValue('cookieScale', arg, function(newValue, oldValue) {
-						if (newValue !== null || this.cookieAngle !== 0) {
-								if (!this._cookieMatrix) this._cookieMatrix = new Vec4();
-								const scx = newValue.x;
-								const scy = newValue.y;
-								const c = Math.cos(this.cookieAngle * math.DEG_TO_RAD);
-								const s = Math.sin(this.cookieAngle * math.DEG_TO_RAD);
-								this._cookieMatrix.set(c / scx, -s / scx, s / scy, c / scy);
-								this.light.cookieTransform = this._cookieMatrix;
-						} else {
-								this.light.cookieTransform = null;
-						}
-				}, true);
+		set cookieScale(value) {
+				this._cookieScale = value;
+				if (value !== null || this._cookieAngle !== 0) {
+						if (!this._cookieMatrix) this._cookieMatrix = new Vec4();
+						const scx = value ? value.x : 1;
+						const scy = value ? value.y : 1;
+						const c = Math.cos(this._cookieAngle * math.DEG_TO_RAD);
+						const s = Math.sin(this._cookieAngle * math.DEG_TO_RAD);
+						this._cookieMatrix.set(c / scx, -s / scx, s / scy, c / scy);
+						this._light.cookieTransform = this._cookieMatrix;
+				} else {
+						this._light.cookieTransform = null;
+				}
 		}
 		get cookieScale() {
-				return this.data.cookieScale;
+				return this._cookieScale;
 		}
-		set cookieOffset(arg) {
-				this._setValue('cookieOffset', arg, function(newValue, oldValue) {
-						this.light.cookieOffset = newValue;
-				}, true);
+		set cookieOffset(value) {
+				this._light.cookieOffset = value;
 		}
 		get cookieOffset() {
-				return this.data.cookieOffset;
+				return this._light.cookieOffset;
 		}
-		set shadowUpdateMode(arg) {
-				this._setValue('shadowUpdateMode', arg, function(newValue, oldValue) {
-						this.light.shadowUpdateMode = newValue;
-				}, true);
+		set shadowUpdateMode(value) {
+				this._light.shadowUpdateMode = value;
 		}
 		get shadowUpdateMode() {
-				return this.data.shadowUpdateMode;
+				return this._light.shadowUpdateMode;
 		}
-		set mask(arg) {
-				this._setValue('mask', arg, function(newValue, oldValue) {
-						this.light.mask = newValue;
-				});
+		set mask(value) {
+				this._light.mask = value;
 		}
 		get mask() {
-				return this.data.mask;
+				return this._light.mask;
 		}
-		set affectDynamic(arg) {
-				this._setValue('affectDynamic', arg, function(newValue, oldValue) {
-						if (newValue) {
-								this.light.mask |= MASK_AFFECT_DYNAMIC;
-						} else {
-								this.light.mask &= ~MASK_AFFECT_DYNAMIC;
-						}
-						this.light.layersDirty();
-				});
+		set affectDynamic(value) {
+				if (this._affectDynamic === value) return;
+				this._affectDynamic = value;
+				if (value) {
+						this._light.mask |= MASK_AFFECT_DYNAMIC;
+				} else {
+						this._light.mask &= ~MASK_AFFECT_DYNAMIC;
+				}
+				this._light.layersDirty();
 		}
 		get affectDynamic() {
-				return this.data.affectDynamic;
+				return this._affectDynamic;
 		}
-		set affectLightmapped(arg) {
-				this._setValue('affectLightmapped', arg, function(newValue, oldValue) {
-						if (newValue) {
-								this.light.mask |= MASK_AFFECT_LIGHTMAPPED;
-								if (this.bake) this.light.mask &= ~MASK_BAKE;
-						} else {
-								this.light.mask &= ~MASK_AFFECT_LIGHTMAPPED;
-								if (this.bake) this.light.mask |= MASK_BAKE;
-						}
-				});
+		set affectLightmapped(value) {
+				if (this._affectLightmapped === value) return;
+				this._affectLightmapped = value;
+				if (value) {
+						this._light.mask |= MASK_AFFECT_LIGHTMAPPED;
+						if (this._bake) this._light.mask &= ~MASK_BAKE;
+				} else {
+						this._light.mask &= ~MASK_AFFECT_LIGHTMAPPED;
+						if (this._bake) this._light.mask |= MASK_BAKE;
+				}
 		}
 		get affectLightmapped() {
-				return this.data.affectLightmapped;
+				return this._affectLightmapped;
 		}
-		set bake(arg) {
-				this._setValue('bake', arg, function(newValue, oldValue) {
-						if (newValue) {
-								this.light.mask |= MASK_BAKE;
-								if (this.affectLightmapped) this.light.mask &= ~MASK_AFFECT_LIGHTMAPPED;
-						} else {
-								this.light.mask &= ~MASK_BAKE;
-								if (this.affectLightmapped) this.light.mask |= MASK_AFFECT_LIGHTMAPPED;
-						}
-						this.light.layersDirty();
-				});
+		set bake(value) {
+				if (this._bake === value) return;
+				this._bake = value;
+				if (value) {
+						this._light.mask |= MASK_BAKE;
+						if (this._affectLightmapped) this._light.mask &= ~MASK_AFFECT_LIGHTMAPPED;
+				} else {
+						this._light.mask &= ~MASK_BAKE;
+						if (this._affectLightmapped) this._light.mask |= MASK_AFFECT_LIGHTMAPPED;
+				}
+				this._light.layersDirty();
 		}
 		get bake() {
-				return this.data.bake;
+				return this._bake;
 		}
-		set bakeDir(arg) {
-				this._setValue('bakeDir', arg, function(newValue, oldValue) {
-						this.light.bakeDir = newValue;
-				});
+		set bakeDir(value) {
+				this._light.bakeDir = value;
 		}
 		get bakeDir() {
-				return this.data.bakeDir;
+				return this._light.bakeDir;
 		}
-		set isStatic(arg) {
-				this._setValue('isStatic', arg, function(newValue, oldValue) {
-						this.light.isStatic = newValue;
-				});
+		set isStatic(value) {
+				this._light.isStatic = value;
 		}
 		get isStatic() {
-				return this.data.isStatic;
+				return this._light.isStatic;
 		}
-		set layers(arg) {
-				this._setValue('layers', arg, function(newValue, oldValue) {
-						for(let i = 0; i < oldValue.length; i++){
-								const layer = this.system.app.scene.layers.getLayerById(oldValue[i]);
-								if (!layer) continue;
-								layer.removeLight(this);
-								this.light.removeLayer(layer);
+		set layers(value) {
+				const oldValue = this._layers;
+				for(let i = 0; i < oldValue.length; i++){
+						const layer = this.system.app.scene.layers.getLayerById(oldValue[i]);
+						if (!layer) continue;
+						layer.removeLight(this);
+						this._light.removeLayer(layer);
+				}
+				this._layers = value;
+				for(let i = 0; i < value.length; i++){
+						const layer = this.system.app.scene.layers.getLayerById(value[i]);
+						if (!layer) continue;
+						if (this.enabled && this.entity.enabled) {
+								layer.addLight(this);
+								this._light.addLayer(layer);
 						}
-						for(let i = 0; i < newValue.length; i++){
-								const layer = this.system.app.scene.layers.getLayerById(newValue[i]);
-								if (!layer) continue;
-								if (this.enabled && this.entity.enabled) {
-										layer.addLight(this);
-										this.light.addLayer(layer);
-								}
-						}
-				});
+				}
 		}
 		get layers() {
-				return this.data.layers;
+				return this._layers;
 		}
 		set shadowUpdateOverrides(values) {
-				this.light.shadowUpdateOverrides = values;
+				this._light.shadowUpdateOverrides = values;
 		}
 		get shadowUpdateOverrides() {
-				return this.light.shadowUpdateOverrides;
+				return this._light.shadowUpdateOverrides;
 		}
 		set shadowSamples(value) {
-				this.light.shadowSamples = value;
+				this._light.shadowSamples = value;
 		}
 		get shadowSamples() {
-				return this.light.shadowSamples;
+				return this._light.shadowSamples;
 		}
 		set shadowBlockerSamples(value) {
-				this.light.shadowBlockerSamples = value;
+				this._light.shadowBlockerSamples = value;
 		}
 		get shadowBlockerSamples() {
-				return this.light.shadowBlockerSamples;
+				return this._light.shadowBlockerSamples;
 		}
 		set penumbraSize(value) {
-				this.light.penumbraSize = value;
+				this._light.penumbraSize = value;
 		}
 		get penumbraSize() {
-				return this.light.penumbraSize;
+				return this._light.penumbraSize;
 		}
 		set penumbraFalloff(value) {
-				this.light.penumbraFalloff = value;
+				this._light.penumbraFalloff = value;
 		}
 		get penumbraFalloff() {
-				return this.light.penumbraFalloff;
-		}
-		_setValue(name, value, setFunc, skipEqualsCheck) {
-				const data = this.data;
-				const oldValue = data[name];
-				if (!skipEqualsCheck && oldValue === value) return;
-				data[name] = value;
-				if (setFunc) setFunc.call(this, value, oldValue);
+				return this._light.penumbraFalloff;
 		}
 		addLightToLayers() {
-				for(let i = 0; i < this.layers.length; i++){
-						const layer = this.system.app.scene.layers.getLayerById(this.layers[i]);
+				for(let i = 0; i < this._layers.length; i++){
+						const layer = this.system.app.scene.layers.getLayerById(this._layers[i]);
 						if (layer) {
 								layer.addLight(this);
-								this.light.addLayer(layer);
+								this._light.addLayer(layer);
 						}
 				}
 		}
 		removeLightFromLayers() {
-				for(let i = 0; i < this.layers.length; i++){
-						const layer = this.system.app.scene.layers.getLayerById(this.layers[i]);
+				for(let i = 0; i < this._layers.length; i++){
+						const layer = this.system.app.scene.layers.getLayerById(this._layers[i]);
 						if (layer) {
 								layer.removeLight(this);
-								this.light.removeLayer(layer);
+								this._light.removeLayer(layer);
 						}
 				}
 		}
@@ -51084,22 +51816,22 @@ class LightComponent extends Component {
 				newComp.on('remove', this.onLayerRemoved, this);
 		}
 		onLayerAdded(layer) {
-				const index = this.layers.indexOf(layer.id);
+				const index = this._layers.indexOf(layer.id);
 				if (index >= 0 && this.enabled && this.entity.enabled) {
 						layer.addLight(this);
-						this.light.addLayer(layer);
+						this._light.addLayer(layer);
 				}
 		}
 		onLayerRemoved(layer) {
-				const index = this.layers.indexOf(layer.id);
+				const index = this._layers.indexOf(layer.id);
 				if (index >= 0) {
 						layer.removeLight(this);
-						this.light.removeLayer(layer);
+						this._light.removeLayer(layer);
 				}
 		}
 		refreshProperties() {
-				for(let i = 0; i < properties.length; i++){
-						const name = properties[i];
+				for(let i = 0; i < _properties$1.length; i++){
+						const name = _properties$1[i];
 						this[name] = this[name];
 				}
 				if (this.enabled && this.entity.enabled) {
@@ -51120,7 +51852,7 @@ class LightComponent extends Component {
 		onCookieAssetAdd(asset) {
 				if (this._cookieAssetId !== asset.id) return;
 				this._cookieAsset = asset;
-				if (this.light.enabled) {
+				if (this._light.enabled) {
 						this.onCookieAssetSet();
 				}
 				this._cookieAsset.on('load', this.onCookieAssetLoad, this);
@@ -51150,10 +51882,13 @@ class LightComponent extends Component {
 		onEnable() {
 				const scene = this.system.app.scene;
 				const layers = scene.layers;
-				this.light.enabled = true;
+				this._light.enabled = true;
+				this._evtLayersChanged?.off();
 				this._evtLayersChanged = scene.on('set:layers', this.onLayersChanged, this);
 				if (layers) {
+						this._evtLayerAdded?.off();
 						this._evtLayerAdded = layers.on('add', this.onLayerAdded, this);
+						this._evtLayerRemoved?.off();
 						this._evtLayerRemoved = layers.on('remove', this.onLayerRemoved, this);
 				}
 				if (this.enabled && this.entity.enabled) {
@@ -51166,7 +51901,7 @@ class LightComponent extends Component {
 		onDisable() {
 				const scene = this.system.app.scene;
 				const layers = scene.layers;
-				this.light.enabled = false;
+				this._light.enabled = false;
 				this._evtLayersChanged?.off();
 				this._evtLayersChanged = null;
 				if (layers) {
@@ -51179,23 +51914,33 @@ class LightComponent extends Component {
 		}
 		onRemove() {
 				this.onDisable();
-				this.light.destroy();
+				this._light.destroy();
 				this.cookieAsset = null;
 		}
-		constructor(...args){
-				super(...args), this._evtLayersChanged = null, this._evtLayerAdded = null, this._evtLayerRemoved = null, this._cookieAsset = null, this._cookieAssetId = null, this._cookieAssetAdd = false, this._cookieMatrix = null;
+		constructor(system, entity){
+				super(system, entity), this._evtLayersChanged = null, this._evtLayerAdded = null, this._evtLayerRemoved = null, this._cookieAsset = null, this._cookieAssetId = null, this._cookieAssetAdd = false, this._cookieMatrix = null, this._shadowBias = 0.05, this._cookieAngle = 0, this._cookieScale = null, this._castShadows = false, this._affectSpecularity = true, this._affectDynamic = true, this._affectLightmapped = false, this._bake = false, this._layers = [
+						LAYERID_WORLD
+				], this._type = 'directional';
+				this._light = new Light(system.app.graphicsDevice, system.app.scene.clusteredLightingEnabled);
+				this._light._node = entity;
+				this._light.setColor(1, 1, 1);
 		}
 }
 
+class LightComponentData {
+		constructor(){
+				this.enabled = true;
+		}
+}
+
+const _schema$1 = [
+		'enabled'
+];
 class LightComponentSystem extends ComponentSystem {
 		initializeComponentData(component, _data) {
 				const data = {
 						..._data
 				};
-				if (!data.type) {
-						data.type = component.data.type;
-				}
-				component.data.type = data.type;
 				if (data.layers && Array.isArray(data.layers)) {
 						data.layers = data.layers.slice(0);
 				}
@@ -51208,52 +51953,49 @@ class LightComponentSystem extends ComponentSystem {
 				if (data.cookieScale && data.cookieScale instanceof Array) {
 						data.cookieScale = new Vec2(data.cookieScale[0], data.cookieScale[1]);
 				}
-				if (data.enable) {
+				if (data.hasOwnProperty('enable')) {
 						console.warn('WARNING: enable: Property is deprecated. Set enabled property instead.');
 						data.enabled = data.enable;
 				}
-				if (!data.shape) {
-						data.shape = LIGHTSHAPE_PUNCTUAL;
+				for(let i = 0; i < _properties$1.length; i++){
+						const property = _properties$1[i];
+						if (data.hasOwnProperty(property)) {
+								component[property] = data[property];
+						}
 				}
-				const light = new Light(this.app.graphicsDevice, this.app.scene.clusteredLightingEnabled);
-				light.type = lightTypes[data.type];
-				light._node = component.entity;
-				component.data.light = light;
-				super.initializeComponentData(component, data, properties);
+				super.initializeComponentData(component, data, [
+						'enabled'
+				]);
 		}
 		_onRemoveComponent(entity, component) {
 				component.onRemove();
 		}
 		cloneComponent(entity, clone) {
-				const light = entity.light;
-				const data = [];
-				let name;
-				for(let i = 0; i < properties.length; i++){
-						name = properties[i];
-						if (name === 'light') {
-								continue;
-						}
-						if (light[name] && light[name].clone) {
-								data[name] = light[name].clone();
+				const c = entity.light;
+				const data = {
+						enabled: c.enabled
+				};
+				for(let i = 0; i < _properties$1.length; i++){
+						const name = _properties$1[i];
+						const value = c[name];
+						if (value && value.clone) {
+								data[name] = value.clone();
 						} else {
-								data[name] = light[name];
+								data[name] = value;
 						}
 				}
 				return this.addComponent(clone, data);
-		}
-		changeType(component, oldValue, newValue) {
-				if (oldValue !== newValue) {
-						component.light.type = lightTypes[newValue];
-				}
 		}
 		constructor(app){
 				super(app);
 				this.id = 'light';
 				this.ComponentType = LightComponent;
 				this.DataType = LightComponentData;
+				this.schema = _schema$1;
 				this.on('beforeremove', this._onRemoveComponent, this);
 		}
 }
+Component._buildAccessors(LightComponent.prototype, _schema$1);
 
 const components = [
 		'x',
@@ -52331,8 +53073,8 @@ class GSplatInfo {
 				} else {
 						this.numBoundsEntries = 1;
 						this.intervalAllocIds.push(this.allocId);
-						const totalCenters = resource.centers?.length / 3;
-						if (totalCenters && this.activeSplats < totalCenters) {
+						const totalCapacity = resource.maxSplats;
+						if (totalCapacity && this.activeSplats < totalCapacity) {
 								this.intervals[0] = 0;
 								this.intervals[1] = this.activeSplats;
 						}
@@ -52411,11 +53153,6 @@ class GSplatInfo {
 				const renderDirty = this._consumeRenderDirty ? this._consumeRenderDirty() : false;
 				return worldMatrixChanged || renderDirty;
 		}
-		resetColorAccumulators(colorUpdateAngle, colorUpdateDistance) {
-				const randomFactor = Math.random();
-				this.colorAccumulatedRotation = randomFactor * colorUpdateAngle;
-				this.colorAccumulatedTranslation = randomFactor * colorUpdateDistance;
-		}
 		writeBoundsSpheres(data, offset) {
 				if (this.octreeNodes) {
 						for(let i = 0; i < this.octreeNodes.length; i++){
@@ -52452,7 +53189,6 @@ class GSplatInfo {
 				this.boundsBaseIndex = 0;
 				this.octreeNodes = null;
 				this.nodeInfos = null;
-				this.colorAccumulatedRotation = 0;
 				this.colorAccumulatedTranslation = 0;
 				this.parameters = null;
 				this.getWorkBufferModifier = null;
@@ -52949,7 +53685,82 @@ class GSplatUnifiedSorter extends EventHandler {
 		}
 }
 
+var gsplatOutputVS$1 = `
+#include "tonemappingPS"
+#include "decodePS"
+#include "gammaPS"
+#include "fogPS"
+#if FOG != NONE && !defined(GSPLAT_NO_FOG)
+	#define GSPLAT_FOG
+#endif
+fn prepareOutputFromGamma(gammaColor: vec3f, depth: f32) -> vec3f {
+	var color = gammaColor;
+	#if TONEMAP != NONE || GAMMA == NONE || defined(GSPLAT_FOG)
+		color = decodeGamma3(color);
+	#endif
+	#ifdef GSPLAT_FOG
+		color = addFog(color, depth);
+	#endif
+	#if TONEMAP != NONE
+		color = toneMap(color);
+	#endif
+	#if TONEMAP != NONE || (GAMMA != NONE && defined(GSPLAT_FOG))
+		color = gammaCorrectOutput(color);
+	#endif
+	return color;
+}
+`;
+
 class GSplatRenderer {
+		destroy() {}
+		setRenderMode(renderMode) {
+				this.renderMode = renderMode;
+		}
+		get material() {
+				return null;
+		}
+		setDataSource(source) {
+				this.workBuffer = source;
+				this.onWorkBufferFormatChanged();
+		}
+		onWorkBufferFormatChanged() {}
+		update(count, textureSize) {}
+		setGpuSortedRendering(drawSlot, sortedIds, numSplatsBuffer, textureSize) {}
+		setCpuSortedRendering() {}
+		setOrderData() {}
+		frameUpdate(params, exposure, fogParams) {}
+		updateOverdrawMode(params) {}
+		_createTonemapIncludes(cincludes) {
+				cincludes.set('gsplatOutputVS', gsplatOutputVS$1);
+				const chunkNames = [
+						'tonemappingPS',
+						'tonemappingNonePS',
+						'tonemappingLinearPS',
+						'tonemappingFilmicPS',
+						'tonemappingHejlPS',
+						'tonemappingAcesPS',
+						'tonemappingAces2PS',
+						'tonemappingNeutralPS',
+						'decodePS',
+						'gammaPS'
+				];
+				for (const name of chunkNames){
+						cincludes.set(name, shaderChunksWGSL[name]);
+				}
+		}
+		constructor(device, node, cameraNode, layer, workBuffer){
+				this._workBufferFormatVersion = -1;
+				this.fisheyeProj = new FisheyeProjection();
+				this.device = device;
+				this.node = node;
+				this.cameraNode = cameraNode;
+				this.layer = layer;
+				this.workBuffer = workBuffer;
+				this._workBufferFormatVersion = workBuffer?.format.extraStreamsVersion ?? -1;
+		}
+}
+
+class GSplatQuadRenderer extends GSplatRenderer {
 		setRenderMode(renderMode) {
 				const oldRenderMode = this.renderMode ?? 0;
 				const wasForward = (oldRenderMode & GSPLAT_FORWARD) !== 0;
@@ -52977,7 +53788,7 @@ class GSplatRenderer {
 								this.meshInstance
 						]);
 				}
-				this.renderMode = renderMode;
+				super.setRenderMode(renderMode);
 		}
 		destroy() {
 				if (this.renderMode) {
@@ -52994,14 +53805,19 @@ class GSplatRenderer {
 				}
 				this._material.destroy();
 				this.meshInstance.destroy();
+				super.destroy();
 		}
 		get material() {
 				return this._material;
+		}
+		onWorkBufferFormatChanged() {
+				this.configureMaterial();
 		}
 		configureMaterial() {
 				const { workBuffer } = this;
 				this._injectFormatChunks();
 				this._material.setDefine('SH_BANDS', '0');
+				this._material.setDefine('GSPLAT_SEPARATE_OPACITY', '');
 				const colorStream = workBuffer.format.getStream('dataColor');
 				if (colorStream && colorStream.format !== PIXELFORMAT_RGBA16U) {
 						this._material.setDefine('GSPLAT_COLOR_FLOAT', '');
@@ -53010,7 +53826,6 @@ class GSplatRenderer {
 				this._bindWorkBufferTextures();
 				this._material.setParameter('numSplats', 0);
 				this.setOrderData();
-				this._material.setParameter('alphaClip', 0.3);
 				this._material.setDefine(`DITHER_${'NONE'}`, '');
 				this._material.cull = CULLFACE_NONE;
 				this._material.blendType = BLEND_PREMULTIPLIED;
@@ -53038,26 +53853,28 @@ class GSplatRenderer {
 				this._material.setParameter('splatTextureSize', textureSize);
 				this.meshInstance.visible = count > 0;
 		}
-		updateIndirect(textureSize) {
-				this._material.setParameter('splatTextureSize', textureSize);
-				this.meshInstance.visible = true;
-		}
-		setIndirectDraw(drawSlot, compactedSplatIds, numSplatsBuffer) {
+		setGpuSortedRendering(drawSlot, sortedIds, numSplatsBuffer, textureSize) {
 				this.meshInstance.setIndirect(null, drawSlot, 1);
-				this._material.setParameter('compactedSplatIds', compactedSplatIds);
+				this._material.setParameter('compactedSplatIds', sortedIds);
 				this._material.setParameter('numSplatsStorage', numSplatsBuffer);
 				if (!this._material.getDefine('GSPLAT_INDIRECT_DRAW')) {
 						this._material.setDefine('GSPLAT_INDIRECT_DRAW', true);
 						this._material.update();
 				}
+				this._material.setParameter('splatTextureSize', textureSize);
+				this.meshInstance.visible = true;
+				if (this.meshInstance.instancingCount <= 0) {
+						this.meshInstance.instancingCount = 1;
+				}
 		}
-		disableIndirectDraw() {
+		setCpuSortedRendering() {
 				this.meshInstance.setIndirect(null, -1);
 				if (this._material.getDefine('GSPLAT_INDIRECT_DRAW')) {
 						this._material.setDefine('GSPLAT_INDIRECT_DRAW', false);
 						this._material.update();
 				}
 				this.setOrderData();
+				this.meshInstance.visible = false;
 		}
 		setOrderData() {
 				if (this.device.isWebGPU) {
@@ -53069,6 +53886,27 @@ class GSplatRenderer {
 		frameUpdate(params) {
 				if (params.colorRamp) {
 						this._material.setParameter('colorRampIntensity', params.colorRampIntensity);
+				}
+				const cam = this.cameraNode.camera;
+				this.fisheyeProj.update(params.fisheye, cam.fov, cam.projectionMatrix);
+				const fisheyeEnabled = this.fisheyeProj.enabled;
+				if (fisheyeEnabled !== this._lastFisheyeEnabled) {
+						this._lastFisheyeEnabled = fisheyeEnabled;
+						this._material.setDefine('GSPLAT_FISHEYE', fisheyeEnabled);
+						this._material.update();
+				}
+				if (fisheyeEnabled) {
+						const fp = this.fisheyeProj;
+						this._material.setParameter('fisheye_k', fp.k);
+						this._material.setParameter('fisheye_inv_k', fp.invK);
+						this._material.setParameter('fisheye_projMat00', fp.projMat00);
+						this._material.setParameter('fisheye_projMat11', fp.projMat11);
+				}
+				const noFog = !params.useFog;
+				if (noFog !== this._lastNoFog) {
+						this._lastNoFog = noFog;
+						this._material.setDefine('GSPLAT_NO_FOG', noFog);
+						this._material.update();
 				}
 				this._syncWithWorkBufferFormat();
 				if (this.forceCopyMaterial || params.material.dirty) {
@@ -53133,23 +53971,11 @@ class GSplatRenderer {
 						this._material.update();
 				}
 		}
-		setMaxNumSplats(numSplats) {
-				const roundedNumSplats = math.roundUp(numSplats, GSplatResourceBase.instanceSize);
-				if (this.instanceIndicesCount < roundedNumSplats) {
-						this.instanceIndicesCount = roundedNumSplats;
-						this.instanceIndices?.destroy();
-						this.instanceIndices = GSplatResourceBase.createInstanceIndices(this.device, numSplats);
-						this.meshInstance.setInstancing(this.instanceIndices, true);
-						this._material.setParameter('splatTextureSize', this.workBuffer.textureSize);
-				}
-		}
 		createMeshInstance() {
 				const mesh = GSplatResourceBase.createMesh(this.device);
-				const textureSize = this.workBuffer.textureSize;
-				const instanceIndices = GSplatResourceBase.createInstanceIndices(this.device, textureSize * textureSize);
 				const meshInstance = new MeshInstance(mesh, this._material);
 				meshInstance.node = this.node;
-				meshInstance.setInstancing(instanceIndices, true);
+				meshInstance.setInstancing(true, true);
 				meshInstance.instancingCount = 0;
 				const thisCamera = this.cameraNode.camera;
 				meshInstance.isVisibleFunc = (camera)=>{
@@ -53165,18 +53991,7 @@ class GSplatRenderer {
 				return meshInstance;
 		}
 		constructor(device, node, cameraNode, layer, workBuffer){
-				this.instanceIndices = null;
-				this.instanceIndicesCount = 0;
-				this.originalBlendType = BLEND_ADDITIVE;
-				this._internalDefines = new Set();
-				this.forceCopyMaterial = true;
-				this._workBufferFormatVersion = -1;
-				this.device = device;
-				this.node = node;
-				this.cameraNode = cameraNode;
-				this.layer = layer;
-				this.workBuffer = workBuffer;
-				this._workBufferFormatVersion = workBuffer.format.extraStreamsVersion;
+				super(device, node, cameraNode, layer, workBuffer), this.originalBlendType = BLEND_ADDITIVE, this._internalDefines = new Set(), this.forceCopyMaterial = true, this._lastFisheyeEnabled = false;
 				this._material = new ShaderMaterial({
 						uniqueName: 'UnifiedSplatMaterial',
 						vertexGLSL: '#include "gsplatVS"',
@@ -53184,18 +53999,3304 @@ class GSplatRenderer {
 						vertexWGSL: '#include "gsplatVS"',
 						fragmentWGSL: '#include "gsplatPS"',
 						attributes: {
-								vertex_position: SEMANTIC_POSITION,
-								vertex_id_attrib: SEMANTIC_ATTR13
+								vertex_position: SEMANTIC_POSITION
 						}
 				});
+				this._material.setDefine('{GSPLAT_INSTANCE_SIZE}', GSplatResourceBase.instanceSize);
 				this.configureMaterial();
 				this._material.defines.forEach((value, key)=>{
 						this._internalDefines.add(key);
 				});
+				this._internalDefines.add('{GSPLAT_INSTANCE_SIZE}');
 				this._internalDefines.add('GSPLAT_UNIFIED_ID');
 				this._internalDefines.add('PICK_CUSTOM_ID');
 				this._internalDefines.add('GSPLAT_INDIRECT_DRAW');
+				this._internalDefines.add('GSPLAT_SEPARATE_OPACITY');
+				this._internalDefines.add('GSPLAT_FISHEYE');
 				this.meshInstance = this.createMeshInstance();
+		}
+}
+
+const CACHE_STRIDE$1 = 8;
+
+const _invProjMat = new Mat4();
+const _shaderProjMat$2 = new Mat4();
+class GSplatHybridRenderer extends GSplatRenderer {
+		setRenderMode(renderMode) {
+				const oldRenderMode = this.renderMode ?? 0;
+				const wasForward = (oldRenderMode & GSPLAT_FORWARD) !== 0;
+				const isForward = (renderMode & GSPLAT_FORWARD) !== 0;
+				if (wasForward && !isForward) {
+						this.layer.removeMeshInstances([
+								this.meshInstance
+						], true);
+				}
+				if (!wasForward && isForward) {
+						this.layer.addMeshInstances([
+								this.meshInstance
+						], true);
+				}
+				super.setRenderMode(renderMode);
+		}
+		destroy() {
+				if (this.renderMode && this.renderMode & GSPLAT_FORWARD) {
+						this.layer.removeMeshInstances([
+								this.meshInstance
+						], true);
+				}
+				this._material.destroy();
+				this._pickMaterial?.destroy();
+				this.meshInstance.destroy();
+				this._pickMeshInstance?.destroy();
+				super.destroy();
+		}
+		get material() {
+				return this._material;
+		}
+		onWorkBufferFormatChanged() {
+				this.configureMaterial();
+		}
+		configureMaterial() {
+				this._material.setDefine('SH_BANDS', '0');
+				this._material.setDefine('GSPLAT_INDIRECT_DRAW', true);
+				this._updateIdDefines(this._material);
+				this._material.setDefine(`DITHER_${'NONE'}`, '');
+				this._material.cull = CULLFACE_NONE;
+				this._material.blendType = BLEND_PREMULTIPLIED;
+				this._material.depthWrite = false;
+				this._material.update();
+		}
+		update(count, textureSize) {
+				if (this.meshInstance.instancingCount <= 0) {
+						this.meshInstance.instancingCount = 1;
+				}
+				this.meshInstance.visible = count > 0;
+		}
+		setHybridSortedRendering(drawSlot, sortedIndices, projCache, numSplatsBuffer) {
+				this.meshInstance.setIndirect(null, drawSlot, 1);
+				this._material.setParameter('sortedIndices', sortedIndices);
+				this._material.setParameter('projCache', projCache);
+				this._material.setParameter('numSplatsStorage', numSplatsBuffer);
+				this._computeClipToViewZ(this.cameraNode, this._clipToViewZ);
+				this._material.setParameter('clipToViewZ', this._clipToViewZ);
+				this.meshInstance.visible = true;
+				if (this.meshInstance.instancingCount <= 0) {
+						this.meshInstance.instancingCount = 1;
+				}
+		}
+		prepareForPicking(drawSlot, sortedIndices, projCache, numSplatsBuffer, alphaClip, alphaClipForward, cameraNode) {
+				if (!this._pickMaterial) {
+						this._pickMaterial = new ShaderMaterial({
+								uniqueName: 'UnifiedSplatHybridPickMaterial',
+								vertexWGSL: '#include "gsplatHybridVS"',
+								fragmentWGSL: '#include "gsplatPS"',
+								attributes: {
+										vertex_position: SEMANTIC_POSITION
+								}
+						});
+						this._pickMaterial.setDefine('{GSPLAT_INSTANCE_SIZE}', GSplatResourceBase.instanceSize);
+						this._pickMaterial.setDefine('{CACHE_STRIDE}', CACHE_STRIDE$1);
+						this._pickMaterial.setDefine('SH_BANDS', '0');
+						this._pickMaterial.setDefine('GSPLAT_INDIRECT_DRAW', true);
+						this._pickMaterial.setDefine('DITHER_NONE', '');
+						this._updateIdDefines(this._pickMaterial);
+						this._pickMaterial.cull = CULLFACE_NONE;
+						this._pickMaterial.blendType = BLEND_NONE;
+						this._pickMaterial.depthWrite = false;
+						this._pickMaterial.update();
+						const mesh = GSplatResourceBase.createMesh(this.device);
+						this._pickMeshInstance = new MeshInstance(mesh, this._pickMaterial);
+						this._pickMeshInstance.node = this.node;
+						this._pickMeshInstance.setInstancing(true, true);
+						this._pickMeshInstance.instancingCount = 1;
+				} else {
+						if (this._updateIdDefines(this._pickMaterial)) {
+								this._pickMaterial.update();
+						}
+				}
+				const pickMaterial = this._pickMaterial;
+				const pickMeshInstance = this._pickMeshInstance;
+				pickMeshInstance.setIndirect(null, drawSlot, 1);
+				pickMaterial.setParameter('sortedIndices', sortedIndices);
+				pickMaterial.setParameter('projCache', projCache);
+				pickMaterial.setParameter('numSplatsStorage', numSplatsBuffer);
+				pickMaterial.setParameter('alphaClip', alphaClip);
+				pickMaterial.setParameter('alphaClipForward', alphaClipForward);
+				this._clipToViewZPick ?? (this._clipToViewZPick = new Float32Array(4));
+				this._computeClipToViewZ(cameraNode, this._clipToViewZPick);
+				pickMaterial.setParameter('clipToViewZ', this._clipToViewZPick);
+				return pickMeshInstance;
+		}
+		_computeClipToViewZ(cameraNode, dst) {
+				const camComp = cameraNode.camera;
+				const cam = camComp.camera;
+				if (this.fisheyeProj.enabled) {
+						const near = cam.nearClip;
+						const far = cam.farClip;
+						dst[0] = 0;
+						dst[1] = 0;
+						dst[2] = far - near;
+						dst[3] = near;
+						return;
+				}
+				const flipY = !!camComp.renderTarget?.flipY;
+				_invProjMat.copy(Camera$1.applyShaderProjectionTransform(cam.projectionMatrix, _shaderProjMat$2, flipY, this.device.isWebGPU)).invert();
+				const d = _invProjMat.data;
+				dst[0] = -d[2];
+				dst[1] = -d[6];
+				dst[2] = -d[10];
+				dst[3] = -d[14];
+		}
+		setCpuSortedRendering() {
+				this.meshInstance.setIndirect(null, -1);
+				this.meshInstance.visible = false;
+		}
+		setOrderData() {}
+		frameUpdate(params) {
+				this._material.setParameter('alphaClip', params.alphaClip);
+				this._material.setParameter('alphaClipForward', params.alphaClipForward);
+				this._pickMaterial?.setParameter('alphaClip', params.alphaClip);
+				this._pickMaterial?.setParameter('alphaClipForward', params.alphaClipForward);
+				if (params.colorRamp) {
+						this._material.setParameter('colorRampIntensity', params.colorRampIntensity);
+				}
+				const noFog = !params.useFog;
+				if (noFog !== this._lastNoFog) {
+						this._lastNoFog = noFog;
+						this._material.setDefine('GSPLAT_NO_FOG', noFog);
+						this._material.update();
+				}
+		}
+		_updateIdDefines(material) {
+				const hasPcId = !!this.workBuffer.format.getStream('pcId');
+				const changed = material.getDefine('GSPLAT_UNIFIED_ID') !== hasPcId || material.getDefine('PICK_CUSTOM_ID') !== hasPcId;
+				material.setDefine('GSPLAT_UNIFIED_ID', hasPcId);
+				material.setDefine('PICK_CUSTOM_ID', hasPcId);
+				return changed;
+		}
+		updateOverdrawMode(params) {
+				const overdrawEnabled = !!params.colorRamp;
+				const wasOverdrawEnabled = this._material.getDefine('GSPLAT_OVERDRAW');
+				if (overdrawEnabled) {
+						this._material.setParameter('colorRamp', params.colorRamp);
+						this._material.setParameter('colorRampIntensity', params.colorRampIntensity);
+				}
+				if (overdrawEnabled !== wasOverdrawEnabled) {
+						this._material.setDefine('GSPLAT_OVERDRAW', overdrawEnabled);
+						if (overdrawEnabled) {
+								this.originalBlendType = this._material.blendType;
+								this._material.blendType = BLEND_ADDITIVE;
+						} else {
+								this._material.blendType = this.originalBlendType;
+						}
+						this._material.update();
+				}
+		}
+		createMeshInstance() {
+				const mesh = GSplatResourceBase.createMesh(this.device);
+				const meshInstance = new MeshInstance(mesh, this._material);
+				meshInstance.node = this.node;
+				meshInstance.setInstancing(true, true);
+				meshInstance.instancingCount = 0;
+				meshInstance.pick = false;
+				const thisCamera = this.cameraNode.camera;
+				meshInstance.isVisibleFunc = (camera)=>{
+						const renderMode = this.renderMode ?? 0;
+						if (thisCamera.camera === camera && renderMode & GSPLAT_FORWARD) {
+								return true;
+						}
+						if (camera.node?.name === SHADOWCAMERA_NAME) {
+								return false;
+						}
+						return false;
+				};
+				return meshInstance;
+		}
+		constructor(device, node, cameraNode, layer, workBuffer){
+				super(device, node, cameraNode, layer, workBuffer), this._pickMaterial = null, this._pickMeshInstance = null, this._clipToViewZ = new Float32Array(4), this._clipToViewZPick = null, this.originalBlendType = BLEND_ADDITIVE, this._internalDefines = new Set(), this.forceCopyMaterial = true;
+				this._material = new ShaderMaterial({
+						uniqueName: 'UnifiedSplatHybridMaterial',
+						vertexWGSL: '#include "gsplatHybridVS"',
+						fragmentWGSL: '#include "gsplatPS"',
+						attributes: {
+								vertex_position: SEMANTIC_POSITION
+						}
+				});
+				this._material.setDefine('{GSPLAT_INSTANCE_SIZE}', GSplatResourceBase.instanceSize);
+				this._material.setDefine('{CACHE_STRIDE}', CACHE_STRIDE$1);
+				this.configureMaterial();
+				this._material.defines.forEach((value, key)=>{
+						this._internalDefines.add(key);
+				});
+				this._internalDefines.add('{GSPLAT_INSTANCE_SIZE}');
+				this._internalDefines.add('{CACHE_STRIDE}');
+				this._internalDefines.add('GSPLAT_UNIFIED_ID');
+				this._internalDefines.add('PICK_CUSTOM_ID');
+				this._internalDefines.add('GSPLAT_OVERDRAW');
+				this._internalDefines.add('GSPLAT_NO_FOG');
+				this.meshInstance = this.createMeshInstance();
+		}
+}
+
+class FramePassGSplatComputeLocal extends FramePass {
+		frameUpdate() {
+				const renderer = this.renderer;
+				const camera = renderer.cameraNode.camera;
+				const rt = camera.renderTarget;
+				const rtWidth = rt ? rt.width : this.device.width;
+				const rtHeight = rt ? rt.height : this.device.height;
+				const rect = camera.rect;
+				const width = Math.floor(rtWidth * rect.z);
+				const height = Math.floor(rtHeight * rect.w);
+				renderer.resizeOutputTexture(width, height);
+		}
+		execute() {
+				this.renderer.dispatch();
+		}
+		constructor(renderer){
+				super(renderer.device);
+				this.renderer = renderer;
+				this.name = 'FramePassGSplatComputeLocal';
+		}
+}
+
+const computeGsplatLocalDispatchPrepSource = `
+@group(0) @binding(0) var<storage, read> sortElementCount: array<u32>;
+@group(0) @binding(1) var<storage, read_write> dispatchArgs: array<u32>;
+@compute @workgroup_size(1)
+fn main() {
+	let count = sortElementCount[0];
+	let maxDim = {MAX_DIM}u;
+	let countWg = (count + {SPLATS_PER_WG_MINUS_1}u) / {SPLATS_PER_WG}u;
+	if (countWg <= maxDim) {
+		dispatchArgs[0] = countWg;
+		dispatchArgs[1] = 1u;
+	} else {
+		let y = (countWg + maxDim - 1u) / maxDim;
+		let x = (countWg + y - 1u) / y;
+		dispatchArgs[0] = x;
+		dispatchArgs[1] = y;
+	}
+	dispatchArgs[2] = 1u;
+	let placeWg = (count + 255u) / 256u;
+	if (placeWg <= maxDim) {
+		dispatchArgs[3] = placeWg;
+		dispatchArgs[4] = 1u;
+	} else {
+		let y = (placeWg + maxDim - 1u) / maxDim;
+		let x = (placeWg + y - 1u) / y;
+		dispatchArgs[3] = x;
+		dispatchArgs[4] = y;
+	}
+	dispatchArgs[5] = 1u;
+}
+`;
+
+const computeGsplatLocalDispatchPrepLargeSource = `
+@group(0) @binding(0) var<storage, read> countersBuffer: array<u32>;
+@group(0) @binding(1) var<storage, read_write> dispatchArgs: array<u32>;
+@group(0) @binding(2) var<storage, read> largeSplatIds: array<u32>;
+@compute @workgroup_size(1)
+fn main() {
+	let count = min(countersBuffer[1], arrayLength(&largeSplatIds));
+	let maxDim = {MAX_DIM}u;
+	if (count <= maxDim) {
+		dispatchArgs[0] = count;
+		dispatchArgs[1] = 1u;
+	} else {
+		let y = (count + maxDim - 1u) / maxDim;
+		let x = (count + y - 1u) / y;
+		dispatchArgs[0] = x;
+		dispatchArgs[1] = y;
+	}
+	dispatchArgs[2] = 1u;
+}
+`;
+
+const computeGsplatLocalTileCountSource = `
+#include "gsplatCommonCS"
+#include "gsplatTileIntersectCS"
+const MAX_TILE_ENTRIES: u32 = 0xFFFFu;
+const BITMASK_W: u32 = 8u;
+const BITMASK_H: u32 = 4u;
+const LARGE_AABB_THRESHOLD: u32 = 64u;
+@group(0) @binding(0) var<storage, read> compactedSplatIds: array<u32>;
+@group(0) @binding(1) var<storage, read> sortElementCount: array<u32>;
+@group(0) @binding(2) var<storage, read_write> projCache: array<u32>;
+@group(0) @binding(3) var<storage, read_write> tileSplatCounts: array<atomic<u32>>;
+struct Uniforms {
+	splatTextureSize: u32,
+	numTilesX: u32,
+	numTilesY: u32,
+	viewProj: mat4x4f,
+	viewMatrix: mat4x4f,
+	focal: f32,
+	viewportWidth: f32,
+	viewportHeight: f32,
+	nearClip: f32,
+	farClip: f32,
+	minPixelSize: f32,
+	isOrtho: u32,
+	exposure: f32,
+	alphaClip: f32,
+	minContribution: f32,
+	#ifdef GSPLAT_FISHEYE
+		fisheye_k: f32,
+		fisheye_inv_k: f32,
+		fisheye_projMat00: f32,
+		fisheye_projMat11: f32,
+	#endif
+}
+@group(0) @binding(4) var<uniform> uniforms: Uniforms;
+@group(0) @binding(5) var<storage, read_write> pairBuffer: array<u32>;
+@group(0) @binding(6) var<storage, read_write> countersBuffer: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> splatPairStart: array<u32>;
+@group(0) @binding(8) var<storage, read_write> splatPairCount: array<u32>;
+@group(0) @binding(9) var<storage, read_write> largeSplatIds: array<u32>;
+@group(0) @binding(10) var<storage, read_write> depthBuffer: array<u32>;
+#include "gsplatComputeSplatCS"
+#include "gsplatFormatDeclCS"
+#include "gsplatFormatReadCS"
+#include "gsplatProjectCommonCS"
+@compute @workgroup_size(256)
+fn main(
+	@builtin(global_invocation_id) gid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u
+) {
+	let threadIdx = gid.y * (numWorkgroups.x * 256u) + gid.x;
+	let numVisible = sortElementCount[0];
+	let projected = projectSplatCommon(
+		threadIdx,
+		numVisible,
+		uniforms.alphaClip,
+		uniforms.minPixelSize,
+		uniforms.minContribution,
+		uniforms.viewMatrix,
+		uniforms.viewProj,
+		uniforms.focal,
+		uniforms.viewportWidth,
+		uniforms.viewportHeight,
+		uniforms.nearClip,
+		uniforms.farClip,
+		uniforms.isOrtho,
+		#ifdef GSPLAT_FISHEYE
+			uniforms.fisheye_k, uniforms.fisheye_inv_k,
+			uniforms.fisheye_projMat00, uniforms.fisheye_projMat11,
+		#endif
+	);
+	if (!projected.valid) {
+		if (threadIdx < numVisible) {
+			projCache[threadIdx * {CACHE_STRIDE}u + 6u] = 0u;
+			splatPairStart[threadIdx] = 0u;
+			splatPairCount[threadIdx] = 0u;
+		}
+		return;
+	}
+	let opacity = projected.opacity;
+	let proj = projected.proj;
+	let det = proj.a * proj.c - proj.b * proj.b;
+	let invDet = 1.0 / det;
+	let cx = 4.0 * proj.c * invDet;
+	let cy = -4.0 * proj.b * invDet;
+	let cz = 4.0 * proj.a * invDet;
+	let base = threadIdx * {CACHE_STRIDE}u;
+	projCache[base + 0u] = bitcast<u32>(proj.screen.x);
+	projCache[base + 1u] = bitcast<u32>(proj.screen.y);
+	projCache[base + 2u] = bitcast<u32>(cx);
+	projCache[base + 3u] = bitcast<u32>(cy);
+	projCache[base + 4u] = bitcast<u32>(cz);
+#ifdef PICK_MODE
+	let pcIdVal = loadPcId().r;
+	projCache[base + 5u] = pcIdVal;
+	projCache[base + 6u] = pack2x16float(vec2f(0.0, opacity));
+#else
+	let color = getColor();
+	var rgb = max(color, vec3f(0.0));
+	projCache[base + 5u] = pack2x16float(vec2f(rgb.x, rgb.y));
+	projCache[base + 6u] = pack2x16float(vec2f(rgb.z, opacity));
+#endif
+	depthBuffer[threadIdx] = bitcast<u32>(proj.viewDepth);
+	let screen = proj.screen;
+	let eval = computeSplatTileEval(screen, cx, cy, cz, half(opacity),
+									uniforms.viewportWidth, uniforms.viewportHeight,
+									uniforms.alphaClip);
+	let radiusFactor = eval.radiusFactor;
+	projCache[base + 7u] = bitcast<u32>(-0.5 * radiusFactor);
+	let minTileX = max(0i, i32(floor(eval.splatMin.x / f32(TILE_SIZE))));
+	let maxTileX = min(i32(uniforms.numTilesX) - 1i, i32(floor(eval.splatMax.x / f32(TILE_SIZE))));
+	let minTileY = max(0i, i32(floor(eval.splatMin.y / f32(TILE_SIZE))));
+	let maxTileY = min(i32(uniforms.numTilesY) - 1i, i32(floor(eval.splatMax.y / f32(TILE_SIZE))));
+	let aabbW = u32(maxTileX - minTileX + 1i);
+	var deferredToLarge = false;
+	if (maxTileX >= minTileX && maxTileY >= minTileY &&
+		aabbW * u32(maxTileY - minTileY + 1i) > LARGE_AABB_THRESHOLD) {
+		let idx = atomicAdd(&countersBuffer[1], 1u);
+		if (idx < arrayLength(&largeSplatIds)) {
+			largeSplatIds[idx] = threadIdx;
+			deferredToLarge = true;
+		}
+	}
+	if (deferredToLarge) {
+		splatPairStart[threadIdx] = 0u;
+		splatPairCount[threadIdx] = 0u;
+		return;
+	}
+	var myPairCount: u32 = 0u;
+	var bitmask: u32 = 0u;
+	if (minTileX == maxTileX && minTileY == maxTileY) {
+		myPairCount = 1u;
+		bitmask = 1u;
+	} else {
+		for (var ty = minTileY; ty <= maxTileY; ty++) {
+			for (var tx = minTileX; tx <= maxTileX; tx++) {
+				let tMin = vec2f(f32(tx) * f32(TILE_SIZE), f32(ty) * f32(TILE_SIZE));
+				let tMax = tMin + vec2f(f32(TILE_SIZE));
+				if (tileIntersectsEllipse(tMin, tMax, screen, cx, cy, cz, radiusFactor)) {
+					myPairCount++;
+					let localX = u32(tx - minTileX);
+					let localY = u32(ty - minTileY);
+					if (localX < BITMASK_W && localY < BITMASK_H) {
+						let bitIdx = localY * BITMASK_W + localX;
+						bitmask |= (1u << bitIdx);
+					}
+				}
+			}
+		}
+	}
+	if (myPairCount == 0u) {
+		splatPairStart[threadIdx] = 0u;
+		splatPairCount[threadIdx] = 0u;
+		return;
+	}
+	let pairBase = atomicAdd(&countersBuffer[0], myPairCount);
+	splatPairStart[threadIdx] = pairBase;
+	splatPairCount[threadIdx] = myPairCount;
+	var j: u32 = 0u;
+	for (var ty = minTileY; ty <= maxTileY; ty++) {
+		for (var tx = minTileX; tx <= maxTileX; tx++) {
+			let localX = u32(tx - minTileX);
+			let localY = u32(ty - minTileY);
+			var hits: bool;
+			if (localX < BITMASK_W && localY < BITMASK_H) {
+				let bitIdx = localY * BITMASK_W + localX;
+				hits = (bitmask & (1u << bitIdx)) != 0u;
+			} else {
+				let tMin = vec2f(f32(tx) * f32(TILE_SIZE), f32(ty) * f32(TILE_SIZE));
+				let tMax = tMin + vec2f(f32(TILE_SIZE));
+				hits = tileIntersectsEllipse(tMin, tMax, screen, cx, cy, cz, radiusFactor);
+			}
+			if (hits) {
+				let tileIdx = u32(ty) * uniforms.numTilesX + u32(tx);
+				let localOff = atomicAdd(&tileSplatCounts[tileIdx], 1u);
+				if (localOff < MAX_TILE_ENTRIES) {
+					pairBuffer[pairBase + j] = (tileIdx << 16u) | (localOff & 0xFFFFu);
+					j++;
+				}
+			}
+		}
+	}
+	if (j != myPairCount) {
+		splatPairCount[threadIdx] = j;
+	}
+}
+`;
+
+const computeGsplatLocalTileCountLargeSource = `
+#include "gsplatCommonCS"
+#include "gsplatTileIntersectCS"
+const WG_SIZE: u32 = 256u;
+const MAX_TILE_ENTRIES: u32 = 0xFFFFu;
+@group(0) @binding(0) var<storage, read> projCache: array<u32>;
+@group(0) @binding(1) var<storage, read_write> tileSplatCounts: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> pairBuffer: array<u32>;
+@group(0) @binding(3) var<storage, read_write> countersBuffer: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> splatPairStart: array<u32>;
+@group(0) @binding(5) var<storage, read_write> splatPairCount: array<u32>;
+@group(0) @binding(6) var<storage, read> largeSplatIds: array<u32>;
+struct Uniforms {
+	numTilesX: u32,
+	numTilesY: u32,
+	viewportWidth: f32,
+	viewportHeight: f32,
+	alphaClip: f32,
+}
+@group(0) @binding(7) var<uniform> uniforms: Uniforms;
+var<workgroup> wgPairCounts: array<u32, WG_SIZE>;
+var<workgroup> wgPairOffsets: array<u32, WG_SIZE>;
+var<workgroup> wgBase: u32;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(workgroup_id) wgId: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u,
+	@builtin(local_invocation_index) lid: u32
+) {
+	let largeSplatIdx = wgId.y * numWorkgroups.x + wgId.x;
+	let count = min(atomicLoad(&countersBuffer[1]), arrayLength(&largeSplatIds));
+	let isActive = largeSplatIdx < count;
+	var threadIdx = u32(0);
+	var minTileX = 0i;
+	var maxTileX = 0i;
+	var minTileY = 0i;
+	var maxTileY = 0i;
+	var aabbW = u32(0);
+	var totalTiles = u32(0);
+	var screen = vec2f(0.0);
+	var cx = 0.0f;
+	var cy = 0.0f;
+	var cz = 0.0f;
+	var radiusFactor = 0.0f;
+	if (isActive) {
+		threadIdx = largeSplatIds[largeSplatIdx];
+		let cacheBase = threadIdx * {CACHE_STRIDE}u;
+		screen = vec2f(bitcast<f32>(projCache[cacheBase + 0u]), bitcast<f32>(projCache[cacheBase + 1u]));
+		cx = bitcast<f32>(projCache[cacheBase + 2u]);
+		cy = bitcast<f32>(projCache[cacheBase + 3u]);
+		cz = bitcast<f32>(projCache[cacheBase + 4u]);
+		let opacity = unpack2x16float(projCache[cacheBase + 6u]).y;
+		let eval = computeSplatTileEval(screen, cx, cy, cz, half(opacity),
+										uniforms.viewportWidth, uniforms.viewportHeight,
+										uniforms.alphaClip);
+		radiusFactor = eval.radiusFactor;
+		minTileX = max(0i, i32(floor(eval.splatMin.x / f32(TILE_SIZE))));
+		maxTileX = min(i32(uniforms.numTilesX) - 1i, i32(floor(eval.splatMax.x / f32(TILE_SIZE))));
+		minTileY = max(0i, i32(floor(eval.splatMin.y / f32(TILE_SIZE))));
+		maxTileY = min(i32(uniforms.numTilesY) - 1i, i32(floor(eval.splatMax.y / f32(TILE_SIZE))));
+		if (maxTileX >= minTileX && maxTileY >= minTileY) {
+			aabbW = u32(maxTileX - minTileX + 1i);
+			totalTiles = aabbW * u32(maxTileY - minTileY + 1i);
+		}
+	}
+	var myHitCount: u32 = 0u;
+	for (var i = lid; i < totalTiles; i += WG_SIZE) {
+		let localX = i % aabbW;
+		let localY = i / aabbW;
+		let tx = minTileX + i32(localX);
+		let ty = minTileY + i32(localY);
+		let tMin = vec2f(f32(tx) * f32(TILE_SIZE), f32(ty) * f32(TILE_SIZE));
+		let tMax = tMin + vec2f(f32(TILE_SIZE));
+		if (tileIntersectsEllipse(tMin, tMax, screen, cx, cy, cz, radiusFactor)) {
+			myHitCount++;
+		}
+	}
+	wgPairCounts[lid] = myHitCount;
+	workgroupBarrier();
+	if (lid == 0u && isActive) {
+		var sum: u32 = 0u;
+		for (var i: u32 = 0u; i < WG_SIZE; i++) {
+			wgPairOffsets[i] = sum;
+			sum += wgPairCounts[i];
+		}
+		if (sum > 0u) {
+			wgBase = atomicAdd(&countersBuffer[0], sum);
+		} else {
+			wgBase = 0u;
+		}
+		splatPairStart[threadIdx] = wgBase;
+		splatPairCount[threadIdx] = sum | 0x80000000u;
+	}
+	workgroupBarrier();
+	let myBase = wgBase + wgPairOffsets[lid];
+	var j: u32 = 0u;
+	for (var i = lid; i < totalTiles; i += WG_SIZE) {
+		let localX = i % aabbW;
+		let localY = i / aabbW;
+		let tx = minTileX + i32(localX);
+		let ty = minTileY + i32(localY);
+		let tMin = vec2f(f32(tx) * f32(TILE_SIZE), f32(ty) * f32(TILE_SIZE));
+		let tMax = tMin + vec2f(f32(TILE_SIZE));
+		if (tileIntersectsEllipse(tMin, tMax, screen, cx, cy, cz, radiusFactor)) {
+			let tileIdx = u32(ty) * uniforms.numTilesX + u32(tx);
+			let localOff = atomicAdd(&tileSplatCounts[tileIdx], 1u);
+			if (localOff < MAX_TILE_ENTRIES) {
+				pairBuffer[myBase + j] = (tileIdx << 16u) | (localOff & 0xFFFFu);
+				j++;
+			}
+		}
+	}
+	wgPairCounts[lid] = j;
+	workgroupBarrier();
+	if (lid == 0u && isActive) {
+		var actualTotal: u32 = 0u;
+		for (var i: u32 = 0u; i < WG_SIZE; i++) {
+			actualTotal += wgPairCounts[i];
+		}
+		let storedCount = splatPairCount[threadIdx] & 0x7FFFFFFFu;
+		if (actualTotal != storedCount) {
+			splatPairCount[threadIdx] = actualTotal | 0x80000000u;
+		}
+	}
+}
+`;
+
+const computeGsplatLocalPlaceEntriesSource = `
+@group(0) @binding(0) var<storage, read> pairBuffer: array<u32>;
+@group(0) @binding(1) var<storage, read> splatPairStart: array<u32>;
+@group(0) @binding(2) var<storage, read> splatPairCount: array<u32>;
+@group(0) @binding(3) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(4) var<storage, read_write> tileEntries: array<u32>;
+@group(0) @binding(5) var<storage, read> sortElementCount: array<u32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) numWorkgroups: vec3u) {
+	let threadIdx = gid.y * (numWorkgroups.x * 256u) + gid.x;
+	let numVisible = sortElementCount[0];
+	if (threadIdx >= numVisible) {
+		return;
+	}
+	let rawCount = splatPairCount[threadIdx];
+	if (rawCount == 0u || (rawCount & 0x80000000u) != 0u) {
+		return;
+	}
+	let count = rawCount;
+	let start = splatPairStart[threadIdx];
+	let pairLen = arrayLength(&pairBuffer);
+	let tileEntriesLen = arrayLength(&tileEntries);
+	for (var j: u32 = 0u; j < count; j++) {
+		let pairIdx = start + j;
+		if (pairIdx >= pairLen) { break; }
+		let packed = pairBuffer[pairIdx];
+		let tileIdx = packed >> 16u;
+		let localOff = packed & 0xFFFFu;
+		let entryIdx = tileSplatCounts[tileIdx] + localOff;
+		if (entryIdx < tileEntriesLen) {
+			tileEntries[entryIdx] = threadIdx;
+		}
+	}
+}
+`;
+
+const computeGsplatLocalPlaceEntriesLargeSource = `
+const WG_SIZE: u32 = 256u;
+@group(0) @binding(0) var<storage, read> pairBuffer: array<u32>;
+@group(0) @binding(1) var<storage, read> splatPairStart: array<u32>;
+@group(0) @binding(2) var<storage, read> splatPairCount: array<u32>;
+@group(0) @binding(3) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(4) var<storage, read_write> tileEntries: array<u32>;
+@group(0) @binding(5) var<storage, read> largeSplatIds: array<u32>;
+@group(0) @binding(6) var<storage, read> countersBuffer: array<u32>;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(workgroup_id) wgId: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u,
+	@builtin(local_invocation_index) lid: u32
+) {
+	let largeSplatIdx = wgId.y * numWorkgroups.x + wgId.x;
+	let numLarge = min(countersBuffer[1], arrayLength(&largeSplatIds));
+	if (largeSplatIdx >= numLarge) {
+		return;
+	}
+	let threadIdx = largeSplatIds[largeSplatIdx];
+	let pairCount = splatPairCount[threadIdx] & 0x7FFFFFFFu;
+	if (pairCount == 0u) {
+		return;
+	}
+	let start = splatPairStart[threadIdx];
+	let pairLen = arrayLength(&pairBuffer);
+	let tileEntriesLen = arrayLength(&tileEntries);
+	for (var j = lid; j < pairCount; j += WG_SIZE) {
+		let pairIdx = start + j;
+		if (pairIdx >= pairLen) { break; }
+		let packed = pairBuffer[pairIdx];
+		let tileIdx = packed >> 16u;
+		let localOff = packed & 0xFFFFu;
+		let entryIdx = tileSplatCounts[tileIdx] + localOff;
+		if (entryIdx < tileEntriesLen) {
+			tileEntries[entryIdx] = threadIdx;
+		}
+	}
+}
+`;
+
+const computeGsplatLocalTileSortSource = `
+#include "gsplatLocalBitonicCS"
+@group(0) @binding(0) var<storage, read_write> tileEntries: array<u32>;
+@group(0) @binding(1) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(2) var<storage, read> depthBuffer: array<u32>;
+@group(0) @binding(3) var<storage, read> smallTileList: array<u32>;
+@group(0) @binding(4) var<storage, read> tileListCounts: array<u32>;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(local_invocation_index) localIdx: u32,
+	@builtin(workgroup_id) wid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u
+) {
+	let workgroupIdx = wid.y * numWorkgroups.x + wid.x;
+	if (workgroupIdx >= tileListCounts[0]) {
+		return;
+	}
+	let tileIdx = smallTileList[workgroupIdx];
+	let tStart = tileSplatCounts[tileIdx];
+	let tEnd = tileSplatCounts[tileIdx + 1u];
+	let count = tEnd - tStart;
+	bitonicSortRange(localIdx, tStart, count);
+}
+`;
+
+var dispatchCoreCS = `
+fn calcDispatch2D(count: u32, maxDim: u32) -> vec2u {
+	if (count <= maxDim) {
+		return vec2u(count, 1u);
+	}
+	let y = (count + maxDim - 1u) / maxDim;
+	let x = (count + y - 1u) / y;
+	return vec2u(x, y);
+}
+`;
+
+const computeGsplatLocalClassifySource = `
+${indirectCoreCS}
+${dispatchCoreCS}
+const MAX_TILE_ENTRIES: u32 = 4096u;
+const CLASSIFY_WORKGROUP: u32 = 256u;
+@group(0) @binding(0) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(1) var<storage, read_write> smallTileList: array<u32>;
+@group(0) @binding(2) var<storage, read_write> largeTileList: array<u32>;
+@group(0) @binding(3) var<storage, read_write> rasterizeTileList: array<u32>;
+@group(0) @binding(4) var<storage, read_write> tileListCounts: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> indirectDispatchArgs: array<u32>;
+@group(0) @binding(6) var<storage, read_write> largeTileOverflowBases: array<u32>;
+@group(0) @binding(8) var<storage, read_write> indirectDrawArgs: array<DrawIndirectArgs>;
+struct Uniforms {
+	numTiles: u32,
+	dispatchSlotOffset: u32,
+	bufferCapacity: u32,
+	maxWorkgroupsPerDim: u32,
+	drawSlot: u32,
+}
+@group(0) @binding(7) var<uniform> uniforms: Uniforms;
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_index) localIdx: u32) {
+	let numTiles = uniforms.numTiles;
+	let totalEntries = tileSplatCounts[numTiles];
+	for (var i: u32 = localIdx; i < numTiles; i += CLASSIFY_WORKGROUP) {
+		let tStart = tileSplatCounts[i];
+		let tEnd = tileSplatCounts[i + 1u];
+		let count = tEnd - tStart;
+		if (count == 0u || tEnd > uniforms.bufferCapacity) {
+			continue;
+		}
+		let rIdx = atomicAdd(&tileListCounts[2], 1u);
+		rasterizeTileList[rIdx] = i;
+		if (count <= MAX_TILE_ENTRIES) {
+			let sIdx = atomicAdd(&tileListCounts[0], 1u);
+			smallTileList[sIdx] = i;
+		} else {
+			let overflowOffset = atomicAdd(&tileListCounts[3], count);
+			let lIdx = atomicAdd(&tileListCounts[1], 1u);
+			largeTileList[lIdx] = i;
+			largeTileOverflowBases[lIdx] = totalEntries + overflowOffset;
+		}
+	}
+	workgroupBarrier();
+	if (localIdx == 0u) {
+		let smallCount = atomicLoad(&tileListCounts[0]);
+		let largeCount = atomicLoad(&tileListCounts[1]);
+		let rasterizeCount = atomicLoad(&tileListCounts[2]);
+		let off = uniforms.dispatchSlotOffset;
+		let maxDim = uniforms.maxWorkgroupsPerDim;
+		let smallDim = calcDispatch2D(smallCount, maxDim);
+		indirectDispatchArgs[off + 0u] = smallDim.x;
+		indirectDispatchArgs[off + 1u] = smallDim.y;
+		indirectDispatchArgs[off + 2u] = 1u;
+		let largeDim = calcDispatch2D(largeCount, maxDim);
+		indirectDispatchArgs[off + 3u] = largeDim.x;
+		indirectDispatchArgs[off + 4u] = largeDim.y;
+		indirectDispatchArgs[off + 5u] = 1u;
+		let rasterDim = calcDispatch2D(rasterizeCount, maxDim);
+		indirectDispatchArgs[off + 6u] = rasterDim.x;
+		indirectDispatchArgs[off + 7u] = rasterDim.y;
+		indirectDispatchArgs[off + 8u] = 1u;
+		indirectDrawArgs[uniforms.drawSlot] = DrawIndirectArgs(rasterizeCount * 6u, 1u, 0u, 0u, 0u);
+	}
+}
+`;
+
+const NUM_BUCKETS$1 = 128;
+const computeGsplatLocalBucketSortSource = `
+const NUM_BUCKETS: u32 = ${NUM_BUCKETS$1}u;
+const MAX_CHUNK_SIZE: u32 = 4096u;
+const WG_SIZE: u32 = 256u;
+@group(0) @binding(0) var<storage, read_write> tileEntries: array<u32>;
+@group(0) @binding(1) var<storage, read> largeTileOverflowBases: array<u32>;
+@group(0) @binding(2) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(3) var<storage, read> depthBuffer: array<u32>;
+@group(0) @binding(4) var<storage, read> largeTileList: array<u32>;
+@group(0) @binding(5) var<storage, read_write> chunkRanges: array<u32>;
+@group(0) @binding(6) var<storage, read_write> totalChunks: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> tileListCounts: array<u32>;
+struct Uniforms {
+	bufferCapacity: u32,
+	maxChunks: u32,
+}
+@group(0) @binding(8) var<uniform> uniforms: Uniforms;
+var<workgroup> sDepthMin: atomic<u32>;
+var<workgroup> sDepthMax: atomic<u32>;
+var<workgroup> sBucketCounts: array<atomic<u32>, NUM_BUCKETS>;
+var<workgroup> sBucketOffsets: array<u32, NUM_BUCKETS + 1>;
+var<workgroup> sBucketCursors: array<atomic<u32>, NUM_BUCKETS>;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(local_invocation_index) localIdx: u32,
+	@builtin(workgroup_id) wid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u
+) {
+	let largeTileIdx = wid.y * numWorkgroups.x + wid.x;
+	if (largeTileIdx >= tileListCounts[1]) {
+		return;
+	}
+	let tileIdx = largeTileList[largeTileIdx];
+	let tStart = tileSplatCounts[tileIdx];
+	let tEnd = tileSplatCounts[tileIdx + 1u];
+	let count = tEnd - tStart;
+	let overflowBase = largeTileOverflowBases[largeTileIdx];
+	if (overflowBase + count > uniforms.bufferCapacity) {
+		return;
+	}
+	if (localIdx == 0u) {
+		atomicStore(&sDepthMin, 0xFFFFFFFFu);
+		atomicStore(&sDepthMax, 0u);
+	}
+	if (localIdx < NUM_BUCKETS) {
+		atomicStore(&sBucketCounts[localIdx], 0u);
+		atomicStore(&sBucketCursors[localIdx], 0u);
+	}
+	workgroupBarrier();
+	for (var i: u32 = localIdx; i < count; i += WG_SIZE) {
+		let entryIdx = tileEntries[tStart + i];
+		let depthU = depthBuffer[entryIdx];
+		atomicMin(&sDepthMin, depthU);
+		atomicMax(&sDepthMax, depthU);
+	}
+	workgroupBarrier();
+	let depthMinU = atomicLoad(&sDepthMin);
+	let depthMaxU = atomicLoad(&sDepthMax);
+	let depthMin = bitcast<f32>(depthMinU);
+	let depthMax = bitcast<f32>(depthMaxU);
+	let logMin = log(max(depthMin, 1e-6));
+	let logRange = log(max(depthMax, 1e-6)) - logMin;
+	let bucketScale = select(f32(NUM_BUCKETS) / logRange, 0.0, logRange < 1e-10);
+	for (var i: u32 = localIdx; i < count; i += WG_SIZE) {
+		let entryIdx = tileEntries[tStart + i];
+		let depth = bitcast<f32>(depthBuffer[entryIdx]);
+		let bucket = min(u32((log(max(depth, 1e-6)) - logMin) * bucketScale), NUM_BUCKETS - 1u);
+		atomicAdd(&sBucketCounts[bucket], 1u);
+		tileEntries[overflowBase + i] = entryIdx;
+	}
+	workgroupBarrier();
+	if (localIdx == 0u) {
+		sBucketOffsets[0] = 0u;
+		for (var b: u32 = 0u; b < NUM_BUCKETS; b++) {
+			sBucketOffsets[b + 1u] = sBucketOffsets[b] + atomicLoad(&sBucketCounts[b]);
+		}
+	}
+	workgroupBarrier();
+	for (var i: u32 = localIdx; i < count; i += WG_SIZE) {
+		let entryIdx = tileEntries[overflowBase + i];
+		let depth = bitcast<f32>(depthBuffer[entryIdx]);
+		let bucket = min(u32((log(max(depth, 1e-6)) - logMin) * bucketScale), NUM_BUCKETS - 1u);
+		let writePos = sBucketOffsets[bucket] + atomicAdd(&sBucketCursors[bucket], 1u);
+		tileEntries[tStart + writePos] = entryIdx;
+	}
+	workgroupBarrier();
+	if (localIdx == 0u) {
+		var chunkStart: u32 = 0u;
+		var currentSize: u32 = 0u;
+		let maxChunks = uniforms.maxChunks;
+		for (var b: u32 = 0u; b < NUM_BUCKETS; b++) {
+			var bRemaining = sBucketOffsets[b + 1u] - sBucketOffsets[b];
+			if (bRemaining == 0u) {
+				continue;
+			}
+			while (bRemaining > 0u) {
+				let space = MAX_CHUNK_SIZE - currentSize;
+				let take = min(bRemaining, space);
+				currentSize += take;
+				bRemaining -= take;
+				if (currentSize == MAX_CHUNK_SIZE) {
+					let cIdx = atomicAdd(&totalChunks[0], 1u);
+					if (cIdx < maxChunks) {
+						chunkRanges[cIdx * 2u] = tStart + chunkStart;
+						chunkRanges[cIdx * 2u + 1u] = currentSize;
+					}
+					chunkStart += currentSize;
+					currentSize = 0u;
+				}
+			}
+		}
+		if (currentSize > 0u) {
+			let cIdx = atomicAdd(&totalChunks[0], 1u);
+			if (cIdx < maxChunks) {
+				chunkRanges[cIdx * 2u] = tStart + chunkStart;
+				chunkRanges[cIdx * 2u + 1u] = currentSize;
+			}
+		}
+	}
+}
+`;
+
+const computeGsplatLocalChunkSortSource = `
+#include "gsplatLocalBitonicCS"
+@group(0) @binding(0) var<storage, read_write> tileEntries: array<u32>;
+@group(0) @binding(1) var<storage, read> depthBuffer: array<u32>;
+@group(0) @binding(2) var<storage, read> chunkRanges: array<u32>;
+@group(0) @binding(3) var<storage, read> totalChunks: array<u32>;
+struct Uniforms {
+	maxChunks: u32,
+}
+@group(0) @binding(4) var<uniform> uniforms: Uniforms;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(local_invocation_index) localIdx: u32,
+	@builtin(workgroup_id) wid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u
+) {
+	let chunkIdx = wid.y * numWorkgroups.x + wid.x;
+	if (chunkIdx >= min(totalChunks[0], uniforms.maxChunks)) {
+		return;
+	}
+	let tStart = chunkRanges[chunkIdx * 2u];
+	let count = chunkRanges[chunkIdx * 2u + 1u];
+	bitonicSortRange(localIdx, tStart, count);
+}
+`;
+
+const computeGsplatLocalCopySource = `
+${dispatchCoreCS}
+@group(0) @binding(0) var<storage, read> totalChunks: array<u32>;
+@group(0) @binding(1) var<storage, read_write> chunkSortIndirect: array<u32>;
+struct Uniforms {
+	maxChunks: u32,
+	maxWorkgroupsPerDim: u32,
+}
+@group(0) @binding(2) var<uniform> uniforms: Uniforms;
+@compute @workgroup_size(1)
+fn main() {
+	let count = min(totalChunks[0], uniforms.maxChunks);
+	let dim = calcDispatch2D(count, uniforms.maxWorkgroupsPerDim);
+	chunkSortIndirect[0] = dim.x;
+	chunkSortIndirect[1] = dim.y;
+	chunkSortIndirect[2] = 1u;
+}
+`;
+
+const computeGsplatLocalBitonicSource = `
+const MAX_TILE_ENTRIES: u32 = 4096u;
+const INDEX_BITS: u32 = 12u;
+const INDEX_MASK: u32 = 0xFFFu;
+const DEPTH_LEVELS: f32 = 1048575.0;
+const BITONIC_WG_SIZE: u32 = 256u;
+var<workgroup> sData: array<u32, 4096>;
+var<workgroup> sDepthMin: atomic<u32>;
+var<workgroup> sDepthMax: atomic<u32>;
+fn insertZeroBit(v: u32, bitPos: u32) -> u32 {
+	let mask = (1u << bitPos) - 1u;
+	return ((v >> bitPos) << (bitPos + 1u)) | (v & mask);
+}
+fn bitonicSortRange(localIdx: u32, tStart: u32, count: u32) {
+	let clampedCount = min(count, MAX_TILE_ENTRIES);
+	if (clampedCount <= 1u) {
+		return;
+	}
+	if (localIdx == 0u) {
+		atomicStore(&sDepthMin, 0xFFFFFFFFu);
+		atomicStore(&sDepthMax, 0u);
+	}
+	var sortN: u32 = 1u;
+	while (sortN < clampedCount) {
+		sortN = sortN << 1u;
+	}
+	for (var i: u32 = localIdx; i < sortN; i += BITONIC_WG_SIZE) {
+		if (i < clampedCount) {
+			let entryIdx = tileEntries[tStart + i];
+			sData[i] = depthBuffer[entryIdx];
+		} else {
+			sData[i] = 0xFFFFFFFFu;
+		}
+	}
+	workgroupBarrier();
+	for (var i: u32 = localIdx; i < clampedCount; i += BITONIC_WG_SIZE) {
+		atomicMin(&sDepthMin, sData[i]);
+		atomicMax(&sDepthMax, sData[i]);
+	}
+	workgroupBarrier();
+	let depthMinU = atomicLoad(&sDepthMin);
+	let depthMaxU = atomicLoad(&sDepthMax);
+	let depthMin = bitcast<f32>(depthMinU);
+	let depthMax = bitcast<f32>(depthMaxU);
+	let logMin = log(max(depthMin, 1e-6));
+	let logRange = log(max(depthMax, 1e-6)) - logMin;
+	let invLogRange = select(DEPTH_LEVELS / logRange, 0.0, logRange < 1e-10);
+	for (var i: u32 = localIdx; i < sortN; i += BITONIC_WG_SIZE) {
+		if (i < clampedCount) {
+			let depth = bitcast<f32>(sData[i]);
+			let logDepth = log(max(depth, 1e-6));
+			let depth20 = min(u32((logDepth - logMin) * invLogRange + 0.5), u32(DEPTH_LEVELS));
+			sData[i] = (depth20 << INDEX_BITS) | i;
+		} else {
+			sData[i] = 0xFFFFFFFFu;
+		}
+	}
+	workgroupBarrier();
+	for (var k: u32 = 2u; k <= sortN; k = k << 1u) {
+		for (var j: u32 = k >> 1u; j > 0u; j = j >> 1u) {
+			let bitPos = countTrailingZeros(j);
+			let halfN = sortN >> 1u;
+			for (var c: u32 = localIdx; c < halfN; c += BITONIC_WG_SIZE) {
+				let l = insertZeroBit(c, bitPos);
+				let r = l | j;
+				let ascending = (l & k) == 0u;
+				let shouldSwap = select(sData[l] < sData[r], sData[l] > sData[r], ascending);
+				if (shouldSwap) {
+					let tmp = sData[l]; sData[l] = sData[r]; sData[r] = tmp;
+				}
+			}
+			workgroupBarrier();
+		}
+	}
+	for (var i: u32 = localIdx; i < clampedCount; i += BITONIC_WG_SIZE) {
+		let localIndex = sData[i] & INDEX_MASK;
+		sData[i] = tileEntries[tStart + localIndex];
+	}
+	workgroupBarrier();
+	for (var i: u32 = localIdx; i < clampedCount; i += BITONIC_WG_SIZE) {
+		tileEntries[tStart + i] = sData[i];
+	}
+}
+`;
+
+const computeGsplatProjectCommonSource = `
+struct ProjectedSplatCommon {
+	valid: bool,
+	splatId: u32,
+	center: vec3f,
+	opacity: f32,
+	proj: SplatCov2D
+}
+fn invalidProjectedSplatCommon() -> ProjectedSplatCommon {
+	var cov: SplatCov2D;
+	cov.screen = vec2f(0.0);
+	cov.a = 0.0;
+	cov.b = 0.0;
+	cov.c = 0.0;
+	cov.viewDepth = 0.0;
+	cov.valid = false;
+	return ProjectedSplatCommon(false, 0u, vec3f(0.0), 0.0, cov);
+}
+fn projectSplatCommon(
+	threadIdx: u32,
+	numVisible: u32,
+	alphaClip: f32,
+	minPixelSize: f32,
+	minContribution: f32,
+	viewMatrix: mat4x4f,
+	viewProj: mat4x4f,
+	focal: f32,
+	viewportWidth: f32,
+	viewportHeight: f32,
+	nearClip: f32,
+	farClip: f32,
+	isOrtho: u32,
+	#ifdef GSPLAT_FISHEYE
+		fisheye_k: f32,
+		fisheye_inv_k: f32,
+		fisheye_projMat00: f32,
+		fisheye_projMat11: f32,
+	#endif
+) -> ProjectedSplatCommon {
+	if (threadIdx >= numVisible) {
+		return invalidProjectedSplatCommon();
+	}
+	let splatId = compactedSplatIds[threadIdx];
+	setSplat(splatId);
+	let center = getCenter();
+	let opacity = getOpacity();
+	if (opacity <= alphaClip) {
+		return invalidProjectedSplatCommon();
+	}
+	let rotation = half4(getRotation());
+	let scale = half3(getScale());
+	let proj = computeSplatCov(
+		center, rotation, scale,
+		viewMatrix, viewProj,
+		focal, viewportWidth, viewportHeight,
+		nearClip, farClip, opacity, minPixelSize,
+		isOrtho, alphaClip, minContribution,
+		#ifdef GSPLAT_FISHEYE
+			fisheye_k, fisheye_inv_k,
+			fisheye_projMat00, fisheye_projMat11,
+		#endif
+	);
+	if (!proj.valid) {
+		return invalidProjectedSplatCommon();
+	}
+	return ProjectedSplatCommon(true, splatId, center, opacity, proj);
+}
+`;
+
+const computeGsplatCommonSource = `
+#include "halfTypesCS"
+const TILE_SIZE: u32 = 16u;
+fn quatToMat3(r: half4) -> half3x3 {
+	let r2: half4 = r + r;
+	let x: half   = r2.x * r.w;
+	let y: half4  = r2.y * r;
+	let z: half4  = r2.z * r;
+	let w: half   = r2.w * r.w;
+	return half3x3(
+		half(1.0) - z.z - w,  y.z + x,			  y.w - z.x,
+		y.z - x,			  half(1.0) - y.y - w,   z.w + y.x,
+		y.w + z.x,			z.w - y.x,			 half(1.0) - y.y - z.z
+	);
+}
+struct SplatCov2D {
+	screen: vec2f,
+	a: f32,
+	b: f32,
+	c: f32,
+	viewDepth: f32,
+	valid: bool,
+}
+fn computeSplatCov(
+	worldCenter: vec3f,
+	rotation: half4,
+	scale: half3,
+	viewMatrix: mat4x4f,
+	viewProj: mat4x4f,
+	focal: f32,
+	viewportWidth: f32,
+	viewportHeight: f32,
+	nearClip: f32,
+	farClip: f32,
+	opacity: f32,
+	minPixelSize: f32,
+	isOrtho: u32,
+	alphaClip: f32,
+	minContribution: f32,
+	#ifdef GSPLAT_FISHEYE
+		fisheye_k: f32,
+		fisheye_inv_k: f32,
+		fisheye_projMat00: f32,
+		fisheye_projMat11: f32,
+	#endif
+) -> SplatCov2D {
+	var result: SplatCov2D;
+	result.valid = false;
+	let viewCenter = (viewMatrix * vec4f(worldCenter, 1.0)).xyz;
+	#ifdef GSPLAT_FISHEYE
+		let fv = viewCenter;
+		let r_xy = length(fv.xy);
+		let neg_z = -fv.z;
+		let theta = atan2(r_xy, neg_z);
+		let maxTheta = min(fisheye_k * 1.5707963, 3.13);
+		if (theta > maxTheta - 0.01 || dot(fv, fv) < 0.0001) {
+			return result;
+		}
+		let tk = theta * fisheye_inv_k;
+		let sin_tk = sin(tk);
+		let cos_tk = cos(tk);
+		let g_theta = fisheye_k * sin_tk / cos_tk;
+		let fisheye_s = select(select(0.0, 1.0 / neg_z, neg_z > 0.0), g_theta / r_xy, r_xy > 1e-4);
+		let fndc = vec2f(fisheye_projMat00 * fisheye_s * fv.x, fisheye_projMat11 * fisheye_s * fv.y);
+		let screen = vec2f(
+			(fndc.x * 0.5 + 0.5) * viewportWidth,
+			(fndc.y * 0.5 + 0.5) * viewportHeight
+		);
+	#else
+		if (viewCenter.z > 0.0) {
+			return result;
+		}
+		let clip = viewProj * vec4f(worldCenter, 1.0);
+		let ndc = clip.xy / clip.w;
+		let screen = vec2f(
+			(ndc.x * 0.5 + 0.5) * viewportWidth,
+			(ndc.y * 0.5 + 0.5) * viewportHeight
+		);
+	#endif
+	let rot: half3x3 = quatToMat3(rotation);
+	let s: vec3f = vec3f(scale);
+	let M: mat3x3f = transpose(mat3x3f(
+		s.x * vec3f(rot[0]),
+		s.y * vec3f(rot[1]),
+		s.z * vec3f(rot[2])
+	));
+	let w0 = vec3f(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x);
+	let w1 = vec3f(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
+	let w2 = vec3f(viewMatrix[0].z, viewMatrix[1].z, viewMatrix[2].z);
+	#ifdef GSPLAT_FISHEYE
+		let fisheyeFocal = viewportWidth * fisheye_projMat00;
+		let g_prime = 1.0 / (cos_tk * cos_tk);
+		let d2 = dot(fv, fv);
+		let r_sq = max(r_xy * r_xy, 1e-8);
+		let K_coeff = select(0.0, (g_prime * neg_z / d2 - fisheye_s) / r_sq, r_xy > 1e-4);
+		let Jxx = fisheyeFocal * (fisheye_s + K_coeff * fv.x * fv.x);
+		let Jxy = fisheyeFocal * K_coeff * fv.x * fv.y;
+		let Jyy = fisheyeFocal * (fisheye_s + K_coeff * fv.y * fv.y);
+		let Jzx = fisheyeFocal * g_prime * fv.x / d2;
+		let Jzy = fisheyeFocal * g_prime * fv.y / d2;
+		let tt0 = Jxx * w0 + Jxy * w1 + Jzx * w2;
+		let tt1 = Jxy * w0 + Jyy * w1 + Jzy * w2;
+	#else
+		let ortho = isOrtho == 1u;
+		let v = select(viewCenter.xyz, vec3f(0.0, 0.0, 1.0), ortho);
+		let vz = select(min(v.z, -0.001), v.z, ortho);
+		let J1 = focal / vz;
+		let J2 = -J1 / vz * v.xy;
+		let tt0 = J1 * w0 + J2.x * w2;
+		let tt1 = J1 * w1 + J2.y * w2;
+	#endif
+	let b0 = M * tt0;
+	let b1 = M * tt1;
+	let a = dot(b0, b0) + 0.3;
+	let b = dot(b0, b1);
+	let c = dot(b1, b1) + 0.3;
+	let det = a * c - b * b;
+	if (det <= 0.0) {
+		return result;
+	}
+	let totalContribution = opacity * 6.283185 * sqrt(det);
+	if (totalContribution < minContribution) {
+		return result;
+	}
+	let radiusFactor = computeRadiusFactor(half(opacity), alphaClip);
+	let vmin = min(1024.0, min(viewportWidth, viewportHeight));
+	let maxRadius = vmin;
+	let radiusXUncapped = sqrt(2.0 * a);
+	let radiusYUncapped = sqrt(2.0 * c);
+	let radiusX = min(radiusXUncapped, maxRadius);
+	let radiusY = min(radiusYUncapped, maxRadius);
+	if (max(radiusX, radiusY) < minPixelSize) {
+		return result;
+	}
+	if (screen.x + radiusX < 0.0 || screen.x - radiusX > viewportWidth ||
+		screen.y + radiusY < 0.0 || screen.y - radiusY > viewportHeight) {
+		return result;
+	}
+	let capScale = max(1.0, max(radiusXUncapped, radiusYUncapped) / maxRadius);
+	let invCapScale2 = 1.0 / (capScale * capScale);
+	result.screen = screen;
+	let scaledCov = vec3f(a, b, c) * invCapScale2;
+	result.a = scaledCov.x;
+	result.b = scaledCov.y;
+	result.c = scaledCov.z;
+	#ifdef GSPLAT_FISHEYE
+		result.viewDepth = sqrt(d2);
+	#else
+		result.viewDepth = -viewCenter.z;
+	#endif
+	result.valid = true;
+	return result;
+}
+`;
+
+const computeGsplatTileIntersectSource = `
+struct SplatTileEval {
+	radiusFactor: f32,
+	splatMin: vec2f,
+	splatMax: vec2f,
+}
+fn computeRadiusFactor(opacity: half, alphaClip: f32) -> f32 {
+	return min(8.0, 2.0 * log(f32(opacity) / alphaClip));
+}
+fn computeSplatTileEval(
+	screen: vec2f,
+	cx: f32, cy: f32, cz: f32,
+	opacity: half,
+	viewportWidth: f32, viewportHeight: f32,
+	alphaClip: f32
+) -> SplatTileEval {
+	let K = cx * cz - cy * cy;
+	let a = 4.0 * cz / K;
+	let c = 4.0 * cx / K;
+	let radiusFactor = computeRadiusFactor(opacity, alphaClip);
+	let vmin = min(1024.0, min(viewportWidth, viewportHeight));
+	let radius = vec2f(min(sqrt(2.0 * a), vmin), min(sqrt(2.0 * c), vmin));
+	var result: SplatTileEval;
+	result.radiusFactor = radiusFactor;
+	result.splatMin = screen - radius;
+	result.splatMax = screen + radius;
+	return result;
+}
+fn segmentIntersectsEllipse(a: f32, b: f32, c: f32, d: f32, l: f32, r: f32) -> bool {
+	let delta = b * b - 4.0 * a * c;
+	let t1 = (l - d) * (2.0 * a) + b;
+	let t2 = (r - d) * (2.0 * a) + b;
+	return delta >= 0.0 && (t1 <= 0.0 || t1 * t1 <= delta) && (t2 >= 0.0 || t2 * t2 <= delta);
+}
+fn tileIntersectsEllipse(
+	tileMin: vec2f, tileMax: vec2f, center: vec2f,
+	cx: f32, cy: f32, cz: f32,
+	radiusFactor: f32
+) -> bool {
+	if (center.x >= tileMin.x && center.x <= tileMax.x &&
+		center.y >= tileMin.y && center.y <= tileMax.y) {
+		return true;
+	}
+	let w = radiusFactor;
+	var dx: f32;
+	if (center.x * 2.0 < tileMin.x + tileMax.x) {
+		dx = center.x - tileMin.x;
+	} else {
+		dx = center.x - tileMax.x;
+	}
+	if (segmentIntersectsEllipse(cz, -2.0 * cy * dx, cx * dx * dx - w, center.y, tileMin.y, tileMax.y)) {
+		return true;
+	}
+	var dy: f32;
+	if (center.y * 2.0 < tileMin.y + tileMax.y) {
+		dy = center.y - tileMin.y;
+	} else {
+		dy = center.y - tileMax.y;
+	}
+	if (segmentIntersectsEllipse(cx, -2.0 * cy * dy, cz * dy * dy - w, center.x, tileMin.x, tileMax.x)) {
+		return true;
+	}
+	return false;
+}
+`;
+
+class GSplatTileComposite {
+		destroy() {
+				this._material.destroy();
+				this._mesh.destroy();
+				this._meshInstance.destroy();
+				this._pickMaterial?.destroy();
+				this._pickMeshInstance?.destroy();
+		}
+		get material() {
+				return this._material;
+		}
+		get meshInstance() {
+				return this._meshInstance;
+		}
+		update(drawSlot, outputTexture, rasterizeTileList, numTilesX, screenWidth, screenHeight) {
+				this._meshInstance.setIndirect(null, drawSlot, 1);
+				this._material.setParameter('source', outputTexture);
+				this._material.setParameter('rasterizeTileList', rasterizeTileList);
+				this._material.setParameter('numTilesX', numTilesX);
+				this._material.setParameter('screenWidth', screenWidth);
+				this._material.setParameter('screenHeight', screenHeight);
+		}
+		prepareForPicking(drawSlot, pickIdTexture, pickDepthTexture, rasterizeTileList, numTilesX, screenWidth, screenHeight) {
+				if (!this._pickMaterial) {
+						this._pickMaterial = new ShaderMaterial({
+								uniqueName: 'GSplatTileCompositePick',
+								vertexWGSL: '#include "gsplatTileCompositeVS"',
+								fragmentWGSL: '#include "gsplatTileCompositePS"'
+						});
+						this._pickMaterial.setDefine('PICK_MODE', true);
+						this._pickMaterial.cull = CULLFACE_NONE;
+						this._pickMaterial.depthWrite = false;
+						this._pickMaterial.update();
+						this._pickMeshInstance = new MeshInstance(this._mesh, this._pickMaterial);
+						this._pickMeshInstance.node = this._node;
+						this._pickMeshInstance.instancingCount = 1;
+				}
+				const pickMI = this._pickMeshInstance;
+				const pickMat = this._pickMaterial;
+				pickMI.setIndirect(null, drawSlot, 1);
+				pickMat.setParameter('pickIdTexture', pickIdTexture);
+				pickMat.setParameter('pickDepthTexture', pickDepthTexture);
+				pickMat.setParameter('rasterizeTileList', rasterizeTileList);
+				pickMat.setParameter('numTilesX', numTilesX);
+				pickMat.setParameter('screenWidth', screenWidth);
+				pickMat.setParameter('screenHeight', screenHeight);
+				return pickMI;
+		}
+		constructor(device, node, isVisibleFunc){
+				this._pickMaterial = null;
+				this._pickMeshInstance = null;
+				this.device = device;
+				this._node = node;
+				this._material = new ShaderMaterial({
+						uniqueName: 'GSplatTileComposite',
+						vertexWGSL: '#include "gsplatTileCompositeVS"',
+						fragmentWGSL: '#include "gsplatTileCompositePS"'
+				});
+				this._material.blendType = BLEND_PREMULTIPLIED;
+				this._material.cull = CULLFACE_NONE;
+				this._material.depthWrite = false;
+				this._material.update();
+				this._mesh = new Mesh(device);
+				this._mesh.primitive[0].type = PRIMITIVE_TRIANGLES;
+				this._mesh.primitive[0].base = 0;
+				this._mesh.primitive[0].count = 0;
+				this._mesh.primitive[0].indexed = false;
+				this._meshInstance = new MeshInstance(this._mesh, this._material);
+				this._meshInstance.node = node;
+				this._meshInstance.instancingCount = 1;
+				this._meshInstance.isVisibleFunc = isVisibleFunc;
+				this._meshInstance.pick = false;
+		}
+}
+
+const computeGsplatLocalRasterizeSource = `
+#include "halfTypesCS"
+#ifndef PICK_MODE
+	#include "decodePS"
+	#if FOG != NONE
+		#include "fogMathPS"
+		#include "gammaPS"
+	#endif
+#endif
+const BATCH_SIZE: u32 = 64u;
+const ALPHA_THRESHOLD: half = half(1.0) / half(255.0);
+const EXP4: half = exp(half(-4.0));
+const INV_EXP4: half = half(1.0) / (half(1.0) - EXP4);
+struct Uniforms {
+	screenWidth: u32,
+	screenHeight: u32,
+	numTilesX: u32,
+	nearClip: f32,
+	farClip: f32,
+	alphaClip: f32,
+	#if FOG != NONE
+		fog_color: vec3f,
+		fog_start: f32,
+		fog_end: f32,
+		fog_density: f32,
+	#endif
+}
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> tileEntries: array<u32>;
+@group(0) @binding(2) var<storage, read> tileSplatCounts: array<u32>;
+@group(0) @binding(3) var<storage, read> projCache: array<u32>;
+@group(0) @binding(4) var<storage, read> rasterizeTileList: array<u32>;
+@group(0) @binding(5) var<storage, read> tileListCounts: array<u32>;
+@group(0) @binding(6) var<storage, read> depthBuffer: array<u32>;
+#ifdef PICK_MODE
+	@group(0) @binding(7) var pickIdTexture: texture_storage_2d<r32uint, write>;
+	@group(0) @binding(8) var pickDepthTexture: texture_storage_2d<rgba16float, write>;
+#else
+	@group(0) @binding(7) var outputTexture: texture_storage_2d<rgba16float, write>;
+	#ifdef DEPTH_TEST
+		@group(0) @binding(8) var sceneDepthMap: texture_2d<f32>;
+	#endif
+#endif
+var<workgroup> sharedCenterScreen: array<vec2f, 64>;
+var<workgroup> sharedCoeffs: array<vec3f, 64>;
+var<workgroup> sharedPowerCutoff: array<f32, 64>;
+#ifdef HEATMAP_MODE
+	var<workgroup> sharedHeatCount: atomic<u32>;
+#endif
+#ifdef PICK_MODE
+	var<workgroup> sharedOpacity: array<half, 64>;
+	var<workgroup> sharedPickId: array<u32, 64>;
+	var<workgroup> sharedViewDepth: array<f32, 64>;
+#else
+	var<workgroup> sharedColor: array<half4, 64>;
+	#ifdef DEPTH_TEST
+		var<workgroup> sharedViewDepth: array<f32, 64>;
+	#endif
+#endif
+#ifdef PICK_MODE
+fn evalSplatPick(pixelCoord: vec2f, center: vec2f, coeffX: f32, coeffY: f32, coeffXY: f32,
+				 opacity: half, pickId: u32, viewDepth: f32, alphaClip: half,
+				 bestPickId: ptr<function, u32>, depthAccum: ptr<function, f32>,
+				 weightAccum: ptr<function, f32>, T: ptr<function, half>) {
+	let dx = pixelCoord - center;
+	let power = coeffX * dx.x * dx.x + coeffXY * dx.x * dx.y + coeffY * dx.y * dx.y;
+	let gauss = (half(exp(power)) - EXP4) * INV_EXP4;
+	let alpha = half(min(half(0.99), opacity * gauss));
+	let newT = *T * (half(1.0) - alpha);
+	let visible = power > -4.0 && alpha > ALPHA_THRESHOLD && *T >= ALPHA_THRESHOLD;
+	if (!visible) { return; }
+	if (alpha >= alphaClip) {
+		if (*bestPickId == 0xFFFFFFFFu) {
+			*bestPickId = pickId;
+		}
+		let normalizedDepth = saturate((viewDepth - uniforms.nearClip) / (uniforms.farClip - uniforms.nearClip));
+		let w = f32(alpha) * f32(*T);
+		*depthAccum += w * normalizedDepth;
+		*weightAccum += w;
+	}
+	*T = newT;
+}
+#endif
+#ifdef HEATMAP_MODE
+fn heatmapColor(v: f32) -> vec3f {
+	let t = saturate(v / 2000.0);
+	if (t < 0.2) {
+		return mix(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 1.0), t * 5.0);
+	} else if (t < 0.4) {
+		return mix(vec3f(0.0, 1.0, 1.0), vec3f(1.0, 1.0, 0.0), (t - 0.2) * 5.0);
+	} else if (t < 0.6) {
+		return mix(vec3f(1.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), (t - 0.4) * 5.0);
+	}
+	return mix(vec3f(1.0, 0.0, 0.0), vec3f(0.15, 0.0, 0.0), (t - 0.6) * 2.5);
+}
+#endif
+@compute @workgroup_size(8, 8)
+fn main(
+	@builtin(local_invocation_id) lid: vec3u,
+	@builtin(local_invocation_index) localIdx: u32,
+	@builtin(workgroup_id) wid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u
+) {
+	let workgroupIdx = wid.y * numWorkgroups.x + wid.x;
+	if (workgroupIdx >= tileListCounts[2]) {
+		return;
+	}
+	let tileIdx = rasterizeTileList[workgroupIdx];
+	let tileX = tileIdx % uniforms.numTilesX;
+	let tileY = tileIdx / uniforms.numTilesX;
+	let tStart = tileSplatCounts[tileIdx];
+	let tEnd = tileSplatCounts[tileIdx + 1u];
+	let basePixel = vec2u(tileX * 16u + lid.x * 2u, tileY * 16u + lid.y * 2u);
+	let p00 = vec2f(f32(basePixel.x) + 0.5, f32(basePixel.y) + 0.5);
+	let p10 = p00 + vec2f(1.0, 0.0);
+	let p01 = p00 + vec2f(0.0, 1.0);
+	let p11 = p00 + vec2f(1.0, 1.0);
+	#ifdef PICK_MODE
+		var T00: half = half(1.0); var T10: half = half(1.0);
+		var T01: half = half(1.0); var T11: half = half(1.0);
+		var pickId00: u32 = 0xFFFFFFFFu; var pickId10: u32 = 0xFFFFFFFFu;
+		var pickId01: u32 = 0xFFFFFFFFu; var pickId11: u32 = 0xFFFFFFFFu;
+		var dAcc00: f32 = 0.0; var dAcc10: f32 = 0.0;
+		var dAcc01: f32 = 0.0; var dAcc11: f32 = 0.0;
+		var wAcc00: f32 = 0.0; var wAcc10: f32 = 0.0;
+		var wAcc01: f32 = 0.0; var wAcc11: f32 = 0.0;
+		let clipH = half(uniforms.alphaClip);
+	#else
+		var T = half4(1.0);
+		var c00 = half3(0.0); var c10 = half3(0.0);
+		var c01 = half3(0.0); var c11 = half3(0.0);
+		#ifdef DEPTH_TEST
+			var sceneDepth = vec4f(1e20);
+			let depthY0 = uniforms.screenHeight - 1u - basePixel.y;
+			let depthY1 = depthY0 - 1u;
+			if (basePixel.x < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+				sceneDepth.x = textureLoad(sceneDepthMap, vec2i(vec2u(basePixel.x, depthY0)), 0).r;
+			}
+			if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+				sceneDepth.y = textureLoad(sceneDepthMap, vec2i(vec2u(basePixel.x + 1u, depthY0)), 0).r;
+			}
+			if (basePixel.x < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+				sceneDepth.z = textureLoad(sceneDepthMap, vec2i(vec2u(basePixel.x, depthY1)), 0).r;
+			}
+			if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+				sceneDepth.w = textureLoad(sceneDepthMap, vec2i(vec2u(basePixel.x + 1u, depthY1)), 0).r;
+			}
+		#endif
+	#endif
+	let tileCount = tEnd - tStart;
+	#ifdef HEATMAP_MODE
+		if (localIdx == 0u) { atomicStore(&sharedHeatCount, 0u); }
+		workgroupBarrier();
+		var processedCount: u32 = 0u;
+	#endif
+	let numBatches = (tileCount + BATCH_SIZE - 1u) / BATCH_SIZE;
+	var threadDone = false;
+	for (var batch: u32 = 0u; batch < numBatches; batch++) {
+		let batchOffset = batch * BATCH_SIZE + localIdx;
+		if (batchOffset < tileCount) {
+			let cacheIdx = tileEntries[tStart + batchOffset];
+			let base = cacheIdx * {CACHE_STRIDE}u;
+			sharedCenterScreen[localIdx] = vec2f(
+				bitcast<f32>(projCache[base + 0u]),
+				bitcast<f32>(projCache[base + 1u])
+			);
+			let cx = bitcast<f32>(projCache[base + 2u]);
+			let cy = bitcast<f32>(projCache[base + 3u]);
+			let cz = bitcast<f32>(projCache[base + 4u]);
+			sharedCoeffs[localIdx] = vec3f(cx * -0.5, cz * -0.5, -cy);
+			sharedPowerCutoff[localIdx] = bitcast<f32>(projCache[base + 7u]);
+			#ifdef PICK_MODE
+				sharedPickId[localIdx] = projCache[base + 5u];
+				sharedOpacity[localIdx] = half(unpack2x16float(projCache[base + 6u]).y);
+				sharedViewDepth[localIdx] = bitcast<f32>(depthBuffer[cacheIdx]);
+			#else
+				let rg = unpack2x16float(projCache[base + 5u]);
+				let ba = unpack2x16float(projCache[base + 6u]);
+				#if FOG != NONE
+					let viewDepth = bitcast<f32>(depthBuffer[cacheIdx]);
+					#if (FOG == LINEAR)
+						let fogFactor = evaluateFogFactorLinear(viewDepth, uniforms.fog_start, uniforms.fog_end);
+					#elif (FOG == EXP)
+						let fogFactor = evaluateFogFactorExp(viewDepth, uniforms.fog_density);
+					#elif (FOG == EXP2)
+						let fogFactor = evaluateFogFactorExp2(viewDepth, uniforms.fog_density);
+					#endif
+					var foggedColor = decodeGamma3(vec3f(rg.x, rg.y, ba.x));
+					foggedColor = mix(uniforms.fog_color, foggedColor, fogFactor);
+					sharedColor[localIdx] = half4(half3(gammaCorrectOutput(foggedColor)), half(ba.y));
+				#else
+					sharedColor[localIdx] = half4(half(rg.x), half(rg.y), half(ba.x), half(ba.y));
+				#endif
+				#ifdef DEPTH_TEST
+					sharedViewDepth[localIdx] = bitcast<f32>(depthBuffer[cacheIdx]);
+				#endif
+			#endif
+		}
+		workgroupBarrier();
+		if (!threadDone) {
+			let batchCount = min(BATCH_SIZE, tileCount - batch * BATCH_SIZE);
+			for (var i: u32 = 0u; i < batchCount; i++) {
+				let center = sharedCenterScreen[i];
+				let coeffs = sharedCoeffs[i];
+				#ifdef PICK_MODE
+					let splatOpacity = sharedOpacity[i];
+					let splatPickId = sharedPickId[i];
+					let splatDepth = sharedViewDepth[i];
+					let d = p00 - center;
+					let dxV = vec4f(d.x, d.x + 1.0, d.x, d.x + 1.0);
+					let dyV = vec4f(d.y, d.y, d.y + 1.0, d.y + 1.0);
+					let power4 = coeffs.x * dxV * dxV + coeffs.z * dxV * dyV + coeffs.y * dyV * dyV;
+					if (all(power4 <= vec4f(sharedPowerCutoff[i]))) {
+						continue;
+					}
+					evalSplatPick(p00, center, coeffs.x, coeffs.y, coeffs.z, splatOpacity, splatPickId, splatDepth, clipH, &pickId00, &dAcc00, &wAcc00, &T00);
+					evalSplatPick(p10, center, coeffs.x, coeffs.y, coeffs.z, splatOpacity, splatPickId, splatDepth, clipH, &pickId10, &dAcc10, &wAcc10, &T10);
+					evalSplatPick(p01, center, coeffs.x, coeffs.y, coeffs.z, splatOpacity, splatPickId, splatDepth, clipH, &pickId01, &dAcc01, &wAcc01, &T01);
+					evalSplatPick(p11, center, coeffs.x, coeffs.y, coeffs.z, splatOpacity, splatPickId, splatDepth, clipH, &pickId11, &dAcc11, &wAcc11, &T11);
+					if (all(vec4<half>(T00, T10, T01, T11) < half4(ALPHA_THRESHOLD))) {
+						threadDone = true;
+						break;
+					}
+				#else
+					let splatColor = sharedColor[i];
+					#ifdef DEPTH_TEST
+						let splatDepth = sharedViewDepth[i];
+						if (all(vec4f(splatDepth) > sceneDepth)) {
+							threadDone = true;
+							break;
+						}
+					#endif
+					let d = p00 - center;
+					let dxV = vec4f(d.x, d.x + 1.0, d.x, d.x + 1.0);
+					let dyV = vec4f(d.y, d.y, d.y + 1.0, d.y + 1.0);
+					let power4 = coeffs.x * dxV * dxV + coeffs.z * dxV * dyV + coeffs.y * dyV * dyV;
+					if (all(power4 <= vec4f(sharedPowerCutoff[i]))) {
+						continue;
+					}
+					let gauss4 = (half4(exp(power4)) - half4(EXP4)) * half4(INV_EXP4);
+					let alpha4 = min(half4(0.99), half4(splatColor.a) * gauss4);
+					let newT = T * (half4(1.0) - alpha4);
+					var valid = (power4 > vec4f(-4.0)) & (alpha4 > half4(ALPHA_THRESHOLD)) & (T >= half4(ALPHA_THRESHOLD));
+					#ifdef DEPTH_TEST
+						valid = valid & (vec4f(splatDepth) <= sceneDepth);
+					#endif
+					let weight = alpha4 * T * select(half4(0.0), half4(1.0), valid);
+					c00 += splatColor.rgb * weight.x;
+					c10 += splatColor.rgb * weight.y;
+					c01 += splatColor.rgb * weight.z;
+					c11 += splatColor.rgb * weight.w;
+					T = select(T, newT, valid);
+					#ifdef HEATMAP_MODE
+						processedCount += 1u;
+					#endif
+					if (all(T < half4(ALPHA_THRESHOLD))) {
+						threadDone = true;
+						break;
+					}
+				#endif
+			}
+		}
+		workgroupBarrier();
+	}
+	#ifdef HEATMAP_MODE
+		atomicAdd(&sharedHeatCount, processedCount);
+		workgroupBarrier();
+		let avgCount = f32(atomicLoad(&sharedHeatCount)) / 64.0;
+		let heatColor = vec4f(heatmapColor(avgCount), 1.0);
+		if (basePixel.x < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+			textureStore(outputTexture, basePixel, heatColor);
+		}
+		if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+			textureStore(outputTexture, vec2u(basePixel.x + 1u, basePixel.y), heatColor);
+		}
+		if (basePixel.x < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+			textureStore(outputTexture, vec2u(basePixel.x, basePixel.y + 1u), heatColor);
+		}
+		if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+			textureStore(outputTexture, vec2u(basePixel.x + 1u, basePixel.y + 1u), heatColor);
+		}
+	#else
+		if (basePixel.x < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+			#ifdef PICK_MODE
+				textureStore(pickIdTexture, basePixel, vec4u(pickId00, 0u, 0u, 0u));
+				textureStore(pickDepthTexture, basePixel, vec4f(dAcc00, wAcc00, 0.0, 0.0));
+			#else
+				textureStore(outputTexture, basePixel, vec4f(decodeGamma3(vec3f(c00)), f32(half(1.0) - T.x)));
+			#endif
+		}
+		if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y < uniforms.screenHeight) {
+			let px10 = vec2u(basePixel.x + 1u, basePixel.y);
+			#ifdef PICK_MODE
+				textureStore(pickIdTexture, px10, vec4u(pickId10, 0u, 0u, 0u));
+				textureStore(pickDepthTexture, px10, vec4f(dAcc10, wAcc10, 0.0, 0.0));
+			#else
+				textureStore(outputTexture, px10, vec4f(decodeGamma3(vec3f(c10)), f32(half(1.0) - T.y)));
+			#endif
+		}
+		if (basePixel.x < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+			let px01 = vec2u(basePixel.x, basePixel.y + 1u);
+			#ifdef PICK_MODE
+				textureStore(pickIdTexture, px01, vec4u(pickId01, 0u, 0u, 0u));
+				textureStore(pickDepthTexture, px01, vec4f(dAcc01, wAcc01, 0.0, 0.0));
+			#else
+				textureStore(outputTexture, px01, vec4f(decodeGamma3(vec3f(c01)), f32(half(1.0) - T.z)));
+			#endif
+		}
+		if (basePixel.x + 1u < uniforms.screenWidth && basePixel.y + 1u < uniforms.screenHeight) {
+			let px11 = vec2u(basePixel.x + 1u, basePixel.y + 1u);
+			#ifdef PICK_MODE
+				textureStore(pickIdTexture, px11, vec4u(pickId11, 0u, 0u, 0u));
+				textureStore(pickDepthTexture, px11, vec4f(dAcc11, wAcc11, 0.0, 0.0));
+			#else
+				textureStore(outputTexture, px11, vec4f(decodeGamma3(vec3f(c11)), f32(half(1.0) - T.w)));
+			#endif
+		}
+	#endif
+}
+`;
+
+const ALPHA_VISIBILITY_THRESHOLD = 1.0 / 255.0;
+const CACHE_STRIDE = 8;
+const NUM_BUCKETS = 64;
+
+const MAX_CHUNKS_PER_TILE$1 = 8;
+class GSplatLocalDispatchSet {
+		resizeOutputTextures(width, height) {
+				if (this.pickMode) {
+						this.pickIdTexture?.resize(width, height);
+						this.pickDepthTexture?.resize(width, height);
+				} else {
+						this.outputTexture?.resize(width, height);
+				}
+		}
+		ensureTileBuffers(numTiles) {
+				const requiredTileSlots = numTiles + 1;
+				if (requiredTileSlots <= this._allocatedTileCapacity) return;
+				this._tileSplatCountsBuffer?.destroy();
+				this._smallTileListBuffer?.destroy();
+				this._largeTileListBuffer?.destroy();
+				this._largeTileOverflowBasesBuffer?.destroy();
+				this._rasterizeTileListBuffer?.destroy();
+				this._tileListCountsBuffer?.destroy();
+				this._chunkRangesBuffer?.destroy();
+				this._totalChunksBuffer?.destroy();
+				this._chunkSortIndirectBuffer?.destroy();
+				this._allocatedTileCapacity = requiredTileSlots;
+				this._tileSplatCountsBuffer = new StorageBuffer(this.device, requiredTileSlots * 4, BUFFERUSAGE_COPY_DST | BUFFERUSAGE_COPY_SRC);
+				this._smallTileListBuffer = new StorageBuffer(this.device, numTiles * 4);
+				this._largeTileListBuffer = new StorageBuffer(this.device, numTiles * 4);
+				this._largeTileOverflowBasesBuffer = new StorageBuffer(this.device, numTiles * 4);
+				this._rasterizeTileListBuffer = new StorageBuffer(this.device, numTiles * 4);
+				this._tileListCountsBuffer = new StorageBuffer(this.device, 4 * 4, BUFFERUSAGE_COPY_DST | BUFFERUSAGE_COPY_SRC);
+				const maxChunks = numTiles * MAX_CHUNKS_PER_TILE$1;
+				this._chunkRangesBuffer = new StorageBuffer(this.device, maxChunks * 8);
+				this._totalChunksBuffer = new StorageBuffer(this.device, 1 * 4, BUFFERUSAGE_COPY_DST);
+				this._chunkSortIndirectBuffer = new StorageBuffer(this.device, 3 * 4, BUFFERUSAGE_COPY_DST | BUFFERUSAGE_INDIRECT);
+				this.prefixSumKernel.destroyPasses();
+		}
+		getCountCompute(fisheyeEnabled, createShaderAndFormat) {
+				if (fisheyeEnabled) {
+						if (!this._countComputeFisheye) {
+								const { shader, bindGroupFormat } = createShaderAndFormat(this.pickMode, true);
+								this._countShaderFisheye = shader;
+								this._countBindGroupFormatFisheye = bindGroupFormat;
+								const label = this.pickMode ? 'GSplatPickTileCountFisheye' : 'GSplatLocalTileCountFisheye';
+								this._countComputeFisheye = new Compute(this.device, shader, label);
+						}
+						return this._countComputeFisheye;
+				}
+				if (!this._countCompute) {
+						const { shader, bindGroupFormat } = createShaderAndFormat(this.pickMode, false);
+						this._countShader = shader;
+						this._countBindGroupFormat = bindGroupFormat;
+						const label = this.pickMode ? 'GSplatPickTileCount' : 'GSplatLocalTileCount';
+						this._countCompute = new Compute(this.device, shader, label);
+				}
+				return this._countCompute;
+		}
+		destroyCountResources() {
+				this._countShader?.destroy();
+				this._countBindGroupFormat?.destroy();
+				this._countCompute?.destroy();
+				this._countShaderFisheye?.destroy();
+				this._countBindGroupFormatFisheye?.destroy();
+				this._countComputeFisheye?.destroy();
+				this._countShader = null;
+				this._countBindGroupFormat = null;
+				this._countCompute = null;
+				this._countShaderFisheye = null;
+				this._countBindGroupFormatFisheye = null;
+				this._countComputeFisheye = null;
+		}
+		getRasterizeCompute(pickMode, depthTest, fogType = 'none', heatmap = false) {
+				let key = pickMode ? 'pick' : 'color';
+				if (depthTest) key += '-depth';
+				if (fogType !== 'none') key += `-fog-${fogType}`;
+				if (heatmap) key += '-heatmap';
+				let variant = this._rasterizeVariants.get(key);
+				if (!variant) {
+						const { shader, bindGroupFormat } = this._createRasterizeShaderAndFormat(pickMode, depthTest, fogType, heatmap);
+						const compute = new Compute(this.device, shader, `GSplatRasterize-${key}`);
+						variant = {
+								shader,
+								bindGroupFormat,
+								compute
+						};
+						this._rasterizeVariants.set(key, variant);
+				}
+				return variant.compute;
+		}
+		_createRasterizeShaderAndFormat(pickMode, depthTest = false, fogType = 'none', heatmap = false) {
+				const device = this.device;
+				const hasFog = fogType !== 'none';
+				const uniforms = [
+						new UniformFormat('screenWidth', UNIFORMTYPE_UINT),
+						new UniformFormat('screenHeight', UNIFORMTYPE_UINT),
+						new UniformFormat('numTilesX', UNIFORMTYPE_UINT),
+						new UniformFormat('nearClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('farClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('alphaClip', UNIFORMTYPE_FLOAT)
+				];
+				if (hasFog) {
+						uniforms.push(new UniformFormat('fog_color', UNIFORMTYPE_VEC3), new UniformFormat('fog_start', UNIFORMTYPE_FLOAT), new UniformFormat('fog_end', UNIFORMTYPE_FLOAT), new UniformFormat('fog_density', UNIFORMTYPE_FLOAT));
+				}
+				const ubf = new UniformBufferFormat(device, uniforms);
+				const sharedBindings = [
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('projCache', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('rasterizeTileList', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileListCounts', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('depthBuffer', SHADERSTAGE_COMPUTE, true)
+				];
+				const outputBindings = pickMode ? [
+						new BindStorageTextureFormat('pickIdTexture', PIXELFORMAT_R32U),
+						new BindStorageTextureFormat('pickDepthTexture', PIXELFORMAT_RGBA16F)
+				] : [
+						new BindStorageTextureFormat('outputTexture', PIXELFORMAT_RGBA16F)
+				];
+				const depthBindings = depthTest ? [
+						new BindTextureFormat('sceneDepthMap', SHADERSTAGE_COMPUTE, TEXTUREDIMENSION_2D, SAMPLETYPE_UNFILTERABLE_FLOAT, false)
+				] : [];
+				const bgf = new BindGroupFormat(device, [
+						...sharedBindings,
+						...outputBindings,
+						...depthBindings
+				]);
+				const cdefines = new Map();
+				cdefines.set('{CACHE_STRIDE}', CACHE_STRIDE.toString());
+				if (pickMode) cdefines.set('PICK_MODE', '');
+				if (depthTest) cdefines.set('DEPTH_TEST', '');
+				if (heatmap) cdefines.set('HEATMAP_MODE', '');
+				cdefines.set('GAMMA', 'SRGB');
+				cdefines.set('FOG', hasFog ? fogType.toUpperCase() : 'NONE');
+				const cincludes = pickMode ? undefined : new Map([
+						[
+								'decodePS',
+								shaderChunksWGSL.decodePS
+						]
+				]);
+				if (hasFog && cincludes) {
+						cincludes.set('fogMathPS', shaderChunksWGSL.fogMathPS);
+						cincludes.set('gammaPS', shaderChunksWGSL.gammaPS);
+				}
+				let name = 'GSplatLocalRasterize';
+				if (pickMode) name = 'GSplatLocalRasterizePick';
+				else if (depthTest) name = 'GSplatLocalRasterizeDepth';
+				const shader = new Shader(device, {
+						name,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatLocalRasterizeSource,
+						cdefines: cdefines.size > 0 ? cdefines : undefined,
+						cincludes,
+						computeBindGroupFormat: bgf,
+						computeUniformBufferFormats: {
+								uniforms: ubf
+						}
+				});
+				return {
+						shader,
+						bindGroupFormat: bgf
+				};
+		}
+		destroy() {
+				this.destroyCountResources();
+				for (const { shader, bindGroupFormat, compute } of this._rasterizeVariants.values()){
+						compute.destroy();
+						shader.destroy();
+						bindGroupFormat.destroy();
+				}
+				this._tileSplatCountsBuffer?.destroy();
+				this._smallTileListBuffer?.destroy();
+				this._largeTileListBuffer?.destroy();
+				this._largeTileOverflowBasesBuffer?.destroy();
+				this._rasterizeTileListBuffer?.destroy();
+				this._tileListCountsBuffer?.destroy();
+				this._chunkRangesBuffer?.destroy();
+				this._totalChunksBuffer?.destroy();
+				this._chunkSortIndirectBuffer?.destroy();
+				this.prefixSumKernel.destroy();
+				this.outputTexture?.destroy();
+				this.pickIdTexture?.destroy();
+				this.pickDepthTexture?.destroy();
+		}
+		constructor(device, pickMode){
+				this._countShader = null;
+				this._countBindGroupFormat = null;
+				this._countCompute = null;
+				this._countShaderFisheye = null;
+				this._countBindGroupFormatFisheye = null;
+				this._countComputeFisheye = null;
+				this._rasterizeVariants = new Map();
+				this._tileSplatCountsBuffer = null;
+				this._smallTileListBuffer = null;
+				this._largeTileListBuffer = null;
+				this._largeTileOverflowBasesBuffer = null;
+				this._rasterizeTileListBuffer = null;
+				this._tileListCountsBuffer = null;
+				this._chunkRangesBuffer = null;
+				this._totalChunksBuffer = null;
+				this._chunkSortIndirectBuffer = null;
+				this._allocatedTileCapacity = 0;
+				this.outputTexture = null;
+				this.pickIdTexture = null;
+				this.pickDepthTexture = null;
+				this.device = device;
+				this.pickMode = pickMode;
+				this.prefixSumKernel = new PrefixSumKernel(device);
+				if (pickMode) {
+						this.pickIdTexture = new Texture(device, {
+								name: 'GSplatLocalPickId',
+								width: 4,
+								height: 4,
+								format: PIXELFORMAT_R32U,
+								mipmaps: false,
+								minFilter: FILTER_NEAREST,
+								magFilter: FILTER_NEAREST,
+								storage: true
+						});
+						this.pickDepthTexture = new Texture(device, {
+								name: 'GSplatLocalPickDepth',
+								width: 4,
+								height: 4,
+								format: PIXELFORMAT_RGBA16F,
+								mipmaps: false,
+								minFilter: FILTER_NEAREST,
+								magFilter: FILTER_NEAREST,
+								storage: true
+						});
+				} else {
+						this.outputTexture = new Texture(device, {
+								name: 'GSplatLocalComputeOutput',
+								width: 4,
+								height: 4,
+								format: PIXELFORMAT_RGBA16F,
+								mipmaps: false,
+								minFilter: FILTER_NEAREST,
+								magFilter: FILTER_NEAREST,
+								storage: true
+						});
+				}
+		}
+}
+
+var computeSplatSource = `
+struct Splat {
+	index: u32,
+	uv: vec2i
+}
+var<private> splat: Splat;
+fn setSplat(idx: u32) {
+	splat.index = idx;
+	splat.uv = vec2i(i32(idx % uniforms.splatTextureSize), i32(idx / uniforms.splatTextureSize));
+}
+`;
+
+const INITIAL_TILE_ENTRY_MULTIPLIER = 2.5;
+const ENTRY_HEADROOM_MULTIPLIER = 2.0;
+const SHRINK_THRESHOLD = 200;
+const INITIAL_LARGE_SPLAT_CAPACITY = 16384;
+const TILE_SIZE = 16;
+const MAX_TILES = 65535;
+const MAX_CHUNKS_PER_TILE = 8;
+const _viewProjMat$1 = new Mat4();
+const _viewProjData$1 = new Float32Array(16);
+const _viewData$1 = new Float32Array(16);
+const _shaderProjMat$1 = new Mat4();
+const _fogColorLinear = new Color();
+const _fogColorArray = new Float32Array(3);
+class GSplatComputeLocalRenderer extends GSplatRenderer {
+		setDataSource(source) {
+				this._dataSource = source;
+		}
+		destroy() {
+				this._unregisterFramePass();
+				if (this.renderMode) {
+						if (this.renderMode & GSPLAT_FORWARD) {
+								this.layer.removeMeshInstances([
+										this.tileComposite.meshInstance
+								], true);
+						}
+				}
+				this._mainSet.destroy();
+				this._pickSet?.destroy();
+				this._placeEntriesShader.destroy();
+				this._placeEntriesBindGroupFormat.destroy();
+				this._placeEntryPrepShader.destroy();
+				this._placeEntryPrepBindGroupFormat.destroy();
+				this._placeEntryPrepDispatchBuffer?.destroy();
+				this._largeSplatShader.destroy();
+				this._largeSplatBindGroupFormat.destroy();
+				this._largeSplatPrepShader.destroy();
+				this._largeSplatPrepBindGroupFormat.destroy();
+				this._largeSplatDispatchBuffer?.destroy();
+				this._largePlaceEntriesShader.destroy();
+				this._largePlaceEntriesBindGroupFormat.destroy();
+				this._classifyShader.destroy();
+				this._classifyBindGroupFormat.destroy();
+				this._sortShader.destroy();
+				this._sortBindGroupFormat.destroy();
+				this._bucketSortShader.destroy();
+				this._bucketSortBindGroupFormat.destroy();
+				this._copyShader.destroy();
+				this._copyBindGroupFormat.destroy();
+				this._chunkSortShader.destroy();
+				this._chunkSortBindGroupFormat.destroy();
+				this._projCacheBuffer?.destroy();
+				this._depthBuffer?.destroy();
+				this._tileEntriesBuffer?.destroy();
+				this._pairBuffer?.destroy();
+				this._countersBuffer?.destroy();
+				this._splatPairStartBuffer?.destroy();
+				this._splatPairCountBuffer?.destroy();
+				this._largeSplatIdsBuffer?.destroy();
+				this.tileComposite.destroy();
+				super.destroy();
+		}
+		get material() {
+				return this.tileComposite.material;
+		}
+		setRenderMode(renderMode) {
+				const oldRenderMode = this.renderMode ?? 0;
+				const wasForward = (oldRenderMode & GSPLAT_FORWARD) !== 0;
+				const isForward = (renderMode & GSPLAT_FORWARD) !== 0;
+				if (!wasForward && isForward) {
+						this.layer.addMeshInstances([
+								this.tileComposite.meshInstance
+						], true);
+						this._registerFramePass();
+				}
+				if (wasForward && !isForward) {
+						this.layer.removeMeshInstances([
+								this.tileComposite.meshInstance
+						], true);
+						this._unregisterFramePass();
+				}
+				super.setRenderMode(renderMode);
+		}
+		frameUpdate(gsplat, exposure, fogParams) {
+				if (this._needsFramePassRegister) {
+						this._registerFramePass();
+				}
+				this._minPixelSize = gsplat.minPixelSize;
+				this._minContribution = gsplat.minContribution;
+				this._alphaClip = gsplat.alphaClip;
+				this._alphaClipForward = gsplat.alphaClipForward;
+				this._exposure = exposure ?? 1.0;
+				this._fisheye = gsplat.fisheye;
+				this._fogParams = fogParams ?? null;
+				this._debugMode = gsplat.debug;
+				const formatHash = this._dataSource.format.hash;
+				if (formatHash !== this._formatHash) {
+						this._formatHash = formatHash;
+						this._invalidateCountCompute();
+				}
+		}
+		setCompactedData(compactedSplatIds, sortElementCountBuffer, textureSize, numSplats) {
+				this._compactedSplatIds = compactedSplatIds;
+				this._sortElementCountBuffer = sortElementCountBuffer;
+				this._textureSize = textureSize;
+				this._numSplats = numSplats;
+		}
+		_registerFramePass() {
+				const camera = this.cameraNode.camera?.camera;
+				if (camera) {
+						if (!camera.beforePasses.includes(this.framePass)) {
+								camera.beforePasses.push(this.framePass);
+						}
+						this._needsFramePassRegister = false;
+				} else {
+						this._needsFramePassRegister = true;
+				}
+		}
+		_unregisterFramePass() {
+				this._needsFramePassRegister = false;
+				const camera = this.cameraNode.camera?.camera;
+				if (camera) {
+						const idx = camera.beforePasses.indexOf(this.framePass);
+						if (idx !== -1) {
+								camera.beforePasses.splice(idx, 1);
+						}
+				}
+		}
+		resizeOutputTexture(width, height) {
+				this._mainSet.resizeOutputTextures(width, height);
+		}
+		_ensureSharedBuffers(numSplats) {
+				const device = this.device;
+				const canResize = device.submitVersion !== this._lastBufferSubmitVersion;
+				const readbackValue = this._lastReadbackEntryCount;
+				if (readbackValue !== -1) {
+						this._lastReadbackEntryCount = -1;
+						const currentCapacity = this._allocatedEntryCapacity;
+						if (currentCapacity > 0 && readbackValue < currentCapacity / 2) {
+								this._shrinkFrameCount++;
+						} else {
+								this._shrinkFrameCount = 0;
+						}
+						if (this._shrinkFrameCount >= SHRINK_THRESHOLD && numSplats > 0) {
+								const target = Math.max(INITIAL_TILE_ENTRY_MULTIPLIER, readbackValue / numSplats * ENTRY_HEADROOM_MULTIPLIER);
+								this._tileEntryMultiplier = Math.max(target, this._tileEntryMultiplier * 0.9);
+								this._shrinkFrameCount = 0;
+						}
+				}
+				if (!canResize) return;
+				if (numSplats > this._allocatedSplatCapacity) {
+						this._projCacheBuffer?.destroy();
+						this._depthBuffer?.destroy();
+						this._splatPairStartBuffer?.destroy();
+						this._splatPairCountBuffer?.destroy();
+						this._allocatedSplatCapacity = numSplats;
+						this._projCacheBuffer = new StorageBuffer(device, numSplats * CACHE_STRIDE * 4);
+						this._depthBuffer = new StorageBuffer(device, numSplats * 4);
+						this._splatPairStartBuffer = new StorageBuffer(device, numSplats * 4);
+						this._splatPairCountBuffer = new StorageBuffer(device, numSplats * 4);
+				}
+				if (!this._countersBuffer) {
+						this._countersBuffer = new StorageBuffer(device, 8, BUFFERUSAGE_COPY_DST | BUFFERUSAGE_COPY_SRC);
+				}
+				if (this._largeSplatIdsCapacity > this._allocatedLargeSplatCapacity) {
+						this._largeSplatIdsBuffer?.destroy();
+						this._allocatedLargeSplatCapacity = this._largeSplatIdsCapacity;
+						this._largeSplatIdsBuffer = new StorageBuffer(device, this._largeSplatIdsCapacity * 4);
+				}
+				const requiredEntryCapacity = Math.ceil(numSplats * this._tileEntryMultiplier);
+				const needsGrow = requiredEntryCapacity > this._allocatedEntryCapacity;
+				const needsShrink = this._allocatedEntryCapacity > 0 && requiredEntryCapacity * 2 < this._allocatedEntryCapacity;
+				if (needsGrow || needsShrink) {
+						this._tileEntriesBuffer?.destroy();
+						this._pairBuffer?.destroy();
+						this._allocatedEntryCapacity = requiredEntryCapacity;
+						this._tileEntriesBuffer = new StorageBuffer(device, requiredEntryCapacity * 4, BUFFERUSAGE_COPY_DST);
+						this._pairBuffer = new StorageBuffer(device, requiredEntryCapacity * 4);
+				}
+				this._lastBufferSubmitVersion = device.submitVersion;
+		}
+		dispatch() {
+				const set = this._mainSet;
+				const outputTex = set.outputTexture;
+				if (!outputTex) return;
+				const width = outputTex.width;
+				const height = outputTex.height;
+				this._dispatchPipeline(set, width, height, false);
+				this.tileComposite.update(this._lastDrawSlot, outputTex, set._rasterizeTileListBuffer, this._lastNumTilesX, width, height);
+		}
+		dispatchPick(cam, width, height) {
+				if (!this._pickSet) {
+						this._pickSet = this._createDispatchSet(true);
+				}
+				const set = this._pickSet;
+				set.resizeOutputTextures(width, height);
+				this._dispatchPipeline(set, width, height, true);
+				return this.tileComposite.prepareForPicking(this._lastDrawSlot, set.pickIdTexture, set.pickDepthTexture, set._rasterizeTileListBuffer, this._lastNumTilesX, width, height);
+		}
+		_dispatchPipeline(set, width, height, pickMode) {
+				const numSplats = this._numSplats;
+				if (!this._compactedSplatIds || !this._sortElementCountBuffer || numSplats === 0) return;
+				const device = this.device;
+				let numTilesX = Math.ceil(width / TILE_SIZE);
+				let numTilesY = Math.ceil(height / TILE_SIZE);
+				if (numTilesX * numTilesY > MAX_TILES) {
+						const scale = Math.sqrt(MAX_TILES / (numTilesX * numTilesY));
+						numTilesX = Math.max(1, Math.floor(numTilesX * scale));
+						numTilesY = Math.max(1, Math.floor(numTilesY * scale));
+				}
+				const numTiles = numTilesX * numTilesY;
+				this._ensureSharedBuffers(numSplats);
+				set.ensureTileBuffers(numTiles);
+				const maxEntries = this._allocatedEntryCapacity;
+				const ds = this._dataSource;
+				const camera = this.cameraNode.camera;
+				const cam = camera.camera;
+				const view = cam.viewMatrix;
+				const flipY = !!camera.renderTarget?.flipY;
+				const webgpu = device.isWebGPU;
+				_viewProjMat$1.mul2(Camera$1.applyShaderProjectionTransform(cam.projectionMatrix, _shaderProjMat$1, flipY, webgpu), view);
+				_viewProjData$1.set(_viewProjMat$1.data);
+				_viewData$1.set(view.data);
+				const focal = width * _shaderProjMat$1.data[0];
+				const alphaClip = pickMode ? this._alphaClip : Math.max(ALPHA_VISIBILITY_THRESHOLD, this._alphaClipForward);
+				this.fisheyeProj.update(this._fisheye, camera.fov, cam.projectionMatrix);
+				const fisheyeEnabled = this.fisheyeProj.enabled;
+				const createCountShader = (pick, fisheye)=>this._createCountShaderAndFormat(pick, fisheye);
+				const countCompute = set.getCountCompute(fisheyeEnabled, createCountShader);
+				this._placeEntryPrepCompute.setParameter('sortElementCount', this._sortElementCountBuffer);
+				this._placeEntryPrepCompute.setParameter('dispatchArgs', this._placeEntryPrepDispatchBuffer);
+				this._placeEntryPrepCompute.setupDispatch(1, 1, 1);
+				device.computeDispatch([
+						this._placeEntryPrepCompute
+				], 'GSplatLocalDispatchPrep');
+				set._tileSplatCountsBuffer.clear();
+				this._countersBuffer.clear();
+				countCompute.setParameter('compactedSplatIds', this._compactedSplatIds);
+				countCompute.setParameter('sortElementCount', this._sortElementCountBuffer);
+				countCompute.setParameter('projCache', this._projCacheBuffer);
+				countCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				countCompute.setParameter('pairBuffer', this._pairBuffer);
+				countCompute.setParameter('countersBuffer', this._countersBuffer);
+				countCompute.setParameter('splatPairStart', this._splatPairStartBuffer);
+				countCompute.setParameter('splatPairCount', this._splatPairCountBuffer);
+				countCompute.setParameter('largeSplatIds', this._largeSplatIdsBuffer);
+				countCompute.setParameter('depthBuffer', this._depthBuffer);
+				for (const stream of ds.format.streams){
+						countCompute.setParameter(stream.name, ds.getTexture(stream.name));
+				}
+				for (const stream of ds.format.extraStreams){
+						countCompute.setParameter(stream.name, ds.getTexture(stream.name));
+				}
+				countCompute.setParameter('splatTextureSize', this._textureSize);
+				countCompute.setParameter('numTilesX', numTilesX);
+				countCompute.setParameter('numTilesY', numTilesY);
+				countCompute.setParameter('viewProj', _viewProjData$1);
+				countCompute.setParameter('viewMatrix', _viewData$1);
+				countCompute.setParameter('focal', focal);
+				countCompute.setParameter('viewportWidth', width);
+				countCompute.setParameter('viewportHeight', height);
+				countCompute.setParameter('nearClip', cam.nearClip);
+				countCompute.setParameter('farClip', cam.farClip);
+				countCompute.setParameter('minPixelSize', this._minPixelSize * 0.5);
+				countCompute.setParameter('isOrtho', cam.projection === PROJECTION_ORTHOGRAPHIC ? 1 : 0);
+				countCompute.setParameter('exposure', this._exposure);
+				countCompute.setParameter('alphaClip', alphaClip);
+				countCompute.setParameter('minContribution', this._minContribution);
+				if (fisheyeEnabled) {
+						const fp = this.fisheyeProj;
+						countCompute.setParameter('fisheye_k', fp.k);
+						countCompute.setParameter('fisheye_inv_k', fp.invK);
+						countCompute.setParameter('fisheye_projMat00', fp.projMat00);
+						countCompute.setParameter('fisheye_projMat11', fp.projMat11);
+				}
+				countCompute.setupIndirectDispatch(0, this._placeEntryPrepDispatchBuffer);
+				device.computeDispatch([
+						countCompute
+				], pickMode ? 'GSplatPickTileCount' : 'GSplatLocalTileCount');
+				this._largeSplatPrepCompute.setParameter('countersBuffer', this._countersBuffer);
+				this._largeSplatPrepCompute.setParameter('dispatchArgs', this._largeSplatDispatchBuffer);
+				this._largeSplatPrepCompute.setParameter('largeSplatIds', this._largeSplatIdsBuffer);
+				this._largeSplatPrepCompute.setupDispatch(1, 1, 1);
+				device.computeDispatch([
+						this._largeSplatPrepCompute
+				], pickMode ? 'GSplatPickLargeSplatPrep' : 'GSplatLocalLargeSplatPrep');
+				set.largeSplatCompute.setParameter('projCache', this._projCacheBuffer);
+				set.largeSplatCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.largeSplatCompute.setParameter('pairBuffer', this._pairBuffer);
+				set.largeSplatCompute.setParameter('countersBuffer', this._countersBuffer);
+				set.largeSplatCompute.setParameter('splatPairStart', this._splatPairStartBuffer);
+				set.largeSplatCompute.setParameter('splatPairCount', this._splatPairCountBuffer);
+				set.largeSplatCompute.setParameter('largeSplatIds', this._largeSplatIdsBuffer);
+				set.largeSplatCompute.setParameter('numTilesX', numTilesX);
+				set.largeSplatCompute.setParameter('numTilesY', numTilesY);
+				set.largeSplatCompute.setParameter('viewportWidth', width);
+				set.largeSplatCompute.setParameter('viewportHeight', height);
+				set.largeSplatCompute.setParameter('alphaClip', alphaClip);
+				set.largeSplatCompute.setupIndirectDispatch(0, this._largeSplatDispatchBuffer);
+				device.computeDispatch([
+						set.largeSplatCompute
+				], pickMode ? 'GSplatPickLargeTileCount' : 'GSplatLocalLargeTileCount');
+				set.prefixSumKernel.resize(set._tileSplatCountsBuffer, numTiles + 1);
+				set.prefixSumKernel.dispatch(device);
+				set.placeEntriesCompute.setParameter('pairBuffer', this._pairBuffer);
+				set.placeEntriesCompute.setParameter('splatPairStart', this._splatPairStartBuffer);
+				set.placeEntriesCompute.setParameter('splatPairCount', this._splatPairCountBuffer);
+				set.placeEntriesCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.placeEntriesCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				set.placeEntriesCompute.setParameter('sortElementCount', this._sortElementCountBuffer);
+				set.placeEntriesCompute.setupIndirectDispatch(1, this._placeEntryPrepDispatchBuffer);
+				device.computeDispatch([
+						set.placeEntriesCompute
+				], pickMode ? 'GSplatPickPlaceEntries' : 'GSplatLocalPlaceEntries');
+				set.largePlaceEntriesCompute.setParameter('pairBuffer', this._pairBuffer);
+				set.largePlaceEntriesCompute.setParameter('splatPairStart', this._splatPairStartBuffer);
+				set.largePlaceEntriesCompute.setParameter('splatPairCount', this._splatPairCountBuffer);
+				set.largePlaceEntriesCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.largePlaceEntriesCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				set.largePlaceEntriesCompute.setParameter('largeSplatIds', this._largeSplatIdsBuffer);
+				set.largePlaceEntriesCompute.setParameter('countersBuffer', this._countersBuffer);
+				set.largePlaceEntriesCompute.setupIndirectDispatch(0, this._largeSplatDispatchBuffer);
+				device.computeDispatch([
+						set.largePlaceEntriesCompute
+				], pickMode ? 'GSplatPickLargePlaceEntries' : 'GSplatLocalLargePlaceEntries');
+				set._tileListCountsBuffer.clear();
+				set._totalChunksBuffer.clear();
+				set._chunkSortIndirectBuffer.clear();
+				const indirectSlot = device.getIndirectDispatchSlot(3);
+				const drawSlot = device.getIndirectDrawSlot(1);
+				set.classifyCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.classifyCompute.setParameter('smallTileList', set._smallTileListBuffer);
+				set.classifyCompute.setParameter('largeTileList', set._largeTileListBuffer);
+				set.classifyCompute.setParameter('rasterizeTileList', set._rasterizeTileListBuffer);
+				set.classifyCompute.setParameter('tileListCounts', set._tileListCountsBuffer);
+				set.classifyCompute.setParameter('indirectDispatchArgs', device.indirectDispatchBuffer);
+				set.classifyCompute.setParameter('largeTileOverflowBases', set._largeTileOverflowBasesBuffer);
+				set.classifyCompute.setParameter('indirectDrawArgs', device.indirectDrawBuffer);
+				set.classifyCompute.setParameter('numTiles', numTiles);
+				set.classifyCompute.setParameter('dispatchSlotOffset', indirectSlot * 3);
+				set.classifyCompute.setParameter('bufferCapacity', maxEntries);
+				set.classifyCompute.setParameter('maxWorkgroupsPerDim', device.limits.maxComputeWorkgroupsPerDimension || 65535);
+				set.classifyCompute.setParameter('drawSlot', drawSlot);
+				set.classifyCompute.setupDispatch(1, 1, 1);
+				device.computeDispatch([
+						set.classifyCompute
+				], pickMode ? 'GSplatPickClassify' : 'GSplatLocalClassify');
+				set.bucketSortCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				set.bucketSortCompute.setParameter('largeTileOverflowBases', set._largeTileOverflowBasesBuffer);
+				set.bucketSortCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.bucketSortCompute.setParameter('depthBuffer', this._depthBuffer);
+				set.bucketSortCompute.setParameter('largeTileList', set._largeTileListBuffer);
+				set.bucketSortCompute.setParameter('chunkRanges', set._chunkRangesBuffer);
+				set.bucketSortCompute.setParameter('totalChunks', set._totalChunksBuffer);
+				set.bucketSortCompute.setParameter('tileListCounts', set._tileListCountsBuffer);
+				set.bucketSortCompute.setParameter('bufferCapacity', maxEntries);
+				set.bucketSortCompute.setParameter('maxChunks', numTiles * MAX_CHUNKS_PER_TILE);
+				set.bucketSortCompute.setupIndirectDispatch(indirectSlot + 1);
+				device.computeDispatch([
+						set.bucketSortCompute
+				], pickMode ? 'GSplatPickBucketSort' : 'GSplatLocalBucketSort');
+				set.copyCompute.setParameter('totalChunks', set._totalChunksBuffer);
+				set.copyCompute.setParameter('chunkSortIndirect', set._chunkSortIndirectBuffer);
+				set.copyCompute.setParameter('maxChunks', numTiles * MAX_CHUNKS_PER_TILE);
+				set.copyCompute.setParameter('maxWorkgroupsPerDim', device.limits.maxComputeWorkgroupsPerDimension || 65535);
+				set.copyCompute.setupDispatch(1, 1, 1);
+				device.computeDispatch([
+						set.copyCompute
+				], pickMode ? 'GSplatPickCopy' : 'GSplatLocalCopy');
+				set.sortCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				set.sortCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				set.sortCompute.setParameter('depthBuffer', this._depthBuffer);
+				set.sortCompute.setParameter('smallTileList', set._smallTileListBuffer);
+				set.sortCompute.setParameter('tileListCounts', set._tileListCountsBuffer);
+				set.sortCompute.setupIndirectDispatch(indirectSlot);
+				device.computeDispatch([
+						set.sortCompute
+				], pickMode ? 'GSplatPickTileSort' : 'GSplatLocalTileSort');
+				set.chunkSortCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				set.chunkSortCompute.setParameter('depthBuffer', this._depthBuffer);
+				set.chunkSortCompute.setParameter('chunkRanges', set._chunkRangesBuffer);
+				set.chunkSortCompute.setParameter('totalChunks', set._totalChunksBuffer);
+				set.chunkSortCompute.setParameter('maxChunks', numTiles * MAX_CHUNKS_PER_TILE);
+				set.chunkSortCompute.setupIndirectDispatch(0, set._chunkSortIndirectBuffer);
+				device.computeDispatch([
+						set.chunkSortCompute
+				], pickMode ? 'GSplatPickChunkSort' : 'GSplatLocalChunkSort');
+				const hasLinearDepth = cam.shaderParams.sceneDepthMapLinear;
+				const sceneDepthMap = hasLinearDepth ? device.scope.resolve('uSceneDepthMap').value : null;
+				const useDepth = !pickMode && sceneDepthMap;
+				const fogParams = this._fogParams;
+				const fogType = fogParams && fogParams.type !== FOG_NONE ? fogParams.type : 'none';
+				const heatmap = !pickMode && this._debugMode === GSPLAT_DEBUG_HEATMAP;
+				const rasterizeCompute = set.getRasterizeCompute(pickMode, useDepth, fogType, heatmap);
+				rasterizeCompute.setParameter('screenWidth', width);
+				rasterizeCompute.setParameter('screenHeight', height);
+				rasterizeCompute.setParameter('numTilesX', numTilesX);
+				rasterizeCompute.setParameter('nearClip', cam.nearClip);
+				rasterizeCompute.setParameter('farClip', cam.farClip);
+				rasterizeCompute.setParameter('alphaClip', alphaClip);
+				if (fogType !== 'none') {
+						_fogColorLinear.linear(fogParams.color);
+						_fogColorArray[0] = _fogColorLinear.r;
+						_fogColorArray[1] = _fogColorLinear.g;
+						_fogColorArray[2] = _fogColorLinear.b;
+						rasterizeCompute.setParameter('fog_color', _fogColorArray);
+						rasterizeCompute.setParameter('fog_start', fogParams.start);
+						rasterizeCompute.setParameter('fog_end', fogParams.end);
+						rasterizeCompute.setParameter('fog_density', fogParams.density);
+				}
+				rasterizeCompute.setParameter('tileEntries', this._tileEntriesBuffer);
+				rasterizeCompute.setParameter('tileSplatCounts', set._tileSplatCountsBuffer);
+				rasterizeCompute.setParameter('projCache', this._projCacheBuffer);
+				rasterizeCompute.setParameter('rasterizeTileList', set._rasterizeTileListBuffer);
+				rasterizeCompute.setParameter('tileListCounts', set._tileListCountsBuffer);
+				rasterizeCompute.setParameter('depthBuffer', this._depthBuffer);
+				if (pickMode) {
+						rasterizeCompute.setParameter('pickIdTexture', set.pickIdTexture);
+						rasterizeCompute.setParameter('pickDepthTexture', set.pickDepthTexture);
+				} else {
+						rasterizeCompute.setParameter('outputTexture', set.outputTexture);
+						if (useDepth) {
+								rasterizeCompute.setParameter('sceneDepthMap', sceneDepthMap);
+						}
+				}
+				rasterizeCompute.setupIndirectDispatch(indirectSlot + 2);
+				device.computeDispatch([
+						rasterizeCompute
+				], pickMode ? 'GSplatPickRasterize' : 'GSplatLocalRasterize');
+				this._lastDrawSlot = drawSlot;
+				this._lastNumTilesX = numTilesX;
+				this._scheduleReadback(numSplats, numTiles, set);
+		}
+		_scheduleReadback(numSplats, numTiles, set) {
+				if (numSplats === 0) return;
+				const capturedNumSplats = numSplats;
+				const readback1 = set._tileSplatCountsBuffer.read(numTiles * 4, 4);
+				const readback2 = set._tileListCountsBuffer.read(3 * 4, 4);
+				const readback3 = this._countersBuffer.read(4, 4);
+				Promise.all([
+						readback1,
+						readback2,
+						readback3
+				]).then(([r1, r2, r3])=>{
+						const totalEntries = new Uint32Array(r1.buffer, r1.byteOffset, 1)[0];
+						const totalOverflow = new Uint32Array(r2.buffer, r2.byteOffset, 1)[0];
+						const needed = totalEntries + totalOverflow;
+						if (capturedNumSplats > 0) {
+								this._tileEntryMultiplier = Math.max(this._tileEntryMultiplier, needed / capturedNumSplats * ENTRY_HEADROOM_MULTIPLIER);
+								this._tileEntryMultiplier = Math.max(this._tileEntryMultiplier, INITIAL_TILE_ENTRY_MULTIPLIER);
+						}
+						this._lastReadbackEntryCount = needed;
+						const largeSplatDemand = new Uint32Array(r3.buffer, r3.byteOffset, 1)[0];
+						if (largeSplatDemand > this._largeSplatIdsCapacity) {
+								this._largeSplatIdsCapacity = Math.ceil(largeSplatDemand * 1.2);
+						}
+				}).catch(()=>{});
+		}
+		_invalidateCountCompute() {
+				this._mainSet.destroyCountResources();
+				this._pickSet?.destroyCountResources();
+		}
+		_createCommonIncludes() {
+				const cincludes = new Map();
+				cincludes.set('gsplatCommonCS', computeGsplatCommonSource);
+				cincludes.set('gsplatTileIntersectCS', computeGsplatTileIntersectSource);
+				return cincludes;
+		}
+		_createBitonicIncludes() {
+				const cincludes = new Map();
+				cincludes.set('gsplatLocalBitonicCS', computeGsplatLocalBitonicSource);
+				return cincludes;
+		}
+		_createSharedShaders() {
+				const device = this.device;
+				this._placeEntriesBindGroupFormat = new BindGroupFormat(device, [
+						new BindStorageBufferFormat('pairBuffer', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('splatPairStart', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('splatPairCount', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true)
+				]);
+				this._placeEntriesShader = new Shader(device, {
+						name: 'GSplatLocalPlaceEntries',
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatLocalPlaceEntriesSource,
+						computeBindGroupFormat: this._placeEntriesBindGroupFormat
+				});
+				{
+						const maxDim = device.limits.maxComputeWorkgroupsPerDimension || 65535;
+						const prepDefines = new Map();
+						prepDefines.set('{MAX_DIM}', maxDim.toString());
+						prepDefines.set('{SPLATS_PER_WG}', '256');
+						prepDefines.set('{SPLATS_PER_WG_MINUS_1}', '255');
+						this._placeEntryPrepBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('dispatchArgs', SHADERSTAGE_COMPUTE)
+						]);
+						this._placeEntryPrepShader = new Shader(device, {
+								name: 'GSplatLocalPlaceEntryPrep',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalDispatchPrepSource,
+								cdefines: prepDefines,
+								computeBindGroupFormat: this._placeEntryPrepBindGroupFormat
+						});
+						this._placeEntryPrepDispatchBuffer = new StorageBuffer(device, 6 * 4, BUFFERUSAGE_INDIRECT);
+						this._placeEntryPrepCompute = new Compute(device, this._placeEntryPrepShader);
+				}
+				{
+						const cincludes = this._createCommonIncludes();
+						const ubf = new UniformBufferFormat(device, [
+								new UniformFormat('numTilesX', UNIFORMTYPE_UINT),
+								new UniformFormat('numTilesY', UNIFORMTYPE_UINT),
+								new UniformFormat('viewportWidth', UNIFORMTYPE_FLOAT),
+								new UniformFormat('viewportHeight', UNIFORMTYPE_FLOAT),
+								new UniformFormat('alphaClip', UNIFORMTYPE_FLOAT)
+						]);
+						this._largeSplatBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('projCache', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('pairBuffer', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('countersBuffer', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('splatPairStart', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('splatPairCount', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('largeSplatIds', SHADERSTAGE_COMPUTE, true),
+								new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+						]);
+						const cdefines = new Map();
+						cdefines.set('{CACHE_STRIDE}', CACHE_STRIDE.toString());
+						this._largeSplatShader = new Shader(device, {
+								name: 'GSplatLocalTileCountLarge',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalTileCountLargeSource,
+								cincludes,
+								cdefines,
+								computeBindGroupFormat: this._largeSplatBindGroupFormat,
+								computeUniformBufferFormats: {
+										uniforms: ubf
+								}
+						});
+				}
+				{
+						const maxDim = device.limits.maxComputeWorkgroupsPerDimension || 65535;
+						const largePrepDefines = new Map();
+						largePrepDefines.set('{MAX_DIM}', maxDim.toString());
+						this._largeSplatPrepBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('countersBuffer', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('dispatchArgs', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('largeSplatIds', SHADERSTAGE_COMPUTE, true)
+						]);
+						this._largeSplatPrepShader = new Shader(device, {
+								name: 'GSplatLocalLargeSplatPrep',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalDispatchPrepLargeSource,
+								cdefines: largePrepDefines,
+								computeBindGroupFormat: this._largeSplatPrepBindGroupFormat
+						});
+						this._largeSplatDispatchBuffer = new StorageBuffer(device, 3 * 4, BUFFERUSAGE_INDIRECT);
+						this._largeSplatPrepCompute = new Compute(device, this._largeSplatPrepShader);
+				}
+				this._largePlaceEntriesBindGroupFormat = new BindGroupFormat(device, [
+						new BindStorageBufferFormat('pairBuffer', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('splatPairStart', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('splatPairCount', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('largeSplatIds', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('countersBuffer', SHADERSTAGE_COMPUTE, true)
+				]);
+				this._largePlaceEntriesShader = new Shader(device, {
+						name: 'GSplatLocalPlaceEntriesLarge',
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatLocalPlaceEntriesLargeSource,
+						computeBindGroupFormat: this._largePlaceEntriesBindGroupFormat
+				});
+				{
+						const ubf = new UniformBufferFormat(device, [
+								new UniformFormat('numTiles', UNIFORMTYPE_UINT),
+								new UniformFormat('dispatchSlotOffset', UNIFORMTYPE_UINT),
+								new UniformFormat('bufferCapacity', UNIFORMTYPE_UINT),
+								new UniformFormat('maxWorkgroupsPerDim', UNIFORMTYPE_UINT),
+								new UniformFormat('drawSlot', UNIFORMTYPE_UINT)
+						]);
+						this._classifyBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('smallTileList', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('largeTileList', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('rasterizeTileList', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('tileListCounts', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('indirectDispatchArgs', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('largeTileOverflowBases', SHADERSTAGE_COMPUTE),
+								new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('indirectDrawArgs', SHADERSTAGE_COMPUTE)
+						]);
+						this._classifyShader = new Shader(device, {
+								name: 'GSplatLocalClassify',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalClassifySource,
+								computeBindGroupFormat: this._classifyBindGroupFormat,
+								computeUniformBufferFormats: {
+										uniforms: ubf
+								}
+						});
+				}
+				this._sortBindGroupFormat = new BindGroupFormat(device, [
+						new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('depthBuffer', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('smallTileList', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('tileListCounts', SHADERSTAGE_COMPUTE, true)
+				]);
+				this._sortShader = new Shader(device, {
+						name: 'GSplatLocalTileSort',
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatLocalTileSortSource,
+						cincludes: this._createBitonicIncludes(),
+						computeBindGroupFormat: this._sortBindGroupFormat
+				});
+				{
+						const ubf = new UniformBufferFormat(device, [
+								new UniformFormat('bufferCapacity', UNIFORMTYPE_UINT),
+								new UniformFormat('maxChunks', UNIFORMTYPE_UINT)
+						]);
+						this._bucketSortBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('largeTileOverflowBases', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('depthBuffer', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('largeTileList', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('chunkRanges', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('totalChunks', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('tileListCounts', SHADERSTAGE_COMPUTE, true),
+								new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+						]);
+						this._bucketSortShader = new Shader(device, {
+								name: 'GSplatLocalBucketSort',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalBucketSortSource,
+								computeBindGroupFormat: this._bucketSortBindGroupFormat,
+								computeUniformBufferFormats: {
+										uniforms: ubf
+								}
+						});
+				}
+				{
+						const ubf = new UniformBufferFormat(device, [
+								new UniformFormat('maxChunks', UNIFORMTYPE_UINT),
+								new UniformFormat('maxWorkgroupsPerDim', UNIFORMTYPE_UINT)
+						]);
+						this._copyBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('totalChunks', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('chunkSortIndirect', SHADERSTAGE_COMPUTE),
+								new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+						]);
+						this._copyShader = new Shader(device, {
+								name: 'GSplatLocalCopy',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalCopySource,
+								computeBindGroupFormat: this._copyBindGroupFormat,
+								computeUniformBufferFormats: {
+										uniforms: ubf
+								}
+						});
+				}
+				{
+						const ubf = new UniformBufferFormat(device, [
+								new UniformFormat('maxChunks', UNIFORMTYPE_UINT)
+						]);
+						this._chunkSortBindGroupFormat = new BindGroupFormat(device, [
+								new BindStorageBufferFormat('tileEntries', SHADERSTAGE_COMPUTE),
+								new BindStorageBufferFormat('depthBuffer', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('chunkRanges', SHADERSTAGE_COMPUTE, true),
+								new BindStorageBufferFormat('totalChunks', SHADERSTAGE_COMPUTE, true),
+								new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+						]);
+						this._chunkSortShader = new Shader(device, {
+								name: 'GSplatLocalChunkSort',
+								shaderLanguage: SHADERLANGUAGE_WGSL,
+								cshader: computeGsplatLocalChunkSortSource,
+								cincludes: this._createBitonicIncludes(),
+								computeBindGroupFormat: this._chunkSortBindGroupFormat,
+								computeUniformBufferFormats: {
+										uniforms: ubf
+								}
+						});
+				}
+		}
+		_createCountShaderAndFormat(pickMode, fisheyeEnabled) {
+				const device = this.device;
+				const uniforms = [
+						new UniformFormat('splatTextureSize', UNIFORMTYPE_UINT),
+						new UniformFormat('numTilesX', UNIFORMTYPE_UINT),
+						new UniformFormat('numTilesY', UNIFORMTYPE_UINT),
+						new UniformFormat('viewProj', UNIFORMTYPE_MAT4),
+						new UniformFormat('viewMatrix', UNIFORMTYPE_MAT4),
+						new UniformFormat('focal', UNIFORMTYPE_FLOAT),
+						new UniformFormat('viewportWidth', UNIFORMTYPE_FLOAT),
+						new UniformFormat('viewportHeight', UNIFORMTYPE_FLOAT),
+						new UniformFormat('nearClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('farClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('minPixelSize', UNIFORMTYPE_FLOAT),
+						new UniformFormat('isOrtho', UNIFORMTYPE_UINT),
+						new UniformFormat('exposure', UNIFORMTYPE_FLOAT),
+						new UniformFormat('alphaClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('minContribution', UNIFORMTYPE_FLOAT)
+				];
+				if (fisheyeEnabled) {
+						uniforms.push(new UniformFormat('fisheye_k', UNIFORMTYPE_FLOAT), new UniformFormat('fisheye_inv_k', UNIFORMTYPE_FLOAT), new UniformFormat('fisheye_projMat00', UNIFORMTYPE_FLOAT), new UniformFormat('fisheye_projMat11', UNIFORMTYPE_FLOAT));
+				}
+				const uniformBufferFormat = new UniformBufferFormat(device, uniforms);
+				const wbFormat = this._dataSource.format;
+				const fixedBindings = [
+						new BindStorageBufferFormat('compactedSplatIds', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('projCache', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('tileSplatCounts', SHADERSTAGE_COMPUTE),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('pairBuffer', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('countersBuffer', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('splatPairStart', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('splatPairCount', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('largeSplatIds', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('depthBuffer', SHADERSTAGE_COMPUTE)
+				];
+				const bindGroupFormat = new BindGroupFormat(device, [
+						...fixedBindings,
+						...wbFormat.getComputeBindFormats()
+				]);
+				const cincludes = this._createCommonIncludes();
+				cincludes.set('gsplatComputeSplatCS', computeSplatSource);
+				cincludes.set('gsplatFormatDeclCS', wbFormat.getComputeInputDeclarations(fixedBindings.length));
+				cincludes.set('gsplatFormatReadCS', wbFormat.getReadCode());
+				cincludes.set('gsplatProjectCommonCS', computeGsplatProjectCommonSource);
+				const cdefines = new Map();
+				cdefines.set('{CACHE_STRIDE}', CACHE_STRIDE.toString());
+				if (fisheyeEnabled) {
+						cdefines.set('GSPLAT_FISHEYE', '');
+				}
+				if (pickMode) {
+						cdefines.set('PICK_MODE', '');
+				}
+				const colorStream = wbFormat.getStream('dataColor');
+				if (colorStream && colorStream.format !== PIXELFORMAT_RGBA16U) {
+						cdefines.set('GSPLAT_COLOR_FLOAT', '');
+				}
+				const suffix = fisheyeEnabled ? 'Fisheye' : '';
+				const shader = new Shader(device, {
+						name: pickMode ? `GSplatLocalTileCountPick${suffix}` : `GSplatLocalTileCount${suffix}`,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatLocalTileCountSource,
+						cincludes,
+						cdefines,
+						computeBindGroupFormat: bindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: uniformBufferFormat
+						}
+				});
+				return {
+						shader,
+						bindGroupFormat
+				};
+		}
+		_createDispatchSet(pickMode) {
+				const device = this.device;
+				const set = new GSplatLocalDispatchSet(device, pickMode);
+				set.placeEntriesCompute = new Compute(device, this._placeEntriesShader, pickMode ? 'GSplatPickPlaceEntries' : 'GSplatLocalPlaceEntries');
+				set.largeSplatCompute = new Compute(device, this._largeSplatShader, pickMode ? 'GSplatPickLargeTileCount' : 'GSplatLocalLargeTileCount');
+				set.largePlaceEntriesCompute = new Compute(device, this._largePlaceEntriesShader, pickMode ? 'GSplatPickLargePlaceEntries' : 'GSplatLocalLargePlaceEntries');
+				set.classifyCompute = new Compute(device, this._classifyShader, pickMode ? 'GSplatPickClassify' : 'GSplatLocalClassify');
+				set.sortCompute = new Compute(device, this._sortShader, pickMode ? 'GSplatPickTileSort' : 'GSplatLocalTileSort');
+				set.bucketSortCompute = new Compute(device, this._bucketSortShader, pickMode ? 'GSplatPickBucketSort' : 'GSplatLocalBucketSort');
+				set.copyCompute = new Compute(device, this._copyShader, pickMode ? 'GSplatPickCopy' : 'GSplatLocalCopy');
+				set.chunkSortCompute = new Compute(device, this._chunkSortShader, pickMode ? 'GSplatPickChunkSort' : 'GSplatLocalChunkSort');
+				return set;
+		}
+		constructor(device, node, cameraNode, layer, workBuffer){
+				super(device, node, cameraNode, layer, workBuffer), this._pickSet = null, this._needsFramePassRegister = false, this._textureSize = 0, this._minPixelSize = 2.0, this._minContribution = 3.0, this._alphaClip = 0.3, this._alphaClipForward = ALPHA_VISIBILITY_THRESHOLD, this._exposure = 1.0, this._numSplats = 0, this._compactedSplatIds = null, this._sortElementCountBuffer = null, this._projCacheBuffer = null, this._tileEntriesBuffer = null, this._pairBuffer = null, this._countersBuffer = null, this._splatPairStartBuffer = null, this._splatPairCountBuffer = null, this._largeSplatIdsBuffer = null, this._largeSplatIdsCapacity = INITIAL_LARGE_SPLAT_CAPACITY, this._allocatedLargeSplatCapacity = 0, this._allocatedSplatCapacity = 0, this._allocatedEntryCapacity = 0, this._tileEntryMultiplier = INITIAL_TILE_ENTRY_MULTIPLIER, this._lastBufferSubmitVersion = -1, this._lastReadbackEntryCount = -1, this._shrinkFrameCount = 0, this._fisheye = 0, this._placeEntryPrepDispatchBuffer = null, this._placeEntryPrepCompute = null, this._largeSplatDispatchBuffer = null, this._largeSplatPrepCompute = null, this._lastDrawSlot = 0, this._lastNumTilesX = 0;
+				this._dataSource = workBuffer;
+				this._createSharedShaders();
+				this._mainSet = this._createDispatchSet(false);
+				this.framePass = new FramePassGSplatComputeLocal(this);
+				const thisCamera = cameraNode.camera;
+				this.tileComposite = new GSplatTileComposite(device, node, (camera)=>{
+						const renderMode = this.renderMode ?? 0;
+						return thisCamera.camera === camera && (renderMode & GSPLAT_FORWARD) !== 0 && this._mainSet._rasterizeTileListBuffer !== null;
+				});
+		}
+}
+
+const computeGsplatProjectorSource = `
+#include "gsplatCommonCS"
+#include "gsplatTileIntersectCS"
+@group(0) @binding(0) var<storage, read> compactedSplatIds: array<u32>;
+@group(0) @binding(1) var<storage, read> sortElementCount: array<u32>;
+@group(0) @binding(2) var<storage, read_write> projCache: array<u32>;
+@group(0) @binding(3) var<storage, read_write> sortKeys: array<u32>;
+@group(0) @binding(4) var<storage, read_write> renderCounter: array<atomic<u32>>;
+struct BinWeight {
+	base: f32,
+	divider: f32
+}
+@group(0) @binding(5) var<storage, read> binWeights: array<BinWeight>;
+struct ProjectorUniforms {
+	splatTextureSize: u32,
+	numBins: u32,
+	isOrtho: u32,
+	pad0: u32,
+	viewProj: mat4x4f,
+	viewMatrix: mat4x4f,
+	cameraPosition: vec3f,
+	minPixelSize: f32,
+	cameraDirection: vec3f,
+	focal: f32,
+	viewportWidth: f32,
+	viewportHeight: f32,
+	nearClip: f32,
+	farClip: f32,
+	alphaClip: f32,
+	minContribution: f32,
+	minDist: f32,
+	invRange: f32,
+	#ifdef GSPLAT_FISHEYE
+		fisheye_k: f32,
+		fisheye_inv_k: f32,
+		fisheye_projMat00: f32,
+		fisheye_projMat11: f32,
+	#endif
+}
+@group(0) @binding(6) var<uniform> uniforms: ProjectorUniforms;
+#include "gsplatComputeSplatCS"
+#include "gsplatFormatDeclCS"
+#include "gsplatFormatReadCS"
+#include "gsplatProjectCommonCS"
+var<workgroup> wgCount: atomic<u32>;
+var<workgroup> wgBase: u32;
+@compute @workgroup_size(256)
+fn main(
+	@builtin(global_invocation_id) gid: vec3u,
+	@builtin(num_workgroups) numWorkgroups: vec3u,
+	@builtin(local_invocation_index) localIdx: u32
+) {
+	if (localIdx == 0u) {
+		atomicStore(&wgCount, 0u);
+	}
+	workgroupBarrier();
+	let threadIdx = gid.y * (numWorkgroups.x * 256u) + gid.x;
+	let numVisible = sortElementCount[0];
+	var valid = false;
+	var clipPos: vec4f = vec4f(0.0);
+	var v1: vec2f = vec2f(0.0);
+	var v2: vec2f = vec2f(0.0);
+	var rgb: vec3f = vec3f(0.0);
+	var alpha: f32 = 0.0;
+	var pcId: u32 = 0u;
+	var sortKey: u32 = 0u;
+	let projected = projectSplatCommon(
+		threadIdx,
+		numVisible,
+		uniforms.alphaClip,
+		uniforms.minPixelSize,
+		uniforms.minContribution,
+		uniforms.viewMatrix,
+		uniforms.viewProj,
+		uniforms.focal,
+		uniforms.viewportWidth,
+		uniforms.viewportHeight,
+		uniforms.nearClip,
+		uniforms.farClip,
+		uniforms.isOrtho,
+		#ifdef GSPLAT_FISHEYE
+			uniforms.fisheye_k,
+			uniforms.fisheye_inv_k,
+			uniforms.fisheye_projMat00,
+			uniforms.fisheye_projMat11,
+		#endif
+	);
+	if (projected.valid) {
+		let center = projected.center;
+		let opacity = projected.opacity;
+		let proj = projected.proj;
+		let mid = 0.5 * (proj.a + proj.c);
+		let radius = length(vec2f(0.5 * (proj.a - proj.c), proj.b));
+		let lambda1 = mid + radius;
+		let lambda2 = max(mid - radius, 0.1);
+		let vmin = min(1024.0, min(uniforms.viewportWidth, uniforms.viewportHeight));
+		let l1 = 2.0 * min(sqrt(2.0 * lambda1), vmin);
+		let l2 = 2.0 * min(sqrt(2.0 * lambda2), vmin);
+		let dir = normalize(vec2f(proj.b, lambda1 - proj.a));
+		v1 = l1 * dir;
+		v2 = l2 * vec2f(dir.y, -dir.x);
+		#ifdef GSPLAT_FISHEYE
+			let viewCenter = uniforms.viewMatrix * vec4f(center, 1.0);
+			let neg_z = -viewCenter.z;
+			let ndcX = proj.screen.x / uniforms.viewportWidth * 2.0 - 1.0;
+			let ndcY = proj.screen.y / uniforms.viewportHeight * 2.0 - 1.0;
+			let depthNdc = clamp(
+				(neg_z - uniforms.nearClip) / (uniforms.farClip - uniforms.nearClip),
+				0.0, 1.0
+			);
+			clipPos = vec4f(ndcX, ndcY, depthNdc, 1.0);
+		#else
+			clipPos = uniforms.viewProj * vec4f(center, 1.0);
+			clipPos.z = clamp(clipPos.z, 0.0, abs(clipPos.w));
+		#endif
+		#ifdef RADIAL_SORT
+			let delta = center - uniforms.cameraPosition;
+			let radialDist = length(delta);
+			let dist = (1.0 / uniforms.invRange) - radialDist - uniforms.minDist;
+		#else
+			let toSplat = center - uniforms.cameraPosition;
+			let dist = dot(toSplat, uniforms.cameraDirection) - uniforms.minDist;
+		#endif
+		let d = dist * uniforms.invRange * f32(uniforms.numBins);
+		let binFloat = clamp(d, 0.0, f32(uniforms.numBins) - 0.001);
+		let bin = u32(binFloat);
+		let binFrac = binFloat - f32(bin);
+		sortKey = u32(binWeights[bin].base + binWeights[bin].divider * binFrac);
+		#ifdef PICK_MODE
+			pcId = loadPcId().r;
+			alpha = opacity;
+		#else
+			let color = getColor();
+			rgb = max(color, vec3f(0.0));
+			alpha = opacity;
+		#endif
+		valid = true;
+	}
+	var localDst: u32 = 0u;
+	if (valid) {
+		localDst = atomicAdd(&wgCount, 1u);
+	}
+	workgroupBarrier();
+	if (localIdx == 0u) {
+		let total = atomicLoad(&wgCount);
+		wgBase = atomicAdd(&renderCounter[0], total);
+	}
+	workgroupBarrier();
+	if (valid) {
+		let dst = wgBase + localDst;
+		let base = dst * {CACHE_STRIDE}u;
+		projCache[base + 0u] = bitcast<u32>(clipPos.x);
+		projCache[base + 1u] = bitcast<u32>(clipPos.y);
+		projCache[base + 2u] = bitcast<u32>(clipPos.z);
+		projCache[base + 3u] = bitcast<u32>(clipPos.w);
+		projCache[base + 4u] = pack2x16float(v1);
+		projCache[base + 5u] = pack2x16float(v2);
+		#ifdef PICK_MODE
+			projCache[base + 6u] = pcId;
+			projCache[base + 7u] = pack2x16float(vec2f(0.0, alpha));
+		#else
+			projCache[base + 6u] = pack2x16float(vec2f(rgb.x, rgb.y));
+			projCache[base + 7u] = pack2x16float(vec2f(rgb.z, alpha));
+		#endif
+		sortKeys[dst] = sortKey;
+	}
+}
+`;
+
+const computeGsplatProjectorWriteIndirectArgsSource = `
+${indirectCoreCS}
+${dispatchCoreCS}
+${sortIndirectArgsCS}
+@group(0) @binding(0) var<storage, read> renderCounter: array<u32>;
+@group(0) @binding(1) var<storage, read_write> indirectDrawArgs: array<DrawIndexedIndirectArgs>;
+@group(0) @binding(2) var<storage, read_write> numSplatsBuf: array<u32>;
+@group(0) @binding(3) var<storage, read_write> indirectDispatchArgs: array<u32>;
+@group(0) @binding(4) var<storage, read_write> sortElementCountBuf: array<u32>;
+struct WriteArgsUniforms {
+	drawSlot: u32,
+	indexCount: u32,
+	sortSlotBase: u32,
+	pad0: u32,
+	sortIndirectInfo: vec4<u32>
+};
+@group(0) @binding(5) var<uniform> uniforms: WriteArgsUniforms;
+@compute @workgroup_size(1)
+fn main() {
+	let count = renderCounter[0];
+	let instanceCount = (count + {INSTANCE_SIZE}u - 1u) / {INSTANCE_SIZE}u;
+	indirectDrawArgs[uniforms.drawSlot] = DrawIndexedIndirectArgs(
+		uniforms.indexCount,
+		instanceCount,
+		0u,
+		0,
+		0u
+	);
+	numSplatsBuf[0] = count;
+	sortElementCountBuf[0] = count;
+	writeSortIndirectArgs(uniforms.sortSlotBase, count, uniforms.sortIndirectInfo);
+}
+`;
+
+const INDEX_COUNT$1 = 6 * GSplatResourceBase.instanceSize;
+const PROJECTOR_WORKGROUP_SIZE = 256;
+const _cameraDir = new Vec3();
+const _dispatchSize = new Vec2();
+const _viewProjMat = new Mat4();
+const _viewProjData = new Float32Array(16);
+const _viewData = new Float32Array(16);
+const _shaderProjMat = new Mat4();
+class GSplatProjector {
+		destroy() {
+				this.projCache?.destroy();
+				this.sortKeys?.destroy();
+				this.renderCounter?.destroy();
+				this.binWeightsBuffer?.destroy();
+				for (const compute of this._projectorComputes.values()){
+						compute.shader?.destroy();
+				}
+				this._projectorComputes.clear();
+				this._projectorBindGroupFormat?.destroy();
+				this._writeIndirectArgsCompute?.shader?.destroy();
+				this._writeArgsBindGroupFormat?.destroy();
+				this.projCache = null;
+				this.sortKeys = null;
+				this.renderCounter = null;
+				this.binWeightsBuffer = null;
+				this._projectorBindGroupFormat = null;
+				this._projectorUniformBufferFormat = null;
+				this._projectorUniformBufferFormatFisheye = null;
+				this._writeIndirectArgsCompute = null;
+				this._writeArgsBindGroupFormat = null;
+				this._writeArgsUniformBufferFormat = null;
+		}
+		_createUniformBufferFormats() {
+				const device = this.device;
+				const baseFields = [
+						new UniformFormat('splatTextureSize', UNIFORMTYPE_UINT),
+						new UniformFormat('numBins', UNIFORMTYPE_UINT),
+						new UniformFormat('isOrtho', UNIFORMTYPE_UINT),
+						new UniformFormat('pad0', UNIFORMTYPE_UINT),
+						new UniformFormat('viewProj', UNIFORMTYPE_MAT4),
+						new UniformFormat('viewMatrix', UNIFORMTYPE_MAT4),
+						new UniformFormat('cameraPosition', UNIFORMTYPE_VEC3),
+						new UniformFormat('minPixelSize', UNIFORMTYPE_FLOAT),
+						new UniformFormat('cameraDirection', UNIFORMTYPE_VEC3),
+						new UniformFormat('focal', UNIFORMTYPE_FLOAT),
+						new UniformFormat('viewportWidth', UNIFORMTYPE_FLOAT),
+						new UniformFormat('viewportHeight', UNIFORMTYPE_FLOAT),
+						new UniformFormat('nearClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('farClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('alphaClip', UNIFORMTYPE_FLOAT),
+						new UniformFormat('minContribution', UNIFORMTYPE_FLOAT),
+						new UniformFormat('minDist', UNIFORMTYPE_FLOAT),
+						new UniformFormat('invRange', UNIFORMTYPE_FLOAT)
+				];
+				this._projectorUniformBufferFormat = new UniformBufferFormat(device, baseFields);
+				this._projectorUniformBufferFormatFisheye = new UniformBufferFormat(device, [
+						...baseFields.map((f)=>new UniformFormat(f.name, f.type)),
+						new UniformFormat('fisheye_k', UNIFORMTYPE_FLOAT),
+						new UniformFormat('fisheye_inv_k', UNIFORMTYPE_FLOAT),
+						new UniformFormat('fisheye_projMat00', UNIFORMTYPE_FLOAT),
+						new UniformFormat('fisheye_projMat11', UNIFORMTYPE_FLOAT)
+				]);
+				this._writeArgsUniformBufferFormat = new UniformBufferFormat(device, [
+						new UniformFormat('drawSlot', UNIFORMTYPE_UINT),
+						new UniformFormat('indexCount', UNIFORMTYPE_UINT),
+						new UniformFormat('sortSlotBase', UNIFORMTYPE_UINT),
+						new UniformFormat('pad0', UNIFORMTYPE_UINT),
+						new UniformFormat('sortIndirectInfo', UNIFORMTYPE_UVEC4)
+				]);
+		}
+		_createWriteIndirectArgsCompute() {
+				const device = this.device;
+				this._writeArgsBindGroupFormat = new BindGroupFormat(device, [
+						new BindStorageBufferFormat('renderCounter', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('indirectDrawArgs', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('numSplatsBuf', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('indirectDispatchArgs', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('sortElementCountBuf', SHADERSTAGE_COMPUTE, false),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				]);
+				const cdefines = new Map([
+						[
+								'{INSTANCE_SIZE}',
+								GSplatResourceBase.instanceSize.toString()
+						]
+				]);
+				const shader = new Shader(device, {
+						name: 'GSplatProjectorWriteIndirectArgs',
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatProjectorWriteIndirectArgsSource,
+						cdefines: cdefines,
+						computeBindGroupFormat: this._writeArgsBindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: this._writeArgsUniformBufferFormat
+						}
+				});
+				this._writeIndirectArgsCompute = new Compute(device, shader, 'GSplatProjectorWriteIndirectArgs');
+		}
+		_destroyProjectorComputes() {
+				for (const compute of this._projectorComputes.values()){
+						compute.shader?.destroy();
+				}
+				this._projectorComputes.clear();
+				this._projectorBindGroupFormat?.destroy();
+				this._projectorBindGroupFormat = null;
+		}
+		_projectorKey(radialSort, pickMode, fisheyeMode) {
+				return `${radialSort ? 'r' : 'l'}${pickMode ? 'p' : ''}${fisheyeMode ? 'f' : ''}`;
+		}
+		_createProjectorCompute(workBuffer, radialSort, pickMode, fisheyeMode) {
+				const device = this.device;
+				const wbFormat = workBuffer.format;
+				const fixedBindings = [
+						new BindStorageBufferFormat('compactedSplatIds', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('sortElementCount', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('projCache', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('sortKeys', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('renderCounter', SHADERSTAGE_COMPUTE),
+						new BindStorageBufferFormat('binWeights', SHADERSTAGE_COMPUTE, true),
+						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+				];
+				if (!this._projectorBindGroupFormat) {
+						this._projectorBindGroupFormat = new BindGroupFormat(device, [
+								...fixedBindings,
+								...wbFormat.getComputeBindFormats()
+						]);
+				}
+				const cincludes = new Map();
+				cincludes.set('gsplatCommonCS', computeGsplatCommonSource);
+				cincludes.set('gsplatTileIntersectCS', computeGsplatTileIntersectSource);
+				cincludes.set('gsplatComputeSplatCS', computeSplatSource);
+				cincludes.set('gsplatFormatDeclCS', wbFormat.getComputeInputDeclarations(fixedBindings.length));
+				cincludes.set('gsplatFormatReadCS', wbFormat.getReadCode());
+				cincludes.set('gsplatProjectCommonCS', computeGsplatProjectCommonSource);
+				const cdefines = new Map();
+				cdefines.set('{CACHE_STRIDE}', CACHE_STRIDE$1.toString());
+				if (radialSort) {
+						cdefines.set('RADIAL_SORT', '');
+				}
+				if (pickMode) {
+						cdefines.set('PICK_MODE', '');
+				}
+				if (fisheyeMode) {
+						cdefines.set('GSPLAT_FISHEYE', '');
+				}
+				const colorStream = wbFormat.getStream('dataColor');
+				if (colorStream && colorStream.format !== PIXELFORMAT_RGBA16U) {
+						cdefines.set('GSPLAT_COLOR_FLOAT', '');
+				}
+				const name = `GSplatProjector${radialSort ? 'Radial' : 'Linear'}${pickMode ? 'Pick' : ''}${fisheyeMode ? 'Fisheye' : ''}`;
+				const ubFormat = fisheyeMode ? this._projectorUniformBufferFormatFisheye : this._projectorUniformBufferFormat;
+				const shader = new Shader(device, {
+						name: name,
+						shaderLanguage: SHADERLANGUAGE_WGSL,
+						cshader: computeGsplatProjectorSource,
+						cincludes: cincludes,
+						cdefines: cdefines,
+						computeBindGroupFormat: this._projectorBindGroupFormat,
+						computeUniformBufferFormats: {
+								uniforms: ubFormat
+						}
+				});
+				return new Compute(device, shader, name);
+		}
+		_getProjectorCompute(workBuffer, radialSort, pickMode = false, fisheyeMode = false) {
+				const wbFormat = workBuffer.format;
+				if (this._formatVersion !== wbFormat.extraStreamsVersion) {
+						this._destroyProjectorComputes();
+						this._formatVersion = wbFormat.extraStreamsVersion;
+				}
+				const key = this._projectorKey(radialSort, pickMode, fisheyeMode);
+				let compute = this._projectorComputes.get(key);
+				if (!compute) {
+						compute = this._createProjectorCompute(workBuffer, radialSort, pickMode, fisheyeMode);
+						this._projectorComputes.set(key, compute);
+				}
+				return compute;
+		}
+		_ensureCapacity(capacity) {
+				if (capacity > this._allocatedCacheCount) {
+						this.projCache?.destroy();
+						this.sortKeys?.destroy();
+						this._allocatedCacheCount = capacity;
+						this.projCache = new StorageBuffer(this.device, capacity * CACHE_STRIDE$1 * 4);
+						this.sortKeys = new StorageBuffer(this.device, capacity * 4, BUFFERUSAGE_COPY_SRC);
+				}
+		}
+		dispatch(params) {
+				const { workBuffer, cameraNode, compactedSplatIds, sortElementCountBuffer, totalCapacity, radialSort, numBits, minDist, maxDist, alphaClip, minPixelSize, minContribution, viewportWidth, viewportHeight, flipY, pickMode = false, fisheyeProj } = params;
+				const fisheyeMode = !!fisheyeProj?.enabled;
+				this._ensureCapacity(totalCapacity);
+				this.renderCounter.clear();
+				const compute = this._getProjectorCompute(workBuffer, radialSort, pickMode, fisheyeMode);
+				const cameraPos = cameraNode.getPosition();
+				const cameraMat = cameraNode.getWorldTransform();
+				const cameraDir = cameraMat.getZ(_cameraDir).normalize();
+				const range = maxDist - minDist;
+				const invRange = range > 0 ? 1.0 / range : 1.0;
+				const bucketCount = 1 << numBits;
+				const cameraBin = GSplatSortBinWeights$1.computeCameraBin(radialSort, minDist, range);
+				const binWeights = this.binWeightsUtil.compute(cameraBin, bucketCount);
+				this.binWeightsBuffer.write(0, binWeights);
+				compute.setParameter('compactedSplatIds', compactedSplatIds);
+				compute.setParameter('sortElementCount', sortElementCountBuffer);
+				compute.setParameter('projCache', this.projCache);
+				compute.setParameter('sortKeys', this.sortKeys);
+				compute.setParameter('renderCounter', this.renderCounter);
+				compute.setParameter('binWeights', this.binWeightsBuffer);
+				for (const stream of workBuffer.format.resourceStreams){
+						const texture = workBuffer.getTexture(stream.name);
+						if (texture) {
+								compute.setParameter(stream.name, texture);
+						}
+				}
+				const cameraComponent = cameraNode.camera;
+				const cam = cameraComponent.camera;
+				const view = cam.viewMatrix;
+				const webgpu = this.device.isWebGPU;
+				_viewProjMat.mul2(Camera$1.applyShaderProjectionTransform(cam.projectionMatrix, _shaderProjMat, flipY, webgpu), view);
+				_viewProjData.set(_viewProjMat.data);
+				_viewData.set(view.data);
+				const focal = viewportWidth * _shaderProjMat.data[0];
+				this.cameraPositionData[0] = cameraPos.x;
+				this.cameraPositionData[1] = cameraPos.y;
+				this.cameraPositionData[2] = cameraPos.z;
+				compute.setParameter('cameraPosition', this.cameraPositionData);
+				this.cameraDirectionData[0] = cameraDir.x;
+				this.cameraDirectionData[1] = cameraDir.y;
+				this.cameraDirectionData[2] = cameraDir.z;
+				compute.setParameter('cameraDirection', this.cameraDirectionData);
+				compute.setParameter('viewMatrix', _viewData);
+				compute.setParameter('viewProj', _viewProjData);
+				compute.setParameter('focal', focal);
+				compute.setParameter('viewportWidth', viewportWidth);
+				compute.setParameter('viewportHeight', viewportHeight);
+				compute.setParameter('nearClip', cam.nearClip);
+				compute.setParameter('farClip', cam.farClip);
+				compute.setParameter('alphaClip', alphaClip);
+				compute.setParameter('minPixelSize', minPixelSize);
+				compute.setParameter('minContribution', minContribution);
+				compute.setParameter('isOrtho', cam.projection === PROJECTION_ORTHOGRAPHIC ? 1 : 0);
+				compute.setParameter('splatTextureSize', workBuffer.textureSize);
+				compute.setParameter('numBins', GSplatSortBinWeights$1.NUM_BINS);
+				compute.setParameter('minDist', minDist);
+				compute.setParameter('invRange', invRange);
+				compute.setParameter('pad0', 0);
+				if (fisheyeMode) {
+						compute.setParameter('fisheye_k', fisheyeProj.k);
+						compute.setParameter('fisheye_inv_k', fisheyeProj.invK);
+						compute.setParameter('fisheye_projMat00', fisheyeProj.projMat00);
+						compute.setParameter('fisheye_projMat11', fisheyeProj.projMat11);
+				}
+				const workgroupCount = Math.ceil(totalCapacity / PROJECTOR_WORKGROUP_SIZE);
+				Compute.calcDispatchSize(workgroupCount, _dispatchSize, this.device.limits.maxComputeWorkgroupsPerDimension || 65535);
+				compute.setupDispatch(_dispatchSize.x, _dispatchSize.y, 1);
+				this.device.computeDispatch([
+						compute
+				], 'GSplatProjector');
+		}
+		writeIndirectArgs(drawSlot, sortSlotBase, numSplatsBuffer, sortElementCountBuffer, sortIndirectInfo) {
+				const compute = this._writeIndirectArgsCompute;
+				compute.setParameter('renderCounter', this.renderCounter);
+				compute.setParameter('indirectDrawArgs', this.device.indirectDrawBuffer);
+				compute.setParameter('numSplatsBuf', numSplatsBuffer);
+				compute.setParameter('indirectDispatchArgs', this.device.indirectDispatchBuffer);
+				compute.setParameter('sortElementCountBuf', sortElementCountBuffer);
+				compute.setParameter('drawSlot', drawSlot);
+				compute.setParameter('indexCount', INDEX_COUNT$1);
+				compute.setParameter('sortSlotBase', sortSlotBase);
+				compute.setParameter('pad0', 0);
+				compute.setParameter('sortIndirectInfo', sortIndirectInfo);
+				compute.setupDispatch(1);
+				this.device.computeDispatch([
+						compute
+				], 'GSplatProjectorWriteIndirectArgs');
+		}
+		constructor(device){
+				this.projCache = null;
+				this.sortKeys = null;
+				this.renderCounter = null;
+				this.binWeightsBuffer = null;
+				this._projectorComputes = new Map();
+				this._projectorBindGroupFormat = null;
+				this._projectorUniformBufferFormat = null;
+				this._projectorUniformBufferFormatFisheye = null;
+				this._writeIndirectArgsCompute = null;
+				this._writeArgsBindGroupFormat = null;
+				this._writeArgsUniformBufferFormat = null;
+				this._formatVersion = -1;
+				this._allocatedCacheCount = 0;
+				this.cameraPositionData = new Float32Array(3);
+				this.cameraDirectionData = new Float32Array(3);
+				this.device = device;
+				this.binWeightsUtil = new GSplatSortBinWeights$1();
+				this.binWeightsBuffer = new StorageBuffer(device, GSplatSortBinWeights$1.NUM_BINS * 2 * 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
+				this.renderCounter = new StorageBuffer(device, 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
+				this._createUniformBufferFormats();
+				this._createWriteIndirectArgsCompute();
 		}
 }
 
@@ -53313,7 +57414,6 @@ class GSplatPlacement {
 const _invWorldMat = new Mat4();
 const _localCameraPos = new Vec3();
 const _localCameraFwd = new Vec3();
-const _dirToNode = new Vec3();
 const _tempCompletedUrls = [];
 new BoundingBox();
 const REF_TAN_HALF_FOV = Math.tan(22.5 * math.DEG_TO_RAD);
@@ -53333,8 +57433,10 @@ class NodeInfo {
 				this.currentLod = -1;
 				this.optimalLod = -1;
 				this.worldDistance = 0;
+				this.colorAccumulatedTranslation = 0;
 				this.inst = null;
 				this.lods = null;
+				this.budgetBucket = 0;
 				this.allocId = GsplatAllocId.get();
 		}
 }
@@ -53346,8 +57448,8 @@ class GSplatOctreeInstance {
 				}
 				return count;
 		}
-		destroy() {
-				if (this.octree && !this.octree.destroyed) {
+		destroy(skipRefCounting = false) {
+				if (!skipRefCounting && this.octree && !this.octree.destroyed) {
 						const filesToDecRef = this.getFileDecrements();
 						for (const fileIndex of filesToDecRef){
 								this.octree.decRefCount(fileIndex, 0);
@@ -53459,10 +57561,25 @@ class GSplatOctreeInstance {
 				const rangeMin = Math.max(0, Math.min(lodRangeMin ?? 0, maxLod));
 				const rangeMax = Math.max(rangeMin, Math.min(lodRangeMax ?? maxLod, maxLod));
 				const uniformScale = this.placement.node.getWorldTransform().getScale().x;
-				this.evaluateNodeLods(cameraNode, maxLod, lodBaseDistance, lodMultiplier, rangeMin, rangeMax, params, uniformScale);
+				this.evaluateNodeLods(cameraNode, maxLod, lodBaseDistance, lodMultiplier, rangeMin, rangeMax, params, uniformScale, false);
 				this.applyLodChanges(maxLod, params);
 		}
-		evaluateNodeLods(cameraNode, maxLod, lodBaseDistance, lodMultiplier, rangeMin, rangeMax, params, uniformScale) {
+		_ensureLodMinDistThresholds(maxLod, d0, m) {
+				const needLen = maxLod + 1;
+				let buf = this._lodMinDistThresholds;
+				if (!buf || buf.length < needLen) {
+						buf = new Float32Array(needLen);
+						this._lodMinDistThresholds = buf;
+				}
+				let t = d0;
+				buf[1] = t;
+				for(let k = 2; k <= maxLod; k++){
+						t *= m;
+						buf[k] = t;
+				}
+				return buf;
+		}
+		evaluateNodeLods(cameraNode, maxLod, lodBaseDistance, lodMultiplier, rangeMin, rangeMax, params, uniformScale, accumulateSplats = true, globalMaxDistanceForBuckets = 0) {
 				const { lodBehindPenalty } = params;
 				const camera = cameraNode.camera;
 				let tanHalfVFov = Math.tan(camera.fov * 0.5 * math.DEG_TO_RAD);
@@ -53471,7 +57588,6 @@ class GSplatOctreeInstance {
 				}
 				const tanHalfHFov = tanHalfVFov * camera.aspectRatio;
 				const fovScale = Math.min(tanHalfVFov, tanHalfHFov) / REF_TAN_HALF_FOV;
-				const invLogMult = 1.0 / Math.log(lodMultiplier);
 				const worldCameraPosition = cameraNode.getPosition();
 				const octreeWorldTransform = this.placement.node.getWorldTransform();
 				_invWorldMat.copy(octreeWorldTransform).invert();
@@ -53480,16 +57596,44 @@ class GSplatOctreeInstance {
 				const localCameraForward = _invWorldMat.transformVector(worldCameraForward, _localCameraFwd).normalize();
 				const nodes = this.octree.nodes;
 				const nodeInfos = this.nodeInfos;
+				const boundsFlat = this.octree.nodeBoundsMinMax;
+				const px = localCameraPosition.x;
+				const py = localCameraPosition.y;
+				const pz = localCameraPosition.z;
+				const fwx = localCameraForward.x;
+				const fwy = localCameraForward.y;
+				const fwz = localCameraForward.z;
 				let totalSplats = 0;
+				let minDistBuf = null;
+				if (maxLod >= 1) {
+						minDistBuf = this._ensureLodMinDistThresholds(maxLod, lodBaseDistance, lodMultiplier);
+				}
+				const bucketScale = globalMaxDistanceForBuckets > 0 ? NUM_BUCKETS / Math.sqrt(globalMaxDistanceForBuckets) : 0;
 				for(let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++){
-						const node = nodes[nodeIndex];
 						const nodeInfo = nodeInfos[nodeIndex];
-						node.bounds.closestPoint(localCameraPosition, _dirToNode);
-						_dirToNode.sub(localCameraPosition);
-						const actualDistance = _dirToNode.length();
+						const b = nodeIndex * 6;
+						let qx = px;
+						const minX = boundsFlat[b];
+						const maxX = boundsFlat[b + 3];
+						if (qx < minX) qx = minX;
+						else if (qx > maxX) qx = maxX;
+						let qy = py;
+						const minY = boundsFlat[b + 1];
+						const maxY = boundsFlat[b + 4];
+						if (qy < minY) qy = minY;
+						else if (qy > maxY) qy = maxY;
+						let qz = pz;
+						const minZ = boundsFlat[b + 2];
+						const maxZ = boundsFlat[b + 5];
+						if (qz < minZ) qz = minZ;
+						else if (qz > maxZ) qz = maxZ;
+						const dx = qx - px;
+						const dy = qy - py;
+						const dz = qz - pz;
+						const actualDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
 						let penalizedDistance = actualDistance;
 						if (lodBehindPenalty > 1 && actualDistance > 0.01) {
-								const dotOverDistance = localCameraForward.dot(_dirToNode) / actualDistance;
+								const dotOverDistance = (fwx * dx + fwy * dy + fwz * dz) / actualDistance;
 								if (dotOverDistance < 0) {
 										const t = -dotOverDistance;
 										const factor = 1 + t * (lodBehindPenalty - 1);
@@ -53498,24 +57642,32 @@ class GSplatOctreeInstance {
 						}
 						const fovAdjustedDistance = penalizedDistance * fovScale;
 						let optimalLodIndex;
-						if (fovAdjustedDistance < lodBaseDistance) {
+						if (maxLod === 0 || fovAdjustedDistance < lodBaseDistance) {
 								optimalLodIndex = 0;
 						} else {
-								const rawLod = 1 + Math.log(fovAdjustedDistance / lodBaseDistance) * invLogMult;
-								optimalLodIndex = Math.min(maxLod, rawLod | 0);
+								optimalLodIndex = maxLod;
+								while(optimalLodIndex > 1 && fovAdjustedDistance < minDistBuf[optimalLodIndex]){
+										optimalLodIndex--;
+								}
 						}
 						if (optimalLodIndex < rangeMin) optimalLodIndex = rangeMin;
 						if (optimalLodIndex > rangeMax) optimalLodIndex = rangeMax;
 						nodeInfo.optimalLod = optimalLodIndex;
 						nodeInfo.worldDistance = fovAdjustedDistance * uniformScale;
-						const lod = nodes[nodeIndex].lods[optimalLodIndex];
-						if (lod && lod.count) {
-								totalSplats += lod.count;
+						if (bucketScale > 0 && optimalLodIndex >= 0) {
+								const bucket = Math.sqrt(nodeInfo.worldDistance) * bucketScale >>> 0;
+								nodeInfo.budgetBucket = bucket < NUM_BUCKETS ? bucket : NUM_BUCKETS - 1;
+						}
+						if (accumulateSplats) {
+								const lod = nodes[nodeIndex].lods[optimalLodIndex];
+								if (lod && lod.count) {
+										totalSplats += lod.count;
+								}
 						}
 				}
 				return totalSplats;
 		}
-		evaluateOptimalLods(cameraNode, params, budgetScale = 1) {
+		evaluateOptimalLods(cameraNode, params, budgetScale = 1, globalMaxDistanceForBuckets = 0) {
 				const maxLod = this.octree.lodLevels - 1;
 				const { lodBaseDistance, lodMultiplier } = this.placement;
 				const { lodRangeMin, lodRangeMax } = params;
@@ -53526,7 +57678,7 @@ class GSplatOctreeInstance {
 				const uniformScale = this.placement.node.getWorldTransform().getScale().x;
 				const effectiveBase = lodBaseDistance * budgetScale;
 				const effectiveMult = Math.max(1.2, lodMultiplier * Math.pow(budgetScale, -0.2));
-				return this.evaluateNodeLods(cameraNode, maxLod, effectiveBase, effectiveMult, rangeMin, rangeMax, params, uniformScale);
+				return this.evaluateNodeLods(cameraNode, maxLod, effectiveBase, effectiveMult, rangeMin, rangeMax, params, uniformScale, true, globalMaxDistanceForBuckets);
 		}
 		applyLodChanges(maxLod, params) {
 				const nodes = this.octree.nodes;
@@ -53768,6 +57920,7 @@ class GSplatOctreeInstance {
 				this.pendingVisibleAdds = new Map();
 				this.environmentPlacement = null;
 				this._deviceLostEvent = null;
+				this._lodMinDistThresholds = null;
 				this.device = device;
 				this.octree = octree;
 				this.placement = placement;
@@ -53827,25 +57980,6 @@ class GSplatOctree {
 						}
 				}
 		}
-		_generateNodeMappingTexture(fileIndex, resource) {
-				const numNodes = this.nodes.length;
-				const format = numNodes <= 256 ? PIXELFORMAT_R8U : numNodes <= 65536 ? PIXELFORMAT_R16U : PIXELFORMAT_R32U;
-				const ArrayType = numNodes <= 256 ? Uint8Array : numNodes <= 65536 ? Uint16Array : Uint32Array;
-				const dim = resource.streams.textureDimensions;
-				const data = new ArrayType(dim.x * dim.y);
-				const lodLevel = this.files[fileIndex].lodLevel;
-				for(let nodeIndex = 0; nodeIndex < numNodes; nodeIndex++){
-						const lod = this.nodes[nodeIndex].lods[lodLevel];
-						if (lod.fileIndex === fileIndex) {
-								for(let i = 0; i < lod.count; i++){
-										data[lod.offset + i] = nodeIndex;
-								}
-						}
-				}
-				return Texture.createDataTexture2D(resource.device, `nodeMappingTexture-${fileIndex}`, dim.x, dim.y, format, [
-						data
-				]);
-		}
 		getFileResource(fileIndex) {
 				return this.fileResources.get(fileIndex);
 		}
@@ -53900,10 +58034,6 @@ class GSplatOctree {
 				const fullUrl = this.files[fileIndex].url;
 				const res = this.assetLoader?.getResource(fullUrl);
 				if (res) {
-						if (!res.streams.textures.has('nodeMappingTexture')) {
-								const texture = this._generateNodeMappingTexture(fileIndex, res);
-								res.streams.textures.set('nodeMappingTexture', texture);
-						}
 						this.fileResources.set(fileIndex, res);
 						if (this.fileRefCounts[fileIndex] === 0) {
 								this.cooldowns.set(fileIndex, this.cooldownTicks);
@@ -53996,6 +58126,21 @@ class GSplatOctree {
 						}
 						return new GSplatOctreeNode(lods, nodeData.bound);
 				});
+				const nodeCount = this.nodes.length;
+				const boundsFlat = new Float32Array(nodeCount * 6);
+				for(let i = 0; i < nodeCount; i++){
+						const bounds = this.nodes[i].bounds;
+						const mn = bounds.getMin();
+						const mx = bounds.getMax();
+						const b = i * 6;
+						boundsFlat[b + 0] = mn.x;
+						boundsFlat[b + 1] = mn.y;
+						boundsFlat[b + 2] = mn.z;
+						boundsFlat[b + 3] = mx.x;
+						boundsFlat[b + 4] = mx.y;
+						boundsFlat[b + 5] = mx.z;
+				}
+				this.nodeBoundsMinMax = boundsFlat;
 		}
 }
 
@@ -54238,629 +58383,6 @@ class GSplatPlacementStateTracker {
 		}
 }
 
-const computeGsplatSortKeySource = `
-@group(0) @binding(0) var dataTransformA: texture_2d<u32>;
-@group(0) @binding(1) var<storage, read_write> sortKeys: array<u32>;
-struct SortKeyUniforms {
-	cameraPosition: vec3f,
-	elementCount: u32,
-	cameraDirection: vec3f,
-	numBits: u32,
-	textureSize: u32,
-	minDist: f32,
-	invRange: f32,
-	numWorkgroupsX: u32,
-	numBins: u32
-};
-@group(0) @binding(2) var<uniform> uniforms: SortKeyUniforms;
-struct BinWeight {
-	base: f32,
-	divider: f32
-};
-@group(0) @binding(3) var<storage, read> binWeights: array<BinWeight>;
-#ifdef USE_INDIRECT_SORT
-	@group(0) @binding(4) var<storage, read> compactedSplatIds: array<u32>;
-	@group(0) @binding(5) var<storage, read> sortElementCountBuf: array<u32>;
-#endif
-@compute @workgroup_size({WORKGROUP_SIZE_X}, {WORKGROUP_SIZE_Y}, 1)
-fn main(
-	@builtin(global_invocation_id) global_id: vec3u,
-	@builtin(workgroup_id) w_id: vec3u,
-	@builtin(num_workgroups) w_dim: vec3u,
-	@builtin(local_invocation_index) TID: u32
-) {
-	#ifdef USE_INDIRECT_SORT
-		let WORKGROUP_ID = w_id.x + w_id.y * w_dim.x;
-		let gid = WORKGROUP_ID * ({WORKGROUP_SIZE_X}u * {WORKGROUP_SIZE_Y}u) + TID;
-	#else
-		let gid = global_id.x + global_id.y * ({WORKGROUP_SIZE_X} * uniforms.numWorkgroupsX);
-	#endif
-	
-	if (gid >= uniforms.elementCount) {
-		return;
-	}
-	#ifdef USE_INDIRECT_SORT
-		let visibleCount = sortElementCountBuf[0];
-		if (gid >= visibleCount) {
-			return;
-		}
-		let splatId = compactedSplatIds[gid];
-	#else
-		let splatId = gid;
-	#endif
-	
-	let textureSize = uniforms.textureSize;
-	let uv = vec2i(i32(splatId % textureSize), i32(splatId / textureSize));
-	
-	let packed = textureLoad(dataTransformA, uv, 0);
-	let worldCenter = vec3f(
-		bitcast<f32>(packed.r),
-		bitcast<f32>(packed.g),
-		bitcast<f32>(packed.b)
-	);
-	
-	var dist: f32;
-	
-	#ifdef RADIAL_SORT
-		let delta = worldCenter - uniforms.cameraPosition;
-		let radialDist = length(delta);
-		dist = (1.0 / uniforms.invRange) - radialDist - uniforms.minDist;
-	#else
-		let toSplat = worldCenter - uniforms.cameraPosition;
-		dist = dot(toSplat, uniforms.cameraDirection) - uniforms.minDist;
-	#endif
-	
-	let numBins = uniforms.numBins;
-	let d = dist * uniforms.invRange * f32(numBins);
-	let binFloat = clamp(d, 0.0, f32(numBins) - 0.001);
-	let bin = u32(binFloat);
-	let binFrac = binFloat - f32(bin);
-	
-	let sortKey = u32(binWeights[bin].base + binWeights[bin].divider * binFrac);
-	
-	sortKeys[gid] = sortKey;
-}
-`;
-
-const WORKGROUP_SIZE_X = 16;
-const WORKGROUP_SIZE_Y = 16;
-const THREADS_PER_WORKGROUP = WORKGROUP_SIZE_X * WORKGROUP_SIZE_Y;
-const _cameraDir = new Vec3();
-const _dispatchSize$1 = new Vec2();
-class GSplatSortKeyCompute {
-		destroy() {
-				this.keysBuffer?.destroy();
-				this.binWeightsBuffer?.destroy();
-				this.compute?.shader?.destroy();
-				this.bindGroupFormat?.destroy();
-				this.bindGroupFormatIndirect?.destroy();
-				this.keysBuffer = null;
-				this.binWeightsBuffer = null;
-				this.compute = null;
-				this.bindGroupFormat = null;
-				this.bindGroupFormatIndirect = null;
-				this.uniformBufferFormat = null;
-		}
-		_getCompute(computeRadialSort, computeUseIndirectSort = false) {
-				if (!this.compute || this.computeRadialSort !== computeRadialSort || this.computeUseIndirectSort !== computeUseIndirectSort) {
-						this.compute?.shader?.destroy();
-						const modeName = computeRadialSort ? 'Radial' : 'Linear';
-						const name = `GSplatSortKeyCompute-${modeName}${computeUseIndirectSort ? '-Indirect' : ''}`;
-						const cdefines = new Map([
-								[
-										'{WORKGROUP_SIZE_X}',
-										`${WORKGROUP_SIZE_X}`
-								],
-								[
-										'{WORKGROUP_SIZE_Y}',
-										`${WORKGROUP_SIZE_Y}`
-								]
-						]);
-						if (computeRadialSort) {
-								cdefines.set('RADIAL_SORT', '');
-						}
-						if (computeUseIndirectSort) {
-								cdefines.set('USE_INDIRECT_SORT', '');
-						}
-						const bgFormat = computeUseIndirectSort ? this.bindGroupFormatIndirect : this.bindGroupFormat;
-						const shader = new Shader(this.device, {
-								name: name,
-								shaderLanguage: SHADERLANGUAGE_WGSL,
-								cshader: computeGsplatSortKeySource,
-								cdefines: cdefines,
-								computeBindGroupFormat: bgFormat,
-								computeUniformBufferFormats: {
-										uniforms: this.uniformBufferFormat
-								}
-						});
-						this.compute = new Compute(this.device, shader, name);
-						this.computeRadialSort = computeRadialSort;
-						this.computeUseIndirectSort = computeUseIndirectSort;
-				}
-				return this.compute;
-		}
-		_createBindGroupFormat() {
-				const device = this.device;
-				this.uniformBufferFormat = new UniformBufferFormat(device, [
-						new UniformFormat('cameraPosition', UNIFORMTYPE_VEC3),
-						new UniformFormat('elementCount', UNIFORMTYPE_UINT),
-						new UniformFormat('cameraDirection', UNIFORMTYPE_VEC3),
-						new UniformFormat('numBits', UNIFORMTYPE_UINT),
-						new UniformFormat('textureSize', UNIFORMTYPE_UINT),
-						new UniformFormat('minDist', UNIFORMTYPE_FLOAT),
-						new UniformFormat('invRange', UNIFORMTYPE_FLOAT),
-						new UniformFormat('numWorkgroupsX', UNIFORMTYPE_UINT),
-						new UniformFormat('numBins', UNIFORMTYPE_UINT)
-				]);
-				this.bindGroupFormat = new BindGroupFormat(device, [
-						new BindTextureFormat('dataTransformA', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
-						new BindStorageBufferFormat('sortKeys', SHADERSTAGE_COMPUTE, false),
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
-						new BindStorageBufferFormat('binWeights', SHADERSTAGE_COMPUTE, true)
-				]);
-				this.bindGroupFormatIndirect = new BindGroupFormat(device, [
-						new BindTextureFormat('dataTransformA', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
-						new BindStorageBufferFormat('sortKeys', SHADERSTAGE_COMPUTE, false),
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
-						new BindStorageBufferFormat('binWeights', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('compactedSplatIds', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('sortElementCountBuf', SHADERSTAGE_COMPUTE, true)
-				]);
-		}
-		_ensureCapacity(elementCount) {
-				if (elementCount > this.allocatedCount) {
-						this.keysBuffer?.destroy();
-						this.allocatedCount = elementCount;
-						this.keysBuffer = new StorageBuffer(this.device, elementCount * 4, BUFFERUSAGE_COPY_SRC);
-				}
-		}
-		generate(workBuffer, cameraNode, computeRadialSort, elementCount, numBits, minDist, maxDist) {
-				this._ensureCapacity(elementCount);
-				const workgroupCount = Math.ceil(elementCount / THREADS_PER_WORKGROUP);
-				Compute.calcDispatchSize(workgroupCount, _dispatchSize$1, this.device.limits.maxComputeWorkgroupsPerDimension || 65535);
-				const compute = this._getCompute(computeRadialSort);
-				const cameraPos = cameraNode.getPosition();
-				const cameraMat = cameraNode.getWorldTransform();
-				const cameraDir = cameraMat.getZ(_cameraDir).normalize();
-				const range = maxDist - minDist;
-				const invRange = range > 0 ? 1.0 / range : 1.0;
-				const bucketCount = 1 << numBits;
-				const cameraBin = GSplatSortBinWeights$1.computeCameraBin(computeRadialSort, minDist, range);
-				const binWeights = this.binWeightsUtil.compute(cameraBin, bucketCount);
-				this.binWeightsBuffer.write(0, binWeights);
-				compute.setParameter('dataTransformA', workBuffer.getTexture('dataTransformA'));
-				compute.setParameter('sortKeys', this.keysBuffer);
-				compute.setParameter('binWeights', this.binWeightsBuffer);
-				this.cameraPositionData[0] = cameraPos.x;
-				this.cameraPositionData[1] = cameraPos.y;
-				this.cameraPositionData[2] = cameraPos.z;
-				compute.setParameter('cameraPosition', this.cameraPositionData);
-				this.cameraDirectionData[0] = cameraDir.x;
-				this.cameraDirectionData[1] = cameraDir.y;
-				this.cameraDirectionData[2] = cameraDir.z;
-				compute.setParameter('cameraDirection', this.cameraDirectionData);
-				compute.setParameter('elementCount', elementCount);
-				compute.setParameter('numBits', numBits);
-				compute.setParameter('textureSize', workBuffer.textureSize);
-				compute.setParameter('minDist', minDist);
-				compute.setParameter('invRange', invRange);
-				compute.setParameter('numWorkgroupsX', _dispatchSize$1.x);
-				compute.setParameter('numBins', GSplatSortBinWeights$1.NUM_BINS);
-				compute.setupDispatch(_dispatchSize$1.x, _dispatchSize$1.y, 1);
-				this.device.computeDispatch([
-						compute
-				], 'GSplatSortKeyCompute');
-				return this.keysBuffer;
-		}
-		generateIndirect(workBuffer, cameraNode, computeRadialSort, maxElementCount, numBits, minDist, maxDist, compactedSplatIds, sortElementCountBuffer, dispatchSlot) {
-				this._ensureCapacity(maxElementCount);
-				const compute = this._getCompute(computeRadialSort, true);
-				const cameraPos = cameraNode.getPosition();
-				const cameraMat = cameraNode.getWorldTransform();
-				const cameraDir = cameraMat.getZ(_cameraDir).normalize();
-				const range = maxDist - minDist;
-				const invRange = range > 0 ? 1.0 / range : 1.0;
-				const bucketCount = 1 << numBits;
-				const cameraBin = GSplatSortBinWeights$1.computeCameraBin(computeRadialSort, minDist, range);
-				const binWeights = this.binWeightsUtil.compute(cameraBin, bucketCount);
-				this.binWeightsBuffer.write(0, binWeights);
-				compute.setParameter('dataTransformA', workBuffer.getTexture('dataTransformA'));
-				compute.setParameter('sortKeys', this.keysBuffer);
-				compute.setParameter('binWeights', this.binWeightsBuffer);
-				compute.setParameter('compactedSplatIds', compactedSplatIds);
-				compute.setParameter('sortElementCountBuf', sortElementCountBuffer);
-				this.cameraPositionData[0] = cameraPos.x;
-				this.cameraPositionData[1] = cameraPos.y;
-				this.cameraPositionData[2] = cameraPos.z;
-				compute.setParameter('cameraPosition', this.cameraPositionData);
-				this.cameraDirectionData[0] = cameraDir.x;
-				this.cameraDirectionData[1] = cameraDir.y;
-				this.cameraDirectionData[2] = cameraDir.z;
-				compute.setParameter('cameraDirection', this.cameraDirectionData);
-				compute.setParameter('elementCount', maxElementCount);
-				compute.setParameter('numBits', numBits);
-				compute.setParameter('textureSize', workBuffer.textureSize);
-				compute.setParameter('minDist', minDist);
-				compute.setParameter('invRange', invRange);
-				const workgroupCount = Math.ceil(maxElementCount / THREADS_PER_WORKGROUP);
-				Compute.calcDispatchSize(workgroupCount, _dispatchSize$1, this.device.limits.maxComputeWorkgroupsPerDimension || 65535);
-				compute.setParameter('numWorkgroupsX', _dispatchSize$1.x);
-				compute.setParameter('numBins', GSplatSortBinWeights$1.NUM_BINS);
-				compute.setupIndirectDispatch(dispatchSlot);
-				this.device.computeDispatch([
-						compute
-				], 'GSplatSortKeyCompute-Indirect');
-				return this.keysBuffer;
-		}
-		constructor(device){
-				this.allocatedCount = 0;
-				this.keysBuffer = null;
-				this.binWeightsBuffer = null;
-				this.compute = null;
-				this.computeRadialSort = false;
-				this.computeUseIndirectSort = false;
-				this.bindGroupFormat = null;
-				this.bindGroupFormatIndirect = null;
-				this.uniformBufferFormat = null;
-				this.cameraPositionData = new Float32Array(3);
-				this.cameraDirectionData = new Float32Array(3);
-				this.device = device;
-				this.binWeightsUtil = new GSplatSortBinWeights$1();
-				this.binWeightsBuffer = new StorageBuffer(device, GSplatSortBinWeights$1.NUM_BINS * 2 * 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-				this._createBindGroupFormat();
-		}
-}
-
-const computeGsplatCompactFlagSource = `
-struct FlagUniforms {
-	totalSplats: u32,
-	textureWidth: u32,
-	visWidth: u32,
-	totalThreads: u32,
-	numWorkgroupsX: u32
-};
-@group(0) @binding(0) var<uniform> uniforms: FlagUniforms;
-@group(0) @binding(1) var pcNodeIndex: texture_2d<u32>;
-@group(0) @binding(2) var nodeVisibilityTexture: texture_2d<u32>;
-@group(0) @binding(3) var<storage, read_write> flagBuffer: array<u32>;
-#ifdef USE_SORTED_ORDER
-@group(0) @binding(4) var<storage, read> sortedOrder: array<u32>;
-#endif
-@compute @workgroup_size({WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-	let totalSplats = uniforms.totalSplats;
-	let texW = uniforms.textureWidth;
-	let visW = uniforms.visWidth;
-	let stride = uniforms.totalThreads;
-	let threadId = gid.x + gid.y * uniforms.numWorkgroupsX * {WORKGROUP_SIZE}u;
-	for (var idx = threadId; idx < totalSplats; idx += stride) {
-		#ifdef USE_SORTED_ORDER
-			let splatId = sortedOrder[idx];
-		#else
-			let splatId = idx;
-		#endif
-		let uv = vec2i(i32(splatId % texW), i32(splatId / texW));
-		let nodeIdx = textureLoad(pcNodeIndex, uv, 0).r;
-		let texelIdx = nodeIdx >> 5u;
-		let bitIdx = nodeIdx & 31u;
-		let visCoord = vec2i(i32(texelIdx % visW), i32(texelIdx / visW));
-		let visBits = textureLoad(nodeVisibilityTexture, visCoord, 0).r;
-		flagBuffer[idx] = select(0u, 1u, (visBits & (1u << bitIdx)) != 0u);
-	}
-	if (threadId == 0u) {
-		flagBuffer[totalSplats] = 0u;
-	}
-}
-`;
-
-const computeGsplatCompactScatterSource = `
-struct ScatterUniforms {
-	totalSplats: u32,
-	numWorkgroupsX: u32,
-	pad1: u32,
-	pad2: u32
-};
-@group(0) @binding(0) var<uniform> uniforms: ScatterUniforms;
-@group(0) @binding(1) var<storage, read> prefixSumBuffer: array<u32>;
-@group(0) @binding(2) var<storage, read_write> compactedOutput: array<u32>;
-#ifdef USE_SORTED_ORDER
-@group(0) @binding(3) var<storage, read> sortedOrder: array<u32>;
-#endif
-@compute @workgroup_size({WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-	let i = gid.x + gid.y * uniforms.numWorkgroupsX * {WORKGROUP_SIZE}u;
-	if (i >= uniforms.totalSplats) { return; }
-	let outIdx = prefixSumBuffer[i];
-	let nextIdx = prefixSumBuffer[i + 1u];
-	if (outIdx == nextIdx) { return; }
-	#ifdef USE_SORTED_ORDER
-	let splatId = sortedOrder[i];
-	#else
-	let splatId = i;
-	#endif
-	compactedOutput[outIdx] = splatId;
-}
-`;
-
-const computeGsplatWriteIndirectArgsSource = `
-${indirectCoreCS}
-@group(0) @binding(0) var<storage, read> prefixSumBuffer: array<u32>;
-@group(0) @binding(1) var<storage, read_write> indirectDrawArgs: array<DrawIndexedIndirectArgs>;
-@group(0) @binding(2) var<storage, read_write> numSplatsBuf: array<u32>;
-@group(0) @binding(3) var<storage, read_write> indirectDispatchArgs: array<u32>;
-@group(0) @binding(4) var<storage, read_write> sortElementCountBuf: array<u32>;
-struct WriteArgsUniforms {
-	drawSlot: u32,
-	indexCount: u32,
-	dispatchSlotOffset: u32,
-	totalSplats: u32
-};
-@group(0) @binding(5) var<uniform> uniforms: WriteArgsUniforms;
-@compute @workgroup_size(1)
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-	let count = prefixSumBuffer[uniforms.totalSplats];
-	let instanceCount = (count + {INSTANCE_SIZE}u - 1u) / {INSTANCE_SIZE}u;
-	indirectDrawArgs[uniforms.drawSlot] = DrawIndexedIndirectArgs(
-		uniforms.indexCount,
-		instanceCount,
-		0u,
-		0,
-		0u
-	);
-	numSplatsBuf[0] = count;
-	let sortWorkgroupCount = (count + {SORT_THREADS_PER_WORKGROUP}u - 1u) / {SORT_THREADS_PER_WORKGROUP}u;
-	let dispatchOffset = uniforms.dispatchSlotOffset;
-	indirectDispatchArgs[dispatchOffset + 0u] = sortWorkgroupCount;
-	indirectDispatchArgs[dispatchOffset + 1u] = 1u;
-	indirectDispatchArgs[dispatchOffset + 2u] = 1u;
-	sortElementCountBuf[0] = count;
-}
-`;
-
-const WORKGROUP_SIZE$1 = 256;
-const SPLATS_PER_THREAD = 4;
-const INDEX_COUNT$1 = 6 * GSplatResourceBase.instanceSize;
-const SORT_THREADS_PER_WORKGROUP$1 = 256;
-const _dispatchSize = new Vec2();
-class GSplatCompaction {
-		destroy() {
-				this.compactedSplatIds?.destroy();
-				this.flagBuffer?.destroy();
-				this.prefixSumKernel?.destroy();
-				this.numSplatsBuffer?.destroy();
-				this.sortElementCountBuffer?.destroy();
-				this._destroyCompactPasses();
-				this._writeIndirectArgsCompute?.shader?.destroy();
-				this._writeArgsBindGroupFormat?.destroy();
-				this.compactedSplatIds = null;
-				this.flagBuffer = null;
-				this.prefixSumKernel = null;
-				this.numSplatsBuffer = null;
-				this.sortElementCountBuffer = null;
-				this._writeIndirectArgsCompute = null;
-				this._writeArgsBindGroupFormat = null;
-				this._flagUniformBufferFormat = null;
-				this._scatterUniformBufferFormat = null;
-				this._writeArgsUniformBufferFormat = null;
-		}
-		_destroyCompactPasses() {
-				this._flagCompute?.shader?.destroy();
-				this._scatterCompute?.shader?.destroy();
-				this._flagBindGroupFormat?.destroy();
-				this._scatterBindGroupFormat?.destroy();
-				this._flagCompute = null;
-				this._scatterCompute = null;
-				this._flagBindGroupFormat = null;
-				this._scatterBindGroupFormat = null;
-		}
-		_createUniformBufferFormats() {
-				const device = this.device;
-				this._flagUniformBufferFormat = new UniformBufferFormat(device, [
-						new UniformFormat('totalSplats', UNIFORMTYPE_UINT),
-						new UniformFormat('textureWidth', UNIFORMTYPE_UINT),
-						new UniformFormat('visWidth', UNIFORMTYPE_UINT),
-						new UniformFormat('totalThreads', UNIFORMTYPE_UINT),
-						new UniformFormat('numWorkgroupsX', UNIFORMTYPE_UINT)
-				]);
-				this._scatterUniformBufferFormat = new UniformBufferFormat(device, [
-						new UniformFormat('totalSplats', UNIFORMTYPE_UINT),
-						new UniformFormat('numWorkgroupsX', UNIFORMTYPE_UINT),
-						new UniformFormat('pad1', UNIFORMTYPE_UINT),
-						new UniformFormat('pad2', UNIFORMTYPE_UINT)
-				]);
-				this._writeArgsUniformBufferFormat = new UniformBufferFormat(device, [
-						new UniformFormat('drawSlot', UNIFORMTYPE_UINT),
-						new UniformFormat('indexCount', UNIFORMTYPE_UINT),
-						new UniformFormat('dispatchSlotOffset', UNIFORMTYPE_UINT),
-						new UniformFormat('totalSplats', UNIFORMTYPE_UINT)
-				]);
-		}
-		_ensureCompactPasses(useSortedOrder) {
-				if (this._flagCompute && useSortedOrder === this._useSortedOrder) {
-						return;
-				}
-				this._destroyCompactPasses();
-				this._useSortedOrder = useSortedOrder;
-				const device = this.device;
-				const suffix = useSortedOrder ? 'Sorted' : '';
-				const flagEntries = [
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
-						new BindTextureFormat('pcNodeIndex', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
-						new BindTextureFormat('nodeVisibilityTexture', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
-						new BindStorageBufferFormat('flagBuffer', SHADERSTAGE_COMPUTE, false)
-				];
-				if (useSortedOrder) {
-						flagEntries.push(new BindStorageBufferFormat('sortedOrder', SHADERSTAGE_COMPUTE, true));
-				}
-				this._flagBindGroupFormat = new BindGroupFormat(device, flagEntries);
-				const scatterEntries = [
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
-						new BindStorageBufferFormat('prefixSumBuffer', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('compactedOutput', SHADERSTAGE_COMPUTE, false)
-				];
-				if (useSortedOrder) {
-						scatterEntries.push(new BindStorageBufferFormat('sortedOrder', SHADERSTAGE_COMPUTE, true));
-				}
-				this._scatterBindGroupFormat = new BindGroupFormat(device, scatterEntries);
-				this._flagCompute = this._createCompactShader(`GSplatCompactFlag${suffix}`, computeGsplatCompactFlagSource, this._flagBindGroupFormat, this._flagUniformBufferFormat, useSortedOrder);
-				this._scatterCompute = this._createCompactShader(`GSplatCompactScatter${suffix}`, computeGsplatCompactScatterSource, this._scatterBindGroupFormat, this._scatterUniformBufferFormat, useSortedOrder);
-		}
-		_createCompactShader(name, source, bindGroupFormat, uniformBufferFormat, useSortedOrder) {
-				const cdefines = new Map([
-						[
-								'{WORKGROUP_SIZE}',
-								WORKGROUP_SIZE$1
-						]
-				]);
-				if (useSortedOrder) {
-						cdefines.set('USE_SORTED_ORDER', '');
-				}
-				const shader = new Shader(this.device, {
-						name: name,
-						shaderLanguage: SHADERLANGUAGE_WGSL,
-						cshader: source,
-						cdefines: cdefines,
-						computeBindGroupFormat: bindGroupFormat,
-						computeUniformBufferFormats: {
-								uniforms: uniformBufferFormat
-						}
-				});
-				return new Compute(this.device, shader, name);
-		}
-		_createWriteIndirectArgsCompute() {
-				const device = this.device;
-				this._writeArgsBindGroupFormat = new BindGroupFormat(device, [
-						new BindStorageBufferFormat('prefixSumBuffer', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('indirectDrawArgs', SHADERSTAGE_COMPUTE, false),
-						new BindStorageBufferFormat('numSplatsBuf', SHADERSTAGE_COMPUTE, false),
-						new BindStorageBufferFormat('indirectDispatchArgs', SHADERSTAGE_COMPUTE, false),
-						new BindStorageBufferFormat('sortElementCountBuf', SHADERSTAGE_COMPUTE, false),
-						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
-				]);
-				const cdefines = new Map([
-						[
-								'{INSTANCE_SIZE}',
-								GSplatResourceBase.instanceSize
-						],
-						[
-								'{SORT_THREADS_PER_WORKGROUP}',
-								SORT_THREADS_PER_WORKGROUP$1
-						]
-				]);
-				const shader = new Shader(device, {
-						name: 'GSplatWriteIndirectArgs',
-						shaderLanguage: SHADERLANGUAGE_WGSL,
-						cshader: computeGsplatWriteIndirectArgsSource,
-						cdefines: cdefines,
-						computeBindGroupFormat: this._writeArgsBindGroupFormat,
-						computeUniformBufferFormats: {
-								uniforms: this._writeArgsUniformBufferFormat
-						}
-				});
-				this._writeIndirectArgsCompute = new Compute(device, shader, 'GSplatWriteIndirectArgs');
-		}
-		_ensureCapacity(totalSplats) {
-				if (totalSplats > this.allocatedCount) {
-						this.compactedSplatIds?.destroy();
-						this.allocatedCount = totalSplats;
-						this.compactedSplatIds = new StorageBuffer(this.device, totalSplats * 4, BUFFERUSAGE_COPY_SRC);
-				}
-				const requiredFlagCount = totalSplats + 1;
-				if (requiredFlagCount > this.allocatedFlagCount) {
-						this.flagBuffer?.destroy();
-						this.allocatedFlagCount = requiredFlagCount;
-						this.flagBuffer = new StorageBuffer(this.device, requiredFlagCount * 4);
-						if (this.prefixSumKernel) {
-								this.prefixSumKernel.destroyPasses();
-						}
-				}
-		}
-		dispatchCompact(pcNodeIndexTexture, nodeVisibilityTexture, totalSplats, textureWidth, sortedOrderBuffer) {
-				this._ensureCapacity(totalSplats);
-				const useSortedOrder = !!sortedOrderBuffer;
-				this._ensureCompactPasses(useSortedOrder);
-				const flagCompute = this._flagCompute;
-				flagCompute.setParameter('pcNodeIndex', pcNodeIndexTexture);
-				flagCompute.setParameter('nodeVisibilityTexture', nodeVisibilityTexture);
-				flagCompute.setParameter('flagBuffer', this.flagBuffer);
-				if (useSortedOrder) {
-						flagCompute.setParameter('sortedOrder', sortedOrderBuffer);
-				}
-				const flagWorkgroups = Math.ceil(totalSplats / (WORKGROUP_SIZE$1 * SPLATS_PER_THREAD));
-				Compute.calcDispatchSize(flagWorkgroups, _dispatchSize);
-				const totalThreads = _dispatchSize.x * _dispatchSize.y * WORKGROUP_SIZE$1;
-				flagCompute.setParameter('totalSplats', totalSplats);
-				flagCompute.setParameter('textureWidth', textureWidth);
-				flagCompute.setParameter('visWidth', nodeVisibilityTexture.width);
-				flagCompute.setParameter('totalThreads', totalThreads);
-				flagCompute.setParameter('numWorkgroupsX', _dispatchSize.x);
-				flagCompute.setupDispatch(_dispatchSize.x, _dispatchSize.y, 1);
-				this.device.computeDispatch([
-						flagCompute
-				], 'GSplatCompactFlag');
-				const prefixCount = totalSplats + 1;
-				this.prefixSumKernel.resize(this.flagBuffer, prefixCount);
-				this.prefixSumKernel.dispatch(this.device);
-				const scatterCompute = this._scatterCompute;
-				scatterCompute.setParameter('prefixSumBuffer', this.flagBuffer);
-				scatterCompute.setParameter('compactedOutput', this.compactedSplatIds);
-				if (useSortedOrder) {
-						scatterCompute.setParameter('sortedOrder', sortedOrderBuffer);
-				}
-				const scatterWorkgroups = Math.ceil(totalSplats / WORKGROUP_SIZE$1);
-				Compute.calcDispatchSize(scatterWorkgroups, _dispatchSize);
-				scatterCompute.setParameter('totalSplats', totalSplats);
-				scatterCompute.setParameter('numWorkgroupsX', _dispatchSize.x);
-				scatterCompute.setParameter('pad1', 0);
-				scatterCompute.setParameter('pad2', 0);
-				scatterCompute.setupDispatch(_dispatchSize.x, _dispatchSize.y, 1);
-				this.device.computeDispatch([
-						scatterCompute
-				], 'GSplatCompactScatter');
-		}
-		writeIndirectArgs(drawSlot, dispatchSlot, totalSplats) {
-				const compute = this._writeIndirectArgsCompute;
-				compute.setParameter('prefixSumBuffer', this.flagBuffer);
-				compute.setParameter('indirectDrawArgs', this.device.indirectDrawBuffer);
-				compute.setParameter('numSplatsBuf', this.numSplatsBuffer);
-				compute.setParameter('indirectDispatchArgs', this.device.indirectDispatchBuffer);
-				compute.setParameter('sortElementCountBuf', this.sortElementCountBuffer);
-				compute.setParameter('drawSlot', drawSlot);
-				compute.setParameter('indexCount', INDEX_COUNT$1);
-				compute.setParameter('dispatchSlotOffset', dispatchSlot * 3);
-				compute.setParameter('totalSplats', totalSplats);
-				compute.setupDispatch(1);
-				this.device.computeDispatch([
-						compute
-				], 'GSplatWriteIndirectArgs');
-		}
-		constructor(device){
-				this.compactedSplatIds = null;
-				this.flagBuffer = null;
-				this.prefixSumKernel = null;
-				this.numSplatsBuffer = null;
-				this.sortElementCountBuffer = null;
-				this.allocatedCount = 0;
-				this.allocatedFlagCount = 0;
-				this._useSortedOrder = false;
-				this._flagCompute = null;
-				this._scatterCompute = null;
-				this._writeIndirectArgsCompute = null;
-				this._flagBindGroupFormat = null;
-				this._scatterBindGroupFormat = null;
-				this._writeArgsBindGroupFormat = null;
-				this._flagUniformBufferFormat = null;
-				this._scatterUniformBufferFormat = null;
-				this._writeArgsUniformBufferFormat = null;
-				this.device = device;
-				this.numSplatsBuffer = new StorageBuffer(device, 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-				this.sortElementCountBuffer = new StorageBuffer(device, 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
-				this.prefixSumKernel = new PrefixSumKernel(device);
-				this._createUniformBufferFormats();
-				this._createWriteIndirectArgsCompute();
-		}
-}
-
 const computeGsplatIntervalCullSource = `
 struct Interval {
 	workBufferBase: u32,
@@ -54868,33 +58390,72 @@ struct Interval {
 	boundsIndex: u32,
 	pad: u32
 };
+struct BoundsEntry {
+	centerX: f32,
+	centerY: f32,
+	centerZ: f32,
+	radius: f32,
+	transformIndex: u32,
+	pad0: u32,
+	pad1: u32,
+	pad2: u32
+};
 struct CullUniforms {
+#ifdef GSPLAT_FISHEYE
+	cameraWorldPos: vec3f,
+	maxTheta: f32,
+	cameraForward: vec3f,
 	numIntervals: u32,
-	visWidth: u32
+#else
+	frustumPlanes: array<vec4f, 6>,
+	numIntervals: u32
+#endif
 };
 @group(0) @binding(0) var<uniform> uniforms: CullUniforms;
 @group(0) @binding(1) var<storage, read> intervals: array<Interval>;
 @group(0) @binding(2) var<storage, read_write> countBuffer: array<u32>;
-#ifdef CULLING_ENABLED
-@group(0) @binding(3) var nodeVisibilityTexture: texture_2d<u32>;
-#endif
+@group(0) @binding(3) var<storage, read> boundsBuffer: array<BoundsEntry>;
+@group(0) @binding(4) var<storage, read> transformsBuffer: array<vec4f>;
 @compute @workgroup_size({WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
 	let idx = gid.x;
 	if (idx < uniforms.numIntervals) {
 		let interval = intervals[idx];
-		#ifdef CULLING_ENABLED
-			let boundsIdx = interval.boundsIndex;
-			let texelIdx = boundsIdx >> 5u;
-			let bitIdx = boundsIdx & 31u;
-			let visW = uniforms.visWidth;
-			let visCoord = vec2i(i32(texelIdx % visW), i32(texelIdx / visW));
-			let visBits = textureLoad(nodeVisibilityTexture, visCoord, 0).r;
-			let visible = (visBits & (1u << bitIdx)) != 0u;
-			countBuffer[idx] = select(0u, interval.splatCount, visible);
-		#else
-			countBuffer[idx] = interval.splatCount;
-		#endif
+		let entry = boundsBuffer[interval.boundsIndex];
+		let localCenter = vec3f(entry.centerX, entry.centerY, entry.centerZ);
+		let radius = entry.radius;
+		let base = entry.transformIndex * 3u;
+		let row0 = transformsBuffer[base];
+		let row1 = transformsBuffer[base + 1u];
+		let row2 = transformsBuffer[base + 2u];
+		let worldCenter = vec3f(
+			dot(vec4f(localCenter, 1.0), row0),
+			dot(vec4f(localCenter, 1.0), row1),
+			dot(vec4f(localCenter, 1.0), row2)
+		);
+		let worldRadius = radius * length(vec3f(row0.x, row1.x, row2.x));
+	#ifdef GSPLAT_FISHEYE
+		let v = worldCenter - uniforms.cameraWorldPos;
+		let d = length(v);
+		var visible = true;
+		if (d > worldRadius) {
+			let cosAngle = dot(v / d, uniforms.cameraForward);
+			let theta = acos(clamp(cosAngle, -1.0, 1.0));
+			let angularRadius = asin(min(worldRadius / d, 1.0));
+			visible = (theta - angularRadius) < uniforms.maxTheta;
+		}
+	#else
+		var visible = true;
+		for (var p = 0; p < 6; p++) {
+			let plane = uniforms.frustumPlanes[p];
+			let dist = dot(plane.xyz, worldCenter) + plane.w;
+			if (dist <= -worldRadius) {
+				visible = false;
+				break;
+			}
+		}
+	#endif
+		countBuffer[idx] = select(0u, interval.splatCount, visible);
 	}
 	if (idx == 0u) {
 		countBuffer[uniforms.numIntervals] = 0u;
@@ -54935,9 +58496,49 @@ fn main(@builtin(workgroup_id) wgId: vec3u, @builtin(local_invocation_id) lid: v
 }
 `;
 
+const computeGsplatWriteIndirectArgsSource = `
+${indirectCoreCS}
+${dispatchCoreCS}
+${sortIndirectArgsCS}
+@group(0) @binding(0) var<storage, read> prefixSumBuffer: array<u32>;
+@group(0) @binding(1) var<storage, read_write> indirectDrawArgs: array<DrawIndexedIndirectArgs>;
+@group(0) @binding(2) var<storage, read_write> numSplatsBuf: array<u32>;
+@group(0) @binding(3) var<storage, read_write> indirectDispatchArgs: array<u32>;
+@group(0) @binding(4) var<storage, read_write> sortElementCountBuf: array<u32>;
+struct WriteArgsUniforms {
+	drawSlot: u32,
+	indexCount: u32,
+	dispatchSlotBase: u32,
+	totalSplats: u32,
+	sortIndirectInfo: vec4<u32>
+};
+@group(0) @binding(5) var<uniform> uniforms: WriteArgsUniforms;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+	let count = prefixSumBuffer[uniforms.totalSplats];
+	let instanceCount = (count + {INSTANCE_SIZE}u - 1u) / {INSTANCE_SIZE}u;
+	indirectDrawArgs[uniforms.drawSlot] = DrawIndexedIndirectArgs(
+		uniforms.indexCount,
+		instanceCount,
+		0u,
+		0,
+		0u
+	);
+	numSplatsBuf[0] = count;
+	let keygenSlot = uniforms.dispatchSlotBase;
+	let keygenOffset = keygenSlot * 3u;
+	let keygenWorkgroupCount = (count + {KEYGEN_THREADS_PER_WORKGROUP}u - 1u) / {KEYGEN_THREADS_PER_WORKGROUP}u;
+	let keygenDim = calcDispatch2D(keygenWorkgroupCount, {MAX_WORKGROUPS_PER_DIM}u);
+	indirectDispatchArgs[keygenOffset + 0u] = keygenDim.x;
+	indirectDispatchArgs[keygenOffset + 1u] = keygenDim.y;
+	indirectDispatchArgs[keygenOffset + 2u] = 1u;
+	writeSortIndirectArgs(keygenSlot + 1u, count, uniforms.sortIndirectInfo);
+	sortElementCountBuf[0] = count;
+}
+`;
+
 const WORKGROUP_SIZE = 256;
 const INDEX_COUNT = 6 * GSplatResourceBase.instanceSize;
-const SORT_THREADS_PER_WORKGROUP = 256;
 const INTERVAL_STRIDE = 4;
 class GSplatIntervalCompaction {
 		destroy() {
@@ -54962,22 +58563,21 @@ class GSplatIntervalCompaction {
 				this._scatterBindGroupFormat = null;
 				this._writeIndirectArgsCompute = null;
 				this._writeArgsBindGroupFormat = null;
-				this._cullUniformBufferFormat = null;
 				this._scatterUniformBufferFormat = null;
 				this._writeArgsUniformBufferFormat = null;
 		}
 		_destroyCullPass() {
-				this._cullCompute?.shader?.destroy();
-				this._cullBindGroupFormat?.destroy();
-				this._cullCompute = null;
-				this._cullBindGroupFormat = null;
+				this._cullComputePerspective?.shader?.destroy();
+				this._cullBindGroupFormatPerspective?.destroy();
+				this._cullComputePerspective = null;
+				this._cullBindGroupFormatPerspective = null;
+				this._cullComputeFisheye?.shader?.destroy();
+				this._cullBindGroupFormatFisheye?.destroy();
+				this._cullComputeFisheye = null;
+				this._cullBindGroupFormatFisheye = null;
 		}
 		_createUniformBufferFormats() {
 				const device = this.device;
-				this._cullUniformBufferFormat = new UniformBufferFormat(device, [
-						new UniformFormat('numIntervals', UNIFORMTYPE_UINT),
-						new UniformFormat('visWidth', UNIFORMTYPE_UINT)
-				]);
 				this._scatterUniformBufferFormat = new UniformBufferFormat(device, [
 						new UniformFormat('numIntervals', UNIFORMTYPE_UINT),
 						new UniformFormat('pad0', UNIFORMTYPE_UINT),
@@ -54987,47 +58587,70 @@ class GSplatIntervalCompaction {
 				this._writeArgsUniformBufferFormat = new UniformBufferFormat(device, [
 						new UniformFormat('drawSlot', UNIFORMTYPE_UINT),
 						new UniformFormat('indexCount', UNIFORMTYPE_UINT),
-						new UniformFormat('dispatchSlotOffset', UNIFORMTYPE_UINT),
-						new UniformFormat('totalSplats', UNIFORMTYPE_UINT)
+						new UniformFormat('dispatchSlotBase', UNIFORMTYPE_UINT),
+						new UniformFormat('totalSplats', UNIFORMTYPE_UINT),
+						new UniformFormat('sortIndirectInfo', UNIFORMTYPE_UVEC4)
 				]);
 		}
-		_ensureCullPass(cullingEnabled) {
-				if (this._cullCompute && cullingEnabled === this._cullingEnabled) {
-						return;
-				}
-				this._destroyCullPass();
-				this._cullingEnabled = cullingEnabled;
+		_createCullPass(fisheye) {
 				const device = this.device;
-				const suffix = cullingEnabled ? 'Culled' : '';
-				const entries = [
+				const suffix = fisheye ? 'Fisheye' : '';
+				const bindGroupFormat = new BindGroupFormat(device, [
 						new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE),
 						new BindStorageBufferFormat('intervals', SHADERSTAGE_COMPUTE, true),
-						new BindStorageBufferFormat('countBuffer', SHADERSTAGE_COMPUTE, false)
-				];
-				if (cullingEnabled) {
-						entries.push(new BindTextureFormat('nodeVisibilityTexture', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false));
-				}
-				this._cullBindGroupFormat = new BindGroupFormat(device, entries);
+						new BindStorageBufferFormat('countBuffer', SHADERSTAGE_COMPUTE, false),
+						new BindStorageBufferFormat('boundsBuffer', SHADERSTAGE_COMPUTE, true),
+						new BindStorageBufferFormat('transformsBuffer', SHADERSTAGE_COMPUTE, true)
+				]);
 				const cdefines = new Map([
 						[
 								'{WORKGROUP_SIZE}',
 								WORKGROUP_SIZE.toString()
 						]
 				]);
-				if (cullingEnabled) {
-						cdefines.set('CULLING_ENABLED', '');
+				if (fisheye) {
+						cdefines.set('GSPLAT_FISHEYE', '');
 				}
+				const uniformBufferFormat = fisheye ? new UniformBufferFormat(device, [
+						new UniformFormat('cameraWorldPos', UNIFORMTYPE_VEC3),
+						new UniformFormat('maxTheta', UNIFORMTYPE_FLOAT),
+						new UniformFormat('cameraForward', UNIFORMTYPE_VEC3),
+						new UniformFormat('numIntervals', UNIFORMTYPE_UINT)
+				]) : new UniformBufferFormat(device, [
+						new UniformFormat('frustumPlanes', UNIFORMTYPE_VEC4, 6),
+						new UniformFormat('numIntervals', UNIFORMTYPE_UINT)
+				]);
 				const shader = new Shader(device, {
 						name: `GSplatIntervalCull${suffix}`,
 						shaderLanguage: SHADERLANGUAGE_WGSL,
 						cshader: computeGsplatIntervalCullSource,
 						cdefines: cdefines,
-						computeBindGroupFormat: this._cullBindGroupFormat,
+						computeBindGroupFormat: bindGroupFormat,
 						computeUniformBufferFormats: {
-								uniforms: this._cullUniformBufferFormat
+								uniforms: uniformBufferFormat
 						}
 				});
-				this._cullCompute = new Compute(device, shader, `GSplatIntervalCull${suffix}`);
+				const compute = new Compute(device, shader, `GSplatIntervalCull${suffix}`);
+				return {
+						compute,
+						bindGroupFormat
+				};
+		}
+		_getCullCompute(fisheye) {
+				if (fisheye) {
+						if (!this._cullComputeFisheye) {
+								const { compute, bindGroupFormat } = this._createCullPass(true);
+								this._cullComputeFisheye = compute;
+								this._cullBindGroupFormatFisheye = bindGroupFormat;
+						}
+						return this._cullComputeFisheye;
+				}
+				if (!this._cullComputePerspective) {
+						const { compute, bindGroupFormat } = this._createCullPass(false);
+						this._cullComputePerspective = compute;
+						this._cullBindGroupFormatPerspective = bindGroupFormat;
+				}
+				return this._cullComputePerspective;
 		}
 		_createScatterCompute() {
 				const device = this.device;
@@ -55071,8 +58694,12 @@ class GSplatIntervalCompaction {
 								GSplatResourceBase.instanceSize
 						],
 						[
-								'{SORT_THREADS_PER_WORKGROUP}',
-								SORT_THREADS_PER_WORKGROUP
+								'{KEYGEN_THREADS_PER_WORKGROUP}',
+								256
+						],
+						[
+								'{MAX_WORKGROUPS_PER_DIM}',
+								device.limits.maxComputeWorkgroupsPerDimension || 65535
 						]
 				]);
 				const shader = new Shader(device, {
@@ -55136,18 +58763,22 @@ class GSplatIntervalCompaction {
 				}
 				this.intervalsBuffer.write(0, data, 0, numIntervals * INTERVAL_STRIDE);
 		}
-		dispatchCompact(nodeVisibilityTexture, numIntervals, totalActiveSplats, cullingEnabled) {
+		dispatchCompact(frustumCuller, numIntervals, totalActiveSplats, fisheyeEnabled) {
 				if (numIntervals === 0) return;
 				this._ensureCapacity(numIntervals, totalActiveSplats);
-				this._ensureCullPass(cullingEnabled);
-				const cullCompute = this._cullCompute;
+				const cullCompute = this._getCullCompute(fisheyeEnabled);
 				cullCompute.setParameter('intervals', this.intervalsBuffer);
 				cullCompute.setParameter('countBuffer', this.countBuffer);
-				if (cullingEnabled) {
-						cullCompute.setParameter('nodeVisibilityTexture', nodeVisibilityTexture);
+				cullCompute.setParameter('boundsBuffer', frustumCuller.boundsBuffer);
+				cullCompute.setParameter('transformsBuffer', frustumCuller.transformsBuffer);
+				if (fisheyeEnabled) {
+						cullCompute.setParameter('cameraWorldPos', frustumCuller.fisheyeCameraPos);
+						cullCompute.setParameter('maxTheta', frustumCuller.fisheyeMaxTheta);
+						cullCompute.setParameter('cameraForward', frustumCuller.fisheyeCameraForward);
+				} else {
+						cullCompute.setParameter('frustumPlanes[0]', frustumCuller.frustumPlanes);
 				}
 				cullCompute.setParameter('numIntervals', numIntervals);
-				cullCompute.setParameter('visWidth', cullingEnabled ? nodeVisibilityTexture.width : 0);
 				const cullWorkgroups = Math.ceil(numIntervals / WORKGROUP_SIZE);
 				cullCompute.setupDispatch(cullWorkgroups);
 				this.device.computeDispatch([
@@ -55169,7 +58800,7 @@ class GSplatIntervalCompaction {
 						scatterCompute
 				], 'GSplatIntervalScatter');
 		}
-		writeIndirectArgs(drawSlot, dispatchSlot, numIntervals) {
+		writeIndirectArgs(drawSlot, dispatchSlotBase, numIntervals, sortIndirectInfo) {
 				const compute = this._writeIndirectArgsCompute;
 				compute.setParameter('prefixSumBuffer', this.countBuffer);
 				compute.setParameter('indirectDrawArgs', this.device.indirectDrawBuffer);
@@ -55178,8 +58809,9 @@ class GSplatIntervalCompaction {
 				compute.setParameter('sortElementCountBuf', this.sortElementCountBuffer);
 				compute.setParameter('drawSlot', drawSlot);
 				compute.setParameter('indexCount', INDEX_COUNT);
-				compute.setParameter('dispatchSlotOffset', dispatchSlot * 3);
+				compute.setParameter('dispatchSlotBase', dispatchSlotBase);
 				compute.setParameter('totalSplats', numIntervals);
+				compute.setParameter('sortIndirectInfo', sortIndirectInfo);
 				compute.setupDispatch(1);
 				this.device.computeDispatch([
 						compute
@@ -55196,14 +58828,14 @@ class GSplatIntervalCompaction {
 				this.allocatedIntervalCount = 0;
 				this.allocatedCountBufferSize = 0;
 				this._uploadedVersion = -1;
-				this._cullingEnabled = false;
-				this._cullCompute = null;
+				this._cullComputePerspective = null;
+				this._cullComputeFisheye = null;
 				this._scatterCompute = null;
 				this._writeIndirectArgsCompute = null;
-				this._cullBindGroupFormat = null;
+				this._cullBindGroupFormatPerspective = null;
+				this._cullBindGroupFormatFisheye = null;
 				this._scatterBindGroupFormat = null;
 				this._writeArgsBindGroupFormat = null;
-				this._cullUniformBufferFormat = null;
 				this._scatterUniformBufferFormat = null;
 				this._writeArgsUniformBufferFormat = null;
 				this.device = device;
@@ -55216,7 +58848,6 @@ class GSplatIntervalCompaction {
 		}
 }
 
-const NUM_BUCKETS = 64;
 class GSplatBudgetBalancer {
 		_initBuckets() {
 				if (!this._buckets) {
@@ -55226,12 +58857,11 @@ class GSplatBudgetBalancer {
 						}
 				}
 		}
-		balance(octreeInstances, budget, globalMaxDistance) {
+		balance(octreeInstances, budget) {
 				this._initBuckets();
 				for(let i = 0; i < NUM_BUCKETS; i++){
 						this._buckets[i].length = 0;
 				}
-				const bucketScale = NUM_BUCKETS / Math.sqrt(globalMaxDistance);
 				let totalOptimalSplats = 0;
 				for (const [, inst] of octreeInstances){
 						const nodes = inst.octree.nodes;
@@ -55242,9 +58872,7 @@ class GSplatBudgetBalancer {
 								if (optimalLod < 0) continue;
 								const lods = nodes[nodeIndex].lods;
 								nodeInfo.lods = lods;
-								const bucket = Math.sqrt(nodeInfo.worldDistance) * bucketScale >>> 0;
-								const bucketIdx = bucket < NUM_BUCKETS ? bucket : NUM_BUCKETS - 1;
-								this._buckets[bucketIdx].push(nodeInfo);
+								this._buckets[nodeInfo.budgetBucket].push(nodeInfo);
 								totalOptimalSplats += lods[optimalLod].count;
 						}
 				}
@@ -55688,14 +59316,22 @@ const cameraDirection = new Vec3();
 const translation = new Vec3();
 const _tempVec3 = new Vec3();
 const invModelMat = new Mat4();
+const NO_SORT_INDIRECT_INFO = new Uint32Array([
+		0,
+		0,
+		0,
+		0
+]);
 const tempNonOctreePlacements = new Set();
 const tempOctreePlacements = new Set();
 const _updatedSplats = [];
-const _splatsNeedingColorUpdate = [];
+const _splatsWithSH = [];
+const _changedColorAllocIds = new Set();
 const _cameraDeltas = {
-		rotationDelta: 0,
 		translationDelta: 0
 };
+const _localCamPos = new Vec3();
+const _closestPt = new Vec3();
 const tempOctreesTicked = new Set();
 const _queuedSplats = new Set();
 const _lodColorsRaw = [
@@ -55769,50 +59405,41 @@ class GSplatManager {
 						instance.destroy();
 				}
 				this.octreeInstancesToDestroy.length = 0;
-				this.workBuffer.destroy();
-				this.renderer.destroy();
 				this.destroyGpuSorting();
 				this.destroyCpuSorting();
+				this.workBuffer.destroy();
+				this.renderer.destroy();
 		}
 		destroyGpuSorting() {
-				this.keyGenerator?.destroy();
-				this.keyGenerator = null;
 				this.gpuSorter?.destroy();
 				this.gpuSorter = null;
-				const disableIndirectDraw = false;
-				this.renderer.disableIndirectDraw();
-				this.destroyIntervalCompaction(disableIndirectDraw);
-				this.destroyCompaction(disableIndirectDraw);
+				this.projector?.destroy();
+				this.projector = null;
+				const useCpuSort = false;
+				this.renderer.setCpuSortedRendering();
+				this.destroyIntervalCompaction(useCpuSort);
 		}
-		destroyIntervalCompaction(disableIndirectDraw = true) {
+		destroyIntervalCompaction(useCpuSort = true) {
 				if (this.intervalCompaction) {
-						if (disableIndirectDraw) {
-								this.renderer.disableIndirectDraw();
+						if (useCpuSort) {
+								this.renderer.setCpuSortedRendering();
 						}
 						this.intervalCompaction.destroy();
 						this.intervalCompaction = null;
 				}
 		}
-		destroyCompaction(disableIndirectDraw = true) {
-				if (this.compaction) {
-						if (disableIndirectDraw) {
-								this.renderer.disableIndirectDraw();
-						}
-						this.compaction.destroy();
-						this.compaction = null;
-				}
-				this.cpuCompactionNeeded = false;
-		}
 		destroyCpuSorting() {
 				this.cpuSorter?.destroy();
 				this.cpuSorter = null;
 		}
-		initGpuSorting() {
-				if (!this.keyGenerator) {
-						this.keyGenerator = new GSplatSortKeyCompute(this.device);
-				}
+		initHybridSorting() {
 				if (!this.gpuSorter) {
-						this.gpuSorter = new ComputeRadixSort(this.device);
+						this.gpuSorter = new ComputeRadixSort(this.device, {
+								indirect: true
+						});
+				}
+				if (!this.projector) {
+						this.projector = new GSplatProjector(this.device);
 				}
 		}
 		initCpuSorting() {
@@ -55825,11 +59452,24 @@ class GSplatManager {
 						currentState.sortedBefore = false;
 						this.cpuSorter.updateCentersForSplats(currentState.splats);
 				}
-				this.renderer.disableIndirectDraw();
-				this.renderer.meshInstance.visible = false;
+				this.renderer.setCpuSortedRendering();
 		}
 		get material() {
 				return this.renderer.material;
+		}
+		prepareForPicking(camera, width, height) {
+				if (this.activeRenderer === GSPLAT_RENDERER_RASTER_GPU_SORT) {
+						const sortedState = this.worldStates.get(this.sortedVersion);
+						if (!sortedState?.sortedBefore || !camera.node) return null;
+						const sortedIndices = this.sortGpuHybridForCamera(sortedState, camera.node, width, height, Math.max(ALPHA_VISIBILITY_THRESHOLD, this.scene.gsplat.alphaClip), !!this.workBuffer.format.getStream('pcId'));
+						if (!sortedIndices) return null;
+						const proj = this.projector;
+						const ic = this.intervalCompaction;
+						return this.renderer.prepareForPicking(this.indirectDrawSlot, sortedIndices, proj.projCache, ic.numSplatsBuffer, this.scene.gsplat.alphaClip, this.scene.gsplat.alphaClipForward, camera.node);
+				}
+				if (this.activeRenderer !== GSPLAT_RENDERER_COMPUTE) return null;
+				const localRenderer = this.renderer;
+				return localRenderer.dispatchPick(camera, width, height);
 		}
 		createSorter() {
 				const sorter = new GSplatUnifiedSorter(this.scene);
@@ -55843,24 +59483,31 @@ class GSplatManager {
 				this.renderer.setRenderMode(renderMode);
 		}
 		get canCull() {
-				return this.scene.gsplat.culling && this.workBuffer.totalBoundsEntries > 0;
+				return this.activeRenderer !== GSPLAT_RENDERER_RASTER_CPU_SORT && this.workBuffer.frustumCuller.totalBoundsEntries > 0;
 		}
-		get canCpuCompact() {
-				return !this.useGpuSorting && this.device.isWebGPU && this.canCull;
-		}
-		prepareSortMode() {
-				const gpuSorting = this.device.isWebGPU && this.scene.gsplat.gpuSorting;
-				if (gpuSorting !== this.useGpuSorting) {
-						if (gpuSorting) {
-								this.destroyCpuSorting();
-								this.initGpuSorting();
-						} else {
-								this.destroyGpuSorting();
-								this.initCpuSorting();
-						}
-						this.useGpuSorting = gpuSorting;
-						this.sortNeeded = true;
+		_createRenderer(mode) {
+				if (mode === GSPLAT_RENDERER_COMPUTE) {
+						this.renderer = new GSplatComputeLocalRenderer(this.device, this.node, this.cameraNode, this.layer, this.workBuffer);
+				} else if (mode === GSPLAT_RENDERER_RASTER_GPU_SORT) {
+						this.renderer = new GSplatHybridRenderer(this.device, this.node, this.cameraNode, this.layer, this.workBuffer);
+						this.initHybridSorting();
+				} else {
+						this.renderer = new GSplatQuadRenderer(this.device, this.node, this.cameraNode, this.layer, this.workBuffer);
+						this.initCpuSorting();
 				}
+				this.activeRenderer = mode;
+		}
+		prepareRendererMode() {
+				const requested = this.scene.gsplat.currentRenderer;
+				if (requested === this.activeRenderer) return;
+				this._worldStateDirty = true;
+				this.destroyGpuSorting();
+				this.destroyCpuSorting();
+				this.renderer.destroy();
+				this._createRenderer(requested);
+				this.renderer.setRenderMode(this.renderMode);
+				this._workBufferRebuildRequired = true;
+				this.sortNeeded = true;
 		}
 		reconcile(placements) {
 				tempNonOctreePlacements.clear();
@@ -55883,7 +59530,7 @@ class GSplatManager {
 								this.octreeInstancesToDestroy.push(inst);
 						}
 				}
-				this.layerPlacementsDirty = this.layerPlacements.length !== tempNonOctreePlacements.size;
+				this.layerPlacementsDirty || (this.layerPlacementsDirty = this.layerPlacements.length !== tempNonOctreePlacements.size);
 				if (!this.layerPlacementsDirty) {
 						for(let i = 0; i < this.layerPlacements.length; i++){
 								const existing = this.layerPlacements[i];
@@ -55909,25 +59556,29 @@ class GSplatManager {
 						}
 				}
 				const placementsChanged = this.layerPlacementsDirty;
-				const worldChanged = placementsChanged || stateChanged || this.worldStates.size === 0;
+				const worldChanged = placementsChanged || stateChanged || this.worldStates.size === 0 || this._worldStateDirty;
 				if (worldChanged) {
 						this.lastWorldStateVersion++;
 						const splats = [];
-						const { colorUpdateAngle, colorUpdateDistance } = this.scene.gsplat;
 						for (const p of this.layerPlacements){
+								if (this.cpuSorter && !p.resource.hasCenters) {
+										continue;
+								}
 								p.ensureInstanceStreams(this.device);
 								const splatInfo = new GSplatInfo(this.device, p.resource, p, p.consumeRenderDirty.bind(p));
-								splatInfo.resetColorAccumulators(colorUpdateAngle, colorUpdateDistance);
 								splats.push(splatInfo);
 						}
 						for (const [, inst] of this.octreeInstances){
 								inst.activePlacements.forEach((p)=>{
 										if (p.resource) {
+												const leafResource = p.resource;
+												if (this.cpuSorter && !leafResource.hasCenters) {
+														return;
+												}
 												p.ensureInstanceStreams(this.device);
 												const octreeNodes = p.intervals.size > 0 ? inst.octree.nodes : null;
 												const nodeInfos = octreeNodes ? inst.nodeInfos : null;
 												const splatInfo = new GSplatInfo(this.device, p.resource, p, p.consumeRenderDirty.bind(p), octreeNodes, nodeInfos);
-												splatInfo.resetColorAccumulators(colorUpdateAngle, colorUpdateDistance);
 												splats.push(splatInfo);
 										}
 								});
@@ -55961,6 +59612,15 @@ class GSplatManager {
 						}
 						if (this.octreeInstancesToDestroy.length) {
 								for (const inst of this.octreeInstancesToDestroy){
+										if (inst.removedCandidates && inst.removedCandidates.size) {
+												for (const fileIndex of inst.removedCandidates){
+														newState.pendingReleases.push([
+																inst.octree,
+																fileIndex
+														]);
+												}
+												inst.removedCandidates.clear();
+										}
 										const toRelease = inst.getFileDecrements();
 										for (const fileIndex of toRelease){
 												newState.pendingReleases.push([
@@ -55968,16 +59628,17 @@ class GSplatManager {
 														fileIndex
 												]);
 										}
-										inst.destroy();
+										inst.destroy(true);
 								}
 								this.octreeInstancesToDestroy.length = 0;
 						}
-						if (this._placementSetChanged && this.scene.gsplat.culling) {
+						if (this._placementSetChanged) {
 								newState.fullRebuild = true;
 						}
 						this.worldStates.set(this.lastWorldStateVersion, newState);
 						this.layerPlacementsDirty = false;
 						this._placementSetChanged = false;
+						this._worldStateDirty = false;
 						this.sortNeeded = true;
 				}
 		}
@@ -55992,20 +59653,16 @@ class GSplatManager {
 						}
 						this.workBuffer.setOrderData(orderData);
 						this.renderer.setOrderData();
-						if (this.canCpuCompact) {
-								this.cpuCompactionNeeded = true;
-						}
 				}
 		}
 		rebuildWorkBuffer(worldState, count, forceFullRebuild = false) {
 				const textureSize = worldState.textureSize;
 				if (textureSize !== this.workBuffer.textureSize) {
 						this.workBuffer.resize(textureSize);
-						this.renderer.setMaxNumSplats(textureSize * textureSize);
 				}
-				if (this.scene.gsplat.culling) {
-						this.workBuffer.updateBoundsTexture(worldState.boundsGroups);
-						this.workBuffer.updateTransformsTexture(worldState.boundsGroups);
+				if (this.activeRenderer !== GSPLAT_RENDERER_RASTER_CPU_SORT) {
+						this.workBuffer.frustumCuller.updateBoundsData(worldState.boundsGroups);
+						this.workBuffer.frustumCuller.updateTransformsData(worldState.boundsGroups);
 				}
 				const renderAll = forceFullRebuild || worldState.fullRebuild;
 				const splatsToRender = renderAll ? worldState.splats : worldState.needsUpload;
@@ -56017,10 +59674,8 @@ class GSplatManager {
 						this.bufferCopyTotal = totalBlocks;
 						this.workBuffer.render(splatsToRender, this.cameraNode, this.getDebugColors(), changedAllocIds);
 				}
-				const { colorUpdateAngle, colorUpdateDistance } = this.scene.gsplat;
 				for(let i = 0; i < worldState.splats.length; i++){
 						worldState.splats[i].update();
-						worldState.splats[i].resetColorAccumulators(colorUpdateAngle, colorUpdateDistance);
 				}
 				this.updateColorCameraTracking();
 				if (worldState.pendingReleases && worldState.pendingReleases.length) {
@@ -56074,25 +59729,50 @@ class GSplatManager {
 				}
 		}
 		applyWorkBufferUpdates(state) {
-				const { colorUpdateAngle, colorUpdateDistance, colorUpdateDistanceLodScale, colorUpdateAngleLodScale } = this.scene.gsplat;
-				const { rotationDelta, translationDelta } = this.calculateColorCameraDeltas();
+				const { colorUpdateAngle } = this.scene.gsplat;
+				const ratio = Math.tan(colorUpdateAngle * math.DEG_TO_RAD);
+				const cameraPos = this.cameraNode.getPosition();
+				const { translationDelta } = this.calculateColorCameraDeltas();
+				const hasCameraMovement = translationDelta > 0;
 				let uploadedBlocks = 0;
 				state.splats.forEach((splat)=>{
 						if (splat.update()) {
 								_updatedSplats.push(splat);
 								uploadedBlocks += splat.intervalAllocIds.length;
-								splat.resetColorAccumulators(colorUpdateAngle, colorUpdateDistance);
+								if (splat.nodeInfos) {
+										for (const ni of splat.intervalNodeIndices){
+												splat.nodeInfos[ni].colorAccumulatedTranslation = 0;
+										}
+								} else {
+										splat.colorAccumulatedTranslation = 0;
+								}
 								this.sortNeeded = true;
-						} else if (splat.hasSphericalHarmonics) {
-								splat.colorAccumulatedRotation += rotationDelta;
-								splat.colorAccumulatedTranslation += translationDelta;
-								const lodIndex = splat.lodIndex ?? 0;
-								const distThreshold = colorUpdateDistance * Math.pow(colorUpdateDistanceLodScale, lodIndex);
-								const angleThreshold = colorUpdateAngle * Math.pow(colorUpdateAngleLodScale, lodIndex);
-								if (splat.colorAccumulatedRotation >= angleThreshold || splat.colorAccumulatedTranslation >= distThreshold) {
-										_splatsNeedingColorUpdate.push(splat);
-										uploadedBlocks += splat.intervalAllocIds.length;
-										splat.resetColorAccumulators(angleThreshold, distThreshold);
+						} else if (hasCameraMovement && splat.hasSphericalHarmonics) {
+								_splatsWithSH.push(splat);
+								if (splat.nodeInfos) {
+										const nodeIndices = splat.intervalNodeIndices;
+										for(let j = 0; j < nodeIndices.length; j++){
+												const nodeInfo = splat.nodeInfos[nodeIndices[j]];
+												nodeInfo.colorAccumulatedTranslation += translationDelta;
+												const threshold = ratio * Math.max(1, nodeInfo.worldDistance);
+												if (nodeInfo.colorAccumulatedTranslation >= threshold) {
+														_changedColorAllocIds.add(splat.intervalAllocIds[j]);
+														nodeInfo.colorAccumulatedTranslation = 0;
+														uploadedBlocks++;
+												}
+										}
+								} else {
+										splat.colorAccumulatedTranslation += translationDelta;
+										invModelMat.copy(splat.node.getWorldTransform()).invert();
+										invModelMat.transformPoint(cameraPos, _localCamPos);
+										splat.aabb.closestPoint(_localCamPos, _closestPt);
+										const dist = _localCamPos.distance(_closestPt) * splat.node.getWorldTransform().getScale().x;
+										const threshold = ratio * Math.max(1, dist);
+										if (splat.colorAccumulatedTranslation >= threshold) {
+												_changedColorAllocIds.add(splat.allocId);
+												uploadedBlocks += splat.intervalAllocIds.length;
+												splat.colorAccumulatedTranslation = 0;
+										}
 								}
 						}
 				});
@@ -56102,10 +59782,11 @@ class GSplatManager {
 						this.workBuffer.render(_updatedSplats, this.cameraNode, this.getDebugColors());
 						_updatedSplats.length = 0;
 				}
-				if (_splatsNeedingColorUpdate.length > 0) {
-						this.workBuffer.renderColor(_splatsNeedingColorUpdate, this.cameraNode, this.getDebugColors());
-						_splatsNeedingColorUpdate.length = 0;
+				if (_changedColorAllocIds.size > 0) {
+						this.workBuffer.renderColor(_splatsWithSH, this.cameraNode, this.getDebugColors(), _changedColorAllocIds);
+						_changedColorAllocIds.clear();
 				}
+				_splatsWithSH.length = 0;
 		}
 		testCameraMovedForLod() {
 				const distanceThreshold = this.scene.gsplat.lodUpdateDistance;
@@ -56155,10 +59836,10 @@ class GSplatManager {
 		}
 		updateColorCameraTracking() {
 				this.lastColorUpdateCameraPos.copy(this.cameraNode.getPosition());
-				this.lastColorUpdateCameraFwd.copy(this.cameraNode.forward);
 		}
 		getDebugColors() {
-				if (this.scene.gsplat.colorizeColorUpdate) {
+				const debug = this.scene.gsplat.debug;
+				if (debug === GSPLAT_DEBUG_SH_UPDATE) {
 						_randomColorRaw ?? (_randomColorRaw = []);
 						const r = Math.random();
 						const g = Math.random();
@@ -56175,25 +59856,21 @@ class GSplatManager {
 								_randomColorRaw[i][2] = b;
 						}
 						return _randomColorRaw;
-				} else if (this.scene.gsplat.colorizeLod) {
+				} else if (debug === GSPLAT_DEBUG_LOD) {
 						return _lodColorsRaw;
 				}
 				return undefined;
 		}
 		calculateColorCameraDeltas() {
-				_cameraDeltas.rotationDelta = 0;
 				_cameraDeltas.translationDelta = 0;
 				if (isFinite(this.lastColorUpdateCameraPos.x)) {
-						const currentCameraFwd = this.cameraNode.forward;
-						const dot = Math.min(1, Math.max(-1, this.lastColorUpdateCameraFwd.dot(currentCameraFwd)));
-						_cameraDeltas.rotationDelta = Math.acos(dot) * math.RAD_TO_DEG;
 						const currentCameraPos = this.cameraNode.getPosition();
 						_cameraDeltas.translationDelta = this.lastColorUpdateCameraPos.distance(currentCameraPos);
 				}
 				return _cameraDeltas;
 		}
 		fireFrameReadyEvent() {
-				const ready = this.sortedVersion === this.lastWorldStateVersion;
+				const ready = this.sortedVersion === this.lastWorldStateVersion && !this._awaitingLodUpdate;
 				let loadingCount = 0;
 				for (const [, inst] of this.octreeInstances){
 						loadingCount += inst.pendingLoadCount;
@@ -56229,7 +59906,7 @@ class GSplatManager {
 				const globalMaxDistance = this.computeGlobalMaxDistance();
 				let totalOptimalSplats = 0;
 				for (const [, inst] of this.octreeInstances){
-						totalOptimalSplats += inst.evaluateOptimalLods(this.cameraNode, this.scene.gsplat, this._budgetScale);
+						totalOptimalSplats += inst.evaluateOptimalLods(this.cameraNode, this.scene.gsplat, this._budgetScale, globalMaxDistance);
 						for (const placement of inst.activePlacements){
 								const resource = placement.resource;
 								const numSplats = resource?.numSplats ?? 0;
@@ -56247,7 +59924,7 @@ class GSplatManager {
 								this._budgetScale = Math.max(0.01, Math.min(this._budgetScale, 100.0));
 						}
 				}
-				this._budgetBalancer.balance(this.octreeInstances, adjustedBudget, globalMaxDistance);
+				this._budgetBalancer.balance(this.octreeInstances, adjustedBudget);
 				for (const [, inst] of this.octreeInstances){
 						const maxLod = inst.octree.lodLevels - 1;
 						inst.applyLodChanges(maxLod, this.scene.gsplat);
@@ -56258,8 +59935,7 @@ class GSplatManager {
 				if (this.workBuffer.format !== currentFormat) {
 						this.workBuffer.destroy();
 						this.workBuffer = new GSplatWorkBuffer(this.device, currentFormat);
-						this.renderer.workBuffer = this.workBuffer;
-						this.renderer.configureMaterial();
+						this.renderer.setDataSource(this.workBuffer);
 						this._workBufferFormatVersion = this.workBuffer.format.extraStreamsVersion;
 						this._workBufferRebuildRequired = true;
 						this.sortNeeded = true;
@@ -56276,11 +59952,11 @@ class GSplatManager {
 						this._workBufferRebuildRequired = true;
 						this.sortNeeded = true;
 				}
-				this.prepareSortMode();
+				this.prepareRendererMode();
 				if (this.cpuSorter) {
 						this.cpuSorter.applyPendingSorted();
 				}
-				const sorterAvailable = this.useGpuSorting || this.cpuSorter && this.cpuSorter.jobsInFlight < 3;
+				const sorterAvailable = this.activeRenderer !== GSPLAT_RENDERER_RASTER_CPU_SORT || this.cpuSorter && this.cpuSorter.jobsInFlight < 3;
 				let fullUpdate = false;
 				this.framesTillFullUpdate--;
 				if (this.framesTillFullUpdate <= 0) {
@@ -56308,24 +59984,24 @@ class GSplatManager {
 								anyOctreeMoved || (anyOctreeMoved = moved);
 						}
 						cameraMovedOrRotatedForLod = this.testCameraMovedForLod();
+						this._awaitingLodUpdate = false;
 				}
 				if (this.testCameraMovedForSort()) {
 						this.sortNeeded = true;
 				}
-				if ((this.compaction || this.intervalCompaction) && !this.sortNeeded && this.testFrustumChanged()) {
+				if (this.intervalCompaction && !this.sortNeeded && this.testFrustumChanged()) {
 						this.lastCullingCameraFwd.copy(this.cameraNode.forward);
 						this.lastCullingProjMat.copy(this.cameraNode.camera.projectionMatrix);
-						if (this.useGpuSorting) {
-								this.sortNeeded = true;
-						} else {
-								this.cpuCompactionNeeded = true;
-						}
+						this.sortNeeded = true;
 				}
 				if (this.scene.gsplat.dirty) {
 						this.layerPlacementsDirty = true;
 						this.renderer.updateOverdrawMode(this.scene.gsplat);
 						this._workBufferRebuildRequired = true;
 						this.sortNeeded = true;
+						if (this.octreeInstances.size > 0) {
+								this._awaitingLodUpdate = true;
+						}
 				}
 				if (cameraMovedOrRotatedForLod || anyOctreeMoved || this.scene.gsplat.dirty || anyInstanceNeedsLodUpdate || hasNewInstances) {
 						for (const [, inst] of this.octreeInstances){
@@ -56355,7 +60031,7 @@ class GSplatManager {
 						}
 				}
 				const sortedState = this.worldStates.get(this.sortedVersion);
-				if (sortedState) {
+				if (sortedState?.sortedBefore) {
 						if (this._workBufferRebuildRequired) {
 								const count = sortedState.totalActiveSplats;
 								this.rebuildWorkBuffer(sortedState, count, true);
@@ -56368,23 +60044,16 @@ class GSplatManager {
 								this.applyWorkBufferUpdates(sortedState);
 						}
 				}
-				if (this.compaction && !this.useGpuSorting && !this.canCull) {
-						this.destroyCompaction();
-						this.renderer.setOrderData();
-						if (sortedState) {
-								this.renderer.update(sortedState.totalActiveSplats, sortedState.textureSize);
-						}
-				}
 				let gpuSortedThisFrame = false;
 				if (this.sortNeeded && lastState) {
-						if (this.useGpuSorting) {
-								this.sortGpu(lastState);
+						if (this.activeRenderer === GSPLAT_RENDERER_COMPUTE) {
+								this.compactGpu(lastState);
+								gpuSortedThisFrame = true;
+						} else if (this.activeRenderer === GSPLAT_RENDERER_RASTER_GPU_SORT) {
+								this.sortGpuHybrid(lastState);
 								gpuSortedThisFrame = true;
 						} else {
 								this.sortCpu(lastState);
-								if (this.compaction) {
-										this.cpuCompactionNeeded = true;
-								}
 						}
 						this.sortNeeded = false;
 						this.lastSortCameraPos.copy(this.cameraNode.getPosition());
@@ -56392,17 +60061,13 @@ class GSplatManager {
 						this.lastCullingCameraFwd.copy(this.cameraNode.forward);
 						this.lastCullingProjMat.copy(this.cameraNode.camera.projectionMatrix);
 				}
-				if (this.canCpuCompact && !this.compaction && sortedState && sortedState.sortedBefore) {
-						this.cpuCompactionNeeded = true;
+				if (this.activeRenderer === GSPLAT_RENDERER_RASTER_GPU_SORT && lastState && !gpuSortedThisFrame) {
+						this.sortGpuHybrid(lastState);
+						gpuSortedThisFrame = true;
 				}
-				if (this.cpuCompactionNeeded) {
-						this.cpuCompactionNeeded = false;
-						this._runCpuCompaction();
-				} else if ((this.compaction || this.intervalCompaction) && !gpuSortedThisFrame) {
-						this.refreshIndirectDraw();
-				}
-				if (sortedState) {
-						this.renderer.frameUpdate(this.scene.gsplat);
+				const fogParams = this.scene.gsplat.useFog ? this.cameraNode.camera.fogParams ?? this.scene.fog : null;
+				this.renderer.frameUpdate(this.scene.gsplat, this.scene.exposure, fogParams);
+				if (sortedState?.sortedBefore) {
 						this.updateColorCameraTracking();
 				}
 				if (this.octreeInstances.size) {
@@ -56424,12 +60089,29 @@ class GSplatManager {
 				}
 				return sortedState ? sortedState.totalActiveSplats : 0;
 		}
-		sortGpu(worldState) {
-				const keyGenerator = this.keyGenerator;
+		sortGpuHybrid(worldState) {
+				const cam = this.cameraNode.camera;
+				const sceneCam = cam.camera;
+				const rt = cam.renderTarget;
+				const rtWidth = rt ? rt.width : this.device.width;
+				const rtHeight = rt ? rt.height : this.device.height;
+				const rect = cam.rect;
+				let viewportWidth = Math.floor(rtWidth * rect.z);
+				const viewportHeight = Math.floor(rtHeight * rect.w);
+				if (sceneCam.xr?.session && sceneCam.xr.views?.list?.length === 2) {
+						viewportWidth = Math.floor(viewportWidth * 0.5);
+				}
+				const sortedIndices = this.sortGpuHybridForCamera(worldState, this.cameraNode, viewportWidth, viewportHeight, Math.max(ALPHA_VISIBILITY_THRESHOLD, this.scene.gsplat.alphaClipForward), false);
+				if (sortedIndices) {
+						this.applyGpuSortResults(sortedIndices);
+				}
+		}
+		sortGpuHybridForCamera(worldState, cameraNode, viewportWidth, viewportHeight, alphaClip, pickMode) {
 				const gpuSorter = this.gpuSorter;
-				if (!keyGenerator || !gpuSorter) return;
+				const projector = this.projector;
+				if (!gpuSorter || !projector) return null;
 				const elementCount = worldState.totalActiveSplats;
-				if (elementCount === 0) return;
+				if (elementCount === 0) return null;
 				if (!this.intervalCompaction) {
 						this.intervalCompaction = new GSplatIntervalCompaction(this.device);
 				}
@@ -56440,8 +60122,61 @@ class GSplatManager {
 						this.rebuildWorkBuffer(worldState, elementCount);
 				}
 				this.intervalCompaction.uploadIntervals(worldState);
-				const cullingEnabled = this.canCull;
-				if (cullingEnabled) {
+				if (this.canCull) {
+						const state = this.worldStates.get(this.sortedVersion);
+						if (state) {
+								this._runFrustumCulling(state, cameraNode);
+						}
+				}
+				const fisheyeProj = this.renderer.fisheyeProj;
+				const numIntervals = worldState.totalIntervals;
+				const totalActiveSplats = worldState.totalActiveSplats;
+				this.intervalCompaction.dispatchCompact(this.workBuffer.frustumCuller, numIntervals, totalActiveSplats, fisheyeProj.enabled);
+				this.allocateAndWriteIntervalIndirectArgs(numIntervals);
+				const ic = this.intervalCompaction;
+				const compactedSplatIds = ic.compactedSplatIds;
+				const gsplat = this.scene.gsplat;
+				const numBits = Math.max(10, Math.min(20, Math.round(Math.log2(elementCount / 4))));
+				const radixBits = gpuSorter.radixBits;
+				const roundedNumBits = Math.ceil(numBits / radixBits) * radixBits;
+				const { minDist, maxDist } = this.computeDistanceRange(worldState, cameraNode);
+				const sortIndirectInfo = gpuSorter.prepareIndirect();
+				projector.dispatch({
+						workBuffer: this.workBuffer,
+						cameraNode,
+						compactedSplatIds: compactedSplatIds,
+						sortElementCountBuffer: ic.sortElementCountBuffer,
+						totalCapacity: elementCount,
+						radialSort: gsplat.radialSorting,
+						numBits: roundedNumBits,
+						minDist,
+						maxDist,
+						alphaClip,
+						minPixelSize: gsplat.minPixelSize * 0.5,
+						minContribution: gsplat.minContribution,
+						viewportWidth,
+						viewportHeight,
+						flipY: !!cameraNode.camera.renderTarget?.flipY,
+						pickMode,
+						fisheyeProj
+				});
+				projector.writeIndirectArgs(this.indirectDrawSlot, this.indirectDispatchSlot + 1, ic.numSplatsBuffer, ic.sortElementCountBuffer, sortIndirectInfo);
+				return gpuSorter.sortIndirect(projector.sortKeys, elementCount, roundedNumBits, this.indirectDispatchSlot + 1, ic.sortElementCountBuffer, undefined, false);
+		}
+		compactGpu(worldState) {
+				if (!this.intervalCompaction) {
+						this.intervalCompaction = new GSplatIntervalCompaction(this.device);
+				}
+				const elementCount = worldState.totalActiveSplats;
+				if (elementCount === 0) return;
+				if (!worldState.sortedBefore) {
+						worldState.sortedBefore = true;
+						this.cleanupOldWorldStates(worldState.version);
+						this.sortedVersion = worldState.version;
+						this.rebuildWorkBuffer(worldState, elementCount);
+				}
+				this.intervalCompaction.uploadIntervals(worldState);
+				if (this.canCull) {
 						const state = this.worldStates.get(this.sortedVersion);
 						if (state) {
 								this._runFrustumCulling(state);
@@ -56449,82 +60184,39 @@ class GSplatManager {
 				}
 				const numIntervals = worldState.totalIntervals;
 				const totalActiveSplats = worldState.totalActiveSplats;
-				const nodeVisibilityTexture = cullingEnabled ? this.workBuffer.nodeVisibilityTexture : null;
-				this.intervalCompaction.dispatchCompact(nodeVisibilityTexture, numIntervals, totalActiveSplats, cullingEnabled);
+				this.intervalCompaction.dispatchCompact(this.workBuffer.frustumCuller, numIntervals, totalActiveSplats, this.renderer.fisheyeProj.enabled);
 				this.allocateAndWriteIntervalIndirectArgs(numIntervals);
-				const compactedSplatIds = this.intervalCompaction.compactedSplatIds;
-				const numBits = Math.max(10, Math.min(20, Math.round(Math.log2(elementCount / 4))));
-				const roundedNumBits = Math.ceil(numBits / 4) * 4;
-				const { minDist, maxDist } = this.computeDistanceRange(worldState);
-				const sortedIndices = this.dispatchGpuSort(elementCount, roundedNumBits, minDist, maxDist, compactedSplatIds);
-				this.applyGpuSortResults(worldState, sortedIndices);
+				const ic = this.intervalCompaction;
+				const localRenderer = this.renderer;
+				localRenderer.setCompactedData(ic.compactedSplatIds, ic.sortElementCountBuffer, worldState.textureSize, totalActiveSplats);
 		}
 		allocateAndWriteIntervalIndirectArgs(numIntervals) {
+				const gpuSorter = this.gpuSorter;
+				const sortInfo = gpuSorter ? gpuSorter.prepareIndirect() : NO_SORT_INDIRECT_INFO;
+				const sortSlotCount = sortInfo[0];
 				this.indirectDrawSlot = this.device.getIndirectDrawSlot(1);
-				this.indirectDispatchSlot = this.device.getIndirectDispatchSlot(1);
+				this.indirectDispatchSlot = this.device.getIndirectDispatchSlot(1 + sortSlotCount);
 				const ic = this.intervalCompaction;
-				ic.writeIndirectArgs(this.indirectDrawSlot, this.indirectDispatchSlot, numIntervals);
+				ic.writeIndirectArgs(this.indirectDrawSlot, this.indirectDispatchSlot, numIntervals, sortInfo);
 				this.lastCompactedNumIntervals = numIntervals;
 		}
-		dispatchGpuSort(elementCount, roundedNumBits, minDist, maxDist, compactedSplatIds) {
-				const keyGenerator = this.keyGenerator;
-				const gpuSorter = this.gpuSorter;
+		applyGpuSortResults(sortedIndices) {
+				const proj = this.projector;
 				const ic = this.intervalCompaction;
-				const keysBuffer = keyGenerator.generateIndirect(this.workBuffer, this.cameraNode, this.scene.gsplat.radialSorting, elementCount, roundedNumBits, minDist, maxDist, compactedSplatIds, ic.sortElementCountBuffer, this.indirectDispatchSlot);
-				return gpuSorter.sortIndirect(keysBuffer, elementCount, roundedNumBits, this.indirectDispatchSlot, ic.sortElementCountBuffer, compactedSplatIds);
+				this.renderer.setHybridSortedRendering(this.indirectDrawSlot, sortedIndices, proj.projCache, ic.numSplatsBuffer);
 		}
-		applyGpuSortResults(worldState, sortedIndices) {
-				const ic = this.intervalCompaction;
-				this.renderer.setIndirectDraw(this.indirectDrawSlot, sortedIndices, ic.numSplatsBuffer);
-				this.renderer.updateIndirect(worldState.textureSize);
-		}
-		_runFrustumCulling(worldState) {
-				this.workBuffer.updateTransformsTexture(worldState.boundsGroups);
-				const cam = this.cameraNode.camera;
-				this.workBuffer.updateNodeVisibility(cam.projectionMatrix, cam.viewMatrix);
-		}
-		allocateAndWriteIndirectArgs(totalSplats) {
-				this.indirectDrawSlot = this.device.getIndirectDrawSlot(1);
-				this.indirectDispatchSlot = this.device.getIndirectDispatchSlot(1);
-				const compaction = this.compaction;
-				compaction.writeIndirectArgs(this.indirectDrawSlot, this.indirectDispatchSlot, totalSplats);
-				this.lastCompactedTotalSplats = totalSplats;
-		}
-		refreshIndirectDraw() {
-				const sortedState = this.worldStates.get(this.sortedVersion);
-				if (!sortedState) return;
-				if (this.intervalCompaction) {
-						this.allocateAndWriteIntervalIndirectArgs(this.lastCompactedNumIntervals);
-						const gpuSorter = this.gpuSorter;
-						const ic = this.intervalCompaction;
-						this.renderer.setIndirectDraw(this.indirectDrawSlot, gpuSorter.sortedIndices, ic.numSplatsBuffer);
-				} else {
-						this.allocateAndWriteIndirectArgs(this.lastCompactedTotalSplats);
-						const compaction = this.compaction;
-						this.renderer.setIndirectDraw(this.indirectDrawSlot, compaction.compactedSplatIds, compaction.numSplatsBuffer);
+		_runFrustumCulling(worldState, cameraNode = this.cameraNode) {
+				this.workBuffer.frustumCuller.updateTransformsData(worldState.boundsGroups);
+				const cam = cameraNode.camera;
+				this.workBuffer.frustumCuller.computeFrustumPlanes(cam.projectionMatrix, cam.viewMatrix);
+				const gsplat = this.scene.gsplat;
+				const fp = this.renderer.fisheyeProj;
+				fp.update(gsplat.fisheye, cam.fov, cam.projectionMatrix);
+				if (fp.enabled) {
+						this.workBuffer.frustumCuller.setFisheyeData(cameraNode.getPosition(), cameraNode.forward, fp.maxTheta);
 				}
-				this.renderer.updateIndirect(sortedState.textureSize);
 		}
-		_runCpuCompaction() {
-				const sortedState = this.worldStates.get(this.sortedVersion);
-				if (!sortedState) return;
-				const elementCount = sortedState.totalActiveSplats;
-				if (elementCount === 0) return;
-				this._runFrustumCulling(sortedState);
-				const pcNodeIndexTexture = this.workBuffer.getTexture('pcNodeIndex');
-				const nodeVisibilityTexture = this.workBuffer.nodeVisibilityTexture;
-				const orderBuffer = this.workBuffer.orderBuffer;
-				if (!pcNodeIndexTexture || !nodeVisibilityTexture || !orderBuffer) return;
-				if (!this.compaction) {
-						this.compaction = new GSplatCompaction(this.device);
-				}
-				this.compaction.dispatchCompact(pcNodeIndexTexture, nodeVisibilityTexture, elementCount, this.workBuffer.textureSize, orderBuffer);
-				this.allocateAndWriteIndirectArgs(elementCount);
-				this.renderer.setIndirectDraw(this.indirectDrawSlot, this.compaction.compactedSplatIds, this.compaction.numSplatsBuffer);
-				this.renderer.updateIndirect(sortedState.textureSize);
-		}
-		computeDistanceRange(worldState) {
-				const cameraNode = this.cameraNode;
+		computeDistanceRange(worldState, cameraNode = this.cameraNode) {
 				const cameraMat = cameraNode.getWorldTransform();
 				cameraMat.getTranslation(cameraPosition);
 				cameraMat.getZ(cameraDirection).normalize();
@@ -56613,17 +60305,16 @@ class GSplatManager {
 				this.node = new GraphNode('GSplatManager');
 				this.worldStates = new Map();
 				this.lastWorldStateVersion = 0;
+				this._worldStateDirty = false;
 				this.cpuSorter = null;
-				this.keyGenerator = null;
 				this.gpuSorter = null;
-				this.compaction = null;
 				this.intervalCompaction = null;
+				this.projector = null;
 				this.indirectDrawSlot = -1;
 				this.indirectDispatchSlot = -1;
-				this.lastCompactedTotalSplats = 0;
 				this.lastCompactedNumIntervals = 0;
-				this.cpuCompactionNeeded = false;
 				this.sortedVersion = 0;
+				this._awaitingLodUpdate = false;
 				this._workBufferFormatVersion = -1;
 				this._workBufferRebuildRequired = false;
 				this.bufferCopyUploaded = 0;
@@ -56643,7 +60334,6 @@ class GSplatManager {
 				this._budgetScale = 1.0;
 				this._allocationMap = new Map();
 				this.lastColorUpdateCameraPos = new Vec3(Infinity, Infinity, Infinity);
-				this.lastColorUpdateCameraFwd = new Vec3(Infinity, Infinity, Infinity);
 				this.layerPlacements = [];
 				this.layerPlacementsDirty = false;
 				this._placementSetChanged = false;
@@ -56658,9 +60348,9 @@ class GSplatManager {
 				const budget = this.scene.gsplat.splatBudget;
 				this._allocator = new BlockAllocator(budget > 0 ? Math.ceil(budget * allocatorGrowMultiplier) : 0, allocatorGrowMultiplier);
 				this.workBuffer = new GSplatWorkBuffer(device, this.scene.gsplat.format);
-				this.renderer = new GSplatRenderer(device, this.node, this.cameraNode, layer, this.workBuffer);
+				this.layer = layer;
+				this._createRenderer(this.scene.gsplat.currentRenderer);
 				this._workBufferFormatVersion = this.workBuffer.format.extraStreamsVersion;
-				this.prepareSortMode();
 		}
 }
 
@@ -56765,6 +60455,13 @@ class GSplatDirector {
 						this.camerasMap.set(camera, cameraData);
 				}
 				return cameraData;
+		}
+		prepareForPicking(camera, width, height, layer) {
+				const cameraData = this.camerasMap.get(camera);
+				if (!cameraData) return null;
+				const layerData = cameraData.layersMap.get(layer);
+				if (!layerData?.gsplatManager) return null;
+				return layerData.gsplatManager.prepareForPicking(camera, width, height);
 		}
 		update(comp) {
 				GSplatResourceCleanup.process(this.device);
@@ -57293,22 +60990,58 @@ uniform mat4 matrix_view;
 #ifndef GSPLAT_CENTER_NOPROJ
 	uniform vec4 camera_params;
 	uniform mat4 matrix_projection;
+	#ifdef GSPLAT_FISHEYE
+		uniform float fisheye_k;
+		uniform float fisheye_inv_k;
+		uniform float fisheye_projMat00;
+		uniform float fisheye_projMat11;
+	#endif
 #endif
 bool initCenter(vec3 modelCenter, inout SplatCenter center) {
 	mat4 modelView = matrix_view * matrix_model;
 	vec4 centerView = modelView * vec4(modelCenter, 1.0);
 	#ifndef GSPLAT_CENTER_NOPROJ
-		if (camera_params.w != 1.0 && centerView.z > 0.0) {
-			return false;
-		}
-		vec4 centerProj = matrix_projection * centerView;
-		#if WEBGPU
-			centerProj.z = clamp(centerProj.z, 0, abs(centerProj.w));
+		#ifdef GSPLAT_FISHEYE
+			vec3 v = centerView.xyz;
+			float r_xy = length(v.xy);
+			float neg_z = -v.z;
+			float theta = atan(r_xy, neg_z);
+			float maxTheta = min(fisheye_k * 1.5707963, 3.13);
+			if (theta > maxTheta - 0.01 || dot(v, v) < 0.0001) {
+				return false;
+			}
+			float tk = theta * fisheye_inv_k;
+			float sin_tk = sin(tk);
+			float cos_tk = cos(tk);
+			float g_theta = fisheye_k * sin_tk / cos_tk;
+			float fisheye_s = (r_xy > 1e-4) ? g_theta / r_xy : (neg_z > 0.0 ? 1.0 / neg_z : 0.0);
+			vec2 ndc = vec2(fisheye_projMat00 * fisheye_s * v.x, fisheye_projMat11 * fisheye_s * v.y);
+			float near = camera_params.z;
+			float far = camera_params.y;
+			float linearDepth = neg_z;
+			#if WEBGPU
+				float depthNdc = clamp((linearDepth - near) / (far - near), 0.0, 1.0);
+			#else
+				float depthNdc = clamp(2.0 * (linearDepth - near) / (far - near) - 1.0, -1.0, 1.0);
+			#endif
+			center.proj = vec4(ndc, depthNdc, 1.0);
+			center.projMat00 = fisheye_projMat00;
+			center.fisheyeSinTK = sin_tk;
+			center.fisheyeCosTK = cos_tk;
+			center.fisheyeRxy = r_xy;
 		#else
-			centerProj.z = clamp(centerProj.z, -abs(centerProj.w), abs(centerProj.w));
+			if (camera_params.w != 1.0 && centerView.z > 0.0) {
+				return false;
+			}
+			vec4 centerProj = matrix_projection * centerView;
+			#if WEBGPU
+				centerProj.z = clamp(centerProj.z, 0, abs(centerProj.w));
+			#else
+				centerProj.z = clamp(centerProj.z, -abs(centerProj.w), abs(centerProj.w));
+			#endif
+			center.proj = centerProj;
+			center.projMat00 = matrix_projection[0][0];
 		#endif
-		center.proj = centerProj;
-		center.projMat00 = matrix_projection[0][0];
 	#endif
 	center.view = centerView.xyz / centerView.w;
 	center.modelView = modelView;
@@ -57329,8 +61062,18 @@ var gsplatCommonVS$1 = `
 #include "gsplatCenterVS"
 #include "gsplatCornerVS"
 #include "gsplatOutputVS"
+#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+uniform float alphaClip;
+#else
+uniform float alphaClipForward;
+#endif
 void clipCorner(inout SplatCorner corner, float alpha) {
-	float clip = min(1.0, sqrt(log(255.0 * alpha)) * 0.5);
+	#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+		float alphaClipValue = alphaClip;
+	#else
+		float alphaClipValue = alphaClipForward;
+	#endif
+	float clip = min(1.0, sqrt(max(0.0, log(alpha / alphaClipValue))) * 0.5);
 	corner.offset *= clip;
 	corner.uv *= clip;
 }
@@ -57470,6 +61213,11 @@ struct SplatCenter {
 	float projMat00;
 	vec3 modelCenterOriginal;
 	vec3 modelCenterModified;
+	#ifdef GSPLAT_FISHEYE
+		float fisheyeSinTK;
+		float fisheyeCosTK;
+		float fisheyeRxy;
+	#endif
 };
 struct SplatCorner {
 	vec3 offset;
@@ -57484,6 +61232,7 @@ struct SplatCorner {
 
 var gsplatCornerVS$1 = `
 uniform vec4 viewport_size;
+uniform float minPixelSize;
 void computeCovariance(vec4 rotation, vec3 scale, out vec3 covA, out vec3 covB) {
 	mat3 rot = quatToMat3(rotation);
 	mat3 M = transpose(mat3(
@@ -57501,14 +61250,30 @@ bool initCornerCov(SplatSource source, SplatCenter center, out SplatCorner corne
 		covA.z, covB.y, covB.z
 	);
 	float focal = viewport_size.x * center.projMat00;
-	vec3 v = camera_params.w == 1.0 ? vec3(0.0, 0.0, 1.0) : center.view.xyz;
-	float J1 = focal / v.z;
-	vec2 J2 = -J1 / v.z * v.xy;
-	mat3 J = mat3(
-		J1, 0.0, J2.x, 
-		0.0, J1, J2.y, 
-		0.0, 0.0, 0.0
-	);
+	vec3 v = center.view.xyz;
+	#ifdef GSPLAT_FISHEYE
+		float r_sq = max(center.fisheyeRxy * center.fisheyeRxy, 1e-8);
+		float d2 = dot(v, v);
+		float neg_z = -v.z;
+		float g_prime = 1.0 / (center.fisheyeCosTK * center.fisheyeCosTK);
+		float g_theta = fisheye_k * center.fisheyeSinTK / center.fisheyeCosTK;
+		float sv = (center.fisheyeRxy > 1e-4) ? g_theta / center.fisheyeRxy : (neg_z > 0.0 ? 1.0 / neg_z : 0.0);
+		float K = (center.fisheyeRxy > 1e-4) ? (g_prime * neg_z / d2 - sv) / r_sq : 0.0;
+		mat3 J = mat3(
+			focal * (sv + K * v.x * v.x),  focal * K * v.x * v.y,		 focal * g_prime * v.x / d2,
+			focal * K * v.x * v.y,		focal * (sv + K * v.y * v.y),	focal * g_prime * v.y / d2,
+			0.0,						   0.0,							0.0
+		);
+	#else
+		vec3 vp = camera_params.w == 1.0 ? vec3(0.0, 0.0, 1.0) : v;
+		float J1 = focal / vp.z;
+		vec2 J2 = -J1 / vp.z * vp.xy;
+		mat3 J = mat3(
+			J1, 0.0, J2.x,
+			0.0, J1, J2.y,
+			0.0, 0.0, 0.0
+		);
+	#endif
 	mat3 W = transpose(mat3(center.modelView));
 	mat3 T = W * J;
 	mat3 cov = transpose(T) * Vrk * T;
@@ -57527,7 +61292,7 @@ bool initCornerCov(SplatSource source, SplatCenter center, out SplatCorner corne
 	float vmin = min(1024.0, min(viewport_size.x, viewport_size.y));
 	float l1 = 2.0 * min(sqrt(2.0 * lambda1), vmin);
 	float l2 = 2.0 * min(sqrt(2.0 * lambda2), vmin);
-	if (l1 < 2.0 && l2 < 2.0) {
+	if (max(l1, l2) < minPixelSize) {
 		return false;
 	}
 	vec2 c = center.proj.ww * viewport_size.zw;
@@ -57565,20 +61330,29 @@ bool initCorner(SplatSource source, SplatCenter center, out SplatCorner corner) 
 }
 `;
 
-var gsplatOutputVS$1 = `
+var gsplatOutputVS = `
 #include "tonemappingPS"
 #include "decodePS"
 #include "gammaPS"
-vec3 prepareOutputFromGamma(vec3 gammaColor) {
-	#if TONEMAP == NONE
-		#if GAMMA == NONE
-			return decodeGamma(gammaColor);
-		#else
-			return gammaColor;
-		#endif
-	#else
-		return gammaCorrectOutput(toneMap(decodeGamma(gammaColor)));
+#include "fogPS"
+#if FOG != NONE && !defined(GSPLAT_NO_FOG)
+	#define GSPLAT_FOG
+#endif
+vec3 prepareOutputFromGamma(vec3 gammaColor, float depth) {
+	vec3 color = gammaColor;
+	#if TONEMAP != NONE || GAMMA == NONE || defined(GSPLAT_FOG)
+		color = decodeGamma(color);
 	#endif
+	#ifdef GSPLAT_FOG
+		color = addFog(color, depth);
+	#endif
+	#if TONEMAP != NONE
+		color = toneMap(color);
+	#endif
+	#if TONEMAP != NONE || (GAMMA != NONE && defined(GSPLAT_FOG))
+		color = gammaCorrectOutput(color);
+	#endif
+	return color;
 }
 `;
 
@@ -57594,6 +61368,9 @@ var gsplatPS$1 = `
 #ifdef PREPASS_PASS
 	varying float vLinearDepth;
 	#include "floatAsUintPS"
+#endif
+#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)
+	uniform float alphaClipForward;
 #endif
 varying mediump vec2 gaussianUV;
 varying mediump vec4 gaussianColor;
@@ -57633,7 +61410,7 @@ void main(void) {
 	#elif PREPASS_PASS
 		gl_FragColor = float2vec4(vLinearDepth);
 	#else
-		if (alpha < 1.0 / 255.0) {
+		if (alpha < alphaClipForward) {
 			discard;
 		}
 		#ifndef DITHER_NONE
@@ -57646,11 +61423,10 @@ void main(void) {
 
 var gsplatSourceVS$1 = `
 attribute vec3 vertex_position;
-attribute uint vertex_id_attrib;
 uniform uint numSplats;
 uniform highp usampler2D splatOrder;
 bool initSource(out SplatSource source) {
-	source.order = vertex_id_attrib + uint(vertex_position.z);
+	source.order = uint(gl_InstanceID) * {GSPLAT_INSTANCE_SIZE}u + uint(vertex_position.z);
 	if (source.order >= numSplats) {
 		return false;
 	}
@@ -57701,7 +61477,12 @@ void main(void) {
 		gl_Position = discardVec;
 		return;
 	}
-	vec4 clr = getColor();
+	#ifdef GSPLAT_SEPARATE_OPACITY
+		float opacity = getOpacity();
+		vec4 clr = vec4(getColor(), opacity);
+	#else
+		vec4 clr = getColor();
+	#endif
 	#if GSPLAT_AA
 		clr.a *= corner.aaFactor;
 	#endif
@@ -57713,7 +61494,12 @@ void main(void) {
 		clr.xyz += evalSH(sh, dir) * scale;
 	#endif
 	modifySplatColor(modelCenter, clr);
-	if (255.0 * clr.w <= 1.0) {
+	#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+		float alphaClipValue = alphaClip;
+	#else
+		float alphaClipValue = alphaClipForward;
+	#endif
+	if (clr.w <= alphaClipValue) {
 		gl_Position = discardVec;
 		return;
 	}
@@ -57731,7 +61517,7 @@ void main(void) {
 		clr.a *= (1.0 / 32.0) * colorRampIntensity;
 		gaussianColor = vec4(rampColor, clr.a);
 	#else
-		gaussianColor = vec4(prepareOutputFromGamma(max(clr.xyz, 0.0)), clr.w);
+		gaussianColor = vec4(prepareOutputFromGamma(max(clr.xyz, 0.0), -center.view.z), clr.w);
 	#endif
 	#ifndef DITHER_NONE
 		id = float(splat.index);
@@ -57745,6 +61531,39 @@ void main(void) {
 }
 `;
 
+var gsplatPackingPS$1 = `
+uint pack8888(vec4 v) {
+	uvec4 t = uvec4(v * 255.0) << uvec4(24u, 16u, 8u, 0u);
+	return t.x | t.y | t.z | t.w;
+}
+uint pack101010(vec3 v) {
+	uvec3 t = uvec3(v * 1023.0) << uvec3(20u, 10u, 0u);
+	return t.x | t.y | t.z;
+}
+uint pack111110(vec3 v) {
+	uvec3 t = uvec3(v * vec3(2047.0, 2047.0, 1023.0)) << uvec3(21u, 10u, 0u);
+	return t.x | t.y | t.z;
+}
+vec4 unpack8888(uint v) {
+	return vec4((uvec4(v) >> uvec4(24u, 16u, 8u, 0u)) & 0xffu) / 255.0;
+}
+vec3 unpack101010(uint v) {
+	return vec3((uvec3(v) >> uvec3(20u, 10u, 0u)) & 0x3ffu) / 1023.0;
+}
+vec3 unpack111110(uint v) {
+	return vec3((uvec3(v) >> uvec3(21u, 10u, 0u)) & uvec3(0x7ffu, 0x7ffu, 0x3ffu)) / vec3(2047.0, 2047.0, 1023.0);
+}
+vec3 resolveCodebook(vec3 s, vec4 codebook[64]) {
+	uvec3 idx = uvec3(s * 255.0);
+	vec3 v = vec3(
+		codebook[idx.x >> 2u][idx.x & 3u],
+		codebook[idx.y >> 2u][idx.y & 3u],
+		codebook[idx.z >> 2u][idx.z & 3u]
+	);
+	return (v - codebook[0].x) / (codebook[63].w - codebook[0].x);
+}
+`;
+
 var gsplatFormatVS$1 = `
 uniform uint splatTextureSize;
 `;
@@ -57752,8 +61571,8 @@ uniform uint splatTextureSize;
 var gsplatUncompressedVS$1 = `
 uint tAw;
 vec4 tBcached;
-vec4 unpackRotation(vec3 packed) {
-	return vec4(packed.xyz, sqrt(max(0.0, 1.0 - dot(packed, packed))));
+vec4 unpackRotation(vec3 data) {
+	return vec4(data.xyz, sqrt(max(0.0, 1.0 - dot(data, data))));
 }
 vec3 getCenter() {
 	uvec4 tA = loadTransformA();
@@ -57909,61 +61728,85 @@ void readSHData(out vec3 sh[15], out float scale) {
 `;
 
 var gsplatSogVS$1 = `
-#include "gsplatPackingPS"
 uniform vec3 means_mins;
 uniform vec3 means_maxs;
-uniform float scales_mins;
-uniform float scales_maxs;
-uniform float sh0_mins;
-uniform float sh0_maxs;
-uniform highp sampler2D packedSh0;
+#ifndef SOG_V2
+	uniform vec3 scales_mins;
+	uniform vec3 scales_maxs;
+	uniform vec4 sh0_mins;
+	uniform vec4 sh0_maxs;
+#endif
 const float SH_C0 = 0.28209479177387814;
-uvec4 packedSample;
 const float norm = sqrt(2.0);
+#ifdef SOG_V2
+	float lutScales(int b) { return texelFetch(sogCodebook, ivec2(b, 0), 0).r; }
+	float lutSh0(int b)	{ return texelFetch(sogCodebook, ivec2(b, 0), 0).g; }
+	float lutShN(int b)	{ return texelFetch(sogCodebook, ivec2(b, 0), 0).b; }
+#endif
 vec3 getCenter() {
-	packedSample = loadPackedTexture();
-	vec3 l = unpack8888(packedSample.x).xyz;
-	vec3 u = unpack8888(packedSample.y).xyz;
+	vec3 l = texelFetch(means_l, splat.uv, 0).xyz;
+	vec3 u = texelFetch(means_u, splat.uv, 0).xyz;
 	vec3 n = (l + u * 256.0) / 257.0;
 	vec3 v = mix(means_mins, means_maxs, n);
 	return sign(v) * (exp(abs(v)) - 1.0);
 }
-vec4 getColor() {
-	vec3 clr = mix(vec3(sh0_mins), vec3(sh0_maxs), unpack111110(pack8888(texelFetch(packedSh0, splat.uv, 0))));
-	float alpha = float(packedSample.z & 0xffu) / 255.0;
-	return vec4(vec3(0.5) + clr * SH_C0, alpha);
-}
 vec4 getRotation() {
-	vec3 qdata = unpack8888(packedSample.z).xyz;
-	uint qmode = packedSample.w & 0x3u;
-	vec3 abc = (qdata - 0.5) * norm;
+	vec4 q = texelFetch(quats, splat.uv, 0);
+	uint qmode = uint(q.w * 255.0 + 0.5) - 252u;
+	vec3 abc = (q.xyz - 0.5) * norm;
 	float d = sqrt(max(0.0, 1.0 - dot(abc, abc)));
 	return (qmode == 0u) ? vec4(d, abc) :
 		   ((qmode == 1u) ? vec4(abc.x, d, abc.yz) :
 		   ((qmode == 2u) ? vec4(abc.xy, d, abc.z) : vec4(abc, d)));
 }
 vec3 getScale() {
-	vec3 sdata = unpack101010(packedSample.w >> 2u);
-	return exp(mix(vec3(scales_mins), vec3(scales_maxs), sdata));
+	vec3 s = texelFetch(scales, splat.uv, 0).xyz;
+	#ifdef SOG_V2
+		ivec3 i = ivec3(s * 255.0 + 0.5);
+		vec3 logS = vec3(lutScales(i.x), lutScales(i.y), lutScales(i.z));
+	#else
+		vec3 logS = mix(scales_mins, scales_maxs, s);
+	#endif
+	return exp(logS);
+}
+vec4 getColor() {
+	vec4 c = texelFetch(sh0, splat.uv, 0);
+	#ifdef SOG_V2
+		ivec3 i = ivec3(c.xyz * 255.0 + 0.5);
+		vec3 rgb = vec3(lutSh0(i.x), lutSh0(i.y), lutSh0(i.z));
+		float alpha = c.w;
+	#else
+		vec3 rgb = mix(sh0_mins.xyz, sh0_maxs.xyz, c.xyz);
+		float logitAlpha = mix(sh0_mins.w, sh0_maxs.w, c.w);
+		float alpha = 1.0 / (1.0 + exp(-logitAlpha));
+	#endif
+	return vec4(vec3(0.5) + rgb * SH_C0, alpha);
 }
 #include "gsplatSogSHVS"
 `;
 
 var gsplatSogSHVS$1 = `
 #if SH_BANDS > 0
-uniform highp sampler2D packedShN;
-uniform float shN_mins;
-uniform float shN_maxs;
-void readSHData(out vec3 sh[SH_COEFFS], out float scale) {
-	ivec2 t = ivec2(packedSample.xy & 255u);
-	int n = t.x + t.y * 256;
-	int u = (n % 64) * SH_COEFFS;
-	int v = n / 64;
-	for (int i = 0; i < SH_COEFFS; i++) {
-		sh[i] = mix(vec3(shN_mins), vec3(shN_maxs), unpack111110(pack8888(texelFetch(packedShN, ivec2(u + i, v), 0))));
+	#ifndef SOG_V2
+		uniform float shN_mins;
+		uniform float shN_maxs;
+	#endif
+	void readSHData(out vec3 sh[SH_COEFFS], out float scale) {
+		vec4 labels = texelFetch(sh_labels, splat.uv, 0);
+		int n = int(labels.x * 255.0 + 0.5) + int(labels.y * 255.0 + 0.5) * 256;
+		int u = (n % 64) * SH_COEFFS;
+		int v = n / 64;
+		for (int i = 0; i < SH_COEFFS; i++) {
+			vec4 t = texelFetch(sh_centroids, ivec2(u + i, v), 0);
+			#ifdef SOG_V2
+				ivec3 idx = ivec3(t.xyz * 255.0 + 0.5);
+				sh[i] = vec3(lutShN(idx.x), lutShN(idx.y), lutShN(idx.z));
+			#else
+				sh[i] = mix(vec3(shN_mins), vec3(shN_maxs), t.xyz);
+			#endif
+		}
+		scale = 1.0;
 	}
-	scale = 1.0;
-}
 #endif
 `;
 
@@ -58001,7 +61844,7 @@ const gsplatChunksGLSL = {
 		gsplatModifyVS: gsplatModifyVS$1,
 		gsplatQuatToMat3VS: gsplatQuatToMat3VS$1,
 		gsplatStructsVS: gsplatStructsVS$1,
-		gsplatOutputVS: gsplatOutputVS$1,
+		gsplatOutputVS,
 		gsplatPS: gsplatPS$1,
 		gsplatSourceVS: gsplatSourceVS$1,
 		gsplatVS: gsplatVS$1,
@@ -58024,18 +61867,50 @@ uniform matrix_view: mat4x4f;
 #ifndef GSPLAT_CENTER_NOPROJ
 	uniform camera_params: vec4f;
 	uniform matrix_projection: mat4x4f;
+	#ifdef GSPLAT_FISHEYE
+		uniform fisheye_k: f32;
+		uniform fisheye_inv_k: f32;
+		uniform fisheye_projMat00: f32;
+		uniform fisheye_projMat11: f32;
+	#endif
 #endif
 fn initCenter(modelCenter: vec3f, center: ptr<function, SplatCenter>) -> bool {
 	let modelView: mat4x4f = uniform.matrix_view * uniform.matrix_model;
 	let centerView: vec4f = modelView * vec4f(modelCenter, 1.0);
 	#ifndef GSPLAT_CENTER_NOPROJ
-		if (uniform.camera_params.w != 1.0 && centerView.z > 0.0) {
-			return false;
-		}
-		var centerProj: vec4f = uniform.matrix_projection * centerView;
-		centerProj.z = clamp(centerProj.z, 0.0, abs(centerProj.w));
-		center.proj = centerProj;
-		center.projMat00 = uniform.matrix_projection[0][0];
+		#ifdef GSPLAT_FISHEYE
+			let v: vec3f = centerView.xyz;
+			let r_xy: f32 = length(v.xy);
+			let neg_z: f32 = -v.z;
+			let theta: f32 = atan2(r_xy, neg_z);
+			let maxTheta: f32 = min(uniform.fisheye_k * 1.5707963, 3.13);
+			if (theta > maxTheta - 0.01 || dot(v, v) < 0.0001) {
+				return false;
+			}
+			let tk: f32 = theta * uniform.fisheye_inv_k;
+			let sin_tk: f32 = sin(tk);
+			let cos_tk: f32 = cos(tk);
+			let g_theta: f32 = uniform.fisheye_k * sin_tk / cos_tk;
+			let fisheye_s: f32 = select(select(0.0, 1.0 / neg_z, neg_z > 0.0), g_theta / r_xy, r_xy > 1e-4);
+			let ndc: vec2f = vec2f(uniform.fisheye_projMat00 * fisheye_s * v.x, uniform.fisheye_projMat11 * fisheye_s * v.y);
+			let near: f32 = uniform.camera_params.z;
+			let far: f32 = uniform.camera_params.y;
+			let linearDepth: f32 = neg_z;
+			let depthNdc: f32 = clamp((linearDepth - near) / (far - near), 0.0, 1.0);
+			center.proj = vec4f(ndc, depthNdc, 1.0);
+			center.projMat00 = uniform.fisheye_projMat00;
+			center.fisheyeSinTK = sin_tk;
+			center.fisheyeCosTK = cos_tk;
+			center.fisheyeRxy = r_xy;
+		#else
+			if (uniform.camera_params.w != 1.0 && centerView.z > 0.0) {
+				return false;
+			}
+			var centerProj: vec4f = uniform.matrix_projection * centerView;
+			centerProj.z = clamp(centerProj.z, 0.0, abs(centerProj.w));
+			center.proj = centerProj;
+			center.projMat00 = uniform.matrix_projection[0][0];
+		#endif
 	#endif
 	center.view = centerView.xyz / centerView.w;
 	center.modelView = modelView;
@@ -58056,8 +61931,18 @@ var gsplatCommonVS = `
 #include "gsplatCenterVS"
 #include "gsplatCornerVS"
 #include "gsplatOutputVS"
+#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+uniform alphaClip: f32;
+#else
+uniform alphaClipForward: f32;
+#endif
 fn clipCorner(corner: ptr<function, SplatCorner>, alpha: half) {
-	let clip = min(half(1.0), sqrt(log(half(255.0) * alpha)) * half(0.5));
+	#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+		let alphaClipValue = half(uniform.alphaClip);
+	#else
+		let alphaClipValue = half(uniform.alphaClipForward);
+	#endif
+	let clip = min(half(1.0), sqrt(max(half(0.0), log(alpha / alphaClipValue))) * half(0.5));
 	corner.offset = corner.offset * f32(clip);
 	corner.uv = corner.uv * clip;
 }
@@ -58191,6 +62076,11 @@ struct SplatCenter {
 	projMat00: f32,
 	modelCenterOriginal: vec3f,
 	modelCenterModified: vec3f,
+	#ifdef GSPLAT_FISHEYE
+		fisheyeSinTK: f32,
+		fisheyeCosTK: f32,
+		fisheyeRxy: f32,
+	#endif
 }
 struct SplatCorner {
 	offset: vec3f,
@@ -58203,6 +62093,7 @@ struct SplatCorner {
 
 var gsplatCornerVS = `
 uniform viewport_size: vec4f;
+uniform minPixelSize: f32;
 fn computeCovariance(rotation: half4, scale: half3, covA_ptr: ptr<function, vec3f>, covB_ptr: ptr<function, vec3f>) {
 	let rot: half3x3 = quatToMat3(rotation);
 	let s: vec3f = vec3f(scale);
@@ -58221,14 +62112,30 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
 		vec3f(covA.z, covB.y, covB.z)
 	);
 	let focal = uniform.viewport_size.x * center.projMat00;
-	let v = select(center.view.xyz, vec3f(0.0, 0.0, 1.0), uniform.camera_params.w == 1.0);
-	let J1 = focal / v.z;
-	let J2 = -J1 / v.z * v.xy;
-	let J = mat3x3f(
-		vec3f(J1, 0.0, J2.x),
-		vec3f(0.0, J1, J2.y),
-		vec3f(0.0, 0.0, 0.0)
-	);
+	let v = center.view.xyz;
+	#ifdef GSPLAT_FISHEYE
+		let r_sq = max(center.fisheyeRxy * center.fisheyeRxy, 1e-8);
+		let d2 = dot(v, v);
+		let neg_z = -v.z;
+		let g_prime = 1.0 / (center.fisheyeCosTK * center.fisheyeCosTK);
+		let g_theta = uniform.fisheye_k * center.fisheyeSinTK / center.fisheyeCosTK;
+		let sv = select(select(0.0, 1.0 / neg_z, neg_z > 0.0), g_theta / center.fisheyeRxy, center.fisheyeRxy > 1e-4);
+		let K = select(0.0, (g_prime * neg_z / d2 - sv) / r_sq, center.fisheyeRxy > 1e-4);
+		let J = mat3x3f(
+			vec3f(focal * (sv + K * v.x * v.x),  focal * K * v.x * v.y,	   focal * g_prime * v.x / d2),
+			vec3f(focal * K * v.x * v.y,		 focal * (sv + K * v.y * v.y), focal * g_prime * v.y / d2),
+			vec3f(0.0, 0.0, 0.0)
+		);
+	#else
+		let vp = select(center.view.xyz, vec3f(0.0, 0.0, 1.0), uniform.camera_params.w == 1.0);
+		let J1 = focal / vp.z;
+		let J2 = -J1 / vp.z * vp.xy;
+		let J = mat3x3f(
+			vec3f(J1, 0.0, J2.x),
+			vec3f(0.0, J1, J2.y),
+			vec3f(0.0, 0.0, 0.0)
+		);
+	#endif
 	let W = transpose(mat3x3f(center.modelView[0].xyz, center.modelView[1].xyz, center.modelView[2].xyz));
 	let T = W * J;
 	let cov = transpose(T) * Vrk * T;
@@ -58247,7 +62154,7 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
 	let vmin = min(1024.0, min(uniform.viewport_size.x, uniform.viewport_size.y));
 	let l1 = 2.0 * min(sqrt(2.0 * lambda1), vmin);
 	let l2 = 2.0 * min(sqrt(2.0 * lambda2), vmin);
-	if (l1 < 2.0 && l2 < 2.0) {
+	if (max(l1, l2) < uniform.minPixelSize) {
 		return false;
 	}
 	let c = center.proj.ww * uniform.viewport_size.zw;
@@ -58286,20 +62193,37 @@ fn initCorner(source: ptr<function, SplatSource>, center: ptr<function, SplatCen
 }
 `;
 
-var gsplatOutputVS = `
-#include "tonemappingPS"
-#include "decodePS"
-#include "gammaPS"
-fn prepareOutputFromGamma(gammaColor: vec3f) -> vec3f {
-	#if TONEMAP == NONE
-		#if GAMMA == NONE
-			return decodeGamma3(gammaColor);
-		#else 
-			return gammaColor;
-		#endif
-	#else
-		return gammaCorrectOutput(toneMap(decodeGamma3(gammaColor)));
-	#endif
+var gsplatTileCompositeVS = `
+varying vUv0: vec2f;
+var<storage, read> rasterizeTileList: array<u32>;
+uniform numTilesX: u32;
+uniform screenWidth: f32;
+uniform screenHeight: f32;
+@vertex
+fn vertexMain(input: VertexInput) -> VertexOutput {
+	var output: VertexOutput;
+	let quadIdx = pcVertexIndex / 6u;
+	let cornerIdx = pcVertexIndex % 6u;
+	let tileIdx = rasterizeTileList[quadIdx];
+	let tileX = tileIdx % uniform.numTilesX;
+	let tileY = tileIdx / uniform.numTilesX;
+	let corners = array<vec2f, 6>(
+		vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+		vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0)
+	);
+	let corner = corners[cornerIdx];
+	let x0 = f32(tileX * 16u);
+	let y0 = f32(tileY * 16u);
+	let pixelX = x0 + corner.x * 16.0;
+	let pixelY = y0 + corner.y * 16.0;
+	output.position = vec4f(
+		pixelX / uniform.screenWidth * 2.0 - 1.0,
+		pixelY / uniform.screenHeight * 2.0 - 1.0,
+		0.5, 1.0
+	);
+	output.vUv0 = vec2f(pixelX / uniform.screenWidth,
+						pixelY / uniform.screenHeight);
+	return output;
 }
 `;
 
@@ -58315,6 +62239,9 @@ var gsplatPS = `
 #ifdef PREPASS_PASS
 	varying vLinearDepth: f32;
 	#include "floatAsUintPS"
+#endif
+#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)
+	uniform alphaClipForward: f32;
 #endif
 const EXP4: half = exp(half(-4.0));
 const INV_EXP4: half = half(1.0) / (half(1.0) - EXP4);
@@ -58358,7 +62285,7 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 	#elif PREPASS_PASS
 		output.color = float2vec4(vLinearDepth);
 	#else
-		if (alpha < half(1.0 / 255.0)) {
+		if (alpha < half(uniform.alphaClipForward)) {
 			discard;
 			return output;
 		}
@@ -58370,9 +62297,44 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 	return output;
 }`;
 
+var gsplatTileCompositePS = `
+#ifdef PICK_MODE
+	#include "pickPS"
+	#include "floatAsUintPS"
+	var pickIdTexture: texture_2d<u32>;
+	var pickDepthTexture: texture_2d<f32>;
+#else
+	#include "tonemappingPS"
+	#include "gammaPS"
+	var source: texture_2d<f32>;
+#endif
+varying vUv0: vec2f;
+@fragment fn fragmentMain(input: FragmentInput) -> FragmentOutput {
+	var output: FragmentOutput;
+	#ifdef PICK_MODE
+		let texSize = vec2f(textureDimensions(pickIdTexture));
+		let coord = vec2u(input.vUv0 * texSize);
+		let pickId = textureLoad(pickIdTexture, coord, 0).r;
+		if (pickId == 0xFFFFFFFFu) {
+			discard;
+			return output;
+		}
+		output.color = encodePickOutput(pickId);
+		let depthData = textureLoad(pickDepthTexture, coord, 0);
+		let normalizedDepth = select(depthData.r / depthData.g, 1.0, depthData.g < 1e-6);
+		output.color1 = float2uint(normalizedDepth);
+	#else
+		let texSize = vec2f(textureDimensions(source));
+		let coord = vec2u(input.vUv0 * texSize);
+		let linear = textureLoad(source, coord, 0);
+		output.color = vec4f(gammaCorrectOutput(toneMap(linear.rgb)), linear.a);
+	#endif
+	return output;
+}
+`;
+
 var gsplatSourceVS = `
 attribute vertex_position: vec3f;
-attribute vertex_id_attrib: u32;
 #ifdef GSPLAT_INDIRECT_DRAW
 	var<storage, read> numSplatsStorage: array<u32>;
 	var<storage, read> compactedSplatIds: array<u32>;
@@ -58381,7 +62343,7 @@ attribute vertex_id_attrib: u32;
 	var<storage, read> splatOrder: array<u32>;
 #endif
 fn initSource(source: ptr<function, SplatSource>) -> bool {
-	source.order = vertex_id_attrib + u32(vertex_position.z);
+	source.order = pcInstanceIndex * {GSPLAT_INSTANCE_SIZE}u + u32(vertex_position.z);
 	#ifdef GSPLAT_INDIRECT_DRAW
 		let numSplats = numSplatsStorage[0];
 	#else
@@ -58444,7 +62406,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 		output.position = discardVec;
 		return output;
 	}
-	var clr: half4 = half4(getColor());
+	#ifdef GSPLAT_SEPARATE_OPACITY
+		let opacity = getOpacity();
+		var clr: half4 = half4(vec4f(getColor(), opacity));
+	#else
+		var clr: half4 = half4(getColor());
+	#endif
 	#if GSPLAT_AA
 		clr.a = clr.a * corner.aaFactor;
 	#endif
@@ -58459,7 +62426,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 	var clrF32 = vec4f(clr);
 	modifySplatColor(modelCenter, &clrF32);
 	clr = half4(clrF32);
-	if (half(255.0) * clr.w <= half(1.0)) {
+	#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+		let alphaClipValue = half(uniform.alphaClip);
+	#else
+		let alphaClipValue = half(uniform.alphaClipForward);
+	#endif
+	if (clr.w <= alphaClipValue) {
 		output.position = discardVec;
 		return output;
 	}
@@ -58477,7 +62449,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 		clr.a = clr.a * half(1.0 / 32.0) * half(uniform.colorRampIntensity);
 		output.gaussianColor = half4(half3(rampColor), clr.a);
 	#else
-		output.gaussianColor = half4(half3(prepareOutputFromGamma(max(vec3f(clr.xyz), vec3f(0.0)))), clr.w);
+		output.gaussianColor = half4(half3(prepareOutputFromGamma(max(vec3f(clr.xyz), vec3f(0.0)), -center.view.z)), clr.w);
 	#endif
 	#ifndef DITHER_NONE
 		output.id = f32(splat.index);
@@ -58492,6 +62464,128 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 }
 `;
 
+var gsplatHybridVS = `
+#include "gsplatHelpersVS"
+#include "gsplatOutputVS"
+attribute vertex_position: vec3f;
+uniform viewport_size: vec4f;
+uniform clipToViewZ: vec4f;
+#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+	uniform alphaClip: f32;
+#else
+	uniform alphaClipForward: f32;
+#endif
+var<storage, read> sortedIndices: array<u32>;
+var<storage, read> projCache: array<u32>;
+var<storage, read> numSplatsStorage: array<u32>;
+varying gaussianUV: half2;
+varying gaussianColor: half4;
+#ifndef DITHER_NONE
+	varying id: f32;
+#endif
+#ifdef PREPASS_PASS
+	varying vLinearDepth: f32;
+#endif
+#if defined(GSPLAT_UNIFIED_ID) && defined(PICK_PASS)
+	varying @interpolate(flat) vPickId: u32;
+#endif
+#ifdef GSPLAT_OVERDRAW
+	uniform colorRampIntensity: f32;
+	var colorRamp: texture_2d<f32>;
+	var colorRampSampler: sampler;
+#endif
+const discardVec: vec4f = vec4f(0.0, 0.0, 2.0, 1.0);
+@vertex
+fn vertexMain(input: VertexInput) -> VertexOutput {
+	var output: VertexOutput;
+	let order = pcInstanceIndex * {GSPLAT_INSTANCE_SIZE}u + u32(vertex_position.z);
+	let numSplats = numSplatsStorage[0];
+	if (order >= numSplats) {
+		output.position = discardVec;
+		return output;
+	}
+	let cacheIdx = sortedIndices[order];
+	let base = cacheIdx * {CACHE_STRIDE}u;
+	let proj = vec4f(
+		bitcast<f32>(projCache[base + 0u]),
+		bitcast<f32>(projCache[base + 1u]),
+		bitcast<f32>(projCache[base + 2u]),
+		bitcast<f32>(projCache[base + 3u])
+	);
+	let v1 = unpack2x16float(projCache[base + 4u]);
+	let v2 = unpack2x16float(projCache[base + 5u]);
+	let ba = unpack2x16float(projCache[base + 7u]);
+	let alpha = half(ba.y);
+	#if defined(GSPLAT_UNIFIED_ID) && defined(PICK_PASS)
+		let pickId = projCache[base + 6u];
+	#endif
+	#ifdef PICK_PASS
+		var clr: half4 = half4(half(0.0), half(0.0), half(0.0), alpha);
+	#else
+		let rg = unpack2x16float(projCache[base + 6u]);
+		var clr: half4 = half4(half(rg.x), half(rg.y), half(ba.x), alpha);
+	#endif
+	let cornerUV = vec2f(vertex_position.xy);
+	#if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+		let alphaClipValue = half(uniform.alphaClip);
+	#else
+		let alphaClipValue = half(uniform.alphaClipForward);
+	#endif
+	let clip = min(half(1.0), sqrt(max(half(0.0), log(alpha / alphaClipValue))) * half(0.5));
+	let cornerClipped = cornerUV * f32(clip);
+	let c = vec2f(proj.w) * uniform.viewport_size.zw;
+	let pixelOffset = cornerClipped.x * v1 + cornerClipped.y * v2;
+	let clipOffset = pixelOffset * c;
+	output.position = proj + vec4f(clipOffset, 0.0, 0.0);
+	output.gaussianUV = half2(cornerClipped);
+	let viewDepth = dot(uniform.clipToViewZ, proj);
+	#ifdef GSPLAT_OVERDRAW
+		let t: f32 = clamp(viewDepth / 20.0, 0.0, 1.0);
+		let rampColor: vec3f = textureSampleLevel(colorRamp, colorRampSampler, vec2f(t, 0.5), 0.0).rgb;
+		let outAlpha = alpha * half(1.0 / 32.0) * half(uniform.colorRampIntensity);
+		output.gaussianColor = half4(half3(rampColor), outAlpha);
+	#else
+		output.gaussianColor = half4(
+			half3(prepareOutputFromGamma(max(vec3f(clr.xyz), vec3f(0.0)), viewDepth)),
+			alpha
+		);
+	#endif
+	#ifndef DITHER_NONE
+		output.id = f32(cacheIdx);
+	#endif
+	#ifdef PREPASS_PASS
+		output.vLinearDepth = viewDepth;
+	#endif
+	#if defined(GSPLAT_UNIFIED_ID) && defined(PICK_PASS)
+		output.vPickId = pickId;
+	#endif
+	return output;
+}
+`;
+
+var gsplatPackingPS = `
+fn pack8888(v: vec4f) -> u32 {
+	let t = vec4u(v * 255.0) << vec4u(24u, 16u, 8u, 0u);
+	return t.x | t.y | t.z | t.w;
+}
+fn pack101010(v: vec3f) -> u32 {
+	let t = vec3u(v * vec3f(1023.0, 1023.0, 1023.0)) << vec3u(20u, 10u, 0u);
+	return t.x | t.y | t.z;
+}
+fn pack111110(v: vec3f) -> u32 {
+	let t = vec3u(v * vec3f(2047.0, 2047.0, 1023.0)) << vec3u(21u, 10u, 0u);
+	return t.x | t.y | t.z;
+}
+fn unpack8888(v: u32) -> vec4f {
+	return vec4f((vec4u(v) >> vec4u(24u, 16u, 8u, 0u)) & vec4u(0xffu)) / 255.0;
+}
+fn unpack101010(v: u32) -> vec3f {
+	return vec3f((vec3u(v) >> vec3u(20u, 10u, 0u)) & vec3u(0x3ffu)) / 1023.0;
+}
+fn unpack111110(v: u32) -> vec3f {
+	return vec3f((vec3u(v) >> vec3u(21u, 10u, 0u)) & vec3u(0x7ffu, 0x7ffu, 0x3ffu)) / vec3f(2047.0, 2047.0, 1023.0);
+}`;
+
 var gsplatFormatVS = `
 uniform splatTextureSize: u32;
 `;
@@ -58499,8 +62593,8 @@ uniform splatTextureSize: u32;
 var gsplatUncompressedVS = `
 var<private> tAw: u32;
 var<private> tBcached: vec4f;
-fn unpackRotation(packed: vec3f) -> vec4f {
-	return vec4f(packed.xyz, sqrt(max(0.0, 1.0 - dot(packed, packed))));
+fn unpackRotation(data: vec3f) -> vec4f {
+	return vec4f(data.xyz, sqrt(max(0.0, 1.0 - dot(data, data))));
 }
 fn getCenter() -> vec3f {
 	let tA: vec4<u32> = loadTransformA();
@@ -58607,7 +62701,7 @@ fn fetch1(t_in: u32) -> vec3f {
 
 var gsplatCompressedVS = `
 #include "gsplatPackingPS"
-var chunkTexture: texture_2d<f32>;
+var chunkTexture: texture_2d<uff>;
 var<private> chunkDataA: vec4f;
 var<private> chunkDataB: vec4f;
 var<private> chunkDataC: vec4f;
@@ -58698,34 +62792,32 @@ fn readSHData(sh: ptr<function, array<half3, 15>>, scale: ptr<function, f32>) {
 `;
 
 var gsplatSogVS = `
-#include "gsplatPackingPS"
 uniform means_mins: vec3f;
 uniform means_maxs: vec3f;
-uniform scales_mins: f32;
-uniform scales_maxs: f32;
-uniform sh0_mins: f32;
-uniform sh0_maxs: f32;
-var packedSh0: texture_2d<f32>;
+#ifndef SOG_V2
+	uniform scales_mins: vec3f;
+	uniform scales_maxs: vec3f;
+	uniform sh0_mins: vec4f;
+	uniform sh0_maxs: vec4f;
+#endif
 const SH_C0: f32 = 0.28209479177387814;
-var<private> packedSample: vec4<u32>;
 const norm: f32 = sqrt(2.0);
+#ifdef SOG_V2
+	fn lutScales(b: i32) -> f32 { return textureLoad(sogCodebook, vec2i(b, 0), 0).r; }
+	fn lutSh0(b: i32) -> f32	{ return textureLoad(sogCodebook, vec2i(b, 0), 0).g; }
+	fn lutShN(b: i32) -> f32	{ return textureLoad(sogCodebook, vec2i(b, 0), 0).b; }
+#endif
 fn getCenter() -> vec3f {
-	packedSample = loadPackedTexture();
-	let l = unpack8888(packedSample.x).xyz;
-	let u = unpack8888(packedSample.y).xyz;
+	let l = textureLoad(means_l, splat.uv, 0).xyz;
+	let u = textureLoad(means_u, splat.uv, 0).xyz;
 	let n = (l + u * 256.0) / 257.0;
 	let v = mix(uniform.means_mins, uniform.means_maxs, n);
 	return sign(v) * (exp(abs(v)) - 1.0);
 }
-fn getColor() -> vec4f {
-	let clr = mix(half3(half(uniform.sh0_mins)), half3(half(uniform.sh0_maxs)), half3(unpack111110(pack8888(textureLoad(packedSh0, splat.uv, 0)))));
-	let alpha = half(f32(packedSample.z & 0xffu) / 255.0);
-	return vec4f(half4(half3(0.5) + clr * half(SH_C0), alpha));
-}
 fn getRotation() -> vec4f {
-	let qdata = unpack8888(packedSample.z).xyz;
-	let qmode = packedSample.w & 0x3u;
-	let abc = (qdata - 0.5) * norm;
+	let q = textureLoad(quats, splat.uv, 0);
+	let qmode = u32(q.w * 255.0 + 0.5) - 252u;
+	let abc = (q.xyz - 0.5) * norm;
 	let d = sqrt(max(0.0, 1.0 - dot(abc, abc)));
 	var quat: vec4f;
 	if (qmode == 0u) {
@@ -58740,46 +62832,75 @@ fn getRotation() -> vec4f {
 	return quat;
 }
 fn getScale() -> vec3f {
-	let sdata = unpack101010(packedSample.w >> 2u);
-	return exp(mix(vec3f(uniform.scales_mins), vec3f(uniform.scales_maxs), sdata));
+	let s = textureLoad(scales, splat.uv, 0).xyz;
+	var logS: vec3f;
+	#ifdef SOG_V2
+		let i = vec3i(s * 255.0 + 0.5);
+		logS = vec3f(lutScales(i.x), lutScales(i.y), lutScales(i.z));
+	#else
+		logS = mix(uniform.scales_mins, uniform.scales_maxs, s);
+	#endif
+	return exp(logS);
+}
+fn getColor() -> vec4f {
+	let c = textureLoad(sh0, splat.uv, 0);
+	var rgb: vec3f;
+	var alpha: f32;
+	#ifdef SOG_V2
+		let i = vec3i(c.xyz * 255.0 + 0.5);
+		rgb = vec3f(lutSh0(i.x), lutSh0(i.y), lutSh0(i.z));
+		alpha = c.w;
+	#else
+		rgb = mix(uniform.sh0_mins.xyz, uniform.sh0_maxs.xyz, c.xyz);
+		let logitAlpha = mix(uniform.sh0_mins.w, uniform.sh0_maxs.w, c.w);
+		alpha = 1.0 / (1.0 + exp(-logitAlpha));
+	#endif
+	return vec4f(vec3f(0.5) + rgb * SH_C0, alpha);
 }
 #include "gsplatSogSHVS"
 `;
 
 var gsplatSogSHVS = `
 #if SH_BANDS > 0
-var packedShN: texture_2d<f32>;
-uniform shN_mins: f32;
-uniform shN_maxs: f32;
-fn readSHTexel(u: i32, v: i32) -> half3 {
-	return mix(half3(half(uniform.shN_mins)), half3(half(uniform.shN_maxs)), half3(unpack111110(pack8888(textureLoad(packedShN, vec2i(u, v), 0)))));
-}
-fn readSHData(sh: ptr<function, array<half3, SH_COEFFS>>, scale: ptr<function, f32>) {
-	let t = vec2i(packedSample.xy & vec2u(255u));
-	let n = t.x + t.y * 256;
-	let u = (n % 64) * SH_COEFFS;
-	let v = n / 64;
-	sh[0] = readSHTexel(u, v);
-	sh[1] = readSHTexel(u + 1, v);
-	sh[2] = readSHTexel(u + 2, v);
-	#if SH_BANDS > 1
-		sh[3] = readSHTexel(u + 3, v);
-		sh[4] = readSHTexel(u + 4, v);
-		sh[5] = readSHTexel(u + 5, v);
-		sh[6] = readSHTexel(u + 6, v);
-		sh[7] = readSHTexel(u + 7, v);
+	#ifndef SOG_V2
+		uniform shN_mins: f32;
+		uniform shN_maxs: f32;
 	#endif
-	#if SH_BANDS > 2
-		sh[8]  = readSHTexel(u + 8, v);
-		sh[9]  = readSHTexel(u + 9, v);
-		sh[10] = readSHTexel(u + 10, v);
-		sh[11] = readSHTexel(u + 11, v);
-		sh[12] = readSHTexel(u + 12, v);
-		sh[13] = readSHTexel(u + 13, v);
-		sh[14] = readSHTexel(u + 14, v);
-	#endif
-	*scale = 1.0;
-}
+	fn readSHTexel(u: i32, v: i32) -> half3 {
+		let t = textureLoad(sh_centroids, vec2i(u, v), 0);
+		#ifdef SOG_V2
+			let idx = vec3i(t.xyz * 255.0 + 0.5);
+			return half3(vec3f(lutShN(idx.x), lutShN(idx.y), lutShN(idx.z)));
+		#else
+			return mix(half3(half(uniform.shN_mins)), half3(half(uniform.shN_maxs)), half3(t.xyz));
+		#endif
+	}
+	fn readSHData(sh: ptr<function, array<half3, SH_COEFFS>>, scale: ptr<function, f32>) {
+		let labels = textureLoad(sh_labels, splat.uv, 0);
+		let n = i32(labels.x * 255.0 + 0.5) + i32(labels.y * 255.0 + 0.5) * 256;
+		let u = (n % 64) * SH_COEFFS;
+		let v = n / 64;
+		sh[0] = readSHTexel(u, v);
+		sh[1] = readSHTexel(u + 1, v);
+		sh[2] = readSHTexel(u + 2, v);
+		#if SH_BANDS > 1
+			sh[3] = readSHTexel(u + 3, v);
+			sh[4] = readSHTexel(u + 4, v);
+			sh[5] = readSHTexel(u + 5, v);
+			sh[6] = readSHTexel(u + 6, v);
+			sh[7] = readSHTexel(u + 7, v);
+		#endif
+		#if SH_BANDS > 2
+			sh[8]  = readSHTexel(u + 8, v);
+			sh[9]  = readSHTexel(u + 9, v);
+			sh[10] = readSHTexel(u + 10, v);
+			sh[11] = readSHTexel(u + 11, v);
+			sh[12] = readSHTexel(u + 12, v);
+			sh[13] = readSHTexel(u + 13, v);
+			sh[14] = readSHTexel(u + 14, v);
+		#endif
+		*scale = 1.0;
+	}
 #endif
 `;
 
@@ -58810,6 +62931,7 @@ fn getColor() -> vec4f {
 const gsplatChunksWGSL = {
 		gsplatCenterVS,
 		gsplatCornerVS,
+		gsplatTileCompositeVS,
 		gsplatCommonVS,
 		gsplatSplatVS,
 		gsplatEvalSHVS,
@@ -58817,10 +62939,12 @@ const gsplatChunksWGSL = {
 		gsplatModifyVS,
 		gsplatStructsVS,
 		gsplatQuatToMat3VS,
-		gsplatOutputVS,
+		gsplatOutputVS: gsplatOutputVS$1,
 		gsplatPS,
+		gsplatTileCompositePS,
 		gsplatSourceVS,
 		gsplatVS,
+		gsplatHybridVS,
 		gsplatPackingPS,
 		gsplatFormatVS,
 		gsplatUncompressedVS,
@@ -62115,8 +66239,8 @@ class GSplatCompressedResource extends GSplatResourceBase {
 				const height = Math.ceil(numChunks / width);
 				return new Vec2(width * 5, height);
 		}
-		constructor(device, gsplatData){
-				super(device, gsplatData);
+		constructor(device, gsplatData, options = {}){
+				super(device, gsplatData, options);
 				const { chunkData, chunkSize, numChunks, numSplats, vertexData, shBands } = gsplatData;
 				this.chunks = new Float32Array(numChunks * 6);
 				gsplatData.getChunks(this.chunks);
@@ -62654,6 +66778,7 @@ const readPly = async (reader, propertyFilter = null, progressFunc = null)=>{
 const defaultElementFilter = (val)=>true;
 class PlyParser {
 		async load(url, callback, asset) {
+				const gsplatCentersEnabledAtLoad = this.app.scene?.gsplatCentersEnabled !== false;
 				try {
 						const response = await (asset.file?.contents ?? fetch(url.load));
 						if (!response || !response.body) {
@@ -62673,7 +66798,12 @@ class PlyParser {
 												data.reorderData();
 										}
 								}
-								const resource = data.isCompressed && !asset.data.decompress ? new GSplatCompressedResource(this.app.graphicsDevice, data) : new GSplatResource(this.app.graphicsDevice, data.isCompressed ? data.decompress() : data);
+								const prepareCenters = gsplatCentersEnabledAtLoad;
+								const resource = data.isCompressed && !asset.data.decompress ? new GSplatCompressedResource(this.app.graphicsDevice, data, {
+										prepareCenters
+								}) : new GSplatResource(this.app.graphicsDevice, data.isCompressed ? data.decompress() : data, {
+										prepareCenters
+								});
 								callback(null, resource);
 						}
 				} catch (err) {
@@ -62762,6 +66892,7 @@ class SogParser {
 				return false;
 		}
 		async loadTextures(url, callback, asset, meta) {
+				const gsplatCentersEnabledAtLoad = this.app.scene?.gsplatCentersEnabled !== false;
 				if (meta.version !== 2) {
 						meta = upgradeMeta(meta);
 				}
@@ -62828,22 +66959,28 @@ class SogParser {
 				data.sh_labels = textures.shN?.[1]?.resource;
 				data.shBands = GSplatSogData.calcBands(data.sh_centroids?.width);
 				const decompress = asset.data?.decompress;
-				const minimalMemory = asset.options?.minimalMemory ?? false;
-				data.minimalMemory = minimalMemory;
 				if (!decompress) {
 						if (this._shouldAbort(asset, unloaded)) {
 								data.destroy();
 								callback(null, null);
 								return;
 						}
-						await data.prepareGpuData();
+						data.prepareCodebook();
+						if (gsplatCentersEnabledAtLoad) {
+								await data.prepareGpuData();
+						}
 				}
 				if (this._shouldAbort(asset, unloaded)) {
 						data.destroy();
 						callback(null, null);
 						return;
 				}
-				const resource = decompress ? new GSplatResource(this.app.graphicsDevice, await data.decompress()) : new GSplatSogResource(this.app.graphicsDevice, data);
+				const prepareCenters = gsplatCentersEnabledAtLoad;
+				const resource = decompress ? new GSplatResource(this.app.graphicsDevice, await data.decompress(), {
+						prepareCenters
+				}) : new GSplatSogResource(this.app.graphicsDevice, data, {
+						prepareCenters
+				});
 				if (this._shouldAbort(asset, unloaded)) {
 						resource.destroy();
 						callback(null, null);
@@ -62994,6 +67131,7 @@ const downloadArrayBuffer = async (url, asset)=>{
 };
 class SogBundleParser {
 		async load(url, callback, asset) {
+				const gsplatCentersEnabledAtLoad = this.app.scene?.gsplatCentersEnabled !== false;
 				try {
 						const arrayBuffer = await downloadArrayBuffer(url, asset);
 						const files = parseZipArchive(arrayBuffer);
@@ -63065,10 +67203,8 @@ class SogBundleParser {
 								});
 						});
 						const decompress = asset.data?.decompress;
-						const minimalMemory = asset.options?.minimalMemory ?? false;
 						const data = new GSplatSogData();
 						data.url = url.original;
-						data.minimalMemory = minimalMemory;
 						data.meta = meta;
 						data.numSplats = meta.count;
 						data.means_l = textures[meta.means.files[0]].resource;
@@ -63080,9 +67216,17 @@ class SogBundleParser {
 						data.sh_labels = textures[meta.shN?.files[1]]?.resource;
 						data.shBands = GSplatSogData.calcBands(data.sh_centroids?.width);
 						if (!decompress) {
-								await data.prepareGpuData();
+								data.prepareCodebook();
+								if (gsplatCentersEnabledAtLoad) {
+										await data.prepareGpuData();
+								}
 						}
-						const resource = decompress ? new GSplatResource(this.app.graphicsDevice, await data.decompress()) : new GSplatSogResource(this.app.graphicsDevice, data);
+						const prepareCenters = gsplatCentersEnabledAtLoad;
+						const resource = decompress ? new GSplatResource(this.app.graphicsDevice, await data.decompress(), {
+								prepareCenters
+						}) : new GSplatSogResource(this.app.graphicsDevice, data, {
+								prepareCenters
+						});
 						callback(null, resource);
 				} catch (err) {
 						callback(err);
@@ -63139,8 +67283,6 @@ class GSplatAssetLoader extends GSplatAssetLoaderBase {
 				if (!asset) {
 						asset = new Asset(url, 'gsplat', {
 								url
-						}, {}, {
-								minimalMemory: true
 						});
 						this._registry.add(asset);
 						this._urlToAsset.set(url, asset);
@@ -67142,66 +71284,85 @@ class RenderPassPicker extends RenderPass {
 						this.emptyWorldClusters = this.renderer.worldClustersAllocator.empty;
 				}
 		}
-		execute() {
-				const device = this.device;
-				const { renderer, camera, scene, layers, mapping, renderTarget } = this;
+		before() {
+				this._qualifiedLayerIndices.length = 0;
+				this._pickMeshInstances.clear();
+				const { camera, scene, layers } = this;
 				const srcLayers = scene.layers.layerList;
 				const subLayerEnabled = scene.layers.subLayerEnabled;
-				const isTransparent = scene.layers.subLayerList;
+				const gsplatDirector = this.renderer.gsplatDirector;
+				const pickerWidth = this.renderTarget?.width ?? 1;
+				const pickerHeight = this.renderTarget?.height ?? 1;
 				for(let i = 0; i < srcLayers.length; i++){
 						const srcLayer = srcLayers[i];
-						if (layers && layers.indexOf(srcLayer) < 0) {
-								continue;
-						}
-						if (srcLayer.enabled && subLayerEnabled[i]) {
-								if (srcLayer.camerasSet.has(camera.camera)) {
-										const transparent = isTransparent[i];
-										if (srcLayer._clearDepthBuffer) {
-												renderer.clear(camera.camera, false, true, false);
-										}
-										const meshInstances = srcLayer.meshInstances;
-										for(let j = 0; j < meshInstances.length; j++){
-												const meshInstance = meshInstances[j];
-												if (meshInstance.pick && meshInstance.transparent === transparent) {
-														tempMeshInstances$1.push(meshInstance);
-														mapping.set(meshInstance.id, meshInstance);
-												}
-										}
-										if (scene.gsplat.enableIds) {
-												const placements = srcLayer.gsplatPlacements;
-												for(let j = 0; j < placements.length; j++){
-														const placement = placements[j];
-														const component = placement.node?.gsplat;
-														if (component) {
-																mapping.set(placement.id, component);
-														}
-												}
-										}
-										if (tempMeshInstances$1.length > 0) {
-												const clusteredLightingEnabled = scene.clusteredLightingEnabled;
-												if (clusteredLightingEnabled) {
-														const lightClusters = this.emptyWorldClusters;
-														lightClusters.activate();
-												}
-												renderer.setCameraUniforms(camera.camera, renderTarget);
-												renderer.dispatchGlobalLights(scene);
-												device.scope.resolve('shadowAtlasParams').setValue(defaultShadowAtlasParams);
-												if (device.supportsUniformBuffers) {
-														renderer.initViewBindGroupFormat(clusteredLightingEnabled);
-														renderer.setupViewUniformBuffers(this.viewBindGroups, renderer.viewUniformFormat, renderer.viewBindGroupFormat, null);
-												}
-												const shaderPass = this.depth ? SHADER_DEPTH_PICK : SHADER_PICK;
-												renderer.renderForward(camera.camera, renderTarget, tempMeshInstances$1, lights, shaderPass, (meshInstance)=>{
-														device.setBlendState(this.blendState);
-												});
-												tempMeshInstances$1.length = 0;
-										}
+						if (layers && layers.indexOf(srcLayer) < 0) continue;
+						if (!srcLayer.enabled || !subLayerEnabled[i]) continue;
+						if (!srcLayer.camerasSet.has(camera.camera)) continue;
+						this._qualifiedLayerIndices.push(i);
+						if (gsplatDirector) {
+								const pickMI = gsplatDirector.prepareForPicking(camera.camera, pickerWidth, pickerHeight, srcLayer);
+								if (pickMI) {
+										this._pickMeshInstances.set(i, pickMI);
 								}
 						}
 				}
 		}
+		execute() {
+				const device = this.device;
+				const { renderer, camera, scene, mapping, renderTarget } = this;
+				const srcLayers = scene.layers.layerList;
+				const isTransparent = scene.layers.subLayerList;
+				for (const i of this._qualifiedLayerIndices){
+						const srcLayer = srcLayers[i];
+						const transparent = isTransparent[i];
+						if (srcLayer._clearDepthBuffer) {
+								renderer.clear(camera.camera, false, true, false);
+						}
+						const meshInstances = srcLayer.meshInstances;
+						for(let j = 0; j < meshInstances.length; j++){
+								const meshInstance = meshInstances[j];
+								if (meshInstance.pick && meshInstance.transparent === transparent) {
+										tempMeshInstances$1.push(meshInstance);
+										mapping.set(meshInstance.id, meshInstance);
+								}
+						}
+						const pickMI = this._pickMeshInstances.get(i);
+						if (pickMI) {
+								tempMeshInstances$1.push(pickMI);
+						}
+						if (scene.gsplat.enableIds) {
+								const placements = srcLayer.gsplatPlacements;
+								for(let j = 0; j < placements.length; j++){
+										const placement = placements[j];
+										const component = placement.node?.gsplat;
+										if (component) {
+												mapping.set(placement.id, component);
+										}
+								}
+						}
+						if (tempMeshInstances$1.length > 0) {
+								const clusteredLightingEnabled = scene.clusteredLightingEnabled;
+								if (clusteredLightingEnabled) {
+										const lightClusters = this.emptyWorldClusters;
+										lightClusters.activate();
+								}
+								renderer.setCameraUniforms(camera.camera, renderTarget);
+								renderer.dispatchGlobalLights(scene);
+								device.scope.resolve('shadowAtlasParams').setValue(defaultShadowAtlasParams);
+								if (device.supportsUniformBuffers) {
+										renderer.initViewBindGroupFormat(clusteredLightingEnabled);
+										renderer.setupViewUniformBuffers(this.viewBindGroups, renderer.viewUniformFormat, renderer.viewBindGroupFormat, null);
+								}
+								const shaderPass = this.depth ? SHADER_DEPTH_PICK : SHADER_PICK;
+								renderer.renderForward(camera.camera, renderTarget, tempMeshInstances$1, lights, shaderPass, (meshInstance)=>{
+										device.setBlendState(this.blendState);
+								});
+								tempMeshInstances$1.length = 0;
+						}
+				}
+		}
 		constructor(device, renderer){
-				super(device), this.viewBindGroups = [], this.blendState = BlendState.NOBLEND;
+				super(device), this.viewBindGroups = [], this.blendState = BlendState.NOBLEND, this._qualifiedLayerIndices = [], this._pickMeshInstances = new Map();
 				this.renderer = renderer;
 		}
 }
@@ -67422,7 +71583,7 @@ class RenderPassUpsample extends RenderPassShaderQuad {
 		}
 }
 
-class RenderPassBloom extends RenderPass {
+class FramePassBloom extends FramePass {
 		destroy() {
 				this.destroyRenderPasses();
 				this.destroyRenderTargets();
@@ -68354,7 +72515,6 @@ class RenderPassCompose extends RenderPassShaderQuad {
 										if (this._hdrScene) defines.set('CAS_HDR', true);
 								}
 								if (this._debug) defines.set('DEBUG_COMPOSE', this._debug);
-								const includes = new Map(shaderChunks);
 								this.shader = ShaderUtils.createShader(this.device, {
 										uniqueName: `ComposeShader-${key}`,
 										attributes: {
@@ -68362,8 +72522,7 @@ class RenderPassCompose extends RenderPassShaderQuad {
 										},
 										vertexChunk: 'quadVS',
 										fragmentChunk: 'composePS',
-										fragmentDefines: defines,
-										fragmentIncludes: includes
+										fragmentDefines: defines
 								});
 						}
 				}
@@ -68974,7 +73133,7 @@ class RenderPassDofBlur extends RenderPassShaderQuad {
 		}
 }
 
-class RenderPassDof extends RenderPass {
+class FramePassDof extends FramePass {
 		destroy() {
 				this.destroyRenderPasses();
 				this.cocPass = null;
@@ -69085,6 +73244,7 @@ const DEPTH_UNIFORM_NAME = 'uSceneDepthMap';
 class RenderPassPrepass extends RenderPass {
 		destroy() {
 				super.destroy();
+				this.camera.shaderParams.sceneDepthMapLinear = false;
 				this.renderTarget?.destroy();
 				this.renderTarget = null;
 				this.linearDepthTexture?.destroy();
@@ -69652,7 +73812,7 @@ class CameraFrameOptions {
 		}
 }
 const _defaultOptions = new CameraFrameOptions();
-class RenderPassCameraFrame extends RenderPass {
+class FramePassCameraFrame extends FramePass {
 		destroy() {
 				this.reset();
 		}
@@ -69759,6 +73919,33 @@ class RenderPassCameraFrame extends RenderPass {
 				this.createPasses(options);
 				const allPasses = this.collectPasses();
 				this.beforePasses = allPasses.filter((element)=>element !== undefined && element !== null);
+				this.updateCameraUseFlags();
+		}
+		updateCameraUseFlags() {
+				const firstSeen = new Map();
+				const lastSeen = new Map();
+				for(let i = 0; i < this.beforePasses.length; i++){
+						const pass = this.beforePasses[i];
+						if (pass instanceof RenderPassForward) {
+								const actions = pass.renderActions;
+								for(let j = 0; j < actions.length; j++){
+										const ra = actions[j];
+										const cam = ra.camera;
+										if (cam) {
+												if (!firstSeen.has(cam)) {
+														firstSeen.set(cam, ra);
+												}
+												lastSeen.set(cam, ra);
+										}
+								}
+						}
+				}
+				firstSeen.forEach((ra)=>{
+						ra.firstCameraUse = true;
+				});
+				lastSeen.forEach((ra)=>{
+						ra.lastCameraUse = true;
+				});
 		}
 		collectPasses() {
 				return [
@@ -69813,7 +74000,7 @@ class RenderPassCameraFrame extends RenderPass {
 				ret.lastAddedIndex = this.scenePass.addLayers(composition, cameraComponent, ret.lastAddedIndex, ret.clearRenderTarget, lastLayerId, lastLayerIsTransparent);
 				ret.clearRenderTarget = false;
 				if (options.sceneColorMap) {
-						this.colorGrabPass = new RenderPassColorGrab(device);
+						this.colorGrabPass = new FramePassColorGrab(device);
 						this.colorGrabPass.source = this.rt;
 						this.scenePassTransparent = new RenderPassForward(device, composition, scene, renderer);
 						this.setupScenePassSettings(this.scenePassTransparent);
@@ -69855,12 +74042,12 @@ class RenderPassCameraFrame extends RenderPass {
 		}
 		setupBloomPass(options, inputTexture) {
 				if (this._bloomEnabled) {
-						this.bloomPass = new RenderPassBloom(this.device, inputTexture, this.hdrFormat);
+						this.bloomPass = new FramePassBloom(this.device, inputTexture, this.hdrFormat);
 				}
 		}
 		setupDofPass(options, inputTexture, inputTextureHalf) {
 				if (options.dofEnabled) {
-						this.dofPass = new RenderPassDof(this.device, this.cameraComponent, inputTexture, inputTextureHalf, options.dofHighQuality, options.dofNearBlur);
+						this.dofPass = new FramePassDof(this.device, this.cameraComponent, inputTexture, inputTextureHalf, options.dofHighQuality, options.dofNearBlur);
 				}
 		}
 		setupTaaPass(options) {
@@ -69919,23 +74106,23 @@ class CameraFrame {
 		}
 		enable() {
 				this.renderPassCamera = this.createRenderPass();
-				this.cameraComponent.renderPasses = [
+				this.cameraComponent.framePasses = [
 						this.renderPassCamera
 				];
 		}
 		disable() {
 				const cameraComponent = this.cameraComponent;
-				cameraComponent.renderPasses?.forEach((renderPass)=>{
+				cameraComponent.framePasses?.forEach((renderPass)=>{
 						renderPass.destroy();
 				});
-				cameraComponent.renderPasses = [];
+				cameraComponent.framePasses = [];
 				cameraComponent.rendering = null;
 				cameraComponent.jitter = 0;
 				cameraComponent.shaderParams.ssaoEnabled = false;
 				this.renderPassCamera = null;
 		}
 		createRenderPass() {
-				return new RenderPassCameraFrame(this.app, this, this.cameraComponent, this.options);
+				return new FramePassCameraFrame(this.app, this, this.cameraComponent, this.options);
 		}
 		set enabled(value) {
 				if (this._enabled !== value) {
@@ -70117,7 +74304,7 @@ class CameraFrame {
 }
 
 const tmpV1$1 = new Vec3();
-const rotation$4 = new Quat();
+const rotation$3 = new Quat();
 class Pose {
 		copy(other) {
 				return this.set(other.position, other.angles, other.distance);
@@ -70168,7 +74355,7 @@ class Pose {
 				return this;
 		}
 		getFocus(out) {
-				return rotation$4.setFromEulerAngles(this.angles).transformVector(Vec3.FORWARD, out).mulScalar(this.distance).add(this.position);
+				return rotation$3.setFromEulerAngles(this.angles).transformVector(Vec3.FORWARD, out).mulScalar(this.distance).add(this.position);
 		}
 		constructor(position = Vec3.ZERO, angles = Vec3.ZERO, distance = 0){
 				this.position = new Vec3();
@@ -70321,58 +74508,6 @@ const movementState = ()=>{
 };
 
 const damp$1 = (damping, dt)=>1 - Math.pow(damping, dt * 1000);
-
-const offset$2 = new Vec3();
-const angles$1 = new Vec3();
-const forward$1 = new Vec3();
-const right$2 = new Vec3();
-const up$1 = new Vec3();
-const rotation$3 = new Quat();
-let FlyController$1 = class FlyController extends InputController$1 {
-		set pitchRange(value) {
-				this._targetPose.pitchRange.copy(value);
-				this._pose.copy(this._targetPose.rotate(Vec3.ZERO));
-		}
-		get pitchRange() {
-				return this._targetPose.pitchRange;
-		}
-		set yawRange(value) {
-				this._targetPose.yawRange.copy(value);
-				this._pose.copy(this._targetPose.rotate(Vec3.ZERO));
-		}
-		get yawRange() {
-				return this._targetPose.yawRange;
-		}
-		attach(pose, smooth = true) {
-				this._targetPose.copy(pose);
-				if (!smooth) {
-						this._pose.copy(this._targetPose);
-				}
-		}
-		detach() {
-				this._targetPose.copy(this._pose);
-		}
-		update(frame, dt) {
-				const { move, rotate } = frame.read();
-				this._targetPose.rotate(angles$1.set(-rotate[1], -rotate[0], 0));
-				rotation$3.setFromEulerAngles(this._pose.angles);
-				rotation$3.transformVector(Vec3.FORWARD, forward$1);
-				rotation$3.transformVector(Vec3.RIGHT, right$2);
-				rotation$3.transformVector(Vec3.UP, up$1);
-				offset$2.set(0, 0, 0);
-				offset$2.add(forward$1.mulScalar(move[2]));
-				offset$2.add(right$2.mulScalar(move[0]));
-				offset$2.add(up$1.mulScalar(move[1]));
-				this._targetPose.move(offset$2);
-				return this._pose.lerp(this._pose, this._targetPose, damp$1(this.moveDamping, dt), damp$1(this.rotateDamping, dt));
-		}
-		destroy() {
-				this.detach();
-		}
-		constructor(...args){
-				super(...args), this._targetPose = new Pose(), this.rotateDamping = 0.98, this.moveDamping = 0.98;
-		}
-};
 
 const BUTTON_CODES = {
 		A: 0,
@@ -70594,6 +74729,7 @@ class KeyboardMouseSource extends InputSource {
 				this._element.addEventListener('pointerup', this._onPointerUp);
 				this._element.addEventListener('pointercancel', this._onPointerUp);
 				this._element.addEventListener('pointerleave', this._onPointerUp);
+				this._element.addEventListener('lostpointercapture', this._onPointerUp);
 				this._element.addEventListener('contextmenu', this._onContextMenu);
 				window.addEventListener('keydown', this._onKeyDown, false);
 				window.addEventListener('keyup', this._onKeyUp, false);
@@ -70608,6 +74744,7 @@ class KeyboardMouseSource extends InputSource {
 				this._element.removeEventListener('pointerup', this._onPointerUp);
 				this._element.removeEventListener('pointercancel', this._onPointerUp);
 				this._element.removeEventListener('pointerleave', this._onPointerUp);
+				this._element.removeEventListener('lostpointercapture', this._onPointerUp);
 				this._element.removeEventListener('contextmenu', this._onContextMenu);
 				window.removeEventListener('keydown', this._onKeyDown, false);
 				window.removeEventListener('keyup', this._onKeyUp, false);
@@ -71830,7 +75967,7 @@ class MultiTouchSource extends InputSource {
 }
 
 const dir = new Vec3();
-const offset$1 = new Vec3();
+const offset$2 = new Vec3();
 const angles = new Vec3();
 const rotation$2 = new Quat();
 let OrbitController$1 = class OrbitController extends InputController$1 {
@@ -71869,16 +76006,16 @@ let OrbitController$1 = class OrbitController extends InputController$1 {
 		}
 		update(frame, dt) {
 				const { move, rotate } = frame.read();
-				offset$1.set(move[0], move[1], 0);
-				rotation$2.setFromEulerAngles(this._rootPose.angles).transformVector(offset$1, offset$1);
-				this._targetRootPose.move(offset$1);
+				offset$2.set(move[0], move[1], 0);
+				rotation$2.setFromEulerAngles(this._rootPose.angles).transformVector(offset$2, offset$2);
+				this._targetRootPose.move(offset$2);
 				const { z: dist } = this._targetChildPose.position;
-				this._targetChildPose.move(offset$1.set(0, 0, dist * (1 + move[2]) - dist));
+				this._targetChildPose.move(offset$2.set(0, 0, dist * (1 + move[2]) - dist));
 				this._targetRootPose.rotate(angles.set(-rotate[1], -rotate[0], 0));
 				this._rootPose.lerp(this._rootPose, this._targetRootPose, damp$1(this.moveDamping, dt), damp$1(this.rotateDamping, dt), 1);
 				this._childPose.lerp(this._childPose, this._targetChildPose, damp$1(this.zoomDamping, dt), 1, 1);
-				rotation$2.setFromEulerAngles(this._rootPose.angles).transformVector(this._childPose.position, offset$1).add(this._rootPose.position);
-				return this._pose.set(offset$1, this._rootPose.angles, this._childPose.position.z);
+				rotation$2.setFromEulerAngles(this._rootPose.angles).transformVector(this._childPose.position, offset$2).add(this._rootPose.position);
+				return this._pose.set(offset$2, this._rootPose.angles, this._childPose.position.z);
 		}
 		destroy() {
 				this.detach();
@@ -71914,6 +76051,12 @@ class App extends AppBase {
     }
 }
 
+/**
+ * Fallback voxel cell size for mesh collision, which doesn't carry the carve
+ * metadata itself. Assumes the mesh was generated from a voxel grid at this
+ * resolution (matches the default `splat-transform --voxel-carve` output).
+ */
+const DEFAULT_VOXEL_RESOLUTION = 0.05;
 /** Minimum penetration depth to report (avoids floating-point noise) */
 const PENETRATION_EPSILON = 1e-4;
 /** Maximum iterations for iterative sphere/capsule resolution */
@@ -72238,6 +76381,12 @@ const _closest = { x: 0, y: 0, z: 0 };
 const _segClosest = { x: 0, y: 0, z: 0 };
 const _triClosest = { x: 0, y: 0, z: 0 };
 class MeshCollision {
+    /**
+     * Assumed voxel resolution of the source carve that produced this mesh.
+     * The mesh itself doesn't carry this metadata, so we fall back to the
+     * default; can be overridden post-construction if a loader knows better.
+     */
+    voxelResolution = DEFAULT_VOXEL_RESOLUTION;
     _tris;
     _root;
     _normalResult = { nx: 0, ny: 0, nz: 0 };
@@ -72305,6 +76454,16 @@ class MeshCollision {
         this._tris = tris;
         this._root = buildBVH(tris, 0, numTris);
     }
+    // ---- Public accessors ----
+    /**
+     * Read-only view of the de-indexed triangle data, used by debug overlays.
+     * The underlying typed arrays are reused and must not be mutated.
+     *
+     * @returns the triangle SoA backing this collision.
+     */
+    get triangles() {
+        return this._tris;
+    }
     // ---- Collision interface ----
     queryRay(ox, oy, oz, dx, dy, dz, maxDist) {
         const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -72331,6 +76490,12 @@ class MeshCollision {
     }
     queryCapsule(cx, cy, cz, halfHeight, radius, out) {
         return resolveIterative(cx, cy, cz, (rx, ry, rz, push) => this._deepestCapsulePenetration(rx, ry, rz, halfHeight, radius, push), this._constraintNormals, this._push, out);
+    }
+    isFreeAt(x, y, z) {
+        // Approximation: a point is in free space iff no triangle is within
+        // half a voxel of it. Matches the voxel-grid notion for data derived
+        // from the same carve.
+        return !this._deepestSpherePenetration(x, y, z, this.voxelResolution * 0.5, this._push);
     }
     querySurfaceNormal(x, y, z, rdx, rdy, rdz) {
         const len = Math.sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
@@ -72646,7 +76811,7 @@ const SOLID_LEAF_MARKER = 0xFF000000 >>> 0;
 /** Half-extent of the flatness sampling patch (5x5 when R=2). */
 const FLAT_R = 2;
 /** 1/sqrt(2), used to normalise 45-degree diagonal normals. */
-const INV_SQRT2 = 1 / Math.sqrt(2);
+const INV_SQRT2$1 = 1 / Math.sqrt(2);
 /**
  * Surface normal candidate directions for querySurfaceNormal.
  * Each entry: [dx, dy, dz, t1x, t1y, t1z, t2x, t2y, t2z]
@@ -72865,6 +77030,25 @@ class VoxelCollision {
     get flipXY() {
         return false;
     }
+    isFreeAt(x, y, z) {
+        // Without voxel data, there's no carve to consult — report not-free
+        // rather than have the lattice search treat the world as wide open.
+        if (this._nodes.length === 0) {
+            return false;
+        }
+        const res = this._voxelResolution;
+        const ix = Math.floor((x - this._gridMinX) / res);
+        const iy = Math.floor((y - this._gridMinY) / res);
+        const iz = Math.floor((z - this._gridMinZ) / res);
+        // Outside the carved grid is "no data" — also not-free. Without this
+        // check the lattice search would spend candidates on out-of-bounds
+        // cells (and `isVoxelSolid` would mislead callers by returning false).
+        if (ix < 0 || iy < 0 || iz < 0 ||
+            ix >= this._numVoxelsX || iy >= this._numVoxelsY || iz >= this._numVoxelsZ) {
+            return false;
+        }
+        return !this.isVoxelSolid(ix, iy, iz);
+    }
     querySurfaceNormal(x, y, z, rdx, rdy, rdz) {
         const nudge = this._voxelResolution * 0.25;
         const ix = Math.floor((x + Math.sign(rdx) * nudge - this._gridMinX) / this._voxelResolution);
@@ -72890,7 +77074,7 @@ class VoxelCollision {
             const score = scoreSurfaceCandidate(this, ix, iy, iz, sx, sy, sz, cand[3], cand[4], cand[5], cand[6], cand[7], cand[8]);
             if (score > bestScore) {
                 bestScore = score;
-                const mag = (Math.abs(dx) + Math.abs(dy) + Math.abs(dz)) > 1 ? INV_SQRT2 : 1;
+                const mag = (Math.abs(dx) + Math.abs(dy) + Math.abs(dz)) > 1 ? INV_SQRT2$1 : 1;
                 bestNx = sx * mag;
                 bestNy = sy * mag;
                 bestNz = sz * mag;
@@ -73407,6 +77591,9 @@ class FlippedVoxelCollision extends VoxelCollision {
         }
         return result;
     }
+    isFreeAt(x, y, z) {
+        return super.isFreeAt(-x, -y, z);
+    }
 }
 /**
  * Load a VoxelCollision from a .voxel.json URL.
@@ -73461,6 +77648,713 @@ const observe = (events, target) => {
             }
             return true;
         }
+    });
+};
+
+var deJson = {
+	"settings.performance-mode": "Leistungsmodus",
+	"settings.gaming-controls": "Gaming-Steuerung",
+	"settings.frame": "Einpassen",
+	"settings.reset": "Zurücksetzen",
+	"tooltip.play": "Wiedergabe",
+	"tooltip.pause": "Pause",
+	"tooltip.orbit-camera": "Umlaufkamera",
+	"tooltip.fly-camera": "Flugkamera",
+	"tooltip.walk-mode": "Gehmodus",
+	"tooltip.reset-camera": "Kamera zurücksetzen",
+	"tooltip.frame-scene": "Szene einpassen",
+	"tooltip.show-collision": "Kollision anzeigen",
+	"tooltip.settings": "Einstellungen",
+	"tooltip.help": "Hilfe",
+	"tooltip.enter-ar": "AR starten",
+	"tooltip.enter-vr": "VR starten",
+	"tooltip.fullscreen": "Vollbild",
+	"help.tab.desktop": "Desktop",
+	"help.tab.touch": "Touch",
+	"help.section.orbit": "Umlaufmodus",
+	"help.section.fly": "Flugmodus",
+	"help.section.walk": "Gehmodus",
+	"help.section.modes": "Modus wechseln",
+	"help.action.orbit": "Umkreisen",
+	"help.action.pan": "Schwenken",
+	"help.action.zoom": "Zoomen",
+	"help.action.set-focus": "Fokus setzen",
+	"help.action.fly-to": "Fliegen zu",
+	"help.action.fly-to-point": "Zum Punkt fliegen",
+	"help.action.walk-to": "Gehen zu",
+	"help.action.look-around": "Umsehen",
+	"help.action.move": "Bewegen",
+	"help.action.vertical": "Vertikal",
+	"help.action.jump": "Springen",
+	"help.action.run-slow": "Rennen / Gehen",
+	"help.action.focus-point": "Fokuspunkt",
+	"help.action.frame-scene": "Szene einpassen",
+	"help.action.reset-camera": "Kamera zurücksetzen",
+	"help.action.orbit-mode": "Umlaufmodus",
+	"help.action.fly-mode": "Flugmodus",
+	"help.action.toggle-walk": "Gehen umschalten",
+	"help.action.toggle-gaming": "Gaming-Steuerung umschalten",
+	"help.action.show-collision": "Kollision anzeigen",
+	"help.action.play-pause": "Wiedergabe / Pause",
+	"help.action.toggle-help": "Hilfe umschalten",
+	"help.action.exit-cancel": "Beenden / Abbrechen",
+	"help.key.left-click": "Linksklick",
+	"help.key.left-click-drag": "Linksklick + Ziehen",
+	"help.key.right-click-drag": "Rechtsklick + Ziehen",
+	"help.key.mouse-wheel": "Mausrad",
+	"help.key.mouse": "Maus",
+	"help.key.double-click": "Doppelklick",
+	"help.key.double-tap": "Doppeltippen",
+	"help.key.tap": "Tippen",
+	"help.key.touch-drag": "Berühren + Ziehen",
+	"help.key.one-finger-drag": "Mit einem Finger ziehen",
+	"help.key.two-finger-drag": "Mit zwei Fingern ziehen",
+	"help.key.pinch": "Zwei-Finger-Zoom",
+	"help.key.pinch-two-finger": "Zwei-Finger-Zoom / Ziehen",
+	"help.key.joystick": "Joystick",
+	"help.key.shift-ctrl": "Umschalt / Strg",
+	"help.key.space": "Leertaste",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "WebGL erforderlich",
+	"xr-modal.message": "AR und VR werden vom WebGPU-Renderer nicht unterstützt. Mit OK wird der Viewer mit WebGL neu geladen.",
+	"xr-modal.cancel": "Abbrechen",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Zum Gehen klicken. WASD für freie Bewegung.",
+	"walk-hint.touch-tap": "Zum Gehen tippen. Ziehen, um sich umzusehen.",
+	"walk-hint.touch-gaming": "Mit dem Joystick bewegen. Ziehen, um sich umzusehen. Zum Springen tippen."
+};
+
+var enJson = {
+	"settings.performance-mode": "Performance Mode",
+	"settings.gaming-controls": "Gaming Controls",
+	"settings.frame": "Frame",
+	"settings.reset": "Reset",
+	"tooltip.play": "Play",
+	"tooltip.pause": "Pause",
+	"tooltip.orbit-camera": "Orbit Camera",
+	"tooltip.fly-camera": "Fly Camera",
+	"tooltip.walk-mode": "Walk Mode",
+	"tooltip.reset-camera": "Reset Camera",
+	"tooltip.frame-scene": "Frame Scene",
+	"tooltip.show-collision": "Show Collision",
+	"tooltip.settings": "Settings",
+	"tooltip.help": "Help",
+	"tooltip.enter-ar": "Enter AR",
+	"tooltip.enter-vr": "Enter VR",
+	"tooltip.fullscreen": "Fullscreen",
+	"help.tab.desktop": "Desktop",
+	"help.tab.touch": "Touch",
+	"help.section.orbit": "Orbit Mode",
+	"help.section.fly": "Fly Mode",
+	"help.section.walk": "Walk Mode",
+	"help.section.modes": "Mode Switching",
+	"help.action.orbit": "Orbit",
+	"help.action.pan": "Pan",
+	"help.action.zoom": "Zoom",
+	"help.action.set-focus": "Set Focus",
+	"help.action.fly-to": "Fly To",
+	"help.action.fly-to-point": "Fly to Point",
+	"help.action.walk-to": "Walk To",
+	"help.action.look-around": "Look Around",
+	"help.action.move": "Move",
+	"help.action.vertical": "Vertical",
+	"help.action.jump": "Jump",
+	"help.action.run-slow": "Run / Slow",
+	"help.action.focus-point": "Focus Point",
+	"help.action.frame-scene": "Frame Scene",
+	"help.action.reset-camera": "Reset Camera",
+	"help.action.orbit-mode": "Orbit Mode",
+	"help.action.fly-mode": "Fly Mode",
+	"help.action.toggle-walk": "Toggle Walk",
+	"help.action.toggle-gaming": "Toggle Gaming Controls",
+	"help.action.show-collision": "Show Collision",
+	"help.action.play-pause": "Play / Pause",
+	"help.action.toggle-help": "Toggle Help",
+	"help.action.exit-cancel": "Exit / Cancel",
+	"help.key.left-click": "Left Click",
+	"help.key.left-click-drag": "Left Click + Drag",
+	"help.key.right-click-drag": "Right Click + Drag",
+	"help.key.mouse-wheel": "Mouse Wheel",
+	"help.key.mouse": "Mouse",
+	"help.key.double-click": "Double-click",
+	"help.key.double-tap": "Double-tap",
+	"help.key.tap": "Tap",
+	"help.key.touch-drag": "Touch + Drag",
+	"help.key.one-finger-drag": "One Finger Drag",
+	"help.key.two-finger-drag": "Two Finger Drag",
+	"help.key.pinch": "Pinch",
+	"help.key.pinch-two-finger": "Pinch / Two Finger Drag",
+	"help.key.joystick": "Joystick",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "Space",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "WebGL Required",
+	"xr-modal.message": "AR and VR are not supported on the WebGPU renderer. Pressing OK will reload the viewer with WebGL.",
+	"xr-modal.cancel": "Cancel",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Click to walk. WASD to move freely.",
+	"walk-hint.touch-tap": "Tap to walk. Drag to look around.",
+	"walk-hint.touch-gaming": "Use the joystick to move. Drag to look around. Tap to jump."
+};
+
+var esJson = {
+	"settings.performance-mode": "Modo rendimiento",
+	"settings.gaming-controls": "Controles de juego",
+	"settings.frame": "Encuadrar",
+	"settings.reset": "Restablecer",
+	"tooltip.play": "Reproducir",
+	"tooltip.pause": "Pausar",
+	"tooltip.orbit-camera": "Cámara orbital",
+	"tooltip.fly-camera": "Cámara de vuelo",
+	"tooltip.walk-mode": "Modo caminar",
+	"tooltip.reset-camera": "Restablecer cámara",
+	"tooltip.frame-scene": "Encuadrar escena",
+	"tooltip.show-collision": "Mostrar colisión",
+	"tooltip.settings": "Ajustes",
+	"tooltip.help": "Ayuda",
+	"tooltip.enter-ar": "Entrar en AR",
+	"tooltip.enter-vr": "Entrar en VR",
+	"tooltip.fullscreen": "Pantalla completa",
+	"help.tab.desktop": "Escritorio",
+	"help.tab.touch": "Táctil",
+	"help.section.orbit": "Modo orbital",
+	"help.section.fly": "Modo vuelo",
+	"help.section.walk": "Modo caminar",
+	"help.section.modes": "Cambio de modo",
+	"help.action.orbit": "Orbitar",
+	"help.action.pan": "Desplazar",
+	"help.action.zoom": "Zoom",
+	"help.action.set-focus": "Fijar foco",
+	"help.action.fly-to": "Volar a",
+	"help.action.fly-to-point": "Volar al punto",
+	"help.action.walk-to": "Caminar a",
+	"help.action.look-around": "Mirar alrededor",
+	"help.action.move": "Mover",
+	"help.action.vertical": "Vertical",
+	"help.action.jump": "Saltar",
+	"help.action.run-slow": "Correr / Lento",
+	"help.action.focus-point": "Punto focal",
+	"help.action.frame-scene": "Encuadrar escena",
+	"help.action.reset-camera": "Restablecer cámara",
+	"help.action.orbit-mode": "Modo orbital",
+	"help.action.fly-mode": "Modo vuelo",
+	"help.action.toggle-walk": "Alternar caminar",
+	"help.action.toggle-gaming": "Alternar controles de juego",
+	"help.action.show-collision": "Mostrar colisión",
+	"help.action.play-pause": "Reproducir / Pausar",
+	"help.action.toggle-help": "Alternar ayuda",
+	"help.action.exit-cancel": "Salir / Cancelar",
+	"help.key.left-click": "Clic izquierdo",
+	"help.key.left-click-drag": "Clic izquierdo + arrastrar",
+	"help.key.right-click-drag": "Clic derecho + arrastrar",
+	"help.key.mouse-wheel": "Rueda del ratón",
+	"help.key.mouse": "Ratón",
+	"help.key.double-click": "Doble clic",
+	"help.key.double-tap": "Doble toque",
+	"help.key.tap": "Toque",
+	"help.key.touch-drag": "Toque + arrastrar",
+	"help.key.one-finger-drag": "Arrastre con un dedo",
+	"help.key.two-finger-drag": "Arrastre con dos dedos",
+	"help.key.pinch": "Pellizcar",
+	"help.key.pinch-two-finger": "Pellizcar / Arrastre con dos dedos",
+	"help.key.joystick": "Joystick",
+	"help.key.shift-ctrl": "Mayús / Ctrl",
+	"help.key.space": "Espacio",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "Se requiere WebGL",
+	"xr-modal.message": "AR y VR no son compatibles con el renderizador WebGPU. Al pulsar OK se recargará el visor con WebGL.",
+	"xr-modal.cancel": "Cancelar",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Haz clic para caminar. WASD para moverte libremente.",
+	"walk-hint.touch-tap": "Toca para caminar. Arrastra para mirar alrededor.",
+	"walk-hint.touch-gaming": "Usa el joystick para moverte. Arrastra para mirar. Toca para saltar."
+};
+
+var frJson = {
+	"settings.performance-mode": "Mode performance",
+	"settings.gaming-controls": "Commandes de jeu",
+	"settings.frame": "Cadrer",
+	"settings.reset": "Réinitialiser",
+	"tooltip.play": "Lecture",
+	"tooltip.pause": "Pause",
+	"tooltip.orbit-camera": "Caméra orbitale",
+	"tooltip.fly-camera": "Caméra volante",
+	"tooltip.walk-mode": "Mode marche",
+	"tooltip.reset-camera": "Réinitialiser la caméra",
+	"tooltip.frame-scene": "Cadrer la scène",
+	"tooltip.show-collision": "Afficher les collisions",
+	"tooltip.settings": "Paramètres",
+	"tooltip.help": "Aide",
+	"tooltip.enter-ar": "Entrer en AR",
+	"tooltip.enter-vr": "Entrer en VR",
+	"tooltip.fullscreen": "Plein écran",
+	"help.tab.desktop": "Bureau",
+	"help.tab.touch": "Tactile",
+	"help.section.orbit": "Mode orbital",
+	"help.section.fly": "Mode vol",
+	"help.section.walk": "Mode marche",
+	"help.section.modes": "Changement de mode",
+	"help.action.orbit": "Orbiter",
+	"help.action.pan": "Panoramique",
+	"help.action.zoom": "Zoom",
+	"help.action.set-focus": "Définir le focus",
+	"help.action.fly-to": "Voler vers",
+	"help.action.fly-to-point": "Voler vers le point",
+	"help.action.walk-to": "Marcher vers",
+	"help.action.look-around": "Regarder autour",
+	"help.action.move": "Se déplacer",
+	"help.action.vertical": "Vertical",
+	"help.action.jump": "Sauter",
+	"help.action.run-slow": "Courir / Lent",
+	"help.action.focus-point": "Point focal",
+	"help.action.frame-scene": "Cadrer la scène",
+	"help.action.reset-camera": "Réinitialiser la caméra",
+	"help.action.orbit-mode": "Mode orbital",
+	"help.action.fly-mode": "Mode vol",
+	"help.action.toggle-walk": "Basculer la marche",
+	"help.action.toggle-gaming": "Basculer les commandes de jeu",
+	"help.action.show-collision": "Afficher les collisions",
+	"help.action.play-pause": "Lecture / Pause",
+	"help.action.toggle-help": "Basculer l'aide",
+	"help.action.exit-cancel": "Quitter / Annuler",
+	"help.key.left-click": "Clic gauche",
+	"help.key.left-click-drag": "Clic gauche + glisser",
+	"help.key.right-click-drag": "Clic droit + glisser",
+	"help.key.mouse-wheel": "Molette",
+	"help.key.mouse": "Souris",
+	"help.key.double-click": "Double clic",
+	"help.key.double-tap": "Double tape",
+	"help.key.tap": "Tape",
+	"help.key.touch-drag": "Toucher + glisser",
+	"help.key.one-finger-drag": "Glisser à un doigt",
+	"help.key.two-finger-drag": "Glisser à deux doigts",
+	"help.key.pinch": "Pincer",
+	"help.key.pinch-two-finger": "Pincer / Glisser à deux doigts",
+	"help.key.joystick": "Joystick",
+	"help.key.shift-ctrl": "Maj / Ctrl",
+	"help.key.space": "Espace",
+	"help.key.esc": "Échap",
+	"xr-modal.title": "WebGL requis",
+	"xr-modal.message": "L'AR et la VR ne sont pas prises en charge par le moteur de rendu WebGPU. Cliquer sur OK rechargera le visualiseur avec WebGL.",
+	"xr-modal.cancel": "Annuler",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Cliquez pour marcher. WASD pour vous déplacer librement.",
+	"walk-hint.touch-tap": "Tapez pour marcher. Glissez pour regarder autour.",
+	"walk-hint.touch-gaming": "Utilisez le joystick pour vous déplacer. Glissez pour regarder. Tapez pour sauter."
+};
+
+var jaJson = {
+	"settings.performance-mode": "パフォーマンスモード",
+	"settings.gaming-controls": "ゲームコントロール",
+	"settings.frame": "フィット",
+	"settings.reset": "リセット",
+	"tooltip.play": "再生",
+	"tooltip.pause": "一時停止",
+	"tooltip.orbit-camera": "オービットカメラ",
+	"tooltip.fly-camera": "フライカメラ",
+	"tooltip.walk-mode": "ウォークモード",
+	"tooltip.reset-camera": "カメラをリセット",
+	"tooltip.frame-scene": "シーンにフィット",
+	"tooltip.show-collision": "コリジョンを表示",
+	"tooltip.settings": "設定",
+	"tooltip.help": "ヘルプ",
+	"tooltip.enter-ar": "ARを開始",
+	"tooltip.enter-vr": "VRを開始",
+	"tooltip.fullscreen": "全画面表示",
+	"help.tab.desktop": "デスクトップ",
+	"help.tab.touch": "タッチ",
+	"help.section.orbit": "オービットモード",
+	"help.section.fly": "フライモード",
+	"help.section.walk": "ウォークモード",
+	"help.section.modes": "モード切り替え",
+	"help.action.orbit": "オービット",
+	"help.action.pan": "パン",
+	"help.action.zoom": "ズーム",
+	"help.action.set-focus": "フォーカスを設定",
+	"help.action.fly-to": "飛ぶ",
+	"help.action.fly-to-point": "ポイントへ飛ぶ",
+	"help.action.walk-to": "歩く",
+	"help.action.look-around": "周りを見る",
+	"help.action.move": "移動",
+	"help.action.vertical": "垂直",
+	"help.action.jump": "ジャンプ",
+	"help.action.run-slow": "走る / 歩く",
+	"help.action.focus-point": "フォーカスポイント",
+	"help.action.frame-scene": "シーンにフィット",
+	"help.action.reset-camera": "カメラをリセット",
+	"help.action.orbit-mode": "オービットモード",
+	"help.action.fly-mode": "フライモード",
+	"help.action.toggle-walk": "ウォークを切り替え",
+	"help.action.toggle-gaming": "ゲームコントロールを切り替え",
+	"help.action.show-collision": "コリジョンを表示",
+	"help.action.play-pause": "再生 / 一時停止",
+	"help.action.toggle-help": "ヘルプを切り替え",
+	"help.action.exit-cancel": "終了 / キャンセル",
+	"help.key.left-click": "左クリック",
+	"help.key.left-click-drag": "左クリック + ドラッグ",
+	"help.key.right-click-drag": "右クリック + ドラッグ",
+	"help.key.mouse-wheel": "マウスホイール",
+	"help.key.mouse": "マウス",
+	"help.key.double-click": "ダブルクリック",
+	"help.key.double-tap": "ダブルタップ",
+	"help.key.tap": "タップ",
+	"help.key.touch-drag": "タッチ + ドラッグ",
+	"help.key.one-finger-drag": "1本指でドラッグ",
+	"help.key.two-finger-drag": "2本指でドラッグ",
+	"help.key.pinch": "ピンチ",
+	"help.key.pinch-two-finger": "ピンチ / 2本指でドラッグ",
+	"help.key.joystick": "ジョイスティック",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "スペース",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "WebGLが必要です",
+	"xr-modal.message": "ARとVRはWebGPUレンダラーでは利用できません。OKを押すとWebGLでビューアーを再読み込みします。",
+	"xr-modal.cancel": "キャンセル",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "クリックで歩行。WASDで自由に移動。",
+	"walk-hint.touch-tap": "タップで歩行。ドラッグで視点移動。",
+	"walk-hint.touch-gaming": "ジョイスティックで移動。ドラッグで視点移動。タップでジャンプ。"
+};
+
+var koJson = {
+	"settings.performance-mode": "성능 모드",
+	"settings.gaming-controls": "게임 컨트롤",
+	"settings.frame": "맞춤",
+	"settings.reset": "재설정",
+	"tooltip.play": "재생",
+	"tooltip.pause": "일시 정지",
+	"tooltip.orbit-camera": "오빗 카메라",
+	"tooltip.fly-camera": "플라이 카메라",
+	"tooltip.walk-mode": "워크 모드",
+	"tooltip.reset-camera": "카메라 재설정",
+	"tooltip.frame-scene": "씬에 맞춤",
+	"tooltip.show-collision": "충돌 표시",
+	"tooltip.settings": "설정",
+	"tooltip.help": "도움말",
+	"tooltip.enter-ar": "AR 시작",
+	"tooltip.enter-vr": "VR 시작",
+	"tooltip.fullscreen": "전체 화면",
+	"help.tab.desktop": "데스크톱",
+	"help.tab.touch": "터치",
+	"help.section.orbit": "오빗 모드",
+	"help.section.fly": "플라이 모드",
+	"help.section.walk": "워크 모드",
+	"help.section.modes": "모드 전환",
+	"help.action.orbit": "오빗",
+	"help.action.pan": "팬",
+	"help.action.zoom": "줌",
+	"help.action.set-focus": "포커스 설정",
+	"help.action.fly-to": "비행",
+	"help.action.fly-to-point": "지점으로 비행",
+	"help.action.walk-to": "걷기",
+	"help.action.look-around": "둘러보기",
+	"help.action.move": "이동",
+	"help.action.vertical": "수직",
+	"help.action.jump": "점프",
+	"help.action.run-slow": "달리기 / 천천히",
+	"help.action.focus-point": "포커스 포인트",
+	"help.action.frame-scene": "씬에 맞춤",
+	"help.action.reset-camera": "카메라 재설정",
+	"help.action.orbit-mode": "오빗 모드",
+	"help.action.fly-mode": "플라이 모드",
+	"help.action.toggle-walk": "워크 전환",
+	"help.action.toggle-gaming": "게임 컨트롤 전환",
+	"help.action.show-collision": "충돌 표시",
+	"help.action.play-pause": "재생 / 일시 정지",
+	"help.action.toggle-help": "도움말 전환",
+	"help.action.exit-cancel": "나가기 / 취소",
+	"help.key.left-click": "왼쪽 클릭",
+	"help.key.left-click-drag": "왼쪽 클릭 + 드래그",
+	"help.key.right-click-drag": "오른쪽 클릭 + 드래그",
+	"help.key.mouse-wheel": "마우스 휠",
+	"help.key.mouse": "마우스",
+	"help.key.double-click": "더블 클릭",
+	"help.key.double-tap": "더블 탭",
+	"help.key.tap": "탭",
+	"help.key.touch-drag": "터치 + 드래그",
+	"help.key.one-finger-drag": "한 손가락 드래그",
+	"help.key.two-finger-drag": "두 손가락 드래그",
+	"help.key.pinch": "핀치",
+	"help.key.pinch-two-finger": "핀치 / 두 손가락 드래그",
+	"help.key.joystick": "조이스틱",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "스페이스",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "WebGL 필요",
+	"xr-modal.message": "AR과 VR은 WebGPU 렌더러에서 지원되지 않습니다. 확인을 누르면 WebGL로 뷰어를 다시 불러옵니다.",
+	"xr-modal.cancel": "취소",
+	"xr-modal.ok": "확인",
+	"walk-hint.desktop": "클릭하여 걷기. WASD로 자유롭게 이동.",
+	"walk-hint.touch-tap": "탭하여 걷기. 드래그하여 둘러보기.",
+	"walk-hint.touch-gaming": "조이스틱으로 이동. 드래그하여 둘러보기. 탭하여 점프."
+};
+
+var ptBRJson = {
+	"settings.performance-mode": "Modo de desempenho",
+	"settings.gaming-controls": "Controles de jogo",
+	"settings.frame": "Enquadrar",
+	"settings.reset": "Redefinir",
+	"tooltip.play": "Reproduzir",
+	"tooltip.pause": "Pausar",
+	"tooltip.orbit-camera": "Câmera orbital",
+	"tooltip.fly-camera": "Câmera de voo",
+	"tooltip.walk-mode": "Modo caminhar",
+	"tooltip.reset-camera": "Redefinir câmera",
+	"tooltip.frame-scene": "Enquadrar cena",
+	"tooltip.show-collision": "Mostrar colisão",
+	"tooltip.settings": "Configurações",
+	"tooltip.help": "Ajuda",
+	"tooltip.enter-ar": "Entrar em AR",
+	"tooltip.enter-vr": "Entrar em VR",
+	"tooltip.fullscreen": "Tela cheia",
+	"help.tab.desktop": "Desktop",
+	"help.tab.touch": "Toque",
+	"help.section.orbit": "Modo orbital",
+	"help.section.fly": "Modo voo",
+	"help.section.walk": "Modo caminhar",
+	"help.section.modes": "Troca de modo",
+	"help.action.orbit": "Orbitar",
+	"help.action.pan": "Deslocar",
+	"help.action.zoom": "Zoom",
+	"help.action.set-focus": "Definir foco",
+	"help.action.fly-to": "Voar para",
+	"help.action.fly-to-point": "Voar até o ponto",
+	"help.action.walk-to": "Caminhar para",
+	"help.action.look-around": "Olhar em volta",
+	"help.action.move": "Mover",
+	"help.action.vertical": "Vertical",
+	"help.action.jump": "Pular",
+	"help.action.run-slow": "Correr / Devagar",
+	"help.action.focus-point": "Ponto focal",
+	"help.action.frame-scene": "Enquadrar cena",
+	"help.action.reset-camera": "Redefinir câmera",
+	"help.action.orbit-mode": "Modo orbital",
+	"help.action.fly-mode": "Modo voo",
+	"help.action.toggle-walk": "Alternar caminhar",
+	"help.action.toggle-gaming": "Alternar controles de jogo",
+	"help.action.show-collision": "Mostrar colisão",
+	"help.action.play-pause": "Reproduzir / Pausar",
+	"help.action.toggle-help": "Alternar ajuda",
+	"help.action.exit-cancel": "Sair / Cancelar",
+	"help.key.left-click": "Clique esquerdo",
+	"help.key.left-click-drag": "Clique esquerdo + arrastar",
+	"help.key.right-click-drag": "Clique direito + arrastar",
+	"help.key.mouse-wheel": "Roda do mouse",
+	"help.key.mouse": "Mouse",
+	"help.key.double-click": "Clique duplo",
+	"help.key.double-tap": "Toque duplo",
+	"help.key.tap": "Toque",
+	"help.key.touch-drag": "Toque + arrastar",
+	"help.key.one-finger-drag": "Arrastar com um dedo",
+	"help.key.two-finger-drag": "Arrastar com dois dedos",
+	"help.key.pinch": "Pinçar",
+	"help.key.pinch-two-finger": "Pinçar / Arrastar com dois dedos",
+	"help.key.joystick": "Joystick",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "Espaço",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "WebGL necessário",
+	"xr-modal.message": "AR e VR não são compatíveis com o renderizador WebGPU. Ao pressionar OK, o visualizador será recarregado com WebGL.",
+	"xr-modal.cancel": "Cancelar",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Clique para caminhar. WASD para se mover livremente.",
+	"walk-hint.touch-tap": "Toque para caminhar. Arraste para olhar em volta.",
+	"walk-hint.touch-gaming": "Use o joystick para se mover. Arraste para olhar. Toque para pular."
+};
+
+var ruJson = {
+	"settings.performance-mode": "Режим производительности",
+	"settings.gaming-controls": "Игровое управление",
+	"settings.frame": "Кадрировать",
+	"settings.reset": "Сбросить",
+	"tooltip.play": "Воспроизвести",
+	"tooltip.pause": "Пауза",
+	"tooltip.orbit-camera": "Орбитальная камера",
+	"tooltip.fly-camera": "Полётная камера",
+	"tooltip.walk-mode": "Режим ходьбы",
+	"tooltip.reset-camera": "Сбросить камеру",
+	"tooltip.frame-scene": "Кадрировать сцену",
+	"tooltip.show-collision": "Показать коллизию",
+	"tooltip.settings": "Настройки",
+	"tooltip.help": "Справка",
+	"tooltip.enter-ar": "Войти в AR",
+	"tooltip.enter-vr": "Войти в VR",
+	"tooltip.fullscreen": "Полный экран",
+	"help.tab.desktop": "Десктоп",
+	"help.tab.touch": "Сенсор",
+	"help.section.orbit": "Орбитальный режим",
+	"help.section.fly": "Режим полёта",
+	"help.section.walk": "Режим ходьбы",
+	"help.section.modes": "Смена режимов",
+	"help.action.orbit": "Вращение",
+	"help.action.pan": "Панорама",
+	"help.action.zoom": "Масштаб",
+	"help.action.set-focus": "Задать фокус",
+	"help.action.fly-to": "Лететь к",
+	"help.action.fly-to-point": "Лететь к точке",
+	"help.action.walk-to": "Идти к",
+	"help.action.look-around": "Осмотреться",
+	"help.action.move": "Движение",
+	"help.action.vertical": "Вертикально",
+	"help.action.jump": "Прыжок",
+	"help.action.run-slow": "Бег / Медленно",
+	"help.action.focus-point": "Точка фокуса",
+	"help.action.frame-scene": "Кадрировать сцену",
+	"help.action.reset-camera": "Сбросить камеру",
+	"help.action.orbit-mode": "Орбитальный режим",
+	"help.action.fly-mode": "Режим полёта",
+	"help.action.toggle-walk": "Переключить ходьбу",
+	"help.action.toggle-gaming": "Переключить игровое управление",
+	"help.action.show-collision": "Показать коллизию",
+	"help.action.play-pause": "Воспроизведение / Пауза",
+	"help.action.toggle-help": "Переключить справку",
+	"help.action.exit-cancel": "Выход / Отмена",
+	"help.key.left-click": "Левый клик",
+	"help.key.left-click-drag": "Левый клик + перетаскивание",
+	"help.key.right-click-drag": "Правый клик + перетаскивание",
+	"help.key.mouse-wheel": "Колесо мыши",
+	"help.key.mouse": "Мышь",
+	"help.key.double-click": "Двойной клик",
+	"help.key.double-tap": "Двойной тап",
+	"help.key.tap": "Тап",
+	"help.key.touch-drag": "Касание + перетаскивание",
+	"help.key.one-finger-drag": "Перетаскивание одним пальцем",
+	"help.key.two-finger-drag": "Перетаскивание двумя пальцами",
+	"help.key.pinch": "Щипок",
+	"help.key.pinch-two-finger": "Щипок / Перетаскивание двумя пальцами",
+	"help.key.joystick": "Джойстик",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "Пробел",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "Требуется WebGL",
+	"xr-modal.message": "AR и VR не поддерживаются рендером WebGPU. Нажмите OK, чтобы перезагрузить просмотрщик с WebGL.",
+	"xr-modal.cancel": "Отмена",
+	"xr-modal.ok": "OK",
+	"walk-hint.desktop": "Кликните для ходьбы. WASD для свободного движения.",
+	"walk-hint.touch-tap": "Тапните для ходьбы. Перетаскивайте, чтобы осмотреться.",
+	"walk-hint.touch-gaming": "Используйте джойстик для движения. Перетаскивайте, чтобы осмотреться. Тапните для прыжка."
+};
+
+var zhCNJson = {
+	"settings.performance-mode": "性能模式",
+	"settings.gaming-controls": "游戏控制",
+	"settings.frame": "适应",
+	"settings.reset": "重置",
+	"tooltip.play": "播放",
+	"tooltip.pause": "暂停",
+	"tooltip.orbit-camera": "环绕相机",
+	"tooltip.fly-camera": "飞行相机",
+	"tooltip.walk-mode": "行走模式",
+	"tooltip.reset-camera": "重置相机",
+	"tooltip.frame-scene": "适应场景",
+	"tooltip.show-collision": "显示碰撞",
+	"tooltip.settings": "设置",
+	"tooltip.help": "帮助",
+	"tooltip.enter-ar": "进入 AR",
+	"tooltip.enter-vr": "进入 VR",
+	"tooltip.fullscreen": "全屏",
+	"help.tab.desktop": "桌面",
+	"help.tab.touch": "触屏",
+	"help.section.orbit": "环绕模式",
+	"help.section.fly": "飞行模式",
+	"help.section.walk": "行走模式",
+	"help.section.modes": "模式切换",
+	"help.action.orbit": "环绕",
+	"help.action.pan": "平移",
+	"help.action.zoom": "缩放",
+	"help.action.set-focus": "设置焦点",
+	"help.action.fly-to": "飞至",
+	"help.action.fly-to-point": "飞至该点",
+	"help.action.walk-to": "走到",
+	"help.action.look-around": "环顾",
+	"help.action.move": "移动",
+	"help.action.vertical": "垂直",
+	"help.action.jump": "跳跃",
+	"help.action.run-slow": "奔跑 / 慢走",
+	"help.action.focus-point": "焦点",
+	"help.action.frame-scene": "适应场景",
+	"help.action.reset-camera": "重置相机",
+	"help.action.orbit-mode": "环绕模式",
+	"help.action.fly-mode": "飞行模式",
+	"help.action.toggle-walk": "切换行走",
+	"help.action.toggle-gaming": "切换游戏控制",
+	"help.action.show-collision": "显示碰撞",
+	"help.action.play-pause": "播放 / 暂停",
+	"help.action.toggle-help": "切换帮助",
+	"help.action.exit-cancel": "退出 / 取消",
+	"help.key.left-click": "左键点击",
+	"help.key.left-click-drag": "左键点击 + 拖动",
+	"help.key.right-click-drag": "右键点击 + 拖动",
+	"help.key.mouse-wheel": "鼠标滚轮",
+	"help.key.mouse": "鼠标",
+	"help.key.double-click": "双击",
+	"help.key.double-tap": "双击",
+	"help.key.tap": "点击",
+	"help.key.touch-drag": "触摸 + 拖动",
+	"help.key.one-finger-drag": "单指拖动",
+	"help.key.two-finger-drag": "双指拖动",
+	"help.key.pinch": "捏合",
+	"help.key.pinch-two-finger": "捏合 / 双指拖动",
+	"help.key.joystick": "摇杆",
+	"help.key.shift-ctrl": "Shift / Ctrl",
+	"help.key.space": "空格",
+	"help.key.esc": "Esc",
+	"xr-modal.title": "需要 WebGL",
+	"xr-modal.message": "WebGPU 渲染器不支持 AR 和 VR。按下确定将以 WebGL 重新加载查看器。",
+	"xr-modal.cancel": "取消",
+	"xr-modal.ok": "确定",
+	"walk-hint.desktop": "点击行走。WASD 自由移动。",
+	"walk-hint.touch-tap": "点击行走。拖动环顾四周。",
+	"walk-hint.touch-gaming": "使用摇杆移动。拖动环顾四周。点击跳跃。"
+};
+
+const en = enJson;
+const dictionaries = {
+    de: deJson,
+    en,
+    es: esJson,
+    fr: frJson,
+    ja: jaJson,
+    ko: koJson,
+    'pt-BR': ptBRJson,
+    ru: ruJson,
+    'zh-CN': zhCNJson
+};
+let current = en;
+const detectLocale = () => {
+    const candidates = [
+        new URLSearchParams(location.search).get('lang'),
+        ...(navigator.languages ?? [navigator.language])
+    ];
+    const keys = Object.keys(dictionaries);
+    for (const c of candidates) {
+        if (!c)
+            continue;
+        const lc = c.toLowerCase();
+        const base = lc.split('-')[0];
+        // 1. exact tag match (case-insensitive: "DE" → "de", "pt-br" → "pt-BR")
+        // 2. base-language match ("fr-CA" → "fr")
+        // 3. any region variant sharing the base ("pt" → "pt-BR", "zh" → "zh-CN")
+        const match = keys.find(k => k.toLowerCase() === lc) ??
+            keys.find(k => k.toLowerCase() === base) ??
+            keys.find(k => k.toLowerCase().split('-')[0] === base);
+        if (match)
+            return match;
+    }
+    return 'en';
+};
+// Look up a key in the active locale, falling back to English, then the key
+// itself so missing translations are visible rather than blank.
+const localize = (key) => current[key] ?? en[key] ?? key;
+// Detect the preferred locale and replace the text of every `[data-i18n]`
+// element with its translation. Call once after the DOM is parsed and before
+// any code reads localized strings.
+const initLocalization = () => {
+    const locale = detectLocale();
+    current = dictionaries[locale];
+    document.documentElement.lang = locale;
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+        el.textContent = localize(el.dataset.i18n);
     });
 };
 
@@ -73574,6 +78468,8 @@ const importSettings = (settings) => {
     }
     return result;
 };
+
+var version = "1.26.0";
 
 class Tooltip {
     register;
@@ -73833,9 +78729,13 @@ const initPoster = (events) => {
     events.on('loaded:changed', () => {
         poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
+        // ★ 清除 canvas 模糊 - 模型渲染完成
+        document.documentElement.style.setProperty('--canvas-blur', '0px');
     });
     const blur = (progress) => {
         poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
+        // ★ 更新 canvas 模糊 - 模型渐进渲染（从模糊到高清）
+        document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.2)}px`);
     };
     events.on('progress:changed', blur);
 };
@@ -73854,33 +78754,47 @@ const initUI = (global) => {
         'play', 'pause',
         'settings', 'settingsPanel',
         'orbitCamera', 'flyCamera', 'fpsCamera',
-        'retinaDisplayRow', 'retinaDisplayCheck', 'retinaDisplayOption',
+        'performanceModeRow', 'performanceModeCheck', 'performanceModeOption',
         'gamingControlsDivider', 'gamingControlsRow', 'gamingControlsCheck', 'gamingControlsOption',
-        'desktopClickToWalk', 'desktopGamingControls',
+        'desktopFlyClickToFly', 'desktopFlyGamingControls', 'desktopClickToWalk', 'desktopGamingControls',
         'touchFlyClickToWalk', 'touchFlyGamingControls',
         'touchClickToWalk', 'touchGamingControls',
         'walkHint',
         'reset', 'frame',
         'loadingText', 'loadingBar',
         'joystickBase', 'joystick',
-        'showVoxels',
+        'showCollision', 'desktopShowCollisionHelp',
         'tooltip',
         'annotationNav', 'annotationPrev', 'annotationNext', 'annotationInfo', 'annotationNavTitle',
-        'supersplatBranding'
+        'viewerBranding', 'viewerTitle', 'appVersionLabel',
+        'xrModal', 'xrModalOk', 'xrModalCancel'
     ].reduce((acc, id) => {
         acc[id] = document.getElementById(id);
         return acc;
     }, {});
+    // populate the info-panel title with the app version
+    dom.appVersionLabel.textContent = version;
     // Remove focus from buttons after click so keyboard input isn't captured by the UI
     dom.ui.addEventListener('click', () => {
         document.activeElement?.blur();
     });
     // Forward wheel events from UI overlays to the canvas so the camera zooms
-    // instead of the page scrolling (e.g. annotation nav, tooltips, hotspots)
+    // instead of the page scrolling (e.g. annotation nav, tooltips, hotspots).
+    // The non-standard wheelDelta{X,Y} properties aren't part of WheelEventInit,
+    // so they get dropped by `new WheelEvent(type, init)`. We re-attach them so
+    // the trackpad-vs-mouse classifier in input-controller.ts behaves the same
+    // whether the event originated on the canvas or was forwarded from the UI.
     const canvas = global.app.graphicsDevice.canvas;
     dom.ui.addEventListener('wheel', (event) => {
         event.preventDefault();
-        canvas.dispatchEvent(new WheelEvent(event.type, event));
+        const forwarded = new WheelEvent(event.type, event);
+        const src = event;
+        for (const key of ['wheelDelta', 'wheelDeltaX', 'wheelDeltaY']) {
+            if (typeof src[key] === 'number') {
+                Object.defineProperty(forwarded, key, { value: src[key], configurable: true });
+            }
+        }
+        canvas.dispatchEvent(forwarded);
     }, { passive: false });
     // Handle loading progress updates
     events.on('progress:changed', (progress) => {
@@ -73940,16 +78854,16 @@ const initUI = (global) => {
         dom.enterFullscreen.classList[value ? 'add' : 'remove']('hidden');
         dom.exitFullscreen.classList[value ? 'remove' : 'add']('hidden');
     });
-    // Retina display toggle
-    dom.retinaDisplayRow.addEventListener('click', () => {
-        state.retinaDisplay = !state.retinaDisplay;
+    // Performance mode toggle
+    dom.performanceModeRow.addEventListener('click', () => {
+        state.performanceMode = !state.performanceMode;
     });
-    const updateRetinaDisplay = () => {
-        dom.retinaDisplayCheck.classList.toggle('active', state.retinaDisplay);
-        localStorage.setItem('retinaDisplay', String(state.retinaDisplay));
+    const updatePerformanceMode = () => {
+        dom.performanceModeCheck.classList.toggle('active', state.performanceMode);
+        localStorage.setItem('performanceMode', String(state.performanceMode));
     };
-    events.on('retinaDisplay:changed', updateRetinaDisplay);
-    updateRetinaDisplay();
+    events.on('performanceMode:changed', updatePerformanceMode);
+    updatePerformanceMode();
     // Gaming mode toggle (settings row visible on mobile only)
     dom.gamingControlsRow.addEventListener('click', () => {
         state.gamingControls = !state.gamingControls;
@@ -73963,10 +78877,10 @@ const initUI = (global) => {
     updateGamingSettingsVisibility();
     const updateGamingControls = () => {
         dom.gamingControlsCheck.classList.toggle('active', state.gamingControls);
-        if (state.inputMode !== 'desktop') {
-            dom.desktopClickToWalk.classList.toggle('hidden', state.gamingControls);
-            dom.desktopGamingControls.classList.toggle('hidden', !state.gamingControls);
-        }
+        dom.desktopFlyClickToFly.classList.toggle('hidden', state.gamingControls);
+        dom.desktopFlyGamingControls.classList.toggle('hidden', !state.gamingControls);
+        dom.desktopClickToWalk.classList.toggle('hidden', state.gamingControls);
+        dom.desktopGamingControls.classList.toggle('hidden', !state.gamingControls);
         dom.touchFlyClickToWalk.classList.toggle('hidden', state.gamingControls);
         dom.touchFlyGamingControls.classList.toggle('hidden', !state.gamingControls);
         dom.touchClickToWalk.classList.toggle('hidden', state.gamingControls);
@@ -73974,12 +78888,35 @@ const initUI = (global) => {
         localStorage.setItem('gamingControls', String(state.gamingControls));
     };
     events.on('gamingControls:changed', updateGamingControls);
+    events.on('inputMode:changed', updateGamingControls);
     updateGamingControls();
     // AR/VR
     const arChanged = () => dom.arMode.classList[state.hasAR ? 'remove' : 'add']('hidden');
     const vrChanged = () => dom.vrMode.classList[state.hasVR ? 'remove' : 'add']('hidden');
-    dom.arMode.addEventListener('click', () => events.fire('startAR'));
-    dom.vrMode.addEventListener('click', () => events.fire('startVR'));
+    // XR sessions require a WebGL device. Under WebGPU, prompt the user to reload
+    // the viewer with the WebGL renderer before starting AR/VR. Use replace() so
+    // the renderer-switch reload doesn't add a back-button entry — important
+    // because the viewer often runs inside an iframe (e.g. superspl.at /scene).
+    const reloadWithWebgl = () => {
+        const reloadUrl = new URL(location.href);
+        reloadUrl.searchParams.set('webgl', '');
+        location.replace(reloadUrl.toString());
+    };
+    const showXrModal = () => dom.xrModal.classList.remove('hidden');
+    const hideXrModal = () => dom.xrModal.classList.add('hidden');
+    dom.xrModalOk.addEventListener('click', reloadWithWebgl);
+    dom.xrModalCancel.addEventListener('click', hideXrModal);
+    dom.xrModal.addEventListener('pointerdown', hideXrModal);
+    const handleXrClick = (type) => {
+        if (global.renderer !== 'webgl') {
+            showXrModal();
+        }
+        else {
+            events.fire(type === 'AR' ? 'startAR' : 'startVR');
+        }
+    };
+    dom.arMode.addEventListener('click', () => handleXrClick('AR'));
+    dom.vrMode.addEventListener('click', () => handleXrClick('VR'));
     events.on('hasAR:changed', arChanged);
     events.on('hasVR:changed', vrChanged);
     arChanged();
@@ -74038,7 +78975,24 @@ const initUI = (global) => {
     // show the ui and start a timer to hide it again
     let uiTimeout = null;
     let annotationVisible = false;
+    const isPointerCapturedMode = () => (state.inputMode === 'desktop' &&
+        state.gamingControls &&
+        (state.cameraMode === 'walk' || state.cameraMode === 'fly'));
+    const hideUI = () => {
+        if (uiTimeout) {
+            clearTimeout(uiTimeout);
+            uiTimeout = null;
+        }
+        dom.infoPanel.classList.add('hidden');
+        dom.settingsPanel.classList.add('hidden');
+        dom.walkHint.classList.add('hidden');
+        state.controlsHidden = true;
+    };
     const showUI = () => {
+        if (isPointerCapturedMode()) {
+            hideUI();
+            return;
+        }
         if (uiTimeout) {
             clearTimeout(uiTimeout);
         }
@@ -74056,6 +79010,17 @@ const initUI = (global) => {
         showUI();
     });
     events.on('inputEvent', showUI);
+    const updateCapturedUI = () => {
+        if (isPointerCapturedMode()) {
+            hideUI();
+        }
+        else {
+            showUI();
+        }
+    };
+    events.on('cameraMode:changed', updateCapturedUI);
+    events.on('inputMode:changed', updateCapturedUI);
+    events.on('gamingControls:changed', updateCapturedUI);
     // keep UI visible while an annotation tooltip is shown
     events.on('annotation.activate', () => {
         annotationVisible = true;
@@ -74145,14 +79110,12 @@ const initUI = (global) => {
     let walkHintShown = false;
     const getWalkHintText = () => {
         if (state.inputMode === 'desktop') {
-            return 'Click to walk. WASD to move freely.';
+            return localize('walk-hint.desktop');
         }
-        return state.gamingControls ?
-            'Use the joystick to move. Drag to look around. Tap to jump.' :
-            'Tap to walk. Drag to look around.';
+        return localize(state.gamingControls ? 'walk-hint.touch-gaming' : 'walk-hint.touch-tap');
     };
     events.on('cameraMode:changed', (value) => {
-        if (value === 'walk' && !walkHintShown) {
+        if (value === 'walk' && !walkHintShown && !isPointerCapturedMode()) {
             walkHintShown = true;
             dom.walkHint.textContent = getWalkHintText();
             dom.walkHint.classList.remove('hidden');
@@ -74167,22 +79130,24 @@ const initUI = (global) => {
         if (type === 'interrupt')
             dismissWalkHint();
     });
-    // show/hide the FPS button based on voxel data availability
-    events.on('hasCollision:changed', (value) => {
+    // show/hide the FPS button based on whether walk mode is offered
+    // (collision data exists AND scene is large enough to walk around in)
+    events.on('walkAllowed:changed', (value) => {
         dom.fpsCamera.classList.toggle('hidden', !value);
         // adjust fly button shape: middle when FPS is visible, right when hidden
         dom.flyCamera.classList.toggle('middle', value);
         dom.flyCamera.classList.toggle('right', !value);
     });
-    // Voxel overlay toggle (only visible when overlay is available)
-    events.on('hasVoxelOverlay:changed', (value) => {
-        dom.showVoxels.classList.toggle('hidden', !value);
+    // Collision overlay toggle + matching help-panel row (only visible when overlay is available)
+    events.on('hasCollisionOverlay:changed', (value) => {
+        dom.showCollision.classList.toggle('hidden', !value);
+        dom.desktopShowCollisionHelp.classList.toggle('hidden', !value);
     });
-    dom.showVoxels.addEventListener('click', () => {
-        state.voxelOverlayEnabled = !state.voxelOverlayEnabled;
+    dom.showCollision.addEventListener('click', () => {
+        state.collisionOverlayEnabled = !state.collisionOverlayEnabled;
     });
-    events.on('voxelOverlayEnabled:changed', (value) => {
-        dom.showVoxels.classList.toggle('active', value);
+    events.on('collisionOverlayEnabled:changed', (value) => {
+        dom.showCollision.classList.toggle('active', value);
     });
     dom.settings.addEventListener('click', () => {
         dom.settingsPanel.classList.toggle('hidden');
@@ -74212,20 +79177,20 @@ const initUI = (global) => {
     }
     // tooltips
     const tooltip = new Tooltip(dom.tooltip);
-    tooltip.register(dom.play, 'Play', 'top');
-    tooltip.register(dom.pause, 'Pause', 'top');
-    tooltip.register(dom.orbitCamera, 'Orbit Camera', 'top');
-    tooltip.register(dom.flyCamera, 'Fly Camera', 'top');
-    tooltip.register(dom.fpsCamera, 'Walk Mode', 'top');
-    tooltip.register(dom.reset, 'Reset Camera', 'bottom');
-    tooltip.register(dom.frame, 'Frame Scene', 'bottom');
-    tooltip.register(dom.showVoxels, 'Show Voxels', 'top');
-    tooltip.register(dom.settings, 'Settings', 'top');
-    tooltip.register(dom.info, 'Help', 'top');
-    tooltip.register(dom.arMode, 'Enter AR', 'top');
-    tooltip.register(dom.vrMode, 'Enter VR', 'top');
-    tooltip.register(dom.enterFullscreen, 'Fullscreen', 'top');
-    tooltip.register(dom.exitFullscreen, 'Fullscreen', 'top');
+    tooltip.register(dom.play, localize('tooltip.play'), 'top');
+    tooltip.register(dom.pause, localize('tooltip.pause'), 'top');
+    tooltip.register(dom.orbitCamera, localize('tooltip.orbit-camera'), 'top');
+    tooltip.register(dom.flyCamera, localize('tooltip.fly-camera'), 'top');
+    tooltip.register(dom.fpsCamera, localize('tooltip.walk-mode'), 'top');
+    tooltip.register(dom.reset, localize('tooltip.reset-camera'), 'bottom');
+    tooltip.register(dom.frame, localize('tooltip.frame-scene'), 'bottom');
+    tooltip.register(dom.showCollision, localize('tooltip.show-collision'), 'top');
+    tooltip.register(dom.settings, localize('tooltip.settings'), 'top');
+    tooltip.register(dom.info, localize('tooltip.help'), 'top');
+    tooltip.register(dom.arMode, localize('tooltip.enter-ar'), 'top');
+    tooltip.register(dom.vrMode, localize('tooltip.enter-vr'), 'top');
+    tooltip.register(dom.enterFullscreen, localize('tooltip.fullscreen'), 'top');
+    tooltip.register(dom.exitFullscreen, localize('tooltip.fullscreen'), 'top');
     const isThirdPartyEmbedded = () => {
         try {
             return window.location.hostname !== window.parent.location.hostname;
@@ -74240,8 +79205,9 @@ const initUI = (global) => {
         if (viewUrl.pathname === '/s') {
             viewUrl.pathname = '/view';
         }
-        dom.supersplatBranding.href = viewUrl.toString();
-        dom.supersplatBranding.classList.remove('hidden');
+        dom.viewerBranding.href = viewUrl.toString();
+        dom.viewerBranding.classList.remove('hidden');
+        dom.viewerTitle.href = viewUrl.toString();
     }
 };
 
@@ -74262,7 +79228,7 @@ const depthClampWgsl = `
         output.position.z = -output.position.w;
     }
 `;
-const vec$2 = new Vec3();
+const vec$1 = new Vec3();
 /**
  * A script for creating interactive 3D annotations in a scene. Each annotation consists of:
  *
@@ -74617,13 +79583,13 @@ class Annotation extends Script {
         const position = this.entity.getPosition();
         const screenPos = Annotation.camera.camera.worldToScreen(position);
         const { viewMatrix } = Annotation.camera.camera;
-        viewMatrix.transformPoint(position, vec$2);
-        if (vec$2.z >= 0) {
+        viewMatrix.transformPoint(position, vec$1);
+        if (vec$1.z >= 0) {
             this._hideElements();
             return;
         }
         this._updatePositions(screenPos);
-        this._updateRotationAndScale(-vec$2.z);
+        this._updateRotationAndScale(-vec$1.z);
         // update material opacity and also directly on the uniform so we
         // can avoid a full material update
         this.materials[0].opacity = Annotation.opacity;
@@ -74781,7 +79747,9 @@ class Annotations {
         this.parentDom = parentDom;
         const { state } = global;
         const updateVisibility = () => {
-            const hidden = state.controlsHidden || (state.cameraMode === 'walk' && state.gamingControls);
+            const firstPersonGamingControls = ((state.cameraMode === 'walk' || state.cameraMode === 'fly') &&
+                state.gamingControls);
+            const hidden = state.controlsHidden || firstPersonGamingControls;
             parentDom.style.display = hidden ? 'none' : 'block';
             Annotation.opacity = hidden ? 0.0 : 1.0;
             if (this.annotations.length > 0) {
@@ -74953,6 +79921,161 @@ const createRotateTrack = (position, target, fov, keys = 12, duration = 20) => {
     };
 };
 
+/**
+ * Damping function to smooth out transitions.
+ *
+ * @param damping - Damping factor (0 < damping < 1).
+ * @param dt - Delta time in seconds.
+ * @returns - Damping factor adjusted for the delta time.
+ */
+const damp = (damping, dt) => 1 - Math.pow(damping, dt * 1000);
+/**
+ * Easing function for smooth transitions.
+ *
+ * @param x - Input value in the range [0, 1].
+ * @returns - Output value in the range [0, 1].
+ */
+const easeOut = (x) => (1 - (2 ** (-10 * x))) / (1 - (2 ** -10));
+/**
+ * Modulus function that handles negative values correctly.
+ *
+ * @param n - The number to be modulated.
+ * @param m - The modulus value.
+ * @returns - The result of n mod m, adjusted to be non-negative.
+ */
+const mod = (n, m) => ((n % m) + m) % m;
+const nearlyEquals = (a, b, epsilon = 1e-4) => {
+    return !a.some((v, i) => Math.abs(v - b[i]) >= epsilon);
+};
+const vecToAngles = (result, vec) => {
+    const radToDeg = 180 / Math.PI;
+    const horizLenSq = vec.x * vec.x + vec.z * vec.z;
+    result.x = Math.asin(Math.max(-1, Math.min(1, vec.y))) * radToDeg;
+    result.y = horizLenSq > 1e-8 ? Math.atan2(-vec.x, -vec.z) * radToDeg : 0;
+    result.z = 0;
+    return result;
+};
+
+/**
+ * Shared damping factor for controller smoothing (rotate / move / zoom) so
+ * orbit, fly, and walk feel the same. Used as `damp(damping, dt)` →
+ * `1 - damping^(dt*1000)`. Higher means smoother / more lag. Not used for
+ * physics-style velocity decay (e.g. walk's grounded/air velocity damping),
+ * which has different tuning needs.
+ */
+const DEFAULT_CONTROLLER_DAMPING = 0.95;
+const rotation$1 = new Quat();
+/**
+ * Apply a CameraFrame rotate delta to camera Euler angles.
+ *
+ * CameraFrame rotate uses [yaw, pitch, roll]-style input deltas, while camera
+ * angles are stored as [pitch, yaw, roll].
+ *
+ * @param angles - Camera Euler angles to mutate.
+ * @param rotate - Frame rotate delta.
+ * @param minPitch - Minimum pitch angle in degrees.
+ * @param maxPitch - Maximum pitch angle in degrees.
+ * @returns The mutated angles.
+ */
+const applyFrameRotation = (angles, rotate, minPitch = -90, maxPitch = 90) => {
+    angles.x -= rotate[1];
+    angles.y -= rotate[0];
+    angles.z = 0;
+    angles.x = math.clamp(angles.x, minPitch, maxPitch);
+    return angles;
+};
+/**
+ * Calculate camera-relative basis vectors from Euler angles.
+ *
+ * @param angles - Camera Euler angles in degrees.
+ * @param forward - Receives the forward vector.
+ * @param right - Receives the right vector.
+ * @param up - Receives the up vector.
+ */
+const setCameraBasis = (angles, forward, right, up) => {
+    rotation$1.setFromEulerAngles(angles);
+    rotation$1.transformVector(Vec3.FORWARD, forward);
+    rotation$1.transformVector(Vec3.RIGHT, right);
+    rotation$1.transformVector(Vec3.UP, up);
+};
+/**
+ * Calculate a camera forward vector from Euler angles.
+ *
+ * @param angles - Camera Euler angles in degrees.
+ * @param forward - Receives the forward vector.
+ */
+const setCameraForward = (angles, forward) => {
+    rotation$1.setFromEulerAngles(angles);
+    rotation$1.transformVector(Vec3.FORWARD, forward);
+};
+/**
+ * Calculate yaw-only movement basis vectors.
+ *
+ * @param yaw - Camera yaw angle in degrees.
+ * @param forward - Receives the horizontal forward vector.
+ * @param right - Receives the horizontal right vector.
+ */
+const setYawBasis = (yaw, forward, right) => {
+    rotation$1.setFromEulerAngles(0, yaw, 0);
+    rotation$1.transformVector(Vec3.FORWARD, forward);
+    rotation$1.transformVector(Vec3.RIGHT, right);
+};
+/**
+ * Build a world-space offset from local movement along camera basis vectors.
+ *
+ * @param out - Receives the world-space offset.
+ * @param x - Local right movement.
+ * @param y - Local up movement.
+ * @param z - Local forward movement.
+ * @param forward - Forward basis vector.
+ * @param right - Right basis vector.
+ * @param up - Up basis vector.
+ * @returns The mutated output vector.
+ */
+const setBasisOffset = (out, x, y, z, forward, right, up) => {
+    out.set(right.x * x + up.x * y + forward.x * z, right.y * x + up.y * y + forward.y * z, right.z * x + up.z * y + forward.z * z);
+    return out;
+};
+/**
+ * Lerp Euler angles toward a target using frame-rate-independent shortest-path
+ * interpolation. Yaw/roll on both `angles` and `target` are wrapped into
+ * `[0, 360)` so `lerpAngle`'s single-shift shortest-path stays valid after
+ * many full rotations (otherwise the camera takes the long way around). Pitch
+ * is left untouched since callers clamp it.
+ *
+ * @param angles - Current angles, mutated toward target.
+ * @param target - Target angles. Yaw/roll are wrapped in place to keep
+ * accumulated drift bounded across frames.
+ * @param damping - Damping factor in [0, 1]. Higher = smoother (1 = never moves).
+ * @param dt - Delta time in seconds.
+ * @returns The mutated angles.
+ */
+const dampAngles = (angles, target, damping, dt) => {
+    if (dt <= 0) {
+        return angles;
+    }
+    const t = damp(damping, dt);
+    angles.y = mod(angles.y, 360);
+    angles.z = mod(angles.z, 360);
+    target.y = mod(target.y, 360);
+    target.z = mod(target.z, 360);
+    angles.x = math.lerpAngle(angles.x, target.x, t);
+    angles.y = math.lerpAngle(angles.y, target.y, t);
+    angles.z = math.lerpAngle(angles.z, target.z, t);
+    return angles;
+};
+/**
+ * Discard any pending input deltas in the frame. `InputFrame.read()` zeros
+ * deltas as a side-effect of reading, so calling this prevents accumulated
+ * input from leaking into the next controller when a non-input-driven mode
+ * (e.g. animation) is active.
+ *
+ * @param frame - The camera frame whose deltas should be drained.
+ */
+const drainInputFrame = (frame) => {
+    frame.read();
+};
+
 class CubicSpline {
     // control times
     times;
@@ -75064,41 +80187,6 @@ class CubicSpline {
     }
 }
 
-/**
- * Damping function to smooth out transitions.
- *
- * @param damping - Damping factor (0 < damping < 1).
- * @param dt - Delta time in seconds.
- * @returns - Damping factor adjusted for the delta time.
- */
-const damp = (damping, dt) => 1 - Math.pow(damping, dt * 1000);
-/**
- * Easing function for smooth transitions.
- *
- * @param x - Input value in the range [0, 1].
- * @returns - Output value in the range [0, 1].
- */
-const easeOut = (x) => (1 - (2 ** (-10 * x))) / (1 - (2 ** -10));
-/**
- * Modulus function that handles negative values correctly.
- *
- * @param n - The number to be modulated.
- * @param m - The modulus value.
- * @returns - The result of n mod m, adjusted to be non-negative.
- */
-const mod = (n, m) => ((n % m) + m) % m;
-const nearlyEquals = (a, b, epsilon = 1e-4) => {
-    return !a.some((v, i) => Math.abs(v - b[i]) >= epsilon);
-};
-const vecToAngles = (result, vec) => {
-    const radToDeg = 180 / Math.PI;
-    const horizLenSq = vec.x * vec.x + vec.z * vec.z;
-    result.x = Math.asin(Math.max(-1, Math.min(1, vec.y))) * radToDeg;
-    result.y = horizLenSq > 1e-8 ? Math.atan2(-vec.x, -vec.z) * radToDeg : 0;
-    result.z = 0;
-    return result;
-};
-
 // track an animation cursor with support for repeat and ping-pong loop modes
 class AnimCursor {
     duration = 0;
@@ -75200,13 +80288,13 @@ class AnimController {
         this.animState.update(deltaTime);
         camera.look(this.animState.position, this.animState.target);
         camera.fov = this.animState.fov;
-        inputFrame.read();
+        drainInputFrame(inputFrame);
     }
     onExit(camera) {
     }
 }
 
-const rotation$1 = new Quat();
+const rotation = new Quat();
 const avec = new Vec3();
 const bvec = new Vec3();
 class Camera {
@@ -75241,63 +80329,725 @@ class Camera {
         vecToAngles(this.angles, dir);
     }
     calcFocusPoint(result) {
-        rotation$1.setFromEulerAngles(this.angles)
+        rotation.setFromEulerAngles(this.angles)
             .transformVector(Vec3.FORWARD, result)
             .mulScalar(this.distance)
             .add(this.position);
     }
 }
 
-/** Radius of the camera collision sphere (meters) */
-const CAMERA_RADIUS = 0.2;
-const p$1 = new Pose();
+/**
+ * Captures a controller's pose at its initial spawn so it can be restored
+ * later (e.g. via the "reset" UI gesture). Shared by fly and walk controllers
+ * which both implement `resetToSpawn`.
+ *
+ * Position / angles / distance are the basic camera-pose components. Callers
+ * with extra controller-specific state (e.g. walk's grounded flag) keep that
+ * alongside as a separate field.
+ */
+class SpawnState {
+    _position = new Vec3();
+    _angles = new Vec3();
+    _distance = 1;
+    _has = false;
+    /**
+     * True once `store` has been called at least once.
+     *
+     * @returns Whether a spawn pose has been captured.
+     */
+    get has() {
+        return this._has;
+    }
+    /**
+     * Capture the given pose as the spawn state.
+     *
+     * @param position - World-space position to remember.
+     * @param angles - Euler angles to remember.
+     * @param distance - Camera distance (orbit-style) to remember.
+     */
+    store(position, angles, distance) {
+        this._position.copy(position);
+        this._angles.copy(angles);
+        this._distance = distance;
+        this._has = true;
+    }
+    /**
+     * Forget any previously-stored spawn pose so a subsequent `has` check
+     * reports false. Used by controllers that scope spawn to a single mode
+     * entry (e.g. walk).
+     */
+    clear() {
+        this._has = false;
+    }
+    /**
+     * Copy the captured pose into the supplied targets. Caller must check
+     * `has` first; calling `restore` before `store` returns the field
+     * defaults (position and angles zeroed, distance `1`).
+     *
+     * @param position - Mutated with the stored world position.
+     * @param angles - Mutated with the stored Euler angles.
+     * @returns The stored camera distance.
+     */
+    restore(position, angles) {
+        position.copy(this._position);
+        angles.copy(this._angles);
+        return this._distance;
+    }
+}
+
+/** Small clearance that keeps the sphere from resting exactly on a collision surface */
+const COLLISION_SKIN = 1e-3;
+/** Maximum surface planes to slide along in a single frame */
+const MAX_SLIDE_ITERATIONS = 3;
+const MIN_MOVE_SQ = 1e-10;
+const INV_SQRT2 = 1 / Math.sqrt(2);
+const SWEEP_RAY_OFFSETS = [
+    [0, 0, true],
+    [1, 0, false],
+    [-1, 0, false],
+    [0, 1, false],
+    [0, -1, false],
+    [INV_SQRT2, INV_SQRT2, false],
+    [-INV_SQRT2, INV_SQRT2, false],
+    [-INV_SQRT2, -INV_SQRT2, false],
+    [INV_SQRT2, -INV_SQRT2, false]
+];
+const v$1 = new Vec3();
+const remainingMove = new Vec3();
+const collisionPush = new Vec3();
+const sweepDir = new Vec3();
+const sweepNormal = new Vec3();
+const sweepTangent = new Vec3();
+const sweepBitangent = new Vec3();
+const sweepOrigin = new Vec3();
+const worldUp = new Vec3(0, 1, 0);
+const worldRight = new Vec3(1, 0, 0);
 /** Pre-allocated push-out vector for sphere collision */
 const pushOut = { x: 0, y: 0, z: 0 };
-class FlyController {
-    controller;
-    fov = 90;
-    /** Optional collision for sphere collision with sliding */
+const sweepHit = {
+    x: 0,
+    y: 0,
+    z: 0,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    travel: 0
+};
+class SphereMover {
     collision = null;
-    constructor() {
-        this.controller = new FlyController$1();
-        this.controller.pitchRange = new Vec2(-90, 90);
-        this.controller.rotateDamping = 0.97;
-        this.controller.moveDamping = 0.97;
+    radius;
+    _lastClearPosition = new Vec3();
+    _hasLastClearPosition = false;
+    constructor(radius) {
+        this.radius = radius;
     }
-    onEnter(camera) {
-        p$1.position.copy(camera.position);
-        p$1.angles.copy(camera.angles);
-        p$1.distance = camera.distance;
-        this.controller.attach(p$1, false);
+    reset(position) {
+        this._setLastClearPosition(position);
     }
-    update(deltaTime, inputFrame, camera) {
-        const pose = this.controller.update(inputFrame, deltaTime);
-        camera.angles.copy(pose.angles);
-        camera.distance = pose.distance;
-        if (this.collision) {
-            // Resolve collision on _targetPose first. The engine's update() already
-            // applied input to _targetPose and lerped _pose toward it. By correcting
-            // _targetPose now, we ensure next frame's lerp interpolates toward a safe
-            // position, preventing the camera from overshooting into the wall.
-            const target = this.controller._targetPose;
-            if (this.collision.querySphere(target.position.x, target.position.y, target.position.z, CAMERA_RADIUS, pushOut)) {
-                target.position.x += pushOut.x;
-                target.position.y += pushOut.y;
-                target.position.z += pushOut.z;
+    move(position, move) {
+        if (!this.collision) {
+            position.add(move);
+            this._setLastClearPosition(position);
+            return;
+        }
+        remainingMove.copy(move);
+        if (this._isMoveComplete(remainingMove)) {
+            this.resolve(position);
+            return;
+        }
+        for (let i = 0; i < MAX_SLIDE_ITERATIONS; i++) {
+            if (this._isMoveComplete(remainingMove)) {
+                break;
             }
-            if (this.collision.querySphere(pose.position.x, pose.position.y, pose.position.z, CAMERA_RADIUS, pushOut)) {
-                pose.position.x += pushOut.x;
-                pose.position.y += pushOut.y;
-                pose.position.z += pushOut.z;
+            if (!this._moveAndSlide(position, remainingMove)) {
+                break;
             }
         }
-        camera.position.copy(pose.position);
+    }
+    resolve(position) {
+        if (!this.collision) {
+            this._setLastClearPosition(position);
+            return;
+        }
+        this._resolveSphere(position, collisionPush);
+        if (!this._isSphereClear(position) && this._hasLastClearPosition) {
+            position.copy(this._lastClearPosition);
+        }
+        if (this._isSphereClear(position)) {
+            this._setLastClearPosition(position);
+        }
+    }
+    _moveAndSlide(position, move) {
+        const moveSq = move.x * move.x + move.y * move.y + move.z * move.z;
+        const distance = Math.sqrt(moveSq);
+        sweepDir.copy(move).mulScalar(1 / distance);
+        if (!this._querySweep(position, sweepDir, distance, sweepHit)) {
+            position.add(move);
+            this.resolve(position);
+            return false;
+        }
+        position.add(v$1.copy(sweepDir).mulScalar(sweepHit.travel));
+        this.resolve(position);
+        sweepNormal.set(sweepHit.nx, sweepHit.ny, sweepHit.nz);
+        move.add(v$1.copy(sweepDir).mulScalar(-sweepHit.travel));
+        this._clipMove(move, sweepNormal);
+        return true;
+    }
+    _querySweep(position, dir, distance, out) {
+        if (Math.abs(dir.y) < 0.99) {
+            sweepTangent.cross(dir, worldUp).normalize();
+        }
+        else {
+            sweepTangent.cross(dir, worldRight).normalize();
+        }
+        sweepBitangent.cross(dir, sweepTangent).normalize();
+        let found = false;
+        let bestTravel = Infinity;
+        for (let i = 0; i < SWEEP_RAY_OFFSETS.length; i++) {
+            const [tx, ty, centerRay] = SWEEP_RAY_OFFSETS[i];
+            const radiusOffset = centerRay ? 0 : this.radius;
+            const rayExtension = centerRay ? this.radius : 0;
+            sweepOrigin.copy(position);
+            if (!centerRay) {
+                sweepOrigin.add(v$1.copy(sweepTangent).mulScalar(tx * radiusOffset));
+                sweepOrigin.add(v$1.copy(sweepBitangent).mulScalar(ty * radiusOffset));
+            }
+            const hit = this.collision.queryRay(sweepOrigin.x, sweepOrigin.y, sweepOrigin.z, dir.x, dir.y, dir.z, distance + rayExtension + COLLISION_SKIN);
+            if (!hit) {
+                continue;
+            }
+            const hx = hit.x - sweepOrigin.x;
+            const hy = hit.y - sweepOrigin.y;
+            const hz = hit.z - sweepOrigin.z;
+            const hitDistance = Math.max(0, hx * dir.x + hy * dir.y + hz * dir.z);
+            const clearance = centerRay ? this.radius : 0;
+            const travel = math.clamp(hitDistance - clearance - COLLISION_SKIN, 0, distance);
+            if (travel >= bestTravel) {
+                continue;
+            }
+            const surfaceNormal = this.collision.querySurfaceNormal(hit.x, hit.y, hit.z, dir.x, dir.y, dir.z);
+            found = true;
+            bestTravel = travel;
+            out.x = hit.x;
+            out.y = hit.y;
+            out.z = hit.z;
+            out.nx = surfaceNormal.nx;
+            out.ny = surfaceNormal.ny;
+            out.nz = surfaceNormal.nz;
+            out.travel = travel;
+        }
+        return found;
+    }
+    _resolveSphere(position, push) {
+        // `querySphere` is already corner-aware (resolveIterative inside the
+        // collider iterates up to 4 passes with constraint-normal projection),
+        // so a single call here is enough.
+        if (!this.collision.querySphere(position.x, position.y, position.z, this.radius, pushOut)) {
+            push.set(0, 0, 0);
+            return false;
+        }
+        position.x += pushOut.x;
+        position.y += pushOut.y;
+        position.z += pushOut.z;
+        push.x = pushOut.x;
+        push.y = pushOut.y;
+        push.z = pushOut.z;
+        return true;
+    }
+    _clipMove(move, push) {
+        const normalSq = push.x * push.x + push.y * push.y + push.z * push.z;
+        if (normalSq <= MIN_MOVE_SQ) {
+            return;
+        }
+        const invPushLen = 1 / Math.sqrt(normalSq);
+        const nx = push.x * invPushLen;
+        const ny = push.y * invPushLen;
+        const nz = push.z * invPushLen;
+        const dot = move.x * nx + move.y * ny + move.z * nz;
+        if (dot < 0) {
+            move.x -= dot * nx;
+            move.y -= dot * ny;
+            move.z -= dot * nz;
+        }
+    }
+    _isMoveComplete(move) {
+        return move.x * move.x + move.y * move.y + move.z * move.z <= MIN_MOVE_SQ;
+    }
+    _isSphereClear(position) {
+        return !this.collision.querySphere(position.x, position.y, position.z, this.radius, pushOut);
+    }
+    _setLastClearPosition(position) {
+        this._lastClearPosition.copy(position);
+        this._hasLastClearPosition = !this.collision || this._isSphereClear(position);
+    }
+}
+
+/** Maximum Euclidean distance (metres) from the spawn origin to search for a valid placement. */
+const SEARCH_RADIUS = 5;
+const SEARCH_RADIUS_SQ = SEARCH_RADIUS * SEARCH_RADIUS;
+/** Ray budget when probing for ground/ceiling under or above a candidate column. */
+const RAY_MAX_DIST = 1000;
+// Scratch values reused across calls — these helpers run only at spawn time
+// so the lack of re-entrancy is fine.
+const scratchPush = { x: 0, y: 0, z: 0 };
+/**
+ * Find the closest sphere placement to (ox, oy, oz) where a sphere of `radius`
+ * fits clear of geometry. Output is the sphere centre. Used for fly-camera
+ * spawn — fly cameras have no ground constraint.
+ *
+ * Lattice search across voxel-spaced offsets from the origin (step =
+ * `collision.voxelResolution`), ordered by Chebyshev shell with Euclidean
+ * tie-break within a shell. Search bounded by `SEARCH_RADIUS`.
+ *
+ * @param collision - Active collision implementation.
+ * @param ox - Origin X (world space).
+ * @param oy - Origin Y (world space).
+ * @param oz - Origin Z (world space).
+ * @param radius - Sphere radius.
+ * @param out - Receives the sphere centre on success.
+ * @returns True if a valid placement was found.
+ */
+const findSphereSpawn = (collision, ox, oy, oz, radius, out) => {
+    const step = collision.voxelResolution;
+    const maxCells = Math.ceil(SEARCH_RADIUS / step);
+    let bestDistSq = Infinity;
+    let found = false;
+    for (let r = 0; r <= maxCells; r++) {
+        const shellMinDistSq = (r * step) * (r * step);
+        if (shellMinDistSq >= bestDistSq)
+            break;
+        for (let dy = -r; dy <= r; dy++) {
+            const absDy = dy < 0 ? -dy : dy;
+            for (let dz = -r; dz <= r; dz++) {
+                const absDz = dz < 0 ? -dz : dz;
+                for (let dx = -r; dx <= r; dx++) {
+                    const absDx = dx < 0 ? -dx : dx;
+                    // Only cells on the Chebyshev shell of radius r.
+                    if (absDx < r && absDy < r && absDz < r)
+                        continue;
+                    const distSq = (dx * dx + dy * dy + dz * dz) * step * step;
+                    if (distSq >= bestDistSq || distSq > SEARCH_RADIUS_SQ)
+                        continue;
+                    const cx = ox + dx * step;
+                    const cy = oy + dy * step;
+                    const cz = oz + dz * step;
+                    if (collision.querySphere(cx, cy, cz, radius, scratchPush))
+                        continue;
+                    bestDistSq = distSq;
+                    out.x = cx;
+                    out.y = cy;
+                    out.z = cz;
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+};
+/**
+ * Find the closest standable cylinder placement to (ox, oy, oz). Output is the
+ * floor world position the cylinder rests on (highest geometry hit across the
+ * footprint). Used for walk-camera spawn.
+ *
+ * The algorithm:
+ *
+ * 1. Lattice search for the closest free voxel `C` (per `isFreeAt`) that has
+ *    geometry somewhere below — i.e. a downward ray from `C` hits.
+ * 2. At `(C.x, C.z)`, fan rays up and down from `C.y` through every cell
+ *    (step = `collision.voxelResolution`) within the xz footprint disc.
+ *    Compute, across columns:
+ *      - `floor = max(yDown_i)`         (highest ground in the footprint)
+ *      - `ceiling = min(yUp_i)`         (lowest obstruction overhead, or ∞)
+ *    Every column must have a `yDown` hit; otherwise the cylinder is partly
+ *    unsupported and the candidate is discarded.
+ * 3. The cylinder fits iff `floor + halfHeight ≤ ceiling - halfHeight`,
+ *    i.e. enough vertical clearance for the full cylinder above the floor.
+ *    The "resting on ground" placement has centre at `floor + halfHeight`.
+ *
+ * Cylinder math (flat ends, no hemispheres) intentionally matches the carve,
+ * which used a separable XYZ dilation.
+ *
+ * @param collision - Active collision implementation.
+ * @param ox - Origin X (world space).
+ * @param oy - Origin Y (world space).
+ * @param oz - Origin Z (world space).
+ * @param halfHeight - Cylinder half-height (full height = 2 × halfHeight).
+ * @param radius - Cylinder radius.
+ * @param out - Receives the floor position the cylinder rests on.
+ * @returns True if a valid placement was found.
+ */
+const findCylinderSpawn = (collision, ox, oy, oz, halfHeight, radius, out) => {
+    const step = collision.voxelResolution;
+    const maxCells = Math.ceil(SEARCH_RADIUS / step);
+    // Round up so float division (e.g. 0.2 / 0.05) can't accidentally drop
+    // the outer ring of footprint cells; the Euclidean check below trims any
+    // overshoot back to the true radius.
+    const footCells = Math.ceil(radius / step);
+    const radiusSq = radius * radius;
+    let bestDistSq = Infinity;
+    let found = false;
+    for (let r = 0; r <= maxCells; r++) {
+        const shellMinDistSq = (r * step) * (r * step);
+        if (shellMinDistSq >= bestDistSq)
+            break;
+        for (let dy = -r; dy <= r; dy++) {
+            const absDy = dy < 0 ? -dy : dy;
+            for (let dz = -r; dz <= r; dz++) {
+                const absDz = dz < 0 ? -dz : dz;
+                for (let dx = -r; dx <= r; dx++) {
+                    const absDx = dx < 0 ? -dx : dx;
+                    if (absDx < r && absDy < r && absDz < r)
+                        continue;
+                    const distSq = (dx * dx + dy * dy + dz * dz) * step * step;
+                    if (distSq >= bestDistSq || distSq > SEARCH_RADIUS_SQ)
+                        continue;
+                    const cx = ox + dx * step;
+                    const cy = oy + dy * step;
+                    const cz = oz + dz * step;
+                    // Stage 1: cheap filter — only consider free voxels.
+                    // The footprint loop below will reject candidates whose
+                    // center column has no ground support, so no separate
+                    // down-ray probe is needed here.
+                    if (!collision.isFreeAt(cx, cy, cz))
+                        continue;
+                    // Stage 2/3: fan rays through the xz footprint.
+                    let floor = -Infinity;
+                    let ceiling = Infinity;
+                    let supported = true;
+                    for (let i = -footCells; i <= footCells && supported; i++) {
+                        const fxOff = i * step;
+                        const fxOffSq = fxOff * fxOff;
+                        for (let j = -footCells; j <= footCells; j++) {
+                            const fzOff = j * step;
+                            if (fxOffSq + fzOff * fzOff > radiusSq)
+                                continue;
+                            const fx = cx + fxOff;
+                            const fz = cz + fzOff;
+                            const down = collision.queryRay(fx, cy, fz, 0, -1, 0, RAY_MAX_DIST);
+                            if (!down) {
+                                supported = false;
+                                break;
+                            }
+                            if (down.y > floor)
+                                floor = down.y;
+                            const up = collision.queryRay(fx, cy, fz, 0, 1, 0, RAY_MAX_DIST);
+                            if (up && up.y < ceiling)
+                                ceiling = up.y;
+                        }
+                    }
+                    if (!supported)
+                        continue;
+                    // Cylinder vertical extent = 2 × halfHeight. Need that
+                    // much room between floor and ceiling.
+                    if (floor + 2 * halfHeight > ceiling)
+                        continue;
+                    bestDistSq = distSq;
+                    out.x = cx;
+                    out.y = floor;
+                    out.z = cz;
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+};
+
+/** Radius of the camera collision sphere (meters) */
+const CAMERA_RADIUS = 0.2;
+const forward$2 = new Vec3();
+const right$2 = new Vec3();
+const up$1 = new Vec3();
+const offset$1 = new Vec3();
+const spawnProbe$1 = new Vec3();
+class FlyController {
+    fov = 90;
+    rotateDamping = DEFAULT_CONTROLLER_DAMPING;
+    _position = new Vec3();
+    _angles = new Vec3();
+    _targetAngles = new Vec3();
+    _distance = 1;
+    _spawn = new SpawnState();
+    _mover = new SphereMover(CAMERA_RADIUS);
+    /** Optional collision for sphere collision with sliding */
+    set collision(value) {
+        this._mover.collision = value;
+        this._mover.reset(this._position);
+    }
+    get collision() {
+        return this._mover.collision;
+    }
+    onEnter(camera) {
+        this.goto(camera);
+        if (this.collision &&
+            findSphereSpawn(this.collision, this._position.x, this._position.y, this._position.z, CAMERA_RADIUS, spawnProbe$1)) {
+            this._position.copy(spawnProbe$1);
+            this._mover.reset(this._position);
+        }
+        this._storeSpawn();
+    }
+    update(deltaTime, inputFrame, camera) {
+        const { move, rotate } = inputFrame.read();
+        applyFrameRotation(this._targetAngles, rotate);
+        dampAngles(this._angles, this._targetAngles, this.rotateDamping, deltaTime);
+        this._step(move);
+        camera.position.copy(this._position);
+        camera.angles.set(this._angles.x, this._angles.y, 0);
+        camera.distance = this._distance;
         camera.fov = this.fov;
     }
-    onExit(camera) {
+    onExit(_camera) {
     }
-    goto(pose) {
-        this.controller.attach(pose, true);
+    goto(camera) {
+        this._position.copy(camera.position);
+        this._angles.set(camera.angles.x, camera.angles.y, 0);
+        this._targetAngles.copy(this._angles);
+        this._distance = camera.distance;
+        this._mover.reset(this._position);
+    }
+    resetToSpawn(camera) {
+        if (!this._spawn.has) {
+            return false;
+        }
+        this._distance = this._spawn.restore(this._position, this._angles);
+        this._targetAngles.copy(this._angles);
+        this._mover.reset(this._position);
+        camera.position.copy(this._position);
+        camera.angles.copy(this._angles);
+        camera.distance = this._distance;
+        camera.fov = this.fov;
+        return true;
+    }
+    _storeSpawn() {
+        this._spawn.store(this._position, this._angles, this._distance);
+    }
+    _step(move) {
+        setCameraBasis(this._angles, forward$2, right$2, up$1);
+        setBasisOffset(offset$1, move[0], move[1], move[2], forward$2, right$2, up$1);
+        this._mover.move(this._position, offset$1);
+    }
+}
+
+const RAD_TO_DEG = 180 / Math.PI;
+const shortestAngle = (angle) => ((angle % 360) + 540) % 360 - 180;
+const smoothstep = (edge0, edge1, value) => {
+    const t = math.clamp((value - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+};
+const approach = (value, target, maxDelta) => {
+    if (value < target) {
+        return Math.min(target, value + maxDelta);
+    }
+    return Math.max(target, value - maxDelta);
+};
+const smoothTurnRate = (currentRate, angleDiff, maxTurnRate, turnGain, dt) => {
+    if (dt <= 0) {
+        return currentRate;
+    }
+    const desiredRate = math.clamp(angleDiff * turnGain, -maxTurnRate, maxTurnRate);
+    const smoothing = 1 - Math.exp(-4 * turnGain * dt);
+    return currentRate + (desiredRate - currentRate) * smoothing;
+};
+const clampTurnStep = (rate, remaining, dt) => {
+    const step = rate * dt;
+    if (Math.abs(remaining) < 1e-4) {
+        return 0;
+    }
+    return Math.sign(step) === Math.sign(remaining) && Math.abs(step) > Math.abs(remaining) ?
+        remaining :
+        step;
+};
+const getYawToTarget = (dx, dz) => Math.atan2(-dx, -dz) * RAD_TO_DEG;
+const getYawDiffToTarget = (dx, dz, yaw) => {
+    return shortestAngle(getYawToTarget(dx, dz) - yaw);
+};
+const getPitchToDirection = (dirY) => {
+    return Math.asin(math.clamp(dirY, -1, 1)) * RAD_TO_DEG;
+};
+class ProgressTracker {
+    _blockedTime = 0;
+    _prevDist = Infinity;
+    reset() {
+        this._blockedTime = 0;
+        this._prevDist = Infinity;
+    }
+    update(distance, dt, blockedSpeed, blockedDuration, active = true) {
+        if (active && this._prevDist !== Infinity && dt > 0) {
+            const speed = (this._prevDist - distance) / dt;
+            if (speed < blockedSpeed) {
+                this._blockedTime += dt;
+                if (this._blockedTime >= blockedDuration) {
+                    this._prevDist = distance;
+                    return true;
+                }
+            }
+            else {
+                this._blockedTime = 0;
+            }
+        }
+        this._prevDist = distance;
+        return false;
+    }
+}
+
+const DEG_TO_RAD = Math.PI / 180;
+/** Target-space radius to keep visible at the stopping distance */
+const STOP_VIEW_RADIUS = 0.75;
+/** Minimum standoff from the target */
+const MIN_STOP_DIST = 0.75;
+/** Maximum standoff from the target */
+const MAX_STOP_DIST = 4.0;
+/** Distance from the standoff point below which arrival can complete */
+const ARRIVAL_EPSILON = 0.03;
+/** Forward speed below which arrival can complete */
+const ARRIVAL_SPEED = 0.05;
+/** Converts remaining standoff distance to final approach speed */
+const ARRIVAL_RATE = 1.75;
+/** Minimum progress speed (m/s) to not count as blocked */
+const BLOCKED_SPEED$1 = 0.25;
+/** Seconds of continuous low-progress before stopping the flight */
+const BLOCKED_DURATION$1 = 0.5;
+const toTarget = new Vec3();
+const forward$1 = new Vec3();
+const postTurnAngles = new Vec3();
+const getStopDistance = (fov) => {
+    const halfFov = math.clamp(fov, 15, 120) * DEG_TO_RAD * 0.5;
+    return math.clamp(STOP_VIEW_RADIUS / Math.tan(halfFov), MIN_STOP_DIST, MAX_STOP_DIST);
+};
+/**
+ * Generates synthetic move/rotate input to auto-fly toward a target position.
+ */
+class FlySource {
+    /**
+     * Forward input scale (matches InputController.moveSpeed).
+     */
+    flySpeed = 4;
+    /**
+     * Maximum pitch/yaw turn rate in degrees per second.
+     */
+    maxTurnRate = 180;
+    /**
+     * Proportional gain mapping angular error (degrees) to desired turn rate.
+     */
+    turnGain = 4;
+    /**
+     * Maximum forward acceleration in meters per second squared.
+     */
+    moveAcceleration = 6;
+    /**
+     * Maximum forward braking in meters per second squared.
+     */
+    moveDeceleration = 8;
+    /**
+     * Callback fired when an auto-flight completes or is cancelled.
+     */
+    onComplete = null;
+    _target = null;
+    _yawRate = 0;
+    _pitchRate = 0;
+    _speed = 0;
+    _progress = new ProgressTracker();
+    _speedMul = 1;
+    get isActive() {
+        return this._target !== null;
+    }
+    /**
+     * Begin auto-flying toward a world-space target position.
+     *
+     * @param target - The destination.
+     * @param speedMul - Forward-speed multiplier (mirrors gaming-controls
+     * shift/ctrl: 4 for boost, 0.25 for slow). Defaults to 1.
+     */
+    navigateTo(target, speedMul = 1) {
+        const wasFlying = this._target !== null;
+        if (!this._target) {
+            this._target = new Vec3();
+        }
+        this._target.copy(target);
+        this._speedMul = speedMul;
+        if (!wasFlying) {
+            this._yawRate = 0;
+            this._pitchRate = 0;
+            this._speed = 0;
+        }
+        this._progress.reset();
+    }
+    /**
+     * Cancel any active auto-flight.
+     */
+    cancel() {
+        if (this._target) {
+            this._target = null;
+            this._yawRate = 0;
+            this._pitchRate = 0;
+            this._speed = 0;
+            this._progress.reset();
+            this.onComplete?.();
+        }
+    }
+    /**
+     * Compute fly deltas and append them to the frame. Must be called before
+     * the camera controller reads the frame.
+     *
+     * @param dt - Frame delta time in seconds.
+     * @param camera - The current camera state (read-only).
+     * @param frame - The shared CameraFrame to append deltas to.
+     */
+    update(dt, camera, frame) {
+        if (!this._target)
+            return;
+        const target = this._target;
+        const cameraPosition = camera.position;
+        const cameraAngles = camera.angles;
+        toTarget.sub2(target, cameraPosition);
+        const dist = toTarget.length();
+        const stopDistance = getStopDistance(camera.fov);
+        const remainingDist = dist - stopDistance;
+        const activeRemainingDist = Math.max(0, remainingDist);
+        if (activeRemainingDist <= ARRIVAL_EPSILON && this._speed <= ARRIVAL_SPEED) {
+            this.cancel();
+            return;
+        }
+        if (dt <= 0) {
+            return;
+        }
+        const invDist = 1 / dist;
+        const dirX = toTarget.x * invDist;
+        const dirY = toTarget.y * invDist;
+        const dirZ = toTarget.z * invDist;
+        const yawDiff = getYawDiffToTarget(toTarget.x, toTarget.z, cameraAngles.y);
+        const pitchDiff = getPitchToDirection(dirY) - cameraAngles.x;
+        this._yawRate = smoothTurnRate(this._yawRate, yawDiff, this.maxTurnRate, this.turnGain, dt);
+        this._pitchRate = smoothTurnRate(this._pitchRate, pitchDiff, this.maxTurnRate, this.turnGain, dt);
+        const yawStep = clampTurnStep(this._yawRate, yawDiff, dt);
+        const pitchStep = clampTurnStep(this._pitchRate, pitchDiff, dt);
+        this._yawRate = yawStep / dt;
+        this._pitchRate = pitchStep / dt;
+        // FlyController applies: _angles += [-rotateY, -rotateX, 0]
+        frame.deltas.rotate.append([-yawStep, -pitchStep, 0]);
+        postTurnAngles.set(cameraAngles.x + pitchStep, cameraAngles.y + yawStep, 0);
+        setCameraForward(postTurnAngles, forward$1);
+        const alignment = math.clamp(forward$1.x * dirX + forward$1.y * dirY + forward$1.z * dirZ, 0, 1);
+        const alignmentScale = smoothstep(0.05, 0.95, alignment);
+        const brakeSpeed = Math.sqrt(2 * this.moveDeceleration * activeRemainingDist);
+        const arrivalSpeed = activeRemainingDist * ARRIVAL_RATE;
+        const maxSpeed = Math.min(this.flySpeed * this._speedMul, brakeSpeed, arrivalSpeed);
+        if (maxSpeed > this._speed) {
+            this._speed = approach(this._speed, maxSpeed, this.moveAcceleration * alignmentScale * dt);
+        }
+        else {
+            this._speed = approach(this._speed, maxSpeed, this.moveDeceleration * dt);
+        }
+        const arrivalMove = activeRemainingDist * (1 - Math.exp(-ARRIVAL_RATE * dt));
+        const moveDist = Math.min(this._speed * dt, arrivalMove);
+        if (moveDist > 0) {
+            frame.deltas.move.append([0, 0, moveDist]);
+        }
+        // Only treat low progress as blocked once the camera is substantially
+        // facing the target; otherwise a large turn-in-place would cancel early.
+        if (this._progress.update(dist, dt, BLOCKED_SPEED$1, BLOCKED_DURATION$1, alignment > 0.5 && this._speed > BLOCKED_SPEED$1)) {
+            this.cancel();
+        }
     }
 }
 
@@ -75309,15 +81059,12 @@ class OrbitController {
         this.controller = new OrbitController$1();
         this.controller.zoomRange = new Vec2(0.01, Infinity);
         this.controller.pitchRange = new Vec2(-90, 90);
-        this.controller.rotateDamping = 0.97;
-        this.controller.moveDamping = 0.97;
-        this.controller.zoomDamping = 0.97;
+        this.controller.rotateDamping = DEFAULT_CONTROLLER_DAMPING;
+        this.controller.moveDamping = DEFAULT_CONTROLLER_DAMPING;
+        this.controller.zoomDamping = DEFAULT_CONTROLLER_DAMPING;
     }
     onEnter(camera) {
-        p.position.copy(camera.position);
-        p.angles.copy(camera.angles);
-        p.distance = camera.distance;
-        this.controller.attach(p, false);
+        this._attach(camera);
     }
     update(deltaTime, inputFrame, camera) {
         const pose = this.controller.update(inputFrame, deltaTime);
@@ -75326,13 +81073,16 @@ class OrbitController {
         camera.distance = pose.distance;
         camera.fov = this.fov;
     }
-    onExit(camera) {
+    onExit(_camera) {
     }
     goto(camera) {
+        this.fov = camera.fov;
+        this._attach(camera);
+    }
+    _attach(camera) {
         p.position.copy(camera.position);
         p.angles.copy(camera.angles);
-        p.distance = camera.distance;
-        this.fov = camera.fov;
+        p.distance = Math.max(camera.distance, this.controller.zoomRange.x);
         this.controller.attach(p, false);
     }
 }
@@ -75347,13 +81097,13 @@ const forward = new Vec3();
 const right$1 = new Vec3();
 const moveStep = [0, 0, 0];
 const offset = new Vec3();
-const rotation = new Quat();
+const spawnProbe = new Vec3();
 /**
- * First-person camera controller with spring-damper suspension over voxel terrain.
+ * First-person camera controller with spring-damper suspension over collision terrain.
  *
  * Movement is constrained to the horizontal plane (XZ) relative to the camera yaw.
  * Vertical positioning uses a spring-damper system that hovers the capsule above the
- * voxel surface, filtering out terrain noise for smooth camera motion. Capsule
+ * collision surface, filtering out terrain noise for smooth camera motion. Capsule
  * collision handles walls and obstacles. When airborne, normal gravity applies.
  */
 class WalkController {
@@ -75394,13 +81144,9 @@ class WalkController {
      */
     moveAirSpeed = 1;
     /**
-     * Movement damping factor (0 = no damping, 1 = full damping)
-     */
-    moveDamping = 0.97;
-    /**
      * Rotation damping factor (0 = no damping, 1 = full damping)
      */
-    rotateDamping = 0.97;
+    rotateDamping = DEFAULT_CONTROLLER_DAMPING;
     /**
      * Velocity damping factor when grounded (0 = no damping, 1 = full damping)
      */
@@ -75411,7 +81157,7 @@ class WalkController {
     velocityDampingAir = 0.998;
     /**
      * Target clearance from capsule bottom to ground surface in meters.
-     * The capsule hovers this far above terrain to avoid bouncing on noisy voxels.
+     * The capsule hovers this far above terrain to avoid bouncing on noisy surfaces.
      */
     hoverHeight = 0.2;
     /**
@@ -75430,6 +81176,10 @@ class WalkController {
     _position = new Vec3();
     _prevPosition = new Vec3();
     _angles = new Vec3();
+    _targetAngles = new Vec3();
+    _distance = 1;
+    _spawn = new SpawnState();
+    _spawnGrounded = false;
     _velocity = new Vec3();
     _pendingMove = [0, 0, 0];
     _accumulator = 0;
@@ -75439,22 +81189,32 @@ class WalkController {
     onEnter(camera) {
         this.goto(camera);
         if (this.collision) {
-            this._resolveSpawnCollision();
-            this._prevPosition.copy(this._position);
-            const groundY = this._probeGround(this._position);
-            if (groundY !== null) {
+            // Spawn is scoped to this walk-mode entry; reset so a stale spawn
+            // from a previous entry can't be restored if this entry fails.
+            this._spawn.clear();
+            // Treat the walk capsule as a tight-superset cylinder for spawn.
+            // The carve was produced with a separable XYZ dilation (flat ends,
+            // no hemispheres), so cylinder math matches the data exactly.
+            // Include `hoverHeight` in the height so the ceiling-clearance
+            // check accounts for the placed capsule's full vertical envelope:
+            // foot sits at `floor + hoverHeight`, head at `floor + hoverHeight
+            // + capsuleHeight`.
+            if (findCylinderSpawn(this.collision, camera.position.x, camera.position.y, camera.position.z, (this.capsuleHeight + this.hoverHeight) * 0.5, this.capsuleRadius, spawnProbe)) {
+                // spawnProbe is the floor world position the cylinder rests
+                // on. Eye sits hoverHeight + eyeHeight above the floor.
+                this._position.set(spawnProbe.x, spawnProbe.y + this.hoverHeight + this.eyeHeight, spawnProbe.z);
                 this._grounded = true;
                 this._velocity.y = 0;
-                this._position.y = groundY + this.hoverHeight + this.eyeHeight;
-                this._prevPosition.copy(this._position);
+                this._storeSpawn();
             }
+            this._prevPosition.copy(this._position);
         }
     }
     update(deltaTime, inputFrame, camera) {
         const { move, rotate } = inputFrame.read();
         // apply rotation at display rate for responsive mouse look
-        this._angles.add(v.set(-rotate[1], -rotate[0], 0));
-        this._angles.x = math.clamp(this._angles.x, -90, 90);
+        applyFrameRotation(this._targetAngles, rotate);
+        dampAngles(this._angles, this._targetAngles, this.rotateDamping, deltaTime);
         // accumulate movement input so frames without a physics step don't lose input
         this._pendingMove[0] += move[0];
         this._pendingMove[1] = this._pendingMove[1] || move[1];
@@ -75478,6 +81238,7 @@ class WalkController {
         const alpha = this._accumulator / FIXED_DT;
         camera.position.lerp(this._prevPosition, this._position, alpha);
         camera.angles.set(this._angles.x, this._angles.y, 0);
+        camera.distance = this._distance;
         camera.fov = this.fov;
     }
     _step(dt, move) {
@@ -75520,12 +81281,8 @@ class WalkController {
             this._grounded = false;
         }
         // move
-        rotation.setFromEulerAngles(0, this._angles.y, 0);
-        rotation.transformVector(Vec3.FORWARD, forward);
-        rotation.transformVector(Vec3.RIGHT, right$1);
-        offset.set(0, 0, 0);
-        offset.add(forward.mulScalar(move[2]));
-        offset.add(right$1.mulScalar(move[0]));
+        setYawBasis(this._angles.y, forward, right$1);
+        setBasisOffset(offset, move[0], 0, move[2], forward, right$1, Vec3.UP);
         this._velocity.add(offset.mulScalar(this._grounded ? this.moveGroundSpeed : this.moveAirSpeed));
         const dampFactor = this._grounded ? this.velocityDampingGround : this.velocityDampingAir;
         const alpha = damp(dampFactor, dt);
@@ -75549,36 +81306,50 @@ class WalkController {
         this._prevPosition.copy(this._position);
         // angles (clamp pitch to avoid gimbal lock)
         this._angles.set(camera.angles.x, camera.angles.y, 0);
+        this._targetAngles.copy(this._angles);
+        this._distance = camera.distance;
         // reset velocity and state
+        this._resetMotion();
+    }
+    /**
+     * Reset the controller to the spawn pose captured on the last walk-mode entry.
+     *
+     * @param camera - Camera state to update with the spawn pose.
+     * @returns True if a spawn pose was available.
+     */
+    resetToSpawn(camera) {
+        if (!this._spawn.has) {
+            return false;
+        }
+        this._distance = this._spawn.restore(this._position, this._angles);
+        this._prevPosition.copy(this._position);
+        this._targetAngles.copy(this._angles);
+        this._resetMotion();
+        this._grounded = this._spawnGrounded;
+        camera.position.copy(this._position);
+        camera.angles.copy(this._angles);
+        camera.distance = this._distance;
+        camera.fov = this.fov;
+        return true;
+    }
+    _storeSpawn() {
+        this._spawn.store(this._position, this._angles, this._distance);
+        this._spawnGrounded = this._grounded;
+    }
+    _resetMotion() {
         this._velocity.set(0, 0, 0);
         this._grounded = false;
         this._jumping = false;
+        this._jumpHeld = false;
         this._pendingMove[0] = 0;
         this._pendingMove[1] = 0;
         this._pendingMove[2] = 0;
         this._accumulator = 0;
     }
     /**
-     * Push the capsule upward until it clears solid geometry, up to a maximum of
-     * 100 iterations. Only used at spawn time to handle the case where walk mode
-     * activates inside a solid region. Per-frame collision resolution is unaffected,
-     * avoiding the ceiling launch bug.
-     */
-    _resolveSpawnCollision() {
-        const half = this.capsuleHeight * 0.5 - this.capsuleRadius;
-        const minStep = this.capsuleRadius;
-        for (let i = 0; i < 100; i++) {
-            const center = this._position.y - this.eyeHeight + this.capsuleHeight * 0.5;
-            if (!this.collision.queryCapsule(this._position.x, center, this._position.z, half, this.capsuleRadius, out)) {
-                break;
-            }
-            this._position.y += Math.max(out.y, minStep);
-        }
-    }
-    /**
      * Cast multiple rays downward to find the average ground surface height.
      * Uses 5 rays (center + 4 cardinal at capsule radius) to spatially filter
-     * noisy voxel heights, giving the spring a smoother target.
+     * noisy collision heights, giving the spring a smoother target.
      *
      * @param pos - Eye position in PlayCanvas world space.
      * @returns Average ground surface Y in PlayCanvas space, or null if no ground found.
@@ -75636,7 +81407,6 @@ class WalkController {
     }
 }
 
-const RAD_TO_DEG = 180 / Math.PI;
 /** XZ distance below which the walker considers itself arrived */
 const ARRIVAL_DIST = 0.5;
 /** Minimum XZ speed (m/s) to not count as blocked */
@@ -75673,32 +81443,34 @@ class WalkSource {
     onComplete = null;
     _target = null;
     _yawRate = 0;
-    _blockedTime = 0;
-    _prevDist = Infinity;
-    get isWalking() {
+    _progress = new ProgressTracker();
+    _speedMul = 1;
+    get isActive() {
         return this._target !== null;
     }
     /**
      * Begin auto-walking toward a world-space target position.
      *
      * @param target - The destination (XZ used for navigation).
+     * @param speedMul - Forward-speed multiplier (mirrors gaming-controls
+     * shift/ctrl: 2 for run, 0.5 for crawl). Defaults to 1.
      */
-    walkTo(target) {
+    navigateTo(target, speedMul = 1) {
         if (!this._target) {
             this._target = new Vec3();
         }
         this._target.copy(target);
-        this._blockedTime = 0;
-        this._prevDist = Infinity;
+        this._speedMul = speedMul;
+        this._progress.reset();
     }
     /**
      * Cancel any active auto-walk.
      */
-    cancelWalk() {
+    cancel() {
         if (this._target) {
             this._target = null;
             this._yawRate = 0;
-            this._blockedTime = 0;
+            this._progress.reset();
             this.onComplete?.();
         }
     }
@@ -75707,54 +81479,53 @@ class WalkSource {
      * before* the camera controller reads the frame.
      *
      * @param dt - Frame delta time in seconds.
-     * @param cameraPosition - Camera world position (previous frame output).
-     * @param cameraAngles - Camera Euler angles in degrees (previous frame output).
+     * @param camera - The current camera state (read-only).
      * @param frame - The shared CameraFrame to append deltas to.
      */
-    update(dt, cameraPosition, cameraAngles, frame) {
+    update(dt, camera, frame) {
         if (!this._target)
             return;
         const target = this._target;
+        const cameraPosition = camera.position;
+        const cameraAngles = camera.angles;
         const dx = target.x - cameraPosition.x;
         const dz = target.z - cameraPosition.z;
         const xzDist = Math.sqrt(dx * dx + dz * dz);
         // arrival
         if (xzDist < ARRIVAL_DIST) {
-            this.cancelWalk();
+            this.cancel();
             return;
         }
         // blocked detection: compare with previous frame's distance
-        if (this._prevDist !== Infinity && dt > 0) {
-            const speed = (this._prevDist - xzDist) / dt;
-            if (speed < BLOCKED_SPEED) {
-                this._blockedTime += dt;
-                if (this._blockedTime >= BLOCKED_DURATION) {
-                    this.cancelWalk();
-                    return;
-                }
-            }
-            else {
-                this._blockedTime = 0;
-            }
+        if (this._progress.update(xzDist, dt, BLOCKED_SPEED, BLOCKED_DURATION)) {
+            this.cancel();
+            return;
         }
-        this._prevDist = xzDist;
         // yaw toward target with smoothed turn rate
-        const targetYaw = Math.atan2(-dx, -dz) * RAD_TO_DEG;
-        let yawDiff = targetYaw - cameraAngles.y;
-        yawDiff = ((yawDiff % 360) + 540) % 360 - 180;
-        const desiredRate = Math.max(-this.maxTurnRate, Math.min(yawDiff * this.turnGain, this.maxTurnRate));
-        const smoothing = 1 - Math.exp(-4 * this.turnGain * dt);
-        this._yawRate += (desiredRate - this._yawRate) * smoothing;
+        const yawDiff = getYawDiffToTarget(dx, dz, cameraAngles.y);
+        this._yawRate = smoothTurnRate(this._yawRate, yawDiff, this.maxTurnRate, this.turnGain, dt);
+        const yawStep = clampTurnStep(this._yawRate, yawDiff, dt);
+        this._yawRate = dt > 0 ? yawStep / dt : this._yawRate;
         // WalkController applies: _angles.y += -rotate[0]
-        frame.deltas.rotate.append([-(this._yawRate * dt), 0, 0]);
+        frame.deltas.rotate.append([-yawStep, 0, 0]);
         // scale forward speed by alignment: turn in place first, then accelerate
         const alignment = Math.max(0, Math.cos(yawDiff * Math.PI / 180));
-        frame.deltas.move.append([0, 0, this.walkSpeed * dt * alignment]);
+        frame.deltas.move.append([0, 0, this.walkSpeed * this._speedMul * dt * alignment]);
     }
 }
 
 const tmpCamera = new Camera();
 const tmpv = new Vec3();
+// Walk mode is only enabled when the scene's horizontal footprint is large
+// enough to walk around in. Vertical extent (Y) is irrelevant — a tall but
+// narrow scene isn't walkable. Both X and Z ranges must exceed this
+// minimum (in metres); below it walk mode is hidden and the viewer falls
+// back to fly as the default first-person mode.
+const WALK_MIN_HORIZONTAL_RANGE = 5;
+const isWalkAllowed = (bbox, collision) => {
+    const { x, z } = bbox.halfExtents;
+    return !!collision && x * 2 >= WALK_MIN_HORIZONTAL_RANGE && z * 2 >= WALK_MIN_HORIZONTAL_RANGE;
+};
 const createCamera = (position, target, fov) => {
     const result = new Camera();
     result.look(position, target);
@@ -75762,16 +81533,30 @@ const createCamera = (position, target, fov) => {
     return result;
 };
 const createFrameCamera = (bbox, fov) => {
-    const sceneSize = bbox.halfExtents.length();
-    const distance = sceneSize / Math.sin(fov / 180 * Math.PI * 0.5);
-    return createCamera(new Vec3(2, 1, 2).normalize().mulScalar(distance).add(bbox.center), bbox.center, fov);
+    // V3 SmartCenteringEngine algorithm: camera in Z+ direction (front of model)
+    // with 15% elevation, target = bbox center.
+    // distance = Math.max(2.0, dominantSize * margin * 0.7) where margin=2.5
+    const half = bbox.halfExtents;
+    const dominantSize = Math.max(half.x, half.y, half.z) * 2;
+    const distance = Math.max(2.0, dominantSize * 1.75);
+    const target = bbox.center;
+    // Elevation: 15% of distance upward
+    const elevation = distance * 0.15;
+    const camPos = new Vec3(target.x, target.y + elevation, target.z + distance);
+    return createCamera(camPos, target, fov);
 };
 class CameraManager {
     update;
+    // Re-seed the active controller from the current camera pose and
+    // cancel any in-progress transition lerp. Use after externally
+    // mutating `camera` and/or `state.cameraMode` to make the change
+    // visible instantly.
+    snap;
     // holds the camera state
     camera = new Camera();
     constructor(global, bbox, collision = null) {
         const { events, settings, state } = global;
+        const walkAllowed = isWalkAllowed(bbox, collision);
         const camera0 = settings.cameras[0]?.initial;
         const defaultFov = camera0?.fov ?? 75;
         const frameCamera = createFrameCamera(bbox, defaultFov);
@@ -75808,8 +81593,13 @@ class CameraManager {
         controllers.fly.collision = collision;
         controllers.walk.collision = collision;
         const walkSource = new WalkSource();
-        walkSource.onComplete = () => {
-            events.fire('walkComplete');
+        const flySource = new FlySource();
+        const sourcesByMode = {
+            walk: walkSource,
+            fly: flySource
+        };
+        walkSource.onComplete = flySource.onComplete = () => {
+            events.fire('navigateComplete');
         };
         const getController = (cameraMode) => {
             return controllers[cameraMode];
@@ -75817,35 +81607,48 @@ class CameraManager {
         // set the global animation flag
         state.hasAnimation = !!controllers.anim;
         state.animationDuration = controllers.anim ? controllers.anim.animState.cursor.duration : 0;
-        // initialize camera mode and initial camera position
-        state.cameraMode = state.hasAnimation ? 'anim' : (isObjectExperience ? 'orbit' : (collision ? 'walk' : 'fly'));
+        // Set camera position BEFORE triggering cameraMode:changed event to avoid
+        // Temporal Dead Zone (TDZ) bug: target/from must be declared before the
+        // cameraMode:changed event fires (state.cameraMode = ... triggers it sync).
         this.camera.copy(resetCamera);
         const target = new Camera(this.camera); // the active controller updates this
         const from = new Camera(this.camera); // stores the previous camera state during transition
-        const defaultMode = isObjectExperience ? 'orbit' : (collision ? 'walk' : 'fly');
+        const defaultMode = isObjectExperience ? 'orbit' : (walkAllowed ? 'walk' : 'fly');
         let fromMode = defaultMode;
         // tracks the mode to restore when exiting walk
         let preWalkMode = isObjectExperience ? 'orbit' : 'fly';
-        // enter the initial controller
+        // initialize camera mode: ALWAYS start in orbit mode for best initial view.
+        // V3 component references: orbit mode with frameCamera position = centered on model.
+        // The animation track (ring rotation) is available via the play button.
+        state.cameraMode = defaultMode;
+        // onEnter first, then goto overrides with frameCamera position
         getController(state.cameraMode).onEnter(this.camera);
+        // Explicitly set orbit target to frameCamera (model center at optimal distance)
+        controllers.orbit.goto(resetCamera);
         // transition state
         const transitionSpeed = 1.0;
         let transitionTimer = 1;
+        let clearOrbitTargetOnTransitionEnd = false;
         // start a new camera transition from the current pose
         const startTransition = () => {
             from.copy(this.camera);
             transitionTimer = 0;
+        };
+        this.snap = () => {
+            getController(state.cameraMode).onEnter(this.camera);
+            target.copy(this.camera);
+            transitionTimer = 1;
+            global.app.renderNextFrame = true;
         };
         // application update
         this.update = (deltaTime, frame) => {
             // use dt of 0 if animation is paused
             const dt = state.cameraMode === 'anim' && state.animationPaused ? 0 : deltaTime;
             // update transition timer
+            const prevTransitionTimer = transitionTimer;
             transitionTimer = Math.min(1, transitionTimer + deltaTime * transitionSpeed);
             const controller = getController(state.cameraMode);
-            if (state.cameraMode === 'walk') {
-                walkSource.update(dt, this.camera.position, this.camera.angles, frame);
-            }
+            sourcesByMode[state.cameraMode]?.update(dt, this.camera, frame);
             controller.update(dt, frame, target);
             if (transitionTimer < 1) {
                 // lerp away from previous camera during transition
@@ -75858,19 +81661,38 @@ class CameraManager {
             if (state.cameraMode === 'anim') {
                 state.animationTime = controllers.anim.animState.cursor.value;
             }
+            if (clearOrbitTargetOnTransitionEnd && prevTransitionTimer < 1 && transitionTimer === 1) {
+                clearOrbitTargetOnTransitionEnd = false;
+                events.fire('orbitTarget:clear');
+            }
         };
         // handle input events
-        events.on('inputEvent', (eventName, event) => {
+        events.on('inputEvent', (eventName) => {
             switch (eventName) {
                 case 'frame':
+                    events.fire('orbitTarget:clear');
                     state.cameraMode = 'orbit';
                     controllers.orbit.goto(frameCamera);
                     startTransition();
                     break;
                 case 'reset':
-                    state.cameraMode = 'orbit';
-                    controllers.orbit.goto(resetCamera);
-                    startTransition();
+                    if (state.cameraMode === 'walk') {
+                        walkSource.cancel();
+                        events.fire('navTarget:clear');
+                        startTransition();
+                        controllers.walk.resetToSpawn(target);
+                    }
+                    else if (state.cameraMode === 'fly') {
+                        flySource.cancel();
+                        startTransition();
+                        controllers.fly.resetToSpawn(target);
+                    }
+                    else {
+                        events.fire('orbitTarget:clear');
+                        state.cameraMode = 'orbit';
+                        controllers.orbit.goto(resetCamera);
+                        startTransition();
+                    }
                     break;
                 case 'playPause':
                     if (state.hasAnimation) {
@@ -75887,7 +81709,7 @@ class CameraManager {
                     state.cameraMode = 'fly';
                     break;
                 case 'toggleWalk':
-                    if (collision) {
+                    if (walkAllowed) {
                         if (state.cameraMode === 'walk') {
                             state.cameraMode = preWalkMode;
                         }
@@ -75916,9 +81738,7 @@ class CameraManager {
         });
         // handle camera mode switching
         events.on('cameraMode:changed', (value, prev) => {
-            if (prev === 'walk') {
-                walkSource.cancelWalk();
-            }
+            sourcesByMode[prev]?.cancel();
             // snapshot the current pose before any controller mutation
             startTransition();
             target.copy(this.camera);
@@ -75946,8 +81766,10 @@ class CameraManager {
             tmpCamera.look(this.camera.position, position);
             controllers.orbit.goto(tmpCamera);
             startTransition();
+            clearOrbitTargetOnTransitionEnd = true;
         });
         events.on('annotation.activate', (annotation) => {
+            events.fire('orbitTarget:clear');
             // switch to orbit camera on pick
             state.cameraMode = 'orbit';
             const { initial } = annotation.camera;
@@ -75957,226 +81779,523 @@ class CameraManager {
             controllers.orbit.goto(tmpCamera);
             startTransition();
         });
-        // tap-to-walk: start auto-walking toward a picked 3D position
-        events.on('walkTo', (position, normal) => {
-            if (state.cameraMode === 'walk') {
-                walkSource.walkTo(position);
-                events.fire('walkTarget:set', position, normal);
+        // tap-to-navigate: start auto-driving the active mode toward a picked position
+        events.on('navigateTo', (position, normal, speedMul = 1) => {
+            const source = sourcesByMode[state.cameraMode];
+            if (source) {
+                source.navigateTo(position, speedMul);
+                events.fire('navTarget:set', position, normal);
             }
         });
-        // cancel any active auto-walk
-        events.on('walkCancel', () => {
-            walkSource.cancelWalk();
-            events.fire('walkTarget:clear');
+        // cancel any active auto-navigation in the current mode
+        events.on('navigateCancel', () => {
+            sourcesByMode[state.cameraMode]?.cancel();
+            events.fire('navTarget:clear');
         });
-        events.on('walkComplete', () => {
-            events.fire('walkTarget:clear');
+        events.on('navigateComplete', () => {
+            events.fire('navTarget:clear');
         });
     }
 }
 
-// override global pick to pack depth instead of meshInstance id
-const pickDepthGlsl = /* glsl */ `
-uniform vec4 camera_params;     // 1/far, far, near, isOrtho
-vec4 getPickOutput() {
-    float linearDepth = 1.0 / gl_FragCoord.w;
-    float normalizedDepth = (linearDepth - camera_params.z) / (camera_params.y - camera_params.z);
-    return vec4(gaussianColor.a * normalizedDepth, 0.0, 0.0, gaussianColor.a);
+const captureCameraState = (cm, state) => ({
+    position: [cm.camera.position.x, cm.camera.position.y, cm.camera.position.z],
+    angles: [cm.camera.angles.x, cm.camera.angles.y, cm.camera.angles.z],
+    distance: cm.camera.distance,
+    fov: cm.camera.fov,
+    mode: state.cameraMode
+});
+const restoreCameraState = (cm, state, snapshot) => {
+    cm.camera.position.set(snapshot.position[0], snapshot.position[1], snapshot.position[2]);
+    cm.camera.angles.set(snapshot.angles[0], snapshot.angles[1], snapshot.angles[2]);
+    cm.camera.distance = snapshot.distance;
+    cm.camera.fov = snapshot.fov;
+    // Mode change (if any) fires cameraMode:changed which runs the new
+    // controller's onEnter against our just-set pose; snap() then cancels
+    // the resulting transition lerp. Same-mode case: snap() re-seeds the
+    // active controller in place.
+    if (state.cameraMode !== snapshot.mode) {
+        state.cameraMode = snapshot.mode;
+    }
+    cm.snap();
+};
+
+// Developer / debug panel. Hidden by default; surfaced via `?debug` URL
+// param or Ctrl+Shift+D keyboard shortcut. DOM and styles are injected
+// lazily on first show so there's no footprint on production URLs.
+const STYLE_ID = 'sse-debug-panel-style';
+const PANEL_ID = 'sse-debug-panel';
+const STYLES = `
+#${PANEL_ID} {
+    position: fixed;
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #eee;
+    font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    z-index: 1000;
+    pointer-events: auto;
+    user-select: none;
+    min-width: 220px;
+}
+#${PANEL_ID} .row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    white-space: nowrap;
+}
+#${PANEL_ID} .row .label {
+    color: #888;
+}
+#${PANEL_ID} .row .value {
+    color: #eee;
+    font-variant-numeric: tabular-nums;
+    cursor: text;
+    padding: 0 4px;
+    margin: 0 -4px;
+    border-radius: 2px;
+    transition: background-color 0.15s ease;
+    outline: none;
+}
+#${PANEL_ID} .row .value:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+#${PANEL_ID} .row .value:focus {
+    background: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(120, 180, 255, 0.45);
+}
+#${PANEL_ID} .row .value.flash-ok {
+    background: rgba(120, 220, 140, 0.35);
+}
+#${PANEL_ID} .row .value.flash-bad {
+    background: rgba(220, 100, 100, 0.45);
+}
+#${PANEL_ID} .buttons {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+}
+#${PANEL_ID} button {
+    flex: 1;
+    background: rgba(255, 255, 255, 0.08);
+    color: #eee;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 3px;
+    padding: 4px 8px;
+    font: inherit;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+#${PANEL_ID} button:hover {
+    background: rgba(255, 255, 255, 0.16);
+}
+#${PANEL_ID} button.flash {
+    background: rgba(120, 220, 140, 0.35);
 }
 `;
-const pickDepthWgsl = /* wgsl */ `
-    uniform camera_params: vec4f;       // 1/far, far, near, isOrtho
-    fn getPickOutput() -> vec4f {
-        let linearDepth = 1.0 / pcPosition.w;
-        let normalizedDepth = (linearDepth - uniform.camera_params.z) / (uniform.camera_params.y - uniform.camera_params.z);
-        let a = f32(gaussianColor.a);
-        return vec4f(a * normalizedDepth, 0.0, 0.0, a);
-    }
-`;
-const vec$1 = new Vec3();
-const vecb = new Vec3();
-const ray = new Ray();
-const clearColor = new Color(0, 0, 0, 1);
-// Shared buffer for half-to-float conversion
-const float32 = new Float32Array(1);
-const uint32 = new Uint32Array(float32.buffer);
-// Convert 16-bit half-float to 32-bit float using bit manipulation
-const half2Float = (h) => {
-    const sign = (h & 0x8000) << 16; // Move sign to bit 31
-    const exponent = (h & 0x7C00) >> 10; // Extract 5-bit exponent
-    const mantissa = h & 0x03FF; // Extract 10-bit mantissa
-    if (exponent === 0) {
-        if (mantissa === 0) {
-            // Zero
-            uint32[0] = sign;
-        }
-        else {
-            // Denormalized: convert to normalized float32
-            let e = -1;
-            let m = mantissa;
-            do {
-                e++;
-                m <<= 1;
-            } while ((m & 0x0400) === 0);
-            uint32[0] = sign | ((127 - 15 - e) << 23) | ((m & 0x03FF) << 13);
-        }
-    }
-    else if (exponent === 31) {
-        // Infinity or NaN
-        uint32[0] = sign | 0x7F800000 | (mantissa << 13);
-    }
-    else {
-        // Normalized: adjust exponent bias from 15 to 127
-        uint32[0] = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
-    }
-    return float32[0];
+const fmt = (v) => `${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)}`;
+// Accepts "1,2,3", "1, 2, 3", "1 2 3", with or without trailing whitespace.
+const parseVector = (text) => {
+    const parts = text.trim().split(/[\s,]+/).filter(p => p.length > 0);
+    if (parts.length !== 3)
+        return null;
+    const nums = parts.map(Number);
+    if (nums.some(n => !Number.isFinite(n)))
+        return null;
+    return [nums[0], nums[1], nums[2]];
 };
-// get the normalized world-space ray starting at the camera position
-// facing the supplied screen position
-// works for both perspective and orthographic cameras
-const getRay = (camera, screenX, screenY, ray) => {
-    const cameraPos = camera.getPosition();
-    // create the pick ray in world space
-    if (camera.camera.projection === PROJECTION_ORTHOGRAPHIC) {
-        camera.camera.screenToWorld(screenX, screenY, -1, vec$1);
-        camera.camera.screenToWorld(screenX, screenY, 1.0, vecb);
-        vecb.sub(vec$1).normalize();
-        ray.set(vec$1, vecb);
+class DebugPanel {
+    _global;
+    _cameraManager;
+    _focusTmp = new Vec3();
+    _root = null;
+    _positionValue = null;
+    _focusValue = null;
+    _copyButton = null;
+    _pasteButton = null;
+    _screenshotButton = null;
+    _editing = null;
+    _editCanceled = false;
+    _visible = false;
+    _onPrerender = () => this._render();
+    _onKeyDown = (event) => {
+        // Ctrl+Shift+D — also accept Meta+Shift+D on macOS for parity
+        if (event.code === 'KeyD' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            this.toggle();
+        }
+    };
+    constructor(global, cameraManager) {
+        this._global = global;
+        this._cameraManager = cameraManager;
+        window.addEventListener('keydown', this._onKeyDown);
+        if (global.config.debug) {
+            this.show();
+        }
     }
-    else {
-        camera.camera.screenToWorld(screenX, screenY, 1.0, vec$1);
-        vec$1.sub(cameraPos).normalize();
-        ray.set(cameraPos, vec$1);
+    show() {
+        if (this._visible)
+            return;
+        this._visible = true;
+        if (!this._root) {
+            this._build();
+        }
+        this._root.style.display = '';
+        this._global.app.on('prerender', this._onPrerender);
+        window.getCameraState = () => captureCameraState(this._cameraManager, this._global.state);
+        window.setCameraState = snapshot => restoreCameraState(this._cameraManager, this._global.state, snapshot);
+        this._render();
     }
-};
-class Picker {
-    pick;
-    release;
-    constructor(app, camera) {
-        const { graphicsDevice } = app;
-        // register pick depth shader chunks
-        ShaderChunks.get(graphicsDevice, 'glsl').set('pickPS', pickDepthGlsl);
-        ShaderChunks.get(graphicsDevice, 'wgsl').set('pickPS', pickDepthWgsl);
-        let colorBuffer;
-        let renderTarget;
-        let renderPass;
-        const emptyMap = new Map();
-        const init = (width, height) => {
-            colorBuffer = new Texture(graphicsDevice, {
-                format: PIXELFORMAT_RGBA16F,
-                width: width,
-                height: height,
-                mipmaps: false,
-                minFilter: FILTER_NEAREST,
-                magFilter: FILTER_NEAREST,
-                addressU: ADDRESS_CLAMP_TO_EDGE,
-                addressV: ADDRESS_CLAMP_TO_EDGE,
-                name: 'picker'
-            });
-            renderTarget = new RenderTarget({
-                colorBuffer,
-                depth: false // not needed - gaussians are rendered back to front
-            });
-            renderPass = new RenderPassPicker(graphicsDevice, app.renderer);
-            // RGB: additive depth accumulation (ONE, ONE_MINUS_SRC_ALPHA)
-            // Alpha: multiplicative transmittance (ZERO, ONE_MINUS_SRC_ALPHA) -> T = T * (1 - alpha)
-            renderPass.blendState = new BlendState(true, BLENDEQUATION_ADD, BLENDMODE_ONE, BLENDMODE_ONE_MINUS_SRC_ALPHA, // RGB blend
-            BLENDEQUATION_ADD, BLENDMODE_ZERO, BLENDMODE_ONE_MINUS_SRC_ALPHA // Alpha blend (transmittance)
-            );
-        };
-        this.pick = async (x, y) => {
-            const width = Math.floor(graphicsDevice.width);
-            const height = Math.floor(graphicsDevice.height);
-            // convert from [0,1] to pixel coordinates
-            const screenX = Math.floor(x * graphicsDevice.width);
-            const screenY = Math.floor(y * graphicsDevice.height);
-            // flip Y for texture read on WebGL (texture origin is bottom-left)
-            const texX = screenX;
-            const texY = graphicsDevice.isWebGL2 ? height - screenY - 1 : screenY;
-            // construct picker on demand
-            if (!renderPass) {
-                init(width, height);
+    hide() {
+        if (!this._visible)
+            return;
+        this._visible = false;
+        if (this._root) {
+            this._root.style.display = 'none';
+        }
+        this._global.app.off('prerender', this._onPrerender);
+        delete window.getCameraState;
+        delete window.setCameraState;
+    }
+    toggle() {
+        if (this._visible)
+            this.hide();
+        else
+            this.show();
+    }
+    destroy() {
+        this.hide();
+        window.removeEventListener('keydown', this._onKeyDown);
+        if (this._root) {
+            this._root.remove();
+            this._root = null;
+        }
+        document.getElementById(STYLE_ID)?.remove();
+    }
+    _build() {
+        if (!document.getElementById(STYLE_ID)) {
+            const style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = STYLES;
+            document.head.appendChild(style);
+        }
+        const root = document.createElement('div');
+        root.id = PANEL_ID;
+        root.innerHTML = `
+            <div class="row"><span class="label">camera</span><span class="value" data-id="position" contenteditable="plaintext-only" spellcheck="false" title="Edit to set camera position">—</span></div>
+            <div class="row"><span class="label">focus</span><span class="value" data-id="focus" contenteditable="plaintext-only" spellcheck="false" title="Edit to look at this point">—</span></div>
+            <div class="buttons">
+                <button data-id="copy">Copy</button>
+                <button data-id="paste">Paste</button>
+            </div>
+            <div class="buttons">
+                <button data-id="screenshot">Screenshot</button>
+            </div>
+        `;
+        document.body.appendChild(root);
+        this._root = root;
+        this._positionValue = root.querySelector('[data-id="position"]');
+        this._focusValue = root.querySelector('[data-id="focus"]');
+        this._copyButton = root.querySelector('[data-id="copy"]');
+        this._pasteButton = root.querySelector('[data-id="paste"]');
+        this._screenshotButton = root.querySelector('[data-id="screenshot"]');
+        this._copyButton.addEventListener('click', () => this._copy());
+        this._pasteButton.addEventListener('click', () => this._paste());
+        this._screenshotButton.addEventListener('click', () => this._screenshot());
+        this._wireEditable(this._positionValue, 'position');
+        this._wireEditable(this._focusValue, 'focus');
+    }
+    _wireEditable(span, kind) {
+        span.addEventListener('focus', () => {
+            this._editing = span;
+            this._editCanceled = false;
+            // select all text so the user can start typing to replace
+            const range = document.createRange();
+            range.selectNodeContents(span);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+        });
+        // Stop key events from bubbling to the canvas / window listeners
+        // (PlayCanvas KeyboardMouseSource and the wheel/key interrupt
+        // listeners) so arrow keys, WASD, etc. behave as text editing
+        // instead of moving the camera.
+        const stopKey = (e) => e.stopPropagation();
+        span.addEventListener('keydown', (e) => {
+            stopKey(e);
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                span.blur();
+            }
+            else if (e.key === 'Escape') {
+                e.preventDefault();
+                this._editCanceled = true;
+                span.blur();
+            }
+        });
+        span.addEventListener('keyup', stopKey);
+        span.addEventListener('keypress', stopKey);
+        span.addEventListener('blur', () => {
+            const wasCanceled = this._editCanceled;
+            this._editing = null;
+            this._editCanceled = false;
+            // clear any leftover selection
+            window.getSelection()?.removeAllRanges();
+            if (wasCanceled) {
+                this._render();
+                return;
+            }
+            const parsed = parseVector(span.textContent ?? '');
+            if (!parsed) {
+                this._flashBad(span);
+                this._render();
+                return;
+            }
+            if (kind === 'position') {
+                this._applyPosition(parsed);
             }
             else {
-                renderTarget.resize(width, height);
+                this._applyFocus(parsed);
             }
-            // render scene
-            renderPass.init(renderTarget);
-            renderPass.setClearColor(clearColor);
-            renderPass.update(camera.camera, app.scene, [app.scene.layers.getLayerByName('World')], emptyMap, false);
-            renderPass.render();
-            // read pixel using texture coordinates
-            const pixels = await colorBuffer.read(texX, texY, 1, 1, { renderTarget, immediate: true });
-            // convert half-float values to floats
-            // R channel: accumulated depth * alpha
-            // A channel: transmittance (1 - alpha), values near 0 have better half-float precision
-            const r = half2Float(pixels[0]);
-            const transmittance = half2Float(pixels[3]);
-            const alpha = 1 - transmittance;
-            // check alpha first (transmittance close to 1 means nothing visible)
-            if (alpha < 1e-6) {
-                return null;
-            }
-            // get camera near/far for denormalization
-            const near = camera.camera.nearClip;
-            const far = camera.camera.farClip;
-            // divide by alpha to get normalized depth, then denormalize to linear depth
-            const normalizedDepth = r / alpha;
-            const depth = normalizedDepth * (far - near) + near;
-            // get the ray from camera through the screen point (using pixel coords)
-            getRay(camera, Math.floor(x * graphicsDevice.canvas.offsetWidth), Math.floor(y * graphicsDevice.canvas.offsetHeight), ray);
-            // convert linear depth (view-space z distance) to ray distance
-            const forward = camera.forward;
-            const t = depth / ray.direction.dot(forward);
-            // world position = ray origin + ray direction * t
-            return ray.origin.clone().add(ray.direction.clone().mulScalar(t));
-        };
-        this.release = () => {
-            renderPass?.destroy();
-            renderTarget?.destroy();
-            colorBuffer?.destroy();
-        };
+            this._flashOk(span);
+        });
+    }
+    _applyPosition(pos) {
+        this._cameraManager.camera.position.set(pos[0], pos[1], pos[2]);
+        this._cameraManager.snap();
+    }
+    _applyFocus(focus) {
+        // Keep camera position fixed; recompute angles + distance so the
+        // camera looks at the new focus point. Camera.look() does the math
+        // in place; snap() then re-seeds the active controller.
+        const cam = this._cameraManager.camera;
+        const from = this._focusTmp.copy(cam.position);
+        const to = new Vec3(focus[0], focus[1], focus[2]);
+        cam.look(from, to);
+        this._cameraManager.snap();
+    }
+    _render() {
+        if (!this._visible || !this._positionValue || !this._focusValue)
+            return;
+        const cam = this._cameraManager.camera;
+        cam.calcFocusPoint(this._focusTmp);
+        // Skip the span currently being edited so user input isn't
+        // overwritten by the per-frame refresh.
+        if (this._editing !== this._positionValue) {
+            this._positionValue.textContent = fmt(cam.position);
+        }
+        if (this._editing !== this._focusValue) {
+            this._focusValue.textContent = fmt(this._focusTmp);
+        }
+    }
+    async _copy() {
+        const snapshot = captureCameraState(this._cameraManager, this._global.state);
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(snapshot));
+            this._flash(this._copyButton);
+        }
+        catch (err) {
+            console.warn('[debug-panel] copy failed', err);
+        }
+    }
+    async _paste() {
+        try {
+            const text = await navigator.clipboard.readText();
+            const snapshot = JSON.parse(text);
+            restoreCameraState(this._cameraManager, this._global.state, snapshot);
+            this._flash(this._pasteButton);
+        }
+        catch (err) {
+            console.warn('[debug-panel] paste failed', err);
+        }
+    }
+    _screenshot() {
+        const app = this._global.app;
+        const canvas = app.graphicsDevice.canvas;
+        // PlayCanvas runs with preserveDrawingBuffer off, so the canvas
+        // pixels are only readable in the same task as the render. Force
+        // a render and capture in frameend.
+        app.renderNextFrame = true;
+        app.once('frameend', () => {
+            // Quality 1.0 with image/webp produces lossless WebP in
+            // Chromium / Firefox. Safari (which lacks WebP encode) falls
+            // back to PNG automatically — blob.type tells us which.
+            canvas.toBlob((blob) => {
+                if (!blob) {
+                    console.warn('[debug-panel] screenshot toBlob returned null');
+                    return;
+                }
+                const ext = blob.type === 'image/webp' ? 'webp' : 'png';
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `supersplat-viewer.${ext}`;
+                a.click();
+                URL.revokeObjectURL(url);
+                this._flash(this._screenshotButton);
+            }, 'image/webp', 1.0);
+        });
+    }
+    _flash(el) {
+        if (!el)
+            return;
+        el.classList.add('flash');
+        setTimeout(() => el.classList.remove('flash'), 250);
+    }
+    _flashOk(el) {
+        el.classList.add('flash-ok');
+        setTimeout(() => el.classList.remove('flash-ok'), 250);
+    }
+    _flashBad(el) {
+        el.classList.add('flash-bad');
+        setTimeout(() => el.classList.remove('flash-bad'), 400);
     }
 }
 
-/* Vec initialisation to avoid recurrent memory allocation */
-const tmpV1 = new Vec3();
-const tmpV2 = new Vec3();
-const mouseRotate = new Vec3();
-const flyMove = new Vec3();
-const flyTouchPan = new Vec3();
-const pinchMove = new Vec3();
-const orbitRotate = new Vec3();
-const flyRotate = new Vec3();
-const stickMove = new Vec3();
-const stickRotate = new Vec3();
-/** Maximum accumulated touch movement (px) to still count as a tap */
-const TAP_EPSILON = 15;
 /**
- * Displacement-based inputs (mouse, touch, wheel, pinch) return accumulated pixel
- * offsets that already scale with frame time. This factor converts rate-based speed
- * constants (tuned for degrees-per-second) to work with per-frame displacements,
- * making them frame-rate-independent.
+ * Watches global pointer events and updates `state.inputMode` to reflect
+ * whether the user is on a touch device or desktop.
+ */
+class InputModeTracker {
+    _global = null;
+    _onPointer = (event) => {
+        if (this._global) {
+            this._global.state.inputMode = event.pointerType === 'touch' ? 'touch' : 'desktop';
+        }
+    };
+    attach(global) {
+        this._global = global;
+        window.addEventListener('pointerdown', this._onPointer);
+        window.addEventListener('pointermove', this._onPointer);
+    }
+    detach() {
+        window.removeEventListener('pointerdown', this._onPointer);
+        window.removeEventListener('pointermove', this._onPointer);
+        this._global = null;
+    }
+}
+
+const isCaptureMode$1 = (mode) => mode === 'walk' || mode === 'fly';
+const isWasdKey = (event) => (event.code === 'KeyW' ||
+    event.code === 'KeyA' ||
+    event.code === 'KeyS' ||
+    event.code === 'KeyD');
+/**
+ * Keyboard shortcuts that switch camera mode and toggle UI affordances.
+ * Listens on `window` so the user can press 1/2/3, V, G, H, F, R, Space,
+ * or Escape regardless of which element has focus.
+ */
+class ModeShortcuts {
+    _global = null;
+    _pointerLock = null;
+    _onKeyDown = (event) => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (event.key === 'Escape') {
+            if (this._pointerLock?.recentlyExitedCapture) ;
+            else if (isCaptureMode$1(state.cameraMode) && state.gamingControls && state.inputMode === 'desktop') {
+                state.gamingControls = false;
+            }
+            else if (state.cameraMode === 'walk') {
+                events.fire('inputEvent', 'exitWalk', event);
+            }
+            else {
+                events.fire('inputEvent', 'cancel', event);
+            }
+            return;
+        }
+        if (event.ctrlKey || event.altKey || event.metaKey) {
+            return;
+        }
+        switch (event.key) {
+            case '1':
+                state.cameraMode = 'orbit';
+                break;
+            case '2':
+                state.cameraMode = 'fly';
+                break;
+            case '3':
+                events.fire('inputEvent', 'toggleWalk');
+                break;
+            case 'v':
+                if (state.hasCollisionOverlay) {
+                    state.collisionOverlayEnabled = !state.collisionOverlayEnabled;
+                }
+                break;
+            case 'g':
+                state.gamingControls = !state.gamingControls;
+                break;
+            case 'h':
+                events.fire('inputEvent', 'toggleHelp');
+                break;
+            case 'r':
+                events.fire('inputEvent', 'reset', event);
+                break;
+            default:
+                if (isWasdKey(event) && state.inputMode === 'desktop') {
+                    if (!isCaptureMode$1(state.cameraMode)) {
+                        state.cameraMode = 'fly';
+                    }
+                    if (!state.gamingControls) {
+                        state.gamingControls = true;
+                    }
+                }
+                break;
+        }
+        if (state.cameraMode !== 'walk') {
+            switch (event.key) {
+                case 'f':
+                    events.fire('inputEvent', 'frame', event);
+                    break;
+                case ' ':
+                    events.fire('inputEvent', 'playPause', event);
+                    break;
+            }
+        }
+    };
+    attach(global, pointerLock) {
+        this._global = global;
+        this._pointerLock = pointerLock;
+        window.addEventListener('keydown', this._onKeyDown);
+    }
+    detach() {
+        window.removeEventListener('keydown', this._onKeyDown);
+        this._global = null;
+        this._pointerLock = null;
+    }
+}
+
+/**
+ * Displacement-based inputs (mouse, touch, wheel, pinch) return accumulated
+ * pixel offsets that already scale with frame time. This factor converts
+ * rate-based speed constants (tuned for degrees-per-second) to work with
+ * per-frame displacements, making them frame-rate-independent.
  */
 const DISPLACEMENT_SCALE = 1 / 60;
+/** Maximum accumulated touch movement (px) to still count as a tap. */
+const TAP_EPSILON = 15;
+const tmpHalfSize = new Vec3();
 /**
- * Converts screen space mouse deltas to world space pan vector.
+ * Converts screen-space pixel deltas to a world-space pan vector at the
+ * given depth.
  *
  * @param camera - The camera component.
- * @param dx - The mouse delta x value.
- * @param dy - The mouse delta y value.
- * @param dz - The world space zoom delta value.
- * @param out - The output vector to store the pan result.
- * @returns - The pan vector in world space.
- * @private
+ * @param dx - Horizontal pixel delta.
+ * @param dy - Vertical pixel delta.
+ * @param dz - Depth (world-space) at which to project the delta.
+ * @param out - Optional output vector.
+ * @returns The pan vector in world space.
  */
 const screenToWorld = (camera, dx, dy, dz, out = new Vec3()) => {
     const { system, fov, aspectRatio, horizontalFov, projection, orthoHeight } = camera;
     const { width, height } = system.app.graphicsDevice.clientRect;
-    // normalize deltas to device coord space
     out.set(-(dx / width) * 2, (dy / height) * 2, 0);
-    // calculate half size of the view frustum at the current distance
-    const halfSize = tmpV2.set(0, 0, 0);
+    const halfSize = tmpHalfSize.set(0, 0, 0);
     if (projection === PROJECTION_PERSPECTIVE) {
         const halfSlice = dz * Math.tan(0.5 * fov * math.DEG_TO_RAD);
         if (horizontalFov) {
@@ -76189,12 +82308,483 @@ const screenToWorld = (camera, dx, dy, dz, out = new Vec3()) => {
     else {
         halfSize.set(orthoHeight * aspectRatio, orthoHeight, 0);
     }
-    // scale by device coord space
     out.mul(halfSize);
     return out;
 };
-// patch keydown and keyup to ignore events with meta key otherwise
-// keys can get stuck on macOS.
+/**
+ * The orbit camera and the fly camera disagree on the sign of the z-axis
+ * for forward motion. Apply this when emitting a forward/back z-component
+ * so the same wheel-style delta drives both cameras correctly.
+ *
+ * @param mode - The current camera mode.
+ * @param z - The raw forward/back z-component.
+ * @returns The z-component flipped for orbit mode, unchanged otherwise.
+ */
+const flipZForOrbit = (mode, z) => (mode === 'orbit' ? -z : z);
+
+const tmpV$4 = new Vec3();
+const canTargetFly = (global) => (global.state.cameraMode === 'fly' &&
+    !(global.state.inputMode === 'desktop' && global.state.gamingControls));
+// Mirror gaming-controls speed modifiers: shift = run/boost, ctrl = crawl/slow.
+// Multipliers match keyboard-mouse.ts so click-nav and held-key movement feel the same.
+const computeClickSpeedMul = (event, mode) => {
+    if (!event)
+        return 1;
+    if (mode === 'walk') {
+        if (event.shiftKey)
+            return 2;
+        if (event.ctrlKey)
+            return 0.5;
+    }
+    else if (mode === 'fly') {
+        if (event.shiftKey)
+            return 4;
+        if (event.ctrlKey)
+            return 0.25;
+    }
+    return 1;
+};
+/**
+ * Click-to-walk / click-to-fly / click-to-focus (desktop), tap equivalents
+ * on mobile, and double-click-to-pick fallback. Uses collision first and
+ * rendered-scene picking when collision is unavailable.
+ */
+class NavInteraction {
+    collision = null;
+    _picker;
+    _global = null;
+    _canvas = null;
+    _lastPointerOffsetX = 0;
+    _lastPointerOffsetY = 0;
+    _mouseClickTracking = false;
+    _mouseClickDelta = 0;
+    _suppressClick = false;
+    _targetPickRequest = 0;
+    _lastTap = { time: 0, x: 0, y: 0 };
+    constructor(picker) {
+        this._picker = picker;
+    }
+    _updateCursor = () => {
+        const global = this._global;
+        const canvas = this._canvas;
+        if (!global || !canvas)
+            return;
+        const { state } = global;
+        const canClickTarget = state.inputMode === 'desktop' && ((state.cameraMode === 'walk' && !state.gamingControls) ||
+            canTargetFly(global) ||
+            state.cameraMode === 'orbit');
+        if (canClickTarget) {
+            canvas.style.cursor = this._mouseClickTracking ? 'default' : 'pointer';
+        }
+        else {
+            canvas.style.cursor = '';
+        }
+    };
+    _onCameraModeChanged = () => {
+        this._targetPickRequest++;
+        this._updateCursor();
+    };
+    _pickCollision(offsetX, offsetY) {
+        if (!this.collision || !this._global)
+            return null;
+        const camera = this._global.camera;
+        const cameraPos = camera.getPosition();
+        camera.camera.screenToWorld(offsetX, offsetY, 1.0, tmpV$4);
+        tmpV$4.sub(cameraPos).normalize();
+        const hit = this.collision.queryRay(cameraPos.x, cameraPos.y, cameraPos.z, tmpV$4.x, tmpV$4.y, tmpV$4.z, camera.camera.farClip);
+        if (!hit)
+            return null;
+        const sn = this.collision.querySurfaceNormal(hit.x, hit.y, hit.z, tmpV$4.x, tmpV$4.y, tmpV$4.z);
+        return {
+            position: new Vec3(hit.x, hit.y, hit.z),
+            normal: new Vec3(sn.nx, sn.ny, sn.nz)
+        };
+    }
+    async _pickSceneTarget(offsetX, offsetY) {
+        const global = this._global;
+        const canvas = this._canvas;
+        if (!global || !canvas)
+            return null;
+        const collisionTarget = this._pickCollision(offsetX, offsetY);
+        if (collisionTarget) {
+            return collisionTarget;
+        }
+        const result = await this._picker.pickSurface(offsetX / canvas.clientWidth, offsetY / canvas.clientHeight);
+        if (result) {
+            return result;
+        }
+        return null;
+    }
+    async _flyToPickedPosition(offsetX, offsetY, event) {
+        const global = this._global;
+        if (!global || !canTargetFly(global))
+            return;
+        const request = ++this._targetPickRequest;
+        const target = await this._pickSceneTarget(offsetX, offsetY);
+        if (target && request === this._targetPickRequest && this._global && canTargetFly(this._global)) {
+            const speedMul = computeClickSpeedMul(event, this._global.state.cameraMode);
+            this._global.events.fire('navigateTo', target.position, target.normal, speedMul);
+        }
+    }
+    async _focusPickedPosition(offsetX, offsetY) {
+        const global = this._global;
+        if (!global || global.state.cameraMode !== 'orbit')
+            return;
+        const request = ++this._targetPickRequest;
+        const target = await this._pickSceneTarget(offsetX, offsetY);
+        if (target && request === this._targetPickRequest && this._global?.state.cameraMode === 'orbit') {
+            const { events } = this._global;
+            events.fire('orbitTarget:set', target.position, target.normal);
+            events.fire('pick', target.position);
+        }
+    }
+    _onPointerDown = (event) => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { events } = global;
+        // record offsets for click/tap target picking
+        this._lastPointerOffsetX = event.offsetX;
+        this._lastPointerOffsetY = event.offsetY;
+        // start desktop click target tracking
+        if (event.pointerType !== 'touch' && event.button === 0) {
+            this._mouseClickTracking = true;
+            this._mouseClickDelta = 0;
+            this._updateCursor();
+        }
+        // Manual double-click/tap detection for platforms that do not emit
+        // reliable native dblclick events on the canvas.
+        const now = Date.now();
+        const delay = Math.max(0, now - this._lastTap.time);
+        if (delay < 300 &&
+            Math.abs(event.clientX - this._lastTap.x) < 8 &&
+            Math.abs(event.clientY - this._lastTap.y) < 8) {
+            this._suppressClick = true;
+            events.fire('inputEvent', 'dblclick', event);
+            this._lastTap.time = 0;
+        }
+        else {
+            this._lastTap.time = now;
+            this._lastTap.x = event.clientX;
+            this._lastTap.y = event.clientY;
+        }
+    };
+    _onPointerMove = (event) => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (this._mouseClickTracking && event.pointerType !== 'touch') {
+            const prev = this._mouseClickDelta;
+            this._mouseClickDelta += Math.abs(event.movementX) + Math.abs(event.movementY);
+            if (prev < TAP_EPSILON && this._mouseClickDelta >= TAP_EPSILON) {
+                if ((state.cameraMode === 'walk' && !state.gamingControls) || canTargetFly(global)) {
+                    events.fire('navigateCancel');
+                }
+            }
+        }
+    };
+    _onPointerUp = (event) => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (this._mouseClickTracking && event.pointerType !== 'touch' && event.button === 0) {
+            this._mouseClickTracking = false;
+            this._updateCursor();
+            if (this._suppressClick) {
+                this._suppressClick = false;
+                return;
+            }
+            if (this._mouseClickDelta < TAP_EPSILON) {
+                if (state.cameraMode === 'walk' && !state.gamingControls) {
+                    const result = this._pickCollision(this._lastPointerOffsetX, this._lastPointerOffsetY);
+                    if (result) {
+                        const speedMul = computeClickSpeedMul(event, state.cameraMode);
+                        events.fire('navigateTo', result.position, result.normal, speedMul);
+                    }
+                }
+                else if (state.cameraMode === 'fly') {
+                    this._flyToPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY, event);
+                }
+                else if (state.cameraMode === 'orbit') {
+                    this._focusPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY);
+                }
+            }
+        }
+    };
+    _onInputEvent = async (eventName, event) => {
+        const global = this._global;
+        const canvas = this._canvas;
+        if (!global || !canvas)
+            return;
+        if (eventName !== 'dblclick')
+            return;
+        if (!(event instanceof MouseEvent))
+            return;
+        const { events, state } = global;
+        // dblclick swaps the active mode and uses the picked target:
+        //   fly          → orbit, focus orbit at point
+        //   orbit / walk → fly, navigate fly toward point
+        const request = ++this._targetPickRequest;
+        const target = await this._pickSceneTarget(event.offsetX, event.offsetY);
+        if (!target || request !== this._targetPickRequest)
+            return;
+        const currentMode = this._global?.state.cameraMode;
+        if (currentMode === 'fly') {
+            // 'pick' switches mode to orbit, which cancels the active fly nav
+            // and would clobber any pre-set orbit target — set it after.
+            events.fire('pick', target.position);
+            events.fire('orbitTarget:set', target.position, target.normal);
+        }
+        else if (currentMode === 'orbit' || currentMode === 'walk') {
+            state.cameraMode = 'fly';
+            // Modifiers apply against the destination mode (fly), not the source.
+            const speedMul = computeClickSpeedMul(event, 'fly');
+            events.fire('navigateTo', target.position, target.normal, speedMul);
+        }
+    };
+    _onMobileTap = () => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (this._suppressClick) {
+            this._suppressClick = false;
+            return;
+        }
+        if (state.cameraMode === 'walk' && !state.gamingControls) {
+            const result = this._pickCollision(this._lastPointerOffsetX, this._lastPointerOffsetY);
+            if (result) {
+                events.fire('navigateTo', result.position, result.normal);
+            }
+        }
+        else if (state.cameraMode === 'fly') {
+            this._flyToPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY);
+        }
+        else if (state.cameraMode === 'orbit') {
+            this._focusPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY);
+        }
+    };
+    attach(canvas, global) {
+        this._canvas = canvas;
+        this._global = global;
+        const { events } = global;
+        canvas.addEventListener('pointerdown', this._onPointerDown);
+        canvas.addEventListener('pointermove', this._onPointerMove);
+        canvas.addEventListener('pointerup', this._onPointerUp);
+        // double-click/tap fallback -> fly target or orbit focus (skipped in walk mode)
+        events.on('inputEvent', this._onInputEvent);
+        // mobile tap (no movement) → walk/fly target or orbit focus
+        events.on('mobileTap', this._onMobileTap);
+        // refresh cursor on mode / gaming-controls change
+        events.on('cameraMode:changed', this._onCameraModeChanged);
+        events.on('inputMode:changed', this._updateCursor);
+        events.on('gamingControls:changed', this._updateCursor);
+    }
+    detach() {
+        if (this._canvas) {
+            this._canvas.removeEventListener('pointerdown', this._onPointerDown);
+            this._canvas.removeEventListener('pointermove', this._onPointerMove);
+            this._canvas.removeEventListener('pointerup', this._onPointerUp);
+        }
+        if (this._global) {
+            const { events } = this._global;
+            events.off('inputEvent', this._onInputEvent);
+            events.off('mobileTap', this._onMobileTap);
+            events.off('cameraMode:changed', this._onCameraModeChanged);
+            events.off('inputMode:changed', this._updateCursor);
+            events.off('gamingControls:changed', this._updateCursor);
+        }
+        this._canvas = null;
+        this._global = null;
+    }
+}
+
+const isCaptureMode = (mode) => mode === 'walk' || mode === 'fly';
+const hasUserActivation = () => (navigator.userActivation?.isActive === true);
+/**
+ * Manages the browser's pointer-lock API for first-person gaming controls
+ * on desktop. Toggles in response to camera mode, input mode, and
+ * gaming-controls changes, and reverts state if the lock is exited or rejected.
+ *
+ * Also exposes `recentlyExitedCapture` so the keyboard-shortcut handler can
+ * de-duplicate the Escape keydown that triggered the lock exit.
+ */
+class PointerLockManager {
+    _global = null;
+    _canvas = null;
+    _keyboardMouse = null;
+    _recentlyExitedCapture = false;
+    _onPointerLockChange = () => {
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (!document.pointerLockElement && isCaptureMode(state.cameraMode) && state.gamingControls) {
+            this._recentlyExitedCapture = true;
+            requestAnimationFrame(() => {
+                this._recentlyExitedCapture = false;
+            });
+            if (state.inputMode === 'desktop') {
+                state.gamingControls = false;
+            }
+            else if (state.cameraMode === 'walk') {
+                events.fire('inputEvent', 'exitWalk');
+            }
+        }
+    };
+    _onPointerLockError = () => {
+        // Pointer lock request rejected (no user gesture, document hidden,
+        // etc). Revert state so we don't end up stuck in walk mode without
+        // mouse capture.
+        if (this._keyboardMouse) {
+            this._keyboardMouse.source._pointerLock = false;
+        }
+        const global = this._global;
+        if (!global)
+            return;
+        const { state, events } = global;
+        if (state.inputMode === 'desktop' && isCaptureMode(state.cameraMode)) {
+            state.gamingControls = false;
+        }
+        else if (state.cameraMode === 'walk') {
+            events.fire('inputEvent', 'exitWalk');
+        }
+    };
+    _onCameraModeChanged = (value, prev) => {
+        const state = this._global?.state;
+        if (!state)
+            return;
+        if (isCaptureMode(value) && state.inputMode === 'desktop' && state.gamingControls) {
+            this._activate();
+        }
+        else if (isCaptureMode(prev)) {
+            this._deactivate();
+        }
+    };
+    _onGamingControlsChanged = (value) => {
+        const state = this._global?.state;
+        if (!state)
+            return;
+        if (isCaptureMode(state.cameraMode) && state.inputMode === 'desktop') {
+            if (value) {
+                this._activate();
+            }
+            else {
+                this._deactivate();
+            }
+        }
+    };
+    _onInputModeChanged = (value) => {
+        const state = this._global?.state;
+        if (!state || !isCaptureMode(state.cameraMode) || !state.gamingControls) {
+            return;
+        }
+        if (value === 'desktop' && hasUserActivation()) {
+            this._activate();
+        }
+        else if (value !== 'desktop') {
+            this._deactivate();
+        }
+    };
+    _onPointerDown = () => {
+        const state = this._global?.state;
+        if (state && state.inputMode === 'desktop' && isCaptureMode(state.cameraMode) && state.gamingControls) {
+            this._activate();
+        }
+    };
+    _activate() {
+        if (this._keyboardMouse) {
+            this._keyboardMouse.source._pointerLock = true;
+        }
+        if (document.pointerLockElement !== this._canvas) {
+            this._canvas?.requestPointerLock();
+        }
+    }
+    _deactivate() {
+        if (this._keyboardMouse) {
+            this._keyboardMouse.source._pointerLock = false;
+        }
+        if (document.pointerLockElement === this._canvas) {
+            document.exitPointerLock();
+        }
+    }
+    get recentlyExitedCapture() {
+        return this._recentlyExitedCapture;
+    }
+    attach(canvas, global, keyboardMouse) {
+        this._canvas = canvas;
+        this._global = global;
+        this._keyboardMouse = keyboardMouse;
+        const { events } = global;
+        events.on('cameraMode:changed', this._onCameraModeChanged);
+        events.on('gamingControls:changed', this._onGamingControlsChanged);
+        events.on('inputMode:changed', this._onInputModeChanged);
+        canvas.addEventListener('pointerdown', this._onPointerDown);
+        document.addEventListener('pointerlockchange', this._onPointerLockChange);
+        document.addEventListener('pointerlockerror', this._onPointerLockError);
+    }
+    detach() {
+        if (this._global) {
+            const { events } = this._global;
+            events.off('cameraMode:changed', this._onCameraModeChanged);
+            events.off('gamingControls:changed', this._onGamingControlsChanged);
+            events.off('inputMode:changed', this._onInputModeChanged);
+        }
+        this._canvas?.removeEventListener('pointerdown', this._onPointerDown);
+        document.removeEventListener('pointerlockchange', this._onPointerLockChange);
+        document.removeEventListener('pointerlockerror', this._onPointerLockError);
+        this._canvas = null;
+        this._global = null;
+        this._keyboardMouse = null;
+    }
+}
+
+const tmpV$3 = new Vec3();
+const stickMove = new Vec3();
+const stickRotate = new Vec3();
+class GamepadDevice {
+    moveSpeed = 4;
+    orbitSpeed = 18;
+    gamepadRotateSensitivity = 1.0;
+    _source = new GamepadSource();
+    _global = null;
+    attach(_canvas, global) {
+        this._global = global;
+        // GamepadSource polls navigator.getGamepads() — no DOM attach needed.
+    }
+    detach() {
+        this._global = null;
+    }
+    update(ctx, frame) {
+        const { dt, cameraComponent, isFly, isFirstPerson } = ctx;
+        const { leftStick, rightStick } = this._source.read();
+        const orbitFactor = isFirstPerson ? cameraComponent.fov / 120 : 1;
+        const { deltas } = frame;
+        if (isFly && (leftStick[0] !== 0 || leftStick[1] !== 0 || rightStick[0] !== 0 || rightStick[1] !== 0)) {
+            this._global?.events.fire('navigateCancel');
+        }
+        const v = tmpV$3.set(0, 0, 0);
+        stickMove.set(leftStick[0], 0, -leftStick[1]);
+        v.add(stickMove.mulScalar(this.moveSpeed * dt));
+        deltas.move.append([v.x, v.y, v.z]);
+        v.set(0, 0, 0);
+        stickRotate.set(rightStick[0], rightStick[1], 0);
+        v.add(stickRotate.mulScalar(this.orbitSpeed * orbitFactor * this.gamepadRotateSensitivity * dt));
+        deltas.rotate.append([v.x, v.y, v.z]);
+    }
+}
+
+const tmpV1 = new Vec3();
+const tmpV2 = new Vec3();
+const keyMove = new Vec3();
+const flyKeyVelocity = new Vec3();
+const panMove = new Vec3();
+const mouseRotate = new Vec3();
+const wheelMove = new Vec3();
+// Patch keydown / keyup so meta-key combinations don't leave keys stuck on
+// macOS (the OS swallows keyup for any key released while Cmd is held).
 const patchKeyboardMeta = (desktopInput) => {
     const origOnKeyDown = desktopInput._onKeyDown;
     desktopInput._onKeyDown = (event) => {
@@ -76215,74 +82805,473 @@ const patchKeyboardMeta = (desktopInput) => {
         }
     };
 };
-class InputController {
-    _state = {
-        axis: new Vec3(),
-        mouse: [0, 0, 0],
-        shift: 0,
-        ctrl: 0,
-        jump: 0,
-        touches: 0
+class KeyboardMouseDevice {
+    moveSpeed = 4;
+    orbitSpeed = 18;
+    wheelSpeed = 0.06;
+    mouseRotateSensitivity = 0.5;
+    flyMoveAccelerationDamping = 0.992;
+    flyMoveDecelerationDamping = 0.993;
+    _source = new KeyboardMouseSource();
+    _global = null;
+    /** Running WASD/QE/arrow direction (sum of key states). */
+    _axis = new Vec3();
+    /** Running button-held state per index: [LMB, MMB, RMB]. */
+    _buttons = [0, 0, 0];
+    _shift = 0;
+    _ctrl = 0;
+    _jump = 0;
+    _flyKeyVelocity = new Vec3();
+    /**
+     * Get the underlying source so other code (PointerLockManager) can
+     * toggle its private pointer-lock flag, which gates how it consumes
+     * mouse-delta events.
+     *
+     * @returns The PlayCanvas KeyboardMouseSource backing this device.
+     */
+    get source() {
+        return this._source;
+    }
+    attach(canvas, global) {
+        this._global = global;
+        patchKeyboardMeta(this._source);
+        this._source.attach(canvas);
+    }
+    detach() {
+        // KeyboardMouseSource does not expose a detach; nothing to undo for
+        // its DOM listeners here.
+    }
+    update(ctx, frame) {
+        const { keyCode } = KeyboardMouseSource;
+        const { key, button, mouse, wheel } = this._source.read();
+        const { events } = this._global;
+        // accumulate running input state
+        this._axis.add(tmpV1.set((key[keyCode.D] - key[keyCode.A]) + (key[keyCode.RIGHT] - key[keyCode.LEFT]), (key[keyCode.E] - key[keyCode.Q]), (key[keyCode.W] - key[keyCode.S]) + (key[keyCode.UP] - key[keyCode.DOWN])));
+        this._jump += key[keyCode.SPACE];
+        this._shift += key[keyCode.SHIFT];
+        this._ctrl += key[keyCode.CTRL];
+        const n = Math.min(button.length, this._buttons.length);
+        for (let i = 0; i < n; i++) {
+            this._buttons[i] += button[i];
+        }
+        const { isFly, isWalk, isFirstPerson, gamingControls, dt, distance, cameraComponent, mode, touchCount } = ctx;
+        const pan = this._buttons[2] || +(button[2] === -1) || +(touchCount > 1);
+        // auto-move cancellation and requestFirstPerson events (driven by keyboard axes)
+        if (isWalk && (this._axis.x !== 0 || this._axis.z !== 0)) {
+            events.fire('navigateCancel');
+        }
+        if (isFly && (this._axis.x !== 0 || this._axis.y !== 0 || this._axis.z !== 0)) {
+            events.fire('navigateCancel');
+        }
+        if (isFly && wheel[0] !== 0) {
+            events.fire('navigateCancel');
+        }
+        if (isFly && (gamingControls || pan) && (mouse[0] !== 0 || mouse[1] !== 0)) {
+            events.fire('navigateCancel');
+        }
+        if (!isFirstPerson && this._axis.length() > 0) {
+            events.fire('inputEvent', 'requestFirstPerson');
+        }
+        const orbitFactor = isFirstPerson ? cameraComponent.fov / 120 : 1;
+        const { deltas } = frame;
+        // move (WASD + mouse-drag pan + wheel)
+        const v = tmpV1.set(0, 0, 0);
+        keyMove.copy(this._axis);
+        if (isWalk) {
+            // In walk mode normalize only horizontal axes so jump doesn't
+            // reduce horizontal speed.
+            keyMove.y = 0;
+        }
+        keyMove.normalize();
+        const shiftMul = isWalk ? 2 : 4;
+        const ctrlMul = isWalk ? 0.5 : 0.25;
+        const speed = this.moveSpeed * (this._shift ? shiftMul : this._ctrl ? ctrlMul : 1);
+        keyMove.mulScalar(speed);
+        if (isFly) {
+            flyKeyVelocity.copy(keyMove);
+            const damping = flyKeyVelocity.lengthSq() > this._flyKeyVelocity.lengthSq() ?
+                this.flyMoveAccelerationDamping :
+                this.flyMoveDecelerationDamping;
+            this._flyKeyVelocity.lerp(this._flyKeyVelocity, flyKeyVelocity, damp(damping, dt));
+            if (flyKeyVelocity.lengthSq() === 0 && this._flyKeyVelocity.lengthSq() < 1e-4) {
+                this._flyKeyVelocity.set(0, 0, 0);
+            }
+            keyMove.copy(this._flyKeyVelocity);
+        }
+        else {
+            this._flyKeyVelocity.set(0, 0, 0);
+        }
+        v.add(tmpV2.copy(keyMove).mulScalar((isFirstPerson ? 1 : 0) * dt));
+        if (isWalk) {
+            // Pass jump signal as raw Y; WalkController uses move[1] > 0 as
+            // a boolean trigger.
+            v.y = this._jump > 0 ? 1 : 0;
+        }
+        screenToWorld(cameraComponent, mouse[0], mouse[1], distance, panMove);
+        v.add(panMove.mulScalar(pan));
+        wheelMove.set(0, 0, -wheel[0]);
+        v.add(wheelMove.mulScalar(this.wheelSpeed * DISPLACEMENT_SCALE));
+        deltas.move.append([v.x, v.y, flipZForOrbit(mode, v.z)]);
+        // rotate (mouse-drag, masked when in pan mode)
+        v.set(0, 0, 0);
+        mouseRotate.set(mouse[0], mouse[1], 0);
+        v.add(mouseRotate.mulScalar((1 - pan) * this.orbitSpeed * orbitFactor * this.mouseRotateSensitivity * DISPLACEMENT_SCALE));
+        deltas.rotate.append([v.x, v.y, v.z]);
+    }
+}
+
+const tmpV$2 = new Vec3();
+const orbitMove = new Vec3();
+const flyMoveTmp = new Vec3();
+const pinchMoveTmp = new Vec3();
+const orbitRotate = new Vec3();
+const flyRotate = new Vec3();
+class TouchDevice {
+    orbitSpeed = 18;
+    moveSpeed = 4;
+    pinchSpeed = 0.4;
+    touchRotateSensitivity = 1.5;
+    _source = new MultiTouchSource();
+    _global = null;
+    /** Touches currently active (running count from .read() deltas). */
+    _touchCount = 0;
+    /** UI joystick value [x, y], -1..1. */
+    _joystick = [0, 0];
+    /** Tap-detection state — touch count, max touches, and accumulated movement. */
+    _tapTouches = 0;
+    _tapMaxTouches = 0;
+    _tapDelta = 0;
+    /** True for one frame after a tap is detected during gaming controls. */
+    _tapJump = false;
+    _onJoystickInput = (value) => {
+        this._joystick[0] = value.x;
+        this._joystick[1] = value.y;
     };
-    _desktopInput = new KeyboardMouseSource();
-    _orbitInput = new MultiTouchSource();
-    _gamepadInput = new GamepadSource();
-    global;
+    get touchCount() {
+        return this._touchCount;
+    }
+    attach(canvas, global) {
+        this._global = global;
+        this._source.attach(canvas);
+        global.events.on('joystickInput', this._onJoystickInput);
+    }
+    detach() {
+        // MultiTouchSource doesn't expose a detach.
+        if (this._global) {
+            this._global.events.off('joystickInput', this._onJoystickInput);
+            this._global = null;
+        }
+    }
+    update(ctx, frame) {
+        const { touch, pinch, count } = this._source.read();
+        const { isFly, isWalk, isFirstPerson, isOrbit, gamingControls, dt, distance, cameraComponent } = ctx;
+        // running touch count
+        this._touchCount += count[0];
+        if (isFly && gamingControls && (this._joystick[0] !== 0 || this._joystick[1] !== 0)) {
+            this._global.events.fire('navigateCancel');
+        }
+        // tap detection for click/tap target and focus modes
+        if (isWalk || isFly || isOrbit) {
+            const prevTaps = this._tapTouches;
+            this._tapTouches = Math.max(0, this._tapTouches + count[0]);
+            if (prevTaps === 0 && this._tapTouches > 0) {
+                this._tapDelta = 0;
+            }
+            if (this._tapTouches > 0) {
+                this._tapMaxTouches = Math.max(this._tapMaxTouches, this._tapTouches);
+            }
+            if (this._tapTouches > 0) {
+                const prevDelta = this._tapDelta;
+                this._tapDelta += Math.abs(touch[0]) + Math.abs(touch[1]) + Math.abs(pinch[0]);
+                if (prevDelta < TAP_EPSILON && this._tapDelta >= TAP_EPSILON) {
+                    if ((isWalk && !gamingControls) || isFly) {
+                        this._global.events.fire('navigateCancel');
+                    }
+                }
+            }
+            if (prevTaps > 0 && this._tapTouches === 0) {
+                if (this._tapDelta < TAP_EPSILON && this._tapMaxTouches === 1) {
+                    if (isWalk && !gamingControls) {
+                        // Walk-interaction listens for this and fires navigateTo
+                        // after picking.
+                        this._global.events.fire('mobileTap');
+                    }
+                    else if (isWalk) {
+                        this._tapJump = true;
+                    }
+                    else if (isFly && !gamingControls) {
+                        // Walk-interaction listens for this and fires navigateTo
+                        // after picking.
+                        this._global.events.fire('mobileTap');
+                    }
+                    else if (isOrbit) {
+                        // Walk-interaction listens for this and sets orbit focus
+                        // after picking.
+                        this._global.events.fire('mobileTap');
+                    }
+                }
+                this._tapMaxTouches = 0;
+            }
+        }
+        else {
+            this._tapTouches = 0;
+            this._tapMaxTouches = 0;
+        }
+        const orbit = isOrbit ? 1 : 0;
+        const fly = isFirstPerson ? 1 : 0;
+        const double = this._touchCount > 1 ? 1 : 0;
+        const orbitFactor = isFirstPerson ? cameraComponent.fov / 120 : 1;
+        const dragInvert = (isFirstPerson && !gamingControls) ? -1 : 1;
+        // First-person modes (fly and walk) opt into the direct two-finger
+        // model only outside gaming controls (gaming uses the joystick).
+        const directFirstPerson = fly * (gamingControls ? 0 : 1);
+        const { deltas } = frame;
+        // move
+        const v = tmpV$2.set(0, 0, 0);
+        // Two-finger pan: orbit pans the target; fly strafes/rises in the
+        // camera basis; walk strafes along the ground plane. Identical 1:1
+        // screen-space mapping in every mode so dragging feels the same —
+        // what your fingers move, the camera moves. Walk zeros y because
+        // WalkController treats any nonzero move[1] as a jump trigger.
+        screenToWorld(cameraComponent, touch[0], touch[1], distance, orbitMove);
+        if (isWalk) {
+            orbitMove.y = 0;
+        }
+        v.add(orbitMove.mulScalar((orbit + directFirstPerson) * double));
+        if (gamingControls) {
+            // joystick UI drives strafe + forward/back in fly/walk
+            flyMoveTmp.set(this._joystick[0], 0, -this._joystick[1]);
+            v.add(flyMoveTmp.mulScalar(fly * this.moveSpeed * dt));
+        }
+        // Two-finger pinch z: orbit interprets +z as "farther from target"
+        // (close-pinch = +pinch[0] = zoom out). First-person modes interpret
+        // +z as "forward", so spreading (pinch[0] < 0) should move forward —
+        // flip the sign there.
+        pinchMoveTmp.set(0, 0, (orbit - directFirstPerson) * pinch[0]);
+        v.add(pinchMoveTmp.mulScalar(double * this.pinchSpeed * DISPLACEMENT_SCALE));
+        // tap-to-jump in walk + gaming controls
+        if (isWalk && this._tapJump) {
+            v.y = 1;
+            this._tapJump = false;
+        }
+        deltas.move.append([v.x, v.y, v.z]);
+        // rotate
+        v.set(0, 0, 0);
+        // single-touch orbit rotate (masked when there are 2+ touches)
+        orbitRotate.set(touch[0], touch[1], 0);
+        v.add(orbitRotate.mulScalar(orbit * (1 - double) * this.orbitSpeed * this.touchRotateSensitivity * DISPLACEMENT_SCALE));
+        // single-touch fly look (inverted in non-gaming first-person)
+        flyRotate.set(touch[0] * dragInvert, touch[1] * dragInvert, 0);
+        v.add(flyRotate.mulScalar(fly * (1 - double) * this.orbitSpeed * orbitFactor * this.touchRotateSensitivity * DISPLACEMENT_SCALE));
+        deltas.rotate.append([v.x, v.y, v.z]);
+    }
+}
+
+const tmpV$1 = new Vec3();
+class TrackpadDevice {
+    orbitSpeed = 18;
+    wheelSpeed = 0.06;
+    trackpadOrbitSensitivity = 0.75;
+    trackpadPanSensitivity = 1.0;
+    trackpadZoomSensitivity = 2.0;
+    _global = null;
+    _orbit = [0, 0];
+    _pan = [0, 0];
+    _zoom = 0;
+    // Tracks physical Ctrl key state so we can distinguish macOS-synthesized
+    // pinch events (wheel + ctrlKey, no physical Ctrl) from a user holding
+    // Ctrl while spinning a mouse wheel. The synthetic-Ctrl signal is the
+    // one reliable trackpad indicator the platform gives us — every other
+    // per-event heuristic has been tried (wheelDelta % 120, deltaMode,
+    // fractional/diagonal deltas) and misfires on hi-res mice or in
+    // momentum tails. Modifier-key state we can trust 100%.
+    _ctrlDown = false;
+    _onKeyDown = (event) => {
+        if (event.key === 'Control') {
+            this._ctrlDown = true;
+        }
+    };
+    _onKeyUp = (event) => {
+        if (event.key === 'Control') {
+            this._ctrlDown = false;
+        }
+    };
+    // Window blur (alt-tab, focus another app) drops keyup events, so
+    // clear Ctrl state defensively to avoid getting stuck.
+    _onBlur = () => {
+        this._ctrlDown = false;
+    };
+    _onWheel = (event) => {
+        const mode = this._global.state.cameraMode;
+        // Synthetic Ctrl (macOS pinch-to-zoom, Magic Mouse pinch): ctrlKey
+        // is true on the event but the user isn't physically holding Ctrl.
+        // Routes to trackpad-tuned zoom.
+        const isPinch = event.ctrlKey && !this._ctrlDown;
+        // Physical Ctrl + wheel/swipe: rotate. In orbit mode rotates around
+        // the target; in fly/walk mode looks around. Applies to both mouse
+        // wheel and trackpad swipe — we can't distinguish them, and the
+        // modifier signals intent either way.
+        // Corner case: user physically holds Ctrl AND pinches at the same
+        // time — both flags are true, the gesture lands here as rotate
+        // rather than pinch. Intentional: physical Ctrl is the explicit
+        // signal, so it wins over the synthetic-Ctrl pinch heuristic.
+        const isCtrlRotate = event.ctrlKey && this._ctrlDown;
+        // Shift + wheel/swipe: pan (= strafe + vertical) in all modes. The
+        // downstream camera controllers translate the screen-space pan
+        // vector appropriately (orbit pans around the target plane; fly
+        // strafes sideways and translates vertically; walk strafes).
+        const isShiftPan = event.shiftKey;
+        if (!isPinch && !isCtrlRotate && !isShiftPan) {
+            // Bare wheel (mouse or trackpad swipe), unmodified fly/walk
+            // wheels — all fall through to KeyboardMouseDevice for
+            // standard forward/back motion (which dollys toward the orbit
+            // target in orbit mode via flipZForOrbit, giving the universal
+            // bare-scroll-zooms behavior).
+            return;
+        }
+        event.preventDefault();
+        // stopImmediatePropagation() blocks KeyboardMouseSource's wheel
+        // handler (also attached to this canvas) so the wheel delta
+        // doesn't double-up on the existing forward/back path. It also
+        // blocks the canvas-level interrupt listener registered elsewhere,
+        // so fire interrupt explicitly to keep parity with mouse-wheel.
+        event.stopImmediatePropagation();
+        this._global.events.fire('inputEvent', 'interrupt', event);
+        if (mode === 'fly') {
+            this._global.events.fire('navigateCancel');
+        }
+        const { deltaX, deltaY } = event;
+        if (isPinch) {
+            this._zoom += deltaY;
+        }
+        else if (isCtrlRotate) {
+            this._orbit[0] += deltaX;
+            this._orbit[1] += deltaY;
+        }
+        else {
+            this._pan[0] += deltaX;
+            this._pan[1] += deltaY;
+        }
+    };
+    _canvas = null;
+    /**
+     * Trackpad must attach BEFORE KeyboardMouseSource so its
+     * `stopImmediatePropagation()` blocks the mouse-source wheel handler
+     * for trackpad bursts. The coordinator enforces this by attaching
+     * trackpad before keyboard-mouse.
+     *
+     * Keyboard listeners attach on `window` (not the canvas) so we still
+     * see Ctrl keydown/keyup when focus is on a UI overlay.
+     *
+     * @param canvas - The canvas element to listen to.
+     * @param global - The global app context (state, events, etc.).
+     */
+    attach(canvas, global) {
+        this._canvas = canvas;
+        this._global = global;
+        canvas.addEventListener('wheel', this._onWheel, { passive: false });
+        window.addEventListener('keydown', this._onKeyDown);
+        window.addEventListener('keyup', this._onKeyUp);
+        window.addEventListener('blur', this._onBlur);
+    }
+    detach() {
+        if (this._canvas) {
+            this._canvas.removeEventListener('wheel', this._onWheel);
+            this._canvas = null;
+        }
+        window.removeEventListener('keydown', this._onKeyDown);
+        window.removeEventListener('keyup', this._onKeyUp);
+        window.removeEventListener('blur', this._onBlur);
+        this._global = null;
+        this._ctrlDown = false;
+        this._orbit[0] = this._orbit[1] = 0;
+        this._pan[0] = this._pan[1] = 0;
+        this._zoom = 0;
+    }
+    update(ctx, frame) {
+        const { isOrbit, isFirstPerson, distance, cameraComponent } = ctx;
+        const orbitFactor = isFirstPerson ? cameraComponent.fov / 120 : 1;
+        const { deltas } = frame;
+        if (isOrbit) {
+            // Ctrl + scroll → orbit rotate
+            const v = tmpV$1.set(this._orbit[0], this._orbit[1], 0);
+            v.mulScalar(this.orbitSpeed * this.trackpadOrbitSensitivity * DISPLACEMENT_SCALE);
+            deltas.rotate.append([v.x, v.y, 0]);
+            // shift + scroll → pan in world space (matches desktop pan path); reuse tmpV after rotate append
+            screenToWorld(cameraComponent, this._pan[0], this._pan[1], distance, tmpV$1);
+            tmpV$1.mulScalar(this.trackpadPanSensitivity);
+            deltas.move.append([tmpV$1.x, tmpV$1.y, 0]);
+            // synthetic-Ctrl pinch → zoom along z; positive deltaY (scroll-down / pinch-in) → zoom out → +z for orbit
+            const zoomZ = this._zoom * this.wheelSpeed * this.trackpadZoomSensitivity * DISPLACEMENT_SCALE;
+            deltas.move.append([0, 0, zoomZ]);
+        }
+        else if (isFirstPerson) {
+            // Ctrl + scroll → look around in fly/walk
+            const v = tmpV$1.set(this._orbit[0], this._orbit[1], 0);
+            v.mulScalar(this.orbitSpeed * orbitFactor * this.trackpadOrbitSensitivity * DISPLACEMENT_SCALE);
+            deltas.rotate.append([v.x, v.y, 0]);
+            // shift + scroll → strafe (X) + vertical (Y) via the same
+            // screen-space pan pipeline as orbit mode; the fly/walk
+            // controllers translate this into sideways/vertical motion
+            screenToWorld(cameraComponent, this._pan[0], this._pan[1], distance, tmpV$1);
+            tmpV$1.mulScalar(this.trackpadPanSensitivity);
+            deltas.move.append([tmpV$1.x, tmpV$1.y, 0]);
+            // synthetic-Ctrl pinch → forward/back along z (same sign as the
+            // bare-wheel path in KeyboardMouseDevice, so pinch and scroll
+            // produce identical motion in fly/walk modes)
+            const moveZ = -this._zoom * this.wheelSpeed * this.trackpadZoomSensitivity * DISPLACEMENT_SCALE;
+            deltas.move.append([0, 0, moveZ]);
+        }
+        this._orbit[0] = this._orbit[1] = 0;
+        this._pan[0] = this._pan[1] = 0;
+        this._zoom = 0;
+    }
+}
+
+/**
+ * Coordinator that wires together input devices (keyboard-mouse, touch,
+ * trackpad, gamepad) and app-level UX helpers (mode shortcuts, nav
+ * interaction, pointer lock, input-mode tracker), and exposes the
+ * resulting per-frame `InputFrame` for the camera manager to consume.
+ */
+class InputController {
     frame = new InputFrame({
         move: [0, 0, 0],
         rotate: [0, 0, 0]
     });
-    // Touch joystick input values [x, y] (-1 to 1)
-    _touchJoystick = [0, 0];
-    // Accumulated forward/backward velocity from pinch gesture (-1 to 1)
-    _pinchVelocity = 0;
-    // Accumulated strafe/vertical velocity from two-finger pan [x, y] (-1 to 1)
-    _panVelocity = [0, 0];
-    // Sensitivity for pinch delta → velocity conversion
-    pinchVelocitySensitivity = 0.006;
-    // Sensitivity for two-finger pan delta → velocity conversion
-    panVelocitySensitivity = 0.005;
-    // Tap-to-jump state (uses existing MultiTouchSource count/touch deltas)
-    _tapTouches = 0;
-    _tapDelta = 0;
-    _tapJump = false;
-    // Screen coordinates of the last pointer start (for click/tap-to-walk picking)
-    _lastPointerOffsetX = 0;
-    _lastPointerOffsetY = 0;
-    // Desktop click-to-walk tracking
-    _mouseClickTracking = false;
-    _mouseClickDelta = 0;
-    _picker = null;
-    collision = null;
-    moveSpeed = 4;
-    orbitSpeed = 18;
-    pinchSpeed = 0.4;
-    wheelSpeed = 0.06;
-    mouseRotateSensitivity = 0.5;
-    touchRotateSensitivity = 1.5;
-    touchPinchMoveSensitivity = 1.5;
-    gamepadRotateSensitivity = 1.0;
-    constructor(global) {
-        const { app, camera, events, state } = global;
+    _global;
+    _trackpad = new TrackpadDevice();
+    _keyboardMouse = new KeyboardMouseDevice();
+    _touch = new TouchDevice();
+    _gamepad = new GamepadDevice();
+    _navInteraction;
+    _pointerLock = new PointerLockManager();
+    _modeShortcuts = new ModeShortcuts();
+    _inputModeTracker = new InputModeTracker();
+    set collision(value) {
+        this._navInteraction.collision = value;
+    }
+    get collision() {
+        return this._navInteraction.collision;
+    }
+    constructor(global, picker) {
+        this._global = global;
+        this._navInteraction = new NavInteraction(picker);
+        const { app, events } = global;
         const canvas = app.graphicsDevice.canvas;
-        patchKeyboardMeta(this._desktopInput);
-        this._desktopInput.attach(canvas);
-        this._orbitInput.attach(canvas);
-        // Listen for joystick input from the UI (touch joystick element)
-        events.on('joystickInput', (value) => {
-            this._touchJoystick[0] = value.x;
-            this._touchJoystick[1] = value.y;
-        });
-        this.global = global;
-        const updateCanvasCursor = () => {
-            if (state.cameraMode === 'walk' && !state.gamingControls && state.inputMode === 'desktop') {
-                canvas.style.cursor = this._mouseClickTracking ? 'default' : 'pointer';
-            }
-            else {
-                canvas.style.cursor = '';
-            }
-        };
-        // Generate input events
+        // Trackpad MUST attach before KeyboardMouseDevice so its wheel
+        // handler runs first; otherwise stopImmediatePropagation can't
+        // block KeyboardMouseSource from also accumulating the wheel delta.
+        this._trackpad.attach(canvas, global);
+        this._keyboardMouse.attach(canvas, global);
+        this._touch.attach(canvas, global);
+        this._gamepad.attach(canvas, global);
+        this._navInteraction.attach(canvas, global);
+        this._pointerLock.attach(canvas, global, this._keyboardMouse);
+        this._modeShortcuts.attach(global, this._pointerLock);
+        this._inputModeTracker.attach(global);
+        // canvas-level signals: anything that interrupts an animation /
+        // closes the settings panel / dismisses the walk hint
         ['wheel', 'pointerdown', 'contextmenu', 'keydown'].forEach((eventName) => {
             canvas.addEventListener(eventName, (event) => {
                 events.fire('inputEvent', 'interrupt', event);
@@ -76291,374 +83280,1323 @@ class InputController {
         canvas.addEventListener('pointermove', (event) => {
             events.fire('inputEvent', 'interact', event);
         });
-        // Detect double taps manually because iOS doesn't send dblclick events
-        const lastTap = { time: 0, x: 0, y: 0 };
-        canvas.addEventListener('pointerdown', (event) => {
-            // Store coordinates for click/tap-to-walk picking
-            this._lastPointerOffsetX = event.offsetX;
-            this._lastPointerOffsetY = event.offsetY;
-            // Start desktop click-to-walk tracking
-            if (event.pointerType !== 'touch' && event.button === 0) {
-                this._mouseClickTracking = true;
-                this._mouseClickDelta = 0;
-                updateCanvasCursor();
-            }
-            const now = Date.now();
-            const delay = Math.max(0, now - lastTap.time);
-            if (delay < 300 &&
-                Math.abs(event.clientX - lastTap.x) < 8 &&
-                Math.abs(event.clientY - lastTap.y) < 8) {
-                events.fire('inputEvent', 'dblclick', event);
-                lastTap.time = 0;
-            }
-            else {
-                lastTap.time = now;
-                lastTap.x = event.clientX;
-                lastTap.y = event.clientY;
-            }
-        });
-        // Desktop click-to-walk: accumulate displacement during mouse drag
-        canvas.addEventListener('pointermove', (event) => {
-            if (this._mouseClickTracking && event.pointerType !== 'touch') {
-                const prev = this._mouseClickDelta;
-                this._mouseClickDelta += Math.abs(event.movementX) + Math.abs(event.movementY);
-                if (prev < TAP_EPSILON && this._mouseClickDelta >= TAP_EPSILON) {
-                    if (state.cameraMode === 'walk' && !state.gamingControls) {
-                        events.fire('walkCancel');
-                    }
-                }
-            }
-        });
-        // Desktop click-to-walk: detect click (low displacement) on mouse button release
-        canvas.addEventListener('pointerup', (event) => {
-            if (this._mouseClickTracking && event.pointerType !== 'touch' && event.button === 0) {
-                this._mouseClickTracking = false;
-                updateCanvasCursor();
-                if (this._mouseClickDelta < TAP_EPSILON && state.cameraMode === 'walk' && !state.gamingControls) {
-                    const result = this._pickCollision(this._lastPointerOffsetX, this._lastPointerOffsetY);
-                    if (result) {
-                        events.fire('walkTo', result.position, result.normal);
-                    }
-                }
-            }
-        });
-        // Calculate pick location on double click
-        events.on('inputEvent', async (eventName, event) => {
-            switch (eventName) {
-                case 'dblclick': {
-                    if (state.cameraMode === 'walk')
-                        break;
-                    if (!this._picker) {
-                        this._picker = new Picker(app, camera);
-                    }
-                    const result = await this._picker.pick(event.offsetX / canvas.clientWidth, event.offsetY / canvas.clientHeight);
-                    if (result) {
-                        events.fire('pick', result);
-                    }
-                    break;
-                }
-            }
-        });
-        // update input mode based on pointer event
-        ['pointerdown', 'pointermove'].forEach((eventName) => {
-            window.addEventListener(eventName, (event) => {
-                state.inputMode = event.pointerType === 'touch' ? 'touch' : 'desktop';
-            });
-        });
-        let recentlyExitedWalk = false;
-        // handle keyboard events
-        window.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') {
-                if (recentlyExitedWalk) ;
-                else if (state.cameraMode === 'walk' && state.gamingControls && state.inputMode === 'desktop') {
-                    state.gamingControls = false;
-                }
-                else if (state.cameraMode === 'walk') {
-                    events.fire('inputEvent', 'exitWalk', event);
-                }
-                else {
-                    events.fire('inputEvent', 'cancel', event);
-                }
-            }
-            else if (!event.ctrlKey && !event.altKey && !event.metaKey) {
-                switch (event.key) {
-                    case '1':
-                        state.cameraMode = 'orbit';
-                        break;
-                    case '2':
-                        state.cameraMode = 'fly';
-                        break;
-                    case '3':
-                        events.fire('inputEvent', 'toggleWalk');
-                        break;
-                    case 'v':
-                        if (state.hasVoxelOverlay) {
-                            state.voxelOverlayEnabled = !state.voxelOverlayEnabled;
-                        }
-                        break;
-                    case 'g':
-                        state.gamingControls = !state.gamingControls;
-                        break;
-                    case 'h':
-                        events.fire('inputEvent', 'toggleHelp');
-                        break;
-                    default:
-                        if ((event.code === 'KeyW' || event.code === 'KeyA' || event.code === 'KeyS' || event.code === 'KeyD') &&
-                            state.cameraMode === 'walk' && state.inputMode === 'desktop' && !state.gamingControls) {
-                            state.gamingControls = true;
-                        }
-                        break;
-                }
-                if (state.cameraMode !== 'walk') {
-                    switch (event.key) {
-                        case 'f':
-                            events.fire('inputEvent', 'frame', event);
-                            break;
-                        case 'r':
-                            events.fire('inputEvent', 'reset', event);
-                            break;
-                        case ' ':
-                            events.fire('inputEvent', 'playPause', event);
-                            break;
-                    }
-                }
-            }
-        });
-        const activatePointerLock = () => {
-            this._desktopInput._pointerLock = true;
-            canvas.requestPointerLock();
-        };
-        const deactivatePointerLock = () => {
-            this._desktopInput._pointerLock = false;
-            if (document.pointerLockElement === canvas) {
-                document.exitPointerLock();
-            }
-        };
-        // Pointer lock management for walk mode on desktop (gaming controls only)
-        events.on('cameraMode:changed', (value, prev) => {
-            if (value === 'walk' && state.inputMode === 'desktop' && state.gamingControls) {
-                activatePointerLock();
-            }
-            else if (prev === 'walk') {
-                deactivatePointerLock();
-            }
-            updateCanvasCursor();
-        });
-        // Toggle pointer lock when gaming controls changes while in walk mode
-        events.on('gamingControls:changed', (value) => {
-            if (state.cameraMode === 'walk' && state.inputMode === 'desktop') {
-                if (value) {
-                    activatePointerLock();
-                }
-                else {
-                    deactivatePointerLock();
-                }
-            }
-            updateCanvasCursor();
-        });
-        document.addEventListener('pointerlockchange', () => {
-            if (!document.pointerLockElement && state.cameraMode === 'walk' && state.gamingControls) {
-                recentlyExitedWalk = true;
-                requestAnimationFrame(() => {
-                    recentlyExitedWalk = false;
-                });
-                if (state.inputMode === 'desktop') {
-                    state.gamingControls = false;
-                }
-                else {
-                    events.fire('inputEvent', 'exitWalk');
-                }
-            }
-        });
-        // Pointer lock request rejected (e.g., no user gesture, document hidden).
-        // Revert to avoid being stuck in walk mode without mouse capture.
-        document.addEventListener('pointerlockerror', () => {
-            this._desktopInput._pointerLock = false;
-            if (state.inputMode === 'desktop') {
-                state.gamingControls = false;
-            }
-            else {
-                events.fire('inputEvent', 'exitWalk');
-            }
-        });
     }
-    _pickCollision(offsetX, offsetY) {
-        if (!this.collision)
-            return null;
-        const { camera } = this.global;
-        const cameraPos = camera.getPosition();
-        camera.camera.screenToWorld(offsetX, offsetY, 1.0, tmpV1);
-        tmpV1.sub(cameraPos).normalize();
-        const hit = this.collision.queryRay(cameraPos.x, cameraPos.y, cameraPos.z, tmpV1.x, tmpV1.y, tmpV1.z, camera.camera.farClip);
-        if (!hit)
-            return null;
-        const sn = this.collision.querySurfaceNormal(hit.x, hit.y, hit.z, tmpV1.x, tmpV1.y, tmpV1.z);
-        return {
-            position: new Vec3(hit.x, hit.y, hit.z),
-            normal: new Vec3(sn.nx, sn.ny, sn.nz)
+    update(dt, distance) {
+        const { state } = this._global;
+        const cameraComponent = this._global.camera.camera;
+        const isOrbit = state.cameraMode === 'orbit';
+        const isFly = state.cameraMode === 'fly';
+        const isWalk = state.cameraMode === 'walk';
+        const isFirstPerson = isFly || isWalk;
+        const ctx = {
+            dt,
+            distance,
+            cameraComponent,
+            mode: state.cameraMode,
+            isOrbit,
+            isFly,
+            isWalk,
+            isFirstPerson,
+            gamingControls: state.gamingControls,
+            // Touch must update first so the count is current; the running
+            // count is also used by the keyboard-mouse pan flag.
+            touchCount: this._touch.touchCount
         };
+        // order: touch first (so touchCount in ctx reflects this frame's
+        // count delta), then everyone else.
+        this._touch.update(ctx, this.frame);
+        ctx.touchCount = this._touch.touchCount;
+        this._keyboardMouse.update(ctx, this.frame);
+        this._trackpad.update(ctx, this.frame);
+        this._gamepad.update(ctx, this.frame);
+    }
+}
+
+// Single-layer overlay rendered after the gaussians, three passes on a fresh
+// depth buffer:
+//
+//   1. Surface depth pre-pass: color writes masked off, depth test/write on.
+//      Stamps the front-most surface depth into the depth buffer.
+//   2. Surface color pass: depthFunc EQUAL, depth write off, vertex-color
+//      tinted via StandardMaterial. Only the front-most fragment from pass 1
+//      survives so a single layer of semi-transparent surface color blends
+//      onto the camera target.
+//   3. Wireframe pass: opaque-looking black lines (RENDERSTYLE_WIREFRAME),
+//      depth-tested against the surface depth so back-facing edges are
+//      hidden.
+//
+// All three passes use BLEND_NORMAL so they share the layer's *transparent*
+// render action. PlayCanvas creates separate opaque and transparent render
+// actions per layer and `clearDepthBuffer` clears the depth buffer for each
+// of them — if the depth pre-pass were opaque, the transparent action would
+// wipe the depth before pass 2 and FUNC_EQUAL would always fail.
+// Linear gray levels picked by dominant face axis, plus the surface alpha.
+// These values are what we want the framebuffer to actually contain — pre-
+// encoding below makes that true regardless of the gamma path taken.
+const SURFACE_GRAY_X = 0.85;
+const SURFACE_GRAY_Y = 0.55;
+const SURFACE_GRAY_Z = 0.30;
+const SURFACE_ALPHA = 0.30;
+// Build an unindexed mesh where every triangle has three unique vertices that
+// share the triangle's flat face color (tint by dominant axis of the face
+// normal, alpha baked in). Per-triangle vertices give the surface a faceted
+// look matching the voxel overlay.
+//
+// `cameraFrameEnabled` controls how the per-vertex color is encoded so the
+// overlay looks identical between the WebGL (no CameraFrame) and
+// WebGPU (CameraFrame) paths. With CameraFrame on, the engine's
+// `gammaCorrectOutput` is a no-op (GAMMA_NONE) and the StandardMaterial
+// output lands in the framebuffer as-is — so we feed the raw gray value.
+// Without CameraFrame, `gammaCorrectOutput` applies `pow(1/2.2)` to the
+// material output, so we feed `pow(gray, 2.2)` here and gamma-correct
+// undoes it; the framebuffer ends up storing the same raw gray value.
+// Encode the per-triangle gray + alpha into a flat Uint8 RGBA color stream
+// (one entry per unwelded vertex, three vertices per triangle). Reuses an
+// existing buffer if one is provided so colors can be re-baked when the
+// CameraFrame state toggles at runtime (e.g. XR start/end).
+const encodeFlatColors = (tris, cameraFrameEnabled, out) => {
+    const encode = (v) => Math.round((cameraFrameEnabled ? v : Math.pow(v, 2.2)) * 255);
+    const grayX = encode(SURFACE_GRAY_X);
+    const grayY = encode(SURFACE_GRAY_Y);
+    const grayZ = encode(SURFACE_GRAY_Z);
+    const alpha = Math.round(SURFACE_ALPHA * 255);
+    const numTris = tris.count;
+    const colors = out ?? new Uint8Array(numTris * 12);
+    for (let i = 0; i < numTris; i++) {
+        const ax = Math.abs(tris.nx[i]);
+        const ay = Math.abs(tris.ny[i]);
+        const az = Math.abs(tris.nz[i]);
+        let gray;
+        if (ax > ay && ax > az) {
+            gray = grayX;
+        }
+        else if (ay > az) {
+            gray = grayY;
+        }
+        else {
+            gray = grayZ;
+        }
+        const oc = i * 12;
+        for (let j = 0; j < 3; j++) {
+            const k = oc + j * 4;
+            colors[k] = gray;
+            colors[k + 1] = gray;
+            colors[k + 2] = gray;
+            colors[k + 3] = alpha;
+        }
+    }
+    return colors;
+};
+const buildFlatMesh = (tris, cameraFrameEnabled) => {
+    const numTris = tris.count;
+    const flatPositions = new Float32Array(numTris * 9);
+    const flatColors = encodeFlatColors(tris, cameraFrameEnabled);
+    const flatIndices = new Uint32Array(numTris * 3);
+    for (let i = 0; i < numTris; i++) {
+        const op = i * 9;
+        flatPositions[op] = tris.v0x[i];
+        flatPositions[op + 1] = tris.v0y[i];
+        flatPositions[op + 2] = tris.v0z[i];
+        flatPositions[op + 3] = tris.v1x[i];
+        flatPositions[op + 4] = tris.v1y[i];
+        flatPositions[op + 5] = tris.v1z[i];
+        flatPositions[op + 6] = tris.v2x[i];
+        flatPositions[op + 7] = tris.v2y[i];
+        flatPositions[op + 8] = tris.v2z[i];
+        const oi = i * 3;
+        flatIndices[oi] = oi;
+        flatIndices[oi + 1] = oi + 1;
+        flatIndices[oi + 2] = oi + 2;
+    }
+    return { flatPositions, flatColors, flatIndices };
+};
+// Configures a StandardMaterial that emits the per-vertex color directly. The
+// depth pre-pass and the color pass use the same configuration (so they
+// compile to identical shaders and produce bit-identical depth values for
+// FUNC_EQUAL); only their write masks and depth state differ.
+const makeSurfaceMaterial = () => {
+    const m = new StandardMaterial();
+    m.useLighting = false;
+    m.useSkybox = false;
+    m.useFog = false;
+    m.useTonemap = false;
+    m.ambient = new Color(0, 0, 0);
+    m.diffuse = new Color(0, 0, 0);
+    m.specular = new Color(0, 0, 0);
+    m.emissive = new Color(1, 1, 1);
+    m.emissiveVertexColor = true;
+    m.emissiveVertexColorChannel = 'rgb';
+    m.opacityVertexColor = true;
+    m.opacityVertexColorChannel = 'a';
+    m.opacity = 1;
+    return m;
+};
+class MeshDebugOverlay {
+    app;
+    camera;
+    layer;
+    entity;
+    mesh;
+    triangles;
+    flatColors;
+    materials;
+    _enabled = false;
+    constructor(app, collision, camera, cameraFrameEnabled) {
+        this.app = app;
+        this.camera = camera;
+        this.triangles = collision.triangles;
+        const device = app.graphicsDevice;
+        const { flatPositions, flatColors, flatIndices } = buildFlatMesh(this.triangles, cameraFrameEnabled);
+        this.flatColors = flatColors;
+        const mesh = new Mesh(device);
+        mesh.setPositions(flatPositions);
+        mesh.setColors32(flatColors);
+        mesh.setIndices(flatIndices);
+        mesh.update(PRIMITIVE_TRIANGLES);
+        mesh.generateWireframe();
+        this.mesh = mesh;
+        this.layer = new Layer({
+            name: 'CollisionOverlay',
+            enabled: false,
+            clearColorBuffer: false,
+            clearDepthBuffer: true,
+            opaqueSortMode: SORTMODE_MANUAL,
+            transparentSortMode: SORTMODE_MANUAL
+        });
+        app.scene.layers.push(this.layer);
+        camera.camera.layers = [...camera.camera.layers, this.layer.id];
+        // Pass 1: depth pre-pass. Color writes masked off so only depth lands
+        // in the buffer. Both this and pass 2 use the same depthBias /
+        // slopeDepthBias so they write/test identical depth values
+        // (FUNC_EQUAL relies on this) while still sitting slightly behind the
+        // wireframe lines so pass 3's FUNC_LESSEQUAL passes reliably without
+        // z-fighting.
+        const depthMaterial = makeSurfaceMaterial();
+        depthMaterial.cull = CULLFACE_BACK;
+        depthMaterial.blendType = BLEND_NORMAL;
+        depthMaterial.depthTest = true;
+        depthMaterial.depthWrite = true;
+        depthMaterial.depthBias = 1;
+        depthMaterial.slopeDepthBias = 1;
+        depthMaterial.redWrite = false;
+        depthMaterial.greenWrite = false;
+        depthMaterial.blueWrite = false;
+        depthMaterial.alphaWrite = false;
+        depthMaterial.update();
+        const depthInstance = new MeshInstance(mesh, depthMaterial);
+        depthInstance.drawOrder = 0;
+        const depthEntity = new Entity('CollisionDepthPrepass');
+        depthEntity.addComponent('render', {
+            meshInstances: [depthInstance],
+            layers: [this.layer.id]
+        });
+        // Pass 2: surface color, depth EQUAL. Only the front-most fragment
+        // from pass 1 survives, so a single layer of vertex color blends onto
+        // the camera target.
+        const surfaceMaterial = makeSurfaceMaterial();
+        surfaceMaterial.cull = CULLFACE_BACK;
+        surfaceMaterial.blendType = BLEND_NORMAL;
+        surfaceMaterial.depthTest = true;
+        surfaceMaterial.depthFunc = FUNC_EQUAL;
+        surfaceMaterial.depthWrite = false;
+        surfaceMaterial.depthBias = 1;
+        surfaceMaterial.slopeDepthBias = 1;
+        surfaceMaterial.update();
+        const surfaceInstance = new MeshInstance(mesh, surfaceMaterial);
+        surfaceInstance.drawOrder = 1;
+        const surfaceEntity = new Entity('CollisionSurface');
+        surfaceEntity.addComponent('render', {
+            meshInstances: [surfaceInstance],
+            layers: [this.layer.id]
+        });
+        // Pass 3: wireframe — black lines depth-tested against the surface so
+        // back-facing edges are hidden. BLEND_NORMAL with opacity = 1 looks
+        // opaque but routes through the same transparent render action as the
+        // other two passes, keeping all three under one depth clear.
+        const wireframeMaterial = new StandardMaterial();
+        wireframeMaterial.useLighting = false;
+        wireframeMaterial.useSkybox = false;
+        wireframeMaterial.useFog = false;
+        wireframeMaterial.useTonemap = false;
+        wireframeMaterial.ambient = new Color(0, 0, 0);
+        wireframeMaterial.diffuse = new Color(0, 0, 0);
+        wireframeMaterial.specular = new Color(0, 0, 0);
+        wireframeMaterial.emissive = new Color(0, 0, 0);
+        wireframeMaterial.opacity = 1;
+        wireframeMaterial.blendType = BLEND_NORMAL;
+        wireframeMaterial.depthTest = true;
+        wireframeMaterial.depthFunc = FUNC_LESSEQUAL;
+        wireframeMaterial.depthWrite = false;
+        wireframeMaterial.cull = CULLFACE_NONE;
+        wireframeMaterial.update();
+        const wireframeInstance = new MeshInstance(mesh, wireframeMaterial);
+        wireframeInstance.drawOrder = 2;
+        const wireframeEntity = new Entity('CollisionWireframe');
+        wireframeEntity.addComponent('render', {
+            meshInstances: [wireframeInstance],
+            layers: [this.layer.id]
+        });
+        wireframeEntity.render.renderStyle = RENDERSTYLE_WIREFRAME;
+        this.materials = [depthMaterial, surfaceMaterial, wireframeMaterial];
+        this.entity = new Entity('MeshCollisionDebug');
+        this.entity.addChild(depthEntity);
+        this.entity.addChild(surfaceEntity);
+        this.entity.addChild(wireframeEntity);
+        this.entity.enabled = false;
+        app.root.addChild(this.entity);
+    }
+    set enabled(value) {
+        this._enabled = value;
+        this.entity.enabled = value;
+        // Disable the layer too — otherwise its render actions still execute
+        // each frame and the per-layer `clearDepthBuffer` would wipe depth
+        // even when no overlay meshes are submitted.
+        this.layer.enabled = value;
+    }
+    get enabled() {
+        return this._enabled;
     }
     /**
-     * @param dt - delta time in seconds
-     * @param state - the current state of the app
-     * @param state.cameraMode - the current camera mode
-     * @param distance - the distance to the camera target
+     * Re-bake and re-upload the per-vertex colors so the overlay stays
+     * correct if CameraFrame is destroyed or recreated at runtime (the
+     * gamma path differs between the two states).
+     *
+     * @param cameraFrameEnabled - whether CameraFrame is currently active.
      */
-    update(dt, distance) {
-        const { keyCode } = KeyboardMouseSource;
-        const { key, button, mouse, wheel } = this._desktopInput.read();
-        const { touch, pinch, count } = this._orbitInput.read();
-        const { leftStick, rightStick } = this._gamepadInput.read();
-        const { state, events } = this.global;
-        const { camera } = this.global.camera;
-        // update state
-        this._state.axis.add(tmpV1.set((key[keyCode.D] - key[keyCode.A]) + (key[keyCode.RIGHT] - key[keyCode.LEFT]), (key[keyCode.E] - key[keyCode.Q]), (key[keyCode.W] - key[keyCode.S]) + (key[keyCode.UP] - key[keyCode.DOWN])));
-        this._state.jump += key[keyCode.SPACE];
-        this._state.touches += count[0];
-        for (let i = 0; i < button.length; i++) {
-            this._state.mouse[i] += button[i];
+    setCameraFrameEnabled(cameraFrameEnabled) {
+        encodeFlatColors(this.triangles, cameraFrameEnabled, this.flatColors);
+        this.mesh.setColors32(this.flatColors);
+        this.mesh.update(PRIMITIVE_TRIANGLES);
+    }
+    destroy() {
+        // Entity.destroy() removes child entities and tears down their render
+        // components, which destroy the MeshInstances and decref the shared
+        // Mesh (the last decref destroys its GPU buffers). Materials are not
+        // owned by MeshInstance so destroy them explicitly here.
+        this.entity?.destroy();
+        for (const m of this.materials)
+            m.destroy();
+        this.materials.length = 0;
+        this.app.scene.layers.remove(this.layer);
+        this.camera.camera.layers = this.camera.camera.layers.filter(id => id !== this.layer.id);
+    }
+}
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+const NUM_SAMPLES = 12;
+const BASE_OUTER_RADIUS = 0.2;
+const INNER_OUTER_RATIO = 0.17 / 0.2;
+// Screen-space diameter (in CSS pixels) used for both hover and target
+// rings when the scene isn't walk-sized. Walk-sized scenes render
+// world-space (BASE_OUTER_RADIUS) so the ring orients to the surface and
+// reads as a physical footprint; smaller scenes (or no collision) fall
+// back to a fixed pixel size, which keeps the ring legible when 0.2 world
+// units would eat too much of the scene. Selection happens in
+// screenPixelsForRing(), keyed on state.walkAllowed.
+const SCREEN_OUTER_PIXELS = 48;
+const BEZIER_K = 1 / 6;
+const NORMAL_SMOOTH_FACTOR = 0.25;
+const NORMAL_SNAP_ANGLE = Math.PI / 4;
+const NORMAL_EPSILON$1 = 1e-6;
+const createNormalSnapDirections = () => {
+    const result = [];
+    for (let pitchStep = -2; pitchStep <= 2; pitchStep++) {
+        const pitch = pitchStep * NORMAL_SNAP_ANGLE;
+        const cp = Math.cos(pitch);
+        const sy = Math.sin(pitch);
+        if (Math.abs(cp) <= NORMAL_EPSILON$1) {
+            result.push(new Vec3(0, sy > 0 ? 1 : -1, 0));
+            continue;
         }
-        this._state.shift += key[keyCode.SHIFT];
-        this._state.ctrl += key[keyCode.CTRL];
-        const isWalk = state.cameraMode === 'walk';
-        // Cancel any active auto-walk when the user provides WASD/arrow input
-        if (isWalk && (this._state.axis.x !== 0 || this._state.axis.z !== 0)) {
-            events.fire('walkCancel');
+        for (let yawStep = 0; yawStep < 8; yawStep++) {
+            const yaw = yawStep * NORMAL_SNAP_ANGLE;
+            result.push(new Vec3(Math.cos(yaw) * cp, sy, Math.sin(yaw) * cp));
         }
-        // Tap detection using existing MultiTouchSource deltas
-        if (isWalk) {
-            const prevTaps = this._tapTouches;
-            this._tapTouches = Math.max(0, this._tapTouches + count[0]);
-            // Touch just started (0 → 1+)
-            if (prevTaps === 0 && this._tapTouches > 0) {
-                this._tapDelta = 0;
-            }
-            // Accumulate movement while touch is active
-            if (this._tapTouches > 0) {
-                const prevDelta = this._tapDelta;
-                this._tapDelta += Math.abs(touch[0]) + Math.abs(touch[1]);
-                if (prevDelta < TAP_EPSILON && this._tapDelta >= TAP_EPSILON) {
-                    if (!state.gamingControls) {
-                        events.fire('walkCancel');
-                    }
-                }
-            }
-            // Touch just ended (1+ → 0): check if it was a tap
-            if (prevTaps > 0 && this._tapTouches === 0) {
-                if (this._tapDelta < TAP_EPSILON) {
-                    if (!state.gamingControls) {
-                        const result = this._pickCollision(this._lastPointerOffsetX, this._lastPointerOffsetY);
-                        if (result && state.cameraMode === 'walk' && !state.gamingControls) {
-                            events.fire('walkTo', result.position, result.normal);
-                        }
-                    }
-                    else {
-                        this._tapJump = true;
-                    }
-                }
-            }
+    }
+    return result;
+};
+const NORMAL_SNAP_DIRECTIONS = createNormalSnapDirections();
+const snapNormal = (nx, ny, nz, out) => {
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len <= NORMAL_EPSILON$1) {
+        return out.set(0, 1, 0);
+    }
+    const invLen = 1 / len;
+    const x = nx * invLen;
+    const y = ny * invLen;
+    const z = nz * invLen;
+    let best = NORMAL_SNAP_DIRECTIONS[0];
+    let bestDot = -Infinity;
+    for (let i = 0; i < NORMAL_SNAP_DIRECTIONS.length; i++) {
+        const candidate = NORMAL_SNAP_DIRECTIONS[i];
+        const dot = candidate.x * x + candidate.y * y + candidate.z * z;
+        if (dot > bestDot) {
+            bestDot = dot;
+            best = candidate;
+        }
+    }
+    return out.copy(best);
+};
+const tmpV = new Vec3();
+const tmpScreen = new Vec3();
+const tangent = new Vec3();
+const bitangent = new Vec3();
+const worldPt = new Vec3();
+const up = new Vec3(0, 1, 0);
+const right = new Vec3(1, 0, 0);
+// Compute the world-space radius such that a circle at `pos` projects to a
+// ring of `pixelDiameter` on screen. Used by the no-collision sizing path
+// (see screenPixelsForRing) to keep a constant on-screen diameter
+// regardless of camera distance.
+const worldRadiusForPixels = (camera, canvasHeight, pos, pixelDiameter) => {
+    const cam = camera.camera;
+    if (cam.projection === PROJECTION_ORTHOGRAPHIC) {
+        return pixelDiameter * cam.orthoHeight / canvasHeight;
+    }
+    const camPos = camera.getPosition();
+    const dx = pos.x - camPos.x;
+    const dy = pos.y - camPos.y;
+    const dz = pos.z - camPos.z;
+    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const halfFovTan = Math.tan(cam.fov * Math.PI / 360);
+    return pixelDiameter * distance * halfFovTan / canvasHeight;
+};
+const buildBezierRing = (sx, sy) => {
+    const n = sx.length;
+    let p = `M${sx[0].toFixed(1)},${sy[0].toFixed(1)}`;
+    for (let i = 0; i < n; i++) {
+        const i0 = (i - 1 + n) % n;
+        const i1 = i;
+        const i2 = (i + 1) % n;
+        const i3 = (i + 2) % n;
+        const cp1x = sx[i1] + (sx[i2] - sx[i0]) * BEZIER_K;
+        const cp1y = sy[i1] + (sy[i2] - sy[i0]) * BEZIER_K;
+        const cp2x = sx[i2] - (sx[i3] - sx[i1]) * BEZIER_K;
+        const cp2y = sy[i2] - (sy[i3] - sy[i1]) * BEZIER_K;
+        p += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${sx[i2].toFixed(1)},${sy[i2].toFixed(1)}`;
+    }
+    return `${p} Z`;
+};
+class CursorRing {
+    path;
+    svg;
+    canvas;
+    camera;
+    smoothing;
+    smoothNx = 0;
+    smoothNy = 1;
+    smoothNz = 0;
+    hasSmoothedNormal = false;
+    outerX = new Float64Array(NUM_SAMPLES);
+    outerY = new Float64Array(NUM_SAMPLES);
+    innerX = new Float64Array(NUM_SAMPLES);
+    innerY = new Float64Array(NUM_SAMPLES);
+    constructor(svg, canvas, camera, smoothing) {
+        this.svg = svg;
+        this.canvas = canvas;
+        this.camera = camera;
+        this.smoothing = smoothing;
+        this.path = document.createElementNS(SVGNS, 'path');
+        this.path.setAttribute('fill', 'white');
+        this.path.setAttribute('fill-opacity', '0.6');
+        this.path.setAttribute('fill-rule', 'evenodd');
+        this.path.setAttribute('stroke', 'none');
+        this.path.style.display = 'none';
+        svg.appendChild(this.path);
+    }
+    projectCircle(px, py, pz, nx, ny, nz, radius, outX, outY) {
+        const normal = tmpV.set(nx, ny, nz);
+        if (Math.abs(normal.y) < 0.99) {
+            tangent.cross(normal, up).normalize();
         }
         else {
-            this._tapTouches = 0;
+            tangent.cross(normal, right).normalize();
         }
-        const isFirstPerson = state.cameraMode === 'fly' || isWalk;
-        // Accumulate pinch and pan deltas into velocity when not in gaming controls
-        // pinch[0] = oldDist - newDist: negative when spreading, positive when closing
-        // Spreading = forward → subtract pinch delta
-        if (isFirstPerson && !state.gamingControls && this._state.touches > 1) {
-            this._pinchVelocity -= pinch[0] * this.pinchVelocitySensitivity;
-            this._pinchVelocity = math.clamp(this._pinchVelocity, -1, 1.0);
-            this._panVelocity[0] += touch[0] * this.panVelocitySensitivity;
-            this._panVelocity[0] = math.clamp(this._panVelocity[0], -1, 1.0);
-            this._panVelocity[1] += touch[1] * this.panVelocitySensitivity;
-            this._panVelocity[1] = math.clamp(this._panVelocity[1], -1, 1.0);
+        bitangent.cross(normal, tangent);
+        const cam = this.camera.camera;
+        const angleStep = (2 * Math.PI) / NUM_SAMPLES;
+        for (let i = 0; i < NUM_SAMPLES; i++) {
+            const theta = i * angleStep;
+            const ct = Math.cos(theta);
+            const st = Math.sin(theta);
+            const tx = ct * tangent.x + st * bitangent.x;
+            const ty = ct * tangent.y + st * bitangent.y;
+            const tz = ct * tangent.z + st * bitangent.z;
+            worldPt.set(px + tx * radius, py + ty * radius, pz + tz * radius);
+            cam.worldToScreen(worldPt, tmpScreen);
+            outX[i] = tmpScreen.x;
+            outY[i] = tmpScreen.y;
         }
-        else if (isFirstPerson && this._state.touches <= 1) {
-            this._pinchVelocity = 0;
-            this._panVelocity[0] = 0;
-            this._panVelocity[1] = 0;
+    }
+    // screenPixels: null → world-space ring (fixed world radius, shrinks
+    // with distance); number → constant on-screen diameter in CSS pixels.
+    render(pos, normal, screenPixels) {
+        snapNormal(normal.x, normal.y, normal.z, tmpV);
+        let nx = tmpV.x;
+        let ny = tmpV.y;
+        let nz = tmpV.z;
+        if (this.smoothing) {
+            if (this.hasSmoothedNormal) {
+                const t = NORMAL_SMOOTH_FACTOR;
+                nx = this.smoothNx + (nx - this.smoothNx) * t;
+                ny = this.smoothNy + (ny - this.smoothNy) * t;
+                nz = this.smoothNz + (nz - this.smoothNz) * t;
+                const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 1e-6) {
+                    const invLen = 1.0 / len;
+                    nx *= invLen;
+                    ny *= invLen;
+                    nz *= invLen;
+                }
+            }
+            this.smoothNx = nx;
+            this.smoothNy = ny;
+            this.smoothNz = nz;
+            this.hasSmoothedNormal = true;
         }
-        if (!isFirstPerson && this._state.axis.length() > 0) {
-            events.fire('inputEvent', 'requestFirstPerson');
+        const outerRadius = screenPixels !== null ?
+            worldRadiusForPixels(this.camera, this.canvas.clientHeight || 1, pos, screenPixels) :
+            BASE_OUTER_RADIUS;
+        const innerRadius = outerRadius * INNER_OUTER_RATIO;
+        this.projectCircle(pos.x, pos.y, pos.z, nx, ny, nz, outerRadius, this.outerX, this.outerY);
+        this.projectCircle(pos.x, pos.y, pos.z, nx, ny, nz, innerRadius, this.innerX, this.innerY);
+        this.path.setAttribute('d', `${buildBezierRing(this.outerX, this.outerY)} ${buildBezierRing(this.innerX, this.innerY)}`);
+        this.path.style.display = '';
+        this.svg.style.display = '';
+    }
+    hide() {
+        this.path.style.display = 'none';
+        this.hasSmoothedNormal = false;
+    }
+}
+class NavCursor {
+    svg;
+    hoverRing;
+    targetRing;
+    camera;
+    collision;
+    canvas;
+    state;
+    app;
+    onPrerender;
+    // True when the hover ring should track the pointer. Only walk mode
+    // (with mouse navigation, not gaming controls) shows the hover ring;
+    // fly/orbit only show the target ring on click.
+    hoverActive = false;
+    navigating = false;
+    targetPos = null;
+    targetNormal = null;
+    targetMode = null;
+    onPointerMove;
+    onPointerLeave;
+    collisionTarget = {
+        position: new Vec3(),
+        normal: new Vec3()
+    };
+    constructor(app, camera, collision, events, state) {
+        this.camera = camera;
+        this.collision = collision;
+        this.canvas = app.graphicsDevice.canvas;
+        this.state = state;
+        this.app = app;
+        this.svg = document.createElementNS(SVGNS, 'svg');
+        this.svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:1';
+        this.canvas.parentElement.appendChild(this.svg);
+        this.hoverRing = new CursorRing(this.svg, this.canvas, camera, true);
+        this.targetRing = new CursorRing(this.svg, this.canvas, camera, false);
+        this.svg.style.display = 'none';
+        this.onPointerMove = (e) => {
+            if (e.pointerType === 'touch' || e.buttons) {
+                this.hoverRing.hide();
+                return;
+            }
+            this.updateCursor(e.offsetX, e.offsetY);
+        };
+        this.onPointerLeave = () => {
+            this.hoverRing.hide();
+        };
+        this.canvas.addEventListener('pointermove', this.onPointerMove);
+        this.canvas.addEventListener('pointerleave', this.onPointerLeave);
+        const updateActive = () => {
+            // Hover ring only in walk mode with mouse navigation. Gaming
+            // controls use pointer-lock and don't need a hover preview.
+            this.hoverActive = state.cameraMode === 'walk' && !state.gamingControls;
+            this.hoverRing.hide();
+            if (this.targetMode && this.targetMode !== state.cameraMode) {
+                this.navigating = false;
+                this.clearTarget();
+            }
+        };
+        events.on('cameraMode:changed', updateActive);
+        events.on('inputMode:changed', updateActive);
+        events.on('gamingControls:changed', updateActive);
+        events.on('navigateTo', () => {
+            this.navigating = true;
+            this.hoverRing.hide();
+        });
+        events.on('navigateCancel', () => {
+            this.navigating = false;
+            this.clearTarget();
+        });
+        events.on('navigateComplete', () => {
+            this.navigating = false;
+            this.clearTarget();
+        });
+        events.on('navTarget:set', (pos, normal) => {
+            const mode = state.cameraMode === 'walk' || state.cameraMode === 'fly' ?
+                state.cameraMode : 'walk';
+            this.setTarget(pos, normal, mode);
+        });
+        events.on('navTarget:clear', () => {
+            this.clearTarget();
+        });
+        events.on('orbitTarget:set', (pos, normal) => {
+            this.navigating = false;
+            this.setTarget(pos, normal, 'orbit');
+        });
+        events.on('orbitTarget:clear', () => {
+            if (this.targetMode === 'orbit') {
+                this.clearTarget();
+            }
+        });
+        this.onPrerender = () => {
+            this.updateTarget();
+        };
+        app.on('prerender', this.onPrerender);
+        updateActive();
+    }
+    // Ring sizing is per-scene: walk-sized scenes (collision present and
+    // bbox large enough — same predicate as walk mode) get world-space
+    // rings, which read as physical footprints on the surface with visible
+    // orientation. Smaller scenes or scenes without collision use a fixed
+    // screen-pixel ring — 0.2 world units would dominate a small scene,
+    // and the pick already falls back to splat depth without collision.
+    screenPixelsForRing() {
+        return this.state.walkAllowed ? null : SCREEN_OUTER_PIXELS;
+    }
+    setTarget(pos, normal, mode) {
+        this.targetPos = pos.clone();
+        this.targetNormal = normal.clone();
+        this.targetMode = mode;
+        this.hoverRing.hide();
+        this.targetRing.hide();
+    }
+    clearTarget() {
+        this.targetPos = null;
+        this.targetNormal = null;
+        this.targetMode = null;
+        this.targetRing.hide();
+    }
+    pickCollision(offsetX, offsetY) {
+        if (!this.collision) {
+            return null;
         }
-        const orbit = +(state.cameraMode === 'orbit');
-        const fly = +isFirstPerson;
-        const double = +(this._state.touches > 1);
-        const pan = this._state.mouse[2] || +(button[2] === -1) || double;
-        const orbitFactor = fly ? camera.fov / 120 : 1;
-        const dragInvert = (isFirstPerson && !state.gamingControls) ? -1 : 1;
-        const { deltas } = this.frame;
-        // desktop move
-        const v = tmpV1.set(0, 0, 0);
-        const keyMove = this._state.axis.clone();
-        if (isWalk) {
-            // In walk mode, normalize only horizontal axes so jump doesn't reduce speed
-            keyMove.y = 0;
+        const { camera, collision } = this;
+        const cameraPos = camera.getPosition();
+        camera.camera.screenToWorld(offsetX, offsetY, 1.0, tmpV);
+        tmpV.sub(cameraPos).normalize();
+        const hit = collision.queryRay(cameraPos.x, cameraPos.y, cameraPos.z, tmpV.x, tmpV.y, tmpV.z, camera.camera.farClip);
+        if (!hit) {
+            return null;
         }
-        keyMove.normalize();
-        const shiftMul = isWalk ? 2 : 4;
-        const ctrlMul = isWalk ? 0.5 : 0.25;
-        const speed = this.moveSpeed * (this._state.shift ? shiftMul : this._state.ctrl ? ctrlMul : 1);
-        v.add(keyMove.mulScalar(fly * speed * dt));
-        if (isWalk) {
-            // Pass jump signal as raw Y; WalkController uses move[1] > 0 as boolean trigger
-            v.y = this._state.jump > 0 ? 1 : 0;
+        const sn = collision.querySurfaceNormal(hit.x, hit.y, hit.z, tmpV.x, tmpV.y, tmpV.z);
+        this.collisionTarget.position.set(hit.x, hit.y, hit.z);
+        this.collisionTarget.normal.set(sn.nx, sn.ny, sn.nz);
+        return this.collisionTarget;
+    }
+    updateCursor(offsetX, offsetY) {
+        if (!this.hoverActive || this.navigating) {
+            this.hoverRing.hide();
+            return;
         }
-        const panMove = screenToWorld(camera, mouse[0], mouse[1], distance);
-        v.add(panMove.mulScalar(pan));
-        const wheelMove = new Vec3(0, 0, -wheel[0]);
-        v.add(wheelMove.mulScalar(this.wheelSpeed * DISPLACEMENT_SCALE));
-        // FIXME: need to flip z axis for orbit camera
-        deltas.move.append([v.x, v.y, orbit ? -v.z : v.z]);
-        // desktop rotate
-        v.set(0, 0, 0);
-        mouseRotate.set(mouse[0], mouse[1], 0);
-        v.add(mouseRotate.mulScalar((1 - pan) * this.orbitSpeed * orbitFactor * this.mouseRotateSensitivity * DISPLACEMENT_SCALE));
-        deltas.rotate.append([v.x, v.y, v.z]);
-        // mobile move
-        v.set(0, 0, 0);
-        const orbitMove = screenToWorld(camera, touch[0], touch[1], distance);
-        v.add(orbitMove.mulScalar(orbit * pan));
-        if (state.gamingControls) {
-            // Use touch joystick values for fly movement (X = strafe, Y = forward/backward)
-            flyMove.set(this._touchJoystick[0], 0, -this._touchJoystick[1]);
-            v.add(flyMove.mulScalar(fly * this.moveSpeed * dt));
+        const target = this.pickCollision(offsetX, offsetY);
+        if (!target) {
+            this.hoverRing.hide();
+            return;
+        }
+        this.hoverRing.render(target.position, target.normal, this.screenPixelsForRing());
+    }
+    updateTarget() {
+        if (!this.targetPos || !this.targetNormal || !this.targetMode) {
+            return;
+        }
+        const camPos = this.camera.getPosition();
+        const dist = camPos.distance(this.targetPos);
+        if (this.targetMode !== 'orbit' && dist < 2.0) {
+            this.targetRing.hide();
+            return;
+        }
+        this.targetRing.render(this.targetPos, this.targetNormal, this.screenPixelsForRing());
+    }
+    destroy() {
+        this.app.off('prerender', this.onPrerender);
+        this.canvas.removeEventListener('pointermove', this.onPointerMove);
+        this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
+        this.svg.remove();
+    }
+}
+
+/**
+ * World picking for splat scenes.
+ *
+ * Uses a custom `pickPS` / `gsplatPS` patch plus `RGBA16F` alpha-weighted depth accumulation,
+ * because the stock pick pass encodes splat IDs / last-fragment depth rather than expected depth.
+ */
+// Override global picking to pack alpha-weighted splat depth instead of meshInstance id.
+const pickDepthGlsl = /* glsl */ `
+vec4 encodePickOutput(uint id) {
+    const vec4 inv = vec4(1.0 / 255.0);
+    const uvec4 shifts = uvec4(16, 8, 0, 24);
+    uvec4 col = (uvec4(id) >> shifts) & uvec4(0xff);
+    return vec4(col) * inv;
+}
+
+#ifdef GSPLAT_PICK_DEPTH
+    #ifndef CAMERAPLANES
+        #define CAMERAPLANES
+        uniform vec4 camera_params; // x: 1/far, y: far, z: near, w: isOrtho
+    #endif
+
+    vec4 getPickOutput() {
+        float normalizedDepth;
+        if (camera_params.w > 0.5) {
+            normalizedDepth = gl_FragCoord.z;
+        } else {
+            float linearDepth = 1.0 / gl_FragCoord.w;
+            normalizedDepth = (linearDepth - camera_params.z) / (camera_params.y - camera_params.z);
+        }
+
+        return vec4(gaussianColor.a * normalizedDepth, 0.0, 0.0, gaussianColor.a);
+    }
+#else
+    #ifndef PICK_CUSTOM_ID
+        uniform uint meshInstanceId;
+
+        vec4 getPickOutput() {
+            return encodePickOutput(meshInstanceId);
+        }
+    #endif
+#endif
+
+#ifdef DEPTH_PICK_PASS
+    #include "floatAsUintPS"
+    #ifndef CAMERAPLANES
+        #define CAMERAPLANES
+        uniform vec4 camera_params; // x: 1/far, y: far, z: near, w: isOrtho
+    #endif
+
+    vec4 getPickDepth() {
+        float linearDepth;
+        if (camera_params.w > 0.5) {
+            linearDepth = gl_FragCoord.z;
+        } else {
+            float viewDist = 1.0 / gl_FragCoord.w;
+            linearDepth = (viewDist - camera_params.z) / (camera_params.y - camera_params.z);
+        }
+        return float2uint(linearDepth);
+    }
+#endif
+`;
+const pickDepthWgsl = /* wgsl */ `
+fn encodePickOutput(id: u32) -> vec4f {
+    let inv: vec4f = vec4f(1.0 / 255.0);
+    let shifts: vec4u = vec4u(16u, 8u, 0u, 24u);
+    let col: vec4u = (vec4u(id) >> shifts) & vec4u(0xffu);
+    return vec4f(col) * inv;
+}
+
+#ifdef GSPLAT_PICK_DEPTH
+    #ifndef CAMERAPLANES
+        #define CAMERAPLANES
+        uniform camera_params: vec4f; // x: 1/far, y: far, z: near, w: isOrtho
+    #endif
+
+    fn getPickOutput() -> vec4f {
+        var normalizedDepth: f32;
+        if (uniform.camera_params.w > 0.5) {
+            normalizedDepth = pcPosition.z;
+        } else {
+            let linearDepth = 1.0 / pcPosition.w;
+            normalizedDepth = (linearDepth - uniform.camera_params.z) / (uniform.camera_params.y - uniform.camera_params.z);
+        }
+
+        let a = f32(gaussianColor.a);
+        return vec4f(a * normalizedDepth, 0.0, 0.0, a);
+    }
+#else
+    #ifndef PICK_CUSTOM_ID
+        uniform meshInstanceId: u32;
+
+        fn getPickOutput() -> vec4f {
+            return encodePickOutput(uniform.meshInstanceId);
+        }
+    #endif
+#endif
+
+#ifdef DEPTH_PICK_PASS
+    #include "floatAsUintPS"
+    #ifndef CAMERAPLANES
+        #define CAMERAPLANES
+        uniform camera_params: vec4f; // x: 1/far, y: far, z: near, w: isOrtho
+    #endif
+
+    fn getPickDepth() -> vec4f {
+        var linearDepth: f32;
+        if (uniform.camera_params.w > 0.5) {
+            linearDepth = pcPosition.z;
+        } else {
+            let viewDist = 1.0 / pcPosition.w;
+            linearDepth = (viewDist - uniform.camera_params.z) / (uniform.camera_params.y - uniform.camera_params.z);
+        }
+        return float2uint(linearDepth);
+    }
+#endif
+`;
+const pickPassChunkInjected = [
+    '#ifdef PICK_PASS',
+    '    #define GSPLAT_PICK_DEPTH',
+    '    #include "pickPS"',
+    '#endif'
+].join('\n');
+const safeChunkReplace = (s, find, repl) => {
+    const out = s.replace(find, repl);
+    if (out === s) {
+        throw new Error('picker: engine gsplat/pick chunk patch failed (engine version mismatch?)');
+    }
+    return out;
+};
+const patchGsplatPickGlsl = (chunk) => {
+    return safeChunkReplace(safeChunkReplace(chunk, /#ifdef PICK_PASS\s*#include "pickPS"\s*#endif/, pickPassChunkInjected), 'pcFragColor0 = encodePickOutput(vPickId);', 'pcFragColor0 = getPickOutput();');
+};
+const patchGsplatPickWgsl = (chunk) => {
+    return safeChunkReplace(safeChunkReplace(chunk, /#ifdef PICK_PASS\s*#include "pickPS"\s*#endif/, pickPassChunkInjected), 'output.color = encodePickOutput(vPickId);', 'output.color = getPickOutput();');
+};
+/** Per-device original chunk strings + refcount so we can restore after the last Picker releases. */
+const pickerShaderPatchState = new WeakMap();
+const vec4 = new Vec4();
+const viewProjMat = new Mat4();
+const clearColor = new Color(0, 0, 0, 1);
+const NORMAL_EPSILON = 1e-12;
+const NORMAL_DEGENERATE_EPSILON = 1e-20;
+// Sampling for the surface-normal estimator runs on a circular footprint of
+// fixed *world* radius, projected to pixels at the picked-point's depth.
+// Keeping the world area constant means adjacent cursor positions sample
+// almost the same world cluster, which stabilises the plane fit. The pixel
+// radius is clamped so distant picks still get enough samples and very-close
+// picks don't blow the block read.
+const NORMAL_SAMPLE_WORLD_RADIUS = 0.2;
+const NORMAL_SAMPLE_MIN_PX = 6;
+const NORMAL_SAMPLE_MAX_PX = 48;
+const NORMAL_RING_FRACTIONS = [0.3, 0.55, 0.8, 1.0];
+const NORMAL_OUTLIER_THRESHOLD = 2.5;
+const NORMAL_SAMPLE_DIRECTIONS = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1]
+];
+// Shared buffer for half-to-float conversion
+const float32 = new Float32Array(1);
+const uint32 = new Uint32Array(float32.buffer);
+// Convert 16-bit half-float to 32-bit float using bit manipulation.
+const half2Float = (h) => {
+    const sign = (h & 0x8000) << 16;
+    const exponent = (h & 0x7C00) >> 10;
+    const mantissa = h & 0x03FF;
+    if (exponent === 0) {
+        if (mantissa === 0) {
+            uint32[0] = sign;
         }
         else {
-            // Pan velocity → strafe (X) and vertical (Y, fly only — walk uses gravity)
-            flyTouchPan.set(this._panVelocity[0], isWalk ? 0 : -this._panVelocity[1], 0);
-            v.add(flyTouchPan.mulScalar(fly * this.touchPinchMoveSensitivity * this.moveSpeed * dt));
-            // Pinch velocity → forward/backward
-            flyMove.set(0, 0, this._pinchVelocity);
-            v.add(flyMove.mulScalar(fly * this.touchPinchMoveSensitivity * this.moveSpeed * dt));
+            let e = -1;
+            let m = mantissa;
+            do {
+                e++;
+                m <<= 1;
+            } while ((m & 0x0400) === 0);
+            uint32[0] = sign | ((127 - 15 - e) << 23) | ((m & 0x03FF) << 13);
         }
-        pinchMove.set(0, 0, pinch[0]);
-        v.add(pinchMove.mulScalar(orbit * double * this.pinchSpeed * DISPLACEMENT_SCALE));
-        // Tap-to-jump for mobile walk mode
-        if (isWalk && this._tapJump) {
-            v.y = 1;
-            this._tapJump = false;
+    }
+    else if (exponent === 31) {
+        uint32[0] = sign | 0x7F800000 | (mantissa << 13);
+    }
+    else {
+        uint32[0] = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
+    }
+    return float32[0];
+};
+const registerPickerShaderPatches = (app) => {
+    const device = app.graphicsDevice;
+    const existing = pickerShaderPatchState.get(device);
+    if (existing) {
+        existing.refCount++;
+        return;
+    }
+    const glslChunks = ShaderChunks.get(device, 'glsl');
+    const wgslChunks = ShaderChunks.get(device, 'wgsl');
+    const glslPickPS = glslChunks.get('pickPS');
+    const glslGsplatPS = glslChunks.get('gsplatPS');
+    const wgslPickPS = wgslChunks.get('pickPS');
+    const wgslGsplatPS = wgslChunks.get('gsplatPS');
+    // Patch strings before mutating ShaderChunks so engine mismatches leave globals untouched.
+    const patchedGlslGsplatPS = patchGsplatPickGlsl(glslGsplatPS);
+    const patchedWgslGsplatPS = patchGsplatPickWgsl(wgslGsplatPS);
+    const state = {
+        glslPickPS,
+        glslGsplatPS,
+        wgslPickPS,
+        wgslGsplatPS,
+        refCount: 1
+    };
+    pickerShaderPatchState.set(device, state);
+    glslChunks.set('pickPS', pickDepthGlsl);
+    wgslChunks.set('pickPS', pickDepthWgsl);
+    glslChunks.set('gsplatPS', patchedGlslGsplatPS);
+    wgslChunks.set('gsplatPS', patchedWgslGsplatPS);
+};
+const unregisterPickerShaderPatches = (app) => {
+    const device = app.graphicsDevice;
+    const state = pickerShaderPatchState.get(device);
+    if (!state) {
+        return;
+    }
+    state.refCount--;
+    if (state.refCount > 0) {
+        return;
+    }
+    const glslChunks = ShaderChunks.get(device, 'glsl');
+    const wgslChunks = ShaderChunks.get(device, 'wgsl');
+    glslChunks.set('pickPS', state.glslPickPS);
+    glslChunks.set('gsplatPS', state.glslGsplatPS);
+    wgslChunks.set('pickPS', state.wgslPickPS);
+    wgslChunks.set('gsplatPS', state.wgslGsplatPS);
+    pickerShaderPatchState.delete(device);
+};
+const createPickCameraSnapshot = () => ({
+    position: new Vec3(),
+    viewMatrix: new Mat4(),
+    projectionMatrix: new Mat4(),
+    nearClip: 0,
+    farClip: 0,
+    projection: 0
+});
+const captureCameraSnapshot = (camera, out) => {
+    const cam = camera.camera;
+    out.position.copy(camera.getPosition());
+    out.viewMatrix.copy(cam.viewMatrix);
+    out.projectionMatrix.copy(cam.projectionMatrix);
+    out.nearClip = cam.nearClip;
+    out.farClip = cam.farClip;
+    out.projection = cam.projection;
+};
+const getWorldPoint = (camera, x, y, width, height, normalizedDepth, out) => {
+    if (!Number.isFinite(normalizedDepth) || normalizedDepth < 0 || normalizedDepth > 1) {
+        return null;
+    }
+    const { farClip: far, nearClip: near } = camera;
+    const ndcDepth = camera.projection === PROJECTION_ORTHOGRAPHIC ?
+        normalizedDepth :
+        far * normalizedDepth / (normalizedDepth * (far - near) + near);
+    viewProjMat.mul2(camera.projectionMatrix, camera.viewMatrix).invert();
+    vec4.set(x / width * 2 - 1, (1 - y / height) * 2 - 1, ndcDepth * 2 - 1, 1);
+    viewProjMat.transformVec4(vec4, vec4);
+    if (!Number.isFinite(vec4.w) || Math.abs(vec4.w) < 1e-8) {
+        return null;
+    }
+    vec4.mulScalar(1 / vec4.w);
+    if (!Number.isFinite(vec4.x) || !Number.isFinite(vec4.y) || !Number.isFinite(vec4.z)) {
+        return null;
+    }
+    return (out ?? new Vec3()).set(vec4.x, vec4.y, vec4.z);
+};
+const setCameraFacingNormal = (cameraPosition, position, normal) => {
+    normal.sub2(cameraPosition, position);
+    const len = normal.length();
+    if (len > 1e-6) {
+        normal.mulScalar(1 / len);
+    }
+    else {
+        normal.set(0, 1, 0);
+    }
+    return normal;
+};
+// Project a world-space radius around `pos` to its on-screen pixel radius for
+// the given camera. Uses the projection matrix's [1][1] entry (= 1/tan(fov/2)
+// for perspective, = 1/orthoHeight for orthographic) so we don't need fov or
+// orthoHeight on the snapshot.
+const worldRadiusToPixelRadius = (cam, pos, canvasHeight, worldRadius) => {
+    const projY = cam.projectionMatrix.data[5];
+    if (cam.projection === PROJECTION_ORTHOGRAPHIC) {
+        return worldRadius * projY * canvasHeight / 2;
+    }
+    const dx = pos.x - cam.position.x;
+    const dy = pos.y - cam.position.y;
+    const dz = pos.z - cam.position.z;
+    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (distance < 1e-6)
+        return Infinity;
+    return worldRadius * projY * canvasHeight / (2 * distance);
+};
+// Single least-squares plane fit through a cluster of 3D points. The normal
+// is the eigenvector of the smallest eigenvalue of the points' 3x3 covariance
+// matrix, computed in closed form (analytic eigendecomposition for 3x3
+// symmetric, Smith 1961). Returns null on degenerate input.
+const fitPlaneOnce = (points) => {
+    const n = points.length;
+    if (n < 3)
+        return null;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < n; i++) {
+        cx += points[i].x;
+        cy += points[i].y;
+        cz += points[i].z;
+    }
+    cx /= n;
+    cy /= n;
+    cz /= n;
+    let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
+    for (let i = 0; i < n; i++) {
+        const dx = points[i].x - cx;
+        const dy = points[i].y - cy;
+        const dz = points[i].z - cz;
+        cxx += dx * dx;
+        cxy += dx * dy;
+        cxz += dx * dz;
+        cyy += dy * dy;
+        cyz += dy * dz;
+        czz += dz * dz;
+    }
+    const q = (cxx + cyy + czz) / 3;
+    const a = cxx - q, b = cyy - q, c = czz - q;
+    const p2 = a * a + b * b + c * c + 2 * (cxy * cxy + cxz * cxz + cyz * cyz);
+    if (p2 < NORMAL_DEGENERATE_EPSILON)
+        return null;
+    const p = Math.sqrt(p2 / 6);
+    const inv = 1 / p;
+    const Bxx = a * inv, Bxy = cxy * inv, Bxz = cxz * inv;
+    const Byy = b * inv, Byz = cyz * inv, Bzz = c * inv;
+    const detB = Bxx * (Byy * Bzz - Byz * Byz) -
+        Bxy * (Bxy * Bzz - Byz * Bxz) +
+        Bxz * (Bxy * Byz - Byy * Bxz);
+    const r = Math.max(-1, Math.min(1, detB / 2));
+    const phi = Math.acos(r) / 3;
+    const lambdaMin = q + 2 * p * Math.cos(phi + 2 * Math.PI / 3);
+    const Mxx = cxx - lambdaMin, Myy = cyy - lambdaMin, Mzz = czz - lambdaMin;
+    const v1x = cxy * cyz - cxz * Myy;
+    const v1y = cxz * cxy - Mxx * cyz;
+    const v1z = Mxx * Myy - cxy * cxy;
+    const v2x = cxy * Mzz - cxz * cyz;
+    const v2y = cxz * cxz - Mxx * Mzz;
+    const v2z = Mxx * cyz - cxy * cxz;
+    const v3x = Myy * Mzz - cyz * cyz;
+    const v3y = cyz * cxz - cxy * Mzz;
+    const v3z = cxy * cyz - Myy * cxz;
+    const l1 = v1x * v1x + v1y * v1y + v1z * v1z;
+    const l2 = v2x * v2x + v2y * v2y + v2z * v2z;
+    const l3 = v3x * v3x + v3y * v3y + v3z * v3z;
+    let vx, vy, vz, lSq;
+    if (l1 >= l2 && l1 >= l3) {
+        vx = v1x;
+        vy = v1y;
+        vz = v1z;
+        lSq = l1;
+    }
+    else if (l2 >= l3) {
+        vx = v2x;
+        vy = v2y;
+        vz = v2z;
+        lSq = l2;
+    }
+    else {
+        vx = v3x;
+        vy = v3y;
+        vz = v3z;
+        lSq = l3;
+    }
+    if (lSq < NORMAL_EPSILON)
+        return null;
+    const invLen = 1 / Math.sqrt(lSq);
+    return { cx, cy, cz, vx: vx * invLen, vy: vy * invLen, vz: vz * invLen };
+};
+// Two-pass plane fit: first pass on all points, then drop points whose
+// distance from the fitted plane exceeds NORMAL_OUTLIER_THRESHOLD * the mean
+// residual, refit on the inliers. Sign-flips the result toward toCamera so
+// the cursor's tangent basis stays consistent. Returns false on degenerate
+// input (fewer than 3 points, collinear/coincident samples).
+const fitPlaneNormal = (points, toCamera, outNormal) => {
+    const first = fitPlaneOnce(points);
+    if (!first)
+        return false;
+    let residualSum = 0;
+    for (let i = 0; i < points.length; i++) {
+        const dx = points[i].x - first.cx;
+        const dy = points[i].y - first.cy;
+        const dz = points[i].z - first.cz;
+        residualSum += Math.abs(dx * first.vx + dy * first.vy + dz * first.vz);
+    }
+    const threshold = (residualSum / points.length) * NORMAL_OUTLIER_THRESHOLD;
+    const inliers = [];
+    for (let i = 0; i < points.length; i++) {
+        const dx = points[i].x - first.cx;
+        const dy = points[i].y - first.cy;
+        const dz = points[i].z - first.cz;
+        if (Math.abs(dx * first.vx + dy * first.vy + dz * first.vz) <= threshold) {
+            inliers.push(points[i]);
         }
-        deltas.move.append([v.x, v.y, v.z]);
-        // mobile rotate
-        v.set(0, 0, 0);
-        orbitRotate.set(touch[0], touch[1], 0);
-        v.add(orbitRotate.mulScalar(orbit * (1 - pan) * this.orbitSpeed * this.touchRotateSensitivity * DISPLACEMENT_SCALE));
-        // In fly mode, use single touch for look-around (inverted direction)
-        // Exclude multi-touch (double) to avoid interference with pinch/strafe gestures
-        flyRotate.set(touch[0] * dragInvert, touch[1] * dragInvert, 0);
-        v.add(flyRotate.mulScalar(fly * (1 - double) * this.orbitSpeed * orbitFactor * this.touchRotateSensitivity * DISPLACEMENT_SCALE));
-        deltas.rotate.append([v.x, v.y, v.z]);
-        // gamepad move
-        v.set(0, 0, 0);
-        stickMove.set(leftStick[0], 0, -leftStick[1]);
-        v.add(stickMove.mulScalar(this.moveSpeed * dt));
-        deltas.move.append([v.x, v.y, v.z]);
-        // gamepad rotate
-        v.set(0, 0, 0);
-        stickRotate.set(rightStick[0], rightStick[1], 0);
-        v.add(stickRotate.mulScalar(this.orbitSpeed * orbitFactor * this.gamepadRotateSensitivity * dt));
-        deltas.rotate.append([v.x, v.y, v.z]);
+    }
+    let result = first;
+    if (inliers.length >= 3 && inliers.length < points.length) {
+        const refined = fitPlaneOnce(inliers);
+        if (refined)
+            result = refined;
+    }
+    let { vx, vy, vz } = result;
+    if (vx * toCamera.x + vy * toCamera.y + vz * toCamera.z < 0) {
+        vx = -vx;
+        vy = -vy;
+        vz = -vz;
+    }
+    outNormal.set(vx, vy, vz);
+    return true;
+};
+class Picker {
+    pick;
+    pickSurface;
+    release;
+    constructor(app, camera) {
+        const { graphicsDevice } = app;
+        let accumBuffer;
+        let accumTarget;
+        let accumPass;
+        let chunksPatched = false;
+        let pickQueue = Promise.resolve();
+        let cacheValid = false;
+        let cacheWidth = 0;
+        let cacheHeight = 0;
+        const cacheCamera = createPickCameraSnapshot();
+        const initRasterAccum = (width, height) => {
+            accumBuffer = new Texture(graphicsDevice, {
+                format: PIXELFORMAT_RGBA16F,
+                width,
+                height,
+                mipmaps: false,
+                minFilter: FILTER_NEAREST,
+                magFilter: FILTER_NEAREST,
+                addressU: ADDRESS_CLAMP_TO_EDGE,
+                addressV: ADDRESS_CLAMP_TO_EDGE,
+                name: 'picker-accum'
+            });
+            accumTarget = new RenderTarget({
+                colorBuffer: accumBuffer,
+                depth: false // not needed — gaussians are rendered back to front
+            });
+            accumPass = new RenderPassPicker(graphicsDevice, app.renderer);
+            // RGB: additive depth accumulation. Alpha: multiplicative transmittance.
+            accumPass.blendState = new BlendState(true, BLENDEQUATION_ADD, BLENDMODE_ONE, BLENDMODE_ONE_MINUS_SRC_ALPHA, BLENDEQUATION_ADD, BLENDMODE_ZERO, BLENDMODE_ONE_MINUS_SRC_ALPHA);
+        };
+        const readTexture = (texture, x, y, target) => {
+            const texY = graphicsDevice.isWebGL2 ? target.height - y - 1 : y;
+            return texture.read(x, texY, 1, 1, {
+                renderTarget: target,
+                immediate: true
+            });
+        };
+        const updateCache = (width, height) => {
+            captureCameraSnapshot(camera, cacheCamera);
+            cacheWidth = width;
+            cacheHeight = height;
+        };
+        const cameraMatches = (width, height) => {
+            const cam = camera.camera;
+            return cacheValid &&
+                cacheWidth === width &&
+                cacheHeight === height &&
+                cacheCamera.viewMatrix.equals(cam.viewMatrix) &&
+                cacheCamera.projectionMatrix.equals(cam.projectionMatrix) &&
+                cacheCamera.nearClip === cam.nearClip &&
+                cacheCamera.farClip === cam.farClip &&
+                cacheCamera.projection === cam.projection;
+        };
+        const getCacheCameraSnapshot = () => {
+            const snapshot = createPickCameraSnapshot();
+            snapshot.position.copy(cacheCamera.position);
+            snapshot.viewMatrix.copy(cacheCamera.viewMatrix);
+            snapshot.projectionMatrix.copy(cacheCamera.projectionMatrix);
+            snapshot.nearClip = cacheCamera.nearClip;
+            snapshot.farClip = cacheCamera.farClip;
+            snapshot.projection = cacheCamera.projection;
+            return snapshot;
+        };
+        const readRasterBlock = async (blockX, blockY, blockWidth, blockHeight, viewportWidth, viewportHeight, pickCamera) => {
+            const texY = graphicsDevice.isWebGL2 ? accumTarget.height - blockY - blockHeight : blockY;
+            const pixels = await accumBuffer.read(blockX, texY, blockWidth, blockHeight, {
+                renderTarget: accumTarget,
+                immediate: true
+            });
+            return (x, y) => {
+                const localX = x - blockX;
+                const localY = y - blockY;
+                if (localX < 0 || localX >= blockWidth || localY < 0 || localY >= blockHeight) {
+                    return null;
+                }
+                const row = graphicsDevice.isWebGL2 ? blockHeight - localY - 1 : localY;
+                const index = (row * blockWidth + localX) * 4;
+                const r = half2Float(pixels[index]);
+                const transmittance = half2Float(pixels[index + 3]);
+                const alpha = 1 - transmittance;
+                if (!Number.isFinite(r) || !Number.isFinite(alpha) || alpha < 1e-6) {
+                    return null;
+                }
+                const normalizedDepth = r / alpha;
+                return getWorldPoint(pickCamera, x, y, viewportWidth, viewportHeight, normalizedDepth);
+            };
+        };
+        const ensureRendered = (width, height, worldLayer) => {
+            if (cameraMatches(width, height)) {
+                return;
+            }
+            // Enable gsplat IDs only while rendering the pick target so we
+            // don't pay the memory/perf cost between pick passes.
+            const prevEnableIds = app.scene.gsplat.enableIds;
+            app.scene.gsplat.enableIds = true;
+            try {
+                if (!chunksPatched) {
+                    registerPickerShaderPatches(app);
+                    chunksPatched = true;
+                }
+                if (!accumPass) {
+                    initRasterAccum(width, height);
+                }
+                else if (cacheWidth !== width || cacheHeight !== height) {
+                    cacheValid = false;
+                    accumTarget.resize(width, height);
+                }
+                accumPass.init(accumTarget);
+                accumPass.setClearColor(clearColor);
+                accumPass.update(camera.camera, app.scene, [worldLayer], new Map(), false);
+                accumPass.render();
+                updateCache(width, height);
+                cacheValid = true;
+            }
+            finally {
+                app.scene.gsplat.enableIds = prevEnableIds;
+            }
+        };
+        const prepareSample = (x, y) => {
+            const width = Math.floor(graphicsDevice.width);
+            const height = Math.floor(graphicsDevice.height);
+            // bail out if the device hasn't been sized yet
+            if (width <= 0 || height <= 0) {
+                return null;
+            }
+            const worldLayer = app.scene.layers.getLayerByName('World');
+            if (!worldLayer) {
+                return null;
+            }
+            const screenX = Math.min(width - 1, Math.max(0, Math.floor(x * width)));
+            const screenY = Math.min(height - 1, Math.max(0, Math.floor(y * height)));
+            ensureRendered(width, height, worldLayer);
+            const pickCamera = getCacheCameraSnapshot();
+            return { width, height, screenX, screenY, pickCamera };
+        };
+        const pickPosition = async (x, y) => {
+            const sample = prepareSample(x, y);
+            if (!sample) {
+                return null;
+            }
+            const { width, height, screenX, screenY, pickCamera } = sample;
+            const pixels = await readTexture(accumBuffer, screenX, screenY, accumTarget);
+            const r = half2Float(pixels[0]);
+            const transmittance = half2Float(pixels[3]);
+            const alpha = 1 - transmittance;
+            if (!Number.isFinite(r) || !Number.isFinite(alpha) || alpha < 1e-6) {
+                return null;
+            }
+            const normalizedDepth = r / alpha;
+            const position = getWorldPoint(pickCamera, screenX, screenY, width, height, normalizedDepth);
+            return position ? { position, camera: pickCamera, screenX, screenY, width, height } : null;
+        };
+        const serializePick = (operation) => {
+            // The render targets are shared by all picks on this instance.
+            const result = pickQueue.then(operation, operation);
+            pickQueue = result.then(() => undefined, () => undefined);
+            return result;
+        };
+        const pick = async (x, y) => {
+            const result = await pickPosition(x, y);
+            return result?.position ?? null;
+        };
+        const pickSurface = async (x, y) => {
+            const sample = prepareSample(x, y);
+            if (!sample) {
+                return null;
+            }
+            const { width, height, screenX, screenY, pickCamera } = sample;
+            // Single block read serves both depth (center pixel) and normal
+            // samples. Sized to the maximum possible ring pixel-radius so the
+            // dynamic ring offsets always lie inside the buffer we read.
+            const blockX = Math.max(0, screenX - NORMAL_SAMPLE_MAX_PX);
+            const blockY = Math.max(0, screenY - NORMAL_SAMPLE_MAX_PX);
+            const blockWidth = Math.min(width - 1, screenX + NORMAL_SAMPLE_MAX_PX) - blockX + 1;
+            const blockHeight = Math.min(height - 1, screenY + NORMAL_SAMPLE_MAX_PX) - blockY + 1;
+            const rasterBlock = await readRasterBlock(blockX, blockY, blockWidth, blockHeight, width, height, pickCamera);
+            const position = rasterBlock(screenX, screenY);
+            if (!position) {
+                return null;
+            }
+            const samplePixel = (px, py) => {
+                if (px < 0 || px >= width || py < 0 || py >= height) {
+                    return null;
+                }
+                return rasterBlock(px, py);
+            };
+            // Pixel radius corresponding to a fixed world radius at the
+            // picked-point's depth. Clamped so distant picks still sample
+            // enough pixels and very-close picks stay inside the block read.
+            const pixelRadius = Math.max(NORMAL_SAMPLE_MIN_PX, Math.min(NORMAL_SAMPLE_MAX_PX, worldRadiusToPixelRadius(pickCamera, position, height, NORMAL_SAMPLE_WORLD_RADIUS)));
+            const ringPixelRadii = NORMAL_RING_FRACTIONS.map(f => Math.max(1, Math.round(f * pixelRadius)));
+            const sampleRings = ringPixelRadii.map((radius) => {
+                return NORMAL_SAMPLE_DIRECTIONS.map(([dx, dy]) => {
+                    return samplePixel(screenX + dx * radius, screenY + dy * radius);
+                });
+            });
+            const toCamera = setCameraFacingNormal(pickCamera.position, position, new Vec3());
+            // Collect every valid 3D sample: the picked position plus all ring
+            // samples that didn't fall off-screen or fail the depth read.
+            const fitPoints = [position];
+            for (let i = 0; i < sampleRings.length; i++) {
+                const ring = sampleRings[i];
+                for (let j = 0; j < ring.length; j++) {
+                    const pt = ring[j];
+                    if (pt)
+                        fitPoints.push(pt);
+                }
+            }
+            const normal = new Vec3();
+            if (!fitPlaneNormal(fitPoints, toCamera, normal)) {
+                normal.copy(toCamera);
+            }
+            return {
+                position,
+                normal
+            };
+        };
+        this.pick = (x, y) => serializePick(() => pick(x, y));
+        this.pickSurface = (x, y) => serializePick(() => pickSurface(x, y));
+        this.release = () => {
+            if (chunksPatched) {
+                unregisterPickerShaderPatches(app);
+                chunksPatched = false;
+            }
+            accumPass?.destroy();
+            accumTarget?.destroy();
+            accumBuffer?.destroy();
+            cacheValid = false;
+        };
     }
 }
 
@@ -76676,11 +84614,12 @@ const MAX_STEPS: u32 = 512u;
 // Target wireframe edge width in pixels
 const EDGE_PIXELS: f32 = 1.5;
 
-// Wireframe edge alpha
-const EDGE_ALPHA: f32 = 0.85;
+// Wireframe edge alpha (1.0 = pure black opaque edges, matching the mesh
+// overlay's wireframe pass).
+const EDGE_ALPHA: f32 = 0.8;
 
-// Interior fill alpha (subtle orientation tint)
-const FILL_ALPHA: f32 = 0.12;
+// Interior fill alpha (matching the mesh overlay's surface alpha).
+const FILL_ALPHA: f32 = 0.30;
 
 struct Uniforms {
     invVP: mat4x4<f32>,
@@ -76697,7 +84636,7 @@ struct Uniforms {
     treeDepth: u32,
     projScaleY: f32,
     displayMode: u32,
-    pad2: u32
+    inverted: u32
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -76707,9 +84646,9 @@ struct Uniforms {
 
 // ---- helpers ----
 
-// Traverse the octree for block (bx, by, bz). Returns vec2u(result, emptyLevel):
+// Traverse the octree for block (bx, by, bz). Returns vec2u(result, skipLevel):
 //   result: 0 = empty, 1 = solid, 2+ = mixed leaf (2 + leafDataIndex)
-//   emptyLevel: octree level at which emptiness was detected (only meaningful when result == 0)
+//   skipLevel: octree level for multi-block skipping (meaningful when result == 0 or 1)
 fn queryBlock(bx: i32, by: i32, bz: i32) -> vec2u {
     let depth = uniforms.treeDepth;
     var nodeIndex: u32 = 0u;
@@ -76717,9 +84656,9 @@ fn queryBlock(bx: i32, by: i32, bz: i32) -> vec2u {
     for (var level: u32 = depth - 1u; ; ) {
         let node = nodes[nodeIndex];
 
-        // Solid leaf sentinel
+        // Solid leaf sentinel -- return level + 1 so the caller can skip 2^(level+1) blocks
         if (node == SOLID_LEAF_MARKER) {
-            return vec2u(1u, 0u);
+            return vec2u(1u, level + 1u);
         }
 
         let childMask = (node >> 24u) & 0xFFu;
@@ -76789,14 +84728,16 @@ fn edgeFactor(hitPos: vec3f, voxMin: vec3f, voxSize: f32, edgeWidth: f32) -> f32
     return 1.0 - smoothstep(0.0, edgeWidth, edgeDist);
 }
 
-// Shade a voxel hit, returning premultiplied RGBA
-fn shadeVoxelHit(hitPos: vec3f, voxMin: vec3f, voxelRes: f32, ro: vec3f, isSolid: bool) -> vec4f {
+// Shade a voxel hit, returning premultiplied RGBA. Uses the same face-axis
+// grayscale palette as the mesh collision overlay (0.85 / 0.55 / 0.30 by
+// dominant axis), with pure black at face edges to mimic that overlay's
+// wireframe pass.
+fn shadeVoxelHit(hitPos: vec3f, voxMin: vec3f, voxelRes: f32, ro: vec3f) -> vec4f {
     let dist = length(hitPos - ro);
     let pixelWorld = 2.0 * dist / (f32(uniforms.screenHeight) * uniforms.projScaleY);
     let ew = clamp(EDGE_PIXELS * pixelWorld / voxelRes, 0.01, 0.5);
 
     let ef = edgeFactor(hitPos, voxMin, voxelRes, ew);
-    let distFade = clamp(1.0 - dist * 0.01, 0.2, 1.0);
 
     let local = (hitPos - voxMin) / voxelRes;
     let fx = min(local.x, 1.0 - local.x);
@@ -76811,19 +84752,17 @@ fn shadeVoxelHit(hitPos: vec3f, voxMin: vec3f, voxelRes: f32, ro: vec3f, isSolid
     }
 
     var baseColor: vec3f;
-    if (isSolid) {
-        if (faceAxis == 0u) { baseColor = vec3f(1.0, 0.25, 0.2); }
-        else if (faceAxis == 1u) { baseColor = vec3f(0.8, 0.15, 0.1); }
-        else { baseColor = vec3f(0.55, 0.08, 0.05); }
-    } else {
-        if (faceAxis == 0u) { baseColor = vec3f(0.7, 0.7, 0.72); }
-        else if (faceAxis == 1u) { baseColor = vec3f(0.5, 0.5, 0.52); }
-        else { baseColor = vec3f(0.33, 0.33, 0.35); }
-    }
+    if (faceAxis == 0u) { baseColor = vec3f(0.85); }
+    else if (faceAxis == 1u) { baseColor = vec3f(0.55); }
+    else { baseColor = vec3f(0.30); }
 
-    let alpha = mix(FILL_ALPHA, EDGE_ALPHA, ef) * distFade;
+    // Mix the surface base color toward black as the edge factor approaches 1
+    // and ramp alpha from FILL_ALPHA up to EDGE_ALPHA so face edges read as
+    // opaque black lines while the interior stays at the surface tint.
+    let color = mix(baseColor, vec3f(0.0), ef);
+    let alpha = mix(FILL_ALPHA, EDGE_ALPHA, ef);
 
-    return vec4f(mix(baseColor, vec3f(0.0), alpha) * alpha, alpha);
+    return vec4f(color * alpha, alpha);
 }
 
 // Blue (0) -> Cyan (0.25) -> Green (0.5) -> Yellow (0.75) -> Red (1.0)
@@ -76916,6 +84855,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     var tMaxY = (nextBoundY - ro.y) / rd.y;
     var tMaxZ = (nextBoundZ - ro.z) / rd.z;
 
+    let inv = uniforms.inverted != 0u;
     var totalWork: u32 = 0u;
 
     for (var step: u32 = 0u; step < MAX_STEPS; step++) {
@@ -76923,11 +84863,17 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
         let qResult = queryBlock(bx, by, bz);
         let blockResult = qResult.x;
-        let emptyLevel = qResult.y;
+        let skipLevel = qResult.y;
 
-        if (blockResult == 0u && emptyLevel >= 1u) {
-            // Large empty region: advance the block DDA past the empty cell
-            let cellBlocks = i32(1u << emptyLevel);
+        // Normal: skip large empty regions.  Inverted: skip large solid regions.
+        let shouldSkip = select(
+            blockResult == 0u && skipLevel >= 1u,
+            blockResult == 1u && skipLevel >= 1u,
+            inv
+        );
+
+        if (shouldSkip) {
+            let cellBlocks = i32(1u << skipLevel);
             let cellMask = ~(cellBlocks - 1);
             let cellXMin = bx & cellMask;
             let cellYMin = by & cellMask;
@@ -76951,7 +84897,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
                 }
             }
         } else {
-            if (blockResult != 0u) {
+            // Normal: enter voxel DDA for non-empty blocks.
+            // Inverted: enter voxel DDA for non-solid blocks (empty or mixed).
+            let enterDDA = select(blockResult != 0u, blockResult != 1u, inv);
+
+            if (enterDDA) {
                 let blockOrigin = gridMin + vec3f(f32(bx), f32(by), f32(bz)) * blockRes;
 
                 let blockMax = blockOrigin + vec3f(blockRes);
@@ -77002,12 +84952,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
                         );
                     }
 
-                    if (isSolid) {
+                    let isHit = select(isSolid, !isSolid, inv);
+
+                    if (isHit) {
                         if (uniforms.displayMode == 0u) {
                             let voxMin = blockOrigin + vec3f(f32(vx), f32(vy), f32(vz)) * voxelRes;
                             let vHit = intersectAABB(ro, invDir, voxMin, voxMin + vec3f(voxelRes));
                             let hitPos = ro + rd * max(vHit.x, 0.0);
-                            let result = shadeVoxelHit(hitPos, voxMin, voxelRes, ro, blockResult == 1u);
+                            let result = shadeVoxelHit(hitPos, voxMin, voxelRes, ro);
                             textureStore(outputTexture, vec2i(px, py), result);
                         } else {
                             let effort = f32(totalWork) / 256.0;
@@ -77053,13 +85005,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    if (uniforms.displayMode == 0u) {
-        textureStore(outputTexture, vec2i(px, py), vec4f(0.0));
-    } else {
-        let effort = f32(totalWork) / 256.0;
-        let color = heatmap(effort);
-        textureStore(outputTexture, vec2i(px, py), vec4f(color, 1.0));
-    }
+    textureStore(outputTexture, vec2i(px, py), vec4f(0.0));
 }
 `;
 // ---------------------------------------------------------------------------
@@ -77126,7 +85072,7 @@ class VoxelDebugOverlay {
                     new UniformFormat('treeDepth', UNIFORMTYPE_UINT),
                     new UniformFormat('projScaleY', UNIFORMTYPE_FLOAT),
                     new UniformFormat('displayMode', UNIFORMTYPE_UINT),
-                    new UniformFormat('pad2', UNIFORMTYPE_UINT)
+                    new UniformFormat('inverted', UNIFORMTYPE_UINT)
                 ])
             },
             computeBindGroupFormat: new BindGroupFormat(device, [
@@ -77254,7 +85200,17 @@ class VoxelDebugOverlay {
         compute.setParameter('treeDepth', collision.treeDepth);
         compute.setParameter('projScaleY', cam.projectionMatrix.data[5]);
         compute.setParameter('displayMode', this.mode === 'heatmap' ? 1 : 0);
-        compute.setParameter('pad2', 0);
+        const camPos = camera.getPosition();
+        let wx = camPos.x, wy = camPos.y;
+        const wz = camPos.z;
+        if (collision.flipXY) {
+            wx = -wx;
+            wy = -wy;
+        }
+        const ix = Math.floor((wx - collision.gridMinX) / collision.voxelResolution);
+        const iy = Math.floor((wy - collision.gridMinY) / collision.voxelResolution);
+        const iz = Math.floor((wz - collision.gridMinZ) / collision.voxelResolution);
+        compute.setParameter('inverted', collision.isVoxelSolid(ix, iy, iz) ? 1 : 0);
         // Set storage buffers and output texture
         compute.setParameter('nodes', this.nodesBuffer);
         compute.setParameter('leafData', this.leafDataBuffer);
@@ -77274,242 +85230,29 @@ class VoxelDebugOverlay {
     }
 }
 
-const SVGNS = 'http://www.w3.org/2000/svg';
-const NUM_SAMPLES = 12;
-const CIRCLE_OUTER_RADIUS = 0.2;
-const CIRCLE_INNER_RADIUS = 0.17;
-const BEZIER_K = 1 / 6;
-const NORMAL_SMOOTH_FACTOR = 0.25;
-const tmpV = new Vec3();
-const tmpScreen = new Vec3();
-const tangent = new Vec3();
-const bitangent = new Vec3();
-const worldPt = new Vec3();
-const up = new Vec3(0, 1, 0);
-const right = new Vec3(1, 0, 0);
-const buildBezierRing = (sx, sy) => {
-    const n = sx.length;
-    let p = `M${sx[0].toFixed(1)},${sy[0].toFixed(1)}`;
-    for (let i = 0; i < n; i++) {
-        const i0 = (i - 1 + n) % n;
-        const i1 = i;
-        const i2 = (i + 1) % n;
-        const i3 = (i + 2) % n;
-        const cp1x = sx[i1] + (sx[i2] - sx[i0]) * BEZIER_K;
-        const cp1y = sy[i1] + (sy[i2] - sy[i0]) * BEZIER_K;
-        const cp2x = sx[i2] - (sx[i3] - sx[i1]) * BEZIER_K;
-        const cp2y = sy[i2] - (sy[i3] - sy[i1]) * BEZIER_K;
-        p += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${sx[i2].toFixed(1)},${sy[i2].toFixed(1)}`;
+// String.replace wrapper that warns when the source substring is missing, so
+// shader chunk patches against the engine fail loudly instead of silently
+// producing the original chunk.
+const patchChunk = (source, search, replacement, name) => {
+    if (!source.includes(search)) {
+        console.warn(`patchChunk: substring not found in '${name}', shader chunk patch may be out of sync with the engine.`);
     }
-    return `${p} Z`;
+    return source.replace(search, replacement);
 };
-class WalkCursor {
-    svg;
-    cursorPath;
-    targetPath;
-    app;
-    camera;
-    collision;
-    canvas;
-    active = false;
-    walking = false;
-    targetPos = null;
-    targetNormal = null;
-    smoothNx = 0;
-    smoothNy = 1;
-    smoothNz = 0;
-    hasSmoothedNormal = false;
-    onPointerMove;
-    onPointerLeave;
-    scratchX = new Float64Array(NUM_SAMPLES);
-    scratchY = new Float64Array(NUM_SAMPLES);
-    outerX = new Float64Array(NUM_SAMPLES);
-    outerY = new Float64Array(NUM_SAMPLES);
-    innerX = new Float64Array(NUM_SAMPLES);
-    innerY = new Float64Array(NUM_SAMPLES);
-    constructor(app, camera, collision, events, state) {
-        this.app = app;
-        this.camera = camera;
-        this.collision = collision;
-        this.canvas = app.graphicsDevice.canvas;
-        this.svg = document.createElementNS(SVGNS, 'svg');
-        this.svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:1';
-        this.canvas.parentElement.appendChild(this.svg);
-        // Hover cursor: thick ring
-        this.cursorPath = document.createElementNS(SVGNS, 'path');
-        this.cursorPath.setAttribute('fill', 'white');
-        this.cursorPath.setAttribute('fill-opacity', '0.6');
-        this.cursorPath.setAttribute('fill-rule', 'evenodd');
-        this.cursorPath.setAttribute('stroke', 'none');
-        this.svg.appendChild(this.cursorPath);
-        // Walk target: filled circle
-        this.targetPath = document.createElementNS(SVGNS, 'path');
-        this.targetPath.setAttribute('fill', 'white');
-        this.targetPath.setAttribute('fill-opacity', '0.5');
-        this.targetPath.setAttribute('stroke', 'none');
-        this.targetPath.style.display = 'none';
-        this.svg.appendChild(this.targetPath);
-        this.svg.style.display = 'none';
-        this.onPointerMove = (e) => {
-            if (e.pointerType === 'touch')
-                return;
-            if (e.buttons) {
-                this.cursorPath.style.display = 'none';
-                this.hasSmoothedNormal = false;
-                return;
-            }
-            this.updateCursor(e.offsetX, e.offsetY);
-        };
-        this.onPointerLeave = () => {
-            this.cursorPath.style.display = 'none';
-            this.hasSmoothedNormal = false;
-        };
-        this.canvas.addEventListener('pointermove', this.onPointerMove);
-        this.canvas.addEventListener('pointerleave', this.onPointerLeave);
-        const updateActive = () => {
-            this.active = state.cameraMode === 'walk' &&
-                !state.gamingControls;
-            if (!this.active) {
-                this.svg.style.display = 'none';
-            }
-        };
-        events.on('cameraMode:changed', updateActive);
-        events.on('gamingControls:changed', updateActive);
-        events.on('walkTo', () => {
-            this.walking = true;
-            this.cursorPath.style.display = 'none';
-            this.hasSmoothedNormal = false;
-        });
-        events.on('walkCancel', () => {
-            this.walking = false;
-            this.clearTarget();
-        });
-        events.on('walkComplete', () => {
-            this.walking = false;
-            this.clearTarget();
-        });
-        events.on('walkTarget:set', (pos, normal) => {
-            this.setTarget(pos, normal);
-        });
-        events.on('walkTarget:clear', () => {
-            this.clearTarget();
-        });
-        app.on('prerender', () => {
-            this.updateTarget();
-        });
-        updateActive();
-    }
-    setTarget(pos, normal) {
-        this.targetPos = pos.clone();
-        this.targetNormal = normal.clone();
-    }
-    clearTarget() {
-        this.targetPos = null;
-        this.targetNormal = null;
-        this.targetPath.style.display = 'none';
-    }
-    projectCircle(px, py, pz, nx, ny, nz, radius, outX, outY) {
-        const normal = tmpV.set(nx, ny, nz);
-        if (Math.abs(normal.y) < 0.99) {
-            tangent.cross(normal, up).normalize();
-        }
-        else {
-            tangent.cross(normal, right).normalize();
-        }
-        bitangent.cross(normal, tangent);
-        const cam = this.camera.camera;
-        const angleStep = (2 * Math.PI) / NUM_SAMPLES;
-        for (let i = 0; i < NUM_SAMPLES; i++) {
-            const theta = i * angleStep;
-            const ct = Math.cos(theta);
-            const st = Math.sin(theta);
-            const tx = ct * tangent.x + st * bitangent.x;
-            const ty = ct * tangent.y + st * bitangent.y;
-            const tz = ct * tangent.z + st * bitangent.z;
-            worldPt.set(px + tx * radius, py + ty * radius, pz + tz * radius);
-            cam.worldToScreen(worldPt, tmpScreen);
-            outX[i] = tmpScreen.x;
-            outY[i] = tmpScreen.y;
-        }
-    }
-    updateCursor(offsetX, offsetY) {
-        if (!this.active || this.walking) {
-            this.cursorPath.style.display = 'none';
-            this.hasSmoothedNormal = false;
-            return;
-        }
-        const { camera, collision } = this;
-        const cameraPos = camera.getPosition();
-        camera.camera.screenToWorld(offsetX, offsetY, 1.0, tmpV);
-        tmpV.sub(cameraPos).normalize();
-        const hit = collision.queryRay(cameraPos.x, cameraPos.y, cameraPos.z, tmpV.x, tmpV.y, tmpV.z, camera.camera.farClip);
-        if (!hit) {
-            this.cursorPath.style.display = 'none';
-            this.hasSmoothedNormal = false;
-            return;
-        }
-        const px = hit.x;
-        const py = hit.y;
-        const pz = hit.z;
-        const sn = collision.querySurfaceNormal(hit.x, hit.y, hit.z, tmpV.x, tmpV.y, tmpV.z);
-        let nx = sn.nx;
-        let ny = sn.ny;
-        let nz = sn.nz;
-        if (this.hasSmoothedNormal) {
-            const t = NORMAL_SMOOTH_FACTOR;
-            nx = this.smoothNx + (nx - this.smoothNx) * t;
-            ny = this.smoothNy + (ny - this.smoothNy) * t;
-            nz = this.smoothNz + (nz - this.smoothNz) * t;
-            const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-            if (len > 1e-6) {
-                const invLen = 1.0 / len;
-                nx *= invLen;
-                ny *= invLen;
-                nz *= invLen;
-            }
-        }
-        this.smoothNx = nx;
-        this.smoothNy = ny;
-        this.smoothNz = nz;
-        this.hasSmoothedNormal = true;
-        this.projectCircle(px, py, pz, nx, ny, nz, CIRCLE_OUTER_RADIUS, this.outerX, this.outerY);
-        this.projectCircle(px, py, pz, nx, ny, nz, CIRCLE_INNER_RADIUS, this.innerX, this.innerY);
-        this.cursorPath.setAttribute('d', `${buildBezierRing(this.outerX, this.outerY)} ${buildBezierRing(this.innerX, this.innerY)}`);
-        this.cursorPath.style.display = '';
-        this.svg.style.display = '';
-    }
-    updateTarget() {
-        if (!this.active || !this.targetPos || !this.targetNormal) {
-            return;
-        }
-        const camPos = this.camera.getPosition();
-        const dist = camPos.distance(this.targetPos);
-        if (dist < 2.0) {
-            this.targetPath.style.display = 'none';
-            return;
-        }
-        this.projectCircle(this.targetPos.x, this.targetPos.y, this.targetPos.z, this.targetNormal.x, this.targetNormal.y, this.targetNormal.z, CIRCLE_OUTER_RADIUS, this.scratchX, this.scratchY);
-        this.targetPath.setAttribute('d', buildBezierRing(this.scratchX, this.scratchY));
-        this.targetPath.style.display = '';
-        this.svg.style.display = '';
-    }
-    destroy() {
-        this.canvas.removeEventListener('pointermove', this.onPointerMove);
-        this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
-        this.svg.remove();
-    }
-}
-
 const gammaChunkGlsl = `
-vec3 prepareOutputFromGamma(vec3 gammaColor) {
+vec3 prepareOutputFromGamma(vec3 gammaColor, float depth) {
     return gammaColor;
 }
 `;
 const gammaChunkWgsl = `
-fn prepareOutputFromGamma(gammaColor: vec3f) -> vec3f {
+fn prepareOutputFromGamma(gammaColor: vec3f, depth: f32) -> vec3f {
     return gammaColor;
 }
 `;
+const rendererTable = {
+    'webgl': GSPLAT_RENDERER_RASTER_CPU_SORT,
+    'webgpu': GSPLAT_RENDERER_RASTER_GPU_SORT
+};
 const tonemapTable = {
     none: TONEMAP_NONE,
     linear: TONEMAP_LINEAR,
@@ -77578,22 +85321,23 @@ class Viewer {
     cameraFrame;
     inputController;
     cameraManager;
+    picker;
     annotations;
     forceRenderNextFrame = false;
     voxelOverlay = null;
-    walkCursor = null;
+    meshOverlay = null;
+    navCursor = null;
+    debugPanel = null;
     origChunks;
     constructor(global, gsplatLoad, skyboxLoad, collisionLoad) {
         this.global = global;
-        const { app, settings, config, events, state, camera } = global;
+        const { app, settings, config, events, state, camera, renderer } = global;
         const { graphicsDevice } = app;
-        // enable anonymous CORS for image loading in safari
-        app.loader.getHandler('texture').imgParser.crossOrigin = 'anonymous';
         // render skybox as plain equirect
         const glsl = ShaderChunks.get(graphicsDevice, 'glsl');
-        glsl.set('skyboxPS', glsl.get('skyboxPS').replace('mapRoughnessUv(uv, mipLevel)', 'uv'));
+        glsl.set('skyboxPS', patchChunk(glsl.get('skyboxPS'), 'mapRoughnessUv(uv, mipLevel)', 'uv', 'glsl skyboxPS'));
         const wgsl = ShaderChunks.get(graphicsDevice, 'wgsl');
-        wgsl.set('skyboxPS', wgsl.get('skyboxPS').replace('mapRoughnessUv(uv, uniform.mipLevel)', 'uv'));
+        wgsl.set('skyboxPS', patchChunk(wgsl.get('skyboxPS'), 'mapRoughnessUv(uv, uniform.mipLevel)', 'uv', 'wgsl skyboxPS'));
         this.origChunks = {
             glsl: {
                 gsplatOutputVS: glsl.get('gsplatOutputVS'),
@@ -77724,24 +85468,40 @@ class Viewer {
             if (!config.noui) {
                 this.annotations = new Annotations(global, this.cameraFrame != null);
             }
-            this.inputController = new InputController(global);
+            this.picker = new Picker(app, camera);
+            this.inputController = new InputController(global, this.picker);
             this.inputController.collision = collision ?? null;
+            // hasCollision = collision data exists (drives fly-mode collision
+            // detection and the voxel/mesh debug overlay availability).
+            // walkAllowed = walk mode is offered to the user; requires both
+            // collision data and a scene large enough to walk around in.
             state.hasCollision = !!collision;
-            // Create voxel debug overlay in WebGPU only (requires voxel-specific properties)
-            if (collision instanceof VoxelCollision && config.webgpu) {
+            state.walkAllowed = isWalkAllowed(sceneBound, collision ?? null);
+            // Create collision debug overlay (voxel uses a compute shader, mesh
+            // uses standard line rendering). The voxel path requires WebGPU.
+            if (collision instanceof VoxelCollision && renderer !== 'webgl') {
                 this.voxelOverlay = new VoxelDebugOverlay(app, collision, camera);
                 this.voxelOverlay.mode = config.heatmap ? 'heatmap' : 'overlay';
-                state.hasVoxelOverlay = true;
-                events.on('voxelOverlayEnabled:changed', (value) => {
+                state.hasCollisionOverlay = true;
+                events.on('collisionOverlayEnabled:changed', (value) => {
                     this.voxelOverlay.enabled = value;
+                    app.renderNextFrame = true;
+                });
+            }
+            else if (collision instanceof MeshCollision) {
+                this.meshOverlay = new MeshDebugOverlay(app, collision, camera, !!this.cameraFrame);
+                state.hasCollisionOverlay = true;
+                events.on('collisionOverlayEnabled:changed', (value) => {
+                    this.meshOverlay.enabled = value;
                     app.renderNextFrame = true;
                 });
             }
             this.cameraManager = new CameraManager(global, sceneBound, collision);
             applyCamera(this.cameraManager.camera);
-            if (collision) {
-                this.walkCursor = new WalkCursor(app, camera, collision, events, state);
+            if (!config.noui) {
+                this.navCursor = new NavCursor(app, camera, collision ?? null, events, state);
             }
+            this.debugPanel = new DebugPanel(global, this.cameraManager);
             const { instance } = gsplat;
             if (instance) {
                 // kick off gsplat sorting immediately now that camera is in position
@@ -77775,19 +85535,28 @@ class Viewer {
                         high: 4
                     }
                 };
-                const getBudget = () => {
-                    const quality = platform.mobile ? budgets.mobile : budgets.desktop;
-                    return state.retinaDisplay ? quality.high : quality.low;
+                const applyPerfSettings = () => {
+                    const budget = () => {
+                        if (config.budget !== undefined && Number.isFinite(config.budget) && config.budget > 0) {
+                            return config.budget;
+                        }
+                        const quality = platform.mobile ? budgets.mobile : budgets.desktop;
+                        return state.performanceMode ? quality.low : quality.high;
+                    };
+                    gsplat.splatBudget = budget() * 1000000;
+                    gsplat.lodRangeMin = 0;
+                    gsplat.lodRangeMax = 1000;
+                    gsplat.colorUpdateAngle = state.performanceMode ? 4 : 2;
+                    gsplat.minContribution = state.performanceMode ? 1 : 2;
                 };
                 if (config.fullload) {
                     // reveal once full quality has finished loading (used for screenshots)
-                    gsplat.splatBudget = getBudget() * 1000000;
-                    gsplat.lodRangeMin = 0;
-                    gsplat.lodRangeMax = 1000;
+                    applyPerfSettings();
                 }
                 else {
                     // reveal once low lod has loaded for fastest possible reveal
-                    const lodLevels = results[0].gsplat.resource?.octree?.lodLevels;
+                    const resource = results[0].gsplat.resource;
+                    const lodLevels = resource?.octree?.lodLevels;
                     if (lodLevels) {
                         gsplat.lodRangeMax = gsplat.lodRangeMin = lodLevels - 1;
                     }
@@ -77823,16 +85592,11 @@ class Viewer {
                         eventHandler.off('frame:ready', readyHandler);
                         state.readyToRender = true;
                         // handle quality mode changes
-                        const updateLod = () => {
-                            gsplat.splatBudget = getBudget() * 1000000;
-                            gsplat.lodRangeMin = 0;
-                            gsplat.lodRangeMax = 1000;
-                        };
-                        events.on('retinaDisplay:changed', updateLod);
-                        updateLod();
+                        events.on('performanceMode:changed', applyPerfSettings);
+                        applyPerfSettings();
                         // debug colorize lods
-                        gsplat.colorizeLod = config.colorize;
-                        gsplat.gpuSorting = config.gpusort;
+                        gsplat.debug = config.colorize ? GSPLAT_DEBUG_LOD : GSPLAT_DEBUG_NONE;
+                        gsplat.renderer = rendererTable[renderer];
                         // wait for the first valid frame to complete rendering
                         app.once('frameend', () => {
                             events.fire('firstFrame');
@@ -77859,7 +85623,9 @@ class Viewer {
         const { background } = settings;
         // hpr override takes precedence over settings.highPrecisionRendering
         const highPrecisionRendering = config.hpr ?? settings.highPrecisionRendering;
-        const enableCameraFrame = !app.xr.active && !config.nofx && (anyPostEffectEnabled(postEffectSettings) || highPrecisionRendering);
+        const postFxRequested = !config.nofx &&
+            (anyPostEffectEnabled(postEffectSettings) || highPrecisionRendering);
+        const enableCameraFrame = !app.xr.active && postFxRequested;
         if (enableCameraFrame) {
             // create instance
             if (!this.cameraFrame) {
@@ -77876,8 +85642,8 @@ class Viewer {
             ShaderChunks.get(app.graphicsDevice, 'wgsl').set('gsplatOutputVS', gammaChunkWgsl);
             // force skybox shader to write gamma-space colors (inline pow replaces the
             // gammaCorrectOutput call which is a no-op under CameraFrame's GAMMA_NONE)
-            ShaderChunks.get(app.graphicsDevice, 'glsl').set('skyboxPS', this.origChunks.glsl.skyboxPS.replace('gammaCorrectOutput(toneMap(processEnvironment(linear)))', 'pow(toneMap(processEnvironment(linear)) + 0.0000001, vec3(1.0 / 2.2))'));
-            ShaderChunks.get(app.graphicsDevice, 'wgsl').set('skyboxPS', this.origChunks.wgsl.skyboxPS.replace('gammaCorrectOutput(toneMap(processEnvironment(linear)))', 'pow(toneMap(processEnvironment(linear)) + 0.0000001, vec3f(1.0 / 2.2))'));
+            ShaderChunks.get(app.graphicsDevice, 'glsl').set('skyboxPS', patchChunk(this.origChunks.glsl.skyboxPS, 'gammaCorrectOutput(toneMap(processEnvironment(linear)))', 'pow(toneMap(processEnvironment(linear)) + 0.0000001, vec3(1.0 / 2.2))', 'glsl skyboxPS gamma override'));
+            ShaderChunks.get(app.graphicsDevice, 'wgsl').set('skyboxPS', patchChunk(this.origChunks.wgsl.skyboxPS, 'gammaCorrectOutput(toneMap(processEnvironment(linear)))', 'pow(toneMap(processEnvironment(linear)) + 0.0000001, vec3f(1.0 / 2.2))', 'wgsl skyboxPS gamma override'));
             // ensure the final compose blit doesn't perform linear->gamma conversion.
             RenderTarget.prototype.isColorBufferSrgb = function (index) {
                 return this === app.graphicsDevice.backBuffer ? true : origIsColorBufferSrgb.call(this, index);
@@ -77902,6 +85668,10 @@ class Viewer {
                 camera.camera.clearColor = new Color(background.color);
             }
         }
+        // Mesh overlay bakes its vertex colors based on the current gamma
+        // path; reapply when CameraFrame is created/destroyed (e.g. on XR
+        // start/end) so the overlay tracks the new path.
+        this.meshOverlay?.setCameraFrameEnabled(!!this.cameraFrame);
     }
 }
 
@@ -78743,7 +86513,7 @@ class XrNavigation extends Script {
 
 // On entering/exiting AR, we need to set the camera clear color to transparent black
 const initXr = (global) => {
-    const { app, events, state, camera } = global;
+    const { app, events, state, camera, renderer } = global;
     state.hasAR = app.xr.isAvailable('immersive-ar');
     state.hasVR = app.xr.isAvailable('immersive-vr');
     // initialize ar/vr
@@ -78753,6 +86523,11 @@ const initXr = (global) => {
     app.xr.on('available:immersive-vr', (available) => {
         state.hasVR = available;
     });
+    // XR sessions require a WebGL device; under WebGPU we only expose availability so
+    // the UI can offer to reload the viewer in WebGL mode.
+    if (renderer !== 'webgl') {
+        return;
+    }
     const parent = camera.parent;
     const clearColor = new Color();
     const parentPosition = new Vec3();
@@ -78811,10 +86586,8 @@ const initXr = (global) => {
     });
 };
 
-var version = "1.19.1";
-
 const loadGsplat = async (app, config, progressCallback) => {
-    const { contents, contentUrl, unified, aa } = config;
+    const { contents, contentUrl, aa } = config;
     const c = contents;
     const filename = new URL(contentUrl, location.href).pathname.split('/').pop();
     const data = filename.toLowerCase() === 'meta.json' ? await (await contents).json() : undefined;
@@ -78824,10 +86597,10 @@ const loadGsplat = async (app, config, progressCallback) => {
             const entity = new Entity('gsplat');
             entity.setLocalEulerAngles(0, 0, 180);
             entity.addComponent('gsplat', {
-                unified: unified || filename.toLowerCase().endsWith('lod-meta.json'),
+                unified: true,
                 asset
             });
-            const material = entity.gsplat.unified ? app.scene.gsplat.material : entity.gsplat.material;
+            const material = app.scene.gsplat.material;
             material.setDefine('GSPLAT_AA', aa);
             material.setParameter('alphaClip', 1 / 255);
             app.root.addChild(entity);
@@ -78871,15 +86644,22 @@ const loadSkybox = (app, url) => {
     });
 };
 const createApp = async (canvas, config) => {
-    // Create the graphics device
+    const useWebGPU = config.renderer === 'webgpu';
+    // Create the graphics device. The engine auto-appends WebGL2/null fallbacks
+    // when WebGPU isn't supported, so request xrCompatible so the WebGL fallback
+    // is also usable for AR/VR.
     const device = await createGraphicsDevice(canvas, {
-        deviceTypes: config.webgpu ? ['webgpu'] : [],
+        deviceTypes: useWebGPU ? ['webgpu'] : [],
         antialias: false,
         depth: true,
         stencil: false,
-        xrCompatible: !config.webgpu,
+        xrCompatible: true,
         powerPreference: 'high-performance'
     });
+    console.log(`Renderer: ${device.deviceType}`);
+    // The engine may have fallen back from WebGPU to WebGL2; downstream code
+    // (voxel overlay, XR, gsplat renderer selection) needs the *actual* renderer.
+    const renderer = device.deviceType === 'webgpu' ? 'webgpu' : 'webgl';
     // Set maxPixelRatio so the XR framebuffer scale factor is computed correctly.
     // Regular rendering bypasses maxPixelRatio via the custom initCanvas sizing.
     device.maxPixelRatio = window.devicePixelRatio;
@@ -78887,9 +86667,13 @@ const createApp = async (canvas, config) => {
     const app = new App(canvas, {
         graphicsDevice: device,
         mouse: new Mouse(canvas),
-        touch: new TouchDevice(canvas),
+        touch: new TouchDevice$1(canvas),
         keyboard: new Keyboard(window)
     });
+    // enable anonymous CORS for image loading in safari (must be set before any
+    // texture asset starts loading, otherwise the <img> is fetched without the
+    // crossorigin attribute and WebGL rejects it with SecurityError)
+    app.loader.getHandler('texture').imgParser.crossOrigin = 'anonymous';
     // Create entity hierarchy
     const cameraRoot = new Entity('camera root');
     app.root.addChild(cameraRoot);
@@ -78903,7 +86687,7 @@ const createApp = async (canvas, config) => {
     });
     app.root.addChild(light);
     app.scene.ambientLight.set(0.51, 0.55, 0.65);
-    return { app, camera };
+    return { app, camera, renderer };
 };
 // initialize canvas size and resizing
 const initCanvas = (global) => {
@@ -78925,7 +86709,7 @@ const initCanvas = (global) => {
         // and resetting canvas dimensions can invalidate the XRWebGLLayer
         if (app.xr?.active)
             return;
-        const s = state.retinaDisplay ? 1.0 : 0.5;
+        const s = state.performanceMode ? 0.5 : 1.0;
         const w = Math.ceil(deviceSize.width * s);
         const h = Math.ceil(deviceSize.height * s);
         if (w !== canvas.width || h !== canvas.height) {
@@ -78941,7 +86725,7 @@ const initCanvas = (global) => {
         }
     });
     resizeObserver.observe(canvas);
-    events.on('retinaDisplay:changed', () => {
+    events.on('performanceMode:changed', () => {
         app.renderNextFrame = true;
     });
     // Resize canvas before render() so the swap chain texture is acquired at the correct size.
@@ -78953,25 +86737,33 @@ const initCanvas = (global) => {
     apply();
 };
 const main = async (canvas, settingsJson, config) => {
-    const { app, camera } = await createApp(canvas, config);
+    const { app, camera, renderer } = await createApp(canvas, config);
     // create events
     const events = new EventHandler();
+    // migrate legacy `retinaDisplay` preference (inverted) to `performanceMode`
+    const legacyRetina = localStorage.getItem('retinaDisplay');
+    if (legacyRetina !== null && localStorage.getItem('performanceMode') === null) {
+        localStorage.setItem('performanceMode', String(legacyRetina === 'false'));
+        localStorage.removeItem('retinaDisplay');
+    }
+    const storedPerformanceMode = localStorage.getItem('performanceMode');
     const state = observe(events, {
         loaded: false,
         readyToRender: false,
-        retinaDisplay: platform.mobile ? localStorage.getItem('retinaDisplay') === 'true' : localStorage.getItem('retinaDisplay') !== 'false',
+        performanceMode: storedPerformanceMode !== null ? storedPerformanceMode === 'true' : platform.mobile,
         progress: 0,
         inputMode: platform.mobile ? 'touch' : 'desktop',
         cameraMode: 'orbit',
         hasAnimation: false,
         animationDuration: 0,
         animationTime: 0,
-        animationPaused: true,
+        animationPaused: true, // Start paused: user clicks play to start ring rotation
         hasAR: false,
         hasVR: false,
         hasCollision: false,
-        hasVoxelOverlay: false,
-        voxelOverlayEnabled: false,
+        hasCollisionOverlay: false,
+        walkAllowed: false,
+        collisionOverlayEnabled: false,
         isFullscreen: false,
         controlsHidden: false,
         gamingControls: localStorage.getItem('gamingControls') === 'true'
@@ -78982,30 +86774,31 @@ const main = async (canvas, settingsJson, config) => {
         config,
         state,
         events,
-        camera
+        camera,
+        renderer
     };
     initCanvas(global);
     // start the application
     app.start();
-    // Initialize the load-time poster
-    if (config.poster) {
-        initPoster(events);
-    }
+    // Initialize progressive rendering (poster blur + canvas blur)
+    initPoster(events);
     camera.addComponent('camera');
-    // Initialize XR support
-    if (!config.webgpu) {
-        initXr(global);
-    }
+    // Initialize XR support (availability detection always runs so the UI can offer
+    // a reload into WebGL when the user requests AR/VR under WebGPU)
+    initXr(global);
     // Initialize user interface
+    initLocalization();
     initUI(global);
     // Load model
     const gsplatLoad = loadGsplat(app, config, (progress) => {
         state.progress = progress;
     });
-    // Load skybox
+    // Load skybox (continue without if it fails — e.g. CORS, 404)
     const skyboxLoad = config.skyboxUrl &&
         loadSkybox(app, config.skyboxUrl).then((asset) => {
             app.scene.envAtlas = asset.resource;
+        }).catch((err) => {
+            console.warn('Failed to load skybox:', err);
         });
     // Load collision data (type determined by file extension)
     let collisionLoad;
@@ -79038,9 +86831,154 @@ const main = async (canvas, settingsJson, config) => {
         });
     }
     // Create the viewer
-    return new Viewer(global, gsplatLoad, skyboxLoad, collisionLoad);
+    const viewer = new Viewer(global, gsplatLoad, skyboxLoad, collisionLoad);
+    // ====== CUSTOM: postMessage communication with parent frame ======
+    // Expose viewer globally so parent can send commands
+    window.__viewer = viewer;
+    // Notify parent of initialization
+    try {
+        window.parent.postMessage('viewer-loaded', '*');
+    }
+    catch (e) { }
+    // ====== CUSTOM: Restore camera from URL param or skip auto-frame ======
+    let cameraRestored = false;
+    const cameraParam = new URLSearchParams(location.search).get('camera');
+    if (cameraParam) {
+        try {
+            const cp = JSON.parse(cameraParam);
+            const applySavedCamera = () => {
+                try {
+                    state.cameraMode = cp.cm || 'orbit';
+                    state.animationPaused = cp.ap ?? true;
+                    if (cp.at !== undefined)
+                        state.animationTime = cp.at;
+                    const cm = viewer.cameraManager;
+                    if (cm) {
+                        cm.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
+                        cm.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
+                        cm.camera.distance = cp.d;
+                        cm.camera.fov = cp.f;
+                        cm.snap();
+                        cameraRestored = true;
+                    }
+                }
+                catch (e) { }
+            };
+            // Wait for CameraManager to be ready: firstFrame fires after CameraManager creation
+            events.on('firstFrame', () => setTimeout(applySavedCamera, 100));
+            // Fallback: retry periodically until cameraManager exists
+            const retryInterval = setInterval(() => {
+                if (viewer.cameraManager) {
+                    applySavedCamera();
+                    clearInterval(retryInterval);
+                }
+            }, 500);
+            // Stop retrying after 15s
+            setTimeout(() => clearInterval(retryInterval), 15000);
+        }
+        catch (e) { }
+    }
+    // No auto-frame needed: cameras=[] in settings.json means the initial view
+    // IS the frameCamera (auto-calculated from model bounding box)
+    return viewer;
 };
 console.log(`SuperSplat Viewer v${version} | Engine v${version$1} (${revision})`);
+// ====== CUSTOM: Listen for postMessage commands from parent frame ======
+window.addEventListener('message', (event) => {
+    const cmd = event.data;
+    const v = window.__viewer;
+    if (!v)
+        return;
+    try {
+        const events = v.global?.events;
+        const state = v.global?.state;
+        // Handle both native object and JSON-string messages
+        let parsedCmd = cmd;
+        if (typeof parsedCmd === 'string') {
+            try {
+                parsedCmd = JSON.parse(parsedCmd);
+            }
+            catch { /* not JSON, treat as string */ }
+        }
+        // Handle JSON commands (object or parsed object)
+        if (typeof parsedCmd === 'object' && parsedCmd !== null) {
+            const c = parsedCmd;
+            if (c.command === 'save-camera') {
+                const cm = v.cameraManager?.camera;
+                if (cm) {
+                    const data = JSON.stringify({
+                        p: [cm.position.x, cm.position.y, cm.position.z],
+                        a: [cm.angles.x, cm.angles.y, cm.angles.z],
+                        d: cm.distance,
+                        f: cm.fov,
+                        ap: state.animationPaused, // animation paused state
+                        at: state.animationTime, // current animation time
+                        cm: state.cameraMode // 'anim' or 'orbit'
+                    });
+                    try {
+                        window.parent.postMessage('camera-saved:' + data, '*');
+                    }
+                    catch (e) { }
+                }
+                return;
+            }
+            if (c.command === 'restore-camera' && c.params) {
+                const cp = c.params;
+                try {
+                    state.cameraMode = cp.cm || 'orbit';
+                    state.animationPaused = cp.ap ?? true;
+                    if (cp.at !== undefined)
+                        state.animationTime = cp.at;
+                    if (v.cameraManager) {
+                        v.cameraManager.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
+                        v.cameraManager.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
+                        v.cameraManager.camera.distance = cp.d;
+                        v.cameraManager.camera.fov = cp.f;
+                        v.cameraManager.snap();
+                    }
+                }
+                catch (e) { }
+                return;
+            }
+            return;
+        }
+        // Handle string commands
+        if (cmd === 'frame' && events) {
+            if (state)
+                state.cameraMode = 'orbit';
+            events.fire('inputEvent', 'reset', null);
+            setTimeout(() => { try {
+                events.fire('inputEvent', 'frame', null);
+            }
+            catch (e) { } }, 200);
+        }
+        else if (cmd === 'resetCamera' && events) {
+            if (state)
+                state.cameraMode = 'orbit';
+            events.fire('inputEvent', 'reset', null);
+        }
+        else if (cmd === 'mode:orbit' && state) {
+            state.cameraMode = 'orbit';
+        }
+        else if (cmd === 'mode:fly' && state) {
+            state.cameraMode = 'fly';
+        }
+        else if (cmd === 'mode:walk' && state) {
+            state.cameraMode = 'walk';
+        }
+        else if (cmd === 'capture-thumbnail') {
+            setTimeout(() => {
+                try {
+                    const c = document.getElementById('application-canvas');
+                    if (c)
+                        window.parent.postMessage('thumbnail-data:' + c.toDataURL('image/jpeg', 0.7), '*');
+                }
+                catch (e) { }
+            }, 300);
+        }
+    }
+    catch (e) { }
+});
 
 export { main };
 //# sourceMappingURL=index.js.map

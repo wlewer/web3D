@@ -1,0 +1,64 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/gallery/gallery",
+    "pages/generate/generate",
+    "pages/tasks/tasks",
+    "pages/user/user",
+    "pages/model-detail/model-detail",
+    "pages/viewer/viewer",
+    "pages/viewer-native/viewer-native",
+    "pages/webgl-test/webgl-test"
+  ],
+  "window": {
+    "backgroundTextStyle": "light",
+    "navigationBarBackgroundColor": "#0a0a1a",
+    "navigationBarTitleText": "Web3D",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#080816"
+  },
+  "tabBar": {
+    "color": "#6a6a8a",
+    "selectedColor": "#6c5ce7",
+    "backgroundColor": "#0d0d24",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "images/tab-home.png",
+        "selectedIconPath": "images/tab-home-active.png"
+      },
+      {
+        "pagePath": "pages/gallery/gallery",
+        "text": "画廊",
+        "iconPath": "images/tab-gallery.png",
+        "selectedIconPath": "images/tab-gallery-active.png"
+      },
+      {
+        "pagePath": "pages/generate/generate",
+        "text": "生成",
+        "iconPath": "images/tab-create.png",
+        "selectedIconPath": "images/tab-create-active.png"
+      },
+      {
+        "pagePath": "pages/tasks/tasks",
+        "text": "任务",
+        "iconPath": "images/tab-tasks.png",
+        "selectedIconPath": "images/tab-tasks-active.png"
+      },
+      {
+        "pagePath": "pages/user/user",
+        "text": "我的",
+        "iconPath": "images/tab-user.png",
+        "selectedIconPath": "images/tab-user-active.png"
+      }
+    ]
+  },
+  "requiredPrivateInfos": [],
+  "permission": {},
+  "usingComponents": {},
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json",
+  "darkmode": false
+}

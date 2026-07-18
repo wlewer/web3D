@@ -1,0 +1,97 @@
+<view class="page-gallery container wrap-theme-{{themeClass}}">
+  <!-- 搜索栏 - 毛玻璃效果 -->
+  <view class="search-bar glass-card no-pad">
+    <view class="search-input-wrap">
+      <text class="search-icon">🔍</text>
+      <input
+        class="search-input"
+        placeholder="{{i18n.gallery.searchPlaceholder}}"
+        placeholder-style="color: var(--color-text-muted)"
+        value="{{keyword}}"
+        bindinput="onSearchInput"
+        bindconfirm="onSearch"
+      />
+      <view class="search-clear" wx:if="{{keyword}}" bindtap="onClearSearch">
+        <text class="clear-icon">✕</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 分类筛选 -->
+  <scroll-view scroll-x class="category-scroll" show-scrollbar="{{false}}">
+    <view class="category-list">
+      <view
+        class="category-item {{currentCategory === '' ? 'active' : ''}}"
+        data-category=""
+        bindtap="onCategoryChange"
+      >{{i18n.gallery.all}}</view>
+      <view
+        class="category-item {{currentCategory === item.key ? 'active' : ''}}"
+        wx:for="{{categories}}"
+        wx:key="key"
+        data-category="{{item.key}}"
+        bindtap="onCategoryChange"
+      >{{item.label}}</view>
+    </view>
+  </scroll-view>
+
+  <!-- 排序和信息栏 -->
+  <view class="sort-bar flex-between">
+    <text class="text-sm text-muted">{{totalCountText}}</text>
+    <view class="sort-options">
+      <text
+        class="sort-option text-sm {{sortBy === 'created_at' ? 'active' : ''}}"
+        data-sort="created_at"
+        bindtap="onSortChange"
+      >{{i18n.gallery.sortLatest}}</text>
+      <text
+        class="sort-option text-sm {{sortBy === 'views' ? 'active' : ''}}"
+        data-sort="views"
+        bindtap="onSortChange"
+      >{{i18n.gallery.sortHottest}}</text>
+      <text
+        class="sort-option text-sm {{sortBy === 'downloads' ? 'active' : ''}}"
+        data-sort="downloads"
+        bindtap="onSortChange"
+      >{{i18n.gallery.sortMostDownload}}</text>
+      <!-- 布局切换 (1=两列 2=单列大图) -->
+      <view class="layout-toggle" bindtap="onToggleLayout">
+        <text wx:if="{{layoutMode === 1}}">☰</text>
+        <text wx:else>▦</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 模型容器 - 双模式 -->
+  <view class="models-wrap" wx:if="{{models.length > 0}}">
+    <view class="models-inner mode-{{layoutMode}}">
+      <view class="m-item fade-in" wx:for="{{models}}" wx:for-index="idx" wx:key="id" style="animation-delay: {{idx * 0.05}}s">
+        <model-card model="{{item}}" layoutMode="{{layoutMode}}" bind:select="onModelTap" />
+      </view>
+    </view>
+  </view>
+
+  <!-- 加载更多 -->
+  <view class="load-more flex-center" wx:if="{{hasMore && models.length > 0}}">
+    <text class="text-sm text-muted" wx:if="{{!loadingMore}}">{{i18n.gallery.loadMore}}</text>
+    <text class="text-sm text-muted pulse-text" wx:else>{{i18n.gallery.loading}}</text>
+  </view>
+
+  <!-- 空状态 -->
+  <empty-state
+    wx:if="{{!loading && models.length === 0}}"
+    icon="🎨"
+    title="{{i18n.gallery.noModels}}"
+    description="{{keyword ? i18n.gallery.noSearchResult : i18n.gallery.noPublicModels}}"
+    showAction="{{!keyword}}"
+    actionText="{{i18n.gallery.goCreate}}"
+    bindaction="goGenerate"
+  />
+
+  <!-- 加载状态 -->
+  <view class="loading-first flex-center" wx:if="{{loading && models.length === 0}}">
+    <view class="skeleton-list">
+      <view class="skeleton skeleton-card" wx:for="{{6}}" wx:key="*this"></view>
+    </view>
+  </view>
+</view>

@@ -34,6 +34,30 @@ export const enUS = {
     learnMore: 'Learn More',
   },
 
+  // SuperSplat Gallery
+  supersplatGallery: {
+    title: '3D Model Gallery',
+    search: 'Search...',
+    all: 'All',
+    newest: 'Newest',
+    oldest: 'Oldest',
+    name: 'Name',
+    size: 'Size',
+    noCategories: 'No categories',
+    loading: 'Loading...',
+    noModels: 'No models found',
+    prev: 'Previous',
+    next: 'Next',
+    view: 'View',
+    like: 'Like',
+    today: 'Today',
+    yesterday: 'Yesterday',
+    daysAgo: '{{days}} days ago',
+    weeksAgo: '{{weeks}} weeks ago',
+    monthsAgo: '{{months}} months ago',
+    yearsAgo: '{{years}} years ago',
+  },
+
   // Gallery
   gallery: {
     title: '3D Model Gallery',

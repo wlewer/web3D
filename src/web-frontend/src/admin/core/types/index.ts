@@ -68,6 +68,8 @@ export interface IModel {
   showOnHomepage?: boolean;
   sortOrder?: number;
   modelUrlFallback?: string;
+  streamUrl?: string;        // 流式渲染URL (meta.json)
+  hasStreaming?: boolean;    // 是否有流式渲染文件
 }
 
 export interface IModelCreateDTO {

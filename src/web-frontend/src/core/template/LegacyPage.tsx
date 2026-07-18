@@ -4,6 +4,8 @@
  * 当 nav_menu.template_id = null 时使用此组件，
  * 将 page_component 映射到现有的硬编码页面组件。
  *
+ * 支持 navItem.config.gallery_layout → 传递 layoutKey prop 给子组件
+ *
  * 这是零破坏升级的核心：保证所有现有页面行为完全不变。
  */
 import React from 'react';
@@ -20,6 +22,7 @@ const BookViewerPage = React.lazy(() => import('../../pages/BookViewer/BookViewe
 const BookGalleryPage = React.lazy(() => import('../../pages/BookGallery/BookGalleryPage').then(m => ({ default: m.BookGalleryPage })));
 const SparkEditor = React.lazy(() => import('../../pages/Editor/SparkEditor').then(m => ({ default: m.SparkEditor })));
 const Week2ComponentsTest = React.lazy(() => import('../../pages/Test/Week2ComponentsTest').then(m => ({ default: m.Week2ComponentsTest })));
+const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/SuperSplatGalleryPage').then(m => ({ default: m.SuperSplatGalleryPage })));
 
 // 页面组件映射表（page_component -> React Component）
 const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
@@ -32,6 +35,7 @@ const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentT
   'book': BookViewerPage,
   'book-gallery': BookGalleryPage,
   'week2-components-test': Week2ComponentsTest,
+  'supersplat-gallery': SuperSplatGalleryPage,
 };
 
 interface LegacyPageProps {
@@ -39,7 +43,7 @@ interface LegacyPageProps {
   pageComponent: string;
   /** 传递给页面的回调（与 App.tsx 中一致） */
   onNavigate?: (page: string) => void;
-  /** 导航菜单数据 */
+  /** 导航菜单数据（从中提取 config.gallery_layout 等） */
   navItem?: NavMenuItem;
 }
 
@@ -48,8 +52,10 @@ interface LegacyPageProps {
  *
  * 完全模拟 App.tsx 中的渲染逻辑：
  *   <main>{currentPage === 'home' && <HomePage onNavigate={handlePageChange} />}</main>
+ *
+ * 支持从 navItem 中提取 gallery_layout 并作为 layoutKey 传递给子组件。
  */
-export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigate }) => {
+export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigate, navItem }) => {
   const Comp = LEGACY_PAGE_MAP[pageComponent];
 
   if (!Comp) {
@@ -67,6 +73,9 @@ export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigat
   const commonProps = {
     onNavigate: onNavigate,
     onSuccess: onNavigate,
+    // ★ 从 navItem.config 提取 gallery_layout → 作为 layoutKey 传给消费页面
+    // 页面组件接收后调用 fetchGalleryLayouts() 按 key 取具体配置
+    layoutKey: (navItem?.config as any)?.gallery_layout || undefined,
   };
 
   return (
