@@ -376,7 +376,13 @@
     </main>
     
     <script>
-        const API_BASE = 'http://localhost:8000/api/v1';
+        // 运行时 API 地址：localStorage > 全局注入 > 同域代理
+        function getApiBase() {
+            try { var s = localStorage.getItem('web3d_api_base'); if (s) return s + '/api/v1'; } catch(e) {}
+            if (window.__WEB3D_API_BASE__) return window.__WEB3D_API_BASE__ + '/api/v1';
+            return '/api/v1';  // 同域代理
+        }
+        const API_BASE = getApiBase();
         
         // 检查登录状态
         function checkAuth() {

@@ -10,6 +10,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Button, Alert, Spin, Drawer, Tag, Popover, message, Modal } from 'antd';
+import { getApiBase } from '../../../../utils/apiConfig';
 import {
   CloudUploadOutlined,
   PlayCircleOutlined,
@@ -359,7 +360,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
         return;
       }
       
-      const response = await fetch('http://localhost:8000/api/v1/quota/balance', {
+      const response = await fetch(`${getApiBase()}/api/v1/quota/balance`, {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -554,7 +555,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
       
       formData.append('model_version', model.version);
 
-      const response = await fetch('http://localhost:8000/api/v1/experimental/huggingface/upload', {
+      const response = await fetch(`${getApiBase()}/api/v1/experimental/huggingface/upload`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
@@ -614,7 +615,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           return;
         }
         
-        const response = await fetch(`http://localhost:8000/api/v1/experimental/task/${taskId}`, {
+        const response = await fetch(`${getApiBase()}/api/v1/experimental/task/${taskId}`, {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -662,7 +663,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           setStatusText('生成完成！');
           
           // 构建下载URL
-          const modelUrl = `http://localhost:8000/api/v1/experimental/download/${taskId}`;
+          const modelUrl = `${getApiBase()}/api/v1/experimental/download/${taskId}`;
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
