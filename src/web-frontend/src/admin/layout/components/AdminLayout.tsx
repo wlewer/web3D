@@ -131,6 +131,10 @@ const menuItems = [
         label: 'API 密钥配置',
       },
       {
+        key: '/admin/settings/endpoints',
+        label: '服务端点配置',
+      },
+      {
         key: '/admin/settings/gallery-layouts',
         label: 'Gallery 画廊布局',
       },

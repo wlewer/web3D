@@ -532,3 +532,194 @@ async def update_gallery_layouts(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update gallery layouts: {str(e)}"
         )
+
+
+# ==================== 服务端点配置接口 ====================
+SERVICE_ENDPOINTS_KEY = "service_endpoints"
+
+SERVICE_ENDPOINTS_DEFAULTS = {
+    "api_base_url": "",
+    "ws_url": "",
+    "minio_endpoint": "localhost:9000",
+    "hunyuan3d_endpoint": "",
+    "tongyi3d_endpoint": "",
+}
+
+SERVICE_ENDPOINTS_LABELS = {
+    "api_base_url": "后端API地址",
+    "ws_url": "WebSocket地址",
+    "minio_endpoint": "MinIO对象存储端点",
+    "hunyuan3d_endpoint": "腾讯混元3D端点",
+    "tongyi3d_endpoint": "阿里通义3D端点",
+}
+
+SERVICE_ENDPOINTS_PLACEHOLDERS = {
+    "api_base_url": "例如: https://api.your-domain.com",
+    "ws_url": "例如: wss://api.your-domain.com/ws",
+    "minio_endpoint": "例如: minio.your-domain.com:9000",
+    "hunyuan3d_endpoint": "例如: hunyuan3d.tencentcloudapi.com",
+    "tongyi3d_endpoint": "例如: cn-hangzhou",
+}
+
+
+class EndpointItem(BaseModel):
+    """单个端点配置"""
+    key: str
+    value: str = ""
+    label: str = ""
+    placeholder: str = ""
+
+
+class EndpointBatchUpdate(BaseModel):
+    """批量更新端点"""
+    items: List[EndpointItem]
+
+
+class EndpointTestRequest(BaseModel):
+    """测试端点请求"""
+    key: str
+    url: str
+
+
+@router.get("/service-endpoints")
+async def get_service_endpoints(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    获取所有服务端点配置（管理员）
+    """
+    try:
+        from app.config import settings as app_settings
+
+        # 从数据库读取
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == SERVICE_ENDPOINTS_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        stored_values = setting.value if setting else {}
+
+        # 与环境变量合并
+        env_mapping = {
+            "api_base_url": "",
+            "ws_url": "",
+            "minio_endpoint": getattr(app_settings, 'MINIO_ENDPOINT', 'localhost:9000'),
+            "hunyuan3d_endpoint": "",
+            "tongyi3d_endpoint": getattr(app_settings, 'TONGYI3D_ENDPOINT', ''),
+        }
+
+        items = []
+        for key, default_val in SERVICE_ENDPOINTS_DEFAULTS.items():
+            # 优先级：数据库 > 环境变量 > 默认值
+            db_val = stored_values.get(key, "")
+            env_val = env_mapping.get(key, "")
+            value = db_val or env_val or default_val
+            source = "db" if db_val else ("env" if env_val else "default")
+
+            items.append({
+                "key": key,
+                "value": value,
+                "label": SERVICE_ENDPOINTS_LABELS.get(key, key),
+                "placeholder": SERVICE_ENDPOINTS_PLACEHOLDERS.get(key, ""),
+                "source": source,
+            })
+
+        return {"items": items, "updated_at": str(setting.updated_at) if setting and setting.updated_at else None}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get service endpoints: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get service endpoints: {str(e)}"
+        )
+
+
+@router.put("/service-endpoints")
+async def update_service_endpoints(
+    body: EndpointBatchUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    批量更新服务端点配置（管理员）
+    修改后前端需刷新页面才能生效
+    """
+    try:
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == SERVICE_ENDPOINTS_KEY)
+        )
+        setting = result.scalar_one_or_none()
+
+        current_values = setting.value if setting else {}
+
+        # 合并更新
+        for item in body.items:
+            if item.value is not None:
+                current_values[item.key] = item.value.strip()
+
+        if setting is None:
+            setting = HomepageSettings(
+                key=SERVICE_ENDPOINTS_KEY,
+                value=current_values,
+            )
+            db.add(setting)
+        else:
+            setting.value = current_values
+            setting.updated_at = datetime.utcnow()
+
+        await db.commit()
+        await db.refresh(setting)
+
+        logger.info(f"Service endpoints updated by {current_user.username}: {[i.key for i in body.items]}")
+        return {
+            "message": f"已更新 {len(body.items)} 个端点配置",
+            "items": [{"key": i.key, "value": current_values.get(i.key, "")} for i in body.items],
+            "updated_at": str(setting.updated_at),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update service endpoints: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update service endpoints: {str(e)}"
+        )
+
+
+@router.post("/service-endpoints/test")
+async def test_service_endpoint(
+    body: EndpointTestRequest,
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    测试端点连通性（管理员）
+    发送 HEAD 请求到目标 URL
+    """
+    try:
+        import httpx
+
+        test_url = body.url.strip()
+        if not test_url.startswith(("http://", "https://", "ws://", "wss://")):
+            return {"key": body.key, "status": "error", "message": "URL 格式无效，必须以 http:// 或 https:// 开头"}
+
+        # WebSocket 端点用健康检查 HTTP URL
+        if test_url.startswith(("ws://", "wss://")):
+            http_url = test_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/ws")
+            test_url = f"{http_url}/health"
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.head(test_url, follow_redirects=True)
+            return {
+                "key": body.key,
+                "status": "success" if resp.status_code < 500 else "error",
+                "code": resp.status_code,
+                "message": f"HTTP {resp.status_code}",
+            }
+    except httpx.ConnectError:
+        return {"key": body.key, "status": "error", "message": "连接失败：无法访问目标地址"}
+    except httpx.TimeoutException:
+        return {"key": body.key, "status": "error", "message": "连接超时"}
+    except Exception as e:
+        logger.error(f"Endpoint test failed for {body.key}: {str(e)}")
+        return {"key": body.key, "status": "error", "message": f"测试失败: {str(e)}"}
