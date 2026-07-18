@@ -301,6 +301,7 @@ async def get_api_keys(
         categories: Dict[str, Dict[str, Any]] = {}
         category_labels = {
             "hunyuan3d": "腾讯混元3D",
+            "tongyi3d": "阿里通义3D",
             "minio": "MinIO 对象存储",
             "oauth": "OAuth2 登录",
             "smtp": "邮件服务",

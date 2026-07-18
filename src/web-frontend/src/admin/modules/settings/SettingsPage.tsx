@@ -43,6 +43,7 @@ const { Title, Text } = Typography;
 // 分类颜色映射
 const categoryColors: Record<string, string> = {
   hunyuan3d: '#1677ff',
+  tongyi3d: '#eb2f96',
   minio: '#52c41a',
   oauth: '#722ed1',
   smtp: '#fa8c16',
