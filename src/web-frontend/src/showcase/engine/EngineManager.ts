@@ -24,6 +24,7 @@ import { ThreepipeEngineAdapter } from './ThreepipeEngineAdapter';
 import { IframeEngineAdapter } from './IframeEngineAdapter';
 import { useShowcaseStore } from '../store/useShowcaseStore';
 import { selectBestEngine, detectModelFormat } from '../utils/formatDetector';
+import { WebGPUDetector, GPUTier, type GPUInfo } from './WebGPUDetector';
 
 // viewer26 路径（iframe 模式使用）
 const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
@@ -36,12 +37,13 @@ export class EngineManager {
   private container: HTMLElement | null = null;
   private status: EngineStatus = 'idle';
   private deviceTier: DeviceTier = 'medium';
+  private gpuInfo: GPUInfo | null = null;
   private listeners: Set<StateListener> = new Set();
   private disposed: boolean = false;
 
   // 引擎回退链：当某引擎失败时自动尝试下一个
   private static readonly FALLBACK_CHAIN: Record<EngineType, EngineType[]> = {
-    spark: ['threepipe', 'iframe'],
+    spark: ['aholo', 'threepipe', 'iframe'],
     mkkellogg: ['spark', 'threepipe', 'iframe'],
     threepipe: ['spark', 'iframe'],
     aholo: ['spark', 'threepipe', 'iframe'],
@@ -67,18 +69,28 @@ export class EngineManager {
     store.setFps(fps);
   }
 
-  // ─── 自动选择引擎（智能策略） ───
-  static autoSelect(tier: DeviceTier, url?: string, fileSize?: number): EngineType {
+  // ─── 自动选择引擎（智能策略：WebGPU 优先） ───
+  static autoSelect(tier: DeviceTier, gpuTier?: GPUTier, url?: string, fileSize?: number): EngineType {
     if (url) {
       const fmt = detectModelFormat(url);
       return selectBestEngine(fmt, fileSize);
     }
 
-    // 基于设备能力选择
+    // WebGPU 设备优先使用高性能引擎
+    if (gpuTier) {
+      switch (gpuTier) {
+        case GPUTier.ULTRA: return 'aholo';      // 旗舰设备：Aholo（10亿点云）
+        case GPUTier.HIGH: return 'spark';        // WebGPU 高端：Spark LoD
+        case GPUTier.MEDIUM: return 'spark';      // WebGL2 标准：Spark
+        case GPUTier.LOW: return 'iframe';        // 低端设备：iframe 最佳兼容
+      }
+    }
+
+    // 基于 deviceTier 回退
     switch (tier) {
-      case 'high': return 'threepipe';   // 高端设备用 Threepipe（最多格式 + 后处理）
-      case 'medium': return 'spark';      // 中端设备用 Spark（平衡性能）
-      case 'low': return 'iframe';        // 低端设备用 iframe（兼容性最好）
+      case 'high': return 'spark';      // 高端设备用 Spark（3DGS LoD）
+      case 'medium': return 'spark';    // 中端设备用 Spark（平衡性能）
+      case 'low': return 'iframe';      // 低端设备用 iframe（兼容性最好）
     }
   }
 
@@ -93,8 +105,23 @@ export class EngineManager {
     this.container = container;
     this.deviceTier = deviceTier;
 
-    const target = preferred || EngineManager.autoSelect(deviceTier);
+    // 检测 WebGPU 能力
+    try {
+      this.gpuInfo = await WebGPUDetector.detect();
+      console.log(`[EngineManager] 🎮 GPU检测: ${this.gpuInfo.details}`);
+      console.log(`[EngineManager] 🚀 推荐引擎: ${this.gpuInfo.recommendedEngine}`);
+    } catch {
+      this.gpuInfo = null;
+    }
+
+    const gpuTier = this.gpuInfo?.tier;
+    const target = preferred || EngineManager.autoSelect(deviceTier, gpuTier);
     await this.switchTo(target, 0);
+  }
+
+  /** 获取 GPU 检测信息（用于 UI 展示） */
+  getGpuInfo(): GPUInfo | null {
+    return this.gpuInfo;
   }
 
   // ─── 切换引擎（公开方法） ───
