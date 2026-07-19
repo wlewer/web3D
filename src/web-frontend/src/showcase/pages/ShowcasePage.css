@@ -118,14 +118,41 @@
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  padding: 12px;
   background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-  color: rgba(59, 130, 246, 0.9);
-  font-size: 1.4rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.85);
+  text-align: center;
   z-index: 1;
+}
+
+.showcase-thumb-icon {
+  font-size: 2rem;
+  line-height: 1;
+  opacity: 0.9;
+}
+
+.showcase-thumb-name {
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.showcase-thumb-format {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.3);
 }
 
 /* 缩略图 img 铺满预览区（★ 改用 <img> 后必须用 object-fit: cover 防变形） */

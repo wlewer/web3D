@@ -221,6 +221,15 @@ export function GalleryPage() {
     setDetailModel(null);
   };
 
+  const detailIsStreaming = useMemo(() => {
+    if (!detailModel) return false;
+    return !!(detailModel.has_streaming || detailModel.stream_url);
+  }, [detailModel]);
+  const detailStreamUrl = useMemo(() => {
+    if (!detailModel) return '';
+    return detailModel.stream_url || detailModel.model_url;
+  }, [detailModel]);
+
   return (
     <div className="gallery-page">
       {/* 左侧分类导航（Upload 页面风格） */}
@@ -414,29 +423,35 @@ export function GalleryPage() {
             </div>
 
             <div className="gallery-modal-viewer">
-              <UniversalGaussianCardV3
-                modelUrl={detailModel.model_url}
-                modelFormat={detailModel.format}
-                autoCenter={true}
-                margin={2.5}
-                layout="featured"
-                enableControls={true}
-                autoRotate={true}
-                autoRotateSpeed={1.0}
-                showParticles={true}
-                showPlatform={true}
-                showLabels={true}
-                showTitle={true}
-                title={detailModel.name}
-                subtitle={`${detailModel.format.toUpperCase()} · 详情预览`}
-                showStats={true}
-                onScreenshot={(dataUrl) => {
-                  const a = document.createElement('a');
-                  a.href = dataUrl;
-                  a.download = `${detailModel.name}-${Date.now()}.png`;
-                  a.click();
-                }}
-              />
+              {detailIsStreaming ? (
+                <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+                  <GalleryStreamCard streamUrl={detailStreamUrl} name={detailModel.name} />
+                </div>
+              ) : (
+                <UniversalGaussianCardV3
+                  modelUrl={detailModel.model_url}
+                  modelFormat={detailModel.format}
+                  autoCenter={true}
+                  margin={2.5}
+                  layout="featured"
+                  enableControls={true}
+                  autoRotate={true}
+                  autoRotateSpeed={1.0}
+                  showParticles={true}
+                  showPlatform={true}
+                  showLabels={true}
+                  showTitle={true}
+                  title={detailModel.name}
+                  subtitle={`${detailModel.format.toUpperCase()} · 详情预览`}
+                  showStats={true}
+                  onScreenshot={(dataUrl) => {
+                    const a = document.createElement('a');
+                    a.href = dataUrl;
+                    a.download = `${detailModel.name}-${Date.now()}.png`;
+                    a.click();
+                  }}
+                />
+              )}
             </div>
 
             <div className="gallery-modal-footer">

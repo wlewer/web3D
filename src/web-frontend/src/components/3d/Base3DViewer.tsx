@@ -836,14 +836,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       //   此时 modelFormat 可能是 'ply'（源文件格式），但 URL 是 meta.json，不能按 PLY 加载
       const plyFormat = !isStreaming && ((modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply'));
       if (plyFormat) {
-        // ★ 关键修复：高斯泼溅PLY使用原生SplatMesh（ModelLoader.loadPLY返回THREE.Points）
+        // 高斯泼溅PLY使用原生SplatMesh
         console.log('🌟 使用原生SplatMesh加载高斯PLY文件');
         splat = new SplatMesh({ url: modelUrl });
         progressReceived = true;
         setProgress(50);
         await splat.initialized;
-        // SplatMesh默认倒立，需要翻转
-        splat.rotation.x = Math.PI;
       } else {
         const loadResult = await withRetry(() => ModelLoader.load(modelUrl, (progress) => {
           if (loadingTimedOut) return;

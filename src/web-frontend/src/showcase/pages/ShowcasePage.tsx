@@ -96,6 +96,26 @@ function selectEngineForModel(
 // 旧 drawPlaceholder 已废弃：<img onError> 会创建 .showcase-card-placeholder div
 // 这里保留注释空位，便于未来添加 SVG 占位图
 
+// 缩略图占位内容：格式图标 + 名称 + 格式标签
+function PlaceholderContent({ name, format }: { name: string; format: ModelFormat }) {
+  const icon =
+    format === 'glb' || format === 'gltf' ? '🧊' :
+    format === 'spz' || format === 'splat' ? '✨' :
+    format === 'ply' ? '☁️' :
+    format === 'obj' ? '📐' :
+    format === 'stl' ? '🏗️' :
+    format === 'ksplat' || format === 'rad' ? '🧩' : '🎲';
+  return (
+    <>
+      <div className="showcase-thumb-icon">{icon}</div>
+      <div className="showcase-thumb-name">{name}</div>
+      <div className="showcase-thumb-format" style={{ color: getFormatColor(format) }}>
+        {format.toUpperCase()}
+      </div>
+    </>
+  );
+}
+
 // ─── 列表卡片（点击触发模态框） ───
 // ★ 改用 <img> 而非 <canvas>：避免 CSS 强制拉伸 canvas 缓冲区导致图不显示
 function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void }) {
@@ -118,20 +138,29 @@ function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void 
             loading="lazy"
             crossOrigin="anonymous"
             onError={(e) => {
-              // ★ 图加载失败：画一个占位 div（不用 canvas，避免循环）
+              // 图加载失败：显示占位内容
               const target = e.currentTarget;
               target.style.display = 'none';
               const parent = target.parentElement;
               if (parent && !parent.querySelector('.showcase-card-placeholder')) {
                 const ph = document.createElement('div');
                 ph.className = 'showcase-card-placeholder';
-                ph.textContent = item.format.toUpperCase();
+                const formatIcon =
+                  item.format === 'glb' || item.format === 'gltf' ? '🧊' :
+                  item.format === 'spz' || item.format === 'splat' ? '✨' :
+                  item.format === 'ply' ? '☁️' :
+                  item.format === 'obj' ? '📐' :
+                  item.format === 'stl' ? '🏗️' :
+                  item.format === 'ksplat' || item.format === 'rad' ? '🧩' : '🎲';
+                ph.innerHTML = `<div class="showcase-thumb-icon">${formatIcon}</div><div class="showcase-thumb-name">${item.name}</div><div class="showcase-thumb-format" style="color:${getFormatColor(item.format)}">${item.format.toUpperCase()}</div>`;
                 parent.appendChild(ph);
               }
             }}
           />
         ) : (
-          <div className="showcase-card-placeholder">{item.format.toUpperCase()}</div>
+          <div className="showcase-card-placeholder">
+            <PlaceholderContent name={item.name} format={item.format} />
+          </div>
         )}
         {/* ★ 流式标签（绿色脉冲） */}
         {item.isStreaming && (
