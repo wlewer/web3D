@@ -139,10 +139,24 @@ export class SmartCenteringEngine {
       console.log('🎯 GLB模型目标距离:', distance.toFixed(2));
     }
 
-    // Step 4: 相机从正面稍偏上的位置观察，避免倒立（✅ V2核心修复）
-    // 关键修复：相机在Z轴正方向，Y轴稍微向上偏移15%
-    const cameraOffset = new THREE.Vector3(0, distance * 0.15, distance);
-    console.log('📷 相机从正面偏上观察（避免倒立）');
+    // Step 4: 根据模型形状选择最佳观察角度，避免倒立/侧躺（✅ V2核心修复）
+    // 关键修复：检测盘状/扁平模型，自动切换到俯视角度
+    const minSize = Math.min(trimmedSize.x, trimmedSize.y, trimmedSize.z);
+    const maxSize = Math.max(trimmedSize.x, trimmedSize.y, trimmedSize.z);
+    const isFlat = maxSize > 0 && minSize / maxSize < 0.35;
+    const isFlatDisc = isFlat && trimmedSize.y <= trimmedSize.x && trimmedSize.y <= trimmedSize.z;
+
+    let cameraOffset: THREE.Vector3;
+
+    if (isFlatDisc) {
+      // 扁平盘状模型：从正上方俯视，避免侧躺/倒立
+      cameraOffset = new THREE.Vector3(0, distance, distance * 0.05);
+      console.log('🎯 盘状模型：使用俯视角度');
+    } else {
+      // 标准模型：相机从正面稍偏上的位置观察，避免倒立
+      cameraOffset = new THREE.Vector3(0, distance * 0.15, distance);
+      console.log('🎯 标准模型：使用正面偏上角度');
+    }
     console.log('📷 相机偏移:', cameraOffset.toArray());
 
     // Step 5: 计算相机目标位置（基于模型中心）

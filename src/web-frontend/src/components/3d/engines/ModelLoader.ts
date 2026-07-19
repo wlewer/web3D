@@ -179,7 +179,6 @@ export class ModelLoader {
         });
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          splat.rotation.x = Math.PI;
           console.log('🌊 流式GSplat模型加载成功');
           resolve({ model: splat, format: 'spz' });
         }).catch(reject);
@@ -211,8 +210,6 @@ export class ModelLoader {
         
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          splat.rotation.x = Math.PI;
-          console.log('🔄 SplatMesh已翻转（绕X轴180度）');
           console.log('✅ SPZ模型加载成功（方案1: URL）');
           resolve({ model: splat, format: 'spz' });
         }).catch(reject);
@@ -281,8 +278,6 @@ export class ModelLoader {
         
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          splat.rotation.x = Math.PI;
-          console.log('🔄 SplatMesh已翻转（绕X轴180度）');
           console.log('✅ SPZ模型加载成功（方案2: 字节）');
           resolve({ model: splat, format: 'spz' });
         }).catch((err) => {
