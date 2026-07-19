@@ -14,6 +14,9 @@ from app.services.generation.hunyuan3d_service import get_hunyuan3d_service, Hun
 from app.services.generation.sf3d_service import get_sf3d_service, SF3DService
 from app.services.generation.triposr_service import get_triposr_service, TripoSRService
 from app.services.generation.instantmesh_service import get_instantmesh_service, InstantMeshService
+from app.services.generation.trellis2_service import get_trellis2_service, Trellis2Service
+from app.services.generation.gamba_service import GambaService
+from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
 from app.database import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -166,7 +169,38 @@ async def upload_and_generate(
 async def get_generation_status(uid: str):
     """查询生成状态"""
     try:
-        service = get_hunyuan3d_service()
+        # 根据 uid 前缀选择对应的服务
+        if uid.startswith("sf3d_"):
+            service = get_sf3d_service()
+        elif uid.startswith("triposr_"):
+            service = get_triposr_service()
+        elif uid.startswith("instantmesh_"):
+            service = get_instantmesh_service()
+        elif uid.startswith("trellis2_"):
+            # TRELLIS.2 同步生成，完成后直接返回 completed
+            glb_path = Path(f"./uploads/trellis2/{uid}.glb")
+            return {
+                "status": "completed" if glb_path.exists() else "processing",
+                "message": "TRELLIS.2 生成完成" if glb_path.exists() else "正在生成中...",
+                "progress": 100 if glb_path.exists() else 50,
+            }
+        elif uid.startswith("gamba_"):
+            # Gamba 同步生成
+            output_dir = Path(f"./uploads/gamba/{uid}")
+            return {
+                "status": "completed" if output_dir.exists() and any(output_dir.glob('*')) else "processing",
+                "message": "Gamba 生成完成" if output_dir.exists() else "正在生成中...",
+                "progress": 100 if output_dir.exists() else 50,
+            }
+        elif uid.startswith("tongyi3d_"):
+            service = Tongyi3DCloudService(
+                api_key=os.getenv('DASHSCOPE_API_KEY', ''),
+            )
+            status = await service.check_status(uid)
+            return status
+        else:
+            service = get_hunyuan3d_service()
+        
         status = await service.check_status(uid)
         return status
     except Exception as e:
@@ -176,7 +210,7 @@ async def get_generation_status(uid: str):
 
 @router.get("/download/{uid}")
 async def download_model(uid: str):
-    """下载生成的 GLB 模型"""
+    """下载生成的 3D 模型"""
     try:
         # 根据 uid 前缀选择对应的服务
         service = None
@@ -186,26 +220,60 @@ async def download_model(uid: str):
             service = get_triposr_service()
         elif uid.startswith("instantmesh_"):
             service = get_instantmesh_service()
+        elif uid.startswith("trellis2_"):
+            # TRELLIS.2 同步生成，直接返回文件
+            glb_path = Path(f"./uploads/trellis2/{uid}.glb")
+            if not glb_path.exists():
+                raise HTTPException(status_code=404, detail="Model file not found")
+            return FileResponse(
+                str(glb_path),
+                media_type="model/gltf-binary",
+                filename=f"{uid}.glb",
+            )
+        elif uid.startswith("gamba_"):
+            # Gamba 同步生成，查找输出文件
+            output_dir = Path(f"./uploads/gamba/{uid}")
+            if not output_dir.exists():
+                raise HTTPException(status_code=404, detail="Model file not found")
+            # 查找 ply 或 glb 文件
+            for ext in ['.ply', '.glb', '.splat']:
+                for f in output_dir.glob(f'*{ext}'):
+                    if f.is_file():
+                        return FileResponse(
+                            str(f),
+                            media_type="application/octet-stream",
+                            filename=f.name,
+                        )
+            raise HTTPException(status_code=404, detail="Model file not found")
+        elif uid.startswith("tongyi3d_"):
+            service = Tongyi3DCloudService(
+                api_key=os.getenv('DASHSCOPE_API_KEY', ''),
+            )
+            # 通义3D使用不同的check_status
+            status = await service.check_status(uid)
+            if status.get("status") != "completed":
+                raise HTTPException(status_code=404, detail="Model not ready yet")
+            glb_path = status.get("glb_path")
+            if not glb_path or not os.path.exists(glb_path):
+                raise HTTPException(status_code=404, detail="Model file not found")
+            return FileResponse(
+                glb_path,
+                media_type="model/gltf-binary",
+                filename=f"{uid}.glb",
+            )
         else:
             # 默认使用 Hunyuan3D
             service = get_hunyuan3d_service()
         
-        status = await service.check_status(uid)
-        
-        if status["status"] != "completed":
-            raise HTTPException(status_code=404, detail="Model not ready yet")
-        
-        glb_path = status.get("glb_path")
-        if not glb_path or not os.path.exists(glb_path):
-            logger.error(f"Model file not found: {glb_path}")
-            raise HTTPException(status_code=404, detail="Model file not found")
-        
-        logger.info(f"Downloading model: {glb_path}")
-        return FileResponse(
-            path=glb_path,
-            filename=f"model_{uid}.glb",
-            media_type="model/gltf-binary"
-        )
+        if service:
+            status = await service.check_status(uid)
+            if status["status"] != "completed":
+                raise HTTPException(status_code=404, detail="Model not ready yet")
+            glb_path = status.get("glb_path")
+            if not glb_path or not os.path.exists(glb_path):
+                raise HTTPException(status_code=404, detail="Model file not found")
+            return FileResponse(glb_path, media_type="model/gltf-binary", filename=f"{uid}.glb")
+            
     except HTTPException:
         raise
     except Exception as e:
@@ -375,3 +443,185 @@ async def instantmesh_upload_and_generate(
     except Exception as e:
         logger.error(f"InstantMesh generation failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== TRELLIS.2 Generation ====================
+
+@router.post("/trellis2/upload")
+async def trellis2_upload_and_generate(
+    file: UploadFile = File(...),
+):
+    """
+    TRELLIS.2 生成 - Microsoft Research 高质量3D模型
+    
+    - GitHub: https://github.com/microsoft/TRELLIS.2
+    - 参数: 4B | 部署: HuggingFace/Docker/Local
+    """
+    if not file.content_type or not file.content_type.startswith('image/'):
+        raise HTTPException(status_code=400, detail="Only image files are allowed")
+    
+    file_ext = file.filename.split('.')[-1] if '.' in file.filename else 'jpg'
+    uid = f"trellis2_{uuid.uuid4().hex[:12]}"
+    temp_path = UPLOAD_DIR / f"trellis2_{uid}.{file_ext}"
+    output_dir = Path("./uploads/trellis2")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{uid}.glb"
+    
+    try:
+        with open(temp_path, 'wb') as buffer:
+            content = await file.read()
+            buffer.write(content)
+        
+        # 从配置读取 TRELLIS.2 设置
+        from app.config import settings as app_settings
+        from app.services.generation.trellis2_service import Trellis2DeployMode
+        
+        deploy_mode = app_settings.TRELLIS2_DEPLOY_MODE or "huggingface"
+        hf_token = app_settings.TRELLIS2_HF_TOKEN or os.getenv('HF_TOKEN', '') or os.getenv('HUGGING_FACE_HUB_TOKEN', '')
+        docker_url = app_settings.TRELLIS2_DOCKER_URL or "http://localhost:7860"
+        
+        service = get_trellis2_service(
+            hf_token=hf_token,
+            deploy_mode=deploy_mode,
+            docker_url=docker_url,
+        )
+        
+        result = await service.generate(
+            image_path=str(temp_path),
+            output_path=str(output_path),
+        )
+        
+        if not result.get('success'):
+            raise Exception(result.get('error', '生成失败'))
+        
+        return {
+            "uid": uid,
+            "status": "completed",
+            "generation_time": result.get("generation_time"),
+            "message": "TRELLIS.2 生成完成",
+            "download_url": f"/api/v1/generation/download/{uid}",
+        }
+    except Exception as e:
+        logger.error(f"TRELLIS.2 generation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        # 清理临时文件
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+# ==================== Gamba Generation ====================
+
+@router.post("/gamba/upload")
+async def gamba_upload_and_generate(
+    file: UploadFile = File(...),
+):
+    """
+    Gamba 生成 - Skywork AI 超快3D高斯泼溅
+    
+    - GitHub: https://github.com/SkyworkAI/Gamba
+    - 速度: ~50ms推理 | 部署: HuggingFace/Docker
+    """
+    if not file.content_type or not file.content_type.startswith('image/'):
+        raise HTTPException(status_code=400, detail="Only image files are allowed")
+    
+    file_ext = file.filename.split('.')[-1] if '.' in file.filename else 'jpg'
+    uid = f"gamba_{uuid.uuid4().hex[:12]}"
+    temp_path = UPLOAD_DIR / f"gamba_{uid}.{file_ext}"
+    output_dir = Path("./uploads/gamba")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"{uid}"
+    
+    try:
+        with open(temp_path, 'wb') as buffer:
+            content = await file.read()
+            buffer.write(content)
+        
+        from app.config import settings as app_settings
+        
+        hf_token = app_settings.GAMBA_HF_TOKEN or os.getenv('HF_TOKEN', '') or os.getenv('HUGGING_FACE_HUB_TOKEN', '')
+        docker_url = app_settings.GAMBA_DOCKER_URL or "http://localhost:7861"
+        output_format = app_settings.GAMBA_OUTPUT_FORMAT or "ply"
+        
+        service = GambaService(
+            hf_token=hf_token,
+            hf_model=app_settings.GAMBA_HF_MODEL or "SkyworkAI/Gamba",
+            docker_url=docker_url,
+            output_format=output_format,
+        )
+        
+        result = await service.generate(
+            image_path=str(temp_path),
+            output_path=str(output_path),
+        )
+        
+        if not result.get('success'):
+            raise Exception(result.get('error', '生成失败'))
+        
+        return {
+            "uid": uid,
+            "status": "completed",
+            "generation_time": result.get("generation_time"),
+            "message": "Gamba 生成完成",
+            "download_url": f"/api/v1/generation/download/{uid}",
+        }
+    except Exception as e:
+        logger.error(f"Gamba generation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+# ==================== Tongyi3D Generation ====================
+
+@router.post("/tongyi3d/upload")
+async def tongyi3d_upload_and_generate(
+    file: UploadFile = File(...),
+):
+    """
+    通义3D 生成 - 阿里云 DashScope 云端生成
+    
+    - 文档: https://help.aliyun.com/zh/model-studio/
+    - 端点: dashscope.aliyuncs.com
+    """
+    if not file.content_type or not file.content_type.startswith('image/'):
+        raise HTTPException(status_code=400, detail="Only image files are allowed")
+    
+    file_ext = file.filename.split('.')[-1] if '.' in file.filename else 'jpg'
+    uid = f"tongyi3d_{uuid.uuid4().hex[:12]}"
+    temp_path = UPLOAD_DIR / f"tongyi3d_{uid}.{file_ext}"
+    
+    try:
+        with open(temp_path, 'wb') as buffer:
+            content = await file.read()
+            buffer.write(content)
+        
+        from app.config import settings as app_settings
+        
+        api_key = app_settings.TONGYI3D_API_KEY or os.getenv('DASHSCOPE_API_KEY', '')
+        if not api_key:
+            raise HTTPException(status_code=503, detail="通义3D API密钥未配置，请在 设置 > API密钥 页面配置 TONGYI3D_API_KEY")
+        
+        service = Tongyi3DCloudService(
+            api_key=api_key,
+            model=app_settings.TONGYI3D_MODEL or "tongyi-3d-v1",
+            endpoint=app_settings.TONGYI3D_ENDPOINT or "dashscope.aliyuncs.com",
+        )
+        
+        result = await service.generate_from_image(str(temp_path))
+        
+        return {
+            "uid": result.get("uid", uid),
+            "status": result.get("status", "submitted"),
+            "generation_time": result.get("generation_time"),
+            "message": result.get("message", "通义3D 任务已提交"),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Tongyi3D generation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)

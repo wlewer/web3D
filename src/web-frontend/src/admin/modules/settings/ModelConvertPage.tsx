@@ -76,8 +76,10 @@ const ModelConvertPage: React.FC = () => {
   const [localScanResults, setLocalScanResults] = useState<any[]>([]);
   const [localScanLoading, setLocalScanLoading] = useState(false);
   const [localSelectedFile, setLocalSelectedFile] = useState<string | null>(null);
+  const [showAllInLibrary, setShowAllInLibrary] = useState(false);
 
   const pollTimers = useRef<Map<string, NodeJS.Timeout>>(new Map());
+  const allModels = useRef<any[]>([]);
 
   // ========== 轮询 ==========
   const startPolling = useCallback((recordId: string, taskId: string) => {
@@ -97,11 +99,14 @@ const ModelConvertPage: React.FC = () => {
         if (data.status === 'completed') {
           clearInterval(timer);
           pollTimers.current.delete(recordId);
+          const resolvedTargetFormat = data.format || data.target_format || data.targetFormat || '';
+          const resolvedOutputPath = data.outputPath || data.output_path || '';
           setRecords(prev => prev.map(r =>
             r.id === recordId ? {
               ...r, status: 'completed', progress: 100,
               message: data.message || '转换完成',
-              outputPath: data.outputPath || '',
+              outputPath: resolvedOutputPath,
+              targetFormat: resolvedTargetFormat || r.targetFormat,
               elapsed: `耗时 ${elapsedStr}`,
             } : r
           ));
@@ -154,17 +159,17 @@ const ModelConvertPage: React.FC = () => {
       try {
         const res = await axiosInstance.get('/settings/model-convert/history', { timeout: 10000 });
         const dbRecords: ConvertRecord[] = (res.data || []).map((r: any) => ({
-          id: r.taskId || r.id,
-          fileName: r.fileName || '',
-          sourceFormat: r.sourceFormat || '',
-          targetFormat: r.targetFormat || '',
-          fileSize: r.fileSize || '',
+          id: r.taskId || r.id || '',
+          fileName: r.fileName || r.file_name || '',
+          sourceFormat: r.sourceFormat || r.source_format || '',
+          targetFormat: r.targetFormat || r.target_format || (r.outputPath?.toLowerCase()?.includes('meta.json') ? 'auto' : ''),
+          fileSize: r.fileSize || r.file_size || '',
           status: r.status === 'completed' ? 'completed' : r.status === 'failed' ? 'failed' : 'completed',
           progress: r.progress || (r.status === 'completed' ? 100 : 0),
           message: r.message || '',
-          outputPath: r.outputPath || '',
-          taskId: r.taskId,
-          createdAt: r.createdAt || '',
+          outputPath: r.outputPath || r.output_path || '',
+          taskId: r.taskId || r.task_id || r.id,
+          createdAt: r.createdAt || r.created_at || '',
         }));
 
         const localRecords: ConvertRecord[] = [];
@@ -224,13 +229,24 @@ const ModelConvertPage: React.FC = () => {
     try {
       const res = await axiosInstance.get('/models', { params: { page: 1, pageSize: 200 } });
       const body = res.data as any;
-      setLibraryModels(body.data || []);
+      allModels.current = body.data || [];
+      // 只显示可转换为流式格式的 GSplat 模型
+      const convertible = allModels.current.filter((m: any) =>
+        GSPLAT_FORMATS.includes((m.format || '').toLowerCase())
+      );
+      setLibraryModels(convertible);
     } catch {
       message.error('加载模型列表失败');
     } finally {
       setLibraryLoading(false);
     }
   }, []);
+
+  // 切换显示全部/仅可转换
+  const filteredLibraryModels = showAllInLibrary
+    ? allModels.current
+    : libraryModels;
+  const canConvert = (format: string) => GSPLAT_FORMATS.includes((format || '').toLowerCase());
 
   // ========== 提交转换 ==========
   const submitConvert = async (file: File, ext: string) => {
@@ -333,17 +349,26 @@ const ModelConvertPage: React.FC = () => {
 
   // ========== 下载 ==========
   const handleDownload = (record: ConvertRecord) => {
+    const isStreaming = record.targetFormat === 'auto' ||
+      record.outputPath?.toLowerCase().endsWith('meta.json');
+    const baseName = record.fileName.replace(/\.[^.]+$/, '');
+    const downloadName = isStreaming ? `${baseName}-streaming.zip` : `${baseName}.${record.targetFormat}`;
+
     if (record.taskId) {
       const a = document.createElement('a');
       a.href = `/api/v1/settings/model-convert/download/${record.taskId}`;
-      a.download = record.fileName.replace(/\.[^.]+$/, '') + '.' + record.targetFormat;
+      a.download = downloadName;
       a.click();
     } else if (record.outputPath) {
-      const match = record.outputPath.match(/models[\\/](converted[\\/].+)$/);
+      const match = record.outputPath.match(/models[\\/](.+)$/);
       if (match) {
         const a = document.createElement('a');
-        a.href = `/static-models/${match[1].replace(/\\/g, '/')}`;
-        a.download = record.fileName.replace(/\.[^.]+$/, '') + '.' + record.targetFormat;
+        if (isStreaming) {
+          a.href = `/api/v1/settings/model-convert/download/${record.id}`;
+        } else {
+          a.href = `/static-models/${match[1].replace(/\\/g, '/')}`;
+        }
+        a.download = downloadName;
         a.click();
       } else {
         message.warning('无法确定文件下载地址');
@@ -357,11 +382,40 @@ const ModelConvertPage: React.FC = () => {
   const handleImportToLibrary = async (record: ConvertRecord) => {
     const filePath = record.outputPath || '';
     if (!filePath) { message.warning('无法获取文件路径'); return; }
+    
+    // ★ 检测流式格式: targetFormat 为 "auto" 或路径指向 meta.json
+    const isStreaming = record.targetFormat === 'auto' ||
+      filePath.toLowerCase().endsWith('meta.json') ||
+      filePath.toLowerCase().includes('converted');
+    
     try {
-      const res = await axiosInstance.post('/models/import', {
-        name: record.fileName, format: record.targetFormat, file_path: filePath,
-      });
-      message.success(res.data?.message || '已导入模型库');
+      const payload: any = {
+        name: record.fileName,
+        format: isStreaming ? 'streaming' : (record.targetFormat === 'auto' ? 'ply' : record.targetFormat),
+        file_path: filePath,
+      };
+      
+      // 流式格式附带额外数据
+      if (isStreaming) {
+        payload.metadata_json = {
+          streaming: true,
+          source: 'local_conversion',
+          task_id: record.taskId || '',
+          original_name: record.fileName,
+        };
+      }
+      
+      const res = await axiosInstance.post('/models/import', payload);
+      const data = res.data;
+      
+      if (data.is_streaming) {
+        message.success(
+          `✅ ${data.name || record.fileName} 已作为流式格式导入模型库，自动通过审核`,
+          5
+        );
+      } else {
+        message.success(data.message || '已导入模型库');
+      }
     } catch (e: any) {
       message.error(e?.response?.data?.detail || '导入失败');
     }
@@ -430,13 +484,12 @@ const ModelConvertPage: React.FC = () => {
   // ========== 预览 ==========
   const buildViewerUrl = (record: ConvertRecord): string => {
     if (!record.outputPath) return '';
-    const outputLower = record.outputPath.toLowerCase();
-    const match = record.outputPath.match(/models[\\/](.+)$/);
-    if (match) {
-      const relativeUrl = '/static-models/' + match[1].replace(/\\/g, '/');
-      return `/app/supersplat-viewer/index.html?content=${encodeURIComponent(relativeUrl)}&webgl=1&ministats=true`;
-    }
-    return `/app/supersplat-viewer/index.html?content=${encodeURIComponent(record.outputPath)}&webgl=1&ministats=true`;
+    const pathMatch = record.outputPath.match(/models[\\/](.+)$/);
+    if (!pathMatch) return '';
+    const relativeUrl = '/static-models/' + pathMatch[1].replace(/\\/g, '/');
+    // 使用 viewer26，确保支持 meta.json v2 流式格式
+    const VIEWER_BASE = import.meta.env.VITE_VIEWER_BASE || '/app/supersplat-viewer26';
+    return `${VIEWER_BASE}/index.html?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
   };
 
   const handlePreview = (record: ConvertRecord) => {
@@ -445,6 +498,7 @@ const ModelConvertPage: React.FC = () => {
     setPreviewRecord(record);
     setPreviewVisible(true);
   };
+
 
   // ========== 上传配置 ==========
   const uploadProps = {
@@ -481,13 +535,15 @@ const ModelConvertPage: React.FC = () => {
         <Space size={4}>
           <Tag color="blue">{r.sourceFormat.toUpperCase()}</Tag>
           <SwapOutlined style={{ fontSize: 11, color: '#999' }} />
-          <Tag color="green">{r.targetFormat === 'auto' ? '流式' : r.targetFormat.toUpperCase()}</Tag>
+          <Tag color={r.targetFormat === 'auto' ? 'volcano' : 'green'}>
+            {r.targetFormat === 'auto' ? '🎬 流式' : r.targetFormat.toUpperCase()}
+          </Tag>
         </Space>
       ),
     },
     { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 75 },
     {
-      title: '进度/状态', key: 'progressCol', width: 130,
+      title: '进度/状态', key: 'progressCol', width: 145,
       render: (_: any, r: ConvertRecord) => (
         r.status === 'converting' ? (
           <Space size={6}>
@@ -499,25 +555,38 @@ const ModelConvertPage: React.FC = () => {
             </div>
           </Space>
         ) : (
-          <Tag color={statusConfig[r.status]?.color}>
-            {statusConfig[r.status]?.icon} {statusConfig[r.status]?.label}
-          </Tag>
+          <Space size={4}>
+            <Tag color={statusConfig[r.status]?.color}>
+              {statusConfig[r.status]?.icon} {statusConfig[r.status]?.label}
+            </Tag>
+            {r.status === 'completed' && r.targetFormat === 'auto' && (
+              <Tag color="volcano" style={{ fontSize: 10, padding: '0 4px' }}>🎬流式</Tag>
+            )}
+          </Space>
         )
       ),
     },
     {
-      title: '路径/消息', key: 'outputPath', width: 230, ellipsis: true,
+      title: '路径/消息', key: 'outputPath', width: 250, ellipsis: true,
       render: (_: any, r: ConvertRecord) => {
         if (r.outputPath && r.status === 'completed') {
           const pathMatch = r.outputPath.match(/models[\\/](.+)$/);
           const displayPath = pathMatch ? pathMatch[1] : r.outputPath.split(/[\\/]/).pop();
           const fullUrl = pathMatch ? `/static-models/${pathMatch[1].replace(/\\/g, '/')}` : '';
+          const isStreamingOutput = r.targetFormat === 'auto' ||
+            r.outputPath.toLowerCase().endsWith('meta.json') ||
+            r.outputPath.toLowerCase().includes('converted');
           return (
-            <Tooltip title={fullUrl || r.outputPath}>
-              <Text copyable={{ text: fullUrl || r.outputPath }} style={{ fontSize: 11, color: '#1677ff' }}>
-                {displayPath}
-              </Text>
-            </Tooltip>
+            <Space size={4}>
+              {isStreamingOutput && (
+                <Tag color="volcano" style={{ fontSize: 10, padding: '0 4px', flexShrink: 0 }}>🎬流式</Tag>
+              )}
+              <Tooltip title={fullUrl || r.outputPath}>
+                <Text copyable={{ text: fullUrl || r.outputPath }} style={{ fontSize: 11, color: '#1677ff' }}>
+                  {displayPath}
+                </Text>
+              </Tooltip>
+            </Space>
           );
         }
         const msg = r.message?.length > 50 ? r.message.slice(0, 50) + '...' : r.message;
@@ -536,8 +605,13 @@ const ModelConvertPage: React.FC = () => {
               <Tooltip title="预览"><Button type="link" size="small" icon={<EyeOutlined />}
                 onClick={() => handlePreview(record)} /></Tooltip>
               {record.outputPath && (
-                <Tooltip title="导入模型库"><Button type="link" size="small" icon={<DatabaseOutlined />}
-                  onClick={() => handleImportToLibrary(record)} /></Tooltip>
+                <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
+                  <Button type="link" size="small"
+                    icon={record.targetFormat === 'auto'
+                      ? <span style={{ fontSize: 12 }}>🎬</span>
+                      : <DatabaseOutlined />}
+                    style={record.targetFormat === 'auto' ? { color: '#fa541c' } : {}}
+                    onClick={() => handleImportToLibrary(record)} /></Tooltip>
               )}
             </>
           )}
@@ -635,29 +709,57 @@ const ModelConvertPage: React.FC = () => {
       </Row>
 
       {/* ========== 模型库选择弹窗 ========== */}
-      <Modal title={<Space><DatabaseOutlined />从模型库选择</Space>}
+      <Modal title={
+        <Space>
+          <DatabaseOutlined />从模型库选择
+          {!showAllInLibrary && (
+            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+              仅显示可转换 {libraryModels.length}/{allModels.current.length}
+            </Tag>
+          )}
+        </Space>
+      }
         open={libraryModalOpen}
-        onCancel={() => { setLibraryModalOpen(false); setSelectedLibraryModels([]); }}
+        onCancel={() => { setLibraryModalOpen(false); setSelectedLibraryModels([]); setShowAllInLibrary(false); }}
         onOk={handleLibraryConvert}
         okText={`转换所选 (${selectedLibraryModels.length})`}
-        width={700} styles={{ body: { padding: '10px' } }}>
+        width={740} styles={{ body: { padding: '10px' } }}>
+        {/* 过滤开关 */}
+        <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Text style={{ fontSize: 12, color: '#888' }}>
+            {showAllInLibrary
+              ? `全部 ${allModels.current.length} 个模型（已灰显不可转换格式）`
+              : `已筛选 ${libraryModels.length} 个可流式转换模型（GSplat 格式）`}
+          </Text>
+          <Button size="small" type={showAllInLibrary ? 'primary' : 'default'}
+            onClick={() => setShowAllInLibrary(!showAllInLibrary)}>
+            {showAllInLibrary ? '仅看可转换' : `显示全部 (${allModels.current.length})`}
+          </Button>
+        </div>
         {libraryLoading ? (
           <div style={{ textAlign: 'center', padding: 30 }}><LoadingOutlined style={{ fontSize: 28 }} /></div>
-        ) : libraryModels.length === 0 ? (
-          <Empty description="模型库暂无数据" />
+        ) : filteredLibraryModels.length === 0 ? (
+          <Empty description={showAllInLibrary ? '模型库暂无数据' : '模型库中没有可转换的 GSplat 格式模型'} />
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, maxHeight: 400, overflow: 'auto' }}>
-            {libraryModels.map((item: any) => {
+            {filteredLibraryModels.map((item: any) => {
               const isSelected = selectedLibraryModels.includes(item.id);
+              const isConvertible = canConvert(item.format);
               return (
                 <div key={item.id}
-                  onClick={() => setSelectedLibraryModels(prev =>
-                    isSelected ? prev.filter(id => id !== item.id) : [...prev, item.id]
-                  )}
+                  onClick={() => {
+                    if (!isConvertible && !showAllInLibrary) return;
+                    setSelectedLibraryModels(prev =>
+                      isSelected ? prev.filter(id => id !== item.id) : [...prev, item.id]
+                    );
+                  }}
                   style={{
                     background: isSelected ? '#e6f4ff' : '#14141c',
-                    border: isSelected ? '2px solid #1677ff' : '1px solid rgba(255,255,255,0.06)',
-                    borderRadius: 6, padding: 6, cursor: 'pointer', position: 'relative',
+                    border: isSelected ? '2px solid #1677ff'
+                      : isConvertible ? '1px solid rgba(255,255,255,0.06)'
+                      : '1px solid rgba(255,100,100,0.15)',
+                    borderRadius: 6, padding: 6, cursor: isConvertible ? 'pointer' : 'not-allowed',
+                    position: 'relative', opacity: isConvertible ? 1 : 0.45,
                   }}>
                   <div style={{
                     width: '100%', aspectRatio: '1', borderRadius: 4, overflow: 'hidden',
@@ -679,14 +781,27 @@ const ModelConvertPage: React.FC = () => {
                       fontSize: 11, fontWeight: 'bold', zIndex: 2,
                     }}>✓</div>
                   )}
+                  {isConvertible && (
+                    <div style={{
+                      position: 'absolute', top: 3, left: 3, zIndex: 2,
+                      background: 'rgba(82,196,26,0.85)', color: '#fff',
+                      fontSize: 10, padding: '0 5px', borderRadius: 3, lineHeight: '16px',
+                    }}>✓可转</div>
+                  )}
                   <div style={{ fontSize: 11, color: '#f0f0f0', fontWeight: 600, marginTop: 4,
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {item.displayName || item.name}
                   </div>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 2 }}>
-                    <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0 }}>
-                      {(item.format || '').toUpperCase()}
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginTop: 2, flexWrap: 'wrap' }}>
+                    <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0 }}
+                      color={isConvertible ? 'green' : 'red'}>
+                      {(item.format || '未知').toUpperCase()}
                     </Tag>
+                    {isConvertible && (
+                      <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0, color: '#1677ff' }}>
+                        →流式
+                      </Tag>
+                    )}
                     <Text style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
                       {item.fileSize ? `${(item.fileSize / 1024 / 1024).toFixed(1)}MB` : '-'}
                     </Text>
@@ -762,7 +877,10 @@ const ModelConvertPage: React.FC = () => {
         {viewerUrl ? (
           <iframe src={viewerUrl}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
-            allow="xr-spatial-tracking; fullscreen" />
+            allow="xr-spatial-tracking; fullscreen"
+            onLoad={() => { message.destroy('preview-loading'); message.success({ content: '预览加载完成', key: 'preview-loaded', duration: 2 }); }}
+            onError={() => { message.destroy('preview-loading'); message.error('预览加载失败'); }}
+          />
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#999' }}>
             无法加载预览

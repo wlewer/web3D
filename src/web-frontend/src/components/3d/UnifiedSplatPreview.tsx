@@ -34,7 +34,7 @@ const getPlyUrl = (plyPath?: string | null, outputDir?: string | null): string =
   if (outputDir) return resolvePlyUrl(outputDir + '/output.ply');
   return '';
 };
-const VIEWER_BASE = '/app/supersplat-viewer/index.html';
+const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 // ====== Props ======
 export interface SplatModelInfo {

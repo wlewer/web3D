@@ -2,7 +2,7 @@
  * 专业版3D大模型页面 - 腾讯官方混元3D云端API
  * 
  * 特点：
- * 1. 直接对接腾讯官方大模型（hy-3d-3.0、hy-3d-3.1、HY-3D-Express）
+ * 1. 直接对接腾讯官方混元3D模型（hy-3d-3.0、hy-3d-3.1、HY-3D-Express）
  * 2. 显示API额度管理（每次消耗的额度）
  * 3. 额度不足时自动锁定按钮
  * 4. 高质量真实3D生成效果
@@ -19,6 +19,8 @@ import {
   ThunderboltOutlined,
   SafetyCertificateOutlined,
   InfoCircleOutlined,
+  QuestionCircleOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, useGLTF } from '@react-three/drei';
@@ -59,8 +61,9 @@ interface ProfessionalModel {
 }
 
 const PROFESSIONAL_MODELS: ProfessionalModel[] = [
+  // 腾讯混元3D 官方模型（仅3个）
   {
-    id: 'hy-3d-3.0',
+    id: 'hunyuan3d-cloud',
     icon: '🎯',
     label: 'hy-3d-3.0 标准版',
     desc: '平衡质量与速度，推荐日常使用',
@@ -70,31 +73,19 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
       { text: '云端', color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
-    costPerUse: 10, // 每次消耗10积分
+    costPerUse: 10,
     estimatedTime: '30-60秒',
     tokenCost: '~50,000 Tokens/次',
     details: {
-      title: '🎯 hy-3d-3.0 标准版',
+      title: '🎯 hy-3d-3.0 标准版 (腾讯混元3D)',
       mainUse: '日常3D生成与快速迭代',
-      scenarios: [
-        '✅ 电商产品展示（鞋服、数码、家居）',
-        '✅ 游戏道具与角色原型',
-        '✅ 室内设计预览与布局',
-        '✅ 教育培训3D素材制作',
-      ],
-      features: [
-        '⚡ 生成速度：30-60秒',
-        '🎨 模型质量：高（95分）',
-        '📐 面数：5000-10000面',
-        '💾 输出格式：GLB/OBJ',
-        '💰 消耗：10积分/次（约50,000 Tokens）',
-        '📊 预计可用：20次',
-      ],
-      recommended: '🌟 最适合日常使用，质量与速度完美平衡',
+      scenarios: ['✅ 电商产品展示', '✅ 游戏道具原型', '✅ 室内设计预览', '✅ 教育3D素材'],
+      features: ['⚡ 速度：30-60秒', '🎨 质量：高(95分)', '💾 格式：GLB/OBJ', '☁️ 云端API无需GPU'],
+      recommended: '🌟 日常使用首选，质量速度完美平衡',
     },
   },
   {
-    id: 'hy-3d-3.1',
+    id: 'hunyuan3d-cloud-pro',
     icon: '✨',
     label: 'hy-3d-3.1 专业版',
     desc: '最高质量，适合精细模型',
@@ -104,69 +95,39 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
       { text: '云端', color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
-    costPerUse: 20, // 每次消耗20积分
+    costPerUse: 20,
     estimatedTime: '60-120秒',
     tokenCost: '~100,000 Tokens/次',
     details: {
-      title: '✨ hy-3d-3.1 专业版',
-      mainUse: '高质量精细化3D模型制作',
-      scenarios: [
-        '✅ 影视级3D角色与场景',
-        '✅ 工业设计（汽车、机械零件）',
-        '✅ 建筑可视化与景观模型',
-        '✅ 高精度3D打印模型',
-        '✅ 文化遗产数字化复原',
-      ],
-      features: [
-        '⚡ 生成速度：60-120秒',
-        '🎨 模型质量：极高（98分）',
-        '📐 面数：10000-20000面',
-        '💾 输出格式：GLB/OBJ/FBX',
-        '🔍 细节保留：最佳',
-        '✨ 纹理质量：4K高清',
-        '💰 消耗：20积分/次（约100,000 Tokens）',
-        '📊 预计可用：10次',
-      ],
-      recommended: '🏆 追求极致质量的首选，适合专业场景',
+      title: '✨ hy-3d-3.1 专业版 (腾讯混元3D)',
+      mainUse: '高质量精细化3D模型',
+      scenarios: ['✅ 影视级角色', '✅ 工业设计', '✅ 建筑可视化', '✅ 3D打印'],
+      features: ['⚡ 速度：60-120秒', '🎨 质量：极高(98分)', '💾 格式：GLB/OBJ/FBX', '✨ 纹理：4K高清'],
+      recommended: '🏆 追求极致质量的首选',
     },
   },
   {
-    id: 'hy-3d-express',
+    id: 'hunyuan3d-cloud-express',
     icon: '⚡',
     label: 'HY-3D-Express 极速版',
-    desc: '🇺🇳 国际站 - 消耗免费资源包200积分',
+    desc: '国际站 - 极速生成',
     version: 'HY-3D-Express',
     badges: [
       { text: '极速', color: 'cyan' },
       { text: '国际站', color: 'purple' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
-    costPerUse: 1, // 国际站免费资源包，计价方式不同
+    costPerUse: 1,
     estimatedTime: '10-20秒',
     tokenCost: '~25,000 Tokens/次',
-    disabled: false, // 已启用，走国际站Endpoint
+    disabled: false,
     disableReason: '',
     details: {
-      title: '⚡ HY-3D-Express 极速版（国际站）',
+      title: '⚡ HY-3D-Express 极速版 (腾讯混元3D国际站)',
       mainUse: '快速原型验证与批量生成',
-      scenarios: [
-        '✅ 产品概念快速验证',
-        '✅ 批量生成3D素材库',
-        '✅ 实时交互应用原型',
-        '✅ AR/VR快速预览',
-        '✅ 社交媒体3D内容创作',
-      ],
-      features: [
-        '⚡ 生成速度：10-20秒（官方标准）',
-        '🎨 模型质量：中（85分）',
-        '📐 面数：3000-5000面',
-        '💾 输出格式：GLB',
-        '💰 消耗：1次（国际站免费资源包）',
-        '🚀 吞吐量：最高',
-        '📊 预计可用：200次（剩余免费资源）',
-        '🌐 接入站点：国际站 ai3d.intl.tencentcloudapi.com',
-      ],
-      recommended: '🇺🇳 国际站免费资源包入口，与国内站标准版/专业版资源独立，互不干扰',
+      scenarios: ['✅ 快速验证', '✅ 批量生成', '✅ AR/VR预览', '✅ 社交媒体'],
+      features: ['⚡ 速度：10-20秒', '🎨 质量：中(85分)', '💾 格式：GLB', '🌐 国际站'],
+      recommended: '🇺🇳 超快速原型验证',
     },
   },
 ];
@@ -291,7 +252,7 @@ const ModelPreview: React.FC<{ url: string }> = ({ url }) => {
 };
 
 export const ProfessionalGenerationPage: React.FC = () => {
-  const [currentModel, setCurrentModel] = useState<string>('hy-3d-3.0');
+  const [currentModel, setCurrentModel] = useState<string>('hunyuan3d-cloud');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewImage, setPreviewImage] = useState<string>('');
   const [showUploadArea, setShowUploadArea] = useState(true); // 控制上传区域显示
@@ -336,9 +297,87 @@ export const ProfessionalGenerationPage: React.FC = () => {
   // 示例图片抽屉
   const [examplesDrawerVisible, setExamplesDrawerVisible] = useState(false);
 
+  // ==================== 模型API配置状态（动态获取） ====================
+  const [modelApiStatus, setModelApiStatus] = useState<Record<string, {
+    configured: boolean;
+    available: boolean;
+    missingKeys: string[];
+    enabled: boolean;
+  }>>({});
+
+  // 帮助指引折叠状态
+  const [helpExpanded, setHelpExpanded] = useState(false);
+
+  // 页面加载时获取模型可用性状态
+  const fetchModelApiStatus = async () => {
+    try {
+      const token = localStorage.getItem('access_token');
+      const response = await fetch(`${getApiBase()}/api/v1/settings/available-models`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const statusMap: Record<string, any> = {};
+        for (const model of data.models || []) {
+          statusMap[model.id] = {
+            configured: model.configured,
+            available: model.available,
+            missingKeys: model.missing_keys || [],
+            enabled: model.enabled,
+            endpoint: model.endpoint,
+            apiCategory: model.api_category,
+          };
+        }
+        setModelApiStatus(statusMap);
+        console.log('[Generation] Model API status loaded:', statusMap);
+      }
+    } catch (e) {
+      console.warn('[Generation] Failed to fetch model API status:', e);
+    }
+  };
+
+  // 检查模型是否可用（已配置API密钥且已启用）
+  const isModelAvailable = (modelId: string): boolean => {
+    const status = modelApiStatus[modelId];
+    if (!status) {
+      // 尝试匹配父模型（如 hunyuan3d-cloud-pro 查找 hunyuan3d-cloud）
+      const parentMatch = Object.keys(modelApiStatus).find(k => modelId.startsWith(k));
+      if (parentMatch) {
+        return modelApiStatus[parentMatch].available;
+      }
+      return true; // 尚未加载状态，默认可用
+    }
+    return status.available;
+  };
+
+  // 获取模型配置状态提示
+  const getModelConfigTip = (modelId: string): string | null => {
+    const status = modelApiStatus[modelId];
+    if (!status) {
+      // 尝试匹配父模型
+      const parentMatch = Object.keys(modelApiStatus).find(k => modelId.startsWith(k));
+      if (parentMatch) {
+        const parentStatus = modelApiStatus[parentMatch];
+        if (!parentStatus.configured && parentStatus.missingKeys.length > 0) {
+          return `需配置: ${parentStatus.missingKeys.join(', ')}`;
+        }
+        if (!parentStatus.enabled) return '已禁用';
+        return null;
+      }
+      return null;
+    }
+    if (!status.configured && status.missingKeys.length > 0) {
+      return `需配置: ${status.missingKeys.join(', ')}`;
+    }
+    if (!status.enabled) return '已禁用';
+    return null;
+  };
+
   useEffect(() => {
     // 页面加载时获取真实使用统计
     fetchUsageStats();
+    // 获取模型API配置状态
+    fetchModelApiStatus();
     
     return () => {
       if (pollTimerRef.current) {
@@ -555,7 +594,11 @@ export const ProfessionalGenerationPage: React.FC = () => {
       
       formData.append('model_version', model.version);
 
-      const response = await fetch(`${getApiBase()}/api/v1/experimental/huggingface/upload`, {
+      // 使用模型特定的端点（动态端点）
+      const endpoint = model.endpoint || '/api/v1/experimental/huggingface/upload';
+      console.log('[Generation] Using endpoint:', endpoint, 'for model:', model.id);
+
+      const response = await fetch(`${getApiBase()}${endpoint}`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
@@ -575,19 +618,33 @@ export const ProfessionalGenerationPage: React.FC = () => {
         return;
       }
 
+      // 处理APIDisabled错误
+      if (response.status === 503) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.detail || '该模型服务暂不可用，请先配置API密钥');
+      }
+
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${await response.text()}`);
       }
 
       const result = await response.json();
-      const taskId = result.task_id;
+      // 支持两种响应格式：task_id（experimental API）和 uid（generation API）
+      const taskId = result.task_id || result.uid;
+      if (!taskId) {
+        throw new Error('服务端未返回任务ID');
+      }
       setSuccess('任务已提交，正在生成3D模型...');
       
-      // 不再前端扣费，额度由腾讯云API直接管理
-      // 刷新使用统计显示
+      // 不再前端扣费，额度由云端API直接管理
       fetchUsageStats();
       
-      pollTaskStatus(taskId);
+      // 根据模型类型选择轮询方式
+      if (result.task_id) {
+        pollTaskStatus(taskId); // experimental API 轮询
+      } else {
+        pollGenerationStatus(taskId); // generation API 轮询
+      }
 
     } catch (err: any) {
       setError('生成失败：' + (err.message || '未知错误'));
@@ -698,6 +755,88 @@ export const ProfessionalGenerationPage: React.FC = () => {
     }, 2000); // 每2秒轮询一次，减少服务器压力
   };
 
+  // ==================== Generation API 轮询（用于 sf3d/triposr/instantmesh/trellis2/gamba/tongyi3d） ====================
+  const pollGenerationStatus = (uid: string) => {
+    setStatusText('正在生成3D模型...');
+    
+    let retryCount = 0;
+    const maxRetries = 180;
+    
+    pollTimerRef.current = setInterval(async () => {
+      try {
+        retryCount++;
+        
+        if (retryCount > maxRetries) {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setError('生成超时，请稍后重试');
+          setLoading(false);
+          return;
+        }
+        
+        const response = await fetch(`${getApiBase()}/api/v1/generation/status/${uid}`, {
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
+          },
+        });
+        
+        if (response.status === 401) {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          message.warning('登录已过期，请重新登录');
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+          setTimeout(() => { window.location.href = '/admin/login'; }, 2000);
+          setLoading(false);
+          return;
+        }
+        
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        
+        const genStatus = await response.json();
+        
+        if (genStatus.progress !== undefined) setProgress(genStatus.progress);
+        if (genStatus.message) setStatusText(genStatus.message);
+        
+        if (genStatus.status === 'completed') {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setProgress(100);
+          setStatusText('生成完成！');
+          
+          const modelUrl = `${getApiBase()}/api/v1/generation/download/${uid}`;
+          setGeneratedUrl(modelUrl);
+          setSuccess('🎉 3D模型生成成功！');
+          setLoading(false);
+        }
+        
+        if (genStatus.status === 'failed') {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setError(`生成失败：${genStatus.message || '未知错误'}`);
+          setLoading(false);
+        }
+      } catch (err: any) {
+        if (retryCount >= maxRetries) {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setError('获取状态失败：' + (err.message || '未知错误'));
+          setLoading(false);
+        }
+      }
+    }, 2000);
+  };
+
   const handleDownload = () => {
     if (generatedUrl) {
       window.open(generatedUrl, '_blank');
@@ -722,32 +861,172 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
   return (
     <div style={styles.mainLayout}>
-      {/* 顶部额度信息栏 */}
+      {/* 顶部额度信息栏 - 增强版：含混元3D官方指引链接 */}
       <div style={styles.quotaBar}>
         <div style={styles.quotaInfo}>
-          <SafetyCertificateOutlined style={{ fontSize: 18, color: '#1890ff', marginRight: 8 }} />
-          <span style={{ fontWeight: 600, marginRight: 16 }}>腾讯混元3D官方API</span>
+          <SafetyCertificateOutlined style={{ fontSize: 20, color: '#1677ff', marginRight: 8 }} />
+          <span style={{ fontWeight: 700, fontSize: 15, marginRight: 20, color: '#1a1a1a' }}>腾讯混元3D 官方API</span>
           
-          <Tag color="blue" icon={<ThunderboltOutlined />}>专业版</Tag>
-          <Tag color="green" icon={<SafetyCertificateOutlined />}>真实效果</Tag>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Tag color="blue" icon={<ThunderboltOutlined />} style={{ fontSize: 12 }}>腾讯云官方</Tag>
+            <Tag color="green" icon={<SafetyCertificateOutlined />} style={{ fontSize: 12 }}>真实效果</Tag>
+            
+            {/* 官方指引链接 */}
+            <div style={{ borderLeft: '1px solid #d9d9d9', paddingLeft: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: '#666', fontWeight: 500 }}>| 指引：</span>
+              <a
+                href="https://cloud.tencent.com/product/hunyuan3d"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
+                title="混元3D产品首页"
+              >
+                产品介绍
+                <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
+              </a>
+              <a
+                href="https://console.cloud.tencent.com/cam/capi"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12, color: '#fa8c16', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
+                title="前往腾讯云控制台获取 SecretId/SecretKey"
+              >
+                获取密钥
+                <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#fa8c16"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
+              </a>
+              <a
+                href="https://cloud.tencent.com/document/product/1804"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
+                title="混元3D API开发文档"
+              >
+                API文档
+                <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
+              </a>
+              <a
+                href="https://cloud.tencent.com/document/product/1804/120757"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
+                title="混元3D快速入门指南"
+              >
+                快速入门
+                <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
+              </a>
+              <a
+                href="/admin/settings/api-keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12, color: '#52c41a', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 600 }}
+                title="在本系统中配置API密钥"
+              >
+                配置密钥
+                <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#52c41a"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
+              </a>
+            </div>
+          </div>
         </div>
         
         <div style={styles.quotaStats}>
-          <div style={styles.quotaItem}>
-            <span style={styles.quotaLabel}>已使用：</span>
-            <span style={{ ...styles.quotaValue, color: '#1890ff', fontWeight: 700 }}>{usedQuota} 次</span>
+          <div style={{ ...styles.quotaItem, background: 'rgba(22, 119, 255, 0.06)', padding: '4px 12px', borderRadius: 6 }}>
+            <span style={{ ...styles.quotaLabel, color: '#1677ff' }}>本月已使用：</span>
+            <span style={{ ...styles.quotaValue, color: '#1677ff' }}>{usedQuota} 次</span>
           </div>
           <div style={styles.quotaItem}>
-            <Tag color="blue" icon={<SafetyCertificateOutlined />}>由腾讯云API直接计费</Tag>
+            <Tag color="blue" icon={<SafetyCertificateOutlined />} style={{ fontSize: 11 }}>由腾讯云API直接计费</Tag>
           </div>
         </div>
       </div>
+
+      {/* 混元3D API配置帮助 - 未配置时只显示图标，点击展开 */}
+      {(() => {
+        const hunyuanStatus = modelApiStatus['hunyuan3d-cloud'];
+        const isHunyuanConfigured = hunyuanStatus && hunyuanStatus.configured;
+        if (isHunyuanConfigured) return null;
+        return (
+          <div style={{ position: 'relative', flexShrink: 0 }}>
+            {!helpExpanded ? (
+              <div
+                onClick={() => setHelpExpanded(true)}
+                style={styles.helpIconFloat}
+                title="腾讯混元3D API 配置指引"
+              >
+                <QuestionCircleOutlined style={{ fontSize: 20, color: '#fff' }} />
+              </div>
+            ) : (
+              <div style={styles.hunyuanGuideBanner}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                  <div style={{
+                    width: 36, height: 36,
+                    borderRadius: '50%',
+                    background: 'linear-gradient(135deg, #fa8c16, #fa541c)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    flexShrink: 0,
+                    marginTop: 2,
+                  }}>
+                    <span style={{ fontSize: 18, color: 'white' }}>🔑</span>
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: '#333' }}>
+                        腾讯混元3D API 还未配置 — 请按以下步骤获取密钥
+                      </div>
+                      <CloseOutlined
+                        style={{ fontSize: 14, color: '#999', cursor: 'pointer', marginLeft: 12 }}
+                        onClick={() => setHelpExpanded(false)}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={styles.guideNumber}>1</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>登录</span>
+                        <a href="https://console.cloud.tencent.com/hunyuan3d" target="_blank" rel="noopener noreferrer"
+                           style={{ fontSize: 12, color: '#1677ff', fontWeight: 600, textDecoration: 'none' }}>
+                          腾讯混元3D控制台 →
+                        </a>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={styles.guideNumber}>2</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>开通混元3D服务，前往</span>
+                        <a href="https://console.cloud.tencent.com/cam/capi" target="_blank" rel="noopener noreferrer"
+                           style={{ fontSize: 12, color: '#fa8c16', fontWeight: 600, textDecoration: 'none' }}>
+                          密钥管理页面 →
+                        </a>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={styles.guideNumber}>3</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>获取 SecretId + SecretKey</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={styles.guideNumber}>4</span>
+                        <a href="/admin/settings/api-keys" target="_blank"
+                           style={{ fontSize: 12, color: '#52c41a', fontWeight: 700, textDecoration: 'none',
+                                    background: 'rgba(82,196,26,0.1)', padding: '3px 10px', borderRadius: 4 }}>
+                          在此配置密钥 →
+                        </a>
+                      </div>
+                    </div>
+                    <div style={{ marginTop: 8, fontSize: 11, color: '#999', lineHeight: 1.6 }}>
+                      💡 提示：腾讯混元3D采用腾讯云计费体系，按调用量计费。
+                      <a href="https://cloud.tencent.com/document/product/1804/120757" target="_blank" rel="noopener noreferrer"
+                         style={{ color: '#1677ff', marginLeft: 8 }}>
+                        查看完整API文档 →
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 顶部模型选择栏 */}
       <div style={styles.topModesBar}>
         <div style={styles.modesRow}>
           {PROFESSIONAL_MODELS.map(model => {
-            const isDisabled = model.disabled === true; // 检查是否停用
+            const isDisabled = model.disabled === true;
             
             return (
               <div
@@ -755,13 +1034,12 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 style={{
                   ...styles.modeChip,
                   ...(currentModel === model.id ? styles.modeChipActive : {}),
-                  ...(isDisabled ? styles.modeChipDisabled : {}), // 停用样式
+                  ...(isDisabled ? styles.modeChipDisabled : {}),
                   cursor: isDisabled ? 'not-allowed' : 'pointer',
-                  opacity: isDisabled ? 0.6 : 1, // 降低透明度表示停用
+                  opacity: isDisabled ? 0.6 : 1,
                 }}
                 onClick={() => !isDisabled && selectModel(model.id)}
               >
-                {/* 停用标识 */}
                 {isDisabled && (
                   <div style={styles.disabledBadge}>
                     即将开放
@@ -828,6 +1106,30 @@ export const ProfessionalGenerationPage: React.FC = () => {
                   </div>
                   <div style={styles.modeChipDesc}>{model.desc}</div>
                   
+                  {/* API配置状态指示器 */}
+                  {(() => {
+                    const configTip = getModelConfigTip(model.id);
+                    const available = isModelAvailable(model.id);
+                    if (!configTip) return null;
+                    return (
+                      <div style={{
+                        marginTop: 4,
+                        padding: '2px 8px',
+                        background: available ? 'rgba(82, 196, 26, 0.08)' : 'rgba(255, 77, 79, 0.08)',
+                        borderRadius: 4,
+                        fontSize: 10,
+                        color: available ? '#52c41a' : '#ff4d4f',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        cursor: 'pointer',
+                      }} onClick={() => window.open('/admin/settings/api-keys', '_blank')}>
+                        <span>{available ? '✅' : '⚠️'}</span>
+                        <span>{configTip}</span>
+                      </div>
+                    );
+                  })()}
+                  
                   <div style={styles.modeChipFooter}>
                     <div style={styles.modeChipBadges}>
                       {model.badges.map((badge, idx) => (
@@ -866,7 +1168,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           {showUploadArea ? (
             <div style={styles.uploadSection}>
               {/* 单图/多图切换按钮（仅专业版3.1显示） */}
-              {currentModel === 'hy-3d-3.1' && (
+              {currentModel === 'hunyuan3d-cloud-pro' && (
                 <div style={{
                   display: 'flex',
                   gap: 6,
@@ -1587,6 +1889,45 @@ const styles: Record<string, React.CSSProperties> & Record<string, any> = {
     fontSize: 16,
     fontWeight: 700,
     color: '#333',
+  },
+
+  // 混元3D API配置指引横幅
+  hunyuanGuideBanner: {
+    background: 'linear-gradient(135deg, rgba(250,140,22,0.08) 0%, rgba(255,255,255,1) 60%)',
+    border: '1px solid rgba(250,140,22,0.25)',
+    borderRadius: 10,
+    padding: '14px 18px',
+    boxShadow: '0 1px 6px rgba(250,140,22,0.08)',
+    flexShrink: 0,
+  },
+  helpIconFloat: {
+    position: 'absolute',
+    right: 12,
+    top: -10,
+    zIndex: 10,
+    width: 36,
+    height: 36,
+    borderRadius: '50%',
+    background: 'linear-gradient(135deg, #fa8c16, #fa541c)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    boxShadow: '0 2px 8px rgba(250,140,22,0.35)',
+    transition: 'transform 0.2s',
+  },
+  guideNumber: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 20,
+    height: 20,
+    borderRadius: '50%',
+    background: 'linear-gradient(135deg, #fa8c16, #fa541c)',
+    color: 'white',
+    fontSize: 11,
+    fontWeight: 700,
+    flexShrink: 0,
   },
   
   topModesBar: {

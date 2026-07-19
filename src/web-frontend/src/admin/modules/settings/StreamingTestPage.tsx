@@ -23,7 +23,7 @@ interface TestModel {
   camera_params?: string;  // 保存的相机参数JSON
 }
 
-const VIEWER_BASE = '/app/supersplat-viewer/index.html';
+const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 const FORMAT_LABELS: Record<string, string> = {
   sog: '🌊 SOG(流式)', 'compressed.ply': '压缩PLY', ply: 'PLY', splat: 'SPLAT',
 };
@@ -170,7 +170,8 @@ const StreamingTestPage: React.FC = () => {
     const params = new URLSearchParams();
     params.set('content', renderUrl);
     // 显式指定 settings（复用后端的全局 settings.json）
-    params.set('settings', '/app/supersplat-viewer/settings.json');
+    params.set('settings', '/app/supersplat-viewer26/settings.json');
+
     // 强制使用 WebGL（WebGPU 在某些浏览器不可用，会导致黑屏）
     params.set('webgl', '1');
     // 加载模型时如果有保存的镜头则恢复

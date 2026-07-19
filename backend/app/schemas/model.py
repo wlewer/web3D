@@ -46,6 +46,7 @@ class ModelFormat(str, Enum):
     SPZ = "spz"
     SOG = "sog"
     COMPRESSED_PLY = "compressed.ply"
+    STREAMING = "streaming"
 
 
 class ModelBase(BaseModel):

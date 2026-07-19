@@ -4,7 +4,7 @@
  * 独立路由页面：/admin/settings/endpoints
  * 
  * 功能：
- * - 管理后端API、WebSocket、MinIO、混元3D、通义3D 端点地址
+ * - 管理后端API、WebSocket、MinIO、混元3D、Node 服务 端点地址
  * - 测试端点连通性
  * - 保存到数据库（重启不丢失）并同步到 localStorage
  * - 多级优先级：localStorage > 数据库 > 环境变量 > 默认值
@@ -18,6 +18,7 @@ import {
   CheckCircleOutlined, CloseCircleOutlined, SyncOutlined, LinkOutlined,
 } from '@ant-design/icons';
 import axios from 'axios';
+import { STORAGE_KEY_API_BASE, setApiBase, setWsUrl } from '../../../utils/apiConfig';
 
 const { Title, Text } = Typography;
 
@@ -50,6 +51,7 @@ const EndpointSettingsPage: React.FC = () => {
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, { status: string; message: string }>>({});
   const [hasEdits, setHasEdits] = useState(false);
+  const _testingLock = React.useRef<Record<string, boolean>>({});
 
   // 加载端点配置
   const loadEndpoints = useCallback(async () => {
@@ -81,8 +83,10 @@ const EndpointSettingsPage: React.FC = () => {
     setHasEdits(true);
   };
 
-  // 测试端点连通性
+  // 测试端点连通性（防抖）
   const handleTest = async (key: string, url: string) => {
+    if (!url || _testingLock.current[key]) return;
+    _testingLock.current[key] = true;
     setTesting((prev) => ({ ...prev, [key]: true }));
     try {
       const token = localStorage.getItem('access_token');
@@ -98,6 +102,7 @@ const EndpointSettingsPage: React.FC = () => {
       }));
     } finally {
       setTesting((prev) => ({ ...prev, [key]: false }));
+      _testingLock.current[key] = false;
     }
   };
 
@@ -115,11 +120,11 @@ const EndpointSettingsPage: React.FC = () => {
         { headers: token ? { Authorization: `Bearer ${token}` } : {} },
       );
 
-      // 同步到 localStorage（前端运行时读取）
+      // 同步到 localStorage（通过统一工具函数）
       const apiBase = editValues['api_base_url'];
       const wsUrl = editValues['ws_url'];
-      if (apiBase) localStorage.setItem('web3d_api_base', apiBase);
-      if (wsUrl) localStorage.setItem('web3d_ws_url', wsUrl);
+      if (apiBase) setApiBase(apiBase);
+      if (wsUrl) setWsUrl(wsUrl);
 
       setHasEdits(false);
       message.success('端点配置已保存，刷新页面后生效');

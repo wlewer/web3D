@@ -15,14 +15,15 @@ API域名: dashscope.aliyuncs.com
 - 按量付费
 """
 import time
+import os
 import asyncio
 import json
+import base64
 import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, Callable
 
 import aiohttp
-import base64
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class Tongyi3DCloudService:
         self.api_key = api_key
         self.model = model or "tongyi-3d-v1"
         self.timeout = timeout
+        self._session: Optional[aiohttp.ClientSession] = None
 
         host = endpoint.strip() or self.DEFAULT_ENDPOINT
         self.base_url = f"https://{host}"
@@ -65,6 +67,18 @@ class Tongyi3DCloudService:
             f"[Tongyi3D Cloud] 初始化成功: "
             f"model={self.model}, endpoint={host}"
         )
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        """获取或创建共享 session（复用连接池）"""
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def close(self):
+        """关闭共享 session"""
+        if self._session and not self._session.closed:
+            await self._session.close()
+            self._session = None
 
     async def generate(
         self,
@@ -186,12 +200,15 @@ class Tongyi3DCloudService:
         model_input: Dict[str, Any] = {}
 
         if image_path:
-            # 图生3D：读取图片并编码为 base64 data URL
+            # 图生3D：检查文件存在并读取编码为 base64 data URL
+            img_path = Path(image_path)
+            if not img_path.exists():
+                raise FileNotFoundError(f"图片文件不存在: {image_path}")
             with open(image_path, 'rb') as f:
                 img_data = base64.b64encode(f.read()).decode('utf-8')
 
             # 检测图片格式
-            ext = Path(image_path).suffix.lower().lstrip('.')
+            ext = img_path.suffix.lower().lstrip('.')
             mime_map = {'jpg': 'jpeg', 'jpeg': 'jpeg', 'png': 'png', 'webp': 'webp'}
             mime = mime_map.get(ext, 'jpeg')
             model_input['image_url'] = f"data:image/{mime};base64,{img_data}"
@@ -212,20 +229,20 @@ class Tongyi3DCloudService:
         }
 
         url = f"{self.base_url}{self.SUBMIT_ENDPOINT}"
+        session = await self._get_session()
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, headers=headers, json=body, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                result = await resp.json()
+        async with session.post(url, headers=headers, json=body, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            result = await resp.json()
 
-                if resp.status != 200:
-                    error_msg = result.get('message', result.get('code', str(resp.status)))
-                    raise Exception(f"DashScope API 错误 [{resp.status}]: {error_msg}")
+            if resp.status != 200:
+                error_msg = result.get('message', result.get('code', str(resp.status)))
+                raise Exception(f"DashScope API 错误 [{resp.status}]: {error_msg}")
 
-                task_id = result.get('output', {}).get('task_id')
-                if not task_id:
-                    raise Exception(f"响应中未找到 task_id: {json.dumps(result)[:500]}")
+            task_id = result.get('output', {}).get('task_id')
+            if not task_id:
+                raise Exception(f"响应中未找到 task_id: {json.dumps(result)[:500]}")
 
-                return str(task_id)
+            return str(task_id)
 
     async def _poll_task(
         self,
@@ -241,6 +258,7 @@ class Tongyi3DCloudService:
         }
 
         url = f"{self.base_url}{self.TASK_ENDPOINT.format(task_id=task_id)}"
+        session = await self._get_session()
 
         for attempt in range(max_retries):
             try:
@@ -249,44 +267,43 @@ class Tongyi3DCloudService:
                     progress = min(80, 15 + int((attempt / max_retries) * 65))
                     progress_callback(progress)
 
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                        result = await resp.json()
+                async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    result = await resp.json()
 
-                        status = result.get('output', {}).get('task_status', 'UNKNOWN')
-                        logger.info(
-                            f"[Tongyi3D Cloud] 任务状态: {status} "
-                            f"(attempt {attempt + 1}/{max_retries})"
-                        )
+                    status = result.get('output', {}).get('task_status', 'UNKNOWN')
+                    logger.info(
+                        f"[Tongyi3D Cloud] 任务状态: {status} "
+                        f"(attempt {attempt + 1}/{max_retries})"
+                    )
 
-                        if status == 'SUCCEEDED':
-                            # 提取结果 URL
-                            results = result.get('output', {}).get('results', [])
-                            output_url = None
-                            for r in results:
-                                url_val = r.get('url', '')
-                                if url_val:
-                                    output_url = url_val
-                                    break
+                    if status == 'SUCCEEDED':
+                        # 提取结果 URL
+                        results = result.get('output', {}).get('results', [])
+                        output_url = None
+                        for r in results:
+                            url_val = r.get('url', '')
+                            if url_val:
+                                output_url = url_val
+                                break
 
-                            return {
-                                'task_id': task_id,
-                                'output_url': output_url,
-                                'raw_response': result,
-                            }
+                        return {
+                            'task_id': task_id,
+                            'output_url': output_url,
+                            'raw_response': result,
+                        }
 
-                        elif status == 'FAILED':
-                            error_code = result.get('output', {}).get('code', 'UNKNOWN')
-                            error_msg = result.get('output', {}).get('message', '未知错误')
-                            raise Exception(f"任务失败 [{error_code}]: {error_msg}")
+                    elif status == 'FAILED':
+                        error_code = result.get('output', {}).get('code', 'UNKNOWN')
+                        error_msg = result.get('output', {}).get('message', '未知错误')
+                        raise Exception(f"任务失败 [{error_code}]: {error_msg}")
 
-                        elif status == 'PENDING':
-                            # 继续等待
-                            await asyncio.sleep(poll_interval)
+                    elif status == 'PENDING':
+                        # 继续等待
+                        await asyncio.sleep(poll_interval)
 
-                        else:
-                            # 'RUNNING' 或其他
-                            await asyncio.sleep(poll_interval)
+                    else:
+                        # 'RUNNING' 或其他
+                        await asyncio.sleep(poll_interval)
 
             except Exception as e:
                 if "任务失败" in str(e):
@@ -301,15 +318,14 @@ class Tongyi3DCloudService:
         logger.info(f"[Tongyi3D Cloud] 下载结果: {download_url}")
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(download_url, timeout=aiohttp.ClientTimeout(total=self.timeout)) as resp:
-                    if resp.status != 200:
-                        logger.error(f"[Tongyi3D Cloud] 下载失败: HTTP {resp.status}")
-                        return None
-
-                    data = await resp.read()
-                    logger.info(f"[Tongyi3D Cloud] 下载完成: {len(data)} bytes")
-                    return data
+            session = await self._get_session()
+            async with session.get(download_url, timeout=aiohttp.ClientTimeout(total=self.timeout)) as resp:
+                if resp.status != 200:
+                    logger.error(f"[Tongyi3D Cloud] 下载失败: HTTP {resp.status}")
+                    return None
+                data = await resp.read()
+                logger.info(f"[Tongyi3D Cloud] 下载完成: {len(data)} bytes")
+                return data
         except Exception as e:
             logger.error(f"[Tongyi3D Cloud] 下载异常: {e}")
             return None
@@ -343,7 +359,6 @@ def get_tongyi3d_cloud(
     """
     global _tongyi3d_cloud_service
 
-    import os
     from app.config import settings
 
     if api_key is None:

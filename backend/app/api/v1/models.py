@@ -922,6 +922,9 @@ async def import_model_by_path(
     """
     通过文件路径直接导入模型到模型库（用于模型格式转换后的导入）
     请求体: { name, format, file_path, file_size?, category? }
+    
+    支持流式格式 (meta.json + webp): format="auto"/"streaming" 时自动识别，
+    计算目录总大小，设置 stream_url 和元数据标记。
     """
     body = await request.json()
     name = body.get("name", "未命名模型")
@@ -938,8 +941,18 @@ async def import_model_by_path(
     if not model_file.exists():
         raise HTTPException(status_code=404, detail=f"模型文件不存在: {file_path_val}")
 
-    if not file_size:
-        file_size = model_file.stat().st_size
+    # ★ 检测流式格式: format 为 "auto"/"streaming" 或文件是 meta.json
+    is_streaming = (
+        fmt in ("auto", "streaming") or
+        model_file.name.lower() == "meta.json" or
+        model_file.suffix.lower() == '.json'
+    )
+
+    # 确定最终的 format 字段值 (数据库 ENUM 现在支持 'streaming')
+    if is_streaming:
+        db_format = "streaming"
+    else:
+        db_format = fmt
 
     # 将本地绝对路径转为 /static-models/ URL
     models_root = Path(__file__).resolve().parent.parent.parent.parent.parent / "models"
@@ -949,15 +962,63 @@ async def import_model_by_path(
     except ValueError:
         model_url = file_path_val
 
+    # ★ 流式格式: 计算目录总大小, 设置 stream_url
+    stream_url = None
+    metadata_extra = {}
+    if is_streaming:
+        task_dir = model_file.parent  # meta.json 所在目录
+        stream_url = model_url  # meta.json URL 就是 stream_url
+        
+        # 计算目录总大小（meta.json + 所有 webp 纹理）
+        if not file_size:
+            total_size = 0
+            for f in task_dir.iterdir():
+                if f.is_file() and f.suffix.lower() in ('.json', '.webp'):
+                    total_size += f.stat().st_size
+            file_size = total_size if total_size > 0 else model_file.stat().st_size
+        
+        # 收集纹理文件列表
+        textures = sorted([
+            f.name for f in task_dir.iterdir()
+            if f.is_file() and f.suffix.lower() == '.webp'
+        ])
+
+        metadata_extra = {
+            "streaming": True,
+            "textures": textures,
+            "texture_count": len(textures),
+            "source": "local_conversion",
+        }
+        
+        logger.info(
+            f"Importing streaming model: dir={task_dir}, "
+            f"size={file_size}B, textures={len(textures)}, "
+            f"stream_url={stream_url}"
+        )
+
+    if not file_size:
+        file_size = model_file.stat().st_size
+
+    # ★ 流式模型自动通过审核（已是转换验证过的本地生成文件）
+    auto_status = "approved" if is_streaming else "pending"
+
+    # 合并元数据
+    existing_meta = body.get("metadata_json", {}) or {}
+    if isinstance(existing_meta, dict):
+        existing_meta.update(metadata_extra)
+    final_meta = existing_meta if existing_meta else metadata_extra
+
     new_model = Model3D(
         id=str(uuid.uuid4()),
         name=name,
-        description=f"从格式转换导入: {fmt}",
+        description=f"从格式转换导入: 流式格式 (本地生成)" if is_streaming else f"从格式转换导入: {fmt}",
         category=category if category != "other" else "other",
-        status="pending",
+        status=auto_status,
         model_url=model_url,
-        format=fmt,
+        format=db_format,
         file_size=file_size,
+        stream_url=stream_url,
+        metadata_json=final_meta if final_meta else None,
         created_by=current_user.id,
     )
 
@@ -965,17 +1026,24 @@ async def import_model_by_path(
     await db.commit()
     await db.refresh(new_model)
 
-    logger.info(f"Model imported from conversion: {name} ({fmt}, {file_size} bytes) by {current_user.username}")
+    status_msg = "已自动通过审核" if is_streaming else "等待审核"
+    logger.info(
+        f"Model imported from conversion: {name} ({db_format}, {file_size} bytes) "
+        f"by {current_user.username}, streaming={is_streaming}, status={auto_status}"
+    )
 
     return {
         "success": True,
         "id": new_model.id,
         "name": new_model.name,
-        "format": new_model.format,
+        "format": db_format,
         "model_url": model_url,
+        "stream_url": stream_url,
         "file_size": file_size,
-        "status": new_model.status,
-        "message": f"模型 {name} 已导入到模型库，等待审核",
+        "status": auto_status,
+        "is_streaming": is_streaming,
+        "metadata": final_meta,
+        "message": f"模型 {name} 已导入模型库，{status_msg}",
     }
 
 

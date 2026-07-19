@@ -17,6 +17,10 @@ from loguru import logger
 
 router = APIRouter()
 
+# 当前有效的 API 密钥配置集合（用于过滤和清理废弃配置）
+VALID_API_KEY_SET = {(d["category"], d["config_key"]) for d in API_KEY_DEFINITIONS}
+VALID_API_CATEGORIES = {d["category"] for d in API_KEY_DEFINITIONS}
+
 RENDER_DEFAULTS_KEY = "render_defaults"
 CAROUSEL_CONFIG_KEY = "carousel_config"
 GALLERY_LAYOUT_KEY = "layout_presets"
@@ -258,8 +262,8 @@ async def get_api_keys(
                     label=defn["label"],
                     description=defn["description"],
                     sort_order=defn["sort_order"],
-                    # 从环境变量读取当前值作为初始值
-                    value=getattr(app_settings, defn["config_key"], "") or "",
+                    # 从环境变量读取当前值作为初始值，处理布尔类型
+                    value=str(getattr(app_settings, defn["config_key"], "") or ""),
                 )
                 db.add(new_config)
 
@@ -267,7 +271,20 @@ async def get_api_keys(
         if db.new:
             await db.flush()
 
-        # 2. 查询所有配置，按 category 和 sort_order 排序
+        # 2. 清理数据库中已废弃、不在当前定义列表中的配置项
+        valid_keys = {(d["category"], d["config_key"]) for d in API_KEY_DEFINITIONS}
+        result = await db.execute(select(ApiKeyConfig))
+        all_configs = result.scalars().all()
+        removed = 0
+        for cfg in all_configs:
+            if (cfg.category, cfg.config_key) not in valid_keys:
+                await db.delete(cfg)
+                removed += 1
+        if removed:
+            await db.flush()
+            logger.info(f"已清理 {removed} 个废弃 API 配置项")
+
+        # 3. 查询有效配置，按 category 和 sort_order 排序
         result = await db.execute(
             select(ApiKeyConfig).order_by(
                 ApiKeyConfig.category, ApiKeyConfig.sort_order
@@ -277,6 +294,10 @@ async def get_api_keys(
 
         items = []
         for cfg in configs:
+            # 仅保留当前定义列表中的配置项，防止旧数据回显
+            if (cfg.category, cfg.config_key) not in valid_keys:
+                continue
+
             # 判断值来源
             if cfg.value:
                 source = "db"
@@ -301,10 +322,12 @@ async def get_api_keys(
         categories: Dict[str, Dict[str, Any]] = {}
         category_labels = {
             "hunyuan3d": "腾讯混元3D",
-            "tongyi3d": "阿里通义3D",
             "minio": "MinIO 对象存储",
             "oauth": "OAuth2 登录",
             "smtp": "邮件服务",
+        }
+        category_model_hint = {
+            "hunyuan3d": "对应模型：Hunyuan3D-Standard / Hunyuan3D-Pro / Hunyuan3D-Express",
         }
 
         for item in items:
@@ -312,6 +335,7 @@ async def get_api_keys(
             if cat not in categories:
                 categories[cat] = {
                     "label": category_labels.get(cat, cat),
+                    "model_hint": category_model_hint.get(cat, ""),
                     "items": [],
                 }
             categories[cat]["items"].append(item)
@@ -416,7 +440,7 @@ async def sync_api_key_definitions(
                 new_config = ApiKeyConfig(
                     category=defn["category"],
                     config_key=defn["config_key"],
-                    value=getattr(app_settings, defn["config_key"], "") or "",
+                    value=str(getattr(app_settings, defn["config_key"], "") or ""),
                     label=defn["label"],
                     description=defn["description"],
                     sort_order=defn["sort_order"],
@@ -541,9 +565,9 @@ SERVICE_ENDPOINTS_KEY = "service_endpoints"
 SERVICE_ENDPOINTS_DEFAULTS = {
     "api_base_url": "",
     "ws_url": "",
-    "minio_endpoint": "localhost:9000",
+    "minio_endpoint": "http://localhost:9000",
     "hunyuan3d_endpoint": "",
-    "tongyi3d_endpoint": "",
+    "node_service_endpoint": "http://localhost:3001",
 }
 
 SERVICE_ENDPOINTS_LABELS = {
@@ -551,15 +575,15 @@ SERVICE_ENDPOINTS_LABELS = {
     "ws_url": "WebSocket地址",
     "minio_endpoint": "MinIO对象存储端点",
     "hunyuan3d_endpoint": "腾讯混元3D端点",
-    "tongyi3d_endpoint": "阿里通义3D端点",
+    "node_service_endpoint": "Node.js 转换服务",
 }
 
 SERVICE_ENDPOINTS_PLACEHOLDERS = {
     "api_base_url": "例如: https://api.your-domain.com",
     "ws_url": "例如: wss://api.your-domain.com/ws",
-    "minio_endpoint": "例如: minio.your-domain.com:9000",
-    "hunyuan3d_endpoint": "例如: hunyuan3d.tencentcloudapi.com",
-    "tongyi3d_endpoint": "例如: cn-hangzhou",
+    "minio_endpoint": "例如: http://minio.your-domain.com:9000",
+    "hunyuan3d_endpoint": "例如: https://hunyuan3d.tencentcloudapi.com",
+    "node_service_endpoint": "例如: http://localhost:3001",
 }
 
 
@@ -604,9 +628,9 @@ async def get_service_endpoints(
         env_mapping = {
             "api_base_url": "",
             "ws_url": "",
-            "minio_endpoint": getattr(app_settings, 'MINIO_ENDPOINT', 'localhost:9000'),
-            "hunyuan3d_endpoint": "",
-            "tongyi3d_endpoint": getattr(app_settings, 'TONGYI3D_ENDPOINT', ''),
+            "minio_endpoint": getattr(app_settings, 'MINIO_ENDPOINT', 'http://localhost:9000'),
+            "hunyuan3d_endpoint": getattr(app_settings, 'HUNYUAN3D_ENDPOINT', ''),
+            "node_service_endpoint": getattr(app_settings, 'NODE_SERVICE_URL', 'http://localhost:3001'),
         }
 
         items = []
@@ -695,22 +719,43 @@ async def test_service_endpoint(
 ):
     """
     测试端点连通性（管理员）
-    发送 HEAD 请求到目标 URL
+    
+    不同类型端点使用不同的测试策略：
+    - api_base_url / node_service_endpoint: GET /health
+    - minio_endpoint: GET /minio/health/cluster  
+    - hunyuan3d_endpoint / tongyi3d_endpoint: GET 根路径
+    - ws_url: 转 HTTP 后 GET /health
     """
     try:
         import httpx
 
         test_url = body.url.strip()
+        
+        # 自动补全协议前缀
         if not test_url.startswith(("http://", "https://", "ws://", "wss://")):
             return {"key": body.key, "status": "error", "message": "URL 格式无效，必须以 http:// 或 https:// 开头"}
 
-        # WebSocket 端点用健康检查 HTTP URL
-        if test_url.startswith(("ws://", "wss://")):
-            http_url = test_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/ws")
-            test_url = f"{http_url}/health"
+        # 根据端点类型决定测试路径和方式
+        key = body.key
 
+        # WebSocket 端点 → 转为 HTTP 健康检查
+        if test_url.startswith(("ws://", "wss://")):
+            test_url = test_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/ws")
+            test_url = f"{test_url}/health"
+
+        # MinIO → 访问集群健康检查端点
+        elif key == "minio_endpoint":
+            test_url = test_url.rstrip("/") + "/minio/health/cluster"
+
+        # Node.js 服务 / 后端API → 通用健康检查
+        elif key in ("api_base_url", "node_service_endpoint"):
+            test_url = test_url.rstrip("/") + "/health"
+
+        # 云服务API → 直接测连通性 (GET)
+        # (混元3D / 通义3D 没有标准 health 端点，测根路径即可)
+        
         async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.head(test_url, follow_redirects=True)
+            resp = await client.get(test_url, follow_redirects=True)
             return {
                 "key": body.key,
                 "status": "success" if resp.status_code < 500 else "error",
@@ -718,9 +763,131 @@ async def test_service_endpoint(
                 "message": f"HTTP {resp.status_code}",
             }
     except httpx.ConnectError:
-        return {"key": body.key, "status": "error", "message": "连接失败：无法访问目标地址"}
+        return {"key": body.key, "status": "error", "message": "连接失败：无法访问目标地址（请确认服务已启动）"}
     except httpx.TimeoutException:
-        return {"key": body.key, "status": "error", "message": "连接超时"}
+        return {"key": body.key, "status": "error", "message": "连接超时（服务可能负载过高）"}
     except Exception as e:
         logger.error(f"Endpoint test failed for {body.key}: {str(e)}")
         return {"key": body.key, "status": "error", "message": f"测试失败: {str(e)}"}
+
+
+# ==================== 可用生成模型接口 ====================
+
+# 生成模型定义：所有可用的生成服务及对应的 API 密钥配置
+GENERATION_MODEL_DEFINITIONS = [
+    {
+        "id": "hunyuan3d-cloud",
+        "name": "hy-3d-3.0 标准版",
+        "description": "腾讯混元3D hy-3d-3.0 标准版，平衡质量与速度，推荐日常使用",
+        "category": "image-to-3d",
+        "input_type": "image",
+        "output_type": "glb",
+        "api_category": "hunyuan3d",
+        "required_keys": ["HUNYUAN3D_SECRET_ID", "HUNYUAN3D_SECRET_KEY"],
+        "endpoint": "/api/v1/generation/hunyuan3d/upload",
+        "icon": "hunyuan3d",
+        "tags": ["云端API", "高质量", "腾讯"],
+        "priority": 1,
+    },
+    {
+        "id": "hunyuan3d-cloud-pro",
+        "name": "hy-3d-3.1 专业版",
+        "description": "腾讯混元3D hy-3d-3.1 专业版，最高质量，适合精细模型",
+        "category": "image-to-3d",
+        "input_type": "image",
+        "output_type": "glb",
+        "api_category": "hunyuan3d",
+        "required_keys": ["HUNYUAN3D_SECRET_ID", "HUNYUAN3D_SECRET_KEY"],
+        "endpoint": "/api/v1/generation/hunyuan3d/upload",
+        "icon": "hunyuan3d",
+        "tags": ["云端API", "专业版", "腾讯"],
+        "priority": 2,
+    },
+    {
+        "id": "hunyuan3d-cloud-express",
+        "name": "HY-3D-Express 极速版",
+        "description": "腾讯混元3D国际站极速版，10-20秒快速生成",
+        "category": "image-to-3d",
+        "input_type": "image",
+        "output_type": "glb",
+        "api_category": "hunyuan3d",
+        "required_keys": ["HUNYUAN3D_SECRET_ID", "HUNYUAN3D_SECRET_KEY"],
+        "endpoint": "/api/v1/generation/hunyuan3d/upload",
+        "icon": "hunyuan3d",
+        "tags": ["云端API", "极速", "腾讯"],
+        "priority": 3,
+    },
+]
+
+
+@router.get("/available-models")
+async def get_available_models(
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    获取所有可用的生成模型及其配置状态
+
+    无需管理员权限，生成页面需要查询模型可用性
+
+    Returns:
+        models: 模型列表，每个包含配置状态
+        - id: 模型ID
+        - name: 显示名称
+        - description: 描述
+        - configured: 是否已配置密钥（true=可用，false=需配置）
+        - missing_keys: 缺少的配置项列表
+        - available: 是否真正可用（configured + enabled）
+    """
+    try:
+        from app.config import settings as app_settings
+
+        # 查询所有 API 密钥配置
+        result = await db.execute(
+            select(ApiKeyConfig).where(ApiKeyConfig.is_active == True)
+        )
+        configs = result.scalars().all()
+        config_map = {cfg.config_key: cfg.value for cfg in configs}
+
+        models = []
+        for model_def in GENERATION_MODEL_DEFINITIONS:
+            missing_keys = []
+            configured = True
+
+            for key in model_def["required_keys"]:
+                # 优先从数据库读取，再从环境变量读取
+                db_val = config_map.get(key, "")
+                env_raw = getattr(app_settings, key, "")
+                env_val = str(env_raw) if env_raw else ""
+                if not db_val and not env_val:
+                    missing_keys.append(key)
+                    configured = False
+
+            # 检查启用状态：数据库 > 环境变量 > 默认启用
+            enabled_key = f"{model_def['api_category'].upper()}_ENABLED"
+            enabled = True  # 默认启用（如果相关服务没有启用开关）
+            if enabled_key in config_map:
+                enabled = config_map.get(enabled_key, "").lower() == "true"
+            else:
+                env_enabled = getattr(app_settings, enabled_key, None)
+                if env_enabled is not None:
+                    enabled = bool(env_enabled)
+
+            models.append({
+                **model_def,
+                "configured": configured,
+                "available": configured and enabled,
+                "missing_keys": missing_keys,
+                "enabled": enabled,
+            })
+
+        return {
+            "models": models,
+            "total": len(models),
+            "available_count": sum(1 for m in models if m["available"]),
+        }
+    except Exception as e:
+        logger.error(f"Failed to get available models: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get available models: {str(e)}"
+        )

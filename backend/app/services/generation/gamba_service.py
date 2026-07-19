@@ -18,6 +18,7 @@ Gamba 是 Skywork AI (DAMO Academy) 开源的超快 3DGS 生成模型：
 3. 本地 GPU 部署
 """
 import time
+import os
 import asyncio
 import json
 import logging
@@ -322,10 +323,12 @@ def get_gamba_service(
     hf_token: str = None,
     docker_url: str = "",
 ) -> GambaService:
-    """获取 Gamba 服务实例"""
+    """获取 Gamba 服务实例（单例模式）"""
     global _gamba_service
 
-    import os
+    if _gamba_service is not None:
+        return _gamba_service
+
     if hf_token is None:
         hf_token = os.getenv('HF_TOKEN', '') or os.getenv('HUGGING_FACE_HUB_TOKEN', '')
 

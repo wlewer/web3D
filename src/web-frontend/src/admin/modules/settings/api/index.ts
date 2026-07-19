@@ -29,6 +29,8 @@ export interface ApiKeyItem {
   value: string;
   label: string;
   description: string;
+  placeholder?: string;
+  isSecret?: boolean;
   sortOrder: number;
   isActive: boolean;
   source: 'db' | 'env' | 'none';
@@ -37,6 +39,7 @@ export interface ApiKeyItem {
 
 export interface ApiKeyCategory {
   label: string;
+  modelHint?: string;
   items: ApiKeyItem[];
 }
 
@@ -53,6 +56,26 @@ export interface ApiKeyUpdateItem {
 /**
  * 系统设置 API
  */
+export interface EndpointItem {
+  key: string;
+  value: string;
+  label: string;
+  placeholder: string;
+  description?: string;
+  source: 'db' | 'env' | 'default';
+  sortOrder?: number;
+}
+
+export interface EndpointUpdatePayload {
+  key: string;
+  value: string;
+}
+
+export interface EndpointsResponse {
+  items: EndpointItem[];
+  updatedAt: string | null;
+}
+
 export const settingsApi = {
   /**
    * 获取所有 API 密钥配置
@@ -77,6 +100,23 @@ export const settingsApi = {
   syncApiKeyDefinitions: () => {
     return axiosInstance.post<{ message: string; added: number; updated: number }>(
       '/settings/api-keys/sync',
+    );
+  },
+
+  /**
+   * 获取所有服务端点配置
+   */
+  getEndpoints: () => {
+    return axiosInstance.get<EndpointsResponse>('/settings/service-endpoints');
+  },
+
+  /**
+   * 批量更新服务端点配置
+   */
+  batchUpdateEndpoints: (items: EndpointUpdatePayload[]) => {
+    return axiosInstance.put<{ message: string; items: EndpointItem[] }>(
+      '/settings/service-endpoints',
+      { items },
     );
   },
 };

@@ -30,5 +30,6 @@
       "@/admin/modules/*": ["./src/admin/modules/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/**/oldfile", "src/**/oldFile", "src/**/*.old.tsx", "src/**/*.old.ts"]
 }

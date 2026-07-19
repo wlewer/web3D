@@ -9,6 +9,7 @@ import shutil
 import uuid
 import time
 import re
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
@@ -591,7 +592,34 @@ async def _run_background_auto_convert(
         # 收集生成的 .webp 文件
         webp_files = list(temp_dir.glob("*.webp"))
 
-        if has_meta and webp_files:
+        # 验证 meta.json 内容完整性
+        meta_valid = False
+        meta_error = ""
+        if has_meta:
+            try:
+                meta_data = json.loads(meta_path.read_text(encoding='utf-8'))
+                meta_count = meta_data.get('count', 0)
+                if meta_count <= 0:
+                    meta_error = "meta.json count <= 0"
+                else:
+                    # 检查所有 files 字段引用的文件是否存在
+                    missing = []
+                    for key in ['means', 'quats', 'scales', 'sh0', 'shN', 'opacity']:
+                        item = meta_data.get(key, {})
+                        if isinstance(item, dict) and 'files' in item:
+                            for f in item['files']:
+                                if not (temp_dir / f).exists():
+                                    missing.append(f)
+                    if missing:
+                        meta_error = f"meta.json 引用缺失文件: {missing[:5]}"
+                    else:
+                        meta_valid = True
+            except json.JSONDecodeError as e:
+                meta_error = f"meta.json JSON 解析失败: {e}"
+            except Exception as e:
+                meta_error = f"meta.json 验证异常: {e}"
+
+        if has_meta and webp_files and meta_valid:
             total_size = sum(f.stat().st_size for f in webp_files) / (1024 * 1024)
             # ★ ★ ★ 先标记成功再执行 DB 操作，防止 DB 异常覆盖成功状态 ★ ★ ★
             # 先写 status.json 为 completed（记录转换成功的物理证据）
@@ -648,6 +676,8 @@ async def _run_background_auto_convert(
             reason = "未知错误"
             if not has_meta:
                 reason = "未生成 meta.json"
+            elif not meta_valid:
+                reason = meta_error or "meta.json 验证失败"
             elif not webp_files:
                 reason = "未生成 .webp 纹理"
             _write_status(task_id, "failed", 0, f"自动转换失败：{reason}")
@@ -946,8 +976,11 @@ async def get_convert_status(task_id: str, request: Request):
                     "progress": 100,
                     "message": f"自动转换完成: meta.json + {len(webp_files)} 个纹理 ({size_mb:.1f}MB)",
                     "output_path": str(meta_path),
-                    "file_size": round(size_mb, 2),
+                    "outputPath": str(meta_path),
+                    "target_format": "streaming",
+                    "targetFormat": "streaming",
                     "format": "streaming",
+                    "file_size": round(size_mb, 2),
                 }
             # 回退：检查 output.* 文件
             output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
@@ -968,10 +1001,30 @@ async def get_convert_status(task_id: str, request: Request):
 
 @router.get("/model-convert/download/{task_id}", summary="下载转换后的模型文件")
 async def download_converted(task_id: str):
-    """下载指定转换任务的输出文件"""
+    """下载指定转换任务的输出文件
+
+    - 流式格式(meta.json+webp): 打包为 zip 返回
+    - 单一文件格式: 直接返回该文件
+    """
     task_dir = OUTPUT_DIR / task_id
     if not task_dir.exists():
         raise HTTPException(status_code=404, detail="任务不存在")
+
+    # 优先检测流式输出目录
+    meta_file = task_dir / "meta.json"
+    if meta_file.exists():
+        # 打包 meta.json + webp 纹理
+        zip_path = task_dir / f"{task_id}-streaming.zip"
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+            for f in task_dir.iterdir():
+                if f.is_file() and f.suffix in {'.json', '.webp'}:
+                    zf.write(f, arcname=f.name)
+        return FileResponse(
+            path=str(zip_path),
+            filename=f"{task_id}-streaming.zip",
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{task_id}-streaming.zip"'}
+        )
 
     output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
     if not output_files:
@@ -1019,32 +1072,64 @@ async def get_convert_history(
             tid = task_dir.name
             if tid in seen_task_ids:
                 continue
+            # ★ 优先检测流式格式 (meta.json)
+            meta_path = task_dir / "meta.json"
+            if meta_path.exists():
+                webp_files = list(task_dir.glob("*.webp"))
+                total_size = meta_path.stat().st_size + sum(f.stat().st_size for f in webp_files)
+                items.append({
+                    "id": tid,
+                    "file_name": "流式格式 (meta.json + webp)",
+                    "source_format": "ply",
+                    "target_format": "streaming",
+                    "targetFormat": "streaming",
+                    "sourceFormat": "ply",
+                    "fileName": "流式格式 (meta.json + webp)",
+                    "file_size": f"{total_size / (1024 * 1024):.1f}MB",
+                    "fileSize": f"{total_size / (1024 * 1024):.1f}MB",
+                    "status": "completed",
+                    "progress": 100,
+                    "message": f"流式格式: meta.json + {len(webp_files)} 个纹理",
+                    "output_path": str(meta_path),
+                    "outputPath": str(meta_path),
+                    "quality": "standard",
+                    "task_id": tid,
+                    "taskId": tid,
+                    "created_at": "",
+                    "createdAt": "",
+                    "updated_at": "",
+                    "updatedAt": "",
+                })
+                seen_task_ids.add(tid)
+                continue
             output_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("output")]
             if not output_files:
                 continue
             of = output_files[0]
-            # 构造文件名
-            src_fmt = ""
-            src_files = [f for f in task_dir.iterdir() if f.is_file() and f.name.startswith("input")]
-            if src_files:
-                sf = Path(src_files[0].name)
-                src_fmt = sf.suffix.lstrip(".")
             tgt_fmt = ''.join(Path(of.name).suffixes).lstrip(".")
             size_mb = of.stat().st_size / (1024 * 1024)
             items.append({
                 "id": tid,
                 "file_name": f"output.{tgt_fmt}",
-                "source_format": src_fmt,
+                "source_format": "",
                 "target_format": tgt_fmt,
+                "targetFormat": tgt_fmt,
+                "sourceFormat": "",
+                "fileName": f"output.{tgt_fmt}",
                 "file_size": f"{size_mb:.1f}MB",
+                "fileSize": f"{size_mb:.1f}MB",
                 "status": "completed",
                 "progress": 100,
                 "message": f"转换成功 ({size_mb:.1f}MB)",
                 "output_path": str(of),
+                "outputPath": str(of),
                 "quality": "standard",
                 "task_id": tid,
+                "taskId": tid,
                 "created_at": "",
+                "createdAt": "",
                 "updated_at": "",
+                "updatedAt": "",
             })
 
     items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
