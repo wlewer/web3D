@@ -26,19 +26,44 @@ Web3D 是一个全栈 3D 模型生成与管理平台，集成多种 AI 3D 生成
 | 功能 | 说明 |
 |:---|:---|
 | **SPZ 渐进式渲染** | 支持 3D Gaussian Splatting SPZ 格式，边下载边渲染，首帧极速呈现 |
-| **多格式兼容** | 支持 glTF/GLB / SPZ / STL 等多种 3D 格式 |
+| **自适应相机** | 根据模型包围盒自动选择最佳视角，扁平/盘状模型自动俯视，避免倒立 |
+| **多格式兼容** | 支持 glTF/GLB / SPZ / PLY / STL / OBJ / FBX 等多种 3D 格式 |
 | **智能居中引擎** | 自动计算模型包围盒，自适应相机距离，无需手动调参 |
 | **5 种环绕模式** | 自动环绕、手动拖拽、缩放、平移、预设视角切换 |
 | **产品标签系统** | 3D 场景内标签标注，后台可配置标签数量与内容 |
 
 ### 🤖 AI 3D 生成引擎
-| 引擎 | 模式 | 状态 |
-|:---|:---|:---|
-| **腾讯混元 3D** | 云端 API（标准版/专业版/极速版） | ✅ 生产可用 |
-| **TripoSR** | CPU 程序化生成 / GPU 推理 | ⚠️ CPU 降级可用 |
-| **ImageToSTL** | CPU 图片浮雕生成 | ✅ 可用 |
-| **SF3D** | GPU 模式（Mock 就绪） | 🚧 待部署 |
-| **InstantMesh** | GPU 模式（Mock 就绪） | 🚧 待部署 |
+| 引擎 | 模式 | 状态 | 说明 |
+|:---|:---|:---|:---|
+| **腾讯混元 3D** | 云端 API（标准版/专业版/极速版） | ✅ 生产可用 | 国产高精度 3D 生成 |
+| **TRELLIS.2** | 云端 GPU 推理 | ✅ 生产可用 | Microsoft 结构化 3D 生成 |
+| **Gamba** | 云端 GPU 推理 | ✅ 生产可用 | 单图 → 3DGS 高质量重建 |
+| **阿里通义 3D** | 云端 API | ✅ 生产可用 | Alibaba 3D 生成，多版本支持 |
+| **TripoSR** | CPU 程序化生成 / GPU 推理 | ⚠️ CPU 降级可用 | Stability AI 快速 3D 重建 |
+| **ImageToSTL** | CPU 图片浮雕生成 | ✅ 可用 | 图片 → 3D 浮雕 STL |
+| **SF3D** | GPU 模式（Mock 就绪） | 🚧 待部署 | 高保真单图 3D 重建 |
+| **InstantMesh** | GPU 模式（Mock 就绪） | 🚧 待部署 | 多视图稀疏重建 |
+
+### 🔄 模型格式转换
+| 功能 | 说明 |
+|:---|:---|
+| **多格式互转** | GLB / GLTF / FBX / OBJ / PLY / STL / SPZ / SOG 等格式双向转换 |
+| **流式格式导出** | 将模型转换为 **meta.json + .webp** 流式格式，支持渐进式加载 |
+| **3DGS 压缩** | SPZ / SOG（Arcana 3D 压缩格式）、compressed.ply 高斯泼溅压缩 |
+| **自动化流水线** | 一键批量转换：源格式检测 → 中间处理 → 流式导出 → 导入模型库 |
+| **LOD 构建** | 自动构建多级细节模型（Level of Detail） |
+| **模型分析** | 自动分析顶点数、面数、文件大小等指标 |
+| **锚点排序** | 按着色贡献度排序高斯溅射点，优化渲染性能 |
+| **查看器设置生成** | 自动生成最优预览器配置，确保展示效果 |
+
+### 🌊 流式格式（Streaming Format）
+| 特性 | 说明 |
+|:---|:---|
+| **渐进式加载** | 模型先低分辨率呈现，随数据下载逐级清晰，首帧极速展示 |
+| **文件结构** | `meta.json`（元数据 + 纹理清单）+ 多张 `.webp` 渐进纹理 |
+| **🎬 专属标识** | 管理后台全链路 `🎬 流式` 标签，显著区分本地生成流式模型 |
+| **自动入库** | 流式格式生成后一键导入模型库，自动批准，无需人工审核 |
+| **PlayCanvas 渲染** | 基于 SuperSplat 引擎的流式查看器，支持完整 3D 交互 |
 
 ### 🏗️ 官网模板引擎
 | 功能 | 说明 |
@@ -53,12 +78,14 @@ Web3D 是一个全栈 3D 模型生成与管理平台，集成多种 AI 3D 生成
 | 模块 | 功能 |
 |:---|:---|
 | **仪表盘** | 系统状态概览，统计数据 |
-| **模型管理** | 模型列表、上传、编辑、删除、状态控制 |
+| **模型管理** | 模型列表、上传、编辑、删除、审核、预览 |
+| **AI 专业生成** | 多引擎切换、参数调节、生成历史、双厂商配置体系（腾讯混元 / 阿里通义） |
+| **模型格式转换** | 多格式互转、流式格式导出、3DGS 压缩、LOD 构建、批量自动化 |
 | **模板管理** | 模板 CRUD、插槽管理、发布/归档 |
 | **导航菜单** | 菜单树编辑、模板绑定、排序、可见性控制 |
 | **用户管理** | 用户列表、角色分配、状态管理 |
-| **AI 生成** | 多引擎生成、任务队列、历史记录 |
-| **系统设置** | 运行模式切换、额度配置、API 密钥管理 |
+| **系统设置** | 运行模式切换、Generator 服务端点配置、API 密钥管理、生成额度控制 |
+| **流式测试** | 流式格式播放测试、渐进式加载验证 |
 
 ### 🌐 前台页面
 | 页面 | 说明 |
@@ -117,20 +144,30 @@ web3D/
 │   │   ├── api/v1/                   # API 路由
 │   │   │   ├── auth.py               # 认证接口
 │   │   │   ├── users.py              # 用户管理
-│   │   │   ├── models.py             # 3D 模型 CRUD
+│   │   │   ├── models.py             # 3D 模型 CRUD + 导入
+│   │   │   ├── model_convert.py      # 模型格式转换 + 流式导出
 │   │   │   ├── website.py            # 官网模板系统
-│   │   │   ├── generation.py         # AI 3D 生成
+│   │   │   ├── generation.py         # AI 3D 生成（多引擎）
 │   │   │   ├── templates.py          # 渲染模板
 │   │   │   ├── experimental.py       # 实验性功能
-│   │   │   ├── settings.py           # 系统设置
+│   │   │   ├── settings.py           # 系统设置 + 端点配置
 │   │   │   └── quota.py              # 额度管理
 │   │   ├── models/                   # SQLAlchemy 模型
+│   │   │   ├── model.py              # Model3D（含流式格式字段）
+│   │   │   ├── convert_task.py       # 转换任务模型
+│   │   │   └── template.py           # 模板模型
 │   │   ├── schemas/                  # Pydantic 数据模式
 │   │   ├── services/                 # 业务逻辑层
-│   │   │   └── generation/           # AI 生成服务
+│   │   │   ├── generation/           # AI 生成服务
+│   │   │   │   ├── hunyuan3d_service.py     # 腾讯混元 3D
+│   │   │   │   ├── trellis2_service.py      # TRELLIS.2
+│   │   │   │   ├── gamba_service.py         # Gamba
+│   │   │   │   ├── tongyi3d_cloud_service.py # 阿里通义 3D
+│   │   │   │   └── triposr_service.py       # TripoSR
+│   │   │   └── model_convert/        # 格式转换服务
 │   │   ├── core/                     # 核心工具
 │   │   │   └── security.py           # JWT + 密码
-│   │   ├── config.py                 # 配置管理
+│   │   ├── config.py                 # 双厂商配置管理
 │   │   ├── database.py               # 数据库连接
 │   │   ├── dependencies.py           # 依赖注入
 │   │   └── main.py                   # 应用入口
@@ -140,13 +177,25 @@ web3D/
 │   ├── .env                          # 环境配置
 │   └── requirements.txt              # Python 依赖
 │
+├── backend-node/                     # Node.js 辅助后端
+│   └── src/services/
+│       └── splat-service.js          # 3DGS SPZ/SOG 格式处理
+│
 ├── src/
+│   ├── supersplat/                   # SuperSplat 编辑器 (submodule)
+│   ├── supersplat-viewer/            # SuperSplat 查看器 (submodule)
 │   └── web-frontend/                 # React 前端
 │       ├── src/
 │       │   ├── admin/                # 后台管理系统
 │       │   │   ├── modules/
 │       │   │   │   ├── dashboard/    # 仪表盘
-│       │   │   │   ├── model/        # 模型管理
+│       │   │   │   ├── model/        # 模型管理（含预览弹窗）
+│       │   │   │   ├── professional/ # AI 专业生成页面
+│       │   │   │   ├── settings/     # 系统设置
+│       │   │   │   │   ├── SettingsPage           # 运行模式配置
+│       │   │   │   │   ├── EndpointSettingsPage   # 生成端点配置
+│       │   │   │   │   ├── ModelConvertPage       # 模型格式转换
+│       │   │   │   │   └── StreamingTestPage      # 流式格式测试
 │       │   │   │   ├── template/     # 模板管理
 │       │   │   │   ├── user/         # 用户管理
 │       │   │   │   ├── auth/         # 登录
@@ -159,6 +208,11 @@ web3D/
 │       │   │   ├── TemplateRenderer  # 模板渲染器
 │       │   │   ├── TemplateProvider  # 模板上下文
 │       │   │   └── builtin/          # 内置组件
+│       │   ├── components/3d/        # 3D 组件
+│       │   │   ├── UniversalGaussianCardV2  # 高斯泼溅卡片（自适应相机）
+│       │   │   ├── UnifiedSplatPreview       # 统一 3DGS 预览
+│       │   │   ├── ModelLoader              # 模型加载器
+│       │   │   └── Base3DViewer            # 基础 3D 查看器
 │       │   ├── pages/                # 前台页面
 │       │   │   ├── Home/             # 首页
 │       │   │   ├── Gallery/          # 模型画廊
@@ -169,16 +223,19 @@ web3D/
 │       │   │   ├── BookGallery/      # 图书画廊
 │       │   │   ├── Editor/           # 3D 编辑器
 │       │   │   └── SuperSplat/       # SuperSplat
-│       │   ├── components/3d/        # 3D 组件
 │       │   ├── types/               # TypeScript 类型
 │       │   ├── i18n/                 # 国际化
-│       │   └── stores/               # 状态管理
+│       │   ├── stores/               # 状态管理
+│       │   └── utils/                # 工具函数（API配置等）
 │       ├── vite.config.ts
 │       ├── tsconfig.json
 │       └── package.json
 │
-├── docs/                            # 项目文档
-└── .vscode/                         # VS Code 配置
+├── miniprogram/                      # 微信小程序
+├── scripts/                          # 脚本工具
+├── previews/                         # 预览缩略图
+├── docs/                             # 项目文档
+└── artifacts/                        # 构建产物
 ```
 
 ---
@@ -278,14 +335,36 @@ HUNYUAN3D_MODE=cloud
 
 ## 🎯 API 概览
 
+### 模型管理
 | 端点 | 说明 | 认证 |
 |:---|:---|:---:|
-| `GET /health` | 健康检查 | 否 |
-| `POST /api/v1/auth/login` | 用户登录 | 否 |
-| `POST /api/v1/auth/register` | 用户注册 | 否 |
 | `GET /api/v1/models` | 模型列表（分页） | 可选 |
 | `POST /api/v1/models` | 创建模型 | 需要 |
-| `POST /api/v1/generate` | AI 3D 生成 | 需要 |
+| `PUT /api/v1/models/{id}` | 更新模型 | 需要 |
+| `DELETE /api/v1/models/{id}` | 删除模型 | 需要 |
+| `POST /api/v1/models/import` | 导入模型到模型库（支持流式格式） | 需要 |
+
+### AI 3D 生成
+| 端点 | 说明 | 认证 |
+|:---|:---|:---:|
+| `POST /api/v1/generate` | AI 3D 生成（多引擎） | 需要 |
+| `GET /api/v1/generate/tasks` | 生成任务列表 | 需要 |
+| `GET /api/v1/generate/history` | 生成历史记录 | 需要 |
+
+### 模型格式转换
+| 端点 | 说明 | 认证 |
+|:---|:---|:---:|
+| `POST /api/v1/model-convert/start` | 启动格式转换任务 | 需要 |
+| `GET /api/v1/model-convert/status/{task_id}` | 查询转换状态 | 需要 |
+| `GET /api/v1/model-convert/history` | 转换历史记录 | 需要 |
+| `POST /api/v1/model-convert/streaming` | 导出流式格式 | 需要 |
+| `POST /api/v1/model-convert/compress` | 3DGS 压缩 | 需要 |
+| `POST /api/v1/model-convert/build-lod` | 构建 LOD | 需要 |
+| `GET /api/v1/model-convert/formats` | 支持格式列表 | 否 |
+
+### 模板 & 导航
+| 端点 | 说明 | 认证 |
+|:---|:---|:---:|
 | `GET /api/v1/nav-menus/flat` | 导航菜单平铺列表 | 否 |
 | `GET /api/v1/nav-menus` | 导航菜单树形结构 | 可选 |
 | `GET /api/v1/website-templates` | 模板列表 | 可选 |
@@ -297,8 +376,23 @@ HUNYUAN3D_MODE=cloud
 | `GET /api/v1/website-templates/{id}/slots` | 模板插槽列表 | 否 |
 | `POST /api/v1/website-templates/{id}/slots` | 添加插槽 | 需要 |
 | `GET /api/v1/components` | 注册组件列表 | 否 |
+
+### 用户 & 认证
+| 端点 | 说明 | 认证 |
+|:---|:---|:---:|
+| `POST /api/v1/auth/login` | 用户登录 | 否 |
+| `POST /api/v1/auth/register` | 用户注册 | 否 |
 | `GET /api/v1/users` | 用户列表 | 需要 |
+| `GET /api/v1/users/me` | 当前用户信息 | 需要 |
+
+### 系统 & 设置
+| 端点 | 说明 | 认证 |
+|:---|:---|:---:|
+| `GET /health` | 健康检查 | 否 |
 | `GET /api/v1/settings` | 系统设置 | 需要 |
+| `PUT /api/v1/settings/endpoint` | 配置生成端点 | 需要 |
+| `PUT /api/v1/settings/mode` | 切换运行模式 | 需要 |
+| `GET /api/v1/quota` | 查询生成额度 | 需要 |
 
 ---
 
@@ -339,11 +433,25 @@ MIT License
 
 ## 🚀 近期更新
 
+### 2026-07-19 — 流式格式 + 自适应相机 + 文档完善
+- **新增**：模型格式转换全功能 — 多格式互转、流式格式导出（meta.json + .webp）、3DGS 压缩、LOD 构建、批量自动化
+- **新增**：流式格式全链路支持 — 后端自动检测、`🎬 流式` 专属视觉标识、一键导入模型库、自动批准
+- **新增**：SPZ/Splat 预览自适应相机 — 根据模型包围盒自动选择最佳视角，盘状模型自动俯视，彻底解决倒立/侧躺问题
+- **优化**：数据库 schema 扩展，新增 `stream_url`、`metadata_json` 等流式格式字段
+- **完善**：README.md 全面更新，补充 8 大功能模块、完整 API 分类文档、细化项目结构
+- **变更文件**：`models.py`、`model_convert.py`、`ModelConvertPage.tsx`、`UniversalGaussianCardV2.tsx` 等 28 个文件
+
+### 2026-07-18 — 双引擎生成体系 + 动态配置
+- **新增**：TRELLIS.2（Microsoft 结构化 3D 生成）和 Gamba（单图 → 3DGS 重建）云端推理后端
+- **新增**：阿里通义 3D 云端 API 集成，双厂商（腾讯混元 / 阿里通义）生成配置体系
+- **新增**：Aholo Viewer 完整集成，支持多视角 3DGS 浏览
+- **新增**：动态 IP / 多后端配置体系，支持环境变量和 UI 界面双重配置
+- **优化**：WebGPU 自动检测与引擎智能切换，Aholo 专用模式 20%（WebGPU 可用）/ PlayCanvas 降级 80%
+
 ### 2026-07-03 — 海报截图保存修复 (v5)
 - **修复**：viewer 端截图保存为 1x1 灰图的问题 — PlayCanvas `preserveDrawingBuffer` 导致的空白 canvas 已通过 `frameend` 同步截图 + `isSolidColorDataURL` 启发式检测彻底解决
 - **新增**：纯色图自动重试机制（8次/1s），canvas 尺寸校验，详细 console.log 调试日志
 - **新增**：`fix_orphan_thumbnails.py` 清理脚本，修复 13 条黑图/灰图死链记录
-- **文件**：`index.js?v=5`、`ShowcasePage.tsx`、`fix_orphan_thumbnails.py`
 
 ### 2026-06-02 — 分页缓存修复
 - **修复**：彻底移除 `loadedCache`，切换分页时卡片全新挂载无缓存污染
@@ -351,4 +459,4 @@ MIT License
 
 ---
 
-*最后更新：2026-07-03*
+*最后更新：2026-07-19*

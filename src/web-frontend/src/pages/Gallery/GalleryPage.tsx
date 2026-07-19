@@ -36,7 +36,7 @@ const CATEGORY_ICONS: Record<string, string> = {
 // ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
 const FRAME_DELAYS = [300, 800, 2000, 4000];
 
-const VIEWER_BASE = '/app/supersplat-viewer/index.html';
+const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 function GalleryStreamCard({ streamUrl, name }: { streamUrl: string; name: string }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);

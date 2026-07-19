@@ -76,5 +76,25 @@ export async function convert(inputPath, outputPath, options = {}) {
   if (outLower.endsWith('.sog') || outLower.endsWith('.sog.zip')) return plyToSog(inputPath, outputPath, options);
   if (outLower.endsWith('.glb')) return plyToGlb(inputPath, outputPath, options);
   if (outLower.endsWith('lod-meta.json')) return buildLod(inputPath, dirname(outputPath), options.levels);
+  if (outLower.endsWith('meta.json') || outLower.endsWith('.json')) return plyToMetaJson(inputPath, outputPath, options);
   throw new Error('Unsupported output format: ' + outputPath);
+}
+
+// PLY/SPZ -> meta.json + .webp streaming format
+export async function plyToMetaJson(inputPath, outputPath, options = {}) {
+  const absIn = resolvePath(inputPath);
+  const absOut = resolvePath(outputPath);
+  const absDir = dirname(absOut);
+  const inputFormat = extname(absIn).toLowerCase().slice(1);
+  const dt = await readFile({
+    filename: absIn, inputFormat,
+    options: {},
+    fileSystem: new NodeFileSystem(dirname(absIn))
+  });
+  if (!existsSync(absDir)) mkdirSync(absDir, { recursive: true });
+  await writeFile({
+    filename: absOut, outputFormat: 'meta', dataTable: dt[0],
+    options: { iters: options.iters || 1 }, fileSystem: new NodeFileSystem(absDir)
+  });
+  return { output: absOut, format: 'meta-json', splats: dt[0].numRows };
 }

@@ -16,7 +16,7 @@ import { Modal, Tag, Button, message, Tooltip } from 'antd';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 
-const VIEWER_BASE = '/app/supersplat-viewer/index.html';
+const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
 // 将后端文件路径转换为浏览器可访问的URL
 const resolveModelUrl = (url?: string): string => {

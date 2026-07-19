@@ -18,6 +18,7 @@ TRELLIS.2 是 Microsoft Research 开源的高质量 3D 生成模型：
 参考: https://github.com/microsoft/TRELLIS.2
 """
 import time
+import os
 import asyncio
 import json
 import logging
@@ -315,11 +316,13 @@ def get_trellis2_service(
     deploy_mode: str = "huggingface",
     docker_url: str = "http://localhost:7860",
 ) -> Trellis2Service:
-    """获取 TRELLIS.2 服务实例"""
+    """获取 TRELLIS.2 服务实例（单例模式）"""
     global _trellis2_service
 
+    if _trellis2_service is not None:
+        return _trellis2_service
+
     if hf_token is None:
-        import os
         from app.config import settings
         hf_token = os.getenv('HF_TOKEN', '') or os.getenv('HUGGING_FACE_HUB_TOKEN', '')
 

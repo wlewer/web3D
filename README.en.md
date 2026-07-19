@@ -12,19 +12,44 @@ Web3D is a full-stack 3D model generation and management platform that integrate
 | Feature | Description |
 |:---|:---|
 | **SPZ Progressive Rendering** | Supports 3D Gaussian Splatting SPZ format with progressive loading — renders while downloading for instant first-frame display |
-| **Multi-format Support** | Compatible with glTF/GLB / SPZ / STL and other 3D formats |
+| **Adaptive Camera** | Auto-selects optimal viewing angle based on model bounding box — flat/disc-shaped models automatically viewed from above, eliminating upside-down/sideways display |
+| **Multi-format Support** | Compatible with glTF/GLB / SPZ / PLY / STL / OBJ / FBX and other 3D formats |
 | **Smart Centering Engine** | Automatically calculates model bounding boxes and adapts camera distance — no manual tuning required |
 | **5 Orbit Modes** | Auto-rotation, manual drag, zoom, pan, and preset camera angles |
 | **Product Label System** | 3D scene annotation with configurable label count and content via admin panel |
 
 ### 🤖 AI 3D Generation Engines
-| Engine | Mode | Status |
-|:---|:---|:---|
-| **Tencent Hunyuan 3D** | Cloud API (Standard/Pro/Express) | ✅ Production Ready |
-| **TripoSR** | CPU Procedural Generation / GPU Inference | ⚠️ CPU Fallback |
-| **ImageToSTL** | CPU Image Relief Generation | ✅ Ready |
-| **SF3D** | GPU Mode (Mock Ready) | 🚧 Pending Deployment |
-| **InstantMesh** | GPU Mode (Mock Ready) | 🚧 Pending Deployment |
+| Engine | Mode | Status | Description |
+|:---|:---|:---|:---|
+| **Tencent Hunyuan 3D** | Cloud API (Standard/Pro/Express) | ✅ Production Ready | Chinese high-precision 3D generation |
+| **TRELLIS.2** | Cloud GPU Inference | ✅ Production Ready | Microsoft structured 3D generation |
+| **Gamba** | Cloud GPU Inference | ✅ Production Ready | Single image → 3DGS high-quality reconstruction |
+| **Alibaba Tongyi3D** | Cloud API | ✅ Production Ready | Alibaba 3D generation, multi-version support |
+| **TripoSR** | CPU Procedural / GPU Inference | ⚠️ CPU Fallback | Stability AI fast 3D reconstruction |
+| **ImageToSTL** | CPU Image Relief Generation | ✅ Ready | Image → 3D relief STL |
+| **SF3D** | GPU Mode (Mock Ready) | 🚧 Pending | High-fidelity single-image 3D reconstruction |
+| **InstantMesh** | GPU Mode (Mock Ready) | 🚧 Pending | Multi-view sparse reconstruction |
+
+### 🔄 Model Format Conversion
+| Feature | Description |
+|:---|:---|
+| **Multi-format Conversion** | Bidirectional conversion between GLB / GLTF / FBX / OBJ / PLY / STL / SPZ / SOG and more |
+| **Streaming Export** | Convert models to **meta.json + .webp** streaming format with progressive loading |
+| **3DGS Compression** | SPZ / SOG (Arcana 3D compressed format), compressed.ply Gaussian splat compression |
+| **Automated Pipeline** | One-click batch conversion: source detection → intermediate processing → streaming export → model library import |
+| **LOD Construction** | Automatic multi-level Level of Detail generation |
+| **Model Analysis** | Auto-analyze vertex count, face count, file size and other metrics |
+| **Anchor Sorting** | Sort Gaussian splats by contribution for optimized rendering |
+| **Viewer Config Generation** | Auto-generate optimal viewer settings for best display quality |
+
+### 🌊 Streaming Format
+| Feature | Description |
+|:---|:---|
+| **Progressive Loading** | Model first renders at low resolution, progressively sharpens as data loads — instant first-frame display |
+| **File Structure** | `meta.json` (metadata + texture manifest) + multiple `.webp` progressive textures |
+| **🎬 Visual Identifier** | Full-chain `🎬 Streaming` badges in admin panel to visually distinguish locally-generated streaming models |
+| **Auto-import** | One-click import to model library after streaming generation, auto-approved without manual review |
+| **PlayCanvas Rendering** | SuperSplat engine-based streaming viewer with full 3D interaction support |
 
 ### 🏗️ Website Template Engine
 | Feature | Description |
@@ -39,12 +64,14 @@ Web3D is a full-stack 3D model generation and management platform that integrate
 | Module | Features |
 |:---|:---|
 | **Dashboard** | System status overview, statistics |
-| **Model Management** | Model list, upload, edit, delete, status control |
+| **Model Management** | Model list, upload, edit, delete, approve, preview |
+| **AI Professional Generation** | Multi-engine switching, parameter tuning, generation history, dual-vendor config (Tencent Hunyuan / Alibaba Tongyi) |
+| **Model Format Conversion** | Multi-format conversion, streaming export, 3DGS compression, LOD build, batch automation |
 | **Template Management** | Template CRUD, slot management, publish/archive |
 | **Navigation Menu** | Menu tree editing, template binding, sorting, visibility control |
 | **User Management** | User list, role assignment, status management |
-| **AI Generation** | Multi-engine generation, task queue, history |
-| **System Settings** | Runtime mode switching, quota configuration, API key management |
+| **System Settings** | Runtime mode switching, Generator endpoint configuration, API key management, quota control |
+| **Streaming Test** | Streaming format playback testing, progressive loading verification |
 
 ### 🌐 Public Pages
 | Page | Description |
@@ -262,14 +289,36 @@ HUNYUAN3D_MODE=cloud
 
 ## 🎯 API Overview
 
+### Model Management
 | Endpoint | Description | Auth |
 |:---|:---|:---:|
-| `GET /health` | Health check | No |
-| `POST /api/v1/auth/login` | User login | No |
-| `POST /api/v1/auth/register` | User registration | No |
 | `GET /api/v1/models` | Model list (paginated) | Optional |
 | `POST /api/v1/models` | Create model | Required |
-| `POST /api/v1/generate` | AI 3D generation | Required |
+| `PUT /api/v1/models/{id}` | Update model | Required |
+| `DELETE /api/v1/models/{id}` | Delete model | Required |
+| `POST /api/v1/models/import` | Import model to library (supports streaming format) | Required |
+
+### AI 3D Generation
+| Endpoint | Description | Auth |
+|:---|:---|:---:|
+| `POST /api/v1/generate` | AI 3D generation (multi-engine) | Required |
+| `GET /api/v1/generate/tasks` | Generation task list | Required |
+| `GET /api/v1/generate/history` | Generation history | Required |
+
+### Model Format Conversion
+| Endpoint | Description | Auth |
+|:---|:---|:---:|
+| `POST /api/v1/model-convert/start` | Start format conversion task | Required |
+| `GET /api/v1/model-convert/status/{task_id}` | Query conversion status | Required |
+| `GET /api/v1/model-convert/history` | Conversion history | Required |
+| `POST /api/v1/model-convert/streaming` | Export streaming format | Required |
+| `POST /api/v1/model-convert/compress` | 3DGS compression | Required |
+| `POST /api/v1/model-convert/build-lod` | Build LOD | Required |
+| `GET /api/v1/model-convert/formats` | Supported format list | No |
+
+### Templates & Navigation
+| Endpoint | Description | Auth |
+|:---|:---|:---:|
 | `GET /api/v1/nav-menus/flat` | Flat nav menu list | No |
 | `GET /api/v1/nav-menus` | Tree nav menu structure | Optional |
 | `GET /api/v1/website-templates` | Template list | Optional |
@@ -281,8 +330,23 @@ HUNYUAN3D_MODE=cloud
 | `GET /api/v1/website-templates/{id}/slots` | Template slot list | No |
 | `POST /api/v1/website-templates/{id}/slots` | Add slot | Required |
 | `GET /api/v1/components` | Registered component list | No |
+
+### Users & Auth
+| Endpoint | Description | Auth |
+|:---|:---|:---:|
+| `POST /api/v1/auth/login` | User login | No |
+| `POST /api/v1/auth/register` | User registration | No |
 | `GET /api/v1/users` | User list | Required |
+| `GET /api/v1/users/me` | Current user info | Required |
+
+### System & Settings
+| Endpoint | Description | Auth |
+|:---|:---|:---:|
+| `GET /health` | Health check | No |
 | `GET /api/v1/settings` | System settings | Required |
+| `PUT /api/v1/settings/endpoint` | Configure generation endpoint | Required |
+| `PUT /api/v1/settings/mode` | Switch runtime mode | Required |
+| `GET /api/v1/quota` | Query generation quota | Required |
 
 ---
 
@@ -323,11 +387,25 @@ MIT License
 
 ## 🚀 Recent Updates
 
+### 2026-07-19 — Streaming Format + Adaptive Camera + Docs Refinement
+- **New**: Full model format conversion — multi-format interconversion, streaming export (meta.json + .webp), 3DGS compression, LOD build, batch automation
+- **New**: Full-chain streaming format support — auto-detection, `🎬 Streaming` visual identifier, one-click model library import, auto-approval
+- **New**: SPZ/Splat preview adaptive camera — auto-selects best viewing angle based on model bounding box, eliminates upside-down/sideways display for flat/disc-shaped models
+- **Optimized**: Database schema extended with `stream_url`, `metadata_json` streaming fields
+- **Docs**: README.md fully updated with 8 feature modules, categorized API docs, detailed project structure
+- **Files**: `models.py`, `model_convert.py`, `ModelConvertPage.tsx`, `UniversalGaussianCardV2.tsx` and 24 more files
+
+### 2026-07-18 — Dual Engine Generation + Dynamic Config
+- **New**: TRELLIS.2 (Microsoft structured 3D generation) and Gamba (single image → 3DGS reconstruction) cloud inference backends
+- **New**: Alibaba Tongyi3D cloud API integration, dual-vendor (Tencent Hunyuan / Alibaba Tongyi) generation configuration system
+- **New**: Aholo Viewer full integration with multi-view 3DGS browsing
+- **New**: Dynamic IP / multi-backend configuration, supports env vars and UI dual config
+- **Optimized**: WebGPU auto-detection and smart engine switching, Aholo exclusive mode 20% / PlayCanvas fallback 80%
+
 ### 2026-07-03 — Thumbnail Capture Save Fix (v5)
 - **Fix**: Viewer captures saved as 1x1 gray image — PlayCanvas `preserveDrawingBuffer` caused blank canvas, now solved with `frameend` sync capture + `isSolidColorDataURL` heuristic detection
 - **New**: Solid-color auto retry (8×1s), canvas size validation, detailed console.log debugging
 - **New**: `fix_orphan_thumbnails.py` cleanup script for 13 broken thumbnail records
-- **Files**: `index.js?v=5`, `ShowcasePage.tsx`, `fix_orphan_thumbnails.py`
 
 ### 2026-06-02 — Pagination Cache Fix
 - **Fix**: Removed `loadedCache`, fresh card mount on pagination switch
@@ -335,4 +413,4 @@ MIT License
 
 ---
 
-*Last updated: 2026-07-03*
+*Last updated: 2026-07-19*

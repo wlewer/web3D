@@ -13,6 +13,7 @@ import uuid
 from app.config import settings
 from app.database import engine, Base
 from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
+from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
 from app.api.v1 import preview as preview_router
@@ -21,6 +22,50 @@ from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
 from app.core.tenant_middleware import TenantResolverMiddleware
 from app.core.tenant_filter import install_tenant_filter
+
+
+async def _ensure_streaming_format_constraint(session) -> None:
+    """
+    SQLite 迁移: 确保 models_3d 表的 format CHECK 约束包含 'streaming'。
+    由于 SQLite 不支持 ALTER TABLE ... ADD CONSTRAINT，使用 PRAGMA writable_schema 直接修改 sqlite_master。
+    跳过无法继续的异常.
+    """
+    db_url = str(engine.url)
+    if 'sqlite' not in db_url:
+        return  # PostgreSQL 等使用 ALTER TYPE ... ADD VALUE，暂不在此处理
+
+    try:
+        result = await session.execute(sa_text(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='models_3d'"
+        ))
+        row = result.fetchone()
+        if not row or not row[0]:
+            return  # 表尚未创建
+
+        sql: str = row[0]
+        if "'streaming'" in sql:
+            return  # 已迁移
+
+        old_enum = "'glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', 'sog', 'compressed.ply'"
+        new_enum = old_enum + ", 'streaming'"
+        if old_enum not in sql:
+            logger.warning("[Migration] Cannot find old format ENUM in table DDL, skipping")
+            return
+
+        updated_sql = sql.replace(old_enum, new_enum)
+        await session.execute(sa_text("PRAGMA writable_schema=1"))
+        await session.execute(
+            sa_text("UPDATE sqlite_master SET sql=:new_sql WHERE type='table' AND name='models_3d'"),
+            {"new_sql": updated_sql}
+        )
+        await session.execute(sa_text("PRAGMA writable_schema=0"))
+        await session.execute(sa_text("PRAGMA schema_version=0"))
+        await session.commit()
+        logger.info("[Migration] ✓ 'streaming' added to models_3d format CHECK constraint")
+    except Exception:
+        # writable_schema 可能在较新 SQLite 版本中被限制，回滚后不阻碍启动
+        await session.rollback()
+        logger.warning("[Migration] Failed to add 'streaming' via writable_schema; import may fail for streaming format")
 
 
 def create_application() -> FastAPI:
@@ -144,6 +189,10 @@ def create_application() -> FastAPI:
         mimetypes.add_type('application/octet-stream', '.ksplat')
         mimetypes.add_type('model/obj', '.obj')
         mimetypes.add_type('model/stl', '.stl')
+        # 流式纹理需要正确 MIME
+        mimetypes.add_type('image/webp', '.webp')
+        mimetypes.add_type('application/json', '.json')
+        mimetypes.add_type('application/wasm', '.wasm')
 
         class FixedMimeStaticFiles(StaticFiles):
             """修正 3D 模型文件的 MIME（FastAPI 默认 StaticFiles 经常把未知扩展名当 text/plain）"""
@@ -247,6 +296,14 @@ def create_application() -> FastAPI:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             logger.info("Database tables created (DEBUG mode)")
+
+        # 3.1 迁移: 确保 models_3d 表 format 列支持 'streaming'（SQLite CHECK约束修复）
+        try:
+            from app.database import async_session_maker
+            async with async_session_maker() as session:
+                await _ensure_streaming_format_constraint(session)
+        except Exception as e:
+            logger.warning(f"Streaming format migration skipped: {e}")
 
         # 3.5 加载数据库中的 API 密钥覆盖配置
         try:

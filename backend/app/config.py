@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     WECHAT_SECRET: str = ""
     
     # ==================== MinIO配置 ====================
-    MINIO_ENDPOINT: str = "localhost:9000"
+    MINIO_ENDPOINT: str = "http://localhost:9000"
     MINIO_ACCESS_KEY: str = "minioadmin"
     MINIO_SECRET_KEY: str = "minioadmin"
     MINIO_SECURE: bool = False
@@ -155,6 +155,37 @@ class Settings(BaseSettings):
     TONGYI3D_MODEL: str = "tongyi-3d-v1" # 通义3D模型版本
     TONGYI3D_ENDPOINT: str = "dashscope.aliyuncs.com"  # DashScope API 端点
     TONGYI3D_ENABLED: bool = False       # 是否启用通义3D
+
+    # ==================== TRELLIS.2 配置 ====================
+    TRELLIS2_HF_TOKEN: str = ""          # HuggingFace API Token
+    TRELLIS2_HF_MODEL: str = "microsoft/TRELLIS.2"  # HuggingFace 模型名
+    TRELLIS2_DEPLOY_MODE: str = "huggingface"  # 部署模式：huggingface/docker/local
+    TRELLIS2_DOCKER_URL: str = "http://localhost:7860"  # Docker自部署地址
+    TRELLIS2_ENABLED: bool = False       # 是否启用 TRELLIS.2
+
+    # ==================== Gamba 配置 ====================
+    GAMBA_HF_TOKEN: str = ""             # HuggingFace API Token
+    GAMBA_HF_MODEL: str = "SkyworkAI/Gamba"  # HuggingFace 模型名
+    GAMBA_DOCKER_URL: str = "http://localhost:7861"  # Docker自部署地址
+    GAMBA_OUTPUT_FORMAT: str = "ply"     # 输出格式：ply/splat/glb/all
+    GAMBA_ENABLED: bool = False          # 是否启用 Gamba
+
+    # ==================== SF3D 配置 ====================
+    SF3D_MODE: str = "mock"              # 运行模式：mock/real
+    SF3D_ENABLED: bool = False           # 是否启用 SF3D
+
+    # ==================== InstantMesh 配置 ====================
+    INSTANTMESH_MODE: str = "mock"       # 运行模式：mock/real
+    INSTANTMESH_ENDPOINT: str = "http://localhost:8085"  # 服务端点
+    INSTANTMESH_ENABLED: bool = False    # 是否启用 InstantMesh
+
+    # ==================== TripoSR 配置 ====================
+    TRIPOSR_MODE: str = "mock"           # 运行模式：mock/real
+    TRIPOSR_ENDPOINT: str = "http://localhost:8084"  # 服务端点
+    TRIPOSR_ENABLED: bool = False        # 是否启用 TripoSR
+
+    # ==================== Node.js 转换服务配置 ====================
+    NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址
     
     class Config:
         env_file = ".env"

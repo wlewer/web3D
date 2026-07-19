@@ -506,22 +506,36 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
         console.log('🎯 GLB模型目标距离:', distance.toFixed(2));
       }
 
-      // Step 4: 相机从正面稍偏上的位置观察，避免倒立
-      // 关键修复：相机在Z轴正方向，Y轴稍微向上偏移
-      const cameraOffset = new THREE.Vector3(0, distance * 0.15, distance); // 从正面偏上观察
-      console.log(' 相机从正面偏上观察（避免倒立）');
+      // Step 4: 根据模型形状自适应选择最佳观察角度，避免倒立或侧躺
+      // 关键修复：扁平/盘状模型从最小维度方向观察，才能看到正面
+      const sx = trimmedSize.x;
+      const sy = trimmedSize.y;
+      const sz = trimmedSize.z;
+      const maxSize = Math.max(sx, sy, sz);
+      const minSize = Math.min(sx, sy, sz);
+      const isFlat = maxSize > 0 && minSize / maxSize < 0.35;
+
+      let cameraOffset: THREE.Vector3;
+      let upVector = new THREE.Vector3(0, 1, 0);
+
+      if (isFlat && sy <= sx && sy <= sz) {
+        // 扁平物体且Y轴最小：从上方俯视（适合盘状、扫描类模型）
+        cameraOffset = new THREE.Vector3(0, distance, distance * 0.05);
+        upVector.set(0, 0, -1);
+        console.log(' 盘状模型：从上方俯视');
+      } else {
+        // 标准模型：从正面偏上观察
+        cameraOffset = new THREE.Vector3(0, distance * 0.15, distance);
+        console.log(' 标准模型：从正面偏上观察');
+      }
       console.log('📷 相机偏移:', cameraOffset.toArray());
 
       // Step 5: 设置相机位置和朝向（关键优化：直接设置，完全移除插值动画）
       // 关键修复：不再使用插值动画，直接设置相机位置，避免多次跳变
-      camera.up.set(0, 1, 0); // 先设置up向量
+      camera.up.copy(upVector); // 先设置up向量
       
       // 计算目标位置
-      const targetPosition = new THREE.Vector3(
-        center.x,
-        center.y + distance * 0.15,
-        center.z + distance
-      );
+      const targetPosition = center.clone().add(cameraOffset);
       
       // 直接设置相机位置，不使用任何动画
       camera.position.copy(targetPosition);
@@ -923,10 +937,9 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
       // 添加到SparkRenderer（在初始化完成后）
       sparkRef.current.add(splat);
       
-      // 关键修复：SplatMesh默认可能是倒立的，需要翻转
-      // 绕X轴旋转180度（π弧度）使其正向显示
-      splat.rotation.x = Math.PI;
-      console.log('🔄 SplatMesh已翻转（绕X轴180度）');
+      // 根据模型包围盒自适应调整相机视角，不再强制旋转模型
+      // 让模型保持原始姿态，通过相机角度避免倒立或侧躺
+      console.log('🔄 SplatMesh保持原始姿态，由相机自动适配');
 
       // 关键优化：移除所有await等待，立即执行智能居中
       // 不再等待多帧渲染，直接计算包围盒和相机位置

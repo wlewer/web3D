@@ -5,13 +5,17 @@
  * 核心能力：10亿+ splats、chunk-LOD、渲染速度是 Spark 的 2-3 倍
  * 
  * 支持格式：.ply, .spz, .splat, .ksplat, .sog, .lcc (LoD JSON)
+ * 
+ * 完整实现 EngineAdapter 接口，支持 mount/unmount/loadModel/resize 等标准方法
  */
-import type { EngineAdapter, EngineInitConfig, ModelSource, EngineStatus } from '../types/showcase';
+import type { EngineAdapter, EngineInitConfig, ModelSource, EngineStatus, DeviceTier } from '../types/showcase';
 
-interface SplatFileTypeValue {
-  id: string;
-  label: string;
-}
+// ─── 渲染质量常量 ───
+const QUALITY_PRESETS: Record<DeviceTier, { maxShDegree: number; maxTextureSize: number }> = {
+  high:   { maxShDegree: 3, maxTextureSize: 8192 },
+  medium: { maxShDegree: 2, maxTextureSize: 4096 },
+  low:    { maxShDegree: 1, maxTextureSize: 2048 },
+};
 
 // ─── Orbit Controls (built-in — CameraControl not exported from npm) ───
 interface OrbitState {
@@ -29,6 +33,13 @@ interface OrbitState {
   damping: number;
 }
 
+/** 夹值结构的快照 */
+interface SphericalSnapshot {
+  theta: number;
+  phi: number;
+  radius: number;
+}
+
 export class AholoEngineAdapter implements EngineAdapter {
   readonly id = 'aholo';
   readonly name = 'Aholo Viewer';
@@ -44,26 +55,111 @@ export class AholoEngineAdapter implements EngineAdapter {
   private disposed = false;
   private statusCallback: ((status: EngineStatus) => void) | null = null;
   private progressCallback: ((pct: number) => void) | null = null;
+  private _tier: DeviceTier = 'high';
+  private _fps = 0;
+  private _fpsFrameCount = 0;
+  private _fpsLastTime = 0;
+  private _loopRunning = false;
+  private _orbitListeners: Record<string, EventListener> = {};
+
+  // ─── EngineAdapter 接口实现 ───
+
+  /** @inheritdoc — 挂载到 DOM 容器 */
+  async mount(container: HTMLElement): Promise<void> {
+    return this.initialize(container as HTMLDivElement);
+  }
+
+  /** @inheritdoc — 加载模型（匹配接口签名） */
+  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+    const name = url.split('/').pop() || url;
+    return this._loadModelInternal({ url, name }, signal);
+  }
+
+  /** @inheritdoc — 设置性能等级 */
+  setPerformanceTier(tier: DeviceTier): void {
+    this._tier = tier;
+    // 如果已渲染，可在下次加载模型时自动应用质量预设
+  }
+
+  /** @inheritdoc — 启动渲染循环 */
+  startLoop(): void {
+    if (this._loopRunning || this.disposed) return;
+    this._loopRunning = true;
+    const tick = () => {
+      if (!this._loopRunning || this.disposed) return;
+      this._fpsFrameCount++;
+      const now = performance.now();
+      if (now - this._fpsLastTime >= 1000) {
+        this._fps = this._fpsFrameCount;
+        this._fpsFrameCount = 0;
+        this._fpsLastTime = now;
+      }
+      this.viewer?.requestRender();
+      this.animFrameId = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  /** @inheritdoc — 停止渲染循环（不销毁资源） */
+  stopLoop(): void {
+    this._loopRunning = false;
+    if (this.animFrameId !== null) {
+      cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = null;
+    }
+  }
+
+  /** @inheritdoc — 调整视口 */
+  resize(w: number, h: number): void {
+    if (this.camera && h > 0) {
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix?.();
+    }
+    this.requestRender();
+  }
+
+  /** @inheritdoc — 卸载引擎 */
+  unmount(): void {
+    this.dispose();
+  }
+
+  /** @inheritdoc — 就绪状态 */
+  get isReady(): boolean {
+    return !this.disposed && this.viewer !== null;
+  }
+
+  /** @inheritdoc — 实时帧率 */
+  get fps(): number {
+    return this._fps;
+  }
+
+  /** @inheritdoc — 获取相机状态 */
+  getCameraState(): { position: [number, number, number]; target: [number, number, number] } | null {
+    if (!this.camera) return null;
+    const pos: [number, number, number] = [
+      this.camera.position?.x ?? 0,
+      this.camera.position?.y ?? 0,
+      this.camera.position?.z ?? 0,
+    ];
+    const target = this.orbit?.target ?? [0, 0, 0];
+    return { position: pos, target: target as [number, number, number] };
+  }
+
+  // ─── 扩展方法（非接口，但被其他模块使用） ───
 
   async initialize(container: HTMLDivElement, config?: EngineInitConfig): Promise<void> {
     this.container = container;
-    this.statusCallback?.({
-      engine: this.id,
-      state: 'loading',
-      message: '初始化 Aholo Viewer...',
-    });
+    this._emitStatus('loading', '初始化 Aholo Viewer...');
 
     try {
       const { createViewer, Scene3D, PerspectiveCamera } = await import('@manycore/aholo-viewer');
 
-      // 创建 Viewer
       this.viewer = createViewer(
         `web3d-aholo-${Date.now()}`,
         container,
         { antialiasing: config?.antialias ?? true, alpha: true },
       );
 
-      // 创建场景和相机
       this.scene = new Scene3D();
       this.camera = new PerspectiveCamera(
         config?.camera?.fov ?? 55,
@@ -72,7 +168,6 @@ export class AholoEngineAdapter implements EngineAdapter {
         config?.camera?.far ?? 2000,
       );
 
-      // 初始相机位置
       if (config?.camera?.position) {
         this.camera.position.set(
           config.camera.position[0],
@@ -83,113 +178,27 @@ export class AholoEngineAdapter implements EngineAdapter {
 
       this.viewer.setScene(this.scene);
       this.viewer.setCamera(this.camera);
-
-      // 启动轨道控制
       this.setupOrbitControls(container);
+      this.startLoop();
 
-      // 渲染循环
-      this.startRenderLoop();
-
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'ready',
-        message: 'Aholo Viewer 就绪',
-      });
+      this._emitStatus('ready', 'Aholo Viewer 就绪');
     } catch (error: any) {
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'error',
-        message: `初始化失败: ${error.message}`,
-      });
+      this._emitStatus('error', `初始化失败: ${error.message}`);
       throw error;
     }
   }
 
-  async loadModel(source: ModelSource): Promise<void> {
-    if (!this.viewer || !this.scene || this.disposed) {
-      throw new Error('Aholo 引擎未初始化');
-    }
-
-    this.statusCallback?.({
-      engine: this.id,
-      state: 'loading',
-      message: `正在加载模型: ${source.name || source.url}`,
-    });
-    this.progressCallback?.(0);
-
-    try {
-      const { SplatLoader, SplatUtils, Matrix4 } = await import('@manycore/aholo-viewer');
-
-      // Step 1: 探测文件类型（取前 16 字节探测）
-      const probe = await this.fetchProbe(source.url);
-      const fileType = SplatLoader.detectSplatFileType(source.name || source.url, probe);
-
-      if (!fileType) {
-        // 回退：根据扩展名推断
-        throw new Error(
-          `无法识别的文件格式: ${source.name || source.url}。支持的格式: ${this.supportedFormats.join(', ')}`,
-        );
-      }
-
-      console.log(`[Aholo] 检测到文件类型: ${fileType.label || fileType.id}`, fileType);
-
-      // Step 2: 解析 splat 数据
-      this.progressCallback?.(10);
-      // parseSplatData 内部会 fetch URL
-      const splatData = await SplatLoader.parseSplatData(fileType, source.url, undefined, {
-        maxShDegree: 3,
-        maxTextureSize: 8192,
-      });
-
-      this.progressCallback?.(60);
-
-      // Step 3: 创建 splat 对象
-      const splat = await SplatUtils.createSplat(splatData);
-
-      this.progressCallback?.(85);
-
-      // Step 4: 配置 splat 并添加到场景
-      splat.autoFreeResourceOnGpuPacked = true;
-      this.scene.add(splat);
-
-      // 自动调整相机以适配模型
-      this.fitCameraToSplat(splatData);
-
-      this.progressCallback?.(100);
-
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'ready',
-        message: `模型加载完成: ${source.name || source.url}`,
-        stats: {
-          splatCount: splatData?.splatCount ?? splatData?.pointCount ?? 0,
-        },
-      });
-    } catch (error: any) {
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'error',
-        message: `加载失败: ${error.message}`,
-      });
-      throw error;
-    }
-  }
-
+  /** 加载模型文件（File 对象） */
   async loadModelFromFile(file: File): Promise<void> {
     if (!this.viewer || !this.scene || this.disposed) {
       throw new Error('Aholo 引擎未初始化');
     }
 
-    this.statusCallback?.({
-      engine: this.id,
-      state: 'loading',
-      message: `正在加载文件: ${file.name}`,
-    });
+    this._emitStatus('loading', `正在加载文件: ${file.name}`);
 
     try {
       const { SplatLoader, SplatUtils } = await import('@manycore/aholo-viewer');
 
-      // 探测文件类型
       const probeBytes = await file.slice(0, 16).arrayBuffer();
       const probe = new Uint8Array(probeBytes);
       const fileType = SplatLoader.detectSplatFileType(file.name, probe);
@@ -198,10 +207,10 @@ export class AholoEngineAdapter implements EngineAdapter {
         throw new Error(`无法识别的文件格式: ${file.name}`);
       }
 
-      // 直接传递 File 对象给 parseSplatData（支持 File API）
+      const quality = QUALITY_PRESETS[this._tier];
       const splatData = await SplatLoader.parseSplatData(fileType, file, undefined, {
-        maxShDegree: 3,
-        maxTextureSize: 8192,
+        maxShDegree: quality.maxShDegree,
+        maxTextureSize: quality.maxTextureSize,
       });
 
       this.progressCallback?.(60);
@@ -211,43 +220,26 @@ export class AholoEngineAdapter implements EngineAdapter {
       this.scene.add(splat);
 
       this.fitCameraToSplat(splatData);
-
       this.progressCallback?.(100);
 
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'ready',
-        message: `文件加载完成: ${file.name}`,
-      });
+      this._emitStatus('ready', `文件加载完成: ${file.name}`);
     } catch (error: any) {
-      this.statusCallback?.({
-        engine: this.id,
-        state: 'error',
-        message: `文件加载失败: ${error.message}`,
-      });
+      this._emitStatus('error', `文件加载失败: ${error.message}`);
       throw error;
     }
   }
 
   unloadModel(): void {
     if (!this.scene) return;
-    // 移除所有子对象（保留根场景）
     while (this.scene.children?.length > 0) {
       this.scene.remove(this.scene.children[0]);
     }
-    this.statusCallback?.({
-      engine: this.id,
-      state: 'ready',
-      message: '模型已卸载',
-    });
+    this._emitStatus('ready', '模型已卸载');
   }
 
   dispose(): void {
     this.disposed = true;
-    if (this.animFrameId !== null) {
-      cancelAnimationFrame(this.animFrameId);
-      this.animFrameId = null;
-    }
+    this.stopLoop();
     this.removeOrbitListeners();
     this.viewer?.dispose?.();
     this.viewer = null;
@@ -288,19 +280,83 @@ export class AholoEngineAdapter implements EngineAdapter {
 
   // ─── Private Methods ───
 
-  private async fetchProbe(url: string): Promise<Uint8Array> {
+  /** 内部统一加载方法 — 支持 URL / File / AbortSignal / 动态质量预设 */
+  private async _loadModelInternal(source: ModelSource, signal?: AbortSignal): Promise<void> {
+    if (!this.viewer || !this.scene || this.disposed) {
+      throw new Error('Aholo 引擎未初始化');
+    }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    this._emitStatus('loading', `正在加载模型: ${source.name || source.url}`);
+    this.progressCallback?.(0);
+
+    const quality = QUALITY_PRESETS[this._tier];
+    const onAbort = () => { this.progressCallback?.(0); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
-      const res = await fetch(url, {
-        headers: { Range: 'bytes=0-15' },
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const { SplatLoader, SplatUtils } = await import('@manycore/aholo-viewer');
+
+      const probe = await this.fetchProbe(source.url, signal);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const fileType = SplatLoader.detectSplatFileType(source.name || source.url, probe);
+
+      if (!fileType) {
+        throw new Error(
+          `无法识别的文件格式: ${source.name || source.url}。支持的格式: ${this.supportedFormats.join(', ')}`,
+        );
+      }
+      console.log(`[Aholo] 检测到文件类型: ${fileType.label || fileType.id}`, fileType);
+
+      this.progressCallback?.(10);
+      const splatData = await SplatLoader.parseSplatData(fileType, source.url, signal, {
+        maxShDegree: quality.maxShDegree,
+        maxTextureSize: quality.maxTextureSize,
       });
+
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      this.progressCallback?.(60);
+
+      const splat = await SplatUtils.createSplat(splatData);
+      this.progressCallback?.(85);
+
+      splat.autoFreeResourceOnGpuPacked = true;
+      this.scene.add(splat);
+      this.fitCameraToSplat(splatData);
+      this.progressCallback?.(100);
+
+      this._emitStatus('ready', `模型加载完成: ${source.name || source.url}`, {
+        splatCount: splatData?.splatCount ?? splatData?.pointCount ?? 0,
+      });
+    } catch (error: any) {
+      if (signal?.aborted || error.name === 'AbortError') {
+        this._emitStatus('idle' as any, '加载已取消');
+        throw error;
+      }
+      this._emitStatus('error', `加载失败: ${error.message}`);
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private _emitStatus(state: string, message: string, stats?: Record<string, any>): void {
+    this.statusCallback?.({ engine: this.id, state, message, ...(stats ? { stats } : {}) } as EngineStatus);
+  }
+
+  private async fetchProbe(url: string, signal?: AbortSignal): Promise<Uint8Array> {
+    try {
+      const res = await fetch(url, { headers: { Range: 'bytes=0-15' }, signal });
       if (res.ok) {
         const buffer = await res.arrayBuffer();
         return new Uint8Array(buffer);
       }
     } catch {
-      // Range 请求失败则取完整响应前 16 字节
+      // Range 请求失败或已取消，取完整响应前 16 字节回退
     }
-    const res = await fetch(url);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const res = await fetch(url, { signal });
     const buffer = await res.arrayBuffer();
     return new Uint8Array(buffer.slice(0, 16));
   }
@@ -338,15 +394,12 @@ export class AholoEngineAdapter implements EngineAdapter {
       this.orbit.lastY = e.clientY;
 
       if (this.orbit.isDragging) {
-        // Orbit Rotation
         this.orbit.spherical.theta -= dx * this.orbit.rotateSpeed;
         this.orbit.spherical.phi -= dy * this.orbit.rotateSpeed;
-        // Clamp phi (elevation)
         this.orbit.spherical.phi = Math.max(0.01, Math.min(Math.PI - 0.01, this.orbit.spherical.phi));
       }
 
       if (this.orbit.isPanning) {
-        // Pan
         this.orbit.target[0] -= dx * this.orbit.panSpeed;
         this.orbit.target[1] += dy * this.orbit.panSpeed;
       }
@@ -376,9 +429,9 @@ export class AholoEngineAdapter implements EngineAdapter {
       this.requestRender();
     };
 
-    // Touch support
+    // Touch support — 明确标注 SphericalSnapshot 类型避免 radius 属性缺失
     let touchStartDistance = 0;
-    let touchStartSpherical = { theta: 0, phi: 0 };
+    let touchStartSpherical: SphericalSnapshot = { theta: 0, phi: 0, radius: 5 };
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 1) {
@@ -432,16 +485,15 @@ export class AholoEngineAdapter implements EngineAdapter {
     container.addEventListener('touchend', onTouchEnd);
     container.style.cursor = 'grab';
 
-    // Store for cleanup
-    this._orbitListeners = { onMouseDown, onMouseMove, onMouseUp, onWheel, onTouchStart, onTouchMove, onTouchEnd };
+    this._orbitListeners = { onMouseDown, onMouseMove, onMouseUp, onWheel,
+      onTouchStart, onTouchMove, onTouchEnd };
   }
-
-  private _orbitListeners: Record<string, EventListener> = {};
 
   private removeOrbitListeners(): void {
     if (!this.container) return;
     const c = this.container;
     const l = this._orbitListeners;
+    if (!l.onMouseDown) return;
     c.removeEventListener('mousedown', l.onMouseDown);
     c.removeEventListener('mousemove', l.onMouseMove);
     c.removeEventListener('mouseup', l.onMouseUp);
@@ -464,10 +516,8 @@ export class AholoEngineAdapter implements EngineAdapter {
   }
 
   private fitCameraToSplat(splatData: any): void {
-    // 尝试从数据中提取包围盒信息
     if (!this.camera || !this.orbit) return;
 
-    // 计算包围盒中心作为目标点
     let cx = 0, cy = 0, cz = 0;
     let maxExtent = 5;
 
@@ -494,15 +544,6 @@ export class AholoEngineAdapter implements EngineAdapter {
     const dx = e.touches[0].clientX - e.touches[1].clientX;
     const dy = e.touches[0].clientY - e.touches[1].clientY;
     return Math.sqrt(dx * dx + dy * dy);
-  }
-
-  private startRenderLoop(): void {
-    const tick = () => {
-      if (this.disposed) return;
-      this.viewer?.requestRender();
-      this.animFrameId = requestAnimationFrame(tick);
-    };
-    tick();
   }
 
   private requestRender(): void {

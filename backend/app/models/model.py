@@ -41,7 +41,7 @@ class Model3D(Base):
     thumbnail_url = Column(String, nullable=True)
     model_url = Column(String, nullable=False)  # 3D模型文件URL
     format = Column(
-        SQLEnum('glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', 'sog', 'compressed.ply', name='model_format'),
+        SQLEnum('glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', 'sog', 'compressed.ply', 'streaming', name='model_format'),
         nullable=False
     )
     file_size = Column(BigInteger, nullable=False)  # 文件大小（字节）
