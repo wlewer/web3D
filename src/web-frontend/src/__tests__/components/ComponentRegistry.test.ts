@@ -20,7 +20,6 @@ describe('ComponentRegistry', () => {
     expect(types.length).toBeGreaterThan(0);
     expect(types).toContain('hero-3d-carousel');
     expect(types).toContain('model-card-grid');
-    expect(types).toContain('workshop-3d');
     expect(types).toContain('text-block');
     expect(types).toContain('image-block');
     expect(types).toContain('home-buttons');

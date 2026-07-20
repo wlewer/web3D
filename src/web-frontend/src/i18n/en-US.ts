@@ -24,6 +24,11 @@ export const enUS = {
   home: {
     title: '3D Gaussian Splatting',
     subtitle: 'Revolutionary 3D rendering technology, smooth loading of billion-level point clouds',
+    heroTitle: 'Enterprise',
+    heroTitleGradient: '3D Showcase',
+    heroSubtitle: 'Create immersive 3D experiences with zero code. Supports PLY, SPZ, streaming, built for commercial display.',
+    exploreGallery: 'Explore Gallery',
+    tryShowcase: 'Try Showcase',
     feature1Title: '3D Gaussian Splatting',
     feature1Desc: 'Revolutionary 3D rendering technology, smooth loading of billion-level point clouds',
     feature2Title: 'Photo to 3D',
@@ -32,6 +37,31 @@ export const enUS = {
     feature3Desc: 'No plugins needed, view 3D works directly in browser',
     getStarted: 'Get Started',
     learnMore: 'Learn More',
+    // Carousel controls
+    autoPlayOn: 'Click to pause auto carousel',
+    autoPlayOff: 'Click to enable auto carousel',
+    autoPlayPause: 'Pause auto carousel',
+    autoPlayEnable: 'Enable auto carousel',
+    autoPlayPausedToast: 'Auto carousel paused, tap play to resume',
+    previousModel: 'Previous model',
+    nextModel: 'Next model',
+    // Showcase/Gallery complementary entry
+    enterShowcase: 'View in 3D Showcase',
+    browseMore: 'Browse More',
+    // Camera controls
+    saveCamera: 'Save View',
+    resetCamera: 'Reset View',
+    saveCameraSuccess: '✅ Camera saved!',
+    saveCameraFailed: '❌ Save failed',
+    resetCameraSuccess: '🔄 Reset to default view',
+    resetCameraFailed: '❌ Reset failed',
+    // Error messages
+    componentNotReady: '❌ Component not ready',
+    // Empty/loading states
+    noHomepageModels: 'No Homepage Models',
+    noHomepageModelsDesc: 'Go to Admin > Template Management to configure homepage models',
+    goToAdmin: 'Go to Admin →',
+    loadingModels: 'Loading models...',
   },
 
   // SuperSplat Gallery

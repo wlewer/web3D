@@ -1,5 +1,7 @@
 /** 3D 模型展示类型定义 — 零 any */
 
+import type { ModelTransformParams } from '../../types/render-config';
+
 // ─── 设备能力 ───
 export type DeviceTier = 'high' | 'medium' | 'low';
 
@@ -26,7 +28,7 @@ export type LoadingStage = 'idle' | 'poster' | 'loading' | 'ready' | 'error';
 
 export interface EngineAdapter {
   mount(container: HTMLElement): Promise<void>;
-  loadModel(url: string, signal?: AbortSignal): Promise<void>;
+  loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void>;
   setPerformanceTier(tier: DeviceTier): void;
   startLoop(): void;
   stopLoop(): void;
@@ -55,6 +57,8 @@ export interface ModelItem {
   fileSize?: number;
   category?: string;
   engineHint?: EngineType;  // 建议使用的引擎
+  /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
+  modelTransform?: ModelTransformParams;
 }
 
 // ─── 相机 ───

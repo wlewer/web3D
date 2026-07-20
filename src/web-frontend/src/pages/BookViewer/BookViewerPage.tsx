@@ -4,7 +4,7 @@ import { Book3D } from '../../components/3d/Book';
 import { useTranslation } from '../../i18n';
 import './BookViewerPage.css';
 
-type PageType = 'home' | 'gallery' | 'auth' | 'upload' | 'official-editor' | 'showcase' | 'book';
+type PageType = 'home' | 'gallery' | 'upload' | 'official-editor' | 'showcase' | 'book';
 
 interface BookViewerPageProps {
   onNavigate?: (page: PageType) => void;

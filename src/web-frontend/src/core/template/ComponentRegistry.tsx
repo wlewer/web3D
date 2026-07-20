@@ -77,12 +77,6 @@ registerComponents([
     }),
   },
   {
-    type: 'workshop-3d',
-    loader: () => import('../../pages/Workshop3D/Workshop3D').then(m => {
-      return { default: m.Workshop3D as unknown as React.ComponentType<TemplateComponentProps> };
-    }),
-  },
-  {
     type: 'text-block',
     loader: () => import('./builtin/TextBlock').then(m => ({ default: m.TextBlock })),
   },

@@ -24,6 +24,11 @@ export const zhCN = {
   home: {
     title: '3D Gaussian Splatting',
     subtitle: '革命性的3D渲染技术，亿级点云流畅加载',
+    heroTitle: '企业级',
+    heroTitleGradient: '3D 展示平台',
+    heroSubtitle: '零代码创建沉浸式3D体验。支持PLY、SPZ、流式加载，为商业展示而生。',
+    exploreGallery: '探索画廊',
+    tryShowcase: '查看演示',
     feature1Title: '3D Gaussian Splatting',
     feature1Desc: '革命性的3D渲染技术，亿级点云流畅加载',
     feature2Title: '手机拍照建模',
@@ -32,6 +37,31 @@ export const zhCN = {
     feature3Desc: '无需安装插件，浏览器直接查看3D作品',
     getStarted: '立即开始',
     learnMore: '了解更多',
+    // 轮播控制
+    autoPlayOn: '点击暂停自动轮播',
+    autoPlayOff: '点击开启自动轮播',
+    autoPlayPause: '暂停自动轮播',
+    autoPlayEnable: '开启自动轮播',
+    autoPlayPausedToast: '已暂停自动轮播，点击播放可恢复',
+    previousModel: '上一个模型',
+    nextModel: '下一个模型',
+    // Showcase/Gallery 互补入口
+    enterShowcase: '在 3D Showcase 中查看',
+    browseMore: '浏览更多',
+    // 相机控制
+    saveCamera: '保存镜头',
+    resetCamera: '重置镜头',
+    saveCameraSuccess: '✅ 镜头已保存！',
+    saveCameraFailed: '❌ 保存失败',
+    resetCameraSuccess: '🔄 已重置为默认视角',
+    resetCameraFailed: '❌ 重置失败',
+    // 错误提示
+    componentNotReady: '❌ 组件未初始化',
+    // 空状态
+    noHomepageModels: '暂无首页展示模型',
+    noHomepageModelsDesc: '请前往后台「模板管理 > 官网模板」配置首页展示模型',
+    goToAdmin: '前往管理后台 →',
+    loadingModels: '正在加载模型...',
   },
 
   // SuperSplat 画廊

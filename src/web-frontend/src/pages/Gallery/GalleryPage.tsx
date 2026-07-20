@@ -13,6 +13,8 @@ import {
   type LayoutConfig
 } from './gallery.api';
 import type { GalleryModelItem } from './gallery.api';
+import { toViewerProps } from '../../types/render-config';
+import type { RenderConfig } from '../../types/render-config';
 import './GalleryPage.css';
 
 // 分类图标映射
@@ -38,37 +40,302 @@ const FRAME_DELAYS = [300, 800, 2000, 4000];
 
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
-function GalleryStreamCard({ streamUrl, name }: { streamUrl: string; name: string }) {
+interface GalleryStreamCardProps {
+  model: GalleryModelItem;
+  autoPlay?: boolean;
+}
+
+/** 构建 viewer iframe URL：传 poster 即时占位 + camera 镜头位姿 + budget 控制加载质量 */
+function buildViewerSrc(streamUrl: string, thumbnailUrl?: string, cameraParams?: string, isModal = false) {
+  const params = new URLSearchParams();
+  params.set('content', streamUrl);
+  params.set('noui', 'true');
+  params.set('noanim', 'true');
+
+  // ★ 传海报图给 viewer，内部渲染背景，消除白屏等待
+  if (thumbnailUrl) {
+    params.set('poster', thumbnailUrl);
+  }
+
+  // ★ 传数据库保存的镜头位姿，viewer 初始化时自动还原视角
+  // 注意：不要手动 encodeURIComponent，URLSearchParams.set 会自动编码一次，
+  // 手动编码会导致 double-encode，viewer 端 JSON.parse 失败，镜头无法还原。
+  if (cameraParams) {
+    try {
+      params.set('camera', cameraParams);
+    } catch { /* 忽略非法 JSON */ }
+  }
+
+  // 网格卡片低预算快速预览，弹框全质量
+  if (!isModal) {
+    params.set('budget', '1');
+  }
+
+  return `${VIEWER_BASE}?${params.toString()}`;
+}
+
+const CAMERA_RESTORE_DELAY = 1500; // viewer-loaded 后等待镜头还原完成再淡出海报
+
+function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [phase, setPhase] = useState<'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error'>('idle');
+  const [isHovered, setIsHovered] = useState(false);
+  const mountTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const progressTimerRef = useRef<ReturnType<typeof setInterval>>();
+  const progressStartRef = useRef<number>(0);
+  const prevShouldMountRef = useRef(false);
+  const settlingTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const frameDelaysRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const phaseRef = useRef(phase);
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+
+  // ★ 加载进度：优先使用 viewer 上报的真实进度，无真实进度时 fallback 到模拟进度
+  const [simulatedProgress, setSimulatedProgress] = useState(0);
+
+  // 网格模式下默认不加载；一旦开始加载或已就绪，即使鼠标移出也不卸载 iframe
+  const shouldMount = autoPlay || isHovered || phase !== 'idle';
+
+  const streamUrl = model.stream_url || model.model_url;
+  const posterIcon = CATEGORY_ICONS[model.category] || '🎬';
+  const categoryLabel = CATEGORY_LABELS[model.category] || model.category || 'Other';
+  const cameraParams = model.camera_params;
+
+  // ★ 模拟进度 fallback：viewer 未上报真实进度时，根据已过去的时间计算非线性百分比
+  // 0-2s: 0→20% | 2-8s: 20→70% | 8-14s: 70→95%
+  const calcSimulatedPct = (elapsed: number): number => {
+    if (elapsed <= 2) return Math.round((elapsed / 2) * 20);
+    if (elapsed <= 8) return Math.round(20 + ((elapsed - 2) / 6) * 50);
+    if (elapsed <= 14) return Math.round(70 + ((elapsed - 8) / 6) * 25);
+    return 95;
+  };
+
+  const stopProgressTimer = useCallback(() => {
+    if (progressTimerRef.current) { clearInterval(progressTimerRef.current); progressTimerRef.current = undefined; }
+  }, []);
+
+  const stopSettlingTimer = useCallback(() => {
+    if (settlingTimerRef.current) { clearTimeout(settlingTimerRef.current); settlingTimerRef.current = undefined; }
+  }, []);
+
+  const clearFrameDelays = useCallback(() => {
+    frameDelaysRef.current.forEach(t => clearTimeout(t));
+    frameDelaysRef.current = [];
+  }, []);
+
+  const startProgressTimer = useCallback(() => {
+    stopProgressTimer();
+    progressStartRef.current = Date.now();
+    progressTimerRef.current = setInterval(() => {
+      const elapsed = (Date.now() - progressStartRef.current) / 1000;
+      setSimulatedProgress(calcSimulatedPct(elapsed));
+    }, 200);
+  }, [stopProgressTimer]);
+
+  // ★ 启动/停止模拟进度计时器：只在 shouldMount 首次变为 true 时启动，阶段切换不会重置
   useEffect(() => {
-    const timeouts: ReturnType<typeof setTimeout>[] = [];
-    const handler = (event: MessageEvent) => {
-      if (event.data === 'viewer-loaded') {
+    if (!shouldMount) {
+      stopProgressTimer();
+      stopSettlingTimer();
+      clearFrameDelays();
+      setSimulatedProgress(0);
+      setPhase('idle');
+      prevShouldMountRef.current = false;
+      return;
+    }
+    if (!prevShouldMountRef.current) {
+      startProgressTimer();
+      prevShouldMountRef.current = true;
+    }
+  }, [shouldMount, startProgressTimer, stopProgressTimer, stopSettlingTimer, clearFrameDelays]);
+
+  // iframe 开始挂载 → connecting
+  useEffect(() => {
+    if (!shouldMount) return;
+    if (phaseRef.current !== 'ready' && phaseRef.current !== 'error' && phaseRef.current !== 'settling') {
+      setPhase('connecting');
+    }
+    return () => {
+      if (mountTimerRef.current) clearTimeout(mountTimerRef.current);
+    };
+  }, [shouldMount]);
+
+  // 监听 viewer postMessage：phase 用 ref 追踪，避免阶段切换时重新注册/清理帧延迟
+  useEffect(() => {
+    if (!shouldMount) return;
+    if (phaseRef.current === 'ready' || phaseRef.current === 'error') return;
+
+    const finalize = () => {
+      if (phaseRef.current === 'ready' || phaseRef.current === 'error' || phaseRef.current === 'settling') return;
+      stopProgressTimer();
+      setSimulatedProgress(100);
+      setPhase('settling'); // 进入镜头还原等待期，海报仍然覆盖
+
+      // ★ 还原数据库保存的镜头位姿
+      if (cameraParams) {
+        try { iframeRef.current?.contentWindow?.postMessage('restore-camera:' + cameraParams, '*'); } catch {}
+      } else {
+        // 没有保存镜头时才自动 frame
         FRAME_DELAYS.forEach((delay) => {
-          timeouts.push(setTimeout(() => {
+          frameDelaysRef.current.push(setTimeout(() => {
             try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
           }, delay));
         });
       }
+
+      // 兜底：即使 camera-restored 消息没来，最多 3s 后也进入 ready
+      settlingTimerRef.current = setTimeout(() => {
+        setPhase('ready');
+      }, 3000);
     };
+
+    const handler = (event: MessageEvent) => {
+      const data = event.data;
+
+      // 对象消息处理
+      if (data && typeof data === 'object') {
+        const { type, progress, error: errMsg } = data;
+
+        if (type === 'viewer:progress' && typeof progress === 'number') {
+          // 优先使用 viewer 上报的真实加载进度
+          stopProgressTimer();
+          setSimulatedProgress(Math.max(0, Math.min(100, Math.round(progress * 100))));
+          return;
+        }
+
+        if (type === 'viewer:first-frame') {
+          // 第一帧已渲染，真正加载完成，开始镜头还原
+          finalize();
+          return;
+        }
+
+        if (type === 'viewer:loaded') {
+          // 兼容：只表示 iframe 初始化完成，不再用它 finalize
+          return;
+        }
+
+        if (type === 'viewer:error' || errMsg) {
+          console.warn('[GalleryStreamCard] viewer error', errMsg);
+          setPhase('error');
+          return;
+        }
+      }
+
+      // 字符串消息兼容
+      if (data === 'viewer:first-frame') {
+        finalize();
+        return;
+      }
+      if (data === 'camera-restored') {
+        // 镜头已还原，立即露出真实画面
+        if (phaseRef.current === 'settling') {
+          stopSettlingTimer();
+          setPhase('ready');
+        }
+        return;
+      }
+      if (data === 'viewer-loaded') {
+        // 兼容：只表示 iframe 初始化完成，不再用它 finalize
+        return;
+      }
+      if (data === 'viewer:error') {
+        setPhase('error');
+        return;
+      }
+    };
+
     window.addEventListener('message', handler);
-    timeouts.push(setTimeout(() => {
-      try { iframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
-    }, 2000));
+    mountTimerRef.current = setTimeout(() => {
+      setPhase(prev => prev === 'connecting' ? 'rendering' : prev);
+    }, 3000);
+
     return () => {
       window.removeEventListener('message', handler);
-      timeouts.forEach(t => clearTimeout(t));
+      if (mountTimerRef.current) clearTimeout(mountTimerRef.current);
     };
-  }, []);
+  }, [shouldMount, cameraParams, stopProgressTimer, stopSettlingTimer]);
+
+  const isLoading = phase === 'connecting' || phase === 'rendering';
+  const isSettling = phase === 'settling';
+  const isReady = phase === 'ready';
+
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <iframe
-        ref={iframeRef}
-        src={`${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=true&noanim=true`}
-        style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
-        title={name}
-        allow="xr-spatial-tracking"
-      />
+    <div
+      className={`gallery-stream-card ${isReady ? 'loaded' : ''} ${phase === 'error' ? 'error' : ''} ${autoPlay ? 'autoplay' : ''} ${isLoading ? 'loading' : ''} ${isSettling ? 'settling' : ''}`}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {shouldMount && (
+        <iframe
+          ref={iframeRef}
+          className="gallery-stream-card__iframe"
+          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, autoPlay)}
+          title={model.name}
+          loading={autoPlay ? 'eager' : 'lazy'}
+          allow="xr-spatial-tracking"
+          sandbox="allow-scripts allow-same-origin"
+        />
+      )}
+      {/* 海报层：加载完成前盖在 iframe 上；镜头还原完成后再淡出露出 3D 内容 */}
+      <div className={`gallery-stream-card__poster ${isReady ? 'gallery-stream-card__poster--hidden' : ''}`}>
+        {model.thumbnail_url ? (
+          <img
+            src={model.thumbnail_url}
+            alt={model.name}
+            className="gallery-stream-card__poster-img"
+            loading={autoPlay ? 'eager' : 'lazy'}
+          />
+        ) : (
+          <div className="gallery-stream-card__poster-icon">{posterIcon}</div>
+        )}
+
+        {/* 加载骨架屏：shimmer 脉冲动画覆盖海报 */}
+        {isLoading && (
+          <div className="gallery-stream-card__shimmer" />
+        )}
+
+        <div className="gallery-stream-card__poster-info">
+          <div className="gallery-stream-card__poster-name">{model.name}</div>
+          <div className="gallery-stream-card__poster-meta">
+            {model.format.toUpperCase()} · {categoryLabel}
+            {model.file_size ? ` · ${formatFileSize(model.file_size)}` : ''}
+          </div>
+        </div>
+
+        {/* 加载进度指示器：模拟 0%→100%；settling 阶段显示“镜头还原中...” */}
+        {(isLoading || isSettling) && (
+          <div className="gallery-stream-card__loader">
+            <div className="gallery-stream-card__loader-track" />
+            <div
+              className="gallery-stream-card__loader-fill"
+              style={{ width: `${simulatedProgress}%` }}
+            />
+            <span className="gallery-stream-card__loader-text">
+              {isSettling ? '镜头还原中...' : `${simulatedProgress}%`}
+            </span>
+          </div>
+        )}
+
+        {/* 就绪标记 */}
+        {isReady && (
+          <div className="gallery-stream-card__ready-tick">✓</div>
+        )}
+
+        {/* 网格卡片悬停提示 */}
+        {!isReady && !isLoading && !isSettling && phase === 'idle' && !autoPlay && (
+          <div className="gallery-stream-card__play" onClick={(e) => { e.stopPropagation(); setIsHovered(true); }}>
+            ▶
+          </div>
+        )}
+
+        {/* 错误状态 */}
+        {phase === 'error' && (
+          <div className="gallery-stream-card__error-state">
+            <span className="gallery-stream-card__error-icon">⚠️</span>
+            <span className="gallery-stream-card__error-text">加载失败</span>
+          </div>
+        )}
+      </div>
       <span className="gallery-card-gs-badge">3DGS</span>
     </div>
   );
@@ -240,7 +507,7 @@ export function GalleryPage() {
             className={`gallery-nav-btn ${selectedCategory === 'all' ? 'active' : ''}`}
             onClick={() => handleCategoryChange('all')}
           >
-            <span className="gallery-nav-icon">🖼️</span>
+            <span className="gallery-nav-icon">ALL</span>
             <span className="gallery-nav-label">{isZh ? '全部' : 'All'}</span>
             <span className="gallery-nav-count">{totalCount}</span>
           </button>
@@ -266,11 +533,27 @@ export function GalleryPage() {
       {/* 主内容区 */}
       <main className="gallery-main">
 
-        {/* 加载状态 */}
+        {/* 加载状态 - 骨架屏 */}
         {loading && (
-          <div className="gallery-loading">
-            <div className="gallery-loading-spinner" />
-            <p>{isZh ? '正在加载模型...' : 'Loading models...'}</p>
+          <div className="gallery-skeleton-grid" style={{
+            '--gallery-columns': layoutConfig.columns,
+            '--gallery-columns-md': 2,
+            '--gallery-columns-sm': 1,
+            '--gallery-rows': 2,
+            '--gallery-rows-md': 3,
+            '--gallery-rows-sm': 6,
+            '--gallery-gap': '12px',
+            '--gallery-padding': '12px',
+          } as React.CSSProperties}>
+            {Array.from({ length: pageSize }).map((_, i) => (
+              <div key={i} className="gallery-skeleton-card">
+                <div className="gallery-skeleton-preview" />
+                <div className="gallery-skeleton-info">
+                  <div className="gallery-skeleton-name" style={{ width: `${60 + (i * 7) % 30}%` }} />
+                  <div className="gallery-skeleton-meta" style={{ width: `${35 + (i * 11) % 25}%` }} />
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -318,7 +601,6 @@ export function GalleryPage() {
             <section className="gallery-grid">
               {pageItems.map(model => {
                 const isStreaming = !!(model.has_streaming || model.stream_url);
-                                const streamUrl = model.stream_url || model.model_url;
                 return (
                 <div
                   key={model.id}
@@ -326,7 +608,7 @@ export function GalleryPage() {
                   onClick={() => openDetail(model)}
                 >
                   <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    {isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> :
+                    {isStreaming ? <GalleryStreamCard model={model} /> :
                       <UniversalGaussianCardV3
                         modelUrl={model.model_url}
                         modelFormat={model.format}
@@ -344,6 +626,7 @@ export function GalleryPage() {
                         title={model.name}
                         subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
                         showStats={true}
+                        modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
                       />
                     }
                     <button
@@ -425,7 +708,7 @@ export function GalleryPage() {
             <div className="gallery-modal-viewer">
               {detailIsStreaming ? (
                 <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-                  <GalleryStreamCard streamUrl={detailStreamUrl} name={detailModel.name} />
+                  <GalleryStreamCard model={detailModel} autoPlay />
                 </div>
               ) : (
                 <UniversalGaussianCardV3
@@ -444,6 +727,7 @@ export function GalleryPage() {
                   title={detailModel.name}
                   subtitle={`${detailModel.format.toUpperCase()} · 详情预览`}
                   showStats={true}
+                  modelTransform={(detailModel.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
                   onScreenshot={(dataUrl) => {
                     const a = document.createElement('a');
                     a.href = dataUrl;

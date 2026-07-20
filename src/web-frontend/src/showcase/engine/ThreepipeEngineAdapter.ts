@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { ThreeViewer } from 'threepipe';
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 export class ThreepipeEngineAdapter implements EngineAdapter {
   private viewer: ThreeViewer | null = null;
@@ -66,10 +67,32 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
       check();
     });
 
+    // ✅ 添加基础灯光系统，避免 GLB/PBR 模型呈现全黑
+    const scene = this.viewer.scene;
+    const ambient = new THREE.AmbientLight(0xffffff, 0.7);
+    ambient.name = 'threepipe_ambient';
+    scene.add(ambient);
+
+    const main = new THREE.DirectionalLight(0xffffff, 1.2);
+    main.position.set(5, 10, 7);
+    main.name = 'threepipe_main';
+    scene.add(main);
+
+    const fill = new THREE.DirectionalLight(0xaaccff, 0.45);
+    fill.position.set(-5, 2, -5);
+    fill.name = 'threepipe_fill';
+    scene.add(fill);
+
+    const rim = new THREE.DirectionalLight(0xffffff, 0.35);
+    rim.position.set(0, 5, -8);
+    rim.name = 'threepipe_rim';
+    scene.add(rim);
+
     this._isReady = true;
   }
 
-  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+    const signal = options?.signal;
     if (!this.viewer) throw new Error('Threepipe 未 mount');
     await this.clearModels();
 

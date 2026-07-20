@@ -92,6 +92,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.scope.get("type") != "http":
             return await call_next(request)
 
+        # 公开 GET 资源接口跳过全局限流，避免正常浏览触发 429
+        PUBLIC_GET_PREFIXES = (
+            "/api/v1/models",
+            "/api/v1/settings",
+            "/api/v1/gallery",
+        )
+        if request.method == "GET" and any(
+            request.url.path.startswith(prefix) for prefix in PUBLIC_GET_PREFIXES
+        ):
+            return await call_next(request)
+
         # 检查路由是否已有SlowAPI显式装饰器（避免重复计数）
         handler = None
         for route in request.app.routes:

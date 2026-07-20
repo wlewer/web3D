@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     ]
     
     # ==================== 限流配置 ====================
-    RATE_LIMIT_PER_HOUR_UNAUTHENTICATED: int = 100
+    RATE_LIMIT_PER_HOUR_UNAUTHENTICATED: int = 10000
     RATE_LIMIT_PER_HOUR_USER: int = 1000
     RATE_LIMIT_PER_HOUR_VIP: int = 5000
     

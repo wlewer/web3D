@@ -59,6 +59,8 @@ export interface GalleryModel {
   name: string;
   nameZh: string;
   category: string;
+  /** 单模型渲染覆盖配置 (来自 metadata_json.renderConfig) */
+  renderConfig?: RenderConfig;
 }
 
 /** 画廊分类信息 */
@@ -179,21 +181,29 @@ function toHomepageModel(api: ApiModelResponse): HomepageModel {
 
 // ==================== 核心 API 函数 ====================
 
-/** ★ 带重试的 fetch */
+/** ★ 带重试的 fetch：4xx（含 429）客户端错误不重试，避免加重限流 */
 async function fetchWithRetry(url: string, retries = 3): Promise<Response> {
+  let lastError: Error | null = null;
   for (let i = 0; i < retries; i++) {
     try {
       const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
       return resp;
     } catch (err) {
-      if (i === retries - 1) throw err;
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const statusMatch = lastError.message.match(/HTTP (\\d+)/);
+      const status = statusMatch ? parseInt(statusMatch[1], 10) : 0;
+      // 不重试 4xx 客户端错误（如 429 Too Many Requests）
+      if (status >= 400 && status < 500) break;
+      if (i === retries - 1) break;
       const delay = Math.min(2000 * Math.pow(2, i), 10000);
-      console.warn(`\u91cd\u8bd5\u83b7\u53d6 ${url} ${i + 1}/${retries}，${delay}ms\u540e\u91cd\u8bd5...`);
+      console.warn(`\\u91cd\\u8bd5\\u83b7\\u53d6 ${url} ${i + 1}/${retries}\\uff0c${delay}ms\\u540e\\u91cd\\u8bd5...`);
       await new Promise(r => setTimeout(r, delay));
     }
   }
-  throw new Error('\u6240\u6709\u91cd\u8bd5\u5747\u5931\u8d25');
+  throw lastError || new Error('\\u6240\\u6709\\u91cd\\u8bd5\\u5747\\u5931\\u8d25');
 }
 
 /** 从后端 API 获取首页模型 */
@@ -277,6 +287,7 @@ function writeGalleryCache(models: GalleryModel[]): void {
 
 /** 将后端 API 响应转换为 GalleryModel */
 function toGalleryModel(api: ApiModelResponse): GalleryModel {
+  const meta = api.metadata_json || {};
   return {
     id: api.id,
     url: api.model_url || '',
@@ -284,6 +295,7 @@ function toGalleryModel(api: ApiModelResponse): GalleryModel {
     name: api.display_name || api.name,
     nameZh: api.display_name || api.name,
     category: api.category,
+    renderConfig: meta.renderConfig as RenderConfig | undefined,
   };
 }
 

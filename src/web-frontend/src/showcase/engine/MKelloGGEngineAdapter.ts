@@ -17,6 +17,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 // KSplatViewer 类型声明
 declare global {
@@ -171,11 +172,13 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
     this.composer.addPass(new OutputPass());
   }
 
-  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
     if (!this.scene || !this.renderer) throw new Error('MKelloGGEngineAdapter 未 mount');
     this.clearModel();
 
     const ext = (url.split('?')[0] || '').toLowerCase();
+    const signal = options?.signal;
+
     if (ext.endsWith('.ksplat') || ext.endsWith('.rad')) {
       const ksplatLoaded = await loadKSplatViewer();
       if (ksplatLoaded && window.KSplatViewer) {
