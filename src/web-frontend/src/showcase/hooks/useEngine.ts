@@ -10,10 +10,12 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { SparkEngineAdapter } from '../engine/SparkEngineAdapter';
 import type { DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 interface UseEngineOptions {
   containerRef: React.RefObject<HTMLElement | null>;
   modelUrl?: string;
+  modelTransform?: ModelTransformParams;
   deviceTier: DeviceTier;
   autoStart?: boolean;
 }
@@ -21,12 +23,12 @@ interface UseEngineOptions {
 interface UseEngineResult {
   isReady: boolean;
   fps: number;
-  loadModel: (url: string) => Promise<void>;
+  loadModel: (url: string, options?: { modelTransform?: ModelTransformParams }) => Promise<void>;
   setPerformanceTier: (tier: DeviceTier) => void;
 }
 
 export function useEngine(options: UseEngineOptions): UseEngineResult {
-  const { containerRef, modelUrl, deviceTier, autoStart = true } = options;
+  const { containerRef, modelUrl, modelTransform, deviceTier, autoStart = true } = options;
   const adapterRef = useRef<SparkEngineAdapter | null>(null);
   const unmountedRef = useRef(false);
   const [isReady, setIsReady] = useState(false);
@@ -74,16 +76,16 @@ export function useEngine(options: UseEngineOptions): UseEngineResult {
     if (!modelUrl || !autoStart || !adapterRef.current) return;
     (async () => {
       try {
-        await adapterRef.current!.loadModel(modelUrl);
+        await adapterRef.current!.loadModel(modelUrl, { modelTransform });
       } catch (e) {
         console.error('[useEngine] loadModel 失败:', e);
       }
     })();
-  }, [modelUrl, autoStart]);
+  }, [modelUrl, autoStart, modelTransform]);
 
-  const loadModel = useCallback(async (url: string) => {
+  const loadModel = useCallback(async (url: string, opts?: { modelTransform?: ModelTransformParams }) => {
     if (!adapterRef.current) return;
-    await adapterRef.current.loadModel(url);
+    await adapterRef.current.loadModel(url, opts);
   }, []);
 
   const setPerformanceTier = useCallback((tier: DeviceTier) => {

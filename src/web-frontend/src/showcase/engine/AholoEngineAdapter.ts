@@ -9,6 +9,7 @@
  * 完整实现 EngineAdapter 接口，支持 mount/unmount/loadModel/resize 等标准方法
  */
 import type { EngineAdapter, EngineInitConfig, ModelSource, EngineStatus, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 // ─── 渲染质量常量 ───
 const QUALITY_PRESETS: Record<DeviceTier, { maxShDegree: number; maxTextureSize: number }> = {
@@ -70,7 +71,8 @@ export class AholoEngineAdapter implements EngineAdapter {
   }
 
   /** @inheritdoc — 加载模型（匹配接口签名） */
-  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+    const signal = options?.signal;
     const name = url.split('/').pop() || url;
     return this._loadModelInternal({ url, name }, signal);
   }

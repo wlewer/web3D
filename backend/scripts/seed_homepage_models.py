@@ -25,59 +25,151 @@ from app.models.model import Model3D
 # 字段: name_pattern, display_name, icon, color_hex, sort_order
 HOMEPAGE_MODELS = [
     # 按 sort_order 降序：先出现的排序值更高（首页轮播靠前）
-    {"name_like": "Butterfly Ai",        "display_name": "蓝色大闪蝶",  "icon": "🦋", "color_hex": "#667eea", "sort_order": 100},
+    {"name_like": "Butterfly Ai",        "display_name": "蓝色大闪蝶",  "icon": "🦋", "color_hex": "#667eea", "sort_order": 100,
+     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Robot Head",          "display_name": "机器人头",    "icon": "🤖", "color_hex": "#06b6d4", "sort_order": 90},
-    {"name_like": "Dessert 3DGS",        "display_name": "精致甜点",    "icon": "🍰", "color_hex": "#fd79a8", "sort_order": 80},
+    {"name_like": "Dessert 3DGS",        "display_name": "精致甜点",    "icon": "🍰", "color_hex": "#fd79a8", "sort_order": 80,
+     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Penguin",             "display_name": "南极企鹅",   "icon": "🐧", "color_hex": "#ff6b6b", "sort_order": 70},
     {"name_like": "Woobles",             "display_name": "可爱玩偶",   "icon": "🧸", "color_hex": "#f093fb", "sort_order": 60},
     {"name_like": "Fireplace",           "display_name": "温馨壁炉",   "icon": "🔥", "color_hex": "#ff6b35", "sort_order": 50},
     {"name_like": "Valley",              "display_name": "山谷风光",   "icon": "🏔️", "color_hex": "#00b894", "sort_order": 40},
     {"name_like": "Snow Street",         "display_name": "雪街",       "icon": "❄️", "color_hex": "#74b9ff", "sort_order": 30},
     {"name_like": "Forge",               "display_name": "锻造炉",     "icon": "🔨", "color_hex": "#ff4757", "sort_order": 20},
-    {"name_like": "Branzino Amarin",     "display_name": "海鲈鱼",     "icon": "🐟", "color_hex": "#00cec9", "sort_order": 15},
+    {"name_like": "Branzino Amarin",     "display_name": "海鲈鱼",     "icon": "🐟", "color_hex": "#00cec9", "sort_order": 15,
+     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Furry Logo Pedestal", "display_name": "毛绒标志",   "icon": "🦊", "color_hex": "#e17055", "sort_order": 10},
-    {"name_like": "Burger From Amboy",   "display_name": "汉堡包",     "icon": "🍔", "color_hex": "#e17055", "sort_order": 5},
+    {"name_like": "Burger From Amboy",   "display_name": "汉堡包",     "icon": "🍔", "color_hex": "#e17055", "sort_order": 5,
+     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+]
+
+# Gallery / Showcase 模型方向校正（不设置首页字段，仅用于纠正倒立的 3DGS 模型）
+GALLERY_ORIENTATION_CORRECTIONS = [
+    {"name_like": "Clams And Caviar By Ikoyi", "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+    {"name_like": "Coral Caviar",              "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+    {"name_like": "butterfly-ai.spz",         "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
 ]
 
 
+async def seed_render_defaults(session) -> bool:
+    """初始化全局渲染默认配置（如果尚未存在）"""
+    from app.models.settings import HomepageSettings
+    
+    result = await session.execute(
+        select(HomepageSettings).where(HomepageSettings.key == "render_defaults")
+    )
+    existing = result.scalar_one_or_none()
+    if existing:
+        logger.info("  ℹ️  全局渲染默认配置已存在，跳过创建")
+        return False
+    
+    # 与 settings.py 中 BUILTIN_RENDER_DEFAULTS 保持同步
+    from app.api.v1.settings import BUILTIN_RENDER_DEFAULTS
+    setting = HomepageSettings(
+        key="render_defaults",
+        value=BUILTIN_RENDER_DEFAULTS,
+    )
+    session.add(setting)
+    logger.info("  ✅ 已创建全局渲染默认配置 (particleSize=0.08, margin=4.0)")
+    return True
+
+
 async def seed_homepage_models():
-    """为已有模型设置首页展示字段"""
+    """为已有模型设置首页展示字段和方向校正"""
     updated_count = 0
     not_found = []
+    default_rotated_count = 0
 
     async with async_session_maker() as session:
+        # 1. 处理首页模型配置
         for cfg in HOMEPAGE_MODELS:
-            # 使用 ilike 模糊匹配模型名称
-            result = await session.execute(
-                select(Model3D).where(Model3D.name.ilike(f"%{cfg['name_like']}%"))
+            applied = await _apply_model_config(session, cfg, not_found, set_homepage=True)
+            if applied:
+                updated_count += 1
+
+        # 2. 处理 Gallery/Showcase 方向校正（仅应用模型变换，不覆盖首页字段）
+        for cfg in GALLERY_ORIENTATION_CORRECTIONS:
+            applied = await _apply_model_config(session, cfg, not_found, set_homepage=False)
+            if applied:
+                updated_count += 1
+
+        # 3. ★ 自动为所有没有方向校正的 3DGS 模型应用默认翻转 (π,0,0)
+        #    这是为了修复 Gaussian Splatting 管线导出时常见的坐标系倒置问题。
+        #    如果某个模型本来就是正向的，管理员可以在后台设置 modelTransform=identity 来覆盖。
+        result = await session.execute(
+            select(Model3D).where(
+                Model3D.format.in_(['spz', 'ply', 'splat', 'ksplat', 'rad']),
             )
-            model = result.scalar_one_or_none()
-
-            if not model:
-                not_found.append(cfg['name_like'])
+        )
+        gs_models = result.scalars().all()
+        for model in gs_models:
+            metadata = dict(model.metadata_json or {})
+            render_config = dict(metadata.get('renderConfig', {}))
+            existing = render_config.get('modelTransform')
+            if existing:
                 continue
+            render_config['modelTransform'] = {
+                "rotation": [3.141592653589793, 0, 0],
+                "position": [0, 0, 0],
+                "scale": 1,
+            }
+            metadata['renderConfig'] = render_config
+            model.metadata_json = metadata
+            default_rotated_count += 1
+            logger.info(f"  ↺ 自动应用默认 3DGS 方向校正: {model.name} ({model.format})")
 
-            # 更新首页展示字段
-            model.display_name = cfg['display_name']
-            model.icon = cfg['icon']
-            model.color_hex = cfg['color_hex']
-            model.show_on_homepage = True
-            model.show_in_gallery = True
-            model.sort_order = cfg['sort_order']
-            updated_count += 1
-            logger.info(f"  ✅ {cfg['name_like']:30s} → {cfg['display_name']:10s} | sort={cfg['sort_order']}")
+        # 4. 初始化全局渲染默认配置（后端唯一数据源）
+        render_seeded = await seed_render_defaults(session)
 
         await session.commit()
 
     # 输出结果
-    total_configured = len([c for c in HOMEPAGE_MODELS if c['name_like'] not in not_found])
+    total_configured = len([c for c in HOMEPAGE_MODELS + GALLERY_ORIENTATION_CORRECTIONS if c['name_like'] not in not_found])
     logger.success(f"\n✅ 种子数据配置完成！")
-    logger.info(f"   共配置 {updated_count}/{len(HOMEPAGE_MODELS)} 个首页模型")
+    logger.info(f"   首页/Gallery 配置: {total_configured}/{len(HOMEPAGE_MODELS + GALLERY_ORIENTATION_CORRECTIONS)} 个模型")
+    if default_rotated_count:
+        logger.info(f"   自动 3DGS 方向校正: {default_rotated_count} 个模型")
     if not_found:
         logger.warning(f"   以下模型未在数据库中找到（可忽略，后续上传后再配置）：")
         for name in not_found:
             logger.warning(f"     - {name}")
     return True
+
+
+async def _apply_model_config(session, cfg, not_found, set_homepage=True):
+    """应用单个模型配置，支持首页字段和方向校正"""
+    # 使用 ilike 模糊匹配模型名称（同名模型取第一个）
+    result = await session.execute(
+        select(Model3D).where(Model3D.name.ilike(f"%{cfg['name_like']}%"))
+    )
+    model = result.scalars().first()
+
+    if not model:
+        not_found.append(cfg['name_like'])
+        return False
+
+    # 更新首页展示字段（仅首页配置）
+    if set_homepage:
+        model.display_name = cfg['display_name']
+        model.icon = cfg['icon']
+        model.color_hex = cfg['color_hex']
+        model.show_on_homepage = True
+        model.show_in_gallery = True
+        model.sort_order = cfg['sort_order']
+
+    # 合并模型级渲染配置（方向校正等）
+    metadata = dict(model.metadata_json or {})
+    render_config = dict(metadata.get('renderConfig', {}))
+    model_transform = cfg.get('model_transform')
+    if model_transform:
+        render_config['modelTransform'] = model_transform
+        metadata['renderConfig'] = render_config
+        model.metadata_json = metadata
+        logger.info(f"     ↳ 已应用模型变换校正: rotation={model_transform.get('rotation')}")
+
+    logger.info(f"  ✅ {cfg['name_like']:30s} → sort={cfg.get('sort_order', 'N/A')}")
+    return True
+
 
 
 async def main():

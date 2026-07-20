@@ -21,6 +21,7 @@ export interface GalleryModelItem {
   created_at: string;
   likes_count?: number;
   views_count?: number;
+  metadata_json?: Record<string, any>;  // 模型元数据（含 renderConfig.modelTransform）
 }
 
 export interface GalleryListResponse {

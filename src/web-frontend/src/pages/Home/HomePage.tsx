@@ -7,10 +7,11 @@ import { useTranslation } from '../../i18n';
 import { getHomepageModels, type HomepageModel } from '../../services/modelService';
 import { mergeRenderConfig, toViewerProps } from '../../types/render-config';
 import type { RenderConfig } from '../../types/render-config';
+import Footer from '../../components/common/Footer/Footer';
 import './HomePage.css';
 
 // 页面导航类型
-type PageType = 'home' | 'gallery' | 'auth' | 'upload' | 'official-editor' | 'book' | 'book-gallery' | 'generation';
+type PageType = 'home' | 'gallery' | 'upload' | 'official-editor' | 'book' | 'generation';
 
 // 首页 Props
 interface HomePageProps {
@@ -20,21 +21,37 @@ interface HomePageProps {
 
 
 export function HomePage({ onNavigate }: HomePageProps) {
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(false);
+  // 首页默认自动播放；点击 3D 查看器进入手动暂停，便于拖拽/缩放模型
   const [autoPlay, setAutoPlay] = useState(true);
-  const [isInteracting, setIsInteracting] = useState(false);
-  
-  // ★ 轮播间隔（秒），从后端配置获取
-  const carouselIntervalRef = useRef(15);  // 默认15秒
+
+  // 手动暂停（点击 3D 查看器时），不修改 autoPlay 开关状态
+  const [manualPaused, setManualPaused] = useState(false);
+  const manualPausedRef = useRef(false);
+  useEffect(() => {
+    manualPausedRef.current = manualPaused;
+  }, [manualPaused]);
+
+  // 用户明确恢复自动播放时，清除手动暂停
+  useEffect(() => {
+    if (autoPlay) setManualPaused(false);
+  }, [autoPlay]);
+
+  // 挂起的自动切换 timeout，暂停时必须取消，避免暂停后仍然切换一次
+  const pendingTransitionRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 侧边提示已移除
+
+  // ★ 轮播间隔（秒）
+  const AUTOPLAY_INTERVAL = 8; // 默认8秒
+  const autoPlayTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   
   // ★ 追踪首页 3D 模型加载状态（避免加载中切换）
   const [isHeroLoading, setIsHeroLoading] = useState(true);
   const isHeroLoadingRef = useRef(isHeroLoading);
   isHeroLoadingRef.current = isHeroLoading;
-  
-  const isZh = language === 'zh-CN';
   
   // ★ 首页Hero模型列表：完全从API获取，无兜底数据
   const [homepageModels, setHomepageModels] = useState<HomepageModel[]>([]);
@@ -75,27 +92,49 @@ export function HomePage({ onNavigate }: HomePageProps) {
     ? homepageModels[currentIndex % homepageModels.length]
     : null;
   
-  // ★ 自动轮播：模型加载中不切换，加载完成后 8 秒切换（使用ref避免interval重建）
-  useEffect(() => {
-    if (!autoPlay) return;
-    
-    const interval = setInterval(() => {
-      if (isHeroLoadingRef.current || homepageModels.length === 0) {
-        console.log('⏸️ 轮播暂停：模型正在加载中或暂无模型');
+  // ★ 启动自动轮播定时器
+  const startAutoPlayTimer = useCallback(() => {
+    if (autoPlayTimerRef.current) {
+      clearInterval(autoPlayTimerRef.current);
+      autoPlayTimerRef.current = null;
+    }
+    autoPlayTimerRef.current = setInterval(() => {
+      // 手动暂停、模型加载中或无模型时跳过，避免循环继续播放
+      if (manualPausedRef.current || isHeroLoadingRef.current || homepageModels.length === 0) {
         return;
       }
-      
-      console.log('🔄 自动轮播：切换到下一个模型');
       setIsTransitioning(true);
       setIsHeroLoading(true);
-      setTimeout(() => {
+      // 记录并挂起切换 timeout，便于暂停时立即取消
+      pendingTransitionRef.current = window.setTimeout(() => {
         setCurrentIndex((prev) => (prev + 1) % homepageModels.length);
         setIsTransitioning(false);
+        pendingTransitionRef.current = null;
       }, 500);
-    }, carouselIntervalRef.current * 1000);
-      
-    return () => clearInterval(interval);
-  }, [autoPlay, homepageModels.length]);
+    }, AUTOPLAY_INTERVAL * 1000);
+  }, [homepageModels.length]);
+
+  // ★ 停止自动轮播定时器
+  const stopAutoPlayTimer = useCallback(() => {
+    if (autoPlayTimerRef.current) {
+      clearInterval(autoPlayTimerRef.current);
+      autoPlayTimerRef.current = null;
+    }
+    if (pendingTransitionRef.current) {
+      clearTimeout(pendingTransitionRef.current);
+      pendingTransitionRef.current = null;
+    }
+  }, []);
+
+  // ★ 自动轮播：跟随用户开关 + 手动暂停状态启停
+  useEffect(() => {
+    if (autoPlay && !manualPaused) {
+      startAutoPlayTimer();
+    } else {
+      stopAutoPlayTimer();
+    }
+    return () => stopAutoPlayTimer();
+  }, [autoPlay, manualPaused, startAutoPlayTimer, stopAutoPlayTimer]);
   
   // ★ 计算当前模型生效的渲染配置
   const effectiveRenderConfig = useMemo(() =>
@@ -104,39 +143,44 @@ export function HomePage({ onNavigate }: HomePageProps) {
   );
   const viewerConfigProps = useMemo(() => toViewerProps(effectiveRenderConfig), [effectiveRenderConfig]);
 
+  // ★ Toast 提示状态和函数（必须在 switchToModel 之前）
+  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'success') => {
+    setToastMessage({ text, type });
+    setTimeout(() => setToastMessage(null), 2500);
+  }, []);
+
   const switchToModel = useCallback((index: number) => {
     if (index === currentIndex || isTransitioning) return;
     setIsTransitioning(true);
     setIsHeroLoading(true);  // ★ 关键修复：切换模型时重置加载状态
-    setAutoPlay(false);
     setTimeout(() => {
       setCurrentIndex(index);
       setIsTransitioning(false);
     }, 300);
-  }, [currentIndex, isTransitioning]);
+    // 手动切换时重置自动轮播计时器，保持 autoplay 开关状态；手动暂停时不启动
+    if (autoPlay && !manualPaused) {
+      startAutoPlayTimer();
+    }
+  }, [currentIndex, isTransitioning, autoPlay, manualPaused, startAutoPlayTimer]);
   
   const prevModel = useCallback(() => {
     const newIndex = currentIndex === 0 ? homepageModels.length - 1 : currentIndex - 1;
-    setIsHeroLoading(true);  // ★ 关键修复：切换模型时重置加载状态
     switchToModel(newIndex);
-  }, [currentIndex, switchToModel]);
+  }, [currentIndex, homepageModels.length, switchToModel]);
   
   const nextModel = useCallback(() => {
     const newIndex = (currentIndex + 1) % homepageModels.length;
-    setIsHeroLoading(true);  // ★ 关键修复：切换模型时重置加载状态
     switchToModel(newIndex);
-  }, [currentIndex, switchToModel]);
+  }, [currentIndex, homepageModels.length, switchToModel]);
 
-  // 用户与3D交互时停止轮播
-  const handle3DInteraction = useCallback(() => {
-    setAutoPlay(false);
-  }, []);
+  // 用户交互改为通过鼠标悬停/离开查看器自动暂停/恢复，不直接关闭开关
+
 
   // ★ 相机配置管理
   const cardRef = useRef<Base3DViewerRef>(null);
   const [cameraConfigs, setCameraConfigs] = useState<Record<string, CameraConfig>>({});
   const [configsLoaded, setConfigsLoaded] = useState(false);  // ★ 新增：配置加载状态
-  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   
   // ★ 分离渲染配置中的相机配置，按优先级合并：
   //   用户保存的镜头 > 渲染配置中的精确镜头 > 自动居中(null)
@@ -144,8 +188,21 @@ export function HomePage({ onNavigate }: HomePageProps) {
   const savedCameraConfig = currentModel ? (cameraConfigs[currentModel.id] || null) : null;
   const effectiveCameraConfig = savedCameraConfig || renderCameraConfig || null;
   
-  // 从localStorage加载所有配置
+  // 从localStorage加载所有配置（带版本校验，防止旧版本错误相机配置残留）
   useEffect(() => {
+    const CONFIG_VERSION = 2;
+    const VERSION_KEY = 'homepage-camera-configs-version';
+    const savedVersion = parseInt(localStorage.getItem(VERSION_KEY) || '0', 10);
+
+    // 如果版本低于当前版本，清空旧配置（旧配置可能包含倒立/错误的镜头）
+    if (savedVersion < CONFIG_VERSION) {
+      console.log(`🧹 清理旧版相机缓存 (v${savedVersion} → v${CONFIG_VERSION})，因新增模型方向校正`);
+      localStorage.removeItem('homepage-camera-configs');
+      localStorage.setItem(VERSION_KEY, String(CONFIG_VERSION));
+      setConfigsLoaded(true);
+      return;
+    }
+
     const saved = localStorage.getItem('homepage-camera-configs');
     
     if (saved) {
@@ -173,16 +230,10 @@ export function HomePage({ onNavigate }: HomePageProps) {
     }
   }, [configsLoaded, currentModel?.id]);
   
-  // 显示Toast提示
-  const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'success') => {
-    setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 2500);
-  }, []);
-  
   // 保存当前相机配置
   const handleSaveCamera = useCallback(() => {
     if (!cardRef.current || !currentModel) {
-      showToast('❌ 组件未初始化', 'error');
+      showToast(t.home.componentNotReady, 'error');
       return;
     }
     
@@ -200,21 +251,21 @@ export function HomePage({ onNavigate }: HomePageProps) {
           };
           
           localStorage.setItem('homepage-camera-configs', JSON.stringify(newConfigs));
-          showToast(' 镜头已保存！', 'success');
+          showToast(t.home.saveCameraSuccess, 'success');
           
           return newConfigs;
         });
       });
     } catch (error) {
       console.error(' 保存相机配置失败:', error);
-      showToast('❌ 保存失败', 'error');
+      showToast(t.home.saveCameraFailed, 'error');
     }
   }, [currentModel?.id, showToast]);
   
   // 重置相机到默认位置
   const handleResetCamera = useCallback(() => {
     if (!cardRef.current || !currentModel) {
-      showToast('❌ 组件未初始化', 'error');
+      showToast(t.home.componentNotReady, 'error');
       return;
     }
     
@@ -229,12 +280,15 @@ export function HomePage({ onNavigate }: HomePageProps) {
       localStorage.setItem('homepage-camera-configs', JSON.stringify(newConfigs));
       
       console.log('🔄 相机配置已重置:', modelId);
-      showToast('🔄 已重置为默认视角', 'info');
+      showToast(t.home.resetCameraSuccess, 'info');
     } catch (error) {
       console.error('❌ 重置相机失败:', error);
-      showToast('❌ 重置失败', 'error');
+      showToast(t.home.resetCameraFailed, 'error');
     }
   }, [currentModel?.id, cameraConfigs, showToast]);
+
+  // 实际播放状态 = 用户开启 autoplay 且未手动暂停
+  const effectivePlaying = autoPlay && !manualPaused;
 
   return (
     <div className="home-page-fullscreen">
@@ -244,25 +298,25 @@ export function HomePage({ onNavigate }: HomePageProps) {
         {!currentModel && !heroModelsLoading && (
           <div className="homepage-empty-state">
             <div className="empty-state-content">
-              <div className="empty-state-icon">📋</div>
-              <h3>{isZh ? '暂无首页展示模型' : 'No Homepage Models'}</h3>
-              <p>{isZh 
-                ? '请前往后台「模板管理 > 官网模板」配置首页展示模型'
-                : 'Go to Admin > Template Management to configure homepage models'
-              }</p>
+              <div className="empty-state-icon">3D</div>
+              <h3>{t.home.noHomepageModels}</h3>
+              <p>{t.home.noHomepageModelsDesc}</p>
               <a
                 href="/admin/templates/official"
                 className="empty-state-btn"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {isZh ? '前往管理后台 →' : 'Go to Admin →'}
+                {t.home.goToAdmin}
               </a>
             </div>
           </div>
         )}
         {currentModel && (currentModel.modelUrl || currentModel.splatUrl) && (
-        <div className={`fullscreen-3d-viewer ${isTransitioning ? 'transitioning' : ''}`}>
+        <div
+          className={`fullscreen-3d-viewer ${isTransitioning ? 'transitioning' : ''} ${manualPaused ? 'manual-paused' : ''}`}
+          onClick={(e) => { e.stopPropagation(); setManualPaused(true); }}
+        >
           <UniversalGaussianCardV3
             ref={cardRef}
             modelUrl={currentModel.modelUrl || currentModel.splatUrl!}
@@ -276,114 +330,114 @@ export function HomePage({ onNavigate }: HomePageProps) {
             products={currentModel.products || []}
             customCameraConfig={effectiveCameraConfig}
             {...restViewerProps}
-            onInteraction={handle3DInteraction}
             onLoadComplete={() => {
               setIsHeroLoading(false);
             }}
             onError={() => {
-              // ★ 模型加载失败时也要重置 loading 状态，避免 UI 卡死
               setIsHeroLoading(false);
             }}
           />
         </div>
         )}
-        
-        {/* 顶部信息栏 + 交互UI - 仅在加载完成后且存在模型时显示 */}
+
+        {/* 顶部控制栏 */}
         {!heroModelsLoading && currentModel && (
         <>
-        {/* 顶部信息栏 - 透明不遮挡 */}
         <div className="top-info-bar">
-          {/* 品牌信息 - 已在主导航栏显示，此处留空或用于其他功能 */}
           <div style={{ width: '200px' }}></div>
           
-          {/* 顶部模型切换器 */}
           <div className="top-model-switcher">
-            <button className="top-switch-btn" onClick={prevModel}>‹</button>
+            <button className="top-switch-btn" onClick={prevModel} disabled={isTransitioning} aria-label={t.home.previousModel}>&#8249;</button>
             <div className="top-model-dots">
               {homepageModels.map((model, index) => (
                 <button
                   key={model.id}
                   className={`top-model-dot ${index === currentIndex ? 'active' : ''}`}
                   onClick={() => switchToModel(index)}
-                  style={{ '--dot-color': model.colorHex } as React.CSSProperties}
+                  disabled={isTransitioning}
                   title={model.name}
+                  aria-label={`${model.name} (${index + 1}/${homepageModels.length})`}
                 />
               ))}
             </div>
-            <button className="top-switch-btn" onClick={nextModel}>›</button>
+            <button className="top-switch-btn" onClick={nextModel} disabled={isTransitioning} aria-label={t.home.nextModel}>&#8250;</button>
           </div>
           
-          {/* 自动播放控制 */}
           <button 
-            className={`top-autoplay-btn ${autoPlay ? 'playing' : ''}`}
-            onClick={() => setAutoPlay(!autoPlay)}
+            className={`top-autoplay-btn ${effectivePlaying ? 'playing' : ''}`}
+            onClick={() => {
+              if (effectivePlaying) {
+                setAutoPlay(false);
+              } else {
+                setAutoPlay(true);
+                setManualPaused(false);
+              }
+            }}
+            title={effectivePlaying ? t.home.autoPlayOn : t.home.autoPlayOff}
+            aria-label={effectivePlaying ? t.home.autoPlayPause : t.home.autoPlayEnable}
           >
-            {autoPlay ? '⏸️' : '▶️'}
+            {effectivePlaying ? 'II' : '▶'}
+          </button>
+
+          <button
+            className="top-showcase-btn"
+            onClick={() => {
+              if (currentModel) {
+                window.location.href = `/showcase?model=${currentModel.id}`;
+              } else {
+                window.location.href = '/showcase';
+              }
+            }}
+            title={t.home.enterShowcase}
+            aria-label={t.home.enterShowcase}
+          >
+            Showcase
           </button>
         </div>
         
-        {/* 左下角交互提示 + 格式/产品标识 */}
-        <div className={`bottom-left-hint ${isInteracting ? 'hidden' : ''}`}
-             onMouseEnter={() => setIsInteracting(true)}
-             onMouseLeave={() => setIsInteracting(false)}>
-          <div className="hint-controls-glass">
-            <span>🖱️ {t.viewer.hintDragRotate}</span>
-            <span>🔍 {t.viewer.hintScrollZoom}</span>
-          </div>
-          {currentModel && (
-            <div className="tech-tags-glass">
-              <span className="tech-tag-glass format-badge">
-                {currentModel.format ? `${currentModel.format.toUpperCase()} 格式 ✓` : ''}
-              </span>
-              {currentModel.products && currentModel.products.length > 0 && (
-                <span className="tech-tag-glass products-tag">
-                  🏷️ {currentModel.products.length === 1 ? t.viewer.productsCountSingle : `${currentModel.products.length} 个产品`}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-        
-        {/* 右下角当前模型信息 - 交互时隐藏 */}
-        <div className={`bottom-right-info ${isInteracting ? 'hidden' : ''} ${isTransitioning ? 'transitioning' : ''}`}
+        <div className={`bottom-right-info ${isTransitioning ? 'transitioning' : ''}`}
           style={{ '--accent-color': (currentModel.colorHex || '#667eea') } as React.CSSProperties}
         >
           
           <h2 className="model-name-glass">{currentModel.name}</h2>
           <p className="model-desc-glass">{currentModel.description}</p>
           
-          {/* ★ 相机配置控制按钮 */}
           <div className="camera-controls">
             <button 
               className="camera-btn save-btn"
               onClick={handleSaveCamera}
-              title={isZh ? '保存当前镜头角度' : 'Save current camera angle'}
+              title={t.home.saveCamera}
             >
-              💾 {isZh ? '保存镜头' : 'Save View'}
+              💾 {t.home.saveCamera}
             </button>
             {cameraConfigs[currentModel.id] && (
               <button 
                 className="camera-btn reset-btn"
                 onClick={handleResetCamera}
-                title={isZh ? '重置为默认视角' : 'Reset to default view'}
+                title={t.home.resetCamera}
               >
-                🔄 {isZh ? '重置镜头' : 'Reset View'}
+                🔄 {t.home.resetCamera}
               </button>
             )}
+            <button
+              className="camera-btn browse-btn"
+              onClick={() => window.location.href = '/gallery'}
+              title={t.home.browseMore}
+            >
+              🖼 {t.home.browseMore}
+            </button>
           </div>
         </div>
-        
-        {/* 左侧快捷操作栏 - 已隐藏（用户要求移除） */}
         
         </>
         )}
         
-        {/* ★ 加载中状态 - 仅在加载时显示 */}
+        {/* ★ 加载中状态 */}
         {heroModelsLoading && (
           <div className="homepage-empty-state">
             <div className="empty-state-content">
               <div className="loading-spinner"></div>
-              <h3>{isZh ? '正在加载模型...' : 'Loading models...'}</h3>
+              <h3>{t.home.loadingModels}</h3>
             </div>
           </div>
         )}
@@ -395,6 +449,8 @@ export function HomePage({ onNavigate }: HomePageProps) {
           {toastMessage.text}
         </div>
       )}
+      
+      <Footer />
     </div>
   );
 }

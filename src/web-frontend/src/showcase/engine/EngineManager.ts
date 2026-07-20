@@ -18,6 +18,7 @@
  */
 
 import type { EngineAdapter, EngineType, EngineStatus, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 import { SparkEngineAdapter } from './SparkEngineAdapter';
 import { MKelloGGEngineAdapter } from './MKelloGGEngineAdapter';
 import { ThreepipeEngineAdapter } from './ThreepipeEngineAdapter';
@@ -223,10 +224,10 @@ export class EngineManager {
   }
 
   // ─── 加载模型（回退链不递归到 switchTo） ───
-  async loadModel(url: string): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
     if (!this.currentAdapter) return;
     try {
-      await this.currentAdapter.loadModel(url);
+      await this.currentAdapter.loadModel(url, options);
     } catch (e) {
       console.error('[EngineManager] loadModel 失败:', e);
 
@@ -239,7 +240,7 @@ export class EngineManager {
           await this.unmountCurrentAdapter();
           const adapter = await this.mountEngine(nextType);
           this.setCurrentAdapter(adapter, nextType);
-          await adapter.loadModel(url);
+          await adapter.loadModel(url, options);
           return; // 成功
         } catch (e2) {
           console.warn(`[EngineManager] ${nextType} 加载也失败:`, e2);

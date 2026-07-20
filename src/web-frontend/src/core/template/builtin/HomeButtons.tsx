@@ -30,7 +30,6 @@ export const HomeButtons: React.FC<TemplateComponentProps> = ({ config }) => {
     >
       {buttons.length === 0 ? (
         <>
-          <HomeButton icon="🏭" label="3D 车间" onClick={() => navigate('/workshop')} />
           <HomeButton icon="🖼️" label="模型画廊" onClick={() => navigate('/gallery')} />
           <HomeButton icon="📤" label="上传模型" onClick={() => navigate('/upload')} />
         </>

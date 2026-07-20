@@ -6,8 +6,6 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
         <link rel="stylesheet" href="./index.css">
-        <!-- ★ v6: GLB/GLTF/OBJ/STL 格式支持（用 Google model-viewer） -->
-        <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
         <script type="module">
             const createImage = (url) => {
                 const img = new Image();
@@ -56,130 +54,6 @@
     </head>
     <body>
         <canvas id="application-canvas"></canvas>
-
-        <!-- ★ v6: GLB/GLTF/OBJ/STL 格式支持容器（默认隐藏，仅当模型是非 gsplat 格式时显示） -->
-        <model-viewer id="glb-viewer"
-                      camera-controls
-                      auto-rotate
-                      shadow-intensity="1"
-                      environment-image="neutral"
-                      exposure="1.0"
-                      style="display:none;position:fixed;inset:0;width:100vw;height:100vh;background:#0b1020;">
-        </model-viewer>
-
-        <!-- ★ v6: GLB 路由 + 父页消息桥接 + 海报截图功能 -->
-        <script>
-        (function() {
-            const url = new URL(location.href);
-            const contentUrl = url.searchParams.get('content') || '';
-            // 检测是否为非 gsplat 格式（GLB/GLTF/OBJ/STL）
-            const isMeshFormat = /\.(glb|gltf|obj|stl)(\?|#|$)/i.test(contentUrl);
-
-            const canvas = document.getElementById('application-canvas');
-            const mv = document.getElementById('glb-viewer');
-            const canvasBlur = document.documentElement.style.getPropertyValue('--canvas-blur');
-
-            if (isMeshFormat) {
-                // ★ 隐藏 gsplat canvas，显示 model-viewer
-                if (canvas) canvas.style.display = 'none';
-                if (mv) {
-                    mv.style.display = 'block';
-                    mv.src = contentUrl;
-                }
-                // 通知父页 viewer-loaded，让前端 UI 可以就绪
-                try {
-                    window.parent.postMessage('viewer-loaded', '*');
-                } catch (e) {}
-                // ★ model-viewer 海报截图：load 事件后截屏发给父页
-                if (mv) {
-                    mv.addEventListener('load', () => {
-                        // 等一帧让 model-viewer 完成首帧渲染
-                        setTimeout(() => {
-                            try {
-                                // model-viewer 截屏（toDataURL 需要 readbackCanvas 模式，这里直接抓 mv 元素）
-                                // model-viewer 内部 canvas 可通过 .model.shadow 拿到，但我们用模型元素的截图
-                                // 备用方案：把整个 iframe 截屏（CSS 渲染）
-                                html2canvasFallback();
-                            } catch (e) {
-                                console.warn('[GLB] capture failed:', e);
-                                try { window.parent.postMessage('thumbnail-error:' + (e?.message || 'unknown'), '*'); } catch (e2) {}
-                            }
-                        }, 1500);
-                    });
-                }
-                // ★ 用 canvas.toDataURL 直接从 model-viewer 内部 canvas 抓图
-                //    （model-viewer 的内部 canvas 在 shadowRoot 内的 #default-canvas）
-                function html2canvasFallback() {
-                    try {
-                        // model-viewer 内部使用 WebGL canvas（在 shadowRoot 里）
-                        const shadow = mv.shadowRoot;
-                        let internalCanvas = null;
-                        if (shadow) {
-                            internalCanvas = shadow.querySelector('canvas');
-                        }
-                        if (internalCanvas && internalCanvas.width > 1) {
-                            const dataUrl = internalCanvas.toDataURL('image/jpeg', 0.85);
-                            if (dataUrl && dataUrl.length > 200) {
-                                window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
-                                return;
-                            }
-                        }
-                        // 兜底：用 dom-to-image 思路（直接抓外层 element → 画到 2D canvas）
-                        captureFromElement(mv);
-                    } catch (e) {
-                        try { window.parent.postMessage('thumbnail-error:glb-capture-fail:' + (e?.message || ''), '*'); } catch (e2) {}
-                    }
-                }
-                function captureFromElement(el) {
-                    // 简单兜底：抓 model-viewer 的 poster URL（它有内置 poster）
-                    if (mv && mv.poster) {
-                        // 直接用 poster 图片作为缩略图
-                        const img = new Image();
-                        img.crossOrigin = 'anonymous';
-                        img.onload = () => {
-                            try {
-                                const c = document.createElement('canvas');
-                                c.width = 750;
-                                c.height = 400;
-                                const ctx = c.getContext('2d');
-                                // model-viewer 的 poster 可能是透明 PNG，画个深色背景
-                                ctx.fillStyle = '#0b1020';
-                                ctx.fillRect(0, 0, c.width, c.height);
-                                // 居中绘制
-                                const ratio = Math.min(c.width / img.width, c.height / img.height);
-                                const w = img.width * ratio;
-                                const h = img.height * ratio;
-                                ctx.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
-                                const dataUrl = c.toDataURL('image/jpeg', 0.85);
-                                if (dataUrl && dataUrl.length > 200) {
-                                    window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
-                                } else {
-                                    try { window.parent.postMessage('thumbnail-error:glb-poster-empty', '*'); } catch (e2) {}
-                                }
-                            } catch (e) {
-                                try { window.parent.postMessage('thumbnail-error:glb-draw-fail:' + (e?.message || ''), '*'); } catch (e2) {}
-                            }
-                        };
-                        img.onerror = () => {
-                            try { window.parent.postMessage('thumbnail-error:glb-poster-load-fail', '*'); } catch (e2) {}
-                        };
-                        img.src = mv.poster;
-                    } else {
-                        try { window.parent.postMessage('thumbnail-error:glb-no-poster', '*'); } catch (e2) {}
-                    }
-                }
-                // ★ 监听父页 capture-thumbnail 消息
-                window.addEventListener('message', (ev) => {
-                    if (!ev.data) return;
-                    const cmd = typeof ev.data === 'string' ? ev.data : ev.data.cmd;
-                    if (cmd === 'capture-thumbnail') {
-                        html2canvasFallback();
-                    }
-                });
-                return; // 不走 gsplat 流程
-            }
-        })();
-        </script>
 
         <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
         <script>
@@ -720,7 +594,7 @@
 
         <!-- Application Script -->
         <script type="module">
-            import { main } from './index.js?v=5';  // v5: 双兜底 + console.log 调试
+            import { main } from './index.js?v=2';
 
             const { config, settings } = window.sse;
             const { poster } = config;
@@ -739,87 +613,6 @@
                 // hide the canvas
                 root.style.setProperty('--canvas-opacity', '0');
             }
-
-            // ★ 进度通信桥：监听 viewer 内部的加载进度并发送给父页面
-            (function setupProgressBridge() {
-                let lastProgress = -1;
-                let loadedSent = false;
-
-                const sendProgress = (progress) => {
-                    if (progress !== lastProgress) {
-                        lastProgress = progress;
-                        try {
-                            window.parent.postMessage(JSON.stringify({
-                                type: 'viewer:progress',
-                                progress: progress,
-                                isStreaming: true,
-                            }), window.location.origin || '*');
-                        } catch(e) { /* ignore cross-origin */ }
-                    }
-                };
-
-                const sendLoaded = () => {
-                    if (loadedSent) return;
-                    loadedSent = true;
-                    try {
-                        window.parent.postMessage(JSON.stringify({
-                            type: 'viewer:loaded',
-                            progress: 100,
-                            isStreaming: true,
-                        }), window.location.origin || '*');
-                    } catch(e) { /* ignore */ }
-                };
-
-                // 方式1: MutationObserver 监听加载文本变化（最可靠）
-                const observer = new MutationObserver(() => {
-                    const textEl = document.getElementById('loadingText');
-                    const wrapEl = document.getElementById('loadingWrap');
-                    if (!textEl) return;
-
-                    const text = textEl.textContent || '';
-                    const match = text.match(/(\d+)%/);
-                    if (match) {
-                        sendProgress(parseInt(match[1], 10));
-                    }
-
-                    // 检查加载完成
-                    if (wrapEl && wrapEl.classList.contains('hidden')) {
-                        sendProgress(100);
-                        sendLoaded();
-                    }
-                });
-
-                const textEl = document.getElementById('loadingText');
-                if (textEl) {
-                    observer.observe(textEl, { characterData: true, subtree: true, childList: true });
-                }
-                const wrapEl = document.getElementById('loadingWrap');
-                if (wrapEl) {
-                    observer.observe(wrapEl, { attributes: true, attributeFilter: ['class'] });
-                }
-
-                // 方式2: 定时轮询兜底（200ms 间隔，以防止 MutationObserver 漏掉事件）
-                const pollTimer = setInterval(() => {
-                    const textEl = document.getElementById('loadingText');
-                    if (!textEl) return;
-                    const text = textEl.textContent || '';
-                    const match = text.match(/(\d+)%/);
-                    if (match) {
-                        sendProgress(parseInt(match[1], 10));
-                    }
-                    const wrapEl = document.getElementById('loadingWrap');
-                    if (wrapEl && wrapEl.classList.contains('hidden')) {
-                        sendLoaded();
-                        clearInterval(pollTimer);
-                    }
-                }, 200);
-
-                // 页面卸载时清理
-                window.addEventListener('beforeunload', () => {
-                    observer.disconnect();
-                    clearInterval(pollTimer);
-                });
-            })();
 
             document.addEventListener('DOMContentLoaded', async () => {
                 const canvas = document.getElementById('application-canvas');

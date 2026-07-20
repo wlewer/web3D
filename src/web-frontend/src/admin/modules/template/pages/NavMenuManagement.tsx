@@ -62,12 +62,9 @@ const PAGE_COMPONENT_OPTIONS = [
   { value: 'home', label: '首页 (HomePage)' },
   { value: 'gallery', label: '画廊 (GalleryPage)' },
   { value: 'supersplat-gallery', label: '官网模型 (SuperSplatGalleryPage)' },
-  { value: 'workshop', label: '3D车间 (Workshop3D)' },
-  { value: 'auth', label: '登录 (AuthPage)' },
   { value: 'upload', label: '上传 (UploadPage)' },
   { value: 'spark-editor', label: 'Spark编辑器' },
   { value: 'book', label: '图书查看器' },
-  { value: 'book-gallery', label: '图书画廊' },
   { value: 'week2-components-test', label: '组件测试' },
 ];
 
@@ -458,7 +455,7 @@ export const NavMenuManagement: React.FC = () => {
           <Form.Item
             name="gallery_layout"
             label="Gallery 布局"
-            tooltip="仅对画廊类页面生效（gallery / supersplat-gallery / book-gallery）。选中的布局 key 存储在 config.gallery_layout"
+            tooltip="仅对画廊类页面生效（gallery / supersplat-gallery）。选中的布局 key 存储在 config.gallery_layout"
           >
             <Select
               allowClear

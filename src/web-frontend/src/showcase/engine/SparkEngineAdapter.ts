@@ -17,6 +17,7 @@ import { loadSplatModel } from './sparkLoader';
 import { loadTraditionalModel, detectTraditionalFormat } from '../loaders/traditionalLoader';
 import { createPostPipeline, shouldEnablePostProcessing } from './postProcessing';
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 const LOD_BUDGETS: Record<DeviceTier, number> = {
   high: 6_000_000,
@@ -38,6 +39,7 @@ export class SparkEngineAdapter implements EngineAdapter {
   private _isReady: boolean = false;
   private frameCount: number = 0;
   private lastFpsTime: number = 0;
+  private currentModel: THREE.Object3D | null = null;
 
   get fps(): number { return this._fps; }
   get isReady(): boolean { return this._isReady; }
@@ -100,11 +102,15 @@ export class SparkEngineAdapter implements EngineAdapter {
     this.startLoop();
   }
 
-  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
     if (!this.scene) throw new Error('SparkEngineAdapter 未 mount（scene=null）');
 
     // 清除旧模型
     this.clearScene();
+    this.currentModel = null;
+
+    const signal = options?.signal;
+    const modelTransform = options?.modelTransform;
 
     // 检测格式：传统格式走 Three.js 加载器，3DGS 走 Spark
     const traditional = detectTraditionalFormat(url);
@@ -113,7 +119,9 @@ export class SparkEngineAdapter implements EngineAdapter {
       if (traditional) {
         const gltfGroup = await loadTraditionalModel(url, signal);
         if (signal?.aborted || !this.scene) return;
+        this.currentModel = gltfGroup;
         this.scene.add(gltfGroup);
+        this.applyModelTransform(gltfGroup, modelTransform);
         if (this.camera) this.camera.position.set(2, 1.5, 3);
         if (this.controls) this.controls.target.set(0, 0, 0);
       } else {
@@ -123,15 +131,38 @@ export class SparkEngineAdapter implements EngineAdapter {
         if (signal?.aborted || !this.scene) return;
 
         if (result.type === 'mesh' && result.mesh) {
+          this.currentModel = result.mesh;
           this.scene.add(result.mesh);
+          this.applyModelTransform(result.mesh, modelTransform);
         } else if (result.type === 'paged' && result.pagedHandle) {
+          this.currentModel = result.pagedHandle.paged;
           this.scene.add(result.pagedHandle.paged);
+          this.applyModelTransform(result.pagedHandle.paged, modelTransform);
         }
       }
     } catch (e) {
       console.warn(`[SparkEngineAdapter] loadModel 失败 (${url}):`, e);
       throw e;
     }
+  }
+
+  /** 应用模型级方向/坐标系校正 */
+  private applyModelTransform(object: THREE.Object3D, transform?: ModelTransformParams): void {
+    if (!transform) return;
+    if (transform.rotation) {
+      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
+    }
+    if (transform.position) {
+      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
+    }
+    if (transform.scale !== undefined) {
+      const s = Array.isArray(transform.scale)
+        ? new THREE.Vector3(transform.scale[0], transform.scale[1], transform.scale[2])
+        : new THREE.Vector3(transform.scale, transform.scale, transform.scale);
+      object.scale.copy(s);
+    }
+    object.updateMatrixWorld(true);
+    console.log('[SparkEngineAdapter] 应用模型变换:', transform);
   }
 
   setPerformanceTier(tier: DeviceTier): void {

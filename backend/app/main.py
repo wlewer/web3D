@@ -195,7 +195,7 @@ def create_application() -> FastAPI:
         mimetypes.add_type('application/wasm', '.wasm')
 
         class FixedMimeStaticFiles(StaticFiles):
-            """修正 3D 模型文件的 MIME（FastAPI 默认 StaticFiles 经常把未知扩展名当 text/plain）"""
+            """修正 3D 模型文件的 MIME + 静态资源缓存优化"""
             def file_response(self, *args, **kwargs):
                 resp = super().file_response(*args, **kwargs)
                 # 从路径猜 mime
@@ -204,6 +204,12 @@ def create_application() -> FastAPI:
                     mt, _ = mimetypes.guess_type(fp)
                     if mt:
                         resp.headers['content-type'] = mt
+                    # ★ 3D 模型文件 + 纹理长期缓存（不可变内容，版本通过 URL 更新管理）
+                    ext = os.path.splitext(fp)[1].lower()
+                    if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp'):
+                        resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
+                    elif ext in ('.json',):
+                        resp.headers['Cache-Control'] = 'public, max-age=300'
                 return resp
 
         application.mount("/app", FixedMimeStaticFiles(directory=static_dir, html=True), name="static")

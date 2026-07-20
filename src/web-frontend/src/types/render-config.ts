@@ -2,13 +2,19 @@
  * 渲染参数配置 - RenderConfig
  *
  * 统一描述首页3D模型渲染的全局默认值 + 单模型覆盖参数。
- * 全局默认值存于 backend `homepage_settings` (key='render_defaults')。
- * 单模型覆盖存于 `Model3D.metadata_json.renderConfig`。
+ *
+ * ⚠️ 数据源说明：
+ *   - 全局默认值以【后端数据库】为唯一数据源 (homepage_settings, key='render_defaults')
+ *   - 后端首次读取时自动创建默认配置 (BUILTIN_RENDER_DEFAULTS in settings.py)
+ *   - 单模型覆盖存于 Model3D.metadata_json.renderConfig
+ *   - 本文件 DEFAULT_RENDER_CONFIG 仅作为后端 API 完全不可用时的极端兜底
  *
  * 合并优先级（逐层覆盖）：
- *   组件硬编码默认值 → 全局默认配置 → 单模型覆盖配置
+ *   DEFAULT_RENDER_CONFIG(兜底) → 数据库 render_defaults(动态) → metadata_json.renderConfig(模型级)
  *
- * @version 1.0.0
+ * 后台管理 → 渲染控制 页面可动态调整所有参数，实时生效。
+ *
+ * @version 1.1.0
  */
 
 // ==================== 相机 ====================
@@ -20,8 +26,8 @@ export interface CameraConfigParams {
   autoRotate?: boolean;
   /** 旋转速度倍率 (0.2-5.0, 默认 1.0) */
   autoRotateSpeed?: number;
-  /** 相机距离倍率 (1.0-6.0, 默认 2.5) */
-  margin?: number;
+    /** 相机距离倍率 (1.0-6.0, 默认 4.0) */
+    margin?: number;
   /** 智能居中 (默认 true) */
   autoCenter?: boolean;
 
@@ -56,7 +62,7 @@ export interface OrbitConfigParams {
 export interface DecorationConfigParams {
   /** 粒子背景 (默认 true on featured) */
   showParticles?: boolean;
-  /** 粒子大小 (0.05-2.0, 默认 0.3) */
+  /** 粒子大小 (0.05-2.0, 默认 0.08) */
   particleSize?: number;
   /** 展示台 (默认 true on featured) */
   showPlatform?: boolean;
@@ -79,6 +85,17 @@ export interface VisualConfigParams {
   showStats?: boolean;
 }
 
+// ==================== 模型变换 ====================
+
+export interface ModelTransformParams {
+  /** 模型旋转（欧拉角，弧度，按 x, y, z 顺序）。用于修正数据源坐标系导致的倒立/侧躺问题 */
+  rotation?: [number, number, number];
+  /** 模型位置偏移（默认 [0,0,0]） */
+  position?: [number, number, number];
+  /** 模型缩放（默认 1） */
+  scale?: [number, number, number] | number;
+}
+
 // ==================== 完整 RenderConfig ====================
 
 export interface RenderConfig {
@@ -92,9 +109,15 @@ export interface RenderConfig {
   decorations?: DecorationConfigParams;
   /** 视觉配置 */
   visual?: VisualConfigParams;
+  /** 模型变换（修正坐标系、方向、缩放） */
+  modelTransform?: ModelTransformParams;
 }
 
-// ==================== 组件默认值 ====================
+// ==================== 组件兜底默认值（仅在 API 不可用时生效） ====================
+//
+// ⚠️ 后端 BUILTIN_RENDER_DEFAULTS 才是真正的默认值来源。
+//    此处值用于 mergeRenderConfig 的最底层兜底，与后端保持数值一致以便降级时体验不变。
+//    修改默认值请同时更新 backend/app/api/v1/settings.py → BUILTIN_RENDER_DEFAULTS。
 
 export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   version: 1,
@@ -102,7 +125,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
     fov: 50,
     autoRotate: true,
     autoRotateSpeed: 1.0,
-    margin: 2.5,
+    margin: 4.0,
     autoCenter: true,
   },
   orbit: {
@@ -115,7 +138,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
   },
   decorations: {
     showParticles: true,
-    particleSize: 0.3,
+    particleSize: 0.08,
     showPlatform: true,
     showLabels: false,
     labelCount: 3,
@@ -125,6 +148,11 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
     backgroundColor: '#0a0a0f',
     showTitle: true,
     showStats: true,
+  },
+  modelTransform: {
+    rotation: [0, 0, 0],
+    position: [0, 0, 0],
+    scale: 1,
   },
 };
 
@@ -246,6 +274,11 @@ export function toViewerProps(config: RenderConfig): Partial<Base3DViewerProps> 
     if (visual.showStats !== undefined) {
       (props as any).showStats = visual.showStats;
     }
+  }
+
+  // --- 模型变换 ---
+  if (config.modelTransform) {
+    props.modelTransform = config.modelTransform;
   }
 
   return props;

@@ -1,4 +1,11 @@
-/* 应用全局样式 */
+/* ============================================
+   应用全局样式 - 企业级商业展示平台
+   ============================================ */
+
+/* ─── 导入设计令牌 ─── */
+@import './styles/design-tokens.css';
+@import './styles/global-enhancements.css';
+
 * {
   margin: 0;
   padding: 0;
@@ -12,14 +19,16 @@ html, body, #root {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background: #0a0a0f;
-  color: white;
+  background: var(--bg-deep);
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+  font-size: var(--text-base);
 }
 
-/* 应用容器 */
+/* ─── 应用容器 ─── */
 .app {
   width: 100%;
   height: 100vh;
@@ -28,207 +37,254 @@ body {
   overflow: hidden;
 }
 
-/* 主内容区 */
+/* ─── 主内容区 ─── */
 .app-main {
   flex: 1;
   overflow: hidden auto;
   position: relative;
 }
 
-/* 导航栏 */
+/* ════════════════════════════════════════
+   企业级导航栏
+   ════════════════════════════════════════ */
 .app-nav {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1rem 2rem;
-  background: rgba(26, 26, 46, 0.95);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0 var(--space-2xl);
+  height: 56px;
+  background: rgba(10, 10, 24, 0.85);
+  backdrop-filter: var(--blur-lg);
+  -webkit-backdrop-filter: var(--blur-lg);
+  border-bottom: 1px solid var(--border-default);
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-nav);
+  transition: all var(--transition-base);
 }
 
+/* 品牌区 */
 .app-nav-brand {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .app-nav-logo {
-  font-size: 1.5rem;
+  width: 34px;
+  height: 34px;
+  background: var(--gradient-primary);
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: var(--weight-bold);
+  color: white;
+  box-shadow: 0 0 16px rgba(59, 130, 246, 0.3);
+  flex-shrink: 0;
 }
 
 .app-nav-title {
-  font-size: 1.25rem;
-  font-weight: 700;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.3px;
+  color: var(--text-primary);
 }
 
-/* 路由标识 */
-.app-nav-route {
-  font-size: 0.75rem;
-  color: rgba(255, 255, 255, 0.4);
-  margin-left: 0.5rem;
-  padding-left: 0.5rem;
-  border-left: 1px solid rgba(255, 255, 255, 0.15);
-  font-weight: 400;
-  letter-spacing: 0.5px;
-  font-family: 'SF Mono', 'Fira Code', monospace;
-}
-
+/* 导航链接容器 */
 .app-nav-links {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 4px;
 }
 
+/* 导航链接按钮 - 企业级风格 */
 .app-nav-link {
-  padding: 0.5rem 1.25rem;
+  padding: 6px 14px;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 20px;
-  color: white;
-  font-size: 0.9rem;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
   cursor: pointer;
-  transition: all 0.3s ease;
+  transition: all var(--transition-fast);
   white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  border-radius: var(--radius-md);
+  position: relative;
+  letter-spacing: -0.1px;
+  font-family: var(--font-sans);
+  outline: none;
+}
+
+.app-nav-link::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%) scaleX(0);
+  width: 20px;
+  height: 2px;
+  background: var(--color-primary);
+  border-radius: 1px;
+  transition: transform var(--transition-spring);
 }
 
 .app-nav-link:hover {
-  background: rgba(102, 126, 234, 0.2);
-  border-color: rgba(102, 126, 234, 0.5);
+  color: var(--text-primary);
+  background: var(--bg-card);
+}
+
+.app-nav-link:hover::after {
+  transform: translateX(-50%) scaleX(1);
+  width: 24px;
 }
 
 .app-nav-link.active {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  border-color: transparent;
+  color: var(--text-primary);
+  background: rgba(59, 130, 246, 0.1);
 }
 
-/* 语言切换器 */
+.app-nav-link.active::after {
+  transform: translateX(-50%) scaleX(1);
+  width: 28px;
+  background: var(--color-primary);
+  box-shadow: 0 0 8px var(--color-primary-glow);
+}
+
+/* Showcase 专属样式 */
+.showcase-nav-link {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(139, 92, 246, 0.1)) !important;
+  border: 1px solid rgba(59, 130, 246, 0.15) !important;
+  border-radius: var(--radius-md) !important;
+  margin-left: 8px !important;
+  color: var(--color-primary-light) !important;
+}
+
+.showcase-nav-link:hover {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)) !important;
+  border-color: var(--border-active) !important;
+}
+
+.showcase-nav-link.active {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.25), rgba(139, 92, 246, 0.25)) !important;
+  border-color: var(--border-active) !important;
+  box-shadow: 0 0 16px rgba(59, 130, 246, 0.2) !important;
+}
+
+/* ─── 语言切换器 ─── */
 .language-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 20px;
-  color: white;
+  justify-content: center;
+  min-width: 40px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.3s ease;
-  font-size: 0.9rem;
+  transition: all var(--transition-fast);
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
   white-space: nowrap;
+  letter-spacing: 0.3px;
 }
 
 .language-switcher:hover {
-  background: rgba(102, 126, 234, 0.3);
-  border-color: rgba(102, 126, 234, 0.5);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
 }
 
 .language-flag {
-  font-size: 1.1rem;
+  font-size: 1rem;
 }
 
 .language-name {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
-/* 用户头像组件 */
+/* ─── 用户头像组件 ─── */
 .user-avatar {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.35rem 0.75rem 0.35rem 0.35rem;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 25px;
-  transition: all 0.3s ease;
+  gap: 8px;
+  padding: 3px 10px 3px 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  transition: all var(--transition-fast);
 }
 
 .user-avatar:hover {
-  background: rgba(102, 126, 234, 0.2);
-  border-color: rgba(102, 126, 234, 0.4);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
 }
 
 .user-avatar-img {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid rgba(102, 126, 234, 0.5);
+  border: 2px solid var(--border-active);
+  flex-shrink: 0;
 }
 
 .user-avatar-name {
-  font-size: 0.9rem;
-  font-weight: 500;
-  color: white;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
 }
 
 .user-logout-btn {
-  padding: 0.3rem 0.75rem;
-  background: rgba(239, 68, 68, 0.2);
+  padding: 3px 10px;
+  background: transparent;
   border: 1px solid rgba(239, 68, 68, 0.3);
-  border-radius: 15px;
-  color: #fca5a5;
-  font-size: 0.8rem;
+  border-radius: var(--radius-full);
+  color: var(--color-error);
+  font-size: 12px;
   cursor: pointer;
-  transition: all 0.3s ease;
+  transition: all var(--transition-fast);
 }
 
 .user-logout-btn:hover {
-  background: rgba(239, 68, 68, 0.4);
-  border-color: rgba(239, 68, 68, 0.5);
-  color: white;
+  background: rgba(239, 68, 68, 0.15);
+  border-color: var(--color-error);
 }
 
-/* 响应式 - 平板 */
+/* ─── 响应式 - 平板 ─── */
 @media (max-width: 992px) {
   .app-nav {
-    padding: 0.75rem 1rem;
+    padding: 0 var(--space-lg);
+    height: 52px;
   }
   
   .app-nav-links {
-    gap: 0.5rem;
+    gap: 2px;
   }
   
   .app-nav-link {
-    padding: 0.4rem 0.8rem;
-    font-size: 0.8rem;
+    padding: 5px 10px;
+    font-size: 12px;
   }
 }
 
-/* 响应式 - 手机大屏 (768px) */
+/* ─── 响应式 - 手机大屏 ─── */
 @media (max-width: 768px) {
   .app-nav {
-    padding: 0.5rem 0.75rem;
-    flex-direction: row;
-    flex-wrap: nowrap;
-    justify-content: space-between;
-    height: 50px;
-    overflow: hidden;
+    padding: 0 var(--space-md);
+    height: 48px;
   }
 
-  .app-nav-brand {
-    flex-shrink: 0;
-    margin-right: 0.5rem;
-  }
-  
   .app-nav-title {
-    font-size: 0.95rem;
+    font-size: var(--text-base);
   }
 
   .app-nav-links {
-    display: flex;
-    flex-wrap: nowrap;
     overflow-x: auto;
-    gap: 0.3rem;
+    gap: 2px;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
@@ -237,26 +293,16 @@ body {
     display: none;
   }
   
-  /* 隐藏次要导航项，只保留核心 */
-  .app-nav-link:not(.active) {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.7rem;
-  }
-  
   .app-nav-link {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.75rem;
-    white-space: nowrap;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    padding: 4px 8px;
+    font-size: 12px;
   }
-  
+
   .language-switcher {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.7rem;
-    flex-shrink: 0;
+    min-width: 36px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11px;
   }
   
   .language-name {
@@ -268,78 +314,43 @@ body {
   }
 }
 
-/* 响应式 - 手机标准屏 (480px)：极度精简 */
+/* ─── 响应式 - 手机小屏 ─── */
 @media (max-width: 480px) {
   .app-nav {
-    padding: 0.4rem 0.5rem;
+    padding: 0 var(--space-sm);
     height: 44px;
   }
   
   .app-nav-logo {
-    font-size: 1.1rem;
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
   }
   
   .app-nav-title {
-    display: none; /* 小屏隐藏标题文字 */
-  }
-  
-  /* 只保留活跃状态的导航项 */
-  .app-nav-link {
-    padding: 0.25rem 0.4rem;
-    font-size: 0.65rem;
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-  
-  /* 隐藏未激活的导航项 */
-  .app-nav-link:not(.active) {
     display: none;
+  }
+  
+  .app-nav-link {
+    padding: 3px 6px;
+    font-size: 11px;
   }
   
   .language-switcher {
-    padding: 0.25rem 0.4rem;
-    font-size: 0.65rem;
+    min-width: 32px;
   }
   
   .user-avatar {
-    padding: 0.25rem;
+    padding: 2px;
   }
 }
 
-/* 响应式 - iPhone SE/小屏 (375px)：极致精简 */
-@media (max-width: 375px) {
-  .app-nav {
-    padding: 0.3rem 0.4rem;
-    height: 40px;
-  }
-  
-  .app-nav-logo {
-    font-size: 1rem;
-  }
-  
-  /* 只显示logo和语言切换 */
-  .app-nav-link {
-    display: none;
-  }
-  
-  .app-nav-link.active {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.2rem 0.4rem;
-    font-size: 0.6rem;
-    white-space: nowrap;
-  }
-}
-
-/* Ant Design 覆盖样式 */
-.ant-spin-nested-loading > div > .ant-spin {
-  max-height: none;
-}
-
-.ant-spin-nested-loading,
-.ant-spin-container {
-  height: auto;
+/* ─── Showcase 加载提示 ─── */
+.showcase-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-md);
 }

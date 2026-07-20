@@ -55,6 +55,7 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
   language,
   particleSize,
   customCameraConfig,
+  modelTransform,
   orbitEnabled,
   orbitDuration,
   orbitMode,
@@ -146,6 +147,7 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
           onOrbitStateChange={onOrbitStateChange}
           onOrbitCycleComplete={onOrbitCycleComplete}
           customCameraConfig={customCameraConfig}
+          modelTransform={modelTransform}
           onCameraConfigSave={onCameraConfigSave}
           onLoadComplete={handleLoadComplete}
           onError={handleError}

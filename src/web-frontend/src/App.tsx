@@ -1,12 +1,10 @@
 // 应用入口
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { HomePage, GalleryPage, AuthPage, UploadPage, BookViewerPage, BookGalleryPage, SuperSplatGalleryPage } from './pages';
+import { HomePage, GalleryPage, UploadPage, BookViewerPage, SuperSplatGalleryPage } from './pages';
 import { Week2ComponentsTest } from './pages/Test';
-import { Workshop3D } from './pages/Workshop3D';
 import { SparkEditor } from './pages/Editor/SparkEditor';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
-import { getCurrentUser, logout, type User } from './pages/Auth';
 import { AdminEntry } from './admin';
 import { fetchNavMenus } from './services/templateService';
 import type { NavMenuItem, PageContext } from './types/template';
@@ -36,31 +34,10 @@ function LanguageSwitcher() {
   );
 }
 
-// 用户头像组件
-function UserAvatar({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const { t } = useTranslation();
-
-  return (
-    <div className="user-avatar">
-      <img
-        src={user.avatar || `https://api.dicebear.com/7.x/initials/svg?seed=${user.username}`}
-        alt={user.username}
-        className="user-avatar-img"
-      />
-      <span className="user-avatar-name">{user.username}</span>
-      <button className="user-logout-btn" onClick={onLogout}>
-        {t.nav.logout}
-      </button>
-    </div>
-  );
-}
-
 // 导航栏组件（支持数据驱动 + 硬编码回退）
-function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
+function NavBar({ currentPage, setCurrentPage, navItems }: {
   currentPage: string;
   setCurrentPage: (page: string) => void;
-  user: User | null;
-  onLogout: () => void;
   navItems?: NavMenuItem[] | null;
 }) {
   const { t } = useTranslation();
@@ -82,9 +59,8 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
         if (currentPage.startsWith('/')) return item.route === currentPage;
         const pageRouteMap: Record<string, string> = {
           'home': '/', 'gallery': '/gallery', 'supersplat-gallery': '/supersplat-gallery',
-          'workshop': '/workshop',
-          'upload': '/upload', 'auth': '/auth', 'book': '/book',
-          'book-gallery': '/book-gallery', 'spark-editor': '/editor/spark',
+          'upload': '/upload', 'book': '/book',
+          'spark-editor': '/editor/spark',
           'week2-components-test': '/test/week2-components-test',
         };
         return item.route === pageRouteMap[currentPage];
@@ -94,7 +70,7 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
   return (
     <nav className="app-nav">
       <div className="app-nav-brand">
-        <span className="app-nav-logo">🎨</span>
+        <span className="app-nav-logo">3D</span>
         <span className="app-nav-title">{t.app.name}</span>
       </div>
       <div className="app-nav-links">
@@ -116,18 +92,11 @@ function NavBar({ currentPage, setCurrentPage, user, onLogout, navItems }: {
         {!useDataDriven && (<>
           <button className={`app-nav-link ${currentPage === 'home' ? 'active' : ''}`} onClick={() => setCurrentPage('home')}>{t.nav.home}</button>
           <button className={`app-nav-link ${currentPage === 'gallery' ? 'active' : ''}`} onClick={() => setCurrentPage('gallery')}>{t.nav.gallery}</button>
-          <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>🧪 Week 2组件验证</button>
+          <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>Week 2</button>
           <button className={`app-nav-link ${currentPage === 'upload' ? 'active' : ''}`} onClick={() => setCurrentPage('upload')}>{t.nav.upload}</button>
-          <button className={`app-nav-link ${currentPage === 'workshop' ? 'active' : ''}`} onClick={() => setCurrentPage('workshop')}>🏭 {language === 'zh-CN' ? '3D车间' : '3D Workshop'}</button>
         </>)}
         {/* ★ Showcase 入口始终可见，不依赖 navItems API */}
-        <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')} style={{background:'linear-gradient(135deg,rgba(96,165,250,0.15),rgba(167,139,250,0.15))',border:'1px solid rgba(96,165,250,0.2)',borderRadius:6,marginLeft:4}}>🎨 3D Showcase</button>
-        {!user ? (
-          useDataDriven ? null :
-          <button className={`app-nav-link ${currentPage === 'auth' ? 'active' : ''}`} onClick={() => setCurrentPage('auth')}>{t.nav.login}</button>
-        ) : (
-          <UserAvatar user={user} onLogout={onLogout} />
-        )}
+        <button className={`app-nav-link showcase-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>3D Showcase</button>
         <LanguageSwitcher />
       </div>
     </nav>
@@ -149,33 +118,21 @@ function AppContent() {
     // 回退硬编码路径
     if (path === '/' || path === '') return 'home';
     if (path === '/test/week2-components-test') return 'week2-components-test';
-    if (path === '/auth') return 'auth';
     if (path === '/upload') return 'upload';
     if (path === '/editor/spark') return 'spark-editor';
     if (path === '/book') return 'book';
-    if (path === '/book-gallery') return 'book-gallery';
     if (path === '/gallery') return 'gallery';
     if (path === '/supersplat-gallery') return 'supersplat-gallery';
     if (path === '/showcase') return 'showcase';
-    if (path === '/workshop') return 'workshop';
     // 尝试从路径提取页面名
     const segments = path.split('/').filter(Boolean);
     return segments[0] || 'home';
   };
 
   const [currentPage, setCurrentPage] = useState('home');
-  const [user, setUser] = useState<User | null>(null);
 
   // nav_menus API 数据（空 = 回退硬编码模式）
   const [navItems, setNavItems] = useState<NavMenuItem[] | null>(null);
-
-  // 初始化检查登录状态
-  useEffect(() => {
-    const currentUser = getCurrentUser();
-    if (currentUser) {
-      setUser(currentUser);
-    }
-  }, []);
 
   // 加载导航菜单数据，并初始化当前页面（支持动态路由）
   useEffect(() => {
@@ -196,14 +153,6 @@ function AppContent() {
         setCurrentPage(getPageFromPath());
       });
   }, []);
-
-  // 处理登出
-  const handleLogout = () => {
-    logout();
-    setUser(null);
-    setCurrentPage('home');
-    window.history.pushState({}, '', '/');
-  };
 
   // 页面切换时同步URL
   const handlePageChange = (page: string) => {
@@ -238,13 +187,10 @@ function AppContent() {
       'gallery': '/gallery',
       'showcase': '/showcase',
       'supersplat-gallery': '/supersplat-gallery',
-      'workshop': '/workshop',
       'week2-components-test': '/test/week2-components-test',
-      'auth': '/auth',
       'upload': '/upload',
       'spark-editor': '/editor/spark',
       'book': '/book',
-      'book-gallery': '/book-gallery',
     };
     window.history.pushState({}, '', pathMap[actualPage] || (actualPage.startsWith('/') ? actualPage : '/'));
   };
@@ -258,9 +204,8 @@ function AppContent() {
     const routeMap: Record<string, string> = {
       'home': '/', 'gallery': '/gallery', 'showcase': '/showcase',
       'supersplat-gallery': '/supersplat-gallery',
-      'workshop': '/workshop',
-      'upload': '/upload', 'auth': '/auth', 'book': '/book',
-      'book-gallery': '/book-gallery', 'spark-editor': '/editor/spark',
+      'upload': '/upload', 'book': '/book',
+      'spark-editor': '/editor/spark',
       'week2-components-test': '/test/week2-components-test',
     };
     return item.route === routeMap[currentPage];
@@ -295,13 +240,13 @@ function AppContent() {
         params: {},
         query: {},
         language: navigator.language.startsWith('zh') ? 'zh-CN' : 'en-US',
-        user,
+        user: null,
       };
       return <TemplateRenderer templateId={currentNavMenuItem.template_id} context={context} />;
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'book-gallery', 'workshop', 'spark-editor', 'week2-components-test'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'week2-components-test'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -320,14 +265,11 @@ function AppContent() {
         </Suspense>
       )}
       {currentPage === 'spark-editor' && <SparkEditor />}
-      {currentPage === 'workshop' && <Workshop3D />}
       {currentPage === 'gallery' && <GalleryPage />}
       {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
-      {currentPage === 'auth' && <AuthPage onSuccess={() => handlePageChange('home')} />}
       {currentPage === 'upload' && <UploadPage />}
       {currentPage === 'book' && <BookViewerPage onNavigate={() => handlePageChange('home')} />}
-      {currentPage === 'book-gallery' && <BookGalleryPage onNavigate={() => handlePageChange('home')} />}
     </>);
   };
 
@@ -336,8 +278,6 @@ function AppContent() {
       <NavBar
         currentPage={currentPage}
         setCurrentPage={handlePageChange}
-        user={user}
-        onLogout={handleLogout}
         navItems={navItems}
       />
       

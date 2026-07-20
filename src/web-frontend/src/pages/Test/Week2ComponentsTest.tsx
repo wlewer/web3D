@@ -25,6 +25,8 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '自然',
     categoryEn: 'Nature',
+    // 静态 SPZ 与数据库版本同源，需默认翻转校正
+    modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
       { id: 'p1', name: '生态研究', nameEn: 'Ecology Research', description: '用于昆虫生态研究与教学', descriptionEn: 'For insect ecology research and education', color: '#22c55e', position: [-2, 1, 0] },
       { id: 'p2', name: '艺术摄影', nameEn: 'Art Photography', description: '高精度3D艺术品展示', descriptionEn: 'High-precision 3D art showcase', color: '#f97316', position: [2, 1, 0] },
@@ -39,6 +41,7 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '宠物',
     categoryEn: 'Pet',
+    modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
       { id: 'p1', name: '宠物医疗', nameEn: 'Pet Healthcare', description: '宠物健康检测3D参考模型', descriptionEn: 'Pet health check 3D reference model', color: '#ec4899', position: [0, 0.8, 0] },
     ]
@@ -52,6 +55,8 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '美食',
     categoryEn: 'Food',
+    // 该静态文件已预校正为正立，不再额外翻转
+    modelTransform: { rotation: [0, 0, 0], position: [0, 0, 0], scale: 1 },
     products: []
   },
   {
@@ -63,6 +68,7 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '科技',
     categoryEn: 'Tech',
+    modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: []
   },
   {
@@ -74,6 +80,7 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '极地',
     categoryEn: 'Polar',
+    modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: []
   },
   {
@@ -85,6 +92,7 @@ const TEST_MODELS = [
     format: 'SPZ',
     category: '甜品',
     categoryEn: 'Dessert',
+    modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: []
   },
 ];
@@ -531,6 +539,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
+                        modelTransform={m.modelTransform}
                         layout="compact"
                         autoCenter={true}
                         margin={1.8}
@@ -564,6 +573,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
+                        modelTransform={m.modelTransform}
                         layout="compact"
                         autoCenter={true}
                         margin={2.0}
@@ -594,6 +604,7 @@ export function Week2ComponentsTest() {
               <UniversalGaussianCardV3
                 ref={v3Ref}
                 modelUrl={model.url}
+                modelTransform={model.modelTransform}
                 layout={layout}
                 autoCenter={true}
                 margin={margin}

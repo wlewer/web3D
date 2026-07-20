@@ -10,6 +10,7 @@
  */
 
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
+import type { ModelTransformParams } from '../../types/render-config';
 
 // postMessage 消息类型
 interface ViewerMessage {
@@ -153,7 +154,9 @@ export class IframeEngineAdapter implements EngineAdapter {
     window.addEventListener('message', this.messageHandler);
   }
 
-  async loadModel(url: string, signal?: AbortSignal): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+    const signal = options?.signal;
+    const modelTransform = options?.modelTransform;
     if (!this.iframe) {
       throw new Error('IframeEngineAdapter 未 mount');
     }
@@ -171,10 +174,16 @@ export class IframeEngineAdapter implements EngineAdapter {
       signal.addEventListener('abort', sendAbort, { once: true });
     }
 
-    // 通过 postMessage 发送模型 URL
+    // 通过设置 iframe src 的 content 参数加载模型（viewer26 从 URL 读取模型路径）
+    // 同时保留 postMessage 作为扩展接口（如 future 的 modelTransform、取消加载等）
+    const separator = this.viewerHtml.includes('?') ? '&' : '?';
+    this.iframe.src = `${this.viewerHtml}${separator}content=${encodeURIComponent(url)}`;
+
+    // 通过 postMessage 发送模型 URL 及可选变换（iframe 内部可解析）
     this.postMessage({
       type: 'viewer:load',
       content: url,
+      payload: modelTransform ? { modelTransform } : undefined,
     });
   }
 

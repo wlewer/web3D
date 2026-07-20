@@ -15,11 +15,8 @@ import { ErrorBoundary } from './ErrorBoundary';
 // 需要懒加载的页面组件（均为 named export，需 .then 提取）
 const HomePage = React.lazy(() => import('../../pages/Home/HomePage').then(m => ({ default: m.HomePage })));
 const GalleryPage = React.lazy(() => import('../../pages/Gallery/GalleryPage').then(m => ({ default: m.GalleryPage })));
-const Workshop3D = React.lazy(() => import('../../pages/Workshop3D/Workshop3D').then(m => ({ default: m.Workshop3D })));
-const AuthPage = React.lazy(() => import('../../pages/Auth/AuthPage').then(m => ({ default: m.AuthPage })));
 const UploadPage = React.lazy(() => import('../../pages/Upload/UploadPage').then(m => ({ default: m.UploadPage })));
 const BookViewerPage = React.lazy(() => import('../../pages/BookViewer/BookViewerPage').then(m => ({ default: m.BookViewerPage })));
-const BookGalleryPage = React.lazy(() => import('../../pages/BookGallery/BookGalleryPage').then(m => ({ default: m.BookGalleryPage })));
 const SparkEditor = React.lazy(() => import('../../pages/Editor/SparkEditor').then(m => ({ default: m.SparkEditor })));
 const Week2ComponentsTest = React.lazy(() => import('../../pages/Test/Week2ComponentsTest').then(m => ({ default: m.Week2ComponentsTest })));
 const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/SuperSplatGalleryPage').then(m => ({ default: m.SuperSplatGalleryPage })));
@@ -28,12 +25,9 @@ const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/Su
 const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
   'home': HomePage,
   'gallery': GalleryPage,
-  'workshop': Workshop3D,
-  'auth': AuthPage,
   'upload': UploadPage,
   'spark-editor': SparkEditor,
   'book': BookViewerPage,
-  'book-gallery': BookGalleryPage,
   'week2-components-test': Week2ComponentsTest,
   'supersplat-gallery': SuperSplatGalleryPage,
 };
@@ -69,7 +63,7 @@ export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigat
   }
 
   // 兼容不同页面组件的 prop 签名
-  // AuthPage 用 onSuccess, HomePage/BookViewer/BookGallery 用 onNavigate
+  // 各页面组件按需使用 onNavigate 或 onSuccess
   const commonProps = {
     onNavigate: onNavigate,
     onSuccess: onNavigate,

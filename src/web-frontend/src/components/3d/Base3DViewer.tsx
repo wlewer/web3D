@@ -25,6 +25,7 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
 import { SmartCenteringEngine, type FitConfig } from './engines/SmartCenteringEngine';
 import { ModelLoader } from './engines/ModelLoader';
+import type { ModelTransformParams } from '../../types/render-config';
 import { CameraManager, type CameraConfig } from './engines/CameraManager';
 import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoration';
 import { globalModelCache } from './engines/GlobalModelCache';
@@ -45,6 +46,21 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
   }
   throw new Error('\u6240\u6709\u91cd\u8bd5\u5747\u5931\u8d25');
 }
+
+/** 判断是否为 3DGS 类格式（spz/ply/splat/ksplat），这些格式从训练管线导出时常出现坐标系倒置 */
+function is3DGSFormat(format?: string): boolean {
+  if (!format) return false;
+  const f = format.toLowerCase().replace(/^\./, '').trim();
+  return ['spz', 'ply', 'splat', 'ksplat', 'rad'].includes(f);
+}
+
+/** 默认方向校正：X 轴旋转 180°，用于修正 3DGS 模型常见的倒立问题。
+ *  如果数据库已配置 modelTransform，则优先使用数据库配置。 */
+const DEFAULT_3DGS_TRANSFORM: ModelTransformParams = {
+  rotation: [Math.PI, 0, 0],
+  position: [0, 0, 0],
+  scale: 1,
+};
 
 export type LayoutMode = 
   | 'featured'    // 首页：全屏展示
@@ -90,6 +106,10 @@ export interface Base3DViewerProps {
   decorations?: DecorationConfig; // 装饰配置（粒子、展示台、标签）
   /** 统一装饰控制协议（与 decorations 二选一，优先使用 decorations） */
   decorationControls?: DecorationControlProps;
+
+  // ========== 模型变换（方向/坐标系校正） ==========
+  /** 模型级旋转/位移/缩放校正。优先于硬编码翻转，支持按模型精确修正方向 */
+  modelTransform?: ModelTransformParams;
   
   // ========== 相机配置保存 ==========
   customCameraConfig?: CameraConfig | null;  // ✅ 对齐V2：自定义相机配置（优先使用）
@@ -182,6 +202,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   decorations,
   customCameraConfig = null,
   decorationControls,
+  modelTransform,
   orbitEnabled = false,
   orbitDuration = 12000,
   orbitMode,
@@ -200,6 +221,19 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onCameraConfigSave,
   onCameraModeChange,
 }, ref) => {
+  // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
+
+  // ★ 默认 3DGS 方向校正：如果数据库没有显式配置 modelTransform，则自动应用默认翻转
+  // 这解决了大量 Gaussian Splatting 模型（spz/ply/splat）因导出坐标系导致倒立的问题
+  const effectiveModelTransform = useMemo<ModelTransformParams | undefined>(() => {
+    if (modelTransform) return modelTransform;
+    if (is3DGSFormat(modelFormat)) {
+      console.log(`[Base3DViewer] 模型 ${modelUrl} 格式为 ${modelFormat}，未配置 modelTransform，应用默认 3DGS 方向校正 (π,0,0)`);
+      return DEFAULT_3DGS_TRANSFORM;
+    }
+    return undefined;
+  }, [modelTransform, modelFormat, modelUrl]);
+
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
   const effectiveDecorations = useMemo(() => {
     return decorations || (decorationControls ? buildDecorationConfig(decorationControls, layout) : undefined);
@@ -514,6 +548,40 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const renderingLockRef = useRef(false);
   const renderingLockTimerRef = useRef(0);
 
+  // ========== 模型变换应用（方向/坐标系校正） ==========
+
+  const applyModelTransform = useCallback((object: THREE.Object3D | SplatMesh, transform?: ModelTransformParams) => {
+    if (!transform) return;
+    if (transform.rotation) {
+      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
+    }
+    if (transform.position) {
+      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
+    }
+    if (transform.scale !== undefined) {
+      const s = Array.isArray(transform.scale)
+        ? new THREE.Vector3(transform.scale[0], transform.scale[1], transform.scale[2])
+        : new THREE.Vector3(transform.scale, transform.scale, transform.scale);
+      object.scale.copy(s);
+    }
+    object.updateMatrixWorld(true);
+  }, []);
+
+  /** 从缓存模型派生出一个带当前变换的独立实例，避免全局缓存被污染。
+   *  对 GLB/OBJ/PLY 等标准网格执行 clone；对 SplatMesh 直接复用（同一模型通常在各视图使用同一校正）。 */
+  const deriveModelFromCache = useCallback((cached: THREE.Object3D | SplatMesh): THREE.Object3D | SplatMesh => {
+    if (cached instanceof SplatMesh) {
+      return cached;
+    }
+    try {
+      const cloned = cached.clone(true) as THREE.Object3D;
+      return cloned;
+    } catch (err) {
+      console.warn('模型 clone 失败，复用缓存实例（可能导致多视图变换共享）:', err);
+      return cached;
+    }
+  }, []);
+
   // ========== 智能居中算法（使用 SmartCenteringEngine） ==========
 
   
@@ -754,13 +822,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         controlsRef.current.enabled = false;
       }
       
-      modelRef.current = cachedModel;
-      sparkRef.current.add(cachedModel);
+      const derivedModel = deriveModelFromCache(cachedModel) as SplatMesh;
+      modelRef.current = derivedModel;
+      sparkRef.current.add(derivedModel);
+      applyModelTransform(derivedModel, effectiveModelTransform);
       
       // 对缓存模型执行智能居中
       if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig) {
         console.log('🎯 缓存模型：执行智能居中...');
-        smartFitCameraToObject(cachedModel, cameraRef.current, canvasRef.current, {
+        smartFitCameraToObject(derivedModel, cameraRef.current, canvasRef.current, {
           margin: margin,
           trimThreshold: 0.05,
           preferAxis: 'auto',
@@ -865,6 +935,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // 添加到SparkRenderer
       sparkRef.current.add(splat);
 
+      // 应用模型变换（方向/坐标系校正）
+      applyModelTransform(splat, effectiveModelTransform);
+
       // ★ 加入缓存（下次切换回此模型直接复用，无需重新下载解析）
       modelCacheRef.current.set(modelUrl, splat);
       globalModelCache.set(modelUrl, splat);  // 同步到全局缓存
@@ -920,7 +993,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 对于PLY文件，向上传播错误以便 loadSplatWithFallback 降级到标准PLY
       if (modelUrl.endsWith('.ply')) throw err;
     }
-  }, [modelUrl, modelFormat, isStreaming, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError, effectiveDecorations]);
+  }, [modelUrl, modelFormat, isStreaming, autoCenter, margin, smartFitCameraToObject, customCameraConfig, applyModelTransform, effectiveModelTransform, onLoadComplete, onError, effectiveDecorations]);
 
   /**
    * 加载GLB模型 - 完全对齐V2第1009-1113行
@@ -932,12 +1005,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     const cachedModel = modelCacheRef.current.get(modelUrl);
     if (cachedModel && !(cachedModel instanceof SplatMesh)) {
       console.log('📦 命中局部缓存，复用GLB模型:', modelUrl);
-      modelRef.current = cachedModel;
-      sceneRef.current.add(cachedModel);
+      const derivedModel = deriveModelFromCache(cachedModel);
+      modelRef.current = derivedModel;
+      sceneRef.current.add(derivedModel);
+      applyModelTransform(derivedModel, effectiveModelTransform);
 
       setLoadingStage('processing');
       if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig) {
-        smartFitCameraToObject(cachedModel, cameraRef.current, canvasRef.current, {
+        smartFitCameraToObject(derivedModel, cameraRef.current, canvasRef.current, {
           margin, trimThreshold: 0.05, preferAxis: 'auto', autoCenter: true
         });
       } else if (customCameraConfig) {
@@ -980,6 +1055,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       const model = loadResult.model;
       modelRef.current = model;
       sceneRef.current?.add(model);
+      applyModelTransform(model, effectiveModelTransform);
       // ★ 加入局部缓存（下次切换回此模型直接复用）
       modelCacheRef.current.set(modelUrl, model);
 
@@ -1027,7 +1103,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       setLoading(false);
       onError?.(err as Error);
     }
-  }, [modelUrl, modelFormat, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError, effectiveDecorations]);
+  }, [modelUrl, modelFormat, autoCenter, margin, smartFitCameraToObject, customCameraConfig, applyModelTransform, effectiveModelTransform, onLoadComplete, onError, effectiveDecorations]);
 
   /**
    * 加载PLY模型（完全对齐V2第1116-1320行）
@@ -1043,11 +1119,13 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     const cachedModel = modelCacheRef.current.get(modelUrl);
     if (cachedModel && !(cachedModel instanceof SplatMesh)) {
       console.log('📦 命中局部缓存，复用PLY模型:', modelUrl);
-      modelRef.current = cachedModel;
-      sceneRef.current.add(cachedModel);
+      const derivedModel = deriveModelFromCache(cachedModel);
+      modelRef.current = derivedModel;
+      sceneRef.current.add(derivedModel);
+      applyModelTransform(derivedModel, effectiveModelTransform);
 
       if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig) {
-        smartFitCameraToObject(cachedModel, cameraRef.current, canvasRef.current, {
+        smartFitCameraToObject(derivedModel, cameraRef.current, canvasRef.current, {
           margin, trimThreshold: 0.05, preferAxis: 'auto', autoCenter: true
         });
       }
@@ -1167,6 +1245,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       
       sceneRef.current.add(object3D);
       modelRef.current = object3D;
+      applyModelTransform(object3D, effectiveModelTransform);
       // ★ 加入局部缓存（下次切换回此模型直接复用）
       modelCacheRef.current.set(modelUrl, object3D);
 
@@ -1207,7 +1286,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         onError?.(err as Error);
       }
     }
-  }, [modelUrl, modelFormat, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError, effectiveDecorations]);
+  }, [modelUrl, modelFormat, autoCenter, margin, smartFitCameraToObject, customCameraConfig, applyModelTransform, effectiveModelTransform, onLoadComplete, onError, effectiveDecorations]);
 
   /**
    * ★ 加载PLY模型：先尝试高斯SplatMesh，失败后自动降级为标准PLY点云

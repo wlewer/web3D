@@ -25,16 +25,56 @@ RENDER_DEFAULTS_KEY = "render_defaults"
 CAROUSEL_CONFIG_KEY = "carousel_config"
 GALLERY_LAYOUT_KEY = "layout_presets"
 
+# 后端维护的全局渲染默认值（唯一数据源）
+# 前端硬编码 DEFAULT_RENDER_CONFIG 仅作为API不可用时的最终兜底
+BUILTIN_RENDER_DEFAULTS = {
+    "version": 1,
+    "camera": {
+        "fov": 50,
+        "autoRotate": True,
+        "autoRotateSpeed": 1.0,
+        "margin": 4.0,        # 相机距离倍率，值越大模型在视野中越小
+        "autoCenter": True,
+    },
+    "orbit": {
+        "enabled": False,
+        "presetId": "full-showcase",
+        "duration": 12000,
+        "speed": 1.0,
+        "centerYOffset": 0,
+        "modeParams": {},
+    },
+    "decorations": {
+        "showParticles": True,
+        "particleSize": 0.08,  # 默认粒子大小（小颗粒不遮挡模型）
+        "showPlatform": True,
+        "showLabels": False,
+        "labelCount": 3,
+        "language": "zh-CN",
+    },
+    "visual": {
+        "backgroundColor": "#0a0a0f",
+        "showTitle": True,
+        "showStats": True,
+    },
+    "modelTransform": {
+        "rotation": [0, 0, 0],
+        "position": [0, 0, 0],
+        "scale": 1,
+    },
+}
+
 
 @router.get("/render-defaults")
 async def get_render_defaults(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    获取全局渲染默认配置
+    获取全局渲染默认配置（后端为唯一数据源）
     Get global render defaults
 
-    无需登录认证，首页和admin页面都需要读取
+    首次读取时自动创建默认配置，后续可通过 PUT 接口或管理后台动态调整。
+    无需登录认证，首页和admin页面都需要读取。
     """
     try:
         result = await db.execute(
@@ -43,8 +83,15 @@ async def get_render_defaults(
         setting = result.scalar_one_or_none()
 
         if setting is None:
-            # 未有配置时返回空对象，前端使用组件默认值
-            return {"key": RENDER_DEFAULTS_KEY, "value": {}}
+            # 首次读取：自动创建默认配置记录
+            setting = HomepageSettings(
+                key=RENDER_DEFAULTS_KEY,
+                value=BUILTIN_RENDER_DEFAULTS,
+            )
+            db.add(setting)
+            await db.commit()
+            await db.refresh(setting)
+            logger.info("首次读取 render_defaults，已自动创建默认配置")
 
         return {"key": setting.key, "value": setting.value}
     except Exception as e:

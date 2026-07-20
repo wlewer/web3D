@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import type { RenderConfig, ModelTransformParams } from '../../types/render-config';
 import { EngineManager } from '../engine/EngineManager';
 import {
   detectModelFormat,
@@ -23,6 +24,7 @@ import {
   getEnginesForDevice,
   getFormatColor,
 } from '../utils/formatDetector';
+import { getEngineFromUrl } from '../utils/engineSelector';
 import type { EngineType, ModelFormat, DeviceTier } from '../types/showcase';
 import './ShowcasePage.css';
 
@@ -67,6 +69,8 @@ interface CardItem {
   cameraParams?: string;
   /** ★ 海报版本号，每次截图保存后 +1，强制 canvas 重绘（无刷新替换） */
   thumbnailVersion?: number;
+  /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
+  modelTransform?: ModelTransformParams;
 }
 
 // ★ 相对路径转绝对路径
@@ -78,17 +82,26 @@ function absoluteUrl(path: string): string {
 }
 
 // ─── 智能引擎选择（v2.0 — 支持流式路由） ───
-function selectEngineForModel(
+function selectShowcaseEngine(
   item: CardItem,
   preferred: EngineType,
   deviceTier: DeviceTier
 ): EngineType {
-  // ★ 流式模型 → iframe（viewer26 原生支持 meta.json + 分片 .ply 流式）
+  // 1. URL 参数优先级最高：便于通过链接直接指定渲染引擎，例如 ?engine=spark
+  const urlEngine = getEngineFromUrl();
+  if (urlEngine) return urlEngine;
+
+  // 2. 流式模型优先使用 iframe（Spark 等本地引擎无法加载渐进式流式切片）
   if (item.isStreaming && item.streamUrl) {
-    // 用户明确选了非 iframe → 仍可切换；默认走 iframe
-    if (preferred === 'iframe') return 'iframe';
+    return 'iframe';
   }
-  // 普通静态模型走智能策略
+
+  // 3. 有模型方向校正 → 强制使用 Spark 引擎（当前只有 Spark 适配器实现了 modelTransform）
+  if (item.modelTransform) {
+    return 'spark';
+  }
+
+  // 4. 普通静态模型走智能策略
   return selectBestEngine(item.format, item.fileSize, deviceTier);
 }
 
@@ -243,8 +256,13 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
   useEffect(() => {
     if (engine !== 'iframe') return;
+    let progressTimer: number | undefined;
+    let timeoutTimer: number | undefined;
+    let simulatedProgress = 0;
+    let lastRealProgress = 0;
+    let stalled = false;
+
     const handler = (e: MessageEvent) => {
-      // 解析 JSON 消息（来自 index.html 的 progress bridge）
       let msg: { type?: string; progress?: number } | null = null;
       if (typeof e.data === 'string') {
         try { msg = JSON.parse(e.data); } catch { /* 非 JSON，跳过 */ }
@@ -252,6 +270,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       if (!msg || !msg.type) return;
 
       if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
+        lastRealProgress = msg.progress;
         setLoadProgress(msg.progress);
       }
       if (msg.type === 'viewer:loaded') {
@@ -259,9 +278,41 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         setTimeout(() => setIs3DReady(true), 200);
       }
     };
+
+    // iframe 加载完成时至少给 30% 反馈，避免 0% 卡死
+    const iframeLoadHandler = () => {
+      setLoadProgress((p) => Math.max(p, 30));
+    };
+    iframeRef.current?.addEventListener('load', iframeLoadHandler);
+
+    // 模拟进度：当真实进度长时间未更新时，缓慢递增，防止用户认为卡住
+    progressTimer = window.setInterval(() => {
+      if (lastRealProgress >= 100) return;
+      stalled = lastRealProgress === 0 || lastRealProgress === simulatedProgress;
+      if (stalled) {
+        simulatedProgress = Math.min(simulatedProgress + 2, 85);
+        setLoadProgress(simulatedProgress);
+      } else {
+        simulatedProgress = lastRealProgress;
+      }
+    }, 1000);
+
+    // 超长时间未加载完成则提示用户（避免空等）
+    timeoutTimer = window.setTimeout(() => {
+      if (!is3DReady) {
+        setEngineError('加载时间超过 60 秒，可能是网络较慢或模型文件较大。请稍后或切换引擎重试。');
+      }
+    }, 60000);
+
     window.addEventListener('message', handler);
-    return () => window.removeEventListener('message', handler);
-  }, [engine]);
+
+    return () => {
+      window.removeEventListener('message', handler);
+      iframeRef.current?.removeEventListener('load', iframeLoadHandler);
+      if (progressTimer) window.clearInterval(progressTimer);
+      if (timeoutTimer) window.clearTimeout(timeoutTimer);
+    };
+  }, [engine, is3DReady]);
 
   // ★ 模型加载完成 + 有上次保存的相机参数 → 还原到拍摄时的镜头
   //    1. 只在 iframe 引擎下生效（canvas 引擎无 postMessage 桥）
@@ -435,7 +486,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       try {
         await em.mount(canvasContainerRef.current!, deviceTier, targetEngine);
         setLoadProgress(30);
-        await em.loadModel(item.modelUrl);
+        await em.loadModel(item.modelUrl, { modelTransform: item.modelTransform });
       } catch (err) {
         console.error('[Showcase Modal] EngineManager 加载失败:', err);
         setEngineError('加载失败，请尝试其他引擎');
@@ -447,7 +498,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       em.unmount();
       engineRef.current = null;
     };
-  }, [engine, deviceTier, item.modelUrl]);
+  }, [engine, deviceTier, item.modelUrl, item.modelTransform]);
 
   // ★ ESC 关闭 + 清理超时定时器
   useEffect(() => {
@@ -513,12 +564,19 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     }
   }, [engine, is3DReady]);
 
-  // 引擎切换时重置
+  // 引擎切换时重置，并同步 URL 参数，便于分享链接时直接指定引擎
   const handleEngineSwitch = (eid: EngineType) => {
     setEngine(eid);
     setIs3DReady(false);
     setLoadProgress(0);
     setEngineError(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('engine', eid);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      /* ignore */
+    }
   };
 
   // ★ 文件大小格式化
@@ -583,6 +641,19 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       {/* 弹框主体（iframe 引擎时一直存在，canvas 引擎时切换） */}
       {engine === 'iframe' ? (
         <div className="sg-modal-viewer" onClick={(e) => e.stopPropagation()}>
+          {/* 海报占位：流式/大模型加载完成前先显示封面，避免黑屏 */}
+          {!is3DReady && !engineError && (
+            <div className="sg-modal-poster">
+              {item.thumbnailUrl ? (
+                <img src={item.thumbnailUrl} alt={item.name} className="sg-modal-poster-img" />
+              ) : (
+                <div className="sg-modal-poster-fallback">
+                  <span className="sg-modal-poster-icon">🎬</span>
+                  <span className="sg-modal-poster-name">{item.name}</span>
+                </div>
+              )}
+            </div>
+          )}
           <iframe
             ref={iframeRef}
             src={iframeSrc}
@@ -591,7 +662,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
             data-model-id={item.id}
             allow="autoplay; cross-origin-isolated; xr-spatial-tracking"
           />
-          {/* 加载中遮罩 */}
+          {/* 加载中遮罩（半透，让海报可见） */}
           {!is3DReady && !engineError && (
             <div className="sg-modal-loading">
               <div className="sg-modal-loading-spinner" />
@@ -694,6 +765,10 @@ export function ShowcasePage() {
             const isStreaming = hasStreamingFlag || !!streamUrl;
             // ★ 相机参数（上次保存的视角）
             const cameraParams = m.camera_params || null;
+            // ★ 模型方向校正（来自 metadata_json.renderConfig.modelTransform）
+            const meta = m.metadata_json || {};
+            const renderConfig = (meta.renderConfig || {}) as RenderConfig;
+            const modelTransform = renderConfig.modelTransform;
 
             return {
               id: m.id,
@@ -711,6 +786,7 @@ export function ShowcasePage() {
               description: m.description,
               createdAt: m.created_at,
               cameraParams,
+              modelTransform,
             };
         });
 
@@ -763,9 +839,9 @@ export function ShowcasePage() {
     );
   }, []);
 
-  // ★ 模态框内的初始引擎
+  // 模态框内的初始引擎：有方向校正的流式模型也走智能 3D 引擎，避免 iframe 无法翻转
   const modalInitialEngine: EngineType = previewItem
-    ? (previewItem.isStreaming ? 'iframe' : selectEngineForModel(previewItem, preferredEngine, deviceTier))
+    ? selectShowcaseEngine(previewItem, previewItem.modelTransform ? 'spark' : preferredEngine, deviceTier)
     : 'iframe';
 
   return (
