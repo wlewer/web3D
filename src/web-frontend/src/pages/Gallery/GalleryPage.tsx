@@ -74,7 +74,84 @@ function buildViewerSrc(streamUrl: string, thumbnailUrl?: string, cameraParams?:
   return `${VIEWER_BASE}?${params.toString()}`;
 }
 
-const CAMERA_RESTORE_DELAY = 1500; // viewer-loaded 后等待镜头还原完成再淡出海报
+// ====== GalleryHoverCard: 鼠标悬停才加载3D，离开即销毁，避免多卡同时加载卡死 ======
+interface GalleryHoverCardProps {
+  model: GalleryModelItem;
+  isZh: boolean;
+  onDetail: (model: GalleryModelItem) => void;
+}
+
+function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
+  const [hovering, setHovering] = useState(false);
+  const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isStreaming = !!(model.has_streaming || model.stream_url);
+
+  const handleMouseEnter = () => {
+    if (unmountTimerRef.current) { clearTimeout(unmountTimerRef.current); unmountTimerRef.current = null; }
+    setHovering(true);
+  };
+
+  const handleMouseLeave = () => {
+    // 轻微延迟卸载，避免快速划过时频繁销毁/重建
+    unmountTimerRef.current = setTimeout(() => setHovering(false), 150);
+  };
+
+  useEffect(() => () => { if (unmountTimerRef.current) clearTimeout(unmountTimerRef.current); }, []);
+
+  return (
+    <div
+      className="gallery-card-wrapper"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      {hovering ? (
+        <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
+          {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} /> : (
+            <UniversalGaussianCardV3
+              modelUrl={model.model_url}
+              modelFormat={model.format}
+              layout="compact"
+              autoCenter={true}
+              margin={1.8}
+              enableControls={true}
+              autoRotate={true}
+              autoRotateSpeed={0.5}
+              showParticles={true}
+              particleSize={0.05}
+              showPlatform={false}
+              showLabels={false}
+              showTitle={true}
+              title={model.name}
+              subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
+              showStats={true}
+              modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
+            />
+          )}
+          <button
+            className="gallery-card-detail-btn"
+            onClick={(e) => { e.stopPropagation(); onDetail(model); }}
+          >
+            🔍 {isZh ? '查看详情' : 'Details'}
+          </button>
+        </div>
+      ) : (
+        <div className="gallery-card-poster" onClick={() => onDetail(model)}>
+          {model.thumbnail_url ? (
+            <img src={model.thumbnail_url} alt={model.name} loading="lazy" />
+          ) : (
+            <div className="gallery-card-poster-fallback">
+              <span className="gallery-card-poster-icon">📦</span>
+              <span className="gallery-card-poster-name">{model.name}</span>
+            </div>
+          )}
+          <div className="gallery-card-poster-overlay">
+            <span className="gallery-card-poster-hint">🖱️ {isZh ? '悬停加载 3D' : 'Hover to load 3D'}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -599,46 +676,9 @@ export function GalleryPage() {
             </button>
 
             <section className="gallery-grid">
-              {pageItems.map(model => {
-                const isStreaming = !!(model.has_streaming || model.stream_url);
-                return (
-                <div
-                  key={model.id}
-                  className="gallery-card-wrapper"
-                  onClick={() => openDetail(model)}
-                >
-                  <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    {isStreaming ? <GalleryStreamCard model={model} /> :
-                      <UniversalGaussianCardV3
-                        modelUrl={model.model_url}
-                        modelFormat={model.format}
-                        layout="compact"
-                        autoCenter={true}
-                        margin={1.8}
-                        enableControls={true}
-                        autoRotate={true}
-                        autoRotateSpeed={0.5}
-                        showParticles={true}
-                        particleSize={0.05}
-                        showPlatform={false}
-                        showLabels={false}
-                        showTitle={true}
-                        title={model.name}
-                        subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
-                        showStats={true}
-                        modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
-                      />
-                    }
-                    <button
-                      className="gallery-card-detail-btn"
-                      onClick={(e) => { e.stopPropagation(); openDetail(model); }}
-                    >
-                      🔍 {isZh ? '查看详情' : 'Details'}
-                    </button>
-                  </div>
-                </div>
-                );
-              })}</section>
+              {pageItems.map(model => (
+                <GalleryHoverCard key={model.id} model={model} isZh={isZh} onDetail={openDetail} />
+              ))}</section>
 
             {/* 右侧悬浮下一页 */}
             <button
