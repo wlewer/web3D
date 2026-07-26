@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>GLB / GLTF / OBJ / STL Viewer</title>
+    <style>
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b1020; }
+        model-viewer { width: 100%; height: 100%; display: block; }
+        #loading {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            color: #fff; font-family: system-ui, sans-serif; font-size: 16px; pointer-events: none;
+            background: #0b1020; transition: opacity 0.3s; z-index: 10;
+        }
+        #loading.hidden { opacity: 0; pointer-events: none; }
+    </style>
+    <!-- Google model-viewer -->
+    <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
+</head>
+<body>
+    <div id="loading">3D 模型加载中...</div>
+    <model-viewer id="viewer"
+                  camera-controls
+                  auto-rotate
+                  shadow-intensity="1"
+                  environment-image="neutral"
+                  exposure="1.0"
+                  interaction-prompt="none"
+                  alt="3D model">
+    </model-viewer>
+
+    <script>
+    (function() {
+        const url = new URL(location.href);
+        const contentUrl = url.searchParams.get('content') || '';
+        const noui = url.searchParams.has('noui');
+        const cameraParam = url.searchParams.get('camera') || ''; // JSON: {"p":[x,y,z],"a":[x,y,z],"d":dist,"f":fov}
+        const viewer = document.getElementById('viewer');
+        const loading = document.getElementById('loading');
+
+        if (!contentUrl) {
+            loading.textContent = '缺少模型 URL';
+            return;
+        }
+
+        viewer.src = contentUrl;
+
+        // 应用初始相机参数
+        let initialCameraApplied = false;
+        function applyInitialCamera() {
+            if (initialCameraApplied || !cameraParam) return;
+            try {
+                const cp = JSON.parse(cameraParam);
+                if (cp && cp.p) {
+                    // model-viewer camera-target / camera-orbit 属性
+                    // 格式：camera-target="x y z" camera-orbit="theta phi radius"
+                    const target = cp.p.join(' ');
+                    let orbit = null;
+                    if (cp.a && cp.d) {
+                        const theta = cp.a[0] || 0;
+                        const phi = cp.a[1] || 0;
+                        const radius = cp.d || 5;
+                        orbit = `${theta}deg ${phi}deg ${radius}m`;
+                    }
+                    if (orbit) viewer.setAttribute('camera-orbit', orbit);
+                    viewer.setAttribute('camera-target', target);
+                    viewer.setAttribute('field-of-view', `${cp.f || 60}deg`);
+                    initialCameraApplied = true;
+                }
+            } catch (e) {
+                console.warn('[GLB viewer] invalid camera param:', e);
+            }
+        }
+
+        // 加载事件
+        viewer.addEventListener('load', () => {
+            loading.classList.add('hidden');
+            applyInitialCamera();
+            try { window.parent.postMessage('viewer:loaded', '*'); } catch (e) {}
+            try { window.parent.postMessage('model-ready', '*'); } catch (e) {}
+        });
+
+        viewer.addEventListener('error', (e) => {
+            loading.textContent = '模型加载失败';
+            try { window.parent.postMessage('viewer:error:' + (e?.detail?.type || 'unknown'), '*'); } catch (e2) {}
+        });
+
+        // 进度事件（model-viewer 没有直接进度，用 load 事件足够）
+        setTimeout(() => {
+            try { window.parent.postMessage(JSON.stringify({ type: 'viewer:progress', progress: 30 }), '*'); } catch (e) {}
+        }, 200);
+
+        // 监听父页消息
+        window.addEventListener('message', (ev) => {
+            if (!ev.data) return;
+            const data = typeof ev.data === 'string' ? ev.data : '';
+            if (data.startsWith('restore-camera:')) {
+                try {
+                    const cp = JSON.parse(data.slice('restore-camera:'.length));
+                    if (cp && cp.p) {
+                        viewer.setAttribute('camera-target', cp.p.join(' '));
+                        if (cp.a && cp.d) {
+                            const orbit = `${cp.a[0]}deg ${cp.a[1]}deg ${cp.d}m`;
+                            viewer.setAttribute('camera-orbit', orbit);
+                        }
+                        viewer.setAttribute('field-of-view', `${cp.f || 60}deg`);
+                        try { window.parent.postMessage('camera-restored', '*'); } catch (e) {}
+                    }
+                } catch (e) {}
+            }
+            else if (data === 'capture-thumbnail') {
+                // GLB 截图：model-viewer 的 poster 或内部 canvas
+                try {
+                    // 优先使用 poster 图片
+                    if (viewer.poster) {
+                        const img = new Image();
+                        img.crossOrigin = 'anonymous';
+                        img.onload = () => {
+                            const c = document.createElement('canvas');
+                            c.width = 750; c.height = 400;
+                            const ctx = c.getContext('2d');
+                            ctx.fillStyle = '#0b1020';
+                            ctx.fillRect(0, 0, c.width, c.height);
+                            const ratio = Math.min(c.width / img.width, c.height / img.height);
+                            const w = img.width * ratio, h = img.height * ratio;
+                            ctx.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+                            const dataUrl = c.toDataURL('image/jpeg', 0.85);
+                            if (dataUrl && dataUrl.length > 200) {
+                                window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
+                            } else {
+                                window.parent.postMessage('thumbnail-error:glb-poster-empty', '*');
+                            }
+                        };
+                        img.onerror = () => window.parent.postMessage('thumbnail-error:glb-poster-load-fail', '*');
+                        img.src = viewer.poster;
+                    } else {
+                        // 兜底：内部 canvas
+                        const shadow = viewer.shadowRoot;
+                        const internalCanvas = shadow ? shadow.querySelector('canvas') : null;
+                        if (internalCanvas && internalCanvas.width > 1) {
+                            const dataUrl = internalCanvas.toDataURL('image/jpeg', 0.85);
+                            if (dataUrl && dataUrl.length > 200) {
+                                window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
+                            } else {
+                                window.parent.postMessage('thumbnail-error:glb-canvas-empty', '*');
+                            }
+                        } else {
+                            window.parent.postMessage('thumbnail-error:glb-no-canvas', '*');
+                        }
+                    }
+                } catch (e) {
+                    window.parent.postMessage('thumbnail-error:glb-capture:' + (e.message || ''), '*');
+                }
+            }
+        });
+
+        // 双击全屏（保留与 SuperSplat 一致的体验）
+        viewer.addEventListener('dblclick', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+            } else {
+                document.exitFullscreen().catch(() => {});
+            }
+        });
+    })();
+    </script>
+</body>
+</html>

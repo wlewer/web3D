@@ -87063,13 +87063,19 @@ window.addEventListener('message', (event) => {
         }
         else if (cmd && cmd.startsWith('restore-camera:')) {
             // ★ 恢复保存的镜头（通过 postMessage，不依赖 URL 参数）
-            // ★ 含 8 次重试（200ms~10s），等 CameraManager 就绪
+            // ★ 幂等保护：同一消息只应用一次，成功后清除后续重试
+            if (window.__cameraRestoreApplied) return;
             try {
                 const jsonStr = cmd.slice('restore-camera:'.length);
                 const cp = JSON.parse(jsonStr);
+                const timers = [];
+                const clearTimers = () => { timers.forEach(t => clearTimeout(t)); };
                 const applyCamera = () => {
+                    if (window.__cameraRestoreApplied) return true;
                     const v = window.__viewer;
                     if (v && v.cameraManager) {
+                        window.__cameraRestoreApplied = true;
+                        clearTimers();
                         v.cameraManager.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
                         v.cameraManager.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
                         v.cameraManager.camera.distance = cp.d || 5;
@@ -87087,10 +87093,10 @@ window.addEventListener('message', (event) => {
                 if (!applyCamera()) {
                     // 重试 8 次：200/500/1000/2000/3500/5000/7500/10000ms
                     [200, 500, 1000, 2000, 3500, 5000, 7500, 10000].forEach(d => {
-                        setTimeout(() => { try {
+                        timers.push(setTimeout(() => { try {
                             applyCamera();
                         }
-                        catch { } }, d);
+                        catch { } }, d));
                     });
                 }
             }
