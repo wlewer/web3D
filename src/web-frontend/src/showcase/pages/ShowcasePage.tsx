@@ -446,11 +446,10 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
 
   // ★ iframe src（仅在 iframe 引擎下使用）
   const iframeSrc = useMemo(() => {
-    // ★ 流式模型：优先尝试 LOD，但需要 viewer26 升级到支持 Streamed SOG
-    //   现状：viewer26 (PlayCanvas 旧版) 不识别 lod-meta.json，只支持 SOG v2 (.meta.json)
-    //   所以优先 meta.json，等以后 viewer26 升级后再自动切到 lod-meta.json
+    // ★ 流式模型：viewer26 已升级到 PlayCanvas v1.28.0（支持 Streamed SOG / lod-meta.json）
+    //   hasLod=true → lod-meta.json（LOD层级渐进式），hasLod=false → meta.json（普通SOG）
     const contentUrl = item.isStreaming && item.streamUrl
-      ? item.streamUrl
+      ? (item.hasLod ? item.streamUrl.replace(/meta\.json$/, 'lod-meta.json') : item.streamUrl)
       : item.modelUrl;
     const abs = absoluteUrl(contentUrl);
     const params = new URLSearchParams({
