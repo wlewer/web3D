@@ -364,6 +364,11 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
           setLoadProgress(100);
           setTimeout(() => setIs3DReady(true), 200);
         }
+        if (msg.type === 'viewer:first-frame') {
+          // 第一帧渲染出来：提前移除遮罩（不等所有 chunk 加载完）
+          // SOG v2 是渐进式渲染，分片到达即渲染，先让用户看到模型
+          setIs3DReady(true);
+        }
         if (msg.type === 'model-ready') {
           modelReadyRef.current = true;
         }
@@ -375,6 +380,11 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         }
         if (e.data === 'camera-restored') {
           cameraRestoredRefLocal.current = true;
+        }
+        // ★ 兼容 viewer26 字符串事件（前后端都支持）
+        if (e.data === 'viewer-loaded' || e.data === 'viewer:first-frame') {
+          setLoadProgress(100);
+          setIs3DReady(true);
         }
       }
     };

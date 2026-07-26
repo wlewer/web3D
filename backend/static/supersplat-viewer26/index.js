@@ -85561,6 +85561,12 @@ class Viewer {
                             events.fire('firstFrame');
                             // emit first frame event on window
                             window.firstFrame?.();
+                            // ★ SOG 流式渲染：第一帧渲染即通知父页面，提前结束 loading 遮罩
+                            // 避免用户等到 100% 才能看到模型（SOG 是渐进合并）
+                            try {
+                                window.parent.postMessage({ type: 'viewer:first-frame' }, '*');
+                            }
+                            catch (e) { }
                         });
                     }
                 });
@@ -85645,6 +85651,12 @@ class Viewer {
                             events.fire('firstFrame');
                             // emit first frame event on window
                             window.firstFrame?.();
+                            // ★ SOG 流式渲染：第一帧渲染即通知父页面，提前结束 loading 遮罩
+                            // 避免用户等到 100% 才能看到模型（SOG 是渐进合并）
+                            try {
+                                window.parent.postMessage({ type: 'viewer:first-frame' }, '*');
+                            }
+                            catch (e) { }
                         });
                     }
                     // update loading status
@@ -86906,7 +86918,13 @@ const main = async (canvas, settingsJson, config) => {
         window.parent.postMessage('viewer-loaded', '*');
     }
     catch (e) { }
-    // ====== CUSTOM: Restore camera from URL param - apply BEFORE first render ======
+    // ★ scene loaded 完成时通知父页面（修复 loading mask 不消失）
+    events.on('loaded:changed', () => {
+        try {
+            window.parent.postMessage('viewer:loaded', '*');
+        }
+        catch (e) { }
+    });    // ====== CUSTOM: Restore camera from URL param - apply BEFORE first render ======
     // 问题：原方案监听 firstFrame + setTimeout(100)，但这意味着：
     //   1. viewer 先用默认相机做 auto-frame 渲染一帧
     //   2. 100ms 后才 snap 到 saved camera
