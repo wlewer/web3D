@@ -103,6 +103,7 @@ interface CardItem {
   engineHint?: EngineType;
   isStreaming: boolean;        // ★ 是否有流式 URL（meta.json + 分片 .ply）
   hasStreamingFlag?: boolean;  // ★ 后端 has_streaming 标记
+  hasLod?: boolean;            // ★ 是否有 lod-meta.json LOD 渐进式格式
   description?: string;
   createdAt?: string;
   /** ★ 上次保存的相机参数 JSON（用于下次打开恢复到该视角） */
@@ -445,9 +446,10 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
 
   // ★ iframe src（仅在 iframe 引擎下使用）
   const iframeSrc = useMemo(() => {
-    // 流式模型用 streamUrl（meta.json），静态模型用 modelUrl（直接 .ply）
+    // ★ 流式模型：优先使用 LOD 渐进式格式（PlayCanvas 原生 Streamed SOG）
+    //   lod-meta.json → 空间B-tree + LOD层级 → 建造过程可视化
     const contentUrl = item.isStreaming && item.streamUrl
-      ? item.streamUrl
+      ? (item.hasLod ? item.streamUrl.replace(/meta\.json$/, 'lod-meta.json') : item.streamUrl)
       : item.modelUrl;
     const abs = absoluteUrl(contentUrl);
     const params = new URLSearchParams({
@@ -466,7 +468,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       params.set('camera', initialCameraParams);
     }
     return `${viewerHtml}?${params.toString()}`;
-  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier, item.format, initialCameraParams]);
+  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier, item.format, initialCameraParams, item.hasLod]);
 
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded / model-ready / camera-restored）
   useEffect(() => {
@@ -996,6 +998,7 @@ export function ShowcasePage() {
               engineHint: selectBestEngine(fmt, size, deviceTier),
               isStreaming,
               hasStreamingFlag,
+              hasLod: !!m.has_lod,
               description: m.description,
               createdAt: m.created_at,
               cameraParams,
