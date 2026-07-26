@@ -86901,23 +86901,25 @@ const main = async (canvas, settingsJson, config) => {
         window.parent.postMessage('viewer-loaded', '*');
     }
     catch (e) { }
-    // ====== CUSTOM: Restore camera from URL param or skip auto-frame ======
+    // ====== CUSTOM: Restore camera from URL param - apply BEFORE first render ======
+    // 问题：原方案监听 firstFrame + setTimeout(100)，但这意味着：
+    //   1. viewer 先用默认相机做 auto-frame 渲染一帧
+    //   2. 100ms 后才 snap 到 saved camera
+    //   3. 用户能看到 1 帧的默认画面 → 镜头跳变
+    // 修复：在 app.prerender 的第一次触发时立即应用 saved camera，
+    //      或者在 firstFrame 时立即应用（不延迟），避免渲染过默认相机
     let cameraRestored = false;
     const cameraParam = new URLSearchParams(location.search).get('camera');
     if (cameraParam) {
         try {
             const cp = JSON.parse(cameraParam);
-            let retryInterval = null;
             const applySavedCamera = () => {
                 // ★ 幂等保护：只执行一次，避免反复 snap/rebuildAnimTrack
-                // 导致用户拖拽后镜头跳回、播放按钮镜头跳变
-                if (cameraRestored)
-                    return;
+                if (cameraRestored) return;
                 try {
                     state.cameraMode = cp.cm || 'orbit';
                     state.animationPaused = cp.ap ?? true;
-                    if (cp.at !== undefined)
-                        state.animationTime = cp.at;
+                    if (cp.at !== undefined) state.animationTime = cp.at;
                     const cm = viewer.cameraManager;
                     if (cm) {
                         cm.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
@@ -86925,46 +86927,28 @@ const main = async (canvas, settingsJson, config) => {
                         cm.camera.distance = cp.d;
                         cm.camera.fov = cp.f;
                         cm.snap();
-                        // ★ Rebuild animation track from saved camera position
-                        // so the play button animates around the saved view
-                        // instead of the auto-frame (far away) position.
-                        if (cm.rebuildAnimTrack) {
-                            cm.rebuildAnimTrack(cm.camera);
-                        }
+                        if (cm.rebuildAnimTrack) cm.rebuildAnimTrack(cm.camera);
                         cameraRestored = true;
-                        // 通知父页面：镜头已还原到海报关键帧
                         try {
                             window.parent.postMessage('camera-restored', '*');
                         }
                         catch (e) { }
-                        // 成功后立即清除重试定时器
-                        if (retryInterval) {
-                            clearInterval(retryInterval);
-                            retryInterval = null;
-                        }
                     }
                 }
                 catch (e) { }
             };
-            // Wait for CameraManager to be ready: firstFrame fires after CameraManager creation
-            events.on('firstFrame', () => setTimeout(applySavedCamera, 100));
-            // Fallback: retry periodically until cameraManager exists
-            retryInterval = setInterval(() => {
+            // ★ 关键修复：在 firstFrame 时立即应用（不延迟 100ms）
+            //   这样 saved camera 会和 firstFrame 几乎同时生效，
+            //   用户看不到默认相机画面
+            events.on('firstFrame', applySavedCamera);
+            // 兜底：周期重试直到 cameraManager 就绪，最多 15s
+            const retryInterval = setInterval(() => {
                 if (viewer.cameraManager) {
                     applySavedCamera();
-                    if (cameraRestored && retryInterval) {
-                        clearInterval(retryInterval);
-                        retryInterval = null;
-                    }
+                    if (cameraRestored) clearInterval(retryInterval);
                 }
-            }, 500);
-            // Stop retrying after 15s
-            setTimeout(() => {
-                if (retryInterval) {
-                    clearInterval(retryInterval);
-                    retryInterval = null;
-                }
-            }, 15000);
+            }, 200);
+            setTimeout(() => clearInterval(retryInterval), 15000);
         }
         catch (e) { }
     }

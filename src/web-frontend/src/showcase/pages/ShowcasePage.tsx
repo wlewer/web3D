@@ -251,8 +251,6 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
   const pendingCameraRef = useRef<any>(null);
   // ★ 用于重置超时定时器
   const saveTimeoutRef = useRef<number | null>(null);
-  // ★ 防止重复恢复相机（引擎切换时重置）
-  const cameraRestoredRef = useRef(false);
 
   // ★ iframe src（仅在 iframe 引擎下使用）
   const iframeSrc = useMemo(() => {
@@ -355,42 +353,9 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     };
   }, [engine, is3DReady]);
 
-  // ★ 模型加载完成 + 有上次保存的相机参数 → 还原到拍摄时的镜头
-  //    1. 只在 iframe 引擎下生效（canvas 引擎无 postMessage 桥）
-  //    2. 每个 modal 会话只还原一次（cameraRestoredRef），避免重复触发
-  //    3. 引擎切换 / item.id 变化 → 重置还原标志
-  useEffect(() => {
-    cameraRestoredRef.current = false;
-  }, [item.id, engine]);
-
-  useEffect(() => {
-    if (!is3DReady) return;
-    if (engine !== 'iframe') return;
-    if (!initialCameraParams) return;
-    if (cameraRestoredRef.current) return;
-
-    const tryRestore = () => {
-      const cw = iframeRef.current?.contentWindow;
-      if (!cw) return false;
-      try {
-        // ★ 新 GLB viewer 和 viewer26 都支持：restore-camera:<JSON 字符串>
-        cw.postMessage(`restore-camera:${initialCameraParams}`, '*');
-        cameraRestoredRef.current = true;
-        setSaveMsg('📍 已恢复上次保存的镜头');
-        setTimeout(() => setSaveMsg(null), 2000);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    // ★ 等待 model-ready / viewer:loaded 后 600ms，让模型稳定，避免镜头跳来跳去
-    setTimeout(() => {
-      if (!tryRestore()) {
-        setTimeout(tryRestore, 1000);
-      }
-    }, 800);
-  }, [is3DReady, engine, initialCameraParams, item.id]);
+  // ★ 模型加载完成后无需再发送 restore-camera postMessage
+  //    viewer 已通过 iframe URL 的 ?camera=<JSON> 参数在 firstFrame 时自动应用 saved 相机
+  //    这样模型首帧就是从 saved 相机渲染，不会有"默认相机→saved相机"的镜头跳跃
 
   // ★ 监听截图保存消息（viewer 回传的缩略图 + 相机状态）
   useEffect(() => {
