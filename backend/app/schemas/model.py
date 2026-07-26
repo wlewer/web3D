@@ -133,6 +133,7 @@ class ModelResponse(ModelBase):
     model_url_fallback: Optional[str] = None
 
     has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
+    has_lod: bool = False         # 是否有 lod-meta.json 渐进式 LOD 格式文件
 
     class Config:
         from_attributes = True

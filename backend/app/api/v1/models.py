@@ -100,7 +100,7 @@ async def list_homepage_models(
 ):
     """
     首页模型列表（无需登录，仅返回 show_on_homepage=true 且审核通过的模型）
-    按 sort_order 降序排列
+    按 sort_order 降序排列，并动态计算 has_streaming 字段
     Homepage model list (no auth, show_on_homepage & approved only)
     """
     try:
@@ -115,9 +115,26 @@ async def list_homepage_models(
         
         result = await db.execute(query)
         models = result.scalars().all()
+
+        # ★ 动态计算 has_streaming：检查模型文件同目录下是否存在 meta.json
+        from pathlib import Path
+        current_file = Path(__file__).resolve()
+        project_root = current_file.parent.parent.parent.parent
+        
+        model_responses = []
+        for model in models:
+            resp = ModelResponse.model_validate(model)
+            raw_url = model.model_url or ""
+            if raw_url.startswith("/static-models/"):
+                rel_path = raw_url[len("/static-models/"):]
+                model_file = project_root / "models" / rel_path
+                model_dir = model_file.parent
+                resp.has_streaming = (model_dir / "meta.json").exists()
+                resp.has_lod = (model_dir / "lod-meta.json").exists()
+            model_responses.append(resp)
         
         return ModelListResponse(
-            data=[ModelResponse.model_validate(m) for m in models],
+            data=model_responses,
             total=total,
             page=1,
             page_size=total or 50,
@@ -253,6 +270,7 @@ async def list_models(
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
+                resp.has_lod = (model_dir / "lod-meta.json").exists()
             model_responses.append(resp)
 
         return ModelListResponse(
