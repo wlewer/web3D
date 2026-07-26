@@ -78726,27 +78726,29 @@ const initAnnotationNav = (dom, events, state, annotations) => {
 // update the poster image to start blurry and then resolve to sharp during loading
 const initPoster = (events) => {
     const poster = document.getElementById('poster');
+    // ★ blur 一次性标志：firstFrame/loaded:changed 一旦触发，blur 永久 0px
+    //   防止后续 progress 事件再次覆盖 blur 值，导致画面抖动
+    let blurCleared = false;
     events.on('loaded:changed', () => {
         if (poster)
             poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
-        // ★ 清除 canvas 模糊 - 模型渲染完成（最终态确认）
         document.documentElement.style.setProperty('--canvas-blur', '0px');
+        blurCleared = true;
     });
     // ★★★ 关键修复：firstFrame 立即清 blur，不等 SOG 全部 chunk 加载完 ★★★
-    // 原方案只在 loaded:changed 清，但 SOG 协议要所有 webp 都到才触发，
-    // 中间过程模型已经在合并 splats 渲染了，但 blur 一直 5-20px，用户看到'雾蒙蒙'
-    // firstFrame 一旦渲染就清 blur，用户立刻看到已有 splats
     events.on('firstFrame', () => {
         if (poster) poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
         document.documentElement.style.setProperty('--canvas-blur', '0px');
+        blurCleared = true;
     });
     const blur = (progress) => {
+        // ★ 一旦 firstFrame/loaded:changed 触发过，blur 不再被 progress 事件覆盖
+        if (blurCleared) return;
         if (poster)
             poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
         // ★ blur 上限降到 5px：起步更柔和，30%进度时几乎不可见
-        //   真正的"sudden清晰"交给 firstFrame 事件触发清零
         document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.05)}px`);
     };
     events.on('progress:changed', blur);
