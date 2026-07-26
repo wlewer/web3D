@@ -85651,12 +85651,17 @@ class Viewer {
                     if (loading !== current) {
                         watermark = Math.max(watermark, loading);
                         current = watermark - loading;
-                        state.progress = Math.trunc(current / watermark * 100);
-                        // 把真实加载进度同步给父页面，避免父页面用模拟进度
-                        try {
-                            window.parent.postMessage({ type: 'viewer:progress', progress: state.progress / 100 }, '*');
+                        // ★ 修复：保持 0-100 单位（与 gsplat progress 回调一致）
+                        const newProgress = Math.trunc(current / watermark * 100);
+                        // ★ 修复：单调递增保护，防止 watermark 突跳导致 progress 回退
+                        //   （场景：watermark 从 1 跳到 N 时，current/watermark 会瞬间变成 0-100 翻转）
+                        if (newProgress >= state.progress) {
+                            state.progress = newProgress;
+                            try {
+                                window.parent.postMessage({ type: 'viewer:progress', progress: state.progress }, '*');
+                            }
+                            catch (e) { }
                         }
-                        catch (e) { }
                     }
                 };
                 eventHandler.on('frame:ready', readyHandler);
