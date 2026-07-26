@@ -297,7 +297,9 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       if (msg && msg.type) {
         if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
           lastRealProgress = msg.progress;
-          setLoadProgress(msg.progress);
+          // ★ 单调保护：viewer 在多资源并发加载时，watermark 突跳会导致 progress 回退
+          //   这里强制只增不减，避免用户看到 30% → 2% 的视觉倒退
+          setLoadProgress((p) => Math.max(p, msg.progress));
         }
         if (msg.type === 'viewer:loaded') {
           setLoadProgress(100);
@@ -329,8 +331,10 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       if (lastRealProgress >= 100) return;
       stalled = lastRealProgress === 0 || lastRealProgress === simulatedProgress;
       if (stalled) {
+        // ★ 单调保护：用内部 ref 跟踪 simulatedProgress 的最大值，避免
+        //   timer 重置时回退旧值（React state 在并发更新中可能短暂落后）
         simulatedProgress = Math.min(simulatedProgress + 2, 85);
-        setLoadProgress(simulatedProgress);
+        setLoadProgress((p) => Math.max(p, simulatedProgress));
       } else {
         simulatedProgress = lastRealProgress;
       }
