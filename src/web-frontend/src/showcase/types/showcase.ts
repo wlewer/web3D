@@ -38,6 +38,8 @@ export interface EngineAdapter {
   readonly isReady: boolean;
   /** 获取相机状态（可选实现，iframe 引擎可通过 message 获取） */
   getCameraState?(): { position: [number, number, number]; target: [number, number, number] } | null;
+  /** 恢复保存的相机（可选实现，Spark paged 模式需要，iframe 通过 URL param） */
+  restoreCamera?(jsonParams: string): void;
 }
 
 // ─── 模型格式 ───
