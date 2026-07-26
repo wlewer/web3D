@@ -121,17 +121,118 @@ function absoluteUrl(path: string): string {
   return `${origin}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
-// ★ 静默预取流式模型 meta.json，让 iframe viewer26 打开时能命中缓存，减少首屏等待
-function prefetchStreamingMeta(streamUrl?: string) {
+// ★★★ 智能预取：解析 meta.json 后按优先级预取 webp 分片 ★★★
+//   策略：
+//     1. 先拉 meta.json（小，15KB）
+//     2. 解析出文件列表，按优先级预取前 N 个
+//     3. means_l > sh0 > scales > quats > 其余（位置和颜色对首帧最重要）
+//     4. 最多 3 个并发请求，避免阻塞首屏渲染
+//     5. 卡片 hover 200ms 后触发（如已预取过则跳过）
+// --------------------------------------------------------
+
+interface PrefetchState {
+  urls: Set<string>;           // 已预取的 URL
+  pending: number;             // 当前并发数
+  maxConcurrent: number;
+  queue: Array<{ url: string; priority: number }>;
+}
+
+const _prefetchState: PrefetchState = {
+  urls: new Set(),
+  pending: 0,
+  maxConcurrent: 3,
+  queue: [],
+};
+
+// 分片优先级：位置 > 颜色 > 大小 > 旋转 > 细节
+function _chunkPriority(name: string): number {
+  const lower = name.toLowerCase();
+  if (lower.includes('means_l') || lower.includes('means_lq')) return 0;
+  if (lower.includes('sh0') || lower.includes('sh_0')) return 1;
+  if (lower.includes('scales')) return 2;
+  if (lower.includes('quats') || lower.includes('rot')) return 3;
+  // shN / means_u 最后
+  return 4;
+}
+
+function _prefetchNext(): void {
+  while (_prefetchState.pending < _prefetchState.maxConcurrent && _prefetchState.queue.length > 0) {
+    // 按优先级取
+    _prefetchState.queue.sort((a, b) => a.priority - b.priority);
+    const item = _prefetchState.queue.shift()!;
+    if (_prefetchState.urls.has(item.url)) continue;
+
+    _prefetchState.urls.add(item.url);
+    _prefetchState.pending++;
+    fetch(item.url, { method: 'GET', mode: 'cors', credentials: 'same-origin', cache: 'force-cache' })
+      .then(() => { /* 缓存命中 */ })
+      .catch(() => { /* 静默失败 */ })
+      .finally(() => {
+        _prefetchState.pending--;
+        _prefetchSlice();
+      });
+  }
+}
+
+let _prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function _prefetchSlice(): void {
+  if (_prefetchTimer) clearTimeout(_prefetchTimer);
+  // 延迟 200ms 执行，避免频繁调度
+  _prefetchTimer = setTimeout(() => _prefetchNext(), 200);
+}
+
+// 预取 meta.json（轻量） + 可选解析出 webp 列表按优先级预取分片
+//   deep=true: 解析 meta.json → 预取 webp 分片（hover / 即将打开时用）
+//   deep=false: 仅拉 meta.json 进缓存（页面首次加载时批量用）
+function prefetchStreamingMeta(streamUrl?: string, deep = false) {
   if (!streamUrl) return;
   const url = absoluteUrl(streamUrl);
-  try {
-    fetch(url, { method: 'GET', mode: 'cors', credentials: 'same-origin' })
-      .then((r) => { if (!r.ok) console.warn('[Showcase] prefetch meta failed', url, r.status); })
-      .catch(() => { /* 静默失败，不影响主流程 */ });
-  } catch {
-    /* ignore */
-  }
+  if (_prefetchState.urls.has(url)) return;
+
+  _prefetchState.urls.add(url);
+  _prefetchState.pending++;
+  fetch(url, { method: 'GET', mode: 'cors', credentials: 'same-origin', cache: 'force-cache' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((meta) => {
+      // ★ deep=true 才解析 SOG v2 协议文件列表（hover / 即将打开时）
+      //   页面初始加载时仅拉 meta.json 进缓存（light），不下载 webp 分片
+      if (!meta || !meta.means || !meta.scales || !deep) return null;
+
+      const base = url.replace(/\/[^\/]+$/, '');
+      const chunks: Array<{ url: string; priority: number }> = [];
+
+      const collectFiles = (obj: any) => {
+        if (!obj) return;
+        const files: string[] = Array.isArray(obj.files) ? obj.files : (obj.file ? [obj.file] : []);
+        for (const f of files) {
+          chunks.push({ url: base + '/' + f, priority: _chunkPriority(f) });
+        }
+      };
+
+      collectFiles(meta.means);
+      collectFiles(meta.scales);
+      collectFiles(meta.quats);
+      for (const key of ['sh0', 'sh', 'shN', 'harmonics']) {
+        if (meta[key] && typeof meta[key] === 'object') {
+          if (Array.isArray(meta[key]?.files)) collectFiles(meta[key]);
+          else if (!Array.isArray(meta[key])) collectFiles({ files: [meta[key]] });
+        }
+      }
+
+      for (const c of chunks) _prefetchState.queue.push(c);
+      return { url, chunks: chunks.length };
+    })
+    .then((info) => {
+      if (info) {
+        console.log(`[Prefetch] ${url.split('/').pop()} → ${info.chunks} 分片入队`);
+      }
+    })
+    .catch(() => { /* 静默失败 */ })
+    .finally(() => {
+      _prefetchState.pending--;
+      _prefetchSlice();
+    });
 }
 
 // ─── 智能引擎选择（v2.0 — 支持流式路由） ───
@@ -185,6 +286,28 @@ function PlaceholderContent({ name, format }: { name: string; format: ModelForma
 // ─── 列表卡片（点击触发模态框） ───
 // ★ 改用 <img> 而非 <canvas>：避免 CSS 强制拉伸 canvas 缓冲区导致图不显示
 function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void }) {
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ★ 智能预取：hover 200ms 后预取 meta.json + 关键分片
+  const handleMouseEnter = useCallback(() => {
+    if (!item.isStreaming || !item.streamUrl) return;
+    hoverTimerRef.current = setTimeout(() => {
+      prefetchStreamingMeta(item.streamUrl, true);
+    }, 200);
+  }, [item.isStreaming, item.streamUrl]);
+
+  const handleMouseLeave = useCallback(() => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  // 组件卸载时清理 timer
+  useEffect(() => () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+  }, []);
+
   // ★ 强制 cache-bust：thumbnailVersion 变化时立即换 URL
   const cacheBustSrc = useMemo(() => {
     if (!item.thumbnailUrl) return '';
@@ -193,7 +316,12 @@ function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void 
   }, [item.thumbnailUrl, item.thumbnailVersion]);
 
   return (
-    <div className="showcase-card" onClick={onPreview}>
+    <div
+      className="showcase-card"
+      onClick={onPreview}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
       <div className="showcase-card-preview">
         {item.thumbnailUrl ? (
           <img
@@ -883,11 +1011,12 @@ export function ShowcasePage() {
     return { total: models.length, streaming, static: static_ };
   }, [models]);
 
-  // ★ 预取所有流式模型的 meta.json，提升后续 modal iframe 加载速度
+  // ★ 轻量预取：只拉 meta.json（15KB）进浏览器缓存，不下载 webp 分片（GB 级）
+  //   webp 分片预取由卡片 hover 触发（deep=true），避免页面加载时一次性拉数 GB
   useEffect(() => {
     models.forEach((m) => {
       if (m.isStreaming && m.streamUrl) {
-        prefetchStreamingMeta(m.streamUrl);
+        prefetchStreamingMeta(m.streamUrl, false);
       }
     });
   }, [models]);
@@ -902,6 +1031,12 @@ export function ShowcasePage() {
 
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
+    // ★ 用户点击卡片立即开始 deep 预取（不等 modal 渲染完才 fetch）
+    //   此时 iframe 还没创建，但浏览器缓存已经在拉 webp 分片了
+    //   iframe 创建的瞬间就能命中缓存，首帧更快
+    if (item.isStreaming && item.streamUrl) {
+      prefetchStreamingMeta(item.streamUrl, true);
+    }
     setPreviewItem(item);
     document.body.style.overflow = 'hidden';
   }, []);
