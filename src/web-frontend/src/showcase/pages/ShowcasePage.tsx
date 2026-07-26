@@ -245,11 +245,13 @@ function selectShowcaseEngine(
   const urlEngine = getEngineFromUrl();
   if (urlEngine) return urlEngine;
 
-  // 2. 流式模型优先使用 Spark PagedSplats（原生渐进式渲染）→ 路线 B
-  //    Spark 已支持 SOG meta.json → paged 模式，按贡献度排序分片：means > scales > sh0 > quats > shN
-  //    用户看到轮廓先出现 → 颜色 → 细节 → 完整模型（真正的"建造过程"）
+  // 2. 流式模型优先使用 PlayCanvas iframe viewer26
+  //    原因：Spark PagedSplats 仅支持 RAD 格式(.rad + chunks)，
+  //          我们的模型是 SOG v2 (splat-transform meta.json + .webp)，
+  //          Spark 不识别 → 黑屏不显示
+  //          PlayCanvas gsplat resource 原生支持 SOG，且每个 webp 到达即 merge
   if (item.isStreaming && item.streamUrl) {
-    return 'spark';
+    return 'iframe';
   }
 
   // 3. 有模型方向校正 → 强制使用 Spark 引擎（当前只有 Spark 适配器实现了 modelTransform）
