@@ -245,9 +245,11 @@ function selectShowcaseEngine(
   const urlEngine = getEngineFromUrl();
   if (urlEngine) return urlEngine;
 
-  // 2. 流式模型优先使用 iframe（Spark 等本地引擎无法加载渐进式流式切片）
+  // 2. 流式模型优先使用 Spark PagedSplats（原生渐进式渲染）→ 路线 B
+  //    Spark 已支持 SOG meta.json → paged 模式，按贡献度排序分片：means > scales > sh0 > quats > shN
+  //    用户看到轮廓先出现 → 颜色 → 细节 → 完整模型（真正的"建造过程"）
   if (item.isStreaming && item.streamUrl) {
-    return 'iframe';
+    return 'spark';
   }
 
   // 3. 有模型方向校正 → 强制使用 Spark 引擎（当前只有 Spark 适配器实现了 modelTransform）
@@ -692,6 +694,10 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         await em.mount(canvasContainerRef.current!, deviceTier, targetEngine);
         setLoadProgress(30);
         await em.loadModel(item.modelUrl, { modelTransform: item.modelTransform });
+        // ★ 恢复保存的相机镜头（paged 模式加载完立即设置）
+        if (initialCameraParams && em.adapter?.isReady) {
+          setTimeout(() => em.restoreCamera(initialCameraParams), 100);
+        }
       } catch (err) {
         console.error('[Showcase Modal] EngineManager 加载失败:', err);
         setEngineError('加载失败，请尝试其他引擎');
