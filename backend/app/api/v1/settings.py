@@ -62,7 +62,114 @@ BUILTIN_RENDER_DEFAULTS = {
         "position": [0, 0, 0],
         "scale": 1,
     },
+    # ★ 引擎选项配置：UI 上"iframe/Spark/PlayCanvas/MKelloGG/Threepipe"按钮的动态数据源
+    #   - 前端 ShowcasePage 不再硬编码 ENGINE_OPTIONS，改读此处
+    #   - 后台管理员可改 enabled/priority，UI 实时生效
+    #   - formats 决定该引擎支持哪些模型格式（与 engineSelector.ts 协同）
+    "engines": [
+        {
+            "id": "iframe",
+            "label": "Frame",
+            "icon": "🖼️",
+            "desc": "流式播放 / 兼容性最好",
+            "formats": ["PLY", "SPZ", "Splat", "GLB"],
+            "enabled": True,
+            "priority": 10,
+            "streamingOnly": False,
+            "engineType": "iframe",
+        },
+        {
+            "id": "spark",
+            "label": "Spark",
+            "icon": "⚡",
+            "desc": "流式 LOD + 后处理（推荐）",
+            "formats": ["PLY", "GLB", "OBJ", "STL"],
+            "enabled": True,
+            "priority": 20,
+            "streamingOnly": False,
+            "engineType": "spark",
+        },
+        {
+            "id": "playcanvas",
+            "label": "PlayCanvas",
+            "icon": "🎮",
+            "desc": "SuperSplat 高画质",
+            "formats": ["PLY", "SPZ", "Splat"],
+            "enabled": True,
+            "priority": 30,
+            "streamingOnly": False,
+            "engineType": "playcanvas",
+        },
+        {
+            "id": "mkkellogg",
+            "label": "MKelloGG",
+            "icon": "🧊",
+            "desc": "KSPLAT/RAD 压缩格式",
+            "formats": ["KSPLAT", "RAD"],
+            "enabled": True,
+            "priority": 40,
+            "streamingOnly": False,
+            "engineType": "mkkellogg",
+        },
+        {
+            "id": "threepipe",
+            "label": "Threepipe",
+            "icon": "🔧",
+            "desc": "多格式通用引擎",
+            "formats": ["GLB", "OBJ", "STL", "PLY"],
+            "enabled": True,
+            "priority": 50,
+            "streamingOnly": False,
+            "engineType": "threepipe",
+        },
+    ],
 }
+
+
+# ★ engines 字段合并函数：当数据库中已存在旧版 render_defaults 但缺 engines 字段时
+#   自动追加，避免前端拿到老配置时引擎按钮空白
+def _ensure_engines_field(value: dict) -> dict:
+    """保证返回的配置中包含 engines 数组（缺则补默认）"""
+    if not isinstance(value, dict):
+        value = {}
+    if "engines" not in value or not isinstance(value.get("engines"), list) or not value["engines"]:
+        value["engines"] = list(BUILTIN_RENDER_DEFAULTS["engines"])
+    else:
+        # 确保默认引擎在列表中（兼容后台移除某引擎后再次重启）
+        existing_ids = {e.get("id") for e in value["engines"] if isinstance(e, dict)}
+        for default_engine in BUILTIN_RENDER_DEFAULTS["engines"]:
+            if default_engine["id"] not in existing_ids:
+                value["engines"].append(default_engine)
+        # 按 priority 升序
+        value["engines"].sort(key=lambda e: e.get("priority", 999))
+    return value
+
+
+async def _load_render_defaults(db: AsyncSession) -> dict:
+    """读取 render_defaults（自动迁移老配置 / 缺字段）"""
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == RENDER_DEFAULTS_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        # 首次读取：自动创建默认配置记录
+        setting = HomepageSettings(
+            key=RENDER_DEFAULTS_KEY,
+            value=BUILTIN_RENDER_DEFAULTS,
+        )
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    # 保证 engines 字段完整
+    value = _ensure_engines_field(setting.value or {})
+    if setting and (setting.value or {}).get("engines") != value.get("engines"):
+        # 自动回写迁移（避免下次再迁移）
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    return value
 
 
 @router.get("/render-defaults")
@@ -77,23 +184,8 @@ async def get_render_defaults(
     无需登录认证，首页和admin页面都需要读取。
     """
     try:
-        result = await db.execute(
-            select(HomepageSettings).where(HomepageSettings.key == RENDER_DEFAULTS_KEY)
-        )
-        setting = result.scalar_one_or_none()
-
-        if setting is None:
-            # 首次读取：自动创建默认配置记录
-            setting = HomepageSettings(
-                key=RENDER_DEFAULTS_KEY,
-                value=BUILTIN_RENDER_DEFAULTS,
-            )
-            db.add(setting)
-            await db.commit()
-            await db.refresh(setting)
-            logger.info("首次读取 render_defaults，已自动创建默认配置")
-
-        return {"key": setting.key, "value": setting.value}
+        value = await _load_render_defaults(db)
+        return {"key": RENDER_DEFAULTS_KEY, "value": value}
     except Exception as e:
         logger.error(f"Failed to get render defaults: {str(e)}")
         raise HTTPException(
@@ -121,6 +213,8 @@ async def update_render_defaults(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Missing 'value' field in request body"
             )
+        # ★ 写入前确保 engines 字段完整（避免后台清空数组后前端掉选项）
+        value = _ensure_engines_field(value)
 
         # 查询或创建
         result = await db.execute(

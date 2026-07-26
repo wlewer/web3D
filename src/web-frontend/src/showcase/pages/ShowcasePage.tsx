@@ -29,22 +29,55 @@ import type { EngineType, ModelFormat, DeviceTier } from '../types/showcase';
 import './ShowcasePage.css';
 
 // ─── 引擎选项配置 ───
+// ★ 后端驱动：apiEngines 由后端 /api/v1/settings/render-defaults 动态返回
+//   BUILTIN_ENGINES 仅作为 API 不可用时的兜底（用于首屏渲染避免空白）
 type EngineOptionUI = {
   id: EngineType;
   label: string;
   icon: string;
   desc: string;
   formats: string[];
+  enabled?: boolean;
+  priority?: number;
   streamingOnly?: boolean;
+  engineType?: string;
 };
 
-const ENGINE_OPTIONS: EngineOptionUI[] = [
-  { id: 'iframe', label: 'iframe', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
-  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
-  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'] },
-  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'] },
-  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
+// 后端不可用时的最终兜底（与后端 BUILTIN_RENDER_DEFAULTS.engines 完全一致）
+const BUILTIN_ENGINES: EngineOptionUI[] = [
+  { id: 'iframe', label: 'Frame', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], enabled: true, priority: 10, streamingOnly: false, engineType: 'iframe' },
+  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'], enabled: true, priority: 20, streamingOnly: false, engineType: 'spark' },
+  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'], enabled: true, priority: 30, streamingOnly: false, engineType: 'playcanvas' },
+  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'], enabled: true, priority: 40, streamingOnly: false, engineType: 'mkkellogg' },
+  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'], enabled: true, priority: 50, streamingOnly: false, engineType: 'threepipe' },
 ];
+
+// ★ 按 id 取兜底引擎（API 拿到的是 id 字符串，需要前端用 EngineType）
+function builtinEngineById(id: string): EngineOptionUI | undefined {
+  return BUILTIN_ENGINES.find((e) => e.id === id);
+}
+
+// ★ 把后端引擎配置归一化为前端 EngineOptionUI
+function normalizeEngine(e: any): EngineOptionUI | null {
+  if (!e || typeof e.id !== 'string') return null;
+  const fallback = builtinEngineById(e.id);
+  return {
+    id: e.id as EngineType,
+    label: typeof e.label === 'string' ? e.label : fallback?.label ?? e.id,
+    icon: typeof e.icon === 'string' ? e.icon : fallback?.icon ?? '🔧',
+    desc: typeof e.desc === 'string' ? e.desc : fallback?.desc ?? '',
+    formats: Array.isArray(e.formats) ? e.formats.map((x: any) => String(x)) : (fallback?.formats ?? []),
+    enabled: e.enabled !== false,
+    priority: typeof e.priority === 'number' ? e.priority : (fallback?.priority ?? 999),
+    streamingOnly: e.streamingOnly === true,
+    engineType: typeof e.engineType === 'string' ? e.engineType : e.id,
+  };
+}
+
+// ★ 别名：兼容旧的只读位置（卡片"推荐引擎"图标展示等）。
+//   这些位置不需要实时动态性，只展示一个静态引擎标识。
+//   实际交互按钮（Modal 中）使用 modal 内的 engineOptions state。
+const ENGINE_OPTIONS = BUILTIN_ENGINES;
 
 // ★ viewer26 路径（iframe 模式使用）
 const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
@@ -238,6 +271,32 @@ interface ModelPreviewModalProps {
 }
 
 function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbnailSaved, initialCameraParams }: ModelPreviewModalProps) {
+  // ★ 引擎清单（后端驱动）：从 /api/v1/settings/render-defaults 拉的 engines
+  //   API 失败时回退到 BUILTIN_ENGINES，保证首屏有按钮可点
+  const [engineOptions, setEngineOptions] = useState<EngineOptionUI[]>(BUILTIN_ENGINES);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/v1/settings/render-defaults')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled) return;
+        const list = json?.value?.engines;
+        if (!Array.isArray(list) || list.length === 0) return;
+        const normalized = list.map(normalizeEngine).filter((e: EngineOptionUI | null): e is EngineOptionUI => e !== null);
+        if (normalized.length === 0) return;
+        // 仅取 enabled=true 的引擎（后台关闭的不显示）
+        const enabled = normalized.filter((e) => e.enabled !== false);
+        // 按 priority 升序
+        enabled.sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+        setEngineOptions(enabled);
+      })
+      .catch(() => {
+        // API 不可达：保留 BUILTIN_ENGINES 兜底
+        console.warn('[Showcase] render-defaults API 不可用，使用内置兜底引擎清单');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<EngineManager | null>(null);
@@ -619,7 +678,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         </div>
         <div className="sg-modal-actions">
           {/* 引擎快速切换 */}
-          {ENGINE_OPTIONS.map((opt) => {
+          {engineOptions.map((opt) => {
             // 过滤不可用引擎
             if (item.isStreaming && opt.id !== 'iframe' && opt.id !== 'spark' && opt.id !== 'playcanvas') {
               return null;
@@ -629,7 +688,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
                 key={opt.id}
                 className={`sg-modal-engine-btn ${engine === opt.id ? 'active' : ''}`}
                 onClick={() => handleEngineSwitch(opt.id)}
-                title={opt.desc + ' | 支持: ' + opt.formats.join(', ')}
+                title={opt.desc + ' | 支持: ' + opt.formats.join(', ') + (opt.enabled === false ? ' | 已禁用' : '')}
               >
                 <span>{opt.icon}</span>
                 <span>{opt.label}</span>
