@@ -78730,14 +78730,24 @@ const initPoster = (events) => {
         if (poster)
             poster.style.display = 'none';
         document.documentElement.style.setProperty('--canvas-opacity', '1');
-        // ★ 清除 canvas 模糊 - 模型渲染完成
+        // ★ 清除 canvas 模糊 - 模型渲染完成（最终态确认）
+        document.documentElement.style.setProperty('--canvas-blur', '0px');
+    });
+    // ★★★ 关键修复：firstFrame 立即清 blur，不等 SOG 全部 chunk 加载完 ★★★
+    // 原方案只在 loaded:changed 清，但 SOG 协议要所有 webp 都到才触发，
+    // 中间过程模型已经在合并 splats 渲染了，但 blur 一直 5-20px，用户看到'雾蒙蒙'
+    // firstFrame 一旦渲染就清 blur，用户立刻看到已有 splats
+    events.on('firstFrame', () => {
+        if (poster) poster.style.display = 'none';
+        document.documentElement.style.setProperty('--canvas-opacity', '1');
         document.documentElement.style.setProperty('--canvas-blur', '0px');
     });
     const blur = (progress) => {
         if (poster)
             poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;
-        // ★ 更新 canvas 模糊 - 模型渐进渲染（从模糊到高清）
-        document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.2)}px`);
+        // ★ blur 上限降到 5px：起步更柔和，30%进度时几乎不可见
+        //   真正的"sudden清晰"交给 firstFrame 事件触发清零
+        document.documentElement.style.setProperty('--canvas-blur', `${Math.floor((100 - progress) * 0.05)}px`);
     };
     events.on('progress:changed', blur);
 };
