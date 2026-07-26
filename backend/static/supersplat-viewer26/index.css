@@ -1,6 +1,5 @@
 :root {
   --canvas-opacity: 1;
-  --canvas-blur: 0px;
 }
 
 * {
@@ -20,9 +19,6 @@ body {
 
 canvas {
   opacity: var(--canvas-opacity);
-  filter: blur(var(--canvas-blur));
-  transition: filter 0.15s ease;
-  filter: blur(var(--canvas-blur));
   position: fixed;
   top: 0;
   left: 0;
