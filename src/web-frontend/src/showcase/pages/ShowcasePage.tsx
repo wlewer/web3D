@@ -48,8 +48,15 @@ const ENGINE_OPTIONS: EngineOptionUI[] = [
 
 // ★ viewer26 路径（iframe 模式使用）
 const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
+// ★ GLB/GLTF/OBJ/STL 专用 model-viewer 页面
+const GLB_VIEWER_HTML = '/app/supersplat-viewer26/glb-viewer.html';
 
-// ─── 数据结构 ───
+// ★ 判断是否为 mesh 格式（需要走 Google model-viewer，SuperSplat 不支持）
+function isMeshFormat(url: string, fmt?: string | null): boolean {
+  if (fmt && /\b(glb|gltf|obj|stl)\b/i.test(fmt)) return true;
+  if (!url) return false;
+  return /\.(glb|gltf|obj|stl)(\?|#|$)/i.test(url);
+}
 interface CardItem {
   id: string;
   name: string;
@@ -79,6 +86,19 @@ function absoluteUrl(path: string): string {
   if (path.startsWith('http://') || path.startsWith('https://')) return path;
   const origin = window.location.origin;
   return `${origin}${path.startsWith('/') ? '' : '/'}${path}`;
+}
+
+// ★ 静默预取流式模型 meta.json，让 iframe viewer26 打开时能命中缓存，减少首屏等待
+function prefetchStreamingMeta(streamUrl?: string) {
+  if (!streamUrl) return;
+  const url = absoluteUrl(streamUrl);
+  try {
+    fetch(url, { method: 'GET', mode: 'cors', credentials: 'same-origin' })
+      .then((r) => { if (!r.ok) console.warn('[Showcase] prefetch meta failed', url, r.status); })
+      .catch(() => { /* 静默失败，不影响主流程 */ });
+  } catch {
+    /* ignore */
+  }
 }
 
 // ─── 智能引擎选择（v2.0 — 支持流式路由） ───
@@ -250,10 +270,16 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     // ★ 设备自适应 splat budget（控制 LOD 精度上限，平衡性能与画质）
     const budgetMap: Record<DeviceTier, number> = { high: 50, medium: 25, low: 10 };
     params.set('budget', String(budgetMap[deviceTier] || 25));
-    return `${VIEWER_HTML}?${params.toString()}`;
-  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier]);
+    // ★ GLB/GLTF/OBJ/STL 走 Google model-viewer，SuperSplat 不支持 mesh 格式
+    const viewerHtml = isMeshFormat(abs, item.format) ? GLB_VIEWER_HTML : VIEWER_HTML;
+    // ★ 如果有保存的镜头，作为 URL 参数传入，避免加载过程中 restore-camera 跳来跳去
+    if (initialCameraParams) {
+      params.set('camera', initialCameraParams);
+    }
+    return `${viewerHtml}?${params.toString()}`;
+  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier, item.format, initialCameraParams]);
 
-  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
+  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded / model-ready / camera-restored）
   useEffect(() => {
     if (engine !== 'iframe') return;
     let progressTimer: number | undefined;
@@ -261,21 +287,36 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     let simulatedProgress = 0;
     let lastRealProgress = 0;
     let stalled = false;
+    // ★ 模型加载稳定后再恢复镜头，避免加载过程中跳来跳去
+    const modelReadyRef = { current: false };
+    const cameraRestoredRefLocal = { current: false };
 
     const handler = (e: MessageEvent) => {
       let msg: { type?: string; progress?: number } | null = null;
       if (typeof e.data === 'string') {
         try { msg = JSON.parse(e.data); } catch { /* 非 JSON，跳过 */ }
       }
-      if (!msg || !msg.type) return;
-
-      if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
-        lastRealProgress = msg.progress;
-        setLoadProgress(msg.progress);
+      if (msg && msg.type) {
+        if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
+          lastRealProgress = msg.progress;
+          setLoadProgress(msg.progress);
+        }
+        if (msg.type === 'viewer:loaded') {
+          setLoadProgress(100);
+          setTimeout(() => setIs3DReady(true), 200);
+        }
+        if (msg.type === 'model-ready') {
+          modelReadyRef.current = true;
+        }
       }
-      if (msg.type === 'viewer:loaded') {
-        setLoadProgress(100);
-        setTimeout(() => setIs3DReady(true), 200);
+      // 字符串消息
+      if (typeof e.data === 'string') {
+        if (e.data === 'model-ready') {
+          modelReadyRef.current = true;
+        }
+        if (e.data === 'camera-restored') {
+          cameraRestoredRefLocal.current = true;
+        }
       }
     };
 
@@ -332,7 +373,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       const cw = iframeRef.current?.contentWindow;
       if (!cw) return false;
       try {
-        // ★ viewer26 命令格式：restore-camera:<JSON 字符串>
+        // ★ 新 GLB viewer 和 viewer26 都支持：restore-camera:<JSON 字符串>
         cw.postMessage(`restore-camera:${initialCameraParams}`, '*');
         cameraRestoredRef.current = true;
         setSaveMsg('📍 已恢复上次保存的镜头');
@@ -343,14 +384,12 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       }
     };
 
-    // ★ 等 viewer 内 CameraManager 完全就绪（viewer26 内部也有 200ms~10s 重试）
+    // ★ 等待 model-ready / viewer:loaded 后 600ms，让模型稳定，避免镜头跳来跳去
     setTimeout(() => {
       if (!tryRestore()) {
-        // 失败再补 2 次重试（800ms / 2000ms）
-        setTimeout(tryRestore, 800);
-        setTimeout(tryRestore, 2000);
+        setTimeout(tryRestore, 1000);
       }
-    }, 400);
+    }, 800);
   }, [is3DReady, engine, initialCameraParams, item.id]);
 
   // ★ 监听截图保存消息（viewer 回传的缩略图 + 相机状态）
@@ -804,6 +843,15 @@ export function ShowcasePage() {
     const streaming = models.filter((m) => m.isStreaming).length;
     const static_ = models.length - streaming;
     return { total: models.length, streaming, static: static_ };
+  }, [models]);
+
+  // ★ 预取所有流式模型的 meta.json，提升后续 modal iframe 加载速度
+  useEffect(() => {
+    models.forEach((m) => {
+      if (m.isStreaming && m.streamUrl) {
+        prefetchStreamingMeta(m.streamUrl);
+      }
+    });
   }, [models]);
 
   const filtered = category === 'all'
