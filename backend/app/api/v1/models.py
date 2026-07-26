@@ -17,6 +17,7 @@ import secrets
 import urllib.parse
 from pathlib import Path
 from datetime import datetime
+import asyncio
 
 from app.database import get_db
 from app.models.user import User
@@ -1226,3 +1227,31 @@ async def upload_model_thumbnail(
     except Exception as e:
         logger.error(f"Failed to save thumbnail for model {model_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{model_id}/convert-lod")
+async def convert_to_lod(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """将模型转换为 PlayCanvas Streamed SOG LOD 格式（后台异步）"""
+    from subprocess import PIPE
+    result = await db.execute(select(Model).where(Model.id == model_id))
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+    model_dir = Path(project_root) / "static-models" / "supersplat" / model.id
+    if not (model_dir / "output.ply").exists():
+        raise HTTPException(status_code=400, detail="Source PLY not found")
+    if (model_dir / "lod-meta.json").exists():
+        return {"status": "exists", "message": "LOD already generated"}
+
+    async def _bg():
+        script = str(Path(project_root) / "scripts" / "build-one-lod.mjs")
+        proc = await asyncio.create_subprocess_exec(
+            "node", "--max-old-space-size=8192", script, str(model_dir),
+            stdout=PIPE, stderr=PIPE)
+        await asyncio.wait_for(proc.communicate(), timeout=600)
+
+    asyncio.create_task(_bg())
+    return {"status": "started", "message": f"LOD conversion started for {model.name}"}
