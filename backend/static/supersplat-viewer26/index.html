@@ -44,7 +44,6 @@
                 heatmap: url.searchParams.has('heatmap'),
                 fullload: url.searchParams.has('fullload'),
                 debug: url.searchParams.has('debug'),
-                lang: url.searchParams.get('lang'),
             };
 
             window.sse = {
@@ -55,6 +54,36 @@
     </head>
     <body>
         <canvas id="application-canvas"></canvas>
+
+        <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
+        <script>
+        (function() {
+            const canvas = document.getElementById('application-canvas');
+            if (!canvas) return;
+
+            // 问题：PlayCanvas 引擎在 pointerleave 时自动释放指针并停止拖拽
+            // 在 iframe 场景中，鼠标离开 canvas 边界就会触发 pointerleave
+            // 导致拖拽中断、镜头跳回
+            //
+            // 修复：拦截 pointerleave，阻止引擎将其当作 pointerup
+
+            // 1. 在捕获阶段拦截 pointerleave，不让它到达引擎的监听器
+            canvas.addEventListener('pointerleave', function(e) {
+                // 仅当指针仍按下时拦截（拖拽中鼠标离开 canvas）
+                if (e.buttons > 0) {
+                    e.stopImmediatePropagation();
+                }
+            }, true);  // ← capture=true，在引擎监听器之前触发
+
+            // 2. 窗口失焦时主动释放指针捕获（安全兆底）
+            window.addEventListener('blur', function() {
+                try {
+                    // 释放所有指针捕获
+                    if (document.pointerLockElement) document.exitPointerLock();
+                } catch(_) {}
+            });
+        })();
+        </script>
 
         <div id="ui">
             <div id="poster"></div>
@@ -203,10 +232,6 @@
                 <div id="gamingControlsRow" class="settingsRow">
                     <div id="gamingControlsOption" data-i18n="settings.gaming-controls">Gaming Controls</div>
                     <div id="gamingControlsCheck" class="toggleSwitch"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
-                </div>
-                <div id="annotationsRow" class="settingsRow">
-                    <div id="annotationsOption" data-i18n="settings.show-annotations">Show Annotations</div>
-                    <div id="annotationsCheck" class="toggleSwitch active"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
                 </div>
                 <div class="divider"></div>
                 <div class="settingsRow">
@@ -569,10 +594,28 @@
 
         <!-- Application Script -->
         <script type="module">
-            import { main } from './index.js';
+            import { main } from './index.js?v=2';
 
             const { config, settings } = window.sse;
             const { poster } = config;
+
+            // ★ 从 URL 读取模型变换参数（用于修正倒立/位移/缩放）
+            const url = new URL(location.href);
+            const modelTransformRaw = url.searchParams.get('modelTransform');
+            let modelTransform = null;
+            if (modelTransformRaw) {
+                try { modelTransform = JSON.parse(modelTransformRaw); }
+                catch (e) { console.warn('[viewer26] modelTransform JSON parse failed:', e); }
+            }
+            // 把 modelTransform 注入 config，让 main() 内部读取
+            if (modelTransform) {
+                config.modelTransform = modelTransform;
+                console.log('[viewer26] modelTransform from URL:', modelTransform);
+            }
+
+            // ★ 始终启用 canvas 模糊渐进渲染（模型从模糊到高清）
+            const root = document.documentElement;
+            root.style.setProperty('--canvas-blur', '20px');
 
             // Show the poster image
             if (poster) {
@@ -582,7 +625,7 @@
                 element.style.filter = 'blur(40px)';
 
                 // hide the canvas
-                document.documentElement.style.setProperty('--canvas-opacity', '0');
+                root.style.setProperty('--canvas-opacity', '0');
             }
 
             document.addEventListener('DOMContentLoaded', async () => {
@@ -590,72 +633,29 @@
                 const settingsJson = await settings;
                 const viewer = await main(canvas, settingsJson, config);
 
-                // ====== CUSTOM: postMessage bridge + blur fix + camera restore ======
-                window.__viewer = viewer;
-                try { window.parent.postMessage('viewer-loaded', '*'); } catch(e) {}
-
-                events.on('loaded:changed', () => {
-                    try { window.parent.postMessage('viewer:loaded', '*'); } catch(e) {}
-                });
-
-                // firstFrame → blur clear + camera restore from URL param
-                events.on('firstFrame', () => {
-                    document.documentElement.style.setProperty('--canvas-blur', '0px');
-                    document.documentElement.style.setProperty('--canvas-opacity', '1');
-                    try { window.parent.postMessage({type:'viewer:first-frame'},'*'); } catch(e){}
-                    const poster = document.getElementById('poster');
-                    if (poster) poster.style.display = 'none';
-                });
-
-                // ★ 幂等 camera restore from postMessage
-                window.addEventListener('message', (e) => {
-                    const cmd = e.data;
-                    if (typeof cmd === 'string' && cmd.startsWith('restore-camera:')) {
-                        if (window.__cameraRestoreApplied) return;
+                // ★ 从 URL ?camera=JSON 读取数据库保存的镜头并应用（不改变实体旋转）
+                const cameraRaw = new URL(location.href).searchParams.get('camera');
+                if (cameraRaw) {
+                    const restoreCam = () => {
                         try {
-                            const cp = JSON.parse(cmd.slice('restore-camera:'.length));
-                            const apply = () => {
-                                if (window.__cameraRestoreApplied) return true;
-                                const cm = viewer.cameraManager;
-                                if (cm) {
-                                    window.__cameraRestoreApplied = true;
-                                    cm.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
-                                    cm.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
-                                    cm.camera.distance = cp.d || 5;
-                                    cm.camera.fov = cp.f || 60;
-                                    cm.snap();
-                                    try { window.parent.postMessage('camera-restored', '*'); } catch(e) {}
-                                    return true;
-                                }
-                                return false;
-                            };
-                            if (!apply()) {
-                                [200,500,1000,2000,3500,5000,7500,10000].forEach(d =>
-                                    setTimeout(() => { try { apply(); } catch(e){} }, d));
+                            const cp = JSON.parse(cameraRaw);
+                            const cm = viewer?.cameraManager;
+                            if (!cm?.camera) return false;
+                            // ★ 关键：先切换 cameraMode（如 fly/orbit），否则 angles 解释方式不同
+                            if (cp.cm && viewer.global?.state) {
+                                viewer.global.state.cameraMode = cp.cm;
                             }
-                        } catch(e) {}
-                    }
-                });
-
-                // ★ 单调保护 progress 上报
-                let lastReported = -1;
-                events.on('progress:changed', () => {
-                    const p = viewer.progress || 0;
-                    if (p > lastReported) {
-                        lastReported = p;
-                        try { window.parent.postMessage({type:'viewer:progress',progress:p},'*'); } catch(e){}
-                    }
-                });
-
-                // ★ blur 一次性标志：firstFrame 后不再被 progress 事件覆盖
-                let blurCleared = false;
-                events.on('firstFrame', () => {
-                    if (!blurCleared) {
-                        blurCleared = true;
-                        document.documentElement.style.setProperty('--canvas-blur', '0px');
-                    }
-                });
-                events.on('loaded:changed', () => { blurCleared = true; });
+                            if (cp.a) cm.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
+                            if (cp.d !== undefined) cm.camera.distance = cp.d;
+                            if (cp.f !== undefined) cm.camera.fov = cp.f;
+                            if (typeof cm.snap === 'function') cm.snap();
+                            return true;
+                        } catch (e) { return false; }
+                    };
+                    restoreCam();
+                    // ★ 重试：cameraManager 可能延迟就绪，多试几次确保 saved 镜头生效
+                    [500, 1500, 3000, 6000, 10000].forEach(d => setTimeout(restoreCam, d));
+                }
             });
         </script>
     </body>

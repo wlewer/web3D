@@ -222,22 +222,6 @@ export class SparkEngineAdapter implements EngineAdapter {
     };
   }
 
-  // ★ 从海报截图时保存的相机参数恢复镜头
-  restoreCamera(jsonParams: string): void {
-    if (!this.camera || !this.controls) return;
-    try {
-      const cp = JSON.parse(jsonParams);
-      // PlayCanvas 相机格式 → Three.js OrbitControls
-      if (cp.p) this.camera.position.set(cp.p[0], cp.p[1], cp.p[2]);
-      if (cp.f) this.camera.fov = cp.f;
-      this.camera.updateProjectionMatrix();
-      this.controls.target.set(0, 0, 0);
-      this.controls.update();
-    } catch (e) {
-      console.warn('[Spark] restoreCamera failed:', e);
-    }
-  }
-
   resize(w: number, h: number): void {
     if (!this.renderer || !this.camera) return;
     this.renderer.setSize(w, h);

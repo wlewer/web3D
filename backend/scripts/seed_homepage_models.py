@@ -26,10 +26,10 @@ from app.models.model import Model3D
 HOMEPAGE_MODELS = [
     # 按 sort_order 降序：先出现的排序值更高（首页轮播靠前）
     {"name_like": "Butterfly Ai",        "display_name": "蓝色大闪蝶",  "icon": "🦋", "color_hex": "#667eea", "sort_order": 100,
-     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+     "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Robot Head",          "display_name": "机器人头",    "icon": "🤖", "color_hex": "#06b6d4", "sort_order": 90},
     {"name_like": "Dessert 3DGS",        "display_name": "精致甜点",    "icon": "🍰", "color_hex": "#fd79a8", "sort_order": 80,
-     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+     "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Penguin",             "display_name": "南极企鹅",   "icon": "🐧", "color_hex": "#ff6b6b", "sort_order": 70},
     {"name_like": "Woobles",             "display_name": "可爱玩偶",   "icon": "🧸", "color_hex": "#f093fb", "sort_order": 60},
     {"name_like": "Fireplace",           "display_name": "温馨壁炉",   "icon": "🔥", "color_hex": "#ff6b35", "sort_order": 50},
@@ -37,17 +37,17 @@ HOMEPAGE_MODELS = [
     {"name_like": "Snow Street",         "display_name": "雪街",       "icon": "❄️", "color_hex": "#74b9ff", "sort_order": 30},
     {"name_like": "Forge",               "display_name": "锻造炉",     "icon": "🔨", "color_hex": "#ff4757", "sort_order": 20},
     {"name_like": "Branzino Amarin",     "display_name": "海鲈鱼",     "icon": "🐟", "color_hex": "#00cec9", "sort_order": 15,
-     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+     "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
     {"name_like": "Furry Logo Pedestal", "display_name": "毛绒标志",   "icon": "🦊", "color_hex": "#e17055", "sort_order": 10},
     {"name_like": "Burger From Amboy",   "display_name": "汉堡包",     "icon": "🍔", "color_hex": "#e17055", "sort_order": 5,
-     "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+     "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
 ]
 
 # Gallery / Showcase 模型方向校正（不设置首页字段，仅用于纠正倒立的 3DGS 模型）
 GALLERY_ORIENTATION_CORRECTIONS = [
-    {"name_like": "Clams And Caviar By Ikoyi", "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
-    {"name_like": "Coral Caviar",              "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
-    {"name_like": "butterfly-ai.spz",         "model_transform": {"rotation": [3.141592653589793, 0, 0], "position": [0, 0, 0], "scale": 1}},
+    {"name_like": "Clams And Caviar By Ikoyi", "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
+    {"name_like": "Coral Caviar",              "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
+    {"name_like": "butterfly-ai.spz",         "model_transform": {"rotation": [0, 0, 0], "position": [0, 0, 0], "scale": 1}},
 ]
 
 
@@ -93,9 +93,9 @@ async def seed_homepage_models():
             if applied:
                 updated_count += 1
 
-        # 3. ★ 自动为所有没有方向校正的 3DGS 模型应用默认翻转 (π,0,0)
-        #    这是为了修复 Gaussian Splatting 管线导出时常见的坐标系倒置问题。
-        #    如果某个模型本来就是正向的，管理员可以在后台设置 modelTransform=identity 来覆盖。
+        # 3. ★ 为没有方向校正的 3DGS 模型设置默认无旋转（[0,0,0]=无变换）
+        #    之前错误地使用了 [π,0,0]（X轴180°），与 viewer26 的 Z轴180° 硬编码冲突。
+        #    现在两个引擎都统一使用数据库的 modelTransform，值 [0,0,0] 表示不旋转。
         result = await session.execute(
             select(Model3D).where(
                 Model3D.format.in_(['spz', 'ply', 'splat', 'ksplat', 'rad']),
@@ -107,16 +107,25 @@ async def seed_homepage_models():
             render_config = dict(metadata.get('renderConfig', {}))
             existing = render_config.get('modelTransform')
             if existing:
+                # ★ 如果已有 [π,0,0] 旧值，覆盖为 [0,0,0]
+                existing_rot = existing.get('rotation', [])
+                if existing_rot and existing_rot[0] == 3.141592653589793:
+                    existing['rotation'] = [0, 0, 0]
+                    render_config['modelTransform'] = existing
+                    metadata['renderConfig'] = render_config
+                    model.metadata_json = metadata
+                    default_rotated_count += 1
+                    logger.info(f"  ↺ 修复旧版 [π,0,0] 旋转为 [0,0,0]: {model.name} ({model.format})")
                 continue
             render_config['modelTransform'] = {
-                "rotation": [3.141592653589793, 0, 0],
+                "rotation": [0, 0, 0],
                 "position": [0, 0, 0],
                 "scale": 1,
             }
             metadata['renderConfig'] = render_config
             model.metadata_json = metadata
             default_rotated_count += 1
-            logger.info(f"  ↺ 自动应用默认 3DGS 方向校正: {model.name} ({model.format})")
+            logger.info(f"  ↺ 设置无旋转: {model.name} ({model.format})")
 
         # 4. 初始化全局渲染默认配置（后端唯一数据源）
         render_seeded = await seed_render_defaults(session)

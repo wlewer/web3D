@@ -48,6 +48,13 @@ export interface UniversalGaussianCardProps {
   // ========== 核心必选 ==========
   modelUrl: string;  // 模型URL（SPZ或GLB）
   
+  // ========== 模型变换（用于修复倒立/位移/缩放） ==========
+  modelTransform?: {
+    rotation?: [number, number, number];  // 欧拉角（弧度，X/Y/Z）
+    position?: [number, number, number];  // 位置偏移
+    scale?: [number, number, number] | number;  // 缩放
+  };
+
   // ========== 布局控制 ==========
   layout?: LayoutMode;  // 默认 'grid'
   
@@ -105,6 +112,7 @@ export interface UniversalGaussianCardRef {
 
 export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, UniversalGaussianCardProps>(({
   modelUrl,
+  modelTransform,
   layout = 'grid',
   autoCenter = true,
   margin = 2.5,
@@ -865,9 +873,52 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
     return true;
   }, [backgroundColor, enableControls, autoRotate, defaultShowParticles, defaultShowPlatform, products, createParticleBackground, createDisplayPlatform]);
 
-  // ========== 模型加载 ==========
+// ========== 模型加载 ==========
 
-  // 加载SPZ模型（高斯泼溅）
+  // ★ 应用模型变换参数（旋转/位置/缩放）— 用于修复倒立、位移、缩放问题
+  const applyModelTransform = useCallback(() => {
+    if (!modelTransform || !modelRef.current) return;
+    const obj = modelRef.current as any;
+    // 旋转（弧度，欧拉角 XYZ）
+    if (modelTransform.rotation) {
+      const [rx, ry, rz] = modelTransform.rotation;
+      if (typeof obj.rotation !== 'undefined') {
+        obj.rotation.set(rx, ry, rz);
+        // 如果模型支持 euler 顺序，强制 XYZ 避免万向锁
+        if (obj.rotation.order !== undefined) obj.rotation.order = 'XYZ';
+      }
+    }
+    // 位置
+    if (modelTransform.position) {
+      const [px, py, pz] = modelTransform.position;
+      if (typeof obj.position !== 'undefined') {
+        obj.position.set(px, py, pz);
+      }
+    }
+    // 缩放（支持统一缩放 number 或 各轴独立 [x,y,z]）
+    if (modelTransform.scale !== undefined) {
+      const sc = modelTransform.scale;
+      if (typeof obj.scale !== 'undefined') {
+        if (typeof sc === 'number') {
+          obj.scale.set(sc, sc, sc);
+        } else {
+          obj.scale.set(sc[0], sc[1], sc[2]);
+        }
+      }
+    }
+    obj.updateMatrix?.();
+    obj.updateMatrixWorld?.(true);
+    console.log('[UniversalGaussianCardV2] ✅ 应用 modelTransform:', modelTransform);
+  }, [modelTransform]);
+
+  // 当模型加载完成时应用变换
+  useEffect(() => {
+    if (modelLoaded && modelRef.current) {
+      applyModelTransform();
+    }
+  }, [modelLoaded, applyModelTransform]);
+
+// 加载SPZ模型（高斯泼溅）
   const loadSplatModel = useCallback(async () => {
     if (!sparkRef.current) return;
 
