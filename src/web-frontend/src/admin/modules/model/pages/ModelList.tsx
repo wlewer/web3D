@@ -27,6 +27,7 @@ import {
   Switch,
   Modal,
   Upload,
+  Tabs,
   Alert,
   Empty,
   Typography,
@@ -45,6 +46,8 @@ import {
   InboxOutlined,
   EditOutlined,
   UploadOutlined,
+  PictureOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
@@ -253,6 +256,15 @@ export const ModelList: React.FC = () => {
   const [editIcon, setEditIcon] = useState('');
   const [editColorHex, setEditColorHex] = useState('');
   const [editSortOrder, setEditSortOrder] = useState(0);
+  // ----- 变换参数（旋转角度制 / 位置 / 缩放） -----
+  const [editRotX, setEditRotX] = useState(0);
+  const [editRotY, setEditRotY] = useState(0);
+  const [editRotZ, setEditRotZ] = useState(0);
+  const [editPosX, setEditPosX] = useState(0);
+  const [editPosY, setEditPosY] = useState(0);
+  const [editPosZ, setEditPosZ] = useState(0);
+  const [editScale, setEditScale] = useState(1);
+  const [editTransformEnabled, setEditTransformEnabled] = useState(false);
 
   // ----- 文件替换 -----
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -438,6 +450,37 @@ export const ModelList: React.FC = () => {
     setEditIcon(record.icon || '');
     setEditColorHex(record.colorHex || '');
     setEditSortOrder(record.sortOrder || 0);
+    // ★ 从 metadataJson 读取 modelTransform（如果存在）
+    //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson
+    const meta = (record as any).metadataJson || (record as any).metadata || {};
+    const renderConfig = meta.renderConfig || {};
+    const transform = renderConfig.modelTransform;
+    if (transform) {
+      const toDeg = (rad: number | undefined) => rad !== undefined ? Math.round((rad * 180 / Math.PI) * 10) / 10 : 0;
+      setEditRotX(toDeg(transform.rotation?.[0]));
+      setEditRotY(toDeg(transform.rotation?.[1]));
+      setEditRotZ(toDeg(transform.rotation?.[2]));
+      setEditPosX(transform.position?.[0] ?? 0);
+      setEditPosY(transform.position?.[1] ?? 0);
+      setEditPosZ(transform.position?.[2] ?? 0);
+      const sc = transform.scale;
+      setEditScale(typeof sc === 'number' ? sc : (sc?.[0] ?? 1));
+      // 如果任何非默认值，则认为是自定义
+      setEditTransformEnabled(
+        (transform.rotation?.some(v => Math.abs(v) > 0.001)) ||
+        (transform.position?.some(v => Math.abs(v) > 0.001)) ||
+        (typeof sc === 'number' ? Math.abs(sc - 1) > 0.001 : sc?.some((v: number) => Math.abs(v - 1) > 0.001))
+      );
+    } else {
+      setEditRotX(0);
+      setEditRotY(0);
+      setEditRotZ(0);
+      setEditPosX(0);
+      setEditPosY(0);
+      setEditPosZ(0);
+      setEditScale(1);
+      setEditTransformEnabled(false);
+    }
     setEditModalVisible(true);
   };
 
@@ -449,7 +492,27 @@ export const ModelList: React.FC = () => {
   const handleEditSave = async () => {
     if (!editingModel) return;
     try {
-      await modelApi.update(editingModel.id, {
+      // ★ 准备 metadata_json 增量更新（保留其它字段，只更新 renderConfig.modelTransform）
+      //    注意：editingModel 的 metadataJson 字段已被 axios 转换（snake_case → camelCase）
+      const currentMeta = (editingModel as any).metadataJson || (editingModel as any).metadata || {};
+      const currentRenderConfig = currentMeta.renderConfig || {};
+      let newRenderConfig = { ...currentRenderConfig };
+
+      if (editTransformEnabled) {
+        // 角度 → 弧度（保留 4 位小数）
+        const toRad = (deg: number) => Math.round(deg * Math.PI / 180 * 10000) / 10000;
+        newRenderConfig.modelTransform = {
+          rotation: [toRad(editRotX), toRad(editRotY), toRad(editRotZ)],
+          position: [editPosX, editPosY, editPosZ],
+          scale: editScale,
+        };
+      } else {
+        // 关闭 → 删除 modelTransform（如果存在）
+        delete newRenderConfig.modelTransform;
+      }
+
+      // 如果 renderConfig 没有任何字段，删除整个 renderConfig
+      const payload: any = {
         category: editCategory,
         description: editDescription || undefined,
         tags: editTags ? editTags.split(',').map(t => t.trim()).filter(Boolean) : [],
@@ -457,13 +520,24 @@ export const ModelList: React.FC = () => {
         icon: editIcon || null,
         color_hex: editColorHex || null,
         sort_order: editSortOrder,
-      } as any);
+      };
+
+      if (Object.keys(newRenderConfig).length === 0) {
+        const newMeta = { ...currentMeta };
+        delete newMeta.renderConfig;
+        payload.metadata_json = Object.keys(newMeta).length > 0 ? newMeta : undefined;
+      } else {
+        payload.metadata_json = { ...currentMeta, renderConfig: newRenderConfig };
+      }
+
+      await modelApi.update(editingModel.id, payload);
       message.success('模型信息已更新');
       setEditModalVisible(false);
       setEditingModel(null);
       refetchData();
-    } catch {
-      message.error('保存失败');
+    } catch (err) {
+      console.error('保存失败:', err);
+      message.error('保存失败，请查看控制台');
     }
   };
 
@@ -1333,116 +1407,222 @@ export const ModelList: React.FC = () => {
         okText="保存"
         cancelText="取消"
       >
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <Row gutter={16}>
-            <Col span={12}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>模型名称</div>
-              <Input value={editingModel?.name || ''} disabled />
-            </Col>
-            <Col span={12}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>分类</div>
-              <Select
-                value={editCategory}
-                onChange={(v) => setEditCategory(v)}
-                style={{ width: '100%' }}
-              >
-                {Object.entries(categoryMap).map(([value, label]) => (
-                  <Option key={value} value={value}>{label}</Option>
-                ))}
-              </Select>
-            </Col>
-          </Row>
-          <div>
-            <div style={{ marginBottom: 8, fontWeight: 500 }}>描述</div>
-            <Input.TextArea
-              value={editDescription}
-              onChange={(e) => setEditDescription(e.target.value)}
-              rows={3}
-              placeholder="模型描述信息"
-            />
-          </div>
-          <div>
-            <div style={{ marginBottom: 8, fontWeight: 500 }}>标签（逗号分隔）</div>
+        {/* 顶部：基本信息（紧凑单行） */}
+        <Row gutter={8} style={{ marginBottom: 10 }}>
+          <Col span={6}>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>模型名称</div>
+            <Input value={editingModel?.name || ''} disabled size="small" />
+          </Col>
+          <Col span={6}>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>分类</div>
+            <Select
+              value={editCategory}
+              onChange={(v) => setEditCategory(v)}
+              style={{ width: '100%' }}
+              size="small"
+            >
+              {Object.entries(categoryMap).map(([value, label]) => (
+                <Option key={value} value={value}>{label}</Option>
+              ))}
+            </Select>
+          </Col>
+          <Col span={12}>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>标签（逗号分隔）</div>
             <Input
               value={editTags}
               onChange={(e) => setEditTags(e.target.value)}
               placeholder="如: 动物, 蝴蝶, 自然"
+              size="small"
             />
-          </div>
-          <div style={{ borderTop: '1px solid #f0f0f0', paddingTop: 16, marginTop: 8 }}>
-            <div style={{ marginBottom: 12, fontWeight: 500, color: '#667eea' }}>首页展示设置</div>
-            <Row gutter={16}>
-              <Col span={8}>
-                <div style={{ marginBottom: 8, fontWeight: 500 }}>展示名称</div>
-                <Input
-                  value={editDisplayName}
-                  onChange={(e) => setEditDisplayName(e.target.value)}
-                  placeholder="如：蓝色大闪蝶"
-                />
-              </Col>
-              <Col span={8}>
-                <div style={{ marginBottom: 8, fontWeight: 500 }}>图标/Emoji</div>
-                <Input
-                  value={editIcon}
-                  onChange={(e) => setEditIcon(e.target.value)}
-                  placeholder="如：🦋"
-                />
-              </Col>
-              <Col span={8}>
-                <div style={{ marginBottom: 8, fontWeight: 500 }}>排序权重</div>
-                <InputNumber
-                  value={editSortOrder}
-                  onChange={(v) => setEditSortOrder(v || 0)}
-                  style={{ width: '100%' }}
-                  min={0}
-                  placeholder="越大越靠前"
-                />
-              </Col>
-            </Row>
-            <div style={{ marginTop: 12 }}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>主题色 (Hex)</div>
-              <Input
-                value={editColorHex}
-                onChange={(e) => setEditColorHex(e.target.value)}
-                placeholder="如: #667eea"
-                maxLength={7}
-                addonBefore={
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      width: 18,
-                      height: 18,
-                      borderRadius: 4,
-                      background: editColorHex || '#ccc',
-                      border: '1px solid #ddd',
-                      verticalAlign: 'middle',
-                    }}
-                  />
-                }
-              />
-              <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                常用色：
-                {['#667eea', '#52c41a', '#722ed1', '#eb2f96', '#fa8c16', '#13c2c2', '#ff4d4f', '#faad14'].map((color) => (
-                  <span
-                    key={color}
-                    onClick={() => setEditColorHex(color)}
-                    style={{
-                      display: 'inline-block',
-                      width: 18,
-                      height: 18,
-                      borderRadius: 4,
-                      background: color,
-                      border: editColorHex === color ? '2px solid #333' : '1px solid #ddd',
-                      cursor: 'pointer',
-                      marginLeft: 4,
-                      verticalAlign: 'middle',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        </Space>
+          </Col>
+        </Row>
+        <Row gutter={8} style={{ marginBottom: 10 }}>
+          <Col span={24}>
+            <Input.TextArea
+              value={editDescription}
+              onChange={(e) => setEditDescription(e.target.value)}
+              autoSize={{ minRows: 1, maxRows: 3 }}
+              placeholder="模型描述信息"
+            />
+          </Col>
+        </Row>
+
+        {/* Tabs：展示设置 + 变换参数 */}
+        <Tabs
+          size="small"
+          defaultActiveKey="display"
+          items={[
+            {
+              key: 'display',
+              label: <span><PictureOutlined /> 首页展示</span>,
+              children: (
+                <>
+                  {/* 第一行：展示名称 + 图标 + 排序权重 */}
+                  <Row gutter={8} style={{ marginBottom: 10 }}>
+                    <Col span={9}>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>展示名称</div>
+                      <Input
+                        value={editDisplayName}
+                        onChange={(e) => setEditDisplayName(e.target.value)}
+                        placeholder="如：蓝色大闪蝶"
+                        size="small"
+                      />
+                    </Col>
+                    <Col span={4}>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>图标</div>
+                      <Input
+                        value={editIcon}
+                        onChange={(e) => setEditIcon(e.target.value)}
+                        placeholder="🦋"
+                        size="small"
+                        style={{ textAlign: 'center' }}
+                      />
+                    </Col>
+                    <Col span={5}>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>排序权重</div>
+                      <InputNumber
+                        value={editSortOrder}
+                        onChange={(v) => setEditSortOrder(v || 0)}
+                        style={{ width: '100%' }}
+                        size="small"
+                        min={0}
+                        placeholder="越大越靠前"
+                      />
+                    </Col>
+                  </Row>
+                  {/* 第二行：主题色 */}
+                  <div>
+                    <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>主题色 (Hex)</div>
+                    <Row gutter={8} align="middle">
+                      <Col span={10}>
+                        <Input
+                          value={editColorHex}
+                          onChange={(e) => setEditColorHex(e.target.value)}
+                          placeholder="#667eea"
+                          maxLength={7}
+                          size="small"
+                          addonBefore={
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                width: 16,
+                                height: 16,
+                                borderRadius: 3,
+                                background: editColorHex || '#ccc',
+                                border: '1px solid #ddd',
+                                verticalAlign: 'middle',
+                              }}
+                            />
+                          }
+                        />
+                      </Col>
+                      <Col span={14}>
+                        <div style={{ fontSize: 12 }}>
+                          {['#667eea', '#52c41a', '#722ed1', '#eb2f96', '#fa8c16', '#13c2c2', '#ff4d4f', '#faad14'].map((color) => (
+                            <span
+                              key={color}
+                              onClick={() => setEditColorHex(color)}
+                              style={{
+                                display: 'inline-block',
+                                width: 18,
+                                height: 18,
+                                borderRadius: 3,
+                                background: color,
+                                border: editColorHex === color ? '2px solid #333' : '1px solid #ddd',
+                                cursor: 'pointer',
+                                marginRight: 4,
+                                verticalAlign: 'middle',
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </Col>
+                    </Row>
+                  </div>
+                </>
+              ),
+            },
+            {
+              key: 'transform',
+              label: <span><ToolOutlined /> 变换参数</span>,
+              children: (
+                <>
+                  {/* 顶部：开关 + 快捷按钮 */}
+                  <Row align="middle" style={{ marginBottom: 10 }}>
+                    <Col span={12}>
+                      <span style={{ fontSize: 12, color: '#666' }}>启用自定义变换（修复倒立/位移/缩放）</span>
+                    </Col>
+                    <Col span={12} style={{ textAlign: 'right' }}>
+                      <Switch
+                        checked={editTransformEnabled}
+                        onChange={setEditTransformEnabled}
+                        size="small"
+                      />
+                    </Col>
+                  </Row>
+                  {editTransformEnabled && (
+                    <div style={{ background: '#fafafa', padding: 10, borderRadius: 4 }}>
+                      <div style={{ marginBottom: 8, fontSize: 11, color: '#999' }}>
+                        💡 旋转以<strong>角度</strong>为单位，自动转弧度存储
+                      </div>
+                      {/* 旋转 (3列紧凑) */}
+                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>旋转 (°)</div>
+                      <Row gutter={6} style={{ marginBottom: 8 }}>
+                        <Col span={8}>
+                          <InputNumber addonBefore="X" value={editRotX} onChange={(v) => setEditRotX(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                        </Col>
+                        <Col span={8}>
+                          <InputNumber addonBefore="Y" value={editRotY} onChange={(v) => setEditRotY(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                        </Col>
+                        <Col span={8}>
+                          <InputNumber addonBefore="Z" value={editRotZ} onChange={(v) => setEditRotZ(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                        </Col>
+                      </Row>
+                      <div style={{ fontSize: 11, marginBottom: 8 }}>
+                        快捷：
+                        <Button size="small" type="link" onClick={() => { setEditRotX(0); setEditRotY(0); setEditRotZ(0); }} style={{ padding: '0 4px' }}>复位</Button>
+                        <Button size="small" type="link" onClick={() => setEditRotX(180)} style={{ padding: '0 4px' }}>X+180° (上下颠倒)</Button>
+                        <Button size="small" type="link" onClick={() => setEditRotZ(180)} style={{ padding: '0 4px' }}>Z+180° (前后颠倒)</Button>
+                      </div>
+                      {/* 位置 (3列紧凑) */}
+                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>位置偏移</div>
+                      <Row gutter={6} style={{ marginBottom: 8 }}>
+                        <Col span={8}>
+                          <InputNumber addonBefore="X" value={editPosX} onChange={(v) => setEditPosX(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                        </Col>
+                        <Col span={8}>
+                          <InputNumber addonBefore="Y" value={editPosY} onChange={(v) => setEditPosY(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                        </Col>
+                        <Col span={8}>
+                          <InputNumber addonBefore="Z" value={editPosZ} onChange={(v) => setEditPosZ(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                        </Col>
+                      </Row>
+                      {/* 缩放 */}
+                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>缩放</div>
+                      <Row gutter={8} align="middle">
+                        <Col span={6}>
+                          <InputNumber
+                            value={editScale}
+                            onChange={(v) => setEditScale(v ?? 1)}
+                            min={0.01}
+                            max={10}
+                            step={0.1}
+                            size="small"
+                            style={{ width: '100%' }}
+                            addonAfter="×"
+                          />
+                        </Col>
+                        <Col span={18}>
+                          <span style={{ fontSize: 11, color: '#999' }}>默认 1.0，0.5 = 缩小一半，2.0 = 放大一倍</span>
+                        </Col>
+                      </Row>
+                    </div>
+                  )}
+                </>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       {/* ===== 批量修改分类弹窗 ===== */}

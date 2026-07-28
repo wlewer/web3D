@@ -59,13 +59,26 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   const format = (model.format || '').toLowerCase();
   const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj'];
 
+  // ★ 读取模型变换参数（用于修复倒立模型）
+  //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson
+  const modelTransform = useMemo(() => {
+    const meta = (model as any)?.metadataJson || (model as any)?.metadata || {};
+    const rc = meta.renderConfig || {};
+    return rc.modelTransform || null;
+  }, [model]);
+
   // 流式 Viewer URL 构建（PlayCanvas，最佳 GSplat 渲染）
   const streamViewerUrl = useMemo(() => {
     if (!streamUrl && !modelUrl) return '';
     // 如果已有 streamUrl 直接用，否则自动从 modelUrl 推断 meta.json
     const contentUrl = streamUrl || modelUrl.replace(/\/[^/]+\.(ply|spz|splat)$/, '/meta.json');
-    return `${VIEWER_BASE}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
-  }, [streamUrl, modelUrl]);
+    let url = `${VIEWER_BASE}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
+    // ★ 传入 modelTransform（用于修正方向/位置/缩放）
+    if (modelTransform) {
+      url += `&modelTransform=${encodeURIComponent(JSON.stringify(modelTransform))}`;
+    }
+    return url;
+  }, [streamUrl, modelUrl, modelTransform]);
 
   // 流式加载完成后自动居中镜头（递增延迟 frame，确保不同大小的模型都能准确定位）
   useEffect(() => {
@@ -201,6 +214,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
             layout="grid"
             autoRotate={true}
             autoCenter={true}
+            modelTransform={modelTransform || undefined}
           />
           <div style={{
             position: 'absolute', bottom: 10, right: 10,

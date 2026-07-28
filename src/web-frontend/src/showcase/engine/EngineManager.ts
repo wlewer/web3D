@@ -264,11 +264,6 @@ export class EngineManager {
     this.currentAdapter?.resize(w, h);
   }
 
-  // ★ 恢复保存的相机（saved camera → 当前引擎）
-  restoreCamera(jsonParams: string): void {
-    this.currentAdapter?.restoreCamera?.(jsonParams);
-  }
-
   // ─── 截图 ───
   async captureScreenshot(): Promise<string | null> {
     const adapter = this.currentAdapter;

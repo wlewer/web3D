@@ -29,67 +29,27 @@ import type { EngineType, ModelFormat, DeviceTier } from '../types/showcase';
 import './ShowcasePage.css';
 
 // ─── 引擎选项配置 ───
-// ★ 后端驱动：apiEngines 由后端 /api/v1/settings/render-defaults 动态返回
-//   BUILTIN_ENGINES 仅作为 API 不可用时的兜底（用于首屏渲染避免空白）
 type EngineOptionUI = {
   id: EngineType;
   label: string;
   icon: string;
   desc: string;
   formats: string[];
-  enabled?: boolean;
-  priority?: number;
   streamingOnly?: boolean;
-  engineType?: string;
 };
 
-// 后端不可用时的最终兜底（与后端 BUILTIN_RENDER_DEFAULTS.engines 完全一致）
-const BUILTIN_ENGINES: EngineOptionUI[] = [
-  { id: 'iframe', label: 'Frame', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], enabled: true, priority: 10, streamingOnly: false, engineType: 'iframe' },
-  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'], enabled: true, priority: 20, streamingOnly: false, engineType: 'spark' },
-  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'], enabled: true, priority: 30, streamingOnly: false, engineType: 'playcanvas' },
-  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'], enabled: true, priority: 40, streamingOnly: false, engineType: 'mkkellogg' },
-  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'], enabled: true, priority: 50, streamingOnly: false, engineType: 'threepipe' },
+const ENGINE_OPTIONS: EngineOptionUI[] = [
+  { id: 'iframe', label: 'iframe', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
+  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
+  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'] },
+  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'] },
+  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
 ];
-
-// ★ 按 id 取兜底引擎（API 拿到的是 id 字符串，需要前端用 EngineType）
-function builtinEngineById(id: string): EngineOptionUI | undefined {
-  return BUILTIN_ENGINES.find((e) => e.id === id);
-}
-
-// ★ 把后端引擎配置归一化为前端 EngineOptionUI
-function normalizeEngine(e: any): EngineOptionUI | null {
-  if (!e || typeof e.id !== 'string') return null;
-  const fallback = builtinEngineById(e.id);
-  return {
-    id: e.id as EngineType,
-    label: typeof e.label === 'string' ? e.label : fallback?.label ?? e.id,
-    icon: typeof e.icon === 'string' ? e.icon : fallback?.icon ?? '🔧',
-    desc: typeof e.desc === 'string' ? e.desc : fallback?.desc ?? '',
-    formats: Array.isArray(e.formats) ? e.formats.map((x: any) => String(x)) : (fallback?.formats ?? []),
-    enabled: e.enabled !== false,
-    priority: typeof e.priority === 'number' ? e.priority : (fallback?.priority ?? 999),
-    streamingOnly: e.streamingOnly === true,
-    engineType: typeof e.engineType === 'string' ? e.engineType : e.id,
-  };
-}
-
-// ★ 别名：兼容旧的只读位置（卡片"推荐引擎"图标展示等）。
-//   这些位置不需要实时动态性，只展示一个静态引擎标识。
-//   实际交互按钮（Modal 中）使用 modal 内的 engineOptions state。
-const ENGINE_OPTIONS = BUILTIN_ENGINES;
 
 // ★ viewer26 路径（iframe 模式使用）
 const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
-// ★ GLB/GLTF/OBJ/STL 专用 model-viewer 页面
-const GLB_VIEWER_HTML = '/app/supersplat-viewer26/glb-viewer.html';
 
-// ★ 判断是否为 mesh 格式（需要走 Google model-viewer，SuperSplat 不支持）
-function isMeshFormat(url: string, fmt?: string | null): boolean {
-  if (fmt && /\b(glb|gltf|obj|stl)\b/i.test(fmt)) return true;
-  if (!url) return false;
-  return /\.(glb|gltf|obj|stl)(\?|#|$)/i.test(url);
-}
+// ─── 数据结构 ───
 interface CardItem {
   id: string;
   name: string;
@@ -103,7 +63,6 @@ interface CardItem {
   engineHint?: EngineType;
   isStreaming: boolean;        // ★ 是否有流式 URL（meta.json + 分片 .ply）
   hasStreamingFlag?: boolean;  // ★ 后端 has_streaming 标记
-  hasLod?: boolean;            // ★ 是否有 lod-meta.json LOD 渐进式格式
   description?: string;
   createdAt?: string;
   /** ★ 上次保存的相机参数 JSON（用于下次打开恢复到该视角） */
@@ -122,120 +81,6 @@ function absoluteUrl(path: string): string {
   return `${origin}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
-// ★★★ 智能预取：解析 meta.json 后按优先级预取 webp 分片 ★★★
-//   策略：
-//     1. 先拉 meta.json（小，15KB）
-//     2. 解析出文件列表，按优先级预取前 N 个
-//     3. means_l > sh0 > scales > quats > 其余（位置和颜色对首帧最重要）
-//     4. 最多 3 个并发请求，避免阻塞首屏渲染
-//     5. 卡片 hover 200ms 后触发（如已预取过则跳过）
-// --------------------------------------------------------
-
-interface PrefetchState {
-  urls: Set<string>;           // 已预取的 URL
-  pending: number;             // 当前并发数
-  maxConcurrent: number;
-  queue: Array<{ url: string; priority: number }>;
-}
-
-const _prefetchState: PrefetchState = {
-  urls: new Set(),
-  pending: 0,
-  maxConcurrent: 3,
-  queue: [],
-};
-
-// 分片优先级：位置 > 颜色 > 大小 > 旋转 > 细节
-function _chunkPriority(name: string): number {
-  const lower = name.toLowerCase();
-  if (lower.includes('means_l') || lower.includes('means_lq')) return 0;
-  if (lower.includes('sh0') || lower.includes('sh_0')) return 1;
-  if (lower.includes('scales')) return 2;
-  if (lower.includes('quats') || lower.includes('rot')) return 3;
-  // shN / means_u 最后
-  return 4;
-}
-
-function _prefetchNext(): void {
-  while (_prefetchState.pending < _prefetchState.maxConcurrent && _prefetchState.queue.length > 0) {
-    // 按优先级取
-    _prefetchState.queue.sort((a, b) => a.priority - b.priority);
-    const item = _prefetchState.queue.shift()!;
-    if (_prefetchState.urls.has(item.url)) continue;
-
-    _prefetchState.urls.add(item.url);
-    _prefetchState.pending++;
-    fetch(item.url, { method: 'GET', mode: 'cors', credentials: 'same-origin', cache: 'force-cache' })
-      .then(() => { /* 缓存命中 */ })
-      .catch(() => { /* 静默失败 */ })
-      .finally(() => {
-        _prefetchState.pending--;
-        _prefetchSlice();
-      });
-  }
-}
-
-let _prefetchTimer: ReturnType<typeof setTimeout> | null = null;
-
-function _prefetchSlice(): void {
-  if (_prefetchTimer) clearTimeout(_prefetchTimer);
-  // 延迟 200ms 执行，避免频繁调度
-  _prefetchTimer = setTimeout(() => _prefetchNext(), 200);
-}
-
-// 预取 meta.json（轻量） + 可选解析出 webp 列表按优先级预取分片
-//   deep=true: 解析 meta.json → 预取 webp 分片（hover / 即将打开时用）
-//   deep=false: 仅拉 meta.json 进缓存（页面首次加载时批量用）
-function prefetchStreamingMeta(streamUrl?: string, deep = false) {
-  if (!streamUrl) return;
-  const url = absoluteUrl(streamUrl);
-  if (_prefetchState.urls.has(url)) return;
-
-  _prefetchState.urls.add(url);
-  _prefetchState.pending++;
-  fetch(url, { method: 'GET', mode: 'cors', credentials: 'same-origin', cache: 'force-cache' })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((meta) => {
-      // ★ deep=true 才解析 SOG v2 协议文件列表（hover / 即将打开时）
-      //   页面初始加载时仅拉 meta.json 进缓存（light），不下载 webp 分片
-      if (!meta || !meta.means || !meta.scales || !deep) return null;
-
-      const base = url.replace(/\/[^\/]+$/, '');
-      const chunks: Array<{ url: string; priority: number }> = [];
-
-      const collectFiles = (obj: any) => {
-        if (!obj) return;
-        const files: string[] = Array.isArray(obj.files) ? obj.files : (obj.file ? [obj.file] : []);
-        for (const f of files) {
-          chunks.push({ url: base + '/' + f, priority: _chunkPriority(f) });
-        }
-      };
-
-      collectFiles(meta.means);
-      collectFiles(meta.scales);
-      collectFiles(meta.quats);
-      for (const key of ['sh0', 'sh', 'shN', 'harmonics']) {
-        if (meta[key] && typeof meta[key] === 'object') {
-          if (Array.isArray(meta[key]?.files)) collectFiles(meta[key]);
-          else if (!Array.isArray(meta[key])) collectFiles({ files: [meta[key]] });
-        }
-      }
-
-      for (const c of chunks) _prefetchState.queue.push(c);
-      return { url, chunks: chunks.length };
-    })
-    .then((info) => {
-      if (info) {
-        console.log(`[Prefetch] ${url.split('/').pop()} → ${info.chunks} 分片入队`);
-      }
-    })
-    .catch(() => { /* 静默失败 */ })
-    .finally(() => {
-      _prefetchState.pending--;
-      _prefetchSlice();
-    });
-}
-
 // ─── 智能引擎选择（v2.0 — 支持流式路由） ───
 function selectShowcaseEngine(
   item: CardItem,
@@ -246,19 +91,13 @@ function selectShowcaseEngine(
   const urlEngine = getEngineFromUrl();
   if (urlEngine) return urlEngine;
 
-  // 2. 流式模型优先使用 PlayCanvas iframe viewer26
-  //    原因：Spark PagedSplats 仅支持 RAD 格式(.rad + chunks)，
-  //          我们的模型是 SOG v2 (splat-transform meta.json + .webp)，
-  //          Spark 不识别 → 黑屏不显示
-  //          PlayCanvas gsplat resource 原生支持 SOG，且每个 webp 到达即 merge
+  // 2. 流式模型优先使用 iframe（Spark 等本地引擎无法加载渐进式流式切片）
   if (item.isStreaming && item.streamUrl) {
     return 'iframe';
   }
 
-  // 3. 有模型方向校正 → 强制使用 Spark 引擎（当前只有 Spark 适配器实现了 modelTransform）
-  if (item.modelTransform) {
-    return 'spark';
-  }
+  // 3. 无特殊规则，继续评估
+  //     ★ modelTransform 现在在 iframe 和 Spark 引擎中都已支持，不再强制指定引擎
 
   // 4. 普通静态模型走智能策略
   return selectBestEngine(item.format, item.fileSize, deviceTier);
@@ -291,28 +130,6 @@ function PlaceholderContent({ name, format }: { name: string; format: ModelForma
 // ─── 列表卡片（点击触发模态框） ───
 // ★ 改用 <img> 而非 <canvas>：避免 CSS 强制拉伸 canvas 缓冲区导致图不显示
 function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void }) {
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // ★ 智能预取：hover 200ms 后预取 meta.json + 关键分片
-  const handleMouseEnter = useCallback(() => {
-    if (!item.isStreaming || !item.streamUrl) return;
-    hoverTimerRef.current = setTimeout(() => {
-      prefetchStreamingMeta(item.streamUrl, true);
-    }, 200);
-  }, [item.isStreaming, item.streamUrl]);
-
-  const handleMouseLeave = useCallback(() => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-  }, []);
-
-  // 组件卸载时清理 timer
-  useEffect(() => () => {
-    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-  }, []);
-
   // ★ 强制 cache-bust：thumbnailVersion 变化时立即换 URL
   const cacheBustSrc = useMemo(() => {
     if (!item.thumbnailUrl) return '';
@@ -321,12 +138,7 @@ function ModelCard({ item, onPreview }: { item: CardItem; onPreview: () => void 
   }, [item.thumbnailUrl, item.thumbnailVersion]);
 
   return (
-    <div
-      className="showcase-card"
-      onClick={onPreview}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
+    <div className="showcase-card" onClick={onPreview}>
       <div className="showcase-card-preview">
         {item.thumbnailUrl ? (
           <img
@@ -404,32 +216,6 @@ interface ModelPreviewModalProps {
 }
 
 function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbnailSaved, initialCameraParams }: ModelPreviewModalProps) {
-  // ★ 引擎清单（后端驱动）：从 /api/v1/settings/render-defaults 拉的 engines
-  //   API 失败时回退到 BUILTIN_ENGINES，保证首屏有按钮可点
-  const [engineOptions, setEngineOptions] = useState<EngineOptionUI[]>(BUILTIN_ENGINES);
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/v1/settings/render-defaults')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (cancelled) return;
-        const list = json?.value?.engines;
-        if (!Array.isArray(list) || list.length === 0) return;
-        const normalized = list.map(normalizeEngine).filter((e: EngineOptionUI | null): e is EngineOptionUI => e !== null);
-        if (normalized.length === 0) return;
-        // 仅取 enabled=true 的引擎（后台关闭的不显示）
-        const enabled = normalized.filter((e) => e.enabled !== false);
-        // 按 priority 升序
-        enabled.sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
-        setEngineOptions(enabled);
-      })
-      .catch(() => {
-        // API 不可达：保留 BUILTIN_ENGINES 兜底
-        console.warn('[Showcase] render-defaults API 不可用，使用内置兜底引擎清单');
-      });
-    return () => { cancelled = true; };
-  }, []);
-
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<EngineManager | null>(null);
@@ -443,13 +229,14 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
   const pendingCameraRef = useRef<any>(null);
   // ★ 用于重置超时定时器
   const saveTimeoutRef = useRef<number | null>(null);
+  // ★ 防止重复恢复相机（引擎切换时重置）
+  const cameraRestoredRef = useRef(false);
 
   // ★ iframe src（仅在 iframe 引擎下使用）
   const iframeSrc = useMemo(() => {
-    // ★ 流式模型：viewer26 已升级到 PlayCanvas v1.28.0（支持 Streamed SOG / lod-meta.json）
-    //   hasLod=true → lod-meta.json（LOD层级渐进式），hasLod=false → meta.json（普通SOG）
+    // 流式模型用 streamUrl（meta.json），静态模型用 modelUrl（直接 .ply）
     const contentUrl = item.isStreaming && item.streamUrl
-      ? (item.hasLod ? item.streamUrl.replace(/meta\.json$/, 'lod-meta.json') : item.streamUrl)
+      ? item.streamUrl
       : item.modelUrl;
     const abs = absoluteUrl(contentUrl);
     const params = new URLSearchParams({
@@ -461,16 +248,18 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     // ★ 设备自适应 splat budget（控制 LOD 精度上限，平衡性能与画质）
     const budgetMap: Record<DeviceTier, number> = { high: 50, medium: 25, low: 10 };
     params.set('budget', String(budgetMap[deviceTier] || 25));
-    // ★ GLB/GLTF/OBJ/STL 走 Google model-viewer，SuperSplat 不支持 mesh 格式
-    const viewerHtml = isMeshFormat(abs, item.format) ? GLB_VIEWER_HTML : VIEWER_HTML;
-    // ★ 如果有保存的镜头，作为 URL 参数传入，避免加载过程中 restore-camera 跳来跳去
+    // ★ saved camera_params 通过 URL 传入 iframe（viewer26 在 DOMContentLoaded 读取）
     if (initialCameraParams) {
       params.set('camera', initialCameraParams);
     }
-    return `${viewerHtml}?${params.toString()}`;
-  }, [item.modelUrl, item.streamUrl, item.isStreaming, deviceTier, item.format, initialCameraParams, item.hasLod]);
+    // ★ modelTransform（旋转/位置/缩放）通过 URL 传入 iframe（用于修复倒立模型）
+    if (item.modelTransform) {
+      params.set('modelTransform', JSON.stringify(item.modelTransform));
+    }
+    return `${VIEWER_HTML}?${params.toString()}`;
+  }, [item.modelUrl, item.streamUrl, item.isStreaming, item.modelTransform, deviceTier, initialCameraParams]);
 
-  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded / model-ready / camera-restored）
+  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
   useEffect(() => {
     if (engine !== 'iframe') return;
     let progressTimer: number | undefined;
@@ -478,48 +267,22 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     let simulatedProgress = 0;
     let lastRealProgress = 0;
     let stalled = false;
-    // ★ 模型加载稳定后再恢复镜头，避免加载过程中跳来跳去
-    const modelReadyRef = { current: false };
-    const cameraRestoredRefLocal = { current: false };
 
     const handler = (e: MessageEvent) => {
       let msg: { type?: string; progress?: number } | null = null;
       if (typeof e.data === 'string') {
         try { msg = JSON.parse(e.data); } catch { /* 非 JSON，跳过 */ }
       }
-      if (msg && msg.type) {
-        if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
-          lastRealProgress = msg.progress;
-          // ★ 单调保护：viewer 在多资源并发加载时，watermark 突跳会导致 progress 回退
-          //   这里强制只增不减，避免用户看到 30% → 2% 的视觉倒退
-          setLoadProgress((p) => Math.max(p, msg.progress));
-        }
-        if (msg.type === 'viewer:loaded') {
-          setLoadProgress(100);
-          setTimeout(() => setIs3DReady(true), 200);
-        }
-        if (msg.type === 'viewer:first-frame') {
-          // 第一帧渲染出来：提前移除遮罩（不等所有 chunk 加载完）
-          // SOG v2 是渐进式渲染，分片到达即渲染，先让用户看到模型
-          setIs3DReady(true);
-        }
-        if (msg.type === 'model-ready') {
-          modelReadyRef.current = true;
-        }
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
+        lastRealProgress = msg.progress;
+        // ★ 单调保护：防止 viewer26 内部进度倒退（如 24% → 5%）
+        setLoadProgress((p) => Math.max(p, msg.progress));
       }
-      // 字符串消息
-      if (typeof e.data === 'string') {
-        if (e.data === 'model-ready') {
-          modelReadyRef.current = true;
-        }
-        if (e.data === 'camera-restored') {
-          cameraRestoredRefLocal.current = true;
-        }
-        // ★ 兼容 viewer26 字符串事件（前后端都支持）
-        if (e.data === 'viewer-loaded' || e.data === 'viewer:first-frame') {
-          setLoadProgress(100);
-          setIs3DReady(true);
-        }
+      if (msg.type === 'viewer:loaded') {
+        setLoadProgress(100);
+        setTimeout(() => setIs3DReady(true), 200);
       }
     };
 
@@ -534,9 +297,8 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
       if (lastRealProgress >= 100) return;
       stalled = lastRealProgress === 0 || lastRealProgress === simulatedProgress;
       if (stalled) {
-        // ★ 单调保护：用内部 ref 跟踪 simulatedProgress 的最大值，避免
-        //   timer 重置时回退旧值（React state 在并发更新中可能短暂落后）
         simulatedProgress = Math.min(simulatedProgress + 2, 85);
+        // ★ 单调保护：避免模拟进度倒退（真实进度回到低值时不应倒退）
         setLoadProgress((p) => Math.max(p, simulatedProgress));
       } else {
         simulatedProgress = lastRealProgress;
@@ -560,9 +322,44 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
     };
   }, [engine, is3DReady]);
 
-  // ★ 模型加载完成后无需再发送 restore-camera postMessage
-  //    viewer 已通过 iframe URL 的 ?camera=<JSON> 参数在 firstFrame 时自动应用 saved 相机
-  //    这样模型首帧就是从 saved 相机渲染，不会有"默认相机→saved相机"的镜头跳跃
+  // ★ 模型加载完成 + 有上次保存的相机参数 → 还原到拍摄时的镜头
+  //    1. 只在 iframe 引擎下生效（canvas 引擎无 postMessage 桥）
+  //    2. 每个 modal 会话只还原一次（cameraRestoredRef），避免重复触发
+  //    3. 引擎切换 / item.id 变化 → 重置还原标志
+  useEffect(() => {
+    cameraRestoredRef.current = false;
+  }, [item.id, engine]);
+
+  useEffect(() => {
+    if (!is3DReady) return;
+    if (engine !== 'iframe') return;
+    if (!initialCameraParams) return;
+    if (cameraRestoredRef.current) return;
+
+    const tryRestore = () => {
+      const cw = iframeRef.current?.contentWindow;
+      if (!cw) return false;
+      try {
+        // ★ viewer26 命令格式：restore-camera:<JSON 字符串>
+        cw.postMessage(`restore-camera:${initialCameraParams}`, '*');
+        cameraRestoredRef.current = true;
+        setSaveMsg('📍 已恢复上次保存的镜头');
+        setTimeout(() => setSaveMsg(null), 2000);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // ★ 等 viewer 内 CameraManager 完全就绪（viewer26 内部也有 200ms~10s 重试）
+    setTimeout(() => {
+      if (!tryRestore()) {
+        // 失败再补 2 次重试（800ms / 2000ms）
+        setTimeout(tryRestore, 800);
+        setTimeout(tryRestore, 2000);
+      }
+    }, 400);
+  }, [is3DReady, engine, initialCameraParams, item.id]);
 
   // ★ 监听截图保存消息（viewer 回传的缩略图 + 相机状态）
   useEffect(() => {
@@ -698,10 +495,6 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         await em.mount(canvasContainerRef.current!, deviceTier, targetEngine);
         setLoadProgress(30);
         await em.loadModel(item.modelUrl, { modelTransform: item.modelTransform });
-        // ★ 恢复保存的相机镜头（paged 模式加载完立即设置）
-        if (initialCameraParams && em.adapter?.isReady) {
-          setTimeout(() => em.restoreCamera(initialCameraParams), 100);
-        }
       } catch (err) {
         console.error('[Showcase Modal] EngineManager 加载失败:', err);
         setEngineError('加载失败，请尝试其他引擎');
@@ -826,7 +619,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
         </div>
         <div className="sg-modal-actions">
           {/* 引擎快速切换 */}
-          {engineOptions.map((opt) => {
+          {ENGINE_OPTIONS.map((opt) => {
             // 过滤不可用引擎
             if (item.isStreaming && opt.id !== 'iframe' && opt.id !== 'spark' && opt.id !== 'playcanvas') {
               return null;
@@ -836,7 +629,7 @@ function ModelPreviewModal({ item, deviceTier, initialEngine, onClose, onThumbna
                 key={opt.id}
                 className={`sg-modal-engine-btn ${engine === opt.id ? 'active' : ''}`}
                 onClick={() => handleEngineSwitch(opt.id)}
-                title={opt.desc + ' | 支持: ' + opt.formats.join(', ') + (opt.enabled === false ? ' | 已禁用' : '')}
+                title={opt.desc + ' | 支持: ' + opt.formats.join(', ')}
               >
                 <span>{opt.icon}</span>
                 <span>{opt.label}</span>
@@ -998,7 +791,6 @@ export function ShowcasePage() {
               engineHint: selectBestEngine(fmt, size, deviceTier),
               isStreaming,
               hasStreamingFlag,
-              hasLod: !!m.has_lod,
               description: m.description,
               createdAt: m.created_at,
               cameraParams,
@@ -1022,16 +814,6 @@ export function ShowcasePage() {
     return { total: models.length, streaming, static: static_ };
   }, [models]);
 
-  // ★ 轻量预取：只拉 meta.json（15KB）进浏览器缓存，不下载 webp 分片（GB 级）
-  //   webp 分片预取由卡片 hover 触发（deep=true），避免页面加载时一次性拉数 GB
-  useEffect(() => {
-    models.forEach((m) => {
-      if (m.isStreaming && m.streamUrl) {
-        prefetchStreamingMeta(m.streamUrl, false);
-      }
-    });
-  }, [models]);
-
   const filtered = category === 'all'
     ? models
     : category === 'streaming'
@@ -1042,12 +824,6 @@ export function ShowcasePage() {
 
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
-    // ★ 用户点击卡片立即开始 deep 预取（不等 modal 渲染完才 fetch）
-    //   此时 iframe 还没创建，但浏览器缓存已经在拉 webp 分片了
-    //   iframe 创建的瞬间就能命中缓存，首帧更快
-    if (item.isStreaming && item.streamUrl) {
-      prefetchStreamingMeta(item.streamUrl, true);
-    }
     setPreviewItem(item);
     document.body.style.overflow = 'hidden';
   }, []);
@@ -1055,6 +831,8 @@ export function ShowcasePage() {
   const handleClose = useCallback(() => {
     setPreviewItem(null);
     document.body.style.overflow = '';
+    // ★ 关闭时清空全局加载进度，避免下次打开别的模型时残留旧值
+    try { (window as any).__lastViewerProgress = 0; } catch {}
   }, []);
 
   // ★ modal 截图成功 → 立即更新列表卡片的海报 + 同步记录相机参数
@@ -1071,9 +849,9 @@ export function ShowcasePage() {
     );
   }, []);
 
-  // 模态框内的初始引擎：有方向校正的流式模型也走智能 3D 引擎，避免 iframe 无法翻转
+  // 模态框内的初始引擎：统一使用 selectShowcaseEngine 智能选择
   const modalInitialEngine: EngineType = previewItem
-    ? selectShowcaseEngine(previewItem, previewItem.modelTransform ? 'spark' : preferredEngine, deviceTier)
+    ? selectShowcaseEngine(previewItem, preferredEngine, deviceTier)
     : 'iframe';
 
   return (

@@ -5,7 +5,7 @@
  * - "global": 编辑全局默认渲染配置
  * - "model": 编辑单模型的覆盖配置（显示继承/自定义状态）
  *
- * 内部以四组 Tab 组织：相机、环绕、装饰、视觉
+ * 内部以五组 Tab 组织：相机、环绕、装饰、视觉、变换
  */
 import React, { useState, useCallback, useMemo } from 'react';
 import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Tooltip, Collapse, Radio, Button, Space, Popconfirm, message } from 'antd';
@@ -671,12 +671,102 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     );
   };
 
+  // ===== 渲染: 变换面板（旋转/位置/缩放） =====
+  const renderTransformPanel = () => {
+    const t = value.modelTransform || {};
+    const toDeg = (rad: number | undefined) => rad !== undefined ? Math.round(rad * 180 / Math.PI) : 0;
+    const toRad = (deg: number) => Math.round(deg * Math.PI / 180 * 100) / 100;
+
+    const updateRot = (axis: 0 | 1 | 2, degVal: number | null) => {
+      const rot: [number, number, number] = [
+        t.rotation?.[0] ?? 0,
+        t.rotation?.[1] ?? 0,
+        t.rotation?.[2] ?? 0,
+      ];
+      rot[axis] = toRad(degVal ?? 0);
+      updatePath('modelTransform', { rotation: rot });
+    };
+
+    const updatePos = (axis: 0 | 1 | 2, val: number | null) => {
+      const pos: [number, number, number] = [
+        t.position?.[0] ?? 0,
+        t.position?.[1] ?? 0,
+        t.position?.[2] ?? 0,
+      ];
+      pos[axis] = val ?? 0;
+      updatePath('modelTransform', { position: pos });
+    };
+
+    const scaleVal = t.scale;
+    const isUniform = typeof scaleVal === 'number' || scaleVal === undefined;
+    const scaleArr: [number, number, number] = Array.isArray(scaleVal) ? scaleVal : [scaleVal ?? 1, scaleVal ?? 1, scaleVal ?? 1];
+
+    return (
+      <div>
+        {/* 旋转：以角度显示，存储为弧度 */}
+        <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>旋转（输入角度值，自动转为弧度存储）</div>
+        <ParamRow label="旋转 X (度)" inherited={isInheritedFromGlobal('modelTransform', 'rotation')} onReset={() => resetToGlobal('modelTransform', 'rotation')}>
+          <InputNumber min={-180} max={180} value={toDeg(t.rotation?.[0])} onChange={v => updateRot(0, v)} size="small" style={{ width: 80 }} />
+          <span style={{ margin: '0 4px', color: '#666' }}>Y</span>
+          <InputNumber min={-180} max={180} value={toDeg(t.rotation?.[1])} onChange={v => updateRot(1, v)} size="small" style={{ width: 80 }} />
+          <span style={{ margin: '0 4px', color: '#666' }}>Z</span>
+          <InputNumber min={-180} max={180} value={toDeg(t.rotation?.[2])} onChange={v => updateRot(2, v)} size="small" style={{ width: 80 }} />
+          <span style={{ marginLeft: 8, fontSize: 11, color: '#888' }}>
+            ↔ 弧度: [{t.rotation?.map(r => r.toFixed(2)).join(', ') || '0, 0, 0'}]
+          </span>
+        </ParamRow>
+
+        {/* 位置 */}
+        <ParamRow label="位置 X" inherited={isInheritedFromGlobal('modelTransform', 'position')} onReset={() => resetToGlobal('modelTransform', 'position')}>
+          <InputNumber value={t.position?.[0] ?? 0} onChange={v => updatePos(0, v)} step={0.1} size="small" style={{ width: 80 }} />
+          <span style={{ margin: '0 4px', color: '#666' }}>Y</span>
+          <InputNumber value={t.position?.[1] ?? 0} onChange={v => updatePos(1, v)} step={0.1} size="small" style={{ width: 80 }} />
+          <span style={{ margin: '0 4px', color: '#666' }}>Z</span>
+          <InputNumber value={t.position?.[2] ?? 0} onChange={v => updatePos(2, v)} step={0.1} size="small" style={{ width: 80 }} />
+        </ParamRow>
+
+        {/* 缩放 */}
+        <ParamRow label="缩放" inherited={isInheritedFromGlobal('modelTransform', 'scale')} onReset={() => resetToGlobal('modelTransform', 'scale')}>
+          <Switch
+            checked={isUniform}
+            onChange={v => updatePath('modelTransform', { scale: v ? 1 : [1, 1, 1] as [number, number, number] })}
+            size="small"
+            checkedChildren="统一"
+            unCheckedChildren="独立"
+            style={{ marginRight: 8 }}
+          />
+          {isUniform ? (
+            <InputNumber min={0.01} max={10} step={0.1} value={typeof scaleVal === 'number' ? scaleVal : 1} onChange={v => updatePath('modelTransform', { scale: v ?? 1 })} size="small" style={{ width: 80 }} />
+          ) : (
+            <>
+              <InputNumber min={0.01} max={10} step={0.1} value={scaleArr[0]} onChange={v => {
+                scaleArr[0] = v ?? 1;
+                updatePath('modelTransform', { scale: [...scaleArr] as [number, number, number] });
+              }} size="small" style={{ width: 70 }} />
+              <span style={{ margin: '0 4px', color: '#666' }}>Y</span>
+              <InputNumber min={0.01} max={10} step={0.1} value={scaleArr[1]} onChange={v => {
+                scaleArr[1] = v ?? 1;
+                updatePath('modelTransform', { scale: [...scaleArr] as [number, number, number] });
+              }} size="small" style={{ width: 70 }} />
+              <span style={{ margin: '0 4px', color: '#666' }}>Z</span>
+              <InputNumber min={0.01} max={10} step={0.1} value={scaleArr[2]} onChange={v => {
+                scaleArr[2] = v ?? 1;
+                updatePath('modelTransform', { scale: [...scaleArr] as [number, number, number] });
+              }} size="small" style={{ width: 70 }} />
+            </>
+          )}
+        </ParamRow>
+      </div>
+    );
+  };
+
   // ===== 组装 Tab 项 =====
   const tabItems = useMemo(() => [
     { key: 'camera', label: '📷 相机', children: renderCameraPanel() },
     { key: 'orbit', label: '🔄 环绕', children: renderOrbitPanel() },
     { key: 'decoration', label: '🎨 装饰', children: renderDecorationPanel() },
     { key: 'visual', label: '👁️ 视觉', children: renderVisualPanel() },
+    { key: 'transform', label: '🔧 变换', children: renderTransformPanel() },
   ], [value, globalDefaults, mode, modelName, modelCategory, products, onProductsChange]);
 
   return (
