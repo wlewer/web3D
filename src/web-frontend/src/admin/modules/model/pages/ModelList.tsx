@@ -265,6 +265,8 @@ export const ModelList: React.FC = () => {
   const [editPosZ, setEditPosZ] = useState(0);
   const [editScale, setEditScale] = useState(1);
   const [editTransformEnabled, setEditTransformEnabled] = useState(false);
+  // ★ 保存编辑时从 API 获取的完整 metadataJson（列表页不包含该字段）
+  const editMetadataRef = useRef<Record<string, any>>({});
 
   // ----- 文件替换 -----
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -441,7 +443,7 @@ export const ModelList: React.FC = () => {
   };
 
   // ----- 编辑 -----
-  const handleOpenEdit = (record: IModel) => {
+  const handleOpenEdit = async (record: IModel) => {
     setEditingModel(record);
     setEditCategory(record.category);
     setEditDescription(record.description || '');
@@ -450,34 +452,34 @@ export const ModelList: React.FC = () => {
     setEditIcon(record.icon || '');
     setEditColorHex(record.colorHex || '');
     setEditSortOrder(record.sortOrder || 0);
-    // ★ 从 metadataJson 读取 modelTransform（如果存在）
-    //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson
-    const meta = (record as any).metadataJson || (record as any).metadata || {};
-    const renderConfig = meta.renderConfig || {};
-    const transform = renderConfig.modelTransform;
-    if (transform) {
-      const toDeg = (rad: number | undefined) => rad !== undefined ? Math.round((rad * 180 / Math.PI) * 10) / 10 : 0;
-      setEditRotX(toDeg(transform.rotation?.[0]));
-      setEditRotY(toDeg(transform.rotation?.[1]));
-      setEditRotZ(toDeg(transform.rotation?.[2]));
-      setEditPosX(transform.position?.[0] ?? 0);
-      setEditPosY(transform.position?.[1] ?? 0);
-      setEditPosZ(transform.position?.[2] ?? 0);
-      const sc = transform.scale;
-      setEditScale(typeof sc === 'number' ? sc : (sc?.[0] ?? 1));
-      // 如果任何非默认值，则认为是自定义
-      setEditTransformEnabled(
-        (transform.rotation?.some(v => Math.abs(v) > 0.001)) ||
-        (transform.position?.some(v => Math.abs(v) > 0.001)) ||
-        (typeof sc === 'number' ? Math.abs(sc - 1) > 0.001 : sc?.some((v: number) => Math.abs(v - 1) > 0.001))
-      );
-    } else {
-      setEditRotX(0);
-      setEditRotY(0);
-      setEditRotZ(0);
-      setEditPosX(0);
-      setEditPosY(0);
-      setEditPosZ(0);
+    // ★ 从 API 获取完整模型数据（metadataJson 在列表页不返回）
+    try {
+      const res = await modelApi.getById(record.id);
+      const fullModel = res.data;
+      const meta = (fullModel as any).metadataJson || {};
+      editMetadataRef.current = meta;  // ★ 保存到 ref，供 save 时使用
+      const transform = meta.renderConfig?.modelTransform;
+      if (transform && transform.rotation?.some((v: number) => Math.abs(v) > 0.001)) {
+        const toDeg = (rad: number | undefined) => rad !== undefined ? Math.round((rad * 180 / Math.PI) * 10) / 10 : 0;
+        setEditRotX(toDeg(transform.rotation[0]));
+        setEditRotY(toDeg(transform.rotation[1]));
+        setEditRotZ(toDeg(transform.rotation[2]));
+        setEditPosX(transform.position?.[0] ?? 0);
+        setEditPosY(transform.position?.[1] ?? 0);
+        setEditPosZ(transform.position?.[2] ?? 0);
+        setEditScale(typeof transform.scale === 'number' ? transform.scale : (transform.scale?.[0] ?? 1));
+        setEditTransformEnabled(true);
+      } else {
+        // 无自定义变换，复位到默认
+        setEditRotX(0); setEditRotY(0); setEditRotZ(0);
+        setEditPosX(0); setEditPosY(0); setEditPosZ(0);
+        setEditScale(1);
+        setEditTransformEnabled(false);
+      }
+    } catch {
+      // API 调用失败时，回退到列表数据（无 metadataJson）
+      setEditRotX(0); setEditRotY(0); setEditRotZ(0);
+      setEditPosX(0); setEditPosY(0); setEditPosZ(0);
       setEditScale(1);
       setEditTransformEnabled(false);
     }
@@ -487,15 +489,16 @@ export const ModelList: React.FC = () => {
   const handleEditCancel = () => {
     setEditModalVisible(false);
     setEditingModel(null);
+    editMetadataRef.current = {};
   };
 
   const handleEditSave = async () => {
     if (!editingModel) return;
     try {
       // ★ 准备 metadata_json 增量更新（保留其它字段，只更新 renderConfig.modelTransform）
-      //    注意：editingModel 的 metadataJson 字段已被 axios 转换（snake_case → camelCase）
-      const currentMeta = (editingModel as any).metadataJson || (editingModel as any).metadata || {};
-      const currentRenderConfig = currentMeta.renderConfig || {};
+      //    ★ 使用 editMetadataRef 中保存的完整 metadataJson（列表页不包含该字段）
+      const currentMeta = { ...editMetadataRef.current };
+      const currentRenderConfig = { ...(currentMeta.renderConfig || {}) };
       let newRenderConfig = { ...currentRenderConfig };
 
       if (editTransformEnabled) {
