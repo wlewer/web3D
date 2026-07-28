@@ -15,6 +15,7 @@ import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react'
 import { Modal, Tag, Button, message, Tooltip } from 'antd';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
+import { modelApi } from '@/admin/modules/model/api';
 
 const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 
@@ -44,6 +45,21 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewerReady, setViewerReady] = useState(false);
+  // ★ 从 API 获取完整模型数据（含 metadataJson），因为列表页不返回该字段
+  const [fullModelData, setFullModelData] = useState<any>(null);
+  const fetchRef = useRef(false);
+  useEffect(() => {
+    if (visible && model?.id && !fetchRef.current) {
+      fetchRef.current = true;
+      modelApi.getById(model.id).then(res => setFullModelData(res.data)).catch(() => {});
+    }
+    if (!visible) {
+      fetchRef.current = false;
+      setFullModelData(null);
+    }
+  }, [visible, model?.id]);
+  // ★ 优先使用完整 API 数据，否则用列表数据（如无 metadataJson）
+  const effectiveModel = fullModelData || model;
 
   const formatFileSize = (bytes: number) => {
     if (!bytes) return '-';
@@ -52,20 +68,20 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   };
 
   // 智能 URL 解析：优先流式，回退原格式
-  const rawUrl = model.modelUrl || model.model_url || '';
+  const rawUrl = effectiveModel.modelUrl || effectiveModel.model_url || '';
   const modelUrl = resolveModelUrl(rawUrl);
-  const streamUrl = model.streamUrl || model.stream_url || '';
-  const hasStreaming = !!(model.hasStreaming || streamUrl);
-  const format = (model.format || '').toLowerCase();
+  const streamUrl = effectiveModel.streamUrl || effectiveModel.stream_url || '';
+  const hasStreaming = !!(effectiveModel.hasStreaming || streamUrl);
+  const format = (effectiveModel.format || '').toLowerCase();
   const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj'];
 
   // ★ 读取模型变换参数（用于修复倒立模型）
   //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson
   const modelTransform = useMemo(() => {
-    const meta = (model as any)?.metadataJson || (model as any)?.metadata || {};
+    const meta = (effectiveModel as any)?.metadataJson || (effectiveModel as any)?.metadata || {};
     const rc = meta.renderConfig || {};
     return rc.modelTransform || null;
-  }, [model]);
+  }, [effectiveModel]);
 
   // 流式 Viewer URL 构建（PlayCanvas，最佳 GSplat 渲染）
   const streamViewerUrl = useMemo(() => {
