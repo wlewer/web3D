@@ -70,6 +70,7 @@ export interface IModel {
   modelUrlFallback?: string;
   streamUrl?: string;        // 流式渲染URL (meta.json)
   hasStreaming?: boolean;    // 是否有流式渲染文件
+  cameraParams?: string;     // ★ 镜头坐标 JSON: { position: [x,y,z], target: [x,y,z], zoom: n }
 }
 
 export interface IModelCreateDTO {

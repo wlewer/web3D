@@ -9,21 +9,16 @@ import React from 'react';
 import { useLocation } from 'react-router-dom';
 import { AdminLayout } from './layout';
 import Dashboard from './modules/dashboard/DashboardPage';
-import { UserList, UserCreate, UserEdit } from './modules/user';
 import { ModelList, ModelDetail } from './modules/model';
 import { ExperimentalGeneration, ThreepipeEditorPage, SuperSplatPage } from './modules/experimental';
 import { ProfessionalGenerationPage } from './modules/professional';
 import { OfficialTemplateManagement, NavMenuManagement, TemplateListManagement } from './modules/template';
-import { TenantList, TenantCreate, TenantEdit, TenantDetail } from './modules/tenant';
 import { SettingsPage, SupersplatDownloadPage, ModelConvertPage, StreamingTestPage, SchemaDictPage, EndpointSettingsPage } from './modules/settings';
 import { GalleryLayoutPanel } from './modules/settings/GalleryLayoutPanel';
 
 // 路由映射
 const routeComponents: Record<string, React.FC> = {
   '/': Dashboard,
-  '/users': UserList,
-  '/users/create': UserCreate,
-  '/users/edit': UserEdit,
   '/models': ModelList,
   '/models/show': ModelDetail,
   '/models/review': ModelList,
@@ -35,8 +30,6 @@ const routeComponents: Record<string, React.FC> = {
   '/templates/nav-menus': NavMenuManagement,
   '/templates': TemplateListManagement,
   '/templates/official': OfficialTemplateManagement,
-  '/tenants': TenantList,
-  '/tenants/create': TenantCreate,
   '/settings/api-keys': SettingsPage,
   '/settings/gallery-layouts': GalleryLayoutPanel,
   '/settings/supersplat': SupersplatDownloadPage,
@@ -58,13 +51,7 @@ export const AdminApp: React.FC = () => {
 
   // 动态路由匹配（精确匹配失败时）
   if (!CurrentComponent) {
-    if (/^\/tenants\/[^/]+\/edit$/.test(pathname)) {
-      CurrentComponent = TenantEdit;
-    } else if (/^\/tenants\/[^/]+$/.test(pathname)) {
-      CurrentComponent = TenantDetail;
-    } else if (/^\/users\/edit\/[^/]+$/.test(pathname)) {
-      CurrentComponent = UserEdit;
-    } else if (/^\/models\/show\/[^/]+$/.test(pathname)) {
+    if (/^\/models\/show\/[^/]+$/.test(pathname)) {
       CurrentComponent = ModelDetail;
     }
   }

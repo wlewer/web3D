@@ -41,6 +41,7 @@ const FORMAT_OPTIONS = [
   { value: 'glb',     label: 'GLB',            desc: 'glTF 二进制',                                           color: '#1677ff' },
   { value: 'html',    label: '独立查看器',      desc: '生成独立 HTML 页面',                                    color: '#1677ff' },
   { value: 'webp',    label: 'WEBP 截图',       desc: 'GPU 离线渲染为图像',                                    color: '#eb2f96' },
+  { value: 'sog-lod', label: '🏗️ 建造过程',       desc: '多层级渐进式LOD：轮廓25%→中等60%→完整100%',                 color: '#fa8c16' },
 ];
 
 /* ========== 支持的 GSplat 源格式 ========== */

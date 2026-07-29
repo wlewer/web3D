@@ -57,6 +57,7 @@ export const zhCN = {
     resetCameraFailed: '❌ 重置失败',
     // 错误提示
     componentNotReady: '❌ 组件未初始化',
+    streamCameraNotSupported: 'ℹ️ 流式模型镜头由服务端管理',
     // 空状态
     noHomepageModels: '暂无首页展示模型',
     noHomepageModelsDesc: '请前往后台「模板管理 > 官网模板」配置首页展示模型',

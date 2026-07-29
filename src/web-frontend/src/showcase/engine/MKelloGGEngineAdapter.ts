@@ -122,6 +122,8 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
+      // ✅ 允许截图捕获真实帧：修复 Showcase 拍照保存空白问题
+      preserveDrawingBuffer: true,
       logarithmicDepthBuffer: true,
     });
     this.renderer.setSize(w, h);

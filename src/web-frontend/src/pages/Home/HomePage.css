@@ -178,6 +178,29 @@
   opacity: 0.25;
 }
 
+/* 首页 Hero 流式模型卡片 */
+.home-hero-stream-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+
+.home-hero-stream-card .stream-model-card__poster {
+  background: linear-gradient(135deg, rgba(10, 10, 15, 0.95) 0%, rgba(20, 25, 40, 0.9) 100%);
+}
+
+.home-hero-stream-card .stream-model-card__thumb {
+  opacity: 0.75;
+}
+
+.home-hero-stream-card.loaded .stream-model-card__thumb,
+.home-hero-stream-card.loaded .stream-model-card__poster {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* ════════════════════════════════════════
    顶部控制栏
    ════════════════════════════════════════ */
@@ -469,6 +492,15 @@
 .browse-btn:hover {
   background: rgba(139, 92, 246, 0.2);
   border-color: var(--color-highlight);
+}
+
+.camera-btn--disabled,
+.camera-btn--disabled:hover {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.2);
+  color: var(--text-muted);
 }
 
 /* ════════════════════════════════════════

@@ -236,7 +236,11 @@ def create_application() -> FastAPI:
     # ========== 挂载根目录 models/ 静态文件 ==========
     # 前端画廊页面可以直接访问 /static-models/ 获取模型文件
     # 需同时配置 Vite proxy 代理 /static-models -> http://localhost:8000/static-models
-    models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "models")
+    # 注意：__file__ 是 backend/app/main.py，需要上溯 3 层到项目根目录 web3D/
+    models_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "models"
+    )
     models_dir_abs = os.path.abspath(models_dir)
     if os.path.exists(models_dir_abs):
         # ★ v6: 复用 FixedMimeStaticFiles 修正 GLB/PLY/SPZ 等 3D 格式的 MIME

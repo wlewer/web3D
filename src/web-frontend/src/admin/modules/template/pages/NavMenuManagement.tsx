@@ -62,6 +62,7 @@ const PAGE_COMPONENT_OPTIONS = [
   { value: 'home', label: '首页 (HomePage)' },
   { value: 'gallery', label: '画廊 (GalleryPage)' },
   { value: 'supersplat-gallery', label: '官网模型 (SuperSplatGalleryPage)' },
+  { value: 'showcase', label: '3D 展厅 (ShowcasePage)' },
   { value: 'upload', label: '上传 (UploadPage)' },
   { value: 'spark-editor', label: 'Spark编辑器' },
   { value: 'book', label: '图书查看器' },

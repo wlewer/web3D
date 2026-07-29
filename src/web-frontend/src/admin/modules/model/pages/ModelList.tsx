@@ -48,6 +48,9 @@ import {
   UploadOutlined,
   PictureOutlined,
   ToolOutlined,
+  CameraOutlined,
+  AimOutlined,
+  EyeOutlined,
 } from '@ant-design/icons';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
@@ -256,6 +259,8 @@ export const ModelList: React.FC = () => {
   const [editIcon, setEditIcon] = useState('');
   const [editColorHex, setEditColorHex] = useState('');
   const [editSortOrder, setEditSortOrder] = useState(0);
+  // ★ 镜头坐标（Showcase 截图保存的 camera_params），编辑界面只读展示
+  const [editCameraParams, setEditCameraParams] = useState<string | null>(null);
   // ----- 变换参数（旋转角度制 / 位置 / 缩放） -----
   const [editRotX, setEditRotX] = useState(0);
   const [editRotY, setEditRotY] = useState(0);
@@ -476,12 +481,15 @@ export const ModelList: React.FC = () => {
         setEditScale(1);
         setEditTransformEnabled(false);
       }
+      // ★ 读取镜头坐标（camera_params）
+      setEditCameraParams((fullModel as any).camera_params || (fullModel as any).cameraParams || null);
     } catch {
       // API 调用失败时，回退到列表数据（无 metadataJson）
       setEditRotX(0); setEditRotY(0); setEditRotZ(0);
       setEditPosX(0); setEditPosY(0); setEditPosZ(0);
       setEditScale(1);
       setEditTransformEnabled(false);
+      setEditCameraParams(null);
     }
     setEditModalVisible(true);
   };
@@ -490,6 +498,7 @@ export const ModelList: React.FC = () => {
     setEditModalVisible(false);
     setEditingModel(null);
     editMetadataRef.current = {};
+    setEditCameraParams(null);
   };
 
   const handleEditSave = async () => {
@@ -949,10 +958,10 @@ export const ModelList: React.FC = () => {
       title: '操作',
       key: 'action',
       fixed: 'right' as const,
-      width: 280,
+      width: 340,
       render: (_: any, record: IModel) => (
         <Space size="small" style={{ display: 'flex', flexWrap: 'nowrap' }}>
-          <Tooltip title="编辑信息">
+          <Tooltip title="编辑信息（含镜头坐标）">
             <Button
               type="link"
               size="small"
@@ -1621,6 +1630,66 @@ export const ModelList: React.FC = () => {
                       </Row>
                     </div>
                   )}
+
+                  {/* ★ 镜头坐标（Showcase 截图保存，只读展示） */}
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px dashed #eee' }}>
+                    <div style={{ marginBottom: 6, fontSize: 12, fontWeight: 500 }}>
+                      <CameraOutlined /> 镜头坐标（来自 Showcase 截图保存）
+                    </div>
+                    {(() => {
+                      const raw = editCameraParams;
+                      if (!raw) {
+                        return (
+                          <span style={{ fontSize: 12, color: '#999' }}>
+                            暂无 — 去 Showcase 打开模型点击「📷 截图保存」即可记录
+                          </span>
+                        );
+                      }
+                      let parsed: any = null;
+                      try { parsed = JSON.parse(raw); } catch { /* ignore */ }
+                      if (!parsed || typeof parsed !== 'object') {
+                        return <span style={{ fontSize: 12, color: '#999' }}>数据格式异常：{String(raw).slice(0, 60)}</span>;
+                      }
+                      // ★ viewer26 实际存的格式是球坐标: { p, a, d, f, ap, at, cm }
+                      //   其中 p=位置, a=球坐标角[α,β,γ], d=距离, f=fov, cm=相机模式(orbit/anim)
+                      const isSpherical = Array.isArray(parsed.p) && parsed.p.length === 3 &&
+                                           Array.isArray(parsed.a) && parsed.a.length === 3 &&
+                                           typeof parsed.d === 'number';
+                      if (isSpherical) {
+                        return (
+                          <>
+                            <Row gutter={8} style={{ fontSize: 12, marginBottom: 6 }}>
+                              <Col span={8}><AimOutlined /> 位置 (p) <code style={{ fontSize: 11 }}>{parsed.p.map((v: number) => v.toFixed(2)).join(', ')}</code></Col>
+                              <Col span={8}>距离 (d) <code style={{ fontSize: 11 }}>{parsed.d.toFixed(2)}</code></Col>
+                              <Col span={8}>视角 fov (f) <code style={{ fontSize: 11 }}>{parsed.f.toFixed(0)}°</code></Col>
+                            </Row>
+                            <Row gutter={8} style={{ fontSize: 12 }}>
+                              <Col span={12}>球坐标角 (α/β/γ) <code style={{ fontSize: 11 }}>{parsed.a.map((v: number) => v.toFixed(1) + '°').join(', ')}</code></Col>
+                              <Col span={6}>模式 <code style={{ fontSize: 11 }}>{parsed.cm || 'orbit'}</code></Col>
+                              <Col span={6}>动画 <code style={{ fontSize: 11 }}>{parsed.ap ? '⏸ 暂停' : '▶ 播放'} {typeof parsed.at === 'number' ? parsed.at.toFixed(2) + 's' : ''}</code></Col>
+                            </Row>
+                          </>
+                        );
+                      }
+                      // 笛卡尔格式: { position, target, zoom } 或早期 viewer { p, t, f }
+                      const position = Array.isArray(parsed.position) ? parsed.position
+                                     : Array.isArray(parsed.p) ? parsed.p : null;
+                      const target   = Array.isArray(parsed.target) ? parsed.target
+                                     : Array.isArray(parsed.t) ? parsed.t : null;
+                      const zoom     = typeof parsed.zoom === 'number' ? parsed.zoom
+                                     : typeof parsed.f === 'number' ? parsed.f : null;
+                      if (!position) {
+                        return <span style={{ fontSize: 12, color: '#999' }}>数据格式异常：{String(raw).slice(0, 60)}</span>;
+                      }
+                      return (
+                        <Row gutter={8} style={{ fontSize: 12 }}>
+                          <Col span={8}><AimOutlined /> 位置 <code style={{ fontSize: 11 }}>{position.map((v: number) => v.toFixed(2)).join(', ')}</code></Col>
+                          <Col span={8}><EyeOutlined /> 注视点 <code style={{ fontSize: 11 }}>{target ? target.map((v: number) => v.toFixed(2)).join(', ') : '—'}</code></Col>
+                          <Col span={8}>缩放 <code style={{ fontSize: 11 }}>{zoom != null ? zoom.toFixed(2) : '—'}</code></Col>
+                        </Row>
+                      );
+                    })()}
+                  </div>
                 </>
               ),
             },

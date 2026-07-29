@@ -702,6 +702,169 @@ async def _run_background_auto_convert(
             await db.commit()
 
 
+# ==================== 建造过程（多层级LOD生成）====================
+async def _run_background_lod_build(
+    task_id: str,
+    model_dir: str,
+    file_name: str,
+    model_id: str = "",
+):
+    """
+    后台执行建造过程：生成多层级 PlayCanvas octree LOD（lod-meta.json）
+    调用 scripts/build-multi-lod-v4.mjs（decimate → stackLods → writeLodSource）
+    在模型源目录原地生成标准 octree 格式:
+      - lod-meta.json (PlayCanvas octree 索引，含 tree.bound/tree.children/tree.lods)
+      - 0_0/meta.json (LOD0 轮廓 ~25%)
+      - 1_0/meta.json (LOD1 中等 ~60%)
+      - 2_0/meta.json (LOD2 完整 ~100%)
+    """
+    from app.database import async_session_maker
+    from app.models.convert_task import ConvertTask
+    import subprocess
+
+    try:
+        _write_status(task_id, "running", 5,
+                      "读取源 PLY，准备生成 3 个 LOD 层级...")
+
+        script = str(PROJECT_ROOT / "scripts" / "build-multi-lod-v4.mjs")
+        if not Path(script).exists():
+            _write_status(task_id, "failed", 0,
+                          f"脚本不存在: {script}")
+            return
+
+        loop = asyncio.get_event_loop()
+
+        # 实时解析脚本 JSON 进度输出
+        def _run():
+            import json
+            proc = subprocess.Popen(
+                ["node", "--max-old-space-size=8192", script, model_dir],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                cwd=str(PROJECT_ROOT),
+                encoding="utf-8", errors="ignore",
+            )
+            stdout_lines = []
+            last_progress = 10
+            last_message = "正在生成多层级 LOD：轮廓 25% → 中等 60% → 完整 100% ..."
+
+            if proc.stdout:
+                for line in proc.stdout:
+                    stdout_lines.append(line)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        evt = json.loads(line)
+                        kind = evt.get("kind")
+                        msg = evt.get("message", "")
+                        if kind == "progress" and "level" in evt:
+                            pct = 10 + int((evt["level"] + 1) / 3 * 70)
+                            last_progress = min(90, pct)
+                            last_message = f"LOD{evt['level']} ({evt.get('ratio', '')}) {msg}"
+                            _write_status(
+                                task_id, "running", last_progress, last_message
+                            )
+                        elif kind == "complete":
+                            levels = evt.get("levels", [])
+                            counts = ", ".join(
+                                f"LOD{l.get('level')}: {l.get('count', 0):,}"
+                                for l in levels
+                            )
+                            last_message = f"建造完成: {counts}"
+                    except json.JSONDecodeError:
+                        pass
+
+            return_code = proc.wait(timeout=1800)
+            full_stdout = "".join(stdout_lines)
+            return subprocess.CompletedProcess(
+                proc.args, return_code,
+                stdout=full_stdout, stderr=""
+            )
+
+        _write_status(task_id, "running", 10,
+                      "正在生成 octree 多层级 LOD：轮廓 25% → 中等 60% → 完整 100% ...")
+        result = await loop.run_in_executor(_conversion_pool, _run)
+
+        # 打印脚本输出到日志
+        out_text = (result.stdout or "")[:4000]
+        err_text = (result.stderr or "")[:4000]
+        logger.info(f"[{task_id}] build-multi-lod-v3 stdout:\n{out_text}")
+        if err_text:
+            logger.warning(f"[{task_id}] build-multi-lod-v3 stderr:\n{err_text}")
+
+        if result.returncode != 0:
+            error_msg = (err_text or out_text or "未知错误")[:2000]
+            _write_status(task_id, "failed", 0,
+                          f"建造失败 (exit={result.returncode}): {error_msg}")
+
+            async with async_session_maker() as db:
+                ct = ConvertTask(
+                    file_name=file_name,
+                    source_format="ply",
+                    target_format="sog-lod",
+                    file_size="-",
+                    status="failed",
+                    progress=0,
+                    message=f"[{result.returncode}] {error_msg[:500]}",
+                    output_path="",
+                    task_id=task_id,
+                )
+                db.add(ct)
+                await db.commit()
+            return
+
+        # 验证 lod-meta.json 是否生成
+        lod_file = Path(model_dir) / "lod-meta.json"
+        if not lod_file.exists():
+            _write_status(task_id, "failed", 0,
+                          "lod-meta.json 未生成，请检查脚本输出")
+            return
+
+        # 计算总输出大小
+        total_size = lod_file.stat().st_size
+        for sub in Path(model_dir).glob("[0-9]_*"):
+            if sub.is_dir():
+                for f in sub.rglob("*"):
+                    if f.is_file():
+                        total_size += f.stat().st_size
+
+        size_mb = round(total_size / (1024 * 1024), 2)
+        _write_status(
+            task_id, "completed", 100,
+            f"建造完成！3层级 LOD 已生成 (总大小 {size_mb}MB)",
+            output_path=str(lod_file),
+            file_name=file_name,
+            file_size=size_mb,
+        )
+
+        # 持久化到数据库
+        async with async_session_maker() as db:
+            ct = ConvertTask(
+                file_name=file_name,
+                source_format="ply",
+                target_format="sog-lod",
+                file_size=f"{size_mb}MB",
+                status="completed",
+                progress=100,
+                message=f"3层级LOD建造完成: 轮廓25%→中等60%→完整100%",
+                output_path=str(lod_file),
+                task_id=task_id,
+            )
+            db.add(ct)
+            await db.commit()
+
+            # 注意: has_lod 是动态计算的（检查磁盘上 lod-meta.json 是否存在）
+            # 脚本已在上方生成 lod-meta.json，下次 API 列表请求会自动返回 has_lod=true
+
+        logger.info(f"[{task_id}] 建造过程完成, lod-meta.json: {lod_file}")
+
+    except subprocess.TimeoutExpired:
+        _write_status(task_id, "failed", 0, "建造过程超时 (>10分钟)")
+    except Exception as e:
+        logger.exception(f"[{task_id}] 建造过程异常")
+        _write_status(task_id, "failed", 0, f"建造异常: {e}")
+
+
 @router.post("/model-convert/upload", summary="上传并转换3D模型格式（异步）")
 async def upload_and_convert(
     file: UploadFile = File(...),
@@ -774,6 +937,14 @@ async def upload_and_convert(
 
     # ====== 传统单格式转换 ======
     output_path = temp_dir / f"output{dst_ext}"
+
+    # 建造过程仅支持从模型库发起（需要模型目录有 output.ply）
+    if target_format == "sog-lod":
+        raise HTTPException(
+            status_code=400,
+            detail="建造过程需从模型库中发起。请在左侧选择已入库模型，再选「🏗️ 建造过程」格式。"
+        )
+
     converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
     if not converter:
         raise HTTPException(status_code=400, detail=f"不支持 {src_ext} → {dst_ext} 转换")
@@ -897,6 +1068,36 @@ async def convert_from_library(
         return {
             "task_id": task_id,
             "message": "自动转换任务已提交，请通过状态接口查询进度",
+            "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+        }
+
+    # ====== 建造过程 (多层级LOD) ======
+    if target_format == "sog-lod":
+        model_dir = model_path.parent  # models/supersplat/{id}/
+        ply_path = model_dir / "output.ply"
+        if not ply_path.exists():
+            # 检查同级目录下的 ply 文件
+            plies = list(model_dir.glob("*.ply"))
+            if plies:
+                ply_path = plies[0]
+            else:
+                raise HTTPException(status_code=400, detail=f"源PLY文件不存在: {ply_path}")
+
+        _write_status(
+            task_id, "running", 0, "建造过程已提交，等待处理...",
+            source_format=src_ext.lstrip("."),
+            target_format="sog-lod",
+            file_name=f"{model.name}_LOD建造",
+            file_size_mb=file_size_str,
+        )
+
+        asyncio.create_task(_run_background_lod_build(
+            task_id, str(model_dir), f"{model.name}_LOD建造", model_id=model.id,
+        ))
+
+        return {
+            "task_id": task_id,
+            "message": "建造过程任务已提交，请通过状态接口查询进度",
             "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
         }
 

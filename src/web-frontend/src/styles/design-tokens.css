@@ -3,6 +3,9 @@
    Web3D 企业级商业展示平台
    ============================================ */
 
+/* ─── 全局字体导入（必须在最顶部） ─── */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
 :root {
   /* ─── 主色调：专业蓝色系 ─── */
   --color-primary: #3b82f6;
@@ -137,5 +140,4 @@
   --z-overlay: 500;
 }
 
-/* ─── 全局字体导入 ─── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+

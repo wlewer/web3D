@@ -19,7 +19,6 @@ import {
   BellOutlined,
   GlobalOutlined,
   ExperimentOutlined,
-  ApartmentOutlined,
   SwapOutlined,
   DatabaseOutlined,
 } from '@ant-design/icons';
@@ -35,17 +34,6 @@ const menuItems = [
     key: '/admin',
     icon: <DashboardOutlined />,
     label: '仪表盘',
-  },
-  {
-    key: 'user-management',
-    icon: <UserOutlined />,
-    label: '用户管理',
-    children: [
-      {
-        key: '/admin/users',
-        label: '用户列表',
-      },
-    ],
   },
   {
     key: 'model-management',
@@ -84,17 +72,6 @@ const menuItems = [
       {
         key: '/admin/templates/official',
         label: '官网模板',
-      },
-    ],
-  },
-  {
-    key: 'tenant-management',
-    icon: <ApartmentOutlined />,
-    label: '租户管理',
-    children: [
-      {
-        key: '/admin/tenants',
-        label: '租户列表',
       },
     ],
   },
@@ -248,7 +225,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         <Menu
           mode="inline"
           selectedKeys={[location.pathname]}
-          defaultOpenKeys={['/admin/users', '/admin/models', '/admin/templates', '/admin/tenants', 'settings-management']}
+          defaultOpenKeys={['/admin/models', '/admin/templates', 'settings-management']}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
           style={{

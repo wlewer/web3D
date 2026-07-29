@@ -41,8 +41,8 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   model,
   onClose,
 }) => {
-  if (!model) return null;
-
+  // 注意：不能在 Hooks 之前提前 return（违反 Hooks 规则会触发
+  // "Expected static flag was missing" 警告），null 检查移到所有 Hooks 之后
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewerReady, setViewerReady] = useState(false);
   // ★ 从 API 获取完整模型数据（含 metadataJson），因为列表页不返回该字段
@@ -59,7 +59,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     }
   }, [visible, model?.id]);
   // ★ 优先使用完整 API 数据，否则用列表数据（如无 metadataJson）
-  const effectiveModel = fullModelData || model;
+  const effectiveModel = fullModelData || model || {};
 
   const formatFileSize = (bytes: number) => {
     if (!bytes) return '-';
@@ -123,6 +123,9 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
       if (frameTimeout) clearTimeout(frameTimeout);
     };
   }, [visible, hasStreaming]);
+
+  // ★ 所有 Hooks 已调用完毕，此处提前 return 是安全的
+  if (!model) return null;
 
   const handleDownload = () => {
     if (streamUrl || modelUrl) {

@@ -156,16 +156,44 @@ class ModelResponse(ModelBase):
     @model_validator(mode='before')
     @classmethod
     def convert_paths(cls, data):
-        """自动修复 model_url 路径（支持 ORM 对象和 dict 两种输入）"""
+        """自动修复 model_url 路径（支持 ORM 对象和 dict 两种输入），
+        并对枚举字段做容错，避免单条脏数据导致整个列表接口 500。"""
+        # 枚举合法值集合
+        valid_formats = {f.value for f in ModelFormat}
+        valid_categories = {c.value for c in ModelCategory}
+        valid_status = {s.value for s in ModelStatus}
+
+        def _safe_enum(value, valid_set, default):
+            """非法枚举值降级为默认值，避免 pydantic ValidationError"""
+            if value in valid_set:
+                return value
+            return default
+
         if isinstance(data, dict):
             if 'model_url' in data:
                 data['model_url'] = cls._fix_model_url(data['model_url'])
+            # 枚举容错（dict 输入）
+            if 'format' in data:
+                data['format'] = _safe_enum(data['format'], valid_formats, 'glb')
+            if 'category' in data:
+                data['category'] = _safe_enum(data['category'], valid_categories, 'other')
+            if 'status' in data:
+                data['status'] = _safe_enum(data['status'], valid_status, 'pending')
         else:
             # ORM 对象 → 直接修改属性
             url = getattr(data, 'model_url', '')
             fixed = cls._fix_model_url(url)
             if fixed != url:
                 data.model_url = fixed
+            # 枚举容错（ORM 输入）
+            for field, valid_set, default in (
+                ('format', valid_formats, 'glb'),
+                ('category', valid_categories, 'other'),
+                ('status', valid_status, 'pending'),
+            ):
+                cur = getattr(data, field, None)
+                if cur is not None and cur not in valid_set:
+                    setattr(data, field, default)
         return data
 
 

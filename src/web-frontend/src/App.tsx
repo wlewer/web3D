@@ -59,6 +59,7 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
         if (currentPage.startsWith('/')) return item.route === currentPage;
         const pageRouteMap: Record<string, string> = {
           'home': '/', 'gallery': '/gallery', 'supersplat-gallery': '/supersplat-gallery',
+          'showcase': '/showcase',
           'upload': '/upload', 'book': '/book',
           'spark-editor': '/editor/spark',
           'week2-components-test': '/test/week2-components-test',
@@ -88,15 +89,16 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
             </button>
           );
         })}
-        {/* 回退模式：硬编码导航按钮 */}
+        {/* 回退模式：硬编码导航按钮（仅在 nav-menus API 不可用时启用，保证可用） */}
         {!useDataDriven && (<>
           <button className={`app-nav-link ${currentPage === 'home' ? 'active' : ''}`} onClick={() => setCurrentPage('home')}>{t.nav.home}</button>
           <button className={`app-nav-link ${currentPage === 'gallery' ? 'active' : ''}`} onClick={() => setCurrentPage('gallery')}>{t.nav.gallery}</button>
           <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>Week 2</button>
+          <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>3D Showcase</button>
           <button className={`app-nav-link ${currentPage === 'upload' ? 'active' : ''}`} onClick={() => setCurrentPage('upload')}>{t.nav.upload}</button>
         </>)}
-        {/* ★ Showcase 入口始终可见，不依赖 navItems API */}
-        <button className={`app-nav-link showcase-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>3D Showcase</button>
+        {/* ★ 数据驱动模式下 Showcase 入口由 nav-menus 控制（不再写死），
+            若已配置 showcase 菜单项，上面 useDataDriven 分支会渲染它 */}
         <LanguageSwitcher />
       </div>
     </nav>
