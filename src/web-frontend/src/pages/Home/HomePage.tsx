@@ -8,6 +8,7 @@ import { getHomepageModels, type HomepageModel } from '../../services/modelServi
 import { mergeRenderConfig, toViewerProps } from '../../types/render-config';
 import type { RenderConfig } from '../../types/render-config';
 import Footer from '../../components/common/Footer/Footer';
+import { StreamModelCard, StreamCacheProvider } from '../../components/stream/StreamModelCard';
 import './HomePage.css';
 
 // 页面导航类型
@@ -91,6 +92,13 @@ export function HomePage({ onNavigate }: HomePageProps) {
   const currentModel = homepageModels.length > 0
     ? homepageModels[currentIndex % homepageModels.length]
     : null;
+
+  // ★ 当前模型是否支持流式加载（与 GalleryPage 一致：hasStreaming 优先，streamUrl 兜底）
+  const isCurrentStreaming = !!(
+    currentModel &&
+    (currentModel.hasStreaming || currentModel.streamUrl ||
+      /\.(meta|manifest)\.json(\?.*)?$|supersplat-viewer/i.test(currentModel.modelUrl || ''))
+  );
   
   // ★ 启动自动轮播定时器
   const startAutoPlayTimer = useCallback(() => {
@@ -220,20 +228,25 @@ export function HomePage({ onNavigate }: HomePageProps) {
   }, []);
   
   // ★ 延迟应用已保存的相机配置（configsLoaded后模型可能未加载，通过requestAnimationFrame等待）
+  // 流式模型通过 cameraParams 由 viewer iframe 自行恢复，不应用本地保存的镜头
   useEffect(() => {
-    if (!configsLoaded || !cardRef.current || !currentModel) return;
+    if (!configsLoaded || !cardRef.current || !currentModel || isCurrentStreaming) return;
     const config = cameraConfigs[currentModel.id];
     if (config) {
       requestAnimationFrame(() => {
         cardRef.current?.loadCameraConfig(config);
       });
     }
-  }, [configsLoaded, currentModel?.id]);
+  }, [configsLoaded, currentModel?.id, isCurrentStreaming]);
   
   // 保存当前相机配置
   const handleSaveCamera = useCallback(() => {
     if (!cardRef.current || !currentModel) {
       showToast(t.home.componentNotReady, 'error');
+      return;
+    }
+    if (isCurrentStreaming) {
+      showToast(t.home.streamCameraNotSupported, 'info');
       return;
     }
     
@@ -260,12 +273,16 @@ export function HomePage({ onNavigate }: HomePageProps) {
       console.error(' 保存相机配置失败:', error);
       showToast(t.home.saveCameraFailed, 'error');
     }
-  }, [currentModel?.id, showToast]);
+  }, [currentModel?.id, isCurrentStreaming, showToast]);
   
   // 重置相机到默认位置
   const handleResetCamera = useCallback(() => {
     if (!cardRef.current || !currentModel) {
       showToast(t.home.componentNotReady, 'error');
+      return;
+    }
+    if (isCurrentStreaming) {
+      showToast(t.home.streamCameraNotSupported, 'info');
       return;
     }
     
@@ -285,12 +302,13 @@ export function HomePage({ onNavigate }: HomePageProps) {
       console.error('❌ 重置相机失败:', error);
       showToast(t.home.resetCameraFailed, 'error');
     }
-  }, [currentModel?.id, cameraConfigs, showToast]);
+  }, [currentModel?.id, isCurrentStreaming, cameraConfigs, showToast]);
 
   // 实际播放状态 = 用户开启 autoplay 且未手动暂停
   const effectivePlaying = autoPlay && !manualPaused;
 
   return (
+    <StreamCacheProvider>
     <div className="home-page-fullscreen">
       {/* 全屏3D展示区域 */}
       <div className="fullscreen-3d-container">
@@ -312,31 +330,52 @@ export function HomePage({ onNavigate }: HomePageProps) {
             </div>
           </div>
         )}
-        {currentModel && (currentModel.modelUrl || currentModel.splatUrl) && (
+        {currentModel && (currentModel.modelUrl || currentModel.splatUrl || currentModel.streamUrl) && (
         <div
           className={`fullscreen-3d-viewer ${isTransitioning ? 'transitioning' : ''} ${manualPaused ? 'manual-paused' : ''}`}
           onClick={(e) => { e.stopPropagation(); setManualPaused(true); }}
         >
-          <UniversalGaussianCardV3
-            ref={cardRef}
-            modelUrl={currentModel.modelUrl || currentModel.splatUrl!}
-            modelFormat={currentModel.format}
-            layout="featured"
-            autoRotate={true}
-            showParticles={true}
-            showPlatform={true}
-            autoCenter={true}
-            margin={currentModel.modelUrl ? 3.0 : 2.8}
-            products={currentModel.products || []}
-            customCameraConfig={effectiveCameraConfig}
-            {...restViewerProps}
-            onLoadComplete={() => {
-              setIsHeroLoading(false);
-            }}
-            onError={() => {
-              setIsHeroLoading(false);
-            }}
-          />
+          {isCurrentStreaming ? (
+            <StreamModelCard
+              model={{
+                id: currentModel.id,
+                name: currentModel.name,
+                streamUrl: currentModel.streamUrl,
+                modelUrl: currentModel.modelUrl || currentModel.splatUrl,
+                thumbnailUrl: currentModel.thumbnailUrl,
+                category: currentModel.category,
+                categoryIcon: currentModel.icon,
+                cameraParams: currentModel.cameraParams,
+              }}
+              autoPlay={true}
+              autoRotate={true}
+              autoRotateSpeed={1.0}
+              onReady={() => setIsHeroLoading(false)}
+              onError={() => setIsHeroLoading(false)}
+              className="home-hero-stream-card"
+            />
+          ) : (
+            <UniversalGaussianCardV3
+              ref={cardRef}
+              modelUrl={currentModel.modelUrl || currentModel.splatUrl!}
+              modelFormat={currentModel.format}
+              layout="featured"
+              autoRotate={true}
+              showParticles={true}
+              showPlatform={true}
+              autoCenter={true}
+              margin={currentModel.modelUrl ? 3.0 : 2.8}
+              products={currentModel.products || []}
+              customCameraConfig={effectiveCameraConfig}
+              {...restViewerProps}
+              onLoadComplete={() => {
+                setIsHeroLoading(false);
+              }}
+              onError={() => {
+                setIsHeroLoading(false);
+              }}
+            />
+          )}
         </div>
         )}
 
@@ -403,15 +442,16 @@ export function HomePage({ onNavigate }: HomePageProps) {
           <p className="model-desc-glass">{currentModel.description}</p>
           
           <div className="camera-controls">
-            <button 
-              className="camera-btn save-btn"
+            <button
+              className={`camera-btn save-btn ${isCurrentStreaming ? 'camera-btn--disabled' : ''}`}
               onClick={handleSaveCamera}
-              title={t.home.saveCamera}
+              title={isCurrentStreaming ? t.home.streamCameraNotSupported : t.home.saveCamera}
+              disabled={isCurrentStreaming}
             >
               💾 {t.home.saveCamera}
             </button>
-            {cameraConfigs[currentModel.id] && (
-              <button 
+            {cameraConfigs[currentModel.id] && !isCurrentStreaming && (
+              <button
                 className="camera-btn reset-btn"
                 onClick={handleResetCamera}
                 title={t.home.resetCamera}
@@ -452,5 +492,6 @@ export function HomePage({ onNavigate }: HomePageProps) {
       
       <Footer />
     </div>
+    </StreamCacheProvider>
   );
 }

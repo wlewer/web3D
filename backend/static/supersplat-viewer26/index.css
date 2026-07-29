@@ -755,3 +755,17 @@ button {
 }
 
 /*# sourceMappingURL=index.css.map */
+
+/* ★ Embed mode (noui=true): 完全隐藏内部 UI，只渲染 canvas */
+#ui.hidden,
+#ui.hidden > * {
+    display: none !important;
+}
+#loadingWrap {
+    transition: opacity 0.3s ease !important;
+}
+#loadingWrap.hidden {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+

@@ -13,6 +13,19 @@
 - 界面设计建议：暗色沉浸背景 + 全屏画布 + FPS/引擎标签展示 + 卡片实时 3D 预览
 - 文档位置：docs/手机端3D渲染方案与界面设计建议.md
 
+## 后台(Admin)真实结构 — 重要
+- 真实后台是 **React + TypeScript + Ant Design 应用**，不是纯 HTML。源码在 `src/web-frontend/src/admin/`（`App.tsx`/`index.tsx` 入口，`.tsx` 组件）。
+- 切勿把 `backend/static/admin/dashboard.html`、`src/web-frontend/public/admin/dashboard.html` 当真实后台——它们只是**入口壳/占位**，本地 backend 版除仪表盘外全是"功能开发中"占位。
+- 真实菜单树（AdminLayout.tsx）：仪表盘 / 用户管理(用户列表) / 模型管理(模型列表+模型审核[3]) / 模板管理(导航菜单+模板列表+官网模板) / 租户管理(租户列表) / AI生成实验(3D生成+3D官方模型+Threepipe+SuperSplat) / 系统设置(7项: API密钥/服务端点/Gallery布局/SuperSplat抓取/模型转换工具/流式加载测试/数据库字典)。
+- 关键组件：UserList / ModelList(5统计卡+5筛选+13列含拖拽排序/列自定义) / TenantList / 模板三页 / ModelConvertPage(格式转换工具) / GenerationPage(7模式+react-three-fiber预览) / DashboardPage(4统计+轮播配置+活动表)。
+- 本地 dev 服务器在 5173(Vite)；backend 8000。
+- 高保真原型已对齐真实组件布局，文件：`docs/后台界面-真实还原高保真原型.html`。
+
+## 界面设计偏好（后台/管理界面高保真）
+- **不要默认在每个页面顶部堆"统计卡 / 概览卡"**：用户明确反感这种套路化设计（原话"怎么老设计有统计了呢，不要这些"）。
+- 若需传达状态/数量，用更轻量的方式：列表项角标、分类卡片上的小 pill（如「待配置 1/4」）、内联可关闭提示 banner。
+- 仅在用户明确要求时才加统计/概览卡。
+
 ## 手机端开发终极方案 v1.0 (2026-07-19)
 - 文档位置：docs/03-技术文档/手机端开发终极方案-v1.0.md
 - App 容器选型：Capacitor + WebView（综合评分 94/100，远超 uni-app 48/100）

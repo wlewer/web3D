@@ -56,6 +56,9 @@ export class SparkEngineAdapter implements EngineAdapter {
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
+      // ✅ 允许截图捕获真实帧：WebGL 默认每帧合成后清空绘制缓冲，
+      //    异步 toDataURL 会截到空白；开启 preserveDrawingBuffer 修复 Showcase 拍照保存空白问题
+      preserveDrawingBuffer: true,
     });
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));

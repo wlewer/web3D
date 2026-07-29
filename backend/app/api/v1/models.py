@@ -79,9 +79,25 @@ async def list_public_models(
         models = result.scalars().all()
         
         total_pages = math.ceil(total / page_size) if total > 0 else 0
-        
+
+        # ★ 动态计算 has_streaming / has_lod：检查模型文件同目录下是否存在 meta.json / lod-meta.json
+        from pathlib import Path
+        current_file = Path(__file__).resolve()
+        project_root = current_file.parent.parent.parent.parent.parent
+        model_responses = []
+        for model in models:
+            resp = ModelResponse.model_validate(model)
+            raw_url = model.model_url or ""
+            if raw_url.startswith("/static-models/"):
+                rel_path = raw_url[len("/static-models/"):]
+                model_file = project_root / "models" / rel_path
+                model_dir = model_file.parent
+                resp.has_streaming = (model_dir / "meta.json").exists()
+                resp.has_lod = (model_dir / "lod-meta.json").exists()
+            model_responses.append(resp)
+
         return ModelListResponse(
-            data=[ModelResponse.model_validate(m) for m in models],
+            data=model_responses,
             total=total,
             page=page,
             page_size=page_size,
@@ -117,10 +133,10 @@ async def list_homepage_models(
         result = await db.execute(query)
         models = result.scalars().all()
 
-        # ★ 动态计算 has_streaming：检查模型文件同目录下是否存在 meta.json
+        # ★ 动态计算 has_streaming / has_lod：检查模型文件同目录下是否存在 meta.json / lod-meta.json
         from pathlib import Path
         current_file = Path(__file__).resolve()
-        project_root = current_file.parent.parent.parent.parent
+        project_root = current_file.parent.parent.parent.parent.parent
         
         model_responses = []
         for model in models:
@@ -216,7 +232,8 @@ async def list_models(
         # ★ 提前定义 project_root（has_streaming 筛选需要）
         from pathlib import Path
         current_file = Path(__file__).resolve()
-        project_root = current_file.parent.parent.parent.parent
+        # backend/app/api/v1/models.py -> backend/app/api/v1 -> backend/app/api -> backend/app -> backend -> project_root
+        project_root = current_file.parent.parent.parent.parent.parent
         
         # ★ has_streaming 筛选需要在内存中过滤（因为动态计算）
         # 先执行基础查询，再过滤
@@ -301,7 +318,8 @@ async def get_model_stats(
     # ★ 定义 project_root
     from pathlib import Path
     current_file = Path(__file__).resolve()
-    project_root = current_file.parent.parent.parent.parent
+    # backend/app/api/v1/models.py -> backend/app/api/v1 -> backend/app/api -> backend/app -> backend -> project_root
+    project_root = current_file.parent.parent.parent.parent.parent
     
     # 使用异步查询
     total_result = await db.execute(
@@ -592,7 +610,8 @@ async def batch_delete_models(
         old_url = model.model_url or ''
         if old_url.startswith('/static-models/'):
             current_dir = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
+            # current_dir=backend/app/api/v1, 上溯5层到项目根目录
+            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
             models_dir = os.path.join(project_root, "models")
             old_filename = urllib.parse.unquote(old_url[len('/static-models/'):])
             old_path = os.path.join(models_dir, old_filename)
@@ -750,7 +769,8 @@ async def replace_model_file(
 
     # 3. 确定保存路径
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
+    # current_dir=backend/app/api/v1, 上溯5层到项目根目录
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
     models_dir = os.path.join(project_root, "models")
     os.makedirs(models_dir, exist_ok=True)
 
@@ -830,9 +850,9 @@ async def upload_model(
         )
     
     # 2. 确定 models/ 目录路径
-    # api/v1/models.py -> api -> app -> backend -> project root
+    # api/v1/models.py -> api/v1 -> api -> app -> backend -> project root
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
     models_dir = os.path.join(project_root, "models")
     os.makedirs(models_dir, exist_ok=True)
     
@@ -1227,6 +1247,41 @@ async def upload_model_thumbnail(
     except Exception as e:
         logger.error(f"Failed to save thumbnail for model {model_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{model_id}/camera")
+async def update_model_camera(
+    model_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    更新模型镜头参数（无需登录，由前端 viewer 自动截取 / 首帧 auto-fit 落库）
+    仅更新 camera_params 字段（JSON 字符串），与 thumbnail 端点一致免鉴权。
+    Update model camera parameters (saved viewpoint for restore / dynamic camera)
+    """
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id)
+    )
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+
+    camera_params = body.get("camera_params", None)
+    if camera_params is None:
+        raise HTTPException(status_code=400, detail="camera_params required")
+
+    model.camera_params = camera_params
+    await db.flush()
+    await db.refresh(model)
+
+    logger.info(f"Camera params saved for model {model_id}")
+    return {"id": model.id, "camera_params": model.camera_params}
 
 
 @router.post("/{model_id}/convert-lod")

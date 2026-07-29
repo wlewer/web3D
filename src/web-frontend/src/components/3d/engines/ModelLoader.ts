@@ -19,7 +19,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 
-export type ModelFormat = 'spz' | 'splat' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx';
+export type ModelFormat = 'spz' | 'splat' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' | 'lod-meta';
 export interface LoadProgress {
   progress: number;      // 进度百分比（0-100）
   stage: 'initializing' | 'loading' | 'processing' | 'rendering';  // 加载阶段
@@ -29,6 +29,22 @@ export interface LoadResult {
   model: THREE.Object3D | SplatMesh;  // 加载的模型
   format: ModelFormat;                 // 模型格式
   pointCount?: number;                 // 点云数量（仅SplatMesh）
+}
+
+/** LOD 序列加载：单个层级信息 */
+export interface LodLevelInfo {
+  level: number;        // LOD 级别 0/1/2
+  description: string;  // 中文描述
+  count: number;        // splat 数量
+  url: string;          // 该级别 meta.json URL
+}
+
+/** LOD 序列加载：完整结果 */
+export interface LodSequenceResult {
+  finalMesh: SplatMesh;      // 最高级别（完整）模型
+  levels: SplatMesh[];       // 按 0→1→2 顺序的各级模型
+  meta: any;                 // lod-meta.json 原始数据
+  levelInfos: LodLevelInfo[];
 }
 
 /** ZIP条目 */
@@ -728,6 +744,106 @@ export class ModelLoader {
       pos += chunk.length;
     }
     return result.buffer;
+  }
+
+  /**
+   * 加载「建造过程」LOD 序列（lod-meta.json）
+   *
+   * 支持两种格式：
+   * 1. Spark LOD (format='spark-lod')：filenames 指向 lod0.sog / lod1.sog / lod2.sog
+   * 2. PlayCanvas LOD：filenames 指向 0_0/meta.json / 1_0/meta.json / 2_0/meta.json
+   *
+   * 流程：
+   * 1. fetch lod-meta.json 解析出 3 个级别
+   * 2. 按 轮廓(25%) → 中等(60%) → 完整(100%) 顺序逐个加载
+   * 3. 每加载完一个级别调用 onLevelLoaded，便于上层做渐变替换
+   * 4. 返回最高级别模型作为最终模型
+   *
+   * @param lodMetaUrl lod-meta.json 的 URL
+   * @param onLevelLoaded 每级加载完成回调
+   * @param onProgress 整体进度回调
+   * @returns Promise<LodSequenceResult>
+   */
+  static async loadLodSequence(
+    lodMetaUrl: string,
+    onLevelLoaded?: (info: LodLevelInfo, mesh: SplatMesh) => void,
+    onProgress?: (progress: LoadProgress) => void
+  ): Promise<LodSequenceResult> {
+    onProgress?.({ progress: 0, stage: 'initializing' });
+
+    const baseUrl = lodMetaUrl.substring(0, lodMetaUrl.lastIndexOf('/') + 1);
+    const response = await fetch(lodMetaUrl);
+    if (!response.ok) {
+      throw new Error(`lod-meta.json 下载失败: HTTP ${response.status}`);
+    }
+
+    const meta = await response.json();
+    const isSparkLod = meta.format === 'spark-lod';
+
+    if (!meta.filenames || !Array.isArray(meta.tree?.lods)) {
+      throw new Error('lod-meta.json 格式不正确，缺少 filenames 或 tree.lods');
+    }
+
+    // 按 level 0→1→2 排序
+    const levelEntries = meta.tree.lods
+      .map((lod: any, idx: number) => {
+        const filename: string = meta.filenames[lod.file];
+        const isSog = filename.endsWith('.sog');
+        return {
+          level: isSparkLod ? (2 - idx) : idx,
+          description: isSparkLod
+            ? (2 - idx === 0 ? '轮廓' : 2 - idx === 1 ? '中等' : '完整')
+            : (idx === 0 ? '轮廓' : idx === 1 ? '中等' : '完整'),
+          count: meta.counts?.[idx] ?? lod.count,
+          filename,
+          url: isSog ? `${baseUrl}${filename}` : `${baseUrl}${filename.split('/')[0]}/meta.json`,
+        };
+      })
+      .sort((a: any, b: any) => a.level - b.level);
+
+    const levelCount = levelEntries.length;
+    const loadedLevels: SplatMesh[] = [];
+    const levelInfos: LodLevelInfo[] = [];
+
+    for (let i = 0; i < levelCount; i++) {
+      const entry = levelEntries[i];
+      const pct = Math.round((i / levelCount) * 50); // 前半段 0-50%
+      onProgress?.({ progress: pct, stage: 'loading' });
+
+      console.log(`🏗️ 加载 LOD${entry.level} (${entry.description}): ${entry.url}`);
+
+      const result = await this.loadStream(entry.url);
+      const mesh = result.model as SplatMesh;
+
+      loadedLevels.push(mesh);
+      levelInfos.push({
+        level: entry.level,
+        description: entry.description,
+        count: entry.count,
+        url: entry.url,
+      });
+
+      onLevelLoaded?.({
+        level: entry.level,
+        description: entry.description,
+        count: entry.count,
+        url: entry.url,
+      }, mesh);
+
+      // 级别之间短暂停顿，让上层有时间做淡入淡出/更新 UI
+      if (i < levelCount - 1) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    onProgress?.({ progress: 100, stage: 'rendering' });
+
+    return {
+      finalMesh: loadedLevels[levelCount - 1],
+      levels: loadedLevels,
+      meta,
+      levelInfos,
+    };
   }
 
   /**

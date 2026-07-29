@@ -1,8 +1,10 @@
 // 画廊页面组件 - 全屏 3D 卡片展示 + 左侧导航
 // 使用 V3 组件 UniversalGaussianCardV3 + 后端 API 数据
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from 'react';
+import { createPortal } from 'react-dom';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
+import type { CameraConfig } from '../../components/3d/engines/CameraManager';
 import { useTranslation } from '../../i18n';
 import { 
   fetchPublicModels, 
@@ -35,6 +37,59 @@ const CATEGORY_ICONS: Record<string, string> = {
 };
 
 
+// ====== 镜头参数解析：把数据库 camera_params(JSON 字符串)安全地还原为 CameraConfig ======
+const parseCameraConfig = (raw?: string | null): CameraConfig | null => {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    if (
+      Array.isArray(obj?.position) && obj.position.length === 3 &&
+      Array.isArray(obj?.target) && obj.target.length === 3 &&
+      typeof obj?.zoom === 'number'
+    ) {
+      return obj as CameraConfig;
+    }
+  } catch { /* 解析失败则视为无保存镜头 */ }
+  return null;
+};
+
+// ====== 3D 加载状态缓存：网格悬停加载后，弹框打开直接用缓存，不再走加载流程 ======
+type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
+
+interface StreamCacheEntry {
+  phase: StreamPhase;
+  progress: number;
+}
+
+interface StreamCacheValue {
+  get: (modelId: string) => StreamCacheEntry | undefined;
+  set: (modelId: string, entry: StreamCacheEntry) => void;
+  hasReady: (modelId: string) => boolean;
+  clear: (modelId: string) => void;
+}
+
+const StreamCacheContext = createContext<StreamCacheValue | null>(null);
+
+function useStreamCache(): StreamCacheValue {
+  const ctx = useContext(StreamCacheContext);
+  // 无 provider 时返回 noop，保证 GalleryStreamCard 单独使用也能正常工作
+  if (!ctx) {
+    const noopCache = new Map<string, StreamCacheEntry>();
+    return {
+      get: (id) => noopCache.get(id),
+      set: (id, e) => { noopCache.set(id, e); },
+      hasReady: () => false,
+      clear: (id) => { noopCache.delete(id); },
+    };
+  }
+  return ctx;
+}
+
+const PHASE_ORDER: Record<StreamPhase, number> = {
+  idle: 0, connecting: 1, rendering: 2, settling: 3, ready: 4, error: -1,
+};
+
+
 // ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
 const FRAME_DELAYS = [300, 800, 2000, 4000];
 
@@ -43,14 +98,49 @@ const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
 interface GalleryStreamCardProps {
   model: GalleryModelItem;
   autoPlay?: boolean;
+  readOnly?: boolean; // ★ 弹框实例：只读缓存，不写回，避免覆盖网格已加载的状态
+  onReady?: () => void; // ★ 真正 ready（镜头还原完成）后通知父组件
+  onError?: (message?: string) => void; // ★ 加载失败通知父组件
 }
 
-/** 构建 viewer iframe URL：传 poster 即时占位 + camera 镜头位姿 + budget 控制加载质量 */
-function buildViewerSrc(streamUrl: string, thumbnailUrl?: string, cameraParams?: string, isModal = false) {
+/** 从模型 metadata_json 提取 modelTransform（数据库驱动的真实朝向）；
+ *  支持 metadata_json 为对象或 JSON 字符串两种形式，缺失时返回 undefined。
+ *  注意：数据库里 scale 可能是标量（如 1），而 viewer26 的 applyModelTransform
+ *  用 fromArray 要求数组，这里统一归一化为 [x,y,z]，避免缩放被破坏导致模型消失。 */
+function extractModelTransform(metadata: any): { position?: number[]; rotation?: number[]; scale?: number[] } | undefined {
+  if (!metadata) return undefined;
+  let m = metadata;
+  if (typeof m === 'string') {
+    try { m = JSON.parse(m); } catch { return undefined; }
+  }
+  const raw = m?.renderConfig?.modelTransform;
+  if (!raw) return undefined;
+  const result: { position?: number[]; rotation?: number[]; scale?: number[] } = {};
+  if (raw.rotation) result.rotation = Array.isArray(raw.rotation) ? raw.rotation : [raw.rotation, 0, 0];
+  if (raw.position) result.position = Array.isArray(raw.position) ? raw.position : [raw.position, 0, 0];
+  if (raw.scale !== undefined && raw.scale !== null) {
+    result.scale = Array.isArray(raw.scale) ? raw.scale : [raw.scale, raw.scale, raw.scale];
+  }
+  if (!result.rotation && !result.position && !result.scale) return undefined;
+  return result;
+}
+
+/** 构建 viewer iframe URL：传 poster 即时占位 + camera 镜头位姿 + modelTransform 模型朝向 + budget 控制加载质量 */
+function buildViewerSrc(
+  streamUrl: string,
+  thumbnailUrl?: string,
+  cameraParams?: string,
+  isModal = false,
+  modelTransform?: { position?: number[]; rotation?: number[]; scale?: number[] },
+) {
   const params = new URLSearchParams();
   params.set('content', streamUrl);
   params.set('noui', 'true');
   params.set('noanim', 'true');
+  // ★ 强制 WebGL：viewer26 默认优先 WebGPU，但 WebGPU 的 gsplat 渲染路径在该模型上
+  //    存在 Y 轴翻转（倒立）；后台预览页(StreamingTestPage)同样以 webgl=1 强制 WebGL
+  //    才能正立。此处对齐后台，保证 Gallery 流式模型与后台视觉一致、正立显示。
+  params.set('webgl', '1');
 
   // ★ 传海报图给 viewer，内部渲染背景，消除白屏等待
   if (thumbnailUrl) {
@@ -66,6 +156,12 @@ function buildViewerSrc(streamUrl: string, thumbnailUrl?: string, cameraParams?:
     } catch { /* 忽略非法 JSON */ }
   }
 
+  // ★ 透传数据库里的模型朝向：让画廊按 models 表 metadata_json.modelTransform 正立，
+  //    与 showcase 的 spark 引擎一致，而不再只依赖下方 webgl=1 的全局兜底（避免部分模型倒立）。
+  if (modelTransform && (modelTransform.rotation || modelTransform.position || modelTransform.scale)) {
+    params.set('modelTransform', JSON.stringify(modelTransform));
+  }
+
   // 网格卡片低预算快速预览，弹框全质量
   if (!isModal) {
     params.set('budget', '1');
@@ -79,12 +175,32 @@ interface GalleryHoverCardProps {
   model: GalleryModelItem;
   isZh: boolean;
   onDetail: (model: GalleryModelItem) => void;
+  isPinned?: boolean;  // ★ 弹框打开时保持 viewer 存活，避免关闭弹框后重新加载
+  isLoaded?: boolean;  // ★ 共享 viewer 已加载，可以揭海报
+  onRegisterSlot?: (id: string, el: HTMLDivElement | null) => void; // ★ 注册共享 viewer 插槽
 }
 
-function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
+function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = false, onRegisterSlot }: GalleryHoverCardProps) {
   const [hovering, setHovering] = useState(false);
   const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamCache = useStreamCache();
   const isStreaming = !!(model.has_streaming || model.stream_url);
+  const modelKey = model.id || model.model_url || '';
+
+  // ★ 流式模型：缓存已 ready 则保持 iframe 挂载，重新悬停直接显示，不再黑屏重载
+  const wasStreamReady = isStreaming && streamCache.hasReady(modelKey);
+
+  // ★ 非流式模型：始终挂载 3D + 海报覆盖 → isLoaded 后揭海报（避免相机闪现）
+  // ★ 流式模型：hover/pinned/已就绪时挂载 3D
+  const shouldShow3D = !isStreaming || isPinned || hovering || wasStreamReady;
+
+  // 海报显示逻辑：
+  // - 非流式：始终显示，isLoaded 后淡出
+  // - 流式：hover 期间交给 GalleryStreamCard 内部海报；未 hover 且未 ready 显示；已 ready 未 hover 覆盖在 iframe 上
+  const showPoster = isStreaming ? (!hovering && !wasStreamReady) : true;
+  const isPosterOverlay = !isStreaming || wasStreamReady;
+  // 弹框打开时该模型的 viewer 被移到弹框，网格插槽变空，此时显示海报占位
+  const isPosterHidden = (!isStreaming && isLoaded && !isPinned) || (isStreaming && wasStreamReady && hovering);
 
   const handleMouseEnter = () => {
     if (unmountTimerRef.current) { clearTimeout(unmountTimerRef.current); unmountTimerRef.current = null; }
@@ -92,9 +208,17 @@ function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
   };
 
   const handleMouseLeave = () => {
-    // 轻微延迟卸载，避免快速划过时频繁销毁/重建
+    if (isPinned || !isStreaming) return; // ★ 弹框打开时/非流式模型不销毁
     unmountTimerRef.current = setTimeout(() => setHovering(false), 150);
   };
+
+  // ★ 弹框关闭后恢复鼠标悬停逻辑
+  useEffect(() => {
+    if (!isPinned && !hovering && unmountTimerRef.current) {
+      clearTimeout(unmountTimerRef.current);
+      unmountTimerRef.current = null;
+    }
+  }, [isPinned]);
 
   useEffect(() => () => { if (unmountTimerRef.current) clearTimeout(unmountTimerRef.current); }, []);
 
@@ -104,27 +228,15 @@ function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      {hovering ? (
+      {/* 3D 容器：流式悬停加载，非流式始终装载（海报覆盖直到定位完成） */}
+      {shouldShow3D && (
         <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
           {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} /> : (
-            <UniversalGaussianCardV3
-              modelUrl={model.model_url}
-              modelFormat={model.format}
-              layout="compact"
-              autoCenter={true}
-              margin={1.8}
-              enableControls={true}
-              autoRotate={true}
-              autoRotateSpeed={0.5}
-              showParticles={true}
-              particleSize={0.05}
-              showPlatform={false}
-              showLabels={false}
-              showTitle={true}
-              title={model.name}
-              subtitle={`${model.format.toUpperCase()} · ${CATEGORY_LABELS[model.category] || model.category}`}
-              showStats={true}
-              modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
+            // ★ 非流式模型使用共享 viewer 插槽，GalleryPage 通过 createPortal 把同一个实例注入这里或弹框
+            <div
+              ref={(el) => onRegisterSlot?.(model.id, el)}
+              data-shared-viewer-slot={model.id}
+              className="shared-viewer-slot"
             />
           )}
           <button
@@ -134,8 +246,13 @@ function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
             🔍 {isZh ? '查看详情' : 'Details'}
           </button>
         </div>
-      ) : (
-        <div className="gallery-card-poster" onClick={() => onDetail(model)}>
+      )}
+      {/* 海报层：非流式覆盖在 3D 上方直到 autoCenter 完成；流式已就绪未 hover 时覆盖在 iframe 上 */}
+      {showPoster && (
+        <div
+          className={`gallery-card-poster${isPosterOverlay ? ' gallery-card-poster--overlay' : ''}${isPosterHidden ? ' poster-ready' : ''}`}
+          onClick={() => onDetail(model)}
+        >
           {model.thumbnail_url ? (
             <img src={model.thumbnail_url} alt={model.name} loading="lazy" />
           ) : (
@@ -144,18 +261,28 @@ function GalleryHoverCard({ model, isZh, onDetail }: GalleryHoverCardProps) {
               <span className="gallery-card-poster-name">{model.name}</span>
             </div>
           )}
-          <div className="gallery-card-poster-overlay">
-            <span className="gallery-card-poster-hint">🖱️ {isZh ? '悬停加载 3D' : 'Hover to load 3D'}</span>
-          </div>
+          {!wasStreamReady && isStreaming && (
+            <div className="gallery-card-poster-overlay">
+              <span className="gallery-card-poster-hint">🖱️ {isZh ? '悬停加载 3D' : 'Hover to load 3D'}</span>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) {
+function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady, onError }: GalleryStreamCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [phase, setPhase] = useState<'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error'>('idle');
+  const streamCache = useStreamCache();
+  const modelId = model.id || model.model_url || '';
+
+  // ★ 状态共享：从缓存获取已加载状态，弹框打开时直接 ready，不再走加载流程
+  const cachedEntry = streamCache.get(modelId);
+  const initialPhase: StreamPhase = cachedEntry?.phase === 'ready' ? 'ready' : 'idle';
+  const initialProgress = cachedEntry?.phase === 'ready' ? 100 : 0;
+
+  const [phase, setPhase] = useState<StreamPhase>(initialPhase);
   const [isHovered, setIsHovered] = useState(false);
   const mountTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const progressTimerRef = useRef<ReturnType<typeof setInterval>>();
@@ -164,10 +291,26 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
   const settlingTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const frameDelaysRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const phaseRef = useRef(phase);
+  const onReadyCalledRef = useRef(false);
   useEffect(() => { phaseRef.current = phase; }, [phase]);
 
+  // ★ 镜头真正还原完成后通知父组件（只触发一次）
+  useEffect(() => {
+    if (phase === 'ready' && onReady && !onReadyCalledRef.current) {
+      onReadyCalledRef.current = true;
+      onReady();
+    }
+  }, [phase, onReady]);
+
   // ★ 加载进度：优先使用 viewer 上报的真实进度，无真实进度时 fallback 到模拟进度
-  const [simulatedProgress, setSimulatedProgress] = useState(0);
+  const [simulatedProgress, setSimulatedProgress] = useState(initialProgress);
+
+  // ★ 网格/弹框共享：phase/progress 变化时写入缓存（弹框实例 readOnly 不写）
+  useEffect(() => {
+    if (!readOnly && modelId) {
+      streamCache.set(modelId, { phase, progress: simulatedProgress });
+    }
+  }, [phase, simulatedProgress, readOnly, modelId, streamCache]);
 
   // 网格模式下默认不加载；一旦开始加载或已就绪，即使鼠标移出也不卸载 iframe
   const shouldMount = autoPlay || isHovered || phase !== 'idle';
@@ -208,7 +351,8 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
     }, 200);
   }, [stopProgressTimer]);
 
-  // ★ 启动/停止模拟进度计时器：只在 shouldMount 首次变为 true 时启动，阶段切换不会重置
+  // ★ 启动/停止模拟进度计时器：只在 shouldMount 首次变为 true 时启动
+  // 如果从缓存恢复已是 ready，跳过进度模拟
   useEffect(() => {
     if (!shouldMount) {
       stopProgressTimer();
@@ -219,16 +363,20 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
       prevShouldMountRef.current = false;
       return;
     }
-    if (!prevShouldMountRef.current) {
+    // ★ 缓存已 ready 时不启动进度计时器
+    if (!prevShouldMountRef.current && phaseRef.current !== 'ready') {
       startProgressTimer();
+      prevShouldMountRef.current = true;
+    } else if (!prevShouldMountRef.current) {
       prevShouldMountRef.current = true;
     }
   }, [shouldMount, startProgressTimer, stopProgressTimer, stopSettlingTimer, clearFrameDelays]);
 
-  // iframe 开始挂载 → connecting
+  // iframe 开始挂载 → connecting（已 ready 则跳过）
   useEffect(() => {
     if (!shouldMount) return;
-    if (phaseRef.current !== 'ready' && phaseRef.current !== 'error' && phaseRef.current !== 'settling') {
+    if (phaseRef.current === 'ready' || phaseRef.current === 'error') return;
+    if (phaseRef.current !== 'settling') {
       setPhase('connecting');
     }
     return () => {
@@ -293,6 +441,7 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
         if (type === 'viewer:error' || errMsg) {
           console.warn('[GalleryStreamCard] viewer error', errMsg);
           setPhase('error');
+          onError?.(typeof errMsg === 'string' ? errMsg : undefined);
           return;
         }
       }
@@ -316,6 +465,7 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
       }
       if (data === 'viewer:error') {
         setPhase('error');
+        onError?.();
         return;
       }
     };
@@ -346,7 +496,7 @@ function GalleryStreamCard({ model, autoPlay = false }: GalleryStreamCardProps) 
         <iframe
           ref={iframeRef}
           className="gallery-stream-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, autoPlay)}
+          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, autoPlay, extractModelTransform(model.metadata_json))}
           title={model.name}
           loading={autoPlay ? 'eager' : 'lazy'}
           allow="xr-spatial-tracking"
@@ -433,6 +583,29 @@ export function GalleryPage() {
   const [currentPage, setCurrentPage] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
   const [detailModel, setDetailModel] = useState<GalleryModelItem | null>(null);
+  const [isModalReady, setIsModalReady] = useState(false); // ★ 弹框 3D 真正渲染完成再揭海报
+  const [detailError, setDetailError] = useState<string | null>(null); // ★ 弹框模型加载失败信息
+  const [detailProgress, setDetailProgress] = useState(0); // ★ 弹框加载进度（0-100）
+  const [instantPosterUrl, setInstantPosterUrl] = useState<string | null>(null); // ★ 弹框打开瞬间的海报（高清截图/缩略图）
+  const [loadedModelIds, setLoadedModelIds] = useState<Set<string>>(new Set()); // ★ 已加载模型 ID，驱动网格海报隐藏
+
+  // ★ 弹框零等待：共享 viewer + Portal 机制
+  // 同一个模型只保留一个 UniversalGaussianCardV3 实例，通过 createPortal 在网格/弹框之间移动，
+  // 避免弹框重新初始化 WebGL、重新解析模型，实现真正的“小窗放大窗”。
+  const [sharedViewerIds, setSharedViewerIds] = useState<Set<string>>(new Set());
+  const [sharedViewerTarget, setSharedViewerTarget] = useState<'grid' | 'modal'>('grid');
+  const sharedViewerModelIdRef = useRef<string | null>(null);
+  const gridSlotRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const modalSlotRef = useRef<HTMLDivElement | null>(null);
+  // ★ 共享 viewer 实例 ref：保存每个 modelId 对应的 UniversalGaussianCardV3 实例，用于截图
+  const sharedViewerRefs = useRef<Map<string, Base3DViewerRef>>(new Map());
+  const sharedViewerLoadedRef = useRef<Set<string>>(new Set());
+
+  // ★ 模型首帧截图缓存：重复打开弹框时先用截图当海报，避免露出 viewer 黑屏加载态
+  const modelScreenshotRef = useRef<Map<string, string>>(new Map());
+
+  // ★ 已加载模型缓存：网格/弹框共享，重复打开弹框时直接揭海报，不再等待重新加载
+  const loadedModelIdsRef = useRef<Set<string>>(new Set());
 
   // 加载布局配置
   useEffect(() => {
@@ -520,10 +693,10 @@ export function GalleryPage() {
   const pageSize = layoutConfig.pageSize;
   const totalPages = Math.ceil(filteredModels.length / pageSize);
   const safePage = Math.min(currentPage, Math.max(0, totalPages - 1));
-  const pageItems = filteredModels.slice(
+  const pageItems = useMemo(() => filteredModels.slice(
     safePage * pageSize,
     (safePage + 1) * pageSize
-  );
+  ), [filteredModels, safePage, pageSize]);
 
   // 页码范围（带省略号折叠）
   const pageNumbers = useMemo(() => {
@@ -556,14 +729,183 @@ export function GalleryPage() {
     goToPage(0);
   };
 
-  // 查看详情
-  const openDetail = (model: GalleryModelItem) => {
-    setDetailModel(model);
-  };
+  // ★ 注册网格/弹框的共享 viewer 插槽
+  const registerGridSlot = useCallback((modelId: string, el: HTMLDivElement | null) => {
+    if (!modelId) return;
+    gridSlotRefs.current.set(modelId, el);
+  }, []);
 
-  const closeDetail = () => {
+  const registerModalSlot = useCallback((el: HTMLDivElement | null) => {
+    modalSlotRef.current = el;
+  }, []);
+
+  // ★ 同步截取共享 viewer 的高清图，用于弹框打开瞬间零等待显示
+  const captureSharedViewerScreenshot = useCallback((modelId: string): string | null => {
+    const cached = modelScreenshotRef.current.get(modelId);
+    if (cached) return cached;
+
+    const viewerRef = sharedViewerRefs.current.get(modelId);
+    if (viewerRef) {
+      try {
+        const dataUrl = viewerRef.screenshot();
+        if (dataUrl && dataUrl.startsWith('data:image')) {
+          modelScreenshotRef.current.set(modelId, dataUrl);
+          return dataUrl;
+        }
+      } catch (e) {
+        console.warn('[GalleryPage] shared viewer screenshot failed', e);
+      }
+    }
+    return null;
+  }, []);
+
+  // ★ 首帧 auto-fit 后自动落库镜头坐标：把 auto-fit 算出的 hero 镜头存回数据库，
+  //   供后续还原 / 「动态镜头」使用。仅当 DB 尚无 camera_params 时触发。
+  const persistCameraParams = useCallback((id: string, cfg: CameraConfig) => {
+    fetch(`/api/v1/models/${id}/camera`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ camera_params: JSON.stringify(cfg) }),
+    })
+      .then((r) => { if (!r.ok) throw new Error('save camera failed'); return r.json(); })
+      .then((result) => {
+        // 更新本地模型状态，后续渲染走 customCameraConfig 还原而非重新 auto-fit
+        setModels((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, camera_params: result?.camera_params ?? JSON.stringify(cfg) } : m))
+        );
+      })
+      .catch(() => { /* 失败静默：下次加载还会重试 */ });
+  }, []);
+
+  // ★ 弹框打开时恢复镜头：有保存镜头则还原 hero 视角，否则才自动居中
+  const restoreOrResetCamera = useCallback((id: string) => {
+    const ref = sharedViewerRefs.current.get(id);
+    if (!ref) return;
+    const m = models.find((mm) => mm.id === id);
+    const cfg = m ? parseCameraConfig(m.camera_params) : null;
+    try {
+      if (cfg) ref.loadCameraConfig(cfg); // 还原已保存的 hero 镜头
+      else ref.resetCamera();             // 无保存 → 自动居中
+    } catch { /* ignore */ }
+  }, [models]);
+
+  const markModelLoaded = useCallback((id: string) => {
+    if (!id) return;
+    loadedModelIdsRef.current.add(id);
+    sharedViewerLoadedRef.current.add(id);
+    setLoadedModelIds(prev => {
+      if (prev.has(id)) return prev;
+      return new Set(prev).add(id);
+    });
+
+    // ★ 模型首帧渲染完成后缓存一张高清截图，供后续弹框打开时零等待显示
+    if (!modelScreenshotRef.current.has(id)) {
+      setTimeout(() => {
+        captureSharedViewerScreenshot(id);
+      }, 400);
+    }
+
+    // 弹框正在显示这个模型：加载完成后立即揭海报；再给 250ms 让 modal 动画结束后重新 fit 相机
+    if (detailModel?.id === id && sharedViewerModelIdRef.current === id) {
+      setIsModalReady(true);
+      setTimeout(() => {
+        try { restoreOrResetCamera(id); } catch {}
+      }, 250);
+    }
+  }, [detailModel?.id, captureSharedViewerScreenshot]);
+
+  // ★ 管理共享 viewer 集合：当前页非流式模型 + 弹框模型
+  useEffect(() => {
+    const next = new Set<string>();
+    pageItems.forEach(m => {
+      if (!(m.format === 'streaming' || !!m.stream_url || m.has_streaming === true)) {
+        next.add(m.id);
+      }
+    });
+    if (detailModel?.id) {
+      next.add(detailModel.id);
+    }
+    setSharedViewerIds(prev => {
+      const equal = prev.size === next.size && Array.from(prev).every(id => next.has(id));
+      return equal ? prev : next;
+    });
+  }, [pageItems, detailModel?.id]);
+
+  // 查看详情
+  const openDetail = useCallback((model: GalleryModelItem) => {
+    setDetailModel(model);
+    setDetailError(null);
+    setDetailProgress(0);
+    sharedViewerModelIdRef.current = model.id;
+
+    // 判断模型是否已在网格里加载完成
+    const isLoaded = sharedViewerLoadedRef.current.has(model.id) || loadedModelIdsRef.current.has(model.id);
+
+    // ★ 先准备海报：已加载模型优先用网格 viewer 的实时截图（零等待高清画面）；
+    // 未加载或截图失败再 fallback 到缩略图，避免弹框打开瞬间黑屏。
+    let instantPoster: string | null = null;
+    if (isLoaded) {
+      instantPoster = modelScreenshotRef.current.get(model.id) || captureSharedViewerScreenshot(model.id) || null;
+    }
+    if (!instantPoster) {
+      instantPoster = model.thumbnail_url || null;
+    }
+    setInstantPosterUrl(instantPoster);
+
+    // ★ 把共享 viewer 移动到弹框
+    setSharedViewerTarget('modal');
+
+    // 已加载模型：等 modal scale-in 动画（250ms）完成后，触发一次相机 fit + 揭开海报。
+    // 之前两次 fit + 多重 setTimeout 会在动画期间产生"先小后大"的闪烁，改为单次即可。
+    setIsModalReady(false);
+    if (isLoaded) {
+      setTimeout(() => {
+        try { restoreOrResetCamera(model.id); } catch {}
+        // 再给 60ms 让渲染循环画出一帧清晰画面再揭海报，避免揭开瞬间空帧
+        setTimeout(() => setIsModalReady(true), 60);
+      }, 280);
+    }
+  }, [captureSharedViewerScreenshot]);
+
+  const closeDetail = useCallback(() => {
     setDetailModel(null);
-  };
+    setIsModalReady(false);
+    setDetailError(null);
+    setDetailProgress(0);
+    setInstantPosterUrl(null);
+    sharedViewerModelIdRef.current = null;
+    setSharedViewerTarget('grid');
+  }, []);
+
+  // detailModel 变化时重置弹框错误/进度（就绪状态由 openDetail/closeDetail 统一管理，避免与 setTimeout 冲突导致闪烁）
+  useEffect(() => {
+    if (!detailModel) return;
+    setDetailError(null);
+    setDetailProgress(0);
+  }, [detailModel?.id, detailModel?.model_url]);
+
+  // ★ 弹框加载兜底：无论成功/失败，最多 8s 后自动揭开海报，避免永远卡在海报告示
+  useEffect(() => {
+    if (!detailModel) return;
+    if (isModalReady || detailError) return;
+    const timer = setTimeout(() => {
+      console.warn('[GalleryPage] modal reveal fallback triggered');
+      setIsModalReady(true);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [detailModel?.id, detailModel?.model_url, isModalReady, detailError]);
+
+  // ★ detailModel 切换时同步 ref，供 markModelLoaded 判断
+  useEffect(() => { sharedViewerModelIdRef.current = detailModel?.id ?? null; }, [detailModel?.id]);
+
+  // ★ 3D 加载状态缓存：跨网格+弹框共享
+  const streamCacheMapRef = useRef(new Map<string, StreamCacheEntry>());
+  const streamCacheValue: StreamCacheValue = useMemo(() => ({
+    get: (id) => streamCacheMapRef.current.get(id),
+    set: (id, entry) => { streamCacheMapRef.current.set(id, entry); },
+    hasReady: (id) => streamCacheMapRef.current.get(id)?.phase === 'ready',
+    clear: (id) => { streamCacheMapRef.current.delete(id); },
+  }), []);
 
   const detailIsStreaming = useMemo(() => {
     if (!detailModel) return false;
@@ -575,6 +917,7 @@ export function GalleryPage() {
   }, [detailModel]);
 
   return (
+    <StreamCacheContext.Provider value={streamCacheValue}>
     <div className="gallery-page">
       {/* 左侧分类导航（Upload 页面风格） */}
       <aside className="gallery-sidebar">
@@ -677,7 +1020,15 @@ export function GalleryPage() {
 
             <section className="gallery-grid">
               {pageItems.map(model => (
-                <GalleryHoverCard key={model.id} model={model} isZh={isZh} onDetail={openDetail} />
+                <GalleryHoverCard
+                  key={model.id}
+                  model={model}
+                  isZh={isZh}
+                  onDetail={openDetail}
+                  isPinned={detailModel?.id === model.id}
+                  isLoaded={loadedModelIds.has(model.id)}
+                  onRegisterSlot={registerGridSlot}
+                />
               ))}</section>
 
             {/* 右侧悬浮下一页 */}
@@ -745,56 +1096,152 @@ export function GalleryPage() {
               </span>
             </div>
 
-            <div className="gallery-modal-viewer">
+            <div ref={registerModalSlot} className="gallery-modal-viewer">
               {detailIsStreaming ? (
                 <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-                  <GalleryStreamCard model={detailModel} autoPlay />
+                  <GalleryStreamCard
+                    model={detailModel}
+                    autoPlay
+                    readOnly={true}
+                    onReady={() => setIsModalReady(true)}
+                    onError={(msg) => setDetailError(msg || '流式模型加载失败')}
+                  />
                 </div>
               ) : (
-                <UniversalGaussianCardV3
-                  modelUrl={detailModel.model_url}
-                  modelFormat={detailModel.format}
-                  autoCenter={true}
-                  margin={2.5}
-                  layout="featured"
-                  enableControls={true}
-                  autoRotate={true}
-                  autoRotateSpeed={1.0}
-                  showParticles={true}
-                  showPlatform={true}
-                  showLabels={true}
-                  showTitle={true}
-                  title={detailModel.name}
-                  subtitle={`${detailModel.format.toUpperCase()} · 详情预览`}
-                  showStats={true}
-                  modelTransform={(detailModel.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
-                  onScreenshot={(dataUrl) => {
-                    const a = document.createElement('a');
-                    a.href = dataUrl;
-                    a.download = `${detailModel.name}-${Date.now()}.png`;
-                    a.click();
-                  }}
-                />
+                // ★ 非流式模型的 viewer 通过 createPortal 从网格插槽移动到弹框插槽，
+                // 这里只需要一个目标容器，真正的实例在页面底部统一渲染。
+                null
+              )}
+              {/* 弹框海报覆盖层：优先使用 instantPosterUrl（打开瞬间截取的网格 viewer 高清图），再 fallback 缓存/缩略图 */}
+              {/* 只要有海报，就不显示无意义的 0% 进度条；完全没有海报时才显示轻量进度 */}
+              {(instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && !detailError && (
+                <div className={`gallery-modal-poster ${isModalReady ? 'gallery-modal-poster--hidden' : ''}`}>
+                  <img
+                    src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
+                    alt={detailModel.name}
+                  />
+                  {!isModalReady && !instantPosterUrl && !modelScreenshotRef.current.has(detailModel.id) && (
+                    <div className="gallery-modal-loading">
+                      <div className="gallery-modal-loading__bar">
+                        <div
+                          className="gallery-modal-loading__fill"
+                          style={{ width: `${detailProgress}%` }}
+                        />
+                      </div>
+                      <span className="gallery-modal-loading__text">
+                        {isZh ? `模型加载中 ${detailProgress}%` : `Loading model ${detailProgress}%`}
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
             <div className="gallery-modal-footer">
-              {detailModel.description && (
-                <p className="gallery-modal-desc">{detailModel.description}</p>
+              {detailError ? (
+                <p className="gallery-modal-error">
+                  ⚠️ {detailError}
+                  <button className="gallery-modal-retry" onClick={() => {
+                    setDetailError(null);
+                    setIsModalReady(false);
+                    // 通过切换 id 触发子组件重渲染/重新加载
+                    const current = detailModel;
+                    setDetailModel(null);
+                    requestAnimationFrame(() => setDetailModel(current));
+                  }}>
+                    {isZh ? '重试' : 'Retry'}
+                  </button>
+                </p>
+              ) : (
+                <>
+                  {detailModel.description && (
+                    <p className="gallery-modal-desc">{detailModel.description}</p>
+                  )}
+                  <div className="gallery-modal-meta">
+                    <span>📁 {detailModel.format.toUpperCase()}</span>
+                    <span>📦 {formatFileSize(detailModel.file_size)}</span>
+                    <span>🏷️ {CATEGORY_LABELS[detailModel.category] || detailModel.category}</span>
+                  </div>
+                  <p className="gallery-modal-hint">
+                    🖱️ {isZh ? '点击拖拽旋转 · 滚轮缩放' : 'Drag to rotate · Scroll to zoom'}
+                  </p>
+                </>
               )}
-              <div className="gallery-modal-meta">
-                <span>📁 {detailModel.format.toUpperCase()}</span>
-                <span>📦 {formatFileSize(detailModel.file_size)}</span>
-                <span>🏷️ {CATEGORY_LABELS[detailModel.category] || detailModel.category}</span>
-              </div>
-              <p className="gallery-modal-hint">
-                🖱️ {isZh ? '点击拖拽旋转 · 滚轮缩放' : 'Drag to rotate · Scroll to zoom'}
-              </p>
             </div>
           </div>
         </div>
       )}
+
+      {/* ★ 共享 viewer 池：每个非流式模型只保留一个实例，通过 createPortal 在网格/弹框之间移动 */}
+      {Array.from(sharedViewerIds).map(id => {
+        const model = models.find(m => m.id === id);
+        if (!model) return null;
+        const isModalTarget = sharedViewerTarget === 'modal' && detailModel?.id === id;
+        const target = isModalTarget ? modalSlotRef.current : gridSlotRefs.current.get(id);
+        if (!target) return null;
+        const isCompact = !isModalTarget;
+        return createPortal(
+          <UniversalGaussianCardV3
+            ref={(el) => {
+              if (el) sharedViewerRefs.current.set(id, el);
+              else sharedViewerRefs.current.delete(id);
+            }}
+            modelUrl={model.model_url}
+            modelFormat={model.format}
+            layout={isCompact ? 'compact' : 'featured'}
+            autoCenter={true}
+            customCameraConfig={parseCameraConfig(model.camera_params)}
+            margin={isCompact ? 1.8 : 2.5}
+            enableControls={true}
+            autoRotate={true}
+            autoRotateSpeed={isCompact ? 0.5 : 1.0}
+            showParticles={true}
+            particleSize={isCompact ? 0.05 : undefined}
+            showPlatform={!isCompact}
+            showLabels={!isCompact}
+            showTitle={true}
+            title={model.name}
+            subtitle={`${model.format.toUpperCase()} · ${isCompact ? (CATEGORY_LABELS[model.category] || model.category) : '详情预览'}`}
+            showStats={true}
+            modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
+            onLoadComplete={() => {
+              markModelLoaded(id);
+              // ★ 首帧 auto-fit 后自动落库镜头坐标：DB 无 camera_params 时，
+              //   等 auto-fit 过渡稳定后把 hero 镜头存回数据库，供后续还原与「动态镜头」使用。
+              if (!model.camera_params) {
+                setTimeout(() => {
+                  try {
+                    const cfg = sharedViewerRefs.current.get(id)?.saveCameraConfig();
+                    if (cfg) persistCameraParams(id, cfg);
+                  } catch { /* ignore */ }
+                }, 600);
+              }
+            }}
+            onProgress={(progress) => {
+              if (detailModel?.id === id) {
+                setDetailProgress(Math.max(0, Math.min(100, Math.round(progress))));
+              }
+            }}
+            onError={(err) => {
+              console.error('[GalleryPage] shared viewer error', err);
+              if (detailModel?.id === id) {
+                setDetailError(err?.message || `${model.format.toUpperCase()} 模型加载失败`);
+                setIsModalReady(true);
+              }
+            }}
+            onScreenshot={(dataUrl) => {
+              const a = document.createElement('a');
+              a.href = dataUrl;
+              a.download = `${model.name}-${Date.now()}.png`;
+              a.click();
+            }}
+          />,
+          target,
+          `shared-portal-${id}`
+        );
+      })}
     </div>
+    </StreamCacheContext.Provider>
   );
 }
 

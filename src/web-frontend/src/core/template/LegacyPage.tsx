@@ -20,6 +20,8 @@ const BookViewerPage = React.lazy(() => import('../../pages/BookViewer/BookViewe
 const SparkEditor = React.lazy(() => import('../../pages/Editor/SparkEditor').then(m => ({ default: m.SparkEditor })));
 const Week2ComponentsTest = React.lazy(() => import('../../pages/Test/Week2ComponentsTest').then(m => ({ default: m.Week2ComponentsTest })));
 const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/SuperSplatGalleryPage').then(m => ({ default: m.SuperSplatGalleryPage })));
+// ★ Showcase 双引擎渲染（独立分包，不影响首屏体积）
+const ShowcasePage = React.lazy(() => import('../../showcase/pages/ShowcasePage').then(m => ({ default: m.ShowcasePage })));
 
 // 页面组件映射表（page_component -> React Component）
 const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
@@ -30,6 +32,7 @@ const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentT
   'book': BookViewerPage,
   'week2-components-test': Week2ComponentsTest,
   'supersplat-gallery': SuperSplatGalleryPage,
+  'showcase': ShowcasePage,
 };
 
 interface LegacyPageProps {

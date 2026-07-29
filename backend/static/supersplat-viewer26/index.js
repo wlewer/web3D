@@ -86648,10 +86648,19 @@ const loadGsplat = async (app, config, progressCallback) => {
                 asset
             });
             // ★ 应用 URL 传入的 modelTransform（旋转/位置/缩放）
+            // ⚠️ 关键：PlayCanvas setLocalEulerAngles 期望【度数】输入，内部乘以 DEG_TO_RAD
+            //    而我们后端 modelTransform.rotation 存的是【弧度】（toRad(deg)），
+            //    必须先把弧度转回度数再传入，否则 180° 会被解释为 ~3°（几乎无旋转），
+            //    模型看上去就跟没应用一样 → 用户感觉"预览还是倒立"。
+            const RAD_TO_DEG = 180 / Math.PI;
             const mt = config && config.modelTransform;
             if (mt) {
                 if (Array.isArray(mt.rotation)) {
-                    entity.setLocalEulerAngles(mt.rotation[0], mt.rotation[1], mt.rotation[2]);
+                    entity.setLocalEulerAngles(
+                        mt.rotation[0] * RAD_TO_DEG,
+                        mt.rotation[1] * RAD_TO_DEG,
+                        mt.rotation[2] * RAD_TO_DEG
+                    );
                 }
                 if (Array.isArray(mt.position)) {
                     entity.setLocalPosition(mt.position[0], mt.position[1], mt.position[2]);
@@ -86664,7 +86673,16 @@ const loadGsplat = async (app, config, progressCallback) => {
                         entity.setLocalScale(sc[0], sc[1], sc[2]);
                     }
                 }
-                console.log('[viewer26] Applied modelTransform:', mt);
+                console.log('[viewer26] Applied modelTransform (rad→deg):', {
+                    input_rad: mt.rotation,
+                    applied_deg: mt.rotation ? [
+                        mt.rotation[0] * RAD_TO_DEG,
+                        mt.rotation[1] * RAD_TO_DEG,
+                        mt.rotation[2] * RAD_TO_DEG
+                    ] : null,
+                    position: mt.position,
+                    scale: mt.scale
+                });
             }
             const material = app.scene.gsplat.material;
             material.setDefine('GSPLAT_AA', aa);
@@ -87115,14 +87133,40 @@ window.addEventListener('message', (event) => {
             catch (e) { }
         }
         else if (cmd === 'capture-thumbnail') {
-            setTimeout(() => {
+            // ✅ 修复截图空白：PlayCanvas 默认 preserveDrawingBuffer 关闭，
+            //    异步 toDataURL 只能读到空缓冲。改为强制渲染并在 frameend 捕获真实帧。
+            const doFallback = () => {
                 try {
                     const c = document.getElementById('application-canvas');
                     if (c)
                         window.parent.postMessage('thumbnail-data:' + c.toDataURL('image/jpeg', 0.7), '*');
                 }
                 catch (e) { }
-            }, 300);
+            };
+            try {
+                const app = v.global && v.global.app;
+                if (app && app.graphicsDevice && app.graphicsDevice.canvas) {
+                    app.renderNextFrame = true;
+                    app.once('frameend', () => {
+                        try {
+                            const canvas = app.graphicsDevice.canvas;
+                            canvas.toBlob((blob) => {
+                                if (!blob) { doFallback(); return; }
+                                const reader = new FileReader();
+                                reader.onload = () => {
+                                    try { window.parent.postMessage('thumbnail-data:' + reader.result, '*'); }
+                                    catch (e) { }
+                                };
+                                reader.readAsDataURL(blob);
+                            }, 'image/jpeg', 0.7);
+                        }
+                        catch (e) { doFallback(); }
+                    });
+                    return;
+                }
+            }
+            catch (e) { }
+            setTimeout(doFallback, 300);
         }
     }
     catch (e) { }

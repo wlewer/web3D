@@ -15,6 +15,7 @@ import {
   Spin,
   message,
   Statistic,
+  Tooltip,
 } from 'antd';
 import {
   ArrowLeftOutlined,
@@ -24,6 +25,10 @@ import {
   BoxPlotOutlined,
   FileImageOutlined,
   DatabaseOutlined,
+  CameraOutlined,
+  AimOutlined,
+  EyeOutlined,
+  RotateLeftOutlined,
 } from '@ant-design/icons';
 import { SparkViewer } from '@/components/3d/Spark/SparkViewer';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
@@ -55,6 +60,57 @@ const formatMap: Record<string, string> = {
   ply: 'PLY',
   splat: 'Splat (3DGS)',
 };
+
+/** 解析 camera_params JSON 字符串 → 统一格式 { position, target, zoom, ... }（兼容三种格式）
+ *  - viewer26 实际格式（球坐标）: { p:[x,y,z], a:[α,β,γ], d:distance, f:fov, ap, at, cm }
+ *  - viewer26 早期格式:           { p:[x,y,z], t:[x,y,z], f:fov }
+ *  - 标准笛卡尔格式:               { position:[x,y,z], target:[x,y,z], zoom:n } */
+function parseCameraParams(raw?: string): {
+  position: number[]; target: number[]; zoom: number;
+  angles?: number[]; distance?: number; fov?: number;
+  mode?: string; animationTime?: number;
+} | null {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    // ★ viewer26 当前球坐标格式: { p, a, d, f, ap, at, cm }
+    if (Array.isArray(obj?.p) && obj.p.length === 3 &&
+        Array.isArray(obj?.a) && obj.a.length === 3 &&
+        typeof obj?.d === 'number') {
+      // 球坐标 → target：视线方向由 α(方位/yaw) β(俯仰/pitch) 决定
+      const [px, py, pz] = obj.p;
+      const alpha = (obj.a[0] * Math.PI) / 180;
+      const beta  = (obj.a[1] * Math.PI) / 180;
+      const dist  = obj.d;
+      const dx = Math.cos(beta) * Math.sin(alpha);
+      const dy = Math.sin(beta);
+      const dz = Math.cos(beta) * Math.cos(alpha);
+      return {
+        position: obj.p,
+        target: [px + dx * dist, py + dy * dist, pz + dz * dist],
+        zoom: dist,
+        angles: obj.a,
+        distance: dist,
+        fov: obj.f,
+        mode: obj.cm,
+        animationTime: obj.at,
+      };
+    }
+    // viewer26 早期笛卡尔格式: { p, t, f }
+    if (Array.isArray(obj?.p) && obj.p.length === 3 &&
+        Array.isArray(obj?.t) && obj.t.length === 3 &&
+        typeof obj?.f === 'number') {
+      return { position: obj.p, target: obj.t, zoom: obj.f };
+    }
+    // 标准笛卡尔格式: { position, target, zoom }
+    if (Array.isArray(obj?.position) && obj.position.length === 3 &&
+        Array.isArray(obj?.target) && obj.target.length === 3 &&
+        typeof obj?.zoom === 'number') {
+      return obj;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
 
 export const ModelDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -135,9 +191,12 @@ export const ModelDetail: React.FC = () => {
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/admin/models')}>
             返回
           </Button>
-          <Button icon={<EditOutlined />} onClick={() => navigate(`/admin/models/edit/${id}`)}>
-            编辑
-          </Button>
+          {/* ★ 编辑按钮暂指向列表页（暂无独立编辑表单，详情页已含完整信息） */}
+          <Tooltip title="暂无独立的编辑表单；模型的名称/分类/描述/镜头等字段可通过后端 API 修改，并在此页面查看效果。">
+            <Button icon={<EditOutlined />} onClick={() => message.info('暂未实现独立编辑表单，请通过 API 或数据库修改字段')}>
+              编辑
+            </Button>
+          </Tooltip>
           <Button icon={<DownloadOutlined />} onClick={handleDownload}>
             下载
           </Button>
@@ -235,6 +294,75 @@ export const ModelDetail: React.FC = () => {
               {JSON.stringify(model.metadata || {}, null, 2)}
             </pre>
           </Card>
+
+          {/* ★ 镜头坐标（camera_params）- 来自 Showcase 截图保存 */}
+          <Card title={<><CameraOutlined /> 镜头坐标</>} bordered={false} style={{ marginTop: 16 }}>
+            {(() => {
+              const cam = parseCameraParams(model.cameraParams || (model as any).camera_params);
+              if (!cam) {
+                return <p style={{ color: '#999', margin: 0 }}>
+                  暂无 — 去 Showcase 打开模型点击「📷 截图保存」即可记录
+                </p>;
+              }
+              // ★ viewer26 球坐标格式额外展示 α/β/γ / 距离 / 视角 / 模式
+              const isSpherical = !!cam.angles && !!cam.distance;
+              return (
+                <Descriptions column={1} size="small" colon={false}>
+                  <Descriptions.Item label={<><AimOutlined /> 位置 (x,y,z)</>}>
+                    <code style={{ fontSize: 12 }}>{cam.position.map(v => v.toFixed(3)).join(', ')}</code>
+                  </Descriptions.Item>
+                  <Descriptions.Item label={<><EyeOutlined /> 注视点 (x,y,z){isSpherical ? '（由球坐标反算）' : ''}</>}>
+                    <code style={{ fontSize: 12 }}>{cam.target.map(v => v.toFixed(3)).join(', ')}</code>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="距离 / zoom">
+                    <code style={{ fontSize: 12 }}>{cam.zoom.toFixed(2)}</code>
+                  </Descriptions.Item>
+                  {isSpherical && (
+                    <>
+                      <Descriptions.Item label="球坐标角 (α/β/γ)">
+                        <code style={{ fontSize: 12 }}>{cam.angles!.map(v => v.toFixed(1) + '°').join(', ')}</code>
+                      </Descriptions.Item>
+                      <Descriptions.Item label="视角 fov">
+                        <code style={{ fontSize: 12 }}>{cam.fov!.toFixed(0)}°</code>
+                      </Descriptions.Item>
+                      <Descriptions.Item label="相机模式 / 动画">
+                        <code style={{ fontSize: 12 }}>{cam.mode || 'orbit'}{typeof cam.animationTime === 'number' ? ` · ${cam.animationTime.toFixed(2)}s` : ''}</code>
+                      </Descriptions.Item>
+                    </>
+                  )}
+                </Descriptions>
+              );
+            })()}
+          </Card>
+
+          {/* ★ 模型朝向（modelTransform）- 来自 metadata_json.renderConfig.modelTransform */}
+          {(() => {
+            const meta = model.metadata || {};
+            const mt = (meta as any).renderConfig?.modelTransform;
+            if (!mt || !mt.rotation) return null;
+            return (
+              <Card title={<><RotateLeftOutlined /> 模型朝向</>} bordered={false} style={{ marginTop: 16 }}>
+                <Descriptions column={1} size="small" colon={false}>
+                  <Descriptions.Item label="旋转 (rx,ry,rz)">
+                    {Array.isArray(mt.rotation)
+                      ? <code style={{ fontSize: 12 }}>{mt.rotation.map((v: number) => (v * 180 / Math.PI).toFixed(1) + '°').join(', ')}</code>
+                      : <code style={{ fontSize: 12 }}>{JSON.stringify(mt.rotation)}</code>
+                    }
+                  </Descriptions.Item>
+                  {mt.position && Array.isArray(mt.position) && (
+                    <Descriptions.Item label="位移 (x,y,z)">
+                      <code style={{ fontSize: 12 }}>{mt.position.map((v: number) => v.toFixed(3)).join(', ')}</code>
+                    </Descriptions.Item>
+                  )}
+                  {mt.scale !== undefined && (
+                    <Descriptions.Item label="缩放">
+                      <code style={{ fontSize: 12 }}>{Array.isArray(mt.scale) ? mt.scale.map((v: number) => v.toFixed(2)).join(', ') : String(mt.scale)}</code>
+                    </Descriptions.Item>
+                  )}
+                </Descriptions>
+              </Card>
+            );
+          })()}
         </Col>
       </Row>
 

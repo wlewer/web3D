@@ -57,6 +57,7 @@ export const enUS = {
     resetCameraFailed: '❌ Reset failed',
     // Error messages
     componentNotReady: '❌ Component not ready',
+    streamCameraNotSupported: 'ℹ️ Stream model camera is managed by server',
     // Empty/loading states
     noHomepageModels: 'No Homepage Models',
     noHomepageModelsDesc: 'Go to Admin > Template Management to configure homepage models',

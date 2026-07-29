@@ -45,10 +45,18 @@ export interface HomepageModel {
   modelUrlFallback?: string;
   /** SPZ/PLY 专用路径（兼容旧格式） */
   splatUrl?: string;
+  /** 缩略图 URL */
+  thumbnailUrl?: string;
   /** 展示产品标签 */
   products?: ProductTag[];
   /** 单模型渲染覆盖配置 (来自 metadata_json.renderConfig) */
   renderConfig?: RenderConfig;
+  /** 流式加载入口 URL（meta.json / manifest） */
+  streamUrl?: string;
+  /** 是否已生成流式资源 */
+  hasStreaming?: boolean;
+  /** 相机参数 JSON（用于恢复镜头） */
+  cameraParams?: string;
 }
 
 /** 画廊网格模型（与 Model3DCard 适配） */
@@ -84,8 +92,13 @@ interface ApiModelResponse {
   format: string;
   model_url: string;
   model_url_fallback?: string;
+  thumbnail_url?: string;
   tags?: string[];
   metadata_json?: Record<string, any>;
+  // 流式加载相关字段
+  stream_url?: string;
+  has_streaming?: boolean;
+  camera_params?: string;
 }
 
 interface ApiListResponse {
@@ -172,8 +185,12 @@ function toHomepageModel(api: ApiModelResponse): HomepageModel {
     modelUrlFallback: api.model_url_fallback || undefined,
     // ★ 兼容旧格式：如果 model_url 为空且 splat_url 存在，作为备用
     splatUrl: undefined,
+    thumbnailUrl: api.thumbnail_url || api.icon || undefined,
     products: meta.products as ProductTag[] | undefined,
     renderConfig: meta.renderConfig as RenderConfig | undefined,
+    streamUrl: api.stream_url || undefined,
+    hasStreaming: api.has_streaming || false,
+    cameraParams: api.camera_params || undefined,
   };
 
   return model;

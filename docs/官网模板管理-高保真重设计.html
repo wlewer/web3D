@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>官网模板管理 · 高保真重设计</title>
+<style>
+:root{
+  --bg:#0f1117; --bg-2:#141826; --panel:#191e2e; --panel-2:#20273b; --line:#2a3245;
+  --txt:#e7eaf2; --txt-2:#9aa3b8; --txt-3:#69718a;
+  --brand:#7c5cff; --brand-2:#22d3ee; --brand-grad:linear-gradient(135deg,#7c5cff,#22d3ee);
+  --green:#34d399; --gold:#fbbf24; --red:#fb7185; --orange:#fb923c; --purple:#a78bfa; --blue:#60a5fa; --gray:#94a3b8;
+  --raise:inset 0 1px 0 rgba(255,255,255,.06);
+  --shadow:0 12px 34px -14px rgba(0,0,0,.55);
+  --r:14px; --r-sm:10px;
+}
+[data-theme="light"]{
+  --bg:#edf0f7; --bg-2:#e4e9f3; --panel:#ffffff; --panel-2:#f4f6fb; --line:#e1e7f1;
+  --txt:#1b2233; --txt-2:#57607a; --txt-3:#8a93a8;
+  --brand:#6d4bf0; --brand-2:#0891b2; --brand-grad:linear-gradient(135deg,#6d4bf0,#0891b2);
+  --raise:inset 0 1px 0 rgba(255,255,255,.85);
+  --shadow:0 12px 34px -16px rgba(20,30,60,.22);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",Segoe UI,Roboto,sans-serif;
+  background:radial-gradient(1200px 620px at 85% -12%,rgba(124,92,255,.13),transparent 60%),var(--bg);
+  color:var(--txt);-webkit-font-smoothing:antialiased}
+.app{display:flex;height:100vh;overflow:hidden}
+/* ===== 侧栏（仅作环境，不重设计） ===== */
+.side{width:228px;flex:0 0 228px;background:var(--bg-2);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;padding:16px 12px;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 8px 14px;font-weight:700;font-size:15px}
+.brand .logo{width:28px;height:28px;border-radius:8px;background:var(--brand-grad);position:relative;box-shadow:var(--raise)}
+.brand .logo:before{content:"";position:absolute;inset:6px;border:2px solid rgba(255,255,255,.85);border-radius:4px;transform:rotate(45deg)}
+.nav-i{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;color:var(--txt-2);font-size:13px;cursor:pointer}
+.nav-i.dim{opacity:.5}
+.nav-i.on{background:linear-gradient(90deg,rgba(124,92,255,.2),transparent);color:var(--txt)}
+.nav-i .ic{width:16px;text-align:center}
+.nav-grp{font-size:10.5px;letter-spacing:.06em;color:var(--txt-3);padding:12px 10px 3px}
+/* ===== 主区 ===== */
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:56px;flex:0 0 56px;border-bottom:1px solid var(--line);display:flex;align-items:center;
+  padding:0 22px;gap:14px;background:rgba(255,255,255,.015)}
+.crumb{font-size:13px;color:var(--txt-2)} .crumb b{color:var(--txt)}
+.sp{margin-left:auto;display:flex;align-items:center;gap:10px}
+.search{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);
+  border-radius:10px;padding:7px 11px;color:var(--txt-3);font-size:13px;min-width:210px}
+.iconbtn{width:34px;height:34px;border-radius:10px;border:1px solid var(--line);background:var(--panel);
+  color:var(--txt-2);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.iconbtn:hover{color:var(--txt);border-color:var(--brand)}
+.content{flex:1;overflow:auto;padding:20px 24px}
+/* 页面头 */
+.pagehead{display:flex;align-items:flex-end;gap:14px;margin-bottom:16px}
+.pagehead .tt{font-size:20px;font-weight:800}
+.pagehead .sb{font-size:12.5px;color:var(--txt-3)}
+.pagehead .acts{margin-left:auto;display:flex;gap:9px}
+.btn{height:36px;padding:0 15px;border-radius:10px;border:1px solid var(--line);background:var(--panel);
+  color:var(--txt);font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:.15s}
+.btn:hover{border-color:var(--brand)}
+.btn.pri{background:var(--brand-grad);border:none;color:#fff;font-weight:600;box-shadow:var(--raise)}
+.btn.ghost{border-color:var(--brand);color:var(--brand)}
+/* 概览卡 */
+.ov{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
+.ovc{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;
+  box-shadow:var(--raise);position:relative;overflow:hidden}
+.ovc .k{font-size:12px;color:var(--txt-2);display:flex;align-items:center;gap:7px}
+.ovc .v{font-size:25px;font-weight:800;margin-top:5px}
+.ovc .glow{position:absolute;right:-22px;top:-22px;width:84px;height:84px;border-radius:50%;background:var(--brand-grad);filter:blur(32px);opacity:.22}
+.ovc.warn{border-color:rgba(251,191,36,.4)}
+.ovc.warn .glow{background:var(--gold)}
+/* 主体：左分区导航 + 右内容 */
+.work{display:grid;grid-template-columns:212px 1fr;gap:18px;align-items:start}
+.rail{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px;box-shadow:var(--raise);position:sticky;top:0}
+.rail .grp{font-size:10.5px;letter-spacing:.05em;color:var(--txt-3);padding:10px 10px 4px;text-transform:uppercase}
+.rail .sec{display:flex;align-items:center;gap:10px;padding:10px 11px;border-radius:10px;cursor:pointer;
+  font-size:13.5px;color:var(--txt-2);position:relative;transition:.15s}
+.rail .sec:hover{background:var(--panel-2);color:var(--txt)}
+.rail .sec.on{background:linear-gradient(90deg,rgba(124,92,255,.18),transparent);color:var(--txt);font-weight:600}
+.rail .sec.on:before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--brand-grad)}
+.rail .sec .em{font-size:16px}
+.rail .sec .bd{margin-left:auto;font-size:10px;background:var(--panel-2);color:var(--txt-3);border-radius:999px;padding:1px 7px}
+.rail .sec.on .bd{background:var(--brand);color:#fff}
+/* 内容卡 */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--raise);overflow:hidden}
+.ptool{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ptool .tt{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+.ptool .cnt{font-size:12px;color:var(--txt-3);font-weight:400}
+.chips{display:flex;gap:6px}
+.chip{padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel-2);
+  font-size:12px;color:var(--txt-2);cursor:pointer}
+.chip.on{background:var(--brand-grad);border:none;color:#fff;font-weight:600}
+/* 表 */
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;color:var(--txt-3);font-weight:600;font-size:11.5px;padding:11px 14px;background:var(--panel-2);border-bottom:1px solid var(--line)}
+.tbl td{padding:11px 14px;border-bottom:1px solid var(--line);color:var(--txt-2);vertical-align:middle}
+.tbl tbody tr:hover{background:var(--panel-2)}
+.tbl tr:last-child td{border-bottom:none}
+.mi{display:flex;align-items:center;gap:11px}
+.thumb{width:42px;height:42px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:21px;
+  border:1px solid var(--line);cursor:pointer;position:relative}
+.thumb:hover:after{content:"预览";position:absolute;inset:0;background:rgba(0,0,0,.55);color:#fff;font-size:10px;
+  border-radius:11px;display:flex;align-items:center;justify-content:center}
+.mi .nm{color:var(--txt);font-weight:600}
+.mi .sb{font-size:11px;color:var(--txt-3)}
+.tag{font-size:11px;padding:2px 9px;border-radius:999px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+.t-purple{color:var(--purple);background:rgba(167,139,250,.14);border-color:rgba(167,139,250,.32)}
+.t-blue{color:var(--blue);background:rgba(96,165,250,.14);border-color:rgba(96,165,250,.32)}
+.t-green{color:var(--green);background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.32)}
+.t-gold{color:var(--gold);background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.32)}
+.t-red{color:var(--red);background:rgba(251,113,133,.14);border-color:rgba(251,113,133,.32)}
+.t-gray{color:var(--gray);background:rgba(148,163,184,.14);border-color:rgba(148,163,184,.32)}
+.op{display:flex;gap:6px;justify-content:flex-end}
+.mini{height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel-2);color:var(--txt);font-size:12px;cursor:pointer}
+.mini:hover{border-color:var(--brand)}
+.mini.ghost{color:var(--brand);border-color:var(--brand)}
+.mini.danger{color:var(--red);border-color:rgba(251,113,133,.32)}
+.switch{position:relative;width:42px;height:23px;border-radius:999px;background:var(--line);cursor:pointer;transition:.2s;flex:0 0 auto}
+.switch.on{background:var(--brand)}
+.switch:after{content:"";position:absolute;top:2px;left:2px;width:19px;height:19px;border-radius:50%;background:#fff;transition:.2s}
+.switch.on:after{left:21px}
+.pag{display:flex;align-items:center;gap:8px;padding:12px 14px;color:var(--txt-3);font-size:12.5px}
+.pag .pg{width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--txt-2);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;font-size:12px}
+.pag .pg.on{background:var(--brand-grad);color:#fff;border:none}
+.pag .right{margin-left:auto;display:flex;gap:6px}
+/* 渲染双栏 */
+.render2{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--raise);display:flex;flex-direction:column;min-height:360px}
+.rcard .rh{display:flex;align-items:center;gap:9px;padding:13px 16px;border-bottom:1px solid var(--line);font-weight:700;font-size:14px}
+.rcard .rh .tag{margin-left:auto;font-size:10.5px}
+.rcard .rb{padding:16px;overflow:auto}
+/* 简易渲染配置表单（示意） */
+.cfg{display:flex;flex-direction:column;gap:14px}
+.cfg .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.cfg .row .lab{font-size:13px}
+.cfg .row .lab small{display:block;color:var(--txt-3);font-size:11px;margin-top:2px}
+.cfg .ctrl{display:flex;align-items:center;gap:8px}
+.sw2{width:38px;height:21px;border-radius:999px;background:var(--line);position:relative;cursor:pointer;flex:0 0 auto;transition:.2s}
+.sw2.on{background:var(--brand)} .sw2:after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;transition:.2s}
+.sw2.on:after{left:19px}
+.inp{height:32px;border-radius:9px;border:1px solid var(--line);background:var(--panel-2);color:var(--txt);padding:0 10px;font-size:12.5px;width:120px}
+.empty{text-align:center;padding:54px 20px;color:var(--txt-3)}
+.empty .ic{font-size:42px;margin-bottom:12px}
+/* 发布确认卡（浮层） */
+.scrim{position:fixed;inset:0;background:rgba(8,10,16,.55);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;z-index:50}
+.scrim.show{display:flex}
+.pub{width:440px;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 30px 80px -20px rgba(0,0,0,.7);overflow:hidden}
+.pub .ph{padding:20px 22px;background:linear-gradient(135deg,rgba(124,92,255,.18),rgba(34,211,238,.1));display:flex;align-items:center;gap:12px}
+.pub .ph .ic{width:42px;height:42px;border-radius:12px;background:var(--brand-grad);display:flex;align-items:center;justify-content:center;font-size:20px}
+.pub .ph .t{font-size:16px;font-weight:800}
+.pub .ph .s{font-size:12px;color:var(--txt-2);margin-top:2px}
+.pub .pb{padding:18px 22px;font-size:13px;color:var(--txt-2);line-height:1.8}
+.pub .pb .vr{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px dashed var(--line)}
+.pub .pb .vr b{color:var(--txt)}
+.pub .pf{padding:14px 22px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end}
+.hidden{display:none!important}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:9px}
+.note{background:var(--panel);border:1px dashed var(--brand);border-radius:12px;padding:12px 15px;font-size:12.5px;color:var(--txt-2);line-height:1.75;margin-top:16px}
+.note b{color:var(--brand-2)}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo"></span> Web3D Admin</div>
+    <div class="nav-grp">内容管理</div>
+    <div class="nav-i dim"><span class="ic">🧭</span> 导航菜单</div>
+    <div class="nav-i on"><span class="ic">🖥️</span> 官网模板</div>
+    <div class="nav-grp">其他</div>
+    <div class="nav-i dim"><span class="ic">◰</span> 仪表盘</div>
+    <div class="nav-i dim"><span class="ic">☷</span> 用户管理</div>
+    <div class="nav-i dim"><span class="ic">◉</span> 模型管理</div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div class="crumb">内容管理 / <b>官网模板管理</b></div>
+      <div class="sp">
+        <div class="search">🔍 搜索模型…</div>
+        <div class="iconbtn" id="themeBtn">☾</div>
+      </div>
+    </div>
+
+    <div class="content">
+      <!-- 页面头 -->
+      <div class="pagehead">
+        <div>
+          <div class="tt">🖥️ 官网首页管理</div>
+          <div class="sb">统一管控官网首页展示模型 · 编辑即时所见 · 一键发布上线</div>
+        </div>
+        <div class="acts">
+          <button class="btn" onclick="alert('打开官网预览')">👁 预览官网</button>
+          <button class="btn pri" id="pubBtn">🚀 发布到官网 <span style="opacity:.8;font-weight:400">· v127</span></button>
+        </div>
+      </div>
+
+      <!-- 概览卡 -->
+      <div class="ov">
+        <div class="ovc"><div class="glow"></div><div class="k">🖼️ Hero 轮播</div><div class="v">8</div></div>
+        <div class="ovc"><div class="glow"></div><div class="k">▦ Gallery 画廊</div><div class="v">39</div></div>
+        <div class="ovc"><div class="glow"></div><div class="k">🌐 已发布版本</div><div class="v">v127</div></div>
+        <div class="ovc warn"><div class="glow"></div><div class="k">⏳ 待发布变更</div><div class="v" style="color:var(--gold)">3</div></div>
+      </div>
+
+      <!-- 工作区：左分区导航 + 右内容 -->
+      <div class="work">
+        <div class="rail">
+          <div class="grp">首页内容区</div>
+          <div class="sec on" data-sec="hero"><span class="em">🖼️</span> Hero 轮播 <span class="bd">8</span></div>
+          <div class="sec" data-sec="gallery"><span class="em">▦</span> Gallery 画廊 <span class="bd">39</span></div>
+          <div class="grp">全局设置</div>
+          <div class="sec" data-sec="render"><span class="em">⚙️</span> 渲染设置</div>
+        </div>
+
+        <div>
+          <!-- ===== HERO ===== -->
+          <div class="panel" id="sec-hero">
+            <div class="ptool">
+              <div class="tt">🖼️ Hero 轮播 <span class="cnt">8 个模型</span></div>
+              <span style="margin-left:auto;display:flex;gap:9px">
+                <button class="btn" onclick="alert('刷新')">⟳ 刷新</button>
+                <button class="btn pri">＋ 添加模型</button>
+              </span>
+            </div>
+            <table class="tbl">
+              <thead><tr>
+                <th>缩略图</th><th>模型信息</th><th>主题色</th><th>分类</th><th>格式</th><th>状态</th><th style="text-align:right">操作</th>
+              </tr></thead>
+              <tbody>
+                <tr>
+                  <td><div class="thumb" style="background:linear-gradient(135deg,#7c5cff,#22d3ee)">🦋</div></td>
+                  <td><div class="mi"><div><div class="nm">生态蝴蝶</div><div class="sb">butterfly_eco</div></div></div></td>
+                  <td><span class="tag t-purple">#7c5cff</span></td>
+                  <td>角色</td><td><span class="tag t-blue">GLB</span></td><td><span class="tag t-green">已通过</span></td>
+                  <td><div class="op"><button class="mini">编辑</button><button class="mini ghost">标签</button><button class="mini danger">移除</button></div></td>
+                </tr>
+                <tr>
+                  <td><div class="thumb" style="background:linear-gradient(135deg,#34d399,#22d3ee)">🏛️</div></td>
+                  <td><div class="mi"><div><div class="nm">建筑展厅</div><div class="sb">arch_hall</div></div></div></td>
+                  <td><span class="tag t-green">#34d399</span></td>
+                  <td>建筑</td><td><span class="tag t-blue">GLB</span></td><td><span class="tag t-green">已通过</span></td>
+                  <td><div class="op"><button class="mini">编辑</button><button class="mini ghost">标签</button><button class="mini danger">移除</button></div></td>
+                </tr>
+                <tr>
+                  <td><div class="thumb" style="background:linear-gradient(135deg,#fb923c,#fb7185)">🚗</div></td>
+                  <td><div class="mi"><div><div class="nm">未来座驾</div><div class="sb">future_car</div></div></div></td>
+                  <td><span class="tag t-orange">#fb923c</span></td>
+                  <td>载具</td><td><span class="tag t-gray">Splat</span></td><td><span class="tag t-gold">待审核</span></td>
+                  <td><div class="op"><button class="mini">编辑</button><button class="mini ghost">标签</button><button class="mini danger">移除</button></div></td>
+                </tr>
+                <tr>
+                  <td><div class="thumb" style="background:linear-gradient(135deg,#a78bfa,#22d3ee)">🌿</div></td>
+                  <td><div class="mi"><div><div class="nm">森林秘境</div><div class="sb">forest_v2</div></div></div></td>
+                  <td><span class="tag t-purple">#a78bfa</span></td>
+                  <td>自然</td><td><span class="tag t-blue">GLB</span></td><td><span class="tag t-green">已通过</span></td>
+                  <td><div class="op"><button class="mini">编辑</button><button class="mini ghost">标签</button><button class="mini danger">移除</button></div></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pag">第 1-4 条，共 8 条<span class="right"><span class="pg on">1</span><span class="pg">2</span><span class="pg">Go ›</span></span></div>
+          </div>
+
+          <!-- ===== GALLERY ===== -->
+          <div class="panel hidden" id="sec-gallery">
+            <div class="ptool">
+              <div class="tt">▦ Gallery 画廊 <span class="cnt">39 个模型</span></div>
+              <span style="margin-left:auto;display:flex;gap:9px"><button class="btn" onclick="alert('刷新')">⟳ 刷新</button></span>
+            </div>
+            <table class="tbl">
+              <thead><tr><th>模型信息</th><th>分类</th><th>格式</th><th style="text-align:right">展示在画廊</th></tr></thead>
+              <tbody>
+                <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#7c5cff,#22d3ee)">🦋</div><div><div class="nm">生态蝴蝶</div><div class="sb">butterfly_eco</div></div></div></td><td>角色</td><td><span class="tag t-blue">GLB</span></td><td><div class="op"><div class="switch on"></div></div></td></tr>
+                <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#34d399,#22d3ee)">🏛️</div><div><div class="nm">建筑展厅</div><div class="sb">arch_hall</div></div></div></td><td>建筑</td><td><span class="tag t-blue">GLB</span></td><td><div class="op"><div class="switch on"></div></div></td></tr>
+                <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#fb923c,#fb7185)">🚗</div><div><div class="nm">未来座驾</div><div class="sb">future_car</div></div></div></td><td>载具</td><td><span class="tag t-gray">Splat</span></td><td><div class="op"><div class="switch"></div></div></td></tr>
+                <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#60a5fa,#22d3ee)">🐋</div><div><div class="nm">蓝鲸之舟</div><div class="sb">whale_ship</div></div></div></td><td>动物</td><td><span class="tag t-blue">GLB</span></td><td><div class="op"><div class="switch on"></div></div></td></tr>
+              </tbody>
+            </table>
+            <div class="pag">第 1-4 条，共 39 条<span class="right"><span class="pg on">1</span><span class="pg">2</span><span class="pg">…</span><span class="pg">10</span><span class="pg">Go ›</span></span></div>
+          </div>
+
+          <!-- ===== 渲染设置（核心改造） ===== -->
+          <div class="hidden" id="sec-render">
+            <div class="render2">
+              <!-- 左：全局默认值 -->
+              <div class="rcard">
+                <div class="rh">⚙️ 全局渲染默认值 <span class="tag t-blue">所有模型继承</span></div>
+                <div class="rb">
+                  <div class="cfg">
+                    <div class="row"><div class="lab">自动旋转<small>模型在首页自动缓慢转动</small></div><div class="ctrl"><div class="sw2 on"></div></div></div>
+                    <div class="row"><div class="lab">环境光 <small>基础照明强度</small></div><div class="ctrl"><input class="inp" value="0.8" /></div></div>
+                    <div class="row"><div class="lab">主光源强度 <small>方向光强度</small></div><div class="ctrl"><input class="inp" value="1.2" /></div></div>
+                    <div class="row"><div class="lab">背景样式 <small>纯色 / 渐变 / 环境</small></div><div class="ctrl"><select class="inp"><option>渐变</option><option>纯色</option><option>环境</option></select></div></div>
+                    <div class="row"><div class="lab">展示边框光晕 <small>3D 官网立体描边</small></div><div class="ctrl"><div class="sw2 on"></div></div></div>
+                    <div class="row"><div class="lab">默认相机距离 <small>首帧取景</small></div><div class="ctrl"><input class="inp" value="3.2" /></div></div>
+                  </div>
+                  <button class="btn pri" style="margin-top:18px;width:100%;justify-content:center">保存全局默认值</button>
+                </div>
+              </div>
+              <!-- 右：模型个性化覆盖（去嵌套：单表 + 区域筛选） -->
+              <div class="rcard">
+                <div class="rh">🎚️ 模型渲染覆盖 <span class="tag t-purple">42 个模型</span></div>
+                <div class="rb">
+                  <div class="chips" style="margin-bottom:12px">
+                    <span class="chip on">全部</span><span class="chip">Hero</span><span class="chip">Gallery</span><span class="chip">仅自定义</span>
+                  </div>
+                  <table class="tbl" style="font-size:12.5px">
+                    <thead><tr><th>模型</th><th>区域</th><th>渲染配置</th><th style="text-align:right">操作</th></tr></thead>
+                    <tbody>
+                      <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#7c5cff,#22d3ee)">🦋</div><div><div class="nm">生态蝴蝶</div><div class="sb">Hero</div></div></div></td><td><span class="tag t-purple">Hero</span></td><td><span class="tag t-blue">已自定义</span></td><td><div class="op"><button class="mini">编辑渲染</button><button class="mini danger">恢复默认</button></div></td></tr>
+                      <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#34d399,#22d3ee)">🏛️</div><div><div class="nm">建筑展厅</div><div class="sb">Hero</div></div></div></td><td><span class="tag t-purple">Hero</span></td><td><span class="tag t-gray">继承全局</span></td><td><div class="op"><button class="mini">编辑渲染</button></div></td></tr>
+                      <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#60a5fa,#22d3ee)">🐋</div><div><div class="nm">蓝鲸之舟</div><div class="sb">Gallery</div></div></div></td><td><span class="tag t-blue">Gallery</span></td><td><span class="tag t-blue">已自定义</span></td><td><div class="op"><button class="mini">编辑渲染</button><button class="mini danger">恢复默认</button></div></td></tr>
+                      <tr><td><div class="mi"><div class="thumb" style="background:linear-gradient(135deg,#fb923c,#fb7185)">🚗</div><div><div class="nm">未来座驾</div><div class="sb">Gallery</div></div></div></td><td><span class="tag t-blue">Gallery</span></td><td><span class="tag t-gray">继承全局</span></td><td><div class="op"><button class="mini">编辑渲染</button></div></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="note">
+            <b>本次重设计要点（针对「首页模型渲染控制」的混乱）：</b><br>
+            ① <b>3 个平级 Tab → 左侧分区导航</b>：把内容区（Hero / Gallery）和「渲染设置（全局）」分层，语义清晰；<br>
+            ② <b>渲染控制去嵌套</b>：原「渲染控制」里又套 hero/gallery 两个子 Tab，是乱的根源。改为 <b>左「全局默认值」+ 右「单张模型覆盖表 + 区域筛选 chips」</b>，一眼看清哪些模型自定义、哪些继承；<br>
+            ③ <b>继承关系明示</b>：覆盖表用「继承全局 / 已自定义」标签直接表达「全局 ← 模型」层级；<br>
+            ④ <b>3D 模型加缩略图</b>（渐变占位，后续接真实缩略图 / `<model-viewer>`），hover 出「预览」；<br>
+            ⑤ <b>发布升级为确认卡</b>：点「发布到官网」弹出变更摘要 + 当前线上版本 v127，确认后才发布。<br>
+            所有真实字段（编辑 display_name/icon/color_hex/sort_order、添加、产品标签、渲染配置 Drawer、预览）全部保留，仅重构布局与视觉，<b>未碰任何一行 .tsx 逻辑</b>。
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- 发布确认卡 -->
+<div class="scrim" id="pubScrim">
+  <div class="pub">
+    <div class="ph"><div class="ic">🚀</div><div><div class="t">发布到官网</div><div class="s">将当前首页配置推送到线上 · 客户端即时刷新</div></div></div>
+    <div class="pb">
+      <div class="vr"><span>当前线上版本</span><b>v127</b></div>
+      <div class="vr"><span>本次变更</span><b style="color:var(--gold)">3 项待发布</b></div>
+      <div class="vr"><span>· 新增 / 调整 Hero</span><b>生态蝴蝶 置顶</b></div>
+      <div class="vr"><span>· 渲染覆盖改动</span><b>蓝鲸之舟 已自定义</b></div>
+      <div class="vr"><span>预计生效</span><b>即时（缓存版本号 +1）</b></div>
+    </div>
+    <div class="pf">
+      <button class="btn" onclick="closePub()">取消</button>
+      <button class="btn pri" onclick="closePub();alert('已发布（模拟）')">确认发布 → v128</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// 分区导航切换
+document.querySelectorAll('.rail .sec').forEach(s=>s.addEventListener('click',()=>{
+  document.querySelectorAll('.rail .sec').forEach(x=>x.classList.remove('on'));s.classList.add('on');
+  ['hero','gallery','render'].forEach(k=>document.getElementById('sec-'+k).classList.toggle('hidden',s.dataset.sec!==k));
+}));
+// 渲染覆盖区域筛选 chips
+document.querySelectorAll('.chips .chip').forEach(c=>c.addEventListener('click',()=>{
+  document.querySelectorAll('.chips .chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');
+}));
+// 主题
+document.getElementById('themeBtn').addEventListener('click',()=>{
+  const cur=document.documentElement.getAttribute('data-theme');
+  document.documentElement.setAttribute('data-theme',cur==='light'?'dark':'light');
+  document.getElementById('themeBtn').textContent=cur==='light'?'☀':'☾';
+});
+// 发布确认
+document.getElementById('pubBtn').addEventListener('click',()=>document.getElementById('pubScrim').classList.add('show'));
+function closePub(){document.getElementById('pubScrim').classList.remove('show');}
+document.getElementById('pubScrim').addEventListener('click',e=>{if(e.target.id==='pubScrim')closePub();});
+// 开关演示
+document.querySelectorAll('.switch').forEach(s=>s.addEventListener('click',()=>s.classList.toggle('on')));
+document.querySelectorAll('.sw2').forEach(s=>s.addEventListener('click',()=>s.classList.toggle('on')));
+</script>
+</body>
+</html>
