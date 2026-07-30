@@ -607,6 +607,10 @@ export function GalleryPage() {
   // ★ 已加载模型缓存：网格/弹框共享，重复打开弹框时直接揭海报，不再等待重新加载
   const loadedModelIdsRef = useRef<Set<string>>(new Set());
 
+  // ★ 弹框右侧模型切换轨道：ref 用于把当前激活项滚动到视口中央
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const railItemRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+
   // 加载布局配置
   useEffect(() => {
     const loadLayoutConfig = async () => {
@@ -697,6 +701,32 @@ export function GalleryPage() {
     safePage * pageSize,
     (safePage + 1) * pageSize
   ), [filteredModels, safePage, pageSize]);
+
+  // ★ 右侧轨道的 10 个相邻模型：以当前点开的模型为中心，上 4 + 当前 + 下 5
+  // 跨页可用，切换模型后自动重新居中
+  const railModels = useMemo(() => {
+    if (!detailModel) return pageItems;
+    const total = filteredModels.length;
+    if (total === 0) return pageItems;
+
+    const idx = filteredModels.findIndex(m => m.id === detailModel.id);
+    if (idx < 0) return pageItems;
+
+    const WINDOW = 10;
+    const BEFORE = 4;   // 当前之上 4 个
+    const AFTER = 5;    // 当前之下 5 个
+    const result: GalleryModelItem[] = [];
+    for (let i = -BEFORE; i <= AFTER; i++) {
+      // 用模运算实现环形（总数 < 10 时仍能填满 10 个槽位，会出现重复）
+      const targetIdx = ((idx + i) % total + total) % total;
+      result.push(filteredModels[targetIdx]);
+    }
+    // 少于 10 个时（filteredModels 不足），用首位填充保持视觉稳定
+    while (result.length < WINDOW && result.length > 0) {
+      result.push(result[result.length - 1]);
+    }
+    return result.slice(0, WINDOW);
+  }, [filteredModels, detailModel?.id, pageItems]);
 
   // 页码范围（带省略号折叠）
   const pageNumbers = useMemo(() => {
@@ -814,7 +844,9 @@ export function GalleryPage() {
     }
   }, [detailModel?.id, captureSharedViewerScreenshot]);
 
-  // ★ 管理共享 viewer 集合：当前页非流式模型 + 弹框模型
+  // ★ 管理共享 viewer 集合：
+  //  - 当前页非流式模型：网格插槽里常驻实例，切换时直接 portal 到弹框
+  //  - 弹框打开时：当前模型 + 轨道相邻 10 个模型都加入预加载池（跨页可用）
   useEffect(() => {
     const next = new Set<string>();
     pageItems.forEach(m => {
@@ -822,27 +854,33 @@ export function GalleryPage() {
         next.add(m.id);
       }
     });
+    // ★ 弹框打开时，把轨道相邻的 10 个非流式模型也预加载
     if (detailModel?.id) {
       next.add(detailModel.id);
+      railModels.forEach(m => {
+        if (!(m.format === 'streaming' || !!m.stream_url || m.has_streaming === true)) {
+          next.add(m.id);
+        }
+      });
     }
     setSharedViewerIds(prev => {
       const equal = prev.size === next.size && Array.from(prev).every(id => next.has(id));
       return equal ? prev : next;
     });
-  }, [pageItems, detailModel?.id]);
+  }, [pageItems, railModels, detailModel?.id]);
 
-  // 查看详情
-  const openDetail = useCallback((model: GalleryModelItem) => {
+  // ★ 应用弹框目标模型（统一入口：打开弹框 + 弹框内切换都走这里）
+  //  - openDetail 时 isOpen=true：完整流程 + 把 shared viewer 移动到弹框
+  //  - switchModalModel 时 isOpen=false：不重置 target（已经在 modal），只切内容
+  const applyModalModel = useCallback((model: GalleryModelItem, options: { isOpen: boolean } = { isOpen: true }) => {
     setDetailModel(model);
     setDetailError(null);
     setDetailProgress(0);
+    setIsModalReady(false);
     sharedViewerModelIdRef.current = model.id;
 
-    // 判断模型是否已在网格里加载完成
+    // 判断模型是否已在网格里加载完成（缓存里有截图 → 直接 zero-wait）
     const isLoaded = sharedViewerLoadedRef.current.has(model.id) || loadedModelIdsRef.current.has(model.id);
-
-    // ★ 先准备海报：已加载模型优先用网格 viewer 的实时截图（零等待高清画面）；
-    // 未加载或截图失败再 fallback 到缩略图，避免弹框打开瞬间黑屏。
     let instantPoster: string | null = null;
     if (isLoaded) {
       instantPoster = modelScreenshotRef.current.get(model.id) || captureSharedViewerScreenshot(model.id) || null;
@@ -852,20 +890,83 @@ export function GalleryPage() {
     }
     setInstantPosterUrl(instantPoster);
 
-    // ★ 把共享 viewer 移动到弹框
-    setSharedViewerTarget('modal');
-
-    // 已加载模型：等 modal scale-in 动画（250ms）完成后，触发一次相机 fit + 揭开海报。
-    // 之前两次 fit + 多重 setTimeout 会在动画期间产生"先小后大"的闪烁，改为单次即可。
-    setIsModalReady(false);
-    if (isLoaded) {
-      setTimeout(() => {
-        try { restoreOrResetCamera(model.id); } catch {}
-        // 再给 60ms 让渲染循环画出一帧清晰画面再揭海报，避免揭开瞬间空帧
-        setTimeout(() => setIsModalReady(true), 60);
-      }, 280);
+    if (options.isOpen) {
+      // ★ 把共享 viewer 移动到弹框
+      setSharedViewerTarget('modal');
+      setIsModalReady(false);
+      // 已加载模型：等 modal scale-in 动画（250ms）完成后，触发一次相机 fit + 揭开海报
+      if (isLoaded) {
+        setTimeout(() => {
+          try { restoreOrResetCamera(model.id); } catch {}
+          // 再给 60ms 让渲染循环画出一帧清晰画面再揭海报，避免揭开瞬间空帧
+          setTimeout(() => setIsModalReady(true), 60);
+        }, 280);
+      }
     }
-  }, [captureSharedViewerScreenshot]);
+  }, [captureSharedViewerScreenshot, restoreOrResetCamera]);
+
+  // 查看详情（打开弹框）
+  const openDetail = useCallback((model: GalleryModelItem) => {
+    applyModalModel(model, { isOpen: true });
+  }, [applyModalModel]);
+
+  // ★ 丝滑切换：在弹框打开状态下，从右侧轨道切换到另一个模型
+  // 不关闭弹框、不重置 camera context，shared viewer 基础设施自动迁移 viewer 到弹框
+  const switchModalModel = useCallback((model: GalleryModelItem) => {
+    if (!detailModel || model.id === detailModel.id) return;
+    applyModalModel(model, { isOpen: false });
+    // ★ 已加载的非流式模型 → 弹框实例已在内存里；老实例回到网格仍可继续使用
+    // ★ 250ms 后做一次相机 fit（modal 切模型时不强制 reset，让用户保留当前视角风格）
+    const isLoaded = sharedViewerLoadedRef.current.has(model.id) || loadedModelIdsRef.current.has(model.id);
+    if (isLoaded) {
+      const isStreaming = !!(model.has_streaming || model.stream_url);
+      if (!isStreaming) {
+        setTimeout(() => {
+          try { restoreOrResetCamera(model.id); } catch {}
+        }, 280);
+      }
+    }
+  }, [detailModel, applyModalModel, restoreOrResetCamera]);
+
+  // ★ 向上/向下切换相邻模型（右侧轨道上下箭头 + 键盘 ↑↓）
+  // 基于全量 filteredModels 循环，跨页可切换
+  const switchToPrevModel = useCallback(() => {
+    if (!detailModel || filteredModels.length <= 1) return;
+    const idx = filteredModels.findIndex(m => m.id === detailModel.id);
+    if (idx < 0) return;
+    const prevIdx = (idx - 1 + filteredModels.length) % filteredModels.length;
+    if (prevIdx !== idx) switchModalModel(filteredModels[prevIdx]);
+  }, [detailModel, filteredModels, switchModalModel]);
+
+  const switchToNextModel = useCallback(() => {
+    if (!detailModel || filteredModels.length <= 1) return;
+    const idx = filteredModels.findIndex(m => m.id === detailModel.id);
+    if (idx < 0) return;
+    const nextIdx = (idx + 1) % filteredModels.length;
+    if (nextIdx !== idx) switchModalModel(filteredModels[nextIdx]);
+  }, [detailModel, filteredModels, switchModalModel]);
+
+  // ★ 键盘上下箭头切换（弹框打开时生效）
+  useEffect(() => {
+    if (!detailModel) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowUp') { e.preventDefault(); switchToPrevModel(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); switchToNextModel(); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [detailModel, switchToPrevModel, switchToNextModel]);
+
+  // ★ 切换时把激活的轨道项滚动到视口中央（用 smooth 滚动，体验更丝滑）
+  useEffect(() => {
+    if (!detailModel) return;
+    const el = railItemRefs.current.get(detailModel.id);
+    if (el && railRef.current) {
+      try {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      } catch { /* 旧浏览器忽略 */ }
+    }
+  }, [detailModel?.id]);
 
   const closeDetail = useCallback(() => {
     setDetailModel(null);
@@ -1096,10 +1197,52 @@ export function GalleryPage() {
               </span>
             </div>
 
+            {/* ★ 右侧模型切换轨道：点击任意缩略图即可丝滑切换当前展示模型 */}
+            {railModels.length > 1 && (
+              <div className="gallery-modal-rail" ref={railRef}>
+                <button
+                  className="gallery-modal-rail-arrow-up"
+                  onClick={(e) => { e.stopPropagation(); switchToPrevModel(); }}
+                  title={isZh ? '上一个 (↑)' : 'Previous (↑)'}
+                >⌃</button>
+                <div className="gallery-modal-rail-list">
+                  {railModels.map(m => (
+                    <button
+                      key={m.id}
+                      ref={(el) => {
+                        if (el) railItemRefs.current.set(m.id, el);
+                        else railItemRefs.current.delete(m.id);
+                      }}
+                      className={`gallery-modal-rail-item ${detailModel.id === m.id ? 'active' : ''}`}
+                      onClick={(e) => { e.stopPropagation(); switchModalModel(m); }}
+                      title={m.name}
+                      aria-label={m.name}
+                    >
+                      {m.thumbnail_url ? (
+                        <img src={m.thumbnail_url} alt={m.name} loading="lazy" />
+                      ) : (
+                        <div className="gallery-modal-rail-item-fallback">
+                          <span>{CATEGORY_ICONS[m.category] || '📦'}</span>
+                        </div>
+                      )}
+                      <div className="gallery-modal-rail-item-name">{m.name}</div>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  className="gallery-modal-rail-arrow-down"
+                  onClick={(e) => { e.stopPropagation(); switchToNextModel(); }}
+                  title={isZh ? '下一个 (↓)' : 'Next (↓)'}
+                >⌄</button>
+              </div>
+            )}
+
             <div ref={registerModalSlot} className="gallery-modal-viewer">
               {detailIsStreaming ? (
                 <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+                  {/* ★ key={detailModel.id}：切换模型时强制重新挂载流式卡片，避免内部 phase/progress 残留 */}
                   <GalleryStreamCard
+                    key={`stream-${detailModel.id}`}
                     model={detailModel}
                     autoPlay
                     readOnly={true}

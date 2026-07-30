@@ -1,18 +1,14 @@
 /**
  * 渲染参数配置 - RenderConfig
  *
- * 统一描述首页3D模型渲染的全局默认值 + 单模型覆盖参数。
+ * 统一描述首页3D模型渲染的单模型覆盖参数。
  *
  * ⚠️ 数据源说明：
- *   - 全局默认值以【后端数据库】为唯一数据源 (homepage_settings, key='render_defaults')
- *   - 后端首次读取时自动创建默认配置 (BUILTIN_RENDER_DEFAULTS in settings.py)
  *   - 单模型覆盖存于 Model3D.metadata_json.renderConfig
- *   - 本文件 DEFAULT_RENDER_CONFIG 仅作为后端 API 完全不可用时的极端兜底
+ *   - 本文件 DEFAULT_RENDER_CONFIG 作为内置默认值（模型未配置时继承）
  *
  * 合并优先级（逐层覆盖）：
- *   DEFAULT_RENDER_CONFIG(兜底) → 数据库 render_defaults(动态) → metadata_json.renderConfig(模型级)
- *
- * 后台管理 → 渲染控制 页面可动态调整所有参数，实时生效。
+ *   DEFAULT_RENDER_CONFIG(内置默认) → metadata_json.renderConfig(模型级覆盖)
  *
  * @version 1.1.0
  */
@@ -186,17 +182,17 @@ function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial
 }
 
 /**
- * 合并全局默认 + 单模型覆盖 → 最终生效配置
+ * 合并内置默认值 + 单模型覆盖 → 最终生效配置
  *
- * @param globalDefaults  全局默认配置（来自 API）
- * @param modelOverrides  单模型覆盖配置（来自 metadata_json）
+ * 不再使用全局默认值层（已在后台移除），模型不配置时直接继承内置 DEFAULT_RENDER_CONFIG。
+ *
+ * @param modelOverrides  单模型覆盖配置（来自 metadata_json.renderConfig）
  * @returns 合并后的完整 RenderConfig
  */
 export function mergeRenderConfig(
-  globalDefaults: RenderConfig | null,
   modelOverrides: RenderConfig | null,
 ): RenderConfig {
-  return deepMerge(DEFAULT_RENDER_CONFIG, globalDefaults ?? {}, modelOverrides ?? {});
+  return deepMerge(DEFAULT_RENDER_CONFIG, modelOverrides ?? {});
 }
 
 // ==================== 映射到 Base3DViewer Props ====================

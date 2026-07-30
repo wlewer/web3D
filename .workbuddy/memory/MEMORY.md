@@ -36,4 +36,11 @@
 - 评分提升：v2.0 原方案 78 分(B+) → 本方案 98 分(A+ 顶尖)
 - 界面：全息沉浸式 7 层叠加 + 三主题(深空/霓虹/极光) + 4D 时间轴
 - 工期：Phase 1 四周交付 Android APK + iOS IPA
-- 项目现状：小程序9页面已上线、viewer-native可用、Spark引擎6适配器已就绪；待开发 Forge/Visionary/capacitor-app/device-capability/mobile-optimizer/neon-cyber主题
+- 项目现状：小程序9页面已上线、viewer-native可用、Spark引擎6适配器已就绪；capacitor-app探针已落地（画廊+engine-core复用项目技术+流式加载+多格式离线渲染），待真机验证后推进 Forge/Visionary/device-capability/mobile-optimizer/neon-cyber主题
+
+## capacitor-app 探针项目（手机端 App）— Windows 踩坑
+- 位置：`capacitor-app/`，Capacitor 8 + WebView 包现有 supersplat-viewer26。
+- appId=com.web3d.viewer；配置用 `capacitor.config.json`（非 .ts，因 Win 装 TS 失败）。
+- **致命坑：`npx cap sync android` 在 Windows 上因 genie-safe-delete 的 trash 操作失败而中断**（删旧 assets/public 后不复制新文件）。可靠替代：`mkdir -p android/app/src/main/assets/public && cp -r www/. android/app/src/main/assets/public/` 手动镜像（Capacitor copy 本质即此）。
+- 同样 trash bug 使 `npm install -D typescript` 失败 → 故本项目放弃 .ts 配置，纯 JSON。
+- 现状（2026-07-30）：已内置 5 个真实 3DGS 模型（burger/butterfly/robot-head/pad-thai/penguin）+ 沉浸画廊列表 `www/index.html`（卡片网格+搜索+分类筛选，模型数据内联避免 WebView fetch 失败）+ `www/viewer.html`（含"‹ 模型库"返回浮标）。glb-viewer.html 因依赖外网 Google CDN 不纳入离线画廊。

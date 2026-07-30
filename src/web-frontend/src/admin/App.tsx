@@ -13,7 +13,7 @@ import { ModelList, ModelDetail } from './modules/model';
 import { ExperimentalGeneration, ThreepipeEditorPage, SuperSplatPage } from './modules/experimental';
 import { ProfessionalGenerationPage } from './modules/professional';
 import { OfficialTemplateManagement, NavMenuManagement, TemplateListManagement } from './modules/template';
-import { SettingsPage, SupersplatDownloadPage, ModelConvertPage, StreamingTestPage, SchemaDictPage, EndpointSettingsPage } from './modules/settings';
+import { SettingsPage, SupersplatDownloadPage, ModelConvertPage, StreamingTestPage, SchemaDictPage } from './modules/settings';
 import { GalleryLayoutPanel } from './modules/settings/GalleryLayoutPanel';
 
 // 路由映射
@@ -36,7 +36,6 @@ const routeComponents: Record<string, React.FC> = {
   '/settings/model-convert': ModelConvertPage,
   '/settings/streaming-test': StreamingTestPage,
   '/settings/schema-dict': SchemaDictPage,
-  '/settings/endpoints': EndpointSettingsPage,
 };
 
 export const AdminApp: React.FC = () => {

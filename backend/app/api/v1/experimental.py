@@ -678,7 +678,8 @@ async def _handle_cloud_generation(
                 output_path=str(output_path),
                 progress_callback=update_progress,
                 multi_view_images=multi_view_base64 if multi_view_base64 else None,
-                enable_pbr=enable_pbr
+                enable_pbr=enable_pbr,
+                face_count=model_versions.get_face_count(version),
             )
 
             if result['success']:

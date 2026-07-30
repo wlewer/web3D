@@ -19,14 +19,13 @@
     MESSAGE_CLOUD: 云端模式处理消息模板 (可选，支持 {display} {estimated_time} 占位符)
     SECRET_ID: 腾讯云SecretId覆盖 (可选，不设置则用全局 HUNYUAN3D_SECRET_ID)
     SECRET_KEY: 腾讯云SecretKey覆盖 (可选，不设置则用全局 HUNYUAN3D_SECRET_KEY)
+    FACE_COUNT: 3D模型面数 (3000-1500000，pro 默认 1500000 最大；0=使用SDK默认)
 """
 
 import os
 import logging
 from dataclasses import dataclass, field
 from typing import Dict, Optional
-
-from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +44,7 @@ class ModelVersionConfig:
     message_cloud: str = ""       # 云端模式处理消息模板 (空=使用默认)
     secret_id: Optional[str] = None  # 腾讯云SecretId覆盖 (None=用全局)
     secret_key: Optional[str] = None  # 腾讯云SecretKey覆盖 (None=用全局)
+    face_count: int = 0           # 3D模型面数 (0=使用SDK默认；pro推荐1500000)
 
 
 # 所有已知版本的默认配置（供 .env 中没有显式配置时兜底）
@@ -64,6 +64,7 @@ _DEFAULT_VERSIONS: Dict[str, dict] = {
         'cost': 20,
         'prefix': 'hy3d-pro',
         'message_cloud': '云端GPU处理中（{display}，预计1-3分钟）...',
+        'face_count': 1500000,  # Pro 3.1 默认最大面数（最高清晰度）
     },
     'HY-3D-Express': {
         'api_version': 'express',
@@ -112,15 +113,31 @@ class ModelVersionsConfig:
         self._cache: Dict[str, ModelVersionConfig] = {}
         self._db_secrets_cache: Dict[str, str] = {}  # 数据库密钥覆盖缓存
 
+    def _global_cfg(self, key: str, default=None):
+        """读取全局配置：优先后台 DB 配置，其次环境变量，最后默认值。
+
+        后台「API 密钥配置」中保存的 HUNYUAN3D_ENDPOINT / HUNYUAN3D_MODE /
+        HUNYUAN3D_API_VERSION 等值会经 load_db_secrets() 载入 _db_secrets_cache，
+        使后台配置真正覆盖 .env 的全局值，实现「后台改 → 立即生效」。
+        """
+        if self._db_secrets_cache.get(key):
+            return self._db_secrets_cache[key]
+        return os.getenv(key, default)
+
     def _build_config(self, name: str) -> ModelVersionConfig:
         """构建单个版本配置（从环境变量读取，默认值兜底）"""
         defaults = _DEFAULT_VERSIONS.get(name, {})
         prefix_key = f'VERSION_{name}_'
 
-        api_version = os.getenv(f'{prefix_key}API_VERSION',
-                                defaults.get('api_version', 'rapid'))
-        endpoint = os.getenv(f'{prefix_key}ENDPOINT',
-                             defaults.get('endpoint', 'domestic'))
+        # 版本级环境变量优先；未显式设置时回退到后台全局配置（使后台 API 密钥配置生效）
+        env_api_version = os.getenv(f'{prefix_key}API_VERSION')
+        api_version = env_api_version if env_api_version else (
+            self._global_cfg('HUNYUAN3D_API_VERSION') or defaults.get('api_version', 'rapid')
+        )
+        env_endpoint = os.getenv(f'{prefix_key}ENDPOINT')
+        endpoint = env_endpoint if env_endpoint else (
+            self._global_cfg('HUNYUAN3D_ENDPOINT') or defaults.get('endpoint', 'domestic')
+        )
         display = os.getenv(f'{prefix_key}DISPLAY',
                             defaults.get('display', name))
         cost_str = os.getenv(f'{prefix_key}COST',
@@ -140,6 +157,16 @@ class ModelVersionsConfig:
         except (ValueError, TypeError):
             cost = defaults.get('cost', 10)
 
+        try:
+            face_count = int(os.getenv(f'{prefix_key}FACE_COUNT',
+                                       str(defaults.get('face_count', 0))))
+        except (ValueError, TypeError):
+            face_count = defaults.get('face_count', 0)
+        # SDK 合法范围 3000-1500000；超范围/非正数一律兜底为 0（使用SDK默认）
+        if face_count < 0:
+            face_count = 0
+        face_count = max(0, min(face_count, 1500000))
+
         # 自动生成目录前缀（如果.env中未设置）
         if not env_prefix:
             env_prefix = defaults.get('prefix', f'model-{name.replace(".", "-")}')
@@ -156,6 +183,7 @@ class ModelVersionsConfig:
             message_cloud=message_cloud,
             secret_id=secret_id,
             secret_key=secret_key,
+            face_count=face_count,
         )
 
     def get(self, name: str) -> Optional[ModelVersionConfig]:
@@ -192,6 +220,21 @@ class ModelVersionsConfig:
         """获取所有版本配置"""
         return {name: self.get(name) for name in self.get_version_list() if self.get(name)}
 
+    def get_face_count(self, name: str) -> int:
+        """获取指定版本生成时使用的 3D 面数。
+
+        返回 0 时表示「不设置 req.FaceCount，让腾讯 SDK 用默认值（50 万）」。
+        Pro 3.1 默认 1,500,000（最高清晰度）；可通过 .env 中
+        ``VERSION_{name}_FACE_COUNT`` 覆盖。
+
+        Args:
+            name: 版本标识，如 hy-3d-3.1、pro
+        """
+        vc = self.get(name)
+        if vc is None:
+            return 0
+        return vc.face_count or 0
+
     def get_mode(self, name: str) -> str:
         """获取指定版本的有效模式
 
@@ -208,8 +251,8 @@ class ModelVersionsConfig:
         if vc and vc.mode:
             return vc.mode.lower()
 
-        # 2. 使用全局配置（优先 settings，兜底 os.getenv）
-        global_mode = getattr(settings, 'HUNYUAN3D_MODE', None) or os.getenv('HUNYUAN3D_MODE', 'mock')
+        # 2. 后台全局配置（DB）优先，其次环境变量（使后台配置覆盖 .env）
+        global_mode = self._global_cfg('HUNYUAN3D_MODE', 'mock')
         return global_mode.lower()
 
     def invalidate_cache(self):

@@ -99,6 +99,7 @@ const formatMap: Record<string, string> = {
   splat: 'Splat (3DGS)',
   spz: '3DGS',
   stl: 'STL',
+  sog: 'SOG (流式)',
 };
 
 /** 格式颜色 */
@@ -111,6 +112,7 @@ const formatColors: Record<string, string> = {
   splat: '#eb2f96',
   spz: '#13c2c2',
   stl: '#ff4d4f',
+  sog: '#2db7f5',
 };
 
 // ==================== 工具函数 ====================
@@ -696,7 +698,7 @@ export const ModelList: React.FC = () => {
     },
     fileList: uploadFileList,
     multiple: true,
-    accept: '.glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat',
+    accept: '.glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat,.sog',
   };
 
   // ==================== 表格列定义 ====================
@@ -1723,7 +1725,7 @@ export const ModelList: React.FC = () => {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat"
+        accept=".glb,.gltf,.ply,.spz,.obj,.fbx,.stl,.splat,.sog"
         style={{ display: 'none' }}
         onChange={handleFileChange}
       />

@@ -78726,13 +78726,21 @@ const initAnnotationNav = (dom, events, state, annotations) => {
 // update the poster image to start blurry and then resolve to sharp during loading
 const initPoster = (events) => {
     const poster = document.getElementById('poster');
-    events.on('loaded:changed', () => {
-        if (poster)
+    // ★ 修复：原监听 'loaded:changed' 但该事件从未 fire，导致 canvas blur 永远不清
+    //   改为监听 'firstFrame'（首帧渲染完成后真实触发），彻底清除模糊
+    const clearPoster = () => {
+        if (poster) {
             poster.style.display = 'none';
+            poster.style.visibility = 'hidden';
+            poster.style.filter = 'none';
+        }
         document.documentElement.style.setProperty('--canvas-opacity', '1');
-        // ★ 清除 canvas 模糊 - 模型渲染完成
         document.documentElement.style.setProperty('--canvas-blur', '0px');
-    });
+    };
+    events.on('firstFrame', clearPoster);
+    events.on('loaded:changed', clearPoster);
+    // ★ 兜底：5 秒后无论 firstFrame 是否触发都强制清除（防止极端情况下画面永久模糊）
+    setTimeout(clearPoster, 5000);
     const blur = (progress) => {
         if (poster)
             poster.style.filter = `blur(${Math.floor((100 - progress) * 0.4)}px)`;

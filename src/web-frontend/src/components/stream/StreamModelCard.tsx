@@ -2,6 +2,7 @@
 // 画廊/首页/弹框通用：poster → iframe 渐进加载 → 镜头恢复 → 揭海报
 import { useState, useEffect, useMemo, useRef, useCallback, createContext, useContext } from 'react';
 import './StreamModelCard.css';
+import type { RenderConfig } from '../../types/render-config';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -83,6 +84,8 @@ export interface StreamModelCardProps {
   onReady?: () => void;
   onError?: (error?: string) => void;
   className?: string;
+  /** 单模型渲染覆盖配置（来自 metadata_json.renderConfig）；仅显式设置的字段会生效 */
+  renderConfig?: RenderConfig;
 }
 
 // 构造 iframe 加载地址：统一通过查询参数把流式 url / 缩略图 / 相机参数传给 viewer
@@ -92,7 +95,8 @@ export function buildViewerSrc(
   cameraParams?: string,
   isModal?: boolean,
   autoRotate?: boolean,
-  autoRotateSpeed?: number
+  autoRotateSpeed?: number,
+  renderConfig?: RenderConfig
 ): string {
   const url = new URL(VIEWER_BASE, window.location.origin);
   // 注意：不要手动 encodeURIComponent，URL 对象会自动处理
@@ -102,6 +106,19 @@ export function buildViewerSrc(
   }
   if (cameraParams) {
     url.searchParams.set('camera', cameraParams);
+  }
+  // ★ 叠加"编辑渲染"配置（单模型覆盖）：仅当管理员显式设置时才覆盖，避免影响 Showcase 已保存镜头
+  if (renderConfig?.camera?.fov != null) {
+    let camObj: Record<string, any> = {};
+    if (cameraParams) {
+      try { camObj = JSON.parse(cameraParams); } catch { camObj = {}; }
+    }
+    camObj = { ...camObj, f: renderConfig.camera.fov };
+    url.searchParams.set('camera', JSON.stringify(camObj));
+  }
+  // ★ 模型变换（旋转/位置/缩放）：修正数据源坐标系导致的倒立/侧躺/偏移
+  if (renderConfig?.modelTransform) {
+    url.searchParams.set('modelTransform', JSON.stringify(renderConfig.modelTransform));
   }
   if (isModal) {
     url.searchParams.set('modal', '1');
@@ -357,7 +374,7 @@ export function StreamModelCard({
         <iframe
           ref={iframeRef}
           className="stream-model-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed)}
+          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig)}
           title={model.name}
           allow="autoplay; fullscreen"
           referrerPolicy="no-referrer"

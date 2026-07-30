@@ -8,8 +8,8 @@
  * 4. 高质量真实3D生成效果
  */
 
-import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Button, Alert, Spin, Drawer, Tag, Popover, message, Modal } from 'antd';
+import React, { useState, useRef, useEffect, Suspense } from 'react';
+import { Upload, Button, Alert, Spin, Progress, Drawer, Tag, Popover, message, Modal } from 'antd';
 import { getApiBase } from '../../../../utils/apiConfig';
 import {
   CloudUploadOutlined,
@@ -23,7 +23,7 @@ import {
   CloseOutlined,
 } from '@ant-design/icons';
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls, useGLTF } from '@react-three/drei';
+import { OrbitControls, useGLTF, useProgress } from '@react-three/drei';
 import * as THREE from 'three';
 
 // 官方示例图片列表
@@ -132,121 +132,195 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   },
 ];
 
-// 3D模型预览组件
+// 3D模型预览组件（修复 race condition：生成成功但文件未立即可下载）
 const ModelPreview: React.FC<{ url: string }> = ({ url }) => {
-  const [isModelLoaded, setIsModelLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // 阶段：checking（URL 预检，解决 404 race）/ loading（GLB 下载解析）/ error（失败）
+  const [phase, setPhase] = useState<'checking' | 'loading' | 'error'>('checking');
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [checkProgress, setCheckProgress] = useState(0);
+  const MAX_AUTO_RETRIES = 10;
+  const CHECK_INTERVAL_MS = 1200;
 
-  const GLBModel: React.FC<{ url: string }> = ({ url }) => {
-    try {
-      const gltf = useGLTF(url);
-      
-      useEffect(() => {
-        if (gltf && gltf.scene) {
-          setIsModelLoaded(true);
-          setLoadError(null);
-          console.log('[ModelPreview] Model loaded successfully:', url);
+  // 阶段1：URL 预检（HEAD 请求探测文件是否就绪）
+  // 后端 GLB 文件写完到静态服务可访问之间有秒级延迟，
+  // 没有这层预检就会立刻触发 useGLTF 404 → 显示「加载失败」。
+  useEffect(() => {
+    let cancelled = false;
+    let attempt = 0;
+
+    const checkUrl = async () => {
+      while (attempt < MAX_AUTO_RETRIES && !cancelled) {
+        try {
+          const resp = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+          if (resp.ok) {
+            if (!cancelled) setPhase('loading');
+            return;
+          }
+        } catch (_) {
+          // 网络错误继续重试
         }
-      }, [gltf]);
-
-      if (!gltf || !gltf.scene) {
-        return null;
+        attempt++;
+        if (!cancelled) {
+          setCheckProgress(Math.round((attempt / MAX_AUTO_RETRIES) * 100));
+        }
+        await new Promise((r) => setTimeout(r, CHECK_INTERVAL_MS));
       }
+      if (!cancelled) {
+        setPhase('error');
+        setErrorMsg('模型文件准备超时（生成已完成但下载链接未就绪）');
+      }
+    };
+    checkUrl();
+    return () => {
+      cancelled = true;
+    };
+  }, [url, retryNonce]);
 
-      // 计算模型的包围盒和中心点
-      const box = new THREE.Box3().setFromObject(gltf.scene);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const scale = maxDim > 0 ? 2 / maxDim : 1;
-
-      // 克隆场景并调整位置和缩放
-      const clonedScene = gltf.scene.clone();
-      clonedScene.position.sub(center);
-      clonedScene.scale.setScalar(scale);
-
-      return <primitive object={clonedScene} />;
-    } catch (error) {
-      console.error('[ModelPreview] Failed to load model:', error);
-      setLoadError('模型加载失败');
-      return null;
-    }
+  const handleRetry = () => {
+    setPhase('checking');
+    setErrorMsg('');
+    setCheckProgress(0);
+    setRetryNonce((n) => n + 1);
   };
 
-  return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      {/* 加载中提示 */}
-      {!isModelLoaded && !loadError && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: 'rgba(255, 255, 255, 0.9)',
-          zIndex: 10,
-          borderRadius: 8
-        }}>
-          <Spin size="large" />
-          <div style={{ marginTop: 16, color: '#666', fontSize: 14 }}>
-            正在加载3D模型...
-          </div>
-        </div>
-      )}
-      
-      {/* 加载错误提示 */}
-      {loadError && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
+  // 阶段1：URL 预检中
+  if (phase === 'checking') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           background: 'rgba(255, 255, 255, 0.95)',
-          zIndex: 10,
-          borderRadius: 8
-        }}>
-          <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
-          <div style={{ color: '#ff4d4f', fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
-            {loadError}
-          </div>
-          <div style={{ color: '#999', fontSize: 13 }}>
-            请检查网络连接或稍后重试
-          </div>
+          borderRadius: 8,
+          padding: 24,
+        }}
+      >
+        <Spin size="large" />
+        <div style={{ marginTop: 16, color: '#333', fontSize: 14, fontWeight: 500 }}>
+          正在从腾讯混元云下载模型到本地服务器...
         </div>
-      )}
-      
-      {/* 3D画布 */}
-      <Canvas 
-        camera={{ position: [0, 0, 3], fov: 50 }} 
+        <div style={{ marginTop: 6, color: '#999', fontSize: 12, textAlign: 'center' }}>
+          高清晰度模型（150 万面）首次加载 15-30MB，预计 5-15 秒
+        </div>
+        <div style={{ marginTop: 20, width: 260 }}>
+          <Progress percent={checkProgress} size="small" status="active" />
+        </div>
+      </div>
+    );
+  }
+
+  // 阶段3：失败
+  if (phase === 'error') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'rgba(255, 255, 255, 0.95)',
+          borderRadius: 8,
+          padding: 24,
+        }}
+      >
+        <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
+        <div style={{ color: '#ff4d4f', fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
+          {errorMsg}
+        </div>
+        <div style={{ color: '#999', fontSize: 13, marginBottom: 16, textAlign: 'center' }}>
+          云端文件已生成，但后端到浏览器的链路暂未就绪。可重试或稍等几秒。
+        </div>
+        <Button type="primary" onClick={handleRetry}>
+          重试
+        </Button>
+      </div>
+    );
+  }
+
+  // 阶段2：URL 已就绪，进入 GLB 下载与渲染
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <Canvas
+        camera={{ position: [0, 0, 3], fov: 50 }}
         style={{ width: '100%', height: '100%' }}
         gl={{ antialias: true, preserveDrawingBuffer: false }}
         onError={(error) => {
           console.error('[Canvas] WebGL error:', error);
-          setLoadError('WebGL渲染失败');
+          setPhase('error');
+          setErrorMsg('WebGL 渲染失败');
         }}
       >
         <ambientLight intensity={0.6} />
         <directionalLight position={[10, 10, 5]} intensity={1} />
         <directionalLight position={[-10, -10, -5]} intensity={0.3} />
         <pointLight position={[0, 5, 0]} intensity={0.5} />
-        <OrbitControls 
-          autoRotate 
-          enableDamping 
+        <OrbitControls
+          autoRotate
+          enableDamping
           dampingFactor={0.05}
           minDistance={0.5}
           maxDistance={10}
         />
-        <GLBModel url={url} />
+        <Suspense fallback={null}>
+          <GLBModel url={url} />
+        </Suspense>
       </Canvas>
+      {/* drei 内置进度显示 GLB 下载百分比 */}
+      <GlbProgressOverlay />
+    </div>
+  );
+};
+
+// 子组件：useGLTF 是 React Hook，必须在顶层无条件调用，不能 try/catch
+const GLBModel: React.FC<{ url: string }> = ({ url }) => {
+  const gltf = useGLTF(url);
+  if (!gltf || !gltf.scene) return null;
+
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const scale = maxDim > 0 ? 2 / maxDim : 1;
+
+  const clonedScene = gltf.scene.clone();
+  clonedScene.position.sub(center);
+  clonedScene.scale.setScalar(scale);
+  return <primitive object={clonedScene} />;
+};
+
+// 显示 GLB 下载进度（drei useProgress）
+const GlbProgressOverlay: React.FC = () => {
+  const { progress, active } = useProgress();
+  if (!active) return null;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 12,
+        left: 12,
+        right: 12,
+        padding: '8px 14px',
+        background: 'rgba(0, 0, 0, 0.7)',
+        color: '#fff',
+        borderRadius: 6,
+        fontSize: 12,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        pointerEvents: 'none',
+      }}
+    >
+      <Spin size="small" />
+      <div style={{ flex: 1 }}>
+        正在下载 GLB 模型 · {progress.toFixed(0)}%
+      </div>
     </div>
   );
 };

@@ -25,8 +25,6 @@ import {
   Tabs,
   Checkbox,
   Drawer,
-  Empty,
-  Spin,
   type TableColumnsType,
 } from 'antd';
 import {
@@ -43,7 +41,7 @@ import {
 import { axiosInstance } from '@/admin/core/providers';
 import { RenderConfigEditor } from '../components/RenderConfigEditor';
 import { ModelPreviewModal } from '@/admin/modules/model/components/ModelPreviewModal';
-import type { RenderConfig } from '@/types/render-config';
+import { DEFAULT_RENDER_CONFIG, type RenderConfig } from '@/types/render-config';
 
 // ==================== 类型定义 ====================
 
@@ -162,10 +160,6 @@ export const OfficialTemplateManagement: React.FC = () => {
   const [selectedAddIds, setSelectedAddIds] = useState<string[]>([]);
   const [addLoading, setAddLoading] = useState(false);
 
-  // 渲染控制
-  const [globalRenderDefaults, setGlobalRenderDefaults] = useState<RenderConfig | null>(null);
-  const [renderDefaultsLoading, setRenderDefaultsLoading] = useState(false);
-  const [renderDefaultsSaving, setRenderDefaultsSaving] = useState(false);
   // 单模型编辑 Drawer（复用于 Hero/Gallery）
   const [renderDrawerVisible, setRenderDrawerVisible] = useState(false);
   const [renderDrawerModel, setRenderDrawerModel] = useState<any>(null);
@@ -173,9 +167,6 @@ export const OfficialTemplateManagement: React.FC = () => {
   const [renderDrawerSaving, setRenderDrawerSaving] = useState(false);
   // 单模型 Drawer 内嵌产品标签
   const [drawerProducts, setDrawerProducts] = useState<ProductTagItem[]>([]);
-
-  // 渲染控制内嵌页签
-  const [renderModelTab, setRenderModelTab] = useState('hero');
 
   // 产品标签编辑
   const [productTagModalVisible, setProductTagModalVisible] = useState(false);
@@ -231,28 +222,6 @@ export const OfficialTemplateManagement: React.FC = () => {
   useEffect(() => {
     setStats(prev => ({ ...prev, totalOnHomepage: prev.heroCount }));
   }, [stats.heroCount]);
-
-  // ===== 加载全局渲染默认值 =====
-  useEffect(() => {
-    setRenderDefaultsLoading(true);
-    axiosInstance.get('/settings/render-defaults')
-      .then(res => {
-        const data = res.data;
-        if (data && data.value) {
-          // 支持新旧两种存储格式：
-          // 旧: value = { camera:..., decorations:... }（裸 RenderConfig）
-          // 新: value = { renderConfig: {...}, products: [...] }
-          const savedValue = data.value;
-          if (savedValue.renderConfig) {
-            setGlobalRenderDefaults(savedValue.renderConfig as RenderConfig);
-          } else if (Object.keys(savedValue).length > 0) {
-            setGlobalRenderDefaults(savedValue as RenderConfig);
-          }
-        }
-      })
-      .catch(err => console.error('加载渲染全局默认值失败:', err))
-      .finally(() => setRenderDefaultsLoading(false));
-  }, []);
 
   // ===== 操作处理 =====
 
@@ -387,24 +356,6 @@ export const OfficialTemplateManagement: React.FC = () => {
 
   // ===== 渲染控制处理 =====
 
-  // 保存全局默认值
-  const handleSaveRenderDefaults = async (config: RenderConfig) => {
-    setRenderDefaultsSaving(true);
-    try {
-      await axiosInstance.put('/settings/render-defaults', {
-        value: {
-          renderConfig: config,
-        },
-      });
-      setGlobalRenderDefaults(config);
-      message.success('全局渲染默认值已保存');
-    } catch {
-      message.error('保存全局渲染默认值失败');
-    } finally {
-      setRenderDefaultsSaving(false);
-    }
-  };
-
   // 打开单模型渲染配置 Drawer
   const handleOpenRenderDrawer = (record: any) => {
     setRenderDrawerModel(record);
@@ -518,6 +469,20 @@ export const OfficialTemplateManagement: React.FC = () => {
     return rc !== undefined && rc !== null && Object.keys(rc).length > 0;
   }, []);
 
+  // 恢复为默认（清除该模型的 renderConfig，继承内置 DEFAULT_RENDER_CONFIG）
+  const handleResetRenderConfig = async (record: any) => {
+    try {
+      const getRes = await axiosInstance.get(`/models/${record.id}`);
+      const currentMeta = (getRes.data as any).metadata_json || {};
+      const mergedMeta = { ...currentMeta, renderConfig: null };
+      await axiosInstance.put(`/models/${record.id}`, { metadata_json: mergedMeta });
+      message.success('已恢复为默认');
+      triggerRefresh();
+    } catch {
+      message.error('操作失败');
+    }
+  };
+
   // 打开模型预览弹窗
   const handleView = (record: any) => {
     // ★ 关键修复：模板模型使用 snake_case 字段名，统一映射为 camelCase
@@ -600,11 +565,21 @@ export const OfficialTemplateManagement: React.FC = () => {
       },
     },
     {
+      title: '渲染',
+      key: 'render',
+      width: 100,
+      render: (_: any, record: HeroModel) => (
+        hasCustomRenderConfig(record)
+          ? <Tag color="blue">已自定义</Tag>
+          : <Tag>继承默认</Tag>
+      ),
+    },
+    {
       title: '操作',
       key: 'action',
-      width: 260,
+      width: 380,
       render: (_: any, record: HeroModel) => (
-        <Space size="small">
+        <Space size="small" wrap>
           <Tooltip title="编辑展示信息">
             <Button
               type="link"
@@ -625,6 +600,25 @@ export const OfficialTemplateManagement: React.FC = () => {
               标签
             </Button>
           </Tooltip>
+          {/* ★ 直接从 Hero 列表进入渲染配置（复用单模型渲染 Drawer） */}
+          <Tooltip title="编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）">
+            <Button
+              type="link"
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => handleOpenRenderDrawer(record)}
+            >
+              编辑渲染
+            </Button>
+          </Tooltip>
+          {hasCustomRenderConfig(record) && (
+            <Popconfirm
+              title="确定恢复为默认？"
+              onConfirm={() => handleResetRenderConfig(record)}
+            >
+              <Button type="link" size="small" danger>恢复默认</Button>
+            </Popconfirm>
+          )}
           <Tooltip title="一键置顶">
             <Button
               type="link"
@@ -679,6 +673,43 @@ export const OfficialTemplateManagement: React.FC = () => {
         />
       ),
     },
+    {
+      title: '渲染',
+      key: 'render',
+      width: 100,
+      render: (_: any, record: GalleryModelItem) => (
+        hasCustomRenderConfig(record)
+          ? <Tag color="blue">已自定义</Tag>
+          : <Tag>继承默认</Tag>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 220,
+      render: (_: any, record: GalleryModelItem) => (
+        <Space size="small" wrap>
+          <Tooltip title="编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）">
+            <Button
+              type="link"
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => handleOpenRenderDrawer(record)}
+            >
+              编辑渲染
+            </Button>
+          </Tooltip>
+          {hasCustomRenderConfig(record) && (
+            <Popconfirm
+              title="确定恢复为默认？"
+              onConfirm={() => handleResetRenderConfig(record)}
+            >
+              <Button type="link" size="small" danger>恢复默认</Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
+    },
   ];
 
   // 可选模型表格列
@@ -712,69 +743,6 @@ export const OfficialTemplateManagement: React.FC = () => {
               {formatMap[record.format] || record.format} | {record.category}
             </div>
           </div>
-        </Space>
-      ),
-    },
-  ];
-
-  // ===== 渲染控制表格列（Hero/Gallery 复用） =====
-  const renderModelColumns: TableColumnsType<any> = [
-    {
-      title: '模型',
-      key: 'model',
-      width: 220,
-      render: (_: any, record: any) => (
-        <Space>
-          <span style={{ fontSize: 20 }}>{record.icon || '📦'}</span>
-          <div>
-            <div style={{ fontWeight: 500, fontSize: 13 }}>{record.display_name || record.name}</div>
-            <div style={{ fontSize: 11, color: '#888' }}>{record.category} | {formatMap[record.format] || record.format}</div>
-          </div>
-        </Space>
-      ),
-    },
-    {
-      title: '渲染配置',
-      key: 'status',
-      width: 120,
-      render: (_: any, record: any) => (
-        hasCustomRenderConfig(record)
-          ? <Tag color="blue">已自定义</Tag>
-          : <Tag>继承全局</Tag>
-      ),
-    },
-    {
-      title: '操作',
-      key: 'action',
-      width: 190,
-      render: (_: any, record: any) => (
-        <Space size="small">
-          <Button size="small" icon={<SettingOutlined />} onClick={() => handleOpenRenderDrawer(record)}>
-            编辑渲染
-          </Button>
-          {hasCustomRenderConfig(record) && (
-            <Popconfirm
-              title="确定恢复为全局默认值？"
-              onConfirm={async () => {
-                try {
-                  // ★ 先 GET 当前模型 metadata_json，合并后再 PUT（避免覆盖 products）
-                  const getRes = await axiosInstance.get(`/models/${record.id}`);
-                  const currentMeta = (getRes.data as any).metadata_json || {};
-                  const mergedMeta = { ...currentMeta, renderConfig: null };
-
-                  await axiosInstance.put(`/models/${record.id}`, {
-                    metadata_json: mergedMeta,
-                  });
-                  message.success('已恢复为全局默认值');
-                  triggerRefresh();
-                } catch {
-                  message.error('操作失败');
-                }
-              }}
-            >
-              <Button size="small" danger>恢复默认</Button>
-            </Popconfirm>
-          )}
         </Space>
       ),
     },
@@ -881,92 +849,9 @@ export const OfficialTemplateManagement: React.FC = () => {
     </div>
   );
 
-  /** 渲染控制标签页：全局默认值（左侧）+ 模型覆盖列表（右侧，内嵌页签） */
-  const renderTab = (
-    <div style={{ display: 'flex', gap: 16, height: '100%' }}>
-      {/* 左侧：全局默认值 */}
-      <div style={{ width: '50%', minWidth: 440 }}>
-        <Card
-          size="small"
-          title={
-            <Space>
-              <SettingOutlined />
-              <span>全局渲染默认值</span>
-              <Tag>设置首页模型默认渲染效果</Tag>
-            </Space>
-          }
-          extra={
-            <Button
-              type="primary"
-              size="small"
-              onClick={() => handleSaveRenderDefaults(globalRenderDefaults || {})}
-              loading={renderDefaultsSaving}
-            >
-              保存
-            </Button>
-          }
-        >
-          <Spin spinning={renderDefaultsLoading}>
-            <RenderConfigEditor
-              value={globalRenderDefaults || {}}
-              onChange={setGlobalRenderDefaults}
-              mode="global"
-            />
-          </Spin>
-        </Card>
-      </div>
-
-      {/* 右侧：模型个性化覆盖 */}
-      <div style={{ flex: 1, minWidth: 380, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <Card size="small" title={<Space><AppstoreOutlined /><span>模型个性化覆盖</span></Space>} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }} styles={{ body: { flex: 1, overflow: 'auto', padding: 12 } }}>
-          <Tabs
-            activeKey={renderModelTab}
-            onChange={setRenderModelTab}
-            size="small"
-            items={[
-              {
-                key: 'hero',
-                label: `Hero 轮播 (${heroModels.length})`,
-                children: heroModels.length === 0 ? (
-                  <Empty description="暂无 Hero 模型，请先在对应标签页添加" />
-                ) : (
-                  <UnifiedTable
-                    storageKey="admin_render_hero_list"
-                    rowKey="id"
-                    columns={renderModelColumns}
-                    dataSource={heroModels}
-                    pagination={{ pageSize: 5, size: 'small', showSizeChanger: false, showQuickJumper: false }}
-                    size="middle"
-                  />
-                ),
-              },
-              {
-                key: 'gallery',
-                label: `Gallery 画廊 (${galleryModels.length})`,
-                children: galleryModels.length === 0 ? (
-                  <Empty description="暂无 Gallery 模型" />
-                ) : (
-                  <UnifiedTable
-                    storageKey="admin_render_gallery_list"
-                    rowKey="id"
-                    columns={renderModelColumns}
-                    dataSource={galleryModels}
-                    pagination={{ pageSize: 5, size: 'small', showSizeChanger: false, showQuickJumper: false }}
-                    size="middle"
-                  />
-                ),
-              },
-            ]}
-          />
-        </Card>
-      </div>
-    </div>
-  );
-
   const tabItems = [
     { key: 'hero', label: <span><PictureOutlined /> Hero 轮播管理</span>, children: heroTab },
     { key: 'gallery', label: <span><AppstoreOutlined /> Gallery 画廊管理</span>, children: galleryTab },
-    { key: 'render', label: <span><SettingOutlined /> 渲染控制</span>, children: renderTab },
   ];
 
   return (
@@ -1177,7 +1062,7 @@ export const OfficialTemplateManagement: React.FC = () => {
             value={renderDrawerConfig}
             onChange={setRenderDrawerConfig}
             mode="model"
-            globalDefaults={globalRenderDefaults}
+            globalDefaults={DEFAULT_RENDER_CONFIG}
             modelName={renderDrawerModel.display_name || renderDrawerModel.name}
             modelCategory={renderDrawerModel.category || ''}
             products={drawerProducts}

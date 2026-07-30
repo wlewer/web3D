@@ -6,7 +6,6 @@ import type { CameraConfig } from '../../components/3d/engines/CameraManager';
 import { useTranslation } from '../../i18n';
 import { getHomepageModels, type HomepageModel } from '../../services/modelService';
 import { mergeRenderConfig, toViewerProps } from '../../types/render-config';
-import type { RenderConfig } from '../../types/render-config';
 import Footer from '../../components/common/Footer/Footer';
 import { StreamModelCard, StreamCacheProvider } from '../../components/stream/StreamModelCard';
 import './HomePage.css';
@@ -68,27 +67,6 @@ export function HomePage({ onNavigate }: HomePageProps) {
     });
   }, []);
 
-  // ★ 全局渲染默认值
-  const [globalRenderDefaults, setGlobalRenderDefaults] = useState<RenderConfig | null>(null);
-  useEffect(() => {
-    fetch('/api/v1/settings/render-defaults')
-      .then(r => r.json())
-      .then(data => {
-        if (data && data.value) {
-          // 支持新旧两种存储格式：
-          // 旧: value = { camera:..., decorations:... }
-          // 新: value = { renderConfig: {...}, products: [...] }
-          const savedValue = data.value;
-          if (savedValue.renderConfig) {
-            setGlobalRenderDefaults(savedValue.renderConfig as RenderConfig);
-          } else if (Object.keys(savedValue).length > 0) {
-            setGlobalRenderDefaults(savedValue as RenderConfig);
-          }
-        }
-      })
-      .catch(() => {/* 静默失败，使用组件默认值 */});
-  }, []);
-  
   const currentModel = homepageModels.length > 0
     ? homepageModels[currentIndex % homepageModels.length]
     : null;
@@ -146,8 +124,8 @@ export function HomePage({ onNavigate }: HomePageProps) {
   
   // ★ 计算当前模型生效的渲染配置
   const effectiveRenderConfig = useMemo(() =>
-    mergeRenderConfig(globalRenderDefaults, currentModel?.renderConfig || null),
-    [globalRenderDefaults, currentModel?.renderConfig]
+    mergeRenderConfig(currentModel?.renderConfig || null),
+    [currentModel?.renderConfig]
   );
   const viewerConfigProps = useMemo(() => toViewerProps(effectiveRenderConfig), [effectiveRenderConfig]);
 
@@ -352,6 +330,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
               autoRotateSpeed={1.0}
               onReady={() => setIsHeroLoading(false)}
               onError={() => setIsHeroLoading(false)}
+              renderConfig={currentModel?.renderConfig}
               className="home-hero-stream-card"
             />
           ) : (

@@ -414,6 +414,12 @@ async def get_api_keys(
 
         # 2. 清理数据库中已废弃、不在当前定义列表中的配置项
         valid_keys = {(d["category"], d["config_key"]) for d in API_KEY_DEFINITIONS}
+        defn_map = {(d["category"], d["config_key"]): d for d in API_KEY_DEFINITIONS}
+        secret_keys = {
+            d["config_key"]
+            for d in API_KEY_DEFINITIONS
+            if d["config_key"] in ("HUNYUAN3D_SECRET_ID", "HUNYUAN3D_SECRET_KEY")
+        }
         result = await db.execute(select(ApiKeyConfig))
         all_configs = result.scalars().all()
         removed = 0
@@ -450,8 +456,8 @@ async def get_api_keys(
                 "id": cfg.id,
                 "category": cfg.category,
                 "config_key": cfg.config_key,
-                "value": _mask_value(cfg.value) if cfg.value else "",
-                "label": cfg.label,
+                "value": (_mask_value(cfg.value) if (cfg.value and cfg.config_key in secret_keys) else (cfg.value or "")),
+                "label": (defn_map.get((cfg.category, cfg.config_key)) or {}).get("label", cfg.label),
                 "description": cfg.description,
                 "sort_order": cfg.sort_order,
                 "is_active": cfg.is_active,
@@ -463,9 +469,6 @@ async def get_api_keys(
         categories: Dict[str, Dict[str, Any]] = {}
         category_labels = {
             "hunyuan3d": "腾讯混元3D",
-            "minio": "MinIO 对象存储",
-            "oauth": "OAuth2 登录",
-            "smtp": "邮件服务",
         }
         category_model_hint = {
             "hunyuan3d": "对应模型：Hunyuan3D-Standard / Hunyuan3D-Pro / Hunyuan3D-Express",

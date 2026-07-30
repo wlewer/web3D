@@ -131,20 +131,23 @@ class Hunyuan3DCloudService:
         result_format: str = "GLB",
         progress_callback: Optional[callable] = None,  # 进度回调函数，参数为 progress 0-100
         multi_view_images: Optional[Dict[str, str]] = None,  # {view_type: base64_data}
-        enable_pbr: Optional[bool] = None  # 是否开启PBR材质
+        enable_pbr: Optional[bool] = None,  # 是否开启PBR材质
+        face_count: Optional[int] = None,    # 模型面数（3000-1500000；None/0=使用SDK默认）
     ) -> Dict[str, Any]:
         """
         从图片生成3D模型
-        
+
         Args:
             image_path: 输入图片路径
             output_path: 输出GLB文件路径
             prompt: 可选的文本提示
             result_format: 输出格式（glb/obj）
             multi_view_images: 多视角图片base64字典（仅专业版3.1支持）；
-                                键: 'left', 'right', 'back'；值: base64编码
+                               键: 'left', 'right', 'back'；值: base64编码
             enable_pbr: 是否开启PBR材质（仅专业版3.1支持）
-            
+            face_count: 3D模型面数，3000-1500000，越大细节越清晰；
+                        仅 pro 版本生效；None 或 0 表示不设置（用 SDK 默认 500000）
+
         Returns:
             dict: {
                 'success': bool,
@@ -170,7 +173,8 @@ class Hunyuan3DCloudService:
                 prompt=prompt,
                 result_format=result_format,
                 multi_view_images=multi_view_images,
-                enable_pbr=enable_pbr
+                enable_pbr=enable_pbr,
+                face_count=face_count
             )
             
             logger.info(f"[Hunyuan3D Cloud] 任务已提交: {task_id}")
@@ -243,7 +247,8 @@ class Hunyuan3DCloudService:
         prompt: str = None,
         result_format: str = "GLB",
         multi_view_images: Optional[Dict[str, str]] = None,
-        enable_pbr: Optional[bool] = None
+        enable_pbr: Optional[bool] = None,
+        face_count: Optional[int] = None
     ) -> str:
         """提交3D生成任务（使用腾讯云官方SDK）
         
@@ -304,6 +309,11 @@ class Hunyuan3DCloudService:
             # 设置PBR材质（仅专业版3.1支持）
             if enable_pbr is not None and self.version == "pro":
                 req.EnablePBR = enable_pbr
+
+            # 设置模型面数（仅专业版支持，直接决定网格细节密度；范围 3000-1500000）
+            if face_count and self.version == "pro":
+                req.FaceCount = int(face_count)
+                logger.info(f"[Hunyuan3D Cloud] 设置 FaceCount={face_count}（最高清晰度）")
             
             # 调用API（在线程池中执行，避免阻塞事件循环）
             if self.version == "pro":

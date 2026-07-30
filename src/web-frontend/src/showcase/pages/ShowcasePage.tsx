@@ -451,44 +451,12 @@ function ModelPreviewModal({
     };
   }, [engine, is3DReady]);
 
-  // ★ 模型加载完成 + 有上次保存的相机参数 → 还原到拍摄时的镜头
-  //    1. 只在 iframe 引擎下生效（canvas 引擎无 postMessage 桥）
-  //    2. 每个 modal 会话只还原一次（cameraRestoredRef），避免重复触发
-  //    3. 引擎切换 / item.id 变化 → 重置还原标志
+  // ★ [已移除] 自动恢复上次保存的镜头 — 用户反馈每次打开模型自动恢复+弹提示反而体验不好
+  //    （保存的镜头距离=6 对大场景太近，画面显糊；且反复弹 Toast 干扰操作）
+  //    如需手动恢复，后续可加按钮触发 postMessage('restore-camera:...', '*')
   useEffect(() => {
     cameraRestoredRef.current = false;
   }, [item.id, engine]);
-
-  useEffect(() => {
-    if (!is3DReady) return;
-    if (engine !== 'iframe') return;
-    if (!initialCameraParams) return;
-    if (cameraRestoredRef.current) return;
-
-    const tryRestore = () => {
-      const cw = iframeRef.current?.contentWindow;
-      if (!cw) return false;
-      try {
-        // ★ viewer26 命令格式：restore-camera:<JSON 字符串>
-        cw.postMessage(`restore-camera:${initialCameraParams}`, '*');
-        cameraRestoredRef.current = true;
-        setSaveMsg('📍 已恢复上次保存的镜头');
-        setTimeout(() => setSaveMsg(null), 2000);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    // ★ 等 viewer 内 CameraManager 完全就绪（viewer26 内部也有 200ms~10s 重试）
-    setTimeout(() => {
-      if (!tryRestore()) {
-        // 失败再补 2 次重试（800ms / 2000ms）
-        setTimeout(tryRestore, 800);
-        setTimeout(tryRestore, 2000);
-      }
-    }, 400);
-  }, [is3DReady, engine, initialCameraParams, item.id]);
 
   // ★ 监听截图保存消息（viewer 回传的缩略图 + 相机状态）
   useEffect(() => {

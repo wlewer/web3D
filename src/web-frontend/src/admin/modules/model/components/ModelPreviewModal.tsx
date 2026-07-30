@@ -73,7 +73,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   const streamUrl = effectiveModel.streamUrl || effectiveModel.stream_url || '';
   const hasStreaming = !!(effectiveModel.hasStreaming || streamUrl);
   const format = (effectiveModel.format || '').toLowerCase();
-  const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj'];
+  const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj', 'sog'];
 
   // ★ 读取模型变换参数（用于修复倒立模型）
   //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson

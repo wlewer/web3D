@@ -757,7 +757,7 @@ async def replace_model_file(
         )
 
     # 2. 校验文件扩展名
-    VALID_EXTENSIONS = {'.glb', '.gltf', '.ply', '.spz', '.obj', '.fbx', '.stl', '.splat'}
+    VALID_EXTENSIONS = {'.glb', '.gltf', '.ply', '.spz', '.obj', '.fbx', '.stl', '.splat', '.sog'}
     original_filename = file.filename or 'model.bin'
     ext = os.path.splitext(original_filename)[1].lower()
 
@@ -839,7 +839,7 @@ async def upload_model(
     # 租户ID
     tenant_id = current_user.tenant_id or getattr(request.state, "tenant_id", None)
     # 1. 校验文件扩展名
-    VALID_EXTENSIONS = {'.glb', '.gltf', '.ply', '.spz', '.obj', '.fbx', '.stl', '.splat'}
+    VALID_EXTENSIONS = {'.glb', '.gltf', '.ply', '.spz', '.obj', '.fbx', '.stl', '.splat', '.sog'}
     original_filename = file.filename or 'model.bin'
     ext = os.path.splitext(original_filename)[1].lower()
     

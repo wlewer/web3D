@@ -210,6 +210,10 @@ def create_application() -> FastAPI:
                         resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
                     elif ext in ('.json',):
                         resp.headers['Cache-Control'] = 'public, max-age=300'
+                    elif ext in ('.html', '.js', '.css'):
+                        # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
+                        #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效
+                        resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
                 return resp
 
         application.mount("/app", FixedMimeStaticFiles(directory=static_dir, html=True), name="static")

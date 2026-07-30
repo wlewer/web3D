@@ -103,22 +103,6 @@ export const settingsApi = {
     );
   },
 
-  /**
-   * 获取所有服务端点配置
-   */
-  getEndpoints: () => {
-    return axiosInstance.get<EndpointsResponse>('/settings/service-endpoints');
-  },
-
-  /**
-   * 批量更新服务端点配置
-   */
-  batchUpdateEndpoints: (items: EndpointUpdatePayload[]) => {
-    return axiosInstance.put<{ message: string; items: EndpointItem[] }>(
-      '/settings/service-endpoints',
-      { items },
-    );
-  },
 };
 
 // ========== SuperSplat 模型下载 ==========
