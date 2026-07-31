@@ -102,7 +102,7 @@
   pointer-events: auto !important;
 }
 
-.showcase-card.expanded .showcase-card-title {
+.showcase-card.expanded .showcase-card-title-overlay {
   display: none;
 }
 
@@ -194,15 +194,29 @@
   pointer-events: none; /* 未展开时不接收交互 */
 }
 
-/* 卡片标题 */
-.showcase-card-title {
-  padding: 8px 10px;
+/* 卡片标题：叠在预览区底部，透明渐变背景，长名称省略号
+   ★ 不再单独占 div 行，直接显示在模型上方，点击卡片任意处即打开预览 */
+.showcase-card-title-overlay {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  z-index: 4;
+  padding: 18px 10px 7px;
   font-size: 0.8rem;
-  color: rgba(255,255,255,0.6);
+  font-weight: 500;
+  line-height: 1.2;
+  color: #fff;
+  text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: rgba(0,0,0,0.3);
+  /* 底部透明→深色渐变，保证在任意模型背景上都清晰可读 */
+  background: linear-gradient(to top, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0.35) 55%, rgba(0,0,0,0) 100%);
+  pointer-events: none; /* 不挡点击，整卡可点 */
+  transition: opacity 0.25s;
+}
+/* 悬停预加载的共享 viewer 显示时，标题仍浮在上方可读 */
+.showcase-card.expanded .showcase-card-title-overlay {
+  display: none;
 }
 
 /* ─── 展开后顶栏 ─── */
@@ -573,40 +587,6 @@
   color: rgba(255,255,255,0.7);
   pointer-events: none;
   backdrop-filter: blur(4px);
-}
-
-/* ─── 悬停查看按钮层 ─── */
-.showcase-card-hover-layer {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0,0,0,0.4);
-  opacity: 0;
-  transition: opacity 0.25s ease;
-  pointer-events: none;
-}
-.showcase-card:hover .showcase-card-hover-layer {
-  opacity: 1;
-}
-
-.showcase-card-view-btn {
-  padding: 8px 20px;
-  background: linear-gradient(135deg, rgba(96,165,250,0.85), rgba(167,139,250,0.85));
-  border: none;
-  border-radius: 8px;
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-  pointer-events: auto;
-  transition: all 0.2s;
-  box-shadow: 0 4px 16px rgba(96,165,250,0.3);
-}
-.showcase-card-view-btn:hover {
-  transform: scale(1.05);
-  box-shadow: 0 6px 24px rgba(96,165,250,0.5);
 }
 
 /* ─── 分类栏分隔线 ─── */
@@ -1024,15 +1004,6 @@
   .showcase-card-preview {
     height: 140px;
   }
-  /* 触屏无 hover：常显「查看」层，按钮更大易点 */
-  .showcase-card-hover-layer {
-    opacity: 1;
-    background: rgba(0,0,0,0.15);
-  }
-  .showcase-card-view-btn {
-    padding: 10px 22px;
-    font-size: 0.9rem;
-  }
 }
 
 /* ─── 分类栏：横向滚动替代换行 ─── */
@@ -1077,7 +1048,7 @@
   .showcase-card-preview { height: 120px; }
   .showcase-topbar-cats .showcase-engine-selector { display: none; }
   .showcase-bar-name { max-width: 90px; }
-  .showcase-card-title { font-size: 0.72rem; padding: 6px 8px; }
+  .showcase-card-title-overlay { font-size: 0.72rem; padding: 16px 8px 6px; }
 }
 
 @media (max-width: 380px) {

@@ -25,6 +25,7 @@ import {
   getFormatColor,
 } from '../utils/formatDetector';
 import { getEngineFromUrl } from '../utils/engineSelector';
+import { getEngineBase } from '../../utils/apiConfig';
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
 import './ShowcasePage.css';
 
@@ -47,7 +48,7 @@ const ENGINE_OPTIONS: EngineOptionUI[] = [
 ];
 
 // ★ viewer26 路径（iframe 模式使用）
-const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
+const VIEWER_HTML = `${getEngineBase()}/app/supersplat-viewer26/index.html`;
 
 // ─── 数据结构 ───
 interface CardItem {
@@ -77,7 +78,7 @@ interface CardItem {
 function absoluteUrl(path: string): string {
   if (!path) return '';
   if (path.startsWith('http://') || path.startsWith('https://')) return path;
-  const origin = window.location.origin;
+  const origin = getEngineBase();
   return `${origin}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
@@ -284,12 +285,12 @@ function ModelCard({
         >
           {item.format.toUpperCase()}
         </div>
-        {/* 悬停查看按钮 */}
-        <div className="showcase-card-hover-layer">
-          <button className="showcase-card-view-btn">🔍 点击查看</button>
+        {/* ★ 模型标题：叠在预览区底部透明渐变背景上显示（不再单独占 div 行）
+            长名称省略号（CSS 控制），点击卡片任意处即打开预览 */}
+        <div className="showcase-card-title-overlay" title={item.name}>
+          {item.name}
         </div>
       </div>
-      <div className="showcase-card-title">{item.name}</div>
     </div>
   );
 }
@@ -331,6 +332,9 @@ function ModelPreviewModal({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
+  // ★ 显示用的进度：requestAnimationFrame 插值，避免 0→100 突变时视觉闪烁
+  const [displayProgress, setDisplayProgress] = useState(0);
+  const targetProgressRef = useRef(0);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const savingRef = useRef(false);
@@ -340,6 +344,28 @@ function ModelPreviewModal({
   const saveTimeoutRef = useRef<number | null>(null);
   // ★ 防止重复恢复相机（引擎切换时重置）
   const cameraRestoredRef = useRef(false);
+
+  // ★ 进度条平滑插值：targetProgressRef 是引擎/模拟器上报的目标值，
+  //   displayProgress 通过 requestAnimationFrame 逐步逼近，避免 0→100 突变时闪烁。
+  //   系数 0.18 控制"追上去"的速度——值越大越快追上，越小越平滑。
+  useEffect(() => {
+    targetProgressRef.current = loadProgress;
+  }, [loadProgress]);
+
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      setDisplayProgress((prev) => {
+        const target = targetProgressRef.current;
+        const diff = target - prev;
+        if (Math.abs(diff) < 0.3) return target;
+        return prev + diff * 0.18;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   // ★ 静态（非 iframe）模型：加载状态来自父级共享池
   const sli = staticLoad[item.id];
@@ -356,10 +382,20 @@ function ModelPreviewModal({
       noui: 'true',
       autoplay: 'true',
       webgl: '1',
+      // ★ 注：之前在 view.ts 里试过 fullload=1，但 applyPerfSettings() 固定走 progressive LOD，
+      //   真正修复在 viewer.ts 的 readyHandler 里强制锁最高 LOD。
     });
     // ★ 设备自适应 splat budget（控制 LOD 精度上限，平衡性能与画质）
     const budgetMap: Record<DeviceTier, number> = { high: 50, medium: 25, low: 10 };
     params.set('budget', String(budgetMap[deviceTier] || 25));
+    // ★ 全量模型强制锁最高 LOD（直接渲染终态，不渐进 LOD）。
+    //   - 非流式：数据一次性全在，锁最高 LOD 第一帧即全细节。
+    //   - 流式：之前不锁会导致"渐进 LOD"——引擎先下载低质量分片快速出预览，
+    //     再慢慢加载更高质量分片，用户长时间看到不成熟画面。
+    //     之前担心锁 LOD 会"萎缩一团"是因为 restoreCameraState import 缺失导致相机未应用；
+    //     现在相机已从 DB 正确还原（用户已确认），所以可以安全对流式也锁 LOD。
+    //     锁后引擎会等所有分片下完再渲染，108MB 模型直连后端 ~2~3 秒，无不成熟预览。
+    params.set('locklod', '1');
     // ★ saved camera_params 通过 URL 传入 iframe（viewer26 在 DOMContentLoaded 读取）
     if (initialCameraParams) {
       params.set('camera', initialCameraParams);
@@ -376,28 +412,55 @@ function ModelPreviewModal({
     if (engine !== 'iframe') return;
     let progressTimer: number | undefined;
     let timeoutTimer: number | undefined;
+    let streamRevealTimer: number | undefined;
     let simulatedProgress = 0;
     let lastRealProgress = 0;
     let stalled = false;
+    let firstFrameReceived = false;
+    let revealed = false; // ★ 防止重复揭开海报
+
+    // ★ 流式模型揭屏策略（2026-07-31 简化为"直接渲染终态"）：
+    //   - 引擎 viewer.ts 已强制 LOD 锁到最高级别：数据不齐全不渲染首帧
+    //   - 因此 viewer:first-frame / viewer:ready 出现 = 终态已就绪 = 立即揭开
+    //   - 不再用 progress 判断（LOD 锁后 progress 不反映终态）
+    //   - 兜底超时 90 秒仅用于防止引擎卡死（模型下载极慢时），不主动暴露不成熟画面
+    const STREAM_REVEAL_TIMEOUT_MS = 90000;
+    const reveal = () => {
+      if (revealed) return;
+      revealed = true;
+      setLoadProgress(100);
+      if (streamRevealTimer) { clearTimeout(streamRevealTimer); streamRevealTimer = undefined; }
+      setTimeout(() => setIs3DReady(true), 200);
+    };
 
     const handler = (e: MessageEvent) => {
       // ★ viewer26 通过 postMessage 回传两类消息：
       //   - 字符串消息：
       //     'viewer-loaded'      → 仅表示 viewer 初始化完成（模型还没加载！只推进度）
-      //     'viewer:first-frame' → 模型真正渲染出第一帧（此时才算 ready）
-      //   - JSON 消息：{ type: 'viewer:progress', progress }
-      //   注意：不能把 'viewer-loaded' 当成加载完成——它在 new Viewer() 后立即发出，
-      //   若据此提前撤掉海报/加载遮罩，会露出 iframe 内部 viewer26 自己的加载条，
-      //   造成"多层加载、大屏切来切去"的闪切现象。
+      //     'viewer:first-frame' → 模型真正渲染出第一帧（此时还算 ready，低细节）
+      //     'viewer:ready'       → 引擎完全就绪（流式全细节渲染完成）
+      //   - JSON 消息：{ type: 'viewer:progress', progress }，progress=0~1.0
       if (typeof e.data === 'string') {
         if (e.data === 'viewer-loaded') {
-          // viewer 初始化完成：进度至少推到 40%，但保持海报遮罩直到第一帧
           setLoadProgress((p) => Math.max(p, 40));
           return;
         }
-        if (e.data === 'viewer:first-frame' || e.data === 'viewer:ready') {
+        if (e.data === 'viewer:ready') {
+          firstFrameReceived = true;
+          reveal();
+          return;
+        }
+        if (e.data === 'viewer:first-frame') {
           setLoadProgress(100);
-          setTimeout(() => setIs3DReady(true), 200);
+          firstFrameReceived = true;
+          // ★ LOD 锁后 first-frame = 终态，直接揭开（流式/非流式一致）
+          reveal();
+          // 防御性兜底：若引擎异常未触发 first-frame，90s 后强制揭开防卡死
+          if (streamRevealTimer) clearTimeout(streamRevealTimer);
+          streamRevealTimer = window.setTimeout(() => {
+            console.warn('[Showcase] 流式模型超时，强制揭开海报');
+            reveal();
+          }, STREAM_REVEAL_TIMEOUT_MS);
         }
         return;
       }
@@ -405,13 +468,14 @@ function ModelPreviewModal({
       if (!msg || !msg.type) return;
 
       if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
-        lastRealProgress = msg.progress;
-        // ★ 单调保护：防止 viewer26 内部进度倒退（如 24% → 5%）
-        setLoadProgress((p) => Math.max(p, msg.progress));
+        const p = msg.progress;
+        lastRealProgress = p;
+        // ★ viewer 进度显示 0~100%（cap 防止展示 >100% bug）
+        setLoadProgress((prev) => Math.max(prev, Math.min(100, p * 100)));
       }
-      if (msg.type === 'viewer:loaded' || msg.type === 'viewer:ready') {
-        setLoadProgress(100);
-        setTimeout(() => setIs3DReady(true), 200);
+      if (msg.type === 'viewer:ready' || msg.type === 'viewer:loaded') {
+        firstFrameReceived = true;
+        reveal();
       }
     };
 
@@ -448,6 +512,7 @@ function ModelPreviewModal({
       iframeRef.current?.removeEventListener('load', iframeLoadHandler);
       if (progressTimer) window.clearInterval(progressTimer);
       if (timeoutTimer) window.clearTimeout(timeoutTimer);
+      if (streamRevealTimer) window.clearTimeout(streamRevealTimer);
     };
   }, [engine, is3DReady]);
 
@@ -531,13 +596,10 @@ function ModelPreviewModal({
         } catch {
           pendingCameraRef.current = json;
         }
-        // ★ 立即触发截图（viewer 端会在 300ms 内返回 thumbnail-data）
-        try {
-          console.log('[Showcase] 发送 capture-thumbnail 给 viewer');
-          iframeRef.current?.contentWindow?.postMessage('capture-thumbnail', '*');
-        } catch (e) {
-          console.error('[Showcase] postMessage 失败:', e);
-        }
+        // ★ 不要在这里再发 capture-thumbnail！
+        //   引擎的 doCapture() 是一次性把 camera-saved: 和 thumbnail-data: 都发完的，
+        //   父页面只需被动等待 thumbnail-data: 即可。重新发 capture-thumbnail 会形成循环，
+        //   导致引擎重复截图、thumbnail-data 多次到达，最终 success/fail 提示互相覆盖或丢失。
         return;
       }
 
@@ -773,10 +835,13 @@ function ModelPreviewModal({
             <div className="sg-modal-loading">
               <div className="sg-modal-loading-spinner" />
               <span className="sg-modal-loading-text">
-                {item.isStreaming ? '流式加载中... ' : '加载中... '}{loadProgress}%
+                {item.isStreaming ? '流式加载中... ' : '加载中... '}{Math.round(displayProgress)}%
               </span>
               <div className="sg-modal-loading-bar">
-                <div className="sg-modal-loading-progress" style={{ width: `${loadProgress}%` }} />
+                <div
+                  className={`sg-modal-loading-progress ${displayProgress >= 99.5 ? 'sg-modal-loading-progress--complete' : ''}`}
+                  style={{ width: `${displayProgress}%` }}
+                />
               </div>
             </div>
           )}
