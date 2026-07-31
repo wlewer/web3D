@@ -1,23 +1,32 @@
 @echo off
 chcp 65001 >nul
 REM ═════════════════════════════════════════════════════════════════════════
-REM Web3D 一键部署脚本（Windows）
+REM Web3D 离线一键部署脚本（方式 B：镜像 tar + 预构建 dist，不依赖源码）
+REM
+REM 适用场景：客户服务器已装 Docker，交付包已解压到本目录。
+REM 交付包内容（由你方 build-offline.bat 生成）：
+REM   backend\docker-compose.offline.yml
+REM   backend\images\web3d-backend.offline.tar
+REM   backend\images\web3d-nginx.offline.tar
+REM   src\web-frontend\dist\            （前端静态产物）
+REM   backend\nginx\ssl\                 （可选 HTTPS 证书）
+REM
 REM 用法：
-REM   deploy.bat           完整部署（打包前端 + 构建镜像 + 启动）
-REM   deploy.bat --no-build 仅启动已有镜像
+REM   deploy.bat           离线部署（load 镜像 + 启动，不打包/不 build）
 REM   deploy.bat --stop    停止所有容器
 REM   deploy.bat --logs    查看后端日志
+REM   deploy.bat --reload  重新加载镜像并重启（用于更新交付包后）
 REM ═════════════════════════════════════════════════════════════════════════
 setlocal enabledelayedexpansion
 set "PROJECT_ROOT=%~dp0"
 set "BACKEND_DIR=%PROJECT_ROOT%backend"
-set "FRONTEND_DIR=%PROJECT_ROOT%src\web-frontend"
-set "DIST_DIR=%FRONTEND_DIR%\dist"
+set "IMAGES_DIR=%BACKEND_DIR%\images"
+set "COMPOSE_FILE=docker-compose.offline.yml"
 
 set "ACTION=deploy"
-if "%1"=="--no-build" set "ACTION=start-only"
 if "%1"=="--stop" set "ACTION=stop"
 if "%1"=="--logs" set "ACTION=logs"
+if "%1"=="--reload" set "ACTION=reload"
 
 REM ── 前置检查 ──
 where docker >nul 2>&1
@@ -30,44 +39,39 @@ echo [INFO] Docker 已就绪
 if "%ACTION%"=="stop" (
   cd /d "%BACKEND_DIR%"
   echo [INFO] 停止所有容器...
-  docker compose down
+  docker compose -f %COMPOSE_FILE% down
   echo [INFO] 已停止
   goto :eof
 )
 
 if "%ACTION%"=="logs" (
   cd /d "%BACKEND_DIR%"
-  docker compose logs -f web3d-backend
+  docker compose -f %COMPOSE_FILE% logs -f web3d-backend
   goto :eof
 )
 
-REM ── 1. 前端打包 ──
-if "%ACTION%"=="deploy" (
-  if not exist "%FRONTEND_DIR%" (
-    echo [ERROR] 前端目录不存在：%FRONTEND_DIR%
-    pause & exit /b 1
-  )
-  echo [INFO] 开始打包前端...
-  cd /d "%FRONTEND_DIR%"
-  npm config get registry | findstr /C:"npmmirror" >nul || npm config set registry https://registry.npmmirror.com
-  call npm install --no-audit --no-fund
-  call npm run build
-  if not exist "%DIST_DIR%" (
-    echo [ERROR] 前端打包失败：dist 目录未生成
-    pause & exit /b 1
-  )
-  echo [INFO] 前端打包完成
+REM ── 加载离线镜像 ──
+cd /d "%BACKEND_DIR%"
+if not exist "%IMAGES_DIR%" (
+  echo [ERROR] 未找到镜像目录：%IMAGES_DIR%
+  echo [ERROR] 请确认交付包已完整解压（含 backend\images\*.tar）
+  pause & exit /b 1
 )
 
-REM ── 2. 启动容器 ──
-cd /d "%BACKEND_DIR%"
-echo [INFO] 构建并启动容器...
-docker compose up -d --build
+echo [INFO] 加载离线镜像（首次较慢，取决于 tar 大小）...
+for %%f in ("%IMAGES_DIR%\*.tar") do (
+  echo [INFO] 加载 %%~nxf ...
+  docker load -i "%%f"
+)
+
+REM ── 启动容器 ──
+echo [INFO] 启动容器...
+docker compose -f %COMPOSE_FILE% up -d
 echo [INFO] 等待服务启动...
 timeout /t 8 >nul
-docker compose ps
+docker compose -f %COMPOSE_FILE% ps
 
-REM ── 3. 自检 ──
+REM ── 自检 ──
 echo [INFO] 部署自检...
 curl -fsS http://localhost:8000/health >nul 2>&1 && echo [OK] 后端 API 健康 || echo [WARN] 后端未响应，运行 deploy.bat --logs 查看
 curl -fsS http://localhost/ >nul 2>&1 && echo [OK] 前端可访问 http://localhost/ || echo [WARN] Nginx 未响应，检查 80 端口

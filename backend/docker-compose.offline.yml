@@ -1,0 +1,128 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Web3D 离线部署 compose（方式 B：镜像 tar + 预构建 dist，不含源码）
+# 由 deploy.bat / deploy.sh 在「离线交付」场景下使用。
+# 镜像来自本地 load 的 tar 包，不执行 docker build，因此客户服务器无需源码。
+# ═══════════════════════════════════════════════════════════════════════════
+name: web3d
+
+services:
+  # Web3D Backend API（镜像为本地 load 的 tar 包，非 build）
+  web3d-backend:
+    image: web3d-backend:offline
+    container_name: web3d-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://web3d_user:web3d_password_2025@web3d-postgres:5432/web3d
+      - REDIS_URL=redis://:redis_password_2025@web3d-redis:6379/0
+      - SECRET_KEY=web3d-secret-key-change-in-production-min-32-chars
+      - DEBUG=false
+      - ENVIRONMENT=production
+    depends_on:
+      web3d-postgres:
+        condition: service_healthy
+      web3d-redis:
+        condition: service_healthy
+    networks:
+      - web3d-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  web3d-postgres:
+    image: postgres:16-alpine
+    container_name: web3d-postgres
+    environment:
+      POSTGRES_DB: web3d
+      POSTGRES_USER: web3d_user
+      POSTGRES_PASSWORD: web3d_password_2025
+    ports:
+      - "25432:5432"
+    volumes:
+      - web3d_postgres_data:/var/lib/postgresql/data
+      - ./database/init_database.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - web3d-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U web3d_user -d web3d"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  web3d-redis:
+    image: redis:7-alpine
+    container_name: web3d-redis
+    command: redis-server --requirepass redis_password_2025 --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "26379:6379"
+    volumes:
+      - web3d_redis_data:/data
+    networks:
+      - web3d-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redis_password_2025", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  web3d-minio:
+    image: minio/minio:latest
+    container_name: web3d-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minio_password_2025
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - web3d_minio_data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - web3d-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Nginx 反向代理（镜像同样来自本地 tar 包）
+  web3d-nginx:
+    image: web3d-nginx:offline
+    container_name: web3d-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # 生产模式：挂载前端构建后的静态文件（dist 目录，随交付包提供）
+      - ../src/web-frontend/dist:/usr/share/nginx/html:ro
+      # SSL 证书目录（如需 HTTPS，把证书放到 nginx/ssl 后挂载）
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      web3d-backend:
+        condition: service_healthy
+    networks:
+      - web3d-network
+    restart: unless-stopped
+
+volumes:
+  web3d_postgres_data:
+    driver: local
+  web3d_redis_data:
+    driver: local
+  web3d_minio_data:
+    driver: local
+
+networks:
+  web3d-network:
+    driver: bridge
+    name: web3d-network
