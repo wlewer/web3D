@@ -230,6 +230,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onOrbitPositionUpdate,
   onLoadComplete,
   onError,
+  onProgress,
   onClick,
   onDoubleClick,
   onInteraction,
@@ -266,6 +267,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   const frameIdRef = useRef<number>(0);
+  // ★ 指针按下状态：拖拽期间保持动画循环运行（OrbitControls 需要每帧 update）
+  const pointerDownRef = useRef(false);
+  // ★ 环绕未运行警告只提示一次（避免每 60 帧刷屏）
+  const orbitWarnedRef = useRef(false);
+  // ★ 交互唤醒监听的清理函数（组件卸载时调用）
+  const wakeCleanupRef = useRef<(() => void) | null>(null);
 
   // ★ 动画帧计数器 & 环绕相机位置监控
   const frameCountRef = useRef(0);
@@ -292,7 +299,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const [cameraReady, setCameraReady] = useState(false);  // ✅ 对齐V2：相机就绪状态
   const [loadingStage, setLoadingStage] = useState<'initializing' | 'loading' | 'processing' | 'rendering'>('initializing');  // ✅ 对齐V2：加载阶段
   const [isFadingOut, setIsFadingOut] = useState(false);  // ✅ 对齐V2：加载完成淡出状态
-  
+
+  // ★ 关键修复：之前 Base3DViewer 只在内部 setProgress，onProgress prop 从未被调用过
+  //   导致 UniversalGaussianCardV3 → GalleryPage 的 detailProgress 永远是 0，弹框进度条没数字。
+  //   这里用 useEffect 监听 progress 变化，主动回调 onProgress 通知父组件。
+  useEffect(() => {
+    onProgress?.(progress);
+  }, [progress, onProgress]);
+
   // ★ 相机模式 UI 状态（与 prop cameraMode 同步，供工具栏切换和动态提示）
   const [cameraUIMode, setCameraUIMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
   
@@ -723,14 +737,20 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     cameraRef.current = camera;
 
     // 创建渲染器
+    // ★ 移动端降配：触屏/小屏设备（coarse pointer）关闭抗锯齿、限制 DPR=1.5，
+    //   显著降低 GPU 负载，避免多卡片同屏渲染掉帧（"不丝滑"主因）。
+    const isCoarse = typeof window !== 'undefined' &&
+      window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
     const renderer = new THREE.WebGLRenderer({
       canvas: canvasRef.current,
-      antialias: true,
+      antialias: !isCoarse,
       alpha: false,
-      powerPreference: 'high-performance'
+      powerPreference: isCoarse ? 'low-power' : 'high-performance'
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // 手机端 DPR 封顶 1.5（Retina 手机 DPR=3，full DPR 渲染分辨率 ×9 极吃 GPU）
+    const maxDpr = isCoarse ? 1.5 : 2;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     rendererRef.current = renderer;
 
     // ✅ 修复3：完善OrbitControls配置（完全对齐V2）
@@ -1383,8 +1403,6 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
    * 动画循环（集成SparkRenderer渲染）
    */
   const animate = useCallback(() => {
-    frameIdRef.current = requestAnimationFrame(animate);
-
     try {
       const { camera, renderer, controls, spark } = {
         camera: cameraRef.current,
@@ -1393,19 +1411,21 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         spark: sparkRef.current,
       };
 
-      if (!camera || !renderer || !sceneRef.current) return;
+      // ★ 未就绪：继续请求下一帧等待初始化
+      if (!camera || !renderer || !sceneRef.current) {
+        frameIdRef.current = requestAnimationFrame(animate);
+        return;
+      }
 
       // ★ 关键修复：更新 Tween 动画（整合到主循环，替代 applyCameraConfig 中的独立循环）
       TWEEN.update();
 
-      // ★ 诊断：动画帧计数器 + 环绕相机位置监控
+      // ★ 诊断：环绕未运行警告只提示一次（之前每 60 帧刷屏，造成"一直加载/有问题"的错觉）
       frameCountRef.current++;
       const isOrbitRunning = orbitControllerRef.current?.isActive ?? false;
-      if (frameCountRef.current % 300 === 0) {
-        console.log(`[animate] ✅ 动画循环运行中 (帧#${frameCountRef.current})${isOrbitRunning ? ', 环绕状态: active' : ', ❌ 环绕未运行'}`);
-      } else if (frameCountRef.current % 60 === 0 && !isOrbitRunning && orbitControllerRef.current) {
-        // 每秒检查：如果控制器存在但不在运行，输出警告
-        console.warn(`[animate] ⚠️ 帧#${frameCountRef.current}: OrbitController存在但不在运行状态`);
+      if (frameCountRef.current === 60 && !isOrbitRunning && orbitControllerRef.current && !orbitWarnedRef.current) {
+        orbitWarnedRef.current = true;
+        console.warn('[animate] ⚠️ OrbitController 存在但不在运行状态（静态卡片 autoRotate=false 属正常，仅提示一次）');
       }
 
       // ★ [fix] 环绕卡死检测与自动恢复：检查相机位置是否变化
@@ -1507,10 +1527,31 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         fpsCounterRef.current.count = 0;
         fpsCounterRef.current.lastTime = fpsNow;
       }
+
+      // ★ 智能暂停：模型已加载、无环绕、无 Tween、非飞行模式、非拖拽时暂停动画循环
+      //   之前 requestAnimationFrame 无条件递归 → 每张卡片(含滚出视口的)永远在跑，
+      //   浪费 GPU/CPU 且看起来"一直在加载"。现在空闲即暂停，交互时由 wake 恢复。
+      const hasTween = !!currentTweenRef.current;
+      const isFlying = cameraModeRef.current === 'fly';
+      const needsNext = !modelRef.current || isOrbitRunning || hasTween || isFlying || pointerDownRef.current;
+      if (needsNext) {
+        frameIdRef.current = requestAnimationFrame(animate);
+      } else {
+        frameIdRef.current = 0; // 暂停，等待 wakeAnimationLoop 唤醒
+      }
     } catch (err) {
       console.error('[animate] 动画循环未知异常:', err);
+      // 异常时保持循环，避免卡死
+      frameIdRef.current = requestAnimationFrame(animate);
     }
   }, []);
+
+  // ★ 唤醒动画循环：frameIdRef=0 表示已暂停，恢复调度
+  const wakeAnimationLoop = useCallback(() => {
+    if (!frameIdRef.current) {
+      frameIdRef.current = requestAnimationFrame(animate);
+    }
+  }, [animate]);
 
   /**
    * 处理窗口大小变化
@@ -2074,6 +2115,35 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         // 当 state 变为 READY 后，React 重新渲染，modelUrl useEffect 会自动触发加载
         
         animate();
+
+        // ★ 交互唤醒：动画循环空闲时会暂停（省 GPU/CPU）。
+        //   以下手势发生时唤醒循环：拖拽(pointerdown)、滚轮缩放(wheel)、触摸。
+        //   pointermove 不监听，避免鼠标掠过就持续唤醒；拖拽期间靠 pointerdown/up 保持运行。
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const onPointerDown = () => { pointerDownRef.current = true; wakeAnimationLoop(); };
+          const onPointerUp = () => { pointerDownRef.current = false; };
+          const onWheel = () => wakeAnimationLoop();
+          const onTouchStart = () => { pointerDownRef.current = true; wakeAnimationLoop(); };
+          const onTouchEnd = () => { pointerDownRef.current = false; };
+          canvas.addEventListener('pointerdown', onPointerDown);
+          canvas.addEventListener('pointerup', onPointerUp);
+          canvas.addEventListener('pointercancel', onPointerUp);
+          canvas.addEventListener('pointerleave', onPointerUp);
+          canvas.addEventListener('wheel', onWheel);
+          canvas.addEventListener('touchstart', onTouchStart);
+          canvas.addEventListener('touchend', onTouchEnd);
+          // 记录到 ref 供清理
+          wakeCleanupRef.current = () => {
+            canvas.removeEventListener('pointerdown', onPointerDown);
+            canvas.removeEventListener('pointerup', onPointerUp);
+            canvas.removeEventListener('pointercancel', onPointerUp);
+            canvas.removeEventListener('pointerleave', onPointerUp);
+            canvas.removeEventListener('wheel', onWheel);
+            canvas.removeEventListener('touchstart', onTouchStart);
+            canvas.removeEventListener('touchend', onTouchEnd);
+          };
+        }
       } else {
         console.error('❌ 场景初始化失败');
         setError('Failed to initialize 3D viewer');
@@ -2085,6 +2155,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(frameIdRef.current);
+      pointerDownRef.current = false;
+      // ★ 清理交互唤醒监听
+      wakeCleanupRef.current?.();
+      wakeCleanupRef.current = null;
 
       // ★ [fix] StrictMode 双挂载时清理环绕控制器（旧控制器引用的相机/控制器已被 dispose）
       if (orbitControllerRef.current) {
@@ -2279,9 +2353,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   
     // ★ 状态机转换：进入LOADING状态（对齐V2第1580行：不使prev）
     setStateMachine({ state: 'LOADING', currentModelUrl: modelUrl });
-      
+
+    // ★ 唤醒动画循环：新模型开始加载时必须重启循环（可能已被上一模型暂停）
+    wakeAnimationLoop();
+
     loadModel();
-  }, [modelUrl, loadModel, stateMachine.state, stateMachine.currentModelUrl, modelLoaded]);  // ✅ 完全对齐V2：不删除任何依赖项
+  }, [modelUrl, loadModel, stateMachine.state, stateMachine.currentModelUrl, modelLoaded, wakeAnimationLoop]);  // ✅ 完全对齐V2：不删除任何依赖项
 
   // ★ 组件卸载时自动释放所有资源（防止GPU内存泄漏）
   useEffect(() => {

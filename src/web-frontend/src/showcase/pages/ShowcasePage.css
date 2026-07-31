@@ -882,7 +882,22 @@
   height: 100%;
   background: linear-gradient(90deg, #60a5fa, #a78bfa);
   border-radius: 2px;
-  transition: width 0.3s ease;
+  /* ★ 关键：CSS 过渡必须比 JS 插值（factor=0.18, ~0.3s 收敛）**快**，
+     否则文字（用 displayProgress 直接渲染）会先到达目标值，而条还在过渡中。
+     0.12s 比 0.3s 收敛快一倍以上，保证条永远追着文字或同步。
+     保留短过渡是为了消除每帧 render 之间的微小抖动（will-change 配合）。 */
+  transition: width 0.12s linear;
+  will-change: width;
+}
+
+/* ★ 加载完成时进度条填满后给一个轻微的脉冲提示，避免视觉上"卡住" */
+.sg-modal-loading-progress--complete {
+  animation: progress-complete-pulse 0.6s ease-out;
+}
+
+@keyframes progress-complete-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(96, 165, 250, 0.6); }
+  100% { box-shadow: 0 0 0 8px rgba(96, 165, 250, 0); }
 }
 
 .sg-modal-loading-sub {
@@ -970,4 +985,128 @@
   width: 100% !important;
   height: 100% !important;
   display: block;
+}
+
+/* ═══════════════════════════════════════════════════════
+   移动端响应式适配（手机浏览器访问官网，丝滑自适应）
+   断点：≤768px（平板竖屏/大手机）  ≤480px（主流手机）  ≤380px（小手机）
+   ═══════════════════════════════════════════════════════ */
+
+/* ─── 顶栏：横向溢出治理 ─── */
+@media (max-width: 768px) {
+  .showcase-topbar {
+    padding: 6px 10px;
+    gap: 8px;
+  }
+  /* 信息行（路径/计数）在手机上隐藏，避免抢占空间 */
+  .showcase-topbar-info {
+    display: none;
+  }
+  .showcase-topbar-cats {
+    gap: 4px;
+  }
+  /* 分类按钮组可横向滚动，不换行撑高 */
+  .showcase-topbar-cats {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
+  .showcase-topbar-cats::-webkit-scrollbar { display: none; }
+
+  /* 网格：手机单列，留白收窄 */
+  .showcase-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+    padding: 10px;
+  }
+  .showcase-card-preview {
+    height: 140px;
+  }
+  /* 触屏无 hover：常显「查看」层，按钮更大易点 */
+  .showcase-card-hover-layer {
+    opacity: 1;
+    background: rgba(0,0,0,0.15);
+  }
+  .showcase-card-view-btn {
+    padding: 10px 22px;
+    font-size: 0.9rem;
+  }
+}
+
+/* ─── 分类栏：横向滚动替代换行 ─── */
+@media (max-width: 768px) {
+  .showcase-categories {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 8px 10px;
+  }
+  .showcase-categories::-webkit-scrollbar { display: none; }
+  .showcase-cat-btn { flex: 0 0 auto; }
+  .showcase-cat-divider { display: none; }
+}
+
+/* ─── 展开态顶栏：按钮精简、防溢出 ─── */
+@media (max-width: 768px) {
+  .showcase-expanded-bar {
+    height: 52px;
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .showcase-bar-name { max-width: 120px; font-size: 0.82rem; }
+  .showcase-camera-modes {
+    margin: 0 4px;
+    padding: 0 4px;
+  }
+  /* 相机模式文字在窄屏隐藏，仅留图标 */
+  .showcase-mode-label { display: none; }
+  .showcase-mode-btn { padding: 6px 8px; }
+  .showcase-bar-viewer { display: none; }
+  .showcase-bar-btn { padding: 6px 10px; font-size: 0.72rem; }
+}
+
+@media (max-width: 480px) {
+  .showcase-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    padding: 8px;
+  }
+  .showcase-card-preview { height: 120px; }
+  .showcase-topbar-cats .showcase-engine-selector { display: none; }
+  .showcase-bar-name { max-width: 90px; }
+  .showcase-card-title { font-size: 0.72rem; padding: 6px 8px; }
+}
+
+@media (max-width: 380px) {
+  .showcase-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .showcase-card-preview { height: 104px; }
+}
+
+/* ─── 3D 画布触摸优化（防止浏览器手势吞掉旋转/缩放） ─── */
+@media (hover: none) and (pointer: coarse) {
+  .sg-modal-iframe,
+  .showcase-card-iframe iframe,
+  .sg-shared-viewer canvas,
+  .showcase-card-canvas-container canvas {
+    touch-action: none;
+  }
+  /* 触屏设备 disable hover 态卡片位移，避免点击抖动 */
+  .showcase-card:hover {
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+/* ─── 展开卡片在手机上占满整屏，底部留安全区 ─── */
+@media (max-width: 768px) {
+  .showcase-card.expanded {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sg-modal-viewer { top: 52px; bottom: 44px; }
+  .sg-modal-footer { height: 44px; gap: 10px; padding: 0 10px; }
+  .sg-modal-expanded-bar { height: 52px; padding: 0 10px; }
 }
