@@ -37,15 +37,15 @@ echo [INFO] 前端打包完成
 REM ── 2. 构建后端镜像 ──
 echo [INFO] 构建后端镜像 web3d-backend:offline ...
 cd /d "%BACKEND_DIR%"
-docker build -t web3d-backend:offline -f Dockerfile .
+docker build -t web3d-backend:offline -f Dockerfile . || (echo [ERROR] 后端镜像构建失败 & pause & exit /b 1)
 echo [INFO] 构建 Nginx 镜像 web3d-nginx:offline ...
-docker build -t web3d-nginx:offline -f nginx/Dockerfile.nginx ./nginx
+docker build -t web3d-nginx:offline -f nginx/Dockerfile.nginx ./nginx || (echo [ERROR] Nginx 镜像构建失败 & pause & exit /b 1)
 
 REM ── 3. 导出镜像 tar ──
 echo [INFO] 导出镜像 tar（可能几百 MB ~ 几 GB，请耐心等待）...
 if not exist "%REL_IMAGES%" mkdir "%REL_IMAGES%"
-docker save web3d-backend:offline -o "%REL_IMAGES%\web3d-backend.offline.tar"
-docker save web3d-nginx:offline  -o "%REL_IMAGES%\web3d-nginx.offline.tar"
+docker save web3d-backend:offline -o "%REL_IMAGES%\web3d-backend.offline.tar" || (echo [ERROR] 后端 tar 导出失败 & pause & exit /b 1)
+docker save web3d-nginx:offline  -o "%REL_IMAGES%\web3d-nginx.offline.tar" || (echo [ERROR] Nginx tar 导出失败 & pause & exit /b 1)
 echo [INFO] 镜像导出完成
 
 REM ── 4. 复制交付文件（不含源码）──
