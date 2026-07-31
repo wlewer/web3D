@@ -460,6 +460,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  background: #0b0d17; /* ★ 兜底背景：防止 img 透明/未加载时 iframe 内部海报透出 */
 }
 
 .gallery-card-poster img {
@@ -768,7 +769,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-primary);
+  /* ★ 渐变背景：缩略图未加载完时不至于黑屏（之前 var(--bg-primary) ≈ 全黑，看起来像加载失败） */
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #312e81 100%);
   transition: opacity 0.4s ease, visibility 0.4s ease;
   pointer-events: none;
 }
@@ -1261,7 +1263,9 @@
   border-radius: 3px;
   background: linear-gradient(90deg, #3b82f6, #22d3ee);
   box-shadow: 0 0 8px rgba(34, 211, 238, 0.5);
-  transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  /* ★ 与 Showcase 一致：CSS 过渡必须比 JS 插值快，否则文字先到 40% 时条还在 30% → 40% 滑行中 */
+  transition: width 0.12s linear;
+  will-change: width;
 }
 
 /* 百分比文字 */
@@ -1370,6 +1374,8 @@
 
 .gallery-stream-card .gallery-card-gs-badge {
   z-index: 3;
+  /* ★ badge 只是装饰标签，不能拦截 iframe 的鼠标事件（拖拽/旋转用） */
+  pointer-events: none;
 }
 
 
@@ -1386,5 +1392,58 @@
 .shared-viewer-slot > * {
   width: 100%;
   height: 100%;
+}
+
+
+/* ════════════════════════════════════════
+   手机端（触屏）弹框浮层精简
+   需求：手机打开模型后，隐藏中央标题/底部描述等装饰浮层，
+        避免遮挡模型与切换轨道，让 3D 铺满、切换顺手
+   ════════════════════════════════════════ */
+@media (hover: none) and (pointer: coarse) {
+  /* 中央标题 + 标签：手机上无意义且挡视线 → 隐藏 */
+  .gallery-modal-header {
+    display: none;
+  }
+
+  /* 底部描述 / 元信息 / 鼠标操作提示：手机上占空间且"滚轮缩放"无效 → 隐藏
+     但保留错误提示(gallery-modal-error)可见，便于排查加载失败 */
+  .gallery-modal-desc,
+  .gallery-modal-meta,
+  .gallery-modal-hint {
+    display: none;
+  }
+
+  /* 截图按钮移到左上角，避免与关闭按钮(右上)挤在一起 */
+  .gallery-modal-viewer .screenshot-btn {
+    top: 10px;
+    left: 10px;
+    right: auto;
+  }
+
+  /* 切换轨道：手机横滑放底部，已是浮层；把模型 viewer 让出底部空间 */
+  .gallery-modal-content .gallery-modal-viewer {
+    padding-bottom: 108px;
+  }
+
+  /* 关闭按钮放大、易点 */
+  .gallery-modal-close {
+    width: 40px;
+    height: 40px;
+    font-size: 20px;
+    top: 12px;
+    right: 12px;
+  }
+}
+
+/* 通用的小屏兜底：即便不是触屏(如窄窗口)，标题也隐藏防溢出 */
+@media (max-width: 600px) {
+  .gallery-modal-header { display: none; }
+  .gallery-modal-desc,
+  .gallery-modal-meta,
+  .gallery-modal-hint { display: none; }
+  .gallery-modal-content .gallery-modal-viewer {
+    padding-bottom: 108px;
+  }
 }
 
