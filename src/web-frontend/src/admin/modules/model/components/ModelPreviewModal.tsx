@@ -16,8 +16,13 @@ import { Modal, Tag, Button, message, Tooltip } from 'antd';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 import { modelApi } from '@/admin/modules/model/api';
+import { getEngineBase } from '@/utils/apiConfig';
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 // 将后端文件路径转换为浏览器可访问的URL
 const resolveModelUrl = (url?: string): string => {
@@ -88,7 +93,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     if (!streamUrl && !modelUrl) return '';
     // 如果已有 streamUrl 直接用，否则自动从 modelUrl 推断 meta.json
     const contentUrl = streamUrl || modelUrl.replace(/\/[^/]+\.(ply|spz|splat)$/, '/meta.json');
-    let url = `${VIEWER_BASE}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
+    let url = `${getViewerBase()}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
     // ★ 传入 modelTransform（用于修正方向/位置/缩放）
     if (modelTransform) {
       url += `&modelTransform=${encodeURIComponent(JSON.stringify(modelTransform))}`;

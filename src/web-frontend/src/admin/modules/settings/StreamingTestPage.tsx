@@ -12,6 +12,7 @@ import {
   ReloadOutlined, DashboardOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { getEngineBase } from '@/utils/apiConfig';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -23,7 +24,11 @@ interface TestModel {
   camera_params?: string;  // 保存的相机参数JSON
 }
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 const FORMAT_LABELS: Record<string, string> = {
   sog: '🌊 SOG(流式)', 'compressed.ply': '压缩PLY', ply: 'PLY', splat: 'SPLAT',
 };
@@ -178,7 +183,7 @@ const StreamingTestPage: React.FC = () => {
     if (cameraParams) {
       params.set('camera', cameraParams);
     }
-    return `${VIEWER_BASE}?${params.toString()}`;
+    return `${getViewerBase()}?${params.toString()}`;
   }, [modelUrl, currentModel?.streamUrl, cameraParams]);
 
   // ====== postMessage ======

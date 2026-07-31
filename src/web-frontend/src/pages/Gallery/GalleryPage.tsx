@@ -1,6 +1,30 @@
 // 画廊页面组件 - 全屏 3D 卡片展示 + 左侧导航
 // 使用 V3 组件 UniversalGaussianCardV3 + 后端 API 数据
 import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from 'react';
+
+// ★ 全局加载并发控制：3DGS 模型单文件 100MB+，同时加载 6 个会把带宽/CPU 吃满。
+//   用一个简单队列：同时最多 MAX_CONCURRENT 个模型在加载，其余排队等前一个完成或释放槽位。
+//   释放时机：iframe unmount 时（用户滚出视口/hover 离开/弹框关闭），或加载完成（ready/error）。
+const MAX_CONCURRENT_LOADS = 2;
+let _activeLoads = 0;
+const _loadWaiters: Array<() => void> = [];
+
+const acquireLoadSlot = (): Promise<void> => {
+  if (_activeLoads < MAX_CONCURRENT_LOADS) {
+    _activeLoads++;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => _loadWaiters.push(resolve));
+};
+
+const releaseLoadSlot = (): void => {
+  _activeLoads = Math.max(0, _activeLoads - 1);
+  const next = _loadWaiters.shift();
+  if (next) {
+    _activeLoads++;
+    next();
+  }
+};
 import { createPortal } from 'react-dom';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
@@ -17,6 +41,7 @@ import {
 import type { GalleryModelItem } from './gallery.api';
 import { toViewerProps } from '../../types/render-config';
 import type { RenderConfig } from '../../types/render-config';
+import { getEngineBase } from '../../utils/apiConfig';
 import './GalleryPage.css';
 
 // 分类图标映射
@@ -38,16 +63,46 @@ const CATEGORY_ICONS: Record<string, string> = {
 
 
 // ====== 镜头参数解析：把数据库 camera_params(JSON 字符串)安全地还原为 CameraConfig ======
+//   支持两种 DB 格式：
+//   A) 前端 CameraConfig：{position:[x,y,z], target:[x,y,z], zoom:number}
+//   B) 引擎 snapshot   ：{p:[x,y,z], a:[pitch,yaw,roll], d:distance, f:fov, cm:mode}
+//   格式 B 转换为 A：target = position + forward(p,a) * distance
 const parseCameraConfig = (raw?: string | null): CameraConfig | null => {
   if (!raw) return null;
   try {
     const obj = JSON.parse(raw);
+
+    // 格式 A：前端 CameraConfig（{position, target, zoom}）
     if (
       Array.isArray(obj?.position) && obj.position.length === 3 &&
       Array.isArray(obj?.target) && obj.target.length === 3 &&
       typeof obj?.zoom === 'number'
     ) {
       return obj as CameraConfig;
+    }
+
+    // 格式 B：引擎 snapshot（{p, a, d, f, cm}）→ 转换为 CameraConfig
+    //   引擎用 quaternion + Vec3.FORWARD=(0,0,-1) 计算前向向量：
+    //   forward = (-cos(pitch)*sin(yaw), sin(pitch), -cos(pitch)*cos(yaw))
+    if (Array.isArray(obj?.p) && obj.p.length === 3 &&
+        Array.isArray(obj?.a) && obj.a.length >= 2 &&
+        typeof obj?.d === 'number') {
+      const position = obj.p as [number, number, number];
+      const pitch = (obj.a[0] || 0) * Math.PI / 180;
+      const yaw = (obj.a[1] || 0) * Math.PI / 180;
+      const distance = obj.d;
+      const cosP = Math.cos(pitch);
+      const forward: [number, number, number] = [
+        -cosP * Math.sin(yaw),
+        Math.sin(pitch),
+        -cosP * Math.cos(yaw)
+      ];
+      const target: [number, number, number] = [
+        position[0] + forward[0] * distance,
+        position[1] + forward[1] * distance,
+        position[2] + forward[2] * distance
+      ];
+      return { position, target, zoom: 1 };
     }
   } catch { /* 解析失败则视为无保存镜头 */ }
   return null;
@@ -93,12 +148,17 @@ const PHASE_ORDER: Record<StreamPhase, number> = {
 // ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
 const FRAME_DELAYS = [300, 800, 2000, 4000];
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)加载引擎与 .webp 模型分片，绕过 Vite 代理（代理传大二进制慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 interface GalleryStreamCardProps {
   model: GalleryModelItem;
   autoPlay?: boolean;
   readOnly?: boolean; // ★ 弹框实例：只读缓存，不写回，避免覆盖网格已加载的状态
+  hideInternalPoster?: boolean; // ★ 父组件已有自己的海报遮罩时关闭内部海报，避免重复海报
   onReady?: () => void; // ★ 真正 ready（镜头还原完成）后通知父组件
   onError?: (message?: string) => void; // ★ 加载失败通知父组件
 }
@@ -141,6 +201,8 @@ function buildViewerSrc(
   //    存在 Y 轴翻转（倒立）；后台预览页(StreamingTestPage)同样以 webgl=1 强制 WebGL
   //    才能正立。此处对齐后台，保证 Gallery 流式模型与后台视觉一致、正立显示。
   params.set('webgl', '1');
+  // ★ 注：本函数仅用于流式模型（GalleryStreamCard）。流式模型绝对不锁 LOD
+  //   （引擎自然流式到终态）；LOD 锁只针对非流式，由 Showcase 的 locklod=1 控制。
 
   // ★ 传海报图给 viewer，内部渲染背景，消除白屏等待
   if (thumbnailUrl) {
@@ -162,12 +224,12 @@ function buildViewerSrc(
     params.set('modelTransform', JSON.stringify(modelTransform));
   }
 
-  // 网格卡片低预算快速预览，弹框全质量
+  // 网格卡片低预算快速预览（8M splats 足够看清形状，避免大模型 1M 渲染成"一团"），弹框全质量
   if (!isModal) {
-    params.set('budget', '1');
+    params.set('budget', '8');
   }
 
-  return `${VIEWER_BASE}?${params.toString()}`;
+  return `${getViewerBase()}?${params.toString()}`;
 }
 
 // ====== GalleryHoverCard: 鼠标悬停才加载3D，离开即销毁，避免多卡同时加载卡死 ======
@@ -189,21 +251,28 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
 
   // ★ 流式模型：缓存已 ready 则保持 iframe 挂载，重新悬停直接显示，不再黑屏重载
   const wasStreamReady = isStreaming && streamCache.hasReady(modelKey);
+  // ★ 统一规范(S3)：本次悬停加载是否已真正 ready（相机还原+清晰度），用于海报揭开判断
+  const [streamRevealed, setStreamRevealed] = useState(false);
 
   // ★ 非流式模型：始终挂载 3D + 海报覆盖 → isLoaded 后揭海报（避免相机闪现）
-  // ★ 流式模型：hover/pinned/已就绪时挂载 3D
+  // ★ 流式模型：hover/pinned/已就绪时才挂载 3D（不自动加载，6 个一起加载会卡）
   const shouldShow3D = !isStreaming || isPinned || hovering || wasStreamReady;
 
   // 海报显示逻辑：
   // - 非流式：始终显示，isLoaded 后淡出
   // - 流式：hover 期间交给 GalleryStreamCard 内部海报；未 hover 且未 ready 显示；已 ready 未 hover 覆盖在 iframe 上
-  const showPoster = isStreaming ? (!hovering && !wasStreamReady) : true;
-  const isPosterOverlay = !isStreaming || wasStreamReady;
+  // ★ 统一规范(S3/S5)：流式海报覆盖到本次悬停加载真正 ready(streamRevealed)，
+  //   重复悬停时重置 streamRevealed，避免直接暴露模糊首帧
+  const isStreamReadyNow = isStreaming && streamRevealed;
+  const showPoster = isStreaming ? !isStreamReadyNow : true;
+  // ★ 海报始终覆盖 3D（position: absolute + inset:0），避免与 iframe 内部 ?poster= 叠成两张
+  const isPosterOverlay = true;
   // 弹框打开时该模型的 viewer 被移到弹框，网格插槽变空，此时显示海报占位
-  const isPosterHidden = (!isStreaming && isLoaded && !isPinned) || (isStreaming && wasStreamReady && hovering);
+  const isPosterHidden = (!isStreaming && isLoaded && !isPinned) || isStreamReadyNow;
 
   const handleMouseEnter = () => {
     if (unmountTimerRef.current) { clearTimeout(unmountTimerRef.current); unmountTimerRef.current = null; }
+    setStreamRevealed(false); // ★ 统一规范(S3)：重新悬停时重置，避免直接暴露上次缓存的模糊首帧
     setHovering(true);
   };
 
@@ -231,7 +300,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
       {/* 3D 容器：流式悬停加载，非流式始终装载（海报覆盖直到定位完成） */}
       {shouldShow3D && (
         <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-          {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} /> : (
+          {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} onReady={() => setStreamRevealed(true)} hideInternalPoster /> : (
             // ★ 非流式模型使用共享 viewer 插槽，GalleryPage 通过 createPortal 把同一个实例注入这里或弹框
             <div
               ref={(el) => onRegisterSlot?.(model.id, el)}
@@ -247,10 +316,15 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
           </button>
         </div>
       )}
-      {/* 海报层：非流式覆盖在 3D 上方直到 autoCenter 完成；流式已就绪未 hover 时覆盖在 iframe 上 */}
+      {/* 海报层：非流式覆盖在 3D 上方直到 autoCenter 完成；流式已就绪未 hover 时覆盖在 iframe 上
+          ★ 关键：当 3D 在显示时（shouldShow3D=true），海报仍然可以渲染（覆盖住模糊的流式首帧），
+            但必须 pointer-events:none 让点击穿透到下方的 3D（拖拽用）。
+            之前 hover 时 streamRevealed 被重置为 false → 海报可见且可点击 → 点 3D 区域也打开弹框。
+            现在只在 3D 未显示时才让海报可点击（打开弹框），3D 显示时只允许"查看详情"按钮触发。 */}
       {showPoster && (
         <div
           className={`gallery-card-poster${isPosterOverlay ? ' gallery-card-poster--overlay' : ''}${isPosterHidden ? ' poster-ready' : ''}`}
+          style={{ pointerEvents: shouldShow3D ? 'none' : 'auto' }}
           onClick={() => onDetail(model)}
         >
           {model.thumbnail_url ? (
@@ -261,7 +335,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
               <span className="gallery-card-poster-name">{model.name}</span>
             </div>
           )}
-          {!wasStreamReady && isStreaming && (
+          {!shouldShow3D && isStreaming && (
             <div className="gallery-card-poster-overlay">
               <span className="gallery-card-poster-hint">🖱️ {isZh ? '悬停加载 3D' : 'Hover to load 3D'}</span>
             </div>
@@ -272,18 +346,22 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
   );
 }
 
-function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady, onError }: GalleryStreamCardProps) {
+function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError }: GalleryStreamCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
   const modelId = model.id || model.model_url || '';
 
-  // ★ 状态共享：从缓存获取已加载状态，弹框打开时直接 ready，不再走加载流程
+  // ★ 状态共享：从缓存获取已加载状态，但**不能直接用缓存的 ready 跳过海报**
+  //   否则第二次进入同一个模型时：缓存说 ready → 海报立即隐藏 → 但 iframe 实际还在重新挂载
+  //   → 3D 区域是黑屏（看不到海报也看不到模型）。必须让 initialPhase 走真实加载流程，
+  //   海报保留到 iframe 实际渲染首帧（phase 变为 'ready'）才揭开。
   const cachedEntry = streamCache.get(modelId);
-  const initialPhase: StreamPhase = cachedEntry?.phase === 'ready' ? 'ready' : 'idle';
+  const initialPhase: StreamPhase = 'idle'; // 强制走真实加载流程，海报不会被误隐藏
   const initialProgress = cachedEntry?.phase === 'ready' ? 100 : 0;
 
   const [phase, setPhase] = useState<StreamPhase>(initialPhase);
   const [isHovered, setIsHovered] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const mountTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const progressTimerRef = useRef<ReturnType<typeof setInterval>>();
   const progressStartRef = useRef<number>(0);
@@ -312,8 +390,71 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady,
     }
   }, [phase, simulatedProgress, readOnly, modelId, streamCache]);
 
-  // 网格模式下默认不加载；一旦开始加载或已就绪，即使鼠标移出也不卸载 iframe
+  // ★ 进度条平滑插值：和 Showcase 一致，避免数字与进度条不同步
+  //   targetProgressRef 是引擎/模拟器上报的目标值（simulatedProgress），
+  //   displayProgress 通过 requestAnimationFrame 逐步逼近，文字和宽度共用同一个值 → 严格同步
+  const [displayProgress, setDisplayProgress] = useState(0);
+  const targetProgressRef = useRef(0);
+  useEffect(() => {
+    targetProgressRef.current = simulatedProgress;
+  }, [simulatedProgress]);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      setDisplayProgress((prev) => {
+        const target = targetProgressRef.current;
+        const diff = target - prev;
+        if (Math.abs(diff) < 0.3) return target;
+        return prev + diff * 0.18;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  // 网格模式下默认不加载（hover 才挂载，避免 6 个一起加载卡顿）；弹框用 autoPlay=true 立即挂载
   const shouldMount = autoPlay || isHovered || phase !== 'idle';
+
+  // ★ 全局并发控制：shouldMount 变 true 时去抢槽位，最多 2 个同时加载。
+  //   canLoad=false 时不挂 iframe（进度条仍显示，提示"等待加载…"）。
+  //   释放时机：组件 unmount 时（hover 离开 + 缓存里没 ready）。
+  const [canLoad, setCanLoad] = useState(false);
+  const slotAcquiredRef = useRef(false);
+  useEffect(() => {
+    if (!shouldMount) {
+      // 卸载或不再需要加载，释放槽位
+      if (slotAcquiredRef.current) {
+        releaseLoadSlot();
+        slotAcquiredRef.current = false;
+        setCanLoad(false);
+      }
+      return;
+    }
+    // 已拿到槽位则无需重复获取
+    if (slotAcquiredRef.current) return;
+    let cancelled = false;
+    acquireLoadSlot().then(() => {
+      if (cancelled) {
+        releaseLoadSlot();
+        return;
+      }
+      slotAcquiredRef.current = true;
+      setCanLoad(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldMount]);
+  // 组件彻底 unmount 时释放
+  useEffect(() => {
+    return () => {
+      if (slotAcquiredRef.current) {
+        releaseLoadSlot();
+        slotAcquiredRef.current = false;
+      }
+    };
+  }, []);
 
   const streamUrl = model.stream_url || model.model_url;
   const posterIcon = CATEGORY_ICONS[model.category] || '🎬';
@@ -487,16 +628,17 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady,
 
   return (
     <div
+      ref={containerRef}
       className={`gallery-stream-card ${isReady ? 'loaded' : ''} ${phase === 'error' ? 'error' : ''} ${autoPlay ? 'autoplay' : ''} ${isLoading ? 'loading' : ''} ${isSettling ? 'settling' : ''}`}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={(e) => e.stopPropagation()}
     >
-      {shouldMount && (
+      {shouldMount && canLoad && (
         <iframe
           ref={iframeRef}
           className="gallery-stream-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, autoPlay, extractModelTransform(model.metadata_json))}
+          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, readOnly, extractModelTransform(model.metadata_json))}
           title={model.name}
           loading={autoPlay ? 'eager' : 'lazy'}
           allow="xr-spatial-tracking"
@@ -504,7 +646,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady,
         />
       )}
       {/* 海报层：加载完成前盖在 iframe 上；镜头还原完成后再淡出露出 3D 内容 */}
-      <div className={`gallery-stream-card__poster ${isReady ? 'gallery-stream-card__poster--hidden' : ''}`}>
+      <div className={`gallery-stream-card__poster ${(isReady || hideInternalPoster) ? 'gallery-stream-card__poster--hidden' : ''}`}>
         {model.thumbnail_url ? (
           <img
             src={model.thumbnail_url}
@@ -529,20 +671,6 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady,
           </div>
         </div>
 
-        {/* 加载进度指示器：模拟 0%→100%；settling 阶段显示“镜头还原中...” */}
-        {(isLoading || isSettling) && (
-          <div className="gallery-stream-card__loader">
-            <div className="gallery-stream-card__loader-track" />
-            <div
-              className="gallery-stream-card__loader-fill"
-              style={{ width: `${simulatedProgress}%` }}
-            />
-            <span className="gallery-stream-card__loader-text">
-              {isSettling ? '镜头还原中...' : `${simulatedProgress}%`}
-            </span>
-          </div>
-        )}
-
         {/* 就绪标记 */}
         {isReady && (
           <div className="gallery-stream-card__ready-tick">✓</div>
@@ -563,6 +691,22 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, onReady,
           </div>
         )}
       </div>
+      {/* ★ 加载进度指示器：独立于 poster 之外，避免 hideInternalPoster 把进度条也隐藏掉。
+          GalleryHoverCard 挂载本组件时传了 hideInternalPoster（隐藏内部海报），
+          若进度条在 poster 内则永远不可见——所以移到 poster 外，position:absolute + 高 z-index
+          覆盖在 GalleryHoverCard 的外部海报之上，只要 loading/settling 就始终显示。 */}
+      {(isLoading || isSettling) && (
+        <div className="gallery-stream-card__loader">
+          <div className="gallery-stream-card__loader-track" />
+          <div
+            className="gallery-stream-card__loader-fill"
+            style={{ width: `${displayProgress}%` }}
+          />
+          <span className="gallery-stream-card__loader-text">
+            {!canLoad ? '等待加载…' : isSettling ? '镜头还原中...' : `${Math.round(displayProgress)}%`}
+          </span>
+        </div>
+      )}
       <span className="gallery-card-gs-badge">3DGS</span>
     </div>
   );
@@ -805,6 +949,36 @@ export function GalleryPage() {
         );
       })
       .catch(() => { /* 失败静默：下次加载还会重试 */ });
+  }, []);
+
+  // ★ 统一规范(S1/S4)：首帧加载完成后，用当前 hero 镜头截图作为海报并同源保存 camera_params，
+  //   确保 海报封面 == 首帧镜头 == camera_params 三者同源（消除镜头对不上/模糊错位）。
+  //   仅对「尚无 camera_params」的模型触发；截图成功则海报+镜头同源入库，否则仅存镜头。
+  const persistPosterAndCamera = useCallback((id: string, cfg: CameraConfig) => {
+    let dataUrl: string | null = null;
+    try { dataUrl = sharedViewerRefs.current.get(id)?.screenshot?.() || null; } catch { dataUrl = null; }
+    const saveCameraOnly = () => persistCameraParams(id, cfg);
+    if (dataUrl && typeof dataUrl === 'string' && dataUrl.startsWith('data:image')) {
+      fetch(`/api/v1/models/${id}/thumbnail`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data_url: dataUrl, camera_params: JSON.stringify(cfg) }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((result: any) => {
+          if (!result) return saveCameraOnly();
+          setModels((prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? { ...m, camera_params: result.camera_params ?? JSON.stringify(cfg), thumbnail_url: result.thumbnail_url ?? m.thumbnail_url }
+                : m
+            )
+          );
+        })
+        .catch(() => saveCameraOnly());
+    } else {
+      saveCameraOnly();
+    }
   }, []);
 
   // ★ 弹框打开时恢复镜头：有保存镜头则还原 hero 视角，否则才自动居中
@@ -1246,6 +1420,7 @@ export function GalleryPage() {
                     model={detailModel}
                     autoPlay
                     readOnly={true}
+                    hideInternalPoster
                     onReady={() => setIsModalReady(true)}
                     onError={(msg) => setDetailError(msg || '流式模型加载失败')}
                   />
@@ -1255,14 +1430,24 @@ export function GalleryPage() {
                 // 这里只需要一个目标容器，真正的实例在页面底部统一渲染。
                 null
               )}
-              {/* 弹框海报覆盖层：优先使用 instantPosterUrl（打开瞬间截取的网格 viewer 高清图），再 fallback 缓存/缩略图 */}
-              {/* 只要有海报，就不显示无意义的 0% 进度条；完全没有海报时才显示轻量进度 */}
-              {(instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && !detailError && (
+              {/* 弹框海报覆盖层：始终渲染（之前条件渲染导致缩略图加载失败时黑屏） */}
+              {/* 缩略图存在时优先显示，不存在则用渐变背景 + 加载提示，避免黑屏 */}
+              {!detailError && (
                 <div className={`gallery-modal-poster ${isModalReady ? 'gallery-modal-poster--hidden' : ''}`}>
-                  <img
-                    src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
-                    alt={detailModel.name}
-                  />
+                  {(instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && (
+                    <img
+                      // ★ loading="eager" + fetchPriority="high" 让缩略图第一时间加载
+                      loading="eager"
+                      decoding="async"
+                      fetchPriority="high"
+                      src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
+                      alt={detailModel.name}
+                      onError={(e) => {
+                        // 缩略图加载失败时隐藏图片元素，露出渐变背景+加载提示，避免黑屏
+                        (e.currentTarget as HTMLImageElement).style.display = 'none';
+                      }}
+                    />
+                  )}
                   {!isModalReady && !instantPosterUrl && !modelScreenshotRef.current.has(detailModel.id) && (
                     <div className="gallery-modal-loading">
                       <div className="gallery-modal-loading__bar">
@@ -1355,7 +1540,7 @@ export function GalleryPage() {
                 setTimeout(() => {
                   try {
                     const cfg = sharedViewerRefs.current.get(id)?.saveCameraConfig();
-                    if (cfg) persistCameraParams(id, cfg);
+                    if (cfg) persistPosterAndCamera(id, cfg);
                   } catch { /* ignore */ }
                 }, 600);
               }

@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, createContext, useContext } from 'react';
 import './StreamModelCard.css';
 import type { RenderConfig } from '../../types/render-config';
+import { getEngineBase } from '../../utils/apiConfig';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -60,7 +61,12 @@ export function StreamCacheProvider({ children }: { children: React.ReactNode })
 const FRAME_DELAYS = [300, 800, 2000, 4000];
 
 // 流式查看器入口： supersplat-viewer 流式分支
-export const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+//   注意：不能在模块顶层求值（bootstrap 的 applyServerEndpoint 是异步的，
+//   顶层求值会早于 localStorage 写入），改为运行时函数，每次取最新被地址。
+export function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 export interface StreamModelSource {
   id: string;
@@ -98,7 +104,7 @@ export function buildViewerSrc(
   autoRotateSpeed?: number,
   renderConfig?: RenderConfig
 ): string {
-  const url = new URL(VIEWER_BASE, window.location.origin);
+  const url = new URL(getViewerBase(), window.location.origin);
   // 注意：不要手动 encodeURIComponent，URL 对象会自动处理
   url.searchParams.set('url', streamUrl);
   if (thumbnailUrl) {

@@ -18,6 +18,7 @@ import {
   CopyOutlined, CheckCircleOutlined, InfoCircleOutlined, EyeOutlined,
   CloudDownloadOutlined,
 } from '@ant-design/icons';
+import { getEngineBase } from '../../utils/apiConfig';
 
 // ====== 路径解析 ======
 const resolvePlyUrl = (plyPath?: string | null): string => {
@@ -34,7 +35,11 @@ const getPlyUrl = (plyPath?: string | null, outputDir?: string | null): string =
   if (outputDir) return resolvePlyUrl(outputDir + '/output.ply');
   return '';
 };
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp/.ply 走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 // ====== Props ======
 export interface SplatModelInfo {
@@ -111,7 +116,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     // 流式加载：自动切换到 meta.json（如果存在）
     const streamUrl = plyUrl.replace('/output.ply', '/meta.json');
     // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
-    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
+    return `${getViewerBase()}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
   }, [plyUrl]);
 
   /** 发送 postMessage 到 iframe */

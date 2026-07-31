@@ -26,6 +26,7 @@ import {
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { getEngineBase } from '../../utils/apiConfig';
 
 const { Text } = Typography;
 const { Dragger } = Upload;
@@ -489,8 +490,9 @@ const ModelConvertPage: React.FC = () => {
     if (!pathMatch) return '';
     const relativeUrl = '/static-models/' + pathMatch[1].replace(/\\/g, '/');
     // 使用 viewer26，确保支持 meta.json v2 流式格式
-    const VIEWER_BASE = import.meta.env.VITE_VIEWER_BASE || '/app/supersplat-viewer26';
-    return `${VIEWER_BASE}/index.html?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
+    // ★ 引擎入口与全站一致：优先后台配置的 api_base_url，否则同域前缀（Nginx 反代 /app）
+    const viewerBase = `${getEngineBase()}/app/supersplat-viewer26`;
+    return `${viewerBase}/index.html?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
   };
 
   const handlePreview = (record: ConvertRecord) => {

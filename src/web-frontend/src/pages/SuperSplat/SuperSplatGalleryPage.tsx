@@ -11,12 +11,17 @@ import { useTranslation } from '../../i18n';
 import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Gallery/gallery.api';
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
+import { getEngineBase } from '../../utils/apiConfig';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
 const PAGE_SIZE = 8;
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 /** 画廊流式模型卡片 - 支持 CSS 全屏展开预览 */
 const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: { 
@@ -42,7 +47,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const finalSrc = useMemo(() => {
     const cam = safeCameraParam;
-    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`;
+    return `${getViewerBase()}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`;
   }, []);
 
   // ★ 同步 camRef：cameraParams 或 cameraData 变化时 ref 立即更新
@@ -234,7 +239,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
         >
           <iframe
             ref={iframeRef}
-            src={`${VIEWER_BASE}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
+            src={`${getViewerBase()}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"

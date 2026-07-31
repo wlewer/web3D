@@ -43,6 +43,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // ★ host: true 允许同一局域网手机访问开发服务器（如 http://192.168.1.4:5173）
+    host: true,
     proxy: {
       // 代理API请求到后端
       '/api': {

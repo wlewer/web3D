@@ -62,7 +62,19 @@ export function getWsUrl(): string {
  */
 export function buildApiUrl(path: string): string {
   const base = getApiBase();
+  // base 为空（未配置后台地址）→ 走相对路径，由同域 Nginx/Vite 反代 /api
   return base ? `${base}${path}` : path;
+}
+
+/**
+ * 获取模型/引擎资源的基础地址（运行时解析，避免模块顶层求值早于 bootstrap）。
+ *
+ * 与 getEngineBase 同策略：优先后台配置的 api_base_url；否则同域前缀。
+ * 此处每次调用实时取，确保 Vite 开发（localhost 回退 :8000）与
+ * Nginx 部署（同域走反代）两种场景都能正确加载大体积模型/引擎资源。
+ */
+export function getModelBase(): string {
+  return getEngineBase();
 }
 
 /**
@@ -84,8 +96,21 @@ export function getEngineBase(): string {
     if (stripped && stripped !== base) return stripped;
     if (/^https?:\/\//.test(base)) return base;
   }
-  const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-  return `http://${host}:8000`;
+  // ★ 回退策略（无 localStorage / 未配置后台地址时）：
+  //   优先用「同域前缀」——即当前网页 origin 本身（部署后由 Nginx 反代 /api、/static-models 等）。
+  //   这样手机访问 your-domain.com 时，引擎/模型资源也走 your-domain.com（反代），不会错误拼 :8000。
+  //   仅当确实在本地开发、且同域 origin 是 localhost 这类开发主机时，才回退 :8000 直连。
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin; // 如 https://your-domain.com 或 http://192.168.1.4:5173
+    // 若非 localhost / 127.0.0.1（即已部署到真实域名/IP），直接用当前 origin 走反代
+    if (!/(localhost|127\.0\.0\.1)/.test(origin)) {
+      return origin;
+    }
+    // 本地开发且未配置后台地址：回退直连 :8000（Vite proxy 也会兜底 /api，但大文件直连更快）
+    const host = window.location.hostname;
+    return `http://${host}:8000`;
+  }
+  return 'http://localhost:8000';
 }
 
 /**

@@ -7,9 +7,16 @@
  * @version 2.0.0
  */
 import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { getEngineBase } from '../../utils/apiConfig';
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
-const DEFAULT_SETTINGS = '/app/supersplat-viewer26/settings.json';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大模型文件走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
+function getDefaultSettings(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/settings.json`;
+}
 
 export interface PlaycanvasViewerProps {
   /** 模型文件 URL (.ply, .splat, .spz, meta.json) */
@@ -115,7 +122,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   const viewerSrc = (() => {
     const p = new URLSearchParams();
     p.set('content', modelUrl);
-    p.set('settings', settingsUrl || DEFAULT_SETTINGS);
+    p.set('settings', settingsUrl || getDefaultSettings());
     if (posterUrl) p.set('poster', posterUrl);
     if (hideUI) p.set('noui', '1');
     if (pauseAnim) p.set('noanim', '1');
@@ -128,7 +135,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     }
     if (skyboxUrl) p.set('skybox', skyboxUrl);
     if (collisionUrl) p.set('collision', collisionUrl);
-    const url = `${VIEWER_BASE}?${p.toString()}`;
+    const url = `${getViewerBase()}?${p.toString()}`;
     srcRef.current = url;
     return url;
   })();
