@@ -152,13 +152,27 @@ const ModelPreview: React.FC<{ url: string }> = ({ url }) => {
     const checkUrl = async () => {
       while (attempt < MAX_AUTO_RETRIES && !cancelled) {
         try {
-          const resp = await fetch(url, { method: 'HEAD', cache: 'no-store' });
-          if (resp.ok) {
+          // 改用 GET Range[0-0]：HEAD 在很多 StaticFiles/CDN 场景下不稳，
+          // GET Range 既能验证可访问（拿 0 字节不浪费流量），也能穿透代理层。
+          // 接受 200/206/416（服务器响应了即代表文件就绪）。
+          const resp = await fetch(url, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            cache: 'no-store',
+          });
+          if (resp.ok || resp.status === 206 || resp.status === 416) {
             if (!cancelled) setPhase('loading');
             return;
           }
-        } catch (_) {
-          // 网络错误继续重试
+          // 真正的 4xx 错误：打印出来便于排查
+          if (resp.status >= 400 && resp.status < 500) {
+            console.warn(`[ModelPreview] 资源未就绪 status=${resp.status} url=${url}`);
+          }
+        } catch (e) {
+          // 网络错误继续重试（最后一轮打印，便于排查）
+          if (attempt === MAX_AUTO_RETRIES - 1) {
+            console.error(`[ModelPreview] 探测失败 url=${url}`, e);
+          }
         }
         attempt++;
         if (!cancelled) {
@@ -325,6 +339,45 @@ const GlbProgressOverlay: React.FC = () => {
   );
 };
 
+// ---- 工具函数：检测图片分辨率 ----
+const MAX_UPLOAD_RESOLUTION = 5000; // 腾讯混元3D API 单边分辨率上限
+
+/**
+ * 解析 estimatedTime 字符串（"30-60秒" / "60-120秒" / "10-20秒"）
+ * 返回预估时长的中间值（秒）
+ */
+function parseEstimatedSeconds(estimatedTime: string): number {
+  const match = estimatedTime.match(/(\d+)\s*[-~]\s*(\d+)/);
+  if (!match) {
+    // 兼容 "30秒" 这种单值情况
+    const single = estimatedTime.match(/(\d+)/);
+    return single ? parseInt(single[1], 10) : 60;
+  }
+  // 取范围中位数，更贴近用户预期
+  return Math.round((parseInt(match[1], 10) + parseInt(match[2], 10)) / 2);
+}
+
+/** 把秒数格式化为「X秒」或「M分SS秒」 */
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}秒`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return s === 0 ? `${m}分` : `${m}分${s}秒`;
+}
+
+function checkImageResolution(file: File, callback: (width: number, height: number) => void) {
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = () => {
+    callback(img.naturalWidth, img.naturalHeight);
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+}
+
 export const ProfessionalGenerationPage: React.FC = () => {
   const [currentModel, setCurrentModel] = useState<string>('hunyuan3d-cloud');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -358,11 +411,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);             // 已用秒数（每秒自增）
+  const [estimatedTotalSec, setEstimatedTotalSec] = useState(0); // 模型预计总耗时（秒）
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
+  const [imageSizeWarning, setImageSizeWarning] = useState<string>(''); // 分辨率超限警告
   const uploadRef = useRef<any>(null);
   const pollTimerRef = useRef<any>(null);
+  const elapsedTimerRef = useRef<any>(null);                   // 已用时长计时器
+  const startTimeRef = useRef<number>(0);                       // 任务开始时间戳
   
   // 使用统计 - 从后端API获取（额度由腾讯云API直接管理）
   const [usedQuota, setUsedQuota] = useState<number>(0);
@@ -533,12 +591,25 @@ export const ProfessionalGenerationPage: React.FC = () => {
         setPreviewImage(event.target?.result as string);
       };
       reader.readAsDataURL(file);
+
+      // 检测图片分辨率，超过腾讯混元3D限制（5000px）时给出提示
+      setImageSizeWarning('');
+      checkImageResolution(file, (w: number, h: number) => {
+        if (w > 5000 || h > 5000) {
+          setImageSizeWarning(
+            `⚠️ 您上传的图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
+            `系统将自动等比缩放后处理，不影响图片内容。` +
+            `建议使用单边不超过 5000px 的图片以获得最佳生成效果。`
+          );
+        }
+      });
       
       // 选择图片后隐藏上传区域
       setShowUploadArea(false);
     } else {
       setSelectedFile(null);
       setPreviewImage('');
+      setImageSizeWarning('');
       // 清除图片后显示上传区域
       setShowUploadArea(true);
     }
@@ -569,6 +640,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
           }
         };
         reader.readAsDataURL(file);
+        
+        // 多视角图片也检测分辨率
+        checkImageResolution(file, (w: number, h: number) => {
+          if (w > 5000 || h > 5000) {
+            setImageSizeWarning(
+              `⚠️ 「${viewKey}」视图图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
+              `系统将自动等比缩放后处理。`
+            );
+          }
+        });
       }
     };
     input.click();
@@ -643,6 +724,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
     setGeneratedUrl('');
     setError('');
     setSuccess('');
+    setElapsedSec(0);
+    // 启动已用时长计时器（每秒自增，与轮询器解耦）
+    startTimeRef.current = Date.now();
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startTimeRef.current) / 1000));
+    }, 1000);
+    // 设置模型预估总耗时（用于显示 "已用 X秒 / 预估 Y秒"）
+    setEstimatedTotalSec(parseEstimatedSeconds(model.estimatedTime));
 
     try {
       const formData = new FormData();
@@ -728,20 +818,25 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
   const pollTaskStatus = (taskId: string) => {
     setStatusText('正在生成3D模型...');
-    
+
     let retryCount = 0;
-    const maxRetries = 180; // 最多重试180次（3分钟）
-    
+    const maxRetries = 180; // 5秒/次 × 180 = 15分钟（覆盖后端 5-10 分钟 + 网络延迟）
+
     pollTimerRef.current = setInterval(async () => {
       try {
         retryCount++;
-        
+
         if (retryCount > maxRetries) {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          setError('生成超时，请稍后重试');
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setError(`生成超时（已等待 ${formatElapsed(totalElapsed)}），请稍后重试`);
           setLoading(false);
           return;
         }
@@ -778,10 +873,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
         if (taskStatus.progress !== undefined) {
           setProgress(taskStatus.progress);
         }
-        
-        // 更新状态消息
+
+        // 实时更新状态消息 + 已用时间（让用户清楚看到到底用了多久）
+        const currentElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        const elapsedText = formatElapsed(currentElapsed);
+        const estimatedText = estimatedTotalSec > 0 ? ` / 预估 ${formatElapsed(estimatedTotalSec)}` : '';
         if (taskStatus.message) {
-          setStatusText(taskStatus.message);
+          setStatusText(`${taskStatus.message}  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        } else {
+          setStatusText(`正在生成3D模型  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
         }
         
         // 检查是否完成
@@ -790,8 +890,13 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setProgress(100);
-          setStatusText('生成完成！');
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
           // 构建下载URL
           const modelUrl = `${getApiBase()}/api/v1/experimental/download/${taskId}`;
@@ -808,12 +913,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError(`生成失败：${taskStatus.message || '未知错误'}`);
           setLoading(false);
         }
       } catch (err: any) {
         console.error('[ProfessionalGeneration] Poll error:', err);
-        
+
         // 如果是网络错误，继续重试
         if (retryCount < maxRetries) {
           console.log(`[ProfessionalGeneration] Retry ${retryCount}/${maxRetries}`);
@@ -822,11 +931,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError('获取状态失败：' + (err.message || '未知错误'));
           setLoading(false);
         }
       }
-    }, 2000); // 每2秒轮询一次，减少服务器压力
+    }, 5000); // 每5秒轮询一次（与后端轮询节奏对齐，大幅减少服务器压力）
   };
 
   // ==================== Generation API 轮询（用于 sf3d/triposr/instantmesh/trellis2/gamba/tongyi3d） ====================
@@ -845,21 +958,30 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          setError('生成超时，请稍后重试');
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setError(`生成超时（已等待 ${formatElapsed(totalElapsed)}），请稍后重试`);
           setLoading(false);
           return;
         }
-        
+
         const response = await fetch(`${getApiBase()}/api/v1/generation/status/${uid}`, {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
         });
-        
+
         if (response.status === 401) {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
+          }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
           }
           message.warning('登录已过期，请重新登录');
           localStorage.removeItem('access_token');
@@ -868,21 +990,35 @@ export const ProfessionalGenerationPage: React.FC = () => {
           setLoading(false);
           return;
         }
-        
+
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        
+
         const genStatus = await response.json();
-        
+
         if (genStatus.progress !== undefined) setProgress(genStatus.progress);
-        if (genStatus.message) setStatusText(genStatus.message);
+
+        // 实时更新状态消息 + 已用时间
+        const currentElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        const elapsedText = formatElapsed(currentElapsed);
+        const estimatedText = estimatedTotalSec > 0 ? ` / 预估 ${formatElapsed(estimatedTotalSec)}` : '';
+        if (genStatus.message) {
+          setStatusText(`${genStatus.message}  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        } else {
+          setStatusText(`正在生成3D模型  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        }
         
         if (genStatus.status === 'completed') {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setProgress(100);
-          setStatusText('生成完成！');
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
           const modelUrl = `${getApiBase()}/api/v1/generation/download/${uid}`;
           setGeneratedUrl(modelUrl);
@@ -895,6 +1031,10 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError(`生成失败：${genStatus.message || '未知错误'}`);
           setLoading(false);
         }
@@ -904,11 +1044,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError('获取状态失败：' + (err.message || '未知错误'));
           setLoading(false);
         }
       }
-    }, 2000);
+    }, 5000); // 每5秒轮询一次（与后端轮询节奏对齐，大幅减少服务器压力）
   };
 
   const handleDownload = () => {
@@ -930,6 +1074,20 @@ export const ProfessionalGenerationPage: React.FC = () => {
       return () => clearTimeout(timer);
     }
   }, [success]);
+
+  // 组件卸载时清理所有计时器，避免内存泄漏
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const currentModelConfig = PROFESSIONAL_MODELS.find(m => m.id === currentModel);
 
@@ -1236,6 +1394,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
           )}
           {success && (
             <Alert message={success} type="success" showIcon style={{ marginBottom: 8 }} />
+          )}
+          {imageSizeWarning && (
+            <Alert 
+              message={imageSizeWarning} 
+              type="warning" 
+              showIcon 
+              closable 
+              onClose={() => setImageSizeWarning('')}
+              style={{ marginBottom: 8 }} 
+            />
           )}
 
           {/* ---- 图片上传区域 ---- */}
@@ -1695,6 +1863,29 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 </div>
               </div>
               <div style={styles.statusText}>{statusText}</div>
+              {/* 时间统计：实时显示已用时长，让用户清楚知道到底用了多少时间 */}
+              <div style={{
+                marginTop: 6,
+                fontSize: 12,
+                color: '#666',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}>
+                <span style={{ color: estimatedTotalSec > 0 && elapsedSec > estimatedTotalSec ? '#fa541c' : '#666' }}>
+                  ⏱️ 已用 {formatElapsed(elapsedSec)}
+                </span>
+                <span style={{ color: '#999' }}>
+                  {estimatedTotalSec > 0 && (
+                    <>预估 {formatElapsed(estimatedTotalSec)}</>
+                  )}
+                  {estimatedTotalSec > 0 && elapsedSec > estimatedTotalSec && (
+                    <span style={{ color: '#fa541c', marginLeft: 8 }}>
+                      ⚠️ 已超出预估时间
+                    </span>
+                  )}
+                </span>
+              </div>
             </div>
           )}
         </div>

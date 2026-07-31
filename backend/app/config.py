@@ -104,7 +104,9 @@ class Settings(BaseSettings):
         "http://localhost:5174",
         "http://localhost:5175",
         "http://localhost:5176",
-        "http://localhost:8080"
+        "http://localhost:8080",
+        "https://localhost",   # Capacitor Android WebView (androidScheme=https)
+        "http://localhost",    # Capacitor iOS / 部分 WebView
     ]
     
     # ==================== 限流配置 ====================

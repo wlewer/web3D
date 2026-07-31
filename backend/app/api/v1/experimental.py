@@ -568,6 +568,58 @@ async def _handle_mock_generation(
     }
 
 
+async def _update_task_on_error(task_id: str, store, error_code: str, error_msg: str, user_id: str, db) -> None:
+    """统一的生成失败错误分类与任务更新（避免 DRY 违规）。
+
+    根据错误码和错误消息，分类判断失败原因并更新任务状态。
+    供内层结果处理和外交异常捕获复用。
+
+    Args:
+        task_id: 生成任务ID
+        store: TaskStore 实例（异步）
+        error_code: 腾讯云SDK错误码（如 InvalidParameterValue.InvalidImageResolution）
+        error_msg: 错误详情消息
+        user_id: 当前用户ID
+        db: 数据库异步会话
+    """
+    from app.services.quota_service import QuotaService
+
+    error_lower = error_msg.lower()
+    code_lower = error_code.lower()
+
+    if error_code in ('ResourceInsufficient', 'FailedOperation.ResourcePackExhausted') \
+            or 'resourceinsufficient' in error_lower \
+            or 'resourcepackexhausted' in error_lower:
+        await store.update_task(task_id, {
+            'status': 'failed',
+            'message': '❌ 腾讯混元3D资源包已用完！请前往腾讯云控制台购买更多资源包。',
+            'resource_exhausted': True
+        })
+        logger.error(f"[Cloud] 资源包已耗尽: code={error_code}, msg={error_msg}")
+
+    elif 'invalidimageresolution' in code_lower or 'invalidimageresolution' in error_lower:
+        # 图片分辨率不符合要求（128-5000），应已被自动缩放处理兜底
+        await store.update_task(task_id, {
+            'status': 'failed',
+            'message': '❌ 图片分辨率不符合要求！请上传单边分辨率在 128-5000 像素之间的图片。',
+        })
+        logger.error(f"[Cloud] 图片分辨率超限（缩放未兜底）: code={error_code}, msg={error_msg}")
+
+    else:
+        await store.update_task(task_id, {
+            'status': 'failed',
+            'message': f'生成失败: {error_msg} (code: {error_code})'
+        })
+        logger.error(f"[Cloud] API调用失败: code={error_code}, msg={error_msg}")
+
+    # 记录API调用失败（统计用）—— 不能因统计失败而中断主流程
+    try:
+        quota_service = QuotaService(db)
+        await quota_service.record_api_call(user_id, success=False)
+    except Exception as stat_err:
+        logger.warning(f"[Cloud] 统计记录失败（不影响主流程）: {stat_err}")
+
+
 async def _handle_cloud_generation(
     task_id: str,
     file: UploadFile,
@@ -683,12 +735,24 @@ async def _handle_cloud_generation(
             )
 
             if result['success']:
+                # 检查是否有图片自动缩放，若有则生成友好提示
+                success_message = '生成完成！'
+                image_resize_info = result.get('image_resized')
+                if image_resize_info:
+                    orig = image_resize_info['original']
+                    new = image_resize_info['resized']
+                    success_message = (
+                        f'生成完成！（检测到原图分辨率 {orig[0]}x{orig[1]} 超出上限 5000，'
+                        f'已将图片等比缩放至 {new[0]}x{new[1]} 后处理，未影响生成质量）'
+                    )
+
                 await store.update_task(task_id, {
                     'progress': 100,
                     'status': 'completed',
-                    'message': '生成完成！',
+                    'message': success_message,
                     'glb_path': str(output_path),
-                    'generation_time': result['generation_time']
+                    'generation_time': result['generation_time'],
+                    'image_resized': image_resize_info,
                 })
 
                 # 记录API调用成功（仅统计）
@@ -736,67 +800,14 @@ async def _handle_cloud_generation(
             else:
                 error_msg = result.get('error', '未知错误')
                 error_code = result.get('error_code', '')
-
-                # 检测是否为资源包耗尽错误（优先使用error_code精确判断）
-                is_resource_exhausted = (
-                    error_code in ('ResourceInsufficient', 'FailedOperation.ResourcePackExhausted') or
-                    'resourceinsufficient' in error_msg.lower() or
-                    'resourcepackexhausted' in error_msg.lower()
-                )
-                if is_resource_exhausted:
-                    await store.update_task(task_id, {
-                        'status': 'failed',
-                        'message': (
-                            '❌ 腾讯混元3D资源包已用完！'
-                            '请前往腾讯云控制台购买更多资源包。'
-                        ),
-                        'resource_exhausted': True
-                    })
-                    logger.error(f"[Cloud] 资源包已耗尽: code={error_code}, msg={error_msg}")
-                else:
-                    # 显示实际错误信息（便于排查问题）
-                    await store.update_task(task_id, {
-                        'status': 'failed',
-                        'message': f"生成失败: {error_msg} (code: {error_code})"
-                    })
-                    logger.error(f"[Cloud] API调用失败 (非资源包问题): code={error_code}, msg={error_msg}")
-
-                # 记录API调用失败（仅统计）
-                quota_service = QuotaService(db)
-                await quota_service.record_api_call(current_user.id, success=False)
+                await _update_task_on_error(task_id, store, error_code, error_msg, current_user.id, db)
 
         except Exception as e:
             error_str = str(e)
+            error_code = getattr(e, 'code', 'Unknown')
             logger.error(f"[Cloud] Generation exception: {error_str}", exc_info=True)
             store = get_task_store()
-
-            # 使用精确匹配检测资源包耗尽
-            is_resource_exhausted = (
-                'resourceinsufficient' in error_str.lower() or
-                'resourcepackexhausted' in error_str.lower() or
-                'FailedOperation.ResourcePackExhausted' in error_str
-            )
-            if is_resource_exhausted:
-                await store.update_task(task_id, {
-                    'status': 'failed',
-                    'message': (
-                        '❌ 腾讯混元3D资源包已用完！'
-                        '请前往腾讯云控制台购买更多资源包。'
-                    ),
-                    'resource_exhausted': True
-                })
-            else:
-                await store.update_task(task_id, {
-                    'status': 'failed',
-                    'message': f"生成失败: {error_str}"
-                })
-
-            # 记录API调用失败（仅统计）
-            try:
-                quota_service = QuotaService(db)
-                await quota_service.record_api_call(current_user.id, success=False)
-            except Exception:
-                pass
+            await _update_task_on_error(task_id, store, error_code, error_str, current_user.id, db)
 
     if background_tasks:
         background_tasks.add_task(cloud_process)
