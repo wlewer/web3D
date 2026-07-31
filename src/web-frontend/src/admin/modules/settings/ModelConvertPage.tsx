@@ -26,7 +26,7 @@ import {
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
-import { getEngineBase } from '../../utils/apiConfig';
+import { getEngineBase } from '../../../utils/apiConfig';
 
 const { Text } = Typography;
 const { Dragger } = Upload;
