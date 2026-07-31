@@ -8,12 +8,14 @@ import {
   Space,
   Spin,
   Switch,
+  Tabs,
   Tag,
   Typography,
   message,
   theme,
 } from 'antd';
 import {
+  ApiOutlined,
   CheckCircleOutlined,
   CloudOutlined,
   ExclamationCircleOutlined,
@@ -941,73 +943,104 @@ const ApiKeyTab = () => {
         {/* 右侧配置表单 */}
         <div>
           <Spin spinning={loading}>
-            {/* 部署访问地址：静态包部署后在此动态配置后端 IP/端口 */}
-            <ServiceEndpointPanel />
-            {categories && (
-              <Collapse
-                items={categoryOrder.map((key) => {
-                  const group = categories[key];
-                  const meta =
-                    categoryMeta[key] || { color: token.colorPrimary, icon: <SettingOutlined /> };
-                  const hasUnconfigured = group.items.some(
-                    (it) => !it.value && it.source === 'none',
-                  );
-                  const models = CATEGORY_MODELS[key];
-                  return {
-                    key,
-                    label: (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          width: '100%',
-                        }}
-                      >
-                        <Space size={8}>
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              width: 24,
-                              height: 24,
-                              borderRadius: '50%',
-                              background: meta.color,
-                              color: '#fff',
-                              fontSize: 12,
-                            }}
-                          >
-                            {meta.icon}
-                          </span>
-                          <span style={{ fontWeight: 600 }}>{group.label}</span>
-                        </Space>
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: models
-                              ? token.colorTextSecondary
-                              : hasUnconfigured
-                              ? token.colorWarning
-                              : token.colorSuccess,
-                          }}
-                        >
-                          {models
-                            ? `关联 ${models.length} 个生成模型`
-                            : hasUnconfigured
-                            ? '待配置'
-                            : '已配置'}
-                        </span>
-                      </div>
-                    ),
-                    children: renderCategoryBody(key, group),
-                  };
-                })}
-                activeKey={activeKeys}
-                onChange={(keys) => setActiveKeys(keys as string[])}
-                size="small"
-              />
-            )}
+            <Tabs
+              defaultActiveKey="keys"
+              size="middle"
+              items={[
+                {
+                  key: 'keys',
+                  label: (
+                    <span>
+                      <KeyOutlined /> API 密钥配置
+                    </span>
+                  ),
+                  children: categories ? (
+                    <Collapse
+                      items={categoryOrder.map((key) => {
+                        const group = categories[key];
+                        const meta =
+                          categoryMeta[key] || { color: token.colorPrimary, icon: <SettingOutlined /> };
+                        const hasUnconfigured = group.items.some(
+                          (it) => !it.value && it.source === 'none',
+                        );
+                        const models = CATEGORY_MODELS[key];
+                        return {
+                          key,
+                          label: (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                width: '100%',
+                              }}
+                            >
+                              <Space size={8}>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: '50%',
+                                    background: meta.color,
+                                    color: '#fff',
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  {meta.icon}
+                                </span>
+                                <span style={{ fontWeight: 600 }}>{group.label}</span>
+                              </Space>
+                              <span
+                                style={{
+                                  fontSize: 12,
+                                  color: models
+                                    ? token.colorTextSecondary
+                                    : hasUnconfigured
+                                    ? token.colorWarning
+                                    : token.colorSuccess,
+                                }}
+                              >
+                                {models
+                                  ? `关联 ${models.length} 个生成模型`
+                                  : hasUnconfigured
+                                  ? '待配置'
+                                  : '已配置'}
+                              </span>
+                            </div>
+                          ),
+                          children: renderCategoryBody(key, group),
+                        };
+                      })}
+                      activeKey={activeKeys}
+                      onChange={(keys) => setActiveKeys(keys as string[])}
+                      size="small"
+                    />
+                  ) : null,
+                },
+                {
+                  key: 'endpoint',
+                  label: (
+                    <span>
+                      <ApiOutlined /> 部署访问地址
+                    </span>
+                  ),
+                  children: (
+                    <>
+                      <Alert
+                        type="info"
+                        showIcon
+                        style={{ marginBottom: 12 }}
+                        message="静态包部署后，在此填写后端 API 地址（IP:端口），前端将动态指向它，无需改代码或重新打包。"
+                      />
+                      <ServiceEndpointPanel />
+                    </>
+                  ),
+                },
+              ]}
+            />
           </Spin>
         </div>
       </div>
