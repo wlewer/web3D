@@ -32,6 +32,7 @@ import {
   type ApiKeyItem,
   settingsApi,
 } from './api';
+import ServiceEndpointPanel from './ServiceEndpointPanel';
 
 const { Text, Paragraph } = Typography;
 const { useToken } = theme;
@@ -940,6 +941,8 @@ const ApiKeyTab = () => {
         {/* 右侧配置表单 */}
         <div>
           <Spin spinning={loading}>
+            {/* 部署访问地址：静态包部署后在此动态配置后端 IP/端口 */}
+            <ServiceEndpointPanel />
             {categories && (
               <Collapse
                 items={categoryOrder.map((key) => {

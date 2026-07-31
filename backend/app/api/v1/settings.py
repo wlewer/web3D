@@ -804,6 +804,32 @@ async def get_service_endpoints(
         )
 
 
+@router.get("/service-endpoints/public")
+async def get_service_endpoints_public(db: AsyncSession = Depends(get_db)):
+    """
+    公开只读端点：仅暴露 api_base_url，供前端启动时动态发现后端地址。
+    无需认证（前端 bootstrap 尚未登录即可调用，且走同源 Nginx 反代）。
+    不做任何密钥/内部端点泄露，仅返回前端渲染所需的主机前缀。
+    """
+    try:
+        from app.config import settings as app_settings
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == SERVICE_ENDPOINTS_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        stored_values = setting.value if setting else {}
+
+        env_val = getattr(app_settings, 'API_BASE_URL', '') or ''
+        api_base_url = (stored_values.get('api_base_url') or env_val or '').strip()
+
+        return {"api_base_url": api_base_url}
+    except Exception as e:
+        logger.error(f"Failed to get public service endpoint: {str(e)}")
+        # 失败时静默返回空，前端回退到同源默认
+        return {"api_base_url": ""}
+
+
 @router.put("/service-endpoints")
 async def update_service_endpoints(
     body: EndpointBatchUpdate,

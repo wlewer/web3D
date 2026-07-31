@@ -188,6 +188,10 @@ class Settings(BaseSettings):
 
     # ==================== Node.js 转换服务配置 ====================
     NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址
+
+    # ==================== 前端动态发现后端地址 ====================
+    # 部署时可在 .env 或环境变量设置，前端 bootstrap 会优先读取此值作为 api_base_url
+    API_BASE_URL: str = ""
     
     class Config:
         env_file = ".env"
