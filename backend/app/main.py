@@ -10,9 +10,13 @@ from loguru import logger
 import os
 import uuid
 
+from dotenv import load_dotenv
+load_dotenv()  # 加载 backend/.env，确保 OPENSPLAT_REAL 等变量生效
+
 from app.config import settings
 from app.database import engine, Base
 from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
+from app.api.v1 import render_engines as render_engines_router
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
@@ -117,6 +121,9 @@ def create_application() -> FastAPI:
     
     # 系统状态/连通性测试（无认证）
     application.include_router(system_router.router, prefix="/api/v1/system", tags=["系统"])
+
+    # 渲染引擎插件化与版本控制（无认证，前端统一解析层消费）
+    application.include_router(render_engines_router.router, prefix="/api/v1", tags=["渲染引擎"])
     
     # 健康检查端点
     @application.get("/health")
@@ -264,7 +271,11 @@ def create_application() -> FastAPI:
 
     # ========== 挂载 SuperSplat 下载模型静态文件 ==========
     # SuperSplat 模型存储在 D:\HBuilderProjects\web3D\models\supersplat\
-    supersplat_models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "supersplat")
+    # ★ 修复(2026-08-03)：与 /static-models 一致，需上溯 3 层到项目根 web3D/
+    supersplat_models_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "models", "supersplat"
+    )
     supersplat_models_dir_abs = os.path.abspath(supersplat_models_dir)
     if os.path.exists(supersplat_models_dir_abs):
         application.mount("/supersplat-models", StaticFiles(directory=supersplat_models_dir_abs), name="supersplat-models")
