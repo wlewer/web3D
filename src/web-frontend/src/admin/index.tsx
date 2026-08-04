@@ -7,6 +7,7 @@
 import React from 'react';
 import { ConfigProvider, App as AntdApp } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import enUS from 'antd/locale/en_US';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Refine } from '@refinedev/core';
 import { AdminApp } from './App';
@@ -26,6 +27,13 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// 根据共享语言偏好（localStorage.language）动态选择 antd 语言包，
+// 避免 DatePicker 等组件语言与当前语言不一致。
+function getAntdLocale() {
+  const lang = localStorage.getItem('language');
+  return lang === 'en-US' ? enUS : zhCN;
+}
 
 // 受保护的路由组件
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -53,7 +61,7 @@ export const AdminEntry: React.FC = () => {
     return (
       <QueryClientProvider client={queryClient}>
         <ConfigProvider
-          locale={zhCN}
+          locale={getAntdLocale()}
           theme={theme}
         >
           <AntdApp>
@@ -79,7 +87,7 @@ export const AdminEntry: React.FC = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <ConfigProvider
-        locale={zhCN}
+        locale={getAntdLocale()}
         theme={theme}
       >
         <AntdApp>

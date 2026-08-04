@@ -9,6 +9,7 @@
  * 这是零破坏升级的核心：保证所有现有页面行为完全不变。
  */
 import React from 'react';
+import { getT, formatMessage } from '../../i18n';
 import type { NavMenuItem } from '../../types/template';
 import { ErrorBoundary } from './ErrorBoundary';
 import { readMenuEngine } from './resolveViewer';
@@ -57,14 +58,15 @@ interface LegacyPageProps {
  * 支持从 navItem 中提取 gallery_layout 并作为 layoutKey 传递给子组件。
  */
 export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigate, navItem }) => {
+  const t = getT();
   const Comp = LEGACY_PAGE_MAP[pageComponent];
 
   if (!Comp) {
     return (
       <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.5)' }}>
-        <h2>页面未找到</h2>
-        <p>组件标识: {pageComponent}</p>
-        <p>该页面的导航菜单配置了 page_component="{pageComponent}"，但系统未找到对应的页面组件。</p>
+        <h2>{t.system.pageNotFound}</h2>
+        <p>{t.system.componentIdentifier}: {pageComponent}</p>
+        <p>{formatMessage(t.system.pageComponentMissing, { pageComponent })}</p>
       </div>
     );
   }
@@ -90,8 +92,8 @@ export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigat
 
   return (
     <React.Suspense fallback={
-      <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.3)' }}>
-        Loading...
+        <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.3)' }}>
+        {t.system.loading}
       </div>
     }>
     <ErrorBoundary>

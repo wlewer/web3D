@@ -42,6 +42,8 @@ export const i18nProvider: I18nProvider = {
 
   changeLocale: (locale: string) => {
     currentLocale = locale;
+    // 与公网前台共享同一语言偏好键，确保前后台切换互通
+    localStorage.setItem('language', locale);
     localStorage.setItem('locale', locale);
     window.location.reload();
   },
@@ -51,8 +53,8 @@ export const i18nProvider: I18nProvider = {
   },
 };
 
-// 初始化语言
-const savedLocale = localStorage.getItem('locale');
+// 初始化语言：优先读共享键 'language'，兼容旧的 'locale'
+const savedLocale = localStorage.getItem('language') || localStorage.getItem('locale');
 if (savedLocale && translations[savedLocale as keyof typeof translations]) {
   currentLocale = savedLocale;
 }

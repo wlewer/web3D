@@ -92,6 +92,16 @@ export function useLanguage() {
   return { language, setLanguage, toggleLanguage, languages: LANGUAGES };
 }
 
+// 非 Hook 上下文读取：供 class 组件（如 ErrorBoundary）或模块级代码获取当前语言/翻译
+export function getLanguage(): Language {
+  const saved = localStorage.getItem('language');
+  return (saved && saved in LANGUAGES) ? (saved as Language) : 'zh-CN';
+}
+
+export function getT(): Translations {
+  return translationsMap[getLanguage()];
+}
+
 // 辅助函数：格式化翻译字符串
 export function formatMessage(template: string, params?: Record<string, string | number>): string {
   if (!params) return template;

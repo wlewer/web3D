@@ -201,6 +201,7 @@ export function StreamModelCard({
 }: StreamModelCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
+  const t = getT();
   const modelId = model.id || model.modelUrl || '';
 
   const cachedEntry = streamCache.get(modelId);
@@ -398,7 +399,7 @@ export function StreamModelCard({
             <span className="stream-model-card__icon">{categoryIcon}</span>
             <span className="stream-model-card__label">{categoryLabel}</span>
           </div>
-          <div className="stream-model-card__error">流式地址缺失</div>
+          <div className="stream-model-card__error">{t.system.streamUrlMissing}</div>
         </div>
       </div>
     );
@@ -425,10 +426,10 @@ export function StreamModelCard({
           </div>
           <div className="stream-model-card__spinner" />
           <div className="stream-model-card__status">
-            {phase === 'idle' && '等待播放'}
-            {phase === 'connecting' && '连接流式服务…'}
-            {phase === 'rendering' && '渲染首帧…'}
-            {phase === 'settling' && '恢复镜头…'}
+            {phase === 'idle' && t.system.waitingToPlay}
+            {phase === 'connecting' && t.system.connectingStream}
+            {phase === 'rendering' && t.system.renderingFirstFrame}
+            {phase === 'settling' && t.system.restoringCamera}
           </div>
         </div>
       )}
@@ -454,7 +455,7 @@ export function StreamModelCard({
               }
             }}
           >
-            {hasFirstFrame ? '加载异常，点击继续交互' : '加载失败，请重试'}
+            {hasFirstFrame ? t.system.loadErrorContinue : t.system.loadFailedRetry}
           </div>
         </div>
       )}

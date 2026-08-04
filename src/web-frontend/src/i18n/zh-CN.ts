@@ -488,6 +488,77 @@ export const zhCN = {
       pageCount: '共{{total}}页',
     },
   },
+
+  // 系统/框架级兜底文案（组件加载失败、页面未找到、流式卡片状态等）
+  system: {
+    // TemplateRenderer
+    unconfiguredSlot: '未配置的插槽',
+    componentLoadFailed: '组件加载失败',
+    templateLayoutEmpty: '模板布局为空，请配置 layout_config.sections',
+    templateLoading: '模板加载中...',
+    templateLoadFailedTitle: '模板加载失败',
+    templateNotFound: '未找到模板',
+    // LegacyPage
+    loading: '加载中...',
+    pageNotFound: '页面未找到',
+    componentIdentifier: '组件标识',
+    pageComponentMissing: '该页面的导航菜单配置了 page_component="{{pageComponent}}"，但系统未找到对应的页面组件。',
+    // ErrorBoundary
+    renderException: '页面渲染异常',
+    unknownError: '未知错误',
+    // App.tsx 公共兜底
+    routeNotConfigured: '当前路由未配置导航菜单条目',
+    loading3dSogLab: '加载 3D-SOG 实验室...',
+    loadingShowcase: '加载 Showcase...',
+    loadingEditor: '加载编辑器...',
+    // StreamModelCard
+    streamUrlMissing: '流式地址缺失',
+    waitingToPlay: '等待播放',
+    connectingStream: '连接流式服务…',
+    renderingFirstFrame: '渲染首帧…',
+    restoringCamera: '恢复镜头…',
+    loadErrorContinue: '加载异常，点击继续交互',
+    loadFailedRetry: '加载失败，请重试',
+    // LazyModel3D
+    loadFailed: '加载失败',
+  },
+
+  // Spark 编辑器（公开站点 3D 编辑器）
+  sparkEditor: {
+    undo: '撤销',
+    redo: '重做',
+    delete: '删除',
+    resetView: '重置视角',
+    saveScene: '保存场景',
+    exportGLB: '导出GLB',
+    sceneInfo: '场景信息',
+    totalPoints: '总点数:',
+    selectedPoints: '选中点数:',
+    displaySettings: '显示设置',
+    pointSize: '点大小:',
+    showGrid: '显示网格:',
+    animationControl: '动画控制',
+    autoRotate: '自动旋转:',
+    rotationSpeed: '旋转速度:',
+    shortcuts: '快捷键',
+    focusSelected: '聚焦选中',
+    pauseRotation: '暂停旋转',
+    initSuccess: '3D编辑器初始化成功',
+    initFailed: '3D编辑器初始化失败',
+    modelLoaded: '模型加载成功: {{count}} 个点',
+    modelLoadFailed: '模型加载失败',
+    demoLoaded: '演示场景加载成功',
+    demoLoadFailed: '演示场景加载失败',
+    undone: '已撤销',
+    redone: '已重做',
+    deletedPoints: '已删除 {{count}} 个点',
+    selectToDelete: '请先选择要删除的点',
+    viewReset: '视角已重置',
+    sceneSaved: '场景保存成功',
+    saveFailed: '保存失败',
+    glbExported: 'GLB导出成功',
+    exportFailed: '导出失败',
+  },
 };
 
 export type Translations = typeof zhCN;

@@ -156,6 +156,7 @@ function AppContent() {
   };
 
   const [currentPage, setCurrentPage] = useState('home');
+  const { t } = useTranslation();
 
   // nav_menus API 数据（空 = 回退硬编码模式）
   const [navItems, setNavItems] = useState<NavMenuItem[] | null>(null);
@@ -299,8 +300,8 @@ function AppContent() {
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
-          <h2 style={{ color: 'rgba(255,255,255,0.6)' }}>页面未找到</h2>
-          <p>当前路由未配置导航菜单条目</p>
+          <h2 style={{ color: 'rgba(255,255,255,0.6)' }}>{t.system.pageNotFound}</h2>
+          <p>{t.system.routeNotConfigured}</p>
         </div>
       );
     }

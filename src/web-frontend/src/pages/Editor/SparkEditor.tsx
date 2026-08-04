@@ -14,6 +14,7 @@ import {
   DownloadOutlined
 } from '@ant-design/icons';
 import './SparkEditor.css';
+import { useTranslation, formatMessage } from '../../i18n';
 
 interface SparkEditorProps {
   initialModelUrl?: string;
@@ -22,6 +23,7 @@ interface SparkEditorProps {
 
 export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const { t } = useTranslation();
   const sparkInstanceRef = useRef<any>(null);
   
   const [isLoading, setIsLoading] = useState(false);
@@ -69,10 +71,10 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
         setupEventListeners(spark);
 
         setIsLoading(false);
-        message.success('3D编辑器初始化成功');
+        message.success(t.sparkEditor.initSuccess);
       } catch (error) {
         console.error('Spark初始化失败:', error);
-        message.error('3D编辑器初始化失败');
+        message.error(t.sparkEditor.initFailed);
         setIsLoading(false);
       }
     };
@@ -100,10 +102,10 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
       setTotalPoints(stats.pointCount || 0);
       setIsLoading(false);
       
-      message.success(`模型加载成功: ${stats.pointCount || 0} 个点`);
+      message.success(formatMessage(t.sparkEditor.modelLoaded, { count: stats.pointCount || 0 }));
     } catch (error) {
       console.error('模型加载失败:', error);
-      message.error('模型加载失败');
+      message.error(t.sparkEditor.modelLoadFailed);
       setIsLoading(false);
     }
   };
@@ -119,7 +121,7 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
       await spark.loadPointCloud(pointCloud);
       
       setTotalPoints(pointCloud.length);
-      message.success('演示场景加载成功');
+      message.success(t.sparkEditor.demoLoaded);
     } catch (error) {
       console.error('演示场景加载失败:', error);
     }
@@ -168,7 +170,7 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
     const spark = sparkInstanceRef.current;
     if (spark) {
       spark.undo();
-      message.success('已撤销');
+      message.success(t.sparkEditor.undone);
     }
   };
 
@@ -177,7 +179,7 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
     const spark = sparkInstanceRef.current;
     if (spark) {
       spark.redo();
-      message.success('已重做');
+      message.success(t.sparkEditor.redone);
     }
   };
 
@@ -186,10 +188,10 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
     const spark = sparkInstanceRef.current;
     if (spark && selectedPoints > 0) {
       spark.deleteSelected();
-      message.success(`已删除 ${selectedPoints} 个点`);
+      message.success(formatMessage(t.sparkEditor.deletedPoints, { count: selectedPoints }));
       setSelectedPoints(0);
     } else {
-      message.warning('请先选择要删除的点');
+      message.warning(t.sparkEditor.selectToDelete);
     }
   };
 
@@ -198,7 +200,7 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
     const spark = sparkInstanceRef.current;
     if (spark) {
       spark.resetCamera();
-      message.success('视角已重置');
+      message.success(t.sparkEditor.viewReset);
     }
   };
 
@@ -224,11 +226,11 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
         URL.revokeObjectURL(url);
       }
       
-      message.success('场景保存成功');
+      message.success(t.sparkEditor.sceneSaved);
       setIsLoading(false);
     } catch (error) {
       console.error('保存失败:', error);
-      message.error('保存失败');
+      message.error(t.sparkEditor.saveFailed);
       setIsLoading(false);
     }
   };
@@ -249,11 +251,11 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
       a.click();
       URL.revokeObjectURL(url);
       
-      message.success('GLB导出成功');
+      message.success(t.sparkEditor.glbExported);
       setIsLoading(false);
     } catch (error) {
       console.error('导出失败:', error);
-      message.error('导出失败');
+      message.error(t.sparkEditor.exportFailed);
       setIsLoading(false);
     }
   };
@@ -302,25 +304,25 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
           <Button 
             icon={<UndoOutlined />} 
             onClick={handleUndo}
-            title="撤销 (Ctrl+Z)"
+            title={`${t.sparkEditor.undo} (Ctrl+Z)`}
           >
-            撤销
+            {t.sparkEditor.undo}
           </Button>
           <Button 
             icon={<RedoOutlined />} 
             onClick={handleRedo}
-            title="重做 (Ctrl+Y)"
+            title={`${t.sparkEditor.redo} (Ctrl+Y)`}
           >
-            重做
+            {t.sparkEditor.redo}
           </Button>
           <Button 
             danger
             icon={<DeleteOutlined />} 
             onClick={handleDelete}
             disabled={selectedPoints === 0}
-            title="删除选中 (Delete)"
+            title={`${t.sparkEditor.delete} (Delete)`}
           >
-            删除 ({selectedPoints})
+            {t.sparkEditor.delete} ({selectedPoints})
           </Button>
           
           <div className="toolbar-divider" />
@@ -328,9 +330,9 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
           <Button 
             icon={<RotateRightOutlined />} 
             onClick={handleResetView}
-            title="重置视角 (R)"
+            title={`${t.sparkEditor.resetView} (R)`}
           >
-            重置视角
+            {t.sparkEditor.resetView}
           </Button>
           
           <div className="toolbar-divider" />
@@ -341,14 +343,14 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
             onClick={handleSave}
             loading={isLoading}
           >
-            保存场景
+            {t.sparkEditor.saveScene}
           </Button>
           <Button 
             icon={<DownloadOutlined />} 
             onClick={handleExportGLB}
             loading={isLoading}
           >
-            导出GLB
+            {t.sparkEditor.exportGLB}
           </Button>
         </Space>
       </div>
@@ -358,7 +360,7 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
         {isLoading && (
           <div className="loading-overlay">
             <div className="loading-spinner" />
-            <p>加载中...</p>
+            <p>{t.system.loading}</p>
           </div>
         )}
       </div>
@@ -366,21 +368,21 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
       {/* 右侧属性面板 */}
       <div className="editor-properties">
         <div className="property-section">
-          <h4>场景信息</h4>
+          <h4>{t.sparkEditor.sceneInfo}</h4>
           <div className="property-item">
-            <span>总点数:</span>
+            <span>{t.sparkEditor.totalPoints}</span>
             <strong>{totalPoints.toLocaleString()}</strong>
           </div>
           <div className="property-item">
-            <span>选中点数:</span>
+            <span>{t.sparkEditor.selectedPoints}</span>
             <strong>{selectedPoints}</strong>
           </div>
         </div>
 
         <div className="property-section">
-          <h4>显示设置</h4>
+          <h4>{t.sparkEditor.displaySettings}</h4>
           <div className="property-item">
-            <span>点大小:</span>
+            <span>{t.sparkEditor.pointSize}</span>
             <Slider 
               min={0.5} 
               max={5} 
@@ -391,19 +393,19 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
             />
           </div>
           <div className="property-item">
-            <span>显示网格:</span>
+            <span>{t.sparkEditor.showGrid}</span>
             <Switch checked={showGrid} onChange={handleGridChange} />
           </div>
         </div>
 
         <div className="property-section">
-          <h4>动画控制</h4>
+          <h4>{t.sparkEditor.animationControl}</h4>
           <div className="property-item">
-            <span>自动旋转:</span>
+            <span>{t.sparkEditor.autoRotate}</span>
             <Switch checked={autoRotate} onChange={handleAutoRotateChange} />
           </div>
           <div className="property-item">
-            <span>旋转速度:</span>
+            <span>{t.sparkEditor.rotationSpeed}</span>
             <Slider 
               min={0} 
               max={5} 
@@ -417,14 +419,14 @@ export function SparkEditor({ initialModelUrl, onSave }: SparkEditorProps) {
         </div>
 
         <div className="property-section">
-          <h4>快捷键</h4>
+          <h4>{t.sparkEditor.shortcuts}</h4>
           <div className="shortcut-list">
-            <div><kbd>Ctrl+Z</kbd> 撤销</div>
-            <div><kbd>Ctrl+Y</kbd> 重做</div>
-            <div><kbd>Delete</kbd> 删除</div>
-            <div><kbd>R</kbd> 重置视角</div>
-            <div><kbd>F</kbd> 聚焦选中</div>
-            <div><kbd>Space</kbd> 暂停旋转</div>
+            <div><kbd>Ctrl+Z</kbd> {t.sparkEditor.undo}</div>
+            <div><kbd>Ctrl+Y</kbd> {t.sparkEditor.redo}</div>
+            <div><kbd>Delete</kbd> {t.sparkEditor.delete}</div>
+            <div><kbd>R</kbd> {t.sparkEditor.resetView}</div>
+            <div><kbd>F</kbd> {t.sparkEditor.focusSelected}</div>
+            <div><kbd>Space</kbd> {t.sparkEditor.pauseRotation}</div>
           </div>
         </div>
       </div>

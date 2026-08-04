@@ -62,7 +62,10 @@ export function useAdminMenu() {
   const [error, setError] = useState<string | null>(null);
   const { data: user } = useGetIdentity<IUser>();
 
-  const lang = (localStorage.getItem('lang') as 'zh' | 'en') || 'zh';
+  // 与公网前台共享同一语言偏好键（localStorage.language: 'zh-CN' | 'en-US'），
+  // 避免前后台语言切换不互通。映射为 antd 菜单用的 'zh' | 'en'。
+  const langRaw = localStorage.getItem('language') || 'zh-CN';
+  const lang: 'zh' | 'en' = langRaw === 'en-US' ? 'en' : 'zh';
 
   const fetchMenus = useCallback(async () => {
     setLoading(true);

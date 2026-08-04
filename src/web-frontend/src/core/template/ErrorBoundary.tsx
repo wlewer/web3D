@@ -3,6 +3,7 @@
  * 捕获子组件渲染错误，显示降级 UI 而非整站白屏
  */
 import React from 'react';
+import { getT } from '../../i18n';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -31,6 +32,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   render(): React.ReactNode {
+    const t = getT();
     if (this.state.hasError) {
       if (this.props.fallback) {
         return this.props.fallback;
@@ -46,9 +48,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             color: '#ff6b6b',
           }}
         >
-          <h4 style={{ margin: '0 0 0.5rem' }}>页面渲染异常</h4>
-          <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.7 }}>
-            {this.state.error?.message || '未知错误'}
+            <h4 style={{ margin: '0 0 0.5rem' }}>{t.system.renderException}</h4>
+            <p style={{ margin: 0, fontSize: '0.875rem', opacity: 0.7 }}>
+              {this.state.error?.message || t.system.unknownError}
           </p>
         </div>
       );
