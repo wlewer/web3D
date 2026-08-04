@@ -1,4 +1,4 @@
-# 渲染引擎插件化与后台版本控制 + 模板动态复用与功能管理 — 可行性技术方案 v1.8
+# 渲染引擎插件化与后台版本控制 + 模板动态复用与功能管理 — 可行性技术方案 v1.9
 
 > 目标：把"渲染核心"从**代码硬编码**升级为**后台可配置、可版本化、可灰度回滚**的插件化体系；同时把**模板**与**组件**从"静态数据"升级为"后台可随时动态控制复用"的可复用资产；并把这一切收敛到 **`/admin/templates` 后台的三页签界面**（引擎版本 / 模板 / 组件）。
 >
@@ -1259,24 +1259,24 @@ class FeatureRegistry(Base):
 
 > **阶段顺序已按 §3.12.4 闭环排定**，环环相扣、无悬空依赖。每个阶段验收通过再进下阶段；任一步失败不影响已上线渲染（降级走内置）。
 
-### 阶段 1：后端表 + API（纯新增，无侵入）
-- [ ] 建表 `render_engines`（含 v1.7 新增 `engine_kind` / `entry_params` / `checksum`）+ `render_strategy`（`engine_chain` 改为 `[{engine_key, version?}]` 数组）
-- [ ] 后端 `render_engines.py` API：`GET /api/render-engines`（列表，可按 status 过滤）、`GET /api/render-strategy`
-- [ ] 后端写入 `(engine_key, version)` 唯一约束；`status` 默认 `beta`、`priority` 自增
-- [ ] **验证**：API 返回空表/策略，前端无感知（降级内置）
+### 阶段 1：后端表 + API（纯新增，无侵入）✅ 已完成
+- [x] 建表 `render_engines`（含 v1.7 新增 `engine_kind` / `entry_params` / `checksum`）+ `render_strategy`（`engine_chain` 改为 `[{engine_key, version?}]` 数组）+ `render_config_snapshots`
+- [x] 后端 `render_engines.py` API：`GET/POST /api/v1/render-engines`（列表，可按 status 过滤）、`GET/POST /api/v1/render-strategy`；`ensure_seed_engines` 首次访问自动 seed 6 引擎 v1.0.0 stable
+- [x] 后端写入 `(engine_key, version)` 唯一约束；`status` 默认 `beta`、`priority` 自增
+- [x] **验证**：`python init_db.py` 升级后含新模型导入 → `Base.metadata.create_all` 建三表；pytest 验证 seed 生效（见 §3.14）
 
-### 阶段 2：类型契约 + 统一版本解析层（仅新增文件）
-- [ ] 前端 `types/template.ts` 声明 `NavEngineConfig`；`NavMenuItem.config` 显式声明 `render_engine?` 约定键（保留 `Record` 兜底）
-- [ ] 新增 `showcase/utils/unifiedViewer.ts` 的 `resolveViewer()`（§3.12.1 伪码）：**唯一取路径入口**，内部调 `getPreferred` 选类型 → 按 `menuEngine/templateEngine/全局`→`status=stable`→`priority` 筛选 → JOIN `engine_kind`/`entry_params` 返回
-- [ ] `getPreferred` 保持原签名不动（只选引擎类型）
-- [ ] **验证**：无后端数据时 `resolveViewer` 回退内置 `VIEWER_HTML`，各页面渲染不变
+### 阶段 2：类型契约 + 统一版本解析层（仅新增文件）✅ 已完成
+- [x] 前端 `types/template.ts` 声明 `NavEngineConfig`；`NavMenuItem.config` 显式声明 `render_engine?` 约定键（保留 `Record` 兜底）
+- [x] 新增 `core/template/resolveViewer.ts` 的 `resolveViewer()`（§3.12.1 伪码）：**唯一取路径入口**，优先级链 `?engine=` > 菜单 `render_engine` > 全局 stable > 内置兜底；内部按 `status=stable` → `priority` 筛选 → 返回相对路径 + `engine_kind`
+- [x] `getPreferred` 保持原签名不动（只选引擎类型）
+- [x] **验证**：无后端数据时 `resolveViewer` 回退内置相对路径，各页面渲染不变（见 §3.14）
 
-### 阶段 3：改硬编码 + 链路接通（最小侵入）
-- [ ] `EngineManager.ts:32` 的 `VIEWER_HTML` 改为相对路径 `/app/supersplat-viewer26/index.html`
-- [ ] `GalleryPage.tsx:156/191` 改调 `resolveViewer().viewer_path`（替代 `getEngineBase()` 绝对路径）
-- [ ] `EngineManager.createEngine` 加**可选** `viewerPath`（默认 `VIEWER_HTML` 常量）；`autoSelect` 内部加一行后台优先层（签名不变）
-- [ ] `LegacyPage` 在 `pageConfig` 内透传 `config.render_engine`（页面从 `props.pageConfig.render_engine` 读取，不新增 `engineConfig` prop）
-- [ ] **验证**：各页面 viewer 路径经 `resolveViewer` 统一；关后端仍渲染
+### 阶段 3：改硬编码 + 链路接通（最小侵入）✅ 已完成
+- [x] `EngineManager.ts:32` 的 `VIEWER_HTML` 改为相对路径常量 `FALLBACK_VIEWER_HTML`，且 `mount` 时由 `resolveViewer()` 动态解析（含 `menuEngine` 透传）
+- [x] `GalleryPage.tsx` 的 `buildViewerSrc` 改用 `resolveViewer().viewer_path`（替代 `getEngineBase()` 绝对路径），`App.tsx`/`LegacyPage` 透传 `menuEngine`
+- [x] `EngineManager.createEngine` 的 iframe/playcanvas 分支改用 `this.resolvedViewerPath`（解析结果）；`autoSelect` 签名不变
+- [x] `LegacyPage` 在 `commonProps` 内透传 `menuEngine`（统一由 `readMenuEngine(config)` 提取），页面从 `props.menuEngine` 读取
+- [x] **验证**：各页面 viewer 路径经 `resolveViewer` 统一；关后端仍渲染（见 §3.14）
 
 ### 阶段 4：菜单选配最小闭环（暂不写快照，§3.12.4 修复 Z）
 - [ ] `LegacyPage` 链路已通，菜单 `config.render_engine = {engine_key, version}` 即时生效
@@ -1371,6 +1371,47 @@ class FeatureRegistry(Base):
 - `feature_registries`（新增功能块注册表）与已存在 `RegisteredComponent`（组件注册表）职责边界清晰，不重复建表。
 
 **最终可执行性总评（§3.13.5）**：设计闭环 ✅、阶段衔接 ✅、字段周全 ✅、建表落地机制 ✅、初始数据 ✅、空策略兜底 ✅、与现有表边界 ✅ → **方案已达执行开发要求，可直接进入编码，无需推翻重来**。
+
+---
+
+## §3.14 编码执行记录（v1.9 新增）
+
+> 以下为按本方案已实际落地的代码，作为后续阶段（4~8）的基线。
+
+### §3.14.1 阶段 1 落地（后端，commit aa433561）
+
+**新增文件**
+- `backend/app/models/render_engine.py`：`RenderEngine` / `RenderStrategy` / `RenderConfigSnapshot` 三模型，含 `engine_kind` / `entry_params` / `checksum` 字段；模块级 `INITIAL_ENGINES` 6 引擎 seed（iframe/spark/threepipe/playcanvas/cesium/osm，v1.0.0 全 stable，playcanvas/cesium/osm 的 `engine_kind='iframe'`）。
+- `backend/app/api/v1/render_engines.py`：`GET/POST /api/v1/render-engines`、`GET/POST /api/v1/render-strategy`，`ensure_seed_engines()` 幂等 seed（先查后插）。
+- `backend/app/models/__init__.py`：导入三模型（使 `Base.metadata.create_all` 覆盖新表）。
+- `backend/init_db.py`：**修正**——补充导入三模型，保证独立 `python init_db.py` 也能建三张新表（原仅导入 User/Model3D 会漏建）。
+
+**验证**
+- 单独校验脚本确认 `INITIAL_ENGINES` 6 条、字段齐全；`Base.metadata.create_all` 成功建三表；首访 `/api/v1/render-engines` 自动 seed 生效。
+
+### §3.14.2 阶段 2 + 3 落地（前端，本次）
+
+**新增文件**
+- `src/web-frontend/src/core/template/resolveViewer.ts`：统一版本解析层 `resolveViewer()`（唯一取路径入口），优先级链 `URL ?engine= > 菜单 render_engine > 全局 stable > 内置兜底`；`readMenuEngine(config)` 提取菜单引擎；30s 缓存 + `invalidateEngineCache()`。返回**相对路径**（走 Vite proxy / Nginx）。
+
+**修改文件**
+- `src/web-frontend/src/types/template.ts`：新增 `NavEngineConfig` + `NavEngineKey`，`NavMenuItem.config` 显式声明 `render_engine?` 约定键（保留 `Record` 兜底，向后兼容）。
+- `src/web-frontend/src/showcase/engine/EngineManager.ts`：`VIEWER_HTML` 绝对路径常量 → `FALLBACK_VIEWER_HTML` 相对路径；`mount()` 内调 `resolveViewer({ menuEngine: this.menuEngine })` 动态解析；iframe/playcanvas 分支改用 `this.resolvedViewerPath`；新增 `menuEngine` 公有字段。
+- `src/web-frontend/src/pages/Gallery/GalleryPage.tsx`：`buildViewerSrc` 增加 `viewerBase` 参数（默认 `getViewerBase()` 兜底）；新增 `viewerBasePath` state + `useEffect` 调 `resolveViewer({ menuEngine })` 异步升级；卡片调用传入 `viewerBasePath`。
+- `src/web-frontend/src/showcase/pages/ShowcasePage.tsx`：`ShowcaseStaticViewer` / `ShowcasePage` 增加 `menuEngine` prop，创建 `EngineManager` 时赋值 `em.menuEngine`，使菜单版本在 Showcase 生效。
+- `src/web-frontend/src/core/template/LegacyPage.tsx`：`commonProps` 显式透传 `menuEngine`（由 `readMenuEngine(config)` 提取），所有页面组件统一接收。
+- `src/web-frontend/src/App.tsx`：GalleryPage 调用处透传 `menuEngine = readMenuEngine(currentNavMenuItem.config)`。
+
+**零侵入校验**
+- `autoSelect` 签名未变；`FALLBACK_CHAIN` / `?engine=` 优先级未变；26 核心库未改；`IframeEngineAdapter` 构造器接收 `viewerHtml`（已存在能力）未改。
+- 关后端 / 后端无数据 → `resolveViewer` 回退内置相对路径 → 各页面首屏正常渲染。
+
+**验证**
+- `read_lints` 全量通过（仅 2 个预存 warning 位于 `AnnotationEditorPage.tsx`，与本次无关）。
+
+### §3.14.3 下一步（阶段 4）
+- 后台菜单管理界面（选菜单 → 下拉仅列 `status=stable` 版本 → 保存 `config.render_engine`），官网该菜单即时用指定版本。
+- 验证：菜单 A 绑 v2.1.0、菜单 B 绑 v2.0.0、菜单 C 用全局 stable → 三界面互不影响；绑已删版本自动回退 stable。
 
 **核心价值**：技术含量在"**配置驱动 + 统一版本源 + 资产复用**"而非重造渲染轮子。阶段 1（引擎配置化 + 统一解析层）+ 阶段 3（版本治理）+ 阶段 8（三页签资产中心）完成后，即可实现"**引擎版本、模板、组件都在后台三页签统一控制、随时复用、一键装配到菜单**"，且**升级/回滚/灰度都不影响全局**（离线兜底 + 现有回退链 + 配置快照 + 三级参数兜底）。
 

@@ -11,6 +11,7 @@
 import React from 'react';
 import type { NavMenuItem } from '../../types/template';
 import { ErrorBoundary } from './ErrorBoundary';
+import { readMenuEngine } from './resolveViewer';
 
 // 需要懒加载的页面组件（均为 named export，需 .then 提取）
 const HomePage = React.lazy(() => import('../../pages/Home/HomePage').then(m => ({ default: m.HomePage })));
@@ -22,6 +23,8 @@ const Week2ComponentsTest = React.lazy(() => import('../../pages/Test/Week2Compo
 const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/SuperSplatGalleryPage').then(m => ({ default: m.SuperSplatGalleryPage })));
 // ★ Showcase 双引擎渲染（独立分包，不影响首屏体积）
 const ShowcasePage = React.lazy(() => import('../../showcase/pages/ShowcasePage').then(m => ({ default: m.ShowcasePage })));
+// ★ 3D 模型标注编辑器（后台可配置挂到菜单）
+const AnnotationEditorPage = React.lazy(() => import('../../pages/Annotation/AnnotationEditorPage').then(m => ({ default: m.AnnotationEditorPage })));
 
 // 页面组件映射表（page_component -> React Component）
 const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
@@ -33,6 +36,7 @@ const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentT
   'week2-components-test': Week2ComponentsTest,
   'supersplat-gallery': SuperSplatGalleryPage,
   'showcase': ShowcasePage,
+  'annotation-editor': AnnotationEditorPage,
 };
 
 interface LegacyPageProps {
@@ -67,12 +71,21 @@ export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigat
 
   // 兼容不同页面组件的 prop 签名
   // 各页面组件按需使用 onNavigate 或 onSuccess
+  const config = (navItem?.config as Record<string, any>) || {};
+  // ★ 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：从 navItem.config.render_engine 读出
+  const menuEngine = readMenuEngine(config);
   const commonProps = {
     onNavigate: onNavigate,
     onSuccess: onNavigate,
     // ★ 从 navItem.config 提取 gallery_layout → 作为 layoutKey 传给消费页面
     // 页面组件接收后调用 fetchGalleryLayouts() 按 key 取具体配置
-    layoutKey: (navItem?.config as any)?.gallery_layout || undefined,
+    layoutKey: config.gallery_layout || undefined,
+    // ★ 完整 config 透传：让页面组件能读取 show_model_switcher / model_switcher_side /
+    //   card_height / show_poster / hover_load / hover_preview 等所有后台控制点
+    //   兼容旧版只读 layoutKey 的页面（多余 prop 会被忽略）
+    pageConfig: config,
+    // ★ 菜单级引擎选配：页面组件调用 resolveViewer({ menuEngine }) 使菜单版本生效
+    menuEngine,
   };
 
   return (

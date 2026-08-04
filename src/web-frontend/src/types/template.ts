@@ -35,6 +35,19 @@ export interface NavMenuListResponse {
   total: number;
 }
 
+// ===== 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）=====
+// NavMenuItem.config.render_engine 承载菜单级引擎版本选配，向后兼容（旧菜单无此字段）。
+// 引擎类型用字符串，避免与 showcase 模块循环依赖；取值与后端 render_engines.engine_key 对齐。
+export type NavEngineKey = string;
+export interface NavEngineConfig {
+  /** 引擎类型（spark/iframe/playcanvas...），与后端 render_engines.engine_key 对齐 */
+  engine_key: NavEngineKey;
+  /** 指定版本；缺省/null = 用后台全局 stable */
+  version?: string;
+  /** 显式 viewer 路径（相对路径 /app/...）；缺省由 resolveViewer 解析 */
+  viewer_path?: string;
+}
+
 // ===== 模板定义 =====
 
 export interface TemplateSection {

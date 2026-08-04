@@ -26,6 +26,8 @@ const releaseLoadSlot = (): void => {
   }
 };
 import { createPortal } from 'react-dom';
+import { ModelSwitcherSidebar } from '../../components/ModelSwitcherSidebar';
+import ModelRail from '../../components/ModelRail';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import type { CameraConfig } from '../../components/3d/engines/CameraManager';
@@ -42,6 +44,7 @@ import type { GalleryModelItem } from './gallery.api';
 import { toViewerProps } from '../../types/render-config';
 import type { RenderConfig } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
+import { resolveViewer } from '../../core/template/resolveViewer';
 import './GalleryPage.css';
 
 // 分类图标映射
@@ -192,6 +195,7 @@ function buildViewerSrc(
   cameraParams?: string,
   isModal = false,
   modelTransform?: { position?: number[]; rotation?: number[]; scale?: number[] },
+  viewerBase: string = getViewerBase(),
 ) {
   const params = new URLSearchParams();
   params.set('content', streamUrl);
@@ -229,7 +233,7 @@ function buildViewerSrc(
     params.set('budget', '8');
   }
 
-  return `${getViewerBase()}?${params.toString()}`;
+  return `${viewerBase}?${params.toString()}`;
 }
 
 // ====== GalleryHoverCard: 鼠标悬停才加载3D，离开即销毁，避免多卡同时加载卡死 ======
@@ -638,7 +642,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
         <iframe
           ref={iframeRef}
           className="gallery-stream-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, readOnly, extractModelTransform(model.metadata_json))}
+          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, readOnly, extractModelTransform(model.metadata_json), viewerBasePath)}
           title={model.name}
           loading={autoPlay ? 'eager' : 'lazy'}
           allow="xr-spatial-tracking"
@@ -711,9 +715,36 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
     </div>
   );
 }
-export function GalleryPage() {
+export interface GalleryPageProps {
+  /** 兼容旧版：layoutKey 由 GalleryLayoutPanel 等传（可忽略） */
+  layoutKey?: string;
+  /** 后台 nav_menu.config 透传（来自 LegacyPage.pageConfig），控制侧边栏/布局 */
+  pageConfig?: Record<string, any>;
+  /** 菜单级引擎版本选配（来自 LegacyPage.menuEngine），驱动后台版本生效 */
+  menuEngine?: { engine_key: string; version?: string; viewer_path?: string } | null;
+}
+
+export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps = {}) {
   const { language } = useTranslation();
   const isZh = language === 'zh-CN';
+
+  // ★ 后台 config 控制点（有 pageConfig 时生效，无则用默认值，不影响现有行为）
+  const cfg = pageConfig || {};
+  // show_model_switcher：控制模型切换侧边栏是否可用（默认开）
+  // model_switcher_side：控制侧边栏左右位置（默认右侧）
+  const switcherSide = (cfg.model_switcher_side === 'left' ? 'left' : 'right') as 'left' | 'right';
+  const showSwitcher = cfg.show_model_switcher !== false;
+
+  // ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：用菜单级 menuEngine 解析后台版本
+  //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
+  const [viewerBasePath, setViewerBasePath] = useState<string>(getViewerBase());
+  useEffect(() => {
+    let alive = true;
+    resolveViewer({ format: 'stream', menuEngine })
+      .then((res) => { if (alive && res.viewerPath) setViewerBasePath(res.viewerPath); })
+      .catch(() => { /* 保持兜底路径 */ });
+    return () => { alive = false; };
+  }, [menuEngine]);
 
   // 布局配置状态
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-3x2']);
@@ -755,13 +786,19 @@ export function GalleryPage() {
   const railRef = useRef<HTMLDivElement | null>(null);
   const railItemRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
+  // ★ 右侧模型切换侧边栏（与 supersplat viewer26 一致的面板 UI）
+  const [showSidebar, setShowSidebar] = useState(false);
+  const [sidebarActiveModelId, setSidebarActiveModelId] = useState<string | undefined>(undefined);
+
   // 加载布局配置
   useEffect(() => {
     const loadLayoutConfig = async () => {
       try {
         const res = await fetchGalleryLayouts();
         if (res.value && res.value.layouts) {
-          const currentKey = res.value.currentLayout || 'grid-3x2';
+          // ★ 后台 menu 的 gallery_layout 优先（pageConfig 透传），否则用全局 currentLayout
+          const menuKey = cfg.gallery_layout;
+          const currentKey = (menuKey && res.value.layouts[menuKey]) ? menuKey : (res.value.currentLayout || 'grid-3x2');
           const config = res.value.layouts[currentKey] || DEFAULT_LAYOUTS['grid-3x2'];
           setLayoutConfig(config);
         }
@@ -772,7 +809,7 @@ export function GalleryPage() {
       }
     };
     loadLayoutConfig();
-  }, []);
+  }, [cfg.gallery_layout]);
 
   // 根据布局配置更新 CSS 变量（响应式断点）
   useEffect(() => {
@@ -1228,6 +1265,9 @@ export function GalleryPage() {
       {/* 主内容区 */}
       <main className="gallery-main">
 
+        {/* 网格顶部：干净，不显示模型切换开关按钮（网格本身就是模型列表） */}
+        <div style={{ fontSize: 13, color: '#7f92b8', marginBottom: 12 }}>3D Gaussian Splatting 模型展示</div>
+
         {/* 加载状态 - 骨架屏 */}
         {loading && (
           <div className="gallery-skeleton-grid" style={{
@@ -1358,6 +1398,20 @@ export function GalleryPage() {
         )}
       </main>
 
+      {/* ★ 模型切换侧边栏（与 supersplat viewer26 截图一致，后台 show_model_switcher/model_switcher_side 控制） */}
+      {showSwitcher && (
+        <ModelSwitcherSidebar
+          visible={showSidebar}
+          activeModelId={sidebarActiveModelId}
+          side={switcherSide}
+          onModelChange={(model) => {
+            setSidebarActiveModelId(model.id);
+            openDetail(model); // 点击模型项 → 打开详情弹框
+          }}
+          onClose={() => setShowSidebar(false)}
+        />
+      )}
+
       {/* ===== 详情弹框（V3 featured 布局） ===== */}
       {detailModel && (
         <div className="gallery-modal" onClick={closeDetail}>
@@ -1371,44 +1425,14 @@ export function GalleryPage() {
               </span>
             </div>
 
-            {/* ★ 右侧模型切换轨道：点击任意缩略图即可丝滑切换当前展示模型 */}
+            {/* ★ 右侧模型切换轨道：复用共享 ModelRail（统一与 SOG 全屏预览一致） */}
             {railModels.length > 1 && (
-              <div className="gallery-modal-rail" ref={railRef}>
-                <button
-                  className="gallery-modal-rail-arrow-up"
-                  onClick={(e) => { e.stopPropagation(); switchToPrevModel(); }}
-                  title={isZh ? '上一个 (↑)' : 'Previous (↑)'}
-                >⌃</button>
-                <div className="gallery-modal-rail-list">
-                  {railModels.map(m => (
-                    <button
-                      key={m.id}
-                      ref={(el) => {
-                        if (el) railItemRefs.current.set(m.id, el);
-                        else railItemRefs.current.delete(m.id);
-                      }}
-                      className={`gallery-modal-rail-item ${detailModel.id === m.id ? 'active' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); switchModalModel(m); }}
-                      title={m.name}
-                      aria-label={m.name}
-                    >
-                      {m.thumbnail_url ? (
-                        <img src={m.thumbnail_url} alt={m.name} loading="lazy" />
-                      ) : (
-                        <div className="gallery-modal-rail-item-fallback">
-                          <span>{CATEGORY_ICONS[m.category] || '📦'}</span>
-                        </div>
-                      )}
-                      <div className="gallery-modal-rail-item-name">{m.name}</div>
-                    </button>
-                  ))}
-                </div>
-                <button
-                  className="gallery-modal-rail-arrow-down"
-                  onClick={(e) => { e.stopPropagation(); switchToNextModel(); }}
-                  title={isZh ? '下一个 (↓)' : 'Next (↓)'}
-                >⌄</button>
-              </div>
+              <ModelRail
+                models={railModels}
+                activeId={detailModel.id}
+                onSelect={(m) => switchModalModel(m as GalleryModelItem)}
+                railRef={railRef}
+              />
             )}
 
             <div ref={registerModalSlot} className="gallery-modal-viewer">

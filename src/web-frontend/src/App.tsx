@@ -2,13 +2,15 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { HomePage, GalleryPage, UploadPage, BookViewerPage, SuperSplatGalleryPage } from './pages';
-import { Week2ComponentsTest } from './pages/Test';
+import { Week2ComponentsTest, AnnotationEditorDemo } from './pages/Test';
 import { SparkEditor } from './pages/Editor/SparkEditor';
+import { AnnotationEditorPage } from './pages/Annotation/AnnotationEditorPage';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
 import { AdminEntry } from './admin';
 import { fetchNavMenus } from './services/templateService';
 import type { NavMenuItem, PageContext } from './types/template';
 import { LegacyPage } from './core/template/LegacyPage';
+import { readMenuEngine } from './core/template/resolveViewer';
 import { TemplateRenderer } from './core/template/TemplateRenderer';
 import './App.css';
 
@@ -63,6 +65,8 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           'upload': '/upload', 'book': '/book',
           'spark-editor': '/editor/spark',
           'week2-components-test': '/test/week2-components-test',
+          'annotation-editor': '/annotation-editor',
+          'streamed-sog-lab': '/app/streamed-sog/',
         };
         return item.route === pageRouteMap[currentPage];
       })
@@ -79,11 +83,28 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
         {useDataDriven && visibleNavItems.map((item) => {
           // 找到对应的 page_component 用于导航
           const matchedPage = item.page_component || item.route;
+          // ★ 外部链接导航：config.external_url 存在时整页跳转（如 /app/streamed-sog/ 静态页），
+          //   不经过 React renderPage（避免"页面未找到"），也不改变 React 内部路由
+          const externalUrl = (item.config as any)?.external_url;
+          // ★ 3D-SOG 实验模式：始终内部路由到 SogLabView 网格布局（恢复官网内打开），
+          //   即使后台配了 external_url 也不整页跳转全屏静态页
+          const SOG_LAB_ROUTES = ['streamed-sog-lab', '/app/streamed-sog/', 'streamed-sog'];
+          const isSogLab = SOG_LAB_ROUTES.includes(matchedPage) || SOG_LAB_ROUTES.includes(String(item.route));
           return (
             <button
               key={item.id}
               className={`app-nav-link ${currentNavItem?.id === item.id ? 'active' : ''}`}
-              onClick={() => setCurrentPage(matchedPage)}
+              onClick={() => {
+                if (isSogLab) {
+                  setCurrentPage('streamed-sog-lab');
+                  return;
+                }
+                if (externalUrl) {
+                  window.location.href = externalUrl;
+                  return;
+                }
+                setCurrentPage(matchedPage);
+              }}
             >
               {item.icon ? `${item.icon} ` : ''}{getLabel(item)}
             </button>
@@ -120,12 +141,15 @@ function AppContent() {
     // 回退硬编码路径
     if (path === '/' || path === '') return 'home';
     if (path === '/test/week2-components-test') return 'week2-components-test';
+    if (path === '/test/annotation-editor-demo') return 'annotation-editor-demo';
+    if (path === '/annotation-editor') return 'annotation-editor';
     if (path === '/upload') return 'upload';
     if (path === '/editor/spark') return 'spark-editor';
     if (path === '/book') return 'book';
     if (path === '/gallery') return 'gallery';
     if (path === '/supersplat-gallery') return 'supersplat-gallery';
     if (path === '/showcase') return 'showcase';
+    if (path === '/app/streamed-sog/' || path === '/app/streamed-sog') return 'streamed-sog-lab';
     // 尝试从路径提取页面名
     const segments = path.split('/').filter(Boolean);
     return segments[0] || 'home';
@@ -190,9 +214,12 @@ function AppContent() {
       'showcase': '/showcase',
       'supersplat-gallery': '/supersplat-gallery',
       'week2-components-test': '/test/week2-components-test',
+      'annotation-editor-demo': '/test/annotation-editor-demo',
+      'annotation-editor': '/annotation-editor',
       'upload': '/upload',
       'spark-editor': '/editor/spark',
       'book': '/book',
+      'streamed-sog-lab': '/app/streamed-sog/',
     };
     window.history.pushState({}, '', pathMap[actualPage] || (actualPage.startsWith('/') ? actualPage : '/'));
   };
@@ -209,6 +236,9 @@ function AppContent() {
       'upload': '/upload', 'book': '/book',
       'spark-editor': '/editor/spark',
       'week2-components-test': '/test/week2-components-test',
+      'annotation-editor-demo': '/test/annotation-editor-demo',
+      'annotation-editor': '/annotation-editor',
+      'streamed-sog-lab': '/app/streamed-sog/',
     };
     return item.route === routeMap[currentPage];
   });
@@ -220,6 +250,23 @@ function AppContent() {
       // ★ 从当前 navItem 提取 gallery_layout 传给页面
       const galleryLayoutKey = (currentNavMenuItem?.config as any)?.gallery_layout;
       return <SuperSplatGalleryPage layoutKey={galleryLayoutKey} />;
+    }
+
+    // ★ 3D-SOG 实验模式：内嵌 ShowcasePage 的 SOG 实验视图（不再跳转独立窗口）
+    // 支持三种命中方式：
+    //   1) currentPage == 'streamed-sog-lab'（resolvePageFromPath 从 /app/streamed-sog/ 解析得到）
+    //   2) currentPage == '/app/streamed-sog/'（直接 URL 路径）
+    //   3) currentNavMenuItem.page_component == 'streamed-sog-lab'（后台配置）
+    // ★ 必须在 LegacyPage / "页面未找到" 之前拦截，否则刷新时会走错分支
+    const isSogLabByPage = currentPage === 'streamed-sog-lab' || currentPage === '/app/streamed-sog/' || currentPage === 'streamed-sog';
+    const isSogLabByComp = currentNavMenuItem?.page_component === 'streamed-sog-lab';
+    if (isSogLabByPage || isSogLabByComp) {
+      const sogConfig = (currentNavMenuItem?.config as Record<string, any>) || {};
+      return (
+        <Suspense fallback={<div className="showcase-loading">Loading 3D-SOG Lab...</div>}>
+          <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} />
+        </Suspense>
+      );
     }
 
     // 安全模式：只要 nav_menu 有 page_component，优先使用 LegacyPage
@@ -248,7 +295,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'week2-components-test'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'streamed-sog-lab'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -267,9 +314,14 @@ function AppContent() {
         </Suspense>
       )}
       {currentPage === 'spark-editor' && <SparkEditor />}
-      {currentPage === 'gallery' && <GalleryPage />}
+      {currentPage === 'gallery' && <GalleryPage
+        pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
+        menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})}
+      />}
       {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
+      {currentPage === 'annotation-editor-demo' && <AnnotationEditorDemo />}
+      {currentPage === 'annotation-editor' && <AnnotationEditorPage pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
       {currentPage === 'upload' && <UploadPage />}
       {currentPage === 'book' && <BookViewerPage onNavigate={() => handlePageChange('home')} />}
     </>);

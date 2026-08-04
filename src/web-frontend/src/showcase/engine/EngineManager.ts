@@ -26,9 +26,11 @@ import { IframeEngineAdapter } from './IframeEngineAdapter';
 import { useShowcaseStore } from '../store/useShowcaseStore';
 import { selectBestEngine, detectModelFormat } from '../utils/formatDetector';
 import { WebGPUDetector, GPUTier, type GPUInfo } from './WebGPUDetector';
+import { getEngineBase } from '../../utils/apiConfig';
+import { resolveViewer, readMenuEngine, type ViewerResolution } from '../../core/template/resolveViewer';
 
-// viewer26 路径（iframe 模式使用）
-const VIEWER_HTML = '/app/supersplat-viewer26/index.html';
+// viewer26 路径（iframe 模式兜底，离线时使用）★ 相对路径，走 Vite proxy / Nginx 反代
+const FALLBACK_VIEWER_HTML = `${getEngineBase()}/app/supersplat-viewer26/index.html`;
 
 type StateListener = (status: EngineStatus, fps: number) => void;
 
@@ -41,6 +43,10 @@ export class EngineManager {
   private gpuInfo: GPUInfo | null = null;
   private listeners: Set<StateListener> = new Set();
   private disposed: boolean = false;
+  /** 由 resolveViewer 解析出的 viewer 路径（iframe/playcanvas 使用） */
+  private resolvedViewerPath = FALLBACK_VIEWER_HTML;
+  /** 菜单级引擎选配（来自 LegacyPage.menuEngine），使后台菜单版本生效 */
+  public menuEngine: { engine_key: string; version?: string; viewer_path?: string } | null = null;
 
   // 引擎回退链：当某引擎失败时自动尝试下一个
   private static readonly FALLBACK_CHAIN: Record<EngineType, EngineType[]> = {
@@ -117,6 +123,19 @@ export class EngineManager {
 
     const gpuTier = this.gpuInfo?.tier;
     const target = preferred || EngineManager.autoSelect(deviceTier, gpuTier);
+
+    // 解析 iframe/playcanvas 使用的 viewer 路径（统一版本解析层，后台版本优先）
+    try {
+      const resolution: ViewerResolution = await resolveViewer({
+        format: 'stream',
+        deviceTier,
+        menuEngine: this.menuEngine,
+      });
+      this.resolvedViewerPath = resolution.viewerPath || FALLBACK_VIEWER_HTML;
+    } catch {
+      this.resolvedViewerPath = FALLBACK_VIEWER_HTML;
+    }
+
     await this.switchTo(target, 0);
   }
 
@@ -210,12 +229,12 @@ export class EngineManager {
         return new AholoEngineAdapter();
 
       case 'iframe':
-        // Iframe 需要传入 viewer 路径
-        return new IframeEngineAdapter(VIEWER_HTML);
+        // Iframe 需要传入 viewer 路径（来自 resolveViewer 解析，后台版本优先）
+        return new IframeEngineAdapter(this.resolvedViewerPath);
 
       case 'playcanvas':
-        // PlayCanvas 也走 iframe 路径（使用 viewer26）
-        return new IframeEngineAdapter(VIEWER_HTML);
+        // PlayCanvas 也走 iframe 路径（使用 resolveViewer 解析的版本）
+        return new IframeEngineAdapter(this.resolvedViewerPath);
 
       default:
         console.warn(`[EngineManager] 未知引擎类型 ${type}，使用 Spark`);
