@@ -12,15 +12,25 @@ import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Galler
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import { getEngineBase } from '../../utils/apiConfig';
+import { resolveViewer } from '../../core/template/resolveViewer';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
 const PAGE_SIZE = 8;
 
-// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+// ★ 内置兜底 viewer 路径（仅 resolveViewer 失败时使用，与方案 §3.9.4 内置兜底一致）
+const FALLBACK_VIEWER = () => `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+
+// ★ 走统一版本层 resolveViewer（OK 渲染引擎插件化方案 §3.9.4/§3.12.1）：
+//   后台 promotion 引擎后，本工具页也随全局 stable 切换，避免硬编码内置路径导致的版本偏离。
 //   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
-function getViewerBase(): string {
-  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+async function getViewerBase(): Promise<string> {
+  try {
+    const res = await resolveViewer({ engineType: 'iframe' });
+    return res.viewerPath;
+  } catch {
+    return FALLBACK_VIEWER();
+  }
 }
 
 /** 画廊流式模型卡片 - 支持 CSS 全屏展开预览 */
@@ -43,11 +53,20 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
     try { return JSON.stringify(cameraParams); } catch { return null; }
   }, [cameraParams]);
 
-  // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams，永不改变
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const finalSrc = useMemo(() => {
+  // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams 与 viewer 路径，永不改变
+  // ★ 异步解析 viewer 路径（resolveViewer 全局 stable），保持首次挂载后 src 稳定
+  const [finalSrc, setFinalSrc] = useState<string>('');
+  useEffect(() => {
+    let cancelled = false;
     const cam = safeCameraParam;
-    return `${getViewerBase()}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`;
+    getViewerBase().then((base) => {
+      if (cancelled) return;
+      setFinalSrc(
+        `${base}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`
+      );
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ★ 同步 camRef：cameraParams 或 cameraData 变化时 ref 立即更新
@@ -94,7 +113,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
 
   return (
     <div className={`sg-card-3d-preview ${expanded ? 'sg-expanded' : ''}`}>
-      {!iframeError && (
+      {!iframeError && finalSrc && (
         <div
           className="sg-card-iframe"
           style={{
@@ -109,6 +128,11 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
             allow="xr-spatial-tracking"
             onError={handleIframeError}
           />
+          <span className="sg-card-gs-badge">3DGS</span>
+        </div>
+      )}
+      {!iframeError && !finalSrc && (
+        <div className="sg-card-poster sg-card-poster-fallback">
           <span className="sg-card-gs-badge">3DGS</span>
         </div>
       )}
@@ -138,6 +162,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
   const [hasLoaded, setHasLoaded] = useState(false);
   const [is3DReady, setIs3DReady] = useState(false);
   const [posterError, setPosterError] = useState(false);
+  const viewerBaseRef = useRef<string | null>(null);
   const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const posterFadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,12 +182,26 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
     };
   }, []);
 
-  const handleMouseEnter = useCallback(() => {
+  // ★ 确保 viewer 路径已解析（resolveViewer 全局 stable），返回已解析或内置兜底
+  const ensureViewerBase = useCallback(async (): Promise<string> => {
+    if (viewerBaseRef.current === null) {
+      try {
+        viewerBaseRef.current = await getViewerBase();
+      } catch {
+        viewerBaseRef.current = FALLBACK_VIEWER();
+      }
+    }
+    return viewerBaseRef.current;
+  }, []);
+
+  const handleMouseEnter = useCallback(async () => {
     setIsHovering(true);
     if (hideTimeoutRef.current) {
       clearTimeout(hideTimeoutRef.current);
       hideTimeoutRef.current = null;
     }
+    // ★ 首次进入时确保 viewer 路径已解析（await 后再决定渲染，避免首 hover 走硬编码兜底）
+    await ensureViewerBase();
     if (!hasLoaded) {
       loadTimeoutRef.current = setTimeout(() => {
         setShouldShowIframe(true);
@@ -172,7 +211,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
       setShouldShowIframe(true);
       setIs3DReady(true);
     }
-  }, [hasLoaded]);
+  }, [hasLoaded, ensureViewerBase]);
 
   const handleMouseLeave = useCallback(() => {
     setIsHovering(false);
@@ -239,7 +278,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
         >
           <iframe
             ref={iframeRef}
-            src={`${getViewerBase()}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
+            src={`${(viewerBaseRef.current || FALLBACK_VIEWER())}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"

@@ -88,6 +88,19 @@ class TaskStore(ABC):
         """
         ...
 
+    @abstractmethod
+    async def list_tasks(self, limit: int = 100, offset: int = 0) -> list:
+        """列出所有任务（按创建时间倒序）
+        
+        Args:
+            limit: 返回数量上限
+            offset: 偏移量（分页）
+            
+        Returns:
+            任务字典列表（含 task_id 字段）
+        """
+        ...
+
 
 # ============== Redis实现 ==============
 class RedisTaskStore(TaskStore):
@@ -139,6 +152,20 @@ class RedisTaskStore(TaskStore):
         await self.set_task(task_id, existing, ttl=max(ttl, 60))
         logger.debug(f"[RedisTaskStore] UPDATE {key} fields={list(updates.keys())}")
 
+    async def list_tasks(self, limit: int = 100, offset: int = 0) -> list:
+        """Redis 实现：SCAN 枚举所有 task:* key 并读取数据。"""
+        tasks = []
+        async for key in self.redis.scan_iter(match="task:*", count=200):
+            task_id = key[len("task:"):] if isinstance(key, str) else key.decode("utf-8")[len("task:"):]
+            data = await self.get_task(task_id)
+            if data is not None:
+                item = dict(data)
+                item["task_id"] = task_id
+                tasks.append(item)
+        # 按创建时间倒序（无 created_at 的排后面）
+        tasks.sort(key=lambda t: t.get("created_at", ""), reverse=True)
+        return tasks[offset: offset + limit]
+
 
 # ============== 内存回退实现 ==============
 class MemoryTaskStore(TaskStore):
@@ -174,3 +201,13 @@ class MemoryTaskStore(TaskStore):
                 self._store[task_id] = {}
             self._store[task_id].update(updates)
         logger.debug(f"[MemoryTaskStore] UPDATE task:{task_id} fields={list(updates.keys())}")
+
+    async def list_tasks(self, limit: int = 100, offset: int = 0) -> list:
+        async with self._lock:
+            tasks = []
+            for task_id, data in self._store.items():
+                item = dict(data)
+                item["task_id"] = task_id
+                tasks.append(item)
+        tasks.sort(key=lambda t: t.get("created_at", ""), reverse=True)
+        return tasks[offset: offset + limit]

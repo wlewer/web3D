@@ -1,0 +1,220 @@
+/**
+ * ModelSwitcherSidebar — 模型切换侧边栏（复用 supersplat viewer26 的模型列表 UI）
+ *
+ * 功能：
+ *   - 固定面板（左侧或右侧），显示模型缩略图 + 名称列表
+ *   - 点击模型项 → 触发 onModelChange 回调（由父组件决定如何渲染新模型）
+ *   - 顶部关闭按钮（隐藏侧边栏）
+ *   - 底部显示 3DGS FPS 状态栏
+ *   - 支持后台 nav_menu.config 动态控制：
+ *     config.show_model_switcher = true/false  （是否显示侧边栏）
+ *     config.model_ids = ['id1','id2',...]     （指定显示哪些模型，缺省用全部）
+ *     config.model_switcher_side = 'left'|'right'  （面板位置，默认右侧）
+ *
+ * 设计参考：supersplat viewer26 静态页右侧模型列表面板（截图一致）
+ *
+ * @version v1.1 — 2026-08-04 新增 side 属性支持左右位置切换
+ */
+
+import React, { useState, useEffect } from 'react';
+import { fetchPublicModels } from '../pages/Gallery/gallery.api';
+import type { GalleryModelItem } from '../pages/Gallery/gallery.api';
+
+// ==================== 类型定义 ====================
+
+export interface ModelSwitcherProps {
+  /** 当前选中的模型 ID */
+  activeModelId?: string;
+  /** 点击模型项时的回调（父组件负责实际切换 iframe/src） */
+  onModelChange: (model: GalleryModelItem) => void;
+  /** 关闭侧边栏回调 */
+  onClose: () => void;
+  /** 是否可见 */
+  visible?: boolean;
+  /** 后台配置的模型 ID 列表（可选，缺省使用全部公开模型） */
+  modelIds?: string[];
+  /** 面板宽度，默认 220px */
+  width?: number;
+  /** 面板位置：'right'(右侧默认) | 'left'(左侧)。后台 config.model_switcher_side 控制 */
+  side?: 'left' | 'right';
+}
+
+// ==================== 组件实现 ====================
+
+export function ModelSwitcherSidebar({
+  activeModelId,
+  onModelChange,
+  onClose,
+  visible = true,
+  modelIds,
+  width = 220,
+  side = 'right',
+}: ModelSwitcherProps) {
+  const [models, setModels] = useState<GalleryModelItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // 加载模型列表
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    setLoading(true);
+    fetchPublicModels({ page_size: 100 })
+      .then(res => {
+        if (cancelled) return;
+        let data = res.data || [];
+        // 如果后台指定了 model_ids，只保留这些模型
+        if (modelIds && modelIds.length > 0) {
+          data = data.filter(m => modelIds.includes(m.id));
+        }
+        // 只保留有流式渲染能力的模型（有 stream_url 或 meta.json）
+        data = data.filter(m => m.stream_url || m.has_streaming || m.format === 'streaming' || m.format === 'sog');
+        setModels(data);
+      })
+      .catch(() => { if (!cancelled) setModels([]); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [visible, modelIds]);
+
+  // ESC 关闭
+  useEffect(() => {
+    if (!visible) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [visible, onClose]);
+
+  if (!visible) return null;
+
+  return (
+    <div style={{
+      position: 'fixed',
+      top: 48,       // 在导航栏下方
+      [side]: 0,     // left=0 或 right=0，动态定位
+      bottom: 0,
+      width,
+      zIndex: 800,
+      display: 'flex',
+      flexDirection: 'column',
+      background: 'rgba(8,14,26,0.92)',
+      backdropFilter: 'blur(12px)',
+      WebkitBackdropFilter: 'blur(12px)',
+      borderLeft: side === 'right' ? '1px solid rgba(120,160,255,0.18)' : undefined,
+      borderRight: side === 'left' ? '1px solid rgba(120,160,255,0.18)' : undefined,
+      boxShadow: side === 'right' ? '-4px 0 24px rgba(0,0,0,0.45)' : '4px 0 24px rgba(0,0,0,0.45)',
+      animation: side === 'right' ? 'slideInRight 200ms ease-out' : 'slideInLeft 200ms ease-out',
+    }}>
+      {/* 样式注入 */}
+      <style>{`
+        @keyframes slideInRight {
+          from { transform: translateX(100%); opacity: 0; }
+          to   { transform: translateX(0);    opacity: 1; }
+        }
+        @keyframes slideInLeft {
+          from { transform: translateX(-100%); opacity: 0; }
+          to   { transform: translateX(0);     opacity: 1; }
+        }
+      `}</style>
+
+      {/* ── 顶部：关闭按钮 ── */}
+      <div style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+        padding: '8px 10px',
+        borderBottom: '1px solid rgba(120,160,255,0.12)',
+      }}>
+        <button
+          onClick={onClose}
+          title="关闭模型列表"
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 28, height: 28, borderRadius: '50%',
+            background: 'rgba(255,255,255,0.08)', color: '#9fb2d6',
+            border: '1px solid rgba(120,160,255,0.2)', cursor: 'pointer',
+            fontSize: 16, lineHeight: 1,
+            transition: 'all 120ms ease',
+          }}
+          onMouseEnter={e => { e.currentTarget.style.background = 'rgba(239,68,68,0.25)'; e.currentTarget.style.color = '#fca5a5'; }}
+          onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; e.currentTarget.style.color = '#9fb2d6'; }}
+        >
+          ✕
+        </button>
+      </div>
+
+      {/* ── 模型列表（可滚动）── */}
+      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 8px' }}>
+        {loading ? (
+          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>加载中…</div>
+        ) : models.length === 0 ? (
+          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>暂无可用模型</div>
+        ) : (
+          models.map(model => (
+            <button
+              key={model.id}
+              onClick={() => onModelChange(model)}
+              title={model.name}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 10,
+                width: '100%', padding: '8px 10px', marginBottom: 4,
+                borderRadius: 10, cursor: 'pointer',
+                background: activeModelId === model.id
+                  ? 'linear-gradient(135deg, rgba(59,130,246,0.25), rgba(168,85,247,0.2))'
+                  : 'rgba(255,255,255,0.04)',
+                border: activeModelId === model.id
+                  ? '1px solid rgba(99,102,241,0.55)'
+                  : '1px solid rgba(120,160,255,0.12)',
+                color: '#E0DCDD', fontSize: 13, fontWeight: activeModelId === model.id ? 600 : 400,
+                transition: 'all 140ms ease',
+                outline: 'none',
+              }}
+              onMouseEnter={e => {
+                if (activeModelId !== model.id) {
+                  e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+                  e.currentTarget.style.borderColor = 'rgba(120,160,255,0.28)';
+                }
+              }}
+              onMouseLeave={e => {
+                if (activeModelId !== model.id) {
+                  e.currentTarget.style.background = 'rgba(255,255,255,0.04)';
+                  e.currentTarget.style.borderColor = 'rgba(120,160,255,0.12)';
+                }
+              }}
+            >
+              {/* 缩略图 */}
+              <img
+                src={model.thumbnail_url || `/static/covers/${model.id}_thumb.jpg`}
+                alt=""
+                style={{
+                  width: 44, height: 44, borderRadius: 8, objectFit: 'cover',
+                  flexShrink: 0,
+                  border: '1px solid rgba(120,160,255,0.15)',
+                  background: 'rgba(120,160,255,0.08)',
+                }}
+                onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
+              />
+              {/* 名称 */}
+              <span style={{
+                flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                fontSize: 13, lineHeight: 1.35,
+              }}>
+                {model.name}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+
+      {/* ── 底部状态栏（与 supersplat 一致）── */}
+      <div style={{
+        padding: '6px 10px',
+        borderTop: '1px solid rgba(120,160,255,0.12)',
+        fontSize: 11, color: '#7f92b8', textAlign: 'right',
+        whiteSpace: 'nowrap',
+      }}>
+        3DGS&nbsp;&nbsp;FPS:&nbsp;<span id="sidebar-fps">--</span>
+      </div>
+    </div>
+  );
+}
+
+export default ModelSwitcherSidebar;

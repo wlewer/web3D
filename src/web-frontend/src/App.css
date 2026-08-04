@@ -16,6 +16,10 @@ html, body, #root {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  /* 覆盖 index.css 模板残留：全宽、左对齐，避免 Admin 窄栏居中/文字居中 */
+  max-width: 100%;
+  margin: 0;
+  text-align: left;
 }
 
 body {

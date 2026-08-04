@@ -459,6 +459,257 @@ async def get_task_status(task_id: str):
     return task_data
 
 
+def _load_history_tasks() -> list:
+    """从 models/opensplat/_logs/tasks_meta.json 加载历史任务元数据。
+
+    历史任务（如 banana_real）由人工/脚本录入，持久化到文件，
+    重启后依然存在（task_store 是内存/Redis，会丢）。
+    """
+    root = Path(__file__).resolve().parents[4]
+    meta_file = root / 'models' / 'opensplat' / '_logs' / 'tasks_meta.json'
+    if not meta_file.exists():
+        return []
+    try:
+        import json as _json
+        data = _json.loads(meta_file.read_text(encoding='utf-8', errors='replace'))
+        if isinstance(data, dict):
+            return list(data.values())
+        return []
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] 读取历史任务元数据失败: {e}")
+        return []
+
+
+@router.get("/tasks")
+async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
+    """列出所有任务（按创建时间倒序），可按 engine 过滤。
+
+    合并两类来源：
+      1. task_store 实时任务（内存/Redis）
+      2. 历史任务元数据（models/opensplat/_logs/tasks_meta.json，持久化）
+    engine: 可选过滤，如 'opensplat' / 'hunyuan3d'；空则返回全部。
+    """
+    store = get_task_store()
+    try:
+        live_tasks = await store.list_tasks(limit=1000, offset=0)
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] list_tasks 不支持，降级返回空: {e}")
+        live_tasks = []
+    # 合并历史任务（避免重复：task_id 已存在的跳过）
+    history = _load_history_tasks()
+    seen = {t.get('task_id') or t.get('uid') for t in live_tasks}
+    for h in history:
+        tid = h.get('task_id') or h.get('uid')
+        if tid and tid not in seen:
+            live_tasks.append(h)
+    if engine:
+        live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
+    # 按创建时间倒序
+    live_tasks.sort(key=lambda t: t.get('created_at', ''), reverse=True)
+    total = len(live_tasks)
+    return {"total": total, "tasks": live_tasks[offset: offset + limit]}
+
+
+def _read_log_file(log_file: Path, offset_lines: int = 0, max_chars: int = 40000) -> dict:
+    """读取日志文件，支持从指定行偏移开始、限制返回字符数。返回结构化结果。"""
+    if not log_file.exists():
+        return {'found': False}
+    try:
+        with open(log_file, encoding='utf-8', errors='replace') as f:
+            all_lines = f.readlines()
+        total_lines = len(all_lines)
+        # 从 offset_lines 开始
+        lines = all_lines[offset_lines:]
+        content = ''.join(lines)
+        # 截断到 max_chars
+        truncated = len(content) > max_chars
+        content = content[-max_chars:]
+        # 结构化提炼关键指标（ai 模块在 vendors/openSplat/ai/，需加入 sys.path）
+        try:
+            import sys as _sys
+            opensplat_dir = Path(__file__).resolve().parents[4] / 'vendors' / 'openSplat'
+            if str(opensplat_dir) not in _sys.path:
+                _sys.path.insert(0, str(opensplat_dir))
+            from ai.log_parser import analyze_training_log
+            metrics = analyze_training_log(content)
+        except Exception as _pe:
+            logger.warning(f"[EXPERIMENTAL] 日志提炼失败: {_pe}")
+            metrics = {}
+        return {
+            'found': True,
+            'log': content,
+            'size': len(content),
+            'total_lines': total_lines,
+            'offset_lines': offset_lines,
+            'truncated': truncated,
+            'metrics': metrics,
+        }
+    except Exception as e:
+        logger.error(f"[EXPERIMENTAL] 读取日志失败: {e}")
+        return {'found': False, 'error': str(e)}
+
+
+@router.get("/task/{task_id}/log")
+async def get_task_log(task_id: str, offset: int = 0, limit: int = 2000):
+    """读取指定任务的训练日志（若存在）。
+
+    - offset: 跳过多少行（分页加载）
+    - limit: 返回的最大字符数（防超长日志一次传输过大）
+    返回结构化提炼指标（metrics），供前端展示关键数据。
+    """
+    # 日志文件约定：models/opensplat/_logs/<task_id>.log
+    root = Path(__file__).resolve().parents[4]
+    log_dir = root / 'models' / 'opensplat' / '_logs'
+    log_file = log_dir / f"{task_id}.log"
+    res = _read_log_file(log_file, offset_lines=offset, max_chars=limit)
+    if res.get('found'):
+        res['task_id'] = task_id
+        return res
+    # 也检查上传目录下的日志
+    alt = root / 'models' / 'opensplat' / f"{task_id}.log"
+    res2 = _read_log_file(alt, offset_lines=offset, max_chars=limit)
+    if res2.get('found'):
+        res2['task_id'] = task_id
+        return res2
+    return {"task_id": task_id, "found": False, "log": "", "size": 0,
+            "total_lines": 0, "metrics": {}, "error": "no log file"}
+
+
+def _enforce_log_retention(max_logs: int = 50):
+    """日志保留策略：_logs/ 下日志文件超过 max_logs 时，删除最旧的。
+
+    保留 tasks_meta.json 等非 .log 文件。
+    """
+    try:
+        root = Path(__file__).resolve().parents[4]
+        log_dir = root / 'models' / 'opensplat' / '_logs'
+        if not log_dir.exists():
+            return
+        logs = sorted(log_dir.glob('*.log'), key=lambda f: f.stat().st_mtime)
+        if len(logs) > max_logs:
+            for old in logs[: len(logs) - max_logs]:
+                try:
+                    old.unlink()
+                    logger.info(f"[EXPERIMENTAL] 日志保留策略：清理旧日志 {old.name}")
+                except Exception as e:
+                    logger.warning(f"[EXPERIMENTAL] 清理日志 {old.name} 失败: {e}")
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] 日志保留策略执行失败: {e}")
+
+
+@router.get("/opensplat/models")
+async def list_opensplat_models(limit: int = 100, offset: int = 0):
+    """列出所有已生成的 OpenSplat 模型（扫描 models/opensplat/*.ply）。
+
+    每个模型含：文件名、大小、修改时间（视为生成完成时间）、预览 URL。
+    若任务元数据存在（task_store 实时 或 tasks_meta.json 历史），会附带开始/结束时间。
+    过滤规则：排除占位模型（大小接近 987088 字节 = mock 占位）。
+    """
+    root = Path(__file__).resolve().parents[4]
+    opensplat_dir = root / 'models' / 'opensplat'
+    import time as _time
+    # 加载历史任务元数据（持久化）
+    history_tasks = {t.get('uid') or t.get('task_id'): t for t in _load_history_tasks()}
+    store = get_task_store()
+    models = []
+    if opensplat_dir.exists():
+        for f in opensplat_dir.glob('*.ply'):
+            # 跳过临时文件
+            if f.name.startswith('_') or f.name.startswith('.'):
+                continue
+            try:
+                mtime = f.stat().st_mtime
+                size = f.stat().st_size
+                uid = f.stem
+                # 过滤占位模型（mock 占位大小 987088 字节 ± 5%）
+                if abs(size - 987088) / 987088 < 0.05:
+                    continue
+                item = {
+                    'uid': uid,
+                    'name': f.name,
+                    'size': size,
+                    'size_mb': round(size / 1048576, 2),
+                    'modified_at': _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime(mtime)),
+                    'modified_ts': int(mtime),
+                    'result_url': f'/static-models/opensplat/{f.name}',
+                }
+                # 关联任务元数据：优先历史持久化，其次 task_store 实时
+                task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
+                if not task:
+                    try:
+                        task = await store.get_task(f"opensplat_{uid}") or await store.get_task(uid)
+                    except Exception:
+                        task = None
+                if task:
+                    item['task'] = {
+                        'status': task.get('status'),
+                        'created_at': task.get('created_at'),
+                        'started_at': task.get('started_at'),
+                        'finished_at': task.get('finished_at'),
+                        'message': task.get('message'),
+                        'device': task.get('device'),
+                        'iters': task.get('iters'),
+                        'ai': task.get('ai'),
+                    }
+                models.append(item)
+            except Exception as e:
+                logger.warning(f"[EXPERIMENTAL] 读取模型 {f.name} 失败: {e}")
+    models.sort(key=lambda m: m.get('modified_ts', 0), reverse=True)
+    return {"total": len(models), "models": models[offset: offset + limit]}
+
+
+@router.post("/llm/test")
+async def test_llm_connection(provider: str = Form('auto'), db: AsyncSession = Depends(get_db)):
+    """测试 LLM 大模型连通性（阿里百炼 / DeepSeek）。
+
+    优先使用数据库动态配置（ApiKeyConfig），未配置时回退 .env。
+    返回各供应商的测试结果与可用状态。用于前端「AI 模型训练」面板验证配置。
+    """
+    from app.config import settings
+    from app.services.llm.llm_client import LLMClient
+    from app.services.llm.config_loader import load_llm_config
+
+    # 从 DB 动态加载配置（DB 优先，.env 兜底）
+    cfg = await load_llm_config(db)
+    results = {}
+    candidates = []
+
+    def _add(provider_name, api_key, base_url, model):
+        if api_key and base_url and model:
+            candidates.append((provider_name, LLMClient(
+                api_key, base_url, model, provider=provider_name)))
+
+    if provider in ('auto', 'aliyun'):
+        _add('aliyun', cfg.aliyun_api_key, cfg.aliyun_base_url, cfg.aliyun_model)
+    if provider in ('auto', 'deepseek'):
+        _add('deepseek', cfg.deepseek_api_key, cfg.deepseek_base_url, cfg.deepseek_model)
+
+    if not candidates:
+        return {"ok": False, "message": "未配置任何 LLM 供应商（请在系统设置-API密钥中配置）", "results": {}}
+
+    async def _probe(name, client):
+        msg = [{'role': 'user', 'content': '回复 OK 两个字'}]
+        content = await client.chat(msg, max_tokens=20, timeout=15)
+        return content is not None
+
+    for name, client in candidates:
+        try:
+            ok = await _probe(name, client)
+            results[name] = {
+                'ok': ok,
+                'model': client.model,
+                'base_url': client.base_url,
+                'message': '连通正常' if ok else '调用失败（可能配额不足或 key 无效）',
+            }
+        except Exception as e:
+            results[name] = {'ok': False, 'model': client.model, 'message': str(e)}
+        finally:
+            await client.close()
+
+    any_ok = any(r.get('ok') for r in results.values())
+    return {"ok": any_ok, "message": "至少一个模型可用" if any_ok else "所有模型均不可用", "results": results}
+
+
 async def _handle_mock_generation(
     task_id: str,
     file: UploadFile,

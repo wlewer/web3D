@@ -12,11 +12,19 @@
  * - MEDIUM → spark (WebGL2 稳定版，LoD 流式)
  * - LOW → threepipe (通用回退)
  */
-export enum GPUTier {
-  LOW = 'low',
-  MEDIUM = 'medium',
-  HIGH = 'high',
-  ULTRA = 'ultra',
+// ★ 阶段 8（AI 引擎推荐）：接入当前后台真实可用引擎清单，使推荐可用感知
+import { getAvailableEngineKeys } from '../../core/template/resolveViewer';
+// ★ 阶段 8 续：recommendEngine 纯逻辑抽到 engineRecommend.ts（无 DOM 依赖，可单测/联调复用）
+import { recommendEngine as recommendEngineFn, ENGINE_FOR_TIER } from './engineRecommend';
+// ★ GPUTier 抽到独立文件，避免与 engineRecommend 互相循环引用导致 TDZ
+import { GPUTier } from './GPUTier';
+export { GPUTier } from './GPUTier';
+
+export interface GPUAdapterInfo {
+  vendor: string;
+  architecture: string;
+  device: string;
+  description: string;
 }
 
 export interface GPUInfo {
@@ -27,14 +35,11 @@ export interface GPUInfo {
   memoryGB: number;
   recommendedEngine: string;
   details: string;
+  /** ★ 阶段 8 增强：WebGPU 适配器原始信息（vendor/architecture/description），用于精准引擎推荐 */
+  adapterInfo?: GPUAdapterInfo;
+  /** ★ 阶段 8 增强：浏览器是否声明支持 WebGPU（navigator.gpu 存在），与「能否拿到 adapter」区分 */
+  webgpuSupported: boolean;
 }
-
-const ENGINE_FOR_TIER: Record<GPUTier, string> = {
-  [GPUTier.ULTRA]: 'aholo',      // Aholo Viewer — 10亿点云能力
-  [GPUTier.HIGH]: 'supersplat',   // SuperSplat — WebGPU 后端
-  [GPUTier.MEDIUM]: 'spark',     // Spark — WebGL2 LoD 流式
-  [GPUTier.LOW]: 'threepipe',    // Threepipe — 通用回退
-};
 
 export class WebGPUDetector {
   private static cachedResult: GPUInfo | null = null;
@@ -74,7 +79,9 @@ export class WebGPUDetector {
     }
 
     // 2. 检测 WebGPU
-    if ('gpu' in navigator) {
+    const webgpuSupported = 'gpu' in navigator;
+    let adapterInfo: GPUAdapterInfo | undefined;
+    if (webgpuSupported) {
       try {
         const adapter = await navigator.gpu.requestAdapter({
           powerPreference: 'high-performance',
@@ -84,25 +91,46 @@ export class WebGPUDetector {
         if (adapter) {
           tier = GPUTier.HIGH;
 
-          // 提取适配器信息
+          // ★ 阶段 8 修复：requestAdapterInfo() 已在 Chrome 120+ 废弃，
+          //   改用同步属性 `adapter.info`（或 navigator.gpu.getAdapterInfo，回退）。
+          let info: any = null;
           try {
-            const info = await adapter.requestAdapterInfo();
-            if (info) {
-              deviceName = info.description || info.architecture
-                ? `${info.vendor || ''} ${info.architecture || ''}`.trim()
-                : deviceName;
-            }
+            // @ts-ignore：adapter.info 为较新标准属性
+            info = adapter.info;
           } catch {
-            // requestAdapterInfo 可能不可用
+            info = null;
+          }
+          if (!info && typeof (navigator.gpu as any).getAdapterInfo === 'function') {
+            try {
+              // ★ 标准 API 为无参调用：navigator.gpu.getAdapterInfo()，传 adapter 在部分实现会抛错
+              info = await (navigator.gpu as any).getAdapterInfo();
+            } catch {
+              info = null;
+            }
+          }
+          if (info) {
+            adapterInfo = {
+              vendor: info.vendor || '',
+              architecture: info.architecture || '',
+              device: info.device || '',
+              description: info.description || '',
+            };
+            const desc = adapterInfo.description || `${adapterInfo.vendor} ${adapterInfo.architecture}`.trim();
+            if (desc) deviceName = desc;
           }
 
-          // 检测内存限制
+          // ★ 阶段 8 增强：基于 maxStorageBufferBindingSize 估算显存档位（比 maxBufferSize 更接近真实上限）
           if ((adapter as any).limits) {
             const limits = (adapter as any).limits;
-            const maxBufferSize = limits.maxBufferSize || 0;
-            memoryGB = maxBufferSize / (1024 * 1024 * 1024);
+            const maxStore = limits.maxStorageBufferBindingSize
+              || limits.maxBufferSize || 0;
+            const est = maxStore / (1024 * 1024 * 1024);
+            // 真实设备显存通常远大于单 buffer 上限；用经验系数折算并封顶，避免集显被高估为 ULTRA
+            memoryGB = Math.min(Math.max(est * 4, 0.5), 8);
 
-            if (memoryGB >= 2) {
+            // ★ 口径一致：ULTRA 判定统一用「折算后显存 memoryGB」（与展示一致），
+            //   避免 est（未折算）判 ULTRA 但 memoryGB（×4）描述矛盾的临界情况。
+            if (memoryGB >= 4) {
               tier = GPUTier.ULTRA;
             }
           }
@@ -112,14 +140,21 @@ export class WebGPUDetector {
       }
     }
 
-    // 3. 特殊设备识别
-    if (deviceName.includes('Apple') || (deviceName.includes('M') && /\d/.test(deviceName))) {
-      // Apple Silicon（M1/M2/M3/M4）
+    // 3. 特殊设备识别（★ 阶段 8：优先用 adapterInfo.vendor/architecture，回退 deviceName）
+    const v = (adapterInfo?.vendor || '').toLowerCase();
+    const arch = (adapterInfo?.architecture || '').toLowerCase();
+    const vendorIsApple = v.includes('apple') || arch.includes('apple');
+    if (vendorIsApple || deviceName.includes('Apple')) {
+      // Apple Silicon（M1/M2/M3/M4）：统一内存架构，WebGPU 下视为 ULTRA
       memoryGB = Math.max(memoryGB, 3);
       tier = webgpu ? GPUTier.ULTRA : GPUTier.HIGH;
-    } else if (deviceName.includes('Intel') && deviceName.includes('Iris')) {
-      // Intel 集显
-      memoryGB = Math.min(memoryGB, 0.5);
+    } else if (v.includes('intel') || deviceName.includes('Intel')) {
+      if (deviceName.includes('Iris') || arch.includes('iris')) {
+        // Intel 集显（Iris）：显存受限
+        memoryGB = Math.min(memoryGB, 0.5);
+      } else {
+        memoryGB = Math.min(memoryGB, 1);
+      }
     }
 
     // 4. 构建详情
@@ -132,7 +167,9 @@ export class WebGPUDetector {
 
     details = `${tierLabels[tier]} | ${deviceName} | WebGPU:${webgpu} WebGL2:${webgl2} | Mem:~${memoryGB.toFixed(1)}GB`;
 
-    const result: GPUInfo = {
+    // ★ 阶段 8（AI 引擎推荐）：可用感知择优——优先用后台真实可用引擎清单，否则回退静态映射
+    const availableEngines = getAvailableEngineKeys();
+    const baseInfo: GPUInfo = {
       tier,
       webgpu,
       webgl2,
@@ -140,6 +177,17 @@ export class WebGPUDetector {
       memoryGB,
       recommendedEngine: ENGINE_FOR_TIER[tier],
       details,
+      adapterInfo,
+      webgpuSupported,
+    };
+    const recommendedEngine = this.recommendEngine(baseInfo, availableEngines);
+
+    const result: GPUInfo = {
+      ...baseInfo,
+      recommendedEngine,
+      details: availableEngines.length
+        ? `${details} | 推荐:${recommendedEngine}(可用感知)`
+        : `${details} | 推荐:${recommendedEngine}(静态)`,
     };
 
     this.cachedResult = result;
@@ -147,11 +195,24 @@ export class WebGPUDetector {
   }
 
   /**
-   * 获取当前 GPU 分级对应的推荐引擎
+   * 获取当前 GPU 分级对应的推荐引擎（静态回退，不感知可用引擎）
    */
   static getEngineForTier(tier: GPUTier): string {
     return ENGINE_FOR_TIER[tier] || 'spark';
   }
+
+  /**
+   * ★ 阶段 8（AI 引擎推荐）：基于 GPU 能力 + 当前可用引擎清单做择优推荐。
+   * 委托给 engineRecommend.ts 的纯函数（单一数据源，可单测）。
+   *
+   * @param gpu 检测结果（含 tier / adapterInfo / memoryGB）
+   * @param availableEngines 当前可用引擎 key 列表（来自后端注册/stable，传空则回退静态映射）
+   * @returns 推荐引擎 key
+   */
+  static recommendEngine(gpu: GPUInfo, availableEngines: string[] = []): string {
+    return recommendEngineFn(gpu, availableEngines);
+  }
+
 
   /**
    * 判断是否为高端设备（WebGPU 可用）

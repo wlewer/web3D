@@ -51,6 +51,18 @@ class NavMenuCreate(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: str = Field('website', description="website(官网) | admin(后台)")
+    menu_type: int = Field(1, description="0=目录 1=菜单 2=按钮")
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = Field('web', description="web | app")
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = Field(default_factory=dict)
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -72,6 +84,18 @@ class NavMenuUpdate(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: Optional[str] = None
+    menu_type: Optional[int] = None
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: Optional[str] = None
+    is_hidden: Optional[bool] = None
+    always_show: Optional[bool] = None
+    keep_alive: Optional[bool] = None
+    show_badge: Optional[bool] = None
+    route_params: Optional[Dict[str, Any]] = None
     sort_order: Optional[int] = None
     is_visible: Optional[bool] = None
     auth_required: Optional[bool] = None
@@ -94,6 +118,18 @@ class NavMenuResponse(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: str = 'website'
+    menu_type: int = 1
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = 'web'
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = None
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -107,6 +143,7 @@ class NavMenuResponse(BaseModel):
 
     _parse_label = validator('label', pre=True, allow_reuse=True)(parse_json_field)
     _parse_config = validator('config', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_route_params = validator('route_params', pre=True, allow_reuse=True)(parse_json_field)
 
 
 class NavMenuListResponse(BaseModel):
@@ -218,6 +255,8 @@ class TemplateUpdate(BaseModel):
     theme_config: Optional[Dict[str, Any]] = None
     meta_info: Optional[Dict[str, Any]] = None
     is_default: Optional[bool] = None
+    # 阶段 6：渲染引擎轻量引用 {engine_key, version}（仅列 stable 才有意义，但后端不强制校验，由前端下拉限定）
+    render_engine: Optional[Dict[str, Any]] = None
 
     @validator('status')
     def validate_status(cls, v):
@@ -240,6 +279,7 @@ class TemplateResponse(BaseModel):
     layout_config: Dict[str, Any] = {}
     theme_config: Optional[Dict[str, Any]] = None
     meta_info: Optional[Dict[str, Any]] = None
+    render_engine: Optional[Dict[str, Any]] = None
     created_by: str
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

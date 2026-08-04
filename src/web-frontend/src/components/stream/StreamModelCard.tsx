@@ -4,6 +4,11 @@ import { useState, useEffect, useMemo, useRef, useCallback, createContext, useCo
 import './StreamModelCard.css';
 import type { RenderConfig } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
+import type { NavEngineConfig } from '../../types/template';
+// ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：首页/画廊的流式卡片必须从此取路径，
+//   否则会绕过后台菜单引擎版本绑定（HomePage 此前就因未透传 menuEngine 而永远用 viewer26）。
+import { resolveViewer } from '../../core/template/resolveViewer';
+import { usePageContext } from '../../core/template/PageContext';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -92,6 +97,46 @@ export interface StreamModelCardProps {
   className?: string;
   /** 单模型渲染覆盖配置（来自 metadata_json.renderConfig）；仅显式设置的字段会生效 */
   renderConfig?: RenderConfig;
+  /**
+   * ★ 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：来自 nav_menus.config.render_engine。
+   *   传入后本卡片的 iframe 路径由 resolveViewer 解析（受 URL ?engine= > 菜单 > 全局 stable > 兜底 控制），
+   *   使后台菜单绑定的引擎版本对首页流式卡片生效。不传则跟随全局 stable（默认 viewer26）。
+   */
+  menuEngine?: NavEngineConfig | null;
+}
+
+// 计算"完整 bbox 帧相机"：与官方 viewer26 的 createFrameCamera 同款公式，
+// 用于在缺少用户已保存镜头时，给流式模型固化一个稳定相机，避免加载期
+// bbox 增量触发 figure-8 飘移动画 -> 末帧跳变到"萎缩一团"。
+// 取 bbox：SOG(meta.json) -> means.mins/maxs；Streamed SOG(lod-meta.json) -> tree.bound.min/max
+export interface FrameCamera { position: number[]; target: number[]; fov: number; }
+const DEFAULT_FOV = 55;
+export async function computeFrameCamera(metaUrl: string): Promise<FrameCamera | null> {
+  try {
+    const abs = metaUrl.startsWith('http') ? metaUrl : `${window.location.origin}${metaUrl.startsWith('/') ? '' : '/'}${metaUrl}`;
+    const res = await fetch(abs);
+    if (!res.ok) return null;
+    const json = await res.json();
+    let min: number[] | undefined, max: number[] | undefined;
+    if (json?.means?.mins && json?.means?.maxs) {
+      min = json.means.mins; max = json.means.maxs;
+    } else if (json?.tree?.bound?.min && json?.tree?.bound?.max) {
+      min = json.tree.bound.min; max = json.tree.bound.max;
+    }
+    if (!min || !max) return null;
+    const center = [ (min[0]+max[0])/2, (min[1]+max[1])/2, (min[2]+max[2])/2 ];
+    const he = [ (max[0]-min[0])/2, (max[1]-min[1])/2, (max[2]-min[2])/2 ];
+    const halfLen = Math.hypot(he[0], he[1], he[2]);
+    const fov = DEFAULT_FOV * Math.PI / 180;
+    const distance = halfLen / Math.sin(fov / 2);
+    const dir = [2, 1, 2]; const dlen = Math.hypot(dir[0], dir[1], dir[2]);
+    const pos = [
+      center[0] + dir[0]/dlen * distance,
+      center[1] + dir[1]/dlen * distance,
+      center[2] + dir[2]/dlen * distance,
+    ];
+    return { position: pos, target: center, fov: DEFAULT_FOV };
+  } catch { return null; }
 }
 
 // 构造 iframe 加载地址：统一通过查询参数把流式 url / 缩略图 / 相机参数传给 viewer
@@ -102,16 +147,21 @@ export function buildViewerSrc(
   isModal?: boolean,
   autoRotate?: boolean,
   autoRotateSpeed?: number,
-  renderConfig?: RenderConfig
+  renderConfig?: RenderConfig,
+  fallbackCamera?: FrameCamera | null,
+  viewerBase: string = getViewerBase()
 ): string {
-  const url = new URL(getViewerBase(), window.location.origin);
-  // 注意：不要手动 encodeURIComponent，URL 对象会自动处理
-  url.searchParams.set('url', streamUrl);
+  const url = new URL(viewerBase, window.location.origin);
+  // ★ 引擎(supersplat-viewer26/index.html)只读 ?content= 参数，之前用 url= 引擎不识别，
+  //   会回退到默认 ./scene.compressed.ply 场景。修正为 content=。
+  url.searchParams.set('content', streamUrl);
   if (thumbnailUrl) {
     url.searchParams.set('poster', thumbnailUrl);
   }
-  if (cameraParams) {
-    url.searchParams.set('camera', cameraParams);
+  // 优先用用户已保存镜头(cameraParams)，否则用 bbox 固化兜底相机(fallbackCamera)
+  const cam = cameraParams || (fallbackCamera ? JSON.stringify(fallbackCamera) : undefined);
+  if (cam) {
+    url.searchParams.set('camera', cam);
   }
   // ★ 叠加"编辑渲染"配置（单模型覆盖）：仅当管理员显式设置时才覆盖，避免影响 Showcase 已保存镜头
   if (renderConfig?.camera?.fov != null) {
@@ -147,6 +197,7 @@ export function StreamModelCard({
   onReady,
   onError,
   className = '',
+  menuEngine = null,
 }: StreamModelCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
@@ -156,6 +207,28 @@ export function StreamModelCard({
   const initialPhase: StreamPhase = cachedEntry?.phase || 'idle';
 
   const [phase, setPhase] = useState<StreamPhase>(initialPhase);
+
+  // ★ 阶段 7：消费模板级引擎（来自 context.templateEngine），优先级低于菜单级 menuEngine
+  const templateEngine = usePageContext()?.templateEngine ?? null;
+
+  // ★ 统一版本解析层（§3.9.4）：首屏用内置兜底路径（getViewerBase=viewer26），
+  //   解析完成后升级到菜单/全局 stable 指定的版本。与 GalleryPage 模式一致。
+  //   ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
+  //   依赖用原始值（engine_key/version/viewer_path）入依赖，避免对象引用导致无限重解析。
+  const [viewerBase, setViewerBase] = useState<string>(getViewerBase());
+  const meKey = menuEngine?.engine_key ?? '';
+  const meVer = menuEngine?.version ?? '';
+  const mePath = menuEngine?.viewer_path ?? '';
+  const tplKey = templateEngine?.engine_key ?? '';
+  const tplVer = templateEngine?.version ?? '';
+  useEffect(() => {
+    let cancelled = false;
+    resolveViewer({ engineType: 'iframe', menuEngine, templateEngine: tplKey ? { engine_key: tplKey, version: tplVer || undefined } : null })
+      .then((res) => { if (!cancelled) setViewerBase(res.viewerPath || getViewerBase()); })
+      .catch(() => { /* 解析失败保持兜底 */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meKey, meVer, mePath, tplKey, tplVer]);
   const phaseRef = useRef<StreamPhase>(phase);
   const hasFirstFrameRef = useRef(false);
   const mountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -181,6 +254,16 @@ export function StreamModelCard({
   }, [model.streamUrl, model.modelUrl]);
 
   const shouldMount = autoPlay && !!streamUrl;
+
+  // ★ 方案 A：流式模型无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底，
+  //   避免引擎按增量 bbox 自动 fit 触发 figure-8 飘移 -> 末帧跳到萎缩一团。
+  const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
+  useEffect(() => {
+    if (!streamUrl || model.cameraParams) { setFallbackCamera(null); return; }
+    let alive = true;
+    computeFrameCamera(streamUrl).then(c => { if (alive) setFallbackCamera(c); }).catch(() => {});
+    return () => { alive = false; };
+  }, [streamUrl, model.cameraParams]);
 
   const posterUrl = model.thumbnailUrl || '/images/placeholder-3d.png';
   const categoryIcon = model.categoryIcon || '📦';
@@ -380,7 +463,7 @@ export function StreamModelCard({
         <iframe
           ref={iframeRef}
           className="stream-model-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig)}
+          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig, fallbackCamera, viewerBase)}
           title={model.name}
           allow="autoplay; fullscreen"
           referrerPolicy="no-referrer"

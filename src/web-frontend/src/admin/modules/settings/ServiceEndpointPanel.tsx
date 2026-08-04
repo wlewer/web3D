@@ -84,20 +84,20 @@ const ServiceEndpointPanel: React.FC = () => {
     setSaving(true);
     setTestMsg(null);
     try {
-      // 若填写了地址，先探活避免写死错误地址
+      // 直接写入数据库（管理员明确操作，无需探活通过才允许保存）。
+      // 探活仅作提示，不阻止保存：避免因本机网络/防火墙导致正确地址存不进去。
       if (base) {
         const ok = await probe(base);
         if (!ok) {
-          setTestMsg({ type: 'error', text: '❌ 地址不可达，已阻止保存以防前端全站失效' });
-          setSaving(false);
-          return;
+          // 仅提示，不 return；保存照常进行，刷新后由 applyServerEndpoint 兜底处理
+          setTestMsg({ type: 'error', text: '⚠️ 当前环境探活不通，但仍已保存到数据库；部署到该地址可达的环境即可生效' });
         }
       }
       await settingsApi.saveServiceEndpoints([{ key: API_BASE_KEY, value: base }]);
       // 立即写入前端运行时，全站即时生效
       setApiBase(base);
       setCurrent(base || '(同域代理默认)');
-      message.success('已保存并立即生效，前端将指向该后端地址');
+      message.success('已保存并写入数据库，前端将指向该后端地址');
     } catch (err: any) {
       message.error(err?.response?.data?.detail || '保存失败');
     } finally {

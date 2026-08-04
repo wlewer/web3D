@@ -7,131 +7,44 @@
 import React, { useState } from 'react';
 import { Layout, Menu, theme as antdTheme, Avatar, Dropdown, Space, Badge } from 'antd';
 import {
-  DashboardOutlined,
   UserOutlined,
-  BoxPlotOutlined,
-  HomeOutlined,
-  AppstoreOutlined,
   SettingOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   BellOutlined,
   GlobalOutlined,
-  ExperimentOutlined,
-  SwapOutlined,
-  DatabaseOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useGetIdentity } from '@refinedev/core';
 import type { IUser } from '@/admin/core/types';
+import { useAdminMenu, type AdminMenuNode } from '@/admin/core/menu/useAdminMenu';
 
 const { Header, Sider, Content } = Layout;
 
-// 菜单配置
-const menuItems = [
+// 兜底菜单（API 加载失败/未就绪时显示，保证后台可用）
+const FALLBACK_MENU = [
+  { key: '/admin', icon: <SettingOutlined />, label: '仪表盘' },
   {
-    key: '/admin',
-    icon: <DashboardOutlined />,
-    label: '仪表盘',
-  },
-  {
-    key: 'model-management',
-    icon: <BoxPlotOutlined />,
+    key: 'model-group',
+    icon: <SettingOutlined />,
     label: '模型管理',
     children: [
-      {
-        key: '/admin/models',
-        label: '模型列表',
-      },
-
-      {
-        key: '/admin/models/review',
-        label: (
-          <Space>
-            模型审核
-            <Badge count={3} size="small" />
-          </Space>
-        ),
-      },
+      { key: '/admin/models', label: '模型列表' },
+      { key: '/admin/models/review', label: '模型审核' },
     ],
   },
   {
-    key: 'template-management',
-    icon: <AppstoreOutlined />,
+    key: 'template-group',
+    icon: <SettingOutlined />,
     label: '模板管理',
     children: [
-      {
-        key: '/admin/templates/nav-menus',
-        label: '导航菜单',
-      },
-      {
-        key: '/admin/templates',
-        label: '模板列表',
-      },
-      {
-        key: '/admin/templates/official',
-        label: '官网模板',
-      },
+      { key: '/admin/templates/nav-menus', label: '导航菜单' },
+      { key: '/admin/templates', label: '资产中心' },
+      { key: '/admin/templates/official', label: '官网模板' },
     ],
   },
-  {
-    key: 'experimental-management',
-    icon: <ExperimentOutlined />,
-    label: 'AI生成实验',
-    children: [
-      {
-        key: '/admin/experimental/generation',
-        label: '3D生成',
-      },
-      {
-        key: '/admin/professional/generation',
-        label: '3D官方模型',
-      },
-      {
-        key: '/admin/experimental/threepipe-editor',
-        label: 'Threepipe 3D编辑器',
-      },
-      {
-        key: '/admin/experimental/supersplat',
-        label: 'SuperSplat编辑器',
-      },
-    ],
-  },
-  {
-    key: 'settings-management',
-    icon: <SettingOutlined />,
-    label: '系统设置',
-    children: [
-      {
-        key: '/admin/settings/api-keys',
-        label: 'API 密钥配置',
-      },
-      {
-        key: '/admin/settings/gallery-layouts',
-        label: 'Gallery 画廊布局',
-      },
-      {
-        key: '/admin/settings/supersplat',
-        label: 'SuperSplat 模型抓取',
-      },
-      {
-        key: '/admin/settings/model-convert',
-        icon: <SwapOutlined />,
-        label: '模型转换工具',
-      },
-      {
-        key: '/admin/settings/streaming-test',
-        icon: <DashboardOutlined />,
-        label: '流式加载测试',
-      },
-      {
-        key: '/admin/settings/schema-dict',
-        icon: <DatabaseOutlined />,
-        label: '数据库字典',
-      },
-    ],
-  },
+  { key: '/admin/settings/api-keys', icon: <SettingOutlined />, label: '系统设置' },
 ];
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -140,6 +53,26 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const location = useLocation();
   const { token } = antdTheme.useToken();
   const { data: user } = useGetIdentity<IUser>();
+
+  // 动态菜单（替代硬编码 menuItems）
+  const { menuTree, menuItems } = useAdminMenu();
+  const activeMenuItems = (menuItems.length > 0 ? menuItems : FALLBACK_MENU) as any;
+
+  // 默认展开的组（目录类型或有子菜单的一级项）
+  const defaultOpenKeys = menuTree
+    .filter((n: AdminMenuNode) => (n.menuType === 0 || (n.children && n.children.length > 0)))
+    .map((n: AdminMenuNode) => n.route);
+
+  // 高亮 key：精确匹配，否则取路径前缀最长的菜单项
+  const computeSelectedKey = (pathname: string): string => {
+    const allRoutes = menuTree.map((n: AdminMenuNode) => n.route);
+    if (allRoutes.includes(pathname)) return pathname;
+    const matched = allRoutes
+      .filter((r: string) => pathname.startsWith(r) && r !== '/admin')
+      .sort((a: string, b: string) => b.length - a.length)[0];
+    return matched || pathname;
+  };
+  const selectedKey = computeSelectedKey(location.pathname);
 
   // 用户下拉菜单
   const userMenuItems = [
@@ -182,7 +115,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout style={{ minHeight: '100vh', height: '100vh' }}>
       {/* 侧边栏 */}
       <Sider
         trigger={null}
@@ -220,10 +153,16 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         {/* 菜单 */}
         <Menu
           mode="inline"
-          selectedKeys={[location.pathname]}
-          defaultOpenKeys={['/admin/models', '/admin/templates', 'settings-management']}
-          items={menuItems}
-          onClick={({ key }) => navigate(key)}
+          selectedKeys={[selectedKey]}
+          defaultOpenKeys={defaultOpenKeys.length > 0 ? defaultOpenKeys : undefined}
+          items={activeMenuItems}
+          onClick={({ key }) => {
+            // 仅叶子菜单跳转，父级目录仅展开/折叠
+            const isParent = activeMenuItems.some((item: any) =>
+              item.key === key && item.children && item.children.length > 0
+            );
+            if (!isParent) navigate(key);
+          }}
           style={{
             borderRight: 0,
             marginTop: 8,

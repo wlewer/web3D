@@ -23,6 +23,18 @@ export default defineConfig({
   plugins: [
     react(),
   ],
+  // ★ dev 预构建：把巨依赖一次性编译成单 chunk，大幅缩短首屏模块解析时间。
+  // 仅影响 dev 启动速度，不改动运行期渲染逻辑（模型/引擎走 getEngineBase 直连 :8000）。
+  optimizeDeps: {
+    include: [
+      'three',
+      'threepipe',
+      '@react-three/fiber',
+      '@react-three/drei',
+    ],
+    // 排除本地源码分包（spark/aholo 是 manualChunks 路径分包，非 npm 包，预构建无效）
+    exclude: ['@showcase/sparkjsdev/spark', '@manycore/aholo-viewer'],
+  },
   resolve: {
     dedupe: ['three'],
     alias: {
@@ -52,9 +64,18 @@ export default defineConfig({
         changeOrigin: true,
       },
       // 代理静态文件到后端
+      // ★ 例外：/app/streamed-sog/ 由 React 内部路由渲染（SogLabView 网格布局），
+      //   刷新时不能被代理到后端独立全屏静态页。bypass 让 Vite SPA fallback 接管。
       '/app': {
         target: 'http://localhost:8000',
         changeOrigin: true,
+        bypass(req) {
+          const url = req.url || '';
+          if (url.startsWith('/app/streamed-sog')) {
+            return '/'; // 交给 Vite SPA（index.html），由 React 渲染 SogLabView 网格
+          }
+          return undefined; // 其余 /app 路径继续代理到后端静态资源
+        },
       },
       // 代理生成模型文件到后端
       '/generation-models': {

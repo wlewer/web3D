@@ -90,6 +90,8 @@ export interface WebsiteTemplate {
   created_by: string;
   created_at: string | null;
   updated_at: string | null;
+  /** 阶段 6：模板级渲染引擎轻量引用 {engine_key, version}（优先级低于菜单、高于全局 stable） */
+  render_engine?: { engine_key: string; version?: string; viewer_path?: string } | null;
   slots?: TemplateSlot[] | null;
 }
 
@@ -170,6 +172,8 @@ export interface PageContext {
   query: Record<string, string>;
   language: string;
   user: unknown | null;
+  /** 阶段 6：模板级渲染引擎（来自 website_templates.render_engine），供 slot 组件调用 resolveViewer 时透传 */
+  templateEngine?: NavEngineConfig | null;
 }
 
 // ===== ARenderProps：模板组件统一 Props =====

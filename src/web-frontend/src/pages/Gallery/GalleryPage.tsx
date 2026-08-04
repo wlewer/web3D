@@ -1,6 +1,7 @@
 // 画廊页面组件 - 全屏 3D 卡片展示 + 左侧导航
 // 使用 V3 组件 UniversalGaussianCardV3 + 后端 API 数据
 import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from 'react';
+import { usePageContext } from '../../core/template/PageContext';
 
 // ★ 全局加载并发控制：3DGS 模型单文件 100MB+，同时加载 6 个会把带宽/CPU 吃满。
 //   用一个简单队列：同时最多 MAX_CONCURRENT 个模型在加载，其余排队等前一个完成或释放槽位。
@@ -45,6 +46,7 @@ import { toViewerProps } from '../../types/render-config';
 import type { RenderConfig } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
 import { resolveViewer } from '../../core/template/resolveViewer';
+import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
 
 // 分类图标映射
@@ -721,12 +723,14 @@ export interface GalleryPageProps {
   /** 后台 nav_menu.config 透传（来自 LegacyPage.pageConfig），控制侧边栏/布局 */
   pageConfig?: Record<string, any>;
   /** 菜单级引擎版本选配（来自 LegacyPage.menuEngine），驱动后台版本生效 */
-  menuEngine?: { engine_key: string; version?: string; viewer_path?: string } | null;
+  menuEngine?: NavEngineConfig | null;
 }
 
 export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps = {}) {
   const { language } = useTranslation();
   const isZh = language === 'zh-CN';
+  // ★ 阶段 7：消费模板级引擎（来自 context.templateEngine），优先级低于菜单级 menuEngine
+  const templateEngine = usePageContext()?.templateEngine ?? null;
 
   // ★ 后台 config 控制点（有 pageConfig 时生效，无则用默认值，不影响现有行为）
   const cfg = pageConfig || {};
@@ -737,14 +741,36 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
 
   // ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：用菜单级 menuEngine 解析后台版本
   //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
+  //   ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
   const [viewerBasePath, setViewerBasePath] = useState<string>(getViewerBase());
+  // ★ 依赖用原始值而非对象引用：父组件每次渲染若产生新的 menuEngine 对象会导致无限重解析
+  const menuEngineKey = menuEngine?.engine_key ?? '';
+  const menuEngineVersion = menuEngine?.version ?? '';
+  const menuEngineViewerPath = menuEngine?.viewer_path ?? '';
+  const tplEngineKey = templateEngine?.engine_key ?? '';
+  const tplEngineVersion = templateEngine?.version ?? '';
   useEffect(() => {
     let alive = true;
-    resolveViewer({ format: 'stream', menuEngine })
+    resolveViewer({
+      menuEngine: menuEngineKey
+        ? {
+            engine_key: menuEngineKey,
+            version: menuEngineVersion || undefined,
+            viewer_path: menuEngineViewerPath || undefined,
+          }
+        : null,
+      templateEngine: tplEngineKey
+        ? {
+            engine_key: tplEngineKey,
+            version: tplEngineVersion || undefined,
+          }
+        : null,
+    })
       .then((res) => { if (alive && res.viewerPath) setViewerBasePath(res.viewerPath); })
       .catch(() => { /* 保持兜底路径 */ });
     return () => { alive = false; };
-  }, [menuEngine]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuEngineKey, menuEngineVersion, menuEngineViewerPath, tplEngineKey, tplEngineVersion]);
 
   // 布局配置状态
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-3x2']);

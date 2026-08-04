@@ -1,0 +1,167 @@
+/**
+ * AnnotationPopup - 热点信息弹窗组件
+ *
+ * 功能：点击Pin后弹出信息卡片，展示标题、描述、图片、外链
+ * - 支持中文/英文
+ * - ★ 位置由 Layer 的 rAF 原生 DOM 更新（innerRef + transform），相机旋转时跟随
+ * - 关闭按钮
+ *
+ * @version 1.1.0
+ */
+import React from 'react';
+import type { ModelAnnotation } from './types/ModelAnnotationTypes';
+
+export interface AnnotationPopupProps {
+  annotation: ModelAnnotation;
+  language?: 'zh-CN' | 'en-US';
+  onClose: () => void;
+  onEdit?: (ann: ModelAnnotation) => void;
+  editable?: boolean;
+  /** ★ 原生 DOM 引用：由 Layer 每帧直接更新 transform/opacity */
+  innerRef?: (el: HTMLDivElement | null) => void;
+}
+
+export const AnnotationPopup: React.FC<AnnotationPopupProps> = ({
+  annotation,
+  language = 'zh-CN',
+  onClose,
+  onEdit,
+  editable,
+  innerRef,
+}) => {
+  const isZh = language === 'zh-CN';
+  const WIDTH = 280;
+
+  return (
+    <div
+      ref={innerRef}
+      className="ann-popup"
+      style={{
+        width: WIDTH,
+        opacity: 0, // 初始隐藏，由 rAF 设置
+      }}
+      onClick={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-label={annotation.title}
+    >
+      <button className="ann-popup-close" onClick={onClose} aria-label="关闭弹窗">×</button>
+
+      {annotation.image && (
+        <div className="ann-popup-image-wrap">
+          <img src={annotation.image} alt={annotation.title} className="ann-popup-image" />
+        </div>
+      )}
+
+      <h3 className="ann-popup-title">{annotation.title}</h3>
+
+      {annotation.description && (
+        <p className="ann-popup-desc">{annotation.description}</p>
+      )}
+
+      {annotation.links && annotation.links.length > 0 && (
+        <div className="ann-popup-links">
+          {annotation.links.map((l, i) => (
+            <a key={i} href={l.url} target="_blank" rel="noopener noreferrer" className="ann-popup-link">
+              {l.label}
+            </a>
+          ))}
+        </div>
+      )}
+
+      {editable && onEdit && (
+        <button className="ann-popup-edit" onClick={() => onEdit(annotation)}>
+          {isZh ? '编辑标注' : 'Edit'}
+        </button>
+      )}
+
+      <style>{`
+        .ann-popup {
+          position: absolute;
+          left: 0;
+          top: 0;
+          background: rgba(15, 17, 26, 0.95);
+          backdrop-filter: blur(12px);
+          border: 1px solid rgba(255,255,255,0.12);
+          border-radius: 12px;
+          padding: 14px 16px;
+          box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+          z-index: 50;
+          color: #fff;
+          animation: ann-popup-in 0.2s ease-out;
+          will-change: transform, opacity;
+        }
+        @keyframes ann-popup-in {
+          from { opacity: 0; transform: translate(-50%, 6px) scale(0.97); }
+          to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+        .ann-popup-close {
+          position: absolute;
+          top: 8px;
+          right: 8px;
+          width: 24px;
+          height: 24px;
+          border-radius: 50%;
+          background: rgba(255,255,255,0.1);
+          color: #fff;
+          border: none;
+          font-size: 16px;
+          line-height: 1;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .ann-popup-close:hover { background: rgba(255,255,255,0.2); }
+        .ann-popup-image-wrap {
+          margin: -14px -16px 12px -16px;
+          border-radius: 12px 12px 0 0;
+          overflow: hidden;
+          max-height: 160px;
+        }
+        .ann-popup-image {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        .ann-popup-title {
+          margin: 0 0 8px 0;
+          font-size: 15px;
+          font-weight: 700;
+          color: #fff;
+        }
+        .ann-popup-desc {
+          margin: 0 0 10px 0;
+          font-size: 12.5px;
+          line-height: 1.6;
+          color: rgba(255,255,255,0.82);
+        }
+        .ann-popup-links {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-bottom: 8px;
+        }
+        .ann-popup-link {
+          font-size: 12px;
+          color: #60a5fa;
+          text-decoration: none;
+        }
+        .ann-popup-link:hover { text-decoration: underline; }
+        .ann-popup-edit {
+          margin-top: 4px;
+          padding: 6px 14px;
+          border-radius: 8px;
+          border: 1px solid rgba(255,255,255,0.2);
+          background: rgba(255,255,255,0.1);
+          color: #fff;
+          font-size: 12px;
+          cursor: pointer;
+        }
+        .ann-popup-edit:hover { background: rgba(255,255,255,0.2); }
+      `}</style>
+    </div>
+  );
+};
+
+export default AnnotationPopup;

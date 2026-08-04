@@ -537,6 +537,14 @@ async def batch_update_api_keys(
         # 重新从数据库加载密钥覆盖到缓存
         await model_versions.load_db_secrets()
 
+        # 刷新 LLM 管理器（DB 动态配置生效，无需重启）
+        try:
+            from app.services.llm.llm_client import get_llm_manager
+            await get_llm_manager().refresh(db)
+            logger.info("[LLM] API Key 配置已更新，LLM 管理器已刷新")
+        except Exception as _e:
+            logger.warning(f"[LLM] 刷新管理器失败: {_e}")
+
         await db.commit()
 
         logger.info(f"API keys batch updated by {current_user.username}: {updated_count} keys changed")

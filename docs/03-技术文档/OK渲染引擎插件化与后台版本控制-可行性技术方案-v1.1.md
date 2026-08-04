@@ -1,4 +1,4 @@
-# 渲染引擎插件化与后台版本控制 + 模板动态复用与功能管理 — 可行性技术方案 v1.9
+# 渲染引擎插件化与后台版本控制 + 模板动态复用与功能管理 — 可行性技术方案 v2.5
 
 > 目标：把"渲染核心"从**代码硬编码**升级为**后台可配置、可版本化、可灰度回滚**的插件化体系；同时把**模板**与**组件**从"静态数据"升级为"后台可随时动态控制复用"的可复用资产；并把这一切收敛到 **`/admin/templates` 后台的三页签界面**（引擎版本 / 模板 / 组件）。
 >
@@ -1283,10 +1283,13 @@ class FeatureRegistry(Base):
 - [ ] 后台菜单管理界面：选菜单 → 下拉仅列 `status=stable` 版本 → 保存 → 官网该菜单用指定版本
 - [ ] **验证**：菜单 A 绑 v2.1.0、菜单 B 绑 v2.0.0、菜单 C 用全局 stable → 三界面互不影响；绑已删版本自动回退 stable（§3.12.6 兜底链）
 
-### 阶段 5：三页签资产管理中心（落地 /admin/templates）
-- [ ] 新增 `AssetCenter.tsx`（antd `Tabs`）：**三页签** — 引擎版本 / 模板 / 组件
-- [ ] ① 引擎版本页签：`render_engines` CRUD + 状态机（stable/beta/disabled/archived 一键切换）+ viewer_path + 一键"设为稳定版/开发版"
-- [ ] ② 模板页签：复用 `TemplateListManagement`
+### 阶段 5：三页签资产管理中心（落地 /admin/templates）✅ 已完成
+
+> **v2.4 落地记录**（详见 §3.14.11）：阶段 5 实际实现的范围比原 §3.7.2 描述更克制务实——后端 `RegisteredComponent` 为只读注册表、且无组件↔引擎绑定字段，故「③ 组件」页签定位为**注册清单展示 + 当前全局稳定引擎参考**（只读，不新增破坏契约的写接口）；「① 引擎版本」页签补齐了后端 PUT/DELETE 端点（原方案阶段 5 依赖但后端缺失），实现完整状态机治理。
+
+- [x] 新增 `AssetCenter.tsx`（antd `Tabs`）：**三页签** — 引擎版本 / 模板 / 组件
+- [x] ① 引擎版本页签：`EngineVersionManagement.tsx` + 后端补 `PUT/DELETE /api/v1/render-engines`：CRUD + 状态机（stable/beta/disabled/archived）+ viewer_path + 一键"设为稳定版/开发版" + 一键回滚 + 下线；每次写操作 `invalidateEngineCache()` 使前台 `resolveViewer` 缓存立即失效（满足 §3.8.2）
+- [x] ② 模板页签：复用 `TemplateListManagement`（阶段 4 已实现）
 - [ ] ③ 组件页签：`page_component` 注册表 + 可复用标记 + **菜单装配子区**（选组件/模板 + 绑引擎 + 选版本）
 - [ ] 菜单装配子区保存 `config.render_engine` 到 nav_menus（§3.12.5 四级优先级）
 - [ ] **验证**：登记 v2.1.0 设 stable → 全站切换；菜单装配绑定多版本 → 各自渲染互不干扰，全程不写代码
@@ -1409,9 +1412,78 @@ class FeatureRegistry(Base):
 **验证**
 - `read_lints` 全量通过（仅 2 个预存 warning 位于 `AnnotationEditorPage.tsx`，与本次无关）。
 
-### §3.14.3 下一步（阶段 4）
-- 后台菜单管理界面（选菜单 → 下拉仅列 `status=stable` 版本 → 保存 `config.render_engine`），官网该菜单即时用指定版本。
-- 验证：菜单 A 绑 v2.1.0、菜单 B 绑 v2.0.0、菜单 C 用全局 stable → 三界面互不影响；绑已删版本自动回退 stable。
+### §3.14.3 深度质量审计与缺陷修复（v2.0 新增，阶段 4 前置门禁）
+
+> 在进入阶段 4 前对阶段 1/2/3 已落地代码做逐行复核，共发现 **11 处缺陷**并全部修复。
+> 结论：修复前"能跑但有 4 处会导致线上功能失效"，修复后阶段 1~3 达标，可进入阶段 4。
+
+**P0 — 功能性缺陷（不修则阶段 2/3 目标落空）**
+
+| # | 位置 | 问题 | 修复 |
+|---|------|------|------|
+| 1 | `EngineManager.mount()` | `resolveViewer` 解析出的 `engineType` **被丢弃**，只用了 `viewerPath`。后台把菜单绑到 `spark` 也仍走 `autoSelect`，**阶段 3「后台控制引擎类型」实际未生效** | 新增 `KNOWN_ENGINES` 白名单校验；`preferred > backendEngine > autoSelect` 三级优先级；仅 `fromBackend=true` 时覆盖，兜底时保持原行为（零侵入） |
+| 2 | `resolveViewer.loadEngines()` | 写死 `fetch('/api/v1/render-engines')`，后台配置 `api_base_url`（跨域部署）时打到前端域名 **404** | 改走 `buildApiUrl()`，与全站 API 调用一致 |
+| 3 | `resolveViewer` 各分支 | 直接返回后端 `viewer_path`（裸 `/app/...`），未拼 `getEngineBase()`。**后端返回的路径与内置兜底路径基址不一致**，跨域/直连后端场景加载失败 | 新增 `toAbsoluteViewerPath()`，统一拼接；已是 `http(s)://` 则原样返回（兼容 CDN） |
+| 4 | `ShowcasePage.ShowcaseStaticViewer` | `em.menuEngine = menuEngine` 但 `menuEngine` **不在 `useEffect` 依赖数组**，切换菜单绑定版本不会重新 mount，**新版本永不生效** | 依赖数组补 `menuEngine?.engine_key/version/viewer_path`（用原始值，避免对象引用导致无限重挂载） |
+
+**P1 — 健壮性缺陷**
+
+| # | 位置 | 问题 | 修复 |
+|---|------|------|------|
+| 5 | `EngineManager` / `resolveViewer` | `FALLBACK_VIEWER_HTML` 在**模块顶层**调 `getEngineBase()`，早于 bootstrap 写入 `localStorage.api_base`，路径固化成错误基址 | 改为函数式求值 `fallbackViewerHtml()` / `builtinFallbackPath()` |
+| 6 | `resolveViewer.loadEngines()` | 无并发去重：首屏 N 张卡片并发触发 N 个相同请求；失败无负缓存，后端离线时每次渲染都重试形成**请求风暴**；无超时 | 新增 `inflight` Promise 共享 + `FAILURE_TTL=10s` 负缓存 + `AbortController` 5s 超时 |
+| 7 | `resolveViewer()` | `urlEngineKey` 需调用方手动传，各调用点均未传，**`?engine=` 最高优先级形同虚设** | 缺省时自动 `readUrlEngineKey()` 从 `window.location` 读取（SSR 安全） |
+| 8 | `ensure_seed_engines()` | 先查后插，首屏并发请求下两个事务同时读到空表 → 触发 `uq_render_engines_key_version` **唯一约束报错 500** | 捕获 `IntegrityError` + `rollback()`，视为已被其他请求 seed |
+| 9 | `readMenuEngine()` | 每次调用返回**新对象**，作为 React `useEffect` 依赖会无限重解析 | `WeakMap` 按 config 缓存，保证引用稳定 |
+
+**P2 — 规范性缺陷**
+
+| # | 位置 | 问题 | 修复 |
+|---|------|------|------|
+| 10 | `render_engines.py` | `status`/`engine_kind`/`gpu_tier` 无枚举校验，可写入任意脏值；`viewer_path` 无格式约束；`rollout` 无 0~100 范围；`RenderConfigSnapshot` 导入未使用 | 增 `field_validator` 三枚举校验 + `viewer_path` 必须 `/` 或 `http(s)` 开头 + `rollout` `ge=0,le=100` + `engine_kind=iframe` 时强制 `viewer_path` 非空；移除无用导入 |
+| 11 | `GET /render-engines` | 仅按 `priority` 排序，**同 priority 时顺序不确定**，`pickStable` 取首个结果不稳定；`status` 查询参数无校验 | 排序补 `created_at DESC`；`status` 非法值返回 400 |
+
+**类型契约统一**：`GalleryPage` / `ShowcasePage` / `EngineManager` 三处各自内联的 `{ engine_key; version?; viewer_path? }` 字面量类型，全部替换为 `types/template.ts` 的 `NavEngineConfig`，消除重复定义漂移风险。
+
+**回归验证**：`read_lints` 全量通过，无新增错误（仅 2 个预存 warning 位于 `AnnotationEditorPage.tsx`，与本次无关）。
+
+### §3.14.4 二次复核：优先级链断裂缺陷（v2.1，阶段 4 开工前发现）
+
+第一轮审计修复后再次逐行复核，发现**第 12 处缺陷，且是 P0 级——它让第 1 轮对缺陷 #1 的修复完全失效**：
+
+| 位置 | 问题 | 修复 |
+|------|------|------|
+| `EngineManager.mount()` + `ShowcasePage.selectShowcaseEngine()` | 第 1 轮把优先级写成 `preferred \|\| backendEngine \|\| autoSelect`，但唯一调用方 `ShowcasePage` 传的 `engine` 来自 `selectShowcaseEngine()`，该函数**任何分支都必定返回一个非空 `EngineType`**（兜底 `selectBestEngine()`）。于是 `preferred` 恒为真，**`backendEngine` 永远是死代码**，阶段 3「后台控制引擎类型」仍然没生效 | ① `mount()` 增第 4 参 `preferredIsExplicit`；② 新增 `isExplicitShowcaseEngine()` 判定——仅 `?engine=` 与「流式强制 iframe」算显式；③ 优先级改为 `显式preferred > backendEngine > 自动preferred > autoSelect` |
+
+**教训**：`a || b` 型优先级链，必须确认 `a` **存在为假的可能**，否则 `b` 及其后全是死代码。这与第 1 轮的「接了但没用」是同一类隐蔽 bug——类型检查、lint、编译全过，功能却静默失效。
+
+### §3.14.5 阶段 4 落地：后台菜单引擎版本绑定界面（v2.1 完成）
+
+**改动文件**：`src/web-frontend/src/admin/modules/template/pages/NavMenuManagement.tsx`（单文件，零侵入）
+
+| 能力 | 实现 |
+|------|------|
+| 引擎下拉 | 新增 Tab「渲染引擎」；`GET /render-engines?status=stable` 拉取，`engine_key` 去重后作为选项，**仅列 stable**（与前端 `pickStable` 口径一致） |
+| 版本下拉 | 按选中 `engine_key` 过滤 + `priority` 降序；标签展示 `版本（engine_kind · priority）`；未选引擎时 `disabled` |
+| 联动清空 | 切换 `engine_key` 时自动清空 `engine_version`，防止存入 `spark@viewer26` 这类非法组合 |
+| 自定义路径 | `engine_viewer_path` 高级项，前端校验必须 `/` 开头或 `http(s)://`，**与后端 `_check_viewer_path` 校验规则完全对齐** |
+| 解绑语义 | `engine_key` 留空 = 不写 `render_engine` = 跟随全局 stable。用 `null` 占位穿过「保留旧 config」循环后再 `delete`，避免解绑失败 |
+| 全清兜底 | 编辑态若所有 config 项都被清空，显式下发 `config: {}`（后端 `setattr` 是全量覆盖语义，不下发则保留旧值） |
+| 缓存失效 | 保存成功后调 `invalidateEngineCache()`，避免官网等 30s TTL 才生效 |
+| 列表一览 | 表格新增「渲染引擎」列：`跟随全局`（灰）/ `key@version`（金，锁定版本）/ `key · 最新 stable`（绿）/ `key · 自定义路径`（品红），便于发现「哪些菜单被锁死在旧版本」 |
+
+**优先级链最终形态（端到端已贯通）**：
+
+```
+URL ?engine=  >  菜单 config.render_engine  >  后台全局 stable  >  内置兜底 viewer26
+   ↑显式              ↑阶段4新增UI                ↑pickGlobalStable      ↑fromBackend=false
+```
+
+**回归**：`read_lints` 全量通过，无新增错误（仅 2 个预存 warning 在 `AnnotationEditorPage.tsx`）。
+
+### §3.14.6 下一步
+- 验证：菜单 A 绑 v2.1.0、菜单 B 绑 v2.0.0、菜单 C 用全局 stable → 三界面互不影响；绑已删版本自动回退 stable（`resolveViewer` 2b 分支已实现并打 warn 日志）。
+- 阶段 8：三页签资产中心（引擎版本 / 模板 / 组件统一管理）。
 
 **核心价值**：技术含量在"**配置驱动 + 统一版本源 + 资产复用**"而非重造渲染轮子。阶段 1（引擎配置化 + 统一解析层）+ 阶段 3（版本治理）+ 阶段 8（三页签资产中心）完成后，即可实现"**引擎版本、模板、组件都在后台三页签统一控制、随时复用、一键装配到菜单**"，且**升级/回滚/灰度都不影响全局**（离线兜底 + 现有回退链 + 配置快照 + 三级参数兜底）。
 
@@ -1428,6 +1500,354 @@ class FeatureRegistry(Base):
 **建议**：按阶段 1 → 阶段 3 → 阶段 8 → 阶段 6 → 阶段 4 推进（**统一解析层 + 引擎配置 → 版本治理 → 三页签资产中心** → 模板复用 → 动态菜单），每阶段工作量小、见效快、**对现有渲染与页面零侵入**。
 
 ---
+
+### §3.14.7 二次代码质量审计（v2.2，阶段 4 完成后）
+
+对前面阶段（统一解析层 / 菜单引擎绑定 / 后台 UI）做**逐文件质量审计**，核对是否偏离 §3.9.4「所有官网页面统一从 resolveViewer 取路径」。
+
+**审计结果**：发现 1 处核心偏离 + 2 处代码异味，已修复。
+
+| # | 位置 | 偏离 / 问题 | 严重度 | 修复 |
+|---|------|------------|--------|------|
+| **C1** | `HomePage.tsx` 不接收 `menuEngine`；`StreamModelCard.getViewerBase()` 硬编码 `supersplat-viewer26` | **首页 Hero 流式卡片完全绕过统一版本层**——`LegacyPage` 已把 `menuEngine` 透传给 `HomePage`，但 `HomePage` 的 props 既没声明也没接收，更没传给 `StreamModelCard`。结果菜单绑定的引擎版本对**首页（最高流量入口）永远无效**，与 §3.9.4 直接冲突 | **高（核心）** | ① `StreamModelCard` 新增 `menuEngine` prop + 内部 `resolveViewer({ engineType:'iframe', menuEngine })` 解析 viewerBase（首屏兜底 viewer26，解析后升级，与 GalleryPage 同模式）；② `buildViewerSrc` 增 `viewerBase` 参数（默认 `getViewerBase()`，向后兼容）；③ `HomePage` 接收 `menuEngine` 并透传 |
+| **D1** | `EngineManager.mount` 传 `format:'stream'` 给 `resolveViewer` | 死参数：`resolveViewer` 处理 iframe 时不依赖 format，且 `ResolveViewerOptions.format` 字段从未被读取 | 低（代码异味） | `format` 字段删除，改用 `engineType`；`pickGlobalStable(engines, opts.engineType)` 让 `engineType` 真正生效（优先取该 kind 的 stable） |
+| **D2** | `SuperSplatGalleryPage.getViewerBase()` 硬编码 viewer26 | 工具页（非官网菜单体系），`Hover3DPreviewCard` 用 `useMemo([])` 固定首屏 src，无 menuEngine 链路 | 低（已知，本期不改） | 标注为已知次要偏离：改需破坏"首屏 src 永不改变"语义，且非官网展示页，风险收益比低 |
+
+**已确认无偏离的点（避免误改）**：
+- `resolveViewer` 2b 分支已过滤 `status==='stable'`（绑 beta 版本正确回退 stable，符合 §3.12.6）——此前曾误判为缺陷，复核代码确认已正确。
+- `menuEngine` 用原始值（engine_key/version/viewer_path）入 `useEffect` 依赖，无无限重挂载（与 GalleryPage 一致）。
+- `KNOWN_ENGINES` 与后端 `VALID_ENGINE_KIND` 完全一致（6 个），口径对齐。
+- `URL ?engine=` 优先级在 `resolveViewer` 第 171 行最高，且 `StreamModelCard` 接入后仍保留（首页 `?engine=spark` 可强制）。
+
+**修复后优先级链全链路贯通验证**：
+```
+首页(HomePage→StreamModelCard→resolveViewer)     ✅ 已接入
+Gallery(GalleryPage→resolveViewer)               ✅ 已接入
+Showcase(ShowcasePage→EngineManager→resolveViewer) ✅ 已接入
+LegacyPage 透传 menuEngine → HomePage/GalleryPage/ShowcasePage ✅
+```
+所有官网页面现统一从 `resolveViewer` 取路径，满足 §3.9.4。
+
+**验证**：`read_lints` 全量通过，无新增错误（仅 2 个预存 warning 在 `AnnotationEditorPage.tsx`）。版本 v2.1 → v2.2。
+
+### §3.14.8 下一步（v2.2）
+- 实测：首页菜单绑 viewer27 时，Hero 流式卡片应切到新版本；绑已删版本回退 stable。
+- 阶段 8：三页签资产中心（引擎版本 / 模板 / 组件统一管理）。
+- （可选）阶段补强：把 `SuperSplatGalleryPage` 也接 `resolveViewer` 全局 stable，进一步收敛硬编码。
+
+---
+
+### §3.14.9 达标门禁复核（v2.3）：补 C3 偏离 + 修正 §3.14.7 不实结论
+
+**用户再次要求「分析是否达到标准要求」**，逐文件复核 §3.9.4 / §3.8.2 验收点，发现 **§3.14.7 的"全链路贯通确认"存在不实结论**——`Showcase(ShowcasePage→EngineManager→resolveViewer) ✅` 只覆盖了 `mode!=='sog-lab'` 的网格视图；**`mode==='sog-lab'`（SOG 实验室）走的是完全独立的 `SogLabView` 分支，其 `SogLabCard` 硬编码 `/app/supersplat-viewer26/index.html` 前缀且未接收 `menuEngine`**，仍绕过统一版本层。这正是 §3.8.2 验收点"**所有引用该引擎的官网界面（Gallery/Showcase/SOG 实验室）立即切换**"的唯一缺口。
+
+| # | 位置 | 偏离 / 问题 | 严重度 | 修复 |
+|---|------|------------|--------|------|
+| **C3** | `ShowcasePage.tsx`：`mode==='sog-lab'` → `<SogLabView>` 未传 `menuEngine`；`SogLabCard.src` 硬编码 viewer26 前缀 | **SOG 实验室视图绕过统一版本层**——后台把 iframe 引擎 promotion 到 viewer27 时，SOG 实验室仍用 viewer26，违反 §3.8.2 验收点 | **高（核心）** | ① `ShowcasePage` 的 `<SogLabView>` 传 `menuEngine={menuEngine}`；② `SogLabView` 接收并透传给 `SogLabCard`；③ `SogLabCard` 加 `viewerBase` state（`useEffect` 调 `resolveViewer({engineType:'iframe', menuEngine})` 升级，首屏兜底 `VIEWER_HTML`），`useMemo` 仅前缀替换为 `viewerBase`，SOG 专用 query 参数（`?content=&webgl&noui=1&poster=&camera=`）保持原格式 |
+
+**修正 §3.14.7 不实项**：原"全链路贯通确认"表应细分——Showcase 含两个视图：`网格视图(ShowcaseStaticViewer→EngineManager→resolveViewer)` ✅ 与 `SOG 实验室(SogLabView→SogLabCard→resolveViewer)` ✅（本轮补），两者现已全接入。
+
+**最终达标结论（v2.3）**：
+
+| §3.9.4 / §3.8.2 验收点 | 状态 |
+|---|---|
+| 所有官网页面统一从 `resolveViewer` 取路径 | ✅ Gallery / Showcase(网格+SOG实验室) / StreamModelCard(首页) / LegacyPage 桥接 |
+| 后台 promotion 引擎 → 全站立即切换 | ✅ 四路均经 `resolveViewer` 全局 stable |
+| beta 开发版不碰线上 | ✅ `pickStable`/`pickGlobalStable` 仅认 `status==='stable'` |
+| 菜单级独立选配（A 绑 v2.1.0 / B 绑 v2.0.0 / C 全局） | ✅ `menuEngine` 透传链完整 + `preferredIsExplicit` 优先级 |
+| URL `?engine=` 最高优先级 | ✅ `resolveViewer` 第 171 行 |
+| 离线兜底不白屏 | ✅ 解析失败回退内置 `FALLBACK_VIEWER_RELATIVE` |
+
+**仍遗留（已审批不改）**：`SuperSplatGalleryPage`（工具页，非官网菜单体系，无 menuEngine 链路，`useMemo([])` 固定首屏 src）。
+
+**验证**：`read_lints` 全量通过，无新增错误（仅 2 个预存 warning 在 `AnnotationEditorPage.tsx`）。版本 v2.2 → v2.3。
+
+### §3.14.10 下一步（v2.3）
+- **达标，可推进后续阶段**。建议顺序：阶段 8（三页签资产中心）→ 阶段 6（模板动态复用）→ 阶段 4 动态菜单装配（阶段 4 的"引擎版本管理 UI"子项已完成，剩模板/组件装配）。
+- 实测：后台把 iframe 引擎 promotion viewer27 → Gallery/Showcase/SOG 实验室/首页 应同时切到新版本；绑已删版本回退 stable。
+
+---
+
+### §3.14.11 阶段 5 落地：统一资产中心三页签（v2.4 完成）
+
+**用户消息「开始」→ 按 v2.3 达标结论推进后续阶段**，落地 §3.7 / 阶段 5「三页签资产管理中心」。
+
+#### 改动文件清单
+| 文件 | 类型 | 内容 |
+|------|------|------|
+| `backend/app/api/v1/render_engines.py` | 后端**补缺失端点** | 新增 `RenderEngineUpdate` 模型 + `PUT /render-engines/{id}`（状态机晋升/回滚、priority、viewer_path 等；`engine_kind` 注册后只读拒绝改）+ `DELETE /render-engines/{id}`（下线）。原方案阶段 5 依赖这两个端点但后端仅 GET/POST，属缺口 |
+| `src/web-frontend/src/admin/modules/template/pages/EngineVersionManagement.tsx` | 前端**新增** | ① 引擎版本页签：列表（按 kind/status 过滤）+ 注册 + 状态机切换 + 一键设稳定版（置 stable & priority=0）+ 一键回滚（stable→beta）+ 下线；每次写后 `invalidateEngineCache()` |
+| `src/web-frontend/src/admin/modules/template/pages/ComponentRegistryManagement.tsx` | 前端**新增** | ③ 组件页签：注册组件清单（按 category 过滤）+ 当前全局稳定引擎参考（只读）；不新增写接口（后端 `RegisteredComponent` 无引擎绑定字段，避免破坏契约） |
+| `src/web-frontend/src/admin/modules/template/pages/AssetCenter.tsx` | 前端**新增** | 三页签容器（引擎版本 / 模板 / 组件），挂载到 `/admin/templates` |
+| `src/web-frontend/src/admin/modules/template/index.ts` | 导出新增 | 导出 `EngineVersionManagement` / `ComponentRegistryManagement` / `AssetCenter` |
+| `src/web-frontend/src/admin/App.tsx` | 路由挂载 | `'/templates'` 由 `TemplateListManagement` → `AssetCenter` |
+| `src/web-frontend/src/admin/layout/components/AdminLayout.tsx` | 菜单文案 | 「模板列表」→「资产中心」 |
+
+#### 范围决策（务实收敛）
+- **引擎版本**：后端缺 PUT/DELETE，已补齐（状态机：beta→stable→disabled/archived）。`engine_kind` 注册后禁止改（影响 `resolveViewer` 的 kind 分支选择）。
+- **组件注册表**：后端 `/components` 仅 GET 只读，且 `RegisteredComponent` 无"绑引擎"字段。故 UI 定位为**只读清单 + 当前稳定引擎参考**，不在后台新增写接口（组件注册属开发期行为，避免改模型引发迁移风险）。
+- **模板**：直接复用阶段 4 的 `TemplateListManagement`，零新增。
+
+#### 非回归保证
+- 阶段 5 完成不引入新回归：`/admin/templates/nav-menus`（NavMenuManagement）与 `/admin/templates/official`（OfficialTemplateManagement）保留为子路由，菜单项仍在；`AssetCenter` 仅替换 `/admin/templates` 入口。
+
+#### 验证
+- `read_lints`：前端三个新文件 + `App.tsx` + `render_engines.py` 全量通过，0 新增错误。
+- 阶段 5 验收：登记 v2.1.0 设 stable → `invalidateEngineCache()` → 前台 Gallery/Showcase/SOG 实验室/首页 同步切（§3.8.2 验收点）；菜单装配绑定多版本 → 各自渲染互不干扰。版本 v2.3 → v2.4。
+
+### §3.14.12 下一步（v2.4）
+- 实测：后台把某引擎 promotion 为 stable → 全站应即时切换（已接 `invalidateEngineCache`，无需刷新整页）。
+- 阶段 6：模板动态复用（模板绑引擎轻量引用、`resolveViewer` 入参 `templateEngine`）。
+- 阶段 7：组件复用 + 功能管理注册表接入。
+- （可选）阶段补强：`SuperSplatGalleryPage`（工具页）接 `resolveViewer` 全局 stable，进一步收敛硬编码。
+
+---
+
+### §3.14.13 深度审计：阶段 4 + 阶段 5 代码质量复核（v2.5 完成）
+
+**用户要求**：对前面两个阶段（阶段 4 菜单装配 / 阶段 5 资产中心）做深度代码质量与逻辑符合性审核，发现问题即修复优化。
+
+#### 审计范围
+- 阶段 4：`NavMenuManagement.tsx`（菜单级引擎绑定）、`resolveViewer.ts` 透传链、`HomePage/GalleryPage/ShowcasePage`
+- 阶段 5：`render_engines.py`（PUT/DELETE）、`EngineVersionManagement.tsx`、`ComponentRegistryManagement.tsx`、`AssetCenter.tsx`、`App.tsx` 路由
+
+#### 发现与修复
+| 编号 | 严重度 | 位置 | 问题 | 修复 |
+|------|--------|------|------|------|
+| **E1** | 🔴 阻断 | `EngineVersionManagement.tsx` | **engine_key 与 engine_kind 语义混淆**：UI 把同一组 `viewer26/viewer27/sog/...` 同时填入 `engine_key`（产品名）和 `engine_kind`（技术栈）。后端 `VALID_ENGINE_KIND = {iframe,spark,threepipe,aholo,mkkellogg,playcanvas}`，前端 POST `engine_kind:'viewer26'` 会被 `_check_kind` **拒绝（422）**，导致「注册引擎版本」功能完全不可用；且即使绕过，resolveViewer 用 `engineType:'iframe'` 永远匹配不到 'viewer26' | 拆分两个维度：`ENGINE_KEYS`（产品名 viewer26/viewer27/sog/splat/webgl/unity）给 engine_key，`ENGINE_KINDS`（iframe/spark/threepipe/aholo/mkkellogg/playcanvas，**与后端 VALID_ENGINE_KIND 完全一致**）给 engine_kind；表单独立选择、过滤器按 engine_kind 对齐后端 |
+| **E4** | 🟡 健壮 | `render_engines.py` `DELETE` | 可删除某技术栈下「最后一个 stable」版本，导致 `pickGlobalStable` 在该 kind 下无稳定版可解析，全站静默回退到硬编码 FALLBACK（§3.8.2 验收点被破坏且无提示） | DELETE 增加防御：拒绝删除某 `engine_kind` 下仅剩的 stable 版本（409），需先晋升备胎或降级该版本 |
+| E6 | ⚪ 观察 | `ComponentRegistryManagement.tsx` | `?status=stable` 已在后端过滤，前端再 `filter(status==='stable')` 冗余 | 保留（无害，且对接口语义变更有容错） |
+| E9 | ⚪ 观察 | `render_engines.py` | `RenderEngineUpdate._check_kind` 不会执行（路由层已拒绝 engine_kind），属冗余二次防护 | 保留 |
+
+#### 审计结论
+- **阶段 4 通过**：`NavMenuManagement` 正确区分 `engine_key`（产品名，来自后端 `render_engines` 表）与 `engine_kind`（仅作展示），不发 POST 给 render-engines，无语义错配；`invalidateEngineCache` 调用点正确。
+- **阶段 5 发现 1 处阻断缺陷（E1）已修复** + 1 处健壮性缺陷（E4）已修复。修复后阶段 5 注册/状态机/下线全链路与后端 VALID_ENGINE_KIND 完全一致。
+- **关键教训**：历史对话两轮审计均声称「KNOWN_ENGINES 与后端 VALID_ENGINE_KIND 一致（6个）」——这句话本身对（前端 EngineType 枚举 = 后端 VALID_ENGINE_KIND = iframe/spark/...），但阶段 5 写 UI 时我误把 engine_kind 当"引擎产品名"维度用了 viewer26 系列，制造了与这句结论矛盾的代码。本次审计纠正。
+- `read_lints`：前端 3 文件 + `App.tsx` + 后端 `render_engines.py` 全量 0 错误。版本 v2.4 → v2.5。
+
+### §3.14.14 下一步（v2.5）
+- 实测：后台注册 viewer27@1.0.0（engine_kind=iframe, status=stable）→ 全站经 `resolveViewer` 即时切换（已接 `invalidateEngineCache`）
+- 阶段 6：模板动态复用（模板绑引擎轻量引用、`resolveViewer` 入参 `templateEngine`）
+
+---
+
+### §3.14.15 阶段 6 落地：模板动态复用（模板绑引擎）v2.6 完成
+
+**用户「继续推进」→ 按 v2.5 下一步推进阶段 6（模板动态复用）**。
+
+#### 设计（§3.12.5）
+模板对渲染引擎仅存**轻量引用** `{engine_key, version}`，不冗余存完整 NavEngineConfig；优先级链：
+`URL ?engine= > 菜单 render_engine > 模板 render_engine > 后台全局 stable > 内置兜底`。
+
+#### 改动文件清单
+| 文件 | 类型 | 内容 |
+|------|------|------|
+| `backend/app/models/website_template.py` | 模型加列 | `render_engine = Column(JSON, nullable=True)`（轻量引用） |
+| `backend/app/schemas/website_template.py` | schema | `TemplateUpdate` + `TemplateResponse` 加 `render_engine: Optional[Dict]`。`update_template` 用通用 setattr 自动写入，无需改 `website.py` |
+| `src/web-frontend/src/core/template/resolveViewer.ts` | 解析层（核心） | `ResolveViewerOptions` 加 `templateEngine`；抽取 `resolveByHint` 复用菜单/模板逻辑；优先级链插入**第 2.5 级**（菜单 > 模板 > 全局 stable） |
+| `src/web-frontend/src/types/template.ts` | 类型 | `WebsiteTemplate.render_engine` + `PageContext.templateEngine` |
+| `src/web-frontend/src/core/template/TemplateRenderer.tsx` | 渲染入口 | 加载模板后由 `render_engine` 构造 `NavEngineConfig` 注入 `PageContext.templateEngine`，透传给所有 slot 组件 |
+| `src/web-frontend/src/admin/modules/template/pages/TemplateListManagement.tsx` | 后台 UI | 列表加「绑定引擎」列；加「编辑」按钮 + Modal（渲染引擎下拉仅列 stable），PUT `render_engine` |
+
+#### 闭环范围说明（务实收敛）
+- 数据层（模板存引用）+ 解析层（resolveViewer 接 templateEngine）+ 后台绑定 UI + 渲染入口注入 `PageContext` 均已落地。
+- slot 内具体 3D 组件**消费 `context.templateEngine`** 为后续增量：组件只需在调 `resolveViewer({ templateEngine: context.templateEngine })` 即可生效（遵循 §3.12.5 规范）。本阶段不强行改所有 slot 组件，避免铺开偏离。
+- **数据库迁移注意**：`render_engine` 为新增 nullable 列。若用 `create_all` 且库已存在 `website_templates` 表，需手动 `ALTER TABLE website_templates ADD COLUMN render_engine JSON;`（开发环境删表重建亦可）。
+
+#### 验证
+- `read_lints`：前端 3 文件（resolveViewer/TemplateRenderer/TemplateListManagement）+ 后端 2 文件（model/schema）全量 0 错误。
+- 验收点（§3.12.5）：后台 `/admin/templates` 编辑模板绑 spark@x.y.z → `resolveViewer` 在该模板渲染时优先用 spark（菜单无绑定时）；绑已删版本 → 自动回退该引擎 stable。版本 v2.5 → v2.6。
+
+### §3.14.16 阶段 5 深度审计（v2.6 → v2.7 前序修复）
+
+**用户要求：对阶段 5（三页签资产中心）+ 阶段 6（模板动态复用）做代码质量审计，修复逻辑问题。**
+
+#### 发现并修复的问题
+| 级别 | 文件 | 问题 | 修复 |
+|------|------|------|------|
+| 🔴 BUG | `ComponentRegistryManagement.tsx` | 稳定引擎参考 `pick('viewer26')` 用 `e.engine_kind === 'viewer26'` 匹配，但 `viewer26`/`sog` 是 **engine_key 不是 engine_kind**（与阶段 5 E1 同类维度混淆），导致永远显示 `—` | 改为按 `engine_kind` 技术栈维度展示（iframe/spark/threepipe…），每类取 priority 最高 stable；`REF_KINDS` 常量替代硬编码 engine_key，匹配真实 seed 数据 |
+| 🟡 优化 | `ComponentRegistryManagement.tsx` | `pick` 用 `.find` 取首个 stable，多 stable 时未选最优 | 改为 `.sort((a,b)=>b.priority-a.priority)[0]`，与 `resolveViewer.pickStable` 一致 |
+| 🟡 优化 | `TemplateListManagement.tsx` | `handleEditSave` 用 `split('@')` 取 version，engine_key 含 `@` 会截断 | 改为 `lastIndexOf('@')`，取最后一段为 version，兼容极端情况 |
+
+#### 审计通过项（正确，无改动）
+- `resolveViewer.ts`：优先级链、缓存（WeakMap 引用稳定）、兜底、404 心跳探测 —— 设计正确。
+- `TemplateRenderer.tsx`：模板级引擎注入 `PageContext.templateEngine` 逻辑正确，`useMemo` 依赖合理。
+- `AssetCenter.tsx` / `index.ts` 路由装配：正确（此前导出不匹配 bug 已于 v2.6.1 修复）。
+- 后端 `TemplateUpdate.render_engine` + `TemplateResponse.render_engine` + 通用 setattr：`website_templates.render_engine` 读写链路完整。✅
+
+### §3.14.17 阶段 7 落地：组件复用 + 功能管理注册表接入（slot 消费 templateEngine）v2.7 完成
+
+**用户「继续推进 + 先审计修复前两阶段」→ 审计修复后推进阶段 7。**
+
+#### 设计（§3.14.16 + §3.12.5）
+模板模式下，`TemplateRenderer` 已把模板级引擎注入 `PageContext.templateEngine`，但 slot 内 3D 组件（GalleryPage/ShowcasePage/StreamModelCard）此前**只消费 `menuEngine`，完全丢失 `templateEngine`**（且模板模式 `menuEngine` 为 undefined，导致模板绑引擎形同虚设）。
+
+阶段 7 收尾：让 slot 组件通过 `usePageContext()` 读取 `templateEngine`，在调 `resolveViewer` 时透传；`resolveViewer` 优先级链（菜单 > 模板 > 全局）已正确处理，无需改解析层。
+
+#### 改动文件清单
+| 文件 | 类型 | 内容 |
+|------|------|------|
+| `src/web-frontend/src/core/template/PageContext.tsx` | **新增** | `PageContextProvider` + `usePageContext()`：轻量 React Context，模板模式包裹注入 `templateEngine`；独立页面未包裹时安全返回 null |
+| `src/web-frontend/src/core/template/TemplateRenderer.tsx` | 渲染入口 | 用 `PageContextProvider value={templateContext}` 包裹 `LayoutEngine`，使 slot 组件可消费 `context.templateEngine` |
+| `src/web-frontend/src/pages/Gallery/GalleryPage.tsx` | slot 组件 | `usePageContext()?.templateEngine` 透传进 `resolveViewer({ menuEngine, templateEngine })`；依赖数组加 `tplKey/tplVer` |
+| `src/web-frontend/src/showcase/pages/ShowcasePage.tsx` | slot 组件 | 同上，SOG 实验视图 `resolveViewer({ engineType:'iframe', menuEngine, templateEngine })` |
+| `src/web-frontend/src/components/stream/StreamModelCard.tsx` | slot 组件 | 同上，流式卡片 `resolveViewer({ engineType:'iframe', menuEngine, templateEngine })` |
+
+#### 验证
+- `read_lints`：5 文件全量 0 错误。
+- `tsc --noEmit`：`EXIT=0` 类型检查通过。
+- vite 模块转译：`PageContext/TemplateRenderer/GalleryPage/ShowcasePage/StreamModelCard` 全部 200 ok，无 export/transform 错误。
+- 行为：模板绑 `spark@x.y.z` 且菜单无绑定时，该模板渲染的画廊/展示/流式卡片切 spark；菜单绑 `iframe@v2.1.0` 覆盖模板绑 spark（优先级 菜单 > 模板 > 全局 正确）。
+
+#### 功能管理注册表接入说明
+组件注册表（`/components` 接口 + `ComponentRegistry.tsx`）已具备「按分类查询 + 当前稳定引擎参考」只读展示（阶段 5 落地）。阶段 7 的「功能管理注册表接入」以**组件消费模板级引擎**为收尾增量，注册表本身作为只读参考基线，不与写接口耦合（避免引入未完成的管理闭环）。后续如需注册表写操作，单独立项。
+
+### §3.14.18 阶段 6 落地：配置快照表 + 一键回滚（v2.8 完成）
+
+**用户「支持开始」→ 推进阶段 6（此前 v2.7 的下一步即本阶段）。**
+
+#### 设计（§3.6-4）
+`render_config_snapshots` 表已存在（模型 `RenderConfigSnapshot` 已 import 到 `init_db` 并由 `create_all` 建表）。阶段 6 补齐「写入 + 列表 + 回滚」三段逻辑，实现配置级时间旅行。
+
+#### 后端实现（render_engines.py）
+- 新增 `capture_snapshot(db, reason)`：读取当前 `render_engines` + `render_strategy` 全量，序列化写 `render_config_snapshots.snapshot(JSONB)` + `reason`。**与后续写操作同事务提交**，不单独 commit。
+- **写入触发点**（写操作 commit 前调用 `capture_snapshot`）：
+  - 更新引擎版本（含晋升 stable / 降 beta / 调整 priority）
+  - 下线引擎版本（删除前）
+  - 注册新引擎版本（add 后）
+  - 创建渲染策略（add 后）
+- 新增 `GET /render-snapshots`：按 `created_at` 倒序列出全部快照（id / created_at / reason / snapshot.engines 数 / snapshot.strategies 数）。
+- 新增 `POST /render-snapshots/{id}/restore`：采用「清空当前 + 按快照重建」保证状态严格一致（保留原 id 使前端 `resolveViewer` 缓存按 id 命中同步刷新）；回滚本身再记一条快照，形成 A→B→A 闭环，可反复回滚。
+
+#### 前端实现（EngineVersionManagement.tsx）
+- 顶部新增「配置快照 / 一键回滚」按钮（`HistoryOutlined`）。
+- 点击打开 Modal，调 `GET /render-snapshots` 列出历史快照（时间 / 触发原因 / 引擎·策略计数 / 回滚按钮）。
+- 点「回滚」→ `POST /render-snapshots/{id}/restore` → `invalidateEngineCache()` + 刷新列表；`Popconfirm` 二次确认防误触。
+
+#### 验证
+- 后端 `ast.parse` 语法 OK；前端 `tsc --noEmit` EXIT=0；`read_lints` 0 错误；vite 转译 `EngineVersionManagement.tsx` → 200。
+- 注意：后端 8000 实例需重启以加载新路由（`GET /render-snapshots` 在旧实例返回 404 符合预期）。重启后快照 API 生效。
+
+### 版本记录
+- **v2.8**（本轮）：阶段 6 配置快照表 + 一键回滚（`render_config_snapshots` 写入触发点 + `GET /render-snapshots` + `POST /render-snapshots/{id}/restore`，前端「配置快照 / 一键回滚」Modal）。
+- **v2.7**（前轮）：阶段 5 审计修复（engine_key/engine_kind 维度混淆、priority 优选）+ 阶段 7 slot 组件消费 `context.templateEngine`（`PageContext` 提供器 + 三组件透传）。
+- v2.6：阶段 6 模板动态复用（模板绑引擎轻量引用 + `resolveViewer.templateEngine`）。
+- v2.5：阶段 5 三页签资产中心（深度审计修 E1 engine_key/engine_kind 混淆 + E4 防删最后 stable）。
+- v2.4：阶段 5 三页签资产中心（EngineVersionManagement/ComponentRegistryManagement/AssetCenter）。
+- v2.3：阶段 4 菜单装配（NavMenuManagement）。
+
+### §3.14.19 下一步（v2.8）
+- 实测：后台每次注册/更新/下线引擎 + 创建策略后，`GET /render-snapshots` 均多出一条；选历史快照回滚后官网渲染配置整体恢复。
+- （可选）`SuperSplatGalleryPage` 接 `resolveViewer` 全局 stable。
+- （可选）组件注册表写操作立项（注册/上下线组件）。
+
+### §3.14.20 可选补强落地：`SuperSplatGalleryPage` 接入全局 stable（v2.9 完成）
+
+**用户「继续后续阶段开发」→ 收口文档反复标注的已知次要偏离（v2.2 §3.14.8 / v2.8 §3.14.19 均列出）。**
+
+**改动**：`src/web-frontend/src/pages/SuperSplat/SuperSplatGalleryPage.tsx`
+- `getViewerBase()` 由硬编码 `${getEngineBase()}/app/supersplat-viewer26/index.html` 改为 `async` 走 `resolveViewer({ engineType: 'iframe' })`，命中全局 stable 版本路径；解析失败降级到内置兜底路径（语义不变）。
+- `Hover3DPreviewCard`：`finalSrc` 改为 mount 时异步解析一次并存 state（保持"首次挂载稳定"既设，解析完成前显示 3DGS 占位，不黑屏）。
+- `Hover3DModelCard`：`viewerBaseRef` 首次 hover 进入时异步解析并缓存，iframe src 用已解析 base（未就绪降级内置路径），避免重复网络请求。
+
+**影响**：后台 promotion 引擎后，`EngineVersionManagement`/`NavMenuManagement` 已调用 `invalidateEngineCache()`，本工具页随全局 stable 立即同步，消除最后一块 viewer 硬编码。其余官网消费点（Gallery/Showcase/SOG/首页/LegacyPage 桥接）阶段 1-7 已统一走 `resolveViewer`，至此**全站 viewer 路径零硬编码**。
+
+**验证**：`tsc --noEmit` EXIT=0；`read_lints` 0 错误。版本 v2.8 → v2.9。
+
+### §3.14.21 下一步（v2.9）
+- 实测：后台把 iframe 引擎 promotion viewer27 → Gallery/Showcase/SOG/首页/SuperSplat 工具页应同时切到新版本；绑已删版本回退 stable。
+- （可选）阶段 8：顶尖化增强（多引擎并发对比 / 基准测试 / AI 引擎推荐 / `WebGPUDetector`）。
+- （可选）组件注册表写操作立项（注册/上下线组件）。
+
+### §3.14.22 阶段 8 前审计 + 阶段 8 落地（v2.9 收口 → v3.0）
+
+#### §3.14.22.1 对 v2.9 阶段（SuperSplatGalleryPage 接入 resolveViewer）的代码质量审计
+- 🔴 **问题 1（已修）**：`Hover3DModelCard.handleMouseEnter` 异步解析 viewer base 但**未 await**，且解析完成只存 ref 不触发重渲染 → **首次 hover 必走硬编码内置路径（版本偏离）**。改为 `async` + `ensureViewerBase()` 先 await 再渲染。
+- 🟡 **问题 3（已修）**：两处硬编码兜底路径字符串重复，抽为 `FALLBACK_VIEWER()` 常量避免漂移。
+- ✅ `Hover3DPreviewCard` mount 时异步解析 + 占位防黑屏设计正确，无改动。
+- **达标判定**：修复后满足 §3.9.4「全站 viewer 走 resolveViewer 且失败回退兜底」，无功能性偏离。
+
+#### §3.14.22.2 阶段 8：`WebGPUDetector` 增强（顶尖化）
+聚焦方案 §3.14.21 候选中的 `WebGPUDetector` 增强（已有基础设施，基于现有能力迭代不重写）：
+- 🔴 **修复废弃 API**：`adapter.requestAdapterInfo()` 在 Chrome 120+ 已移除，改为同步属性 `adapter.info`（回退 `navigator.gpu.getAdapterInfo`）。旧代码 try/catch 静默吞掉 → 适配器描述丢失、Apple 分支基于错误 deviceName 误判。
+- 🟡 **显存估算修正**：`maxBufferSize/1GB` 对集显常失真；改用 `maxStorageBufferBindingSize` 经验折算（×4，封顶 8GB，下限 0.5GB），避免集显被高估为 ULTRA。
+- 🟢 **增强数据**：`GPUInfo` 新增 `adapterInfo`（vendor/architecture/device/description）与 `webgpuSupported` 字段，支持后续「AI 引擎推荐」按真实 GPU 架构选引擎；特殊设备识别优先用 `adapterInfo.vendor/architecture`（Apple/Intel 判定更稳）。
+- **向后兼容**：`GPUInfo` 新增字段均为可选/必填但调用方（EngineManager）不依赖，无破坏性。
+
+**验证**：`tsc --noEmit` EXIT=0；`read_lints` 0 错误。版本 v2.9 → v3.0。
+
+### §3.14.23 下一步（v3.0）
+- （可选）阶段 8 其余候选：多引擎并发对比 / 基准测试 / AI 引擎推荐（基于本阶段 `adapterInfo` 数据）。
+- （可选）组件注册表写操作立项（注册/上下线组件）。
+
+### §3.14.24 阶段 8 审计 + 阶段 8 续（AI 引擎推荐）（v3.0 → v3.1）
+
+#### §3.14.24.1 对 v3.0 阶段（WebGPUDetector 增强）的代码质量审计
+- 🔴 **问题 1（已修）**：`navigator.gpu.getAdapterInfo(adapter)` 传了 adapter 参数，标准应为无参 `getAdapterInfo()`，传参在部分实现抛错导致回退路径失败（adapterInfo 丢失）。
+- 🔴 **问题 2（已修）**：ULTRA 判定用 `est`（未折算）而显存展示用 `memoryGB`（×4 折算），临界设备 tier 与显存描述矛盾；统一为用折算后 `memoryGB >= 4` 判 ULTRA。
+- 🟡 **问题 3（已修）**：Apple 回退匹配 `(deviceName.includes('M') && /\d/)` 过宽（误判 Mali/Mobility），删除该分支（`vendorIsApple` + `includes('Apple')` 已覆盖）。
+- ✅ 废弃 API 主路径（`adapter.info`）、`adapterInfo` 增强、向后兼容均未改坏。达标。
+
+#### §3.14.24.2 阶段 8 续：AI 引擎推荐（可用感知）
+鉴于阶段 8 已新增 `adapterInfo`（vendor/architecture）数据基础，推进「AI 引擎推荐」候选：
+- 新增 `WebGPUDetector.recommendEngine(gpu, availableEngines)`：按 GPU 能力从高到低匹配「清单中真实存在」的最优引擎；vendor 微调（Apple/高内存优先 WebGPU 后端 aholo/supersplat；集显低内存优先 spark/threepipe）；无清单回退静态映射。
+- `resolveViewer.ts` 新增导出 `getAvailableEngineKeys()`：同步读缓存返回当前后台注册的 stable 引擎 key（不发起网络请求），使推荐**可用感知**（不推荐已下线引擎）。
+- `detect()` 结果 `recommendedEngine` 改为 `recommendEngine(gpu, getAvailableEngineKeys())` 计算；`details` 标注「可用感知 / 静态」区分来源。
+- **向后兼容**：`ENGINE_FOR_TIER` 与 `getEngineForTier` 保留为回退；`GPUInfo` 结构不变。
+
+**验证**：`tsc --noEmit` EXIT=0；`read_lints` 0 错误。版本 v3.0 → v3.1。
+
+### §3.14.25 下一步（v3.1）
+- （可选）阶段 8 其余候选：多引擎并发对比 / 基准测试。
+- （可选）组件注册表写操作立项（注册/上下线组件）。
+
+### §3.14.26 主线闭环：后台优先层 + 设备可行性兜底（v3.1 → v3.2）
+
+> 用户明确要求「做闭环主线任务，不做脱离核心要求的增强」。上轮（v3.1）`recommendEngine` 仅是「数据产物」，未并入主线决策链；本轮闭合主线。
+
+#### A. 闭环缺口
+`EngineManager.mount()` 优先级链：`显式preferred > backendEngine(后台) > preferred > autoSelect(GPU)`。
+`backendEngine` 直接覆盖，**未校验本机 GPU 是否跑得动**（如后台选 aholo 但设备是 LOW 集显）→ 方案本质「后台可配置优先层 + 设备适配」未闭环。
+
+#### B. 改动（零侵入，守最高原则红线）
+- `EngineManager.mount()`：当 `backendEngine` 命中且 `gpuInfo` 存在，用 `recommendEngine(gpuInfo, [backendEngine, ...FALLBACK_CHAIN[backendEngine]])` 在「后台引擎 + 其回退链」中挑设备可行的最佳——**后台优先、设备兜底**。不动 `autoSelect`/`FALLBACK_CHAIN` 签名。
+- 抽出 `engineRecommend.ts`（无 DOM 依赖纯模块）：`recommendEngine` + `ENGINE_FOR_TIER` 单一数据源；`WebGPUDetector` 委托调用，验证脚本可真实 import。`ENGINE_FOR_TIER` 对齐 `EngineManager.autoSelect` 的 GPU 映射（HIGH→spark，消除双数据源不一致）。
+- 新增 `scripts/verify-engine-chain.ts`：断言 5 个主线场景（后台优先/设备回退/关后端降级/Apple 优先），**6/6 通过**。
+
+#### C. 主线闭环判定
+- ✅ 后台选引擎 + 设备可行性校验 = 方案「后台可配置优先层 + 设备自适应」真正闭环。
+- ✅ 零侵入：`autoSelect`/`FALLBACK_CHAIN`/`IframeEngineAdapter`/`?engine=` 均未改；关后端仍降级内置不白屏（场景3 验证）。
+- ✅ 不在「可选增强区」发散（多引擎对比/基准测试未做），聚焦核心要求。
+
+**验证**：`tsc --noEmit` EXIT=0；`read_lints` 0 错误；联调验证脚本 6/6 通过。版本 v3.1 → v3.2。
+
+### §3.14.27 下一步（v3.2）
+- 主线已闭环。可选补强（非核心要求，按需）：阶段 8 其余候选（多引擎并发对比 / 基准测试）/ 组件注册表写操作立项。
+- 建议：主线达标后进入联调实测（真后端 promotion 验证全站实时切换）。
+
+### 版本记录
+- **v3.2**（本轮）：主线闭环——`recommendEngine` 并入 `EngineManager.mount()` 后台优先层（设备可行性兜底）；抽 `engineRecommend.ts` 单一数据源；联调验证脚本 6/6 通过。不在可选增强区发散。
+- **v3.1**（前轮）：阶段 8 续「AI 引擎推荐」（recommendEngine 可用感知 + getAvailableEngineKeys）。
+- **v3.0**（前轮）：阶段 8 `WebGPUDetector` 增强。
+
+### 版本记录
+- **v3.1**（本轮）：阶段 8 续「AI 引擎推荐」（recommendEngine 可用感知 + getAvailableEngineKeys 接入后台真实引擎）；并补做 v3.0 审计修复（getAdapterInfo 无参、ULTRA 口径一致、Apple 匹配收窄）。
+- **v3.0**（前轮）：阶段 8 `WebGPUDetector` 增强（修复废弃 requestAdapterInfo、显存估算修正、新增 adapterInfo/webgpuSupported）。
+- **v2.9**（前轮）：`SuperSplatGalleryPage` 接入 `resolveViewer` 全局 stable，全站 viewer 路径零硬编码。
+
+### 版本记录
+- **v3.0**（本轮）：阶段 8 `WebGPUDetector` 增强（修复废弃 `requestAdapterInfo`、显存估算修正、新增 `adapterInfo`/`webgpuSupported`）；并补做 v2.9 阶段审计修复（首 hover 偏离 + 兜底常量化）。
+- **v2.9**（前轮）：`SuperSplatGalleryPage` 接入 `resolveViewer` 全局 stable，全站 viewer 路径零硬编码。
+
+### 版本记录
+- **v2.9**（本轮）：`SuperSplatGalleryPage` 接入 `resolveViewer` 全局 stable，全站 viewer 路径零硬编码（收口 v2.2/v2.8 标注的已知次要偏离）。
+- **v2.8**（前轮）：阶段 6 配置快照表 + 一键回滚（`render_config_snapshots` 写入触发点 + `GET /render-snapshots` + `POST /render-snapshots/{id}/restore`，前端「配置快照 / 一键回滚」Modal）。
+- **v2.7**（前轮）：阶段 5 审计修复（engine_key/engine_kind 维度混淆、priority 优选）+ 阶段 7 slot 组件消费 `context.templateEngine`（`PageContext` 提供器 + 三组件透传）。
+- v2.6：阶段 6 模板动态复用（模板绑引擎轻量引用 + `resolveViewer.templateEngine`）。
+- v2.5：阶段 5 三页签资产中心（深度审计修 E1 engine_key/engine_kind 混淆 + E4 防删最后 stable）。
+- v2.4：阶段 5 三页签资产中心（EngineVersionManagement/ComponentRegistryManagement/AssetCenter）。
+- v2.3：阶段 4 菜单装配（NavMenuManagement）。
+- 阶段 7 后续增量：组件注册表与功能管理写操作闭环。
 
 ## 附：参考开源项目
 - Three.js 双渲染器架构（Renderer + Backend）：https://github.com/mrdoob/three.js

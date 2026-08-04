@@ -423,6 +423,83 @@ async def get_model(
     return ModelResponse.model_validate(model)
 
 
+@router.get("/{model_id}/viewer-settings")
+async def get_model_viewer_settings(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    返回 viewer26 引擎用的 settings.json（含 annotations 标注）。
+
+    viewer26 通过 ?settings={url} 参数加载此 JSON。
+    标注数据从模型 metadata_json.annotations 读取，自动转换为 viewer26 格式：
+      { position: [x,y,z], title: str, text: str }
+
+    用于标注编辑器页面（/annotation-editor）iframe 加载 viewer26 引擎。
+    """
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id)
+    )
+    model = result.scalar_one_or_none()
+
+    if not model:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Model not found"
+        )
+
+    # ★ 默认 settings.json 结构（viewer26 v2 格式）
+    settings = {
+        "version": 2,
+        "tonemapping": "aces",
+        "highPrecisionRendering": False,
+        "background": {"color": [0, 0, 0]},
+        "postEffectSettings": {
+            "sharpness": {"enabled": True, "amount": 0.3},
+            "bloom": {"enabled": True, "intensity": 0.2, "blurLevel": 2},
+            "grading": {"enabled": False, "brightness": 0, "contrast": 1, "saturation": 1, "tint": [1, 1, 1]},
+            "vignette": {"enabled": True, "intensity": 0.15, "inner": 0.3, "outer": 0.75, "curvature": 1},
+            "fringing": {"enabled": False, "intensity": 0.5},
+        },
+        "animTracks": [],
+        "cameras": [],
+        "annotations": [],
+        "startMode": "default",
+    }
+
+    # ★ 从 metadata_json.annotations 读取标注，转换为 viewer26 格式
+    meta = model.metadata_json or {}
+    raw_annotations = meta.get("annotations", []) if isinstance(meta, dict) else []
+    if isinstance(raw_annotations, list):
+        for a in raw_annotations:
+            if not isinstance(a, dict):
+                continue
+            pos = a.get("position") or [0, 0, 0]
+            if not (isinstance(pos, list) and len(pos) == 3):
+                pos = [0, 0, 0]
+            settings["annotations"].append({
+                "position": [float(pos[0]), float(pos[1]), float(pos[2])],
+                "title": str(a.get("title") or "标注"),
+                "text": str(a.get("description") or a.get("text") or ""),
+            })
+
+    # ★ 如果 metadata_json.renderConfig 有 camera/transform 等也合并
+    render_config = meta.get("renderConfig", {}) if isinstance(meta, dict) else {}
+    if isinstance(render_config, dict):
+        if render_config.get("camera"):
+            settings["cameras"] = [render_config["camera"]]
+
+    # ★ 设置正确的响应头（允许跨域 iframe 加载）
+    from fastapi.responses import JSONResponse
+    return JSONResponse(
+        content=settings,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
 @router.post("/", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)
 async def create_model(
     model_data: ModelCreate,

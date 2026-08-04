@@ -17,14 +17,11 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
-  CheckCircleOutlined,
   CloudOutlined,
-  ExclamationCircleOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   InfoCircleOutlined,
   KeyOutlined,
-  QuestionCircleOutlined,
   ReloadOutlined,
   SaveOutlined,
   SettingOutlined,
@@ -37,7 +34,7 @@ import {
 } from './api';
 import ServiceEndpointPanel from './ServiceEndpointPanel';
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 const { useToken } = theme;
 
 // =============== 工具函数 ===============
@@ -68,6 +65,54 @@ const HUNYUAN3D_MODELS: { icon: string; label: string; version: string }[] = [
   { icon: '✨', label: 'hy-3d-3.1 专业版', version: 'hy-3d-3.1' },
   { icon: '⚡', label: 'HY-3D-Express 极速版', version: 'HY-3D-Express' },
 ];
+
+// 生成模型 → 启用开关配置项（与后端 API_KEY_DEFINITIONS 对齐）
+const MODEL_ENABLE_KEY: Record<string, string> = {
+  'hy-3d-3.0': 'HUNYUAN3D_MODEL_RAPID_ENABLED',
+  'hy-3d-3.1': 'HUNYUAN3D_MODEL_PRO_ENABLED',
+  'HY-3D-Express': 'HUNYUAN3D_MODEL_EXPRESS_ENABLED',
+};
+
+// 关联生成模型：紧凑列表 + 启用开关（可编辑）
+const ModelEnabledList: React.FC<{
+  models: { icon: string; label: string; version: string }[];
+  items: any[];
+  edited: Record<string, any>;
+  categoryKey: string;
+  onToggle: (configKey: string, checked: boolean) => void;
+}> = ({ models, items, edited, categoryKey, onToggle }) => {
+  const { token } = theme.useToken();
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+      {models.map((m) => {
+        const enableKey = MODEL_ENABLE_KEY[m.version];
+        const item = items.find((i) => i.configKey === enableKey);
+        // 当前启用状态：优先未保存的编辑值，其次后端值（默认启用）
+        const editedVal = edited[`${categoryKey}.${enableKey}`];
+        const enabled = editedVal !== undefined ? Boolean(editedVal) : (item ? item.isActive : true);
+        return (
+          <div
+            key={m.version}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              border: `1px solid ${token.colorBorderSecondary}`,
+              borderRadius: 8,
+              background: token.colorBgLayout,
+              minWidth: 0,
+            }}
+          >
+            <span style={{ fontSize: 15, flexShrink: 0 }}>{m.icon}</span>
+            <span style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>{m.label}</span>
+            <Switch size="small" checked={enabled} onChange={(c) => onToggle(enableKey, c)} />
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 // 配置分类 ↔ 生成模型（分类级展示，所有混元密钥共同驱动这 3 个模型）
 const CATEGORY_MODELS: Record<string, { icon: string; label: string; version: string }[]> = {
@@ -116,11 +161,11 @@ const SectionCard: React.FC<{
       style={{
         border: `1px solid ${token.colorBorderSecondary}`,
         borderLeft: `3px solid ${accent || token.colorPrimary}`,
-        borderRadius: 12,
-        padding: '14px 18px',
-        marginBottom: 12,
+        borderRadius: 10,
+        padding: '9px 12px',
+        marginBottom: 8,
         background: token.colorBgContainer,
-        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.03)',
+        boxShadow: 'none',
       }}
     >
       <div
@@ -128,30 +173,30 @@ const SectionCard: React.FC<{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          gap: 12,
-          marginBottom: 12,
+          gap: 10,
+          marginBottom: 8,
         }}
       >
-        <Space size={10}>
+        <Space size={8}>
           {step && (
             <span
               style={{
                 display: 'inline-flex',
-                width: 24,
-                height: 24,
+                width: 20,
+                height: 20,
                 borderRadius: '50%',
                 background: accent || token.colorPrimary,
                 color: '#fff',
                 alignItems: 'center',
                 justifyContent: 'center',
-                fontSize: 12,
+                fontSize: 11,
                 fontWeight: 700,
               }}
             >
               {step}
             </span>
           )}
-          <Text strong style={{ fontSize: 15 }}>
+          <Text strong style={{ fontSize: 13 }}>
             {title}
           </Text>
         </Space>
@@ -505,9 +550,16 @@ const ApiKeyTab = () => {
       group.items.forEach((item) => {
         const key = `${item.category}.${item.configKey}`;
         if (edited[key] !== undefined) {
+          // 布尔值（模型启用开关）转 '1'/'0' 字符串，空字符串转 null
+          let val: string | null;
+          if (typeof edited[key] === 'boolean') {
+            val = edited[key] ? '1' : '0';
+          } else {
+            val = edited[key] || null;
+          }
           itemsToUpdate.push({
             id: item.id,
-            value: edited[key] || null,
+            value: val,
             isActive: item.isActive,
           });
         }
@@ -555,24 +607,20 @@ const ApiKeyTab = () => {
     });
   }, [categories]);
 
-  const isHunyuan3dConfigured = useMemo(() => {
-    if (!categories?.hunyuan3d) return false;
-    return categories.hunyuan3d.items.every(
-      (it) => it.value && it.value.trim() !== '' && it.isActive,
-    );
-  }, [categories]);
-
   const renderCategoryBody = (categoryKey: string, group: ApiKeyCategory) => {
     // 把配对密钥 SecretId / SecretKey 合并为一行
     const secretIdItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_ID');
     const secretKeyItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_KEY');
     // 站点单独置顶处理，不再混入「其余项」
     const endpointItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_ENDPOINT');
+    // 模型启用开关配置项（由「关联生成模型」列表管理，不重复渲染为普通输入）
+    const _modelEnableKeys = new Set(Object.values(MODEL_ENABLE_KEY));
     const otherItems = group.items.filter(
       (i) =>
         i.configKey !== 'HUNYUAN3D_SECRET_ID' &&
         i.configKey !== 'HUNYUAN3D_SECRET_KEY' &&
-        i.configKey !== 'HUNYUAN3D_ENDPOINT',
+        i.configKey !== 'HUNYUAN3D_ENDPOINT' &&
+        !_modelEnableKeys.has(i.configKey),
     );
     // 当前选中的站点（优先用未保存的编辑值，便于实时提示）
     const endpointKey = endpointItem ? `${categoryKey}.${endpointItem.configKey}` : '';
@@ -583,42 +631,69 @@ const ApiKeyTab = () => {
 
     return (
       <div>
-        {/* ① 选择 API 站点 —— 置顶、醒目，直接决定下面密钥用哪个账号 */}
-        {endpointItem && (
-          <SectionCard
-            title="选择 API 站点"
-            step="1"
-            accent="#1677ff"
-            extra={
-              <Tag color={isIntl ? 'green' : 'blue'}>
-                {isIntl ? '已选：国际站 intl' : '已选：国内站 domestic'}
-              </Tag>
-            }
-          >
-            <Radio.Group
-              optionType="button"
-              buttonStyle="solid"
-              value={endpointVal}
-              onChange={(e) =>
-                setEdited((prev) => ({ ...prev, [endpointKey]: e.target.value }))
-              }
-              style={{ marginBottom: 10 }}
-            >
-              <Radio.Button value="domestic">国内站 domestic</Radio.Button>
-              <Radio.Button value="intl">国际站 intl（免费资源包）</Radio.Button>
-            </Radio.Group>
-            <div>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {isIntl
-                  ? '已选择国际站：调用走腾讯混元「免费资源包」账号。请在 ② 填写【国际站账号】的 SecretId / SecretKey（与国内站账号不同）。'
-                  : '已选择国内站：请在 ② 填写【国内站账号】的 SecretId / SecretKey。'}
-              </Text>
-            </div>
-          </SectionCard>
-        )}
+        {/* 左右两列对称布局：填满横向空间，左右内容量平衡 */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, alignItems: 'start' }}>
+          {/* 左列：关联生成模型 + 选择 API 站点 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* 关联生成模型：紧凑列表可编辑启用开关 */}
+            {categoryKey === 'hunyuan3d' && (
+              <SectionCard
+                title="关联生成模型"
+                step="0"
+                accent="#1677ff"
+                extra={<a href={MODELS_LINK} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>前往生成页核对 →</a>}
+              >
+                <ModelEnabledList
+                  models={HUNYUAN3D_MODELS}
+                  items={group.items}
+                  edited={edited}
+                  categoryKey={categoryKey}
+                  onToggle={(configKey, checked) => {
+                    setEdited((prev) => ({ ...prev, [`${categoryKey}.${configKey}`]: checked }));
+                  }}
+                />
+              </SectionCard>
+            )}
 
-        {/* ② 腾讯云密钥：一次性填写 SecretId + SecretKey，映射只显示一次 */}
-        {secretIdItem && secretKeyItem && (
+            {/* ① 选择 API 站点 */}
+            {endpointItem && (
+              <SectionCard
+                title="选择 API 站点"
+                step="1"
+                accent="#1677ff"
+                extra={
+                  <Tag color={isIntl ? 'green' : 'blue'}>
+                    {isIntl ? '已选：国际站 intl' : '已选：国内站 domestic'}
+                  </Tag>
+                }
+              >
+                <Radio.Group
+                  optionType="button"
+                  buttonStyle="solid"
+                  value={endpointVal}
+                  onChange={(e) =>
+                    setEdited((prev) => ({ ...prev, [endpointKey]: e.target.value }))
+                  }
+                  style={{ marginBottom: 10 }}
+                >
+                  <Radio.Button value="domestic">国内站 domestic</Radio.Button>
+                  <Radio.Button value="intl">国际站 intl（免费资源包）</Radio.Button>
+                </Radio.Group>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {isIntl
+                      ? '已选择国际站：调用走腾讯混元「免费资源包」账号。请在 ② 填写【国际站账号】的 SecretId / SecretKey（与国内站账号不同）。'
+                      : '已选择国内站：请在 ② 填写【国内站账号】的 SecretId / SecretKey。'}
+                  </Text>
+                </div>
+              </SectionCard>
+            )}
+          </div>
+
+          {/* 右列：腾讯云密钥 + 运行模式 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {/* ② 腾讯云密钥：一次性填写 SecretId + SecretKey，映射只显示一次 */}
+          {secretIdItem && secretKeyItem && (
           <SectionCard
             title="腾讯云密钥（SecretId / SecretKey）"
             step="2"
@@ -676,6 +751,8 @@ const ApiKeyTab = () => {
 
         {/* ③ 运行模式与版本（高级设置） */}
         <SectionCard title="运行模式与版本（高级）" step="3" accent="#fa8c16">
+          {/* 左右两列分布：填满横向空间，避免右侧大片空白 */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 24px' }}>
           {otherItems.map((item) => {
             const key = `${item.category}.${item.configKey}`;
             const rowModels = KEY_MODELS[item.configKey];
@@ -718,7 +795,10 @@ const ApiKeyTab = () => {
               />
             );
           })}
+          </div>
         </SectionCard>
+          </div>
+        </div>
       </div>
     );
   };
@@ -727,44 +807,33 @@ const ApiKeyTab = () => {
     <div style={{ maxWidth: 1280, margin: '0 auto', padding: '4px 4px 24px' }}>
       {contextHolder}
 
-      {/* 顶部标题操作条 */}
+      {/* 顶部紧凑标题 + 操作条（一行，减少纵向占用） */}
       <div
         style={{
           display: 'flex',
           justifyContent: 'space-between',
-          alignItems: 'flex-end',
+          alignItems: 'center',
           gap: 16,
           flexWrap: 'wrap',
-          marginBottom: 24,
-          paddingBottom: 16,
-          borderBottom: `1px solid ${token.colorBorderSecondary}`,
+          marginBottom: 12,
         }}
       >
-        <div>
-          <div
-            style={{
-              fontSize: 22,
-              fontWeight: 700,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-            }}
-          >
-            <CloudOutlined style={{ color: token.colorPrimary }} />
-            API 密钥配置
-          </div>
-          <div style={{ fontSize: 13, color: token.colorTextSecondary, marginTop: 6 }}>
-            系统设置 · 配置腾讯混元3D 生成模型所需的密钥与 API 站点
-          </div>
+        <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CloudOutlined style={{ color: token.colorPrimary }} />
+          API 密钥配置
+          <span style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 400 }}>
+            配置腾讯混元3D 生成模型所需的密钥与 API 站点
+          </span>
         </div>
         <Space size={8} wrap>
-          <Button icon={<SyncOutlined />} onClick={handleSync}>
-            同步配置项
+          <Button size="small" icon={<SyncOutlined />} onClick={handleSync}>
+            同步
           </Button>
-          <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>
+          <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading}>
             刷新
           </Button>
           <Button
+            size="small"
             type="primary"
             icon={<SaveOutlined />}
             loading={saving}
@@ -779,172 +848,10 @@ const ApiKeyTab = () => {
         </Space>
       </div>
 
-      {/* 双栏：左概览 / 右配置 */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(260px, 320px) minmax(0, 1fr)',
-          gap: 24,
-          alignItems: 'start',
-        }}
-      >
-        {/* 左侧固定概览栏 */}
-        <aside
-          style={{
-            position: 'sticky',
-            top: 24,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 16,
-          }}
-        >
-          {/* 概览 */}
-          <div
-            style={{
-              background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 12,
-              padding: '16px 18px',
-            }}
-          >
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: token.colorTextSecondary,
-                letterSpacing: 0.5,
-                marginBottom: 12,
-              }}
-            >
-              配置概览
-            </div>
-            <Space size={8} style={{ marginBottom: 12 }}>
-              <Tag
-                color={isHunyuan3dConfigured ? 'success' : 'warning'}
-                icon={isHunyuan3dConfigured ? <CheckCircleOutlined /> : <ExclamationCircleOutlined />}
-                style={{ margin: 0, fontSize: 13, padding: '4px 10px' }}
-              >
-                {isHunyuan3dConfigured ? '混元3D 已配置' : '混元3D 未配置'}
-              </Tag>
-            </Space>
-            <div style={{ fontSize: 12, color: token.colorTextSecondary, lineHeight: 1.8 }}>
-              运行模式需设为 <b>cloud</b> 才真实调用腾讯；mock 仅返回示例模型。
-            </div>
-          </div>
-
-          {/* 关联生成模型 */}
-          <div
-            style={{
-              background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 12,
-              padding: '16px 18px',
-            }}
-          >
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: token.colorTextSecondary,
-                marginBottom: 14,
-              }}
-            >
-              关联生成模型
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {HUNYUAN3D_MODELS.map((m) => (
-                <div key={m.version} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      width: 36,
-                      height: 36,
-                      borderRadius: 10,
-                      background: token.colorPrimaryBg,
-                      color: token.colorPrimary,
-                      fontSize: 17,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {m.icon}
-                  </span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>{m.label}</div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: token.colorTextSecondary,
-                        fontFamily: 'monospace',
-                      }}
-                    >
-                      {m.version}
-                    </div>
-                  </div>
-                  <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-                    已接入
-                  </Tag>
-                </div>
-              ))}
-            </div>
-            <a
-              href={MODELS_LINK}
-              target="_blank"
-              rel="noreferrer"
-              style={{ fontSize: 12, marginTop: 14, display: 'inline-block' }}
-            >
-              前往生成页核对 →
-            </a>
-          </div>
-
-          {/* 密钥获取指引 */}
-          <div
-            style={{
-              background: token.colorBgContainer,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 12,
-              padding: '16px 18px',
-            }}
-          >
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: token.colorTextSecondary,
-                marginBottom: 10,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <QuestionCircleOutlined />
-              密钥获取指引
-            </div>
-            <Paragraph
-              style={{ margin: 0, fontSize: 12, color: token.colorTextSecondary, lineHeight: 1.9 }}
-            >
-              1. 登录腾讯云并开通混元3D 服务
-              <br />
-              2. 在{' '}
-              <a
-                href="https://console.cloud.tencent.com/cam/capi"
-                target="_blank"
-                rel="noreferrer"
-              >
-                密钥管理
-              </a>{' '}
-              获取 SecretId / SecretKey
-              <br />
-              3. 在右侧填写并保存
-            </Paragraph>
-          </div>
-        </aside>
-
-        {/* 右侧配置表单 */}
-        <div>
-          <Spin spinning={loading}>
-            <Tabs
+      {/* 配置表单（单栏全宽） */}
+      <div>
+        <Spin spinning={loading}>
+          <Tabs
               defaultActiveKey="keys"
               size="middle"
               items={[
@@ -1045,7 +952,6 @@ const ApiKeyTab = () => {
           </Spin>
         </div>
       </div>
-    </div>
   );
 };
 

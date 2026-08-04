@@ -13,12 +13,14 @@ import type {
   SlotComponentConfig,
   PageContext,
   ThemeConfig,
+  NavEngineConfig,
 } from '../../types/template';
 import { fetchTemplate, fetchTemplateSlots } from '../../services/templateService';
 import { fetchCurrentTenantConfig } from '../../services/tenantService';
 import { hasComponent, getComponentEntry } from './ComponentRegistry';
 import { ErrorBoundary } from './ErrorBoundary';
 import { resolveDataSource } from './DataSourceEngine';
+import { PageContextProvider } from './PageContext';
 
 // ===== 简单内存缓存（避免重复 fetch 同一模板） =====
 
@@ -333,7 +335,34 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
     );
   }
 
-  return <ErrorBoundary><LayoutEngine template={template} slots={slots} context={context} /></ErrorBoundary>;
+  // ★ 阶段 6：模板级渲染引擎注入 PageContext。
+  //   从 website_templates.render_engine 构造 NavEngineConfig，供 slot 内 3D 组件调用
+  //   resolveViewer({ templateEngine: context.templateEngine }) 时生效（优先级：菜单 > 模板 > 全局 stable）。
+  const templateEngine: NavEngineConfig | null = useMemo(() => {
+    const re = template?.render_engine;
+    if (re && typeof re === 'object' && typeof re.engine_key === 'string' && re.engine_key.trim()) {
+      return {
+        engine_key: re.engine_key.trim(),
+        version: typeof re.version === 'string' && re.version ? re.version : undefined,
+        viewer_path: typeof re.viewer_path === 'string' && re.viewer_path ? re.viewer_path : undefined,
+      };
+    }
+    return null;
+  }, [template]);
+
+  // 合并外部 context 与模板级引擎，透传给所有 slot 组件
+  const templateContext: PageContext = useMemo(
+    () => ({ ...context, templateEngine }),
+    [context, templateEngine]
+  );
+
+  return (
+    <ErrorBoundary>
+      <PageContextProvider value={templateContext}>
+        <LayoutEngine template={template} slots={slots} context={templateContext} />
+      </PageContextProvider>
+    </ErrorBoundary>
+  );
 };
 
 export { LayoutEngine, SlotRenderer };

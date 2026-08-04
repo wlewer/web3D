@@ -2,11 +2,14 @@
 3D 生成 API 路由
 3D Generation API endpoints
 """
-from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks, Depends
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import FileResponse
-from typing import Optional
+from typing import Optional, List
 import uuid
 import os
+import sys
+import asyncio
+import shutil
 from pathlib import Path
 import logging
 
@@ -19,6 +22,7 @@ from app.services.generation.gamba_service import GambaService
 from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
 from app.database import get_db
+from app.core.task_store import get_task_store
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -332,6 +336,367 @@ async def process_generation_result(
     except Exception as e:
         logger.error(f"Failed to process generation result: {e}", exc_info=True)
         # TODO: 更新任务状态为失败
+
+
+# ==================== OpenSplat 高斯生成（独立验证入口）====================
+
+def _detect_gpu() -> dict:
+    """检测本机是否具备可用的 NVIDIA GPU / CUDA 环境。
+
+    返回 {available: bool, backend: str, info: str}。
+    - available=True 表示后端有 NVIDIA CUDA 且 docker 能使用 GPU（--gpus all）
+    - backend: 'nvidia-cuda' / 'cpu'
+    """
+    try:
+        import shutil as _sh
+        import subprocess as _sp2
+        nv = _sh.which('nvidia-smi')
+        if nv:
+            r = _sp2.run([nv, '--query-gpu=name,memory.total', '--format=csv,noheader'],
+                         capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                gpu_line = r.stdout.strip().splitlines()[0]
+                return {'available': True, 'backend': 'nvidia-cuda',
+                        'info': gpu_line}
+    except Exception as e:
+        logger.warning(f"GPU 检测异常: {e}")
+    return {'available': False, 'backend': 'cpu', 'info': '未检测到 NVIDIA CUDA GPU（将使用 CPU 训练）'}
+
+
+@router.post("/opensplat")
+async def opensplat_generate(
+    files: List[UploadFile] = File(...),
+    device: str = Form("cpu"),
+    num_threads: int = Form(4),
+    max_image_size: int = Form(2000),
+    iters: int = Form(0),
+    # ---- AI 智能层参数（引擎无关，见 vendors/openSplat/ai/）----
+    ai_enabled: str = Form("1"),
+    ai_early_stop: str = Form("1"),
+    ai_image_filter: str = Form("1"),
+    ai_param_advisor: str = Form("0"),
+    background_tasks: BackgroundTasks = None,
+):
+    """
+    OpenSplat 本地高斯泼溅生成（独立验证入口）
+
+    - 接收多张图片或视频
+    - device: cpu / gpu（gpu 仅在检测到 NVIDIA CUDA 时生效，否则自动降级 CPU）
+    - num_threads: CPU 训练线程数（1-16，过大对大图爆内存）
+    - max_image_size: COLMAP 特征提取图片最大边长（降采样，越小越省内存/越快）
+    - ai_enabled / ai_early_stop / ai_image_filter: AI 智能层开关（收敛早停省算力、图片前处理防失败）
+    - mock 模式：直接产出占位高斯泼溅产物，写 task_store 供前端轮询
+    - 后续替换为 subprocess 调用 vendors/openSplat 真实训练
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="至少需要一个输入文件（图片或视频）")
+
+    device = (device or "cpu").lower()
+    num_threads = max(1, min(16, int(num_threads or 4)))
+    max_image_size = max(512, int(max_image_size or 2000))
+    # AI 开关规范化（1/0）
+    ai_enabled = '1' if str(ai_enabled) in ('1', 'true', 'True') else '0'
+    ai_early_stop = '1' if (ai_enabled == '1' and str(ai_early_stop) in ('1', 'true', 'True')) else '0'
+    ai_image_filter = '1' if (ai_enabled == '1' and str(ai_image_filter) in ('1', 'true', 'True')) else '0'
+    # 参数顾问：需 AI 总开关开启（规则策略始终可用，LLM 增强由后端注入配置）
+    ai_param_advisor = '1' if (ai_enabled == '1' and str(ai_param_advisor) in ('1', 'true', 'True')) else '0'
+
+    # GPU 请求 → 检测：本机无 NVIDIA 时自动降级 CPU，并提示用户
+    gpu = _detect_gpu()
+    if device == 'gpu' and not gpu['available']:
+        logger.warning(f"[OpenSplat] 请求 GPU 但未检测到 CUDA，自动降级 CPU: {gpu['info']}")
+        device = 'cpu'
+    uid = f"opensplat_{uuid.uuid4().hex[:8]}"
+    upload_dir = UPLOAD_DIR / uid
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    saved = []
+    image_count = 0
+    video_count = 0
+    for f in files:
+        ext = f.filename.split('.')[-1] if '.' in (f.filename or '') else 'bin'
+        p = upload_dir / f"{len(saved)}.{ext}"
+        with open(p, 'wb') as buf:
+            buf.write(await f.read())
+        saved.append(str(p))
+        ext_l = ext.lower()
+        if ext_l in ('mp4', 'mov', 'avi', 'mkv', 'webm', 'm4v'):
+            video_count += 1
+        elif ext_l in ('jpg', 'jpeg', 'png', 'bmp', 'webp'):
+            image_count += 1
+    logger.info(f"[OpenSplat] 收到 {len(saved)} 个输入文件 (图片={image_count}, 视频={video_count}), device={device}")
+
+    # 关键校验：3D 高斯泼溅需要同物体不同角度的多张图片（≥2）才能重建。
+    # 单张图片没有任何视差，COLMAP 无法注册相机/三角化，必然失败。
+    # （视频不算多视角图片；单视频暂不支持，需后续抽帧）
+    if image_count < 2 and video_count == 0:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=400,
+            detail='单张图片无法生成 3D 高斯泼溅。请上传同物体不同角度的多张图片（建议 8~30 张），或一段环绕拍摄的视频。'
+        )
+    if video_count > 0 and image_count == 0:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=400,
+            detail='当前版本暂不支持仅视频输入，请上传多张图片，或将视频转为多视角图片后重试。'
+        )
+
+    store = get_task_store()
+    # 日志保留策略：_logs/ 日志超过上限时清理最旧的，避免长期堆积
+    try:
+        _log_dir = opensplat_dir / '_logs'
+        if _log_dir.exists():
+            _logs = sorted(_log_dir.glob('*.log'), key=lambda f: f.stat().st_mtime)
+            _MAX = 50
+            if len(_logs) > _MAX:
+                for _old in _logs[: len(_logs) - _MAX]:
+                    _old.unlink(missing_ok=True)
+    except Exception:
+        pass
+    import time as _t
+    await store.set_task(uid, {
+        'status': 'processing',
+        'progress': 0,
+        'message': f'[OpenSplat] 本地高斯泼溅训练中（{device.upper()}）…',
+        'engine': 'opensplat',
+        'device': device,
+        'gpu_info': gpu['info'],
+        'created_at': _t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime()),
+        'ai': {
+            'enabled': ai_enabled == '1',
+            'early_stop': ai_early_stop == '1',
+            'image_filter': ai_image_filter == '1',
+            'param_advisor': ai_param_advisor == '1',
+        },
+    })
+
+    def real_train_blocking(uid: str, images_dir: str, progress_holder: dict) -> str:
+        """
+        真实训练（阻塞）：调用 vendors/openSplat/train_pipeline.py
+        串起 COLMAP SfM -> openSplat 训练 -> 落盘 models/opensplat/<uid>.ply
+        实时解析 PROGRESS= 行回写真实进度；返回可访问的 result_url；
+        失败时抛异常（由调用方标记为 failed，不再静默回退占位）。
+        """
+        import subprocess as _sp
+        from app.config import settings  # noqa: F401  (用于 AI LLM 配置注入)
+        project_root = Path(__file__).resolve().parents[4]
+        opensplat_dir = project_root / 'models' / 'opensplat'
+        opensplat_dir.mkdir(parents=True, exist_ok=True)
+        script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
+        if not script.exists():
+            raise RuntimeError('train_pipeline.py 不存在')
+        # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 按设备默认
+        # （CPU 默认 7000 约 4-5h，GPU 默认 30000）
+        env_iters = os.getenv('OPENSPLAT_ITERS')
+        if iters and int(iters) > 0:
+            final_iters = str(int(iters))
+        elif env_iters:
+            final_iters = env_iters
+        else:
+            final_iters = '7000' if device == 'cpu' else '30000'
+        cmd = [
+            sys.executable, str(script),
+            '--images_dir', images_dir,
+            '--uid', uid,
+            '--output_dir', str(opensplat_dir),
+            '--iters', final_iters,
+            '--device', device,
+            '--num_threads', str(num_threads),
+            '--max_image_size', str(max_image_size),
+            '--ai_enabled', ai_enabled,
+            '--ai_early_stop', ai_early_stop,
+            '--ai_image_filter', ai_image_filter,
+            '--ai_param_advisor', ai_param_advisor,
+        ]
+        logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
+        # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
+        # 优先从 LLM 管理器读取（其配置可能已由 DB 动态刷新），兜底用 settings(.env)
+        _aliyun = None
+        _deepseek = None
+        try:
+            from app.services.llm.llm_client import get_llm_manager
+            for _c in get_llm_manager().active_clients():
+                if _c.provider == 'aliyun':
+                    _aliyun = _c
+                elif _c.provider == 'deepseek':
+                    _deepseek = _c
+        except Exception:
+            _aliyun = _deepseek = None
+        llm_env = {
+            'AI_LLM_ENABLED': '1' if (ai_param_advisor == '1' and settings.AI_LLM_ENABLED) else '0',
+            'AI_LLM_PROVIDER': settings.AI_LLM_PROVIDER,
+            'AI_ALIYUN_API_KEY': (_aliyun.api_key if _aliyun else settings.AI_ALIYUN_API_KEY),
+            'AI_ALIYUN_BASE_URL': (_aliyun.base_url if _aliyun else settings.AI_ALIYUN_BASE_URL),
+            'AI_ALIYUN_MODEL': (_aliyun.model if _aliyun else settings.AI_ALIYUN_MODEL),
+            'AI_DEEPSEEK_API_KEY': (_deepseek.api_key if _deepseek else settings.AI_DEEPSEEK_API_KEY),
+            'AI_DEEPSEEK_BASE_URL': (_deepseek.base_url if _deepseek else settings.AI_DEEPSEEK_BASE_URL),
+            'AI_DEEPSEEK_MODEL': (_deepseek.model if _deepseek else settings.AI_DEEPSEEK_MODEL),
+        }
+        _env = dict(os.environ)
+        _env.update(llm_env)
+        # 强制子进程 stdout/stderr 使用 UTF-8，避免 Windows 下中文日志乱码
+        # （train_pipeline 的 print 中文，若默认 GBK 输出、而此处以 utf-8 读取，会变乱码）
+        _env['PYTHONIOENCODING'] = 'utf-8'
+        # 确保子进程 Python 解释器环境一致
+        _env['PYTHONUTF8'] = '1'
+        # progress_holder 由调用方提供，用于跨线程回写真实训练进度 + AI 决策信息
+        ai_info = progress_holder.setdefault('ai', {})
+        # 记录开始时间
+        import time as _time
+        progress_holder['started_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
+        # 日志持久化目录：models/opensplat/_logs/<uid>.log
+        log_dir = opensplat_dir / '_logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / f"{uid}.log"
+        stdout_buf = []
+        # 用 Popen 实时读 stdout（同时落盘日志），避免训练结束后才一次性写入
+        # 传入 _env 注入 LLM 配置供参数顾问使用
+        proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
+                         encoding='utf-8', errors='replace', env=_env)
+        try:
+            assert proc.stdout is not None
+            with open(log_file, 'w', encoding='utf-8') as lf:
+                for line in proc.stdout:
+                    line = line.rstrip('\n')
+                    stdout_buf.append(line)
+                    lf.write(line + '\n')
+                    lf.flush()
+                    # 解析 PROGRESS= / AI_* 行
+                    if line.startswith('PROGRESS='):
+                        try:
+                            pct = int(line.split('=', 1)[1].split()[0])
+                            progress_holder['pct'] = pct
+                        except Exception:
+                            pass
+                    elif line.startswith('AI_FILTER_ACCEPTED='):
+                        ai_info['filter_accepted'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_FILTER_REJECTED='):
+                        ai_info['filter_rejected'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_FILTER_REASONS='):
+                        try:
+                            import json as _json
+                            ai_info['filter_reasons'] = _json.loads(line.split('=', 1)[1].strip())
+                        except Exception:
+                            ai_info['filter_reasons'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_FILTER_SCENE='):
+                        ai_info['scene_warning'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_EARLY_STOP='):
+                        ai_info['early_stop_reason'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_EARLY_STOP_STEPS='):
+                        ai_info['actual_steps'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_EARLY_STOP_SAVED_RATIO='):
+                        ai_info['saved_ratio'] = line.split('=', 1)[1].strip()
+                    elif line.startswith('AI_ADVISOR_EARLY_STOP='):
+                        ai_info['advisor_early_stop'] = line.split('=', 1)[1].strip()
+            rc = proc.wait(timeout=60 * 60 * 12)
+        except _sp.TimeoutExpired:
+            proc.kill()
+            progress_holder['started_at'] = progress_holder.get('started_at', '')
+            raise RuntimeError(f"openSplat 训练超时（>{60*60*12}s）")
+        # 记录结束时间
+        progress_holder['finished_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
+        if rc != 0:
+            # 把 train_pipeline 的真实错误透传，便于排查（不再撒谎回退占位）
+            err = (proc.stderr or '') or stdout_buf[-5:]
+            err_text = '\n'.join(err) if isinstance(err, list) else str(err)
+            raise RuntimeError(f"openSplat 训练失败: {err_text[-800:]}")
+        result_url = None
+        for line in stdout_buf:
+            if line.startswith('RESULT_URL='):
+                result_url = line.split('=', 1)[1].strip()
+                break
+        if not result_url:
+            result_url = f'/static-models/opensplat/{uid}.ply'
+        return result_url
+
+    def mock_placeholder(uid: str) -> str:
+        """占位产物：开源 banana 数据集 COLMAP 重建点云（真实高斯场景文件）。"""
+        from shutil import copyfile
+        project_root = Path(__file__).resolve().parents[4]
+        opensplat_dir = project_root / 'models' / 'opensplat'
+        opensplat_dir.mkdir(parents=True, exist_ok=True)
+        out_ply = opensplat_dir / f'{uid}.ply'
+        sample_src = project_root / 'vendors' / 'openSplat' / 'validation' / 'datasets' / 'banana' / 'banana' / 'reconstruction.ply'
+        if sample_src.exists():
+            copyfile(sample_src, out_ply)
+            return f'/static-models/opensplat/{uid}.ply'
+        return ''
+
+    async def train_task():
+        # 真实进度由 real_train_blocking 解析 PROGRESS= 写入 progress_holder，
+        # 这里用 pump 协程周期性回写 DB（避免子线程调用 async + 不再编造假进度）。
+        progress_holder = {'pct': 0, 'done': False, 'ai': {}}
+        result_url = ''
+        use_real = os.getenv('OPENSPLAT_REAL', '0') == '1'
+
+        async def _pump():
+            last = -1
+            while not progress_holder['done']:
+                pct = progress_holder['pct']
+                if pct != last:
+                    await store.update_task(uid, {'progress': pct})
+                    last = pct
+                await asyncio.sleep(3)
+
+        pump = asyncio.create_task(_pump())
+        try:
+            if use_real:
+                # 把阻塞 subprocess 放进线程，避免卡死事件循环
+                result_url = await asyncio.to_thread(
+                    real_train_blocking, uid, str(upload_dir), progress_holder
+                )
+                msg = '[OpenSplat] 生成完成（真实训练：COLMAP + openSplat，含 SH 色彩高斯）'
+            else:
+                # 默认占位（在未准备好真实引擎或测试时用）
+                result_url = await asyncio.to_thread(mock_placeholder, uid)
+                msg = '[OpenSplat] 生成完成（占位产物，已落盘 PLY）' if result_url else '[OpenSplat] 生成完成（无占位产物，待接真实 openSplat）'
+        except Exception as e:
+            # 生产级：失败就明确失败，绝不静默回退占位（否则用户拿到假香蕉点云）
+            logger.error(f"[OpenSplat] 真实训练失败: {e}")
+            progress_holder['done'] = True
+            await pump
+            await store.update_task(uid, {
+                'status': 'failed',
+                'progress': 0,
+                'result_url': '',
+                'message': f'[OpenSplat] 真实训练失败: {e}',
+                'ai': progress_holder.get('ai') or {},
+                'started_at': progress_holder.get('started_at'),
+                'finished_at': progress_holder.get('finished_at'),
+            })
+            return
+        progress_holder['done'] = True
+        await pump
+        # 合并 AI 智能层决策信息（早停步数/图片筛选统计），供前端展示
+        ai_info = progress_holder.get('ai') or {}
+        await store.update_task(uid, {
+            'status': 'completed',
+            'progress': 100,
+            'result_url': result_url,
+            'message': msg,
+            'ai': ai_info,
+            'started_at': progress_holder.get('started_at'),
+            'finished_at': progress_holder.get('finished_at'),
+        })
+
+    # 用 BackgroundTasks 保证请求返回后后台任务仍会执行
+    if background_tasks is not None:
+        background_tasks.add_task(train_task)
+    else:
+        asyncio.create_task(train_task())
+
+    use_real = os.getenv('OPENSPLAT_REAL', '0') == '1'
+    return {
+        'uid': uid,
+        'status': 'processing',
+        'message': 'OpenSplat 训练任务已提交（真实训练）' if use_real else 'OpenSplat 训练任务已提交（占位）',
+        'device': device,
+        'gpu_available': gpu['available'],
+        'gpu_info': gpu['info'],
+        'num_threads': num_threads,
+        'max_image_size': max_image_size,
+    }
 
 
 # ==================== SF3D Generation ====================

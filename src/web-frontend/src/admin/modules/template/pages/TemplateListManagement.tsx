@@ -13,6 +13,7 @@ import {
   AppstoreOutlined, CheckCircleOutlined, StopOutlined, FileAddOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { EditOutlined } from '@ant-design/icons';
 
 interface TemplateItem {
   id: string;
@@ -26,6 +27,8 @@ interface TemplateItem {
   created_by: string;
   created_at: string | null;
   updated_at: string | null;
+  /** 阶段 6：模板级渲染引擎轻量引用 */
+  render_engine?: { engine_key: string; version?: string } | null;
 }
 
 const STATUS_MAP: Record<string, { color: string; label: string }> = {
@@ -56,6 +59,13 @@ export const TemplateListManagement: React.FC = () => {
   const [createLoading, setCreateLoading] = useState(false);
   const [form] = Form.useForm();
 
+  // 阶段 6：编辑 Modal + stable 引擎版本下拉
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editing, setEditing] = useState<TemplateItem | null>(null);
+  const [editLoading, setEditLoading] = useState(false);
+  const [engineOptions, setEngineOptions] = useState<{ value: string; label: string }[]>([]);
+  const [editForm] = Form.useForm();
+
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
     try {
@@ -70,7 +80,23 @@ export const TemplateListManagement: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => { fetchTemplates(); }, [fetchTemplates]);
+  // 阶段 6：加载 stable 引擎版本供下拉（只列稳定版，符合 §3.9.5 稳定性原则）
+  const fetchStableEngines = useCallback(async () => {
+    try {
+      const resp = await axiosInstance.get('render-engines', { params: { status: 'stable' } });
+      const list = resp.data?.data || resp.data || [];
+      setEngineOptions(
+        (list as any[]).map((e) => ({
+          value: `${e.engine_key}@${e.version}`,
+          label: `${e.engine_key}@${e.version}`,
+        }))
+      );
+    } catch {
+      /* 引擎列表失败不阻断模板管理 */
+    }
+  }, []);
+
+  useEffect(() => { fetchTemplates(); fetchStableEngines(); }, [fetchTemplates, fetchStableEngines]);
 
   const handleCreate = async () => {
     try {
@@ -128,6 +154,43 @@ export const TemplateListManagement: React.FC = () => {
     }
   };
 
+  // 阶段 6：打开编辑 Modal，回填已绑定的渲染引擎
+  const openEdit = (record: TemplateItem) => {
+    setEditing(record);
+    const bound = record.render_engine?.engine_key && record.render_engine?.version
+      ? `${record.render_engine.engine_key}@${record.render_engine.version}`
+      : undefined;
+    editForm.setFieldsValue({ render_engine: bound });
+    setEditModalOpen(true);
+  };
+
+  const handleEditSave = async () => {
+    if (!editing) return;
+    try {
+      const values = await editForm.validateFields();
+      setEditLoading(true);
+      // render_engine 存轻量引用 {engine_key, version}（下拉值形如 "engine_key@version"）
+      const renderEngine = values.render_engine
+        ? (() => {
+            const s = String(values.render_engine);
+            const at = s.lastIndexOf('@'); // 取最后一段为 version，兼容 engine_key 内含 @ 的极端情况
+            const engineKey = at === -1 ? s : s.slice(0, at);
+            const version = at === -1 ? undefined : s.slice(at + 1);
+            return { engine_key: engineKey, version: version || undefined };
+          })()
+        : null;
+      await axiosInstance.put(`website-templates/${editing.id}`, { render_engine: renderEngine });
+      message.success('模板绑定引擎已更新');
+      setEditModalOpen(false);
+      fetchTemplates();
+    } catch (err: any) {
+      if (err?.errorFields) return;
+      message.error('更新失败: ' + (err?.message || ''));
+    } finally {
+      setEditLoading(false);
+    }
+  };
+
   const columns: TableColumnsType<TemplateItem> = [
     {
       title: '名称', dataIndex: 'name', key: 'name', width: 200,
@@ -157,13 +220,23 @@ export const TemplateListManagement: React.FC = () => {
       title: '版本', dataIndex: 'version', key: 'version', width: 80,
     },
     {
+      title: '绑定引擎', key: 'render_engine', width: 160,
+      render: (_: unknown, record) =>
+        record.render_engine?.engine_key
+          ? <Tag color="geekblue">{`${record.render_engine.engine_key}@${record.render_engine.version || 'stable'}`}</Tag>
+          : <Tag>全局默认</Tag>,
+    },
+    {
       title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170,
       render: (v: string | null) => v ? new Date(v).toLocaleString('zh-CN') : '-',
     },
     {
-      title: '操作', key: 'actions', width: 200, fixed: 'right' as const,
+      title: '操作', key: 'actions', width: 230, fixed: 'right' as const,
       render: (_, record) => (
         <Space size="small">
+          <Tooltip title="绑定引擎">
+            <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(record)} />
+          </Tooltip>
           {record.status === 'draft' && (
             <Tooltip title="发布">
               <Button size="small" type="primary" icon={<CheckCircleOutlined />}
@@ -252,6 +325,31 @@ export const TemplateListManagement: React.FC = () => {
               { value: 'custom', label: '自定义' },
             ]} />
           </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 阶段 6：编辑模板绑定的渲染引擎 */}
+      <Modal
+        title={`绑定渲染引擎 — ${editing?.name || ''}`}
+        open={editModalOpen}
+        onOk={handleEditSave}
+        onCancel={() => setEditModalOpen(false)}
+        confirmLoading={editLoading}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Form form={editForm} layout="vertical">
+          <Form.Item name="render_engine" label="渲染引擎（仅列稳定版）">
+            <Select
+              allowClear
+              placeholder="不绑定 = 使用全局默认 stable"
+              options={engineOptions}
+              showSearch
+            />
+          </Form.Item>
+          <p style={{ color: '#888', fontSize: 12, marginTop: -8 }}>
+            绑定后该模板内所有 3D 渲染将优先使用此引擎（优先级：菜单 &gt; 模板 &gt; 全局 stable）。
+          </p>
         </Form>
       </Modal>
     </div>

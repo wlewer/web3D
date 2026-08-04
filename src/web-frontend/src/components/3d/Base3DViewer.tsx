@@ -166,6 +166,12 @@ export interface Base3DViewerProps {
 
 export interface Base3DViewerRef {
   getModel: () => THREE.Object3D | SplatMesh | null;
+  /** ★ 获取相机对象（供热点标注系统投影使用） */
+  getCamera: () => THREE.Camera | null;
+  /** ★ 获取模型当前世界缩放值（供热点标注系统 Pin 自然缩放） */
+  getModelScale: () => number;
+  /** ★ 世界坐标拾取：给定屏幕 clientX/clientY，返回模型表面的世界坐标（供热点标注系统复用） */
+  pickPoint: (clientX: number, clientY: number) => THREE.Vector3 | null;
   getStats: () => {
     pointCount: number;
     loaded: boolean;
@@ -2446,6 +2452,61 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     return {
       getModel: () => modelRef.current,
+
+      // ★ 获取相机（供热点标注系统投影使用）
+      getCamera: () => cameraRef.current,
+
+      // ★ 获取模型当前世界缩放（供热点标注系统做 Pin 自然缩放）
+      //   优先读取 effectiveModelTransform.scale（外部传入的缩放意图，最可靠）
+      //   兜底用 model.scale
+      getModelScale: () => {
+        // 优先：effectiveModelTransform.scale（demo 传入的 modelTransform）
+        if (effectiveModelTransform && effectiveModelTransform.scale !== undefined) {
+          const s = effectiveModelTransform.scale;
+          if (Array.isArray(s)) return (s[0] + s[1] + s[2]) / 3;
+          return s;
+        }
+        // 兜底：model.scale
+        const m = modelRef.current;
+        if (!m || !m.scale) return 1;
+        return (m.scale.x + m.scale.y + m.scale.z) / 3;
+      },
+
+      // ★ 世界坐标拾取（复用内部 getClickPoint 逻辑，供热点标注系统使用）
+      //   支持 GLB/OBJ 三角面精确检测 + SplatMesh 包围球/包围盒兜底
+      pickPoint: (clientX: number, clientY: number): THREE.Vector3 | null => {
+        const canvas = canvasRef.current;
+        const camera = cameraRef.current;
+        const model = modelRef.current;
+        if (!canvas || !camera || !model) return null;
+        const rect = canvas.getBoundingClientRect();
+        const mouse = new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(mouse, camera);
+        // 方案1：标准三角面检测
+        const hits = raycaster.intersectObject(model, true);
+        if (hits.length > 0) return hits[0].point.clone();
+        // 方案2：SplatMesh 包围球
+        try {
+          const box = new THREE.Box3().setFromObject(model);
+          const center = box.getCenter(new THREE.Vector3());
+          const size = box.getSize(new THREE.Vector3());
+          const radius = Math.max(size.x, size.y, size.z) / 2;
+          if (radius >= 0.01) {
+            const sphere = new THREE.Sphere(center, radius);
+            const pt = new THREE.Vector3();
+            if (raycaster.ray.intersectSphere(sphere, pt)) return pt;
+          }
+          // 方案3：包围盒表面兜底
+          const boxPt = new THREE.Vector3();
+          if (raycaster.ray.intersectBox(box, boxPt)) return boxPt;
+        } catch { /* ignore */ }
+        return null;
+      },
+
       getStats: () => ({
         pointCount: 0,
         loaded: modelLoaded,

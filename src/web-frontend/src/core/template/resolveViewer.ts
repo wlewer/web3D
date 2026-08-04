@@ -5,7 +5,7 @@
  * 本方法取 viewer 路径，杜绝各页面各自硬编码 viewer 路径导致的"官网渲染不一致"。
  *
  * 优先级链（严格一致）：
- *   ?engine= URL 强制  >  菜单 config.render_engine  >  后台全局 stable 策略  >  内置兜底
+ *   ?engine= URL 强制  >  菜单 config.render_engine  >  模板 config.render_engine（阶段 6）  >  后台全局 stable 策略  >  内置兜底
  *
  * 稳定性原则：只暴露 status='stable' 版本的 viewer_path（§3.9.5）。
  * 兼容性：旧菜单无 config.render_engine → 走全局 stable；指定 engine_key 非法 → 忽略菜单层回退全局。
@@ -14,7 +14,8 @@
  * （Docker/WSL2 下 localhost 可能解析到虚拟网卡 IP 超时，今日 Showcase 已踩坑）。
  */
 
-import { getEngineBase } from '../../utils/apiConfig';
+import { getEngineBase, buildApiUrl } from '../../utils/apiConfig';
+import type { NavEngineConfig } from '../../types/template';
 
 /** 后端 render_engines 表记录的精简视图（对齐 RenderEngineSchema） */
 export interface RenderEngineRecord {
@@ -39,51 +40,95 @@ export interface ViewerResolution {
 }
 
 export interface ResolveViewerOptions {
-  /** 模型格式（用于内置兜底选择） */
-  format?: string;
+  /** 期望的引擎类型（iframe / playcanvas / sketchfab 等），用于按 kind 选 stable 分支 */
+  engineType?: string;
   fileSize?: number;
   deviceTier?: 'high' | 'medium' | 'low';
   /** 来自 nav_menus.config.render_engine 的菜单级选配 */
-  menuEngine?: { engine_key: string; version?: string; viewer_path?: string } | null;
-  /** URL ?engine= 强制覆盖（最高优先级） */
+  menuEngine?: NavEngineConfig | null;
+  /** 阶段 6：来自 website_templates.render_engine 的模板级选配（优先级低于菜单、高于全局 stable） */
+  templateEngine?: NavEngineConfig | null;
+  /** URL ?engine= 强制覆盖（最高优先级）；缺省时自动从 window.location 读取 */
   urlEngineKey?: string | null;
 }
 
-// 内置兜底路径（与后端初始 seed 的 iframe@supersplat-viewer26 一致；相对路径，走 proxy）
-const FALLBACK_VIEWER_PATH = `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+/**
+ * 内置兜底相对路径（与后端初始 seed 的 iframe@supersplat-viewer26 一致）。
+ * ★ 必须函数式求值：getEngineBase() 依赖 localStorage / window.location，
+ *   模块顶层常量会在 bootstrap 写入 api_base 之前固化，导致路径永远是旧值。
+ */
+const FALLBACK_VIEWER_RELATIVE = '/app/supersplat-viewer26/index.html';
 
-// 引擎类型 -> 内置兜底默认路径（离线/未配置时使用）
-const BUILTIN_FALLBACK: Record<string, string> = {
-  iframe: FALLBACK_VIEWER_PATH,
-  spark: FALLBACK_VIEWER_PATH,
-  threepipe: FALLBACK_VIEWER_PATH,
-  playcanvas: FALLBACK_VIEWER_PATH,
-  cesium: FALLBACK_VIEWER_PATH,
-  osm: FALLBACK_VIEWER_PATH,
-};
+function builtinFallbackPath(): string {
+  return `${getEngineBase()}${FALLBACK_VIEWER_RELATIVE}`;
+}
+
+/**
+ * 后端 viewer_path 存的是相对路径（/app/...），需拼接引擎资源基址后才能被 iframe 加载。
+ * 已是绝对地址（http/https）则原样返回，兼容后台配置 CDN 全路径的场景。
+ */
+export function toAbsoluteViewerPath(viewerPath: string): string {
+  if (!viewerPath) return builtinFallbackPath();
+  if (/^https?:\/\//i.test(viewerPath)) return viewerPath;
+  const normalized = viewerPath.startsWith('/') ? viewerPath : `/${viewerPath}`;
+  return `${getEngineBase()}${normalized}`;
+}
+
+/** 从 URL 读取 ?engine= 强制覆盖（SSR/无 window 时返回 null） */
+function readUrlEngineKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const v = new URL(window.location.href).searchParams.get('engine');
+    return v ? v.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** 全局缓存后端引擎列表，避免每次渲染都请求 */
 let cachedEngines: RenderEngineRecord[] | null = null;
 let cacheTime = 0;
+/** 同一时刻的并发请求共享同一个 Promise，避免首屏 N 张卡片打出 N 个请求 */
+let inflight: Promise<RenderEngineRecord[]> | null = null;
 const CACHE_TTL = 30_000; // 30s
+/** 失败后的静默期，避免后端离线时每次渲染都重试造成请求风暴 */
+const FAILURE_TTL = 10_000; // 10s
 
 async function loadEngines(force = false): Promise<RenderEngineRecord[]> {
   const now = Date.now();
-  if (!force && cachedEngines && now - cacheTime < CACHE_TTL) {
+  if (!force && cachedEngines && now - cacheTime < (cachedEngines.length ? CACHE_TTL : FAILURE_TTL)) {
     return cachedEngines;
   }
-  try {
-    const resp = await fetch('/api/v1/render-engines');
-    if (!resp.ok) throw new Error(`render-engines ${resp.status}`);
-    const json = await resp.json();
-    const list: RenderEngineRecord[] = (json.data || json) as RenderEngineRecord[];
-    cachedEngines = list;
-    cacheTime = now;
-    return list;
-  } catch (e) {
-    console.warn('[resolveViewer] 拉取后端引擎列表失败，使用内置兜底:', e);
-    return [];
-  }
+  if (!force && inflight) return inflight;
+
+  inflight = (async () => {
+    try {
+      // ★ 必须走 buildApiUrl：后台配置了 api_base_url 时，写死 '/api/v1/...' 会打到前端域名 404
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+      const resp = await fetch(buildApiUrl('/api/v1/render-engines'), {
+        signal: ctrl?.signal,
+      });
+      if (timer) clearTimeout(timer);
+      if (!resp.ok) throw new Error(`render-engines ${resp.status}`);
+      const json = await resp.json();
+      const raw = Array.isArray(json) ? json : json?.data;
+      const list: RenderEngineRecord[] = Array.isArray(raw) ? (raw as RenderEngineRecord[]) : [];
+      cachedEngines = list;
+      cacheTime = Date.now();
+      return list;
+    } catch (e) {
+      console.warn('[resolveViewer] 拉取后端引擎列表失败，使用内置兜底:', e);
+      // 负缓存：记录空列表 + 时间戳，FAILURE_TTL 内不再重试
+      cachedEngines = [];
+      cacheTime = Date.now();
+      return [];
+    } finally {
+      inflight = null;
+    }
+  })();
+
+  return inflight;
 }
 
 /** 取某 engine_key 的 stable 且 priority 最高版本 */
@@ -95,89 +140,144 @@ function pickStable(engines: RenderEngineRecord[], engineKey: string): RenderEng
 }
 
 /** 取全局 stable 且 priority 最高的引擎（策略表空时的兜底来源） */
-function pickGlobalStable(engines: RenderEngineRecord[]): RenderEngineRecord | null {
-  const candidates = engines
-    .filter((e) => e.status === 'stable' && e.viewer_path)
-    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+function pickGlobalStable(engines: RenderEngineRecord[], preferredKind?: string): RenderEngineRecord | null {
+  const stable = engines.filter((e) => e.status === 'stable' && e.viewer_path);
+  // ★ preferredKind 优先：调用方已知确定要 iframe/playcanvas 时，优先取该 kind 的 stable，
+  //   避免多稳定引擎并存时选错类型（如 StreamModelCard 传 engineType='iframe'）。
+  if (preferredKind) {
+    const byKind = stable
+      .filter((e) => e.engine_kind === preferredKind)
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    if (byKind[0]) return byKind[0];
+  }
+  const candidates = stable.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
   return candidates[0] ?? null;
 }
 
 /**
  * 统一解析 viewer 路径（唯一取路径入口）
  */
-export async function resolveViewer(opts: ResolveViewerOptions): Promise<ViewerResolution> {
-  const { menuEngine, urlEngineKey, format } = opts;
+export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<ViewerResolution> {
+  const { menuEngine, templateEngine } = opts;
+  // urlEngineKey 未显式传入时自动从 URL 读取，保证 ?engine= 在所有调用点都是最高优先级
+  const urlEngineKey = opts.urlEngineKey !== undefined ? opts.urlEngineKey : readUrlEngineKey();
+
+  const hit = (rec: RenderEngineRecord, fallbackKey?: string): ViewerResolution => ({
+    engineType: rec.engine_kind || fallbackKey || rec.engine_key,
+    viewerPath: toAbsoluteViewerPath(rec.viewer_path),
+    version: rec.version,
+    fromBackend: true,
+  });
+
+  const builtin = (engineType: string): ViewerResolution => ({
+    engineType,
+    viewerPath: builtinFallbackPath(),
+    version: 'builtin',
+    fromBackend: false,
+  });
+
+  // 按一条引擎提示（菜单 / 模板）解析，命中返回 ViewerResolution，否则返回 null（交下级）
+  const resolveByHint = async (hint: NavEngineConfig | null): Promise<ViewerResolution | null> => {
+    if (!hint?.engine_key) return null;
+    // 显式 viewer_path 直接采用（后台可绕过版本表指定任意路径）
+    if (hint.viewer_path) {
+      return {
+        engineType: hint.engine_key,
+        viewerPath: toAbsoluteViewerPath(hint.viewer_path),
+        version: hint.version || 'explicit',
+        fromBackend: false,
+      };
+    }
+    const engines = await loadEngines();
+    // 指定了具体 version：命中且 stable 才用，否则回退该 engine_key 的 stable（§3.12.6 绑已删版本自动回退）
+    if (hint.version) {
+      const exact = engines.find(
+        (e) => e.engine_key === hint.engine_key && e.version === hint.version
+      );
+      if (exact && exact.status === 'stable' && exact.viewer_path) {
+        return hit(exact, hint.engine_key);
+      }
+      console.warn(
+        `[resolveViewer] 绑定版本不可用: ${hint.engine_key}@${hint.version}，回退该引擎 stable`
+      );
+    }
+    // 仅指定 engine_key（或上一步回退）→ 用该 engine_key 的 stable 最高 priority
+    const stable = pickStable(engines, hint.engine_key);
+    if (stable) return hit(stable, hint.engine_key);
+    // engine_key 非法/无 stable → 忽略该层，交下级
+    console.warn(`[resolveViewer] 绑定引擎无可用 stable: ${hint.engine_key}，回退更低优先级`);
+    return null;
+  };
 
   // 1. URL ?engine= 强制（最高优先级）
   if (urlEngineKey) {
     const engines = await loadEngines();
-    const hit = pickStable(engines, urlEngineKey);
-    if (hit) {
-      return { engineType: hit.engine_kind || urlEngineKey, viewerPath: hit.viewer_path, version: hit.version, fromBackend: true };
-    }
-    // 强制但后端无 stable → 退回到该 engine 的内置兜底路径
-    const builtin = BUILTIN_FALLBACK[urlEngineKey] || FALLBACK_VIEWER_PATH;
-    return { engineType: urlEngineKey, viewerPath: builtin, version: 'builtin', fromBackend: false };
+    const forced = pickStable(engines, urlEngineKey);
+    if (forced) return hit(forced, urlEngineKey);
+    // 强制但后端无 stable → 退回内置兜底路径，但保留强制的 engineType
+    return builtin(urlEngineKey);
   }
 
-  // 2. 菜单 config.render_engine 指定（含显式 viewer_path 直接采用）
-  if (menuEngine?.engine_key) {
-    // 显式路径优先（仍要求相对路径）
-    if (menuEngine.viewer_path) {
-      return { engineType: menuEngine.engine_key, viewerPath: menuEngine.viewer_path, version: menuEngine.version || 'explicit', fromBackend: false };
-    }
-    const engines = await loadEngines();
-    // 2a. 指定了具体 version
-    if (menuEngine.version) {
-      const exact = engines.find(
-        (e) => e.engine_key === menuEngine.engine_key && e.version === menuEngine.version
-      );
-      // 版本存在且 stable → 采用；否则回退该 engine_key 的 stable 最高 priority（§3.12.6）
-      if (exact && exact.status === 'stable' && exact.viewer_path) {
-        return { engineType: exact.engine_kind || menuEngine.engine_key, viewerPath: exact.viewer_path, version: exact.version, fromBackend: true };
-      }
-      const stable = pickStable(engines, menuEngine.engine_key);
-      if (stable) {
-        return { engineType: stable.engine_kind || menuEngine.engine_key, viewerPath: stable.viewer_path, version: stable.version, fromBackend: true };
-      }
-    } else {
-      // 2b. 仅指定 engine_key，未指定 version → 用该 engine_key 的 stable 最高 priority
-      const stable = pickStable(engines, menuEngine.engine_key);
-      if (stable) {
-        return { engineType: stable.engine_kind || menuEngine.engine_key, viewerPath: stable.viewer_path, version: stable.version, fromBackend: true };
-      }
-    }
-    // engine_key 非法/无 stable → 忽略菜单层，继续走全局 stable
-  }
+  // 2. 菜单 config.render_engine 指定（优先级高于模板）
+  const menuRes = await resolveByHint(menuEngine);
+  if (menuRes) return menuRes;
+
+  // 2.5 阶段 6：模板 config.render_engine 指定（优先级高于全局 stable）
+  const templateRes = await resolveByHint(templateEngine);
+  if (templateRes) return templateRes;
 
   // 3. 后台全局 stable 策略（render_strategy 空时也走这里）
   const engines = await loadEngines();
-  const global = pickGlobalStable(engines);
-  if (global) {
-    return { engineType: global.engine_kind || global.engine_key, viewerPath: global.viewer_path, version: global.version, fromBackend: true };
-  }
+  const global = pickGlobalStable(engines, opts.engineType);
+  if (global) return hit(global);
 
   // 4. 内置兜底（离线 / 后端无数据）
-  const builtinKey = (format === 'stream' ? 'iframe' : 'iframe');
-  const builtin = BUILTIN_FALLBACK[builtinKey] || FALLBACK_VIEWER_PATH;
-  return { engineType: builtinKey, viewerPath: builtin, version: 'builtin', fromBackend: false };
+  return builtin('iframe');
 }
 
-/** 同步读取菜单引擎配置（无网络请求，供组件快速初始化） */
-export function readMenuEngine(config: Record<string, unknown> | null | undefined): { engine_key: string; version?: string; viewer_path?: string } | null {
-  const re = (config as any)?.render_engine;
-  if (re && typeof re.engine_key === 'string') {
-    return {
-      engine_key: re.engine_key,
-      version: typeof re.version === 'string' ? re.version : undefined,
-      viewer_path: typeof re.viewer_path === 'string' ? re.viewer_path : undefined,
+/**
+ * 同步读取菜单引擎配置（无网络请求，供组件快速初始化）。
+ *
+ * ★ 返回值需保持引用稳定：作为 React useEffect 依赖时，每次渲染产生新对象会导致无限重解析。
+ *   故对同一份 config 做 WeakMap 缓存。
+ */
+const menuEngineCache = new WeakMap<object, NavEngineConfig | null>();
+
+export function readMenuEngine(
+  config: Record<string, unknown> | null | undefined
+): NavEngineConfig | null {
+  if (!config || typeof config !== 'object') return null;
+  if (menuEngineCache.has(config)) return menuEngineCache.get(config) ?? null;
+
+  const re = (config as Record<string, any>).render_engine;
+  let result: NavEngineConfig | null = null;
+  if (re && typeof re === 'object' && typeof re.engine_key === 'string' && re.engine_key.trim()) {
+    result = {
+      engine_key: re.engine_key.trim(),
+      version: typeof re.version === 'string' && re.version ? re.version : undefined,
+      viewer_path: typeof re.viewer_path === 'string' && re.viewer_path ? re.viewer_path : undefined,
     };
   }
-  return null;
+  menuEngineCache.set(config, result);
+  return result;
 }
 
 /** 主动失效缓存（后台版本切换后调用，使下次 resolveViewer 立即拉新） */
 export function invalidateEngineCache(): void {
   cachedEngines = null;
   cacheTime = 0;
+}
+
+/**
+ * ★ 阶段 8（AI 引擎推荐）：返回当前后台真实注册的、可用（status=stable 且含 viewer_path）的引擎 key 列表。
+ * 供 WebGPUDetector.recommendEngine 做「可用感知」的引擎择优，避免推荐已下线的引擎。
+ * 同步读缓存（不发起网络请求）；缓存为空时回退空数组，调用方会回退到静态映射。
+ */
+export function getAvailableEngineKeys(): string[] {
+  if (!cachedEngines || cachedEngines.length === 0) return [];
+  const keys = new Set<string>();
+  for (const e of cachedEngines) {
+    if (e.status === 'stable' && e.viewer_path) keys.add(e.engine_key);
+  }
+  return Array.from(keys);
 }

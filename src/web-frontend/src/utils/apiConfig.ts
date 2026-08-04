@@ -147,6 +147,15 @@ const PUBLIC_ENDPOINTS_URL = '/api/v1/settings/service-endpoints/public';
  * 仅追加写入逻辑，不修改 getApiBase / getEngineBase / axios 三处核心解析。
  */
 export async function applyServerEndpoint(): Promise<void> {
+  // 信任本地已保存的配置：管理员在后台保存过即已写入 localStorage，
+  // 刷新时直接复用，不再用后端返回值反向覆盖，杜绝回弹到旧地址。
+  try {
+    const local = localStorage.getItem(STORAGE_KEY_API_BASE);
+    if (local && local.trim()) return;
+  } catch {
+    // ignore
+  }
+
   try {
     const resp = await fetch(PUBLIC_ENDPOINTS_URL, { method: 'GET', cache: 'no-store' });
     if (!resp.ok) return;
@@ -155,17 +164,22 @@ export async function applyServerEndpoint(): Promise<void> {
     if (!serverBase) return; // 后端未配置 → 保持默认的同源代理
 
     // 探活：避免把错误的 IP 写死导致全站挂
+    // 加超时：填错/不可达的 IP 不应阻塞前端启动（曾因旧 IP 192.168.1.4 致黑屏 10+ 秒）
     try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
       const healthResp = await fetch(`${serverBase.replace(/\/api\/v1\/?$/, '')}/health`, {
         method: 'GET',
         cache: 'no-store',
+        signal: ctrl.signal,
       });
+      clearTimeout(timer);
       if (!healthResp.ok && healthResp.status >= 500) {
         logger?.warn?.(`[apiConfig] 后端探活失败 status=${healthResp.status}，回退同源`);
         return;
       }
     } catch {
-      // 探活网络错误 → 不应用，回退默认
+      // 探活网络错误 / 超时 → 不应用，回退默认
       return;
     }
 

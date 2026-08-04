@@ -8,6 +8,7 @@ import { getHomepageModels, type HomepageModel } from '../../services/modelServi
 import { mergeRenderConfig, toViewerProps } from '../../types/render-config';
 import Footer from '../../components/common/Footer/Footer';
 import { StreamModelCard, StreamCacheProvider } from '../../components/stream/StreamModelCard';
+import type { NavEngineConfig } from '../../types/template';
 import './HomePage.css';
 
 // 页面导航类型
@@ -16,11 +17,13 @@ type PageType = 'home' | 'gallery' | 'upload' | 'official-editor' | 'book' | 'ge
 // 首页 Props
 interface HomePageProps {
   onNavigate?: (page: PageType) => void;
+  /** 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：来自 LegacyPage 透传的 navItem.config.render_engine */
+  menuEngine?: NavEngineConfig | null;
 }
 
 
 
-export function HomePage({ onNavigate }: HomePageProps) {
+export function HomePage({ onNavigate, menuEngine = null }: HomePageProps) {
   const { t } = useTranslation();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -331,6 +334,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
               onReady={() => setIsHeroLoading(false)}
               onError={() => setIsHeroLoading(false)}
               renderConfig={currentModel?.renderConfig}
+              menuEngine={menuEngine}
               className="home-hero-stream-card"
             />
           ) : (

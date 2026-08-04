@@ -17,6 +17,7 @@
 
 import { useEffect, useRef, useState, useCallback, useMemo, forwardRef, useImperativeHandle, type MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { usePageContext } from '../../core/template/PageContext';
 import type { RenderConfig, ModelTransformParams } from '../../types/render-config';
 import { EngineManager } from '../engine/EngineManager';
 import {
@@ -33,6 +34,8 @@ import { computeFrameCamera, type FrameCamera } from '../../components/stream/St
 import ModelRail from '../../components/ModelRail';
 import type { GalleryModelItem } from '../../pages/Gallery/gallery.api';
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
+import type { NavEngineConfig } from '../../types/template';
+import { resolveViewer } from '../../core/template/resolveViewer';
 import './ShowcasePage.css';
 
 // ─── 引擎选项配置 ───
@@ -96,6 +99,17 @@ function iframeSrcPath(path: string): string {
 }
 
 // ─── 智能引擎选择（v2.0 — 支持流式路由） ───
+/**
+ * 判断引擎选择是否为「显式指定」（不可被后台菜单配置覆盖）。
+ * ★ 仅 URL ?engine= 与流式强制 iframe 属于显式；格式/设备推断属于自动，
+ *   后台菜单绑定的引擎优先级高于自动推断（§3.9.4 优先级链）。
+ */
+function isExplicitShowcaseEngine(item: CardItem): boolean {
+  if (getEngineFromUrl()) return true;
+  if (item.isStreaming && item.streamUrl) return true;
+  return false;
+}
+
 function selectShowcaseEngine(
   item: CardItem,
   preferred: EngineType,
@@ -132,7 +146,7 @@ export interface ShowcaseStaticViewerHandle {
 
 const ShowcaseStaticViewer = forwardRef<
   ShowcaseStaticViewerHandle,
-  { model: CardItem; engine: EngineType; deviceTier: DeviceTier; onStatus: (status: EngineStatus, msg?: string) => void; menuEngine?: { engine_key: string; version?: string; viewer_path?: string } | null }
+  { model: CardItem; engine: EngineType; deviceTier: DeviceTier; onStatus: (status: EngineStatus, msg?: string) => void; menuEngine?: NavEngineConfig | null }
 >(function ShowcaseStaticViewer({ model, engine, deviceTier, onStatus, menuEngine = null }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const emRef = useRef<EngineManager | null>(null);
@@ -152,7 +166,8 @@ const ShowcaseStaticViewer = forwardRef<
     });
     (async () => {
       try {
-        await em.mount(container, deviceTier, engine);
+        // ★ 第 4 参：engine 是否为显式指定。自动推断时允许后台菜单配置覆盖
+        await em.mount(container, deviceTier, engine, isExplicitShowcaseEngine(model));
         if (cancelled) return;
         await em.loadModel(model.modelUrl, { modelTransform: model.modelTransform });
       } catch (e) {
@@ -172,8 +187,10 @@ const ShowcaseStaticViewer = forwardRef<
       try { em.unmount(); } catch { /* noop */ }
       emRef.current = null;
     };
+    // ★ menuEngine 用原始值入依赖：切换菜单绑定的引擎版本时需重新 mount 才能生效；
+    //   用对象引用会因父组件每次渲染新建对象而无限重挂载
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model.id, engine, deviceTier]);
+  }, [model.id, engine, deviceTier, menuEngine?.engine_key, menuEngine?.version, menuEngine?.viewer_path]);
 
   useImperativeHandle(ref, () => ({
     capture: () => emRef.current?.captureScreenshot() ?? Promise.resolve(null),
@@ -919,7 +936,7 @@ interface ShowcasePageProps {
    */
   labConfig?: Record<string, any>;
   /** 菜单级引擎版本选配（LegacyPage.menuEngine），驱动后台版本生效 */
-  menuEngine?: { engine_key: string; version?: string; viewer_path?: string } | null;
+  menuEngine?: NavEngineConfig | null;
 }
 
 // ★ SOG 实验模型列表（与 streamed-sog/index.html 的 <select> 保持一致）
@@ -943,7 +960,7 @@ const SOG_LAB_CAMERAS: Record<string, any> = {
 export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePageProps) {
   // ★ SOG 实验模式：独立全屏 iframe 渲染（不加载模型网格）
   if (mode === 'sog-lab') {
-    return <SogLabView config={labConfig} />;
+    return <SogLabView config={labConfig} menuEngine={menuEngine} />;
   }
   const [models, setModels] = useState<CardItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1277,7 +1294,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
  */
 
 /** 单个 SOG 模型卡片（支持后台整页布局属性：高度/海报/悬浮加载/悬浮预览） */
-function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHoverActivate }: {
+function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHoverActivate, menuEngine = null }: {
   model: typeof SOG_LAB_MODELS[0];
   cardConfig?: { cardHeight: number; showPoster: boolean; hoverLoad: boolean; hoverPreview: boolean };
   isExpanded: boolean;
@@ -1286,6 +1303,8 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   lruActive?: boolean;
   /** hover 进入时通知父级记入 LRU */
   onHoverActivate?: () => void;
+  /** 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：驱动 SOG 实验视图也走统一版本层 */
+  menuEngine?: NavEngineConfig | null;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [progress, setProgress] = useState(0);
@@ -1298,16 +1317,38 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
 
   const c = cardConfig || { cardHeight: 260, showPoster: true, hoverLoad: true, hoverPreview: true };
 
+  // ★ 阶段 7：消费模板级引擎（来自 context.templateEngine），优先级低于菜单级 menuEngine
+  const templateEngine = usePageContext()?.templateEngine ?? null;
+
+  // ★ 统一版本解析层（§3.9.4）：首屏兜底 viewer26，解析完成后升级到菜单/全局 stable 指定版本。
+  //    SOG 实验视图此前硬编码 viewer26 前缀，绕过 resolveViewer（C3 偏离），本期修复。
+  //    ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
+  const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
+  const meKey = menuEngine?.engine_key ?? '';
+  const meVer = menuEngine?.version ?? '';
+  const mePath = menuEngine?.viewer_path ?? '';
+  const tplKey = templateEngine?.engine_key ?? '';
+  const tplVer = templateEngine?.version ?? '';
+  useEffect(() => {
+    let cancelled = false;
+    resolveViewer({ engineType: 'iframe', menuEngine, templateEngine: tplKey ? { engine_key: tplKey, version: tplVer || undefined } : null })
+      .then((res) => { if (!cancelled) setViewerBase(res.viewerPath || VIEWER_HTML); })
+      .catch(() => { /* 解析失败保持兜底 */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meKey, meVer, mePath, tplKey, tplVer]);
+
   // ★ 构建 iframe src（每次模型切换都重建，确保显示正确模型）
+  //   ★ 仅前缀来自 resolveViewer，content/webgl/noui/poster/camera 为 SOG 专用参数，保持原格式不变
   const src = useMemo(() => {
-    let s = `/app/supersplat-viewer26/index.html?content=${encodeURIComponent(model.content)}&webgl`;
+    let s = `${viewerBase}?content=${encodeURIComponent(model.content)}&webgl`;
     // ★ noui=1: 隐藏 viewer26 内部 NavCursor（相机指引的蓝色圈，干扰视觉）
     s += '&noui=1';
     if (!model.isStreamed && model.id) s += `&poster=/static/previews/${model.id}.webp`;
     const cam = SOG_LAB_CAMERAS[model.id];
     if (cam) s += `&camera=${encodeURIComponent(JSON.stringify(cam))}`;
     return s;
-  }, [model.id, model.content, model.isStreamed]);
+  }, [model.id, model.content, model.isStreamed, viewerBase]);
 
   // ★ 加载激活策略：
   //   - 一旦触发（hover / expanded / 关闭悬浮加载）就激活并永久保留 iframe
@@ -1461,7 +1502,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
 }
 
 /** SOG 实验模式主视图：块状网格 + 全屏预览 + 右侧模型切换栏 */
-function SogLabView({ config }: { config?: Record<string, any> }) {
+function SogLabView({ config, menuEngine = null }: { config?: Record<string, any>; menuEngine?: NavEngineConfig | null }) {
   const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
   const expandedModel = useMemo(() => SOG_LAB_MODELS.find(m => m.id === expandedModelId), [expandedModelId]);
 
@@ -1579,7 +1620,7 @@ function SogLabView({ config }: { config?: Record<string, any> }) {
         }}
       >
         {SOG_LAB_MODELS.map(model => (
-          <SogLabCard key={model.id} model={model} cardConfig={cardConfig}
+          <SogLabCard key={model.id} model={model} cardConfig={cardConfig} menuEngine={menuEngine}
             isExpanded={expandedModelId === model.id}
             lruActive={isLruActive(model.id)}
             onExpand={() => {

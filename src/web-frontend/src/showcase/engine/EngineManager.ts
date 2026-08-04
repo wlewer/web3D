@@ -27,10 +27,17 @@ import { useShowcaseStore } from '../store/useShowcaseStore';
 import { selectBestEngine, detectModelFormat } from '../utils/formatDetector';
 import { WebGPUDetector, GPUTier, type GPUInfo } from './WebGPUDetector';
 import { getEngineBase } from '../../utils/apiConfig';
-import { resolveViewer, readMenuEngine, type ViewerResolution } from '../../core/template/resolveViewer';
+import { resolveViewer, type ViewerResolution } from '../../core/template/resolveViewer';
+import type { NavEngineConfig } from '../../types/template';
 
-// viewer26 路径（iframe 模式兜底，离线时使用）★ 相对路径，走 Vite proxy / Nginx 反代
-const FALLBACK_VIEWER_HTML = `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+// viewer26 路径（iframe 模式兜底，离线时使用）
+// ★ 函数式求值：getEngineBase() 依赖 localStorage/window，模块顶层常量会早于 bootstrap 固化成旧地址
+function fallbackViewerHtml(): string {
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
+
+/** 本地可用的引擎类型白名单，用于校验后端下发的 engine_kind */
+const KNOWN_ENGINES: readonly EngineType[] = ['spark', 'aholo', 'playcanvas', 'mkkellogg', 'threepipe', 'iframe'];
 
 type StateListener = (status: EngineStatus, fps: number) => void;
 
@@ -43,10 +50,15 @@ export class EngineManager {
   private gpuInfo: GPUInfo | null = null;
   private listeners: Set<StateListener> = new Set();
   private disposed: boolean = false;
-  /** 由 resolveViewer 解析出的 viewer 路径（iframe/playcanvas 使用） */
-  private resolvedViewerPath = FALLBACK_VIEWER_HTML;
+  /** 由 resolveViewer 解析出的 viewer 路径（iframe/playcanvas 使用），mount 时填充 */
+  private resolvedViewerPath: string = '';
   /** 菜单级引擎选配（来自 LegacyPage.menuEngine），使后台菜单版本生效 */
-  public menuEngine: { engine_key: string; version?: string; viewer_path?: string } | null = null;
+  public menuEngine: NavEngineConfig | null = null;
+
+  /** 当前生效的 viewer 路径（未解析时用内置兜底） */
+  private get viewerPath(): string {
+    return this.resolvedViewerPath || fallbackViewerHtml();
+  }
 
   // 引擎回退链：当某引擎失败时自动尝试下一个
   private static readonly FALLBACK_CHAIN: Record<EngineType, EngineType[]> = {
@@ -107,7 +119,20 @@ export class EngineManager {
   }
 
   // ─── 挂载引擎 ───
-  async mount(container: HTMLElement, deviceTier: DeviceTier, preferred?: EngineType): Promise<void> {
+  /**
+   * @param preferred 调用方偏好引擎。
+   * @param preferredIsExplicit 该偏好是否为「用户/业务显式指定」（如 URL ?engine=、流式必须 iframe）。
+   *   ★ 关键：ShowcasePage 等调用方总会传一个 selectBestEngine() 的自动推断结果，
+   *     若不区分「显式指定」与「自动推断」，`preferred || backendEngine` 中 backendEngine 永远是死代码，
+   *     后台菜单绑定的引擎类型将永不生效（阶段 3 目标落空）。
+   *   缺省 false = 自动推断，此时后台配置优先级高于它。
+   */
+  async mount(
+    container: HTMLElement,
+    deviceTier: DeviceTier,
+    preferred?: EngineType,
+    preferredIsExplicit = false,
+  ): Promise<void> {
     if (this.currentAdapter) throw new Error('EngineManager 已 mount');
     this.container = container;
     this.deviceTier = deviceTier;
@@ -122,18 +147,50 @@ export class EngineManager {
     }
 
     const gpuTier = this.gpuInfo?.tier;
-    const target = preferred || EngineManager.autoSelect(deviceTier, gpuTier);
 
-    // 解析 iframe/playcanvas 使用的 viewer 路径（统一版本解析层，后台版本优先）
+    // 解析 viewer 路径 + 引擎类型（统一版本解析层，后台版本优先）
+    // ★ 零侵入：autoSelect 签名与 FALLBACK_CHAIN 均未改动，仅在其之前插入一层后台覆盖
+    let backendEngine: EngineType | null = null;
     try {
+      // ★ format 不传给 resolveViewer：iframe 场景下 resolveViewer 按 engineType 解析，
+      //   StaticViewer 内部已能正确识别 iframe/pc/sketchfab，传 format 是死参数（易误导）。
       const resolution: ViewerResolution = await resolveViewer({
-        format: 'stream',
         deviceTier,
         menuEngine: this.menuEngine,
       });
-      this.resolvedViewerPath = resolution.viewerPath || FALLBACK_VIEWER_HTML;
+      this.resolvedViewerPath = resolution.viewerPath || '';
+      // 仅当来自后台配置（菜单/全局 stable）且是本地已实现的引擎时才覆盖自动选择；
+      // fromBackend=false 表示内置兜底，此时保持原有 autoSelect 行为不变
+      if (resolution.fromBackend && KNOWN_ENGINES.includes(resolution.engineType as EngineType)) {
+        backendEngine = resolution.engineType as EngineType;
+      }
     } catch {
-      this.resolvedViewerPath = FALLBACK_VIEWER_HTML;
+      this.resolvedViewerPath = '';
+    }
+
+    // ★ 主线闭环（v3.1 → v3.2）：后台优先层叠加「设备可行性校验」
+    //   后台选的引擎若超出本机 GPU 能力（如后台选 aholo 但设备是 LOW 集显），
+    //   用 GPU 推荐在「后台引擎 + 其回退链」中挑设备可行的最佳——后台优先、设备兜底。
+    //   零侵入：不改动 autoSelect / FALLBACK_CHAIN 签名，仅在其外叠加设备适配层。
+    let effectiveEngine: EngineType | null = backendEngine;
+    if (backendEngine && this.gpuInfo) {
+      const candidates = [backendEngine, ...(EngineManager.FALLBACK_CHAIN[backendEngine] || [])];
+      const gpuPicked = WebGPUDetector.recommendEngine(this.gpuInfo, candidates);
+      if (gpuPicked !== backendEngine) {
+        console.log(`[EngineManager] 后台引擎 ${backendEngine} 超本机 GPU 能力，按设备可行性回退: ${gpuPicked}`);
+      }
+      effectiveEngine = gpuPicked;
+    }
+
+    // 优先级（§3.9.4 优先级链）：
+    //   显式 preferred（URL ?engine= / 流式强制 iframe） > 后台配置(设备可行) > 自动推断 preferred > autoSelect
+    const target = (preferredIsExplicit && preferred)
+      || effectiveEngine
+      || preferred
+      || EngineManager.autoSelect(deviceTier, gpuTier);
+
+    if (backendEngine && target === effectiveEngine && preferred && preferred !== effectiveEngine) {
+      console.log(`[EngineManager] 后台配置引擎生效: ${preferred} → ${effectiveEngine}`);
     }
 
     await this.switchTo(target, 0);
@@ -230,11 +287,11 @@ export class EngineManager {
 
       case 'iframe':
         // Iframe 需要传入 viewer 路径（来自 resolveViewer 解析，后台版本优先）
-        return new IframeEngineAdapter(this.resolvedViewerPath);
+        return new IframeEngineAdapter(this.viewerPath);
 
       case 'playcanvas':
         // PlayCanvas 也走 iframe 路径（使用 resolveViewer 解析的版本）
-        return new IframeEngineAdapter(this.resolvedViewerPath);
+        return new IframeEngineAdapter(this.viewerPath);
 
       default:
         console.warn(`[EngineManager] 未知引擎类型 ${type}，使用 Spark`);

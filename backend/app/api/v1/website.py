@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from typing import Optional, List
 import math
 import uuid
+from datetime import datetime
 
 from app.database import get_db
 from app.models.user import User
@@ -61,19 +62,34 @@ nav_router = APIRouter(prefix="/nav-menus", tags=["导航菜单"])
 async def list_nav_menus(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin"),
     include_hidden: bool = Query(False, description="是否包含隐藏菜单"),
 ):
     """获取导航菜单（树形结构）前台无需认证，后台管理需要认证"""
     try:
         root_stmt = select(NavMenu).where(NavMenu.parent_id.is_(None))
+        if scope:
+            root_stmt = root_stmt.where(NavMenu.scope == scope)
         if not include_hidden:
             root_stmt = root_stmt.where(NavMenu.is_visible == True)
         root_stmt = root_stmt.order_by(NavMenu.sort_order)
         root_result = await db.execute(root_stmt)
         root_menus = root_result.scalars().all()
 
+        def _orm_to_dict(menu: NavMenu) -> dict:
+            """将 NavMenu ORM 对象转为普通 dict（仅列字段，不含关系）。
+            避免 Pydantic from_attributes 触发 ORM children 关系懒加载异常。"""
+            d = {}
+            for c in NavMenu.__table__.columns:
+                val = getattr(menu, c.key)
+                # datetime → ISO 字符串（JSON 可序列化）
+                if isinstance(val, datetime):
+                    val = val.isoformat()
+                d[c.key] = val
+            return d
+
         async def build_tree(menu: NavMenu) -> dict:
-            data = NavMenuResponse.model_validate(menu).model_dump()
+            data = _orm_to_dict(menu)
             child_result = await db.execute(
                 select(NavMenu).where(NavMenu.parent_id == menu.id).order_by(NavMenu.sort_order)
             )
@@ -99,11 +115,14 @@ async def list_nav_menus(
 @nav_router.get("/flat", response_model=NavMenuListResponse)
 async def list_nav_menus_flat(
     db: AsyncSession = Depends(get_db),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin"),
     include_hidden: bool = Query(False),
 ):
     """获取导航菜单（平铺列表，供 admin 表格使用）"""
     try:
         stmt = select(NavMenu).order_by(NavMenu.parent_id.asc(), NavMenu.sort_order.asc())
+        if scope:
+            stmt = stmt.where(NavMenu.scope == scope)
         if not include_hidden:
             stmt = stmt.where(NavMenu.is_visible == True)
         result = await db.execute(stmt)
@@ -152,6 +171,18 @@ async def create_nav_menu(
             page_title=menu_data.page_title,
             template_id=menu_data.template_id,
             page_component=menu_data.page_component,
+            # 后台动态管控扩展字段
+            scope=menu_data.scope,
+            menu_type=menu_data.menu_type,
+            component_key=menu_data.component_key,
+            perms=menu_data.perms,
+            redirect=menu_data.redirect,
+            terminal=menu_data.terminal,
+            is_hidden=menu_data.is_hidden,
+            always_show=menu_data.always_show,
+            keep_alive=menu_data.keep_alive,
+            show_badge=menu_data.show_badge,
+            route_params=menu_data.route_params or {},
             sort_order=menu_data.sort_order,
             is_visible=menu_data.is_visible,
             auth_required=menu_data.auth_required,

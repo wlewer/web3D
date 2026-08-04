@@ -158,6 +158,22 @@ class Settings(BaseSettings):
     TONGYI3D_ENDPOINT: str = "dashscope.aliyuncs.com"  # DashScope API 端点
     TONGYI3D_ENABLED: bool = False       # 是否启用通义3D
 
+    # ==================== AI LLM 大模型配置（AI 参数顾问）====================
+    # 统一开关：启用后 AI 智能层可调用大模型做参数调优（默认规则策略仍作兜底）
+    AI_LLM_ENABLED: bool = True
+    # 默认供应商：aliyun / deepseek
+    AI_LLM_PROVIDER: str = "aliyun"
+
+    # 阿里百炼（专属业务空间，OpenAI 兼容协议）
+    AI_ALIYUN_API_KEY: str = ""
+    AI_ALIYUN_BASE_URL: str = "https://ws-s87tynyoreq1ewv6.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    AI_ALIYUN_MODEL: str = "qwen-plus"
+
+    # DeepSeek（OpenAI 兼容协议）
+    AI_DEEPSEEK_API_KEY: str = ""
+    AI_DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    AI_DEEPSEEK_MODEL: str = "deepseek-chat"
+
     # ==================== TRELLIS.2 配置 ====================
     TRELLIS2_HF_TOKEN: str = ""          # HuggingFace API Token
     TRELLIS2_HF_MODEL: str = "microsoft/TRELLIS.2"  # HuggingFace 模型名

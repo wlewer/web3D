@@ -81,6 +81,9 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
 
   useImperativeHandle(ref, () => ({
     getModel: () => viewerRef.current?.getModel() || null,
+    getCamera: () => viewerRef.current?.getCamera?.() || null,
+    getModelScale: () => viewerRef.current?.getModelScale?.() ?? 1,
+    pickPoint: (x: number, y: number) => viewerRef.current?.pickPoint?.(x, y) || null,
     getStats: () => viewerRef.current?.getStats() || { pointCount: 0, loaded: false, loading: true, progress: 0, fps: 0 },
     reload: () => viewerRef.current?.reload(),
     toggleAutoRotate: () => viewerRef.current?.toggleAutoRotate(),

@@ -44,6 +44,24 @@
                 heatmap: url.searchParams.has('heatmap'),
                 fullload: url.searchParams.has('fullload'),
                 debug: url.searchParams.has('debug'),
+                lang: url.searchParams.get('lang'),
+                // ★ Option A：读取 ?camera= 参数，在 viewer 初始化时恢复保存的镜头（第一帧渲染前）
+                camera: (() => {
+                    const v = url.searchParams.get('camera');
+                    if (!v) { console.log('[engine] ❌ URL 无 camera 参数'); return null; }
+                    try {
+                        const parsed = JSON.parse(v);
+                        console.log('[engine] ✅ 解析 camera URL 成功:', parsed);
+                        return parsed;
+                    } catch (e) {
+                        console.error('[engine] ❌ camera JSON 解析失败:', e, v.slice(0, 80));
+                        return null;
+                    }
+                })(),
+                // ★ locklod：仅非流式模型强制锁最高 LOD（直接渲染终态）。
+                //   流式模型绝对不能锁——其 octree 最高 LOD 需等全部数据下完才可用，
+                //   锁住会导致加载期间只渲染极少的最高级 splats（即\"萎缩一团\"）。
+                locklod: url.searchParams.has('locklod'),
             };
 
             window.sse = {
@@ -55,39 +73,8 @@
     <body>
         <canvas id="application-canvas"></canvas>
 
-        <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
-        <script>
-        (function() {
-            const canvas = document.getElementById('application-canvas');
-            if (!canvas) return;
-
-            // 问题：PlayCanvas 引擎在 pointerleave 时自动释放指针并停止拖拽
-            // 在 iframe 场景中，鼠标离开 canvas 边界就会触发 pointerleave
-            // 导致拖拽中断、镜头跳回
-            //
-            // 修复：拦截 pointerleave，阻止引擎将其当作 pointerup
-
-            // 1. 在捕获阶段拦截 pointerleave，不让它到达引擎的监听器
-            canvas.addEventListener('pointerleave', function(e) {
-                // 仅当指针仍按下时拦截（拖拽中鼠标离开 canvas）
-                if (e.buttons > 0) {
-                    e.stopImmediatePropagation();
-                }
-            }, true);  // ← capture=true，在引擎监听器之前触发
-
-            // 2. 窗口失焦时主动释放指针捕获（安全兆底）
-            window.addEventListener('blur', function() {
-                try {
-                    // 释放所有指针捕获
-                    if (document.pointerLockElement) document.exitPointerLock();
-                } catch(_) {}
-            });
-        })();
-        </script>
-
         <div id="ui">
-            <!-- ★ poster 默认强制隐藏（CSS+inline style 双保险），避免任何路径下模糊遮盖模型 -->
-            <div id="poster" style="display: none !important; visibility: hidden !important;"></div>
+            <div id="poster"></div>
 
             <!-- SuperSplat Branding -->
             <a id="viewerBranding" class="hidden" target="_blank" rel="noopener noreferrer">
@@ -233,6 +220,10 @@
                 <div id="gamingControlsRow" class="settingsRow">
                     <div id="gamingControlsOption" data-i18n="settings.gaming-controls">Gaming Controls</div>
                     <div id="gamingControlsCheck" class="toggleSwitch"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
+                </div>
+                <div id="annotationsRow" class="settingsRow">
+                    <div id="annotationsOption" data-i18n="settings.show-annotations">Show Annotations</div>
+                    <div id="annotationsCheck" class="toggleSwitch active"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
                 </div>
                 <div class="divider"></div>
                 <div class="settingsRow">
@@ -595,60 +586,23 @@
 
         <!-- Application Script -->
         <script type="module">
-            import { main } from './index.js?v=5';
+            import { main } from './index.js';
 
             const { config, settings } = window.sse;
             const { poster } = config;
 
-            // ★ 从 URL 读取模型变换参数（用于修正倒立/位移/缩放）
-            const url = new URL(location.href);
-            const modelTransformRaw = url.searchParams.get('modelTransform');
-            let modelTransform = null;
-            if (modelTransformRaw) {
-                try { modelTransform = JSON.parse(modelTransformRaw); }
-                catch (e) { console.warn('[viewer26] modelTransform JSON parse failed:', e); }
+            // ★ 禁用 poster 遮罩：poster 会隐藏 canvas + blur(40px)，直接造成"黑屏"，
+            //   且盖住 SOG webp 分块的渐进式加载（与官方 superspl.at 效果相反）。
+            //   现在永远显示 canvas，露出 means→scales→sh0→shN 的真实渐进加载。
+            //   config.poster 仍保留，便于将来扩展，但不在此处隐藏 canvas。
+            if (poster) {
+                console.log('[engine] poster 参数已忽略（禁用遮罩以露真渐进，避免黑屏）');
             }
-            // 把 modelTransform 注入 config，让 main() 内部读取
-            if (modelTransform) {
-                config.modelTransform = modelTransform;
-                console.log('[viewer26] modelTransform from URL:', modelTransform);
-            }
-
-            // ★ [已移除] 加载开始不再设 poster display:block + blur 40px / canvas opacity:0
-            //   之前这套逻辑依赖 initPoster 监听 loaded:changed 来清除，但该事件从未 fire，
-            //   导致 poster 永远以 40px blur 盖在画面上。3DGS 流式加载本身有内容，无需 poster 占位。
-            //   canvas 默认 opacity:1 / blur:0 / poster 默认 display:none，加载即清晰可见。
-            const root = document.documentElement;
-            // 仅作为保险：万一未来需要，保留 root 引用但不设置任何初始 blur/opacity
 
             document.addEventListener('DOMContentLoaded', async () => {
                 const canvas = document.getElementById('application-canvas');
                 const settingsJson = await settings;
                 const viewer = await main(canvas, settingsJson, config);
-
-                // ★ 从 URL ?camera=JSON 读取数据库保存的镜头并应用（不改变实体旋转）
-                const cameraRaw = new URL(location.href).searchParams.get('camera');
-                if (cameraRaw) {
-                    const restoreCam = () => {
-                        try {
-                            const cp = JSON.parse(cameraRaw);
-                            const cm = viewer?.cameraManager;
-                            if (!cm?.camera) return false;
-                            // ★ 关键：先切换 cameraMode（如 fly/orbit），否则 angles 解释方式不同
-                            if (cp.cm && viewer.global?.state) {
-                                viewer.global.state.cameraMode = cp.cm;
-                            }
-                            if (cp.a) cm.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
-                            if (cp.d !== undefined) cm.camera.distance = cp.d;
-                            if (cp.f !== undefined) cm.camera.fov = cp.f;
-                            if (typeof cm.snap === 'function') cm.snap();
-                            return true;
-                        } catch (e) { return false; }
-                    };
-                    restoreCam();
-                    // ★ 重试：cameraManager 可能延迟就绪，多试几次确保 saved 镜头生效
-                    [500, 1500, 3000, 6000, 10000].forEach(d => setTimeout(restoreCam, d));
-                }
             });
         </script>
     </body>
