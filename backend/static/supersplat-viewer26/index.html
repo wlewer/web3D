@@ -591,12 +591,15 @@
             const { config, settings } = window.sse;
             const { poster } = config;
 
-            // ★ 禁用 poster 遮罩：poster 会隐藏 canvas + blur(40px)，直接造成"黑屏"，
-            //   且盖住 SOG webp 分块的渐进式加载（与官方 superspl.at 效果相反）。
-            //   现在永远显示 canvas，露出 means→scales→sh0→shN 的真实渐进加载。
-            //   config.poster 仍保留，便于将来扩展，但不在此处隐藏 canvas。
+            // Show the poster image
             if (poster) {
-                console.log('[engine] poster 参数已忽略（禁用遮罩以露真渐进，避免黑屏）');
+                const element = document.getElementById('poster');
+                element.style.setProperty('--poster-url', `url(${poster.src})`);
+                element.style.display = 'block';
+                element.style.filter = 'blur(40px)';
+
+                // hide the canvas
+                document.documentElement.style.setProperty('--canvas-opacity', '0');
             }
 
             document.addEventListener('DOMContentLoaded', async () => {

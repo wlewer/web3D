@@ -20,6 +20,7 @@
  * @version 1.0.0
  */
 import React, { useMemo } from 'react';
+import { getT } from '../../i18n';
 
 export interface AnnotationLayerProps {
   /** 模型 ID（用于 settings URL 和 poster URL） */
@@ -67,8 +68,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const params = new URLSearchParams();
     params.set('content', modelUrl);
     params.set('webgl', '1');
-    // 编辑模式不隐藏 UI（保留 NavCursor 等）；查看模式隐藏 UI 干净
-    if (!editing) params.set('noui', '1');
+    // 始终隐藏 viewer26 自带 UI（NavCursor 工具栏），避免覆盖编辑器自己的顶部栏/工具栏。
+    // 相机交互（旋转/缩放）由引擎内部 inputController 处理，noui 仅隐藏 UI 层不影响交互。
+    // 编辑模式通过 window.postMessage 的 pick/focus 命令与引擎通信。
+    params.set('noui', '1');
 
     // settings URL：优先 custom，否则用后端 API
     let settingsUrl = customSettingsUrl;
@@ -96,7 +99,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         background: backgroundColor, color: '#94a3b8',
       }}>
-        正在加载模型…
+        {getT().viewer.loadingModel}
       </div>
     );
   }

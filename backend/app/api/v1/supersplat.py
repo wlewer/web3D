@@ -491,15 +491,21 @@ async def import_to_model_list(
             "model": {"id": task.imported_model_id} if task.imported_model_id else {},
         }
 
-    # 确定模型文件路径
+    # ★ 优先使用流式格式 (2026-08-05)：如果 output_dir 下存在 meta.json + *.webp 流式目录，
+    #   直接以 streaming 格式入库（model_url = meta.json URL），大幅节省首加载带宽。
+    #   PLY 仅在流式文件不存在时作为 fallback。
     ply_path = task.ply_path
     if not ply_path or not _Path(ply_path).exists():
-        # 尝试查找output.ply
         model_dir = _Path(str(task.output_dir)) if task.output_dir else None
         if model_dir and (model_dir / "output.ply").exists():
             ply_path = str(model_dir / "output.ply")
         else:
             raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
+
+    model_dir = _Path(str(task.output_dir)) if task.output_dir else _Path(ply_path).parent
+    has_streaming = model_dir and (model_dir / "meta.json").exists()
+    if not has_streaming and not ply_path:
+        raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
 
     # 检查是否已存在同名模型
     existing = await db.execute(
@@ -507,36 +513,73 @@ async def import_to_model_list(
     )
     existing_model = existing.scalar_one_or_none()
     if existing_model:
-        # 已存在但未被标记 → 更新标记后返回
+        # ★ 已存在但未被标记 → 自动升级为流式（如果当前目录有 meta.json）+ 更新标记后返回
+        #   解决"历史导入为 PLY，但目录其实有 meta.json"的问题（如飞机引擎 522MB → 7MB 流式）
+        upgraded_to_streaming = False
+        if has_streaming and (existing_model.format != "streaming" or not existing_model.stream_url):
+            meta_abs = (model_dir / "meta.json").resolve()
+            new_model_url = _to_static_url(meta_abs)
+            existing_model.format = "streaming"
+            existing_model.model_url = new_model_url
+            existing_model.stream_url = new_model_url
+            total_size = sum(p.stat().st_size for p in model_dir.rglob("*") if p.is_file())
+            existing_model.file_size = total_size
+            existing_model.description = (existing_model.description or "") + " [已自动升级为流式]"
+            upgraded_to_streaming = True
         task.imported = True
         task.imported_model_id = existing_model.id
         await db.commit()
+        msg = f"该模型已存在于模型管理列表 (ID: {existing_model.id})"
+        if upgraded_to_streaming:
+            msg += "，已自动从 PLY 升级为流式"
         return {
-            "message": f"该模型已存在于模型管理列表 (ID: {existing_model.id})",
+            "message": msg,
             "already_imported": True,
-            "model": {"id": existing_model.id, "name": existing_model.name},
+            "upgraded_to_streaming": upgraded_to_streaming,
+            "model": {
+                "id": existing_model.id,
+                "name": existing_model.name,
+                "format": existing_model.format,
+                "stream_url": existing_model.stream_url,
+            },
         }
 
-    file_size = _Path(ply_path).stat().st_size
-    # 将本地绝对路径转为前端可访问的 /static-models/ URL
-    ply_abs = _Path(ply_path).resolve()
+    # ★ 决定入库格式：流式（优先）vs PLY（兜底）
     models_root = _Path(__file__).resolve().parent.parent.parent.parent / "models"
-    try:
-        relative_path = ply_abs.relative_to(models_root)
-        model_url = f"/static-models/{relative_path.as_posix()}"
-    except ValueError:
-        # 如果路径不在 models 目录下，保留原路径
-        model_url = ply_path
+
+    def _to_static_url(abs_path: _Path) -> str:
+        try:
+            rel = abs_path.resolve().relative_to(models_root)
+            return f"/static-models/{rel.as_posix()}"
+        except ValueError:
+            return str(abs_path)
+
+    if has_streaming:
+        meta_abs = (model_dir / "meta.json").resolve()
+        model_url = _to_static_url(meta_abs)
+        # ★ 流式格式：file_size 统计目录总大小（meta.json + 所有 .webp 分片）
+        total_size = sum(p.stat().st_size for p in model_dir.rglob("*") if p.is_file())
+        fmt = "streaming"
+        stream_url_value = model_url
+        description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
+    else:
+        ply_abs = _Path(ply_path).resolve()
+        model_url = _to_static_url(ply_abs)
+        total_size = ply_abs.stat().st_size
+        fmt = "ply"
+        stream_url_value = None
+        description = f"从 SuperSplat 导入(仅PLY): {task.model_id}"
 
     new_model = Model3D(
         id=str(_uuid.uuid4()),
         name=task.title or task.model_id,
-        description=f"从 SuperSplat 导入: {task.model_id}",
+        description=description,
         category="other",
         status="pending",
         model_url=model_url,
-        format="ply",
-        file_size=file_size,
+        format=fmt,
+        stream_url=stream_url_value,  # ★ 流式 URL 字段（流式格式时指向 meta.json）
+        file_size=total_size,
         polygon_count=task.gaussian_count,
         created_by=current_user.id,
     )
@@ -549,14 +592,18 @@ async def import_to_model_list(
     task.imported_model_id = new_model.id
     await db.commit()
 
+    # ★ 提示用户本次用了流式 vs PLY
+    used_format_msg = "流式" if has_streaming else "PLY"
     return {
-        "message": f"模型 {new_model.name} 已导入到模型管理，等待审核",
+        "message": f"模型 {new_model.name} 已以【{used_format_msg}】格式导入模型管理，等待审核",
         "already_imported": False,
         "model": {
             "id": new_model.id,
             "name": new_model.name,
             "status": new_model.status,
             "format": new_model.format,
+            "stream_url": new_model.stream_url,
+            "file_size": total_size,
             "file_size": file_size,
         },
     }

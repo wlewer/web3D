@@ -17,6 +17,7 @@ from app.config import settings
 from app.database import engine, Base
 from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
 from app.api.v1 import render_engines as render_engines_router
+from app.api.v1 import official_repos as official_repos_router
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
@@ -124,6 +125,9 @@ def create_application() -> FastAPI:
 
     # 渲染引擎插件化与版本控制（无认证，前端统一解析层消费）
     application.include_router(render_engines_router.router, prefix="/api/v1", tags=["渲染引擎"])
+
+    # PlayCanvas 官方套件同步清单（引擎中心「官方套件」备份说明）
+    application.include_router(official_repos_router.router, prefix="/api/v1", tags=["官方套件"])
     
     # 健康检查端点
     @application.get("/health")

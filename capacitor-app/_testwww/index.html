@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>3D 模型库</title>
+  <script src="./engine-core.js"></script>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg2: #0c1322;
+      --card: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #e8edf6;
+      --muted: #8a96ad;
+      --cyan: #22d3ee;
+      --mag: #ec4899;
+      --safe-t: env(safe-area-inset-top, 0px);
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --safe-l: env(safe-area-inset-left, 0px);
+      --safe-r: env(safe-area-inset-right, 0px);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      min-height: 100%; }
+    body { padding: calc(12px + var(--safe-t)) calc(14px + var(--safe-l)) calc(20px + var(--safe-b)) calc(14px + var(--safe-r)); }
+
+    /* 头部 */
+    header { position: sticky; top: 0; z-index: 5; padding: 10px 4px 12px;
+      background: linear-gradient(180deg, var(--bg) 70%, rgba(7,11,20,0.0)); }
+    .title { font-size: 22px; font-weight: 800; letter-spacing: .5px;
+      background: linear-gradient(90deg, var(--cyan), var(--mag)); -webkit-background-clip: text;
+      background-clip: text; color: transparent; }
+    .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    /* 设备 / 引擎徽章（复用 WebGPUDetector） */
+    .device-badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px;
+      padding: 7px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--border);
+      font-size: 12px; flex-wrap: wrap; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+    .dot.gpu { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+    .dot.nowebgl { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+    .badge-chip { padding: 2px 8px; border-radius: 6px; background: rgba(34,211,238,.12);
+      color: var(--cyan); font-weight: 600; font-size: 11px; }
+
+    /* 工具栏 */
+    .toolbar { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+    .search { flex: 1 1 160px; min-width: 0; padding: 10px 12px; border-radius: 12px;
+      background: var(--bg2); border: 1px solid var(--border); color: var(--text); font-size: 14px; outline: none; }
+    .search:focus { border-color: var(--cyan); }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip { padding: 7px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--border);
+      color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+    .chip.active { color: #06121a; background: linear-gradient(90deg, var(--cyan), #67e8f9); border-color: transparent; font-weight: 700; }
+
+    /* 网格 */
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 14px; margin-top: 6px; }
+    @media (max-width: 480px) { .grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 11px; } }
+
+    .card { position: relative; background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; overflow: hidden; cursor: pointer; transition: transform .18s, border-color .18s, box-shadow .18s; }
+    .card:active { transform: scale(.97); }
+    .card:hover { transform: translateY(-4px); border-color: rgba(34,211,238,.5);
+      box-shadow: 0 10px 30px rgba(34,211,238,.12); }
+    /* 海报：标题/格式/引擎全部内置其中（不再有独立 div） */
+    .poster { position: relative; width: 100%; aspect-ratio: 4 / 5; overflow: hidden; background: #0a1120; }
+    /* 生成式海报：由模型自身的 color_hex + icon + 名称派生，永远与模型一致，绝不匹配错 */
+    .poster-fallback { position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 8px;
+      background: linear-gradient(150deg, var(--c1, #22d3ee), var(--c2, #0ea5b7)); }
+    .pf-emoji { font-size: 46px; line-height: 1; filter: drop-shadow(0 3px 8px rgba(0,0,0,.35)); }
+    .pf-init { font-size: 32px; font-weight: 800; color: rgba(255,255,255,.94); letter-spacing: 1px; }
+    /* 真实预览图：加载成功后淡入覆盖在生成式海报之上，加载失败则 onerror 移除、露出生成式海报 */
+    .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      opacity: 0; transition: opacity .45s ease; z-index: 2; }
+    .poster-img.show { opacity: 1; }
+    /* 底部渐变遮罩，保证标题可读 */
+    .poster-scrim { position: absolute; inset: 0; z-index: 3; pointer-events: none;
+      background: linear-gradient(to top, rgba(5,8,15,.94) 0%, rgba(5,8,15,.62) 26%, rgba(5,8,15,0) 52%); }
+    .cat { position: absolute; top: 8px; left: 8px; z-index: 5; font-size: 10px; padding: 3px 8px;
+      border-radius: 8px; background: rgba(7,11,20,.66); color: #cbd5e1; backdrop-filter: blur(4px); }
+    .poster-caption { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4;
+      padding: 10px 11px 11px; }
+    .card-name { font-size: 14px; font-weight: 800; color: #fff; line-height: 1.2;
+      text-shadow: 0 1px 4px rgba(0,0,0,.55); }
+    .card-en { font-size: 11px; color: rgba(255,255,255,.72); margin-top: 1px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-meta { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; align-items: center; }
+    .fmt { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px; color: #fff; }
+    .eng { font-size: 10px; padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.12); color: #e2e8f0; }
+    .uns { font-size: 10px; padding: 2px 7px; border-radius: 6px; background: rgba(252,165,165,.18);
+      color: #fca5a5; font-weight: 700; }
+    .empty { text-align: center; color: var(--muted); padding: 40px 0; font-size: 14px; }
+
+    /* 查看舞台（内嵌 iframe，复用 IframeEngineAdapter 协议） */
+    .stage { position: fixed; inset: 0; z-index: 50; background: #05080f; display: none;
+      padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); }
+    .stage.show { display: block; }
+    .stage iframe { width: 100%; height: 100%; border: 0; display: block; }
+    .stage-back { position: absolute; top: calc(12px + var(--safe-t)); left: calc(12px + var(--safe-l));
+      z-index: 60; padding: 10px 14px; border-radius: 999px; background: rgba(10,16,28,.8); color: #fff;
+      border: 1px solid var(--border); font-size: 14px; font-weight: 700; backdrop-filter: blur(6px); cursor: pointer; }
+
+    /* 流式加载遮罩 */
+    .loader { position: absolute; inset: 0; z-index: 55; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 16px; background: rgba(5,8,15,.92); }
+    .loader.hidden { display: none; }
+    .spinner { width: 46px; height: 46px; border-radius: 50%; border: 3px solid rgba(255,255,255,.12);
+      border-top-color: var(--cyan); animation: spin 1s linear infinite; }
+    .spinner.done { animation: none; border-top-color: #22c55e; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .load-text { font-size: 14px; color: #cbd5e1; }
+    .progress { width: 70%; max-width: 320px; height: 8px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; }
+    .progress > i { display: block; height: 100%; width: 0%; border-radius: 99px;
+      background: linear-gradient(90deg, var(--cyan), var(--mag)); transition: width .15s; }
+    .load-pct { font-size: 12px; color: var(--muted); }
+    .retry { margin-top: 8px; padding: 9px 18px; border-radius: 10px; border: 1px solid var(--cyan);
+      background: transparent; color: var(--cyan); font-size: 13px; cursor: pointer; display: none; }
+    .retry.show { display: inline-block; }
+
+    /* 海报层（对齐 Gallery：先显示缩略图/占位，3D 首帧后再淡出，杜绝黑屏/白屏） */
+    .stage iframe { position: absolute; inset: 0; z-index: 1; }
+    .stage-poster { position: absolute; inset: 0; z-index: 10; background: #0a1120;
+      display: flex; align-items: center; justify-content: center; transition: opacity .5s ease; }
+    .stage-poster.hidden { opacity: 0; pointer-events: none; }
+    .stage-poster > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .stage-poster-fallback { position: relative; z-index: 1; font-size: 26px; font-weight: 800;
+      color: #fff; letter-spacing: 2px; padding: 18px 26px; border-radius: 14px; }
+    .stage-poster-loading { position: relative; z-index: 2; display: flex; flex-direction: column;
+      align-items: center; gap: 14px; padding: 18px; text-align: center; }
+    .stage-poster.hidden .stage-poster-loading { display: none; }
+    .stage-poster-ready { position: absolute; top: calc(12px + var(--safe-t)); right: calc(70px + var(--safe-r));
+      z-index: 12; width: 30px; height: 30px; border-radius: 50%; background: rgba(34,197,94,.92);
+      color: #fff; font-size: 16px; font-weight: 800; display: none; align-items: center; justify-content: center; }
+    .stage-poster-ready.show { display: flex; }
+    .stage-poster-error { position: absolute; inset: 0; z-index: 13; display: none; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px; background: rgba(5,8,15,.92); color: #fca5a5; }
+    .stage-poster-error.show { display: flex; }
+    .stage-poster-error span { font-size: 14px; }
+    /* 舞台角标（引擎 + 格式），始终可见 */
+    .stage-badges { position: absolute; top: calc(12px + var(--safe-t)); right: calc(12px + var(--safe-r));
+      z-index: 20; display: flex; gap: 6px; }
+    .stage-badges .b { padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.12); }
+    .stage-badges .fmt { color: #fff; }
+    .stage-badges .eng { background: rgba(255,255,255,.1); color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">3D 模型库</div>
+    <div class="subtitle">手机端 · 真实模型库 · 复用项目渲染引擎</div>
+    <div class="subtitle" id="srcText" style="margin-top:6px;font-size:11px;color:#5b8def">连接中…</div>
+    <div class="device-badge" id="deviceBadge">
+      <span class="dot" id="gpuDot"></span>
+      <span id="gpuText">正在检测 GPU 能力…</span>
+      <span class="badge-chip" id="engChip" style="display:none"></span>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <input class="search" id="search" type="search" placeholder="搜索模型名称 / 格式…" />
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <!-- 内嵌查看舞台（对齐 Gallery：海报先行 → 首帧揭开，杜绝黑屏） -->
+  <div class="stage" id="stage">
+    <button class="stage-back" id="stageBack">‹ 模型库</button>
+
+    <div class="stage-poster" id="stagePoster">
+      <img id="stagePosterImg" alt="" />
+      <div class="stage-poster-fallback" id="stagePosterFallback">3D</div>
+      <div class="stage-poster-loading">
+        <div class="spinner" id="spinner"></div>
+        <div class="load-text" id="loadText">连接渲染器…</div>
+        <div class="progress"><i id="progressBar"></i></div>
+        <div class="load-pct" id="loadPct"></div>
+      </div>
+      <div class="stage-poster-ready" id="stageReadyTick">✓</div>
+      <div class="stage-poster-error" id="stageError">
+        <span>⚠️ 加载失败</span>
+        <button class="retry" id="retryBtnErr">重试</button>
+      </div>
+    </div>
+
+    <iframe id="stageFrame" referrerpolicy="no-referrer" allow="fullscreen; xr-spatial-tracking"></iframe>
+    <div class="stage-badges" id="stageBadges"></div>
+  </div>
+
+  <script>
+  (function () {
+    const EC = window.EngineCore;
+    const FRIENDLY_ENGINE = {
+      playcanvas: 'SuperSplat', spark: 'Spark (LoD)', threepipe: 'Three.js',
+      mkkellogg: 'MKelloGG', iframe: 'Viewer',
+    };
+
+    // 离线兜底模型（真实模型子集，后端不可达时使用）
+    const FALLBACK_MODELS = [
+      { id: 'burger',     name: '汉堡',         en: 'Burger',         category: '食物',   path: './models/burger.ply',     thumb: './thumbs/burger.webp',     desc: '3DGS 高斯溅射', icon: '🍔', color: '#f59e0b' },
+      { id: 'butterfly',  name: 'AI 蝴蝶',      en: 'Butterfly',      category: '动物',   path: './models/butterfly.ply',  thumb: './thumbs/butterfly.webp',  desc: '3DGS 高斯溅射', icon: '🦋', color: '#a855f7' },
+      { id: 'robot-head', name: '机器人头',     en: 'Robot Head',     category: '玩偶',   path: './models/robot-head.ply', thumb: './thumbs/robot-head.webp', desc: '3DGS 高斯溅射', icon: '🤖', color: '#06b6d4' },
+      { id: 'dessert',    name: '甜点',         en: 'Dessert',        category: '食物',   path: './models/dessert.ply',    thumb: '',                        desc: '3DGS 高斯溅射', icon: '🍰', color: '#ec4899' },
+      { id: 'penguin',    name: '企鹅',         en: 'Penguin',        category: '玩偶',   path: './models/penguin.ply',    thumb: './thumbs/penguin.webp',    desc: '3DGS 高斯溅射', icon: '🐧', color: '#3b82f6' },
+      { id: 'demo-glb',   name: '彩色立方体',   en: 'Colored Cube',   category: '示例',   path: './models/demo.glb',       thumb: '',                        desc: 'GLB · 顶点色网格', icon: '📦', color: '#22d3ee' },
+      { id: 'cube-obj',   name: '立方体 OBJ',   en: 'Cube OBJ',       category: '示例',   path: './models/cube.obj',       thumb: '',                        desc: 'OBJ · 网格', icon: '🔷', color: '#14b8a6' },
+      { id: 'cube-stl',   name: '立方体 STL',   en: 'Cube STL',       category: '示例',   path: './models/cube.stl',       thumb: '',                        desc: 'STL · 网格', icon: '⚙️', color: '#64748b' },
+    ];
+
+    // 运行时配置（可被 app-config.json 覆盖）
+    let API_BASE = 'http://10.0.2.2:8000';   // Android 模拟器访问宿主机的别名
+    let USE_BACKEND = true;
+    let MODELS = FALLBACK_MODELS.slice();
+    // 手机端 viewer26 暂不支持的格式 → 显示占位
+    const UNSUPPORTED = ['spz', 'splat', 'sog', 'streaming'];
+
+    const grid = document.getElementById('grid');
+    const search = document.getElementById('search');
+    const chips = document.getElementById('chips');
+    const stage = document.getElementById('stage');
+    const stageFrame = document.getElementById('stageFrame');
+    const stagePoster = document.getElementById('stagePoster');
+    const stagePosterImg = document.getElementById('stagePosterImg');
+    const stagePosterFallback = document.getElementById('stagePosterFallback');
+    const stageReadyTick = document.getElementById('stageReadyTick');
+    const stageError = document.getElementById('stageError');
+    const stageBadges = document.getElementById('stageBadges');
+    const spinner = document.getElementById('spinner');
+    const loadText = document.getElementById('loadText');
+    const progressBar = document.getElementById('progressBar');
+    const loadPct = document.getElementById('loadPct');
+    const retryBtnErr = document.getElementById('retryBtnErr');
+    const stageBack = document.getElementById('stageBack');
+
+    let deviceTier = 'medium';
+    let currentModel = null;
+
+    // ── 设备 / 引擎徽章（复用 WebGPUDetector） ──
+    async function initDevice() {
+      try {
+        const gpu = await EC.detectGPU();
+        deviceTier = gpu.tier;
+        const dot = document.getElementById('gpuDot');
+        if (!gpu.webgl2) { dot.className = 'dot nowebgl'; }
+        else if (gpu.webgpu) { dot.className = 'dot gpu'; }
+        else { dot.className = 'dot'; }
+        document.getElementById('gpuText').textContent =
+          `${gpu.details.split(' | ')[0]} · ${gpu.webgpu ? 'WebGPU✓' : 'WebGL2✓'}`;
+        const eng = document.getElementById('engChip');
+        eng.style.display = 'inline-block';
+        eng.textContent = '推荐引擎: ' + (FRIENDLY_ENGINE[gpu.recommendedEngine] || gpu.recommendedEngine);
+      } catch (e) {
+        document.getElementById('gpuText').textContent = 'GPU 检测不可用';
+      }
+      renderCards();
+    }
+
+    // ── 海报配色：优先用模型自身 color_hex，否则由 id/name 派生稳定色相 ──
+    function posterColors(m) {
+      let c1;
+      if (m.color && m.color.startsWith('#')) {
+        c1 = m.color;
+        return [c1, shadeHex(c1, -32)];
+      }
+      const seed = m.id || m.name || '3D';
+      let h = 0;
+      for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+      const hue = h % 360;
+      return [`hsl(${hue}, 62%, 52%)`, `hsl(${hue}, 62%, 36%)`];
+    }
+
+    function shadeHex(hex, pct) {
+      hex = hex.replace('#', '');
+      if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+      const r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+      const f = (v) => Math.max(0, Math.min(255, Math.round(v + 255 * (pct / 100))));
+      return `rgb(${f(r)},${f(g)},${f(b)})`;
+    }
+
+    // 由 model_url 派生真实预览地址。
+    // supersplat 模型路径为 /static-models/supersplat/<hash>/output.ply，key 应取 <hash>；
+    // 其他 3DGS 模型用文件名 stem。加载失败时 onerror 回落生成式海报，绝不会出现错配图。
+    function derivePreviewUrl(m, base) {
+      const fmt = (m.format || '').toLowerCase();
+      if (!['ply', 'splat', 'sog', 'streaming'].includes(fmt)) return '';
+      const mu = m.model_url || '';
+      if (!mu) return '';
+      const parts = mu.split('?')[0].replace(/\/$/, '').split('/');
+      const seg = parts.pop();                 // 文件名或末尾目录
+      const parent = parts.length ? parts[parts.length - 1] : '';
+      const keys = [];
+      // supersplat 场景：文件名固定为 output.ply，取父目录 hash 作为预览键
+      if (mu.includes('/supersplat/') && (seg === 'output.ply' || seg === 'output')) {
+        keys.push(parent);
+      }
+      const stem = seg.includes('.') ? seg.slice(0, seg.lastIndexOf('.')) : seg;
+      keys.push(stem, seg);
+      for (const key of keys) {
+        for (const ext of ['.webp', '.png']) {
+          return `${base}/static/previews/${key}${ext}`;
+        }
+      }
+      return '';
+    }
+
+    // ── 加载真实模型库（后端公开 API，失败回落离线兜底）──
+    function mapBackend(m) {
+      const fmt = (m.format || '').toLowerCase();
+      const unsupported = UNSUPPORTED.includes(fmt);
+      const base = API_BASE.replace(/\/$/, '');
+      const rawPath = m.model_url || '';
+      const path = /^https?:\/\//i.test(rawPath) ? rawPath : (rawPath ? base + rawPath : '');
+      // 候选真实预览：优先 model_url 派生（与模型一一对应），忽略后端那些通用 /app/covers 错误封面
+      let thumb = derivePreviewUrl(m, base);
+      if (!thumb && m.thumbnail_url && !m.thumbnail_url.includes('/app/covers')) {
+        const rt = m.thumbnail_url;
+        thumb = /^https?:\/\//i.test(rt) ? rt : base + rt;
+      }
+      return {
+        id: m.id, name: m.name, en: m.display_name || m.name, category: m.category || '其他',
+        format: fmt, path, thumb, desc: m.description || ('3D ' + fmt),
+        fileSize: m.file_size, unsupported,
+        hasStreaming: !!m.has_streaming, hasLod: !!m.has_lod,
+        color: m.color_hex || '', icon: m.icon || '',
+      };
+    }
+
+    async function loadAppConfig() {
+      try {
+        const r = await fetch('./app-config.json', { cache: 'no-store' });
+        if (r.ok) {
+          const c = await r.json();
+          if (c.apiBase) API_BASE = c.apiBase;
+          if (typeof c.useBackend === 'boolean') USE_BACKEND = c.useBackend;
+        }
+      } catch (e) { /* 用默认值 */ }
+    }
+
+    async function loadModels() {
+      await loadAppConfig();
+      if (USE_BACKEND) {
+        try {
+          // 分页拉取（page_size 上限 100）
+          let page = 1, all = [];
+          while (true) {
+            const r = await fetch(`${API_BASE}/api/v1/models/public?page_size=100&page=${page}`, { cache: 'no-store' });
+            if (!r.ok) break;
+            const j = await r.json();
+            const list = (j && Array.isArray(j.data)) ? j.data : [];
+            all = all.concat(list);
+            if (!list.length || page >= (j.total_pages || 1)) break;
+            page++;
+          }
+          if (all.length) {
+            MODELS = all.map(mapBackend);
+            buildChips();
+            setSrcText('● 已连接真实模型库（' + MODELS.length + ' 个）', true);
+            initDevice();
+            return;
+          }
+        } catch (e) { console.warn('[loadModels] 后端不可用，回落离线模型', e); }
+      }
+      // 离线兜底：优先 models.json，否则内置 FALLBACK_MODELS
+      try {
+        const r = await fetch('./models.json', { cache: 'no-store' });
+        if (r.ok) {
+          const j = await r.json();
+          if (Array.isArray(j) && j.length) { MODELS = j; buildChips(); setSrcText('○ 离线模式（' + j.length + ' 个打包模型）', false); initDevice(); return; }
+        }
+      } catch (e) {}
+      MODELS = FALLBACK_MODELS.slice();
+      buildChips();
+      setSrcText('○ 离线模式（' + FALLBACK_MODELS.length + ' 个内置模型）', false);
+      initDevice();
+    }
+
+    function buildChips() {
+      const cats = ['all', ...new Set(MODELS.map((m) => m.category))];
+      chips.innerHTML = '';
+      cats.forEach((c, i) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip' + (i === 0 ? ' active' : '');
+        chip.dataset.cat = c;
+        chip.textContent = c === 'all' ? '全部' : c;
+        chip.addEventListener('click', () => {
+          chips.querySelectorAll('.chip').forEach((x) => x.classList.remove('active'));
+          chip.classList.add('active');
+          renderCards();
+        });
+        chips.appendChild(chip);
+      });
+    }
+
+    function setSrcText(t, live) {
+      const e = document.getElementById('srcText');
+      if (!e) return;
+      e.textContent = t;
+      e.style.color = live ? '#22c55e' : '#f59e0b';
+    }
+
+    // ── 渲染卡片 ──
+    function renderCards() {
+      const q = (search.value || '').trim().toLowerCase();
+      const activeCat = chips.querySelector('.chip.active')?.dataset.cat || 'all';
+      const list = MODELS.filter((m) => {
+        const okCat = activeCat === 'all' || m.category === activeCat;
+        const okQ = !q || m.name.toLowerCase().includes(q) || m.en.toLowerCase().includes(q) ||
+          m.path.toLowerCase().includes(q);
+        return okCat && okQ;
+      });
+
+      grid.innerHTML = '';
+      if (!list.length) { grid.innerHTML = '<div class="empty">没有匹配的模型</div>'; return; }
+
+      list.forEach((m) => {
+        const fmt = EC.detectModelFormat(m.path);
+        const engId = EC.selectBestEngine(fmt, null, deviceTier);
+        const engName = FRIENDLY_ENGINE[engId] || engId;
+        const fmtColor = EC.getFormatColor(fmt);
+        const fmtLabel = EC.getFormatLabel(fmt);
+        const [c1, c2] = posterColors(m);
+        const posterInner = m.icon
+          ? `<span class="pf-emoji">${m.icon}</span>`
+          : `<span class="pf-init">${(m.name || '3D').trim().charAt(0).toUpperCase()}</span>`;
+        const imgHtml = m.thumb
+          ? `<img class="poster-img" src="${m.thumb}" alt="${m.name}" loading="lazy"
+                onload="this.classList.add('show')" onerror="this.remove()">`
+          : '';
+
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="poster" style="--c1:${c1};--c2:${c2}">
+            <div class="poster-fallback">${posterInner}</div>
+            ${imgHtml}
+            <div class="poster-scrim"></div>
+            <span class="cat">${m.category}</span>
+            <div class="poster-caption">
+              <div class="card-name">${m.name}</div>
+              <div class="card-en">${m.en}</div>
+              <div class="card-meta">
+                <span class="fmt" style="background:${fmtColor}">${fmtLabel}</span>
+                <span class="eng">${engName}</span>
+                ${m.unsupported ? '<span class="uns">手机端暂不支持</span>' : ''}
+              </div>
+            </div>
+          </div>`;
+        card.addEventListener('click', () => openModel(m));
+        grid.appendChild(card);
+      });
+    }
+
+    // ── 阶段状态机（对齐 Gallery：connecting→rendering→settling→ready→error） ──
+    const PHASE = { CONNECTING: 'connecting', RENDERING: 'rendering', SETTLING: 'settling', READY: 'ready', ERROR: 'error' };
+    const FRAME_DELAYS = [300, 800, 2000, 4000]; // 无保存镜头时自动取景（对齐 Gallery）
+    const phaseRef = { v: PHASE.CONNECTING };
+    let simProgress = 0, simStart = 0, simTimer = null, mountTimer = null, settleTimer = null, fallbackTimer = null;
+    let frameTimers = [], revealed = false;
+
+    // 设备分级预算（控制 3DGS 的 LOD 精度上限，平衡画质与性能）
+    const BUDGET = { high: 50, medium: 25, low: 10 };
+
+    // 非线性模拟进度（viewer 未上报真实进度时的 fallback）
+    function calcSim(p, elapsed) {
+      if (elapsed <= 2) return Math.max(p, Math.round((elapsed / 2) * 20));
+      if (elapsed <= 8) return Math.max(p, Math.round(20 + ((elapsed - 2) / 6) * 50));
+      if (elapsed <= 14) return Math.max(p, Math.round(70 + ((elapsed - 8) / 6) * 25));
+      return 95;
+    }
+    function stopSim() { if (simTimer) { clearInterval(simTimer); simTimer = null; } }
+    function stopSettle() { if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; } }
+
+    // 构建 viewer iframe 地址（关键：3DGS 强制 webgl=1，避开移动端 WebGPU Y 轴翻转 + 兼容不稳）
+    function buildViewerSrc(m, viewer) {
+      const p = new URLSearchParams();
+      p.set('content', m.path);
+      if (viewer === './viewer.html') {
+        p.set('webgl', '1');
+        p.set('noui', '1');
+        p.set('noanim', '1');
+        p.set('budget', String(BUDGET[deviceTier] || 25));
+        if (m.thumb) p.set('poster', m.thumb);
+        if (m.camera) p.set('camera', m.camera);
+        if (m.modelTransform) p.set('modelTransform', JSON.stringify(m.modelTransform));
+      }
+      return `${viewer}?${p.toString()}`;
+    }
+
+    function setupPoster(m, fmt) {
+      revealed = false;
+      stagePoster.classList.remove('hidden');
+      stageReadyTick.classList.remove('show');
+      stageError.classList.remove('show');
+      if (m.thumb) {
+        stagePosterImg.style.display = 'block';
+        stagePosterImg.onerror = () => {
+          stagePosterImg.style.display = 'none';
+          showPosterFallback(fmt, m.name);
+        };
+        stagePosterImg.src = m.thumb;
+        stagePosterFallback.style.display = 'none';
+      } else {
+        stagePosterImg.style.display = 'none';
+        showPosterFallback(fmt, m.name);
+      }
+    }
+
+    function showPosterFallback(fmt, name) {
+      stagePosterFallback.style.display = 'block';
+      stagePosterFallback.style.background = EC.getFormatColor(fmt);
+      stagePosterFallback.textContent = EC.getFormatLabel(fmt) || (name || '3D').charAt(0).toUpperCase();
+    }
+
+    function setupBadges(m, fmt) {
+      const engId = EC.selectBestEngine(fmt, null, deviceTier);
+      const engName = FRIENDLY_ENGINE[engId] || engId;
+      stageBadges.innerHTML =
+        `<span class="b fmt" style="background:${EC.getFormatColor(fmt)}">${EC.getFormatLabel(fmt)}</span>` +
+        `<span class="b eng">${engName}</span>`;
+    }
+
+    function setProgress(pct, text) {
+      progressBar.style.width = pct + '%';
+      loadPct.textContent = pct + '%';
+      if (text) loadText.textContent = text;
+    }
+
+    function startPhaseMachine() {
+      phaseRef.v = PHASE.CONNECTING;
+      simProgress = 0; simStart = Date.now();
+      setProgress(0, '连接渲染器…');
+      stopSim();
+      simTimer = setInterval(() => {
+        if (phaseRef.v === PHASE.READY || phaseRef.v === PHASE.ERROR) return;
+        simProgress = calcSim(simProgress, (Date.now() - simStart) / 1000);
+        setProgress(simProgress, loadText.textContent);
+      }, 200);
+      if (mountTimer) clearTimeout(mountTimer);
+      mountTimer = setTimeout(() => {
+        if (phaseRef.v === PHASE.CONNECTING) phaseRef.v = PHASE.RENDERING;
+      }, 3000);
+    }
+
+    // 首帧已渲染：进入镜头还原/自动取景等待期，再揭开海报
+    function finalize() {
+      if (phaseRef.v === PHASE.READY || phaseRef.v === PHASE.ERROR || phaseRef.v === PHASE.SETTLING) return;
+      stopSim();
+      setProgress(100);
+      phaseRef.v = PHASE.SETTLING;
+      if (currentModel && currentModel.camera) {
+        try { stageFrame.contentWindow.postMessage('restore-camera:' + currentModel.camera, '*'); } catch (e) {}
+      } else {
+        FRAME_DELAYS.forEach((delay) => {
+          frameTimers.push(setTimeout(() => {
+            try { stageFrame.contentWindow.postMessage('frame', '*'); } catch (e) {}
+          }, delay));
+        });
+      }
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(reveal, 3000); // 兜底：最多 3s 后揭开海报
+    }
+
+    function reveal() {
+      if (revealed) return;
+      revealed = true;
+      stopSim(); stopSettle();
+      phaseRef.v = PHASE.READY;
+      stagePoster.classList.add('hidden');
+      stageReadyTick.classList.add('show');
+    }
+
+    function showError(msg) {
+      stopSim(); stopSettle();
+      phaseRef.v = PHASE.ERROR;
+      stageError.classList.add('show');
+      const s = stageError.querySelector('span');
+      if (s) s.textContent = '⚠️ ' + msg;
+    }
+
+    function resetStage() {
+      stopSim(); stopSettle();
+      if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+      frameTimers.forEach((t) => clearTimeout(t));
+      frameTimers = [];
+      if (mountTimer) clearTimeout(mountTimer);
+      revealed = false;
+      phaseRef.v = PHASE.CONNECTING;
+    }
+
+    // ── 打开模型（直接交给内置 viewer：其自身做流式 + 进度上报，避免父层二次下载） ──
+    function openModel(m) {
+      const fmt = EC.detectModelFormat(m.path);
+      // 手机端暂不支持的格式：直接显示占位说明，不进 viewer
+      if (m.unsupported) {
+        resetStage();
+        currentModel = m;
+        stage.classList.add('show');
+        setupPoster(m, fmt);
+        setupBadges(m, fmt);
+        showError('该格式（' + ((EC.getFormatLabel(fmt) || fmt).toUpperCase()) + '）手机端暂不支持，请在网页端查看');
+        return;
+      }
+      resetStage();
+      currentModel = m;
+      const viewer = EC.pickOfflineViewer(fmt);
+      const url = buildViewerSrc(m, viewer);
+
+      stage.classList.add('show');
+      setupPoster(m, fmt);
+      setupBadges(m, fmt);
+      startPhaseMachine();
+
+      stageFrame.src = url;
+      // 兜底：无论成功/失败，最多 8s 后自动揭开海报，避免永远卡在海报告示
+      fallbackTimer = setTimeout(reveal, 8000);
+    }
+
+    // iframe 文档加载完成（快速反馈，进度至少推到 30%）
+    stageFrame.addEventListener('load', () => {
+      if (phaseRef.v === PHASE.CONNECTING) setProgress(Math.max(simProgress, 30));
+    });
+
+    // ── 监听 viewer 的 postMessage（对齐 Gallery 协议） ──
+    window.addEventListener('message', (ev) => {
+      const d = ev.data;
+      if (!d) return;
+      // 对象消息：{ type, progress, error }
+      if (typeof d === 'object') {
+        const type = d.type, progress = d.progress, error = d.error;
+        if (type === 'viewer:progress' && typeof progress === 'number') {
+          stopSim(); setProgress(progress <= 1 ? Math.round(progress * 100) : Math.round(progress), '渲染中…'); return;
+        }
+        if (type === 'viewer:first-frame') { finalize(); return; }
+        if (type === 'viewer:loaded' || type === 'viewer:ready') return; // 仅初始化完成，不揭开
+        if (type === 'viewer:error' || error) { showError(error || '渲染失败，请重试'); return; }
+        return;
+      }
+      // 字符串消息
+      if (d === 'viewer:first-frame') { finalize(); return; }
+      if (d === 'camera-restored') {
+        if (phaseRef.v === PHASE.SETTLING) { stopSettle(); reveal(); }
+        return;
+      }
+      if (d === 'viewer-loaded') { setProgress(Math.max(simProgress, 40)); return; }
+      if (d === 'viewer:loaded' || d === 'model-ready') return;
+      if (d.startsWith('viewer:error')) { showError('渲染失败，请重试或切换格式'); return; }
+      if (d.startsWith('viewer:progress')) {
+        try {
+          const o = JSON.parse(d);
+          if (typeof o.progress === 'number') { stopSim(); setProgress(o.progress <= 1 ? Math.round(o.progress * 100) : Math.round(o.progress), '渲染中…'); }
+        } catch {}
+      }
+    });
+
+    stageBack.addEventListener('click', () => {
+      resetStage();
+      stage.classList.remove('show');
+      stageFrame.src = 'about:blank';
+    });
+
+    retryBtnErr.addEventListener('click', () => { if (currentModel) openModel(currentModel); });
+
+    search.addEventListener('input', renderCards);
+    loadModels();
+  })();
+  </script>
+</body>
+</html>

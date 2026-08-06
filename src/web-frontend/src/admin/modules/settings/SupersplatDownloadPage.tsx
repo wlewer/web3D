@@ -19,6 +19,7 @@ import {
   Alert,
   Typography,
   Table,
+  theme,
   message,
   Progress,
   Popconfirm,
@@ -120,6 +121,7 @@ const SupersplatDownloadPage: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editRemark, setEditRemark] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const { token } = theme.useToken();
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
 
   // 加载任务列表
@@ -419,7 +421,7 @@ const SupersplatDownloadPage: React.FC = () => {
               size="small"
               icon={<CopyOutlined />}
               onClick={(e) => { e.stopPropagation(); handleCopy(record.model_id, '模型ID'); }}
-              style={{ color: '#8c8c8c' }}
+              style={{ color: token.colorTextTertiary }}
             />
           </Tooltip>
         </Space>
@@ -582,7 +584,7 @@ const SupersplatDownloadPage: React.FC = () => {
                   size="small"
                   icon={<CheckCircleOutlined />}
                   onClick={() => !record.imported && handleImport(record.model_id)}
-                  style={{ color: record.imported ? '#8c8c8c' : '#1677ff' }}
+                  style={{ color: record.imported ? token.colorTextTertiary : token.colorPrimary }}
                 />
               </Tooltip>
               <Tooltip title="3D 本地预览">
@@ -591,7 +593,7 @@ const SupersplatDownloadPage: React.FC = () => {
                   size="small"
                   icon={<EyeOutlined />}
                   onClick={() => handle3DPreview(record)}
-                  style={{ color: '#52c41a' }}
+                  style={{ color: token.colorSuccess }}
                 />
               </Tooltip>
               <Tooltip title="在 SuperSplat 官网查看">
@@ -622,7 +624,7 @@ const SupersplatDownloadPage: React.FC = () => {
                 size="small"
                 icon={<RedoOutlined />}
                 onClick={() => handleRetry(record.model_id)}
-                style={isTaskStuck(record) ? { color: '#fa8c16' } : undefined}
+                style={isTaskStuck(record) ? { color: token.colorWarning } : undefined}
               />
             </Tooltip>
           )}
@@ -675,20 +677,20 @@ const SupersplatDownloadPage: React.FC = () => {
                   <Text strong>📦 压缩原理（3D高斯泼溅）</Text>
                   <div style={{ paddingLeft: 16, marginTop: 4 }}>
                     <Text>SuperSplat 使用 WebP 码书量化技术存储高斯参数：</Text><br />
-                    <Text style={{ color: '#52c41a' }}>• sh0</Text>：基色（0阶球谐），所有角度一致的底色<br />
-                    <Text style={{ color: '#faad14' }}>• shN</Text>：高阶球谐，视角相关的颜色/光照变化<br />
+                    <Text style={{ color: token.colorSuccess }}>• sh0</Text>：基色（0阶球谐），所有角度一致的底色<br />
+                    <Text style={{ color: token.colorWarning }}>• shN</Text>：高阶球谐，视角相关的颜色/光照变化<br />
                     <Text>压缩比约 20 倍（如 132MB → 2.64GB PLY）</Text>
                   </div>
                 </div>
 
                 <div style={{ marginBottom: 12 }}>
-                  <Text strong style={{ color: '#ff4d4f' }}>⚠ 关键文件（部分模型需要）</Text>
+                  <Text strong style={{ color: token.colorError }}>⚠ 关键文件（部分模型需要）</Text>
                   <div style={{ paddingLeft: 16, marginTop: 4 }}>
-                    <Text code style={{ color: '#ff4d4f' }}>shN_centroids.webp</Text>
+                    <Text code style={{ color: token.colorError }}>shN_centroids.webp</Text>
                     <Text style={{ marginLeft: 8 }}>→ 高阶球谐的码书索引</Text><br />
-                    <Text code style={{ color: '#ff4d4f' }}>shN_labels.webp</Text>
+                    <Text code style={{ color: token.colorError }}>shN_labels.webp</Text>
                     <Text style={{ marginLeft: 8 }}>→ 高阶球谐的码书标签</Text><br />
-                    <div style={{ marginTop: 4, padding: '4px 8px', background: '#fff2f0', borderRadius: 4, border: '1px solid #ffccc7' }}>
+                    <div style={{ marginTop: 4, padding: '4px 8px', background: token.colorErrorBg, borderRadius: 4, border: `1px solid ${token.colorErrorBorder}` }}>
                       <Text style={{ fontSize: 12 }}>
                         meta.json 声明了 shN 字段但 CDN 返回 404 时，<Text code>splat-transform</Text> 读取文件失败 → PLY 转换失败（非代码 Bug，属于上游数据缺失）
                       </Text>
@@ -696,8 +698,8 @@ const SupersplatDownloadPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div style={{ marginTop: 12, padding: '4px 8px', background: '#f6ffed', borderRadius: 4 }}>
-                  <Text style={{ fontSize: 12, color: '#389e0d' }}>
+                <div style={{ marginTop: 12, padding: '4px 8px', background: token.colorSuccessBg, borderRadius: 4 }}>
+                  <Text style={{ fontSize: 12, color: token.colorSuccess }}>
                     💡 提示：无需 shN 的模型 PLY 转换成功率 100%
                   </Text>
                 </div>
@@ -708,7 +710,7 @@ const SupersplatDownloadPage: React.FC = () => {
               type="text"
               size="small"
               icon={<QuestionCircleOutlined />}
-              style={{ color: '#1677ff', fontSize: 16 }}
+              style={{ color: token.colorPrimary, fontSize: 16 }}
             />
           </Popover>
         </Space>
@@ -753,7 +755,7 @@ const SupersplatDownloadPage: React.FC = () => {
                     icon={<DownloadOutlined />}
                     onClick={handleDownload}
                     loading={loading}
-                    style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                    style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
                   >
                     下载
                   </Button>
@@ -770,7 +772,7 @@ const SupersplatDownloadPage: React.FC = () => {
                     icon={<DownloadOutlined />}
                     onClick={handleDownload}
                     loading={loading}
-                    style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                    style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
                   >
                     批量下载 ({batchIds.length})
                   </Button>

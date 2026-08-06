@@ -2,6 +2,7 @@
 import { useRef, useEffect, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { getT } from '../../i18n';
 
 interface ModelItem {
   id: string;
@@ -472,7 +473,7 @@ export function ModelGallery3D({ onModelSelect, activeModelId = 'm1' }: ModelGal
       {!isLoaded && (
         <div className="loading-overlay">
           <div className="loading-spinner" />
-          <p>加载3D场景...</p>
+          <p>{getT().viewer.loadingScene}</p>
         </div>
       )}
 
@@ -499,9 +500,9 @@ export function ModelGallery3D({ onModelSelect, activeModelId = 'm1' }: ModelGal
       </div>
 
       <div className="gallery-hints">
-        <span>🖱️ 拖拽旋转</span>
-        <span>🔍 滚轮缩放</span>
-        <span>👆 点击选中</span>
+        <span>🖱️ {getT().viewer.hintDragRotate}</span>
+        <span>🔍 {getT().viewer.hintScrollZoom}</span>
+        <span>👆 {getT().viewer.hintClickSelect}</span>
       </div>
     </div>
   );

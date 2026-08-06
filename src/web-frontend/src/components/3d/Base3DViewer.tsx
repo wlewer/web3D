@@ -31,6 +31,7 @@ import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoratio
 import { globalModelCache } from './engines/GlobalModelCache';
 import { type DecorationControlProps, buildDecorationConfig } from './types/decorations';
 import { OrbitController, findPresetById } from './orbits';
+import { useTranslation } from '../../i18n';
 
 // ★ 重试工具：模型加载失败时自动重试（指数退避）
 async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
@@ -243,6 +244,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onCameraConfigSave,
   onCameraModeChange,
 }, ref) => {
+  const { t } = useTranslation();
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
 
   // ★ Spark 坐标系：3DGS 默认施加 X 轴 180° 修正（与后台 viewer26 视觉一致）。
@@ -934,7 +936,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (!loadingTimedOut) {
           loadingTimedOut = true;
           console.warn(`⚠️ Splat模型加载超时: ${modelUrl}`);
-          setError('模型加载超时，请检查网络连接');
+          setError(t.viewer.loadingTimeout);
           setLoading(false);
           setModelLoaded(false);
         }
@@ -1220,7 +1222,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (!loadingTimedOut) {
           loadingTimedOut = true;
           console.warn(`⚠️ PLY模型加载超时: ${modelUrl}`);
-          setError('模型加载超时，请检查网络连接');
+          setError(t.viewer.loadingTimeout);
           setLoading(false);
           setModelLoaded(false);
         }
@@ -1373,7 +1375,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     if (!modelUrl) {
       console.warn('⚠️ [Base3DViewer] modelUrl 为空，跳过模型加载');
       setStateMachine({ state: 'ERROR', currentModelUrl: '' });
-      setError('模型URL为空，无法加载');
+      setError(t.viewer.urlEmpty);
       setLoading(false);
       setModelLoaded(false);
       onError?.(new Error('modelUrl is empty or undefined'));
@@ -2685,10 +2687,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         }}>
           {/* 加载阶段提示 */}
           <div style={{ marginBottom: '10px', fontSize: '16px' }}>
-            {loadingStage === 'initializing' && '🚀 初始化场景...'}
-            {loadingStage === 'loading' && '📦 加载模型数据...'}
-            {loadingStage === 'processing' && '⚙️ 处理模型数据...'}
-            {loadingStage === 'rendering' && '✨ 渲染3D视图...'}
+            {loadingStage === 'initializing' && t.viewer.loadingInit}
+            {loadingStage === 'loading' && t.viewer.loadingLoading}
+            {loadingStage === 'processing' && t.viewer.loadingProcessing}
+            {loadingStage === 'rendering' && t.viewer.loadingRendering}
           </div>
           
           {/* 进度条 */}
@@ -2713,7 +2715,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           
           {/* 加载提示 */}
           <div style={{ marginTop: '10px', fontSize: '12px', opacity: 0.6 }}>
-            💡 首次加载可能需要几秒钟
+            {t.viewer.loadingHint}
           </div>
         </div>
       )}
@@ -2721,7 +2723,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       {/* 错误状态 */}
       {error && (
         <div style={{ ...overlayStyle, color: '#ff4444' }}>
-          <div>⚠️ 加载失败: {error}</div>
+          <div>{t.viewer.loadError}: {error}</div>
         </div>
       )}
       
@@ -2762,13 +2764,13 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           textShadow: '0 0 6px rgba(0,0,0,0.8)'
         }}>
           {cameraUIMode === 'orbit' && (
-            <><span>拖拽旋转</span><span>·</span><span>滚轮缩放</span><span>·</span><span>点击聚焦</span></>
+            <><span>{t.viewer.hintDragRotate}</span><span>·</span><span>{t.viewer.hintScrollZoom}</span><span>·</span><span>{t.viewer.hintClickFocus}</span></>
           )}
           {cameraUIMode === 'fly' && (
-            <><span>点击飞行</span><span>·</span><span>拖拽环视</span><span>·</span><span>滚轮速度</span></>
+            <><span>{t.viewer.hintClickFly}</span><span>·</span><span>{t.viewer.hintDragOrbit}</span><span>·</span><span>{t.viewer.hintScrollSpeed}</span></>
           )}
           {cameraUIMode === 'walk' && (
-            <><span>WASD 移动</span><span>·</span><span>拖拽环视</span><span>·</span><span>Shift 加速</span></>
+            <><span>{t.viewer.hintWasdMove}</span><span>·</span><span>{t.viewer.hintDragOrbit}</span><span>·</span><span>{t.viewer.hintShiftBoost}</span></>
           )}
         </div>
       )}
@@ -2791,9 +2793,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           border: '1px solid rgba(255,255,255,0.08)',
         }}>
           {([
-            { key: 'orbit' as const, icon: '🔄', label: '环绕' },
-            { key: 'fly' as const, icon: '✈', label: '飞行' },
-            { key: 'walk' as const, icon: '🚶', label: '步行' },
+            { key: 'orbit' as const, icon: '🔄', label: t.viewer.camOrbit },
+            { key: 'fly' as const, icon: '✈', label: t.viewer.camFly },
+            { key: 'walk' as const, icon: '🚶', label: t.viewer.camWalk },
           ]).map(({ key, icon, label }) => (
             <button
               key={key}
@@ -2831,7 +2833,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
                 transition: 'all 0.2s ease',
                 whiteSpace: 'nowrap',
               }}
-              title={key === 'orbit' ? '轨道环绕 (1)' : key === 'fly' ? '点击飞行 (2)' : '步行游览 (3)'}
+              title={key === 'orbit' ? `${t.viewer.camOrbit} (1)` : key === 'fly' ? `${t.viewer.camFly} (2)` : `${t.viewer.camWalk} (3)`}
             >
               <span style={{ fontSize: '14px' }}>{icon}</span>
               <span>{label}</span>

@@ -146,6 +146,45 @@ class NavMenuResponse(BaseModel):
     _parse_route_params = validator('route_params', pre=True, allow_reuse=True)(parse_json_field)
 
 
+class NavMenuFlatResponse(BaseModel):
+    """导航菜单项平铺响应（不含 children 树，供 admin 表格使用）"""
+    id: str
+    parent_id: Optional[str] = None
+    label: Dict[str, Any]
+    icon: Optional[str] = None
+    route: str
+    page_title: Optional[str] = None
+    template_id: Optional[str] = None
+    page_component: Optional[str] = None
+    scope: str = 'website'
+    menu_type: int = 1
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = 'web'
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = None
+    sort_order: int = 0
+    is_visible: bool = True
+    auth_required: bool = False
+    config: Optional[Dict[str, Any]] = None
+    # ★ 注意：没有 children 字段！flat 接口不应返回 children
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class NavMenuFlatListResponse(BaseModel):
+    """导航菜单平铺列表响应"""
+    data: List[NavMenuFlatResponse]
+    total: int
+
+
 class NavMenuListResponse(BaseModel):
     """导航菜单列表响应"""
     data: List[NavMenuResponse]

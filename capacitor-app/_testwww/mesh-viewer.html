@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>网格模型查看器</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --safe-t: env(safe-area-inset-top, 0px);
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --safe-l: env(safe-area-inset-left, 0px);
+      --safe-r: env(safe-area-inset-right, 0px);
+    }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #05080f; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; touch-action: none; }
+    .back-fab { position: absolute; top: calc(12px + var(--safe-t)); left: calc(12px + var(--safe-l));
+      z-index: 20; padding: 10px 14px; border-radius: 999px; background: rgba(10,16,28,.8); color: #fff;
+      border: 1px solid rgba(255,255,255,.12); font-size: 14px; font-weight: 700; backdrop-filter: blur(6px); cursor: pointer; }
+    .loader { position: absolute; inset: 0; z-index: 15; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 16px; background: rgba(5,8,15,.94); transition: opacity .3s; }
+    .loader.hidden { opacity: 0; pointer-events: none; }
+    .spinner { width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,.12);
+      border-top-color: #22d3ee; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .load-text { font-size: 14px; color: #cbd5e1; font-family: system-ui, sans-serif; }
+    .progress { width: 70%; max-width: 320px; height: 8px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; }
+    .progress > i { display: block; height: 100%; width: 0%; border-radius: 99px;
+      background: linear-gradient(90deg, #22d3ee, #ec4899); transition: width .15s; }
+    .load-pct { font-size: 12px; color: #8a96ad; font-family: system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <button class="back-fab" id="backFab">‹ 模型库</button>
+  <div id="app"></div>
+  <div class="loader" id="loader">
+    <div class="spinner"></div>
+    <div class="load-text" id="loadText">网格模型加载中…</div>
+    <div class="progress"><i id="bar"></i></div>
+    <div class="load-pct" id="pct"></div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+    import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+
+    const app = document.getElementById('app');
+    const loaderEl = document.getElementById('loader');
+    const loadText = document.getElementById('loadText');
+    const bar = document.getElementById('bar');
+    const pct = document.getElementById('pct');
+    const backFab = document.getElementById('backFab');
+
+    function post(type, payload) {
+      try { window.parent.postMessage(payload !== undefined ? JSON.stringify({ type, progress: payload }) : type, '*'); }
+      catch (e) {}
+    }
+
+    // 场景
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x05080f);
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 1000);
+    camera.position.set(0, 0, 5);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    app.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    dir.position.set(3, 5, 4);
+    scene.add(dir);
+    const dir2 = new THREE.DirectionalLight(0x88aaff, 0.5);
+    dir2.position.set(-4, -2, -3);
+    scene.add(dir2);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    // 网格模型轻量自动旋转（借鉴官网质感）；?autorotate=0 可关闭省电
+    const _params0 = new URL(location.href).searchParams;
+    controls.autoRotate = _params0.get('autorotate') !== '0';
+    controls.autoRotateSpeed = 0.9;
+
+    let objLoaded = false, firstFramePosted = false;
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+      // 首帧渲染后通知父层揭开海报（与 supersplat viewer26 的 viewer:first-frame 对齐）
+      if (objLoaded && !firstFramePosted) {
+        firstFramePosted = true;
+        post('viewer:first-frame');
+      }
+    }
+    animate();
+
+    function onResize() {
+      const w = window.innerWidth, h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    }
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+
+    // 帧定相机：根据包围盒自动取景
+    function frameObject(obj) {
+      const box = new THREE.Box3().setFromObject(obj);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const fov = camera.fov * Math.PI / 180;
+      let dist = (maxDim / 2) / Math.tan(fov / 2);
+      dist *= 1.6;
+      obj.position.sub(center);
+      camera.position.set(0, 0, dist);
+      camera.near = dist / 100;
+      camera.far = dist * 100;
+      camera.updateProjectionMatrix();
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
+
+    function setProgress(p, text) {
+      bar.style.width = p + '%';
+      pct.textContent = p + '%';
+      if (text) loadText.textContent = text;
+    }
+    function finish() {
+      loaderEl.classList.add('hidden');
+      post('viewer:loaded');
+      try { window.parent.postMessage('model-ready', '*'); } catch (e) {}
+    }
+    function fail(msg) {
+      loadText.textContent = '加载失败：' + msg;
+      bar.style.width = '0%';
+      pct.textContent = '';
+      post('viewer:error:' + msg);
+    }
+
+    // 加载器
+    const loaders = {
+      glb: new GLTFLoader(), gltf: new GLTFLoader(),
+      obj: new OBJLoader(), stl: new STLLoader(),
+    };
+
+    function onLoad(result, fmt) {
+      let obj;
+      if (fmt === 'glb' || fmt === 'gltf') {
+        obj = result.scene || result.scenes[0];
+      } else if (fmt === 'obj') {
+        obj = result; // Group
+        obj.traverse((c) => { if (c.isMesh && (!c.material || c.material.length === 0)) {
+          c.material = new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.6, metalness: 0.1 });
+        }});
+      } else { // stl
+        const mesh = new THREE.Mesh(result, new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.5, metalness: 0.15 }));
+        obj = mesh;
+      }
+      if (obj && obj.isMesh && obj.geometry && !obj.geometry.attributes.normal) {
+        obj.geometry.computeVertexNormals();
+      }
+      scene.add(obj);
+      frameObject(obj);
+      objLoaded = true;
+      finish();
+    }
+
+    function detectFmt(url) {
+      const u = (url || '').toLowerCase();
+      if (u.endsWith('.gltf')) return 'gltf';
+      if (u.endsWith('.glb')) return 'glb';
+      if (u.endsWith('.obj')) return 'obj';
+      if (u.endsWith('.stl')) return 'stl';
+      return 'glb';
+    }
+
+    function start() {
+      const params = new URL(location.href).searchParams;
+      const content = params.get('content');
+      if (!content) { fail('缺少模型 URL'); return; }
+      const fmt = detectFmt(content);
+      const loaderImpl = loaders[fmt];
+      if (!loaderImpl) { fail('不支持的格式: ' + fmt); return; }
+
+      setProgress(0, '网格模型加载中…');
+      try {
+        loaderImpl.load(
+          content,
+          (res) => onLoad(res, fmt),
+          (ev) => {
+            if (ev && ev.lengthComputable && ev.total) {
+              setProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)), '网格模型加载中…');
+              post('viewer:progress', Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+            } else if (ev && ev.loaded) {
+              // 未知总量：显示已加载大小
+              pct.textContent = (ev.loaded / 1048576).toFixed(1) + ' MB';
+            }
+          },
+          (err) => fail(err && err.message ? err.message : String(err))
+        );
+      } catch (e) {
+        fail(e.message || String(e));
+      }
+    }
+
+    backFab.addEventListener('click', () => {
+      if (history.length > 1) history.back();
+      else location.href = './index.html';
+    });
+
+    start();
+  </script>
+</body>
+</html>

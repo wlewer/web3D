@@ -1,5 +1,5 @@
 // 国际化上下文和 Provider
-import { createContext, useContext, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useMemo, useEffect, type ReactNode } from 'react';
 import { zhCN, type Translations } from './zh-CN';
 import { enUS } from './en-US';
 
@@ -63,6 +63,13 @@ export function I18nProvider({ children, defaultLanguage: _defaultLanguage = 'zh
 
   // 获取翻译
   const t = useMemo(() => translationsMap[language], [language]);
+
+  // 同步 <html lang>：可访问性（屏幕阅读器）与 SEO 必需，切换语言时实时更新
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language;
+    }
+  }, [language]);
 
   const value = useMemo(
     () => ({

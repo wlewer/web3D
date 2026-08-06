@@ -50,6 +50,14 @@ export interface ResolveViewerOptions {
   templateEngine?: NavEngineConfig | null;
   /** URL ?engine= 强制覆盖（最高优先级）；缺省时自动从 window.location 读取 */
   urlEngineKey?: string | null;
+  /**
+   * ★ iframe 场景专用（2026-08-05）：
+   * 返回「相对路径」（/app/...），不拼 getEngineBase() 前缀。
+   * 解决 Docker/WSL2 下 getEngineBase() 返回内网虚拟网卡 IP 导致 iframe 超时的问题。
+   * 仍完整走版本控制优先级链（URL > 菜单 > 模板 > 全局 stable > 兜底），只改变返回路径形式。
+   * 关闭时行为不变（绝对路径，供非 iframe 场景如 <script src> 使用）。
+   */
+  relativePath?: boolean;
 }
 
 /**
@@ -103,12 +111,18 @@ async function loadEngines(force = false): Promise<RenderEngineRecord[]> {
 
   inflight = (async () => {
     try {
-      // ★ 必须走 buildApiUrl：后台配置了 api_base_url 时，写死 '/api/v1/...' 会打到前端域名 404
+      // ★ 修复：buildApiUrl 优先读 localStorage.admin_api_base_url，
+      //   当用户在内网配置过 admin_api_base_url 但当前在 localhost 访问时，会跨网络失败。
+      //   改为：优先走同源相对路径（Vite proxy 转发到本地后端），失败再 fallback 到 buildApiUrl。
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
-      const resp = await fetch(buildApiUrl('/api/v1/render-engines'), {
-        signal: ctrl?.signal,
-      });
+      let resp: Response;
+      try {
+        resp = await fetch('/api/v1/render-engines', { signal: ctrl?.signal });
+      } catch (e) {
+        // 同源失败（CORS/网络）时 fallback 到 buildApiUrl
+        resp = await fetch(buildApiUrl('/api/v1/render-engines'), { signal: ctrl?.signal });
+      }
       if (timer) clearTimeout(timer);
       if (!resp.ok) throw new Error(`render-engines ${resp.status}`);
       const json = await resp.json();
@@ -159,19 +173,21 @@ function pickGlobalStable(engines: RenderEngineRecord[], preferredKind?: string)
  */
 export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<ViewerResolution> {
   const { menuEngine, templateEngine } = opts;
+  // ★ relativePath=true：返回相对路径（/app/...），不拼 getEngineBase() 前缀（Docker iframe 友好）
+  const useRel = !!opts.relativePath;
   // urlEngineKey 未显式传入时自动从 URL 读取，保证 ?engine= 在所有调用点都是最高优先级
   const urlEngineKey = opts.urlEngineKey !== undefined ? opts.urlEngineKey : readUrlEngineKey();
 
   const hit = (rec: RenderEngineRecord, fallbackKey?: string): ViewerResolution => ({
     engineType: rec.engine_kind || fallbackKey || rec.engine_key,
-    viewerPath: toAbsoluteViewerPath(rec.viewer_path),
+    viewerPath: useRel ? (rec.viewer_path || FALLBACK_VIEWER_RELATIVE) : toAbsoluteViewerPath(rec.viewer_path),
     version: rec.version,
     fromBackend: true,
   });
 
   const builtin = (engineType: string): ViewerResolution => ({
     engineType,
-    viewerPath: builtinFallbackPath(),
+    viewerPath: useRel ? FALLBACK_VIEWER_RELATIVE : builtinFallbackPath(),
     version: 'builtin',
     fromBackend: false,
   });
@@ -183,7 +199,7 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
     if (hint.viewer_path) {
       return {
         engineType: hint.engine_key,
-        viewerPath: toAbsoluteViewerPath(hint.viewer_path),
+        viewerPath: useRel ? hint.viewer_path : toAbsoluteViewerPath(hint.viewer_path),
         version: hint.version || 'explicit',
         fromBackend: false,
       };
@@ -266,6 +282,33 @@ export function readMenuEngine(
 export function invalidateEngineCache(): void {
   cachedEngines = null;
   cacheTime = 0;
+}
+
+/** ★ 调试钩子：暴露缓存内容到 window，便于从 console 诊断"绑定版本不可用"等问题 */
+if (typeof window !== 'undefined') {
+  // 暴露 invalidateEngineCache 方便在 console 手动清缓存
+  (window as unknown as { __engineCacheDebug?: unknown }).__engineCacheDebug = {
+    get: () => cachedEngines,
+    clear: () => { cachedEngines = null; cacheTime = 0; },
+    refresh: () => loadEngines(true),
+    /** ★ 新增：直接 fetch 后端，不走缓存，返回原始响应（用于诊断 Vite 代理是否返回了旧数据） */
+    rawFetch: async () => {
+      // 优先同源（避免 buildApiUrl 在跨网/跨域时失败）
+      let r: Response;
+      try {
+        r = await fetch('/api/v1/render-engines');
+      } catch (e) {
+        r = await fetch(buildApiUrl('/api/v1/render-engines'));
+      }
+      const j = await r.json();
+      return {
+        status: r.status,
+        count: j?.data?.length,
+        hasSupersplat: j?.data?.some((e: any) => e.engine_key === 'supersplat'),
+        engines: j?.data?.map((e: any) => `${e.engine_key}@${e.version}`),
+      };
+    },
+  };
 }
 
 /**

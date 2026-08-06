@@ -32,10 +32,11 @@ import ModelRail from '../../components/ModelRail';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import type { CameraConfig } from '../../components/3d/engines/CameraManager';
-import { useTranslation } from '../../i18n';
+import { useTranslation, formatMessage } from '../../i18n';
+import { getT } from '../../i18n';
 import { 
-  fetchPublicModels, 
-  CATEGORY_LABELS, 
+  fetchPublicModels,
+  getCategoryLabel,
   formatFileSize,
   fetchGalleryLayouts,
   DEFAULT_LAYOUTS,
@@ -249,6 +250,7 @@ interface GalleryHoverCardProps {
 }
 
 function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = false, onRegisterSlot }: GalleryHoverCardProps) {
+  const t = getT();
   const [hovering, setHovering] = useState(false);
   const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamCache = useStreamCache();
@@ -318,7 +320,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
             className="gallery-card-detail-btn"
             onClick={(e) => { e.stopPropagation(); onDetail(model); }}
           >
-            🔍 {isZh ? '查看详情' : 'Details'}
+            🔍 {t.gallery.viewDetails}
           </button>
         </div>
       )}
@@ -343,7 +345,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
           )}
           {!shouldShow3D && isStreaming && (
             <div className="gallery-card-poster-overlay">
-              <span className="gallery-card-poster-hint">🖱️ {isZh ? '悬停加载 3D' : 'Hover to load 3D'}</span>
+              <span className="gallery-card-poster-hint">🖱️ {t.gallery.hoverToLoad3D}</span>
             </div>
           )}
         </div>
@@ -353,6 +355,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
 }
 
 function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError }: GalleryStreamCardProps) {
+  const t = getT();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
   const modelId = model.id || model.model_url || '';
@@ -464,7 +467,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
 
   const streamUrl = model.stream_url || model.model_url;
   const posterIcon = CATEGORY_ICONS[model.category] || '🎬';
-  const categoryLabel = CATEGORY_LABELS[model.category] || model.category || 'Other';
+  const categoryLabel = getCategoryLabel(model.category, isZh);
   const cameraParams = model.camera_params;
 
   // ★ 模拟进度 fallback：viewer 未上报真实进度时，根据已过去的时间计算非线性百分比
@@ -693,7 +696,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
         {phase === 'error' && (
           <div className="gallery-stream-card__error-state">
             <span className="gallery-stream-card__error-icon">⚠️</span>
-            <span className="gallery-stream-card__error-text">加载失败</span>
+            <span className="gallery-stream-card__error-text">{t.gallery.loadingFailed}</span>
           </div>
         )}
       </div>
@@ -709,7 +712,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
             style={{ width: `${displayProgress}%` }}
           />
           <span className="gallery-stream-card__loader-text">
-            {!canLoad ? '等待加载…' : isSettling ? '镜头还原中...' : `${Math.round(displayProgress)}%`}
+            {!canLoad ? t.gallery.waitForLoad : isSettling ? t.gallery.restoringCamera : `${Math.round(displayProgress)}%`}
           </span>
         </div>
       )}
@@ -727,7 +730,7 @@ export interface GalleryPageProps {
 }
 
 export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps = {}) {
-  const { language } = useTranslation();
+  const { t, language } = useTranslation();
   const isZh = language === 'zh-CN';
   // ★ 阶段 7：消费模板级引擎（来自 context.templateEngine），优先级低于菜单级 menuEngine
   const templateEngine = usePageContext()?.templateEngine ?? null;
@@ -738,6 +741,9 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   // model_switcher_side：控制侧边栏左右位置（默认右侧）
   const switcherSide = (cfg.model_switcher_side === 'left' ? 'left' : 'right') as 'left' | 'right';
   const showSwitcher = cfg.show_model_switcher !== false;
+  // ★ 面板 X/Y 偏移（后台 config.model_switcher_x/y）：正数向对应方向偏移
+  const switcherOffsetX = typeof cfg.model_switcher_x === 'number' ? cfg.model_switcher_x : 0;
+  const switcherOffsetY = typeof cfg.model_switcher_y === 'number' ? cfg.model_switcher_y : 0;
 
   // ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：用菜单级 menuEngine 解析后台版本
   //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
@@ -816,6 +822,9 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   const [showSidebar, setShowSidebar] = useState(false);
   const [sidebarActiveModelId, setSidebarActiveModelId] = useState<string | undefined>(undefined);
 
+  // ★ 当前布局 key（用于 className 修饰，如 'sog-lab' 走实验风格 CSS）
+  const [currentLayoutKey, setCurrentLayoutKey] = useState<string>('grid-3x2');
+
   // 加载布局配置
   useEffect(() => {
     const loadLayoutConfig = async () => {
@@ -827,6 +836,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
           const currentKey = (menuKey && res.value.layouts[menuKey]) ? menuKey : (res.value.currentLayout || 'grid-3x2');
           const config = res.value.layouts[currentKey] || DEFAULT_LAYOUTS['grid-3x2'];
           setLayoutConfig(config);
+          setCurrentLayoutKey(currentKey);
         }
       } catch (err) {
         console.warn('使用默认布局配置', err);
@@ -869,7 +879,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       setModels(res.data);
       setTotalCount(res.total || res.data.length);
     } catch (err: any) {
-      setError(err.message || '加载模型失败');
+      setError(err.message || t.gallery.loadModelsFailed);
       console.error('❌ Gallery: 加载模型失败', err);
     } finally {
       setLoading(false);
@@ -1266,7 +1276,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             onClick={() => handleCategoryChange('all')}
           >
             <span className="gallery-nav-icon">ALL</span>
-            <span className="gallery-nav-label">{isZh ? '全部' : 'All'}</span>
+            <span className="gallery-nav-label">{t.gallery.all}</span>
             <span className="gallery-nav-count">{totalCount}</span>
           </button>
 
@@ -1280,7 +1290,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                 onClick={() => handleCategoryChange(cat)}
               >
                 <span className="gallery-nav-icon">{icon}</span>
-                <span className="gallery-nav-label">{CATEGORY_LABELS[cat] || cat}</span>
+                <span className="gallery-nav-label">{getCategoryLabel(cat, isZh)}</span>
                 <span className="gallery-nav-count">{count}</span>
               </button>
             );
@@ -1292,11 +1302,11 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       <main className="gallery-main">
 
         {/* 网格顶部：干净，不显示模型切换开关按钮（网格本身就是模型列表） */}
-        <div style={{ fontSize: 13, color: '#7f92b8', marginBottom: 12 }}>3D Gaussian Splatting 模型展示</div>
+        <div style={{ fontSize: 13, color: '#7f92b8', marginBottom: 12 }}>{t.gallery.pageTitle}</div>
 
         {/* 加载状态 - 骨架屏 */}
         {loading && (
-          <div className="gallery-skeleton-grid" style={{
+          <div className={`gallery-skeleton-grid gallery-skeleton-grid--${currentLayoutKey}`} style={{
             '--gallery-columns': layoutConfig.columns,
             '--gallery-columns-md': 2,
             '--gallery-columns-sm': 1,
@@ -1321,9 +1331,9 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
         {/* 错误状态 */}
         {error && !loading && (
           <div className="gallery-error">
-            <p>⚠️ {isZh ? '加载失败: ' : 'Error: '}{error}</p>
+            <p>⚠️ {t.gallery.errorPrefix}{error}</p>
             <button onClick={loadModels}>
-              {isZh ? '重新加载' : 'Retry'}
+              {t.gallery.retry}
             </button>
           </div>
         )}
@@ -1331,9 +1341,9 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
         {/* 空状态 */}
         {!loading && !error && filteredModels.length === 0 && (
           <div className="gallery-empty">
-            <p>{isZh ? '暂无匹配的模型' : 'No models found'}</p>
+            <p>{t.gallery.noModelsFound}</p>
             <button onClick={() => setSelectedCategory('all')}>
-              {isZh ? '重置筛选' : 'Reset filters'}
+              {t.gallery.resetFilters}
             </button>
           </div>
         )}
@@ -1354,12 +1364,12 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
               className={`gallery-nav-arrow gallery-nav-prev ${safePage > 0 ? 'visible' : ''}`}
               onClick={() => goToPage(safePage - 1)}
               disabled={safePage === 0}
-              title={isZh ? '上一页' : 'Previous'}
+              title={t.gallery.previousPage}
             >
               ‹
             </button>
 
-            <section className="gallery-grid">
+            <section className={`gallery-grid gallery-grid--${currentLayoutKey}`}>
               {pageItems.map(model => (
                 <GalleryHoverCard
                   key={model.id}
@@ -1377,7 +1387,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
               className={`gallery-nav-arrow gallery-nav-next ${safePage < totalPages - 1 ? 'visible' : ''}`}
               onClick={() => goToPage(safePage + 1)}
               disabled={safePage >= totalPages - 1}
-              title={isZh ? '下一页' : 'Next'}
+              title={t.gallery.nextPage}
             >
               ›
             </button>
@@ -1391,7 +1401,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
               className="gallery-page-btn gallery-page-btn-icon"
               disabled={safePage === 0}
               onClick={() => goToPage(0)}
-              title={isZh ? '首页' : 'First'}
+              title={t.gallery.firstPage}
             >
               «
             </button>
@@ -1416,7 +1426,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
               className="gallery-page-btn gallery-page-btn-icon"
               disabled={safePage >= totalPages - 1}
               onClick={() => goToPage(totalPages - 1)}
-              title={isZh ? '末页' : 'Last'}
+              title={t.gallery.lastPage}
             >
               »
             </button>
@@ -1430,6 +1440,8 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
           visible={showSidebar}
           activeModelId={sidebarActiveModelId}
           side={switcherSide}
+          offsetX={switcherOffsetX}
+          offsetY={switcherOffsetY}
           onModelChange={(model) => {
             setSidebarActiveModelId(model.id);
             openDetail(model); // 点击模型项 → 打开详情弹框
@@ -1447,7 +1459,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             <div className="gallery-modal-header">
               <h2>{detailModel.name}</h2>
               <span className="gallery-modal-tag">
-                {detailModel.format.toUpperCase()} · {CATEGORY_LABELS[detailModel.category] || detailModel.category}
+                {detailModel.format.toUpperCase()} · {getCategoryLabel(detailModel.category, isZh)}
               </span>
             </div>
 
@@ -1472,7 +1484,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                     readOnly={true}
                     hideInternalPoster
                     onReady={() => setIsModalReady(true)}
-                    onError={(msg) => setDetailError(msg || '流式模型加载失败')}
+                    onError={(msg) => setDetailError(msg || t.gallery.streamLoadFailed)}
                   />
                 </div>
               ) : (
@@ -1507,7 +1519,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                         />
                       </div>
                       <span className="gallery-modal-loading__text">
-                        {isZh ? `模型加载中 ${detailProgress}%` : `Loading model ${detailProgress}%`}
+                        {formatMessage(t.gallery.loadingModel, { progress: detailProgress })}
                       </span>
                     </div>
                   )}
@@ -1527,7 +1539,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                     setDetailModel(null);
                     requestAnimationFrame(() => setDetailModel(current));
                   }}>
-                    {isZh ? '重试' : 'Retry'}
+                    {t.gallery.retryBtn}
                   </button>
                 </p>
               ) : (
@@ -1538,10 +1550,10 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                   <div className="gallery-modal-meta">
                     <span>📁 {detailModel.format.toUpperCase()}</span>
                     <span>📦 {formatFileSize(detailModel.file_size)}</span>
-                    <span>🏷️ {CATEGORY_LABELS[detailModel.category] || detailModel.category}</span>
+                    <span>🏷️ {getCategoryLabel(detailModel.category, isZh)}</span>
                   </div>
                   <p className="gallery-modal-hint">
-                    🖱️ {isZh ? '点击拖拽旋转 · 滚轮缩放' : 'Drag to rotate · Scroll to zoom'}
+                    🖱️ {t.gallery.dragHint}
                   </p>
                 </>
               )}
@@ -1579,7 +1591,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             showLabels={!isCompact}
             showTitle={true}
             title={model.name}
-            subtitle={`${model.format.toUpperCase()} · ${isCompact ? (CATEGORY_LABELS[model.category] || model.category) : '详情预览'}`}
+            subtitle={`${model.format.toUpperCase()} · ${isCompact ? getCategoryLabel(model.category, isZh) : t.gallery.detailPreview}`}
             showStats={true}
             modelTransform={(model.metadata_json?.renderConfig as RenderConfig | undefined)?.modelTransform}
             onLoadComplete={() => {
@@ -1603,7 +1615,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             onError={(err) => {
               console.error('[GalleryPage] shared viewer error', err);
               if (detailModel?.id === id) {
-                setDetailError(err?.message || `${model.format.toUpperCase()} 模型加载失败`);
+                setDetailError(err?.message || formatMessage(t.gallery.modelLoadFailed, { format: model.format.toUpperCase() }));
                 setIsModalReady(true);
               }
             }}

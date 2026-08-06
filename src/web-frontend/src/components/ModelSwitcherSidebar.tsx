@@ -17,6 +17,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from '../i18n';
 import { fetchPublicModels } from '../pages/Gallery/gallery.api';
 import type { GalleryModelItem } from '../pages/Gallery/gallery.api';
 
@@ -37,6 +38,10 @@ export interface ModelSwitcherProps {
   width?: number;
   /** 面板位置：'right'(右侧默认) | 'left'(左侧)。后台 config.model_switcher_side 控制 */
   side?: 'left' | 'right';
+  /** 面板 X 坐标偏移 (px)，后台 config.model_switcher_x 控制。正数向右，负数向左 */
+  offsetX?: number;
+  /** 面板 Y 坐标偏移 (px)，后台 config.model_switcher_y 控制。正数向下，负数向上 */
+  offsetY?: number;
 }
 
 // ==================== 组件实现 ====================
@@ -49,7 +54,11 @@ export function ModelSwitcherSidebar({
   modelIds,
   width = 220,
   side = 'right',
+  offsetX = 0,
+  offsetY = 0,
 }: ModelSwitcherProps) {
+  const { t, language } = useTranslation();
+  const isZh = language === 'zh-CN';
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -89,15 +98,21 @@ export function ModelSwitcherSidebar({
 
   return (
     <div style={{
-      position: 'fixed',
-      top: 48,       // 在导航栏下方
-      [side]: 0,     // left=0 或 right=0，动态定位
+      position: 'absolute',
+      top: 0,
+      // ★ X 偏移：right 面板用 `right: -${offsetX}px`（正数 = 面板向右移），left 面板用 `left: ${offsetX}px`
+      //   语义统一为「正数向右偏移，负数向左偏移」
+      ...(side === 'right'
+        ? { right: `${-offsetX}px` }
+        : { left: `${offsetX}px` }),
       bottom: 0,
+      // Y 偏移：top 起点 + offsetY（正数向下）
+      marginTop: offsetY,
       width,
       zIndex: 800,
       display: 'flex',
       flexDirection: 'column',
-      background: 'rgba(8,14,26,0.92)',
+      background: 'rgba(8,14,26,0.95)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
       borderLeft: side === 'right' ? '1px solid rgba(120,160,255,0.18)' : undefined,
@@ -125,7 +140,7 @@ export function ModelSwitcherSidebar({
       }}>
         <button
           onClick={onClose}
-          title="关闭模型列表"
+          title={t.annotationEditor.closeModelList}
           style={{
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             width: 28, height: 28, borderRadius: '50%',
@@ -144,9 +159,9 @@ export function ModelSwitcherSidebar({
       {/* ── 模型列表（可滚动）── */}
       <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 8px' }}>
         {loading ? (
-          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>加载中…</div>
+          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarLoading}</div>
         ) : models.length === 0 ? (
-          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>暂无可用模型</div>
+          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarNoModels}</div>
         ) : (
           models.map(model => (
             <button
@@ -180,18 +195,26 @@ export function ModelSwitcherSidebar({
                 }
               }}
             >
-              {/* 缩略图 */}
-              <img
-                src={model.thumbnail_url || `/static/covers/${model.id}_thumb.jpg`}
-                alt=""
-                style={{
-                  width: 44, height: 44, borderRadius: 8, objectFit: 'cover',
-                  flexShrink: 0,
-                  border: '1px solid rgba(120,160,255,0.15)',
-                  background: 'rgba(120,160,255,0.08)',
-                }}
-                onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
-              />
+              {/* 缩略图（有 URL 才加载，避免请求不存在的占位图产生 404） */}
+              {model.thumbnail_url ? (
+                <img
+                  src={model.thumbnail_url}
+                  alt=""
+                  style={{
+                    width: 44, height: 44, borderRadius: 8, objectFit: 'cover',
+                    flexShrink: 0,
+                    border: '1px solid rgba(120,160,255,0.15)',
+                    background: 'rgba(120,160,255,0.08)',
+                  }}
+                  onError={e => {
+                    const el = e.target as HTMLImageElement;
+                    el.style.display = 'none';
+                    el.insertAdjacentHTML('afterend', '<div style="width:44px;height:44px;border-radius:8px;flex-shrink:0;background:rgba(120,160,255,0.12);display:flex;align-items:center;justify-content:center;font-size:18px">📦</div>');
+                  }}
+                />
+              ) : (
+                <div style={{ width: 44, height: 44, borderRadius: 8, flexShrink: 0, background: 'rgba(120,160,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18 }}>📦</div>
+              )}
               {/* 名称 */}
               <span style={{
                 flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',

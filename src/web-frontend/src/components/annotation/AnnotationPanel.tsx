@@ -74,7 +74,7 @@ export const AnnotationPanel: React.FC<AnnotationPanelProps> = ({
   const handleAdd = () => {
     const newAnn: ModelAnnotation = {
       id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: '新标注',
+      title: isZh ? '新标注' : 'New',
       description: '',
       position: [0, 0, 0],
       color: '#ff4757',
@@ -175,7 +175,7 @@ export const AnnotationPanel: React.FC<AnnotationPanelProps> = ({
                     fontSize: 13, fontWeight: 600,
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
-                    {i + 1}. {a.title || '未命名'}
+                    {i + 1}. {a.title || (isZh ? '未命名' : 'Untitled')}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>

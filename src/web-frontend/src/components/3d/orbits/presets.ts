@@ -16,7 +16,9 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
   {
     id: 'full-showcase',
     name: '全景展示',
+    nameEn: 'Full Showcase',
     description: '水平 360° + 前后 180° 全方位无死角观赏',
+    descriptionEn: 'Horizontal 360° + front/back 180° for a complete, dead-angle-free view',
     modeId: 'hemispherical',
     params: {
       heightFactor: 1.5,
@@ -27,11 +29,14 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 12000,
     tags: ['通用', '作品', '推荐'],
+    tagsEn: ['General', 'Artwork', 'Recommended'],
   },
   {
     id: 'quick-spin',
     name: '快速浏览',
+    nameEn: 'Quick Browse',
     description: '快速水平旋转，快速掌握作品全貌',
+    descriptionEn: 'Fast horizontal spin to quickly grasp the whole artwork',
     modeId: 'horizontal',
     params: {
       heightOffset: 0,
@@ -40,13 +45,16 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 6000,
     tags: ['通用', '快速'],
+    tagsEn: ['General', 'Quick'],
   },
 
   // ========== 产品展示 ==========
   {
     id: 'product-tour',
     name: '产品环视',
+    nameEn: 'Product Tour',
     description: '平稳水平环绕，带轻微上下脉动，突出产品细节',
+    descriptionEn: 'Smooth horizontal orbit with slight vertical pulse to highlight product details',
     modeId: 'horizontal',
     params: {
       heightOffset: 0,
@@ -55,11 +63,14 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 15000,
     tags: ['产品', '电商'],
+    tagsEn: ['Product', 'E-commerce'],
   },
   {
     id: 'product-spiral',
     name: '产品螺旋',
+    nameEn: 'Product Spiral',
     description: '从下到上螺旋展示，突出产品立体感',
+    descriptionEn: 'Ascending spiral to emphasize the product’s three-dimensional form',
     modeId: 'spiral',
     params: {
       direction: 'ascend',
@@ -68,13 +79,16 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 16000,
     tags: ['产品', '立体'],
+    tagsEn: ['Product', '3D'],
   },
 
   // ========== 艺术品/雕塑 ==========
   {
     id: 'art-vertical',
     name: '艺术垂直弧',
+    nameEn: 'Art Vertical Arc',
     description: '沿垂直弧线正面→头顶→背面缓慢移动',
+    descriptionEn: 'Slow vertical arc from front → top → back',
     modeId: 'vertical-arc',
     params: {
       arcRange: 1.0,
@@ -82,11 +96,14 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 18000,
     tags: ['艺术', '雕塑', '细节'],
+    tagsEn: ['Art', 'Sculpture', 'Detail'],
   },
   {
     id: 'art-figure8',
     name: '艺术8字',
+    nameEn: 'Art Figure-8',
     description: '8 字形轨迹环绕，展示作品的全方位美感',
+    descriptionEn: 'Figure-8 trajectory orbit showing the artwork from every angle',
     modeId: 'figure-8',
     params: {
       width: 1.0,
@@ -94,13 +111,16 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 16000,
     tags: ['艺术', '对称'],
+    tagsEn: ['Art', 'Symmetric'],
   },
 
   // ========== 建筑展示 ==========
   {
     id: 'architecture-spiral',
     name: '建筑螺旋',
+    nameEn: 'Architecture Spiral',
     description: '多圈螺旋上升，展示建筑全貌和高度',
+    descriptionEn: 'Multi-loop ascending spiral showing the building’s full form and height',
     modeId: 'spiral',
     params: {
       direction: 'ascend',
@@ -109,11 +129,14 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 24000,
     tags: ['建筑', '室外'],
+    tagsEn: ['Architecture', 'Outdoor'],
   },
   {
     id: 'architecture-horizontal',
     name: '建筑平转',
+    nameEn: 'Architecture Horizontal',
     description: '低速水平环绕，展示建筑外立面',
+    descriptionEn: 'Low-speed horizontal orbit showing the building’s facade',
     modeId: 'horizontal',
     params: {
       heightOffset: 0.2,
@@ -122,13 +145,16 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 20000,
     tags: ['建筑', '外立面'],
+    tagsEn: ['Architecture', 'Facade'],
   },
 
   // ========== 轻量/手机端 ==========
   {
     id: 'mobile-horizontal',
     name: '手机水平',
+    nameEn: 'Mobile Horizontal',
     description: '轻量水平环绕，适合移动端性能优化',
+    descriptionEn: 'Lightweight horizontal orbit optimized for mobile performance',
     modeId: 'horizontal',
     params: {
       heightOffset: 0,
@@ -137,6 +163,7 @@ export const BUILTIN_PRESETS: OrbitPreset[] = [
     },
     duration: 10000,
     tags: ['移动端', '轻量'],
+    tagsEn: ['Mobile', 'Lightweight'],
   },
 ];
 

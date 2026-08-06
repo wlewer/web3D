@@ -17,7 +17,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Card, Upload, Button, Select, Radio, Space, Table, Tag, Progress,
-  message, Typography, Empty, Tooltip, Row, Col, Modal, List,
+  message, Typography, Empty, Tooltip, Row, Col, Modal, List, theme,
 } from 'antd';
 import {
   InboxOutlined, SwapOutlined, DownloadOutlined,
@@ -82,6 +82,7 @@ const ModelConvertPage: React.FC = () => {
 
   const pollTimers = useRef<Map<string, NodeJS.Timeout>>(new Map());
   const allModels = useRef<any[]>([]);
+  const { token } = theme.useToken();
 
   // ========== 轮询 ==========
   const startPolling = useCallback((recordId: string, taskId: string) => {
@@ -537,7 +538,7 @@ const ModelConvertPage: React.FC = () => {
       render: (_: any, r: ConvertRecord) => (
         <Space size={4}>
           <Tag color="blue">{r.sourceFormat.toUpperCase()}</Tag>
-          <SwapOutlined style={{ fontSize: 11, color: '#999' }} />
+          <SwapOutlined style={{ fontSize: 11, color: token.colorTextTertiary }} />
           <Tag color={r.targetFormat === 'auto' ? 'volcano' : 'green'}>
             {r.targetFormat === 'auto' ? '🎬 流式' : r.targetFormat.toUpperCase()}
           </Tag>
@@ -551,7 +552,7 @@ const ModelConvertPage: React.FC = () => {
         r.status === 'converting' ? (
           <Space size={6}>
             <Progress type="circle" percent={r.progress} size={24}
-              strokeColor={{ '0%': '#1677ff', '100%': '#52c41a' }} />
+              strokeColor={{ '0%': token.colorPrimary, '100%': token.colorSuccess }} />
             <div>
               <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', display: 'block' }}>{r.progress}%</Text>
               {r.elapsed && <Text type="secondary" style={{ fontSize: 10 }}>{r.elapsed}</Text>}
@@ -585,7 +586,7 @@ const ModelConvertPage: React.FC = () => {
                 <Tag color="volcano" style={{ fontSize: 10, padding: '0 4px', flexShrink: 0 }}>🎬流式</Tag>
               )}
               <Tooltip title={fullUrl || r.outputPath}>
-                <Text copyable={{ text: fullUrl || r.outputPath }} style={{ fontSize: 11, color: '#1677ff' }}>
+                <Text copyable={{ text: fullUrl || r.outputPath }} style={{ fontSize: 11, color: token.colorPrimary }}>
                   {displayPath}
                 </Text>
               </Tooltip>
@@ -729,7 +730,7 @@ const ModelConvertPage: React.FC = () => {
         width={740} styles={{ body: { padding: '10px' } }}>
         {/* 过滤开关 */}
         <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={{ fontSize: 12, color: '#888' }}>
+          <Text style={{ fontSize: 12, color: token.colorTextTertiary }}>
             {showAllInLibrary
               ? `全部 ${allModels.current.length} 个模型（已灰显不可转换格式）`
               : `已筛选 ${libraryModels.length} 个可流式转换模型（GSplat 格式）`}
@@ -757,16 +758,16 @@ const ModelConvertPage: React.FC = () => {
                     );
                   }}
                   style={{
-                    background: isSelected ? '#e6f4ff' : '#14141c',
-                    border: isSelected ? '2px solid #1677ff'
-                      : isConvertible ? '1px solid rgba(255,255,255,0.06)'
-                      : '1px solid rgba(255,100,100,0.15)',
+                    background: isSelected ? token.colorPrimaryBg : token.colorBgContainer,
+                    border: isSelected ? `1px solid ${token.colorPrimary}`
+                      : isConvertible ? `1px solid ${token.colorBorder}`
+                      : `1px solid ${token.colorErrorBorder || token.colorError}`,
                     borderRadius: 6, padding: 6, cursor: isConvertible ? 'pointer' : 'not-allowed',
                     position: 'relative', opacity: isConvertible ? 1 : 0.45,
                   }}>
                   <div style={{
                     width: '100%', aspectRatio: '1', borderRadius: 4, overflow: 'hidden',
-                    background: 'linear-gradient(135deg, #1a1a2e, #16213e)',
+                    background: token.colorFillSecondary,
                     display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24,
                   }}>
                     {item.thumbnailUrl && (
@@ -774,12 +775,12 @@ const ModelConvertPage: React.FC = () => {
                         style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', inset: 0 }}
                         onError={(e: any) => { e.target.style.display = 'none'; }} alt="" />
                     )}
-                    <FileTextOutlined style={{ color: 'rgba(255,255,255,0.6)' }} />
+                    <FileTextOutlined style={{ color: token.colorTextQuaternary }} />
                   </div>
                   {isSelected && (
                     <div style={{
                       position: 'absolute', top: 3, right: 3, width: 20, height: 20,
-                      borderRadius: '50%', background: '#1677ff', color: '#fff',
+                      borderRadius: '50%', background: token.colorPrimary, color: '#fff',
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       fontSize: 11, fontWeight: 'bold', zIndex: 2,
                     }}>✓</div>
@@ -787,11 +788,11 @@ const ModelConvertPage: React.FC = () => {
                   {isConvertible && (
                     <div style={{
                       position: 'absolute', top: 3, left: 3, zIndex: 2,
-                      background: 'rgba(82,196,26,0.85)', color: '#fff',
+                      background: token.colorSuccess, color: '#fff',
                       fontSize: 10, padding: '0 5px', borderRadius: 3, lineHeight: '16px',
                     }}>✓可转</div>
                   )}
-                  <div style={{ fontSize: 11, color: '#f0f0f0', fontWeight: 600, marginTop: 4,
+                  <div style={{ fontSize: 11, color: token.colorText, fontWeight: 600, marginTop: 4,
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {item.displayName || item.name}
                   </div>
@@ -801,11 +802,11 @@ const ModelConvertPage: React.FC = () => {
                       {(item.format || '未知').toUpperCase()}
                     </Tag>
                     {isConvertible && (
-                      <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0, color: '#1677ff' }}>
+                      <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0, color: token.colorPrimary }}>
                         →流式
                       </Tag>
                     )}
-                    <Text style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
+                    <Text style={{ fontSize: 10, color: token.colorTextTertiary }}>
                       {item.fileSize ? `${(item.fileSize / 1024 / 1024).toFixed(1)}MB` : '-'}
                     </Text>
                   </div>
@@ -826,8 +827,8 @@ const ModelConvertPage: React.FC = () => {
         width={680}>
         {localScanLoading ? (
           <div style={{ textAlign: 'center', padding: '30px 0' }}>
-            <LoadingOutlined style={{ fontSize: 28, color: '#1677ff' }} />
-            <div style={{ marginTop: 10, color: '#999', fontSize: 12 }}>正在扫描模型目录...</div>
+            <LoadingOutlined style={{ fontSize: 28, color: token.colorPrimary }} />
+            <div style={{ marginTop: 10, color: token.colorTextTertiary, fontSize: 12 }}>正在扫描模型目录...</div>
           </div>
         ) : localScanResults.length === 0 ? (
           <Empty description="本地未找到模型文件" />
@@ -842,7 +843,7 @@ const ModelConvertPage: React.FC = () => {
               return (
                 <List.Item
                   onClick={() => setLocalSelectedFile(isSelected ? null : item.path)}
-                  style={{ cursor: 'pointer', background: isSelected ? '#e6f4ff' : undefined, borderRadius: 6, padding: '4px 10px' }}
+                  style={{ cursor: 'pointer', background: isSelected ? token.colorPrimaryBg : undefined, borderRadius: 6, padding: '4px 10px' }}
                   extra={
                     <Space size={6}>
                       <Tag color={colorMap[item.format] || 'default'}>{item.format.toUpperCase()}</Tag>
@@ -850,7 +851,7 @@ const ModelConvertPage: React.FC = () => {
                     </Space>
                   }>
                   <List.Item.Meta
-                    avatar={<FileTextOutlined style={{ fontSize: 20, color: isSelected ? '#1677ff' : '#8c8c8c' }} />}
+                    avatar={<FileTextOutlined style={{ fontSize: 20, color: isSelected ? token.colorPrimary : token.colorTextTertiary }} />}
                     title={
                       <Space size={6}>
                         <Text style={{ fontSize: 12 }}>{item.name}</Text>
@@ -885,7 +886,7 @@ const ModelConvertPage: React.FC = () => {
             onError={() => { message.destroy('preview-loading'); message.error('预览加载失败'); }}
           />
         ) : (
-          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#999' }}>
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: token.colorTextTertiary }}>
             无法加载预览
           </div>
         )}

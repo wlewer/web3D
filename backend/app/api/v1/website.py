@@ -29,6 +29,8 @@ from app.schemas.website_template import (
     NavMenuUpdate,
     NavMenuResponse,
     NavMenuListResponse,
+    NavMenuFlatResponse,
+    NavMenuFlatListResponse,
     NavMenuBatchSortRequest,
     TemplateCreate,
     TemplateUpdate,
@@ -112,13 +114,16 @@ async def list_nav_menus(
                             detail=f"Failed to list nav menus: {str(e)}")
 
 
-@nav_router.get("/flat", response_model=NavMenuListResponse)
+@nav_router.get("/flat", response_model=NavMenuFlatListResponse)
 async def list_nav_menus_flat(
     db: AsyncSession = Depends(get_db),
     scope: Optional[str] = Query(None, description="菜单作用域: website | admin"),
     include_hidden: bool = Query(False),
 ):
-    """获取导航菜单（平铺列表，供 admin 表格使用）"""
+    """获取导航菜单（平铺列表，供 admin 表格使用）
+    ★ 关键(2026-08-05)：使用 NavMenuFlatResponse（无 children 字段）避免 Pydantic
+      报 "children Input should be a valid list" 错误。树状结构请用 GET / 。
+    """
     try:
         stmt = select(NavMenu).order_by(NavMenu.parent_id.asc(), NavMenu.sort_order.asc())
         if scope:
@@ -128,10 +133,9 @@ async def list_nav_menus_flat(
         result = await db.execute(stmt)
         menus = result.scalars().all()
         total = len(menus)
-        return NavMenuListResponse(
-            data=[NavMenuResponse.model_validate(m) for m in menus],
-            total=total,
-        )
+        # ★ 直接用 NavMenuFlatResponse 校验（无 children 字段），ORM model_validate 自动映射字段
+        flat_data = [NavMenuFlatResponse.model_validate(m) for m in menus]
+        return NavMenuFlatListResponse(data=flat_data, total=total)
     except Exception as e:
         logger.error(f"Failed to list nav menus flat: {str(e)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -311,7 +315,22 @@ async def list_templates(
     status_filter: Optional[str] = Query(None, alias="status"),
     layout_type: Optional[str] = None,
 ):
-    """获取模板列表（分页+筛选）"""
+    """获取模板列表（分页+筛选）
+    ★ 使用 _orm_to_dict 手动序列化 ORM 对象，避免 Pydantic model_validate 触发
+      creator/slots/nav_menus 等关系的懒加载异常（MissingGreenlet → 500）。
+    """
+    def _template_to_dict(t) -> dict:
+        """将 WebsiteTemplate ORM 对象转为普通 dict（仅列字段，不含关系）。"""
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(t, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        # slots 在列表接口中不加载（避免 N+1 查询），设为空列表
+        d['slots'] = []
+        return d
+
     try:
         conditions = []
         if name:
@@ -333,13 +352,14 @@ async def list_templates(
         total = count_result.scalar()
 
         offset = (page - 1) * page_size
-        stmt = select(WebsiteTemplate).options(selectinload(WebsiteTemplate.slots)).where(*conditions).order_by(WebsiteTemplate.updated_at.desc()).offset(offset).limit(page_size)
+        stmt = select(WebsiteTemplate).where(*conditions).order_by(WebsiteTemplate.updated_at.desc()).offset(offset).limit(page_size)
         result = await db.execute(stmt)
         templates = result.scalars().all()
         total_pages = math.ceil(total / page_size) if total > 0 else 0
 
+        # 使用手动序列化避免关系懒加载
         return TemplateListResponse(
-            data=[TemplateResponse.model_validate(t) for t in templates],
+            data=[_template_to_dict(t) for t in templates],
             total=total,
             page=page,
             page_size=page_size,
@@ -359,7 +379,15 @@ async def get_template(template_id: str, db: AsyncSession = Depends(get_db)):
         template = result.scalar_one_or_none()
         if not template:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化避免关系懒加载
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:
@@ -393,10 +421,16 @@ async def create_template(
         db.add(template)
         await db.commit()
         await db.refresh(template)
-        # 显式设置空插槽列表，避免懒加载触发 MissingGreenlet
-        template.slots = []
         logger.info(f"WebsiteTemplate created: {template.id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = []
+        return TemplateResponse(**d)
     except Exception as e:
         await db.rollback()
         logger.error(f"Failed to create template: {str(e)}")
@@ -425,7 +459,15 @@ async def update_template(
         await db.commit()
         await db.refresh(template)
         logger.info(f"WebsiteTemplate updated: {template_id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:
@@ -487,7 +529,15 @@ async def publish_template(
         await db.commit()
         await db.refresh(template)
         logger.info(f"WebsiteTemplate published: {template_id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:

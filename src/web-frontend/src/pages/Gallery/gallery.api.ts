@@ -88,6 +88,29 @@ export const CATEGORY_LABELS: Record<string, string> = {
   other: '其他',
 };
 
+/** 模型分类英文显示映射（与 CATEGORY_LABELS 对称） */
+export const CATEGORY_LABELS_EN: Record<string, string> = {
+  character: 'Character',
+  scene: 'Scene',
+  prop: 'Prop',
+  vehicle: 'Vehicle',
+  box: 'Gift Box',
+  animation: 'Animation',
+  nature: 'Nature',
+  animal: 'Animal',
+  architecture: 'Architecture',
+  food: 'Food',
+  industry: 'Industry',
+  art: 'Art',
+  other: 'Other',
+};
+
+/** 按当前语言返回分类显示名 */
+export function getCategoryLabel(cat?: string | null, isZh = true): string {
+  const key = cat || 'other';
+  return isZh ? (CATEGORY_LABELS[key] || key) : (CATEGORY_LABELS_EN[key] || key);
+}
+
 /**
  * 格式化文件大小
  */
@@ -257,5 +280,35 @@ export const DEFAULT_LAYOUTS: Record<string, LayoutConfig> = {
     pageSize: 6,
     thumbnail: '1x6',
     responsive: [],
+  },
+  // ★ 实验界面风格（SOG 实验室同款）：3 列网格，每行 3 张卡片，9 张/页（与 /app/streamed-sog/ 一致）
+  'sog-lab-3': {
+    name: '实验界面 3×N（SOG 风格）',
+    nameEn: 'Lab 3×N (SOG)',
+    columns: 3,
+    rows: 3,
+    gap: 18,
+    padding: 18,
+    pageSize: 9,
+    thumbnail: 'sog-lab-3',
+    responsive: [
+      { breakpoint: 1200, columns: 2, rows: 5 },
+      { breakpoint: 900, columns: 1, rows: 9 },
+    ],
+  },
+  // ★ 实验界面风格：4 列网格，每行 4 张卡片，8 张/页（高密度实验台风格）
+  'sog-lab-4': {
+    name: '实验界面 4×N（SOG 风格）',
+    nameEn: 'Lab 4×N (SOG)',
+    columns: 4,
+    rows: 2,
+    gap: 14,
+    padding: 14,
+    pageSize: 8,
+    thumbnail: 'sog-lab-4',
+    responsive: [
+      { breakpoint: 1200, columns: 3, rows: 3 },
+      { breakpoint: 900, columns: 2, rows: 4 },
+    ],
   },
 };

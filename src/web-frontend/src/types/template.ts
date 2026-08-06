@@ -37,7 +37,10 @@ export interface NavMenuListResponse {
 
 // ===== 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）=====
 // NavMenuItem.config.render_engine 承载菜单级引擎版本选配，向后兼容（旧菜单无此字段）。
-// 引擎类型用字符串，避免与 showcase 模块循环依赖；取值与后端 render_engines.engine_key 对齐。
+// ★ 字段保持 snake_case：渲染链路（templateService / resolveViewer / TemplateRenderer 等）用原生 fetch，
+//   不经过 axios interceptor，数据是 snake_case。只有 AdminMenuManagement 用 axiosInstance（转 camel），
+//   它在取值处用 as 断言 + 兼容处理（见该文件 openEdit）。
+//   引擎类型用字符串，避免与 showcase 模块循环依赖；取值与后端 render_engines.engine_key 对齐。
 export type NavEngineKey = string;
 export interface NavEngineConfig {
   /** 引擎类型（spark/iframe/playcanvas...），与后端 render_engines.engine_key 对齐 */

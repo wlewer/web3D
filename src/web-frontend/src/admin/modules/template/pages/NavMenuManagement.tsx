@@ -7,14 +7,14 @@ import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
   Button, Space, Tag, Switch, Input, InputNumber, message,
   Popconfirm, Card, Tooltip, Select, Form, Drawer, Modal,
-  Row, Col, Divider, Tabs,
+  Row, Col, Divider, Tabs, Radio,
   type TableColumnsType,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined,
-  MenuOutlined,
+  MenuOutlined, ExportOutlined,
 } from '@ant-design/icons';
-import { fetchGalleryLayouts, type LayoutConfig } from '@/pages/Gallery/gallery.api';
+import { fetchGalleryLayouts, DEFAULT_LAYOUTS, type LayoutConfig } from '@/pages/Gallery/gallery.api';
 import type { NavEngineConfig } from '@/types/template';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 
@@ -69,6 +69,7 @@ interface RenderEngineRecord {
   viewer_path: string | null;
   status: string;
   priority: number;
+  display_name?: string;
 }
 
 const PAGE_COMPONENT_OPTIONS = [
@@ -78,6 +79,7 @@ const PAGE_COMPONENT_OPTIONS = [
   { value: 'showcase', label: '3D 展厅 (ShowcasePage)' },
   { value: 'upload', label: '上传 (UploadPage)' },
   { value: 'spark-editor', label: 'Spark编辑器' },
+  { value: 'splat-editor', label: '官方SuperSplat编辑器（带模型库）' },
   { value: 'book', label: '图书查看器' },
   { value: 'week2-components-test', label: '组件测试' },
   { value: 'streamed-sog-lab', label: '3D-SOG 实验室 (SogLabView)' },
@@ -122,15 +124,21 @@ export const NavMenuManagement: React.FC = () => {
     }
   }, []);
 
-  // 获取渲染引擎版本列表（阶段 4）——只取 stable，与前端 resolveViewer 的 pickStable 口径一致
+  // 获取渲染引擎版本列表（阶段 4）——拉取所有引擎（包含 disabled/beta），让管理员能看到完整选项；
+  //   仅 stable 可被绑定为「留空=跟随全局」默认；其他状态在 Select 中显示但标记为 disabled。
   const fetchEngines = useCallback(async () => {
     try {
-      const resp = await apiFetch<{ data: RenderEngineRecord[] }>('/render-engines?status=stable');
-      const list = Array.isArray(resp?.data) ? resp.data : [];
+      const resp = await apiFetch<{ success?: boolean; total?: number; data?: RenderEngineRecord[] }>('/render-engines?page_size=100');
+      // 后端返回格式: { success: true, total: N, data: [...] }
+      const raw = resp?.data;
+      const list = Array.isArray(raw) ? raw : (Array.isArray(resp) ? resp : []);
+      console.log('[NavMenu] 渲染引擎版本共', list.length, '个:', list.map(e => `${e.engine_key}@${e.version}(${e.status})`).join(', '));
+      if (list.length === 0) {
+        console.warn('[NavMenu] 渲染引擎列表为空，请检查：1) 后端是否运行 2) 是否已登录 3) 数据库是否有引擎记录');
+      }
       setEngines(list);
-    } catch {
-      // 静默失败：引擎表不可用时该区块仅显示为空，不阻断菜单编辑
-      console.debug('[NavMenu] render-engines API 不可用');
+    } catch (err) {
+      console.warn('[NavMenu] render-engines API 失败，请检查后端是否运行/是否登录:', err);
     }
   }, []);
 
@@ -142,13 +150,13 @@ export const NavMenuManagement: React.FC = () => {
   const fetchGalleryLayoutOptions = useCallback(async () => {
     try {
       const res = await fetchGalleryLayouts();
-      if (res?.value?.layouts) {
-        const options = Object.entries(res.value.layouts).map(([key, cfg]: [string, LayoutConfig]) => ({
-          key,
-          name: cfg.name,
-        }));
-        setGalleryLayoutOptions(options);
-      }
+      // ★ 合并：后端 layouts + 前端 DEFAULT_LAYOUTS（后端没 'sog-lab' 等新选项时由前端兜底补全）
+      const merged: Record<string, LayoutConfig> = { ...DEFAULT_LAYOUTS, ...(res?.value?.layouts || {}) };
+      const options = Object.entries(merged).map(([key, cfg]: [string, LayoutConfig]) => ({
+        key,
+        name: cfg.name,
+      }));
+      setGalleryLayoutOptions(options);
     } catch {
       console.debug('Gallery layouts API 不可用');
     }
@@ -174,15 +182,33 @@ export const NavMenuManagement: React.FC = () => {
         page_component: menu.page_component || undefined,
         sort_order: menu.sort_order,
         is_visible: menu.is_visible,
+        // 懒加载（基本配置）：基于 IntersectionObserver，3+ 列布局默认开启
+        lazy_load: (menu as any).lazy_load === true,
+        // 「高级设置」字段（数据库有但前端暂未消费，仅占位）
         auth_required: menu.auth_required,
+        terminal: (menu as any).terminal || 'web',
+        menu_type: (menu as any).menu_type ?? 1,
+        component_key: (menu as any).component_key || '',
+        perms: (menu as any).perms || '',
+        redirect: (menu as any).redirect || '',
+        is_hidden: (menu as any).is_hidden ?? false,
+        always_show: (menu as any).always_show ?? false,
+        keep_alive: (menu as any).keep_alive ?? false,
+        show_badge: (menu as any).show_badge ?? false,
+        route_params: typeof (menu as any).route_params === 'string'
+          ? (menu as any).route_params
+          : ((menu as any).route_params ? JSON.stringify((menu as any).route_params, null, 2) : ''),
         gallery_layout: (menu.config as any)?.gallery_layout || undefined,
         external_url: (menu.config as any)?.external_url || '',
         card_height: (menu.config as any)?.card_height || undefined,
+        card_width: (menu.config as any)?.card_width || undefined,
         show_poster: (menu.config as any)?.show_poster !== false,
         hover_load: (menu.config as any)?.hover_load !== false,
         hover_preview: (menu.config as any)?.hover_preview !== false,
         show_model_switcher: (menu.config as any)?.show_model_switcher !== false,
         model_switcher_side: (menu.config as any)?.model_switcher_side || 'right',
+        model_switcher_x: (menu.config as any)?.model_switcher_x ?? 0,
+        model_switcher_y: (menu.config as any)?.model_switcher_y ?? 0,
         default_model_id: (menu.config as any)?.default_model_id || '',
         editable: (menu.config as any)?.editable !== false,
         annotations_json: typeof (menu.config as any)?.annotations_json === 'string'
@@ -191,7 +217,22 @@ export const NavMenuManagement: React.FC = () => {
       });
     } else {
       form.resetFields();
-      form.setFieldsValue({ sort_order: 0, is_visible: true, auth_required: false });
+      form.setFieldsValue({
+        sort_order: 0,
+        is_visible: true,
+        lazy_load: false,  // false = 用自动判断（≥3 列开启）
+        auth_required: false,
+        terminal: 'web',
+        menu_type: 1,
+        component_key: '',
+        perms: '',
+        redirect: '',
+        is_hidden: false,
+        always_show: false,
+        keep_alive: false,
+        show_badge: false,
+        route_params: '',
+      });
     }
     setDrawerOpen(true);
   };
@@ -209,7 +250,21 @@ export const NavMenuManagement: React.FC = () => {
         page_component: values.page_component || null,
         sort_order: values.sort_order,
         is_visible: values.is_visible,
-        auth_required: values.auth_required,
+        lazy_load: values.lazy_load === true,
+        // 「高级设置」字段（数据库有，前端暂未消费）
+        auth_required: values.auth_required ?? false,
+        terminal: values.terminal || 'web',
+        menu_type: values.menu_type ?? 1,
+        component_key: values.component_key || null,
+        perms: values.perms || null,
+        redirect: values.redirect || null,
+        is_hidden: values.is_hidden ?? false,
+        always_show: values.always_show ?? false,
+        keep_alive: values.keep_alive ?? false,
+        show_badge: values.show_badge ?? false,
+        route_params: values.route_params && values.route_params.trim()
+          ? (() => { try { return JSON.parse(values.route_params); } catch { return null; } })()
+          : null,
       };
 
       // 处理 config 字段：gallery_layout + external_url + SOG 实验室布局属性
@@ -217,11 +272,15 @@ export const NavMenuManagement: React.FC = () => {
       if (values.gallery_layout) configDraft.gallery_layout = values.gallery_layout;
       if (values.external_url) configDraft.external_url = values.external_url;
       if (typeof values.card_height === 'number') configDraft.card_height = values.card_height;
+      if (typeof values.card_width === 'number') configDraft.card_width = values.card_width;
       if (values.show_poster === false) configDraft.show_poster = false;
       if (values.hover_load === false) configDraft.hover_load = false;
+      if (values.lazy_load === true) configDraft.lazy_load = true;
       if (values.hover_preview === false) configDraft.hover_preview = false;
       if (values.show_model_switcher === false) configDraft.show_model_switcher = false;
       if (values.model_switcher_side) configDraft.model_switcher_side = values.model_switcher_side;
+      if (typeof values.model_switcher_x === 'number') configDraft.model_switcher_x = values.model_switcher_x;
+      if (typeof values.model_switcher_y === 'number') configDraft.model_switcher_y = values.model_switcher_y;
       // 3D 标注编辑器配置
       if (values.default_model_id) configDraft.default_model_id = values.default_model_id;
       if (values.editable === false) configDraft.editable = false;
@@ -279,6 +338,8 @@ export const NavMenuManagement: React.FC = () => {
       }
       // ★ 引擎绑定变更后失效解析缓存（默认 30s TTL），否则官网需等缓存过期才生效
       invalidateEngineCache();
+      // ★ 通知前台 App.tsx 重新拉 navItems，使新引擎绑定/布局立即生效
+      window.dispatchEvent(new Event('navmenu:updated'));
       setDrawerOpen(false);
       fetchMenus();
     } catch (err: any) {
@@ -402,12 +463,14 @@ export const NavMenuManagement: React.FC = () => {
       render: (_, record) => {
         const re = (record.config as any)?.render_engine as NavEngineConfig | undefined;
         if (!re?.engine_key) return <Tag color="default">跟随全局</Tag>;
+        const disp = engines.find(e => e.engine_key === re.engine_key)?.display_name || re.engine_key;
+        const label = disp === re.engine_key ? re.engine_key : `${disp}（${re.engine_key}）`;
         if (re.viewer_path) {
-          return <Tooltip title={re.viewer_path}><Tag color="magenta">{re.engine_key} · 自定义路径</Tag></Tooltip>;
+          return <Tooltip title={re.viewer_path}><Tag color="magenta">{label} · 自定义路径</Tag></Tooltip>;
         }
         return re.version
-          ? <Tag color="gold">{re.engine_key}@{re.version}</Tag>
-          : <Tag color="green">{re.engine_key} · 最新 stable</Tag>;
+          ? <Tag color="gold">{label}@{re.version}</Tag>
+          : <Tag color="green">{label} · 最新 stable</Tag>;
       },
     },
     {
@@ -503,7 +566,12 @@ export const NavMenuManagement: React.FC = () => {
                 label: '基本信息',
                 children: (
                   <>
-                    {/* 中文名称 + 英文名称 */}
+                    <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                      官网导航采用扁平结构（不支持子菜单），字段已精简到最低需要。
+                      所有字段均已贯通前后端：写入数据库 + 前端导航渲染实时生效。
+                    </div>
+
+                    {/* 中文名称 + 英文名称（双语标题，存储为 JSON 多语言） */}
                     <Row gutter={16}>
                       <Col span={12}>
                         <Form.Item name="label_zh" label="中文名称" rules={[{ required: true, message: '请输入中文名称' }]}>
@@ -511,7 +579,7 @@ export const NavMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="label_en" label="英文名称" rules={[{ required: true, message: '请输入英文名称' }]}>
+                        <Form.Item name="label_en" label="英文名称" tooltip="存储在 label.en，浏览器语言切换为英文时显示">
                           <Input placeholder="如：Gallery" />
                         </Form.Item>
                       </Col>
@@ -520,12 +588,12 @@ export const NavMenuManagement: React.FC = () => {
                     {/* 图标 + 排序 */}
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="icon" label="图标" tooltip="支持 emoji，如 🏭">
+                        <Form.Item name="icon" label="图标" tooltip="支持 emoji（如 🏭）或 iconify ID（如 mdi:factory）。官网导航用 emoji 即可">
                           <Input placeholder="如：🏭" maxLength={10} />
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="sort_order" label="排序" tooltip="数字越小越靠前">
+                        <Form.Item name="sort_order" label="排序" tooltip="数字越小越靠前。保存后立即生效">
                           <InputNumber min={0} style={{ width: '100%' }} />
                         </Form.Item>
                       </Col>
@@ -539,16 +607,16 @@ export const NavMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="page_title" label="页面标题">
+                        <Form.Item name="page_title" label="页面标题" tooltip="浏览器标签页标题，留空则用中文名称">
                           <Input placeholder="浏览器标签页标题" />
                         </Form.Item>
                       </Col>
                     </Row>
 
-                    {/* 绑定模板 + 遗留页面组件 */}
+                    {/* 绑定模板 + 遗留页面组件（双模渲染二选一） */}
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="template_id" label="绑定模板" tooltip="绑定后使用模板渲染模式">
+                        <Form.Item name="template_id" label="绑定模板" tooltip="绑定后使用模板引擎渲染（推荐用于结构化页面）；留空则使用遗留组件模式">
                           <Select
                             allowClear
                             placeholder="留空 = 使用遗留组件模式"
@@ -557,7 +625,7 @@ export const NavMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="page_component" label="遗留页面组件" tooltip="未绑定模板时生效">
+                        <Form.Item name="page_component" label="遗留页面组件" tooltip="未绑定模板时生效；模板模式下会被忽略">
                           <Select
                             allowClear
                             placeholder="选择已有页面组件"
@@ -567,15 +635,10 @@ export const NavMenuManagement: React.FC = () => {
                       </Col>
                     </Row>
 
-                    {/* 可见 + 需要登录 */}
+                    {/* 可见 */}
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="is_visible" label="可见" valuePropName="checked">
-                          <Switch />
-                        </Form.Item>
-                      </Col>
-                      <Col span={12}>
-                        <Form.Item name="auth_required" label="需要登录" valuePropName="checked">
+                        <Form.Item name="is_visible" label="可见" valuePropName="checked" tooltip="关闭后官网导航栏隐藏该菜单（直接访问路由仍生效）">
                           <Switch />
                         </Form.Item>
                       </Col>
@@ -592,124 +655,220 @@ export const NavMenuManagement: React.FC = () => {
                       以下属性存储在菜单的 config 字段中，控制前端页面的布局和交互行为。
                     </div>
 
-                    {/* Gallery 布局 */}
-                    <Form.Item
-                      name="gallery_layout"
-                      label="Gallery 布局"
-                      tooltip="仅对画廊类页面生效（gallery / supersplat-gallery）。选中的布局 key 存储在 config.gallery_layout"
-                    >
-                      <Select
-                        allowClear
-                        placeholder="默认：使用全局画廊布局"
-                        options={galleryLayoutOptions.map(o => ({ value: o.key, label: `${o.name} (${o.key})` }))}
-                      />
-                    </Form.Item>
+                    <Tabs
+                      size="small"
+                      type="card"
+                      defaultActiveKey="basic"
+                      items={[
+                        {
+                          key: 'basic',
+                          label: '基础布局',
+                          children: (
+                            <>
+                              {/* Gallery 布局 */}
+                              <Form.Item
+                                name="gallery_layout"
+                                label="Gallery 布局"
+                                tooltip="仅对画廊类页面生效（gallery / supersplat-gallery）。选中的布局 key 存储在 config.gallery_layout"
+                              >
+                                <Select
+                                  allowClear
+                                  placeholder="默认：使用全局画廊布局"
+                                  options={galleryLayoutOptions.map(o => ({ value: o.key, label: `${o.name} (${o.key})` }))}
+                                />
+                              </Form.Item>
 
-                    {/* 外部链接 URL */}
-                    <Form.Item
-                      name="external_url"
-                      label="外部链接 URL"
-                      tooltip="选填。填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url"
-                    >
-                      <Input placeholder="如 /app/streamed-sog/（留空 = 用内部路由渲染）" />
-                    </Form.Item>
+                              {/* 外部链接 URL */}
+                              <Form.Item
+                                name="external_url"
+                                label="外部链接 URL"
+                                tooltip="选填。填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url"
+                              >
+                                <Input placeholder="如 /app/streamed-sog/（留空 = 用内部路由渲染）" />
+                              </Form.Item>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'sog',
+                          label: '3D-SOG 实验室',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                控制 SOG 实验室页面的卡片尺寸和加载策略。
+                              </div>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 4 }}>3D-SOG 实验室</Divider>
+                              {/* 卡片宽高 */}
+                              <Row gutter={16}>
+                                <Col span={12}>
+                                  <Form.Item
+                                    name="card_height"
+                                    label="卡片高度 (px)"
+                                    tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600"
+                                  >
+                                    <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={12}>
+                                  <Form.Item
+                                    name="card_width"
+                                    label="卡片宽度 (px)"
+                                    tooltip="SOG 实验室每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800"
+                                  >
+                                    <InputNumber min={160} max={800} step={20} placeholder="自适应" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
 
-                    {/* 卡片高度 */}
-                    <Form.Item
-                      name="card_height"
-                      label="卡片高度 (px)"
-                      tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600"
-                    >
-                      <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
-                    </Form.Item>
+                              {/* 显示海报占位 / 悬浮才加载 / 悬浮自动预览 */}
+                              <Row gutter={16}>
+                                <Col span={8}>
+                                  <Form.Item name="show_poster" label="显示海报占位" valuePropName="checked" tooltip="未加载完成前显示海报图（默认开）">
+                                    <Switch defaultChecked />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={8}>
+                                  <Form.Item name="hover_load" label="悬浮才加载" valuePropName="checked" tooltip="鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）">
+                                    <Switch defaultChecked />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={8}>
+                                  <Form.Item name="lazy_load" label="滚动懒加载" valuePropName="checked"
+                                    tooltip="基于 IntersectionObserver：3+ 列布局默认开启，2- 列默认关闭。开启后页面顶部出现「全部加载」按钮">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={8}>
+                                  <Form.Item name="hover_preview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）。关闭后需点击卡片才能打开全屏。">
+                                    <Switch defaultChecked />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'switcher',
+                          label: '模型切换面板',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。
+                              </div>
 
-                    {/* 显示海报占位 / 悬浮才加载 / 悬浮自动预览 */}
-                    <Row gutter={16}>
-                      <Col span={8}>
-                        <Form.Item name="show_poster" label="显示海报占位" valuePropName="checked" tooltip="未加载完成前显示海报图（默认开）">
-                          <Switch defaultChecked />
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="hover_load" label="悬浮才加载" valuePropName="checked" tooltip="鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）">
-                          <Switch defaultChecked />
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="hover_preview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）。关闭后需点击卡片才能打开全屏。">
-                          <Switch defaultChecked />
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                              {/* 显示模型切换侧边栏 + 位置选择 */}
+                              <Row gutter={16}>
+                                <Col span={12}>
+                                  <Form.Item
+                                    name="show_model_switcher"
+                                    label="显示模型切换面板"
+                                    valuePropName="checked"
+                                    tooltip="是否显示可切换模型的侧边栏（与 supersplat viewer 一致）。Gallery 页面和 3D-SOG 实验室均生效。关闭后两处页面的模型切换面板与入口按钮全部隐藏。"
+                                  >
+                                    <Switch defaultChecked />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={12}>
+                                  <Form.Item
+                                    name="model_switcher_side"
+                                    label="面板位置"
+                                    tooltip="模型切换面板显示在哪一侧。Gallery 页面和 3D-SOG 实验室均生效。默认右侧。"
+                                  >
+                                    <Select
+                                      placeholder="默认：右侧"
+                                      options={[
+                                        { value: 'right', label: '右侧 (right)' },
+                                        { value: 'left', label: '左侧 (left)' },
+                                      ]}
+                                    />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>模型切换面板</Divider>
+                              {/* 面板 X/Y 坐标偏移 + 预览按钮 */}
+                              <Row gutter={16}>
+                                <Col span={11}>
+                                  <Form.Item
+                                    name="model_switcher_x"
+                                    label="面板 X 坐标 (px)"
+                                    tooltip="模型切换面板相对默认位置的横向偏移。正数向右，负数向左。默认 0。"
+                                  >
+                                    <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={11}>
+                                  <Form.Item
+                                    name="model_switcher_y"
+                                    label="面板 Y 坐标 (px)"
+                                    tooltip="模型切换面板相对默认位置的纵向偏移。正数向下，负数向上。默认 0。"
+                                  >
+                                    <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={2} style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 8 }}>
+                                  <Tooltip title="新窗口打开对应官网页面，保存本对话框后可立即看到面板坐标效果">
+                                    <Button
+                                      size="small"
+                                      icon={<ExportOutlined />}
+                                      disabled={!editingMenu?.route}
+                                      onClick={() => {
+                                        if (editingMenu?.route) {
+                                          window.open(editingMenu.route, '_blank', 'noopener,noreferrer');
+                                        }
+                                      }}
+                                    >
+                                      预览
+                                    </Button>
+                                  </Tooltip>
+                                </Col>
+                              </Row>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'annotation',
+                          label: '3D 标注编辑器',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                以下配置仅对 page_component = "annotation-editor" 的 3D 标注编辑器页面生效。
+                              </div>
 
-                    {/* 显示模型切换侧边栏 + 位置选择 */}
-                    <Row gutter={16}>
-                      <Col span={12}>
-                        <Form.Item
-                          name="show_model_switcher"
-                          label="显示模型切换面板"
-                          valuePropName="checked"
-                          tooltip="是否显示可切换模型的侧边栏（与 supersplat viewer 一致）。Gallery 页面和 3D-SOG 实验室均生效。关闭后两处页面的模型切换面板与入口按钮全部隐藏。"
-                        >
-                          <Switch defaultChecked />
-                        </Form.Item>
-                      </Col>
-                      <Col span={12}>
-                        <Form.Item
-                          name="model_switcher_side"
-                          label="面板位置"
-                          tooltip="模型切换面板显示在哪一侧。Gallery 页面和 3D-SOG 实验室均生效。默认右侧。"
-                        >
-                          <Select
-                            placeholder="默认：右侧"
-                            options={[
-                              { value: 'right', label: '右侧 (right)' },
-                              { value: 'left', label: '左侧 (left)' },
-                            ]}
-                          />
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                              {/* 默认模型ID */}
+                              <Form.Item
+                                name="default_model_id"
+                                label="默认模型ID"
+                                tooltip="标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id"
+                              >
+                                <Input placeholder="如 3d-butterfly（留空 = 第一个可用模型）" />
+                              </Form.Item>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>3D 标注编辑器</Divider>
-                    <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                      以下配置仅对 page_component = "annotation-editor" 的 3D 标注编辑器页面生效。
-                    </div>
+                              {/* 允许编辑 */}
+                              <Form.Item
+                                name="editable"
+                                label="允许编辑标注"
+                                valuePropName="checked"
+                                tooltip="是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。"
+                              >
+                                <Switch defaultChecked />
+                              </Form.Item>
 
-                    {/* 默认模型ID */}
-                    <Form.Item
-                      name="default_model_id"
-                      label="默认模型ID"
-                      tooltip="标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id"
-                    >
-                      <Input placeholder="如 3d-butterfly（留空 = 第一个可用模型）" />
-                    </Form.Item>
-
-                    {/* 允许编辑 */}
-                    <Form.Item
-                      name="editable"
-                      label="允许编辑标注"
-                      valuePropName="checked"
-                      tooltip="是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。"
-                    >
-                      <Switch defaultChecked />
-                    </Form.Item>
-
-                    {/* 预置标注 JSON */}
-                    <Form.Item
-                      name="annotations_json"
-                      label="预置标注 JSON"
-                      tooltip="可选。JSON 数组，预置标注（后台预设，打开即显示）。每个标注：{title, description, position:[x,y,z], color}。留空则用模型自身 metadata_json.annotations。"
-                    >
-                      <Input.TextArea
-                        rows={4}
-                        placeholder='[{"title":"示例标注","description":"描述内容","position":[0,0.3,0],"color":"#22c55e"}]'
-                      />
-                    </Form.Item>
+                              {/* 预置标注 JSON */}
+                              <Form.Item
+                                name="annotations_json"
+                                label="预置标注 JSON"
+                                tooltip="可选。JSON 数组，预置标注（后台预设，打开即显示）。每个标注：{title, description, position:[x,y,z], color}。留空则用模型自身 metadata_json.annotations。"
+                              >
+                                <Input.TextArea
+                                  rows={4}
+                                  placeholder='[{"title":"示例标注","description":"描述内容","position":[0,0.3,0],"color":"#22c55e"}]'
+                                />
+                              </Form.Item>
+                            </>
+                          ),
+                        },
+                      ]}
+                    />
                   </>
                 ),
               },
@@ -741,10 +900,23 @@ export const NavMenuManagement: React.FC = () => {
                               // 切换引擎后旧版本号必然失效，清空避免存入非法组合
                               form.setFieldsValue({ engine_version: undefined });
                             }}
-                            options={Array.from(new Set(engines.map(e => e.engine_key))).map(k => ({
-                              value: k,
-                              label: k,
-                            }))}
+                            options={Array.from(new Set(engines.map(e => e.engine_key))).map(k => {
+                              const first = engines.find(e => e.engine_key === k);
+                              const disp = first?.display_name || k;
+                              const status = first?.status || 'unknown';
+                              // ★ 仅 stable 可绑定，其他状态渲染但 disabled（避免误绑到不可用引擎）
+                              const isBindable = status === 'stable';
+                              return {
+                                value: k,
+                                disabled: !isBindable,
+                                label: (
+                                  <span>
+                                    {disp === k ? k : `${disp}（${k}）`}
+                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{status}</Tag>}
+                                  </span>
+                                ),
+                              };
+                            })}
                           />
                         </Form.Item>
                       </Col>
@@ -763,7 +935,13 @@ export const NavMenuManagement: React.FC = () => {
                               .sort((a, b) => b.priority - a.priority)
                               .map(e => ({
                                 value: e.version,
-                                label: `${e.version}（${e.engine_kind} · priority ${e.priority}）`,
+                                disabled: e.status !== 'stable',
+                                label: (
+                                  <span>
+                                    {e.version}（{e.engine_kind} · priority {e.priority}）
+                                    {e.status !== 'stable' && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
+                                  </span>
+                                ),
                               }))}
                           />
                         </Form.Item>
@@ -789,9 +967,23 @@ export const NavMenuManagement: React.FC = () => {
                     </Form.Item>
 
                     {engines.length === 0 && (
-                      <Tag color="warning">
-                        未获取到 stable 引擎版本，请先在「渲染引擎管理」中发布版本
-                      </Tag>
+                      <div style={{ padding: '8px 12px', background: '#fff7e6', border: '1px solid #ffd591', borderRadius: 4, marginTop: 8 }}>
+                        <div style={{ color: '#d46b08', fontWeight: 600, marginBottom: 4 }}>
+                          ⚠ 未获取到引擎版本
+                        </div>
+                        <div style={{ fontSize: 12, color: '#874d00' }}>
+                          请检查：① 后端服务是否运行（localhost:8000）；② 是否已登录（localStorage 有 access_token）；③ 后端 /api/v1/render-engines 接口是否正常返回。
+                        </div>
+                        <Button size="small" type="link" onClick={fetchEngines}>点此重试</Button>
+                      </div>
+                    )}
+                    {engines.length > 0 && (
+                      <div style={{ fontSize: 11, color: '#666', marginTop: 6 }}>
+                        共 {engines.length} 个引擎版本（仅 stable 可绑定）：
+                        {engines.filter(e => e.status === 'stable').map(e =>
+                          <Tag key={e.engine_key} color="green" style={{ marginLeft: 4 }}>{e.display_name || e.engine_key}</Tag>
+                        )}
+                      </div>
                     )}
                   </>
                 ),
@@ -802,11 +994,99 @@ export const NavMenuManagement: React.FC = () => {
                 children: (
                   <>
                     <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                      高级配置项和调试选项将在此处扩展。
+                      以下字段已存入数据库（nav_menus 表对应列），但官网导航前端渲染管线暂未消费。
+                      保留用于将来扩展（如登录守卫、移动端 App 等），目前仅作数据占位。
                     </div>
-                    <Tooltip title="暂无额外配置项">
-                      <Tag color="default">当前无额外高级设置</Tag>
-                    </Tooltip>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8' }}>权限 / 终端</Divider>
+
+                    <Row gutter={16}>
+                      <Col span={12}>
+                        <Form.Item name="auth_required" label="需要登录" tooltip="数据库字段 auth_required：开启后该菜单需登录用户才能访问，但前端路由守卫暂未消费此字段">
+                          <Switch />
+                        </Form.Item>
+                      </Col>
+                      <Col span={12}>
+                        <Form.Item name="terminal" label="终端" tooltip="数据库字段 terminal：web=PC 端，app=移动端。但前端目前未按 terminal 区分渲染目标">
+                          <Select
+                            options={[
+                              { label: 'Web (PC)', value: 'web' },
+                              { label: 'App (移动)', value: 'app' },
+                            ]}
+                          />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>侧边栏 / 路由表现</Divider>
+
+                    <Row gutter={16}>
+                      <Col span={8}>
+                        <Form.Item name="is_hidden" label="侧边栏隐藏" tooltip="数据库字段 is_hidden：官网导航前端菜单组件暂未按此字段过滤">
+                          <Radio.Group>
+                            <Radio value={false}>显示</Radio>
+                            <Radio value={true}>隐藏</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="always_show" label="始终显示根节点" tooltip="数据库字段 always_show：官网导航为扁平结构，该字段无意义，存值仅为后续扩展">
+                          <Radio.Group>
+                            <Radio value={false}>否</Radio>
+                            <Radio value={true}>是</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="keep_alive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展">
+                          <Radio.Group>
+                            <Radio value={false}>关闭</Radio>
+                            <Radio value={true}>开启</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Row gutter={16}>
+                      <Col span={8}>
+                        <Form.Item name="show_badge" label="红点角标" tooltip="数据库字段 show_badge：官网导航未渲染红点角标，存值仅为后续扩展">
+                          <Radio.Group>
+                            <Radio value={false}>否</Radio>
+                            <Radio value={true}>是</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="menu_type" label="菜单类型" tooltip="数据库字段 menu_type：0=目录 1=菜单。官网导航均为 1，目录类型不适用">
+                          <Radio.Group>
+                            <Radio value={0}>目录</Radio>
+                            <Radio value={1}>菜单</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="component_key" label="组件注册表 Key" tooltip="数据库字段 component_key：仅后台菜单动态路由使用，官网导航请忽略">
+                          <Input placeholder="仅后台菜单使用，官网留空" />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>路由参数 / 重定向</Divider>
+
+                    <Row gutter={16}>
+                      <Col span={12}>
+                        <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址；官网导航均为菜单类型，留空即可">
+                          <Input placeholder="如：/admin/models（目录类型常用）" />
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
+                      可选。JSON 对象，绑定到路由的动态参数（如 <code>{"{\"id\":\"123\"}"}</code>），目前前端路由层暂未消费。
+                    </div>
+                    <Form.Item name="route_params" tooltip="数据库字段 route_params：JSON 对象，预留给后续动态路由参数">
+                      <Input.TextArea rows={3} placeholder='如：{"id":"123"}' />
+                    </Form.Item>
                   </>
                 ),
               },

@@ -1,5 +1,6 @@
 // 认证服务
 import type { LoginForm, RegisterForm, AuthResponse, User } from './auth.types';
+import { getT } from '../../i18n';
 
 // 模拟用户数据
 const MOCK_USERS: User[] = [
@@ -33,7 +34,7 @@ export async function login(form: LoginForm): Promise<AuthResponse> {
       success: true,
       token: 'mock-jwt-token-' + Date.now(),
       user,
-      message: '登录成功',
+      message: getT().auth.loginSuccess,
     };
   }
 
@@ -43,7 +44,7 @@ export async function login(form: LoginForm): Promise<AuthResponse> {
       success: true,
       token: 'mock-jwt-token-' + Date.now(),
       user,
-      message: '登录成功',
+      message: getT().auth.loginSuccess,
     };
   }
 
@@ -62,7 +63,7 @@ export async function register(form: RegisterForm): Promise<AuthResponse> {
   if (existing) {
     return {
       success: false,
-      message: '该邮箱已被注册',
+      message: getT().auth.emailRegistered,
     };
   }
 

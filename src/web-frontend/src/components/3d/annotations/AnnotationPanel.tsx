@@ -141,7 +141,7 @@ export const AnnotationPanel: React.FC<AnnotationPanelProps> = ({
             <input
               value={form.title}
               onChange={(e) => setForm({ ...form, title: e.target.value })}
-              onBlur={() => onUpdate(selected.id, { title: form.title || '标注' })}
+              onBlur={() => onUpdate(selected.id, { title: form.title || (isZh ? '标注' : 'Annotation') })}
             />
           </label>
           <label>

@@ -64,17 +64,28 @@ export default defineConfig({
         changeOrigin: true,
       },
       // 代理静态文件到后端
-      // ★ 例外：/app/streamed-sog/ 由 React 内部路由渲染（SogLabView 网格布局），
-      //   刷新时不能被代理到后端独立全屏静态页。bypass 让 Vite SPA fallback 接管。
+      // ★ 例外：
+      //   - /app/streamed-sog/ 由 React 内部路由渲染（SogLabView 网格布局），
+      //   - /app/supersplat/ 由 React 内部路由渲染（SplatEditorPage 模型库编辑器），
+      //   刷新时都不能被代理到后端独立全屏静态页。bypass 让 Vite SPA fallback 接管。
+      //   ★ 注意：仅 bypass 顶层 /app/supersplat（编辑器容器路由），
+      //     其余 /app/supersplat/ 下面的子资源仍走代理（后端静态引擎本体）。
       '/app': {
         target: 'http://localhost:8000',
         changeOrigin: true,
         bypass(req) {
           const url = req.url || '';
+          // 顶层编辑器容器路由（不带后缀子路径）：交给 React SPA 渲染 SplatEditorPage
+          // 例如 /app/supersplat、/app/supersplat/、?load=... 等查询参数
           if (url.startsWith('/app/streamed-sog')) {
-            return '/'; // 交给 Vite SPA（index.html），由 React 渲染 SogLabView 网格
+            return '/';
           }
-          return undefined; // 其余 /app 路径继续代理到后端静态资源
+          if (url === '/app/supersplat' || url === '/app/supersplat/' ||
+              url.startsWith('/app/supersplat?')) {
+            return '/';
+          }
+          // 其余 /app/supersplat/... 子资源（index.html/index.js 等）继续代理到后端
+          return undefined;
         },
       },
       // 代理生成模型文件到后端

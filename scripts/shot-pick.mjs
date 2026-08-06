@@ -1,0 +1,15 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+const errs = [];
+p.on('pageerror', e => errs.push(e.message));
+p.on('console', m => { if (m.type()==='error') errs.push(m.text()); });
+await p.goto('http://localhost:5175/annotation-editor', { waitUntil: 'networkidle' });
+await p.waitForTimeout(2000);
+console.log('URL:', p.url());
+console.log('title:', await p.title());
+console.log('body child count:', await p.evaluate(() => document.body.children.length));
+console.log('has ann-editor:', await p.evaluate(() => !!document.querySelector('.ann-editor-v2')));
+console.log('errors:', JSON.stringify(errs.slice(0,5)));
+await p.screenshot({ path: 'd:/HBuilderProjects/web3D/artifacts/pick-debug.png' });
+await b.close();

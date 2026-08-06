@@ -13,6 +13,7 @@
  * @version v1.0 — 2026-08-04 抽离自 GalleryPage，作为可复用功能模块
  */
 import React, { useEffect, useRef } from 'react';
+import { getT } from '../i18n';
 
 export interface ModelRailItem {
   id: string;
@@ -72,7 +73,7 @@ export default function ModelRail({
           if (hasPrev) onSelect(models[activeIndex - 1]);
         }}
         disabled={!hasPrev}
-        title="上一个 (↑)"
+        title={getT().gallery.railPrev}
       >
         {prevLabel}
       </button>
@@ -106,7 +107,7 @@ export default function ModelRail({
           if (hasNext) onSelect(models[activeIndex + 1]);
         }}
         disabled={!hasNext}
-        title="下一个 (↓)"
+        title={getT().gallery.railNext}
       >
         {nextLabel}
       </button>

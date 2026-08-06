@@ -11,6 +11,7 @@
  */
 import React from 'react';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
+import { getT } from '../../../i18n';
 
 export interface AnnotationPinProps {
   annotation: ModelAnnotation;
@@ -70,7 +71,7 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
         <button
           className="ann-pin-delete"
           onClick={(e) => { e.stopPropagation(); onDelete(e, annotation); }}
-          aria-label="删除标注"
+          aria-label={getT().annotationEditor.deleteAnnotation}
         >
           ×
         </button>

@@ -26,6 +26,11 @@ const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/Su
 const ShowcasePage = React.lazy(() => import('../../showcase/pages/ShowcasePage').then(m => ({ default: m.ShowcasePage })));
 // ★ 3D 模型标注编辑器（后台可配置挂到菜单）
 const AnnotationEditorPage = React.lazy(() => import('../../pages/Annotation/AnnotationEditorPage').then(m => ({ default: m.AnnotationEditorPage })));
+// ★ SuperSplat 官方编辑器（iframe 嵌入，含模型库面板）
+// 文件位于 src/web-frontend/src/admin/modules/settings/SplatEditorPage.tsx
+// 当前文件位于 src/web-frontend/src/core/template/LegacyPage.tsx
+// 正确路径：从 template/ 回退 2 层（../../）到达 src/，再进 admin/modules/settings/...
+const SplatEditorPage = React.lazy(() => import('../../admin/modules/settings/SplatEditorPage').then(m => ({ default: m.default })));
 
 // 页面组件映射表（page_component -> React Component）
 const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
@@ -33,6 +38,7 @@ const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentT
   'gallery': GalleryPage,
   'upload': UploadPage,
   'spark-editor': SparkEditor,
+  'splat-editor': SplatEditorPage,         // ★ 新增：官方 supersplat 编辑器（含模型库切换）
   'book': BookViewerPage,
   'week2-components-test': Week2ComponentsTest,
   'supersplat-gallery': SuperSplatGalleryPage,

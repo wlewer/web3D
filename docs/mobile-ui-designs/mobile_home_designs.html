@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>手机端 3D 模型首页列表 · 10 套设计方案</title>
+<style>
+  /* ============ 主题变量（全局可切换） ============ */
+  :root { color-scheme: dark; }
+  body[data-theme="dark"] {
+    --bg:#070b16; --bg2:#0c1224; --surface:#121a30; --surface2:#0e1526;
+    --text:#e9eefb; --muted:#8b95b3; --accent:#6ea8fe; --accent2:#9b8cff;
+    --border:rgba(255,255,255,.08); --shadow:0 18px 40px -18px rgba(0,0,0,.7);
+    --page:#070b16;
+  }
+  body[data-theme="neon"] {
+    --bg:#140821; --bg2:#1d0c2e; --surface:#241033; --surface2:#1a0a28;
+    --text:#f6ecff; --muted:#b79ad0; --accent:#c084fc; --accent2:#f472b6;
+    --border:rgba(192,132,252,.22); --shadow:0 18px 44px -16px rgba(120,20,160,.6);
+    --page:#140821;
+  }
+  body[data-theme="aurora"] {
+    --bg:#04161a; --bg2:#072329; --surface:#0b2a30; --surface2:#072025;
+    --text:#d8fff4; --muted:#7fc7bd; --accent:#2dd4bf; --accent2:#38bdf8;
+    --border:rgba(45,212,191,.2); --shadow:0 18px 44px -16px rgba(0,120,110,.55);
+    --page:#04161a;
+  }
+
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; }
+  body {
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",Segoe UI,Roboto,sans-serif;
+    background:
+      radial-gradient(1200px 700px at 12% -10%, color-mix(in srgb,var(--accent) 18%, transparent), transparent 60%),
+      radial-gradient(1000px 600px at 110% 10%, color-mix(in srgb,var(--accent2) 16%, transparent), transparent 55%),
+      var(--bg);
+    color:var(--text);
+    transition:background .4s ease, color .3s ease;
+    padding:0 0 60px;
+  }
+
+  /* ============ 顶部控制栏 ============ */
+  .topbar {
+    position:sticky; top:0; z-index:50;
+    display:flex; flex-wrap:wrap; align-items:center; gap:14px 22px;
+    padding:18px 28px;
+    background:color-mix(in srgb,var(--surface2) 78%, transparent);
+    backdrop-filter:blur(18px);
+    border-bottom:1px solid var(--border);
+  }
+  .brand { display:flex; flex-direction:column; gap:2px; margin-right:auto; }
+  .brand h1 { font-size:18px; letter-spacing:.5px; }
+  .brand p { font-size:12px; color:var(--muted); }
+  .ctrl { display:flex; align-items:center; gap:8px; }
+  .ctrl .lbl { font-size:12px; color:var(--muted); margin-right:2px; }
+  .seg { display:flex; background:var(--bg2); border:1px solid var(--border); border-radius:999px; padding:3px; }
+  .seg button {
+    border:0; background:transparent; color:var(--muted);
+    font-size:12.5px; padding:7px 14px; border-radius:999px; cursor:pointer;
+    transition:.22s; white-space:nowrap; font-weight:600;
+  }
+  .seg button.on { background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#06121a; box-shadow:0 6px 16px -6px var(--accent); }
+  .swatch { width:16px; height:16px; border-radius:50%; border:2px solid rgba(255,255,255,.35); }
+
+  /* ============ 说明条 ============ */
+  .intro { max-width:1180px; margin:26px auto 6px; padding:0 24px; }
+  .intro h2 { font-size:15px; color:var(--text); margin-bottom:6px; }
+  .intro p { font-size:13px; color:var(--muted); line-height:1.7; }
+  .legend { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .legend span { font-size:11.5px; padding:4px 10px; border-radius:999px; background:var(--surface); border:1px solid var(--border); }
+  .fmt { font-weight:700; }
+  .fmt-glb{ color:#6ea8fe; } .fmt-ply{ color:#c084fc; } .fmt-spz{ color:#34d399; } .fmt-stream{ color:#22d3ee; }
+
+  /* ============ 画廊网格 ============ */
+  #gallery {
+    max-width:1280px; margin:30px auto 0;
+    display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr));
+    gap:38px 30px; padding:0 26px;
+  }
+  .phone-wrap { display:flex; flex-direction:column; align-items:center; gap:12px; }
+  .phone-cap { text-align:center; }
+  .phone-cap b { font-size:14px; }
+  .phone-cap span { display:block; font-size:11.5px; color:var(--muted); margin-top:2px; max-width:260px; }
+
+  /* ============ 手机外壳 ============ */
+  .phone {
+    position:relative; width:300px; height:640px; flex:0 0 auto;
+    background:var(--surface2);
+    border-radius:42px; padding:14px;
+    border:1px solid var(--border);
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    transition:background .4s, border-color .4s;
+  }
+  .phone .screen {
+    position:relative; width:100%; height:100%;
+    background:linear-gradient(180deg,var(--bg2),var(--bg));
+    border-radius:30px; overflow:hidden;
+    display:flex; flex-direction:column;
+  }
+  .notch { position:absolute; top:14px; left:50%; transform:translateX(-50%); width:120px; height:22px; background:#000; border-radius:0 0 16px 16px; z-index:30; opacity:.9; }
+  .statusbar { display:flex; justify-content:space-between; align-items:center; padding:10px 20px 4px; font-size:11px; color:var(--text); opacity:.85; z-index:20; }
+  .statusbar .sb-right { letter-spacing:1px; }
+
+  /* ============ 头部（每套风格不同） ============ */
+  .hd { padding:8px 16px 10px; }
+  .hd-center { text-align:center; }
+  .app-title { font-size:20px; font-weight:800; letter-spacing:.5px; }
+  .search { display:flex; align-items:center; gap:8px; margin-top:12px; padding:9px 14px; border-radius:14px; font-size:12px; color:var(--muted); }
+  .search em { font-style:normal; }
+  .chips { display:flex; gap:7px; margin-top:12px; overflow:hidden; }
+  .chip { font-size:11px; padding:5px 11px; border-radius:999px; background:var(--surface); border:1px solid var(--border); color:var(--muted); }
+  .chip.on { background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#06121a; border-color:transparent; font-weight:700; }
+
+  /* 风格专属头部修饰 */
+  .neon-text { color:var(--accent); text-shadow:0 0 14px var(--accent); }
+  .kicker { font-size:10px; letter-spacing:3px; color:var(--accent2); font-weight:700; }
+  .display { font-family:Georgia,"Songti SC",serif; font-size:30px; font-weight:800; margin:2px 0; }
+  .sub { font-size:12px; color:var(--muted); }
+  .grad-text { background:linear-gradient(135deg,var(--accent),var(--accent2)); -webkit-background-clip:text; background-clip:text; color:transparent; font-size:26px; }
+  .icon-btn { margin-left:auto; font-size:18px; opacity:.7; }
+  .hd-left { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+  .hd-left .app-title { width:100%; }
+  .ghost-search { background:transparent; border:1px solid var(--border); }
+  .floaty { opacity:.92; }
+
+  /* ============ 滚动区 ============ */
+  .scroll { flex:1; overflow:hidden; padding:4px 14px 12px; }
+  .section-h { font-size:12px; color:var(--muted); margin:10px 2px 8px; display:flex; justify-content:space-between; }
+  .section-h b { color:var(--accent); }
+
+  /* ============ 模型列表（三种布局模式） ============ */
+  .model-list { transition:all .3s; }
+  .model-list.mode-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .model-list.mode-list { display:flex; flex-direction:column; gap:10px; }
+  .model-list.mode-masonry { columns:2; column-gap:12px; }
+  .model-list.mode-masonry .card { break-inside:avoid; margin-bottom:12px; width:100%; display:inline-block; }
+
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; overflow:hidden; transition:transform .25s, box-shadow .25s; }
+  .card:hover { transform:translateY(-3px); }
+  .mode-list .card { display:flex; align-items:center; gap:12px; padding:8px; }
+
+  .thumb { position:relative; border-radius:13px; overflow:hidden; margin:7px; }
+  .mode-grid .thumb { aspect-ratio:1/1; }
+  .mode-list .thumb { width:74px; height:74px; flex:0 0 74px; margin:0; }
+  .mode-masonry .thumb { margin:7px; }
+  .orb {
+    position:absolute; inset:0;
+    background:radial-gradient(circle at 34% 28%, var(--c1), var(--c2) 72%);
+    animation:float 7s ease-in-out infinite;
+  }
+  .orb::before {
+    content:""; position:absolute; inset:0;
+    background:center/42% no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 6L56 20v25L32 58 8 45V20L32 6z' fill='none' stroke='%23fff' stroke-width='2' opacity='.55'/%3E%3Cpath d='M8 20L32 33l24-13M32 33v25' fill='none' stroke='%23fff' stroke-width='1.5' opacity='.4'/%3E%3C/svg%3E");
+    opacity:.25;
+  }
+  .orb::after {
+    content:""; position:absolute; inset:0;
+    background-image:
+      linear-gradient(rgba(255,255,255,.10) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(255,255,255,.10) 1px,transparent 1px);
+    background-size:16px 16px;
+    -webkit-mask:radial-gradient(circle,#000 40%,transparent 82%);
+            mask:radial-gradient(circle,#000 40%,transparent 82%);
+  }
+  @keyframes float { 0%,100%{ transform:translateY(0) rotateY(-8deg);} 50%{ transform:translateY(-6px) rotateY(8deg);} }
+  .badge { position:absolute; top:7px; left:7px; font-size:9.5px; font-weight:800; padding:3px 7px; border-radius:8px; background:rgba(0,0,0,.45); backdrop-filter:blur(4px); }
+  .badge.fmt-glb{ color:#bfdbfe; } .badge.fmt-ply{ color:#e9d5ff; } .badge.fmt-spz{ color:#bbf7d0; } .badge.fmt-stream{ color:#a5f3fc; }
+  .meta { padding:8px 10px 11px; }
+  .mode-list .meta { padding:0; flex:1; }
+  .meta h4 { font-size:13px; font-weight:700; line-height:1.25; }
+  .meta p { font-size:10.5px; color:var(--muted); margin-top:3px; }
+
+  /* ============ 底部 Tab ============ */
+  .tabbar { display:flex; justify-content:space-around; align-items:center; padding:9px 10px 14px; border-top:1px solid var(--border); background:color-mix(in srgb,var(--surface2) 85%, transparent); }
+  .tab { display:flex; flex-direction:column; align-items:center; gap:2px; font-size:9.5px; color:var(--muted); }
+  .tab .ic { font-size:17px; }
+  .tab.on { color:var(--accent); }
+
+  /* ============ 10 套风格皮肤 ============ */
+  /* 1 极光玻璃 */
+  .s-glass .card { background:color-mix(in srgb,var(--surface) 55%, transparent); backdrop-filter:blur(14px); border:1px solid color-mix(in srgb,var(--accent) 30%, transparent); }
+  .s-glass .search { background:color-mix(in srgb,var(--surface) 50%, transparent); backdrop-filter:blur(10px); border:1px solid var(--border); }
+  /* 2 霓虹暗黑 */
+  .s-neon .card { border:1px solid color-mix(in srgb,var(--accent) 35%, transparent); box-shadow:0 0 16px -4px var(--accent); }
+  .s-neon .card:hover { box-shadow:0 0 24px -2px var(--accent2); }
+  .s-neon .search { background:var(--bg2); border:1px solid var(--border); }
+  /* 3 新拟态浅 */
+  .s-neu { --surface:#e9ecf3; --surface2:#eef1f7; --text:#2a2f3a; --muted:#7a8294; --border:transparent; }
+  .s-neu .screen { background:#eef1f7; }
+  .s-neu .card { background:#e9ecf3; border:0; box-shadow:6px 6px 14px #c9cedb,-6px -6px 14px #ffffff; }
+  .s-neu .thumb { box-shadow:inset 3px 3px 7px #c9cedb, inset -3px -3px 7px #ffffff; }
+  .s-neu .search { background:#e9ecf3; box-shadow:inset 3px 3px 7px #c9cedb, inset -3px -3px 7px #ffffff; color:var(--muted); }
+  /* 4 杂志编辑 */
+  .s-editorial .screen { background:#f4f1ea; }
+  .s-editorial { --text:#241f1a; --muted:#8a8175; --surface:#fffdf8; --surface2:#f4f1ea; --border:rgba(0,0,0,.08); }
+  .s-editorial .card { background:#fffdf8; border:1px solid rgba(0,0,0,.08); border-radius:10px; }
+  .s-editorial .app-title,.s-editorial .display { color:#241f1a; }
+  /* 5 沉浸空间 */
+  .s-spatial .card { background:color-mix(in srgb,var(--surface) 70%, transparent); border:1px solid color-mix(in srgb,var(--accent) 22%, transparent); box-shadow:0 10px 30px -10px #000, 0 0 22px -8px var(--accent); }
+  .s-spatial .screen { background:radial-gradient(120% 80% at 50% 0%, #0a1430, #03060f 70%); }
+  /* 6 渐变大字 */
+  .s-bold .app-title { font-size:30px; font-weight:900; letter-spacing:1px; background:linear-gradient(135deg,var(--accent),var(--accent2)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .s-bold .card { border-radius:18px; overflow:hidden; }
+  .s-bold .thumb { border-radius:14px; }
+  .s-bold .search { background:var(--bg2); border:1px solid var(--border); border-radius:999px; }
+  /* 7 极简 */
+  .s-minimal .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; }
+  .s-minimal .meta h4 { font-weight:600; }
+  .s-minimal .search { background:var(--bg2); border:1px solid var(--border); border-radius:12px; }
+  /* 8 液态玻璃 */
+  .s-liquid .card { background:color-mix(in srgb,var(--surface) 45%, transparent); backdrop-filter:blur(18px) saturate(150%); border:1px solid rgba(255,255,255,.18); border-radius:20px; box-shadow:0 8px 26px -10px var(--accent); }
+  .s-liquid .search { background:rgba(255,255,255,.1); backdrop-filter:blur(12px); border:1px solid rgba(255,255,255,.18); }
+  /* 9 立体层叠 */
+  .s-stacked .card { border:1px solid var(--border); transform:perspective(700px) rotateX(3deg); box-shadow:0 14px 30px -12px #000; }
+  .s-stacked .card:nth-child(2n){ transform:perspective(700px) rotateX(3deg) translateX(6px); }
+  .s-stacked .card:hover { transform:perspective(700px) rotateX(0) translateY(-4px); }
+  /* 10 分类拼贴 */
+  .s-category .card { border-radius:14px; border-left:4px solid var(--accent); }
+  .s-category .chips.cat .chip.on { background:var(--accent); color:#06121a; }
+  .s-category .section-h { color:var(--accent2); font-weight:700; }
+
+  .foot { max-width:1180px; margin:40px auto 0; padding:0 24px; color:var(--muted); font-size:12px; line-height:1.8; }
+</style>
+</head>
+<body data-theme="dark">
+  <div class="topbar">
+    <div class="brand">
+      <h1>手机端 3D 模型首页 · 10 套列表设计方案</h1>
+      <p>Web3D 模型库 App 首页 · 可切换 3 主题 × 3 布局模式，实时对比</p>
+    </div>
+    <div class="ctrl">
+      <span class="lbl">主题</span>
+      <div class="seg" id="themeSeg">
+        <button data-t="dark" class="on">深空暗黑</button>
+        <button data-t="neon">霓虹紫</button>
+        <button data-t="aurora">极光青</button>
+      </div>
+    </div>
+    <div class="ctrl">
+      <span class="lbl">布局</span>
+      <div class="seg" id="modeSeg">
+        <button data-m="grid" class="on">网格</button>
+        <button data-m="list">列表</button>
+        <button data-m="masonry">瀑布</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="intro">
+    <h2>设计说明</h2>
+    <p>以下 10 款手机首页均围绕「3D 模型列表展示」设计，目标是<strong>美观、立体、清晰</strong>。每款采用不同视觉语言（玻璃拟态 / 霓虹 / 新拟态 / 杂志 / 沉浸空间 / 渐变大字 / 极简 / 液态玻璃 / 立体层叠 / 分类拼贴）。所有方案直接复用官网已有的模型数据字段（标题、作者、体积、格式），格式色标保持一致：</p>
+    <div class="legend">
+      <span class="fmt fmt-glb">● GLB</span>
+      <span class="fmt fmt-ply">● PLY</span>
+      <span class="fmt fmt-spz">● SPZ</span>
+      <span class="fmt fmt-stream">● 流式</span>
+      <span>缩略图为 CSS 程序化生成的 3D 质感占位（后续可替换为真实渲染图）</span>
+    </div>
+  </div>
+
+  <div id="gallery"></div>
+
+  <div class="foot">
+    交互提示：点击右上角「主题」可在 <b>深空暗黑 / 霓虹紫 / 极光青</b> 间切换（影响全部 10 款）；点击「布局」可在 <b>网格 / 列表 / 瀑布</b> 间切换列表排列方式。可逐款对比哪套最符合「美观立体清晰」的要求，确定后我将其落地为电容 App 的真实首页组件。
+  </div>
+
+<script>
+const MODELS = [
+  { id:1, title:"汉堡机器人", author:"Aki", size:"2.3MB", fmt:"glb", hue:210, tall:true },
+  { id:2, title:"幻彩蝴蝶", author:"Lin", size:"7.1MB", fmt:"spz", hue:320, tall:false },
+  { id:3, title:"企鹅玩偶", author:"Mira", size:"5.4MB", fmt:"spz", hue:190, tall:false },
+  { id:4, title:"机器人头像", author:"Neo", size:"22MB", fmt:"ply", hue:265, tall:true },
+  { id:5, title:"泰式炒河粉", author:"Tom", size:"14MB", fmt:"ply", hue:35, tall:false },
+  { id:6, title:"海马雕塑", author:"Yui", size:"3.0MB", fmt:"glb", hue:160, tall:false },
+  { id:7, title:"流式花园", author:"官方", size:"1.9MB", fmt:"stream", hue:175, tall:true },
+  { id:8, title:"霓虹立方体", author:"Kai", size:"1.2MB", fmt:"glb", hue:285, tall:false },
+];
+
+const FMT_LABEL = { glb:"GLB", ply:"PLY", spz:"SPZ", stream:"流式" };
+
+const STYLES = [
+  { cls:"s-glass", name:"① 极光玻璃", tag:"Glassmorphism · 半透明磨砂卡 + 背景光晕，现代通透" },
+  { cls:"s-neon", name:"② 霓虹暗黑", tag:"Neon · 纯黑底 + 霓虹描边发光，科技潮酷" },
+  { cls:"s-neu", name:"③ 新拟态浅色", tag:"Neumorphism · 柔和凹凸阴影，温润 tactile 感" },
+  { cls:"s-editorial", name:"④ 杂志编辑", tag:"Editorial · 衬线大标题 + 留白，高端策展感" },
+  { cls:"s-spatial", name:"⑤ 沉浸空间", tag:"Spatial · 深空浮卡 + 暗角光晕，三维沉浸" },
+  { cls:"s-bold", name:"⑥ 渐变大字", tag:"Bold Gradient · 渐变粗体标题，活力张扬" },
+  { cls:"s-minimal", name:"⑦ 极简列表", tag:"Minimal · 大量留白 + 细分隔线，清爽专注" },
+  { cls:"s-liquid", name:"⑧ 液态玻璃", tag:"Liquid Glass · iOS26 风，层叠透光彩边" },
+  { cls:"s-stacked", name:"⑨ 立体层叠", tag:"Stacked 3D · 透视倾斜卡，强纵深立体" },
+  { cls:"s-category", name:"⑩ 分类拼贴", tag:"Category · 色条分组 + 筛选 chips，结构化" },
+];
+
+let theme = "dark";
+let mode = "grid";
+
+function headerHTML(s){
+  switch(s.cls){
+    case "s-glass": return `<div class="hd hd-center"><div class="app-title">3D 模型库</div><div class="search"><span>🔍</span><em>搜索模型、作者、格式</em></div></div>`;
+    case "s-neon": return `<div class="hd hd-left"><div class="app-title neon-text">NEON 3D</div><div class="chips"><span class="chip on">全部</span><span class="chip">GLB</span><span class="chip">PLY</span><span class="chip">流式</span></div></div>`;
+    case "s-neu": return `<div class="hd hd-left"><div class="app-title">模型馆</div><div class="search">🔍 搜索模型</div></div>`;
+    case "s-editorial": return `<div class="hd editorial"><div class="kicker">CURATED · 本周精选</div><h1 class="display">3D 画廊</h1><p class="sub">编辑推荐的优质模型</p></div>`;
+    case "s-spatial": return `<div class="hd hd-left floaty"><div class="app-title" style="font-size:15px;letter-spacing:2px">SPATIAL</div><div class="search ghost-search">探索三维空间</div></div>`;
+    case "s-bold": return `<div class="hd bold"><div class="app-title grad-text">MODELS</div><div class="search">🔍 搜模型 / 作者</div></div>`;
+    case "s-minimal": return `<div class="hd hd-left"><div class="app-title">模型</div><span class="icon-btn">⚙</span></div><div class="hd" style="padding-top:0"><div class="search min-search">🔍 搜索</div></div>`;
+    case "s-liquid": return `<div class="hd liquid"><div class="app-title">液态馆</div><div class="search liquid-search">🔍 探索发现</div></div>`;
+    case "s-stacked": return `<div class="hd hd-left"><div class="app-title">层叠 3D</div><div class="search">🔍 搜索</div></div>`;
+    case "s-category": return `<div class="hd hd-left"><div class="app-title">分类浏览</div><div class="chips cat"><span class="chip on">推荐</span><span class="chip">动物</span><span class="chip">物件</span><span class="chip">场景</span></div></div>`;
+  }
+  return "";
+}
+
+function cardHTML(m){
+  const thumbStyle = mode==="masonry" ? `style="height:${m.tall?190:128}px"` : "";
+  return `<article class="card">
+    <div class="thumb" ${thumbStyle}>
+      <div class="orb" style="--c1:hsl(${m.hue} 92% 66%);--c2:hsl(${m.hue+38} 82% 44%)"></div>
+      <span class="badge fmt-${m.fmt}">${FMT_LABEL[m.fmt]}</span>
+    </div>
+    <div class="meta"><h4>${m.title}</h4><p>${m.author} · ${m.size}</p></div>
+  </article>`;
+}
+
+function listHTML(){
+  const inner = MODELS.map(cardHTML).join("");
+  if(mode==="masonry"){
+    return `<div class="model-list mode-masonry">${inner}</div>`;
+  }
+  return `<div class="model-list mode-${mode}">${inner}</div>`;
+}
+
+function tabbar(){
+  return `<div class="tabbar">
+    <div class="tab on"><span class="ic">🏠</span>首页</div>
+    <div class="tab"><span class="ic">🔍</span>发现</div>
+    <div class="tab"><span class="ic">📥</span>我的</div>
+    <div class="tab"><span class="ic">👤</span>账号</div>
+  </div>`;
+}
+
+function render(){
+  const g = document.getElementById("gallery");
+  g.innerHTML = STYLES.map(s=>`
+    <div class="phone-wrap">
+      <div class="phone ${s.cls}">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="statusbar"><span>9:41</span><span class="sb-right">●●● 5G ▮</span></div>
+          ${headerHTML(s)}
+          <div class="scroll">
+            ${s.cls==="s-editorial"||s.cls==="s-category"?`<div class="section-h">精选模型 <b>8</b></div>`:""}
+            ${listHTML()}
+          </div>
+          ${tabbar()}
+        </div>
+      </div>
+      <div class="phone-cap"><b>${s.name}</b><span>${s.tag}</span></div>
+    </div>
+  `).join("");
+}
+
+render();
+
+// 主题切换（仅改 data-theme，CSS 变量自动级联，无需重渲染）
+document.getElementById("themeSeg").addEventListener("click",e=>{
+  const b=e.target.closest("button"); if(!b) return;
+  theme=b.dataset.t; document.body.dataset.theme=theme;
+  document.querySelectorAll("#themeSeg button").forEach(x=>x.classList.toggle("on",x===b));
+});
+// 布局切换（更新每个列表的 class 与缩略图高度）
+document.getElementById("modeSeg").addEventListener("click",e=>{
+  const b=e.target.closest("button"); if(!b) return;
+  mode=b.dataset.m;
+  document.querySelectorAll("#modeSeg button").forEach(x=>x.classList.toggle("on",x===b));
+  render();
+});
+</script>
+</body>
+</html>

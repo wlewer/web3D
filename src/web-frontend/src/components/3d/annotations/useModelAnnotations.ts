@@ -19,6 +19,7 @@
 import { useState, useCallback, useRef, useMemo } from 'react';
 import * as THREE from 'three';
 import type { ModelAnnotation, AnnotationSaveMode } from './types/ModelAnnotationTypes';
+import { getT } from '../../../i18n';
 
 /** 生成唯一ID（前端通用，含进程随机段防碰撞） */
 function genId(): string {
@@ -93,7 +94,7 @@ export function useModelAnnotations({
     const now = nowISO();
     const ann: ModelAnnotation = {
       id: partial.id || genId(),
-      title: partial.title || '新标注',
+      title: partial.title || getT().annotationEditor.newAnnotation,
       description: partial.description || '',
       position: partial.position || [0, 0, 0],
       color: partial.color,
@@ -154,7 +155,7 @@ export function useModelAnnotations({
       if (!Array.isArray(list)) return false;
       const normalized: ModelAnnotation[] = list.map(a => ({
         id: a.id || genId(),
-        title: a.title || '标注',
+        title: a.title || getT().annotationEditor.unnamed,
         description: a.description || '',
         position: a.position && Array.isArray(a.position) && a.position.length === 3
           ? [a.position[0], a.position[1], a.position[2]]

@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import './UniversalGaussianCard.css';
+import { getT } from '../../i18n';
 
 // 模型格式类型
 type ModelFormat = 'spz' | 'glb' | 'gltf';
@@ -599,7 +600,7 @@ export function UniversalGaussianCard({
             <div className="card-loading-progress">
               <div className="card-loading-bar" style={{ width: `${progress}%` }} />
             </div>
-            <span className="card-loading-text">加载中... {progress}%</span>
+            <span className="card-loading-text">{`${getT().viewer.loading} ${progress}%`}</span>
           </div>
         )}
   

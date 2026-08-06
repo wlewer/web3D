@@ -19,6 +19,7 @@ import {
   CloudDownloadOutlined,
 } from '@ant-design/icons';
 import { getEngineBase } from '../../utils/apiConfig';
+import { useTranslation, getLanguage } from '../../i18n';
 
 // ====== 路径解析 ======
 const resolvePlyUrl = (plyPath?: string | null): string => {
@@ -57,7 +58,7 @@ interface UnifiedSplatPreviewProps {
 // ====== 工具函数 ======
 const fmtNum = (n?: number | null) => {
   if (!n && n !== 0) return '-';
-  return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n.toLocaleString();
+  return n >= 10000 ? `${(n / 10000).toFixed(1)}${getLanguage() === 'zh-CN' ? '万' : 'M'}` : n.toLocaleString();
 };
 const fmtSize = (mb?: number | null) => {
   if (!mb) return '-';
@@ -94,6 +95,7 @@ const injectCSS = () => {
 export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   visible, model, onClose, onImport,
 }) => {
+  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -234,11 +236,11 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     if (plyUrl && model) {
       const a = document.createElement('a');
       a.href = plyUrl; a.download = `${model.model_id}.ply`; a.click();
-      message.success('开始下载 PLY 文件');
+      message.success(t.viewer.startDownload);
     }
   }, [plyUrl, model]);
   const handleCopyId = useCallback(() => {
-    if (model) { navigator.clipboard.writeText(model.model_id); message.success('模型ID已复制'); }
+    if (model) { navigator.clipboard.writeText(model.model_id); message.success(t.viewer.copyIdCopied); }
   }, [model]);
   const handleImport = useCallback(async () => {
     if (!model || !onImport) return;
@@ -286,9 +288,9 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       title={
         <Space size={8}>
           <EyeOutlined />
-          <span>3D 高斯泼溅预览</span>
+          <span>{t.viewer.previewTitle}</span>
           <Tag color="blue" style={{ cursor: 'pointer' }} onClick={handleCopyId}>{model.model_id}</Tag>
-          {model.gaussian_count ? <Tag color="purple">{fmtNum(model.gaussian_count)} 点</Tag> : null}
+          {model.gaussian_count ? <Tag color="purple">{fmtNum(model.gaussian_count)} {getLanguage() === 'zh-CN' ? '点' : 'Points'}</Tag> : null}
           {model.ply_size ? <Tag>{fmtSize(model.ply_size)}</Tag> : null}
         </Space>
       }
@@ -301,19 +303,19 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
         <Space>
           {hasPly && (
             <>
-              <Button icon={<ReloadOutlined />} onClick={handleRefresh}>刷新</Button>
-              <Button icon={<DownloadOutlined />} onClick={handleDownload}>下载 PLY</Button>
+              <Button icon={<ReloadOutlined />} onClick={handleRefresh}>{t.viewer.refresh}</Button>
+              <Button icon={<DownloadOutlined />} onClick={handleDownload}>{t.viewer.downloadPly}</Button>
               {onImport && !model.imported && (
                 <Button type="primary" icon={<CheckCircleOutlined />} onClick={handleImport} loading={importLoading}>
-                  导入管理
+                  {t.viewer.importManage}
                 </Button>
               )}
-              {model.imported && <Tag color="success" icon={<CheckCircleOutlined />}>已导入管理</Tag>}
+              {model.imported && <Tag color="success" icon={<CheckCircleOutlined />}>{t.viewer.importedTag}</Tag>}
             </>
           )}
           <Button icon={<CloudDownloadOutlined />}
             onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
-            官网查看
+            {t.viewer.viewOfficial}
           </Button>
         </Space>
       }
@@ -373,12 +375,12 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               gap: 4, padding: '3px 6px', background: 'rgba(0,0,0,0.6)', borderRadius: 8,
               backdropFilter: 'blur(12px)', zIndex: 100,
             }}>
-              <Tooltip title="复制模型ID"><Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyId} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.copyId}><Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyId} style={{ color: '#ccc' }} /></Tooltip>
               <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.15)' }} />
-              <Tooltip title="刷新"><Button type="text" size="small" icon={<ReloadOutlined />} onClick={handleRefresh} style={{ color: '#ccc' }} /></Tooltip>
-              <Tooltip title="下载 PLY"><Button type="text" size="small" icon={<DownloadOutlined />} onClick={handleDownload} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.refresh}><Button type="text" size="small" icon={<ReloadOutlined />} onClick={handleRefresh} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.downloadPly}><Button type="text" size="small" icon={<DownloadOutlined />} onClick={handleDownload} style={{ color: '#ccc' }} /></Tooltip>
               <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.15)' }} />
-              <Tooltip title={isFullscreen ? '退出全屏' : '全屏'}>
+              <Tooltip title={isFullscreen ? t.viewer.exitFullscreen : t.viewer.enterFullscreen}>
                 <Button type="text" size="small" icon={isFullscreen ? <CompressOutlined /> : <ExpandOutlined />} onClick={handleFullscreen} style={{ color: '#ccc' }} />
               </Tooltip>
             </div>
@@ -389,19 +391,19 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               background: 'rgba(0,0,0,0.5)', borderRadius: 6, backdropFilter: 'blur(6px)',
               zIndex: 100, fontSize: 11, color: '#aaa', lineHeight: 1.5, pointerEvents: 'none',
             }}>
-              {model.gaussian_count && <div>高斯点: {fmtNum(model.gaussian_count)}</div>}
-              {model.compressed_size && <div>压缩: {fmtSize(model.compressed_size)}</div>}
+              {model.gaussian_count && <div>{t.viewer.gaussianPoints}: {fmtNum(model.gaussian_count)}</div>}
+              {model.compressed_size && <div>{t.viewer.compressed}: {fmtSize(model.compressed_size)}</div>}
               {model.ply_size && <div>PLY: {fmtSize(model.ply_size)}</div>}
             </div>
           </>
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
             <div style={{ fontSize: 48 }}>📦</div>
-            <div style={{ fontSize: 16, color: '#ccc' }}>PLY 文件暂不可用</div>
-            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>需要先下载并转换模型为 PLY 格式。</div>
+            <div style={{ fontSize: 16, color: '#ccc' }}>{t.viewer.plyUnavailable}</div>
+            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>{t.viewer.plyUnavailableHint}</div>
             <Button type="primary" icon={<InfoCircleOutlined />}
               onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
-              在 SuperSplat 官网查看
+              {t.viewer.viewOfficial}
             </Button>
           </div>
         )}

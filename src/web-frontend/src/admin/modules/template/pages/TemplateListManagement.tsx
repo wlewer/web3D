@@ -25,10 +25,10 @@ interface TemplateItem {
   version: string;
   is_default: boolean;
   created_by: string;
-  created_at: string | null;
-  updated_at: string | null;
-  /** 阶段 6：模板级渲染引擎轻量引用 */
-  render_engine?: { engine_key: string; version?: string } | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  /** 阶段 6：模板级渲染引擎轻量引用（axios interceptor 转 camel → engineKey） */
+  renderEngine?: { engineKey: string; version?: string } | null;
 }
 
 const STATUS_MAP: Record<string, { color: string; label: string }> = {
@@ -87,8 +87,9 @@ export const TemplateListManagement: React.FC = () => {
       const list = resp.data?.data || resp.data || [];
       setEngineOptions(
         (list as any[]).map((e) => ({
-          value: `${e.engine_key}@${e.version}`,
-          label: `${e.engine_key}@${e.version}`,
+          // ★ axios interceptor 转 snake→camel，后端 engine_key 在前端是 engineKey
+          value: `${e.engineKey}@${e.version}`,
+          label: `${e.engineKey}@${e.version}`,
         }))
       );
     } catch {
@@ -157,8 +158,8 @@ export const TemplateListManagement: React.FC = () => {
   // 阶段 6：打开编辑 Modal，回填已绑定的渲染引擎
   const openEdit = (record: TemplateItem) => {
     setEditing(record);
-    const bound = record.render_engine?.engine_key && record.render_engine?.version
-      ? `${record.render_engine.engine_key}@${record.render_engine.version}`
+    const bound = record.render_engine?.engineKey && record.render_engine?.version
+      ? `${record.render_engine.engineKey}@${record.render_engine.version}`
       : undefined;
     editForm.setFieldsValue({ render_engine: bound });
     setEditModalOpen(true);
@@ -176,9 +177,10 @@ export const TemplateListManagement: React.FC = () => {
             const at = s.lastIndexOf('@'); // 取最后一段为 version，兼容 engine_key 内含 @ 的极端情况
             const engineKey = at === -1 ? s : s.slice(0, at);
             const version = at === -1 ? undefined : s.slice(at + 1);
-            return { engine_key: engineKey, version: version || undefined };
+            return { engineKey: engineKey, version: version || undefined };
           })()
         : null;
+      // ★ 请求体必须 snake_case：axios 拦截器只对"响应"做 snake→camel，请求体保持原样
       await axiosInstance.put(`website-templates/${editing.id}`, { render_engine: renderEngine });
       message.success('模板绑定引擎已更新');
       setEditModalOpen(false);
@@ -222,12 +224,12 @@ export const TemplateListManagement: React.FC = () => {
     {
       title: '绑定引擎', key: 'render_engine', width: 160,
       render: (_: unknown, record) =>
-        record.render_engine?.engine_key
-          ? <Tag color="geekblue">{`${record.render_engine.engine_key}@${record.render_engine.version || 'stable'}`}</Tag>
+        record.render_engine?.engineKey
+          ? <Tag color="geekblue">{`${record.render_engine.engineKey}@${record.render_engine.version || 'stable'}`}</Tag>
           : <Tag>全局默认</Tag>,
     },
     {
-      title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170,
+      title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 170,
       render: (v: string | null) => v ? new Date(v).toLocaleString('zh-CN') : '-',
     },
     {

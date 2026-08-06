@@ -1,7 +1,9 @@
 import React from 'react';
+import { useTranslation } from '../../../i18n';
 import './Footer.css';
 
 const Footer: React.FC = () => {
+  const { t } = useTranslation();
   return (
     <footer className="enterprise-footer">
       <div className="footer-grid">
@@ -11,10 +13,7 @@ const Footer: React.FC = () => {
             <span className="logo-icon">3</span>
             Web3D Studio
           </a>
-          <p className="footer-description">
-            企业级3D高斯泼溅展示平台。轻松创建、管理和展示您的3D内容，
-            支持多种3D格式和交互式体验。
-          </p>
+          <p className="footer-description">{t.footer.brandDesc}</p>
           <div className="footer-social">
             <a href="https://github.com" target="_blank" rel="noopener" title="GitHub">GH</a>
             <a href="#" title="Twitter">TW</a>
@@ -25,34 +24,34 @@ const Footer: React.FC = () => {
 
         {/* 产品 */}
         <div className="footer-column">
-          <h4>产品</h4>
+          <h4>{t.footer.product}</h4>
           <ul className="footer-links">
-            <li><a href="/gallery">3D 画廊</a></li>
-            <li><a href="/showcase">展示案例</a></li>
-            <li><a href="/upload">上传模型</a></li>
-            <li><a href="/pricing">定价方案</a></li>
+            <li><a href="/gallery">{t.footer.linkGallery}</a></li>
+            <li><a href="/showcase">{t.footer.linkShowcase}</a></li>
+            <li><a href="/upload">{t.footer.linkUpload}</a></li>
+            <li><a href="/pricing">{t.footer.linkPricing}</a></li>
           </ul>
         </div>
 
         {/* 资源 */}
         <div className="footer-column">
-          <h4>资源</h4>
+          <h4>{t.footer.resource}</h4>
           <ul className="footer-links">
-            <li><a href="/docs">文档中心</a></li>
-            <li><a href="/api">API 参考</a></li>
-            <li><a href="/tutorials">教程指南</a></li>
-            <li><a href="/blog">博客</a></li>
+            <li><a href="/docs">{t.footer.linkDocs}</a></li>
+            <li><a href="/api">{t.footer.linkApi}</a></li>
+            <li><a href="/tutorials">{t.footer.linkTutorials}</a></li>
+            <li><a href="/blog">{t.footer.linkBlog}</a></li>
           </ul>
         </div>
 
         {/* 公司 */}
         <div className="footer-column">
-          <h4>公司</h4>
+          <h4>{t.footer.company}</h4>
           <ul className="footer-links">
-            <li><a href="/about">关于我们</a></li>
-            <li><a href="/contact">联系方式</a></li>
-            <li><a href="/careers">加入我们</a></li>
-            <li><a href="/privacy">隐私政策</a></li>
+            <li><a href="/about">{t.footer.linkAbout}</a></li>
+            <li><a href="/contact">{t.footer.linkContact}</a></li>
+            <li><a href="/careers">{t.footer.linkCareers}</a></li>
+            <li><a href="/privacy">{t.footer.linkPrivacy}</a></li>
           </ul>
         </div>
       </div>
@@ -61,9 +60,9 @@ const Footer: React.FC = () => {
       <div className="footer-bottom">
         <span>&copy; {new Date().getFullYear()} Web3D Studio. All rights reserved.</span>
         <div className="footer-bottom-links">
-          <a href="/terms">服务条款</a>
-          <a href="/privacy">隐私政策</a>
-          <a href="/cookies">Cookie 设置</a>
+          <a href="/terms">{t.footer.linkTerms}</a>
+          <a href="/privacy">{t.footer.linkPrivacy}</a>
+          <a href="/cookies">{t.footer.linkCookies}</a>
         </div>
       </div>
     </footer>

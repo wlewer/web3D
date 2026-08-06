@@ -9,6 +9,7 @@ import type { NavEngineConfig } from '../../types/template';
 //   否则会绕过后台菜单引擎版本绑定（HomePage 此前就因未透传 menuEngine 而永远用 viewer26）。
 import { resolveViewer } from '../../core/template/resolveViewer';
 import { usePageContext } from '../../core/template/PageContext';
+import { getT } from '../../i18n';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -443,7 +444,7 @@ export function StreamModelCard({
           </div>
           <div
             className="stream-model-card__error"
-            title={hasFirstFrame ? '模型已渲染，点击关闭提示' : '点击重试'}
+            title={hasFirstFrame ? getT().viewer.streamRenderedHint : getT().viewer.clickRetry}
             onClick={() => {
               if (hasFirstFrame) {
                 // 已渲染：关闭错误提示，保留 iframe 交互

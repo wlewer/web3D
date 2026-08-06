@@ -44,3 +44,13 @@
 - **致命坑：`npx cap sync android` 在 Windows 上因 genie-safe-delete 的 trash 操作失败而中断**（删旧 assets/public 后不复制新文件）。可靠替代：`mkdir -p android/app/src/main/assets/public && cp -r www/. android/app/src/main/assets/public/` 手动镜像（Capacitor copy 本质即此）。
 - 同样 trash bug 使 `npm install -D typescript` 失败 → 故本项目放弃 .ts 配置，纯 JSON。
 - 现状（2026-07-30）：已内置 5 个真实 3DGS 模型（burger/butterfly/robot-head/pad-thai/penguin）+ 沉浸画廊列表 `www/index.html`（卡片网格+搜索+分类筛选，模型数据内联避免 WebView fetch 失败）+ `www/viewer.html`（含"‹ 模型库"返回浮标）。glb-viewer.html 因依赖外网 Google CDN 不纳入离线画廊。
+
+## 公共前端 i18n 架构（官网中英文切换）— 重要
+- 双 locale 文件：`src/web-frontend/src/i18n/zh-CN.ts` 与 `en-US.ts`；`export type Translations = typeof zhCN`，**类型由 zh-CN 自动推导** → 在 zh-CN 加分区/键后 en-US 必须对称补，否则 TS 报类型错。
+- 公共前端用 React hook：`const { t, language, setLanguage } = useTranslation()`；`t` 为 `Translations`，`language` 为 `'zh-CN' | 'en-US'`。
+- **非组件模块**（纯 .ts 工具/引擎类，如 `ModelLoader.ts`）不能用 hook，改用非 hook 访问器 `getT()`（`import { getT } from '<rel>/i18n'`，返回 `Translations`）；类方法内直接 `getT().viewer.xxx`。
+- 增键规范：每个 UI 串加进对应分区（如 `footer`/`viewer`/`week2`/`showcase`/`gallery`/`annotationEditor`），zh/en 同步；Vite(oxc) **不做类型检查**，漏键只在运行时变 `undefined`，务必脚本核对两份 locale 都含该键。
+- 数据驱动文案（导航菜单/模型名/分类/布局/环绕预设）走后端或本地数据双语字段（`label.zh/en`、`name/nameEn`、`titleZh/titleEn` 等），前端按 `language` 取，不写死在组件里。
+- 导航菜单走后端 `nav-menus` API，前端 `App.tsx getLabel` 已按 `language` 取 `label.zh/en`；后台 `NavMenuManagement.tsx` 有「英文名称」字段可运营维护。
+- 后台(admin) 有**独立** locale 系统（`src/admin/core/providers/locales/`），与公共前端 i18n 不互通；`src/editor/**` 页面构建器属后台，接 admin i18n，不应接公共 `useTranslation`。
+- 验证手段：`curl -s -o /dev/null -w "%{http_code}" http://localhost:5173/<file>` → 200 编译通过，500 为 oxc 转换/解析错误。

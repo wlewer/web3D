@@ -126,6 +126,9 @@
   cursor: pointer;
   transition: transform 0.2s, box-shadow 0.2s;
   border: 1px solid rgba(255,255,255,0.06);
+  /* ★ 必须 position: relative：.sg-card-overlay / .sg-card-detail-btn / 海报层等都依赖它
+     作定位锚点；缺失会导致所有 overlay 漂到 viewport 底部，形成「每行黑色长条」叠影。 */
+  position: relative;
 }
 .sg-card-webp:hover {
   transform: translateY(-4px);

@@ -18,6 +18,7 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { getT } from '../../../i18n';
 
 export type ModelFormat = 'spz' | 'splat' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' | 'lod-meta';
 export interface LoadProgress {
@@ -103,9 +104,9 @@ export class ModelLoader {
         case 'obj':
           return await this.loadOBJ(url, onProgress);
         case 'fbx':
-          throw new Error('FBX格式暂不支持在线预览，请使用GLB/SPZ格式');
+          throw new Error(getT().viewer.fbxUnsupported);
         default:
-          throw new Error(`不支持的格式: ${detectedFormat}，支持的格式: spz/splat/glb/gltf/ply/stl/obj`);
+          throw new Error(getT().viewer.formatUnsupported.replace('{{format}}', detectedFormat));
       }
     } catch (error) {
       console.error(`❌ 模型加载失败: ${url}`, error);
@@ -249,7 +250,7 @@ export class ModelLoader {
     console.log('📥 下载SPZ文件原始字节...');
     const response = await fetch(url);
     if (!response.ok) {
-      throw new Error(`SPZ下载失败: HTTP ${response.status} ${response.statusText}`);
+      throw new Error(getT().viewer.downloadFailedHttp.replace('{{status}}', String(response.status)).replace('{{statusText}}', response.statusText));
     }
     
     const contentLength = response.headers.get('content-length');
@@ -546,7 +547,7 @@ export class ModelLoader {
     // 检查ZIP魔数: PK\x03\x04 (LE uint32 = 0x04034b50)
     const magic = new DataView(buffer.slice(0, 4)).getUint32(0, true);
     if (magic !== 0x04034b50) {
-      throw new Error(`GLB加载失败，且文件不是ZIP格式 (magic: 0x${magic.toString(16)})`);
+      throw new Error(getT().viewer.glbLoadFailed.replace('{{magic}}', magic.toString(16)));
     }
 
     onProgress?.({ progress: 10, stage: 'processing' });
@@ -571,7 +572,7 @@ export class ModelLoader {
     // 查找OBJ文件
     const objEntry = entries.find(e => /\.obj$/i.test(e.name));
     if (!objEntry) {
-      throw new Error('ZIP文件中未找到OBJ文件（支持.obj格式）');
+      throw new Error(getT().viewer.objNotFound);
     }
 
     // 查找MTL文件
@@ -718,7 +719,7 @@ export class ModelLoader {
       ? DecompressionStream
       : null;
     if (DecompressionStreamCtor === null) {
-      throw new Error('当前浏览器不支持Deflate解压（缺少DecompressionStream API）');
+      throw new Error(getT().viewer.noDeflate);
     }
 
     const ds = new DecompressionStreamCtor('deflate-raw');
@@ -774,14 +775,14 @@ export class ModelLoader {
     const baseUrl = lodMetaUrl.substring(0, lodMetaUrl.lastIndexOf('/') + 1);
     const response = await fetch(lodMetaUrl);
     if (!response.ok) {
-      throw new Error(`lod-meta.json 下载失败: HTTP ${response.status}`);
+      throw new Error(getT().viewer.lodMetaFailed.replace('{{status}}', String(response.status)));
     }
 
     const meta = await response.json();
     const isSparkLod = meta.format === 'spark-lod';
 
     if (!meta.filenames || !Array.isArray(meta.tree?.lods)) {
-      throw new Error('lod-meta.json 格式不正确，缺少 filenames 或 tree.lods');
+      throw new Error(getT().viewer.lodMetaInvalid);
     }
 
     // 按 level 0→1→2 排序
@@ -792,8 +793,8 @@ export class ModelLoader {
         return {
           level: isSparkLod ? (2 - idx) : idx,
           description: isSparkLod
-            ? (2 - idx === 0 ? '轮廓' : 2 - idx === 1 ? '中等' : '完整')
-            : (idx === 0 ? '轮廓' : idx === 1 ? '中等' : '完整'),
+            ? (2 - idx === 0 ? getT().viewer.lodOutline : 2 - idx === 1 ? getT().viewer.lodMedium : getT().viewer.lodFull)
+            : (idx === 0 ? getT().viewer.lodOutline : idx === 1 ? getT().viewer.lodMedium : getT().viewer.lodFull),
           count: meta.counts?.[idx] ?? lod.count,
           filename,
           url: isSog ? `${baseUrl}${filename}` : `${baseUrl}${filename.split('/')[0]}/meta.json`,

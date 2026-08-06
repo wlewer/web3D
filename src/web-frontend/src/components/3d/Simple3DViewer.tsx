@@ -18,6 +18,7 @@ import { useRef, useCallback, useState } from 'react';
 import { Base3DViewer } from './Base3DViewer';
 import type { Base3DViewerRef } from './Base3DViewer';
 import './Simple3DViewer.css';
+import { getT } from '../../i18n';
 
 // ==================== 类型定义 ====================
 
@@ -111,7 +112,7 @@ export function Simple3DViewer({
       {error && (
         <div className="simple-error">
           <span>⚠️</span>
-          <span>加载失败</span>
+          <span>{getT().viewer.loadError}</span>
         </div>
       )}
     </div>

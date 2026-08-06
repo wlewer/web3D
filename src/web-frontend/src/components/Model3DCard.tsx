@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, memo, useCallback } from 'react';
 import * as THREE from 'three';
 import { SplatMesh, SparkRenderer, SplatFileType } from '@sparkjsdev/spark';
 import './Model3DCard.css';
+import { useTranslation } from '../i18n';
 
 // 全局模型数据缓存：URL -> ArrayBuffer（翻页切换时不重复下载）
 const modelDataCache = new Map<string, ArrayBuffer>();
@@ -29,6 +30,7 @@ export const Model3DCard = memo(function Model3DCard({
   onClick,
   size = 'medium'
 }: Model3DCardProps) {
+  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -150,7 +152,7 @@ export const Model3DCard = memo(function Model3DCard({
             console.log('📥 Model3DCard下载文件:', modelUrl);
             const response = await fetch(modelUrl);
             if (!response.ok) {
-              throw new Error(`下载失败: HTTP ${response.status}`);
+              throw new Error(`${t.viewer.downloadFailed}: HTTP ${response.status}`);
             }
             const buffer = await response.arrayBuffer();
             
@@ -471,7 +473,7 @@ export const Model3DCard = memo(function Model3DCard({
             <div className="loading-skeleton-icon">{thumbnail}</div>
             <div className="loading-spinner"></div>
             <span className="loading-text">
-              {loadProgress > 0 ? `${loadProgress}%` : '加载中...'}
+              {loadProgress > 0 ? `${loadProgress}%` : t.viewer.loading}
             </span>
           </div>
         )}
@@ -482,8 +484,8 @@ export const Model3DCard = memo(function Model3DCard({
             {hasError ? (
               <>
                 <span className="fallback-icon error">{thumbnail}</span>
-                <span className="fallback-text">加载失败</span>
-                <span className="fallback-hint">点击重试</span>
+                <span className="fallback-text">{t.viewer.loadError}</span>
+                <span className="fallback-hint">{t.viewer.clickRetry}</span>
               </>
             ) : (
               <span className="fallback-icon">{thumbnail}</span>

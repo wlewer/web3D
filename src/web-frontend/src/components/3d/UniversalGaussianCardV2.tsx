@@ -968,7 +968,7 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
         if (!loadingTimedOut) {
           loadingTimedOut = true;
           console.warn(`️ Splat模型加载超时: ${modelUrl}`);
-          setError('模型加载超时，请检查网络连接');
+          setError(t.viewer.loadingTimeout);
           setLoading(false);
           setModelLoaded(false);
         }

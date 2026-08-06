@@ -16,11 +16,11 @@
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Button, Space, Tag, Input, Select, InputNumber, message, Modal, Popconfirm, Tooltip,
+  Button, Space, Tag, Input, Select, InputNumber, message, Modal, Popconfirm, Tooltip, Alert,
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
-  StarOutlined, RollbackOutlined, HistoryOutlined,
+  StarOutlined, RollbackOutlined, HistoryOutlined, CopyOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 
@@ -48,6 +48,7 @@ interface RenderEngineRecord {
   viewer_path: string;
   status: string;
   priority: number;
+  display_name?: string;
   gpu_tier?: string;
   max_file_size?: number;
   checksum?: string;
@@ -68,6 +69,8 @@ const ENGINE_KEYS = ['viewer26', 'viewer27', 'sog', 'splat', 'webgl', 'unity'];
 // 与后端 app/api/v1/render_engines.py 的 VALID_ENGINE_KIND 保持一致（6 个技术栈）
 const ENGINE_KINDS = ['iframe', 'spark', 'threepipe', 'aholo', 'mkkellogg', 'playcanvas'];
 const VALID_STATUS = ['stable', 'beta', 'disabled', 'archived'];
+const th: React.CSSProperties = { padding: '8px 12px', fontWeight: 600, borderBottom: '2px solid #e8e8e8' };
+const td: React.CSSProperties = { padding: '8px 12px' };
 
 export default function EngineVersionManagement() {
   const [loading, setLoading] = useState(false);
@@ -85,6 +88,17 @@ export default function EngineVersionManagement() {
   const [snapLoading, setSnapLoading] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
 
+  // ★ 复制引擎（物理隔离副本）：给某菜单路由作为独立渲染实例
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloning, setCloning] = useState(false);
+  const [cloneSrc, setCloneSrc] = useState<RenderEngineRecord | null>(null);
+  const [cloneForm, setCloneForm] = useState<{ engine_key: string; display_name: string; version: string }>({
+    engine_key: '', display_name: '', version: '',
+  });
+
+  // ★ viewer 路径健康检查：engine_key@version -> { status, detail }，用于列表标红/绿
+  const [healthMap, setHealthMap] = useState<Record<string, { status: string; detail: string }>>({});
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -92,7 +106,21 @@ export default function EngineVersionManagement() {
       if (kindFilter) params.set('engine_kind', kindFilter);
       if (statusFilter) params.set('status', statusFilter);
       const json = await apiFetch(`/render-engines?${params.toString()}`);
-      setData((json.data as RenderEngineRecord[]) || []);
+      const list = (json.data as RenderEngineRecord[]) || [];
+      setData(list);
+
+      // 并行拉取健康检查，构建 engine_key@version -> status 映射
+      try {
+        const health = await apiFetch('/render-engines/health');
+        const map: Record<string, { status: string; detail: string }> = {};
+        (health.data as any[] || []).forEach((h: any) => {
+          map[`${h.engine_key}@${h.version}`] = { status: h.status, detail: h.detail };
+        });
+        setHealthMap(map);
+      } catch (e: any) {
+        // 健康检查失败不阻塞列表展示（旧后端可能不支持该接口）
+        console.warn('健康检查接口不可用（忽略）:', e.message);
+      }
     } catch (e: any) {
       message.error(`加载引擎版本失败：${e.message}`);
     } finally {
@@ -124,6 +152,7 @@ export default function EngineVersionManagement() {
       engine_key: row.engine_key, version: row.version, engine_kind: row.engine_kind,
       viewer_path: row.viewer_path, status: row.status, priority: row.priority,
       gpu_tier: row.gpu_tier || 'high', max_file_size: row.max_file_size || 157286400,
+      display_name: row.display_name || '',
     });
     setEditOpen(true);
   };
@@ -140,6 +169,7 @@ export default function EngineVersionManagement() {
             status: form.status, priority: Number(form.priority),
             viewer_path: form.viewer_path, gpu_tier: form.gpu_tier,
             max_file_size: Number(form.max_file_size),
+            display_name: form.display_name || null,  // ★ 修复：编辑时把 display_name 一起提交
           }),
         });
         await afterWrite('引擎版本已更新');
@@ -149,6 +179,7 @@ export default function EngineVersionManagement() {
             engine_key: form.engine_key, version: form.version, engine_kind: form.engine_kind,
             viewer_path: form.viewer_path, status: form.status, priority: Number(form.priority),
             gpu_tier: form.gpu_tier, max_file_size: Number(form.max_file_size),
+            display_name: form.display_name || null,
           }),
         });
         await afterWrite('引擎版本已注册');
@@ -224,14 +255,59 @@ export default function EngineVersionManagement() {
 
   const setField = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
 
+  // ★ 复制引擎：打开命名弹窗
+  const openClone = (row: RenderEngineRecord) => {
+    setCloneSrc(row);
+    // 默认新 key = 源引擎 key + -copy；若已有则后端自动去重
+    setCloneForm({
+      engine_key: `${row.engine_key}-copy`,
+      display_name: `${row.display_name || `${row.engine_key}@${row.version}`} 副本`,
+      version: row.version,
+    });
+    setCloneOpen(true);
+  };
+
+  // ★ 复制引擎：提交（POST /render-engines/:id/clone）
+  const cloneSubmit = async () => {
+    if (!cloneSrc) return;
+    if (!cloneForm.engine_key.trim()) {
+      message.warning('新引擎 key 不能为空');
+      return;
+    }
+    setCloning(true);
+    try {
+      const json = await apiFetch(`/render-engines/${cloneSrc.id}/clone`, {
+        method: 'POST',
+        body: JSON.stringify({
+          new_engine_key: cloneForm.engine_key.trim(),
+          new_display_name: cloneForm.display_name.trim() || null,
+          new_version: cloneForm.version.trim() || null,
+        }),
+      });
+      const dirCopied = json?.dir_copied;
+      invalidateEngineCache();
+      message.success(
+        dirCopied
+          ? `已复制引擎「${cloneSrc.engine_key}」→ ${json.data.engine_key}（含 viewer 目录物理副本）`
+          : `已复制引擎记录「${cloneSrc.engine_key}」→ ${json.data.engine_key}`,
+      );
+      setCloneOpen(false);
+      await load();
+    } catch (e: any) {
+      message.error(`复制引擎失败：${e.message}`);
+    } finally {
+      setCloning(false);
+    }
+  };
+
   return (
     <div>
       <div style={{ marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Select
-          allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
-          value={kindFilter} onChange={setKindFilter}
-          options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))}
-        />
+                  <Select
+                    allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
+                    value={kindFilter} onChange={setKindFilter}
+                    options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))}
+                  />
         <Select
           allowClear placeholder="按状态" style={{ width: 140 }}
           value={statusFilter} onChange={setStatusFilter}
@@ -245,7 +321,7 @@ export default function EngineVersionManagement() {
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
         <thead>
           <tr style={{ textAlign: 'left', background: '#fafafa' }}>
-            <th style={th}>引擎Key</th><th style={th}>版本</th><th style={th}>类型</th>
+            <th style={th}>可读名称</th><th style={th}>引擎Key</th><th style={th}>版本</th><th style={th}>类型</th>
             <th style={th}>viewer路径</th><th style={th}>状态</th><th style={th}>优先级</th>
             <th style={th}>操作</th>
           </tr>
@@ -253,14 +329,37 @@ export default function EngineVersionManagement() {
         <tbody>
           {data.map((row) => (
             <tr key={row.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
+              <td style={td}>
+                <div style={{ fontWeight: 600 }}>{row.display_name || `${row.engine_key}@${row.version}`}</div>
+                <div style={{ fontSize: 11, color: '#999' }}>{row.display_name ? `${row.engine_key}@${row.version}` : ''}</div>
+              </td>
               <td style={td}>{row.engine_key}</td>
               <td style={td}>{row.version}</td>
               <td style={td}><Tag>{row.engine_kind}</Tag></td>
-              <td style={td}><code style={{ fontSize: 12 }}>{row.viewer_path}</code></td>
+              <td style={td}>
+                <div>
+                  <code style={{ fontSize: 12 }}>{row.viewer_path || '(npm包渲染)'}</code>
+                </div>
+                {(() => {
+                  const h = healthMap[`${row.engine_key}@${row.version}`];
+                  if (!row.viewer_path) {
+                    return <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>npm</Tag>;
+                  }
+                  if (!h) return null; // 健康检查未返回（老后端）
+                  return h.status === 'OK'
+                    ? <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>viewer正常</Tag>
+                    : <Tooltip title={h.detail}>
+                        <Tag color="red" style={{ marginTop: 2, fontSize: 11 }}>viewer缺失</Tag>
+                      </Tooltip>;
+                })()}
+              </td>
               <td style={td}><Tag color={STATUS_COLOR[row.status] || 'default'}>{row.status}</Tag></td>
               <td style={td}>{row.priority}</td>
               <td style={td}>
-                <Space size={4}>
+                <Space size={4} wrap>
+                  <Tooltip title="复制为独立引擎（物理隔离 viewer 目录，供某菜单专用）">
+                    <Button size="small" icon={<CopyOutlined />} onClick={() => openClone(row)} />
+                  </Tooltip>
                   <Tooltip title="设为全局稳定版"><Button size="small" icon={<StarOutlined />} onClick={() => promoteStable(row)} disabled={row.status === 'stable'} /></Tooltip>
                   <Tooltip title="回滚至 beta"><Button size="small" icon={<RollbackOutlined />} onClick={() => rollback(row)} disabled={row.status !== 'stable'} /></Tooltip>
                   <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
@@ -272,7 +371,7 @@ export default function EngineVersionManagement() {
             </tr>
           ))}
           {data.length === 0 && !loading && (
-            <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: '#999' }}>暂无引擎版本</td></tr>
+            <tr><td colSpan={8} style={{ ...td, textAlign: 'center', color: '#999' }}>暂无引擎版本</td></tr>
           )}
         </tbody>
       </table>
@@ -280,10 +379,11 @@ export default function EngineVersionManagement() {
       <Modal
         title={editing ? `编辑引擎版本 ${editing.engine_key}@${editing.version}` : '注册新引擎版本'}
         open={editOpen} onOk={submitForm} onCancel={() => setEditOpen(false)}
-        okText="保存" cancelText="取消" destroyOnClose
+        okText="保存" cancelText="取消" destroyOnHidden
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
+          <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
           <div><label>版本</label><Input value={form.version} disabled={!!editing} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0" /></div>
           <div><label>技术栈(engine_kind)</label>
             <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
@@ -307,7 +407,7 @@ export default function EngineVersionManagement() {
       <Modal
         title="配置快照 / 一键回滚"
         open={snapOpen} onCancel={() => setSnapOpen(false)}
-        footer={null} width={680} destroyOnClose
+        footer={null} width={680} destroyOnHidden
       >
         <p style={{ color: '#888', marginTop: 0 }}>
           每次「注册 / 更新 / 下线引擎版本」或「创建策略」都会自动记录快照。
@@ -347,9 +447,56 @@ export default function EngineVersionManagement() {
         </table>
         {snapLoading && <div style={{ textAlign: 'center', padding: 12, color: '#999' }}>加载中…</div>}
       </Modal>
+
+      {/* ★ 复制引擎 Modal：物理隔离副本，供某菜单路由作为独立渲染实例 */}
+      <Modal
+        title={`复制引擎：${cloneSrc ? `${cloneSrc.engine_key}@${cloneSrc.version}` : ''}`}
+        open={cloneOpen}
+        onOk={cloneSubmit}
+        onCancel={() => setCloneOpen(false)}
+        okText="复制引擎" cancelText="取消"
+        confirmLoading={cloning}
+        destroyOnHidden
+      >
+        <Alert
+          type="info"
+          showIcon
+          icon={<InfoCircleOutlined />}
+          style={{ marginBottom: 16 }}
+          message="复制为独立渲染实例"
+          description={
+            cloneSrc?.viewer_path && !cloneSrc.viewer_path.startsWith('http')
+              ? `将把静态目录「${cloneSrc.viewer_path}」物理复制为新目录，作为新引擎的独立 viewer 路径。`
+                + ' 之后菜单可绑定新引擎，获得与真身完全隔离的渲染代码实例，真身升级不影响此副本。'
+              : '该引擎无本站 viewer 目录（可能为外部或非 iframe 引擎），将仅复制引擎记录（引用同一渲染方式）。'
+          }
+        />
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <div>
+            <label>新引擎 Key（唯一标识，小写字母/数字/连字符）</label>
+            <Input
+              value={cloneForm.engine_key}
+              onChange={(e) => setCloneForm({ ...cloneForm, engine_key: e.target.value.replace(/[^a-zA-Z0-9-]/g, '').toLowerCase() })}
+              placeholder={`如 ${cloneSrc?.engine_key}-copy`}
+            />
+            <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>
+              仅允许小写字母/数字/连字符，以字母或数字开头；重复时会自动追加 -1/-2 去重。
+            </div>
+          </div>
+          <div>
+            <label>可读名称（后台/菜单下拉展示）</label>
+            <Input value={cloneForm.display_name} onChange={(e) => setCloneForm({ ...cloneForm, display_name: e.target.value })} placeholder="如 官网稳定版副本" />
+          </div>
+          <div>
+            <label>新版本号（可选，默认沿用源版本）</label>
+            <Input value={cloneForm.version} onChange={(e) => setCloneForm({ ...cloneForm, version: e.target.value })} placeholder="如 1.0.0" />
+          </div>
+          <div style={{ fontSize: 12, color: '#888' }}>
+            复制后的引擎默认 status=stable、priority 自动 +1，可直接被菜单绑定。
+          </div>
+        </Space>
+      </Modal>
     </div>
   );
 }
 
-const th: React.CSSProperties = { padding: '8px 12px', fontWeight: 600, borderBottom: '2px solid #e8e8e8' };
-const td: React.CSSProperties = { padding: '8px 12px' };

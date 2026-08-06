@@ -41,7 +41,7 @@ import {
 import { axiosInstance } from '@/admin/core/providers';
 import { RenderConfigEditor } from '../components/RenderConfigEditor';
 import { ModelPreviewModal } from '@/admin/modules/model/components/ModelPreviewModal';
-import { DEFAULT_RENDER_CONFIG, type RenderConfig } from '@/types/render-config';
+import { DEFAULT_RENDER_CONFIG, mergeRenderConfig, deepMerge, type RenderConfig } from '@/types/render-config';
 
 // ==================== 类型定义 ====================
 
@@ -190,8 +190,9 @@ export const OfficialTemplateManagement: React.FC = () => {
         setHeroModels(models.map(m => ({
           ...m,
           sort_order: m.sort_order || 0,
-          renderConfig: (m as any).metadata_json?.renderConfig || undefined,
-          products: (m as any).metadata_json?.products || [],
+          // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase，所以字段名是 metadataJson
+          renderConfig: (m as any).metadataJson?.renderConfig || undefined,
+          products: (m as any).metadataJson?.products || [],
         })));
         setStats(prev => ({ ...prev, heroCount: models.length }));
       })
@@ -209,7 +210,8 @@ export const OfficialTemplateManagement: React.FC = () => {
         const models = res.data.data || [];
         setGalleryModels(models.map(m => ({
           ...m,
-          renderConfig: (m as any).metadata_json?.renderConfig || undefined,
+          // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
+          renderConfig: (m as any).metadataJson?.renderConfig || undefined,
         })));
         setStats(prev => ({ ...prev, galleryCount: models.length }));
       })
@@ -357,28 +359,49 @@ export const OfficialTemplateManagement: React.FC = () => {
   // ===== 渲染控制处理 =====
 
   // 打开单模型渲染配置 Drawer
-  const handleOpenRenderDrawer = (record: any) => {
+  //   ★ 关键：必须从后端 GET 最新 metadata_json，再 deep-merge DEFAULT_RENDER_CONFIG，
+  //     确保编辑器看到的是「数据库里的实际单模型覆盖（部分字段）」+ 内置默认（缺失字段）。
+  //     修复前问题：直接读 record.renderConfig（列表快照，可能为空或过期），导致编辑器全是默认值，
+  //     保存时把 DB 里其他字段（用户没改的）一并覆盖。
+  const handleOpenRenderDrawer = async (record: any) => {
     setRenderDrawerModel(record);
-    // 从已有 metadata_json 或空对象开始
-    const existingConfig: RenderConfig = (record as any).renderConfig || {};
-    setRenderDrawerConfig(existingConfig);
-    // 加载已有的产品标签
+    // 加载已有的产品标签（先用列表快照，提升打开速度；保存前会重新合并）
     const existingProducts: ProductTagItem[] = (record as any).products || [];
     setDrawerProducts(existingProducts.length > 0 ? JSON.parse(JSON.stringify(existingProducts)) : []);
     setRenderDrawerVisible(true);
+    // 异步从后端 GET 最新 metadataJson，再合并默认值
+    let existingConfig: RenderConfig = (record as any).renderConfig || {};
+    try {
+      const getRes = await axiosInstance.get(`/models/${record.id}`);
+      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase，所以字段名是 metadataJson
+      const meta = (getRes.data as any)?.metadataJson || {};
+      existingConfig = meta.renderConfig || {};
+    } catch (err) {
+      // 拉取失败时回退到列表快照（不阻断 UI）
+      console.warn('[handleOpenRenderDrawer] GET 失败，使用列表快照:', err);
+    }
+    // ★ deep-merge 内置默认 → 单模型覆盖：编辑器显示「合并后」的值，
+    //   但保存时只覆盖用户实际编辑的字段（其他字段 = DB 原值）
+    const merged = deepMerge(DEFAULT_RENDER_CONFIG as any, existingConfig as any) as RenderConfig;
+    setRenderDrawerConfig(merged);
   };
 
   // 保存单模型渲染配置（★ 先 GET 合并，避免覆盖 products 等已有 metadata_json）
+  //   修复前问题：直接 save 整个 renderDrawerConfig（已合并默认值），会把用户「未改动但本来等于默认值」的
+  //     字段全部显式写进 DB；下次重开编辑器会出现「所有字段都标记为已自定义」，原本继承自默认的字段变成「覆盖」。
+  //   修复：保存时先和 DEFAULT_RENDER_CONFIG 做 diff，只把「真正不同」的字段写入（保留继承语义）。
   const handleSaveModelRenderConfig = async () => {
     if (!renderDrawerModel) return;
     setRenderDrawerSaving(true);
     try {
-      // ★ 先 GET 当前模型 metadata_json，合并后再 PUT
+      // ★ 先 GET 当前模型 metadataJson，合并后再 PUT
       const getRes = await axiosInstance.get(`/models/${renderDrawerModel.id}`);
-      const currentMeta = (getRes.data as any).metadata_json || {};
+      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
+      const currentMeta = (getRes.data as any).metadataJson || {};
       const mergedMeta = {
         ...currentMeta,
-        renderConfig: renderDrawerConfig,
+        // ★ 只保存与默认不同的字段（保留"继承全局"语义）
+        renderConfig: diffAgainstDefault(renderDrawerConfig, DEFAULT_RENDER_CONFIG),
         // 同步保存产品标签（过滤掉空名称的）
         products: drawerProducts.filter(p => p.name.trim().length > 0),
       };
@@ -444,9 +467,10 @@ export const OfficialTemplateManagement: React.FC = () => {
     }
     setProductTagSaving(true);
     try {
-      // ★ 先 GET 当前模型，获取已有的 metadata_json（含 renderConfig），做合并避免覆盖
+      // ★ 先 GET 当前模型，获取已有的 metadataJson（含 renderConfig），做合并避免覆盖
       const getRes = await axiosInstance.get(`/models/${productTagEditingModel.id}`);
-      const currentMeta = (getRes.data as any).metadata_json || {};
+      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
+      const currentMeta = (getRes.data as any).metadataJson || {};
       const mergedMeta = { ...currentMeta, products: validTags };
 
       await axiosInstance.put(`/models/${productTagEditingModel.id}`, {
@@ -469,11 +493,42 @@ export const OfficialTemplateManagement: React.FC = () => {
     return rc !== undefined && rc !== null && Object.keys(rc).length > 0;
   }, []);
 
+  // 与默认配置做 diff：仅返回「真正被用户改过」的部分（保留继承语义）
+  //   - 仅出现在 value 中的顶层 section 会被保留
+  //   - section 内逐字段与默认对比：相等的字段省略（DB 不存），不等的保留
+  //   - 数组字段（如 rotation/position）按值整体比较；不等则保留
+  function diffAgainstDefault(value: RenderConfig, defaults: typeof DEFAULT_RENDER_CONFIG): RenderConfig {
+    const result: any = {};
+    const sections: (keyof RenderConfig)[] = ['camera', 'orbit', 'decor', 'visual', 'modelTransform'];
+    for (const sec of sections) {
+      const v = (value as any)[sec];
+      const d = (defaults as any)[sec];
+      if (!v || typeof v !== 'object') continue;
+      const sectionDiff: any = {};
+      for (const key of Object.keys(v)) {
+        const vv = v[key];
+        const dd = d ? d[key] : undefined;
+        if (Array.isArray(vv) && Array.isArray(dd)) {
+          if (vv.length !== dd.length || vv.some((x, i) => x !== dd[i])) {
+            sectionDiff[key] = vv;
+          }
+        } else if (vv !== dd) {
+          sectionDiff[key] = vv;
+        }
+      }
+      if (Object.keys(sectionDiff).length > 0) {
+        result[sec] = sectionDiff;
+      }
+    }
+    return result as RenderConfig;
+  }
+
   // 恢复为默认（清除该模型的 renderConfig，继承内置 DEFAULT_RENDER_CONFIG）
   const handleResetRenderConfig = async (record: any) => {
     try {
       const getRes = await axiosInstance.get(`/models/${record.id}`);
-      const currentMeta = (getRes.data as any).metadata_json || {};
+      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
+      const currentMeta = (getRes.data as any).metadataJson || {};
       const mergedMeta = { ...currentMeta, renderConfig: null };
       await axiosInstance.put(`/models/${record.id}`, { metadata_json: mergedMeta });
       message.success('已恢复为默认');

@@ -81550,6 +81550,14 @@ const initUI = (global) => {
         }
         else {
             dom.loadingBar.style.backgroundImage = 'linear-gradient(90deg, #F60 0%, #F60 100%)';
+            // ★ 兜底：progress 到 100% 后 800ms 若 loadingWrap 仍未隐藏（firstFrame 未触发），
+            //   强制隐藏加载条，避免一直卡在 100% 遮挡已渲染好的模型。
+            setTimeout(() => {
+                const el = document.getElementById('loadingWrap');
+                if (el && !el.classList.contains('hidden')) {
+                    el.classList.add('hidden');
+                }
+            }, 800);
         }
     });
     // Hide loading bar once loaded
@@ -82500,6 +82508,9 @@ class Annotation extends Script {
 class Annotations {
     annotations;
     parentDom;
+    _global;
+    _parent;
+    _scriptMap = new Map();
     constructor(global, hasCameraFrame) {
         // create dom parent
         const parentDom = document.createElement('div');
@@ -82508,6 +82519,8 @@ class Annotations {
         document.querySelector('#ui').appendChild(parentDom);
         this.annotations = global.settings.annotations;
         this.parentDom = parentDom;
+        this._global = global;
+        this._parent = global.app.root;
         const { state } = global;
         const updateVisibility = () => {
             const firstPersonGamingControls = ((state.cameraMode === 'walk' || state.cameraMode === 'fly') &&
@@ -82531,11 +82544,54 @@ class Annotations {
             Annotation.hotspotColor.gamma();
             Annotation.hoverColor.gamma();
         }
-        // create annotation entities
-        const parent = global.app.root;
-        const scriptMap = new Map();
-        for (let i = 0; i < this.annotations.length; i++) {
-            const ann = this.annotations[i];
+        // handle navigator requesting an annotation to be shown
+        global.events.on('annotation.navigate', (ann) => {
+            const script = this._scriptMap.get(ann);
+            if (script) {
+                script.showTooltip();
+            }
+        });
+        this._build(this.annotations);
+    }
+    /**
+     * 销毁当前所有标注实体（清空 DOM 热点 + 世界空间实体）。
+     * @private
+     */
+    _clear() {
+        const { app, events } = this._global;
+        // 移除旧实体
+        for (const ann of this._scriptMap.keys()) {
+            // 通过 script 找到所属 entity 并销毁
+            const script = this._scriptMap.get(ann);
+            if (script && script.entity) {
+                script.entity.destroy();
+            }
+        }
+        this._scriptMap.clear();
+        app.renderNextFrame = true;
+    }
+    /**
+     * 根据标注数据数组重建标注（全量同步）。
+     * 用于运行时通过 postMessage 下发的动态标注，复用引擎原生 3D 标注渲染。
+     * @param list - 标注数据数组（{ position, title, text }）
+     */
+    syncFromData(list) {
+        this._clear();
+        this.annotations = list || [];
+        this._build(this.annotations);
+    }
+    /**
+     * 根据当前 annotations 数据创建标注实体与 DOM 热点。
+     * @param list - 标注数据数组
+     * @private
+     */
+    _build(list) {
+        const { app, events } = this._global;
+        const parent = this._parent;
+        for (let i = 0; i < list.length; i++) {
+            const ann = list[i];
+            if (!ann || !Array.isArray(ann.position) || ann.position.length !== 3)
+                continue;
             const entity = new Entity();
             entity.addComponent('script');
             entity.script.create(Annotation);
@@ -82545,26 +82601,19 @@ class Annotations {
             script.annotation.text = ann.text;
             entity.setPosition(ann.position[0], ann.position[1], ann.position[2]);
             parent.addChild(entity);
-            scriptMap.set(ann, script.annotation);
+            this._scriptMap.set(ann, script.annotation);
             // handle an annotation being activated/shown
             script.annotation.on('show', () => {
-                global.events.fire('annotation.activate', ann);
+                events.fire('annotation.activate', ann);
             });
             script.annotation.on('hide', () => {
-                global.events.fire('annotation.deactivate');
+                events.fire('annotation.deactivate');
             });
             // re-render if hover state changes
             script.annotation.on('hover', (hover) => {
-                global.app.renderNextFrame = true;
+                app.renderNextFrame = true;
             });
         }
-        // handle navigator requesting an annotation to be shown
-        global.events.on('annotation.navigate', (ann) => {
-            const script = scriptMap.get(ann);
-            if (script) {
-                script.showTooltip();
-            }
-        });
     }
 }
 
@@ -88277,6 +88326,8 @@ class Viewer {
     cameraFrame;
     inputController;
     cameraManager;
+    collision;
+    sceneBound;
     picker;
     annotations;
     voxelOverlay = null;
@@ -88449,9 +88500,12 @@ class Viewer {
             if (gsplatBbox) {
                 sceneBound.setFromTransformedAabb(gsplatBbox, results[0].getWorldTransform());
             }
-            if (!config.noui) {
-                this.annotations = new Annotations(global, this.cameraFrame != null);
-            }
+            // ★ 标注系统（Annotations）总是初始化：
+            //   Annotations 既负责 3D 标注实体（hotspot 圆点）和可选 tooltip，
+            //   hotspot 是核心 3D 可视化（与 noui 状态无关），因此不能被 noui 拦截。
+            //   即使 noui=1（编辑器场景），标注的 3D 实体仍要渲染，
+            //   tooltip 可在 Annotation 类内部按需隐藏。
+            this.annotations = new Annotations(global, this.cameraFrame != null);
             this.picker = new Picker(app, camera);
             this.inputController = new InputController(global, this.picker);
             this.inputController.collision = collision ?? null;
@@ -88480,38 +88534,10 @@ class Viewer {
                     app.renderNextFrame = true;
                 });
             }
-                        this.cameraManager = new CameraManager(global, sceneBound, collision);
+            this.cameraManager = new CameraManager(global, sceneBound, collision);
+            this.collision = collision ?? null;
+            this.sceneBound = sceneBound;
             applyCamera(this.cameraManager.camera);
-            // ★ Option A（提前应用镜头，复刻官方一致性）：
-            //   在原 readyHandler 里才 apply 会导致加载全程用 CameraManager 自动 fit
-            //   的近景（萎缩一团），等全部 loading===0 再硬跳到 DB 镜头 → 闪烁跳变。
-            //   这里在 cameraManager 一创建就同步应用 DB 镜头，使第一帧渲染即正确位姿，
-            //   后续流式只是细节变清晰，无跳变。readyHandler 里的块改为幂等兜底。
-            if (config.camera) {
-                try {
-                    if (config.camera.p) {
-                        restoreCameraState(this.cameraManager, state, {
-                            position: config.camera.p, angles: config.camera.a ?? [0, 0, 0],
-                            distance: config.camera.d ?? 1, fov: config.camera.f ?? 60,
-                            mode: config.camera.cm ?? 'orbit'
-                        });
-                    } else if (config.camera.position && config.camera.angles && config.camera.distance) {
-                        restoreCameraState(this.cameraManager, state, {
-                            position: config.camera.position, angles: config.camera.angles,
-                            distance: config.camera.distance, fov: config.camera.fov ?? 60,
-                            mode: config.camera.mode ?? 'orbit'
-                        });
-                    } else if (config.camera.position && config.camera.target) {
-                        const _pos = new Vec3(config.camera.position[0], config.camera.position[1], config.camera.position[2]);
-                        const _tgt = new Vec3(config.camera.target[0], config.camera.target[1], config.camera.target[2]);
-                        this.cameraManager.camera.look(_pos, _tgt);
-                        this.cameraManager.snap();
-                    }
-                } catch (e) {
-                    console.error('[engine] ❌ 提前应用 camera 失败（兜底交给 readyHandler）:', e);
-                }
-            }
-
             if (!config.noui) {
                 this.navCursor = new NavCursor(app, camera, collision ?? null, events, state);
             }
@@ -88606,36 +88632,51 @@ class Viewer {
                     //   c) 前端 CameraConfig → {position:[x,y,z], target:[x,y,z], zoom:num}
                     //   之前只识别 a) 和 c)：b) 格式因 position 存在被误判成 c)，target 缺失时用 (0,0,0)
                     //   导致相机看向原点 → 模型"萎缩一团"。必须优先用 restoreCameraState 精确还原位姿。
-                                        // ★ Option A：镜头已在 Promise.all 内提前应用，这里改为幂等兜底。
-                    //   仅当提前应用时 config.camera 不存在（异常分支）才再次应用，避免加载完再次硬跳。
-                    if (config.camera && !this._cameraAppliedEarly) {
-                        console.log('[engine] 🎯 readyHandler 兜底应用 camera（提前应用未触发）:', config.camera);
+                    if (config.camera) {
+                        console.log('[engine] 🎯 readyHandler 开始应用 camera:', config.camera);
                         try {
                             if (config.camera.p) {
+                                // a) 简写 snapshot：{p,a,d,f,cm}
                                 restoreCameraState(this.cameraManager, state, {
-                                    position: config.camera.p, angles: config.camera.a ?? [0, 0, 0],
-                                    distance: config.camera.d ?? 1, fov: config.camera.f ?? 60,
+                                    position: config.camera.p,
+                                    angles: config.camera.a ?? [0, 0, 0],
+                                    distance: config.camera.d ?? 1,
+                                    fov: config.camera.f ?? 60,
                                     mode: config.camera.cm ?? 'orbit'
                                 });
-                            } else if (config.camera.position && config.camera.angles && config.camera.distance) {
+                                console.log('[engine] ✅ restoreCameraState 完成 (简写 snapshot)');
+                            }
+                            else if (config.camera.position && config.camera.angles && config.camera.distance) {
+                                // b) 完整 captureCameraState 输出（DB 实际存储格式！）
+                                //    用 restoreCameraState 精确还原：位置 + 欧拉角 + 距离 + FOV + 模式
                                 restoreCameraState(this.cameraManager, state, {
-                                    position: config.camera.position, angles: config.camera.angles,
-                                    distance: config.camera.distance, fov: config.camera.fov ?? 60,
+                                    position: config.camera.position,
+                                    angles: config.camera.angles,
+                                    distance: config.camera.distance,
+                                    fov: config.camera.fov ?? 60,
                                     mode: config.camera.mode ?? 'orbit'
                                 });
-                            } else if (config.camera.position && config.camera.target) {
+                                console.log('[engine] ✅ restoreCameraState 完成 (captureCameraState 完整格式)');
+                            }
+                            else if (config.camera.position && config.camera.target) {
+                                // c) 前端 CameraConfig：{position, target, zoom}
                                 const pos = new Vec3(config.camera.position[0], config.camera.position[1], config.camera.position[2]);
                                 const target = new Vec3(config.camera.target[0], config.camera.target[1], config.camera.target[2]);
                                 this.cameraManager.camera.look(pos, target);
                                 this.cameraManager.snap();
+                                console.log('[engine] ✅ Camera.look 完成');
                             }
-                        } catch (e) {
-                            console.error('[engine] ❌ 兜底应用 camera 失败:', e);
+                            else {
+                                console.warn('[engine] ⚠️ camera 格式无法识别，跳过应用（保留默认相机）:', config.camera);
+                            }
                         }
-                    } else {
-                        console.log('[engine] 🎯 镜头已在加载初期应用，readyHandler 跳过（无跳变）');
+                        catch (e) {
+                            console.error('[engine] ❌ 应用 camera 失败:', e);
+                        }
                     }
-
+                    else {
+                        console.warn('[engine] ⚠️ config.camera 为 null，用默认相机');
+                    }
                     // debug colorize lods
                     gsplat.debug = config.colorize ? GSPLAT_DEBUG_LOD : GSPLAT_DEBUG_NONE;
                     gsplat.renderer = rendererTable[renderer];
@@ -90091,6 +90132,74 @@ const main = async (canvas, settingsJson, config) => {
         }
         return { snapshot, dataUrl };
     };
+    // ===== 标注拾取模式（pick）=====
+    //   父页面发送 {type:'pick', enable:true} 进入拾取模式；
+    //   引擎在 canvas 上监听下一次点击，用射线命中模型表面（优先 collision.queryRay，
+    //   fallback 到 sceneBound 包围盒交点），将世界坐标回传给父页面 {type:'pick:result', position}。
+    let pickMode = false;
+    let pickOnce = false; // 单次拾取后自动退出
+    const doPick = (clientX, clientY) => {
+        try {
+            const rect = canvas.getBoundingClientRect();
+            const devicePixelRatio = window.devicePixelRatio || 1;
+            const x = (clientX - rect.left) * devicePixelRatio;
+            const y = (clientY - rect.top) * devicePixelRatio;
+            const cam = camera.camera;
+            if (!cam || typeof cam.screenToWorld !== 'function') {
+                window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
+                return;
+            }
+            const from = cam.screenToWorld(x, y, cam.nearClip);
+            const to = cam.screenToWorld(x, y, cam.farClip);
+            if (!from || !to || from.x === undefined) {
+                // camera 未就绪，降级为原点
+                window.parent.postMessage({ type: 'pick:result', position: [0, 0, 0] }, '*');
+                return;
+            }
+            const dir = new Vec3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
+            let hit = null;
+            const maxDist = (cam.farClip - cam.nearClip) || 100;
+            const collision = viewer.collision;
+            if (collision && typeof collision.queryRay === 'function') {
+                hit = collision.queryRay(from.x, from.y, from.z, dir.x, dir.y, dir.z, maxDist);
+            }
+            if (!hit) {
+                // fallback: 射线与模型包围盒（sceneBound）求交
+                const sb = viewer.sceneBound;
+                if (sb && typeof sb.intersectsRay === 'function') {
+                    const result = sb.intersectsRay(new Ray(from, dir), new Vec3());
+                    if (result)
+                        hit = { point: result };
+                }
+            }
+            const pos = (hit && hit.point && hit.point.x !== undefined)
+                ? [hit.point.x, hit.point.y, hit.point.z]
+                : [from.x, from.y, from.z];
+            window.parent.postMessage({ type: 'pick:result', position: pos }, '*');
+        }
+        catch (err) {
+            window.parent.postMessage({ type: 'pick:error', message: err?.message || 'pick failed' }, '*');
+            console.error('[engine] ❌ pick 失败:', err);
+        }
+    };
+    // 在 window 捕获阶段监听 pointerdown（先于 canvas 上 PlayCanvas inputController 的监听），
+    // 确保拾取点击不被 inputController 吞掉
+    window.addEventListener('pointerdown', (e) => {
+        if (pickMode || pickOnce) {
+            const rect = canvas.getBoundingClientRect();
+            const inCanvas = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+            if (!inCanvas)
+                return;
+            e.stopPropagation();
+            e.preventDefault();
+            doPick(e.clientX, e.clientY);
+            if (pickOnce) {
+                pickOnce = false;
+                pickMode = false;
+                window.parent.postMessage({ type: 'pick:done' }, '*');
+            }
+        }
+    }, true);
     window.addEventListener('message', (e) => {
         const data = e.data;
         let msgType = null;
@@ -90121,7 +90230,6 @@ const main = async (canvas, settingsJson, config) => {
         }
         if (!msgType)
             return;
-        console.log('[engine] 📨 收到父页面消息:', msgType);
         // ===== 截图 + 相机捕获（capture-thumbnail / save-camera）=====
         //   响应：'camera-saved:<json>'（前端监听）+ 'thumbnail-data:<dataURL>'（前端监听，非 thumbnail-captured）
         const doCapture = async () => {
@@ -90165,7 +90273,225 @@ const main = async (canvas, settingsJson, config) => {
             }
             return;
         }
+        // ===== 标注拾取模式（pick）=====
+        //   父页面发送 {type:'pick', once:true} / {type:'pick', enable:true/false}
+        //   （注意：消息是扁平结构 {type, once/enabled}，无 content 包装，直接从 data 读取）
+        if (msgType === 'pick') {
+            if (data.enable === true) {
+                pickMode = true;
+                window.parent.postMessage({ type: 'pick:enabled' }, '*');
+            }
+            else if (data.enable === false || data.once) {
+                if (data.once)
+                    pickOnce = true;
+                else
+                    pickMode = false;
+                window.parent.postMessage({ type: 'pick:disabled' }, '*');
+            }
+            return;
+        }
+        // ===== 飞向标注位置（focus）=====
+        //   {type:'focus', position:[x,y,z]} → 相机平滑飞向该世界坐标
+        if (msgType === 'focus') {
+            const p = data.position;
+            if (Array.isArray(p) && p.length === 3) {
+                try {
+                    const cam = camera.camera;
+                    const camEntity = cam.entity;
+                    const target = new Vec3(p[0], p[1], p[2]);
+                    const curPos = camEntity.getPosition();
+                    const dir = new Vec3().sub2(curPos, target);
+                    const dist = Math.max(dir.length(), 1.5);
+                    dir.normalize();
+                    const newPos = target.add(dir.mulScalar(Math.min(dist * 0.6, 3)));
+                    camEntity.setPosition(newPos.x, newPos.y, newPos.z);
+                    camEntity.lookAt(target.x, target.y, target.z);
+                    window.parent.postMessage({ type: 'focus:done', position: p }, '*');
+                    console.log('[engine] 🎯 已飞向标注:', p.map((v) => v.toFixed(2)));
+                }
+                catch (e) {
+                    window.parent.postMessage({ type: 'focus:error', message: e?.message }, '*');
+                }
+            }
+            return;
+        }
+        // ===== 坐标转换（worldToScreen）=====
+        //   {type:'worldToScreen', positions:[[x,y,z], ...]} → 回传屏幕坐标 [{x,y,visible}, ...]
+        if (msgType === 'worldToScreen') {
+            try {
+                const cam = camera.camera;
+                const positions = data.positions;
+                if (!Array.isArray(positions)) {
+                    window.parent.postMessage({ type: 'worldToScreen:error', message: 'positions must be array' }, '*');
+                    return;
+                }
+                const results = positions.map(pos => {
+                    try {
+                        const v = new Vec3(pos[0], pos[1], pos[2]);
+                        const screen = cam.worldToScreen(v);
+                        // 检查是否在视锥内（screen.z 在 0~1 之间）
+                        const visible = screen.z >= 0 && screen.z <= 1;
+                        return {
+                            x: screen.x,
+                            y: screen.y,
+                            z: screen.z,
+                            visible,
+                            worldPos: pos,
+                        };
+                    }
+                    catch {
+                        return { x: 0, y: 0, z: -1, visible: false, worldPos: pos };
+                    }
+                });
+                window.parent.postMessage({ type: 'worldToScreen:result', results }, '*');
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'worldToScreen:error', message: e?.message || 'worldToScreen failed' }, '*');
+            }
+            return;
+        }
+        // ===== 动态标注同步（annotation:sync）=====
+        //   {type:'annotation:sync', annotations:[{position:[x,y,z], title, text}, ...]}
+        //   全量替换 viewer26 原生 3D 标注（复用引擎标注系统：像素级定位 + 背面遮挡 + tooltip）。
+        //   前端 AnnotationEditorPage 在编辑/加载标注后发送，引擎据此重建标注实体。
+        if (msgType === 'annotation:sync') {
+            try {
+                const list = (data && Array.isArray(data.annotations)) ? data.annotations : [];
+                const annInst = viewer.annotations;
+                if (annInst && typeof annInst.syncFromData === 'function') {
+                    const mapped = list.map((a) => ({
+                        position: (Array.isArray(a.position) && a.position.length === 3) ? a.position : [0, 0, 0],
+                        title: String(a.title || ''),
+                        text: String(a.text || a.description || ''),
+                        extras: a,
+                    }));
+                    annInst.syncFromData(mapped);
+                    window.parent.postMessage({ type: 'annotation:sync:done', count: mapped.length }, '*');
+                }
+                else {
+                    window.parent.postMessage({ type: 'annotation:sync:error', message: 'annotations not ready' }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'annotation:sync:error', message: e?.message || 'annotation sync failed' }, '*');
+            }
+            return;
+        }
+        // ===== 背景图（background）=====
+        //   {type:'background', mode:'color'|'gradient'|'skybox'|'image', color?:string, gradient?:{from:string,to:string,angle?:number}, skyboxUrl?:string, imageUrl?:string}
+        //   修改 app.scene.background / 加载 skybox / 加载 HDRI
+        if (msgType === 'background') {
+            try {
+                const mode = (data && data.mode) || 'color';
+                if (mode === 'color' && data.color) {
+                    const c = parseHexColor(data.color);
+                    if (c)
+                        app.scene.background = c;
+                    window.parent.postMessage({ type: 'background:done', mode, color: data.color }, '*');
+                }
+                else if (mode === 'gradient' && data.gradient) {
+                    // 渐变：用 CSS canvas 模拟不实际可行（GL 层），降级使用 from 色 + 雾效过渡
+                    const from = parseHexColor(data.gradient.from);
+                    const to = parseHexColor(data.gradient.to);
+                    if (from)
+                        app.scene.background = from;
+                    if (to && app.scene.fog) {
+                        app.scene.fogColor = to;
+                    }
+                    window.parent.postMessage({ type: 'background:done', mode, gradient: data.gradient }, '*');
+                }
+                else if (mode === 'skybox' && data.skyboxUrl) {
+                    loadSkybox(app, data.skyboxUrl).then((asset) => {
+                        app.scene.envAtlas = asset.resource;
+                        window.parent.postMessage({ type: 'background:done', mode, skyboxUrl: data.skyboxUrl }, '*');
+                    }).catch((err) => {
+                        window.parent.postMessage({ type: 'background:error', message: err.message }, '*');
+                    });
+                }
+                else if (mode === 'image' && data.imageUrl) {
+                    // 图片背景：用作纹理加载并赋给 scene.background（简化：用主色，复杂场景用 skybox 替代）
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    img.onload = () => {
+                        try {
+                            const tex = new window.pc.Texture(app.graphicsDevice, {
+                                width: img.width, height: img.height,
+                            });
+                            tex.setSource(img);
+                            app.scene.background = tex;
+                            window.parent.postMessage({ type: 'background:done', mode, imageUrl: data.imageUrl }, '*');
+                        }
+                        catch (e) {
+                            window.parent.postMessage({ type: 'background:error', message: e?.message || 'image bg failed' }, '*');
+                        }
+                    };
+                    img.onerror = () => {
+                        window.parent.postMessage({ type: 'background:error', message: 'image load failed: ' + data.imageUrl }, '*');
+                    };
+                    img.src = data.imageUrl;
+                }
+                else {
+                    window.parent.postMessage({ type: 'background:error', message: 'invalid background payload' }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'background:error', message: e?.message || 'background failed' }, '*');
+            }
+            return;
+        }
+        // ===== 装饰（decoration）=====
+        //   {type:'decoration', action:'particle'|'fog'|'light'|'halo', enabled?:bool, params?:{...}}
+        //   粒子/雾/光效/光晕 切换
+        if (msgType === 'decoration') {
+            try {
+                const action = data && data.action;
+                if (action === 'fog') {
+                    const enabled = !!data.enabled;
+                    if (enabled) {
+                        app.scene.fog = 'linear';
+                        if (data.fogStart !== undefined)
+                            app.scene.fogStart = data.fogStart;
+                        if (data.fogEnd !== undefined)
+                            app.scene.fogEnd = data.fogEnd;
+                        if (data.fogColor) {
+                            const fc = parseHexColor(data.fogColor);
+                            if (fc)
+                                app.scene.fogColor = fc;
+                        }
+                    }
+                    else {
+                        app.scene.fog = 'none';
+                    }
+                    window.parent.postMessage({ type: 'decoration:done', action, enabled, params: data }, '*');
+                }
+                else if (action === 'light') {
+                    // 全局补光强度调整
+                    const ambient = app.scene.ambientLight;
+                    if (ambient && data.intensity !== undefined) {
+                        ambient.set(0.51 * data.intensity, 0.55 * data.intensity, 0.65 * data.intensity);
+                    }
+                    window.parent.postMessage({ type: 'decoration:done', action, intensity: data.intensity }, '*');
+                }
+                else if (action === 'particle') {
+                    // 粒子装饰：响应事件让前端叠加 canvas 粒子层（不在 GL 层实现）
+                    window.parent.postMessage({ type: 'decoration:event', action, enabled: !!data.enabled, params: data }, '*');
+                }
+                else if (action === 'halo') {
+                    // 标注级光晕：同上，由前端 CSS 实现
+                    window.parent.postMessage({ type: 'decoration:event', action, enabled: !!data.enabled, params: data }, '*');
+                }
+                else {
+                    window.parent.postMessage({ type: 'decoration:error', message: 'unknown action: ' + action }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'decoration:error', message: e?.message || 'decoration failed' }, '*');
+            }
+            return;
+        }
     });
+    // 通知父页面引擎已就绪，可接收 pick/focus 等命令
+    window.parent.postMessage({ type: 'viewer:ready' }, '*');
     return viewer;
 };
 console.log(`SuperSplat Viewer v${version} | Engine v${version$1} (${revision})`);

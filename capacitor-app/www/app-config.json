@@ -1,0 +1,6 @@
+{
+  "apiBase": "http://10.0.2.2:8000",
+  "useBackend": true,
+  "fallbackToLocal": true,
+  "note": "apiBase: 后端地址。Android 模拟器用 10.0.2.2 访问宿主机；真机用电脑局域网 IP（如 http://192.168.x.x:8000）。改这里即可，无需重新打包资源（但需重新构建 APK 才会生效）。"
+}

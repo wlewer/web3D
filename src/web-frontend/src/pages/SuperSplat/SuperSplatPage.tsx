@@ -75,7 +75,7 @@ export function SuperSplatPage() {
               >
                 <span className="scene-emoji">{scene.emoji}</span>
                 <div className="scene-info">
-                  <span className="scene-name">{scene.name}</span>
+                  <span className="scene-name">{isZh ? scene.nameZh : scene.name}</span>
                   <span className="scene-meta">{scene.gaussians} Gaussians</span>
                 </div>
               </button>

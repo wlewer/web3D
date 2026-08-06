@@ -157,7 +157,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
 /**
  * 深度合并两个对象（仅合并存在的 key）
  */
-function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial<T>[]): T {
+export function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial<T>[]): T {
   const result = { ...target };
   for (const source of sources) {
     if (!source) continue;

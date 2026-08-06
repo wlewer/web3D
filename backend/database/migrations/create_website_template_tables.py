@@ -32,7 +32,11 @@ _register_user_relationships()
 # ==================== Seed Data ====================
 
 def get_nav_menus_seeds() -> list[dict]:
-    """现有官网导航菜单 seed 数据（与 App.tsx 完全对应）"""
+    """官网导航菜单 seed 数据（与 App.tsx 及后台「启用菜单」完全对应）
+
+    仅保留实际启用的 7 个官网入口，label 同时维护 zh/en 双语，
+    保证 GET /nav-menus 在任意语言下都能正确展示。
+    """
     return [
         {
             "id": str(uuid.uuid4()),
@@ -48,7 +52,7 @@ def get_nav_menus_seeds() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "画廊", "en": "Gallery"},
+            "label": {"zh": "模型画廊", "en": "Gallery"},
             "icon": None,
             "route": "/gallery",
             "page_title": "模型画廊",
@@ -60,11 +64,11 @@ def get_nav_menus_seeds() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "3D车间", "en": "3D Workshop"},
-            "icon": "\U0001f3ed",  # 🏭
-            "route": "/workshop",
-            "page_title": "3D 车间",
-            "page_component": "workshop",
+            "label": {"zh": "3D展厅", "en": "3D Showcase"},
+            "icon": None,
+            "route": "/showcase",
+            "page_title": "3D 展厅",
+            "page_component": "showcase",
             "sort_order": 3,
             "is_visible": True,
             "auth_required": False,
@@ -72,23 +76,23 @@ def get_nav_menus_seeds() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "模型上传", "en": "Upload"},
+            "label": {"zh": "官网模型", "en": "Official Models"},
             "icon": None,
-            "route": "/upload",
-            "page_title": "模型上传",
-            "page_component": "upload",
+            "route": "/supersplat-gallery",
+            "page_title": "官网模型",
+            "page_component": "supersplat-gallery",
             "sort_order": 4,
             "is_visible": True,
-            "auth_required": True,
+            "auth_required": False,
             "template_id": None,
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "Week 2组件验证", "en": "Week 2 Test"},
-            "icon": "\U0001f9ea",  # 🧪
-            "route": "/test/week2-components-test",
-            "page_title": "组件验证",
-            "page_component": "week2-components-test",
+            "label": {"zh": "3D-SOG", "en": "3D-SOG"},
+            "icon": None,
+            "route": "/app/streamed-sog/",
+            "page_title": "3D-SOG 实验",
+            "page_component": "streamed-sog-lab",
             "sort_order": 5,
             "is_visible": True,
             "auth_required": False,
@@ -96,11 +100,11 @@ def get_nav_menus_seeds() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "图书查看器", "en": "Book Viewer"},
-            "icon": None,
-            "route": "/book",
-            "page_title": "图书查看器",
-            "page_component": "book",
+            "label": {"zh": "调控模型组件", "en": "Component Test"},
+            "icon": "\U0001f9ea",  # 🧪
+            "route": "/test/week2-components-test",
+            "page_title": "组件验证",
+            "page_component": "week2-components-test",
             "sort_order": 6,
             "is_visible": True,
             "auth_required": False,
@@ -108,36 +112,12 @@ def get_nav_menus_seeds() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "label": {"zh": "图书画廊", "en": "Book Gallery"},
+            "label": {"zh": "标注编辑器", "en": "Annotation Editor"},
             "icon": None,
-            "route": "/book-gallery",
-            "page_title": "图书画廊",
-            "page_component": "book-gallery",
+            "route": "/annotation-editor",
+            "page_title": "标注编辑器",
+            "page_component": "annotation-editor",
             "sort_order": 7,
-            "is_visible": True,
-            "auth_required": False,
-            "template_id": None,
-        },
-        {
-            "id": str(uuid.uuid4()),
-            "label": {"zh": "Spark编辑器", "en": "Spark Editor"},
-            "icon": None,
-            "route": "/editor/spark",
-            "page_title": "Spark 3D 编辑器",
-            "page_component": "spark-editor",
-            "sort_order": 8,
-            "is_visible": True,
-            "auth_required": False,
-            "template_id": None,
-        },
-        {
-            "id": str(uuid.uuid4()),
-            "label": {"zh": "登录", "en": "Login"},
-            "icon": None,
-            "route": "/auth",
-            "page_title": "用户登录",
-            "page_component": "auth",
-            "sort_order": 9,
             "is_visible": True,
             "auth_required": False,
             "template_id": None,

@@ -24,14 +24,21 @@ const LazyShowcasePage = lazy(() =>
   import('./showcase/pages/ShowcasePage').then((mod) => ({ default: mod.ShowcasePage })),
 );
 
+// ★ 官方 SuperSplat 编辑器（带模型库）- 懒加载
+const LazySplatEditorPage = lazy(() =>
+  import('./admin/modules/settings/SplatEditorPage').then((mod) => ({ default: mod.default })),
+);
+
 // 语言切换组件
 function LanguageSwitcher() {
   const { language, toggleLanguage } = useLanguage();
   const isZh = language === 'zh-CN';
-  
+  // 显示「目标语言」而非当前语言，作为动作按钮语义更明确；加 aria-label 提升可访问性
+  const label = isZh ? 'EN' : '中文';
+  const ariaLabel = isZh ? '切换到英文' : 'Switch to English';
   return (
-    <button className="language-switcher" onClick={toggleLanguage} title={isZh ? 'Switch to English' : '切换到中文'}>
-      {isZh ? '中文' : 'EN'}
+    <button className="language-switcher" onClick={toggleLanguage} aria-label={ariaLabel} title={ariaLabel}>
+      <span aria-hidden="true">🌐 </span>{label}
     </button>
   );
 }
@@ -49,26 +56,32 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
   const visibleNavItems = navItems?.filter(item => !item.parent_id && item.is_visible) || [];
   const useDataDriven = visibleNavItems.length > 0;
 
-  // 从 navItem 获取多语言标签
+  // 从 navItem 获取多语言标签（跟随当前语言切换中英文）
   const getLabel = (item: NavMenuItem): string => {
-    return item.label?.['zh'] || item.label?.['en'] || '';
+    const lang = language === 'en-US' ? 'en' : 'zh';
+    const lbl = item.label;
+    if (typeof lbl === 'string') return lbl;
+    return lbl?.[lang] || lbl?.['zh'] || lbl?.['en'] || '';
   };
 
+  // 规范化路径：去掉末尾斜杠，比较时使用规范化结果
+  const normRoute = (r?: string) => (r || '').replace(/\/+$/, '') || '/';
   // 根据 route 匹配当前激活菜单
   const currentNavItem = useDataDriven
     ? visibleNavItems.find(item => {
         if (currentPage === 'home' && item.route === '/') return true;
-        if (currentPage.startsWith('/')) return item.route === currentPage;
+        if (currentPage.startsWith('/')) return normRoute(item.route) === normRoute(currentPage);
         const pageRouteMap: Record<string, string> = {
           'home': '/', 'gallery': '/gallery', 'supersplat-gallery': '/supersplat-gallery',
           'showcase': '/showcase',
           'upload': '/upload', 'book': '/book',
           'spark-editor': '/editor/spark',
+          'splat-editor': '/app/supersplat',
           'week2-components-test': '/test/week2-components-test',
           'annotation-editor': '/annotation-editor',
           'streamed-sog-lab': '/app/streamed-sog/',
         };
-        return item.route === pageRouteMap[currentPage];
+        return normRoute(item.route) === normRoute(pageRouteMap[currentPage]);
       })
     : null;
 
@@ -90,6 +103,9 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           //   即使后台配了 external_url 也不整页跳转全屏静态页
           const SOG_LAB_ROUTES = ['streamed-sog-lab', '/app/streamed-sog/', 'streamed-sog'];
           const isSogLab = SOG_LAB_ROUTES.includes(matchedPage) || SOG_LAB_ROUTES.includes(String(item.route));
+          // ★ 官方 supersplat 编辑器：同样内部路由到 SplatEditorPage（带模型库），不整页跳转
+          const SPLAT_EDITOR_ROUTES = ['splat-editor', '/app/supersplat', '/app/supersplat/'];
+          const isSplatEditor = SPLAT_EDITOR_ROUTES.includes(matchedPage) || SPLAT_EDITOR_ROUTES.includes(String(item.route));
           return (
             <button
               key={item.id}
@@ -97,6 +113,10 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
               onClick={() => {
                 if (isSogLab) {
                   setCurrentPage('streamed-sog-lab');
+                  return;
+                }
+                if (isSplatEditor) {
+                  setCurrentPage('splat-editor');
                   return;
                 }
                 if (externalUrl) {
@@ -114,8 +134,8 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
         {!useDataDriven && (<>
           <button className={`app-nav-link ${currentPage === 'home' ? 'active' : ''}`} onClick={() => setCurrentPage('home')}>{t.nav.home}</button>
           <button className={`app-nav-link ${currentPage === 'gallery' ? 'active' : ''}`} onClick={() => setCurrentPage('gallery')}>{t.nav.gallery}</button>
-          <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>Week 2</button>
-          <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>3D Showcase</button>
+          <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>{t.nav.week2}</button>
+          <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>{t.nav.showcase}</button>
           <button className={`app-nav-link ${currentPage === 'upload' ? 'active' : ''}`} onClick={() => setCurrentPage('upload')}>{t.nav.upload}</button>
         </>)}
         {/* ★ 数据驱动模式下 Showcase 入口由 nav-menus 控制（不再写死），
@@ -145,6 +165,7 @@ function AppContent() {
     if (path === '/annotation-editor') return 'annotation-editor';
     if (path === '/upload') return 'upload';
     if (path === '/editor/spark') return 'spark-editor';
+    if (path === '/editor/supersplat' || path === '/app/supersplat' || path === '/app/supersplat/') return 'splat-editor';
     if (path === '/book') return 'book';
     if (path === '/gallery') return 'gallery';
     if (path === '/supersplat-gallery') return 'supersplat-gallery';
@@ -179,6 +200,20 @@ function AppContent() {
         console.debug('导航菜单 API 不可用，使用硬编码回退');
         setCurrentPage(getPageFromPath());
       });
+  }, []);
+
+  // ★ 监听后台菜单保存事件 → 重新拉取 navItems，使前台页面立即应用最新引擎绑定/布局配置
+  //   后台 AdminMenuManagement / NavMenuManagement 在 handleSave 成功后 dispatchEvent('navmenu:updated')
+  useEffect(() => {
+    const onUpdate = () => {
+      fetchNavMenus()
+        .then((items) => {
+          if (items && items.length > 0) setNavItems(items);
+        })
+        .catch((e) => console.warn('[App] 监听 navmenu:updated 后重新拉菜单失败', e));
+    };
+    window.addEventListener('navmenu:updated', onUpdate);
+    return () => window.removeEventListener('navmenu:updated', onUpdate);
   }, []);
 
   // 页面切换时同步URL
@@ -219,6 +254,7 @@ function AppContent() {
       'annotation-editor': '/annotation-editor',
       'upload': '/upload',
       'spark-editor': '/editor/spark',
+      'splat-editor': '/app/supersplat',
       'book': '/book',
       'streamed-sog-lab': '/app/streamed-sog/',
     };
@@ -236,6 +272,7 @@ function AppContent() {
       'supersplat-gallery': '/supersplat-gallery',
       'upload': '/upload', 'book': '/book',
       'spark-editor': '/editor/spark',
+      'splat-editor': '/app/supersplat',
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
       'annotation-editor': '/annotation-editor',
@@ -296,7 +333,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'streamed-sog-lab'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'streamed-sog-lab'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -315,6 +352,11 @@ function AppContent() {
         </Suspense>
       )}
       {currentPage === 'spark-editor' && <SparkEditor />}
+      {currentPage === 'splat-editor' && (
+        <Suspense fallback={<div className="showcase-loading">Loading SuperSplat Editor...</div>}>
+          <LazySplatEditorPage />
+        </Suspense>
+      )}
       {currentPage === 'gallery' && <GalleryPage
         pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
         menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})}

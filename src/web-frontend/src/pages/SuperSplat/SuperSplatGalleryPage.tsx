@@ -156,6 +156,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
   thumbnailUrl?: string;
   expanded: boolean;
 }) => {
+  const { t } = useTranslation();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isHovering, setIsHovering] = useState(false);
   const [shouldShowIframe, setShouldShowIframe] = useState(false);
@@ -296,7 +297,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
           transition: 'opacity 0.2s ease',
         }}
       >
-        <span>🔄 加载中...</span>
+        <span>🔄 {t.supersplatGallery.loading}</span>
       </div>
     </div>
   );
@@ -426,10 +427,10 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       }
       // ★ 刷新列表使新镜头持久化到 UI，并触发 camRef 同步
       await refreshModels();
-      setSaveMsg('✅ 截图+镜头已保存');
+      setSaveMsg(t.supersplatGallery.snapshotSaved);
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
-      setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
+      setSaveMsg(t.supersplatGallery.saveFailed + (e.message ? ': ' + e.message : ': ' + t.supersplatGallery.unknownError));
       setTimeout(() => setSaveMsg(null), 3000);
     } finally {
       setSavingThumb(false);
@@ -618,7 +619,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     className="sg-card-detail-btn"
                     onClick={(e) => { e.stopPropagation(); setPreviewModel(model); }}
                   >
-                    🔍 查看详情
+                    🔍 {t.supersplatGallery.viewDetails}
                   </button>
                 )}
               </div>
@@ -638,7 +639,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 👁️ {viewCount > 0 ? viewCount : '—'}
               </span>
               <button className="sg-modal-like-btn" onClick={() => setIsLiked(!isLiked)} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:'pointer',background:isLiked?'rgba(239,68,68,0.2)':'rgba(255,255,255,0.1)',color:isLiked?'#ef4444':'rgba(255,255,255,0.7)',border:isLiked?'1px solid rgba(239,68,68,0.4)':'1px solid rgba(255,255,255,0.1)',transition:'all 0.2s'}}>
-                {isLiked ? '❤️' : ''} {isLiked ? '已点赞' : '点赞'}
+                {isLiked ? '❤️ ' : ''}{isLiked ? t.supersplatGallery.liked : t.supersplatGallery.like}
               </button>
               {saveMsg && (
                 <span style={{fontSize:12,color:saveMsg.includes('✅')?'#4ade80':'#f87171',marginRight:8}}>{saveMsg}</span>
@@ -666,7 +667,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                   }
                 }
               }} disabled={savingThumb} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:savingThumb?'wait':'pointer',background:'rgba(59,130,246,0.2)',color:'rgba(255,255,255,0.8)',border:'1px solid rgba(59,130,246,0.3)',transition:'all 0.2s',opacity:savingThumb?0.6:1}}>
-                {savingThumb ? '⏳' : '📷'} {savingThumb ? '保存中...' : '保存截图'}
+                {savingThumb ? '⏳' : '📷'} {savingThumb ? t.supersplatGallery.savingScreenshot : t.supersplatGallery.saveScreenshot}
               </button>
               <button className="sg-modal-close-btn" onClick={closePreview} style={{width:28,height:28,borderRadius:6,border:'none',background:'rgba(255,255,255,0.1)',color:'rgba(255,255,255,0.7)',fontSize:16,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',transition:'all 0.2s'}}>
                 ✕

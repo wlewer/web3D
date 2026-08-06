@@ -432,7 +432,7 @@ export function SparkViewer({
         if (!loadingTimedOut) {
           loadingTimedOut = true;
           console.warn(`Splat 模型加载超时: ${splatUrl}`);
-          setError('模型加载超时，请检查网络连接');
+          setError(t.viewer.loadingTimeout);
           setLoading(false);
           setModelLoaded(false);
           createPlaceholderModel();

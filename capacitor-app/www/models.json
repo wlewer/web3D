@@ -1,0 +1,98 @@
+[
+  {
+    "id": "burger",
+    "name": "经典汉堡",
+    "en": "Burger",
+    "category": "美食",
+    "format": "PLY",
+    "engine": "WebGL",
+    "size": 18804540,
+    "path": "./models/burger.ply",
+    "thumb": "./thumbs/burger.webp",
+    "desc": "3D 高斯泼溅重建的经典汉堡，表面纹理与光影细节丰富。"
+  },
+  {
+    "id": "butterfly",
+    "name": "AI 蝴蝶",
+    "en": "Butterfly",
+    "category": "动物",
+    "format": "PLY",
+    "engine": "WebGL",
+    "size": 9397778,
+    "path": "./models/butterfly.ply",
+    "thumb": "./thumbs/butterfly.webp",
+    "desc": "由 AI 生成的蝴蝶三维模型，翅膀半透明质感逼真。"
+  },
+  {
+    "id": "robot-head",
+    "name": "机器人头",
+    "en": "Robot Head",
+    "category": "玩偶",
+    "format": "PLY",
+    "engine": "WebGL",
+    "size": 10716112,
+    "path": "./models/robot-head.ply",
+    "thumb": "./thumbs/robot-head.webp",
+    "desc": "卡通机器人头部模型，适合作为吉祥物或展示件。"
+  },
+  {
+    "id": "dessert",
+    "name": "甜点",
+    "en": "Dessert",
+    "category": "美食",
+    "format": "PLY",
+    "engine": "WebGL",
+    "size": 48260409,
+    "path": "./models/dessert.ply",
+    "thumb": "",
+    "desc": "3D 高斯泼溅重建的甜点，食材层次清晰可见。"
+  },
+  {
+    "id": "penguin",
+    "name": "企鹅",
+    "en": "Penguin",
+    "category": "动物",
+    "format": "PLY",
+    "engine": "WebGL",
+    "size": 30241573,
+    "path": "./models/penguin.ply",
+    "thumb": "./thumbs/penguin.webp",
+    "desc": "圆润可爱的企鹅模型，毛发级高斯点云细腻。"
+  },
+  {
+    "id": "demo-glb",
+    "name": "彩色立方体",
+    "en": "Cube GLB",
+    "category": "Demo",
+    "format": "GLB",
+    "engine": "Three.js",
+    "size": 1160,
+    "path": "./models/demo.glb",
+    "thumb": "",
+    "desc": "Three.js 网格渲染示例：彩色立方体。"
+  },
+  {
+    "id": "cube-obj",
+    "name": "立方体 OBJ",
+    "en": "Cube OBJ",
+    "category": "Demo",
+    "format": "OBJ",
+    "engine": "Three.js",
+    "size": 204,
+    "path": "./models/cube.obj",
+    "thumb": "",
+    "desc": "Three.js 加载 OBJ 示例。"
+  },
+  {
+    "id": "cube-stl",
+    "name": "立方体 STL",
+    "en": "Cube STL",
+    "category": "Demo",
+    "format": "STL",
+    "engine": "Three.js",
+    "size": 684,
+    "path": "./models/cube.stl",
+    "thumb": "",
+    "desc": "Three.js 加载 STL 示例。"
+  }
+]

@@ -9,6 +9,7 @@
  * @version 1.0.0
  */
 import React from 'react';
+import { useTranslation } from '../../i18n';
 
 export interface AnnotationToolbarProps {
   /** 当前是否编辑模式 */
@@ -36,6 +37,7 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   onSave,
   saving,
 }) => {
+  const { t } = useTranslation();
   if (!editable) return null;
 
   return (
@@ -53,15 +55,15 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
       )}
       {!editing ? (
         <button onClick={onStartEdit} style={btnStyle(false)}>
-          ✏️ 进入编辑
+          ✏️ {t.annotationEditor.enterEdit}
         </button>
       ) : (
         <>
           <button onClick={onCancelEdit} style={btnStyleCancel}>
-            ✕ 取消
+            ✕ {t.annotationEditor.cancel}
           </button>
           <button onClick={onSave} disabled={saving} style={btnStyle(true, saving)}>
-            {saving ? '⏳ 保存中...' : '💾 保存'}
+            {saving ? t.annotationEditor.saving : t.annotationEditor.save}
           </button>
         </>
       )}

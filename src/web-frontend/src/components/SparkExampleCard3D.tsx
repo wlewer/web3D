@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { SplatMesh, SparkRenderer } from '@sparkjsdev/spark';
 import './SparkExampleCard3D.css';
+import { getT } from '../i18n';
 
 interface SparkExampleCard3DProps {
   modelUrl?: string;
@@ -141,7 +142,7 @@ export function SparkExampleCard3D({
       {isLoading && !hasError && (
         <div className="spark-3d-loading">
           <div className="loading-spinner"></div>
-          <span>加载中...</span>
+          <span>{getT().viewer.loading}</span>
         </div>
       )}
 

@@ -266,6 +266,61 @@
   min-height: 0;
 }
 
+/* ★ 实验界面风格（SOG 实验室同款）：3×N 网格，9 张/页，每行 3 张，模拟 SOG 实验室视觉效果 */
+.gallery-grid--sog-lab-3 {
+  gap: 18px;
+  padding: 18px 60px;
+}
+
+.gallery-grid--sog-lab-3 .gallery-card-wrapper {
+  min-height: 320px;
+  border-radius: 12px;
+  border: 1px solid rgba(99, 145, 255, 0.18);
+  background: linear-gradient(180deg, rgba(20, 24, 38, 0.55) 0%, rgba(15, 17, 28, 0.7) 100%);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.gallery-grid--sog-lab-3 .gallery-card-wrapper:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 28px rgba(59, 130, 246, 0.25);
+  border-color: rgba(99, 145, 255, 0.4);
+}
+
+/* ★ 实验界面风格：4×N 网格，8 张/页，每行 4 张，高密度实验台 */
+.gallery-grid--sog-lab-4 {
+  gap: 14px;
+  padding: 14px 60px;
+}
+
+.gallery-grid--sog-lab-4 .gallery-card-wrapper {
+  min-height: 260px;
+  border-radius: 10px;
+  border: 1px solid rgba(99, 145, 255, 0.18);
+  background: linear-gradient(180deg, rgba(20, 24, 38, 0.55) 0%, rgba(15, 17, 28, 0.7) 100%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.gallery-grid--sog-lab-4 .gallery-card-wrapper:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(59, 130, 246, 0.2);
+  border-color: rgba(99, 145, 255, 0.4);
+}
+
+/* 骨架屏对应风格 */
+.gallery-skeleton-grid--sog-lab-3 .gallery-skeleton-card {
+  min-height: 320px;
+  border-radius: 12px;
+  border: 1px solid rgba(99, 145, 255, 0.18);
+}
+
+.gallery-skeleton-grid--sog-lab-4 .gallery-skeleton-card {
+  min-height: 260px;
+  border-radius: 10px;
+  border: 1px solid rgba(99, 145, 255, 0.18);
+}
+
 /* 🔄 骨架屏网格 */
 .gallery-skeleton-grid {
   flex: 1;

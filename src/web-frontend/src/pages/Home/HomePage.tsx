@@ -413,7 +413,7 @@ export function HomePage({ onNavigate, menuEngine = null }: HomePageProps) {
             title={t.home.enterShowcase}
             aria-label={t.home.enterShowcase}
           >
-            Showcase
+            {t.nav.showcase}
           </button>
         </div>
         

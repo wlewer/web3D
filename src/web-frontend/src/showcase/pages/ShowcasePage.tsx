@@ -37,23 +37,23 @@ import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types
 import type { NavEngineConfig } from '../../types/template';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import './ShowcasePage.css';
+import { useTranslation, formatMessage } from '../../i18n';
 
 // ─── 引擎选项配置 ───
 type EngineOptionUI = {
   id: EngineType;
   label: string;
   icon: string;
-  desc: string;
   formats: string[];
   streamingOnly?: boolean;
 };
 
 const ENGINE_OPTIONS: EngineOptionUI[] = [
-  { id: 'iframe', label: 'iframe', icon: '🖼️', desc: '流式播放 / 兼容性最好', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
-  { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理（推荐）', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
-  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', desc: 'SuperSplat 高画质', formats: ['PLY', 'SPZ', 'Splat'] },
-  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', desc: 'KSPLAT/RAD 压缩格式', formats: ['KSPLAT', 'RAD'] },
-  { id: 'threepipe', label: 'Threepipe', icon: '🔧', desc: '多格式通用引擎', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
+  { id: 'iframe', label: 'iframe', icon: '🖼️', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
+  { id: 'spark', label: 'Spark', icon: '⚡', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
+  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', formats: ['PLY', 'SPZ', 'Splat'] },
+  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', formats: ['KSPLAT', 'RAD'] },
+  { id: 'threepipe', label: 'Threepipe', icon: '🔧', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
 ];
 
 // ★ viewer26 路径（iframe 模式使用）
@@ -148,6 +148,7 @@ const ShowcaseStaticViewer = forwardRef<
   ShowcaseStaticViewerHandle,
   { model: CardItem; engine: EngineType; deviceTier: DeviceTier; onStatus: (status: EngineStatus, msg?: string) => void; menuEngine?: NavEngineConfig | null }
 >(function ShowcaseStaticViewer({ model, engine, deviceTier, onStatus, menuEngine = null }, ref) {
+  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const emRef = useRef<EngineManager | null>(null);
 
@@ -171,7 +172,7 @@ const ShowcaseStaticViewer = forwardRef<
         if (cancelled) return;
         await em.loadModel(model.modelUrl, { modelTransform: model.modelTransform });
       } catch (e) {
-        if (!cancelled) onStatus('error', e instanceof Error ? e.message : '加载失败');
+        if (!cancelled) onStatus('error', e instanceof Error ? e.message : t.showcase.loadFailedFallback);
       }
     })();
     const ro = new ResizeObserver(() => {
@@ -241,6 +242,7 @@ function ModelCard({
   onHoverEnd: (id: string) => void;
   isPreloaded: boolean;
 }) {
+  const { t } = useTranslation();
   // ★ 缩略图 URL：thumbnailVersion 变化时才换 URL，避免每次随机数导致的强制重新下载
   const cacheBustSrc = useMemo(() => {
     if (!item.thumbnailUrl) return '';
@@ -299,7 +301,7 @@ function ModelCard({
         )}
         {/* ★ 流式标签（绿色脉冲） */}
         {item.isStreaming && (
-          <div className="showcase-card-stream-badge" title="支持流式播放">
+          <div className="showcase-card-stream-badge" title={t.showcase.streamBadgeTitle}>
             <span className="showcase-stream-dot" />
             STREAM
           </div>
@@ -348,6 +350,8 @@ interface ModelPreviewModalProps {
   staticLoad: Record<string, StaticLoadState>;
   /** ★ 静态模型共享 viewer 引用（用于截图/相机） */
   sharedViewerRefs: MutableRefObject<Map<string, ShowcaseStaticViewerHandle>>;
+  /** ★ 菜单级渲染引擎选配（驱动菜单绑定版本生效；之前的 iframe 是写死的 viewer26） */
+  menuEngine?: NavEngineConfig | null;
 }
 
 function ModelPreviewModal({
@@ -360,7 +364,16 @@ function ModelPreviewModal({
   initialCameraParams,
   staticLoad,
   sharedViewerRefs,
+  menuEngine = null,
 }: ModelPreviewModalProps) {
+  const { t } = useTranslation();
+  const ENGINE_DESC: Record<EngineType, string> = {
+    iframe: t.showcase.engIframe,
+    spark: t.showcase.engSpark,
+    playcanvas: t.showcase.engPlaycanvas,
+    mkkellogg: t.showcase.engMkkellogg,
+    threepipe: t.showcase.engThreepipe,
+  };
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
@@ -421,6 +434,40 @@ function ModelPreviewModal({
   //   不用 locklod / budget / autoplay / modelTransform：
   //     - 流式走 viewer26 原生"自然流式到终态"，LOD 锁会让 1.79GB 永远卡 22%
   //     - direction/lod 校正由 viewer26 从 meta.json 内部 transform 字段读取，浏览器再传反而叠加
+  //
+  // ★ 修复(2026-08-05)：原代码 iframe.src = `${VIEWER_HTML}?…`，VIEWER_HTML 是模块常量
+  //   '/app/supersplat-viewer26/index.html'，完全绕开 resolveViewer → 菜单级 menuEngine 绑定
+  //   (后台把 supersplat 引擎绑到 3D 展厅) 不生效。改为：进入 modal 时按优先级链解析一次，
+  //   menuEngine 命中时直接拿到引擎记录 viewer_path（如 '/app/supersplat/index.html' 官方原版）；
+  //   未绑定时回退全局 stable iframe → 仍然是 viewer26（行为兼容）。
+  //   ★ 关键是相对路径（/app/...）不要拼 getEngineBase()（Docker/WSL2 跨网超时问题，已踩坑）。
+  const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
+  const [resolvedVersion, setResolvedVersion] = useState<string>('');
+  const meKey = menuEngine?.engine_key ?? '';
+  const meVer = menuEngine?.version ?? '';
+  const mePath = menuEngine?.viewer_path ?? '';
+  useEffect(() => {
+    // 仅在 iframe 引擎时解析（spark/playcanvas 等走 canvas，不消费 viewerBase）
+    if (engine !== 'iframe') return;
+    let cancelled = false;
+    resolveViewer({
+      engineType: 'iframe',
+      menuEngine,
+      // 流式模型走 urlEngineKey 等显式指定时由 resolveViewer 内置逻辑处理；这里空降 menuEngine
+      relativePath: true,
+    }).then((res) => {
+      if (cancelled) return;
+      setResolvedVersion(res.version || '');
+      const resolved = res.viewerPath || VIEWER_HTML;
+      if (resolved !== viewerBase) {
+        console.log('[ShowcaseModal] 引擎解析:', res.version, '→', resolved, '(相对路径)');
+        setViewerBase(resolved);
+      }
+    }).catch(() => { /* 解析失败保持兜底 viewer26 */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, meKey, meVer, mePath]);
+
   const iframeSrc = useMemo(() => {
     const contentUrl = item.isStreaming && item.streamUrl
       ? item.streamUrl
@@ -445,8 +492,8 @@ function ModelPreviewModal({
     if (cam) {
       params.set('camera', cam);
     }
-    return `${VIEWER_HTML}?${params.toString()}`;
-  }, [item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera]);
+    return `${viewerBase}?${params.toString()}`;
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera]);
 
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
   useEffect(() => {
@@ -546,7 +593,7 @@ function ModelPreviewModal({
     // 超长时间未加载完成则提示用户（避免空等）
     timeoutTimer = window.setTimeout(() => {
       if (!is3DReady) {
-        setEngineError('加载时间超过 60 秒，可能是网络较慢或模型文件较大。请稍后或切换引擎重试。');
+        setEngineError(t.showcase.timeoutError);
       }
     }, 60000);
 
@@ -580,7 +627,7 @@ function ModelPreviewModal({
         // ★ 防御：空数据 / 长度过短 → 视为失败
         if (!dataUrl || dataUrl.length < 200) {
           savingRef.current = false;
-          setSaveMsg(`❌ 截图为空 (${dataUrl.length}B)`);
+          setSaveMsg(formatMessage(t.showcase.saveEmpty, { bytes: dataUrl.length }));
           setTimeout(() => setSaveMsg(null), 3000);
           return;
         }
@@ -622,10 +669,10 @@ function ModelPreviewModal({
             }
           }
           savingRef.current = false;
-          setSaveMsg('✅ 截图已保存为列表海报（镜头已记录）');
+          setSaveMsg(t.showcase.saveSaved);
         } catch (err: any) {
           savingRef.current = false;
-          setSaveMsg(`❌ 保存失败: ${err?.message || '网络错误'}`);
+          setSaveMsg(formatMessage(t.showcase.saveFailed, { msg: err?.message || t.showcase.saveFailedNet }));
         } finally {
           setTimeout(() => setSaveMsg(null), 3000);
         }
@@ -653,16 +700,16 @@ function ModelPreviewModal({
         const errInfo = data.slice('thumbnail-error:'.length);
         savingRef.current = false;
         const hint =
-          errInfo.includes('Security') ? '（跨域 canvas 被污染）' :
-          errInfo.includes('canvas-not-found') ? '（找不到 canvas）' :
-          errInfo.includes('canvas-not-sized') ? '（canvas 还在 1x1 初始化，模型未加载完）' :
-          errInfo.includes('canvas-zero-size') ? '（canvas 尺寸为 0）' :
-          errInfo.includes('empty-data') ? '（截图数据为空）' :
-          errInfo.includes('solid-color') ? '（截图基本纯色，模型可能没渲染）' :
-          errInfo.includes('app-not-ready') ? '（viewer 还没初始化好）' :
+          errInfo.includes('Security') ? t.showcase.capErrSecurity :
+          errInfo.includes('canvas-not-found') ? t.showcase.capErrNotFound :
+          errInfo.includes('canvas-not-sized') ? t.showcase.capErrNotSized :
+          errInfo.includes('canvas-zero-size') ? t.showcase.capErrZeroSize :
+          errInfo.includes('empty-data') ? t.showcase.capErrEmpty :
+          errInfo.includes('solid-color') ? t.showcase.capErrSolid :
+          errInfo.includes('app-not-ready') ? t.showcase.capErrNotReady :
           '';
         console.warn('[Showcase] 截图失败:', errInfo);
-        setSaveMsg(`❌ 截图失败 ${hint}: ${errInfo.slice(0, 60)}`);
+        setSaveMsg(formatMessage(t.showcase.saveCaptureFailed, { hint, info: errInfo.slice(0, 60) }));
         setTimeout(() => setSaveMsg(null), 5000);
         return;
       }
@@ -701,13 +748,13 @@ function ModelPreviewModal({
     // —— iframe 引擎：保持原有 postMessage 流程 ——
     if (engine === 'iframe') {
       if (!is3DReady) {
-        setSaveMsg('⏳ 等待 3D 加载完成…');
+        setSaveMsg(t.showcase.saveWaiting3D);
         setTimeout(() => setSaveMsg(null), 2000);
         return;
       }
       savingRef.current = true;
       pendingCameraRef.current = null;
-      setSaveMsg('📷 正在截图…');
+      setSaveMsg(t.showcase.saveCapturing);
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = null;
@@ -715,7 +762,7 @@ function ModelPreviewModal({
       saveTimeoutRef.current = window.setTimeout(() => {
         if (savingRef.current) {
           savingRef.current = false;
-          setSaveMsg('⏱️ 保存超时（请重试或切换引擎）');
+          setSaveMsg(t.showcase.saveTimeout);
           setTimeout(() => setSaveMsg(null), 3000);
         }
       }, 12000);
@@ -726,7 +773,7 @@ function ModelPreviewModal({
         );
       } catch (e) {
         savingRef.current = false;
-        setSaveMsg('❌ 无法与 viewer 通信');
+        setSaveMsg(t.showcase.saveCommError);
         setTimeout(() => setSaveMsg(null), 3000);
       }
       return;
@@ -734,22 +781,22 @@ function ModelPreviewModal({
 
     // —— 静态 canvas 引擎：通过共享 viewer 直接截图（复用已加载实例）——
     if (!sli?.ready) {
-      setSaveMsg('⏳ 等待 3D 加载完成…');
+      setSaveMsg(t.showcase.saveWaiting3D);
       setTimeout(() => setSaveMsg(null), 2000);
       return;
     }
     const h = sharedViewerRefs.current.get(item.id);
     if (!h) {
-      setSaveMsg('❌ viewer 未就绪');
+      setSaveMsg(t.showcase.saveViewerNotReady);
       setTimeout(() => setSaveMsg(null), 3000);
       return;
     }
     savingRef.current = true;
-    setSaveMsg('📷 正在截图…');
+    setSaveMsg(t.showcase.saveCapturing);
     (async () => {
       try {
         const dataUrl = await h.capture();
-        if (!dataUrl || dataUrl.length < 200) throw new Error('截图为空');
+        if (!dataUrl || dataUrl.length < 200) throw new Error(t.showcase.capEmptyMsg);
         const camera = h.getCamera();
         const cameraJson = camera ? JSON.stringify(camera) : null;
         const resp = await fetch(`/api/v1/models/${item.id}/thumbnail`, {
@@ -767,10 +814,10 @@ function ModelPreviewModal({
           onThumbnailSaved(item.id, newUrl, cameraJson);
         }
         savingRef.current = false;
-        setSaveMsg('✅ 截图已保存为列表海报（镜头已记录）');
+        setSaveMsg(t.showcase.saveSaved);
       } catch (err: any) {
         savingRef.current = false;
-        setSaveMsg(`❌ 保存失败: ${err?.message || '网络错误'}`);
+        setSaveMsg(t.showcase.saveFailed.replace('{{msg}}', err?.message || t.showcase.saveFailedNet));
       } finally {
         setTimeout(() => setSaveMsg(null), 3000);
       }
@@ -809,7 +856,7 @@ function ModelPreviewModal({
         <div className="sg-modal-bar-left">
           <span className="sg-modal-name">{item.name}</span>
           {item.isStreaming && (
-            <span className="sg-modal-stream-tag" title="流式模型">
+            <span className="sg-modal-stream-tag" title={t.showcase.streamingModel}>
               <span className="showcase-stream-dot" /> STREAM
             </span>
           )}
@@ -834,7 +881,7 @@ function ModelPreviewModal({
                 key={opt.id}
                 className={`sg-modal-engine-btn ${engine === opt.id ? 'active' : ''}`}
                 onClick={() => handleEngineSwitch(opt.id)}
-                title={opt.desc + ' | 支持: ' + opt.formats.join(', ')}
+                title={ENGINE_DESC[opt.id] + ' | ' + t.showcase.supports + ': ' + opt.formats.join(', ')}
               >
                 <span>{opt.icon}</span>
                 <span>{opt.label}</span>
@@ -842,10 +889,10 @@ function ModelPreviewModal({
             );
           })}
           {saveMsg && <span className="sg-modal-save-msg">{saveMsg}</span>}
-          <button className="sg-modal-save-btn" onClick={handleSave} title="保存当前镜头截图">
+          <button className="sg-modal-save-btn" onClick={handleSave} title={t.showcase.saveSnapshot}>
             📷
           </button>
-          <button className="sg-modal-close-btn" onClick={onClose} title="关闭 (ESC)">
+          <button className="sg-modal-close-btn" onClick={onClose} title={t.showcase.closeEsc}>
             ✕
           </button>
         </div>
@@ -885,7 +932,9 @@ function ModelPreviewModal({
             <div className="sg-modal-loading">
               <div className="sg-modal-loading-spinner" />
               <span className="sg-modal-loading-text">
-                {item.isStreaming ? '流式加载中... ' : '加载中... '}{Math.round(displayProgress)}%
+                {item.isStreaming
+                  ? formatMessage(t.showcase.loadingStreamPercent, { progress: Math.round(displayProgress) })
+                  : formatMessage(t.showcase.loadingPercent, { progress: Math.round(displayProgress) })}
               </span>
               <div className="sg-modal-loading-bar">
                 <div
@@ -905,17 +954,17 @@ function ModelPreviewModal({
         </span>
         {item.isStreaming && (
           <span className="sg-modal-footer-item">
-            <span className="showcase-stream-dot" /> 流式播放
+            <span className="showcase-stream-dot" /> {t.showcase.streamPlayback}
           </span>
         )}
         {item.category && <span className="sg-modal-footer-item">🏷️ {item.category}</span>}
         {item.engineHint && (
           <span className="sg-modal-footer-item">
-            🎯 推荐 {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.label || item.engineHint}
+            🎯 {t.showcase.recommendEngine} {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.label || item.engineHint}
           </span>
         )}
         <span className="sg-modal-footer-item sg-modal-footer-engine">
-          当前引擎: {ENGINE_OPTIONS.find((e) => e.id === engine)?.icon} {engine.toUpperCase()}
+          {t.showcase.currentEngine}: {ENGINE_OPTIONS.find((e) => e.id === engine)?.icon} {engine.toUpperCase()}
         </span>
       </div>
     </>
@@ -958,6 +1007,7 @@ const SOG_LAB_CAMERAS: Record<string, any> = {
 };
 
 export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePageProps) {
+  const { t } = useTranslation();
   // ★ SOG 实验模式：独立全屏 iframe 渲染（不加载模型网格）
   if (mode === 'sog-lab') {
     return <SogLabView config={labConfig} menuEngine={menuEngine} />;
@@ -1118,11 +1168,11 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
       {/* ─── 顶部栏（标题+统计+分类按钮合并为一行） ─── */}
       <div className="showcase-topbar">
         <div className="showcase-topbar-info">
-          <span className="showcase-stream-count">📡 {stats.streaming} 流式</span>
+          <span className="showcase-stream-count">📡 {stats.streaming} {t.showcase.topbarStreaming}</span>
           <span className="showcase-topbar-divider">·</span>
-          <span>📦 {stats.static} 静态</span>
+          <span>📦 {stats.static} {t.showcase.topbarStatic}</span>
           <span className="showcase-topbar-divider">·</span>
-          <span>共 {stats.total} 个</span>
+          <span>{formatMessage(t.showcase.topbarTotal, { count: stats.total })}</span>
         </div>
 
         <div className="showcase-topbar-cats">
@@ -1130,19 +1180,19 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
             className={`showcase-cat-btn ${category === 'all' ? 'active' : ''}`}
             onClick={() => setCategory('all')}
           >
-            全部 ({stats.total})
+            {t.showcase.catAll} ({stats.total})
           </button>
           <button
             className={`showcase-cat-btn showcase-cat-streaming ${category === 'streaming' ? 'active' : ''}`}
             onClick={() => setCategory('streaming')}
           >
-            📡 流式 ({stats.streaming})
+            📡 {t.showcase.catStreaming} ({stats.streaming})
           </button>
           <button
             className={`showcase-cat-btn ${category === 'static' ? 'active' : ''}`}
             onClick={() => setCategory('static')}
           >
-            📦 静态 ({stats.static})
+            📦 {t.showcase.catStatic} ({stats.static})
           </button>
           <div className="showcase-cat-divider" />
           {categories.filter((c) => c !== 'all').map((cat) => (
@@ -1159,9 +1209,9 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
 
       {/* ─── 模型网格 ─── */}
       {loading ? (
-        <div className="showcase-loading-text">加载模型列表...</div>
+        <div className="showcase-loading-text">{t.showcase.loadingList}</div>
       ) : filtered.length === 0 ? (
-        <div className="showcase-loading-text">暂无模型</div>
+        <div className="showcase-loading-text">{t.showcase.emptyModels}</div>
       ) : (
         <div className="showcase-grid">
           {filtered.map((item) => (
@@ -1205,7 +1255,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
             {!openStaticLoad?.ready && !openStaticLoad?.error && (
               <div className="sg-modal-loading">
                 <div className="sg-modal-loading-spinner" />
-                <span className="sg-modal-loading-text">加载中... {openStaticLoad?.progress ?? 0}%</span>
+                <span className="sg-modal-loading-text">{formatMessage(t.showcase.loadingPercent, { progress: openStaticLoad?.progress ?? 0 })}</span>
                 <div className="sg-modal-loading-bar">
                   <div className="sg-modal-loading-progress" style={{ width: `${openStaticLoad?.progress ?? 0}%` }} />
                 </div>
@@ -1215,7 +1265,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               <div className="sg-modal-error">
                 <span className="sg-modal-error-icon">⚠️</span>
                 <span className="sg-modal-error-text">{openStaticLoad.error}</span>
-                <span className="sg-modal-error-hint">请尝试切换引擎</span>
+                <span className="sg-modal-error-hint">{t.showcase.switchEngineHint}</span>
               </div>
             )}
           </>
@@ -1234,6 +1284,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
           initialCameraParams={previewItem.cameraParams}
           staticLoad={staticLoad}
           sharedViewerRefs={sharedViewerRefs}
+          menuEngine={menuEngine}
         />
       )}
 
@@ -1264,7 +1315,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               setStaticLoad((p) => {
                 const cur = p[id] || { progress: 0, ready: false, error: null };
                 if (status === 'ready') return { ...p, [id]: { progress: 100, ready: true, error: null } };
-                if (status === 'error') return { ...p, [id]: { ...cur, ready: false, error: msg || '渲染失败' } };
+                if (status === 'error') return { ...p, [id]: { ...cur, ready: false, error: msg || t.showcase.renderFailed } };
                 return p;
               });
             }}
@@ -1306,6 +1357,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   /** 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：驱动 SOG 实验视图也走统一版本层 */
   menuEngine?: NavEngineConfig | null;
 }) {
+  const { t } = useTranslation();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [progress, setProgress] = useState(0);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -1328,11 +1380,11 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   //    SOG 实验视图此前硬编码 viewer26 前缀，绕过 resolveViewer（C3 偏离），本期修复。
   //    ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
   //
-  // ★ 重要(2026-08-04)：SogLabCard 的 iframe src 必须用相对路径。
-  //   resolveViewer.toAbsoluteViewerPath() 会调用 getEngineBase() 拼接前缀，
-  //   而 getEngineBase() 兜底返回 http://localhost:8000 或后端 service-endpoints 返回的内网 IP
-  //   （如 192.168.1.4→172.18.144.1 Docker 虚拟网卡），导致 iframe 加载超时。
-  //   故此处仅取 resolveViewer 的 version 信息用于日志，viewerBase 固定为相对路径 VIEWER_HTML。
+  // ★ 关键(2026-08-05)：iframe src 必须用相对路径，resolveViewer 新增 relativePath:true 返回相对路径，
+  //   ★ 同时真正使用解析结果 setViewerBase（不再只是记日志）。
+  //   → 当后台给本菜单绑定 sog 引擎（/app/supersplat-sog/index.html）时，SOG 实验界面即用它；
+  //     sog 是独立目录（从 viewer26 复制），改实验引擎不影响官网 viewer26 → 实现实验/生产物理隔离。
+  //   → 未绑定 sog 时，resolveViewer 回退全局 stable（iframe → viewer26），行为与原来一致。
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
   const [resolvedVersion, setResolvedVersion] = useState<string>('');
   const meKey = menuEngine?.engine_key ?? '';
@@ -1342,13 +1394,15 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   const tplVer = templateEngine?.version ?? '';
   useEffect(() => {
     let cancelled = false;
-    resolveViewer({ engineType: 'iframe', menuEngine, templateEngine: tplKey ? { engine_key: tplKey, version: tplVer || undefined } : null })
+    resolveViewer({ engineType: 'iframe', menuEngine, templateEngine: tplKey ? { engine_key: tplKey, version: tplVer || undefined } : null, relativePath: true })
       .then((res) => {
         if (!cancelled) {
           setResolvedVersion(res.version || '');
-          // ★ 仅记录日志，不替换 viewerBase 为绝对路径（避免 Docker IP 超时）
-          if (res.fromBackend && res.viewerPath !== VIEWER_HTML) {
-            console.log('[SogLabView] resolveViewer 版本:', res.version, '路径:', res.viewerPath, '(保持相对路径)');
+          // ★ 真正采用解析出的相对路径（sog 引擎时 = /app/supersplat-sog/index.html，未绑定时回退 viewer26）
+          const resolved = res.viewerPath || VIEWER_HTML;
+          if (resolved !== viewerBase) {
+            console.log('[SogLabView] 引擎解析:', res.version, '→', resolved, '(相对路径)');
+            setViewerBase(resolved);
           }
         }
       })
@@ -1494,7 +1548,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
                   padding: '0 12px', textOverflow: 'ellipsis', overflow: 'hidden', maxWidth: '90%',
                   whiteSpace: 'nowrap',
                 }}>{model.name}</span>
-                <span style={{ color: '#64748b', fontSize: 10 }}>加载中…</span>
+                <span style={{ color: '#64748b', fontSize: 10 }}>{t.showcase.posterLoading}</span>
               </div>
             )}
             {model.thumbnail && !active && (
@@ -1503,7 +1557,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
                 color: '#fff', fontSize: 11, fontWeight: 600, textShadow: '0 1px 4px rgba(0,0,0,0.7)',
                 display: 'flex', alignItems: 'center', gap: 4,
               }}>
-                🖱 悬停加载 · {model.name}
+                🖱 {t.showcase.posterHoverLoad} · {model.name}
               </div>
             )}
           </div>
@@ -1541,7 +1595,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
         <div className="sg-card-overlay-title" style={{ fontSize: '13px', fontWeight: 500, pointerEvents: 'auto', cursor: !isExpanded ? 'pointer' : 'default' }}>{model.name}</div>
         {isHovering && !isExpanded && c.hoverPreview && (
           <button className="sg-card-detail-btn" style={{ pointerEvents: 'auto' }} onClick={(e) => { e.stopPropagation(); onExpand(); }}>
-            🔍 全屏预览
+            🔍 {t.showcase.fullscreenPreview}
           </button>
         )}
       </div>
@@ -1551,6 +1605,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
 
 /** SOG 实验模式主视图：块状网格 + 全屏预览 + 右侧模型切换栏 */
 function SogLabView({ config, menuEngine = null }: { config?: Record<string, any>; menuEngine?: NavEngineConfig | null }) {
+  const { t } = useTranslation();
   const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
 
   // ★ 打通数据库模型（2026-08-04）：从 /api/v1/models/public 拉取 SOG/流式模型，替换硬编码。
@@ -1671,13 +1726,104 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
     hoverPreview: cfg.hover_preview !== false,    // 默认 true（悬浮自动预览）
   };
 
+  // ★ 滚动懒加载（v1）：基于 IntersectionObserver。
+  //   - 默认开启：列数 >= 3 时（容易出现「总行数超过可视区域」）→ 避免一次性加载 100+ iframe 把 WebGL 卡死
+  //   - 默认关闭：列数 <= 2 时（可视区域基本能容下所有卡片）→ 一次性加载体验更好
+  //   - 可通过后台 cfg.lazy_load 显式控制（true/false），未设置时按列数自动判断
+  const lazyLoadEnabled = useMemo(() => {
+    if (typeof cfg.lazy_load === 'boolean') return cfg.lazy_load;
+    return layoutColumns >= 3;  // 默认行为：3+ 列时开启懒加载
+  }, [cfg.lazy_load, layoutColumns]);
+
+  // ★ 强制全部加载：用户主动点击「全部加载」按钮 → 跳过 IntersectionObserver，全部激活
+  const [forceAll, setForceAll] = useState(false);
+
+  // ★ IntersectionObserver：监听所有 sg-card-webp 元素，进入视口 → requestActive
+  const gridRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!lazyLoadEnabled || forceAll) return;
+    const grid = gridRef.current;
+    if (!grid) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const id = (entry.target as HTMLElement).dataset.modelId;
+          if (id) requestActive(id);
+        });
+      },
+      {
+        // ★ 提前 200px 触发（rootMargin），让用户滚动到一半时已经开始加载，体验更顺滑
+        rootMargin: '0px 0px 200px 0px',
+        threshold: 0.01,
+      }
+    );
+
+    const cards = grid.querySelectorAll<HTMLElement>('.sg-card-webp');
+    cards.forEach((c) => observer.observe(c));
+
+    return () => observer.disconnect();
+  }, [lazyLoadEnabled, forceAll, sogModels, requestActive]);
+
+  // ★ 首屏可见行数强制加载：页面挂载时立即激活可视区域内的卡片（不等 IntersectionObserver）
+  useEffect(() => {
+    if (!lazyLoadEnabled || forceAll) return;
+    const grid = gridRef.current;
+    if (!grid) return;
+    const rect = grid.getBoundingClientRect();
+    const cardH = (cardConfig.cardHeight || 260) + 16; // +gap
+    const visibleRows = Math.max(1, Math.ceil((window.innerHeight - rect.top) / cardH));
+    const visibleCount = visibleRows * layoutColumns;
+    // 立即激活前 visibleCount 张
+    sogModels.slice(0, visibleCount).forEach((m) => requestActive(m.id));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lazyLoadEnabled, forceAll, sogModels, layoutColumns, cardConfig.cardHeight]);
+
   // ★ 模型切换面板配置（后台控制）
   const switcherSide = (cfg.model_switcher_side === 'left' ? 'left' : 'right') as 'left' | 'right';
   const showSwitcher = cfg.show_model_switcher !== false;  // 默认显示
 
   return (
-    <div className="supersplat-gallery-page" style={{ height: 'calc(100vh - var(--nav-height, 56px))', overflowY: 'auto', position: 'relative' }}>
+    // ★ 不要在此处 overflowY:auto + height calc：父级 .app-main 已经有 overflow:auto（App.css:47），
+    //   再嵌套一层滚动容器会造成「双滚动条」（页面滚 + 内层网格滚）。
+    //   仅保留 position:relative 让 portal 全屏遮罩可定位即可。
+    <div className="supersplat-gallery-page" style={{ position: 'relative', minHeight: 'calc(100vh - var(--nav-height, 56px))' }}>
       {/* 顶栏已移除：模型数量统计和提示文字影响美观，网格直接展示模型卡片 */}
+
+      {/* ★ 懒加载控制条：开启懒加载时显示「全部加载」按钮，点击后强制全部激活所有卡片 */}
+      {lazyLoadEnabled && !forceAll && sogModels.length > MAX_ACTIVE_IFRAMES && (
+        <div style={{
+          position: 'absolute', top: 12, right: 16, zIndex: 50,
+          background: 'rgba(15,23,42,0.85)', backdropFilter: 'blur(8px)',
+          border: '1px solid rgba(99,145,255,0.3)', borderRadius: 8,
+          padding: '6px 12px', display: 'flex', alignItems: 'center', gap: 8,
+          color: '#cbd5e1', fontSize: 12,
+        }}>
+          <span style={{ opacity: 0.85 }}>当前已激活 {lruActiveIdsRef.current.length} / {sogModels.length}（滚动自动加载）</span>
+          <Button
+            size="small"
+            type="primary"
+            onClick={() => {
+              setForceAll(true);
+              // 立即激活所有卡片
+              sogModels.forEach((m) => requestActive(m.id));
+            }}
+          >
+            全部加载
+          </Button>
+        </div>
+      )}
+      {lazyLoadEnabled && forceAll && (
+        <div style={{
+          position: 'absolute', top: 12, right: 16, zIndex: 50,
+          background: 'rgba(15,23,42,0.85)', backdropFilter: 'blur(8px)',
+          border: '1px solid rgba(34,197,94,0.3)', borderRadius: 8,
+          padding: '6px 12px', color: '#86efac', fontSize: 12,
+        }}>
+          ✓ 已全部加载（共 {sogModels.length} 个）
+        </div>
+      )}
 
       {/* ★ 全屏模式样式：当前卡片 iframe 容器变 fixed 铺满全屏（不移动 DOM，避免 viewer 重新初始化）
           用全局 style 标签通过 attribute 选择器精确控制，避免影响网格布局 */}
@@ -1708,6 +1854,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
       {/* ── 网格卡片区域（复用 SuperSplatGalleryPage 的 sg-grid-webp 布局；列数受后台 layoutKey 控制）
           ★ 全屏模式下整个网格变 fixed 黑色背景，让当前卡片的 iframe 容器"飞"到全屏显示（不移动 DOM） */}
       <div
+        ref={gridRef}
         className={`sg-grid-webp ${expandedModelId ? 'sg-grid-fullscreen' : ''}`}
         style={{
           display: 'grid',
@@ -1731,7 +1878,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
         ))}
         {!modelsLoading && sogModels.length === 0 && (
           <div style={{ gridColumn: '1 / -1', textAlign: 'center', color: '#94a3b8', padding: '40px' }}>
-            数据库中暂无 SOG / 流式模型
+            {t.showcase.emptySog}
           </div>
         )}
       </div>
@@ -1764,7 +1911,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
           {/* ★ 单个浮层关闭按钮 */}
           <button
             onClick={() => setExpandedModelId(null)}
-            title="关闭预览 (Esc)"
+            title={t.showcase.closePreview}
             style={{
               position: 'fixed', top: 12, left: 12, zIndex: 10010,
               display: 'inline-flex', alignItems: 'center', justifyContent: 'center',

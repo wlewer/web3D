@@ -10,6 +10,7 @@
  */
 import React from 'react';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
+import { getT } from '../../../i18n';
 
 export interface AnnotationPopupProps {
   annotation: ModelAnnotation;
@@ -44,7 +45,7 @@ export const AnnotationPopup: React.FC<AnnotationPopupProps> = ({
       role="dialog"
       aria-label={annotation.title}
     >
-      <button className="ann-popup-close" onClick={onClose} aria-label="关闭弹窗">×</button>
+      <button className="ann-popup-close" onClick={onClose} aria-label={getT().annotationEditor.closePopup}>×</button>
 
       {annotation.image && (
         <div className="ann-popup-image-wrap">

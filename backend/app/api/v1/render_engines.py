@@ -3,10 +3,11 @@ Web3D Backend - 渲染引擎插件化与版本控制 API
 Render Engine Plugin & Version Control API endpoints.
 
 依据：docs/03-技术文档/OK渲染引擎插件化与后台版本控制-可行性技术方案-v1.1.md
-  - GET  /api/v1/render-engines        列表（可按 status 过滤）
-  - POST /api/v1/render-engines        注册新引擎版本
-  - GET  /api/v1/render-strategy       策略列表
-  - POST /api/v1/render-strategy       新增/更新策略
+  - GET   /api/v1/render-engines        列表（可按 status 过滤）
+  - POST  /api/v1/render-engines        注册新引擎版本
+  - POST  /api/v1/render-engines/{id}/clone   复制引擎（物理复制 viewer 目录 + 注册新引擎）
+  - GET   /api/v1/render-strategy       策略列表
+  - POST  /api/v1/render-strategy       新增/更新策略
 阶段 1 仅提供读取 + 注册能力；晋升/回滚 UI 在阶段 5/6 接入。
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,6 +17,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, Dict, List, Optional
 import uuid
+import os
+import shutil
+import re
+import secrets
 
 from app.database import get_db
 from app.models.render_engine import (
@@ -52,6 +57,7 @@ VALID_GPU_TIER = {"low", "mid", "high"}
 class RenderEngineCreate(BaseModel):
     engine_key: str = Field(..., min_length=1, max_length=32)
     version: str = Field(..., min_length=1, max_length=32)
+    display_name: Optional[str] = Field(None, max_length=64)  # ★ 可读别名，如 "官网稳定版"
     engine_kind: str = Field(..., max_length=16)   # iframe/spark/threepipe
     viewer_path: Optional[str] = Field(None, max_length=255)
     entry_params: Optional[Dict[str, Any]] = None
@@ -154,6 +160,77 @@ async def list_render_engines(
     result = await db.execute(stmt)
     rows = result.scalars().all()
     return {"success": True, "total": len(rows), "data": [r.to_dict() for r in rows]}
+
+
+# ---------- 阶段 5-③：viewer 路径健康检查 ----------
+# ★ 必须注册在 /render-engines/{engine_id} 类路由之前，避免 'health' 被当成 engine_id 误匹配
+@router.get("/render-engines/health")
+async def check_render_engine_health(
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    阶段 5-③：对每个引擎的 viewer_path 做物理目录健康检查。
+    - iframe 类引擎：检查 /app 静态目录下入口文件是否存在 → OK / BROKEN
+    - spark/threepipe 等 npm 包渲染引擎：无 viewer_path，标记 OK(npm)
+    前端在引擎版本列表中据此展示红/绿状态，避免死链。
+    """
+    await ensure_seed_engines(db)
+    result = await db.execute(select(RenderEngine))
+    rows = result.scalars().all()
+    report = []
+    for r in rows:
+        vp = r.viewer_path
+        if not vp:
+            # npm 包渲染引擎（spark/threepipe 等）
+            report.append({
+                "engine_key": r.engine_key,
+                "version": r.version,
+                "engine_kind": r.engine_kind,
+                "viewer_path": vp,
+                "status": "OK",
+                "detail": "npm 包渲染引擎，无需静态目录",
+            })
+            continue
+        if vp.startswith("http://") or vp.startswith("https://"):
+            # 外链引擎：不做本地可达性检查（可能跨域）
+            report.append({
+                "engine_key": r.engine_key,
+                "version": r.version,
+                "engine_kind": r.engine_kind,
+                "viewer_path": vp,
+                "status": "OK",
+                "detail": "外链引擎，未做本地可达性检查",
+            })
+            continue
+        # 本站静态目录：解析物理路径并检查入口文件
+        phys = _resolve_viewer_src(vp)
+        entry_ok = bool(phys and os.path.isfile(phys))
+        report.append({
+            "engine_key": r.engine_key,
+            "version": r.version,
+            "engine_kind": r.engine_kind,
+            "viewer_path": vp,
+            "status": "OK" if entry_ok else "BROKEN",
+            "detail": "viewer 静态文件存在" if entry_ok
+                     else f"viewer 静态文件缺失: {phys or vp}",
+        })
+    broken = [r for r in report if r["status"] == "BROKEN"]
+    return {"success": True, "total": len(report), "broken": len(broken), "data": report}
+
+
+class RenderEngineClone(BaseModel):
+    """复制引擎请求载荷：克隆一份引擎（含 viewer 目录物理副本），供某菜单路由作为独立渲染实例。
+    新引擎获得独立 engine_key + 独立 viewer 目录，真身升级不影响副本（堡垒级版本隔离）。"""
+    new_engine_key: Optional[str] = Field(None, min_length=1, max_length=32)
+    new_display_name: Optional[str] = Field(None, max_length=64)
+    new_version: Optional[str] = Field(None, min_length=1, max_length=32)
+
+    @field_validator("new_engine_key")
+    @classmethod
+    def _check_key(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", v):
+            raise ValueError("new_engine_key 只能包含小写字母/数字/连字符，且以字母或数字开头")
+        return v
 
 
 class RenderEngineUpdate(BaseModel):
@@ -282,12 +359,14 @@ async def create_render_engine(
     row = RenderEngine(
         engine_key=payload.engine_key,
         version=payload.version,
+        display_name=payload.display_name,          # ★ 补传可读别名（此前遗漏，导致注册引擎无 display_name）
         engine_kind=payload.engine_kind,
         viewer_path=payload.viewer_path,
         entry_params=payload.entry_params or {},
         supported_formats=payload.supported_formats or [],
         gpu_tier=payload.gpu_tier,
         max_file_size=payload.max_file_size,
+        is_active=True,
         status=payload.status,
         priority=payload.priority,
         checksum=payload.checksum,
@@ -304,6 +383,179 @@ async def create_render_engine(
     await db.refresh(row)
     logger.info(f"✅ 注册渲染引擎版本: {row.engine_key}@{row.version} ({row.status})")
     return {"success": True, "data": row.to_dict()}
+
+
+# ---------- 复制引擎（物理隔离副本） ----------
+# 静态目录物理根路径：/app → backend/static（见 main.py application.mount("/app", StaticFiles(static_dir))）
+# __file__ = backend/app/api/v1/render_engines.py，上溯 4 层到 backend/，再拼 static/。
+# 优先取真实存在的目录（backend/static），否则回退到候选目录。
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_STATIC_CANDIDATES = [
+    os.path.join(BACKEND_DIR, "static"),
+    os.path.join(BACKEND_DIR, "app", "static"),
+]
+STATIC_ROOT = next((p for p in _STATIC_CANDIDATES if os.path.isdir(p)), _STATIC_CANDIDATES[0])
+# 排除复制时无需拷贝的临时/无关文件
+CLONE_SKIP_NAMES = {".git", ".svn", "__pycache__", "node_modules", ".DS_Store"}
+
+
+def _resolve_viewer_src(viewer_path: Optional[str]) -> Optional[str]:
+    """把 /app/supersplat-viewer26/index.html 解析为物理文件路径 backend/static/supersplat-viewer26/index.html。
+    仅支持本站点静态目录内的相对 viewer（排除 http(s) 外链）。"""
+    if not viewer_path:
+        return None
+    if viewer_path.startswith("http://") or viewer_path.startswith("https://"):
+        return None  # 外部引擎无法本地复制
+    # 去掉 /app 前缀，得到 static 相对路径
+    rel = viewer_path
+    for prefix in ("/app/", "/static/", "/"):
+        if rel.startswith(prefix):
+            rel = rel[len(prefix):]
+            break
+    phys = os.path.normpath(os.path.join(STATIC_ROOT, rel))
+    # 防目录穿越
+    if not phys.startswith(os.path.normpath(STATIC_ROOT)):
+        return None
+    return phys
+
+
+@router.post("/render-engines/{engine_id}/clone")
+async def clone_render_engine(
+    engine_id: str,
+    payload: RenderEngineClone,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    阶段 5-②：复制渲染引擎（物理隔离副本）。
+    将一个引擎的 viewer 静态目录复制为独立副本，并注册为新 engine_key 的引擎记录。
+    → 菜单可绑定到新引擎，获得与真身完全隔离的渲染代码实例（升级真身不影响副本）。
+
+    复制策略（规避软链接不可靠问题，采用物理复制）：
+      1. 找到源引擎的 viewer_path，解析为物理目录；
+      2. shutil.copytree 复制目录 → backend/static/_clones/{new_engine_key}/（与原始引擎根目录分离）；
+      3. 注册新 RenderEngine（new_engine_key / new version / status=stable / 新 priority）；
+      4. 记录配置快照 + 失效引擎缓存。
+      viewer_path = /app/_clones/{new_engine_key}/index.html（/app 通配挂载自动服务）
+    """
+    result = await db.execute(select(RenderEngine).where(RenderEngine.id == engine_id))
+    src = result.scalars().first()
+    if not src:
+        raise HTTPException(status_code=404, detail=f"引擎版本不存在: {engine_id}")
+
+    # 1. 新 engine_key（自动生成或用户指定）
+    #    统一归一化：小写、去空格、仅保留 [a-z0-9-]；源 key 作为 fallback 时也需合法化
+    raw_base = (payload.new_engine_key or "").strip() or f"{src.engine_key}-copy"
+    base_key = re.sub(r"[^a-z0-9-]", "-", raw_base.lower()).strip("-")
+    if not base_key or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", base_key):
+        base_key = f"{src.engine_key}-copy"
+    new_key = base_key
+    # 自动去重：若 engine_key 已存在，追加 -1/-2...
+    suffix = 0
+    while True:
+        # ★ 异步 SQLAlchemy 修正：await 返回的是 CursorResult，.scalars().first() 是同步方法链
+        #    错误写法：await db.execute(stmt).scalars().first() — 表达式本身不是 awaitable
+        #    正确写法：先 await db.execute(stmt) 拿 Result，再 .scalars().first() 同步取行
+        result = await db.execute(
+            select(RenderEngine).where(RenderEngine.engine_key == new_key).limit(1)
+        )
+        if not result.scalars().first():
+            break
+        suffix += 1
+        new_key = f"{base_key}-{suffix}"
+
+    # 2. 新 version（默认沿用源，若冲突则追加 -clone）
+    new_version = payload.new_version or src.version
+    version_check = await db.execute(
+        select(RenderEngine).where(
+            RenderEngine.engine_key == new_key,
+            RenderEngine.version == new_version,
+        )
+    )
+    if version_check.scalars().first():
+        new_version = f"{new_version}-clone"
+
+    # 3. 复制 viewer 静态目录（仅当源是本站相对路径）
+    #     ★ 复制目标统一放到 backend/static/_clones/{new_key}/，与原始引擎根目录分离，
+    #       避免复制品污染 static 根目录，且一眼区分"原始引擎"与"自研副本"。
+    #       viewer_path = /app/_clones/{new_key}/index.html（/app 通配挂载自动服务，无需改 main.py）
+    copied_dir_name = None
+    new_viewer_path = None
+    src_phys = _resolve_viewer_src(src.viewer_path)
+    if src_phys and os.path.isfile(src_phys):
+        src_dir = os.path.dirname(src_phys)
+        clones_root = os.path.join(STATIC_ROOT, "_clones")
+        dst_dir = os.path.join(clones_root, new_key)
+        if os.path.exists(dst_dir):
+            raise HTTPException(status_code=409, detail=f"目标静态目录已存在: _clones/{new_key}")
+        try:
+            os.makedirs(clones_root, exist_ok=True)
+            shutil.copytree(
+                src_dir,
+                dst_dir,
+                ignore=shutil.ignore_patterns(*CLONE_SKIP_NAMES),
+            )
+            # 复制完成后校验入口文件确实存在，避免"目录存在但缺 index.html"的静默坏副本
+            if not os.path.isfile(os.path.join(dst_dir, os.path.basename(src_phys))):
+                raise RuntimeError(f"复制后缺少入口文件 {os.path.basename(src_phys)}")
+            copied_dir_name = new_key
+            new_viewer_path = f"/app/_clones/{new_key}/{os.path.basename(src_phys)}"
+        except Exception as e:
+            # 复制中断时清理不完整的残留目录，避免污染 static/
+            shutil.rmtree(dst_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=500,
+                detail=f"复制 viewer 目录失败: {str(e)}",
+            )
+    elif src.viewer_path and (src.viewer_path.startswith("http://") or src.viewer_path.startswith("https://")):
+        # 外部引擎：无法本地复制，仅复制引擎记录（viewer_path 沿用源外链）
+        new_viewer_path = src.viewer_path
+    else:
+        # spark/threepipe 等非 iframe 引擎可能无 viewer_path，仅复制记录
+        new_viewer_path = src.viewer_path
+
+    # 4. 注册新引擎
+    row = RenderEngine(
+        engine_key=new_key,
+        version=new_version,
+        display_name=payload.new_display_name or (f"{src.display_name or src.engine_key} 副本" if copied_dir_name else f"{src.display_name or src.engine_key} 引用副本"),
+        engine_kind=src.engine_kind,
+        viewer_path=new_viewer_path,
+        entry_params=dict(src.entry_params or {}),
+        supported_formats=list(src.supported_formats or []),
+        gpu_tier=src.gpu_tier,
+        max_file_size=src.max_file_size,
+        is_active=True,
+        status="stable",
+        priority=max(src.priority + 1, 1),
+        checksum=src.checksum,
+    )
+    db.add(row)
+    # 阶段 6：复制前记录快照（同事务）
+    await capture_snapshot(
+        db,
+        f"复制引擎 {src.engine_key}@{src.version} → {new_key}@{new_version}"
+        + ("（含静态目录副本）" if copied_dir_name else "（仅记录副本）"),
+    )
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        # 若目录已复制但 DB 冲突，回滚后清理 _clones/ 下已复制目录，避免残留
+        if copied_dir_name:
+            shutil.rmtree(os.path.join(STATIC_ROOT, "_clones", copied_dir_name), ignore_errors=True)
+        raise HTTPException(status_code=409, detail=f"复制引擎冲突: 新 key 或目录已存在")
+    except Exception:
+        await db.rollback()
+        # 其他 DB 异常（连接断开等）：同样清理已复制目录，避免"有目录无记录"的孤儿目录
+        if copied_dir_name:
+            shutil.rmtree(os.path.join(STATIC_ROOT, "_clones", copied_dir_name), ignore_errors=True)
+        raise
+    await db.refresh(row)
+    logger.info(
+        f"✅ 复制渲染引擎: {src.engine_key}@{src.version} → {new_key}@{new_version} "
+        f"(viewer={new_viewer_path}, dir_copied={bool(copied_dir_name)})"
+    )
+    return {"success": True, "data": row.to_dict(), "dir_copied": bool(copied_dir_name)}
 
 
 @router.get("/render-strategy")
@@ -388,6 +640,7 @@ async def restore_snapshot(
             id=eid,
             engine_key=item["engine_key"],
             version=item["version"],
+            display_name=item.get("display_name"),          # ★ 回滚必须恢复可读别名，否则复制引擎/官网稳定版名称丢失
             engine_kind=item["engine_kind"],
             viewer_path=item.get("viewer_path"),
             entry_params=item.get("entry_params") or {},

@@ -1,0 +1,53 @@
+- generic [ref=f1e3]:
+  - navigation [ref=f1e4]:
+    - generic [ref=f1e5]:
+      - generic [ref=f1e6]: 3D
+      - generic [ref=f1e7]: SmartAI 3D
+    - generic [ref=f1e8]:
+      - button "首页" [ref=f1e9] [cursor=pointer]
+      - button "模型画廊" [ref=f1e10] [cursor=pointer]
+      - button "3D 展厅" [ref=f1e11] [cursor=pointer]
+      - button "官网模型" [ref=f1e12] [cursor=pointer]
+      - button "3D-SOG" [ref=f1e13] [cursor=pointer]
+      - button "调控模型组件" [ref=f1e14] [cursor=pointer]
+      - button "中文" [ref=f1e15] [cursor=pointer]
+  - main [ref=f1e16]:
+    - generic [ref=f1e17]:
+      - generic [ref=f1e18]:
+        - generic [ref=f1e19]:
+          - heading "🏷️ 模型标注编辑器" [level=1] [ref=f1e20]
+          - generic [ref=f1e21]: /models/butterfly.spz
+          - generic [ref=f1e22]: 👁 查看
+        - button "✏️ 进入编辑" [ref=f1e23] [cursor=pointer]
+      - generic [ref=f1e24]:
+        - generic [ref=f1e25]: 视角控制（验证标注跟随）：
+        - button "↻ -15°" [ref=f1e26] [cursor=pointer]
+        - generic [ref=f1e27]: 0°
+        - button "↺ +15°" [ref=f1e28] [cursor=pointer]
+        - generic [ref=f1e29]: "|"
+        - button "− 缩小" [ref=f1e30] [cursor=pointer]
+        - generic [ref=f1e31]: ×1.0
+        - button "+ 放大" [ref=f1e32] [cursor=pointer]
+        - button "重置" [ref=f1e33] [cursor=pointer]
+      - main [ref=f1e34]:
+        - generic [ref=f1e35]:
+          - generic [ref=f1e36]:
+            - generic [ref=f1e38]:
+              - generic [ref=f1e39]: 3DGS
+              - generic [ref=f1e40]: "FPS: 25"
+            - generic [ref=f1e41]:
+              - generic [ref=f1e42]: 拖拽旋转
+              - generic [ref=f1e43]: ·
+              - generic [ref=f1e44]: 滚轮缩放
+              - generic [ref=f1e45]: ·
+              - generic [ref=f1e46]: 点击聚焦
+          - generic:
+            - button "前翅鳞片" [ref=f1e47] [cursor=pointer]:
+              - generic: "1"
+            - button "复眼与触角" [ref=f1e48] [cursor=pointer]:
+              - generic: "2"
+            - button "后翅纹路" [ref=f1e49] [cursor=pointer]:
+              - generic: "3"
+            - button "腹部" [ref=f1e50] [cursor=pointer]:
+              - generic: "4"
+        - generic [ref=f1e51]: 4 个标注

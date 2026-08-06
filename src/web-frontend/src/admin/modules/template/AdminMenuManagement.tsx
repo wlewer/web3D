@@ -15,7 +15,7 @@
  * 数据来自 GET /nav-menus?scope=xxx，写入即生效，侧边栏实时更新（AdminLayout 动态拉取）。
  * 注意：axios 仅对「响应」做 snake→camel，请求不转换，故保存时必须显式构造 snake_case 字段名。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Tabs, Button, Table, Tag, Input, Select, Modal, Form, Radio, InputNumber,
   Space, Popconfirm, message, TreeSelect, Tooltip, Empty, Row, Col, Divider, Switch,
@@ -23,10 +23,11 @@ import {
 import {
   PlusOutlined, DeleteOutlined, EditOutlined,
   NodeIndexOutlined, SearchOutlined, ReloadOutlined, AppstoreOutlined,
+  ExportOutlined,
 } from '@ant-design/icons';
 import axiosInstance from '../../core/providers/axios';
 import { componentKeyToRoute, iconMap } from '../../core/menu/registry';
-import { fetchGalleryLayouts, type LayoutConfig } from '@/pages/Gallery/gallery.api';
+import { fetchGalleryLayouts, DEFAULT_LAYOUTS, type LayoutConfig } from '@/pages/Gallery/gallery.api';
 import type { NavEngineConfig } from '@/types/template';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 
@@ -97,6 +98,7 @@ const PAGE_COMPONENT_OPTIONS = [
   { value: 'showcase', label: '3D 展厅 (ShowcasePage)' },
   { value: 'upload', label: '上传 (UploadPage)' },
   { value: 'spark-editor', label: 'Spark编辑器' },
+  { value: 'splat-editor', label: '官方SuperSplat编辑器（带模型库）' },
   { value: 'book', label: '图书查看器' },
   { value: 'week2-components-test', label: '组件测试' },
   { value: 'streamed-sog-lab', label: '3D-SOG 实验室 (SogLabView)' },
@@ -131,16 +133,19 @@ interface MenuRow {
 
 interface RenderEngineRecord {
   id?: string;
-  engine_key: string;
+  // ★ axios interceptor 自动把后端 snake_case 转 camelCase（providers/axios.ts:158 transformKeys），
+  //   TS 接口必须用 camelCase 否则运行时字段全是 undefined（如下拉框始终空）
+  engineKey: string;
   version: string;
-  engine_kind: string;
-  viewer_path: string | null;
+  engineKind: string;
+  viewerPath: string | null;
   status: string;
   priority: number;
+  displayName?: string;
 }
 
 const AdminMenuManagement: React.FC = () => {
-  const [scope, setScope] = useState<'admin' | 'website'>('admin');
+  const [scope, setScope] = useState<'admin' | 'website'>('website');
   const [data, setData] = useState<MenuRow[]>([]);
   const [flatList, setFlatList] = useState<MenuRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -157,6 +162,16 @@ const AdminMenuManagement: React.FC = () => {
   const [engineKey, setEngineKey] = useState<string>('');
   const [galleryLayoutOptions, setGalleryLayoutOptions] = useState<Array<{ key: string; name: string }>>([]);
 
+  // ★ 修复 antd useForm warning: openCreate/openEdit 设置 form 值时 Form 还未挂载，
+  //   改为先把值暂存 ref，等 Modal 挂载后再 setFieldsValue
+  const pendingValuesRef = useRef<Record<string, any> | null>(null);
+  useEffect(() => {
+    if (modalOpen && pendingValuesRef.current) {
+      form.setFieldsValue(pendingValuesRef.current);
+      pendingValuesRef.current = null;
+    }
+  }, [modalOpen, form]);
+
   const fetchMenus = useCallback(async () => {
     setLoading(true);
     try {
@@ -164,7 +179,21 @@ const AdminMenuManagement: React.FC = () => {
         params: { scope, include_hidden: true },
       });
       const tree = resp.data?.data || [];
-      setData(tree);
+
+      // ★ 禁用项自动排到末尾（每层都按「启用 → 禁用」分组，组内保持 sort_order 升序）
+      // 避免禁用的菜单夹在启用的中间，影响操作视线
+      const sortByStatus = (nodes: any[]): any[] => {
+        const enabled = nodes.filter((n) => n.isVisible !== false);
+        const disabled = nodes.filter((n) => n.isVisible === false);
+        const byOrder = (a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+        return [
+          ...enabled.sort(byOrder),
+          ...disabled.sort(byOrder),
+        ].map((n) => (n.children ? { ...n, children: sortByStatus(n.children) } : n));
+      };
+      const sortedTree = sortByStatus(tree);
+
+      setData(sortedTree);
       const flat: MenuRow[] = [];
       const walk = (nodes: any[]) => {
         for (const n of nodes) {
@@ -172,7 +201,7 @@ const AdminMenuManagement: React.FC = () => {
           if (n.children) walk(n.children);
         }
       };
-      walk(tree);
+      walk(sortedTree);
       setFlatList(flat);
     } catch (e: any) {
       message.error('加载菜单失败：' + (e?.message || ''));
@@ -190,24 +219,26 @@ const AdminMenuManagement: React.FC = () => {
     } catch { /* 静默 */ }
   }, []);
 
-  // 渲染引擎（仅 stable）
+  // ★ 渲染引擎（拉取所有引擎，含 beta/disabled 让管理员可见完整选项）
+  //   axios 在 5xx 时会自动弹 "服务器内部错误，请稍后重试"（见 providers/axios.ts:245），
+  //   所以这里只处理业务逻辑；500 类错误由 axios interceptor 统一处理。
   const fetchEngines = useCallback(async () => {
     try {
-      const resp = await axiosInstance.get('/render-engines', { params: { status: 'stable' } });
+      const resp = await axiosInstance.get('/render-engines', { params: { page_size: 100 } });
       const list = resp.data?.data || [];
       setEngines(Array.isArray(list) ? list : []);
-    } catch { /* 静默：引擎表不可用时该区块仅显示为空，不阻断菜单编辑 */ }
+    } catch { /* axios interceptor 已弹错误提示 */ }
   }, []);
 
   // Gallery 布局选项
   const fetchGalleryLayoutsOpts = useCallback(async () => {
     try {
       const res = await fetchGalleryLayouts();
-      if (res?.value?.layouts) {
-        setGalleryLayoutOptions(
-          Object.entries(res.value.layouts).map(([key, cfg]: [string, LayoutConfig]) => ({ key, name: cfg.name })),
-        );
-      }
+      // ★ 合并：后端 layouts + 前端 DEFAULT_LAYOUTS（后端没有的，前端兜底补全，确保 'sog-lab' 等新选项可见）
+      const merged: Record<string, LayoutConfig> = { ...DEFAULT_LAYOUTS, ...(res?.value?.layouts || {}) };
+      setGalleryLayoutOptions(
+        Object.entries(merged).map(([key, cfg]: [string, LayoutConfig]) => ({ key, name: cfg.name })),
+      );
     } catch { /* 静默 */ }
   }, []);
 
@@ -230,8 +261,11 @@ const AdminMenuManagement: React.FC = () => {
 
   const openCreate = (parentId?: string | null) => {
     setEditing(null);
-    form.resetFields();
-    form.setFieldsValue({
+    setEngineKey('');
+    setModalOpen(true);
+    // ★ 修复 antd warning: "useForm instance is not connected to any Form element"
+    //   推迟到 Modal 挂载后再 setFieldsValue（useEffect 监听 modalOpen 变化）
+    pendingValuesRef.current = {
       menuType: 1,
       scope,
       terminal: 'web',
@@ -240,25 +274,32 @@ const AdminMenuManagement: React.FC = () => {
       alwaysShow: false,
       keepAlive: false,
       showBadge: false,
+      routeParams: '',
       showPoster: true,
       hoverLoad: true,
+      lazyLoad: false,  // false = 用自动判断（≥3 列开启）
       hoverPreview: true,
       showModelSwitcher: true,
       editable: true,
       modelSwitcherSide: 'right',
+      modelSwitcherX: 0,
+      modelSwitcherY: 0,
       sortOrder: (flatList.length + 1),
       parentId: parentId ?? null,
       label: { zh: '', en: '' },
-    });
-    setEngineKey('');
-    setModalOpen(true);
+    };
   };
 
   const openEdit = (row: MenuRow) => {
     setEditing(row);
     const cfg = (row.config as Record<string, any>) || {};
-    const re = cfg.render_engine as NavEngineConfig | undefined;
-    form.setFieldsValue({
+    // ★ axios interceptor 转 snake→camel，所以后端 config.render_engine 在前端是 cfg.renderEngine，
+    //   且内部字段是 camelCase。用局部 camel 接口匹配实际数据（NavEngineConfig 是 snake，供渲染链路用）。
+    const re = cfg.renderEngine as { engineKey?: string; version?: string; viewerPath?: string } | undefined;
+    setEngineKey(re?.engineKey || '');
+    setModalOpen(true);
+    // ★ 推迟到 Modal 挂载后再 setFieldsValue，避免 antd warning: useForm not connected
+    pendingValuesRef.current = {
       ...row,
       label: typeof row.label === 'string' ? { zh: row.label, en: '' } : row.label,
       isVisible: row.isVisible !== false,
@@ -266,27 +307,32 @@ const AdminMenuManagement: React.FC = () => {
       alwaysShow: row.alwaysShow || false,
       keepAlive: row.keepAlive || false,
       showBadge: row.showBadge || false,
-      // 布局属性
-      galleryLayout: cfg.gallery_layout,
-      externalUrl: cfg.external_url,
-      cardHeight: cfg.card_height,
-      showPoster: cfg.show_poster !== false,
-      hoverLoad: cfg.hover_load !== false,
-      hoverPreview: cfg.hover_preview !== false,
-      showModelSwitcher: cfg.show_model_switcher !== false,
-      modelSwitcherSide: cfg.model_switcher_side || 'right',
-      defaultModelId: cfg.default_model_id || '',
+      routeParams: typeof row.routeParams === 'string'
+        ? row.routeParams
+        : (row.routeParams ? JSON.stringify(row.routeParams, null, 2) : ''),
+      // 布局属性（全部 camelCase，因为后端响应已被 axios interceptor 转 camel）
+      galleryLayout: cfg.galleryLayout,
+      externalUrl: cfg.externalUrl,
+      cardHeight: cfg.cardHeight,
+      cardWidth: cfg.cardWidth,
+      showPoster: cfg.showPoster !== false,
+      hoverLoad: cfg.hoverLoad !== false,
+      lazyLoad: cfg.lazyLoad === true,
+      hoverPreview: cfg.hoverPreview !== false,
+      showModelSwitcher: cfg.showModelSwitcher !== false,
+      modelSwitcherSide: cfg.modelSwitcherSide || 'right',
+      modelSwitcherX: cfg.modelSwitcherX ?? 0,
+      modelSwitcherY: cfg.modelSwitcherY ?? 0,
+      defaultModelId: cfg.defaultModelId || '',
       editable: cfg.editable !== false,
-      annotationsJson: typeof cfg.annotations_json === 'string'
-        ? cfg.annotations_json
-        : (cfg.annotations_json ? JSON.stringify(cfg.annotations_json, null, 2) : ''),
+      annotationsJson: typeof cfg.annotationsJson === 'string'
+        ? cfg.annotationsJson
+        : (cfg.annotationsJson ? JSON.stringify(cfg.annotationsJson, null, 2) : ''),
       // 渲染引擎
-      engineKey: re?.engine_key || '',
+      engineKey: re?.engineKey || '',
       engineVersion: re?.version || undefined,
-      engineViewerPath: re?.viewer_path || '',
-    });
-    setEngineKey(re?.engine_key || '');
-    setModalOpen(true);
+      engineViewerPath: re?.viewerPath || '',
+    };
   };
 
   // 构造 snake_case 请求体（axios 请求不转换，必须手写）
@@ -298,11 +344,15 @@ const AdminMenuManagement: React.FC = () => {
     setIf('gallery_layout', values.galleryLayout);
     setIf('external_url', values.externalUrl);
     if (typeof values.cardHeight === 'number') configDraft.card_height = values.cardHeight;
+    if (typeof values.cardWidth === 'number') configDraft.card_width = values.cardWidth;
     if (values.showPoster === false) configDraft.show_poster = false;
     if (values.hoverLoad === false) configDraft.hover_load = false;
+    if (values.lazyLoad === true) configDraft.lazy_load = true;
     if (values.hoverPreview === false) configDraft.hover_preview = false;
     if (values.showModelSwitcher === false) configDraft.show_model_switcher = false;
     if (values.modelSwitcherSide) configDraft.model_switcher_side = values.modelSwitcherSide;
+    if (typeof values.modelSwitcherX === 'number') configDraft.model_switcher_x = values.modelSwitcherX;
+    if (typeof values.modelSwitcherY === 'number') configDraft.model_switcher_y = values.modelSwitcherY;
     if (values.defaultModelId) configDraft.default_model_id = values.defaultModelId;
     if (values.editable === false) configDraft.editable = false;
     if (values.annotationsJson && values.annotationsJson.trim()) {
@@ -349,6 +399,9 @@ const AdminMenuManagement: React.FC = () => {
       always_show: values.alwaysShow || false,
       keep_alive: values.keepAlive || false,
       show_badge: values.showBadge || false,
+      route_params: values.routeParams && values.routeParams.trim()
+        ? (() => { try { return JSON.parse(values.routeParams); } catch { return null; } })()
+        : null,
     };
     if (Object.keys(configDraft).length > 0) payload.config = configDraft;
     return payload;
@@ -366,6 +419,8 @@ const AdminMenuManagement: React.FC = () => {
         message.success('创建成功');
       }
       invalidateEngineCache();
+      // ★ 通知前台 App.tsx 重新拉 navItems，使新引擎绑定/布局立即生效
+      window.dispatchEvent(new Event('navmenu:updated'));
       setModalOpen(false);
       fetchMenus();
     } catch (e: any) {
@@ -463,8 +518,8 @@ const AdminMenuManagement: React.FC = () => {
         activeKey={scope}
         onChange={(k) => setScope(k as 'admin' | 'website')}
         items={[
-          { key: 'admin', label: '后台菜单' },
           { key: 'website', label: '官网导航' },
+          { key: 'admin', label: '后台菜单' },
         ]}
         style={{ marginBottom: 8 }}
       />
@@ -551,7 +606,10 @@ const AdminMenuManagement: React.FC = () => {
                       </Form.Item>
 
                       <Form.Item name="route" label="路由路径" rules={[{ required: true, message: '请输入路由路径' }]}>
-                        <Input addonBefore="/" placeholder="admin/models" />
+                        {/* ★ 用 Space.Compact 替代已废弃的 addonBefore（antd v5 警告）
+                            修饰符 "/" 用 antd Input prefix prop（v5 推荐方式，非废弃），
+                            prefix 不会拦截 form bind，主 Input 仍绑 form 'route' 字段 */}
+                        <Input prefix={<span style={{ color: '#999' }}>/</span>} placeholder="admin/models" />
                       </Form.Item>
                       <Form.Item name="pageTitle" label="页面标题">
                         <Input placeholder="浏览器标签页标题" />
@@ -588,28 +646,6 @@ const AdminMenuManagement: React.FC = () => {
                         </Radio.Group>
                       </Form.Item>
                     </div>
-
-                    <Divider style={{ margin: '8px 0' }} />
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0 16px' }}>
-                      <Form.Item name="isHidden" label="侧边栏隐藏">
-                        <Radio.Group>
-                          <Radio value={false}>显示</Radio>
-                          <Radio value={true}>隐藏</Radio>
-                        </Radio.Group>
-                      </Form.Item>
-                      <Form.Item name="keepAlive" label="缓存页面">
-                        <Radio.Group>
-                          <Radio value={false}>关闭</Radio>
-                          <Radio value={true}>开启</Radio>
-                        </Radio.Group>
-                      </Form.Item>
-                      <Form.Item name="showBadge" label="红点角标">
-                        <Radio.Group>
-                          <Radio value={false}>否</Radio>
-                          <Radio value={true}>是</Radio>
-                        </Radio.Group>
-                      </Form.Item>
-                    </div>
                   </>
                 ),
               },
@@ -622,81 +658,164 @@ const AdminMenuManagement: React.FC = () => {
                       以下属性存储在菜单的 config 字段中，控制前端页面的布局和交互行为。
                     </div>
 
-                    <Form.Item
-                      name="galleryLayout"
-                      label="Gallery 布局"
-                      tooltip="仅对画廊类页面生效。选中的布局 key 存储在 config.gallery_layout"
-                    >
-                      <Select allowClear placeholder="默认：使用全局画廊布局"
-                        options={galleryLayoutOptions.map((o) => ({ value: o.key, label: `${o.name} (${o.key})` }))} />
-                    </Form.Item>
+                    <Tabs
+                      size="small"
+                      type="card"
+                      defaultActiveKey="basic"
+                      items={[
+                        {
+                          key: 'basic',
+                          label: '基础布局',
+                          children: (
+                            <>
+                              <Form.Item
+                                name="galleryLayout"
+                                label="Gallery 布局"
+                                tooltip="仅对画廊类页面生效。选中的布局 key 存储在 config.gallery_layout"
+                              >
+                                <Select allowClear placeholder="默认：使用全局画廊布局"
+                                  options={galleryLayoutOptions.map((o) => ({ value: o.key, label: `${o.name} (${o.key})` }))} />
+                              </Form.Item>
 
-                    <Form.Item
-                      name="externalUrl"
-                      label="外部链接 URL"
-                      tooltip="填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url"
-                    >
-                      <Input placeholder="如 /app/streamed-sog/（留空 = 用内部路由渲染）" />
-                    </Form.Item>
+                              <Form.Item
+                                name="externalUrl"
+                                label="外部链接 URL"
+                                tooltip="填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url"
+                              >
+                                <Input placeholder="如 /app/streamed-sog/（留空 = 用内部路由渲染）" />
+                              </Form.Item>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'sog',
+                          label: '3D-SOG 实验室',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                控制 SOG 实验室页面的卡片尺寸和加载策略。
+                              </div>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 4 }}>3D-SOG 实验室</Divider>
+                              <Row gutter={16}>
+                                <Col span={12}>
+                                  <Form.Item name="cardHeight" label="卡片高度 (px)" tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600">
+                                    <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={12}>
+                                  <Form.Item name="cardWidth" label="卡片宽度 (px)" tooltip="SOG 实验室每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800">
+                                    <InputNumber min={160} max={800} step={20} placeholder="自适应" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
 
-                    <Form.Item name="cardHeight" label="卡片高度 (px)" tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600">
-                      <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
-                    </Form.Item>
+                              <Row gutter={16}>
+                                <Col span={8}>
+                                  <Form.Item name="showPoster" label="显示海报占位" valuePropName="checked" tooltip="未加载完成前显示海报图（默认开）">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+<Col span={8}>
+                                <Form.Item name="hoverLoad" label="悬浮才加载" valuePropName="checked" tooltip="鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）">
+                                  <Switch />
+                                </Form.Item>
+                              </Col>
+                              <Col span={8}>
+                                <Form.Item name="lazyLoad" label="滚动懒加载" valuePropName="checked"
+                                  tooltip="基于 IntersectionObserver：3+ 列布局默认开启，2- 列默认关闭。开启后页面顶部出现「全部加载」按钮">
+                                  <Switch />
+                                </Form.Item>
+                              </Col>
+                              <Col span={8}>
+                                <Form.Item name="hoverPreview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）">
+                                  <Switch />
+                                </Form.Item>
+                              </Col>
+                              </Row>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'switcher',
+                          label: '模型切换面板',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。
+                              </div>
 
-                    <Row gutter={16}>
-                      <Col span={8}>
-                        <Form.Item name="showPoster" label="显示海报占位" valuePropName="checked" tooltip="未加载完成前显示海报图（默认开）">
-                          <Switch />
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="hoverLoad" label="悬浮才加载" valuePropName="checked" tooltip="鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）">
-                          <Switch />
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="hoverPreview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）">
-                          <Switch />
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                              <Row gutter={16}>
+                                <Col span={12}>
+                                  <Form.Item name="showModelSwitcher" label="显示模型切换面板" valuePropName="checked"
+                                    tooltip="是否显示可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={12}>
+                                  <Form.Item name="modelSwitcherSide" label="面板位置" tooltip="模型切换面板显示在哪一侧。默认右侧。">
+                                    <Select placeholder="默认：右侧"
+                                      options={[{ value: 'right', label: '右侧 (right)' }, { value: 'left', label: '左侧 (left)' }]} />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>模型切换面板</Divider>
+                              <Row gutter={16}>
+                                <Col span={11}>
+                                  <Form.Item name="modelSwitcherX" label="面板 X 坐标 (px)" tooltip="模型切换面板相对默认位置的横向偏移。正数向右，负数向左。默认 0。">
+                                    <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={11}>
+                                  <Form.Item name="modelSwitcherY" label="面板 Y 坐标 (px)" tooltip="模型切换面板相对默认位置的纵向偏移。正数向下，负数向上。默认 0。">
+                                    <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={2} style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 8 }}>
+                                  <Tooltip title="新窗口打开对应官网页面，保存本对话框后可立即看到面板坐标效果">
+                                    <Button
+                                      size="small"
+                                      icon={<ExportOutlined />}
+                                      disabled={!editing?.route}
+                                      onClick={() => {
+                                        if (editing?.route) {
+                                          window.open(editing.route, '_blank', 'noopener,noreferrer');
+                                        }
+                                      }}
+                                    >
+                                      预览
+                                    </Button>
+                                  </Tooltip>
+                                </Col>
+                              </Row>
+                            </>
+                          ),
+                        },
+                        {
+                          key: 'annotation',
+                          label: '3D 标注编辑器',
+                          children: (
+                            <>
+                              <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                                以下配置仅对 page_component = "annotation-editor" 的 3D 标注编辑器页面生效。
+                              </div>
 
-                    <Row gutter={16}>
-                      <Col span={12}>
-                        <Form.Item name="showModelSwitcher" label="显示模型切换面板" valuePropName="checked"
-                          tooltip="是否显示可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。">
-                          <Switch />
-                        </Form.Item>
-                      </Col>
-                      <Col span={12}>
-                        <Form.Item name="modelSwitcherSide" label="面板位置" tooltip="模型切换面板显示在哪一侧。默认右侧。">
-                          <Select placeholder="默认：右侧"
-                            options={[{ value: 'right', label: '右侧 (right)' }, { value: 'left', label: '左侧 (left)' }]} />
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                              <Form.Item name="defaultModelId" label="默认模型ID" tooltip="标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id">
+                                <Input placeholder="如 3d-butterfly（留空 = 第一个可用模型）" />
+                              </Form.Item>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>3D 标注编辑器</Divider>
-                    <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                      以下配置仅对 page_component = "annotation-editor" 的 3D 标注编辑器页面生效。
-                    </div>
+                              <Form.Item name="editable" label="允许编辑标注" valuePropName="checked" tooltip="是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。">
+                                <Switch />
+                              </Form.Item>
 
-                    <Form.Item name="defaultModelId" label="默认模型ID" tooltip="标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id">
-                      <Input placeholder="如 3d-butterfly（留空 = 第一个可用模型）" />
-                    </Form.Item>
-
-                    <Form.Item name="editable" label="允许编辑标注" valuePropName="checked" tooltip="是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。">
-                      <Switch />
-                    </Form.Item>
-
-                    <Form.Item name="annotationsJson" label="预置标注 JSON"
-                      tooltip='可选。JSON 数组，预置标注。每个标注：{title, description, position:[x,y,z], color}。'>
-                      <Input.TextArea rows={4} placeholder='[{"title":"示例标注","description":"描述内容","position":[0,0.3,0],"color":"#22c55e"}]' />
-                    </Form.Item>
+                              <Form.Item name="annotationsJson" label="预置标注 JSON"
+                                tooltip='可选。JSON 数组，预置标注。每个标注：{title, description, position:[x,y,z], color}。'>
+                                <Input.TextArea rows={4} placeholder='[{"title":"示例标注","description":"描述内容","position":[0,0.3,0],"color":"#22c55e"}]' />
+                              </Form.Item>
+                            </>
+                          ),
+                        },
+                      ]}
+                    />
                   </>
                 ),
               },
@@ -715,18 +834,42 @@ const AdminMenuManagement: React.FC = () => {
 
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="engineKey" label="渲染引擎" tooltip="仅列出后台已发布为 stable 的引擎。留空 = 跟随全局策略。">
+                        <Form.Item name="engineKey" label="渲染引擎" tooltip="列出后台已注册的所有引擎（stable 可绑定，beta/disabled 仅显示但不可选）。留空 = 跟随全局策略。">
                           <Select allowClear placeholder="留空 = 跟随全局 stable 策略"
                             onChange={(v?: string) => { setEngineKey(v || ''); form.setFieldsValue({ engineVersion: undefined }); }}
-                            options={Array.from(new Set(engines.map((e) => e.engine_key))).map((k) => ({ value: k, label: k }))} />
+                            options={Array.from(new Set(engines.map((e) => e.engineKey))).map((k) => {
+                              const first = engines.find((e) => e.engineKey === k);
+                              const disp = first?.displayName || k;
+                              const status = first?.status || 'unknown';
+                              const isBindable = status === 'stable';
+                              return {
+                                value: k,
+                                disabled: !isBindable,
+                                label: (
+                                  <span>
+                                    {disp === k ? k : `${disp}（${k}）`}
+                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{status}</Tag>}
+                                  </span>
+                                ),
+                              };
+                            })} />
                         </Form.Item>
                       </Col>
                       <Col span={12}>
                         <Form.Item name="engineVersion" label="锁定版本"
                           tooltip="留空 = 自动使用该引擎优先级最高的 stable 版本。锁定后若该版本被下架，前端会自动回退。">
                           <Select allowClear disabled={!engineKey} placeholder={engineKey ? '留空 = 自动用最新 stable' : '请先选择引擎'}
-                            options={engines.filter((e) => e.engine_key === engineKey).sort((a, b) => b.priority - a.priority)
-                              .map((e) => ({ value: e.version, label: `${e.version}（${e.engine_kind} · priority ${e.priority}）` }))} />
+                            options={engines.filter((e) => e.engineKey === engineKey).sort((a, b) => b.priority - a.priority)
+                              .map((e) => ({
+                                value: e.version,
+                                disabled: e.status !== 'stable',
+                                label: (
+                                  <span>
+                                    {e.version}（{e.engineKind} · priority {e.priority}）
+                                    {e.status !== 'stable' && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
+                                  </span>
+                                ),
+                              }))} />
                         </Form.Item>
                       </Col>
                     </Row>
@@ -752,9 +895,61 @@ const AdminMenuManagement: React.FC = () => {
                 key: 'advanced',
                 label: '高级设置',
                 children: (
-                  <Tooltip title="暂无额外配置项">
-                    <Tag color="default">当前无额外高级设置</Tag>
-                  </Tooltip>
+                  <>
+                    <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
+                      以下字段已存入数据库（nav_menus 表对应列），但前端渲染管线暂未消费。
+                      保留用于将来扩展（如多租户隔离、动态路由参数等），目前仅作数据占位。
+                    </div>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8' }}>侧边栏 / 路由表现</Divider>
+
+                    <Row gutter={16}>
+                      <Col span={8}>
+                        <Form.Item name="isHidden" label="侧边栏隐藏" tooltip="数据库字段 is_hidden：前端菜单组件暂未按此字段过滤，存值仅为后续扩展准备">
+                          <Radio.Group>
+                            <Radio value={false}>显示</Radio>
+                            <Radio value={true}>隐藏</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="alwaysShow" label="始终显示根节点" tooltip="数据库字段 always_show：有子菜单时是否始终显示自身，暂未消费">
+                          <Radio.Group>
+                            <Radio value={false}>否</Radio>
+                            <Radio value={true}>是</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                      <Col span={8}>
+                        <Form.Item name="keepAlive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展准备">
+                          <Radio.Group>
+                            <Radio value={false}>关闭</Radio>
+                            <Radio value={true}>开启</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Row gutter={16}>
+                      <Col span={8}>
+                        <Form.Item name="showBadge" label="红点角标" tooltip="数据库字段 show_badge：前端菜单未渲染红点角标，存值仅为后续扩展准备">
+                          <Radio.Group>
+                            <Radio value={false}>否</Radio>
+                            <Radio value={true}>是</Radio>
+                          </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>路由参数 (route_params)</Divider>
+
+                    <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
+                      可选。JSON 对象，绑定到路由的动态参数（如 <code>{"{\"id\":\"123\"}"}</code>），目前前端路由层暂未消费。
+                    </div>
+                    <Form.Item name="routeParams" tooltip="数据库字段 route_params：JSON 对象，预留给后续动态路由参数">
+                      <Input.TextArea rows={3} placeholder='如：{"id":"123"}' />
+                    </Form.Item>
+                  </>
                 ),
               },
             ]}

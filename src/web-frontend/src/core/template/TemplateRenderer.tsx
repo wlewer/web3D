@@ -291,7 +291,7 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
     } catch (err: any) {
       if (!mountedRef.current) return;
       console.error('TemplateRenderer: 加载模板失败', err);
-      setError(err.message || '模板加载失败');
+      setError(err.message || getT().template.loadFailed);
     } finally {
       if (mountedRef.current) setLoading(false);
     }
