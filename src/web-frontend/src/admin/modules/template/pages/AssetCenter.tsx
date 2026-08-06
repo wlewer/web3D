@@ -54,10 +54,7 @@ export default function AssetCenter() {
 
   return (
     <div style={{ padding: 16 }}>
-      <h2 style={{ marginBottom: 4 }}>统一资产中心</h2>
-      <p style={{ color: '#888', marginTop: 0, fontSize: 13 }}>
-        集中管理渲染引擎版本、官网模板、路由绑定与注册组件。引擎版本变更会即时同步到前台（resolveViewer 缓存失效）。
-      </p>
+      {/* ★ 去除「统一资产中心」标题与说明（2026-08-06），直接展示页签，节省空间 */}
       <Tabs activeKey={tab} onChange={(k) => setTab(k as TabKey)} items={items} />
     </div>
   );

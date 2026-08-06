@@ -505,15 +505,7 @@ const AdminMenuManagement: React.FC = () => {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h2 style={{ margin: 0, fontSize: 18 }}>菜单管理</h2>
-        <Space>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>新增</Button>
-          <Button icon={<ReloadOutlined />} onClick={fetchMenus}>刷新</Button>
-          <Button onClick={toggleExpandAll}>{expandedKeys.length ? '收起' : '展开'}</Button>
-        </Space>
-      </div>
-
+      {/* ★ 布局（2026-08-06）：第一行 Tabs（官网导航/后台菜单），第二行 搜索/操作按钮 */}
       <Tabs
         activeKey={scope}
         onChange={(k) => setScope(k as 'admin' | 'website')}
@@ -521,12 +513,13 @@ const AdminMenuManagement: React.FC = () => {
           { key: 'website', label: '官网导航' },
           { key: 'admin', label: '后台菜单' },
         ]}
-        style={{ marginBottom: 8 }}
+        style={{ marginBottom: 12 }}
       />
 
-      <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
+      {/* 第二行：搜索/状态/重置 + 操作按钮 */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
         <Input
-          placeholder="菜单名称"
+          placeholder="搜索菜单名称"
           prefix={<SearchOutlined />}
           value={searchName}
           onChange={(e) => setSearchName(e.target.value)}
@@ -537,11 +530,17 @@ const AdminMenuManagement: React.FC = () => {
           placeholder="状态"
           value={searchStatus}
           onChange={(v) => setSearchStatus(v)}
-          style={{ width: 140 }}
+          style={{ width: 120 }}
           allowClear
           options={[{ label: '启用', value: 1 }, { label: '禁用', value: 0 }]}
         />
         <Button onClick={() => { setSearchName(''); setSearchStatus(undefined); }}>重置</Button>
+        <div style={{ flex: 1 }} />
+        <Space>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>新增</Button>
+          <Button icon={<ReloadOutlined />} onClick={fetchMenus}>刷新</Button>
+          <Button onClick={toggleExpandAll}>{expandedKeys.length ? '收起' : '展开'}</Button>
+        </Space>
       </div>
 
       <Table
@@ -615,26 +614,30 @@ const AdminMenuManagement: React.FC = () => {
                         <Input placeholder="浏览器标签页标题" />
                       </Form.Item>
 
-                      <Form.Item name="componentKey" label="组件注册表 Key" tooltip="后台菜单必填，对应前端 React.lazy 组件">
-                        <Select placeholder="选择前端组件" options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
-                      </Form.Item>
-                      <Form.Item name="perms" label="权限标识">
-                        <Input placeholder="如：model:review（留空=所有用户可见）" />
-                      </Form.Item>
-
-                      <Form.Item name="templateId" label="绑定模板" tooltip="官网菜单可用：绑定后使用模板渲染模式">
-                        <Select allowClear placeholder="留空 = 使用组件/遗留组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
-                      </Form.Item>
-                      <Form.Item name="pageComponent" label="遗留页面组件" tooltip="官网菜单可用">
-                        <Select allowClear placeholder="选择已有页面组件" options={PAGE_COMPONENT_OPTIONS} showSearch />
-                      </Form.Item>
-
-                      <Form.Item name="terminal" label="终端">
-                        <Select options={[{ label: 'Web (PC)', value: 'web' }, { label: 'App (移动)', value: 'app' }]} />
-                      </Form.Item>
-                      <Form.Item name="redirect" label="重定向">
-                        <Input placeholder="目录类型常用，如 /admin/models" />
-                      </Form.Item>
+                      {/* ★ 路由渲染字段按作用域分流（消除「后台菜单 + 官网导航」字段混排的杂乱）：
+                          后台菜单 → componentKey（动态路由）+ perms + redirect
+                          官网导航 → templateId / pageComponent（互斥二选一）
+                      */}
+                      {scope === 'admin' ? (
+                        <>
+                          <Form.Item name="componentKey" label="组件注册表 Key" rules={[{ required: true, message: '后台菜单必须绑定前端组件' }]}
+                            tooltip="后台菜单必填，对应前端 React.lazy 组件（registry.ts 注册）">
+                            <Select placeholder="选择前端组件" options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
+                          </Form.Item>
+                          <Form.Item name="perms" label="权限标识" tooltip="留空=所有用户可见">
+                            <Input placeholder="如：model:review" />
+                          </Form.Item>
+                        </>
+                      ) : (
+                        <>
+                          <Form.Item name="templateId" label="绑定模板" tooltip="官网导航：绑定后使用模板引擎渲染（结构化页面）">
+                            <Select allowClear placeholder="留空 = 使用遗留页面组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
+                          </Form.Item>
+                          <Form.Item name="pageComponent" label="遗留页面组件" tooltip="官网导航：未绑定模板时生效（Gallery/Showcase/SOG 等）">
+                            <Select allowClear placeholder="选择已有页面组件" options={PAGE_COMPONENT_OPTIONS} showSearch />
+                          </Form.Item>
+                        </>
+                      )}
 
                       <Form.Item name="sortOrder" label="排序">
                         <InputNumber min={0} style={{ width: '100%' }} />
@@ -838,17 +841,23 @@ const AdminMenuManagement: React.FC = () => {
                           <Select allowClear placeholder="留空 = 跟随全局 stable 策略"
                             onChange={(v?: string) => { setEngineKey(v || ''); form.setFieldsValue({ engineVersion: undefined }); }}
                             options={Array.from(new Set(engines.map((e) => e.engineKey))).map((k) => {
-                              const first = engines.find((e) => e.engineKey === k);
+                              // ★ 修复：判断「该引擎 key 是否可绑定」要看它是否存在任意 stable 版本，
+                              //   而非只看第一行记录（第一行可能是 beta/disabled，会误把有 stable 的引擎标为不可选）
+                              const byKey = engines.filter((e) => e.engineKey === k);
+                              const first = byKey[0];
                               const disp = first?.displayName || k;
-                              const status = first?.status || 'unknown';
-                              const isBindable = status === 'stable';
+                              // 存在至少一个 stable 版本 → 可绑定；并优先取 stable 版本来展示状态
+                              const stableOne = byKey.find((e) => e.status === 'stable');
+                              const isBindable = !!stableOne;
+                              const statusForTag = stableOne ? 'stable' : (first?.status || 'unknown');
                               return {
                                 value: k,
                                 disabled: !isBindable,
                                 label: (
                                   <span>
                                     {disp === k ? k : `${disp}（${k}）`}
-                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{status}</Tag>}
+                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{statusForTag}</Tag>}
+                                    {isBindable && <Tag color="green" style={{ marginLeft: 6, fontSize: 11 }}>stable</Tag>}
                                   </span>
                                 ),
                               };
@@ -874,15 +883,21 @@ const AdminMenuManagement: React.FC = () => {
                       </Col>
                     </Row>
 
-                    <Form.Item name="engineViewerPath" label="自定义 Viewer 路径"
-                      tooltip="高级选项。填写后将绕过版本表直接使用该路径。必须以 / 开头或为完整 http(s) 地址。"
+                    <Form.Item name="engineViewerPath" label="自定义 Viewer 路径（高级兜底）"
+                      tooltip={
+                        <span>
+                          <strong>仅当版本表中没有「渲染引擎」所选 engine_key 时</strong>才会采用此路径。
+                          通常留空即可，让后台按 engine_key + version 自动从版本表解析。
+                          必须以 / 开头或为完整 http(s) 地址。
+                        </span>
+                      }
                       rules={[{ validator: (_: any, v?: string) => {
                         if (!v || !v.trim()) return Promise.resolve();
                         const s = v.trim();
                         if (s.startsWith('/') || /^https?:\/\//i.test(s)) return Promise.resolve();
                         return Promise.reject(new Error('必须以 / 开头，或为完整 http(s):// 地址'));
                       } }]}>
-                      <Input placeholder="如 /app/supersplat-viewer27/index.html（留空 = 由版本表解析）" />
+                      <Input placeholder="通常留空，由版本表自动解析（兜底场景：自定义外部引擎）" />
                     </Form.Item>
 
                     {engines.length === 0 && (
@@ -937,6 +952,21 @@ const AdminMenuManagement: React.FC = () => {
                             <Radio value={false}>否</Radio>
                             <Radio value={true}>是</Radio>
                           </Radio.Group>
+                        </Form.Item>
+                      </Col>
+                    </Row>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>终端 / 重定向</Divider>
+
+                    <Row gutter={16}>
+                      <Col span={12}>
+                        <Form.Item name="terminal" label="终端" tooltip="数据库字段 terminal：web=PC 端，app=移动端。但前端目前未按 terminal 区分渲染目标，存值仅为后续扩展">
+                          <Select options={[{ label: 'Web (PC)', value: 'web' }, { label: 'App (移动)', value: 'app' }]} />
+                        </Form.Item>
+                      </Col>
+                      <Col span={12}>
+                        <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址，仅后台菜单目录类型可用，官网导航留空">
+                          <Input placeholder="如 /admin/models（目录类型常用）" />
                         </Form.Item>
                       </Col>
                     </Row>

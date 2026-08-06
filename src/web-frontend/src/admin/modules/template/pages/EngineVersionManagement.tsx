@@ -190,13 +190,19 @@ export default function EngineVersionManagement() {
     }
   };
 
-  // 一键设稳定版：同类 kind 中置为 stable 且 priority 取最小（最高优先）
+  // 一键设稳定版：同类 kind 中置为 stable 且 priority 取「当前最高 + 1」（priority 越大越优先）
+  // ★ 修复：此前误设 priority=0（最低优先级），导致「全局稳定版」反而成为同类中优先级最低，
+  //   resolveViewer 的 pickStable/pickGlobalStable 按 priority 降序取最高，晋升后可能仍选中旧版本。
   const promoteStable = async (row: RenderEngineRecord) => {
     try {
+      // 同类 kind 中最高 priority + 1，确保晋升后成为最高优先（但留 1 个增量，避免覆盖为 0）
+      const sameKind = data.filter((e) => e.engine_kind === row.engine_kind);
+      const maxPri = sameKind.reduce((m, e) => Math.max(m, e.priority ?? 0), 0);
+      const newPri = Math.max(maxPri + 1, 1);
       await apiFetch(`/render-engines/${row.id}`, {
-        method: 'PUT', body: JSON.stringify({ status: 'stable', priority: 0 }),
+        method: 'PUT', body: JSON.stringify({ status: 'stable', priority: newPri }),
       });
-      await afterWrite(`「${row.engine_key}@${row.version}」已设为全局稳定版`);
+      await afterWrite(`「${row.engine_key}@${row.version}」已设为全局稳定版（priority ${newPri}）`);
     } catch (e: any) {
       message.error(`晋升失败：${e.message}`);
     }
@@ -206,7 +212,7 @@ export default function EngineVersionManagement() {
   const rollback = async (row: RenderEngineRecord) => {
     try {
       await apiFetch(`/render-engines/${row.id}`, {
-        method: 'PUT', body: JSON.stringify({ status: 'beta', priority: 100 }),
+        method: 'PUT', body: JSON.stringify({ status: 'beta' }),
       });
       await afterWrite(`「${row.engine_key}@${row.version}」已回滚至 beta`);
     } catch (e: any) {
@@ -492,7 +498,8 @@ export default function EngineVersionManagement() {
             <Input value={cloneForm.version} onChange={(e) => setCloneForm({ ...cloneForm, version: e.target.value })} placeholder="如 1.0.0" />
           </div>
           <div style={{ fontSize: 12, color: '#888' }}>
-            复制后的引擎默认 status=stable、priority 自动 +1，可直接被菜单绑定。
+            复制后的引擎默认 status=stable、priority 设为最低（1），<strong>不抢占全局 stable 策略</strong>，
+            需在「菜单 → 渲染引擎」中显式绑定到具体菜单才会被该菜单使用。
           </div>
         </Space>
       </Modal>

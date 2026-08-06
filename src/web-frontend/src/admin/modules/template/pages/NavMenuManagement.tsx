@@ -950,8 +950,14 @@ export const NavMenuManagement: React.FC = () => {
 
                     <Form.Item
                       name="engine_viewer_path"
-                      label="自定义 Viewer 路径"
-                      tooltip="高级选项。填写后将绕过版本表直接使用该路径，适合灰度验证未入库的新版本。必须以 / 开头（相对路径）或为完整 http(s) 地址。"
+                      label="自定义 Viewer 路径（高级兜底）"
+                      tooltip={
+                        <span>
+                          <strong>仅当版本表中没有「渲染引擎」所选 engine_key 时</strong>才会采用此路径。
+                          通常留空即可，让后台按 engine_key + version 自动从版本表解析。
+                          必须以 / 开头（相对路径）或为完整 http(s) 地址。
+                        </span>
+                      }
                       rules={[
                         {
                           validator: (_, v?: string) => {
@@ -963,7 +969,7 @@ export const NavMenuManagement: React.FC = () => {
                         },
                       ]}
                     >
-                      <Input placeholder="如 /app/supersplat-viewer27/index.html（留空 = 由版本表解析）" />
+                      <Input placeholder="通常留空，由版本表自动解析（兜底场景：自定义外部引擎）" />
                     </Form.Item>
 
                     {engines.length === 0 && (

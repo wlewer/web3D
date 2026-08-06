@@ -383,6 +383,22 @@
   border-color: rgba(96,165,250,0.2);
 }
 
+/* ─── 「全部加载」按钮（懒加载控制条内） ─── */
+.sog-loadall-btn {
+  padding: 3px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(96,165,250,0.45);
+  background: rgba(59,130,246,0.25);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.sog-loadall-btn:hover {
+  background: rgba(59,130,246,0.45);
+  border-color: rgba(96,165,250,0.7);
+}
+
 /* ─── 引擎选择器 ─── */
 .showcase-engine-selector {
   display: flex;

@@ -302,7 +302,8 @@ function AppContent() {
       const sogConfig = (currentNavMenuItem?.config as Record<string, any>) || {};
       return (
         <Suspense fallback={<div className="showcase-loading">Loading 3D-SOG Lab...</div>}>
-          <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} />
+          {/* ★ 修复：透传菜单绑定引擎（readMenuEngine），否则后台在「3D-SOG 实验室」菜单绑定引擎版本不生效 */}
+          <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} menuEngine={readMenuEngine(sogConfig)} />
         </Suspense>
       );
     }
@@ -348,7 +349,8 @@ function AppContent() {
       {currentPage === 'home' && <HomePage onNavigate={handlePageChange} />}
       {currentPage === 'showcase' && (
         <Suspense fallback={<div className="showcase-loading">Loading Showcase...</div>}>
-          <LazyShowcasePage />
+          {/* ★ 透传菜单绑定引擎（readMenuEngine），使 3D 展厅也能被后台引擎绑定控制 */}
+          <LazyShowcasePage menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})} />
         </Suspense>
       )}
       {currentPage === 'spark-editor' && <SparkEditor />}

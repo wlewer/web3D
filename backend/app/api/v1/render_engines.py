@@ -526,7 +526,10 @@ async def clone_render_engine(
         max_file_size=src.max_file_size,
         is_active=True,
         status="stable",
-        priority=max(src.priority + 1, 1),
+        # ★ 修复：副本 priority 设为极低（1），避免抢占「全局 stable」策略（pickGlobalStable 取全局 priority 最高）。
+        #   副本仅供「菜单显式绑定」（按 engine_key 精确匹配，不参与全局 priority 竞争）时使用；
+        #   若 priority 继承 src+1（更高），会让所有未绑定引擎的官网页面静默改用副本，违背"某菜单专用"语义。
+        priority=1,
         checksum=src.checksum,
     )
     db.add(row)

@@ -195,16 +195,14 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
   // 按一条引擎提示（菜单 / 模板）解析，命中返回 ViewerResolution，否则返回 null（交下级）
   const resolveByHint = async (hint: NavEngineConfig | null): Promise<ViewerResolution | null> => {
     if (!hint?.engine_key) return null;
-    // 显式 viewer_path 直接采用（后台可绕过版本表指定任意路径）
-    if (hint.viewer_path) {
-      return {
-        engineType: hint.engine_key,
-        viewerPath: useRel ? hint.viewer_path : toAbsoluteViewerPath(hint.viewer_path),
-        version: hint.version || 'explicit',
-        fromBackend: false,
-      };
-    }
     const engines = await loadEngines();
+    // ★ 修复（2026-08-06）：版本表解析优先，hint.viewer_path 仅作最后兜底
+    //   此前 viewer_path 优先导致「后台选了 engine_key + version，误填了 viewer_path」时实际加载 viewer_path
+    //   指向的路径而非选中的版本，违背「按版本绑定」语义。现在：
+    //   1) 先按 version + engine_key 查版本表（指定版本优先）
+    //   2) 回退到 engine_key 的 stable 最高 priority
+    //   3) 仅当版本表里完全没有这个 engine_key 时，才采用 hint.viewer_path（兜底）
+
     // 指定了具体 version：命中且 stable 才用，否则回退该 engine_key 的 stable（§3.12.6 绑已删版本自动回退）
     if (hint.version) {
       const exact = engines.find(
@@ -220,7 +218,18 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
     // 仅指定 engine_key（或上一步回退）→ 用该 engine_key 的 stable 最高 priority
     const stable = pickStable(engines, hint.engine_key);
     if (stable) return hit(stable, hint.engine_key);
-    // engine_key 非法/无 stable → 忽略该层，交下级
+    // ★ 兜底：版本表里完全没有这个 engine_key → 才采用 hint.viewer_path（兼容自定义引擎场景）
+    if (hint.viewer_path) {
+      console.warn(
+        `[resolveViewer] 绑定引擎未在版本表中: ${hint.engine_key}，采用 hint.viewer_path`
+      );
+      return {
+        engineType: hint.engine_key,
+        viewerPath: useRel ? hint.viewer_path : toAbsoluteViewerPath(hint.viewer_path),
+        version: hint.version || 'explicit',
+        fromBackend: true,
+      };
+    }
     console.warn(`[resolveViewer] 绑定引擎无可用 stable: ${hint.engine_key}，回退更低优先级`);
     return null;
   };

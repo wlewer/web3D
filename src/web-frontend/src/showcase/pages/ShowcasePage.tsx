@@ -1783,6 +1783,9 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
   // ★ 模型切换面板配置（后台控制）
   const switcherSide = (cfg.model_switcher_side === 'left' ? 'left' : 'right') as 'left' | 'right';
   const showSwitcher = cfg.show_model_switcher !== false;  // 默认显示
+  // ★ 模型切换面板 X/Y 偏移（后台 config.model_switcher_x/y）：与 GalleryPage 保持一致语义
+  const switcherOffsetX = typeof cfg.model_switcher_x === 'number' ? cfg.model_switcher_x : 0;
+  const switcherOffsetY = typeof cfg.model_switcher_y === 'number' ? cfg.model_switcher_y : 0;
 
   return (
     // ★ 不要在此处 overflowY:auto + height calc：父级 .app-main 已经有 overflow:auto（App.css:47），
@@ -1801,9 +1804,8 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
           color: '#cbd5e1', fontSize: 12,
         }}>
           <span style={{ opacity: 0.85 }}>当前已激活 {lruActiveIdsRef.current.length} / {sogModels.length}（滚动自动加载）</span>
-          <Button
-            size="small"
-            type="primary"
+          <button
+            className="sog-loadall-btn"
             onClick={() => {
               setForceAll(true);
               // 立即激活所有卡片
@@ -1811,7 +1813,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
             }}
           >
             全部加载
-          </Button>
+          </button>
         </div>
       )}
       {lazyLoadEnabled && forceAll && (
@@ -1886,12 +1888,15 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
       {/* ── 全屏预览 UI 覆盖层（仅按钮/ModelRail 用 Portal 到 body，iframe 留在原 DOM 不移动）── */}
       {expandedModel && createPortal(
         <>
-          {/* ★ 复用 Gallery 的 ModelRail：右侧/左侧模型切换面板 */}
+          {/* ★ 复用 Gallery 的 ModelRail：右侧/左侧模型切换面板
+                X/Y 偏移（model_switcher_x/y）应用到外层 div，与 GalleryPage 的 ModelSwitcherSidebar 语义一致 */}
           {showSwitcher && (
             <div style={{
               position: 'fixed',
               top: 60, bottom: 16,
-              [switcherSide]: 14, width: 148, zIndex: 10005,
+              [switcherSide]: `calc(14px + ${switcherOffsetX}px)`,
+              marginTop: switcherOffsetY,
+              width: 148, zIndex: 10005,
             }}>
               <ModelRail
                 models={sogModels.map(m => ({
