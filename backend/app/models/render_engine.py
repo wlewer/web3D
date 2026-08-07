@@ -50,11 +50,20 @@ class RenderEngine(Base):
     )
 
     def to_dict(self) -> dict:
+        # ★ 2026-08-06 自动 fallback：若数据库 display_name 为空（如 seed 时未填），
+        #   从 INITIAL_OFFICIAL_REPOS 找同名 repo_key 的 display_name 兜底，
+        #   让前端下拉和列表都能展示可读名称，不必用户手动一个个填。
+        display_name = self.display_name
+        if not display_name:
+            for repo in INITIAL_OFFICIAL_REPOS:
+                if repo.get("repo_key") == self.engine_key:
+                    display_name = repo.get("display_name")
+                    break
         return {
             "id": self.id,
             "engine_key": self.engine_key,
             "version": self.version,
-            "display_name": self.display_name,
+            "display_name": display_name,
             "engine_kind": self.engine_kind,
             "viewer_path": self.viewer_path,
             "entry_params": self.entry_params or {},
@@ -117,9 +126,9 @@ class RenderConfigSnapshot(Base):
 # ★ 2026-08-05：已移除 playcanvas/cesium/osm 死链（viewer 目录不存在 / 前端无对应引擎）。
 #   避免表清空后 ensure_seed_engines 把已清理的死链重新 seed 复活。
 INITIAL_ENGINES = [
-    {"engine_key": "iframe",     "version": "v1.0.0", "engine_kind": "iframe",    "viewer_path": "/app/supersplat-viewer26/index.html"},
-    {"engine_key": "spark",      "version": "v1.0.0", "engine_kind": "spark",     "viewer_path": None},
-    {"engine_key": "threepipe",  "version": "v1.0.0", "engine_kind": "threepipe", "viewer_path": None},
+    {"engine_key": "iframe",     "version": "v1.0.0", "engine_kind": "iframe",    "display_name": "Viewer26 默认 iframe 渲染器", "viewer_path": "/app/supersplat-viewer26/index.html"},
+    {"engine_key": "spark",      "version": "v1.0.0", "engine_kind": "spark",     "display_name": "Spark 3D 编辑器（本地 Three.js）", "viewer_path": None},
+    {"engine_key": "threepipe",  "version": "v1.0.0", "engine_kind": "threepipe", "display_name": "Threepipe 引擎（高级配置）",        "viewer_path": None},
 ]
 
 

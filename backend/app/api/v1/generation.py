@@ -2,7 +2,7 @@
 3D 生成 API 路由
 3D Generation API endpoints
 """
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.responses import FileResponse
 from typing import Optional, List
 import uuid
@@ -32,6 +32,32 @@ router = APIRouter(prefix="/generation", tags=["generation"])
 # 临时存储目录
 UPLOAD_DIR = Path("uploads/generation")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+# 示例图片目录（项目根 example_images/，经 /app 静态挂载对外暴露）
+EXAMPLE_IMAGES_DIR = Path(__file__).resolve().parents[3] / "example_images"
+# 允许作为示例图的扩展名（集中管理，避免后续新增格式需改多处）
+_EXAMPLE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+@router.get("/examples")
+async def list_example_images():
+    """
+    动态列出可生成的示例图片。
+
+    设计要点：
+    - 后端读真实目录，前端不再硬编码图片名列表（避免换图/删图后 UI 展示坏图）
+    - 目录不存在 / 为空 → 返回空列表，前端用兜底占位，不报错
+    - 返回的 url 为相对路径 /app/example_images/xxx，前端经 getEngineBase() 动态拼前缀
+    """
+    images: List[dict] = []
+    if EXAMPLE_IMAGES_DIR.exists():
+        for f in sorted(EXAMPLE_IMAGES_DIR.iterdir()):
+            if f.is_file() and f.suffix.lower() in _EXAMPLE_EXTS:
+                images.append({
+                    "name": f.stem,
+                    "url": f"/app/example_images/{f.name}",
+                })
+    return {"images": images, "base": "/app/example_images", "count": len(images)}
 
 
 @router.post("/upload")
@@ -554,11 +580,17 @@ async def opensplat_generate(
         # 传入 _env 注入 LLM 配置供参数顾问使用
         proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
                          encoding='utf-8', errors='replace', env=_env)
+        import re as _re
+        _TS_RE = _re.compile(r'^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]')
         try:
             assert proc.stdout is not None
             with open(log_file, 'w', encoding='utf-8') as lf:
                 for line in proc.stdout:
                     line = line.rstrip('\n')
+                    # 统一加时间戳：若本行未带 [YYYY-MM-DD HH:MM:SS] 则补当前时间
+                    # （COLMAP 等子进程原始输出不含时间戳，这里统一补齐便于排查）
+                    if line and not _TS_RE.match(line):
+                        line = f"[{_time.strftime('%Y-%m-%d %H:%M:%S')}] {line}"
                     stdout_buf.append(line)
                     lf.write(line + '\n')
                     lf.flush()
@@ -637,7 +669,7 @@ async def opensplat_generate(
                 if pct != last:
                     await store.update_task(uid, {'progress': pct})
                     last = pct
-                await asyncio.sleep(3)
+                await asyncio.sleep(1)  # 1秒回写一次，加快前端进度更新
 
         pump = asyncio.create_task(_pump())
         try:
@@ -665,6 +697,16 @@ async def opensplat_generate(
                 'started_at': progress_holder.get('started_at'),
                 'finished_at': progress_holder.get('finished_at'),
             })
+            # 失败也持久化（保证日志列表能查到失败任务，便于排查）
+            try:
+                from app.core.task_store import save_history_task
+                full = dict(await store.get_task(uid) or {})
+                full['task_id'] = uid
+                full['uid'] = uid
+                full['engine'] = 'opensplat'
+                save_history_task(full)
+            except Exception as _e:
+                logger.warning(f"[OpenSplat] 持久化失败任务失败: {_e}")
             return
         progress_holder['done'] = True
         await pump
@@ -679,6 +721,16 @@ async def opensplat_generate(
             'started_at': progress_holder.get('started_at'),
             'finished_at': progress_holder.get('finished_at'),
         })
+        # 持久化到历史（tasks_meta.json），重启后日志/列表不再丢失
+        try:
+            from app.core.task_store import save_history_task
+            full = dict(await store.get_task(uid) or {})
+            full['task_id'] = uid
+            full['uid'] = uid
+            full['engine'] = 'opensplat'
+            save_history_task(full)
+        except Exception as _e:
+            logger.warning(f"[OpenSplat] 持久化历史任务失败: {_e}")
 
     # 用 BackgroundTasks 保证请求返回后后台任务仍会执行
     if background_tasks is not None:
@@ -697,6 +749,219 @@ async def opensplat_generate(
         'num_threads': num_threads,
         'max_image_size': max_image_size,
     }
+
+
+# ==================== OpenSplat 迭代精修（--resume 续训）====================
+
+@router.post("/opensplat/refine")
+async def opensplat_refine(
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+):
+    """
+    OpenSplat 迭代精修：基于已有 PLY 模型续训练（--resume）。
+
+    - 接收 ply_path（相对路径）、iters、ssim_weight、split_freq、device、num_threads
+    - 调用 train_pipeline.py --resume <ply> 进行续训
+    - 返回新任务 uid 供前端轮询
+    - 失败时返回明确错误（不静默回退占位）
+    """
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"请求体必须是 JSON: {e}")
+
+    ply_path = (body.get('ply_path') or '').strip()
+    if not ply_path:
+        raise HTTPException(status_code=400, detail="缺少 ply_path 参数")
+    iters = max(100, min(50000, int(body.get('iters', 3000))))
+    ssim_weight = float(body.get('ssim_weight', 0.3))
+    # split_freq 必须是整数（openSplat --refine-every 参数要求 int）
+    _raw_split = body.get('split_freq', 100)
+    try:
+        split_freq = int(round(float(_raw_split)))  # 兼容前端误传浮点值（'100.0'），强制转 int
+    except (TypeError, ValueError):
+        split_freq = 100  # 兜底默认值
+    device = str(body.get('device') or 'cpu').lower()
+    num_threads = max(1, min(16, int(body.get('num_threads', 4))))
+
+    # GPU 检测与降级
+    gpu = _detect_gpu()
+    if device == 'gpu' and not gpu['available']:
+        logger.warning(f"[OpenSplat/Refine] 请求 GPU 但未检测到 CUDA，自动降级 CPU: {gpu['info']}")
+        device = 'cpu'
+
+    # 解析 PLY 绝对路径
+    project_root = Path(__file__).resolve().parents[4]
+    # ply_path 可能是 /static-models/opensplat/xxx.ply 或 static-models/opensplat/xxx.ply
+    clean_ply = ply_path.lstrip('/')
+    abs_ply = project_root / clean_ply
+    if not abs_ply.exists():
+        # 尝试 models/opensplat/ 目录
+        alt_ply = project_root / 'models' / 'opensplat' / Path(clean_ply).name
+        if alt_ply.exists():
+            abs_ply = alt_ply
+        else:
+            raise HTTPException(status_code=404, detail=f"PLY 文件不存在: {clean_ply}")
+
+    uid = f"refine_{uuid.uuid4().hex[:8]}"
+    store = get_task_store()
+    import time as _t
+    await store.set_task(uid, {
+        'status': 'processing',
+        'progress': 0,
+        'message': f'[OpenSplat/Refine] 迭代精修中（{device.upper()}，{iters} 步）…',
+        'engine': 'opensplat',
+        'device': device,
+        'gpu_info': gpu['info'],
+        'created_at': _t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime()),
+        'refine': True,
+        'source_ply': clean_ply,
+        'refine_iters': iters,
+    })
+
+    async def refine_task():
+        """后台执行精修训练"""
+        progress_holder = {'pct': 0, 'done': False, 'ai': {}}
+        result_url = ''
+
+        async def _pump():
+            last = -1
+            while not progress_holder['done']:
+                pct = progress_holder['pct']
+                if pct != last:
+                    updates = {'progress': pct}
+                    if 'step_info' in progress_holder:
+                        updates['step_info'] = progress_holder['step_info']
+                    await store.update_task(uid, updates)
+                    last = pct
+                await asyncio.sleep(1)  # 1秒回写一次，加快前端进度更新
+
+        pump = asyncio.create_task(_pump())
+        try:
+            result_url = await asyncio.to_thread(
+                _refine_train_blocking, uid, str(abs_ply), iters,
+                ssim_weight, split_freq, device, num_threads, progress_holder
+            )
+            msg = f'[OpenSplat/Refine] 精修完成（{iters} 步，结果已落盘）'
+        except Exception as e:
+            logger.error(f"[OpenSplat/Refine] 精修失败: {e}")
+            progress_holder['done'] = True
+            await pump
+            await store.update_task(uid, {
+                'status': 'failed',
+                'progress': 0,
+                'result_url': '',
+                'message': f'[OpenSplat/Refine] 精修失败: {e}',
+            })
+            return
+
+        progress_holder['done'] = True
+        await pump
+        await store.update_task(uid, {
+            'status': 'completed',
+            'progress': 100,
+            'result_url': result_url,
+            'message': msg,
+        })
+
+    if background_tasks is not None:
+        background_tasks.add_task(refine_task)
+    else:
+        asyncio.create_task(refine_task)
+
+    return {
+        'uid': uid,
+        'status': 'processing',
+        'message': f'OpenSplat 精修任务已提交（{iters} 步，{device.upper()}）',
+        'device': device,
+        'source_ply': clean_ply,
+    }
+
+
+def _refine_train_blocking(
+    uid: str, ply_path: str, iters: int,
+    ssim_weight: float, split_freq: int,
+    device: str, num_threads: int,
+    progress_holder: dict,
+) -> str:
+    """阻塞式精修训练：调用 train_pipeline.py --resume <ply>"""
+    import subprocess as _sp
+    project_root = Path(__file__).resolve().parents[4]
+    opensplat_dir = project_root / 'models' / 'opensplat'
+    opensplat_dir.mkdir(parents=True, exist_ok=True)
+    script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
+
+    cmd = [
+        sys.executable, str(script),
+        '--resume', ply_path,
+        '--uid', uid,
+        '--output_dir', str(opensplat_dir),
+        '--iters', str(iters),
+        '--device', device,
+        '--num_threads', str(num_threads),
+        '--ssim_weight', str(ssim_weight),
+        '--split_freq', str(split_freq),
+    ]
+    logger.info(f"[OpenSplat/Refine] 调用精修训练: {' '.join(cmd)}")
+
+    _env = dict(os.environ)
+    _env['PYTHONIOENCODING'] = 'utf-8'
+    _env['PYTHONUTF8'] = '1'
+
+    log_dir = opensplat_dir / '_logs'
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"{uid}.log"
+
+    proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
+                     encoding='utf-8', errors='replace', env=_env)
+
+    stdout_buf = []
+    import re as _re
+    _TS_RE = _re.compile(r'^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]')
+    import time as _time
+    progress_holder['started_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
+
+    try:
+        assert proc.stdout is not None
+        with open(log_file, 'w', encoding='utf-8') as lf:
+            for line in proc.stdout:
+                line = line.rstrip('\n')
+                if line and not _TS_RE.match(line):
+                    line = f"[{_time.strftime('%Y-%m-%d %H:%M:%S')}] {line}"
+                stdout_buf.append(line)
+                lf.write(line + '\n')
+                lf.flush()
+                if line.startswith('PROGRESS='):
+                    try:
+                        pct = int(line.split('=', 1)[1].split()[0])
+                        progress_holder['pct'] = pct
+                        # 同时解析 step 信息（格式: PROGRESS=59 step=1776/3000）
+                        if 'step=' in line:
+                            step_part = line.split('step=', 1)[1].strip()
+                            progress_holder['step_info'] = step_part
+                    except Exception:
+                        pass
+        rc = proc.wait(timeout=60 * 60 * 12)
+    except _sp.TimeoutExpired:
+        proc.kill()
+        raise RuntimeError(f"openSplat 精修超时（>{60*60*12}s）")
+
+    progress_holder['finished_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
+    if rc != 0:
+        err_text = '\n'.join(stdout_buf[-5:]) if stdout_buf else ''
+        raise RuntimeError(f"openSplat 精修失败 (exit={rc}): {err_text[-800:]}")
+
+    result_url = None
+    for line in stdout_buf:
+        if line.startswith('RESULT_URL='):
+            result_url = line.split('=', 1)[1].strip()
+            break
+    if not result_url:
+        result_url = f'/static-models/opensplat/{uid}.ply'
+    return result_url
 
 
 # ==================== SF3D Generation ====================

@@ -274,14 +274,23 @@ export function readMenuEngine(
   if (!config || typeof config !== 'object') return null;
   if (menuEngineCache.has(config)) return menuEngineCache.get(config) ?? null;
 
-  const re = (config as Record<string, any>).render_engine;
+  // ★ 2026-08-06 兼容：调用方来源不同，config key 风格不同：
+  //   - App.tsx 的 currentNavMenuItem.config 来自 templateService.fetchNavMenus (用 fetch，不走 axios)，保持 snake_case
+  //   - admin 走 axiosInstance (admin 自己的 axios)，会被 transformKeys 递归转 camelCase
+  //   为兼容两种来源，优先读 snake_case，fallback 到 camelCase
+  const re = (config as Record<string, any>).render_engine ?? (config as Record<string, any>).renderEngine;
   let result: NavEngineConfig | null = null;
-  if (re && typeof re === 'object' && typeof re.engine_key === 'string' && re.engine_key.trim()) {
-    result = {
-      engine_key: re.engine_key.trim(),
-      version: typeof re.version === 'string' && re.version ? re.version : undefined,
-      viewer_path: typeof re.viewer_path === 'string' && re.viewer_path ? re.viewer_path : undefined,
-    };
+  if (re && typeof re === 'object') {
+    const engineKey = re.engine_key ?? re.engineKey;
+    if (typeof engineKey === 'string' && engineKey.trim()) {
+      const version = re.version;
+      const viewerPath = re.viewer_path ?? re.viewerPath;
+      result = {
+        engine_key: engineKey.trim(),
+        version: typeof version === 'string' && version ? version : undefined,
+        viewer_path: typeof viewerPath === 'string' && viewerPath ? viewerPath : undefined,
+      };
+    }
   }
   menuEngineCache.set(config, result);
   return result;

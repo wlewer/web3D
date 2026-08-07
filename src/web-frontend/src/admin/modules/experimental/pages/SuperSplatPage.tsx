@@ -46,7 +46,7 @@ export const SuperSplatPage: React.FC = () => {
   };
 
   return (
-    <div style={{ height: 'calc(100vh - 120px)', position: 'relative' }}>
+    <div style={{ height: '100%', width: '100%', position: 'relative' }}>
       {loading && (
         <div
           style={{

@@ -74,6 +74,17 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   };
   const selectedKey = computeSelectedKey(location.pathname);
 
+  // ★ 2026-08-06 修复：iframe 嵌入的编辑器页面（supersplat / threepipe-editor 等）需要全屏布局
+  //   此前 Content 有 margin:24 / padding:24 / borderRadius，导致编辑器被白色卡片框遮住
+  //   （顶部黑条 + 左右两侧黑边 = iframe 区域被压缩，超出可视区显示为黑色背景）
+  const FULLSCREEN_IFRAME_ROUTES = [
+    '/admin/experimental/supersplat',
+    '/admin/experimental/threepipe-editor',
+  ];
+  const isFullscreenIframe = FULLSCREEN_IFRAME_ROUTES.some(
+    (r) => location.pathname === r || location.pathname.startsWith(r + '/')
+  );
+
   // 用户下拉菜单
   const userMenuItems = [
     {
@@ -170,7 +181,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         />
       </Sider>
 
-      <Layout>
+      <Layout style={{ height: '100%' }}>
         {/* 顶部导航 */}
         <Header
           style={{
@@ -232,12 +243,13 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         {/* 内容区域 */}
         <Content
           style={{
-            margin: 24,
-            padding: 24,
-            background: token.colorBgContainer,
-            borderRadius: token.borderRadiusLG,
-            minHeight: 280,
-            overflow: 'auto',
+            margin: isFullscreenIframe ? 0 : 24,
+            padding: isFullscreenIframe ? 0 : 24,
+            background: isFullscreenIframe ? 'transparent' : token.colorBgContainer,
+            borderRadius: isFullscreenIframe ? 0 : token.borderRadiusLG,
+            minHeight: isFullscreenIframe ? 0 : 280,
+            overflow: isFullscreenIframe ? 'hidden' : 'auto',
+            height: isFullscreenIframe ? '100%' : 'auto',
           }}
         >
           {children}

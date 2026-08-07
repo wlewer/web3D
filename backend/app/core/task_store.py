@@ -9,8 +9,78 @@ Task Store abstraction layer for 3D generation task state persistence
 from abc import ABC, abstractmethod
 import json
 import asyncio
-from typing import Optional, Dict, Any
+from pathlib import Path
+from typing import Optional, Dict, Any, List
 from loguru import logger
+
+
+# ============== 历史任务持久化（tasks_meta.json） ==============
+# 位置：<project_root>/models/opensplat/_logs/tasks_meta.json
+# 实时任务存在内存/Redis，重启即丢；历史持久化保证重启后日志/列表不丢失。
+_HISTORY_META_PATH = None
+
+
+def _resolve_history_meta_path() -> Path:
+    """解析 tasks_meta.json 路径（project_root/models/opensplat/_logs/tasks_meta.json）。"""
+    global _HISTORY_META_PATH
+    if _HISTORY_META_PATH is None:
+        root = Path(__file__).resolve().parents[3]  # backend/app/core -> backend/app -> backend -> project_root
+        _HISTORY_META_PATH = root / 'models' / 'opensplat' / '_logs' / 'tasks_meta.json'
+    return _HISTORY_META_PATH
+
+
+def load_history_tasks() -> List[dict]:
+    """从 tasks_meta.json 加载历史任务列表（持久化，重启不丢）。"""
+    meta_file = _resolve_history_meta_path()
+    if not meta_file.exists():
+        return []
+    try:
+        data = json.loads(meta_file.read_text(encoding='utf-8', errors='replace'))
+        if isinstance(data, dict):
+            return [v for v in data.values() if isinstance(v, dict)]
+        if isinstance(data, list):
+            return [v for v in data if isinstance(v, dict)]
+    except Exception as e:
+        logger.warning(f"[TaskStore] 读取历史任务元数据失败: {e}")
+    return []
+
+
+def save_history_task(task: dict) -> None:
+    """将单个任务持久化到 tasks_meta.json（按 task_id/uid 合并去重）。
+
+    用于 opensplat 任务在 完成/失败 时自动落盘，重启后日志列表与模型列表
+    仍可通过历史元数据查到任务（根因修复：原仅存内存/Redis，重启即丢）。
+    """
+    if not isinstance(task, dict):
+        return
+    tid = task.get('task_id') or task.get('uid')
+    if not tid:
+        return
+    meta_file = _resolve_history_meta_path()
+    try:
+        meta_file.parent.mkdir(parents=True, exist_ok=True)
+        data: Dict[str, dict] = {}
+        if meta_file.exists():
+            try:
+                raw = json.loads(meta_file.read_text(encoding='utf-8', errors='replace'))
+                if isinstance(raw, dict):
+                    data = raw
+            except Exception:
+                data = {}
+        # 合并：保留历史中本次未提供的字段（如日志文件名），仅覆盖新字段
+        existing = data.get(tid, {})
+        merged = dict(existing)
+        merged.update(task)
+        merged['task_id'] = tid
+        merged.setdefault('uid', tid)
+        data[tid] = merged
+        meta_file.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+        logger.info(f"[TaskStore] 历史任务已持久化: {tid} ({merged.get('status')})")
+    except Exception as e:
+        logger.warning(f"[TaskStore] 持久化历史任务失败 {tid}: {e}")
 
 
 # ============== 全局实例管理 ==============

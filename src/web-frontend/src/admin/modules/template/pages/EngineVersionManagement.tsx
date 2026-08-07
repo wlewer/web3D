@@ -142,17 +142,21 @@ export default function EngineVersionManagement() {
     setForm({
       engine_key: 'viewer26', engine_kind: 'iframe', version: '', viewer_path: '/viewers/viewer26/index.html',
       status: 'beta', priority: 100, gpu_tier: 'high', max_file_size: 157286400,
+      display_name: '',  // ★ 2026-08-06 修复：openCreate 之前遗漏 display_name，导致新建时无法填
     });
     setEditOpen(true);
   };
 
   const openEdit = (row: RenderEngineRecord) => {
     setEditing(row);
+    // ★ 2026-08-06 修正：EngineVersionManagement 用 apiFetch（原生 fetch）拉数据，**不走 axios 拦截器**，
+    //   所以 row 是后端原始 snake_case（不是 camelCase）。读 snake_case：
     setForm({
       engine_key: row.engine_key, version: row.version, engine_kind: row.engine_kind,
       viewer_path: row.viewer_path, status: row.status, priority: row.priority,
       gpu_tier: row.gpu_tier || 'high', max_file_size: row.max_file_size || 157286400,
-      display_name: row.display_name || '',
+      // ★ 2026-08-06 修复：apiFetch 用 fetch（不走 axios），所以 row.display_name 保持 snake_case
+      display_name: (row as any).display_name || '',
     });
     setEditOpen(true);
   };
@@ -267,7 +271,7 @@ export default function EngineVersionManagement() {
     // 默认新 key = 源引擎 key + -copy；若已有则后端自动去重
     setCloneForm({
       engine_key: `${row.engine_key}-copy`,
-      display_name: `${row.display_name || `${row.engine_key}@${row.version}`} 副本`,
+      display_name: `${(row as any).display_name || `${row.engine_key}@${row.version}`} 副本`,
       version: row.version,
     });
     setCloneOpen(true);
@@ -336,8 +340,11 @@ export default function EngineVersionManagement() {
           {data.map((row) => (
             <tr key={row.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
               <td style={td}>
-                <div style={{ fontWeight: 600 }}>{row.display_name || `${row.engine_key}@${row.version}`}</div>
-                <div style={{ fontSize: 11, color: '#999' }}>{row.display_name ? `${row.engine_key}@${row.version}` : ''}</div>
+                {/* ★ 2026-08-06：可读名称（display_name）单独显示，不再混 engine_key@version（避免与第二列重复） */}
+                <div style={{ fontWeight: 600 }}>{(row as any).display_name || row.engine_key}</div>
+                {!((row as any).display_name) && (
+                  <div style={{ fontSize: 11, color: '#999' }}>未设置可读名称</div>
+                )}
               </td>
               <td style={td}>{row.engine_key}</td>
               <td style={td}>{row.version}</td>

@@ -34,7 +34,7 @@ export interface ModelSwitcherProps {
   visible?: boolean;
   /** 后台配置的模型 ID 列表（可选，缺省使用全部公开模型） */
   modelIds?: string[];
-  /** 面板宽度，默认 220px */
+  /** 面板宽度，默认 220px。collpased=true 时自动忽略 */
   width?: number;
   /** 面板位置：'right'(右侧默认) | 'left'(左侧)。后台 config.model_switcher_side 控制 */
   side?: 'left' | 'right';
@@ -42,6 +42,13 @@ export interface ModelSwitcherProps {
   offsetX?: number;
   /** 面板 Y 坐标偏移 (px)，后台 config.model_switcher_y 控制。正数向下，负数向上 */
   offsetY?: number;
+  // ★ 2026-08-06 扩展：宽高 + 折叠态
+  /** 面板高度（px），>0 时生效。0 或 undefined = 自适应（占满父容器高度） */
+  height?: number;
+  /** 默认折叠状态。true = 默认收起只显示一条触发条；点击展开 */
+  defaultCollapsed?: boolean;
+  /** 自动 hover 展开（空闲 1.5s 后自动折叠回去）。defaultCollapsed=true 时生效 */
+  autoCollapseOnIdle?: boolean;
 }
 
 // ==================== 组件实现 ====================
@@ -56,11 +63,26 @@ export function ModelSwitcherSidebar({
   side = 'right',
   offsetX = 0,
   offsetY = 0,
+  height = 0,
+  defaultCollapsed = false,
+  autoCollapseOnIdle = false,
 }: ModelSwitcherProps) {
   const { t, language } = useTranslation();
   const isZh = language === 'zh-CN';
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
+  // ★ 2026-08-06 折叠状态：用户点击或自动 idle 触发
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [hover, setHover] = useState(false);
+
+  // ★ 自动 idle 折叠：用户停止交互 1.5s 后自动收起（hover 时暂不折叠）
+  useEffect(() => {
+    if (!autoCollapseOnIdle || !collapsed) return;
+    const timer = setTimeout(() => {
+      if (!hover) setCollapsed(true);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [autoCollapseOnIdle, collapsed, hover]);
 
   // 加载模型列表
   useEffect(() => {
@@ -96,8 +118,55 @@ export function ModelSwitcherSidebar({
 
   if (!visible) return null;
 
+  // ★ 2026-08-06 折叠态：只显示一条触发条（三角形箭头 + 文字），点击展开
+  if (collapsed) {
+    const collapseWidth = 36;
+    return (
+      <div
+        onMouseEnter={() => { setHover(true); if (autoCollapseOnIdle) setCollapsed(false); }}
+        onMouseLeave={() => setHover(false)}
+        onClick={() => setCollapsed(false)}
+        title={t.annotationEditor.expandModelList ?? '展开模型列表'}
+        style={{
+          position: 'absolute',
+          top: 0,
+          ...(side === 'right' ? { right: `${-offsetX}px` } : { left: `${offsetX}px` }),
+          bottom: 0,
+          marginTop: offsetY,
+          width: collapseWidth,
+          zIndex: 800,
+          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+          background: hover ? 'rgba(8,14,26,0.98)' : 'rgba(8,14,26,0.85)',
+          backdropFilter: 'blur(12px)',
+          WebkitBackdropFilter: 'blur(12px)',
+          borderLeft: side === 'right' ? '1px solid rgba(120,160,255,0.18)' : undefined,
+          borderRight: side === 'left' ? '1px solid rgba(120,160,255,0.18)' : undefined,
+          boxShadow: side === 'right' ? '-4px 0 24px rgba(0,0,0,0.45)' : '4px 0 24px rgba(0,0,0,0.45)',
+          cursor: 'pointer',
+          transition: 'all 180ms ease',
+          gap: 12,
+        }}>
+        <style>{`
+          @keyframes collapseArrowRight { 0%,100%{transform:translateX(0)} 50%{transform:translateX(-3px)} }
+          @keyframes collapseArrowLeft  { 0%,100%{transform:translateX(0)} 50%{transform:translateX(3px)} }
+        `}</style>
+        <div style={{
+          writingMode: 'vertical-rl', textOrientation: 'mixed',
+          fontSize: 12, color: '#9fb2d6', letterSpacing: 1.5, userSelect: 'none',
+        }}>{t.annotationEditor.modelList ?? '模型列表'}</div>
+        <div style={{
+          fontSize: 18, color: '#9fb2d6', lineHeight: 1,
+          animation: side === 'right' ? 'collapseArrowRight 1.5s ease-in-out infinite' : 'collapseArrowLeft 1.5s ease-in-out infinite',
+        }}>{side === 'right' ? '◀' : '▶'}</div>
+      </div>
+    );
+  }
+
   return (
-    <div style={{
+    <div
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
       position: 'absolute',
       top: 0,
       // ★ X 偏移：right 面板用 `right: -${offsetX}px`（正数 = 面板向右移），left 面板用 `left: ${offsetX}px`
@@ -109,6 +178,8 @@ export function ModelSwitcherSidebar({
       // Y 偏移：top 起点 + offsetY（正数向下）
       marginTop: offsetY,
       width,
+      // ★ 高度：height > 0 时固定（垂直不占满），否则 top:0 + bottom:0 撑满父容器
+      height: height > 0 ? height : undefined,
       zIndex: 800,
       display: 'flex',
       flexDirection: 'column',
@@ -132,12 +203,29 @@ export function ModelSwitcherSidebar({
         }
       `}</style>
 
-      {/* ── 顶部：关闭按钮 ── */}
+      {/* ── 顶部：折叠按钮 + 关闭按钮 ── */}
       <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         padding: '8px 10px',
         borderBottom: '1px solid rgba(120,160,255,0.12)',
       }}>
+        {/* 折叠按钮（点击收起面板） */}
+        <button
+          onClick={() => setCollapsed(true)}
+          title="收起面板（hover 面板或点击箭头展开）"
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 28, height: 28, borderRadius: '50%',
+            background: 'rgba(255,255,255,0.08)', color: '#9fb2d6',
+            border: '1px solid rgba(120,160,255,0.2)', cursor: 'pointer',
+            fontSize: 14, lineHeight: 1,
+            transition: 'all 120ms ease',
+          }}
+          onMouseEnter={e => { e.currentTarget.style.background = 'rgba(59,130,246,0.25)'; e.currentTarget.style.color = '#fff'; }}
+          onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.08)'; e.currentTarget.style.color = '#9fb2d6'; }}
+        >
+          {side === 'right' ? '▶' : '◀'}
+        </button>
         <button
           onClick={onClose}
           title={t.annotationEditor.closeModelList}

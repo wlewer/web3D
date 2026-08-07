@@ -160,18 +160,30 @@ async def create_nav_menu(
 ):
     """创建导航菜单项（管理员/编辑）"""
     try:
-        result = await db.execute(select(NavMenu).where(NavMenu.route == menu_data.route))
+        # ★ 路由标准化：去首尾空格 + 统一小写（SQLite unique 对大小写不敏感）
+        route_normalized = menu_data.route.strip().lower()
+        result = await db.execute(
+            select(NavMenu).where(func.lower(NavMenu.route) == route_normalized)
+        )
         existing = result.scalar_one_or_none()
         if existing:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail=f"Route '{menu_data.route}' already exists")
+                                detail=f"Route '{menu_data.route}' already exists (conflicts with existing: '{existing.route}')")
+
+        # ★ 确保 JSON 字段序列化为 str（SQLite JSON 列一致性）
+        _label = menu_data.label
+        _config = menu_data.config or {}
+        if isinstance(_label, (dict, list)):
+            _label = json.dumps(_label, ensure_ascii=False)
+        if isinstance(_config, (dict, list)):
+            _config = json.dumps(_config, ensure_ascii=False)
 
         menu = NavMenu(
             id=str(uuid.uuid4()),
             parent_id=menu_data.parent_id,
-            label=menu_data.label,
+            label=_label,
             icon=menu_data.icon,
-            route=menu_data.route,
+            route=route_normalized,  # ★ 存储标准化后的路由
             page_title=menu_data.page_title,
             template_id=menu_data.template_id,
             page_component=menu_data.page_component,
@@ -186,11 +198,11 @@ async def create_nav_menu(
             always_show=menu_data.always_show,
             keep_alive=menu_data.keep_alive,
             show_badge=menu_data.show_badge,
-            route_params=menu_data.route_params or {},
+            route_params=json.dumps(menu_data.route_params or {}, ensure_ascii=False),
             sort_order=menu_data.sort_order,
             is_visible=menu_data.is_visible,
             auth_required=menu_data.auth_required,
-            config=menu_data.config or {},
+            config=_config,
         )
         db.add(menu)
         await db.commit()
@@ -220,14 +232,24 @@ async def update_nav_menu(
         if not menu:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nav menu not found")
 
-        update_data = menu_data.dict(exclude_unset=True)
+        update_data = menu_data.model_dump(exclude_unset=True)
 
         if 'route' in update_data and update_data['route'] != menu.route:
-            route_result = await db.execute(select(NavMenu).where(NavMenu.route == update_data['route']))
+            route_normalized = update_data['route'].strip().lower()
+            route_result = await db.execute(
+                select(NavMenu).where(func.lower(NavMenu.route) == route_normalized)
+            )
             existing = route_result.scalar_one_or_none()
-            if existing:
+            if existing and existing.id != menu_id:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                     detail=f"Route '{update_data['route']}' already exists")
+            update_data['route'] = route_normalized
+
+        # ★ 确保 JSON 字段（label/config）是 str 格式再写入
+        # SQLAlchemy JSON 列在 SQLite 下需要一致类型，避免 dict→str 混合导致 commit 异常
+        for json_field in ('label', 'config'):
+            if json_field in update_data and isinstance(update_data[json_field], (dict, list)):
+                update_data[json_field] = json.dumps(update_data[json_field], ensure_ascii=False)
 
         for field, value in update_data.items():
             setattr(menu, field, value)
@@ -240,7 +262,7 @@ async def update_nav_menu(
         raise
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to update nav menu: {str(e)}")
+        logger.error(f"Failed to update nav menu: {str(e)}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                             detail=f"Failed to update nav menu: {str(e)}")
 

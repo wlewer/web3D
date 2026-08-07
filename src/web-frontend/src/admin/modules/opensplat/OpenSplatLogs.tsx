@@ -3,8 +3,13 @@
  * 展示 OpenSplat 训练过程的任务列表与详细日志。
  * 日志持久化于 models/opensplat/_logs/<uid>.log，记录 COLMAP + OpenSplat 全流程，
  * 用于复盘与改进。
+ *
+ * 可靠性设计：
+ *   - 自动重试（最多 3 次，指数退避）
+ *   - 降级机制：getApiBase() 失败时自动回退到同域代理路径
+ *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, message, Tooltip,
 } from 'antd';
@@ -15,6 +20,11 @@ import { getApiBase } from '../../../utils/apiConfig';
 
 const { Text } = Typography;
 const { Paragraph } = Typography;
+
+/** 最大重试次数 */
+const MAX_RETRIES = 3;
+/** 重试延迟基数(ms) */
+const RETRY_BASE_DELAY = 800;
 
 export const OpenSplatLogs: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -27,17 +37,51 @@ export const OpenSplatLogs: React.FC = () => {
   const [logMetrics, setLogMetrics] = useState<any>(null);
   const [logTotalLines, setLogTotalLines] = useState(0);
   const [logLoadingMore, setLogLoadingMore] = useState(false);
+  const retryCountRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  /** 带重试+降级的 fetch 封装 */
+  const fetchTasksWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    // 策略：优先用 getApiBase()；失败后回退到同域相对路径
+    const base = attempt === 0 ? getApiBase() : '';
+    const url = base
+      ? `${base}/api/v1/experimental/tasks?engine=opensplat`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+      : '/api/v1/experimental/tasks?engine=opensplat';
+
+    console.log(`[Logs] fetch attempt=${attempt}/${MAX_RETRIES} url=${url}`);
+
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      console.log('[Logs] OK, tasks=', data?.tasks?.length);
+      return data;
+    } catch (e: any) {
+      console.warn(`[Logs] attempt=${attempt} failed:`, e?.message || e);
+
+      if (attempt < MAX_RETRIES) {
+        const delay = RETRY_BASE_DELAY * Math.pow(2, attempt);
+        console.log(`[Logs] retry in ${delay}ms (fallback=${attempt > 0})`);
+        await new Promise(r => setTimeout(r, delay));
+        return fetchTasksWithFallback(attempt + 1);
+      }
+      throw e;
+    }
+  }, []);
 
   const fetchTasks = async () => {
     setLoading(true);
+    retryCountRef.current = 0;
     try {
-      const base = getApiBase();
-      const resp = await fetch(`${base}/api/v1/experimental/tasks?engine=opensplat`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
+      const data = await fetchTasksWithFallback(0);
       setTasks(data?.tasks || []);
     } catch (e: any) {
-      message.error('加载任务列表失败：' + (e?.message || ''));
+      console.error('[Logs] all retries exhausted:', e);
+      message.error('加载任务列表失败：' + (e?.message || '请检查网络或刷新页面'));
     } finally {
       setLoading(false);
     }

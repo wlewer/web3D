@@ -128,6 +128,10 @@ def create_application() -> FastAPI:
 
     # PlayCanvas 官方套件同步清单（引擎中心「官方套件」备份说明）
     application.include_router(official_repos_router.router, prefix="/api/v1", tags=["官方套件"])
+
+    # 媒体处理路由（视频抽帧工具）
+    from app.api.v1 import media as media_router
+    application.include_router(media_router.router, prefix="/api/v1", tags=["媒体处理"])
     
     # 健康检查端点
     @application.get("/health")

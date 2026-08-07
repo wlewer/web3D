@@ -199,6 +199,7 @@ export function StreamModelCard({
   onError,
   className = '',
   menuEngine = null,
+  renderConfig,
 }: StreamModelCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();

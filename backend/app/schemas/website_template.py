@@ -70,8 +70,9 @@ class NavMenuCreate(BaseModel):
 
     @validator('route')
     def route_must_start_with_slash(cls, v):
+        v = v.strip()
         if not v.startswith('/'):
-            raise ValueError('route 必须以 / 开头')
+            v = '/' + v  # ★ 自动补全 /，不再报错
         return v
 
 
@@ -103,8 +104,10 @@ class NavMenuUpdate(BaseModel):
 
     @validator('route')
     def route_must_start_with_slash(cls, v):
-        if v is not None and not v.startswith('/'):
-            raise ValueError('route 必须以 / 开头')
+        if v is not None:
+            v = v.strip()
+            if not v.startswith('/'):
+                v = '/' + v  # ★ 自动补全 /，不再报错
         return v
 
 

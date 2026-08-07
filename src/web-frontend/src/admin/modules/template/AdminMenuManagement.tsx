@@ -90,7 +90,11 @@ const TERMINAL_TAG = { web: <Tag color="blue">Web</Tag>, app: <Tag color="green"
 // 组件注册表 key 选项（供表单下拉）
 const COMPONENT_KEY_OPTIONS = Object.keys(componentKeyToRoute).map((k) => ({ label: k, value: k }));
 
-// 保留原 NavMenuManagement 的遗留页面组件选项（官网/画廊前端使用）
+// ★ 2026-08-06：硬编码页面组件选项（来自早期路由表，提取为 LEGACY_PAGE_MAP 映射表）
+//   历史：这些页面原本直接写死在 React 路由（<Route path="/gallery" component={GalleryPage} />）
+//   为了支持后台动态菜单配置，从路由表提取成映射表，让菜单项能按 page_component 字符串动态选页面。
+//   命名 Legacy 是指「来自早期路由的页面」，不是「要废弃」。
+//   与「动态注册组件」（componentKey，react.lazy 任意新增组件）相对：硬编码组件只能从下面 5 个选。
 const PAGE_COMPONENT_OPTIONS = [
   { value: 'home', label: '首页 (HomePage)' },
   { value: 'gallery', label: '画廊 (GalleryPage)' },
@@ -293,8 +297,9 @@ const AdminMenuManagement: React.FC = () => {
   const openEdit = (row: MenuRow) => {
     setEditing(row);
     const cfg = (row.config as Record<string, any>) || {};
-    // ★ axios interceptor 转 snake→camel，所以后端 config.render_engine 在前端是 cfg.renderEngine，
-    //   且内部字段是 camelCase。用局部 camel 接口匹配实际数据（NavEngineConfig 是 snake，供渲染链路用）。
+    // ★ 2026-08-06 修复（更正）：响应拦截器 transformKeys 递归把后端 JSONB 内 snake_case 全转 camelCase，
+    //   所以 row.config 实际是 camelCase 键（cardHeight/modelSwitcherX/renderEngine 等）。
+    //   之前我误判为「不转嵌套字段」改成 snake_case，导致永远 undefined。修复：读 camelCase。
     const re = cfg.renderEngine as { engineKey?: string; version?: string; viewerPath?: string } | undefined;
     setEngineKey(re?.engineKey || '');
     setModalOpen(true);
@@ -310,7 +315,7 @@ const AdminMenuManagement: React.FC = () => {
       routeParams: typeof row.routeParams === 'string'
         ? row.routeParams
         : (row.routeParams ? JSON.stringify(row.routeParams, null, 2) : ''),
-      // 布局属性（全部 camelCase，因为后端响应已被 axios interceptor 转 camel）
+      // 布局属性（★ 2026-08-06：读 camelCase，因为响应拦截器 transformKeys 已转 JSONB 内 snake→camel）
       galleryLayout: cfg.galleryLayout,
       externalUrl: cfg.externalUrl,
       cardHeight: cfg.cardHeight,
@@ -323,6 +328,11 @@ const AdminMenuManagement: React.FC = () => {
       modelSwitcherSide: cfg.modelSwitcherSide || 'right',
       modelSwitcherX: cfg.modelSwitcherX ?? 0,
       modelSwitcherY: cfg.modelSwitcherY ?? 0,
+      // ★ 2026-08-06：面板宽高 + 折叠 + 自动收起
+      modelSwitcherWidth: typeof cfg.modelSwitcherWidth === 'number' ? cfg.modelSwitcherWidth : undefined,
+      modelSwitcherHeight: typeof cfg.modelSwitcherHeight === 'number' ? cfg.modelSwitcherHeight : undefined,
+      modelSwitcherCollapsed: cfg.modelSwitcherCollapsed === true,
+      modelSwitcherAutoCollapse: cfg.modelSwitcherAutoCollapse === true,
       defaultModelId: cfg.defaultModelId || '',
       editable: cfg.editable !== false,
       annotationsJson: typeof cfg.annotationsJson === 'string'
@@ -341,20 +351,41 @@ const AdminMenuManagement: React.FC = () => {
     const setIf = (k: string, v: any) => { if (v !== undefined && v !== null && v !== '') configDraft[k] = v; };
 
     // 布局属性
+    // ★ 2026-08-06 修复：改为「始终写入」，避免「选了保存后改不回来」的体验问题。
+    //   此前 show_poster/hover_load/hover_preview/show_model_switcher/editable 用「=== false 才写」，
+    //   lazy_load 用「=== true 才写」——导致：把开关设为 false 后想改回 true，payload 不写 → 数据库保留 false → 前端永远 false。
+    //   现改为：显式 boolean 一律写入（Form 里 Switch 必有值 true/false），数字字段填了才写、留空清空该键。
     setIf('gallery_layout', values.galleryLayout);
     setIf('external_url', values.externalUrl);
     if (typeof values.cardHeight === 'number') configDraft.card_height = values.cardHeight;
-    if (typeof values.cardWidth === 'number') configDraft.card_width = values.cardWidth;
-    if (values.showPoster === false) configDraft.show_poster = false;
-    if (values.hoverLoad === false) configDraft.hover_load = false;
-    if (values.lazyLoad === true) configDraft.lazy_load = true;
-    if (values.hoverPreview === false) configDraft.hover_preview = false;
-    if (values.showModelSwitcher === false) configDraft.show_model_switcher = false;
+    else delete configDraft.card_height;
+    if (typeof values.cardWidth === 'number' && values.cardWidth > 0) configDraft.card_width = values.cardWidth;
+    else delete configDraft.card_width;
+    // 开关字段：Switch 一定返回 boolean，始终写入，保证「关了能改回开」
+    if (typeof values.showPoster === 'boolean') configDraft.show_poster = values.showPoster;
+    if (typeof values.hoverLoad === 'boolean') configDraft.hover_load = values.hoverLoad;
+    if (typeof values.lazyLoad === 'boolean') configDraft.lazy_load = values.lazyLoad;
+    if (typeof values.hoverPreview === 'boolean') configDraft.hover_preview = values.hoverPreview;
+    if (typeof values.showModelSwitcher === 'boolean') configDraft.show_model_switcher = values.showModelSwitcher;
     if (values.modelSwitcherSide) configDraft.model_switcher_side = values.modelSwitcherSide;
     if (typeof values.modelSwitcherX === 'number') configDraft.model_switcher_x = values.modelSwitcherX;
     if (typeof values.modelSwitcherY === 'number') configDraft.model_switcher_y = values.modelSwitcherY;
+    // ★ 2026-08-06：面板宽高 + 折叠 + 自动收起
+    if (typeof values.modelSwitcherWidth === 'number' && values.modelSwitcherWidth > 0) {
+      configDraft.model_switcher_width = values.modelSwitcherWidth;
+    } else {
+      delete configDraft.model_switcher_width;
+    }
+    if (typeof values.modelSwitcherHeight === 'number' && values.modelSwitcherHeight > 0) {
+      configDraft.model_switcher_height = values.modelSwitcherHeight;
+    } else {
+      delete configDraft.model_switcher_height;
+    }
+    if (typeof values.modelSwitcherCollapsed === 'boolean') configDraft.model_switcher_collapsed = values.modelSwitcherCollapsed;
+    if (typeof values.modelSwitcherAutoCollapse === 'boolean') configDraft.model_switcher_auto_collapse = values.modelSwitcherAutoCollapse;
     if (values.defaultModelId) configDraft.default_model_id = values.defaultModelId;
-    if (values.editable === false) configDraft.editable = false;
+    else delete configDraft.default_model_id;
+    if (typeof values.editable === 'boolean') configDraft.editable = values.editable;
     if (values.annotationsJson && values.annotationsJson.trim()) {
       try {
         JSON.parse(values.annotationsJson);
@@ -373,9 +404,12 @@ const AdminMenuManagement: React.FC = () => {
     }
 
     // 编辑模式：保留 config 中表单未覆盖的其它字段
+    // ★ 2026-08-06 修复：editing.config 已被 transformKeys 转成 camelCase，要先转回 snake_case 才能与 configDraft 合并
     if (editing?.config) {
+      const camelToSnake = (k: string) => k.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
       for (const [k, v] of Object.entries(editing.config)) {
-        if (!(k in configDraft)) configDraft[k] = v;
+        const snakeK = camelToSnake(k);
+        if (!(snakeK in configDraft)) configDraft[snakeK] = v;
       }
     }
 
@@ -407,9 +441,16 @@ const AdminMenuManagement: React.FC = () => {
     return payload;
   };
 
+  // ★ 防重复提交锁
+  const [saving, setSaving] = useState(false);
+
   const handleSave = async () => {
+    if (saving) return;  // 防止重复点击
+    setSaving(true);
     try {
       const values = await form.validateFields();
+      // ★ 路由标准化：去空格 + 小写（与后端一致）
+      if (values.route) values.route = values.route.trim().toLowerCase();
       const payload = buildPayload(values);
       if (editing?.id) {
         await axiosInstance.put(`/nav-menus/${editing.id}`, payload);
@@ -426,6 +467,8 @@ const AdminMenuManagement: React.FC = () => {
     } catch (e: any) {
       if (e?.message) { message.error(e.message); return; }
       message.error('保存失败：' + (e?.response?.data?.detail || e?.message || ''));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -473,7 +516,38 @@ const AdminMenuManagement: React.FC = () => {
       render: (label: any, row: MenuRow) => {
         const IconComp = row.icon ? iconMap[row.icon] : null;
         const txt = typeof label === 'string' ? label : label?.zh || '';
-        return <Space>{IconComp ? <IconComp /> : null}<span>{txt}</span></Space>;
+        const hasChildren = !!row.children?.length;
+        const isExpanded = expandedKeys.includes(row.id);
+        // ★ 展开箭头紧贴菜单名称前面（参考 FastAPIAdmin 风格）
+        const expandArrow = hasChildren ? (
+          <span
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isExpanded) {
+                setExpandedKeys(expandedKeys.filter(k => k !== row.id));
+              } else {
+                setExpandedKeys([...expandedKeys, row.id]);
+              }
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 14,
+              height: 14,
+              marginRight: 6,
+              cursor: 'pointer',
+              color: '#8c8c8c',
+              fontSize: 10,
+              transition: 'transform .2s ease',
+              transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+              flexShrink: 0,
+            }}
+          >
+            ▶
+          </span>
+        ) : <span style={{ width: 20, display: 'inline-block' }} />;
+        return <Space style={{ flexWrap: 'nowrap' }}>{expandArrow}{IconComp ? <IconComp /> : null}<span>{txt}</span></Space>;
       },
     },
     { title: '类型', dataIndex: 'menuType', key: 'menuType', width: 90, render: (t: number) => MENU_TYPE_TAG[t as 0 | 1 | 2] },
@@ -552,8 +626,13 @@ const AdminMenuManagement: React.FC = () => {
         childrenColumnName="children"
         expandedRowKeys={expandedKeys}
         onExpandedRowsChange={(keys) => setExpandedKeys(keys as React.Key[])}
-        expandable={{ defaultExpandAllRows: false }}
-        locale={{ emptyText: <Empty description="暂无菜单，点击右上角“新增”创建" /> }}
+        expandable={{
+          defaultExpandAllRows: false,
+          // ★ 隐藏默认展开图标（已在菜单名称列 render 中自定义了 ▶ 箭头）
+          showExpandColumn: false,
+          indentSize: 20,
+        }}
+        locale={{ emptyText: <Empty description="暂无菜单，点击右上角『新增』创建" /> }}
       />
 
       {/* 新增/编辑弹窗（仿 FastAPIAdmin + 保留原配置页签） */}
@@ -608,7 +687,16 @@ const AdminMenuManagement: React.FC = () => {
                         {/* ★ 用 Space.Compact 替代已废弃的 addonBefore（antd v5 警告）
                             修饰符 "/" 用 antd Input prefix prop（v5 推荐方式，非废弃），
                             prefix 不会拦截 form bind，主 Input 仍绑 form 'route' 字段 */}
-                        <Input prefix={<span style={{ color: '#999' }}>/</span>} placeholder="admin/models" />
+                        <Input
+                          prefix={<span style={{ color: '#999' }}>/</span>}
+                          placeholder="admin/models"
+                          onBlur={(e) => {
+                            const val = e.target.value.trim();
+                            if (val && !val.startsWith('/')) {
+                              form.setFieldValue('route', '/' + val);
+                            }
+                          }}
+                        />
                       </Form.Item>
                       <Form.Item name="pageTitle" label="页面标题">
                         <Input placeholder="浏览器标签页标题" />
@@ -620,9 +708,9 @@ const AdminMenuManagement: React.FC = () => {
                       */}
                       {scope === 'admin' ? (
                         <>
-                          <Form.Item name="componentKey" label="组件注册表 Key" rules={[{ required: true, message: '后台菜单必须绑定前端组件' }]}
-                            tooltip="后台菜单必填，对应前端 React.lazy 组件（registry.ts 注册）">
-                            <Select placeholder="选择前端组件" options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
+                          <Form.Item name="componentKey" label="组件注册表 Key"
+                            tooltip="可选。先建菜单占位，组件开发完成后再回来绑定。留空则菜单仍可见，页面显示空白占位。">
+                            <Select placeholder="可选：稍后绑定组件" options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
                           </Form.Item>
                           <Form.Item name="perms" label="权限标识" tooltip="留空=所有用户可见">
                             <Input placeholder="如：model:review" />
@@ -633,8 +721,16 @@ const AdminMenuManagement: React.FC = () => {
                           <Form.Item name="templateId" label="绑定模板" tooltip="官网导航：绑定后使用模板引擎渲染（结构化页面）">
                             <Select allowClear placeholder="留空 = 使用遗留页面组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
                           </Form.Item>
-                          <Form.Item name="pageComponent" label="遗留页面组件" tooltip="官网导航：未绑定模板时生效（Gallery/Showcase/SOG 等）">
-                            <Select allowClear placeholder="选择已有页面组件" options={PAGE_COMPONENT_OPTIONS} showSearch />
+                          <Form.Item name="pageComponent" label="页面组件（硬编码）"
+                            tooltip={
+                              <span>
+                                选 <strong>官网导航页面</strong>要渲染的 React 组件（Legacy = 来自早期硬编码路由）。
+                                <br />• 与「组件注册表 Key」(componentKey) 不同：这里只能选下面 5 个固定页面（HomePage/GalleryPage/SuperSplatGalleryPage/ShowcasePage/UploadPage）
+                                <br />• componentKey 用 react.lazy 任意新增组件（后台/管理界面用）
+                                <br />• 留空 = 不指定，走默认路由或「外部链接 URL」
+                              </span>
+                            }>
+                            <Select allowClear placeholder="选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）" options={PAGE_COMPONENT_OPTIONS} showSearch />
                           </Form.Item>
                         </>
                       )}
@@ -790,6 +886,32 @@ const AdminMenuManagement: React.FC = () => {
                                   </Tooltip>
                                 </Col>
                               </Row>
+
+                              {/* 面板宽高 + 折叠控制（2026-08-06 扩展） */}
+                              <Row gutter={16}>
+                                <Col span={8}>
+                                  <Form.Item name="modelSwitcherWidth" label="面板宽度 (px)" tooltip="默认 220。范围 120~600">
+                                    <InputNumber min={120} max={600} step={20} placeholder="220" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={8}>
+                                  <Form.Item name="modelSwitcherHeight" label="面板高度 (px)" tooltip="默认 0 = 自适应占满父容器。>0 时固定像素">
+                                    <InputNumber min={0} max={2000} step={50} placeholder="0 (自适应)" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={4}>
+                                  <Form.Item name="modelSwitcherCollapsed" label="默认折叠" valuePropName="checked"
+                                    tooltip="开启后进入页面时面板自动收起，只显示一条触发条；hover 触发条可展开">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={4}>
+                                  <Form.Item name="modelSwitcherAutoCollapse" label="空闲自动收起" valuePropName="checked"
+                                    tooltip="开启后 1.5s 无操作自动折叠回去，需先开启默认折叠才生效">
+                                    <Switch />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
                             </>
                           ),
                         },
@@ -845,9 +967,9 @@ const AdminMenuManagement: React.FC = () => {
                               //   而非只看第一行记录（第一行可能是 beta/disabled，会误把有 stable 的引擎标为不可选）
                               const byKey = engines.filter((e) => e.engineKey === k);
                               const first = byKey[0];
-                              const disp = first?.displayName || k;
-                              // 存在至少一个 stable 版本 → 可绑定；并优先取 stable 版本来展示状态
+                              // ★ 2026-08-06 优先取 stable 版本的 displayName（fallback 到 first，最后到 engine_key）
                               const stableOne = byKey.find((e) => e.status === 'stable');
+                              const disp = stableOne?.displayName || first?.displayName || k;
                               const isBindable = !!stableOne;
                               const statusForTag = stableOne ? 'stable' : (first?.status || 'unknown');
                               return {

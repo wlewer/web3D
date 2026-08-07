@@ -100,6 +100,9 @@ export const NavMenuManagement: React.FC = () => {
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [engineKey, setEngineKey] = useState<string>('');
   const [form] = Form.useForm();
+  // 监听路由路径，动态判断是否为后台菜单（用于区分 component_key 必填逻辑）
+  const routeValue = Form.useWatch('route', form);
+  const isAdminMenu = typeof routeValue === 'string' && routeValue.startsWith('/admin');
 
   // 获取列表
   const fetchMenus = useCallback(async () => {
@@ -172,48 +175,56 @@ export const NavMenuManagement: React.FC = () => {
       form.setFieldsValue({
         engine_key: re?.engine_key || undefined,
         engine_version: re?.version || undefined,
-        engine_viewer_path: re?.viewer_path || '',
+        engine_viewer_path: re?.viewerPath || '',
+        // ★ 2026-08-06 修复：响应拦截器 transformKeys 递归把后端所有 snake_case 转 camelCase，
+        //   所以 menu 的字段全用 camelCase（label_zh 也是 Form.Item 的 name，与 menu.label.zh 一致）
         label_zh: menu.label?.zh || '',
         label_en: menu.label?.en || '',
         icon: menu.icon || '',
         route: menu.route,
-        page_title: menu.page_title || '',
-        template_id: menu.template_id || undefined,
-        page_component: menu.page_component || undefined,
-        sort_order: menu.sort_order,
-        is_visible: menu.is_visible,
+        page_title: menu.pageTitle || '',
+        template_id: menu.templateId || undefined,
+        page_component: menu.pageComponent || undefined,
+        sort_order: menu.sortOrder,
+        is_visible: menu.isVisible,
         // 懒加载（基本配置）：基于 IntersectionObserver，3+ 列布局默认开启
-        lazy_load: (menu as any).lazy_load === true,
+        lazy_load: (menu as any).lazyLoad === true,
         // 「高级设置」字段（数据库有但前端暂未消费，仅占位）
-        auth_required: menu.auth_required,
+        auth_required: (menu as any).authRequired,
         terminal: (menu as any).terminal || 'web',
-        menu_type: (menu as any).menu_type ?? 1,
-        component_key: (menu as any).component_key || '',
+        menu_type: (menu as any).menuType ?? 1,
+        component_key: (menu as any).componentKey || '',
         perms: (menu as any).perms || '',
         redirect: (menu as any).redirect || '',
-        is_hidden: (menu as any).is_hidden ?? false,
-        always_show: (menu as any).always_show ?? false,
-        keep_alive: (menu as any).keep_alive ?? false,
-        show_badge: (menu as any).show_badge ?? false,
-        route_params: typeof (menu as any).route_params === 'string'
-          ? (menu as any).route_params
-          : ((menu as any).route_params ? JSON.stringify((menu as any).route_params, null, 2) : ''),
-        gallery_layout: (menu.config as any)?.gallery_layout || undefined,
-        external_url: (menu.config as any)?.external_url || '',
-        card_height: (menu.config as any)?.card_height || undefined,
-        card_width: (menu.config as any)?.card_width || undefined,
-        show_poster: (menu.config as any)?.show_poster !== false,
-        hover_load: (menu.config as any)?.hover_load !== false,
-        hover_preview: (menu.config as any)?.hover_preview !== false,
-        show_model_switcher: (menu.config as any)?.show_model_switcher !== false,
-        model_switcher_side: (menu.config as any)?.model_switcher_side || 'right',
-        model_switcher_x: (menu.config as any)?.model_switcher_x ?? 0,
-        model_switcher_y: (menu.config as any)?.model_switcher_y ?? 0,
-        default_model_id: (menu.config as any)?.default_model_id || '',
+        is_hidden: (menu as any).isHidden ?? false,
+        always_show: (menu as any).alwaysShow ?? false,
+        keep_alive: (menu as any).keepAlive ?? false,
+        show_badge: (menu as any).showBadge ?? false,
+        route_params: typeof (menu as any).routeParams === 'string'
+          ? (menu as any).routeParams
+          : ((menu as any).routeParams ? JSON.stringify((menu as any).routeParams, null, 2) : ''),
+        // 布局属性（★ 2026-08-06：读 camelCase，因响应拦截器 transformKeys 已转 JSONB 内 snake→camel）
+        gallery_layout: (menu.config as any)?.galleryLayout || undefined,
+        external_url: (menu.config as any)?.externalUrl || '',
+        card_height: (menu.config as any)?.cardHeight || undefined,
+        card_width: (menu.config as any)?.cardWidth || undefined,
+        show_poster: (menu.config as any)?.showPoster !== false,
+        hover_load: (menu.config as any)?.hoverLoad !== false,
+        hover_preview: (menu.config as any)?.hoverPreview !== false,
+        show_model_switcher: (menu.config as any)?.showModelSwitcher !== false,
+        model_switcher_side: (menu.config as any)?.modelSwitcherSide || 'right',
+        model_switcher_x: (menu.config as any)?.modelSwitcherX ?? 0,
+        model_switcher_y: (menu.config as any)?.modelSwitcherY ?? 0,
+        // ★ 2026-08-06：面板宽高 + 折叠 + 自动收起
+        model_switcher_width: (menu.config as any)?.modelSwitcherWidth || undefined,
+        model_switcher_height: (menu.config as any)?.modelSwitcherHeight || undefined,
+        model_switcher_collapsed: (menu.config as any)?.modelSwitcherCollapsed === true,
+        model_switcher_auto_collapse: (menu.config as any)?.modelSwitcherAutoCollapse === true,
+        default_model_id: (menu.config as any)?.defaultModelId || '',
         editable: (menu.config as any)?.editable !== false,
-        annotations_json: typeof (menu.config as any)?.annotations_json === 'string'
-          ? (menu.config as any)?.annotations_json
-          : ((menu.config as any)?.annotations_json ? JSON.stringify((menu.config as any)?.annotations_json, null, 2) : ''),
+        annotations_json: typeof (menu.config as any)?.annotationsJson === 'string'
+          ? (menu.config as any)?.annotationsJson
+          : ((menu.config as any)?.annotationsJson ? JSON.stringify((menu.config as any)?.annotationsJson, null, 2) : ''),
       });
     } else {
       form.resetFields();
@@ -268,22 +279,39 @@ export const NavMenuManagement: React.FC = () => {
       };
 
       // 处理 config 字段：gallery_layout + external_url + SOG 实验室布局属性
+      // ★ 2026-08-06 修复：开关字段改为「始终写入」，避免「设 false 后改不回 true」的体验问题
       const configDraft: Record<string, any> = {};
       if (values.gallery_layout) configDraft.gallery_layout = values.gallery_layout;
       if (values.external_url) configDraft.external_url = values.external_url;
       if (typeof values.card_height === 'number') configDraft.card_height = values.card_height;
-      if (typeof values.card_width === 'number') configDraft.card_width = values.card_width;
-      if (values.show_poster === false) configDraft.show_poster = false;
-      if (values.hover_load === false) configDraft.hover_load = false;
-      if (values.lazy_load === true) configDraft.lazy_load = true;
-      if (values.hover_preview === false) configDraft.hover_preview = false;
-      if (values.show_model_switcher === false) configDraft.show_model_switcher = false;
+      else delete configDraft.card_height;
+      if (typeof values.card_width === 'number' && values.card_width > 0) configDraft.card_width = values.card_width;
+      else delete configDraft.card_width;
+      if (typeof values.show_poster === 'boolean') configDraft.show_poster = values.show_poster;
+      if (typeof values.hover_load === 'boolean') configDraft.hover_load = values.hover_load;
+      if (typeof values.lazy_load === 'boolean') configDraft.lazy_load = values.lazy_load;
+      if (typeof values.hover_preview === 'boolean') configDraft.hover_preview = values.hover_preview;
+      if (typeof values.show_model_switcher === 'boolean') configDraft.show_model_switcher = values.show_model_switcher;
       if (values.model_switcher_side) configDraft.model_switcher_side = values.model_switcher_side;
       if (typeof values.model_switcher_x === 'number') configDraft.model_switcher_x = values.model_switcher_x;
       if (typeof values.model_switcher_y === 'number') configDraft.model_switcher_y = values.model_switcher_y;
+      // ★ 2026-08-06：面板宽高 + 折叠 + 自动收起
+      if (typeof values.model_switcher_width === 'number' && values.model_switcher_width > 0) {
+        configDraft.model_switcher_width = values.model_switcher_width;
+      } else {
+        delete configDraft.model_switcher_width;
+      }
+      if (typeof values.model_switcher_height === 'number' && values.model_switcher_height > 0) {
+        configDraft.model_switcher_height = values.model_switcher_height;
+      } else {
+        delete configDraft.model_switcher_height;
+      }
+      if (typeof values.model_switcher_collapsed === 'boolean') configDraft.model_switcher_collapsed = values.model_switcher_collapsed;
+      if (typeof values.model_switcher_auto_collapse === 'boolean') configDraft.model_switcher_auto_collapse = values.model_switcher_auto_collapse;
       // 3D 标注编辑器配置
       if (values.default_model_id) configDraft.default_model_id = values.default_model_id;
-      if (values.editable === false) configDraft.editable = false;
+      else delete configDraft.default_model_id;
+      if (typeof values.editable === 'boolean') configDraft.editable = values.editable;
       if (values.annotations_json) {
         // 允许用户填 JSON 字符串，存成对象
         try {
@@ -613,7 +641,7 @@ export const NavMenuManagement: React.FC = () => {
                       </Col>
                     </Row>
 
-                    {/* 绑定模板 + 遗留页面组件（双模渲染二选一） */}
+                    {/* 绑定模板 + 页面组件（双模渲染二选一：templateId 优先，page_component 兜底） */}
                     <Row gutter={16}>
                       <Col span={12}>
                         <Form.Item name="template_id" label="绑定模板" tooltip="绑定后使用模板引擎渲染（推荐用于结构化页面）；留空则使用遗留组件模式">
@@ -625,10 +653,20 @@ export const NavMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="page_component" label="遗留页面组件" tooltip="未绑定模板时生效；模板模式下会被忽略">
+                        <Form.Item name="page_component" label="页面组件（硬编码）"
+                          tooltip={
+                            <span>
+                              <strong>官网导航页面要渲染的 React 组件（Legacy = 来自早期硬编码路由）</strong>
+                              <br />• 选 <code>templateId</code> 后此项被忽略（模板模式优先）
+                              <br />• 选此项后，菜单点击会渲染对应的硬编码页面（HomePage/GalleryPage/ShowcasePage 等）
+                              <br />• 与「组件注册表 Key」不同：这里是固定 5 个页面
+                            </span>
+                          }
+                        >
                           <Select
                             allowClear
-                            placeholder="选择已有页面组件"
+                            showSearch
+                            placeholder="选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）"
                             options={PAGE_COMPONENT_OPTIONS}
                           />
                         </Form.Item>
@@ -820,6 +858,48 @@ export const NavMenuManagement: React.FC = () => {
                                       预览
                                     </Button>
                                   </Tooltip>
+                                </Col>
+                              </Row>
+
+                              {/* 面板宽高 + 折叠控制（2026-08-06 扩展） */}
+                              <Row gutter={16}>
+                                <Col span={8}>
+                                  <Form.Item
+                                    name="model_switcher_width"
+                                    label="面板宽度 (px)"
+                                    tooltip="默认 220。范围 120~600"
+                                  >
+                                    <InputNumber min={120} max={600} step={20} placeholder="220" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={8}>
+                                  <Form.Item
+                                    name="model_switcher_height"
+                                    label="面板高度 (px)"
+                                    tooltip="默认 0 = 自适应占满父容器。>0 时固定像素"
+                                  >
+                                    <InputNumber min={0} max={2000} step={50} placeholder="0 (自适应)" style={{ width: '100%' }} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={4}>
+                                  <Form.Item
+                                    name="model_switcher_collapsed"
+                                    label="默认折叠"
+                                    valuePropName="checked"
+                                    tooltip="开启后进入页面时面板自动收起，只显示一条触发条；hover 触发条可展开"
+                                  >
+                                    <Switch defaultChecked={false} />
+                                  </Form.Item>
+                                </Col>
+                                <Col span={4}>
+                                  <Form.Item
+                                    name="model_switcher_auto_collapse"
+                                    label="空闲自动收起"
+                                    valuePropName="checked"
+                                    tooltip="开启后 1.5s 无操作自动折叠回去，需先开启默认折叠才生效"
+                                  >
+                                    <Switch defaultChecked={false} />
+                                  </Form.Item>
                                 </Col>
                               </Row>
                             </>
@@ -1071,8 +1151,29 @@ export const NavMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={8}>
-                        <Form.Item name="component_key" label="组件注册表 Key" tooltip="数据库字段 component_key：仅后台菜单动态路由使用，官网导航请忽略">
-                          <Input placeholder="仅后台菜单使用，官网留空" />
+                        <Form.Item
+                          name="component_key"
+                          label="组件注册表 Key"
+                          tooltip="可选。先建菜单占位，后续开发完组件再回来绑定。留空则菜单创建后仍可访问，只是页面为空白占位。"
+                          hidden={!isAdminMenu}
+                        >
+                          <Select
+                            placeholder="可选：先建菜单，组件稍后绑定"
+                            allowClear
+                            disabled={!isAdminMenu}
+                            options={[
+                              { value: 'opensplat-group', label: 'OpenSplat 高斯生成' },
+                              { value: 'model-gallery', label: '模型画廊' },
+                              { value: 'model-list', label: '模型列表' },
+                              { value: 'model-log', label: '模型日志' },
+                              { value: 'nav-menu', label: '导航菜单管理' },
+                              { value: 'engine-config', label: '引擎配置管理' },
+                              { value: 'template-manager', label: '模板管理' },
+                              { value: 'system-settings', label: '系统设置' },
+                            ]}
+                            showSearch
+                            optionFilterProp="label"
+                          />
                         </Form.Item>
                       </Col>
                     </Row>

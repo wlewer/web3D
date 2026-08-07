@@ -753,6 +753,8 @@ export const enUS = {
     models: 'Models',
     switchModel: 'Switch model',
     closeModelList: 'Close model list',
+    expandModelList: 'Expand model list',
+    modelList: 'Model list',
     sidebarLoading: 'Loading…',
     sidebarNoModels: 'No models available',
     editingStatus: 'Editing',

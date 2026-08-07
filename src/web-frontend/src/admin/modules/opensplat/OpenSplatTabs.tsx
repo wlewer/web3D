@@ -5,8 +5,11 @@
  *  1. 3D 高斯生成  - 当前生成界面（上传图片/视频 → 训练 → 预览）
  *  2. 模型列表    - 查看已生成的模型，预览、查看开始/结束时间、编辑入口
  *  3. 模型日志    - 查看每个训练任务的详细日志，便于复盘改进
+ *
+ * 跨页签联动：
+ *  - 模型列表「导入精修」→ 自动切到「生成」页签 + 注入模型数据进入精修模式
  */
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import { Tabs } from 'antd';
 import {
   ExperimentOutlined, AppstoreOutlined, FileTextOutlined,
@@ -15,19 +18,51 @@ import { OpenSplatGeneration } from './OpenSplatPage';
 import { OpenSplatModels } from './OpenSplatModels';
 import { OpenSplatLogs } from './OpenSplatLogs';
 
+/** 从模型列表导入精修的模型数据（轻量，只传必要字段） */
+export interface ImportedRefineModel {
+  name: string;
+  uid: string;
+  result_url?: string;
+  size_mb?: number;
+}
+
 export const OpenSplatTabs: React.FC = () => {
   const [activeTab, setActiveTab] = useState('generation');
+  /** 跨页签传递：模型列表点击「导入精修」时设置，生成页读取后清空 */
+  const [importedModel, setImportedModel] = useState<ImportedRefineModel | null>(null);
+
+  /** 模型列表点击「导入精修」→ 切到生成页 + 传入模型 */
+  const handleImportRefine = useCallback((model: any) => {
+    setImportedModel({
+      name: model.name,
+      uid: model.uid,
+      result_url: model.result_url,
+      size_mb: model.size_mb,
+    });
+    // 立即切换到「生成」页签，用户看到精修模式已就绪
+    setActiveTab('generation');
+  }, []);
+
+  /** 生成页消费完 importedModel 后回调清空（避免重复触发） */
+  const handleImportConsumed = useCallback(() => {
+    setImportedModel(null);
+  }, []);
 
   const items = [
     {
       key: 'generation',
       label: <span><ExperimentOutlined /> 3D 高斯生成</span>,
-      children: <OpenSplatGeneration />,
+      children: (
+        <OpenSplatGeneration
+          importedModel={importedModel}
+          onImportConsumed={handleImportConsumed}
+        />
+      ),
     },
     {
       key: 'models',
       label: <span><AppstoreOutlined /> 模型列表</span>,
-      children: <OpenSplatModels />,
+      children: <OpenSplatModels onImportRefine={handleImportRefine} />,
     },
     {
       key: 'logs',
@@ -38,13 +73,18 @@ export const OpenSplatTabs: React.FC = () => {
 
   return (
     <div className="os-tabs-page">
+      <style>{`
+        .os-tabs-page { padding: 0; }
+        .os-tabs-page .ant-tabs-nav { margin-bottom: 6px !important; }
+        .os-tabs-page .ant-tabs-nav::before { border-bottom: 1px solid #e5e7eb !important; }
+        .os-tabs-page .ant-tabs-tab { padding: 4px 0 !important; font-size: 13.5px; }
+      `}</style>
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
         items={items}
         size="large"
         destroyInactiveTabPane={false}
-        style={{ padding: '8px 4px' }}
       />
     </div>
   );

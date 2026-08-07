@@ -126,6 +126,7 @@ async def ensure_seed_engines(db: AsyncSession) -> None:
             engine_key=item["engine_key"],
             version=item["version"],
             engine_kind=item["engine_kind"],
+            display_name=item.get("display_name"),  # ★ 2026-08-06 seed 时写入 display_name（若定义）
             viewer_path=item["viewer_path"],
             status="stable",
             priority=100,
@@ -242,6 +243,9 @@ class RenderEngineUpdate(BaseModel):
     gpu_tier: Optional[str] = None
     max_file_size: Optional[int] = Field(None, ge=0)
     checksum: Optional[str] = Field(None, max_length=64)
+    # ★ 2026-08-06 修复：display_name 之前没在 Update schema 里，Pydantic 自动丢弃，导致前端 PUT body
+    #   里带 display_name 但后端不更新，用户无法修改名称。补上这个字段。
+    display_name: Optional[str] = Field(None, max_length=64)
 
     @field_validator("status")
     @classmethod

@@ -326,12 +326,18 @@ export function AnnotationEditorPage({
   // searchInputRef: 用于层 Tab 打开时自动聚焦搜索框（TODO）
 
   // ---------- 后台配置 ----------
+  // ★ 2026-08-06 修复：pageConfig 是从后端 JSONB 原样传过来的 snake_case，axios 不会转嵌套字段。
+  //   之前用 camelCase 读永远 undefined，导致后台「默认模型ID」「允许编辑」「预置标注 JSON」全失效。
   const cfg = pageConfig || {};
   // 模型切换侧栏默认隐藏（避免遮挡顶部栏），由顶部「模型」按钮或 pageConfig 强制开启
   const [showSwitcher, setShowSwitcher] = useState(cfg.show_model_switcher === true);
   const switcherSide: 'left' | 'right' = cfg.model_switcher_side === 'left' ? 'left' : 'right';
   const editable = cfg.editable !== false;
   const defaultModelId = cfg.default_model_id as string | undefined;
+  // ★ 预置标注 JSON：snake_case 读取；空时用空数组（编辑器启动时自动加载预置标注）
+  const presetAnnotationsJson: string = typeof cfg.annotations_json === 'string'
+    ? cfg.annotations_json
+    : (cfg.annotations_json ? JSON.stringify(cfg.annotations_json, null, 2) : '');
   const { t, language } = useTranslation();
   const isZh = language === 'zh-CN';
 
@@ -346,6 +352,17 @@ export function AnnotationEditorPage({
         ? data.find(m => m.id === defaultModelId)
         : data[0];
       if (target) setCurrentModel(target);
+      // ★ 2026-08-06：应用后台预置标注 JSON（modelId = defaultModelId 或第一个），覆盖默认空数组
+      if (target && presetAnnotationsJson) {
+        try {
+          const parsed = JSON.parse(presetAnnotationsJson);
+          if (Array.isArray(parsed)) {
+            setAnnotations(parsed as ExtendedAnnotation[]);
+          }
+        } catch (e) {
+          console.warn('[AnnotationEditor] 预置标注 JSON 解析失败:', e);
+        }
+      }
       if (data.length === 0) setError(t.annotationEditor.noModels);
     } catch (e) {
       setError(formatMessage(t.annotationEditor.loadFailed, { message: (e as Error).message }));
@@ -353,7 +370,7 @@ export function AnnotationEditorPage({
     } finally {
       setLoading(false);
     }
-  }, [defaultModelId, t]);
+  }, [defaultModelId, presetAnnotationsJson, t]);
 
   useEffect(() => { loadModels(); }, [loadModels]);
   useEffect(() => { setEditing(false); setSaveBanner(''); }, [currentModel?.id]);

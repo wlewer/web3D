@@ -113,7 +113,8 @@ function isExplicitShowcaseEngine(item: CardItem): boolean {
 function selectShowcaseEngine(
   item: CardItem,
   preferred: EngineType,
-  deviceTier: DeviceTier
+  deviceTier: DeviceTier,
+  menuEngine?: NavEngineConfig | null
 ): EngineType {
   // 1. URL 参数优先级最高：便于通过链接直接指定渲染引擎，例如 ?engine=spark
   const urlEngine = getEngineFromUrl();
@@ -122,6 +123,19 @@ function selectShowcaseEngine(
   // 2. 流式模型优先使用 iframe（Spark 等本地引擎无法加载渐进式流式切片）
   if (item.isStreaming && item.streamUrl) {
     return 'iframe';
+  }
+
+  // ★ 2026-08-06 修复：菜单绑定的引擎优先于自动推断（§3.9.4 优先级链）
+  //   之前 selectShowcaseEngine 完全不感知 menuEngine，导致「后台绑定 iframe 引擎到 3D-SOG 实验室」时，
+  //   静态模型仍走 Spark 智能推断，绑定不生效。
+  //   → 若 menuEngine 指向的是 iframe 类引擎（engine_key 命中 iframe 类），静态模型也强制走 iframe，
+  //     由 ModelPreviewModal 的 resolveViewer 用 menuEngine 解析真实 viewer 路径。
+  if (menuEngine?.engine_key && !item.isStreaming) {
+    // iframe 类引擎 key 黑名单判断：官方编辑器/查看器/实验版等
+    const iframeEngineKeys = ['supersplat', 'supersplat-viewer', 'supersplat-viewer26', 'supersplat-sog', 'viewer26', 'supersplat-copy'];
+    if (iframeEngineKeys.includes(menuEngine.engine_key)) {
+      return 'iframe';
+    }
   }
 
   // 3. 无特殊规则，继续评估
@@ -1138,9 +1152,9 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
     setPreviewItem(item);
-    setPreviewEngine(selectShowcaseEngine(item, preferredEngine, deviceTier));
+    setPreviewEngine(selectShowcaseEngine(item, preferredEngine, deviceTier, menuEngine));
     document.body.style.overflow = 'hidden';
-  }, [preferredEngine, deviceTier]);
+  }, [preferredEngine, deviceTier, menuEngine]);
 
   const handleClose = useCallback(() => {
     setPreviewItem(null);
@@ -1721,6 +1735,8 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
 
   const cardConfig = {
     cardHeight: typeof cfg.card_height === 'number' ? cfg.card_height : 260,
+    // ★ 2026-08-06 修复：card_width 此前未消费，后台配置没生效。现在透传到 grid 模板（>0 时按 px 等分；<=0 走 1fr 等分）
+    cardWidth: typeof cfg.card_width === 'number' ? cfg.card_width : 0,
     showPoster: cfg.show_poster !== false,        // 默认 true
     hoverLoad: cfg.hover_load !== false,          // 默认 true（悬浮才加载，避免多 WebGL 同开卡死）
     hoverPreview: cfg.hover_preview !== false,    // 默认 true（悬浮自动预览）
@@ -1860,9 +1876,12 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
         className={`sg-grid-webp ${expandedModelId ? 'sg-grid-fullscreen' : ''}`}
         style={{
           display: 'grid',
-          gridTemplateColumns: layoutColumns === 1
-            ? '1fr'
-            : `repeat(${layoutColumns}, minmax(0, 1fr))`,
+          // ★ 2026-08-06：card_width > 0 时按固定像素等分（每列 Npx）；否则按 layoutColumns 1fr 等分
+          gridTemplateColumns: cardConfig.cardWidth && cardConfig.cardWidth > 0
+            ? `repeat(${layoutColumns}, ${cardConfig.cardWidth}px)`
+            : layoutColumns === 1
+              ? '1fr'
+              : `repeat(${layoutColumns}, minmax(0, 1fr))`,
           gap: '16px',
           padding: '16px',
         }}

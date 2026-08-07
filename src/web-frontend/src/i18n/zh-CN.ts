@@ -753,6 +753,8 @@ export const zhCN = {
     models: '模型',
     switchModel: '切换模型',
     closeModelList: '关闭模型列表',
+    expandModelList: '展开模型列表',
+    modelList: '模型列表',
     sidebarLoading: '加载中…',
     sidebarNoModels: '暂无可用模型',
     editingStatus: '编辑中',

@@ -49,6 +49,8 @@ import { getEngineBase } from '../../utils/apiConfig';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
+import { Button } from 'antd';
+import { MenuOutlined } from '@ant-design/icons';
 
 // 分类图标映射
 const CATEGORY_ICONS: Record<string, string> = {
@@ -247,9 +249,18 @@ interface GalleryHoverCardProps {
   isPinned?: boolean;  // ★ 弹框打开时保持 viewer 存活，避免关闭弹框后重新加载
   isLoaded?: boolean;  // ★ 共享 viewer 已加载，可以揭海报
   onRegisterSlot?: (id: string, el: HTMLDivElement | null) => void; // ★ 注册共享 viewer 插槽
+  // ★ 2026-08-06：透传后台「3D-SOG 实验室」配置（admin → GalleryHoverCard），让后台开关真实生效
+  cardHeight?: number;
+  cardWidth?: number;
+  cfgShowPoster?: boolean;
+  cfgHoverLoad?: boolean;
+  cfgHoverPreview?: boolean;
 }
 
-function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = false, onRegisterSlot }: GalleryHoverCardProps) {
+function GalleryHoverCard({
+  model, isZh, onDetail, isPinned = false, isLoaded = false, onRegisterSlot,
+  cardHeight, cardWidth, cfgShowPoster, cfgHoverLoad, cfgHoverPreview,
+}: GalleryHoverCardProps) {
   const t = getT();
   const [hovering, setHovering] = useState(false);
   const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -264,7 +275,9 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
 
   // ★ 非流式模型：始终挂载 3D + 海报覆盖 → isLoaded 后揭海报（避免相机闪现）
   // ★ 流式模型：hover/pinned/已就绪时才挂载 3D（不自动加载，6 个一起加载会卡）
-  const shouldShow3D = !isStreaming || isPinned || hovering || wasStreamReady;
+  // ★ 2026-08-06：cfgHoverLoad=false（后台关闭「悬浮才加载」开关）→ 始终挂载 3D，不再等 hover
+  const shouldShow3D = !isStreaming || isPinned || hovering || wasStreamReady
+    || (cfgHoverLoad === false);
 
   // 海报显示逻辑：
   // - 非流式：始终显示，isLoaded 后淡出
@@ -277,6 +290,8 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
   const isPosterOverlay = true;
   // 弹框打开时该模型的 viewer 被移到弹框，网格插槽变空，此时显示海报占位
   const isPosterHidden = (!isStreaming && isLoaded && !isPinned) || isStreamReadyNow;
+  // ★ 2026-08-06：透传后台 cfgShowPoster（默认 true）。false = 直接挂 iframe，不显示海报占位
+  const effectiveShowPoster = cfgShowPoster !== false && showPoster;
 
   const handleMouseEnter = () => {
     if (unmountTimerRef.current) { clearTimeout(unmountTimerRef.current); unmountTimerRef.current = null; }
@@ -304,6 +319,12 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
       className="gallery-card-wrapper"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      // ★ 2026-08-06：透传后台「卡片宽度/高度」到卡片根（cardWidth>0 时按固定像素，<=0 自适应）
+      style={{
+        height: cardHeight ? `${cardHeight}px` : undefined,
+        maxWidth: cardWidth ? `${cardWidth}px` : undefined,
+        width: cardWidth ? `${cardWidth}px` : undefined,
+      }}
     >
       {/* 3D 容器：流式悬停加载，非流式始终装载（海报覆盖直到定位完成） */}
       {shouldShow3D && (
@@ -329,7 +350,7 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
             但必须 pointer-events:none 让点击穿透到下方的 3D（拖拽用）。
             之前 hover 时 streamRevealed 被重置为 false → 海报可见且可点击 → 点 3D 区域也打开弹框。
             现在只在 3D 未显示时才让海报可点击（打开弹框），3D 显示时只允许"查看详情"按钮触发。 */}
-      {showPoster && (
+      {effectiveShowPoster && (
         <div
           className={`gallery-card-poster${isPosterOverlay ? ' gallery-card-poster--overlay' : ''}${isPosterHidden ? ' poster-ready' : ''}`}
           style={{ pointerEvents: shouldShow3D ? 'none' : 'auto' }}
@@ -356,6 +377,20 @@ function GalleryHoverCard({ model, isZh, onDetail, isPinned = false, isLoaded = 
 
 function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError }: GalleryStreamCardProps) {
   const t = getT();
+  // ★ 2026-08-06 修复：GalleryStreamCard 此前直接用 `isZh`（未定义），导致页面渲染异常。
+  //   isZh 需从 useTranslation 获取，与 GalleryHoverCard 一致。
+  const { language } = useTranslation();
+  const isZh = language === 'zh-CN';
+  // ★ 2026-08-06 修复：GalleryStreamCard 此前直接用 `viewerBasePath`（主组件 state，子组件无定义）。
+  //   改为自身管理：首屏用兜底路径 getViewerBase()，mount 后 resolveViewer 解析全局 stable 引擎并升级。
+  const [viewerBasePath, setViewerBasePath] = useState<string>(getViewerBase());
+  useEffect(() => {
+    let alive = true;
+    resolveViewer({ engineType: 'iframe' })
+      .then((res) => { if (alive && res.viewerPath) setViewerBasePath(res.viewerPath); })
+      .catch(() => { /* 保持兜底路径 */ });
+    return () => { alive = false; };
+  }, []);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
   const modelId = model.id || model.model_url || '';
@@ -744,6 +779,20 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   // ★ 面板 X/Y 偏移（后台 config.model_switcher_x/y）：正数向对应方向偏移
   const switcherOffsetX = typeof cfg.model_switcher_x === 'number' ? cfg.model_switcher_x : 0;
   const switcherOffsetY = typeof cfg.model_switcher_y === 'number' ? cfg.model_switcher_y : 0;
+  // ★ 2026-08-06：面板宽高 + 折叠态
+  const switcherWidth = typeof cfg.model_switcher_width === 'number' && cfg.model_switcher_width > 0 ? cfg.model_switcher_width : 220;
+  const switcherHeight = typeof cfg.model_switcher_height === 'number' ? cfg.model_switcher_height : 0;
+  const switcherDefaultCollapsed = cfg.model_switcher_collapsed === true;
+  const switcherAutoCollapse = cfg.model_switcher_auto_collapse === true;
+  // ★ 2026-08-06 修复：透传「3D-SOG 实验室」标签页的卡片配置到 GalleryHoverCard
+  //   card_height: 卡片高度；show_poster: 是否显示海报占位；
+  //   hover_load: 悬浮才加载 iframe（默认 true，避免多 WebGL 同开卡死）；
+  //   hover_preview: 悬浮自动预览
+  const cardHeightPx = typeof cfg.card_height === 'number' ? cfg.card_height : 260;
+  const cardWidthPx = typeof cfg.card_width === 'number' && cfg.card_width > 0 ? cfg.card_width : 0;
+  const showPoster = cfg.show_poster !== false;
+  const hoverLoad = cfg.hover_load !== false;
+  const hoverPreview = cfg.hover_preview !== false;
 
   // ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：用菜单级 menuEngine 解析后台版本
   //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
@@ -1301,8 +1350,19 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       {/* 主内容区 */}
       <main className="gallery-main">
 
-        {/* 网格顶部：干净，不显示模型切换开关按钮（网格本身就是模型列表） */}
-        <div style={{ fontSize: 13, color: '#7f92b8', marginBottom: 12 }}>{t.gallery.pageTitle}</div>
+        {/* 网格顶部：显示模型切换面板按钮（背景配置 model_switcher_* 才有视觉反馈） */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <div style={{ fontSize: 13, color: '#7f92b8' }}>{t.gallery.pageTitle}</div>
+          <Button
+            size="small"
+            icon={<MenuOutlined />}
+            onClick={() => setShowSidebar(true)}
+            disabled={!showSwitcher}
+            title={showSwitcher ? '显示模型切换面板（X/Y/宽高/折叠配置生效处）' : '后台「显示模型切换面板」已关闭'}
+          >
+            模型列表 {showSidebar ? '(已显示)' : ''}
+          </Button>
+        </div>
 
         {/* 加载状态 - 骨架屏 */}
         {loading && (
@@ -1379,6 +1439,12 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                   isPinned={detailModel?.id === model.id}
                   isLoaded={loadedModelIds.has(model.id)}
                   onRegisterSlot={registerGridSlot}
+                  // ★ 2026-08-06：透传后台「3D-SOG 实验室」配置到 GalleryHoverCard，使后台配置真实生效
+                  cardHeight={cardHeightPx}
+                  cardWidth={cardWidthPx}
+                  cfgShowPoster={showPoster}
+                  cfgHoverLoad={hoverLoad}
+                  cfgHoverPreview={hoverPreview}
                 />
               ))}</section>
 
@@ -1440,8 +1506,16 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
           visible={showSidebar}
           activeModelId={sidebarActiveModelId}
           side={switcherSide}
+          width={switcherWidth}
           offsetX={switcherOffsetX}
           offsetY={switcherOffsetY}
+          height={switcherHeight}
+          defaultCollapsed={switcherDefaultCollapsed}
+          autoCollapseOnIdle={switcherAutoCollapse}
+          // ★ 2026-08-06：透传宽高 + 折叠配置（后台可动态控制）
+          height={typeof cfg.model_switcher_height === 'number' ? cfg.model_switcher_height : 0}
+          defaultCollapsed={cfg.model_switcher_collapsed === true}
+          autoCollapseOnIdle={cfg.model_switcher_auto_collapse === true}
           onModelChange={(model) => {
             setSidebarActiveModelId(model.id);
             openDetail(model); // 点击模型项 → 打开详情弹框

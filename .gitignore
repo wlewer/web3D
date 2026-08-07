@@ -80,3 +80,5 @@ src/opensource/
 *.sqlite
 *.sqlite3
 web3d*.db
+.playwright-cli/
+web3d_test.db

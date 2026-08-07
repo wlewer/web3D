@@ -2,7 +2,7 @@
 实验性AI 3D生成功能 - 后台管理专用
 TODO: 需要实施完整的TripoSR和HuggingFace服务
 """
-from fastapi import APIRouter, UploadFile, File, BackgroundTasks, HTTPException, Form, Depends
+from fastapi import APIRouter, UploadFile, File, BackgroundTasks, HTTPException, Form, Depends, Request
 from fastapi.responses import JSONResponse, FileResponse
 import uuid
 import asyncio
@@ -460,21 +460,13 @@ async def get_task_status(task_id: str):
 
 
 def _load_history_tasks() -> list:
-    """从 models/opensplat/_logs/tasks_meta.json 加载历史任务元数据。
+    """从 models/opensplat/_logs/tasks_meta.json 加载历史任务元数据（持久化，重启不丢）。
 
-    历史任务（如 banana_real）由人工/脚本录入，持久化到文件，
-    重启后依然存在（task_store 是内存/Redis，会丢）。
+    委托给 app.core.task_store.load_history_tasks 统一实现。
     """
-    root = Path(__file__).resolve().parents[4]
-    meta_file = root / 'models' / 'opensplat' / '_logs' / 'tasks_meta.json'
-    if not meta_file.exists():
-        return []
     try:
-        import json as _json
-        data = _json.loads(meta_file.read_text(encoding='utf-8', errors='replace'))
-        if isinstance(data, dict):
-            return list(data.values())
-        return []
+        from app.core.task_store import load_history_tasks
+        return load_history_tasks()
     except Exception as e:
         logger.warning(f"[EXPERIMENTAL] 读取历史任务元数据失败: {e}")
         return []
@@ -484,9 +476,12 @@ def _load_history_tasks() -> list:
 async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     """列出所有任务（按创建时间倒序），可按 engine 过滤。
 
-    合并两类来源：
+    合并三类来源（优先级从高到低，后者补充前者）：
       1. task_store 实时任务（内存/Redis）
       2. 历史任务元数据（models/opensplat/_logs/tasks_meta.json，持久化）
+      3. 磁盘 _logs/*.log 兜底：若某日志文件无对应任务元数据，自动生成兜底任务，
+         保证「日志列表」总能显示磁盘上真实存在的训练日志（根因修复：
+         原仅依赖内存/历史，未持久化的任务重启后日志页查不到）。
     engine: 可选过滤，如 'opensplat' / 'hunyuan3d'；空则返回全部。
     """
     store = get_task_store()
@@ -502,12 +497,53 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
         tid = h.get('task_id') or h.get('uid')
         if tid and tid not in seen:
             live_tasks.append(h)
+            seen.add(tid)
+    # 兜底：扫描磁盘 _logs/*.log，生成缺失的兜底任务，保证日志列表不漏显示
+    if engine in ('', 'opensplat'):
+        for log_task in _scan_disk_log_tasks():
+            tid = log_task.get('task_id') or log_task.get('uid')
+            if tid and tid not in seen:
+                live_tasks.append(log_task)
+                seen.add(tid)
     if engine:
         live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
-    # 按创建时间倒序
-    live_tasks.sort(key=lambda t: t.get('created_at', ''), reverse=True)
+    # 按创建时间倒序（无 created_at 的按日志 mtime 兜底）
+    live_tasks.sort(key=lambda t: t.get('created_at') or t.get('_log_mtime', ''), reverse=True)
     total = len(live_tasks)
     return {"total": total, "tasks": live_tasks[offset: offset + limit]}
+
+
+def _scan_disk_log_tasks() -> list:
+    """扫描 models/opensplat/_logs/*.log，为没有任务元数据的日志生成兜底任务。
+
+    兜底任务字段：uid/task_id、engine=opensplat、status=unknown（仅表示日志存在，
+    状态未知，前端可显示日志但无进度）、created_at 用日志 mtime 兜底。
+    这样即便任务从未持久化，重启后日志列表也能显示磁盘上的真实日志。
+    """
+    root = Path(__file__).resolve().parents[4]
+    log_dir = root / 'models' / 'opensplat' / '_logs'
+    if not log_dir.exists():
+        return []
+    import time as _time
+    tasks = []
+    for log_file in log_dir.glob('*.log'):
+        uid = log_file.stem
+        if uid in ('tasks_meta',):
+            continue
+        mtime = log_file.stat().st_mtime
+        tasks.append({
+            'task_id': uid,
+            'uid': uid,
+            'engine': 'opensplat',
+            'status': 'unknown',
+            'message': '检测到磁盘日志文件（历史/未持久化任务），仅展示日志',
+            'created_at': _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime(mtime)),
+            '_log_mtime': _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime(mtime)),
+            'has_log': True,
+            'log_size': log_file.stat().st_size,
+        })
+    return tasks
+
 
 
 def _read_log_file(log_file: Path, offset_lines: int = 0, max_chars: int = 40000) -> dict:
@@ -656,6 +692,93 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0):
                 logger.warning(f"[EXPERIMENTAL] 读取模型 {f.name} 失败: {e}")
     models.sort(key=lambda m: m.get('modified_ts', 0), reverse=True)
     return {"total": len(models), "models": models[offset: offset + limit]}
+
+
+@router.post("/opensplat/models/import")
+async def import_opensplat_model(
+    request: Request,
+):
+    """将精修/生成的 PLY 模型一键导入模型库（官网绑定用）。
+
+    接收 JSON：
+      - name: 目标文件名（如 refined_1234567890.ply）
+      - source_url: 源 PLY 的 URL 或相对路径
+      - refine_rounds: 精修轮数（可选，用于标记）
+
+    逻辑：从 static-models/opensplat/ 复制一份到 models/opensplat/ 作为正式入库模型，
+          返回入库后的模型信息。若源文件不存在则返回 400。
+    """
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"请求体必须是 JSON: {e}")
+
+    name = data.get('name', '')
+    source_url = data.get('source_url', '')
+
+    if not source_url:
+        raise HTTPException(status_code=400, detail="缺少 source_url")
+
+    # 解析源文件路径
+    root = Path(__file__).resolve().parents[4]
+    opensplat_dir = root / 'models' / 'opensplat'
+    static_dir = root / 'backend' / 'static' / 'static-models' / 'opensplat'
+
+    # source_url 可能是完整 URL 或相对路径
+    src_path = None
+    if source_url.startswith('/static-models/opensplat/'):
+        fname = source_url.replace('/static-models/opensplat/', '')
+        candidate = static_dir / fname
+        if candidate.exists():
+            src_path = candidate
+    if not src_path and source_url.startswith('http'):
+        # 从 URL 提取文件名
+        fname = source_url.rsplit('/', 1)[-1]
+        candidate = opensplat_dir / fname
+        if candidate.exists():
+            src_path = candidate
+    if not src_path:
+        # 直接当文件名在 opensplat_dir 中查找
+        fname = source_url.rsplit('/', 1)[-1]
+        for d in [static_dir, opensplat_dir]:
+            c = d / fname
+            if c.exists():
+                src_path = c
+                break
+
+    if not src_path or not src_path.exists():
+        raise HTTPException(status_code=404, detail=f"源模型文件不存在: {source_url}")
+
+    # 确定目标名称
+    target_name = name or f"library_{src_path.stem}.ply"
+    target_path = opensplat_dir / target_name
+
+    # 避免覆盖已有文件
+    if target_path.exists():
+        base, ext = os.path.splitext(target_name)
+        counter = 1
+        while target_path.exists():
+            target_name = f"{base}_{counter}{ext}"
+            target_path = opensplat_dir / target_name
+            counter += 1
+
+    # 复制到模型库
+    shutil.copy2(src_path, target_path)
+    size = target_path.stat().st_size
+
+    logger.info(f"[EXPERIMENTAL] 模型导入: {src_path} → {target_path} ({size} bytes)")
+
+    return {
+        "success": True,
+        "name": target_name,
+        "uid": target_path.stem,
+        "size_mb": round(size / 1048576, 2),
+        "result_url": f"/static-models/opensplat/{target_name}",
+        "refine_rounds": data.get('refine_rounds', 0),
+        "message": "已导入模型库",
+    }
 
 
 @router.post("/llm/test")

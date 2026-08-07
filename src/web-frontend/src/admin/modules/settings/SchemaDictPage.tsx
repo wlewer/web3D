@@ -33,6 +33,10 @@ interface TableInfo {
   rowCount?: number;
   columns: ColumnInfo[];
   ddl: string;
+  /** 表中文描述（来自 schema_dict） */
+  comment?: string;
+  /** 表创建时间（来自 schema_dict，到秒） */
+  created_at?: string;
 }
 
 interface SchemaData {
@@ -49,6 +53,32 @@ const ownerHash = (s: string) => {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
   return Math.abs(h);
+};
+
+/** 常见字段名 -> 中文名映射，用于字段表格展示中文描述（DDL 无字段注释时的兜底） */
+const FIELD_CN: Record<string, string> = {
+  id: '主键ID', uid: '唯一标识', name: '名称', title: '标题', type: '类型',
+  status: '状态', created_at: '创建时间', updated_at: '更新时间', deleted_at: '删除时间',
+  user_id: '用户ID', username: '用户名', email: '邮箱', phone: '手机号',
+  password: '密码', avatar: '头像', nickname: '昵称', role: '角色',
+  description: '描述', remark: '备注', config_key: '配置键', config_value: '配置值',
+  value: '值', key: '键', label: '标签', sort_order: '排序号',
+  is_active: '是否启用', is_deleted: '是否删除', tenant_id: '租户ID',
+  file_name: '文件名', file_path: '文件路径', file_size: '文件大小',
+  source_format: '源格式', target_format: '目标格式', progress: '进度',
+  message: '消息', output_path: '输出路径', url: '链接', path: '路径',
+  category: '分类', content: '内容', data: '数据', json: 'JSON数据',
+  img_url: '图片链接', image: '图片', thumbnail: '缩略图',
+  model_id: '模型ID', model_url: '模型链接', format: '格式',
+  view_count: '浏览数', like_count: '点赞数', download_count: '下载数',
+  parent_id: '父级ID', level: '层级', order: '顺序', enabled: '启用',
+};
+
+/** 取字段中文名：精确匹配 -> 包含匹配 -> 原名 */
+const fieldCn = (name: string): string => {
+  if (FIELD_CN[name]) return FIELD_CN[name];
+  const hit = Object.keys(FIELD_CN).find(k => name.includes(k) && k.length > 2);
+  return hit ? FIELD_CN[hit] : name;
 };
 
 /** 取运行时字段值，兼容 snake_case（后端原始）和 camelCase（axios 转换后） */
@@ -88,7 +118,7 @@ const SchemaDictPage: React.FC = () => {
       render: (cid: number) => <Text type="secondary">{cid}</Text>,
     },
     {
-      title: '字段名', dataIndex: 'name', key: 'name', width: 220,
+      title: '字段名', dataIndex: 'name', key: 'name', width: 200,
       render: (name: string, record: any) => {
         const pk = val<boolean>(record, 'is_pk', 'isPk');
         return (
@@ -98,6 +128,10 @@ const SchemaDictPage: React.FC = () => {
           </Space>
         );
       },
+    },
+    {
+      title: '中文名', dataIndex: 'name', key: 'cnName', width: 140,
+      render: (name: string) => <Text type="secondary">{fieldCn(name)}</Text>,
     },
     {
       title: '类型', dataIndex: 'type', key: 'type', width: 120,
@@ -172,7 +206,16 @@ const SchemaDictPage: React.FC = () => {
       },
     },
     {
-      title: '字段数', key: 'colCount', width: 100,
+      title: '中文描述', dataIndex: 'comment', key: 'comment', width: 220,
+      render: (_: any, record: any) => {
+        const c = record.comment || '';
+        return c
+          ? <Text>{c}</Text>
+          : <Text type="secondary" style={{ fontSize: 12 }}>（未填写）</Text>;
+      },
+    },
+    {
+      title: '字段数', key: 'colCount', width: 90,
       sorter: (a: any, b: any) => getColCount(a) - getColCount(b),
       render: (_: any, record: any) => (
         <Tag color="processing">{getColCount(record)}</Tag>
@@ -196,6 +239,17 @@ const SchemaDictPage: React.FC = () => {
         return pkNames.length > 0
           ? <Text code style={{ fontSize: 11 }}>{pkNames.join(', ')}</Text>
           : <Text type="secondary">-</Text>;
+      },
+    },
+    {
+      title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170,
+      sorter: (a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')),
+      defaultSortOrder: 'descend',
+      render: (_: any, record: any) => {
+        const t = record.created_at || '';
+        return t
+          ? <Text style={{ fontSize: 12 }}>{t}</Text>
+          : <Text type="secondary" style={{ fontSize: 12 }}>未知</Text>;
       },
     },
     {

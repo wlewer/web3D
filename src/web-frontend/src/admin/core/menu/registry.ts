@@ -29,6 +29,7 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/settings/model-convert': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.ModelConvertPage }))),
   '/admin/settings/streaming-test': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.StreamingTestPage }))),
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
+  '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）
@@ -50,6 +51,7 @@ export const componentKeyToRoute: Record<string, string> = {
   ModelConvertPage: '/admin/settings/model-convert',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
+  VideoToImgsPage: '/admin/media/video-imgs',
 };
 
 // 根据 component_key 解析出可渲染的组件（菜单动态路由核心）

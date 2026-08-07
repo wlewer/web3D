@@ -976,7 +976,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       modelRef.current = splat;
 
       // 添加到SparkRenderer
-      sparkRef.current.add(splat);
+      // ★ 2026-08-06 修复：sparkRef 可能为 null（SparkRenderer 未初始化 / initScene 提前返回 / 渲染器降级），
+      //   此时降级直接加入 scene，避免 `Cannot read properties of null (reading 'add')`
+      if (sparkRef.current) {
+        sparkRef.current.add(splat);
+      } else if (sceneRef.current) {
+        sceneRef.current.add(splat);
+      } else {
+        console.warn('[Base3DViewer] 无 sparkRef/sceneRef，无法挂载 SplatMesh');
+      }
 
       // 应用模型变换（方向/坐标系校正）
       applyModelTransform(splat, effectiveModelTransform);
