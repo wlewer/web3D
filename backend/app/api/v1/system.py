@@ -142,7 +142,7 @@ async def _ensure_schema_dict(db: AsyncSession) -> None:
     db_url = str(engine.url)
     if "sqlite" in db_url:
         import os
-        # sqlite:///./web3d_test.db -> 解析路径
+        # sqlite:///./web3d.db -> 解析路径
         path_part = db_url.split("sqlite", 1)[1]
         path_part = path_part.lstrip("+aiosqlite:").lstrip(":///").lstrip("://").strip()
         # 兼容相对路径：相对 backend/ 目录

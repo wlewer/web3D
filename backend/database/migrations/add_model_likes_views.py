@@ -7,7 +7,7 @@ import sqlite3
 import os
 import sys
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'web3d_test.db')
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'web3d.db')
 
 
 def migrate():

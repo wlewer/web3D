@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     
     # ==================== 数据库配置 ====================
     # 开发环境使用SQLite（无需配置）
-    DATABASE_URL: str = "sqlite+aiosqlite:///./web3d_test.db"
+    DATABASE_URL: str = "sqlite+aiosqlite:///./web3d.db"
     # 生产环境使用PostgreSQL
     # DATABASE_URL: str = "postgresql://web3d_user:web3d_password_2025@localhost:5432/web3d"
     DATABASE_POOL_SIZE: int = 20

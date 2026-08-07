@@ -37,7 +37,6 @@ def add_tenant_id_to_models():
     try:
         # 查找SQLite数据库路径
         db_candidates = [
-            backend_dir / "web3d_test.db",
             backend_dir / "web3d.db",
             backend_dir / "database" / "web3d.db",
         ]
