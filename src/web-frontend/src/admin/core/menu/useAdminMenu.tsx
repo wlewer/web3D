@@ -87,6 +87,13 @@ export function useAdminMenu() {
     fetchMenus();
   }, [fetchMenus]);
 
+  // ★ 监听菜单变更事件（AdminMenuManagement 保存/删除后触发），实时刷新侧边栏
+  useEffect(() => {
+    const handler = () => fetchMenus();
+    window.addEventListener('navmenu:updated', handler);
+    return () => window.removeEventListener('navmenu:updated', handler);
+  }, [fetchMenus]);
+
   // 构建 antd Menu items（递归），按角色过滤
   const buildMenuItems = useCallback(
     (nodes: AdminMenuNode[]): AntdMenuItem[] => {

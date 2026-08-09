@@ -1,0 +1,1 @@
+import{t as e}from"./index-DPZseyiI.js";export{e as AnnotationEditorPage,e as default};

@@ -9,7 +9,8 @@
  */
 
 import React, { useState, useRef, useEffect, Suspense } from 'react';
-import { Upload, Button, Alert, Spin, Progress, Drawer, Tag, Popover, message, Modal } from 'antd';
+import { Upload, Button, Alert, Spin, Progress, Drawer, Tag, Popover, Modal } from 'antd';
+import { message } from '@/shared/message';
 import { getApiBase } from '../../../../utils/apiConfig';
 import {
   CloudUploadOutlined,

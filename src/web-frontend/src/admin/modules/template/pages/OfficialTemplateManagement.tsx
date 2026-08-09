@@ -10,23 +10,8 @@
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import {
-  Button,
-  Space,
-  Tag,
-  Switch,
-  Input,
-  InputNumber,
-  Modal,
-  message,
-  Popconfirm,
-  Card,
-  Tooltip,
-  Tabs,
-  Checkbox,
-  Drawer,
-  type TableColumnsType,
-} from 'antd';
+import { Button, Space, Tag, Switch, Input, InputNumber, Modal, Popconfirm, Card, Tooltip, Tabs, Checkbox, Drawer, type TableColumnsType,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   ReloadOutlined,
   EditOutlined,
@@ -996,7 +981,7 @@ export const OfficialTemplateManagement: React.FC = () => {
               onChange={(e) => setEditColorHex(e.target.value)}
               placeholder="如: #667eea"
               maxLength={7}
-              addonBefore={<span style={{
+              prefix={<span style={{
                 display: 'inline-block',
                 width: 18,
                 height: 18,

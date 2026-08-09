@@ -1,0 +1,1 @@
+import{o as e}from"./index-DPZseyiI.js";export{e as UploadPage};

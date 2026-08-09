@@ -5,7 +5,7 @@
  */
 
 import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from 'axios';
-import { message } from 'antd';
+import { message } from '@/shared/message';
 
 // ===== snake_case → camelCase 转换 =====
 function snakeToCamel(str: string): string {

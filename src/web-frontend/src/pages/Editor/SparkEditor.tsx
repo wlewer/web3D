@@ -4,7 +4,8 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Button, message, Space, Slider, Switch } from 'antd';
+import { Button, Space, Slider, Switch } from 'antd';
+import { message } from '@/shared/message';
 import {
   SaveOutlined,
   UndoOutlined,

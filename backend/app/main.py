@@ -27,6 +27,29 @@ from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
 from app.core.tenant_middleware import TenantResolverMiddleware
 from app.core.tenant_filter import install_tenant_filter
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+
+# 允许在 /static-models 下直接访问的 3D 模型扩展名白名单
+# 目的：models/ 整目录被挂载到 /static-models，若不限制，_work_<uid>/nerf_project/images/*.jpg
+# 等原始上传图会通过 URL 直接泄露（隐私/安全风险）。这里只放行模型文件，拒绝图片/JSON/目录。
+_STATIC_MODELS_ALLOWED_EXTS = {
+    '.ply', '.splat', '.spz', '.glb', '.gltf', '.obj', '.fbx', '.stl', '.drc', '.bin',
+}
+
+
+class StaticModelsGuardMiddleware(BaseHTTPMiddleware):
+    """/static-models 扩展名白名单：仅放行 3D 模型文件，拦截图片/meta.json/_work_ 目录等。"""
+
+    async def dispatch(self, request, call_next):
+        path = request.url.path
+        if path.startswith('/static-models'):
+            ext = os.path.splitext(path)[1].lower()
+            if ext not in _STATIC_MODELS_ALLOWED_EXTS:
+                # 非模型文件（含 _work_* 原始图片、meta.json、目录浏览）→ 拒绝
+                return Response(status_code=404)
+        return await call_next(request)
 
 
 async def _ensure_streaming_format_constraint(session) -> None:
@@ -181,6 +204,9 @@ def create_application() -> FastAPI:
     
     # 配置租户解析中间件（在CORS之后、限流之前）
     application.add_middleware(TenantResolverMiddleware)
+
+    # ★ 商业级安全：/static-models 扩展名白名单（防 _work_* 原图泄露）
+    application.add_middleware(StaticModelsGuardMiddleware)
     
     # 配置限流中间件
     setup_rate_limiting(application)

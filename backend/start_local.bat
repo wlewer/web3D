@@ -1,22 +1,10 @@
 @echo off
-REM 创建虚拟环境
-"D:\Program Files\Python-3.12.13\python.exe" -m venv ..\.venv
-
-if %errorlevel% equ 0 (
-    echo 虚拟环境创建成功
-    REM 安装依赖
-    ..\.venv\Scripts\pip install -r requirements.txt
-    
-    if %errorlevel% equ 0 (
-        echo 依赖安装完成
-        echo.
-        echo 启动后端服务...
-        ..\.venv\Scripts\uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-    ) else (
-        echo 依赖安装失败
-        pause
-    )
-) else (
-    echo 虚拟环境创建失败
+REM 统一使用项目虚拟环境 .venv312（避免误用系统其他 Python 版本如 Python38）
+if not exist "..\.venv312\Scripts\python.exe" (
+    echo [错误] 未找到 .venv312，请先运行根目录「启动本地开发.bat」
     pause
+    exit /b 1
 )
+echo [✓] 使用项目虚拟环境 .venv312
+"..\.venv312\Scripts\pip.exe" install -r requirements.txt -q
+"..\.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000

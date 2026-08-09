@@ -4,19 +4,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import {
-  Card,
-  Row,
-  Col,
-  Descriptions,
-  Tag,
-  Button,
-  Space,
-  Spin,
-  message,
-  Statistic,
-  Tooltip,
-} from 'antd';
+import { Card, Row, Col, Descriptions, Tag, Button, Space, Spin, Statistic, Tooltip,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   ArrowLeftOutlined,
   EditOutlined,

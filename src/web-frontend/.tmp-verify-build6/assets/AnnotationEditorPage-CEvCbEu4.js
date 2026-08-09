@@ -1,0 +1,1 @@
+import{t as e}from"./index-BSuw6GLZ.js";export{e as AnnotationEditorPage,e as default};

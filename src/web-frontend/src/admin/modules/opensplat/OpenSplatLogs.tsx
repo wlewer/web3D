@@ -10,9 +10,8 @@
  *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
  */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, message, Tooltip,
-} from 'antd';
+import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   FileTextOutlined, ReloadOutlined, CheckCircleOutlined, CloseCircleOutlined, SyncOutlined,
 } from '@ant-design/icons';

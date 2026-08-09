@@ -12,7 +12,8 @@ const FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
  *   3. 自动居中镜头，标注流式标签
  */
 import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
-import { Modal, Tag, Button, message, Tooltip } from 'antd';
+import { Modal, Tag, Button, Tooltip } from 'antd';
+import { message } from '@/shared/message';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 import { modelApi } from '@/admin/modules/model/api';

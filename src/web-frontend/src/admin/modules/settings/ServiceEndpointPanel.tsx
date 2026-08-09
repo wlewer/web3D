@@ -9,14 +9,8 @@
  * 并自动探活，失败给出明确提示，不会把错误地址写死导致白屏。
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Input,
-  Space,
-  Typography,
-  message,
-} from 'antd';
+import { Alert, Button, Input, Space, Typography,  } from 'antd';
+import { message } from '@/shared/message';
 import { ApiOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { settingsApi } from './api';
 import { getApiBase, setApiBase } from '@/utils/apiConfig';

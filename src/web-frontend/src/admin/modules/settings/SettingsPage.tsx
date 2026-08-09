@@ -1,19 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Input,
-  Radio,
-  Select,
-  Space,
-  Spin,
-  Switch,
-  Tabs,
-  Tag,
-  Typography,
-  message,
-  theme,
-} from 'antd';
+import { Alert, Button, Input, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, theme,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   ApiOutlined,
   CloudOutlined,

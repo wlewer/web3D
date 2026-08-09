@@ -6,19 +6,19 @@ echo ============================================================
 echo.
 
 echo [1/4] 检查Python环境...
-python --version
+"..\.venv312\Scripts\python.exe" --version
 if errorlevel 1 (
-    echo ❌ Python未安装或未添加到PATH
+    echo ❌ 项目虚拟环境 .venv312 未找到，请先运行根目录「启动本地开发.bat」
     exit /b 1
 )
-echo ✅ Python环境正常
+echo ✅ Python环境正常（.venv312）
 echo.
 
 echo [2/4] 检查numpy-stl依赖...
-python -c "import stl; print('✅ numpy-stl已安装')" 2>nul
+"..\.venv312\Scripts\python.exe" -c "import stl; print('✅ numpy-stl已安装')" 2>nul
 if errorlevel 1 (
     echo ❌ numpy-stl未安装
-    echo 请运行: pip install numpy-stl==3.0.0
+    echo 请运行: ..\.venv312\Scripts\pip.exe install numpy-stl==3.0.0
     exit /b 1
 )
 echo.
@@ -27,7 +27,7 @@ echo [3/4] 检查后端服务...
 curl -s http://localhost:8000/health >nul 2>&1
 if errorlevel 1 (
     echo ⚠️  后端服务未运行
-    echo 请运行: cd backend ^&^& python -m uvicorn app.main:create_application --factory --host 0.0.0.0 --port 8000
+    echo 请运行: backend\start.bat
 ) else (
     echo ✅ 后端服务运行中 (http://localhost:8000)
 )

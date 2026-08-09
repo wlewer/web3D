@@ -12,7 +12,7 @@ if %ERRORLEVEL% NEQ 0 (
     echo.
     echo 正在启动后端服务...
     cd /d %~dp0
-    start "Web3D Backend" cmd /k "python -m uvicorn app.main:app --reload --port 8000"
+    start "Web3D Backend" cmd /k "cd /d %~dp0 && ..\.venv312\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
     echo ✅ 后端服务启动中，请等待5秒...
     timeout /t 5 /nobreak >nul
 ) else (

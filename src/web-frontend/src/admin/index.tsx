@@ -16,6 +16,14 @@ import { authProvider } from './core/providers/authProvider';
 import { dataProvider } from './core/providers/dataProvider';
 import { i18nProvider } from './core/providers/i18nProvider';
 import { getCurrentTheme } from './core/config/theme';
+import { setGlobalMessage } from '@/shared/message';
+
+/** 内部组件：在 App 上下文内初始化全局 message 实例（消除静态 message 弃用警告） */
+const AppMessageInitializer: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { message } = AntdApp.useApp();
+  setGlobalMessage(message);
+  return <>{children}</>;
+};
 
 // 创建 React Query 客户端
 const queryClient = new QueryClient({
@@ -65,18 +73,20 @@ export const AdminEntry: React.FC = () => {
           theme={theme}
         >
           <AntdApp>
-            <Refine
-              dataProvider={dataProvider}
-              authProvider={authProvider}
-              i18nProvider={i18nProvider}
-              options={{
-                syncWithLocation: false,
-                warnWhenUnsavedChanges: false,
-              }}
-              notificationProvider={undefined}
-            >
-              <LoginPage />
-            </Refine>
+            <AppMessageInitializer>
+              <Refine
+                dataProvider={dataProvider}
+                authProvider={authProvider}
+                i18nProvider={i18nProvider}
+                options={{
+                  syncWithLocation: false,
+                  warnWhenUnsavedChanges: false,
+                }}
+                notificationProvider={undefined}
+              >
+                <LoginPage />
+              </Refine>
+            </AppMessageInitializer>
           </AntdApp>
         </ConfigProvider>
       </QueryClientProvider>
@@ -91,20 +101,22 @@ export const AdminEntry: React.FC = () => {
         theme={theme}
       >
         <AntdApp>
-          <Refine
-            dataProvider={dataProvider}
-            authProvider={authProvider}
-            i18nProvider={i18nProvider}
-            options={{
-              syncWithLocation: false,
-              warnWhenUnsavedChanges: false,
-            }}
-            notificationProvider={undefined}
-          >
-            <ProtectedRoute>
-              <AdminApp />
-            </ProtectedRoute>
-          </Refine>
+          <AppMessageInitializer>
+            <Refine
+              dataProvider={dataProvider}
+              authProvider={authProvider}
+              i18nProvider={i18nProvider}
+              options={{
+                syncWithLocation: false,
+                warnWhenUnsavedChanges: false,
+              }}
+              notificationProvider={undefined}
+            >
+              <ProtectedRoute>
+                <AdminApp />
+              </ProtectedRoute>
+            </Refine>
+          </AppMessageInitializer>
         </AntdApp>
       </ConfigProvider>
     </QueryClientProvider>

@@ -1,0 +1,1 @@
+import{a as e}from"./index-DAgYuc8M.js";export{e as BookViewerPage,e as default};

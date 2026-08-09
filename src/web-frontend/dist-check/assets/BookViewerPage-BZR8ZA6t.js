@@ -1,0 +1,1 @@
+import{a as e}from"./index-CNM5Dar9.js";export{e as BookViewerPage,e as default};

@@ -1,0 +1,1 @@
+import{i as e}from"./rolldown-runtime-B1FJdls4.js";import{vr as t}from"./showcase-CHjRvEu1.js";import{et as n}from"./button-ChksPjXY.js";var r=e(t());function i(){}var a=r.createContext({add:i,remove:i});function o(e){let t=r.useContext(a),i=r.useRef(null);return n(n=>{if(n){let r=e?n.querySelector(e):n;r&&(t.add(r),i.current=r)}else t.remove(i.current)})}export{o as t};

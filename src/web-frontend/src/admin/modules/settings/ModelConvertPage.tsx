@@ -15,10 +15,8 @@
  * - 界面紧凑无浪费空间
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  Card, Upload, Button, Select, Radio, Space, Table, Tag, Progress,
-  message, Typography, Empty, Tooltip, Row, Col, Modal, List, theme,
-} from 'antd';
+import { Card, Upload, Button, Select, Radio, Space, Table, Tag, Progress, Typography, Empty, Tooltip, Row, Col, Modal, List, theme,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   InboxOutlined, SwapOutlined, DownloadOutlined,
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,

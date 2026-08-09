@@ -4,10 +4,8 @@
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import {
-  Button, Space, Tag, Card, Tooltip, message, Popconfirm, Modal, Input, Select, Form,
-  type TableColumnsType,
-} from 'antd';
+import { Button, Space, Tag, Card, Tooltip, Popconfirm, Modal, Input, Select, Form, type TableColumnsType,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   DeleteOutlined, ReloadOutlined,
   AppstoreOutlined, CheckCircleOutlined, StopOutlined, FileAddOutlined,

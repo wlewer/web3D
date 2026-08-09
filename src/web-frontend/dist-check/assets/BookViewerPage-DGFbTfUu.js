@@ -1,0 +1,1 @@
+import{a as e}from"./index-CrezlCb3.js";export{e as BookViewerPage,e as default};

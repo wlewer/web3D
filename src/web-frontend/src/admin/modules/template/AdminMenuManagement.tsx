@@ -16,14 +16,12 @@
  * 注意：axios 仅对「响应」做 snake→camel，请求不转换，故保存时必须显式构造 snake_case 字段名。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Tabs, Button, Table, Tag, Input, Select, Modal, Form, Radio, InputNumber,
-  Space, Popconfirm, message, TreeSelect, Tooltip, Empty, Row, Col, Divider, Switch,
-} from 'antd';
+import { Tabs, Button, Table, Tag, Input, Select, Modal, Form, Radio, InputNumber, Space, Popconfirm, TreeSelect, Tooltip, Empty, Row, Col, Divider, Switch, Card, Statistic, Progress, Alert,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   PlusOutlined, DeleteOutlined, EditOutlined,
   NodeIndexOutlined, SearchOutlined, ReloadOutlined, AppstoreOutlined,
-  ExportOutlined,
+  ExportOutlined, FolderOutlined, FolderOpenOutlined, LinkOutlined, TagsOutlined, CopyOutlined,
 } from '@ant-design/icons';
 import axiosInstance from '../../core/providers/axios';
 import { componentKeyToRoute, iconMap } from '../../core/menu/registry';
@@ -306,6 +304,8 @@ const AdminMenuManagement: React.FC = () => {
     // ★ 推迟到 Modal 挂载后再 setFieldsValue，避免 antd warning: useForm not connected
     pendingValuesRef.current = {
       ...row,
+      // ★ 显式设置 menuType，确保编辑时 Radio.Group 正确回显目录/菜单类型
+      menuType: row.menuType ?? (row.children?.length ? 0 : 1),
       label: typeof row.label === 'string' ? { zh: row.label, en: '' } : row.label,
       isVisible: row.isVisible !== false,
       isHidden: row.isHidden || false,
@@ -499,15 +499,40 @@ const AdminMenuManagement: React.FC = () => {
     }
   };
 
+  // ★ 收集某节点的所有子孙 id（含自身），用于编辑时禁用「自身 + 子孙」作为父级，避免循环引用
+  const collectDescendantIds = useCallback((nodeId: string): Set<string> => {
+    const ids = new Set<string>([nodeId]);
+    const walk = (id: string) => {
+      flatList.forEach((n) => {
+        if (n.parentId === id && !ids.has(n.id)) {
+          ids.add(n.id);
+          walk(n.id);
+        }
+      });
+    };
+    walk(nodeId);
+    return ids;
+  }, [flatList]);
+
   const parentOptions = useMemo(() => {
+    // 编辑时：禁用自身及子孙；父级只能是同 scope 的「目录类型(menuType=0)」顶级/目录菜单
+    const forbidden = editing ? collectDescendantIds(editing.id as string) : new Set<string>();
     const opts: any[] = [{ title: '无（顶级）', value: '', key: '' }];
     flatList.forEach((n) => {
-      if (n.menuType === 0 || n.children) {
-        opts.push({ title: typeof n.label === 'string' ? n.label : n.label?.zh, value: n.id, key: n.id });
+      if (n.scope && n.scope !== scope) return; // 跨 scope 不可互作父级
+      // ★ 修复（2026-08-08）：父级只能选「目录类型」(menuType=0)，不能选「菜单」或「按钮」
+      //   用户明确要求：父级菜单列表只能是顶级目录列表
+      if (n.menuType === 0) {
+        opts.push({
+          title: typeof n.label === 'string' ? n.label : n.label?.zh,
+          value: n.id,
+          key: n.id,
+          disabled: forbidden.has(n.id), // ★ 自身/子孙禁用，防止循环父级
+        });
       }
     });
     return opts;
-  }, [flatList]);
+  }, [flatList, scope, editing, collectDescendantIds]);
 
   const columns = [
     { title: '序号', width: 60, render: (_: any, __: any, i: number) => i + 1 },
@@ -582,13 +607,17 @@ const AdminMenuManagement: React.FC = () => {
       {/* ★ 布局（2026-08-06）：第一行 Tabs（官网导航/后台菜单），第二行 搜索/操作按钮 */}
       <Tabs
         activeKey={scope}
-        onChange={(k) => setScope(k as 'admin' | 'website')}
+        onChange={(k) => setScope(k as 'admin' | 'website' | 'directory')}
         items={[
           { key: 'website', label: '官网导航' },
           { key: 'admin', label: '后台菜单' },
+          { key: 'directory', label: <><FolderOutlined /> 项目目录管理</> },
         ]}
         style={{ marginBottom: 12 }}
       />
+
+      {/* ★ 项目目录管理页签（仅当 scope === 'directory' 时显示） */}
+      {scope === 'directory' && <DirectoryManagementPanel />}
 
       {/* 第二行：搜索/状态/重置 + 操作按钮 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
@@ -677,7 +706,7 @@ const AdminMenuManagement: React.FC = () => {
                       <Form.Item name="parentId" label="父级菜单">
                         <TreeSelect
                           treeData={parentOptions}
-                          placeholder="选择父级（目录类型留空）"
+                          placeholder="选择父级目录（仅显示目录类型）"
                           allowClear
                           treeDefaultExpandAll
                         />
@@ -1108,6 +1137,350 @@ const AdminMenuManagement: React.FC = () => {
           />
         </Form>
       </Modal>
+    </div>
+  );
+};
+
+// ===== 项目目录管理面板（可视化目录规范） =====
+const DirectoryManagementPanel: React.FC = () => {
+  // ★ 目录元数据（基于项目实际结构 + 开源社区最佳实践）
+  const [searchDir, setSearchDir] = useState('');
+  const [selectedDir, setSelectedDir] = useState<string | null>(null);
+
+  interface DirMeta {
+    name: string;
+    path: string;
+    size: string;           // 显示大小（如 "2.2 GB"）
+    importance: 'must' | 'should' | 'optional' | 'danger';  // 必须备份 / 建议备份 / 可重建 / 必须排除
+    description: string;
+    source?: string;        // 来源/原地址
+    tags: string[];         // 标签
+    children?: DirMeta[];
+    fileCount?: number;
+    containsModels?: boolean;
+  }
+
+  const directoryData: DirMeta[] = [
+    {
+      name: 'backend/', path: 'backend/', size: '2.2 GB', importance: 'must',
+      description: 'Python 后端服务（FastAPI），含 API、数据库、AI 模型推理',
+      tags: ['Python', 'FastAPI', 'API'],
+      children: [
+        { name: 'app/', path: 'backend/app/', size: '180 MB', importance: 'must', description: '核心应用代码：API 路由、业务逻辑、数据库模型', tags: ['核心代码'] },
+        { name: 'models/', path: 'backend/models/', size: '857 MB', importance: 'danger', description: '⚠️ AI 模型文件（大体积，不纳入版本控制）', tags: ['模型文件'], containsModels: true },
+        { name: 'tests/', path: 'backend/tests/', size: '5.4 MB', importance: 'should', description: '单元测试和集成测试', tags: ['测试'] },
+      ],
+    },
+    {
+      name: 'src/web-frontend/', path: 'src/web-frontend/', size: '860 MB', importance: 'must',
+      description: 'React 前端应用（Vite + TypeScript + Ant Design）',
+      tags: ['React', 'TypeScript', 'Ant Design'],
+      children: [
+        { name: 'src/', path: 'src/web-frontend/src/', size: '50 MB', importance: 'must', description: '前端源码：组件、页面、状态管理', tags: ['核心代码'] },
+        { name: 'node_modules/', path: 'src/web-frontend/node_modules/', size: '810 MB', importance: 'danger', description: '⚠️ npm 依赖包（通过 package.json 可重建）', tags: ['依赖包'] },
+      ],
+    },
+    {
+      name: 'src/supersplat/', path: 'src/supersplat/', size: '389 MB', importance: 'must',
+      description: 'SuperSplat 编辑器源码（3D 高斯溅射编辑器，Fork 自开源项目）',
+      tags: ['3D GS', 'SuperSplat', '开源'],
+      source: 'https://github.com/antimatter15/supersplat',
+    },
+    {
+      name: 'src/supersplat-viewer/', path: 'src/supersplat-viewer/', size: '247 MB', importance: 'must',
+      description: 'SuperSplat Viewer 查看器（3D 高斯溅射渲染引擎）',
+      tags: ['3D GS', 'Viewer', '渲染引擎'],
+      source: 'https://github.com/antimatter15/supersplat',
+    },
+    {
+      name: 'backend-node/', path: 'backend-node/', size: '239 MB', importance: 'optional',
+      description: 'Node.js 视频转换服务（FFmpeg 封装）',
+      tags: ['Node.js', 'FFmpeg', '视频处理'],
+    },
+    {
+      name: 'configs/', path: 'configs/', size: '1.2 MB', importance: 'must',
+      description: '环境配置文件（.env、docker-compose 等）',
+      tags: ['配置'],
+    },
+    {
+      name: 'node_modules/', path: 'node_modules/', size: '258 MB', importance: 'danger',
+      description: '⚠️ 根目录 npm 依赖（monorepo 工具链等）',
+      tags: ['依赖包'],
+    },
+    {
+      name: '.venv312/', path: '.venv312/', size: '2.2 GB', importance: 'danger',
+      description: '⚠️ Python 虚拟环境（279 个包，可通过 requirements.txt 重建）',
+      tags: ['虚拟环境', 'Python'],
+    },
+    {
+      name: 'docs/', path: 'docs/', size: '5 MB', importance: 'should',
+      description: '项目文档（需求/设计/技术/开发/部署文档）',
+      tags: ['文档'],
+    },
+    {
+      name: 'scripts/', path: 'scripts/', size: '2.4 MB', importance: 'should',
+      description: '管理脚本（启动/停止/备份/检查等）',
+      tags: ['脚本', '自动化'],
+    },
+    {
+      name: 'miniprogram/', path: 'miniprogram/', size: '30 MB', importance: 'should',
+      description: '微信小程序客户端（鸿蒙系统支持）',
+      tags: ['小程序', '鸿蒙'],
+    },
+    {
+      name: 'capacitor-app/', path: 'capacitor-app/', size: '48 MB', importance: 'should',
+      description: 'Capacitor 移动端应用（iOS/Android）',
+      tags: ['移动端', 'Capacitor'],
+    },
+    {
+      name: 'vendors/', path: 'vendors/', size: '2.5 GB', importance: 'danger',
+      description: '⚠️ 第三方源码学习库（libtorch.zip 等大文件，纯参考不构建）',
+      tags: ['第三方', '源码学习'],
+    },
+    {
+      name: 'previews/', path: 'previews/', size: '120 MB', importance: 'optional',
+      description: '预览图缓存（可自动重新生成）',
+      tags: ['缓存'],
+    },
+    {
+      name: 'uploads/', path: 'uploads/', size: '500 MB+', importance: 'optional',
+      description: '用户上传文件（视频抽帧结果、临时文件）',
+      tags: ['用户数据', '临时文件'],
+    },
+    {
+      name: 'oldfile/', path: 'oldfile/', size: '10 MB', importance: 'optional',
+      description: '已归档的旧版文档（历史记录）',
+      tags: ['归档'],
+    },
+    {
+      name: 'artifacts/', path: 'artifacts/', size: '80 MB', importance: 'optional',
+      description: '构建产物（PPTX、图片等生成物）',
+      tags: ['产物'],
+    },
+  ];
+
+  // 统计
+  const stats = useMemo(() => {
+    let must = 0, should = 0, optional = 0, danger = 0, totalSize = 0;
+    const count = (d: DirMeta[]) => d.forEach(item => {
+      if (item.importance === 'must') must++;
+      else if (item.importance === 'should') should++;
+      else if (item.importance === 'optional') optional++;
+      else danger++;
+      totalSize += item.children ? item.children.length : 1;
+      if (item.children) count(item.children);
+    });
+    count(directoryData);
+    return { must, should, optional, danger, total: directoryData.length };
+  }, []);
+
+  // 过滤
+  const filteredData = useMemo(() => {
+    if (!searchDir) return directoryData;
+    const q = searchDir.toLowerCase();
+    return directoryData.filter(d =>
+      d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q) ||
+      d.tags.some(t => t.toLowerCase().includes(q)) ||
+      (d.children?.some(c => c.name.toLowerCase().includes(q)) ?? false)
+    );
+  }, [searchDir]);
+
+  // 重要性颜色映射
+  const impColor: Record<string, string> = {
+    must: '#16a34a',     // 绿 - 必须备份
+    should: '#2563eb',   // 蓝 - 建议备份
+    optional: '#ca8a04', // 黄 - 可重建
+    danger: '#dc2626',   // 红 - 必须排除
+  };
+  const impLabel: Record<string, string> = {
+    must: '必须备份', should: '建议备份', optional: '可重建', danger: '必须排除',
+  };
+
+  const selectedMeta = selectedDir
+    ? [...directoryData.flatMap(d => [d, ...(d.children || [])])].find(d => d.path === selectedDir)
+    : null;
+
+  return (
+    <div style={{ padding: '0 4px' }}>
+      {/* 顶部统计卡片 */}
+      <Row gutter={12} style={{ marginBottom: 16 }}>
+        <Col span={6}>
+          <Card size="small" bordered style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}>{stats.total}</div>
+            <div style={{ fontSize: 12, color: '#666' }}>总目录数</div>
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small" bordered style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}>{stats.must} 项</div>
+            <div style={{ fontSize: 12, color: '#666' }}>必须备份</div>
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small" bordered style={{ background: '#fef2f2', borderColor: '#fca5a5' }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: '#dc2626' }}>{stats.danger} 项</div>
+            <div style={{ fontSize: 12, color: '#666' }}>必须排除</div>
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small" bordered style={{ background: '#fefce8', borderColor: '#fde047' }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: '#ca8a04' }}>{stats.optional} 项</div>
+            <div style={{ fontSize: 12, color: '#666' }}>可重建 / 缓存等</div>
+          </Card>
+        </Col>
+      </Row>
+
+      <Row gutter={16}>
+        {/* 左侧：目录树 */}
+        <Col span={9}>
+          <Card
+            size="small"
+            title={<><FolderOpenOutlined /> 目录树</>}
+            extra={
+              <Input
+                placeholder="搜索目录、功能..."
+                prefix={<SearchOutlined />}
+                value={searchDir}
+                onChange={(e) => setSearchDir(e.target.value)}
+                allowClear
+                style={{ width: 180 }}
+              />
+            }
+          >
+            <div style={{ maxHeight: 520, overflowY: 'auto' }}>
+              {filteredData.map(dir => (
+                <div key={dir.path} style={{ marginBottom: 4 }}>
+                  {/* 一级目录 */}
+                  <div
+                    onClick={() => setSelectedDir(selectedDir === dir.path ? null : dir.path)}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px',
+                      borderRadius: 6, cursor: 'pointer', transition: 'all 0.2s',
+                      background: selectedDir === dir.path ? '#eff6ff' : 'transparent',
+                      borderLeft: `3px solid ${impColor[dir.importance]}`,
+                    }}
+                    onMouseEnter={(e) => { if (selectedDir !== dir.path) e.currentTarget.style.background = '#f8fafc'; }}
+                    onMouseLeave={(e) => { if (selectedDir !== dir.path) e.currentTarget.style.background = 'transparent'; }}
+                  >
+                    <Tag color={impColor[dir.importance]} style={{ margin: 0, fontSize: 11 }}>
+                      {impLabel[dir.importance]}
+                    </Tag>
+                    <span style={{ fontWeight: 600, flex: 1 }}>{dir.name}</span>
+                    <span style={{ fontSize: 11, color: '#94a3b8' }}>{dir.size}</span>
+                  </div>
+                  {/* 子目录 */}
+                  {dir.children?.map(child => (
+                    <div
+                      key={child.path}
+                      onClick={() => setSelectedDir(selectedDir === child.path ? null : child.path)}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px 6px 28px',
+                        borderRadius: 4, cursor: 'pointer', transition: 'all 0.2s',
+                        background: selectedDir === child.path ? '#eff6ff' : 'transparent',
+                        borderLeft: `2px solid ${impColor[child.importance]}`,
+                        fontSize: 13,
+                      }}
+                    >
+                      <Tag color={impColor[child.importance]} style={{ margin: 0, fontSize: 10 }}>
+                        {child.importance === 'danger' ? '✕' : '○'}
+                      </Tag>
+                      <span style={{ flex: 1 }}>{child.name}</span>
+                      <span style={{ fontSize: 11, color: '#94a3b8' }}>{child.size}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </Card>
+        </Col>
+
+        {/* 右侧：详情面板 */}
+        <Col span={15}>
+          {selectedMeta ? (
+            <Card
+              size="small"
+              title={
+                <Space>
+                  <FolderOutlined style={{ color: impColor[selectedMeta.importance], fontSize: 18 }} />
+                  <span>{selectedMeta.name}</span>
+                  <Tag color={impColor[selectedMeta.importance]}>{impLabel[selectedMeta.importance]}</Tag>
+                </Space>
+              }
+            >
+              <Row gutter={[16, 12]}>
+                <Col span={12}>
+                  <Statistic title="大小" value={selectedMeta.size} />
+                </Col>
+                <Col span={12}>
+                  <Statistic
+                    title="重要性"
+                    value={`${selectedMeta.importance === 'danger' ? '排除' : selectedMeta.importance === 'must' ? '必须' : selectedMeta.importance === 'should' ? '建议' : '可选'}/100`}
+                    suffix={<Progress percent={selectedMeta.importance === 'must' ? 90 : selectedMeta.importance === 'should' ? 70 : selectedMeta.importance === 'optional' ? 40 : 0}
+                      strokeColor={impColor[selectedMeta.importance]} showInfo={false} size="small" style={{ width: 80 }} />}
+                  />
+                </Col>
+                <Col span={24}>
+                  <Divider orientation="left" plain>作用描述</Divider>
+                  <p style={{ color: '#334155', lineHeight: 1.8 }}>{selectedMeta.description}</p>
+                </Col>
+                {selectedMeta.source && (
+                  <Col span={24}>
+                    <Divider orientation="left" plain><LinkOutlined /> 来源信息</Divider>
+                    <a href={selectedMeta.source} target="_blank" rel="noopener noreferrer" style={{ wordBreak: 'break-all' }}>
+                      {selectedMeta.source}
+                    </a>
+                  </Col>
+                )}
+                <Col span={24}>
+                  <Divider orientation="left" plain><TagsOutlined /> 标签</Divider>
+                  <Space wrap>
+                    {selectedMeta.tags.map(t => <Tag key={t}>{t}</Tag>)}
+                  </Space>
+                </Col>
+                <Col span={24}>
+                  <Divider orientation="left" plain>操作</Divider>
+                  <Space>
+                    <Button icon={<FolderOpenOutlined />} size="small">打开文件夹</Button>
+                    <Button icon={<CopyOutlined />} size="small">复制路径</Button>
+                    {selectedMeta.containsModels && (
+                      <Alert type="warning" banner message="此目录包含 AI 模型文件，体积较大，不建议纳入 Git 版本控制" style={{ marginLeft: 8 }} />
+                    )}
+                    {selectedMeta.importance === 'danger' && (
+                      <Alert type="error" banner message="此目录已被排除在备份范围之外（依赖包/模型/缓存可重建）" style={{ marginLeft: 8 }} />
+                    )}
+                  </Space>
+                </Col>
+              </Row>
+            </Card>
+          ) : (
+            <Card size="small">
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="点击左侧目录查看详细信息"
+              >
+                <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 8 }}>
+                  💡 绿色=必须备份 | 蓝色=建议备份 | 黄色=可重建 | 红色=必须排除
+                </p>
+              </Empty>
+            </Card>
+          )}
+        </Col>
+      </Row>
+
+      {/* 底部说明 */}
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginTop: 16 }}
+        message="项目目录管理规范"
+        description={
+          <div style={{ fontSize: 12 }}>
+            <p>基于开源社区项目目录最佳实践整理。打包备份时使用 <code>scripts/backup-project.ps1</code>，
+              自动按上述规则排除 <code>.venv312/ node_modules/ models/ vendors/ uploads/ previews/</code> 等目录。</p>
+            <p style={{ marginTop: 4 }}>完整设计方案见：<code>docs/04-开发文档/组件依赖管理功能设计方案-v1.0.md</code></p>
+          </div>
+        }
+      />
     </div>
   );
 };

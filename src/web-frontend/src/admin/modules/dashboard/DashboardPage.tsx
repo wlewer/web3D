@@ -3,10 +3,8 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import {
-  Card, Row, Col, Statistic, Tag, message,
-  InputNumber, Switch, Button, Space, Typography, Divider
-} from 'antd';
+import { Card, Row, Col, Statistic, Tag, InputNumber, Switch, Button, Space, Typography, Divider } from 'antd';
+import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
   UserOutlined,
@@ -243,7 +241,7 @@ const Dashboard: React.FC = () => {
                 max={120}
                 value={carouselConfig.interval}
                 onChange={(val) => setCarouselConfig(prev => ({ ...prev, interval: val ?? 15 }))}
-                addonAfter="秒"
+                suffix="秒"
                 style={{ width: 150 }}
               />
             </div>

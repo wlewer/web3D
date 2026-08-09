@@ -33,6 +33,7 @@
     "@tweenjs/tween.js": "^25.0.0",
     "antd": "^5.29.3",
     "axios": "^1.15.0",
+    "jszip": "^3.10.1",
     "playcanvas": "^2.18.0",
     "react": "^18.3.1",
     "react-dnd": "^16.0.1",

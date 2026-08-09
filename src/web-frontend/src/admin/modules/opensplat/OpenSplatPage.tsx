@@ -7,13 +7,11 @@
  */
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Upload, Button, Alert, Card, Tag, Typography, Space, Progress, message, Segmented, Tooltip, Drawer,
-  Slider, InputNumber, Divider, Switch,
-} from 'antd';
+import { Upload, Button, Alert, Card, Tag, Typography, Space, Progress, Segmented, Tooltip, Drawer, Slider, InputNumber, Divider, Switch,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   ExperimentOutlined, ThunderboltOutlined, CloudServerOutlined, LoadingOutlined,
-  PictureOutlined, SettingOutlined,
+  PictureOutlined, SettingOutlined, SaveOutlined,
 } from '@ant-design/icons';
 import { getApiBase, getEngineBase, buildApiUrl } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3 } from '../../../components/3d';
@@ -211,6 +209,8 @@ interface OpenSplatGenerationProps {
   importedModel?: ImportedRefineModel | null;
   /** 生成页消费完 importedModel 后通知 Tabs 清空 */
   onImportConsumed?: () => void;
+  /** 训练完成时回调，通知 Tabs 切换到目标页签 */
+  onTrainingComplete?: (resultUrl: string | null, isRefine: boolean) => void;
 }
 
 // ====== localStorage 持久化 key ======
@@ -225,19 +225,26 @@ interface PersistedState {
   errorMsg: string | null;
   device: 'cpu' | 'gpu';
   refineEnabled: boolean;
-  refineHistory: Array<{ round: number; iters: number; gaussians: number; status?: string; error?: string; progress?: number; startedAt?: string }>;
+  refineHistory: Array<{ round: number; iters: number; gaussians: number; status?: string; error?: string; progress?: number; startedAt?: string; metrics?: Record<string, number> | null }>;
   refineIters: number;
   refineSsim: number;
   refineFreq: number;
   numThreads: number;
   maxImageSize: number;
   trainIters: number;
+  keepCheckpoints: number;
   aiEnabled: boolean;
   aiEarlyStop: boolean;
   aiImageFilter: boolean;
   aiParamAdvisor: boolean;
   gpuSupported: boolean | null;
   gpuInfo: string;
+  // v1.3 原生精进参数
+  resetAlphaEvery: number;
+  splitScreenSize: number;
+  stopScreenSizeAt: number;
+  shDegreeInterval: number;
+  downscaleFactor: number;
 }
 
 /** 从 localStorage 恢复状态（返回 null 表示无缓存） */
@@ -262,6 +269,7 @@ function clearPersistedState(): void {
 export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   importedModel,
   onImportConsumed,
+  onTrainingComplete,
 }) => {
   injectCSS();
   const navigate = useNavigate();
@@ -287,7 +295,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       ? true
       : (cached.current?.refineEnabled ?? false)
   );
-  const [refineHistory, setRefineHistory] = useState<Array<{ round: number; iters: number; gaussians: number }>>(
+  // v1.3：从模型列表导入精修时，若后端判定原图不可用，存此状态用于面板告警与禁用开始精修
+  const [importedRefineBlock, setImportedRefineBlock] = useState<{ model: string; reason: string } | null>(null);
+  const [refineHistory, setRefineHistory] = useState<Array<{ round: number; iters: number; gaussians: number; status?: string; error?: string; progress?: number; startedAt?: string; metrics?: Record<string, number> | null }>>(
     cached.current?.refineHistory ?? []
   );
   const [refineIters, setRefineIters] = useState(cached.current?.refineIters ?? 3000);
@@ -299,6 +309,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     if (val !== undefined && typeof val === 'number' && val <= 1.0) return 100; // 旧缓存修复
     return val ?? 100;
   });
+  // 精修检查点保留数量（默认3个，均匀分布；0=不保留中间检查点）
+  const [keepCheckpoints, setKeepCheckpoints] = useState(cached.current?.keepCheckpoints ?? 3);
 
   const galleryLoaded = useRef<Set<string>>(new Set());
   const pollRef = useRef<number | null>(null);
@@ -307,7 +319,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [numThreads, setNumThreads] = useState(cached.current?.numThreads ?? 4);
   const [maxImageSize, setMaxImageSize] = useState(cached.current?.maxImageSize ?? 2000);
-  const [trainIters, setTrainIters] = useState(cached.current?.trainIters ?? 7000);
+  const [trainIters, setTrainIters] = useState(cached.current?.trainIters ?? 3000);
 
   // 设备说明
   const [gpuSupported, setGpuSupported] = useState<boolean | null>(cached.current?.gpuSupported ?? null);
@@ -320,35 +332,52 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const [aiParamAdvisor, setAiParamAdvisor] = useState(cached.current?.aiParamAdvisor ?? false);
   const [aiInfo, setAiInfo] = useState<any>(null);
 
+  // v1.3 原生精进参数（精修）
+  const [resetAlphaEvery, setResetAlphaEvery] = useState(cached.current?.resetAlphaEvery ?? 30);
+  const [splitScreenSize, setSplitScreenSize] = useState(cached.current?.splitScreenSize ?? 0.05);
+  const [stopScreenSizeAt, setStopScreenSizeAt] = useState(cached.current?.stopScreenSizeAt ?? 4000);
+  // v1.3 原生精进参数（初训）
+  const [shDegreeInterval, setShDegreeInterval] = useState(cached.current?.shDegreeInterval ?? 1000);
+  const [downscaleFactor, setDownscaleFactor] = useState(cached.current?.downscaleFactor ?? 1);
+
+  // ★ 持久缓存开关：开启时任务状态写入 localStorage（刷新/切菜单后恢复），关闭时不缓存
+  const [persistEnabled, setPersistEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('OS_PERSIST_ON') !== 'false'; } catch { return true; }
+  });
+
   // 示例图片库
   const [exampleImages, setExampleImages] = useState<string[]>(FALLBACK_EXAMPLE_IMAGES);
   const [exampleLoading, setExampleLoading] = useState(false);
 
-  // ★ 自动持久化：关键 state 变化时写入 localStorage
+  // ★ 自动持久化：关键 state 变化时写入 localStorage（受 persistEnabled 开关控制）
   useEffect(() => {
+    if (!persistEnabled) return; // ★ 持久缓存关闭时不写入
     savePersistedState({
       status, taskId, progress, resultUrl, errorMsg, device,
       refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
       numThreads, maxImageSize, trainIters,
       aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
-      gpuSupported, gpuInfo,
+      gpuSupported, gpuInfo, keepCheckpoints,
+      resetAlphaEvery, splitScreenSize, stopScreenSizeAt, shDegreeInterval, downscaleFactor,
     });
   }, [
     status, taskId, progress, resultUrl, errorMsg, device,
     refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
-    numThreads, maxImageSize, trainIters,
+    numThreads, maxImageSize, trainIters, keepCheckpoints,
     aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
-    gpuSupported, gpuInfo,
+    gpuSupported, gpuInfo, persistEnabled,
+    resetAlphaEvery, splitScreenSize, stopScreenSizeAt, shDegreeInterval, downscaleFactor,
   ]);
 
-  // ★ 如果有缓存的进行中任务，恢复轮询
+  // ★ 如果有缓存的进行中任务，恢复轮询（持久缓存开关关闭时不恢复）
   useEffect(() => {
     if (!cached.current) return;
+    if (!persistEnabled) { cached.current = null; return; } // ★ 持久缓存关闭，丢弃缓存
     if ((cached.current.status === 'processing' || cached.current.status === 'uploading') && cached.current.taskId) {
       startPolling(cached.current.taskId);
     }
     cached.current = null; // 只恢复一次
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [persistEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 动态拉取示例图片列表（后端 /api/v1/generation/examples 读真实目录）
   useEffect(() => {
@@ -379,6 +408,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   //   - importedModel 非 null 时自动 setRefineEnabled(true) + 设置 resultUrl 预览
   //   - 消费后立即回调 onImportConsumed 清空，避免重复触发
   //   - 不影响正常生成流程（importedModel 为 null 时什么都不做）
+  //   - v1.3：若 importedModel.can_refine === false，显示明确警告并禁用"开始精修"
+  //   - v1.3 P1-②：导入模型 source_step 未知，按 6000 兜底抬升 refineIters（保证 densify 窗口非空）
   useEffect(() => {
     if (!importedModel) return;
     let url: string = importedModel.result_url || '';
@@ -389,7 +420,20 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       setStatus('completed');
       setResultUrl(url);
       setRefineEnabled(true);
-      message.success(`已导入模型「${importedModel.name}」进入精修模式`);
+      const canRefine = importedModel.can_refine !== false; // 缺省视为可精修（兼容老格式）
+      if (canRefine) {
+        setImportedRefineBlock(null);
+        // 导入模型兜底：source_step 未知，按 6000 兜底（> 1.5×多数场景 3000~4000）
+        if (refineIters < 6000) {
+          setRefineIters(6000);
+          message.info(`导入精修：已把本轮步数抬到 6000（导入模型源步数未知，兜底保证 densify 窗口非空）`);
+        }
+        message.success(`已导入模型「${importedModel.name}」进入精修模式`);
+      } else {
+        const reason = importedModel.refine_reason || '原图/COLMAP 不可用';
+        setImportedRefineBlock({ model: importedModel.name, reason });
+        message.warning(`已导入模型「${importedModel.name}」，但原图/COLMAP 不可用：${reason}`);
+      }
     } else {
       message.warning('该模型无可用预览 URL，无法导入精修');
     }
@@ -420,6 +464,92 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     return () => { if (pollRef.current) window.clearInterval(pollRef.current); };
   }, []);
 
+  // ── 从视频抽帧页一键导入：读取 ?frames=task_id，自动载入抽帧/抠图结果 ──
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tid = params.get('frames');
+    if (!tid) return;
+    // 抽帧页传入的偏好：type=matted 用抠图图，type=raw 用原图
+    let wantMatted = (params.get('type') || '') === 'matted';
+    // 用户手动排除的帧集合（抽帧页 excludedIds），回退路径也尊重
+    const excludedParam = params.get('excluded');
+    const excludedSet = new Set<string>(
+      excludedParam ? excludedParam.split(',').map((s) => s.trim()).filter(Boolean) : []
+    );
+    (async () => {
+      try {
+        const base = getApiBase();
+        // 优先从 localStorage 读取（前端缓存，避免后端重启 task 丢失，且含 dropped/excluded 信息）
+        let fr: any[] = [];
+        try {
+          const cached = localStorage.getItem('vti_to_opensplat');
+          if (cached) {
+            const p = JSON.parse(cached);
+            if (p.taskId === tid && Array.isArray(p.frames)) {
+              fr = p.frames;
+              // 前端缓存优先带 importType，覆盖 URL 参数
+              if (p.importType === 'matted') wantMatted = true;
+              else if (p.importType === 'raw') wantMatted = false;
+              if (Array.isArray(p.excludedIds)) p.excludedIds.forEach((id: string) => excludedSet.add(id));
+            }
+          }
+        } catch { /* 忽略，回退到后端接口 */ }
+        // 回退：从后端接口拉取（后端帧无 dropped 字段，需按 excludedIds 过滤）
+        if (fr.length === 0) {
+          const resp = await fetch(`${base}/api/v1/media/tasks/${tid}`);
+          if (!resp.ok) {
+            message.error('抽帧任务不存在或已过期（后端已重启），请从视频抽帧页重新送入');
+            return;
+          }
+          const task = await resp.json();
+          // 映射后端帧 → 与前端缓存结构一致（补充 matted_url / dropped）
+          fr = (task.frames || []).map((f: any) => ({
+            name: f.name,
+            url: f.url,
+            matted_url: f.matted_url || null,
+            dropped: !!f.dropped || excludedSet.has(f.name),
+            angle_deg: f.angle_deg,
+          }));
+        }
+        // 按偏好选取原图或抠图图；尊重 excludedIds / dropped
+        const urls: { url: string; name: string }[] = fr
+          .filter((f: any) => !f.dropped && !excludedSet.has(f.name))
+          .map((f: any) => {
+            const u = wantMatted && f.matted_url ? f.matted_url : f.url;
+            if (!u) return null;
+            return { url: u.startsWith('http') ? u : `${base}${u}`, name: f.name };
+          })
+          .filter(Boolean) as { url: string; name: string }[];
+        if (urls.length === 0) {
+          message.error('该抽帧任务没有可用图片');
+          return;
+        }
+        // 将 URL 转为 File 对象，复用现有上传链路
+        const loaded: File[] = [];
+        for (const it of urls) {
+          try {
+            const r = await fetch(it.url);
+            const blob = await r.blob();
+            const fn = it.name || `frame_${loaded.length}.png`;
+            loaded.push(new File([blob], fn, { type: blob.type || 'image/png' }));
+          } catch {
+            /* 单张失败跳过 */
+          }
+        }
+        if (loaded.length > 0) {
+          setFiles(loaded);
+          if (loaded.length < 8) {
+            message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
+          } else {
+            message.success(`已从抽帧任务导入 ${loaded.length} 张（来自 video-imgs）`);
+          }
+        }
+      } catch (e: any) {
+        message.error('导入抽帧结果失败：' + (e?.message || '未知错误'));
+      }
+    })();
+  }, []);
+
   const beforeUpload = (file: File) => {
     setFiles((prev) => [...prev, file]);
     return false;
@@ -442,6 +572,14 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       );
       return;
     }
+    // 高斯生成需 ≥8 张不同视角图（来自 video-imgs 抽帧导入时也遵循此要求）
+    const imageCount = files.filter(f => f.type.startsWith('image')).length;
+    if (imageCount > 0 && imageCount < 8) {
+      message.warning(
+        `当前仅 ${imageCount} 张图片。高斯生成需上传 ≥8 张照片（建议 8~30 张），图片越多视角越全，重建质量越高。`
+      );
+      return;
+    }
     setStatus('uploading');
     setErrorMsg(null);
     setResultUrl(null);
@@ -458,6 +596,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     form.append('ai_early_stop', String(aiEarlyStop));
     form.append('ai_image_filter', String(aiImageFilter));
     form.append('ai_param_advisor', String(aiParamAdvisor));
+    // v1.3 原生精进参数（初训）
+    form.append('sh_degree_interval', String(shDegreeInterval));
+    form.append('downscale_factor', String(downscaleFactor));
     setAiInfo(null);
 
     const base = getApiBase();
@@ -475,7 +616,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       if (data.gpu_info) setGpuInfo(data.gpu_info);
       if (data.device) setDevice(data.device);
       setStatus('processing');
-      setProgress(25);
+      setProgress(5);
       startPolling(data.uid || data.task_id);
     } catch (err: any) {
       setStatus('error');
@@ -484,8 +625,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   };
 
   // 精修轮询：支持区分"正常训练完成"和"精修完成"
-  // isRefine=true 时，成功/失败会同步更新 refineHistory 最后一条记录
-  const startPolling = (uid?: string, isRefine: boolean = false) => {
+  // 任务类型判断：统一以前端后端返回的 task_type 为准（'refine' | 'train'），
+  // 不再依赖调用方手动传入 isRefine 布尔，避免两类任务逻辑错位。
+  const startPolling = (uid?: string) => {
     if (!uid) return;
     const base = getApiBase();
     pollRef.current = window.setInterval(async () => {
@@ -493,8 +635,12 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const resp = await fetch(`${base}/api/v1/experimental/task/${uid}`);
         if (!resp.ok) return;
         const data = await resp.json();
+        // ★ 权威判断：后端 task_type 字段决定是初训还是精修
+        const isRefine = data?.task_type === 'refine';
         const p = data?.progress ?? data?.percent ?? 0;
-        setProgress((prev) => Math.max(prev, Number(p) || 40));
+        const numP = Number(p) || 0;
+        // 只在 p > 0 时更新（避免 COLMAP 阶段 progress=0 被兜底值覆盖）
+        setProgress((prev) => numP > 0 ? Math.max(prev, numP) : prev);
         if (data?.ai) setAiInfo(data.ai);   // AI 智能层决策信息
 
         // ★ 精修模式：实时同步 progress + step_info + 预估时间到历史记录最后一条
@@ -515,16 +661,45 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           setResultUrl(url || null);
 
           if (isRefine) {
-            // ★ 精修成功：更新历史最后一条记录为完成状态
+            // ★ 精修成功：更新历史最后一条记录为完成状态（v1.3：展示真实指标，不再用假高斯数）
             setStatus('refined'); setProgress(100);
+            const refineMetrics: Record<string, number> | null =
+              (data?.metrics && typeof data.metrics === 'object') ? data.metrics : null;
             setRefineHistory((prev) => prev.length > 0
-              ? [...prev.slice(0, -1), { ...prev[prev.length - 1], status: 'done', gaussians: refineIters }]
+              ? [...prev.slice(0, -1), { ...prev[prev.length - 1], status: 'done', gaussians: 0, metrics: refineMetrics }]
               : prev
             );
-            message.success('精修完成！模型已更新');
+            // v1.3 P1-② 迭代节奏：本轮完成后，自动把下一轮步数抬到 ≥ 1.5×本轮有效总步数
+            //   densify 窗口 = (refine_iters - source_step)/2，source_step=上轮 effective 步数
+            //   → 下一轮若继续用旧步数，窗口可能再次为负；自动抬升确保"每轮都真实加细节"
+            const effN = refineMetrics?.EFFECTIVE_N || 0;
+            if (effN > 0) {
+              const nextRecommend = Math.min(Math.ceil(effN * 1.5), 20000); // 上限对齐滑块 max
+              if (refineIters < nextRecommend) {
+                setRefineIters(nextRecommend);
+                message.info(`下一轮精修步数已自动抬到 ${nextRecommend.toLocaleString()}（本轮有效总步数 ${effN.toLocaleString()}，建议 ≥ 1.5×）`);
+              }
+            }
+            // v1.3 P1-① SSIM 门禁展示：若指标里有 SSIM before/after，优先展示
+            const ssimB = refineMetrics?.SSIM_BEFORE;
+            const ssimA = refineMetrics?.SSIM_AFTER;
+            const improved = refineMetrics?.IMPROVED;
+            if (ssimB != null && ssimA != null) {
+              message.success(
+                improved === true
+                  ? `精修完成！SSIM ${ssimB.toFixed(3)} → ${ssimA.toFixed(3)} ▲（已提升）`
+                  : `精修完成！SSIM ${ssimB.toFixed(3)} → ${ssimA.toFixed(3)}（未提升，仅微调）`
+              );
+            } else if (refineMetrics && (refineMetrics.OUTPUT_GAUSS || 0) > (refineMetrics.SOURCE_GAUSS || 0)) {
+              message.success(`精修完成！高斯 ${(refineMetrics.SOURCE_GAUSS || 0).toLocaleString()} → ${(refineMetrics.OUTPUT_GAUSS || 0).toLocaleString()}`);
+            } else {
+              message.success('精修完成！模型已更新（本轮未新增高斯，仅微调）');
+            }
           } else {
             setStatus('completed'); setProgress(100);
           }
+          // ★ 通知父级 Tabs 切换到模型列表页签（预览结果）
+          onTrainingComplete?.(url || null, isRefine);
         } else if (data?.status === 'failed' || data?.state === 'failed') {
           if (pollRef.current) window.clearInterval(pollRef.current);
           const errMsg = data?.error || '生成失败';
@@ -552,7 +727,21 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     setResultUrl(null); setErrorMsg(null);
     setRefineEnabled(false);
     setRefineHistory([]);
+    setImportedRefineBlock(null); // ★ 修复：重置时清除"导入精修被拦截"状态，避免误禁后续正常训练的精修
     clearPersistedState(); // ★ 清除持久化缓存
+  };
+
+  // ★ 持久缓存开关切换
+  const togglePersist = (next: boolean) => {
+    setPersistEnabled(next);
+    try {
+      if (next) {
+        localStorage.setItem('OS_PERSIST_ON', 'true');
+      } else {
+        localStorage.setItem('OS_PERSIST_ON', 'false');
+        clearPersistedState(); // ★ 关闭时立即清掉已有缓存，保持干净
+      }
+    } catch { /* ignore */ }
   };
 
   // ★ 迭代精修：基于当前已完成的 PLY 模型续训练（--resume）
@@ -560,6 +749,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const startRefine = async () => {
     if (!resultUrl) { message.warning('没有可精修的模型产物'); return; }
     if (refineHistory.length >= REFINE_MAX_ROUNDS) { message.warning(`已达上限 ${REFINE_MAX_ROUNDS} 轮`); return; }
+    // v1.3：导入精修时若原图不可用，直接拦截（防御性，避免依赖 UI 禁用）
+    if (importedRefineBlock) {
+      message.error(`该模型原图/COLMAP 不可用，无法精修：${importedRefineBlock.reason}`);
+      return;
+    }
 
     const round = refineHistory.length + 1;
     setStatus('refining');
@@ -582,6 +776,18 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           split_freq: Math.round(Number(refineFreq) || 100), // 强制 int，避免浮点序列化 '100.0'
           device,
           num_threads: numThreads,
+          keep_checkpoints: Math.max(0, Number(keepCheckpoints) || 3),
+          // v1.3 原生精进参数（精修）：清 floater + 破大块糊斑 → 更清晰
+          reset_alpha_every: Math.max(1, Number(resetAlphaEvery) || 30),
+          split_screen_size: Number(splitScreenSize) || 0.05,
+          stop_screen_size_at: Math.max(500, Number(stopScreenSizeAt) || 4000),
+          // v1.3 商业级补齐：精修也传 max_image_size（COLMAP 重建分辨率一致）+ AI 开关（与训练设置一致）
+          max_image_size: Math.max(512, Number(maxImageSize) || 2000),
+          ai_enabled: aiEnabled,
+          ai_early_stop: aiEarlyStop,
+          ai_image_filter: aiImageFilter,
+          // P1-① SSIM 质量门禁（开=精修后对比源/精修同视角 SSIM，CPU 大模型可后续关）
+          ssim_gate: true,
         }),
       });
       if (!resp.ok) {
@@ -590,7 +796,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       }
       const data = await resp.json();
       const refineUid = data.uid || data.task_id;
-      if (refineUid) startPolling(refineUid, true); // ★ isRefine=true，轮询会同步更新历史记录
+      if (refineUid) {
+        setProgress(5); // ★ 重置进度，避免沿用上一次完成的 100% 造成闪烁
+        startPolling(refineUid); // ★ 轮询内部按后端 task_type 自动识别精修任务
+      }
 
       // 添加一条"进行中"记录到历史（status='running' 表示正在训练）
       setRefineHistory((prev) => [...prev, { round, iters: refineIters, gaussians: 0, status: 'running', progress: 0, startedAt: new Date().toISOString() }]);
@@ -671,6 +880,35 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 </div>
               </div>
 
+              {/* v1.3：导入精修时若原图/COLMAP 不可用，强提示并禁用开始精修 */}
+              {importedRefineBlock && (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 10 }}
+                  message={`导入的模型「${importedRefineBlock.model}」原图/COLMAP 不可用`}
+                  description={`原因：${importedRefineBlock.reason}。开始精修已禁用。请回到「生成」页签重新训练该场景，确保 v1.3 后的模型（原图/COLMAP 已保留）才能精修。`}
+                />
+              )}
+
+              {/* v1.3：densify 分裂窗口告警 —— 本轮步数 ≤ 源步数时窗口为空，仅微调不新增细节 */}
+              {(() => {
+                const lastRound = refineHistory[refineHistory.length - 1];
+                const nextSourceStep = (lastRound && lastRound.metrics && lastRound.metrics.EFFECTIVE_N) || trainIters;
+                if (refineIters <= nextSourceStep) {
+                  return (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 10 }}
+                      message={`本轮步数 ${refineIters} ≤ 源步数 ${nextSourceStep.toLocaleString()}：densify 分裂窗口为空`}
+                      description={`本轮仅微调已有高斯、不新增细节。建议本轮步数 ≥ ${Math.ceil(nextSourceStep * 1.5).toLocaleString()} 以获得真实增益。`}
+                    />
+                  );
+                }
+                return null;
+              })()}
+
               {/* 精修操作按钮 */}
               <div className="os-refine-actions">
                 {status === 'error' && (
@@ -689,14 +927,14 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   size="large"
                   icon={<ThunderboltOutlined />}
                   loading={status === 'refining'}
-                  disabled={refineHistory.length >= REFINE_MAX_ROUNDS}
+                  disabled={refineHistory.length >= REFINE_MAX_ROUNDS || !!importedRefineBlock}
                   onClick={startRefine}
                   style={{
                     flex: 1, height: 44, fontSize: 15,
                     ...(status === 'error' ? { borderColor: '#ff4d4f', color: '#ff4d4f', background: '#fff0f6' } : {}),
                   }}
                 >
-                  {status === 'refining' ? '精修训练中…' : status === 'error' ? '🔄 重试精修' : '⚡ 开始精修'}
+                  {importedRefineBlock ? '🚫 原图不可用' : status === 'refining' ? '精修训练中…' : status === 'error' ? '🔄 重试精修' : '⚡ 开始精修'}
                 </Button>
               </div>
             </div>
@@ -763,7 +1001,23 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                               </div>
                               {etaStr ? <span style={{ fontSize: 10, color: '#f59e0b', fontWeight: 500 }}>{etaStr}</span> : null}
                             </>
-                          : <>{h.iters.toLocaleString()}步{h.gaussians > 0 ? <><br />{h.gaussians}K</> : ''}</>
+                          : <>
+                              {h.iters.toLocaleString()}步
+                              {/* v1.3：显示真实质量门禁指标（高斯/SSIM before→after），不再用假数据 */}
+                              {h.metrics && (h.metrics.OUTPUT_GAUSS || 0) > 0 ? (
+                                <><br /><span style={{ fontSize: 9, color: '#16a34a', fontWeight: 600 }}>
+                                  高斯 {(h.metrics.SOURCE_GAUSS || 0).toLocaleString()}→{(h.metrics.OUTPUT_GAUSS || 0).toLocaleString()}
+                                  {(h.metrics.OUTPUT_GAUSS || 0) > (h.metrics.SOURCE_GAUSS || 0) ? ' ▲' : ''}
+                                </span></>
+                              ) : null}
+                              {/* P1-① SSIM 门禁指标 */}
+                              {h.metrics && h.metrics.SSIM_BEFORE != null && h.metrics.SSIM_AFTER != null ? (
+                                <><br /><span style={{ fontSize: 9, fontWeight: 600, color: h.metrics.IMPROVED ? '#16a34a' : '#f59e0b' }}>
+                                  SSIM {Number(h.metrics.SSIM_BEFORE).toFixed(3)}→{Number(h.metrics.SSIM_AFTER).toFixed(3)}
+                                  {h.metrics.IMPROVED ? ' ▲' : '（未提升）'}
+                                </span></>
+                              ) : null}
+                            </>
                       }
                     </div>
                   </div>
@@ -822,7 +1076,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             </div>
           </Card>
         ) : (
-          /* ========== 正常模式：左侧显示上传输入与配置（上下布局）========== */
+          /* ========== 正常模式：左侧显示上传输入与配置（紧凑布局）========== */
           <Card
             className="os-card"
             title="输入与配置"
@@ -836,92 +1090,56 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               </Button>
             }
           >
-          {/* 上部：运行设备 + 添加图片 */}
-          <div style={{ marginBottom: 14 }}>
-            <Space style={{ marginBottom: 10 }} className="os-devseg">
-              <Text strong>运行设备：</Text>
-              <Segmented
-                options={DEVICE_OPTIONS}
-                value={device}
-                onChange={(v) => setDevice(v as 'cpu' | 'gpu')}
-              />
-              {device === 'gpu' && gpuSupported === false && (
-                <Tag color="orange">本机无 NVIDIA，将自动降级 CPU</Tag>
-              )}
-            </Space>
-
-            {/* 无图：大上传框 */}
-            {files.length === 0 && (
+            {/* 上传区域：跨行大卡片，超出时内部滚动 */}
+            <div
+              className="os-drop"
+              style={{
+                marginBottom: 14,
+                maxHeight: 360,
+                overflowY: 'auto',
+                overflowX: 'hidden',
+              }}
+            >
               <Upload
                 multiple
                 beforeUpload={beforeUpload}
                 showUploadList={false}
                 accept="image/*,video/*"
+                style={{ width: '100%' }}
               >
-                <div className="os-drop">
-                  <CloudServerOutlined style={{ fontSize: 30, color: '#818cf8' }} />
-                  <div style={{ marginTop: 10, fontWeight: 600, color: '#4338ca' }}>
-                    点击选择图片 / 视频
+                {files.length === 0 ? (
+                  <div style={{ padding: '28px 12px' }}>
+                    <CloudServerOutlined style={{ fontSize: 32, color: '#818cf8' }} />
+                    <div style={{ marginTop: 10, fontWeight: 600, color: '#4338ca', fontSize: 14 }}>
+                      点击选择图片 / 视频
+                    </div>
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                      支持多张图片（同物体不同角度）或一段视频
+                    </div>
+                    <div style={{
+                      marginTop: 10,
+                      padding: '6px 14px',
+                      borderRadius: 6,
+                      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
+                      border: '1px solid #f59e0b',
+                      fontSize: 12,
+                      color: '#92400e',
+                      fontWeight: 500,
+                      textAlign: 'center',
+                    }}>
+                      建议上传 8~30 张图片（同一物体环绕拍摄），效果最佳
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-                    支持多张图片（同物体不同角度）或一段视频
-                  </div>
-                </div>
-              </Upload>
-            )}
-
-            {/* 有图：继续添加按钮 */}
-            {files.length > 0 && (
-              <Upload
-                multiple
-                beforeUpload={beforeUpload}
-                showUploadList={false}
-                accept="image/*,video/*"
-              >
-                <div className="os-drop-mini">
-                  <span style={{ fontSize: 13 }}>＋</span>
-                  <span style={{ fontWeight: 600, color: '#4338ca' }}>继续添加图片</span>
-                </div>
-              </Upload>
-            )}
-          </div>
-
-          {/* 下部：已选图片网格（有图片时显示） */}
-          {files.length > 0 && (
-            <div style={{ borderTop: '1px solid #eef2f7', paddingTop: 12 }}>
-              {files.length === 1 ? (
-                // 单图：大图预览
-                <div className="os-single-preview">
-                  <div className="os-single-thumb">
-                    {files[0].type.startsWith('video')
-                      ? <CloudServerOutlined style={{ fontSize: 40, color: '#818cf8' }} />
-                      : <img src={URL.createObjectURL(files[0])} alt={files[0].name} />}
-                  </div>
-                  <div className="os-single-name" title={files[0].name}>{files[0].name}</div>
-                  <Button
-                    size="small"
-                    type="text"
-                    danger
-                    className="os-single-del"
-                    onClick={() => removeFile(0)}
-                  >✕ 移除</Button>
-                </div>
-              ) : (
-                // 多图：缩略图网格，超出用 +N 标识
-                (() => {
-                  const total = files.length;
-                  const isLarge = total >= 15;
-                  const maxVisible = isLarge ? 12 : 18;
-                  const visible = Math.min(total, maxVisible);
-                  const hidden = total - visible;
-                  return (
-                    <div className={'os-file-grid' + (isLarge ? ' os-file-grid-sm' : '')}>
-                      {files.slice(0, visible).map((f, i) => (
+                ) : (
+                  <div style={{ padding: '12px' }}>
+                    <div className="os-file-grid" style={{ margin: '0 auto', maxWidth: 380 }}>
+                      {files.slice(0, files.length > 12 ? 11 : 12).map((f, i) => (
                         <div className="os-file-card" key={i}>
                           <div className="os-file-thumb">
                             {f.type.startsWith('video')
-                              ? <CloudServerOutlined style={{ fontSize: 26, color: '#818cf8' }} />
-                              : <img src={URL.createObjectURL(f)} alt={f.name} />}
+                              ? <CloudServerOutlined style={{ fontSize: 22, color: '#818cf8' }} />
+                              : <img src={URL.createObjectURL(f)} alt={f.name} />
+                            }
                           </div>
                           <div className="os-file-name" title={f.name}>{f.name}</div>
                           <Button
@@ -929,39 +1147,56 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                             type="text"
                             danger
                             className="os-file-del"
-                            onClick={() => removeFile(i)}
+                            onClick={(e) => { e.stopPropagation(); removeFile(i); }}
                           >✕</Button>
                         </div>
                       ))}
-                      {hidden > 0 && (
+                      {files.length > 12 && (
                         <div className="os-file-card os-file-more">
                           <div className="os-file-thumb os-file-more-thumb">
-                            <div className="os-file-more-num">+{hidden}</div>
-                            <div className="os-file-more-sub">共 {total} 张</div>
+                            <div className="os-file-more-num">+{files.length - 11}</div>
+                            <div className="os-file-more-sub">共 {files.length} 张</div>
                           </div>
-                          <div className="os-file-name">更多图片…</div>
+                          <div className="os-file-name">更多…</div>
                         </div>
                       )}
                     </div>
-                  );
-                })()
+                    <div style={{ textAlign: 'center', marginTop: 8, paddingBottom: 2 }}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>＋ 点击继续添加图片</Text>
+                    </div>
+                  </div>
+                )}
+              </Upload>
+            </div>
+
+            {/* 底部操作栏：设备选择 + 按钮 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <Text strong style={{ whiteSpace: 'nowrap', fontSize: 13 }}>运行设备：</Text>
+              <Segmented
+                options={DEVICE_OPTIONS}
+                value={device}
+                onChange={(v) => setDevice(v as 'cpu' | 'gpu')}
+                size="small"
+                className="os-devseg"
+              />
+              {device === 'gpu' && gpuSupported === false && (
+                <Tag color="orange" style={{ marginLeft: 4 }}>无NVIDIA，降级CPU</Tag>
+              )}
+              <div style={{ flex: 1 }} />
+              <Button
+                type="primary"
+                icon={status === 'processing' ? <LoadingOutlined /> : <ExperimentOutlined />}
+                loading={status === 'uploading' || status === 'processing'}
+                onClick={startGeneration}
+                style={{ fontWeight: 600 }}
+              >
+                {status === 'processing' ? `训练中…` : '开始生成'}
+              </Button>
+              {(status !== 'idle') && (
+                <Button onClick={resetAll}>重置</Button>
               )}
             </div>
-          )}
-
-          <Space style={{ marginTop: 16 }}>
-            <Button
-              type="primary"
-              size="large"
-              icon={status === 'processing' ? <LoadingOutlined /> : <ExperimentOutlined />}
-              loading={status === 'uploading' || status === 'processing'}
-              onClick={startGeneration}
-            >
-              {status === 'processing' ? `训练中 (${device.toUpperCase()})…` : '开始生成高斯泼溅'}
-            </Button>
-            {(status !== 'idle') && <Button onClick={resetAll}>重置</Button>}
-          </Space>
-        </Card>
+          </Card>
         ) /* end 正常模式左侧面板 */}
 
         {/* 右：预览（始终显示） */}
@@ -969,17 +1204,30 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           className="os-card"
           title="📦 高斯模型预览"
           extra={
-            <Button
-              icon={<PictureOutlined />}
-              onClick={() => setGalleryVisible(true)}
-              style={{
-                background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                border: 'none',
-                color: 'white',
-              }}
-            >
-              🖼️ 示例图片库
-            </Button>
+            <Space size={8}>
+              {/* ★ 持久缓存开关：控制训练任务状态是否写入 localStorage */}
+              <Tooltip title={persistEnabled ? '持久缓存已开启：刷新/切换菜单后任务进度自动恢复' : '持久缓存已关闭：刷新后回到初始状态'}>
+                <Button
+                  size="small"
+                  type={persistEnabled ? 'primary' : 'default'}
+                  icon={<SaveOutlined />}
+                  onClick={() => togglePersist(!persistEnabled)}
+                >
+                  💾 持久缓存
+                </Button>
+              </Tooltip>
+              <Button
+                icon={<PictureOutlined />}
+                onClick={() => setGalleryVisible(true)}
+                style={{
+                  background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+                  border: 'none',
+                  color: 'white',
+                }}
+              >
+                🖼️ 示例图片库
+              </Button>
+            </Space>
           }
         >
           {status === 'processing' && (
@@ -1047,7 +1295,22 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     type="primary"
                     size="large"
                     icon={<ThunderboltOutlined />}
-                    onClick={() => setRefineEnabled(true)}
+                    onClick={() => {
+                      // v1.3 P1-② 迭代节奏：进入精修时自动把本轮步数抬到 ≥ 1.5×source_step
+                      //   - source_step 来源：上一轮 metrics.EFFECTIVE_N（精修后） 或 当前 trainIters（首轮）
+                      //   - densify 窗口 = (refine_iters - source_step)/2，必须 > 0 才有新细节
+                      //   - 上限 20000 对齐滑块 max，避免深链越界
+                      setImportedRefineBlock(null); // 正常训练后进入精修，清除历史导入拦截
+                      const lastRound = refineHistory[refineHistory.length - 1];
+                      const lastEffectiveN = (lastRound && lastRound.metrics && lastRound.metrics.EFFECTIVE_N) || 0;
+                      const sourceStep = lastEffectiveN || trainIters;
+                      const recommended = Math.min(Math.ceil(sourceStep * 1.5), 20000);
+                      if (refineIters < recommended) {
+                        setRefineIters(recommended);
+                        message.info(`已把本轮精修步数自动抬到 ${recommended.toLocaleString()}（建议 ≥ 1.5×源步数 ${sourceStep}），确保 densify 分裂窗口非空、每轮真实加细节`);
+                      }
+                      setRefineEnabled(true);
+                    }}
                     style={{ borderRadius: 8, height: 44, fontSize: 14 }}
                   >
                     ⚡ 进入迭代精修模式
@@ -1234,12 +1497,31 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   max={30000}
                   step={1000}
                   value={trainIters}
-                  onChange={(v) => setTrainIters(Number(v) || 7000)}
+                  onChange={(v) => setTrainIters(Number(v) || 3000)}
                   style={{ width: 90 }}
                 />
               </Space>
               <div className="os-set-tip">
-                迭代越多质量越高但耗时越长。实际耗时与设备算力强相关：CPU 上随核心数线性变化，GPU 可大幅加速。建议先用较低值（如 7000）验证效果，再按需提升。
+                v1.3 迭代节奏建议：初训先用 3000（较快出雏形），精修每轮步数 ≥ 1.5×源步数（如 3000→6000→12000…）逐步加细节；若一次跑到底，CPU 上 7000+ 会更久。
+              </div>
+
+              {/* v1.3 原生精进参数（初训） */}
+              <Divider />
+              <div className="os-set-group">
+                <div className="os-set-label">SH 色彩提升间隔（越小颜色收敛越快）</div>
+                <Space style={{ width: '100%' }} align="center">
+                  <Slider min={300} max={2000} step={100} value={shDegreeInterval} onChange={setShDegreeInterval} style={{ flex: 1 }}
+                    marks={{ 1000: '1000(推荐)' }} />
+                  <InputNumber min={100} max={5000} step={100} value={shDegreeInterval} onChange={(v) => setShDegreeInterval(Number(v) || 1000)} style={{ width: 80 }} />
+                </Space>
+                <div className="os-set-tip">越小越早启用完整球谐色彩（颜色更丰富），但前期略增加计算。推荐 1000。</div>
+                <div className="os-set-label" style={{ fontSize: 12, marginTop: 10 }}>CPU 草稿模式（输入图缩小倍数）</div>
+                <Space style={{ width: '100%' }} align="center">
+                  <Slider min={1} max={4} step={1} value={downscaleFactor} onChange={setDownscaleFactor} style={{ flex: 1 }}
+                    marks={{ 1: '1(原图)', 2: '2', 4: '4(最快)' }} />
+                  <InputNumber min={1} max={4} step={1} value={downscaleFactor} onChange={(v) => setDownscaleFactor(Number(v) || 1)} style={{ width: 70 }} />
+                </Space>
+                <div className="os-set-tip">输入图整体缩小 → COLMAP+训练显著加速（CPU 草稿）。越大越快但细节越少；正式出高清请用 1 并配合精修。</div>
               </div>
             </div>
 
@@ -1273,6 +1555,36 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     <InputNumber min={20} max={200} step={10} value={refineFreq} onChange={(v) => setRefineFreq(Number(v) || 50)} style={{ width: 70 }} />
                   </Space>
                   <div className="os-set-tip">越密高斯增长越多但更慢，标准推荐 50。</div>
+                  {/* 检查点保留数量 */}
+                  <div className="os-set-label" style={{ fontSize: 12, marginTop: 10 }}>检查点保留数量</div>
+                  <Space style={{ width: '100%' }} align="center">
+                    <Slider min={0} max={10} step={1} value={keepCheckpoints} onChange={setKeepCheckpoints} style={{ flex: 1 }}
+                      marks={{ 0: '0(不保留)', 3: '3(推荐)', 5: '5', 10: '10' }} />
+                    <InputNumber min={0} max={20} step={1} value={keepCheckpoints} onChange={(v) => setKeepCheckpoints(Number(v) || 3)} style={{ width: 70 }} />
+                  </Space>
+                  <div className="os-set-tip">精修过程中保留的中间模型数量（均匀分布）。设为3表示只保存开始、中间、结束三个关键节点，避免产生大量无用中间模型。设为0则不保留中间检查点（仅最终产物）。</div>
+                  {/* v1.3 原生精进参数（受 densify 窗口门控，窗口内生效） */}
+                  <div className="os-set-label" style={{ fontSize: 12, marginTop: 10 }}>opacity 重置频率（清 floater）</div>
+                  <Space style={{ width: '100%' }} align="center">
+                    <Slider min={5} max={100} step={5} value={resetAlphaEvery} onChange={setResetAlphaEvery} style={{ flex: 1 }}
+                      marks={{ 30: '30(推荐)' }} />
+                    <InputNumber min={1} max={200} step={5} value={resetAlphaEvery} onChange={(v) => setResetAlphaEvery(Number(v) || 30)} style={{ width: 70 }} />
+                  </Space>
+                  <div className="os-set-tip">每隔 N 次 refine 重置过自信 opacity，清除漂浮的"糊斑"高斯。越小清得越勤，越小显花。推荐 30。</div>
+                  <div className="os-set-label" style={{ fontSize: 12, marginTop: 10 }}>大块高斯屏幕占比分裂阈值</div>
+                  <Space style={{ width: '100%' }} align="center">
+                    <Slider min={0.02} max={0.15} step={0.01} value={splitScreenSize} onChange={setSplitScreenSize} style={{ flex: 1 }}
+                      marks={{ 0.05: '0.05(推荐)' }} />
+                    <InputNumber min={0.01} max={0.5} step={0.01} value={splitScreenSize} onChange={(v) => setSplitScreenSize(Number(v) || 0.05)} style={{ width: 70 }} />
+                  </Space>
+                  <div className="os-set-tip">把占据屏幕超此比例的大块高斯分裂成小块 → 直接破开"糊成一团"的区域，更清晰。推荐 0.05（5% 屏幕）。</div>
+                  <div className="os-set-label" style={{ fontSize: 12, marginTop: 10 }}>停止按屏幕占比分裂的步数</div>
+                  <Space style={{ width: '100%' }} align="center">
+                    <Slider min={1000} max={8000} step={500} value={stopScreenSizeAt} onChange={setStopScreenSizeAt} style={{ flex: 1 }}
+                      marks={{ 4000: '4000(推荐)' }} />
+                    <InputNumber min={500} max={20000} step={500} value={stopScreenSizeAt} onChange={(v) => setStopScreenSizeAt(Number(v) || 4000)} style={{ width: 90 }} />
+                  </Space>
+                  <div className="os-set-tip">超过该步数后不再按屏幕占比分裂大块高斯（可避免后期过度分裂）。推荐 4000。</div>
                 </div>
               </>
             )}
@@ -1281,7 +1593,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
             <div className="os-set-actions">
               <Button type="primary" onClick={() => setSettingsVisible(false)}>完成</Button>
-              <Button onClick={() => { setNumThreads(4); setMaxImageSize(2000); setTrainIters(7000); setRefineIters(3000); setRefineSsim(0.3); setRefineFreq(100); }}>
+              <Button onClick={() => { setNumThreads(4); setMaxImageSize(2000); setTrainIters(3000); setRefineIters(3000); setRefineSsim(0.3); setRefineFreq(100); setKeepCheckpoints(3); setResetAlphaEvery(30); setSplitScreenSize(0.05); setStopScreenSizeAt(4000); setShDegreeInterval(1000); setDownscaleFactor(1); }}>
                 恢复默认
               </Button>
             </div>

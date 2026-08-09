@@ -7,7 +7,8 @@
  * 用于实验界面后续选用官方最新版时参考。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Button, Input, Select, Modal, message, Alert, Popconfirm, Space, Tag } from 'antd';
+import { Button, Input, Select, Modal, Alert, Popconfirm, Space, Tag } from 'antd';
+import { message } from '@/shared/message';
 import { ReloadOutlined, PlusOutlined } from '@ant-design/icons';
 // 与 EngineVersionManagement.tsx 同源的 apiFetch（原生 fetch 保持 snake_case）
 const API_BASE = '/api/v1';

@@ -11,197 +11,32 @@
  * - 结果预览和下载
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import {
-  Upload, Button, Card, Typography, Space, Tabs, Progress, Tag, Tooltip, Input,
-  InputNumber, Radio, Slider, Select, message, Alert, Collapse, Image, Row, Col, Statistic, Divider, Spin, Empty, Modal,
-} from 'antd';
-import {
-  VideoCameraOutlined, CloudUploadOutlined, LinkOutlined, SettingOutlined,
-  DownloadOutlined, PlayCircleOutlined, CheckCircleOutlined, ClockCircleOutlined,
-  FileImageOutlined, InfoCircleOutlined, ThunderboltOutlined, ReloadOutlined,
-  InboxOutlined, ApiOutlined, SafetyCertificateOutlined, GlobalOutlined,
-} from '@ant-design/icons';
+import { message } from '@/shared/message';
 import { getApiBase } from '../../../utils/apiConfig';
+import type { FrameItem, VideoSession, ProgressStep } from './types';
+import VideoUploadPanel from './VideoUploadPanel';
+import ExtractSettingsPanel from './ExtractSettingsPanel';
+import FrameResultGrid from './FrameResultGrid';
+import { VIDEO_TO_IMGS_CSS } from './videoToImgs.style';
+import { useExtractOrchestration } from './useExtractOrchestration';
 
-const { Text, Title, Paragraph } = Typography;
+/** 视频基本信息类型（阶段 A 拆分后供子组件共享） */
+export type VideoInfoType = {
+  duration: string;
+  durationSec: number;
+  resolution: string;
+  fps: number;
+  size: string;
+};
 
-// ====== 页面级样式注入 ======
+// ====== 页面级样式注入（抽离至 videoToImgs.style.ts） ======
 let cssInjected = false;
 const injectCSS = () => {
   if (cssInjected) return;
   cssInjected = true;
   const style = document.createElement('style');
   style.id = '__video_to_imgs_page';
-  style.textContent = `
-.vti-page { max-width: 1280px; margin: 0 auto; padding: 0 0 24px; }
-
-/* Hero 区域 - 紧凑版 */
-.vti-hero {
-  position: relative; overflow: hidden;
-  border-radius: 10px; padding: 10px 16px; margin-bottom: 12px;
-  background: linear-gradient(135deg, #1e40af 0%, #3b82f6 50%, #06b6d4 100%);
-  border: 1px solid rgba(59,130,246,0.22);
-  box-shadow: 0 3px 12px -6px rgba(59,130,246,0.30);
-}
-.vti-hero::before {
-  content: ''; position: absolute; right: -40px; top: -40px; width: 160px; height: 160px;
-  background: radial-gradient(circle, rgba(255,255,255,0.08), transparent 70%); filter: blur(6px);
-}
-.vti-hero-badges { display: flex; gap: 7px; flex-wrap: wrap; }
-.vti-badge {
-  background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22);
-  color: #fff; padding: 3px 10px; border-radius: 16px; font-size: 11.5px;
-  backdrop-filter: blur(8px); display: inline-flex; align-items: center; gap: 4px;
-}
-
-/* 快速导航标签 */
-.vti-nav-tags { margin-bottom: 10px; }
-.vti-nav-tag {
-  cursor: pointer; transition: all .2s; border-radius: 20px; padding: 6px 18px;
-  border: 1px solid #e5e7eb; background: #fff; font-size: 13.5px;
-}
-.vti-nav-tag:hover { border-color: #3b82f6; color: #3b82f6; }
-
-/* 主布局：左右分栏 */
-.vti-main-grid {
-  display: grid; grid-template-columns: 1fr 420px; gap: 20px;
-}
-@media (max-width: 960px) { .vti-main-grid { grid-template-columns: 1fr; } }
-
-/* 卡片统一样式 */
-.vti-card {
-  border-radius: 14px !important; border: 1px solid #e5e7eb !important;
-  box-shadow: 0 4px 20px -10px rgba(15,23,42,0.12) !important; overflow: hidden;
-}
-.vti-card .ant-card-head {
-  background: #fafbfc; border-bottom: 1px solid #f0f1f3;
-  padding: 0 18px; min-height: 48px; display: flex; align-items: center;
-}
-.vti-card .ant-card-head-title { padding: 0; font-size: 14.5px; font-weight: 600; color: #1e293b; }
-.vti-card .ant-card-body { padding: 18px; }
-.vti-card-icon {
-  width: 38px; height: 38px; border-radius: 10px; display: inline-flex;
-  align-items: center; justify-content: center; font-size: 19px; margin-right: 10px;
-}
-
-/* 上传区域 */
-.vti-upload-zone {
-  border: 2.5px dashed #93c5fd; border-radius: 14px; padding: 48px 24px; text-align: center;
-  background: linear-gradient(180deg, #eff6ff, #dbeafe); transition: all .25s ease;
-  cursor: pointer; position: relative;
-}
-.vti-upload-zone:hover {
-  border-color: #3b82f6; background: linear-gradient(180deg, #dbeafe, #bfdbfe);
-  transform: translateY(-1px); box-shadow: 0 8px 24px -8px rgba(59,130,246,0.35);
-}
-.vti-upload-icon { font-size: 52px; color: #3b82f6; margin-bottom: 14px; }
-.vti-upload-title { font-size: 17px; font-weight: 600; color: #1e293b; margin-bottom: 6px; }
-.vti-upload-hint { font-size: 13.5px; color: #64748b; margin-bottom: 4px; }
-.vti-upload-formats { font-size: 12.5px; color: #94a3b8; margin-top: 10px; }
-.vti-upload-btn {
-  margin-top: 18px; height: 44px; padding: 0 32px; font-size: 15px; font-weight: 600;
-  border-radius: 10px; background: linear-gradient(135deg, #f97316, #ea580c);
-  border: none; color: #fff; box-shadow: 0 4px 14px -4px rgba(249,115,22,0.5);
-  transition: all .2s;
-}
-.vti-upload-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 20px -4px rgba(249,115,22,0.55); }
-.vti-features { margin-top: 16px; display: flex; justify-content: center; gap: 20px; font-size: 13px; color: #64748b; }
-.vti-feature-item { display: inline-flex; align-items: center; gap: 5px; }
-
-/* Tab 切换按钮组 */
-.vti-source-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
-.vti-source-tab {
-  padding: 8px 18px; border: 1px solid #e5e7eb; border-radius: 8px;
-  cursor: pointer; font-size: 13.5px; background: #fff; color: #64748b;
-  transition: all .2s; user-select: none;
-}
-.vti-source-tab:hover { border-color: #3b82f6; color: #3b82f6; }
-.vti-source-tab.active {
-  background: #1e293b; color: #fff; border-color: #1e293b;
-  font-weight: 600;
-}
-
-/* 设置面板 */
-.vti-settings-section { margin-bottom: 18px; }
-.vti-settings-label {
-  font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 8px;
-  display: block;
-}
-.vti-format-options { display: flex; gap: 8px; }
-.vti-format-btn {
-  flex: 1; padding: 8px 0; text-align: center; border-radius: 8px; border: 1.5px solid #e5e7eb;
-  cursor: pointer; font-size: 13.5px; font-weight: 600; transition: all .2s;
-  background: #fff; color: #374151;
-}
-.vti-format-btn:hover { border-color: #3b82f6; color: #3b82f6; }
-.vti-format-btn.active { background: #1e293b; border-color: #1e293b; color: #fff; }
-
-/* 进度面板 */
-.vti-progress-item { margin-bottom: 14px; }
-.vti-progress-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.vti-progress-label { font-size: 13px; color: #475569; display: flex; align-items: center; gap: 6px; }
-.vti-progress-value { font-size: 12.5px; color: #94a3b8; font-weight: 500; }
-
-/* 视频信息卡片 */
-.vti-video-info { margin-top: 14px; }
-.vti-info-row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; }
-.vti-info-key { color: #64748b; }
-.vti-info-val { color: #1e293b; font-weight: 500; }
-
-/* 操作按钮 */
-.vti-action-bar { display: flex; gap: 10px; margin-top: 14px; }
-
-/* 功能特性网格（4句，2列布局，蓝色勾选图标） */
-.vti-feature-grid {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px;
-  margin-top: 16px; padding: 12px 16px;
-  background: #f0f7ff; border-radius: 8px; border: 1px solid #d4e8ff;
-}
-.vti-feature-item-row {
-  display: flex; align-items: flex-start; gap: 8px;
-  font-size: 13px; color: #334155; line-height: 1.5;
-}
-.vti-feature-check {
-  color: #3b82f6; font-size: 15px; margin-top: 1px; flex-shrink: 0;
-}
-.vti-start-btn {
-  flex: 1; height: 46px; font-size: 15px; font-weight: 600; border-radius: 10px;
-  background: linear-gradient(135deg, #f97316, #ea580c); border: none; color: #fff;
-  box-shadow: 0 4px 14px -4px rgba(249,115,22,0.45); transition: all .2s;
-  display: flex; align-items: center; justify-content: center; gap: 8px;
-}
-.vti-start-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 20px -4px rgba(249,115,22,0.5); }
-.vti-start-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-.vti-replace-btn {
-  height: 46px; padding: 0 20px; border-radius: 10px; border: 1px solid #e5e7eb;
-  background: #fff; font-size: 14px; transition: all .2s;
-}
-.vti-replace-btn:hover { border-color: #94a3b8; }
-
-/* 结果预览区 */
-.vti-results { margin-top: 18px; }
-.vti-result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-.vti-result-item {
-  border-radius: 10px; overflow: hidden; border: 1px solid #e5e7eb;
-  transition: all .2s; cursor: pointer; position: relative;
-}
-.vti-result-item:hover { border-color: #3b82f6; box-shadow: 0 4px 14px -6px rgba(59,130,246,0.3); transform: translateY(-2px); }
-.vti-result-img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
-.vti-result-name { padding: 6px 8px; font-size: 11.5px; color: #64748b; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* 状态标签 */
-.vti-status-ready { background: #dcfce7; color: #166534; border-color: #86efac; }
-.vti-status-processing { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
-.vti-status-done { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
-
-/* 响应式 */
-@media (max-width: 768px) {
-  .vti-hero { padding: 20px; }
-  .vti-hero-title { font-size: 20px !important; }
-  .vti-main-grid { grid-template-columns: 1fr; }
-  .vti-format-options { flex-direction: column; }
-}
-`;
+  style.textContent = VIDEO_TO_IMGS_CSS;
   document.head.appendChild(style);
 };
 
@@ -209,20 +44,124 @@ const injectCSS = () => {
 const VideoToImgsPage: React.FC = () => {
   React.useEffect(() => injectCSS(), []);
 
+  // ★ 多视频会话持久化 key（解决刷新后多视频页签丢失的 Bug）
+  const SESSIONS_CACHE_KEY = 'vti_video_sessions_list';
+  // 保留天数（默认 8 天）
+  const SESSION_RETENTION_DAYS = 8;
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 组件内逻辑区块索引（为后续抽离做准备，请勿移动代码，仅作区域划分）
+   * ────────────────────────────────────────────────────────────────────────
+   * [A] 缓存恢复        → 可抽离为 useExtractCache() hook
+   * [B] 抽帧参数状态    → 可抽离为 useExtractParams() hook（含 localStorage 持久化）
+   * [C] 多视频会话状态  → 可抽离为 useVideoSessions() hook
+   * [D] 缓存持久化      → 并入 [A]/[B]
+   * [E] 文件选择与信息  → 已在 VideoUploadPanel 子组件，主文件仅保留 handleFileSelect
+   * [F] 帧预览捕获      → 可抽离为 useFramePreview() hook
+   * [G] 抽帧编排+轮询   → 可抽离为 useExtractOrchestration() hook
+   * [H] 抠图交互        → 已在 MattingPanel 子组件，主文件仅保留 orchestration 桥接
+   * [I] 工具函数        → 可抽离为 extractUtils.ts
+   * [J] JSX 渲染        → 主文件仅作布局编排，逻辑下沉到子组件
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  // 组件挂载时自动恢复所有视频会话（解决刷新后多视频页签丢失的 Bug）
+  React.useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SESSIONS_CACHE_KEY);
+      if (raw) {
+        const sessions: any[] = JSON.parse(raw);
+        if (sessions.length > 0) {
+          // ★ 过滤过期 session（超过保留天数）+ 移除空占位孤儿（frames=0 且 meta=null 的纯占位）
+          const now = Date.now();
+          const validSessions = sessions.filter((s: any) =>
+            s.createdAt && (now - s.createdAt) < SESSION_RETENTION_DAYS * 86400000
+            && !(s.frames && s.frames.length === 0 && !s.meta)  // 移除空占位孤儿页签
+          );
+          if (validSessions.length > 0) {
+            setVideoSessions(validSessions);
+            setActiveVideoId(validSessions[validSessions.length - 1].id);
+            // 恢复最后一个 session 的参数
+            const last = validSessions[validSessions.length - 1];
+            if (last.extractMode) setExtractMode(last.extractMode);
+            if (last.angleStep) setAngleStep(last.angleStep);
+            if (last.rotationPeriod) setRotationPeriod(last.rotationPeriod);
+            if (last.autoPeriod !== undefined) setAutoPeriod(last.autoPeriod);
+            // 恢复缓存时间
+            const saved = localStorage.getItem(CACHE_TIME_KEY);
+            if (saved) setCacheSavedAt(saved);
+            // 清理过期的/空占位的（静默，不通知用户）
+            if (validSessions.length !== sessions.length) {
+              localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(validSessions));
+            }
+            return; // ✅ 从多 session 恢复成功，不再走单 CACHE_KEY 逻辑
+          }
+        }
+      }
+      // 回退：旧的单一 CACHE_KEY 兼容（只有 1 个视频时的旧缓存格式）
+      const legacyRaw = localStorage.getItem(CACHE_KEY);
+      if (legacyRaw) {
+        const p = JSON.parse(legacyRaw);
+        if (p.results && p.results.length > 0) {
+          const sid = `cached_${Date.now()}`;
+          setVideoSessions([{
+            id: sid,
+            videoName: p.videoName || '缓存视频',
+            meta: p.taskMeta || null,
+            frames: p.results,
+            zipUrl: p.zipUrl || null,
+            zipMattedUrl: p.zipMattedUrl || null,
+            createdAt: Date.now(),
+          }]);
+          setActiveVideoId(sid);
+          if (p.extractMode) setExtractMode(p.extractMode);
+          if (p.angleStep) setAngleStep(p.angleStep);
+          if (p.rotationPeriod) setRotationPeriod(p.rotationPeriod);
+          if (p.autoPeriod !== undefined) setAutoPeriod(p.autoPeriod);
+          const saved = localStorage.getItem(CACHE_TIME_KEY);
+          if (saved) setCacheSavedAt(saved);
+        }
+      }
+    } catch { /* 忽略 */ }
+  }, []);
+
   // 状态管理
   const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState('');
+  // ── 抽帧参数当天持久化工具函数（必须在 useState 之前声明，避免 TDZ） ──
+  const PARAMS_CACHE_KEY = 'vti_params_today';
+  const getTodayStr = () => new Date().toISOString().slice(0, 10);
+  const loadTodayParams = (): Record<string, any> | null => {
+    try {
+      const raw = localStorage.getItem(PARAMS_CACHE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (data.date !== getTodayStr()) { localStorage.removeItem(PARAMS_CACHE_KEY); return null; }
+      return data.params;
+    } catch { return null; }
+  };
+  // 预加载一次，供后续 useState 初始值使用
+  const _cachedParams = loadTodayParams();
+
+  /* ── [B] 抽帧参数状态（含视频源/预览/抽帧设置/命名规范/时间范围） ──
+   * 抽离方向：useExtractParams() hook —— 聚合上述所有 useState + loadTodayParams +
+   *           saveTodayParams + 自动持久化 useEffect，返回 [params, setters] */
   const [videoPreview, setVideoPreview] = useState<string | null>(null);
   const [videoInfo, setVideoInfo] = useState<{ duration: string; durationSec: number; resolution: string; fps: number; size: string } | null>(null);
 
-  // 抽帧设置
-  const [outputFormat, setOutputFormat] = useState<'jpg' | 'png' | 'webp'>('jpg');
-  const [frameRate, setFrameRate] = useState<number>(5);
-  // 命名规范
-  const [namePrefix, setNamePrefix] = useState<string>('img');
-  const [nameSuffixMode, setNameSuffixMode] = useState<string>('_00001');
-  const [timeStart, setTimeStart] = useState<string>('00:00.00');
+  // 抽帧设置（从当天缓存恢复，避免每次重新调整）
+  const [outputFormat, setOutputFormat] = useState<'jpg' | 'png' | 'webp'>((_cachedParams?.outputFormat as any) || 'jpg');
+  const [frameRate, setFrameRate] = useState<number>(_cachedParams?.frameRate || 5);
+  // ── 抽帧模式（time = 按时间 / angle = 按视角角度均匀抽取，必须在 calcEstimatedFrames 之前声明，避免 TDZ）──
+  const [extractMode, setExtractMode] = useState<'time' | 'angle'>((_cachedParams?.extractMode as any) || 'time');
+  const [angleStep, setAngleStep] = useState<number>(_cachedParams?.angleStep || 15);
+  const [rotationPeriod, setRotationPeriod] = useState<number>(_cachedParams?.rotationPeriod || 8);
+  const [autoPeriod, setAutoPeriod] = useState<boolean>(!!_cachedParams?.autoPeriod);
+  // 命名规范（从缓存恢复）
+  const [namePrefix, setNamePrefix] = useState<string>(_cachedParams?.namePrefix || 'img');
+  const [nameSuffixMode, setNameSuffixMode] = useState<string>(_cachedParams?.nameSuffixMode || '_00001');
+  // ★ 时间范围不持久化：每次用户选择视频后自行设置，避免上次的时间范围影响新视频
+  const [timeStart, setTimeStart] = useState<string>('');
   const [timeEnd, setTimeEnd] = useState<string>('');
 
   // 解析时间字符串为秒（支持 m:ss.ms 格式）— 必须在 calcEstimatedFrames 之前定义
@@ -238,33 +177,200 @@ const VideoToImgsPage: React.FC = () => {
     return isNaN(parsed) ? -1 : parsed;
   };
 
-  /** 根据帧率 × 时间范围(秒) 计算预估帧数 */
-  const calcEstimatedFrames = useCallback(() => {
+  /** 预估帧数：根据模式使用不同公式 */
+  const calcEstimatedFrames = useCallback((): number => {
+    if (extractMode === 'angle') {
+      // 角度模式：与后端对齐
+      // sample_interval_sec = (angle_step / 360) * rotation_period
+      // total = video_duration / sample_interval_sec
+      if (!videoInfo) return Math.ceil(360 / angleStep); // 无视频时降级为简单估算
+      const startSec = parseTimeToSec(timeStart);
+      const endSec = parseTimeToSec(timeEnd || videoInfo.duration);
+      const rangeSec = Math.max(0.1, endSec - startSec);
+      const intervalSec = (angleStep / 360.0) * rotationPeriod;
+      return Math.max(1, Math.floor(rangeSec / Math.max(1e-6, intervalSec)));
+    }
+    // 时间模式
     if (!videoInfo) return frameRate * 55.98;
     const startSec = parseTimeToSec(timeStart);
     const endSec = parseTimeToSec(timeEnd || videoInfo.duration);
     const rangeSec = Math.max(0.1, endSec - startSec);
-    return Math.round(frameRate * rangeSec);
-  }, [videoInfo, frameRate, timeStart, timeEnd]);
+    return Math.max(1, Math.floor(frameRate * rangeSec));
+  }, [videoInfo, frameRate, timeStart, timeEnd, extractMode, angleStep, rotationPeriod]);
 
   // maxFrames 动态计算，不再硬编码
   const maxFrames = calcEstimatedFrames();
 
   // 处理状态
   const [processing, setProcessing] = useState(false);
+  const [keepVideoLocal, setKeepVideoLocal] = useState<boolean>(_cachedParams?.keepVideoLocal ?? true); // 是否保存视频文件到本地（从当天缓存恢复）
   const [progressSteps, setProgressSteps] = useState<{ label: string; percent: number; status: 'waiting' | 'active' | 'done'; current?: number; total?: number; left?: string }[]>([
     { label: '提取帧', percent: 0, status: 'waiting', current: 0, total: 0 },
     { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: 0 },
   ]);
-  const [results, setResults] = useState<{ name: string; url: string; sharpest?: boolean }[]>([]);
-  const [zipUrl, setZipUrl] = useState<string | null>(null);
+  // ★ 时间轴：按日期分组显示抽帧结果 + 保留天数设置
+  const [frameRetentionDays, setFrameRetentionDays] = useState<number>(() => {
+    try { return parseInt(localStorage.getItem('frame_retention_days') || '7', 10); }
+    catch { return 7; }
+  });
   const [timeRangeModalOpen, setTimeRangeModalOpen] = useState(false);
   // 时间范围选择器内部状态
-  const videoDurationSec = videoInfo ? parseFloat(videoInfo.duration) || 55.98 : 55.98;
+  const videoDurationSec = videoInfo ? parseTimeToSec(videoInfo.duration) || 55.98 : 55.98;
   const [tempStart, setTempStart] = useState(0);
-  const [tempEnd, setTempEnd] = useState(videoDurationSec);
+  const [tempEnd, setTempEnd] = useState(0);
   const [startFramePreview, setStartFramePreview] = useState<string | null>(null);
   const [endFramePreview, setEndFramePreview] = useState<string | null>(null);
+
+  // 视频加载后同步时间范围（修复 parseFloat 不识别冒号格式的问题）
+  useEffect(() => {
+    if (videoInfo && videoDurationSec > 0) {
+      if (tempStart === 0 && tempEnd === 0) {
+        setTempStart(0);
+        setTempEnd(videoDurationSec);
+      }
+      if (!timeStart && !timeEnd) {
+        setTimeStart('0:00.00');
+        setTimeEnd(videoInfo.duration || formatDuration(videoDurationSec));
+      }
+    }
+  }, [videoInfo?.duration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── 新增：质量过滤（L2）（从缓存恢复） ──
+  const [blurThreshold, setBlurThreshold] = useState<number>(_cachedParams?.blurThreshold || 100);
+  const [ssimThreshold, setSsimThreshold] = useState<number>(_cachedParams?.ssimThreshold || 0.92);
+  const [minFrames, setMinFrames] = useState<number>(_cachedParams?.minFrames || 8);
+  const [minOverlap, setMinOverlap] = useState<number>(_cachedParams?.minOverlap || 0);
+  // ── 新增：自动抠图（L3）（从缓存恢复） ──
+  const [autoMatting, setAutoMatting] = useState<boolean>(!!_cachedParams?.autoMatting);
+  const [mattingModel, setMattingModel] = useState<string>(_cachedParams?.mattingModel || 'u2net');
+  // ── 抠图相关状态 ──
+  const [mattingLoading, setMattingLoading] = useState<number | null>(null); // 正在抠图的图片索引
+  const [batchMatting, setBatchMatting] = useState<boolean>(false); // 批量抠图进行中
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null); // 批量进度
+  // ── ★ 多边形选择抠图状态（2026-08-08 新增）──
+  // 注意：多边形框选统一在「放大预览」Modal 中完成（精准坐标），不再在缩略图上操作
+  const [polygonSelectIdx, setPolygonSelectIdx] = useState<number | null>(null); // 当前参考帧索引（用于 Modal 标题/首图提示）
+  const [polygonPoints, setPolygonPoints] = useState<{ x: number; y: number }[]>([]); // 当前多边形顶点数组（Canvas 像素坐标）
+  const [polygonClosed, setPolygonClosed] = useState<boolean>(false); // 多边形是否已闭合
+  const polygonImgRef = useRef<HTMLImageElement | null>(null); // 参考图片引用（坐标转换）
+  const polygonCanvasRef = useRef<HTMLCanvasElement | null>(null); // 多边形 Canvas 引用（useEffect 重绘）
+  // ★ 放大预览选择器（在 Modal 内做精准框选）
+  const [polygonModalOpen, setPolygonModalOpen] = useState(false); // 放大框选 Modal 是否打开
+  const [polygonModalImg, setPolygonModalImg] = useState<string | null>(null); // 放大框选的参考大图 URL
+  const polygonModalCanvasRef = useRef<HTMLCanvasElement | null>(null); // Modal 内 Canvas ref
+  // ── 新增：结果增强 ──
+  const [resultTab, setResultTab] = useState<'raw' | 'matted'>('raw');
+  const [taskMeta] = useState<Record<string, any> | null>(null);
+
+  /* ── [C] 多视频会话状态（VideoSession[] + activeVideoId + 派生 results/sessionTaskMeta） ──
+   * 抽离方向：useVideoSessions() hook —— 聚合 videoSessions/activeVideoId + upsertVideoSession
+   *           + getActiveSession + 派生变量，返回会话集合与操作函数 */
+  // ── ★ 多视频会话：每个视频独立一组结果（避免多个视频帧混在一起）──
+  // 结构：{ id, videoName, meta, frames: [...], zipUrl, zipMattedUrl, createdAt }
+  interface VideoSession {
+    id: string;
+    videoName: string;
+    meta: Record<string, any> | null;
+    frames: { name: string; url: string; sharpest?: boolean; angle_deg?: number; sharpness?: number; dropped?: boolean; matted_url?: string }[];
+    zipUrl: string | null;
+    zipMattedUrl: string | null;
+    createdAt: number;
+  }
+  // 兼容旧代码：results 指向当前活动 session 的 frames
+  const [videoSessions, setVideoSessions] = useState<VideoSession[]>([]);
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const activeSession = videoSessions.find(s => s.id === activeVideoId) || null;
+  const results = activeSession?.frames || [];
+  const sessionTaskMeta = activeSession?.meta || null;
+  // ── 图片列表分页渲染（避免56张同时渲染导致卡顿）──
+  const PAGE_SIZE = 12; // 每批渲染数量（2026-08-08: 24→12，提升首屏速度）
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  // ── 新增：结果持久缓存（localStorage，刷新不丢失） ──
+  const CACHE_KEY = 'vti_extract_result_cache';
+  const CACHE_TIME_KEY = 'vti_extract_cache_time';
+  // ★ saveTodayParams：保存当前抽帧参数（时间范围不持久化，用户每次自行选择）
+  const saveTodayParams = () => {
+    try {
+      localStorage.setItem(PARAMS_CACHE_KEY, JSON.stringify({
+        date: getTodayStr(),
+        params: {
+          outputFormat, frameRate, extractMode, angleStep, rotationPeriod, autoPeriod,
+          namePrefix, nameSuffixMode,
+          // timeStart, timeEnd ← 不持久化，每次用户自己选
+          blurThreshold, ssimThreshold, minFrames, minOverlap,
+          autoMatting, mattingModel, keepVideoLocal,
+        },
+      }));
+    } catch { /* 静默失败 */ }
+  };
+
+  // ★ 创建或更新视频会话（多视频归类核心）
+  const upsertVideoSession = (
+    frames: VideoSession['frames'],
+    task: Record<string, any> | null,
+    zipUrl: string | null,
+    zipMattedUrl?: string | null,
+  ) => {
+    const vidName = videoFile?.name || videoUrl?.split('/').pop() || task?.video_name || `视频 ${videoSessions.length + 1}`;
+    // ★ 优先用 activeVideoId（占位 session 的 id），确保抽帧成功后能合并到同一 session（避免孤儿灰色页签）
+    const sid = activeVideoId || task?.task_id || `vs_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setVideoSessions(prev => {
+      const idx = prev.findIndex(s => s.id === sid);
+      const newSession: VideoSession = {
+        id: sid,
+        videoName: vidName,
+        meta: task,
+        frames,
+        zipUrl,
+        zipMattedUrl: zipMattedUrl ?? null,
+        createdAt: Date.now(),
+      };
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = newSession;
+        return copy;
+      }
+      return [...prev, newSession];
+    });
+    setActiveVideoId(sid);
+    setVisibleCount(PAGE_SIZE);
+    // ★ 自动持久化所有 videoSessions 到 localStorage（刷新后恢复全部页签）
+    // 使用 setTimeout(0) 确保 setVideoSessions 已提交，再用函数式更新获取最新快照
+    setTimeout(() => {
+      setVideoSessions(prev => {
+        try {
+          const idx = prev.findIndex(s => s.id === sid);
+          const newSession: VideoSession = { id: sid, videoName: vidName, meta: task, frames, zipUrl, zipMattedUrl: zipMattedUrl ?? null, createdAt: Date.now() };
+          const updated = idx >= 0 ? (() => { const c = [...prev]; c[idx] = newSession; return c; })() : [...prev, newSession];
+          localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(updated));
+        } catch { /* 静默 */ }
+        return prev; // 不改变 state，仅利用回调读取最新值写 localStorage
+      });
+    }, 0);
+  };
+
+  /* ── [D] 缓存持久化：抽帧参数自动保存（debounce）→ 并入 [B] useExtractParams ── */
+  // 抽帧参数变化时自动保存到 localStorage（当天有效，次日重置）
+  // 使用 debounce 避免频繁写入；必须放在所有相关 useState 声明之后，避免 TDZ
+  // ★ 时间范围不持久化，依赖数组中排除 timeStart/timeEnd
+  React.useEffect(() => {
+    const timer = setTimeout(saveTodayParams, 300);
+    return () => clearTimeout(timer);
+  }, [outputFormat, frameRate, extractMode, angleStep, rotationPeriod, autoPeriod,
+     namePrefix, nameSuffixMode,
+     // timeStart, timeEnd ← 不持久化
+     blurThreshold, ssimThreshold, minFrames, minOverlap,
+     autoMatting, mattingModel, keepVideoLocal]);
+
+  const [cacheSavedAt, setCacheSavedAt] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem(`${CACHE_KEY}_meta`);
+      return raw ? JSON.parse(raw).savedAt : null;
+    } catch { return null; }
+  });
+  const [etaLeft, setEtaLeft] = useState('0:01');
+  // 注：saveResultToCache / restoreFromCache 已移除（缓存按钮和恢复按钮已删除）
+  // setCacheSavedAt 仍由 useExtractOrchestration 内部调用（更新本地缓存时间标记）
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -275,10 +381,35 @@ const VideoToImgsPage: React.FC = () => {
       message.error('请选择视频文件（MP4/MOV/AVI/MKV/WebM 等）');
       return;
     }
+    // 准备新视频抽帧（不清空已有 session 的 frames，避免切换 Tab 后数据丢失）
+    // 为新视频创建占位 session（独立 id），让顶部视频页签栏立即出现，底部显示空状态
     setVideoFile(file);
     setVideoInfo(null);
-    setResults([]);
-    
+
+    // 创建新视频的占位 session，立即切为 active（保证旧视频结果保留 + 新视频页签可见）
+    const sid = `vs_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setVideoSessions(prev => [...prev, {
+      id: sid,
+      videoName: file.name,
+      meta: null,
+      frames: [],
+      zipUrl: null,
+      zipMattedUrl: null,
+      createdAt: Date.now(),
+    }]);
+    setActiveVideoId(sid);
+    setVisibleCount(PAGE_SIZE);
+    setResultTab('raw');
+    // ★ 持久化新视频 session（保证刷新后页签不丢）
+    setTimeout(() => {
+      try {
+        setVideoSessions(prev => {
+          localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(prev));
+          return prev;
+        });
+      } catch { /* 静默 */ }
+    }, 0);
+
     // 生成预览
     const url = URL.createObjectURL(file);
     setVideoPreview(url);
@@ -303,6 +434,8 @@ const VideoToImgsPage: React.FC = () => {
     video.src = url;
   }, []);
 
+  /* ── [I] 工具函数：纯函数（无状态依赖，可整体抽离为 extractUtils.ts） ──
+   * 包含：formatDuration / formatFileSize / parseTimeToSec / calcEstimatedFrames */
   // 格式化工具
   const formatDuration = (sec: number): string => {
     if (!sec || sec <= 0) return '0:00.00';
@@ -312,6 +445,9 @@ const VideoToImgsPage: React.FC = () => {
     return `${m}:${s}.${ms}`;
   };
 
+  /* ── [F] 帧预览捕获：从 video 元素 seek 指定时刻并绘制到 canvas ──
+   * 抽离方向：useFramePreview() hook —— 聚合 previewTimeRef/capturingRef +
+   *           captureFrameAtTime/captureBothPreviews/captureFramePreview + 两端预览 useEffect */
   // 从视频捕获指定时间的帧预览
   const previewTimeRef = useRef({ start: 0, end: 55.97 });
   const capturingRef = useRef(false);
@@ -380,8 +516,14 @@ const VideoToImgsPage: React.FC = () => {
     }
   }, [tempStart, tempEnd]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const captureFramePreview = (type: 'start' | 'end') => {
-    captureBothPreviews();
+  const captureFramePreview = async (timeSec: number): Promise<string | null> => {
+    const img = await captureFrameAtTime(timeSec);
+    if (!img) return null;
+    // 根据时间点靠近 start 还是 end，更新对应预览
+    const mid = (tempStart + tempEnd) / 2;
+    if (timeSec <= mid) setStartFramePreview(img);
+    else setEndFramePreview(img);
+    return img;
   };
 
   const formatFileSize = (bytes: number): string => {
@@ -392,145 +534,393 @@ const VideoToImgsPage: React.FC = () => {
 
   // 剩余时间追踪
   const progressStartTimeRef = useRef<number>(0);
-  const [etaLeft, setEtaLeft] = useState('0:01');
+  const pollEndedRef = useRef(false); // ★ 2026-08-08：防止重复触发轮询结束逻辑
 
-  // 开始抽帧（轮询模式）
-  const handleStartExtract = async () => {
-    if (!videoFile && !videoUrl) {
-      message.warning('请先上传视频或输入 URL');
-      return;
-    }
+  // ── [G] 抽帧编排（已抽离至 useExtractOrchestration.ts）──
+  // 聚合 handleStartExtract + 轮询 + 原图即时显示 + 抠图异步补全 + 缓存写入
+  const { startExtract } = useExtractOrchestration({
+    videoFile,
+    videoUrl,
+    videoInfo,
+    activeVideoId,
+    extractMode,
+    angleStep,
+    rotationPeriod,
+    autoPeriod,
+    frameRate,
+    outputFormat,
+    timeStart,
+    timeEnd,
+    maxFrames,
+    namePrefix,
+    nameSuffixMode,
+    blurThreshold,
+    ssimThreshold,
+    minFrames,
+    minOverlap,
+    autoMatting,
+    mattingModel,
+    keepVideoLocal,
+    setProcessing,
+    setEtaLeft,
+    setProgressSteps,
+    setVideoSessions,
+    setResultTab,
+    setCacheSavedAt,
+    progressStartTimeRef,
+    pollEndedRef,
+    CACHE_KEY,
+    cachePayloadExtra: {
+      extractMode,
+      angleStep,
+      rotationPeriod,
+      autoPeriod,
+      frameRate,
+      outputFormat,
+      blurThreshold,
+      ssimThreshold,
+      minFrames,
+      minOverlap,
+      autoMatting,
+      mattingModel,
+    },
+  });
 
-    progressStartTimeRef.current = Date.now();
-    setProcessing(true);
-    setResults([]);
-    setZipUrl(null);
-    setEtaLeft('0:01');
+  /* ── [G] 抽帧编排 + 轮询 + 进度追踪 ──
 
-    // 根据前端参数预估总帧数（frameRate × 时间范围）
-    const startSec = parseTimeToSec(timeStart);
-    const endSec = parseTimeToSec(timeEnd || (videoInfo ? videoInfo.duration : '55.98'));
-    const rangeSec = Math.max(0.1, endSec - startSec);
-    const estimatedTotal = Math.round(frameRate * rangeSec);
+  // ── ★ 多边形选择抠图工具函数（2026-08-08 新增）──
 
-    setProgressSteps([
-      { label: '提取帧', percent: 0, status: 'active', current: 0, total: estimatedTotal },
-      { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: estimatedTotal },
-    ]);
+  /** 退出多边形选择模式 */
+  const exitPolygonSelect = () => {
+    setPolygonSelectIdx(null);
+    setPolygonPoints([]);
+    setPolygonClosed(false);
+    polygonImgRef.current = null;
+  };
 
-    try {
-      const apiBase = getApiBase() || '';
-      const formData = new FormData();
-      if (videoFile) {
-        formData.append('files', videoFile);
-      }
-      if (videoUrl) {
-        formData.append('url', videoUrl);
-      }
-      formData.append('output_format', outputFormat);
-      formData.append('frame_rate', String(frameRate));
-      formData.append('time_start', timeStart);
-      formData.append('time_end', timeEnd || '');
-      formData.append('max_frames', String(maxFrames));
-      // 命名规范
-      formData.append('name_prefix', namePrefix);
-      formData.append('name_suffix_mode', nameSuffixMode);
+  /**
+   * 打开放大框选 Modal（精准坐标选择）
+   * @param idx 参考帧索引（建议用第一张未抠图帧）
+   * @param imgUrl 放大显示的大图 URL
+   */
+  const openPolygonModal = (idx: number, imgUrl: string) => {
+    setPolygonSelectIdx(idx);
+    setPolygonModalImg(imgUrl);
+    setPolygonPoints([]);
+    setPolygonClosed(false);
+    setPolygonModalOpen(true);
+  };
 
-      // Step 1: 提交任务，获取 task_id
-      const submitResp = await fetch(`${apiBase}/api/v1/media/extract-frames`, {
-        method: 'POST',
-        body: formData,
-      });
-      if (!submitResp.ok) {
-        const err = await submitResp.json().catch(() => ({ detail: submitResp.statusText }));
-        throw new Error(err.detail || `HTTP ${submitResp.status}`);
-      }
-      const { task_id } = await submitResp.json();
+  /** 关闭放大框选 Modal */
+  const closePolygonModal = () => {
+    setPolygonModalOpen(false);
+    setPolygonModalImg(null);
+    // 注意：不清空 polygonPoints，允许关闭后保留选区用于批量
+  };
 
-      // Step 2: 轮询任务状态（每 500ms 一次）
-      const pollInterval = setInterval(async () => {
-        try {
-          const pollResp = await fetch(`${apiBase}/api/v1/media/tasks/${task_id}`);
-          if (!pollResp.ok) return;
-          const task = await pollResp.json();
+  /** Modal 大图 Canvas 点击：添加顶点（Canvas 像素坐标 → polygonPoints） */
+  const handleModalCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (polygonClosed) return;
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const sx = canvas.width / rect.width;
+    const sy = canvas.height / rect.height;
+    const x = (e.clientX - rect.left) * sx;
+    const y = (e.clientY - rect.top) * sy;
+    setPolygonPoints((prev) => [...prev, { x, y }]);
+  };
 
-          const currentFrame = task.current_frame ?? 0;
-          // 总帧数：优先用后端返回值，fallback 到前端预估值
-          const totalFrames = (task.total_frames && task.total_frames > 0)
-            ? task.total_frames
-            : estimatedTotal;
-          const percent = task.percent ?? 0;
+  /** 闭合多边形（点击靠近第一个点时自动触发，或手动调用） */
+  const closePolygon = () => {
+    if (polygonPoints.length < 3) { message.warning('至少需要3个顶点才能形成有效区域'); return; }
+    setPolygonClosed(true);
+  };
 
-          // 计算剩余时间
-          const elapsed = (Date.now() - progressStartTimeRef.current) / 1000; // 秒
-          let leftStr = '0:01 left';
-          if (percent > 5 && elapsed > 2) {
-            const remaining = (elapsed / percent) * (100 - percent);
-            const sec = Math.max(1, Math.ceil(remaining));
-            const m = Math.floor(sec / 60);
-            const s = sec % 60;
-            leftStr = `${m}:${s.toString().padStart(2, '0')} left`;
-            setEtaLeft(leftStr);
-          }
-
-          // 更新进度条（带帧数，基于 frameRate × duration 参数计算）
-          if (task.phase === 'analyze') {
-            setProgressSteps([
-              { label: '提取帧', percent: 100, status: 'done', current: totalFrames, total: estimatedTotal },
-              { label: '分析清晰度', percent: percent || 100, status: 'active', current: currentFrame || totalFrames, total: estimatedTotal },
-            ]);
-          } else {
-            setProgressSteps(prev => [
-              { label: '提取帧', percent: percent || 0, status: 'active', current: currentFrame, total: estimatedTotal },
-              prev[1],
-            ]);
-          }
-
-          // 任务完成或失败 → 停止轮询
-          if (task.status === 'done') {
-            clearInterval(pollInterval);
-            const base = apiBase;
-            const frames: { name: string; url: string; sharpest?: boolean }[] = (task.frames || []).map((f: any) => ({
-              name: f.name,
-              url: f.url.startsWith('http') ? f.url : `${base}${f.url}`,
-              sharpest: !!f.sharpest,
-            }));
-            const doneTotal = frames.length || totalFrames;
-            setResults(frames);
-            setZipUrl(task.zip_url ? `${base}${task.zip_url}` : null);
-            setProgressSteps([
-              { label: '提取帧', percent: 100, status: 'done', current: doneTotal, total: doneTotal },
-              { label: '分析清晰度', percent: 100, status: 'done', current: doneTotal, total: doneTotal },
-            ]);
-            message.success(`成功抽取 ${frames.length} 帧`);
-            setProcessing(false);
-          } else if (task.status === 'error') {
-            clearInterval(pollInterval);
-            throw new Error(task.error || '抽帧失败');
-          }
-        } catch (e) {
-          // 轮询中的网络抖动不中断
-        }
-      }, 500);
-
-    } catch (err: any) {
-      message.error('抽帧失败: ' + (err.message || '未知错误'));
-      setProgressSteps([
-        { label: '提取帧', percent: 0, status: 'waiting', current: 0, total: 0 },
-        { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: 0 },
-      ]);
-      setProcessing(false);
+  /** 撤销最后一个顶点 */
+  const undoLastPoint = () => {
+    if (polygonPoints.length > 0) {
+      setPolygonPoints(prev => prev.slice(0, -1));
+      setPolygonClosed(false);
     }
   };
 
-  // 替换视频
+  /** 清除所有顶点重新开始 */
+  const clearPolygon = () => {
+    setPolygonPoints([]);
+    setPolygonClosed(false);
+  };
+
+  /* ── [H] 抠图交互编排（orchestration 桥接） ──
+   * 说明：交互式/多边形/候选/负样本/批量抠图的 UI 已下沉到 MattingPanel 子组件；
+   *       主文件仅保留 getEffectiveTaskId / getNormalizedPolygon / executePolygonMatting /
+   *       handleBatchMatting 等"桥接函数"，负责拼接 task_id + 调 API + 写回 [C] videoSessions */
+  /** 获取有效的 task_id（多来源 fallback，避免 sessionTaskMeta 缺失时无法抠图） */
+  /** 获取有效的 task_id（多来源 fallback，避免 sessionTaskMeta 缺失时无法抠图）
+   *  优先级：
+   *  1. session meta 中的 task_id
+   *  2. session ID 本身可能就是 task_id（upsertVideoSession 中 sid = task?.task_id || ...）
+   *  3. meta 中的 id 字段
+   *  4. 从 results URL 反推（URL 格式 /api/v1/media/frames/{task_id}/xxx）
+   */
+  const getEffectiveTaskId = (): string | null => {
+    // 优先级1: session meta 中的 task_id
+    if (sessionTaskMeta?.task_id) return sessionTaskMeta.task_id;
+    // 优先级2: session ID 本身可能就是 task_id（upsertVideoSession 中 sid = task?.task_id || ...）
+    if (activeVideoId && !activeVideoId.startsWith('vs_') && !activeVideoId.startsWith('cached_')) return activeVideoId;
+    // 优先级3: meta 中的 id 字段
+    if (sessionTaskMeta?.id) return String(sessionTaskMeta.id);
+    // 优先级4: 从 results URL 反推 task_id（兼容缓存恢复场景）
+    if (results.length > 0) {
+      const firstUrl = results[0]?.url || '';
+      const match = firstUrl.match(/\/frames\/([^/]+)\//);
+      if (match?.[1]) return match[1];
+    }
+    return null;
+  };
+
+  /** 将 Canvas 坐标的多边形转换为相对于图片的归一化坐标 (0~1) */
+  const getNormalizedPolygon = (): { x: number; y: number }[] | null => {
+    if (polygonPoints.length < 3) return null;
+    // 多边形只在 Modal 内绘制，使用 Modal canvas 的宽高做归一化
+    const canvas = polygonModalCanvasRef.current || polygonCanvasRef.current;
+    if (!canvas) return null;
+    return polygonPoints.map(p => ({
+      x: p.x / canvas.width,
+      y: p.y / canvas.height,
+    }));
+  };
+
+  /** 执行多边形区域抠图 */
+  const executePolygonMatting = async () => {
+    if (polygonSelectIdx === null) return;
+    const taskId = getEffectiveTaskId();
+    if (!taskId) { message.error('未找到任务ID，请重新抽帧后重试'); return; }
+    const normPoly = getNormalizedPolygon();
+    if (!normPoly) { message.error('请先选择有效的抠图区域'); return; }
+
+    const r = results[polygonSelectIdx];
+    setMattingLoading(polygonSelectIdx);
+    try {
+      const fd = new FormData();
+      fd.append('task_id', taskId);
+      fd.append('frame_name', r.name);
+      fd.append('engine', mattingModel.startsWith('sam2') ? 'sam2' : 'u2net');
+      fd.append('model', mattingModel);
+      // ★ 传递多边形区域坐标
+      fd.append('polygon_points', JSON.stringify(normPoly));
+      const base = getApiBase();
+      const url = base
+        ? `${base}/api/v1/media/matting/interactive`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+        : '/api/v1/media/matting/interactive';
+      const resp = await fetch(url, { method: 'POST', body: fd });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || '抠图失败');
+      }
+      const data = await resp.json();
+      if (activeVideoId) {
+        setVideoSessions(prev => prev.map(s => s.id === activeVideoId ? {
+          ...s,
+          frames: s.frames.map((p, idx) => idx === polygonSelectIdx ? { ...p, matted_url: data.matted_url } : p),
+        } : s));
+      }
+      setResultTab('matted');
+      message.success(`「${r.name}」区域抠图完成 ✓`);
+      exitPolygonSelect();
+    } catch (err: any) {
+      const msg = err?.message || (typeof err === 'string' ? err : JSON.stringify(err ?? {}));
+      message.error(`抠图失败：${msg}`);
+    } finally {
+      setMattingLoading(null);
+    }
+  };
+
+  // 绘制多边形的 Canvas 渲染函数
+  const renderPolygonCanvas = useCallback((
+    ctx: CanvasRenderingContext2D,
+    points: { x: number; y: number }[],
+    closed: boolean,
+    canvasW: number,
+    canvasH: number,
+  ) => {
+    ctx.clearRect(0, 0, canvasW, canvasH);
+    if (points.length === 0) return;
+
+    // 绘制半透明填充（闭合后）
+    if (closed && points.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.15)';
+      ctx.fill();
+    }
+
+    // 绘制连线
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      ctx.lineTo(points[i].x, points[i].y);
+    }
+    if (closed) ctx.closePath();
+    ctx.strokeStyle = closed ? '#10b981' : '#3b82f6';
+    ctx.lineWidth = 2;
+    ctx.setLineDash(closed ? [] : [5, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 绘制顶点
+    points.forEach((p, idx) => {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, idx === 0 && !closed ? 8 : 5, 0, Math.PI * 2);
+      ctx.fillStyle = idx === 0 && !closed ? '#ef4444' : '#fff';
+      ctx.fill();
+      ctx.strokeStyle = idx === 0 && !closed ? '#ef4444' : '#3b82f6';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 第一个点特殊标记（提示可双击闭合）
+      if (idx === 0 && !closed && points.length >= 3) {
+        ctx.font = '10px sans-serif';
+        ctx.fillStyle = '#ef4444';
+        ctx.fillText('双击闭合', p.x + 12, p.y + 4);
+      }
+    });
+  }, []);
+
+  // ★ 多边形状态变化时自动重绘 Modal Canvas（关键修复：ref 回调不会随状态变化重新执行）
+  useEffect(() => {
+    const canvas = polygonModalCanvasRef.current;
+    if (!canvas || !polygonModalOpen) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderPolygonCanvas(ctx, polygonPoints, polygonClosed, canvas.width, canvas.height);
+  }, [polygonPoints, polygonClosed, polygonModalOpen, renderPolygonCanvas]);
+
+  // ★ 批量一键抠图：对所有未抠图的帧执行抠图（使用用户画的多边形选区）
+  // 采用"提交+轮询"模式：POST 提交后立即返回 task_id，前端轮询 /tasks/{id} 获取实时进度
+  const handleBatchMatting = async () => {
+    const taskId = getEffectiveTaskId();
+    if (!taskId) { message.error('未找到任务ID，请重新抽帧后重试'); return; }
+    // 筛选出还未抠图的帧
+    const pendingFrames = results.filter(r => !r.matted_url);
+    if (pendingFrames.length === 0) { message.info('所有帧已完成抠图'); return; }
+
+    // 获取归一化多边形坐标（用户在首图画的选择区域）
+    const normPoly = getNormalizedPolygon();
+    if (!normPoly || normPoly.length < 3) {
+      message.warning('请先在首图上画出抠图区域（至少3个顶点），再执行批量抠图');
+      return;
+    }
+
+    setBatchMatting(true);
+    setBatchProgress({ done: 0, total: pendingFrames.length });
+    try {
+      const fd = new FormData();
+      fd.append('task_id', taskId);
+      fd.append('model', mattingModel.startsWith('sam2') ? 'sam2_hq' : 'u2net');
+      fd.append('polygon_points', JSON.stringify(normPoly));
+
+      message.info(`开始批量抠图 ${pendingFrames.length} 帧，请稍候...`);
+      const base = getApiBase();
+      const url = base
+        ? `${base}/api/v1/media/matting/batch`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+        : '/api/v1/media/matting/batch';
+
+      // ★ 步骤1：提交任务（后端同步处理，但我们在等待期间轮询进度）
+      let data: any;
+      let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+      // 启动进度轮询
+      pollTimer = setInterval(async () => {
+        try {
+          const statusBase = base || '';
+          const statusUrl = statusBase
+            ? `${statusBase}/api/v1/media/tasks/${taskId}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+            : `/api/v1/media/tasks/${taskId}`;
+          const statusResp = await fetch(statusUrl);
+          if (!statusResp.ok) return;  // 轮询失败就等下次
+          const statusData = await statusResp.json();
+
+          // 更新进度条
+          if (statusData.progress?.current_frame != null && statusData.progress?.total_frames != null) {
+            setBatchProgress({
+              done: statusData.progress.current_frame,
+              total: statusData.progress.total_frames,
+            });
+          }
+        } catch {
+          // 轮询错误忽略，继续下次
+        }
+      }, 1500);  // 每1.5秒轮询一次
+
+      // 等待批量任务完成
+      const resp = await fetch(url, { method: 'POST', body: fd });
+
+      // 停止轮询
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        const detail = err.detail;
+        let msg: string;
+        if (Array.isArray(detail)) {
+          msg = detail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ');
+        } else if (typeof detail === 'string') {
+          msg = detail;
+        } else {
+          msg = `批量抠图失败 (${resp.status})`;
+        }
+        throw new Error(msg);
+      }
+      data = await resp.json();
+
+      // 更新所有帧的 matted_url（当前活动会话）
+      if (activeVideoId) {
+        setVideoSessions(prev => prev.map(s => s.id === activeVideoId ? {
+          ...s,
+          frames: s.frames.map((p) => {
+            const frameResult = data.frames.find((f: any) => f.name === p.name);
+            return frameResult
+              ? { ...p, matted_url: frameResult.matted_url, batchError: frameResult.error || null }
+              : p;
+          }),
+        } : s));
+      }
+
+      setResultTab('matted');
+      message.success(`批量抠图完成：${data.success}/${data.total} 成功${data.failed > 0 ? `，${data.failed} 失败` : ''}`);
+    } catch (err: any) {
+      const msg = err?.message || (typeof err === 'string' ? err : JSON.stringify(err ?? {}));
+      message.error(`批量抠图失败：${msg}`);
+    } finally {
+      setBatchMatting(false);
+      setBatchProgress(null);
+    }
+  };
+
+  // 替换视频：直接弹出文件选择框，选完由 handleFileSelect 自然覆盖当前视频窗口
+  // 不清空现有 videoFile/videoPreview/videoInfo，避免界面闪回"未上传"空白态
   const handleReplace = () => {
-    setVideoFile(null);
-    setVideoUrl('');
-    setVideoPreview(null);
-    setVideoInfo(null);
-    setResults([]);
-    fileInputRef.current?.click();
+    // 清空当前活动会话的旧抽帧结果（避免新旧结果混淆），但保留当前视频显示
+    if (activeVideoId) {
+      setVideoSessions(prev => prev.map(s => s.id === activeVideoId ? { ...s, frames: [], meta: null } : s));
+    }
+    // 用 programmatic 方式创建 input 并触发，不依赖 fileInputRef（避免 ref 为 null 或被遮挡）
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'video/*';
+    input.style.display = 'none';
+    input.onchange = (e: Event) => {
+      const target = e.target as HTMLInputElement;
+      const file = target.files?.[0];
+      if (file) handleFileSelect(file);
+      document.body.removeChild(input);
+    };
+    document.body.appendChild(input);
+    input.click();
   };
 
   // URL 提交加载视频
@@ -563,687 +953,133 @@ const VideoToImgsPage: React.FC = () => {
     }
   };
 
+  /* ── [J] JSX 渲染：仅作布局编排，复杂 UI 已下沉到子组件 ──
+   * VideoUploadPanel / ExtractSettingsPanel / FrameResultGrid / MattingPanel 负责各自区块；
+   * 主文件此处只做 Hero 栏 + 左右分栏 + Tabs 编排，不内联业务逻辑 */
   return (
     <div className="vti-page">
-      {/* ===== Hero 区域（紧凑版：仅保留功能标签行） ===== */}
-      <div className="vti-hero">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <span style={{ color: '#fff', fontWeight: 600, fontSize: 15 }}>视频抽帧转换器</span>
-          <div className="vti-hero-badges" style={{ margin: 0 }}>
-            <span className="vti-badge"><ThunderboltOutlined /> 即时处理</span>
-            <span className="vti-badge"><SafetyCertificateOutlined /> 100% 隐私</span>
-            <span className="vti-badge"><GlobalOutlined /> 高线可用</span>
-          </div>
-        </div>
-      </div>
-
-      {/* ===== 快速导航标签 ===== */}
-      <div className="vti-nav-tags">
-        <Tag className="vti-nav-tag" onClick={() => document.querySelector('.vti-upload-zone')?.scrollIntoView({ behavior: 'smooth' })}>
-          快速开始
-        </Tag>
-        <Tag className="vti-nav-tag" onClick={() => document.querySelector('.vti-card:nth-child(2)')?.scrollIntoView({ behavior: 'smooth' })}>
-          抽帧设置
-        </Tag>
-        <Tag className="vti-nav-tag" onClick={() => document.querySelector('.vti-results')?.scrollIntoView({ behavior: 'smooth' })}>
-          查看结果
-        </Tag>
-      </div>
-
       {/* ===== 主内容区：左右分栏 ===== */}
       <div className="vti-main-grid">
         {/* 左侧：视频上传/预览 */}
-        <Card
-          className="vti-card"
-          title={
-            <Space>
-              <span className="vti-card-icon" style={{ background: '#dcfce7', color: '#16a34a' }}>
-                <VideoCameraOutlined />
-              </span>
-              <span>{videoFile ? '视频已加载' : '将视频拖放到这里'}</span>
-              {videoFile && (
-                <Tag color="green" style={{ marginLeft: 8 }}>准备就绪</Tag>
-              )}
-            </Space>
-          }
-        >
-          {/* 来源切换 Tab */}
-          <div className="vti-source-tabs">
-            <div
-              className={`vti-source-tab ${sourceType === 'file' ? 'active' : ''}`}
-              onClick={() => setSourceType('file')}
-            >
-              <CloudUploadOutlined style={{ marginRight: 6 }} /> 从设备
-            </div>
-            <div
-              className={`vti-source-tab ${sourceType === 'url' ? 'active' : ''}`}
-              onClick={() => setSourceType('url')}
-            >
-              <LinkOutlined style={{ marginRight: 6 }} /> 从 URL
-            </div>
-          </div>
+        <VideoUploadPanel
+          videoFile={videoFile}
+          videoPreview={videoPreview}
+          videoInfo={videoInfo}
+          sourceType={sourceType}
+          videoUrl={videoUrl}
+          keepVideoLocal={keepVideoLocal}
+          extractMode={extractMode}
+          frameRate={frameRate}
+          angleStep={angleStep}
+          fileInputRef={fileInputRef}
+          videoRef={videoRef}
+          calcEstimatedFrames={calcEstimatedFrames}
+          onSourceTypeChange={setSourceType}
+          onKeepVideoLocalChange={setKeepVideoLocal}
+          onVideoUrlChange={setVideoUrl}
+          onFileSelect={handleFileSelect}
+          onUrlSubmit={handleUrlSubmit}
+        />
 
-          {sourceType === 'file' ? (
-            <>
-              {!videoFile ? (
-                <div
-                  className="vti-upload-zone"
-                  onClick={() => fileInputRef.current?.click()}
-                  onDragOver={e => { e.preventDefault(); e.currentTarget.style.borderColor = '#3b82f6'; }}
-                  onDragLeave={e => { e.currentTarget.style.borderColor = '#93c5fd'; }}
-                  onDrop={e => {
-                    e.preventDefault();
-                    e.currentTarget.style.borderColor = '#93c5fd';
-                    const f = e.dataTransfer.files[0];
-                    if (f) handleFileSelect(f);
-                  }}
-                >
-                  {/* 左右两侧特性文字 + 中间上传区（左右与图标顶部对齐） */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, width: '100%', paddingTop: 4 }}>
-                    {/* 左侧2句 — 加宽让文字自然占2行 */}
-                    <div style={{ flex: '1.4', display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, minWidth: 0 }}>
-                      <div className="vti-feature-item-row">
-                        <CheckCircleOutlined className="vti-feature-check" />
-                        <span style={{ display: '-webkitBox', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.5 }}>经过优化的视频帧提取器，可提供清晰的视频转图像结果</span>
-                      </div>
-                      <div className="vti-feature-item-row">
-                        <CheckCircleOutlined className="vti-feature-check" />
-                        <span style={{ display: '-webkitBox', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.5 }}>将视频转换为 JPG、PNG、WebP 格式的帧。</span>
-                      </div>
-                    </div>
+        <ExtractSettingsPanel
+          videoFile={videoFile}
+          videoInfo={videoInfo}
+          processing={processing}
+          progressSteps={progressSteps}
+          etaLeft={etaLeft}
+          extractMode={extractMode}
+          frameRate={frameRate}
+          angleStep={angleStep}
+          rotationPeriod={rotationPeriod}
+          autoPeriod={autoPeriod}
+          timeStart={timeStart}
+          timeEnd={timeEnd}
+          timeRangeModalOpen={timeRangeModalOpen}
+          namePrefix={namePrefix}
+          nameSuffixMode={nameSuffixMode}
+          outputFormat={outputFormat}
+          blurThreshold={blurThreshold}
+          ssimThreshold={ssimThreshold}
+          minOverlap={minOverlap}
+          minFrames={minFrames}
+          autoMatting={autoMatting}
+          mattingModel={mattingModel}
+          tempStart={tempStart}
+          tempEnd={tempEnd}
+          videoDurationSec={videoDurationSec}
+          startFramePreview={startFramePreview}
+          endFramePreview={endFramePreview}
+          setProcessing={setProcessing}
+          setFrameRate={setFrameRate}
+          setExtractMode={setExtractMode}
+          setAngleStep={setAngleStep}
+          setRotationPeriod={setRotationPeriod}
+          setAutoPeriod={setAutoPeriod}
+          setTimeRangeModalOpen={setTimeRangeModalOpen}
+          setNamePrefix={setNamePrefix}
+          setNameSuffixMode={setNameSuffixMode}
+          setOutputFormat={setOutputFormat}
+          setBlurThreshold={setBlurThreshold}
+          setSsimThreshold={setSsimThreshold}
+          setMinOverlap={setMinOverlap}
+          setMinFrames={setMinFrames}
+          setAutoMatting={setAutoMatting}
+          setMattingModel={setMattingModel}
+          setTimeStart={setTimeStart}
+          setTimeEnd={setTimeEnd}
+          setTempStart={setTempStart}
+          setTempEnd={setTempEnd}
+          setStartFramePreview={setStartFramePreview}
+          setEndFramePreview={setEndFramePreview}
+          parseTimeToSec={parseTimeToSec}
+          formatDuration={formatDuration}
+          captureFramePreview={captureFramePreview}
+          handleReplace={handleReplace}
+          handleStartExtract={startExtract}
+        />
 
-                    {/* 中间上传区 — 缩小宽度给两侧腾空间 */}
-                    <div style={{ flex: '0 0 220px', textAlign: 'center' }}>
-                      <div className="vti-upload-icon"><InboxOutlined /></div>
-                      <div className="vti-upload-title">在这里上传你的视频</div>
-                      <div className="vti-upload-hint">或点击从您的设备浏览</div>
-                      <div className="vti-upload-formats">支持 MP4、MOV、AVI、MKV、FLV、WebM 等 50 多种格式。</div>
-                      <Button type="primary" icon={<CloudUploadOutlined />} className="vti-upload-btn" size="large">
-                        选择视频文件
-                      </Button>
-                    </div>
+        </div>
+        <FrameResultGrid
+          results={results}
+          processing={processing}
+          frameRetentionDays={frameRetentionDays}
+          taskMeta={taskMeta}
+          sessionTaskMeta={sessionTaskMeta}
+          activeVideoId={activeVideoId}
+          videoSessions={videoSessions}
+          batchMatting={batchMatting}
+          batchProgress={batchProgress}
+          resultTab={resultTab}
+          visibleCount={visibleCount}
+          mattingModel={mattingModel}
+          mattingLoading={mattingLoading}
+          polygonPoints={polygonPoints}
+          polygonClosed={polygonClosed}
+          polygonModalOpen={polygonModalOpen}
+          polygonModalImg={polygonModalImg}
+          polygonSelectIdx={polygonSelectIdx}
+          polygonModalCanvasRef={polygonModalCanvasRef}
+          PAGE_SIZE={PAGE_SIZE}
+          pendingCount={results.filter((f: any) => !f.matted_url).length}
+          setFrameRetentionDays={setFrameRetentionDays}
+          setActiveVideoId={setActiveVideoId}
+          setVideoSessions={setVideoSessions}
+          setResultTab={setResultTab}
+          setVisibleCount={setVisibleCount}
+          handleBatchMatting={handleBatchMatting}
+          getApiBase={getApiBase}
+          upsertVideoSession={upsertVideoSession}
+          openPolygonModal={openPolygonModal}
+          getEffectiveTaskId={getEffectiveTaskId}
+          clearPolygon={clearPolygon}
+          closePolygonModal={closePolygonModal}
+          handleModalCanvasClick={handleModalCanvasClick}
+          closePolygon={closePolygon}
+          undoLastPoint={undoLastPoint}
+          executePolygonMatting={executePolygonMatting}
+        />
 
-                    {/* 右侧2句 */}
-                    <div style={{ flex: '1.4', display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, minWidth: 0 }}>
-                      <div className="vti-feature-item-row">
-                        <CheckCircleOutlined className="vti-feature-check" />
-                        <span style={{ whiteSpace: 'nowrap' }}>批量或按帧速率从视频中提取帧</span>
-                      </div>
-                      <div className="vti-feature-item-row">
-                        <CheckCircleOutlined className="vti-feature-check" />
-                        <span style={{ display: '-webkitBox', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.5 }}>视频转 JPG 和视频转图像的浏览器专属处理功能</span>
-                      </div>
-                    </div>
-                  </div>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="video/*"
-                    style={{ display: 'none' }}
-                    onChange={e => { const f = e.target.files?.[0]; if (f) handleFileSelect(f); }}
-                  />
-                  {/* 底部安全提示 */}
-                  <div className="vti-features" style={{ marginTop: 14, marginBottom: -4 }}>
-                    <span className="vti-feature-item"><SafetyCertificateOutlined /> 100% 隐私</span>
-                    <span className="vti-feature-item"><ApiOutlined /> 浏览器处理</span>
-                    <span className="vti-feature-item"><CheckCircleOutlined /> 无需上传</span>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  {/* 视频预览 */}
-                  {videoPreview && (
-                    <video
-                      ref={videoRef}
-                      src={videoPreview}
-                      controls
-                      style={{ width: '100%', borderRadius: 10, maxHeight: 360, background: '#000' }}
-                    />
-                  )}
-                  
-                  {/* 视频信息 */}
-                  {videoInfo && (
-                    <>
-                      <Collapse
-                        ghost
-                        items={[{
-                          key: 'basic',
-                          label: (
-                            <Space><InfoCircleOutlined /><Text strong>基本信息</Text></Space>
-                          ),
-                          children: (
-                            <Row gutter={[16, 12]}>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>时长</div>
-                                <div style={{ fontSize: 15, fontWeight: 600 }}>{videoInfo.duration}</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>分辨率</div>
-                                <div style={{ fontSize: 15, fontWeight: 600 }}>{videoInfo.resolution}</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>总帧数</div>
-                                <div style={{ fontSize: 15, fontWeight: 600 }}>
-                                  {calcEstimatedFrames().toLocaleString()}
-                                  <span style={{ fontSize: 11, fontWeight: 400, color: '#94a3b8', marginLeft: 4 }}>
-                                    ({frameRate} fps)
-                                  </span>
-                                </div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>文件大小</div>
-                                <div style={{ fontSize: 14 }}>{videoInfo.size}</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>总比特率</div>
-                                <div style={{ fontSize: 14 }}>
-                                  {(() => {
-                                    const dur = videoInfo.durationSec;
-                                    const kbps = (dur > 0 && videoFile) ? Math.round(videoFile.size / dur * 8 / 1000) : 0;
-                                    return `${kbps.toLocaleString()} kbps`;
-                                  })()}
-                                </div>
-                              </Col>
-                            </Row>
-                          ),
-                        }, {
-                          key: 'tech',
-                          label: (
-                            <Space><VideoCameraOutlined /><Text strong>视频</Text></Space>
-                          ),
-                          children: (
-                            <Row gutter={[16, 12]}>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>编码器</div>
-                                <div style={{ fontSize: 14 }}>H.264 / HEVC（主要）</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>帧率</div>
-                                <div style={{ fontSize: 14 }}>{frameRate} 帧/秒</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>比特率</div>
-                                <div style={{ fontSize: 14 }}>
-                                  {(() => {
-                                    const dur = parseFloat(videoInfo.duration);
-                                    return (dur > 0 && videoFile) ? `${Math.round(videoFile.size / dur * 8 / 1000)} kbps` : '--';
-                                  })()}
-                                </div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>像素格式</div>
-                                <div style={{ fontSize: 14 }}>4:2:0</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>色度</div>
-                                <div style={{ fontSize: 14 }}>4:2:0</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>位深度</div>
-                                <div style={{ fontSize: 14 }}>8 位</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>HDR</div>
-                                <div style={{ fontSize: 14 }}>软件定义无线电</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>色彩空间</div>
-                                <div style={{ fontSize: 14 }}>BT.709</div>
-                              </Col>
-                              <Col span={8}>
-                                <div style={{ fontSize: 12, color: '#64748b', marginBottom: 2 }}>颜色范围</div>
-                                <div style={{ fontSize: 14 }}>电视</div>
-                              </Col>
-                            </Row>
-                          ),
-                        }]}
-                        defaultActiveKey={['basic']}
-                      />
-                    </>
-                  )}
-
-                  <div className="vti-action-bar">
-                    <Button className="vti-replace-btn" onClick={handleReplace}>替换视频</Button>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            /* URL 模式 - 参考截图1布局 */
-            <div
-              style={{
-                border: '2px dashed #93c5fd', borderRadius: 12, padding: '28px 24px',
-                background: '#f8faff', textAlign: 'center',
-              }}
-            >
-              {/* 图标 + 标题 */}
-              <div style={{ marginBottom: 16 }}>
-                <div
-                  style={{
-                    width: 52, height: 52, borderRadius: 12,
-                    background: 'linear-gradient(135deg, #3b82f6, #2563eb)',
-                    color: '#fff', fontSize: 24, display: 'inline-flex',
-                    alignItems: 'center', justifyContent: 'center', marginBottom: 10,
-                  }}
-                >
-                  <LinkOutlined />
-                </div>
-                <div style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>从 URL 加载</div>
-                <div style={{ fontSize: 13, color: '#64748b', marginTop: 4 }}>请在下方粘贴视频链接。</div>
-              </div>
-
-              {/* 输入框 + 按钮 */}
-              <div style={{ display: 'flex', gap: 8, maxWidth: 480, margin: '0 auto' }}>
-                <Input
-                  placeholder="https://example.com/video.mp4"
-                  value={videoUrl}
-                  onChange={e => setVideoUrl(e.target.value)}
-                  onPressEnter={() => videoUrl && handleUrlSubmit()}
-                  style={{ flex: 1, borderRadius: 8, fontSize: 14 }}
-                />
-                <Button
-                  type="primary"
-                  onClick={() => handleUrlSubmit()}
-                  disabled={!videoUrl.trim()}
-                  style={{ borderRadius: 8, padding: '0 20px', height: 38 }}
-                >
-                  加载
-                </Button>
-              </div>
-
-              {/* 提示条 */}
-              <div
-                style={{
-                  marginTop: 16, padding: '8px 14px', borderRadius: 8,
-                  background: '#fefce8', border: '1px solid #fde68a',
-                  fontSize: 12.5, color: '#92400e', textAlign: 'left', maxWidth: 480, margin: '16px auto 0',
-                }}
-              >
-                注意：服务器必须支持 CORS。不支持 YouTube、Vimeo 和类似平台。
-              </div>
-            </div>
-          )}
-        </Card>
-
-        {/* 右侧：转换设置 / 进度面板（处理中时切换） */}
-        <Card
-          className="vti-card"
-          title={
-            processing ? (
-              <Space>
-                <span className="vti-card-icon" style={{ background: '#dbeafe', color: '#2563eb' }}>
-                  <SettingOutlined />
-                </span>
-                <span>Conversion Settings</span>
-              </Space>
-            ) : (
-              <Space>
-                <span className="vti-card-icon" style={{ background: '#dbeafe', color: '#2563eb' }}>
-                  <SettingOutlined />
-                </span>
-                <span>转换设置</span>
-              </Space>
-            )
-          }
-          extra={<Text type="secondary" style={{ fontSize: 12 }}>{processing ? 'Configure output format and options' : '配置输出格式和选项'}</Text>}
-        >
-          {processing ? (
-            /* ========== 处理中：进度面板（参考截图2） ========== */
-            <div>
-              {progressSteps.map((step, i) => (
-                <div key={i} className="vti-progress-item">
-                  <div className="vti-progress-header">
-                    <span className="vti-progress-label">
-                      {step.status === 'done' ? <CheckCircleOutlined style={{ color: '#16a34a' }} /> :
-                       step.status === 'active' ? <Spin size="small" /> :
-                       <ClockCircleOutlined style={{ color: '#94a3b8' }} />}
-                      {step.label}
-                    </span>
-                    <span className="vti-progress-value">
-                      {(step.total ?? 0) > 0 ? `${step.current ?? 0}/${step.total}` : `${step.percent}%`}
-                      {step.status === 'active' && ` · ${etaLeft}`}
-                    </span>
-                  </div>
-                  <Progress
-                    percent={step.percent}
-                    status={step.status === 'done' ? 'success' : 'active'}
-                    strokeColor="#3b82f6"
-                    showInfo={false}
-                    size="small"
-                  />
-                </div>
-              ))}
-              <div style={{ marginTop: 16, textAlign: 'right' }}>
-                <Button onClick={() => setProcessing(false)}>
-                  <span style={{ marginRight: 4 }}>✕</span> 取消
-                </Button>
-              </div>
-            </div>
-          ) : (
-            /* ========== 非处理中：设置面板（截图1） ========== */
-            <>
-              {/* 页签：帧率 / 图片名称 / 图像格式 */}
-              <Tabs
-                size="small"
-                defaultActiveKey="rate"
-                items={[
-                  {
-                    key: 'rate',
-                    label: '帧率',
-                    children: (
-                      <div className="vti-settings-section">
-                        <label className="vti-settings-label">帧率</label>
-                        <Space.Compact style={{ width: '100%' }}>
-                          <InputNumber
-                            min={1} max={60} value={frameRate}
-                            onChange={v => v && setFrameRate(v)}
-                            style={{ flex: 1 }}
-                            addonBefore="帧率"
-                          />
-                          <Select
-                            defaultValue="original"
-                            options={[
-                              { label: `使用原版（ ${videoInfo?.fps || 30} 帧/秒）`, value: 'original' },
-                              { label: '每秒 1 帧', value: '1' },
-                              { label: '每秒 5 帧', value: '5' },
-                              { label: '每秒 10 帧', value: '10' },
-                              { label: '每秒 15 帧', value: '15' },
-                              { label: '每秒 24 帧', value: '24' },
-                              { label: '每秒 30 帧', value: '30' },
-                            ]}
-                            onChange={v => {
-                              if (v !== 'original') setFrameRate(Number(v));
-                            }}
-                            style={{ width: 200 }}
-                          />
-                        </Space.Compact>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: 'name',
-                    label: '图片名称',
-                    children: (
-                      <div className="vti-settings-section">
-                        <Row gutter={[16, 8]} align="middle">
-                          <Col>
-                            <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>前缀</div>
-                            <Input
-                              style={{ width: 140 }}
-                              placeholder={
-                                nameSuffixMode === '_00001' ? 'img'
-                                  : nameSuffixMode === '_00007' ? 'frame'
-                                  : 'VideoName'
-                              }
-                              value={namePrefix}
-                              onChange={e => setNamePrefix(e.target.value)}
-                            />
-                          </Col>
-                          <Col>
-                            <div style={{ fontSize: 13, color: '#999', paddingTop: 18 }}>+</div>
-                          </Col>
-                          <Col>
-                            <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>后缀</div>
-                            <Radio.Group
-                              value={nameSuffixMode}
-                              onChange={e => {
-                                const val = e.target.value;
-                                setNameSuffixMode(val);
-                                if (val === '_00001') setNamePrefix('img');
-                                else if (val === '_00007') setNamePrefix('frame');
-                                else if (val === '_at_1m02s') setNamePrefix('VideoName');
-                              }}
-                              optionType="button"
-                              buttonStyle="solid"
-                              size="small"
-                            >
-                              <Radio value="_00001">_00001</Radio>
-                              <Radio value="_00007">_00007</Radio>
-                              <Radio value="_at_1m02s">_at_1m02s</Radio>
-                            </Radio.Group>
-                          </Col>
-                        </Row>
-                        <Text type="secondary" style={{ fontSize: 12, marginTop: 10, display: 'block' }}>
-                          → {namePrefix}{nameSuffixMode}.{outputFormat}
-                        </Text>
-                        <Text type="secondary" style={{ fontSize: 11 }}>
-                          {nameSuffixMode === '_00001' && '按提取顺序编号（1、2、3...）'}
-                          {nameSuffixMode === '_00007' && '按实际视频帧位置编号'}
-                          {nameSuffixMode === '_at_1m02s' && '以视频时间戳命名（人类可读）'}
-                        </Text>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: 'format',
-                    label: '图像格式',
-                    children: (
-                      <div className="vti-settings-section">
-                        <label className="vti-settings-label">格式</label>
-                        <div className="vti-format-options">
-                          {(['jpg', 'png', 'webp'] as const).map(fmt => (
-                            <div
-                              key={fmt}
-                              className={`vti-format-btn ${outputFormat === fmt ? 'active' : ''}`}
-                              onClick={() => setOutputFormat(fmt)}
-                            >
-                              {fmt.toUpperCase()}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ),
-                  },
-                ]}
-              />
-
-              {/* 时间范围（点击弹出选择器） */}
-              <div className="vti-settings-section">
-                <label className="vti-settings-label">
-                  <ClockCircleOutlined style={{ marginRight: 6 }} />
-                  时间范围
-                </label>
-                <div
-                  onClick={() => setTimeRangeModalOpen(true)}
-                  style={{
-                    width: '100%', padding: '9px 14px', border: '1px solid #d9d9d9', borderRadius: 6,
-                    cursor: 'pointer', background: '#fff', display: 'flex',
-                    justifyContent: 'center', alignItems: 'center',
-                    transition: 'all .2s', fontSize: 13, color: '#333',
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.borderColor = '#3b82f6'; e.currentTarget.style.background = '#f0f7ff'; }}
-                  onMouseLeave={e => { e.currentTarget.style.borderColor = '#d9d9d9'; e.currentTarget.style.background = '#fff'; }}
-                >
-                  时间范围：{timeStart || '0:00.00'} - {timeEnd || (videoInfo ? videoInfo.duration : '--:--.--')}
-                </div>
-              </div>
-
-              {/* 时间范围选择器 Modal */}
-              <Modal
-                title={<span style={{ fontSize: 16, fontWeight: 600 }}>选择时间范围</span>}
-                open={timeRangeModalOpen}
-                onCancel={() => setTimeRangeModalOpen(false)}
-                footer={null}
-                width={560}
-                destroyOnClose
-              >
-                <Paragraph type="secondary" style={{ marginBottom: 20, fontSize: 13 }}>
-                  选择帧提取的开始时间和结束时间。
-                </Paragraph>
-
-                {/* 开始/结束时间输入 */}
-                <Row gutter={16} style={{ marginBottom: 16 }}>
-                  <Col span={12}>
-                    <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>开始时间</div>
-                    <Input
-                      value={timeStart || '0:00.00'}
-                      onChange={e => {
-                        const v = e.target.value;
-                        setTimeStart(v);
-                        // 自动计算帧数预览
-                        const sec = parseTimeToSec(v);
-                        if (sec >= 0) setTempStart(sec);
-                      }}
-                      placeholder="0:00.00"
-                    />
-                  </Col>
-                  <Col span={12}>
-                    <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>结束时间</div>
-                    <Input
-                      value={timeEnd || (videoInfo ? videoInfo.duration : '')}
-                      onChange={e => {
-                        const v = e.target.value;
-                        setTimeEnd(v);
-                        const sec = parseTimeToSec(v);
-                        if (sec >= 0) setTempEnd(sec);
-                      }}
-                      placeholder="结束时间"
-                    />
-                  </Col>
-                </Row>
-
-                {/* 双滑块 Range Slider */}
-                <div style={{ padding: '0 10px', marginBottom: 12 }}>
-                  <Slider
-                    range
-                    min={0}
-                    max={videoDurationSec}
-                    step={0.1}
-                    value={[tempStart, tempEnd]}
-                    onChange={(vals) => {
-                      setTempStart(vals[0]);
-                      setTempEnd(vals[1]);
-                      setTimeStart(formatDuration(vals[0]));
-                      setTimeEnd(formatDuration(vals[1]));
-                    }}
-                    tooltip={{ formatter: (v) => formatDuration(v || 0) }}
-                  />
-                </div>
-
-                {/* 时间显示 + 时长 */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: '#666', marginBottom: 20 }}>
-                  <span>开始时间<br/><strong style={{ color: '#333' }}>{formatDuration(tempStart)}</strong></span>
-                  <span>到</span>
-                  <span style={{ textAlign: 'right' }}>结束时间<br/><strong style={{ color: '#333' }}>{formatDuration(tempEnd)}</strong></span>
-                </div>
-                <div style={{ fontSize: 13, color: '#666', marginBottom: 20 }}>
-                  时长：<strong style={{ color: '#333' }}>{formatDuration(tempEnd - tempStart)}</strong>
-                </div>
-
-                {/* 起始/末端帧预览 */}
-                <Row gutter={16}>
-                  <Col span={12}>
-                    <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>起始帧</div>
-                    <div
-                      style={{
-                        width: '100%', aspectRatio: '4/3', borderRadius: 8, overflow: 'hidden',
-                        background: '#f0f0f0', position: 'relative', cursor: 'pointer',
-                      }}
-                      onClick={() => captureFramePreview('start')}
-                    >
-                      {startFramePreview ? (
-                        <img src={startFramePreview} alt="起始帧" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      ) : (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#999' }}>
-                          <PlayCircleOutlined style={{ fontSize: 32 }} />
-                        </div>
-                      )}
-                    </div>
-                  </Col>
-                  <Col span={12}>
-                    <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>末端帧</div>
-                    <div
-                      style={{
-                        width: '100%', aspectRatio: '4/3', borderRadius: 8, overflow: 'hidden',
-                        background: '#f0f0f0', position: 'relative', cursor: 'pointer',
-                      }}
-                      onClick={() => captureFramePreview('end')}
-                    >
-                      {endFramePreview ? (
-                        <img src={endFramePreview} alt="末端帧" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      ) : (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#999' }}>
-                          <PlayCircleOutlined style={{ fontSize: 32 }} />
-                        </div>
-                      )}
-                    </div>
-                  </Col>
-                </Row>
-
-                {/* 底部按钮 */}
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 24 }}>
-                  <Button onClick={() => setTimeRangeModalOpen(false)}>取消</Button>
-                  <Button type="primary" onClick={() => setTimeRangeModalOpen(false)}>
-                    节省范围
-                  </Button>
-                </div>
-              </Modal>
-
-              {/* 操作按钮 */}
-              <div className="vti-action-bar" style={{ marginTop: 18 }}>
-                <Button className="vti-replace-btn" onClick={handleReplace}>
-                  替换视频
-                </Button>
-                <Button
-                  type="primary"
-                  className="vti-start-btn"
-                  icon={<ThunderboltOutlined />}
-                  disabled={!videoFile && !videoUrl}
-                  onClick={handleStartExtract}
-                >
-                  开始转换 <span>→</span>
-                </Button>
-              </div>
-            </>
-          )}
-        </Card>
-      </div>
-
-      {/* ===== 结果展示区 ===== */}
-      {results.length > 0 && (
-        <Card
-          className="vti-card"
-          style={{ marginTop: 20 }}
-          title={
-            <Space>
-              <FileImageOutlined />
-              <span>抽帧结果</span>
-              <Tag color="blue">{results.length} 帧</Tag>
-            </Space>
-          }
-          extra={
-            <Space>
-              <Button
-                icon={<DownloadOutlined />}
-                size="small"
-                type="primary"
-                ghost
-                disabled={!zipUrl}
-                onClick={() => zipUrl && window.open(zipUrl, '_blank')}
-              >
-                打包下载 ZIP
-              </Button>
-              <Button icon={<ReloadOutlined />} size="small" onClick={() => { setResults([]); setZipUrl(null); }}>
-                清空
-              </Button>
-            </Space>
-          }
-        >
-          <div className="vti-results">
-            <div className="vti-result-grid">
-              {results.map((r, i) => (
-                <div key={i} className="vti-result-item">
-                  <Image src={r.url} alt={r.name} className="vti-result-img" fallback="/placeholder.jpg" />
-                  <div className="vti-result-name">
-                    {r.sharpest && <Tag color="gold" style={{ marginRight: 4, fontSize: 10 }}>最清晰</Tag>}
-                    {r.name}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </Card>
-      )}
+        {/* MattingPanel 已移除：SAM2 增强抠图面板，用户确认无用处 */}
     </div>
   );
 };

@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3DGS 压缩包信息查看器</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #111; color: #ccc; font-family: 'Segoe UI', sans-serif; }
+        #ui-container { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(30,30,30,0.9); padding: 20px 30px; border-radius: 12px; z-index: 10; border: 1px solid #444; text-align: left; width: 90%; max-width: 650px; max-height: 95vh; overflow-y: auto; backdrop-filter: blur(8px); box-shadow: 0 8px 32px rgba(0,0,0,0.8); scrollbar-width: thin; scrollbar-color: #555 #222; }
+        #ui-container::-webkit-scrollbar { width: 6px; } #ui-container::-webkit-scrollbar-thumb { background: #555; border-radius: 4px; }
+        h2 { text-align: center; margin: 0 0 15px 0; font-weight: 400; font-size: 18px; color: #eee; }
+        input[type="file"] { display: block; margin: 0 auto 15px auto; padding: 12px 20px; cursor: pointer; background: #333; border: 2px dashed #666; color: #eee; border-radius: 6px; width: 100%; box-sizing: border-box; }
+        #loading-bar { display: none; width: 100%; height: 4px; background: #333; margin: 10px 0; border-radius: 4px; overflow: hidden; }
+        #loading-progress { height: 100%; width: 0%; background: #4CAF50; transition: width 0.2s ease-out; }
+        
+        /* 信息面板样式 */
+        .section-title { font-weight: bold; color: #eee; margin-top: 10px; border-bottom: 1px solid #444; padding-bottom: 4px; }
+        .info-box { background: #1c1c1c; padding: 10px; border-radius: 6px; font-family: monospace; font-size: 13px; margin: 8px 0; overflow-x: auto; border: 1px solid #333; }
+        .file-item { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; }
+        .file-item.found { color: #69db7c; }
+        .file-item.missing { color: #ff6b6b; text-decoration: line-through; }
+        .status-msg { text-align: center; margin-top: 10px; font-weight: bold; }
+        .error-text { color: #ff6b6b; }
+        .success-text { color: #69db7c; }
+        #jsonPreview { white-space: pre-wrap; word-break: break-all; max-height: 250px; overflow-y: auto; font-size: 12px; }
+    </style>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-container">
+        <h2>📂 上传 RAR / ZIP 查看内部信息</h2>
+        <input type="file" id="fileUpload" accept=".rar,.zip">
+        <div id="loading-bar"><div id="loading-progress"></div></div>
+        
+        <!-- 信息展示面板 -->
+        <div id="info-panel" style="display:none;">
+            <div class="section-title">📄 解析到的文件清单：</div>
+            <div id="fileList" class="info-box"></div>
+
+            <div class="section-title">⚙️ Meta.json 核心信息：</div>
+            <div id="jsonPreview" class="info-box">等待读取...</div>
+
+            <div id="renderStatus" class="status-msg"></div>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // 获取UI元素
+        const fileInput = document.getElementById('fileUpload');
+        const infoPanel = document.getElementById('info-panel');
+        const fileListEl = document.getElementById('fileList');
+        const jsonPreviewEl = document.getElementById('jsonPreview');
+        const renderStatus = document.getElementById('renderStatus');
+        const loadingBar = document.getElementById('loading-bar');
+        const loadingProgress = document.getElementById('loading-progress');
+
+        function updateProgress(percent) { loadingBar.style.display = 'block'; loadingProgress.style.width = percent + '%'; }
+
+        // 提取函数：RAR 按需加载
+        async function parseRar(uint8Array) {
+            const { default: initUnrar, Archive } = await import('unrar-wasm');
+            const wasm = await initUnrar({ locateFile: (path) => `https://cdn.jsdelivr.net/npm/unrar-wasm/${path}` });
+            return new Archive(uint8Array);
+        }
+
+        fileInput.addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            infoPanel.style.display = 'block';
+            fileListEl.innerHTML = '正在读取压缩包...';
+            jsonPreviewEl.textContent = '解析中...';
+            renderStatus.innerHTML = '读取中...';
+            updateProgress(0);
+
+            try {
+                const buffer = await file.arrayBuffer();
+                const uint8Array = new Uint8Array(buffer);
+                let fileDataMap = new Map();
+
+                // 1. 解析压缩包，提取文件名和文件对象
+                if (file.name.endsWith('.zip')) {
+                    const zip = await JSZip.loadAsync(uint8Array);
+                    zip.forEach((relativePath, zipEntry) => { if (!zipEntry.dir) fileDataMap.set(zipEntry.name, zipEntry); });
+                } else if (file.name.endsWith('.rar')) {
+                    const archive = await parseRar(uint8Array);
+                    const fileList = archive.getFileList();
+                    for (const fileInfo of fileList) { fileDataMap.set(fileInfo.name, archive.extract(fileInfo)); }
+                } else { throw new Error("不支持的文件格式，仅支持 ZIP/RAR"); }
+                
+                updateProgress(50);
+
+                // 2. 打印文件清单 (您想看的信息列表!)
+                let listHtml = '';
+                const sortedKeys = Array.from(fileDataMap.keys()).sort();
+                sortedKeys.forEach(name => {
+                    listHtml += `<div class="file-item found">✅ ${name}</div>`;
+                });
+                fileListEl.innerHTML = listHtml;
+
+                // 3. 提取并打印 JSON 内容
+                let metaFileData = null;
+                for (let [key, value] of fileDataMap) {
+                    if (key.endsWith('meta.json')) { metaFileData = value; break; }
+                }
+
+                if (!metaFileData) {
+                    jsonPreviewEl.textContent = '⚠️ 未在压缩包内找到 meta.json 文件';
+                    renderStatus.innerHTML = '<span class="error-text">❌ 状态：缺少核心配置，无法进行 3D 渲染。</span>';
+                    updateProgress(100);
+                    return;
+                }
+
+                let metaStr = '';
+                if (metaFileData.async) { metaStr = await metaFileData.async("text"); } 
+                else { metaStr = new TextDecoder('utf-8').decode(metaFileData); }
+                
+                const meta = JSON.parse(metaStr);
+                // 格式化 JSON 以便阅读
+                jsonPreviewEl.textContent = JSON.stringify(meta, null, 2);
+
+                // 4. 检查必要文件是否齐全
+                const required = ['meta.json', 'means_l.webp', 'means_u.webp', 'quats.webp', 'scales.webp', 'sh0.webp'];
+                const missing = [];
+                for (const r of required) {
+                    let found = false;
+                    for (let [key] of fileDataMap) { if (key.endsWith(r)) { found = true; break; } }
+                    if (!found) missing.push(r);
+                }
+
+                if (missing.length > 0) {
+                    renderStatus.innerHTML = `<span class="error-text">❌ 状态：缺失以下关键文件 (无法 3D 渲染)：<br> ${missing.join(', ')}</span>`;
+                } else {
+                    renderStatus.innerHTML = `<span class="success-text">✅ 状态：全部文件齐全，可以进行 3D 渲染！</span>`;
+                    // 这里触发真正的3D渲染逻辑 (鉴于您要列表先，我这里只提示渲染就绪)
+                }
+
+                updateProgress(100);
+            } catch (error) {
+                console.error(error);
+                fileListEl.innerHTML = `<span class="error-text">解析失败: ${error.message}</span>`;
+                updateProgress(0);
+            }
+        });
+    </script>
+</body>
+</html>

@@ -8,7 +8,8 @@
  * 内部以五组 Tab 组织：相机、环绕、装饰、视觉、变换
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Tooltip, Collapse, Radio, Button, Space, Popconfirm, message } from 'antd';
+import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Tooltip, Collapse, Radio, Button, Space, Popconfirm } from 'antd';
+import { message } from '@/shared/message';
 import { PlusOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { RenderConfig } from '@/types/render-config';
 

@@ -24,6 +24,9 @@ export interface ImportedRefineModel {
   uid: string;
   result_url?: string;
   size_mb?: number;
+  /** v1.3：原图/COLMAP 可用性（后端 can_refine 字段） */
+  can_refine?: boolean;
+  refine_reason?: string;
 }
 
 export const OpenSplatTabs: React.FC = () => {
@@ -38,6 +41,9 @@ export const OpenSplatTabs: React.FC = () => {
       uid: model.uid,
       result_url: model.result_url,
       size_mb: model.size_mb,
+      // v1.3：把原图/COLMAP 可用性透传给生成页，未通过则禁用并提示
+      can_refine: model.can_refine,
+      refine_reason: model.refine_reason,
     });
     // 立即切换到「生成」页签，用户看到精修模式已就绪
     setActiveTab('generation');
@@ -48,6 +54,11 @@ export const OpenSplatTabs: React.FC = () => {
     setImportedModel(null);
   }, []);
 
+  /** 训练完成时自动切换到模型列表页签（预览结果） */
+  const handleTrainingComplete = useCallback((_url: string | null, _isRefine: boolean) => {
+    setActiveTab('models');
+  }, []);
+
   const items = [
     {
       key: 'generation',
@@ -56,6 +67,7 @@ export const OpenSplatTabs: React.FC = () => {
         <OpenSplatGeneration
           importedModel={importedModel}
           onImportConsumed={handleImportConsumed}
+          onTrainingComplete={handleTrainingComplete}
         />
       ),
     },
@@ -84,7 +96,7 @@ export const OpenSplatTabs: React.FC = () => {
         onChange={setActiveTab}
         items={items}
         size="large"
-        destroyInactiveTabPane={false}
+        destroyOnHidden={false}
       />
     </div>
   );

@@ -15,9 +15,8 @@
  * 复用 NavMenuManagement 的 apiFetch（原生 fetch，避免 axios camelCase 转换打乱后端字段）。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import {
-  Button, Space, Tag, Input, Select, InputNumber, message, Modal, Popconfirm, Tooltip, Alert,
-} from 'antd';
+import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
   StarOutlined, RollbackOutlined, HistoryOutlined, CopyOutlined, InfoCircleOutlined,

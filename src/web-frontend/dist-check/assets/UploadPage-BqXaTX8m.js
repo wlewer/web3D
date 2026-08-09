@@ -1,0 +1,1 @@
+import{o as e}from"./index-BH5x7n_T.js";export{e as UploadPage};

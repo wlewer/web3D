@@ -233,7 +233,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
               max={120}
               value={fontSize}
               onChange={(v) => updateStyle({ fontSize: v !== null ? `${v}px` : undefined })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -297,7 +297,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
                   borderBottomRightRadius: undefined,
                 });
               }}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -322,7 +322,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
                       borderRadius: undefined,
                     });
                   }}
-                  addonAfter="px"
+                  suffix="px"
                   size="small"
                   style={{ width: '100%' }}
                 />
@@ -387,7 +387,7 @@ const BoxModelEditor: React.FC<BoxModelEditorProps> = ({
           const val = v !== null ? `${v}px` : undefined;
           onChange({ [prefix]: val });
         }}
-        addonAfter="px"
+        suffix="px"
         size="small"
         style={{ width: '100%' }}
       />
@@ -416,7 +416,7 @@ const BoxModelEditor: React.FC<BoxModelEditorProps> = ({
                   [prefix]: undefined,
                 });
               }}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -472,7 +472,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
             <InputNumber
               value={x}
               onChange={(v) => updateShadow({ x: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -484,7 +484,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
             <InputNumber
               value={y}
               onChange={(v) => updateShadow({ y: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -497,7 +497,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
               min={0}
               value={blur}
               onChange={(v) => updateShadow({ blur: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -509,7 +509,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
             <InputNumber
               value={spread}
               onChange={(v) => updateShadow({ spread: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />

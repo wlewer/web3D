@@ -12,7 +12,8 @@
  *   'mode:walk'     → 步行模式
  */
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Modal, Button, Tooltip, Space, Tag, message } from 'antd';
+import { Modal, Button, Tooltip, Space, Tag } from 'antd';
+import { message } from '@/shared/message';
 import {
   ExpandOutlined, CompressOutlined, ReloadOutlined, DownloadOutlined,
   CopyOutlined, CheckCircleOutlined, InfoCircleOutlined, EyeOutlined,

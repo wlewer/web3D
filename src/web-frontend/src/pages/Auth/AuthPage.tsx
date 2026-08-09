@@ -1,6 +1,7 @@
 // 认证页面组件
 import { useState } from 'react';
-import { Input, Button, Form, message } from 'antd';
+import { Input, Button, Form } from 'antd';
+import { message } from '@/shared/message';
 import { UserOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
 import { useTranslation } from '../../i18n';
 import { login, register } from './auth.service';

@@ -19,7 +19,8 @@
  * 不影响任何现有的 dataSource、loading、pagination、onChange 等数据流
  */
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Table, Popover, Checkbox, Button, message } from 'antd';
+import { Table, Popover, Checkbox, Button } from 'antd';
+import { message } from '@/shared/message';
 import { SettingOutlined } from '@ant-design/icons';
 import type { TableProps, TableColumnsType } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';

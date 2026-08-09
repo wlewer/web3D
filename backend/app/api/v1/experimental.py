@@ -12,6 +12,7 @@ import base64
 from typing import Optional, Dict
 from dotenv import load_dotenv
 import os
+import json
 import shutil
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -525,12 +526,27 @@ def _scan_disk_log_tasks() -> list:
     if not log_dir.exists():
         return []
     import time as _time
+    import re as _re
     tasks = []
     for log_file in log_dir.glob('*.log'):
         uid = log_file.stem
         if uid in ('tasks_meta',):
             continue
         mtime = log_file.stat().st_mtime
+        # 尝试从日志头部解析设备与迭代数，避免兜底任务信息全空
+        device = None
+        iters = None
+        try:
+            with open(log_file, encoding='utf-8', errors='replace') as _lf:
+                head = ''.join([_lf.readline() for _ in range(40)])
+            _dm = _re.search(r'(CPU|GPU|CUDA|device[=:\s]+(\w+))', head, _re.IGNORECASE)
+            if _dm:
+                device = (_dm.group(2) or _dm.group(1)).upper()
+            _im = _re.search(r'(?:iters|迭代|steps?)\D{0,10}(\d+)', head, _re.IGNORECASE)
+            if _im:
+                iters = int(_im.group(1))
+        except Exception:
+            pass
         tasks.append({
             'task_id': uid,
             'uid': uid,
@@ -541,6 +557,8 @@ def _scan_disk_log_tasks() -> list:
             '_log_mtime': _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime(mtime)),
             'has_log': True,
             'log_size': log_file.stat().st_size,
+            'device': device,
+            'iters': iters,
         })
     return tasks
 
@@ -634,16 +652,19 @@ def _enforce_log_retention(max_logs: int = 50):
 
 
 @router.get("/opensplat/models")
-async def list_opensplat_models(limit: int = 100, offset: int = 0):
+async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoints: bool = False):
     """列出所有已生成的 OpenSplat 模型（扫描 models/opensplat/*.ply）。
 
     每个模型含：文件名、大小、修改时间（视为生成完成时间）、预览 URL。
     若任务元数据存在（task_store 实时 或 tasks_meta.json 历史），会附带开始/结束时间。
-    过滤规则：排除占位模型（大小接近 987088 字节 = mock 占位）。
+    过滤规则：
+      - 排除占位模型（大小接近 987088 字节 = mock 占位）
+      - 默认排除精修中间检查点（文件名含步数后缀 _NNNN），需 show_checkpoints=True 才显示
     """
     root = Path(__file__).resolve().parents[4]
     opensplat_dir = root / 'models' / 'opensplat'
     import time as _time
+    import re
     # 加载历史任务元数据（持久化）
     history_tasks = {t.get('uid') or t.get('task_id'): t for t in _load_history_tasks()}
     store = get_task_store()
@@ -660,6 +681,14 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0):
                 # 过滤占位模型（mock 占位大小 987088 字节 ± 5%）
                 if abs(size - 987088) / 987088 < 0.05:
                     continue
+
+                # ★ 默认过滤精修中间检查点（文件名模式：xxx_NNNN，NNNN 为纯数字步数）
+                #   例如：opensplat_1ca090cd_700.ply, opensplat_1ca090cd_1400.ply 等
+                #   这些是训练过程的中间产物，不应污染主列表
+                is_checkpoint = bool(re.match(r'.+_\d{3,}$', f.stem))
+                if is_checkpoint and not show_checkpoints:
+                    continue
+
                 item = {
                     'uid': uid,
                     'name': f.name,
@@ -668,7 +697,34 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0):
                     'modified_at': _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime(mtime)),
                     'modified_ts': int(mtime),
                     'result_url': f'/static-models/opensplat/{f.name}',
+                    'is_checkpoint': is_checkpoint,  # ★ 标记是否为中间检查点
                 }
+                # ★ v1.3：检测该模型是否具备精修条件（meta.json 指向原图/COLMAP，且 work_dir 仍存）
+                #   条件：meta.json 存在 且 meta.source_work_dir 指向的 _work_<...>/nerf_project/sparse/0/cameras.bin 存在
+                meta_json_path = opensplat_dir / f'{uid}.meta.json'
+                _can_refine = False
+                _refine_reason = '原图/COLMAP 不可用'
+                if meta_json_path.exists():
+                    try:
+                        with open(meta_json_path, 'r', encoding='utf-8') as _mf:
+                            _meta = json.load(_mf)
+                        _src_work = _meta.get('source_work_dir') or ''
+                        if _src_work:
+                            _cam_file = opensplat_dir / _src_work / 'nerf_project' / 'sparse' / '0' / 'cameras.bin'
+                            if _cam_file.exists():
+                                _can_refine = True
+                                _refine_reason = '可精修（原图已保留）'
+                            else:
+                                _refine_reason = f'source_work_dir={_src_work} 但 cameras.bin 已丢失'
+                        else:
+                            _refine_reason = 'meta.json 缺少 source_work_dir'
+                    except Exception as _e:
+                        _refine_reason = f'meta.json 解析失败: {_e}'
+                else:
+                    # meta.json 缺失 → 退化日志：原 pipeline 会用 uid 匹配或 _work_* 扫描兜底
+                    _refine_reason = 'meta.json 缺失（v1.3 前产物），原图/COLMAP 可能已无法定位'
+                item['can_refine'] = _can_refine
+                item['refine_reason'] = _refine_reason
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
                 if not task:
@@ -679,19 +735,69 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0):
                 if task:
                     item['task'] = {
                         'status': task.get('status'),
+                        'task_type': task.get('task_type') or ('refine' if task.get('refine') else 'train'),
                         'created_at': task.get('created_at'),
                         'started_at': task.get('started_at'),
                         'finished_at': task.get('finished_at'),
                         'message': task.get('message'),
                         'device': task.get('device'),
-                        'iters': task.get('iters'),
+                        'iters': task.get('iters') or task.get('refine_iters'),
                         'ai': task.get('ai'),
+                        'source_ply': task.get('source_ply'),
+                    }
+                else:
+                    # ★ 无关联任务时，按文件名模式推断类型（精修中间产物/检查点）
+                    _fname = f.stem.lower()
+                    _inferred = 'train'
+                    if _fname.startswith('refine') or _fname.startswith('refined'):
+                        _inferred = 'refine'
+                    elif '_' in _fname and any(c.isdigit() for c in _fname.rsplit('_', 1)[-1]):
+                        # opensplat_xxx_7000 / opensplat_xxx_6650 等带步数后缀 → 精修检查点
+                        _inferred = 'refine'
+                    item['task'] = {
+                        'status': None,
+                        'task_type': _inferred,
+                        'device': None,
+                        'iters': None,
+                        'ai': None,
                     }
                 models.append(item)
             except Exception as e:
                 logger.warning(f"[EXPERIMENTAL] 读取模型 {f.name} 失败: {e}")
     models.sort(key=lambda m: m.get('modified_ts', 0), reverse=True)
     return {"total": len(models), "models": models[offset: offset + limit]}
+
+
+@router.post("/opensplat/open-dir")
+async def open_opensplat_dir():
+    """打开 OpenSplat 模型文件所在目录（方便用户手动删除冗余 .ply 文件）。
+    
+    Windows: 使用 explorer /select 打开目录并选中
+    Linux/macOS: 使用 xdg-open/open 打开目录
+    """
+    import platform
+    import subprocess
+    
+    root = Path(__file__).resolve().parents[4]
+    opensplat_dir = root / 'models' / 'opensplat'
+    
+    if not opensplat_dir.exists():
+        os.makedirs(opensplat_dir, exist_ok=True)
+    
+    system = platform.system()
+    try:
+        if system == 'Windows':
+            # Windows: 直接打开文件夹
+            subprocess.run(['explorer', str(opensplat_dir)], check=False, timeout=5)
+        elif system == 'Linux':
+            subprocess.run(['xdg-open', str(opensplat_dir)], check=False, timeout=5)
+        elif system == 'Darwin':
+            subprocess.run(['open', str(opensplat_dir)], check=False, timeout=5)
+        else:
+            return {"ok": False, "error": f"不支持的操作系统: {system}"}
+        return {"ok": True, "path": str(opensplat_dir)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 @router.post("/opensplat/models/import")
@@ -778,6 +884,99 @@ async def import_opensplat_model(
         "result_url": f"/static-models/opensplat/{target_name}",
         "refine_rounds": data.get('refine_rounds', 0),
         "message": "已导入模型库",
+    }
+
+
+@router.delete("/opensplat/models/{uid}")
+async def delete_opensplat_model(uid: str):
+    """删除单个 OpenSplat 模型文件（.ply）。
+
+    同时清理关联的元数据（如果存在）。
+    """
+    import re
+    root = Path(__file__).resolve().parents[4]
+    opensplat_dir = root / 'models' / 'opensplat'
+
+    # 安全检查：防止路径穿越
+    safe_uid = Path(uid).stem if uid else ''
+    if not safe_uid or safe_uid != uid or '/' in uid or '\\' in uid:
+        raise HTTPException(status_code=400, detail="无效的模型标识")
+
+    # 查找匹配的 .ply 文件（精确匹配 stem 或完整文件名）
+    target_file = None
+    if opensplat_dir.exists():
+        for f in opensplat_dir.glob('*.ply'):
+            if f.stem == safe_uid or f.name == uid:
+                target_file = f
+                break
+
+    if not target_file or not target_file.exists():
+        raise HTTPException(status_code=404, detail=f"模型文件不存在: {uid}")
+
+    try:
+        size_mb = round(target_file.stat().st_size / 1048576, 2)
+        target_file.unlink()
+        logger.info(f"[EXPERIMENTAL] 删除模型: {target_file.name} ({size_mb} MB)")
+        return {"success": True, "deleted": target_file.name, "size_mb": size_mb}
+    except Exception as e:
+        logger.error(f"[EXPERIMENTAL] 删除模型失败: {uid} - {e}")
+        raise HTTPException(status_code=500, detail=f"删除失败: {e}")
+
+
+@router.post("/opensplat/models/cleanup-checkpoints")
+async def cleanup_old_checkpoints(
+    request: Request,
+    days: int = 7,
+):
+    """批量清理 N 天前的精修中间检查点文件。
+
+    只删除文件名匹配 `*_NNNN.ply`（步数后缀）且修改时间超过指定天数的文件。
+    默认保留 7 天内的检查点。
+    """
+    import re, time as _time
+    try:
+        data = await request.json()
+        if isinstance(data, dict) and 'days' in data:
+            days = int(data.get('days', 7))
+    except Exception:
+        pass
+
+    if days < 1:
+        days = 1
+
+    root = Path(__file__).resolve().parents[4]
+    opensplat_dir = root / 'models' / 'opensplat'
+    cutoff_ts = _time.time() - (days * 86400)
+
+    deleted = []
+    preserved = []
+
+    if opensplat_dir.exists():
+        for f in opensplat_dir.glob('*.ply'):
+            # 只处理检查点文件（*_NNNN.ply 模式）
+            if not re.match(r'.+_\d{3,}\.ply$', f.name):
+                continue
+            try:
+                mtime = f.stat().st_mtime
+                if mtime < cutoff_ts:
+                    size = f.stat().st_size
+                    f.unlink()
+                    deleted.append({"name": f.name, "size_mb": round(size / 1048576, 2)})
+                    logger.info(f"[EXPERIMENTAL] 清理旧检查点: {f.name}")
+                else:
+                    preserved.append(f.name)
+            except Exception as e:
+                logger.warning(f"[EXPERIMENTAL] 清理检查点失败 {f.name}: {e}")
+
+    total_freed = sum(d.get('size_mb', 0) for d in deleted)
+    logger.info(f"[EXPERIMENTAL] 检查点清理完成: 删除 {len(deleted)} 个, 释放 {total_freed:.1f} MB, 保留 {len(preserved)} 个")
+    return {
+        "success": True,
+        "deleted_count": len(deleted),
+        "preserved_count": len(preserved),
+        "total_freed_mb": round(total_freed, 2),
+        "days_threshold": days,
+        "deleted": deleted[:20],  # 最多返回前 20 条详情
     }
 
 

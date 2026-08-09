@@ -8,7 +8,8 @@
  * - 右侧：保存状态、撤销/重做、预览、发布
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { Button, Space, Input, Tooltip, Badge, Dropdown, message } from 'antd';
+import { Button, Space, Input, Tooltip, Badge, Dropdown } from 'antd';
+import { message } from '@/shared/message';
 import {
   ArrowLeftOutlined,
   DesktopOutlined,

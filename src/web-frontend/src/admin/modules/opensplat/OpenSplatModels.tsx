@@ -9,12 +9,11 @@
  *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
  */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, message, Tooltip,
-} from 'antd';
+import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Switch, Modal, InputNumber,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   EyeOutlined, DeleteOutlined, ExperimentOutlined, ClockCircleOutlined, ReloadOutlined,
-  ThunderboltOutlined,
+  ThunderboltOutlined, FolderOpenOutlined, CheckCircleOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import { getApiBase } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3 } from '../../../components/3d';
@@ -39,6 +38,70 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   const [previewVisible, setPreviewVisible] = useState(false);
   const retryCountRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  // ★ 是否显示精修中间检查点（默认关闭，避免列表被大量中间产物污染）
+  const [showCheckpoints, setShowCheckpoints] = useState(false);
+  // ★ 删除操作状态
+  const [deletingUid, setDeletingUid] = useState<string | null>(null);
+  const [cleaningUp, setCleaningUp] = useState(false);
+  // ★ 清理天数选择（默认1天，用户可调）
+  const [cleanupDays, setCleanupDays] = useState<number>(1);
+
+  /** 删除单个模型 */
+  const handleDelete = async (model: any) => {
+    if (!model?.uid) return;
+    setDeletingUid(model.uid);
+    try {
+      const base = getApiBase();
+      const url = base
+        ? `${base}/api/v1/experimental/opensplat/models/${encodeURIComponent(model.uid)}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+        : `/api/v1/experimental/opensplat/models/${encodeURIComponent(model.uid)}`;
+      const resp = await fetch(url, { method: 'DELETE' });
+      const d = await resp.json();
+      if (resp.ok && d.success) {
+        message.success(`已删除: ${model.name} (${d.size_mb || '?'} MB)`);
+        setModels(prev => prev.filter(m => m.uid !== model.uid));
+      } else {
+        message.error(d.detail || d.error || '删除失败');
+      }
+    } catch (e: any) {
+      message.error('删除失败: ' + (e.message || '网络错误'));
+    } finally {
+      setDeletingUid(null);
+    }
+  };
+
+  /** 批量清理旧检查点 */
+  const handleCleanupCheckpoints = async () => {
+    const days = cleanupDays;
+    if (days < 1) { message.warning('天数必须 ≥ 1'); return; }
+    setCleaningUp(true);
+    try {
+      const base = getApiBase();
+      const url = base
+        ? `${base}/api/v1/experimental/opensplat/models/cleanup-checkpoints`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+        : `/api/v1/experimental/opensplat/models/cleanup-checkpoints`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days }),
+      });
+      const d = await resp.json();
+      if (resp.ok && d.success) {
+        message.success({
+          content: `清理完成：删除 ${d.deleted_count} 个旧检查点，释放 ${d.total_freed_mb || 0} MB`,
+          duration: 6,
+        });
+        // 刷新列表
+        fetchModels();
+      } else {
+        message.error(d.detail || '清理失败');
+      }
+    } catch (e: any) {
+      message.error('清理失败: ' + (e.message || '网络错误'));
+    } finally {
+      setCleaningUp(false);
+    }
+  };
 
   /** 带重试+降级的 fetch 封装 */
   const fetchWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
@@ -49,9 +112,10 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
     // 策略：优先用 getApiBase()；失败后回退到同域相对路径（走 Vite proxy / Nginx 反代）
     const base = attempt === 0 ? getApiBase() : '';
+    const qs = showCheckpoints ? '?show_checkpoints=true' : '';
     const url = base
-      ? `${base}/api/v1/experimental/opensplat/models`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-      : '/api/v1/experimental/opensplat/models';
+      ? `${base}/api/v1/experimental/opensplat/models${qs}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
+      : `/api/v1/experimental/opensplat/models${qs}`;
 
     console.log(`[Models] fetch attempt=${attempt}/${MAX_RETRIES} url=${url}`);
 
@@ -73,7 +137,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       }
       throw e;
     }
-  }, []);
+  }, [showCheckpoints]); // ★ 2026-08-08 修复：必须依赖 showCheckpoints，否则 stale closure 导致切换开关后 URL 参数不更新
 
   const fetchModels = async () => {
     setLoading(true);
@@ -90,7 +154,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     }
   };
 
-  useEffect(() => { fetchModels(); }, []);
+  useEffect(() => { fetchModels(); }, [showCheckpoints]); // ★ 切换检查点开关时重新加载
 
   const openPreview = (m: any) => {
     let url: string = m.result_url || '';
@@ -111,6 +175,29 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     {
       title: '大小', dataIndex: 'size_mb', key: 'size_mb', width: 80,
       render: (v: number) => <Tag color="blue" style={{ margin: 0 }}>{v} MB</Tag>,
+    },
+    {
+      title: '类型', key: 'task_type', width: 86,
+      render: (_: any, r: any) => {
+        // ★ 统一按后端 task_type 区分：train=初训, refine=精修
+        // 优先读后端字段，其次按文件名模式推断（双重保险）
+        const t = r.task || {};
+        let type: string = t.task_type || (t.refine ? 'refine' : 'train');
+        if (!t.task_type && !t.refine) {
+          // 后端无类型信息时，按文件名推断
+          const fn = (r.name || '').toLowerCase();
+          if (fn.startsWith('refine') || fn.startsWith('refined')) type = 'refine';
+          else if (/_\d+$/.test(fn) && /\d/.test(fn.split('_').pop() || '')) type = 'refine';
+        }
+        if (type === 'refine') {
+          // ★ 区分「精修最终模型」和「精修中间检查点」
+          if (r.is_checkpoint) {
+            return <Tag color="orange" style={{ margin: 0 }}>📋 检查点</Tag>;
+          }
+          return <Tag color="purple" style={{ margin: 0 }}>⚡ 精修</Tag>;
+        }
+        return <Tag color="geekblue" style={{ margin: 0 }}>🎯 初训</Tag>;
+      },
     },
     {
       title: '生成时间', key: 'time', width: 165, ellipsis: true,
@@ -154,6 +241,24 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
+      // v1.3：原图/COLMAP 可用性（决定能否精修）
+      title: '原图', key: 'refine', width: 90,
+      render: (_: any, r: any) => {
+        if (r.is_checkpoint) return <Text type="secondary">—</Text>;
+        const can = !!r.can_refine;
+        const reason = r.refine_reason || (can ? '可精修' : '原图/COLMAP 不可用');
+        return can ? (
+          <Tooltip title={reason}>
+            <Tag color="green" style={{ margin: 0 }}><CheckCircleOutlined /> 可精修</Tag>
+          </Tooltip>
+        ) : (
+          <Tooltip title={reason}>
+            <Tag color="default" style={{ margin: 0 }}><WarningOutlined /> 原图丢失</Tag>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: '操作', key: 'action', width: 180, fixed: 'right',
       render: (_: any, r: any) => (
         <Space size={4}>
@@ -163,13 +268,26 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               size="small"
               type="primary"
               icon={<ThunderboltOutlined />}
+              disabled={!r.can_refine}
               onClick={() => onImportRefine(r)}
-              title="将此模型导入到「生成」页签的精修模式"
+              title={r.can_refine ? '将此模型导入到「生成」页签的精修模式' : `不可精修：${r.refine_reason || '原图/COLMAP 不可用'}`}
             >
               导入精修
             </Button>
           ) : null}
-          <Button size="small" icon={<DeleteOutlined />} danger onClick={() => message.info('删除功能开发中')} />
+          <Button size="small" icon={<DeleteOutlined />} danger
+            loading={deletingUid === r.uid}
+            onClick={() => {
+              Modal.confirm({
+                title: '确认删除',
+                content: `确定要删除模型「${r.name}」吗？(${r.size_mb || '?'} MB) 此操作不可撤销。`,
+                okText: '删除',
+                cancelText: '取消',
+                okButtonProps: { danger: true },
+                onOk: () => handleDelete(r),
+              });
+            }}
+          />
         </Space>
       ),
     },
@@ -178,7 +296,91 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   return (
     <Card
       title={<Space><ExperimentOutlined style={{ color: '#764ba2' }} /> 已生成的 OpenSplat 模型</Space>}
-      extra={<Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>刷新</Button>}
+      extra={
+        <Space>
+          <Tooltip title="开启后显示精修训练过程中的中间检查点（默认只显示最终模型）">
+            <Space size={4}>
+              <Switch
+                size="small"
+                checked={showCheckpoints}
+                onChange={(v) => setShowCheckpoints(v)}
+              />
+              <Text type="secondary" style={{ fontSize: 12 }}>中间检查点</Text>
+            </Space>
+          </Tooltip>
+          <Button
+            size="small"
+            icon={<FolderOpenOutlined />}
+            onClick={async () => {
+              // ★ 2026-08-08 修复：优先尝试后端 API（需后端重启后才可用），
+              //   若 404 则降级为前端直接打开目录（Windows explorer / macOS open）
+              const base = getApiBase();
+              try {
+                const resp = await fetch(`${base}/api/v1/experimental/opensplat/open-dir`, { method: 'POST' });
+                const d = await resp.json();
+                if (d.ok || d.success) { message.success('已打开模型目录'); return; }
+                // 后端返回错误 → 尝试前端降级
+              } catch { /* 网络错误 → 前端降级 */ }
+
+              // 前端降级：通过后端获取目录路径，再用 window.open 打开
+              try {
+                const resp2 = await fetch(`${base}/api/v1/experimental/opensplat/models?limit=1`);
+                if (resp2.ok) {
+                  // Windows: 用 file:// 协议或 Explorer URI 打开
+                  // 由于浏览器安全限制，改为提示用户手动打开
+                  const modelDir = 'models/opensplat/';
+                  message.info({
+                    content: `模型目录: ${modelDir}`,
+                    duration: 5,
+                  });
+                  // 尝试通过后端 static 路径让浏览器打开（可能被拦截）
+                  const staticUrl = base
+                    ? `${base.replace(/\/api\/v1\/?$/, '')}/static-models/opensplat/`
+                    : '/static-models/opensplat/';
+                  window.open(staticUrl, '_blank');
+                  return;
+                }
+              } catch { /* ignore */ }
+              message.error('无法打开目录，请检查后端服务');
+            }}
+          >打开目录</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>刷新</Button>
+          <Button size="small" icon={<DeleteOutlined />} danger loading={cleaningUp}
+            onClick={() => {
+              Modal.confirm({
+                title: '清理旧检查点',
+                width: 420,
+                content: (
+                  <div style={{ paddingTop: 8 }}>
+                    <div style={{ marginBottom: 10, color: '#4b5563', fontSize: 13 }}>
+                      删除 <strong style={{ color: '#dc2626' }}>{cleanupDays} 天前</strong> 的精修中间检查点文件（*_NNNN.ply），释放磁盘空间。
+                      只删除中间检查点，不影响最终模型。
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 13, whiteSpace: 'nowrap' }}>保留最近</span>
+                      <InputNumber
+                        min={1} max={365} value={cleanupDays}
+                        onChange={(v) => setCleanupDays(v || 1)}
+                        style={{ width: 70 }}
+                        suffix="天"
+                      />
+                      <span style={{ fontSize: 12, color: '#9ca3af' }}>
+                        {cleanupDays <= 1 ? '⚠️ 将删除昨天及更早的检查点' :
+                         cleanupDays <= 3 ? `删除 ${cleanupDays} 天前的检查点` :
+                         `仅保留近 ${cleanupDays} 天的检查点`}
+                      </span>
+                    </div>
+                  </div>
+                ),
+                okText: '清理',
+                cancelText: '取消',
+                okButtonProps: { danger: true },
+                onOk: handleCleanupCheckpoints,
+              });
+            }}
+          >清理旧检查点</Button>
+        </Space>
+      }
     >
       {error && <Alert type="error" message="加载失败" description={error} showIcon style={{ marginBottom: 14 }} />}
       <Spin spinning={loading}>
@@ -205,6 +407,14 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             <div style={{ marginBottom: 12 }}>
               <Space wrap>
                 <Tag color="blue">{previewModel.size_mb} MB</Tag>
+                {/* ★ 类型标识：初训 / 精修（双重保险：后端字段 + 文件名推断） */}
+                {(previewModel.task?.task_type === 'refine' || previewModel.task?.refine ||
+                  (previewModel.name || '').toLowerCase().startsWith('refine') ||
+                  /_\d+$/.test(previewModel.name || '')) ? (
+                  <Tag color="purple">⚡ 精修模型</Tag>
+                ) : (
+                  <Tag color="geekblue">🎯 初训模型</Tag>
+                )}
                 {previewModel.task?.device && <Tag>{String(previewModel.task.device).toUpperCase()}</Tag>}
                 {previewModel.task?.finished_at && (
                   <Tag icon={<ClockCircleOutlined />}>{previewModel.task.finished_at}</Tag>

@@ -3,6 +3,11 @@ chcp 65001 >nul
 REM ========================================
 REM Web3D 平台本地开发启动脚本（单终端模式）
 REM 仅包含：后端API + 前端展示（无Docker）
+REM
+REM ★ Python 环境规范：
+REM   唯一标准路径: C:\Users\boston\AppData\Local\Programs\Python\Python312
+REM   虚拟环境:     .venv312 (由此版本创建)
+REM   禁止混用其他 Python 版本！
 REM ========================================
 
 setlocal enabledelayedexpansion
@@ -15,11 +20,19 @@ echo   Web3D 本地开发环境启动
 echo ========================================
 echo.
 
-REM ─── 第一步：Python 自动探测 ───
+REM ─── 第一步：Python 自动探测（统一标准路径） ───
 echo [1/5] 检查Python环境...
 set PYTHON_CMD=
 
-REM 尝试多个可能的 Python 路径
+REM ★ 唯一标准 Python 安装路径（Python 3.12.10）
+REM   注意: D:\Program Files\Python-3.12.13 是源码目录(无python.exe)，不是安装目录！
+if exist "C:\Users\boston\AppData\Local\Programs\Python\Python312\python.exe" (
+    set PYTHON_CMD="C:\Users\boston\AppData\Local\Programs\Python\Python312\python.exe"
+    goto :PYTHON_FOUND
+)
+
+REM Fallback: 尝试其他可能位置
+echo ⚠️  标准路径不存在，尝试备用路径...
 if exist "D:\Program Files\Python-3.12.13\python.exe" set PYTHON_CMD="D:\Program Files\Python-3.12.13\python.exe"
 if exist "D:\Program Files\Python312\python.exe" set PYTHON_CMD="D:\Program Files\Python312\python.exe"
 if exist "C:\Program Files\Python312\python.exe" set PYTHON_CMD="C:\Program Files\Python312\python.exe"
@@ -29,8 +42,11 @@ if "%PYTHON_CMD%"=="" (
     where python >nul 2>&1
     if !errorlevel! equ 0 (
         for /f "delims=" %%a in ('where python') do (
-            set PYTHON_CMD="%%a"
-            goto :PYTHON_FOUND
+            echo %%a | findstr /i "Python38" >nul
+            if !errorlevel! neq 0 (
+                set PYTHON_CMD="%%a"
+                goto :PYTHON_FOUND
+            )
         )
     )
 )
@@ -46,7 +62,7 @@ if "%PYTHON_CMD%"=="" (
 
 :PYTHON_FOUND
 if "%PYTHON_CMD%"=="" (
-    echo ❌ 未找到 Python！请安装 Python 3.12
+    echo ❌ 未找到 Python！请安装 Python 3.12 到 C:\Users\boston\AppData\Local\Programs\Python\Python312
     echo    下载地址: https://www.python.org/downloads/
     pause
     exit /b 1
@@ -74,7 +90,7 @@ if not exist "%ROOT%.venv312\Scripts\python.exe" (
     )
     echo ✅ 依赖安装完成
 ) else (
-    echo ✅ Python虚拟环境已存在
+    echo ✅ Python虚拟环境已存在 (.venv312)
 )
 
 REM ─── 检查端口并清理（增强版：强制杀除旧 uvicorn + node 进程） ───
@@ -82,9 +98,8 @@ echo.
 echo [2/5] 检查端口占用...
 
 :PORT_CLEANUP
-REM 杀除所有已有的 uvicorn 进程（防止 --reload 子进程残留）
-taskkill /f /im python.exe 2>nul | findstr /i "成功" >nul && echo ✅ 已清理残留 Python 进程
-timeout /t 1 /nobreak >nul
+REM 按端口精准杀除旧进程（只杀占用 8000/3001/5173 的进程，绝误杀其他 python.exe）
+REM 不杀系统级 python.exe（需管理员权限且会误伤 IDE/工具），仅清本用户会话内的目标进程
 
 REM 检测端口 8000
 set PORT8000_CLEARED=0
@@ -185,23 +200,20 @@ if not exist "node_modules" (
     echo ✅ 前端依赖安装完成
 )
 
-REM ─── 启动前端（前台运行，Ctrl+C 停止后自动清理后端） ───
+REM ─── 启动前端（单窗口前台运行） ───
 echo.
-echo ========================================
-echo   => Frontend:  http://localhost:5173
-echo   => Backend:   http://localhost:8000
-echo   => SplatSrv:  http://localhost:3001  (格式转换)
-echo   => Admin:     http://localhost:5173/admin/login
-echo.
-echo   => Account:   admin / Admin123456
-echo.
-echo   => Press Ctrl+C to stop all services
-echo ========================================
+echo ============================================================
+echo   🌐 Frontend: http://localhost:5173
+echo   👤 Admin:    http://localhost:5173/admin/login  (admin / Admin123456)
+echo   🔧 Backend:  http://localhost:8000
+echo   🧩 SplatSrv: http://localhost:3001
+echo ============================================================
 echo.
 
+REM 前端前台运行（vite 接管本窗口终端输出，上方地址可上滚查看）
 call npm run dev
 
-REM ─── 前端停止后，清理所有后台服务 ───
+REM ─── 前端停止后（Ctrl+C），清理所有后台服务 ───
 echo.
 echo 正在停止后台服务...
 for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
@@ -210,6 +222,8 @@ for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
 for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
     taskkill /f /pid %%a >nul 2>&1
 )
+echo ✅ 所有服务已停止
+echo.
 echo ✅ 所有服务已停止
 echo.
 

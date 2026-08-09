@@ -9,18 +9,8 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import {
-  Table,
-  Button,
-  Space,
-  Tag,
-  Popconfirm,
-  message,
-  Input,
-  Modal,
-  Form,
-  Card,
-} from 'antd';
+import { Table, Button, Space, Tag, Popconfirm, Input, Modal, Form, Card,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   PlusOutlined,
   EditOutlined,

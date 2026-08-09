@@ -10,29 +10,8 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import {
-  Button,
-  Space,
-  Tag,
-  Image,
-  Input,
-  InputNumber,
-  Select,
-  Popconfirm,
-  message,
-  Card,
-  Row,
-  Col,
-  Tooltip,
-  Switch,
-  Modal,
-  Upload,
-  Tabs,
-  Alert,
-  Empty,
-  Typography,
-  Badge,
-} from 'antd';
+import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge,  } from 'antd';
+import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
   PlusOutlined,
@@ -1515,7 +1494,7 @@ export const ModelList: React.FC = () => {
                           placeholder="#667eea"
                           maxLength={7}
                           size="small"
-                          addonBefore={
+                          prefix={
                             <span
                               style={{
                                 display: 'inline-block',
@@ -1583,13 +1562,13 @@ export const ModelList: React.FC = () => {
                       <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>旋转 (°)</div>
                       <Row gutter={6} style={{ marginBottom: 8 }}>
                         <Col span={8}>
-                          <InputNumber addonBefore="X" value={editRotX} onChange={(v) => setEditRotX(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="X" value={editRotX} onChange={(v) => setEditRotX(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
                         </Col>
                         <Col span={8}>
-                          <InputNumber addonBefore="Y" value={editRotY} onChange={(v) => setEditRotY(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="Y" value={editRotY} onChange={(v) => setEditRotY(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
                         </Col>
                         <Col span={8}>
-                          <InputNumber addonBefore="Z" value={editRotZ} onChange={(v) => setEditRotZ(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="Z" value={editRotZ} onChange={(v) => setEditRotZ(v ?? 0)} min={-180} max={180} step={15} size="small" style={{ width: '100%' }} />
                         </Col>
                       </Row>
                       <div style={{ fontSize: 11, marginBottom: 8 }}>
@@ -1602,13 +1581,13 @@ export const ModelList: React.FC = () => {
                       <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>位置偏移</div>
                       <Row gutter={6} style={{ marginBottom: 8 }}>
                         <Col span={8}>
-                          <InputNumber addonBefore="X" value={editPosX} onChange={(v) => setEditPosX(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="X" value={editPosX} onChange={(v) => setEditPosX(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
                         </Col>
                         <Col span={8}>
-                          <InputNumber addonBefore="Y" value={editPosY} onChange={(v) => setEditPosY(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="Y" value={editPosY} onChange={(v) => setEditPosY(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
                         </Col>
                         <Col span={8}>
-                          <InputNumber addonBefore="Z" value={editPosZ} onChange={(v) => setEditPosZ(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
+                          <InputNumber prefix="Z" value={editPosZ} onChange={(v) => setEditPosZ(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
                         </Col>
                       </Row>
                       {/* 缩放 */}
@@ -1623,7 +1602,7 @@ export const ModelList: React.FC = () => {
                             step={0.1}
                             size="small"
                             style={{ width: '100%' }}
-                            addonAfter="×"
+                            suffix="×"
                           />
                         </Col>
                         <Col span={18}>

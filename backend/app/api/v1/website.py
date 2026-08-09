@@ -10,6 +10,7 @@ from sqlalchemy import select, func, text, delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
+import json
 import math
 import uuid
 from datetime import datetime
@@ -233,6 +234,41 @@ async def update_nav_menu(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nav menu not found")
 
         update_data = menu_data.model_dump(exclude_unset=True)
+
+        # ★ 父级合法性校验：防止循环引用（父级不能是自己或自己的子孙）+ 跨 scope 关联
+        if 'parent_id' in update_data:
+            new_parent = update_data['parent_id']
+            if new_parent:
+                if new_parent == menu_id:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="父级菜单不能是自身")
+                # 收集当前菜单的所有子孙 id
+                desc_result = await db.execute(select(NavMenu.parent_id, NavMenu.id))
+                all_menus = desc_result.all()
+                children_map: dict = {}
+                for pid, mid in all_menus:
+                    children_map.setdefault(pid, []).append(mid)
+                # BFS 收集子孙
+                descendants: set = set()
+                queue = [menu_id]
+                while queue:
+                    cur = queue.pop()
+                    for child in children_map.get(cur, []):
+                        if child not in descendants:
+                            descendants.add(child)
+                            queue.append(child)
+                if new_parent in descendants:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="父级菜单不能是自身的子菜单（会导致循环引用）")
+                # 跨 scope 校验
+                parent_result = await db.execute(select(NavMenu).where(NavMenu.id == new_parent))
+                parent_menu = parent_result.scalar_one_or_none()
+                if not parent_menu:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                        detail="父级菜单不存在")
+                if parent_menu.scope != menu.scope:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="不能将菜单关联到不同作用域（scope）的父级下")
 
         if 'route' in update_data and update_data['route'] != menu.route:
             route_normalized = update_data['route'].strip().lower()

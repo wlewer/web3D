@@ -401,6 +401,9 @@ async def opensplat_generate(
     ai_early_stop: str = Form("1"),
     ai_image_filter: str = Form("1"),
     ai_param_advisor: str = Form("0"),
+    # ---- v1.3 原生精进参数（初训可调）----
+    sh_degree_interval: int = Form(1000),
+    downscale_factor: float = Form(1.0),
     background_tasks: BackgroundTasks = None,
 ):
     """
@@ -484,6 +487,7 @@ async def opensplat_generate(
     await store.set_task(uid, {
         'status': 'processing',
         'progress': 0,
+        'task_type': 'train',
         'message': f'[OpenSplat] 本地高斯泼溅训练中（{device.upper()}）…',
         'engine': 'opensplat',
         'device': device,
@@ -534,6 +538,8 @@ async def opensplat_generate(
             '--ai_early_stop', ai_early_stop,
             '--ai_image_filter', ai_image_filter,
             '--ai_param_advisor', ai_param_advisor,
+            '--sh_degree_interval', str(max(100, min(5000, int(sh_degree_interval or 1000)))),
+            '--downscale_factor', str(max(1.0, float(downscale_factor or 1.0))),
         ]
         logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
         # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
@@ -692,6 +698,7 @@ async def opensplat_generate(
                 'status': 'failed',
                 'progress': 0,
                 'result_url': '',
+                'task_type': 'train',
                 'message': f'[OpenSplat] 真实训练失败: {e}',
                 'ai': progress_holder.get('ai') or {},
                 'started_at': progress_holder.get('started_at'),
@@ -704,6 +711,7 @@ async def opensplat_generate(
                 full['task_id'] = uid
                 full['uid'] = uid
                 full['engine'] = 'opensplat'
+                full['task_type'] = 'train'
                 save_history_task(full)
             except Exception as _e:
                 logger.warning(f"[OpenSplat] 持久化失败任务失败: {_e}")
@@ -716,6 +724,7 @@ async def opensplat_generate(
             'status': 'completed',
             'progress': 100,
             'result_url': result_url,
+            'task_type': 'train',
             'message': msg,
             'ai': ai_info,
             'started_at': progress_holder.get('started_at'),
@@ -728,6 +737,7 @@ async def opensplat_generate(
             full['task_id'] = uid
             full['uid'] = uid
             full['engine'] = 'opensplat'
+            full['task_type'] = 'train'
             save_history_task(full)
         except Exception as _e:
             logger.warning(f"[OpenSplat] 持久化历史任务失败: {_e}")
@@ -786,6 +796,34 @@ async def opensplat_refine(
         split_freq = 100  # 兜底默认值
     device = str(body.get('device') or 'cpu').lower()
     num_threads = max(1, min(16, int(body.get('num_threads', 4))))
+    # 精修检查点保留数量（默认3个，均匀分布；0=不保留中间检查点）
+    keep_checkpoints = max(0, min(20, int(body.get('keep_checkpoints', 3))))
+    # v1.3 原生精进参数（受 densify 窗口门控，仅窗口内生效；畸形值兜底默认，避免 500）
+    try:
+        reset_alpha_every = max(1, min(200, int(body.get('reset_alpha_every', 30))))
+    except (TypeError, ValueError):
+        reset_alpha_every = 30
+    try:
+        split_screen_size = max(0.01, min(0.5, float(body.get('split_screen_size', 0.05))))
+    except (TypeError, ValueError):
+        split_screen_size = 0.05
+    try:
+        stop_screen_size_at = max(500, min(20000, int(body.get('stop_screen_size_at', 4000))))
+    except (TypeError, ValueError):
+        stop_screen_size_at = 4000
+    # 精修 COLMAP 重建分辨率 + AI 开关（与训练设置保持一致）
+    try:
+        max_image_size = max(512, int(body.get('max_image_size', 2000)))
+    except (TypeError, ValueError):
+        max_image_size = 2000
+    ai_enabled = '1' if str(body.get('ai_enabled', '1')) in ('1', 'true', 'True') else '0'
+    ai_early_stop = '1' if (ai_enabled == '1' and str(body.get('ai_early_stop', '1')) in ('1', 'true', 'True')) else '0'
+    ai_image_filter = '1' if (ai_enabled == '1' and str(body.get('ai_image_filter', '1')) in ('1', 'true', 'True')) else '0'
+    # P1-① SSIM 质量门禁开关（默认开；CPU 大模型可关）
+    try:
+        ssim_gate = 1 if int(body.get('ssim_gate', 1)) != 0 else 0
+    except (TypeError, ValueError):
+        ssim_gate = 1
 
     # GPU 检测与降级
     gpu = _detect_gpu()
@@ -812,14 +850,14 @@ async def opensplat_refine(
     await store.set_task(uid, {
         'status': 'processing',
         'progress': 0,
+        'task_type': 'refine',
         'message': f'[OpenSplat/Refine] 迭代精修中（{device.upper()}，{iters} 步）…',
         'engine': 'opensplat',
         'device': device,
         'gpu_info': gpu['info'],
         'created_at': _t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime()),
-        'refine': True,
         'source_ply': clean_ply,
-        'refine_iters': iters,
+        'iters': iters,
     })
 
     async def refine_task():
@@ -843,7 +881,9 @@ async def opensplat_refine(
         try:
             result_url = await asyncio.to_thread(
                 _refine_train_blocking, uid, str(abs_ply), iters,
-                ssim_weight, split_freq, device, num_threads, progress_holder
+                ssim_weight, split_freq, device, num_threads, keep_checkpoints, progress_holder,
+                reset_alpha_every, split_screen_size, stop_screen_size_at,
+                max_image_size, ai_enabled, ai_early_stop, ai_image_filter, ssim_gate
             )
             msg = f'[OpenSplat/Refine] 精修完成（{iters} 步，结果已落盘）'
         except Exception as e:
@@ -854,18 +894,51 @@ async def opensplat_refine(
                 'status': 'failed',
                 'progress': 0,
                 'result_url': '',
+                'task_type': 'refine',
                 'message': f'[OpenSplat/Refine] 精修失败: {e}',
             })
+            # 失败也持久化（保证日志列表能查到失败任务，便于排查）
+            try:
+                from app.core.task_store import save_history_task
+                full = dict(await store.get_task(uid) or {})
+                full['task_id'] = uid
+                full['uid'] = uid
+                full['engine'] = 'opensplat'
+                full['task_type'] = 'refine'
+                save_history_task(full)
+            except Exception as _e:
+                logger.warning(f"[OpenSplat/Refine] 持久化失败任务失败: {_e}")
             return
 
         progress_holder['done'] = True
         await pump
-        await store.update_task(uid, {
+        _upd = {
             'status': 'completed',
             'progress': 100,
             'result_url': result_url,
             'message': msg,
-        })
+            'device': device,
+            'iters': iters,
+            'ai': progress_holder.get('ai') or {},
+            'started_at': progress_holder.get('started_at'),
+            'finished_at': progress_holder.get('finished_at'),
+        }
+        # v1.3 质量门禁：把 REFINE_* 指标（步数/高斯 before-after）随任务返回，供前端真实展示
+        _metrics = progress_holder.get('metrics') or {}
+        if _metrics:
+            _upd['metrics'] = _metrics
+        await store.update_task(uid, _upd)
+        # 持久化到历史（tasks_meta.json），重启后日志/列表不再丢失
+        try:
+            from app.core.task_store import save_history_task
+            full = dict(await store.get_task(uid) or {})
+            full['task_id'] = uid
+            full['uid'] = uid
+            full['engine'] = 'opensplat'
+            full['task_type'] = 'refine'
+            save_history_task(full)
+        except Exception as _e:
+            logger.warning(f"[OpenSplat/Refine] 持久化历史任务失败: {_e}")
 
     if background_tasks is not None:
         background_tasks.add_task(refine_task)
@@ -885,7 +958,16 @@ def _refine_train_blocking(
     uid: str, ply_path: str, iters: int,
     ssim_weight: float, split_freq: int,
     device: str, num_threads: int,
-    progress_holder: dict,
+    keep_checkpoints: int = 3,
+    progress_holder: dict | None = None,
+    reset_alpha_every: int = 30,
+    split_screen_size: float = 0.05,
+    stop_screen_size_at: int = 4000,
+    max_image_size: int = 2000,
+    ai_enabled: str = '1',
+    ai_early_stop: str = '1',
+    ai_image_filter: str = '1',
+    ssim_gate: int = 1,
 ) -> str:
     """阻塞式精修训练：调用 train_pipeline.py --resume <ply>"""
     import subprocess as _sp
@@ -904,6 +986,15 @@ def _refine_train_blocking(
         '--num_threads', str(num_threads),
         '--ssim_weight', str(ssim_weight),
         '--split_freq', str(split_freq),
+        '--keep_checkpoints', str(keep_checkpoints),
+        '--reset_alpha_every', str(reset_alpha_every),
+        '--split_screen_size', str(split_screen_size),
+        '--stop_screen_size_at', str(stop_screen_size_at),
+        '--max_image_size', str(max_image_size),
+        '--ai_enabled', str(ai_enabled),
+        '--ai_early_stop', str(ai_early_stop),
+        '--ai_image_filter', str(ai_image_filter),
+        '--ssim_gate', str(ssim_gate),
     ]
     logger.info(f"[OpenSplat/Refine] 调用精修训练: {' '.join(cmd)}")
 
@@ -921,6 +1012,11 @@ def _refine_train_blocking(
     stdout_buf = []
     import re as _re
     _TS_RE = _re.compile(r'^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]')
+    # v1.3 质量门禁：解析 pipeline 打印的精修指标 REFINE_SOURCE_STEP / EFFECTIVE_N / SOURCE_GAUSS / OUTPUT_GAUSS
+    _REFINE_METRIC_RE = _re.compile(r'REFINE_(SOURCE_STEP|EFFECTIVE_N|SOURCE_GAUSS|OUTPUT_GAUSS)=(\d+)')
+    # P1-① SSIM 门禁指标（浮点 + 布尔）
+    _REFINE_SSIM_RE = _re.compile(r'REFINE_(SSIM_BEFORE|SSIM_AFTER|PSNR_BEFORE|PSNR_AFTER)=([\d.]+)')
+    _REFINE_IMPROVED_RE = _re.compile(r'REFINE_IMPROVED=(true|false)')
     import time as _time
     progress_holder['started_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
 
@@ -944,6 +1040,23 @@ def _refine_train_blocking(
                             progress_holder['step_info'] = step_part
                     except Exception:
                         pass
+                # v1.3：抓取 REFINE_* 指标（行首带时间戳前缀）
+                _rm = _REFINE_METRIC_RE.search(line)
+                if _rm:
+                    try:
+                        progress_holder.setdefault('metrics', {})[_rm.group(1)] = int(_rm.group(2))
+                    except Exception:
+                        pass
+                # P1-① SSIM/PSNR 指标
+                _rs = _REFINE_SSIM_RE.search(line)
+                if _rs:
+                    try:
+                        progress_holder.setdefault('metrics', {})[_rs.group(1)] = float(_rs.group(2))
+                    except Exception:
+                        pass
+                _ri = _REFINE_IMPROVED_RE.search(line)
+                if _ri:
+                    progress_holder.setdefault('metrics', {})['IMPROVED'] = _ri.group(1) == 'true'
         rc = proc.wait(timeout=60 * 60 * 12)
     except _sp.TimeoutExpired:
         proc.kill()

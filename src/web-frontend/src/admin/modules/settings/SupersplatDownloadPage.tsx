@@ -10,27 +10,8 @@
  * - 健康检查 + 重试机制
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  Card,
-  Input,
-  Button,
-  Space,
-  Tag,
-  Alert,
-  Typography,
-  Table,
-  theme,
-  message,
-  Progress,
-  Popconfirm,
-  Modal,
-  Descriptions,
-  Tooltip,
-  Empty,
-  Row,
-  Col,
-  Popover,
-} from 'antd';
+import { Card, Input, Button, Space, Tag, Alert, Typography, Table, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover,  } from 'antd';
+import { message } from '@/shared/message';
 import {
   DownloadOutlined,
   DeleteOutlined,
