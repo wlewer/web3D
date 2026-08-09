@@ -1,1 +1,0 @@
-import{s as e}from"./index-DtTRgi3E.js";export{e as GalleryPage,e as default};

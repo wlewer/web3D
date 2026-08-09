@@ -1,1 +1,0 @@
-import{s as e}from"./index-CUmS6TPT.js";export{e as GalleryPage,e as default};

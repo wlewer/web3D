@@ -1,1 +1,0 @@
-import{a as e}from"./index-Co3lTmjT.js";export{e as BookViewerPage,e as default};

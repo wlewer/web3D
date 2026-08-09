@@ -1,1 +1,0 @@
-import{s as e}from"./index-CmiF6Bp_.js";export{e as GalleryPage,e as default};

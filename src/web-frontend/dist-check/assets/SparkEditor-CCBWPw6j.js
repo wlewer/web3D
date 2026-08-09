@@ -1,1 +1,0 @@
-import{n as e}from"./index-DmqFLCGV.js";export{e as SparkEditor,e as default};

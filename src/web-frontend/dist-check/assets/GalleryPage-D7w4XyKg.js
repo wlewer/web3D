@@ -1,1 +1,0 @@
-import{s as e}from"./index-CrezlCb3.js";export{e as GalleryPage,e as default};

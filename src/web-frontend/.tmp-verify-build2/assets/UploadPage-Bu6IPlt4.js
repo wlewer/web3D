@@ -1,1 +1,0 @@
-import{o as e}from"./index-CfAoJm6j.js";export{e as UploadPage};

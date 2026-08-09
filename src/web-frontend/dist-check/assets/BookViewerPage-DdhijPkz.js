@@ -1,1 +1,0 @@
-import{a as e}from"./index-CUmS6TPT.js";export{e as BookViewerPage,e as default};

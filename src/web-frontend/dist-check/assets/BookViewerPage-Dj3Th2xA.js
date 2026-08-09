@@ -1,1 +1,0 @@
-import{a as e}from"./index-DtTRgi3E.js";export{e as BookViewerPage,e as default};

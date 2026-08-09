@@ -1,1 +1,0 @@
-import{t as e}from"./index-DtTRgi3E.js";export{e as AnnotationEditorPage,e as default};

@@ -1,1 +1,0 @@
-import{a as e}from"./index-DmqFLCGV.js";export{e as BookViewerPage,e as default};

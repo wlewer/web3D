@@ -1,1 +1,0 @@
-import{t as e}from"./index-DmqFLCGV.js";export{e as AnnotationEditorPage,e as default};

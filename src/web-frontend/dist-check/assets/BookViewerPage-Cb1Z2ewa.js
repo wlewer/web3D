@@ -1,1 +1,0 @@
-import{a as e}from"./index-CmiF6Bp_.js";export{e as BookViewerPage,e as default};
