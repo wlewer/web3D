@@ -259,6 +259,62 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
+      // v1.3：迭代历程（有效总步数 / 初训-精修来源）
+      title: '迭代', key: 'step', width: 80,
+      render: (_: any, r: any) => {
+        const m = r.task?.metrics;
+        const eff = m?.EFFECTIVE_N || r.task?.iters || r.meta?.final_step || r.meta?.train_iters;
+        if (!eff) return <Text type="secondary">—</Text>;
+        // 精修来源提示
+        const srcHint = r.meta?.refine_source_ply ? `精修自 ${r.meta.refine_source_ply}` : (r.meta?.train_iters ? `初训 ${r.meta.train_iters} 步` : '');
+        return (
+          <Tooltip title={`有效总步数 ${eff}${srcHint ? `｜${srcHint}` : ''}`}>
+            <Text style={{ fontSize: 12 }}>{Number(eff).toLocaleString()}</Text>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      // v1.3：高斯数（精修 before→after）
+      title: '高斯', key: 'gauss', width: 110,
+      render: (_: any, r: any) => {
+        const m = r.task?.metrics;
+        const after = m?.OUTPUT_GAUSS;
+        const before = m?.SOURCE_GAUSS;
+        if (after) {
+          const up = after > before;
+          return (
+            <Tooltip title={`精修前 ${(before || 0).toLocaleString()} → 精修后 ${after.toLocaleString()}`}>
+              <span style={{ fontSize: 12, color: up ? '#16a34a' : undefined }}>
+                {before ? `${Number(before).toLocaleString()}→${Number(after).toLocaleString()}` : Number(after).toLocaleString()}
+                {up ? ' ▲' : ''}
+              </span>
+            </Tooltip>
+          );
+        }
+        return <Text type="secondary">—</Text>;
+      },
+    },
+    {
+      // v1.3：SSIM 门禁结果（before→after + 是否提升）
+      title: 'SSIM', key: 'ssim', width: 110,
+      render: (_: any, r: any) => {
+        const m = r.task?.metrics;
+        if (m?.SSIM_BEFORE != null && m?.SSIM_AFTER != null) {
+          const imp = m.IMPROVED;
+          return (
+            <Tooltip title={`PSNR ${m.PSNR_BEFORE?.toFixed?.(1) ?? '—'}→${m.PSNR_AFTER?.toFixed?.(1) ?? '—'} dB${imp === true ? '（已提升）' : imp === false ? '（未提升）' : ''}`}>
+              <span style={{ fontSize: 12, color: imp === true ? '#16a34a' : imp === false ? '#f59e0b' : undefined }}>
+                {Number(m.SSIM_BEFORE).toFixed(3)}→{Number(m.SSIM_AFTER).toFixed(3)}
+                {imp === true ? ' ▲' : imp === false ? '（未提升）' : ''}
+              </span>
+            </Tooltip>
+          );
+        }
+        return <Text type="secondary">—</Text>;
+      },
+    },
+    {
       title: '操作', key: 'action', width: 180, fixed: 'right',
       render: (_: any, r: any) => (
         <Space size={4}>
@@ -390,7 +446,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           dataSource={models}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个模型` }}
           locale={{ emptyText: <Empty description="暂无已生成的模型，去「生成」页签创建" /> }}
-          scroll={{ x: 900 }}
+          scroll={{ x: 1080 }}
         />
       </Spin>
 
@@ -421,6 +477,42 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
                 )}
               </Space>
             </div>
+
+            {/* v1.3：模型历程（让用户知道这个模型的完整来龙去脉） */}
+            {(() => {
+              const m = previewModel.task?.metrics;
+              const meta = previewModel.meta || {};
+              const src = meta.refine_source_ply || (meta.source_work_dir ? `原图源 ${meta.source_work_dir}` : '');
+              const rows: Array<{ k: string; v: string; color?: string }> = [];
+              if (src) rows.push({ k: '来源', v: src });
+              if (meta.train_iters) rows.push({ k: '初训步数', v: `${Number(meta.train_iters).toLocaleString()} 步` });
+              if (meta.refine_iters) rows.push({ k: '本轮精修步数', v: `${Number(meta.refine_iters).toLocaleString()} 步` });
+              const eff = m?.EFFECTIVE_N || meta.final_step;
+              if (eff) rows.push({ k: '有效总步数', v: `${Number(eff).toLocaleString()} 步` });
+              if (m?.SOURCE_GAUSS && m?.OUTPUT_GAUSS) rows.push({
+                k: '高斯', v: `${Number(m.SOURCE_GAUSS).toLocaleString()} → ${Number(m.OUTPUT_GAUSS).toLocaleString()}${m.OUTPUT_GAUSS > m.SOURCE_GAUSS ? ' ▲' : ''}`, color: m.OUTPUT_GAUSS > m.SOURCE_GAUSS ? '#16a34a' : undefined,
+              });
+              if (m?.SSIM_BEFORE != null && m?.SSIM_AFTER != null) rows.push({
+                k: 'SSIM', v: `${Number(m.SSIM_BEFORE).toFixed(3)} → ${Number(m.SSIM_AFTER).toFixed(3)}${m.IMPROVED === true ? ' ▲（已提升）' : m.IMPROVED === false ? '（未提升）' : ''}`,
+                color: m.IMPROVED === true ? '#16a34a' : m.IMPROVED === false ? '#f59e0b' : undefined,
+              });
+              if (m?.PSNR_BEFORE != null && m?.PSNR_AFTER != null) rows.push({ k: 'PSNR', v: `${Number(m.PSNR_BEFORE).toFixed(1)} → ${Number(m.PSNR_AFTER).toFixed(1)} dB` });
+              if (rows.length === 0) return null;
+              return (
+                <div style={{ marginBottom: 12, padding: '10px 12px', background: '#f8fafc', border: '1px solid #eef2f7', borderRadius: 8 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12, color: '#334155' }}>📈 模型历程</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 6 }}>
+                    {rows.map((r) => (
+                      <div key={r.k} style={{ fontSize: 12 }}>
+                        <span style={{ color: '#94a3b8', marginRight: 4 }}>{r.k}</span>
+                        <span style={{ fontWeight: 600, color: r.color || '#334155' }}>{r.v}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             <div style={{ height: 420, borderRadius: 12, overflow: 'hidden', border: '1px solid #e5e7eb' }}>
               <UniversalGaussianCardV3
                 modelUrl={previewModel.previewUrl}

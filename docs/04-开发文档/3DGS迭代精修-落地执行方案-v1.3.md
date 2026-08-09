@@ -484,4 +484,26 @@ torch::Tensor loss = model.mainLoss(rgb, gt, ssimWeight);           // 没有 gt
 
 ---
 
+## 14. 可观测性增强：全环节可追溯日志 + 模型历程（2026-08-09）
+
+### 14.1 日志可追溯（每步都有记录）
+
+**落盘链路**（`models/opensplat/_logs/<uid>.log`）已覆盖全流程：
+- 初训：上传→COLMAP 特征/匹配/BA→opensplat Step loss→高斯增删→AI 早停/筛选→`RESULT_URL`；
+- 精修：`source_step/effective_iters` 日志→densify 窗口判定→Step 进度→`REFINE_SOURCE_STEP/EFFECTIVE_N/SOURCE_GAUSS/OUTPUT_GAUSS`→SSIM 门禁 `REFINE_SSIM_BEFORE/AFTER/PSNR_*/IMPROVED`→`RESULT_URL`。
+
+**模型日志页签增强**（`OpenSplatLogs.tsx`）：指标卡新增精修/SSIM 项（源步数/有效总步数/高斯 before→after/SSIM before→after/PSNR before→after+improved），由 `vendors/openSplat/ai/log_parser.py` 新增的 REFINE_* 解析提供。
+
+### 14.2 模型列表完整历程（`OpenSplatModels.tsx` + 后端）
+
+- 后端 `list_opensplat_models`：task 提取新增 `metrics`（精修门禁指标）+ item 新增 `meta`（来源 `refine_source_ply`/初训步数 `train_iters`/精修步数 `refine_iters`/最终步数 `final_step`）；
+- 模型列表新增列：**迭代**（有效总步数+来源 tooltip）、**高斯**（精修 before→after ▲）、**SSIM**（before→after + 已提升/未提升，PSNR tooltip）；
+- 预览抽屉新增 **📈 模型历程** 区：来源 / 初训步数 / 本轮精修步数 / 有效总步数 / 高斯 / SSIM / PSNR，一眼看清整个来龙去脉。
+
+### 14.3 验证
+- `log_parser.py` 精修/SSIM 指标解析单测通过（source_step 3000 / effective 7500 / SSIM 0.8123→0.8477 / improved=True）；
+- OpenSplatLogs / OpenSplatModels Vite 200；experimental.py / log_parser.py py_compile OK。
+
+---
+
 *本版依据源码：`vendors/openSplat/{opensplat.cpp, model.cpp, model.hpp, optim_scheduler.cpp, optim_scheduler.hpp}`；前端 `OpenSplatPage.tsx`；后端 `generation.py`；管线 `train_pipeline.py`。*

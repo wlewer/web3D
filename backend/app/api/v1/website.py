@@ -281,11 +281,14 @@ async def update_nav_menu(
                                     detail=f"Route '{update_data['route']}' already exists")
             update_data['route'] = route_normalized
 
-        # ★ 确保 JSON 字段（label/config）是 str 格式再写入
+        # ★ 确保 JSON 字段（label/config/route_params）是 str 格式再写入
         # SQLAlchemy JSON 列在 SQLite 下需要一致类型，避免 dict→str 混合导致 commit 异常
-        for json_field in ('label', 'config'):
+        for json_field in ('label', 'config', 'route_params'):
             if json_field in update_data and isinstance(update_data[json_field], (dict, list)):
                 update_data[json_field] = json.dumps(update_data[json_field], ensure_ascii=False)
+            elif json_field in update_data and update_data[json_field] is None:
+                # 显式清空：写成 "null" 字符串，避免 SQLite JSON 列类型不一致
+                update_data[json_field] = None
 
         for field, value in update_data.items():
             setattr(menu, field, value)

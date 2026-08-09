@@ -221,6 +221,7 @@ interface PersistedState {
   status: string;
   taskId: string | null;
   progress: number;
+  stepInfo?: string;
   resultUrl: string | null;
   errorMsg: string | null;
   device: 'cpu' | 'gpu';
@@ -285,6 +286,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     (cached.current?.status as any) ?? 'idle'
   );
   const [progress, setProgress] = useState(cached.current?.progress ?? 0);
+  const [stepInfo, setStepInfo] = useState<string>(cached.current?.stepInfo ?? '');
   const [resultUrl, setResultUrl] = useState<string | null>(cached.current?.resultUrl ?? null);
   const [errorMsg, setErrorMsg] = useState<string | null>(cached.current?.errorMsg ?? null);
   const [galleryVisible, setGalleryVisible] = useState(false);
@@ -353,7 +355,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   useEffect(() => {
     if (!persistEnabled) return; // ★ 持久缓存关闭时不写入
     savePersistedState({
-      status, taskId, progress, resultUrl, errorMsg, device,
+      status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
       refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
       numThreads, maxImageSize, trainIters,
       aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
@@ -361,7 +363,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       resetAlphaEvery, splitScreenSize, stopScreenSizeAt, shDegreeInterval, downscaleFactor,
     });
   }, [
-    status, taskId, progress, resultUrl, errorMsg, device,
+    status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
     refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
     numThreads, maxImageSize, trainIters, keepCheckpoints,
     aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
@@ -639,16 +641,27 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const isRefine = data?.task_type === 'refine';
         const p = data?.progress ?? data?.percent ?? 0;
         const numP = Number(p) || 0;
-        // 只在 p > 0 时更新（避免 COLMAP 阶段 progress=0 被兜底值覆盖）
-        setProgress((prev) => numP > 0 ? Math.max(prev, numP) : prev);
+        // v1.3.1：进度条权威值 = max(后端 progress, step_info 的 X/Y 比率)
+        //   后端 PROGRESS 解析现已修复（v1.3.1 子串匹配）；但为防任何陈旧，
+        //   直接从 step_info 算 step/total 比率，永远与日志 PROGRESS=...step=X/Y 对得上。
+        const stepInfoStr = data?.step_info || '';
+        const stepMatch = stepInfoStr.match(/(\d+)\/(\d+)/);
+        let stepPct = 0;
+        if (stepMatch) {
+          const cur = Number(stepMatch[1]);
+          const tot = Number(stepMatch[2]);
+          if (tot > 0) stepPct = Math.floor((cur * 100) / tot);
+        }
+        const authoritativePct = Math.max(numP, stepPct);
+        setProgress((prev) => authoritativePct > 0 ? Math.max(prev, authoritativePct) : prev);
+        if (stepInfoStr) setStepInfo(stepInfoStr);
         if (data?.ai) setAiInfo(data.ai);   // AI 智能层决策信息
 
         // ★ 精修模式：实时同步 progress + step_info + 预估时间到历史记录最后一条
         if (isRefine) {
-          const stepInfo = data?.step_info || '';
           setRefineHistory((prev) => prev.length > 0 ? [
             ...prev.slice(0, -1),
-            { ...prev[prev.length - 1], progress: Math.min(100, Math.max(0, Number(p) || 0)), stepInfo }
+            { ...prev[prev.length - 1], progress: Math.min(100, Math.max(0, authoritativePct)), stepInfo: stepInfoStr }
           ] : prev);
           // 调试日志：确认轮询数据正确（生产环境可移除）
           console.log('[RefinePoll] progress=', p, 'stepInfo=', stepInfo, 'full=', JSON.stringify(data).slice(0, 200));
@@ -1235,6 +1248,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <Progress percent={progress} status="active" />
               <Text type="secondary">
                 OpenSplat 训练中（{device === 'cpu' ? 'CPU 较慢，请耐心等待' : 'GPU 加速中'}）…
+                {stepInfo ? <span style={{ marginLeft: 8, color: '#6366f1', fontWeight: 600 }}>步 {stepInfo}</span> : null}
               </Text>
             </div>
           )}

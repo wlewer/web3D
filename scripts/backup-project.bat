@@ -10,8 +10,7 @@ setlocal enabledelayedexpansion
 
 set "PROJECT_ROOT=%~dp0.."
 set "BACKUP_DIR=%PROJECT_ROOT%\backups"
-set "TIMESTAMP=%DATE:~0,4%%DATE:~5,2%%DATE:~8,2%-%TIME:~0,2%%TIME:~3,2%%TIME:~6,2%"
-set "TIMESTAMP=%TIMESTAMP: =0%"
+for /f %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "TIMESTAMP=%%T"
 set "BACKUP_NAME=web3d-backup-%TIMESTAMP%"
 set "BACKUP_PATH=%BACKUP_DIR%\%BACKUP_NAME%.tar.gz"
 set "MANIFEST=%BACKUP_DIR%\%BACKUP_NAME%-manifest.txt"
@@ -40,41 +39,68 @@ echo [INFO] 开始打包 (排除环境依赖/模型/临时文件)...
 echo.
 
 REM 执行打包 (--exclude 规则严格过滤)
-tar -czf "%BACKUP_PATH%" ^
-  --exclude=".venv312" ^
-  --exclude="node_modules" ^
-  --exclude="*/node_modules" ^
-  --exclude="backend/models" ^
-  --exclude="backend/images" ^
-  --exclude="models" ^
-  --exclude="previews" ^
-  --exclude="artifacts" ^
-  --exclude="_screencheck" ^
-  --exclude="uploads" ^
-  --exclude="release-offline" ^
-  --exclude="backend-node-bak" ^
-  --exclude="__pycache__" ^
-  --exclude="*.pyc" ^
-  --exclude="*.db" ^
-  --exclude="web3d*.db" ^
-  --exclude="*.log" ^
-  --exclude="dist" ^
-  --exclude="build" ^
-  --exclude=".git" ^
-  --exclude="$null" ^
-  --exclude="nul" ^
-  --exclude="_batchconv.mjs" ^
-  --exclude="_conv.mjs" ^
-  --exclude="_check_black.py" ^
-  --exclude="_check.json" ^
-  --exclude="_t.json" ^
-  --exclude="_tmp_showcase.json" ^
-  --exclude="_burger.ply" ^
-  --exclude="before-rotate.yaml" ^
-  --exclude="backend-run.log" ^
-  --exclude="frontend.log" ^
-  --exclude="build-offline.log" ^
-  -C "%PROJECT_ROOT%" .
+REM 注意: Git Bash 的 tar 会把 D:\ 当作远程主机, 需把输出路径转成 /d/... posix 形式
+set "BACKUP_POSIX=/%BACKUP_PATH::=%"
+set "BACKUP_POSIX=%BACKUP_POSIX:\=/%"
+set "PROJECT_POSIX=/%PROJECT_ROOT::=%"
+set "PROJECT_POSIX=%PROJECT_POSIX:\=/%"
+bash -c "tar -czf '%BACKUP_POSIX%' \
+  --exclude='.venv312' \
+  --exclude='node_modules' \
+  --exclude='*/node_modules' \
+  --exclude='backend/models' \
+  --exclude='backend/images' \
+  --exclude='models' \
+  --exclude='previews' \
+  --exclude='artifacts' \
+  --exclude='_screencheck' \
+  --exclude='uploads' \
+  --exclude='release-offline' \
+  --exclude='backend-node-bak' \
+  --exclude='vendors' \
+  --exclude='dist-check' \
+  --exclude='.tmp-verify-build*' \
+  --exclude='__pycache__' \
+  --exclude='*.pyc' \
+  --exclude='*.db' \
+  --exclude='web3d*.db' \
+  --exclude='*.log' \
+  --exclude='*.ply' \
+  --exclude='*.splat' \
+  --exclude='*.spz' \
+  --exclude='*.glb' \
+  --exclude='*.gltf' \
+  --exclude='*.obj' \
+  --exclude='*.onnx' \
+  --exclude='*.pt' \
+  --exclude='*.bin' \
+  --exclude='*.safetensors' \
+  --exclude='*.weights' \
+  --exclude='*.ckpt' \
+  --exclude='*.pth' \
+  --exclude='*.tar.gz' \
+  --exclude='*.zip' \
+  --exclude='*.jpg' \
+  --exclude='*.jpeg' \
+  --exclude='*.png' \
+  --exclude='*.webp' \
+  --exclude='dist' \
+  --exclude='build' \
+  --exclude='.git' \
+  --exclude='\$null' \
+  --exclude='nul' \
+  --exclude='_batchconv.mjs' \
+  --exclude='_conv.mjs' \
+  --exclude='_check_black.py' \
+  --exclude='_check.json' \
+  --exclude='_t.json' \
+  --exclude='_tmp_showcase.json' \
+  --exclude='_burger.ply' \
+  --exclude='before-rotate.yaml' \
+  --exclude='backend-run.log' \
+  --exclude='frontend.log' \
+  --exclude='build-offline.log' \
+  -C '%PROJECT_POSIX%' ."
 
 if !errorlevel! neq 0 (
     echo ❌ 打包失败
@@ -100,6 +126,8 @@ echo [INFO] 生成备份清单...
     echo   uploads/ (用户上传)
     echo   release-offline/ (交付包)
     echo   backend-node-bak/ (备份重复)
+    echo   vendors/ (外部开源参考仓库，本地/子模块管理)
+    echo   dist-check/ .tmp-verify-build*/ (Vite 临时验证产物)
     echo   __pycache__/ *.pyc (编译缓存)
     echo   *.db web3d*.db (数据库文件)
     echo   *.log (日志)

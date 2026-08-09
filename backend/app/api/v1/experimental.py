@@ -704,6 +704,7 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 meta_json_path = opensplat_dir / f'{uid}.meta.json'
                 _can_refine = False
                 _refine_reason = '原图/COLMAP 不可用'
+                _meta = {}
                 if meta_json_path.exists():
                     try:
                         with open(meta_json_path, 'r', encoding='utf-8') as _mf:
@@ -725,6 +726,15 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     _refine_reason = 'meta.json 缺失（v1.3 前产物），原图/COLMAP 可能已无法定位'
                 item['can_refine'] = _can_refine
                 item['refine_reason'] = _refine_reason
+                # v1.3：附带 meta 历程信息（来源/步数），供前端展示"模型整个历程"
+                item['meta'] = {
+                    'source_work_dir': _meta.get('source_work_dir') or '',
+                    'refine_source_ply': _meta.get('refine_source_ply') or '',
+                    'source_step': _meta.get('source_step'),
+                    'refine_iters': _meta.get('refine_iters'),
+                    'final_step': _meta.get('final_step'),
+                    'train_iters': _meta.get('train_iters'),
+                }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
                 if not task:
@@ -744,6 +754,8 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                         'iters': task.get('iters') or task.get('refine_iters'),
                         'ai': task.get('ai'),
                         'source_ply': task.get('source_ply'),
+                        # v1.3：精修质量门禁指标（SSIM/高斯 before→after / effective），供列表/历程展示
+                        'metrics': task.get('metrics'),
                     }
                 else:
                     # ★ 无关联任务时，按文件名模式推断类型（精修中间产物/检查点）

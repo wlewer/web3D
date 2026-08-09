@@ -459,7 +459,11 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                                   sharpest: !!f.sharpest, dropped: !!f.dropped,
                                 };
                               });
-                              setVideoSessions(prev => prev.map((s: VideoSession) => s.id === activeVideoId ? { ...s, frames: newFrames } : s));
+                              setVideoSessions(prev => {
+                                const updated = prev.map((s: VideoSession) => s.id === activeVideoId ? { ...s, frames: newFrames } : s);
+                                try { localStorage.setItem('vti_video_sessions_list', JSON.stringify(updated)); } catch { /* 静默 */ }
+                                return updated;
+                              });
                               message.success(`重新加载 ${newFrames.length} 张图片`);
                             } else {
                               message.info('API 返回空列表，文件可能尚未生成');

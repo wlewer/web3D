@@ -125,7 +125,16 @@ export const OpenSplatLogs: React.FC = () => {
     { label: '剔除高斯', value: logMetrics.gauss_culled, unit: '' },
     { label: 'BA 迭代', value: logMetrics.ba_iterations, unit: '次' },
     { label: 'BA 误差', value: logMetrics.ba_final_cost, unit: 'px' },
-  ].filter((c) => c.value !== undefined && c.value !== null && c.value !== 0) : [];
+    // v1.3 精修 / SSIM 门禁指标（有精修日志时展示）
+    { label: '源步数', value: logMetrics.refine_source_step, unit: '步' },
+    { label: '有效总步数', value: logMetrics.refine_effective_n, unit: '步' },
+    { label: '高斯 before→after', value: logMetrics.refine_source_gauss && logMetrics.refine_output_gauss
+        ? `${Number(logMetrics.refine_source_gauss).toLocaleString()}→${Number(logMetrics.refine_output_gauss).toLocaleString()}` : undefined, unit: '' },
+    { label: 'SSIM before→after', value: logMetrics.ssim_before != null && logMetrics.ssim_after != null
+        ? `${Number(logMetrics.ssim_before).toFixed(3)}→${Number(logMetrics.ssim_after).toFixed(3)}${logMetrics.ssim_improved ? ' ▲' : ''}` : undefined, unit: '' },
+    { label: 'PSNR before→after', value: logMetrics.psnr_before != null && logMetrics.psnr_after != null
+        ? `${Number(logMetrics.psnr_before).toFixed(1)}→${Number(logMetrics.psnr_after).toFixed(1)}` : undefined, unit: 'dB' },
+  ].filter((c) => c.value !== undefined && c.value !== null && c.value !== 0 && c.value !== '') : [];
 
   const loadMoreLog = async () => {
     if (!currentTask || logLoadingMore) return;

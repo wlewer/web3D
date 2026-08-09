@@ -601,32 +601,39 @@ async def opensplat_generate(
                     lf.write(line + '\n')
                     lf.flush()
                     # 解析 PROGRESS= / AI_* 行
-                    if line.startswith('PROGRESS='):
+                    # ⚠️ 关键：train_pipeline 的 print 全部带 "[YYYY-MM-DD HH:MM:SS]" 时间戳前缀
+                    #   （log() 与 print(f"[{_ts()}]...")），所以不能用 line.startswith(...)；
+                    #   改为按 KEY= 子串提取，前缀无关。v1.3.1 进度条卡 5% bug 根因。
+                    if 'PROGRESS=' in line:
                         try:
-                            pct = int(line.split('=', 1)[1].split()[0])
+                            pct = int(line.split('PROGRESS=', 1)[1].split()[0])
                             progress_holder['pct'] = pct
+                            # 同时解析 step 信息（格式: PROGRESS=N step=3623/7000）
+                            if 'step=' in line:
+                                step_part = line.split('step=', 1)[1].strip()
+                                progress_holder['step_info'] = step_part
                         except Exception:
                             pass
-                    elif line.startswith('AI_FILTER_ACCEPTED='):
-                        ai_info['filter_accepted'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_FILTER_REJECTED='):
-                        ai_info['filter_rejected'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_FILTER_REASONS='):
+                    elif 'AI_FILTER_ACCEPTED=' in line:
+                        ai_info['filter_accepted'] = line.split('AI_FILTER_ACCEPTED=', 1)[1].strip()
+                    elif 'AI_FILTER_REJECTED=' in line:
+                        ai_info['filter_rejected'] = line.split('AI_FILTER_REJECTED=', 1)[1].strip()
+                    elif 'AI_FILTER_REASONS=' in line:
                         try:
                             import json as _json
-                            ai_info['filter_reasons'] = _json.loads(line.split('=', 1)[1].strip())
+                            ai_info['filter_reasons'] = _json.loads(line.split('AI_FILTER_REASONS=', 1)[1].strip())
                         except Exception:
-                            ai_info['filter_reasons'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_FILTER_SCENE='):
-                        ai_info['scene_warning'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_EARLY_STOP='):
-                        ai_info['early_stop_reason'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_EARLY_STOP_STEPS='):
-                        ai_info['actual_steps'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_EARLY_STOP_SAVED_RATIO='):
-                        ai_info['saved_ratio'] = line.split('=', 1)[1].strip()
-                    elif line.startswith('AI_ADVISOR_EARLY_STOP='):
-                        ai_info['advisor_early_stop'] = line.split('=', 1)[1].strip()
+                            ai_info['filter_reasons'] = line.split('AI_FILTER_REASONS=', 1)[1].strip()
+                    elif 'AI_FILTER_SCENE=' in line:
+                        ai_info['scene_warning'] = line.split('AI_FILTER_SCENE=', 1)[1].strip()
+                    elif 'AI_EARLY_STOP=' in line:
+                        ai_info['early_stop_reason'] = line.split('AI_EARLY_STOP=', 1)[1].strip()
+                    elif 'AI_EARLY_STOP_STEPS=' in line:
+                        ai_info['actual_steps'] = line.split('AI_EARLY_STOP_STEPS=', 1)[1].strip()
+                    elif 'AI_EARLY_STOP_SAVED_RATIO=' in line:
+                        ai_info['saved_ratio'] = line.split('AI_EARLY_STOP_SAVED_RATIO=', 1)[1].strip()
+                    elif 'AI_ADVISOR_EARLY_STOP=' in line:
+                        ai_info['advisor_early_stop'] = line.split('AI_ADVISOR_EARLY_STOP=', 1)[1].strip()
             rc = proc.wait(timeout=60 * 60 * 12)
         except _sp.TimeoutExpired:
             proc.kill()
@@ -641,7 +648,7 @@ async def opensplat_generate(
             raise RuntimeError(f"openSplat 训练失败: {err_text[-800:]}")
         result_url = None
         for line in stdout_buf:
-            if line.startswith('RESULT_URL='):
+            if 'RESULT_URL=' in line:
                 result_url = line.split('=', 1)[1].strip()
                 break
         if not result_url:
@@ -786,8 +793,15 @@ async def opensplat_refine(
     ply_path = (body.get('ply_path') or '').strip()
     if not ply_path:
         raise HTTPException(status_code=400, detail="缺少 ply_path 参数")
-    iters = max(100, min(50000, int(body.get('iters', 3000))))
-    ssim_weight = float(body.get('ssim_weight', 0.3))
+    # 畸形请求体兜底默认（避免 500），范围收敛防错值
+    try:
+        iters = max(100, min(50000, int(body.get('iters', 3000))))
+    except (TypeError, ValueError):
+        iters = 3000
+    try:
+        ssim_weight = max(0.0, min(1.0, float(body.get('ssim_weight', 0.3))))
+    except (TypeError, ValueError):
+        ssim_weight = 0.3
     # split_freq 必须是整数（openSplat --refine-every 参数要求 int）
     _raw_split = body.get('split_freq', 100)
     try:
@@ -795,7 +809,10 @@ async def opensplat_refine(
     except (TypeError, ValueError):
         split_freq = 100  # 兜底默认值
     device = str(body.get('device') or 'cpu').lower()
-    num_threads = max(1, min(16, int(body.get('num_threads', 4))))
+    try:
+        num_threads = max(1, min(16, int(body.get('num_threads', 4))))
+    except (TypeError, ValueError):
+        num_threads = 4
     # 精修检查点保留数量（默认3个，均匀分布；0=不保留中间检查点）
     keep_checkpoints = max(0, min(20, int(body.get('keep_checkpoints', 3))))
     # v1.3 原生精进参数（受 densify 窗口门控，仅窗口内生效；畸形值兜底默认，避免 500）
@@ -1030,9 +1047,10 @@ def _refine_train_blocking(
                 stdout_buf.append(line)
                 lf.write(line + '\n')
                 lf.flush()
-                if line.startswith('PROGRESS='):
+                # ⚠️ train_pipeline 的 print 带 [ts] 前缀，所以用 'PROGRESS=' in line 而非 startswith
+                if 'PROGRESS=' in line:
                     try:
-                        pct = int(line.split('=', 1)[1].split()[0])
+                        pct = int(line.split('PROGRESS=', 1)[1].split()[0])
                         progress_holder['pct'] = pct
                         # 同时解析 step 信息（格式: PROGRESS=59 step=1776/3000）
                         if 'step=' in line:
@@ -1040,7 +1058,7 @@ def _refine_train_blocking(
                             progress_holder['step_info'] = step_part
                     except Exception:
                         pass
-                # v1.3：抓取 REFINE_* 指标（行首带时间戳前缀）
+                # v1.3：抓取 REFINE_* 指标（regex .search 已自动忽略前缀）
                 _rm = _REFINE_METRIC_RE.search(line)
                 if _rm:
                     try:
@@ -1069,7 +1087,7 @@ def _refine_train_blocking(
 
     result_url = None
     for line in stdout_buf:
-        if line.startswith('RESULT_URL='):
+        if 'RESULT_URL=' in line:
             result_url = line.split('=', 1)[1].strip()
             break
     if not result_url:

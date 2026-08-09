@@ -71,7 +71,7 @@ const VideoToImgsPage: React.FC = () => {
       if (raw) {
         const sessions: any[] = JSON.parse(raw);
         if (sessions.length > 0) {
-          // ★ 过滤过期 session（超过保留天数）+ 移除空占位孤儿（frames=0 且 meta=null 的纯占位）
+          // ★ 过滤过期 session（超过保留天数）+ 移除纯空占位孤儿（既无 frames 又无 task_id 的垃圾）
           const now = Date.now();
           const validSessions = sessions.filter((s: any) =>
             s.createdAt && (now - s.createdAt) < SESSION_RETENTION_DAYS * 86400000
@@ -80,6 +80,40 @@ const VideoToImgsPage: React.FC = () => {
           if (validSessions.length > 0) {
             setVideoSessions(validSessions);
             setActiveVideoId(validSessions[validSessions.length - 1].id);
+            // ★ 后端兜底恢复：若某 session frames 为空但有 task_id，从磁盘实际图片补全
+            // 解决「localStorage 被存成空 frames 导致刷新后页签图消失」的根因
+            validSessions.forEach((s: any) => {
+              const tid = s.meta?.task_id;
+              if ((!s.frames || s.frames.length === 0) && tid) {
+                fetch(`${window.location.origin}/api/v1/media/frames/${tid}/list`)
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((data: any) => {
+                    const fl = data?.frames || [];
+                    if (fl.length > 0) {
+                      const base = window.location.origin;
+                      const newFrames = fl.map((f: any) => {
+                        const ru = f.url || '';
+                        const isFull = ru.startsWith('/api/') || ru.startsWith('http');
+                        const rm = f.matted_url || '';
+                        return {
+                          name: f.name,
+                          url: isFull ? ru : `${base}${ru}`,
+                          matted_url: rm ? (rm.startsWith('/api/') || rm.startsWith('http') ? rm : `${base}${rm}`) : undefined,
+                          sharpest: !!f.sharpest,
+                          dropped: !!f.dropped,
+                        };
+                      });
+                      setVideoSessions((prev) => {
+                        const updated = prev.map((x: any) => (x.id === s.id ? { ...x, frames: newFrames } : x));
+                        try { localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(updated)); } catch { /* 静默 */ }
+                        return updated;
+                      });
+                      message.success(`已从服务端恢复「${s.videoName || tid}」的 ${newFrames.length} 张图片`);
+                    }
+                  })
+                  .catch(() => { /* 静默：后端未启动时不打扰用户 */ });
+              }
+            });
             // 恢复最后一个 session 的参数
             const last = validSessions[validSessions.length - 1];
             if (last.extractMode) setExtractMode(last.extractMode);
@@ -123,6 +157,13 @@ const VideoToImgsPage: React.FC = () => {
       }
     } catch { /* 忽略 */ }
   }, []);
+
+  // ★ 任何 videoSessions 变化都自动持久化（确保刷新后可恢复，杜绝页签图丢失）
+  React.useEffect(() => {
+    if (videoSessions.length > 0) {
+      try { localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(videoSessions)); } catch { /* 静默 */ }
+    }
+  }, [videoSessions, SESSIONS_CACHE_KEY]);
 
   // 状态管理
   const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
