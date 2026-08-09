@@ -88,3 +88,25 @@ src/web-frontend/.tmp-verify/
 web3d*.db
 .playwright-cli/
 web3d.db
+
+# 命令误写产生的空文件（Windows 设备名）
+NUL
+$null
+nul
+
+# 临时测试脚本 / 临时验证文件（禁止入库，应放 tests/ 或 scripts/）
+run_*_smoke.bat
+test-*.bat
+_batchconv.mjs
+_conv.mjs
+_check_black.py
+_check.json
+_t.json
+_tmp_showcase.json
+_burger.ply
+before-rotate.yaml
+backend-run.log
+frontend.log
+build-offline.log
+backenduvicorn.log
+
