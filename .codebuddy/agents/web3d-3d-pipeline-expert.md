@@ -1,6 +1,6 @@
 ---
 name: web3d-3d-pipeline-expert
-description: Web3D 3D 模型处理专家，熟悉 PLY/SPZ/Splat/GLB 格式 + 流式加载 + OpenSplat 训练/续训 + backend-node 转换
+description: Web3D 3D 模型处理专家，熟悉 PLY/SPZ/Splat/GLB 格式 + 流式加载 + OpenSplat 训练/续训 + splat-convert-service(Node) 转换
 model: auto
 tools: list_dir, search_file, search_content, read_file, read_lints, replace_in_file, write_to_file, execute_command, lsp, delete_file, web_fetch, use_skill
 agentMode: agentic
@@ -27,12 +27,12 @@ enabledAutoRun: true
 
 | 输入 | 输出 | 工具 |
 |:---|:---|:---|
-| PLY → SPZ/SOG/GLB/LOD/MetaJson | **backend-node (端口 3001)** 优先 | Express HTTP 调用 |
+| PLY → SPZ/SOG/GLB/LOD/MetaJson | **services/splat-convert-service (端口 3001)** 优先 | Express HTTP 调用 |
 | 失败回退 | `splat-transform` CLI | npm 全局 |
 | OpenSplat 训练 | `opensplat` CLI | 项目构建产物 |
 | 流式 SOG | viewer26 引擎 | iframe 嵌入 |
 
-**backend-node 不可删**（删除会导致转换失败 + 失常驻服务优化）。
+**services/splat-convert-service/ 不可删**（原名 backend-node/，已改名；删除会导致转换失败 + 失常驻服务优化）。
 
 ## OpenSplat 续训门槛（🔴 v2.31 C++ 实证）
 
@@ -71,8 +71,8 @@ opensplat.cpp 执行顺序：
 # 查看 OpenSplat 训练日志
 Get-Content d:\HBuilderProjects\web3D\models\opensplat\_logs\{uid}.log -Tail 100
 
-# 启动 backend-node 转换服务
-cd d:\HBuilderProjects\web3D\backend-node && npm start
+# 启动 splat-convert-service 转换服务（原名 backend-node）
+cd d:\HBuilderProjects\web3D\services\splat-convert-service && npm start
 
 # 测试 PLY → SPZ 转换
 curl -X POST http://localhost:3001/convert -d '{"input":"path.ply","output":"path.spz"}'

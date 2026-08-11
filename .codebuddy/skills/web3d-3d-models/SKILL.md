@@ -72,7 +72,7 @@ description: Web3D 3D 模型处理领域知识 — PLY/SPZ/Splat/GLB 格式、�
 
 1. ❌ `models/converted/` meta.json 走 `/static-models/` → 404 → 必须专用 API
 2. ❌ 续训不传累计总步数 `-n` → lr 钳 lrFinal 空转
-3. ❌ 删除 `backend-node/` → 转换失败 + 失常驻服务优化
+3. ❌ 删除 `services/splat-convert-service/`（原名 backend-node/）→ 转换失败 + 失常驻服务优化
 4. ❌ 写到 `backend/models/opensplat/` → 文件孤儿，永不被读取
 
 ## 相关 Agent

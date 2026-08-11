@@ -13,6 +13,15 @@
 
 ---
 
+## 🔴 项目核心技术认知底座（2026-08-12，开发前必读）
+- **核心认知文档**：`docs/04-开发文档/Web3D核心技术认知地图-v1.0.md`（实际技术栈 + 6 引擎体系 + 模型管线 + AI生成 + OpenSplat 续训 + 流式加载）
+- **实际技术栈**（非文档旧描述）：React18+TS5+Vite5+AntD5+Zustand + 多引擎3D(Spark/MKelloGG/Threepipe/Aholo/iframe/Playcanvas) + FastAPI/SQLAlchemy2.0 async + SQLite(dev) + 多厂商AI生成(混元/通义/TRELLIS/Gamba)
+- **Node 转换服务**：`services/splat-convert-service/`（原名 backend-node 已改名，端口 3001，PLY→SPZ/SOG/GLB/LOD）
+- **3D 渲染引擎**：`EngineManager.ts` 状态机 + 回退链 + WebGPU 4级检测 + resolveViewer 绑定引擎
+- **模型管线**：`model_pipeline/pipeline.py` 四阶段（analyze→LOD→压缩→缩略图）
+- **3D 生成**：`services/generation/` 多厂商（混元/通义/TRELLIS.2/Gamba/TripoSR）
+- **OpenSplat**：`models/opensplat/`，续训需完整 COLMAP + 合格 PLY
+
 ## 项目关键约定（速查）
 - **根目录规范**：只允许 README 系列、CHANGELOG、CONTRIBUTING、FAQ、LICENSE、go.mod/package.json/.gitignore（详见 `docs/04-开发文档/根目录规范总结-v1.1.md`）；临时验证脚本放 `tests/` 用完删
 - **端口**：前端 5173（Vite dev），后端 8000（FastAPI），重启后端 `cmd //c "taskkill /F /PID <pid>"`
@@ -69,14 +78,17 @@
 
 ## 🔴 日志单一真源
 - 唯一真源 = `backend/logs/`（uvicorn.log / node-service.log）；OpenSplat 训练 → `models/opensplat/_logs/{uid}.log`
-- `config.py` `LOGS_DIR` 已建；禁止写 `backend\uvicorn.log`（根）或 `backend-node\service.log`
+- `config.py` `LOGS_DIR` 已建；禁止写 `backend\uvicorn.log`（根）或 `services\splat-convert-service\service.log`
 - `backend/tests/`（pytest）与 `scripts/`（运维）不同源，不合并
 
-## 🔴 backend-node 是「有用」的 Node 转换服务（2026-08-11 修正：非待删）
-- 独立 Express 微服务，端口 **3001**，做 PLY→SPZ/SOG/GLB/LOD/MetaJson 转换
-- Python 后端 `splat_client.py` 优先 HTTP 调 `http://localhost:3001`（`NODE_SERVICE_URL`，config.py:262）；`model_convert.py` 失败回退 CLI `splat-transform`
-- `启动本地开发.bat:160-171` 标准启动流程依赖它；**不可贸然删除/迁移**（删则启动报错 + 失常驻服务优化）
-- 去 Node 化方案（待用户拍板）：先验证全局 `splat-transform` CLI 可用 → 启动脚本移除 backend-node 启动 + splat_client.py 改纯 CLI → 再安全迁 oldFile
+## 🔴 Node 转换服务已改名 `services/splat-convert-service/`（2026-08-12 认知修正）
+- **目录**：`services/splat-convert-service/`（**原名 `backend-node/` 已改名删除**，代码/配置/启动 bat 均已用新名，勿再引用旧名）
+- **入口**：`node services/splat-convert-service/src/index.js`（端口 **3001**，`NODE_SERVICE_URL`）
+- **功能**：3D 高斯 Splat 转换（PLY→SPZ/SOG/GLB/LOD/MetaJson），用 `@playcanvas/splat-transform` GPU 加速
+- **调用链**：前端 ModelConvertPage → `/api/v1/settings/model-convert/*` → `model_convert.py` → HTTP `localhost:3001`；Node 服务未启动时**自动回退 CLI**（splat-transform），不会整体报错
+- **前端不直接调 3001**，全部经 Python 后端中转
+- `service.log` 违反日志规范（应在 `backend/logs/`），待清理
+- 去 Node 化方案（待用户拍板）：先验证全局 `splat-transform` CLI 可用 → 启动脚本移除 Node 服务启动 + splat_client.py 改纯 CLI → 再安全迁 oldFile
 
 ## 🔴 前端依赖 Monorepo 设计方案（v1.1 定稿，2026-08-11）✅ 已成功落地
 > 方案文档：`docs/04-开发文档/前端依赖Monorepo设计方案-v1.0.md`（v1.1）
@@ -104,12 +116,12 @@
 
 ### 🔴 为什么这样设计（防下一个 Agent 误解）
 - **不要**把 D 类（src/editor 等）并入根 workspace——它们是 PlayCanvas 上游克隆，合并会依赖地狱+污染上游同步
-- **不要**动 backend-node（有用 Node 转换服务，见上节）
+- **不要**动 services/splat-convert-service/（有用 Node 转换服务，见上节）
 - **不要**把 miniprogram 收进 workspace（微信构建 npm 不认 hoist）
 - workspace 只解决"自研前端群依赖单源"，不解决"第三方克隆存在"问题
 
 ## 🔴 无用目录已迁 oldFile（2026-08-10，待用户手动删）
-- `backend-node-bak/`（backend-node 备份副本，非活动）、`uploads/`（根空壳）、`artifacts/`（根，已并入 `tests/artifacts/`）
+- `backend-node-bak/`（旧 Node 服务备份副本，非活动）、`uploads/`（根空壳）、`artifacts/`（根，已并入 `tests/artifacts/`）
 
 ---
 
@@ -199,7 +211,7 @@ opensplat.cpp 执行顺序：`:114 inputDataFromX`(COLMAP 先加载，残缺 thr
 **项目级 `.codebuddy/`（进 Git，跟项目走）**：
 - rules/：china-mirrors、code-modularity（已精简 5.7KB）、root-cleanliness ✅
 - agents/：web3d-backend-dev、web3d-frontend-dev、web3d-3d-pipeline-expert、**web3d-quality-reviewer**（质量关卡）✅
-- skills/：web3d-3d-models、web3d-fastapi-arch、web3d-frontend-react、**web3d-code-quality**、**web3d-testing** ✅
+- skills/：web3d-3d-models、web3d-fastapi-arch、web3d-frontend-react、**web3d-code-quality**、**web3d-testing**、**web3d-tech-radar** ✅
 
 **用户级 `C:\Users\boston\.codebuddy/`（跟账号走，不进 Git）**：
 - mcp.json：含 filesystem/github/sqlite/fetch/git（**github PAT 是占位符待填**，MCP 因含密钥必须留用户级，勿放项目级）

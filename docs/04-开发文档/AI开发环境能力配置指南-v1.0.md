@@ -14,10 +14,11 @@
 **✅ 雪中送炭**（必配）：直接影响「开发认知 + 代码质量 + 技术技能」的能力
 
 ```
-雪中送炭三大支柱：
+雪中送炭四大支柱：
 1. 开发认知   → 记忆 MEMORY.md（AI 不「失忆」）+ Agent 专属领域知识
 2. 代码质量   → 质量审查 Agent + code-quality Skill（改动后自动把关）
 3. 技术技能   → 领域 Skill（后端/前端/3D 架构约定）+ 测试 Skill（验证 SOP）
+4. 技术雷达   → web3d-tech-radar Skill（追踪新技术/对标开源/避免闭门造车）
 ```
 
 ---
@@ -37,7 +38,7 @@
 
 ---
 
-## 三、能力配置清单（新项目必配 10 项）
+## 三、能力配置清单（新项目必配 11 项）
 
 ### A. 开发认知层（2 项）
 
@@ -61,6 +62,12 @@
 | 6 | FastAPI 后端 | `.codebuddy/skills/web3d-fastapi-arch/SKILL.md` | 路由/Service/Model 分层、Async SQLAlchemy、Pydantic v2、API 设计 |
 | 7 | React 前端 | `.codebuddy/skills/web3d-frontend-react/SKILL.md` | Vite/AntD5/Zustand、apiConfig 动态解析、antd 废弃 API |
 | 8 | 3D 模型管线 | `.codebuddy/skills/web3d-3d-models/SKILL.md` | 格式转换、OpenSplat 续训门槛、静态挂载映射 |
+
+### C+. 技术雷达层（避免闭门造车，🔴 强烈建议）
+
+| # | 能力 | Skill 文件 | 内容要点 |
+|:---:|:---|:---|:---|
+| 9 | **技术雷达** | `.codebuddy/skills/web3d-tech-radar/SKILL.md` | 四象限追踪、版本 SOP、对标顶流开源、反闭门造车自查清单 |
 
 ### D. 硬约束规则（3 项）
 
@@ -137,12 +144,13 @@ P2 技术债（记录）  : N+1查询 / 大文件未流式 / 冗余状态 / antd
 │   ├── web3d-frontend-dev.md
 │   ├── web3d-3d-pipeline-expert.md
 │   └── web3d-quality-reviewer.md
-├── skills/ → 5 个
+├── skills/ → 6 个
 │   ├── web3d-3d-models/SKILL.md
 │   ├── web3d-fastapi-arch/SKILL.md
 │   ├── web3d-frontend-react/SKILL.md
 │   ├── web3d-code-quality/SKILL.md
-│   └── web3d-testing/SKILL.md
+│   ├── web3d-testing/SKILL.md
+│   └── web3d-tech-radar/SKILL.md（🔴 避免闭门造车）
 ├── rules/ → 3 个
 │   ├── china-mirrors.mdc
 │   ├── code-modularity.mdc（已精简 5.7KB）
