@@ -221,10 +221,12 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
   /** 带重试+降级的 fetch 封装 */
   const fetchWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
-    // 取消上一次请求
-    if (abortRef.current) abortRef.current.abort();
+    // ★ 修复 (2026-08-12)：只在 attempt=0 时取消上一轮重试链，避免递归重试自我 abort 导致永远失败
+    if (attempt === 0) {
+      if (abortRef.current) abortRef.current.abort();
+    }
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    if (attempt === 0) abortRef.current = ctrl;
 
     // 全部使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理（Vite proxy / Nginx 反代）
     const qs = showCheckpoints ? '?show_checkpoints=true' : '';
@@ -239,6 +241,11 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       console.log('[Models] OK, models=', data?.models?.length);
       return data;
     } catch (e: any) {
+      // ★ 修复 (2026-08-12)：主动取消/组件卸载不应触发重试，否则会出现"面板已关闭但请求链还在跑"
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) {
+        console.log(`[Models] attempt=${attempt} aborted (signal=${ctrl.signal.aborted}), stop retry`);
+        throw e;
+      }
       console.warn(`[Models] attempt=${attempt} failed:`, e?.message || e);
 
       // 还有剩余重试次数 → 退避后重试（自动降级到同域）
@@ -267,7 +274,16 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     }
   };
 
-  useEffect(() => { fetchModels(); }, [showCheckpoints]); // ★ 切换检查点开关时重新加载
+  useEffect(() => {
+    fetchModels();
+    // ★ 修复 (2026-08-12)：组件卸载/切换时取消未完成的请求和重试链，避免"面板已关还在跑"
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+    };
+  }, [showCheckpoints]); // ★ 切换检查点开关时重新加载
 
   // ★ v2.32：拉取续训资源（含不可续训/可抢救的任务）
   const fetchResumeResources = useCallback(async () => {

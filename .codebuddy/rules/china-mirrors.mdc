@@ -41,10 +41,15 @@ alwaysApply: true
 
 ---
 
-## 四、Python
+## 四、Python（pip / uv / uvx）
 
 - pip：`pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`
 - 或写 `pip.conf` / 环境变量 `PIP_INDEX_URL`。
+- **uv / uvx（Python 包运行器，MCP Server 依赖）**：必须设 `UV_INDEX_URL` 指向清华镜像，否则 uvx 启动 MCP 会去 PyPI 国外源超时报错（`Connection closed`）。
+- **环境变量已固化（用户级，2026-08-12）**：
+  - `UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`
+  - `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`
+- **MCP JSON 内兜底**：若某 MCP 用 uvx 启动仍超时，在 `env` 里手动加 `"UV_INDEX_URL": "https://pypi.tuna.tsinghua.edu.cn/simple"`。
 
 ---
 

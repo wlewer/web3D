@@ -145,9 +145,12 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
 
   /** 带重试+降级的 fetch 封装 */
   const fetchTasksWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
-    if (abortRef.current) abortRef.current.abort();
+    // ★ 修复 (2026-08-12)：只在 attempt=0 时取消上一轮重试链，避免递归重试自我 abort 导致永远失败
+    if (attempt === 0) {
+      if (abortRef.current) abortRef.current.abort();
+    }
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    if (attempt === 0) abortRef.current = ctrl;
 
     // 使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理
     const url = buildApiUrl('/api/v1/experimental/tasks?engine=opensplat');
@@ -161,6 +164,11 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       console.log('[Logs] OK, tasks=', data?.tasks?.length);
       return data;
     } catch (e: any) {
+      // ★ 修复 (2026-08-12)：主动取消/组件卸载不应触发重试，否则会出现"面板已关闭但请求链还在跑"
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) {
+        console.log(`[Logs] attempt=${attempt} aborted (signal=${ctrl.signal.aborted}), stop retry`);
+        throw e;
+      }
       console.warn(`[Logs] attempt=${attempt} failed:`, e?.message || e);
 
       if (attempt < MAX_RETRIES) {
@@ -230,7 +238,15 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   useEffect(() => {
     let cancelled = false;
     fetchTasks();
-    return () => { cancelled = true; stopAutoRefresh(); };
+    // ★ 修复 (2026-08-12)：组件卸载时取消未完成的请求和重试链
+    return () => {
+      cancelled = true;
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      stopAutoRefresh();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
