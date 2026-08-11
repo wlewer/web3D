@@ -1,0 +1,66 @@
+---
+description: 国内镜像强制规则 - 所有下载/安装必须走国内镜像源
+alwaysApply: true
+---
+
+# 国内镜像使用强制规则（China Mirrors）
+
+> **版本**: v1.0
+> **创建日期**: 2026-08-11
+> **优先级**: P0（下载/安装必守）
+> **自动加载**: 是
+
+---
+
+## 一、核心铁律
+
+**所有依赖下载/工具安装必须使用国内镜像源，禁止直连国外官方源（国内慢/易超时/偶发失败）。**
+
+| 工具 | 官方源（禁止直连） | 国内镜像（必须使用） |
+|:---|:---|:---|
+| npm / pnpm | `registry.npmjs.org` | `https://registry.npmmirror.com` |
+| Go | `proxy.golang.org` | `https://goproxy.cn` / `https://goproxy.io` |
+| Python | `pypi.org` | `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| Git | `github.com` | 各平台国内镜像（gitee 等） |
+
+---
+
+## 二、Node.js / npm / pnpm（本仓库重点）
+
+1. **根 `.npmrc` 已固化**：`registry=https://registry.npmmirror.com`。任何 `npm install` / `pnpm install` 在根目录执行时自动走 npmmirror。
+2. **全局安装**：`npm i -g <pkg> --registry=https://registry.npmmirror.com`
+3. **pnpm 升级**（Monorepo 后续阶段）：`npm i -g pnpm --registry=https://registry.npmmirror.com`；pnpm 同样读根 `.npmrc` 的 registry。
+4. **禁止**：清除 `.npmrc` 的 registry 后执行安装；禁止 `npm install --registry=https://registry.npmjs.org`。
+
+---
+
+## 三、Go
+
+- 设置：`go env -w GOPROXY=https://goproxy.cn,direct`
+- 现有 `scripts/setup-go.bat` 已配置 goproxy.cn（见项目规则）。
+
+---
+
+## 四、Python
+
+- pip：`pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`
+- 或写 `pip.conf` / 环境变量 `PIP_INDEX_URL`。
+
+---
+
+## 五、执行机制
+
+1. 每次执行 `install`/`go get`/`pip install` 前，先确认走镜像源（读 `.npmrc`/环境变量/`.env`）。
+2. 若当前源为官方国外源 → 停止并改用国内镜像。
+3. 完成后自检：下载是否成功（镜像源通常更快、更稳）。
+
+---
+
+## 六、参考
+
+- Monorepo 方案：`docs/04-开发文档/前端依赖Monorepo设计方案-v1.0.md`
+- 根配置：`/package.json`（workspaces）、`/.npmrc`（registry）
+
+---
+
+**执行规则**: 本规则 P0，涉及下载/安装的操作必须遵守，违规立即停止并改用镜像源。

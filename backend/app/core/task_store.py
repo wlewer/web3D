@@ -12,20 +12,119 @@ import asyncio
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 from loguru import logger
+from app.config import settings  # 统一路径真源（无循环依赖）
+
+
+# ============== 运行时状态快照（.runtime.json） ==============
+# 位置：<backend>/logs/opensplat/{uid}.runtime.json（2026-08-10 迁移自 models/opensplat/_logs/）
+# 解决问题：task_store（内存/Redis）在重启后清空，导致训练中任务的 progress/step_info/phase 全部丢失。
+# 策略：每次 update_task/set_task 时同步写轻量 JSON 快照到磁盘；
+#       list_tasks / get_task_status 在内存找不到时，从 .runtime.json 恢复。
+import time as _time
+
+def _resolve_runtime_dir() -> Path:
+    """解析运行时快照目录（统一指向 settings.OPENSLAT_LOGS_DIR = backend/logs/opensplat）。"""
+    return Path(settings.OPENSLAT_LOGS_DIR)
+
+
+def _runtime_path(uid: str) -> Path:
+    """获取 {uid}.runtime.json 路径。"""
+    return _resolve_runtime_dir() / f'{uid}.runtime.json'
+
+
+def save_runtime_snapshot(uid: str, data: dict) -> None:
+    """将任务运行时状态快照到磁盘（轻量 JSON，只含关键字段）。
+
+    调用时机：TaskStore.update_task / set_task 内部自动调用。
+    快照字段：status, progress, step_info, phase, message, task_type, device,
+              total_iters, checkpoint_step, engine, updated_at。
+    """
+    if not uid or not isinstance(data, dict):
+        return
+    try:
+        rt_dir = _resolve_runtime_dir()
+        rt_dir.mkdir(parents=True, exist_ok=True)
+        # 只持久化关键字段（排除大字段如 ai/log 内容）
+        snapshot = {
+            'uid': uid,
+            'task_id': uid,
+            'status': data.get('status', 'unknown'),
+            'progress': data.get('progress', 0),
+            'step_info': data.get('step_info', ''),
+            'phase': data.get('phase', ''),
+            'message': data.get('message', ''),
+            'task_type': data.get('task_type', 'train'),
+            'engine': data.get('engine', 'opensplat'),
+            'device': data.get('device', 'cpu'),
+            'total_iters': data.get('total_iters'),
+            'checkpoint_step': data.get('checkpoint_step'),
+            'updated_at': _time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        # 去除 None 值
+        snapshot = {k: v for k, v in snapshot.items() if v is not None}
+        _runtime_path(uid).write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+    except Exception as e:
+        logger.warning(f"[TaskStore] 运行时快照写入失败 {uid}: {e}")
+
+
+def load_runtime_snapshot(uid: str) -> dict | None:
+    """从磁盘读取运行时状态快照。
+
+    Returns:
+        快照字典（无则返回 None）。调用方应用此数据恢复内存任务或直接返回给前端。
+    """
+    rp = _runtime_path(uid)
+    if not rp.exists():
+        return None
+    try:
+        data = json.loads(rp.read_text(encoding='utf-8', errors='replace'))
+        if isinstance(data, dict) and data.get('uid'):
+            return data
+    except Exception as e:
+        logger.warning(f"[TaskStore] 运行时快照读取失败 {uid}: {e}")
+    return None
+
+
+def list_runtime_snapshots() -> list[dict]:
+    """扫描 _logs/*.runtime.json，返回所有快照列表（用于 list_tasks 兜底恢复进度）。"""
+    rt_dir = _resolve_runtime_dir()
+    if not rt_dir.exists():
+        return []
+    snapshots = []
+    for rf in rt_dir.glob('*.runtime.json'):
+        try:
+            data = json.loads(rf.read_text(encoding='utf-8', errors='replace'))
+            if isinstance(data, dict) and data.get('uid'):
+                snapshots.append(data)
+        except Exception:
+            continue
+    return snapshots
+
+
+def cleanup_runtime_snapshot(uid: str) -> None:
+    """删除运行时快照（任务完成/取消后清理）。"""
+    try:
+        rp = _runtime_path(uid)
+        if rp.exists():
+            rp.unlink()
+    except Exception:
+        pass
 
 
 # ============== 历史任务持久化（tasks_meta.json） ==============
-# 位置：<project_root>/models/opensplat/_logs/tasks_meta.json
+# 位置：<backend>/logs/opensplat/tasks_meta.json（2026-08-10 迁移自 models/opensplat/_logs/）
 # 实时任务存在内存/Redis，重启即丢；历史持久化保证重启后日志/列表不丢失。
 _HISTORY_META_PATH = None
 
 
 def _resolve_history_meta_path() -> Path:
-    """解析 tasks_meta.json 路径（project_root/models/opensplat/_logs/tasks_meta.json）。"""
+    """解析 tasks_meta.json 路径（统一指向 settings.OPENSLAT_LOGS_DIR 下）。"""
     global _HISTORY_META_PATH
     if _HISTORY_META_PATH is None:
-        root = Path(__file__).resolve().parents[3]  # backend/app/core -> backend/app -> backend -> project_root
-        _HISTORY_META_PATH = root / 'models' / 'opensplat' / '_logs' / 'tasks_meta.json'
+        _HISTORY_META_PATH = Path(settings.OPENSLAT_LOGS_DIR) / 'tasks_meta.json'
     return _HISTORY_META_PATH
 
 
@@ -79,6 +178,8 @@ def save_history_task(task: dict) -> None:
             encoding='utf-8',
         )
         logger.info(f"[TaskStore] 历史任务已持久化: {tid} ({merged.get('status')})")
+        # ★ 清理运行时快照（任务已结束，不再需要实时恢复）
+        cleanup_runtime_snapshot(tid)
     except Exception as e:
         logger.warning(f"[TaskStore] 持久化历史任务失败 {tid}: {e}")
 
@@ -192,6 +293,8 @@ class RedisTaskStore(TaskStore):
         # JSON序列化整个字典存储为单个hash字段
         await self.redis.hset(key, mapping={"data": json.dumps(data, ensure_ascii=False)})
         await self.redis.expire(key, ttl)
+        # ★ 同步写运行时快照到磁盘
+        save_runtime_snapshot(task_id, data)
         logger.debug(f"[RedisTaskStore] SET {key} (ttl={ttl}s)")
 
     async def get_task(self, task_id: str) -> Optional[dict]:
@@ -207,6 +310,7 @@ class RedisTaskStore(TaskStore):
     async def delete_task(self, task_id: str) -> None:
         key = f"task:{task_id}"
         await self.redis.delete(key)
+        cleanup_runtime_snapshot(task_id)
         logger.debug(f"[RedisTaskStore] DEL {key}")
 
     async def update_task(self, task_id: str, updates: dict) -> None:
@@ -253,6 +357,8 @@ class MemoryTaskStore(TaskStore):
         # 内存实现忽略TTL，但保留接口一致性
         async with self._lock:
             self._store[task_id] = data.copy()
+        # ★ 同步写运行时快照到磁盘（重启后可恢复）
+        save_runtime_snapshot(task_id, data)
         logger.debug(f"[MemoryTaskStore] SET task:{task_id}")
 
     async def get_task(self, task_id: str) -> Optional[dict]:
@@ -263,6 +369,8 @@ class MemoryTaskStore(TaskStore):
     async def delete_task(self, task_id: str) -> None:
         async with self._lock:
             self._store.pop(task_id, None)
+        # 清理磁盘快照
+        cleanup_runtime_snapshot(task_id)
         logger.debug(f"[MemoryTaskStore] DEL task:{task_id}")
 
     async def update_task(self, task_id: str, updates: dict) -> None:
@@ -270,6 +378,9 @@ class MemoryTaskStore(TaskStore):
             if task_id not in self._store:
                 self._store[task_id] = {}
             self._store[task_id].update(updates)
+            merged = self._store[task_id]
+        # ★ 同步写运行时快照到磁盘（训练中 progress/step_info/phase 持久化）
+        save_runtime_snapshot(task_id, merged)
         logger.debug(f"[MemoryTaskStore] UPDATE task:{task_id} fields={list(updates.keys())}")
 
     async def list_tasks(self, limit: int = 100, offset: int = 0) -> list:

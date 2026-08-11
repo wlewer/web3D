@@ -15,6 +15,7 @@ import { useLocation } from 'react-router-dom';
 import { Spin } from 'antd';
 import { AdminLayout } from './layout';
 import { componentRegistry } from './core/menu/registry';
+import { ErrorBoundary } from './core/ErrorBoundary';
 
 // 动态路由兜底（路由参数，如 /admin/models/show/:id）
 const DYNAMIC_ROUTE_PATTERNS: Array<{ regex: RegExp; key: string }> = [
@@ -45,15 +46,17 @@ export const AdminApp: React.FC = () => {
 
   return (
     <AdminLayout>
-      <Suspense
-        fallback={
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}>
-            <Spin size="large" />
-          </div>
-        }
-      >
-        <Comp />
-      </Suspense>
+      <ErrorBoundary label={pathname}>
+        <Suspense
+          fallback={
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}>
+              <Spin size="large" />
+            </div>
+          }
+        >
+          <Comp />
+        </Suspense>
+      </ErrorBoundary>
     </AdminLayout>
   );
 };

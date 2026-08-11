@@ -50,7 +50,6 @@ import { resolveViewer } from '../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
 import { Button } from 'antd';
-import { MenuOutlined } from '@ant-design/icons';
 
 // 分类图标映射
 const CATEGORY_ICONS: Record<string, string> = {
@@ -1353,15 +1352,6 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
         {/* 网格顶部：显示模型切换面板按钮（背景配置 model_switcher_* 才有视觉反馈） */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
           <div style={{ fontSize: 13, color: '#7f92b8' }}>{t.gallery.pageTitle}</div>
-          <Button
-            size="small"
-            icon={<MenuOutlined />}
-            onClick={() => setShowSidebar(true)}
-            disabled={!showSwitcher}
-            title={showSwitcher ? '显示模型切换面板（X/Y/宽高/折叠配置生效处）' : '后台「显示模型切换面板」已关闭'}
-          >
-            模型列表 {showSidebar ? '(已显示)' : ''}
-          </Button>
         </div>
 
         {/* 加载状态 - 骨架屏 */}

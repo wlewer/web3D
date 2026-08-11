@@ -1,0 +1,26 @@
+[
+  {
+    "name": "viewer-streaming",
+    "title": "SuperSplat Viewer",
+    "errors": []
+  },
+  {
+    "name": "spark-ply",
+    "title": "Spark 流式渲染器",
+    "errors": []
+  },
+  {
+    "name": "mesh-glb",
+    "title": "网格模型查看器",
+    "errors": [
+      "[error] Failed to load resource: the server responded with a status of 404 (File not found)"
+    ]
+  },
+  {
+    "name": "mesh-obj",
+    "title": "网格模型查看器",
+    "errors": [
+      "[error] Failed to load resource: the server responded with a status of 404 (File not found)"
+    ]
+  }
+]

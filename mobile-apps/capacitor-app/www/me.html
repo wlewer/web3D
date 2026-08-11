@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>我的 · web3D</title>
+  <link rel="stylesheet" href="./gallery.css" />
+  <script src="./app-config.js"></script>
+  <script src="./db-sqlite.js?v=20260811e"></script>
+  <script src="./engine-core.js"></script>
+  <script defer src="./custom-patches.js"></script>
+</head>
+<body data-page="me">
+
+  <div class="page">
+    <div class="page-head">
+      <img class="brand-logo-img" src="./assets/logo.png" alt="logo" />
+      <div>
+        <h1>我的</h1>
+        <p>海报墙 · 镜头预设 · 偏好</p>
+      </div>
+    </div>
+
+    <!-- ═══ 统计 ═══ -->
+    <div class="stat-row">
+      <div class="stat-box"><div class="num" id="statPoster">0</div><div class="lbl">已拍海报</div></div>
+      <div class="stat-box"><div class="num" id="statCam">0</div><div class="lbl">镜头预设</div></div>
+      <div class="stat-box"><div class="num" id="statModels">0</div><div class="lbl">画廊模型</div></div>
+    </div>
+
+    <!-- ═══ 海报墙 ═══ -->
+    <section class="page-section">
+      <h2>📸 我的海报墙</h2>
+      <div class="poster-wall" id="posterWall"></div>
+      <div class="empty-box" id="emptyBox" style="display:none">还没有海报。去首页打开任意模型，点右上角「拍照」即可保存海报与镜头。</div>
+    </section>
+
+    <!-- ═══ 主题 ═══ -->
+    <section class="page-section">
+      <h2>🎨 主题</h2>
+      <div class="setting-row">
+        <div>
+          <div class="sr-label">界面主题</div>
+          <div class="sr-sub">深空 / 霓虹 / 极光</div>
+        </div>
+        <div class="seg" id="themeSeg">
+          <button data-theme="dark">深空</button>
+          <button data-theme="neon">霓虹</button>
+          <button data-theme="aurora">极光</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ 缓存 ═══ -->
+    <section class="page-section">
+      <h2>🧹 缓存管理</h2>
+      <div class="setting-row">
+        <div>
+          <div class="sr-label">清除拍照海报与镜头</div>
+          <div class="sr-sub">仅清除本地保存，不影响模型文件</div>
+        </div>
+        <button class="btn-danger" id="clearBtn" style="width:auto;margin:0;padding:10px 16px">清除</button>
+      </div>
+    </section>
+
+    <!-- ═══ 关于 ═══ -->
+    <section class="page-section">
+      <h2>ℹ️ 关于</h2>
+      <div class="setting-row">
+        <div>
+          <div class="sr-label">web3D Viewer</div>
+          <div class="sr-sub">Capacitor · SuperSplat · Spark · Three.js</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ═══ 底部三导航 ═══ -->
+  <nav class="bottom-nav">
+    <a class="nav-item" data-nav="home" href="./index.html">
+      <span class="nav-ico">🏠</span><span class="nav-txt">首页</span>
+    </a>
+    <a class="nav-item" data-nav="create" href="./create.html">
+      <span class="nav-ico">🛠️</span><span class="nav-txt">制作</span>
+    </a>
+    <a class="nav-item" data-nav="me" href="./me.html">
+      <span class="nav-ico">👤</span><span class="nav-txt">我的</span>
+    </a>
+  </nav>
+
+  <script>
+    (function () {
+      var CFG = window.AppConfig || {};
+      var KEYS = CFG.LS || {};
+      var THEME_KEY = KEYS.theme || 'web3d_theme';
+      var SNAP_KEY = KEYS.snapshots || 'web3d_viewer_snapshots';
+      var BUILD_VERSION = CFG.BUILD_VERSION || '0';
+      function applyTheme(t) {
+        document.body.setAttribute('data-theme', t);
+        try { localStorage.setItem(THEME_KEY, t); } catch (e) {}
+        document.querySelectorAll('#themeSeg button').forEach(function (b) {
+          b.classList.toggle('on', b.dataset.theme === t);
+        });
+      }
+      var saved = (function(){ try { return localStorage.getItem(THEME_KEY) || 'dark'; } catch(e){ return 'dark'; } })();
+      applyTheme(saved);
+      document.getElementById('themeSeg').addEventListener('click', function (e) {
+        var b = e.target.closest('button'); if (b) applyTheme(b.dataset.theme);
+      });
+      document.querySelector('.nav-item[data-nav="me"]').classList.add('active');
+
+      // 本地海报/镜头：离线优先读 SQLite(DB)，不可用回退 localStorage；与 viewer 共用同一 key
+      function getStoreLS() { try { return JSON.parse(localStorage.getItem(SNAP_KEY) || '{}'); } catch(e){ return {}; } }
+      function loadSnapshots() {
+        if (window.DB) {
+          return window.DB.posters.getAll().then(function (list) {
+            var s = {};
+            (list || []).forEach(function (r) { if (r && r.key) s[r.key] = { poster: r.poster, camera: r.camera, savedAt: r.savedAt }; });
+            return s;
+          }).catch(function () { return getStoreLS(); });
+        }
+        return Promise.resolve(getStoreLS());
+      }
+
+      // 模型索引：path -> { name, model }，供海报墙显示名称与选择查看器
+      var modelIndex = {};
+
+      // 后端模型映射：只需要 path 和 name 给海报墙做索引
+      function mapBackendForMe(b) {
+        var CFG = window.AppConfig || {};
+        var fmt = (b.format || '').toLowerCase();
+        var isStreaming = fmt === 'streaming' || b.has_streaming === true || !!b.stream_url;
+        var path = CFG.resolveUrl ? CFG.resolveUrl(isStreaming && b.stream_url ? b.stream_url : b.model_url) : (isStreaming && b.stream_url ? b.stream_url : b.model_url);
+        return { path: path, name: b.display_name || b.name || '' };
+      }
+
+      // ★ 原实现用同步 XHR（xhr.open(...,false)）读 models.json：主线程阻塞、且已被浏览器废弃。
+      //   改为异步 fetch：先用现有数据渲染一次，模型清单到达后再补名称并重绘。
+      //   同时拉后端 public 列表，使海报墙能识别在线模型的名称。
+      function loadModels() {
+        return new Promise(function (resolve) {
+          var local = fetch('./models.json', { cache: 'no-cache' })
+            .then(function (r) { return r.ok ? r.json() : []; })
+            .then(function (list) { return Array.isArray(list) ? list : []; })
+            .catch(function () { return []; });
+
+          var CFG = window.AppConfig || {};
+          var backendUrl = CFG.modelUrl ? CFG.modelUrl('/public?show_in_gallery=true&page_size=100') : '';
+          var backendCtrl = new AbortController();
+          setTimeout(function () { backendCtrl.abort(); }, 3000);
+          var backend = backendUrl
+            ? fetch(backendUrl, { headers: CFG.authHeaders ? CFG.authHeaders() : {}, signal: backendCtrl.signal })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (json) {
+                  var list = (json && json.data) || [];
+                  return list.map(mapBackendForMe);
+                })
+                .catch(function () { return []; })
+            : Promise.resolve([]);
+
+          Promise.all([local, backend]).then(function (results) {
+            var merged = {};
+            results.forEach(function (arr) {
+              (arr || []).forEach(function (m) {
+                if (m && m.path) merged[m.path] = m;
+              });
+            });
+            resolve(Object.keys(merged).map(function (k) { return merged[k]; }));
+          });
+        });
+      }
+
+      // 查看器路由：与画廊完全同一套规则（engine-core.js 单一真源）
+      function viewerFor(path) {
+        var m = modelIndex[path] && modelIndex[path].model;
+        if (window.EngineCore && window.EngineCore.pickViewerForModel) {
+          return window.EngineCore.pickViewerForModel(m || { path: path });
+        }
+        return /\.(glb|gltf|obj|stl)(\?|$)/i.test(path || '') ? 'mesh-viewer.html' : 'viewer.html';
+      }
+
+      function render() {
+        loadSnapshots().then(function (store) {
+        var keys = Object.keys(store).filter(function (k) {
+          var r = store[k]; return r && (r.poster || r.camera);
+        });
+        var posterCount = 0, camCount = 0;
+        keys.forEach(function (k) { if (store[k].poster) posterCount++; if (store[k].camera) camCount++; });
+        document.getElementById('statPoster').textContent = posterCount;
+        document.getElementById('statCam').textContent = camCount;
+
+        var wall = document.getElementById('posterWall');
+        var empty = document.getElementById('emptyBox');
+        wall.innerHTML = '';
+        if (keys.length === 0) { empty.style.display = 'block'; return; }
+        empty.style.display = 'none';
+
+        keys.forEach(function (k) {
+          var r = store[k];
+          var label = (modelIndex[k] && modelIndex[k].name) || '';
+          var a = document.createElement('a');
+          a.className = 'poster-tile';
+          // ★ 与画廊一致：版本号 + 强制 WebGL2（&webgl=1，规避 WebView WebGPU 黑屏）+ 按格式选查看器
+          //   &noanim=1：干净查看器，剥离模型自带 animTracks，避免 timeline 首帧拽回原点
+          a.href = './' + viewerFor(k) + '?v=' + BUILD_VERSION +
+                   '&content=' + encodeURIComponent(k) + '&webgl=1&noanim=1' +
+                   (r.camera ? '&camera=' + encodeURIComponent(JSON.stringify(r.camera)) : '');
+          if (r.poster) {
+            var img = new Image(); img.src = r.poster; img.alt = label || k;
+            a.appendChild(img);
+          } else {
+            a.style.display = 'flex'; a.style.alignItems = 'center'; a.style.justifyContent = 'center';
+            a.style.color = 'var(--txt-dim)'; a.textContent = '仅镜头';
+          }
+          var name = document.createElement('div'); name.className = 'pt-name'; name.textContent = label || k.split('/').pop();
+          a.appendChild(name);
+          if (r.camera) {
+            var cam = document.createElement('div'); cam.className = 'pt-cam';
+            cam.textContent = '🎯 镜头已存';
+            a.appendChild(cam);
+          }
+          wall.appendChild(a);
+        });
+        });
+      }
+
+      render(); // 先用本地快照即时渲染，不等网络
+      loadModels().then(function (list) {
+        list.forEach(function (m) { if (m && m.path) modelIndex[m.path] = { name: m.name, model: m }; });
+        var sm = document.getElementById('statModels');
+        if (sm) sm.textContent = list.length;
+        render(); // 模型清单到达后补名称与路由
+      });
+
+      document.getElementById('clearBtn').addEventListener('click', function () {
+        try { localStorage.removeItem(SNAP_KEY); } catch (e) {}
+        render();
+        // 通知首页（若在同一会话）重绘
+        try { window.localStorage.removeItem(SNAP_KEY); } catch (e) {}
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>web3D 渲染画廊</title>
+  <link rel="stylesheet" href="./gallery.css" />
+  <!-- app-config.js 必须同步加载：内联脚本要同步读取 AppConfig.BUILD_VERSION -->
+  <script src="./app-config.js"></script>
+  <script src="./db-sqlite.js?v=20260811e"></script>
+  <script defer src="./engine-core.js"></script>
+  <script defer src="./custom-patches.js"></script>
+</head>
+<body data-page="home">
+
+  <!-- ═══ 顶部品牌栏 ═══ -->
+  <header class="app-bar">
+    <div class="brand">
+      <img class="brand-logo-img" src="./assets/logo.png" alt="logo" />
+      <div class="brand-text">
+        <h1>web3D 渲染画廊</h1>
+        <p id="brandSub">高斯泼溅 · 流式 · 渐进渲染</p>
+      </div>
+    </div>
+    <div class="gpu-badge" id="gpuBadge">
+      <span class="gpu-dot"></span>
+      <span id="gpuLabel">检测中…</span>
+    </div>
+  </header>
+
+  <!-- ═══ 水平滑动分类标签 ═══ -->
+  <nav class="category-tabs" id="categoryTabs">
+    <button class="cat-chip active" data-cat="全部">全部</button>
+    <button class="cat-chip" data-cat="流式加载">
+      <span class="cat-ico">🌊</span>流式加载
+    </button>
+    <button class="cat-chip" data-cat="3DGS点云">
+      <span class="cat-ico">✨</span>3DGS点云
+    </button>
+  </nav>
+
+  <!-- ═══ 流式加载专属横滑区 ═══ -->
+  <section class="streaming-strip" id="streamingStrip">
+    <div class="section-head">
+      <h2>🌊 流式加载 · 渐进渲染</h2>
+      <span class="section-badge" id="streamingCount">5个模型</span>
+    </div>
+    <div class="strip-track" id="stripTrack"></div>
+  </section>
+
+  <!-- ═══ 模型卡片网格 ═══ -->
+  <section class="content-area">
+    <div class="section-head" id="gridHead">
+      <h2 id="gridTitle">全部模型</h2>
+      <span class="section-badge" id="gridCount">13个模型</span>
+    </div>
+    <main class="grid" id="grid"></main>
+    <p class="empty-hint" id="emptyHint" style="display:none">该分类暂无模型</p>
+  </section>
+
+  <!-- ═══ 底部三导航 ═══ -->
+  <nav class="bottom-nav">
+    <a class="nav-item" data-nav="home" href="./index.html">
+      <span class="nav-ico">🏠</span><span class="nav-txt">首页</span>
+    </a>
+    <a class="nav-item" data-nav="create" href="./create.html">
+      <span class="nav-ico">🛠️</span><span class="nav-txt">制作</span>
+    </a>
+    <a class="nav-item" data-nav="me" href="./me.html">
+      <span class="nav-ico">👤</span><span class="nav-txt">我的</span>
+    </a>
+  </nav>
+
+  <!-- ═══ 卡片模板 ═══ -->
+  <template id="cardTpl">
+    <a class="card" href="#">
+      <div class="card-thumb">
+        <span class="card-fmt"></span>
+        <span class="card-stream-badge">流式</span>
+      </div>
+      <div class="card-body">
+        <div class="card-title"></div>
+        <div class="card-tags"></div>
+        <div class="card-meta"></div>
+      </div>
+    </a>
+  </template>
+
+  <!-- ═══ 横滑卡片模板 ═══ -->
+  <template id="stripCardTpl">
+    <a class="strip-card" href="#">
+      <div class="strip-thumb">
+        <span class="strip-fmt"></span>
+        <span class="strip-stream-badge">🌊 流式</span>
+      </div>
+      <div class="strip-body">
+        <div class="strip-title"></div>
+        <div class="strip-meta"></div>
+      </div>
+    </a>
+  </template>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var grid = document.getElementById('grid');
+      var stripTrack = document.getElementById('stripTrack');
+      var cardTpl = document.getElementById('cardTpl');
+      var stripTpl = document.getElementById('stripCardTpl');
+      var allModels = [];
+      var currentCat = '全部';
+
+      // ═══ 读取 viewer 中保存的海报 / 镜头坐标 ═══
+      function getSnapshotStore() {
+        try { return JSON.parse(localStorage.getItem('web3d_viewer_snapshots') || '{}'); }
+        catch(e){ return {}; }
+      }
+      function getSavedPoster(path) {
+        var store = getSnapshotStore();
+        var rec = store[path];
+        return rec && rec.poster ? rec.poster : '';
+      }
+      function getSavedCamera(path) {
+        var store = getSnapshotStore();
+        var rec = store[path];
+        return rec && rec.camera ? rec.camera : null;
+      }
+      // 卡片角标：标记该模型已拍照保存海报
+      function markPoster(thumb) {
+        if (!thumb) return;
+        var b = document.createElement('span');
+        b.className = 'poster-badge';
+        b.textContent = '📸 海报';
+        thumb.appendChild(b);
+      }
+
+      // ═══ GPU 检测 ═══
+      function renderGpuBadge() {
+        var badge = document.getElementById('gpuBadge');
+        var label = document.getElementById('gpuLabel');
+        if (window.EngineCore && window.EngineCore.detectGPU) {
+          window.EngineCore.detectGPU().then(function (r) {
+            label.textContent = (r.deviceName || 'Unknown').slice(0, 16) + ' · ' + (window.EngineCore.TIER_LABELS[r.tier] || r.tier);
+            badge.classList.add('ready');
+          }).catch(function () {
+            label.textContent = '设备已就绪';
+            badge.classList.add('ready');
+          });
+        } else {
+          label.textContent = '设备已就绪';
+          badge.classList.add('ready');
+        }
+      }
+
+      // ═══ 技术标签 ═══
+      var TECH_TAGS = {
+        ai:        { t: 'AI 生成',     c: '#a855f7' },
+        streaming: { t: '流式加载',   c: '#22d3ee' },
+        refine:    { t: '可迭代精修', c: '#34d399' },
+        pbr:       { t: 'PBR 材质',   c: '#f59e0b' },
+        food:      { t: '美食',       c: '#fb7185' },
+        animal:    { t: '动物',       c: '#38bdf8' }
+      };
+
+      function buildTags(model) {
+        var tags = [];
+        var fmt = (model.format || '').toLowerCase();
+        var fmtLabel = (window.EngineCore && window.EngineCore.getFormatLabel)
+          ? window.EngineCore.getFormatLabel(fmt) : (model.format || '未知');
+        var fmtColor = (window.EngineCore && window.EngineCore.getFormatColor)
+          ? window.EngineCore.getFormatColor(fmt) : 'rgba(59,130,246,.9)';
+        tags.push({ t: model.streaming ? '流式' : fmtLabel, c: model.streaming ? '#22d3ee' : fmtColor, solid: true });
+
+        var engLabel = model.engine === 'WebGL' ? 'WebGL'
+                     : model.engine === 'SuperSplat' ? 'SuperSplat'
+                     : model.engine === 'Three.js' ? 'Three.js'
+                     : model.engine === 'Spark' ? 'Spark'
+                     : '3DGS';
+        tags.push({ t: engLabel, c: 'rgba(148,163,184,.85)' });
+
+        (model.techTags || []).forEach(function (k) {
+          if (TECH_TAGS[k]) tags.push(TECH_TAGS[k]);
+        });
+        return tags;
+      }
+
+      // ═══ 查看器路由 ═══
+      // ★ 单一真源：路由规则只在 engine-core.js 的 pickOfflineViewer/pickViewerForModel 里定义，
+      //   本页只做委托；EngineCore 尚未就绪时用等价内联兜底（仅 file:// 极端场景会走到）。
+      function pickViewer(model) {
+        if (window.EngineCore && window.EngineCore.pickViewerForModel) {
+          return window.EngineCore.pickViewerForModel(model);
+        }
+        if (model.streaming) return 'viewer.html';
+        var fmt = (model.format || '').toLowerCase();
+        return ['glb', 'gltf', 'obj', 'stl'].indexOf(fmt) >= 0 ? 'mesh-viewer.html' : 'viewer.html';
+      }
+
+      // 版本号来自统一配置入口（app-config.js），全项目唯一定义处
+      var BUILD_VERSION = (window.AppConfig && window.AppConfig.BUILD_VERSION) || '0';
+
+      function humanSize(n) {
+        if (!n) return '';
+        if (n < 1024) return n + ' B';
+        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1048576).toFixed(1) + ' MB';
+      }
+
+      // ═══ 后端模型 → 前端内部格式映射 ═══
+      // 在线优先：/api/v1/models/public 返回的 ModelResponse 字段与本地 models.json 不同，
+      // 统一转成内部对象，使渲染/路由/分类逻辑零改动。
+      function mapBackendModel(b) {
+        var CFG = window.AppConfig || {};
+        var fmt = (b.format || '').toLowerCase();
+        var isStreaming = fmt === 'streaming' || b.has_streaming === true || !!b.stream_url;
+        var category;
+        if (isStreaming) category = '流式加载';
+        else if (['ply', 'spz', 'splat', 'sog', 'compressed.ply', 'ksplat', 'rad'].indexOf(fmt) >= 0) category = '3DGS点云';
+        else if (['glb', 'gltf', 'obj', 'stl', 'fbx'].indexOf(fmt) >= 0) category = '网格模型';
+        else category = '其他';
+
+        var path = CFG.resolveUrl(isStreaming && b.stream_url ? b.stream_url : b.model_url);
+        var thumb = CFG.resolveUrl(b.thumbnail_url);
+        var camera = null;
+        if (b.camera_params) {
+          try { camera = JSON.parse(b.camera_params); } catch (e) {}
+        }
+        var techTags = [];
+        if (isStreaming) techTags.push('streaming');
+        (b.tags || []).forEach(function (t) { if (TECH_TAGS[t]) techTags.push(t); });
+        if (TECH_TAGS[b.category]) techTags.push(b.category);
+
+        return {
+          id: b.id,
+          backendId: b.id,
+          name: b.display_name || b.name || '',
+          en: (b.metadata_json && b.metadata_json.nameEn) || '',
+          category: category,
+          format: fmt,
+          engine: (isStreaming || ['ply', 'spz', 'splat', 'sog', 'compressed.ply', 'ksplat', 'rad'].indexOf(fmt) >= 0) ? 'SuperSplat' : 'Three.js',
+          size: b.file_size || 0,
+          path: path,
+          thumb: thumb,
+          desc: b.description || '',
+          techTags: techTags,
+          streaming: isStreaming,
+          camera: camera
+        };
+      }
+
+      // ═══ 构建查看器URL ═══
+      function buildViewerUrl(model) {
+        var viewer = pickViewer(model);
+        // 版本号放最前，确保 viewer.html 本身也强制刷新，不会被旧缓存覆盖
+        // ★ 移动端（WebView）统一强制 WebGL 渲染器（&webgl=1）：
+        //   嵌入式 WebView 的 WebGPU 覆盖度/稳定性弱于桌面浏览器，强制 WebGL2
+        //   可彻底规避“渲染不出模型/黑屏”类偶发问题，且 captureFrame 截图在 WebGL 下同样可用。
+        //   这与官网同一套 SuperSplat 引擎代码（仅渲染后端参数不同），仍是同源引擎。
+        // ★ &noanim=1：干净查看器——剥离模型自带 animTracks，避免 timeline 首帧把相机拽回原点。
+        var params = 'v=' + BUILD_VERSION + '&content=' + encodeURIComponent(model.path) + '&webgl=1&noanim=1';
+        // 后端模型带 modelId，viewer 加载时可拉取数据库持久化海报/镜头
+        if (model.backendId) {
+          params += '&modelId=' + encodeURIComponent(model.backendId);
+        }
+        // 优先用「用户拍照保存的镜头」，否则用模型自带预设镜头
+        var presetCam = getSavedCamera(model.path) || model.camera;
+        if (presetCam) {
+          params += '&camera=' + encodeURIComponent(JSON.stringify(presetCam));
+        }
+        return viewer + '?' + params;
+      }
+
+      // ═══ 渲染横滑卡片 (流式) ═══
+      function renderStrip(models) {
+        stripTrack.innerHTML = '';
+        var streamingModels = models.filter(function(m) { return m.streaming; });
+
+        if (streamingModels.length === 0) {
+          document.getElementById('streamingStrip').style.display = 'none';
+          return;
+        }
+        document.getElementById('streamingStrip').style.display = 'block';
+        document.getElementById('streamingCount').textContent = streamingModels.length + '个模型';
+
+        streamingModels.forEach(function (m) {
+          var node = stripTpl.content.firstElementChild.cloneNode(true);
+          node.setAttribute('href', buildViewerUrl(m));
+
+          var thumb = node.querySelector('.strip-thumb');
+          var savedPoster = getSavedPoster(m.path);
+          if (savedPoster || m.thumb) {
+            var img = new Image();
+            img.src = savedPoster || m.thumb;
+            img.alt = m.name;
+            img.className = 'strip-img';
+            img.onerror = function () { thumb.classList.add('no-img'); };
+            thumb.insertBefore(img, thumb.firstChild);
+          } else {
+            thumb.classList.add('no-img');
+          }
+          if (savedPoster) markPoster(thumb);
+
+          node.querySelector('.strip-fmt').textContent = '流式';
+          node.querySelector('.strip-title').textContent = m.name;
+          node.querySelector('.strip-meta').innerHTML = '<span>' + (m.category || '') + '</span><span>' + humanSize(m.size) + '</span>';
+          stripTrack.appendChild(node);
+        });
+      }
+
+      // ═══ 渲染网格卡片 ═══
+      function renderGrid(models) {
+        grid.innerHTML = '';
+        document.getElementById('emptyHint').style.display = models.length === 0 ? 'block' : 'none';
+
+        models.forEach(function (m) {
+          var node = cardTpl.content.firstElementChild.cloneNode(true);
+          node.setAttribute('href', buildViewerUrl(m));
+
+          var thumb = node.querySelector('.card-thumb');
+          var savedPoster = getSavedPoster(m.path);
+          if (savedPoster || m.thumb) {
+            var img = new Image();
+            img.src = savedPoster || m.thumb;
+            img.alt = m.name;
+            img.className = 'thumb-img';
+            img.onerror = function () { thumb.classList.add('no-img'); };
+            thumb.insertBefore(img, thumb.firstChild);
+          } else {
+            thumb.classList.add('no-img');
+          }
+          if (savedPoster) markPoster(thumb);
+
+          node.querySelector('.card-fmt').textContent = m.streaming ? '流式' : (m.format || '').toUpperCase();
+          node.querySelector('.card-fmt').style.background = m.streaming ? '#22d3ee' : 'rgba(59,130,246,.9)';
+
+          var streamBadge = node.querySelector('.card-stream-badge');
+          streamBadge.style.display = m.streaming ? 'block' : 'none';
+
+          node.querySelector('.card-title').textContent = m.name + (m.en ? ' · ' + m.en : '');
+
+          var tagBox = node.querySelector('.card-tags');
+          buildTags(m).forEach(function (tag) {
+            var s = document.createElement('span');
+            s.className = 'tag' + (tag.solid ? ' tag-solid' : '');
+            s.textContent = tag.t;
+            s.style.setProperty('--tc', tag.c);
+            tagBox.appendChild(s);
+          });
+
+          var meta = node.querySelector('.card-meta');
+          meta.innerHTML = '<span>' + (m.category || '模型') + '</span><span>' + humanSize(m.size) + '</span>';
+          if (m.desc) node.setAttribute('title', m.desc);
+          grid.appendChild(node);
+        });
+      }
+
+      // ═══ 分类过滤 ═══
+      function filterByCategory(cat) {
+        currentCat = cat;
+        var filtered = cat === '全部' ? allModels : allModels.filter(function(m) { return m.category === cat; });
+
+        // 更新标题
+        document.getElementById('gridTitle').textContent = cat === '全部' ? '全部模型' : cat;
+        document.getElementById('gridCount').textContent = filtered.length + '个模型';
+        if (cat === '全部') document.getElementById('brandSub').textContent = '高斯泼溅 · 流式 · 渐进渲染';
+
+        // 渲染流式横滑区（只在全部分类时显示）
+        if (cat === '全部') {
+          document.getElementById('streamingStrip').style.display = 'block';
+          renderStrip(allModels);
+        } else if (cat === '流式加载') {
+          // 流式分类时隐藏横滑，在网格中展示
+          document.getElementById('streamingStrip').style.display = 'none';
+        } else {
+          document.getElementById('streamingStrip').style.display = 'none';
+        }
+
+        renderGrid(filtered);
+      }
+
+      // ═══ 分类标签点击 ═══
+      document.getElementById('categoryTabs').addEventListener('click', function(e) {
+        var chip = e.target.closest('.cat-chip');
+        if (!chip) return;
+
+        this.querySelectorAll('.cat-chip').forEach(function(c) { c.classList.remove('active'); });
+        chip.classList.add('active');
+        filterByCategory(chip.dataset.cat);
+      });
+
+      // ═══ 启动 ═══
+      // ★ engine-core.js 是 defer 加载，而本内联脚本在解析期同步执行：
+      //   此处若直接调用，window.EngineCore 必然为 undefined，GPU 徽章会永远停在"设备已就绪"。
+      //   defer 脚本在 DOMContentLoaded 之前执行完毕，故延到该事件里调用才能拿到真实分级。
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', renderGpuBadge);
+      } else {
+        renderGpuBadge();
+      }
+
+      // 内联兜底数据：file:// 直接打开或 WebView 离线时 fetch 可能失败，保证列表必显示
+      var FALLBACK_MODELS = [
+        { "id": "dino-skeleton", "name": "恐龙骨架", "en": "Dino Skeleton", "category": "流式加载", "format": "streaming", "engine": "SuperSplat", "size": 26227808, "path": "./models/streaming/dino-skeleton/meta.json", "thumb": "./thumbs/dino-skeleton.png", "desc": "恐龙化石骨架的3D高斯泼溅重建，骨骼结构层次分明。", "techTags": ["streaming", "refine"], "streaming": true },
+        { "id": "raccoon", "name": "小浣熊", "en": "Raccoon", "category": "流式加载", "format": "streaming", "engine": "SuperSplat", "size": 79587362, "path": "./models/streaming/raccoon/meta.json", "thumb": "./thumbs/raccoon.png", "desc": "小浣熊3DGS模型，毛发细节丰富，渐进式流式加载。", "techTags": ["streaming", "animal", "refine"], "streaming": true },
+        { "id": "ferrari-race", "name": "法拉利赛车", "en": "Ferrari Race", "category": "流式加载", "format": "streaming", "engine": "SuperSplat", "size": 122624924, "path": "./models/streaming/ferrari-race/meta.json", "thumb": "./thumbs/ferrari-race.png", "desc": "法拉利赛车流式高斯泼溅，车身曲线与光影效果出众。", "techTags": ["streaming", "refine"], "streaming": true },
+        { "id": "fireplace", "name": "壁炉的客厅", "en": "Fireplace", "category": "流式加载", "format": "streaming", "engine": "SuperSplat", "size": 145963420, "path": "./models/streaming/fireplace/meta.json", "thumb": "./thumbs/fireplace.png", "desc": "壁炉客厅场景的流式3DGS渲染，室内光影氛围感强。", "techTags": ["streaming", "refine"], "streaming": true },
+        { "id": "four-models", "name": "四模型组", "en": "4-Models", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 24431520, "path": "./models/four-models.ply", "thumb": "./thumbs/four-models.png", "desc": "四个独立模型合集的高斯泼溅点云，细节完整。", "techTags": ["ai", "refine"] },
+        { "id": "butterfly", "name": "AI 蝴蝶", "en": "Butterfly", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 9397778, "path": "./models/butterfly.ply", "thumb": "./thumbs/butterfly.webp", "desc": "由 AI 生成的蝴蝶三维模型，翅膀半透明质感逼真。", "techTags": ["animal", "ai", "refine"] },
+        { "id": "robot-head", "name": "机器人头", "en": "Robot Head", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 10716112, "path": "./models/robot-head.ply", "thumb": "./thumbs/robot-head.webp", "desc": "卡通机器人头部模型，适合作为吉祥物或展示件。", "techTags": ["refine"] },
+        { "id": "burger", "name": "经典汉堡", "en": "Burger", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 18804540, "path": "./models/burger.ply", "thumb": "./thumbs/burger.webp", "desc": "3D 高斯泼溅重建的经典汉堡，表面纹理与光影细节丰富。", "techTags": ["food", "refine"] },
+        { "id": "penguin", "name": "企鹅", "en": "Penguin", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 30241573, "path": "./models/penguin.ply", "thumb": "./thumbs/penguin.webp", "desc": "圆润可爱的企鹅模型，毛发级高斯点云细腻。", "techTags": ["animal", "refine"] },
+        { "id": "dessert", "name": "甜点", "en": "Dessert", "category": "3DGS点云", "format": "PLY", "engine": "SuperSplat", "size": 48260409, "path": "./models/dessert.ply", "thumb": "", "desc": "3D 高斯泼溅重建的甜点，食材层次清晰可见。", "techTags": ["food", "refine"] }
+      ];
+
+      function boot(models) {
+        allModels = models;
+        // 同步分类标签（数据驱动，避免和 FALLBACK 不一致）
+        var cats = { '全部': 0, '流式加载': 0, '3DGS点云': 0 };
+        models.forEach(function (m) { if (cats[m.category] !== undefined) cats[m.category]++; });
+        // 若 models.json 带了额外分类则补充
+        models.forEach(function (m) {
+          if (!document.querySelector('.cat-chip[data-cat="' + (m.category || '') + '"]')) {
+            var b = document.createElement('button');
+            b.className = 'cat-chip'; b.dataset.cat = m.category; b.textContent = m.category;
+            document.getElementById('categoryTabs').appendChild(b);
+          }
+        });
+        renderStrip(allModels);
+        renderGrid(allModels);
+        // 异步清理旧版本可能保存的黑图海报
+        setTimeout(cleanupBlackPosters, 1500);
+      }
+
+      // 检测 dataURL 是否几乎全黑（兼容旧版本保存的黑图数据）
+      // 判断标准：亮度>30 的像素占比不足 0.5% 才认为是黑图
+      function isPosterBlack(dataUrl, cb) {
+        var img = new Image();
+        img.onload = function() {
+          try {
+            var cv = document.createElement('canvas');
+            cv.width = Math.min(img.naturalWidth, 128);
+            cv.height = Math.min(img.naturalHeight, 128);
+            var ctx = cv.getContext('2d');
+            ctx.drawImage(img, 0, 0, cv.width, cv.height);
+            var d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+            var brightPixels = 0, total = d.length / 4;
+            for (var i = 0; i < d.length; i += 4) {
+              var b = (d[i] + d[i+1] + d[i+2]) / 3;
+              if (b > 30) brightPixels++;
+            }
+            cb(total > 0 && (brightPixels / total) < 0.005);
+          } catch (e) { cb(true); }
+        };
+        img.onerror = function() { cb(true); };
+        img.src = dataUrl;
+      }
+      // 清理 localStorage 中的黑图海报，避免列表显示黑卡片
+      function cleanupBlackPosters() {
+        var store = getSnapshotStore();
+        var keys = Object.keys(store);
+        if (keys.length === 0) return;
+        var pending = keys.length, changed = false;
+        keys.forEach(function(path) {
+          var rec = store[path];
+          if (!rec || !rec.poster) { pending--; return; }
+          isPosterBlack(rec.poster, function(black) {
+            if (black) {
+              delete store[path].poster;
+              if (!store[path].camera) delete store[path];
+              changed = true;
+            }
+            pending--;
+            if (pending === 0 && changed) {
+              try { localStorage.setItem('web3d_viewer_snapshots', JSON.stringify(store)); } catch (e) {}
+              filterByCategory(currentCat);
+            }
+          });
+        });
+      }
+
+      // 从查看器返回（bfcache 还原 / 历史回退）时，重新读取 localStorage 海报与镜头并重绘列表
+      window.addEventListener('pageshow', function () {
+        try { filterByCategory(currentCat); } catch (_) {}
+      });
+
+      // 加载本地 models.json（在线失败或数据为空时回退）
+      function loadLocalModels() {
+        fetch('./models.json')
+          .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+          .then(boot)
+          .catch(function () { boot(FALLBACK_MODELS); });
+      }
+
+      // ═══ 在线优先：先尝试拉后端 public 模型列表，失败/无数据再切本地 ═══
+      AppConfig.ready.then(function () {
+        var backendUrl = AppConfig.modelUrl('/public?show_in_gallery=true&page_size=100');
+        if (!backendUrl) {
+          // 未配置后端地址，直接走本地
+          loadLocalModels();
+          return;
+        }
+        var ctrl = new AbortController();
+        setTimeout(function () { ctrl.abort(); }, 3000);
+        fetch(backendUrl, { headers: AppConfig.authHeaders(), signal: ctrl.signal })
+          .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+          .then(function (json) {
+            var list = (json && json.data) || [];
+            if (!Array.isArray(list) || list.length === 0) throw new Error('empty backend list');
+            boot(list.map(mapBackendModel));
+          })
+          .catch(function (err) {
+            console.log('[index] backend models unavailable, fallback local', err && err.message);
+            loadLocalModels();
+          });
+      });
+    })();
+  </script>
+  <script>
+    // ═══ 跨页面共享：底部导航高亮 + 主题应用 ═══
+    (function () {
+      var page = document.body.getAttribute('data-page');
+      var nav = document.querySelector('.nav-item[data-nav="' + page + '"]');
+      if (nav) nav.classList.add('active');
+      // 应用主题（默认深空暗黑）
+      try {
+        var t = localStorage.getItem('web3d_theme') || 'dark';
+        document.body.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

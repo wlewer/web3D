@@ -9,13 +9,14 @@
  *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
  */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Switch, Modal, InputNumber,  } from 'antd';
+import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Switch, Modal, InputNumber, Popconfirm, Divider } from 'antd';
 import { message } from '@/shared/message';
 import {
   EyeOutlined, DeleteOutlined, ExperimentOutlined, ClockCircleOutlined, ReloadOutlined,
   ThunderboltOutlined, FolderOpenOutlined, CheckCircleOutlined, WarningOutlined,
+  ClearOutlined,
 } from '@ant-design/icons';
-import { getApiBase } from '../../../utils/apiConfig';
+import { buildApiUrl, getApiBase } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3 } from '../../../components/3d';
 
 const { Text } = Typography;
@@ -45,16 +46,90 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   const [cleaningUp, setCleaningUp] = useState(false);
   // ★ 清理天数选择（默认1天，用户可调）
   const [cleanupDays, setCleanupDays] = useState<number>(1);
+  // ★ v2.28 批量删除
+  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  // ★ v2.32 续训资源页签：消费 resume-resources 接口，显示阶段保全 + 抢救入口
+  const [activeTab, setActiveTab] = useState<'models' | 'resume'>('models');
+  const [resumeData, setResumeData] = useState<any[]>([]);
+  const [resumeLoading, setResumeLoading] = useState(false);
+  const [includeBlocked, setIncludeBlocked] = useState(true); // 默认显示不可续训（含可抢救）
+  const [rescuingUid, setRescuingUid] = useState<string | null>(null);
+
+  /** ★ v2.28 批量删除选中模型（含关联资源：work_dir、log、meta） */
+  const handleBatchDelete = async () => {
+    if (selectedRowKeys.length === 0) { message.warning('请先选择要删除的模型'); return; }
+    Modal.confirm({
+      title: `批量删除 ${selectedRowKeys.length} 个模型`,
+      width: 480,
+      content: (
+        <div style={{ paddingTop: 8, color: '#4b5563', fontSize: 13 }}>
+          <p>将删除以下模型及其<strong>所有关联资源</strong>：</p>
+          <ul style={{ paddingLeft: 18, marginBottom: 8 }}>
+            <li>.ply 模型文件 + .meta.json</li>
+            <li>_work_opensplat_*/ 工作目录（原图、COLMAP 中间产物）</li>
+            <li>*.log 训练日志</li>
+            <li>_stop_*.flag 早停标志</li>
+          </ul>
+          <p style={{ color: '#dc2626' }}>此操作<strong>不可撤销</strong>，请确认！</p>
+        </div>
+      ),
+      okText: `确认删除 (${selectedRowKeys.length})`,
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchDeleting(true);
+        try {
+          const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/models/batch-delete'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uids: selectedRowKeys.map(String), delete_related: true }),
+          });
+          const d = await resp.json();
+          if (resp.ok && d.success) {
+            message.success({
+              content: `已删除 ${d.deleted?.length || 0} 个模型，释放 ${d.total_freed_mb || 0} MB`,
+              duration: 6,
+            });
+            setSelectedRowKeys([]);
+            fetchModels();
+          } else {
+            message.error(d.detail || '批量删除失败');
+          }
+        } catch (e: any) {
+          message.error('批量删除失败: ' + (e.message || '网络错误'));
+        } finally {
+          setBatchDeleting(false);
+        }
+      },
+    });
+  };
+
+  /** ★ v2.28 打开目录（使用新 API，支持指定子路径） */
+  const openDirectory = async (subPath?: string) => {
+    try {
+      const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/open-dir'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: subPath ? `models/opensplat/${subPath}` : 'models/opensplat' }),
+      });
+      const d = await resp.json();
+      if (d.success) {
+        message.success('已打开目录');
+      } else {
+        message.warning(d.detail || '无法打开目录');
+      }
+    } catch (e: any) {
+      message.error('打开目录失败: ' + (e.message || '网络错误'));
+    }
+  };
 
   /** 删除单个模型 */
   const handleDelete = async (model: any) => {
     if (!model?.uid) return;
     setDeletingUid(model.uid);
     try {
-      const base = getApiBase();
-      const url = base
-        ? `${base}/api/v1/experimental/opensplat/models/${encodeURIComponent(model.uid)}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-        : `/api/v1/experimental/opensplat/models/${encodeURIComponent(model.uid)}`;
+      const url = buildApiUrl(`/api/v1/experimental/opensplat/models/${encodeURIComponent(model.uid)}`);
       const resp = await fetch(url, { method: 'DELETE' });
       const d = await resp.json();
       if (resp.ok && d.success) {
@@ -70,16 +145,57 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     }
   };
 
+  /** ★ 导入到官网展示库（/admin/templates/official） */
+  const [importingUid, setImportingUid] = useState<string | null>(null);
+  const handleImportToOfficial = async (model: any) => {
+    if (!model?.uid || !model?.result_url) {
+      message.warning('该模型缺少必要信息，无法导入');
+      return;
+    }
+    setImportingUid(model.uid);
+    try {
+      // 调用后端 import 接口（已有 POST /opensplat/models/import）
+      const importUrl = buildApiUrl('/api/v1/experimental/opensplat/models/import');
+      const resp = await fetch(importUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: model.name,
+          source_url: model.result_url,
+          uid: model.uid,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && (data.ok || data.id)) {
+        message.success({
+          content: `已导入官网展示库：${model.name}`,
+          duration: 5,
+        });
+        // 可选：跳转到 /admin/templates/official
+        Modal.confirm({
+          title: '导入成功',
+          content: `模型「${model.name}」已加入官网展示库。是否前往「模板管理」页面进行审核和配置？`,
+          okText: '前往管理',
+          cancelText: '稍后再说',
+          onOk: () => { window.location.href = '/admin/templates/official'; },
+        });
+      } else {
+        message.error(data.detail || data.error || '导入失败');
+      }
+    } catch (e: any) {
+      message.error('导入失败: ' + (e.message || '网络错误'));
+    } finally {
+      setImportingUid(null);
+    }
+  };
+
   /** 批量清理旧检查点 */
   const handleCleanupCheckpoints = async () => {
     const days = cleanupDays;
     if (days < 1) { message.warning('天数必须 ≥ 1'); return; }
     setCleaningUp(true);
     try {
-      const base = getApiBase();
-      const url = base
-        ? `${base}/api/v1/experimental/opensplat/models/cleanup-checkpoints`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-        : `/api/v1/experimental/opensplat/models/cleanup-checkpoints`;
+      const url = buildApiUrl('/api/v1/experimental/opensplat/models/cleanup-checkpoints');
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -110,12 +226,9 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
-    // 策略：优先用 getApiBase()；失败后回退到同域相对路径（走 Vite proxy / Nginx 反代）
-    const base = attempt === 0 ? getApiBase() : '';
+    // 全部使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理（Vite proxy / Nginx 反代）
     const qs = showCheckpoints ? '?show_checkpoints=true' : '';
-    const url = base
-      ? `${base}/api/v1/experimental/opensplat/models${qs}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-      : `/api/v1/experimental/opensplat/models${qs}`;
+    const url = buildApiUrl(`/api/v1/experimental/opensplat/models${qs}`);
 
     console.log(`[Models] fetch attempt=${attempt}/${MAX_RETRIES} url=${url}`);
 
@@ -156,19 +269,77 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
   useEffect(() => { fetchModels(); }, [showCheckpoints]); // ★ 切换检查点开关时重新加载
 
+  // ★ v2.32：拉取续训资源（含不可续训/可抢救的任务）
+  const fetchResumeResources = useCallback(async () => {
+    setResumeLoading(true);
+    try {
+      const qs = includeBlocked ? '?include_blocked=true' : '';
+      const resp = await fetch(buildApiUrl(`/api/v1/experimental/opensplat/resume-resources${qs}`));
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const d = await resp.json();
+      setResumeData(Array.isArray(d.tasks) ? d.tasks : []);
+    } catch (e: any) {
+      message.error('续训资源加载失败：' + (e?.message || e));
+    } finally {
+      setResumeLoading(false);
+    }
+  }, [includeBlocked]);
+
+  useEffect(() => {
+    if (activeTab === 'resume') fetchResumeResources();
+  }, [activeTab, fetchResumeResources]);
+
+  // ★ v2.32：仅重跑 mapper 抢救（database.db 有效但 sparse/0 三件套缺失）
+  const handleRescueMapper = async (uid: string) => {
+    setRescuingUid(uid);
+    try {
+      const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/rescue/mapper-only'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) throw new Error(d.detail || `HTTP ${resp.status}`);
+      message.success(`已启动 mapper 抢救任务（${uid}），跑完即可真续训/精修`);
+      // 轮询进度，直到完成/失败
+      const poll = async () => {
+        try {
+          const r2 = await fetch(buildApiUrl(`/api/v1/experimental/task/${d.task_id}`));
+          const t = await r2.json();
+          if (t?.status === 'completed') {
+            message.success('mapper 抢救成功，三件套已补齐');
+            setRescuingUid(null);
+            fetchResumeResources();
+          } else if (t?.status === 'failed') {
+            message.error('mapper 抢救失败：' + (t.message || ''));
+            setRescuingUid(null);
+          } else {
+            setTimeout(poll, 3000);
+          }
+        } catch { setTimeout(poll, 3000); }
+      };
+      setTimeout(poll, 3000);
+    } catch (e: any) {
+      message.error('抢救启动失败：' + (e?.message || e));
+      setRescuingUid(null);
+    }
+  };
+
   const openPreview = (m: any) => {
     let url: string = m.result_url || '';
-    if (url && url.startsWith('/')) url = `${getApiBase()}${url}`;
+    if (url && url.startsWith('/')) url = buildApiUrl(url);
     setPreviewModel({ ...m, previewUrl: url });
     setPreviewVisible(true);
   };
 
   const columns: any[] = [
     {
-      title: '模型', dataIndex: 'name', key: 'name', ellipsis: true,
-      render: (name: string, r: any) => (
-        <Tooltip title={r.uid}>
-          <Text strong>{name}</Text>
+      title: '名称', dataIndex: 'uid', key: 'name', width: 160, ellipsis: true,
+      render: (uid: string, r: any) => (
+        <Tooltip title={`${r.name || uid}${r.task?.display_name ? ` (${r.task.display_name})` : ''}`}>
+          <Text strong style={{ fontFamily: 'monospace', fontSize: 12 }}>
+            {r.task?.display_name || (uid ? uid.replace(/^opensplat_/, '') : '—')}
+          </Text>
         </Tooltip>
       ),
     },
@@ -211,6 +382,31 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             <Text style={{ fontSize: 12 }}>{full}</Text>
           </Tooltip>
         );
+      },
+    },
+    {
+      // ★ 累积训练时间（从 started_at / finished_at 或日志估算）
+      title: '训练时长', key: 'duration', width: 90,
+      render: (_: any, r: any) => {
+        const t = r.task || {};
+        const start = t.started_at;
+        const end = t.finished_at;
+        if (start && end) {
+          const s = new Date(start).getTime();
+          const e = new Date(end).getTime();
+          const diffMs = Math.max(0, e - s);
+          const totalMin = Math.floor(diffMs / 60000);
+          const h = Math.floor(totalMin / 60);
+          const m = totalMin % 60;
+          return <Text style={{ fontSize: 12 }}>{h > 0 ? `${h}h${m}m` : `${m}m`}</Text>;
+        }
+        // 无精确时间：从迭代步数粗估（假设 ~0.5s/步 CPU）
+        const iters = t.iters || r.meta?.final_step || r.meta?.train_iters;
+        if (iters) {
+          const estMin = Math.round(Number(iters) * 0.5 / 60);
+          return <Text type="secondary" style={{ fontSize: 12 }}>~{estMin}m</Text>;
+        }
+        return <Text type="secondary">—</Text>;
       },
     },
     {
@@ -318,32 +514,42 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       title: '操作', key: 'action', width: 180, fixed: 'right',
       render: (_: any, r: any) => (
         <Space size={4}>
-          <Button size="small" icon={<EyeOutlined />} onClick={() => openPreview(r)}>预览</Button>
+          <Tooltip title="预览模型">
+            <Button size="small" icon={<EyeOutlined />} onClick={() => openPreview(r)} />
+          </Tooltip>
           {onImportRefine ? (
+            <Tooltip title={r.can_refine ? '精修' : `不可精修：${r.refine_reason || '原图/COLMAP 不可用'}`}>
+              <Button
+                size="small"
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                disabled={!r.can_refine}
+                onClick={() => onImportRefine(r)}
+              />
+            </Tooltip>
+          ) : null}
+          <Tooltip title="导入模库">
             <Button
               size="small"
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              disabled={!r.can_refine}
-              onClick={() => onImportRefine(r)}
-              title={r.can_refine ? '将此模型导入到「生成」页签的精修模式' : `不可精修：${r.refine_reason || '原图/COLMAP 不可用'}`}
+              icon={<ExperimentOutlined />}
+              loading={importingUid === r.uid}
+              onClick={() => handleImportToOfficial(r)}
+            />
+          </Tooltip>
+          <Tooltip title="删除模型">
+            <Popconfirm
+              title={`确定要删除模型「${r.name}」吗？(${r.size_mb || '?'} MB) 此操作不可撤销。`}
+              okText="删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(r)}
             >
-              导入精修
-            </Button>
-          ) : null}
-          <Button size="small" icon={<DeleteOutlined />} danger
-            loading={deletingUid === r.uid}
-            onClick={() => {
-              Modal.confirm({
-                title: '确认删除',
-                content: `确定要删除模型「${r.name}」吗？(${r.size_mb || '?'} MB) 此操作不可撤销。`,
-                okText: '删除',
-                cancelText: '取消',
-                okButtonProps: { danger: true },
-                onOk: () => handleDelete(r),
-              });
-            }}
-          />
+              <Button size="small" icon={<DeleteOutlined />} danger loading={deletingUid === r.uid} />
+            </Popconfirm>
+          </Tooltip>
+          <Tooltip title={r.can_refine ? `打开「${r.name || r.uid}」的目录` : '工作目录不存在，无法打开'}>
+            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => openDirectory(r.uid)} disabled={!r.can_refine} />
+          </Tooltip>
         </Space>
       ),
     },
@@ -354,6 +560,24 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       title={<Space><ExperimentOutlined style={{ color: '#764ba2' }} /> 已生成的 OpenSplat 模型</Space>}
       extra={
         <Space>
+          {/* ★ v2.28 批量删除选中模型 */}
+          <Popconfirm
+            title={selectedRowKeys.length > 0 ? `确认批量删除 ${selectedRowKeys.length} 个模型？` : '请先勾选要删除的模型'}
+            description="将同时删除关联资源（work_dir、log、meta），不可撤销"
+            onConfirm={handleBatchDelete}
+            okText="确认删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true, disabled: selectedRowKeys.length === 0 }}
+          >
+            <Button
+              size="small" danger icon={<ClearOutlined />}
+              loading={batchDeleting}
+              disabled={selectedRowKeys.length === 0}
+            >
+              批量删除{selectedRowKeys.length > 0 ? `(${selectedRowKeys.length})` : ''}
+            </Button>
+          </Popconfirm>
+          <Divider type="vertical" style={{ height: 16 }} />
           <Tooltip title="开启后显示精修训练过程中的中间检查点（默认只显示最终模型）">
             <Space size={4}>
               <Switch
@@ -364,42 +588,6 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               <Text type="secondary" style={{ fontSize: 12 }}>中间检查点</Text>
             </Space>
           </Tooltip>
-          <Button
-            size="small"
-            icon={<FolderOpenOutlined />}
-            onClick={async () => {
-              // ★ 2026-08-08 修复：优先尝试后端 API（需后端重启后才可用），
-              //   若 404 则降级为前端直接打开目录（Windows explorer / macOS open）
-              const base = getApiBase();
-              try {
-                const resp = await fetch(`${base}/api/v1/experimental/opensplat/open-dir`, { method: 'POST' });
-                const d = await resp.json();
-                if (d.ok || d.success) { message.success('已打开模型目录'); return; }
-                // 后端返回错误 → 尝试前端降级
-              } catch { /* 网络错误 → 前端降级 */ }
-
-              // 前端降级：通过后端获取目录路径，再用 window.open 打开
-              try {
-                const resp2 = await fetch(`${base}/api/v1/experimental/opensplat/models?limit=1`);
-                if (resp2.ok) {
-                  // Windows: 用 file:// 协议或 Explorer URI 打开
-                  // 由于浏览器安全限制，改为提示用户手动打开
-                  const modelDir = 'models/opensplat/';
-                  message.info({
-                    content: `模型目录: ${modelDir}`,
-                    duration: 5,
-                  });
-                  // 尝试通过后端 static 路径让浏览器打开（可能被拦截）
-                  const staticUrl = base
-                    ? `${base.replace(/\/api\/v1\/?$/, '')}/static-models/opensplat/`
-                    : '/static-models/opensplat/';
-                  window.open(staticUrl, '_blank');
-                  return;
-                }
-              } catch { /* ignore */ }
-              message.error('无法打开目录，请检查后端服务');
-            }}
-          >打开目录</Button>
           <Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>刷新</Button>
           <Button size="small" icon={<DeleteOutlined />} danger loading={cleaningUp}
             onClick={() => {
@@ -439,9 +627,28 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       }
     >
       {error && <Alert type="error" message="加载失败" description={error} showIcon style={{ marginBottom: 14 }} />}
+
+      {/* ★ v2.32 续训资源 / 模型列表 页签切换 */}
+      <div style={{ marginBottom: 14, borderBottom: '1px solid #f0f0f0', display: 'flex', gap: 4 }}>
+        <button
+          onClick={() => setActiveTab('models')}
+          style={tabBtn(activeTab === 'models')}
+        >📦 模型列表</button>
+        <button
+          onClick={() => setActiveTab('resume')}
+          style={tabBtn(activeTab === 'resume')}
+        >🔄 续训资源</button>
+      </div>
+
+      {activeTab === 'models' ? (
       <Spin spinning={loading}>
         <Table
           rowKey="uid"
+          rowSelection={{
+            selectedRowKeys,
+            onChange: (keys) => setSelectedRowKeys(keys),
+            getCheckboxProps: () => ({ style: { marginLeft: 0 } }),
+          }}
           columns={columns}
           dataSource={models}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个模型` }}
@@ -449,6 +656,17 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           scroll={{ x: 1080 }}
         />
       </Spin>
+      ) : (
+      <ResumeResourcesPanel
+        data={resumeData}
+        loading={resumeLoading}
+        includeBlocked={includeBlocked}
+        onToggleBlocked={(v) => setIncludeBlocked(v)}
+        onRefresh={fetchResumeResources}
+        onRescue={handleRescueMapper}
+        rescuingUid={rescuingUid}
+      />
+      )}
 
       {/* 模型预览抽屉 */}
       <Drawer
@@ -529,6 +747,164 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         )}
       </Drawer>
     </Card>
+  );
+};
+
+// ★ v2.32 续训资源页签样式辅助
+const tabBtn = (active: boolean): React.CSSProperties => ({
+  padding: '8px 16px',
+  border: 'none',
+  borderBottom: active ? '2px solid #1677ff' : '2px solid transparent',
+  background: 'transparent',
+  color: active ? '#1677ff' : '#6b7280',
+  fontWeight: active ? 600 : 400,
+  cursor: 'pointer',
+  fontSize: 14,
+});
+
+// ★ v2.32 阶段保全徽章：sfm→sparse→ckpt→done 四级
+const STAGE_ORDER = ['sfm', 'sparse', 'ckpt', 'done'];
+const STAGE_LABEL: Record<string, string> = {
+  sfm: 'SfM(db)',
+  sparse: '三件套',
+  ckpt: '首PLY',
+  done: '完成',
+};
+
+// ★ v2.32 续训资源面板：显示每个任务的阶段保全 + 4 态标识 + 抢救入口
+const ResumeResourcesPanel: React.FC<{
+  data: any[];
+  loading: boolean;
+  includeBlocked: boolean;
+  onToggleBlocked: (v: boolean) => void;
+  onRefresh: () => void;
+  onRescue: (uid: string) => void;
+  rescuingUid: string | null;
+}> = ({ data, loading, includeBlocked, onToggleBlocked, onRefresh, onRescue, rescuingUid }) => {
+  // 状态归类
+  const classify = (r: any) => {
+    if (r.resumable && r.resume_mode === 'Checkpoint-Resume') return { color: 'green', label: r.resume_mode_label || '真续训(Checkpoint)' };
+    if (r.resumable && r.resume_mode === 'COLMAP-Resume') return { color: 'blue', label: r.resume_mode_label || '复用SfM(非续训)' };
+    if (r.recoverable) return { color: 'gold', label: '可抢救(mapper失败)' };
+    return { color: 'default', label: '素材残缺' };
+  };
+
+  const columns = [
+    {
+      title: '任务 UID', dataIndex: 'task_uid', key: 'task_uid', width: 160,
+      render: (v: string, r: any) => (
+        <Tooltip title={r.uid}>
+          <Text copyable={{ text: r.uid }} style={{ fontSize: 12 }}>{v}</Text>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '续训状态', key: 'status', width: 170,
+      render: (_: any, r: any) => {
+        const c = classify(r);
+        return <Tag color={c.color}>{c.label}</Tag>;
+      },
+    },
+    {
+      title: '已保全阶段', key: 'stages', width: 240,
+      render: (_: any, r: any) => {
+        const reached: string[] = r.stages_reached || [];
+        return (
+          <Space size={2} wrap>
+            {STAGE_ORDER.map((s) => (
+              <Tag key={s} color={reached.includes(s) ? 'success' : 'default'}
+                   style={{ margin: 0, opacity: reached.includes(s) ? 1 : 0.4 }}>
+                {STAGE_LABEL[s]}
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
+    {
+      title: '完成度', dataIndex: 'completion_pct', key: 'pct', width: 90,
+      render: (v: number) => `${v ?? 0}%`,
+    },
+    {
+      title: '大小(MB)', dataIndex: 'total_size_mb', key: 'size', width: 90,
+      render: (v: number) => v ?? 0,
+    },
+    {
+      title: '操作', key: 'action', width: 220,
+      render: (_: any, r: any) => (
+        <Space size={4} wrap>
+          {r.resumable && (
+            <Tooltip title={`从 step ${(r.resume_from_step ?? 0) + 1} 续训（${r.resume_mode_label}）`}>
+              <Button size="small" type="primary"
+                onClick={() => message.info(`请在「生成」页签选择该任务续训（${r.resume_mode_label}）`)}>
+                {r.resume_mode === 'Checkpoint-Resume' ? '真续训' : '复用SfM'}
+              </Button>
+            </Tooltip>
+          )}
+          {r.recoverable && (
+            <Button size="small" icon={<ThunderboltOutlined />} loading={rescuingUid === r.task_uid}
+              onClick={() => onRescue(r.task_uid)}>
+              仅重跑 mapper
+            </Button>
+          )}
+          {!r.resumable && !r.recoverable && (
+            <Tooltip title={(r.blockers || []).join('；') || '素材残缺，无法续训'}>
+              <Tag color="error">不可续训</Tag>
+            </Tooltip>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '阻塞原因', key: 'blockers', width: 280,
+      render: (_: any, r: any) => {
+        if (r.resumable) return <Text type="secondary" style={{ fontSize: 12 }}>—</Text>;
+        const reasons = r.recoverable ? [r.recover_reason] : (r.blockers || []);
+        return (
+          <Tooltip title={(reasons || []).join('；')}>
+            <Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 260, display: 'inline-block' }}>
+              {(reasons || []).join('；') || '未知'}
+            </Text>
+          </Tooltip>
+        );
+      },
+    },
+  ];
+
+  return (
+    <div>
+      <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Space size={4}>
+          <Switch size="small" checked={includeBlocked} onChange={(v) => onToggleBlocked(v)} />
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            显示不可续训/可抢救任务（{data.filter((d) => !d.resumable).length} 个）
+          </Text>
+        </Space>
+        <Button size="small" icon={<ReloadOutlined />} onClick={onRefresh}>刷新</Button>
+      </div>
+      <Spin spinning={loading}>
+        <Table
+          rowKey="task_uid"
+          columns={columns}
+          dataSource={data}
+          pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个任务` }}
+          locale={{ emptyText: <Empty description="暂无续训资源" /> }}
+          scroll={{ x: 1180 }}
+        />
+      </Spin>
+      <Alert
+        type="info" showIcon style={{ marginTop: 12 }}
+        message="续训状态说明"
+        description={
+          <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+            🟢 <Text strong>真续训(Checkpoint)</Text>：完整 COLMAP 三件套 + 合格 PLY 都在，从 N+1 步接着训（= 精修条件已满足）。<br />
+            🔵 <Text strong>复用SfM(非续训)</Text>：仅 COLMAP 三件套，训练从 step=1 重跑（省最耗时两步）。<br />
+            🟡 <Text strong>可抢救(mapper失败)</Text>：database.db 已有效但 sparse/0 三件套缺失 → 点「仅重跑 mapper」补齐后即可真续训。<br />
+            ⚪ <Text strong>素材残缺</Text>：db 也无效，需从头训练。
+          </div>
+        }
+      />
+    </div>
   );
 };
 

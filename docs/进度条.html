@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>最终版：修复最终阶段变色问题</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { background: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+  .panel { background: #fff; border-radius: 20px; padding: 30px 40px; width: 900px; box-shadow: 0 10px 30px rgba(0,0,0,0.05); }
+  
+  /* 头部 */
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 35px; }
+  .head h3 { font-size: 18px; color: #1e293b; display: flex; gap: 8px; margin: 0; }
+  .head h3 span { width: 4px; height: 18px; background: #f59e0b; border-radius: 2px; display: inline-block; }
+  .global-badge { background: #e0f2fe; color: #0284c7; padding: 6px 16px; border-radius: 20px; font-size: 14px; font-weight: 500; }
+
+  /* 核心步骤容器 */
+  .stepper-core { display: flex; flex-direction: column; align-items: center; position: relative; }
+  .dots-row { display: flex; width: 100%; align-items: center; position: relative; }
+  .dot-item { display: flex; flex-direction: column; align-items: center; position: relative; flex: 1; cursor: pointer; }
+  
+  /* 圆圈内部布局：使用 flex-col 将文字与底部的勾号完美叠放居中 */
+  .dot-icon { 
+    width: 40px; 
+    height: 40px; 
+    border-radius: 50%; 
+    background: #f1f5f9; 
+    border: 2px solid #e2e8f0; 
+    display: flex; 
+    flex-direction: column; 
+    justify-content: center; 
+    align-items: center; 
+    transition: 0.3s; 
+  }
+  
+  /* 阶段文字（永远居中） */
+  .step-text {
+    font-size: 14px; 
+    font-weight: 600; 
+    color: #94a3b8; 
+    line-height: 1.2;
+  }
+  
+  /* 底部勾号标识（默认隐藏） */
+  .step-check {
+    font-size: 10px; 
+    font-weight: 700; 
+    display: none; 
+    line-height: 1;
+    margin-top: 1px;
+  }
+
+  /* 【状态样式】完成状态：纯绿色，打勾 */
+  .dot-item.completed .dot-icon { background: #22c55e; border-color: #22c55e; }
+  .dot-item.completed .step-text, 
+  .dot-item.completed .step-check { color: #ffffff; }
+  .dot-item.completed .step-check { display: block; }
+
+  /* 【状态样式】活跃状态：纯橙色，不打勾 */
+  .dot-item.active .dot-icon { background: #f59e0b; border-color: #f59e0b; animation: pulse 1.5s infinite; }
+  .dot-item.active .step-text { color: #ffffff; }
+  
+  /* 普通连接线 */
+  .dot-line { flex: 1; height: 2px; background: #e2e8f0; transition: 0.5s; }
+  .dot-line.active { background: #22c55e; }
+  
+  /* 悬浮提示 */
+  .tooltip-box { display: none; position: absolute; bottom: 50px; background: #1e293b; color: #fff; padding: 8px 12px; border-radius: 6px; width: 160px; text-align: center; font-size: 12px; line-height: 1.4; box-shadow: 0 4px 8px rgba(0,0,0,0.2); }
+  .tooltip-box::after { content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%); border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 6px solid #1e293b; }
+  .dot-item:hover .tooltip-box { display: block; }
+
+  /* 训练与完成之间的特殊连线（内嵌进度条） */
+  .progress-line-container {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .progress-line-track {
+    width: 100%;
+    height: 5px;
+    background: #e2e8f0;
+    border-radius: 4px;
+    overflow: hidden;
+    max-width: 200px;
+  }
+  .progress-line-fill {
+    height: 100%;
+    background: #f59e0b;
+    width: 0%;
+    transition: width 0.3s ease;
+  }
+  .progress-number {
+    font-size: 15px;
+    font-weight: 700;
+    color: #f59e0b;
+    margin-bottom: 6px;
+    font-family: monospace;
+    white-space: nowrap;
+  }
+
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.7; } }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="head">
+    <h3><span></span> 训练阶段</h3>
+    <span class="global-badge" id="globalNum">整体进度: 0.00%</span>
+  </div>
+
+  <div class="stepper-core">
+    <div class="dots-row" id="dotsRow"></div>
+  </div>
+</div>
+
+<script>
+  const stepsData = [
+    { id: 1, short: '特征', full: 'COLMAP 特征点提取', desc: '对输入图像提取 SIFT 特征点并生成描述子。' },
+    { id: 2, short: '匹配', full: 'COLMAP 特征匹配', desc: '基于特征描述子，对多帧图像进行全局匹配。' },
+    { id: 3, short: '稀疏', full: 'COLMAP 稀疏重建', desc: '计算相机位姿，生成初步的三维稀疏点云。' },
+    { id: 4, short: '训练', full: 'OpenSplat 模型训练', desc: '基于 3D Gaussian Splatting 算法进行神经网络训练。' },
+    { id: 5, short: '完成', full: '训练已完成', desc: '所有阶段执行完毕，模型成果已就绪。' }
+  ];
+  
+  let currentIdx = 0;
+  let stepTotal = 7000;
+  let stepCount = 0;
+  let timerInterval = null;
+
+  function renderNodes() {
+    const container = document.getElementById('dotsRow');
+    container.innerHTML = '';
+    // 重点：判断是否所有阶段都已经走完了
+    const isFinished = currentIdx >= stepsData.length;
+    
+    stepsData.forEach((step, i) => {
+      // 如果整体已结束，或者当前索引大于该步骤索引，即为完成状态
+      const isCompleted = isFinished || (i < currentIdx);
+      const isActive = !isFinished && (i === currentIdx);
+
+      const item = document.createElement('div');
+      item.className = `dot-item ${isCompleted ? 'completed' : (isActive ? 'active' : '')}`;
+      
+      // 动态构建圆圈内部 HTML：完成状态下会在文字下方追加一个勾号
+      let innerHtml = `<span class="step-text">${step.short}</span>`;
+      if (isCompleted) {
+        innerHtml += `<span class="step-check">✓</span>`;
+      }
+      
+      item.innerHTML = `
+        <div class="dot-icon">${innerHtml}</div>
+        <div class="tooltip-box"><b>${step.full}</b><br>${step.desc}</div>
+      `;
+      container.appendChild(item);
+
+      // 连线渲染逻辑（训练和完成之间放置进度条）
+      if (i < stepsData.length - 1) {
+        let lineEl;
+        if (i === 3) { // 这里的 3 是【训练】阶段
+          if (currentIdx < 3) {
+            lineEl = document.createElement('div');
+            lineEl.className = 'dot-line';
+          } else if (currentIdx === 3) {
+            lineEl = document.createElement('div');
+            lineEl.className = 'progress-line-container';
+            lineEl.id = 'specialProgressContainer';
+            const pct = stepTotal > 0 ? (stepCount / stepTotal) * 100 : 0;
+            const numberColor = pct === 100 ? '#22c55e' : '#f59e0b';
+            lineEl.innerHTML = `
+              <div class="progress-number" id="progressLineNum" style="color: ${numberColor}">${stepCount} / ${stepTotal}</div>
+              <div class="progress-line-track"><div class="progress-line-fill" id="progressLineFill" style="width: ${pct}%"></div></div>
+            `;
+          } else {
+            lineEl = document.createElement('div');
+            lineEl.className = 'dot-line active';
+          }
+        } else {
+          lineEl = document.createElement('div');
+          lineEl.className = `dot-line ${(isFinished || i < currentIdx) ? 'active' : ''}`;
+        }
+        container.appendChild(lineEl);
+      }
+    });
+  }
+
+  function updateStatus() {
+    const isTrainingStage = currentIdx === 3;
+    
+    if (isTrainingStage && stepTotal > 0) {
+      const localPercent = (stepCount / stepTotal) * 100;
+      document.getElementById('progressLineFill').style.width = localPercent + '%';
+      document.getElementById('progressLineNum').innerText = `${stepCount} / ${stepTotal}`;
+      if(localPercent === 100) {
+        document.getElementById('progressLineNum').style.color = '#22c55e';
+      }
+    }
+    
+    let localPercent = 0;
+    if (isTrainingStage && stepTotal > 0) {
+      localPercent = (stepCount / stepTotal) * 100;
+    } else {
+      localPercent = (currentIdx < 3) ? (currentIdx + 1) * 33.3 : 100;
+      if(localPercent > 100) localPercent = 100;
+    }
+    const globalPercent = (currentIdx * (100/stepsData.length)) + (localPercent * (1/stepsData.length));
+    document.getElementById('globalNum').innerText = '整体进度: ' + Math.min(globalPercent, 100).toFixed(2) + '%';
+  }
+
+  function startTimer() {
+    if(timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      if(currentIdx < 3) {
+        stepCount = 0;
+        completeStep();
+      } else if (currentIdx === 3) {
+        stepCount += 180;
+        if (stepCount >= stepTotal) {
+          stepCount = stepTotal;
+          updateStatus();
+          completeStep();
+        } else {
+          updateStatus();
+        }
+      } else if (currentIdx === 4) { 
+        // 【重要修复】走到索引4（即“完成”阶段）时，立刻结束，保证变成绿色
+        completeStep();
+      } else {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }, 350);
+  }
+
+  function completeStep() {
+    currentIdx++;
+    renderNodes(); 
+    updateStatus();
+    if (currentIdx < stepsData.length) {
+        stepCount = 0;
+    } else {
+        document.getElementById('globalNum').innerText = '整体进度: 100.00%';
+    }
+  }
+
+  renderNodes();
+  updateStatus();
+  startTimer();
+</script>
+</body>
+</html>

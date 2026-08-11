@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Input, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, theme,  } from 'antd';
-import { message } from '@/shared/message';
+import { Alert, App, Button, Input, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, theme,  } from 'antd';
 import {
   ApiOutlined,
   CloudOutlined,
@@ -46,7 +45,7 @@ const SourceTag: React.FC<{ source: string; hasValue: boolean }> = ({ source, ha
 };
 
 /** 复制文本到剪贴板 */
-const copyText = (text: string, msg: ReturnType<typeof message.useMessage>[0]) => {
+const copyText = (text: string, msg: ReturnType<typeof App.useApp>['message']) => {
   if (!text) return;
   if (navigator.clipboard?.writeText) {
     navigator.clipboard
@@ -319,7 +318,7 @@ const SecretField: React.FC<{
   onChange: (v: string) => void;
   source: string;
   sourceHasValue: boolean;
-  messageApi: ReturnType<typeof message.useMessage>[0];
+  messageApi: ReturnType<typeof App.useApp>['message'];
 }> = ({ label, configKey, value, isSecret, reveal, onRevealToggle, onChange, source, sourceHasValue, messageApi }) => {
   const { token } = useToken();
   return (
@@ -401,7 +400,7 @@ const ApiKeyTab = () => {
   const [edited, setEdited] = useState<Record<string, string | boolean>>({});
   const [showGuide, setShowGuide] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [messageApi, contextHolder] = message.useMessage();
+  const { message: messageApi } = App.useApp();
   const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const { token } = useToken();
 
@@ -694,8 +693,6 @@ const ApiKeyTab = () => {
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto', padding: '4px 4px 24px' }}>
-      {contextHolder}
-
       {/* 顶部标题 + 操作条 */}
       <div
         style={{
@@ -831,7 +828,7 @@ const ApiKeyTab = () => {
 const SecretToggle: React.FC<{
   active: boolean;
   onToggle: (checked: boolean) => void;
-  messageApi: ReturnType<typeof message.useMessage>[0];
+  messageApi: ReturnType<typeof App.useApp>['message'];
 }> = ({ active, onToggle, messageApi }) => (
   <Space size={6}>
     <Text type="secondary" style={{ fontSize: 12 }}>

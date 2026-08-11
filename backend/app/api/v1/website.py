@@ -78,6 +78,7 @@ async def list_nav_menus(
         root_stmt = root_stmt.order_by(NavMenu.sort_order)
         root_result = await db.execute(root_stmt)
         root_menus = root_result.scalars().all()
+        logger.info(f"[nav-menus] scope={scope} include_hidden={include_hidden} root_menus={len(root_menus)}")
 
         def _orm_to_dict(menu: NavMenu) -> dict:
             """将 NavMenu ORM 对象转为普通 dict（仅列字段，不含关系）。
@@ -219,7 +220,7 @@ async def create_nav_menu(
                             detail=f"Failed to create nav menu: {str(e)}")
 
 
-@nav_router.put("/{menu_id}", response_model=NavMenuResponse)
+@nav_router.put("/{menu_id}", response_model=NavMenuFlatResponse)
 async def update_nav_menu(
     menu_id: str,
     menu_data: NavMenuUpdate,
@@ -296,14 +297,16 @@ async def update_nav_menu(
         await db.commit()
         await db.refresh(menu)
         logger.info(f"NavMenu updated: {menu_id} by {current_user.username}")
-        return NavMenuResponse.model_validate(menu)
+        # ★ 2026-08-11 修复：用 FlatResponse 避免访问 children relationship 触发 lazy load（async 上下文崩溃）
+        return NavMenuFlatResponse.model_validate(menu)
     except HTTPException:
         raise
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to update nav menu: {str(e)}", exc_info=True)
+        # ★ 2026-08-11 修复：str(e) 含 {} 会导致 f-string 二次解析崩溃，改用 % 格式化
+        logger.error("Failed to update nav menu: %s", str(e), exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail=f"Failed to update nav menu: {str(e)}")
+                            detail="Failed to update nav menu: " + str(e))
 
 
 @nav_router.delete("/{menu_id}")

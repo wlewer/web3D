@@ -746,7 +746,11 @@ export const ThreepipeEditorPage: React.FC = () => {
     // === 基础交互插件 ===
     viewer.addPluginSync(new DropzonePlugin());
     viewer.addPluginSync(new PickingPlugin());
-    viewer.addPluginSync(new TransformControlsPlugin());
+    // ★ v2.6 用户反馈"拖动模型时出现蓝色圆点(gizmo)影响体验"。
+    //   TransformControlsPlugin(false) → 默认不激活变换 gizmo。
+    //   保留 Picking/选择能力，但拖动模型时不再显示三轴圆点手柄。
+    //   如需手动变换模型，可通过编辑器顶部「移动/旋转/缩放」按钮临时启用。
+    viewer.addPluginSync(new TransformControlsPlugin(false));
     viewer.addPluginSync(new EditorViewWidgetPlugin());
 
     // === 缓冲区插件 ===

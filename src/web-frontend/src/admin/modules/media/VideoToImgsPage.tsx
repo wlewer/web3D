@@ -12,8 +12,7 @@
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { message } from '@/shared/message';
-import { getApiBase } from '../../../utils/apiConfig';
-import type { FrameItem, VideoSession, ProgressStep } from './types';
+import { getApiBase, buildApiUrl } from '../../../utils/apiConfig';
 import VideoUploadPanel from './VideoUploadPanel';
 import ExtractSettingsPanel from './ExtractSettingsPanel';
 import FrameResultGrid from './FrameResultGrid';
@@ -157,13 +156,6 @@ const VideoToImgsPage: React.FC = () => {
       }
     } catch { /* 忽略 */ }
   }, []);
-
-  // ★ 任何 videoSessions 变化都自动持久化（确保刷新后可恢复，杜绝页签图丢失）
-  React.useEffect(() => {
-    if (videoSessions.length > 0) {
-      try { localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(videoSessions)); } catch { /* 静默 */ }
-    }
-  }, [videoSessions, SESSIONS_CACHE_KEY]);
 
   // 状态管理
   const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
@@ -319,6 +311,14 @@ const VideoToImgsPage: React.FC = () => {
   }
   // 兼容旧代码：results 指向当前活动 session 的 frames
   const [videoSessions, setVideoSessions] = useState<VideoSession[]>([]);
+
+  // ★ 任何 videoSessions 变化都自动持久化（确保刷新后可恢复，杜绝页签图丢失）
+  React.useEffect(() => {
+    if (videoSessions.length > 0) {
+      try { localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(videoSessions)); } catch { /* 静默 */ }
+    }
+  }, [videoSessions, SESSIONS_CACHE_KEY]);
+
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const activeSession = videoSessions.find(s => s.id === activeVideoId) || null;
   const results = activeSession?.frames || [];
@@ -403,12 +403,11 @@ const VideoToImgsPage: React.FC = () => {
      blurThreshold, ssimThreshold, minFrames, minOverlap,
      autoMatting, mattingModel, keepVideoLocal]);
 
-  const [cacheSavedAt, setCacheSavedAt] = useState<string | null>(() => {
-    try {
-      const raw = localStorage.getItem(`${CACHE_KEY}_meta`);
-      return raw ? JSON.parse(raw).savedAt : null;
-    } catch { return null; }
-  });
+  // 仅写不读的时间标记，用 ref 避免无意义的重渲染
+  const cacheSavedAtRef = useRef<string | null>(null);
+  const setCacheSavedAt = (savedAt: string | null) => {
+    cacheSavedAtRef.current = savedAt;
+  };
   const [etaLeft, setEtaLeft] = useState('0:01');
   // 注：saveResultToCache / restoreFromCache 已移除（缓存按钮和恢复按钮已删除）
   // setCacheSavedAt 仍由 useExtractOrchestration 内部调用（更新本地缓存时间标记）
@@ -749,10 +748,7 @@ const VideoToImgsPage: React.FC = () => {
       fd.append('model', mattingModel);
       // ★ 传递多边形区域坐标
       fd.append('polygon_points', JSON.stringify(normPoly));
-      const base = getApiBase();
-      const url = base
-        ? `${base}/api/v1/media/matting/interactive`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-        : '/api/v1/media/matting/interactive';
+      const url = buildApiUrl('/api/v1/media/matting/interactive');
       const resp = await fetch(url, { method: 'POST', body: fd });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
@@ -865,10 +861,7 @@ const VideoToImgsPage: React.FC = () => {
       fd.append('polygon_points', JSON.stringify(normPoly));
 
       message.info(`开始批量抠图 ${pendingFrames.length} 帧，请稍候...`);
-      const base = getApiBase();
-      const url = base
-        ? `${base}/api/v1/media/matting/batch`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-        : '/api/v1/media/matting/batch';
+      const url = buildApiUrl('/api/v1/media/matting/batch');
 
       // ★ 步骤1：提交任务（后端同步处理，但我们在等待期间轮询进度）
       let data: any;
@@ -877,7 +870,7 @@ const VideoToImgsPage: React.FC = () => {
       // 启动进度轮询
       pollTimer = setInterval(async () => {
         try {
-          const statusBase = base || '';
+          const statusBase = getApiBase() || '';
           const statusUrl = statusBase
             ? `${statusBase}/api/v1/media/tasks/${taskId}`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
             : `/api/v1/media/tasks/${taskId}`;

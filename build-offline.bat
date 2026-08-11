@@ -27,9 +27,21 @@ where docker >nul 2>&1 || (echo [ERROR] 本机需要 Docker 来构建镜像 & pa
 REM ── 1. 前端打包 ──
 echo [INFO] 打包前端...
 if not exist "%FRONTEND_DIR%" (echo [ERROR] 前端目录不存在 & pause & exit /b 1)
-cd /d "%FRONTEND_DIR%"
-npm config get registry | findstr /C:"npmmirror" >nul || npm config set registry https://registry.npmmirror.com
-call npm install --no-audit --no-fund
+REM 🔴 Monorepo hoist 模式：依赖统一在根 node_modules，禁止在子目录 src\web-frontend 执行 npm install
+REM    否则会在子目录重建 node_modules（违反根目录规范 + 依赖分裂）
+REM    安装改到根目录；构建仍在子目录执行
+if not exist "%PROJECT_ROOT%node_modules\vite" (
+    echo [INFO] 根依赖缺失，先在根目录安装（hoist）...
+    cd /d "%PROJECT_ROOT%"
+    npm config get registry | findstr /C:"npmmirror" >nul || npm config set registry https://registry.npmmirror.com
+    call npm install --no-audit --no-fund
+    cd /d "%FRONTEND_DIR%"
+) else (
+    echo [INFO] 根依赖已存在（hoist），跳过子目录 install
+    cd /d "%FRONTEND_DIR%"
+)
+REM 清理历史误建的子目录 node_modules 缓存（如有）
+if exist "%FRONTEND_DIR%\node_modules" (rmdir /s /q "%FRONTEND_DIR%\node_modules" 2>nul)
 call npm run build
 if not exist "%DIST_DIR%" (echo [ERROR] 前端打包失败 & pause & exit /b 1)
 echo [INFO] 前端打包完成

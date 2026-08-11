@@ -1,1 +1,0 @@
-import{n as e}from"./index-BSuw6GLZ.js";export{e as SparkEditor,e as default};

@@ -97,11 +97,11 @@ button {
 #viewerBranding:hover {
   color: #fff;
 }
-#viewerBranding > svg {
-  height: 16px;
+#viewerBranding > img {
+  height: 24px;
   width: auto;
   flex-shrink: 0;
-  padding: 8px;
+  padding: 3px;
   border-radius: 6px;
   background-color: rgba(0, 0, 0, 0.3);
 }
@@ -751,3 +751,5 @@ button {
 }
 
 /*# sourceMappingURL=index.css.map */
+/* 隐藏嵌入模式顶部三个按钮（annotationNav 分页导航） */
+#annotationNav { display: none !important; }

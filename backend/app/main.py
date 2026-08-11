@@ -31,24 +31,68 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 
-# 允许在 /static-models 下直接访问的 3D 模型扩展名白名单
-# 目的：models/ 整目录被挂载到 /static-models，若不限制，_work_<uid>/nerf_project/images/*.jpg
-# 等原始上传图会通过 URL 直接泄露（隐私/安全风险）。这里只放行模型文件，拒绝图片/JSON/目录。
+# ============================================================================
+# /static-models 安全白名单中间件（★ 高频踩坑点，务必理解后再改）
+# ----------------------------------------------------------------------------
+# 背景：整个项目根目录 models/ 被挂载到 URL 前缀 /static-models（见下方 mount）。
+#       models/ 里除了成品 PLY，还含大量训练中间产物：
+#         models/opensplat/_work_<uid>/nerf_project/images/*.jpg  ← 用户原始上传图
+#         models/opensplat/_work_<uid>/nerf_project/sparse/0/      ← COLMAP 相机/点云
+#      若不限制扩展名，任何人拼 URL 就能下载别人的原图（隐私泄露）。
+#
+# 因此：本中间件只放行 3D 模型二进制，其余一律 404。
+#   ✅ 放行：.ply .splat .spz .glb .gltf .obj .fbx .stl .drc .bin
+#   ❌ 拦截：.json（含 meta.json）、.jpg/.png（原图）、目录浏览、_work_ 目录等
+#
+# ⚠️ 重要推论（2026-08-09 确认）：
+#    - meta.json / lod-meta.json / *.webp 纹理【无法】经 /static-models 直接访问，
+#      必须通过后端 API（sog_service / models.py 导入接口）读取或代理。
+#    - 这正是"流式模型"必须走专用 API 而非裸 URL 的原因。
+# ============================================================================
 _STATIC_MODELS_ALLOWED_EXTS = {
     '.ply', '.splat', '.spz', '.glb', '.gltf', '.obj', '.fbx', '.stl', '.drc', '.bin',
 }
 
 
+# ★ 流式渲染必需：这些子目录下的 meta.json 是合法的流式索引（描述 webp 分片布局），
+#   不含敏感信息，必须放行，否则 SuperSplat 引擎拉到空响应 → 黑屏。
+#   其余 _work_*/原图/其它 .json 仍按白名单拦截。
+_STATIC_MODELS_JSON_ALLOWED_PREFIXES = (
+    '/static-models/converted/',
+    '/static-models/supersplat/',
+)
+
+
 class StaticModelsGuardMiddleware(BaseHTTPMiddleware):
-    """/static-models 扩展名白名单：仅放行 3D 模型文件，拦截图片/meta.json/_work_ 目录等。"""
+    """/static-models 扩展名白名单：仅放行 3D 模型文件，拦截图片/_work_ 目录等。
+
+    例外：converted/ 与 supersplat/ 子目录下的 meta.json 与 .webp 分片是流式渲染必需的
+    资源（meta.json 描述布局，webp 是 SOG 纹理分片），必须放行，否则 SuperSplat 引擎
+    报 'Unexpected end of JSON input' 或 404 导致黑屏。
+    原始上传图在 opensplat/_work_*/images/ 下（路径不含 converted/ 或 supersplat/），
+    故放行这两个前缀不会泄露用户原图。
+    """
 
     async def dispatch(self, request, call_next):
         path = request.url.path
         if path.startswith('/static-models'):
             ext = os.path.splitext(path)[1].lower()
             if ext not in _STATIC_MODELS_ALLOWED_EXTS:
-                # 非模型文件（含 _work_* 原始图片、meta.json、目录浏览）→ 拒绝
-                return Response(status_code=404)
+                in_allowed_prefix = any(
+                    path.startswith(p) for p in _STATIC_MODELS_JSON_ALLOWED_PREFIXES
+                )
+                if in_allowed_prefix:
+                    fname = os.path.basename(path).lower()
+                    # 放行 meta.json（流式索引）与 .webp（SOG 纹理分片）
+                    if ext == '.json' and fname == 'meta.json':
+                        pass  # 放行
+                    elif ext == '.webp':
+                        pass  # 放行流式纹理分片
+                    else:
+                        return Response(status_code=404)
+                else:
+                    # 非模型文件（含 _work_* 原始图片、其它 .json、目录浏览）→ 拒绝
+                    return Response(status_code=404)
         return await call_next(request)
 
 
@@ -179,7 +223,7 @@ def create_application() -> FastAPI:
             "environment": settings.ENVIRONMENT,
             "docs": "/docs",
             "health": "/health",
-            "admin_frontend": "http://localhost:5173/admin/login",
+            "admin_frontend": f"{settings.FRONTEND_URL}/admin/login",
             "message": "Web3D Platform API 服务正常运行中。请访问 /docs 查看API文档，或访问前端管理后台。"
         }
     
@@ -193,10 +237,13 @@ def create_application() -> FastAPI:
     async def redirect_to_admin():
         return RedirectResponse(url="/app/login.html")
     
-    # 配置CORS
+    # 配置CORS（合并默认白名单与生产追加来源，env: CORS_EXTRA_ORIGINS 可扩展，不破坏开发默认值）
+    _cors_origins = list(settings.CORS_ORIGINS)
+    if getattr(settings, "CORS_EXTRA_ORIGINS", None):
+        _cors_origins = _cors_origins + list(settings.CORS_EXTRA_ORIGINS)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS,
+        allow_origins=_cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -257,10 +304,12 @@ def create_application() -> FastAPI:
                         resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
                 return resp
 
+        # --- /app → web3D/backend/static/ ---
+        # 前端构建产物（dist）+ viewer26 引擎等。html=True 支持 SPA 入口。
         application.mount("/app", FixedMimeStaticFiles(directory=static_dir, html=True), name="static")
         logger.info(f"Static files mounted from: {static_dir} (with fixed MIME for 3D formats)")
     else:
-        # Docker 容器内路径
+        # Docker 容器内路径（/app/static）
         static_dir_docker = "/app/static"
         if os.path.exists(static_dir_docker):
             application.mount("/app", StaticFiles(directory=static_dir_docker, html=True), name="static")
@@ -268,7 +317,29 @@ def create_application() -> FastAPI:
         else:
             logger.warning(f"Static directory not found")
     
-    # 挂载生成模型的静态文件目录（用于浏览器直接访问自动保存的生成模型）
+    # ===========================================================================
+    # 静态文件挂载总表（★ 2026-08-09 固化，改路径前必看）
+    # ---------------------------------------------------------------------------
+    # __file__ = backend/app/main.py
+    #   os.path.dirname(__file__)               = backend/app
+    #   .parent                                 = backend
+    #   .parent.parent                          = web3D (项目根)
+    # 所以"上溯 3 层"的写法正确指向项目根目录。
+    #
+    # | URL 前缀            | 真实磁盘目录（绝对路径）                    | 用途              |
+    # |---------------------|-------------------------------------------|-------------------|
+    # | /app/**             | web3D/backend/static/                     | 前端构建产物+viewer|
+    # | /generation-models  | web3D/backend/uploads/generation/         | AI 生成模型        |
+    # | /static-models/**   | web3D/models/  ← 项目根(非backend!)       | 画廊/OpenSplat 主库|
+    # | /static/previews/** | web3D/previews/                           | 降采样预览         |
+    # | /supersplat-models  | web3D/models/supersplat/                  | SuperSplat 下载模型|
+    #
+    # ⚠️ 高频踩坑：/static-models 指向的是【项目根 models/】，
+    #    不是 backend/models/！backend/models/ 下只有残留 _work_refine_*。
+    #    真实 OpenSplat 产物在 web3D/models/opensplat/（82 ply + 39 log）。
+    # ===========================================================================
+
+    # --- /generation-models → web3D/backend/uploads/generation/ ---
     gen_models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads", "generation")
     gen_models_dir_abs = os.path.abspath(gen_models_dir)
     if os.path.exists(gen_models_dir_abs):
@@ -278,10 +349,12 @@ def create_application() -> FastAPI:
         logger.warning(f"Generation models directory not found: {gen_models_dir_abs}")
 
 
-    # ========== 挂载根目录 models/ 静态文件 ==========
-    # 前端画廊页面可以直接访问 /static-models/ 获取模型文件
-    # 需同时配置 Vite proxy 代理 /static-models -> http://localhost:8000/static-models
-    # 注意：__file__ 是 backend/app/main.py，需要上溯 3 层到项目根目录 web3D/
+    # ========== /static-models → 项目根 web3D/models/ ==========
+    # 前端画廊页面可直接访问 /static-models/opensplat/xxx.ply 等模型二进制。
+    # 需同时配置 Vite proxy：/static-models -> http://localhost:8000/static-models
+    # 注意：受上方 StaticModelsGuardMiddleware 白名单约束，仅 3D 模型扩展名可访问，
+    #      meta.json / *.webp / 原图一律 404（见中间件注释）。
+    # __file__=backend/app/main.py → 上溯 3 层 → 项目根 web3D/，再拼 "models"
     models_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         "models"
@@ -294,7 +367,9 @@ def create_application() -> FastAPI:
     else:
         logger.warning(f"Models directory not found: {models_dir_abs}")
 
-    # ========== 挂载降采样预览模型（注意不要用 /app/previews，会被 /app 静态文件挂载拦截）==========
+    # ========== /static/previews → 项目根 web3D/previews/ ==========
+    # 降采样预览模型。注意不能用 /app/previews（会被 /app 静态挂载前缀拦截）。
+    # __file__=backend/app/main.py → 上溯 2 层到 backend → 再 ".." 到 web3D → 拼 "previews"
     previews_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "previews")
     previews_dir_abs = os.path.abspath(previews_dir)
     if os.path.exists(previews_dir_abs):
@@ -303,9 +378,11 @@ def create_application() -> FastAPI:
     else:
         logger.warning(f"Previews directory not found: {previews_dir_abs}")
 
-    # ========== 挂载 SuperSplat 下载模型静态文件 ==========
-    # SuperSplat 模型存储在 D:\HBuilderProjects\web3D\models\supersplat\
-    # ★ 修复(2026-08-03)：与 /static-models 一致，需上溯 3 层到项目根 web3D/
+    # ========== /supersplat-models → 项目根 web3D/models/supersplat/ ==========
+    # SuperSplat 下载/转换后的模型（含 meta.json + *.webp 流式分片）存放目录。
+    # ★ 修复(2026-08-03)：与 /static-models 一致，需上溯 3 层到项目根 web3D/。
+    # 注意：此路由未套白名单中间件，故其下的 meta.json / *.webp 可经此 URL 直接访问
+    #      （这是流式渲染能裸加载 meta.json 的原因，与 /static-models 不同）。
     supersplat_models_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
         "models", "supersplat"

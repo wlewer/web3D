@@ -1,1 +1,0 @@
-import{s as e}from"./index-Ct4qA9FE.js";export{e as GalleryPage,e as default};

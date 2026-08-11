@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>网格模型查看器</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --safe-t: env(safe-area-inset-top, 0px);
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --safe-l: env(safe-area-inset-left, 0px);
+      --safe-r: env(safe-area-inset-right, 0px);
+    }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #05080f; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; touch-action: none; }
+    .back-fab { position: absolute; top: calc(12px + var(--safe-t)); left: calc(12px + var(--safe-l));
+      z-index: 20; padding: 10px 14px; border-radius: 999px; background: rgba(10,16,28,.8); color: #fff;
+      border: 1px solid rgba(255,255,255,.12); font-size: 14px; font-weight: 700; backdrop-filter: blur(6px); cursor: pointer; }
+    .loader { position: absolute; inset: 0; z-index: 15; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 16px; background: rgba(5,8,15,.94); transition: opacity .3s; }
+    .loader.hidden { opacity: 0; pointer-events: none; }
+    .spinner { width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,.12);
+      border-top-color: #22d3ee; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .load-text { font-size: 14px; color: #cbd5e1; font-family: system-ui, sans-serif; }
+    .progress { width: 70%; max-width: 320px; height: 8px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; }
+    .progress > i { display: block; height: 100%; width: 0%; border-radius: 99px;
+      background: linear-gradient(90deg, #22d3ee, #ec4899); transition: width .15s; }
+    .load-pct { font-size: 12px; color: #8a96ad; font-family: system-ui, sans-serif; }
+  </style>
+  <style>
+    .snapshot-fab {
+      position: fixed; right: calc(12px + env(safe-area-inset-right)); bottom: calc(22px + env(safe-area-inset-bottom));
+      z-index: 20; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 10px 14px; border-radius: 999px; border: 1px solid rgba(120,160,255,0.35);
+      background: rgba(12,20,38,0.78); color: #e8eefc; font: 600 13px/1 -apple-system, "PingFang SC", sans-serif;
+      backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,0.4); cursor: pointer; touch-action: manipulation;
+    }
+    .snapshot-fab:active { transform: scale(0.95); }
+    .snapshot-toast {
+      position: fixed; left: 50%; bottom: calc(78px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(12px);
+      z-index: 21; padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none; transition: all .25s ease;
+      background: rgba(20,30,50,0.9); color: #fff; font: 13px/1.4 -apple-system, "PingFang SC", sans-serif; border: 1px solid rgba(120,160,255,0.25);
+    }
+    .snapshot-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    /* ★ 拍照保存的海报：作为加载封面（模型就绪后淡出） */
+    .load-poster {
+      position: fixed; inset: 0; z-index: 16; margin: 0; padding: 0; border: 0;
+      background-color: #05080f; background-size: cover; background-position: center;
+      background-repeat: no-repeat; opacity: 1; transition: opacity .35s ease;
+    }
+    .load-poster.hidden { opacity: 0; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <button class="back-fab" id="backFab">‹ 模型库</button>
+  <button class="snapshot-fab" id="snapshotFab" title="拍照记录当前镜头">
+    <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:currentColor"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M20 6h-2.5l-1.5-2h-7L7.5 6H5c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h15c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2Zm-10 13c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6Z"/></svg>
+    拍照
+  </button>
+  <div class="snapshot-toast" id="snapshotToast">已保存海报与镜头坐标</div>
+  <div id="app"></div>
+  <div class="loader" id="loader">
+    <div class="spinner"></div>
+    <div class="load-text" id="loadText">网格模型加载中…</div>
+    <div class="progress"><i id="bar"></i></div>
+    <div class="load-pct" id="pct"></div>
+  </div>
+  <!-- ★ 拍照保存的海报封面（加载期间显示，模型就绪后淡出） -->
+  <div class="load-poster hidden" id="loadPoster"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+    import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+
+    const app = document.getElementById('app');
+    const loaderEl = document.getElementById('loader');
+    const loadText = document.getElementById('loadText');
+    const bar = document.getElementById('bar');
+    const pct = document.getElementById('pct');
+    const backFab = document.getElementById('backFab');
+
+    function post(type, payload) {
+      try { window.parent.postMessage(payload !== undefined ? JSON.stringify({ type, progress: payload }) : type, '*'); }
+      catch (e) {}
+    }
+
+    // 场景
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x05080f);
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 1000);
+    camera.position.set(0, 0, 5);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    app.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    dir.position.set(3, 5, 4);
+    scene.add(dir);
+    const dir2 = new THREE.DirectionalLight(0x88aaff, 0.5);
+    dir2.position.set(-4, -2, -3);
+    scene.add(dir2);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    // 网格模型轻量自动旋转（借鉴官网质感）；?autorotate=0 可关闭省电
+    const _params0 = new URL(location.href).searchParams;
+    controls.autoRotate = _params0.get('autorotate') !== '0';
+    controls.autoRotateSpeed = 0.9;
+
+    let objLoaded = false, firstFramePosted = false;
+
+    // ★ 拍照 / 海报 / 镜头坐标记录（mesh-viewer.html）
+    const LS_KEY = 'web3d_viewer_snapshots';
+    function getStore() { try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch(e){ return {}; } }
+    function setStore(store) { try { localStorage.setItem(LS_KEY, JSON.stringify(store)); } catch(e){} }
+    function getModelKey() { return new URL(location.href).searchParams.get('content') || 'default'; }
+    function readCamera() {
+      return {
+        p: camera.position.toArray(),
+        t: controls.target.toArray(),
+        z: controls.zoom
+      };
+    }
+    function applyCamera(cp) {
+      if (!cp) return false;
+      camera.position.fromArray(cp.p);
+      controls.target.fromArray(cp.t);
+      if (cp.z !== undefined) controls.zoom = cp.z;
+      controls.update();
+      camera.updateProjectionMatrix();
+      return true;
+    }
+    // 优先用 URL ?camera=（画廊点击带入），否则用本地保存
+    function restoreCamera() {
+      const urlCam = new URL(location.href).searchParams.get('camera');
+      if (urlCam) {
+        try { if (applyCamera(JSON.parse(urlCam))) return; } catch (e) {}
+      }
+      const rec = getStore()[getModelKey()];
+      if (rec && rec.camera) applyCamera(rec.camera);
+    }
+    // 缩放到最大边 ~480px，JPEG 0.82，避免 localStorage 配额被整屏 dataURL 撑爆
+    function capturePoster(canvas, maxEdge) {
+      maxEdge = maxEdge || 480;
+      const w = canvas.width, h = canvas.height;
+      if (!w || !h) return '';
+      const scale = Math.min(1, maxEdge / Math.max(w, h));
+      const ow = Math.max(1, Math.round(w * scale));
+      const oh = Math.max(1, Math.round(h * scale));
+      const off = document.createElement('canvas');
+      off.width = ow; off.height = oh;
+      const ctx = off.getContext('2d');
+      ctx.drawImage(canvas, 0, 0, ow, oh);
+      try { return off.toDataURL('image/jpeg', 0.82); } catch (e) { return ''; }
+    }
+    // 加载期封面（拍照保存的海报）
+    const posterEl = document.getElementById('loadPoster');
+    function showLoadPoster() {
+      try {
+        const rec = getStore()[getModelKey()];
+        if (rec && rec.poster && posterEl) {
+          posterEl.style.backgroundImage = 'url(' + rec.poster + ')';
+          posterEl.classList.remove('hidden');
+        }
+      } catch (e) {}
+    }
+    function hideLoadPoster() { if (posterEl) posterEl.classList.add('hidden'); }
+
+    const btn = document.getElementById('snapshotFab');
+    const toast = document.getElementById('snapshotToast');
+    if (btn) {
+      function showToast(msg) { toast.textContent = msg; toast.classList.add('show'); setTimeout(() => toast.classList.remove('show'), 1800); }
+      btn.addEventListener('click', () => {
+        const canvas = renderer.domElement;
+        const posterUrl = capturePoster(canvas);
+        if (!posterUrl) { showToast('截图失败'); return; }
+        const store = getStore();
+        store[getModelKey()] = { poster: posterUrl, camera: readCamera(), savedAt: Date.now() };
+        setStore(store);
+        if (posterEl) posterEl.style.backgroundImage = 'url(' + posterUrl + ')';
+        showToast('已保存海报与镜头坐标');
+      });
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+      // 首帧渲染后通知父层揭开海报（与 supersplat viewer26 的 viewer:first-frame 对齐）
+      if (objLoaded && !firstFramePosted) {
+        firstFramePosted = true;
+        post('viewer:first-frame');
+      }
+    }
+    animate();
+
+    function onResize() {
+      const w = window.innerWidth, h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    }
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+
+    // 帧定相机：根据包围盒自动取景
+    function frameObject(obj) {
+      const box = new THREE.Box3().setFromObject(obj);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const fov = camera.fov * Math.PI / 180;
+      let dist = (maxDim / 2) / Math.tan(fov / 2);
+      dist *= 1.6;
+      obj.position.sub(center);
+      camera.position.set(0, 0, dist);
+      camera.near = dist / 100;
+      camera.far = dist * 100;
+      camera.updateProjectionMatrix();
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
+
+    function setProgress(p, text) {
+      bar.style.width = p + '%';
+      pct.textContent = p + '%';
+      if (text) loadText.textContent = text;
+    }
+    function finish() {
+      loaderEl.classList.add('hidden');
+      hideLoadPoster();
+      post('viewer:loaded');
+      try { window.parent.postMessage('model-ready', '*'); } catch (e) {}
+    }
+    function fail(msg) {
+      loadText.textContent = '加载失败：' + msg;
+      bar.style.width = '0%';
+      pct.textContent = '';
+      post('viewer:error:' + msg);
+    }
+
+    // 加载器
+    const loaders = {
+      glb: new GLTFLoader(), gltf: new GLTFLoader(),
+      obj: new OBJLoader(), stl: new STLLoader(),
+    };
+
+    function onLoad(result, fmt) {
+      let obj;
+      if (fmt === 'glb' || fmt === 'gltf') {
+        obj = result.scene || result.scenes[0];
+      } else if (fmt === 'obj') {
+        obj = result; // Group
+        obj.traverse((c) => { if (c.isMesh && (!c.material || c.material.length === 0)) {
+          c.material = new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.6, metalness: 0.1 });
+        }});
+      } else { // stl
+        const mesh = new THREE.Mesh(result, new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.5, metalness: 0.15 }));
+        obj = mesh;
+      }
+      if (obj && obj.isMesh && obj.geometry && !obj.geometry.attributes.normal) {
+        obj.geometry.computeVertexNormals();
+      }
+      scene.add(obj);
+      frameObject(obj);
+      objLoaded = true;
+      restoreCamera();
+      showLoadPoster();
+      finish();
+    }
+
+    // ★ blob: URL 不带扩展名（制作页的本地文件预览就是这种），
+    //   此时必须靠 &fmt= 显式指定，否则一律回退成 glb 会导致 OBJ/STL/GLTF 加载失败。
+    function detectFmt(url, hint) {
+      const h = (hint || '').toLowerCase();
+      if (['gltf', 'glb', 'obj', 'stl'].includes(h)) return h;
+      const u = (url || '').toLowerCase();
+      if (u.endsWith('.gltf')) return 'gltf';
+      if (u.endsWith('.glb')) return 'glb';
+      if (u.endsWith('.obj')) return 'obj';
+      if (u.endsWith('.stl')) return 'stl';
+      return 'glb';
+    }
+
+    function start() {
+      const params = new URL(location.href).searchParams;
+      const content = params.get('content');
+      if (!content) { fail('缺少模型 URL'); return; }
+      const fmt = detectFmt(content, params.get('fmt'));
+      const loaderImpl = loaders[fmt];
+      if (!loaderImpl) { fail('不支持的格式: ' + fmt); return; }
+
+      setProgress(0, '网格模型加载中…');
+      try {
+        loaderImpl.load(
+          content,
+          (res) => onLoad(res, fmt),
+          (ev) => {
+            if (ev && ev.lengthComputable && ev.total) {
+              setProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)), '网格模型加载中…');
+              post('viewer:progress', Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+            } else if (ev && ev.loaded) {
+              // 未知总量：显示已加载大小
+              pct.textContent = (ev.loaded / 1048576).toFixed(1) + ' MB';
+            }
+          },
+          (err) => fail(err && err.message ? err.message : String(err))
+        );
+      } catch (e) {
+        fail(e.message || String(e));
+      }
+    }
+
+    // ★ 与 viewer.html 保持一致：local=1（制作页 iframe 内的本地预览）时，
+    //   返回键不做页面跳转，改为通知父页关闭预览层，否则会在 iframe 里再套一层画廊首页。
+    backFab.addEventListener('click', (e) => {
+      if (new URL(location.href).searchParams.has('local')) {
+        e.preventDefault();
+        try { window.parent.postMessage('local-close', '*'); } catch (_) {}
+        return;
+      }
+      if (history.length > 1) history.back();
+      else location.href = './index.html';
+    });
+
+    start();
+  </script>
+</body>
+</html>

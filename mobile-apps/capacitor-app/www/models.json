@@ -1,0 +1,183 @@
+[
+  {
+    "id": "dino-skeleton",
+    "name": "恐龙骨架",
+    "en": "Dino Skeleton",
+    "category": "流式加载",
+    "format": "streaming",
+    "engine": "SuperSplat",
+    "size": 26227808,
+    "path": "./models/streaming/dino-skeleton/meta.json",
+    "thumb": "./thumbs/dino-skeleton.png",
+    "desc": "恐龙化石骨架的3D高斯泼溅重建，骨骼结构层次分明。",
+    "techTags": [
+      "streaming",
+      "refine"
+    ],
+    "streaming": true
+  },
+  {
+    "id": "raccoon",
+    "name": "小浣熊",
+    "en": "Raccoon",
+    "category": "流式加载",
+    "format": "streaming",
+    "engine": "SuperSplat",
+    "size": 79587362,
+    "path": "./models/streaming/raccoon/meta.json",
+    "thumb": "./thumbs/raccoon.png",
+    "desc": "小浣熊3DGS模型，毛发细节丰富，渐进式流式加载。",
+    "techTags": [
+      "streaming",
+      "animal",
+      "refine"
+    ],
+    "streaming": true
+  },
+  {
+    "id": "ferrari-race",
+    "name": "法拉利赛车",
+    "en": "Ferrari Race",
+    "category": "流式加载",
+    "format": "streaming",
+    "engine": "SuperSplat",
+    "size": 122624924,
+    "path": "./models/streaming/ferrari-race/meta.json",
+    "thumb": "./thumbs/ferrari-race.png",
+    "desc": "法拉利赛车流式高斯泼溅，车身曲线与光影效果出众。",
+    "techTags": [
+      "streaming",
+      "refine"
+    ],
+    "streaming": true
+  },
+  {
+    "id": "fireplace",
+    "name": "壁炉的客厅",
+    "en": "Fireplace",
+    "category": "流式加载",
+    "format": "streaming",
+    "engine": "SuperSplat",
+    "size": 145963420,
+    "path": "./models/streaming/fireplace/meta.json",
+    "thumb": "./thumbs/fireplace.png",
+    "desc": "壁炉客厅场景的流式3DGS渲染，室内光影氛围感强。",
+    "techTags": [
+      "streaming",
+      "refine"
+    ],
+    "streaming": true
+  },
+  {
+    "id": "four-models",
+    "name": "四模型组",
+    "en": "4-Models",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 24431520,
+    "path": "./models/four-models.ply",
+    "thumb": "./thumbs/four-models.png",
+    "desc": "四个独立模型合集的高斯泼溅点云，细节完整。",
+    "techTags": [
+      "ai",
+      "refine"
+    ]
+  },
+  {
+    "id": "butterfly",
+    "name": "AI 蝴蝶",
+    "en": "Butterfly",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 9397778,
+    "path": "./models/butterfly.ply",
+    "thumb": "./thumbs/butterfly.webp",
+    "desc": "由 AI 生成的蝴蝶三维模型，翅膀半透明质感逼真。",
+    "techTags": [
+      "animal",
+      "ai",
+      "refine"
+    ]
+  },
+  {
+    "id": "robot-head",
+    "name": "机器人头",
+    "en": "Robot Head",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 10716112,
+    "path": "./models/robot-head.ply",
+    "thumb": "./thumbs/robot-head.webp",
+    "desc": "卡通机器人头部模型，适合作为吉祥物或展示件。",
+    "techTags": [
+      "refine"
+    ]
+  },
+  {
+    "id": "burger",
+    "name": "经典汉堡",
+    "en": "Burger",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 18804540,
+    "path": "./models/burger.ply",
+    "thumb": "./thumbs/burger.webp",
+    "desc": "3D 高斯泼溅重建的经典汉堡，表面纹理与光影细节丰富。",
+    "techTags": [
+      "food",
+      "refine"
+    ]
+  },
+  {
+    "id": "penguin",
+    "name": "企鹅",
+    "en": "Penguin",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 30241573,
+    "path": "./models/penguin.ply",
+    "thumb": "./thumbs/penguin.webp",
+    "desc": "圆润可爱的企鹅模型，毛发级高斯点云细腻。",
+    "techTags": [
+      "animal",
+      "refine"
+    ]
+  },
+  {
+    "id": "dessert",
+    "name": "甜点",
+    "en": "Dessert",
+    "category": "3DGS点云",
+    "format": "PLY",
+    "engine": "SuperSplat",
+    "size": 48260409,
+    "path": "./models/dessert.ply",
+    "thumb": "",
+    "desc": "3D 高斯泼溅重建的甜点，食材层次清晰可见。",
+    "techTags": [
+      "food",
+      "refine"
+    ]
+  },
+  {
+    "id": "butterfly-gs",
+    "name": "AI蝴蝶·流式",
+    "en": "Butterfly Streaming",
+    "category": "流式加载",
+    "format": "streaming",
+    "engine": "SuperSplat",
+    "size": 1979279,
+    "path": "./models/streaming/butterfly-gs/meta.json",
+    "thumb": "",
+    "desc": "由 AI 蝴蝶 PLY 经后端 splat-transform 生成的流式高斯泼溅模型，渐进式加载。",
+    "techTags": [
+      "streaming"
+    ],
+    "streaming": true
+  }
+]

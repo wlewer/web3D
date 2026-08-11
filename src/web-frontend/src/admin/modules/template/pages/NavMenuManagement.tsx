@@ -4,7 +4,7 @@
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import { Button, Space, Tag, Switch, Input, InputNumber, Popconfirm, Card, Tooltip, Select, Form, Drawer, Modal, Row, Col, Divider, Tabs, Radio, type TableColumnsType,  } from 'antd';
+import { Button, Space, Tag, Switch, Input, InputNumber, Popconfirm, Card, Tooltip, Select, Form, Drawer, Modal, Row, Col, Divider, Tabs, Radio, Alert, type TableColumnsType,  } from 'antd';
 import { message } from '@/shared/message';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, ReloadOutlined,
@@ -96,10 +96,6 @@ export const NavMenuManagement: React.FC = () => {
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [engineKey, setEngineKey] = useState<string>('');
   const [form] = Form.useForm();
-  // 监听路由路径，动态判断是否为后台菜单（用于区分 component_key 必填逻辑）
-  const routeValue = Form.useWatch('route', form);
-  const isAdminMenu = typeof routeValue === 'string' && routeValue.startsWith('/admin');
-
   // 获取列表
   const fetchMenus = useCallback(async () => {
     setLoading(true);
@@ -185,17 +181,10 @@ export const NavMenuManagement: React.FC = () => {
         is_visible: menu.isVisible,
         // 懒加载（基本配置）：基于 IntersectionObserver，3+ 列布局默认开启
         lazy_load: (menu as any).lazyLoad === true,
-        // 「高级设置」字段（数据库有但前端暂未消费，仅占位）
+        // 「高级设置」通用字段（官网导航仅下列有效；后台专属字段 menu_type/component_key/perms/redirect/always_show/keep_alive/show_badge 已在本页面隐藏）
         auth_required: (menu as any).authRequired,
         terminal: (menu as any).terminal || 'web',
-        menu_type: (menu as any).menuType ?? 1,
-        component_key: (menu as any).componentKey || '',
-        perms: (menu as any).perms || '',
-        redirect: (menu as any).redirect || '',
         is_hidden: (menu as any).isHidden ?? false,
-        always_show: (menu as any).alwaysShow ?? false,
-        keep_alive: (menu as any).keepAlive ?? false,
-        show_badge: (menu as any).showBadge ?? false,
         route_params: typeof (menu as any).routeParams === 'string'
           ? (menu as any).routeParams
           : ((menu as any).routeParams ? JSON.stringify((menu as any).routeParams, null, 2) : ''),
@@ -230,14 +219,7 @@ export const NavMenuManagement: React.FC = () => {
         lazy_load: false,  // false = 用自动判断（≥3 列开启）
         auth_required: false,
         terminal: 'web',
-        menu_type: 1,
-        component_key: '',
-        perms: '',
-        redirect: '',
         is_hidden: false,
-        always_show: false,
-        keep_alive: false,
-        show_badge: false,
         route_params: '',
       });
     }
@@ -258,17 +240,18 @@ export const NavMenuManagement: React.FC = () => {
         sort_order: values.sort_order,
         is_visible: values.is_visible,
         lazy_load: values.lazy_load === true,
-        // 「高级设置」字段（数据库有，前端暂未消费）
+        // 「高级设置」通用字段（官网导航仅下列有效）
         auth_required: values.auth_required ?? false,
         terminal: values.terminal || 'web',
-        menu_type: values.menu_type ?? 1,
-        component_key: values.component_key || null,
-        perms: values.perms || null,
-        redirect: values.redirect || null,
+        menu_type: 1, // 官网导航均为菜单类型，强制写入 1（与扁平结构一致）
         is_hidden: values.is_hidden ?? false,
-        always_show: values.always_show ?? false,
-        keep_alive: values.keep_alive ?? false,
-        show_badge: values.show_badge ?? false,
+        // 后台专属字段在本页面不出现，保存时显式清空为 null，避免与后台菜单数据混淆
+        component_key: null,
+        perms: null,
+        redirect: null,
+        always_show: false,
+        keep_alive: false,
+        show_badge: false,
         route_params: values.route_params && values.route_params.trim()
           ? (() => { try { return JSON.parse(values.route_params); } catch { return null; } })()
           : null,
@@ -572,10 +555,12 @@ export const NavMenuManagement: React.FC = () => {
       </Card>
 
       <Drawer
-        title={editingMenu ? '编辑导航菜单' : '新增导航菜单'}
+        id="nav-menu-drawer"
+        title={editingMenu ? `编辑官网导航 - ${editingMenu.label?.zh || editingMenu.label || editingMenu.route}` : '新增官网导航'}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         width={560}
+        destroyOnHidden
         extra={
           <Button type="primary" onClick={handleSave}>保存</Button>
         }
@@ -1075,21 +1060,24 @@ export const NavMenuManagement: React.FC = () => {
                 label: '高级设置',
                 children: (
                   <>
-                    <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                      以下字段已存入数据库（nav_menus 表对应列），但官网导航前端渲染管线暂未消费。
-                      保留用于将来扩展（如登录守卫、移动端 App 等），目前仅作数据占位。
-                    </div>
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message="官网导航为扁平结构，仅下列通用字段有效"
+                      description="后台菜单专属字段（目录类型、组件注册表 Key、重定向、红点角标等）在本页面已隐藏，避免数据混淆。如需配置后台管理菜单，请到「后台菜单管理」。"
+                    />
 
                     <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8' }}>权限 / 终端</Divider>
 
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="auth_required" label="需要登录" tooltip="数据库字段 auth_required：开启后该菜单需登录用户才能访问，但前端路由守卫暂未消费此字段">
+                        <Form.Item name="auth_required" label="需要登录" tooltip="数据库字段 auth_required：开启后该菜单需登录用户才能访问（前端路由守卫将消费此字段）">
                           <Switch />
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="terminal" label="终端" tooltip="数据库字段 terminal：web=PC 端，app=移动端。但前端目前未按 terminal 区分渲染目标">
+                        <Form.Item name="terminal" label="终端" tooltip="数据库字段 terminal：web=PC 端，app=移动端。前端目前未按 terminal 区分渲染目标，仅作数据记录">
                           <Select
                             options={[
                               { label: 'Web (PC)', value: 'web' },
@@ -1100,89 +1088,20 @@ export const NavMenuManagement: React.FC = () => {
                       </Col>
                     </Row>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>侧边栏 / 路由表现</Divider>
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>侧边栏显示</Divider>
 
                     <Row gutter={16}>
-                      <Col span={8}>
-                        <Form.Item name="is_hidden" label="侧边栏隐藏" tooltip="数据库字段 is_hidden：官网导航前端菜单组件暂未按此字段过滤">
+                      <Col span={12}>
+                        <Form.Item name="is_hidden" label="侧边栏隐藏" tooltip="数据库字段 is_hidden：开启后该菜单不在官网顶部导航栏显示（前端导航组件将消费此字段）">
                           <Radio.Group>
                             <Radio value={false}>显示</Radio>
                             <Radio value={true}>隐藏</Radio>
                           </Radio.Group>
                         </Form.Item>
                       </Col>
-                      <Col span={8}>
-                        <Form.Item name="always_show" label="始终显示根节点" tooltip="数据库字段 always_show：官网导航为扁平结构，该字段无意义，存值仅为后续扩展">
-                          <Radio.Group>
-                            <Radio value={false}>否</Radio>
-                            <Radio value={true}>是</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="keep_alive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展">
-                          <Radio.Group>
-                            <Radio value={false}>关闭</Radio>
-                            <Radio value={true}>开启</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
                     </Row>
 
-                    <Row gutter={16}>
-                      <Col span={8}>
-                        <Form.Item name="show_badge" label="红点角标" tooltip="数据库字段 show_badge：官网导航未渲染红点角标，存值仅为后续扩展">
-                          <Radio.Group>
-                            <Radio value={false}>否</Radio>
-                            <Radio value={true}>是</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="menu_type" label="菜单类型" tooltip="数据库字段 menu_type：0=目录 1=菜单。官网导航均为 1，目录类型不适用">
-                          <Radio.Group>
-                            <Radio value={0}>目录</Radio>
-                            <Radio value={1}>菜单</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item
-                          name="component_key"
-                          label="组件注册表 Key"
-                          tooltip="可选。先建菜单占位，后续开发完组件再回来绑定。留空则菜单创建后仍可访问，只是页面为空白占位。"
-                          hidden={!isAdminMenu}
-                        >
-                          <Select
-                            placeholder="可选：先建菜单，组件稍后绑定"
-                            allowClear
-                            disabled={!isAdminMenu}
-                            options={[
-                              { value: 'opensplat-group', label: 'OpenSplat 高斯生成' },
-                              { value: 'model-gallery', label: '模型画廊' },
-                              { value: 'model-list', label: '模型列表' },
-                              { value: 'model-log', label: '模型日志' },
-                              { value: 'nav-menu', label: '导航菜单管理' },
-                              { value: 'engine-config', label: '引擎配置管理' },
-                              { value: 'template-manager', label: '模板管理' },
-                              { value: 'system-settings', label: '系统设置' },
-                            ]}
-                            showSearch
-                            optionFilterProp="label"
-                          />
-                        </Form.Item>
-                      </Col>
-                    </Row>
-
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>路由参数 / 重定向</Divider>
-
-                    <Row gutter={16}>
-                      <Col span={12}>
-                        <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址；官网导航均为菜单类型，留空即可">
-                          <Input placeholder="如：/admin/models（目录类型常用）" />
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>路由参数 (route_params)</Divider>
 
                     <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
                       可选。JSON 对象，绑定到路由的动态参数（如 <code>{"{\"id\":\"123\"}"}</code>），目前前端路由层暂未消费。

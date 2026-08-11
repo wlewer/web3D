@@ -5,7 +5,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Button, Alert, Spin, Drawer, Select } from 'antd';
-import { getApiBase } from '../../../../utils/apiConfig';
+import { buildApiUrl } from '../../../../utils/apiConfig';
 const { Option } = Select;
 import {
   CloudUploadOutlined,
@@ -336,8 +336,7 @@ export const ExperimentalGeneration: React.FC = () => {
         formData.append('model_version', hunyuanModel);
       }
 
-      const API_BASE_URL = getApiBase();
-      const response = await fetch(`${API_BASE_URL}${mode.endpoint}`, {
+      const response = await fetch(buildApiUrl(mode.endpoint), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
@@ -368,8 +367,7 @@ export const ExperimentalGeneration: React.FC = () => {
     
     pollTimerRef.current = setInterval(async () => {
       try {
-        const API_BASE_URL = getApiBase();
-        const response = await fetch(`${API_BASE_URL}/api/v1/experimental/task/${taskId}`, {
+        const response = await fetch(buildApiUrl(`/api/v1/experimental/task/${taskId}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -401,8 +399,7 @@ export const ExperimentalGeneration: React.FC = () => {
           setStatusText('生成完成！');
           
           // 设置真实模型URL
-          const API_BASE_URL = getApiBase();
-          const modelUrl = `${API_BASE_URL}/api/v1/experimental/download/${taskId}`;
+          const modelUrl = buildApiUrl(`/api/v1/experimental/download/${taskId}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);

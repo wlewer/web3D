@@ -181,6 +181,11 @@ class NavMenuFlatResponse(BaseModel):
     class Config:
         from_attributes = True
 
+    # ★ 2026-08-11 修复：从数据库读取时 label/config/route_params 可能是 JSON 字符串，需自动解析
+    _parse_label = validator('label', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_config = validator('config', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_route_params = validator('route_params', pre=True, allow_reuse=True)(parse_json_field)
+
 
 class NavMenuFlatListResponse(BaseModel):
     """导航菜单平铺列表响应"""

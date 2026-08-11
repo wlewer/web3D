@@ -39,11 +39,14 @@
 - 项目现状：小程序9页面已上线、viewer-native可用、Spark引擎6适配器已就绪；capacitor-app探针已落地（画廊+engine-core复用项目技术+流式加载+多格式离线渲染），待真机验证后推进 Forge/Visionary/device-capability/mobile-optimizer/neon-cyber主题
 
 ## capacitor-app 探针项目（手机端 App）— Windows 踩坑
-- 位置：`capacitor-app/`，Capacitor 8 + WebView 包现有 supersplat-viewer26。
+- **位置已迁移（2026-08-11）**：`mobile-apps/capacitor-app/`（从根 `capacitor-app/` 迁至统一规范目录 `mobile-apps/`，与 `miniprogram` 并列）。根 `package.json` workspaces 已改 `["src/web-frontend","mobile-apps/capacitor-app"]`。
 - appId=com.web3d.viewer；配置用 `capacitor.config.json`（非 .ts，因 Win 装 TS 失败）。
 - **致命坑：`npx cap sync android` 在 Windows 上因 genie-safe-delete 的 trash 操作失败而中断**（删旧 assets/public 后不复制新文件）。可靠替代：`mkdir -p android/app/src/main/assets/public && cp -r www/. android/app/src/main/assets/public/` 手动镜像（Capacitor copy 本质即此）。
 - 同样 trash bug 使 `npm install -D typescript` 失败 → 故本项目放弃 .ts 配置，纯 JSON。
-- 现状（2026-07-30）：已内置 5 个真实 3DGS 模型（burger/butterfly/robot-head/pad-thai/penguin）+ 沉浸画廊列表 `www/index.html`（卡片网格+搜索+分类筛选，模型数据内联避免 WebView fetch 失败）+ `www/viewer.html`（含"‹ 模型库"返回浮标）。glb-viewer.html 因依赖外网 Google CDN 不纳入离线画廊。
+- **monorepo 依赖链接坑**：根 `D:\HBuilderProjects\web3D` 是 npm workspaces，`@capacitor/*` 被 hoist 到根 `node_modules`。若 app 级 `mobile-apps/capacitor-app/node_modules/@capacitor/` 被「规整依赖」误删成空目录，Gradle 报 `Could not resolve project :capacitor-android ... No variants exist`。修复：手动在 `mobile-apps/capacitor-app/node_modules/@capacitor/` 下 `ln -s ../../../../node_modules/@capacitor/{android,core,ios,splash-screen,cli}`。根 node_modules 完好对业务零影响，仅影响打包。
+- **gradle 构建锁坑（2026-08-11 解决）**：`C:\Users\boston\.gradle` 被外部进程/Defender 独占，`.lck` 锁无法 `takeown`/删除（无管理员权限），`gradlew` 与直接调 gradle 二进制均失败（native-platform.dll 初始化失败）。**可靠解法**：`$env:GRADLE_USER_HOME="D:\HBuilderProjects\web3D\.gradle-home"`，直接调已解压的 gradle 二进制 `C:\Users\boston\.gradle\wrapper\dists\gradle-8.14.3-all\<hash>\gradle-8.14.3\bin\gradle.bat assembleDebug --no-daemon` → BUILD SUCCESSFUL。已把 `.gradle-home/` 加入根 `.gitignore`。
+- **现状**：画廊首页已重构为顶部滑动分类标签（全部/流式加载/3DGS点云/网格模型）+ 流式横滑区。内置 13 个离线模型：5 个流式（four-models/dino-skeleton/raccoon/ferrari-race/fireplace，JSON+WebP格式）+ 5 个 PLY（butterfly/burger/penguin/robot-head/dessert）+ 3 个网格 Demo。流式模型用 `viewer.html?content=meta.json&webgl=1&noanim=1` 加载（noanim=干净查看器，剥离模型自带动画），PLY 用 `spark-viewer.html`，网格用 `mesh-viewer.html`。
+- 引擎复用：showcase 页面的引擎（EngineManager + Spark/Threepipe/Aholo/Iframe 6 适配器）**可以复用但需适配**：iframe 同源策略、模型文件本地化、CDN 依赖离线化、后端 API 本地 mock 是主要挑战。手机端当前用 engine-core.js（手动移植版）做 GPU 检测+格式路由。
 
 ## 公共前端 i18n 架构（官网中英文切换）— 重要
 - 双 locale 文件：`src/web-frontend/src/i18n/zh-CN.ts` 与 `en-US.ts`；`export type Translations = typeof zhCN`，**类型由 zh-CN 自动推导** → 在 zh-CN 加分区/键后 en-US 必须对称补，否则 TS 报类型错。

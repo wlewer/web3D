@@ -2,7 +2,7 @@
 """生成小体积真实网格样本：cube.obj / cube.stl / demo.glb（带顶点色），用于离线演示多格式渲染。"""
 import struct, json, os
 
-OUT = r"d:\HBuilderProjects\web3D\capacitor-app\www\models"
+OUT = r"d:\HBuilderProjects\web3D\mobile-apps/capacitor-app\www\models"
 os.makedirs(OUT, exist_ok=True)
 
 # 立方体 8 顶点

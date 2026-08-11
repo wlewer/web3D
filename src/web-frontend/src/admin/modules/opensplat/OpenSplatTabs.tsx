@@ -33,6 +33,10 @@ export const OpenSplatTabs: React.FC = () => {
   const [activeTab, setActiveTab] = useState('generation');
   /** 跨页签传递：模型列表点击「导入精修」时设置，生成页读取后清空 */
   const [importedModel, setImportedModel] = useState<ImportedRefineModel | null>(null);
+  /** ★ v2.22 训练启动信号：生成页进入训练任务时 +1，模型日志监听后启动 1s 自动刷新 */
+  const [trainingStartedTick, setTrainingStartedTick] = useState<number>(0);
+  /** ★ v2.26 切换到日志页签时的刷新信号 */
+  const [logTabActivatedTick, setLogTabActivatedTick] = useState<number>(0);
 
   /** 模型列表点击「导入精修」→ 切到生成页 + 传入模型 */
   const handleImportRefine = useCallback((model: any) => {
@@ -68,6 +72,7 @@ export const OpenSplatTabs: React.FC = () => {
           importedModel={importedModel}
           onImportConsumed={handleImportConsumed}
           onTrainingComplete={handleTrainingComplete}
+          onTrainingStart={setTrainingStartedTick}
         />
       ),
     },
@@ -79,7 +84,7 @@ export const OpenSplatTabs: React.FC = () => {
     {
       key: 'logs',
       label: <span><FileTextOutlined /> 模型日志</span>,
-      children: <OpenSplatLogs />,
+      children: <OpenSplatLogs trainingStartedTick={trainingStartedTick} logTabActivatedTick={logTabActivatedTick} />,
     },
   ];
 
@@ -93,7 +98,13 @@ export const OpenSplatTabs: React.FC = () => {
       `}</style>
       <Tabs
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={(key) => {
+          setActiveTab(key);
+          // ★ v2.26 切换到日志页签时发送刷新信号，确保任务列表立即更新
+          if (key === 'logs') {
+            setLogTabActivatedTick(t => t + 1);
+          }
+        }}
         items={items}
         size="large"
         destroyOnHidden={false}

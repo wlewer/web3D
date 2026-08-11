@@ -1878,8 +1878,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       const wasOrbitActive = orbitControllerRef.current?.isActive ?? false;
       if (wasOrbitActive) orbitControllerRef.current?.stop();
 
-      // 显示点击标记
-      showMarker(point);
+      // ★ v2.6 用户反馈"拖动/点击模型时出现蓝色圆点标记影响体验"
+      //   保留点击聚焦/相机迁移功能，但不再显示蓝色圆点视觉标记。
+      //   showMarker(point);
 
       const mode = cameraModeRef.current;
       const camera = cameraRef.current;

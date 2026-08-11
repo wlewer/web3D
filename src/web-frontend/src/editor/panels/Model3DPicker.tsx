@@ -183,7 +183,7 @@ export const Model3DPicker: React.FC<Model3DPickerProps> = ({
       onCancel={onCancel}
       width={800}
       footer={null}
-      destroyOnClose
+      destroyOnHidden
     >
       {/* 搜索和筛选栏 */}
       <Space style={{ width: '100%', marginBottom: 16 }} size={12}>

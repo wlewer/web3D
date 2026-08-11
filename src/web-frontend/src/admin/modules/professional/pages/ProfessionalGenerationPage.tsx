@@ -11,7 +11,7 @@
 import React, { useState, useRef, useEffect, Suspense } from 'react';
 import { Upload, Button, Alert, Spin, Progress, Drawer, Tag, Popover, Modal } from 'antd';
 import { message } from '@/shared/message';
-import { getApiBase } from '../../../../utils/apiConfig';
+import { buildApiUrl } from '../../../../utils/apiConfig';
 import {
   CloudUploadOutlined,
   PlayCircleOutlined,
@@ -26,6 +26,69 @@ import {
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, useGLTF, useProgress } from '@react-three/drei';
 import * as THREE from 'three';
+
+// ==================== 3D 模型生成持久化 ====================
+const GENERATION_TASK_KEY = 'professional_generation_task';
+
+interface GenerationTaskState {
+  /** 任务唯一标识（腾讯混元用 uid，其他引擎用 task_id） */
+  taskId: string | null;
+  /** 当前选中的模型 ID */
+  modelId: string;
+  /** 上传的图片 URL（base64 或远程 URL） */
+  imageUrl: string | null;
+  /** 当前状态：idle / generating / success / error */
+  status: 'idle' | 'generating' | 'success' | 'error';
+  /** 生成的模型下载/预览 URL */
+  generatedUrl: string | null;
+  /** 状态文本（如"正在生成3D模型..."） */
+  statusText: string;
+  /** 错误信息 */
+  errorMessage: string | null;
+  /** 开始时间戳（用于恢复时计算已耗时） */
+  startedAt: number | null;
+  /** 记录时间戳（用于判断数据新鲜度） */
+  savedAt: number;
+}
+
+/** 持久化任务状态到 localStorage */
+function persistGenerationTask(state: Partial<GenerationTaskState>) {
+  try {
+    const existing = getGenerationTask();
+    const merged: GenerationTaskState = {
+      taskId: state.taskId ?? existing?.taskId ?? null,
+      modelId: state.modelId ?? existing?.modelId ?? '',
+      imageUrl: state.imageUrl ?? existing?.imageUrl ?? null,
+      status: state.status ?? existing?.status ?? 'idle',
+      generatedUrl: state.generatedUrl ?? existing?.generatedUrl ?? null,
+      statusText: state.statusText ?? existing?.statusText ?? '',
+      errorMessage: state.errorMessage ?? existing?.errorMessage ?? null,
+      startedAt: state.startedAt ?? existing?.startedAt ?? null,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(GENERATION_TASK_KEY, JSON.stringify(merged));
+  } catch { /* 静默 */ }
+}
+
+/** 从 localStorage 读取生成任务状态 */
+function getGenerationTask(): GenerationTaskState | null {
+  try {
+    const raw = localStorage.getItem(GENERATION_TASK_KEY);
+    if (!raw) return null;
+    const parsed: GenerationTaskState = JSON.parse(raw);
+    // 超过 2 小时的数据视为过期，不恢复
+    if (Date.now() - parsed.savedAt > 2 * 60 * 60 * 1000) {
+      localStorage.removeItem(GENERATION_TASK_KEY);
+      return null;
+    }
+    return parsed;
+  } catch { return null; }
+}
+
+/** 清除持久化的生成任务 */
+function clearGenerationTask() {
+  try { localStorage.removeItem(GENERATION_TASK_KEY); } catch { /* 静默 */ }
+}
 
 // 官方示例图片列表
 const ALL_EXAMPLE_IMAGES = [
@@ -422,6 +485,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
   const pollTimerRef = useRef<any>(null);
   const elapsedTimerRef = useRef<any>(null);                   // 已用时长计时器
   const startTimeRef = useRef<number>(0);                       // 任务开始时间戳
+  const currentTaskIdRef = useRef<string | null>(null);         // ★ 当前生成任务ID（持久化恢复用）
   
   // 使用统计 - 从后端API获取（额度由腾讯云API直接管理）
   const [usedQuota, setUsedQuota] = useState<number>(0);
@@ -429,6 +493,61 @@ export const ProfessionalGenerationPage: React.FC = () => {
   
   // 示例图片抽屉
   const [examplesDrawerVisible, setExamplesDrawerVisible] = useState(false);
+
+  // ==================== 生成任务持久化（自动保存 + 刷新恢复） ====================
+  
+  /** 核心状态变化时自动持久化 */
+  useEffect(() => {
+    if (loading || generatedUrl || error) {
+      persistGenerationTask({
+        taskId: currentTaskIdRef.current,
+        modelId: currentModel,
+        imageUrl: previewImage || null,
+        status: loading ? 'generating' : (generatedUrl ? 'success' : (error ? 'error' : 'idle')),
+        generatedUrl: generatedUrl || null,
+        statusText,
+        errorMessage: error || null,
+        startedAt: startTimeRef.current || null,
+      });
+    }
+  }, [loading, generatedUrl, error, currentModel, previewImage, statusText]);
+
+  /** 页面加载时恢复进行中的任务（刷新后自动重连轮询） */
+  useEffect(() => {
+    const saved = getGenerationTask();
+    if (!saved || saved.status === 'idle' || saved.status === 'success') return;
+
+    // 恢复 UI 状态
+    setCurrentModel(saved.modelId);
+    if (saved.imageUrl) setPreviewImage(saved.imageUrl);
+    if (saved.statusText) setStatusText(saved.statusText);
+    if (saved.errorMessage) setError(saved.errorMessage);
+    setLoading(saved.status === 'generating');
+    setGeneratedUrl(saved.generatedUrl || '');
+    
+    if (saved.startedAt) {
+      startTimeRef.current = saved.startedAt;
+      // 恢复已耗时
+      const elapsedSoFar = Math.floor((Date.now() - saved.startedAt) / 1000);
+      setElapsedSec(elapsedSoFar);
+      // 重启计时器
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSec(prev => prev + 1);
+      }, 1000);
+    }
+
+    // 如果任务仍在进行中，重新启动轮询
+    if (saved.taskId && saved.status === 'generating') {
+      currentTaskIdRef.current = saved.taskId;
+      
+      // 根据模型类型选择对应的轮询函数
+      if (['hunyuan3d-cloud', 'hunyuan3d-pro', 'hunyuan3d-express'].includes(saved.modelId)) {
+        pollTaskStatus(saved.taskId);       // 腾讯混元轮询
+      } else {
+        pollGenerationStatus(saved.taskId); // 其他引擎轮询
+      }
+    }
+  }, []); // 仅组件挂载时执行一次
 
   // ==================== 模型API配置状态（动态获取） ====================
   const [modelApiStatus, setModelApiStatus] = useState<Record<string, {
@@ -445,7 +564,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
   const fetchModelApiStatus = async () => {
     try {
       const token = localStorage.getItem('access_token');
-      const response = await fetch(`${getApiBase()}/api/v1/settings/available-models`, {
+      const response = await fetch(buildApiUrl('/api/v1/settings/available-models'), {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {},
       });
       if (response.ok) {
@@ -532,7 +651,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
         return;
       }
       
-      const response = await fetch(`${getApiBase()}/api/v1/quota/balance`, {
+      const response = await fetch(buildApiUrl('/api/v1/quota/balance'), {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -617,6 +736,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
     setGeneratedUrl('');
     setError('');
     setSuccess('');
+    // ★ 用户更换图片时清除持久化任务
+    clearGenerationTask();
   };
 
   // ---- 多视角图片上传处理 ----
@@ -763,7 +884,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
       const endpoint = model.endpoint || '/api/v1/experimental/huggingface/upload';
       console.log('[Generation] Using endpoint:', endpoint, 'for model:', model.id);
 
-      const response = await fetch(`${getApiBase()}${endpoint}`, {
+      const response = await fetch(buildApiUrl(endpoint), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
@@ -799,6 +920,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
       if (!taskId) {
         throw new Error('服务端未返回任务ID');
       }
+      // ★ 保存 taskId 到 ref，供持久化使用
+      currentTaskIdRef.current = taskId;
       setSuccess('任务已提交，正在生成3D模型...');
       
       // 不再前端扣费，额度由云端API直接管理
@@ -842,7 +965,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           return;
         }
         
-        const response = await fetch(`${getApiBase()}/api/v1/experimental/task/${taskId}`, {
+        const response = await fetch(buildApiUrl(`/api/v1/experimental/task/${taskId}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -900,10 +1023,12 @@ export const ProfessionalGenerationPage: React.FC = () => {
           setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
           // 构建下载URL
-          const modelUrl = `${getApiBase()}/api/v1/experimental/download/${taskId}`;
+          const modelUrl = buildApiUrl(`/api/v1/experimental/download/${taskId}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
+          // ★ 持久化成功状态
+          persistGenerationTask({ status: 'success', generatedUrl: modelUrl, statusText: `生成完成！耗时 ${formatElapsed(totalElapsed)}` });
           
           console.log('[ProfessionalGeneration] Model generated successfully:', modelUrl);
         }
@@ -920,6 +1045,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
           }
           setError(`生成失败：${taskStatus.message || '未知错误'}`);
           setLoading(false);
+          // ★ 持久化失败状态
+          persistGenerationTask({ status: 'error', errorMessage: `生成失败：${taskStatus.message || '未知错误'}` });
         }
       } catch (err: any) {
         console.error('[ProfessionalGeneration] Poll error:', err);
@@ -969,7 +1096,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           return;
         }
 
-        const response = await fetch(`${getApiBase()}/api/v1/generation/status/${uid}`, {
+        const response = await fetch(buildApiUrl(`/api/v1/generation/status/${uid}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -1021,10 +1148,12 @@ export const ProfessionalGenerationPage: React.FC = () => {
           const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
           setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
-          const modelUrl = `${getApiBase()}/api/v1/generation/download/${uid}`;
+          const modelUrl = buildApiUrl(`/api/v1/generation/download/${uid}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
+          // ★ 持久化成功状态（其他引擎）
+          persistGenerationTask({ status: 'success', generatedUrl: modelUrl, statusText: `生成完成！耗时 ${formatElapsed(totalElapsed)}` });
         }
         
         if (genStatus.status === 'failed') {
@@ -1038,6 +1167,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
           }
           setError(`生成失败：${genStatus.message || '未知错误'}`);
           setLoading(false);
+          // ★ 持久化失败状态（其他引擎）
+          persistGenerationTask({ status: 'error', errorMessage: `生成失败：${genStatus.message || '未知错误'}` });
         }
       } catch (err: any) {
         if (retryCount >= maxRetries) {
@@ -1985,7 +2116,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           </Button>,
         ]}
         width={500}
-        destroyOnClose
+        destroyOnHidden
       >
         <div style={{
           fontSize: 13,

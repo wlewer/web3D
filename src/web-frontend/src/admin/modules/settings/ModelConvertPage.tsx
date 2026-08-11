@@ -875,7 +875,7 @@ const ModelConvertPage: React.FC = () => {
         onCancel={() => { setPreviewVisible(false); setPreviewRecord(null); }}
         footer={null} width={1000}
         styles={{ body: { padding: 0, height: 600, overflow: 'hidden' } }}
-        destroyOnClose>
+        destroyOnHidden>
         {viewerUrl ? (
           <iframe src={viewerUrl}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}

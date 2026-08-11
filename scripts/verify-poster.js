@@ -1,5 +1,9 @@
 /* 验证 poster 预览图在加载中是否显示（swiftshader 能显示普通图，验证加载中非黑屏） */
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const OUT_DIR = path.join(__dirname, '..', 'tests', 'artifacts', 'screenshots');
+fs.mkdirSync(OUT_DIR, { recursive: true });
 const URL = process.argv[2] || 'http://localhost:8000/app/streamed-sog/';
 
 (async () => {
@@ -34,7 +38,7 @@ const URL = process.argv[2] || 'http://localhost:8000/app/streamed-sog/';
     });
     console.log(`\n[${i * 4}s] poster 状态:`, JSON.stringify(st));
     // 截图整个页面
-    await page.screenshot({ path: 'D:/HBuilderProjects/web3D/_screencheck/poster_' + i + '.png' });
+    await page.screenshot({ path: path.join(OUT_DIR, 'poster_' + i + '.png') });
   }
 
   console.log('\n===== 关键日志 =====');

@@ -38,6 +38,19 @@ EXAMPLE_IMAGES_DIR = Path(__file__).resolve().parents[3] / "example_images"
 # 允许作为示例图的扩展名（集中管理，避免后续新增格式需改多处）
 _EXAMPLE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+# ★ v2.5 集中常量：所有 OpenSplat 相关路径统一从这里派生
+#   之前 models/opensplat、_logs、static-models/opensplat 分散在多处硬编码，
+#   一旦路径变更需要改十几个地方。现在统一在一个常量里：
+#   - OPENSLAT_DIR：实际磁盘目录（训练产物/P检查点/_work_工作目录都在这里）
+#   - OPENSLAT_LOGS_DIR：训练日志目录（<uid>.log 文件）
+#   - OPENSLAT_STATIC_PREFIX：URL 前缀（FastAPI /static-models 挂载点）
+OPENSLAT_DIR = Path(__file__).resolve().parents[4] / "models" / "opensplat"  # ★ parents[4]=项目根(web3D/)，非 parents[3](backend/)
+# ★ v2.40 统一日志真源：OpenSplat 日志/运行时快照/历史任务统一落 backend/logs/opensplat/
+#   （2026-08-10 从 models/opensplat/_logs/ 迁移；引用 settings.OPENSLAT_LOGS_DIR 单一常量）
+from app.config import settings as _gen_settings
+OPENSLAT_LOGS_DIR = Path(_gen_settings.OPENSLAT_LOGS_DIR)
+OPENSLAT_STATIC_PREFIX = "/static-models/opensplat"
+
 
 @router.get("/examples")
 async def list_example_images():
@@ -472,9 +485,10 @@ async def opensplat_generate(
         )
 
     store = get_task_store()
-    # 日志保留策略：_logs/ 日志超过上限时清理最旧的，避免长期堆积
+    # 日志保留策略：opensplat logs 超过上限时清理最旧的，避免长期堆积
     try:
-        _log_dir = opensplat_dir / '_logs'
+        _log_dir = OPENSLAT_LOGS_DIR
+        _log_dir.mkdir(parents=True, exist_ok=True)
         if _log_dir.exists():
             _logs = sorted(_log_dir.glob('*.log'), key=lambda f: f.stat().st_mtime)
             _MAX = 50
@@ -483,6 +497,16 @@ async def opensplat_generate(
                     _old.unlink(missing_ok=True)
     except Exception:
         pass
+    # ★ 修复：total_iters_int 必须在路由作用域先算（原来只在 real_train_blocking 内部定义，
+    #   但 set_task 在调用该函数之前就引用它 → NameError → 500）。
+    #   迭代优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000（与 real_train_blocking 一致）
+    _env_iters = os.getenv('OPENSPLAT_ITERS')
+    if iters and int(iters) > 0:
+        total_iters_int = int(iters)
+    elif _env_iters:
+        total_iters_int = int(_env_iters)
+    else:
+        total_iters_int = 7000
     import time as _t
     await store.set_task(uid, {
         'status': 'processing',
@@ -492,6 +516,7 @@ async def opensplat_generate(
         'engine': 'opensplat',
         'device': device,
         'gpu_info': gpu['info'],
+        'total_iters': total_iters_int,  # ★ 告知前端总步数
         'created_at': _t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime()),
         'ai': {
             'enabled': ai_enabled == '1',
@@ -510,21 +535,24 @@ async def opensplat_generate(
         """
         import subprocess as _sp
         from app.config import settings  # noqa: F401  (用于 AI LLM 配置注入)
-        project_root = Path(__file__).resolve().parents[4]
-        opensplat_dir = project_root / 'models' / 'opensplat'
+        # ★ v2.5 路径统一：使用全局 OPENSLAT_DIR 常量（顶层定义），避免硬编码
+        opensplat_dir = OPENSLAT_DIR
         opensplat_dir.mkdir(parents=True, exist_ok=True)
+        project_root = Path(__file__).resolve().parents[4]  # 兼容老逻辑：用于拼脚本路径
         script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
         if not script.exists():
             raise RuntimeError('train_pipeline.py 不存在')
-        # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 按设备默认
-        # （CPU 默认 7000 约 4-5h，GPU 默认 30000）
+        # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000
+        # ★ v1.7：用户明确初训默认 7000，不再按设备区分（CPU/GPU 都用 7000）。
+        #   若需更大步数请用前端滑块（最大 30000）或环境变量 OPENSPLAT_ITERS。
         env_iters = os.getenv('OPENSPLAT_ITERS')
         if iters and int(iters) > 0:
             final_iters = str(int(iters))
         elif env_iters:
             final_iters = env_iters
         else:
-            final_iters = '7000' if device == 'cpu' else '30000'
+            final_iters = '7000'
+        total_iters_int = int(final_iters)  # ★ 供 set_task 使用
         cmd = [
             sys.executable, str(script),
             '--images_dir', images_dir,
@@ -577,8 +605,8 @@ async def opensplat_generate(
         # 记录开始时间
         import time as _time
         progress_holder['started_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
-        # 日志持久化目录：models/opensplat/_logs/<uid>.log
-        log_dir = opensplat_dir / '_logs'
+        # 日志持久化目录：backend/logs/opensplat/<uid>.log（统一日志真源）
+        log_dir = OPENSLAT_LOGS_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / f"{uid}.log"
         stdout_buf = []
@@ -586,6 +614,12 @@ async def opensplat_generate(
         # 传入 _env 注入 LLM 配置供参数顾问使用
         proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
                          encoding='utf-8', errors='replace', env=_env)
+        # ★ v1.7 注册训练进程到 experimental 全局字典，允许 /cancel API 终止
+        try:
+            from app.api.v1.experimental import register_process, unregister_process
+            register_process(uid, proc)
+        except Exception as _e:
+            print(f"[WARN] register_process failed: {_e}")
         import re as _re
         _TS_RE = _re.compile(r'^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]')
         try:
@@ -640,6 +674,12 @@ async def opensplat_generate(
             progress_holder['started_at'] = progress_holder.get('started_at', '')
             raise RuntimeError(f"openSplat 训练超时（>{60*60*12}s）")
         # 记录结束时间
+        # ★ v1.7 注销训练进程（无论成功/异常），让 /cancel API 不再误以为在跑
+        try:
+            from app.api.v1.experimental import unregister_process
+            unregister_process(uid)
+        except Exception:
+            pass
         progress_holder['finished_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
         if rc != 0:
             # 把 train_pipeline 的真实错误透传，便于排查（不再撒谎回退占位）
@@ -652,20 +692,21 @@ async def opensplat_generate(
                 result_url = line.split('=', 1)[1].strip()
                 break
         if not result_url:
-            result_url = f'/static-models/opensplat/{uid}.ply'
+            result_url = f'{OPENSLAT_STATIC_PREFIX}/{uid}.ply'
         return result_url
 
     def mock_placeholder(uid: str) -> str:
         """占位产物：开源 banana 数据集 COLMAP 重建点云（真实高斯场景文件）。"""
         from shutil import copyfile
+        # ★ v2.5 路径统一
         project_root = Path(__file__).resolve().parents[4]
-        opensplat_dir = project_root / 'models' / 'opensplat'
+        opensplat_dir = OPENSLAT_DIR
         opensplat_dir.mkdir(parents=True, exist_ok=True)
         out_ply = opensplat_dir / f'{uid}.ply'
         sample_src = project_root / 'vendors' / 'openSplat' / 'validation' / 'datasets' / 'banana' / 'banana' / 'reconstruction.ply'
         if sample_src.exists():
             copyfile(sample_src, out_ply)
-            return f'/static-models/opensplat/{uid}.ply'
+            return f'{OPENSLAT_STATIC_PREFIX}/{uid}.ply'
         return ''
 
     async def train_task():
@@ -677,11 +718,22 @@ async def opensplat_generate(
 
         async def _pump():
             last = -1
+            last_step = ''
             while not progress_holder['done']:
                 pct = progress_holder['pct']
-                if pct != last:
-                    await store.update_task(uid, {'progress': pct})
+                step = progress_holder.get('step_info', '')
+                # 同时同步 progress + step_info（让前端能显示步数）
+                if pct != last or step != last_step:
+                    update_data: dict = {'progress': pct}
+                    if step:
+                        update_data['step_info'] = step
+                        # 从 step_info 提取 total_iters 供续训时使用
+                        sm = __import__('re').search(r'(\d+)/(\d+)', step)
+                        if sm:
+                            update_data['total_iters'] = int(sm.group(2))
+                    await store.update_task(uid, update_data)
                     last = pct
+                    last_step = step
                 await asyncio.sleep(1)  # 1秒回写一次，加快前端进度更新
 
         pump = asyncio.create_task(_pump())
@@ -861,7 +913,15 @@ async def opensplat_refine(
         else:
             raise HTTPException(status_code=404, detail=f"PLY 文件不存在: {clean_ply}")
 
-    uid = f"refine_{uuid.uuid4().hex[:8]}"
+    # ★ v2.49 同一源 PLY 精修复用 uid：若前端传入 source_uid（产生该 PLY 的源任务 uid），
+    #   精修任务 uid 稳定推导为 f"refine_{source_uid}"，对同一源 PLY 多次精修会覆盖同一条任务记录，
+    #   而非每次生成新任务（解决"每点一次精修生成一条新日志"问题）。
+    #   未传 source_uid 时退化为随机 uid，兼容老前端。
+    source_uid = (body.get('source_uid') or '').strip()
+    if source_uid:
+        uid = f"refine_{source_uid}"
+    else:
+        uid = f"refine_{uuid.uuid4().hex[:8]}"
     store = get_task_store()
     import time as _t
     await store.set_task(uid, {
@@ -874,6 +934,7 @@ async def opensplat_refine(
         'gpu_info': gpu['info'],
         'created_at': _t.strftime('%Y-%m-%d %H:%M:%S', _t.localtime()),
         'source_ply': clean_ply,
+        'source_uid': source_uid,
         'iters': iters,
     })
 
@@ -988,8 +1049,9 @@ def _refine_train_blocking(
 ) -> str:
     """阻塞式精修训练：调用 train_pipeline.py --resume <ply>"""
     import subprocess as _sp
+    # ★ v2.5 路径统一
     project_root = Path(__file__).resolve().parents[4]
-    opensplat_dir = project_root / 'models' / 'opensplat'
+    opensplat_dir = OPENSLAT_DIR
     opensplat_dir.mkdir(parents=True, exist_ok=True)
     script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
 
@@ -1019,12 +1081,19 @@ def _refine_train_blocking(
     _env['PYTHONIOENCODING'] = 'utf-8'
     _env['PYTHONUTF8'] = '1'
 
-    log_dir = opensplat_dir / '_logs'
+    log_dir = OPENSLAT_LOGS_DIR
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"{uid}.log"
 
     proc = _sp.Popen(cmd, stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
                      encoding='utf-8', errors='replace', env=_env)
+
+    # ★ v2.63 注册精修进程到 experimental 全局字典（修复早停/cancel 找不到进程的 bug）
+    try:
+        from app.api.v1.experimental import register_process
+        register_process(uid, proc)
+    except Exception as _e:
+        print(f"[WARN] refine register_process failed: {_e}")
 
     stdout_buf = []
     import re as _re
@@ -1079,6 +1148,21 @@ def _refine_train_blocking(
     except _sp.TimeoutExpired:
         proc.kill()
         raise RuntimeError(f"openSplat 精修超时（>{60*60*12}s）")
+    finally:
+        # ★ v1.7 注销精修进程
+        try:
+            from app.api.v1.experimental import unregister_process
+            unregister_process(uid)
+        except Exception:
+            pass
+        # ★ v2.53 清理 Docker 僵尸容器（异常退出/超时时容器不会自动删除）
+        try:
+            from app.api.v1.experimental import _cleanup_opensplat_docker_containers
+            cleaned = _cleanup_opensplat_docker_containers(uid)
+            if cleaned > 0:
+                logger.info(f"[REFINE] finally 已清理 {cleaned} 个僵尸容器 uid={uid}")
+        except Exception:
+            pass
 
     progress_holder['finished_at'] = _time.strftime('%Y-%m-%d %H:%M:%S', _time.localtime())
     if rc != 0:
@@ -1091,7 +1175,7 @@ def _refine_train_blocking(
             result_url = line.split('=', 1)[1].strip()
             break
     if not result_url:
-        result_url = f'/static-models/opensplat/{uid}.ply'
+        result_url = f'{OPENSLAT_STATIC_PREFIX}/{uid}.ply'
     return result_url
 
 

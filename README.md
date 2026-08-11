@@ -205,9 +205,10 @@ web3D/
 │   ├── .env                          # 环境配置
 │   └── requirements.txt              # Python 依赖
 │
-├── backend-node/                     # Node.js 辅助后端
-│   └── src/services/
-│       └── splat-service.js          # 3DGS SPZ/SOG 格式处理
+├── services/
+│   └── splat-convert-service/           # Node.js 高斯 Splat 格式转换微服务（独立服务，非后端）
+│       └── src/services/
+│           └── splat-service.js          # 3DGS PLY→SPZ/SOG/GLB/LOD 格式处理
 │
 ├── src/
 │   ├── supersplat/                   # SuperSplat 编辑器 (submodule)

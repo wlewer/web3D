@@ -134,8 +134,9 @@ REM ─── 启动 Python 后端 ───
 echo.
 echo [3/5] 启动 Python 后端API服务...
 cd /d "%ROOT%backend"
-start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > "%ROOT%backend\uvicorn.log" 2>&1
-echo ℹ️  后端日志: backend\uvicorn.log
+if not exist "%ROOT%backend\logs" mkdir "%ROOT%backend\logs"
+start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > "%ROOT%backend\logs\uvicorn.log" 2>&1
+echo ℹ️  后端日志: backend\logs\uvicorn.log
 
 REM 等待 Python 后端就绪
 set BACKEND_WAIT=0
@@ -145,8 +146,8 @@ set /a BACKEND_WAIT+=1
 >nul 2>&1 curl -s http://localhost:8000/health
 if !errorlevel! neq 0 (
     if !BACKEND_WAIT! lss 15 goto :BACKEND_WAIT_LOOP
-    echo ⚠️  后端启动超过 15 秒，检查日志: backend\uvicorn.log
-    type "%ROOT%backend\uvicorn.log" 2>nul
+    echo ⚠️  后端启动超过 15 秒，检查日志: backend\logs\uvicorn.log
+    type "%ROOT%backend\logs\uvicorn.log" 2>nul
     echo.
     echo    按任意键继续启动...
     pause >nul
@@ -155,10 +156,10 @@ echo ✅ Python后端就绪 (http://localhost:8000)
 
 REM ─── 启动 Node.js 转换服务 ───
 echo.
-echo [4/5] 启动 Node.js 格式转换服务...
-if not exist "%ROOT%backend-node\node_modules" (
+echo [4/5] 启动 Node.js 格式转换服务 (services/splat-convert-service)...
+if not exist "%ROOT%services\splat-convert-service\node_modules" (
     echo ⚠️  Node.js 依赖未安装，正在安装...
-    cd /d "%ROOT%backend-node"
+    cd /d "%ROOT%services\splat-convert-service"
     call npm install
     if !errorlevel! neq 0 (
         echo ❌ Node.js 依赖安装失败，跳过转换服务
@@ -167,9 +168,9 @@ if not exist "%ROOT%backend-node\node_modules" (
     )
     echo ✅ Node.js 依赖安装完成
 )
-cd /d "%ROOT%backend-node"
-start /b "" node src/index.js > "%ROOT%backend-node\service.log" 2>&1
-echo ℹ️  Node.js 服务日志: backend-node\service.log
+cd /d "%ROOT%services\splat-convert-service"
+start /b "" node src/index.js > "%ROOT%backend\logs\node-service.log" 2>&1
+echo ℹ️  Node.js 服务日志: backend\logs\node-service.log
 
 REM 等待 Node.js 服务就绪
 set NODE_WAIT=0
@@ -179,25 +180,37 @@ set /a NODE_WAIT+=1
 >nul 2>&1 curl -s http://localhost:3001/api/health
 if !errorlevel! neq 0 (
     if !NODE_WAIT! lss 10 goto :NODE_WAIT_LOOP
-    echo ⚠️  Node.js 启动超时，检查日志: backend-node\service.log
+    echo ⚠️  Node.js 启动超时，检查日志: backend\logs\node-service.log
 ) else (
     echo ✅ Node.js 转换服务就绪 (http://localhost:3001)
 )
 :NODE_SKIP
 
-REM ─── 检查前端依赖 ───
+REM ─── 检查前端依赖（Monorepo hoist 模式：依赖统一在根 node_modules） ───
 echo.
 echo [5/5] 启动前端服务...
 cd /d "%ROOT%src\web-frontend"
-if not exist "node_modules" (
-    echo ⚠️  前端依赖未安装，正在安装...
+REM 🔴 关键：npm workspaces hoist 后，前端依赖在「根 node_modules」，子目录不应有自己的 node_modules
+REM    旧逻辑检测子目录 node_modules 缺失 → 误触发本地 npm install → 在子目录重建 node_modules（违规）
+REM    新逻辑：检测「根 node_modules」是否存在 web-frontend 所需依赖（以 vite 为例）
+if not exist "%ROOT%node_modules\vite" (
+    echo ⚠️  根依赖未安装（Monorepo hoist），正在根目录安装...
+    cd /d "%ROOT%"
     call npm install
     if !errorlevel! neq 0 (
-        echo ❌ 前端依赖安装失败
+        echo ❌ 根依赖安装失败
         pause
         exit /b 1
     )
-    echo ✅ 前端依赖安装完成
+    echo ✅ 根依赖安装完成
+    cd /d "%ROOT%src\web-frontend"
+) else (
+    echo ✅ 前端依赖已通过根 node_modules 提供（hoist 模式，跳过子目录 install）
+    REM 🔴 清理历史误建的本地 node_modules 缓存目录（仅含 vite/tsc 缓存，非真实依赖）
+    if exist "%ROOT%src\web-frontend\node_modules" (
+        echo    清理子目录误建 node_modules 缓存...
+        rmdir /s /q "%ROOT%src\web-frontend\node_modules" 2>nul
+    )
 )
 
 REM ─── 启动前端（单窗口前台运行） ───

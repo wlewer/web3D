@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Tag, Typography, Alert, Space } from 'antd';
 import { PlusOutlined, MinusOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { buildApiUrl } from '../../../utils/apiConfig';
 
 export interface RefinePoint {
   x: number;
@@ -75,8 +76,7 @@ const MaskRefinePanel: React.FC<MaskRefinePanelProps> = ({
       if (initialMaskInputB64) fd.append('mask_input', initialMaskInputB64);
       fd.append('return_mask_input', 'true');
 
-      const apiBase = getApiBase();
-      const resp = await fetch(`${apiBase}/matting/refine`, { method: 'POST', body: fd });
+      const resp = await fetch(buildApiUrl('/api/v1/media/matting/refine'), { method: 'POST', body: fd });
       if (!resp.ok) {
         const txt = await resp.text();
         throw new Error(`精修失败(${resp.status}): ${txt.slice(0, 200)}`);

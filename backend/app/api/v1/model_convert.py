@@ -1,6 +1,14 @@
 """
 3D模型格式转换 API
 支持异步后台转换 + 实时进度查询 + 文件下载
+
+🔴 下游 Node 转换微服务调用指引（2026-08-11 更新）：
+  - 微服务目录：services/splat-convert-service/（原名 backend-node/ 已重命名删除，勿再引用旧名）
+  - 端口：3001  （app/config.py: NODE_SERVICE_URL）
+  - 直连客户端：app/services/splat_client.py（本文件通过 convert_auto / check_health 调用它）
+  - 调用链：前端 ModelConvertPage → /api/v1/settings/model-convert/* → 本路由 → splat_client → :3001
+  - 容错：若 services/splat-convert-service/ 未启动，本路由自动回退 CLI（splat-transform），不会整体报错
+  - ⚠️ 前端【不】直接调用 3001，全部经 Python 后端中转；删除旧 backend-node 相关代码不影响前端
 """
 import asyncio
 import json

@@ -14,6 +14,7 @@ import {
 } from '@ant-design/icons';
 import PolygonSelectModal from './PolygonSelectModal';
 import type { VideoSession } from './types';
+import { buildApiUrl } from '../../../utils/apiConfig';
 
 export interface FrameResultGridProps {
   results: any[];
@@ -284,22 +285,22 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
             <Button size="small" type="link" style={{ fontSize: 11, color: '#3b82f6' }}
               onClick={async () => {
                 try {
-                  const base = getApiBase();
                   const tid = sessionTaskMeta.id || sessionTaskMeta.task_id;
-                  const resp = await fetch(`${base}/api/v1/media/tasks/${tid}`);
+                  const resp = await fetch(buildApiUrl(`/api/v1/media/tasks/${tid}`));
                   if (resp.ok) {
                     const task = await resp.json();
                     if (task.status === 'done' && task.frames?.length) {
+                      const apiBase = getApiBase();
                       const frames = task.frames.map((f: any) => {
                         const rawUrl = f.url || '';
                         const isFullApiPath = rawUrl.startsWith('/api/') || rawUrl.startsWith('http');
-                        return { name: f.name, url: isFullApiPath ? rawUrl : `${base}${rawUrl}`, sharpest: !!f.sharpest, dropped: !!f.dropped };
+                        return { name: f.name, url: isFullApiPath ? rawUrl : `${apiBase}${rawUrl}`, sharpest: !!f.sharpest, dropped: !!f.dropped };
                       });
                       const rawZip = task.zip_url || '';
                       upsertVideoSession(
                         frames,
                         task,
-                        rawZip ? (rawZip.startsWith('/api/') ? `${base.split('/api/v1')[0] || ''}${rawZip}` : `${base}${rawZip}`) : null,
+                        rawZip ? (rawZip.startsWith('/api/') ? `${apiBase.split('/api/v1')[0] || ''}${rawZip}` : `${apiBase}${rawZip}`) : null,
                         task.zip_matted_url || null
                       );
                       message.success(`重新加载 ${frames.length} 帧成功`);

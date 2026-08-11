@@ -1,5 +1,9 @@
 /* 有头模式用真实 GPU 渲染，截图确认"萎缩一团"是否相机对焦问题 */
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const OUT_DIR = path.join(__dirname, '..', 'tests', 'artifacts', 'screenshots');
+fs.mkdirSync(OUT_DIR, { recursive: true });
 const URL = process.argv[2] || 'http://localhost:8000/app/streamed-sog/';
 const WAIT = parseInt(process.argv[3] || '35000', 10);
 
@@ -18,7 +22,7 @@ const WAIT = parseInt(process.argv[3] || '35000', 10);
   await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
   for (let i = 1; i <= 4; i++) {
     await page.waitForTimeout(WAIT / 4);
-    await page.screenshot({ path: `D:/HBuilderProjects/web3D/_screencheck/headed_${i}.png` });
+    await page.screenshot({ path: path.join(OUT_DIR, `headed_${i}.png`) });
     console.log(`截图 ${i} 完成`);
   }
   console.log('\n===== 日志 =====');

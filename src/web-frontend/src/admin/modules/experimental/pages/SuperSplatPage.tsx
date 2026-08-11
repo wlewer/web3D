@@ -14,8 +14,8 @@ function getLocaleText() {
     loading: isZH ? '正在加载 SuperSplat 编辑器...' : 'Loading SuperSplat Editor...',
     loadErrorTitle: isZH ? '加载错误' : 'Load Error',
     loadError: isZH
-      ? '编辑器加载失败，请确保后端服务运行在 http://localhost:8000'
-      : 'Editor failed to load, please ensure backend is running at http://localhost:8000',
+      ? '编辑器加载失败，请确保后端服务已启动且网络可达'
+      : 'Editor failed to load, please ensure the backend service is running and reachable',
   };
 }
 

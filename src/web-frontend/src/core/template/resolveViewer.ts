@@ -26,6 +26,8 @@ export interface RenderEngineRecord {
   viewer_path: string;
   engine_kind: 'iframe' | 'spark' | 'threepipe' | string;
   entry_params?: Record<string, unknown> | null;
+  /** ★ 2026-08-11：可读名称（来自 display_name 字段），用于 Tag 显示 */
+  display_name?: string;
 }
 
 export interface ViewerResolution {
@@ -37,6 +39,12 @@ export interface ViewerResolution {
   version: string;
   /** 是否来自后台配置（false = 内置兜底） */
   fromBackend: boolean;
+  /**
+   * ★ 2026-08-11：引擎可读名称（来自 render_engines.display_name）。
+   *   用于 Tag 显示，如 "Viewer26"、"SOG 实验引擎" 等，比 engine_key@version 更有辨识度。
+   *   缺省 = undefined → 前端 fallback 到 engineKey@version。
+   */
+  displayName?: string;
 }
 
 export interface ResolveViewerOptions {
@@ -183,6 +191,7 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
     viewerPath: useRel ? (rec.viewer_path || FALLBACK_VIEWER_RELATIVE) : toAbsoluteViewerPath(rec.viewer_path),
     version: rec.version,
     fromBackend: true,
+    displayName: rec.display_name,
   });
 
   const builtin = (engineType: string): ViewerResolution => ({

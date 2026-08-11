@@ -23,6 +23,11 @@ function _getEnv(key: string, fallback = ''): string {
   return fallback;
 }
 
+/** 后端端口（可经 VITE_API_PORT 覆盖，默认 8000），仅本地开发兜底直连用 */
+function _getApiPort(): string {
+  return _getEnv('VITE_API_PORT', '8000') || '8000';
+}
+
 export function getApiBase(): string {
   // 1. 运行时覆盖（管理后台设置的端点）
   try {
@@ -106,11 +111,11 @@ export function getEngineBase(): string {
     if (!/(localhost|127\.0\.0\.1)/.test(origin)) {
       return origin;
     }
-    // 本地开发且未配置后台地址：回退直连 :8000（Vite proxy 也会兜底 /api，但大文件直连更快）
+    // 本地开发且未配置后台地址：回退直连 :<port>（Vite proxy 也会兜底 /api，但大文件直连更快）
     const host = window.location.hostname;
-    return `http://${host}:8000`;
+    return `http://${host}:${_getApiPort()}`;
   }
-  return 'http://localhost:8000';
+  return `http://localhost:${_getApiPort()}`;
 }
 
 /**
@@ -147,21 +152,29 @@ const PUBLIC_ENDPOINTS_URL = '/api/v1/settings/service-endpoints/public';
  * 仅追加写入逻辑，不修改 getApiBase / getEngineBase / axios 三处核心解析。
  */
 export async function applyServerEndpoint(): Promise<void> {
-  // 信任本地已保存的配置：管理员在后台保存过即已写入 localStorage，
-  // 刷新时直接复用，不再用后端返回值反向覆盖，杜绝回弹到旧地址。
-  try {
-    const local = localStorage.getItem(STORAGE_KEY_API_BASE);
-    if (local && local.trim()) return;
-  } catch {
-    // ignore
-  }
-
+  // 后端返回值是权威来源：每次启动都以它为准，避免 localStorage 残留旧 IP 污染。
+  // - 后端返回空 → 清空 localStorage，回退同源代理（Vite proxy / Nginx 反代）
+  // - 后端返回非空 → 探活通过才写，否则清空回退同源
   try {
     const resp = await fetch(PUBLIC_ENDPOINTS_URL, { method: 'GET', cache: 'no-store' });
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      // 端点不可达：保留本地值（可能是离线开发），但不主动污染
+      return;
+    }
     const data = await resp.json();
     const serverBase = (data?.api_base_url || '').trim();
-    if (!serverBase) return; // 后端未配置 → 保持默认的同源代理
+
+    // 后端未配置 → 强制回退同源，并清除任何历史脏值
+    if (!serverBase) {
+      try {
+        const local = localStorage.getItem(STORAGE_KEY_API_BASE);
+        if (local && local.trim()) {
+          localStorage.removeItem(STORAGE_KEY_API_BASE);
+          logger?.info?.('[apiConfig] 后端未配置 api_base_url，已清除本地残留地址，回退同源');
+        }
+      } catch { /* ignore */ }
+      return;
+    }
 
     // 探活：避免把错误的 IP 写死导致全站挂
     // 加超时：填错/不可达的 IP 不应阻塞前端启动（曾因旧 IP 192.168.1.4 致黑屏 10+ 秒）
@@ -176,14 +189,27 @@ export async function applyServerEndpoint(): Promise<void> {
       clearTimeout(timer);
       if (!healthResp.ok && healthResp.status >= 500) {
         logger?.warn?.(`[apiConfig] 后端探活失败 status=${healthResp.status}，回退同源`);
+        // 探活失败 → 清除可能污染的本地值，回退同源
+        try { localStorage.removeItem(STORAGE_KEY_API_BASE); } catch { /* ignore */ }
         return;
       }
     } catch {
-      // 探活网络错误 / 超时 → 不应用，回退默认
+      // 探活网络错误 / 超时 → 不应用，清除本地残留，回退默认
+      try { localStorage.removeItem(STORAGE_KEY_API_BASE); } catch { /* ignore */ }
+      return;
+    }
+
+    // 探活通过后、写入前：★ 环境感知保护
+    // localhost 开发环境不接受 IP/局域网地址（即使探活通过也不写），
+    // 避免同一台机器开发时 192.168.x.x 探活偶然通过 → 写入 localStorage → 换网络后全站挂
+    if (isLocalDevEnv() && isHardcodedIpHost(serverBase)) {
+      logger?.warn?.(`[apiConfig] 本地开发环境忽略后端硬编码 IP 地址: ${serverBase}，回退同源 proxy`);
+      try { localStorage.removeItem(STORAGE_KEY_API_BASE); } catch { /* ignore */ }
       return;
     }
 
     setApiBase(serverBase);
+    logger?.info?.(`[apiConfig] 已应用后端配置的 api_base_url: ${serverBase}`);
   } catch {
     // 任何异常都不影响启动，使用默认同域
   }
@@ -191,6 +217,25 @@ export async function applyServerEndpoint(): Promise<void> {
 
 // 轻量日志（避免引入额外依赖，兼容无 console 环境）
 const logger = typeof console !== 'undefined' ? console : undefined;
+
+/** 检测是否为「硬编码 IP / 局域网地址」 */
+function isHardcodedIpHost(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const hostname = new URL(trimmed).hostname;
+    return /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|[\da-fA-F:]+:[\da-fA-F:]+)/.test(hostname);
+  } catch {
+    return true;
+  }
+}
+
+/** 检测当前是否在本地开发环境 */
+function isLocalDevEnv(): boolean {
+  if (typeof window === 'undefined') return false;
+  const origin = window.location.origin || '';
+  return /(localhost|127\.0\.0\.1|::1)(:\d+)?$/.test(origin);
+}
 
 /**
  * 获取当前应用环境

@@ -180,7 +180,7 @@
 ### 4.3 Capacitor 项目结构
 
 ```
-capacitor-app/                          # 新增，~1,600 行代码
+mobile-apps/capacitor-app/                          # 新增，~1,600 行代码
 ├── package.json                        # Capacitor 依赖
 ├── capacitor.config.ts                 # 核心配置
 ├── android/                            # Android 原生壳 (自动生成)
@@ -870,7 +870,7 @@ Week 2-3: P0 短板补齐
 └── [ ] mobile-optimizer.js SPZ 转换流水线
 
 Week 3: Capacitor 壳 + AR
-├── [ ] capacitor-app 项目初始化
+├── [ ] mobile-apps/capacitor-app 项目初始化
 ├── [ ] capacitor.config.ts 配置
 ├── [ ] Android/iOS 原生壳生成
 ├── [ ] AR 插件集成 (ARCore + ARKit)
@@ -922,10 +922,10 @@ Week 4: 界面升级 + 打包测试
 
 | 文件 | 目的 | 行数 | Phase |
 |:---|:---|:--:|:--:|
-| `capacitor-app/package.json` | Capacitor 项目配置 | 30 | 1 |
-| `capacitor-app/capacitor.config.ts` | 核心配置 | 40 | 1 |
-| `capacitor-app/plugins/ar/android/ARPlugin.kt` | ARCore 原生插件 | 300 | 1 |
-| `capacitor-app/plugins/ar/ios/ARPlugin.swift` | ARKit 原生插件 | 300 | 1 |
+| `mobile-apps/capacitor-app/package.json` | Capacitor 项目配置 | 30 | 1 |
+| `mobile-apps/capacitor-app/capacitor.config.ts` | 核心配置 | 40 | 1 |
+| `mobile-apps/capacitor-app/plugins/ar/android/ARPlugin.kt` | ARCore 原生插件 | 300 | 1 |
+| `mobile-apps/capacitor-app/plugins/ar/ios/ARPlugin.swift` | ARKit 原生插件 | 300 | 1 |
 | `src/web-frontend/src/mobile/adapters/capacitor-bridge.ts` | JS ↔ Native 通信桥 | 150 | 1 |
 | `src/web-frontend/src/mobile/adapters/device-detector.ts` | 移动端设备分级 | 200 | 1 |
 | `src/web-frontend/src/mobile/adapters/ar-controller.ts` | AR 会话管理 | 250 | 1 |

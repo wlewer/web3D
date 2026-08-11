@@ -413,26 +413,29 @@ const AdminMenuManagement: React.FC = () => {
       }
     }
 
+    const isBackendMenu = scope === 'admin';
     const payload: Record<string, any> = {
       scope,
-      menu_type: values.menuType,
+      // 后台菜单用表单选的目录/菜单类型；官网导航为扁平结构，强制视为菜单类型(1)
+      menu_type: isBackendMenu ? (values.menuType ?? 1) : 1,
       label: values.label || { zh: values.route, en: '' },
       icon: values.icon || null,
       route: values.route,
       page_title: values.pageTitle || null,
       parent_id: values.parentId || null,
-      component_key: values.componentKey || null,
+      // 作用域隔离：官网导航不携带后台专属字段，避免数据混淆
+      component_key: isBackendMenu ? (values.componentKey || null) : null,
       template_id: values.templateId || null,
       page_component: values.pageComponent || null,
-      perms: values.perms || null,
+      perms: isBackendMenu ? (values.perms || null) : null,
       terminal: values.terminal || 'web',
-      redirect: values.redirect || null,
+      redirect: isBackendMenu ? (values.redirect || null) : null,
       sort_order: values.sortOrder ?? 0,
       is_visible: values.isVisible !== false,
       is_hidden: values.isHidden || false,
-      always_show: values.alwaysShow || false,
-      keep_alive: values.keepAlive || false,
-      show_badge: values.showBadge || false,
+      always_show: isBackendMenu ? (values.alwaysShow || false) : false,
+      keep_alive: isBackendMenu ? (values.keepAlive || false) : false,
+      show_badge: isBackendMenu ? (values.showBadge || false) : false,
       route_params: values.routeParams && values.routeParams.trim()
         ? (() => { try { return JSON.parse(values.routeParams); } catch { return null; } })()
         : null,
@@ -455,6 +458,13 @@ const AdminMenuManagement: React.FC = () => {
       if (editing?.id) {
         await axiosInstance.put(`/nav-menus/${editing.id}`, payload);
         message.success('更新成功');
+        // ★ 2026-08-11 打通：保存后写 localStorage，使生成页预览立即切换引擎（无需等 API 轮询）
+        try {
+          const route = (editing.route || '').trim().toLowerCase();
+          if (route && payload.config?.render_engine) {
+            localStorage.setItem('navmenu:engine:' + route, JSON.stringify(payload.config.render_engine));
+          }
+        } catch { /* ignore */ }
       } else {
         await axiosInstance.post('/nav-menus', payload);
         message.success('创建成功');
@@ -666,14 +676,15 @@ const AdminMenuManagement: React.FC = () => {
 
       {/* 新增/编辑弹窗（仿 FastAPIAdmin + 保留原配置页签） */}
       <Modal
-        title={editing ? `编辑菜单 - ${typeof editing.label === 'string' ? editing.label : editing.label?.zh}` : '新增菜单'}
+        title={editing ? `编辑${scope === 'website' ? '官网导航' : scope === 'directory' ? '项目目录' : '后台菜单'} - ${typeof editing.label === 'string' ? editing.label : editing.label?.zh}` : `新增${scope === 'website' ? '官网导航' : scope === 'directory' ? '项目目录' : '后台菜单'}`}
         open={modalOpen}
         onOk={handleSave}
         onCancel={() => setModalOpen(false)}
         width={720}
         okText="保存"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
+        id={scope === 'directory' ? 'directory-menu-modal' : (scope === 'website' ? 'website-menu-modal' : 'admin-menu-modal')}
       >
         <Form form={form} layout="vertical" requiredMark>
           <Tabs
@@ -685,12 +696,15 @@ const AdminMenuManagement: React.FC = () => {
                 label: '基础信息',
                 children: (
                   <>
-                    <Form.Item name="menuType" label="菜单类型" rules={[{ required: true }]}>
-                      <Radio.Group optionType="button" buttonStyle="solid">
-                        <Radio value={0}>目录</Radio>
-                        <Radio value={1}>菜单</Radio>
-                      </Radio.Group>
-                    </Form.Item>
+                    {/* 菜单类型仅后台菜单有意义（目录/菜单）；官网导航为扁平结构，强制为菜单类型，隐藏此控件避免混淆 */}
+                    {scope === 'admin' && (
+                      <Form.Item name="menuType" label="菜单类型" rules={[{ required: true }]}>
+                        <Radio.Group optionType="button" buttonStyle="solid">
+                          <Radio value={0}>目录</Radio>
+                          <Radio value={1}>菜单</Radio>
+                        </Radio.Group>
+                      </Form.Item>
+                    )}
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
                       <Form.Item name={['label', 'zh']} label="菜单名称" rules={[{ required: true, message: '请输入菜单名称' }]}>
@@ -1078,34 +1092,42 @@ const AdminMenuManagement: React.FC = () => {
                           </Radio.Group>
                         </Form.Item>
                       </Col>
-                      <Col span={8}>
-                        <Form.Item name="alwaysShow" label="始终显示根节点" tooltip="数据库字段 always_show：有子菜单时是否始终显示自身，暂未消费">
-                          <Radio.Group>
-                            <Radio value={false}>否</Radio>
-                            <Radio value={true}>是</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
-                      <Col span={8}>
-                        <Form.Item name="keepAlive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展准备">
-                          <Radio.Group>
-                            <Radio value={false}>关闭</Radio>
-                            <Radio value={true}>开启</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
+                      {/* 以下字段仅后台菜单(admin)有效：官网导航为扁平结构，无目录/子菜单概念，隐藏避免数据混淆 */}
+                      {scope === 'admin' && (
+                        <Col span={8}>
+                          <Form.Item name="alwaysShow" label="始终显示根节点" tooltip="数据库字段 always_show：有子菜单时是否始终显示自身，暂未消费">
+                            <Radio.Group>
+                              <Radio value={false}>否</Radio>
+                              <Radio value={true}>是</Radio>
+                            </Radio.Group>
+                          </Form.Item>
+                        </Col>
+                      )}
+                      {scope === 'admin' && (
+                        <Col span={8}>
+                          <Form.Item name="keepAlive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展准备">
+                            <Radio.Group>
+                              <Radio value={false}>关闭</Radio>
+                              <Radio value={true}>开启</Radio>
+                            </Radio.Group>
+                          </Form.Item>
+                        </Col>
+                      )}
                     </Row>
 
-                    <Row gutter={16}>
-                      <Col span={8}>
-                        <Form.Item name="showBadge" label="红点角标" tooltip="数据库字段 show_badge：前端菜单未渲染红点角标，存值仅为后续扩展准备">
-                          <Radio.Group>
-                            <Radio value={false}>否</Radio>
-                            <Radio value={true}>是</Radio>
-                          </Radio.Group>
-                        </Form.Item>
-                      </Col>
-                    </Row>
+                    {/* 红点角标仅后台菜单有效 */}
+                    {scope === 'admin' && (
+                      <Row gutter={16}>
+                        <Col span={8}>
+                          <Form.Item name="showBadge" label="红点角标" tooltip="数据库字段 show_badge：前端菜单未渲染红点角标，存值仅为后续扩展准备">
+                            <Radio.Group>
+                              <Radio value={false}>否</Radio>
+                              <Radio value={true}>是</Radio>
+                            </Radio.Group>
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                    )}
 
                     <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>终端 / 重定向</Divider>
 
@@ -1115,11 +1137,14 @@ const AdminMenuManagement: React.FC = () => {
                           <Select options={[{ label: 'Web (PC)', value: 'web' }, { label: 'App (移动)', value: 'app' }]} />
                         </Form.Item>
                       </Col>
-                      <Col span={12}>
-                        <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址，仅后台菜单目录类型可用，官网导航留空">
-                          <Input placeholder="如 /admin/models（目录类型常用）" />
-                        </Form.Item>
-                      </Col>
+                      {/* 重定向仅后台菜单(admin)目录类型可用；官网导航扁平结构，隐藏 */}
+                      {scope === 'admin' && (
+                        <Col span={12}>
+                          <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址，仅后台菜单目录类型可用，官网导航留空">
+                            <Input placeholder="如 /admin/models（目录类型常用）" />
+                          </Form.Item>
+                        </Col>
+                      )}
                     </Row>
 
                     <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>路由参数 (route_params)</Divider>
@@ -1193,9 +1218,9 @@ const DirectoryManagementPanel: React.FC = () => {
       source: 'https://github.com/antimatter15/supersplat',
     },
     {
-      name: 'backend-node/', path: 'backend-node/', size: '239 MB', importance: 'optional',
-      description: 'Node.js 视频转换服务（FFmpeg 封装）',
-      tags: ['Node.js', 'FFmpeg', '视频处理'],
+      name: 'services/splat-convert-service/', path: 'services/splat-convert-service/', size: '239 MB', importance: 'optional',
+      description: 'Node.js 高斯 Splat 格式转换微服务（PLY→SPZ/SOG/GLB/LOD）',
+      tags: ['Node.js', 'Splat', '格式转换'],
     },
     {
       name: 'configs/', path: 'configs/', size: '1.2 MB', importance: 'must',
@@ -1228,7 +1253,7 @@ const DirectoryManagementPanel: React.FC = () => {
       tags: ['小程序', '鸿蒙'],
     },
     {
-      name: 'capacitor-app/', path: 'capacitor-app/', size: '48 MB', importance: 'should',
+      name: 'mobile-apps/capacitor-app/', path: 'mobile-apps/capacitor-app/', size: '48 MB', importance: 'should',
       description: 'Capacitor 移动端应用（iOS/Android）',
       tags: ['移动端', 'Capacitor'],
     },

@@ -14,7 +14,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_DIR = os.path.join(ROOT, "backend", "static")
 SPLAT_DIR = os.path.join(ROOT, "models", "supersplat")
-WWW_MODELS_DIR = os.path.join(ROOT, "capacitor-app", "www", "models")
+WWW_MODELS_DIR = os.path.join(ROOT, "mobile-apps/capacitor-app", "www", "models")
 PREVIEWS_DIR = os.path.join(ROOT, "previews")
 
 mimetypes.add_type("application/json", ".json")
@@ -38,7 +38,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/supersplat-models/"):
             rel = path[len("/supersplat-models/"):]
             return os.path.normpath(os.path.join(SPLAT_DIR, rel.lstrip("/")))
-        # /models/xxx -> capacitor-app/www/models/xxx
+        # /models/xxx -> mobile-apps/capacitor-app/www/models/xxx
         if path.startswith("/models/"):
             rel = path[len("/models/"):]
             return os.path.normpath(os.path.join(WWW_MODELS_DIR, rel.lstrip("/")))

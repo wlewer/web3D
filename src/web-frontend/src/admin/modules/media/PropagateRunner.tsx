@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Progress, Alert, Typography } from 'antd';
 import { PlayCircleOutlined, LoadingOutlined } from '@ant-design/icons';
+import { buildApiUrl } from '../../../utils/apiConfig';
 
 export interface PropagateFirstPrompt {
   type: 'point' | 'box';
@@ -78,8 +79,7 @@ const PropagateRunner: React.FC<PropagateRunnerProps> = ({
       if (negPoints.length) fd.append('neg_points', JSON.stringify(negPoints));
       fd.append('return_matte', 'true');
 
-      const apiBase = getApiBase();
-      const resp = await fetch(`${apiBase}/matting/propagate`, {
+      const resp = await fetch(buildApiUrl('/api/v1/media/matting/propagate'), {
         method: 'POST',
         body: fd,
       });

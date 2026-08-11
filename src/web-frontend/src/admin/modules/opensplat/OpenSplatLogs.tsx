@@ -8,14 +8,18 @@
  *   - 自动重试（最多 3 次，指数退避）
  *   - 降级机制：getApiBase() 失败时自动回退到同域代理路径
  *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
+ *   - 自动刷新（5s 轮询）：检测到 processing 任务后自动同步任务列表
+ *   - 高频触发：训练任务启动（开始生成/导入精修）时立即 1s 刷新接上，输出稳定后自动停止
  */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip,  } from 'antd';
+import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Popconfirm, Progress, Modal } from 'antd';
 import { message } from '@/shared/message';
 import {
   FileTextOutlined, ReloadOutlined, CheckCircleOutlined, CloseCircleOutlined, SyncOutlined,
+  ClearOutlined, StopOutlined, FolderOpenOutlined,
+  ApartmentOutlined, NodeIndexOutlined, ClusterOutlined, ThunderboltOutlined, CheckOutlined,
 } from '@ant-design/icons';
-import { getApiBase } from '../../../utils/apiConfig';
+import { buildApiUrl } from '../../../utils/apiConfig';
 
 const { Text } = Typography;
 const { Paragraph } = Typography;
@@ -24,8 +28,14 @@ const { Paragraph } = Typography;
 const MAX_RETRIES = 3;
 /** 重试延迟基数(ms) */
 const RETRY_BASE_DELAY = 800;
+/** ★ v2.22 高频刷新间隔（训练启动后 1s 接上） */
+const FAST_REFRESH_MS = 1000;
+/** 低频刷新间隔（稳定后 / 有进行中任务） */
+const SLOW_REFRESH_MS = 5000;
+/** 高频刷新持续时间（ms）→ 之后自动转为低频 */
+const FAST_REFRESH_DURATION = 45_000;
 
-export const OpenSplatLogs: React.FC = () => {
+export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActivatedTick?: number }> = ({ trainingStartedTick = 0, logTabActivatedTick = 0 }) => {
   const [loading, setLoading] = useState(false);
   const [tasks, setTasks] = useState<any[]>([]);
   const [logLoading, setLogLoading] = useState(false);
@@ -36,8 +46,102 @@ export const OpenSplatLogs: React.FC = () => {
   const [logMetrics, setLogMetrics] = useState<any>(null);
   const [logTotalLines, setLogTotalLines] = useState(0);
   const [logLoadingMore, setLogLoadingMore] = useState(false);
+  const [fastRefreshing, setFastRefreshing] = useState(false);
+  // ★ v2.28 批量删除日志
+  const [logSelectedKeys, setLogSelectedKeys] = useState<React.Key[]>([]);
+  const [batchDelLogLoading, setBatchDelLogLoading] = useState(false);
+  // ★ v2.29 停止训练（按任务）
+  const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   const retryCountRef = useRef(0);
+
+  /** ★ v2.28 批量删除选中任务的日志文件 */
+  const handleBatchDeleteLogs = async () => {
+    if (logSelectedKeys.length === 0) { message.warning('请先选择要删除的日志'); return; }
+    setBatchDelLogLoading(true);
+    try {
+      const uids = logSelectedKeys.map((k) => String(k));
+      const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/logs/batch-delete'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uids }),
+      });
+      const d = await resp.json();
+      if (resp.ok && d.success) {
+        const totalFiles = d.deleted?.reduce((s: number, x: any) => s + (x.deleted_files || 0), 0) || 0;
+        message.success(`已删除 ${d.deleted?.length || 0} 个任务的 ${totalFiles} 个日志文件`);
+        setLogSelectedKeys([]);
+        fetchTasks();
+      } else {
+        message.error(d.detail || '批量删除失败');
+      }
+    } catch (e: any) {
+      message.error('批量删除日志失败: ' + (e.message || '网络错误'));
+    } finally {
+      setBatchDelLogLoading(false);
+    }
+  };
+
+  /** ★ v2.29 停止训练中的任务（早停并保存） */
+  const handleStopTraining = async (task: any) => {
+    const tid = task.task_id || task.uid;
+    if (!tid) { message.warning('无法获取任务ID'); return; }
+
+    // 确认弹窗
+    Modal.confirm({
+      title: '确认停止训练？',
+      content: (
+        <div>
+          <p>任务 <strong>{tid}</strong> 正在训练中，停止后将：</p>
+          <ul style={{ margin: 0, paddingLeft: 20 }}>
+            <li>优雅收尾当前检查点（保存已训练的 PLY）</li>
+            <li>写入 sidecar meta.json（可用于后续精修）</li>
+            <li>标记为「已完成」状态（非取消/失败）</li>
+          </ul>
+        </div>
+      ),
+      okText: '确认停止',
+      cancelText: '继续训练',
+      okType: 'danger',
+      icon: <StopOutlined />,
+      onOk: async () => {
+        setStoppingTaskId(tid);
+        try {
+          // ★ v2.60 同时停止 Docker 容器（Python early-stop 只停子进程，容器仍在运行）
+          const [stopResp, dockerResp] = await Promise.allSettled([
+            fetch(buildApiUrl(`/api/v1/experimental/task/${tid}/early-stop`), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+            }),
+            fetch(buildApiUrl('/api/v1/docker/containers/stop'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ task_id: tid }),
+            }),
+          ]);
+          const stopOk = stopResp.status === 'fulfilled' && stopResp.value?.ok;
+          const dockerOk = dockerResp.status === 'fulfilled' && dockerResp.value?.ok;
+          if (stopOk && dockerOk) {
+            message.success(`任务 ${tid} 已停止（Docker 容器已关闭）`);
+          } else if (stopOk) {
+            message.success(`任务 ${tid} 已停止（Docker 关闭可能延迟，请手动确认）`);
+          } else {
+            const d = stopResp.status === 'fulfilled' ? await stopResp.value?.json().catch(() => ({})) : {};
+            message.error(d.detail || `停止失败`);
+          }
+          fetchTasks(); // 刷新列表
+        } catch (e: any) {
+          message.error('停止请求异常: ' + (e.message || ''));
+        } finally {
+          setStoppingTaskId(null);
+        }
+      },
+    });
+  };
   const abortRef = useRef<AbortController | null>(null);
+  /** 自动刷新定时器（5s 轮询，有 processing 任务时保持活跃） */
+  const autoRefreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** 高频刷新停止定时器（FAST_REFRESH_DURATION 后触发） */
+  const fastStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   /** 带重试+降级的 fetch 封装 */
   const fetchTasksWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
@@ -45,11 +149,8 @@ export const OpenSplatLogs: React.FC = () => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
-    // 策略：优先用 getApiBase()；失败后回退到同域相对路径
-    const base = attempt === 0 ? getApiBase() : '';
-    const url = base
-      ? `${base}/api/v1/experimental/tasks?engine=opensplat`.replace(/\/api\/v1\/api\/v1/, '/api/v1')
-      : '/api/v1/experimental/tasks?engine=opensplat';
+    // 使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理
+    const url = buildApiUrl('/api/v1/experimental/tasks?engine=opensplat');
 
     console.log(`[Logs] fetch attempt=${attempt}/${MAX_RETRIES} url=${url}`);
 
@@ -86,7 +187,80 @@ export const OpenSplatLogs: React.FC = () => {
     }
   };
 
-  useEffect(() => { fetchTasks(); }, []);
+  /** 启动/停止自动刷新：有 processing 任务时按给定间隔持续轮询 */
+  const ensureAutoRefresh = useCallback((fast: boolean = false) => {
+    stopAutoRefresh();
+    setFastRefreshing(fast);
+    autoRefreshTimerRef.current = setInterval(() => {
+      fetchTasks();
+    }, fast ? FAST_REFRESH_MS : SLOW_REFRESH_MS);
+    console.log(`[Logs] 启动自动刷新（${fast ? '1s 高频' : '5s 低频'}）`);
+  }, []);
+
+  const stopAutoRefresh = useCallback(() => {
+    if (autoRefreshTimerRef.current) {
+      clearInterval(autoRefreshTimerRef.current);
+      autoRefreshTimerRef.current = null;
+    }
+    if (fastStopTimerRef.current) {
+      clearTimeout(fastStopTimerRef.current);
+      fastStopTimerRef.current = null;
+    }
+    setFastRefreshing(false);
+  }, []);
+
+  /** ★ v2.50 高频刷新（1s）：训练启动后接上，FAST_REFRESH_DURATION 后直接停止。
+   *   不再转为 5s 低频——用户明确反馈"已经在训练中就不需要刷新列表"。
+   *   训练中进度由生成页面自己的轮询负责；日志列表只需在状态变化时更新
+   *   （生成页面轮询完成/失败时会触发 trainingStartedTick → 日志页签激活时 fetchTasks）。
+   */
+  const startFastRefresh = useCallback(() => {
+    ensureAutoRefresh(true);
+    if (fastStopTimerRef.current) clearTimeout(fastStopTimerRef.current);
+    fastStopTimerRef.current = setTimeout(() => {
+      // ★ v2.50 无论是否有 processing 任务，高频后一律停止自动刷新
+      stopAutoRefresh();
+      console.log(`[Logs] 高频刷新结束（${FAST_REFRESH_DURATION / 1000}s），已停止自动刷新。训练中任务由生成页面轮询驱动。`);
+    }, FAST_REFRESH_DURATION);
+  }, [ensureAutoRefresh, stopAutoRefresh]);
+
+  /** ★ v2.50 首次加载：只 fetch 一次任务列表，不再因有 processing 任务而启动自动刷新。
+   *   训练中进度由生成页面轮询负责；日志列表只需用户手动刷新或切页时更新。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    fetchTasks();
+    return () => { cancelled = true; stopAutoRefresh(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** ★ v2.26 外部注入刷新信号（由 OpenSplatTabs 在切换到 logs tab 时触发）：
+   *    每次切换到模型日志页签时强制刷新一次任务列表，确保当前训练任务立即可见。
+   *    ★ v2.50 不再因有 processing 任务而启动低频刷新——只刷新一次。
+   */
+  useEffect(() => {
+    if (trainingStartedTick <= 0) return;
+    console.log('[Logs] 接收到训练启动/切页信号，立即刷新任务列表（单次）');
+    fetchTasks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trainingStartedTick]);
+
+  /** ★ v2.26 切换到日志页签时的刷新信号：强制刷新任务列表（仅单次，不启动自动刷新） */
+  useEffect(() => {
+    if (logTabActivatedTick <= 0) return;
+    console.log('[Logs] 日志页签被激活，立即刷新任务列表（单次）');
+    fetchTasks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logTabActivatedTick]);
+
+  /** ★ v2.22 训练启动信号：每次 tick 变化 → 立即以 1s 高频刷新接上 */
+  useEffect(() => {
+    if (trainingStartedTick <= 0) return; // 初始值不触发
+    console.log('[Logs] 接收到训练启动信号，立即 1s 高频刷新');
+    startFastRefresh();
+    return () => { /* 不在此清理，让高频自然结束 */ };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trainingStartedTick]);
 
   const openLog = async (task: any) => {
     setCurrentTask(task);
@@ -97,9 +271,8 @@ export const OpenSplatLogs: React.FC = () => {
     setLogMetrics(null);
     setLogTotalLines(0);
     try {
-      const base = getApiBase();
       const uid = task.task_id || task.uid;
-      const resp = await fetch(`${base}/api/v1/experimental/task/${uid}/log`);
+      const resp = await fetch(buildApiUrl(`/api/v1/experimental/task/${uid}/log`));
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       setLogContent(data?.log || '(暂无日志内容)');
@@ -110,6 +283,42 @@ export const OpenSplatLogs: React.FC = () => {
       setLogError(e?.message || '读取日志失败');
     } finally {
       setLogLoading(false);
+    }
+  };
+
+  /** ★ v2.40 打开任务关联的文件目录（PLY / 工作目录 / 日志）
+   *  dirType: 'work'=模型工作目录 | 'root'=模型主目录 | 'log'=日志目录(唯一真源)
+   */
+  const openDirectory = async (task: any, dirType: 'work' | 'root' | 'log' = 'work') => {
+    // 提取纯 uid（去掉 opensplat_ 前缀）
+    let rawId = task.task_id || task.uid || '';
+    const uid = rawId.replace(/^opensplat_/, '');
+
+    let targetPath: string;
+    if (dirType === 'log') {
+      // ★ 日志文件直接在 backend/logs/opensplat/ 下（如 c41af26d.log），不是子目录
+      // 所以打开日志目录本身，让用户看到所有 .log 文件
+      targetPath = 'backend/logs/opensplat';
+    } else if (dirType === 'work' && uid) {
+      targetPath = `models/opensplat/_work_opensplat_${uid}`;
+    } else {
+      targetPath = 'models/opensplat'; // 默认：主目录
+    }
+
+    try {
+      const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/open-dir'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetPath }),
+      });
+      if (resp.ok) {
+        message.success('已打开文件目录');
+      } else {
+        const d = await resp.json().catch(() => ({}));
+        message.error(d.detail || '打开目录失败');
+      }
+    } catch (e: any) {
+      message.error('请求异常: ' + (e.message || ''));
     }
   };
 
@@ -140,10 +349,9 @@ export const OpenSplatLogs: React.FC = () => {
     if (!currentTask || logLoadingMore) return;
     setLogLoadingMore(true);
     try {
-      const base = getApiBase();
       const uid = currentTask.task_id || currentTask.uid;
       // 请求更多行（offset 增加），后端返回末尾 max_chars 字符
-      const resp = await fetch(`${base}/api/v1/experimental/task/${uid}/log?offset=${logTotalLines}`);
+      const resp = await fetch(buildApiUrl(`/api/v1/experimental/task/${uid}/log?offset=${logTotalLines}`));
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       // 拼接：保留现有 + 追加新请求到的
@@ -173,8 +381,36 @@ export const OpenSplatLogs: React.FC = () => {
       ),
     },
     {
-      title: '状态', key: 'status', width: 90,
-      render: (_: any, r: any) => statusTag(r.status),
+      title: '状态', key: 'status', width: 160,
+      render: (_: any, r: any) => {
+        const isProcessing = r.status === 'processing';
+        const progress = r.progress || 0;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>
+            {statusTag(r.status)}
+            {/* ★ v2.29 训练中任务显示进度条 */}
+            {isProcessing && progress > 0 && (
+              <Progress
+                percent={Math.min(progress, 99)}
+                size="small"
+                strokeColor={progress >= 75 ? '#52c41a' : progress >= 40 ? '#1890ff' : '#faad14'}
+                style={{ marginBottom: 0 }}
+              />
+            )}
+            {isProcessing && (!progress || progress <= 0) && (
+              <Text type="secondary" style={{ fontSize: 10 }}>准备中...</Text>
+            )}
+            {/* 显示阶段信息（如果有） */}
+            {r.phase && isProcessing && (
+              <Tooltip title={r.message || ''}>
+                <Text type="secondary" style={{ fontSize: 10, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>
+                  阶段: {r.phase}
+                </Text>
+              </Tooltip>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: '设备', key: 'device', width: 70,
@@ -193,19 +429,74 @@ export const OpenSplatLogs: React.FC = () => {
       render: (_: any, r: any) => <Text style={{ fontSize: 12 }}>{r.finished_at || '—'}</Text>,
     },
     {
-      title: '操作', key: 'action', width: 110, fixed: 'right',
-      render: (_: any, r: any) => (
-        <Button size="small" icon={<FileTextOutlined />} onClick={() => openLog(r)}>
-          日志
-        </Button>
-      ),
+      title: '操作', key: 'action', width: 220, fixed: 'right',
+      render: (_: any, r: any) => {
+        const isProcessing = r.status === 'processing';
+        const tid = r.task_id || r.uid;
+        return (
+          <Space size={4}>
+            {/* 打开日志目录 */}
+            <Tooltip title="打开日志目录">
+              <Button
+                size="small"
+                icon={<FolderOpenOutlined />}
+                onClick={() => openDirectory(r, 'log')}
+                style={{ fontSize: 11 }}
+              >
+                目录
+              </Button>
+            </Tooltip>
+            <Button size="small" icon={<FileTextOutlined />} onClick={() => openLog(r)} style={{ fontSize: 11 }}>
+              日志
+            </Button>
+            {isProcessing && (
+              <Button
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                loading={stoppingTaskId === tid}
+                onClick={() => handleStopTraining(r)}
+                style={{ fontSize: 11 }}
+              >
+                停止
+              </Button>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 
   return (
     <Card
       title={<Space><FileTextOutlined style={{ color: '#764ba2' }} /> OpenSplat 训练日志</Space>}
-      extra={<Button size="small" icon={<ReloadOutlined />} onClick={fetchTasks}>刷新</Button>}
+      extra={
+        <Space size={8}>
+          {/* ★ v2.28 批量删除日志 */}
+          <Popconfirm
+            title={logSelectedKeys.length > 0 ? `确认批量删除 ${logSelectedKeys.length} 个日志？` : '请先勾选要删除的日志'}
+            description="只删除 .log 文件，不影响 PLY 模型和工作目录"
+            onConfirm={handleBatchDeleteLogs}
+            okText="确认删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true, disabled: logSelectedKeys.length === 0 }}
+          >
+            <Button
+              size="small" danger icon={<ClearOutlined />}
+              loading={batchDelLogLoading}
+              disabled={logSelectedKeys.length === 0}
+            >
+              批量删日志{logSelectedKeys.length > 0 ? `(${logSelectedKeys.length})` : ''}
+            </Button>
+          </Popconfirm>
+          {autoRefreshTimerRef.current && (
+            <Tag color={fastRefreshing ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 11 }}>
+              <SyncOutlined spin /> {fastRefreshing ? '1s 高频刷新中' : '自动刷新中'}
+            </Tag>
+          )}
+          <Button size="small" icon={<ReloadOutlined />} onClick={fetchTasks}>刷新</Button>
+        </Space>
+      }
     >
       <Alert
         type="info"
@@ -216,6 +507,10 @@ export const OpenSplatLogs: React.FC = () => {
       <Spin spinning={loading}>
         <Table
           rowKey="task_id"
+          rowSelection={{
+            selectedRowKeys: logSelectedKeys,
+            onChange: (keys) => setLogSelectedKeys(keys),
+          }}
           columns={columns}
           dataSource={tasks}
           pagination={{ pageSize: 10, showTotal: (t) => `共 ${t} 个任务` }}
@@ -232,62 +527,164 @@ export const OpenSplatLogs: React.FC = () => {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
       >
-        {logError && <Alert type="warning" message="日志提示" description={logError} showIcon style={{ marginBottom: 12 }} />}
+        {logError && <Alert type="warning" message="日志提示" description={logError} showIcon style={{ marginBottom: 8 }} />}
 
-        {/* 任务信息（状态/设备/时间/结果摘要，长内容可滚动，不撑爆抽屉） */}
-        {currentTask && (
+        {/* 任务消息（单行紧凑显示） */}
+        {currentTask?.message && (
           <div style={{
-            marginBottom: 12, padding: '10px 12px', background: '#f8fafc',
-            border: '1px solid #eef2f7', borderRadius: 8,
+            fontSize: 11, color: '#475569', lineHeight: 1.4,
+            maxHeight: 40, overflowY: 'auto', whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all', marginBottom: 8,
+            padding: '4px 8px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6,
           }}>
-            <Space wrap size={[6, 6]} style={{ marginBottom: 6 }}>
-              {statusTag(currentTask.status)}
-              {currentTask.device && <Tag>{String(currentTask.device).toUpperCase()}</Tag>}
-              {currentTask.iters && <Tag>迭代 {currentTask.iters}</Tag>}
-              {currentTask.result_url && <Tag color="blue">已出结果</Tag>}
-            </Space>
-            {currentTask.message && (
-              <div style={{
-                fontSize: 11, color: '#475569', lineHeight: 1.5,
-                maxHeight: 72, overflowY: 'auto', whiteSpace: 'pre-wrap',
-                wordBreak: 'break-all',
-              }}>
-                {currentTask.message}
+            {currentTask.message}
+          </div>
+        )}
+
+        {/* ★ 紧凑合并：任务状态 + 训练阶段进度条（一体化头部） */}
+        {logContent && (() => {
+          // 解析日志中的 PROGRESS 行，提取当前阶段和步数
+          const lines = logContent.split('\n');
+          const progressLines = lines.filter(l => l.includes('PROGRESS=0'));
+          const lastProgress = progressLines[progressLines.length - 1] || '';
+          // 阶段判定：COLMAP / SfM / Training / Done
+          let currentPhase = 'idle';
+          let stepInfo = '';
+          let totalSteps = 0;
+          let currentStep = 0;
+          if (lastProgress) {
+            const stepMatch = lastProgress.match(/step=(\d+)\/(\d+)/);
+            if (stepMatch) {
+              currentStep = Number(stepMatch[1]);
+              totalSteps = Number(stepMatch[2]);
+              stepInfo = `${currentStep.toLocaleString()}/${totalSteps.toLocaleString()}`;
+            }
+            if (lastProgress.includes('COLMAP')) {
+              if (lastProgress.includes('feature_extractor')) currentPhase = 'colmap_feature';
+              else if (lastProgress.includes('exhaustive_matcher')) currentPhase = 'colmap_matcher';
+              else if (lastProgress.includes('mapper')) currentPhase = 'colmap_mapper';
+              else currentPhase = 'colmap';
+            } else if (lastProgress.includes('Resume') || lastProgress.includes('opensplat')) {
+              currentPhase = 'training';
+            }
+          }
+          // 从任务状态判断完成
+          if (currentTask?.status === 'completed' || currentTask?.state === 'completed') {
+            currentPhase = 'done';
+          } else if (currentTask?.status === 'failed' || currentTask?.status === 'error') {
+            currentPhase = 'failed';
+          }
+          // 阶段定义
+          const phases = [
+            { key: 'colmap_feature', label: 'COLMAP 特征提取', icon: <ApartmentOutlined />, color: '#f59e0b' },
+            { key: 'colmap_matcher', label: 'COLMAP 匹配', icon: <NodeIndexOutlined />, color: '#f97316' },
+            { key: 'colmap_mapper', label: 'COLMAP 稀疏重建', icon: <ClusterOutlined />, color: '#ef4444' },
+            { key: 'training', label: 'OpenSplat 训练', icon: <ThunderboltOutlined />, color: '#6366f1' },
+            { key: 'done', label: '已完成', icon: <CheckCircleOutlined />, color: '#22c55e' },
+            { key: 'failed', label: '失败/已停止', icon: <CloseCircleOutlined />, color: '#ef4444' },
+          ];
+          // 找到当前阶段索引
+          const phaseKeys = phases.map(p => p.key);
+          const currentIdx = Math.max(phaseKeys.indexOf(currentPhase), 0);
+          const pct = totalSteps > 0 ? Math.floor((currentStep * 100) / totalSteps) : 0;
+          return (
+            <div style={{ marginBottom: 8, padding: '8px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+              {/* 第一行：状态 Tags + 步数 + 进度百分比（合并原状态信息栏） */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <Space wrap size={[4, 4]}>
+                  {currentTask && statusTag(currentTask.status)}
+                  {currentTask?.device && <Tag style={{ fontSize: 11, margin: 0 }}>{String(currentTask.device).toUpperCase()}</Tag>}
+                  {currentTask?.iters && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters}</Tag>}
+                  {currentTask?.result_url && <Tag color="blue" style={{ fontSize: 11, margin: 0 }}>已出结果</Tag>}
+                </Space>
+                {stepInfo && (
+                  <Tag color={currentPhase === 'training' ? 'blue' : 'default'} style={{ fontSize: 11, margin: 0 }}>
+                    步数 {stepInfo} ({pct}%)
+                  </Tag>
+                )}
               </div>
-            )}
-          </div>
-        )}
-
-        {/* 结构化指标卡片（AI 提炼，便于快速复盘） */}
-        {metricCards.length > 0 && (
-          <div className="os-log-metrics" style={{ marginBottom: 14 }}>
-            <div className="os-log-metrics-title" style={{ fontWeight: 600, marginBottom: 8, color: '#334155' }}>
-              📊 关键指标（AI 自动提炼）
-            </div>
-            <div style={{
-              display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 8,
-            }}>
-              {metricCards.map((c) => (
-                <div key={c.label} style={{
-                  background: '#f8fafc', border: '1px solid #eef2f7', borderRadius: 8, padding: '8px 10px',
-                }}>
-                  <div style={{ fontSize: 11, color: '#94a3b8' }}>{c.label}</div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: '#4338ca' }}>
-                    {typeof c.value === 'number' && c.value > 1000 ? c.value.toLocaleString() : c.value}
-                    {c.unit && <span style={{ fontSize: 11, marginLeft: 2 }}>{c.unit}</span>}
-                  </div>
+              {/* 第二行：阶段步骤条 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 0 }}>
+                {phases.slice(0, 5).map((p, i) => {
+                  const isActive = i === currentIdx && currentPhase !== 'done' && currentPhase !== 'failed';
+                  const isDone = i < currentIdx || currentPhase === 'done';
+                  const isCurrentFailed = i === currentIdx && currentPhase === 'failed';
+                  return (
+                    <React.Fragment key={p.key}>
+                      <div style={{
+                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
+                        minWidth: 70,
+                      }}>
+                        <div style={{
+                          width: 28, height: 28, borderRadius: '50%',
+                          background: isDone ? p.color : (isActive || isCurrentFailed) ? p.color + '20' : '#e2e8f0',
+                          border: `2px solid ${isDone ? p.color : (isActive ? p.color : '#cbd5e1')}`,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          fontSize: 12, color: isDone ? '#fff' : (isActive || isCurrentFailed ? p.color : '#94a3b8'),
+                          transition: 'all 0.3s',
+                        }}>
+                          {isDone ? <CheckOutlined /> : React.cloneElement(p.icon, { style: { fontSize: 13 } })}
+                        </div>
+                        <span style={{
+                          fontSize: 9.5, color: isDone ? p.color : (isActive ? p.color : '#94a3b8'),
+                          fontWeight: isActive ? 600 : 400, textAlign: 'center', lineHeight: 1.2,
+                        }}>{p.label}</span>
+                      </div>
+                      {/* 连线 */}
+                      {i < 4 && (
+                        <div style={{
+                          flex: 1, height: 2,
+                          background: i < currentIdx || currentPhase === 'done'
+                            ? `linear-gradient(90deg, ${phases[i].color}, ${phases[i+1].color})`
+                            : '#e2e8f0',
+                          margin: '0 2px',
+                          marginTop: -18,
+                        }} />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+              {/* 当前进度条（训练阶段显示详细步数进度） */}
+              {(currentPhase === 'training' || currentPhase === 'done' || currentPhase === 'failed') && totalSteps > 0 && (
+                <div style={{ marginTop: 6 }}>
+                  <Progress
+                    percent={Math.min(pct, 100)}
+                    size="small"
+                    status={currentPhase === 'failed' ? 'exception' : (currentPhase === 'done' ? 'success' : 'active')}
+                    strokeColor={currentPhase === 'training'
+                      ? { from: '#6366f1', to: '#8b5cf6' }
+                      : currentPhase === 'done' ? '#22c55e' : '#ef4444'}
+                    format={(percent) => `${percent}%`}
+                  />
                 </div>
-              ))}
+              )}
+              {/* 指标卡片（如果有，紧凑内联） */}
+              {metricCards.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                  {metricCards.slice(0, 4).map((c) => (
+                    <div key={c.label} style={{
+                      background: '#fff', border: '1px solid #e2e8f0', borderRadius: 6, padding: '4px 8px',
+                      fontSize: 11,
+                    }}>
+                      <span style={{ color: '#94a3b8' }}>{c.label}</span>{' '}
+                      <span style={{ fontWeight: 700, color: '#4338ca' }}>
+                        {typeof c.value === 'number' && c.value > 1000 ? c.value.toLocaleString() : c.value}
+                        {c.unit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
-        )}
-
+          );
+        })()}
         <Spin spinning={logLoading}>
           <Paragraph
             style={{
-              background: '#0f172a', color: '#a5f3fc', padding: 16, borderRadius: 10,
-              fontFamily: 'Consolas, Menlo, monospace', fontSize: 12, lineHeight: 1.6,
-              maxHeight: 'calc(100vh - 260px)', overflow: 'auto', whiteSpace: 'pre-wrap',
+              background: '#0f172a', color: '#a5f3fc', padding: 12, borderRadius: 8,
+              fontFamily: 'Consolas, Menlo, monospace', fontSize: 11.5, lineHeight: 1.55,
+              maxHeight: 'calc(100vh - 200px)', overflow: 'auto', whiteSpace: 'pre-wrap',
             }}
           >
             {logContent || '(日志加载中或为空)'}

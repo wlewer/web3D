@@ -85,6 +85,8 @@ interface CardItem {
   thumbnailVersion?: number;
   /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
   modelTransform?: ModelTransformParams;
+  /** ★ 产品标签（来自后端 product_tags / metadata_json.products） */
+  products?: Array<{ nameZh: string; nameEn?: string; color: string }>;
 }
 
 // ★ 路径处理（iframe src 使用）
@@ -248,6 +250,7 @@ function ModelCard({
   onHoverStart,
   onHoverEnd,
   isPreloaded,
+  onTagClick,
 }: {
   item: CardItem;
   onPreview: () => void;
@@ -255,6 +258,7 @@ function ModelCard({
   onHoverStart: (id: string) => void;
   onHoverEnd: (id: string) => void;
   isPreloaded: boolean;
+  onTagClick?: (tagName: string) => void;
 }) {
   const { t } = useTranslation();
   // ★ 缩略图 URL：thumbnailVersion 变化时才换 URL，避免每次随机数导致的强制重新下载
@@ -333,6 +337,31 @@ function ModelCard({
         >
           {item.format.toUpperCase()}
         </div>
+        {/* ★ 产品标签（来自后台「编辑产品标签」，点击可过滤） */}
+        {item.products && item.products.length > 0 && (
+          <div className="showcase-card-product-tags">
+            {item.products.slice(0, 2).map((p, idx) => (
+              <span
+                key={idx}
+                className="showcase-product-tag"
+                style={{
+                  backgroundColor: p.color || '#22c55e',
+                  cursor: onTagClick ? 'pointer' : undefined,
+                }}
+                onClick={(e) => {
+                  e.stopPropagation(); // 阻止冒泡到卡片打开预览
+                  onTagClick?.(p.nameZh);
+                }}
+                title={onTagClick ? `按「${p.nameZh}」筛选` : undefined}
+              >
+                {p.nameZh}
+              </span>
+            ))}
+            {item.products.length > 2 && (
+              <span className="showcase-product-tag-more">+{item.products.length - 2}</span>
+            )}
+          </div>
+        )}
         {/* ★ 模型标题：叠在预览区底部透明渐变背景上显示（不再单独占 div 行）
             长名称省略号（CSS 控制），点击卡片任意处即打开预览 */}
         <div className="showcase-card-title-overlay" title={item.name}>
@@ -1066,6 +1095,9 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
   const [deviceTier, setDeviceTier] = useState<DeviceTier>('medium');
   const [preferredEngine, setPreferredEngine] = useState<EngineType>('iframe');
 
+  // ★ 首页标签过滤状态
+  const [selectedTagName, setSelectedTagName] = useState<string | null>(null);
+
   // ─── 设备检测 + 引擎选择 ───
   useEffect(() => {
     const tier = detectDeviceTier();
@@ -1104,6 +1136,13 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
             const meta = m.metadata_json || {};
             const renderConfig = (meta.renderConfig || {}) as RenderConfig;
             const modelTransform = renderConfig.modelTransform;
+            // ★ 产品标签（优先 product_tags 字段，回退 metadata_json.products）
+            const rawTags = m.product_tags || meta.products || [];
+            const products = Array.isArray(rawTags) ? rawTags.map((t: any) => ({
+              nameZh: t.nameZh || t.name_zh || t.name || '',
+              nameEn: t.nameEn || t.name_en || '',
+              color: t.color || '#22c55e',
+            })).filter((p: any) => p.nameZh.trim() > 0) : [];  // ★ 过滤掉空名称标签
 
             return {
               id: m.id,
@@ -1122,6 +1161,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               createdAt: m.created_at,
               cameraParams,
               modelTransform,
+              products,
             };
         });
 
@@ -1141,13 +1181,38 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
     return { total: models.length, streaming, static: static_ };
   }, [models]);
 
-  const filtered = category === 'all'
-    ? models
-    : category === 'streaming'
-      ? models.filter((m) => m.isStreaming)
-      : category === 'static'
-        ? models.filter((m) => !m.isStreaming)
-        : models.filter((m) => m.category === category);
+  // ★ 从所有模型中提取唯一产品标签（用于首页筛选栏）
+  const allProductTags = useMemo(() => {
+    const tagMap = new Map<string, { nameZh: string; color: string; count: number }>();
+    models.forEach((m) => {
+      (m.products || []).forEach((p) => {
+        if (p.nameZh) {
+          const existing = tagMap.get(p.nameZh);
+          if (existing) { existing.count++; }
+          else { tagMap.set(p.nameZh, { nameZh: p.nameZh, color: p.color || '#22c55e', count: 1 }); }
+        }
+      });
+    });
+    // 按使用频次降序排列
+    return [...tagMap.values()].sort((a, b) => b.count - a.count);
+  }, [models]);
+
+  const filtered = useMemo(() => {
+    let base = category === 'all'
+      ? models
+      : category === 'streaming'
+        ? models.filter((m) => m.isStreaming)
+        : category === 'static'
+          ? models.filter((m) => !m.isStreaming)
+          : models.filter((m) => m.category === category);
+    // ★ 标签过滤：若选中了标签，只显示包含该标签的模型
+    if (selectedTagName) {
+      base = base.filter((m) =>
+        (m.products || []).some((p) => p.nameZh === selectedTagName)
+      );
+    }
+    return base;
+  }, [models, category, selectedTagName]);
 
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
@@ -1221,7 +1286,43 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
         </div>
       </div>
 
-      {/* ─── 模型网格 ─── */}
+      {/* ★ 产品标签筛选栏（点击标签过滤模型，再次点击取消） */}
+      {allProductTags.length > 0 && (
+        <div className="showcase-tag-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 16px 0', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: '#999', fontWeight: 500 }}>🏷️ 标签：</span>
+          <button
+            className={`showcase-cat-btn ${!selectedTagName ? 'active' : ''}`}
+            style={{ fontSize: 12, padding: '2px 10px', borderRadius: 12 }}
+            onClick={() => setSelectedTagName(null)}
+          >
+            全部
+          </button>
+          {allProductTags.map((tag) => (
+            <button
+              key={tag.nameZh}
+              className={`showcase-cat-btn ${selectedTagName === tag.nameZh ? 'active' : ''}`}
+              style={{
+                fontSize: 12, padding: '2px 10px', borderRadius: 12,
+                borderColor: selectedTagName === tag.nameZh ? (tag.color || '#22c55e') : undefined,
+                ...(selectedTagName === tag.nameZh ? { color: tag.color || '#22c55e', fontWeight: 600 } : {}),
+              }}
+              onClick={() => setSelectedTagName(selectedTagName === tag.nameZh ? null : tag.nameZh)}
+              title={`${tag.nameZh} (${tag.count}个模型)`}
+            >
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: 8, height: 8,
+                  borderRadius: '50%',
+                  background: tag.color || '#22c55e',
+                  marginRight: 4,
+                }}
+              />
+              {tag.nameZh} ({tag.count})
+            </button>
+          ))}
+        </div>
+      )}
       {loading ? (
         <div className="showcase-loading-text">{t.showcase.loadingList}</div>
       ) : filtered.length === 0 ? (
@@ -1237,6 +1338,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               onHoverStart={(id) => handleHover(id, true)}
               onHoverEnd={(id) => handleHover(id, false)}
               isPreloaded={!item.isStreaming && effectivePreload.has(item.id) && openStaticId !== item.id}
+              onTagClick={(tagName) => setSelectedTagName(selectedTagName === tagName ? null : tagName)}
             />
           ))}
         </div>

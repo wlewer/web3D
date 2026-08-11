@@ -306,6 +306,35 @@ async def list_models(
         )
 
 
+@router.get("/{model_id}/snapshot")
+async def get_model_snapshot(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    获取模型已保存的镜头与海报（免登录，供手机端 viewer 加载时还原机位）
+    返回 thumbnail_url、camera_params、model_url、stream_url，离线/无数据时返回空字段。
+    """
+    result = await db.execute(
+        select(Model3D).where(Model3D.id == model_id, Model3D.status == "approved")
+    )
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    return {
+        "id": model.id,
+        "name": model.name,
+        "display_name": model.display_name,
+        "thumbnail_url": model.thumbnail_url or "",
+        "camera_params": model.camera_params or "",
+        "model_url": model.model_url or "",
+        "stream_url": model.stream_url or "",
+        "format": model.format,
+        "has_streaming": bool(model.stream_url) or (model.format == "streaming"),
+    }
+
+
 @router.get("/stats")
 async def get_model_stats(
     db: AsyncSession = Depends(get_db),

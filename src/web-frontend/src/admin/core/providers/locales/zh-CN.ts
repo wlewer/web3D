@@ -217,7 +217,7 @@ export default {
       title: 'SuperSplat 编辑器',
       subtitle: '3D 高斯泼溅点云编辑器',
       loading: '正在加载 SuperSplat 编辑器...',
-      loadError: '编辑器加载失败，请确保后端服务运行在 http://localhost:8000',
+      loadError: '编辑器加载失败，请确保后端服务已启动且网络可达',
       loadErrorTitle: '加载错误',
     },
     officialModel: {

@@ -1,5 +1,5 @@
 import { message } from 'antd';
-import { getApiBase } from '../../../utils/apiConfig';
+import { getApiBase, buildApiUrl } from '../../../utils/apiConfig';
 import { sleep, mapFrameItem, buildZipUrl, parseTimeToSec } from './extractUtils';
 import type { VideoSession, FrameItem } from '@/admin/modules/media/types';
 
@@ -37,7 +37,7 @@ export interface ExtractOrchestrationArgs {
   setProgressSteps: React.Dispatch<React.SetStateAction<any[]>>;
   setVideoSessions: React.Dispatch<React.SetStateAction<VideoSession[]>>;
   setResultTab: React.Dispatch<React.SetStateAction<'raw' | 'matted'>>;
-  setCacheSavedAt: React.Dispatch<React.SetStateAction<string | null>>;
+  setCacheSavedAt: (savedAt: string | null) => void;
   progressStartTimeRef: React.MutableRefObject<number>;
   pollEndedRef: React.MutableRefObject<boolean>;
 
@@ -150,7 +150,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
       let rawZip = '';
 
       // Step 1: 提交任务
-      const submitResp = await fetch(`${apiBase}/api/v1/media/extract-frames`, {
+      const submitResp = await fetch(buildApiUrl('/api/v1/media/extract-frames'), {
         method: 'POST',
         body: formData,
       });
@@ -163,7 +163,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
       // Step 2: 轮询任务状态
       const pollInterval = setInterval(async () => {
         try {
-          const pollResp = await fetch(`${apiBase}/api/v1/media/tasks/${task_id}`);
+          const pollResp = await fetch(buildApiUrl(`/api/v1/media/tasks/${task_id}`));
           if (!pollResp.ok) return;
           const task = await pollResp.json();
 
@@ -221,7 +221,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                       console.log(`[VideoToImgs] Fallback 重试 ${retry}/3`);
                     }
                     try {
-                      const listRes = await fetch(`${base}/api/v1/media/frames/${task_id}/list`);
+                      const listRes = await fetch(buildApiUrl(`/api/v1/media/frames/${task_id}/list`));
                       if (listRes.ok) {
                         const listData = await listRes.json();
                         const frameList = listData.frames || listData.files || [];
@@ -293,7 +293,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                   const mattingInterval = setInterval(async () => {
                     mattingCheckCount++;
                     try {
-                      const matRes = await fetch(`${base}/api/v1/media/tasks/${task_id}`);
+                      const matRes = await fetch(buildApiUrl(`/api/v1/media/tasks/${task_id}`));
                       if (matRes.ok) {
                         const matTask = await matRes.json();
                         setProgressSteps((prev) => [
@@ -302,7 +302,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                         ]);
                         if (matTask.status === 'done' || matTask.phase === 'done') {
                           clearInterval(mattingInterval);
-                          const finalRes = await fetch(`${base}/api/v1/media/tasks/${task_id}`);
+                          const finalRes = await fetch(buildApiUrl(`/api/v1/media/tasks/${task_id}`));
                           if (finalRes.ok) {
                             const finalTask = await finalRes.json();
                             let finalFrames: FrameItem[] = [];
@@ -311,7 +311,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                             }
                             if (finalFrames.length === 0) {
                               try {
-                                const listRes2 = await fetch(`${base}/api/v1/media/frames/${task_id}/list`);
+                                const listRes2 = await fetch(buildApiUrl(`/api/v1/media/frames/${task_id}/list`));
                                 if (listRes2.ok) {
                                   const listData2 = await listRes2.json();
                                   const frameList2 = listData2.frames || listData2.files || [];
@@ -369,7 +369,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
             }
             if (frames.length === 0 && task_id) {
               try {
-                const listRes = await fetch(`${base}/api/v1/media/frames/${task_id}/list`);
+                const listRes = await fetch(buildApiUrl(`/api/v1/media/frames/${task_id}/list`));
                 if (listRes.ok) {
                   const listData = await listRes.json();
                   if (listData.files && listData.files.length > 0) {

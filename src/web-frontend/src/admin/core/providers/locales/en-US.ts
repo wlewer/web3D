@@ -217,7 +217,7 @@ export default {
       title: 'SuperSplat Editor',
       subtitle: '3D Gaussian Splatting point cloud editor',
       loading: 'Loading SuperSplat Editor...',
-      loadError: 'Editor failed to load, please ensure backend is running at http://localhost:8000',
+      loadError: 'Editor failed to load, please ensure the backend service is running and reachable',
       loadErrorTitle: 'Load Error',
     },
     officialModel: {

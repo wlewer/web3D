@@ -5,6 +5,39 @@ Application configuration management
 from pydantic_settings import BaseSettings
 from typing import List
 import os
+from pathlib import Path
+
+# ============================================================
+# 🔴 统一资源路径（唯一真源，2026-08-10 建立）
+# 所有模型/上传/工作目录的权威起点。禁止散落 `parent.parent...` 或
+# `parents[N]` 硬编码，一律引用以下常量，避免数错层级指错目录。
+# backend/app/config.py 的 __file__ 层级：
+#   config.py → app/ → backend/ → web3D(项目根)
+#   parents[0]=app/  parents[1]=backend/  parents[2]=web3D/
+#   故 PROJECT_ROOT = __file__.resolve().parents[2]
+# （对比：api/v1/*.py 因多两层 api/v1，需用 parents[4]）
+# ============================================================
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]  # → web3D/
+BACKEND_DIR = _PROJECT_ROOT / "backend"
+# 模型终态库唯一真源：web3D/models/
+MODELS_DIR = _PROJECT_ROOT / "models"
+OPENSLAT_DIR = MODELS_DIR / "opensplat"          # OpenSplat 训练/续训最终产物 + _work_*
+CONVERTED_DIR = MODELS_DIR / "converted"         # 转换后模型 (webp/sog/ply + meta.json)
+SUPERSPLAT_DIR = MODELS_DIR / "supersplat"       # SuperSplat 下载模型
+GENERATED_DIR = MODELS_DIR / "generated"         # AI 生成最终模型 (glb 等)
+# 临时上传/中间产物（非终态库）：web3D/backend/uploads/
+UPLOAD_ROOT = BACKEND_DIR / "uploads"
+GEN_UPLOAD_DIR = UPLOAD_ROOT / "generation"
+MEDIA_UPLOAD_DIR = UPLOAD_ROOT / "media"
+EXPERIMENTAL_UPLOAD_DIR = UPLOAD_ROOT / "experimental"
+# 静态资源（前端构建 + viewer 引擎）：web3D/backend/static/
+STATIC_DIR = BACKEND_DIR / "static"
+# 后端运行日志唯一真源：web3D/backend/logs/（启动脚本 uvicorn/node 必须写入此处）
+LOGS_DIR = BACKEND_DIR / "logs"
+# OpenSplat 训练/续训日志 + 运行时快照(.runtime.json) + 历史任务(tasks_meta.json)
+# 唯一真源：web3D/backend/logs/opensplat/（2026-08-10 迁移自 models/opensplat/_logs/，
+# 与统一日志真源 backend/logs/ 保持一致；原 models/opensplat/_logs/ 仅保留作回退/核对）
+OPENSLAT_LOGS_DIR = LOGS_DIR / "opensplat"
 
 
 class Settings(BaseSettings):
@@ -23,7 +56,8 @@ class Settings(BaseSettings):
     
     # ==================== 数据库配置 ====================
     # 开发环境使用SQLite（无需配置）
-    DATABASE_URL: str = "sqlite+aiosqlite:///./web3d.db"
+    # 旧值 "./web3d.db" 相对 backend 启动目录；改为基于 PROJECT_ROOT/backend 的绝对路径，行为不变。
+    DATABASE_URL: str = f"sqlite+aiosqlite:///{BACKEND_DIR / 'web3d.db'}"
     # 生产环境使用PostgreSQL
     # DATABASE_URL: str = "postgresql://web3d_user:web3d_password_2025@localhost:5432/web3d"
     DATABASE_POOL_SIZE: int = 20
@@ -98,6 +132,9 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = "noreply@web3d.com"
     
     # ==================== CORS配置 ====================
+    # 开发期默认白名单（localhost 系列）。生产环境务必通过环境变量覆盖：
+    #   CORS_ORIGINS  → 逗号分隔的完整来源列表（如 https://app.your-domain.com）
+    #   CORS_EXTRA_ORIGINS → 在默认白名单基础上追加的来源（逗号分隔），不破坏开发默认值
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
@@ -106,8 +143,14 @@ class Settings(BaseSettings):
         "http://localhost:5176",
         "http://localhost:8080",
         "https://localhost",   # Capacitor Android WebView (androidScheme=https)
-        "http://localhost",    # Capacitor iOS / 部分 WebView
+        "http://localhost",    # Capacitor Android WebView (androidScheme=http) / 部分 WebView
+        "capacitor://localhost",  # Capacitor iOS 默认 scheme（防御性保留）
     ]
+    CORS_EXTRA_ORIGINS: List[str] = []  # 生产追加来源（env: CORS_EXTRA_ORIGINS=https://a,https://b）
+
+    # ==================== 前端地址（供后端返回/重定向使用，生产必配） ====================
+    # 管理后台前端地址。默认开发期 localhost:5173。生产通过 env: FRONTEND_URL=https://app.your-domain.com
+    FRONTEND_URL: str = "http://localhost:5173"
     
     # ==================== 限流配置 ====================
     RATE_LIMIT_PER_HOUR_UNAUTHENTICATED: int = 10000
@@ -134,9 +177,23 @@ class Settings(BaseSettings):
     TRIPROSR_TARGET_FACES: int = 5000  # CPU建议5000面，GPU可以10000+
     
     # 文件存储路径
-    UPLOAD_DIR: str = "./uploads"
-    GENERATION_OUTPUT_DIR: str = "./uploads/generation"
-    MODEL_CACHE_DIR: str = "./cache/models"
+    # 旧值 "./uploads" 等相对路径依赖 backend 启动目录，易因工作目录变化找不到文件。
+    # 已统一为基于 PROJECT_ROOT 的绝对路径（见文件顶部常量）。
+    UPLOAD_DIR: str = str(UPLOAD_ROOT)
+    GENERATION_OUTPUT_DIR: str = str(GEN_UPLOAD_DIR)
+    MODEL_CACHE_DIR: str = str(BACKEND_DIR / "cache" / "models")
+
+    # ─── 统一资源目录（绝对路径，供 service 层直接引用，替代散落 parent.parent）───
+    PROJECT_ROOT: str = str(_PROJECT_ROOT)
+    MODELS_DIR: str = str(MODELS_DIR)
+    OPENSLAT_DIR: str = str(OPENSLAT_DIR)
+    CONVERTED_DIR: str = str(CONVERTED_DIR)
+    SUPERSPLAT_DIR: str = str(SUPERSPLAT_DIR)
+    GENERATED_DIR: str = str(GENERATED_DIR)
+    # 日志唯一真源（启动脚本 uvicorn/node 日志落点，禁止写 backend 根或 web3D 根）
+    LOGS_DIR: str = str(LOGS_DIR)
+    # OpenSplat 训练/续训日志 + 运行时快照 + 历史任务（统一落 backend/logs/opensplat）
+    OPENSLAT_LOGS_DIR: str = str(OPENSLAT_LOGS_DIR)
     
     # ==================== 腾讯混元3D云端API配置 ====================
     # 运行模式：mock=模拟模式（开发测试），cloud=云端模式（生产环境）
@@ -203,7 +260,9 @@ class Settings(BaseSettings):
     TRIPOSR_ENABLED: bool = False        # 是否启用 TripoSR
 
     # ==================== Node.js 转换服务配置 ====================
-    NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址
+    # 🔴 微服务目录：services/splat-convert-service/（原名 backend-node/ 已重命名删除）
+    #    前端【不】直接调用此地址，全部经 Python 后端 model_convert.py → splat_client.py 中转
+    NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址（GPU 加速格式转换）
 
     # ==================== 前端动态发现后端地址 ====================
     # 部署时可在 .env 或环境变量设置，前端 bootstrap 会优先读取此值作为 api_base_url

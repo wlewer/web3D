@@ -1,6 +1,10 @@
 /* 关键验证：单级 SOG 是否"边渲染边显示"（渐进）
    方法：拦截 webp 请求，人为分批延迟放行，观察画面是否逐批渲染 */
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const OUT_DIR = path.join(__dirname, '..', 'tests', 'artifacts', 'screenshots');
+fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const VIEWER = 'http://localhost:8000/app/supersplat-viewer26/index.html';
 const MODEL = '/supersplat-models/8c77631c/meta.json'; // 石头绿植园 500万点单级
@@ -43,7 +47,7 @@ const MODEL = '/supersplat-models/8c77631c/meta.json'; // 石头绿植园 500万
   // 每 3 秒截图一次，观察画面是否随 webp 分批出现
   for (let i = 1; i <= 8; i++) {
     await page.waitForTimeout(3000);
-    await page.screenshot({ path: `D:/HBuilderProjects/web3D/_screencheck/prog_${i}.png` });
+    await page.screenshot({ path: path.join(OUT_DIR, `prog_${i}.png`) });
     events.push(`+${now()}ms [SCREENSHOT-${i}]`);
   }
 

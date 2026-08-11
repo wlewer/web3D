@@ -1,6 +1,19 @@
 """
 splat_client.py - Node.js splat-transform 服务 HTTP 客户端
-替代所有 subprocess CLI 调用，通过 http://localhost:3001 调用
+替代所有 subprocess CLI 调用，通过 http://localhost:3001 调用。
+
+🔴 服务位置（改名指引）：
+  - 微服务目录：services/splat-convert-service/（原名 backend-node/ 已于 2026-08-11 重命名删除）
+  - 启动：node services/splat-convert-service/src/index.js  （见 启动本地开发.bat）
+  - 端口：3001  （NODE_SERVICE_URL 见 app/config.py）
+  - 功能：3D 高斯 Splat 格式转换（PLY→SPZ/SOG/GLB/LOD/MetaJson）
+
+🔴 调用链（避免误删前端老文件）：
+  前端界面（模型格式转换 ModelConvertPage）→ /api/v1/settings/model-convert/* （Python 后端）
+    → backend/app/api/v1/model_convert.py → 本文件 splat_client.convert_auto()
+    → HTTP http://localhost:3001 （Node 微服务）
+  ⚠️ 前端【不】直接调用 3001；若误删 services/splat-convert-service/，仅损失 GPU 加速转换，
+     model_convert.py 会回退到 CLI（splat-transform），不会整体报错。
 """
 import httpx
 import asyncio

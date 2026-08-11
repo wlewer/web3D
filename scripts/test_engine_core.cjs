@@ -1,5 +1,5 @@
 // 验证 engine-core.js（项目渲染技术移植）的逻辑正确性
-require('d:/HBuilderProjects/web3D/capacitor-app/www/engine-core.js');
+require('d:/HBuilderProjects/web3D/mobile-apps/capacitor-app/www/engine-core.js');
 const EC = globalThis.EngineCore;
 
 let pass = 0, fail = 0;

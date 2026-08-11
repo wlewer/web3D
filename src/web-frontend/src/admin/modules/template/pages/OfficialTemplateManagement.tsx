@@ -8,7 +8,7 @@
  * - 展示信息编辑（display_name / icon / color_hex / sort_order）
  * - 发布机制（更新缓存版本号，客户端即时刷新）
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import { Button, Space, Tag, Switch, Input, InputNumber, Modal, Popconfirm, Card, Tooltip, Tabs, Checkbox, Drawer, type TableColumnsType,  } from 'antd';
 import { message } from '@/shared/message';
@@ -22,6 +22,8 @@ import {
   PictureOutlined,
   AppstoreOutlined,
   SettingOutlined,
+  DownOutlined,
+  UpOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { RenderConfigEditor } from '../components/RenderConfigEditor';
@@ -267,6 +269,28 @@ export const OfficialTemplateManagement: React.FC = () => {
     }
   };
 
+  // ★ 首页展示开关切换（不删除，只控制是否显示）
+  const handleToggleHomepageShow = async (record: HeroModel, show: boolean) => {
+    // ★ 乐观更新：立即更新本地状态，让 Switch 即时反馈
+    setHeroModels(prev => prev.map(m =>
+      m.id === record.id ? { ...m, show_on_homepage: show } : m
+    ));
+    try {
+      const res = await axiosInstance.put(`/models/${record.id}`, { show_on_homepage: show });
+      console.log('[ToggleHomepage] PUT response:', res.status, res.data);
+      message.success(show ? `「${record.display_name || record.name}」已在首页展示` : `「${record.display_name || record.name}」已从首页隐藏`);
+      triggerRefresh(); // 后端确认后再刷新一次确保一致性
+    } catch (err: any) {
+      // ★ 回滚：失败时恢复原状态
+      console.error('[ToggleHomepage] PUT failed:', err?.response?.status, err?.response?.data || err?.message);
+      setHeroModels(prev => prev.map(m =>
+        m.id === record.id ? { ...m, show_on_homepage: !show } : m
+      ));
+      const msg = err?.response?.data?.detail || err?.message || '操作失败';
+      message.error(`操作失败：${msg}，已恢复原状态`);
+    }
+  };
+
   // 调整排序
   // 一键置顶
   const handlePinToTop = async (record: HeroModel) => {
@@ -407,14 +431,19 @@ export const OfficialTemplateManagement: React.FC = () => {
 
   // ===== 产品标签处理 =====
 
+  // 产品标签折叠状态（key = tag.id, value = 是否折叠）
+  const [collapsedTags, setCollapsedTags] = useState<Record<string, boolean>>({});
+
   // 打开产品标签编辑
   const handleOpenProductTag = (record: HeroModel) => {
     setProductTagEditingModel(record);
     setProductTagList(record.products ? JSON.parse(JSON.stringify(record.products)) : []);
+    setCollapsedTags({}); // 重置折叠状态
     setProductTagModalVisible(true);
   };
 
-  // 添加空白产品标签
+  // 添加空白产品标签 → 自动折叠之前所有已填标签，滚动到新标签
+  const tagListContainerRef = useRef<HTMLDivElement>(null);
   const handleAddProductTag = () => {
     const newId = `p${Date.now()}`;
     setProductTagList(prev => [...prev, {
@@ -425,6 +454,23 @@ export const OfficialTemplateManagement: React.FC = () => {
       descriptionEn: '',
       color: '#667eea',
     }]);
+    // ★ 自动折叠已有标签（避免拥挤到底部）
+    setTimeout(() => {
+      setCollapsedTags(prev => {
+        const next: Record<string, boolean> = {};
+        productTagList.forEach(t => { if (t.id) next[t.id] = true; });
+        return next;
+      });
+      // 滚动到「添加标签」按钮区域
+      if (tagListContainerRef.current) {
+        tagListContainerRef.current.scrollTop = tagListContainerRef.current.scrollHeight;
+      }
+    }, 50);
+  };
+
+  // 切换单个标签折叠
+  const toggleTagCollapse = (tagId: string) => {
+    setCollapsedTags(prev => ({ ...prev, [tagId]: !prev[tagId] }));
   };
 
   // 更新单个产品标签字段
@@ -456,7 +502,12 @@ export const OfficialTemplateManagement: React.FC = () => {
       const getRes = await axiosInstance.get(`/models/${productTagEditingModel.id}`);
       // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
       const currentMeta = (getRes.data as any).metadataJson || {};
-      const mergedMeta = { ...currentMeta, products: validTags };
+      // ★ 同时写 nameZh（ShowcasePage 首页用 nameZh 显示标签）
+      const tagsWithZh = validTags.map(t => ({
+        ...t,
+        nameZh: t.name || t.nameZh || '',
+      }));
+      const mergedMeta = { ...currentMeta, products: tagsWithZh };
 
       await axiosInstance.put(`/models/${productTagEditingModel.id}`, {
         metadata_json: mergedMeta,
@@ -605,6 +656,23 @@ export const OfficialTemplateManagement: React.FC = () => {
       },
     },
     {
+      // ★ 首页展示开关：快速控制模型是否在官网首页显示
+      title: '首页展示',
+      dataIndex: 'show_on_homepage',
+      key: 'show_on_homepage',
+      width: 90,
+      align: 'center' as const,
+      render: (checked: boolean, record: HeroModel) => (
+        <Switch
+          size="small"
+          checked={!!checked}
+          onChange={(val) => handleToggleHomepageShow(record, val)}
+          checkedChildren="开"
+          unCheckedChildren="关"
+        />
+      ),
+    },
+    {
       title: '渲染',
       key: 'render',
       width: 100,
@@ -651,14 +719,6 @@ export const OfficialTemplateManagement: React.FC = () => {
               编辑渲染
             </Button>
           </Tooltip>
-          {hasCustomRenderConfig(record) && (
-            <Popconfirm
-              title="确定恢复为默认？"
-              onConfirm={() => handleResetRenderConfig(record)}
-            >
-              <Button type="link" size="small" danger>恢复默认</Button>
-            </Popconfirm>
-          )}
           <Tooltip title="一键置顶">
             <Button
               type="link"
@@ -739,14 +799,6 @@ export const OfficialTemplateManagement: React.FC = () => {
               编辑渲染
             </Button>
           </Tooltip>
-          {hasCustomRenderConfig(record) && (
-            <Popconfirm
-              title="确定恢复为默认？"
-              onConfirm={() => handleResetRenderConfig(record)}
-            >
-              <Button type="link" size="small" danger>恢复默认</Button>
-            </Popconfirm>
-          )}
         </Space>
       ),
     },
@@ -1132,7 +1184,7 @@ export const OfficialTemplateManagement: React.FC = () => {
           </Button>,
         ]}
       >
-        <div style={{ maxHeight: 500, overflowY: 'auto' }}>
+        <div ref={tagListContainerRef} style={{ maxHeight: 500, overflowY: 'auto' }}>
           {productTagList.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
               <div style={{ fontSize: 48, marginBottom: 16 }}>🏷️</div>
@@ -1140,79 +1192,98 @@ export const OfficialTemplateManagement: React.FC = () => {
               <p style={{ fontSize: 12 }}>点击下方按钮添加</p>
             </div>
           ) : (
-            productTagList.map((tag, index) => (
-              <div
-                key={tag.id}
-                style={{
-                  border: '1px solid #e8e8e8',
-                  borderRadius: 8,
-                  padding: '12px 16px',
-                  marginBottom: 12,
-                  background: '#fafafa',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <span style={{ fontWeight: 600, fontSize: 14, color: '#333' }}>标签 #{index + 1}</span>
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    onClick={() => handleDeleteProductTag(index)}
-                  >
-                    删除
-                  </Button>
-                </div>
-                <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文名称（可含Emoji）</div>
-                    <Input
-                      size="small"
-                      value={tag.name}
-                      onChange={e => handleUpdateProductTag(index, 'name', e.target.value)}
-                      placeholder="如: 🦋 生态研究"
-                    />
+            productTagList.map((tag, index) => {
+              const isCollapsed = !!collapsedTags[tag.id];
+              const hasContent = tag.name || tag.nameEn || tag.description || tag.descriptionEn;
+              return (
+                <div
+                  key={tag.id}
+                  style={{
+                    border: '1px solid #e8e8e8',
+                    borderRadius: 8,
+                    padding: isCollapsed ? '6px 12px' : '12px 16px',
+                    marginBottom: 10,
+                    background: '#fafafa',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', minHeight: isCollapsed ? 32 : 'auto' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                      {/* ★ 折叠/展开按钮（有内容且多标签时显示） */}
+                      {hasContent && productTagList.length > 1 && (
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={isCollapsed ? <DownOutlined /> : <UpOutlined />}
+                          onClick={() => toggleTagCollapse(tag.id)}
+                          style={{ padding: '0 2px', color: '#999', flexShrink: 0 }}
+                        />
+                      )}
+                      {!hasContent && productTagList.length > 1 && (
+                        <span style={{ width: 24, flexShrink: 0 }} />
+                      )}
+                      {/* 折叠时：紧凑单行摘要（名称 + 颜色圆点） */}
+                      {isCollapsed && hasContent ? (
+                        <span style={{
+                          fontSize: 13,
+                          fontWeight: 500,
+                          color: '#333',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          overflow: 'hidden',
+                        }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {tag.name || tag.nameEn || `标签 #${index + 1}`}
+                          </span>
+                          <span style={{
+                            width: 12,
+                            height: 12,
+                            borderRadius: '50%',
+                            backgroundColor: tag.color || '#667eea',
+                            flexShrink: 0,
+                            border: '1px solid rgba(0,0,0,0.08)',
+                          }} />
+                          <span style={{ fontSize: 11, color: '#aaa', fontFamily: 'monospace', flexShrink: 0 }}>
+                            {tag.color || '#667eea'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span style={{ fontWeight: 600, fontSize: 14, color: '#333' }}>标签 #{index + 1}</span>
+                      )}
+                    </div>
+                    <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDeleteProductTag(index)} style={{ flexShrink: 0, marginLeft: 8 }}>删除</Button>
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Name</div>
-                    <Input
-                      size="small"
-                      value={tag.nameEn || ''}
-                      onChange={e => handleUpdateProductTag(index, 'nameEn', e.target.value)}
-                      placeholder="如: Ecology Research"
-                    />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文描述</div>
-                    <Input
-                      size="small"
-                      value={tag.description}
-                      onChange={e => handleUpdateProductTag(index, 'description', e.target.value)}
-                      placeholder="如: 用于昆虫生态研究"
-                    />
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Description</div>
-                    <Input
-                      size="small"
-                      value={tag.descriptionEn || ''}
-                      onChange={e => handleUpdateProductTag(index, 'descriptionEn', e.target.value)}
-                      placeholder="如: For insect ecology research"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>主题色</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="color"
-                      value={tag.color || '#667eea'}
-                      onChange={e => handleUpdateProductTag(index, 'color', e.target.value)}
-                      style={{ width: 32, height: 28, border: 'none', padding: 0, cursor: 'pointer' }}
-                    />
-                    <span style={{ fontSize: 12, fontFamily: 'monospace', color: '#666' }}>{tag.color || '#667eea'}</span>
-                    {['#22c55e', '#f97316', '#3b82f6', '#ec4899', '#8b5cf6', '#06b6d4', '#eab308', '#ef4444', '#10b981'].map(c => (
+
+                  {/* ★ 展开时才渲染完整表单 */}
+                  {!isCollapsed && (
+                    <>
+                      <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文名称（可含Emoji）</div>
+                          <Input size="small" value={tag.name} onChange={e => handleUpdateProductTag(index, 'name', e.target.value)} placeholder="如: 🦋 生态研究" />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Name</div>
+                          <Input size="small" value={tag.nameEn || ''} onChange={e => handleUpdateProductTag(index, 'nameEn', e.target.value)} placeholder="如: Ecology Research" />
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文描述</div>
+                          <Input size="small" value={tag.description} onChange={e => handleUpdateProductTag(index, 'description', e.target.value)} placeholder="如: 用于昆虫生态研究" />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Description</div>
+                          <Input size="small" value={tag.descriptionEn || ''} onChange={e => handleUpdateProductTag(index, 'descriptionEn', e.target.value)} placeholder="如: For insect ecology research" />
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>主题色</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <input type="color" value={tag.color || '#667eea'} onChange={e => handleUpdateProductTag(index, 'color', e.target.value)} style={{ width: 32, height: 28, border: 'none', padding: 0, cursor: 'pointer' }} />
+                          <span style={{ fontSize: 12, fontFamily: 'monospace', color: '#666' }}>{tag.color || '#667eea'}</span>
+                          {['#22c55e', '#f97316', '#3b82f6', '#ec4899', '#8b5cf6', '#06b6d4', '#eab308', '#ef4444', '#10b981'].map(c => (
                       <span
                         key={c}
                         onClick={() => handleUpdateProductTag(index, 'color', c)}
@@ -1229,8 +1300,11 @@ export const OfficialTemplateManagement: React.FC = () => {
                     ))}
                   </div>
                 </div>
+                  </>
+              )}
               </div>
-            ))
+            );
+          })
           )}
           <Button
             type="dashed"

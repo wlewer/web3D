@@ -12,13 +12,34 @@ function snakeToCamel(str: string): string {
   return str.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
 }
 
+// 这些 key 对应的值是「后端约定的结构化 JSON」——内部 key 名（如 products[].nameZh、
+// renderConfig.cameraPos）是前后端约定的具体字段，不能被自动 snake→camel 转换。
+// 否则前端读 m.metadata_json 拿到的是 m.metadataJson，而 metadataJson.products[].name_zh
+// 会被进一步转成 metadataJson.products[].nameZh，导致后续字段访问全错位。
+const PASSTHROUGH_KEYS = new Set([
+  'metadata_json', 'metadataJson',
+  'render_config', 'renderConfig',
+  'product_tags', 'productTags',
+  'transform_json', 'transformJson',
+]);
+
 function transformKeys(obj: any): any {
   if (obj === null || obj === undefined) return obj;
   if (Array.isArray(obj)) return obj.map(transformKeys);
   if (typeof obj === 'object' && !(obj instanceof Date)) {
     const result: Record<string, any> = {};
     for (const [key, value] of Object.entries(obj)) {
-      result[snakeToCamel(key)] = transformKeys(value);
+      // ★ v1.7 关键修复：白名单内的 key 原样保留，内部结构不递归转换 key 名
+      if (PASSTHROUGH_KEYS.has(key)) {
+        result[key] = value;
+        continue;
+      }
+      const camel = snakeToCamel(key);
+      const v = transformKeys(value);
+      // ★ 同时保留原 key 与 camelCase key，前端两种写法都能读到
+      //   这样避免逐个改前端组件的字段名（项目已有大量代码用 snake_case）
+      result[camel] = v;
+      if (camel !== key) result[key] = v;
     }
     return result;
   }

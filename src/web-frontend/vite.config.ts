@@ -6,16 +6,24 @@ import path from 'path'
 export default defineConfig({
   // GitHub Pages 部署需要设置 base 路径
   base: process.env.NODE_ENV === 'production' ? '/web3D/' : '/',
+  // 🔴 把 Vite 预构建缓存从默认的 node_modules/.vite 重定向到专属目录。
+  //   原因：原路径 src/web-frontend/node_modules/.vite 会被误判为「子目录依赖」，
+  //   实际只是 Vite 运行缓存（非 npm 依赖，根 node_modules 已 hoist 全部依赖）。
+  //   重定向到 .vite-cache（不在 node_modules 下）后，目录名清晰表达「缓存」语义，
+  //   且已在根 .gitignore 忽略，彻底避免再生时被误判为依赖目录。
+  cacheDir: '.vite-cache',
+
   // ★ es2020 确保 WebGL2 / WASM / BigInt 兼容
   build: {
     target: 'es2020',
     rollupOptions: {
       output: {
         // ★ manualChunks 用函数形式（兼容 Vite 6 + rolldown）
-        manualChunks(id: string) {
+        manualChunks(id: string): string {
           if (id.includes('/showcase/')) return 'showcase';
           if (id.includes('/sparkjsdev/spark')) return 'spark-engine';
           if (id.includes('/manycore/aholo-viewer')) return 'aholo-engine';
+          return '';
         },
       },
     },
@@ -45,11 +53,12 @@ export default defineConfig({
       '@/admin/shared': path.resolve(__dirname, './src/admin/shared'),
       '@/admin/modules': path.resolve(__dirname, './src/admin/modules'),
       // ★ 优先匹配 three/addons/* 再匹配 three，避免别名覆盖 package.json exports 映射
-      'three/addons': path.resolve(__dirname, 'node_modules/three/examples/jsm'),
+      // ★ Monorepo: 依赖已 hoist 到根 node_modules，alias 指向根（../.. = web3D/）
+      'three/addons': path.resolve(__dirname, '../../node_modules/three/examples/jsm'),
       // ★ 强制所有包解析到同一个 three 实例，防止 threepipe/@react-three/drei 各引入一份
-      'three': path.resolve(__dirname, 'node_modules/three'),
+      'three': path.resolve(__dirname, '../../node_modules/three'),
       // threepipe dist 版本自带 three.js 依赖，避免与项目 three@0.180 冲突
-      'threepipe': path.resolve(__dirname, 'node_modules/threepipe/dist/index.mjs'),
+      'threepipe': path.resolve(__dirname, '../../node_modules/threepipe/dist/index.mjs'),
     },
   },
   server: {

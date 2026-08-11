@@ -131,7 +131,7 @@ Web3D 项目备份清单
   src/web-frontend/src/ (React 前端源码)
   src/supersplat/ src/supersplat-viewer/ (3D 查看器)
   backend-node/src/ (Node 转换服务)
-  miniprogram/ capacitor-app/ (小程序/移动端)
+  miniprogram/ mobile-apps/capacitor-app/ (小程序/移动端)
   scripts/ (自动化脚本)
   docs/ (项目文档)
   *.json *.bat *.md (配置/部署/说明)
