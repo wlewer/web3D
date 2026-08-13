@@ -961,7 +961,7 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
         latest_step = 0
         total_iters = 0
         latest_progress = -1
-        phase = 'train'
+        phase = 'opensplat:train'  # 默认训练阶段（检测到 step= 时即为此阶段）
         for line in reversed(result.stdout.strip().split('\n')):
             if latest_step <= 0 or total_iters <= 0:
                 m = _re_mod.search(r'step=(\d+)/(\d+)', line)
@@ -1016,12 +1016,13 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
         enriched['total_iters'] = total_iters
         enriched['current_step'] = latest_step
         enriched['ckpt_count'] = _ckpt_count
-        # ★ v2.57 修复：训练阶段也必须回传 phase，否则前端 realPhase 在 COLMAP→训练切换后丢失，
-        #   精度条阶段误判为 COLMAP。续训保留 'opensplat:resume'，初训标 'opensplat:train'。
-        _cur_phase = task_data.get('phase')
-        if not _cur_phase or _cur_phase.startswith('colmap'):
-            _cur_phase = 'opensplat:resume' if task_data.get('mode') == 'resume' else 'opensplat:train'
-        enriched['phase'] = _cur_phase
+        # ★ v2.58 修复：优先使用本函数从日志解析出的 phase（L964/L978），
+        #   不再用原始 task_data 的空 phase 覆盖它（原 bug：task_data.phase=""
+        #   导致 COLMAP 阶段被误判为 opensplat:train，进度条卡住不动）。
+        #   仅当本地变量 phase 仍为默认值 'train' 且原始数据有更精确的 mode 信息时才覆盖。
+        if phase == 'train' and task_data.get('mode') == 'resume':
+            phase = 'opensplat:resume'
+        enriched['phase'] = phase
         enriched['mode'] = task_data.get('mode', 'train')
         return enriched
     except Exception as e:
@@ -1364,27 +1365,9 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
          原仅依赖内存/历史，未持久化的任务重启后日志页查不到）。
     engine: 可选过滤，如 'opensplat' / 'hunyuan3d'；空则返回全部。
     """
-    store = get_task_store()
-    try:
-        live_tasks = await store.list_tasks(limit=1000, offset=0)
-    except Exception as e:
-        logger.warning(f"[EXPERIMENTAL] list_tasks 不支持，降级返回空: {e}")
-        live_tasks = []
-    # 合并历史任务（避免重复：task_id 已存在的跳过）
-    history = _load_history_tasks()
-    seen = {t.get('task_id') or t.get('uid') for t in live_tasks}
-    for h in history:
-        tid = h.get('task_id') or h.get('uid')
-        if tid and tid not in seen:
-            live_tasks.append(h)
-            seen.add(tid)
-    # 兜底：扫描磁盘 OPENSLAT_LOGS_DIR/*.log，生成缺失的兜底任务，保证日志列表不漏显示
-    if engine in ('', 'opensplat'):
-        for log_task in _scan_disk_log_tasks():
-            tid = log_task.get('task_id') or log_task.get('uid')
-            if tid and tid not in seen:
-                live_tasks.append(log_task)
-                seen.add(tid)
+    # ★ v3.0 带 3s 缓存的构建（磁盘扫描 + 日志进度解析约 4.6s/次，高频轮询必须缓存，否则前端 fetch 超时 → 列表为空）
+    live_tasks = await _build_live_tasks_cached(engine)
+
     if engine:
         live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
     # ★ v1.7 兜底修正：根据进程注册表 + 磁盘 mtime，把所有"实际仍在跑"的任务标记为 processing
@@ -1554,6 +1537,122 @@ def _scan_disk_log_tasks() -> list:
         tasks.append(task_entry)
     return tasks
 
+
+def _enrich_opensplat_progress_from_log(task: dict) -> dict:
+    """★ v3.0 统一训练进度真源：扫描任务最新日志，提取 step=X/Y 覆盖 stale 的 progress/step_info。
+
+    仅当日志中确实存在 step 时才覆盖；否则保留元数据 progress（回退）。
+    这样模型日志列表的百分比与日志抽屉(实时解析日志)完全一致。
+    """
+    import re as _re
+    uid = task.get('uid') or task.get('task_id') or ''
+    if not uid:
+        return task
+    log_dir = OPENSLAT_LOGS_DIR
+    log_file = log_dir / f'{uid}.log'
+    if not log_file.exists():
+        return task
+    try:
+        total_iters = task.get('total_iters') or task.get('iters')
+        last_step = None
+        last_progress = None
+        # ★ v3.0 优先级：日志尾部「PROGRESS=N step=X/Y」(与前端抽屉解析口径一致) > runtime.json 快照 > 元数据 progress
+        #   必须锚定 PROGRESS 行，否则会误匹配 step=1/1 / step=6311/4666 等假阳性。
+        try:
+            _size = log_file.stat().st_size
+            with open(log_file, 'rb') as _lf:
+                _lf.seek(max(0, _size - 65536))
+                _tail = _lf.read().decode('utf-8', errors='replace')
+            _m = None
+            for _line in reversed(_tail.splitlines()):
+                _mm = _re.search(r'PROGRESS[=\s:]+(\d+)\D+step[=\s:]+(\d+)\s*/\s*(\d+)', _line, _re.IGNORECASE)
+                if _mm:
+                    _m = _mm
+                    break
+            if _m:
+                last_progress = int(_m.group(1))
+                last_step = int(_m.group(2))
+                total_iters = int(_m.group(3))
+        except Exception:
+            pass
+        # 2) 日志里没解析到 PROGRESS 行，再回退 runtime.json 的 last_step
+        if last_step is None:
+            rt_path = log_dir / f'{uid}.runtime.json'
+            if rt_path.exists():
+                try:
+                    with open(rt_path, encoding='utf-8') as _rf:
+                        _rt = json.load(_rf)
+                    last_step = _rt.get('last_step') or _rt.get('step')
+                    if not total_iters:
+                        total_iters = _rt.get('total_iters')
+                    if _rt.get('progress') is not None and last_progress is None:
+                        last_progress = int(_rt.get('progress'))
+                except Exception:
+                    pass
+        if last_step is not None and total_iters:
+            total_iters = int(total_iters)
+            if total_iters > 0:
+                task['step_info'] = f'{last_step}/{total_iters}'
+                task['total_iters'] = total_iters
+                task['progress'] = min(100, round(last_step / total_iters * 100))
+                task['has_log'] = True
+    except Exception as _e:
+        logger.warning(f"[EXPERIMENTAL] 日志进度解析失败 uid={uid}: {_e}")
+    return task
+
+
+# ★ v3.0 缓存：磁盘扫描 + 日志进度解析约 4.6s/次，高频轮询必须缓存，否则前端 fetch 超时 → 列表为空。
+#   仅 2 个 key（engine='' 与 engine='opensplat'），TTL 3s；训练进度 3s 粒度对日志列表完全足够。
+_TASKS_BUILD_CACHE: dict = {}
+_TASKS_BUILD_CACHE_TTL = 3.0
+
+
+async def _build_live_tasks(engine: str) -> list:
+    """合并三类来源（store + 历史 + 磁盘兜底）并统一日志进度真源。
+    返回的对象会被 list_tasks 后续原地修改（status/_is_live 等），故调用方需自行浅拷贝。
+    """
+    store = get_task_store()
+    try:
+        live_tasks = await store.list_tasks(limit=1000, offset=0)
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] list_tasks 不支持，降级返回空: {e}")
+        live_tasks = []
+    # 合并历史任务（避免重复：task_id 已存在的跳过）
+    history = _load_history_tasks()
+    seen = {t.get('task_id') or t.get('uid') for t in live_tasks}
+    for h in history:
+        tid = h.get('task_id') or h.get('uid')
+        if tid and tid not in seen:
+            live_tasks.append(h)
+            seen.add(tid)
+    # 兜底：扫描磁盘 OPENSLAT_LOGS_DIR/*.log，生成缺失的兜底任务，保证日志列表不漏显示
+    if engine in ('', 'opensplat'):
+        for log_task in _scan_disk_log_tasks():
+            tid = log_task.get('task_id') or log_task.get('uid')
+            if tid and tid not in seen:
+                live_tasks.append(log_task)
+                seen.add(tid)
+    # ★ v3.0 统一训练进度真源：扫描每个 opensplat 任务的最新日志，覆盖 stale 的 progress/step_info。
+    #   保证「模型日志列表」的百分比与「日志抽屉」(实时解析 step=X/Y) 完全一致。
+    for _t in live_tasks:
+        _uid = _t.get('uid') or _t.get('task_id') or ''
+        _log = OPENSLAT_LOGS_DIR / f'{_uid}.log'
+        if str(_t.get('engine', '')) == 'opensplat' or _log.exists():
+            _enrich_opensplat_progress_from_log(_t)
+    return live_tasks
+
+
+async def _build_live_tasks_cached(engine: str) -> list:
+    """带 3s TTL 的缓存版构建；命中缓存时返回每个任务 dict 的浅拷贝，避免后续原地修改污染缓存。"""
+    import time as _tmod
+    now = _tmod.time()
+    cached = _TASKS_BUILD_CACHE.get(engine)
+    if cached and (now - cached[0]) < _TASKS_BUILD_CACHE_TTL:
+        return [dict(t) for t in cached[1]]
+    live_tasks = await _build_live_tasks(engine)
+    # ★ 用构建完成后的时间作为缓存时间戳，否则 ~4s 的构建耗时本身就会抵消 TTL → 永远 MISS
+    _TASKS_BUILD_CACHE[engine] = (_tmod.time(), live_tasks)
+    return [dict(t) for t in live_tasks]
 
 
 def _read_log_file(log_file: Path, offset_lines: int = 0, max_chars: int = 40000) -> dict:

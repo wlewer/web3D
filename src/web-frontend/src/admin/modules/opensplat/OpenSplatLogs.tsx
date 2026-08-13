@@ -52,6 +52,12 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   const [batchDelLogLoading, setBatchDelLogLoading] = useState(false);
   // ★ v2.29 停止训练（按任务）
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
+  // 2026-08-13：后端分页状态，日志翻页只加载当前页数据，避免任务多卡死
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 8, total: 0 });
+  // ★ 2026-08-13 质量修复：ensureAutoRefresh 用 useCallback([]) 缓存，setInterval 闭包会捕获首帧
+  //   pagination，导致自动刷新永远拉第 1 页。用 ref 持有最新分页，消除陈旧闭包。
+  const paginationRef = useRef(pagination);
+  paginationRef.current = pagination;
   const retryCountRef = useRef(0);
 
   /** ★ v2.28 批量删除选中任务的日志文件 */
@@ -70,7 +76,10 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         const totalFiles = d.deleted?.reduce((s: number, x: any) => s + (x.deleted_files || 0), 0) || 0;
         message.success(`已删除 ${d.deleted?.length || 0} 个任务的 ${totalFiles} 个日志文件`);
         setLogSelectedKeys([]);
-        fetchTasks();
+        // ★ 2026-08-13 质量修复：删除后总数变化，避免停留在已空的末页
+        const removed = d.deleted?.length || 0;
+        const maxPage = Math.max(1, Math.ceil((pagination.total - removed) / pagination.pageSize));
+        fetchTasks(Math.min(pagination.current, maxPage), pagination.pageSize);
       } else {
         message.error(d.detail || '批量删除失败');
       }
@@ -128,7 +137,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
             const d = stopResp.status === 'fulfilled' ? await stopResp.value?.json().catch(() => ({})) : {};
             message.error(d.detail || `停止失败`);
           }
-          fetchTasks(); // 刷新列表
+          fetchTasks(pagination.current, pagination.pageSize); // 刷新当前页
         } catch (e: any) {
           message.error('停止请求异常: ' + (e.message || ''));
         } finally {
@@ -142,9 +151,11 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   const autoRefreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 高频刷新停止定时器（FAST_REFRESH_DURATION 后触发） */
   const fastStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** ★ 修复 (2026-08-12)：请求进行中标志，去抖防止后端 9.5s 响应期间被多次 abort */
+  const fetchingRef = useRef(false);
 
   /** 带重试+降级的 fetch 封装 */
-  const fetchTasksWithFallback = useCallback(async (attempt: number = 0): Promise<any> => {
+  const fetchTasksWithFallback = useCallback(async (attempt: number = 0, page: number = pagination.current, pageSize: number = pagination.pageSize): Promise<any> => {
     // ★ 修复 (2026-08-12)：只在 attempt=0 时取消上一轮重试链，避免递归重试自我 abort 导致永远失败
     if (attempt === 0) {
       if (abortRef.current) abortRef.current.abort();
@@ -153,7 +164,11 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
     if (attempt === 0) abortRef.current = ctrl;
 
     // 使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理
-    const url = buildApiUrl('/api/v1/experimental/tasks?engine=opensplat');
+    const params = new URLSearchParams();
+    params.set('engine', 'opensplat');
+    params.set('limit', String(pageSize));
+    params.set('offset', String((page - 1) * pageSize));
+    const url = buildApiUrl(`/api/v1/experimental/tasks?${params.toString()}`);
 
     console.log(`[Logs] fetch attempt=${attempt}/${MAX_RETRIES} url=${url}`);
 
@@ -161,7 +176,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      console.log('[Logs] OK, tasks=', data?.tasks?.length);
+      console.log('[Logs] OK, tasks=', data?.tasks?.length, 'total=', data?.total);
       return data;
     } catch (e: any) {
       // ★ 修复 (2026-08-12)：主动取消/组件卸载不应触发重试，否则会出现"面板已关闭但请求链还在跑"
@@ -175,23 +190,46 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         const delay = RETRY_BASE_DELAY * Math.pow(2, attempt);
         console.log(`[Logs] retry in ${delay}ms (fallback=${attempt > 0})`);
         await new Promise(r => setTimeout(r, delay));
-        return fetchTasksWithFallback(attempt + 1);
+        return fetchTasksWithFallback(attempt + 1, page, pageSize);
       }
       throw e;
     }
-  }, []);
+  }, [pagination.current, pagination.pageSize]);
 
-  const fetchTasks = async () => {
+  const fetchTasks = async (page?: number, pageSize?: number, force = false) => {
+    // ★ 修复 (2026-08-12)：请求去抖 —— 如果上一次还在飞，直接放弃本次（避免 9.5s 响应期间被 abort 链覆盖，永远拿不到数据）
+    // ★ 但页签切换触发的强制刷新，应先 abort 旧请求再重新拉取
+    if (fetchingRef.current) {
+      if (!force) {
+        console.log('[Logs] fetchTasks skipped: previous request in flight');
+        return;
+      }
+      if (abortRef.current) {
+        try { abortRef.current.abort(); } catch {}
+        abortRef.current = null;
+      }
+    }
+    fetchingRef.current = true;
     setLoading(true);
     retryCountRef.current = 0;
+    const targetPage = page ?? pagination.current;
+    const targetSize = pageSize ?? pagination.pageSize;
     try {
-      const data = await fetchTasksWithFallback(0);
+      const data = await fetchTasksWithFallback(0, targetPage, targetSize);
       setTasks(data?.tasks || []);
+      setPagination(prev => ({ current: targetPage, pageSize: targetSize, total: data?.total ?? prev.total }));
     } catch (e: any) {
-      console.error('[Logs] all retries exhausted:', e);
-      message.error('加载任务列表失败：' + (e?.message || '请检查网络或刷新页面'));
+      // ★ 修复 (2026-08-12)：AbortError 是组件卸载/重新挂载触发的主动取消，不是真错误，不弹 message.error（避免"切换Tab弹3条错误"）
+      // 必须用标志位而不是 early-return，否则会跳过 finally 导致 setLoading(false) 不执行 → loading 永远卡死 → 页面空白
+      if (e?.name === 'AbortError' || e?.message?.includes('aborted')) {
+        console.log('[Logs] fetch aborted, silent ignore:', e?.message);
+      } else {
+        console.error('[Logs] all retries exhausted:', e);
+        message.error('加载任务列表失败：' + (e?.message || '请检查网络或刷新页面'));
+      }
     } finally {
-      setLoading(false);
+      setLoading(false);  // ★ 无论如何都解除 loading（防止页面卡白）
+      fetchingRef.current = false;  // ★ 释放请求锁
     }
   };
 
@@ -200,7 +238,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
     stopAutoRefresh();
     setFastRefreshing(fast);
     autoRefreshTimerRef.current = setInterval(() => {
-      fetchTasks();
+      fetchTasks(paginationRef.current.current, paginationRef.current.pageSize);
     }, fast ? FAST_REFRESH_MS : SLOW_REFRESH_MS);
     console.log(`[Logs] 启动自动刷新（${fast ? '1s 高频' : '5s 低频'}）`);
   }, []);
@@ -237,7 +275,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
    */
   useEffect(() => {
     let cancelled = false;
-    fetchTasks();
+    fetchTasks(1, pagination.pageSize);
     // ★ 修复 (2026-08-12)：组件卸载时取消未完成的请求和重试链
     return () => {
       cancelled = true;
@@ -257,15 +295,15 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   useEffect(() => {
     if (trainingStartedTick <= 0) return;
     console.log('[Logs] 接收到训练启动/切页信号，立即刷新任务列表（单次）');
-    fetchTasks();
+    fetchTasks(pagination.current, pagination.pageSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trainingStartedTick]);
 
   /** ★ v2.26 切换到日志页签时的刷新信号：强制刷新任务列表（仅单次，不启动自动刷新） */
   useEffect(() => {
     if (logTabActivatedTick <= 0) return;
-    console.log('[Logs] 日志页签被激活，立即刷新任务列表（单次）');
-    fetchTasks();
+    console.log('[Logs] 日志页签被激活，强制刷新任务列表（单次）');
+    fetchTasks(pagination.current, pagination.pageSize, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [logTabActivatedTick]);
 
@@ -510,7 +548,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
               <SyncOutlined spin /> {fastRefreshing ? '1s 高频刷新中' : '自动刷新中'}
             </Tag>
           )}
-          <Button size="small" icon={<ReloadOutlined />} onClick={fetchTasks}>刷新</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchTasks(pagination.current, pagination.pageSize)}>刷新</Button>
         </Space>
       }
     >
@@ -529,7 +567,13 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
           }}
           columns={columns}
           dataSource={tasks}
-          pagination={{ pageSize: 10, showTotal: (t) => `共 ${t} 个任务` }}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total: pagination.total,
+            showTotal: (t) => `共 ${t} 个任务`,
+          }}
+          onChange={(p) => fetchTasks(p.current, p.pageSize)}
           locale={{ emptyText: <Empty description="暂无训练任务记录" /> }}
           scroll={{ x: 800 }}
         />
@@ -560,8 +604,10 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         {/* ★ 紧凑合并：任务状态 + 训练阶段进度条（一体化头部） */}
         {logContent && (() => {
           // 解析日志中的 PROGRESS 行，提取当前阶段和步数
+          // ★ 日志格式：PROGRESS-<id> step=<cur>/<total> 或 PROGRESS=<pct> colmap=<stage>
+          //   兼容两种格式（旧版 PROGRESS=0 / 新版 PROGRESS-17）
           const lines = logContent.split('\n');
-          const progressLines = lines.filter(l => l.includes('PROGRESS=0'));
+          const progressLines = lines.filter(l => /\bPROGRESS\b.*\bstep=/.test(l) || /\bPROGRESS=\d+\b.*\bcolmap=/.test(l));
           const lastProgress = progressLines[progressLines.length - 1] || '';
           // 阶段判定：COLMAP / SfM / Training / Done
           let currentPhase = 'idle';
@@ -575,12 +621,13 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
               totalSteps = Number(stepMatch[2]);
               stepInfo = `${currentStep.toLocaleString()}/${totalSteps.toLocaleString()}`;
             }
-            if (lastProgress.includes('COLMAP')) {
+            if (lastProgress.includes('COLMAP') || lastProgress.includes('colmap=')) {
               if (lastProgress.includes('feature_extractor')) currentPhase = 'colmap_feature';
-              else if (lastProgress.includes('exhaustive_matcher')) currentPhase = 'colmap_matcher';
-              else if (lastProgress.includes('mapper')) currentPhase = 'colmap_mapper';
+              else if (lastProgress.includes('exhaustive_matcher') || lastProgress.includes('match')) currentPhase = 'colmap_matcher';
+              else if (lastProgress.includes('mapper') || lastProgress.includes('sparse')) currentPhase = 'colmap_mapper';
               else currentPhase = 'colmap';
-            } else if (lastProgress.includes('Resume') || lastProgress.includes('opensplat')) {
+            } else if (lastProgress.includes('Resume') || lastProgress.includes('opensplat') || stepMatch) {
+              // ★ 兜底：只要解析到 step=X/Y 就判定为训练阶段（覆盖日志格式变化导致的漏判）
               currentPhase = 'training';
             }
           }
