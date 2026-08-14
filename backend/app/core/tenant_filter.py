@@ -61,17 +61,20 @@ def install_tenant_filter():
         if not is_select_statement(statement):
             return
 
-        # 遍历查询涉及的实体，为含 tenant_id 的模型追加过滤
+        # 遍历查询涉及的表，为含 tenant_id 的模型追加过滤
+        # SQLAlchemy 2.0: statement.get_final_froms() 返回 Table/Mapper/Alias
         modified = False
         new_stmt = statement
 
-        for col_desc in orm_context.column_descriptions:
-            entity = col_desc.get("entity")
-            if entity is None:
+        for from_clause in statement.get_final_froms():
+            # 优先取 local_table (Mapper/Alias)，否则 from_clause 本身就是 Table
+            table = getattr(from_clause, "local_table", None)
+            if table is None and hasattr(from_clause, "columns"):
+                table = from_clause
+            if table is None:
                 continue
 
-            table = _get_entity_table(entity)
-            if table is not None and "tenant_id" in table.columns:
+            if "tenant_id" in table.columns:
                 new_stmt = new_stmt.where(table.c.tenant_id == tenant_id)
                 modified = True
 
@@ -111,7 +114,10 @@ def _get_entity_table(entity):
 
 def is_select_statement(statement) -> bool:
     """判断是否为 SELECT 语句 / Check if statement is a SELECT"""
-    return getattr(statement, "is_select", lambda: False)()
+    is_select = getattr(statement, "is_select", False)
+    if callable(is_select):
+        return is_select()
+    return bool(is_select)
 
 
 @contextmanager

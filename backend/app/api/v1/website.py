@@ -65,7 +65,7 @@ nav_router = APIRouter(prefix="/nav-menus", tags=["导航菜单"])
 async def list_nav_menus(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
-    scope: Optional[str] = Query(None, description="菜单作用域: website | admin"),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin | mobile"),
     include_hidden: bool = Query(False, description="是否包含隐藏菜单"),
 ):
     """获取导航菜单（树形结构）前台无需认证，后台管理需要认证"""
@@ -111,7 +111,8 @@ async def list_nav_menus(
 
         return NavMenuListResponse(data=result, total=total)
     except Exception as e:
-        logger.error(f"Failed to list nav menus: {str(e)}")
+        import traceback
+        logger.error(f"Failed to list nav menus: {str(e)}\n{traceback.format_exc()}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                             detail=f"Failed to list nav menus: {str(e)}")
 
@@ -119,7 +120,7 @@ async def list_nav_menus(
 @nav_router.get("/flat", response_model=NavMenuFlatListResponse)
 async def list_nav_menus_flat(
     db: AsyncSession = Depends(get_db),
-    scope: Optional[str] = Query(None, description="菜单作用域: website | admin"),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin | mobile"),
     include_hidden: bool = Query(False),
 ):
     """获取导航菜单（平铺列表，供 admin 表格使用）
@@ -846,21 +847,16 @@ async def get_public_tenant_config(
     """
     tenant_id = getattr(request.state, "tenant_id", None)
 
-    if not tenant_id:
-        return {
-            "tenant_id": None,
-            "site_title": settings.APP_NAME,
-            "site_description": None,
-            "logo_url": None,
-            "favicon_url": None,
-            "theme_config": None,
-        }
-
-    result = await db.execute(
-        select(Tenant, TenantConfig)
-        .outerjoin(TenantConfig, Tenant.id == TenantConfig.tenant_id)
-        .where(Tenant.id == tenant_id)
+    # 构造查询：如果请求携带 tenant_id 则精确匹配；否则 fallback 到第一个 active tenant
+    query = select(Tenant, TenantConfig).outerjoin(
+        TenantConfig, Tenant.id == TenantConfig.tenant_id
     )
+    if tenant_id:
+        query = query.where(Tenant.id == tenant_id)
+    else:
+        query = query.where(Tenant.status == "active").order_by(Tenant.created_at)
+
+    result = await db.execute(query)
     row = result.first()
     if not row:
         return {
