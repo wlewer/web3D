@@ -121,6 +121,15 @@ dist-fix2/
 web3d*.db
 .playwright-cli/
 web3d.db
+# 数据库备份（本地保留，不入库；如需跨机同步走对象存储）
+*.db.bak
+*.db.dev-*.bak
+backups/*.db
+backups/*.bak
+
+# 预览/样例大文件（避免超 100MB 配额被远端拒绝）
+previews/
+*.zip
 
 # 命令误写产生的空文件（Windows 设备名）
 NUL
