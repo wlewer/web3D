@@ -4,11 +4,11 @@
  */
 import React from 'react';
 import {
-  Card, Space, Tag, Switch, Tooltip, Button,
+  Card, Switch, Tooltip, Button,
   Input,
 } from 'antd';
 import {
-  VideoCameraOutlined, CloudUploadOutlined, LinkOutlined, InboxOutlined,
+  CloudUploadOutlined, LinkOutlined, InboxOutlined,
   CheckCircleOutlined, SafetyCertificateOutlined, ApiOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import type { VideoInfoType } from './VideoToImgsPage';

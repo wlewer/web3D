@@ -15,13 +15,14 @@
  * 复用 NavMenuManagement 的 apiFetch（原生 fetch，避免 axios camelCase 转换打乱后端字段）。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert,  } from 'antd';
+import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert, Switch } from 'antd';
 import { message } from '@/shared/message';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
   StarOutlined, RollbackOutlined, HistoryOutlined, CopyOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
+import UnifiedTable from '@/admin/components/UnifiedTable';
 
 const API_BASE = '/api/v1';
 
@@ -48,6 +49,7 @@ interface RenderEngineRecord {
   status: string;
   priority: number;
   display_name?: string;
+  alias?: string;
   gpu_tier?: string;
   max_file_size?: number;
   checksum?: string;
@@ -64,12 +66,13 @@ const STATUS_COLOR: Record<string, string> = {
 // ⚠ 关键：engine_key（引擎产品名，如 viewer26/unity）与 engine_kind（渲染技术栈，如 iframe/spark）
 //    是两个不同维度，必须分开。engine_kind 的枚举必须与后端 VALID_ENGINE_KIND 完全一致，
 //    否则 POST 会被后端 _check_kind 拒绝（422）。此前误将两者混用同一组 viewer26/... 值，已修正。
-const ENGINE_KEYS = ['viewer26', 'viewer27', 'sog', 'splat', 'webgl', 'unity'];
 // 与后端 app/api/v1/render_engines.py 的 VALID_ENGINE_KIND 保持一致（6 个技术栈）
 const ENGINE_KINDS = ['iframe', 'spark', 'threepipe', 'aholo', 'mkkellogg', 'playcanvas'];
 const VALID_STATUS = ['stable', 'beta', 'disabled', 'archived'];
 const th: React.CSSProperties = { padding: '8px 12px', fontWeight: 600, borderBottom: '2px solid #e8e8e8' };
 const td: React.CSSProperties = { padding: '8px 12px' };
+
+const safeAlias = (row: RenderEngineRecord) => (row as any).alias || '';
 
 export default function EngineVersionManagement() {
   const [loading, setLoading] = useState(false);
@@ -91,8 +94,10 @@ export default function EngineVersionManagement() {
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloning, setCloning] = useState(false);
   const [cloneSrc, setCloneSrc] = useState<RenderEngineRecord | null>(null);
-  const [cloneForm, setCloneForm] = useState<{ engine_key: string; display_name: string; version: string }>({
-    engine_key: '', display_name: '', version: '',
+  const [cloneForm, setCloneForm] = useState<{
+    engine_key: string; display_name: string; alias: string; version: string; direct_root: boolean;
+  }>({
+    engine_key: '', display_name: '', alias: '', version: '', direct_root: false,
   });
 
   // ★ viewer 路径健康检查：engine_key@version -> { status, detail }，用于列表标红/绿
@@ -142,6 +147,7 @@ export default function EngineVersionManagement() {
       engine_key: 'viewer26', engine_kind: 'iframe', version: '', viewer_path: '/viewers/viewer26/index.html',
       status: 'beta', priority: 100, gpu_tier: 'high', max_file_size: 157286400,
       display_name: '',  // ★ 2026-08-06 修复：openCreate 之前遗漏 display_name，导致新建时无法填
+      alias: '',         // 业务别名
     });
     setEditOpen(true);
   };
@@ -156,6 +162,7 @@ export default function EngineVersionManagement() {
       gpu_tier: row.gpu_tier || 'high', max_file_size: row.max_file_size || 157286400,
       // ★ 2026-08-06 修复：apiFetch 用 fetch（不走 axios），所以 row.display_name 保持 snake_case
       display_name: (row as any).display_name || '',
+      alias: (row as any).alias || '',
     });
     setEditOpen(true);
   };
@@ -173,6 +180,7 @@ export default function EngineVersionManagement() {
             viewer_path: form.viewer_path, gpu_tier: form.gpu_tier,
             max_file_size: Number(form.max_file_size),
             display_name: form.display_name || null,  // ★ 修复：编辑时把 display_name 一起提交
+            alias: form.alias || null,
           }),
         });
         await afterWrite('引擎版本已更新');
@@ -183,6 +191,7 @@ export default function EngineVersionManagement() {
             viewer_path: form.viewer_path, status: form.status, priority: Number(form.priority),
             gpu_tier: form.gpu_tier, max_file_size: Number(form.max_file_size),
             display_name: form.display_name || null,
+            alias: form.alias || null,
           }),
         });
         await afterWrite('引擎版本已注册');
@@ -271,7 +280,9 @@ export default function EngineVersionManagement() {
     setCloneForm({
       engine_key: `${row.engine_key}-copy`,
       display_name: `${(row as any).display_name || `${row.engine_key}@${row.version}`} 副本`,
+      alias: (row as any).alias || '',
       version: row.version,
+      direct_root: false,
     });
     setCloneOpen(true);
   };
@@ -290,7 +301,9 @@ export default function EngineVersionManagement() {
         body: JSON.stringify({
           new_engine_key: cloneForm.engine_key.trim(),
           new_display_name: cloneForm.display_name.trim() || null,
+          new_alias: cloneForm.alias.trim() || null,
           new_version: cloneForm.version.trim() || null,
+          direct_root: cloneForm.direct_root,
         }),
       });
       const dirCopied = json?.dir_copied;
@@ -310,7 +323,7 @@ export default function EngineVersionManagement() {
   };
 
   return (
-    <div>
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 180px)' }}>
       <div style={{ marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <Select
                     allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
@@ -327,66 +340,99 @@ export default function EngineVersionManagement() {
         <Button icon={<HistoryOutlined />} onClick={openSnapshots}>配置快照 / 一键回滚</Button>
       </div>
 
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-        <thead>
-          <tr style={{ textAlign: 'left', background: '#fafafa' }}>
-            <th style={th}>可读名称</th><th style={th}>引擎Key</th><th style={th}>版本</th><th style={th}>类型</th>
-            <th style={th}>viewer路径</th><th style={th}>状态</th><th style={th}>优先级</th>
-            <th style={th}>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((row) => (
-            <tr key={row.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
-              <td style={td}>
-                {/* ★ 2026-08-06：可读名称（display_name）单独显示，不再混 engine_key@version（避免与第二列重复） */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}>
+        <UnifiedTable
+          storageKey="admin_engine_version_v2"
+          loading={loading}
+          rowKey="id"
+          dataSource={data}
+          pagination={{ pageSize: 20 }}
+          scroll={{ y: 'calc(100vh - 300px)', x: 'max-content' }}
+        columns={[
+          {
+            key: 'display_name',
+            title: '可读名称',
+            render: (_: any, row: RenderEngineRecord) => (
+              <div>
                 <div style={{ fontWeight: 600 }}>{(row as any).display_name || row.engine_key}</div>
                 {!((row as any).display_name) && (
                   <div style={{ fontSize: 11, color: '#999' }}>未设置可读名称</div>
                 )}
-              </td>
-              <td style={td}>{row.engine_key}</td>
-              <td style={td}>{row.version}</td>
-              <td style={td}><Tag>{row.engine_kind}</Tag></td>
-              <td style={td}>
+              </div>
+            ),
+          },
+          { key: 'engine_key', title: '引擎Key', dataIndex: 'engine_key' },
+          { key: 'version', title: '版本', dataIndex: 'version' },
+          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', render: (v: string) => <Tag>{v}</Tag> },
+          {
+            key: 'alias',
+            title: '别名',
+            render: (_: any, row: RenderEngineRecord) => {
+              const alias = safeAlias(row);
+              return (
+                <span style={{ color: alias ? undefined : '#999' }}>
+                  {alias || '—'}
+                </span>
+              );
+            },
+          },
+          {
+            key: 'viewer_path',
+            title: 'viewer路径',
+            render: (_: any, row: RenderEngineRecord) => {
+              const h = healthMap[`${row.engine_key}@${row.version}`];
+              return (
                 <div>
-                  <code style={{ fontSize: 12 }}>{row.viewer_path || '(npm包渲染)'}</code>
-                </div>
-                {(() => {
-                  const h = healthMap[`${row.engine_key}@${row.version}`];
-                  if (!row.viewer_path) {
-                    return <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>npm</Tag>;
-                  }
-                  if (!h) return null; // 健康检查未返回（老后端）
-                  return h.status === 'OK'
-                    ? <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>viewer正常</Tag>
-                    : <Tooltip title={h.detail}>
+                  <div><code style={{ fontSize: 12 }}>{row.viewer_path || '(npm包渲染)'}</code></div>
+                  {!row.viewer_path ? (
+                    <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>npm</Tag>
+                  ) : h ? (
+                    h.status === 'OK' ? (
+                      <Tag color="green" style={{ marginTop: 2, fontSize: 11 }}>viewer正常</Tag>
+                    ) : (
+                      <Tooltip title={h.detail}>
                         <Tag color="red" style={{ marginTop: 2, fontSize: 11 }}>viewer缺失</Tag>
-                      </Tooltip>;
-                })()}
-              </td>
-              <td style={td}><Tag color={STATUS_COLOR[row.status] || 'default'}>{row.status}</Tag></td>
-              <td style={td}>{row.priority}</td>
-              <td style={td}>
-                <Space size={4} wrap>
-                  <Tooltip title="复制为独立引擎（物理隔离 viewer 目录，供某菜单专用）">
-                    <Button size="small" icon={<CopyOutlined />} onClick={() => openClone(row)} />
-                  </Tooltip>
-                  <Tooltip title="设为全局稳定版"><Button size="small" icon={<StarOutlined />} onClick={() => promoteStable(row)} disabled={row.status === 'stable'} /></Tooltip>
-                  <Tooltip title="回滚至 beta"><Button size="small" icon={<RollbackOutlined />} onClick={() => rollback(row)} disabled={row.status !== 'stable'} /></Tooltip>
-                  <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
-                  <Popconfirm title="确认下线该引擎版本？" onConfirm={() => remove(row)}>
-                    <Button size="small" danger icon={<DeleteOutlined />} />
-                  </Popconfirm>
-                </Space>
-              </td>
-            </tr>
-          ))}
-          {data.length === 0 && !loading && (
-            <tr><td colSpan={8} style={{ ...td, textAlign: 'center', color: '#999' }}>暂无引擎版本</td></tr>
-          )}
-        </tbody>
-      </table>
+                      </Tooltip>
+                    )
+                  ) : null}
+                </div>
+              );
+            },
+          },
+          {
+            key: 'status',
+            title: '状态',
+            dataIndex: 'status',
+            render: (v: string) => <Tag color={STATUS_COLOR[v] || 'default'}>{v}</Tag>,
+          },
+          {
+            key: 'priority',
+            title: '优先级',
+            dataIndex: 'priority',
+            defaultHidden: true,
+          },
+          {
+            key: 'action',
+            title: '操作',
+            fixed: 'right',
+            render: (_: any, row: RenderEngineRecord) => (
+              <Space size={4} wrap>
+                <Tooltip title="复制为独立引擎（物理隔离 viewer 目录，供某菜单专用）">
+                  <Button size="small" icon={<CopyOutlined />} onClick={() => openClone(row)} />
+                </Tooltip>
+                <Tooltip title="设为全局稳定版"><Button size="small" icon={<StarOutlined />} onClick={() => promoteStable(row)} disabled={row.status === 'stable'} /></Tooltip>
+                <Tooltip title="回滚至 beta"><Button size="small" icon={<RollbackOutlined />} onClick={() => rollback(row)} disabled={row.status !== 'stable'} /></Tooltip>
+                <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
+                <Popconfirm title="确认下线该引擎版本？" onConfirm={() => remove(row)}>
+                  <Button size="small" danger icon={<DeleteOutlined />} />
+                </Popconfirm>
+              </Space>
+            ),
+          },
+        ]}
+        locale={{ emptyText: '暂无引擎版本' }}
+      />
+      </div>
 
       <Modal
         title={editing ? `编辑引擎版本 ${editing.engine_key}@${editing.version}` : '注册新引擎版本'}
@@ -396,6 +442,7 @@ export default function EngineVersionManagement() {
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
           <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
+          <div><label>别名（用途标注：渲染/编辑/标注/转换引擎）</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder="如 渲染引擎" /></div>
           <div><label>版本</label><Input value={form.version} disabled={!!editing} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0" /></div>
           <div><label>技术栈(engine_kind)</label>
             <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
@@ -500,8 +547,21 @@ export default function EngineVersionManagement() {
             <Input value={cloneForm.display_name} onChange={(e) => setCloneForm({ ...cloneForm, display_name: e.target.value })} placeholder="如 官网稳定版副本" />
           </div>
           <div>
+            <label>别名（用途标注：渲染/编辑/标注/转换引擎）</label>
+            <Input value={cloneForm.alias} onChange={(e) => setCloneForm({ ...cloneForm, alias: e.target.value })} placeholder="如 渲染引擎" />
+          </div>
+          <div>
             <label>新版本号（可选，默认沿用源版本）</label>
             <Input value={cloneForm.version} onChange={(e) => setCloneForm({ ...cloneForm, version: e.target.value })} placeholder="如 1.0.0" />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <label style={{ margin: 0 }}>复制到 static 根目录（独立顶层 viewer）</label>
+            <Switch
+              checked={cloneForm.direct_root}
+              onChange={(checked) => setCloneForm({ ...cloneForm, direct_root: checked })}
+              checkedChildren="/app/{key}"
+              unCheckedChildren="/app/_clones/{key}"
+            />
           </div>
           <div style={{ fontSize: 12, color: '#888' }}>
             复制后的引擎默认 status=stable、priority 设为最低（1），<strong>不抢占全局 stable 策略</strong>，

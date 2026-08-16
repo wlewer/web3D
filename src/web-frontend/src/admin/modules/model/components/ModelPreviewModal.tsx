@@ -11,8 +11,8 @@ const FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
  *      GLB/GLTF/PLY/SPZ/Splat 等多格式支持
  *   3. 自动居中镜头，标注流式标签
  */
-import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
-import { Modal, Tag, Button, Tooltip } from 'antd';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
+import { Modal, Tag, Button } from 'antd';
 import { message } from '@/shared/message';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';

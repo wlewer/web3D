@@ -80,7 +80,8 @@ async def list_public_models(
         
         total_pages = math.ceil(total / page_size) if total > 0 else 0
 
-        # ★ 动态计算 has_streaming / has_lod：检查模型文件同目录下是否存在 meta.json / lod-meta.json
+        # ★ 动态计算 has_streaming / has_lod，并补全 stream_url 指向 meta.json
+        #   避免 format='sog' 但 stream_url 为空时，前端把 .sog 文件直接传给 iframe 导致加载失败。
         from pathlib import Path
         current_file = Path(__file__).resolve()
         project_root = current_file.parent.parent.parent.parent.parent
@@ -94,6 +95,16 @@ async def list_public_models(
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # 若本地存在 meta.json 但数据库 stream_url 未指向 meta.json，则动态修正
+                if resp.has_streaming:
+                    try:
+                        meta_rel = model_dir.relative_to(project_root / "models").as_posix()
+                        meta_url = f"/static-models/{meta_rel}/meta.json"
+                        current_stream = resp.stream_url or ""
+                        if not current_stream.endswith("/meta.json"):
+                            resp.stream_url = meta_url
+                    except Exception:
+                        pass
             model_responses.append(resp)
 
         return ModelListResponse(
@@ -133,7 +144,7 @@ async def list_homepage_models(
         result = await db.execute(query)
         models = result.scalars().all()
 
-        # ★ 动态计算 has_streaming / has_lod：检查模型文件同目录下是否存在 meta.json / lod-meta.json
+        # ★ 动态计算 has_streaming / has_lod，并补全 stream_url 指向 meta.json
         from pathlib import Path
         current_file = Path(__file__).resolve()
         project_root = current_file.parent.parent.parent.parent.parent
@@ -148,6 +159,15 @@ async def list_homepage_models(
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+                if resp.has_streaming:
+                    try:
+                        meta_rel = model_dir.relative_to(project_root / "models").as_posix()
+                        meta_url = f"/static-models/{meta_rel}/meta.json"
+                        current_stream = resp.stream_url or ""
+                        if not current_stream.endswith("/meta.json"):
+                            resp.stream_url = meta_url
+                    except Exception:
+                        pass
             model_responses.append(resp)
         
         return ModelListResponse(

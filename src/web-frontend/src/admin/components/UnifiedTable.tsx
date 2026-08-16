@@ -20,9 +20,8 @@
  */
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Table, Popover, Checkbox, Button } from 'antd';
-import { message } from '@/shared/message';
 import { SettingOutlined } from '@ant-design/icons';
-import type { TableProps, TableColumnsType } from 'antd';
+import type { TableProps, TableColumnsType, TableColumnType, TableColumnGroupType } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';
 
 // ==================== 常量 ====================
@@ -44,9 +43,16 @@ interface ColumnSetting {
   visible: boolean;
 }
 
-export interface UnifiedTableProps<T> extends TableProps<T> {
+/** 扩展列类型：支持默认隐藏 */
+export type UnifiedTableColumn<T> = (TableColumnType<T> | TableColumnGroupType<T>) & {
+  defaultHidden?: boolean;
+};
+
+export interface UnifiedTableProps<T> extends Omit<TableProps<T>, 'columns'> {
   /** 唯一标识，用于 localStorage 持久化列设置 */
   storageKey: string;
+  /** 列定义，额外支持 defaultHidden 默认隐藏 */
+  columns?: UnifiedTableColumn<T>[];
 }
 
 // ==================== 工具函数 ====================
@@ -149,7 +155,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
       .map((col: any) => ({
         key: String(col.key),
         title: getColumnDisplayTitle(col),
-        visible: true,
+        visible: col.defaultHidden === true ? false : true,
       }));
 
     // === 双源加载：localStorage（即时） + 数据库（权威） ===
@@ -233,7 +239,10 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
       }
       const col = (columns as any[]).find((c: any) => String(c.key) === setting.key);
       if (col) {
-        result.push(col);
+        // 去除内部属性 defaultHidden，避免传给 antd Table 触发 TS 校验
+        const colWithoutDefault = { ...col };
+        delete colWithoutDefault.defaultHidden;
+        result.push(colWithoutDefault);
         existingKeys.add(setting.key);
       }
     }
@@ -242,7 +251,9 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
     // 排除已被用户隐藏的列
     for (const col of columns as any[]) {
       if (col.key != null && !existingKeys.has(String(col.key)) && !hiddenKeys.has(String(col.key))) {
-        result.push(col);
+        const colWithoutDefault = { ...col };
+        delete colWithoutDefault.defaultHidden;
+        result.push(colWithoutDefault);
         existingKeys.add(String(col.key));
       }
     }

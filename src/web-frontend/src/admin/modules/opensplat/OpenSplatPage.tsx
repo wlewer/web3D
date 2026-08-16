@@ -1550,33 +1550,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 {refineHistory.map((h) => {
                   const isRunning = h.status === 'running';
                   const isFail = h.status === 'fail';
-                  // ★ 用时 + ETA 计算
-                  let elapsedStr = '';
-                  let etaStr = '';
-                  let elapsedSec = 0;
-                  if (isRunning && h.startedAt) {
-                    elapsedSec = (Date.now() - new Date(h.startedAt).getTime()) / 1000;
-                    if (elapsedSec < 60) elapsedStr = `${Math.floor(elapsedSec)}s`;
-                    else if (elapsedSec < 3600) elapsedStr = `${Math.floor(elapsedSec / 60)}:${String(Math.floor(elapsedSec % 60)).padStart(2, '0')}`;
-                    else elapsedStr = `${Math.floor(elapsedSec / 3600)}:${String(Math.floor((elapsedSec % 3600) / 60)).padStart(2, '0')}:${String(Math.floor(elapsedSec % 60)).padStart(2, '0')}`;
-                    // ETA 基于实际步数差值
-                    const stepInfoStr = (h as any).stepInfo || '';
-                    const sm = stepInfoStr.match(/(\d+)\/(\d+)/);
-                    if (sm && h.iters > 0) {
-                      const curStep = Number(sm[1]) || 0;
-                      const remainSteps = Math.max(0, h.iters - curStep);
-                      if (remainSteps > 0 && curStep > 100 && elapsedSec > 10) {
-                        const stepRate = curStep / elapsedSec;
-                        const etaSec = remainSteps / stepRate;
-                        if (etaSec < 60) etaStr = `剩${Math.ceil(etaSec)}s`;
-                        else if (etaSec < 3600) etaStr = `剩${Math.ceil(etaSec / 60)}min`;
-                        else etaStr = `剩${(etaSec / 3600).toFixed(1)}h`;
-                      } else if (remainSteps <= 0) {
-                        etaStr = '即将完成';
-                      }
-                    }
-                  }
-
                   // ★ 运行中：仅显示节点 + 百分比（详情已上移到控制卡片）
 
                   // ★ 完成/失败/运行中：紧凑节点

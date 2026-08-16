@@ -116,7 +116,7 @@
   transition: all 0.3s;
 }
 
-/* ★ 占位符（<img onError> 兜底） */
+/* ★ 占位符（<img onError> 兜底）—— z-index 在 viewer 槽位之上，ready 后再淡出 */
 .showcase-card-placeholder {
   position: absolute;
   inset: 0;
@@ -129,7 +129,9 @@
   background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
   color: rgba(255, 255, 255, 0.85);
   text-align: center;
-  z-index: 1;
+  z-index: 3;
+  transition: opacity 0.35s ease-out;
+  pointer-events: none;
 }
 
 .showcase-thumb-icon {
@@ -165,6 +167,11 @@
   height: 100%;
   object-fit: cover;
   background: #0f0f1a;
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  transition: opacity 0.35s ease-out;
+  pointer-events: none;
 }
 
 /* canvas 兜底保留（防止引擎切换时短暂出现） */
@@ -829,6 +836,11 @@
   justify-content: center;
   background: radial-gradient(circle at 50% 35%, #1a1f3a 0%, #0b0d17 100%);
   color: #fff;
+  transition: opacity 0.5s ease-out;
+}
+.sg-modal-poster--fading {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .sg-modal-poster-img {

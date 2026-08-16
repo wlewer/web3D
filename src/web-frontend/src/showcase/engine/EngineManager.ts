@@ -269,7 +269,7 @@ export class EngineManager {
   }
 
   // ─── 引擎工厂 ───
-  private async createEngine(type: EngineType, container: HTMLElement): Promise<EngineAdapter> {
+  private async createEngine(type: EngineType, _container: HTMLElement): Promise<EngineAdapter> {
     switch (type) {
       case 'spark':
         return new SparkEngineAdapter();

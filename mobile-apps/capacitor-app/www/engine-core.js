@@ -178,6 +178,12 @@
     // streaming(meta.json 流式) / 超大 PLY → iframe viewer26（兼容最稳）
     if (fmt === 'streaming') return 'iframe';
     if (fmt === 'ply' && fileSize && fileSize > ENGINE_STRATEGY.HUGE_FILE_THRESHOLD) return 'iframe';
+    // 后端引擎绑定优先：取支持该格式的首个引擎（多租户策略见 resolveViewer）
+    const cfg = engineConfigCache;
+    if (cfg && cfg.engines && cfg.engines.length) {
+      const e = cfg.engines.find(en => (en.supported_formats || []).includes(fmt));
+      if (e) return e.engine_key;
+    }
     // 其余（spz/splat/ksplat/rad/ply/glb/gltf/obj/stl）→ Spark / mesh 由 pickOfflineViewer 决定
     // 这里统一返回 spark 作为"非 iframe"标记（实际文件由 pickOfflineViewer 按后缀映射）
     return 'spark';
@@ -220,9 +226,118 @@
    */
   function pickViewerForModel(model) {
     model = model || {};
+    // 后端引擎绑定优先（多租户同源解析，方案 docs/03-技术文档/多租户架构技术方案-v1.0.md §9）
+    const resolved = resolveViewer(model);
+    if (resolved && resolved.viewer_file) return resolved.viewer_file;
+    // 离线兜底
     if (model.streaming) return 'viewer.html';
     const fmt = detectModelFormat(model.path || '', model.format || '');
     return pickOfflineViewer(fmt, { engine: (model.engine || '').toLowerCase() === 'spark' ? 'spark' : undefined });
+  }
+
+  // ============ 后端引擎绑定（多租户，方案 §9） ============
+  // 引擎 kind -> 图标（与后端 ENGINE_KIND_ICON / 前端 useEngineBindings 保持一致）
+  const ENGINE_KIND_ICON = { iframe: '🖼️', spark: '⚡', threepipe: '🔺', playcanvas: '🎮' };
+
+  let engineConfigCache = null;       // { _ts, engines:[...], viewer_base }
+  let engineConfigLoading = false;
+
+  // 从后端拉取当前租户可用引擎注册表，缓存到 localStorage（带 TTL + 离线兜底）
+  async function initEngineConfig(force) {
+    if (engineConfigLoading) return engineConfigCache;
+    // 1) 尝试本地缓存
+    try {
+      const cached = localStorage.getItem('web3d_engine_config');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        const age = Date.now() - (parsed._ts || 0);
+        if (!force && age < 5 * 60 * 1000 && parsed.engines && parsed.engines.length) {
+          engineConfigCache = parsed;
+          return engineConfigCache;
+        }
+      }
+    } catch (e) { /* ignore */ }
+
+    // 2) 离线环境（无 AppConfig / 无后端）直接返回，保持离线兜底
+    if (typeof AppConfig === 'undefined' || !AppConfig.apiUrl) return engineConfigCache;
+    const base = AppConfig.getApiBase ? AppConfig.getApiBase() : '';
+    if (!base) return engineConfigCache;
+
+    engineConfigLoading = true;
+    try {
+      const url = AppConfig.apiUrl('/render-engines/mobile-config');
+      const headers = AppConfig.authHeaders ? AppConfig.authHeaders() : {};
+      const resp = await fetch(url, { headers });
+      if (resp.ok) {
+        const json = await resp.json();
+        const data = json.data || json;
+        const cfg = { _ts: Date.now(), engines: data.engines || [], viewer_base: data.viewer_base || '/app/engines' };
+        try { localStorage.setItem('web3d_engine_config', JSON.stringify(cfg)); } catch (e) { /* ignore */ }
+        engineConfigCache = cfg;
+      }
+    } catch (e) {
+      // 后端不可达：保留已有缓存（或 null），离线兜底逻辑接管
+    } finally {
+      engineConfigLoading = false;
+    }
+    return engineConfigCache;
+  }
+
+  function getEngineConfig() { return engineConfigCache; }
+
+  // 同源优先级链：模型绑定 > 租户策略默认 > 全局 stable > 离线兜底
+  function resolveViewer(model) {
+    model = model || {};
+    const cfg = engineConfigCache;
+    if (!cfg || !cfg.engines || !cfg.engines.length) return null;
+    const fmt = detectModelFormat(model.path || '', model.format);
+
+    let engine = null;
+    // 1) 模型/菜单显式绑定 engine
+    if (model.engine) {
+      const key = ('' + model.engine).toLowerCase();
+      engine = cfg.engines.find(e => e.engine_key === key || e.engine_kind === key);
+    }
+    // 2) 流式 -> iframe
+    if (!engine && fmt === 'streaming') engine = cfg.engines.find(e => e.engine_kind === 'iframe');
+    // 3) 租户策略默认（支持该格式）
+    if (!engine) engine = cfg.engines.find(e => e.is_default && (e.supported_formats || []).includes(fmt));
+    // 4) 全局 stable（首个支持该格式）
+    if (!engine) engine = cfg.engines.find(e => (e.supported_formats || []).includes(fmt));
+    // 5) 兜底首个
+    if (!engine) engine = cfg.engines[0];
+    if (!engine) return null;
+    return {
+      viewer_file: engine.viewer_file,
+      engine_key: engine.engine_key,
+      engine_kind: engine.engine_kind,
+      version: engine.version,
+    };
+  }
+
+  // 引擎切换器用：返回当前可用引擎列表（后端配置优先，离线兜底 ENGINE_OPTIONS）
+  function getAvailableEngines(fmt, isStreaming) {
+    const cfg = engineConfigCache;
+    if (cfg && cfg.engines && cfg.engines.length) {
+      const f = ('' + (fmt || '')).toLowerCase();
+      return cfg.engines
+        .filter(e => !f || (e.supported_formats || []).includes(f) || (isStreaming && e.engine_kind === 'iframe'))
+        .map(e => ({
+          id: e.engine_key,
+          label: e.display_name || e.engine_key,
+          icon: ENGINE_KIND_ICON[e.engine_kind] || '⚙️',
+          desc: '',
+          formats: e.supported_formats || [],
+          recommended: [],
+          tier: [],
+        }));
+    }
+    return ENGINE_OPTIONS;
+  }
+
+  // 页面加载时自动预热后端引擎配置（fire-and-forget，失败不影响离线使用）
+  if (typeof document !== 'undefined') {
+    initEngineConfig().catch(function () {});
   }
 
   const EngineCore = {
@@ -231,6 +346,8 @@
     detectModelFormat, getFormatLabel, getFormatColor, isValidModelUrl, resolveModelUrl,
     selectBestEngine, ENGINE_OPTIONS, getEngineInfo,
     pickOfflineViewer, pickViewerForModel,
+    // 多租户引擎绑定
+    initEngineConfig, getEngineConfig, resolveViewer, getAvailableEngines,
   };
 
   global.EngineCore = EngineCore;

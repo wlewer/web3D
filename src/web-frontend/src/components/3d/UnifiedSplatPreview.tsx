@@ -249,15 +249,6 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     try { await onImport(model.model_id); } finally { setImportLoading(false); }
   }, [model, onImport]);
 
-  // Frame/Reset — 这些按钮已从 React 层移除，保留 postMessage 能力供外部调用
-  const handleFrame = useCallback(() => {
-    postMsg('frame');
-    triggerRipple();
-  }, [postMsg, triggerRipple]);
-  const handleReset = useCallback(() => {
-    postMsg('resetCamera');
-  }, [postMsg]);
-
   // ====== 涟漪模式颜色（必须在上层 return 之前声明，不能放在 if(!model) 之后） ======
   const rippleColors = useMemo(() => {
     const isOrbit = cameraMode === 'orbit';

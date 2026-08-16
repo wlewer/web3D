@@ -39,6 +39,8 @@ export default defineConfig({
       'threepipe',
       '@react-three/fiber',
       '@react-three/drei',
+      'playcanvas',
+      '@playcanvas/splat-transform',
     ],
     // 排除本地源码分包（spark/aholo 是 manualChunks 路径分包，非 npm 包，预构建无效）
     exclude: ['@showcase/sparkjsdev/spark', '@manycore/aholo-viewer'],

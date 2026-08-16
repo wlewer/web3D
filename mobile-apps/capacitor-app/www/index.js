@@ -89724,8 +89724,20 @@ const loadGsplat = async (app, config, progressCallback) => {
 //   保存按钮一直显示 "等待 3D 加载完成"——这是 "保存无反应" 的真正根因。
 const _postToParent = (msg) => {
     try {
-        if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-            window.parent.postMessage(msg, '*');
+        if (typeof window !== 'undefined') {
+            // iframe 模式：postMessage 给父页面
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage(msg, '*');
+            }
+            // ★ 非 iframe 模式（Capacitor App / 直接打开）：派发 CustomEvent 到 window
+            //   viewer.html 通过 window.addEventListener('message') 监听这些事件
+            else {
+                window.dispatchEvent(new MessageEvent('message', {
+                    data: msg,
+                    origin: location.origin || '',
+                    source: window
+                }));
+            }
         }
     }
     catch { /* 跨域异常静默 */ }

@@ -515,7 +515,7 @@ async def _run_background_auto_convert(
             healthy = await node_check()
             if healthy:
                 logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用进行流式转换")
-                result = await convert_to_meta(str(source_for_meta), str(meta_path))
+                result = await convert_auto(str(source_for_meta), str(meta_path))
                 has_meta = meta_path.exists()
                 webp_files = list(temp_dir.glob("*.webp"))
                 if has_meta and webp_files:
@@ -538,12 +538,9 @@ async def _run_background_auto_convert(
                     args += ['-g', 'cpu']
                 args += [str(source_for_meta), str(meta_path), '-w', '-i', '1']
 
-                proc = await asyncio.create_subprocess_exec(
-                    *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                )
-
                 # 后台监控线程：每 10 秒写 keep-alive + 检查输出文件
                 import threading
+                import subprocess as sp
                 stop_monitor = threading.Event()
                 monitor_start = time.time()
                 prev_meta_size = 0
@@ -572,13 +569,31 @@ async def _run_background_auto_convert(
                 monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
                 monitor_thread.start()
 
+                def run_cli():
+                    return sp.run(args, stdout=sp.PIPE, stderr=sp.PIPE, timeout=3600)
+
                 try:
-                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3600)
+                    loop = asyncio.get_event_loop()
+                    proc = await asyncio.wait_for(
+                        loop.run_in_executor(_conversion_pool, run_cli),
+                        timeout=3600,
+                    )
+                    stdout, stderr = proc.stdout, proc.stderr
                 except asyncio.TimeoutError:
                     stop_monitor.set()
                     monitor_thread.join(timeout=3)
                     _write_status(task_id, "failed", 30, f"流式纹理生成超时（>60分钟）({mode_label})")
                     return
+                except Exception as e:
+                    stop_monitor.set()
+                    monitor_thread.join(timeout=3)
+                    err_text = str(e)[:2000]
+                    if is_gpu:
+                        logger.warning(f"[{task_id}] GPU模式失败，降级CPU重试: {err_text[:200]}")
+                        continue
+                    else:
+                        _write_status(task_id, "failed", 30, f"流式纹理生成失败 ({mode_label}: {err_text})")
+                        return
                 finally:
                     stop_monitor.set()
                     monitor_thread.join(timeout=3)
@@ -1343,6 +1358,61 @@ async def get_convert_history(
 
     items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
     return items
+
+
+@router.delete("/model-convert/history/{record_id}", summary="删除单条转换记录")
+async def delete_convert_history(
+    record_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    删除数据库中的转换记录，并同步清理对应的输出目录（meta.json/webp/output 等）。
+    record_id 既可以是 ConvertTask.id（UUID），也可以是 task_id（目录名）。
+    """
+    from app.models.convert_task import ConvertTask
+    from sqlalchemy import select
+
+    task_id_for_cleanup = record_id
+    deleted_db = False
+
+    try:
+        # 先按 UUID 主键查找
+        result = await db.execute(select(ConvertTask).where(ConvertTask.id == record_id))
+        rec = result.scalar_one_or_none()
+        if rec:
+            task_id_for_cleanup = rec.task_id
+            await db.delete(rec)
+            await db.commit()
+            deleted_db = True
+        else:
+            # 再按 task_id 查找
+            result = await db.execute(select(ConvertTask).where(ConvertTask.task_id == record_id))
+            rec = result.scalar_one_or_none()
+            if rec:
+                task_id_for_cleanup = rec.task_id
+                await db.delete(rec)
+                await db.commit()
+                deleted_db = True
+    except Exception as e:
+        logger.warning(f"删除数据库转换记录失败 record_id={record_id}: {e}")
+        await db.rollback()
+
+    # 同步清理输出目录
+    try:
+        task_dir = OUTPUT_DIR / task_id_for_cleanup
+        if task_dir.exists() and task_dir.is_dir():
+            shutil.rmtree(task_dir, ignore_errors=True)
+            logger.info(f"已删除转换输出目录: {task_dir}")
+    except Exception as e:
+        logger.warning(f"删除转换输出目录失败 {task_id_for_cleanup}: {e}")
+
+    return {
+        "success": True,
+        "deleted_db": deleted_db,
+        "task_id": task_id_for_cleanup,
+        "message": "记录已删除" if deleted_db else "本地记录/目录已清理",
+    }
 
 
 @router.post("/model-convert/register-local", summary="从本地文件路径注册模型（免上传）")

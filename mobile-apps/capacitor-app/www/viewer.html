@@ -117,9 +117,6 @@
             <!-- ★ poster 默认强制隐藏（CSS+inline style 双保险），避免任何路径下模糊遮盖模型 -->
             <div id="poster" style="display: none !important; visibility: hidden !important;"></div>
 
-            <!-- ★ 拍照保存的海报封面（加载期间显示，首帧后淡出） -->
-            <div class="load-poster hidden" id="loadPoster"></div>
-
             <!-- SuperSplat Branding -->
             <a id="viewerBranding" class="hidden" target="_blank" rel="noopener noreferrer">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 384 384" role="img" aria-label="SuperSplat">
@@ -570,6 +567,16 @@
             </div>
         </div>
 
+        <!-- ★ 拍照保存的海报封面（放在 #ui 外层，确保真正的全屏覆盖，不受引擎堆叠上下文影响） -->
+        <div class="load-poster hidden" id="loadPoster">
+          <img id="loadPosterImg" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;" alt="">
+          <div class="load-poster-title" id="loadPosterTitle"></div>
+          <div class="load-poster-status">
+            <div class="load-poster-status-text" id="loadPosterStatus">正在加载模型…</div>
+            <div class="load-poster-progress"><div class="load-poster-progress-bar" id="loadPosterProgress"></div><span class="load-poster-pct" id="loadPosterPct"></span></div>
+          </div>
+        </div>
+
         <!-- SVG Icons -->
         <svg>
             <symbol id="playIcon" viewBox="-2 0 24 24">
@@ -670,23 +677,81 @@
                   try { saved = (JSON.parse(localStorage.getItem('web3d_viewer_snapshots') || '{}'))[modelKey]; } catch (e) {}
                 }
 
-                // 画廊点击带入的 ?camera= 优先；否则用本地保存的（完整格式交由引擎 restoreCameraState 精确还原）
+                // ★ 预取后端快照（镜头+缩略图）——在 main() 之前获取，确保首次打开模型即有正确机位
+                var modelId = new URL(location.href).searchParams.get('modelId');
+                var apiBase = (typeof CFG !== 'undefined' && CFG.getApiBase) ? CFG.getApiBase() : '';
+                var hasBackend = !!modelId && !!apiBase;
+                var modelUrlBase = hasBackend && typeof CFG !== 'undefined' && CFG.modelUrl
+                  ? CFG.modelUrl('/' + modelId) : '';
+                var backendSnapshot = null;
+                if (hasBackend && modelUrlBase) {
+                    try {
+                        var ctrl = new AbortController();
+                        setTimeout(function () { ctrl.abort(); }, 3000);
+                        var resp = await fetch(modelUrlBase + '/snapshot', {
+                            headers: (typeof CFG !== 'undefined' && CFG.authHeaders) ? CFG.authHeaders() : {},
+                            signal: ctrl.signal
+                        });
+                        if (resp.ok) backendSnapshot = await resp.json();
+                    } catch (e) {
+                        console.log('[Viewer] 后端快照获取失败（非致命）:', e.message);
+                    }
+                }
+
+                // ★ 镜头优先级：URL参数(?camera=) > 后端数据库 > 本地保存
+                //   后端镜头是"标准机位"（用户拍照保存或管理员设置），对首次打开模型至关重要
                 const cameraRaw = new URL(location.href).searchParams.get('camera');
                 if (cameraRaw) {
                     try { config.camera = JSON.parse(cameraRaw); } catch (e) { console.warn('[viewer26] camera JSON 解析失败', e); }
+                } else if (backendSnapshot && backendSnapshot.camera_params) {
+                    try {
+                        config.camera = JSON.parse(backendSnapshot.camera_params);
+                        console.log('[Viewer] ✅ 使用后端标准镜头');
+                    } catch (e) {}
                 } else if (saved && saved.camera) {
                     config.camera = saved.camera;
                 }
 
-                // 海报：写入 config.poster（Image），引擎 initPoster 会在加载期间显示，加载完成自动隐藏
+                // ★ 海报优先级：本地保存 > 后端缩略图 > URL参数(?poster=)
                 if (saved && saved.poster) {
                     const img = new Image();
                     img.src = saved.poster;
                     config.poster = img;
+                } else if (backendSnapshot && backendSnapshot.thumbnail_url) {
+                    var resolvedThumb = (typeof CFG !== 'undefined' && CFG.resolveUrl)
+                        ? CFG.resolveUrl(backendSnapshot.thumbnail_url) : backendSnapshot.thumbnail_url;
+                    if (resolvedThumb) {
+                        const img2 = new Image();
+                        img2.src = resolvedThumb;
+                        config.poster = img2;
+                    }
                 }
 
                 const settingsJson = await settings;
                 const viewer = await main(canvas, settingsJson, config);
+
+                // ★ 后端数据回写到本地存储（下次离线可用）
+                if (backendSnapshot) {
+                    const store = getStore ? getStore() : {};
+                    const rec = store[modelKey] || {};
+                    var changed = false;
+                    if (backendSnapshot.thumbnail_url) {
+                        var resolved = (typeof CFG !== 'undefined' && CFG.resolveUrl)
+                            ? CFG.resolveUrl(backendSnapshot.thumbnail_url) : backendSnapshot.thumbnail_url;
+                        if (resolved && resolved !== rec.poster) { rec.poster = resolved; changed = true; }
+                    }
+                    if (backendSnapshot.camera_params) {
+                        try {
+                            var cam = JSON.parse(backendSnapshot.camera_params);
+                            if (cam && JSON.stringify(cam) !== JSON.stringify(rec.camera)) { rec.camera = cam; changed = true; }
+                        } catch (e) {}
+                    }
+                    if (changed) {
+                        store[modelKey] = rec;
+                        try { if (typeof setStore === 'function') setStore(store); } catch (e) {}
+                    }
+                }
+
                 // 暴露给拍照 / 外部脚本使用
                 window.__viewer = viewer;
             });
@@ -773,19 +838,86 @@
           }
           .snapshot-fab:active { transform: scale(0.95); }
           .snapshot-fab svg { width: 18px; height: 18px; fill: currentColor; }
+          /* ★ 隐藏引擎自带的简陋加载条（手机端用 .load-poster 全屏封面替代） */
+          #loadingWrap { display: none !important; }
           .snapshot-toast {
             position: fixed; left: 50%; bottom: calc(78px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(12px);
             z-index: 10000; padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none; transition: all .25s ease;
             background: rgba(20,30,50,0.9); color: #fff; font: 13px/1.4 -apple-system, "PingFang SC", sans-serif; border: 1px solid rgba(120,160,255,0.25);
           }
           .snapshot-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-          /* ★ 拍照保存的海报：作为加载期间的封面（引擎 #poster 被 !important 隐藏，这里自行管理） */
+          /* ★ 拍照保存的海报：全屏加载封面（放在 #ui 外层，z-index 9999 覆盖所有引擎元素） */
           .load-poster {
-            position: fixed; inset: 0; z-index: 5; margin: 0; padding: 0; border: 0;
-            background-color: #05080f; background-size: cover; background-position: center;
-            background-repeat: no-repeat; opacity: 1; transition: opacity .35s ease;
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            z-index: 9999; margin: 0; padding: 0; border: 0;
+            /* ★ 无海报时用微妙渐变（非纯黑），让用户知道"正在加载"而非"坏了" */
+            background: linear-gradient(135deg, #0d1320 0%, #131c2e 50%, #0a1020 100%);
+            opacity: 1;
+            display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+            /* ★ 用 visibility 切换而非 opacity 过渡，避免淡出过程中"透底"黑屏 */
+            transition: none;
           }
-          .load-poster.hidden { opacity: 0; pointer-events: none; }
+          .load-poster.hidden {
+            /* ★ 瞬间隐藏（display:none），不做渐变淡出 — 渐变淡出在半透明状态会露出底层暗色引擎内容=黑屏 */
+            display: none !important;
+          }
+          /* ★ 有海报图片时的容器样式 */
+          .load-poster.has-image {
+            background: #0a0f18;
+          }
+          /* ★ 海报底部渐变暗角 + 加载信息叠加层 */
+          .load-poster::before {
+            content: ''; position: absolute; inset: 0;
+            background: linear-gradient(
+              to bottom,
+              rgba(10,15,26,0.15) 0%,
+              rgba(10,15,26,0) 40%,
+              rgba(10,15,26,.55) 70%,
+              rgba(10,15,26,.92) 100%
+            );
+            pointer-events: none; z-index: 1;
+          }
+          /* ★ 模型名称标签（顶部居中） */
+          .load-poster-title {
+            position: relative; z-index: 2; margin-top: max(18px, env(safe-area-inset-top));
+            padding: 8px 20px; border-radius: 999px;
+            background: rgba(10,15,26,.65); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(120,160,255,.18);
+            font: 600 13px/1.4 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+            color: #e0ecff; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+            max-width: calc(100% - 48px); text-align: center;
+            box-shadow: 0 4px 20px rgba(0,0,0,.35);
+          }
+          /* ★ 底部加载状态区 */
+          .load-poster-status {
+            position: relative; z-index: 2; margin-bottom: max(28px, env(safe-area-inset-bottom));
+            display: flex; flex-direction: column; align-items: center; gap: 10px; width: 72%; max-width: 320px;
+          }
+          .load-poster-status-text {
+            font: 500 12px/1.4 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+            color: rgba(200,220,255,.78); text-align: center; letter-spacing: .3px;
+          }
+          .load-poster-status-text.error {
+            color: #ff6b6b; font-weight: 600;
+          }
+          .load-poster-progress {
+            width: 100%; height: 4px; border-radius: 999px;
+            background: rgba(120,160,255,.14); overflow: visible; /* 改为 visible 让百分比文字可溢出 */
+            box-shadow: 0 0 12px rgba(59,130,246,.25) inset;
+            position: relative;
+          }
+          .load-poster-progress-bar {
+            height: 100%; width: 0%; border-radius: 999px;
+            background: linear-gradient(90deg, #3b82f6, #22d3ee);
+            transition: width .25s ease-out; box-shadow: 0 0 14px rgba(59,130,246,.45);
+          }
+          .load-poster-pct {
+            position: absolute; right: 0; top: -22px;
+            font: 600 11px/1 -apple-system,"PingFang SC",sans-serif;
+            color: rgba(150,190,255,.85); letter-spacing: .5px;
+            pointer-events: none; white-space: nowrap;
+          }
+          }
         </style>
         <button class="snapshot-fab" id="snapshotFab" title="拍照记录当前镜头">
           <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M20 6h-2.5l-1.5-2h-7L7.5 6H5c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h15c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2Zm-10 13c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6Z"/></svg>
@@ -814,6 +946,10 @@
                   (list || []).forEach(function (r) {
                     if (r && r.key) memStore[r.key] = { poster: r.poster, camera: r.camera, savedAt: r.savedAt, backendId: r.backendId };
                   });
+                  // ★ 关键修复：水合完成后重新评估海报显示。
+                  //   showLoadPoster() 在脚本底部同步调用时 memStore 还是空的（SQLite 异步），
+                  //   导致只能看到深色背景(#0a0f1a)=黑屏。水合后必须重调以补上已保存的海报图片。
+                  try { showLoadPoster(); } catch (_) {}
                 }).catch(function () {});
               }
             } catch (e) {}
@@ -979,26 +1115,429 @@
           const toast = document.getElementById('snapshotToast');
           const posterEl = document.getElementById('loadPoster');
 
-          // 加载期：若已保存海报，则作为封面显示（引擎 #poster 被 !important 隐藏，这里自行管理）
+          // 加载期：若已保存海报，则作为全屏封面显示（引擎 #poster 被 !important 隐藏，这里自行管理）
+          var _posterProgressTimer = null;
+          var _posterShowTime = 0;       // 海报首次显示的时间戳
+          var _MIN_POSTER_SHOW = 1500;   // ★ 最短显示时间(ms)：即使模型已就绪也至少展示1.5s，让用户看清海报/模型名
+          var _hideScheduled = false;    // 是否已调度了延迟隐藏（防止重复调度）
+
+          // ★ 进度条百分比文字更新
+          function updateProgressPct(pct) {
+            var pctEl = document.getElementById('loadPosterPct');
+            if (pctEl) pctEl.textContent = (pct > 0 && pct < 100) ? pct + '%' : '';
+          }
+
           function showLoadPoster() {
             try {
               const rec = getStore()[getModelKey()];
-              if (rec && rec.poster && posterEl) {
-                posterEl.style.backgroundImage = 'url(' + rec.poster + ')';
-                posterEl.classList.remove('hidden');
+              const posterEl = document.getElementById('loadPoster');
+              const posterImg = document.getElementById('loadPosterImg');
+              const titleEl = document.getElementById('loadPosterTitle');
+              const statusEl = document.getElementById('loadPosterStatus');
+              const progressBar = document.getElementById('loadPosterProgress');
+              if (!posterEl) return;
+
+              // 记录显示起始时间（用于最短显示时间计算）
+              _posterShowTime = Date.now();
+              _hideScheduled = false;
+
+              // ★ 提取模型名称（从 content 路径中取最后一段）
+              var contentPath = urlParams.get('content') || '';
+              // 同时处理 / 和 \（Windows 路径、URL 编码等）
+              var modelName = contentPath.split(/[\\/]/).pop()
+                .replace(/\.(ply|spz|splat|glb|gltf|sog|json)$/i, '')
+                .replace(/^[a-f0-9]{6,}$/i, '') // 去掉纯 hash（如 860f2874）
+                || '3D 模型';
+              // 可读化：常见模型名映射
+              var nameMap = {
+                'dino-skeleton': '恐龙骨架', 'butterfly-gs': '蝴蝶高斯', 'dessert': '甜点',
+                'burger': '汉堡', 'garden': '花园', 'stump': '树桩', 'room': '室内场景',
+                'meta_json': '3D 模型', 'meta': '3D 模型',   // supersplat 内部文件
+                '大像寺': '大像寺', 'sog': '3D 模型'
+              };
+              if (nameMap[modelName]) modelName = nameMap[modelName];
+              // 额外清理：如果名字太长或包含特殊字符，截断处理
+              if (modelName.length > 20) modelName = modelName.substring(0, 18) + '…';
+              if (titleEl) titleEl.textContent = modelName;
+
+              // ★ 海报优先级：本地保存 > URL参数(?poster=) > 无海报(纯色背景)
+              //   注意：URL poster 由画廊传入（模型缩略图或后端缩略图），对首次打开的模型至关重要
+              var posterSrc = null;
+              if (rec && rec.poster) {
+                posterSrc = rec.poster; // 最高优：用户拍照保存 / 后端同步的海报
+              } else {
+                // 次优：URL 参数 ?poster=（画廊传入的模型缩略图）
+                var urlPoster = urlParams.get('poster');
+                if (urlPoster && urlPoster.indexOf('data:') !== 0) {
+                  posterSrc = urlPoster;
+                }
               }
-            } catch (e) {}
+              if (posterSrc) {
+                if (posterImg) {
+                  posterImg.src = posterSrc;
+                  posterImg.style.display = 'block';
+                  posterImg.onerror = function() { this.style.display = 'none'; };
+                }
+                posterEl.classList.remove('hidden');
+                if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';
+              } else {
+                // 无已保存海报：隐藏 img，显示纯色背景
+                if (posterImg) { posterImg.src = ''; posterImg.style.display = 'none'; }
+                posterEl.classList.remove('hidden');
+                if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';
+              }
+
+              // ★ 进度条动画：四段式 — 快启动(0→30%) → 稳定爬升(30→70%) → 缓慢趋近(70→88%) → 蠕动等待(88→93%)
+              //   总时长约 3-4s，88% 后极慢蠕动避免"完全卡死"的观感
+              if (progressBar) progressBar.style.width = '0%';
+              updateProgressPct(0);
+              if (_posterProgressTimer) clearInterval(_posterProgressTimer);
+              var pct = 0;
+              var phase = 1; // 1=快启 2=爬升 3=缓进 4=蠕动
+              _posterProgressTimer = setInterval(function () {
+                switch (phase) {
+                  case 1: pct += Math.random() * 6 + 3; break;  // 0→30%: 每120ms +3~9%
+                  case 2: pct += Math.random() * 3 + 1; break;  // 30→70%: 每120ms +1~4%
+                  case 3: pct += Math.random() * 1.5 + 0.3; break; // 70→88%: 每120ms +0.3~1.8%
+                  case 4: pct += Math.random() * 0.6 + 0.05; break; // 88→93%: 每120ms 极慢蠕动
+                }
+                if (pct > 93) { pct = 93; } // 卡在 93% 等 WebGL 检测到模型渲染
+                if (pct >= 30 && phase === 1) phase = 2;
+                if (pct >= 70 && phase === 2) phase = 3;
+                if (pct >= 88 && phase === 3) phase = 4;
+                var roundedPct = Math.round(pct);
+                if (progressBar) progressBar.style.width = roundedPct + '%';
+                updateProgressPct(roundedPct);
+              }, 120);
+
+            } catch (e) { console.warn('[showLoadPoster]', e); }
           }
+
           function hideLoadPoster() {
+            // ★ 最短显示时间保护
+            var elapsed = Date.now() - _posterShowTime;
+            var remaining = _MIN_POSTER_SHOW - elapsed;
+
+            if (remaining > 0 && !_hideScheduled) {
+              _hideScheduled = true;
+              setTimeout(hideLoadPoster, remaining);
+              return;
+            }
+
+            var posterEl = document.getElementById('loadPoster');
+            var progressBar = document.getElementById('loadPosterProgress');
+
+            // 进度条填满（幂等：重复调用无副作用）
+            if (progressBar) progressBar.style.width = '100%';
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            // ★ 直接隐藏海报（无需额外等帧 — 调用方 onModelActuallyRendered 已通过 WebGL readPixels
+            //    确认画布上有模型内容，再加 rAF 只会凭空增加 50-100ms 的"卡住"感）
             if (posterEl) posterEl.classList.add('hidden');
           }
           showLoadPoster();
-          // 若后端可用，从数据库拉取持久化海报/镜头并回写本地（首次安装/重装后恢复）
-          if (CFG && CFG.ready) CFG.ready.then(fetchBackendSnapshot);
-          // 模型首帧就绪后淡出封面（由通信桥 dispatch 的 web3d:model-ready 触发）
-          window.addEventListener('web3d:model-ready', hideLoadPoster);
-          // 兜底：10s 后强制隐藏，避免极端情况下封面残留
-          setTimeout(hideLoadPoster, 10000);
+          // ★ 后端快照已在 main() 前预取（DOMContentLoaded 阶段），此处不再重复请求
+          //   保留 fetchBackendSnapshot 函数体以备手动调用，但不再自动触发
+          // if (CFG && CFG.ready) CFG.ready.then(fetchBackendSnapshot); // 已移至 main() 前
+
+          // ★★★ 引擎原生事件驱动的加载流程（不再猜测）★★★
+          //
+          // SuperSplat/PlayCanvas 引擎（index.js main()）有完整的加载事件系统：
+          //   1. _postToParent('viewer:progress', {progress: 0~1}) — 模型下载真实进度
+          //   2. _postToParent('viewer:first-frame') — 首帧已渲染（模型可见！）
+          //   3. _postToParent('viewer:ready') — 完全就绪
+          //
+          // 之前的问题：
+          //   - web3d:model-ready 基于 canvas.width>1 → 只是画布创建，模型还没开始下载！
+          //   - WebGL readPixels 检测 → getContext 返回新上下文，读不到引擎渲染内容
+          //   - 各种超时兜底 → 都是"猜测"，永远无法准确
+          //
+          // 现在的方案：直接监听引擎的 postMessage，100% 准确
+
+          var _posterProgressTimer = null;  // 初始阶段动画（引擎进度到来前）
+          var _engineProgressStarted = false; // 引擎是否开始报进度
+          var _posterHidden = false;
+          var _loadFailureHandled = false;
+
+          function onModelActuallyRendered() {
+            if (_posterHidden) return;
+            _posterHidden = true;
+
+            // 停掉所有定时器
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) progressBar.style.width = '100%';
+            updateProgressPct(100);
+
+            // 进度条 100% 保持 200ms 让用户感知完成态，再隐藏海报
+            setTimeout(function () {
+              hideLoadPoster();
+            }, 200);
+          }
+
+          function onModelLoadFailed(reason) {
+            if (_loadFailureHandled || _posterHidden) return;
+            _loadFailureHandled = true;
+
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            var statusEl = document.getElementById('loadPosterStatus');
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) { progressBar.style.width = '0%'; updateProgressPct(0); }
+            if (statusEl) {
+              statusEl.textContent = reason || '模型加载失败，请返回重试';
+              statusEl.classList.add('error');
+            }
+            console.warn('[Viewer] 模型加载失败:', reason);
+          }
+
+          // ════════════════════════════════════════
+          // ⑤ 智能镜头校正（解决 sog/webp分片/特殊格式"缩成一团"）
+          // ════════════════════════════════════════
+          // 根因链路：
+          //   1. 用户没拍过照 → getSavedCamera()=null
+          //   2. models.json 无 camera 字段 → model.camera=空
+          //   3. 后端 snapshot 无 camera_params → 后端没存
+          //   4. config.camera=null → 引擎用默认 bbox 拟合
+          //   5. webp分片/sog 格式的 customAabb 可能不准 → 相机太远 → 缩成一团
+          //
+          // 方案：首帧后渐进式校正（3轮链式执行），每轮更激进
+          var _cameraFixRound = 0;
+          function scheduleSmartCameraFix() {
+            _cameraFixRound++;
+            if (_cameraFixRound > 3) return;
+
+            var delay = _cameraFixRound === 1 ? 800 : (_cameraFixRound === 2 ? 1200 : 2000);
+            setTimeout(function() {
+              try {
+                var viewer = window.__viewer;
+                if (!viewer) { scheduleSmartCameraFix(); return; }
+
+                var cm = viewer.cameraManager;
+                if (!cm || !cm.camera) { scheduleSmartCameraFix(); return; }
+
+                var cam = cm.camera;
+                var dist = cam.distance || 0;
+                var pos = cam.position || {};
+                var posZero = Math.abs(pos.x||0) < 0.01 && Math.abs(pos.y||0) < 0.01 && Math.abs(pos.z||0) < 0.01;
+
+                console.log('[CameraFix] 第' + _cameraFixRound + '轮: distance=' + dist.toFixed(1) +
+                  ' pos=[' + (pos.x||0).toFixed(1) + ',' + (pos.y||0).toFixed(1) + ',' + (pos.z||0).toFixed(1) + ']');
+
+                // ★ 第1轮：触发引擎 reset（基于内部 bbox 重拟合）+ 链式调用第2轮
+                if (_cameraFixRound === 1) {
+                  console.log('[CameraFix] 第1轮: 触发引擎 camera reset...');
+                  try {
+                    if (viewer.global && viewer.global.events) {
+                      viewer.global.events.fire('inputEvent', 'reset');
+                    }
+                  } catch(e) {
+                    console.warn('[CameraFix] reset 事件触发失败（非致命）:', e.message);
+                  }
+                  // ★ 关键：链式调用下一轮！之前这里直接 return 导致后续轮次永远不执行
+                  scheduleSmartCameraFix();
+                  return;
+                }
+
+                // ★ 第2轮：reset 后检测，distance > 30 就认为太远（正常 3DGS 模型通常 5~25）
+                if (_cameraFixRound === 2) {
+                  if (dist > 30 || dist < 0.3 || posZero) {
+                    console.warn('[CameraFix] 第2轮: distance=' + dist.toFixed(1) + ' 异常，手动校正');
+                    cam.distance = Math.max(Math.min(dist * 0.15, 35), 3);
+                    if (cm.snap) try { cm.snap(); } catch(e) {}
+                    console.log('[CameraFix] → ' + dist.toFixed(1) + ' → ' + cam.distance.toFixed(1));
+                  } else {
+                    console.log('[CameraFix] 第2轮: distance=' + dist.toFixed(1) + ' 在正常范围');
+                  }
+                  scheduleSmartCameraFix();
+                  return;
+                }
+
+                // ★ 第3轮（最终兜底）：用更激进的条件，并尝试从场景获取实际大小
+                if (_cameraFixRound === 3) {
+                  var stillBad = dist > 20 || posZero;
+                  if (stillBad) {
+                    // 尝试从引擎内部获取模型包围盒
+                    var modelSize = null;
+                    try {
+                      var app = viewer.global?.app;
+                      if (app) {
+                        var gsplatSystem = app.systems?.gsplat;
+                        if (gsplatSystem && gsplatSystem.entity) {
+                          var aabb = gsplatSystem.entity.gsplat?.customAabb ||
+                                     gsplatSystem.entity.aabb;
+                          if (aabb && aabb.halfExtents) {
+                            modelSize = aabb.halfExtents.length() * 2; // 包围盒对角线长度
+                            console.log('[CameraFix] 检测到模型 size=' + modelSize.toFixed(1));
+                          }
+                        }
+                      }
+                    } catch(e3) { /* 获取 bounds 失败不影响后续 */ }
+
+                    if (modelSize && modelSize > 0) {
+                      // 根据实际模型大小计算距离：让模型占视野的 ~60%
+                      var fovRad = (cam.fov || 50) * Math.PI / 180;
+                      var idealDist = (modelSize * 0.6) / Math.tan(fovRad / 2);
+                      cam.distance = Math.max(idealDist, 2);
+                      console.warn('[CameraFix] 第3轮: 基于模型size=' + modelSize.toFixed(1) +
+                        ' 计算理想距离=' + idealDist.toFixed(1));
+                    } else {
+                      // 没拿到 size，按比例强制拉近
+                      cam.distance = Math.max(dist * 0.2, 8);
+                      console.warn('[CameraFix] 第3轮兜底: 强制 ' + dist.toFixed(1) + ' → ' + cam.distance.toFixed(1));
+                    }
+                    if (cm.snap) try { cm.snap(); } catch(e) {}
+                  } else {
+                    console.log('[CameraFix] 第3轮: distance=' + dist.toFixed(1) + ' 正常，校正完成');
+                  }
+                  // 第3轮是最后一轮，不再递归
+                  return;
+                }
+
+              } catch(err) {
+                console.warn('[CameraFix] 第' + _cameraFixRound + '轮出错:', err.message);
+                // 出错也继续下一轮
+                scheduleSmartCameraFix();
+              }
+            }, delay);
+          }
+
+          // ════════════════════════════════════════
+          // ① 监听引擎的真实进度（viewer:progress）
+          //    引擎 loadGsplat() 在下载/解析时持续上报
+          // ════════════════════════════════════════
+          var _lastProgressTime = 0;      // 上次收到进度的时间戳
+          var _lastProgressPct = 0;       // 上次收到的进度百分比
+          var _stallTimer = null;         // 进度停滞检测定时器
+
+          function checkProgressStall() {
+            if (_posterHidden || _loadFailureHandled) return;
+            var now = Date.now();
+            var elapsed = now - _lastProgressTime;
+
+            // ★ 进度停滞检测：
+            //   当进度 >= 85% 且超过 800ms 没有新进度更新 → 认为引擎已完成（可能不发送 first-frame）
+            //   这解决了"模型已渲染但卡在93%"的问题
+            if (_lastProgressPct >= 85 && elapsed > 800) {
+              console.log('[Viewer] ★ 进度停滞检测触发：' + _lastProgressPct + '% 已停滞 ' + elapsed + 'ms → 自动完成');
+              onModelActuallyRendered();
+              scheduleSmartCameraFix();
+              return;
+            }
+
+            // ★ 高进度快速通道：>= 95% 时只等 500ms
+            if (_lastProgressPct >= 95 && elapsed > 500) {
+              console.log('[Viewer] ★ 高进度快速通道：' + _lastProgressPct + '% → 自动完成');
+              onModelActuallyRendered();
+              scheduleSmartCameraFix();
+              return;
+            }
+          }
+
+          window.addEventListener('message', function onEngineMessage(e) {
+            if (!e.data || typeof e.data !== 'object') return;
+
+            // 真实进度：0~1 的小数 → 转百分比
+            if (e.data.type === 'viewer:progress' && typeof e.data.progress === 'number') {
+              _engineProgressStarted = true;
+              // 停掉初始假动画
+              if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+              var pct = Math.round(Math.min(100, Math.max(0, e.data.progress * 100)));
+              var progressBar = document.getElementById('loadPosterProgress');
+              if (progressBar && !_posterHidden) {
+                progressBar.style.width = pct + '%';
+                updateProgressPct(pct);
+              }
+
+              // ★ 更新进度时间戳，用于停滞检测
+              _lastProgressTime = Date.now();
+              _lastProgressPct = pct;
+
+              // ★ 启动/重置停滞检测（每200ms检查一次）
+              if (!_posterHidden && !_loadFailureHandled) {
+                if (_stallTimer) clearTimeout(_stallTimer);
+                _stallTimer = setTimeout(checkProgressStall, 400);
+              }
+
+              return;
+            }
+
+            // ★ 首帧渲染完成 = 模型已可见！（这是关键信号）
+            if (e.data === 'viewer:first-frame' || e.data.type === 'viewer:first-frame') {
+              console.log('[Viewer] ★ 收到引擎 viewer:first-frame → 模型已首帧渲染');
+              onModelActuallyRendered();
+              // ★ 智能镜头校正：部分格式（sog/自定义坐标）引擎 bbox 拟合不佳，
+              //   导致模型"缩成一团"。首帧后检测并自动校正。
+              scheduleSmartCameraFix();
+              return;
+            }
+
+            // 完全就绪（first-frame 后 200ms）
+            if (e.data === 'viewer:ready' || e.data.type === 'viewer:ready') {
+              console.log('[Viewer] 收到引擎 viewer:ready');
+              return;
+            }
+          });
+
+          // ════════════════════════════════════════
+          // ② 初始动画：引擎进度到来前的等待期（0→28%）
+          //    避免"0% 卡死不动"的感觉
+          // ════════════════════════════════════════
+          if (_posterProgressTimer) clearInterval(_posterProgressTimer);
+          var initPct = 0;
+          _posterProgressTimer = setInterval(function () {
+            // 一旦引擎开始报真实进度，这个动画会被停掉
+            if (_engineProgressStarted || _posterHidden) return;
+            initPct += Math.random() * 4 + 1;
+            if (initPct > 28) initPct = 28; // 不超过28%，等引擎接管
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) { progressBar.style.width = Math.round(initPct) + '%'; updateProgressPct(Math.round(initPct)); }
+          }, 150);
+
+          // ════════════════════════════════════════
+          // ③ 兜底：5s 绝对超时（防止引擎消息丢失）
+          //    从 15s 降到 5s：小模型（<20MB）通常1-2s就加载完
+          // ════════════════════════════════════════
+          setTimeout(function () {
+            if (_posterHidden || _loadFailureHandled) return;
+            console.log('[Viewer] ⚠️ 5s 兜底：未收到引擎 viewer:first-frame，强制隐藏海报（当前进度: ' + _lastProgressPct + '%）');
+
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) { progressBar.style.width = '100%'; updateProgressPct(100); }
+            hideLoadPoster();
+          }, 5000);
+
+          // ════════════════════════════════════════
+          // ④ 资源错误快速检测（仅限核心模型文件）
+          // ════════════════════════════════════════
+          // 注意：引擎内部纹理（.webp/.jpg 等）由引擎自行管理，
+          //       不应在此拦截。只监听真正的模型数据文件（.ply/.spz/.splat/.sog/.glb/.gltf）
+          var _resourceErrors = [];
+          window.addEventListener('error', function (e) {
+            var target = e.target;
+            if (!target || target === window) return; // 只处理元素资源错误，忽略 JS 运行时错误
+            var src = (target.src || '').toLowerCase();
+            // ★ 精确匹配：只认核心模型数据文件扩展名
+            //   不再用 indexOf('content')/indexOf('model') 模糊匹配（曾导致 webp 分片格式误报）
+            var isModelFile = /\.(ply|spz|splat|sog|glb|gltf)$/i.test(src);
+            if (!isModelFile) return;
+
+            _resourceErrors.push({ src: target.src, tag: target.tagName });
+            console.warn('[Viewer] 模型资源加载失败:', target.src);
+
+            // 第一个模型文件错误后给 3s 容错（可能 CDN 重试），仍失败则报错
+            if (_resourceErrors.length === 1 && !_posterHidden && !_loadFailureHandled) {
+              setTimeout(function () {
+                if (!_loadFailureHandled && !_posterHidden) {
+                  onModelLoadFailed('模型资源加载失败（' +
+                    (_resourceErrors[0].src.split('/').pop() || '文件') + '），请返回重试');
+                }
+              }, 3000);
+            }
+          }, true);
 
           // ★ 初始加载自动保存镜头坐标：用户没有手动拍照时，模型首帧就绪后自动把
           //   默认镜头写入数据表（{ camera }），下次打开即还原同一机位。

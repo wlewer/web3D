@@ -60,6 +60,19 @@
                         return null;
                     }
                 })(),
+                // ★ 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform）
+                modelTransform: (() => {
+                    const v = url.searchParams.get('modelTransform');
+                    if (!v) { return null; }
+                    try {
+                        const parsed = JSON.parse(v);
+                        console.log('[engine] ✅ 解析 modelTransform URL 成功:', parsed);
+                        return parsed;
+                    } catch (e) {
+                        console.error('[engine] ❌ modelTransform JSON 解析失败:', e, v.slice(0, 80));
+                        return null;
+                    }
+                })(),
                 // ★ locklod：仅非流式模型强制锁最高 LOD（直接渲染终态）。
                 //   流式模型绝对不能锁——其 octree 最高 LOD 需等全部数据下完才可用，
                 //   锁住会导致加载期间只渲染极少的最高级 splats（即\"萎缩一团\"）。

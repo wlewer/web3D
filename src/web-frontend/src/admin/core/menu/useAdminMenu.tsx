@@ -101,6 +101,8 @@ export function useAdminMenu() {
       for (const node of nodes) {
         // 隐藏菜单（isHidden）不显示在侧边栏，但路由仍可达
         if (node.isHidden) continue;
+        // 被禁用的菜单（isVisible=false）也不同步到左侧边栏
+        if (node.isVisible === false) continue;
         if (!hasPermission(user as IUser | undefined, node.perms)) continue;
 
         const IconComp = resolveIcon(node.icon);

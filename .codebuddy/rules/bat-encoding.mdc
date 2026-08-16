@@ -1,0 +1,68 @@
+# Windows .bat 脚本编码铁律（P0 零容忍）
+
+> **版本**: v1.0
+> **创建日期**: 2026-08-15
+> **优先级**: P0（编辑/生成 .bat 必守）
+> **自动加载**: 是
+> **背景**: 本项目 `启动本地开发.bat` 因 UTF-8 BOM 导致 `@echo off` 失效、命令行被回显，已复发 2 次，特此固化。
+
+---
+
+## 一、核心铁律
+
+**所有 `.bat` / `.cmd` 脚本必须以 UTF-8 无 BOM 保存，首行必须是纯净的 `@echo off`。**
+
+| 项 | 正确 | 错误 |
+|:---|:---|:---|
+| 编码 | UTF-8 无 BOM | UTF-8 **带 BOM**（`EF BB BF`） |
+| 首行 | `@echo off` | `∩╗┐@echo off`（BOM 污染后） |
+| 编辑器 | VS Code（默认 UTF-8 无 BOM） | Windows 记事本 Notepad（存 UTF-8 强制加 BOM） |
+
+---
+
+## 二、为什么必须无 BOM
+
+Windows `cmd.exe` 解析 `.bat` 时，**文件最前面的 3 字节 BOM（`EF BB BF`）会被当成命令名的一部分**。于是本该关闭回显的 `@echo off` 变成 `∩╗┐@echo off`，cmd 不认识这条命令 → `echo` 全程开启 → 所有 `REM` 注释、`set`、`if`、`for`、`cd`、`start`、`timeout`、`curl` 命令行被逐行原样打印，输出瞬间爆屏、像脚本卡死。
+
+> 注意：`.bat` 内的中文显示靠 `chcp 65001 >nul` 解决，**不需要 BOM**。无 BOM + `chcp 65001` 才是正确的中文 bat 写法。
+
+---
+
+## 三、BOM 反复出现的根源（必读）
+
+- **Windows 记事本(Notepad)** 保存 UTF-8 时**强制加 BOM**，这是本项目 BOM 反复出现的唯一元凶。
+- VS Code 默认保存为 **UTF-8 无 BOM**，安全。
+- **铁律**：**禁止用记事本(Notepad)打开/编辑本项目任何 `.bat`**。若必须用记事本看，看完别保存；要改请用 VS Code。
+
+---
+
+## 四、改完自检（每次编辑 .bat 必做）
+
+编辑 `.bat` 后，运行以下命令确认首 3 字节不是 BOM：
+
+```bash
+python -c "p=r'D:/HBuilderProjects/web3D/启动本地开发.bat'; d=open(p,'rb').read(3); print('has_BOM=', d==b'\xef\xbb\xbf', d)"
+```
+
+- 输出 `has_BOM= False` → 合规，可交付。
+- 输出 `has_BOM= True` → 立刻去 BOM（见下）再交付。
+
+> 若运行脚本后又发现命令行被回显，**第一时间怀疑 BOM**，跑上面检测，不要去改脚本逻辑。
+
+---
+
+## 五、去除 BOM 一键脚本
+
+仅删除文件头 3 字节 BOM，保留全部中文内容（`chcp 65001` 已处理中文显示，无需 BOM）：
+
+```bash
+python -c "p=r'D:/HBuilderProjects/web3D/启动本地开发.bat'; d=open(p,'rb').read(); open(p,'wb').write(d[3:] if d[:3]==b'\xef\xbb\xbf' else d); print('done')"
+```
+
+---
+
+## 六、生成 .bat 的 AI 操作红线
+
+1. 用 `write_to_file` / `replace_in_file` 生成或修改 `.bat` 后，**必须跑第四节的 BOM 检测**确认 `has_BOM= False` 才结束本轮。
+2. 若用 Python 重写 `.bat`，务必以 **`'wb'` 写原始 UTF-8 字节**，**严禁** `open(...,'w',encoding='utf-8-sig')` 或带 `encoding='utf-8-sig'` 的写法（那会重新加 BOM）。
+3. 不要把 `.bat` 交给记事本处理；如需人工改，提醒用户用 VS Code 保存为 UTF-8 无 BOM。

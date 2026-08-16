@@ -18,7 +18,6 @@ import { GridSystem } from './GridSystem';
 import { DragPreview } from './DragPreview';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
 import { getCanvasWidthForDevice } from './GridSystem';
-import type { CanvasState } from '../types/editor-state';
 
 /** 网格类型 */
 export type GridType = 'dots' | 'lines' | 'none';

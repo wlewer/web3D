@@ -37,7 +37,6 @@ export interface PropagateRunnerProps {
  * 失败（track_ok=false）时后端会回退逐帧单图 SAM2，这里仅透传 track_state 角标。
  */
 const PropagateRunner: React.FC<PropagateRunnerProps> = ({
-  getApiBase,
   getTaskId,
   model,
   firstPrompt,

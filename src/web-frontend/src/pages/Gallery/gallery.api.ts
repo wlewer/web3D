@@ -120,6 +120,59 @@ export function formatFileSize(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + 'MB';
 }
 
+/**
+ * 归一化流式渲染地址。
+ *
+ * 说明：
+ * - supersplat-viewer26 内部根据 URL 后缀选择 parser：
+ *   - .sog  → SogBundleParser，直接下载 sog 自包含 bundle
+ *   - meta.json / .json → SogParser，按索引加载 webp 分片
+ * - 因此 .sog 文件【不要】改写成 meta.json，否则会遇到 404 且失去 bundle 能力。
+ */
+export function normalizeStreamUrl(
+  model: Pick<GalleryModelItem, 'model_url' | 'stream_url' | 'format' | 'has_streaming'>
+): string {
+  return resolveGalleryStreamUrl(model);
+}
+
+/**
+ * 解析画廊流式入口：
+ * 1. 后端已给出 stream_url（指向 meta.json 的 PCSOGS 目录）直接复用；
+ * 2. model_url 以 .sog 结尾 → 保留 .sog，让 viewer SogBundleParser 直接加载；
+ * 3. 其它返回原 model_url。
+ */
+export function resolveGalleryStreamUrl(
+  model: Pick<GalleryModelItem, 'model_url' | 'stream_url' | 'format' | 'has_streaming'>
+): string {
+  // 后端明确返回的流式地址优先级最高（指向 meta.json 的已解包目录）
+  if (model.stream_url) return model.stream_url;
+
+  const raw = model.model_url;
+  if (!raw) return '';
+
+  // .sog 自包含 bundle：直接交给 viewer 解析，禁止改写成 /meta.json
+  if (raw.toLowerCase().endsWith('.sog')) {
+    return raw;
+  }
+
+  return raw;
+}
+
+/**
+ * 判断模型在画廊中是否应走流式渲染（iframe / SuperSplat viewer）。
+ * 只要解析出的地址以 .sog 或 /meta.json 结尾，即视为 viewer 可流式加载的模型。
+ */
+export function isGalleryStreamModel(
+  model: Pick<GalleryModelItem, 'model_url' | 'stream_url' | 'format' | 'has_streaming'>
+): boolean {
+  const fmt = (model.format || '').toLowerCase();
+  const url = resolveGalleryStreamUrl(model);
+  const lower = url.toLowerCase();
+  // 数据库明确标记为流式/已转换的 PCSOGS，或 URL 本身就是 sog/meta.json 流式入口
+  if (fmt === 'streaming' || model.has_streaming === true) return true;
+  return lower.endsWith('.sog') || lower.endsWith('/meta.json') || lower.endsWith('.json');
+}
+
 // ==================== 画廊布局配置类型和 API ====================
 
 /**

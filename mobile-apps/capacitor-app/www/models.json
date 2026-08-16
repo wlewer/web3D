@@ -173,7 +173,7 @@
     "engine": "SuperSplat",
     "size": 1979279,
     "path": "./models/streaming/butterfly-gs/meta.json",
-    "thumb": "",
+    "thumb": "./thumbs/butterfly.webp",
     "desc": "由 AI 蝴蝶 PLY 经后端 splat-transform 生成的流式高斯泼溅模型，渐进式加载。",
     "techTags": [
       "streaming"

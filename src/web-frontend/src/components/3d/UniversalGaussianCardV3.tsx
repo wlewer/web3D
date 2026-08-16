@@ -72,7 +72,6 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
   onClick,
   onDoubleClick,
   onInteraction,
-  onScreenshot,
   className = '',
 }: UniversalGaussianCardV3Props, ref) => {
   const viewerRef = useRef<Base3DViewerRef>(null);

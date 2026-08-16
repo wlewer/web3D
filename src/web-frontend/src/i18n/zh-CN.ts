@@ -346,6 +346,7 @@ export const zhCN = {
     engPlaycanvas: 'SuperSplat 高画质',
     engMkkellogg: 'KSPLAT/RAD 压缩格式',
     engThreepipe: '多格式通用引擎',
+    engAholo: '国产 Aholo 引擎（实验性）',
     // 截图/保存提示
     saveWaiting3D: '⏳ 等待 3D 加载完成…',
     saveCapturing: '📷 正在截图…',
@@ -463,6 +464,9 @@ export const zhCN = {
     previous: '上一步',
     search: '搜索',
     noData: '暂无数据',
+    collapse: '收起菜单',
+    expand: '展开菜单',
+    menuLoadFailed: '菜单加载失败',
   },
 
   // 统计
@@ -744,8 +748,6 @@ export const zhCN = {
     exportedBanner: '已导出 {{count}} 个标注',
     saveLoginRequired: '未登录，无法保存（请先登录）',
     saveSessionExpired: '登录已过期，请重新登录',
-    saveFailed: '保存失败({{status}})',
-    saveError: '保存异常: {{message}}',
     pickFailed: '拾取失败，已在原点创建标注',
     noModels: '未找到可标注的模型',
     loadFailed: '模型加载失败: {{message}}',

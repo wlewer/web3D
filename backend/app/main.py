@@ -41,7 +41,7 @@ from starlette.responses import Response
 #      若不限制扩展名，任何人拼 URL 就能下载别人的原图（隐私泄露）。
 #
 # 因此：本中间件只放行 3D 模型二进制，其余一律 404。
-#   ✅ 放行：.ply .splat .spz .glb .gltf .obj .fbx .stl .drc .bin
+#   ✅ 放行：.ply .splat .spz .sog .glb .gltf .obj .fbx .stl .drc .bin
 #   ❌ 拦截：.json（含 meta.json）、.jpg/.png（原图）、目录浏览、_work_ 目录等
 #
 # ⚠️ 重要推论（2026-08-09 确认）：
@@ -50,7 +50,7 @@ from starlette.responses import Response
 #    - 这正是"流式模型"必须走专用 API 而非裸 URL 的原因。
 # ============================================================================
 _STATIC_MODELS_ALLOWED_EXTS = {
-    '.ply', '.splat', '.spz', '.glb', '.gltf', '.obj', '.fbx', '.stl', '.drc', '.bin',
+    '.ply', '.splat', '.spz', '.sog', '.glb', '.gltf', '.obj', '.fbx', '.stl', '.drc', '.bin',
 }
 
 

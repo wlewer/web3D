@@ -10,7 +10,7 @@
     "open:android": "cap open android",
     "add:ios": "cap add ios",
     "open:ios": "cap open ios",
-    "serve": "node scripts/serve.mjs 5050"
+    "serve": "node scripts/serve.mjs 8080"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.0.0",

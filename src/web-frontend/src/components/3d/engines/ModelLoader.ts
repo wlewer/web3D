@@ -20,7 +20,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
 
-export type ModelFormat = 'spz' | 'splat' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' | 'lod-meta';
+export type ModelFormat = 'spz' | 'splat' | 'sog' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' | 'lod-meta';
 export interface LoadProgress {
   progress: number;      // 进度百分比（0-100）
   stage: 'initializing' | 'loading' | 'processing' | 'rendering';  // 加载阶段
@@ -85,14 +85,25 @@ export class ModelLoader {
     }
 
     const detectedFormat = format || this.detectFormat(url);
-    
+
     console.log(`📦 开始加载模型: ${url} (格式: ${detectedFormat})`);
-    
+
     try {
       switch (detectedFormat) {
         case 'spz':
         case 'splat':
           return await this.loadSPZ(url, onProgress);
+        case 'sog':
+          // SOG 有两种形态：
+          // 1. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ Spark SplatMesh 可加载
+          // 2. 未解包的 .sog 单文件 → 只能由 SuperSplat viewer 的 SogBundleParser 在 iframe 中加载
+          if (url.toLowerCase().endsWith('.sog')) {
+            throw new Error(
+              'SOG 单文件请通过 SuperSplat viewer（iframe）加载，Base3DViewer/Spark 不直接支持该封装格式。'
+            );
+          }
+          console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用原生 SplatMesh 流式加载');
+          return await this.loadStream(url, onProgress);
         case 'glb':
         case 'gltf':
           // GLB加载失败时自动回退到ZIP/OBJ检测
@@ -124,6 +135,7 @@ export class ModelLoader {
     const ext = url.split('.').pop()?.toLowerCase();
     
     if (ext === 'spz' || ext === 'splat') return ext as ModelFormat;
+    if (ext === 'sog') return 'sog';
     if (ext === 'glb') return 'glb';
     if (ext === 'gltf') return 'gltf';
     if (ext === 'ply') return 'ply';

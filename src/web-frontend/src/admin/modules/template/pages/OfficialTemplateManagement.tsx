@@ -28,7 +28,7 @@ import {
 import { axiosInstance } from '@/admin/core/providers';
 import { RenderConfigEditor } from '../components/RenderConfigEditor';
 import { ModelPreviewModal } from '@/admin/modules/model/components/ModelPreviewModal';
-import { DEFAULT_RENDER_CONFIG, mergeRenderConfig, deepMerge, type RenderConfig } from '@/types/render-config';
+import { DEFAULT_RENDER_CONFIG, deepMerge, type RenderConfig } from '@/types/render-config';
 
 // ==================== 类型定义 ====================
 
@@ -456,7 +456,7 @@ export const OfficialTemplateManagement: React.FC = () => {
     }]);
     // ★ 自动折叠已有标签（避免拥挤到底部）
     setTimeout(() => {
-      setCollapsedTags(prev => {
+      setCollapsedTags(() => {
         const next: Record<string, boolean> = {};
         productTagList.forEach(t => { if (t.id) next[t.id] = true; });
         return next;
@@ -558,21 +558,6 @@ export const OfficialTemplateManagement: React.FC = () => {
     }
     return result as RenderConfig;
   }
-
-  // 恢复为默认（清除该模型的 renderConfig，继承内置 DEFAULT_RENDER_CONFIG）
-  const handleResetRenderConfig = async (record: any) => {
-    try {
-      const getRes = await axiosInstance.get(`/models/${record.id}`);
-      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
-      const currentMeta = (getRes.data as any).metadataJson || {};
-      const mergedMeta = { ...currentMeta, renderConfig: null };
-      await axiosInstance.put(`/models/${record.id}`, { metadata_json: mergedMeta });
-      message.success('已恢复为默认');
-      triggerRefresh();
-    } catch {
-      message.error('操作失败');
-    }
-  };
 
   // 打开模型预览弹窗
   const handleView = (record: any) => {

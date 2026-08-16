@@ -11,7 +11,7 @@ Render Engine Plugin & Version Control models:
 设计依据：docs/03-技术文档/OK渲染引擎插件化与后台版本控制-可行性技术方案-v1.1.md §3.2 / §3.12 / §3.13
 """
 from sqlalchemy import (
-    Column, String, Integer, Boolean, DateTime, BigInteger, JSON, Text, UniqueConstraint,
+    Column, String, Integer, Boolean, DateTime, BigInteger, JSON, Text, UniqueConstraint, ForeignKey,
 )
 from sqlalchemy.sql import func
 import uuid
@@ -32,6 +32,8 @@ class RenderEngine(Base):
     # ★ 可读别名（2026-08-05 新增）：后台/菜单下拉展示用，如 "官网稳定版" / "SOG实验版" / "流式引擎v2"
     #   缺省时前端回退显示 engine_key@version，避免破坏现有数据。
     display_name = Column(String(64), nullable=True)
+    # ★ 业务别名（2026-08-15 新增）：渲染引擎/编辑引擎/标注引擎/转换引擎等用途标注
+    alias = Column(String(64), nullable=True)
     engine_kind = Column(String(16), nullable=False, index=True)  # iframe/spark/threepipe（取代前端硬编码判断）
     viewer_path = Column(String(255), nullable=True)              # iframe 类引擎的相对路径，如 /app/supersplat-viewer26/index.html
     entry_params = Column(JSON, nullable=True, default=dict)      # 版本相关查询参数模板，如 {"model": "${url}"}
@@ -64,6 +66,7 @@ class RenderEngine(Base):
             "engine_key": self.engine_key,
             "version": self.version,
             "display_name": display_name,
+            "alias": self.alias,
             "engine_kind": self.engine_kind,
             "viewer_path": self.viewer_path,
             "entry_params": self.entry_params or {},
@@ -101,6 +104,40 @@ class RenderStrategy(Base):
         }
 
 
+class TenantEnginePolicy(Base):
+    """
+    租户引擎策略表（多租户引擎绑定控制，方案 docs/03-技术文档/多租户架构技术方案-v1.0.md §7.2）
+
+    引擎版本(render_engines)是平台全局共享基础设施（无 tenant_id）；
+    本表控制"某租户可用哪些引擎 / 某格式默认引擎"，实现按租户下发渲染能力。
+    无记录 = 该租户使用全部 active 引擎（平台默认）。
+    """
+    __tablename__ = "tenant_engine_policy"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id = Column(String(36), ForeignKey("tenants.id"), nullable=False, index=True)
+    engine_key = Column(String(32), nullable=False, index=True)
+    is_enabled = Column(Boolean, default=True)              # 该租户是否可用此引擎
+    is_default = Column(Boolean, default=False)             # 该引擎作为某格式默认
+    priority = Column(Integer, default=0)                   # 同格式多引擎时的优先序
+    created_at = Column(DateTime, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "engine_key", name="uq_tenant_engine_policy"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "tenant_id": self.tenant_id,
+            "engine_key": self.engine_key,
+            "is_enabled": self.is_enabled,
+            "is_default": self.is_default,
+            "priority": self.priority,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class RenderConfigSnapshot(Base):
     """
     配置快照表（阶段 6 启用）
@@ -129,6 +166,7 @@ INITIAL_ENGINES = [
     {"engine_key": "iframe",     "version": "v1.0.0", "engine_kind": "iframe",    "display_name": "Viewer26 默认 iframe 渲染器", "viewer_path": "/app/supersplat-viewer26/index.html"},
     {"engine_key": "spark",      "version": "v1.0.0", "engine_kind": "spark",     "display_name": "Spark 3D 编辑器（本地 Three.js）", "viewer_path": None},
     {"engine_key": "threepipe",  "version": "v1.0.0", "engine_kind": "threepipe", "display_name": "Threepipe 引擎（高级配置）",        "viewer_path": None},
+    {"engine_key": "twin-dashboard", "version": "v0.1.0-beta", "engine_kind": "iframe", "display_name": "数字联动编辑器", "viewer_path": "/app/twin-dashboard/index.html"},
 ]
 
 

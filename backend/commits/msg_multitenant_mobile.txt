@@ -1,0 +1,6 @@
+feat(multitenant+mobile): 生产级多租户方案 + 手机端引擎后端绑定
+
+- docs/03-技术文档/多租户架构技术方案-v1.0.md: 四层架构(身份识别/数据隔离/菜单功能可见性/引擎绑定)+超管+客户部署
+- backend: 新增 TenantEnginePolicy 租户引擎策略表(自动建表)
+- backend: 新增 GET /api/v1/render-engines/mobile-config 端点(按租户返回可用引擎注册表+默认策略)
+- mobile: engine-core.js 改为从后端拉取引擎配置(同源优先级链+localStorage缓存+离线兜底)，手机端渲染引擎与Web端统一绑定

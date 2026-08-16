@@ -26,7 +26,6 @@ export class IframeEngineAdapter implements EngineAdapter {
   private viewerHtml: string;
   private iframe: HTMLIFrameElement | null = null;
   private container: HTMLElement | null = null;
-  private disposed: boolean = false;
   private _fps: number = 0;
   private _isReady: boolean = false;
   private loadCallbacks: Set<LoadCallback> = new Set();
@@ -51,7 +50,6 @@ export class IframeEngineAdapter implements EngineAdapter {
     if (this.iframe) throw new Error('IframeEngineAdapter 已 mount');
 
     this.container = container;
-    this.disposed = false;
     this.iframeReady = false;
     this._isReady = false;
 
@@ -322,7 +320,6 @@ export class IframeEngineAdapter implements EngineAdapter {
   }
 
   unmount(): void {
-    this.disposed = true;
     this.stopLoop();
     this.cleanupCapture();
 

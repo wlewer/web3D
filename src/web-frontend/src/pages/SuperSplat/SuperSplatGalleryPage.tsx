@@ -10,13 +10,11 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from '../../i18n';
 import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Gallery/gallery.api';
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
-import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import { getEngineBase } from '../../utils/apiConfig';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
-const PAGE_SIZE = 8;
 
 // ★ 内置兜底 viewer 路径（仅 resolveViewer 失败时使用，与方案 §3.9.4 内置兜底一致）
 const FALLBACK_VIEWER = () => `${getEngineBase()}/app/supersplat-viewer26/index.html`;
@@ -304,35 +302,12 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
 };
 
 /** 格式化相对时间 */
-const formatRelativeTime = (dateStr: string, lang: 'zh-CN' | 'en-US'): string => {
-  if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (lang === 'zh-CN') {
-    if (diffDays === 0) return '今天';
-    if (diffDays === 1) return '昨天';
-    if (diffDays < 7) return `${diffDays}天前`;
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)}周前`;
-    if (diffDays < 365) return `${Math.floor(diffDays / 30)}个月前`;
-    return `${Math.floor(diffDays / 365)}年前`;
-  } else {
-    if (diffDays === 0) return 'Today';
-    if (diffDays === 1) return 'Yesterday';
-    if (diffDays < 7) return `${diffDays} days ago`;
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
-    if (diffDays < 365) return `${Math.floor(diffDays / 30)} months ago`;
-    return `${Math.floor(diffDays / 365)} years ago`;
-  }
-};
-
 interface SuperSplatGalleryPageProps {
   layoutKey?: string;
 }
 
 export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps) {
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -342,7 +317,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [page, setPage] = useState(0);
   const [previewModel, setPreviewModel] = useState<GalleryModelItem | null>(null);
   const [isLiked, setIsLiked] = useState(false);
-  const [viewCount, setViewCount] = useState(0);
+  const [viewCount] = useState(0);
   const [savingThumb, setSavingThumb] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 

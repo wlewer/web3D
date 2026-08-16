@@ -12,7 +12,6 @@ import React, { useCallback, useMemo } from 'react';
 import { useDrag } from 'react-dnd';
 import { useEditorStore } from '../store/editorStore';
 import { ComponentRegistry } from '../core/ComponentRegistry';
-import type { ComponentNode } from '../types/page-schema';
 import type { DragItem } from '../types/dnd';
 import { COMPONENT_DND_TYPE } from './DropZone';
 import { DropZone } from './DropZone';
@@ -84,7 +83,6 @@ const RenderedNode: React.FC<RenderedNodeProps> = ({
   const selectNode = useEditorStore((s) => s.selectNode);
   const setHoveredNode = useEditorStore((s) => s.setHoveredNode);
   const clearSelection = useEditorStore((s) => s.clearSelection);
-  const moveComponent = useEditorStore((s) => s.moveComponent);
 
   const isSelected = selectedNodeIds.includes(nodeId);
 

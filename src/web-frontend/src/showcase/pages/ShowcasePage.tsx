@@ -32,7 +32,7 @@ import {
 import { getEngineFromUrl } from '../utils/engineSelector';
 import { computeFrameCamera, type FrameCamera } from '../../components/stream/StreamModelCard';
 import ModelRail from '../../components/ModelRail';
-import type { GalleryModelItem } from '../../pages/Gallery/gallery.api';
+
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
 import type { NavEngineConfig } from '../../types/template';
 import { resolveViewer } from '../../core/template/resolveViewer';
@@ -48,13 +48,25 @@ type EngineOptionUI = {
   streamingOnly?: boolean;
 };
 
+// ★ Showcase 只暴露真实可用的 3 个引擎按钮：
+//   - iframe: SuperSplat/PlayCanvas 预构建 viewer（源码级开源，3DGS 族格式最全）
+//   - spark: @sparkjsdev/spark（3DGS + 传统网格）
+//   - threepipe: threepipe（传统网格通用；3DGS/PLY/SPLAT/KSPLAT/STL 不在 threepipe 内置加载器中，避免写进标签误导客户）
 const ENGINE_OPTIONS: EngineOptionUI[] = [
-  { id: 'iframe', label: 'iframe', icon: '🖼️', formats: ['PLY', 'SPZ', 'Splat', 'GLB'], streamingOnly: false },
-  { id: 'spark', label: 'Spark', icon: '⚡', formats: ['PLY', 'GLB', 'OBJ', 'STL'] },
-  { id: 'playcanvas', label: 'PlayCanvas', icon: '🎮', formats: ['PLY', 'SPZ', 'Splat'] },
-  { id: 'mkkellogg', label: 'MKelloGG', icon: '🧊', formats: ['KSPLAT', 'RAD'] },
-  { id: 'threepipe', label: 'Threepipe', icon: '🔧', formats: ['GLB', 'OBJ', 'STL', 'PLY'] },
+  { id: 'iframe', label: 'iframe', icon: '🖼️', formats: ['PLY', 'SPZ', 'Splat', 'SOG', 'KSPLAT'], streamingOnly: false },
+  { id: 'spark', label: 'Spark', icon: '⚡', formats: ['PLY', 'SPZ', 'Splat', 'SOG', 'KSPLAT', 'GLB', 'OBJ', 'GLTF', 'STL'] },
+  { id: 'threepipe', label: 'Threepipe', icon: '🔧', formats: ['GLB', 'GLTF', 'OBJ', 'FBX', 'DRACO', 'ZIP'] },
 ];
+
+// ★ 引擎「实际可渲染」格式能力表（弹窗切换按钮裁剪的唯一真源，与 selectBestEngine / engineSelector 对齐）
+//   用途：只展示能渲染「当前模型格式」的引擎按钮，杜绝手动误选 threepipe 渲染 PLY / iframe 渲染 GLB 等导致空白。
+//   注意：这是「能力」而非「展示标签」——spark 的 stl 在 ENGINE_OPTIONS.formats 未列出（仅为展示简洁），但 spark 的
+//   traditionalLoader 支持 STL，故此处列入；UI 裁剪以本表为准。
+const ENGINE_CAN_RENDER: Record<string, string[]> = {
+  iframe: ['ply', 'spz', 'splat', 'ksplat', 'rad', 'sog', 'streaming'],
+  spark: ['ply', 'spz', 'splat', 'ksplat', 'rad', 'glb', 'gltf', 'obj', 'stl'],
+  threepipe: ['glb', 'gltf', 'obj', 'fbx', 'draco', 'zip'],
+};
 
 // ★ viewer26 路径（iframe 模式使用）
 //   修复(2026-08-04): 使用相对路径 /app/supersplat-viewer26/index.html（与 SogLabView 实验界面一致），
@@ -114,7 +126,7 @@ function isExplicitShowcaseEngine(item: CardItem): boolean {
 
 function selectShowcaseEngine(
   item: CardItem,
-  preferred: EngineType,
+  _preferred: EngineType,
   deviceTier: DeviceTier,
   menuEngine?: NavEngineConfig | null
 ): EngineType {
@@ -178,8 +190,15 @@ const ShowcaseStaticViewer = forwardRef<
     emRef.current = em;
     const unsub = em.subscribe((status) => {
       if (cancelled) return;
-      if (status === 'ready') onStatus('ready');
-      else if (status === 'error') onStatus('error');
+      if (status === 'ready') {
+        // ★ 延迟报告 ready，给 canvas/WebGL 至少一次真实绘制机会，
+        //   避免 poster 在首帧黑屏前就被移除（Spark 尤其明显）。
+        window.setTimeout(() => {
+          if (!cancelled) onStatus('ready');
+        }, 450);
+        return;
+      }
+      if (status === 'error') onStatus('error');
     });
     (async () => {
       try {
@@ -250,6 +269,7 @@ function ModelCard({
   onHoverStart,
   onHoverEnd,
   isPreloaded,
+  isReady,
   onTagClick,
 }: {
   item: CardItem;
@@ -258,6 +278,7 @@ function ModelCard({
   onHoverStart: (id: string) => void;
   onHoverEnd: (id: string) => void;
   isPreloaded: boolean;
+  isReady: boolean;
   onTagClick?: (tagName: string) => void;
 }) {
   const { t } = useTranslation();
@@ -275,7 +296,7 @@ function ModelCard({
         onMouseEnter={() => { if (!item.isStreaming) onHoverStart(item.id); }}
         onMouseLeave={() => { if (!item.isStreaming) onHoverEnd(item.id); }}
       >
-        {/* 静态模型共享 viewer 槽位（悬停预加载时显示，复用单实例） */}
+        {/* 静态模型共享 viewer 槽位（悬停预加载时显示在 thumbnail 下方，ready 后再揭开） */}
         {!item.isStreaming && (
           <div
             ref={(el) => registerSlot(item.id, el)}
@@ -289,7 +310,7 @@ function ModelCard({
             src={cacheBustSrc}
             alt={item.name}
             className="showcase-card-thumb"
-            style={{ opacity: isPreloaded && !item.isStreaming ? 0 : 1 }}
+            style={{ opacity: isPreloaded && isReady && !item.isStreaming ? 0 : 1 }}
             loading="lazy"
             crossOrigin="anonymous"
             onError={(e) => {
@@ -313,7 +334,7 @@ function ModelCard({
             }}
           />
         ) : (
-          <div className="showcase-card-placeholder" style={{ opacity: isPreloaded && !item.isStreaming ? 0 : 1 }}>
+          <div className="showcase-card-placeholder" style={{ opacity: isPreloaded && isReady && !item.isStreaming ? 0 : 1 }}>
             <PlaceholderContent name={item.name} format={item.format} />
           </div>
         )}
@@ -399,7 +420,6 @@ interface ModelPreviewModalProps {
 
 function ModelPreviewModal({
   item,
-  deviceTier,
   engine,
   onEngineChange,
   onClose,
@@ -412,6 +432,7 @@ function ModelPreviewModal({
   const { t } = useTranslation();
   const ENGINE_DESC: Record<EngineType, string> = {
     iframe: t.showcase.engIframe,
+    aholo: t.showcase.engAholo,
     spark: t.showcase.engSpark,
     playcanvas: t.showcase.engPlaycanvas,
     mkkellogg: t.showcase.engMkkellogg,
@@ -419,6 +440,10 @@ function ModelPreviewModal({
   };
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
+  // ★ 海报/加载层拆分：first-frame 先藏 spinner，ready/settle 后再淡出海报纸，避免 first-frame 与真正可见帧之间的黑屏
+  const [posterVisible, setPosterVisible] = useState(true);
+  const [posterFading, setPosterFading] = useState(false);
+  const [spinnerVisible, setSpinnerVisible] = useState(true);
   const [loadProgress, setLoadProgress] = useState(0);
   // ★ 显示用的进度：requestAnimationFrame 插值，避免 0→100 突变时视觉闪烁
   const [displayProgress, setDisplayProgress] = useState(0);
@@ -443,6 +468,22 @@ function ModelPreviewModal({
     computeFrameCamera(contentUrl).then(c => { if (alive) setFallbackCamera(c); }).catch(() => {});
     return () => { alive = false; };
   }, [item.isStreaming, item.streamUrl, item.modelUrl, initialCameraParams]);
+
+  // ★ 切换模型/引擎时重置海报与加载层，避免旧状态导致新模型无海报或提前揭开
+  useEffect(() => {
+    setIs3DReady(false);
+    setPosterVisible(true);
+    setPosterFading(false);
+    setSpinnerVisible(true);
+    setLoadProgress(0);
+    setEngineError(null);
+  }, [item.id, engine]);
+
+  // ★ 用 ref 同步 poster 状态，避免消息监听 effect 因 state 变化反复订阅/清理
+  const posterVisibleRef = useRef(true);
+  const posterFadingRef = useRef(false);
+  useEffect(() => { posterVisibleRef.current = posterVisible; }, [posterVisible]);
+  useEffect(() => { posterFadingRef.current = posterFading; }, [posterFading]);
 
   // ★ 进度条平滑插值：targetProgressRef 是引擎/模拟器上报的目标值，
   //   displayProgress 通过 requestAnimationFrame 逐步逼近，避免 0→100 突变时闪烁。
@@ -485,7 +526,7 @@ function ModelPreviewModal({
   //   未绑定时回退全局 stable iframe → 仍然是 viewer26（行为兼容）。
   //   ★ 关键是相对路径（/app/...）不要拼 getEngineBase()（Docker/WSL2 跨网超时问题，已踩坑）。
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
-  const [resolvedVersion, setResolvedVersion] = useState<string>('');
+  const [, setResolvedVersion] = useState<string>('');
   const meKey = menuEngine?.engine_key ?? '';
   const meVer = menuEngine?.version ?? '';
   const mePath = menuEngine?.viewer_path ?? '';
@@ -512,6 +553,8 @@ function ModelPreviewModal({
   }, [engine, meKey, meVer, mePath]);
 
   const iframeSrc = useMemo(() => {
+    // ★ 流式模型必须传 meta.json，viewer26 才能走 octree 流式加载并读取内部 transform；
+    //   传 output.ply 会被当普通大文件加载，1.35GB 首帧数据不齐 → 黑屏/萎缩团状。
     const contentUrl = item.isStreaming && item.streamUrl
       ? item.streamUrl
       : item.modelUrl;
@@ -535,41 +578,57 @@ function ModelPreviewModal({
     if (cam) {
       params.set('camera', cam);
     }
+    // ★ 单模型方向/坐标系校正透传给 viewer26，替换其内部硬编码的 180° 翻转
+    if (item.modelTransform) {
+      params.set('modelTransform', JSON.stringify(item.modelTransform));
+    }
     return `${viewerBase}?${params.toString()}`;
-  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera]);
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform]);
 
-  // ★ 监听 iframe 进度消息（viewer:progress / viewer:loaded）
+  // ★ 监听 iframe 进度消息（viewer:progress / viewer:first-frame / viewer:ready）
   useEffect(() => {
     if (engine !== 'iframe') return;
     let progressTimer: number | undefined;
     let timeoutTimer: number | undefined;
-    let streamRevealTimer: number | undefined;
+    let settleTimer: number | undefined;
+    let readyTimer: number | undefined;
     let simulatedProgress = 0;
     let lastRealProgress = 0;
     let stalled = false;
-    let firstFrameReceived = false;
-    let revealed = false; // ★ 防止重复揭开海报
 
-    // ★ 流式模型揭屏策略（2026-07-31 简化为"直接渲染终态"）：
-    //   - 引擎 viewer.ts 已强制 LOD 锁到最高级别：数据不齐全不渲染首帧
-    //   - 因此 viewer:first-frame / viewer:ready 出现 = 终态已就绪 = 立即揭开
-    //   - 不再用 progress 判断（LOD 锁后 progress 不反映终态）
-    //   - 兜底超时 90 秒仅用于防止引擎卡死（模型下载极慢时），不主动暴露不成熟画面
-    const STREAM_REVEAL_TIMEOUT_MS = 90000;
-    const reveal = () => {
-      if (revealed) return;
-      revealed = true;
-      setLoadProgress(100);
-      if (streamRevealTimer) { clearTimeout(streamRevealTimer); streamRevealTimer = undefined; }
-      setTimeout(() => setIs3DReady(true), 200);
+    // ★ 揭屏策略（2026-08-16 修复黑屏 v2）：
+    //   经验教训：
+    //     - viewer:ready 在流式/大模型下会早于真正可见帧触发，用它揭开海报 → 中间黑屏/萎缩团状；
+    //     - 必须等 first-frame 后模型再“稳定渲染一阵”才淡出海报纸；
+    //     - 流式/大模型需要更长的 settle 时间，小模型可快速揭开。
+    //   规则：
+    //     - viewer:ready：只隐藏 spinner，不揭开海报（避免 early reveal）。
+    //     - viewer:first-frame：标记首帧到达，根据流式/大小计算 settle 时间后淡出海报纸。
+    //     - 兜底：first-frame 后最长 12s 仍揭开，避免永远卡住。
+    const POSTER_FADE_DURATION_MS = 500;
+    const POSTER_SETTLE_BASE_MS = item.isStreaming ? 1800 : 600;
+    const sizeMb = (item.fileSize || 0) / (1024 * 1024);
+    const sizeExtraMs = Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
+    const POSTER_SETTLE_FROM_FIRST_FRAME_MS = POSTER_SETTLE_BASE_MS + sizeExtraMs;
+    const POSTER_SETTLE_MAX_MS = 12000;
+
+    const revealPoster = () => {
+      if (posterFadingRef.current || !posterVisibleRef.current) return;
+      posterFadingRef.current = true;
+      setPosterFading(true);
+      readyTimer = window.setTimeout(() => {
+        posterVisibleRef.current = false;
+        setPosterVisible(false);
+        setIs3DReady(true);
+      }, POSTER_FADE_DURATION_MS);
     };
 
     const handler = (e: MessageEvent) => {
       // ★ viewer26 通过 postMessage 回传两类消息：
       //   - 字符串消息：
       //     'viewer-loaded'      → 仅表示 viewer 初始化完成（模型还没加载！只推进度）
-      //     'viewer:first-frame' → 模型真正渲染出第一帧（此时还算 ready，低细节）
-      //     'viewer:ready'       → 引擎完全就绪（流式全细节渲染完成）
+      //     'viewer:first-frame' → 引擎开始渲染 → 计算 settle 后淡出海报纸
+      //     'viewer:ready'       → 引擎完全就绪 → 只藏 spinner，不揭海报（防止 early reveal）
       //   - JSON 消息：{ type: 'viewer:progress', progress }，progress=0~1.0
       if (typeof e.data === 'string') {
         if (e.data === 'viewer-loaded') {
@@ -577,21 +636,21 @@ function ModelPreviewModal({
           return;
         }
         if (e.data === 'viewer:ready') {
-          firstFrameReceived = true;
-          reveal();
+          setSpinnerVisible(false);
+          // 不再用 ready 揭海报：大/流式模型 ready 早于可见帧
           return;
         }
         if (e.data === 'viewer:first-frame') {
           setLoadProgress(100);
-          firstFrameReceived = true;
-          // ★ LOD 锁后 first-frame = 终态，直接揭开（流式/非流式一致）
-          reveal();
-          // 防御性兜底：若引擎异常未触发 first-frame，90s 后强制揭开防卡死
-          if (streamRevealTimer) clearTimeout(streamRevealTimer);
-          streamRevealTimer = window.setTimeout(() => {
-            console.warn('[Showcase] 流式模型超时，强制揭开海报');
-            reveal();
-          }, STREAM_REVEAL_TIMEOUT_MS);
+          setSpinnerVisible(false);
+          // first-frame 后继续保留海报纸，按模型大小 settle 后再揭开
+          if (!posterFadingRef.current && posterVisibleRef.current) {
+            if (settleTimer) clearTimeout(settleTimer);
+            settleTimer = window.setTimeout(() => {
+              console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
+              revealPoster();
+            }, Math.min(POSTER_SETTLE_FROM_FIRST_FRAME_MS, POSTER_SETTLE_MAX_MS));
+          }
         }
         return;
       }
@@ -605,8 +664,8 @@ function ModelPreviewModal({
         setLoadProgress((prev) => Math.max(prev, Math.min(100, p * 100)));
       }
       if (msg.type === 'viewer:ready' || msg.type === 'viewer:loaded') {
-        firstFrameReceived = true;
-        reveal();
+        setSpinnerVisible(false);
+        // 不再用 ready 揭海报：大/流式模型 ready 早于可见帧
       }
     };
 
@@ -635,9 +694,8 @@ function ModelPreviewModal({
 
     // 超长时间未加载完成则提示用户（避免空等）
     timeoutTimer = window.setTimeout(() => {
-      if (!is3DReady) {
-        setEngineError(t.showcase.timeoutError);
-      }
+      if (!posterVisibleRef.current) return;
+      setEngineError(t.showcase.timeoutError);
     }, 60000);
 
     window.addEventListener('message', handler);
@@ -647,9 +705,10 @@ function ModelPreviewModal({
       iframeRef.current?.removeEventListener('load', iframeLoadHandler);
       if (progressTimer) window.clearInterval(progressTimer);
       if (timeoutTimer) window.clearTimeout(timeoutTimer);
-      if (streamRevealTimer) window.clearTimeout(streamRevealTimer);
+      if (settleTimer) window.clearTimeout(settleTimer);
+      if (readyTimer) window.clearTimeout(readyTimer);
     };
-  }, [engine, is3DReady]);
+  }, [engine, item.id]);
 
   // ★ [已移除] 自动恢复上次保存的镜头 — 用户反馈每次打开模型自动恢复+弹提示反而体验不好
   //    （保存的镜头距离=6 对大场景太近，画面显糊；且反复弹 Toast 干扰操作）
@@ -871,6 +930,9 @@ function ModelPreviewModal({
   const handleEngineSwitch = (eid: EngineType) => {
     onEngineChange(eid);
     setIs3DReady(false);
+    setPosterVisible(true);
+    setPosterFading(false);
+    setSpinnerVisible(true);
     setLoadProgress(0);
     setEngineError(null);
     try {
@@ -915,10 +977,17 @@ function ModelPreviewModal({
         <div className="sg-modal-actions">
           {/* 引擎快速切换 */}
           {ENGINE_OPTIONS.map((opt) => {
-            // 过滤不可用引擎
-            if (item.isStreaming && opt.id !== 'iframe' && opt.id !== 'spark' && opt.id !== 'playcanvas') {
-              return null;
-            }
+            // 仅展示「能渲染当前模型格式」的引擎按钮，避免手动误选导致空白/渲染失败：
+            //   - 流式模型：仅 iframe / spark（threepipe 不支持流式）
+            //   - 静态模型：按 ENGINE_CAN_RENDER 能力裁剪（3DGS/点云仅 iframe+spark；网格仅 spark+threepipe；iframe 不支持网格）
+            //   - 未知/空格式：兜底允许 iframe / spark（安全引擎）
+            const fmt = (item.format || '').toLowerCase();
+            const canRender = item.isStreaming
+              ? (opt.id === 'iframe' || opt.id === 'spark')
+              : (fmt === '' || fmt === 'unknown')
+                ? (opt.id === 'iframe' || opt.id === 'spark')
+                : (ENGINE_CAN_RENDER[opt.id] || []).includes(fmt);
+            if (!canRender) return null;
             return (
               <button
                 key={opt.id}
@@ -946,12 +1015,13 @@ function ModelPreviewModal({
         <div className="sg-modal-viewer" onClick={(e) => e.stopPropagation()}>
           {/*
             ★ 海报占位：modal 覆盖显示（流式 + 静态都显示），让大文件加载期间用户能看到画面
-              而不是纯黑屏。等到 is3DReady 标志由 viewer26 postMessage(ready/first-frame) 揭开。
+              而不是纯黑屏。first-frame 时只藏 spinner，海报纸继续保留；ready 后再淡出，
+              从而避免 first-frame 到真正可见帧之间的黑屏断层。
               流式 poster 由 viewer26 内部 #loadingWrap 处理（给 iframe 背景），
               我们这里再叠一层外层海报 + 加载遮罩，双重保险。
           */}
-          {!is3DReady && !engineError && (
-            <div className="sg-modal-poster">
+          {posterVisible && !engineError && (
+            <div className={`sg-modal-poster ${posterFading ? 'sg-modal-poster--fading' : ''}`}>
               {item.thumbnailUrl ? (
                 <img src={item.thumbnailUrl} alt={item.name} className="sg-modal-poster-img" />
               ) : (
@@ -970,8 +1040,8 @@ function ModelPreviewModal({
             data-model-id={item.id}
             allow="autoplay; cross-origin-isolated; xr-spatial-tracking"
           />
-          {/* 加载中遮罩：流式 + 静态都显示（流式大模型 1.79GB 加载期间必须给用户反馈） */}
-          {!is3DReady && !engineError && (
+          {/* 加载中遮罩：first-frame 时即隐藏，海报纸继续占位避免黑屏 */}
+          {spinnerVisible && !engineError && (
             <div className="sg-modal-loading">
               <div className="sg-modal-loading-spinner" />
               <span className="sg-modal-loading-text">
@@ -1032,7 +1102,8 @@ interface ShowcasePageProps {
 }
 
 // ★ SOG 实验模型列表（与 streamed-sog/index.html 的 <select> 保持一致）
-const SOG_LAB_MODELS = [
+type SogLabModelItem = { id: string; name: string; content: string; isStreamed: boolean; thumbnail?: string };
+const SOG_LAB_MODELS: SogLabModelItem[] = [
   { id: '22602c8d', name: '大模型 · 1000万点 (单级SOG)', content: '/supersplat-models/22602c8d/meta.json', isStreamed: false },
   { id: '651571cf', name: '鲲鹏展翅 · 884万点 (单级SOG)', content: '/supersplat-models/651571cf/meta.json', isStreamed: false },
   { id: '8c77631c', name: '石头绿植园 · 500万点 (单级SOG)', content: '/supersplat-models/8c77631c/meta.json', isStreamed: false },
@@ -1065,6 +1136,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
   const sharedViewerRefs = useRef<Map<string, ShowcaseStaticViewerHandle>>(new Map());
   const [preloadIds, setPreloadIds] = useState<Set<string>>(new Set());
   const [staticLoad, setStaticLoad] = useState<Record<string, { progress: number; ready: boolean; error: string | null }>>({});
+  // ★ 记录哪些预加载的静态模型已经真正 ready，hover 时 thumbnail 保持到 ready 后再淡出，避免黑屏
+  const [readyItemIds, setReadyItemIds] = useState<Set<string>>(new Set());
 
   const registerSlot = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) gridSlotRefs.current.set(id, el);
@@ -1338,6 +1411,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               onHoverStart={(id) => handleHover(id, true)}
               onHoverEnd={(id) => handleHover(id, false)}
               isPreloaded={!item.isStreaming && effectivePreload.has(item.id) && openStaticId !== item.id}
+              isReady={readyItemIds.has(item.id)}
               onTagClick={(tagName) => setSelectedTagName(selectedTagName === tagName ? null : tagName)}
             />
           ))}
@@ -1430,8 +1504,19 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
             onStatus={(status, msg) => {
               setStaticLoad((p) => {
                 const cur = p[id] || { progress: 0, ready: false, error: null };
-                if (status === 'ready') return { ...p, [id]: { progress: 100, ready: true, error: null } };
-                if (status === 'error') return { ...p, [id]: { ...cur, ready: false, error: msg || t.showcase.renderFailed } };
+                if (status === 'ready') {
+                  // ★ 标记该模型已真正 ready，hover 时 thumbnail 可以淡出，避免黑屏闪烁
+                  setReadyItemIds((prev) => new Set(prev).add(id));
+                  return { ...p, [id]: { progress: 100, ready: true, error: null } };
+                }
+                if (status === 'error') {
+                  setReadyItemIds((prev) => {
+                    const next = new Set(prev);
+                    next.delete(id);
+                    return next;
+                  });
+                  return { ...p, [id]: { ...cur, ready: false, error: msg || t.showcase.renderFailed } };
+                }
                 return p;
               });
             }}
@@ -1502,7 +1587,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   //     sog 是独立目录（从 viewer26 复制），改实验引擎不影响官网 viewer26 → 实现实验/生产物理隔离。
   //   → 未绑定 sog 时，resolveViewer 回退全局 stable（iframe → viewer26），行为与原来一致。
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
-  const [resolvedVersion, setResolvedVersion] = useState<string>('');
+  const [, setResolvedVersion] = useState<string>('');
   const meKey = menuEngine?.engine_key ?? '';
   const meVer = menuEngine?.version ?? '';
   const mePath = menuEngine?.viewer_path ?? '';
@@ -1730,7 +1815,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
   const [sogModels, setSogModels] = useState<typeof SOG_LAB_MODELS>(SOG_LAB_MODELS);
   const [sogCameras, setSogCameras] = useState<Record<string, any>>(SOG_LAB_CAMERAS);
   const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelsError, setModelsError] = useState(false);
+  const [, setModelsError] = useState(false);
 
   // ★ 模板 key：labConfig 变化时触发重新拉取（避免切换模板后列表仍为旧数据/硬编码兜底）
   const configKey = config ? JSON.stringify(config) : '';
@@ -2025,7 +2110,7 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
                   thumbnail_url: m.thumbnail || (m.isStreamed ? '' : `/static/previews/${m.id}.webp`),
                   fallback: '🎬',
                 }))}
-                activeId={expandedModelId}
+                activeId={expandedModelId ?? undefined}
                 onSelect={(m) => {
                   const sogModel = sogModels.find(x => x.id === m.id);
                   if (sogModel) setExpandedModelId(sogModel.id);

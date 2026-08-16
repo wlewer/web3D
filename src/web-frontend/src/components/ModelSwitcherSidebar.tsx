@@ -16,7 +16,7 @@
  * @version v1.1 — 2026-08-04 新增 side 属性支持左右位置切换
  */
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useTranslation } from '../i18n';
 import { fetchPublicModels } from '../pages/Gallery/gallery.api';
 import type { GalleryModelItem } from '../pages/Gallery/gallery.api';
@@ -67,8 +67,7 @@ export function ModelSwitcherSidebar({
   defaultCollapsed = false,
   autoCollapseOnIdle = false,
 }: ModelSwitcherProps) {
-  const { t, language } = useTranslation();
-  const isZh = language === 'zh-CN';
+  const { t } = useTranslation();
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
   // ★ 2026-08-06 折叠状态：用户点击或自动 idle 触发

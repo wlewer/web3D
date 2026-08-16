@@ -23,6 +23,7 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/templates/nav-menus': React.lazy(() => import('../../modules/template/AdminMenuManagement')),
   '/admin/templates': React.lazy(() => import('../../modules/template').then(m => ({ default: m.AssetCenter }))),
   '/admin/templates/official': React.lazy(() => import('../../modules/template').then(m => ({ default: m.OfficialTemplateManagement }))),
+  '/admin/account/settings': React.lazy(() => import('../../modules/account').then(m => ({ default: m.AccountSettingsPage }))),
   '/admin/settings/api-keys': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SettingsPage }))),
   '/admin/settings/gallery-layouts': React.lazy(() => import('../../modules/settings/GalleryLayoutPanel').then(m => ({ default: m.GalleryLayoutPanel }))),
   '/admin/settings/supersplat': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SupersplatDownloadPage }))),
@@ -30,6 +31,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/settings/streaming-test': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.StreamingTestPage }))),
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
+  '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
+  '/admin/twin-dashboard': React.lazy(() => import('../../modules/twin/TwinDashboardFrame').then(m => ({ default: m.TwinDashboardFrame }))),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）
@@ -45,6 +48,7 @@ export const componentKeyToRoute: Record<string, string> = {
   ThreepipeEditorPage: '/admin/experimental/threepipe-editor',
   SuperSplatPage: '/admin/experimental/supersplat',
   OpenSplatTabs: '/admin/opensplat/generation',
+  AccountSettingsPage: '/admin/account/settings',
   SettingsPage: '/admin/settings/api-keys',
   GalleryLayoutPanel: '/admin/settings/gallery-layouts',
   SupersplatDownloadPage: '/admin/settings/supersplat',
@@ -52,6 +56,8 @@ export const componentKeyToRoute: Record<string, string> = {
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
   VideoToImgsPage: '/admin/media/video-imgs',
+  MobileManagement: '/admin/mobile',
+  TwinDashboard: '/admin/twin-dashboard',
 };
 
 // 根据 component_key 解析出可渲染的组件（菜单动态路由核心）

@@ -89,6 +89,17 @@ body {
   flex-shrink: 0;
 }
 
+.app-nav-logo-img {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px;
+  box-shadow: 0 0 16px rgba(59, 130, 246, 0.3);
+  flex-shrink: 0;
+}
+
 .app-nav-title {
   font-size: var(--text-lg);
   font-weight: var(--weight-bold);

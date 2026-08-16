@@ -12,7 +12,6 @@
  * @version 2.0.0
  */
 import { useRef, useState, useCallback, useMemo } from 'react';
-import * as THREE from 'three';
 import { Base3DViewer } from '../../components/3d/Base3DViewer';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import { ModelAnnotationEditor } from '../../components/3d/annotations';
@@ -58,7 +57,7 @@ export function AnnotationEditorDemo() {
   const editorRef = useRef<ModelAnnotationEditorRef>(null);
   const viewerRef = useRef<Base3DViewerRef>(null);
 
-  const [editable, setEditable] = useState(true);  // 编辑器默认开启可编辑
+  const [editable] = useState(true);  // 编辑器默认开启可编辑
   const [editMode, setEditMode] = useState(false);
   const [rotationY, setRotationY] = useState(0);    // 0~360°
   const [zoomScale, setZoomScale] = useState(1);    // 0.3~3

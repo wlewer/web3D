@@ -27,7 +27,6 @@ export interface MaskRefinePanelProps {
  * 解决"贴太紧/带太多背景"的问题。返回的 mask_input_b64 可回灌 PropagateRunner 做下一轮。
  */
 const MaskRefinePanel: React.FC<MaskRefinePanelProps> = ({
-  getApiBase,
   getTaskId,
   model,
   frame,

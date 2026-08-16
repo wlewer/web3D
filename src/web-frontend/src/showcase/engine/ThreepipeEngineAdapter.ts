@@ -3,7 +3,9 @@
  *
  * 特性：
  * - 使用 threepipe 的 ThreeViewer 统一加载多格式
- * - 支持格式：GLB/GLTF/OBJ/STL/PLY/SPLAT/KSPLAT
+ * - threepipe 原生内置加载器：GLB/GLTF/OBJ/FBX/DRACO/ZIP/JSON/MTL 等（见 threepipe/dist/assetmanager/import/index.d.ts）
+ * - ⚠️ 注意：threepipe 没有内置 PLYLoader / SplatLoader / STLLoader，因此 PLY/SPLAT/KSPLAT/STL 写进 UI 标签会误导客户。
+ *    Showcase 页已将 Threepipe 的“支持格式”标签修正为 GLB/GLTF/OBJ/FBX/DRACO/ZIP。
  * - threepipe 内建后处理（tonemap、SSAO、Bloom 等通过插件）
  * - 格式自动检测
  * - 性能分级支持
@@ -16,7 +18,6 @@ import type { ModelTransformParams } from '../../types/render-config';
 
 export class ThreepipeEngineAdapter implements EngineAdapter {
   private viewer: ThreeViewer | null = null;
-  private container: HTMLElement | null = null;
   private disposed: boolean = false;
   private _fps: number = 0;
   private _isReady: boolean = false;
@@ -33,7 +34,6 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
   async mount(container: HTMLElement): Promise<void> {
     if (this.viewer) throw new Error('ThreepipeEngineAdapter 已 mount');
 
-    this.container = container;
     this.disposed = false;
 
     // 创建 canvas
@@ -205,7 +205,6 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
       this.viewer.dispose();
       this.viewer = null;
     }
-    this.container = null;
     this._isReady = false;
   }
 }

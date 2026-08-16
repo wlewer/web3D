@@ -10,7 +10,6 @@ import {
 describe('ComponentRegistry', () => {
   beforeEach(() => {
     // Clear registry before each test
-    const types = getRegisteredTypes();
     // Note: we cannot easily clear the Map from outside,
     // so tests should be written to be idempotent.
   });

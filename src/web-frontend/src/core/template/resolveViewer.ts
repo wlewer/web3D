@@ -28,6 +28,25 @@ export interface RenderEngineRecord {
   entry_params?: Record<string, unknown> | null;
   /** ★ 2026-08-11：可读名称（来自 display_name 字段），用于 Tag 显示 */
   display_name?: string;
+  /** 是否可被菜单/模板绑定为「渲染引擎」（false 的编辑器/工具类引擎不下拉） */
+  is_bindable?: boolean;
+}
+
+/**
+ * 构造引擎选择串 `<engine_key>@<version>`（无 version 时仅 key）。
+ * 集中实现，禁止在业务代码散落 `lastIndexOf('@')`。
+ */
+export function engineIdentity(engineKey: string, version?: string | null): string {
+  return version ? `${engineKey}@${version}` : engineKey;
+}
+
+/**
+ * 解析引擎选择串，返回 { engine_key, version? }。
+ */
+export function parseEngineIdentity(identity: string): { engine_key: string; version?: string } {
+  const idx = identity.lastIndexOf('@');
+  if (idx <= 0) return { engine_key: identity };
+  return { engine_key: identity.slice(0, idx), version: identity.slice(idx + 1) };
 }
 
 export interface ViewerResolution {

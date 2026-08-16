@@ -39,7 +39,6 @@ export class SparkEngineAdapter implements EngineAdapter {
   private _isReady: boolean = false;
   private frameCount: number = 0;
   private lastFpsTime: number = 0;
-  private currentModel: THREE.Object3D | null = null;
 
   get fps(): number { return this._fps; }
   get isReady(): boolean { return this._isReady; }
@@ -110,7 +109,6 @@ export class SparkEngineAdapter implements EngineAdapter {
 
     // 清除旧模型
     this.clearScene();
-    this.currentModel = null;
 
     const signal = options?.signal;
     const modelTransform = options?.modelTransform;
@@ -122,7 +120,6 @@ export class SparkEngineAdapter implements EngineAdapter {
       if (traditional) {
         const gltfGroup = await loadTraditionalModel(url, signal);
         if (signal?.aborted || !this.scene) return;
-        this.currentModel = gltfGroup;
         this.scene.add(gltfGroup);
         this.applyModelTransform(gltfGroup, modelTransform);
         if (this.camera) this.camera.position.set(2, 1.5, 3);
@@ -134,13 +131,13 @@ export class SparkEngineAdapter implements EngineAdapter {
         if (signal?.aborted || !this.scene) return;
 
         if (result.type === 'mesh' && result.mesh) {
-          this.currentModel = result.mesh;
           this.scene.add(result.mesh);
           this.applyModelTransform(result.mesh, modelTransform);
         } else if (result.type === 'paged' && result.pagedHandle) {
-          this.currentModel = result.pagedHandle.paged;
-          this.scene.add(result.pagedHandle.paged);
-          this.applyModelTransform(result.pagedHandle.paged, modelTransform);
+          // PagedSplats 运行时是 Object3D 子类，但 spark 类型未声明继承关系，需断言
+          const paged = result.pagedHandle.paged as unknown as THREE.Object3D;
+          this.scene.add(paged);
+          this.applyModelTransform(paged, modelTransform);
         }
       }
     } catch (e) {
@@ -270,8 +267,15 @@ export class SparkEngineAdapter implements EngineAdapter {
     this.pipeline?.dispose();
     this.pipeline = null;
 
-    this.spark?.dispose();
-    this.spark = null;
+    // ★ Spark 渲染器 dispose 内部会终止 worker，可能异步 reject（Worker terminate），
+    //   必须吞掉，否则抛未捕获 Promise 错误（Uncaught (in promise) Error: Worker terminate）
+    if (this.spark) {
+      const spark = this.spark;
+      this.spark = null;
+      Promise.resolve(spark.dispose()).catch((e: unknown) => {
+        console.warn('[SparkEngineAdapter] spark.dispose 警告（已吞掉）:', e);
+      });
+    }
 
     if (this.renderer) {
       if (this.renderer.domElement.parentElement === this.container) {

@@ -10,7 +10,7 @@ Render Engine Plugin & Version Control API endpoints.
   - POST  /api/v1/render-strategy       新增/更新策略
 阶段 1 仅提供读取 + 注册能力；晋升/回滚 UI 在阶段 5/6 接入。
 """
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +25,7 @@ import secrets
 from app.database import get_db
 from app.models.render_engine import (
     RenderEngine, RenderStrategy, RenderConfigSnapshot, INITIAL_ENGINES,
+    TenantEnginePolicy,
 )
 from loguru import logger
 
@@ -58,6 +59,7 @@ class RenderEngineCreate(BaseModel):
     engine_key: str = Field(..., min_length=1, max_length=32)
     version: str = Field(..., min_length=1, max_length=32)
     display_name: Optional[str] = Field(None, max_length=64)  # ★ 可读别名，如 "官网稳定版"
+    alias: Optional[str] = Field(None, max_length=64)          # ★ 业务别名，如 渲染引擎/编辑引擎/标注引擎/转换引擎
     engine_kind: str = Field(..., max_length=16)   # iframe/spark/threepipe
     viewer_path: Optional[str] = Field(None, max_length=255)
     entry_params: Optional[Dict[str, Any]] = None
@@ -163,6 +165,97 @@ async def list_render_engines(
     return {"success": True, "total": len(rows), "data": [r.to_dict() for r in rows]}
 
 
+# ---------- 手机端多租户引擎配置 ----------
+# 引擎 kind -> 手机端 viewer html 文件（手机端离线 viewer 资源，与 engine-core.js 对齐）
+ENGINE_KIND_VIEWER_FILE = {
+    "iframe": "viewer.html",
+    "spark": "spark-viewer.html",
+    "threepipe": "mesh-viewer.html",
+}
+# 引擎 kind -> 默认支持格式（引擎未声明 formats 时回退）
+ENGINE_KIND_FORMATS = {
+    "iframe": ["ply", "splat", "spz", "streaming"],
+    "spark": ["ply", "rad", "ksplat", "spz", "splat"],
+    "threepipe": ["glb", "gltf", "obj"],
+    "playcanvas": ["glb", "gltf"],
+}
+
+
+@router.get("/render-engines/mobile-config", summary="手机端引擎配置（多租户绑定）")
+async def mobile_engine_config(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    返回当前租户可用的引擎注册表 + 默认策略，供手机端 engine-core.js 绑定渲染。
+
+    优先级链（与 Web resolveViewer 同源）：
+      URL(?engine=) > 模型/菜单绑定 > 租户策略默认 > 全局 stable > builtin
+    本端点提供"租户策略默认 + 全局 stable"两层所需数据。
+
+    - 未配置 tenant_engine_policy -> 返回全部 active 引擎（平台默认）
+    - 已配置 -> 仅返回 is_enabled=true 的引擎，并标注 is_default
+    """
+    tenant_id = getattr(request.state, "tenant_id", None)
+
+    # 1) 取全部 active 引擎
+    result = await db.execute(
+        select(RenderEngine).where(
+            RenderEngine.is_active == True,  # noqa: E712
+            RenderEngine.status.notin_(["disabled", "archived"]),
+        )
+    )
+    engines = result.scalars().all()
+
+    # 2) 取租户策略（若有）
+    policy_map: Dict[str, Any] = {}
+    if tenant_id:
+        pres = await db.execute(
+            select(TenantEnginePolicy).where(TenantEnginePolicy.tenant_id == tenant_id)
+        )
+        for p in pres.scalars().all():
+            policy_map[p.engine_key] = p
+
+    out_engines = []
+    for e in engines:
+        kind = (e.engine_kind or "iframe").lower()
+        policy = policy_map.get(e.engine_key)
+        # 有策略且被禁用 -> 跳过
+        if policy is not None and not policy.is_enabled:
+            continue
+        # supported_formats：优先用引擎声明的 formats，回退按 kind 推断
+        formats = []
+        if e.formats:
+            try:
+                formats = e.formats if isinstance(e.formats, list) else json.loads(e.formats)
+            except Exception:
+                formats = []
+        if not formats:
+            formats = ENGINE_KIND_FORMATS.get(kind, ["ply", "splat", "spz"])
+        # 是否为该租户默认（策略 is_default 或 平台全局 is_default）
+        is_default = bool(policy.is_default) if policy is not None else bool(getattr(e, "is_default", False))
+        out_engines.append({
+            "engine_key": e.engine_key,
+            "version": e.version,
+            "engine_kind": kind,
+            "viewer_file": ENGINE_KIND_VIEWER_FILE.get(kind, "viewer.html"),
+            "display_name": e.display_name or e.engine_key,
+            "supported_formats": formats,
+            "is_default": is_default,
+            "priority": policy.priority if policy is not None else 0,
+            "status": e.status,
+        })
+
+    # 按 priority 降序，保证 stable 在前
+    out_engines.sort(key=lambda x: (x["priority"], 0 if x["is_default"] else -1), reverse=True)
+
+    return {
+        "tenant_id": tenant_id,
+        "viewer_base": "/app/engines",
+        "engines": out_engines,
+    }
+
+
 # ---------- 阶段 5-③：viewer 路径健康检查 ----------
 # ★ 必须注册在 /render-engines/{engine_id} 类路由之前，避免 'health' 被当成 engine_id 误匹配
 @router.get("/render-engines/health")
@@ -224,7 +317,12 @@ class RenderEngineClone(BaseModel):
     新引擎获得独立 engine_key + 独立 viewer 目录，真身升级不影响副本（堡垒级版本隔离）。"""
     new_engine_key: Optional[str] = Field(None, min_length=1, max_length=32)
     new_display_name: Optional[str] = Field(None, max_length=64)
+    new_alias: Optional[str] = Field(None, max_length=64)
     new_version: Optional[str] = Field(None, min_length=1, max_length=32)
+    # ★ 默认副本放 backend/static/_clones/{key}/（与原始引擎隔离）；
+    #   开启 direct_root 则直接放 backend/static/{key}/，viewer_path = /app/{key}/index.html，
+    #   用于创建真正独立的顶层 viewer 实例（如 /app/twin-viewer/index.html）。
+    direct_root: bool = Field(False, description="是否直接复制到 static 根目录（viewer_path = /app/{key}/...）")
 
     @field_validator("new_engine_key")
     @classmethod
@@ -246,6 +344,7 @@ class RenderEngineUpdate(BaseModel):
     # ★ 2026-08-06 修复：display_name 之前没在 Update schema 里，Pydantic 自动丢弃，导致前端 PUT body
     #   里带 display_name 但后端不更新，用户无法修改名称。补上这个字段。
     display_name: Optional[str] = Field(None, max_length=64)
+    alias: Optional[str] = Field(None, max_length=64)  # 业务别名
 
     @field_validator("status")
     @classmethod
@@ -364,6 +463,7 @@ async def create_render_engine(
         engine_key=payload.engine_key,
         version=payload.version,
         display_name=payload.display_name,          # ★ 补传可读别名（此前遗漏，导致注册引擎无 display_name）
+        alias=payload.alias,                        # 业务别名
         engine_kind=payload.engine_kind,
         viewer_path=payload.viewer_path,
         entry_params=payload.entry_params or {},
@@ -479,18 +579,26 @@ async def clone_render_engine(
         new_version = f"{new_version}-clone"
 
     # 3. 复制 viewer 静态目录（仅当源是本站相对路径）
-    #     ★ 复制目标统一放到 backend/static/_clones/{new_key}/，与原始引擎根目录分离，
+    #     ★ 默认复制目标 backend/static/_clones/{new_key}/，与原始引擎根目录分离，
     #       避免复制品污染 static 根目录，且一眼区分"原始引擎"与"自研副本"。
-    #       viewer_path = /app/_clones/{new_key}/index.html（/app 通配挂载自动服务，无需改 main.py）
+    #     ★ direct_root=True 时直接复制到 backend/static/{new_key}/，生成 viewer_path = /app/{new_key}/index.html，
+    #       用于创建完全独立的顶层 viewer 实例（如 /app/twin-viewer/index.html）。
     copied_dir_name = None
     new_viewer_path = None
     src_phys = _resolve_viewer_src(src.viewer_path)
     if src_phys and os.path.isfile(src_phys):
         src_dir = os.path.dirname(src_phys)
-        clones_root = os.path.join(STATIC_ROOT, "_clones")
+        if payload.direct_root:
+            clones_root = STATIC_ROOT
+            relative_dir = new_key
+            new_viewer_path = f"/app/{new_key}/{os.path.basename(src_phys)}"
+        else:
+            clones_root = os.path.join(STATIC_ROOT, "_clones")
+            relative_dir = os.path.join("_clones", new_key)
+            new_viewer_path = f"/app/_clones/{new_key}/{os.path.basename(src_phys)}"
         dst_dir = os.path.join(clones_root, new_key)
         if os.path.exists(dst_dir):
-            raise HTTPException(status_code=409, detail=f"目标静态目录已存在: _clones/{new_key}")
+            raise HTTPException(status_code=409, detail=f"目标静态目录已存在: {relative_dir}")
         try:
             os.makedirs(clones_root, exist_ok=True)
             shutil.copytree(
@@ -502,7 +610,7 @@ async def clone_render_engine(
             if not os.path.isfile(os.path.join(dst_dir, os.path.basename(src_phys))):
                 raise RuntimeError(f"复制后缺少入口文件 {os.path.basename(src_phys)}")
             copied_dir_name = new_key
-            new_viewer_path = f"/app/_clones/{new_key}/{os.path.basename(src_phys)}"
+            copied_dir_path = dst_dir
         except Exception as e:
             # 复制中断时清理不完整的残留目录，避免污染 static/
             shutil.rmtree(dst_dir, ignore_errors=True)
@@ -522,6 +630,7 @@ async def clone_render_engine(
         engine_key=new_key,
         version=new_version,
         display_name=payload.new_display_name or (f"{src.display_name or src.engine_key} 副本" if copied_dir_name else f"{src.display_name or src.engine_key} 引用副本"),
+        alias=payload.new_alias or src.alias,
         engine_kind=src.engine_kind,
         viewer_path=new_viewer_path,
         entry_params=dict(src.entry_params or {}),
@@ -547,15 +656,15 @@ async def clone_render_engine(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        # 若目录已复制但 DB 冲突，回滚后清理 _clones/ 下已复制目录，避免残留
+        # 若目录已复制但 DB 冲突，回滚后清理已复制目录，避免残留
         if copied_dir_name:
-            shutil.rmtree(os.path.join(STATIC_ROOT, "_clones", copied_dir_name), ignore_errors=True)
+            shutil.rmtree(copied_dir_path, ignore_errors=True)
         raise HTTPException(status_code=409, detail=f"复制引擎冲突: 新 key 或目录已存在")
     except Exception:
         await db.rollback()
         # 其他 DB 异常（连接断开等）：同样清理已复制目录，避免"有目录无记录"的孤儿目录
         if copied_dir_name:
-            shutil.rmtree(os.path.join(STATIC_ROOT, "_clones", copied_dir_name), ignore_errors=True)
+            shutil.rmtree(copied_dir_path, ignore_errors=True)
         raise
     await db.refresh(row)
     logger.info(
@@ -648,6 +757,7 @@ async def restore_snapshot(
             engine_key=item["engine_key"],
             version=item["version"],
             display_name=item.get("display_name"),          # ★ 回滚必须恢复可读别名，否则复制引擎/官网稳定版名称丢失
+            alias=item.get("alias"),
             engine_kind=item["engine_kind"],
             viewer_path=item.get("viewer_path"),
             entry_params=item.get("entry_params") or {},

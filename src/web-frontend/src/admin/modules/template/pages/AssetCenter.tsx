@@ -11,7 +11,7 @@
  *
  * 挂载到 /admin/templates（阶段 4 的模板管理入口升级为资产中心）。
  */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Tabs } from 'antd';
 import EngineVersionManagement from './EngineVersionManagement';
 import TemplateListManagement from './TemplateListManagement';

@@ -274,11 +274,9 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
    *   训练中进度由生成页面轮询负责；日志列表只需用户手动刷新或切页时更新。
    */
   useEffect(() => {
-    let cancelled = false;
     fetchTasks(1, pagination.pageSize);
     // ★ 修复 (2026-08-12)：组件卸载时取消未完成的请求和重试链
     return () => {
-      cancelled = true;
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;

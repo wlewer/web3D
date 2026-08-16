@@ -23,7 +23,7 @@ interface HomePageProps {
 
 
 
-export function HomePage({ onNavigate, menuEngine = null }: HomePageProps) {
+export function HomePage({ menuEngine = null }: HomePageProps) {
   const { t } = useTranslation();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isTransitioning, setIsTransitioning] = useState(false);

@@ -13,7 +13,7 @@ import {
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
 const { Option } = Select;
 
 interface TestModel {
@@ -310,8 +310,6 @@ const StreamingTestPage: React.FC = () => {
       dotGlow: `0 0 6px ${base},1), 0 0 12px ${base},0.6)`,
     };
   }, [cameraMode]);
-
-  const previewH = 'calc(100vh - 180px)';
 
   return (
     <div style={{ padding: '0 0 12px 0', height: '100%', display: 'flex', flexDirection: 'column' }}>

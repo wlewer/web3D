@@ -10,6 +10,7 @@ from typing import Optional, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func as sa_func
+from sqlalchemy.orm import selectinload
 from loguru import logger
 
 from app.models.tenant import Tenant, TenantConfig
@@ -302,5 +303,73 @@ class TenantService:
             f"[TenantService] Tenant plan upgraded: id={tenant_id}, "
             f"{old_plan} -> {new_plan}"
         )
-        
+
         return tenant
+
+    @staticmethod
+    async def get_or_create_my_tenant(db: AsyncSession, user: User) -> Tenant:
+        """获取当前用户所属的租户；如未关联则自动创建默认租户并绑定。"""
+        if user.tenant_id:
+            result = await db.execute(
+                select(Tenant)
+                .where(Tenant.id == user.tenant_id)
+                .options(selectinload(Tenant.config))
+            )
+            tenant = result.scalar_one_or_none()
+            if tenant:
+                return tenant
+
+        # 创建默认租户
+        import secrets
+        tenant = Tenant(
+            name=user.username or "My Workspace",
+            slug=f"tenant-{secrets.token_hex(6)}",
+            plan_type="free",
+            status="active",
+            owner_user_id=user.id,
+        )
+        db.add(tenant)
+        await db.flush()
+        await db.refresh(tenant)
+
+        # 创建默认配置
+        config = TenantConfig(tenant_id=tenant.id)
+        db.add(config)
+        await db.flush()
+
+        # 绑定到当前用户
+        user.tenant_id = tenant.id
+        await db.flush()
+        await db.refresh(tenant)
+
+        logger.info(f"[TenantService] Auto-created default tenant {tenant.id} for user {user.id}")
+        return tenant
+
+    @staticmethod
+    async def update_my_tenant(
+        db: AsyncSession,
+        user: User,
+        site_title: Optional[str] = None,
+        logo_url: Optional[str] = None,
+    ) -> Tenant:
+        """更新当前用户租户的基本设置（站点标题与 Logo）。"""
+        tenant = await TenantService.get_or_create_my_tenant(db, user)
+
+        if site_title is not None:
+            tenant.site_title = site_title
+            if tenant.config:
+                tenant.config.site_title = site_title
+            else:
+                config = TenantConfig(tenant_id=tenant.id, site_title=site_title)
+                db.add(config)
+                await db.flush()
+                await db.refresh(tenant)
+
+        if logo_url is not None:
+            tenant.logo_url = logo_url
+
+        await db.flush()
+        await db.refresh(tenant)
+        logger.info(f"[TenantService] Updated my tenant {tenant.id} for user {user.id}")
+        return tenant
+

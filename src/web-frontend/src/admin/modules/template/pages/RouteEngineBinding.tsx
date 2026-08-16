@@ -10,9 +10,9 @@
  *   - GET /api/v1/render-engines?page_size=100 —— 引擎版本
  *   - GET /api/v1/nav-menus/flat —— 菜单（config.render_engine 字段）
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, Empty, Row, Space, Spin, Table, Tag, Tooltip, Typography, Popover } from 'antd';
-import { ReloadOutlined, ApiOutlined, LinkOutlined, AppstoreOutlined, MenuOutlined } from '@ant-design/icons';
+import { ReloadOutlined, LinkOutlined, AppstoreOutlined, MenuOutlined, ApiOutlined } from '@ant-design/icons';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -69,15 +69,6 @@ const STATUS_COLOR: Record<string, string> = {
   archived: 'red',
 };
 
-const ENGINE_KIND_ICON: Record<string, React.ReactNode> = {
-  iframe: <ApiOutlined />,
-  spark: <ApiOutlined />,
-  threepipe: <ApiOutlined />,
-  playcanvas: <ApiOutlined />,
-  cesium: <ApiOutlined />,
-  osm: <ApiOutlined />,
-};
-
 export default function RouteEngineBinding() {
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [menus, setMenus] = useState<NavMenuItem[]>([]);
@@ -102,17 +93,6 @@ export default function RouteEngineBinding() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-
-  // 统计：每个引擎被绑定到几个菜单
-  const bindingStats = useMemo(() => {
-    const map = new Map<string, number>();
-    const all = flattenMenus(menus);
-    for (const m of all) {
-      const re = m.config?.render_engine;
-      if (re?.engine_key) map.set(re.engine_key, (map.get(re.engine_key) || 0) + 1);
-    }
-    return map;
-  }, [menus]);
 
   const flattenedMenus = useMemo(() => flattenMenus(menus), [menus]);
 

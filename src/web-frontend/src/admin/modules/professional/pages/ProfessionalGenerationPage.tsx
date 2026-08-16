@@ -403,9 +403,6 @@ const GlbProgressOverlay: React.FC = () => {
   );
 };
 
-// ---- 工具函数：检测图片分辨率 ----
-const MAX_UPLOAD_RESOLUTION = 5000; // 腾讯混元3D API 单边分辨率上限
-
 /**
  * 解析 estimatedTime 字符串（"30-60秒" / "60-120秒" / "10-20秒"）
  * 返回预估时长的中间值（秒）

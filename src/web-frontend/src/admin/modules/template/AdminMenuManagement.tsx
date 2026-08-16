@@ -26,7 +26,6 @@ import {
 import axiosInstance from '../../core/providers/axios';
 import { componentKeyToRoute, iconMap } from '../../core/menu/registry';
 import { fetchGalleryLayouts, DEFAULT_LAYOUTS, type LayoutConfig } from '@/pages/Gallery/gallery.api';
-import type { NavEngineConfig } from '@/types/template';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 
 // ===== 图标选择器（内联弹窗）=====
@@ -514,7 +513,7 @@ const AdminMenuManagement: React.FC = () => {
     const ids = new Set<string>([nodeId]);
     const walk = (id: string) => {
       flatList.forEach((n) => {
-        if (n.parentId === id && !ids.has(n.id)) {
+        if (n.parentId === id && n.id && !ids.has(n.id)) {
           ids.add(n.id);
           walk(n.id);
         }

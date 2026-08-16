@@ -43,13 +43,12 @@ import {
   type LayoutConfig
 } from './gallery.api';
 import type { GalleryModelItem } from './gallery.api';
-import { toViewerProps } from '../../types/render-config';
+import { normalizeStreamUrl, isGalleryStreamModel } from './gallery.api';
 import type { RenderConfig } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
-import { Button } from 'antd';
 
 // 分类图标映射
 const CATEGORY_ICONS: Record<string, string> = {
@@ -146,10 +145,6 @@ function useStreamCache(): StreamCacheValue {
   }
   return ctx;
 }
-
-const PHASE_ORDER: Record<StreamPhase, number> = {
-  idle: 0, connecting: 1, rendering: 2, settling: 3, ready: 4, error: -1,
-};
 
 
 // ====== GalleryStreamCard: Supersplat Viewer iframe with postMessage auto-frame ======
@@ -257,14 +252,15 @@ interface GalleryHoverCardProps {
 }
 
 function GalleryHoverCard({
-  model, isZh, onDetail, isPinned = false, isLoaded = false, onRegisterSlot,
-  cardHeight, cardWidth, cfgShowPoster, cfgHoverLoad, cfgHoverPreview,
+  model, onDetail, isPinned = false, isLoaded = false, onRegisterSlot,
+  cardHeight, cardWidth, cfgShowPoster, cfgHoverLoad,
 }: GalleryHoverCardProps) {
   const t = getT();
   const [hovering, setHovering] = useState(false);
   const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamCache = useStreamCache();
-  const isStreaming = !!(model.has_streaming || model.stream_url);
+  // ★ SOG 格式在本项目必须走 meta.json 流式渲染，不能仅依赖后端 has_streaming 标志
+  const isStreaming = isGalleryStreamModel(model);
   const modelKey = model.id || model.model_url || '';
 
   // ★ 流式模型：缓存已 ready 则保持 iframe 挂载，重新悬停直接显示，不再黑屏重载
@@ -499,7 +495,8 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
     };
   }, []);
 
-  const streamUrl = model.stream_url || model.model_url;
+  // ★ SOG 模型兜底：如果后端 stream_url 为空且磁盘有流式文件，从 .sog 路径推导 meta.json
+  const streamUrl = normalizeStreamUrl(model);
   const posterIcon = CATEGORY_ICONS[model.category] || '🎬';
   const categoryLabel = getCategoryLabel(model.category, isZh);
   const cameraParams = model.camera_params;
@@ -746,7 +743,11 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
             style={{ width: `${displayProgress}%` }}
           />
           <span className="gallery-stream-card__loader-text">
-            {!canLoad ? t.gallery.waitForLoad : isSettling ? t.gallery.restoringCamera : `${Math.round(displayProgress)}%`}
+            {!canLoad
+              ? t.gallery.waitForLoad
+              : isSettling
+              ? t.gallery.restoringCamera
+              : t.gallery.loadingModel.replace('{{progress}}', String(Math.round(displayProgress)))}
           </span>
         </div>
       )}
@@ -796,7 +797,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   // ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：用菜单级 menuEngine 解析后台版本
   //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
   //   ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
-  const [viewerBasePath, setViewerBasePath] = useState<string>(getViewerBase());
+  const [, setViewerBasePath] = useState<string>(getViewerBase());
   // ★ 依赖用原始值而非对象引用：父组件每次渲染若产生新的 menuEngine 对象会导致无限重解析
   const menuEngineKey = menuEngine?.engine_key ?? '';
   const menuEngineVersion = menuEngine?.version ?? '';
@@ -828,7 +829,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
 
   // 布局配置状态
   const [layoutConfig, setLayoutConfig] = useState<LayoutConfig>(DEFAULT_LAYOUTS['grid-3x2']);
-  const [layoutLoading, setLayoutLoading] = useState(true);
+  const [, setLayoutLoading] = useState(true);
 
   // 状态
   const [models, setModels] = useState<GalleryModelItem[]>([]);
@@ -1145,15 +1146,16 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   useEffect(() => {
     const next = new Set<string>();
     pageItems.forEach(m => {
-      if (!(m.format === 'streaming' || !!m.stream_url || m.has_streaming === true)) {
+      if (!isGalleryStreamModel(m)) {
         next.add(m.id);
       }
     });
     // ★ 弹框打开时，把轨道相邻的 10 个非流式模型也预加载
     if (detailModel?.id) {
-      next.add(detailModel.id);
+      // ★ .sog 等流式模型走 iframe，不进共享 viewer 池（避免 Base3DViewer/Spark 硬加载报错）
+      if (!isGalleryStreamModel(detailModel)) next.add(detailModel.id);
       railModels.forEach(m => {
-        if (!(m.format === 'streaming' || !!m.stream_url || m.has_streaming === true)) {
+        if (!isGalleryStreamModel(m)) {
           next.add(m.id);
         }
       });
@@ -1214,7 +1216,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
     // ★ 250ms 后做一次相机 fit（modal 切模型时不强制 reset，让用户保留当前视角风格）
     const isLoaded = sharedViewerLoadedRef.current.has(model.id) || loadedModelIdsRef.current.has(model.id);
     if (isLoaded) {
-      const isStreaming = !!(model.has_streaming || model.stream_url);
+      const isStreaming = isGalleryStreamModel(model);
       if (!isStreaming) {
         setTimeout(() => {
           try { restoreOrResetCamera(model.id); } catch {}
@@ -1305,11 +1307,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
 
   const detailIsStreaming = useMemo(() => {
     if (!detailModel) return false;
-    return !!(detailModel.has_streaming || detailModel.stream_url);
-  }, [detailModel]);
-  const detailStreamUrl = useMemo(() => {
-    if (!detailModel) return '';
-    return detailModel.stream_url || detailModel.model_url;
+    return isGalleryStreamModel(detailModel);
   }, [detailModel]);
 
   return (
@@ -1502,10 +1500,6 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
           height={switcherHeight}
           defaultCollapsed={switcherDefaultCollapsed}
           autoCollapseOnIdle={switcherAutoCollapse}
-          // ★ 2026-08-06：透传宽高 + 折叠配置（后台可动态控制）
-          height={typeof cfg.model_switcher_height === 'number' ? cfg.model_switcher_height : 0}
-          defaultCollapsed={cfg.model_switcher_collapsed === true}
-          autoCollapseOnIdle={cfg.model_switcher_auto_collapse === true}
           onModelChange={(model) => {
             setSidebarActiveModelId(model.id);
             openDetail(model); // 点击模型项 → 打开详情弹框
@@ -1562,10 +1556,11 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                 <div className={`gallery-modal-poster ${isModalReady ? 'gallery-modal-poster--hidden' : ''}`}>
                   {(instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && (
                     <img
-                      // ★ loading="eager" + fetchPriority="high" 让缩略图第一时间加载
+                      // ★ loading="eager" + fetchpriority="high" 让缩略图第一时间加载
+                      // 注意：React 不识别驼峰 fetchPriority，必须用全小写 fetchpriority 才能落到 DOM
                       loading="eager"
                       decoding="async"
-                      fetchPriority="high"
+                      fetchpriority="high"
                       src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
                       alt={detailModel.name}
                       onError={(e) => {
@@ -1630,6 +1625,9 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       {Array.from(sharedViewerIds).map(id => {
         const model = models.find(m => m.id === id);
         if (!model) return null;
+        // ★ SOG（.sog 自包含 bundle）禁止进入 Spark/Base3DViewer 共享池，必须走 iframe/SuperSplat
+        //   双保险：即使 sharedViewerIds 异常含有 .sog 也不会用 Spark 硬加载并报错
+        if (isGalleryStreamModel(model)) return null;
         const isModalTarget = sharedViewerTarget === 'modal' && detailModel?.id === id;
         const target = isModalTarget ? modalSlotRef.current : gridSlotRefs.current.get(id);
         if (!target) return null;

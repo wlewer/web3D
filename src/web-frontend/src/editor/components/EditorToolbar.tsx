@@ -8,7 +8,7 @@
  * - 右侧：保存状态、撤销/重做、预览、发布
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { Button, Space, Input, Tooltip, Badge, Dropdown } from 'antd';
+import { Button, Space, Input, Tooltip, Badge } from 'antd';
 import { message } from '@/shared/message';
 import {
   ArrowLeftOutlined,
@@ -26,7 +26,6 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useEditorStore } from '../store/editorStore';
 import type { ResponsiveBreakpoint } from '../types/page-schema';
-import { ComponentRegistry } from '../core/ComponentRegistry';
 import { axiosInstance } from '@/admin/core/providers';
 
 /** 保存状态 */

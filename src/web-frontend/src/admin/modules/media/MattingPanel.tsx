@@ -33,7 +33,6 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
   getApiBase,
   getTaskId,
   model,
-  setModel,
   activeVideoId,
   videoSessions,
   setVideoSessions,

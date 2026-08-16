@@ -43,14 +43,16 @@
     setTimeout(function () { if (skeleton && skeleton.parentNode) skeleton.parentNode.removeChild(skeleton); }, 520);
   }
 
-  // ---------- 首屏快开：poster 立即可见 + loading 结束淡出 ----------
+  // ★ 首屏快开：poster 立即可见 + loading 结束淡出 ----------
   // pony（PlayCanvas）会在运行时动态创建 #poster，这里轮询直到出现再 reveal
+  // 注意：viewer.html 的 #poster 设了 display:none !important，普通 style.display 无法覆盖
+  //       必须用 style.cssText 或 removeProperty + 重新赋值来清除 !important
   function revealPoster() {
     var tries = 0;
     (function poll() {
       var poster = document.getElementById('poster');
       if (poster) {
-        poster.style.display = 'block';
+        poster.style.cssText = 'display: block; visibility: visible;';
         void poster.offsetWidth; // 强制 reflow
         poster.classList.add('revealed');
         return;
@@ -109,9 +111,12 @@
     setTimeout(function () { firstHint.classList.remove('show'); }, 2600);
   }
 
-  // ---------- 错误兜底：仅处理"资源加载失败"（script/link/img 404），
-  //            不处理普通 JS 运行时异常（避免把非致命错误当致命黑屏） ----------
+  // ---------- 错误兜底：仅处理关键资源加载失败（引擎脚本 404），
+  //            忽略非致命错误（图片/海报/缩略图 404 不应导致全屏报错） ----------
+  var _fatalShown = false;
   function showFatal(msg) {
+    if (_fatalShown) return; // 防止重复弹窗
+    _fatalShown = true;
     hideSkeleton();
     var box = document.createElement('div');
     box.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
@@ -121,14 +126,21 @@
     document.documentElement.appendChild(box);
   }
   window.addEventListener('error', function (e) {
-    // 仅当错误目标是资源标签（脚本/样式/图片加载失败）才视为致命
     var t = e && e.target;
-    if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK' || t.tagName === 'IMG')) {
+    if (!t || !t.tagName) return;
+    var tag = t.tagName.toUpperCase();
+    // ★ 只对 SCRIPT（引擎核心脚本）和 LINK（CSS）视为可能致命；IMG 失败忽略（海报/缩略图 404 很常见）
+    if (tag === 'SCRIPT' || tag === 'LINK') {
+      var src = t.src || t.href || '(unknown)';
+      console.warn('[Viewer] Critical resource failed:', tag, src);
       if (skeleton && !skeleton.classList.contains('hidden')) {
-        showFatal('资源加载失败，请返回重试');
+        showFatal('资源加载失败：' + tag + ' → ' + src.split('/').pop() + '，请返回重试');
       }
     }
-    // 普通 JS 异常（e.message）一律忽略，不黑屏
+    // IMG 标签失败只打日志，不弹致命错误（海报/缩略图缺失不应阻断渲染）
+    else if (tag === 'IMG') {
+      console.info('[Viewer] Non-critical image failed (ignored):', (t.src || '').split('/').pop());
+    }
   }, true); // 用捕获阶段监听资源错误
 
   // ---------- 生命周期挂载 ----------

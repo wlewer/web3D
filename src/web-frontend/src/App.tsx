@@ -44,6 +44,13 @@ function LanguageSwitcher() {
 }
 
 // 导航栏组件（支持数据驱动 + 硬编码回退）
+interface PublicTenantConfig {
+  tenant_id?: string | null;
+  site_title?: string | null;
+  logo_url?: string | null;
+  favicon_url?: string | null;
+}
+
 function NavBar({ currentPage, setCurrentPage, navItems }: {
   currentPage: string;
   setCurrentPage: (page: string) => void;
@@ -51,6 +58,19 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
 }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
+  const [tenantConfig, setTenantConfig] = useState<PublicTenantConfig | null>(null);
+
+  // 获取公开租户配置（站点标题 / logo），失败时静默使用默认值
+  useEffect(() => {
+    fetch('/api/v1/public/tenant-config')
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: PublicTenantConfig | null) => {
+        if (data?.logo_url || data?.site_title) {
+          setTenantConfig(data);
+        }
+      })
+      .catch(() => { /* 静默回退 */ });
+  }, []);
 
   // 顶层可见菜单（无 parent_id 的根菜单）
   const visibleNavItems = navItems?.filter(item => !item.parent_id && item.is_visible) || [];
@@ -88,8 +108,20 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
   return (
     <nav className="app-nav">
       <div className="app-nav-brand">
-        <span className="app-nav-logo">3D</span>
-        <span className="app-nav-title">{t.app.name}</span>
+        {tenantConfig?.logo_url ? (
+          <img
+            src={tenantConfig.logo_url}
+            alt="logo"
+            className="app-nav-logo-img"
+            onError={(e) => {
+              // logo 加载失败时回退到默认文字 logo
+              e.currentTarget.style.display = 'none';
+            }}
+          />
+        ) : (
+          <span className="app-nav-logo">3D</span>
+        )}
+        <span className="app-nav-title">{tenantConfig?.site_title || t.app.name}</span>
       </div>
       <div className="app-nav-links">
         {/* 数据驱动模式 */}

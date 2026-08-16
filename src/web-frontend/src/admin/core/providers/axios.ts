@@ -148,12 +148,12 @@ axiosInstance.interceptors.request.use(
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
       console.log('[Axios Request]', {
-        url: config.baseURL + config.url,
+        url: (config.baseURL ?? '') + (config.url ?? ''),
         hasToken: true,
         tokenPreview: token.slice(0, 20) + '...',
       });
     } else {
-      console.warn('[Axios Request] NO TOKEN - url:', config.baseURL + config.url);
+      console.warn('[Axios Request] NO TOKEN - url:', (config.baseURL ?? '') + (config.url ?? ''));
     }
 
     // 添加请求时间戳（用于调试）

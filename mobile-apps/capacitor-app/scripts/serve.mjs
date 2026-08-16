@@ -39,6 +39,9 @@ const server = http.createServer(async (req, res) => {
       'Content-Type': MIME[extname(filePath).toLowerCase()] || 'application/octet-stream',
       'Content-Length': body.length,
       'Access-Control-Allow-Origin': '*',
+      // ★ 开发期静态服务器：禁用缓存，避免浏览器端着旧版 index.html/JS（无 ?v 戳的文件）
+      //   导致「改了代码但页面还是旧的错误状态、看起来没加载出来」的伪故障。
+      'Cache-Control': 'no-cache',
     });
     res.end(body);
   } catch (e) {

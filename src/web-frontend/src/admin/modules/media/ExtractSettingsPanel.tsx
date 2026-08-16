@@ -4,14 +4,14 @@
  */
 import React from 'react';
 import {
-  Card, Space, Tag, Slider, InputNumber, Segmented, Tabs, Button, Input,
+  Card, Space, Tag, Slider, InputNumber, Tabs, Button, Input,
   Modal, Progress, Typography, Switch, Row, Col, Select, Alert, Tooltip,
   Radio, Checkbox,
 } from 'antd';
 const { Text, Paragraph } = Typography;
 import {
-  SettingOutlined, PlayCircleOutlined, ReloadOutlined, ThunderboltOutlined,
-  ClockCircleOutlined, PictureOutlined, ControlOutlined, FilterOutlined,
+  PlayCircleOutlined, ReloadOutlined,
+  ClockCircleOutlined,
   SyncOutlined, EditOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import type { VideoInfoType } from './VideoToImgsPage';
@@ -101,7 +101,6 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
   videoDurationSec,
   startFramePreview,
   endFramePreview,
-  setProcessing,
   setFrameRate,
   setExtractMode,
   setAngleStep,
@@ -114,7 +113,6 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
   setBlurThreshold,
   setSsimThreshold,
   setMinOverlap,
-  setMinFrames,
   setAutoMatting,
   setMattingModel,
   setTimeStart,

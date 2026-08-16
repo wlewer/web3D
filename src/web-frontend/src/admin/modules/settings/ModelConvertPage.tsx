@@ -154,65 +154,64 @@ const ModelConvertPage: React.FC = () => {
   // ========== 数据持久化 ==========
   const STORAGE_KEY = 'model_convert_records_v3';
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadData = async () => {
-      try {
-        const res = await axiosInstance.get('/settings/model-convert/history', { timeout: 10000 });
-        const dbRecords: ConvertRecord[] = (res.data || []).map((r: any) => ({
-          id: r.taskId || r.id || '',
-          fileName: r.fileName || r.file_name || '',
-          sourceFormat: r.sourceFormat || r.source_format || '',
-          targetFormat: r.targetFormat || r.target_format || (r.outputPath?.toLowerCase()?.includes('meta.json') ? 'auto' : ''),
-          fileSize: r.fileSize || r.file_size || '',
-          status: r.status === 'completed' ? 'completed' : r.status === 'failed' ? 'failed' : 'completed',
-          progress: r.progress || (r.status === 'completed' ? 100 : 0),
-          message: r.message || '',
-          outputPath: r.outputPath || r.output_path || '',
-          taskId: r.taskId || r.task_id || r.id,
-          createdAt: r.createdAt || r.created_at || '',
-        }));
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await axiosInstance.get('/settings/model-convert/history', { timeout: 10000 });
+      const dbRecords: ConvertRecord[] = (res.data || []).map((r: any) => ({
+        id: r.taskId || r.id || '',
+        fileName: r.fileName || r.file_name || '',
+        sourceFormat: r.sourceFormat || r.source_format || '',
+        targetFormat: r.targetFormat || r.target_format || (r.outputPath?.toLowerCase()?.includes('meta.json') ? 'auto' : ''),
+        fileSize: r.fileSize || r.file_size || '',
+        status: r.status === 'completed' ? 'completed' : r.status === 'failed' ? 'failed' : 'completed',
+        progress: r.progress || (r.status === 'completed' ? 100 : 0),
+        message: r.message || '',
+        outputPath: r.outputPath || r.output_path || '',
+        taskId: r.taskId || r.task_id || r.id,
+        createdAt: r.createdAt || r.created_at || '',
+      }));
 
-        const localRecords: ConvertRecord[] = [];
-        try {
-          const saved = localStorage.getItem(STORAGE_KEY);
-          if (saved) {
-            const parsed = JSON.parse(saved) as ConvertRecord[];
-            for (const r of parsed) {
-              if (r.status === 'converting') {
-                localRecords.push({ ...r, message: '页面刷新，尝试恢复...' });
-              }
+      const localRecords: ConvertRecord[] = [];
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as ConvertRecord[];
+          for (const r of parsed) {
+            if (r.status === 'converting') {
+              localRecords.push({ ...r, message: '页面刷新，尝试恢复...' });
             }
           }
-        } catch { /* ignore */ }
-
-        const dbIds = new Set(dbRecords.map(r => r.id));
-        const merged = [...dbRecords, ...localRecords.filter(r => !dbIds.has(r.id))];
-        if (!cancelled) setRecords(merged);
-
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch { /* ignore */ }
-
-        for (const r of localRecords) {
-          if (r.taskId) startPolling(r.id, r.taskId);
         }
-      } catch {
-        try {
-          const saved = localStorage.getItem(STORAGE_KEY);
-          if (saved) {
-            const parsed = JSON.parse(saved) as ConvertRecord[];
-            const fixed = parsed.map(r =>
-              r.status === 'converting'
-                ? { ...r, status: 'failed' as const, progress: 0, message: '后端不可用，任务状态丢失' }
-                : r
-            );
-            if (!cancelled) setRecords(fixed);
-          }
-        } catch { /* ignore */ }
+      } catch { /* ignore */ }
+
+      const dbIds = new Set(dbRecords.map(r => r.id));
+      const merged = [...dbRecords, ...localRecords.filter(r => !dbIds.has(r.id))];
+      setRecords(merged);
+
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch { /* ignore */ }
+
+      for (const r of localRecords) {
+        if (r.taskId) startPolling(r.id, r.taskId);
       }
-    };
-    loadData();
-    return () => { cancelled = true; };
-  }, []);
+    } catch {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as ConvertRecord[];
+          const fixed = parsed.map(r =>
+            r.status === 'converting'
+              ? { ...r, status: 'failed' as const, progress: 0, message: '后端不可用，任务状态丢失' }
+              : r
+          );
+          setRecords(fixed);
+        }
+      } catch { /* ignore */ }
+    }
+  }, [STORAGE_KEY, startPolling]);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); } catch { /* ignore */ }
@@ -618,9 +617,22 @@ const ModelConvertPage: React.FC = () => {
             </>
           )}
           <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
-            onClick={() => {
+            onClick={async () => {
               if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
               setRecords(prev => prev.filter(r => r.id !== record.id));
+              // 同步清理本地 localStorage 缓存，避免刷新后幽灵记录重现
+              try {
+                const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(saved.filter((r: any) => r.id !== record.id)));
+              } catch { /* ignore */ }
+              // 调用后端接口真正删除数据库记录 + 清理输出目录
+              try {
+                await axiosInstance.delete(`/settings/model-convert/history/${record.id}`);
+              } catch (err: any) {
+                message.error(`删除失败: ${err?.response?.data?.detail || err.message}`);
+                // 删除失败时重新拉取列表，恢复真实状态
+                loadHistory();
+              }
             }} /></Tooltip>
         </Space>
       ),

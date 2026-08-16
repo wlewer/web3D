@@ -43,7 +43,7 @@ export interface EngineAdapter {
 }
 
 // ─── 模型格式 ───
-export type ModelFormat = 'ply' | 'spz' | 'splat' | 'ksplat' | 'rad' | 'glb' | 'gltf' | 'obj' | 'stl' | 'unknown';
+export type ModelFormat = 'ply' | 'spz' | 'splat' | 'ksplat' | 'rad' | 'sog' | 'glb' | 'gltf' | 'obj' | 'stl' | 'unknown';
 
 // ─── 模型 ───
 export interface ModelItem {

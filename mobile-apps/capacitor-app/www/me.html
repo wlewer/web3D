@@ -63,6 +63,25 @@
       </div>
     </section>
 
+    <!-- ═══ 本地开发 ═══ -->
+    <section class="page-section">
+      <h2>🚀 本地开发</h2>
+      <p class="section-hint">一键打开本机「启动本地开发.bat」启动的开发环境（官网前端 / 管理后台）。需先填写开发机前端地址：Android 模拟器填 <code>http://10.0.2.2:5173</code>；真机填电脑局域网 IP:5173。</p>
+      <div class="setting-row">
+        <div>
+          <div class="sr-label">开发机前端地址</div>
+          <div class="sr-sub">留空则使用安装包内 <code>app-config.json</code> 的默认地址</div>
+        </div>
+        <input id="webBase" class="text-input" spellcheck="false" />
+      </div>
+      <div class="dev-links">
+        <button class="btn-primary sm" id="saveWeb">保存地址</button>
+        <a class="btn-primary sm" id="openFrontend" href="#">打开官网前端</a>
+        <a class="btn-primary sm" id="openAdmin" href="#">打开管理后台</a>
+      </div>
+      <div class="sr-sub" id="devStatus" style="margin-top:8px"></div>
+    </section>
+
     <!-- ═══ 关于 ═══ -->
     <section class="page-section">
       <h2>ℹ️ 关于</h2>
@@ -108,6 +127,38 @@
         var b = e.target.closest('button'); if (b) applyTheme(b.dataset.theme);
       });
       document.querySelector('.nav-item[data-nav="me"]').classList.add('active');
+
+      // ═══ 本地开发入口：打开「启动本地开发.bat」启动的开发环境 ═══
+      var webBaseEl = document.getElementById('webBase');
+      var openFrontendEl = document.getElementById('openFrontend');
+      var openAdminEl = document.getElementById('openAdmin');
+      var devStatusEl = document.getElementById('devStatus');
+      var defWeb = CFG.getDefaultWebBase ? CFG.getDefaultWebBase() : '';
+      if (webBaseEl) {
+        webBaseEl.placeholder = defWeb || '未配置，请填写开发机前端地址';
+        webBaseEl.value = (CFG.LS && CFG.LS.webBase) ? (function () {
+          try { return localStorage.getItem(CFG.LS.webBase) || ''; } catch (e) { return ''; }
+        })() : '';
+      }
+      function refreshDevLinks() {
+        var val = (webBaseEl && webBaseEl.value || '').trim();
+        var f = CFG.webUrl ? CFG.webUrl('/') : '';
+        var a = CFG.webUrl ? CFG.webUrl('/admin/login') : '';
+        if (openFrontendEl) { openFrontendEl.href = f || '#'; openFrontendEl.classList.toggle('disabled', !f); }
+        if (openAdminEl) { openAdminEl.href = a || '#'; openAdminEl.classList.toggle('disabled', !a); }
+        if (devStatusEl) devStatusEl.textContent = f ? '' : '未配置开发机前端地址，链接不可用';
+      }
+      if (webBaseEl) webBaseEl.addEventListener('input', refreshDevLinks);
+      var saveWebEl = document.getElementById('saveWeb');
+      if (saveWebEl) {
+        saveWebEl.addEventListener('click', function () {
+          var val = (webBaseEl && webBaseEl.value || '').trim();
+          if (CFG.setWebBase) CFG.setWebBase(val);
+          refreshDevLinks();
+          if (devStatusEl) devStatusEl.textContent = val ? '开发机地址已保存' : '已清空，将使用默认地址';
+        });
+      }
+      refreshDevLinks();
 
       // 本地海报/镜头：离线优先读 SQLite(DB)，不可用回退 localStorage；与 viewer 共用同一 key
       function getStoreLS() { try { return JSON.parse(localStorage.getItem(SNAP_KEY) || '{}'); } catch(e){ return {}; } }

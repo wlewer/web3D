@@ -30,6 +30,7 @@
   var LS = {
     apiBase: 'web3d_api_base',
     apiToken: 'web3d_api_token',
+    webBase: 'web3d_web_base',
     theme: 'web3d_theme',
     snapshots: 'web3d_viewer_snapshots',
     convList: 'web3d_conv_list',
@@ -52,11 +53,15 @@
   function getApiBase() { return trimSlash(lsGet(LS.apiBase) || cfg.apiBase); }
   /** app-config.json 里配置的默认后端地址（供输入框 placeholder 展示） */
   function getDefaultApiBase() { return trimSlash(cfg.apiBase); }
-  /** 网页端（官网）根地址；'' 表示未配置，云端能力入口应给中性提示而非跳到写死的地址 */
-  function getWebBase() { return trimSlash(cfg.webBase); }
+  /** 网页端（官网/本地开发前端）根地址；localStorage 用户覆盖 > app-config.json > 空 */
+  function getWebBase() { return trimSlash(lsGet(LS.webBase) || cfg.webBase); }
+  /** app-config.json 里配置的默认网页端地址（供输入框 placeholder 展示） */
+  function getDefaultWebBase() { return trimSlash(cfg.webBase); }
   function getApiToken() { return lsGet(LS.apiToken); }
   function setApiBase(v) { lsSet(LS.apiBase, trimSlash(v)); }
   function setApiToken(v) { lsSet(LS.apiToken, String(v || '').trim()); }
+  /** 网页端（官网/本地开发前端）根地址；'' 表示清空，回落到 app-config.json 默认 */
+  function setWebBase(v) { lsSet(LS.webBase, trimSlash(v)); }
 
   /** 统一鉴权头（无 token 时返回空对象，保持匿名请求可用） */
   function authHeaders() { var t = getApiToken(); return t ? { Authorization: 'Bearer ' + t } : {}; }
@@ -116,9 +121,11 @@
     getApiBase: getApiBase,
     getDefaultApiBase: getDefaultApiBase,
     getWebBase: getWebBase,
+    getDefaultWebBase: getDefaultWebBase,
     getApiToken: getApiToken,
     setApiBase: setApiBase,
     setApiToken: setApiToken,
+    setWebBase: setWebBase,
     authHeaders: authHeaders,
     apiUrl: apiUrl,
     convertUrl: convertUrl,

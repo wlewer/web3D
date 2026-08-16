@@ -13,7 +13,7 @@
  * iframe src 用官方协议：?load=<meta.json>&filename=<name>.sog
  *   （meta.json 走 SOG webp 分片，~30MB，比 output.ply 455MB 快 15 倍）
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Drawer, Button, Tag, Tooltip, Spin, Empty, Input } from 'antd';
 import { AppstoreOutlined, ReloadOutlined } from '@ant-design/icons';

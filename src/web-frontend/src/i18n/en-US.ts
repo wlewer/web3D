@@ -346,6 +346,7 @@ export const enUS = {
     engPlaycanvas: 'SuperSplat high quality',
     engMkkellogg: 'KSPLAT/RAD compressed format',
     engThreepipe: 'Multi-format universal engine',
+    engAholo: 'Domestic Aholo engine (experimental)',
     // Screenshot/save hints
     saveWaiting3D: '⏳ Waiting for 3D...',
     saveCapturing: '📷 Capturing...',
@@ -463,6 +464,9 @@ export const enUS = {
     previous: 'Previous',
     search: 'Search',
     noData: 'No data',
+    collapse: 'Collapse Menu',
+    expand: 'Expand Menu',
+    menuLoadFailed: 'Menu load failed',
   },
 
   // Stats
@@ -744,8 +748,6 @@ export const enUS = {
     exportedBanner: 'Exported {{count}} annotations',
     saveLoginRequired: 'Not logged in, cannot save',
     saveSessionExpired: 'Session expired, please login again',
-    saveFailed: 'Save failed ({{status}})',
-    saveError: 'Save error: {{message}}',
     pickFailed: 'Pick failed, created pin at origin',
     noModels: 'No annotatable models found',
     loadFailed: 'Failed to load models: {{message}}',

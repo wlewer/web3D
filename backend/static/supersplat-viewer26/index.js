@@ -89749,7 +89749,24 @@ const loadGsplat = async (app, config, progressCallback) => {
     return new Promise((resolve, reject) => {
         asset.on('load', () => {
             const entity = new Entity('gsplat');
-            entity.setLocalEulerAngles(0, 0, 180);
+            // 模型自身坐标系校正：优先用 URL 传入的 modelTransform（动态镜头校正，来自拍照/metadata）
+			// 注意：camera（拍照保存的镜头）是相机位姿，与此处模型自身坐标校正相互独立，互不覆盖
+			if (config.modelTransform && config.modelTransform.rotation) {
+			const r = config.modelTransform.rotation;          // [x, y, z] 弧度
+			entity.setLocalEulerAngles(r[0], r[1], r[2]);
+			if (config.modelTransform.position) {
+				const p = config.modelTransform.position;        // [x, y, z]
+				entity.setLocalPosition(p[0], p[1], p[2]);
+			}
+			if (config.modelTransform.scale !== undefined) {
+				const s = config.modelTransform.scale;
+				if (Array.isArray(s)) entity.setLocalScale(s[0], s[1], s[2]);
+				else entity.setLocalScale(s, s, s);
+			}
+			} else {
+			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为）
+			entity.setLocalEulerAngles(0, 0, 180);
+			}
             entity.addComponent('gsplat', {
                 unified: true,
                 asset

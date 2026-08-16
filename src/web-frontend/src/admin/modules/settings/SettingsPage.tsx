@@ -276,7 +276,7 @@ const EnumRow: React.FC<{
   onValueChange: (value: string) => void;
   roleHint?: { color: string; text: string };
   options: { label: string; value: string }[];
-}> = ({ item, editedValue, configKey, onValueChange, roleHint, options }) => {
+}> = ({ item, editedValue, onValueChange, roleHint, options }) => {
   const { token } = useToken();
   const displayValue = editedValue ?? item.value ?? '';
   const isUnconfigured = !displayValue;
@@ -418,7 +418,7 @@ const ApiKeyTab = () => {
     if (!categories) return;
     const itemsToUpdate: { id: string; value: string | null; isActive: boolean | null }[] = [];
 
-    Object.entries(categories).forEach(([cat, group]) => {
+    Object.entries(categories).forEach(([_cat, group]) => {
       group.items.forEach((item) => {
         const key = `${item.category}.${item.configKey}`;
         if (edited[key] !== undefined) {

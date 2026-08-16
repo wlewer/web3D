@@ -13,7 +13,7 @@
  * 不在此页新增写接口（避免破坏后端模型契约，组件注册属开发期行为）。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Button, Space, Tag, Select } from 'antd';
+import { Button, Tag, Select } from 'antd';
 import { message } from '@/shared/message';
 import { ReloadOutlined, AppstoreOutlined } from '@ant-design/icons';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';

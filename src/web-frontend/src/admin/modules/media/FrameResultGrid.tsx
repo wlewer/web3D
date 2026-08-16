@@ -69,7 +69,6 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
   batchProgress,
   resultTab,
   visibleCount,
-  mattingModel,
   mattingLoading,
   polygonPoints,
   polygonClosed,

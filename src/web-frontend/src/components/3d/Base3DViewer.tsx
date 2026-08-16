@@ -52,7 +52,7 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
 function is3DGSFormat(format?: string): boolean {
   if (!format) return false;
   const f = format.toLowerCase().replace(/^\./, '').trim();
-  return ['spz', 'ply', 'splat', 'ksplat', 'rad'].includes(f);
+  return ['spz', 'ply', 'splat', 'ksplat', 'rad', 'sog'].includes(f);
 }
 
 /**
@@ -1803,62 +1803,6 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       if (boxHit) return boxPt;
 
       return null;
-    };
-
-    /** 在 3D 坐标位置显示悬浮标记 */
-    const showMarker = (worldPos: THREE.Vector3) => {
-      removeMarker();
-      const el = document.createElement('div');
-      el.style.cssText = `
-        position:fixed; pointer-events:none; z-index:999;
-        width:24px; height:24px; border-radius:50%;
-        border:2.5px solid #667eea;
-        box-shadow:0 0 12px rgba(102,126,234,0.6), 0 0 4px rgba(102,126,234,0.3) inset;
-        transform:translate(-50%,-50%);
-        animation:gallery-marker-fade 1.8s ease-out forwards;
-      `;
-      // 添加十字准星
-      const dot = document.createElement('div');
-      dot.style.cssText = `
-        position:absolute; top:50%; left:50%;
-        width:4px; height:4px; border-radius:50%;
-        background:#667eea; transform:translate(-50%,-50%);
-        box-shadow:0 0 6px rgba(102,126,234,0.9);
-      `;
-      el.appendChild(dot);
-
-      // 投影到屏幕坐标（从 canvasRef 实时读取尺寸）
-      const camera = cameraRef.current;
-      if (!camera) return;
-      const vec = worldPos.clone().project(camera);
-      const cw = canvasRef.current?.clientWidth || 800;
-      const ch = canvasRef.current?.clientHeight || 600;
-      const x = (vec.x * 0.5 + 0.5) * cw;
-      const y = (-vec.y * 0.5 + 0.5) * ch;
-      el.style.left = x + 'px';
-      el.style.top = y + 'px';
-      document.body.appendChild(el);
-      clickMarkerRef.el = el;
-
-      // 动画帧更新位置（相机移动时标记跟随）
-      let animId = 0;
-      const update = () => {
-        if (!clickMarkerRef.el) return;
-        const cam = cameraRef.current;
-        if (!cam) return;
-        const v = worldPos.clone().project(cam);
-        const cw2 = canvasRef.current?.clientWidth || 800;
-        const ch2 = canvasRef.current?.clientHeight || 600;
-        el.style.left = ((v.x * 0.5 + 0.5) * cw2) + 'px';
-        el.style.top = ((-v.y * 0.5 + 0.5) * ch2) + 'px';
-        animId = requestAnimationFrame(update);
-      };
-      update();
-      // 1.8 秒后自动清理
-      setTimeout(() => {
-        cancelAnimationFrame(animId);
-        removeMarker();
-      }, 1800);
     };
 
     const removeMarker = () => {

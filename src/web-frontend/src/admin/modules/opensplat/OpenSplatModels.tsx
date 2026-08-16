@@ -16,7 +16,7 @@ import {
   ThunderboltOutlined, FolderOpenOutlined, CheckCircleOutlined, WarningOutlined,
   ClearOutlined,
 } from '@ant-design/icons';
-import { buildApiUrl, getApiBase } from '../../../utils/apiConfig';
+import { buildApiUrl } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3 } from '../../../components/3d';
 
 const { Text } = Typography;

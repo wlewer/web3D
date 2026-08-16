@@ -233,7 +233,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
 
   // ★ wheel 事件转发：当用户在容器上滚轮时，聚焦 iframe 使事件传递到 viewer
   // 解决“滚轮缩放经常失灵”的问题
-  const handleWheel = useCallback((e: React.WheelEvent) => {
+  const handleWheel = useCallback(() => {
     focusIframe();
   }, [focusIframe]);
 

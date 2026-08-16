@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D可视化大屏搭建平台 - UI Demo (9个样式子目录完整版)</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* ================= 全局重置 ================= */
+        * { box-sizing: border-box; margin: 0; padding: 0; outline: none; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #0b0f19; color: #c8d0e0; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #151b26; }
+        ::-webkit-scrollbar-thumb { background: #2a3446; border-radius: 3px; }
+        :root { --border-color: #232a37; --hover-bg: #1c2536; --active-bg: #0b162b; --theme-blue: #2d8cf0; --ruler-color: rgba(255,255,255,0.25); --ruler-text: #8a94a8; --guide-line-color: #ffc107; }
+
+        /* ================= 1. Top Module ================= */
+        .top-module { height: 48px; display: flex; align-items: center; justify-content: space-between; background: #121926; border-bottom: 1px solid var(--border-color); padding: 0 16px; flex-shrink: 0; }
+        .top-left { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+        .top-menu-item { padding: 6px 12px; cursor: pointer; border-radius: 4px; transition: 0.2s; display: flex; align-items: center; gap: 4px; }
+        .top-menu-item:hover { background: var(--hover-bg); color: white; }
+        .top-divider { width: 1px; height: 16px; background: var(--border-color); }
+        .top-right { display: flex; align-items: center; gap: 10px; }
+        .btn { border: none; padding: 5px 16px; border-radius: 4px; font-size: 12px; cursor: pointer; transition: 0.2s; }
+        .btn-primary { background: var(--theme-blue); color: white; }
+        .btn-primary:hover { opacity: 0.9; }
+        .btn-outline { background: transparent; color: #a0a8b8; border: 1px solid #3c4658; }
+        .btn-outline:hover { border-color: var(--theme-blue); color: var(--theme-blue); }
+
+        /* ================= 2. Body 布局 ================= */
+        .body-container { display: flex; flex: 1; overflow: hidden; position: relative; }
+
+        /* ================= 3. Left Module ================= */
+        .left-module { display: flex; flex-direction: row; width: 360px; background: #111722; border-right: 1px solid var(--border-color); flex-shrink: 0; position: relative; }
+        .left-module { min-width: 280px; max-width: 600px; }
+        
+        .left-toolbar { width: 64px; background: #131a27; border-right: 1px solid var(--border-color); flex-shrink: 0; display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 12px; }
+        .tool-item { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 54px; height: 54px; cursor: pointer; color: #7a8498; border-radius: 4px; transition: 0.2s; font-size: 11px; gap: 2px; }
+        .tool-item:hover { color: white; background: #1f2a3f; }
+        .tool-item.active { color: var(--theme-blue); background: #0e1a2a; border-left: 2px solid var(--theme-blue); border-radius: 0 4px 4px 0; }
+        .tool-item i { font-size: 20px; margin-bottom: 2px; }
+
+        .left-panel-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+        .left-top { height: 44px; padding: 0 12px; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; gap: 8px; background: #141b28; flex-shrink: 0; }
+        .left-top .title { font-size: 14px; flex: 1; display: flex; align-items: center; gap: 8px; color: #c8d0e0; }
+        .left-top .actions { display: flex; gap: 12px; color: #7a8498; cursor: pointer; }
+        .left-top .actions i:hover { color: white; }
+        
+        .left-search-bar { height: 36px; padding: 0 12px; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; background: #0f1624; gap: 8px; flex-shrink: 0; }
+        .left-search-bar i { color: #6a758a; font-size: 12px; }
+        .left-search-bar input { background: #181f2c; border: 1px solid #232a37; border-radius: 4px; height: 24px; padding: 0 8px; flex: 1; color: #a0a8b8; font-size: 12px; }
+        .left-search-bar input:focus { border-color: var(--theme-blue); }
+        
+        .left-tree { flex: 1; overflow-y: auto; padding: 8px 0; background: #111722; }
+        .tree-node { padding-left: 12px; cursor: pointer; user-select: none; }
+        .tree-node-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 0; font-size: 13px; color: #8892a8; border-radius: 4px; margin-right: 8px; }
+        .tree-node-header:hover { background: #1f283a; color: white; }
+        .tree-node-header .node-name { display: flex; align-items: center; gap: 4px; }
+        .tree-node.open > .tree-node-header { color: white; }
+        .tree-node-children { display: none; padding-left: 16px; }
+        .tree-node.open > .tree-node-children { display: block; }
+        
+        .tree-leaf { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 20px; margin-right: 8px; font-size: 13px; color: #8892a8; cursor: pointer; border-radius: 4px; }
+        .tree-leaf:hover, .tree-leaf.active { color: white; background: var(--hover-bg); }
+        .tree-leaf.active { color: var(--theme-blue); background: #111f36; }
+        .tree-leaf .leaf-name { display: flex; align-items: center; gap: 6px; }
+        
+        .node-actions, .leaf-actions { display: flex; gap: 10px; font-size: 14px; color: #a0a8b8; margin-right: 4px; }
+        .leaf-actions i, .node-actions i { cursor: pointer; transition: 0.2s; }
+        .leaf-actions i:hover, .node-actions i:hover { color: white; }
+
+        .resize-handle-left { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 10; }
+        .resize-handle-left:hover { background: var(--theme-blue); opacity: 0.4; }
+
+        /* ================= 4. Middle Module ================= */
+        .middle-canvas { flex: 1; display: flex; flex-direction: column; background: #0b0f19; position: relative; overflow: hidden; }
+        .ruler-top { height: 24px; display: flex; border-bottom: 1px solid var(--border-color); background: #121926; flex-shrink: 0; overflow: hidden; position: relative; }
+        .ruler-corner { width: 24px; height: 24px; border-right: 1px solid var(--border-color); background: #141b28; flex-shrink: 0; }
+        .ruler-track-top { flex: 1; display: flex; align-items: flex-end; position: relative; cursor: crosshair; overflow: hidden; }
+        
+        .canvas-body { display: flex; flex: 1; overflow: hidden; position: relative; }
+        .ruler-left { width: 24px; background: #121926; border-right: 1px solid var(--border-color); flex-shrink: 0; position: relative; cursor: crosshair; overflow: hidden; }
+        
+        .canvas-content { flex: 1; position: relative; background: radial-gradient(circle at 50% 50%, #162135, #06090f); display: flex; align-items: flex-start; justify-content: center; overflow: hidden; padding: 20px; pointer-events: auto; }
+        .canvas-content::before { content: ''; position: absolute; width: 200%; height: 200%; background-image: linear-gradient(rgba(45, 140, 240, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(45, 140, 240, 0.05) 1px, transparent 1px); background-size: 40px 40px; transform: rotateX(60deg); top: -50%; left: -50%; pointer-events: none; }
+        
+        /* 刻度线 */
+        .ruler-tick { position: absolute; }
+        .ruler-tick-main-top { background: var(--ruler-color); width: 1px; height: 100%; top: 0; }
+        .ruler-tick-main-top span { position: absolute; top: 2px; left: -15px; width: 30px; text-align: center; font-size: 10px; color: var(--ruler-text); }
+        .ruler-tick-sub-top { background: rgba(255,255,255,0.08); width: 1px; height: 100%; top: 0; }
+        .ruler-tick-main-left { background: var(--ruler-color); width: 100%; height: 1px; left: 0; }
+        .ruler-tick-main-left span { position: absolute; left: 2px; top: -8px; font-size: 10px; color: var(--ruler-text); }
+        .ruler-tick-sub-left { background: rgba(255,255,255,0.08); width: 100%; height: 1px; left: 0; }
+
+        /* 标尺拖拽黄线 */
+        .guide-line-v { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--guide-line-color); z-index: 999; pointer-events: none; display: none; box-shadow: 0 0 6px rgba(255, 193, 7, 0.6); }
+        .guide-line-h { position: absolute; left: 0; right: 0; height: 1px; background: var(--guide-line-color); z-index: 999; pointer-events: none; display: none; box-shadow: 0 0 6px rgba(255, 193, 7, 0.6); }
+
+        #subboard-1 { display: flex; width: 100%; height: 100%; position: absolute; align-items: center; justify-content: center; }
+        .mock-3d-panel { width: 85%; height: 85%; background: rgba(0,0,0,0.3); border: 1px solid rgba(45, 140, 240, 0.2); border-radius: 8px; display: flex; flex-direction: column; padding: 20px; box-shadow: 0 0 30px rgba(0,0,0,0.6); }
+        .mock-title { border-left: 3px solid var(--theme-blue); padding-left: 12px; font-size: 16px; font-weight: bold; display: flex; justify-content: space-between; }
+        .mock-window { display: flex; margin-top: 20px; gap: 20px; flex: 1; }
+        .mock-video { flex: 2; background: #09101a; border: 1px solid #2a3446; border-radius: 4px; position: relative; }
+        .mock-video::after { content: '▶ 视频内容'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--theme-blue); padding: 8px 16px; border-radius: 20px; color: white; font-size: 14px; }
+        .mock-text { flex: 1; background: rgba(0,0,0,0.2); border: 1px solid #2a3446; border-radius: 4px; padding: 16px; font-size: 12px; line-height: 1.8; color: #c0c8d8; display: flex; flex-direction: column; justify-content: center; }
+        .mock-action { margin-top: 16px; color: var(--theme-blue); cursor: pointer; text-align: center; border-top: 1px solid var(--border-color); padding-top: 12px; font-size: 13px; }
+        
+        #subboard-2 { display: none; width: 100%; height: 100%; flex-direction: column; background: #f4f6fb; border-radius: 8px; position: relative; color: #333; overflow-y: auto; padding: 16px; gap: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
+        .sb2-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; }
+        .sb2-title { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: bold; color: #2d3748; }
+        .sb2-title i { color: var(--theme-blue); }
+        .sb2-date { font-size: 12px; color: #718096; background: #e2e8f0; padding: 4px 8px; border-radius: 4px; }
+        .sb2-kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+        .sb2-kpi-card { background: white; border-radius: 6px; padding: 12px 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: flex; flex-direction: column; gap: 4px; }
+        .sb2-kpi-card .kpi-val { font-size: 22px; font-weight: bold; color: #1a202c; }
+        .sb2-kpi-card .kpi-label { font-size: 12px; color: #4a5568; display: flex; justify-content: space-between; }
+        .sb2-chart-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: auto auto; gap: 12px; flex: 1; }
+        .sb2-chart-grid .panel-box { background: white; border-radius: 6px; padding: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); position: relative; display: flex; flex-direction: column; cursor: pointer; transition: 0.2s; }
+        .sb2-chart-grid .panel-box:hover { box-shadow: 0 2px 8px rgba(45, 140, 240, 0.2); }
+        .sb2-chart-grid .panel-box .p-title { font-size: 13px; font-weight: bold; color: #2d3748; margin-bottom: 8px; }
+        .p-1 { grid-column: 1 / 2; grid-row: 1 / 2; }
+        .p-2 { grid-column: 1 / 2; grid-row: 2 / 3; }
+        .p-3 { grid-column: 2 / 3; grid-row: 1 / 2; }
+        .p-4 { grid-column: 3 / 4; grid-row: 1 / 2; }
+        .p-5 { grid-column: 2 / 3; grid-row: 2 / 3; }
+        .p-6 { grid-column: 3 / 4; grid-row: 2 / 3; }
+        .chart-bar { display: flex; align-items: flex-end; justify-content: space-between; height: 120px; padding: 0 4px; gap: 4px; }
+        .bar { flex: 1; background: var(--theme-blue); border-radius: 2px 2px 0 0; min-width: 6px; opacity: 0.7; }
+        .bar.green { background: #38a169; }
+        .bar.orange { background: #ed8936; }
+        .chart-line { height: 100px; display: flex; align-items: flex-end; justify-content: space-between; }
+        .line-point { width: 40px; height: 4px; background: #4299e1; border-radius: 2px; position: relative; }
+        .line-point::after { content: ''; width: 6px; height: 6px; background: var(--theme-blue); border-radius: 50%; position: absolute; top: -2px; left: 17px; }
+        .sb2-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+        .sb2-table th { text-align: left; color: #718096; font-weight: normal; padding: 6px 0; border-bottom: 1px solid #e2e8f0; }
+        .sb2-table td { padding: 6px 0; color: #4a5568; border-bottom: 1px solid #edf2f7; }
+        .chart-pie-wrap { display: flex; justify-content: center; align-items: center; height: 100px; position: relative; }
+        .chart-pie { width: 80px; height: 80px; border-radius: 50%; background: conic-gradient(var(--theme-blue) 0% 40%, #ed8936 40% 70%, #38a169 70% 100%); }
+        
+        .sb2-active-box { position: absolute; top: -4px; left: -4px; right: -4px; bottom: -4px; border: 2px solid var(--theme-blue); border-radius: 8px; pointer-events: none; display: none; }
+        .sb2-active-box.show { display: block; }
+
+        .canvas-bottom-tabs { height: 36px; display: flex; align-items: center; background: #121926; border-top: 1px solid var(--border-color); padding: 0 16px; gap: 4px; flex-shrink: 0; }
+        .canvas-bottom-tabs .tab-item { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 13px; color: #8892a8; cursor: pointer; border-radius: 4px; border: 1px solid transparent; }
+        .canvas-bottom-tabs .tab-item:hover { color: white; background: #1f283a; }
+        .canvas-bottom-tabs .tab-item.active { color: var(--theme-blue); background: #142233; border-color: #232a37; }
+        .canvas-bottom-tabs .tab-add { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; background: var(--theme-blue); color: white; border-radius: 4px; cursor: pointer; font-size: 12px; margin: 0 8px; }
+        .canvas-bottom-tabs .tab-item.tab-bg { color: #6a758a; border-color: transparent; }
+        
+        .canvas-footer { height: 28px; background: rgba(0,0,0,0.6); display: flex; align-items: center; padding: 0 16px; font-size: 12px; color: #6a758a; justify-content: flex-end; gap: 20px; border-top: 1px solid var(--border-color); }
+
+        /* ================= 5. Right Module (完整9样式子项) ================= */
+        .right-module { width: 380px; background: #111722; border-left: 1px solid var(--border-color); display: flex; flex-direction: column; flex-shrink: 0; position: relative; min-width: 280px; max-width: 600px; }
+        .resize-handle-right { position: absolute; top: 0; left: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 10; }
+        .resize-handle-right:hover { background: var(--theme-blue); opacity: 0.4; }
+
+        .right-tabs { display: flex; border-bottom: 1px solid var(--border-color); height: 40px; align-items: center; justify-content: space-around; padding: 0 8px; }
+        .right-tabs .tab { flex: 1; text-align: center; padding: 8px 0; font-size: 14px; color: #8a94a8; cursor: pointer; border-bottom: 2px solid transparent; transition: 0.2s; }
+        .right-tabs .tab:hover { color: white; }
+        .right-tabs .tab.active { color: var(--theme-blue); border-bottom-color: var(--theme-blue); }
+        
+        .right-header { display: flex; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-color); align-items: flex-start; }
+        .right-header .title-wrap { display: flex; flex-direction: column; gap: 2px; }
+        .right-header h3 { font-size: 14px; font-weight: normal; color: #c8d0e0; margin: 0; transition: 0.2s; }
+        .right-header .sub-title { font-size: 12px; color: #6a758a; transition: 0.2s; }
+        .right-header .sub-title span { margin-left: 4px; color: #8892a8; }
+        .btn-tutorial { background: var(--theme-blue); border: none; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+        .right-status { background: #1a212e; border: 1px solid #232a37; color: #c8d0e0; padding: 4px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+        
+        .right-content { flex: 1; overflow-y: auto; padding: 0 8px 20px 8px; }
+        .props-group { margin-top: 8px; border-bottom: 1px solid #1a212e; }
+        .props-header { display: flex; justify-content: space-between; padding: 12px 8px; font-size: 13px; color: #8a94a8; cursor: pointer; align-items: center; border-radius: 4px; transition: 0.2s; }
+        .props-header:hover { background: var(--hover-bg); color: white; }
+        .props-header .title { display: flex; align-items: center; gap: 8px; }
+        .props-header .header-actions { display: flex; align-items: center; gap: 12px; }
+        .props-header .header-actions .switch { width: 32px; height: 16px; margin-right: 4px; }
+        .props-header .header-actions .lock-icon { color: #6a758a; font-size: 14px; }
+        .props-header .header-actions .fa-ellipsis-v { color: #6a758a; font-size: 14px; cursor: pointer; }
+        .props-header .header-actions .fa-ellipsis-v:hover { color: white; }
+        .props-header .arrow { transition: 0.2s; font-size: 10px; }
+        .props-body { display: none; padding: 8px 4px 12px 4px; gap: 12px; flex-direction: column; }
+        .props-group.open .props-body { display: flex; }
+        .props-group.open .props-header .arrow { transform: rotate(90deg); }
+        .props-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+        .props-row label { color: #8892a8; flex-shrink: 0; }
+        .props-control { display: flex; align-items: center; gap: 8px; background: #181f2c; padding: 4px 8px; border-radius: 4px; border: 1px solid transparent; width: 160px; justify-content: flex-end; }
+        .props-control input[type="number"], .props-control input[type="text"] { background: transparent; border: none; color: white; width: 60px; text-align: right; font-size: 13px; }
+        .props-control .unit { color: #6a758a; font-size: 12px; }
+        .props-input { display: flex; align-items: center; gap: 8px; background: #181f2c; border-radius: 4px; padding: 0 8px; height: 28px; flex: 1; }
+        .props-input input { background: transparent; border: none; color: white; width: 100%; font-size: 13px; }
+        .switch { width: 32px; height: 16px; background: #364050; border-radius: 10px; cursor: pointer; position: relative; transition: 0.3s; flex-shrink: 0; }
+        .switch.active { background: var(--theme-blue); }
+        .switch::after { content: ''; position: absolute; width: 12px; height: 12px; background: white; border-radius: 50%; top: 2px; left: 2px; transition: 0.3s; }
+        .switch.active::after { left: 18px; }
+
+        /* 右键菜单样式 */
+        .context-menu { position: fixed; background: #181f2c; border: 1px solid #2a3446; border-radius: 6px; padding: 6px 0; z-index: 10000; min-width: 180px; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.8); font-family: inherit; }
+        .context-menu .item { display: flex; align-items: center; padding: 8px 16px; cursor: pointer; font-size: 13px; color: #e0e0e0; gap: 12px; transition: 0.1s; }
+        .context-menu .item:hover { background: #283142; color: white; }
+        .context-menu .item i { width: 18px; text-align: center; font-size: 14px; }
+        .context-menu .item.active { background: #15273f; color: var(--theme-blue); }
+        .context-menu .divider { height: 1px; background: #2a3446; margin: 4px 12px; }
+        .context-menu .sub-arrow { margin-left: auto; font-size: 10px; color: #6a758a; }
+        
+        @media (max-width: 1200px) { .right-module { width: 320px; } .left-module { width: 320px; } }
+    </style>
+</head>
+<body>
+    <header class="top-module">
+        <div class="top-left">
+            <div class="top-menu-item"><i class="fas fa-bars"></i></div>
+            <div class="top-menu-item"><i class="fas fa-project-diagram"></i> 项目</div>
+            <div class="top-divider"></div>
+            <div class="top-menu-item"><i class="fas fa-database"></i> 数据</div>
+            <div class="top-menu-item"><i class="fas fa-edit"></i> 操作</div>
+            <div class="top-menu-item"><i class="fas fa-cube"></i> 3D</div>
+            <div class="top-divider"></div>
+            <div class="top-menu-item"><i class="fas fa-save"></i> 保存 (Ctrl+S)</div>
+        </div>
+        <div class="top-right">
+            <button class="btn btn-outline"><i class="fas fa-eye"></i> 预览</button>
+            <button class="btn btn-primary"><i class="fas fa-cloud-upload-alt"></i> 发布</button>
+        </div>
+    </header>
+
+    <div class="body-container">
+        <!-- ================= Left Module ================= -->
+        <aside class="left-module" id="leftModule">
+            <div class="resize-handle-left" id="resizeLeft"></div>
+            <div class="left-toolbar">
+                <div class="tool-item active"><i class="fas fa-chart-pie"></i><span>图表</span></div>
+                <div class="tool-item"><i class="fas fa-font"></i><span>文本</span></div>
+                <div class="tool-item"><i class="fas fa-photo-video"></i><span>媒体</span></div>
+                <div class="tool-item"><i class="fas fa-expand-arrows-alt"></i><span>控件</span></div>
+                <div class="tool-item"><i class="fas fa-map"></i><span>地图</span></div>
+                <div class="tool-item"><i class="fas fa-cubes"></i><span>3D</span></div>
+                <div class="tool-item"><i class="fas fa-project-diagram"></i><span>拓扑</span></div>
+                <div class="tool-item"><i class="fas fa-layer-group"></i><span>套件</span></div>
+            </div>
+
+            <div class="left-panel-content">
+                <div class="left-top">
+                    <div class="title"><i class="fas fa-sitemap" style="color:var(--theme-blue);"></i> 看板图层</div>
+                    <div class="actions">
+                        <i class="fas fa-filter"></i>
+                        <i class="fas fa-search"></i>
+                    </div>
+                </div>
+                <div class="left-search-bar">
+                    <i class="fas fa-search"></i>
+                    <input type="text" placeholder="搜索组件">
+                </div>
+                <div class="left-tree" id="leftTree"></div>
+            </div>
+        </aside>
+
+        <!-- ================= Middle Canvas ================= -->
+        <main class="middle-canvas">
+            <div class="ruler-top">
+                <div class="ruler-corner"></div>
+                <div class="ruler-track-top" id="rulerTopTrack"></div>
+            </div>
+            <div class="canvas-body">
+                <div class="ruler-left" id="rulerLeftTrack"></div>
+                <div class="canvas-content" id="canvasContent">
+                    <!-- 子看板渲染区 -->
+                </div>
+            </div>
+            <div class="canvas-bottom-tabs">
+                <span class="tab-item"><i class="fas fa-desktop"></i> 前景看板</span>
+                <span class="tab-item active" onclick="switchSubboard(this, 1)"><i class="fas fa-layer-group"></i> 子看板1</span>
+                <span class="tab-item" onclick="switchSubboard(this, 2)"><i class="fas fa-layer-group"></i> 子看板2</span>
+                <span class="tab-add"><i class="fas fa-plus"></i></span>
+                <span class="tab-item tab-bg"><i class="fas fa-image"></i> 背景看板</span>
+            </div>
+            <div class="canvas-footer">
+                <span>内存: 204 / 286 / 4192 MB</span>
+                <span>组件数: 48 / 48</span>
+                <span>FPS: 60</span>
+            </div>
+        </main>
+
+        <!-- ================= Right Module (UI已完全还原截图9项细节) ================= -->
+        <aside class="right-module" id="rightModule">
+            <div class="resize-handle-right" id="resizeRight"></div>
+            <div class="right-tabs" id="rightTabs">
+                <div class="tab active" onclick="switchTab(this, 'style')">样式</div>
+                <div class="tab" onclick="switchTab(this, 'interact')">交互</div>
+                <div class="tab" onclick="switchTab(this, 'data')">数据</div>
+                <div class="tab" onclick="switchTab(this, 'code')">代码</div>
+            </div>
+            <div class="right-header">
+                <div class="title-wrap"><h3 id="rightPanelTitle">解释文本</h3><div class="sub-title" id="rightPanelSub">多行文本 <span>| v0.1.0</span></div></div>
+                <div style="display:flex; gap: 8px; align-items: center;">
+                    <select class="right-status"><option>默认状态</option></select>
+                    <button class="btn-tutorial">查看教程</button>
+                </div>
+            </div>
+            
+            <!-- ================= 右侧9项共用配置面板 ================= -->
+            <div class="right-content" id="rightContent">
+                
+                <!-- 1. 基本设置 (无操作图标) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 基本设置</div><div class="header-actions"></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>不透明度</label><div class="props-control"><input type="range" class="slider" value="100"><span>100%</span></div></div>
+                        <div class="props-row"><label>鼠标穿透</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                    </div>
+                </div>
+
+                <!-- 2. 字体设置 (关+三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 字体设置</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <div class="switch" onclick="toggleSwitch(this)"></div>
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>字体</label><div class="dropdown-trigger">系统默认字体</div></div>
+                        <div class="props-row"><label>字号</label><div class="props-control"><input type="number" value="26"><span class="unit">px</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 3. 语音播报 (三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 语音播报</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>开始播报</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>音量</label><div class="props-control"><input type="range" class="slider" value="100"><span>100%</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 4. 展示设置 (三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 展示设置</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>播放动画</label><div class="switch active" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>循环播放动画</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                    </div>
+                </div>
+
+                <!-- 5. 大小&位置 (锁) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 大小&位置</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <span class="lock-icon"><i class="fas fa-lock"></i></span>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>组件大小</label><div style="display:flex;gap:4px;"><div class="props-input"><input type="number" value="366"><span class="unit">px</span></div><div class="props-input"><input type="number" value="467"><span class="unit">px</span></div></div></div>
+                    </div>
+                </div>
+
+                <!-- 6. 响应式布局 (关+三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 响应式布局</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <div class="switch" onclick="toggleSwitch(this)"></div>
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>横向布局</label><div class="dropdown-trigger">左间距固定</div></div>
+                    </div>
+                </div>
+
+                <!-- 7. 边框设置 (开+三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 边框设置</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <div class="switch active" onclick="toggleSwitch(this)"></div>
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>边框颜色</label><div class="color-picker" style="background:#2d8cf0;"></div></div>
+                        <div class="props-row"><label>边框宽度</label><div class="props-control"><input type="number" value="1"><span class="unit">px</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 8. 背景设置 (开+三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 背景设置</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <div class="switch active" onclick="toggleSwitch(this)"></div>
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="props-row"><label>背景颜色</label><div class="color-picker" style="background:#000000;"></div></div>
+                        <div class="props-row"><label>背景模糊</label><div class="props-control"><input type="number" value="0"><span class="unit">px</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 9. 组件封面 (三点) -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header">
+                        <div class="title"><i class="fas fa-caret-right arrow"></i> 组件封面</div>
+                        <div class="header-actions" onclick="event.stopPropagation();">
+                            <i class="fas fa-ellipsis-v"></i>
+                        </div>
+                    </div>
+                    <div class="props-body">
+                        <div class="cover-box"><div class="cover-mock"></div></div>
+                        <button class="cover-btn">截屏</button>
+                    </div>
+                </div>
+
+            </div>
+        </aside>
+    </div>
+
+    <!-- 辅助线与右键菜单 -->
+    <div class="guide-line-v" id="guideLineV"></div>
+    <div class="guide-line-h" id="guideLineH"></div>
+    <div class="context-menu" id="contextMenu"></div>
+
+    <script>
+        // ========== 核心：子看板数据配置 ==========
+        const subboardData = {
+            1: {
+                treeHTML: `
+                    <div class="tree-node open">
+                        <div class="tree-node-header">
+                            <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="fas fa-folder-open"></i> 看板1节点</div>
+                            <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                        </div>
+                        <div class="tree-node-children">
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 弹窗</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf" data-panel="default">
+                                        <div class="leaf-name"><i class="fas fa-cube"></i> iframe</div>
+                                        <div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                    </div>
+                                    <div class="tree-leaf active" data-panel="default" onclick="selectComponent(this)">
+                                        <div class="leaf-name"><i class="fas fa-cube" style="color:var(--theme-blue);"></i> 解释文本</div>
+                                        <div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-cube"></i> 底部装饰</div></div>
+                        </div>
+                    </div>
+                `,
+                canvasHTML: `
+                    <div id="subboard-1" style="display:flex;">
+                        <div class="mock-3d-panel">
+                            <div class="mock-title">
+                                <span>企业销售数据管理系统</span>
+                                <span style="font-size: 13px; color: #ffc107;">本年度总销售额 <span style="font-size:20px; color:white;">14,024.00</span> 万元</span>
+                            </div>
+                            <div class="mock-window"><div class="mock-video"></div><div class="mock-text"><div style="font-weight:bold; font-size:16px; border-left: 2px solid var(--theme-blue); padding-left:10px; margin-bottom:8px;">山海鲸可视化新手入门视频教程</div>本视频为山海鲸可视化新手入门视频教程，通过演示一个项目从零开始制作的全过程，给您介绍山海鲸的一些基本操作。</div></div>
+                            <div class="mock-action">在浏览器中查看教程</div>
+                        </div>
+                    </div>
+                `
+            },
+            2: {
+                treeHTML: `
+                    <div class="tree-node open">
+                        <div class="tree-node-header">
+                            <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="fas fa-folder-open"></i> 子看板1</div>
+                            <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                        </div>
+                        <div class="tree-node-children">
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 客户经理销售分析</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 装饰图片</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf" data-panel="p1" onclick="selectComponent(this, 'p1')"><div class="leaf-name"><i class="fas fa-chart-bar"></i> 客户经理销售分析</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-chart-line"></i> T型分组条形图</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 背景板</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                </div>
+                            </div>
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 客户销售详情</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 装饰图片</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf" data-panel="p2" onclick="selectComponent(this, 'p2')"><div class="leaf-name"><i class="fas fa-table"></i> 客户销售详情</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-th"></i> 基础数据表格</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 图片</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                </div>
+                            </div>
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 总数据</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf active" data-panel="p3" onclick="selectComponent(this, 'p3')"><div class="leaf-name"><i class="fas fa-dollar-sign" style="color:var(--theme-blue);"></i> 年度销售额</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-minus"></i> 分隔线</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-chart-line"></i> 年订单量</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-minus"></i> 分隔线2</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-chart-line"></i> 年销量</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-minus"></i> 分隔线3</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-user"></i> 客户数</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 背景板</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                </div>
+                            </div>
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 趋势分析</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 装饰图片</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf" data-panel="p4" onclick="selectComponent(this, 'p4')"><div class="leaf-name"><i class="fas fa-chart-area"></i> 趋势分析</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-chart-area"></i> 双面积图</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 背景板</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                </div>
+                            </div>
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 销售分析</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 装饰图片</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf" data-panel="p5" onclick="selectComponent(this, 'p5')"><div class="leaf-name"><i class="fas fa-chart-pie"></i> 销售分析</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-th-large"></i> 可切换分组面板(选项卡)</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                    <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-image"></i> 背景板</div><div class="leaf-actions"><i class="fas fa-lock"></i></div></div>
+                                </div>
+                            </div>
+                            <div class="tree-leaf" data-panel="p6" onclick="selectComponent(this, 'p6')"><div class="leaf-name"><i class="fas fa-chart-bar"></i> 区域销售分析</div><div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div></div>
+                            <div class="tree-leaf" data-panel="p7" onclick="selectComponent(this, 'p7')"><div class="leaf-name"><i class="fas fa-chart-line"></i> 产品线销售分析</div><div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div></div>
+                        </div>
+                    </div>
+                `,
+                canvasHTML: `
+                    <div id="subboard-2" style="display:flex; flex-direction:column;">
+                        <div class="sb2-header">
+                            <div class="sb2-title"><i class="fas fa-chart-line"></i> 销售 多维分析管理看板</div>
+                            <div class="sb2-date">2024 13:56:20 星期六</div>
+                        </div>
+                        <div class="sb2-kpi-row">
+                            <div class="sb2-kpi-card"><div class="kpi-val" style="color:var(--theme-blue);">269,700,000.00</div><div class="kpi-label">年销售额 <span style="color:#38a169;">环比 4.6%</span></div></div>
+                            <div class="sb2-kpi-card"><div class="kpi-val" style="color:#ed8936;">279,900,000.00</div><div class="kpi-label">年订单量 <span style="color:#38a169;">环比 3.7%</span></div></div>
+                            <div class="sb2-kpi-card"><div class="kpi-val" style="color:#38a169;">289,900,000.00</div><div class="kpi-label">年销量 <span style="color:#e53e3e;">环比 -5.6%</span></div></div>
+                            <div class="sb2-kpi-card"><div class="kpi-val" style="color:#805ad5;">20,000</div><div class="kpi-label">客户数 <span style="color:#38a169;">环比 2.5%</span></div></div>
+                        </div>
+                        <div class="sb2-chart-grid">
+                            <div class="panel-box p-1" id="panel-p1" onclick="selectGridComponent('p1', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box" id="box-p1"></div><div class="p-title">客户经理销售分析</div><div class="chart-bar"><div class="bar" style="height: 40%;"></div><div class="bar" style="height: 70%;"></div><div class="bar green" style="height: 90%;"></div><div class="bar" style="height: 60%;"></div><div class="bar" style="height: 30%;"></div></div></div>
+                            <div class="panel-box p-2" id="panel-p2" onclick="selectGridComponent('p2', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box" id="box-p2"></div><div class="p-title">客户销售详情</div><table class="sb2-table"><tr><th>客户名称</th><th>销售额</th><th>订单量</th><th>产品数</th></tr><tr><td>小李</td><td>2000</td><td>20</td><td>4</td></tr><tr><td>小王</td><td>2680</td><td>48</td><td>10</td></tr><tr><td>小张</td><td>2680</td><td>48</td><td>12</td></tr></table></div>
+                            <div class="panel-box p-3" id="panel-p3" onclick="selectGridComponent('p3', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box show" id="box-p3"></div><div class="p-title">趋势分析 <span style="font-size:12px;font-weight:normal;color:var(--theme-blue);margin-left:8px;">近期 趋势</span></div><div class="chart-line"><div class="line-point" style="width:20px;"></div><div class="line-point" style="width:35px;"></div><div class="line-point" style="width:50px;"></div><div class="line-point" style="width:25px;"></div><div class="line-point" style="width:40px;"></div></div></div>
+                            <div class="panel-box p-4" id="panel-p4" onclick="selectGridComponent('p4', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box" id="box-p4"></div><div class="p-title">销售分析</div><div class="chart-pie-wrap"><div class="chart-pie"></div></div></div>
+                            <div class="panel-box p-5" id="panel-p5" onclick="selectGridComponent('p5', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box" id="box-p5"></div><div class="p-title">区域销售分析 <span style="font-size:12px;font-weight:normal;color:var(--theme-blue);margin-left:8px;">上周</span></div><div class="chart-bar"><div class="bar" style="height: 20%;"></div><div class="bar" style="height: 50%;"></div><div class="bar green" style="height: 80%;"></div><div class="bar" style="height: 35%;"></div><div class="bar orange" style="height: 45%;"></div></div></div>
+                            <div class="panel-box p-6" id="panel-p6" onclick="selectGridComponent('p6', this)" oncontextmenu="openContextMenu(event, this)"><div class="sb2-active-box" id="box-p6"></div><div class="p-title">产品线销售分析</div><div class="chart-bar"><div class="bar" style="height: 45%;"></div><div class="bar" style="height: 75%;"></div><div class="bar green" style="height: 95%;"></div><div class="bar" style="height: 55%;"></div><div class="bar orange" style="height: 25%;"></div></div></div>
+                        </div>
+                    </div>
+                `
+            }
+        };
+
+        let currentSubboard = 1;
+
+        // ========== 核心功能：子看板切换 ==========
+        function switchSubboard(el, id) {
+            document.querySelectorAll('.canvas-bottom-tabs .tab-item').forEach(item => item.classList.remove('active'));
+            el.classList.add('active');
+            currentSubboard = id;
+            const data = subboardData[id];
+            document.getElementById('leftTree').innerHTML = data.treeHTML;
+            document.getElementById('canvasContent').innerHTML = data.canvasHTML;
+            document.getElementById('guideLineV').style.display = 'none';
+            document.getElementById('guideLineH').style.display = 'none';
+            updateRightPanelFromSelected();
+            initRulers();
+        }
+
+        // ========== 核心功能：左侧树联动画布 ==========
+        function selectComponent(el, panelId) {
+            document.querySelectorAll('#leftTree .tree-leaf').forEach(item => item.classList.remove('active'));
+            el.classList.add('active');
+            const id = panelId || el.getAttribute('data-panel') || 'default';
+            document.getElementById('rightPanelTitle').innerText = el.querySelector('.leaf-name').innerText.trim();
+            document.getElementById('rightPanelSub').innerHTML = '分组面板 <span>| v0.1.0</span>';
+
+            if(currentSubboard === 2) {
+                document.querySelectorAll('#subboard-2 .sb2-active-box').forEach(box => box.classList.remove('show'));
+                const targetBox = document.getElementById(`box-${id}`);
+                if(targetBox) targetBox.classList.add('show');
+            }
+        }
+
+        // ========== 核心功能：画布点击联动左侧树 ==========
+        function selectGridComponent(panelId, el) {
+            if(currentSubboard !== 2) return;
+            const allLeaves = document.querySelectorAll('#leftTree .tree-leaf');
+            let targetLeaf = null;
+            allLeaves.forEach(leaf => {
+                if(leaf.getAttribute('data-panel') === panelId) targetLeaf = leaf;
+            });
+            if(targetLeaf) {
+                allLeaves.forEach(l => l.classList.remove('active'));
+                targetLeaf.classList.add('active');
+                document.getElementById('rightPanelTitle').innerText = targetLeaf.querySelector('.leaf-name').innerText.trim();
+                document.getElementById('rightPanelSub').innerHTML = '分组面板 <span>| v0.1.0</span>';
+            }
+            document.querySelectorAll('#subboard-2 .sb2-active-box').forEach(box => box.classList.remove('show'));
+            const targetBox = document.getElementById(`box-${panelId}`);
+            if(targetBox) targetBox.classList.add('show');
+        }
+
+        function updateRightPanelFromSelected() {
+            const activeLeaf = document.querySelector('#leftTree .tree-leaf.active');
+            if(activeLeaf) {
+                const name = activeLeaf.querySelector('.leaf-name').innerText.trim();
+                document.getElementById('rightPanelTitle').innerText = name;
+                document.getElementById('rightPanelSub').innerHTML = '分组面板 <span>| v0.1.0</span>';
+            }
+        }
+
+        // ========== 生成标尺刻度与数字 ==========
+        function initRulers() {
+            const topTrack = document.getElementById('rulerTopTrack');
+            const leftTrack = document.getElementById('rulerLeftTrack');
+            topTrack.innerHTML = '';
+            leftTrack.innerHTML = '';
+            const cornerSize = 24; 
+            const maxSize = 2000; 
+            for (let i = 0; i < maxSize; i += 50) {
+                const tick = document.createElement('div');
+                tick.className = 'ruler-tick';
+                tick.style.left = (cornerSize + i) + 'px';
+                if (i % 200 === 0 && i > 0) {
+                    tick.classList.add('ruler-tick-main-top');
+                    const text = document.createElement('span');
+                    text.innerText = i;
+                    tick.appendChild(text);
+                } else {
+                    tick.classList.add('ruler-tick-sub-top');
+                }
+                topTrack.appendChild(tick);
+            }
+            for (let i = 0; i < maxSize; i += 50) {
+                const tick = document.createElement('div');
+                tick.className = 'ruler-tick';
+                tick.style.top = (cornerSize + i) + 'px';
+                if (i % 200 === 0 && i > 0) {
+                    tick.classList.add('ruler-tick-main-left');
+                    const text = document.createElement('span');
+                    text.innerText = '-' + i;
+                    tick.appendChild(text);
+                } else {
+                    tick.classList.add('ruler-tick-sub-left');
+                }
+                leftTrack.appendChild(tick);
+            }
+        }
+
+        // ========== 从标尺拖出黄色参考线 ==========
+        let isDraggingRuler = false;
+        let guideType = '';
+        function initRulerDrag() {
+            const rulerTop = document.getElementById('rulerTopTrack');
+            const rulerLeft = document.getElementById('rulerLeftTrack');
+            const guideV = document.getElementById('guideLineV');
+            const guideH = document.getElementById('guideLineH');
+
+            rulerTop.addEventListener('mousedown', function(e) {
+                isDraggingRuler = true;
+                guideType = 'v';
+                guideV.style.display = 'block';
+                guideV.style.left = e.clientX + 'px';
+            });
+
+            rulerLeft.addEventListener('mousedown', function(e) {
+                isDraggingRuler = true;
+                guideType = 'h';
+                guideH.style.display = 'block';
+                guideH.style.top = e.clientY + 'px';
+            });
+
+            document.addEventListener('mousemove', function(e) {
+                if(!isDraggingRuler) return;
+                if(guideType === 'v') {
+                    guideV.style.left = e.clientX + 'px';
+                } else if(guideType === 'h') {
+                    guideH.style.top = e.clientY + 'px';
+                }
+            });
+
+            document.addEventListener('mouseup', function() {
+                if(isDraggingRuler) {
+                    isDraggingRuler = false;
+                    guideType = '';
+                }
+            });
+        }
+
+        // ========== 左侧树控件事件（锁、眼） ==========
+        document.getElementById('leftTree').addEventListener('click', function(e) {
+            const target = e.target.closest('i');
+            if (!target) return;
+            if (target.classList.contains('fa-lock') || target.classList.contains('fa-unlock')) {
+                const parentHeader = target.closest('.tree-node-header');
+                if (parentHeader) {
+                    const parentNode = parentHeader.closest('.tree-node');
+                    const childIcons = parentNode.querySelectorAll('.tree-leaf .leaf-actions i');
+                    childIcons.forEach(childIcon => {
+                        if (childIcon.classList.contains('fa-lock') || childIcon.classList.contains('fa-unlock')) {
+                            toggleLock(childIcon);
+                        }
+                    });
+                }
+                toggleLock(target);
+                return;
+            }
+            if (target.classList.contains('fa-eye') || target.classList.contains('fa-eye-slash')) {
+                const parentHeader = target.closest('.tree-node-header');
+                if (parentHeader) {
+                    const parentNode = parentHeader.closest('.tree-node');
+                    const childIcons = parentNode.querySelectorAll('.tree-leaf .leaf-actions i');
+                    childIcons.forEach(childIcon => {
+                        if (childIcon.classList.contains('fa-eye') || childIcon.classList.contains('fa-eye-slash')) {
+                            toggleVisibility(childIcon);
+                        }
+                    });
+                }
+                toggleVisibility(target);
+                return;
+            }
+            const leaf = e.target.closest('.tree-leaf');
+            if (leaf && !e.target.closest('.leaf-actions')) {
+                selectComponent(leaf);
+            }
+        });
+
+        function toggleLock(icon) {
+            if (icon.classList.contains('fa-lock')) icon.className = 'fas fa-unlock';
+            else icon.className = 'fas fa-lock';
+        }
+        function toggleVisibility(icon) {
+            if (icon.classList.contains('fa-eye')) icon.className = 'fas fa-eye-slash';
+            else icon.className = 'fas fa-eye';
+        }
+
+        // ========== 右键菜单事件处理 ==========
+        const menuItems = [
+            { label: '重新加载', icon: 'fa-sync-alt' },
+            { label: '重命名', icon: 'fa-pen' },
+            { label: '删除', icon: 'fa-trash-can', active: true },
+            { divider: true },
+            { label: '隐藏', icon: 'fa-eye-slash' },
+            { label: '锁定', icon: 'fa-lock' },
+            { divider: true },
+            { label: '移动组件', icon: 'fa-arrows-alt' },
+            { label: '复制组件', icon: 'fa-copy' },
+            { label: '复制交互', icon: 'fa-arrows-rotate' },
+            { label: '复制样式', icon: 'fa-paint-brush' },
+            { label: '添加到资产库', icon: 'fa-box-open' },
+            { divider: true },
+            { label: '成组', icon: 'fa-layer-group' },
+            { label: '移入到分组', icon: 'fa-arrow-right' },
+            { label: '合并到分组', icon: 'fa-code-branch' },
+            { label: '取消分组', icon: 'fa-arrows-spin' },
+            { divider: true },
+            { label: '选择图层', icon: 'fa-layer-group', hasSub: true },
+            { label: '置于顶层', icon: 'fa-arrow-up' },
+            { label: '置于底层', icon: 'fa-arrow-down' },
+            { label: '上移一层', icon: 'fa-arrow-up' },
+            { label: '下移一层', icon: 'fa-arrow-down' }
+        ];
+
+        function renderContextMenu() {
+            const menuContainer = document.getElementById('contextMenu');
+            menuContainer.innerHTML = '';
+            menuItems.forEach(item => {
+                if (item.divider) {
+                    const div = document.createElement('div');
+                    div.className = 'divider';
+                    menuContainer.appendChild(div);
+                } else {
+                    const el = document.createElement('div');
+                    el.className = 'item' + (item.active ? ' active' : '');
+                    el.innerHTML = `<i class="fas ${item.icon}"></i> <span>${item.label}</span> ${item.hasSub ? '<i class="fas fa-chevron-right sub-arrow"></i>' : ''}`;
+                    menuContainer.appendChild(el);
+                }
+            });
+        }
+
+        function openContextMenu(e, targetElement) {
+            e.preventDefault();
+            const menu = document.getElementById('contextMenu');
+            renderContextMenu();
+            let x = e.clientX;
+            let y = e.clientY;
+            const menuWidth = 190; 
+            const menuHeight = menuItems.length * 40; 
+            if (x + menuWidth > window.innerWidth) {
+                x = window.innerWidth - menuWidth - 10;
+            }
+            if (y + menuHeight > window.innerHeight) {
+                y = window.innerHeight - menuHeight - 10;
+            }
+            menu.style.left = x + 'px';
+            menu.style.top = y + 'px';
+            menu.style.display = 'block';
+            menu.dataset.targetId = targetElement.id;
+        }
+
+        function closeContextMenu() {
+            document.getElementById('contextMenu').style.display = 'none';
+        }
+
+        document.addEventListener('click', function(e) {
+            const menu = document.getElementById('contextMenu');
+            if (!menu.contains(e.target)) {
+                closeContextMenu();
+            }
+        });
+
+        // ========== 通用 UI 组件函数 ==========
+        function switchTab(el, tabId) {
+            document.querySelectorAll('.right-tabs .tab').forEach(item => item.classList.remove('active'));
+            el.classList.add('active');
+        }
+        function toggleGroup(el) { el.classList.toggle('open'); }
+        function toggleSwitch(el) { el.classList.toggle('active'); }
+
+        // ========== 左右拖拽功能 ==========
+        let resizeTarget = null;
+        let startX = 0, startWidth = 0, isResizing = false;
+        function initResize(handleId, panelId, isLeftPanel = true) {
+            const handle = document.getElementById(handleId);
+            const panel = document.getElementById(panelId);
+            handle.addEventListener('mousedown', function(e) {
+                isResizing = true; startX = e.clientX; startWidth = panel.offsetWidth;
+                resizeTarget = { panel, isLeftPanel, startX, startWidth };
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+            });
+        }
+        document.addEventListener('mousemove', function(e) {
+            if (!isResizing || !resizeTarget) return;
+            const diff = e.clientX - resizeTarget.startX;
+            let newWidth = resizeTarget.startWidth;
+            if (resizeTarget.isLeftPanel) { newWidth = resizeTarget.startWidth + diff; } 
+            else { newWidth = resizeTarget.startWidth - diff; }
+            if (newWidth < 280) newWidth = 280;
+            if (newWidth > 600) newWidth = 600;
+            resizeTarget.panel.style.width = newWidth + 'px';
+        });
+        document.addEventListener('mouseup', function() {
+            if (isResizing) { isResizing = false; resizeTarget = null; document.body.style.cursor = 'default'; document.body.style.userSelect = 'auto'; }
+        });
+
+        // ========== 初始化 ==========
+        document.addEventListener('DOMContentLoaded', () => {
+            switchSubboard(document.querySelector('.canvas-bottom-tabs .tab-item.active'), 1);
+            initResize('resizeLeft', 'leftModule', true);
+            initResize('resizeRight', 'rightModule', false);
+            initRulerDrag(); // 启用标尺拖拽
+        });
+    </script>
+</body>
+</html>

@@ -91,8 +91,6 @@ const SupersplatDownloadPage: React.FC = () => {
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [errorModalOpen, setErrorModalOpen] = useState(false);
   const [errorDetail, setErrorDetail] = useState<{ modelId: string; message: string; detail: string } | null>(null);
-  const [healthStatus, setHealthStatus] = useState<{ healthy: boolean; checks: Record<string, any> } | null>(null);
-  const [healthChecking, setHealthChecking] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const [previewModel, setPreviewModel] = useState<SuperSplatTask | null>(null);
@@ -138,19 +136,6 @@ const SupersplatDownloadPage: React.FC = () => {
       }
     };
   }, [tasks, fetchTasks]);
-
-  // 健康检查
-  const handleHealthCheck = async () => {
-    setHealthChecking(true);
-    try {
-      const res = await supersplatApi.healthCheck();
-      setHealthStatus(res.data);
-    } catch (err) {
-      message.error('健康检查失败');
-    } finally {
-      setHealthChecking(false);
-    }
-  };
 
   // 显示错误详情
   const showErrorDetail = (record: SuperSplatTask) => {

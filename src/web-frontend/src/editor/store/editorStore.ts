@@ -685,7 +685,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
     endDrag: (result) => {
       const dropped = result?.success ?? false;
 
-      set((state) => ({
+      set(() => ({
         drag: {
           ...INITIAL_DRAG,
           phase: dropped ? 'dropped' : 'idle',

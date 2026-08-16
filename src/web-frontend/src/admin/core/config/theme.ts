@@ -96,14 +96,9 @@ export const lightTheme: ThemeConfig = {
       rowHoverBg: '#f7f8ff',
       borderColor: '#f0f0f0',
       cellPaddingBlock: 12,
-      cellPaddingBlockLG: 14,
       cellPaddingBlockSM: 8,
       cellPaddingInline: 16,
-      cellPaddingInlineLG: 20,
-      cellPaddingInlineSM: 12,
       fontSize: 13,
-      headerFontSize: 13,
-      rowExpandedBg: '#fafafa',
     },
     Card: {
       boxShadowTertiary: '0 2px 8px rgba(0, 0, 0, 0.04)',
@@ -114,7 +109,6 @@ export const lightTheme: ThemeConfig = {
     Tabs: {
       // 参考图：下划线式，选中态清晰
       cardBg: '#fff',
-      titleFontSize: 14,
       horizontalItemPadding: '10px 0',
       horizontalItemGutter: 24,
       inkBarColor: PRIMARY_COLOR,
@@ -127,19 +121,15 @@ export const lightTheme: ThemeConfig = {
     },
     Form: {
       // 两列弹窗表单的标签/控件间距
-      labelPadding: '0 0 6px',
       itemMarginBottom: 18,
       verticalLabelPadding: '0 0 6px',
     },
     Modal: {
       contentBg: '#fff',
       headerBg: '#fff',
-      titleFontSize: 16,
       borderRadiusLG: 12,
     },
-    Drawer: {
-      titleFontSize: 16,
-    },
+    Drawer: {},
     Tree: {
       nodeSelectedBg: 'rgba(102, 126, 234, 0.12)',
       nodeHoverBg: 'rgba(102, 126, 234, 0.08)',

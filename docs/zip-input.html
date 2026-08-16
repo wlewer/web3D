@@ -3,156 +3,187 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>3DGS 压缩包信息查看器</title>
+    <title>3DGS 压缩包信息查看器（数据驱动版）</title>
     <style>
         body { margin: 0; overflow: hidden; background-color: #111; color: #ccc; font-family: 'Segoe UI', sans-serif; }
-        #ui-container { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(30,30,30,0.9); padding: 20px 30px; border-radius: 12px; z-index: 10; border: 1px solid #444; text-align: left; width: 90%; max-width: 650px; max-height: 95vh; overflow-y: auto; backdrop-filter: blur(8px); box-shadow: 0 8px 32px rgba(0,0,0,0.8); scrollbar-width: thin; scrollbar-color: #555 #222; }
+        #ui-container { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(30,30,30,0.9); padding: 20px 30px; border-radius: 12px; z-index: 10; border: 1px solid #444; text-align: left; width: 90%; max-width: 720px; max-height: 95vh; overflow-y: auto; backdrop-filter: blur(8px); box-shadow: 0 8px 32px rgba(0,0,0,0.8); scrollbar-width: thin; scrollbar-color: #555 #222; }
         #ui-container::-webkit-scrollbar { width: 6px; } #ui-container::-webkit-scrollbar-thumb { background: #555; border-radius: 4px; }
-        h2 { text-align: center; margin: 0 0 15px 0; font-weight: 400; font-size: 18px; color: #eee; }
+        h2 { text-align: center; margin: 0 0 6px 0; font-weight: 400; font-size: 18px; color: #eee; }
+        .hint { text-align: center; font-size: 12px; color: #888; margin: 0 0 14px 0; }
         input[type="file"] { display: block; margin: 0 auto 15px auto; padding: 12px 20px; cursor: pointer; background: #333; border: 2px dashed #666; color: #eee; border-radius: 6px; width: 100%; box-sizing: border-box; }
         #loading-bar { display: none; width: 100%; height: 4px; background: #333; margin: 10px 0; border-radius: 4px; overflow: hidden; }
         #loading-progress { height: 100%; width: 0%; background: #4CAF50; transition: width 0.2s ease-out; }
-        
-        /* 信息面板样式 */
-        .section-title { font-weight: bold; color: #eee; margin-top: 10px; border-bottom: 1px solid #444; padding-bottom: 4px; }
+        .section-title { font-weight: bold; color: #eee; margin-top: 12px; border-bottom: 1px solid #444; padding-bottom: 4px; font-size: 14px; }
         .info-box { background: #1c1c1c; padding: 10px; border-radius: 6px; font-family: monospace; font-size: 13px; margin: 8px 0; overflow-x: auto; border: 1px solid #333; }
-        .file-item { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; }
-        .file-item.found { color: #69db7c; }
-        .file-item.missing { color: #ff6b6b; text-decoration: line-through; }
+        .file-item { display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px solid #222; gap: 8px; }
+        .file-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .file-item .tag { flex: 0 0 auto; font-size: 11px; }
+        .found { color: #69db7c; }
+        .missing { color: #ff6b6b; text-decoration: line-through; }
+        .present { color: #69db7c; }
         .status-msg { text-align: center; margin-top: 10px; font-weight: bold; }
         .error-text { color: #ff6b6b; }
         .success-text { color: #69db7c; }
-        #jsonPreview { white-space: pre-wrap; word-break: break-all; max-height: 250px; overflow-y: auto; font-size: 12px; }
+        .warn-text { color: #ffd43b; }
+        #jsonPreview { white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; font-size: 12px; }
+        .kv { display: flex; justify-content: space-between; padding: 1px 0; }
+        .kv .k { color: #9aa; }
+        .kv .v { color: #eee; }
     </style>
-    
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-    <script type="importmap">
-        {
-            "imports": {
-                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
-            }
-        }
-    </script>
+
+    <!-- 国内镜像（npmmirror），替代 cdnjs 等国外源 -->
+    <script src="https://registry.npmmirror.com/jszip/3.10.1/files/dist/jszip.min.js"></script>
 </head>
 <body>
 
     <div id="ui-container">
-        <h2>📂 上传 RAR / ZIP 查看内部信息</h2>
-        <input type="file" id="fileUpload" accept=".rar,.zip">
+        <h2>📦 3DGS 压缩包信息查看器</h2>
+        <p class="hint">数据驱动校验：从 meta.json 的 files 数组反推所需切片并逐一核对（生产环境由 splat-transform 的 ZipReadFileSystem 接管）</p>
+        <input type="file" id="fileUpload" accept=".zip">
         <div id="loading-bar"><div id="loading-progress"></div></div>
-        
-        <!-- 信息展示面板 -->
+
         <div id="info-panel" style="display:none;">
-            <div class="section-title">📄 解析到的文件清单：</div>
+            <div class="section-title">📄 文件清单（按 FormatIngestor 路由分类）：</div>
             <div id="fileList" class="info-box"></div>
 
-            <div class="section-title">⚙️ Meta.json 核心信息：</div>
+            <div class="section-title">⚙️ SOG meta.json 核心信息：</div>
+            <div id="statBox" class="info-box"></div>
             <div id="jsonPreview" class="info-box">等待读取...</div>
+
+            <div class="section-title">🔍 切片完整性（由 meta.json.files 驱动）：</div>
+            <div id="tileCheck" class="info-box"></div>
 
             <div id="renderStatus" class="status-msg"></div>
         </div>
     </div>
 
-    <script type="module">
-        import * as THREE from 'three';
-        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    <script>
+        // —— 工具 ——
+        const $ = (id) => document.getElementById(id);
+        const setProgress = (p) => { $('loading-bar').style.display = 'block'; $('loading-progress').style.width = p + '%'; };
 
-        // 获取UI元素
-        const fileInput = document.getElementById('fileUpload');
-        const infoPanel = document.getElementById('info-panel');
-        const fileListEl = document.getElementById('fileList');
-        const jsonPreviewEl = document.getElementById('jsonPreview');
-        const renderStatus = document.getElementById('renderStatus');
-        const loadingBar = document.getElementById('loading-bar');
-        const loadingProgress = document.getElementById('loading-progress');
+        // 3DGS / 网格 / 点云 扩展名 → FormatIngestor 路由分类
+        const ROUTE = {
+            splat: ['.ply', '.splat', '.spz', '.sog', '.ksplat', '.lcc'],
+            mesh:  ['.glb', '.gltf', '.obj', '.stl', '.fbx'],
+            point: ['.pcd'],
+        };
+        const routeOf = (ext) => {
+            if (ROUTE.splat.includes(ext)) return 'SplatLoader(3DGS)';
+            if (ROUTE.mesh.includes(ext))  return 'MeshLoader(网格)';
+            if (ROUTE.point.includes(ext)) return 'PointLoader(点云)';
+            if (ext === '.webp')  return 'SOG 切片';
+            if (ext === '.json')  return '配置/meta';
+            return '其他';
+        };
+        const basename = (p) => p.split('/').pop();
 
-        function updateProgress(percent) { loadingBar.style.display = 'block'; loadingProgress.style.width = percent + '%'; }
-
-        // 提取函数：RAR 按需加载
-        async function parseRar(uint8Array) {
-            const { default: initUnrar, Archive } = await import('unrar-wasm');
-            const wasm = await initUnrar({ locateFile: (path) => `https://cdn.jsdelivr.net/npm/unrar-wasm/${path}` });
-            return new Archive(uint8Array);
+        // 递归收集 meta.json 中所有 `files` 字符串数组（兼容 V1/V2/未来结构）
+        function collectTileFiles(obj, acc = []) {
+            if (!obj || typeof obj !== 'object') return acc;
+            for (const [k, v] of Object.entries(obj)) {
+                if (k === 'files' && Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+                    acc.push(...v);
+                } else if (typeof v === 'object') {
+                    collectTileFiles(v, acc);
+                }
+            }
+            return acc;
         }
 
-        fileInput.addEventListener('change', async (event) => {
-            const file = event.target.files[0];
+        $('fileUpload').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
             if (!file) return;
-            
-            infoPanel.style.display = 'block';
-            fileListEl.innerHTML = '正在读取压缩包...';
-            jsonPreviewEl.textContent = '解析中...';
-            renderStatus.innerHTML = '读取中...';
-            updateProgress(0);
+            $('info-panel').style.display = 'block';
+            $('fileList').innerHTML = '正在读取压缩包...';
+            $('statBox').innerHTML = '';
+            $('jsonPreview').textContent = '解析中...';
+            $('tileCheck').innerHTML = '';
+            $('renderStatus').innerHTML = '读取中...';
+            setProgress(0);
 
             try {
-                const buffer = await file.arrayBuffer();
-                const uint8Array = new Uint8Array(buffer);
-                let fileDataMap = new Map();
+                const buf = await file.arrayBuffer();
+                const zip = await JSZip.loadAsync(new Uint8Array(buf));
+                setProgress(40);
 
-                // 1. 解析压缩包，提取文件名和文件对象
-                if (file.name.endsWith('.zip')) {
-                    const zip = await JSZip.loadAsync(uint8Array);
-                    zip.forEach((relativePath, zipEntry) => { if (!zipEntry.dir) fileDataMap.set(zipEntry.name, zipEntry); });
-                } else if (file.name.endsWith('.rar')) {
-                    const archive = await parseRar(uint8Array);
-                    const fileList = archive.getFileList();
-                    for (const fileInfo of fileList) { fileDataMap.set(fileInfo.name, archive.extract(fileInfo)); }
-                } else { throw new Error("不支持的文件格式，仅支持 ZIP/RAR"); }
-                
-                updateProgress(50);
-
-                // 2. 打印文件清单 (您想看的信息列表!)
+                // 1) 文件清单 + 路由分类
+                const entries = [];
+                zip.forEach((rel, entry) => { if (!entry.dir) entries.push(entry.name); });
+                entries.sort();
+                const extCount = {};
                 let listHtml = '';
-                const sortedKeys = Array.from(fileDataMap.keys()).sort();
-                sortedKeys.forEach(name => {
-                    listHtml += `<div class="file-item found">✅ ${name}</div>`;
-                });
-                fileListEl.innerHTML = listHtml;
-
-                // 3. 提取并打印 JSON 内容
-                let metaFileData = null;
-                for (let [key, value] of fileDataMap) {
-                    if (key.endsWith('meta.json')) { metaFileData = value; break; }
+                for (const name of entries) {
+                    const ext = name.toLowerCase().slice(name.lastIndexOf('.'));
+                    const route = routeOf(ext);
+                    extCount[route] = (extCount[route] || 0) + 1;
+                    listHtml += `<div class="file-item found"><span class="name">✅ ${name}</span><span class="tag">${route}</span></div>`;
                 }
+                $('fileList').innerHTML = listHtml || '<span class="missing">空包</span>';
+                setProgress(60);
 
-                if (!metaFileData) {
-                    jsonPreviewEl.textContent = '⚠️ 未在压缩包内找到 meta.json 文件';
-                    renderStatus.innerHTML = '<span class="error-text">❌ 状态：缺少核心配置，无法进行 3D 渲染。</span>';
-                    updateProgress(100);
+                // 2) 找 meta.json（任一以 meta.json 结尾的条目）
+                const metaEntries = entries.filter((n) => n.toLowerCase().endsWith('meta.json'));
+                if (metaEntries.length === 0) {
+                    $('jsonPreview').textContent = '⚠️ 未找到 meta.json —— 这不是 SOG 流式包。';
+                    const routes = Object.entries(extCount).filter(([r]) => r.startsWith('Splat') || r.startsWith('Mesh') || r.startsWith('Point'));
+                    $('renderStatus').innerHTML = routes.length
+                        ? `<span class="warn-text">ℹ️ 非 SOG 包，但检测到可路由对象：${routes.map(([r, c]) => r + '×' + c).join('，')}。FormatIngestor 将按多节点批量 ingest。</span>`
+                        : `<span class="warn-text">ℹ️ 未识别到 3D 模型文件。</span>`;
+                    setProgress(100);
                     return;
                 }
 
-                let metaStr = '';
-                if (metaFileData.async) { metaStr = await metaFileData.async("text"); } 
-                else { metaStr = new TextDecoder('utf-8').decode(metaFileData); }
-                
-                const meta = JSON.parse(metaStr);
-                // 格式化 JSON 以便阅读
-                jsonPreviewEl.textContent = JSON.stringify(meta, null, 2);
+                const metaText = await zip.file(metaEntries[0]).async('text');
+                const meta = JSON.parse(metaText);
+                $('jsonPreview').textContent = JSON.stringify(meta, null, 2);
 
-                // 4. 检查必要文件是否齐全
-                const required = ['meta.json', 'means_l.webp', 'means_u.webp', 'quats.webp', 'scales.webp', 'sh0.webp'];
+                // 3) 头部体检（对应 splat-transform 的 statSogSource，不解码 webp）
+                const version = meta.version;
+                const count = meta.count;
+                const model = meta.model || 'default(未标注)';
+                const shBands = meta.shN && meta.shN.bands ? meta.shN.bands : 0;
+                const sogType = version === 2 ? 'SOG V2（codebook 量化）'
+                              : version === undefined ? 'SOG V1（legacy，无 version 字段）'
+                              : '未知 version=' + version;
+                $('statBox').innerHTML = [
+                    ['SOG 类型', sogType],
+                    ['高斯数量 count', count ?? '—'],
+                    ['模型标记 model', model],
+                    ['SH 阶数 bands', shBands + (shBands ? `（含 ${shBands} 阶球谐）` : '（仅 DC，无高阶）')],
+                    ['meta 来源', metaEntries[0]],
+                ].map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
+
+                // 4) 切片完整性：由 meta.json.files 驱动
+                const required = [...new Set(collectTileFiles(meta))];
+                const presentSet = new Set(entries);
+                const baseSet = new Set(entries.map(basename));
                 const missing = [];
-                for (const r of required) {
-                    let found = false;
-                    for (let [key] of fileDataMap) { if (key.endsWith(r)) { found = true; break; } }
-                    if (!found) missing.push(r);
+                let tileHtml = '';
+                for (const t of required) {
+                    const ok = presentSet.has(t) || baseSet.has(basename(t));
+                    if (ok) {
+                        tileHtml += `<div class="file-item present"><span class="name">✅ ${t}</span><span class="tag">切片存在</span></div>`;
+                    } else {
+                        missing.push(t);
+                        tileHtml += `<div class="file-item missing"><span class="name">❌ ${t}</span><span class="tag">缺失</span></div>`;
+                    }
                 }
+                tileHtml = `<div class="kv" style="border-bottom:1px solid #333;margin-bottom:4px"><span class="k">期望切片数</span><span class="v">${required.length}</span></div>` + tileHtml;
+                $('tileCheck').innerHTML = tileHtml || '<span class="warn-text">meta.json 中未声明任何 files 切片</span>';
+                setProgress(90);
 
-                if (missing.length > 0) {
-                    renderStatus.innerHTML = `<span class="error-text">❌ 状态：缺失以下关键文件 (无法 3D 渲染)：<br> ${missing.join(', ')}</span>`;
+                // 5) 结论
+                if (missing.length === 0) {
+                    $('renderStatus').innerHTML = `<span class="success-text">✅ 状态：SOG 切片齐全，可渲染 + 编辑 + 数据联动（即使无源 ply/sog 也能工作）。</span>`;
                 } else {
-                    renderStatus.innerHTML = `<span class="success-text">✅ 状态：全部文件齐全，可以进行 3D 渲染！</span>`;
-                    // 这里触发真正的3D渲染逻辑 (鉴于您要列表先，我这里只提示渲染就绪)
+                    $('renderStatus').innerHTML = `<span class="error-text">❌ 状态：缺失 ${missing.length} 个切片，无法完整渲染：<br>${missing.join('<br>')}</span>`;
                 }
-
-                updateProgress(100);
-            } catch (error) {
-                console.error(error);
-                fileListEl.innerHTML = `<span class="error-text">解析失败: ${error.message}</span>`;
-                updateProgress(0);
+                setProgress(100);
+            } catch (err) {
+                console.error(err);
+                $('fileList').innerHTML = `<span class="error-text">解析失败: ${err.message}</span>`;
+                setProgress(0);
             }
         });
     </script>
