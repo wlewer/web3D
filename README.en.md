@@ -92,7 +92,7 @@ Web3D is a full-stack 3D model generation and management platform that integrate
 
 | Layer | Technology |
 |:---|:---|
-| **Framework** | React 18 + TypeScript 6 + Vite 8 |
+| **Framework** | React 18 + TypeScript 5 + Vite 5 |
 | **UI Components** | Ant Design 5 + @ant-design/icons |
 | **3D Rendering** | Three.js (0.180) + threepipe + @react-three/fiber + @react-three/drei |
 | **3DGS Rendering** | PlayCanvas + SuperSplat + @playcanvas/splat-transform |
@@ -379,6 +379,26 @@ Frontend Rendering Pipeline:
 
 ---
 
+## 🤝 Community & Support
+
+We don't have a public GitHub Discussions community yet, but you're welcome to reach out through the channels below for help, feedback, or the latest project updates.
+
+### Feedback & Issues
+
+- Found a bug or have a feature request? Please submit it via [GitHub Issues](https://github.com/wlewer/web3D/issues) with reproduction steps and environment details.
+- For business cooperation or private deployment inquiries, please contact us via Enterprise WeChat assistant.
+
+### Contact Us
+
+| Enterprise WeChat Assistant | WeChat Official Account |
+|:---|:---|
+| Scan to add the assistant and join the tech exchange group | Scan to follow for product updates and tutorials |
+| ![Enterprise WeChat Assistant](docs/mobile-ui-designs/企业微信.png) | ![WeChat Official Account](docs/mobile-ui-designs/企业公众号.jpg) |
+
+> 💡 **Tip**: The Enterprise WeChat assistant processes group join requests during working hours. Please include “Web3D Tech Exchange” in your request note.
+
+---
+
 ## 📜 License
 
 MIT License
@@ -413,4 +433,4 @@ MIT License
 
 ---
 
-*Last updated: 2026-07-19*
+*Last updated: 2026-08-17*
