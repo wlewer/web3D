@@ -1,5 +1,7 @@
 # Web3D Platform - 3D Model Generation & Management Platform
 
+> English | [中文](README.md)
+
 ## 📋 Introduction
 
 Web3D is a full-stack 3D model generation and management platform that integrates multiple AI 3D generation engines, providing an all-in-one solution from model generation, display, management to a website template engine. It supports **image-to-3D model generation**, **3D model gallery display**, **unified admin control**, and more.
