@@ -134,7 +134,7 @@ Web3D 是一个全栈 3D 模型生成与管理平台，集成多种 AI 3D 生成
 
 | 层级 | 技术选型 |
 |:---|:---|
-| **框架** | React 18 + TypeScript 6 + Vite 8 |
+| **框架** | React 18 + TypeScript 5 + Vite 5 |
 | **UI 组件** | Ant Design 5 + @ant-design/icons |
 | **3D 渲染** | Three.js (0.180) + threepipe + @react-three/fiber + @react-three/drei |
 | **3DGS 渲染** | PlayCanvas + SuperSplat + @playcanvas/splat-transform |
@@ -453,6 +453,26 @@ NavMenu (树形结构)
 
 ---
 
+## 🤝 社区与支持
+
+我们暂时没有公开的 GitHub Discussions 社区，但仍欢迎你通过以下渠道获取帮助、反馈问题或了解项目最新进展。
+
+### 反馈问题
+
+- 遇到 bug 或功能建议？请通过 [GitHub Issues](https://github.com/wlewer/web3D/issues) 提交，附上复现步骤和环境信息。
+- 商务合作或私有化部署咨询，请通过企业微信小助手联系。
+
+### 联系我们
+
+| 企业微信小助手 | 微信公众号 |
+|:---|:---|
+| 扫码添加小助手，加入技术交流群 | 扫码关注公众号，获取产品动态与教程 |
+| ![企业微信小助手](docs/mobile-ui-designs/企业微信.png) | ![微信公众号](docs/mobile-ui-designs/企业公众号.jpg) |
+
+> 💡 **提示**：企业微信小助手工作时间会定期处理入群申请，请备注“Web3D 技术交流”。
+
+---
+
 ## 📜 License
 
 MIT License
@@ -543,4 +563,4 @@ MIT License
 
 ---
 
-*最后更新：2026-08-06*
+*最后更新：2026-08-17*
