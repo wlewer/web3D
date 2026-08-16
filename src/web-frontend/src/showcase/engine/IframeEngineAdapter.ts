@@ -17,6 +17,8 @@ interface ViewerMessage {
   type: string;
   content?: string | object;
   value?: unknown;
+  /** 额外负载（如 modelTransform） */
+  payload?: Record<string, any>;
 }
 
 // iframe 加载状态回调

@@ -6,9 +6,11 @@
  *
  * 与 WebGPUDetector 协同，UI 提示、引擎推荐、EngineManager 三处共用此枚举。
  */
-export enum GPUTier {
-  LOW = 'low',
-  MEDIUM = 'medium',
-  HIGH = 'high',
-  ULTRA = 'ultra',
-}
+export const GPUTier = {
+  LOW: 'low',
+  MEDIUM: 'medium',
+  HIGH: 'high',
+  ULTRA: 'ultra',
+} as const;
+
+export type GPUTier = (typeof GPUTier)[keyof typeof GPUTier];

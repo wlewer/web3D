@@ -542,7 +542,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
-                        modelTransform={m.modelTransform}
+                        modelTransform={m.modelTransform as any}
                         layout="compact"
                         autoCenter={true}
                         margin={1.8}
@@ -576,7 +576,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
-                        modelTransform={m.modelTransform}
+                        modelTransform={m.modelTransform as any}
                         layout="compact"
                         autoCenter={true}
                         margin={2.0}
@@ -607,7 +607,7 @@ export function Week2ComponentsTest() {
               <UniversalGaussianCardV3
                 ref={v3Ref}
                 modelUrl={model.url}
-                modelTransform={model.modelTransform}
+                modelTransform={model.modelTransform as any}
                 layout={layout}
                 autoCenter={true}
                 margin={margin}

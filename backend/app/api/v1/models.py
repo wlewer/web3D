@@ -1086,10 +1086,13 @@ async def import_model_by_path(
 ):
     """
     通过文件路径直接导入模型到模型库（用于模型格式转换后的导入）
-    请求体: { name, format, file_path, file_size?, category? }
-    
+    请求体: { name, format, file_path, file_size?, category?, metadata_json? }
+
     支持流式格式 (meta.json + webp): format="auto"/"streaming" 时自动识别，
     计算目录总大小，设置 stream_url 和元数据标记。
+
+    ★ 关联原型文件：若模型库中已存在同名/同原文件记录，则更新原记录的 stream_url，
+      而非创建重复条目，保证前端加载时优先走 json+webp 流式。
     """
     body = await request.json()
     name = body.get("name", "未命名模型")
@@ -1097,12 +1100,31 @@ async def import_model_by_path(
     file_path_val = body.get("file_path", "")
     file_size = body.get("file_size", 0)
     category = body.get("category", "other")
+    metadata_json = body.get("metadata_json", {}) or {}
+    original_name = body.get("original_name") or name
 
     if not file_path_val:
         raise HTTPException(status_code=400, detail="file_path 不能为空")
 
-    # 验证模型文件是否存在
-    model_file = Path(file_path_val)
+    # 标准化路径：兼容相对路径、目录路径、URL 路径
+    models_root = Path(__file__).resolve().parent.parent.parent.parent.parent / "models"
+    raw_path = Path(file_path_val)
+
+    # 先尝试按相对于 models 根目录解析
+    if not raw_path.is_absolute():
+        candidates = [models_root / file_path_val, Path.cwd() / file_path_val]
+        for cand in candidates:
+            if cand.exists():
+                raw_path = cand
+                break
+
+    # 如果传入的是目录且是流式目录，自动定位到 meta.json
+    if raw_path.is_dir():
+        meta_candidate = raw_path / "meta.json"
+        if meta_candidate.exists():
+            raw_path = meta_candidate
+
+    model_file = raw_path
     if not model_file.exists():
         raise HTTPException(status_code=404, detail=f"模型文件不存在: {file_path_val}")
 
@@ -1114,13 +1136,9 @@ async def import_model_by_path(
     )
 
     # 确定最终的 format 字段值 (数据库 ENUM 现在支持 'streaming')
-    if is_streaming:
-        db_format = "streaming"
-    else:
-        db_format = fmt
+    db_format = "streaming" if is_streaming else fmt
 
     # 将本地绝对路径转为 /static-models/ URL
-    models_root = Path(__file__).resolve().parent.parent.parent.parent.parent / "models"
     try:
         relative_path = model_file.resolve().relative_to(models_root.resolve())
         model_url = f"/static-models/{relative_path.as_posix()}"
@@ -1133,7 +1151,7 @@ async def import_model_by_path(
     if is_streaming:
         task_dir = model_file.parent  # meta.json 所在目录
         stream_url = model_url  # meta.json URL 就是 stream_url
-        
+
         # 计算目录总大小（meta.json + 所有 webp 纹理）
         if not file_size:
             total_size = 0
@@ -1141,7 +1159,7 @@ async def import_model_by_path(
                 if f.is_file() and f.suffix.lower() in ('.json', '.webp'):
                     total_size += f.stat().st_size
             file_size = total_size if total_size > 0 else model_file.stat().st_size
-        
+
         # 收集纹理文件列表
         textures = sorted([
             f.name for f in task_dir.iterdir()
@@ -1153,8 +1171,9 @@ async def import_model_by_path(
             "textures": textures,
             "texture_count": len(textures),
             "source": "local_conversion",
+            "converted_from": original_name,
         }
-        
+
         logger.info(
             f"Importing streaming model: dir={task_dir}, "
             f"size={file_size}B, textures={len(textures)}, "
@@ -1164,14 +1183,91 @@ async def import_model_by_path(
     if not file_size:
         file_size = model_file.stat().st_size
 
-    # ★ 流式模型自动通过审核（已是转换验证过的本地生成文件）
-    auto_status = "approved" if is_streaming else "pending"
-
     # 合并元数据
-    existing_meta = body.get("metadata_json", {}) or {}
-    if isinstance(existing_meta, dict):
-        existing_meta.update(metadata_extra)
-    final_meta = existing_meta if existing_meta else metadata_extra
+    if isinstance(metadata_json, dict):
+        metadata_json.update(metadata_extra)
+    final_meta = metadata_json if metadata_json else metadata_extra
+
+    # ★ 关联原型记录：按 name / original_name / model_url / stream_url 匹配已有模型
+    existing_model = None
+    search_terms = [name, original_name]
+    for term in search_terms:
+        if not term:
+            continue
+        # 去掉扩展名后匹配，兼容 "文物馆.sog" 与数据库里 "文物馆"
+        base_term = Path(term).stem
+        result = await db.execute(
+            select(Model3D).where(
+                or_(
+                    Model3D.name == term,
+                    Model3D.name == base_term,
+                    Model3D.display_name == term,
+                    Model3D.display_name == base_term,
+                    Model3D.model_url.ilike(f"%{term}"),
+                    Model3D.stream_url.ilike(f"%{term}") if stream_url else False,
+                )
+            )
+        )
+        existing_model = result.scalar_one_or_none()
+        if existing_model:
+            break
+
+    # ★ 兜底：按最终 URL 精确去重，避免同名/同路径产生重复记录
+    if not existing_model:
+        url_check = await db.execute(
+            select(Model3D).where(
+                or_(
+                    Model3D.model_url == model_url,
+                    Model3D.stream_url == stream_url if stream_url else False,
+                )
+            )
+        )
+        existing_model = url_check.scalar_one_or_none()
+
+    if is_streaming and existing_model:
+        # 更新原型记录：保留原模型文件作为 fallback，优先使用流式
+        existing_model.model_url_fallback = existing_model.model_url
+        existing_model.model_url = model_url
+        existing_model.stream_url = stream_url
+        existing_model.format = "streaming"
+        existing_model.file_size = file_size
+        # 仅当原记录已在模型库中（approved 状态）才保持 approved；否则保持原审核状态
+        if existing_model.status != "approved":
+            existing_model.status = "approved" if existing_model.data_source in ("upload", "library") else existing_model.status
+        if final_meta:
+            existing_meta = existing_model.metadata_json or {}
+            if isinstance(existing_meta, dict):
+                existing_meta.update(final_meta)
+                existing_model.metadata_json = existing_meta
+            else:
+                existing_model.metadata_json = final_meta
+        await db.commit()
+        await db.refresh(existing_model)
+        logger.info(
+            f"Model upserted from conversion: {existing_model.name} "
+            f"({db_format}, {file_size} bytes) by {current_user.username}, "
+            f"stream_url={stream_url}"
+        )
+        return {
+            "success": True,
+            "id": existing_model.id,
+            "name": existing_model.name,
+            "format": db_format,
+            "model_url": model_url,
+            "model_url_fallback": existing_model.model_url_fallback,
+            "stream_url": stream_url,
+            "file_size": file_size,
+            "status": existing_model.status,
+            "is_streaming": True,
+            "metadata": final_meta,
+            "message": f"模型 {existing_model.name} 已更新为流式格式",
+            "upserted": True,
+        }
+
+    # ★ 2026-08-16 修复：本地转换生成的流式模型 NOT 自动 approved。
+    # 只有「从模型库已有记录更新格式」或「管理员显式导入已审核资源」才直接 approved；
+    # 本地目录上传后转换出的新流式资源必须进入待审核，防止官网直接显示未审模型。
+    auto_status = "pending"
 
     new_model = Model3D(
         id=str(uuid.uuid4()),
@@ -1185,6 +1281,7 @@ async def import_model_by_path(
         stream_url=stream_url,
         metadata_json=final_meta if final_meta else None,
         created_by=current_user.id,
+        data_source="conversion",
     )
 
     db.add(new_model)

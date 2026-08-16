@@ -43,7 +43,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
   }, [autoPlay]);
 
   // 挂起的自动切换 timeout，暂停时必须取消，避免暂停后仍然切换一次
-  const pendingTransitionRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTransitionRef = useRef<number | null>(null);
 
   // 侧边提示已移除
 

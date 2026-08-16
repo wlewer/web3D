@@ -65,7 +65,7 @@ export default function ModelRail({
   if (!models || models.length <= 1) return null;
 
   return (
-    <div className="gallery-modal-rail" ref={railRef}>
+    <div className="gallery-modal-rail" ref={railRef as any}>
       <button
         className="gallery-modal-rail-arrow-up"
         onClick={(e) => {

@@ -146,7 +146,7 @@ interface RenderEngineRecord {
 }
 
 const AdminMenuManagement: React.FC = () => {
-  const [scope, setScope] = useState<'admin' | 'website'>('website');
+  const [scope, setScope] = useState<'admin' | 'website' | 'directory'>('website');
   const [data, setData] = useState<MenuRow[]>([]);
   const [flatList, setFlatList] = useState<MenuRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -536,7 +536,7 @@ const AdminMenuManagement: React.FC = () => {
           title: typeof n.label === 'string' ? n.label : n.label?.zh,
           value: n.id,
           key: n.id,
-          disabled: forbidden.has(n.id), // ★ 自身/子孙禁用，防止循环父级
+          disabled: forbidden.has(n.id || ''), // ★ 自身/子孙禁用，防止循环父级
         });
       }
     });
@@ -551,16 +551,16 @@ const AdminMenuManagement: React.FC = () => {
         const IconComp = row.icon ? iconMap[row.icon] : null;
         const txt = typeof label === 'string' ? label : label?.zh || '';
         const hasChildren = !!row.children?.length;
-        const isExpanded = expandedKeys.includes(row.id);
+        const isExpanded = expandedKeys.includes(row.id || '');
         // ★ 展开箭头紧贴菜单名称前面（参考 FastAPIAdmin 风格）
         const expandArrow = hasChildren ? (
           <span
             onClick={(e) => {
               e.stopPropagation();
               if (isExpanded) {
-                setExpandedKeys(expandedKeys.filter(k => k !== row.id));
+                setExpandedKeys(expandedKeys.filter(k => k !== (row.id || '')));
               } else {
-                setExpandedKeys([...expandedKeys, row.id]);
+                setExpandedKeys([...expandedKeys, row.id || '']);
               }
             }}
             style={{
@@ -683,7 +683,6 @@ const AdminMenuManagement: React.FC = () => {
         okText="保存"
         cancelText="取消"
         destroyOnHidden
-        id={scope === 'directory' ? 'directory-menu-modal' : (scope === 'website' ? 'website-menu-modal' : 'admin-menu-modal')}
       >
         <Form form={form} layout="vertical" requiredMark>
           <Tabs

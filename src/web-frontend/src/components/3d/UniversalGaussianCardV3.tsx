@@ -94,6 +94,8 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
     startOrbit: (d) => viewerRef.current?.startOrbit(d),
     stopOrbit: () => viewerRef.current?.stopOrbit(),
     getOrbitController: () => viewerRef.current?.getOrbitController() || null,
+    setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => viewerRef.current?.setCameraMode(mode),
+    getCameraMode: () => viewerRef.current?.getCameraMode() || 'orbit',
   }), []);
 
   const handleLoadComplete = useCallback(() => {

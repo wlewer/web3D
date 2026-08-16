@@ -56,24 +56,20 @@ function is3DGSFormat(format?: string): boolean {
 }
 
 /**
- * 默认方向校正（Spark 坐标系专用）。
+ * 默认方向（无硬编码翻转）。
  *
- * Spark 的 SplatMesh 加载 3DGS（spz/ply/splat）时，模型在 Spark 坐标系下默认是
- * 「倒立/侧躺」的原始姿态——而后台 viewer26（PlayCanvas）靠包围盒自适应相机把模型
- * 修正成正立。两者渲染器坐标系不同，无法靠「都不翻转」统一：
- *   - 后台 viewer26（PlayCanvas）：不翻模型即可正立（内部自适应修正）
- *   - 前端 Base3DViewer（Spark）：必须对 3DGS 施加 X 轴 180° 才能让视觉正立
+ * ★ 方向校正完全由数据库驱动：每个模型的 modelTransform 存在 metadata_json.renderConfig
+ * 中，由后台「模型变换」开关设置，可动态调整联动，前端不再硬编码任何默认旋转。
  *
- * 因此这里保留 Spark 所需的默认 180° 修正，使前端与后台「视觉一致」（都正立）。
- * 若某个模型在后台也是倒立的（说明该模型原始姿态特殊），可通过数据库 modelTransform
- * 字段覆盖（modelTransform 优先级高于此默认值）。
+ * 此处的 DEFAULT 仅作为「数据库里没有 modelTransform 时的兜底」——即模型原始朝向，
+ * 不做任何翻转。所有需要正立的 3DGS（spz/splat，走 Spark 路径）其 [π,0,0] 朝向已由
+ * 数据库批量/手动写入，不存在前端硬编码默认值。
  *
- * ⚠️ 跨上下文相机参数（camera_params）注意：viewer26 存的镜头是在「不翻模型」上取的，
- *    回放到此处「已翻 180°」的 Spark 模型时，视角会相对倒立——此问题需另用
- *    「镜头+模型变换一起存」或「流式模型改用 viewer26 iframe 渲染」彻底解决。
+ * 历史教训：曾在此硬编码 rotation=[π,0,0] 作为 Spark 默认翻转，导致后台无法真正关掉
+ * 校正、且不同文件坐标系差异被一刀切掩盖。现已移除硬编码，统一以数据库为准。
  */
 const DEFAULT_3DGS_TRANSFORM: ModelTransformParams = {
-  rotation: [Math.PI, 0, 0],
+  rotation: [0, 0, 0],
   position: [0, 0, 0],
   scale: 1,
 };
@@ -162,7 +158,7 @@ export interface Base3DViewerProps {
   /** 保存相机配置回调 */
   onCameraConfigSave?: (config: CameraConfig) => void;
   /** 相机模式变化回调 */
-  onCameraModeChange?: (mode: 'orbit' | 'fly') => void;
+  onCameraModeChange?: (mode: 'orbit' | 'fly' | 'walk') => void;
 }
 
 export interface Base3DViewerRef {
@@ -247,12 +243,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const { t } = useTranslation();
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
 
-  // ★ Spark 坐标系：3DGS 默认施加 X 轴 180° 修正（与后台 viewer26 视觉一致）。
+  // ★ Spark 坐标系：3DGS 类模型（spz/ply/splat）默认保持原始朝向。
+  //   不同训练/转换工具导出的 3DGS 文件坐标系朝向不一致，不能一刀切翻转 180°。
   //   仅当数据库显式配置 modelTransform 时才优先使用数据库值（个别特殊姿态模型）。
   const effectiveModelTransform = useMemo<ModelTransformParams | undefined>(() => {
-    if (modelTransform) return modelTransform;
+    if (modelTransform) {
+      console.log(`[Base3DViewer] 模型 ${modelUrl} 格式为 ${modelFormat}，使用数据库 modelTransform`, modelTransform);
+      return modelTransform;
+    }
     if (is3DGSFormat(modelFormat)) {
-      console.log(`[Base3DViewer] 模型 ${modelUrl} 格式为 ${modelFormat}，未配置 modelTransform，应用 Spark 默认 3DGS 方向校正 (π,0,0) 使视觉正立`);
+      console.log(`[Base3DViewer] 模型 ${modelUrl} 格式为 ${modelFormat}，未配置 modelTransform，保持原始朝向 (0,0,0)`);
       return DEFAULT_3DGS_TRANSFORM;
     }
     return undefined;
@@ -271,7 +271,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const flyControlsRef = useRef<FlyControls | null>(null);
-  const cameraModeRef = useRef<'orbit' | 'fly'>('orbit');
+  const cameraModeRef = useRef<'orbit' | 'fly' | 'walk'>('orbit');
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   const frameIdRef = useRef<number>(0);
@@ -531,7 +531,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       oc.update();
       (fc as any).enabled = true;
       if (cameraRef.current) {
-        fc.position0?.copy?.(cameraRef.current.position);
+        (fc as any).position0?.copy?.(cameraRef.current.position);
       }
     } else if (cameraModeProp === 'walk') {
       // 步行模式：FlyControls WASD 漫游
@@ -539,7 +539,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       fc.movementSpeed = 3.0;
       fc.rollSpeed = 0.003;
       if (cameraRef.current) {
-        fc.position0?.copy?.(cameraRef.current.position);
+        (fc as any).position0?.copy?.(cameraRef.current.position);
       }
     }
     onCameraModeChange?.(cameraModeProp);
@@ -2556,7 +2556,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           oc.enablePan = mode === 'orbit';
           (fc as any).enabled = mode === 'fly' || mode === 'walk';
           if ((mode === 'fly' || mode === 'walk') && cameraRef.current) {
-            fc.position0?.copy?.(cameraRef.current.position);
+            (fc as any).position0?.copy?.(cameraRef.current.position);
           }
         }
       },
@@ -2764,7 +2764,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
                 }
                 if (fc) (fc as any).enabled = key === 'fly' || key === 'walk';
                 if (key === 'fly' || key === 'walk') {
-                  fc?.position0?.copy?.(cameraRef.current?.position || new THREE.Vector3());
+                  (fc as any)?.position0?.copy?.(cameraRef.current?.position || new THREE.Vector3());
                 }
                 if (orbitControllerRef.current?.isActive) orbitControllerRef.current.stop();
                 onCameraModeChange?.(key);

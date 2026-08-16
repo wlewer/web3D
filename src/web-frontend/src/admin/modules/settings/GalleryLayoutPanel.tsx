@@ -273,7 +273,7 @@ export const GalleryLayoutPanel: React.FC = () => {
             <Col span={8}>
               <div>
                 <Text type="secondary">英文名称：</Text>
-                <Text>{layouts[currentLayout]?.name_en || layouts[currentLayout]?.nameEn}</Text>
+                <Text>{layouts[currentLayout]?.nameEn}</Text>
               </div>
             </Col>
             <Col span={8}>

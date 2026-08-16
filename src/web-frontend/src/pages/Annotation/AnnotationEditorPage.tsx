@@ -781,7 +781,7 @@ export function AnnotationEditorPage({
   useEffect(() => {
     if (!saveBanner) return;
     if (saveBanner.startsWith('✅')) {
-      const t = window.setTimeout(() => setSaveBanner(null), 3000);
+      const t = window.setTimeout(() => setSaveBanner(''), 3000);
       return () => window.clearTimeout(t);
     }
   }, [saveBanner]);
@@ -1421,7 +1421,7 @@ export function AnnotationEditorPage({
                         onHover={setHoveredId}
                         onFocus={() => {
                           try {
-                            postToEngine({ type: 'focus', position: annotation.position });
+                            postToEngine({ type: 'focus', position: ann.position });
                           } catch { /* 引擎未就绪时静默 */ }
                         }}
                         onDelete={() => handleDelete(ann.id)}
@@ -2353,7 +2353,7 @@ function LayerItem({ annotation, isSelected, isHovered, isEditing, onSelect, onT
       />
 
       {/* 标题 */}
-      <span className="ann-v2-layer-title">{annotation.title || t.annotationEditor.unnamed}</span>
+      <span className="ann-v2-layer-title">{annotation.title || '未命名'}</span>
 
       {/* 操作按钮 */}
       <div className="ann-v2-layer-actions">

@@ -442,14 +442,25 @@ export const ModelList: React.FC = () => {
     try {
       const res = await modelApi.getById(record.id);
       const fullModel = res.data;
-      const meta = (fullModel as any).metadataJson || {};
+      // ★ axios 拦截器白名单会让 metadata_json 原样保留，同时也生成 metadataJson；
+      //   但为了兼容各种运行环境，这里同时读 snake/camel 两种 key。
+      const meta = (fullModel as any).metadataJson || (fullModel as any).metadata_json || {};
       editMetadataRef.current = meta;  // ★ 保存到 ref，供 save 时使用
       const transform = meta.renderConfig?.modelTransform;
-      if (transform && transform.rotation?.some((v: number) => Math.abs(v) > 0.001)) {
+      // ★ 开关状态必须和数据库里 modelTransform 是否存在严格对应：
+      //   只要数据库里存在 modelTransform（无论 rotation 是否为 0），就开启开关并完整回显。
+      //   如果数据库里没有 modelTransform，才关闭开关并复位默认值。
+      //   旧逻辑用 rotation 是否非零来判断，会导致 position/scale 非默认但 rotation 为 0 的数据被误关并清空。
+      const hasTransform = !!transform && (
+        transform.rotation !== undefined ||
+        transform.position !== undefined ||
+        transform.scale !== undefined
+      );
+      if (hasTransform) {
         const toDeg = (rad: number | undefined) => rad !== undefined ? Math.round((rad * 180 / Math.PI) * 10) / 10 : 0;
-        setEditRotX(toDeg(transform.rotation[0]));
-        setEditRotY(toDeg(transform.rotation[1]));
-        setEditRotZ(toDeg(transform.rotation[2]));
+        setEditRotX(toDeg(transform.rotation?.[0]));
+        setEditRotY(toDeg(transform.rotation?.[1]));
+        setEditRotZ(toDeg(transform.rotation?.[2]));
         setEditPosX(transform.position?.[0] ?? 0);
         setEditPosY(transform.position?.[1] ?? 0);
         setEditPosZ(transform.position?.[2] ?? 0);

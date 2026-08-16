@@ -34,6 +34,8 @@ import * as THREE from 'three';
 export interface ProductLabel {
   id: string;
   name: string;
+  /** 中文名称（兼容历史存储字段） */
+  nameZh?: string;
   nameEn?: string;
   description: string;
   descriptionEn?: string;

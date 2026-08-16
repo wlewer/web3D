@@ -50,7 +50,7 @@ export class WebGPUDetector {
   static async detect(): Promise<GPUInfo> {
     if (this.cachedResult) return this.cachedResult;
 
-    let tier = GPUTier.MEDIUM;
+    let tier: GPUTier = GPUTier.MEDIUM;
     let webgpu = false;
     let webgl2 = false;
     let deviceName = 'Unknown GPU';

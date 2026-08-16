@@ -38,7 +38,7 @@ export interface HomepageModel {
   /** 描述 */
   description?: string;
   /** 模型格式 */
-  format: 'spz' | 'glb' | 'ply' | 'splat' | 'stl' | 'obj';
+  format: 'spz' | 'glb' | 'ply' | 'splat' | 'stl' | 'obj' | 'sog' | 'streaming';
   /** 主文件 URL */
   modelUrl: string;
   /** 备用文件 URL */
@@ -186,7 +186,14 @@ function toHomepageModel(api: ApiModelResponse): HomepageModel {
     // ★ 兼容旧格式：如果 model_url 为空且 splat_url 存在，作为备用
     splatUrl: undefined,
     thumbnailUrl: api.thumbnail_url || api.icon || undefined,
-    products: meta.products as ProductTag[] | undefined,
+    products: (meta.products || []).map((p: any, idx: number) => ({
+      id: p.id || `tag-${idx}`,
+      name: p.name || p.nameZh || '',
+      nameEn: p.nameEn || p.nameZh || p.name || '',
+      description: p.description || '',
+      descriptionEn: p.descriptionEn || p.description || '',
+      color: p.color || '#3b82f6',
+    })) as ProductTag[],
     renderConfig: meta.renderConfig as RenderConfig | undefined,
     streamUrl: api.stream_url || undefined,
     hasStreaming: api.has_streaming || false,

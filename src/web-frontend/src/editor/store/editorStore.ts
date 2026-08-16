@@ -582,7 +582,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       set({
         clipboard: {
           type: nodes.length === 1 ? 'single' : 'multiple',
-          nodes: nodes.map((n) => structuredClone(n)),
+          nodes: nodes.map((n) => structuredClone(n) as any),
           source: 'copy',
           timestamp: Date.now(),
         },
@@ -602,7 +602,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
       set({
         clipboard: {
           type: nodes.length === 1 ? 'single' : 'multiple',
-          nodes: nodes.map((n) => structuredClone(n)),
+          nodes: nodes.map((n) => structuredClone(n) as any),
           source: 'cut',
           timestamp: Date.now(),
         },
@@ -625,7 +625,7 @@ export const useEditorStore = create<EditorStore>((set, get) => {
 
       state.clipboard.nodes.forEach((nodeData, i) => {
         const newNode: ComponentNode = {
-          ...structuredClone(nodeData),
+          ...(structuredClone(nodeData) as any),
           id: generateNodeId(),
           parentId: targetParentId,
           children: [], // 粘贴时不递归粘贴子节点，简化处理

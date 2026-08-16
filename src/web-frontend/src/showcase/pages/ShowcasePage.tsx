@@ -145,9 +145,12 @@ function selectShowcaseEngine(
   //   → 若 menuEngine 指向的是 iframe 类引擎（engine_key 命中 iframe 类），静态模型也强制走 iframe，
   //     由 ModelPreviewModal 的 resolveViewer 用 menuEngine 解析真实 viewer 路径。
   if (menuEngine?.engine_key && !item.isStreaming) {
-    // iframe 类引擎 key 黑名单判断：官方编辑器/查看器/实验版等
-    const iframeEngineKeys = ['supersplat', 'supersplat-viewer', 'supersplat-viewer26', 'supersplat-sog', 'viewer26', 'supersplat-copy'];
-    if (iframeEngineKeys.includes(menuEngine.engine_key)) {
+    // iframe 类引擎 key 判断：engine_key 前缀命中（iframe/supersplat/sog/viewer/twin 官方编辑器、查看器、实验版、克隆版）。
+    // ★ 2026-08-16 修复：原硬编码黑名单缺 'iframe'/'sog'/'twin-*' 等 key，导致菜单绑定
+    //   engine_key='iframe'（Viewer26）时静态模型仍走 Spark 智能推断，绑定不生效。
+    //   前缀规则覆盖后端 render_engines 表所有 iframe 类引擎，且不会误伤 spark/threepipe。
+    const iframeEngineKeyPrefixes = ['iframe', 'supersplat', 'sog', 'viewer', 'twin'];
+    if (iframeEngineKeyPrefixes.some((p) => (menuEngine.engine_key || '').startsWith(p))) {
       return 'iframe';
     }
   }
@@ -1227,7 +1230,12 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
               thumbnailUrl: m.thumbnail_url,
               category: m.category,
               fileSize: size,
-              engineHint: selectBestEngine(fmt, size, deviceTier),
+              engineHint: selectShowcaseEngine(
+                { id: m.id, isStreaming, streamUrl, format: fmt, fileSize: size } as CardItem,
+                preferredEngine,
+                deviceTier,
+                menuEngine
+              ),
               isStreaming,
               hasStreamingFlag,
               description: m.description,
@@ -1245,7 +1253,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
         setLoading(false);
       }
     })();
-  }, [deviceTier]);
+  }, [deviceTier, preferredEngine, menuEngine]);
 
   // ★ 流式 + 静态分类统计
   const stats = useMemo(() => {
@@ -1486,7 +1494,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
         if (!model || model.isStreaming) return null;
         const eng = openStaticId === id
           ? previewEngine
-          : selectBestEngine(model.format, model.fileSize, deviceTier);
+          : selectShowcaseEngine(model, preferredEngine, deviceTier, menuEngine);
         if (eng === 'iframe') return null; // iframe 引擎由 modal 自身处理
         const isModalTarget = openStaticId === id;
         const target = isModalTarget ? modalSlotRef.current : gridSlotRefs.current.get(id);

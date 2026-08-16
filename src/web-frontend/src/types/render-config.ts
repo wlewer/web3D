@@ -70,6 +70,9 @@ export interface DecorationConfigParams {
   language?: 'zh-CN' | 'en-US';
 }
 
+/** 兼容旧代码：引擎 viewer 参数别名 */
+export type ViewerParams = Record<string, any>;
+
 // ==================== 视觉 ====================
 
 export interface VisualConfigParams {
@@ -107,6 +110,10 @@ export interface RenderConfig {
   visual?: VisualConfigParams;
   /** 模型变换（修正坐标系、方向、缩放） */
   modelTransform?: ModelTransformParams;
+  /** 引擎级清晰度/性能参数（全局默认配置使用） */
+  viewerParams?: Record<string, any>;
+  /** 引擎专属参数（viewer26 全局默认配置使用） */
+  viewer26?: Record<string, any>;
 }
 
 // ==================== 组件兜底默认值（仅在 API 不可用时生效） ====================
@@ -150,6 +157,8 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
     position: [0, 0, 0],
     scale: 1,
   },
+  viewerParams: {},
+  viewer26: {},
 };
 
 // ==================== 合并工具 ====================

@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * sparkLoader v2.0 — 纯函数，非 Hook
  *

@@ -382,19 +382,20 @@ const ModelConvertPage: React.FC = () => {
   const handleImportToLibrary = async (record: ConvertRecord) => {
     const filePath = record.outputPath || '';
     if (!filePath) { message.warning('无法获取文件路径'); return; }
-    
-    // ★ 检测流式格式: targetFormat 为 "auto" 或路径指向 meta.json
+
+    // ★ 检测流式格式: targetFormat 为 "auto" 或路径指向 meta.json / converted 目录
     const isStreaming = record.targetFormat === 'auto' ||
       filePath.toLowerCase().endsWith('meta.json') ||
       filePath.toLowerCase().includes('converted');
-    
+
     try {
       const payload: any = {
-        name: record.fileName,
+        name: record.fileName.replace(/\.[^.]+$/, ''),  // 入库名去掉扩展名，便于匹配原型记录
         format: isStreaming ? 'streaming' : (record.targetFormat === 'auto' ? 'ply' : record.targetFormat),
         file_path: filePath,
+        original_name: record.fileName,  // 保留原始文件名，后端据此匹配已有 SOG/SPZ 原型记录
       };
-      
+
       // 流式格式附带额外数据
       if (isStreaming) {
         payload.metadata_json = {
@@ -404,20 +405,24 @@ const ModelConvertPage: React.FC = () => {
           original_name: record.fileName,
         };
       }
-      
+
       const res = await axiosInstance.post('/models/import', payload);
       const data = res.data;
-      
+
       if (data.is_streaming) {
         message.success(
-          `✅ ${data.name || record.fileName} 已作为流式格式导入模型库，自动通过审核`,
+          data.upserted
+            ? `✅ ${data.name || record.fileName} 已更新为流式格式，优先加载 json+webp`
+            : `✅ ${data.name || record.fileName} 已作为流式格式导入模型库，自动通过审核`,
           5
         );
       } else {
         message.success(data.message || '已导入模型库');
       }
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || '导入失败');
+      const detail = e?.response?.data?.detail;
+      message.error(typeof detail === 'string' ? detail : '导入失败');
+      console.error('[ModelConvert] import to library failed', e);
     }
   };
 

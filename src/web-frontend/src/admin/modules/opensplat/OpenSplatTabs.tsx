@@ -27,6 +27,16 @@ export interface ImportedRefineModel {
   /** v1.3：原图/COLMAP 可用性（后端 can_refine 字段） */
   can_refine?: boolean;
   refine_reason?: string;
+  /** 来自 meta.json 的训练元数据 */
+  meta?: {
+    source_step?: number;
+    final_step?: number;
+    [key: string]: any;
+  };
+  /** 源步数 */
+  source_step?: number;
+  /** 最终步数 */
+  final_step?: number;
 }
 
 export const OpenSplatTabs: React.FC = () => {
@@ -72,7 +82,7 @@ export const OpenSplatTabs: React.FC = () => {
           importedModel={importedModel}
           onImportConsumed={handleImportConsumed}
           onTrainingComplete={handleTrainingComplete}
-          onTrainingStart={setTrainingStartedTick}
+          onTrainingStart={() => setTrainingStartedTick((v) => v + 1)}
         />
       ),
     },

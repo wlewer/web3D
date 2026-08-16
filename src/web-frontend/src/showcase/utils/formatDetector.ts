@@ -68,6 +68,9 @@ export function detectModelFormat(url: string = '', format?: string): ModelForma
   const lower = url.toLowerCase();
   const fmt = (format || '').toLowerCase();
 
+  // 2026-08-16：后端存储为 streaming 的 meta.json+webp 渐进式资源，优先按 format 识别
+  if (fmt === 'streaming') return 'streaming';
+
   if (lower.endsWith('.ksplat') || fmt === 'ksplat') return 'ksplat';
   if (lower.endsWith('.rad') || lower.includes('.rad') || fmt === 'rad') return 'rad';
   if (lower.endsWith('.splat') || lower.includes('.splat') || fmt === 'splat') return 'splat';
@@ -75,7 +78,7 @@ export function detectModelFormat(url: string = '', format?: string): ModelForma
   if (lower.endsWith('.sog') || lower.includes('.sog') || fmt === 'sog') return 'sog';
   if (lower.endsWith('.ply') || lower.includes('.ply') || fmt === 'ply') return 'ply';
   if (lower.endsWith('.glb') || fmt === 'glb') return 'glb';
-  if (lower.endsWith('.gltf') || fmt === 'gltf') return 'gltf';
+  if (lower.endsWith('.gltf') || fmt === 'gltf') return 'glb';
   if (lower.endsWith('.obj') || fmt === 'obj') return 'obj';
   if (lower.endsWith('.stl') || fmt === 'stl') return 'stl';
   return 'unknown';
@@ -94,6 +97,7 @@ export function getFormatLabel(fmt: ModelFormat): string {
     ksplat: 'KSPLAT',
     rad: 'RAD',
     sog: 'SOG',
+    streaming: 'STREAMING',
     glb: 'GLB',
     gltf: 'GLTF',
     obj: 'OBJ',
@@ -114,6 +118,7 @@ export function getFormatColor(fmt: ModelFormat): string {
     ksplat: 'rgba(34,211,238,0.9)',   // 青色
     rad: 'rgba(16,185,129,0.9)',      // 绿色
     sog: 'rgba(245,158,11,0.9)',      // 琥珀色（SOG 专属）
+    streaming: 'rgba(16,185,129,0.9)', // 绿色（流式渐进加载）
     glb: 'rgba(249,115,22,0.9)',      // 橙色
     gltf: 'rgba(249,115,22,0.9)',     // 橙色
     obj: 'rgba(234,179,8,0.9)',       // 黄色
@@ -197,9 +202,9 @@ export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier
   // 2. SuperSplat 原生格式：Spark 与 iframe 都能渲染；Spark 支持 modelTransform，默认优先 Spark
   if (fmt === 'spz' || fmt === 'splat') return 'spark';
 
-  // 2.1 SOG：自包含 bundle 必须走 iframe/SuperSplat（SogBundleParser）。
-  // Spark/Base3DViewer 直接加载 .sog 会出现倒立、色彩异常，禁止自动选择 Spark。
-  if (fmt === 'sog') return 'iframe';
+  // 2.1 SOG / streaming：必须走 iframe/SuperSplat（SogBundleParser / meta.json+webp 渐进加载）。
+  // Spark/Base3DViewer 直接加载会出现倒立、色彩异常或解析失败，禁止自动选择 Spark。
+  if (fmt === 'sog' || fmt === 'streaming') return 'iframe';
 
   // 3. PLY 文件大小策略
   if (fmt === 'ply') {

@@ -377,7 +377,7 @@ const StreamingTestPage: React.FC = () => {
             <Button
               size="small"
               icon={<ReloadOutlined />}
-              onClick={() => { setRefreshKey(k => k + 1); setViewerLoaded(false); triggerRipple(); }}
+              onClick={() => { setRefreshKey(k => k + 1); triggerRipple(); }}
             >
               刷新
             </Button>

@@ -102,7 +102,7 @@ export const GaussianCard = memo(function GaussianCard({
   const loadingTimedOutRef = useRef(false);
 
   // 语言判断（用于产品标签多语言）
-  const { language } = useTranslation();
+  const { language, t } = useTranslation();
   const isZh = useMemo(() => language === 'zh-CN', [language]);
 
   // ── 状态 ──

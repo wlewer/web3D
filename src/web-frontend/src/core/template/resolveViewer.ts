@@ -172,10 +172,15 @@ async function loadEngines(force = false): Promise<RenderEngineRecord[]> {
   return inflight;
 }
 
-/** 取某 engine_key 的 stable 且 priority 最高版本 */
+/**
+ * 取某 engine_key 的 stable 且 priority 最高版本。
+ * ★ 2026-08-16 修复：spark/threepipe 等 canvas 类引擎的 viewer_path 为 null（它们不需要 iframe viewer），
+ *   原逻辑 `&& e.viewer_path` 会把它们过滤掉 → 菜单绑定 spark 解析失败 → 回退全局 stable 误用 iframe 引擎，
+ *   绑定形同虚设。现在放行「无 viewer_path 但非 iframe 类」的引擎（engine_kind 非 iframe 即 canvas/脚本类）。
+ */
 function pickStable(engines: RenderEngineRecord[], engineKey: string): RenderEngineRecord | null {
   const candidates = engines
-    .filter((e) => e.engine_key === engineKey && e.status === 'stable' && e.viewer_path)
+    .filter((e) => e.engine_key === engineKey && e.status === 'stable' && (e.viewer_path || e.engine_kind !== 'iframe'))
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
   return candidates[0] ?? null;
 }
@@ -207,7 +212,11 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
 
   const hit = (rec: RenderEngineRecord, fallbackKey?: string): ViewerResolution => ({
     engineType: rec.engine_kind || fallbackKey || rec.engine_key,
-    viewerPath: useRel ? (rec.viewer_path || FALLBACK_VIEWER_RELATIVE) : toAbsoluteViewerPath(rec.viewer_path),
+    // ★ 2026-08-16 修复：非 iframe 引擎（spark/threepipe）无 viewer 路径，由前端 canvas 渲染，
+    //   不得 fallback 到内置 iframe viewer（否则绑定 spark 却加载 viewer26，方向/能力都错位）。
+    viewerPath: rec.viewer_path
+      ? (useRel ? rec.viewer_path : toAbsoluteViewerPath(rec.viewer_path))
+      : '',
     version: rec.version,
     fromBackend: true,
     displayName: rec.display_name,
@@ -232,11 +241,12 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
     //   3) 仅当版本表里完全没有这个 engine_key 时，才采用 hint.viewer_path（兜底）
 
     // 指定了具体 version：命中且 stable 才用，否则回退该 engine_key 的 stable（§3.12.6 绑已删版本自动回退）
+    // ★ 2026-08-16：与 pickStable 一致，放行无 viewer_path 的 canvas 类引擎（spark/threepipe）
     if (hint.version) {
       const exact = engines.find(
         (e) => e.engine_key === hint.engine_key && e.version === hint.version
       );
-      if (exact && exact.status === 'stable' && exact.viewer_path) {
+      if (exact && exact.status === 'stable' && (exact.viewer_path || exact.engine_kind !== 'iframe')) {
         return hit(exact, hint.engine_key);
       }
       console.warn(
@@ -272,11 +282,11 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
   }
 
   // 2. 菜单 config.render_engine 指定（优先级高于模板）
-  const menuRes = await resolveByHint(menuEngine);
+  const menuRes = await resolveByHint(menuEngine || null);
   if (menuRes) return menuRes;
 
   // 2.5 阶段 6：模板 config.render_engine 指定（优先级高于全局 stable）
-  const templateRes = await resolveByHint(templateEngine);
+  const templateRes = await resolveByHint(templateEngine || null);
   if (templateRes) return templateRes;
 
   // 3. 后台全局 stable 策略（render_strategy 空时也走这里）

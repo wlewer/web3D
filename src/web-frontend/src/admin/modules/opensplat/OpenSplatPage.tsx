@@ -386,10 +386,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       if (cancelled) return;
       // ★ 修复：引擎 key 字段是 engineType（不是 engineKey），且必须来自 await 后的真实结果
       const key = r.engineType || eng?.engine_key || '';
-      // viewer26 / supersplat26 / playcanvas / iframe(指向supersplat-viewer26) → 用 PlaycanvasViewer（操控与官网一致）
-      const usePlaycanvas =
-        key === 'playcanvas' || key === 'supersplat26' || key.includes('26') ||
-        (r.viewerPath || '').includes('viewer26') || (eng?.viewer_path || '').includes('viewer26');
+      // viewer26 / supersplat26 / playcanvas / 任意 iframe 类引擎 → 用 PlaycanvasViewer（操控与官网一致）
+      // ★ 2026-08-16 修复：原判断只认包含 '26' 或 'playcanvas' 的 key，导致 engine_key='iframe' / 'supersplat'
+      //   等 iframe 类菜单绑定无法切换到 PlaycanvasViewer，实际仍走 Spark，绑定不生效。
+      //   resolveViewer 解析出的 engineType 是后端 engine_kind（iframe/spark/threepipe），
+      //   viewerPath 为空 = canvas 类引擎（spark/threepipe）→ 走 UniversalGaussianCardV3；
+      //   viewerPath 非空 = iframe 类引擎 → 走 PlaycanvasViewer 加载该引擎。
+      const usePlaycanvas = !!r.viewerPath && r.engineType !== 'spark' && r.engineType !== 'threepipe';
       setResolvedEngine({ usePlaycanvas, resolved: r, engineKey: key });
     })();
     return () => { cancelled = true; };
@@ -1994,18 +1997,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             <div className="os-preview-wrap">
               {resolvedEngine.usePlaycanvas ? (
                 // ★ 2026-08-11 打通：菜单选 viewer26/supersplat26/playcanvas → 用 PlaycanvasViewer（操控与官网一致）
-                <PlaycanvasViewer
-                  modelUrl={resultUrl}
-                  modelFormat="ply"
-                  height={420}
-                  autoRotate
-                  backgroundColor="#ffffff"
-                  title="OpenSplat 生成结果"
-                  // ★ 2026-08-11 打通：把后台绑定引擎解析出的真实 viewer 路径传给组件，浏览器实际加载该引擎
-                  viewerBase={resolvedEngine.resolved.viewerPath || undefined}
-                  brand={resolvedEngine.resolved.displayName || undefined}
-                  onError={(e) => setErrorMsg(`高斯模型加载失败：${String(e?.message || e)}`)}
-                />
+                <div style={{ height: 420 }}>
+                  <PlaycanvasViewer
+                    modelUrl={resultUrl}
+                    className="h-full w-full"
+                    // ★ 2026-08-11 打通：把后台绑定引擎解析出的真实 viewer 路径传给组件，浏览器实际加载该引擎
+                    viewerBase={resolvedEngine.resolved.viewerPath || undefined}
+                    brand={resolvedEngine.resolved.displayName || undefined}
+                  />
+                </div>
               ) : (
                 <UniversalGaussianCardV3
                   modelUrl={resultUrl}
@@ -2014,7 +2014,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   showStats
                   backgroundColor="#ffffff"
                   title="OpenSplat 生成结果"
-                  onError={(e) => setErrorMsg(`高斯模型加载失败：${String(e?.message || e)}`)}
                 />
               )}
             </div>

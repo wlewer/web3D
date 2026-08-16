@@ -7,6 +7,10 @@ interface TrainingPhaseBarProps {
   status?: string;
   stepInfo?: string; // "3915/7000"
   totalIters?: number;
+  /** 当前阶段进度百分比（0-100） */
+  progress?: number;
+  /** 训练总步数 */
+  trainIters?: number;
 }
 
 type PhaseKey = 'colmap_feature' | 'colmap_matcher' | 'colmap_mapper' | 'training' | 'done' | 'failed';

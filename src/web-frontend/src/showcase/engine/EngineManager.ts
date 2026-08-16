@@ -179,7 +179,7 @@ export class EngineManager {
       if (gpuPicked !== backendEngine) {
         console.log(`[EngineManager] 后台引擎 ${backendEngine} 超本机 GPU 能力，按设备可行性回退: ${gpuPicked}`);
       }
-      effectiveEngine = gpuPicked;
+      effectiveEngine = gpuPicked as EngineType | null;
     }
 
     // 优先级（§3.9.4 优先级链）：

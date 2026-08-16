@@ -29,12 +29,17 @@ function transformKeys(obj: any): any {
   if (typeof obj === 'object' && !(obj instanceof Date)) {
     const result: Record<string, any> = {};
     for (const [key, value] of Object.entries(obj)) {
+      const camel = snakeToCamel(key);
       // ★ v1.7 关键修复：白名单内的 key 原样保留，内部结构不递归转换 key 名
+      //   但**仍要同步生成 camelCase key**，让 axios 消费端按约定读到 metadataJson
+      //   等 camel 字段；否则前端 (fullModel as any).metadataJson 会是 undefined。
       if (PASSTHROUGH_KEYS.has(key)) {
         result[key] = value;
+        if (camel !== key) {
+          result[camel] = value;
+        }
         continue;
       }
-      const camel = snakeToCamel(key);
       const v = transformKeys(value);
       // ★ 同时保留原 key 与 camelCase key，前端两种写法都能读到
       //   这样避免逐个改前端组件的字段名（项目已有大量代码用 snake_case）

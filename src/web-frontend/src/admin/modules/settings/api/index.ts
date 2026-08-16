@@ -120,6 +120,16 @@ export const settingsApi = {
     );
   },
 
+  /** 获取全局渲染默认配置 */
+  getRenderDefaults: () => {
+    return axiosInstance.get<{ value: any }>('/settings/render-defaults');
+  },
+
+  /** 保存全局渲染默认配置 */
+  saveRenderDefaults: (value: any) => {
+    return axiosInstance.put<{ message: string }>('/settings/render-defaults', { value });
+  },
+
 };
 
 // ========== SuperSplat 模型下载 ==========

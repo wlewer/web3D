@@ -156,8 +156,8 @@ export const TemplateListManagement: React.FC = () => {
   // 阶段 6：打开编辑 Modal，回填已绑定的渲染引擎
   const openEdit = (record: TemplateItem) => {
     setEditing(record);
-    const bound = record.render_engine?.engineKey && record.render_engine?.version
-      ? `${record.render_engine.engineKey}@${record.render_engine.version}`
+    const bound = record.renderEngine?.engineKey && record.renderEngine?.version
+      ? `${record.renderEngine.engineKey}@${record.renderEngine.version}`
       : undefined;
     editForm.setFieldsValue({ render_engine: bound });
     setEditModalOpen(true);
@@ -222,8 +222,8 @@ export const TemplateListManagement: React.FC = () => {
     {
       title: '绑定引擎', key: 'render_engine', width: 160,
       render: (_: unknown, record) =>
-        record.render_engine?.engineKey
-          ? <Tag color="geekblue">{`${record.render_engine.engineKey}@${record.render_engine.version || 'stable'}`}</Tag>
+        record.renderEngine?.engineKey
+          ? <Tag color="geekblue">{`${record.renderEngine.engineKey}@${record.renderEngine.version || 'stable'}`}</Tag>
           : <Tag>全局默认</Tag>,
     },
     {

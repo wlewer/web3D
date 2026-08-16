@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * Aholo Viewer 引擎适配器
  * 

@@ -55,6 +55,8 @@ interface HeroModel {
 interface ProductTagItem {
   id: string;
   name: string;
+  /** 中文名称（兼容历史存储字段） */
+  nameZh?: string;
   nameEn?: string;
   description: string;
   descriptionEn?: string;
@@ -177,9 +179,10 @@ export const OfficialTemplateManagement: React.FC = () => {
         setHeroModels(models.map(m => ({
           ...m,
           sort_order: m.sort_order || 0,
-          // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase，所以字段名是 metadataJson
-          renderConfig: (m as any).metadataJson?.renderConfig || undefined,
-          products: (m as any).metadataJson?.products || [],
+          // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单(PASSTHROUGH)，
+          //   只保留原 snake_case key，不会生成 metadataJson。因此必须从 metadata_json 读取。
+          renderConfig: (m as any).metadata_json?.renderConfig || undefined,
+          products: (m as any).metadata_json?.products || [],
         })));
         setStats(prev => ({ ...prev, heroCount: models.length }));
       })
@@ -197,8 +200,8 @@ export const OfficialTemplateManagement: React.FC = () => {
         const models = res.data.data || [];
         setGalleryModels(models.map(m => ({
           ...m,
-          // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
-          renderConfig: (m as any).metadataJson?.renderConfig || undefined,
+          // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单，只保留原 snake_case key
+          renderConfig: (m as any).metadata_json?.renderConfig || undefined,
         })));
         setStats(prev => ({ ...prev, galleryCount: models.length }));
       })
@@ -378,12 +381,12 @@ export const OfficialTemplateManagement: React.FC = () => {
     const existingProducts: ProductTagItem[] = (record as any).products || [];
     setDrawerProducts(existingProducts.length > 0 ? JSON.parse(JSON.stringify(existingProducts)) : []);
     setRenderDrawerVisible(true);
-    // 异步从后端 GET 最新 metadataJson，再合并默认值
+    // 异步从后端 GET 最新 metadata_json，再合并默认值
     let existingConfig: RenderConfig = (record as any).renderConfig || {};
     try {
       const getRes = await axiosInstance.get(`/models/${record.id}`);
-      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase，所以字段名是 metadataJson
-      const meta = (getRes.data as any)?.metadataJson || {};
+      // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单，只保留原 snake_case key
+      const meta = (getRes.data as any)?.metadata_json || {};
       existingConfig = meta.renderConfig || {};
     } catch (err) {
       // 拉取失败时回退到列表快照（不阻断 UI）
@@ -403,10 +406,10 @@ export const OfficialTemplateManagement: React.FC = () => {
     if (!renderDrawerModel) return;
     setRenderDrawerSaving(true);
     try {
-      // ★ 先 GET 当前模型 metadataJson，合并后再 PUT
+      // ★ 先 GET 当前模型 metadata_json，合并后再 PUT
       const getRes = await axiosInstance.get(`/models/${renderDrawerModel.id}`);
-      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
-      const currentMeta = (getRes.data as any).metadataJson || {};
+      // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单，只保留原 snake_case key
+      const currentMeta = (getRes.data as any).metadata_json || {};
       const mergedMeta = {
         ...currentMeta,
         // ★ 只保存与默认不同的字段（保留"继承全局"语义）
@@ -498,10 +501,10 @@ export const OfficialTemplateManagement: React.FC = () => {
     }
     setProductTagSaving(true);
     try {
-      // ★ 先 GET 当前模型，获取已有的 metadataJson（含 renderConfig），做合并避免覆盖
+      // ★ 先 GET 当前模型，获取已有的 metadata_json（含 renderConfig），做合并避免覆盖
       const getRes = await axiosInstance.get(`/models/${productTagEditingModel.id}`);
-      // ★ axiosInstance 响应拦截器把所有 snake_case 转 camelCase
-      const currentMeta = (getRes.data as any).metadataJson || {};
+      // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单，只保留原 snake_case key
+      const currentMeta = (getRes.data as any).metadata_json || {};
       // ★ 同时写 nameZh（ShowcasePage 首页用 nameZh 显示标签）
       const tagsWithZh = validTags.map(t => ({
         ...t,
@@ -535,7 +538,7 @@ export const OfficialTemplateManagement: React.FC = () => {
   //   - 数组字段（如 rotation/position）按值整体比较；不等则保留
   function diffAgainstDefault(value: RenderConfig, defaults: typeof DEFAULT_RENDER_CONFIG): RenderConfig {
     const result: any = {};
-    const sections: (keyof RenderConfig)[] = ['camera', 'orbit', 'decor', 'visual', 'modelTransform'];
+    const sections: (keyof RenderConfig)[] = ['camera', 'orbit', 'decorations', 'visual', 'modelTransform'];
     for (const sec of sections) {
       const v = (value as any)[sec];
       const d = (defaults as any)[sec];

@@ -135,7 +135,7 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
   onError,
   onInteraction,
 }, ref) => {
-  const { language } = useTranslation();  // 移除未使用的t
+  const { language, t } = useTranslation();
   const isZh = language === 'zh-CN';
   
   const containerRef = useRef<HTMLDivElement>(null);

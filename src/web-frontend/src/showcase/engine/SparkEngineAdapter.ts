@@ -132,11 +132,15 @@ export class SparkEngineAdapter implements EngineAdapter {
 
         if (result.type === 'mesh' && result.mesh) {
           this.scene.add(result.mesh);
+          // ★ 先自适应相机，再应用用户微调：避免旧数据里 rotation=[π,0,0] 这类
+          //   硬编码修正与默认相机叠加导致倒立
+          this.fitCameraToObject(result.mesh);
           this.applyModelTransform(result.mesh, modelTransform);
         } else if (result.type === 'paged' && result.pagedHandle) {
           // PagedSplats 运行时是 Object3D 子类，但 spark 类型未声明继承关系，需断言
           const paged = result.pagedHandle.paged as unknown as THREE.Object3D;
           this.scene.add(paged);
+          this.fitCameraToObject(paged);
           this.applyModelTransform(paged, modelTransform);
         }
       }
@@ -144,6 +148,46 @@ export class SparkEngineAdapter implements EngineAdapter {
       console.warn(`[SparkEngineAdapter] loadModel 失败 (${url}):`, e);
       throw e;
     }
+  }
+
+  /**
+   * 根据模型包围盒自适应调整相机视角
+   * - 扁平/盘状模型从最小维度方向观察，避免侧躺
+   * - 默认从 +Z 方向观察，保持人眼习惯的 up=(0,1,0)
+   */
+  private fitCameraToObject(object: THREE.Object3D): void {
+    if (!this.camera || !this.controls) return;
+
+    const box = new THREE.Box3().setFromObject(object);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const minDim = Math.min(size.x, size.y, size.z);
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const isFlat = maxDim > 4 * minDim && minDim > 0.001;
+
+    const fov = this.camera.fov * (Math.PI / 180);
+    const distance = Math.max(maxDim / (2 * Math.tan(fov / 2)), 0.01) * 1.6;
+
+    let cameraOffset = new THREE.Vector3(0, 0, distance);
+    let upVector = new THREE.Vector3(0, 1, 0);
+
+    if (isFlat) {
+      if (size.y <= size.x && size.y <= size.z) {
+        // 盘状物体平躺在 XZ 平面：从 +Y 俯视
+        cameraOffset.set(0, distance, distance * 0.05);
+        upVector.set(0, 0, -1);
+      } else if (size.z <= size.x && size.z <= size.y) {
+        // 竖直薄片：仍从 +Z 看，但相机稍微抬高
+        cameraOffset.set(0, distance * 0.3, distance);
+      }
+    }
+
+    this.camera.position.copy(center).add(cameraOffset);
+    this.camera.up.copy(upVector);
+    this.controls.target.copy(center);
+    this.controls.update();
+
+    console.log('[SparkEngineAdapter] 自适应相机:', { center: center.toArray(), size: size.toArray(), isFlat, position: this.camera.position.toArray() });
   }
 
   /** 应用模型级方向/坐标系校正 */

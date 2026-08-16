@@ -572,8 +572,8 @@ const ApiKeyTab = () => {
               <SecretField
                 label="SecretId"
                 configKey={secretIdItem.configKey}
-                value={edited[`${categoryKey}.${secretIdItem.configKey}`] ?? secretIdItem.value ?? ''}
-                isSecret={secretIdItem.isSecret}
+                value={String(edited[`${categoryKey}.${secretIdItem.configKey}`] ?? secretIdItem.value ?? '')}
+                isSecret={!!secretIdItem.isSecret}
                 reveal={!!showPassword[secretIdItem.configKey]}
                 onRevealToggle={() =>
                   setShowPassword((prev) => ({
@@ -591,8 +591,8 @@ const ApiKeyTab = () => {
               <SecretField
                 label="SecretKey"
                 configKey={secretKeyItem.configKey}
-                value={edited[`${categoryKey}.${secretKeyItem.configKey}`] ?? secretKeyItem.value ?? ''}
-                isSecret={secretKeyItem.isSecret}
+                value={String(edited[`${categoryKey}.${secretKeyItem.configKey}`] ?? secretKeyItem.value ?? '')}
+                isSecret={!!secretKeyItem.isSecret}
                 reveal={!!showPassword[secretKeyItem.configKey]}
                 onRevealToggle={() =>
                   setShowPassword((prev) => ({

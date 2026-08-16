@@ -71,15 +71,15 @@ export function buildDecorationConfig(
     platform: {
       enabled: effectiveShowPlatform,
     },
-    labels: (showLabels && products.length > 0)
+    labels: (showLabels !== false && products.length > 0)
       ? {
           enabled: true,
-          products: products.map(p => ({
-            id: p.id,
-            name: p.name,
-            nameEn: p.nameEn || p.name,
-            description: p.description,
-            descriptionEn: p.descriptionEn || p.description,
+          products: products.map((p, index) => ({
+            id: p.id || `label-${index}`,
+            name: p.name || p.nameZh || '',
+            nameEn: p.nameEn || p.nameZh || p.name || '',
+            description: p.description || '',
+            descriptionEn: p.descriptionEn || p.description || '',
             position: p.position || [0, 0, 0],
             color: p.color || '#667eea',
           })),

@@ -167,18 +167,18 @@ export const NavMenuManagement: React.FC = () => {
       form.setFieldsValue({
         engine_key: re?.engine_key || undefined,
         engine_version: re?.version || undefined,
-        engine_viewer_path: re?.viewerPath || '',
+        engine_viewer_path: re?.viewer_path || '',
         // ★ 2026-08-06 修复：响应拦截器 transformKeys 递归把后端所有 snake_case 转 camelCase，
         //   所以 menu 的字段全用 camelCase（label_zh 也是 Form.Item 的 name，与 menu.label.zh 一致）
         label_zh: menu.label?.zh || '',
         label_en: menu.label?.en || '',
         icon: menu.icon || '',
         route: menu.route,
-        page_title: menu.pageTitle || '',
-        template_id: menu.templateId || undefined,
-        page_component: menu.pageComponent || undefined,
-        sort_order: menu.sortOrder,
-        is_visible: menu.isVisible,
+        page_title: menu.page_title || '',
+        template_id: menu.template_id || undefined,
+        page_component: menu.page_component || undefined,
+        sort_order: menu.sort_order,
+        is_visible: menu.is_visible,
         // 懒加载（基本配置）：基于 IntersectionObserver，3+ 列布局默认开启
         lazy_load: (menu as any).lazyLoad === true,
         // 「高级设置」通用字段（官网导航仅下列有效；后台专属字段 menu_type/component_key/perms/redirect/always_show/keep_alive/show_badge 已在本页面隐藏）

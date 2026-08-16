@@ -68,6 +68,9 @@ class Model3D(Base):
     # 租户关联 / Tenant association (nullable for backward compatibility)
     tenant_id = Column(String(36), ForeignKey("tenants.id"), nullable=True, index=True)
 
+    # 数据来源 / Data source
+    data_source = Column(String(20), nullable=False, default="official")
+
     # 关联用户 / Related user
     created_by = Column(String(36), ForeignKey("users.id"), nullable=False, index=True)
     

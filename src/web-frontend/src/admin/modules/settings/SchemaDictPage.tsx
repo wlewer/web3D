@@ -244,7 +244,7 @@ const SchemaDictPage: React.FC = () => {
     {
       title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170,
       sorter: (a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')),
-      defaultSortOrder: 'descend',
+      defaultSortOrder: 'descend' as const,
       render: (_: any, record: any) => {
         const t = record.created_at || '';
         return t

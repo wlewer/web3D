@@ -5,7 +5,8 @@
  * SlotRenderer  - 将插槽配置渲染为实际 React 组件
  * TemplateRenderer - 顶层入口：加载模板+slot 数据，驱动布局渲染
  */
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useTranslation } from '../../i18n';
 import type {
   WebsiteTemplate,
   TemplateSlot,
@@ -68,6 +69,7 @@ interface SlotRendererProps {
 }
 
 const SlotRenderer: React.FC<SlotRendererProps> = React.memo(({ slots, section, context, allSections }) => {
+  const { t } = useTranslation();
   return (
     <>
       {section.children.map((childKey, idx) => {

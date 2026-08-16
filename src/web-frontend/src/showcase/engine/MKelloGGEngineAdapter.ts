@@ -216,7 +216,7 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
     // 重建后处理管线以适应新性能等级
     if (this.bloomPass) this.bloomPass.strength = config.bloomStrength;
     if (this.composer) {
-      this.composer.enabled = config.enabled;
+      (this.composer as any).enabled = config.enabled;
     } else if (config.enabled && this.renderer && this.scene && this.camera) {
       // 性能等级从 low 切换到 high/medium：重新创建后处理
       const w = this.renderer.domElement.width;
@@ -234,8 +234,8 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
       // KSplatViewer 接管渲染时，跳过 Three.js 渲染以节省 GPU
       const ksplatActive = !!this.ksplatViewer;
       if (!ksplatActive && this.renderer && this.scene && this.camera) {
-        if (this.composer?.enabled) {
-          this.composer.render();
+        if ((this.composer as any)?.enabled) {
+          (this.composer as any)?.render?.();
         } else {
           this.renderer.render(this.scene, this.camera);
         }

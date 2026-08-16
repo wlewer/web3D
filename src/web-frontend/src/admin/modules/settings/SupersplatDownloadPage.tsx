@@ -181,7 +181,7 @@ const SupersplatDownloadPage: React.FC = () => {
   const handleImport = async (modelId: string) => {
     try {
       const res = await supersplatApi.importToModelList(modelId);
-      if (res.data.already_imported) {
+      if ((res.data as any).already_imported) {
         message.info(res.data.message || '该模型已导入');
       } else {
         message.success(res.data.message || '已导入到模型管理');

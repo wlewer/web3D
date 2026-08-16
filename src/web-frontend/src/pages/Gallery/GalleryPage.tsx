@@ -1560,6 +1560,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                       // 注意：React 不识别驼峰 fetchPriority，必须用全小写 fetchpriority 才能落到 DOM
                       loading="eager"
                       decoding="async"
+                      // @ts-expect-error React DOM 使用小写 fetchpriority 以避免运行时警告
                       fetchpriority="high"
                       src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
                       alt={detailModel.name}

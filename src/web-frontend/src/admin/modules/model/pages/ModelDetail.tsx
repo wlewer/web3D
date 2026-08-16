@@ -29,6 +29,7 @@ const statusMap: Record<ModelStatus, { color: string; text: string }> = {
   approved: { color: 'green', text: '已通过' },
   rejected: { color: 'red', text: '已驳回' },
   archived: { color: 'default', text: '已归档' },
+  disabled: { color: 'gray', text: '已禁用' },
 };
 
 // 分类映射
@@ -37,6 +38,14 @@ const categoryMap: Record<ModelCategory, string> = {
   scene: '场景',
   prop: '道具',
   vehicle: '载具',
+  box: '盒子',
+  animation: '动画',
+  nature: '自然',
+  animal: '动物',
+  architecture: '建筑',
+  food: '食物',
+  industry: '工业',
+  art: '艺术',
   other: '其他',
 };
 

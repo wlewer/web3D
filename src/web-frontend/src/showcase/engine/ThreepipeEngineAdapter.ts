@@ -46,8 +46,6 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
     // 创建 ThreeViewer - 在构造函数中自动初始化和启动渲染循环
     this.viewer = new ThreeViewer({
       canvas,
-      alpha: false,
-      antialias: true,
       msaa: this.deviceTier === 'high',
       rgbm: true,
       tonemap: true,
@@ -189,9 +187,9 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
     this._fps = 0;
   }
 
-  resize(w: number, h: number): void {
+  resize(_w: number, _h: number): void {
     if (this.viewer) {
-      this.viewer.resize(w, h);
+      this.viewer.resize();
     }
   }
 
