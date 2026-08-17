@@ -1366,7 +1366,12 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     engine: 可选过滤，如 'opensplat' / 'hunyuan3d'；空则返回全部。
     """
     # ★ v3.0 带 3s 缓存的构建（磁盘扫描 + 日志进度解析约 4.6s/次，高频轮询必须缓存，否则前端 fetch 超时 → 列表为空）
-    live_tasks = await _build_live_tasks_cached(engine)
+    # ★ 修复 (2026-08-17)：构建失败时兜底返回空列表，避免接口 500 导致前端「加载不出数据」
+    try:
+        live_tasks = await _build_live_tasks_cached(engine)
+    except Exception as _e:
+        logger.error(f"[EXPERIMENTAL] 构建任务列表失败（兜底返回空）: {_e}")
+        live_tasks = []
 
     if engine:
         live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
@@ -1660,15 +1665,30 @@ def _read_log_file(log_file: Path, offset_lines: int = 0, max_chars: int = 40000
     if not log_file.exists():
         return {'found': False}
     try:
-        with open(log_file, encoding='utf-8', errors='replace') as f:
-            all_lines = f.readlines()
-        total_lines = len(all_lines)
-        # 从 offset_lines 开始
-        lines = all_lines[offset_lines:]
-        content = ''.join(lines)
-        # 截断到 max_chars
-        truncated = len(content) > max_chars
-        content = content[-max_chars:]
+        total_lines = None
+        truncated = False
+        content = ''
+        # ★ 修复 (2026-08-17)：大文件且从头读取（offset==0）时，直接 seek 尾部读最后 max_chars 字节，
+        #   避免 readlines() 把几十 MB 日志全量读入内存导致「点开日志卡顿数秒」
+        _size = log_file.stat().st_size
+        if offset_lines == 0 and _size > max_chars * 4:
+            with open(log_file, 'rb') as _f:
+                _f.seek(max(0, _size - max_chars))
+                _raw = _f.read()
+            _text = _raw.decode('utf-8', errors='replace')
+            _nl = _text.find('\n')
+            content = _text[_nl + 1:] if _nl >= 0 else _text
+            total_lines = None
+        else:
+            with open(log_file, encoding='utf-8', errors='replace') as f:
+                all_lines = f.readlines()
+            total_lines = len(all_lines)
+            # 从 offset_lines 开始
+            lines = all_lines[offset_lines:]
+            content = ''.join(lines)
+            # 截断到 max_chars
+            truncated = len(content) > max_chars
+            content = content[-max_chars:]
         # 结构化提炼关键指标（ai 模块在 vendors/openSplat/ai/，需加入 sys.path）
         try:
             import sys as _sys

@@ -357,6 +357,28 @@ class TemplatePublishRequest(BaseModel):
 
 # ==================== RegisteredComponent Schemas ====================
 
+class ComponentCreate(BaseModel):
+    """创建注册组件"""
+    component_type: str
+    display_name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    category: str
+    prop_schema: Dict[str, Any] = {}
+    is_builtin: bool = False
+    is_active: bool = True
+
+
+class ComponentUpdate(BaseModel):
+    """更新注册组件（允许修改元信息，不可改 component_type 以免破坏插槽引用）"""
+    display_name: Optional[str] = None
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    category: Optional[str] = None
+    prop_schema: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
 class ComponentResponse(BaseModel):
     """注册组件响应"""
     id: str

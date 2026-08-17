@@ -59,6 +59,7 @@ class Model3D(Base):
     icon = Column(String(50), nullable=True)  # UI图标/emoji（如"🦋"）
     color_hex = Column(String(7), nullable=True)  # 主题色（如"#667eea"）
     show_on_homepage = Column(Boolean, default=False)  # 是否在首页展示
+    homepage_added = Column(Boolean, default=False)  # 是否已加入首页配置（关闭后仍保留在官网套件管理）
     show_in_gallery = Column(Boolean, default=False)  # 是否在画廊网格展示
     sort_order = Column(Integer, default=0)  # 首页排序权重（越大越靠前）
     model_url_fallback = Column(Text, nullable=True)  # 备用模型文件URL

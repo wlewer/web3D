@@ -17,9 +17,9 @@ import { message } from '@/shared/message';
 import {
   ExpandOutlined, CompressOutlined, ReloadOutlined, DownloadOutlined,
   CopyOutlined, CheckCircleOutlined, InfoCircleOutlined, EyeOutlined,
-  CloudDownloadOutlined,
+  CloudDownloadOutlined, LoadingOutlined,
 } from '@ant-design/icons';
-import { getEngineBase } from '../../utils/apiConfig';
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { useTranslation, getLanguage } from '../../i18n';
 
 // ====== 路径解析 ======
@@ -37,12 +37,6 @@ const getPlyUrl = (plyPath?: string | null, outputDir?: string | null): string =
   if (outputDir) return resolvePlyUrl(outputDir + '/output.ply');
   return '';
 };
-// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp/.ply 走代理慢 ~11 倍）
-//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
-function getViewerBase(): string {
-  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
-}
-
 // ====== Props ======
 export interface SplatModelInfo {
   model_id: string; title?: string | null; gaussian_count?: number | null;
@@ -111,6 +105,9 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   // 注入 CSS 动画
   useEffect(() => { injectCSS(); }, []);
 
+  // ★ 动态解析渲染引擎（默认全局 stable 的 iframe 引擎），后台可改/绑定，避免硬编码 viewer26
+  const { base: resolvedViewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
+
   const plyUrl = useMemo(() => getPlyUrl(model?.ply_path, model?.output_dir), [model]);
   const hasPly = !!model?.ply_path;
 
@@ -119,8 +116,10 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     // 流式加载：自动切换到 meta.json（如果存在）
     const streamUrl = plyUrl.replace('/output.ply', '/meta.json');
     // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
-    return `${getViewerBase()}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
-  }, [plyUrl]);
+    // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
+    if (!resolvedViewerBase) return '';
+    return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
+  }, [plyUrl, resolvedViewerBase]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
@@ -314,7 +313,17 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       destroyOnHidden maskClosable={false}
     >
       <div ref={containerRef} style={{ width: '100%', height: '100%', background: '#000', borderRadius: '0 0 8px 8px', overflow: 'hidden', position: 'relative' }}>
-        {hasPly && viewerUrl ? (
+        {viewerLoading && hasPly ? (
+          /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
+          <div style={{
+            position: 'absolute', inset: 0, zIndex: 10,
+            display: 'flex', flexDirection: 'column', gap: 12,
+            alignItems: 'center', justifyContent: 'center', color: '#888',
+          }}>
+            <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
+            <span style={{ fontSize: 13 }}>渲染引擎解析中...</span>
+          </div>
+        ) : hasPly && viewerUrl ? (
           <>
             {/* ===== PlayCanvas Viewer iframe ===== */}
             <iframe

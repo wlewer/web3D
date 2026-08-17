@@ -121,7 +121,10 @@ export const modelApi = {
     if (extraFields?.displayName) formData.append('display_name', extraFields.displayName);
     if (extraFields?.icon) formData.append('icon', extraFields.icon);
     if (extraFields?.colorHex) formData.append('color_hex', extraFields.colorHex);
-    if (extraFields?.showOnHomepage) formData.append('show_on_homepage', 'true');
+    if (extraFields?.showOnHomepage) {
+      formData.append('show_on_homepage', 'true');
+      formData.append('homepage_added', 'true');
+    }
     if (extraFields?.sortOrder !== undefined) formData.append('sort_order', String(extraFields.sortOrder));
     return axiosInstance.post<IModel>('/models/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },

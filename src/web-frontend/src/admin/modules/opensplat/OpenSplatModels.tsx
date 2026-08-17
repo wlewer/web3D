@@ -267,12 +267,18 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       const data = await fetchWithFallback(0);
       setModels(data?.models || []);
     } catch (e: any) {
+      // ★ 修复 (2026-08-17)：AbortError 是组件卸载 / 切页 / StrictMode 双挂载触发的主动取消，
+      //   不是真错误，不应显示到页面（否则误报「加载失败 signal is aborted without reason」）
+      if (e?.name === 'AbortError' || e?.message?.includes('aborted')) {
+        console.log('[Models] fetch aborted, silent ignore:', e?.message);
+        return;
+      }
       console.error('[Models] all retries exhausted:', e);
       setError(e?.message || '加载模型列表失败（请检查网络或刷新页面）');
     } finally {
       setLoading(false);
     }
-  };
+    };
 
   useEffect(() => {
     fetchModels();

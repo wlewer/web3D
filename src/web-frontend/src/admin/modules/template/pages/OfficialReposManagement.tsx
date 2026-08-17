@@ -6,10 +6,12 @@
  *
  * 用于实验界面后续选用官方最新版时参考。
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Button, Input, Select, Modal, Alert, Popconfirm, Space, Tag } from 'antd';
 import { message } from '@/shared/message';
 import { ReloadOutlined, PlusOutlined } from '@ant-design/icons';
+import UnifiedTable from '@/admin/components/UnifiedTable';
+
 // 与 EngineVersionManagement.tsx 同源的 apiFetch（原生 fetch 保持 snake_case）
 const API_BASE = '/api/v1';
 async function apiFetch(url: string, options: RequestInit = {}) {
@@ -47,9 +49,6 @@ interface OfficialRepo {
   note?: string;
   created_at?: string;
 }
-
-const th: React.CSSProperties = { padding: '8px 12px', fontWeight: 600, borderBottom: '2px solid #e8e8e8' };
-const td: React.CSSProperties = { padding: '8px 12px' };
 
 export default function OfficialReposManagement() {
   const [repos, setRepos] = useState<OfficialRepo[]>([]);
@@ -116,63 +115,79 @@ export default function OfficialReposManagement() {
     }
   };
 
+  const columns = [
+    {
+      key: 'display_name',
+      title: '套件',
+      render: (_: unknown, r: OfficialRepo) => (
+        <div>
+          <div style={{ fontWeight: 600 }}>{r.display_name}</div>
+          {r.created_at && <div style={{ fontSize: 11, color: '#999' }}>创建: {r.created_at}</div>}
+        </div>
+      ),
+    },
+    { key: 'repo_key', title: 'repo_key', width: 130, render: (_: unknown, r: OfficialRepo) => <Tag>{r.repo_key}</Tag> },
+    { key: 'repo_type', title: '类型', width: 100, render: (_: unknown, r: OfficialRepo) => <Tag color="blue">{r.repo_type || '-'}</Tag> },
+    { key: 'local_path', title: '本地路径', width: 180, render: (_: unknown, r: OfficialRepo) => <code style={{ fontSize: 11 }}>{r.local_path || '-'}</code> },
+    { key: 'version', title: '版本', width: 100, render: (_: unknown, r: OfficialRepo) => <b>{r.version || '-'}</b> },
+    { key: 'commit', title: 'commit', width: 110, render: (_: unknown, r: OfficialRepo) => <code style={{ fontSize: 11 }}>{r.commit ? r.commit.slice(0, 8) : '-'}</code> },
+    { key: 'synced_at', title: '同步日期', width: 120, render: (_: unknown, r: OfficialRepo) => r.synced_at ? r.synced_at.slice(0, 10) : '-' },
+    {
+      key: 'status',
+      title: '状态',
+      width: 100,
+      render: (_: unknown, r: OfficialRepo) => (
+        <Tag color={REPO_STATUS_COLOR[r.status || ''] || 'default'}>{r.status || 'untracked'}</Tag>
+      ),
+    },
+    {
+      key: 'note',
+      title: '备注',
+      width: 220,
+      render: (_: unknown, r: OfficialRepo) => (
+        <div style={{ fontSize: 12, color: '#666', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.note}>
+          {r.note || '-'}
+        </div>
+      ),
+    },
+    {
+      key: 'actions',
+      title: '操作',
+      width: 140,
+      render: (_: unknown, r: OfficialRepo) => (
+        <Space size={4}>
+          <Button size="small" onClick={() => openEdit(r)}>编辑</Button>
+          <Popconfirm title="确定删除该同步记录？" onConfirm={() => removeRepo(r)}>
+            <Button size="small" danger>删除</Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Alert
-          type="info"
-          showIcon
-          style={{ flex: '1 1 100%' }}
-          message="PlayCanvas 官方开源套件同步清单（备份说明）— 记录本地 vendors/ 与 src/ 中各官方仓库的实际同步版本，供后续实验界面选用官方最新版。"
-        />
-        <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>刷新</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增官方套件</Button>
-      </div>
-
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-        <thead>
-          <tr style={{ textAlign: 'left', background: '#fafafa' }}>
-            <th style={th}>套件</th><th style={th}>repo_key</th><th style={th}>类型</th><th style={th}>本地路径</th>
-            <th style={th}>版本</th><th style={th}>commit</th><th style={th}>同步日期</th><th style={th}>状态</th>
-            <th style={th}>备注</th><th style={th}>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {repos.map((r) => (
-            <tr key={r.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
-              <td style={td}>
-                <div style={{ fontWeight: 600 }}>{r.display_name}</div>
-                {r.created_at && <div style={{ fontSize: 11, color: '#999' }}>创建: {r.created_at}</div>}
-              </td>
-              <td style={td}><Tag>{r.repo_key}</Tag></td>
-              <td style={td}><Tag color="blue">{r.repo_type || '-'}</Tag></td>
-              <td style={td}><code style={{ fontSize: 11 }}>{r.local_path || '-'}</code></td>
-              <td style={td}><b>{r.version || '-'}</b></td>
-              <td style={td}><code style={{ fontSize: 11 }}>{r.commit ? r.commit.slice(0, 8) : '-'}</code></td>
-              <td style={td}>{r.synced_at ? r.synced_at.slice(0, 10) : '-'}</td>
-              <td style={td}>
-                <Tag color={REPO_STATUS_COLOR[r.status || ''] || 'default'}>{r.status || 'untracked'}</Tag>
-              </td>
-              <td style={td}>
-                <div style={{ fontSize: 12, color: '#666', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.note}>
-                  {r.note || '-'}
-                </div>
-              </td>
-              <td style={td}>
-                <Space size={4}>
-                  <Button size="small" onClick={() => openEdit(r)}>编辑</Button>
-                  <Popconfirm title="确定删除该同步记录？" onConfirm={() => removeRepo(r)}>
-                    <Button size="small" danger>删除</Button>
-                  </Popconfirm>
-                </Space>
-              </td>
-            </tr>
-          ))}
-          {repos.length === 0 && !loading && (
-            <tr><td colSpan={10} style={{ ...td, textAlign: 'center', color: '#999' }}>暂无官方套件记录</td></tr>
-          )}
-        </tbody>
-      </table>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="PlayCanvas 官方开源套件同步清单（备份说明）— 记录本地 vendors/ 与 src/ 中各官方仓库的实际同步版本，供后续实验界面选用官方最新版。"
+      />
+      <UnifiedTable<OfficialRepo>
+        storageKey="admin_official_repos"
+        loading={loading}
+        rowKey="id"
+        dataSource={repos}
+        pagination={{ pageSize: 20 }}
+        columns={columns}
+        actions={(
+          <Space>
+            <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>刷新</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增官方套件</Button>
+          </Space>
+        )}
+        emptyText="暂无官方套件记录"
+      />
 
       <Modal
         title={editing ? `编辑官方套件 ${editing.repo_key}` : '新增官方套件'}

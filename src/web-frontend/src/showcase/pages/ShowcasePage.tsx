@@ -274,6 +274,7 @@ function ModelCard({
   isPreloaded,
   isReady,
   onTagClick,
+  previewHeight,
 }: {
   item: CardItem;
   onPreview: () => void;
@@ -283,6 +284,7 @@ function ModelCard({
   isPreloaded: boolean;
   isReady: boolean;
   onTagClick?: (tagName: string) => void;
+  previewHeight?: string;
 }) {
   const { t } = useTranslation();
   // ★ 缩略图 URL：thumbnailVersion 变化时才换 URL，避免每次随机数导致的强制重新下载
@@ -296,6 +298,7 @@ function ModelCard({
     <div className="showcase-card" onClick={onPreview}>
       <div
         className="showcase-card-preview"
+        style={previewHeight ? { height: previewHeight } : undefined}
         onMouseEnter={() => { if (!item.isStreaming) onHoverStart(item.id); }}
         onMouseLeave={() => { if (!item.isStreaming) onHoverEnd(item.id); }}
       >
@@ -1102,6 +1105,8 @@ interface ShowcasePageProps {
   labConfig?: Record<string, any>;
   /** 菜单级引擎版本选配（LegacyPage.menuEngine），驱动后台版本生效 */
   menuEngine?: NavEngineConfig | null;
+  /** 后台页面配置透传（默认网格模式下读取 gallery_layout / card_height / gap 等） */
+  pageConfig?: Record<string, any>;
 }
 
 // ★ SOG 实验模型列表（与 streamed-sog/index.html 的 <select> 保持一致）
@@ -1123,7 +1128,7 @@ const SOG_LAB_CAMERAS: Record<string, any> = {
   '05f8e1af': { position: [4.495922484148284, 4.209067179094752, 3.7249490378211], angles: [-19.57076194783875, 48.23999633789061, 0], distance: 6.002812168653186, fov: 75, mode: 'orbit' },
 };
 
-export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePageProps) {
+export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }: ShowcasePageProps) {
   const { t } = useTranslation();
   // ★ SOG 实验模式：独立全屏 iframe 渲染（不加载模型网格）
   if (mode === 'sog-lab') {
@@ -1141,6 +1146,21 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
   const [staticLoad, setStaticLoad] = useState<Record<string, { progress: number; ready: boolean; error: string | null }>>({});
   // ★ 记录哪些预加载的静态模型已经真正 ready，hover 时 thumbnail 保持到 ready 后再淡出，避免黑屏
   const [readyItemIds, setReadyItemIds] = useState<Set<string>>(new Set());
+
+  // ★ 根据后台 pageConfig.gallery_layout 计算网格列数（grid-NxM → repeat(N, 1fr)）
+  const gridStyle = useMemo(() => {
+    const layoutKey = pageConfig?.gallery_layout;
+    if (typeof layoutKey !== 'string' || !layoutKey.startsWith('grid-')) return undefined;
+    const match = layoutKey.match(/^grid-(\d+)x\d+$/);
+    const columns = match ? parseInt(match[1], 10) : 0;
+    if (!columns || columns < 1) return undefined;
+    return {
+      gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+      gap: pageConfig?.gap != null ? `${pageConfig.gap}px` : undefined,
+    } as React.CSSProperties;
+  }, [pageConfig?.gallery_layout, pageConfig?.gap]);
+
+  const cardPreviewHeight = pageConfig?.card_height ? `${pageConfig.card_height}px` : undefined;
 
   const registerSlot = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) gridSlotRefs.current.set(id, el);
@@ -1409,11 +1429,12 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null }: ShowcasePag
       ) : filtered.length === 0 ? (
         <div className="showcase-loading-text">{t.showcase.emptyModels}</div>
       ) : (
-        <div className="showcase-grid">
+        <div className="showcase-grid" style={gridStyle}>
           {filtered.map((item) => (
             <ModelCard
               key={item.id}
               item={item}
+              previewHeight={cardPreviewHeight}
               onPreview={() => handleOpen(item)}
               registerSlot={registerSlot}
               onHoverStart={(id) => handleHover(id, true)}

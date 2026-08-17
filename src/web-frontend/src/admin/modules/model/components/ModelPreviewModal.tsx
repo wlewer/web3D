@@ -17,13 +17,7 @@ import { message } from '@/shared/message';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 import { modelApi } from '@/admin/modules/model/api';
-import { getEngineBase } from '@/utils/apiConfig';
-
-// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
-//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
-function getViewerBase(): string {
-  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
-}
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 
 // 将后端文件路径转换为浏览器可访问的URL
 const resolveModelUrl = (url?: string): string => {
@@ -89,18 +83,25 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     return rc.modelTransform || null;
   }, [effectiveModel]);
 
+  // ★ 动态解析渲染引擎：默认使用全局 stable 的 iframe 引擎（后台可配置/绑定），
+  //   不再硬编码 supersplat-viewer26，确保「引擎版本/菜单渲染引擎绑定」真正生效
+  const { base: resolvedViewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
+
   // 流式 Viewer URL 构建（PlayCanvas，最佳 GSplat 渲染）
   const streamViewerUrl = useMemo(() => {
     if (!streamUrl && !modelUrl) return '';
     // 如果已有 streamUrl 直接用，否则自动从 modelUrl 推断 meta.json
     const contentUrl = streamUrl || modelUrl.replace(/\/[^/]+\.(ply|spz|splat)$/, '/meta.json');
-    let url = `${getViewerBase()}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
+    // ★ Hook 已返回含入口的完整路径；仍在解析时（base 为空）不构造，交给上层 loading 守卫
+    const base = resolvedViewerBase;
+    if (!base) return '';
+    let url = `${base}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
     // ★ 传入 modelTransform（用于修正方向/位置/缩放）
     if (modelTransform) {
       url += `&modelTransform=${encodeURIComponent(JSON.stringify(modelTransform))}`;
     }
     return url;
-  }, [streamUrl, modelUrl, modelTransform]);
+  }, [streamUrl, modelUrl, modelTransform, resolvedViewerBase]);
 
   // 流式加载完成后自动居中镜头（递增延迟 frame，确保不同大小的模型都能准确定位）
   useEffect(() => {
@@ -155,7 +156,8 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   );
 
   // 流式格式 + 支持 → 使用 PlayCanvas Viewer
-  const showStreaming = hasStreaming && streamViewerUrl;
+  // ★ 引擎 base 解析完成前（viewerLoading）显示 loading 骨架，避免首帧回退 URL 再换源导致的重加载闪烁
+  const showStreaming = hasStreaming && streamViewerUrl && !viewerLoading;
 
   return (
     <Modal
@@ -196,7 +198,17 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
       )}
 
       {/* ===== 3D 预览区域 ===== */}
-      {showStreaming ? (
+      {viewerLoading && hasStreaming ? (
+        /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
+        <div style={{
+          width: '100%', height: 480, background: '#0a0a14', borderRadius: 8,
+          display: 'flex', flexDirection: 'column', gap: 12,
+          alignItems: 'center', justifyContent: 'center', color: '#888',
+        }}>
+          <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
+          <span style={{ fontSize: 13 }}>渲染引擎解析中...</span>
+        </div>
+      ) : showStreaming ? (
         <div style={{
           width: '100%', height: 480, background: '#000', borderRadius: 8,
           overflow: 'hidden', position: 'relative',

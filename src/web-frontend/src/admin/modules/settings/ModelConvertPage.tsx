@@ -24,7 +24,7 @@ import {
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
-import { getEngineBase } from '../../../utils/apiConfig';
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 
 const { Text } = Typography;
 const { Dragger } = Upload;
@@ -486,21 +486,29 @@ const ModelConvertPage: React.FC = () => {
     }
   };
 
+  // ★ 动态解析渲染引擎（默认全局 stable 的 iframe 引擎），后台可改/绑定，避免硬编码 viewer26
+  const { base: resolvedViewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
+
   // ========== 预览 ==========
   const buildViewerUrl = (record: ConvertRecord): string => {
     if (!record.outputPath) return '';
     const pathMatch = record.outputPath.match(/models[\\/](.+)$/);
     if (!pathMatch) return '';
     const relativeUrl = '/static-models/' + pathMatch[1].replace(/\\/g, '/');
-    // 使用 viewer26，确保支持 meta.json v2 流式格式
-    // ★ 引擎入口与全站一致：优先后台配置的 api_base_url，否则同域前缀（Nginx 反代 /app）
-    const viewerBase = `${getEngineBase()}/app/supersplat-viewer26`;
-    return `${viewerBase}/index.html?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
+    // ★ 引擎入口与全站一致：动态解析（Hook 已返回含入口的完整路径，解析完成前 base 为空）
+    //   不再剥离 /index.html 重拼 —— 对任意引擎入口（index.html / viewer.html / 无尾页）都健壮
+    if (!resolvedViewerBase) return '';
+    return `${resolvedViewerBase}?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
   };
 
   const handlePreview = (record: ConvertRecord) => {
     const url = buildViewerUrl(record);
-    if (!url) { message.warning('无法解析预览路径'); return; }
+    // ★ 引擎 base 仍在解析中（刚挂载）时，提示稍候而非直接报错打不开
+    if (!url) {
+      if (viewerLoading) { message.info('渲染引擎解析中，请稍候再试'); }
+      else { message.warning('无法解析预览路径'); }
+      return;
+    }
     setPreviewRecord(record);
     setPreviewVisible(true);
   };

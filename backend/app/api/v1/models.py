@@ -3,6 +3,7 @@ Web3D Backend - 3D模型API路由
 3D Model API endpoints with full CRUD operations
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Request
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, func, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +23,7 @@ import asyncio
 from app.database import get_db
 from app.models.user import User
 from app.models.model import Model3D, ModelLike
+from app.models.audit_log import AuditLog
 from app.schemas.model import (
     ModelCreate,
     ModelUpdate,
@@ -33,6 +35,7 @@ from app.schemas.model import (
 )
 from app.dependencies import get_current_user, require_role
 from app.core.quota_guard import require_model_quota, require_storage_quota
+from app.api.v1.settings import _load_model_protection
 from app.config import settings
 from loguru import logger
 
@@ -42,6 +45,32 @@ _homepage_version: int = int(datetime.utcnow().timestamp())
 
 
 router = APIRouter()
+
+
+async def _log_action(
+    db: AsyncSession,
+    user: User,
+    action: str,
+    target_type: str,
+    target_id: str,
+    target_name: str,
+    status: Optional[str] = None,
+    detail: Optional[str] = None,
+) -> None:
+    """写入审计日志（不抛异常，避免影响主流程）。"""
+    try:
+        db.add(AuditLog(
+            user_id=str(user.id) if user else None,
+            username=user.username if user else None,
+            action=action,
+            target_type=target_type,
+            target_id=target_id,
+            target_name=target_name,
+            status=status,
+            detail=detail,
+        ))
+    except Exception as e:
+        logger.warning(f"[AuditLog] failed to log {action}: {e}")
 
 
 @router.get("/public", response_model=ModelListResponse)
@@ -224,6 +253,8 @@ async def list_models(
     format_filter: Optional[str] = Query(None, alias="format"),
     has_streaming: Optional[bool] = None,  # ★ 流式渲染筛选
     created_by: Optional[str] = None,
+    homepage_added: Optional[bool] = Query(None, description="仅返回已加入首页配置的模型（后台官网套件管理用）"),
+    show_in_gallery: Optional[bool] = Query(None, description="仅返回已加入画廊展示的模型"),
 ):
     """
     获取模型列表（分页+筛选）
@@ -244,7 +275,11 @@ async def list_models(
             query = query.where(Model3D.format == format_filter)
         if created_by:
             query = query.where(Model3D.created_by == created_by)
-        
+        if homepage_added is not None:
+            query = query.where(Model3D.homepage_added == homepage_added)
+        if show_in_gallery is not None:
+            query = query.where(Model3D.show_in_gallery == show_in_gallery)
+
         # 非管理员只能看到已审核通过的模型
         if current_user.role not in ["admin", "editor"]:
             query = query.where(Model3D.status == "approved")
@@ -585,7 +620,13 @@ async def create_model(
     # 不手动commit，由 get_db 依赖自动处理
     
     logger.info(f"Model created: {new_model.name} by {current_user.username}")
-    
+
+    await _log_action(
+        db, current_user, "upload", "model", str(new_model.id),
+        new_model.name or new_model.id, status="pending",
+        detail=f"通过表单创建模型，format={new_model.format}",
+    )
+
     return ModelResponse.model_validate(new_model)
 
 
@@ -631,7 +672,23 @@ async def update_model(
     await db.refresh(model)
     
     logger.info(f"Model updated: {model.name} by {current_user.username}")
-    
+
+    # 仅当状态/关键字段变化时记录审计日志，避免频繁编辑产生噪音
+    changed_status = update_data.get("status")
+    if changed_status and changed_status != getattr(model, "_previous_status", None):
+        action = "approve" if changed_status == "approved" else "reject" if changed_status == "rejected" else "update"
+        await _log_action(
+            db, current_user, action, "model", model_id,
+            model.name or model_id, status=changed_status,
+            detail=f"模型状态变更为 {changed_status}",
+        )
+    elif any(k in update_data for k in ("name", "display_name", "category", "tags", "model_url")):
+        await _log_action(
+            db, current_user, "update", "model", model_id,
+            model.name or model_id, status=model.status,
+            detail="更新模型基础信息",
+        )
+
     return ModelResponse.model_validate(model)
 
 
@@ -663,10 +720,16 @@ async def delete_model(
             detail="Insufficient permissions"
         )
     
+    await _log_action(
+        db, current_user, "delete", "model", model_id,
+        model.name or model_id, status=model.status,
+        detail=f"删除模型，format={model.format}",
+    )
+
     await db.delete(model)
-    
+
     logger.info(f"Model deleted: {model.name} by {current_user.username}")
-    
+
     return None
 
 
@@ -706,7 +769,14 @@ async def review_model(
     await db.refresh(model)
     
     logger.info(f"Model reviewed: {model.name} -> {model.status} by {current_user.username}")
-    
+
+    action = "approve" if review_data.status == ModelStatus.APPROVED else "reject" if review_data.status == ModelStatus.REJECTED else "review"
+    await _log_action(
+        db, current_user, action, "model", model_id,
+        model.name or model_id, status=model.status,
+        detail=review_data.rejection_reason if review_data.rejection_reason else None,
+    )
+
     return ModelResponse.model_validate(model)
 
 
@@ -732,6 +802,13 @@ async def batch_delete_models(
         )
 
     for model in models:
+        # 先记录审计日志再删除
+        await _log_action(
+            db, current_user, "delete", "model", str(model.id),
+            model.name or str(model.id), status=model.status,
+            detail=f"批量删除，format={model.format}",
+        )
+
         # 删除模型文件（如果是 models/ 目录下的）
         old_url = model.model_url or ''
         if old_url.startswith('/static-models/'):
@@ -779,15 +856,21 @@ async def batch_review(
         model.status = review_data.status.value
         model.reviewed_by = current_user.id
         model.reviewed_at = datetime.utcnow()
-        
+
         if review_data.status == ModelStatus.REJECTED and review_data.rejection_reason:
             model.rejection_reason = review_data.rejection_reason
         elif review_data.status != ModelStatus.REJECTED:
             model.rejection_reason = None
-    
-    
+
+        action = "approve" if review_data.status == ModelStatus.APPROVED else "reject" if review_data.status == ModelStatus.REJECTED else "review"
+        await _log_action(
+            db, current_user, action, "model", str(model.id),
+            model.name or str(model.id), status=model.status,
+            detail=review_data.rejection_reason if review_data.rejection_reason else None,
+        )
+
     logger.info(f"Batch review performed on {len(models)} models by {current_user.username}")
-    
+
     return {"message": f"Successfully reviewed {len(models)} models"}
 
 
@@ -939,6 +1022,12 @@ async def replace_model_file(
 
     logger.info(f"Model file replaced: {model.name} by {current_user.username}")
 
+    await _log_action(
+        db, current_user, "update", "model", model_id,
+        model.name or model_id, status=model.status,
+        detail=f"替换模型文件为 {safe_filename}，format={model.format}",
+    )
+
     return ModelResponse.model_validate(model)
 
 
@@ -951,6 +1040,7 @@ async def upload_model(
     icon: Optional[str] = Form(None),
     color_hex: Optional[str] = Form(None),
     show_on_homepage: Optional[bool] = Form(None),
+    homepage_added: Optional[bool] = Form(None),
     sort_order: Optional[int] = Form(None),
     metadata_json: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
@@ -1060,6 +1150,7 @@ async def upload_model(
         icon=icon,
         color_hex=color_hex,
         show_on_homepage=show_on_homepage if show_on_homepage is not None else False,
+        homepage_added=homepage_added if homepage_added is not None else (show_on_homepage if show_on_homepage is not None else False),
         sort_order=sort_order if sort_order is not None else 0,
         model_url_fallback=None,
     )
@@ -1074,7 +1165,13 @@ async def upload_model(
     db.add(new_model)
     await db.flush()
     await db.refresh(new_model)
-    
+
+    await _log_action(
+        db, current_user, "upload", "model", str(new_model.id),
+        new_model.name or name_fallback, status="approved",
+        detail=f"上传模型文件 {safe_filename}，format={fmt}",
+    )
+
     return ModelResponse.model_validate(new_model)
 
 
@@ -1248,6 +1345,11 @@ async def import_model_by_path(
             f"({db_format}, {file_size} bytes) by {current_user.username}, "
             f"stream_url={stream_url}"
         )
+        await _log_action(
+            db, current_user, "update", "model", existing_model.id,
+            existing_model.name or name, status=existing_model.status,
+            detail=f"格式转换更新为流式，stream_url={stream_url}",
+        )
         return {
             "success": True,
             "id": existing_model.id,
@@ -1287,6 +1389,12 @@ async def import_model_by_path(
     db.add(new_model)
     await db.commit()
     await db.refresh(new_model)
+
+    await _log_action(
+        db, current_user, "upload", "model", new_model.id,
+        new_model.name or name, status=auto_status,
+        detail=f"从格式转换导入 {db_format}，大小 {file_size}B",
+    )
 
     status_msg = "已自动通过审核" if is_streaming else "等待审核"
     logger.info(
@@ -1533,3 +1641,32 @@ async def convert_to_lod(
 
     asyncio.create_task(_bg())
     return {"status": "started", "message": f"LOD conversion started for {model.name}"}
+
+
+@router.get("/{model_id}/download")
+async def download_model_file(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    下载模型原始文件（受 allow_download 开关控制）
+    关闭 allow_download 时返回 403，实现「后台控制是否允许抓取/下载官网模型」。
+    不要求登录：官网访客也受该开关约束（关闭则任何人无法下载）。
+    """
+    # 读取模型防护开关
+    protection = await _load_model_protection(db)
+    if not protection.get("allow_download", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="模型下载已关闭（后台设置 allow_download=false）",
+        )
+    result = await db.execute(select(Model3D).where(Model3D.id == model_id))
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    target = model.model_url or getattr(model, "model_url_fallback", None) or model.stream_url
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在")
+    # 重定向到实际文件（由 nginx / 静态服务返回），避免后端代理大文件
+    return RedirectResponse(url=target, status_code=302)
+

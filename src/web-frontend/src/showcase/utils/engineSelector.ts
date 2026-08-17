@@ -124,11 +124,12 @@ export function selectEngineForModel(input: EngineSelectorInput): EngineType {
       // threepipe 没有内置 STLLoader，Spark  traditionalLoader 支持 STL
       return 'spark';
     case 'spz':
-    case 'ply':
     case 'splat':
     case 'ksplat':
     case 'rad':
-      return 'spark';
+    case 'ply':
+      // 3DGS 族 + PLY 优先 iframe/SuperSplat（原生支持、坐标系正确、规避 Spark 硬编码旋转倒立）
+      return 'iframe';
     case 'fbx':
       return 'threepipe';
     default:
@@ -140,7 +141,7 @@ export function selectEngineForModel(input: EngineSelectorInput): EngineType {
   if (ext === 'glb' || ext === 'gltf') return 'threepipe';
   if (ext === 'obj') return 'threepipe';
   if (ext === 'stl') return 'spark';
-  if (ext === 'spz' || ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'rad') return 'spark';
+  if (ext === 'spz' || ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'rad') return 'iframe';
   if (ext === 'json') return 'iframe';
 
   // 7. 默认使用 Spark 兜底（对 3DGS 场景最友好）

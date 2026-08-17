@@ -5,9 +5,9 @@
  *
  * 页签：
  *  - 引擎版本（阶段 5-①）：EngineVersionManagement —— 引擎版本 CRUD + 状态机 + 一键全局稳定
- *  - 路由绑定（★2026-08-05 新增）：RouteEngineBinding —— 路由→菜单→引擎对应关系一目了然
+ *    内含「路由绑定」子列表，直接展示每个引擎版本被哪些菜单绑定
  *  - 模板（复用阶段 4）：  TemplateListManagement —— 官网模板库（Gallery/Showcase/Legacy 切换）
- *  - 组件（阶段 5-③）：    ComponentRegistryManagement —— 注册组件清单 + 绑定引擎参考
+ *  - 组件（阶段 5-③）：    ComponentRegistryManagement —— 注册组件清单 + 使用位置子列表
  *
  * 挂载到 /admin/templates（阶段 4 的模板管理入口升级为资产中心）。
  */
@@ -16,10 +16,9 @@ import { Tabs } from 'antd';
 import EngineVersionManagement from './EngineVersionManagement';
 import TemplateListManagement from './TemplateListManagement';
 import ComponentRegistryManagement from './ComponentRegistryManagement';
-import RouteEngineBinding from './RouteEngineBinding';
 import OfficialReposManagement from './OfficialReposManagement';
 
-type TabKey = 'engines' | 'routing' | 'templates' | 'components' | 'official';
+type TabKey = 'engines' | 'templates' | 'components' | 'official';
 
 export default function AssetCenter() {
   const [tab, setTab] = useState<TabKey>('engines');
@@ -29,11 +28,6 @@ export default function AssetCenter() {
       key: 'engines',
       label: '引擎版本',
       children: <EngineVersionManagement />,
-    },
-    {
-      key: 'routing',
-      label: '路由绑定',
-      children: <RouteEngineBinding />,
     },
     {
       key: 'templates',

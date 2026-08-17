@@ -44,6 +44,8 @@ from app.schemas.website_template import (
     SlotBatchUpdateRequest,
     ComponentResponse,
     ComponentListResponse,
+    ComponentCreate,
+    ComponentUpdate,
 )
 from app.dependencies import get_current_user, get_optional_current_user, require_role
 from app.config import settings
@@ -827,6 +829,122 @@ async def list_components(
         logger.error(f"Failed to list components: {str(e)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                             detail=f"Failed to list components: {str(e)}")
+
+
+@component_router.post("", response_model=ComponentResponse)
+async def create_component(
+    payload: ComponentCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """创建新的注册组件（后台动态扩展组件库）"""
+    try:
+        # 检查 component_type 是否已存在
+        existing = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.component_type == payload.component_type)
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"组件类型 '{payload.component_type}' 已存在",
+            )
+
+        component = RegisteredComponent(
+            id=str(uuid.uuid4()),
+            component_type=payload.component_type,
+            display_name=payload.display_name,
+            description=payload.description,
+            icon=payload.icon,
+            category=payload.category,
+            prop_schema=payload.prop_schema,
+            is_builtin=False,
+            is_active=payload.is_active,
+        )
+        db.add(component)
+        await db.commit()
+        await db.refresh(component)
+        return ComponentResponse.model_validate(component)
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to create component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to create component: {str(e)}")
+
+
+@component_router.put("/{component_id}", response_model=ComponentResponse)
+async def update_component(
+    component_id: str,
+    payload: ComponentUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """更新注册组件元信息（内置组件只允许改 is_active，避免破坏系统组件）"""
+    try:
+        result = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.id == component_id)
+        )
+        component = result.scalar_one_or_none()
+        if not component:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Component not found")
+
+        update_dict = payload.model_dump(exclude_unset=True)
+        # 内置组件禁止修改元信息，仅允许开关激活状态
+        if component.is_builtin:
+            allowed = {k: v for k, v in update_dict.items() if k == "is_active"}
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="内置组件仅允许修改激活状态",
+                )
+            update_dict = allowed
+
+        for key, value in update_dict.items():
+            setattr(component, key, value)
+
+        await db.commit()
+        await db.refresh(component)
+        return ComponentResponse.model_validate(component)
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to update component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to update component: {str(e)}")
+
+
+@component_router.delete("/{component_id}")
+async def delete_component(
+    component_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """删除注册组件（仅允许删除非内置组件）"""
+    try:
+        result = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.id == component_id)
+        )
+        component = result.scalar_one_or_none()
+        if not component:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Component not found")
+        if component.is_builtin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="内置组件不允许删除")
+
+        await db.delete(component)
+        await db.commit()
+        return {"message": "组件已删除"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to delete component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to delete component: {str(e)}")
 
 
 # ===================================================================

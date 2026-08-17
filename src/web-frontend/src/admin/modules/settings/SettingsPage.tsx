@@ -10,6 +10,7 @@ import {
   KeyOutlined,
   ReloadOutlined,
   SaveOutlined,
+  SafetyOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
 import {
@@ -18,6 +19,7 @@ import {
   settingsApi,
 } from './api';
 import ServiceEndpointPanel from './ServiceEndpointPanel';
+import ModelProtectionPanel from './ModelProtectionPanel';
 
 const { Text } = Typography;
 const { useToken } = theme;
@@ -816,6 +818,15 @@ const ApiKeyTab = () => {
                   <ServiceEndpointPanel />
                 </>
               ),
+            },
+            {
+              key: 'protection',
+              label: (
+                <span>
+                  <SafetyOutlined /> 模型保护
+                </span>
+              ),
+              children: <ModelProtectionPanel />,
             },
           ]}
         />

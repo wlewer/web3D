@@ -176,24 +176,12 @@ const ENGINE_STRATEGY = {
  * 为模型选择最佳渲染引擎（智能策略 v2.0）
  *
  * 策略（优先级从高到低）：
- *   1. 设备能力优先：
- *      - High 设备：优先 Spark + 后处理
- *      - Medium 设备：平衡性能
- *      - Low 设备：优先 iframe
- *   
- *   2. 格式专用引擎：
- *      - KSPLAT/RAD → mkkellogg（专用压缩格式）
- *      - SPZ/SPLAT → playcanvas（SuperSplat 原生支持）
- *   
- *   3. 文件大小策略：
- *      - >500MB → iframe（稳定性优先）
- *      - >100MB PLY → playcanvas（流式渲染稳定）
- *      - ≤100MB PLY → spark（流式 LOD + 后处理）
- *   
- *   4. 传统 3D 格式：
- *      - GLB/GLTF/OBJ/STL → threepipe（支持最全面）
- *   
+ *   1. 压缩/流式格式：KSPLAT/RAD/SOG/streaming → iframe（MKelloGG 已下架，SuperSplat 支持）
+ *   2. SuperSplat 原生格式：SPZ/SPLAT → iframe（原生支持、坐标系正确，规避 Spark 硬编码旋转倒立）
+ *   3. PLY → iframe（SuperSplat/PlayCanvas 官方推荐的 Web 交付与编辑路径，大文件内存更友好）
+ *   4. 传统 3D 格式：GLB/GLTF/OBJ/FBX → threepipe；STL → Spark（threepipe 无 STLLoader）
  *   5. 默认 → iframe（兼容性最好）
+ *   注：用户仍可在引擎按钮手动切换到 Spark（含后处理）做对比，自动推断仅决定默认项。
  */
 export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier?: DeviceTier): EngineType {
   // 1. 压缩/流式格式：MKelloGG 已下架，统一回退到 iframe（SuperSplat 支持 ksplat/rad）

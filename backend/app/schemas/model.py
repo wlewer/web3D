@@ -64,6 +64,7 @@ class ModelBase(BaseModel):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: bool = False
+    homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
@@ -94,6 +95,7 @@ class ModelUpdate(BaseModel):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: Optional[bool] = None
+    homepage_added: Optional[bool] = None
     show_in_gallery: Optional[bool] = None
     sort_order: Optional[int] = None
     model_url_fallback: Optional[str] = None
@@ -128,6 +130,7 @@ class ModelResponse(ModelBase):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: bool = False
+    homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
     sort_order: int = 0
     model_url_fallback: Optional[str] = None

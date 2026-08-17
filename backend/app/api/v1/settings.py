@@ -24,6 +24,16 @@ VALID_API_CATEGORIES = {d["category"] for d in API_KEY_DEFINITIONS}
 RENDER_DEFAULTS_KEY = "render_defaults"
 CAROUSEL_CONFIG_KEY = "carousel_config"
 GALLERY_LAYOUT_KEY = "layout_presets"
+MODEL_PROTECTION_KEY = "model_protection"
+# 模型防护默认配置：
+# - allow_download: 是否允许下载/导出官网模型（控制前端下载按钮 + 后端 /download 接口）
+# - allow_hotlink:  是否允许跨站引用模型静态资源（防盗链）。False=仅同源可引用。
+#   注：nginx 防盗链为运维层硬防护（见 backend/nginx/nginx.conf），此字段作为应用层开关与前端展示依据。
+BUILTIN_MODEL_PROTECTION = {
+    "allow_download": True,
+    "allow_hotlink": False,
+}
+
 
 # 后端维护的全局渲染默认值（唯一数据源）
 # 前端硬编码 DEFAULT_RENDER_CONFIG 仅作为API不可用时的最终兜底
@@ -947,6 +957,90 @@ async def test_service_endpoint(
     except Exception as e:
         logger.error(f"Endpoint test failed for {body.key}: {str(e)}")
         return {"key": body.key, "status": "error", "message": f"测试失败: {str(e)}"}
+
+
+# ==================== 模型防护配置接口 ====================
+
+
+async def _load_model_protection(db: AsyncSession) -> dict:
+    """读取模型防护配置（缺则创建默认），并补全缺失字段"""
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == MODEL_PROTECTION_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(key=MODEL_PROTECTION_KEY, value=BUILTIN_MODEL_PROTECTION)
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    value = dict(BUILTIN_MODEL_PROTECTION)
+    if isinstance(setting.value, dict):
+        value.update(setting.value)
+    return value
+
+
+@router.get("/model-protection")
+async def get_model_protection(db: AsyncSession = Depends(get_db)):
+    """
+    获取模型防护配置（是否允许下载/导出、是否允许跨站引用）
+    无需认证，前端展示下载按钮与防盗链提示时使用
+    """
+    try:
+        value = await _load_model_protection(db)
+        return {"key": MODEL_PROTECTION_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get model protection: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get model protection: {str(e)}"
+        )
+
+
+@router.put("/model-protection")
+async def update_model_protection(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    更新模型防护配置（管理员）
+    Body: {"value": {"allow_download": true, "allow_hotlink": false}}
+
+    - allow_download: 是否允许下载/导出官网模型（控制前端下载按钮 + 后端 /download 接口）
+    - allow_hotlink:  是否允许跨站引用模型静态资源（配合 nginx 防盗链使用）
+    """
+    try:
+        value = body.get("value")
+        if value is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body"
+            )
+        merged = dict(BUILTIN_MODEL_PROTECTION)
+        merged.update({k: v for k, v in value.items() if k in BUILTIN_MODEL_PROTECTION})
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == MODEL_PROTECTION_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=MODEL_PROTECTION_KEY, value=merged)
+            db.add(setting)
+        else:
+            setting.value = merged
+            setting.updated_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"Model protection updated by {current_user.username}: {merged}")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update model protection: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update model protection: {str(e)}"
+        )
 
 
 # ==================== 可用生成模型接口 ====================

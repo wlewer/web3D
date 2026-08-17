@@ -3,90 +3,75 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { Card, Row, Col, Statistic, Tag, InputNumber, Switch, Button, Space, Typography, Divider } from 'antd';
-import { message } from '@/shared/message';
+import { useNavigate } from 'react-router-dom';
+import { Card, Row, Col, Statistic, Tag, Button, Typography } from 'antd';
 import UnifiedTable from '@/admin/components/UnifiedTable';
+import { axiosInstance } from '@/admin/core/providers';
+import dayjs from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
 import {
   UserOutlined,
   BoxPlotOutlined,
   AppstoreOutlined,
   RiseOutlined,
-  ClockCircleOutlined,
-  SaveOutlined,
+  ArrowRightOutlined,
+  FileImageOutlined,
+  SettingOutlined,
+  BarsOutlined,
+  ClusterOutlined,
 } from '@ant-design/icons';
 
-const { Text } = Typography;
+dayjs.extend(relativeTime);
 
-interface CarouselConfig {
-  interval: number;
-  enabled: boolean;
+const { Text, Title } = Typography;
+
+interface AuditLogItem {
+  id: number;
+  username?: string;
+  action: string;
+  target_type: string;
+  target_id?: string;
+  target_name?: string;
+  status?: string;
+  created_at?: string;
 }
 
+const actionTextMap: Record<string, string> = {
+  upload: '上传了新模型',
+  approve: '审核通过',
+  reject: '审核驳回',
+  update: '更新了模型',
+  delete: '删除了模型',
+  review: '审核模型',
+  publish: '发布到官网',
+};
+
 const Dashboard: React.FC = () => {
-
-  // 轮播配置状态
-  const [carouselConfig, setCarouselConfig] = useState<CarouselConfig>({
-    interval: 15,
-    enabled: true,
-  });
-  const [carouselLoading, setCarouselLoading] = useState(false);
-  const [carouselSaving, setCarouselSaving] = useState(false);
-
-  // 获取轮播配置
-  const fetchCarouselConfig = async () => {
-    setCarouselLoading(true);
-    try {
-      const res = await fetch('/api/v1/settings/carousel');
-      const data = await res.json();
-      if (data.value) {
-        setCarouselConfig({
-          interval: data.value.interval ?? 15,
-          enabled: data.value.enabled ?? true,
-        });
-      }
-    } catch (err) {
-      console.error('获取轮播配置失败:', err);
-    } finally {
-      setCarouselLoading(false);
-    }
-  };
-
-  // 保存轮播配置
-  const saveCarouselConfig = async () => {
-    setCarouselSaving(true);
-    try {
-      const token = localStorage.getItem('admin_token');
-      const res = await fetch('/api/v1/settings/carousel', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({ value: carouselConfig }),
-      });
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.detail || '保存失败');
-      }
-      message.success('轮播配置已保存');
-    } catch (err: any) {
-      message.error(err.message || '保存失败');
-    } finally {
-      setCarouselSaving(false);
-    }
-  };
+  const navigate = useNavigate();
+  const [activities, setActivities] = useState<AuditLogItem[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
 
   useEffect(() => {
-    fetchCarouselConfig();
+    setActivityLoading(true);
+    axiosInstance
+      .get('/audit-logs/recent', { params: { limit: 10, days: 7 } })
+      .then((res: any) => {
+        setActivities(res?.data || []);
+      })
+      .catch(() => {
+        // 审计日志接口失败时不阻断仪表盘展示
+        setActivities([]);
+      })
+      .finally(() => setActivityLoading(false));
   }, []);
 
-  // 统计数据
+  // 统计数据（接入真实数据后可替换为 API 返回值）
   const statsData = [
     {
       title: '总用户数',
       value: 128,
       icon: <UserOutlined />,
-      color: '#667eea',
+      color: '#3b82f6',
       trend: '+12%',
     },
     {
@@ -112,90 +97,93 @@ const Dashboard: React.FC = () => {
     },
   ];
 
-  // 最近活动
-  const recentActivities = [
-    {
-      key: '1',
-      user: '张三',
-      action: '上传了新模型',
-      model: '科幻角色 v2',
-      time: '2分钟前',
-      status: 'pending',
-    },
-    {
-      key: '2',
-      user: '李四',
-      action: '审核通过',
-      model: '现代建筑场景',
-      time: '15分钟前',
-      status: 'approved',
-    },
-    {
-      key: '3',
-      user: '王五',
-      action: '创建了模板',
-      model: '产品展示页',
-      time: '1小时前',
-      status: 'published',
-    },
+  // 快捷入口
+  const quickEntries = [
+    { label: '模型列表', icon: <BoxPlotOutlined />, route: '/admin/models', color: '#3b82f6' },
+    { label: '引擎中心', icon: <ClusterOutlined />, route: '/admin/templates', color: '#722ed1' },
+    { label: '官网套件', icon: <FileImageOutlined />, route: '/admin/templates/official', color: '#13c2c2' },
+    { label: '菜单管理', icon: <BarsOutlined />, route: '/admin/templates/nav-menus', color: '#fa8c16' },
+    { label: '系统设置', icon: <SettingOutlined />, route: '/admin/settings/api-keys', color: '#595959' },
   ];
 
   const columns = [
     {
       title: '用户',
-      dataIndex: 'user',
-      key: 'user',
+      dataIndex: 'username',
+      key: 'username',
+      width: 100,
+      render: (username?: string) => username || '系统',
     },
     {
       title: '操作',
       dataIndex: 'action',
       key: 'action',
+      width: 130,
+      render: (action: string) => actionTextMap[action] || action,
     },
     {
       title: '对象',
-      dataIndex: 'model',
-      key: 'model',
+      dataIndex: 'target_name',
+      key: 'target_name',
+      render: (name: string, record: AuditLogItem) => (
+        <Button
+          type="link"
+          size="small"
+          style={{ padding: 0 }}
+          onClick={() => {
+            if (record.target_type === 'model' && record.target_id) {
+              navigate(`/admin/models?highlight=${record.target_id}`);
+            }
+          }}
+        >
+          {name || '-'}
+        </Button>
+      ),
     },
     {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      render: (status: string) => {
+      width: 100,
+      render: (status?: string) => {
         const config: Record<string, { color: string; text: string }> = {
           pending: { color: 'gold', text: '待审核' },
           approved: { color: 'green', text: '已通过' },
+          rejected: { color: 'red', text: '已驳回' },
           published: { color: 'blue', text: '已发布' },
         };
-        const { color, text } = config[status] || { color: 'default', text: status };
+        const { color, text } = config[status || ''] || { color: 'default', text: status || '-' };
         return <Tag color={color}>{text}</Tag>;
       },
     },
     {
       title: '时间',
-      dataIndex: 'time',
-      key: 'time',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 120,
+      render: (time?: string) => (time ? dayjs(time).fromNow() : '-'),
     },
   ];
 
   return (
     <div>
-      <h1 style={{ marginBottom: 24 }}>欢迎使用 Web3D 管理后台</h1>
+      <Title level={4} style={{ marginBottom: 20 }}>仪表盘</Title>
 
       {/* 统计卡片 */}
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         {statsData.map((stat, index) => (
           <Col xs={24} sm={12} lg={6} key={index}>
-            <Card hoverable>
+            <Card hoverable styles={{ body: { padding: 20 } }}>
               <Statistic
                 title={stat.title}
                 value={stat.value}
                 prefix={
-                  <span style={{ color: stat.color, marginRight: 8 }}>
+                  <span style={{ color: stat.color, marginRight: 8, fontSize: 18 }}>
                     {stat.icon}
                   </span>
                 }
                 suffix={
-                  <span style={{ fontSize: 14, color: '#52c41a', marginLeft: 8 }}>
+                  <span style={{ fontSize: 13, color: '#52c41a', marginLeft: 8 }}>
                     {stat.trend}
                   </span>
                 }
@@ -205,75 +193,41 @@ const Dashboard: React.FC = () => {
         ))}
       </Row>
 
-      {/* 首页轮播配置 */}
-      <Card
-        title={
-          <Space>
-            <ClockCircleOutlined />
-            <span>首页轮播配置</span>
-          </Space>
-        }
-        variant="borderless"
-        loading={carouselLoading}
-        style={{ marginBottom: 24 }}
-      >
-        <Row gutter={[24, 16]} align="middle">
-          <Col xs={24} sm={8}>
-            <Space direction="vertical" size={4}>
-              <Text strong>自动轮播</Text>
-              <Text type="secondary">启用后首页模型自动切换</Text>
-            </Space>
-            <div style={{ marginTop: 8 }}>
-              <Switch
-                checked={carouselConfig.enabled}
-                onChange={(checked) => setCarouselConfig(prev => ({ ...prev, enabled: checked }))}
-              />
-            </div>
-          </Col>
-          <Col xs={24} sm={10}>
-            <Space direction="vertical" size={4}>
-              <Text strong>切换间隔（秒）</Text>
-              <Text type="secondary">每个模型展示时长，3~120秒</Text>
-            </Space>
-            <div style={{ marginTop: 8 }}>
-              <InputNumber
-                min={3}
-                max={120}
-                value={carouselConfig.interval}
-                onChange={(val) => setCarouselConfig(prev => ({ ...prev, interval: val ?? 15 }))}
-                suffix="秒"
-                style={{ width: 150 }}
-              />
-            </div>
-          </Col>
-          <Col xs={24} sm={6}>
-            <div style={{ marginTop: 24 }}>
-              <Button
-                type="primary"
-                icon={<SaveOutlined />}
-                loading={carouselSaving}
-                onClick={saveCarouselConfig}
+      {/* 快捷入口 */}
+      <Card title="快捷入口" variant="borderless" style={{ marginBottom: 24 }}>
+        <Row gutter={[16, 16]}>
+          {quickEntries.map((entry) => (
+            <Col xs={12} sm={8} md={6} lg={4} key={entry.route}>
+              <Card
+                hoverable
+                onClick={() => navigate(entry.route)}
+                styles={{ body: { padding: 16, textAlign: 'center' } }}
               >
-                保存
-              </Button>
-            </div>
-          </Col>
+                <div style={{ color: entry.color, fontSize: 24, marginBottom: 8 }}>
+                  {entry.icon}
+                </div>
+                <Text strong>{entry.label}</Text>
+              </Card>
+            </Col>
+          ))}
         </Row>
-        <Divider />
-        <Text type="secondary" style={{ fontSize: 13 }}>
-          当前配置将在下次首页加载时生效。间隔设为 {carouselConfig.interval} 秒，
-          {carouselConfig.enabled ? '✅ 自动轮播已开启' : '⏸️ 自动轮播已暂停'}
-        </Text>
       </Card>
 
       {/* 最近活动 */}
       <Card title="最近活动" variant="borderless">
         <UnifiedTable
           storageKey="admin_dashboard_activity"
-          dataSource={recentActivities}
+          dataSource={activities}
           columns={columns}
+          loading={activityLoading}
           pagination={false}
           size="small"
+          toolbar={<Text type="secondary">最近 10 条系统操作记录</Text>}
+          actions={(
+            <Button type="link" size="small" onClick={() => navigate('/admin/models')}>
+              查看全部 <ArrowRightOutlined />
+            </Button>
+          )}
         />
       </Card>
     </div>

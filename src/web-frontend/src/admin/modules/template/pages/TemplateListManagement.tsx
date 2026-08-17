@@ -261,22 +261,7 @@ export const TemplateListManagement: React.FC = () => {
 
   return (
     <div>
-      {/* 紧凑标题栏 */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 12,
-        }}
-      >
-        <Space><AppstoreOutlined /> <span style={{ fontWeight: 600, fontSize: 16 }}>模板列表管理</span></Space>
-        <Space>
-          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} onClick={fetchTemplates} size="small" /></Tooltip>
-          <Button type="primary" icon={<FileAddOutlined />} onClick={() => setCreateModalOpen(true)} size="small">新建模板</Button>
-        </Space>
-      </div>
-      <Card size="small" bordered bodyStyle={{ padding: '12px 16px' }}>
+      <Card size="small" bordered styles={{ body: { padding: '12px 16px' } }}>
         <UnifiedTable
           storageKey="admin_template_list"
           columns={columns}
@@ -291,6 +276,15 @@ export const TemplateListManagement: React.FC = () => {
             showTotal: (total: number) => `共 ${total} 条`,
             pageSizeOptions: [10, 20, 50],
           }}
+          toolbar={(
+            <Space><AppstoreOutlined /> <span style={{ fontWeight: 600, fontSize: 16 }}>模板列表管理</span></Space>
+          )}
+          actions={(
+            <Space>
+              <Tooltip title="刷新"><Button icon={<ReloadOutlined />} onClick={fetchTemplates} size="small" /></Tooltip>
+              <Button type="primary" icon={<FileAddOutlined />} onClick={() => setCreateModalOpen(true)} size="small">新建模板</Button>
+            </Space>
+          )}
         />
       </Card>
 

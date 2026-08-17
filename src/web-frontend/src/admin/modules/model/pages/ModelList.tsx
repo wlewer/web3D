@@ -203,9 +203,30 @@ export const ModelList: React.FC = () => {
   const [streamingFilter, setStreamingFilter] = useState<boolean | undefined>();
   const [hasActiveFilter, setHasActiveFilter] = useState(false);
 
-  // ----- 排序 -----
-  const [sortField, setSortField] = useState<string>('createdAt');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  // ----- 排序（初始化优先读 UnifiedTable 持久化的排序状态）-----
+  const [sortField, setSortField] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem('unified_table_sort_admin_model_list');
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.order) {
+        const map: Record<string, string> = {
+          name: 'name', category: 'category', status: 'status',
+          fileSize: 'file_size', hasStreaming: 'has_streaming',
+          polygonCount: 'polygon_count', createdAt: 'created_at',
+        };
+        return map[parsed.field] || parsed.field;
+      }
+    } catch {}
+    return 'createdAt';
+  });
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(() => {
+    try {
+      const raw = localStorage.getItem('unified_table_sort_admin_model_list');
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.order === 'asc' || parsed?.order === 'desc') return parsed.order;
+    } catch {}
+    return 'desc';
+  });
 
   // ----- 分页 -----
   const [current, setCurrent] = useState(1);
@@ -275,40 +296,67 @@ export const ModelList: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const fetchIdRef = useRef(0);
 
+  // ----- refs：持有最新状态，避免列定义/事件 handler 闭包过期 -----
+  const currentRef = useRef(current);
+  const pageSizeRef = useRef(pageSize);
+  const totalRef = useRef(total);
+  const sortFieldRef = useRef(sortField);
+  const sortOrderRef = useRef(sortOrder);
+  const searchTextRef = useRef(searchText);
+  const searchModeRef = useRef(searchMode);
+  const categoryFilterRef = useRef(categoryFilter);
+  const statusFilterRef = useRef(statusFilter);
+  const formatFilterRef = useRef(formatFilter);
+  const streamingFilterRef = useRef(streamingFilter);
+  currentRef.current = current;
+  pageSizeRef.current = pageSize;
+  totalRef.current = total;
+  sortFieldRef.current = sortField;
+  sortOrderRef.current = sortOrder;
+  searchTextRef.current = searchText;
+  searchModeRef.current = searchMode;
+  categoryFilterRef.current = categoryFilter;
+  statusFilterRef.current = statusFilter;
+  formatFilterRef.current = formatFilter;
+  streamingFilterRef.current = streamingFilter;
+
   // ----- 检测是否有活跃筛选 -----
   useEffect(() => {
     setHasActiveFilter(!!(searchInput || categoryFilter || statusFilter || formatFilter || streamingFilter !== undefined));
   }, [searchInput, categoryFilter, statusFilter, formatFilter, streamingFilter]);
 
   // ----- 获取列表数据 -----
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (overrides?: { current?: number; pageSize?: number }) => {
     setIsLoading(true);
     setLoadError(null);
     const fetchId = ++fetchIdRef.current;
 
     try {
+      const page = overrides?.current ?? currentRef.current;
+      const size = overrides?.pageSize ?? pageSizeRef.current;
       const params: Record<string, any> = {
-        page: current,
-        page_size: pageSize,
-        sort_by: sortField,
-        sort_order: sortOrder,
+        page,
+        page_size: size,
+        sort_by: sortFieldRef.current,
+        sort_order: sortOrderRef.current,
       };
 
       // 防抖后的搜索文本
-      if (searchText) {
-        if (searchMode === 'name') {
-          params.name = searchText;
+      const keyword = searchTextRef.current;
+      if (keyword) {
+        if (searchModeRef.current === 'name') {
+          params.name = keyword;
         } else {
           // 多字段搜索：名称 + 标签 + 描述
-          params.name = searchText;
-          params.tags = searchText;
-          params.description = searchText;
+          params.name = keyword;
+          params.tags = keyword;
+          params.description = keyword;
         }
       }
-      if (categoryFilter) params.category = categoryFilter;
-      if (statusFilter) params.status = statusFilter;
-      if (formatFilter) params.format = formatFilter;
-      if (streamingFilter !== undefined) params.has_streaming = streamingFilter; // ★ 后端 API 使用下划线式
+      if (categoryFilterRef.current) params.category = categoryFilterRef.current;
+      if (statusFilterRef.current) params.status = statusFilterRef.current;
+      if (formatFilterRef.current) params.format = formatFilterRef.current;
+      if (streamingFilterRef.current !== undefined) params.has_streaming = streamingFilterRef.current; // ★ 后端 API 使用下划线式
 
       const res = await modelApi.getList(params);
       // 确保只应用最新一次的请求结果
@@ -333,12 +381,13 @@ export const ModelList: React.FC = () => {
         setIsLoading(false);
       }
     }
-  }, [current, pageSize, searchText, searchMode, categoryFilter, statusFilter, formatFilter, streamingFilter, sortField, sortOrder]);
+  }, []);
 
   // 搜索/筛选/排序/分页变化时自动请求
   useEffect(() => {
     fetchData();
-  }, [fetchData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, pageSize, searchText, searchMode, categoryFilter, statusFilter, formatFilter, streamingFilter, sortField, sortOrder]);
 
   // ----- 获取统计信息 -----
   useEffect(() => {
@@ -347,11 +396,24 @@ export const ModelList: React.FC = () => {
       .catch(err => console.warn('获取模型统计失败:', err));
   }, [refreshKey]);
 
+  // 用 ref 持有最新 fetchData，避免列定义 memo 造成的事件处理闭包过期
+  // （columns 用 useMemo 缓存，若直接捕获 refetchData，filter 变化后 Switch/按钮仍用旧闭包）
+  const fetchDataRef = useRef(fetchData);
+  fetchDataRef.current = fetchData;
+
   // ----- 刷新（保持分页/筛选状态） -----
   const refetchData = useCallback(() => {
-    fetchData();
+    fetchDataRef.current({ current: currentRef.current, pageSize: pageSizeRef.current });
     setRefreshKey(k => k + 1);
-  }, [fetchData]);
+  }, []);
+
+  // 用 ref 持有最新刷新函数，供列内事件使用
+  const refetchDataRef = useRef(refetchData);
+  refetchDataRef.current = refetchData;
+
+  // 用 ref 持有最新 data，让乐观更新 handler 不依赖 data state，避免列定义频繁重算
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   // ==================== 事件处理 ====================
 
@@ -378,58 +440,76 @@ export const ModelList: React.FC = () => {
   };
 
   // 审核
-  const handleReview = async (id: string, status: 'approved' | 'rejected') => {
+  const handleReview = useCallback(async (id: string, status: 'approved' | 'rejected') => {
     try {
       await modelApi.review(id, {
         status,
         rejectionReason: status === 'rejected' ? '不符合要求' : undefined,
       });
       message.success(status === 'approved' ? '审核通过' : '已驳回');
-      refetchData();
+      refetchDataRef.current();
     } catch {
       message.error('审核失败');
     }
-  };
+  }, []);
 
-  // 删除
-  const handleDelete = async (id: string) => {
+  // 删除（删除后自动保持合理页码，避免当前页为空仍显示旧页码）
+  const handleDelete = useCallback(async (id: string) => {
     try {
       await modelApi.delete(id);
       message.success('删除成功');
-      refetchData();
+      const nextTotal = Math.max(0, totalRef.current - 1);
+      const maxPage = Math.max(1, Math.ceil(nextTotal / pageSizeRef.current));
+      const nextCurrent = Math.min(currentRef.current, maxPage);
+      if (nextCurrent !== currentRef.current) {
+        // setCurrent 会触发 useEffect 中 fetchData，避免重复请求
+        setCurrent(nextCurrent);
+      } else {
+        fetchDataRef.current({ current: nextCurrent, pageSize: pageSizeRef.current });
+      }
+      setRefreshKey(k => k + 1);
+      setSelectedRowKeys(prev => prev.filter(k => k !== id));
     } catch {
       message.error('删除失败');
     }
-  };
+  }, []);
 
-  // 启用/禁用
-  const handleToggleVisibility = async (record: IModel) => {
+  // 启用/禁用（乐观更新：先改本地状态，再调接口后台刷新，失败回滚）
+  const handleToggleVisibility = useCallback(async (record: IModel) => {
+    const nextStatus = record.status === 'approved' ? 'disabled' : 'approved';
+    const prevData = dataRef.current;
+    setData(prev => prev.map(r => r.id === record.id ? { ...r, status: nextStatus } : r));
     try {
-      const newStatus = record.status === 'approved' ? '禁用' : '启用';
       await modelApi.toggleVisibility(record.id);
-      message.success(`模型已${newStatus}`);
-      refetchData();
+      message.success(`模型已${nextStatus === 'approved' ? '启用' : '禁用'}`);
+      refetchDataRef.current();
     } catch {
       message.error('操作失败');
+      setData(prevData);
     }
-  };
+  }, []);
 
-  // 首页展示开关
-  const handleToggleHomepage = async (record: IModel, checked: boolean) => {
+  // 首页展示开关（乐观更新）
+  // 开启时同步设置 homepage_added=true，否则模型不会出现在官网套件管理列表
+  const handleToggleHomepage = useCallback(async (record: IModel, checked: boolean) => {
+    const prevData = dataRef.current;
+    setData(prev => prev.map(r => r.id === record.id ? { ...r, showOnHomepage: checked } : r));
     try {
       await modelApi.update(record.id, {
         show_on_homepage: checked,
+        homepage_added: checked,
         sort_order: checked ? (record.sortOrder || 1) : 0,
       } as any);
       message.success(checked ? '已加入首页展示' : '已从首页移除');
-      refetchData();
+      refetchDataRef.current();
     } catch {
       message.error('操作失败');
+      setData(prevData);
     }
-  };
+  }, []);
 
   // ----- 编辑 -----
-  const handleOpenEdit = async (record: IModel) => {
+  const handleOpenEdit = useCallback(async (record: IModel) => {
     setEditingModel(record);
     setEditCategory(record.category);
     setEditDescription(record.description || '');
@@ -484,7 +564,7 @@ export const ModelList: React.FC = () => {
       setEditCameraParams(null);
     }
     setEditModalVisible(true);
-  };
+  }, []);
 
   const handleEditCancel = () => {
     setEditModalVisible(false);
@@ -493,7 +573,7 @@ export const ModelList: React.FC = () => {
     setEditCameraParams(null);
   };
 
-  const handleEditSave = async () => {
+  const handleEditSave = useCallback(async () => {
     if (!editingModel) return;
     try {
       // ★ 准备 metadata_json 增量更新（保留其它字段，只更新 renderConfig.modelTransform）
@@ -538,50 +618,59 @@ export const ModelList: React.FC = () => {
       message.success('模型信息已更新');
       setEditModalVisible(false);
       setEditingModel(null);
-      refetchData();
+      refetchDataRef.current();
     } catch (err) {
       console.error('保存失败:', err);
       message.error('保存失败，请查看控制台');
     }
-  };
+  }, [editingModel, editCategory, editDescription, editTags, editDisplayName, editIcon, editColorHex, editSortOrder, editTransformEnabled, editRotX, editRotY, editRotZ, editPosX, editPosY, editPosZ, editScale]);
 
   // ----- 替换模型文件 -----
-  const handleReplaceFile = (record: IModel) => {
+  const handleReplaceFile = useCallback((record: IModel) => {
     replacingModelId.current = record.id;
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
       fileInputRef.current.click();
     }
-  };
+  }, []);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !replacingModelId.current) return;
     setReplacing(true);
     try {
       await modelApi.replaceFile(replacingModelId.current, file);
       message.success('模型文件已替换');
-      refetchData();
+      refetchDataRef.current();
     } catch {
       message.error('文件替换失败，请检查文件格式');
     } finally {
       setReplacing(false);
       replacingModelId.current = null;
     }
-  };
+  }, []);
 
   // ----- 批量操作 -----
-  const handleBatchDelete = async () => {
+  const handleBatchDelete = useCallback(async () => {
     if (selectedRowKeys.length === 0) return;
     try {
       await modelApi.batchDelete(selectedRowKeys as string[]);
       message.success(`成功删除 ${selectedRowKeys.length} 个模型`);
+      const nextTotal = Math.max(0, totalRef.current - selectedRowKeys.length);
+      const maxPage = Math.max(1, Math.ceil(nextTotal / pageSizeRef.current));
+      const nextCurrent = Math.min(currentRef.current, maxPage);
+      if (nextCurrent !== currentRef.current) {
+        // setCurrent 会触发 useEffect 中 fetchData，避免重复请求
+        setCurrent(nextCurrent);
+      } else {
+        fetchDataRef.current({ current: nextCurrent, pageSize: pageSizeRef.current });
+      }
       setSelectedRowKeys([]);
-      refetchData();
+      setRefreshKey(k => k + 1);
     } catch {
       message.error('批量删除失败');
     }
-  };
+  }, [selectedRowKeys]);
 
   const handleBatchCategorySave = async () => {
     if (selectedRowKeys.length === 0) return;
@@ -693,36 +782,31 @@ export const ModelList: React.FC = () => {
 
   // ==================== 表格列定义 ====================
 
+  // 排序字段映射（前端列 key → 后端 API 字段）
+  const sortFieldMap = useMemo<Record<string, string>>(() => ({
+    name: 'name',
+    category: 'category',
+    status: 'status',
+    fileSize: 'file_size',
+    hasStreaming: 'has_streaming',
+    polygonCount: 'polygon_count',
+    createdAt: 'created_at',
+  }), []);
+
   const handleTableChange = useCallback(
-    (pagination: any, _filters: any, sorter: any) => {
+    (pagination: any) => {
       if (pagination.current !== current || pagination.pageSize !== pageSize) {
         setCurrent(pagination.current);
         setPageSize(pagination.pageSize);
       }
-      // 处理排序
-      if (sorter && sorter.field) {
-        // 兼容多字段排序（取第一个）
-        const field = Array.isArray(sorter) ? sorter[0].field : sorter.field;
-        const order = Array.isArray(sorter)
-          ? sorter[0].order === 'ascend' ? 'asc' : 'desc'
-          : sorter.order === 'ascend' ? 'asc' : 'desc';
-
-        // 将展示用的字段名映射为后端API期望的字段名
-        const fieldMap: Record<string, string> = {
-          name: 'name',
-          category: 'category',
-          status: 'status',
-          fileSize: 'file_size',
-          polygonCount: 'polygon_count',
-          createdAt: 'created_at',
-        };
-        const mappedField = fieldMap[field] || field;
-        setSortField(mappedField);
-        setSortOrder(order);
-      }
     },
     [current, pageSize]
   );
+
+  const handleSortChange = useCallback((field: string, order: 'asc' | 'desc' | null) => {
+    setSortField(order ? (sortFieldMap[field] || field) : 'createdAt');
+    setSortOrder(order || 'desc');
+  }, [sortFieldMap]);
 
   const columns: any = useMemo(() => [
     {
@@ -751,7 +835,6 @@ export const ModelList: React.FC = () => {
       key: 'name',
       width: 250,
       sorter: true,
-      sortOrder: sortField === 'name' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (_: string, record: IModel) => (
         <Space style={{ cursor: 'pointer' }} onClick={() => handleView(record)}>
           {record.thumbnailUrl ? (
@@ -786,7 +869,6 @@ export const ModelList: React.FC = () => {
       key: 'category',
       width: 90,
       sorter: true,
-      sortOrder: sortField === 'category' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (category: ModelCategory) => (
         <Tag color="default" style={{ border: '1px solid #e8e8e8' }}>
           {categoryMap[category]}
@@ -799,7 +881,6 @@ export const ModelList: React.FC = () => {
       key: 'status',
       width: 90,
       sorter: true,
-      sortOrder: sortField === 'status' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (status: ModelStatus) => {
         const { color, text } = statusMap[status];
         return <Tag color={color}>{text}</Tag>;
@@ -842,6 +923,7 @@ export const ModelList: React.FC = () => {
       key: 'displayName',
       width: 110,
       ellipsis: true,
+      sorter: false, // 后端未支持该字段排序，显式关闭避免发无用 sort_by
       render: (name?: string) => name || <span style={{ color: '#ccc' }}>-</span>,
     },
     {
@@ -850,7 +932,6 @@ export const ModelList: React.FC = () => {
       key: 'fileSize',
       width: 100,
       sorter: true,
-      sortOrder: sortField === 'file_size' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (size: number) => formatFileSize(size),
     },
     {
@@ -859,7 +940,6 @@ export const ModelList: React.FC = () => {
       dataIndex: 'hasStreaming',
       width: 110,
       sorter: true,
-      sortOrder: sortField === 'has_streaming' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (_: any, record: IModel) => {
         const hasStreaming = record.hasStreaming || !!record.streamUrl;
         return hasStreaming ? (
@@ -897,7 +977,6 @@ export const ModelList: React.FC = () => {
       key: 'polygonCount',
       width: 100,
       sorter: true,
-      sortOrder: sortField === 'polygon_count' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (count?: number) => count?.toLocaleString() || '-',
     },
     {
@@ -906,6 +985,7 @@ export const ModelList: React.FC = () => {
       key: 'modelUrl',
       width: 200,
       ellipsis: true,
+      sorter: false, // 后端未支持该字段排序，显式关闭避免发无用 sort_by
       render: (url: string) => {
         if (!url) return '-';
         const displayPath = formatModelPath(url);
@@ -943,14 +1023,13 @@ export const ModelList: React.FC = () => {
       key: 'createdAt',
       width: 170,
       sorter: true,
-      sortOrder: sortField === 'created_at' ? (sortOrder === 'asc' ? 'ascend' as const : 'descend' as const) : undefined,
       render: (date: string) => formatDate(date),
     },
     {
       title: '操作',
       key: 'action',
       fixed: 'right' as const,
-      width: 340,
+      width: 240,
       render: (_: any, record: IModel) => (
         <Space size="small" style={{ display: 'flex', flexWrap: 'nowrap' }}>
           <Tooltip title="编辑信息（含镜头坐标）">
@@ -1015,7 +1094,11 @@ export const ModelList: React.FC = () => {
         </Space>
       ),
     },
-  ], [sortField, sortOrder, replacing, replacingModelId.current]);
+  ], [
+    sortField, sortOrder, replacing, replacingModelId.current,
+    handleOpenEdit, handleReplaceFile, handleToggleVisibility, handleToggleHomepage,
+    handleReview, handleDelete,
+  ]);
 
   // ==================== 渲染 ====================
 
@@ -1064,24 +1147,6 @@ export const ModelList: React.FC = () => {
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>流式模型</div>
               </div>
             </Space>
-            <Space wrap>
-              <Button
-                type="primary"
-                size="small"
-                icon={<PlusOutlined />}
-                onClick={handleOpenUpload}
-              >
-                上传模型
-              </Button>
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                onClick={handleResetFilters}
-                disabled={!hasActiveFilter}
-              >
-                重置筛选
-              </Button>
-            </Space>
           </div>
         </Card>
       </div>
@@ -1114,6 +1179,9 @@ export const ModelList: React.FC = () => {
             dataSource={data}
             loading={{ spinning: isLoading || reordering, tip: isLoading ? '加载中...' : undefined }}
             onChange={handleTableChange}
+            onSortChange={handleSortChange}
+            resizableColumns
+            sortable
             rowSelection={{
               selectedRowKeys,
               onChange: (keys: React.Key[]) => setSelectedRowKeys(keys),
@@ -1158,39 +1226,8 @@ export const ModelList: React.FC = () => {
                 </Empty>
               ),
             }}
-            title={() => (
+            toolbar={(
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {/* 批量操作栏 */}
-                {selectedRowKeys.length > 0 && (
-                  <>
-                    <span style={{ fontWeight: 500, color: '#52c41a', fontSize: 13, whiteSpace: 'nowrap' }}>
-                      已选择 {selectedRowKeys.length} 项
-                    </span>
-                    <Popconfirm
-                      title="确定批量删除所选模型？（关联文件将被一并删除）"
-                      onConfirm={handleBatchDelete}
-                    >
-                      <Button danger icon={<DeleteOutlined />} size="small">
-                        批量删除
-                      </Button>
-                    </Popconfirm>
-                    <Button
-                      icon={<EditOutlined />}
-                      size="small"
-                      onClick={() => setBatchCategoryModalVisible(true)}
-                    >
-                      批量修改分类
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={() => setSelectedRowKeys([])}
-                    >
-                      取消选择
-                    </Button>
-                    <div style={{ width: 1, height: 22, background: '#e8e8e8' }} />
-                  </>
-                )}
-
                 {/* 搜索框 - 防抖搜索 */}
                 <Input.Search
                   placeholder="搜索模型名称（支持防抖）"
@@ -1276,6 +1313,45 @@ export const ModelList: React.FC = () => {
                 </Select>
               </div>
             )}
+            actions={(
+              <Space size={8}>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<PlusOutlined />}
+                  onClick={handleOpenUpload}
+                >
+                  上传模型
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={handleResetFilters}
+                  disabled={!hasActiveFilter}
+                >
+                  重置筛选
+                </Button>
+              </Space>
+            )}
+            batchRender={() => (
+              <>
+                <Popconfirm
+                  title="确定批量删除所选模型？（关联文件将被一并删除）"
+                  onConfirm={handleBatchDelete}
+                >
+                  <Button danger icon={<DeleteOutlined />} size="small">
+                    批量删除
+                  </Button>
+                </Popconfirm>
+                <Button
+                  icon={<EditOutlined />}
+                  size="small"
+                  onClick={() => setBatchCategoryModalVisible(true)}
+                >
+                  批量修改分类
+                </Button>
+              </>
+            )}
             onRow={(record: IModel, rowIndex: number | undefined) => ({
               draggable: true,
               onDragStart: (e: React.DragEvent) => {
@@ -1302,7 +1378,7 @@ export const ModelList: React.FC = () => {
                   : {}),
               },
             })}
-            scroll={{ x: 'max-content', y: 'calc(100vh - 400px)' }}
+            scroll={{ x: 1800, y: 'calc(100vh - 400px)' }}
           />
         </Card>
       </div>

@@ -15,14 +15,17 @@
  * 复用 NavMenuManagement 的 apiFetch（原生 fetch，避免 axios camelCase 转换打乱后端字段）。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert, Switch } from 'antd';
+import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert, Switch, Tabs } from 'antd';
 import { message } from '@/shared/message';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
   StarOutlined, RollbackOutlined, HistoryOutlined, CopyOutlined, InfoCircleOutlined,
+  LinkOutlined,
 } from '@ant-design/icons';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 import UnifiedTable from '@/admin/components/UnifiedTable';
+import ViewerParamsForm from '../components/ViewerParamsForm';
+import type { ViewerParams } from '@/types/render-config';
 
 const API_BASE = '/api/v1';
 
@@ -52,8 +55,26 @@ interface RenderEngineRecord {
   alias?: string;
   gpu_tier?: string;
   max_file_size?: number;
+  entry_params?: Record<string, any>;
   checksum?: string;
   created_at?: string;
+}
+
+interface NavMenuItem {
+  id: string;
+  parent_id: string | null;
+  label: Record<string, string>;
+  icon: string | null;
+  route: string;
+  page_title: string | null;
+  template_id: string | null;
+  page_component: string | null;
+  sort_order: number;
+  is_visible: boolean;
+  config: { render_engine?: { engine_key: string; version?: string; viewer_path?: string } } | null;
+  children?: NavMenuItem[];
+  created_at?: string;
+  updated_at?: string;
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -74,6 +95,23 @@ const td: React.CSSProperties = { padding: '8px 12px' };
 
 const safeAlias = (row: RenderEngineRecord) => (row as any).alias || '';
 
+function pickLabel(label: Record<string, string> | undefined): string {
+  if (!label) return '';
+  return label['zh-CN'] || label['en-US'] || label['zh'] || label['en'] || Object.values(label)[0] || '';
+}
+
+function flattenMenus(menus: NavMenuItem[]): NavMenuItem[] {
+  const out: NavMenuItem[] = [];
+  const walk = (list: NavMenuItem[]) => {
+    for (const m of list) {
+      out.push(m);
+      if (m.children?.length) walk(m.children);
+    }
+  };
+  walk(menus);
+  return out;
+}
+
 export default function EngineVersionManagement() {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<RenderEngineRecord[]>([]);
@@ -83,6 +121,8 @@ export default function EngineVersionManagement() {
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<RenderEngineRecord | null>(null);
   const [form, setForm] = useState<Record<string, any>>({});
+  const [entryParams, setEntryParams] = useState<ViewerParams>({});
+  const [editTab, setEditTab] = useState('basic');
 
   // 阶段 6：配置快照 / 一键回滚
   const [snapOpen, setSnapOpen] = useState(false);
@@ -103,14 +143,40 @@ export default function EngineVersionManagement() {
   // ★ viewer 路径健康检查：engine_key@version -> { status, detail }，用于列表标红/绿
   const [healthMap, setHealthMap] = useState<Record<string, { status: string; detail: string }>>({});
 
+  // ★ 路由绑定：菜单 → 引擎对应关系（用于引擎版本展开子列表）
+  const [menus, setMenus] = useState<NavMenuItem[]>([]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (kindFilter) params.set('engine_kind', kindFilter);
       if (statusFilter) params.set('status', statusFilter);
-      const json = await apiFetch(`/render-engines?${params.toString()}`);
-      const list = (json.data as RenderEngineRecord[]) || [];
+      const [json, menuJson] = await Promise.all([
+        apiFetch(`/render-engines?${params.toString()}`),
+        apiFetch('/nav-menus/flat').catch(() => ({ data: [] })),
+      ]);
+      setMenus(Array.isArray(menuJson?.data) ? menuJson.data : []);
+      let list = (json.data as RenderEngineRecord[]) || [];
+      // 恢复持久化排序：与 UnifiedTable 排序状态保持一致（server 端未排序，前端按持久化状态重排）
+      try {
+        const raw = localStorage.getItem('unified_table_sort_admin_engine_version_v2');
+        if (raw) {
+          const ps = JSON.parse(raw);
+          if (ps?.order && ps.field) {
+            const dir = ps.order === 'asc' ? 1 : -1;
+            list = [...list].sort((a: any, b: any) => {
+              const av = a[ps.field];
+              const bv = b[ps.field];
+              if (av === bv) return 0;
+              if (av == null) return -dir;
+              if (bv == null) return dir;
+              if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+              return String(av).localeCompare(String(bv)) * dir;
+            });
+          }
+        }
+      } catch { /* 忽略持久化排序恢复失败 */ }
       setData(list);
 
       // 并行拉取健康检查，构建 engine_key@version -> status 映射
@@ -143,17 +209,20 @@ export default function EngineVersionManagement() {
 
   const openCreate = () => {
     setEditing(null);
+    setEditTab('basic');
     setForm({
       engine_key: 'viewer26', engine_kind: 'iframe', version: '', viewer_path: '/viewers/viewer26/index.html',
       status: 'beta', priority: 100, gpu_tier: 'high', max_file_size: 157286400,
       display_name: '',  // ★ 2026-08-06 修复：openCreate 之前遗漏 display_name，导致新建时无法填
       alias: '',         // 业务别名
     });
+    setEntryParams({});
     setEditOpen(true);
   };
 
   const openEdit = (row: RenderEngineRecord) => {
     setEditing(row);
+    setEditTab('basic');
     // ★ 2026-08-06 修正：EngineVersionManagement 用 apiFetch（原生 fetch）拉数据，**不走 axios 拦截器**，
     //   所以 row 是后端原始 snake_case（不是 camelCase）。读 snake_case：
     setForm({
@@ -164,6 +233,7 @@ export default function EngineVersionManagement() {
       display_name: (row as any).display_name || '',
       alias: (row as any).alias || '',
     });
+    setEntryParams(row.entry_params || {});
     setEditOpen(true);
   };
 
@@ -181,6 +251,7 @@ export default function EngineVersionManagement() {
             max_file_size: Number(form.max_file_size),
             display_name: form.display_name || null,  // ★ 修复：编辑时把 display_name 一起提交
             alias: form.alias || null,
+            entry_params: entryParams || {},
           }),
         });
         await afterWrite('引擎版本已更新');
@@ -192,6 +263,7 @@ export default function EngineVersionManagement() {
             gpu_tier: form.gpu_tier, max_file_size: Number(form.max_file_size),
             display_name: form.display_name || null,
             alias: form.alias || null,
+            entry_params: entryParams || {},
           }),
         });
         await afterWrite('引擎版本已注册');
@@ -273,6 +345,90 @@ export default function EngineVersionManagement() {
 
   const setField = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
 
+  // 统一排序：UnifiedTable 仅负责排序指示器与持久化，实际数据重排在此客户端完成
+  // （render-engines 接口未支持服务端排序，故前端按列 key 重排）
+  const handleSortChange = useCallback((field: string, order: 'asc' | 'desc' | null) => {
+    if (!order) return; // 取消排序：保持接口返回顺序
+    setData((prev) => {
+      const arr = [...prev];
+      const dir = order === 'asc' ? 1 : -1;
+      arr.sort((a: any, b: any) => {
+        const av = a[field];
+        const bv = b[field];
+        if (av === bv) return 0;
+        if (av == null) return -dir;
+        if (bv == null) return dir;
+        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+        return String(av).localeCompare(String(bv)) * dir;
+      });
+      return arr;
+    });
+  }, []);
+
+  // ★ 路由绑定：引擎 key → 菜单列表（含嵌套子菜单）
+  const flattenedMenus = React.useMemo(() => flattenMenus(menus), [menus]);
+  const boundMenus = React.useMemo(() => {
+    const map = new Map<string, NavMenuItem[]>();
+    for (const m of flattenedMenus) {
+      const re = m.config?.render_engine;
+      if (re?.engine_key) {
+        if (!map.has(re.engine_key)) map.set(re.engine_key, []);
+        map.get(re.engine_key)!.push(m);
+      }
+    }
+    return map;
+  }, [flattenedMenus]);
+
+  const expandedRowRender = useCallback((row: RenderEngineRecord) => {
+    const menusForKey = boundMenus.get(row.engine_key) || [];
+    return (
+      <div style={{ margin: '8px 16px 16px' }}>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+          路由绑定：{menusForKey.length ? `${menusForKey.length} 个菜单` : '未绑定任何菜单'}
+        </div>
+        {menusForKey.length === 0 ? (
+          <Alert
+            type="warning"
+            showIcon
+            message="当前引擎版本未绑定到任何菜单"
+            description="未绑定的引擎不会被任何页面使用。如需使用，请到「菜单管理 → 渲染引擎」Tab 进行绑定。"
+          />
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: '#fafafa', textAlign: 'left' }}>
+                <th style={th}>菜单名称</th>
+                <th style={th}>路由</th>
+                <th style={th}>绑定时间</th>
+                <th style={th}>锁定版本</th>
+                <th style={th}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {menusForKey.map((m) => (
+                <tr key={m.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
+                  <td style={td}>{pickLabel(m.label) || m.page_title || '-'}</td>
+                  <td style={td}><code>{m.route || '-'}</code></td>
+                  <td style={td}>{m.updated_at ? new Date(m.updated_at).toLocaleString() : (m.created_at ? new Date(m.created_at).toLocaleString() : '-')}</td>
+                  <td style={td}>{m.config?.render_engine?.version || <Tag color="default">跟随全局</Tag>}</td>
+                  <td style={td}>
+                    <Button
+                      type="link"
+                      size="small"
+                      href={`/admin/templates/nav-menus?menuId=${m.id}`}
+                    >
+                      去菜单编辑
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    );
+  }, [boundMenus]);
+
   // ★ 复制引擎：打开命名弹窗
   const openClone = (row: RenderEngineRecord) => {
     setCloneSrc(row);
@@ -324,22 +480,6 @@ export default function EngineVersionManagement() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 180px)' }}>
-      <div style={{ marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <Select
-                    allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
-                    value={kindFilter} onChange={setKindFilter}
-                    options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))}
-                  />
-        <Select
-          allowClear placeholder="按状态" style={{ width: 140 }}
-          value={statusFilter} onChange={setStatusFilter}
-          options={VALID_STATUS.map((s) => ({ value: s, label: s }))}
-        />
-        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>注册引擎版本</Button>
-        <Button icon={<HistoryOutlined />} onClick={openSnapshots}>配置快照 / 一键回滚</Button>
-      </div>
-
       <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}>
         <UnifiedTable
           storageKey="admin_engine_version_v2"
@@ -347,11 +487,41 @@ export default function EngineVersionManagement() {
           rowKey="id"
           dataSource={data}
           pagination={{ pageSize: 20 }}
-          scroll={{ y: 'calc(100vh - 300px)', x: 'max-content' }}
+          scroll={{ y: 'calc(100vh - 300px)', x: 1190 }}
+          toolbar={(
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Select
+                allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
+                value={kindFilter} onChange={setKindFilter}
+                options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))}
+              />
+              <Select
+                allowClear placeholder="按状态" style={{ width: 140 }}
+                value={statusFilter} onChange={setStatusFilter}
+                options={VALID_STATUS.map((s) => ({ value: s, label: s }))}
+              />
+            </div>
+          )}
+          actions={(
+            <Space>
+              <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>注册引擎版本</Button>
+              <Button icon={<HistoryOutlined />} onClick={openSnapshots}>配置快照 / 一键回滚</Button>
+            </Space>
+          )}
+          resizableColumns
+          sortable
+          onSortChange={handleSortChange}
+          expandable={{
+            expandedRowRender,
+            rowExpandable: () => true,
+          }}
         columns={[
           {
             key: 'display_name',
             title: '可读名称',
+            dataIndex: 'display_name',
+            width: 170,
             render: (_: any, row: RenderEngineRecord) => (
               <div>
                 <div style={{ fontWeight: 600 }}>{(row as any).display_name || row.engine_key}</div>
@@ -361,12 +531,14 @@ export default function EngineVersionManagement() {
               </div>
             ),
           },
-          { key: 'engine_key', title: '引擎Key', dataIndex: 'engine_key' },
-          { key: 'version', title: '版本', dataIndex: 'version' },
-          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', render: (v: string) => <Tag>{v}</Tag> },
+          { key: 'engine_key', title: '引擎Key', dataIndex: 'engine_key', sorter: true, width: 130 },
+          { key: 'version', title: '版本', dataIndex: 'version', sorter: true, width: 110 },
+          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', sorter: true, width: 100, render: (v: string) => <Tag>{v}</Tag> },
           {
             key: 'alias',
             title: '别名',
+            dataIndex: 'alias',
+            width: 120,
             render: (_: any, row: RenderEngineRecord) => {
               const alias = safeAlias(row);
               return (
@@ -379,6 +551,8 @@ export default function EngineVersionManagement() {
           {
             key: 'viewer_path',
             title: 'viewer路径',
+            dataIndex: 'viewer_path',
+            width: 260,
             render: (_: any, row: RenderEngineRecord) => {
               const h = healthMap[`${row.engine_key}@${row.version}`];
               return (
@@ -403,17 +577,34 @@ export default function EngineVersionManagement() {
             key: 'status',
             title: '状态',
             dataIndex: 'status',
+            sorter: true,
+            width: 100,
             render: (v: string) => <Tag color={STATUS_COLOR[v] || 'default'}>{v}</Tag>,
+          },
+          {
+            key: 'bound_menus',
+            title: '绑定菜单',
+            width: 110,
+            render: (_: any, row: RenderEngineRecord) => {
+              const count = boundMenus.get(row.engine_key)?.length || 0;
+              return count > 0 ? (
+                <Tag color="blue" icon={<LinkOutlined />}>{count} 个菜单</Tag>
+              ) : (
+                <Tag color="default">未绑定</Tag>
+              );
+            },
           },
           {
             key: 'priority',
             title: '优先级',
             dataIndex: 'priority',
+            sorter: true,
             defaultHidden: true,
           },
           {
             key: 'action',
             title: '操作',
+            width: 200,
             fixed: 'right',
             render: (_: any, row: RenderEngineRecord) => (
               <Space size={4} wrap>
@@ -437,30 +628,50 @@ export default function EngineVersionManagement() {
       <Modal
         title={editing ? `编辑引擎版本 ${editing.engine_key}@${editing.version}` : '注册新引擎版本'}
         open={editOpen} onOk={submitForm} onCancel={() => setEditOpen(false)}
-        okText="保存" cancelText="取消" destroyOnHidden
+        okText="保存" cancelText="取消" destroyOnHidden width={640}
       >
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
-          <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
-          <div><label>别名（用途标注：渲染/编辑/标注/转换引擎）</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder="如 渲染引擎" /></div>
-          <div><label>版本</label><Input value={form.version} disabled={!!editing} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0" /></div>
-          <div><label>技术栈(engine_kind)</label>
-            <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
-              onChange={(v) => setField('engine_kind', v)} options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))} />
-          </div>
-          <div><label>viewer路径</label><Input value={form.viewer_path} onChange={(e) => setField('viewer_path', e.target.value)} placeholder="/viewers/xxx/index.html" /></div>
-          <div><label>状态</label>
-            <Select style={{ width: '100%' }} value={form.status} onChange={(v) => setField('status', v)}
-              options={VALID_STATUS.map((s) => ({ value: s, label: s }))} />
-          </div>
-          <div style={{ display: 'flex', gap: 16 }}>
-            <div style={{ flex: 1 }}><label>优先级</label><InputNumber style={{ width: '100%' }} min={0} value={form.priority} onChange={(v) => setField('priority', v)} /></div>
-            <div style={{ flex: 1 }}><label>GPU档位</label>
-              <Select style={{ width: '100%' }} value={form.gpu_tier} onChange={(v) => setField('gpu_tier', v)}
-                options={['high', 'mid', 'low'].map((t) => ({ value: t, label: t }))} />
-            </div>
-          </div>
-        </Space>
+        <Tabs activeKey={editTab} onChange={setEditTab} items={[
+          {
+            key: 'basic',
+            label: '基础',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
+                <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
+                <div><label>别名（用途标注：渲染/编辑/标注/转换引擎）</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder="如 渲染引擎" /></div>
+                <div><label>版本</label><Input value={form.version} disabled={!!editing} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0" /></div>
+                <div><label>技术栈(engine_kind)</label>
+                  <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
+                    onChange={(v) => setField('engine_kind', v)} options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))} />
+                </div>
+                <div><label>viewer路径</label><Input value={form.viewer_path} onChange={(e) => setField('viewer_path', e.target.value)} placeholder="/viewers/xxx/index.html" /></div>
+                <div><label>状态</label>
+                  <Select style={{ width: '100%' }} value={form.status} onChange={(v) => setField('status', v)}
+                    options={VALID_STATUS.map((s) => ({ value: s, label: s }))} />
+                </div>
+                <div style={{ display: 'flex', gap: 16 }}>
+                  <div style={{ flex: 1 }}><label>优先级</label><InputNumber style={{ width: '100%' }} min={0} value={form.priority} onChange={(v) => setField('priority', v)} /></div>
+                  <div style={{ flex: 1 }}><label>GPU档位</label>
+                    <Select style={{ width: '100%' }} value={form.gpu_tier} onChange={(v) => setField('gpu_tier', v)}
+                      options={['high', 'mid', 'low'].map((t) => ({ value: t, label: t }))} />
+                  </div>
+                </div>
+              </Space>
+            ),
+          },
+          {
+            key: 'props',
+            label: '属性',
+            children: (
+              <div style={{ paddingTop: 8 }}>
+                <div style={{ color: '#666', fontSize: 13, marginBottom: 12 }}>
+                  设置该引擎版本的默认 viewer 参数，可被菜单/模型的局部配置覆盖。
+                </div>
+                <ViewerParamsForm value={entryParams} onChange={setEntryParams} />
+              </div>
+            ),
+          },
+        ]} />
       </Modal>
 
       <Modal

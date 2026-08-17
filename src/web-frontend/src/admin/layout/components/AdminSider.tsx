@@ -33,12 +33,27 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
 
   const selectedKeys = useMemo(() => {
     const { pathname } = location;
-    const exact = menuItems.find(item => item?.key === pathname);
+    // 递归扁平化所有菜单项（含子菜单），用于精确匹配当前路径
+    const flatten = (items: typeof menuItems): typeof menuItems =>
+      items?.flatMap((item) => {
+        if (!item) return [];
+        if ((item as any).children?.length) {
+          return [item, ...flatten((item as any).children)];
+        }
+        return [item];
+      }) || [];
+    const flattened = flatten(menuItems);
+
+    // 优先精确匹配当前路径
+    const exact = flattened.find(item => item?.key === pathname);
     if (exact) return [exact.key];
-    const prefix = menuItems
+
+    // 否则按最长前缀匹配，避免把 /admin/opensplat/generation 误判到 /admin（仪表盘）
+    const candidates = flattened
       .filter(Boolean)
-      .find(item => pathname.startsWith(String(item.key)));
-    return prefix ? [prefix.key] : [pathname];
+      .filter(item => String(item.key) !== '/admin' && pathname.startsWith(String(item.key)))
+      .sort((a, b) => String(b.key).length - String(a.key).length);
+    return candidates.length > 0 ? [candidates[0].key] : [pathname];
   }, [location, menuItems]);
 
   // 与 AccountSettingsPage 同步站点标题 / Logo

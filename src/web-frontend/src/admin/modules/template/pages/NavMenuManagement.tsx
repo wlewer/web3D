@@ -13,6 +13,8 @@ import {
 import { fetchGalleryLayouts, DEFAULT_LAYOUTS, type LayoutConfig } from '@/pages/Gallery/gallery.api';
 import type { NavEngineConfig } from '@/types/template';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
+import ViewerParamsForm from '../components/ViewerParamsForm';
+import type { ViewerParams } from '@/types/render-config';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
 const API_BASE = '/api/v1';
@@ -95,6 +97,7 @@ export const NavMenuManagement: React.FC = () => {
   // 阶段 4：菜单级引擎版本绑定 —— 仅列 status=stable 的版本（§3.12.6）
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [engineKey, setEngineKey] = useState<string>('');
+  const [viewerParams, setViewerParams] = useState<ViewerParams>({});
   const [form] = Form.useForm();
   // 获取列表
   const fetchMenus = useCallback(async () => {
@@ -163,6 +166,7 @@ export const NavMenuManagement: React.FC = () => {
     // 阶段 4：回填菜单级引擎绑定（config.render_engine），旧菜单无此字段时为空 = 跟随全局
     const re = (menu?.config as any)?.render_engine as NavEngineConfig | undefined;
     setEngineKey(re?.engine_key || '');
+    setViewerParams(((menu?.config as any)?.viewerParams as ViewerParams) || {});
     if (menu) {
       form.setFieldsValue({
         engine_key: re?.engine_key || undefined,
@@ -213,6 +217,7 @@ export const NavMenuManagement: React.FC = () => {
       });
     } else {
       form.resetFields();
+      setViewerParams({});
       form.setFieldsValue({
         sort_order: 0,
         is_visible: true,
@@ -257,7 +262,7 @@ export const NavMenuManagement: React.FC = () => {
           : null,
       };
 
-      // 处理 config 字段：gallery_layout + external_url + SOG 实验室布局属性
+      // 处理 config 字段：gallery_layout + external_url + 卡片网格布局属性
       // ★ 2026-08-06 修复：开关字段改为「始终写入」，避免「设 false 后改不回 true」的体验问题
       const configDraft: Record<string, any> = {};
       if (values.gallery_layout) configDraft.gallery_layout = values.gallery_layout;
@@ -313,6 +318,9 @@ export const NavMenuManagement: React.FC = () => {
         configDraft.render_engine = null;
       }
 
+      // 菜单级引擎属性覆盖（config.viewer_params）
+      configDraft.viewer_params = viewerParams && Object.keys(viewerParams).length > 0 ? viewerParams : undefined;
+
       // 编辑模式：保留 config 中未在表单里的其他字段
       if (editingMenu) {
         const existingConfig = editingMenu.config as Record<string, any> | null;
@@ -324,6 +332,7 @@ export const NavMenuManagement: React.FC = () => {
       }
       // 清理占位 null（render_engine 解绑后不应留下空键）
       if (configDraft.render_engine === null) delete configDraft.render_engine;
+      if (configDraft.viewer_params === undefined) delete configDraft.viewer_params;
 
       if (Object.keys(configDraft).length > 0) {
         payload.config = configDraft;
@@ -709,12 +718,12 @@ export const NavMenuManagement: React.FC = () => {
                           ),
                         },
                         {
-                          key: 'sog',
-                          label: '3D-SOG 实验室',
+                          key: 'card',
+                          label: '卡片网格',
                           children: (
                             <>
                               <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                                控制 SOG 实验室页面的卡片尺寸和加载策略。
+                                控制画廊/卡片布局页面的卡片尺寸和加载策略。
                               </div>
 
                               {/* 卡片宽高 */}
@@ -723,7 +732,7 @@ export const NavMenuManagement: React.FC = () => {
                                   <Form.Item
                                     name="card_height"
                                     label="卡片高度 (px)"
-                                    tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600"
+                                    tooltip="卡片网格中每个模型卡片的高度，默认 260。范围 160~600"
                                   >
                                     <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
                                   </Form.Item>
@@ -732,7 +741,7 @@ export const NavMenuManagement: React.FC = () => {
                                   <Form.Item
                                     name="card_width"
                                     label="卡片宽度 (px)"
-                                    tooltip="SOG 实验室每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800"
+                                    tooltip="卡片网格中每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800"
                                   >
                                     <InputNumber min={160} max={800} step={20} placeholder="自适应" style={{ width: '100%' }} />
                                   </Form.Item>
@@ -758,7 +767,7 @@ export const NavMenuManagement: React.FC = () => {
                                   </Form.Item>
                                 </Col>
                                 <Col span={8}>
-                                  <Form.Item name="hover_preview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）。关闭后需点击卡片才能打开全屏。">
+                                  <Form.Item name="hover_preview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在模型卡片上时，是否显示「全屏预览」按钮（默认开）。关闭后需点击卡片才能打开全屏。">
                                     <Switch defaultChecked />
                                   </Form.Item>
                                 </Col>
@@ -772,7 +781,7 @@ export const NavMenuManagement: React.FC = () => {
                           children: (
                             <>
                               <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                                控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。
+                                控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和卡片网格布局均生效。
                               </div>
 
                               {/* 显示模型切换侧边栏 + 位置选择 */}
@@ -782,7 +791,7 @@ export const NavMenuManagement: React.FC = () => {
                                     name="show_model_switcher"
                                     label="显示模型切换面板"
                                     valuePropName="checked"
-                                    tooltip="是否显示可切换模型的侧边栏（与 supersplat viewer 一致）。Gallery 页面和 3D-SOG 实验室均生效。关闭后两处页面的模型切换面板与入口按钮全部隐藏。"
+                                    tooltip="是否显示可切换模型的侧边栏（与 supersplat viewer 一致）。Gallery 页面和卡片网格布局均生效。关闭后两处页面的模型切换面板与入口按钮全部隐藏。"
                                   >
                                     <Switch defaultChecked />
                                   </Form.Item>
@@ -791,7 +800,7 @@ export const NavMenuManagement: React.FC = () => {
                                   <Form.Item
                                     name="model_switcher_side"
                                     label="面板位置"
-                                    tooltip="模型切换面板显示在哪一侧。Gallery 页面和 3D-SOG 实验室均生效。默认右侧。"
+                                    tooltip="模型切换面板显示在哪一侧。Gallery 页面和卡片网格布局均生效。默认右侧。"
                                   >
                                     <Select
                                       placeholder="默认：右侧"
@@ -951,7 +960,7 @@ export const NavMenuManagement: React.FC = () => {
                         <Form.Item
                           name="engine_key"
                           label="渲染引擎"
-                          tooltip="仅列出后台已发布为 stable 的引擎。留空 = 跟随全局策略。"
+                          tooltip="列出后台已注册的引擎，status=disabled 的引擎不可选。留空 = 跟随全局策略。"
                         >
                           <Select
                             allowClear
@@ -965,15 +974,15 @@ export const NavMenuManagement: React.FC = () => {
                               const first = engines.find(e => e.engine_key === k);
                               const disp = first?.display_name || k;
                               const status = first?.status || 'unknown';
-                              // ★ 仅 stable 可绑定，其他状态渲染但 disabled（避免误绑到不可用引擎）
-                              const isBindable = status === 'stable';
+                              // ★ 仅真正 disabled 的引擎不可选；stable/beta 均可绑定
+                              const isDisabled = status === 'disabled';
                               return {
                                 value: k,
-                                disabled: !isBindable,
+                                disabled: isDisabled,
                                 label: (
                                   <span>
                                     {disp === k ? k : `${disp}（${k}）`}
-                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{status}</Tag>}
+                                    {isDisabled && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{status}</Tag>}
                                   </span>
                                 ),
                               };
@@ -996,11 +1005,11 @@ export const NavMenuManagement: React.FC = () => {
                               .sort((a, b) => b.priority - a.priority)
                               .map(e => ({
                                 value: e.version,
-                                disabled: e.status !== 'stable',
+                                disabled: e.status === 'disabled',
                                 label: (
                                   <span>
                                     {e.version}（{e.engine_kind} · priority {e.priority}）
-                                    {e.status !== 'stable' && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
+                                    {e.status === 'disabled' && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
                                   </span>
                                 ),
                               }))}
@@ -1032,6 +1041,14 @@ export const NavMenuManagement: React.FC = () => {
                     >
                       <Input placeholder="通常留空，由版本表自动解析（兜底场景：自定义外部引擎）" />
                     </Form.Item>
+
+                    <div style={{ marginTop: 16 }}>
+                      <div style={{ marginBottom: 8, fontWeight: 500 }}>引擎属性（菜单级全局配置）</div>
+                      <div style={{ color: '#888', fontSize: 12, marginBottom: 12 }}>
+                        设置该菜单下所有模型渲染时的默认 viewer 参数。留空则使用引擎版本自身属性。
+                      </div>
+                      <ViewerParamsForm value={viewerParams} onChange={setViewerParams} />
+                    </div>
 
                     {engines.length === 0 && (
                       <div style={{ padding: '8px 12px', background: '#fff7e6', border: '1px solid #ffd591', borderRadius: 4, marginTop: 8 }}>

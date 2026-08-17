@@ -66,6 +66,7 @@ export interface IModel {
   icon?: string;
   colorHex?: string;
   showOnHomepage?: boolean;
+  homepageAdded?: boolean;  // 是否已加入首页配置（关闭后仍保留在官网套件管理）
   sortOrder?: number;
   modelUrlFallback?: string;
   streamUrl?: string;        // 流式渲染URL (meta.json)

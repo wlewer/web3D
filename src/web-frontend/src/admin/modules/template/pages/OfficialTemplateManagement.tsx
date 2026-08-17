@@ -27,8 +27,9 @@ import {
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { RenderConfigEditor } from '../components/RenderConfigEditor';
+import ViewerParamsForm from '../components/ViewerParamsForm';
 import { ModelPreviewModal } from '@/admin/modules/model/components/ModelPreviewModal';
-import { DEFAULT_RENDER_CONFIG, deepMerge, type RenderConfig } from '@/types/render-config';
+import { DEFAULT_RENDER_CONFIG, deepMerge, type RenderConfig, type ViewerParams } from '@/types/render-config';
 
 // ==================== 类型定义 ====================
 
@@ -42,6 +43,7 @@ interface HeroModel {
   format: string;
   model_url: string;
   show_on_homepage: boolean;
+  homepage_added?: boolean;
   sort_order: number;
   status: string;
   description?: string;
@@ -153,6 +155,8 @@ export const OfficialTemplateManagement: React.FC = () => {
   const [renderDrawerVisible, setRenderDrawerVisible] = useState(false);
   const [renderDrawerModel, setRenderDrawerModel] = useState<any>(null);
   const [renderDrawerConfig, setRenderDrawerConfig] = useState<RenderConfig>({});
+  const [renderDrawerViewerParams, setRenderDrawerViewerParams] = useState<ViewerParams>({});
+  const [renderDrawerExistingConfig, setRenderDrawerExistingConfig] = useState<RenderConfig>({});
   const [renderDrawerSaving, setRenderDrawerSaving] = useState(false);
   // 单模型 Drawer 内嵌产品标签
   const [drawerProducts, setDrawerProducts] = useState<ProductTagItem[]>([]);
@@ -170,10 +174,10 @@ export const OfficialTemplateManagement: React.FC = () => {
   // ===== 数据加载 =====
   const triggerRefresh = useCallback(() => setRefreshKey(k => k + 1), []);
 
-  // 加载 Hero 模型
+  // 加载 Hero 模型：返回所有已加入首页配置的模型（homepage_added=true），关闭后仍保留在本页面管理
   useEffect(() => {
     setLoading(true);
-    axiosInstance.get<ApiListResponse>('/models/homepage')
+    axiosInstance.get<ApiListResponse>('/models', { params: { homepage_added: true, status: 'approved', page: 1, page_size: 100 } })
       .then(res => {
         const models = res.data.data || [];
         setHeroModels(models.map(m => ({
@@ -258,14 +262,15 @@ export const OfficialTemplateManagement: React.FC = () => {
     }
   };
 
-  // 从首页移除
+  // 从首页移除（从官网套件管理中删除，模型回到模型库列表，非删除模型）
   const handleRemoveFromHomepage = async (record: HeroModel) => {
     try {
       await axiosInstance.put(`/models/${record.id}`, {
+        homepage_added: false,
         show_on_homepage: false,
         sort_order: 0,
       });
-      message.success(`已从首页移除`);
+      message.success(`已从官网套件移除，模型已恢复至模型库`);
       triggerRefresh();
     } catch {
       message.error('操作失败');
@@ -350,6 +355,7 @@ export const OfficialTemplateManagement: React.FC = () => {
     for (const id of selectedAddIds) {
       try {
         await axiosInstance.put(`/models/${id}`, {
+          homepage_added: true,
           show_on_homepage: true,
           sort_order: 1,
         });
@@ -396,6 +402,8 @@ export const OfficialTemplateManagement: React.FC = () => {
     //   但保存时只覆盖用户实际编辑的字段（其他字段 = DB 原值）
     const merged = deepMerge(DEFAULT_RENDER_CONFIG as any, existingConfig as any) as RenderConfig;
     setRenderDrawerConfig(merged);
+    setRenderDrawerExistingConfig(existingConfig);
+    setRenderDrawerViewerParams((existingConfig as any)?.viewerParams || {});
   };
 
   // 保存单模型渲染配置（★ 先 GET 合并，避免覆盖 products 等已有 metadata_json）
@@ -410,10 +418,22 @@ export const OfficialTemplateManagement: React.FC = () => {
       const getRes = await axiosInstance.get(`/models/${renderDrawerModel.id}`);
       // ★ axiosInstance 响应拦截器把 metadata_json 加入白名单，只保留原 snake_case key
       const currentMeta = (getRes.data as any).metadata_json || {};
+      const renderConfigDiff = diffAgainstDefault(
+        { ...renderDrawerConfig, viewerParams: renderDrawerViewerParams },
+        DEFAULT_RENDER_CONFIG
+      );
+      // 如果用户清空了引擎属性，要显式覆盖掉 DB 中的旧值（否则 diff 会忽略 {}）
+      if (
+        Object.keys(renderDrawerViewerParams).length === 0 &&
+        Object.keys((renderDrawerExistingConfig as any)?.viewerParams || {}).length > 0
+      ) {
+        renderConfigDiff.viewerParams = {};
+      }
+
       const mergedMeta = {
         ...currentMeta,
         // ★ 只保存与默认不同的字段（保留"继承全局"语义）
-        renderConfig: diffAgainstDefault(renderDrawerConfig, DEFAULT_RENDER_CONFIG),
+        renderConfig: renderConfigDiff,
         // 同步保存产品标签（过滤掉空名称的）
         products: drawerProducts.filter(p => p.name.trim().length > 0),
       };
@@ -538,7 +558,7 @@ export const OfficialTemplateManagement: React.FC = () => {
   //   - 数组字段（如 rotation/position）按值整体比较；不等则保留
   function diffAgainstDefault(value: RenderConfig, defaults: typeof DEFAULT_RENDER_CONFIG): RenderConfig {
     const result: any = {};
-    const sections: (keyof RenderConfig)[] = ['camera', 'orbit', 'decorations', 'visual', 'modelTransform'];
+    const sections: (keyof RenderConfig)[] = ['camera', 'orbit', 'decorations', 'visual', 'modelTransform', 'viewerParams'];
     for (const sec of sections) {
       const v = (value as any)[sec];
       const d = (defaults as any)[sec];
@@ -833,34 +853,6 @@ export const OfficialTemplateManagement: React.FC = () => {
   /** Hero 标签页：统计+操作+表格一体紧凑布局 */
   const heroTab = (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      {/* 统计+操作一体化栏 */}
-      <div style={{
-        flexShrink: 0,
-        marginBottom: 16,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 8,
-      }}>
-        <span style={{ fontSize: 18, fontWeight: 600 }}>
-          <PictureOutlined style={{ marginRight: 6 }} />Hero 轮播
-          <span style={{ fontSize: 13, fontWeight: 400, color: '#666', marginLeft: 10 }}>{stats.heroCount} 个模型</span>
-        </span>
-        <Space wrap>
-          <Button
-            type="primary"
-            size="small"
-            icon={<SendOutlined />}
-            onClick={handlePublish}
-            loading={publishing}
-          >
-            发布
-          </Button>
-          <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
-          <Button size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>添加</Button>
-        </Space>
-      </div>
       {heroModels.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '80px 20px', color: '#999' }}>
           🖼️
@@ -885,6 +877,28 @@ export const OfficialTemplateManagement: React.FC = () => {
               }}
               size="middle"
               scroll={{ y: 'calc(100vh - 370px)' }}
+              toolbar={(
+                <span style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <PictureOutlined />
+                  <span>Hero 轮播</span>
+                  <span style={{ fontSize: 13, fontWeight: 400, color: '#666' }}>{stats.heroCount} 个模型</span>
+                </span>
+              )}
+              actions={(
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<SendOutlined />}
+                    onClick={handlePublish}
+                    loading={publishing}
+                  >
+                    发布
+                  </Button>
+                  <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
+                  <Button size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>添加</Button>
+                </Space>
+              )}
             />
           </Card>
         </div>
@@ -895,13 +909,6 @@ export const OfficialTemplateManagement: React.FC = () => {
   /** Gallery 标签页：全屏表格，宽敞展示 */
   const galleryTab = (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div style={{ flexShrink: 0, marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ fontSize: 18, fontWeight: 600 }}>
-          <AppstoreOutlined style={{ marginRight: 6 }} />Gallery 画廊
-          <span style={{ fontSize: 13, fontWeight: 400, color: '#666', marginLeft: 10 }}>{stats.galleryCount} 个模型</span>
-        </div>
-        <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
-      </div>
       {galleryModels.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '80px 20px', color: '#999' }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🏛️</div>
@@ -922,6 +929,16 @@ export const OfficialTemplateManagement: React.FC = () => {
               }}
               size="middle"
               scroll={{ y: 'calc(100vh - 370px)' }}
+              toolbar={(
+                <span style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <AppstoreOutlined />
+                  <span>Gallery 画廊</span>
+                  <span style={{ fontSize: 13, fontWeight: 400, color: '#666' }}>{stats.galleryCount} 个模型</span>
+                </span>
+              )}
+              actions={(
+                <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
+              )}
             />
           </Card>
         </div>
@@ -1138,15 +1155,38 @@ export const OfficialTemplateManagement: React.FC = () => {
         }
       >
         {renderDrawerModel && (
-          <RenderConfigEditor
-            value={renderDrawerConfig}
-            onChange={setRenderDrawerConfig}
-            mode="model"
-            globalDefaults={DEFAULT_RENDER_CONFIG}
-            modelName={renderDrawerModel.display_name || renderDrawerModel.name}
-            modelCategory={renderDrawerModel.category || ''}
-            products={drawerProducts}
-            onProductsChange={setDrawerProducts}
+          <Tabs
+            defaultActiveKey="render"
+            items={[
+              {
+                key: 'render',
+                label: '渲染',
+                children: (
+                  <RenderConfigEditor
+                    value={renderDrawerConfig}
+                    onChange={setRenderDrawerConfig}
+                    mode="model"
+                    globalDefaults={DEFAULT_RENDER_CONFIG}
+                    modelName={renderDrawerModel.display_name || renderDrawerModel.name}
+                    modelCategory={renderDrawerModel.category || ''}
+                    products={drawerProducts}
+                    onProductsChange={setDrawerProducts}
+                  />
+                ),
+              },
+              {
+                key: 'engine',
+                label: '引擎',
+                children: (
+                  <div style={{ paddingTop: 8 }}>
+                    <div style={{ color: '#666', fontSize: 13, marginBottom: 12 }}>
+                      设置该模型的引擎 viewer 参数，会覆盖菜单级与引擎版本的全局默认属性。
+                    </div>
+                    <ViewerParamsForm value={renderDrawerViewerParams} onChange={setRenderDrawerViewerParams} />
+                  </div>
+                ),
+              },
+            ]}
           />
         )}
       </Drawer>

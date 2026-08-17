@@ -9,7 +9,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Table, Button, Space, Tag, Popconfirm, Input, Modal, Form, Card,  } from 'antd';
+import { Button, Space, Tag, Popconfirm, Input, Modal, Form, Card } from 'antd';
 import { message } from '@/shared/message';
 import {
   PlusOutlined,
@@ -20,7 +20,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import type { TableColumnsType } from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
 import { pageApi } from '../api';
 import type { IPage, PageStatus } from '../types';
 
@@ -31,9 +31,6 @@ const statusMap: Record<PageStatus, { color: string; text: string }> = {
   archived: { color: 'default', text: '已归档' },
 };
 
-/**
- * PageList - 页面列表页
- */
 const PageList: React.FC = () => {
   const navigate = useNavigate();
 
@@ -74,12 +71,9 @@ const PageList: React.FC = () => {
       message.success('页面创建成功');
       setCreateModalVisible(false);
       createForm.resetFields();
-
-      // 跳转到编辑器
       navigate(`/editor/${newPage.id}`);
     } catch (error: unknown) {
       if (error && typeof error === 'object' && 'errorFields' in error) {
-        // 表单验证错误，不显示消息
         return;
       }
       console.error('创建页面失败:', error);
@@ -135,11 +129,11 @@ const PageList: React.FC = () => {
     : pages;
 
   // 表格列配置
-  const columns: TableColumnsType<IPage> = [
+  const columns = [
     {
+      key: 'title',
       title: '页面标题',
       dataIndex: 'title',
-      key: 'title',
       render: (title: string, record: IPage) => (
         <Button type="link" onClick={() => handleEdit(record.id)} style={{ padding: 0 }}>
           {title}
@@ -147,9 +141,9 @@ const PageList: React.FC = () => {
       ),
     },
     {
+      key: 'slug',
       title: 'Slug',
       dataIndex: 'slug',
-      key: 'slug',
       width: 180,
       render: (slug: string) => (
         <span style={{ fontFamily: 'monospace', fontSize: 12, color: '#8c8c8c' }}>
@@ -158,9 +152,9 @@ const PageList: React.FC = () => {
       ),
     },
     {
+      key: 'status',
       title: '状态',
       dataIndex: 'status',
-      key: 'status',
       width: 100,
       render: (status: PageStatus) => {
         const map = statusMap[status] || { color: 'default', text: status };
@@ -168,26 +162,24 @@ const PageList: React.FC = () => {
       },
     },
     {
+      key: 'created_at',
       title: '创建时间',
       dataIndex: 'created_at',
-      key: 'created_at',
       width: 180,
-      render: (date: string) =>
-        date ? new Date(date).toLocaleString('zh-CN') : '-',
+      render: (date: string) => (date ? new Date(date).toLocaleString('zh-CN') : '-'),
     },
     {
+      key: 'updated_at',
       title: '更新时间',
       dataIndex: 'updated_at',
-      key: 'updated_at',
       width: 180,
-      render: (date: string) =>
-        date ? new Date(date).toLocaleString('zh-CN') : '-',
+      render: (date: string) => (date ? new Date(date).toLocaleString('zh-CN') : '-'),
     },
     {
-      title: '操作',
       key: 'actions',
+      title: '操作',
       width: 220,
-      render: (_, record: IPage) => (
+      render: (_: unknown, record: IPage) => (
         <Space size={4}>
           <Button
             type="link"
@@ -225,10 +217,18 @@ const PageList: React.FC = () => {
 
   return (
     <div>
-      <Card
-        title="页面管理"
-        extra={
-          <Space>
+      <Card styles={{ body: { padding: 0 } }}>
+        <UnifiedTable<IPage>
+          storageKey="admin_page_list"
+          rowKey="id"
+          columns={columns}
+          dataSource={filteredPages}
+          loading={loading}
+          pagination={{
+            pageSize: 20,
+            showTotal: (total) => `共 ${total} 个页面`,
+          }}
+          toolbar={(
             <Input
               placeholder="搜索页面标题或Slug..."
               prefix={<SearchOutlined />}
@@ -237,28 +237,22 @@ const PageList: React.FC = () => {
               style={{ width: 240 }}
               allowClear
             />
-            <Button icon={<ReloadOutlined />} onClick={fetchPages}>
-              刷新
-            </Button>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => setCreateModalVisible(true)}
-            >
-              新建页面
-            </Button>
-          </Space>
-        }
-      >
-        <Table
-          columns={columns}
-          dataSource={filteredPages}
-          rowKey="id"
-          loading={loading}
-          pagination={{
-            pageSize: 20,
-            showTotal: (total) => `共 ${total} 个页面`,
-          }}
+          )}
+          actions={(
+            <Space>
+              <Button icon={<ReloadOutlined />} onClick={fetchPages}>
+                刷新
+              </Button>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setCreateModalVisible(true)}
+              >
+                新建页面
+              </Button>
+            </Space>
+          )}
+          emptyText="暂无页面"
         />
       </Card>
 

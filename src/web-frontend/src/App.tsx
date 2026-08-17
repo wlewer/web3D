@@ -382,7 +382,10 @@ function AppContent() {
       {currentPage === 'showcase' && (
         <Suspense fallback={<div className="showcase-loading">Loading Showcase...</div>}>
           {/* ★ 透传菜单绑定引擎（readMenuEngine），使 3D 展厅也能被后台引擎绑定控制 */}
-          <LazyShowcasePage menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})} />
+          <LazyShowcasePage
+            menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})}
+            pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
+          />
         </Suspense>
       )}
       {currentPage === 'spark-editor' && <SparkEditor />}

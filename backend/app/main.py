@@ -18,6 +18,7 @@ from app.database import engine, Base
 from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
 from app.api.v1 import render_engines as render_engines_router
 from app.api.v1 import official_repos as official_repos_router
+from app.api.v1 import audit_logs as audit_logs_router
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
@@ -189,6 +190,9 @@ def create_application() -> FastAPI:
     
     # 系统状态/连通性测试（无认证）
     application.include_router(system_router.router, prefix="/api/v1/system", tags=["系统"])
+
+    # 审计日志路由（仪表盘最近活动）
+    application.include_router(audit_logs_router.router, prefix="/api/v1/audit-logs", tags=["审计日志"])
 
     # 渲染引擎插件化与版本控制（无认证，前端统一解析层消费）
     application.include_router(render_engines_router.router, prefix="/api/v1", tags=["渲染引擎"])
