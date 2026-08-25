@@ -68,7 +68,7 @@ export const AnnotationLayer = React.forwardRef<HTMLIFrameElement, AnnotationLay
     if (!modelUrl) return '';
     const params = new URLSearchParams();
     // ★ 缓存击穿：每次 viewer26 index.js 协议层升级必须同步改这里，否则浏览器/代理仍用旧版本
-    params.set('_cb', '20260824-14');
+    params.set('_cb', '20260824-15');
     params.set('content', modelUrl);
     params.set('webgl', '1');
     // ★ 始终隐藏 viewer26 自带 UI（NavCursor 工具栏），避免覆盖编辑器自己的顶部栏/工具栏。

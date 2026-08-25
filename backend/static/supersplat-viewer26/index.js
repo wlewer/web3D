@@ -90601,42 +90601,46 @@ const main = async (canvas, settingsJson, config) => {
             const p = data.position;
             if (Array.isArray(p) && p.length === 3) {
                 try {
-                    // ★ 局部坐标 → 世界坐标
+                    console.log('[engine] 🎯 focus 收到 position=', p.map((v) => v.toFixed(2)));
+                    // 局部坐标 → 世界坐标
                     const me = viewer.modelEntity;
                     const target = (me && me.getWorldTransform)
                         ? me.getWorldTransform().transformPoint(new Vec3(p[0], p[1], p[2]))
                         : new Vec3(p[0], p[1], p[2]);
-                    // ★ 关键修复：用 viewer26 官方聚焦机制（双击聚焦同款）。
-                    //   旧的 setPosition/lookAt 在 orbit 模式下会被 OrbitController 每帧覆盖 → 用户"看不出飞"。
-                    //   orbitTarget:set 让 OrbitController 平滑转向并围绕目标聚焦（真·飞到标注正面）。
+
+                    // ★ 第 11 轮：先直接瞬移相机（用户期望立即看到），再同步 OrbitController
+                    //   旧的 orbitTarget:set 只设目标点不动相机位置（OrbitController 内部插值），实测没反应
+                    const cam = camera.camera;
+                    const camEntity = cam.entity;
+                    const curPos = camEntity.getPosition();
+                    const dir = new Vec3().sub2(curPos, target);
+                    const dist = Math.max(dir.length(), 1.0);
+                    dir.normalize();
+                    // 舒适观看距离：远距离按 40% 拉近，最少 5 最多 20
+                    const viewDist = Math.max(5.0, Math.min(20.0, dist * 0.4));
+                    const newPos = target.add(dir.mulScalar(viewDist));
+                    camEntity.setPosition(newPos.x, newPos.y, newPos.z);
+                    camEntity.lookAt(target.x, target.y, target.z);
+                    console.log('[engine] 🎯 瞬移相机到', newPos.toArray().map((v) => +v.toFixed(2)).join(','), '看向', target.toArray().map((v) => +v.toFixed(2)).join(','));
+
+                    // 同步 OrbitController target（让后续操作围绕 target 正确）
                     const g = viewer.global;
                     if (g && g.state && g.events) {
-                        g.state.cameraMode = 'orbit'; // 确保 orbit 接管
-                        // ★ 修复：normal 不能为 null，setTarget 内部判断需要法线方向
-                        //   用从相机指向目标的方向作为 fallback 法线（确保 OrbitController 接受）
-                        const curPos = camera.camera.entity.getPosition();
-                        const fallbackNormal = new Vec3().sub2(curPos, target).normalize();
+                        g.state.cameraMode = 'orbit';
+                        const fallbackNormal = new Vec3().sub2(camEntity.getPosition(), target).normalize();
                         g.events.fire('orbitTarget:set', target, fallbackNormal);
-                        g.events.fire('pick', target); // 兼容双击聚焦
-                        window.parent.postMessage({ type: 'focus:done', position: [target.x, target.y, target.z] }, '*');
-                        console.log('[engine] 🎯 orbitTarget:set 聚焦标注:', p.map((v) => v.toFixed(2)), 'normal=', fallbackNormal.toArray().map((v) => +v.toFixed(2)).join(','));
                     }
-                    else {
-                        // fallback：瞬时 setPosition + lookAt（无 global 时）
-                        const cam = camera.camera;
-                        const camEntity = cam.entity;
-                        const curPos = camEntity.getPosition();
-                        const dir = new Vec3().sub2(curPos, target);
-                        const dist = Math.max(dir.length(), 1.0);
-                        dir.normalize();
-                        const viewDist = Math.max(5.0, Math.min(15.0, dist * 0.4));
-                        const newPos = target.add(dir.mulScalar(viewDist));
-                        camEntity.setPosition(newPos.x, newPos.y, newPos.z);
-                        camEntity.lookAt(target.x, target.y, target.z);
-                        window.parent.postMessage({ type: 'focus:done', position: [target.x, target.y, target.z] }, '*');
+
+                    // ★ 关键：snap 重置 OrbitController 内部状态（避免下一帧用旧 target 计算相机位置覆盖新位置）
+                    if (viewer.cameraManager && typeof viewer.cameraManager.snap === 'function') {
+                        viewer.cameraManager.snap();
+                        console.log('[engine] 🎯 cameraManager.snap() 已重置 OrbitController 状态');
                     }
+
+                    window.parent.postMessage({ type: 'focus:done', position: [target.x, target.y, target.z] }, '*');
                 }
                 catch (e) {
+                    console.error('[engine] 🎯 focus error:', e);
                     window.parent.postMessage({ type: 'focus:error', message: e?.message }, '*');
                 }
             }
