@@ -119,9 +119,9 @@ const ImageRenderer: FieldRendererComponent = ({ field, value, isZh, onChange })
 );
 
 const ToggleRenderer: FieldRendererComponent = ({ field, value, isZh, onChange }) => (
-  <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+  <div className="field field-toggle">
     <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />
-    <label style={{ marginBottom: 0 }}>{isZh ? field.labelZh : field.labelEn}</label>
+    <label>{isZh ? field.labelZh : field.labelEn}</label>
   </div>
 );
 

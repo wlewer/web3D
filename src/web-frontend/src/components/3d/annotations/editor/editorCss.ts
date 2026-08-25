@@ -32,11 +32,16 @@ export const EDITOR_CSS = `
 .aeed-tool-settings{padding:10px 0;border-top:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
 .aeed-tool-settings+.aeed-tool-settings{border-top:1px solid var(--border,rgba(255,255,255,.08))}
 .aeed-tool-settings-body{padding:10px 14px 14px;display:flex;flex-direction:column;gap:12px;max-height:260px;overflow-y:auto}
-.aeed-tool-settings .field{display:flex;flex-direction:column;gap:6px;margin:0}
-.aeed-tool-settings .field label{font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px}
-.aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea{background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:6px 9px;font-size:12px;color:var(--text,#e6e9f2);outline:none;width:100%;transition:border-color .15s}
-.aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus{border-color:var(--primary,#3b82f6)}
-.aeed-tool-settings .field input[type=color]{width:36px;height:24px;padding:2px;cursor:pointer}
+/* ★ 第 5 轮：属性面板字段左右布局（label 左 60px + input flex:1 右）—— 节省垂直空间 */
+.aeed-tool-settings .field,.field{display:flex;flex-direction:row;align-items:center;gap:8px;margin:0;min-height:26px}
+.aeed-tool-settings .field label,.field label{flex-shrink:0;width:64px;font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px;text-align:right;line-height:1.2}
+.aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea,.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{flex:1;min-width:0;background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:5px 8px;font-size:12px;color:var(--text,#e6e9f2);outline:none;transition:border-color .15s}
+.aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus,.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
+.aeed-tool-settings .field input[type=color],.field input[type=color]{flex:0 0 36px;width:36px;height:24px;padding:2px;cursor:pointer}
+.aeed-tool-settings .field input[type=checkbox],.field input[type=checkbox]{flex:0 0 auto;width:auto;min-width:0;margin:0}
+/* toggle 字段特殊：checkbox + label 紧凑（label 不限 64px，自然宽度居中） */
+.field-toggle{justify-content:flex-end;gap:8px}
+.field-toggle label{flex:0 0 auto;width:auto;text-align:right}
 .aeed-tool-settings button.aeed-btn{background:var(--bg-2,#12141c)}
 .aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
 .aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
@@ -75,11 +80,9 @@ export const EDITOR_CSS = `
 .aeed-prop-group-more:hover{background:var(--bg-3,#252a3a);color:var(--text,#e6e9f2)}
 .aeed-prop-group-body{padding:8px 14px 12px;display:flex;flex-direction:column;gap:8px}
 .aeed-prop-section-title{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c);border-top:1px solid var(--border,rgba(255,255,255,.08))}
-/* 字段渲染器通用 */
-.field{display:flex;flex-direction:column;gap:4px}
-.field label{font-size:11px;color:var(--text-dim,#8a90a3)}
-.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{background:var(--panel-2,#1d2130);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:5px;color:var(--text,#e6e9f2);padding:6px 8px;font-size:12px;outline:none}
-.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
+/* 字段渲染器通用：左右布局（label 左 64px + input flex:1 右），已合并到上方 */
+.field-toggle{justify-content:flex-end;gap:8px}
+.field-toggle label{flex:0 0 auto;width:auto;text-align:right}
 /* 面板管理弹窗 */
 .aeed-modal-mask{position:absolute;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:50}
 .aeed-modal{background:var(--panel,#171a24);border:1px solid var(--border,rgba(255,255,255,.12));border-radius:10px;min-width:320px;max-width:420px;max-height:70%;display:flex;flex-direction:column}

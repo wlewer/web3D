@@ -167,9 +167,22 @@ export const PropertiesPanel: React.FC = () => {
         );
       })}
 
-      <div className="aeed-prop-section-title">{isZh ? '工具默认样式（全局）' : 'Global tool defaults'}</div>
-      <ToolSettingsPanel />
-      <BackgroundSettingsPanel />
+      {/* ★ 工具默认样式（全局）+ 背景设置 → 折叠组默认折叠（解决属性面板内容过长无法滚动看到） */}
+      <div className={`aeed-prop-group ${isOpen('global', false) ? 'aeed-prop-group-open' : ''}`}>
+        <div className="aeed-prop-group-head" onClick={() => toggleGroup('global')}>
+          <span className="aeed-prop-group-arrow">{isOpen('global', false) ? '▼' : '▶'}</span>
+          <span className="aeed-prop-group-icon">⚙️</span>
+          <span className="aeed-prop-group-title">{isZh ? '工具默认样式（全局）' : 'Global tool defaults'}</span>
+          <button className="aeed-prop-group-more" title={isZh ? '更多' : 'More'} onClick={(e) => e.stopPropagation()}>⋮</button>
+        </div>
+        {isOpen('global', false) && (
+          <div className="aeed-prop-group-body">
+            <div className="aeed-prop-section-title" style={{ padding: 0, borderTop: 'none', background: 'transparent' }}>{isZh ? '标注默认' : 'Annotation defaults'}</div>
+            <ToolSettingsPanel />
+            <BackgroundSettingsPanel />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

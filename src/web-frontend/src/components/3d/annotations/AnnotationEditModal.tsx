@@ -252,9 +252,10 @@ const AE_MODAL_CSS = `
 .ae-modal-close{margin-left:auto;width:26px;height:26px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-2,#12141c);color:var(--text-dim,#8a90a3);cursor:pointer;font-size:13px}
 .ae-modal-close:hover{color:var(--text,#e6e9f2)}
 .ae-modal-body{padding:18px 20px;display:flex;flex-direction:column;gap:12px}
-.ae-modal-body .field{display:flex;flex-direction:column;gap:4px}
-.ae-modal-body .field label{font-size:11px;color:var(--text-dim,#8a90a3)}
-.ae-modal-body .field input,.ae-modal-body .field textarea,.ae-modal-body .field select{background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:6px;padding:7px 10px;font-size:13px;color:var(--text,#e6e9f2);outline:none;width:100%}
+/* ★ 模态字段也用左右布局（与属性面板统一） */
+.ae-modal-body .field{display:flex;flex-direction:row;align-items:center;gap:10px;min-height:30px}
+.ae-modal-body .field label{flex-shrink:0;width:64px;font-size:12px;color:var(--text-dim,#8a90a3);text-align:right;line-height:1.2}
+.ae-modal-body .field input,.ae-modal-body .field textarea,.ae-modal-body .field select{flex:1;min-width:0;background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:6px;padding:7px 10px;font-size:13px;color:var(--text,#e6e9f2);outline:none;width:auto}
 .ae-modal-body .field input:focus,.ae-modal-body .field textarea:focus{border-color:var(--primary,#3b82f6)}
 .ae-modal-body .field-row{display:flex;gap:10px}
 .ae-modal-body .field-row .field{flex:1}
