@@ -90617,8 +90617,11 @@ const main = async (canvas, settingsJson, config) => {
                 if (msgType === 'media:remove') {
                     const entry = mediaMeshes.get(annId);
                     if (entry) {
-                        entry.entity?.destroy?.();
-                        entry.mat?.destroy?.();
+                        // ★ P1 修复：完整释放资源（暂停视频 + 销毁纹理/材质/实体），避免泄漏
+                        try { entry.videoEl?.pause?.(); } catch { /* ignore */ }
+                        try { entry.texture?.destroy?.(); } catch { /* ignore */ }
+                        try { entry.mat?.destroy?.(); } catch { /* ignore */ }
+                        try { entry.entity?.destroy?.(); } catch { /* ignore */ }
                         mediaMeshes.delete(annId);
                     }
                     window.parent.postMessage({ type: 'media:done', annId, action: 'remove' }, '*');
@@ -90640,7 +90643,10 @@ const main = async (canvas, settingsJson, config) => {
                     mat.cull = CULLFACE_NONE;
                     entry = { entity, mat, texture: null, isVideo: false, videoEl: null };
                     mediaMeshes.set(annId, entry);
-                    entity.render.meshInstances[0].material = mat;
+                    // ★ P1：meshInstances 可能为空（plane primitive 异常时），加守卫避免 TypeError
+                    if (entity.render?.meshInstances?.length) {
+                        entity.render.meshInstances[0].material = mat;
+                    }
                     app.root.addChild(entity);
                     entity.setLocalScale(1, 1, 1);
                 }
