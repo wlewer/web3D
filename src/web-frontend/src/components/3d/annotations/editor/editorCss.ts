@@ -63,6 +63,10 @@ export const EDITOR_CSS = `
 .aeed-right-collapsed .aeed-right-tabs button.active{border-bottom-color:transparent;border-right-color:var(--primary,#3b82f6)}
 .aeed-right-collapsed .aeed-tab-label{display:none}
 .aeed-right-collapsed .aeed-right-body{display:none}
+/* ★ 第 10 轮：tab 区域右侧 ☰ 收拢/展开按钮 */
+.aeed-right-collapse-btn{flex:0 0 28px;background:transparent;border:none;border-left:1px solid var(--border,rgba(255,255,255,.08));color:var(--text-dim,#8a90a3);font-size:14px;cursor:pointer;transition:all .15s;display:flex;align-items:center;justify-content:center}
+.aeed-right-collapse-btn:hover{background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6)}
+.aeed-right-collapsed .aeed-right-collapse-btn{border-left:none;border-top:1px solid var(--border,rgba(255,255,255,.08));flex:0 0 28px;height:28px}
 .aeed-right-panel{display:flex;flex-direction:column;height:100%;width:100%}
 .aeed-right-tabs{display:flex;border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;background:var(--panel,#171a24)}
 .aeed-right-tabs button{flex:1;padding:10px 6px;background:transparent;border:none;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s}

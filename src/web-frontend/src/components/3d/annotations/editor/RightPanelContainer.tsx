@@ -6,6 +6,8 @@
  */
 import React, { createElement, useEffect, useState } from 'react';
 import { usePanelRegistry, type PanelSlot } from '../panelRegistry';
+import { useEditorStore } from './editorStore';
+import { useShallow } from 'zustand/react/shallow';
 
 export const RightPanelContainer: React.FC<{ slot: PanelSlot }> = ({ slot }) => {
   const registry = usePanelRegistry();
@@ -14,6 +16,10 @@ export const RightPanelContainer: React.FC<{ slot: PanelSlot }> = ({ slot }) => 
     return registry.subscribePanels(() => setPanels(registry.getPanelsBySlot(slot)));
   }, [registry, slot]);
   const [activeId, setActiveId] = useState<string>(() => panels[0]?.id);
+  // ★ 第 10 轮：tab 区域 ☰ 收拢/展开整个右侧面板
+  const { isZh, rightCollapsed, toggleRightPanel } = useEditorStore(useShallow((s) => ({
+    isZh: s.isZh, rightCollapsed: s.rightCollapsed, toggleRightPanel: s.toggleRightPanel,
+  })));
 
   useEffect(() => {
     if (panels.length && !panels.some((p) => p.id === activeId)) {
@@ -45,6 +51,15 @@ export const RightPanelContainer: React.FC<{ slot: PanelSlot }> = ({ slot }) => 
             <span className="aeed-tab-label">{p.title}</span>
           </button>
         ))}
+        {/* ★ 第 10 轮：tab 区域右侧 ☰ 收拢/展开按钮 */}
+        <button
+          className="aeed-right-collapse-btn"
+          onClick={toggleRightPanel}
+          title={rightCollapsed ? (isZh ? '展开右侧面板' : 'Expand right panel') : (isZh ? '收拢右侧面板（让画布扩大）' : 'Collapse right panel')}
+          aria-label="collapse-toggle"
+        >
+          {rightCollapsed ? '↦' : '↤'}
+        </button>
       </div>
       <div
         className="aeed-right-body"

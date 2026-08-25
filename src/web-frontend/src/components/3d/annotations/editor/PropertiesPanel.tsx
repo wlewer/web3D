@@ -83,36 +83,12 @@ export const PropertiesPanel: React.FC = () => {
   const selected = annotations.find((a) => selectedIds.has(a.id));
   // ★ 折叠状态：默认只展开"内容"组
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({ content: true });
-  // ★ ☰ 顶部一键展开/折叠所有组
-  const [allExpanded, setAllExpanded] = useState(false);
-  const allGroupIds = ['content', 'visibility', 'appearance', 'lod', 'hierarchy', 'global'];
-  const toggleAll = () => {
-    if (allExpanded) {
-      setOpenMap({ content: true }); // 折叠到默认状态
-      setAllExpanded(false);
-    } else {
-      const open: Record<string, boolean> = {};
-      allGroupIds.forEach((id) => { open[id] = true; });
-      setOpenMap(open);
-      setAllExpanded(true);
-    }
-  };
   const isOpen = (gid: string) => openMap[gid] ?? (gid === 'content');
   const toggleGroup = (gid: string) => setOpenMap((m) => ({ ...m, [gid]: !isOpen(gid) }));
-
-  // ★ 顶部 ☰ 工具条（始终显示）
-  const toolbar = (
-    <div className="aeed-prop-toolbar">
-      <button className="aeed-prop-toolbar-btn" onClick={toggleAll} title={allExpanded ? (isZh ? '全部折叠' : 'Collapse all') : (isZh ? '全部展开' : 'Expand all')}>
-        {allExpanded ? '⊟' : '☰'}
-      </button>
-    </div>
-  );
 
   if (!selected) {
     return (
       <div className="aeed-properties">
-        {toolbar}
         <div className="aeed-prop-empty">
           <span style={{ fontSize: 28 }}>📍</span>
           <div>{isZh ? '还没有标注' : 'No annotations yet'}</div>
@@ -151,7 +127,6 @@ export const PropertiesPanel: React.FC = () => {
 
   return (
     <div className="aeed-properties">
-      {toolbar}
       <div className="aeed-prop-head">
         <span className="aeed-prop-badge" style={{ background: selected.color || '#3b82f6' }}>
           {selected.icon || '🏷️'}
