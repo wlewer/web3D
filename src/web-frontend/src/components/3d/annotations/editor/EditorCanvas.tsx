@@ -12,6 +12,7 @@
  * @date 2026-08-24（S1 重写 → A 路线2 引擎无关层）
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
 import { AnnotationLayer as Viewer26Iframe } from '../../../annotation';
 import { AnnotationLayer as EngineAnnotationLayer } from '../AnnotationLayer';
 import { createIframeAnnotationViewerHandle } from '../IframeAnnotationViewerHandle';
@@ -45,6 +46,10 @@ export const EditorCanvas: React.FC = () => {
   const handleRef = useRef<ReturnType<typeof createIframeAnnotationViewerHandle> | null>(null);
   // ★ G：媒体角点拖拽前的标注快照（用于拖拽结束 pushUndo）
   const resizeSnapshotRef = useRef<ReturnType<typeof annotations.slice> | null>(null);
+  // ★ C：媒体卡整体拖拽前快照（用于拖拽结束 pushUndo）
+  const moveSnapshotRef = useRef<ReturnType<typeof annotations.slice> | null>(null);
+  // ★ C：媒体卡拖拽用 worldDelta 换算系数（拖拽开始记录：相机 right/up/像素世界比/模型逆矩阵）
+  const moveDeltaRef = useRef<{ right: THREE.Vector3; up: THREE.Vector3; pixelsPerUnit: number; invModelMatrixWorld: THREE.Matrix4 } | null>(null);
   // ★ 稳定 onGetViewer 引用：否则 camera:state 每帧触发 setPickDebug 重渲染，onGetViewer 每次都是新箭头函数，
   //   导致引擎无关标注层的 rAF effect 依赖变化而反复 cancel/restart，投影循环无法稳定持续（Pin 不随相机更新）。
   const getViewer = useCallback(() => handleRef.current, []);
@@ -206,6 +211,45 @@ export const EditorCanvas: React.FC = () => {
               onResizeMedia={(id, w, h) => updateAnnotation(id, { mediaWidth: w, mediaHeight: h } as any)}
               onResizeStart={() => { resizeSnapshotRef.current = annotations.slice(); }}
               onResizeEnd={() => { if (resizeSnapshotRef.current) { pushUndo(resizeSnapshotRef.current); resizeSnapshotRef.current = null; } }}
+              // ★ C：媒体卡整体拖拽（屏幕 dx/dy → 局部 delta → updateAnnotation position）
+              onMoveStart={(_id, startPos) => {
+                moveSnapshotRef.current = annotations.slice();
+                // 记录拖拽开始时的相机/模型换算系数（假设用户拖拽期间不旋转相机）
+                const handle = handleRef.current;
+                if (!handle) return;
+                const cam = handle.getCamera() as THREE.PerspectiveCamera;
+                const model = handle.getModel();
+                const size = handle.getSize();
+                if (!cam || !model) return;
+                const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+                const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+                const worldPos = new THREE.Vector3(startPos[0], startPos[1], startPos[2]).applyMatrix4(model.matrixWorld);
+                const distance = Math.max(0.1, cam.position.distanceTo(worldPos));
+                const fovRad = (cam.fov || 50) * Math.PI / 180;
+                const pixelsPerUnit = size.height / (2 * Math.tan(fovRad / 2) * distance);
+                const invModelMatrixWorld = new THREE.Matrix4().copy(model.matrixWorld).invert();
+                moveDeltaRef.current = { right, up, pixelsPerUnit, invModelMatrixWorld };
+              }}
+              onMoveDelta={(id, startPos, dx, dy) => {
+                const c = moveDeltaRef.current;
+                if (!c) return;
+                // worldDelta = right * (dx/ppu) + up * (-dy/ppu)
+                const wd = new THREE.Vector3()
+                  .copy(c.right).multiplyScalar(dx / c.pixelsPerUnit)
+                  .add(new THREE.Vector3().copy(c.up).multiplyScalar(-dy / c.pixelsPerUnit));
+                // localDelta = invModelMatrixWorld * worldDelta
+                const ld = wd.clone().applyMatrix4(c.invModelMatrixWorld);
+                updateAnnotation(id, {
+                  position: [startPos[0] + ld.x, startPos[1] + ld.y, startPos[2] + ld.z],
+                } as any);
+              }}
+              onMoveEnd={() => {
+                if (moveSnapshotRef.current) {
+                  pushUndo(moveSnapshotRef.current);
+                  moveSnapshotRef.current = null;
+                }
+                moveDeltaRef.current = null;
+              }}
             />
           </div>
           {/* ★ 调试面板（日志看板）：桥接健康度 + 操作日志可随时打开/关闭。点击 ✕ 关闭，点标题栏可重新打开 */}

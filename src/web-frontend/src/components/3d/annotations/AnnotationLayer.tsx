@@ -68,6 +68,10 @@ export interface AnnotationLayerProps {
   onResizeMedia?: (annId: string, w: number, h: number) => void;
   onResizeStart?: (annId: string) => void;
   onResizeEnd?: (annId: string) => void;
+  /** ★ C：媒体卡整体拖拽移动（Pin 触发，Layer 透传给 EditorCanvas 用 handle 换算） */
+  onMoveStart?: (annId: string, startPos: [number, number, number]) => void;
+  onMoveDelta?: (annId: string, startPos: [number, number, number], dx: number, dy: number) => void;
+  onMoveEnd?: (annId: string) => void;
 }
 
 /** 遮挡检测降频间隔（帧数）：每5帧做一次raycast */
@@ -96,6 +100,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onResizeMedia,
   onResizeStart,
   onResizeEnd,
+  onMoveStart,
+  onMoveDelta,
+  onMoveEnd,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Pin 原生 DOM 引用（id -> 容器div），rAF 直接更新位置/尺寸/透明度
@@ -806,6 +813,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             onResizeMedia={(w, h) => onResizeMedia?.(ann.id, w, h)}
             onResizeStart={() => onResizeStart?.(ann.id)}
             onResizeEnd={() => onResizeEnd?.(ann.id)}
+            onMoveStart={onMoveStart ? (annId, startPos) => onMoveStart(annId, startPos) : undefined}
+            onMoveDelta={onMoveDelta ? (annId, startPos, dx, dy) => onMoveDelta(annId, startPos, dx, dy) : undefined}
+            onMoveEnd={onMoveEnd ? () => onMoveEnd(ann.id) : undefined}
           />
         );
       })}

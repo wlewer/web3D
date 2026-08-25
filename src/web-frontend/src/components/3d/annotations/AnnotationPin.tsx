@@ -29,6 +29,10 @@ export interface AnnotationPinProps {
   onResizeMedia?: (w: number, h: number) => void;
   onResizeStart?: () => void;
   onResizeEnd?: () => void;
+  /** ★ C：媒体卡整体拖拽移动（pointer 事件三件套：down/move/up，靠 setPointerCapture 锁 pointer） */
+  onMoveStart?: (annId: string, startPos: [number, number, number]) => void;
+  onMoveDelta?: (annId: string, startPos: [number, number, number], dx: number, dy: number) => void;
+  onMoveEnd?: (annId: string) => void;
 }
 
 /** 8 控制柄方向（4 角 + 4 边中点） */
@@ -48,6 +52,9 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   onResizeMedia,
   onResizeStart,
   onResizeEnd,
+  onMoveStart,
+  onMoveDelta,
+  onMoveEnd,
 }) => {
   const color = annotation.color || defaultColor;
   const size = active ? pinSize + 6 : pinSize;
@@ -56,6 +63,9 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   const isVideo = annotation.media?.type === 'video';
   // ★ G：保存 pin DOM（读 Layer 设置的 --ann-scale 距离缩放因子，拖拽时换算基础尺寸）
   const pinDomRef = React.useRef<HTMLDivElement | null>(null);
+  // ★ C：媒体卡整体拖拽状态（不存 React state，避免每帧重渲染；用 ref 存 start/sx/sy）
+  const dragRef = React.useRef<{ annId: string; sx: number; sy: number; startPos: [number, number, number] } | null>(null);
+  const lastMoveTsRef = React.useRef(0);
 
   // ★ G：8 角点拖拽缩放（角点默认保持长宽比，Shift 自由；边点单方向）
   // ★ 性能优化 v2：rAF 节流同步 store（每帧最多一次 onResizeMedia → updateAnnotation）。
@@ -136,8 +146,42 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
         left: 0,
         top: 0,
         opacity: 0, // 初始隐藏，由 rAF 设置
+        cursor: hasMedia && active ? 'move' : undefined, // ★ C：媒体卡 hover 显示 move 光标
       }}
       onClick={(e) => { e.stopPropagation(); onClick?.(e, annotation); }}
+      onPointerDown={(e) => {
+        // ★ C：媒体卡上（非控制柄）mousedown 启动整体拖拽
+        //   控制柄由 handleResizeDown stopPropagation 拦截
+        if (hasMedia && active && onMoveStart) {
+          e.stopPropagation();
+          e.preventDefault();
+          try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+          dragRef.current = {
+            annId: annotation.id,
+            sx: e.clientX,
+            sy: e.clientY,
+            startPos: [annotation.position[0], annotation.position[1], annotation.position[2]],
+          };
+          onMoveStart(annotation.id, dragRef.current.startPos);
+        }
+      }}
+      onPointerMove={(e) => {
+        // ★ C：媒体卡拖拽中 → 算屏幕 delta，调 onMoveDelta（EditorCanvas 算 newPosition）
+        const drag = dragRef.current;
+        if (!drag) return;
+        const now = performance.now();
+        if (now - lastMoveTsRef.current < 16) return; // rAF 节流
+        lastMoveTsRef.current = now;
+        onMoveDelta?.(drag.annId, drag.startPos, e.clientX - drag.sx, e.clientY - drag.sy);
+      }}
+      onPointerUp={(e) => {
+        // ★ C：拖拽结束 → 释放 pointer + 通知 EditorCanvas
+        if (dragRef.current) {
+          try { (e.currentTarget as Element).releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+          onMoveEnd?.(dragRef.current.annId);
+          dragRef.current = null;
+        }
+      }}
       title={annotation.title}
       role="button"
       aria-label={annotation.title}
