@@ -90,9 +90,11 @@ export class ModelLoader {
 
     try {
       switch (detectedFormat) {
-        case 'spz':
         case 'splat':
-          return await this.loadSPZ(url, onProgress);
+          // ★ .splat 原始格式：使用 SplatFileType.SPLAT（非压缩，与 .spz 不同）
+          return await this.loadSPZ(url, onProgress, 'splat');
+        case 'spz':
+          return await this.loadSPZ(url, onProgress, 'spz');
         case 'sog':
           // SOG 有两种形态：
           // 1. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ Spark SplatMesh 可加载
@@ -149,32 +151,36 @@ export class ModelLoader {
   }
 
   /**
-   * 加载SPZ格式
-   * 
-   * @param url SPZ文件URL
+   * 加载 SPZ/SPLAT 格式
+   *
+   * @param url 文件URL
    * @param onProgress 进度回调
-   * @returns Promise<LoadResult>
+   * @param format 'spz' | 'splat' — 显式指定格式，决定 SplatMesh 的 fileType
    */
   private static async loadSPZ(
     url: string,
-    onProgress?: (progress: LoadProgress) => void
+    onProgress?: (progress: LoadProgress) => void,
+    format: 'spz' | 'splat' = 'spz'
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
-    
+
+    // ★ 根据 format 选择正确的 fileType（.splat 原始文件 ≠ .spz 压缩文件）
+    const splatFileType = format === 'splat' ? SplatFileType.SPLAT : SplatFileType.SPZ;
+
     // ★ [fix] 先尝试直接 URL 加载（含 fileType 显式提示）
     try {
       onProgress?.({ progress: 10, stage: 'loading' });
-      
+
       // 尝试方案1: URL 加载 + fileType 显式提示
-      const splat = await this.tryLoadSPZByUrl(url, onProgress);
+      const splat = await this.tryLoadSPZByUrl(url, onProgress, splatFileType);
       return splat;
     } catch (urlError) {
-      console.warn('⚠️ SPZ URL加载失败，尝试文件字节加载:', urlError);
+      console.warn('⚠️ SPZ/SPLAT URL加载失败，尝试文件字节加载:', urlError);
     }
-    
+
     // ★ 方案2: 下载原始字节后通过 fileBytes 加载（绕过 worker URL 检测限制）
     onProgress?.({ progress: 10, stage: 'loading' });
-    return this.tryLoadSPZByBytes(url, onProgress);
+    return this.tryLoadSPZByBytes(url, onProgress, splatFileType);
   }
 
   /**
@@ -222,13 +228,14 @@ export class ModelLoader {
    */
   private static tryLoadSPZByUrl(
     url: string,
-    onProgress?: (progress: LoadProgress) => void
+    onProgress?: (progress: LoadProgress) => void,
+    fileType: SplatFileType = SplatFileType.SPZ
   ): Promise<LoadResult> {
     return new Promise((resolve, reject) => {
       try {
         const splat = new SplatMesh({
           url,
-          fileType: SplatFileType.SPZ,  // ★ 显式传递文件类型提示，帮助 worker 识别
+          fileType,  // ★ 根据实际格式传入 SPZ 或 SPLAT
           onProgress: (event) => {
             if (event.lengthComputable) {
               const progress = 10 + Math.round((event.loaded / event.total) * 80);
@@ -236,11 +243,11 @@ export class ModelLoader {
             }
           }
         });
-        
+
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          console.log('✅ SPZ模型加载成功（方案1: URL）');
-          resolve({ model: splat, format: 'spz' });
+          console.log(`✅ ${fileType}模型加载成功（方案1: URL）`);
+          resolve({ model: splat, format: fileType === SplatFileType.SPLAT ? 'splat' : 'spz' });
         }).catch(reject);
       } catch (error) {
         reject(error);
@@ -255,7 +262,8 @@ export class ModelLoader {
    */
   private static async tryLoadSPZByBytes(
     url: string,
-    onProgress?: (progress: LoadProgress) => void
+    onProgress?: (progress: LoadProgress) => void,
+    fileType: SplatFileType = SplatFileType.SPZ
   ): Promise<LoadResult> {
     onProgress?.({ progress: 20, stage: 'loading' });
     
@@ -300,17 +308,17 @@ export class ModelLoader {
     onProgress?.({ progress: 85, stage: 'processing' });
     console.log('✅ SPZ文件下载完成，大小:', received, 'bytes');
     
-    // ★ 使用 fileBytes 创建 SplatMesh（浏览器端字节检测更可靠）
+    // ★ 使用 fileBytes + 显式 fileType 创建 SplatMesh（Worker 无法从原始字节自动检测 .splat 格式）
     return new Promise((resolve, reject) => {
       try {
-        const splat = new SplatMesh({ fileBytes: allBytes.buffer });
-        
+        const splat = new SplatMesh({ fileBytes: allBytes.buffer, fileType });
+
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          console.log('✅ SPZ模型加载成功（方案2: 字节）');
-          resolve({ model: splat, format: 'spz' });
+          console.log(`✅ ${fileType}模型加载成功（方案2: 字节）`);
+          resolve({ model: splat, format: fileType === SplatFileType.SPLAT ? 'splat' : 'spz' });
         }).catch((err) => {
-          console.error('❌ SPZ字节加载失败:', err);
+          console.error(`❌ ${fileType}字节加载失败:`, err);
           reject(err);
         });
       } catch (error) {

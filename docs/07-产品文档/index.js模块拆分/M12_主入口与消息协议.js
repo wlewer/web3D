@@ -1,0 +1,1118 @@
+/* =====================================================================
+ * 【M12】主入口与消息协议
+ * =====================================================================
+ * 层级      : L4 入口层
+ * 原始范围  : index.js 第 89876 ~ 90976 行（共 1101 行）
+ * 功能      : 应用入口与 iframe 通信协议层（用户业务核心）：loadGsplat 加载、skybox 加载、createApp 创建应用、initCanvas 初始化画布、main 主流程，以及全部 postMessage 命令分发与状态广播。
+ * 主要声明  : const loadGsplat = async (app, config, progressCallback) => {; const _postToParent = (msg) => {; let _viewerFirstFrameSent = false; // 防止 frame:ready 多次触发时重复发消息; let _viewerReadySent = false; // 防止 ready 多次触发时重复发消息; const loadSkybox = (app, url) => {; const createApp = async (canvas, config) => {; const initCanvas = (global) => {; const main = async (canvas, settingsJson, config) => {; export { main };
+ * 依赖      : 全部模块
+ * 供谁使用  : HTML 页面（export main）
+ * 二次开发点: ★★ 大量业务消息处理（89926~90759）：相机状态广播/拾取/背景/装饰/媒体标注/焦点/坐标转换等
+ * ---------------------------------------------------------------------
+ * ⚠️ 重要说明：
+ *   本文件是从打包产物 index.js 按行号切出的「查阅切片」，代码仍处于
+ *   原 bundle 的全局闭包作用域，不能独立运行。
+ *   用途：定位功能、理解逻辑、精准修改。修改后如需合并回原文件，
+ *   使用同目录 merge_back.py 脚本（按原始行号区间替换）。
+ * ===================================================================== */
+const loadGsplat = async (app, config, progressCallback) => {
+    const { contents, contentUrl } = config;
+    const c = contents;
+    const filename = new URL(contentUrl, location.href).pathname.split('/').pop();
+    const data = filename.toLowerCase() === 'meta.json' ? await (await contents).json() : undefined;
+    const asset = new Asset(filename, 'gsplat', { url: contentUrl, filename, contents: c }, data);
+    return new Promise((resolve, reject) => {
+        asset.on('load', () => {
+            const entity = new Entity('gsplat');
+            // 模型自身坐标系校正：优先用 URL 传入的 modelTransform（动态镜头校正，来自拍照/metadata）
+			// 注意：camera（拍照保存的镜头）是相机位姿，与此处模型自身坐标校正相互独立，互不覆盖
+			if (config.modelTransform && config.modelTransform.rotation) {
+			const r = config.modelTransform.rotation;          // [x, y, z] 弧度
+			entity.setLocalEulerAngles(r[0], r[1], r[2]);
+			if (config.modelTransform.position) {
+				const p = config.modelTransform.position;        // [x, y, z]
+				entity.setLocalPosition(p[0], p[1], p[2]);
+			}
+			if (config.modelTransform.scale !== undefined) {
+				const s = config.modelTransform.scale;
+				if (Array.isArray(s)) entity.setLocalScale(s[0], s[1], s[2]);
+				else entity.setLocalScale(s, s, s);
+			}
+			} else {
+			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为）
+			entity.setLocalEulerAngles(0, 0, 180);
+			}
+            entity.addComponent('gsplat', {
+                unified: true,
+                asset
+            });
+            app.root.addChild(entity);
+            resolve(entity);
+        });
+        let watermark = 0;
+        asset.on('progress', (received, length) => {
+            const progress = Math.min(1, received / length) * 100;
+            if (progress > watermark) {
+                watermark = progress;
+                progressCallback(Math.trunc(watermark));
+            }
+        });
+        asset.on('error', (err) => {
+            console.log(err);
+            reject(err);
+        });
+        app.assets.add(asset);
+        app.assets.load(asset);
+    });
+};
+// ★ 引擎向父页面（ShowcasePage）上报进度的辅助函数。
+//   父页面（ShowcasePage）监听 'viewer-loaded' / 'viewer:first-frame' / 'viewer:ready' / 'viewer:progress'
+//   来推进 UI 进度条、解除加载遮罩、启用截图保存按钮（is3DReady 门控）。
+//   之前引擎完全不汇报这些消息，导致父页面永远卡在 "流式加载中..."，is3DReady 永为 false，
+//   保存按钮一直显示 "等待 3D 加载完成"——这是 "保存无反应" 的真正根因。
+const _postToParent = (msg) => {
+    try {
+        if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+            window.parent.postMessage(msg, '*');
+        }
+    }
+    catch { /* 跨域异常静默 */ }
+};
+let _viewerFirstFrameSent = false; // 防止 frame:ready 多次触发时重复发消息
+let _viewerReadySent = false; // 防止 ready 多次触发时重复发消息
+const loadSkybox = (app, url) => {
+    return new Promise((resolve, reject) => {
+        const asset = new Asset('skybox', 'texture', {
+            url
+        }, {
+            type: 'rgbp',
+            mipmaps: false,
+            addressu: 'repeat',
+            addressv: 'clamp'
+        });
+        asset.on('load', () => {
+            resolve(asset);
+        });
+        asset.on('error', (err) => {
+            console.log(err);
+            reject(err);
+        });
+        app.assets.add(asset);
+        app.assets.load(asset);
+    });
+};
+const createApp = async (canvas, config) => {
+    const useWebGPU = config.renderer === 'webgpu';
+    // Create the graphics device. The engine auto-appends WebGL2/null fallbacks
+    // when WebGPU isn't supported. Request xrCompatible so the device — WebGPU
+    // (via XRGPUBinding) or the WebGL fallback — is usable for AR/VR.
+    const device = await createGraphicsDevice(canvas, {
+        deviceTypes: useWebGPU ? ['webgpu'] : [],
+        antialias: false,
+        depth: true,
+        stencil: false,
+        xrCompatible: true,
+        powerPreference: 'high-performance'
+    });
+    console.log(`Renderer: ${device.deviceType}`);
+    // The engine may have fallen back from WebGPU to WebGL2; downstream code
+    // (voxel overlay, XR, gsplat renderer selection) needs the *actual* renderer.
+    const renderer = device.deviceType === 'webgpu' ? 'webgpu' : 'webgl';
+    // Set maxPixelRatio so the XR framebuffer scale factor is computed correctly.
+    // Regular rendering bypasses maxPixelRatio via the custom initCanvas sizing.
+    device.maxPixelRatio = window.devicePixelRatio;
+    // Create the application
+    const app = new App(canvas, {
+        graphicsDevice: device,
+        mouse: new Mouse(canvas),
+        touch: new TouchDevice$1(canvas),
+        keyboard: new Keyboard(window)
+    });
+    // enable anonymous CORS for image loading in safari (must be set before any
+    // texture asset starts loading, otherwise the <img> is fetched without the
+    // crossorigin attribute and WebGL rejects it with SecurityError)
+    app.loader.getHandler('texture').imgParser.crossOrigin = 'anonymous';
+    // Create entity hierarchy
+    const cameraRoot = new Entity('camera root');
+    app.root.addChild(cameraRoot);
+    const camera = new Entity('camera');
+    cameraRoot.addChild(camera);
+    const light = new Entity('light');
+    light.setEulerAngles(35, 45, 0);
+    light.addComponent('light', {
+        color: new Color(1.0, 0.98, 0.957),
+        intensity: 1
+    });
+    app.root.addChild(light);
+    app.scene.ambientLight.set(0.51, 0.55, 0.65);
+    return { app, camera, renderer };
+};
+// initialize canvas size and resizing
+const initCanvas = (global) => {
+    const { app, events, state } = global;
+    const { canvas } = app.graphicsDevice;
+    // maximum pixel dimension we will allow along the shortest screen dimension based on platform
+    const maxPixelDim = platform.mobile ? 1080 : 2160;
+    // cap pixel ratio to limit resolution on high-DPI devices
+    const calcPixelRatio = () => Math.min(maxPixelDim / Math.min(screen.width, screen.height), window.devicePixelRatio);
+    // last known device pixel size (full resolution, before any quality scaling)
+    const deviceSize = { width: 0, height: 0 };
+    const set = (width, height) => {
+        const ratio = calcPixelRatio();
+        deviceSize.width = width * ratio;
+        deviceSize.height = height * ratio;
+    };
+    const apply = () => {
+        // don't resize the canvas during XR - the XR system manages its own framebuffers
+        // and resetting canvas dimensions can invalidate the XRWebGLLayer
+        if (app.xr?.active)
+            return;
+        const s = state.performanceMode ? 0.5 : 1.0;
+        const w = Math.ceil(deviceSize.width * s);
+        const h = Math.ceil(deviceSize.height * s);
+        if (w !== canvas.width || h !== canvas.height) {
+            canvas.width = w;
+            canvas.height = h;
+        }
+    };
+    const resizeObserver = new ResizeObserver((entries) => {
+        const e = entries[0]?.contentBoxSize?.[0];
+        if (e) {
+            set(e.inlineSize, e.blockSize);
+            app.renderNextFrame = true;
+        }
+    });
+    resizeObserver.observe(canvas);
+    events.on('performanceMode:changed', () => {
+        app.renderNextFrame = true;
+    });
+    // Resize canvas before render() so the swap chain texture is acquired at the correct size.
+    app.on('framerender', apply);
+    // Disable the engine's built-in canvas resize — we handle it via ResizeObserver
+    // @ts-ignore
+    app._allowResize = false;
+    set(canvas.clientWidth, canvas.clientHeight);
+    apply();
+};
+const main = async (canvas, settingsJson, config) => {
+    const { app, camera, renderer } = await createApp(canvas, config);
+    // create events
+    const events = new EventHandler();
+    // migrate legacy `retinaDisplay` preference (inverted) to `performanceMode`
+    const legacyRetina = localStorage.getItem('retinaDisplay');
+    if (legacyRetina !== null && localStorage.getItem('performanceMode') === null) {
+        localStorage.setItem('performanceMode', String(legacyRetina === 'false'));
+        localStorage.removeItem('retinaDisplay');
+    }
+    const storedPerformanceMode = localStorage.getItem('performanceMode');
+    const state = observe(events, {
+        loaded: false,
+        performanceMode: storedPerformanceMode !== null ? storedPerformanceMode === 'true' : platform.mobile,
+        progress: 0,
+        inputMode: platform.mobile ? 'touch' : 'desktop',
+        cameraMode: 'orbit',
+        hasAnimation: false,
+        animationDuration: 0,
+        animationTime: 0,
+        animationPaused: true,
+        hasAR: false,
+        hasVR: false,
+        hasCollision: false,
+        hasCollisionOverlay: false,
+        walkAllowed: false,
+        collisionOverlayEnabled: false,
+        isFullscreen: false,
+        controlsHidden: false,
+        showAnnotations: localStorage.getItem('showAnnotations') !== 'false',
+        gamingControls: localStorage.getItem('gamingControls') === 'true'
+    });
+    const global = {
+        app,
+        settings: importSettings(settingsJson),
+        config,
+        state,
+        events,
+        camera,
+        renderer
+    };
+    initCanvas(global);
+    // start the application
+    app.start();
+    // ★ 上报：引擎已初始化，模型加载即将开始。父页面据此把进度从 0% 推到 30%。
+    _postToParent('viewer-loaded');
+    // Initialize the load-time poster
+    if (config.poster) {
+        initPoster(events);
+    }
+    camera.addComponent('camera');
+    // Initialize XR support (any backend; when the current device can't host a
+    // session the UI can offer a reload into WebGL instead)
+    initXr(global);
+    // Initialize user interface
+    initLocalization(config.lang);
+    initUI(global);
+    // Load model
+    const gsplatLoad = loadGsplat(app, config, (progress) => {
+        state.progress = progress;
+        // ★ 上报：模型下载进度 0~100，父页面据此推进 UI 进度条
+        _postToParent({ type: 'viewer:progress', progress: progress / 100 });
+    });
+    // Load skybox (continue without if it fails — e.g. CORS, 404)
+    const skyboxLoad = config.skyboxUrl &&
+        loadSkybox(app, config.skyboxUrl).then((asset) => {
+            app.scene.envAtlas = asset.resource;
+        }).catch((err) => {
+            console.warn('Failed to load skybox:', err);
+        });
+    // Load collision data (type determined by file extension)
+    let collisionLoad;
+    if (config.collisionUrl) {
+        const ext = new URL(config.collisionUrl, location.href).pathname.split('.').pop()?.toLowerCase();
+        if (ext === 'glb') {
+            collisionLoad = MeshCollision.fromGlb(app, config.collisionUrl).catch((err) => {
+                console.warn('Failed to load mesh collision:', err);
+                return null;
+            });
+        }
+        else {
+            collisionLoad = loadVoxelCollision(config.collisionUrl).catch((err) => {
+                console.warn('Failed to load voxel data:', err);
+                return null;
+            });
+        }
+    }
+    // Load and play sound
+    if (global.settings.soundUrl) {
+        const sound = new Audio(global.settings.soundUrl);
+        sound.crossOrigin = 'anonymous';
+        document.body.addEventListener('click', () => {
+            if (sound) {
+                sound.play();
+            }
+        }, {
+            capture: true,
+            once: true
+        });
+    }
+    // Create the viewer
+    const viewer = new Viewer(global, gsplatLoad, skyboxLoad, collisionLoad);
+    // ★ 上报：模型第一帧已渲染（启用 locklod 后 = 终态已就绪）。
+    //   父页面收到后立即揭开海报、设置 is3DReady=true、启用截图保存按钮。
+    //   重要：frame:ready 事件不是发在 PlayCanvas App 上，而是发在 gsplat 系统上
+    //   （viewer.ts line 474/488/578: eventHandler = app.systems.gsplat）。
+    //   之前监听 app.on('frame:ready', ...) 永远不会触发，所以父页面永远收不到 viewer:first-frame，
+    //   is3DReady 永远为 false，保存按钮一直显示"等待 3D 加载完成"。
+    const _gsplatSystem = viewer.global.app.systems?.gsplat;
+    if (_gsplatSystem) {
+        _gsplatSystem.on('frame:ready', () => {
+            if (_viewerFirstFrameSent)
+                return;
+            _viewerFirstFrameSent = true;
+            _postToParent('viewer:first-frame');
+            // first-frame 后再延 200ms 报 ready（让后处理/特效有时间完成）
+            setTimeout(() => {
+                if (_viewerReadySent)
+                    return;
+                _viewerReadySent = true;
+                _postToParent('viewer:ready');
+            }, 200);
+        });
+    }
+    else {
+        // 兜底：gsplat 系统未就绪时（如非 gsplat 模型），5 秒后强制报 ready 防卡死
+        console.warn('[engine] ⚠️ 未找到 app.systems.gsplat，5s 后强制报 ready');
+        setTimeout(() => {
+            if (!_viewerFirstFrameSent) {
+                _viewerFirstFrameSent = true;
+                _postToParent('viewer:first-frame');
+            }
+            if (!_viewerReadySent) {
+                _viewerReadySent = true;
+                _postToParent('viewer:ready');
+            }
+        }, 5000);
+    }
+    // ★ 关键：引擎之前完全没有任何 postMessage handler，
+    //   导致父页面发的 capture-thumbnail / save-camera / restore-camera 全部失效，
+    //   进而 DB 里 camera_params 永远是 null，保存镜头功能彻底不可用。
+    //   这里补全所有跨 iframe 的命令处理（兼容字符串和 JSON 对象两种协议）：
+    //   父页面发送：JSON 对象 {type:'viewer:save-camera'} / 字符串 'capture-thumbnail'
+    //   引擎响应：字符串 'camera-saved:<json>' / 'thumbnail-captured:<dataURL>'
+    // ★ 截图必须用引擎自带的 Capture（GPU 回读，无需 preserveDrawingBuffer）。
+    //   window.captureFrame 返回 {width,height,data:base64RGBA}；再转成 PNG dataURL 给前端。
+    const handleCapture = async () => {
+        // ★ 关键：捕获期间禁用所有输入设备（鼠标/键盘/触摸），
+        //   防止用户在这 ~100ms 窗口内拖动相机导致 captureCameraState 读到的快照
+        //   和 captureFrame 实际拍的缩略图不对应（坐标精度丢失）。
+        //   同时禁用 InputController 的 update，从源头切断 input→camera 的链路。
+        const _app = viewer.global?.app;
+        viewer.inputController != null;
+        const _mouseWasEnabled = _app?.mouse?.enabled;
+        const _keyboardWasEnabled = _app?.keyboard?.enabled;
+        const _touchWasEnabled = _app?.touch?.enabled;
+        if (_app?.mouse)
+            _app.mouse.enabled = false;
+        if (_app?.keyboard)
+            _app.keyboard.enabled = false;
+        if (_app?.touch)
+            _app.touch.enabled = false;
+        // 临时冻结 inputController（if any）— 防止 update() 处理积压事件
+        const _ic = viewer.inputController;
+        const _icWasEnabled = _ic?.enabled;
+        if (_ic)
+            _ic.enabled = false;
+        // 1. 在禁用输入的同一同步块内读取相机状态——保证是用户点击保存那一瞬间的相机
+        const snapshot = JSON.stringify(captureCameraState(viewer.cameraManager, global.state));
+        let dataUrl = '';
+        // 2. 防御性保存相机完整位姿 + FOV
+        const cam = viewer.cameraManager.camera;
+        const _camSnapshot = {
+            fov: cam.fov,
+            focalLength: cam.focalLength,
+            position: [cam.position.x, cam.position.y, cam.position.z],
+            angles: [cam.angles.x, cam.angles.y, cam.angles.z],
+            distance: cam.distance,
+            nearClip: cam.nearClip,
+            farClip: cam.farClip
+        };
+        try {
+            const cap = await window.captureFrame({ width: 768, height: 768, supersample: 2 });
+            if (cap?.data) {
+                const bin = atob(cap.data);
+                const rgba = new Uint8ClampedArray(bin.length);
+                for (let i = 0; i < bin.length; i++)
+                    rgba[i] = bin.charCodeAt(i);
+                const cv = document.createElement('canvas');
+                cv.width = cap.width;
+                cv.height = cap.height;
+                const ctx = cv.getContext('2d');
+                if (ctx) {
+                    ctx.putImageData(new ImageData(rgba, cap.width, cap.height), 0, 0);
+                    dataUrl = cv.toDataURL('image/png');
+                }
+            }
+        }
+        catch (e) {
+            console.error('[engine] 截图失败:', e);
+        }
+        finally {
+            // 3. 强制恢复相机位姿 + FOV
+            try {
+                cam.fov = _camSnapshot.fov;
+                if ('focalLength' in cam)
+                    cam.focalLength = _camSnapshot.focalLength;
+                cam.position.set(_camSnapshot.position[0], _camSnapshot.position[1], _camSnapshot.position[2]);
+                cam.angles.set(_camSnapshot.angles[0], _camSnapshot.angles[1], _camSnapshot.angles[2]);
+                cam.distance = _camSnapshot.distance;
+                cam.nearClip = _camSnapshot.nearClip;
+                cam.farClip = _camSnapshot.farClip;
+                viewer.cameraManager.snap?.();
+                console.log('[engine] 🛡️ 截图后已恢复相机位姿 (fov=' + _camSnapshot.fov + ', pos=[' + _camSnapshot.position.map((v) => v.toFixed(2)).join(',') + '])');
+            }
+            catch (restoreErr) {
+                console.error('[engine] ❌ 恢复相机位姿失败:', restoreErr);
+            }
+            // 4. 恢复输入设备（finally 保证即便截图失败也会恢复）
+            if (_app?.mouse)
+                _app.mouse.enabled = _mouseWasEnabled !== false;
+            if (_app?.keyboard)
+                _app.keyboard.enabled = _keyboardWasEnabled !== false;
+            if (_app?.touch)
+                _app.touch.enabled = _touchWasEnabled !== false;
+            if (_ic)
+                _ic.enabled = _icWasEnabled !== false;
+        }
+        return { snapshot, dataUrl };
+    };
+    // ===== 标注拾取模式（pick）=====
+    //   父页面发送 {type:'pick', enable:true} 进入拾取模式；
+    //   引擎在 canvas 上监听下一次点击，用射线命中模型表面（优先 collision.queryRay，
+    //   fallback 到 sceneBound 包围盒交点），将世界坐标回传给父页面 {type:'pick:result', position}。
+    let pickMode = false;
+    let pickOnce = false; // 单次拾取后自动退出
+    // ★ E2：把拾取到的世界法线转换为「模型局部法线」（方向向量），供前端按表面朝向倾斜 pin（真实贴墙）。
+    const worldNormalToLocal = (wn) => {
+        try {
+            const me = viewer.modelEntity;
+            if (me && me.getWorldTransform) {
+                const rot = me.getWorldTransform().getRotation(new Quat());
+                const out = rot.invert().transformVector(new Vec3(wn.x, wn.y, wn.z), new Vec3());
+                return [out.x, out.y, out.z];
+            }
+        } catch (e) { /* 法线转换失败则退回世界法线 */ }
+        return [wn.x, wn.y, wn.z];
+    };
+    const doPick = async (clientX, clientY) => {
+        try {
+            const rect = canvas.getBoundingClientRect();
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+            const nx = x / rect.width;
+            const ny = y / rect.height;
+
+            // ★ 优先用 viewer26 内置 Picker（专为 gaussian splat 实现，能命中 splat 表面）
+            const picker = viewer.picker;
+            if (picker && typeof picker.pickSurface === 'function') {
+                const hit = await picker.pickSurface(nx, ny);
+                if (hit && hit.position && hit.position.x !== undefined) {
+                    // pickSurface 返回世界坐标；当前 viewer 无 modelEntity，父页面 modelWorld 为单位阵，直接当局部坐标用
+                    const pos = new Vec3(hit.position.x, hit.position.y, hit.position.z);
+                    // ★ E2：回传模型局部法线（用于前端按墙面法线倾斜 logo/海报，真实贴墙）
+                    const normal = hit.normal ? worldNormalToLocal(hit.normal) : null;
+                    window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
+                    return;
+                }
+            }
+
+            // 降级：手动射线
+            const cam = camera.camera;
+            if (!cam || typeof cam.screenToWorld !== 'function') {
+                window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
+                return;
+            }
+            const from = cam.screenToWorld(x, y, cam.nearClip);
+            const to = cam.screenToWorld(x, y, cam.farClip);
+            if (!from || !to || from.x === undefined) {
+                window.parent.postMessage({ type: 'pick:error', message: 'screenToWorld failed' }, '*');
+                return;
+            }
+            const dir = new Vec3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
+            let hit = null;
+            const maxDist = (cam.farClip - cam.nearClip) || 100;
+            const collision = viewer.collision;
+            if (collision && typeof collision.queryRay === 'function') {
+                hit = collision.queryRay(from.x, from.y, from.z, dir.x, dir.y, dir.z, maxDist);
+            }
+            if (!hit) {
+                const sb = viewer.sceneBound;
+                if (sb && typeof sb.intersectsRay === 'function') {
+                    const result = sb.intersectsRay(new Ray(from, dir), new Vec3());
+                    if (result)
+                        hit = { point: result };
+                }
+            }
+            if (!hit || !hit.point || hit.point.x === undefined) {
+                window.parent.postMessage({ type: 'pick:error', message: 'no surface hit' }, '*');
+                return;
+            }
+            const worldPos = new Vec3(hit.point.x, hit.point.y, hit.point.z);
+            window.parent.postMessage({ type: 'pick:result', position: [worldPos.x, worldPos.y, worldPos.z] }, '*');
+        }
+        catch (err) {
+            window.parent.postMessage({ type: 'pick:error', message: err?.message || 'pick failed' }, '*');
+            console.error('[engine] ❌ pick 失败:', err);
+        }
+    };
+    // ===== 实时 hover 拾取（调试用，鼠标划过模型表面即回传坐标）=====
+    const doHover = async (clientX, clientY) => {
+        try {
+            const rect = canvas.getBoundingClientRect();
+            const nx = (clientX - rect.left) / rect.width;
+            const ny = (clientY - rect.top) / rect.height;
+
+            const picker = viewer.picker;
+            if (picker && typeof picker.pickSurface === 'function') {
+                const hit = await picker.pickSurface(nx, ny);
+                if (hit && hit.position && hit.position.x !== undefined) {
+                    // ★ E2：hover 也回传法线（用于调试/悬停时显示朝向）
+                    const normal = hit.normal ? worldNormalToLocal(hit.normal) : null;
+                    // ★ F：同时回传鼠标像素坐标（相对 iframe 视口），前端蓝色准星直接画在鼠标位置，
+                    //   避免拾取点投影在模型边缘"乱跑"（拾取点≠鼠标像素位置的固有偏差）
+                    window.parent.postMessage({ type: 'pick:hover', position: [hit.position.x, hit.position.y, hit.position.z], normal, screen: [clientX, clientY] }, '*');
+                    return;
+                }
+            }
+            window.parent.postMessage({ type: 'pick:hover', position: null, screen: [clientX, clientY] }, '*');
+        }
+        catch (err) {
+            window.parent.postMessage({ type: 'pick:hover', position: null }, '*');
+        }
+    };
+    let _hoverTick = 0;
+    // ★ 监听 canvas 而非 window：PlayCanvas 可能在 pointerdown 后 setPointerCapture，
+    //   window 监听会失效；canvas 上 passive 监听不会干扰相机拖拽/缩放。
+    canvas.addEventListener('pointermove', (e) => {
+        // 节流：每 3 帧/约 50ms 发送一次，避免淹没父页面
+        _hoverTick++;
+        if (_hoverTick % 3 !== 0) return;
+        doHover(e.clientX, e.clientY);
+    }, { passive: true });
+
+    // ===== 拾取事件：只在 pointerup 时判断为"点击"才执行拾取，拖拽过程完全不拦截 =====
+    // 这样即使处于 pin 放置态，用户依然可以拖拽旋转/滚轮缩放模型。
+    // ★ 媒体标注贴墙 mesh 池（annId → { entity, mat, texture, isVideo, videoEl }）
+    const mediaMeshes = new Map();
+    let _pickPointerDown = null;
+    let _pickPointerUp = null;
+    let _pickStart = null;
+    const updatePickListeners = () => {
+        const need = pickMode || pickOnce;
+        const has = !!_pickPointerDown;
+        if (need === has) return;
+        if (need) {
+            _pickPointerDown = (e) => {
+                _pickStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+            };
+            _pickPointerUp = async (e) => {
+                if (!_pickStart) return;
+                const dx = e.clientX - _pickStart.x;
+                const dy = e.clientY - _pickStart.y;
+                const dt = performance.now() - _pickStart.t;
+                _pickStart = null;
+                // 移动超过 5px 或长按超过 300ms 视为拖拽，不拾取
+                if (Math.sqrt(dx * dx + dy * dy) > 5 || dt > 300) return;
+                const rect = canvas.getBoundingClientRect();
+                const inCanvas = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+                if (!inCanvas) return;
+                // 不阻止传播：让 PlayCanvas 也收到 pointerup，避免其拖拽状态卡住
+                await doPick(e.clientX, e.clientY);
+                if (pickOnce) {
+                    pickOnce = false;
+                    pickMode = false;
+                    updatePickListeners();
+                    window.parent.postMessage({ type: 'pick:done' }, '*');
+                }
+            };
+            canvas.addEventListener('pointerdown', _pickPointerDown, true);
+            canvas.addEventListener('pointerup', _pickPointerUp, true);
+        }
+        else {
+            canvas.removeEventListener('pointerdown', _pickPointerDown, true);
+            canvas.removeEventListener('pointerup', _pickPointerUp, true);
+            _pickPointerDown = null;
+            _pickPointerUp = null;
+            _pickStart = null;
+        }
+    };
+
+    // ===== 相机状态每帧广播（camera:state）=====
+    // 父页面(web)用真 three 假对象承接这些矩阵，驱动「引擎无关标注层」投影渲染。
+    // 仅当 _camBroadcast=true 时广播（父页发 camera:subscribe 开启），避免无订阅时性能浪费。
+    // 矩阵以「普通数组」(Array.from) 传输：THREE 端用 Array.isArray 守卫，Float32Array 不通过守卫。
+    let _camBroadcast = false;
+    const broadcastCameraState = () => {
+        if (!_camBroadcast) return;
+        try {
+            const cam = camera.camera;
+            if (!cam || !cam.entity) return;
+            const me = viewer.modelEntity;
+            const world = (me && me.getWorldTransform)
+                ? Array.from(me.getWorldTransform().data)
+                : null;
+            const p = cam.entity.getPosition();
+            // ★ 强制实时计算 view 矩阵：PlayCanvas 的 viewMatrix getter 依赖 _viewMatDirty，
+            //   相机控制器更新相机 transform 时未置脏 → 广播给父页面的 view 一直是初始值，
+            //   导致引擎无关标注层（THREE 假相机承接）的 Pin 不随相机旋转。
+            //   修复：直接用实体世界矩阵求逆（与引擎 viewMatrix 同公式），不读缓存。
+            let viewArr = null;
+            try {
+                const wtm = cam.entity.getWorldTransform();
+                const viewMat = (wtm.clone ? wtm.clone() : new Mat4()).invert();
+                viewArr = Array.from(viewMat.data);
+            }
+            catch (e) {
+                // 兜底：强制置脏后读引擎缓存
+                if (cam._camera) cam._camera._viewMatDirty = true;
+                viewArr = Array.from(cam.viewMatrix.data);
+            }
+            window.parent.postMessage({
+                type: 'camera:state',
+                view: viewArr,                                 // Mat4，列主序（与 THREE 一致）
+                proj: Array.from(cam.projectionMatrix.data), // Mat4，列主序
+                camPos: [p.x, p.y, p.z],
+                modelWorld: world,                            // 模型局部↔世界锚定，标注跟随模型变换
+            }, '*');
+        }
+        catch (e) { /* 单帧异常不阻断渲染循环 */ }
+    };
+    // 注册到 PlayCanvas 每帧渲染钩子（在 main 内仅注册一次）
+    // ★ Viewer 类没有 .app 属性，app 挂在 viewer.global.app 上
+    viewer.global.app.on('framerender', broadcastCameraState);
+    // ★ 视频纹理每帧上传新帧（PlayCanvas 的 HTML 视频纹理需要手动 upload）
+    viewer.global.app.on('framerender', () => {
+        if (!mediaMeshes.size) return;
+        for (const entry of mediaMeshes.values()) {
+            if (entry.isVideo && entry.texture && entry.videoEl && entry.videoEl.readyState >= 2) {
+                try {
+                    if (entry.texture._needsUpload || true) entry.texture.upload();
+                }
+                catch { /* 视频帧未就绪跳过 */ }
+            }
+        }
+    });
+
+    window.addEventListener('message', (e) => {
+        const data = e.data;
+        let msgType = null;
+        let msgContent = null;
+        // ★ 统一解析父页面协议（ShowcasePage 实际发送两种）：
+        //   A) 字符串：'capture-thumbnail' / 'frame'
+        //   B) 字符串 JSON：'{"command":"save-camera"}' / '{"command":"frame"}' / '{"command":"load-camera",...}'
+        //   C) 对象：{type:'viewer:save-camera', content} / {type:'viewer:frame'}（IframeEngineAdapter 兼容）
+        if (typeof data === 'string') {
+            if (data === 'capture-thumbnail' || data === 'frame') {
+                msgType = data;
+            }
+            else {
+                // 尝试解析 JSON 字符串（{command:...}）
+                try {
+                    const obj = JSON.parse(data);
+                    if (obj && typeof obj === 'object') {
+                        msgType = obj.command ?? obj.type ?? null;
+                        msgContent = obj.content;
+                    }
+                }
+                catch { /* 不是 JSON，忽略 */ }
+            }
+        }
+        else if (data && typeof data === 'object') {
+            msgType = data.type ?? data.command ?? null;
+            msgContent = data.content;
+        }
+        if (!msgType)
+            return;
+        // ===== 心跳探测 =====
+        if (msgType === 'ping') {
+            window.parent.postMessage({ type: 'pong', version: 'viewer26-bridge-20260824' }, '*');
+            return;
+        }
+        // ===== 截图 + 相机捕获（capture-thumbnail / save-camera）=====
+        //   响应：'camera-saved:<json>'（前端监听）+ 'thumbnail-data:<dataURL>'（前端监听，非 thumbnail-captured）
+        const doCapture = async () => {
+            try {
+                const { snapshot, dataUrl } = await handleCapture();
+                window.parent.postMessage('camera-saved:' + snapshot, '*');
+                if (dataUrl) {
+                    window.parent.postMessage('thumbnail-data:' + dataUrl, '*');
+                }
+                else {
+                    window.parent.postMessage('thumbnail-error:canvas-not-sized（跨域或尚未渲染）', '*');
+                }
+            }
+            catch (err) {
+                window.parent.postMessage('thumbnail-error:' + (err?.message || 'capture failed'), '*');
+            }
+        };
+        if (msgType === 'capture-thumbnail' || msgType === 'save-camera' || msgType === 'viewer:save-camera') {
+            doCapture();
+            return;
+        }
+        // ===== 自动框选（frame）=====
+        if (msgType === 'frame' || msgType === 'viewer:frame') {
+            try {
+                viewer.cameraManager.snap();
+                viewer.global.app.renderNextFrame = true;
+            }
+            catch { /* ignore */ }
+            return;
+        }
+        // ===== 还原相机（load-camera / restore-camera）=====
+        if (msgType === 'load-camera' || msgType === 'viewer:load-camera' || msgType === 'restore-camera') {
+            if (msgContent) {
+                try {
+                    const pos = new Vec3(msgContent.position?.[0] ?? 0, msgContent.position?.[1] ?? 0, msgContent.position?.[2] ?? 0);
+                    const target = new Vec3(msgContent.target?.[0] ?? 0, msgContent.target?.[1] ?? 0, msgContent.target?.[2] ?? 0);
+                    viewer.cameraManager.camera.look(pos, target);
+                    viewer.cameraManager.snap();
+                }
+                catch { /* ignore */ }
+            }
+            return;
+        }
+        // ===== 标注拾取模式（pick）=====
+        //   父页面发送 {type:'pick', once:true} / {type:'pick', enable:true/false}
+        //   （注意：消息是扁平结构 {type, once/enabled}，无 content 包装，直接从 data 读取）
+        if (msgType === 'pick') {
+            if (data.enable === true) {
+                pickMode = true;
+                updatePickListeners();
+                window.parent.postMessage({ type: 'pick:enabled' }, '*');
+            }
+            else if (data.enable === false || data.once) {
+                if (data.once) {
+                    pickOnce = true;
+                }
+                else {
+                    // ★ 明确退出拾取态：连续模式和单次模式都要清，否则相机会被永久锁住
+                    pickMode = false;
+                    pickOnce = false;
+                }
+                updatePickListeners();
+                window.parent.postMessage({ type: 'pick:disabled' }, '*');
+            }
+            return;
+        }
+        // ===== 相机状态订阅开关（camera:state 广播）=====
+        //   {type:'camera:subscribe', enable:true/false} → 开启/关闭每帧相机矩阵广播
+        if (msgType === 'camera:subscribe') {
+            _camBroadcast = !!(data && data.enable);
+            if (_camBroadcast) broadcastCameraState(); // 立即推送一帧，避免首帧等待 viewer 下一帧
+            window.parent.postMessage({ type: 'camera:subscribe:done', enable: _camBroadcast }, '*');
+            return;
+        }
+        // ===== 媒体标注贴墙（media mesh）=====
+        //   {type:'media:upsert', annId, dataUrl, position, normal, width, height, type}
+        //   → 在 PlayCanvas 场景创建平面实体 + 纹理（真实贴墙，非 DOM）
+        if (msgType === 'media:upsert' || msgType === 'media:remove') {
+            try {
+                const annId = data && data.annId;
+                if (msgType === 'media:remove') {
+                    const entry = mediaMeshes.get(annId);
+                    if (entry) {
+                        // ★ P1 修复：完整释放资源（暂停视频 + 销毁纹理/材质/实体），避免泄漏
+                        try { entry.videoEl?.pause?.(); } catch { /* ignore */ }
+                        try { entry.texture?.destroy?.(); } catch { /* ignore */ }
+                        try { entry.mat?.destroy?.(); } catch { /* ignore */ }
+                        try { entry.entity?.destroy?.(); } catch { /* ignore */ }
+                        mediaMeshes.delete(annId);
+                    }
+                    window.parent.postMessage({ type: 'media:done', annId, action: 'remove' }, '*');
+                    return;
+                }
+                // upsert
+                const app = viewer.global.app;
+                if (!app || !data || !annId || !data.dataUrl) return;
+                let entry = mediaMeshes.get(annId);
+                if (!entry) {
+                    const entity = new Entity('media-' + annId);
+                    entity.addComponent('render', { type: 'plane' });
+                    const mat = new StandardMaterial();
+                    mat.useLighting = false;
+                    mat.diffuse.set(1, 1, 1);
+                    mat.opacity = 1;
+                    mat.blendType = BLEND_NORMAL;
+                    mat.depthWrite = false;
+                    mat.cull = CULLFACE_NONE;
+                    entry = { entity, mat, texture: null, isVideo: false, videoEl: null };
+                    mediaMeshes.set(annId, entry);
+                    // ★ P1：meshInstances 可能为空（plane primitive 异常时），加守卫避免 TypeError
+                    if (entity.render?.meshInstances?.length) {
+                        entity.render.meshInstances[0].material = mat;
+                    }
+                    app.root.addChild(entity);
+                    entity.setLocalScale(1, 1, 1);
+                }
+                const isVideo = (data.mediaType === 'video' || data.type === 'video') || (data.dataUrl && !String(data.dataUrl).startsWith('data:image'));
+                // 纹理：图片用 Image 加载，视频用 video 元素
+                if (isVideo) {
+                    if (!entry.videoEl) {
+                        const video = document.createElement('video');
+                        video.muted = true;
+                        video.loop = true;
+                        video.playsInline = true;
+                        video.crossOrigin = 'anonymous';
+                        entry.videoEl = video;
+                        video.addEventListener('loadeddata', () => {
+                            try {
+                                if (!entry.texture) {
+                                    const tex = new Texture(app.graphicsDevice, { format: PIXELFORMAT_RGBA8, mipmaps: false });
+                                    entry.texture = tex;
+                                    entry.mat.diffuseMap = tex;
+                                    entry.mat.update();
+                                }
+                                entry.texture.setSource(video);
+                            }
+                            catch { /* ignore */ }
+                        });
+                    }
+                    if (entry.videoEl.src !== data.dataUrl) entry.videoEl.src = data.dataUrl;
+                    entry.videoEl.play().catch(() => { });
+                }
+                else if (!entry.texture) {
+                    const img = new Image();
+                    img.onload = () => {
+                        try {
+                            const tex = new Texture(app.graphicsDevice, { width: img.width, height: img.height, format: PIXELFORMAT_RGBA8, mipmaps: true });
+                            tex.setSource(img);
+                            tex.upload();
+                            entry.texture = tex;
+                            entry.mat.diffuseMap = tex;
+                            entry.mat.update();
+                        }
+                        catch { /* ignore */ }
+                    };
+                    img.src = data.dataUrl;
+                }
+                // 位置：ann.position + normal * 0.02（沿法线偏移防 z-fighting）
+                const p = data.position;
+                const n = data.normal;
+                let px = Array.isArray(p) && p.length === 3 ? p[0] : 0;
+                let py = Array.isArray(p) && p.length === 3 ? p[1] : 0;
+                let pz = Array.isArray(p) && p.length === 3 ? p[2] : 0;
+                if (Array.isArray(n) && n.length === 3) {
+                    px += n[0] * 0.02; py += n[1] * 0.02; pz += n[2] * 0.02;
+                }
+                entry.entity.setLocalPosition(px, py, pz);
+                // 朝向：plane 默认法线 +Z，lookAt(position + normal) 让 +Z 对齐墙面法线（真实贴墙）
+                if (Array.isArray(n) && n.length === 3) {
+                    entry.entity.lookAt(px + n[0], py + n[1], pz + n[2]);
+                }
+                // 尺寸：前端 /100（已除），再 /5 = 整体 /500 缩放为合理世界尺寸
+                // （苏州模型世界范围几百米，mediaWidth=40px 对应 ~8 米海报）
+                const w = data.width && data.width > 0 ? data.width / 5 : 1;
+                const h = data.height && data.height > 0 ? data.height / 5 : 1;
+                entry.entity.setLocalScale(w, h, 1);
+                entry.isVideo = isVideo;
+                window.parent.postMessage({ type: 'media:done', annId, action: 'upsert' }, '*');
+                console.log('[engine] 🖼 media:upsert', annId, 'w/h=', w, h, isVideo ? 'video' : 'image');
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'media:error', message: e?.message }, '*');
+            }
+            return;
+        }
+        // ===== 飞向标注位置（focus）=====
+        //   {type:'focus', position:[x,y,z]} → 相机平滑飞向该坐标
+        //   前端下发的是「模型局部坐标」，相机飞行目标在世界空间，内部 localToWorld 转换
+        if (msgType === 'focus') {
+            const p = data.position;
+            if (Array.isArray(p) && p.length === 3) {
+                try {
+                    console.log('[engine] 🎯 focus 收到 position=', p.map((v) => v.toFixed(2)));
+                    // 局部坐标 → 世界坐标
+                    const me = viewer.modelEntity;
+                    const target = (me && me.getWorldTransform)
+                        ? me.getWorldTransform().transformPoint(new Vec3(p[0], p[1], p[2]))
+                        : new Vec3(p[0], p[1], p[2]);
+
+                    // ★ 第 11 轮：先直接瞬移相机（用户期望立即看到），再同步 OrbitController
+                    //   旧的 orbitTarget:set 只设目标点不动相机位置（OrbitController 内部插值），实测没反应
+                    const cam = camera.camera;
+                    const camEntity = cam.entity;
+                    const curPos = camEntity.getPosition();
+                    const dir = new Vec3().sub2(curPos, target);
+                    const dist = Math.max(dir.length(), 1.0);
+                    dir.normalize();
+                    // 舒适观看距离：远距离按 40% 拉近，最少 5 最多 20
+                    const viewDist = Math.max(5.0, Math.min(20.0, dist * 0.4));
+                    const newPos = target.add(dir.mulScalar(viewDist));
+                    camEntity.setPosition(newPos.x, newPos.y, newPos.z);
+                    camEntity.lookAt(target.x, target.y, target.z);
+                    console.log('[engine] 🎯 瞬移相机到', newPos.toArray().map((v) => +v.toFixed(2)).join(','), '看向', target.toArray().map((v) => +v.toFixed(2)).join(','));
+
+                    // 同步 OrbitController target（让后续操作围绕 target 正确）
+                    const g = viewer.global;
+                    if (g && g.state && g.events) {
+                        g.state.cameraMode = 'orbit';
+                        const fallbackNormal = new Vec3().sub2(camEntity.getPosition(), target).normalize();
+                        g.events.fire('orbitTarget:set', target, fallbackNormal);
+                    }
+
+                    // ★ 关键：snap 重置 OrbitController 内部状态（避免下一帧用旧 target 计算相机位置覆盖新位置）
+                    if (viewer.cameraManager && typeof viewer.cameraManager.snap === 'function') {
+                        viewer.cameraManager.snap();
+                        console.log('[engine] 🎯 cameraManager.snap() 已重置 OrbitController 状态');
+                    }
+
+                    window.parent.postMessage({ type: 'focus:done', position: [target.x, target.y, target.z] }, '*');
+                }
+                catch (e) {
+                    console.error('[engine] 🎯 focus error:', e);
+                    window.parent.postMessage({ type: 'focus:error', message: e?.message }, '*');
+                }
+            }
+            return;
+        }
+        // ===== 坐标转换（worldToScreen）=====
+        //   {type:'worldToScreen', positions:[[x,y,z], ...]} → 回传屏幕坐标 [{x,y,visible}, ...]
+        if (msgType === 'worldToScreen') {
+            try {
+                const cam = camera.camera;
+                const positions = data.positions;
+                if (!Array.isArray(positions)) {
+                    window.parent.postMessage({ type: 'worldToScreen:error', message: 'positions must be array' }, '*');
+                    return;
+                }
+                const results = positions.map(pos => {
+                    try {
+                        const v = new Vec3(pos[0], pos[1], pos[2]);
+                        const screen = cam.worldToScreen(v);
+                        // 检查是否在视锥内（screen.z 在 0~1 之间）
+                        const visible = screen.z >= 0 && screen.z <= 1;
+                        return {
+                            x: screen.x,
+                            y: screen.y,
+                            z: screen.z,
+                            visible,
+                            worldPos: pos,
+                        };
+                    }
+                    catch {
+                        return { x: 0, y: 0, z: -1, visible: false, worldPos: pos };
+                    }
+                });
+                window.parent.postMessage({ type: 'worldToScreen:result', results }, '*');
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'worldToScreen:error', message: e?.message || 'worldToScreen failed' }, '*');
+            }
+            return;
+        }
+        // ===== 动态标注同步（annotation:sync）=====
+        //   {type:'annotation:sync', annotations:[{position:[x,y,z], title, text}, ...]}
+        //   全量替换 viewer26 原生 3D 标注（复用引擎标注系统：像素级定位 + 背面遮挡 + tooltip）。
+        //   前端 AnnotationEditorPage 在编辑/加载标注后发送，引擎据此重建标注实体。
+        if (msgType === 'annotation:sync') {
+            try {
+                const list = (data && Array.isArray(data.annotations)) ? data.annotations : [];
+                const annInst = viewer.annotations;
+                if (annInst && typeof annInst.syncFromData === 'function') {
+                    // 前端下发的是「模型局部坐标」；viewer26 原生标注挂在 scene 世界空间，
+                    // 这里 localToWorld 转成世界坐标再喂 syncFromData，确保与 pick 的局部语义对齐。
+                    const me = viewer.modelEntity;
+                    const mapped = list.map((a) => {
+                        let pos = (Array.isArray(a.position) && a.position.length === 3) ? a.position : [0, 0, 0];
+                        if (me && me.getWorldTransform) {
+                            const w = me.getWorldTransform().transformPoint(new Vec3(pos[0], pos[1], pos[2]));
+                            pos = [w.x, w.y, w.z];
+                        }
+                        return {
+                            position: pos,
+                            title: String(a.title || ''),
+                            text: String(a.text || a.description || ''),
+                            extras: a,
+                        };
+                    });
+                    annInst.syncFromData(mapped);
+                    window.parent.postMessage({ type: 'annotation:sync:done', count: mapped.length }, '*');
+                }
+                else {
+                    window.parent.postMessage({ type: 'annotation:sync:error', message: 'annotations not ready' }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'annotation:sync:error', message: e?.message || 'annotation sync failed' }, '*');
+            }
+            return;
+        }
+        // ===== 背景图（background）=====
+        //   {type:'background', mode:'color'|'gradient'|'skybox'|'image', color?:string, gradient?:{from:string,to:string,angle?:number}, skyboxUrl?:string, imageUrl?:string}
+        //   修改 app.scene.background / 加载 skybox / 加载 HDRI
+        if (msgType === 'background') {
+            try {
+                const mode = (data && data.mode) || 'color';
+                if (mode === 'color' && data.color) {
+                    const c = parseHexColor(data.color);
+                    if (c)
+                        app.scene.background = c;
+                    window.parent.postMessage({ type: 'background:done', mode, color: data.color }, '*');
+                }
+                else if (mode === 'gradient' && data.gradient) {
+                    // 渐变：用 CSS canvas 模拟不实际可行（GL 层），降级使用 from 色 + 雾效过渡
+                    const from = parseHexColor(data.gradient.from);
+                    const to = parseHexColor(data.gradient.to);
+                    if (from)
+                        app.scene.background = from;
+                    if (to && app.scene.fog) {
+                        app.scene.fogColor = to;
+                    }
+                    window.parent.postMessage({ type: 'background:done', mode, gradient: data.gradient }, '*');
+                }
+                else if (mode === 'skybox' && data.skyboxUrl) {
+                    loadSkybox(app, data.skyboxUrl).then((asset) => {
+                        app.scene.envAtlas = asset.resource;
+                        window.parent.postMessage({ type: 'background:done', mode, skyboxUrl: data.skyboxUrl }, '*');
+                    }).catch((err) => {
+                        window.parent.postMessage({ type: 'background:error', message: err.message }, '*');
+                    });
+                }
+                else if (mode === 'image' && data.imageUrl) {
+                    // 图片背景：用作纹理加载并赋给 scene.background（简化：用主色，复杂场景用 skybox 替代）
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    img.onload = () => {
+                        try {
+                            const tex = new Texture(app.graphicsDevice, {
+                                width: img.width, height: img.height,
+                            });
+                            tex.setSource(img);
+                            app.scene.background = tex;
+                            window.parent.postMessage({ type: 'background:done', mode, imageUrl: data.imageUrl }, '*');
+                        }
+                        catch (e) {
+                            window.parent.postMessage({ type: 'background:error', message: e?.message || 'image bg failed' }, '*');
+                        }
+                    };
+                    img.onerror = () => {
+                        window.parent.postMessage({ type: 'background:error', message: 'image load failed: ' + data.imageUrl }, '*');
+                    };
+                    img.src = data.imageUrl;
+                }
+                else {
+                    window.parent.postMessage({ type: 'background:error', message: 'invalid background payload' }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'background:error', message: e?.message || 'background failed' }, '*');
+            }
+            return;
+        }
+        // ===== 装饰（decoration）=====
+        //   {type:'decoration', action:'particle'|'fog'|'light'|'halo', enabled?:bool, params?:{...}}
+        //   粒子/雾/光效/光晕 切换
+        if (msgType === 'decoration') {
+            try {
+                const action = data && data.action;
+                if (action === 'fog') {
+                    const enabled = !!data.enabled;
+                    if (enabled) {
+                        app.scene.fog = 'linear';
+                        if (data.fogStart !== undefined)
+                            app.scene.fogStart = data.fogStart;
+                        if (data.fogEnd !== undefined)
+                            app.scene.fogEnd = data.fogEnd;
+                        if (data.fogColor) {
+                            const fc = parseHexColor(data.fogColor);
+                            if (fc)
+                                app.scene.fogColor = fc;
+                        }
+                    }
+                    else {
+                        app.scene.fog = 'none';
+                    }
+                    window.parent.postMessage({ type: 'decoration:done', action, enabled, params: data }, '*');
+                }
+                else if (action === 'light') {
+                    // 全局补光强度调整
+                    const ambient = app.scene.ambientLight;
+                    if (ambient && data.intensity !== undefined) {
+                        ambient.set(0.51 * data.intensity, 0.55 * data.intensity, 0.65 * data.intensity);
+                    }
+                    window.parent.postMessage({ type: 'decoration:done', action, intensity: data.intensity }, '*');
+                }
+                else if (action === 'particle') {
+                    // 粒子装饰：响应事件让前端叠加 canvas 粒子层（不在 GL 层实现）
+                    window.parent.postMessage({ type: 'decoration:event', action, enabled: !!data.enabled, params: data }, '*');
+                }
+                else if (action === 'halo') {
+                    // 标注级光晕：同上，由前端 CSS 实现
+                    window.parent.postMessage({ type: 'decoration:event', action, enabled: !!data.enabled, params: data }, '*');
+                }
+                else {
+                    window.parent.postMessage({ type: 'decoration:error', message: 'unknown action: ' + action }, '*');
+                }
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'decoration:error', message: e?.message || 'decoration failed' }, '*');
+            }
+            return;
+        }
+    });
+    // 定时重发 viewer:ready，直到父页面订阅相机广播（解决父页面监听挂载晚于 iframe 加载的竞态）
+    const _readyResendInterval = setInterval(() => {
+        if (_camBroadcast) {
+            clearInterval(_readyResendInterval);
+            return;
+        }
+        window.parent.postMessage({ type: 'viewer:ready' }, '*');
+    }, 800);
+    // 30 秒后无论是否订阅都停止重发，避免无意义循环
+    setTimeout(() => { clearInterval(_readyResendInterval); }, 30000);
+    // 通知父页面引擎已就绪，可接收 pick/focus 等命令
+    window.parent.postMessage({ type: 'viewer:ready' }, '*');
+    return viewer;
+};
+console.log(`SuperSplat Viewer v${version} | Engine v${version$1} (${revision})`);
+
+export { main };
+//# sourceMappingURL=index.js.map

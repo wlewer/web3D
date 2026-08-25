@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>index.js 模块化索引总览 · SuperSplat 查看器</title>
+<style>
+:root {
+  --bg: #F6F8FB;
+  --card: #FFFFFF;
+  --text: #152033;
+  --sub: #637089;
+  --brand: #2F6BFF;
+  --green: #16A37B;
+  --line: #E6EAF2;
+  --code-bg: #F1F4FA;
+  --warn: #B25E09;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.65;
+}
+.wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 80px; }
+header.hero {
+  background: linear-gradient(135deg, #2F6BFF 0%, #5B8CFF 100%);
+  color: #fff;
+  border-radius: 14px;
+  padding: 34px 36px;
+  margin-bottom: 26px;
+}
+header.hero h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: .5px; }
+header.hero p { margin: 4px 0; opacity: .95; font-size: 14px; }
+header.hero .meta { margin-top: 14px; font-size: 12px; opacity: .85; display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.badge {
+  display: inline-block; padding: 2px 9px; border-radius: 20px;
+  font-size: 12px; font-weight: 600; color: #fff; vertical-align: middle;
+}
+.m-m01 { background:#2F6BFF; } .m-m02 { background:#4E5AA0; } .m-m03 { background:#7A5CD6; }
+.m-m04 { background:#2E8F7B; } .m-m05 { background:#16A37B; } .m-m06 { background:#1FA8A0; }
+.m-m07 { background:#C07A2E; } .m-m08 { background:#D98E32; } .m-m09 { background:#C9533C; }
+.m-m10 { background:#B63B6B; } .m-m11 { background:#8E4F8E; } .m-m12 { background:#37475A; }
+nav.toc {
+  position: sticky; top: 12px; z-index: 10;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px 16px; margin-bottom: 24px; box-shadow: 0 2px 8px rgba(21,32,51,.05);
+}
+nav.toc a { color: var(--brand); text-decoration: none; font-size: 14px; margin-right: 18px; white-space: nowrap; }
+nav.toc a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px;
+}
+section { margin-bottom: 30px; scroll-margin-top: 70px; }
+details.mod { scroll-margin-top: 70px; }
+h2 {
+  font-size: 20px; border-left: 4px solid var(--brand); padding-left: 12px;
+  margin: 0 0 14px; color: var(--text);
+}
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 18px 20px; margin-bottom: 14px;
+}
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+caption {
+  caption-side: top; text-align: left; font-size: 13px; color: var(--sub);
+  padding: 6px 2px 10px; font-weight: 600;
+}
+th, td { border-bottom: 1px solid var(--line); padding: 9px 10px; text-align: left; vertical-align: top; }
+th { background: #F3F6FC; color: #33415C; font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+code {
+  background: var(--code-bg); border-radius: 5px; padding: 1px 6px;
+  font-family: "SF Mono", Consolas, Menlo, monospace; font-size: 12.5px; color: #1F3A93;
+}
+.range { color: var(--sub); font-size: 12.5px; margin-left: 8px; font-weight: 400; }
+details.mod { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; background: var(--card); overflow: hidden; }
+details.mod summary { padding: 13px 18px; cursor: pointer; font-size: 14.5px; background: #FAFCFF; }
+details.mod summary:hover { background: #F1F6FF; }
+details.mod[open] summary { border-bottom: 1px solid var(--line); }
+.mod-body { padding: 16px 20px; }
+.mod-body .desc { margin: 0 0 12px; color: #33415C; }
+table.kv th { width: 110px; background: #F7F9FE; }
+.legend {
+  display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 12.5px; color: var(--sub);
+  background: #EEF3FF; border: 1px dashed #BFD0FF; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px;
+}
+.legend b { color: var(--text); }
+.warnbox {
+  background: #FFF7EC; border: 1px solid #F2D3A8; color: var(--warn);
+  border-radius: 10px; padding: 12px 16px; font-size: 13.5px; margin-bottom: 16px;
+}
+.steps { padding-left: 22px; margin: 8px 0; }
+.steps li { margin-bottom: 8px; }
+@media print {
+  nav.toc { position: static; }
+  header.hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .badge, th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+@media (max-width: 640px) {
+  header.hero { padding: 24px 20px; }
+  header.hero h1 { font-size: 21px; }
+  nav.toc { overflow-x: auto; white-space: nowrap; }
+  .wrap { padding: 16px 12px 60px; }
+  table { font-size: 12.5px; }
+  th, td { padding: 7px 6px; }
+  table.kv th { width: 84px; }
+}
+</style>
+</head>
+<body>
+  <div style="background:#FFF7E6;border:1px solid #FFD591;color:#874D00;padding:14px 18px;border-radius:10px;margin:16px 0;font-size:14px;line-height:1.75;">
+    <b>⚠ 物理模块化拆分已实施（2026-08-25）</b>：<code>index.js</code> 已按原行号<b>物理拆为 <code>mods/</code> 下 13 个文件</code>（vendor-engine + M01~M12），由 <code>index.html</code> 用经典 <code>&lt;script&gt;</code> 顺序加载、共享全局作用域。<b>二开直接编辑对应 <code>mods/*.js</code> 即可，无需再跑 merge_back。</b> 旧单文件已重命名为 <code>index.bundle-legacy.js</code> 作回滚备份；拆分脚本为 <code>scripts/split-viewer26.py</code>（官方升级重跑即可重新生成 mods）。
+  </div>
+<main class="wrap">
+
+<header class="hero">
+  <h1>index.js 模块化索引总览</h1>
+  <p>SuperSplat（PlayCanvas 2.20.6 + gsplat）3D 高斯查看器构建产物 · 代码结构与模块定位手册</p>
+  <div class="meta">
+    <span>源文件行数：90,976 行</span><span>总字节：3,063,245</span>
+    <span>业务模块：12 个（M01~M12）</span><span>引擎内核：1 段（L0，14 分区）</span>
+  </div>
+</header>
+
+<div class="warnbox">
+  <strong>⚠ 重要说明：</strong>本文件是<strong>构建产物</strong>（单文件 bundle），全部代码运行在同一个全局闭包作用域内。12 个模块文件是<strong>「查阅切片」</strong>——仅用于查阅与定位代码，<strong>不能脱离源文件独立运行</strong>。修改模块后请用 <code>merge_back.py</code> 合并回原文件再使用。
+</div>
+
+<nav class="toc" aria-label="页面导航">
+  <a href="#overview">模块总览</a>
+  <a href="#detail">模块详情</a>
+  <a href="#vendor">L0 引擎分区</a>
+  <a href="#protocol">消息协议</a>
+  <a href="#dev">二次开发点</a>
+  <a href="#guide">读写指引</a>
+</nav>
+
+<section id="overview">
+<h2>一、模块总览</h2>
+<div class="legend">
+  <span><b>L1</b> 基础能力层（M01~M03）</span>
+  <span><b>L2</b> 核心功能层（M04~M09）</span>
+  <span><b>L3</b> 查看器主体层（M10~M11）</span>
+  <span><b>L4</b> 入口层（M12）</span>
+  <span><b>L0</b> 引擎内核（不拆，14 分区索引）</span>
+</div>
+<div class="card">
+<table>
+<caption>表 1 · 12 个业务模块一览（行号区间为源文件原始行号）</caption>
+<thead>
+<tr><th>模块</th><th>名称</th><th>层级</th><th class="num">行号区间</th><th class="num">行数</th><th class="num">声明数</th><th>二次开发点</th></tr>
+</thead>
+<tbody>
+<tr>
+<td><span class="badge m-m01">M01</span></td>
+<td><a href="#m01">输入源与基础控制器</a></td>
+<td>L1 基础能力层</td>
+<td class="num">78331~78914</td>
+<td class="num">584</td>
+<td class="num">7</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m02">M02</span></td>
+<td><a href="#m02">碰撞系统</a></td>
+<td>L1 基础能力层</td>
+<td class="num">78915~80485</td>
+<td class="num">1571</td>
+<td class="num">14</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m03">M03</span></td>
+<td><a href="#m03">界面UI与本地化</a></td>
+<td>L1 基础能力层</td>
+<td class="num">80486~82109</td>
+<td class="num">1624</td>
+<td class="num">1</td>
+<td>★ 加载条 100% 兜底隐藏（81678）</td>
+</tr>
+<tr>
+<td><span class="badge m-m04">M04</span></td>
+<td><a href="#m04">标注系统</a></td>
+<td>L2 核心功能层</td>
+<td class="num">82110~82871</td>
+<td class="num">762</td>
+<td class="num">2</td>
+<td>无（初始化策略见 M10 ★88741）</td>
+</tr>
+<tr>
+<td><span class="badge m-m05">M05</span></td>
+<td><a href="#m05">相机控制器与动画</a></td>
+<td>L2 核心功能层</td>
+<td class="num">82872~84480</td>
+<td class="num">1609</td>
+<td class="num">13</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m06">M06</span></td>
+<td><a href="#m06">相机管理与镜头捕获</a></td>
+<td>L2 核心功能层</td>
+<td class="num">84481~84960</td>
+<td class="num">480</td>
+<td class="num">2</td>
+<td>★ 相机三种格式识别与还原（84501）</td>
+</tr>
+<tr>
+<td><span class="badge m-m07">M07</span></td>
+<td><a href="#m07">调试面板</a></td>
+<td>L2 核心功能层</td>
+<td class="num">84961~85296</td>
+<td class="num">336</td>
+<td class="num">1</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m08">M08</span></td>
+<td><a href="#m08">导航交互与输入设备</a></td>
+<td>L2 核心功能层</td>
+<td class="num">85297~86470</td>
+<td class="num">1174</td>
+<td class="num">9</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m09">M09</span></td>
+<td><a href="#m09">拾取与调试可视化</a></td>
+<td>L2 核心功能层</td>
+<td class="num">86471~88370</td>
+<td class="num">1900</td>
+<td class="num">5</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m10">M10</span></td>
+<td><a href="#m10">渲染后处理与主查看器</a></td>
+<td>L3 查看器主体层</td>
+<td class="num">88371~88919</td>
+<td class="num">549</td>
+<td class="num">1</td>
+<td>★ LOD 锁定、保存镜头应用、性能预算（88741~88764）</td>
+</tr>
+<tr>
+<td><span class="badge m-m11">M11</span></td>
+<td><a href="#m11">XR扩展</a></td>
+<td>L3 查看器主体层</td>
+<td class="num">88920~89875</td>
+<td class="num">956</td>
+<td class="num">2</td>
+<td>无</td>
+</tr>
+<tr>
+<td><span class="badge m-m12">M12</span></td>
+<td><a href="#m12">主入口与消息协议</a></td>
+<td>L4 入口层</td>
+<td class="num">89876~90976</td>
+<td class="num">1101</td>
+<td class="num">0</td>
+<td>★★ 大量业务消息处理（89926~90759）：相机状态广播/拾取/背景/装饰/媒体标注/焦点/坐标转换等</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="detail">
+<h2>二、模块详情（折叠）</h2>
+<details id="m01" class="mod">
+<summary><span class="badge m-m01">M01</span> <strong>输入源与基础控制器</strong> <span class="range">78331~78914 行 · 584 行</span></summary>
+<div class="mod-body">
+<p class="desc">gsplat 引擎库的底层输入抽象：输入帧/输入源/输入消费者三类基类 + 多点触控/键鼠/手柄三类输入源 + 基础轨道(orbit)控制器；App 为引擎应用容器。</p>
+<table class="kv">
+<caption>模块 M01 · 输入源与基础控制器 关键信息</caption>
+<tr><th>层级</th><td>L1 基础能力层</td></tr>
+<tr><th>原始行号</th><td>78331 ~ 78914（共 584 行）</td></tr>
+<tr><th>主要声明</th><td><code>InputFrame、InputSource、InputConsumer、MultiTouchSource、KeyboardMouseSource、GamepadSource、App</code></td></tr>
+<tr><th>依赖</th><td>L0 引擎内核（Vec2/Quat/math 等全局符号）</td></tr>
+<tr><th>供谁使用</th><td>M05 相机控制器、M08 导航交互</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M01_输入源与基础控制器.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m02" class="mod">
+<summary><span class="badge m-m02">M02</span> <strong>碰撞系统</strong> <span class="range">78915~80485 行 · 1571 行</span></summary>
+<div class="mod-body">
+<p class="desc">模型碰撞检测子系统：网格碰撞(MeshCollision)与体素碰撞(VoxelCollision)两种实现，内含 BVH 构建、射线/三角形求交、体素采样与距离场求解等算法；供行走模式与碰撞可视化使用。</p>
+<table class="kv">
+<caption>模块 M02 · 碰撞系统 关键信息</caption>
+<tr><th>层级</th><td>L1 基础能力层</td></tr>
+<tr><th>原始行号</th><td>78915 ~ 80485（共 1571 行）</td></tr>
+<tr><th>主要声明</th><td><code>resolveIterative、computeTriangleBounds、buildBVH、rayAABB、rayTriangle、sphereAABBOverlap、closestPointOnTriangle、closestPointOnSegment、closestSegmentTriangle、MeshCollision、scoreSurfaceCandidate、popcount、VoxelCollision、FlippedVoxelCollision</code></td></tr>
+<tr><th>依赖</th><td>L0 引擎内核</td></tr>
+<tr><th>供谁使用</th><td>M05 相机控制器、M09 调试可视化</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M02_碰撞系统.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m03" class="mod">
+<summary><span class="badge m-m03">M03</span> <strong>界面UI与本地化</strong> <span class="range">80486~82109 行 · 1624 行</span></summary>
+<div class="mod-body">
+<p class="desc">浏览器 UI 层：9 种语言词典与本地化、设置迁移(V1→V2)、提示气泡 Tooltip、虚拟摇杆、标注导航、加载海报、整体 UI 初始化（加载条/按钮/帮助弹窗等）。</p>
+<table class="kv">
+<caption>模块 M03 · 界面UI与本地化 关键信息</caption>
+<tr><th>层级</th><td>L1 基础能力层</td></tr>
+<tr><th>原始行号</th><td>80486 ~ 82109（共 1624 行）</td></tr>
+<tr><th>主要声明</th><td><code>Tooltip</code></td></tr>
+<tr><th>依赖</th><td>L0 引擎内核；M04 标注（initAnnotationNav 注入）</td></tr>
+<tr><th>供谁使用</th><td>所有需要界面反馈的模块</td></tr>
+<tr><th>二次开发点</th><td>★ 加载条 100% 兜底隐藏（81678）</td></tr>
+<tr><th>对应文件</th><td><code>M03_界面UI与本地化.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m04" class="mod">
+<summary><span class="badge m-m04">M04</span> <strong>标注系统</strong> <span class="range">82110~82871 行 · 762 行</span></summary>
+<div class="mod-body">
+<p class="desc">3D 标注实体与集合管理：Annotation 脚本实体（hotspot 圆点 + tooltip）、Annotations 集合（增删改查/同步），以及相机 8 字/环绕动画轨迹生成。标注是核心 3D 可视化，noui 模式也照常渲染。</p>
+<table class="kv">
+<caption>模块 M04 · 标注系统 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>82110 ~ 82871（共 762 行）</td></tr>
+<tr><th>主要声明</th><td><code>Annotation、Annotations</code></td></tr>
+<tr><th>依赖</th><td>L0 引擎内核</td></tr>
+<tr><th>供谁使用</th><td>M03 UI、M10 Viewer、M12 协议(annotation:sync)</td></tr>
+<tr><th>二次开发点</th><td>无（初始化策略见 M10 ★88741）</td></tr>
+<tr><th>对应文件</th><td><code>M04_标注系统.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m05" class="mod">
+<summary><span class="badge m-m05">M05</span> <strong>相机控制器与动画</strong> <span class="range">82872~84480 行 · 1609 行</span></summary>
+<div class="mod-body">
+<p class="desc">相机运动控制层：环绕/飞行/行走三种控制器实现与切换、相机动画（CubicSpline 样条/关键帧）、球体移动器（碰撞感知移动）、出生点搜索、角度阻尼等数学工具。</p>
+<table class="kv">
+<caption>模块 M05 · 相机控制器与动画 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>82872 ~ 84480（共 1609 行）</td></tr>
+<tr><th>主要声明</th><td><code>CubicSpline、AnimCursor、AnimState、AnimController、Camera、SpawnState、SphereMover、FlyController、ProgressTracker、FlySource、OrbitController、WalkController、WalkSource</code></td></tr>
+<tr><th>依赖</th><td>L0；M02 碰撞</td></tr>
+<tr><th>供谁使用</th><td>M06 相机管理、M08 导航交互</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M05_相机控制器与动画.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m06" class="mod">
+<summary><span class="badge m-m06">M06</span> <strong>相机管理与镜头捕获</strong> <span class="range">84481~84960 行 · 480 行</span></summary>
+<div class="mod-body">
+<p class="desc">相机管理器（初始化/重置/适应场景）与画面捕获：截图（含降采样 shader）、相机状态导出(captureCameraState)与还原(restoreCameraState)——兼容引擎 snapshot 简写 / 完整 captureCameraState / 前端 CameraConfig 三种格式。</p>
+<table class="kv">
+<caption>模块 M06 · 相机管理与镜头捕获 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>84481 ~ 84960（共 480 行）</td></tr>
+<tr><th>主要声明</th><td><code>CameraManager、Capture</code></td></tr>
+<tr><th>依赖</th><td>L0；M05 Camera 等</td></tr>
+<tr><th>供谁使用</th><td>M10 Viewer、M12 协议(save/load-camera)</td></tr>
+<tr><th>二次开发点</th><td>★ 相机三种格式识别与还原（84501）</td></tr>
+<tr><th>对应文件</th><td><code>M06_相机管理与镜头捕获.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m07" class="mod">
+<summary><span class="badge m-m07">M07</span> <strong>调试面板</strong> <span class="range">84961~85296 行 · 336 行</span></summary>
+<div class="mod-body">
+<p class="desc">开发者调试面板：?debug 参数或 Ctrl+Shift+D 唤起，注入 DOM 与样式，展示/编辑场景与相机调试信息。</p>
+<table class="kv">
+<caption>模块 M07 · 调试面板 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>84961 ~ 85296（共 336 行）</td></tr>
+<tr><th>主要声明</th><td><code>DebugPanel</code></td></tr>
+<tr><th>依赖</th><td>L0；M06 CameraManager</td></tr>
+<tr><th>供谁使用</th><td>仅开发期使用</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M07_调试面板.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m08" class="mod">
+<summary><span class="badge m-m08">M08</span> <strong>导航交互与输入设备</strong> <span class="range">85297~86470 行 · 1174 行</span></summary>
+<div class="mod-body">
+<p class="desc">交互层：输入模式追踪（触屏/桌面）、模式快捷键、导航交互（点击行走/拖动环顾/双击聚焦）、指针锁定管理，以及手柄/键鼠/触屏/触控板四类输入设备驱动与输入控制器总装。</p>
+<table class="kv">
+<caption>模块 M08 · 导航交互与输入设备 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>85297 ~ 86470（共 1174 行）</td></tr>
+<tr><th>主要声明</th><td><code>InputModeTracker、ModeShortcuts、NavInteraction、PointerLockManager、GamepadDevice、KeyboardMouseDevice、TouchDevice、TrackpadDevice、InputController</code></td></tr>
+<tr><th>依赖</th><td>L0；M05；M06；M09 Picker</td></tr>
+<tr><th>供谁使用</th><td>M10 Viewer</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M08_导航交互与输入设备.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m09" class="mod">
+<summary><span class="badge m-m09">M09</span> <strong>拾取与调试可视化</strong> <span class="range">86471~88370 行 · 1900 行</span></summary>
+<div class="mod-body">
+<p class="desc">鼠标拾取子系统与调试可视化：拾取深度着色器补丁(pickDepth)、Picker 拾取器（点击/实时 hover 回传世界坐标）、导航光标(NavCursor)、网格/体素碰撞调试叠加层。</p>
+<table class="kv">
+<caption>模块 M09 · 拾取与调试可视化 关键信息</caption>
+<tr><th>层级</th><td>L2 核心功能层</td></tr>
+<tr><th>原始行号</th><td>86471 ~ 88370（共 1900 行）</td></tr>
+<tr><th>主要声明</th><td><code>MeshDebugOverlay、CursorRing、NavCursor、Picker、VoxelDebugOverlay</code></td></tr>
+<tr><th>依赖</th><td>L0；M02 碰撞；M05</td></tr>
+<tr><th>供谁使用</th><td>M08 导航、M12 协议(pick)</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M09_拾取与调试可视化.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m10" class="mod">
+<summary><span class="badge m-m10">M10</span> <strong>渲染后处理与主查看器</strong> <span class="range">88371~88919 行 · 549 行</span></summary>
+<div class="mod-body">
+<p class="desc">渲染后处理设置（渲染器/色调映射/后效开关）与 Viewer 主类：负责加载 GS 模型、装配碰撞/标注/拾取/输入/相机等全部子系统、性能预算、LOD 策略、加载流程与首帧事件。</p>
+<table class="kv">
+<caption>模块 M10 · 渲染后处理与主查看器 关键信息</caption>
+<tr><th>层级</th><td>L3 查看器主体层</td></tr>
+<tr><th>原始行号</th><td>88371 ~ 88919（共 549 行）</td></tr>
+<tr><th>主要声明</th><td><code>Viewer</code></td></tr>
+<tr><th>依赖</th><td>L0；M02~M09 全部核心模块</td></tr>
+<tr><th>供谁使用</th><td>M12 主入口</td></tr>
+<tr><th>二次开发点</th><td>★ LOD 锁定、保存镜头应用、性能预算（88741~88764）</td></tr>
+<tr><th>对应文件</th><td><code>M10_渲染后处理与主查看器.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m11" class="mod">
+<summary><span class="badge m-m11">M11</span> <strong>XR扩展</strong> <span class="range">88920~89875 行 · 956 行</span></summary>
+<div class="mod-body">
+<p class="desc">AR/VR 扩展：XR 控制器可视化（手柄模型）、XR 导航（瞬移/抓取）、初始化入口。</p>
+<table class="kv">
+<caption>模块 M11 · XR扩展 关键信息</caption>
+<tr><th>层级</th><td>L3 查看器主体层</td></tr>
+<tr><th>原始行号</th><td>88920 ~ 89875（共 956 行）</td></tr>
+<tr><th>主要声明</th><td><code>XrControllers、XrNavigation</code></td></tr>
+<tr><th>依赖</th><td>L0 引擎 XR 系统</td></tr>
+<tr><th>供谁使用</th><td>M12 主入口(可选)</td></tr>
+<tr><th>二次开发点</th><td>无</td></tr>
+<tr><th>对应文件</th><td><code>M11_XR扩展.js</code></td></tr>
+</table>
+</div>
+</details>
+<details id="m12" class="mod">
+<summary><span class="badge m-m12">M12</span> <strong>主入口与消息协议</strong> <span class="range">89876~90976 行 · 1101 行</span></summary>
+<div class="mod-body">
+<p class="desc">应用入口与 iframe 通信协议层（用户业务核心）：loadGsplat 加载、skybox 加载、createApp 创建应用、initCanvas 初始化画布、main 主流程，以及全部 postMessage 命令分发与状态广播。</p>
+<table class="kv">
+<caption>模块 M12 · 主入口与消息协议 关键信息</caption>
+<tr><th>层级</th><td>L4 入口层</td></tr>
+<tr><th>原始行号</th><td>89876 ~ 90976（共 1101 行）</td></tr>
+<tr><th>主要声明</th><td><code>（模块内以函数/表达式为主，无顶层命名声明，详见源码）</code></td></tr>
+<tr><th>依赖</th><td>全部模块</td></tr>
+<tr><th>供谁使用</th><td>HTML 页面（export main）</td></tr>
+<tr><th>二次开发点</th><td>★★ 大量业务消息处理（89926~90759）：相机状态广播/拾取/背景/装饰/媒体标注/焦点/坐标转换等</td></tr>
+<tr><th>对应文件</th><td><code>M12_主入口与消息协议.js</code></td></tr>
+</table>
+</div>
+</details>
+</section>
+
+<section id="vendor">
+<h2>三、L0 引擎内核分区索引（1 ~ 78,330 行 · 不拆分）</h2>
+<div class="card">
+<p style="margin-top:0;color:var(--sub);font-size:13.5px;">前 78,330 行（约占 86%）为第三方引擎与渲染库构建代码（PlayCanvas + gsplat），复制阅读价值低，<strong>不单独拆文件</strong>。仅按逻辑功能划分 14 个分区，方便按需定位。</p>
+<table>
+<caption>表 2 · 引擎内核 14 个逻辑分区</caption>
+<thead>
+<tr><th class="num">#</th><th class="num">行号区间</th><th>功能分区</th><th>内容说明</th></tr>
+</thead>
+<tbody>
+<tr>
+<td class="num">1</td>
+<td class="num">1~780</td>
+<td><strong>核心工具平台</strong></td>
+<td>事件派发、异步工具、日志、内存分配等引擎基础设施</td>
+</tr>
+<tr>
+<td class="num">2</td>
+<td class="num">809~3500</td>
+<td><strong>数学库</strong></td>
+<td>Vec2/3/4、Mat3/4、Quat、Color、曲线等向量与矩阵运算</td>
+</tr>
+<tr>
+<td class="num">3</td>
+<td class="num">3681~6300</td>
+<td><strong>图形格式枚举</strong></td>
+<td>纹理格式、像素格式、顶点格式等图形常量定义</td>
+</tr>
+<tr>
+<td class="num">4</td>
+<td class="num">6290~14200</td>
+<td><strong>GPU后端</strong></td>
+<td>WebGPU/WebGL2 设备抽象、缓冲区、着色器、管线状态</td>
+</tr>
+<tr>
+<td class="num">5</td>
+<td class="num">15846~20200</td>
+<td><strong>设备创建与渲染资源</strong></td>
+<td>图形设备创建、渲染目标、纹理、FrameBuffer 等</td>
+</tr>
+<tr>
+<td class="num">6</td>
+<td class="num">20795~27713</td>
+<td><strong>渲染管线</strong></td>
+<td>相机、绘制队列、材质着色、光照、投影与渲染流程</td>
+</tr>
+<tr>
+<td class="num">7</td>
+<td class="num">28046~34861</td>
+<td><strong>几何与材质</strong></td>
+<td>网格、材质、模型、边界、变形器与资源定义</td>
+</tr>
+<tr>
+<td class="num">8</td>
+<td class="num">35128~37037</td>
+<td><strong>GS排序内核</strong></td>
+<td>高斯溅射 Gaussian Splat 排序与绘制内核</td>
+</tr>
+<tr>
+<td class="num">9</td>
+<td class="num">37375~47492</td>
+<td><strong>资源与组件系统</strong></td>
+<td>资源加载、场景图、脚本组件、实体与层级管理</td>
+</tr>
+<tr>
+<td class="num">10</td>
+<td class="num">47771~56078</td>
+<td><strong>引擎应用与组件</strong></td>
+<td>AppBase、Application、组件基类与生命周期</td>
+</tr>
+<tr>
+<td class="num">11</td>
+<td class="num">56346~62462</td>
+<td><strong>GSplat渲染组件</strong></td>
+<td>高斯溅射渲染组件、LOD、缓冲区管理</td>
+</tr>
+<tr>
+<td class="num">12</td>
+<td class="num">62910~67966</td>
+<td><strong>GLTF/GLB解析</strong></td>
+<td>glTF 场景/网格/材质/动画解析与加载</td>
+</tr>
+<tr>
+<td class="num">13</td>
+<td class="num">67966~73123</td>
+<td><strong>GS数据与纹理解析</strong></td>
+<td>Basis/KTX 纹理压缩、GS 数据解码与上传</td>
+</tr>
+<tr>
+<td class="num">14</td>
+<td class="num">73556~78291</td>
+<td><strong>后处理与相机帧</strong></td>
+<td>后处理特效、相机渲染目标与帧管理</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="protocol">
+<h2>四、消息协议（iframe 与父页面通信）</h2>
+<div class="card">
+<table>
+<caption>表 3 · 命令（父页面 → iframe，M12 行 90490 起分发）</caption>
+<thead><tr><th>命令</th><th>用途</th></tr></thead>
+<tbody>
+<tr><td><code>ping</code></td><td>就绪探测，iframe 向父页面回报可用性</td></tr>
+<tr><td><code>capture-thumbnail / save-camera / viewer:save-camera</code></td><td>截取缩略图 / 保存当前相机视角</td></tr>
+<tr><td><code>frame / viewer:frame</code></td><td>加载 / 切换到指定帧（模型帧号）</td></tr>
+<tr><td><code>load-camera / viewer:load-camera / restore-camera</code></td><td>按配置加载相机视角</td></tr>
+<tr><td><code>pick</code></td><td>拾取：点击位置回传世界坐标</td></tr>
+<tr><td><code>camera:subscribe</code></td><td>订阅相机状态广播</td></tr>
+<tr><td><code>media:upsert / media:remove</code></td><td>媒体标注（图片/视频）新增或移除</td></tr>
+<tr><td><code>annotation:sync</code></td><td>标注数据同步</td></tr>
+<tr><td><code>focus</code></td><td>聚焦到某标注 / 世界坐标</td></tr>
+<tr><td><code>worldToScreen</code></td><td>世界坐标 → 屏幕坐标转换</td></tr>
+<tr><td><code>background</code></td><td>背景设置：color / gradient / skybox / image</td></tr>
+<tr><td><code>decoration</code></td><td>装饰设置：fog 雾 / light 灯光 / particle 粒子 / halo 光晕</td></tr>
+</tbody>
+</table>
+</div>
+<div class="card">
+<table>
+<caption>表 4 · 事件（iframe → 父页面）</caption>
+<thead><tr><th>事件</th><th>用途</th></tr></thead>
+<tbody>
+<tr><td><code>viewer:ready / viewer:progress</code></td><td>查看器就绪 / 加载进度回报</td></tr>
+<tr><td><code>pong</code></td><td>ping 响应</td></tr>
+<tr><td><code>pick:result / hover / done / enabled / disabled / error</code></td><td>拾取结果 / 悬停 / 完成 / 开关 / 错误</td></tr>
+<tr><td><code>camera:state / camera:subscribe:done</code></td><td>相机状态广播 / 订阅完成</td></tr>
+<tr><td><code>media:done / error</code></td><td>媒体标注完成 / 错误</td></tr>
+<tr><td><code>focus:done / error</code></td><td>聚焦完成 / 错误</td></tr>
+<tr><td><code>worldToScreen:result / error</code></td><td>坐标转换结果 / 错误</td></tr>
+<tr><td><code>annotation:sync:done / error</code></td><td>标注同步完成 / 错误</td></tr>
+<tr><td><code>background:done / error</code></td><td>背景设置完成 / 错误</td></tr>
+<tr><td><code>decoration:done / error / event</code></td><td>装饰设置完成 / 错误 / 事件</td></tr>
+<tr><td><code>rgbp</code></td><td>RGBP 相关数据广播</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="dev">
+<h2>五、★ 二次开发点（7 处）</h2>
+<div class="card">
+<p style="margin-top:0;color:var(--sub);font-size:13.5px;">以下位置是构建产物中标记/推断的<strong>业务定制痕迹</strong>，是后续修改优先关注的位置。</p>
+<table>
+<caption>表 5 · 二次开发点清单</caption>
+<thead><tr><th class="num">行号</th><th>所属模块</th><th>开发点</th><th>说明</th></tr></thead>
+<tbody>
+<tr>
+<td class="num">81678</td>
+<td>M03 界面UI与本地化</td>
+<td><strong>加载条 100% 兜底隐藏</strong></td>
+<td>加载完成后强制隐藏加载条的兜底逻辑，首次接触加载流程的入口</td>
+</tr>
+<tr>
+<td class="num">84501</td>
+<td>M06 相机管理与镜头捕获</td>
+<td><strong>相机三种格式识别与还原</strong></td>
+<td>兼容引擎 snapshot 简写 / captureCameraState / 前端 CameraConfig 三种相机格式</td>
+</tr>
+<tr>
+<td class="num">88633</td>
+<td>M10 渲染后处理与主查看器</td>
+<td><strong>标注总是初始化</strong></td>
+<td>强制标注系统在 noui 模式下也初始化，保证标注可视化</td>
+</tr>
+<tr>
+<td class="num">88741</td>
+<td>M10 渲染后处理与主查看器</td>
+<td><strong>LOD 锁定</strong></td>
+<td>性能预算与 LOD 策略锁定，改动直接影响加载性能</td>
+</tr>
+<tr>
+<td class="num">88760</td>
+<td>M10 渲染后处理与主查看器</td>
+<td><strong>保存镜头应用</strong></td>
+<td>save-camera / 镜头恢复的应用逻辑</td>
+</tr>
+<tr>
+<td class="num">89926</td>
+<td>M12 主入口与消息协议</td>
+<td><strong>loadGsplat</strong></td>
+<td>GS 模型加载入口，业务对接起点</td>
+</tr>
+<tr>
+<td class="num">90099~90759</td>
+<td>M12 主入口与消息协议</td>
+<td><strong>业务消息处理区</strong></td>
+<td>相机状态广播 / 拾取 / 背景 / 装饰 / 媒体标注 / 焦点 / 坐标转换等大量业务 postMessage 处理</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="guide">
+<h2>六、读写指引（怎么用这套模块）</h2>
+<div class="card">
+<p style="margin-top:0;"><strong>1. 想读懂某段代码（查阅）</strong></p>
+<ol class="steps">
+<li>在本页「模块总览 / 模块详情」里根据功能或行号定位到对应 <strong>Mxx</strong>。</li>
+<li>打开 <code>index.js模块拆分/Mxx_名称.js</code>——文件头部备注写明了该模块的层级、行号、功能、声明、依赖、供谁使用。</li>
+<li>对照源文件对应行号阅读；需要看引擎底层（如某个数学函数）时，查「L0 引擎分区」表定位。</li>
+</ol>
+<p><strong>2. 想改某段代码（修改后合回）</strong></p>
+<ol class="steps">
+<li>在模块切片文件里修改对应逻辑。</li>
+<li>运行 <code>python3 merge_back.py</code>——脚本读取每个模块头部记录的原始行号区间，自动替换回原文件。</li>
+<li>脚本支持行数增减（替换区间长度可变），完成后会提示合并结果；建议合并前后做一次整体测试。</li>
+</ol>
+<p><strong>3. 想找业务自定义逻辑</strong></p>
+<p>优先看「二次开发点」表（7 处）与 <strong>M12 主入口与消息协议</strong>（业务 postMessage 全部在此）。</p>
+<p><strong>4. 常见功能快速入口</strong></p>
+<ul style="margin:8px 0 4px;padding-left:22px;font-size:13.5px;">
+<li>加载 GS 模型 / 业务对接 → <strong>M12</strong>（loadGsplat 89926、createApp、main）</li>
+<li>相机视角 / 截图 / 镜头保存 → <strong>M06</strong>（Capture、CameraManager）</li>
+<li>相机移动控制（环绕/飞行/行走）→ <strong>M05</strong></li>
+<li>点击拾取世界坐标 → <strong>M09</strong>（Picker）+ <strong>M08</strong>（NavInteraction）</li>
+<li>标注（hotspot / 导航）→ <strong>M04</strong>（Annotation/Annotations）</li>
+<li>背景 / 装饰 / 媒体标注 / 焦点 / 坐标转换 → <strong>M12</strong> 消息处理区（90099~90759）</li>
+<li>碰撞 / 行走模式 → <strong>M02</strong>（碰撞系统）+ <strong>M05</strong>（WalkController）</li>
+<li>UI 文案 / 语言切换 → <strong>M03</strong>（本地化词典）</li>
+</ul>
+</div>
+</section>
+
+<footer style="text-align:center;color:var(--sub);font-size:12px;margin-top:30px;border-top:1px solid var(--line);padding-top:16px;">
+index.js 模块化拆分交付 · 模块文件仅供查阅切片，修改后请用 merge_back.py 合回源文件
+</footer>
+</main>
+<script>
+document.addEventListener("click", function (e) {
+  var a = e.target.closest('a[href^="#"]');
+  if (!a) return;
+  var t = document.querySelector(a.getAttribute("href"));
+  if (t) { e.preventDefault(); t.scrollIntoView({ behavior: "smooth", block: "start" }); }
+});
+</script>
+</body>
+</html>

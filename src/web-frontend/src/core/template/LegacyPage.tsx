@@ -24,8 +24,8 @@ const Week2ComponentsTest = React.lazy(() => import('../../pages/Test/Week2Compo
 const SuperSplatGalleryPage = React.lazy(() => import('../../pages/SuperSplat/SuperSplatGalleryPage').then(m => ({ default: m.SuperSplatGalleryPage })));
 // ★ Showcase 双引擎渲染（独立分包，不影响首屏体积）
 const ShowcasePage = React.lazy(() => import('../../showcase/pages/ShowcasePage').then(m => ({ default: m.ShowcasePage })));
-// ★ 3D 模型标注编辑器（后台可配置挂到菜单）
-const AnnotationEditorPage = React.lazy(() => import('../../pages/Annotation/AnnotationEditorPage').then(m => ({ default: m.AnnotationEditorPage })));
+// ★ 3D 模型标注编辑器：已迁移到插件化新架构 editor/AnnotationEditorApp（App.tsx 主路由直渲染），
+//   不再经 LegacyPage 映射。旧 AnnotationEditorPage.tsx 已删除（死代码）。
 // ★ SuperSplat 官方编辑器（iframe 嵌入，含模型库面板）
 // 文件位于 src/web-frontend/src/admin/modules/settings/SplatEditorPage.tsx
 // 当前文件位于 src/web-frontend/src/core/template/LegacyPage.tsx
@@ -43,7 +43,6 @@ const LEGACY_PAGE_MAP: Record<string, React.LazyExoticComponent<React.ComponentT
   'week2-components-test': Week2ComponentsTest,
   'supersplat-gallery': SuperSplatGalleryPage,
   'showcase': ShowcasePage,
-  'annotation-editor': AnnotationEditorPage,
 };
 
 interface LegacyPageProps {

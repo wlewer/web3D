@@ -240,22 +240,29 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
     //   2) 回退到 engine_key 的 stable 最高 priority
     //   3) 仅当版本表里完全没有这个 engine_key 时，才采用 hint.viewer_path（兜底）
 
-    // 指定了具体 version：命中且 stable 才用，否则回退该 engine_key 的 stable（§3.12.6 绑已删版本自动回退）
-    // ★ 2026-08-16：与 pickStable 一致，放行无 viewer_path 的 canvas 类引擎（spark/threepipe）
+    // 指定具体 version：精确命中即用（stable/beta 均可，仅 disabled/archived 拒绝）
+    // ★ 2026-08-25 修复：原逻辑仅接受 stable 导致 beta 引擎绑定后静默回退到全局 stable，
+    //   用户绑了 viewer26-beta@beta 却加载了 iframe-stable（完全不同的 viewer）。
     if (hint.version) {
       const exact = engines.find(
         (e) => e.engine_key === hint.engine_key && e.version === hint.version
       );
-      if (exact && exact.status === 'stable' && (exact.viewer_path || exact.engine_kind !== 'iframe')) {
+      if (exact && exact.status !== 'disabled' && exact.status !== 'archived'
+        && (exact.viewer_path || exact.engine_kind !== 'iframe')) {
         return hit(exact, hint.engine_key);
       }
       console.warn(
-        `[resolveViewer] 绑定版本不可用: ${hint.engine_key}@${hint.version}，回退该引擎 stable`
+        `[resolveViewer] 绑定版本不可用: ${hint.engine_key}@${hint.version}，回退该引擎 stable/beta`
       );
     }
-    // 仅指定 engine_key（或上一步回退）→ 用该 engine_key 的 stable 最高 priority
+    // 仅指定 engine_key（或上一步回退）→ 优先 stable，其次 beta（取 priority 最高）
     const stable = pickStable(engines, hint.engine_key);
     if (stable) return hit(stable, hint.engine_key);
+    // ★ 2026-08-25：无 stable 时尝试 beta（纯 beta 引擎如 viewer26-beta 只有 beta 版本）
+    const betaCandidate = engines
+      .filter((e) => e.engine_key === hint.engine_key && e.status === 'beta' && e.viewer_path)
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    if (betaCandidate[0]) return hit(betaCandidate[0], hint.engine_key);
     // ★ 兜底：版本表里完全没有这个 engine_key → 才采用 hint.viewer_path（兼容自定义引擎场景）
     if (hint.viewer_path) {
       console.warn(

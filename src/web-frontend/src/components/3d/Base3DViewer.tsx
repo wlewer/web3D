@@ -759,6 +759,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     // 手机端 DPR 封顶 1.5（Retina 手机 DPR=3，full DPR 渲染分辨率 ×9 极吃 GPU）
     const maxDpr = isCoarse ? 1.5 : 2;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+
+    // ★ 修复 Spark 渲染「过曝/泛白/偏冷」：补全色彩管理管线
+    //   默认 outputColorSpace 已是 SRGB，但显式声明避免被其它初始化路径覆盖；
+    //   splat 自带显示颜色，关闭 toneMapping 防止 HDR 值二次提亮造成死白；
+    //   ★ 曝光度降至 0.7（默认 1.0 太亮，splat 数据自带高值直接输出到屏幕）。
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 0.7;
+
     rendererRef.current = renderer;
 
     // ✅ 修复3：完善OrbitControls配置（完全对齐V2）
@@ -814,7 +823,18 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     console.log(' 相机和控制器已初始化完成');
 
     // 创建SparkRenderer并添加到场景
-    const spark = new SparkRenderer({ renderer });
+    // ★ 渲染参数优化（修复「抛光/边缘光晕/远处杂点泛白」）：
+    //   maxStdDev 收紧高斯核（√8≈2.83 → √3≈1.73，减少过度扩散与光晕）
+    //   minAlpha 提高最小透明度阈值（~0.002 → 0.02，过滤极低 alpha 远处噪点堆积）
+    //   premultipliedAlpha/depthWrite 保持 Spark 官方默认行为
+    const spark = new SparkRenderer({
+      renderer,
+      maxStdDev: Math.sqrt(3),
+      minAlpha: 0.02,
+      premultipliedAlpha: true,
+      depthWrite: false,
+      depthTest: true,
+    });
     sparkRef.current = spark;
     scene.add(spark);
 
@@ -2439,6 +2459,35 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           ((clientX - rect.left) / rect.width) * 2 - 1,
           -((clientY - rect.top) / rect.height) * 2 + 1
         );
+        // ★ S2.1 通用 GPU 深度拾取（行业通用 WebGL depth picking）
+        //   用于 3DGS/SplatMesh 等无三角面模型：读取当前帧深度缓冲→反投影得到表面世界坐标。
+        //   若 spark 未写深度缓冲、或运行环境不支持深度回读，则 depthN 落在远裁剪面附近，
+        //   此处主动放弃并回退到下方三角面/包围球逻辑（零回归）。
+        try {
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          if (renderer && scene) {
+            const gl = renderer.getContext();
+            const dpr = renderer.getPixelRatio();
+            const px = Math.floor((clientX - rect.left) * dpr);
+            const py = Math.floor((rect.height - (clientY - rect.top)) * dpr); // GL 原点在左下，需翻转 Y
+            if (px >= 0 && py >= 0 && px < renderer.domElement.width && py < renderer.domElement.height) {
+              renderer.render(scene, camera); // 确保深度缓冲为最新帧
+              const buf = new Uint32Array(1);
+              gl.readPixels(px, py, 1, 1, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, buf);
+              const depthN = buf[0] / 0xffffffff; // 归一化到 [0,1]
+              // 命中真实表面：深度介于近/远裁剪面之间（非清屏值 1.0）
+              if (depthN > 0.0001 && depthN < 0.9999) {
+                const ndc = new THREE.Vector3(mouse.x, mouse.y, depthN * 2 - 1);
+                const world = ndc.unproject(camera);
+                return world;
+              }
+            }
+          }
+        } catch {
+          /* 深度回读不可用（格式不支持/spark 未写深度）→ 走下方兜底 */
+        }
+
         const raycaster = new THREE.Raycaster();
         raycaster.setFromCamera(mouse, camera);
         // 方案1：标准三角面检测

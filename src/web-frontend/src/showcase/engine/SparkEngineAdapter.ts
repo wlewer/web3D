@@ -61,8 +61,15 @@ export class SparkEngineAdapter implements EngineAdapter {
     });
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+
+    // ★ 修复 Spark 渲染「过曝/泛白/抛光感」三重根因：
+    //   1) outputColorSpace 显式声明 SRGB（避免被其它初始化路径覆盖）
+    //   2) 关闭 toneMapping：splat 数据自带显示色，ACESFilmic 会二次提亮造成死白
+    //   3) 降低曝光度至 0.7（默认 1.0 对 splat 来说太亮）
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 0.7;
+
     container.appendChild(this.renderer.domElement);
 
     // 场景
@@ -79,8 +86,17 @@ export class SparkEngineAdapter implements EngineAdapter {
     this.controls.minDistance = 0.5;
     this.controls.maxDistance = 50;
 
-    // Spark 渲染器
-    this.spark = new SparkRenderer({ renderer: this.renderer! });
+    // ★ Spark 渲染器（收紧高斯核 + 提高透明度阈值，修复边缘光晕和远处杂点泛白）
+    //   maxStdDev: √8≈2.83(默认) → √3≈1.73，减少过度扩散与模糊光晕
+    //   minAlpha: ~0.002(默认) → 0.02，过滤极低 alpha 远处噪点堆积
+    this.spark = new SparkRenderer({
+      renderer: this.renderer!,
+      maxStdDev: Math.sqrt(3),
+      minAlpha: 0.02,
+      premultipliedAlpha: true,
+      depthWrite: false,
+      depthTest: true,
+    });
     this.scene.add(this.spark);
 
     // 灯光系统

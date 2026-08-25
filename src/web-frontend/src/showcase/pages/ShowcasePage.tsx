@@ -28,6 +28,8 @@ import {
   detectDeviceTier,
   getEnginesForDevice,
   getFormatColor,
+  FORMAT_ENGINE_RULES,
+  isFormatOverridable,
 } from '../utils/formatDetector';
 import { getEngineFromUrl } from '../utils/engineSelector';
 import { computeFrameCamera, type FrameCamera } from '../../components/stream/StreamModelCard';
@@ -75,6 +77,31 @@ const ENGINE_CAN_RENDER: Record<string, string[]> = {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 
+// ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
+//   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
+const CATEGORY_I18N: Record<string, { zh: string; en: string }> = {
+  architecture: { zh: '建筑风光', en: 'Architecture' },
+  nature:       { zh: '自然风景', en: 'Nature' },
+  vehicle:      { zh: '交通工具', en: 'Vehicle' },
+  food:         { zh: '美食',     en: 'Food' },
+  art:          { zh: '艺术',     en: 'Art' },
+  animal:       { zh: '动物',     en: 'Animal' },
+  character:    { zh: '人物角色', en: 'Character' },
+  industry:     { zh: '工业',     en: 'Industry' },
+  other:        { zh: '其他',     en: 'Other' },
+};
+
+/**
+ * 根据当前语言返回分类标签
+ * @param key 数据库中的英文 category key
+ * @param lang 当前语言 ('zh-CN' | 'en-US')
+ */
+const labelCategory = (key: string, lang: string = 'zh-CN'): string => {
+  const entry = CATEGORY_I18N[key];
+  if (!entry) return key; // 未知 key 原样显示
+  return lang.startsWith('en') ? entry.en : entry.zh;
+};
+
 // ─── 数据结构 ───
 interface CardItem {
   id: string;
@@ -112,12 +139,7 @@ function iframeSrcPath(path: string): string {
   return path;
 }
 
-// ─── 智能引擎选择（v2.0 — 支持流式路由） ───
-/**
- * 判断引擎选择是否为「显式指定」（不可被后台菜单配置覆盖）。
- * ★ 仅 URL ?engine= 与流式强制 iframe 属于显式；格式/设备推断属于自动，
- *   后台菜单绑定的引擎优先级高于自动推断（§3.9.4 优先级链）。
- */
+// ─── 智能引擎选择（v3.0 — 硬性格式规则） ───
 /**
  * 判断后台菜单绑定的引擎是否为 iframe 类（SuperSplat/PlayCanvas/Viewer26/Twin 等）。
  * iframe 类引擎能渲染 Showcase 全部格式，因此允许它整页强制走 iframe 并由菜单解析版本/路径；
@@ -131,17 +153,15 @@ function isIframeClassMenu(menuEngine?: NavEngineConfig | null): boolean {
 }
 
 /**
- * 判断引擎选择是否为「显式指定」（不可被后台菜单配置覆盖）。
- * URL ?engine= / 流式强制 iframe / 格式-设备智能推断 均属于显式；
- * 只有「后台绑定 iframe 类引擎」时才允许菜单版本覆盖引擎类型。
+ * ★ v3.0 引擎选择（硬性规则优先）
+ *
+ * 优先级链：
+ *   1. URL ?engine= 参数 → 最高优先
+ *   2. 流式模型 → 强制 iframe
+ *   3. ★ 格式硬性规则（FORMAT_ENGINE_RULES.required）→ 不可被任何菜单绑定覆盖
+ *   4. 菜单绑定覆盖 → 仅对 overridable=true 的格式生效
+ *   5. selectBestEngine 默认推荐
  */
-function isExplicitShowcaseEngine(item: CardItem, menuEngine?: NavEngineConfig | null): boolean {
-  if (getEngineFromUrl()) return true;
-  if (item.isStreaming && item.streamUrl) return true;
-  if (!isIframeClassMenu(menuEngine)) return true; // 格式自动推断受保护，非 iframe 菜单不可覆盖
-  return false;
-}
-
 function selectShowcaseEngine(
   item: CardItem,
   _preferred: EngineType,
@@ -157,17 +177,21 @@ function selectShowcaseEngine(
     return 'iframe';
   }
 
-  // ★ 用 URL 反推格式，避免后端 format='other/unknown' 时误把 GLB/OBJ 等当成流式塞进 iframe，
-  // 导致模型无法渲染、右上角引擎按钮无选中、进度条空转。
+  // 用 URL 反推格式，避免后端 format='other/unknown' 时误判
   const fmt = detectModelFormat(item.modelUrl, item.format);
 
-  // 3. 菜单绑定的 iframe 类引擎：只允许覆盖 iframe 实际能渲染的格式（3DGS/PLY/SOG 等）。
-  //    禁止把 GLB/GLTF/OBJ/STL 等网格格式强塞进 iframe，否则右上角无选中且模型卡住。
-  if (isIframeClassMenu(menuEngine) && !item.isStreaming && (ENGINE_CAN_RENDER['iframe'] || []).includes(fmt)) {
+  // ★ 3. 硬性规则：某些格式只能走特定引擎，不允许菜单绑定覆盖
+  const rule = FORMAT_ENGINE_RULES[fmt];
+  if (rule?.required) {
+    return rule.required;
+  }
+
+  // 4. 菜单绑定覆盖：仅对 overridable 格式生效
+  if (isIframeClassMenu(menuEngine) && !item.isStreaming && isFormatOverridable(fmt)) {
     return 'iframe';
   }
 
-  // 4. 普通静态模型按格式自动选最佳引擎
+  // 5. 默认推荐
   return selectBestEngine(fmt, item.fileSize, deviceTier);
 }
 
@@ -214,10 +238,12 @@ const ShowcaseStaticViewer = forwardRef<
     });
     (async () => {
       try {
-        // ★ 第 4 参：engine 是否为显式指定。
-        //   URL/流式/格式自动推断 → true（后台非 iframe 菜单不可覆盖）；
-        //   后台绑定 iframe 类引擎 → false（允许菜单版本解析真实 viewer 路径）。
-        await em.mount(container, deviceTier, engine, isExplicitShowcaseEngine(model, menuEngine));
+        // ★ 第 4 参：engine 是否为显式指定（不可被菜单覆盖）。
+        //   硬性规则（required）+ URL参数 + 流式 → true；
+        //   菜单绑定覆盖（仅 overridable 格式）→ false。
+        const fmt = detectModelFormat(model.modelUrl, model.format);
+        const isExplicit = !!getEngineFromUrl() || (model.isStreaming && !!model.streamUrl) || !isFormatOverridable(fmt);
+        await em.mount(container, deviceTier, engine, isExplicit);
         if (cancelled) return;
         await em.loadModel(model.modelUrl, { modelTransform: model.modelTransform });
       } catch (e) {
@@ -446,7 +472,7 @@ function ModelPreviewModal({
   sharedViewerRefs,
   menuEngine = null,
 }: ModelPreviewModalProps) {
-  const { t } = useTranslation();
+  const { t, language: modalLang } = useTranslation();
   const ENGINE_DESC: Record<EngineType, string> = {
     iframe: t.showcase.engIframe,
     aholo: t.showcase.engAholo,
@@ -998,7 +1024,7 @@ function ModelPreviewModal({
             {item.format.toUpperCase()}
           </span>
           <span className="sg-modal-meta">{fileSizeText}</span>
-          {item.category && <span className="sg-modal-meta">· {item.category}</span>}
+          {item.category && <span className="sg-modal-meta">· {labelCategory(item.category, modalLang)}</span>}
         </div>
         <div className="sg-modal-actions">
           {/* 引擎快速切换 */}
@@ -1093,7 +1119,7 @@ function ModelPreviewModal({
             <span className="showcase-stream-dot" /> {t.showcase.streamPlayback}
           </span>
         )}
-        {item.category && <span className="sg-modal-footer-item">🏷️ {item.category}</span>}
+        {item.category && <span className="sg-modal-footer-item">🏷️ {labelCategory(item.category, modalLang)}</span>}
         {item.engineHint && (
           <span className="sg-modal-footer-item">
             🎯 {t.showcase.recommendEngine} {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.label || item.engineHint}
@@ -1146,7 +1172,7 @@ const SOG_LAB_CAMERAS: Record<string, any> = {
 };
 
 export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }: ShowcasePageProps) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   // ★ SOG 实验模式：独立全屏 iframe 渲染（不加载模型网格）
   if (mode === 'sog-lab') {
     return <SogLabView config={labConfig} menuEngine={menuEngine} />;
@@ -1341,6 +1367,9 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
 
   const handleClose = useCallback(() => {
     setPreviewItem(null);
+    // ★ 重置引擎状态：关闭弹窗后 previewEngine 必须清空，
+    //   否则下次打开其他模型时会错误继承上次模型的引擎选择（如 SPZ→spark 残留到 PLY）
+    setPreviewEngine('iframe');
     document.body.style.overflow = '';
     // ★ 关闭时清空全局加载进度，避免下次打开别的模型时残留旧值
     try { (window as any).__lastViewerProgress = 0; } catch {}
@@ -1398,7 +1427,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
               className={`showcase-cat-btn ${category === cat ? 'active' : ''}`}
               onClick={() => setCategory(cat)}
             >
-              {cat}
+              {labelCategory(cat, language)}
             </button>
           ))}
         </div>

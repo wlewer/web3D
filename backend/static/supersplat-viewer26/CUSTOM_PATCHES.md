@@ -2,7 +2,9 @@
 
 > **目的**：记录我们对官方 PlayCanvas supersplat viewer26 引擎的**自研改动**，便于官方升级时 diff 对比 + re-apply。
 >
-> **范式**：实验界面 / Showcase / SogLabView 等外层 UI 是**独立模块，只读调用官方引擎**。引擎 `index.js` / `index.html` 本身有少量**直接改动**（标记为 `★`），本文件完整记录。
+> **范式**：实验界面 / Showcase / SogLabView 等外层 UI 是**独立模块，只读调用官方引擎**。引擎本身有少量**直接改动**（标记为 `★`），本文件完整记录。
+>
+> **⚠ 物理模块化拆分（2026-08-25）**：`index.js` 已按原行号**物理拆为 `mods/` 下 13 个文件**（vendor-engine + M01~M12），由 `index.html` 用经典 `<script>` 顺序加载、共享全局作用域。**二开直接编辑对应 `mods/*.js` 即可，无需再跑 merge_back。** 旧单文件已重命名为 `index.bundle-legacy.js` 作回滚备份。
 
 ---
 
@@ -12,17 +14,73 @@
 |------|-----|
 | 来源仓库 | `playcanvas/supersplat` |
 | 克隆 commit | `b9e3cb6` (v2.32.3) |
-| 引擎 bundle | `supersplat-viewer26/index.js` (~92万行压缩代码) |
+| 引擎物理拆分产物 | `supersplat-viewer26/mods/` (vendor-engine.js + m01~m12，共 13 文件) |
 | 引擎 HTML | `supersplat-viewer26/index.html` |
+| 权威原始 bundle 备份 | `supersplat-viewer26/index - 副本.js`（拆分脚本输入源） |
 | 文档创建日期 | 2026-08-04 |
 
 ---
 
-## 改动清单（共 5 处，全部带 `★` 标记）
+## 模块物理拆分映射（自研改动落在哪个文件）
+
+| 改动 | 落在模块文件 | 原始行号区间 | 说明 |
+|------|------|------|------|
+| 改动 1 相机提前 | `mods/m10-renderer.js` | 88483-88513 | M10 渲染后处理/主查看器 |
+| 改动 2 LOD 锁定 | `mods/m10-renderer.js` | 88582-88597 | 同上 readyHandler 内 |
+| 改动 3 postMessage 协议 | `mods/m12-entry.js` | 89735-90130 | M12 主入口/消息协议 |
+| 改动 4 SplatParser | `mods/m10-renderer.js` | GSplatHandler 区 | 同上 M10 |
+| 改动 5 桥接协议 | `mods/m12-entry.js` + `index.html` | main() 区 | M12 主入口 + html 缓存参数 |
+| 改动 6 SPZ 解压 | `mods/m12-entry.js` | main() 内 app.start() 后 | M12 主入口 |
+
+> 拆分边界：L0 内核(1~78330)→`vendor-engine.js`（基本不碰）；M01~M12(78331~90976)→`m01-input.js`~`m12-entry.js`。
+> 各 `mods/*.js` 文件头注释标注「原始范围: index.js 第 X~Y 行」。
+
+---
+
+## 改动清单（共 6 处，全部带 `★` 标记）
+
+### 改动 6：注册 .spz 压缩格式支持（★ 2026-08-25）
+
+**文件**：`mods/m12-entry.js`
+**位置**：`main()` 内 `app.start()` 之后、`loadGsplat()` 调用之前
+**原因**：官方 SuperSplat 的 `GSplatHandler._getParser()` parsers 表只有 `ply/splat/sog/json/octree`，**缺少 `spz`**。`.spz` 文件（gzip 压缩的 splat 数据）fallback 到 PlyParser → `readPly()` 检查 PLY magic header → 不匹配 → **卡住 40% 进度条永远完成不了**。
+**改动**：
+1. 在 `GSplatHandler.parsers` 表中注册 `spz` 键
+2. 包装 SplatParser：先通过 `DecompressionStream('deflate-raw')` inflate 解压，再用原始 SplatParser.load 处理解压后的数据
+3. 解压过程分两段上报 progress（30% + 60%），避免进度条跳变
+
+**自研代码块**：
+```js
+// ★ [PATCH] 在 app.start() 之后立即执行
+(function _patchSpzSupport(_app) {
+    const handler = _app.loader.getHandler('gsplat');
+    if (!handler || !handler.parsers) return;
+    const inflate = async (compressed) => {
+        const ds = new DecompressionStream('deflate-raw');
+        const out = new Blob([compressed]).stream().pipeThrough(ds);
+        const ab = await new Response(out).arrayBuffer();
+        return new Uint8Array(ab);
+    };
+    const splatParser = handler.parsers.splat;
+    if (!splatParser) return;
+    handler.parsers.spz = {
+        ...splatParser,
+        load: async function(url, callback, asset) {
+            // fetch → inflate(解压) → 构造 fake Response → splatParser.load()
+            // （完整实现见 m12-entry.js）
+        },
+        open: splatParser.open.bind(splatParser)
+    };
+})(app);
+```
+
+**re-apply 提示**：升级 bundle 后若 `.spz` 又卡 40% → 在 `m12-entry.js` 的 `main()` 函数内 `app.start()` 后搜索 `_patchSpzSupport` 确认存在。
+
+---
 
 ### 改动 5：标注编辑器桥接协议（★ 2026-08-24）
 
-**文件**：`index.js` + `index.html`
+**文件**：`mods/m12-entry.js` + `index.html`
 **位置**：`main()` 内 message handler 附近 + 初始化流程末尾
 **原因**：官方 viewer26 没有暴露相机矩阵/模型矩阵/鼠标拾取给父页面；标注编辑器需要在 iframe 外层用 three 投影渲染 pin，且鼠标点击模型表面时必须把三维局部坐标回传。
 **改动**：
@@ -31,7 +89,7 @@
 3. `doPick()` 在 `pointerdown` 时做射线检测，把命中点从世界坐标转模型局部坐标，以 `pick:result` 回传。
 4. 新增 `doHover()`：鼠标移动时持续射线检测，以 `pick:hover` 回传当前表面坐标（调试用）。
 5. 启动后定时重发 `viewer:ready` 直到收到 `camera:subscribe`，防止父页面监听挂载晚于 iframe 加载。
-6. `index.html` 加 `_cb` 缓存击穿参数；JS import 也加 `_cb`。
+6. `index.html` 各 `<script src="./mods/...?_cb=20260825">` 带 `_cb` 缓存击穿参数。
 
 **关键注意**：`Viewer` 类只有 `global.app`，没有 `app`；所有 `viewer.app` 必须改为 `viewer.global.app`，否则 `TypeError: Cannot read properties of undefined (reading 'on')`。
 
@@ -41,7 +99,7 @@
 
 ### 改动 4：补注册 Antimatter15 .splat Parser（★ 2026-08-24）
 
-**文件**：`index.js`
+**文件**：`mods/m10-renderer.js`
 **位置**：`GSplatHandler` 类定义前（~`class SplatParser` 起始） + `GSplatHandler.constructor` 的 `this.parsers` 表
 **原因**：官方 SuperSplat **编辑器**通过 `@playcanvas/splat-transform` 支持 .splat（Antimatter15 32B/点），但 **viewer26 bundle 的 GSplatHandler 只注册了 ply/sog/json/octree 4 个 parser，漏了 splat** → `.splat` 文件落入 `parsers.ply` fallback（PlyParser 按 PLY 文本解析二进制 → 卡 40%~78% 进度条 → 黑屏）。
 **改动**：
@@ -59,7 +117,7 @@
 
 ### 改动 1：相机第一帧提前应用（解决跳变）
 
-**文件**：`index.js`
+**文件**：`mods/m10-renderer.js`
 **位置**：`~88483-88513`（`this.cameraManager = new CameraManager(...)` 之后）
 **原因**：原官方在 `readyHandler`（`loading===0`）才 `restoreCameraState` → 加载全程用 CameraManager 自动 fit 近景（萎缩一团），加载完硬跳到 DB 镜头 → 闪烁跳变。
 **改动**：在 `cameraManager` 创建**后立即**同步应用 `config.camera`（来自 URL `?camera=` 参数），使第一帧即正确位姿。
@@ -107,7 +165,7 @@ camera: (() => {
 
 ### 改动 2：LOD 锁定参数（非流式模型直接渲染终态）
 
-**文件**：`index.js`
+**文件**：`mods/m10-renderer.js`
 **位置**：`~88582-88597`（`readyHandler` 内）
 **原因**：非流式模型要求"直接渲染不要渐进 LOD"，需锁最高 LOD；流式模型绝不可锁（否则萎缩一团）。
 **改动**：新增 `config.locklod`（来自 URL `?locklod`）分支控制。
@@ -134,7 +192,7 @@ locklod: url.searchParams.has('locklod'),
 
 ### 改动 3：postMessage 进度/截图协议（前端通信）
 
-**文件**：`index.js`
+**文件**：`mods/m12-entry.js`
 **位置**：`~89735-90130`（`_postToParent` 函数 + 引擎初始化内上报 + message handler）
 **原因**：官方引擎只发基础事件，我们的 ShowcasePage / SogLabView 需要进度条、首帧通知、截图、镜头保存回传。
 **改动**：新增 `_postToParent` 辅助函数，在引擎初始化流程中上报 `viewer-loaded` / `viewer:progress` / `viewer:first-frame` / `viewer:ready`，并监听父页面 `camera-saved:` / `thumbnail-captured:` 等协议。
@@ -169,32 +227,29 @@ window.addEventListener('message', (e) => {
 
 ---
 
-## 升级同步操作流程
+## 本地二开即时生效流程（物理拆分后）
 
-1. **拉取官方新版本**：
+1. 直接编辑对应 `mods/*.js`（见上方映射表，如改相机就改 `mods/m10-renderer.js`）。
+2. 浏览器**硬刷新** iframe（Ctrl/Cmd+Shift+R）；若后端静态服务有强缓存，可把 `index.html` 里各 `<script src>` 的 `?_cb=20260825` 自增一版号强制刷新。
+3. **无需 merge_back、无需重建单文件**——`index.html` 直接分别加载每个模块，改一处即时生效。
+
+---
+
+## 升级同步操作流程（官方出新版本时）
+
+1. **拉取官方新版本并构建 bundle** → 覆盖 `index - 副本.js`（权威输入源）：
    ```bash
    cd D:\HBuilderProjects\web3D\vendors\supersplat
    git fetch && git checkout <new-commit>
-   # 重新构建 viewer26 bundle → 覆盖 index.js / index.html
+   # 重新构建 viewer26 bundle → 覆盖 supersplat-viewer26/index - 副本.js
    ```
-
-2. **diff 对比**：
+2. **重新物理拆分**：
    ```bash
-   # 升级前先备份当前自研版
-   cp index.js index.js.bak-before-upgrade
-   cp index.html index.html.bak-before-upgrade
-   # 覆盖后对比自研改动是否保留
+   python scripts/split-viewer26.py
+   # 按原行号重新生成 mods/ 下 13 个文件（自动跳过 sourceMappingURL、配对跨模块注释）
    ```
-
-3. **re-apply 改动**：
-   - 搜索新 bundle 中 `CameraManager` 创建位置 → 插入改动1
-   - 搜索新 bundle 中 `readyHandler` / `lodRangeMax` → 插入改动2
-   - 搜索新 bundle 中 `app.on('start')` / 引擎初始化末尾 → 插入改动3（`_postToParent` + handler）
-   - 更新 `index.html` 的 `?camera=` / `?locklod` 解析
-
-4. **验证**：
-   - 访问 `http://localhost:5173/showcase` → 点"3D-SOG"
-   - 确认：无跳转、相机第一帧正确、进度条推进、流式模型渐进清晰
+3. **re-apply 自研改动**：按映射表在对应 `mods/*.js` 重新插入 5 处 ★ 改动（参考上方代码块）。
+4. **验证**：访问 `http://localhost:5173/showcase` → 点"3D-SOG"，确认无跳转、相机第一帧正确、进度条推进、流式模型渐进清晰。
 
 ---
 
@@ -202,10 +257,11 @@ window.addEventListener('message', (e) => {
 
 | 风险 | 概率 | 缓解 |
 |------|------|------|
-| 官方重构 CameraManager 初始化流程 | 中 | 改动1需在 `new CameraManager` 后重新定位插入点 |
+| 官方重构 CameraManager 初始化流程 | 中 | 改动1需在 `new CameraManager` 后重新定位插入点（mods/m10-renderer.js） |
 | 官方新增原生 postMessage 协议冲突 | 低 | 我们的协议前缀统一用 `viewer:` / `camera-saved:` / `thumbnail-captured:`，与官方区分 |
 | 官方原生支持 `?camera=` / `?locklod` | 低 | 若官方原生支持，删除我们的自研解析，改用官方参数名 |
 | `index.html` 参数解析逻辑变更 | 低 | 升级时 diff `index.html` 的 `new URL(location.href)` 段 |
+| 跨模块注释被拆分边界切断 | 低 | `split-viewer26.py` 的 `fix_bounds` 已自动配对，重跑即可 |
 
 ---
 

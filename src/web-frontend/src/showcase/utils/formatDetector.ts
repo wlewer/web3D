@@ -183,38 +183,73 @@ const ENGINE_STRATEGY = {
  *   5. 默认 → iframe（兼容性最好）
  *   注：用户仍可在引擎按钮手动切换到 Spark（含后处理）做对比，自动推断仅决定默认项。
  */
+/**
+ * ★ 格式→引擎硬性映射表（2026-08-25 重构）
+ *
+ * 设计原则：
+ *   - 某些格式只能由特定引擎渲染（技术限制），不允许菜单绑定覆盖
+ *   - 某些格式两种引擎都能渲染，但默认推荐一个（可被覆盖）
+ *   - 菜单绑定只对「双引擎兼容」格式生效
+ */
+export const FORMAT_ENGINE_RULES: Record<ModelFormat, {
+  /** 唯一能渲染此格式的引擎（undefined = 多引擎可用） */
+  required?: EngineType;
+  /** 默认推荐引擎（当 required 未设置时） */
+  default: EngineType;
+  /** 是否允许菜单绑定覆盖 default */
+  overridable: boolean;
+}> = {
+  // ── 只能走 iframe 的格式 ──
+  sog:        { required: 'iframe', default: 'iframe', overridable: false },  // SogBundleParser 仅 SuperSplat
+  streaming:  { required: 'iframe', default: 'iframe', overridable: false },  // meta.json+webp 渐进加载
+  ksplat:     { required: 'iframe', default: 'iframe', overridable: false },  // MKelloGG 已下架
+  rad:        { required: 'iframe', default: 'iframe', overridable: false },
+
+  // ── 3DGS 原生格式：默认 iframe（SuperSplat/PlayCanvas 色彩还原最优）──
+  //   注：Spark 对 .splat/.spz 的 SH 球谐系数处理不如 PlayCanvas 完善，
+  //   实测色彩过曝泛白（ACESFilmic toneMapping + 无 gamma 校正）。
+  //   用户仍可通过引擎按钮手动切换到 Spark 做对比。
+  spz:        { default: 'iframe',   overridable: false },
+  splat:      { default: 'iframe',   overridable: false },
+
+  // ── 双引擎兼容（允许菜单绑定覆盖）──
+  ply: {
+    default: 'spark',
+    overridable: true,
+    // PLY 大文件策略在 selectBestEngine 中动态判断
+  },
+  glb:        { default: 'threepipe', overridable: true },
+  gltf:       { default: 'threepipe', overridable: true },
+  obj:        { default: 'threepipe', overridable: true },
+  stl:        { default: 'spark',     overridable: true },
+  unknown:    { default: 'iframe',    overridable: false },
+};
+
 export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier?: DeviceTier): EngineType {
-  // 1. 压缩/流式格式：MKelloGG 已下架，统一回退到 iframe（SuperSplat 支持 ksplat/rad）
-  if (fmt === 'ksplat' || fmt === 'rad') return 'iframe';
+  const rule = FORMAT_ENGINE_RULES[fmt];
 
-  // 2. SuperSplat 原生格式：Spark 与 iframe 都能渲染；Spark 支持 modelTransform，默认优先 Spark
-  if (fmt === 'spz' || fmt === 'splat') return 'spark';
+  // ★ 硬性规则：如果格式规定了唯一引擎，直接返回，不接受任何覆盖
+  if (rule?.required) {
+    return rule.required;
+  }
 
-  // 2.1 SOG / streaming：必须走 iframe/SuperSplat（SogBundleParser / meta.json+webp 渐进加载）。
-  // Spark/Base3DViewer 直接加载会出现倒立、色彩异常或解析失败，禁止自动选择 Spark。
-  if (fmt === 'sog' || fmt === 'streaming') return 'iframe';
-
-  // 3. PLY 文件大小策略
+  // ── PLY 特殊逻辑：按文件大小动态选择 ──
   if (fmt === 'ply') {
-    // 超大文件强制 iframe
     if (fileSize && fileSize > ENGINE_STRATEGY.HUGE_FILE_THRESHOLD) return 'iframe';
-    // 大文件使用 iframe 避免 Spark 内存占用过高
     if (fileSize && fileSize > ENGINE_STRATEGY.LARGE_FILE_THRESHOLD) return 'iframe';
-    // 中小文件根据设备选择
-    if (deviceTier === 'high') return 'spark'; // 高端设备用 Spark + 后处理
-    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
-    return 'spark'; // 默认用 Spark
+    if (deviceTier === 'low') return 'iframe';
+    return 'spark';
   }
 
-  // 4. 传统 3D 格式：GLB/GLTF/OBJ → Threepipe；STL threepipe 未内置，走 Spark 兜底
-  if (['glb', 'gltf', 'obj'].includes(fmt)) {
-    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
-    return 'threepipe';
-  }
-  if (fmt === 'stl') return 'spark';
+  // ── 其他格式：返回 rule.default ──
+  return rule?.default ?? 'spark';
+}
 
-  // 5. 未知格式默认 iframe
-  return 'iframe';
+/**
+ * 判断某格式是否允许被菜单绑定覆盖默认引擎选择
+ */
+export function isFormatOverridable(fmt: ModelFormat): boolean {
+  return FORMAT_ENGINE_RULES[fmt]?.overridable ?? false;
 }
 
 /**

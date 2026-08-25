@@ -344,6 +344,9 @@ class RenderEngineUpdate(BaseModel):
     #   里带 display_name 但后端不更新，用户无法修改名称。补上这个字段。
     display_name: Optional[str] = Field(None, max_length=64)
     alias: Optional[str] = Field(None, max_length=64)  # 业务别名
+    # ★ 2026-08-25 修复：version 之前没在 Update schema 里，编辑弹窗改了版本号但后端不更新。
+    #   用户需要改 beta → v1.1.0-beta 等语义化版本来区分迭代。
+    version: Optional[str] = Field(None, max_length=32)
 
     @field_validator("status")
     @classmethod

@@ -296,21 +296,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     //   旋转相机到背面 popup 仍可见——这才是「popup 跟着模型旋转」的体验。
     const computedVisible = inFront && distance <= lodMax && distance >= lodMin;
 
-    // ★ E2：媒体贴墙倾斜——用表面法线算 rotateX/rotateY（模型局部→世界→相机空间）
-    //   法线朝相机时角度≈0（正面），相机转到侧面时媒体随墙面透视倾斜（真实贴墙，参考墙上字体）
+    // ★ E2：贴墙倾斜——用表面法线算 rotateX/rotateY（模型局部→世界→相机空间）
+    //   法线朝相机时角度≈0（正面），相机转到侧面时随墙面透视倾斜（真实贴墙，参考墙上字体）
+    //   ★ 媒体标注（海报/logo）：纯 billboard 模式——始终竖直正面展示（像广告牌），不做任何 CSS 3D 旋转
     let rotateX = 0;
     let rotateY = 0;
-    if (ann.normal && ann.normal.length === 3) {
+    const isMediaAnn = !!ann.media?.dataUrl;
+    if (!isMediaAnn && ann.normal && ann.normal.length === 3) {
       try {
         tmpVec3.current.set(ann.normal[0], ann.normal[1], ann.normal[2]);
         const worldNormal = tmpVec3.current.clone().transformDirection(model.matrixWorld);
         const camNormal = worldNormal.clone().transformDirection(camera.matrixWorldInverse);
         rotateY = THREE.MathUtils.radToDeg(Math.atan2(camNormal.x, camNormal.z));
         rotateX = THREE.MathUtils.radToDeg(Math.atan2(-camNormal.y, camNormal.z));
-        // 法线指向相机反方向（墙面背面）时翻转，避免显示镜像
         if (camNormal.z < 0) { rotateX += 180; rotateY += 180; }
-      } catch { /* 法线异常忽略，保持 billboard */ }
+      } catch { /* 法线异常忽略 */ }
     }
+    // ★ isMediaAnn 时 rotateX=rotateY=0 → .ann-pin-media-el 无 transform → 竖直正面 billboard
 
     // ★ 计算媒体卡当前屏幕宽高（供 popup 避让使用）
     const isMedia = !!ann.media?.dataUrl;
@@ -327,11 +329,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       //   可见性关闭：整隐藏
       //   始终显示：inFront 时永远 1（穿透墙也能看见，参考截图 1）
       //   默认遮挡：被墙挡时 opacity=0.3（视觉提示"在墙后"）
+      //   ★ 媒体标注（海报/logo）：不应用遮挡降透——图片不能变暗/发黑
       const alwaysVisible = (ann as any).alwaysVisible === true;
       const isVisible = (ann as any).visible !== false; // 默认 true
+      const isMediaOpaque = !!ann.media?.dataUrl; // 媒体标注保持全不透明
       if (!isVisible) {
         el.style.opacity = '0';
-      } else if (alwaysVisible) {
+      } else if (alwaysVisible || isMediaOpaque) {
         el.style.opacity = inFront ? '1' : '0';
       } else {
         el.style.opacity = inFront ? (occluded ? '0.3' : '1') : '0';
@@ -340,8 +344,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       //   rAF 是 width/height 的"单一写入者"（拖拽时 AnnotationPin 通过 rAF 节流同步 store，
       //   store 变化后这里自然读到新值并重绘）→ 避免双写入冲突"乱跑"
       const isMedia = !!ann.media?.dataUrl;
-      const w = (isMedia ? (ann.mediaWidth ?? 40) : pinSize) * scale;
-      const h = (isMedia ? (ann.mediaHeight ?? 40) : pinSize) * scale;
+      // ★ 媒体图片上限 200px，超限等比缩放（避免 316×312 原图撑满屏幕）
+      const MEDIA_MAX_PX = 200;
+      let w = (isMedia ? (ann.mediaWidth ?? 40) : pinSize) * scale;
+      let h = (isMedia ? (ann.mediaHeight ?? 40) : pinSize) * scale;
+      if (isMedia && (w > MEDIA_MAX_PX || h > MEDIA_MAX_PX)) {
+        const ratio = Math.min(MEDIA_MAX_PX / w, MEDIA_MAX_PX / h);
+        w *= ratio; h *= ratio;
+      }
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
       el.style.fontSize = `${pinSize * 0.46 * scale}px`;

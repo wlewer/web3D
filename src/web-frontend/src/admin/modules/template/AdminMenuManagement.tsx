@@ -1111,27 +1111,26 @@ const AdminMenuManagement: React.FC = () => {
 
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="engineKey" label="渲染引擎" tooltip="列出后台已注册的所有引擎（stable 可绑定，beta/disabled 仅显示但不可选）。留空 = 跟随全局策略。">
+                        <Form.Item name="engineKey" label="渲染引擎" tooltip="列出后台已注册的所有引擎（stable/beta 可绑定，disabled/archived 不可选）。留空 = 跟随全局策略。">
                           <Select allowClear placeholder="留空 = 跟随全局 stable 策略"
                             onChange={(v?: string) => { setEngineKey(v || ''); form.setFieldsValue({ engineVersion: undefined }); }}
                             options={Array.from(new Set(engines.map((e) => e.engineKey))).map((k) => {
-                              // ★ 修复：判断「该引擎 key 是否可绑定」要看它是否存在任意 stable 版本，
-                              //   而非只看第一行记录（第一行可能是 beta/disabled，会误把有 stable 的引擎标为不可选）
                               const byKey = engines.filter((e) => e.engineKey === k);
                               const first = byKey[0];
-                              // ★ 2026-08-06 优先取 stable 版本的 displayName（fallback 到 first，最后到 engine_key）
+                              // 优先取 stable 版本的 displayName（fallback 到 first/beta，最后到 engine_key）
                               const stableOne = byKey.find((e) => e.status === 'stable');
                               const disp = stableOne?.displayName || first?.displayName || k;
-                              const isBindable = !!stableOne;
-                              const statusForTag = stableOne ? 'stable' : (first?.status || 'unknown');
+                              // ★ stable 和 beta 都可绑定；仅 disabled/archived 不可选
+                              const isBindable = !!stableOne || first?.status === 'beta';
+                              const bestStatus = stableOne ? 'stable' : (first?.status || 'unknown');
+                              const tagColor = stableOne ? 'green' : (first?.status === 'beta' ? 'blue' : 'default');
                               return {
                                 value: k,
                                 disabled: !isBindable,
                                 label: (
                                   <span>
                                     {disp === k ? k : `${disp}（${k}）`}
-                                    {!isBindable && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{statusForTag}</Tag>}
-                                    {isBindable && <Tag color="green" style={{ marginLeft: 6, fontSize: 11 }}>stable</Tag>}
+                                    <Tag color={tagColor} style={{ marginLeft: 6, fontSize: 11 }}>{bestStatus}</Tag>
                                   </span>
                                 ),
                               };
@@ -1145,11 +1144,11 @@ const AdminMenuManagement: React.FC = () => {
                             options={engines.filter((e) => e.engineKey === engineKey).sort((a, b) => b.priority - a.priority)
                               .map((e) => ({
                                 value: e.version,
-                                disabled: e.status !== 'stable',
+                                disabled: e.status === 'disabled' || e.status === 'archived',
                                 label: (
                                   <span>
                                     {e.version}（{e.engineKind} · priority {e.priority}）
-                                    {e.status !== 'stable' && <Tag color="default" style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
+                                    {e.status !== 'stable' && <Tag color={e.status === 'beta' ? 'blue' : 'default'} style={{ marginLeft: 6, fontSize: 11 }}>{e.status}</Tag>}
                                   </span>
                                 ),
                               }))} />

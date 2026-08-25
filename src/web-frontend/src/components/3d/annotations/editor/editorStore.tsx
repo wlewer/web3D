@@ -442,7 +442,10 @@ export function createEditorStore(init: CreateEditorStoreInit) {
           set((st) => ({
             annotations: st.annotations.map((a) =>
               a.id === s.editTargetId
-                ? { ...a, title: data.title, subtitle: data.subtitle, description: data.description, links: data.links, media: data.media }
+                ? { ...a, title: data.title, subtitle: data.subtitle, description: data.description, links: data.links, media: data.media,
+                  ...(data.media?.width ? { mediaWidth: data.media.width } : {}),
+                  ...(data.media?.height ? { mediaHeight: data.media.height } : {}),
+                }
                 : a,
             ),
           }));
@@ -583,6 +586,11 @@ export function createEditorStore(init: CreateEditorStoreInit) {
         if (defaults.stroke) baseAnn.decorLeader = defaults.stroke;
         if (defaults.borderStyle) baseAnn.decorBorder = defaults.borderStyle;
         if (defaults.fillOpacity !== undefined) baseAnn.fillOpacity = defaults.fillOpacity;
+        // ★ 从 media 对象提取图片自然宽高 → mediaWidth/mediaHeight（修复图片变形根因）
+        if (patch.media?.width && patch.media?.height) {
+          baseAnn.mediaWidth = patch.media.width;
+          baseAnn.mediaHeight = patch.media.height;
+        }
 
         s.pushUndo(s.annotations);
         set((st) => ({ annotations: [...st.annotations, baseAnn], selectedIds: new Set([baseAnn.id]) }));

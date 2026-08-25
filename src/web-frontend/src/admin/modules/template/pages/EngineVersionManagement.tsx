@@ -158,7 +158,8 @@ export default function EngineVersionManagement() {
       ]);
       setMenus(Array.isArray(menuJson?.data) ? menuJson.data : []);
       let list = (json.data as RenderEngineRecord[]) || [];
-      // 恢复持久化排序：与 UnifiedTable 排序状态保持一致（server 端未排序，前端按持久化状态重排）
+      // ★ 默认排序：有绑定菜单的引擎排在前面（同绑定时 stable 优先、priority 高优先）
+      //   用户手动点过列排序后，以用户排序为准（持久化恢复）
       try {
         const raw = localStorage.getItem('unified_table_sort_admin_engine_version_v2');
         if (raw) {
@@ -166,18 +167,52 @@ export default function EngineVersionManagement() {
           if (ps?.order && ps.field) {
             const dir = ps.order === 'asc' ? 1 : -1;
             list = [...list].sort((a: any, b: any) => {
-              const av = a[ps.field];
-              const bv = b[ps.field];
-              if (av === bv) return 0;
-              if (av == null) return -dir;
-              if (bv == null) return dir;
+              const av = a[ps.field]; const bv = b[ps.field];
+              if (av === bv) return 0; if (av == null) return -dir; if (bv == null) return dir;
               if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
               return String(av).localeCompare(String(bv)) * dir;
             });
+          } else {
+            // 无用户排序 → 应用默认排序：绑定数降序 → stable优先 → priority降序
+            list = [...list].sort((a: any, b: any) => {
+              // 此处需等 menus 加载后才能算绑定数，先按 status+priority 排，load 结束后再二次排
+              const statusOrder: Record<string, number> = { stable: 0, beta: 1, disabled: 2, archived: 3 };
+              const sa = statusOrder[a.status] ?? 99; const sb = statusOrder[b.status] ?? 99;
+              if (sa !== sb) return sa - sb;
+              return (b.priority ?? 0) - (a.priority ?? 0);
+            });
           }
+        } else {
+          // 同上默认排序
+          const statusOrder: Record<string, number> = { stable: 0, beta: 1, disabled: 2, archived: 3 };
+          list = [...list].sort((a: any, b: any) => {
+            const sa = statusOrder[a.status] ?? 99; const sb = statusOrder[b.status] ?? 99;
+            if (sa !== sb) return sa - sb;
+            return (b.priority ?? 0) - (a.priority ?? 0);
+          });
         }
-      } catch { /* 忽略持久化排序恢复失败 */ }
-      setData(list);
+      } catch { /* ignore */ }
+
+      // ★ 菜单加载后二次排序：把有绑定的引擎提到前面（在已有排序基础上稳定排序）
+      //   注意：menus 在 Promise.all 中已并行加载，此时 flattenedMenus 尚未计算（依赖 setState）
+      //   所以这里用 menuJson 原始数据做初步排序，expandedRowRender 用 state 版本
+      const flatMenuList = Array.isArray(menuJson?.data) ? flattenMenus(menuJson.data) : [];
+      setData(list); // 先设数据触发渲染
+      // 延迟应用绑定排序（等 menus state 更新后 boundMenus 才准）
+      setTimeout(() => {
+        setData((prev) => {
+          const boundCounts = new Map<string, number>();
+          for (const m of flatMenuList) {
+            const re = m.config?.render_engine;
+            if (re?.engine_key) boundCounts.set(re.engine_key, (boundCounts.get(re.engine_key) || 0) + 1);
+          }
+          return [...prev].sort((a, b) => {
+            const ca = boundCounts.get(a.engine_key) || 0; const cb = boundCounts.get(b.engine_key) || 0;
+            if (ca !== cb) return cb - ca; // 绑定多的在前
+            return 0; // 保持其他排序不变
+          });
+        });
+      }, 0);
 
       // 并行拉取健康检查，构建 engine_key@version -> status 映射
       try {
@@ -211,10 +246,10 @@ export default function EngineVersionManagement() {
     setEditing(null);
     setEditTab('basic');
     setForm({
-      engine_key: 'viewer26', engine_kind: 'iframe', version: '', viewer_path: '/viewers/viewer26/index.html',
+      engine_key: 'viewer26', engine_kind: 'iframe', version: '',
+      viewer_path: '/app/supersplat-viewer26/index.html', // ★ 与实际 seed 路径对齐
       status: 'beta', priority: 100, gpu_tier: 'high', max_file_size: 157286400,
-      display_name: '',  // ★ 2026-08-06 修复：openCreate 之前遗漏 display_name，导致新建时无法填
-      alias: '',         // 业务别名
+      display_name: '', alias: '',
     });
     setEntryParams({});
     setEditOpen(true);
@@ -249,8 +284,9 @@ export default function EngineVersionManagement() {
             status: form.status, priority: Number(form.priority),
             viewer_path: form.viewer_path, gpu_tier: form.gpu_tier,
             max_file_size: Number(form.max_file_size),
-            display_name: form.display_name || null,  // ★ 修复：编辑时把 display_name 一起提交
+            display_name: form.display_name || null,
             alias: form.alias || null,
+            version: form.version || null,  // ★ 2026-08-25 允许编辑版本号
             entry_params: entryParams || {},
           }),
         });
@@ -345,27 +381,7 @@ export default function EngineVersionManagement() {
 
   const setField = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
 
-  // 统一排序：UnifiedTable 仅负责排序指示器与持久化，实际数据重排在此客户端完成
-  // （render-engines 接口未支持服务端排序，故前端按列 key 重排）
-  const handleSortChange = useCallback((field: string, order: 'asc' | 'desc' | null) => {
-    if (!order) return; // 取消排序：保持接口返回顺序
-    setData((prev) => {
-      const arr = [...prev];
-      const dir = order === 'asc' ? 1 : -1;
-      arr.sort((a: any, b: any) => {
-        const av = a[field];
-        const bv = b[field];
-        if (av === bv) return 0;
-        if (av == null) return -dir;
-        if (bv == null) return dir;
-        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
-        return String(av).localeCompare(String(bv)) * dir;
-      });
-      return arr;
-    });
-  }, []);
-
-  // ★ 路由绑定：引擎 key → 菜单列表（含嵌套子菜单）
+  // ★ 路由绑定：引擎 key → 菜单列表（含嵌套子菜单）— 提前定义，供 handleSortChange 引用
   const flattenedMenus = React.useMemo(() => flattenMenus(menus), [menus]);
   const boundMenus = React.useMemo(() => {
     const map = new Map<string, NavMenuItem[]>();
@@ -378,6 +394,29 @@ export default function EngineVersionManagement() {
     }
     return map;
   }, [flattenedMenus]);
+
+  // 统一排序：UnifiedTable 仅负责排序指示器与持久化，实际数据重排在此客户端完成
+  // （render-engines 接口未支持服务端排序，故前端按列 key 重排）
+  const handleSortChange = useCallback((field: string, order: 'asc' | 'desc' | null) => {
+    if (!order) return; // 取消排序：恢复默认排序（绑定优先）
+    setData((prev) => {
+      const arr = [...prev];
+      const dir = order === 'asc' ? 1 : -1;
+      arr.sort((a: any, b: any) => {
+        // ★ bound_menus 特殊处理：从 boundMenus Map 取值
+        if (field === 'bound_menus') {
+          const ca = boundMenus.get(a.engine_key)?.length || 0;
+          const cb = boundMenus.get(b.engine_key)?.length || 0;
+          return (ca - cb) * dir;
+        }
+        const av = a[field]; const bv = b[field];
+        if (av === bv) return 0; if (av == null) return -dir; if (bv == null) return dir;
+        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+        return String(av).localeCompare(String(bv)) * dir;
+      });
+      return arr;
+    });
+  }, [boundMenus]);
 
   const expandedRowRender = useCallback((row: RenderEngineRecord) => {
     const menusForKey = boundMenus.get(row.engine_key) || [];
@@ -521,38 +560,42 @@ export default function EngineVersionManagement() {
             key: 'display_name',
             title: '可读名称',
             dataIndex: 'display_name',
-            width: 170,
+            width: 160,
+            fixed: 'left',
             render: (_: any, row: RenderEngineRecord) => (
               <div>
                 <div style={{ fontWeight: 600 }}>{(row as any).display_name || row.engine_key}</div>
-                {!((row as any).display_name) && (
-                  <div style={{ fontSize: 11, color: '#999' }}>未设置可读名称</div>
-                )}
+                <div style={{ fontSize: 11, color: '#999' }}>{row.engine_key}</div>
               </div>
             ),
           },
-          { key: 'engine_key', title: '引擎Key', dataIndex: 'engine_key', sorter: true, width: 130 },
-          { key: 'version', title: '版本', dataIndex: 'version', sorter: true, width: 110 },
-          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', sorter: true, width: 100, render: (v: string) => <Tag>{v}</Tag> },
+          {
+            key: 'version_info',
+            title: '版本',
+            width: 130,
+            render: (_: any, row: RenderEngineRecord) => (
+              <div>
+                <span>{row.version || '—'}</span>
+                <Tag color={STATUS_COLOR[row.status] || 'default'} style={{ marginLeft: 6, fontSize: 11 }}>{row.status}</Tag>
+              </div>
+            ),
+          },
+          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', width: 90, render: (v: string) => <Tag>{v}</Tag> },
           {
             key: 'alias',
             title: '别名',
             dataIndex: 'alias',
-            width: 120,
-            render: (_: any, row: RenderEngineRecord) => {
-              const alias = safeAlias(row);
-              return (
-                <span style={{ color: alias ? undefined : '#999' }}>
-                  {alias || '—'}
-                </span>
-              );
-            },
+            width: 100,
+            defaultHidden: true, // 别名大多为空，默认隐藏，用户可开启
+            render: (_: any, row: RenderEngineRecord) => (
+              <span style={{ color: safeAlias(row) ? undefined : '#999' }}>{safeAlias(row) || '—'}</span>
+            ),
           },
           {
             key: 'viewer_path',
             title: 'viewer路径',
             dataIndex: 'viewer_path',
-            width: 260,
+            width: 240,
             render: (_: any, row: RenderEngineRecord) => {
               const h = healthMap[`${row.engine_key}@${row.version}`];
               return (
@@ -574,17 +617,10 @@ export default function EngineVersionManagement() {
             },
           },
           {
-            key: 'status',
-            title: '状态',
-            dataIndex: 'status',
-            sorter: true,
-            width: 100,
-            render: (v: string) => <Tag color={STATUS_COLOR[v] || 'default'}>{v}</Tag>,
-          },
-          {
             key: 'bound_menus',
             title: '绑定菜单',
-            width: 110,
+            width: 100,
+            sorter: true,
             render: (_: any, row: RenderEngineRecord) => {
               const count = boundMenus.get(row.engine_key)?.length || 0;
               return count > 0 ? (
@@ -599,7 +635,16 @@ export default function EngineVersionManagement() {
             title: '优先级',
             dataIndex: 'priority',
             sorter: true,
-            defaultHidden: true,
+            width: 80,
+          },
+          {
+            key: 'created_at',
+            title: '创建时间',
+            dataIndex: 'created_at',
+            width: 150,
+            sorter: true,
+            render: (v: string | undefined) =>
+              v ? new Date(v).toLocaleString() : <span style={{ color: '#999' }}>—</span>,
           },
           {
             key: 'action',
@@ -639,7 +684,10 @@ export default function EngineVersionManagement() {
                 <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
                 <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
                 <div><label>别名（用途标注：渲染/编辑/标注/转换引擎）</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder="如 渲染引擎" /></div>
-                <div><label>版本</label><Input value={form.version} disabled={!!editing} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0" /></div>
+                <div>
+                  <label>版本 <Tooltip title="编辑时可修改版本号（如 beta → v1.1.0-beta），用于区分同一引擎的不同迭代"><InfoCircleOutlined style={{ color: '#999' }} /></Tooltip></label>
+                  <Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0 / beta / v2.0.0-rc1" />
+                </div>
                 <div><label>技术栈(engine_kind)</label>
                   <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
                     onChange={(v) => setField('engine_kind', v)} options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))} />

@@ -6,7 +6,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
         <link rel="stylesheet" href="./index.css">
-        <script type="module">
+        <script>
             const createImage = (url) => {
                 const img = new Image();
                 img.src = url;
@@ -579,9 +579,21 @@
         </svg>
 
         <!-- Application Script -->
-        <script type="module">
-            import { main } from './index.js?_cb=20260824-17';
-
+        <!-- 物理拆分：按原 index.js 行号顺序加载 mods/ 下模块，经典 <script> 共享全局作用域 -->
+        <script src="./mods/vendor-engine.js?_cb=20260825"></script>
+        <script src="./mods/m01-input.js?_cb=20260825"></script>
+        <script src="./mods/m02-collision.js?_cb=20260825"></script>
+        <script src="./mods/m03-ui.js?_cb=20260825"></script>
+        <script src="./mods/m04-annotations.js?_cb=20260825"></script>
+        <script src="./mods/m05-camera.js?_cb=20260825"></script>
+        <script src="./mods/m06-camera-mgr.js?_cb=20260825"></script>
+        <script src="./mods/m07-debug.js?_cb=20260825"></script>
+        <script src="./mods/m08-navigation.js?_cb=20260825"></script>
+        <script src="./mods/m09-pick.js?_cb=20260825"></script>
+        <script src="./mods/m10-renderer.js?_cb=20260825"></script>
+        <script src="./mods/m11-xr.js?_cb=20260825"></script>
+        <script src="./mods/m12-entry.js?_cb=20260825"></script>
+        <script>
             const { config, settings } = window.sse;
             const { poster } = config;
 
