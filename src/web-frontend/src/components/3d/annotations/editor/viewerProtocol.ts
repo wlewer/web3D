@@ -28,7 +28,19 @@ export type ViewerInMsg =
       fogEnd: number;
       fogColor: string;
     }
-  | { type: 'decoration'; action: 'light'; intensity: number };
+  | { type: 'decoration'; action: 'light'; intensity: number }
+  // ★ 媒体标注贴墙（真实 3D 平面渲染）
+  | {
+      type: 'media:upsert';
+      annId: string;
+      dataUrl: string;
+      position: Vec3;
+      normal?: Vec3 | null;
+      width: number;
+      height: number;
+      mediaType?: string;
+    }
+  | { type: 'media:remove'; annId: string };
 
 /** viewer26 → 前端（window message 接收）。
  *  pick:result.position 为「模型局部坐标」（viewer26 拾取时已 worldToLocal），

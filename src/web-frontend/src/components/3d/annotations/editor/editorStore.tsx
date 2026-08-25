@@ -586,6 +586,19 @@ export function createEditorStore(init: CreateEditorStoreInit) {
 
         s.pushUndo(s.annotations);
         set((st) => ({ annotations: [...st.annotations, baseAnn], selectedIds: new Set([baseAnn.id]) }));
+        // ★ 媒体标注：通知 viewer26 创建贴墙平面（真实 3D 贴墙渲染）
+        if (baseAnn.media?.dataUrl) {
+          get().postToEngine({
+            type: 'media:upsert',
+            annId: baseAnn.id,
+            dataUrl: baseAnn.media.dataUrl,
+            position: pos,
+            normal: (patch?.normal as any) ?? null,
+            width: (baseAnn.mediaWidth ?? 40) / 100,
+            height: (baseAnn.mediaHeight ?? 40) / 100,
+            mediaType: baseAnn.media.type,
+          });
+        }
       },
       deleteAnnotation: (id) => {
         const s = get();
@@ -594,6 +607,8 @@ export function createEditorStore(init: CreateEditorStoreInit) {
           annotations: st.annotations.filter((a) => a.id !== id),
           selectedIds: new Set([...st.selectedIds].filter((x) => x !== id)),
         }));
+        // ★ 媒体标注删除 → 通知 viewer26 移除贴墙平面
+        get().postToEngine({ type: 'media:remove', annId: id });
       },
       deleteSelected: () => {
         const s = get();
@@ -604,8 +619,23 @@ export function createEditorStore(init: CreateEditorStoreInit) {
           selectedIds: new Set(),
         }));
       },
-      updateAnnotation: (id, patch) =>
-        set((st) => ({ annotations: st.annotations.map((a) => (a.id === id ? { ...a, ...patch } : a)) })),
+      updateAnnotation: (id, patch) => {
+        set((st) => ({ annotations: st.annotations.map((a) => (a.id === id ? { ...a, ...patch } : a)) }));
+        // ★ 媒体标注位置/尺寸变化 → 同步 viewer26 贴墙平面
+        const a = get().annotations.find((x) => x.id === id);
+        if (a?.media?.dataUrl && (patch.position || patch.mediaWidth || patch.mediaHeight)) {
+          get().postToEngine({
+            type: 'media:upsert',
+            annId: id,
+            dataUrl: a.media.dataUrl,
+            position: a.position,
+            normal: (a as any).normal ?? null,
+            width: (a.mediaWidth ?? 40) / 100,
+            height: (a.mediaHeight ?? 40) / 100,
+            mediaType: a.media.type,
+          });
+        }
+      },
 
       // ---------- 加载标注（store action，供 Provider 订阅触发） ----------
       loadAnnotations: async () => {

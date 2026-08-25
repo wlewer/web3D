@@ -90398,6 +90398,8 @@ const main = async (canvas, settingsJson, config) => {
 
     // ===== 拾取事件：只在 pointerup 时判断为"点击"才执行拾取，拖拽过程完全不拦截 =====
     // 这样即使处于 pin 放置态，用户依然可以拖拽旋转/滚轮缩放模型。
+    // ★ 媒体标注贴墙 mesh 池（annId → { entity, mat, texture, isVideo, videoEl }）
+    const mediaMeshes = new Map();
     let _pickPointerDown = null;
     let _pickPointerUp = null;
     let _pickStart = null;
@@ -90484,6 +90486,18 @@ const main = async (canvas, settingsJson, config) => {
     // 注册到 PlayCanvas 每帧渲染钩子（在 main 内仅注册一次）
     // ★ Viewer 类没有 .app 属性，app 挂在 viewer.global.app 上
     viewer.global.app.on('framerender', broadcastCameraState);
+    // ★ 视频纹理每帧上传新帧（PlayCanvas 的 HTML 视频纹理需要手动 upload）
+    viewer.global.app.on('framerender', () => {
+        if (!mediaMeshes.size) return;
+        for (const entry of mediaMeshes.values()) {
+            if (entry.isVideo && entry.texture && entry.videoEl && entry.videoEl.readyState >= 2) {
+                try {
+                    if (entry.texture._needsUpload || true) entry.texture.upload();
+                }
+                catch { /* 视频帧未就绪跳过 */ }
+            }
+        }
+    });
 
     window.addEventListener('message', (e) => {
         const data = e.data;
@@ -90592,6 +90606,110 @@ const main = async (canvas, settingsJson, config) => {
             _camBroadcast = !!(data && data.enable);
             if (_camBroadcast) broadcastCameraState(); // 立即推送一帧，避免首帧等待 viewer 下一帧
             window.parent.postMessage({ type: 'camera:subscribe:done', enable: _camBroadcast }, '*');
+            return;
+        }
+        // ===== 媒体标注贴墙（media mesh）=====
+        //   {type:'media:upsert', annId, dataUrl, position, normal, width, height, type}
+        //   → 在 PlayCanvas 场景创建平面实体 + 纹理（真实贴墙，非 DOM）
+        if (msgType === 'media:upsert' || msgType === 'media:remove') {
+            try {
+                const annId = data && data.annId;
+                if (msgType === 'media:remove') {
+                    const entry = mediaMeshes.get(annId);
+                    if (entry) {
+                        entry.entity?.destroy?.();
+                        entry.mat?.destroy?.();
+                        mediaMeshes.delete(annId);
+                    }
+                    window.parent.postMessage({ type: 'media:done', annId, action: 'remove' }, '*');
+                    return;
+                }
+                // upsert
+                const app = viewer.global.app;
+                if (!app || !data || !annId || !data.dataUrl) return;
+                let entry = mediaMeshes.get(annId);
+                if (!entry) {
+                    const entity = new Entity('media-' + annId);
+                    entity.addComponent('render', { type: 'plane' });
+                    const mat = new StandardMaterial();
+                    mat.useLighting = false;
+                    mat.diffuse.set(1, 1, 1);
+                    mat.opacity = 1;
+                    mat.blendType = BLEND_NORMAL;
+                    mat.depthWrite = false;
+                    mat.cull = CULLFACE_NONE;
+                    entry = { entity, mat, texture: null, isVideo: false, videoEl: null };
+                    mediaMeshes.set(annId, entry);
+                    entity.render.meshInstances[0].material = mat;
+                    app.root.addChild(entity);
+                    entity.setLocalScale(1, 1, 1);
+                }
+                const isVideo = (data.mediaType === 'video' || data.type === 'video') || (data.dataUrl && !String(data.dataUrl).startsWith('data:image'));
+                // 纹理：图片用 Image 加载，视频用 video 元素
+                if (isVideo) {
+                    if (!entry.videoEl) {
+                        const video = document.createElement('video');
+                        video.muted = true;
+                        video.loop = true;
+                        video.playsInline = true;
+                        video.crossOrigin = 'anonymous';
+                        entry.videoEl = video;
+                        video.addEventListener('loadeddata', () => {
+                            try {
+                                if (!entry.texture) {
+                                    const tex = new Texture(app.graphicsDevice, { format: PIXELFORMAT_RGBA8, mipmaps: false });
+                                    entry.texture = tex;
+                                    entry.mat.diffuseMap = tex;
+                                    entry.mat.update();
+                                }
+                                entry.texture.setSource(video);
+                            }
+                            catch { /* ignore */ }
+                        });
+                    }
+                    if (entry.videoEl.src !== data.dataUrl) entry.videoEl.src = data.dataUrl;
+                    entry.videoEl.play().catch(() => { });
+                }
+                else if (!entry.texture) {
+                    const img = new Image();
+                    img.onload = () => {
+                        try {
+                            const tex = new Texture(app.graphicsDevice, { width: img.width, height: img.height, format: PIXELFORMAT_RGBA8, mipmaps: true });
+                            tex.setSource(img);
+                            tex.upload();
+                            entry.texture = tex;
+                            entry.mat.diffuseMap = tex;
+                            entry.mat.update();
+                        }
+                        catch { /* ignore */ }
+                    };
+                    img.src = data.dataUrl;
+                }
+                // 位置：ann.position + normal * 0.02（沿法线偏移防 z-fighting）
+                const p = data.position;
+                const n = data.normal;
+                let px = Array.isArray(p) && p.length === 3 ? p[0] : 0;
+                let py = Array.isArray(p) && p.length === 3 ? p[1] : 0;
+                let pz = Array.isArray(p) && p.length === 3 ? p[2] : 0;
+                if (Array.isArray(n) && n.length === 3) {
+                    px += n[0] * 0.02; py += n[1] * 0.02; pz += n[2] * 0.02;
+                }
+                entry.entity.setLocalPosition(px, py, pz);
+                // 朝向：plane 默认法线 +Z，lookAt(position + normal) 让 +Z 对齐墙面法线（真实贴墙）
+                if (Array.isArray(n) && n.length === 3) {
+                    entry.entity.lookAt(px + n[0], py + n[1], pz + n[2]);
+                }
+                // 尺寸：width × height（世界单位）
+                const w = data.width && data.width > 0 ? data.width : 1;
+                const h = data.height && data.height > 0 ? data.height : 1;
+                entry.entity.setLocalScale(w, h, 1);
+                entry.isVideo = isVideo;
+                window.parent.postMessage({ type: 'media:done', annId, action: 'upsert' }, '*');
+                console.log('[engine] 🖼 media:upsert', annId, 'w/h=', w, h, isVideo ? 'video' : 'image');
+            }
+            catch (e) {
+                window.parent.postMessage({ type: 'media:error', message: e?.message }, '*');
+            }
             return;
         }
         // ===== 飞向标注位置（focus）=====
@@ -90755,7 +90873,7 @@ const main = async (canvas, settingsJson, config) => {
                     img.crossOrigin = 'anonymous';
                     img.onload = () => {
                         try {
-                            const tex = new window.pc.Texture(app.graphicsDevice, {
+                            const tex = new Texture(app.graphicsDevice, {
                                 width: img.width, height: img.height,
                             });
                             tex.setSource(img);
