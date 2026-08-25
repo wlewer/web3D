@@ -60,7 +60,6 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   const size = active ? pinSize + 6 : pinSize;
   // ★ media 渲染：有图片/视频时，Pin 变成真实内容卡（logo/海报贴附模型表面）
   const hasMedia = !!annotation.media?.dataUrl;
-  const isVideo = annotation.media?.type === 'video';
   // ★ G：保存 pin DOM（读 Layer 设置的 --ann-scale 距离缩放因子，拖拽时换算基础尺寸）
   const pinDomRef = React.useRef<HTMLDivElement | null>(null);
   // ★ C：媒体卡整体拖拽状态（不存 React state，避免每帧重渲染；用 ref 存 start/sx/sy）
@@ -187,19 +186,11 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
       aria-label={annotation.title}
     >
       {hasMedia ? (
-        isVideo ? (
-          <video
-            className="ann-pin-media-el"
-            src={annotation.media!.dataUrl}
-            muted
-            loop
-            playsInline
-            onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play().catch(() => {})}
-            onMouseLeave={(e) => (e.currentTarget as HTMLVideoElement).pause()}
-          />
-        ) : (
-          <img className="ann-pin-media-el" src={annotation.media!.dataUrl} alt={annotation.title} draggable={false} />
-        )
+        <>
+          {/* ★ 真实贴墙：图片/视频由 viewer26 3D mesh 渲染，DOM 只留透明交互层（hover 淡边框提示可交互） */}
+          <div className="ann-pin-media-el ann-pin-media-ghost" />
+          <span className="ann-pin-num">{index}</span>
+        </>
       ) : showNumbers && !annotation.icon ? (
         <span className="ann-pin-num">{index}</span>
       ) : annotation.icon ? (
@@ -271,6 +262,10 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           will-change: transform;
         }
         .ann-pin-media:hover { border: 1px solid rgba(255,255,255,0.55); }
+        /* ★ 真实贴墙：DOM 透明交互层（3D mesh 渲染真实贴图），hover 时淡边框提示可交互/可拖拽 */
+        .ann-pin-media-ghost { background: transparent; border: 1px dashed rgba(255,255,255,0); pointer-events: none; user-select: none; }
+        .ann-pin-media:hover .ann-pin-media-ghost { border-color: rgba(255,255,255,0.45); }
+        .ann-pin-active .ann-pin-media-ghost { border: 1px dashed rgba(59,130,246,0.5); }
         /* 媒体标注的序号角标（小角标显示在第几个） */
         .ann-pin-media .ann-pin-num {
           position: absolute;
