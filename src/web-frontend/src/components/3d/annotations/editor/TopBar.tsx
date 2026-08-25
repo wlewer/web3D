@@ -23,7 +23,6 @@ export const TopBar: React.FC = () => {
     canUndo, undo, canRedo, redo, showSwitcher, setShowSwitcher, loadModels,
     activeTool, setActiveTool, exportJSON, importJSON, annotations,
     drawMode, drawHint, completeDraw, cancelDraw, applyPull, applyPushResult,
-    rightCollapsed, toggleRightPanel,
   } = useEditorStore(useShallow((s) => ({
     isZh: s.isZh, currentModel: s.currentModel,
     save: s.save, saving: s.saving, saveBanner: s.saveBanner, canUndo: s.canUndo, undo: s.undo,
@@ -32,7 +31,6 @@ export const TopBar: React.FC = () => {
     exportJSON: s.exportJSON, importJSON: s.importJSON, annotations: s.annotations,
     drawMode: s.drawMode, drawHint: s.drawHint, completeDraw: s.completeDraw, cancelDraw: s.cancelDraw,
     applyPull: s.applyPull, applyPushResult: s.applyPushResult,
-    rightCollapsed: s.rightCollapsed, toggleRightPanel: s.toggleRightPanel,
   })));
   const [pmOpen, setPmOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -155,13 +153,6 @@ export const TopBar: React.FC = () => {
         </button>
         <button className="aeed-btn aeed-btn-primary" onClick={save} disabled={saving || !currentModel}>
           {saving ? '⏳...' : `💾 ${isZh ? '保存' : 'Save'}`}
-        </button>
-        <button
-          className="aeed-btn"
-          onClick={toggleRightPanel}
-          title={rightCollapsed ? (isZh ? '展开右侧面板' : 'Expand right panel') : (isZh ? '收拢右侧面板（让画布扩大）' : 'Collapse right panel (enlarge canvas)')}
-        >
-          {rightCollapsed ? '↦' : '↤'} {isZh ? '侧栏' : 'Panel'}
         </button>
         <button
           className="aeed-btn"

@@ -31,19 +31,22 @@ export const EDITOR_CSS = `
 /* 工具设置面板（统一分隔/间距/字号，告别混乱） */
 .aeed-tool-settings{padding:10px 0;border-top:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
 .aeed-tool-settings+.aeed-tool-settings{border-top:1px solid var(--border,rgba(255,255,255,.08))}
-.aeed-tool-settings-body{padding:10px 14px 14px;display:flex;flex-direction:column;gap:12px;max-height:260px;overflow-y:auto}
-/* ★ 第 5 轮：属性面板字段左右布局（label 左 60px + input flex:1 右）—— 节省垂直空间 */
-.aeed-tool-settings .field,.field{display:flex;flex-direction:row;align-items:center;gap:8px;margin:0;min-height:26px}
-.aeed-tool-settings .field label,.field label{flex-shrink:0;width:64px;font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px;text-align:right;line-height:1.2}
-.aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea,.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{flex:1;min-width:0;background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:5px 8px;font-size:12px;color:var(--text,#e6e9f2);outline:none;transition:border-color .15s}
+.aeed-tool-settings-body{padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px}
+/* ★ 第 9 轮：字段布局改为"label 上 + input 下"小卡片，prop-group-body 用 grid 2 列自动横排 */
+.aeed-tool-settings .field,.field{display:flex;flex-direction:column;gap:3px;margin:0;min-width:0}
+.aeed-tool-settings .field label,.field label{font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px;line-height:1.2;text-align:left;flex-shrink:0}
+.aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea,.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{width:100%;min-width:0;background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:5px 8px;font-size:12px;color:var(--text,#e6e9f2);outline:none;transition:border-color .15s;box-sizing:border-box}
 .aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus,.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
-.aeed-tool-settings .field input[type=color],.field input[type=color]{flex:0 0 36px;width:36px;height:24px;padding:2px;cursor:pointer}
-.aeed-tool-settings .field input[type=checkbox],.field input[type=checkbox]{flex:0 0 auto;width:auto;min-width:0;margin:0}
-/* toggle 字段：checkbox + label 左对齐紧凑（不要右对齐看着突兀） */
-.field-toggle{justify-content:flex-start;gap:6px;padding-left:64px}
+.aeed-tool-settings .field input[type=color],.field input[type=color]{width:100%;height:28px;padding:2px;cursor:pointer}
+.aeed-tool-settings .field input[type=checkbox],.field input[type=checkbox]{width:14px;height:14px;min-width:0;margin:0}
+/* toggle 字段：列内 checkbox + label 横排紧凑（左对齐） */
+.field-toggle{flex-direction:row;align-items:center;gap:6px}
 .field-toggle label{flex:0 0 auto;width:auto;text-align:left}
+/* prop-group-body 改 grid 2 列：字段自动两两并排（颜色|圆角、样式|线宽 等） */
+.aeed-prop-group-body{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 14px 12px}
+.aeed-prop-group-body .aeed-prop-media{grid-column:1/-1}
 /* ★ 第 8 轮：可见性组 3 个 toggle 一行横排（pill 风格，蓝色填充开启状态） */
-.aeed-toggles-row{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0}
+.aeed-toggles-row{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0;grid-column:1/-1}
 .aeed-toggle-pill{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;border:1px solid var(--border,rgba(255,255,255,.12));background:transparent;color:var(--text-dim,#8a90a3);font-size:11px;cursor:pointer;transition:all .15s;user-select:none}
 .aeed-toggle-pill input{width:0;height:0;opacity:0;position:absolute}
 .aeed-toggle-pill:hover{border-color:var(--primary,#3b82f6);color:var(--text,#e6e9f2)}
@@ -103,7 +106,6 @@ export const EDITOR_CSS = `
 .aeed-prop-toolbar-btn{background:transparent;border:1px solid var(--border,rgba(255,255,255,.12));color:var(--text-dim,#8a90a3);width:26px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;transition:all .15s}
 .aeed-prop-toolbar-btn:hover{background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6);border-color:var(--primary,#3b82f6)}
 /* ★ 第 7 轮：tool-settings 紧凑布局（gap 6px，去除嵌套标题） */
-.aeed-tool-settings-body{display:flex;flex-direction:column;gap:6px}
 .aeed-field-divider{height:1px;background:var(--border,rgba(255,255,255,.08));margin:6px -14px 4px}
 .aeed-btn-reset{margin-top:6px;padding:5px 10px;background:transparent;border:1px solid var(--border,rgba(255,255,255,.12));border-radius:5px;color:var(--text-dim,#8a90a3);font-size:11px;cursor:pointer;transition:all .15s;width:100%}
 .aeed-btn-reset:hover{background:var(--bg-2,#12141c);color:var(--text,#e6e9f2);border-color:var(--primary,#3b82f6)}
