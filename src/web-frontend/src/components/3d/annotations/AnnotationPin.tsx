@@ -58,9 +58,9 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   const pinDomRef = React.useRef<HTMLDivElement | null>(null);
 
   // ★ G：8 角点拖拽缩放（角点默认保持长宽比，Shift 自由；边点单方向）
-  // ★ 性能优化：onMove 直接改 DOM（el.style.width/height）不通过 store，
-  //   通过 --ann-dragging 标记让 Layer rAF 跳过 width/height 覆盖（实时灵敏无卡顿）；
-  //   onUp 才一次性调 onResizeMedia 同步 store + 触发 undo。
+  // ★ 性能优化 v2：rAF 节流同步 store（每帧最多一次 onResizeMedia → updateAnnotation）。
+  //   Layer rAF 读新 ann.mediaWidth/mediaHeight 自然更新 DOM 尺寸（单一写入者），
+  //   彻底避免 "React 渲染 vs rAF 覆盖 width" 双写入冲突导致的"乱跑"。
   const handleResizeDown = (dir: string) => (e: React.PointerEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -76,12 +76,17 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
     const aspect = startH > 0 ? startW / startH : 1;
     const sx = e.clientX;
     const sy = e.clientY;
-    // 记录拖拽初始 shift 状态 + 拖拽期间 pending size
     let pendingW = startW;
     let pendingH = startH;
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return; // 已在帧队列中
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        onResizeMedia?.(pendingW, pendingH);
+      });
+    };
     onResizeStart?.();
-    // 标记拖拽中 → Layer rAF 跳过 width/height 设置
-    el.style.setProperty('--ann-dragging', '1');
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - sx) / scale;
@@ -105,15 +110,13 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
       h = Math.max(16, Math.round(h));
       pendingW = w;
       pendingH = h;
-      // ★ 直接改 DOM，视觉立即响应（不走 store 避免 React 高频 setState 卡顿）
-      el.style.width = `${w * scale}px`;
-      el.style.height = `${h * scale}px`;
+      scheduleSync();
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      el.style.removeProperty('--ann-dragging');
-      // 松手才一次性同步 store（React 重渲染一次 + undo + 持久化）
+      if (rafId) cancelAnimationFrame(rafId);
+      // 松手最终同步一次 + undo
       onResizeMedia?.(pendingW, pendingH);
       onResizeEnd?.();
     };

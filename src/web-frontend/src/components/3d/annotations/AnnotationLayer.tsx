@@ -121,6 +121,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     x: number; y: number; visible: boolean; occluded: boolean; scale: number;
     popupX: number; popupY: number;
     popupVisible: boolean; popupOccluded: boolean; popupBehind: boolean; popupDist: number;
+    // ★ 媒体卡当前屏幕宽高（用于把 popup 推到媒体卡外避免遮挡主体）
+    mediaW: number; mediaH: number;
   }>>(new Map());
   // ★ 容器尺寸 ref（rAF 内部读取用）—— 不让容器尺寸变化触发 rAF effect 重启/React 重渲染
   const containerSizeRef = useRef({ width: 0, height: 0 });
@@ -155,6 +157,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     full: {
       x: number; y: number; visible: boolean; occluded: boolean; scale: number;
       popupX: number; popupY: number; popupOccluded: boolean; popupBehind: boolean; popupDist: number;
+      mediaW: number; mediaH: number;
     },
     popupVisible: boolean,
   ) => {
@@ -192,7 +195,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const lodMin = ann.minDist && ann.minDist > 0 ? ann.minDist : 0;
     if (distance > lodMax || distance < lodMin) {
       if (el) el.style.opacity = '0';
-      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance }, false);
+      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, false);
       return true;
     }
     // 投影到屏幕
@@ -302,9 +305,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       } catch { /* 法线异常忽略，保持 billboard */ }
     }
 
+    // ★ 计算媒体卡当前屏幕宽高（供 popup 避让使用）
+    const isMedia = !!ann.media?.dataUrl;
+    const mediaW = isMedia ? (ann.mediaWidth ?? 40) * scale : 0;
+    const mediaH = isMedia ? (ann.mediaHeight ?? 40) * scale : 0;
+
     setProjCache(ann.id, {
       x, y, visible: inFront, occluded, scale,
       popupX, popupY, popupOccluded, popupBehind, popupDist,
+      mediaW, mediaH,
     }, computedVisible);
     if (el) {
       // ★ J：始终显示（穿透 / X-Ray）时跳过遮挡降透——无论是否被墙挡都保持 1 透明度
@@ -321,16 +330,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         el.style.opacity = inFront ? (occluded ? '0.3' : '1') : '0';
       }
       // ★ 媒体标注用独立尺寸（mediaWidth/mediaHeight，G 角点可拖拽调整），普通 Pin 用 pinSize
+      //   rAF 是 width/height 的"单一写入者"（拖拽时 AnnotationPin 通过 rAF 节流同步 store，
+      //   store 变化后这里自然读到新值并重绘）→ 避免双写入冲突"乱跑"
       const isMedia = !!ann.media?.dataUrl;
       const w = (isMedia ? (ann.mediaWidth ?? 40) : pinSize) * scale;
       const h = (isMedia ? (ann.mediaHeight ?? 40) : pinSize) * scale;
-      // ★ G 性能：拖拽期间（--ann-dragging=1）跳过 width/height 设置，
-      //   让 AnnotationPin onMove 直接控制 DOM，避免 rAF 覆盖用户拖拽结果
-      const isDragging = el.style.getPropertyValue('--ann-dragging') === '1';
-      if (!isDragging) {
-        el.style.width = `${w}px`;
-        el.style.height = `${h}px`;
-      }
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
       el.style.fontSize = `${pinSize * 0.46 * scale}px`;
       // ★ G：把距离缩放因子写入 CSS 变量，AnnotationPin 拖拽角点时换算基础尺寸
       el.style.setProperty('--ann-scale', String(scale));
@@ -449,7 +455,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const lodMin = ann.minDist && ann.minDist > 0 ? ann.minDist : 0;
     if (distance > lodMax || distance < lodMin) {
       if (el) el.style.opacity = '0';
-      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance }, false);
+      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, false);
       return true;
     }
     const cw = viewer.getSize().width;
@@ -486,7 +492,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       scale = Math.max(SCALE_MIN, Math.min(SCALE_MAX, scale));
     }
 
-    setProjCache(ann.id, { x, y, visible: inFront, occluded, scale, popupX: x, popupY: y, popupOccluded: false, popupBehind: false, popupDist: distance }, inFront);
+    setProjCache(ann.id, { x, y, visible: inFront, occluded, scale, popupX: x, popupY: y, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, inFront);
     if (el) {
       el.style.opacity = inFront ? (occluded ? '0.3' : '1') : '0';
       el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
@@ -535,6 +541,40 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     //   - 大小由 popupDist 推算：相机拉远 popup 等比缩小（背景卡片化）
     let left = proj.popupX;
     let top = proj.popupY;
+
+    // ★ 避让媒体卡主体：把 popup 推到媒体卡外（gap=18px），按 pin 在视口的位置自动选空旷方向
+    //   解决用户反馈"popup 盖住 logo 主体"问题
+    if (proj.mediaW > 0 && proj.mediaH > 0) {
+      const halfW = proj.mediaW / 2;
+      const halfH = proj.mediaH / 2;
+      const gap = 18;
+      const halfPopupW = 140; // popup 大约半宽（与下面钳制一致）
+      const halfPopupH = 60;
+      // pin 中心 + 向"空旷方向"偏移 media 半径 + gap
+      // 优先右侧 → 左 → 下 → 上
+      let dx = 0, dy = 0;
+      const tryRight = (proj.x + halfW + gap + halfPopupW) <= cw;
+      const tryLeft = (proj.x - halfW - gap - halfPopupW) >= 0;
+      if (tryRight) {
+        dx = halfW + gap + halfPopupW;
+        dy = -halfPopupH; // popup 顶部与 pin 顶部齐平
+      } else if (tryLeft) {
+        dx = -(halfW + gap + halfPopupW);
+        dy = -halfPopupH;
+      } else {
+        // 上下方向
+        const tryDown = (proj.y + halfH + gap + halfPopupH) <= ch;
+        if (tryDown) {
+          dx = 0;
+          dy = halfH + gap + halfPopupH;
+        } else {
+          dx = 0;
+          dy = -(halfH + gap + halfPopupH);
+        }
+      }
+      left = proj.x + dx;
+      top = proj.y + dy;
+    }
 
     // ★ 钳制到视口（旋转 180° 时 popup 会"飞过屏幕"，这里让它贴边停下，避免消失到屏幕外）
     //   钳制宽度按"半宽 + 30px 边距"，背面时仍保持半宽以维持视觉存在。
