@@ -90,6 +90,9 @@ export interface AnnotationEditorContextValue {
   setDecoration: (updater: (prev: DecorationSettings) => DecorationSettings) => void;
   showSwitcher: boolean;
   setShowSwitcher: (b: boolean) => void;
+  // ★ 第 8 轮：右侧栏整体收拢/展开（用户要求 ☰ 收拢整个右侧面板让画布扩大）
+  rightCollapsed: boolean;
+  toggleRightPanel: () => void;
 }
 
 export interface EditorStore extends AnnotationEditorContextValue {
@@ -653,6 +656,9 @@ export function createEditorStore(init: CreateEditorStoreInit) {
       // ---------- 侧栏 ----------
       showSwitcher: false,
       setShowSwitcher: (b) => set({ showSwitcher: b }),
+      // ★ 第 8 轮：右侧面板整体收拢
+      rightCollapsed: false,
+      toggleRightPanel: () => set((s) => ({ rightCollapsed: !s.rightCollapsed })),
 
       // ---------- 内部初始化字段 ----------
       _toast: init.toast,

@@ -179,15 +179,30 @@ export const PropertiesPanel: React.FC = () => {
               </div>
             </div>
           )}
-          {group.fields.map((f) => (
-            <FieldRenderer
-              key={f.key}
-              field={f}
-              value={values[f.key]}
-              isZh={isZh}
-              onChange={(v) => handleFieldChange(f.key, v)}
-            />
-          ))}
+          {/* ★ 第 8 轮：可见性组 3 个 toggle 一行横排（节省垂直空间） */}
+          {group.id === 'visibility' ? (
+            <div className="aeed-toggles-row">
+              {group.fields.map((f) => {
+                const checked = !!values[f.key];
+                return (
+                  <label key={f.key} className={`aeed-toggle-pill ${checked ? 'on' : ''}`}>
+                    <input type="checkbox" checked={checked} onChange={(e) => handleFieldChange(f.key, e.target.checked)} />
+                    <span>{isZh ? f.labelZh : f.labelEn}</span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            group.fields.map((f) => (
+              <FieldRenderer
+                key={f.key}
+                field={f}
+                value={values[f.key]}
+                isZh={isZh}
+                onChange={(v) => handleFieldChange(f.key, v)}
+              />
+            ))
+          )}
         </PropGroup>
       ))}
 

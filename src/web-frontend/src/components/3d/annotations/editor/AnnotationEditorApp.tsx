@@ -61,10 +61,11 @@ const StatusBarShell: React.FC = () => {
 
 /** 布局根（在 Provider 内） */
 const EditorRoot: React.FC = () => {
-  const { isZh, pendingPick, editModalOpen, editModalMode, editModalInit, confirmModal, cancelModal } =
+  const { isZh, pendingPick, editModalOpen, editModalMode, editModalInit, confirmModal, cancelModal, rightCollapsed } =
     useEditorStore(useShallow((s) => ({
       isZh: s.isZh, pendingPick: s.pendingPick, editModalOpen: s.editModalOpen, editModalMode: s.editModalMode,
       editModalInit: s.editModalInit, confirmModal: s.confirmModal, cancelModal: s.cancelModal,
+      rightCollapsed: s.rightCollapsed,
     })));
   // ★ 操作行为日志：全局监听鼠标/键盘/滚轮 + 业务动作（放置标注/切工具/保存等）自动写入 debug 日志
   useActionLogger({ enabled: true, autoListen: true });
@@ -76,7 +77,7 @@ const EditorRoot: React.FC = () => {
         left={<PanelSlot slot="left" />}
         center={<EditorCanvas />}
         right={
-          <div className="aeed-right">
+          <div className={`aeed-right ${rightCollapsed ? 'aeed-right-collapsed' : ''}`}>
             <RightPanelContainer slot="right" />
           </div>
         }

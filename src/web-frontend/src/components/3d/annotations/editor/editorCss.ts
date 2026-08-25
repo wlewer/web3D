@@ -42,11 +42,24 @@ export const EDITOR_CSS = `
 /* toggle 字段：checkbox + label 左对齐紧凑（不要右对齐看着突兀） */
 .field-toggle{justify-content:flex-start;gap:6px;padding-left:64px}
 .field-toggle label{flex:0 0 auto;width:auto;text-align:left}
+/* ★ 第 8 轮：可见性组 3 个 toggle 一行横排（pill 风格，蓝色填充开启状态） */
+.aeed-toggles-row{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0}
+.aeed-toggle-pill{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;border:1px solid var(--border,rgba(255,255,255,.12));background:transparent;color:var(--text-dim,#8a90a3);font-size:11px;cursor:pointer;transition:all .15s;user-select:none}
+.aeed-toggle-pill input{width:0;height:0;opacity:0;position:absolute}
+.aeed-toggle-pill:hover{border-color:var(--primary,#3b82f6);color:var(--text,#e6e9f2)}
+.aeed-toggle-pill.on{background:var(--primary-dim,rgba(59,130,246,.18));border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6);font-weight:600}
 .aeed-tool-settings button.aeed-btn{background:var(--bg-2,#12141c)}
 .aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
 .aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
 /* 右侧 Tab 面板系统（仿真 UI v2：330px 宽 + Tabs + 深蓝面板） */
-.aeed-right{width:330px;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden}
+.aeed-right{width:330px;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden;transition:width .25s ease}
+/* ★ 第 8 轮：右侧栏整体收拢（☰ 切换） */
+.aeed-right-collapsed{width:56px}
+.aeed-right-collapsed .aeed-right-tabs{flex-direction:column;height:auto;flex-shrink:0}
+.aeed-right-collapsed .aeed-right-tabs button{flex-direction:column;padding:8px 4px;gap:2px;border-bottom:none;border-right:2px solid transparent;border-bottom-color:transparent}
+.aeed-right-collapsed .aeed-right-tabs button.active{border-bottom-color:transparent;border-right-color:var(--primary,#3b82f6)}
+.aeed-right-collapsed .aeed-tab-label{display:none}
+.aeed-right-collapsed .aeed-right-body{display:none}
 .aeed-right-panel{display:flex;flex-direction:column;height:100%;width:100%}
 .aeed-right-tabs{display:flex;border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;background:var(--panel,#171a24)}
 .aeed-right-tabs button{flex:1;padding:10px 6px;background:transparent;border:none;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s}
