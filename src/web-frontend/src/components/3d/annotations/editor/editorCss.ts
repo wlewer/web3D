@@ -54,7 +54,12 @@ export const EDITOR_CSS = `
 .aeed-right-tabs button:hover:not(.active){color:var(--text,#e6e9f2);background:rgba(255,255,255,.03)}
 .aeed-tab-icon{font-size:12px}
 .aeed-tab-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.aeed-right-body{flex:1;overflow-y:auto}
+.aeed-right-body{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border,rgba(255,255,255,.18)) transparent}
+/* Webkit 滚动条明显化（用户反馈"滚动条看不到"） */
+.aeed-right-body::-webkit-scrollbar{width:8px;height:8px}
+.aeed-right-body::-webkit-scrollbar-track{background:transparent}
+.aeed-right-body::-webkit-scrollbar-thumb{background:var(--border,rgba(255,255,255,.18));border-radius:4px}
+.aeed-right-body::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
 .aeed-properties .aeed-tool-settings:first-child{border-top:none}
 /* 属性面板：选中标注编辑 */
 .aeed-prop-hint{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c)}
@@ -80,6 +85,10 @@ export const EDITOR_CSS = `
 .aeed-prop-group-more:hover{background:var(--bg-3,#252a3a);color:var(--text,#e6e9f2)}
 .aeed-prop-group-body{padding:8px 14px 12px;display:flex;flex-direction:column;gap:8px}
 .aeed-prop-section-title{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c);border-top:1px solid var(--border,rgba(255,255,255,.08))}
+/* ★ 第 6 轮：属性面板顶部 ☰ 工具条（一键展开/折叠所有折叠组） */
+.aeed-prop-toolbar{display:flex;justify-content:flex-end;align-items:center;padding:6px 12px;background:var(--panel-2,#1d2130);border-bottom:1px solid var(--border,rgba(255,255,255,.08));position:sticky;top:0;z-index:2}
+.aeed-prop-toolbar-btn{background:transparent;border:1px solid var(--border,rgba(255,255,255,.12));color:var(--text-dim,#8a90a3);width:26px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;transition:all .15s}
+.aeed-prop-toolbar-btn:hover{background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6);border-color:var(--primary,#3b82f6)}
 /* 字段渲染器通用：左右布局（label 左 64px + input flex:1 右），已合并到上方 */
 .field-toggle{justify-content:flex-end;gap:8px}
 .field-toggle label{flex:0 0 auto;width:auto;text-align:right}
