@@ -49,7 +49,7 @@ export const EditorCanvas: React.FC = () => {
   // ★ C：媒体卡整体拖拽前快照（用于拖拽结束 pushUndo）
   const moveSnapshotRef = useRef<ReturnType<typeof annotations.slice> | null>(null);
   // ★ C：媒体卡拖拽用 worldDelta 换算系数（拖拽开始记录：相机 right/up/像素世界比/模型逆矩阵）
-  const moveDeltaRef = useRef<{ right: THREE.Vector3; up: THREE.Vector3; pixelsPerUnit: number; invModelMatrixWorld: THREE.Matrix4 } | null>(null);
+  const moveDeltaRef = useRef<{ right: THREE.Vector3; up: THREE.Vector3; pixelsPerUnit: number; invModelMatrixWorld: THREE.Matrix4; modelScale: number } | null>(null);
   // ★ 稳定 onGetViewer 引用：否则 camera:state 每帧触发 setPickDebug 重渲染，onGetViewer 每次都是新箭头函数，
   //   导致引擎无关标注层的 rAF effect 依赖变化而反复 cancel/restart，投影循环无法稳定持续（Pin 不随相机更新）。
   const getViewer = useCallback(() => handleRef.current, []);
@@ -228,20 +228,25 @@ export const EditorCanvas: React.FC = () => {
                 const fovRad = (cam.fov || 50) * Math.PI / 180;
                 const pixelsPerUnit = size.height / (2 * Math.tan(fovRad / 2) * distance);
                 const invModelMatrixWorld = new THREE.Matrix4().copy(model.matrixWorld).invert();
-                moveDeltaRef.current = { right, up, pixelsPerUnit, invModelMatrixWorld };
+                const modelScale = (model.scale && Math.max(model.scale.x, model.scale.y, model.scale.z)) || 1;
+                moveDeltaRef.current = { right, up, pixelsPerUnit, invModelMatrixWorld, modelScale };
               }}
               onMoveDelta={(id, startPos, dx, dy) => {
                 const c = moveDeltaRef.current;
                 if (!c) return;
-                // worldDelta = right * (dx/ppu) + up * (-dy/ppu)
+                // worldDelta = right * (dx/ppu) + up * (-dy/ppu)  ← 屏幕方向
                 const wd = new THREE.Vector3()
                   .copy(c.right).multiplyScalar(dx / c.pixelsPerUnit)
                   .add(new THREE.Vector3().copy(c.up).multiplyScalar(-dy / c.pixelsPerUnit));
-                // localDelta = invModelMatrixWorld * worldDelta
-                const ld = wd.clone().applyMatrix4(c.invModelMatrixWorld);
-                updateAnnotation(id, {
-                  position: [startPos[0] + ld.x, startPos[1] + ld.y, startPos[2] + ld.z],
-                } as any);
+                // ★ 第 12 轮修复：splat 模型局部 ≈ 世界方向（viewer26 拾取与渲染都在 world space），
+                //   直接 worldDelta + startPos，方向与鼠标同步；模型有缩放时除以 modelScale
+                //   （后续真实贴墙大改时再用 ann.normal 切平面投影）
+                const newPos: [number, number, number] = [
+                  startPos[0] + wd.x / c.modelScale,
+                  startPos[1] + wd.y / c.modelScale,
+                  startPos[2] + wd.z / c.modelScale,
+                ];
+                updateAnnotation(id, { position: newPos } as any);
               }}
               onMoveEnd={() => {
                 if (moveSnapshotRef.current) {
