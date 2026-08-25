@@ -90705,9 +90705,10 @@ const main = async (canvas, settingsJson, config) => {
                 if (Array.isArray(n) && n.length === 3) {
                     entry.entity.lookAt(px + n[0], py + n[1], pz + n[2]);
                 }
-                // 尺寸：width × height（世界单位）
-                const w = data.width && data.width > 0 ? data.width : 1;
-                const h = data.height && data.height > 0 ? data.height : 1;
+                // 尺寸：前端 /100（已除），再 /5 = 整体 /500 缩放为合理世界尺寸
+                // （苏州模型世界范围几百米，mediaWidth=40px 对应 ~8 米海报）
+                const w = data.width && data.width > 0 ? data.width / 5 : 1;
+                const h = data.height && data.height > 0 ? data.height / 5 : 1;
                 entry.entity.setLocalScale(w, h, 1);
                 entry.isVideo = isVideo;
                 window.parent.postMessage({ type: 'media:done', annId, action: 'upsert' }, '*');
