@@ -103,6 +103,10 @@ export function useModelAnnotations({
       image: partial.image,
       createdAt: now,
       updatedAt: now,
+      // ★ 透传扩展字段（矩形热点 + 数据绑定），保持历史 pin 行为不变（type 缺省 'pin'）
+      type: partial.type ?? 'pin',
+      corners: partial.corners,
+      binding: partial.binding,
     };
     commit(prev => [...prev, ann]);
     return ann;
@@ -166,6 +170,10 @@ export function useModelAnnotations({
         image: a.image,
         createdAt: a.createdAt,
         updatedAt: a.updatedAt,
+        // ★ 透传扩展字段（矩形热点 + 数据绑定）
+        type: a.type ?? 'pin',
+        corners: a.corners,
+        binding: a.binding,
       }));
       // 导入默认不触发保存（避免与既有数据冲突，由上层决定是否落库）
       setAll(normalized, false);

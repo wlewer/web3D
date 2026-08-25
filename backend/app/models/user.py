@@ -2,7 +2,7 @@
 Web3D Backend - 用户数据模型
 User database models
 """
-from sqlalchemy import Column, String, BigInteger, Boolean, DateTime, Enum as SQLEnum, ForeignKey
+from sqlalchemy import Column, String, BigInteger, DateTime, Enum as SQLEnum, ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid

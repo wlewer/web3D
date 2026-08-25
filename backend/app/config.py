@@ -4,7 +4,6 @@ Application configuration management
 """
 from pydantic_settings import BaseSettings
 from typing import List
-import os
 from pathlib import Path
 
 # ============================================================
@@ -230,6 +229,11 @@ class Settings(BaseSettings):
     AI_DEEPSEEK_API_KEY: str = ""
     AI_DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
     AI_DEEPSEEK_MODEL: str = "deepseek-chat"
+
+    # ==================== LLM 模型配置加密（AI 助手模型 Key Fernet）====================
+    # 必须固定写入 .env（LLM_KEY_ENCRYPTION_KEY=...），否则 crypto 用进程内随机 key，
+    # 重启后所有已存密文（llm_model_configs.api_key_enc）无法解密（P0 铁律，v0.2.18 教训）。
+    LLM_KEY_ENCRYPTION_KEY: str = ""
 
     # ==================== TRELLIS.2 配置 ====================
     TRELLIS2_HF_TOKEN: str = ""          # HuggingFace API Token

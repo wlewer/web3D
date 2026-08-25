@@ -98,36 +98,22 @@ echo.
 echo [2/5] 检查端口占用...
 
 :PORT_CLEANUP
-REM 按端口精准杀除旧进程(只杀占用 8000/3001/5173 的进程,绝误杀其他 python.exe)
+REM 按端口精准杀除旧进程(只杀占用目标端口的进程,绝误杀其他 python.exe)
 REM 不杀系统级 python.exe(需管理员权限且会误伤 IDE/工具),仅清本用户会话内的目标进程
+REM 覆盖全部受管端口: 8000(后端) 3001(转换) 5173(前端) 8090(手机预览)
+REM 启动时统一清理 + 二次确认,可自愈"上一次直接关窗口导致进程泄漏"的问题
 
-REM 检测端口 8000
-set PORT8000_CLEARED=0
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
-    echo ⚠️  端口 8000 被 PID %%a 占用，正在释放...
-    taskkill /f /pid %%a >nul 2>&1
-    set PORT8000_CLEARED=1
-)
-REM 第二次检测确保已释放(某些进程需要时间退出)
-if !PORT8000_CLEARED! equ 1 (
-    timeout /t 2 /nobreak >nul
-    for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
-        echo ⚠️  端口 8000 仍被 PID %%a 占用，再次强制杀除...
-        taskkill /f /pid %%a >nul 2>&1
-        timeout /t 1 /nobreak >nul
-    )
-)
-
-REM 检测端口 3001(Node.js 转换服务)
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
-    echo ⚠️  端口 3001 被 PID %%a 占用，正在释放...
-    taskkill /f /pid %%a >nul 2>&1
-)
-
-REM 检测端口 5173
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":5173 "') do (
-    echo ⚠️  端口 5173 被 PID %%a 占用，正在释放...
-    taskkill /f /pid %%a >nul 2>&1
+REM 端口清理辅助:用 PowerShell 循环杀净,直到端口完全释放(杜绝「双 uvicorn 抢同一端口」)
+REM ★ 2026-08-19 增强:taskkill 单次可能漏杀(TIME_WAIT/异步退出),改用 PowerShell 循环:
+REM   反复 Get-NetTCPConnection -LocalPort 查到占用 PID → Stop-Process,直到端口无监听。
+REM   PowerShell 比 cmd 的 for+findstr 更可靠,且能处理多进程占用同一端口。
+REM ★ 端口清理统一走 tests\clean-port.ps1(单端口循环杀净,直到端口释放,杜绝双 uvicorn 抢端口)
+REM   历史教训:曾在内联 PowerShell 用 \" 转义双引号,被 bat 误判为字符串提前闭合;且 for 循环体内注释里的 )
+REM   也会被当成代码块结束 -> 致命语法错误 -> 双击闪退。故统一改用 -File 调独立 .ps1,且循环体内不放含括号的注释。
+set "PORTS=8000 3001 5173 8090"
+for %%p in (%PORTS%) do (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tests\clean-port.ps1" -Port %%p
+    timeout /t 1 /nobreak >nul
 )
 
 REM --- 启动 Python 后端 ---
@@ -188,12 +174,13 @@ if !errorlevel! neq 0 (
 :NODE_SKIP
 
 REM --- 启动手机端静态预览服务(Capacitor www/,零依赖 node 静态服务器) ---
+REM 注意: 端口用 8090 而非 8080,避开本地 Tomcat(历史上 8080 被 Tomcat 占用导致冲突)
 echo.
-echo 启动手机端静态预览服务 (mobile-apps/capacitor-app, 端口 8080)...
+echo 启动手机端静态预览服务 (mobile-apps/capacitor-app, 端口 8090)...
 cd /d "%ROOT%mobile-apps\capacitor-app"
-start /b "" node scripts/serve.mjs 8080 > "%ROOT%backend\logs\mobile-serve.log" 2>&1
+start /b "" node scripts/serve.mjs 8090 > "%ROOT%backend\logs\mobile-serve.log" 2>&1
 echo ℹ️  手机端服务日志: backend\logs\mobile-serve.log
-echo ✅ 手机端静态预览就绪 (http://localhost:8080)
+echo ✅ 手机端静态预览就绪 (http://localhost:8090)
 
 REM --- 检查前端依赖(Monorepo hoist 模式:依赖统一在根 node_modules) ---
 echo.
@@ -229,7 +216,7 @@ echo   🌐 Frontend: http://localhost:5173
 echo   👤 Admin:    http://localhost:5173/admin/login  (admin / Admin123456)
 echo   🔧 Backend:  http://localhost:8000
 echo   🧩 SplatSrv: http://localhost:3001
-echo   📱 Mobile:   http://localhost:8080  (手机端静态预览 / 真机填本机局域网IP:8080)
+echo   📱 Mobile:   http://localhost:8090  (手机端静态预览 / 真机填本机局域网IP:8090)
 echo ============================================================
 echo.
 
@@ -245,7 +232,7 @@ for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
 for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
     taskkill /f /pid %%a >nul 2>&1
 )
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8080 "') do (
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8090 "') do (
     taskkill /f /pid %%a >nul 2>&1
 )
 echo ✅ 所有服务已停止

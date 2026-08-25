@@ -488,6 +488,41 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const [aiImageFilter, setAiImageFilter] = useState(cached.current?.aiImageFilter ?? true);
   const [aiParamAdvisor, setAiParamAdvisor] = useState(cached.current?.aiParamAdvisor ?? false);
   const [aiInfo, setAiInfo] = useState<any>(null);
+
+  // ★ 诚实化：实时检测 LLM 是否真的可用（调用后端 /experimental/llm/test 做连通性探测）
+  //   仅作真实信号展示，不依赖任何硬编码假设
+  //   端点真实返回结构：{ ok:boolean, message:string, results: { aliyun:{ok,model,message}, deepseek:{...} } }
+  const [llmStatus, setLlmStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle');
+  const [llmDetail, setLlmDetail] = useState<string>('');
+  const llmCheckedRef = useRef(false);
+  React.useEffect(() => {
+    if (!settingsVisible || llmCheckedRef.current) return;
+    llmCheckedRef.current = true; // 本次会话只探测一次，避免反复打外部 API
+    setLlmStatus('checking');
+    fetch(buildApiUrl('/api/v1/experimental/llm/test'), {
+      method: 'POST',
+      body: new URLSearchParams({ provider: 'auto' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: any) => {
+        // results 是 { provider: {ok, model, message} } 字典（非数组）
+        const resultsObj: Record<string, any> = data?.results || {};
+        const entries = Object.values(resultsObj);
+        const anyOk = data?.ok === true || entries.some((x: any) => x.ok);
+        const firstFail = entries.find((x: any) => !x.ok);
+        // 真实区分三种状态：已接入 / 探测失败 / 未配置（无任何供应商）
+        setLlmDetail(
+          anyOk
+            ? ''
+            : firstFail?.message || (entries.length ? '所有模型均不可用' : '未配置任何 LLM 供应商'),
+        );
+        setLlmStatus(anyOk ? 'ok' : 'fail');
+      })
+      .catch(() => {
+        setLlmDetail('检测接口调用失败');
+        setLlmStatus('fail');
+      });
+  }, [settingsVisible]);
   // ★ AI 筛选提示自动隐藏定时器：收到 aiInfo 后 N 秒自动清空，
   //   避免用户误以为"卡在筛选步骤"而重复点击「开始生成」。
   //   设计要点：
@@ -976,8 +1011,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
         // ★ 权威判断：后端 task_type 字段决定是初训还是精修
         const isRefine = data?.task_type === 'refine';
-        const p = data?.progress ?? data?.percent ?? 0;
-        const numP = Number(p) || 0;
+        // 仅供精修调试日志：后端原始 progress 字段（不再用于面板权威值，避免 round/floor 漂移）
+        const backendRawProgress = data?.progress ?? data?.percent ?? 0;
         // v1.3.1：进度条权威值 = max(后端 progress, step_info 的 X/Y 比率)
         //   后端 PROGRESS 解析现已修复（v1.3.1 子串匹配）；但为防任何陈旧，
         //   直接从 step_info 算 step/total 比率，永远与日志 PROGRESS=...step=X/Y 对得上。
@@ -993,6 +1028,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         }
         // ★ v2.60 精修模式：用本轮相对进度（而非累积总步数）
         //   后端 step_info 返回的是绝对步数（含初训+续训），精修需转为"本轮跑了多少"
+        // ★ v3.1：进度取「step_info 的 floor 比率」为单一真源，与列表/日志抽屉严格对齐。
+        //   原先的 max(numP, stepPct) 会在跨过半步时让后端 round 与前端 floor 各显示 1%，出现「列表 42% / 抽屉 41%」。
         let authoritativePct: number;
         let displayStepInfo: string = stepInfoStr;
         if (isRefine && stepMatch && rawStepTot > 0 && refineIters > 0) {
@@ -1004,11 +1041,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           const relativeCur = Math.max(0, rawStepCur - sourceStep); // 本轮已跑步数
           const relativeTot = Math.max(refineIters, relativeCur + 1); // 本轮目标 = 用户输入的 refineIters
           const refinePct = relativeTot > 0 ? Math.min(100, Math.floor((relativeCur * 100) / relativeTot)) : 0;
-          authoritativePct = Math.max(numP, refinePct);
+          authoritativePct = refinePct; // 精修同样以 step 比率 floor 为准
           // 显示格式："4667/7000"（本轮相对）而非 "4667/11666"（累积）
           displayStepInfo = `${relativeCur.toLocaleString()}/${relativeTot.toLocaleString()}`;
         } else {
-          authoritativePct = Math.max(numP, stepPct);
+          // 初训：单一真源 = step_info 比率（floor），与日志抽屉完全一致；
+        //   不再与后端 numP 取 max，避免后端 round 与前端 floor 出现 1% 漂移。
+          authoritativePct = stepPct;
         }
         // ★ v1.7 进度条直接用权威值覆盖（不再用 Math.max(prev, ...) 防止 cached 旧值卡住）
         //   之前用 Math.max 会导致前端从缓存恢复 5% 后卡死，真实进度 17% 显示不出来
@@ -1046,7 +1085,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             { ...prev[prev.length - 1], progress: Math.min(100, Math.max(0, authoritativePct)), stepInfo: displayStepInfo }
           ] : prev);
           // 调试日志：确认轮询数据正确（生产环境可移除）
-          console.log('[RefinePoll] progress=', p, 'stepInfo=', displayStepInfo, 'full=', JSON.stringify(data).slice(0, 200));
+          console.log('[RefinePoll] progress=', backendRawProgress, 'stepInfo=', displayStepInfo, 'full=', JSON.stringify(data).slice(0, 200));
         }
 
         if (data?.status === 'completed' || data?.state === 'completed') {
@@ -2201,7 +2240,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   SH 色彩间隔
-                  <Tooltip title="越小越早启用完整球谐色彩（颜色更丰富），但前期略增加计算。推荐 1000。">
+                  <Tooltip title="每隔多少步重建一次 SH 球谐色彩（控制色彩细节与显存）。调小=更细腻但更慢/占显存。注意：等于 1000 时等价于 openSplat 原生默认值，训练脚本不会把它传给 openSplat（即无效果），需调小才会生效。">
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2215,7 +2254,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   CPU 草稿倍数
-                  <Tooltip title="输入图整体缩小 → COLMAP+训练显著加速（CPU 草稿）。越大越快但细节越少；正式出高清请用 1 并配合精修。">
+                  <Tooltip title="输入图整体缩小 → COLMAP+训练显著加速（CPU 草稿）。越大越快但细节越少；正式出高清请用 1 并配合精修。注意：等于 1 时等价于原图，训练脚本不会把它传给 openSplat（即无效果），需 >1 才会生效。">
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2231,13 +2270,31 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-card-title">
                 🤖 AI 智能层
                 <Switch size="small" checked={aiEnabled} onChange={setAiEnabled} style={{ marginLeft: 4 }} />
-                <Tooltip title="引擎无关的 AI 副驾驶：loss 平台期自动早停；剔除模糊/重复图；参数顾问用规则+大模型（阿里/DeepSeek）分析训练状态给出优化建议。">
+                <Tooltip title="引擎无关的辅助层（非大模型自动调参）：①收敛早停=loss 平台期自动停（规则，省时）；②图片智能筛选=解析训练日志剔除异常图（防失败）；③参数顾问=规则实时建议，仅在已接入 LLM API 时升级为智能分析。">
                   <QuestionCircleOutlined className="os-set-helper" />
+                </Tooltip>
+                <Tooltip title={llmDetail || (llmStatus === 'ok' ? '已检测到可用 LLM 供应商，参数顾问将启用智能分析' : '点击抽屉可重新检测')}>
+                  <Tag
+                    color={llmStatus === 'ok' ? 'green' : llmStatus === 'fail' ? 'red' : 'default'}
+                    style={{ marginLeft: 6, fontSize: 11 }}
+                  >
+                    {llmStatus === 'ok'
+                      ? 'LLM 已接入'
+                      : llmStatus === 'fail'
+                        ? llmDetail.includes('insufficient_quota') || /配额不足|403/.test(llmDetail)
+                          ? 'LLM 配额耗尽'
+                          : llmDetail.includes('未配置')
+                            ? 'LLM 未配置'
+                            : 'LLM 探测失败'
+                        : llmStatus === 'checking'
+                          ? '检测中…'
+                          : 'LLM 状态未知'}
+                  </Tag>
                 </Tooltip>
               </div>
               <div className="os-set-ai-items">
                 <div className="os-set-ai-item">
-                  <span>🧠 收敛早停（省 30-60% 时间）</span>
+                  <span>🧠 收敛早停（loss 平台期自动停，省时）</span>
                   <Switch size="small" checked={aiEarlyStop} disabled={!aiEnabled} onChange={setAiEarlyStop} />
                 </div>
                 <div className="os-set-ai-item">
@@ -2245,7 +2302,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   <Switch size="small" checked={aiImageFilter} disabled={!aiEnabled} onChange={setAiImageFilter} />
                 </div>
                 <div className="os-set-ai-item">
-                  <span>🤖 参数顾问（规则/大模型分析）</span>
+                  <span>🤖 参数顾问（规则建议；接入 LLM 后升级智能分析）</span>
                   <Switch size="small" checked={aiParamAdvisor} disabled={!aiEnabled} onChange={setAiParamAdvisor} />
                 </div>
               </div>

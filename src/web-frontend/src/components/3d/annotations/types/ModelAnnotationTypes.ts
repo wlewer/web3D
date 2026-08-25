@@ -13,6 +13,26 @@
 
 import type * as THREE from 'three';
 
+/**
+ * 标注类型联合（AnnotationKind）。
+ * 设计为 pages/Annotation 中 AnnotationType（'pin'|'text'|'measure'|'shape'）的「超集」，
+ * 以便既有界面的 ExtendedAnnotation extends ModelAnnotation 仍能通过类型校验（不破坏其他界面）。
+ * - 'pin'：点标注（默认，兼容历史数据）
+ * - 'rect'：矩形区域热点（园区楼栋红框），配合 corners 渲染
+ */
+export type AnnotationKind = 'pin' | 'rect' | 'text' | 'measure' | 'shape';
+
+/**
+ * 空间标注内核：标注层级（park→building→floor→device）。
+ * - 0 = 园区/根（park）
+ * - 1 = 楼栋（building）
+ * - 2 = 楼层（floor）
+ * - 3 = 设备（device）
+ * undefined = 兼容扁平历史数据（无层级语义）。
+ * level 只承担「语义分层 + 排序/导航」，显隐由 minDist/maxDist（LOD）驱动。
+ */
+export type AnnotationLevel = 0 | 1 | 2 | 3;
+
 /** 热点标注数据 */
 export interface ModelAnnotation {
   /** 唯一ID */
@@ -26,18 +46,121 @@ export interface ModelAnnotation {
    * 记录的是模型变换前的原始坐标，显示时经 localToWorld 转换为世界坐标
    */
   position: [number, number, number];
+  /**
+   * ★ 表面法线（模型局部坐标系，E2 新增）
+   * 拾取模型表面时由 viewer26 回传（世界法线经 modelTransform 逆旋转转换）。
+   * 用于让媒体标注（logo/海报/视频）按墙面法线倾斜，真实贴墙而非 billboard。
+   */
+  normal?: [number, number, number];
+  /**
+   * ★ 媒体显示尺寸（px，G 新增）：选中媒体标注时 8 角点选择框拖拽调整。
+   * 屏幕实际大小 = mediaWidth × 距离缩放因子（近大远小跟随模型）。
+   * 缺省时按 40 基础宽高渲染。
+   */
+  mediaWidth?: number;
+  mediaHeight?: number;
+  /**
+   * ★ J：始终显示（穿透模式）
+   * true = 即使被模型遮挡也始终可见（X-Ray 效果，截图 1 那种）
+   * false（默认）= 启用遮挡检测，被模型挡时透明度降到 0.3
+   */
+  alwaysVisible?: boolean;
   /** Pin颜色（默认 #ff4757） */
   color?: string;
   /** 图标（emoji 或文本，可选） */
   icon?: string;
-  /** 外链列表（可选） */
-  links?: { label: string; url: string }[];
-  /** 关联图片URL（可选） */
+  /** 外链列表（可选）。★ 兼容双命名：旧数据用 `label`，新数据/其域标准用 `name`，读取时二者皆可 */
+  links?: { url: string; name?: string; label?: string }[];
+  /** 关联图片URL（可选，单图兼容字段） */
   image?: string;
+  /**
+   * ★ 媒体附件（S1 新增，其域标准：媒体上传 50M / 1920×1080 校验）。
+   * type=image/video；dataUrl 为上传后返回的 URL；size 字节；width/height 像素。
+   * data JSON 承载 → 零迁移；后端未来可加 /media/upload 落 MinIO/本地。
+   */
+  media?: {
+    type: 'image' | 'video';
+    dataUrl: string;
+    size: number;
+    width?: number;
+    height?: number;
+  };
+  /** ★ 副标题（S1 新增，弹窗/列表的次要信息行，其域 UI 的字段拆分） */
+  subtitle?: string;
+  /** ★ 归属模型 id（多模型合并预留，见实施卡片 C5；单模型场景可省略=当前模型） */
+  modelId?: string;
   /** 创建时间 */
   createdAt?: string;
   /** 最后更新时间 */
   updatedAt?: string;
+
+  /**
+   * 标注类型（默认 'pin'）。
+   * 取值见 AnnotationKind（'pin'|'rect'|'text'|'measure'|'shape'）。
+   * - 'pin'：点标注（原行为，兼容历史数据）
+   * - 'rect'：矩形区域热点（楼栋红框），配合 corners 渲染
+   */
+  type?: AnnotationKind;
+  /**
+   * 矩形热点：4 个角点的「模型局部坐标」（与 position 同坐标系，跟随模型变换）。
+   * 顺序建议为四边形四角，渲染时取投影后的屏幕包围盒画 CSS box。
+   */
+  corners?: [number, number, number][];
+  /** ★ 数据绑定：点击该标注时联动刷新的看板数据源（数字孪生核心） */
+  binding?: {
+    /** 数据源类型 */
+    source: 'mock' | 'rest' | 'ws';
+    /** 数据接口地址（rest/ws 用），mock 源可省略 */
+    endpoint?: string;
+    /** 字段映射表：数据源 JSON 路径 → 看板 slot 显示名 */
+    fields: Record<string, string>;
+    /** 点击标注时要刷新的看板卡片 pluginId 列表 */
+    refreshCards: string[];
+  };
+
+  // ========== 空间标注内核：层级树 + 多级 LOD（PH3-A） ==========
+  /**
+   * 父节点 id：park→building→floor→device 层级树的挂载点。
+   * undefined = 顶层/无层级（兼容扁平历史数据）。
+   */
+  parentId?: string;
+  /** 层级语义（0=园区 1=楼栋 2=楼层 3=设备），undefined=扁平数据；显隐由 minDist/maxDist 驱动 */
+  level?: AnnotationLevel;
+  /**
+   * 标注级 LOD 下限：与相机距离小于该值时隐藏（0/undefined=不限制）。
+   * 用于「相机太近时隐藏大类铭牌/红框」，配合 level 实现近看设备、远看楼栋。
+   */
+  minDist?: number;
+  /**
+   * 标注级 LOD 上限：与相机距离大于该值时隐藏。
+   * undefined/0 = 回退全局 maxDisplayDistance（Editor 默认 20，0=不限制）。
+   * 优先级：标注级 maxDist > 全局 maxDisplayDistance。
+   */
+  maxDist?: number;
+  /** 同层级渲染顺序（z 序，小值先渲染/在下层） */
+  sortOrder?: number;
+  /**
+   * ★ Popup 在「模型局部坐标系」中的偏移位置。
+   *   未设置时默认 [0.5, 0.3, 0]（pin 右侧上方一点）。
+   *   设置后 Popup 就"住在 3D 空间"——相机旋转 parallax 正确、大小随距离变化，
+   *   不再像以前钉在屏幕上的浮层。这是「卡片有方位立体空间感」效果的根。
+   */
+  popupOffset?: [number, number, number];
+}
+
+/** 标注数据绑定契约：3D 标注 ↔ 实时数据源 映射（回答「针对3D模型动态调控看板数据对应」） */
+export interface AnnotationBinding {
+  /** 数据源类型 */
+  source: 'mock' | 'rest' | 'ws';
+  /** 数据接口地址（rest/ws 用），mock 源可省略 */
+  endpoint?: string;
+  /**
+   * 字段映射：把数据源返回 JSON 的字段路径 映射到 看板卡片的 slot（显示名）。
+   * 例：{ '温度(℃)': 'env.temperature', '告警数': 'alarms.count' }
+   */
+  fields: Record<string, string>;
+  /** 点击该标注时要刷新的看板卡片 pluginId 列表（本阶段统一为 'hud.env-monitor'） */
+  refreshCards: string[];
 }
 
 /** 数据保存策略 */
@@ -57,6 +180,10 @@ export interface ModelAnnotationEditorProps {
   initialAnnotations?: ModelAnnotation[];
   /** 是否允许编辑（默认 false = 只查看） */
   editable?: boolean;
+  /** ★ 编辑模式下点击模型新增标注的类型（默认 'pin'，可选 'rect' 矩形热点） */
+  addType?: 'pin' | 'rect';
+  /** ★ 选中标注回调（用于外部联动看板等；不影响内部选中态，向后兼容） */
+  onSelect?: (a: ModelAnnotation) => void;
   /** 默认是否进入编辑模式（默认 false） */
   defaultEditMode?: boolean;
 
@@ -111,6 +238,9 @@ export interface ModelAnnotationEditorRef {
   // ========== 视角 ==========
   /** 相机平滑飞到指定标注（需配合 focus 回调） */
   focusAnnotation: (id: string) => void;
+  /** ★ 透传子 viewer 的相机引用（供 6 视图罗盘/外部相机控件直接读 camera，无需触碰 Base3DViewer）。
+   *  返回 null 时表示子 viewer 尚未就绪。 */
+  getCamera?: () => THREE.Camera | null;
 
   // ========== 渲染 ==========
   setVisibility: (show: boolean) => void;
@@ -136,6 +266,11 @@ export interface AnnotationScreenPos {
 export interface AnnotationViewerHandle {
   /** 获取模型对象 */
   getModel: () => THREE.Object3D | null;
+  /**
+   * ★ 多模型合并预留（C5，S1 起类型占位）：按 modelId 取模型节点做投影。
+   * 未实现时返回 null，Layer 回退单模型 getModel()——现有调用零影响。
+   */
+  getModelById?: (modelId: string) => THREE.Object3D | null;
   /** 获取相机对象 */
   getCamera: () => THREE.Camera | null;
   /** 获取模型当前世界缩放值（供 Pin 自然缩放） */
@@ -144,6 +279,8 @@ export interface AnnotationViewerHandle {
   getSize: () => { width: number; height: number };
   /** 世界坐标拾取（点击模型表面返回世界坐标） */
   pickPoint: (clientX: number, clientY: number) => THREE.Vector3 | null;
+  /** 将模型局部坐标投影到容器屏幕坐标（调试用，可选） */
+  projectLocalPoint?: (local: [number, number, number]) => { x: number; y: number; z: number } | null;
   /** 监听相机变化（每帧回调） */
   onFrame?: (cb: () => void) => () => void;
   /** 相机飞行到指定标注（可选，需viewer支持） */

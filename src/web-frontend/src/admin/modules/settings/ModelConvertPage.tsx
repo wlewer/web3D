@@ -15,7 +15,8 @@
  * - 界面紧凑无浪费空间
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Card, Upload, Button, Select, Radio, Space, Table, Tag, Progress, Typography, Empty, Tooltip, Row, Col, Modal, List, theme,  } from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
+import { Upload, Button, Select, Space, Tag, Progress, Typography, Empty, Tooltip, Modal, List, Alert, Divider, theme } from 'antd';
 import { message } from '@/shared/message';
 import {
   InboxOutlined, SwapOutlined, DownloadOutlined,
@@ -27,7 +28,6 @@ import { axiosInstance } from '@/admin/core/providers';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 
 const { Text } = Typography;
-const { Dragger } = Upload;
 const { Option } = Select;
 
 /* ========== 仅保留核心目标格式 ========== */
@@ -63,7 +63,6 @@ interface ConvertRecord {
 
 const ModelConvertPage: React.FC = () => {
   const [targetFormat, setTargetFormat] = useState('auto');
-  const [quality, setQuality] = useState('standard');
   const [fileList, setFileList] = useState<any[]>([]);
   const [records, setRecords] = useState<ConvertRecord[]>([]);
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
@@ -266,7 +265,7 @@ const ModelConvertPage: React.FC = () => {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('target_format', targetFormat);
-      formData.append('quality', quality);
+      formData.append('quality', 'standard');
       const res = await axiosInstance.post('/settings/model-convert/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 300000,
@@ -316,7 +315,7 @@ const ModelConvertPage: React.FC = () => {
       const res = await axiosInstance.post('/settings/model-convert/from-library', {
         model_id: model.id,
         target_format: targetFormat,
-        quality: quality,
+        quality: 'standard',
       }, { timeout: 180000 });
       const taskId = res.data.taskId;
       if (!taskId) {
@@ -655,85 +654,67 @@ const ModelConvertPage: React.FC = () => {
   const viewerUrl = previewRecord ? buildViewerUrl(previewRecord) : '';
 
   return (
-    <div style={{ padding: '0 12px 24px 12px', height: '100%', overflow: 'auto' }}>
-      {/* ========== 标题栏（紧凑） ========== */}
-      <Row gutter={10} style={{ marginBottom: 10 }}>
-        <Col span={24}>
-          <div style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            padding: '6px 14px',
-            background: 'linear-gradient(135deg, #667eea15, #764ba215)',
-            borderRadius: 8, border: '1px solid rgba(102,126,234,0.1)',
-          }}>
-            <Space size={10}>
-              <div style={{
-                width: 26, height: 26, borderRadius: 6,
-                background: 'linear-gradient(135deg, #667eea, #764ba2)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-              }}>
-                <SwapOutlined style={{ color: '#fff', fontSize: 13 }} />
-              </div>
-              <Text strong style={{ fontSize: 14 }}>模型格式转换</Text>
-              <Text type="secondary" style={{ fontSize: 11 }}>GSplat → 流式加载格式 (meta.json + .webp)</Text>
-            </Space>
-            <Space size={6}>
-              <Select value={targetFormat} onChange={setTargetFormat}
-                size="small" style={{ width: 140 }}
-                dropdownStyle={{ minWidth: 200 }}>
-                {FORMAT_OPTIONS.map(f => (
-                  <Option key={f.value} value={f.value}>
-                    <Tooltip title={f.desc}>{f.label}</Tooltip>
-                  </Option>
-                ))}
-              </Select>
-              <Button size="small" icon={<DatabaseOutlined />}
-                onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }} />
-              <Button size="small" icon={<FolderOpenOutlined />}
-                onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }} />
-            </Space>
-          </div>
-        </Col>
-      </Row>
+    <div style={{ padding: '0 12px 24px 12px' }}>
+      {/* ========== 顶部操作条（单行紧凑 + 标题合并） ========== */}
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        padding: '8px 12px', marginBottom: 10,
+        background: '#fff', borderRadius: 8, border: '1px solid #f0f0f0',
+      }}>
+        {/* 左侧：标题 + 记录数（替代原 UnifiedTable toolbar 行）*/}
+        <Space size={6}>
+          <SwapOutlined style={{ color: token.colorPrimary }} />
+          <Text strong style={{ fontSize: 14 }}>转换记录</Text>
+          <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
+        </Space>
 
-      {/* ========== 上传区 + 操作（一行紧凑布局） ========== */}
-      <Row gutter={10} style={{ marginBottom: 10 }}>
-        <Col span={6}>
-          <Dragger {...uploadProps}
-            style={{ height: 80, overflow: 'hidden', padding: '4px 0' }}>
-            <p className="ant-upload-drag-icon" style={{ margin: 0, fontSize: 16, lineHeight: '20px' }}>
-              <InboxOutlined /></p>
-            <p className="ant-upload-text" style={{ margin: '1px 0', fontSize: 11 }}>拖拽/点击上传 GSplat 模型</p>
-            <p className="ant-upload-hint" style={{ margin: 0, fontSize: 10, lineHeight: '14px' }}>
-              .ply .spz .sog .splat .compressed.ply .ksplat
-            </p>
-          </Dragger>
-        </Col>
-        <Col span={18}>
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 8, height: '100%',
-            padding: '0 10px', background: 'rgba(102,126,234,0.04)',
-            borderRadius: 8, border: '1px solid rgba(102,126,234,0.08)',
-          }}>
-            <Button type="primary" size="small"
-              icon={<SwapOutlined />}
-              onClick={handleConvert}
-              disabled={fileList.length === 0}>
-              转换 {fileList.length > 0 ? `(${fileList.length})` : ''}
-            </Button>
-            <Radio.Group value={quality} onChange={e => setQuality(e.target.value)} size="small">
-              {[{ v: 'standard', l: '标准' }, { v: 'high', l: '高质量' }, { v: 'ultra', l: '极致' }]
-                .map(q => (<Radio.Button key={q.v} value={q.v}>{q.l}</Radio.Button>))}
-            </Radio.Group>
-            {fileList.length > 0 && (
-              <Text type="secondary" style={{ fontSize: 11 }}>已选 {fileList.length} 文件</Text>
-            )}
-            <div style={{ flex: 1 }} />
-            <Text type="secondary" style={{ fontSize: 10 }}>
-              🔄 <b>自动流式</b> → meta.json + .webp 纹理 &nbsp;|&nbsp; 如需其他输出格式可下拉切换
-            </Text>
-          </div>
-        </Col>
-      </Row>
+        <Divider type="vertical" style={{ margin: '0 4px', height: 18 }} />
+
+        {/* 上传：单按钮 + 文件名 */}
+        <Upload {...uploadProps} showUploadList={false}>
+          <Button size="small" icon={<InboxOutlined />}>选择文件</Button>
+        </Upload>
+        {fileList.length > 0 && (
+          <Space size={6} wrap>
+            {fileList.map((f: any) => (
+              <span key={f.uid} style={{
+                display: 'inline-flex', alignItems: 'center', gap: 6, height: 26,
+                padding: '0 8px 0 10px', borderRadius: 13,
+                background: '#e6f4ff', color: '#0958d9', fontSize: 12, maxWidth: 200,
+              }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                <span style={{ cursor: 'pointer', fontWeight: 700, opacity: 0.6 }}
+                  onClick={(e) => { e.stopPropagation(); setFileList(prev => prev.filter(x => x.uid !== f.uid)); }}>✕</span>
+              </span>
+            ))}
+          </Space>
+        )}
+
+        {/* 格式：默认流式，直接显示当前值 */}
+        <Select value={targetFormat} onChange={setTargetFormat}
+          size="small" style={{ width: 160 }}
+          dropdownStyle={{ minWidth: 220 }}>
+          {FORMAT_OPTIONS.map(f => (
+            <Option key={f.value} value={f.value}>
+              <Tooltip title={f.desc}>{f.label}</Tooltip>
+            </Option>
+          ))}
+        </Select>
+
+        {/* 转换按钮紧跟格式下拉（操作流：准备→选格式→触发） */}
+        <Button type="primary" size="small" icon={<SwapOutlined />}
+          onClick={handleConvert} disabled={fileList.length === 0}>
+          转换 {fileList.length > 0 ? `(${fileList.length})` : ''}
+        </Button>
+
+        <div style={{ flex: 1 }} />
+
+        {/* 右侧次要动作 */}
+        <Button size="small" icon={<DatabaseOutlined />}
+          onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}>模型库</Button>
+        <Button size="small" icon={<FolderOpenOutlined />}
+          onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }}>本地模型库</Button>
+      </div>
 
       {/* ========== 模型库选择弹窗 ========== */}
       <Modal title={
@@ -841,13 +822,19 @@ const ModelConvertPage: React.FC = () => {
       </Modal>
 
       {/* ========== 本地路径导入弹窗 ========== */}
-      <Modal title={<Space><FolderOpenOutlined />从本地目录选择</Space>}
+      <Modal title={<Space><FolderOpenOutlined />从本地目录选择模型</Space>}
         open={localPathModal}
         onCancel={() => { setLocalPathModal(false); setLocalSelectedFile(null); }}
         onOk={handleRegisterSelected}
         okText={localSelectedFile ? `注册 (${localSelectedFile.split(/[\\/]/).pop()})` : '请先选择文件'}
         okButtonProps={{ disabled: !localSelectedFile }}
         width={680}>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12, fontSize: 12 }}
+          message="本入口仅把已存在的本地文件直接登记到列表（免上传、免转换）。顶部「格式」选择器对此弹窗无效——如需按当前格式转换，请用「选择文件」或「模型库」。"
+        />
         {localScanLoading ? (
           <div style={{ textAlign: 'center', padding: '30px 0' }}>
             <LoadingOutlined style={{ fontSize: 28, color: token.colorPrimary }} />
@@ -856,41 +843,65 @@ const ModelConvertPage: React.FC = () => {
         ) : localScanResults.length === 0 ? (
           <Empty description="本地未找到模型文件" />
         ) : (
-          <List
-            dataSource={localScanResults}
-            rowKey="path"
-            style={{ maxHeight: 400, overflow: 'auto' }}
-            renderItem={(item: any) => {
-              const isSelected = localSelectedFile === item.path;
-              const colorMap: Record<string, string> = { ply: '#52c41a', splat: '#1677ff', sog: '#eb2f96', glb: '#722ed1' };
-              return (
-                <List.Item
-                  onClick={() => setLocalSelectedFile(isSelected ? null : item.path)}
-                  style={{ cursor: 'pointer', background: isSelected ? token.colorPrimaryBg : undefined, borderRadius: 6, padding: '4px 10px' }}
-                  extra={
-                    <Space size={6}>
-                      <Tag color={colorMap[item.format] || 'default'}>{item.format.toUpperCase()}</Tag>
-                      <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{item.size_mb}MB</Text>
-                    </Space>
-                  }>
-                  <List.Item.Meta
-                    avatar={<FileTextOutlined style={{ fontSize: 20, color: isSelected ? token.colorPrimary : token.colorTextTertiary }} />}
-                    title={
+          <div>
+            {(() => {
+              const groups: Record<string, any[]> = { converted: [], supersplat: [] };
+              localScanResults.forEach((r: any) => {
+                if (r.dir === 'converted') groups.converted.push(r);
+                else groups.supersplat.push(r);
+              });
+              const renderItem = (item: any) => {
+                const isSelected = localSelectedFile === item.path;
+                const colorMap: Record<string, string> = { ply: '#52c41a', splat: '#1677ff', sog: '#eb2f96', glb: '#722ed1' };
+                return (
+                  <List.Item
+                    onClick={() => setLocalSelectedFile(isSelected ? null : item.path)}
+                    style={{ cursor: 'pointer', background: isSelected ? token.colorPrimaryBg : undefined, borderRadius: 6, padding: '4px 10px' }}
+                    extra={
                       <Space size={6}>
-                        <Text style={{ fontSize: 12 }}>{item.name}</Text>
-                        <Tag style={{ fontSize: 9, lineHeight: '14px' }}>{item.dir}</Tag>
+                        <Tag color={colorMap[item.format] || 'default'}>{item.format.toUpperCase()}</Tag>
+                        <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{item.size_mb}MB</Text>
                       </Space>
-                    }
-                    description={
-                      <Text type="secondary" style={{ fontSize: 10, fontFamily: 'Consolas, monospace' }} ellipsis>
-                        {item.path}
-                      </Text>
-                    }
-                  />
-                </List.Item>
+                    }>
+                    <List.Item.Meta
+                      avatar={<FileTextOutlined style={{ fontSize: 20, color: isSelected ? token.colorPrimary : token.colorTextTertiary }} />}
+                      title={
+                        <Space size={6}>
+                          <Text style={{ fontSize: 12 }}>{item.name}</Text>
+                          <Tag style={{ fontSize: 9, lineHeight: '14px' }}>{item.dir}</Tag>
+                        </Space>
+                      }
+                      description={
+                        <Text type="secondary" style={{ fontSize: 10, fontFamily: 'Consolas, monospace' }} ellipsis>
+                          {item.path}
+                        </Text>
+                      }
+                    />
+                  </List.Item>
+                );
+              };
+              return (
+                <>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: token.colorSuccess, margin: '4px 0 4px' }}>
+                    ✅ 已转换的流式资产（直接预览，免转换）
+                  </div>
+                  {groups.converted.length === 0 ? (
+                    <Text type="secondary" style={{ fontSize: 11 }}>（无）</Text>
+                  ) : (
+                    <List dataSource={groups.converted} rowKey="path" style={{ maxHeight: 200, overflow: 'auto' }} renderItem={renderItem} />
+                  )}
+                  <div style={{ fontSize: 12, fontWeight: 600, color: token.colorWarning, margin: '12px 0 4px' }}>
+                    ⚠️ 源文件（如需转换请用顶部「选择文件」上传）
+                  </div>
+                  {groups.supersplat.length === 0 ? (
+                    <Text type="secondary" style={{ fontSize: 11 }}>（无）</Text>
+                  ) : (
+                    <List dataSource={groups.supersplat} rowKey="path" style={{ maxHeight: 200, overflow: 'auto' }} renderItem={renderItem} />
+                  )}
+                </>
               );
-            }}
-          />
+            })()}
+          </div>
         )}
       </Modal>
 
@@ -916,18 +927,16 @@ const ModelConvertPage: React.FC = () => {
       </Modal>
 
       {/* ========== 转换记录 ========== */}
-      <Card size="small" styles={{ body: { padding: '8px 12px' } }}
-        title={
-          <Space size={8}>
-            <span style={{ fontSize: 13 }}>转换记录</span>
-            <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
-          </Space>
-        }>
-        <Table columns={columns} dataSource={records} rowKey="id" size="small"
-          scroll={{ x: 900 }}
-          pagination={records.length > 10 ? { pageSize: 10, showSizeChanger: true } : false}
-          locale={{ emptyText: <Empty description="暂无记录，上传文件开始转换" /> }} />
-      </Card>
+      <UnifiedTable
+        storageKey="admin_model_convert"
+        size="small"
+        rowKey="id"
+        columns={columns}
+        dataSource={records}
+        scroll={{ x: 900 }}
+        pagination={{ pageSize: 10, showSizeChanger: true, showQuickJumper: true }}
+        emptyText={<Empty description="暂无记录，上传文件开始转换" />}
+      />
     </div>
   );
 };

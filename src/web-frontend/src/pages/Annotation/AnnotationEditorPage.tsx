@@ -23,6 +23,10 @@ import { fetchPublicModels } from '../Gallery/gallery.api';
 import { AnnotationLayer } from '../../components/annotation';
 import type { ModelAnnotation } from '../../components/3d/annotations/types/ModelAnnotationTypes';
 import { useTranslation, formatMessage } from '../../i18n';
+import { buildApiUrl } from '../../utils/apiConfig';
+import { fetchAnnotations, saveAnnotations } from '../../components/3d/annotations/api/annotation.api';
+import { AnnotationEditModal, type AnnotationModalData } from '../../components/3d/annotations/AnnotationEditModal';
+import { StatusBar } from '../../components/3d/annotations/StatusBar';
 
 // ============================================================
 // 类型定义
@@ -260,7 +264,7 @@ const DEFAULT_DECORATION: DecorationSettings = {
   lightIntensity: 1.0,
 };
 
-const API_BASE = '/api/v1';
+// 地址统一走 buildApiUrl（红线3：禁硬编码 /api/v1，支持部署时覆盖 base）
 
 // ============================================================
 // 工具定义
@@ -305,6 +309,10 @@ export function AnnotationEditorPage({
   const [annotations, setAnnotations] = useState<ExtendedAnnotation[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  // ★ 中央模态（其域两步走：命中缓存 → 填表 → 确认落点）
+  const [pendingPick, setPendingPick] = useState<[number, number, number] | null>(null);
+  const [editModalOpen, setEditModalOpen] = useState(false);
 
   // UI 状态
   const [activeTool, setActiveTool] = useState<ToolType>('pin');
@@ -375,38 +383,58 @@ export function AnnotationEditorPage({
   useEffect(() => { loadModels(); }, [loadModels]);
   useEffect(() => { setEditing(false); setSaveBanner(''); }, [currentModel?.id]);
 
-  // ---------- 从数据库加载标注（共享逻辑） ----------
-  const loadAnnotationsFromMeta = useCallback((model: GalleryModelItem | null) => {
+  // ---------- 标注归一化（保留扩展字段，避免 type/severity 等丢失） ----------
+  const normalizeAnnotations = (raw: any[], isZh: boolean): ExtendedAnnotation[] => {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((a, i) => {
+      const pos = Array.isArray(a?.position) && a.position.length === 3
+        ? [a.position[0], a.position[1], a.position[2]] as [number, number, number]
+        : [0, 0, 0];
+      return {
+        ...a,
+        id: a?.id || `ann-${i}`,
+        title: a?.title || (isZh ? '标注' : 'Annotation'),
+        description: a?.description || '',
+        position: pos,
+        color: a?.color || '#ff4757',
+        size: a?.size || 24,
+        opacity: a?.opacity ?? 1,
+        shadow: a?.shadow ?? true,
+        strokeColor: a?.strokeColor || 'rgba(255,255,255,0.3)',
+        strokeWidth: a?.strokeWidth || 1,
+        animation: a?.animation || 'none',
+        locked: a?.locked || false,
+        visible: a?.visible !== false,
+        order: a?.order ?? i,
+        icon: a?.icon || '',
+        links: a?.links || [],
+        image: a?.image || '',
+        createdAt: a?.createdAt,
+        updatedAt: a?.updatedAt,
+      };
+    });
+  };
+
+  // ---------- 从数据库加载标注（表优先 + blob 兜底，零丢失） ----------
+  const loadAnnotationsFromMeta = useCallback(async (model: GalleryModelItem | null) => {
+    if (!model?.id) { setAnnotations([]); return; }
+    try {
+      const arr = await fetchAnnotations(model.id, localStorage.getItem('token') || undefined);
+      if (arr.length) {
+        setAnnotations(normalizeAnnotations(arr, isZh));
+        return;
+      }
+    } catch (e) {
+      console.warn('[AnnotationEditor] 标注表读取失败，回退 blob:', e);
+    }
+    // 回退：metadata_json.annotations
     const meta = model?.metadata_json;
     if (meta && Array.isArray(meta.annotations)) {
-      const loaded: ExtendedAnnotation[] = (meta.annotations as any[]).map((a, i) => ({
-        id: a.id || `ann-${i}`,
-        title: a.title || (isZh ? '标注' : 'Annotation'),
-        description: a.description || '',
-        position: Array.isArray(a.position) && a.position.length === 3
-          ? [a.position[0], a.position[1], a.position[2]] as [number, number, number]
-          : [0, 0, 0],
-        color: a.color || '#ff4757',
-        size: a.size || 24,
-        opacity: a.opacity ?? 1,
-        shadow: a.shadow ?? true,
-        strokeColor: a.strokeColor || 'rgba(255,255,255,0.3)',
-        strokeWidth: a.strokeWidth || 1,
-        animation: a.animation || 'none',
-        locked: a.locked || false,
-        visible: a.visible !== false,
-        order: a.order ?? i,
-        icon: a.icon || '',
-        links: a.links || [],
-        image: a.image || '',
-        createdAt: a.createdAt,
-        updatedAt: a.updatedAt,
-      }));
-      setAnnotations(loaded);
+      setAnnotations(normalizeAnnotations(meta.annotations, isZh));
     } else {
       setAnnotations([]);
     }
-  }, []);
+  }, [isZh]);
 
   useEffect(() => {
     loadAnnotationsFromMeta(currentModel);
@@ -597,20 +625,30 @@ export function AnnotationEditorPage({
       if (d.type === 'pick:result' && Array.isArray(d.position) && d.position.length === 3) {
         if (fallbackTimer) window.clearTimeout(fallbackTimer);
         const pos: [number, number, number] = [d.position[0], d.position[1], d.position[2]];
-        placeAnnotationAt(pos);
+        // ★ S1 两步走第一步：缓存命中点 + 打开中央模态（确认后才落点），其域标准交互
+        setPendingPick(pos);
+        setPlacingMode(false);
+        setPlacingMsg('');
+        setEditModalOpen(true);
       } else if (d.type === 'pick:error') {
         console.warn('[AnnotationEditor] pick 失败，降级为原点创建:', d.message);
         if (fallbackTimer) window.clearTimeout(fallbackTimer);
-        placeAnnotationAt([0, 0, 0]);
+        setPendingPick([0, 0, 0]);
+        setPlacingMode(false);
+        setPlacingMsg('');
+        setEditModalOpen(true);
       } else if (d.type === 'pick:done') {
         setPlacingMode(false);
         setPlacingMsg('');
       }
     };
-    // 健壮兜底：发出 pick 后 1.5s 内未收到结果/错误，自动在原点创建（防止引擎未就绪导致卡死）
+    // 健壮兜底：发出 pick 后 1.5s 内未收到结果/错误，缓存原点并弹模态（防止引擎未就绪导致卡死）
     fallbackTimer = window.setTimeout(() => {
       console.warn('[AnnotationEditor] pick 超时，降级为原点创建');
-      placeAnnotationAt([0, 0, 0]);
+      setPendingPick([0, 0, 0]);
+      setPlacingMode(false);
+      setPlacingMsg('');
+      setEditModalOpen(true);
     }, 1500);
     window.addEventListener('message', onMsg);
     // ESC 在捕获阶段处理（早于 iframe 内 PlayCanvas 的 keydown），确保放置模式可退出
@@ -631,14 +669,17 @@ export function AnnotationEditorPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placingMode, annotations, pushUndo, isZh]);
 
-  // 在指定世界坐标放置新标注（按 activeTool 类型创建对应标注）
-  const placeAnnotationAt = useCallback((pos: [number, number, number]) => {
+  // 在指定世界坐标放置新标注（按 activeTool 类型创建对应标注；★ S1 支持模态表单 patch 覆盖）
+  const placeAnnotationAt = useCallback((
+    pos: [number, number, number],
+    patch?: Partial<Pick<ExtendedAnnotation, 'title' | 'subtitle' | 'description' | 'links' | 'media'>>,
+  ) => {
     const seqNum = annotations.length + 1;
     const baseAnn: ExtendedAnnotation = {
       id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       type: activeTool === 'select' ? 'pin' : (activeTool as ExtendedAnnotation['type']),
       number: seqNum,
-      title: (() => {
+      title: patch?.title ?? (() => {
         switch (activeTool) {
           case 'text': return isZh ? `文字标牌 ${seqNum}` : `Text ${seqNum}`;
           case 'measure': return isZh ? `测距 ${seqNum}` : `Measure ${seqNum}`;
@@ -646,10 +687,13 @@ export function AnnotationEditorPage({
           default: return `${isZh ? '标注' : 'Pin'} ${seqNum}`;
         }
       })(),
-      description: '',
+      subtitle: patch?.subtitle,
+      description: patch?.description ?? '',
       richContent: '',
       position: pos,
       points: [pos],
+      links: patch?.links,
+      media: patch?.media,
       color: COLOR_PRESETS[annotations.length % COLOR_PRESETS.length],
       size: 24,
       opacity: 1,
@@ -720,6 +764,29 @@ export function AnnotationEditorPage({
     setPlacingMsg('');
   }, [annotations, activeTool, isZh, pushUndo, toolDefaults]);
 
+  // ★ 中央模态：确认落点（两步走第二步）——用表单数据覆盖默认标题/副标题/详情/链接/媒体
+  const handleModalConfirm = useCallback((data: AnnotationModalData) => {
+    const pos = pendingPick ?? [0, 0, 0];
+    placeAnnotationAt(pos, {
+      title: data.title,
+      subtitle: data.subtitle,
+      description: data.description,
+      links: data.links,
+      media: data.media,
+    });
+    setEditModalOpen(false);
+    setPendingPick(null);
+  }, [pendingPick, placeAnnotationAt]);
+
+  // 中央模态：取消（清缓存、退出拾取模式、不落点）
+  const handleModalCancel = useCallback(() => {
+    setEditModalOpen(false);
+    setPendingPick(null);
+    setPlacingMode(false);
+    setPlacingMsg('');
+    postToEngine({ type: 'pick', enable: false });
+  }, [postToEngine]);
+
   const handleSave = useCallback(async () => {
     if (!currentModel?.id) return;
     if (saving) return; // 防止并发保存
@@ -727,23 +794,13 @@ export function AnnotationEditorPage({
     setSaveBanner(isZh ? '💾 正在保存...' : '💾 Saving...');
     try {
       const existingMeta = currentModel.metadata_json || {};
-      // 完整持久化所有字段，避免 opacity/shadow/stroke/animation/locked/visible 丢失
+      // ★ 全量保留标注字段（...a）：白名单曾漏掉 parentId/level/minDist/maxDist/sortOrder/
+      //   popupOffset/binding/corners → 层级树与 LOD 落表即丢失（2026-08-24 修复）；
+      //   后端 data 列本就是「前端完整对象」设计，白名单反而违背零迁移扩展。仅覆盖 updatedAt。
       const forBackend = annotations.map(a => ({
-        id: a.id, title: a.title, description: a.description,
-        position: a.position, color: a.color, size: a.size, opacity: a.opacity,
-        shadow: a.shadow, strokeColor: a.strokeColor, strokeWidth: a.strokeWidth,
-        animation: a.animation, locked: a.locked, visible: a.visible,
-        order: a.order ?? 0, icon: a.icon, links: a.links, image: a.image,
-        // 扩展字段
-        type: a.type, number: a.number,
-        severity: a.severity, status: a.status, category: a.category, owner: a.owner,
-        dueDate: a.dueDate, priority: a.priority, tags: a.tags,
-        measureValue: a.measureValue, measureUnit: a.measureUnit, quantity: a.quantity,
-        rating: a.rating, standardValue: a.standardValue, richContent: a.richContent,
-        images: a.images, points: a.points,
-        decorBg: a.decorBg, decorLeader: a.decorLeader, decorBorder: a.decorBorder,
-        decorRadius: a.decorRadius, decorFontSize: a.decorFontSize, decorIcon: a.decorIcon,
-        createdAt: a.createdAt, updatedAt: new Date().toISOString(),
+        ...a,
+        id: a.id,
+        updatedAt: new Date().toISOString(),
       }));
       const nextMeta = { ...existingMeta, annotations: forBackend };
       const token = localStorage.getItem('token');
@@ -751,18 +808,30 @@ export function AnnotationEditorPage({
         setSaveBanner(isZh ? '⚠️ 未登录，无法保存（请先登录）' : '⚠️ Not logged in, cannot save');
         return;
       }
-      const resp = await fetch(`${API_BASE}/models/${currentModel.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ metadata_json: nextMeta }),
-      });
-      if (!resp.ok) {
-        if (resp.status === 401) {
+      // 1) 结构化表（主真源）
+      try {
+        await saveAnnotations(currentModel.id, forBackend, token);
+      } catch (e) {
+        const msg = (e as any)?.message || '';
+        if (msg.includes('401')) {
           setSaveBanner(isZh ? '⚠️ 登录已过期，请重新登录' : '⚠️ Session expired, please login again');
         } else {
-          setSaveBanner(formatMessage(t.annotationEditor.saveFailed, { status: resp.status }));
+          setSaveBanner(formatMessage(t.annotationEditor.saveFailed, { status: msg }));
         }
         return;
+      }
+      // 2) 镜像到 metadata_json.annotations（过渡期向后兼容，P5 后移除）
+      try {
+        const blobResp = await fetch(buildApiUrl(`/models/${currentModel.id}`), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ metadata_json: nextMeta }),
+        });
+        if (!blobResp.ok) {
+          console.warn('[AnnotationEditor] blob 镜像保存失败（表已存，过渡期可接受）:', blobResp.status);
+        }
+      } catch (e) {
+        console.warn('[AnnotationEditor] blob 镜像保存异常（表已存）:', e);
       }
       setCurrentModel(prev => prev ? { ...prev, metadata_json: nextMeta } : prev);
       setSaveBanner(`✅ ${formatMessage(t.annotationEditor.savedBanner, { count: annotations.length })}`);
@@ -1658,22 +1727,30 @@ export function AnnotationEditorPage({
         </aside>
       </div>
 
-      {/* ==================== 底部状态栏 ==================== */}
-      <footer className="ann-v2-statusbar">
-        <span>{isZh ? '工具' : 'Tool'}: {(() => { const tb = TOOLS.find(t => t.id === activeTool); return tb ? (isZh ? tb.labelZh : tb.label) : activeTool; })()}</span>
-        <div className="ann-v2-statusbar-sep" />
-        <span>{isZh ? '标注' : 'Annotations'}: {annotations.length}</span>
-        {selectedIds.size > 0 && (
-          <>
-            <div className="ann-v2-statusbar-sep" />
-            <span>{isZh ? '已选' : 'Selected'}: {selectedIds.size}</span>
-          </>
-        )}
-        <div className="ann-v2-statusbar-spacer" />
-        <span>{currentModel?.name || '-'}</span>
-        <div className="ann-v2-statusbar-sep" />
-        <span>{editing ? `✏️ ${t.annotationEditor.editingStatus}` : `👁 ${t.annotationEditor.readOnly}`}</span>
-      </footer>
+      {/* ==================== 底部状态栏（F5：独立组件，props 解耦） ==================== */}
+      <StatusBar
+        isZh={isZh}
+        toolLabel={(() => {
+          const tb = TOOLS.find(t => t.id === activeTool);
+          return tb ? (isZh ? tb.labelZh : tb.label) : activeTool;
+        })()}
+        annotationCount={annotations.length}
+        selectedCount={selectedIds.size}
+        modelName={currentModel?.name}
+        editing={editing}
+        editingStatusText={t.annotationEditor.editingStatus}
+        readOnlyText={t.annotationEditor.readOnly}
+      />
+
+      {/* ==================== 中央模态（其域两步走） ==================== */}
+      <AnnotationEditModal
+        open={editModalOpen}
+        isZh={isZh}
+        mode="create"
+        position={pendingPick}
+        onCancel={handleModalCancel}
+        onConfirm={handleModalConfirm}
+      />
 
       {/* ==================== 全局样式 ==================== */}
       <style>{ANN_V2_CSS}</style>

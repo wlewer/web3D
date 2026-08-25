@@ -15,14 +15,22 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://web3d_user:web3d_password_2025@web3d-postgres:5432/web3d
       - REDIS_URL=redis://:redis_password_2025@web3d-redis:6379/0
+      - REDIS_ENABLED=true
       - SECRET_KEY=web3d-secret-key-change-in-production-min-32-chars
       - DEBUG=false
       - ENVIRONMENT=production
+      # ★ 指向容器内的转换微服务（原默认 localhost:3001 在 Docker 网络中不可达）
+      - NODE_SERVICE_URL=http://web3d-convert:3001
     depends_on:
       web3d-postgres:
         condition: service_healthy
       web3d-redis:
         condition: service_healthy
+    volumes:
+      # 与 web3d-convert 共享，确保转换中间文件/模型文件两边路径一致
+      - ./uploads:/app/uploads
+      - ./models:/app/models
+      - ./logs:/app/logs
     networks:
       - web3d-network
     restart: unless-stopped
@@ -32,6 +40,29 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+
+  # Web3D 模型格式转换微服务（splat-transform，对应镜像 web3d-convert:offline）
+  web3d-convert:
+    image: web3d-convert:offline
+    container_name: web3d-convert
+    ports:
+      - "3001:3001"
+    volumes:
+      # 必须与 web3d-backend 挂载相同的宿主机目录，转换才能读写同一批文件
+      - ./uploads:/app/uploads
+      - ./models:/app/models
+    depends_on:
+      web3d-backend:
+        condition: service_healthy
+    networks:
+      - web3d-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   web3d-postgres:
     image: postgres:16-alpine

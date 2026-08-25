@@ -8,16 +8,7 @@ from typing import Optional
 
 from app.database import get_db
 from app.models.user import User
-from app.models.page import Page
-from app.schemas.page import (
-    PageCreate,
-    PageUpdate,
-    PageDraftSave,
-    PagePublish,
-    PageResponse,
-    PageListResponse,
-    PageVersionResponse,
-)
+from app.schemas.page import PageCreate, PageDraftSave, PagePublish, PageResponse, PageListResponse, PageVersionResponse
 from app.dependencies import get_current_user
 from app.services.page_service import PageService
 from loguru import logger

@@ -80,6 +80,11 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
     (currentModel.hasStreaming || currentModel.streamUrl ||
       /\.(meta|manifest)\.json(\?.*)?$|supersplat-viewer/i.test(currentModel.modelUrl || ''))
   );
+
+  // ★ 若模型配置了产品标签，优先用本地静态卡片（UniversalGaussianCardV3）渲染，
+  // 这样标签才能漂浮在 3D 场景中；纯流式卡片暂不支持 3D 标签。
+  const hasProductLabels = !!(currentModel?.products && currentModel.products.length > 0);
+  const useStreamingCard = isCurrentStreaming && !hasProductLabels;
   
   // ★ 启动自动轮播定时器
   const startAutoPlayTimer = useCallback(() => {
@@ -211,14 +216,14 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
   // ★ 延迟应用已保存的相机配置（configsLoaded后模型可能未加载，通过requestAnimationFrame等待）
   // 流式模型通过 cameraParams 由 viewer iframe 自行恢复，不应用本地保存的镜头
   useEffect(() => {
-    if (!configsLoaded || !cardRef.current || !currentModel || isCurrentStreaming) return;
+    if (!configsLoaded || !cardRef.current || !currentModel || useStreamingCard) return;
     const config = cameraConfigs[currentModel.id];
     if (config) {
       requestAnimationFrame(() => {
         cardRef.current?.loadCameraConfig(config);
       });
     }
-  }, [configsLoaded, currentModel?.id, isCurrentStreaming]);
+  }, [configsLoaded, currentModel?.id, useStreamingCard]);
   
   // 保存当前相机配置
   const handleSaveCamera = useCallback(() => {
@@ -226,7 +231,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
       showToast(t.home.componentNotReady, 'error');
       return;
     }
-    if (isCurrentStreaming) {
+    if (useStreamingCard) {
       showToast(t.home.streamCameraNotSupported, 'info');
       return;
     }
@@ -254,7 +259,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
       console.error(' 保存相机配置失败:', error);
       showToast(t.home.saveCameraFailed, 'error');
     }
-  }, [currentModel?.id, isCurrentStreaming, showToast]);
+  }, [currentModel?.id, useStreamingCard, showToast]);
   
   // 重置相机到默认位置
   const handleResetCamera = useCallback(() => {
@@ -262,7 +267,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
       showToast(t.home.componentNotReady, 'error');
       return;
     }
-    if (isCurrentStreaming) {
+    if (useStreamingCard) {
       showToast(t.home.streamCameraNotSupported, 'info');
       return;
     }
@@ -283,7 +288,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
       console.error('❌ 重置相机失败:', error);
       showToast(t.home.resetCameraFailed, 'error');
     }
-  }, [currentModel?.id, isCurrentStreaming, cameraConfigs, showToast]);
+  }, [currentModel?.id, useStreamingCard, cameraConfigs, showToast]);
 
   // 实际播放状态 = 用户开启 autoplay 且未手动暂停
   const effectivePlaying = autoPlay && !manualPaused;
@@ -316,7 +321,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
           className={`fullscreen-3d-viewer ${isTransitioning ? 'transitioning' : ''} ${manualPaused ? 'manual-paused' : ''}`}
           onClick={(e) => { e.stopPropagation(); setManualPaused(true); }}
         >
-          {isCurrentStreaming ? (
+          {useStreamingCard ? (
             <StreamModelCard
               model={{
                 id: currentModel.id,
@@ -346,6 +351,7 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
               autoRotate={true}
               showParticles={true}
               showPlatform={true}
+              showLabels={Boolean(currentModel.products && currentModel.products.length > 0)}
               autoCenter={true}
               margin={currentModel.modelUrl ? 3.0 : 2.8}
               products={currentModel.products || []}
@@ -426,14 +432,14 @@ export function HomePage({ menuEngine = null }: HomePageProps) {
           
           <div className="camera-controls">
             <button
-              className={`camera-btn save-btn ${isCurrentStreaming ? 'camera-btn--disabled' : ''}`}
+              className={`camera-btn save-btn ${useStreamingCard ? 'camera-btn--disabled' : ''}`}
               onClick={handleSaveCamera}
-              title={isCurrentStreaming ? t.home.streamCameraNotSupported : t.home.saveCamera}
-              disabled={isCurrentStreaming}
+              title={useStreamingCard ? t.home.streamCameraNotSupported : t.home.saveCamera}
+              disabled={useStreamingCard}
             >
               💾 {t.home.saveCamera}
             </button>
-            {cameraConfigs[currentModel.id] && !isCurrentStreaming && (
+            {cameraConfigs[currentModel.id] && !useStreamingCard && (
               <button
                 className="camera-btn reset-btn"
                 onClick={handleResetCamera}

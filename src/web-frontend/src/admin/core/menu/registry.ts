@@ -20,19 +20,26 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/experimental/threepipe-editor': React.lazy(() => import('../../modules/experimental').then(m => ({ default: m.ThreepipeEditorPage }))),
   '/admin/experimental/supersplat': React.lazy(() => import('../../modules/experimental').then(m => ({ default: m.SuperSplatPage }))),
   '/admin/professional/generation': React.lazy(() => import('../../modules/professional').then(m => ({ default: m.ProfessionalGenerationPage }))),
+  '/admin/ai/tools': React.lazy(() => import('../../modules/experimental/pages/AiToolsPage').then(m => ({ default: m.default }))),
   '/admin/templates/nav-menus': React.lazy(() => import('../../modules/template/AdminMenuManagement')),
   '/admin/templates': React.lazy(() => import('../../modules/template').then(m => ({ default: m.AssetCenter }))),
   '/admin/templates/official': React.lazy(() => import('../../modules/template').then(m => ({ default: m.OfficialTemplateManagement }))),
   '/admin/account/settings': React.lazy(() => import('../../modules/account').then(m => ({ default: m.AccountSettingsPage }))),
   '/admin/settings/api-keys': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SettingsPage }))),
-  '/admin/settings/gallery-layouts': React.lazy(() => import('../../modules/settings/GalleryLayoutPanel').then(m => ({ default: m.GalleryLayoutPanel }))),
   '/admin/settings/supersplat': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SupersplatDownloadPage }))),
   '/admin/settings/model-convert': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.ModelConvertPage }))),
   '/admin/settings/streaming-test': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.StreamingTestPage }))),
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
-  '/admin/twin-dashboard': React.lazy(() => import('../../modules/twin/TwinDashboardFrame').then(m => ({ default: m.TwinDashboardFrame }))),
+  '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
+  // 看板模板可视化编辑器（MVP 闭环）：/admin/dashboard-templates/edit/:id
+  '/admin/dashboard-templates/edit/:id': React.lazy(() => import('../../modules/dashboard-templates/DashboardEditorPage').then(m => ({ default: m.default }))),
+  '/admin/ai/assistant': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.AiAssistantPage }))),
+  '/admin/ai/models': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ModelConfigPage }))),
+  '/admin/ai/logs': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ExecLogPage }))),
+  // ★ 标注编辑器后台入口（复用腾空的 twin-dashboard 位置；复用前台组件，前后台同体验）
+  '/admin/annotation-editor': React.lazy(() => import('../../../components/3d/annotations/editor/AnnotationEditorApp').then(m => ({ default: m.AnnotationEditorApp }))),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）
@@ -50,14 +57,17 @@ export const componentKeyToRoute: Record<string, string> = {
   OpenSplatTabs: '/admin/opensplat/generation',
   AccountSettingsPage: '/admin/account/settings',
   SettingsPage: '/admin/settings/api-keys',
-  GalleryLayoutPanel: '/admin/settings/gallery-layouts',
   SupersplatDownloadPage: '/admin/settings/supersplat',
   ModelConvertPage: '/admin/settings/model-convert',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
   VideoToImgsPage: '/admin/media/video-imgs',
   MobileManagement: '/admin/mobile',
-  TwinDashboard: '/admin/twin-dashboard',
+  DashboardTemplates: '/admin/dashboard-templates',
+  AiAssistantPage: '/admin/ai/assistant',
+  ModelConfigPage: '/admin/ai/models',
+  ExecLogPage: '/admin/ai/logs',
+  AnnotationEditor: '/admin/annotation-editor',
 };
 
 // 根据 component_key 解析出可渲染的组件（菜单动态路由核心）
@@ -80,6 +90,7 @@ import {
   DatabaseOutlined,
   AppstoreAddOutlined,
   BarsOutlined,
+  RobotOutlined,
 } from '@ant-design/icons';
 
 export const iconMap: Record<string, ComponentType> = {
@@ -92,6 +103,7 @@ export const iconMap: Record<string, ComponentType> = {
   DatabaseOutlined,
   AppstoreAddOutlined,
   BarsOutlined,
+  RobotOutlined,
 };
 
 export function resolveIcon(iconName?: string | null): ComponentType | null {

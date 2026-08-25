@@ -4,7 +4,8 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { HomePage, GalleryPage, UploadPage, BookViewerPage, SuperSplatGalleryPage } from './pages';
 import { Week2ComponentsTest, AnnotationEditorDemo } from './pages/Test';
 import { SparkEditor } from './pages/Editor/SparkEditor';
-import { AnnotationEditorPage } from './pages/Annotation/AnnotationEditorPage';
+import { AnnotationEditorApp } from './components/3d/annotations/editor/AnnotationEditorApp';
+import ParkOverviewStudioPage from './pages/ParkOverviewStudioPage';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
 import { AdminEntry } from './admin';
 import { fetchNavMenus } from './services/templateService';
@@ -99,6 +100,7 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           'splat-editor': '/app/supersplat',
           'week2-components-test': '/test/week2-components-test',
           'annotation-editor': '/annotation-editor',
+          'park-overview-studio': '/studio/park-overview',
           'streamed-sog-lab': '/app/streamed-sog/',
         };
         return normRoute(item.route) === normRoute(pageRouteMap[currentPage]);
@@ -195,6 +197,7 @@ function AppContent() {
     if (path === '/test/week2-components-test') return 'week2-components-test';
     if (path === '/test/annotation-editor-demo') return 'annotation-editor-demo';
     if (path === '/annotation-editor') return 'annotation-editor';
+    if (path === '/studio/park-overview') return 'park-overview-studio';
     if (path === '/upload') return 'upload';
     if (path === '/editor/spark') return 'spark-editor';
     if (path === '/editor/supersplat' || path === '/app/supersplat' || path === '/app/supersplat/') return 'splat-editor';
@@ -284,6 +287,7 @@ function AppContent() {
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
       'annotation-editor': '/annotation-editor',
+      'park-overview-studio': '/studio/park-overview',
       'upload': '/upload',
       'spark-editor': '/editor/spark',
       'splat-editor': '/app/supersplat',
@@ -308,6 +312,7 @@ function AppContent() {
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
       'annotation-editor': '/annotation-editor',
+      'park-overview-studio': '/studio/park-overview',
       'streamed-sog-lab': '/app/streamed-sog/',
     };
     return item.route === routeMap[currentPage];
@@ -366,7 +371,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'streamed-sog-lab'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -401,7 +406,8 @@ function AppContent() {
       {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
       {currentPage === 'annotation-editor-demo' && <AnnotationEditorDemo />}
-      {currentPage === 'annotation-editor' && <AnnotationEditorPage pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
+      {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
+      {currentPage === 'park-overview-studio' && <ParkOverviewStudioPage />}
       {currentPage === 'upload' && <UploadPage />}
       {currentPage === 'book' && <BookViewerPage onNavigate={() => handlePageChange('home')} />}
     </>);

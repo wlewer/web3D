@@ -5,11 +5,9 @@ Tenant Management API endpoints - Platform admin only
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func as sa_func
-from sqlalchemy.orm import selectinload
 from typing import Optional
 import math
 import os
-import shutil
 import uuid
 
 from app.database import get_db

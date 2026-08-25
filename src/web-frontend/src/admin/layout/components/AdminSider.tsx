@@ -4,6 +4,8 @@ import type { ItemType, MenuItemType } from 'antd/es/menu/interface';
 import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  ReloadOutlined,
+  ClearOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAdminMenu } from '../../core/menu/useAdminMenu';
@@ -27,7 +29,7 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { menuItems, loading, error } = useAdminMenu();
+  const { menuItems, loading, error, refetch } = useAdminMenu();
   const { token } = theme.useToken();
   const { mode } = useAdminTheme();
 
@@ -170,6 +172,30 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
           )}
         </div>
 
+        <Button
+          type="text"
+          size="small"
+          icon={<ReloadOutlined />}
+          onClick={() => refetch()}
+          aria-label="刷新菜单"
+          title="刷新菜单"
+          style={{ color: token.colorTextSecondary, marginRight: 4 }}
+        />
+        <Button
+          type="text"
+          size="small"
+          icon={<ClearOutlined />}
+          onClick={() => {
+            // ★ 2026-08-19 终极排查：清空 localStorage（含 web3d_api_base）+ 重载
+            //   当用户之前误填过旧后端 IP（不是 localhost:8000）时，
+            //   axios 会请求到那个旧后端，那里的菜单只有 8 根 → 侧边栏只显示 8 根
+            try { localStorage.clear(); } catch { /* ignore */ }
+            window.location.reload();
+          }}
+          aria-label="清缓存重载"
+          title="清缓存重载（解决 8根/10根 不一致）"
+          style={{ color: token.colorTextSecondary, marginRight: 4 }}
+        />
         <Button
           type="text"
           size="small"

@@ -8,8 +8,17 @@ REM 交付包内容（由你方 build-offline.bat 生成）：
 REM   backend\docker-compose.offline.yml
 REM   backend\images\web3d-backend.offline.tar
 REM   backend\images\web3d-nginx.offline.tar
+REM   backend\images\web3d-convert.offline.tar
+REM   backend\images\postgres-16-alpine.tar   (基础镜像)
+REM   backend\images\redis-7-alpine.tar        (基础镜像)
+REM   backend\images\minio-latest.tar          (基础镜像)
+REM   backend\images\python-3.12-slim.tar      (基础镜像)
+REM   backend\images\nginx-1.25-alpine.tar     (基础镜像)
+REM   backend\images\node-current-alpine.tar   (基础镜像)
+REM   backend\images\web3d-opensplat.cpu.tar   (可选：训练版才有)
 REM   src\web-frontend\dist\            （前端静态产物）
 REM   backend\nginx\ssl\                 （可选 HTTPS 证书）
+REM   backend\uploads\ backend\models\ backend\logs\  （运行时目录，空）
 REM
 REM 用法：
 REM   deploy.bat           离线部署（load 镜像 + 启动，不打包/不 build）
@@ -71,9 +80,17 @@ echo [INFO] 等待服务启动...
 timeout /t 8 >nul
 docker compose -f %COMPOSE_FILE% ps
 
-REM ── 自检 ──
-echo [INFO] 部署自检...
-curl -fsS http://localhost:8000/health >nul 2>&1 && echo [OK] 后端 API 健康 || echo [WARN] 后端未响应，运行 deploy.bat --logs 查看
+REM ── 自检（带重试，避免冷启动误报 WARN）──
+echo [INFO] 部署自检（后端冷启动较慢，最多等待 90 秒）...
+set "OK_B=0"
+for /L %%i in (1,1,45) do (
+  curl -fsS http://localhost:8000/health >nul 2>&1
+  if not errorlevel 1 (set "OK_B=1" & goto :backend_ok)
+  timeout /t 2 >nul
+)
+:backend_ok
+if "%OK_B%"=="1" (echo [OK] 后端 API 健康) else (echo [WARN] 后端 90 秒内未响应，运行 deploy.bat --logs 查看)
+
 curl -fsS http://localhost/ >nul 2>&1 && echo [OK] 前端可访问 http://localhost/ || echo [WARN] Nginx 未响应，检查 80 端口
 
 echo.

@@ -152,3 +152,34 @@ frontend.log
 build-offline.log
 backenduvicorn.log
 
+# 🔴 敏感凭据（严禁提交！）
+docs/key.md
+outputs/.admin_token
+outputs/.qa_token
+*.jwt
+*.token
+
+# AI 记忆日志（本地工作记录，含项目上下文，不入库）
+.codebuddy/memory/
+.workbuddy/memory/
+
+# 根目录误建文件（Windows 路径拼接错误产生）
+HBuilderProjectsweb3Dbackendtmp_models_public.json
+dHBuilderProjectsweb3Dtestst_paren.log
+backend/tmp_models_public.json
+
+# 前端临时缓存/测试产物
+.npm-cache/
+src/web-frontend/.npm-cache/
+src/web-frontend/tmp/
+src/web-frontend/.vitest-tmp.json
+src/web-frontend/.vite/
+
+# 根目录临时测试截图/脚本（应放 tests/）
+test-*.mjs
+test-*.png
+ann-*.png
+ann-*.yml
+annotation-*.png
+annotation-editor-*.mjs
+

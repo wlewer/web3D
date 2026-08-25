@@ -16,7 +16,8 @@
  * 注意：axios 仅对「响应」做 snake→camel，请求不转换，故保存时必须显式构造 snake_case 字段名。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Tabs, Button, Table, Tag, Input, Select, Modal, Form, Radio, InputNumber, Space, Popconfirm, TreeSelect, Tooltip, Empty, Row, Col, Divider, Switch, Card, Statistic, Progress, Alert,  } from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
+import { Tabs, Button, Tag, Input, Select, Modal, Form, Radio, InputNumber, Space, Popconfirm, TreeSelect, Tooltip, Empty, Row, Col, Divider, Switch, Card, Statistic, Progress, Alert,  } from 'antd';
 import { message } from '@/shared/message';
 import {
   PlusOutlined, DeleteOutlined, EditOutlined,
@@ -146,7 +147,7 @@ interface RenderEngineRecord {
 }
 
 const AdminMenuManagement: React.FC = () => {
-  const [scope, setScope] = useState<'admin' | 'website' | 'directory'>('website');
+  const [scope, setScope] = useState<'admin' | 'website' | 'directory'>('admin');
   const [data, setData] = useState<MenuRow[]>([]);
   const [flatList, setFlatList] = useState<MenuRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -267,7 +268,9 @@ const AdminMenuManagement: React.FC = () => {
     // ★ 修复 antd warning: "useForm instance is not connected to any Form element"
     //   推迟到 Modal 挂载后再 setFieldsValue（useEffect 监听 modalOpen 变化）
     pendingValuesRef.current = {
-      menuType: 1,
+      // ★ 默认「目录」类型：后台菜单通常先建目录再挂子菜单；
+      //   目录不需要 route（route 仅在「菜单」类型时必填），避免误建空 route 菜单。
+      menuType: 0,
       scope,
       terminal: 'web',
       isVisible: true,
@@ -413,11 +416,23 @@ const AdminMenuManagement: React.FC = () => {
     }
 
     const isBackendMenu = scope === 'admin';
+
+    // ★ 菜单名称兜底：zh / en / route 三级兜底，保证侧边栏显示名称永不为空
+    //   （旧逻辑：用户只填 en 时中文界面 label 为空 → 目录"看不见"）
+    const rawLabel = values.label || {};
+    const zhText = (typeof rawLabel === 'string' ? rawLabel : rawLabel?.zh || '').trim();
+    const enText = (typeof rawLabel === 'string' ? '' : rawLabel?.en || '').trim();
+    const fallback = values.route || '未命名菜单';
+    const safeLabel = {
+      zh: zhText || enText || fallback,
+      en: enText || zhText || fallback,
+    };
+
     const payload: Record<string, any> = {
       scope,
       // 后台菜单用表单选的目录/菜单类型；官网导航为扁平结构，强制视为菜单类型(1)
       menu_type: isBackendMenu ? (values.menuType ?? 1) : 1,
-      label: values.label || { zh: values.route, en: '' },
+      label: safeLabel,
       icon: values.icon || null,
       route: values.route,
       page_title: values.pageTitle || null,
@@ -451,12 +466,14 @@ const AdminMenuManagement: React.FC = () => {
     setSaving(true);
     try {
       const values = await form.validateFields();
-      // ★ 路由标准化：去空格 + 小写（与后端一致）
+      // ★ 路由标准化：去空格 + 小写（与后端一致）；目录类型无需路由
       if (values.route) values.route = values.route.trim().toLowerCase();
       const payload = buildPayload(values);
+      let savedId: string | undefined;
       if (editing?.id) {
         await axiosInstance.put(`/nav-menus/${editing.id}`, payload);
         message.success('更新成功');
+        savedId = editing.id;
         // ★ 2026-08-11 打通：保存后写 localStorage，使生成页预览立即切换引擎（无需等 API 轮询）
         try {
           const route = (editing.route || '').trim().toLowerCase();
@@ -465,17 +482,55 @@ const AdminMenuManagement: React.FC = () => {
           }
         } catch { /* ignore */ }
       } else {
-        await axiosInstance.post('/nav-menus', payload);
+        const res = await axiosInstance.post('/nav-menus', payload);
         message.success('创建成功');
+        savedId = res?.data?.data?.id || res?.data?.id;
       }
       invalidateEngineCache();
       // ★ 通知前台 App.tsx 重新拉 navItems，使新引擎绑定/布局立即生效
       window.dispatchEvent(new Event('navmenu:updated'));
       setModalOpen(false);
-      fetchMenus();
+      await fetchMenus();
+      // ★ 保存后自动展开父级链并高亮，确保新/改的节点立刻可见（不再需手动展开排查）
+      if (savedId) {
+        const node = flatList.find((n) => n.id === savedId);
+        if (node?.parentId) {
+          setExpandedKeys((prev) => (prev.includes(node.parentId as React.Key) ? prev : [...prev, node.parentId as React.Key]));
+        }
+      }
     } catch (e: any) {
-      if (e?.message) { message.error(e.message); return; }
-      message.error('保存失败：' + (e?.response?.data?.detail || e?.message || ''));
+      // ★ 前端表单校验失败（antd validateFields 抛 errorFields，无 response）：
+      //   此时字段已自动标红并显示各自 message，这里给出整体提示避免"点了没反应"
+      if (e?.errorFields && Array.isArray(e.errorFields)) {
+        const missed = e.errorFields.map((f: any) => f.errors?.[0]).filter(Boolean).join('；');
+        message.warning('请先完善标红的必填项：' + (missed || '存在未填项'));
+        return;
+      }
+      // ★ 友好的错误提示：把后端业务错误转成人话，避免"提交后莫名 500 / 用户不知情"
+      const isConnError = !e?.response && (e?.code === 'ERR_NETWORK' || e?.message?.includes('Network Error') || e?.message?.includes('connect'));
+      if (isConnError) {
+        message.error('保存失败：无法连接后端服务（请确认后端已启动，端口 8000）');
+        return;
+      }
+      const status = e?.response?.status;
+      const detail = e?.response?.data?.detail;
+      // 422 = 后端字段校验失败（前端校验竟漏了）；409/400 = 业务冲突（如路由重复）
+      if (status === 422 && Array.isArray(detail)) {
+        const first = detail[0];
+        const loc = (first?.loc || []).filter((x: any) => x !== 'body').join('.');
+        message.error(`字段校验未通过：${loc || ''} ${first?.msg || ''}`.trim());
+        return;
+      }
+      if (status === 409 || status === 400) {
+        const text = typeof detail === 'string' ? detail : (detail?.[0]?.msg || '请求被拒绝');
+        message.error('保存被拒绝：' + text);
+        return;
+      }
+      if (status === 500) {
+        message.error('保存失败：服务器内部错误（请查看后端日志 uvicorn.log 定位）');
+        return;
+      }
+      message.error('保存失败：' + (typeof detail === 'string' ? detail : (e?.message || '')));
     } finally {
       setSaving(false);
     }
@@ -549,7 +604,8 @@ const AdminMenuManagement: React.FC = () => {
       title: '菜单名称', dataIndex: 'label', key: 'label',
       render: (label: any, row: MenuRow) => {
         const IconComp = row.icon ? iconMap[row.icon] : null;
-        const txt = typeof label === 'string' ? label : label?.zh || '';
+        const l = typeof label === 'string' ? { zh: label, en: '' } : label || {};
+        const txt = l.zh || l.en || row.route || '未命名';
         const hasChildren = !!row.children?.length;
         const isExpanded = expandedKeys.includes(row.id || '');
         // ★ 展开箭头紧贴菜单名称前面（参考 FastAPIAdmin 风格）
@@ -628,49 +684,58 @@ const AdminMenuManagement: React.FC = () => {
       {/* ★ 项目目录管理页签（仅当 scope === 'directory' 时显示） */}
       {scope === 'directory' && <DirectoryManagementPanel />}
 
-      {/* 第二行：搜索/状态/重置 + 操作按钮 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
-        <Input
-          placeholder="搜索菜单名称"
-          prefix={<SearchOutlined />}
-          value={searchName}
-          onChange={(e) => setSearchName(e.target.value)}
-          style={{ width: 200 }}
-          allowClear
-        />
-        <Select
-          placeholder="状态"
-          value={searchStatus}
-          onChange={(v) => setSearchStatus(v)}
-          style={{ width: 120 }}
-          allowClear
-          options={[{ label: '启用', value: 1 }, { label: '禁用', value: 0 }]}
-        />
-        <Button onClick={() => { setSearchName(''); setSearchStatus(undefined); }}>重置</Button>
-        <div style={{ flex: 1 }} />
-        <Space>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>新增</Button>
-          <Button icon={<ReloadOutlined />} onClick={fetchMenus}>刷新</Button>
-          <Button onClick={toggleExpandAll}>{expandedKeys.length ? '收起' : '展开'}</Button>
-        </Space>
-      </div>
-
-      <Table
+      <UnifiedTable
+        storageKey="admin_nav_menus"
+        sortable={false}
         rowKey="id"
         columns={columns}
         dataSource={filteredData}
         loading={loading}
-        pagination={false}
-        childrenColumnName="children"
-        expandedRowKeys={expandedKeys}
-        onExpandedRowsChange={(keys) => setExpandedKeys(keys as React.Key[])}
+        pagination={{
+          pageSize: 10,
+          showSizeChanger: true,
+          showQuickJumper: true,
+          showTotal: (total: number) => `共 ${total} 个顶层菜单`,
+          pageSizeOptions: [10, 20, 50],
+          // ★ 树形数据分页按「顶层节点」计数，子节点随父级展开，不会被拆散到不同页
+        }}
         expandable={{
+          expandedRowKeys: expandedKeys,
+          onExpandedRowsChange: (keys) => setExpandedKeys([...keys]),
           defaultExpandAllRows: false,
           // ★ 隐藏默认展开图标（已在菜单名称列 render 中自定义了 ▶ 箭头）
           showExpandColumn: false,
           indentSize: 20,
         }}
-        locale={{ emptyText: <Empty description="暂无菜单，点击右上角『新增』创建" /> }}
+        emptyText={<Empty description="暂无菜单，点击右上角『新增』创建" />}
+        toolbar={(
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Input
+              placeholder="搜索菜单名称"
+              prefix={<SearchOutlined />}
+              value={searchName}
+              onChange={(e) => setSearchName(e.target.value)}
+              style={{ width: 200 }}
+              allowClear
+            />
+            <Select
+              placeholder="状态"
+              value={searchStatus}
+              onChange={(v) => setSearchStatus(v)}
+              style={{ width: 120 }}
+              allowClear
+              options={[{ label: '启用', value: 1 }, { label: '禁用', value: 0 }]}
+            />
+            <Button onClick={() => { setSearchName(''); setSearchStatus(undefined); }}>重置</Button>
+          </div>
+        )}
+        actions={(
+          <Space>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>新增</Button>
+            <Button icon={<ReloadOutlined />} onClick={fetchMenus}>刷新</Button>
+            <Button onClick={toggleExpandAll}>{expandedKeys.length ? '收起' : '展开'}</Button>
+          </Space>
+        )}
       />
 
       {/* 新增/编辑弹窗（仿 FastAPIAdmin + 保留原配置页签） */}
@@ -724,20 +789,35 @@ const AdminMenuManagement: React.FC = () => {
                         />
                       </Form.Item>
 
-                      <Form.Item name="route" label="路由路径" rules={[{ required: true, message: '请输入路由路径' }]}>
-                        {/* ★ 用 Space.Compact 替代已废弃的 addonBefore（antd v5 警告）
-                            修饰符 "/" 用 antd Input prefix prop（v5 推荐方式，非废弃），
-                            prefix 不会拦截 form bind，主 Input 仍绑 form 'route' 字段 */}
-                        <Input
-                          prefix={<span style={{ color: '#999' }}>/</span>}
-                          placeholder="admin/models"
-                          onBlur={(e) => {
-                            const val = e.target.value.trim();
-                            if (val && !val.startsWith('/')) {
-                              form.setFieldValue('route', '/' + val);
-                            }
-                          }}
-                        />
+                      {/* ★ 路由路径：仅「菜单」类型必填；「目录」类型无需路由（自动隐藏）。
+                          用 shouldUpdate 监听 menuType，动态切换 required 与 hidden，避免
+                          建目录时被迫填一个无意义的 route（旧逻辑导致空 route 菜单点不开）。 */}
+                      <Form.Item noStyle shouldUpdate={(p, c) => p.menuType !== c.menuType}>
+                        {({ getFieldValue }) => {
+                          const isMenu = getFieldValue('menuType') === 1;
+                          return (
+                            <Form.Item
+                              name="route"
+                              label="路由路径"
+                              hidden={!isMenu}
+                              rules={isMenu ? [{ required: true, message: '请输入路由路径' }] : []}
+                            >
+                              {/* ★ 用 Space.Compact 替代已废弃的 addonBefore（antd v5 警告）
+                                  修饰符 "/" 用 antd Input prefix prop（v5 推荐方式，非废弃），
+                                  prefix 不会拦截 form bind，主 Input 仍绑 form 'route' 字段 */}
+                              <Input
+                                prefix={<span style={{ color: '#999' }}>/</span>}
+                                placeholder="admin/models"
+                                onBlur={(e) => {
+                                  const val = e.target.value.trim();
+                                  if (val && !val.startsWith('/')) {
+                                    form.setFieldValue('route', '/' + val);
+                                  }
+                                }}
+                              />
+                            </Form.Item>
+                          );
+                        }}
                       </Form.Item>
                       <Form.Item name="pageTitle" label="页面标题">
                         <Input placeholder="浏览器标签页标题" />
@@ -759,19 +839,50 @@ const AdminMenuManagement: React.FC = () => {
                         </>
                       ) : (
                         <>
-                          <Form.Item name="templateId" label="绑定模板" tooltip="官网导航：绑定后使用模板引擎渲染（结构化页面）">
-                            <Select allowClear placeholder="留空 = 使用遗留页面组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
+                          {/* ★ 官网导航：templateId 与 pageComponent 互斥二选一（隐式必填）。
+                              用 shouldUpdate 监听两者，未填任一则标红 * 并提示，避免提交后存成无效导航却无提示。 */}
+                          <Form.Item noStyle shouldUpdate={(p, c) => p.templateId !== c.templateId || p.pageComponent !== c.pageComponent}>
+                            {({ getFieldValue }) => {
+                              const hasTpl = !!getFieldValue('templateId');
+                              const hasComp = !!getFieldValue('pageComponent');
+                              const need = !(hasTpl || hasComp);
+                              return (
+                                <Form.Item
+                                  name="templateId"
+                                  label="绑定模板"
+                                  required={need}
+                                  tooltip="官网导航：绑定后使用模板引擎渲染（结构化页面）。与「页面组件」二选一必填"
+                                  rules={need ? [{ required: true, message: '请至少填写「绑定模板」或「页面组件」之一' }] : []}
+                                >
+                                  <Select allowClear placeholder="留空 = 使用遗留页面组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
+                                </Form.Item>
+                              );
+                            }}
                           </Form.Item>
-                          <Form.Item name="pageComponent" label="页面组件（硬编码）"
-                            tooltip={
-                              <span>
-                                选 <strong>官网导航页面</strong>要渲染的 React 组件（Legacy = 来自早期硬编码路由）。
-                                <br />• 与「组件注册表 Key」(componentKey) 不同：这里只能选下面 5 个固定页面（HomePage/GalleryPage/SuperSplatGalleryPage/ShowcasePage/UploadPage）
-                                <br />• componentKey 用 react.lazy 任意新增组件（后台/管理界面用）
-                                <br />• 留空 = 不指定，走默认路由或「外部链接 URL」
-                              </span>
-                            }>
-                            <Select allowClear placeholder="选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）" options={PAGE_COMPONENT_OPTIONS} showSearch />
+                          <Form.Item noStyle shouldUpdate={(p, c) => p.templateId !== c.templateId || p.pageComponent !== c.pageComponent}>
+                            {({ getFieldValue }) => {
+                              const hasTpl = !!getFieldValue('templateId');
+                              const hasComp = !!getFieldValue('pageComponent');
+                              const need = !(hasTpl || hasComp);
+                              return (
+                                <Form.Item
+                                  name="pageComponent"
+                                  label="页面组件（硬编码）"
+                                  required={need}
+                                  tooltip={
+                                    <span>
+                                      选 <strong>官网导航页面</strong>要渲染的 React 组件（Legacy = 来自早期硬编码路由）。
+                                      <br />• 与「组件注册表 Key」(componentKey) 不同：这里只能选下面 5 个固定页面（HomePage/GalleryPage/SuperSplatGalleryPage/ShowcasePage/UploadPage）
+                                      <br />• componentKey 用 react.lazy 任意新增组件（后台/管理界面用）
+                                      <br />• 与「绑定模板」二选一必填（留空 = 不指定，走默认路由或外部链接）
+                                    </span>
+                                  }
+                                  rules={need ? [{ required: true, message: '请至少填写「绑定模板」或「页面组件」之一' }] : []}
+                                >
+                                  <Select allowClear placeholder="选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）" options={PAGE_COMPONENT_OPTIONS} showSearch />
+                                </Form.Item>
+                              );
+                            }}
                           </Form.Item>
                         </>
                       )}

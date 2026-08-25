@@ -434,8 +434,10 @@ export const OfficialTemplateManagement: React.FC = () => {
         ...currentMeta,
         // ★ 只保存与默认不同的字段（保留"继承全局"语义）
         renderConfig: renderConfigDiff,
-        // 同步保存产品标签（过滤掉空名称的）
-        products: drawerProducts.filter(p => p.name.trim().length > 0),
+        // 同步保存产品标签（过滤掉空名称的；与「标签」弹框保持一致，补写 nameZh 供首页 ShowcasePage 显示中文名）
+        products: drawerProducts
+          .filter(p => p.name.trim().length > 0)
+          .map(p => ({ ...p, nameZh: p.name || p.nameZh || '' })),
       };
 
       await axiosInstance.put(`/models/${renderDrawerModel.id}`, {

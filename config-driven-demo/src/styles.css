@@ -1,0 +1,75 @@
+* { box-sizing: border-box; }
+:root { --primary: #185FA5; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #1a1a1a;
+  background: #f7f8fa;
+}
+
+.loading { padding: 40px; text-align: center; color: #888; }
+
+.page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Hero */
+.hero { color: #fff; border-radius: 12px; padding: clamp(20px, 4vw, 48px); }
+.hero h1 { margin: 0 0 8px; font-size: clamp(20px, 4vw, 34px); font-weight: 600; }
+.hero p { margin: 0 0 16px; opacity: .92; font-size: clamp(14px, 2vw, 18px); }
+.hero-btn {
+  background: #fff; color: var(--primary); border: 0; border-radius: 8px;
+  padding: 10px 20px; font-size: 15px; cursor: pointer;
+}
+
+/* Card */
+.card { background: #fff; border: 1px solid #eaecef; border-radius: 12px; padding: 16px; }
+.card-icon { width: 36px; height: 36px; border-radius: 8px; background: #e6f1fb; margin-bottom: 10px; }
+.card h3 { margin: 0 0 6px; font-size: 15px; }
+.card p { margin: 0; color: #5f5e5a; font-size: 13px; }
+
+/* Grid（响应式列数由 schema 的 columns 决定） */
+.grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(var(--cols-d, 3), minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .grid { grid-template-columns: repeat(var(--cols-t, 2), minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .grid { grid-template-columns: repeat(var(--cols-m, 1), minmax(0, 1fr)); }
+}
+
+.unknown { color: #a32d2d; padding: 8px; }
+
+/* ===== 后台编辑器 ===== */
+.admin { display: flex; gap: 16px; min-height: 100dvh; }
+.admin-panel {
+  flex: 0 0 320px; background: #fff; border-right: 1px solid #eaecef;
+  padding: 16px; overflow: auto;
+}
+.admin-panel h2 { font-size: 15px; margin: 0 0 2px; }
+.panel-sub { font-size: 12px; color: #888; margin: 0 0 12px; }
+.admin-panel label { display: block; font-size: 12px; color: #5f5e5a; margin: 10px 0 4px; }
+.admin-panel input {
+  width: 100%; padding: 8px; border: 1px solid #d3d1c7; border-radius: 8px;
+  font-size: 13px; margin-bottom: 6px;
+}
+.add-row { display: flex; gap: 6px; margin: 12px 0; flex-wrap: wrap; }
+.add-row button, .save-btn {
+  border: 1px solid #c9cdd4; background: #f3f4f6; border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; cursor: pointer;
+}
+.block-edit { border: 1px solid #eaecef; border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+.block-edit-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.block-edit-head .del { border: 0; background: transparent; color: #a32d2d; cursor: pointer; font-size: 12px; }
+.save-btn { width: 100%; background: var(--primary); color: #fff; border: 0; padding: 10px; font-size: 14px; margin-top: 8px; }
+.hint { font-size: 12px; color: #888; }
+.admin-preview { flex: 1; padding: 16px; overflow: auto; }
+.preview-label { font-size: 12px; color: #888; margin: 0 0 8px; }

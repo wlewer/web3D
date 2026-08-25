@@ -17,8 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import Any, Dict, List, Optional
-import uuid
+from typing import Any, Dict, Optional
 
 from app.database import get_db
 from app.models.render_engine import OfficialRepo, INITIAL_OFFICIAL_REPOS

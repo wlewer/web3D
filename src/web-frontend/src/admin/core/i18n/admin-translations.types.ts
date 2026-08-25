@@ -41,27 +41,10 @@ export interface AdminTranslations {
       mobile: string;
       system: string;
       templates: string;
-      twinDashboard: string;
       experimental: string;
       professional: string;
       media: string;
       account: string;
-    };
-    twin: {
-      title: string;
-      loading: string;
-      loadError: string;
-      layer: string;
-      model: string;
-      visibility: string;
-      transform: string;
-      position: string;
-      rotation: string;
-      scale: string;
-      fov: string;
-      syncCamera: string;
-      resetView: string;
-      screenshot: string;
     };
   };
 }

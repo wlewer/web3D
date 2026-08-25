@@ -29,6 +29,7 @@
     "sharp": "^0.34.5"
   },
   "devDependencies": {
+    "playwright": "^1.62.1",
     "vite": "^8.0.4"
   },
   "overrides": {

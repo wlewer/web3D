@@ -4,7 +4,7 @@
 """
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.responses import FileResponse
-from typing import Optional, List
+from typing import List
 import uuid
 import os
 import sys
@@ -13,11 +13,11 @@ import shutil
 from pathlib import Path
 import logging
 
-from app.services.generation.hunyuan3d_service import get_hunyuan3d_service, Hunyuan3DService
-from app.services.generation.sf3d_service import get_sf3d_service, SF3DService
-from app.services.generation.triposr_service import get_triposr_service, TripoSRService
-from app.services.generation.instantmesh_service import get_instantmesh_service, InstantMeshService
-from app.services.generation.trellis2_service import get_trellis2_service, Trellis2Service
+from app.services.generation.hunyuan3d_service import get_hunyuan3d_service
+from app.services.generation.sf3d_service import get_sf3d_service
+from app.services.generation.triposr_service import get_triposr_service
+from app.services.generation.instantmesh_service import get_instantmesh_service
+from app.services.generation.trellis2_service import get_trellis2_service
 from app.services.generation.gamba_service import GambaService
 from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
@@ -732,6 +732,16 @@ async def opensplat_generate(
                         if sm:
                             update_data['total_iters'] = int(sm.group(2))
                     await store.update_task(uid, update_data)
+                    # ★ 单一真源：同步 upsert DB（opensplat_tasks 表），
+                    #   进度/阶段跨重启、跨断网仍从 DB 恢复，日志只作审计
+                    try:
+                        from app.services.opensplat_db import upsert_task
+                        db_upd = dict(update_data)
+                        db_upd.setdefault('status', 'processing')
+                        db_upd['task_type'] = 'train'
+                        await upsert_task(uid, db_upd)
+                    except Exception:
+                        pass
                     last = pct
                     last_step = step
                 await asyncio.sleep(1)  # 1秒回写一次，加快前端进度更新
@@ -763,7 +773,21 @@ async def opensplat_generate(
                 'started_at': progress_holder.get('started_at'),
                 'finished_at': progress_holder.get('finished_at'),
             })
-            # 失败也持久化（保证日志列表能查到失败任务，便于排查）
+            # 失败也持久化（DB 单一真源 + 日志列表历史兜底）
+            try:
+                from app.services.opensplat_db import upsert_task
+                await upsert_task(uid, {
+                    'status': 'failed',
+                    'progress': 0,
+                    'task_type': 'train',
+                    'engine': 'opensplat',
+                    'message': f'[OpenSplat] 真实训练失败: {e}',
+                    'error_detail': str(e),
+                    'started_at': progress_holder.get('started_at'),
+                    'finished_at': progress_holder.get('finished_at'),
+                })
+            except Exception as _db_e:
+                logger.warning(f"[OpenSplat] DB 持久化失败任务失败: {_db_e}")
             try:
                 from app.core.task_store import save_history_task
                 full = dict(await store.get_task(uid) or {})
@@ -789,6 +813,22 @@ async def opensplat_generate(
             'started_at': progress_holder.get('started_at'),
             'finished_at': progress_holder.get('finished_at'),
         })
+        # ★ 完成终态写 DB（单一真源）
+        try:
+            from app.services.opensplat_db import upsert_task
+            await upsert_task(uid, {
+                'status': 'completed',
+                'progress': 100,
+                'result_url': result_url,
+                'task_type': 'train',
+                'engine': 'opensplat',
+                'message': msg,
+                'ai': ai_info,
+                'started_at': progress_holder.get('started_at'),
+                'finished_at': progress_holder.get('finished_at'),
+            })
+        except Exception as _db_e:
+            logger.warning(f"[OpenSplat] DB 持久化完成任务失败: {_db_e}")
         # 持久化到历史（tasks_meta.json），重启后日志/列表不再丢失
         try:
             from app.core.task_store import save_history_task
@@ -945,14 +985,26 @@ async def opensplat_refine(
 
         async def _pump():
             last = -1
+            last_step = ''
             while not progress_holder['done']:
                 pct = progress_holder['pct']
-                if pct != last:
+                step = progress_holder.get('step_info', '')
+                if pct != last or step != last_step:
                     updates = {'progress': pct}
                     if 'step_info' in progress_holder:
                         updates['step_info'] = progress_holder['step_info']
                     await store.update_task(uid, updates)
+                    # ★ 单一真源：同步 upsert DB（opensplat_tasks 表）
+                    try:
+                        from app.services.opensplat_db import upsert_task
+                        db_upd = dict(updates)
+                        db_upd.setdefault('status', 'processing')
+                        db_upd['task_type'] = 'refine'
+                        await upsert_task(uid, db_upd)
+                    except Exception:
+                        pass
                     last = pct
+                    last_step = step
                 await asyncio.sleep(1)  # 1秒回写一次，加快前端进度更新
 
         pump = asyncio.create_task(_pump())
@@ -975,7 +1027,19 @@ async def opensplat_refine(
                 'task_type': 'refine',
                 'message': f'[OpenSplat/Refine] 精修失败: {e}',
             })
-            # 失败也持久化（保证日志列表能查到失败任务，便于排查）
+            # 失败也持久化（DB 单一真源 + 历史兜底）
+            try:
+                from app.services.opensplat_db import upsert_task
+                await upsert_task(uid, {
+                    'status': 'failed',
+                    'progress': 0,
+                    'task_type': 'refine',
+                    'engine': 'opensplat',
+                    'message': f'[OpenSplat/Refine] 精修失败: {e}',
+                    'error_detail': str(e),
+                })
+            except Exception as _db_e:
+                logger.warning(f"[OpenSplat/Refine] DB 持久化失败任务失败: {_db_e}")
             try:
                 from app.core.task_store import save_history_task
                 full = dict(await store.get_task(uid) or {})
@@ -1006,6 +1070,23 @@ async def opensplat_refine(
         if _metrics:
             _upd['metrics'] = _metrics
         await store.update_task(uid, _upd)
+        # ★ 完成终态写 DB（单一真源）
+        try:
+            from app.services.opensplat_db import upsert_task
+            await upsert_task(uid, {
+                'status': 'completed',
+                'progress': 100,
+                'result_url': result_url,
+                'message': msg,
+                'device': device,
+                'task_type': 'refine',
+                'engine': 'opensplat',
+                'ai': progress_holder.get('ai') or {},
+                'started_at': progress_holder.get('started_at'),
+                'finished_at': progress_holder.get('finished_at'),
+            })
+        except Exception as _db_e:
+            logger.warning(f"[OpenSplat/Refine] DB 持久化完成任务失败: {_db_e}")
         # 持久化到历史（tasks_meta.json），重启后日志/列表不再丢失
         try:
             from app.core.task_store import save_history_task

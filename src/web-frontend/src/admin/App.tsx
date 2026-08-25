@@ -20,6 +20,7 @@ import { ErrorBoundary } from './core/ErrorBoundary';
 // 动态路由兜底（路由参数，如 /admin/models/show/:id）
 const DYNAMIC_ROUTE_PATTERNS: Array<{ regex: RegExp; key: string }> = [
   { regex: /^\/admin\/models\/show\/.+$/, key: '/admin/models/show/:id' },
+  { regex: /^\/admin\/dashboard-templates\/edit\/.+$/, key: '/admin/dashboard-templates/edit/:id' },
 ];
 
 function resolveComponent(pathname: string) {

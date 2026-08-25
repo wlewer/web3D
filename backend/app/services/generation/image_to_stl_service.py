@@ -7,7 +7,6 @@
 状态：✅ 100%可用 | Python 3.8+ | CPU Only | 无需GPU
 """
 import time
-import uuid
 from pathlib import Path
 from typing import Dict, Any
 import logging

@@ -88,12 +88,35 @@ export const AnnotationPopup: React.FC<AnnotationPopupProps> = ({
           box-shadow: 0 8px 32px rgba(0,0,0,0.5);
           z-index: 50;
           color: #fff;
-          animation: ann-popup-in 0.2s ease-out;
+          transition: opacity 0.18s ease-out, transform 0.08s linear, visibility 0s linear 0.18s;
           will-change: transform, opacity;
         }
-        @keyframes ann-popup-in {
-          from { opacity: 0; transform: translate(-50%, 6px) scale(0.97); }
-          to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        .ann-popup.visible-state {
+          transition: opacity 0.18s ease-out, transform 0.08s linear, visibility 0s linear 0s;
+        }
+        /* ★ 背面视觉：popup 锚点在相机背后时的视觉降级（旋转到背面时启用）。
+              - 边框变虚线（与 SVG 连杆线呼应"在另一侧"）
+              - 角标"在背面"提示用户旋转相机即可看到正面
+              - 不影响交互——只是透明度 0.7 + 视觉降级 */
+        .ann-popup.ann-popup--behind {
+          border-style: dashed;
+          border-color: rgba(255,255,255,0.28);
+          background: rgba(15, 17, 26, 0.78);
+        }
+        .ann-popup.ann-popup--behind::before {
+          content: ${isZh ? "'「在背面」旋转相机查看'" : "'Behind — rotate to view'"};
+          position: absolute;
+          top: -22px;
+          left: 0;
+          font-size: 11px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: rgba(96, 165, 250, 0.18);
+          color: #93c5fd;
+          border: 1px solid rgba(96, 165, 250, 0.4);
+          white-space: nowrap;
+          pointer-events: none;
+          letter-spacing: 0.4px;
         }
         .ann-popup-close {
           position: absolute;

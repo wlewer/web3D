@@ -10,7 +10,6 @@ Rate limiting middleware using SlowAPI
 Redis可用时使用Redis存储，否则使用内存存储
 """
 import time
-from typing import Optional
 
 from fastapi import Request
 from fastapi.responses import JSONResponse

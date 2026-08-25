@@ -16,7 +16,6 @@ splat_client.py - Node.js splat-transform 服务 HTTP 客户端
      model_convert.py 会回退到 CLI（splat-transform），不会整体报错。
 """
 import httpx
-import asyncio
 import logging
 from typing import Optional
 

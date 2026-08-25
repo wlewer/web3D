@@ -19,7 +19,6 @@ export interface AdminLayoutProps {
 const FULLSCREEN_IFRAME_ROUTES: string[] = [
   '/admin/engine-binding',
   '/admin/engine-management',
-  '/admin/twin-dashboard',
 ];
 
 /**

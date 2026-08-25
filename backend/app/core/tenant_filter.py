@@ -13,9 +13,8 @@ Design principles:
 """
 from contextlib import contextmanager
 
-from sqlalchemy import event, select
+from sqlalchemy import event
 from sqlalchemy.orm import Session
-from loguru import logger
 
 from app.core.tenant_context import get_current_tenant_id, is_platform_admin, set_current_tenant_id
 

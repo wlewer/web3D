@@ -25,7 +25,14 @@ export interface AnnotationPinProps {
   innerRef?: (el: HTMLDivElement | null) => void;
   onClick?: (e: React.MouseEvent, ann: ModelAnnotation) => void;
   onDelete?: (e: React.MouseEvent, ann: ModelAnnotation) => void;
+  /** ★ G：媒体标注 8 角点选择框拖拽缩放 */
+  onResizeMedia?: (w: number, h: number) => void;
+  onResizeStart?: () => void;
+  onResizeEnd?: () => void;
 }
+
+/** 8 控制柄方向（4 角 + 4 边中点） */
+const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 
 export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   annotation,
@@ -38,17 +45,89 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   innerRef,
   onClick,
   onDelete,
+  onResizeMedia,
+  onResizeStart,
+  onResizeEnd,
 }) => {
   const color = annotation.color || defaultColor;
   const size = active ? pinSize + 6 : pinSize;
+  // ★ media 渲染：有图片/视频时，Pin 变成真实内容卡（logo/海报贴附模型表面）
+  const hasMedia = !!annotation.media?.dataUrl;
+  const isVideo = annotation.media?.type === 'video';
+  // ★ G：保存 pin DOM（读 Layer 设置的 --ann-scale 距离缩放因子，拖拽时换算基础尺寸）
+  const pinDomRef = React.useRef<HTMLDivElement | null>(null);
+
+  // ★ G：8 角点拖拽缩放（角点默认保持长宽比，Shift 自由；边点单方向）
+  // ★ 性能优化：onMove 直接改 DOM（el.style.width/height）不通过 store，
+  //   通过 --ann-dragging 标记让 Layer rAF 跳过 width/height 覆盖（实时灵敏无卡顿）；
+  //   onUp 才一次性调 onResizeMedia 同步 store + 触发 undo。
+  const handleResizeDown = (dir: string) => (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const el = pinDomRef.current;
+    if (!el) return;
+    // ★ Pointer Capture：把后续 pointer 事件锁定到控制柄，鼠标移出控制柄
+    //   （落到 iframe/overlay pointer-events:none 区域）也能持续收到 move/up
+    const nativeTarget = (e.nativeEvent as any).target as Element | null;
+    try { nativeTarget?.setPointerCapture?.(e.pointerId); } catch { /* 个别环境不支持 */ }
+    const scale = parseFloat(el.style.getPropertyValue('--ann-scale')) || 1;
+    const startW = annotation.mediaWidth ?? 40;
+    const startH = annotation.mediaHeight ?? 40;
+    const aspect = startH > 0 ? startW / startH : 1;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    // 记录拖拽初始 shift 状态 + 拖拽期间 pending size
+    let pendingW = startW;
+    let pendingH = startH;
+    onResizeStart?.();
+    // 标记拖拽中 → Layer rAF 跳过 width/height 设置
+    el.style.setProperty('--ann-dragging', '1');
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - sx) / scale;
+      const dy = (ev.clientY - sy) / scale;
+      let w = startW;
+      let h = startH;
+      if (dir.includes('e')) w = startW + dx;
+      if (dir.includes('w')) w = startW - dx;
+      if (dir.includes('s')) h = startH + dy;
+      if (dir.includes('n')) h = startH - dy;
+      // ★ 角点（nw/ne/se/sw）默认等比；按 Shift 自由缩放
+      //   双保险读 shift 状态：getModifierState + shiftKey
+      const isShift = (ev as any).getModifierState ? (ev as any).getModifierState('Shift') === true : (ev as any).shiftKey === true;
+      const isCorner = dir === 'nw' || dir === 'ne' || dir === 'se' || dir === 'sw';
+      if (isCorner && !isShift) {
+        const lead = (dir.includes('e') || dir.includes('w')) ? w : h;
+        w = lead;
+        h = lead / aspect;
+      }
+      w = Math.max(16, Math.round(w));
+      h = Math.max(16, Math.round(h));
+      pendingW = w;
+      pendingH = h;
+      // ★ 直接改 DOM，视觉立即响应（不走 store 避免 React 高频 setState 卡顿）
+      el.style.width = `${w * scale}px`;
+      el.style.height = `${h * scale}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      el.style.removeProperty('--ann-dragging');
+      // 松手才一次性同步 store（React 重渲染一次 + undo + 持久化）
+      onResizeMedia?.(pendingW, pendingH);
+      onResizeEnd?.();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   return (
     <div
-      ref={innerRef}
-      className={`ann-pin ${active ? 'ann-pin-active' : ''}`}
+      ref={(el) => { pinDomRef.current = el; innerRef?.(el); }}
+      className={`ann-pin ${hasMedia ? 'ann-pin-media' : ''} ${active ? 'ann-pin-active' : ''}`}
       style={{
-        width: size,
-        height: size,
+        width: hasMedia ? (annotation.mediaWidth ?? 40) : size,
+        height: hasMedia ? (annotation.mediaHeight ?? 40) : size,
         ['--ann-pin-color' as any]: color,
         position: 'absolute',
         left: 0,
@@ -60,11 +139,40 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
       role="button"
       aria-label={annotation.title}
     >
-      {showNumbers && !annotation.icon ? (
+      {hasMedia ? (
+        isVideo ? (
+          <video
+            className="ann-pin-media-el"
+            src={annotation.media!.dataUrl}
+            muted
+            loop
+            playsInline
+            onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play().catch(() => {})}
+            onMouseLeave={(e) => (e.currentTarget as HTMLVideoElement).pause()}
+          />
+        ) : (
+          <img className="ann-pin-media-el" src={annotation.media!.dataUrl} alt={annotation.title} draggable={false} />
+        )
+      ) : showNumbers && !annotation.icon ? (
         <span className="ann-pin-num">{index}</span>
       ) : annotation.icon ? (
         <span className="ann-pin-icon">{annotation.icon}</span>
       ) : null}
+
+      {/* ★ G：选中媒体标注 → 8 角点选择框（拖拽调整 logo/海报大小） */}
+      {active && hasMedia && (
+        <div className="ann-pin-handles" data-no-action-log>
+          {HANDLE_DIRS.map((dir) => (
+            <div
+              key={dir}
+              className={`ann-pin-handle ann-pin-handle-${dir}`}
+              onPointerDown={handleResizeDown(dir)}
+              onDoubleClick={(ev) => ev.stopPropagation()}
+              data-no-action-log
+            />
+          ))}
+        </div>
+      )}
 
       {/* 编辑模式的删除按钮 */}
       {editable && active && onDelete && (
@@ -92,6 +200,68 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           will-change: transform, opacity;
           animation: ann-pin-pulse 2.4s ease-in-out infinite;
         }
+        /* ★ 媒体标注（logo/海报贴附模型表面）：无白边/无阴影/无圆角——像直接喷绘在表面（参考墙面字体） */
+        .ann-pin-media {
+          border-radius: 0;
+          background: transparent;
+          border: none;
+          box-shadow: none;
+          animation: none;
+          transition: width 0.2s ease, height 0.2s ease, opacity 0.3s ease;
+          /* ★ E2：媒体元素自身按墙面法线倾斜（rotateX/rotateY 由 Layer rAF 每帧设置） */
+          /* ★ G：不裁切子元素（8 角点控制柄需外扩可见） */
+          overflow: visible;
+        }
+        .ann-pin-media .ann-pin-media-el {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+          pointer-events: none;
+          user-select: none;
+          /* ★ 贴墙倾斜：绕自身中心旋转，法线朝相机时角度为 0（正面），转到侧面时贴合墙面透视 */
+          transform-origin: center center;
+          will-change: transform;
+        }
+        .ann-pin-media:hover { border: 1px solid rgba(255,255,255,0.55); }
+        /* 媒体标注的序号角标（小角标显示在第几个） */
+        .ann-pin-media .ann-pin-num {
+          position: absolute;
+          bottom: -8px;
+          right: -8px;
+          min-width: 18px;
+          height: 18px;
+          border-radius: 9px;
+          background: var(--ann-pin-color);
+          font-size: 11px;
+          line-height: 18px;
+          text-align: center;
+          padding: 0 4px;
+          box-shadow: 0 1px 4px rgba(0,0,0,0.5);
+        }
+        /* ★ G：8 角点选择框控制柄（选中媒体标注时显示，拖拽调整 logo/海报大小） */
+        .ann-pin-handles { position: absolute; inset: 0; z-index: 44; }
+        .ann-pin-handle {
+          position: absolute;
+          width: 9px;
+          height: 9px;
+          background: #3b82f6;
+          border: 1.5px solid #fff;
+          border-radius: 2px;
+          box-shadow: 0 1px 4px rgba(0,0,0,0.55);
+          z-index: 45;
+          pointer-events: auto;
+          touch-action: none;
+        }
+        .ann-pin-handle-nw { top: -5px; left: -5px; cursor: nwse-resize; }
+        .ann-pin-handle-n  { top: -5px; left: 50%; margin-left: -5px; cursor: ns-resize; }
+        .ann-pin-handle-ne { top: -5px; right: -5px; cursor: nesw-resize; }
+        .ann-pin-handle-e  { top: 50%; right: -5px; margin-top: -5px; cursor: ew-resize; }
+        .ann-pin-handle-se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+        .ann-pin-handle-s  { bottom: -5px; left: 50%; margin-left: -5px; cursor: ns-resize; }
+        .ann-pin-handle-sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+        .ann-pin-handle-w  { top: 50%; left: -5px; margin-top: -5px; cursor: ew-resize; }
+        .ann-pin-handle:hover { background: #60a5fa; transform: scale(1.25); }
         @keyframes ann-pin-pulse {
           0%, 100% { box-shadow: 0 0 8px color-mix(in srgb, var(--ann-pin-color) 50%, transparent), 0 2px 8px rgba(0,0,0,0.4); }
           50% { box-shadow: 0 0 20px color-mix(in srgb, var(--ann-pin-color) 80%, transparent), 0 2px 8px rgba(0,0,0,0.4); }

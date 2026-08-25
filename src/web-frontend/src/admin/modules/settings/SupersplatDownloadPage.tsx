@@ -10,7 +10,8 @@
  * - 健康检查 + 重试机制
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Card, Input, Button, Space, Tag, Alert, Typography, Table, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover,  } from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
+import { Card, Input, Button, Space, Tag, Alert, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover,  } from 'antd';
 import { message } from '@/shared/message';
 import {
   DownloadOutlined,
@@ -780,29 +781,25 @@ const SupersplatDownloadPage: React.FC = () => {
       />
 
       {/* 任务列表 */}
-      <Card
+      <UnifiedTable
+        storageKey="admin_supersplat_download"
         size="small"
-        styles={{ body: { overflow: 'visible', padding: 12 } }}
-      >
-        <Table
-          columns={columns}
-          dataSource={tasks}
-          rowKey="id"
-          size="small"
-          scroll={{ x: 1330, y: 'calc(100vh - 420px)' }}
-          pagination={{
-            current: page,
-            total,
-            pageSize,
-            pageSizeOptions: ['10', '20', '50'],
-            showSizeChanger: true,
-            onChange: (p, ps) => { setPage(p); setPageSize(ps); },
-            showTotal: (t) => `共 ${t} 条`,
-            style: { marginBottom: 0 },
-          }}
-          locale={{ emptyText: <Empty description="暂无下载记录，输入模型ID开始抓取" /> }}
-        />
-      </Card>
+        columns={columns}
+        dataSource={tasks}
+        rowKey="id"
+        scroll={{ x: 1330, y: 'calc(100vh - 420px)' }}
+        pagination={{
+          current: page,
+          total,
+          pageSize,
+          pageSizeOptions: ['10', '20', '50'],
+          showSizeChanger: true,
+          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
+          showTotal: (t) => `共 ${t} 条`,
+        }}
+        toolbar={<Space size={8}><span style={{ fontSize: 13 }}>下载任务</span><span style={{ fontSize: 11, color: 'rgba(0,0,0,0.45)' }}>({tasks.length} 条)</span></Space>}
+        emptyText={<Empty description="暂无下载记录，输入模型ID开始抓取" />}
+      />
 
       {/* 预览弹窗 */}
       <Modal

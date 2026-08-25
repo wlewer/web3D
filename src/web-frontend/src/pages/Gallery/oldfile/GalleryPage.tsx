@@ -315,7 +315,9 @@ export function GalleryPage() {
                   onClick={() => openDetail(model)}
                 >
                   <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-                    {{isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> :                        modelUrl={model.model_url}
+                    {isStreaming ? <GalleryStreamCard streamUrl={streamUrl} name={model.name} /> : (
+                      <UniversalGaussianCardV3
+                        modelUrl={model.model_url}
                         modelFormat={model.format}
                         layout="compact"
                         autoCenter={true}

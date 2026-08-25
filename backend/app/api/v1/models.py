@@ -4,10 +4,10 @@ Web3D Backend - 3D模型API路由
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Request
 from fastapi.responses import RedirectResponse
-from sqlalchemy.orm import Session
 from sqlalchemy import or_, func, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import Optional
+from sqlalchemy.exc import NoSuchTableError, OperationalError, ProgrammingError, DataError
+from typing import Optional, Dict, Any
 import math
 import os
 import uuid
@@ -23,7 +23,9 @@ import asyncio
 from app.database import get_db
 from app.models.user import User
 from app.models.model import Model3D, ModelLike
+from app.models.annotation import Annotation
 from app.models.audit_log import AuditLog
+from app.schemas.annotation import AnnotationResponse, AnnotationBulkUpdate
 from app.schemas.model import (
     ModelCreate,
     ModelUpdate,
@@ -34,7 +36,7 @@ from app.schemas.model import (
     ModelStatus,
 )
 from app.dependencies import get_current_user, require_role
-from app.core.quota_guard import require_model_quota, require_storage_quota
+from app.core.quota_guard import require_model_quota
 from app.api.v1.settings import _load_model_protection
 from app.config import settings
 from loguru import logger
@@ -551,9 +553,11 @@ async def get_model_viewer_settings(
         "startMode": "default",
     }
 
-    # ★ 从 metadata_json.annotations 读取标注，转换为 viewer26 格式
-    meta = model.metadata_json or {}
-    raw_annotations = meta.get("annotations", []) if isinstance(meta, dict) else []
+    # ★ 标注数据：表优先（model_annotations），表为空再回退 metadata_json.annotations（向后兼容）
+    raw_annotations = await _load_active_annotations(db, model_id)
+    if not raw_annotations:
+        meta = model.metadata_json or {}
+        raw_annotations = meta.get("annotations", []) if isinstance(meta, dict) else []
     if isinstance(raw_annotations, list):
         for a in raw_annotations:
             if not isinstance(a, dict):
@@ -568,6 +572,7 @@ async def get_model_viewer_settings(
             })
 
     # ★ 如果 metadata_json.renderConfig 有 camera/transform 等也合并
+    meta = model.metadata_json or {}
     render_config = meta.get("renderConfig", {}) if isinstance(meta, dict) else {}
     if isinstance(render_config, dict):
         if render_config.get("camera"):
@@ -582,6 +587,207 @@ async def get_model_viewer_settings(
             "Access-Control-Allow-Origin": "*",
         },
     )
+
+
+def _norm_float(v, default=None):
+    """把 int/float/数字字符串统一转 float；非法/None 返回 default。"""
+    if v is None:
+        return default
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    try:
+        return float(str(v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _norm_int(v, default=0):
+    """把 int/数字字符串统一转 int；非法/None 返回 default。"""
+    if v is None:
+        return default
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v)
+    try:
+        return int(str(v))
+    except (TypeError, ValueError):
+        return default
+
+
+async def _load_active_annotations(db: AsyncSession, model_id: str) -> list:
+    """读取模型活跃标注（软删除外），按 sort_order/id 排序，返回前端 payload 列表。
+    表尚未建（生产未跑迁移/首次启动）时兜底返回空，绝不 500 拖垮 viewer。"""
+    try:
+        res = await db.execute(
+            select(Annotation).where(
+                Annotation.model_id == model_id,
+                Annotation.deleted_at.is_(None),
+            ).order_by(Annotation.sort_order, Annotation.id)
+        )
+        return [r.to_payload() for r in res.scalars().all()]
+    except (NoSuchTableError, OperationalError, ProgrammingError, DataError) as e:
+        logger.warning(f"[annotations] model_annotations 表暂不可用，回退空列表: {e}")
+        return []
+
+
+@router.get("/{model_id}/annotations", response_model=AnnotationResponse)
+async def list_annotations(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    读取模型标注（公开，已发布模型可被 showcase / viewer26 读取）。
+    表优先；表为空再回退 metadata_json.annotations（向后兼容，直至 P5 完全切表）。
+    """
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    items = await _load_active_annotations(db, model_id)
+    if not items and isinstance(model.metadata_json, dict):
+        items = model.metadata_json.get("annotations", []) or []
+    return AnnotationResponse(success=True, total=len(items), data=items)
+
+
+@router.put("/{model_id}/annotations", response_model=AnnotationResponse)
+async def replace_annotations(
+    model_id: str,
+    payload: AnnotationBulkUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    整集替换（编辑器保存）。单事务：upsert 传入项 + 软删本模型中缺失项。
+    version 自增（乐观锁基础，P3 起前端带 version 强校验）。
+    """
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    # 权限校验：与 update_model 一致——只能改自己创建的模型，除非是管理员或编辑者
+    if model.created_by != current_user.id and current_user.role not in ("admin", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    incoming_ids: set = set()
+    for item in payload.items:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("id") or uuid.uuid4())
+        if aid in incoming_ids:
+            continue  # 防同一 id 多次出现 → 同 id 插入多条活跃行（脏数据）
+        incoming_ids.add(aid)
+        existing = (await db.execute(
+            select(Annotation).where(
+                Annotation.model_id == model_id,
+                Annotation.annotation_id == aid,
+                Annotation.deleted_at.is_(None),
+            )
+        )).scalar_one_or_none()
+        if existing:
+            existing.data = item
+            existing.parent_id = item.get("parentId")
+            existing.level = _norm_int(item.get("level"))
+            existing.kind = str(item.get("type") or "pin")
+            existing.min_dist = _norm_float(item.get("minDist"))
+            existing.max_dist = _norm_float(item.get("maxDist"))
+            existing.sort_order = _norm_int(item.get("sortOrder"))
+            existing.version = (existing.version or 1) + 1
+            existing.deleted_at = None
+            existing.updated_at = func.now()
+        else:
+            db.add(Annotation(
+                annotation_id=aid, model_id=model_id, tenant_id=model.tenant_id,
+                parent_id=item.get("parentId"),
+                level=_norm_int(item.get("level")),
+                kind=str(item.get("type") or "pin"),
+                min_dist=_norm_float(item.get("minDist")),
+                max_dist=_norm_float(item.get("maxDist")),
+                sort_order=_norm_int(item.get("sortOrder")),
+                data=item, created_by=str(current_user.id), version=1,
+            ))
+
+    # 软删本模型中不在传入集内的活跃标注（空传入集=清空全部；显式分支避免依赖
+    # SQLAlchemy 空集合 notin_ 的方言语义）
+    soft_delete = Annotation.__table__.update().where(
+        Annotation.model_id == model_id,
+        Annotation.deleted_at.is_(None),
+    )
+    if incoming_ids:
+        soft_delete = soft_delete.where(Annotation.annotation_id.notin_(list(incoming_ids)))
+    await db.execute(soft_delete.values(deleted_at=func.now()))
+    await db.flush()
+    items = await _load_active_annotations(db, model_id)
+    return AnnotationResponse(success=True, total=len(items), data=items)
+
+
+@router.post("/{model_id}/annotations", response_model=AnnotationResponse)
+async def add_annotation(
+    model_id: str,
+    item: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """新增单条标注（后台/编辑器增量添加）。"""
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    if model.created_by != current_user.id and current_user.role not in ("admin", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+    aid = str(item.get("id") or uuid.uuid4())
+    # 幂等：同 id 已存在活跃标注则更新（避免 POST 重复产生同 id 多行）
+    existing = (await db.execute(
+        select(Annotation).where(
+            Annotation.model_id == model_id,
+            Annotation.annotation_id == aid,
+            Annotation.deleted_at.is_(None),
+        )
+    )).scalar_one_or_none()
+    if existing:
+        existing.data = item
+        existing.parent_id = item.get("parentId")
+        existing.level = _norm_int(item.get("level"))
+        existing.kind = str(item.get("type") or "pin")
+        existing.min_dist = _norm_float(item.get("minDist"))
+        existing.max_dist = _norm_float(item.get("maxDist"))
+        existing.sort_order = _norm_int(item.get("sortOrder"))
+        existing.version = (existing.version or 1) + 1
+        existing.updated_at = func.now()
+    else:
+        db.add(Annotation(
+            annotation_id=aid, model_id=model_id, tenant_id=model.tenant_id,
+            parent_id=item.get("parentId"),
+            level=_norm_int(item.get("level")),
+            kind=str(item.get("type") or "pin"),
+            min_dist=_norm_float(item.get("minDist")),
+            max_dist=_norm_float(item.get("maxDist")),
+            sort_order=_norm_int(item.get("sortOrder")),
+            data=item, created_by=str(current_user.id), version=1,
+        ))
+    await db.flush()
+    items = await _load_active_annotations(db, model_id)
+    return AnnotationResponse(success=True, total=len(items), data=items)
+
+
+@router.delete("/{model_id}/annotations/{annotation_id}", response_model=AnnotationResponse)
+async def delete_annotation(
+    model_id: str,
+    annotation_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """软删单条标注。"""
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    if model.created_by != current_user.id and current_user.role not in ("admin", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+    await db.execute(
+        Annotation.__table__.update().where(
+            Annotation.model_id == model_id,
+            Annotation.annotation_id == annotation_id,
+            Annotation.deleted_at.is_(None),
+        ).values(deleted_at=func.now())
+    )
+    await db.flush()
+    items = await _load_active_annotations(db, model_id)
+    return AnnotationResponse(success=True, total=len(items), data=items)
 
 
 @router.post("/", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)
@@ -813,8 +1019,10 @@ async def batch_delete_models(
         old_url = model.model_url or ''
         if old_url.startswith('/static-models/'):
             current_dir = os.path.dirname(os.path.abspath(__file__))
-            # current_dir=backend/app/api/v1, 上溯5层到项目根目录
-            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
+            # ★ 2026-08-24 修复: os.path.dirname(abspath(__file__)) 已剥掉文件名，
+            #   current_dir=backend/app/api/v1, 上溯4层即到项目根 web3D/。
+            #   此前误写5层 → project_root=D:/HBuilderProjects → 文件落错盘 models/ → /static-models 404。
+            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
             models_dir = os.path.join(project_root, "models")
             old_filename = urllib.parse.unquote(old_url[len('/static-models/'):])
             old_path = os.path.join(models_dir, old_filename)
@@ -978,10 +1186,18 @@ async def replace_model_file(
 
     # 3. 确定保存路径
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    # current_dir=backend/app/api/v1, 上溯5层到项目根目录
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
+    # ★ 2026-08-24 修复: current_dir=backend/app/api/v1, 上溯4层到项目根 web3D/
+    #   （此前误写5层 → 文件写到 D:/HBuilderProjects/models/，与 /static-models 挂载目录不一致 → 404）
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
     models_dir = os.path.join(project_root, "models")
     os.makedirs(models_dir, exist_ok=True)
+
+    # 沿用原模型所在的子目录（如 ztx/），避免把子目录模型覆盖到根目录导致 URL 错位
+    old_url = model.model_url or ''
+    old_rel = urllib.parse.unquote(old_url[len('/static-models/'):]) if old_url.startswith('/static-models/') else ''
+    old_subdir = os.path.dirname(old_rel)  # 例如 'ztx' 或 ''
+    target_dir = os.path.join(models_dir, old_subdir) if old_subdir else models_dir
+    os.makedirs(target_dir, exist_ok=True)
 
     # 4. 生成唯一文件名（保留模型ID前缀防止冲突）
     safe_filename = f"{model.id[:8]}_{original_filename}"
@@ -989,7 +1205,7 @@ async def replace_model_file(
     # 5. 保存新文件
     try:
         content = await file.read()
-        file_path = os.path.join(models_dir, safe_filename)
+        file_path = os.path.join(target_dir, safe_filename)
         with open(file_path, "wb") as f:
             f.write(content)
         logger.info(f"File replaced for model {model.id}: {file_path} ({len(content)} bytes)")
@@ -1012,8 +1228,9 @@ async def replace_model_file(
             except Exception as e:
                 logger.warning(f"Failed to remove old file {old_path}: {e}")
 
-    # 7. 更新模型记录
-    model.model_url = f"/static-models/{urllib.parse.quote(safe_filename)}"
+    # 7. 更新模型记录（保持子目录，与磁盘位置一致）
+    new_rel = os.path.relpath(file_path, models_dir).replace("\\", "/")
+    model.model_url = f"/static-models/{urllib.parse.quote(new_rel)}"
     model.file_size = len(content)
     model.format = ext.lstrip('.')
 
@@ -1029,6 +1246,41 @@ async def replace_model_file(
     )
 
     return ModelResponse.model_validate(model)
+
+
+def _find_existing_model_file(
+    models_dir: str, filename: str, size: int, content: bytes
+) -> Optional[str]:
+    """★ 2026-08-24 新增：模型文件去重（引用优先，复制兜底）。
+
+    在 models/ 下（含 ztx/converted/opensplat 等所有子目录）递归查找
+    同名 + 同大小 + 内容 SHA-256 一致的已存在文件：
+      - 命中 → 返回其相对路径（posix 风格，如 "ztx/香港科技大学.sog"），调用方只登记引用不写盘
+      - 未命中 → 返回 None，调用方正常落盘
+    判定策略（兼顾速度与严谨）：
+      1. 按文件名粗筛（os.walk 遍历，O(n) 文件名匹配，快）
+      2. 同大小再细筛（跳过大小不同的文件，避免读大文件）
+      3. 仅疑似命中才读盘算 SHA-256 与上传内容比对（最终确认，防"同名同大小但内容不同"巧合）
+    """
+    if not size or not content:
+        return None
+    import hashlib
+
+    digest = hashlib.sha256(content).hexdigest()
+    for dirpath, _dirs, filenames in os.walk(models_dir):
+        if filename not in filenames:
+            continue
+        candidate = os.path.join(dirpath, filename)
+        try:
+            if os.path.getsize(candidate) != size:
+                continue
+            with open(candidate, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() == digest:
+                    rel = os.path.relpath(candidate, models_dir).replace("\\", "/")
+                    return rel
+        except OSError:
+            continue
+    return None
 
 
 @router.post("/upload", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)
@@ -1066,19 +1318,19 @@ async def upload_model(
         )
     
     # 2. 确定 models/ 目录路径
-    # api/v1/models.py -> api/v1 -> api -> app -> backend -> project root
+    # api/v1/models.py -> api/v1 -> api -> app -> backend -> web3D (项目根)
+    # ★ 2026-08-24 修复: 此前误写 5 层 dirname → project_root=D:/HBuilderProjects
+    #   → 文件落错盘 D:/HBuilderProjects/models/，而 /static-models 挂载的是 web3D/models/ → 404
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir)))))
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_dir))))
     models_dir = os.path.join(project_root, "models")
     os.makedirs(models_dir, exist_ok=True)
-    
-    # 3. 处理重名文件（加数字后缀）
+
+    # 3. 生成磁盘安全文件名（★ 2026-08-24 修复: uuid 短码替换中文原名）
+    #    - 磁盘文件名与 model_url 完全一致（无中文/空格/重名后缀），彻底消除编码与路径不一致问题
+    #    - 显示名仍取原始中文名（name_fallback 用 base_name），用户无感
     base_name = os.path.splitext(original_filename)[0]
-    safe_filename = original_filename
-    counter = 1
-    while os.path.exists(os.path.join(models_dir, safe_filename)):
-        safe_filename = f"{base_name}_{counter}{ext}"
-        counter += 1
+    safe_filename = f"{uuid.uuid4().hex[:12]}{ext}"
     
     # 4. 读取并保存文件到磁盘
     try:
@@ -1090,6 +1342,16 @@ async def upload_model(
             detail=f"文件读取失败: {str(e)}"
         )
 
+    # ★ 4.0 去重检测（★ 2026-08-24 根治：引用优先，复制兜底）
+    #   模型若已在 models/ 下（含 ztx 等子目录），只登记路径引用，绝不重复复制字节。
+    #   判定：同名 + 同大小 → 内容 SHA-256 最终确认（防不同内容同名巧合）。
+    existing_rel = _find_existing_model_file(models_dir, original_filename, len(content), content)
+    if existing_rel:
+        logger.info(
+            f"Model already exists, reusing path (no copy): "
+            f"{existing_rel} ({len(content)} bytes), skip write"
+        )
+
     # 4.1 租户存储配额检查（DEBUG模式跳过）
     if tenant_id and not settings.DEBUG:
         from app.core.quota_guard import check_storage_quota
@@ -1099,17 +1361,18 @@ async def upload_model(
                 detail="Storage quota exceeded. Please upgrade your plan."
             )
 
-    try:
-        file_path = os.path.join(models_dir, safe_filename)
-        with open(file_path, "wb") as f:
-            f.write(content)
-        logger.info(f"File saved: {file_path} ({len(content)} bytes)")
-    except Exception as e:
-        logger.error(f"Failed to save uploaded file: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"文件保存失败: {str(e)}"
-        )
+    if not existing_rel:
+        try:
+            file_path = os.path.join(models_dir, safe_filename)
+            with open(file_path, "wb") as f:
+                f.write(content)
+            logger.info(f"File saved: {file_path} ({len(content)} bytes)")
+        except Exception as e:
+            logger.error(f"Failed to save uploaded file: {str(e)}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"文件保存失败: {str(e)}"
+            )
     
     # 5. 确定模型格式
     fmt = ext.lstrip('.')
@@ -1129,13 +1392,17 @@ async def upload_model(
         name_fallback = base_name
     
     # 8. 构建模型访问 URL
-    model_url = f"/static-models/{urllib.parse.quote(safe_filename)}"
+    # ★ 去重命中 → 指向已存在的相对路径（含子目录）；未命中 → uuid 短码新文件
+    if existing_rel:
+        model_url = f"/static-models/{urllib.parse.quote(existing_rel)}"
+    else:
+        model_url = f"/static-models/{urllib.parse.quote(safe_filename)}"
     
     # 9. 创建数据库记录
     new_model = Model3D(
         id=str(uuid.uuid4()),
         name=display_name or name_fallback,
-        description=f"管理员上传: {safe_filename}",
+        description=f"管理员上传: {original_filename}" + ("（引用已有文件，未复制）" if existing_rel else ""),
         category=cat,
         status="approved",
         model_url=model_url,

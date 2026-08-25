@@ -10,6 +10,7 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://web3d_user:web3d_password_2025@web3d-postgres:5432/web3d
       - REDIS_URL=redis://:redis_password_2025@web3d-redis:6379/0
+      - REDIS_ENABLED=true
       - SECRET_KEY=web3d-secret-key-change-in-production-min-32-chars
       - DEBUG=false
       - ENVIRONMENT=production

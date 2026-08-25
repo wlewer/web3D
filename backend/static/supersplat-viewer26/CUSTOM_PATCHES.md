@@ -18,7 +18,44 @@
 
 ---
 
-## 改动清单（共 3 处，全部带 `★` 标记）
+## 改动清单（共 5 处，全部带 `★` 标记）
+
+### 改动 5：标注编辑器桥接协议（★ 2026-08-24）
+
+**文件**：`index.js` + `index.html`
+**位置**：`main()` 内 message handler 附近 + 初始化流程末尾
+**原因**：官方 viewer26 没有暴露相机矩阵/模型矩阵/鼠标拾取给父页面；标注编辑器需要在 iframe 外层用 three 投影渲染 pin，且鼠标点击模型表面时必须把三维局部坐标回传。
+**改动**：
+1. 新增 `broadcastCameraState()`：从 `camera.camera` 读取 `viewMatrix`、`projectionMatrix`、`position`，从 `viewer.modelEntity` 读取 `modelWorld` 矩阵，按 `camera:state` 消息 postMessage 给父页面。
+2. 监听父页面 `camera:subscribe` 开关；开启后在 `framerender` 钩子里每帧广播。
+3. `doPick()` 在 `pointerdown` 时做射线检测，把命中点从世界坐标转模型局部坐标，以 `pick:result` 回传。
+4. 新增 `doHover()`：鼠标移动时持续射线检测，以 `pick:hover` 回传当前表面坐标（调试用）。
+5. 启动后定时重发 `viewer:ready` 直到收到 `camera:subscribe`，防止父页面监听挂载晚于 iframe 加载。
+6. `index.html` 加 `_cb` 缓存击穿参数；JS import 也加 `_cb`。
+
+**关键注意**：`Viewer` 类只有 `global.app`，没有 `app`；所有 `viewer.app` 必须改为 `viewer.global.app`，否则 `TypeError: Cannot read properties of undefined (reading 'on')`。
+
+**re-apply 提示**：升级 bundle 后搜索 `viewer.app` 并全部替换为 `viewer.global.app`；在新 `main()` 末尾保留 `camera:subscribe` / `pick` / `frame` message handler + `viewer:ready` 重发逻辑。
+
+---
+
+### 改动 4：补注册 Antimatter15 .splat Parser（★ 2026-08-24）
+
+**文件**：`index.js`
+**位置**：`GSplatHandler` 类定义前（~`class SplatParser` 起始） + `GSplatHandler.constructor` 的 `this.parsers` 表
+**原因**：官方 SuperSplat **编辑器**通过 `@playcanvas/splat-transform` 支持 .splat（Antimatter15 32B/点），但 **viewer26 bundle 的 GSplatHandler 只注册了 ply/sog/json/octree 4 个 parser，漏了 splat** → `.splat` 文件落入 `parsers.ply` fallback（PlyParser 按 PLY 文本解析二进制 → 卡 40%~78% 进度条 → 黑屏）。
+**改动**：
+1. 新增 `class SplatParser`：`fetch(url.load)`（fetch 默认 arraybuffer，绕开 `Http._guessResponseType` 因 `.splat` 不在 `binaryExtensions` 而按 TEXT 请求的问题）→ 按官方 readSplat 语义解析 32B/点：
+   - pos 3×f32 (offset 0-11) → `x/y/z`
+   - scale 3×f32 (offset 12-23) → **`Math.log()` 转 log** → `scale_0/1/2`
+   - rgba 4×u8 (offset 24-27) → `f_dc_0/1/2 = (c/255-0.5)/SH_C0` + `opacity = logit(a/255)`
+   - rot 4×u8 (offset 28-31) → `(v/255)*2-1` 归一化四元数 → `rot_0..3`（长度 0 兜底 identity）
+   - 构造 `GSplatData([{name:'vertex', count, properties}])` → `reorderData()` → `new GSplatResource(device, data, {prepareCenters:true})` → `callback(null, resource)`；`asset.fire("progress", size, size)` 让进度条走满
+2. `this.parsers` 表插入 `splat: new SplatParser(app, 3)`（ply 之后）
+
+**re-apply 提示**：升级后若 bundle 又出现 `.splat` 卡进度条黑屏 → 检查 `GSplatHandler.constructor` 是否缺 `splat:` 项；对照本改动 1 重新插入 SplatParser 类。
+
+---
 
 ### 改动 1：相机第一帧提前应用（解决跳变）
 

@@ -70,12 +70,19 @@ docker compose -f "$COMPOSE_FILE" up -d
 sleep 8
 docker compose -f "$COMPOSE_FILE" ps
 
-# 自检
-info "部署自检..."
-if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+# 自检（带重试，避免冷启动误报）
+info "部署自检（后端冷启动较慢，最多等待 90 秒）..."
+OK_B=0
+for i in $(seq 1 45); do
+  if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+    OK_B=1; break
+  fi
+  sleep 2
+done
+if [ "$OK_B" = "1" ]; then
   info "✓ 后端 API 健康 (http://localhost:8000/health)"
 else
-  warn "✗ 后端 API 未响应，请查看日志：./deploy.sh --logs"
+  warn "✗ 后端 API 90 秒内未响应，请查看日志：./deploy.sh --logs"
 fi
 if curl -fsS http://localhost/ >/dev/null 2>&1; then
   info "✓ 前端已可访问 (http://<服务器IP>/)"

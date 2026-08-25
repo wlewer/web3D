@@ -3,7 +3,7 @@ Web3D - 模型预览数据 API
 GET /api/v1/models/{id}/preview → 轻量点云数据
 GET /api/v1/models/{id}/lightweight-viewer → SuperSplat viewer URL（完整高斯渲染）
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
@@ -12,7 +12,7 @@ from app.services import preview_service
 from app.services import downsample_service
 from app.services import sog_service
 from loguru import logger
-import os, threading
+import os
 
 router = APIRouter(tags=["模型预览"])
 

@@ -12,7 +12,6 @@
 """
 import asyncio
 import json
-import os
 import shutil
 import uuid
 import time
@@ -682,10 +681,24 @@ async def _run_background_auto_convert(
                                 relative = str(meta_path.relative_to(OUTPUT_DIR.parent.parent / "models")).replace("\\", "/")
                                 stream_url = f"/static-models/{relative}"
                                 mdl.stream_url = stream_url
+                                # ★ 方案A：转换完成后用 json+webp 流式包真实大小覆盖 file_size，
+                                # 源文件大小（如原始 PLY 的 2.2GB）存入 metadata_json.source_file_size，
+                                # 避免前端/列表把源格式大小误当成流式包大小显示。
+                                pkg_bytes = meta_path.stat().st_size + sum(f.stat().st_size for f in webp_files)
+                                src_meta = mdl.metadata_json or {}
+                                if not src_meta.get("source_file_size"):
+                                    src_meta["source_file_size"] = mdl.file_size
+                                src_meta["streaming_package_size"] = pkg_bytes
+                                mdl.metadata_json = src_meta
+                                mdl.file_size = pkg_bytes
                                 await db.commit()
-                                logger.info(f"[{task_id}] 已更新模型 {model_id} stream_url -> {stream_url}")
+                                logger.info(
+                                    f"[{task_id}] 已更新模型 {model_id} stream_url -> {stream_url}, "
+                                    f"file_size -> {pkg_bytes}B (流式包), "
+                                    f"source_file_size={src_meta.get('source_file_size')}B"
+                                )
                         except Exception as e:
-                            logger.warning(f"[{task_id}] 更新模型 stream_url 失败: {e}")
+                            logger.warning(f"[{task_id}] 更新模型 stream_url/file_size 失败: {e}")
             except Exception as e:
                 logger.warning(f"[{task_id}] 写入 DB 失败（转换已成功）: {e}")
 
@@ -2253,6 +2266,19 @@ async def prepare_stream(
     # 更新数据库
     model.stream_url = stream_url
     model.format = "streaming"
+    # ★ 方案A：流式转换完成后用 meta.json + .webp 真实包大小覆盖 file_size，
+    # 源文件大小存入 metadata_json.source_file_size，避免前端显示虚高的源格式大小。
+    try:
+        webp_files = list(model_dir.glob("*.webp"))
+        pkg_bytes = meta_path.stat().st_size + sum(f.stat().st_size for f in webp_files)
+        src_meta = model.metadata_json or {}
+        if not src_meta.get("source_file_size"):
+            src_meta["source_file_size"] = model.file_size
+        src_meta["streaming_package_size"] = pkg_bytes
+        model.metadata_json = src_meta
+        model.file_size = pkg_bytes
+    except Exception as e:
+        logger.warning(f"更新 file_size (流式包) 失败: {e}")
     await db.commit()
 
     return {"success": True, "stream_url": stream_url, "format": "streaming", "source": "meta_json"}
@@ -2387,6 +2413,19 @@ async def auto_convert_full(
             model.stream_url = stream_url
         if has_meta:
             model.format = "streaming"
+            # ★ 方案A：流式转换完成后用 meta.json + .webp 真实包大小覆盖 file_size，
+            # 源文件大小存入 metadata_json.source_file_size。
+            try:
+                webp_files = list(model_dir.glob("*.webp"))
+                pkg_bytes = meta_path.stat().st_size + sum(f.stat().st_size for f in webp_files)
+                src_meta = model.metadata_json or {}
+                if not src_meta.get("source_file_size"):
+                    src_meta["source_file_size"] = model.file_size
+                src_meta["streaming_package_size"] = pkg_bytes
+                model.metadata_json = src_meta
+                model.file_size = pkg_bytes
+            except Exception as e:
+                logger.warning(f"更新 file_size (流式包) 失败: {e}")
         await db.commit()
 
     return {

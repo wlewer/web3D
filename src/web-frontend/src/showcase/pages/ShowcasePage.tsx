@@ -118,9 +118,27 @@ function iframeSrcPath(path: string): string {
  * ★ 仅 URL ?engine= 与流式强制 iframe 属于显式；格式/设备推断属于自动，
  *   后台菜单绑定的引擎优先级高于自动推断（§3.9.4 优先级链）。
  */
-function isExplicitShowcaseEngine(item: CardItem): boolean {
+/**
+ * 判断后台菜单绑定的引擎是否为 iframe 类（SuperSplat/PlayCanvas/Viewer26/Twin 等）。
+ * iframe 类引擎能渲染 Showcase 全部格式，因此允许它整页强制走 iframe 并由菜单解析版本/路径；
+ * spark/threepipe 等本地引擎不能渲染 PLY/KSPLAT/SOG 等格式，禁止它们覆盖格式自动推断。
+ */
+function isIframeClassMenu(menuEngine?: NavEngineConfig | null): boolean {
+  if (!menuEngine?.engine_key) return false;
+  const key = menuEngine.engine_key.toLowerCase();
+  const iframeEngineKeyPrefixes = ['iframe', 'supersplat', 'sog', 'viewer', 'twin'];
+  return iframeEngineKeyPrefixes.some((p) => key.startsWith(p));
+}
+
+/**
+ * 判断引擎选择是否为「显式指定」（不可被后台菜单配置覆盖）。
+ * URL ?engine= / 流式强制 iframe / 格式-设备智能推断 均属于显式；
+ * 只有「后台绑定 iframe 类引擎」时才允许菜单版本覆盖引擎类型。
+ */
+function isExplicitShowcaseEngine(item: CardItem, menuEngine?: NavEngineConfig | null): boolean {
   if (getEngineFromUrl()) return true;
   if (item.isStreaming && item.streamUrl) return true;
+  if (!isIframeClassMenu(menuEngine)) return true; // 格式自动推断受保护，非 iframe 菜单不可覆盖
   return false;
 }
 
@@ -139,27 +157,18 @@ function selectShowcaseEngine(
     return 'iframe';
   }
 
-  // ★ 2026-08-06 修复：菜单绑定的引擎优先于自动推断（§3.9.4 优先级链）
-  //   之前 selectShowcaseEngine 完全不感知 menuEngine，导致「后台绑定 iframe 引擎到 3D-SOG 实验室」时，
-  //   静态模型仍走 Spark 智能推断，绑定不生效。
-  //   → 若 menuEngine 指向的是 iframe 类引擎（engine_key 命中 iframe 类），静态模型也强制走 iframe，
-  //     由 ModelPreviewModal 的 resolveViewer 用 menuEngine 解析真实 viewer 路径。
-  if (menuEngine?.engine_key && !item.isStreaming) {
-    // iframe 类引擎 key 判断：engine_key 前缀命中（iframe/supersplat/sog/viewer/twin 官方编辑器、查看器、实验版、克隆版）。
-    // ★ 2026-08-16 修复：原硬编码黑名单缺 'iframe'/'sog'/'twin-*' 等 key，导致菜单绑定
-    //   engine_key='iframe'（Viewer26）时静态模型仍走 Spark 智能推断，绑定不生效。
-    //   前缀规则覆盖后端 render_engines 表所有 iframe 类引擎，且不会误伤 spark/threepipe。
-    const iframeEngineKeyPrefixes = ['iframe', 'supersplat', 'sog', 'viewer', 'twin'];
-    if (iframeEngineKeyPrefixes.some((p) => (menuEngine.engine_key || '').startsWith(p))) {
-      return 'iframe';
-    }
+  // ★ 用 URL 反推格式，避免后端 format='other/unknown' 时误把 GLB/OBJ 等当成流式塞进 iframe，
+  // 导致模型无法渲染、右上角引擎按钮无选中、进度条空转。
+  const fmt = detectModelFormat(item.modelUrl, item.format);
+
+  // 3. 菜单绑定的 iframe 类引擎：只允许覆盖 iframe 实际能渲染的格式（3DGS/PLY/SOG 等）。
+  //    禁止把 GLB/GLTF/OBJ/STL 等网格格式强塞进 iframe，否则右上角无选中且模型卡住。
+  if (isIframeClassMenu(menuEngine) && !item.isStreaming && (ENGINE_CAN_RENDER['iframe'] || []).includes(fmt)) {
+    return 'iframe';
   }
 
-  // 3. 无特殊规则，继续评估
-  //     ★ modelTransform 现在在 iframe 和 Spark 引擎中都已支持，不再强制指定引擎
-
-  // 4. 普通静态模型走智能策略
-  return selectBestEngine(item.format, item.fileSize, deviceTier);
+  // 4. 普通静态模型按格式自动选最佳引擎
+  return selectBestEngine(fmt, item.fileSize, deviceTier);
 }
 
 // ───────────────────────────────────────────────────────────────
@@ -205,8 +214,10 @@ const ShowcaseStaticViewer = forwardRef<
     });
     (async () => {
       try {
-        // ★ 第 4 参：engine 是否为显式指定。自动推断时允许后台菜单配置覆盖
-        await em.mount(container, deviceTier, engine, isExplicitShowcaseEngine(model));
+        // ★ 第 4 参：engine 是否为显式指定。
+        //   URL/流式/格式自动推断 → true（后台非 iframe 菜单不可覆盖）；
+        //   后台绑定 iframe 类引擎 → false（允许菜单版本解析真实 viewer 路径）。
+        await em.mount(container, deviceTier, engine, isExplicitShowcaseEngine(model, menuEngine));
         if (cancelled) return;
         await em.loadModel(model.modelUrl, { modelTransform: model.modelTransform });
       } catch (e) {
@@ -450,6 +461,7 @@ function ModelPreviewModal({
   const [posterVisible, setPosterVisible] = useState(true);
   const [posterFading, setPosterFading] = useState(false);
   const [spinnerVisible, setSpinnerVisible] = useState(true);
+  const [firstFrameArrived, setFirstFrameArrived] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
   // ★ 显示用的进度：requestAnimationFrame 插值，避免 0→100 突变时视觉闪烁
   const [displayProgress, setDisplayProgress] = useState(0);
@@ -481,6 +493,7 @@ function ModelPreviewModal({
     setPosterVisible(true);
     setPosterFading(false);
     setSpinnerVisible(true);
+    setFirstFrameArrived(false);
     setLoadProgress(0);
     setEngineError(null);
   }, [item.id, engine]);
@@ -621,6 +634,9 @@ function ModelPreviewModal({
     const revealPoster = () => {
       if (posterFadingRef.current || !posterVisibleRef.current) return;
       posterFadingRef.current = true;
+      // ★ 2026-08-21 修复：进度条必须与海报同步收尾——海报纸淡出（模型真正可见）的同一刻
+      //   才隐藏进度条遮罩，避免「进度条一闪消失、海报还盖着模型慢慢出来」的断层感。
+      setSpinnerVisible(false);
       setPosterFading(true);
       readyTimer = window.setTimeout(() => {
         posterVisibleRef.current = false;
@@ -634,7 +650,7 @@ function ModelPreviewModal({
       //   - 字符串消息：
       //     'viewer-loaded'      → 仅表示 viewer 初始化完成（模型还没加载！只推进度）
       //     'viewer:first-frame' → 引擎开始渲染 → 计算 settle 后淡出海报纸
-      //     'viewer:ready'       → 引擎完全就绪 → 只藏 spinner，不揭海报（防止 early reveal）
+      //     'viewer:ready'       → 引擎完全就绪 → 不揭海报（防止 early reveal），也不提前藏进度条
       //   - JSON 消息：{ type: 'viewer:progress', progress }，progress=0~1.0
       if (typeof e.data === 'string') {
         if (e.data === 'viewer-loaded') {
@@ -642,13 +658,17 @@ function ModelPreviewModal({
           return;
         }
         if (e.data === 'viewer:ready') {
-          setSpinnerVisible(false);
-          // 不再用 ready 揭海报：大/流式模型 ready 早于可见帧
+          // ★ 2026-08-21 修复：ready 早于 first-frame/可见帧时，若海报仍在显示则不打断进度条，
+          //   否则进度条会提前一闪消失、海报却还盖着模型。仅在海报已揭开后才隐藏进度条兜底。
+          if (!posterVisibleRef.current) setSpinnerVisible(false);
           return;
         }
         if (e.data === 'viewer:first-frame') {
           setLoadProgress(100);
-          setSpinnerVisible(false);
+          setFirstFrameArrived(true);
+          // ★ 2026-08-21 修复：进度条不再随 first-frame 提前隐藏！first-frame 在流式/大模型下
+          //   早于真正可见帧，此刻隐藏进度条会导致「进度条一闪没、海报盖着等模型出来」。
+          //   进度条改为与海报同步：在 revealPoster（settle 完成、海报淡出、模型可见）时一并隐藏。
           // first-frame 后继续保留海报纸，按模型大小 settle 后再揭开
           if (!posterFadingRef.current && posterVisibleRef.current) {
             if (settleTimer) clearTimeout(settleTimer);
@@ -670,8 +690,8 @@ function ModelPreviewModal({
         setLoadProgress((prev) => Math.max(prev, Math.min(100, p * 100)));
       }
       if (msg.type === 'viewer:ready' || msg.type === 'viewer:loaded') {
-        setSpinnerVisible(false);
-        // 不再用 ready 揭海报：大/流式模型 ready 早于可见帧
+        // 仅作兜底：海报已揭开时确保进度条收起，不提前打断加载态
+        if (!posterVisibleRef.current) setSpinnerVisible(false);
       }
     };
 
@@ -1049,17 +1069,14 @@ function ModelPreviewModal({
           {/* 加载中遮罩：first-frame 时即隐藏，海报纸继续占位避免黑屏 */}
           {spinnerVisible && !engineError && (
             <div className="sg-modal-loading">
-              <div className="sg-modal-loading-spinner" />
-              <span className="sg-modal-loading-text">
-                {item.isStreaming
-                  ? formatMessage(t.showcase.loadingStreamPercent, { progress: Math.round(displayProgress) })
-                  : formatMessage(t.showcase.loadingPercent, { progress: Math.round(displayProgress) })}
-              </span>
-              <div className="sg-modal-loading-bar">
-                <div
-                  className={`sg-modal-loading-progress ${displayProgress >= 99.5 ? 'sg-modal-loading-progress--complete' : ''}`}
-                  style={{ width: `${displayProgress}%` }}
-                />
+              <div className="sg-modal-loading-card">
+                <span className="sg-modal-loading-percent">{Math.round(displayProgress)}%</span>
+                <div className="sg-modal-loading-bar">
+                  <div
+                    className={`sg-modal-loading-progress ${displayProgress >= 99.5 ? 'sg-modal-loading-progress--complete' : ''}`}
+                    style={{ width: `${displayProgress}%` }}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -1473,10 +1490,11 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
             <div ref={modalSlotRef} className="sg-modal-canvas-container" />
             {!openStaticLoad?.ready && !openStaticLoad?.error && (
               <div className="sg-modal-loading">
-                <div className="sg-modal-loading-spinner" />
-                <span className="sg-modal-loading-text">{formatMessage(t.showcase.loadingPercent, { progress: openStaticLoad?.progress ?? 0 })}</span>
-                <div className="sg-modal-loading-bar">
-                  <div className="sg-modal-loading-progress" style={{ width: `${openStaticLoad?.progress ?? 0}%` }} />
+                <div className="sg-modal-loading-card">
+                  <span className="sg-modal-loading-percent">{t.showcase.loading}</span>
+                  <div className="sg-modal-loading-bar sg-modal-loading-bar--indeterminate">
+                    <div className="sg-modal-loading-progress sg-modal-loading-progress--indeterminate" />
+                  </div>
                 </div>
               </div>
             )}

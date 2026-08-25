@@ -1,0 +1,144 @@
+/**
+ * editorCss - 标注编辑器共享样式（方案 A 新 UI，CSS 变量 + .aeed-* 命名空间）
+ *
+ * ★ 可移植：全部走 CSS 变量（宿主可覆盖）；自包含，不依赖宿主样式表。
+ */
+export const EDITOR_CSS = `
+.aeed-layout{display:flex;flex-direction:column;height:100%;min-height:100vh;background:var(--bg,#0d0f15);color:var(--text,#e6e9f2);font-size:13px}
+/* topbar */
+.aeed-topbar{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--panel,#171a24);border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
+.aeed-brand{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.aeed-model{font-size:12px;color:var(--text-dim,#8a90a3);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aeed-sep{width:1px;height:20px;background:var(--border,rgba(255,255,255,.08));margin:0 4px}
+.aeed-spacer{flex:1}
+.aeed-banner{font-size:12px;color:var(--primary,#3b82f6);white-space:nowrap}
+.aeed-btn{padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;border:1px solid var(--border,rgba(255,255,255,.1));background:var(--bg-2,#12141c);color:var(--text,#e6e9f2);transition:all .15s;white-space:nowrap}
+.aeed-btn:hover{border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
+.aeed-btn:disabled{opacity:.4;cursor:not-allowed}
+.aeed-btn-primary{background:var(--primary,#3b82f6);border-color:var(--primary,#3b82f6);color:#fff}
+.aeed-btn-primary:hover{filter:brightness(1.1);color:#fff}
+.aeed-btn-active{border-color:var(--success,#22c55e);color:var(--success,#22c55e)}
+/* main 三栏 */
+.aeed-main{flex:1;display:flex;overflow:hidden}
+/* 左侧工具栏 */
+.aeed-toolbar{width:72px;background:var(--panel,#171a24);border-right:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;align-items:center;padding:8px 6px;gap:4px;overflow-y:auto}
+.aeed-toolbar-label{font-size:10px;color:var(--text-dim,#8a90a3);margin-bottom:4px;letter-spacing:1px}
+.aeed-tool{width:58px;padding:8px 4px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--text-dim,#8a90a3);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;transition:all .15s;font-size:11px}
+.aeed-tool:hover{border-color:var(--border,rgba(255,255,255,.12));background:var(--bg-2,#12141c);color:var(--text,#e6e9f2)}
+.aeed-tool-active{border-color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6)}
+.aeed-tool-disabled{opacity:.4;cursor:not-allowed}
+.aeed-tool-icon{font-size:16px;line-height:1}
+/* 工具设置面板（统一分隔/间距/字号，告别混乱） */
+.aeed-tool-settings{padding:10px 0;border-top:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
+.aeed-tool-settings+.aeed-tool-settings{border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.aeed-tool-settings-body{padding:10px 14px 14px;display:flex;flex-direction:column;gap:12px;max-height:260px;overflow-y:auto}
+.aeed-tool-settings .field{display:flex;flex-direction:column;gap:6px;margin:0}
+.aeed-tool-settings .field label{font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px}
+.aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea{background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:6px 9px;font-size:12px;color:var(--text,#e6e9f2);outline:none;width:100%;transition:border-color .15s}
+.aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus{border-color:var(--primary,#3b82f6)}
+.aeed-tool-settings .field input[type=color]{width:36px;height:24px;padding:2px;cursor:pointer}
+.aeed-tool-settings button.aeed-btn{background:var(--bg-2,#12141c)}
+.aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
+.aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
+/* 右侧 Tab 面板系统（仿真 UI v2：330px 宽 + Tabs + 深蓝面板） */
+.aeed-right{width:330px;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden}
+.aeed-right-panel{display:flex;flex-direction:column;height:100%;width:100%}
+.aeed-right-tabs{display:flex;border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;background:var(--panel,#171a24)}
+.aeed-right-tabs button{flex:1;padding:10px 6px;background:transparent;border:none;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s}
+.aeed-right-tabs button.active{color:var(--text,#e6e9f2);border-bottom-color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.08))}
+.aeed-right-tabs button:hover:not(.active){color:var(--text,#e6e9f2);background:rgba(255,255,255,.03)}
+.aeed-tab-icon{font-size:12px}
+.aeed-tab-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aeed-right-body{flex:1;overflow-y:auto}
+.aeed-properties .aeed-tool-settings:first-child{border-top:none}
+/* 属性面板：选中标注编辑 */
+.aeed-prop-hint{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c)}
+.aeed-prop-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border,rgba(255,255,255,.08))}
+.aeed-prop-badge{width:30px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+.aeed-prop-meta{flex:1;min-width:0}
+.aeed-prop-title{font-size:13px;font-weight:600;color:var(--text,#e6e9f2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aeed-prop-sub{font-size:10px;color:var(--text-dim,#8a90a3)}
+.aeed-prop-fields{padding:10px 14px;display:flex;flex-direction:column;gap:10px}
+.aeed-prop-media{padding:10px 14px;border-bottom:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;gap:6px}
+.aeed-prop-media-el{width:100%;max-height:150px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,.15);background:#000}
+.aeed-prop-media-meta{font-size:10px;color:var(--text-dim,#8a90a3)}
+/* ★ 第 14 轮：属性面板 5 组折叠式（参考截图 3/4） */
+.aeed-prop-group{border-bottom:1px solid var(--border,rgba(255,255,255,.08))}
+.aeed-prop-group-head{display:flex;align-items:center;gap:8px;padding:9px 14px;cursor:pointer;user-select:none;background:var(--bg-2,#12141c);transition:background .15s}
+.aeed-prop-group-head:hover{background:var(--panel-2,#1d2130)}
+.aeed-prop-group-open>.aeed-prop-group-head{background:var(--panel-2,#1d2130);box-shadow:inset 2px 0 0 var(--primary,#3b82f6)}
+.aeed-prop-group-arrow{font-size:10px;color:var(--text-dim,#8a90a3);width:10px;flex-shrink:0}
+.aeed-prop-group-icon{font-size:14px;flex-shrink:0}
+.aeed-prop-group-title{flex:1;font-size:12px;font-weight:600;color:var(--text,#e6e9f2)}
+.aeed-prop-group-more{width:20px;height:20px;border-radius:4px;border:none;background:transparent;color:var(--text-dim,#8a90a3);cursor:pointer;font-size:12px;opacity:0;transition:opacity .15s}
+.aeed-prop-group-head:hover .aeed-prop-group-more{opacity:1}
+.aeed-prop-group-more:hover{background:var(--bg-3,#252a3a);color:var(--text,#e6e9f2)}
+.aeed-prop-group-body{padding:8px 14px 12px;display:flex;flex-direction:column;gap:8px}
+.aeed-prop-section-title{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c);border-top:1px solid var(--border,rgba(255,255,255,.08))}
+/* 字段渲染器通用 */
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:11px;color:var(--text-dim,#8a90a3)}
+.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{background:var(--panel-2,#1d2130);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:5px;color:var(--text,#e6e9f2);padding:6px 8px;font-size:12px;outline:none}
+.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
+/* 面板管理弹窗 */
+.aeed-modal-mask{position:absolute;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:50}
+.aeed-modal{background:var(--panel,#171a24);border:1px solid var(--border,rgba(255,255,255,.12));border-radius:10px;min-width:320px;max-width:420px;max-height:70%;display:flex;flex-direction:column}
+.aeed-modal-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border,rgba(255,255,255,.08));font-size:14px;font-weight:600}
+.aeed-modal-body{padding:8px 12px;overflow-y:auto}
+.aeed-modal-foot{padding:8px 16px;border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.aeed-pm-row{display:flex;align-items:center;gap:10px;padding:8px 6px;border-radius:6px}
+.aeed-pm-row.disabled{opacity:.5}
+.aeed-pm-toggle{background:none;border:none;cursor:pointer;font-size:16px}
+.aeed-pm-title{flex:1;font-size:13px}
+.aeed-pm-actions{display:flex;gap:4px}
+.aeed-data-loading,.aeed-data-error{font-size:12px;color:var(--text-dim,#8a90a3);padding:8px 0}
+.aeed-data-error{color:var(--danger,#ef4444)}
+/* 全局 Toast */
+.aeed-toast-wrap{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.aeed-toast{padding:10px 16px;border-radius:8px;font-size:13px;color:#fff;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:380px;animation:aeed-toast-in .2s ease;backdrop-filter:blur(4px)}
+.aeed-toast-success{background:rgba(34,197,94,.92)}
+.aeed-toast-error{background:rgba(239,68,68,.94)}
+.aeed-toast-info{background:rgba(59,130,246,.92)}
+.aeed-toast-warning{background:rgba(234,179,8,.94)}
+@keyframes aeed-toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+/* 错误边界降级 UI */
+.aeed-error-boundary{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg,#0c0e15)}
+.aeed-error-box{background:var(--panel,#171a24);border:1px solid var(--danger,#ef4444);border-radius:10px;padding:24px;max-width:520px}
+.aeed-error-box h3{color:var(--danger,#ef4444);margin:0 0 12px;font-size:16px}
+.aeed-error-box pre{background:var(--bg-2,#12141c);padding:10px;border-radius:6px;font-size:11px;color:var(--text-dim,#8a90a3);overflow:auto;max-height:200px;white-space:pre-wrap;margin:0 0 16px}
+/* 数据看板 */
+.aeed-data-panel{padding:14px;display:flex;flex-direction:column;gap:16px}
+.aeed-data-section{background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:8px;padding:12px}
+.aeed-data-title{font-size:12px;color:var(--text-dim,#8a90a3);margin-bottom:10px}
+.aeed-kpi-row{display:flex;gap:8px}
+.aeed-kpi{flex:1;background:var(--panel-2,#1d2130);border-radius:6px;padding:10px;text-align:center}
+.aeed-kpi b{display:block;font-size:16px;color:var(--primary,#3b82f6);margin-bottom:2px}
+.aeed-kpi span{font-size:10px;color:var(--text-dim,#8a90a3)}
+.aeed-chart-bar{height:80px;display:flex;align-items:flex-end;gap:6px;padding:6px 0}
+.aeed-chart-bar div{flex:1;background:linear-gradient(to top,var(--primary,#3b82f6),rgba(59,130,246,.4));border-radius:3px 3px 0 0;min-height:4px}
+.aeed-binding-json{font-size:10px;color:var(--text-dim,#8a90a3);background:var(--panel-2,#1d2130);padding:8px;border-radius:4px;overflow:auto;white-space:pre-wrap}
+/* 标注列表 */
+.aeed-list-title{padding:10px 14px 6px;font-size:11px;text-transform:uppercase;color:var(--text-dim,#8a90a3);letter-spacing:1px;display:flex;justify-content:space-between;border-bottom:1px solid var(--border,rgba(255,255,255,.08))}
+.aeed-list-body{flex:1;overflow-y:auto;padding:6px 0}
+.aeed-list-empty{padding:24px;text-align:center;color:var(--text-dim,#8a90a3);font-size:12px}
+.aeed-item{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;border-left:2px solid transparent;font-size:12px}
+.aeed-item:hover{background:var(--bg-2,#12141c)}
+.aeed-item-active{background:var(--primary-dim,rgba(59,130,246,.15));border-left-color:var(--primary,#3b82f6)}
+.aeed-item-ico{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;flex-shrink:0}
+.aeed-item-info{flex:1;min-width:0}
+.aeed-item-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aeed-item-meta{font-size:10px;color:var(--text-dim,#8a90a3)}
+.aeed-item-actions{display:flex;gap:4px;opacity:0;transition:opacity .15s;flex-shrink:0}
+.aeed-item:hover .aeed-item-actions{opacity:1}
+.aeed-item-info{min-width:0;overflow:hidden}
+.aeed-item-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aeed-list-body{overflow-x:hidden}
+.aeed-btn-s{width:22px;height:22px;border-radius:4px;border:none;background:var(--panel-2,#1d2130);color:var(--text-dim,#8a90a3);cursor:pointer;font-size:10px}
+.aeed-btn-s:hover{color:var(--danger,#ef4444)}
+/* statusbar */
+.aeed-statusbar{display:flex;align-items:center;gap:10px;padding:6px 14px;background:var(--panel,#171a24);border-top:1px solid var(--border,rgba(255,255,255,.08));font-size:11px;color:var(--text-dim,#8a90a3);flex-shrink:0}
+.aeed-statusbar-spacer{flex:1}
+.scrollbar::-webkit-scrollbar{width:6px}
+.scrollbar::-webkit-scrollbar-thumb{background:var(--border,rgba(255,255,255,.1));border-radius:3px}
+.scrollbar::-webkit-scrollbar-track{background:transparent}
+`;

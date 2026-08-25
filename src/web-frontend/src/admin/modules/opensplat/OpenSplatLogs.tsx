@@ -436,7 +436,16 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       title: '状态', key: 'status', width: 160,
       render: (_: any, r: any) => {
         const isProcessing = r.status === 'processing';
-        const progress = r.progress || 0;
+        // ★ 单一进度真源：用 step_info 重算 floor(step/total*100)，与日志抽屉/面板进度完全对齐
+        //   （后端 round 与前端 floor 在跨过半步时会有 1% 误差，导致「列表 42% / 抽屉 41%」不一致）
+        const stepInfoStr: string = r.step_info || '';
+        const sm = stepInfoStr.match(/(\d+)\/(\d+)/);
+        let progress = Number(r.progress) || 0;
+        if (sm) {
+          const cur = Number(sm[1]);
+          const tot = Number(sm[2]);
+          if (tot > 0) progress = Math.floor((cur * 100) / tot);
+        }
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>
             {statusTag(r.status)}

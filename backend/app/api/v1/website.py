@@ -5,12 +5,11 @@ Website Template System API endpoints:
   /api/v1/website-templates   - 模板 CRUD + 插槽管理
   /api/v1/components          - 注册组件列表（只读）
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
-from sqlalchemy import select, func, text, delete as sa_delete
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
+from sqlalchemy import select, func, delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
-import json
 import math
 import uuid
 from datetime import datetime
@@ -65,12 +64,20 @@ nav_router = APIRouter(prefix="/nav-menus", tags=["导航菜单"])
 
 @nav_router.get("", response_model=NavMenuListResponse)
 async def list_nav_menus(
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
     scope: Optional[str] = Query(None, description="菜单作用域: website | admin | mobile"),
     include_hidden: bool = Query(False, description="是否包含隐藏菜单"),
 ):
-    """获取导航菜单（树形结构）前台无需认证，后台管理需要认证"""
+    """获取导航菜单（树形结构）前台无需认证，后台管理需要认证
+    ★ 强制 no-store：菜单是动态数据（管理后台增删改频繁），
+      绝不允许浏览器/中间层缓存，否则会出现「改了数据库但侧边栏还是旧的」的诡异问题。
+    """
+    # FastAPI 自动注入 Response 对象，设置禁止缓存头
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     try:
         root_stmt = select(NavMenu).where(NavMenu.parent_id.is_(None))
         if scope:
@@ -157,7 +164,7 @@ async def get_nav_menu(menu_id: str, db: AsyncSession = Depends(get_db)):
     return NavMenuResponse.model_validate(menu)
 
 
-@nav_router.post("", response_model=NavMenuResponse, status_code=status.HTTP_201_CREATED)
+@nav_router.post("", response_model=NavMenuFlatResponse, status_code=status.HTTP_201_CREATED)
 async def create_nav_menu(
     menu_data: NavMenuCreate,
     db: AsyncSession = Depends(get_db),
@@ -175,18 +182,27 @@ async def create_nav_menu(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail=f"Route '{menu_data.route}' already exists (conflicts with existing: '{existing.route}')")
 
-        # ★ 确保 JSON 字段序列化为 str（SQLite JSON 列一致性）
-        _label = menu_data.label
-        _config = menu_data.config or {}
-        if isinstance(_label, (dict, list)):
-            _label = json.dumps(_label, ensure_ascii=False)
-        if isinstance(_config, (dict, list)):
-            _config = json.dumps(_config, ensure_ascii=False)
+        # ★ 租户继承（2026-08-19 修复）：不设置 tenant_id 会导致新建菜单
+        #   被 tenant_filter.py 的 do_orm_execute 自动过滤掉（表现为「侧边栏不显示」）
+        #   优先级：父级菜单租户 > 当前用户租户 > None
+        tenant_id: Optional[str] = None
+        if menu_data.parent_id:
+            parent_result = await db.execute(
+                select(NavMenu).where(NavMenu.id == menu_data.parent_id)
+            )
+            parent_menu = parent_result.scalar_one_or_none()
+            if parent_menu and parent_menu.tenant_id:
+                tenant_id = parent_menu.tenant_id
+        if tenant_id is None:
+            tenant_id = getattr(current_user, "tenant_id", None)
 
+        # ★ SQLAlchemy JSON 列直接接收 dict/list；手动 json.dumps 会导致
+        # SQLite 下双重序列化，进而引发 refresh 失败/读取解析异常。
         menu = NavMenu(
             id=str(uuid.uuid4()),
+            tenant_id=tenant_id,
             parent_id=menu_data.parent_id,
-            label=_label,
+            label=menu_data.label,
             icon=menu_data.icon,
             route=route_normalized,  # ★ 存储标准化后的路由
             page_title=menu_data.page_title,
@@ -203,17 +219,22 @@ async def create_nav_menu(
             always_show=menu_data.always_show,
             keep_alive=menu_data.keep_alive,
             show_badge=menu_data.show_badge,
-            route_params=json.dumps(menu_data.route_params or {}, ensure_ascii=False),
+            route_params=menu_data.route_params or {},
             sort_order=menu_data.sort_order,
             is_visible=menu_data.is_visible,
             auth_required=menu_data.auth_required,
-            config=_config,
+            config=menu_data.config or {},
         )
         db.add(menu)
         await db.commit()
-        await db.refresh(menu)
+        # ★ 不调用 db.refresh：asyncio + aiosqlite 下 refresh JSON 列偶发
+        # "Could not refresh instance" 异常（SQLAlchemy 已知问题），
+        # 直接以内存对象构造响应即可，默认值由响应序列化兜底。
         logger.info(f"NavMenu created: {menu.id} by {current_user.username}")
-        return NavMenuResponse.model_validate(menu)
+        # ★ 用 Flat 响应：NavMenuResponse 含 children (relationship)，
+        # 在 async session 外 model_validate 会触发懒加载 -> MissingGreenlet 500。
+        # Flat 响应不含 children，且前端只关心 success，无需树结构。
+        return NavMenuFlatResponse.model_validate(menu)
     except HTTPException:
         raise
     except Exception as e:
@@ -285,20 +306,23 @@ async def update_nav_menu(
                                     detail=f"Route '{update_data['route']}' already exists")
             update_data['route'] = route_normalized
 
-        # ★ 确保 JSON 字段（label/config/route_params）是 str 格式再写入
-        # SQLAlchemy JSON 列在 SQLite 下需要一致类型，避免 dict→str 混合导致 commit 异常
+        # ★ SQLAlchemy JSON 列直接接收 dict/list；不要手动 json.dumps，否则
+        # SQLite 下会出现双重序列化，导致读取时解析失败。
         for json_field in ('label', 'config', 'route_params'):
-            if json_field in update_data and isinstance(update_data[json_field], (dict, list)):
-                update_data[json_field] = json.dumps(update_data[json_field], ensure_ascii=False)
-            elif json_field in update_data and update_data[json_field] is None:
-                # 显式清空：写成 "null" 字符串，避免 SQLite JSON 列类型不一致
+            if json_field in update_data and update_data[json_field] is None:
                 update_data[json_field] = None
 
         for field, value in update_data.items():
             setattr(menu, field, value)
 
         await db.commit()
-        await db.refresh(menu)
+        # ★ 2026-08-19 修复：显式 refresh `updated_at`，避免 Pydantic 序列化时触发懒加载
+        # （commit 后 session 状态变化，访问 onupdate 列会触发 MissingGreenlet 错误 → 500）
+        try:
+            await db.refresh(menu, attribute_names=['updated_at'])
+        except Exception:
+            # refresh 失败不应阻断返回；updated_at 兜底用 datetime.now()
+            menu.updated_at = datetime.utcnow()
         logger.info(f"NavMenu updated: {menu_id} by {current_user.username}")
         # ★ 2026-08-11 修复：用 FlatResponse 避免访问 children relationship 触发 lazy load（async 上下文崩溃）
         return NavMenuFlatResponse.model_validate(menu)

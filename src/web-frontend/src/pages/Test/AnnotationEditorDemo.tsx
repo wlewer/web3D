@@ -20,6 +20,48 @@ import type {
   ModelAnnotation,
 } from '../../components/3d/annotations';
 import type { ModelTransformParams } from '../../types/render-config';
+import { AgentChatPanel } from '../../agent/AgentChatPanel';
+import type { CommandHandler } from '../../agent/command-bus/types';
+
+/**
+ * Phase 1 底座验证用 demo 命令（Mock）。
+ * Phase 2 由 annotationEditorAdapter 用真实编辑器 ref API 命令替换，
+ * AgentChatPanel 本身无需改动。
+ */
+const DEMO_HANDLERS: CommandHandler[] = [
+  {
+    type: 'addAnnotation',
+    risk: 'write',
+    description: '向当前 3D 模型添加一个标注点（标题/描述/位置）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '标注标题' },
+        description: { type: 'string', description: '标注说明' },
+        position: { type: 'array', items: { type: 'number' }, description: '[x,y,z] 三维坐标' },
+      },
+      required: ['title'],
+    },
+    execute: async (p) => ({ ok: true, data: { id: 'ai-' + Date.now(), ...p } }),
+  },
+  {
+    type: 'clearAnnotations',
+    risk: 'destructive',
+    description: '清空当前模型的所有标注（危险操作，需二次确认）',
+    inputSchema: { type: 'object', properties: {} },
+    execute: async (_p, ctx) => {
+      if (!ctx.confirmed) return { ok: false, error: '危险操作需二次确认', risk: 'destructive' };
+      return { ok: true, data: { cleared: true } };
+    },
+  },
+  {
+    type: 'echo',
+    risk: 'read',
+    description: '回显一段文本，用于验证 NL→命令链路',
+    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    execute: async (p) => ({ ok: true, data: { text: p.text } }),
+  },
+];
 
 /** 预设标注（演示后台/数据库配置场景） */
 const PRESET_ANNOTATIONS: ModelAnnotation[] = [
@@ -61,6 +103,7 @@ export function AnnotationEditorDemo() {
   const [editMode, setEditMode] = useState(false);
   const [rotationY, setRotationY] = useState(0);    // 0~360°
   const [zoomScale, setZoomScale] = useState(1);    // 0.3~3
+  const [showAgent, setShowAgent] = useState(false); // AI 智能体面板
 
   const handleToggleEdit = useCallback(() => {
     const next = editorRef.current?.toggleEditMode() ?? false;
@@ -141,6 +184,17 @@ export function AnnotationEditorDemo() {
           }}
         >
           {editMode ? '完成编辑' : '✏️ 进入编辑'}
+        </button>
+        <button
+          onClick={() => setShowAgent(v => !v)}
+          style={{
+            marginLeft: '8px', padding: '6px 14px', borderRadius: '16px',
+            border: '1px solid rgba(102,126,234,0.5)',
+            background: showAgent ? 'rgba(102,126,234,0.3)' : 'rgba(102,126,234,0.12)',
+            color: '#8b9aff', cursor: 'pointer', fontSize: '13px', fontWeight: 500,
+          }}
+        >
+          🤖 AI
         </button>
       </header>
 
@@ -226,6 +280,20 @@ export function AnnotationEditorDemo() {
           <span>{PRESET_ANNOTATIONS.length} 个标注</span>
         </div>
       </main>
+
+      {/* AI 智能体交互框（L4 入口）：自然语言 → DeepSeek → 命令总线 → 编辑器 */}
+      {showAgent && (
+        <div style={{
+          position: 'fixed', top: 0, right: 0, bottom: 0, width: 380, zIndex: 60,
+          boxShadow: '-8px 0 24px rgba(0,0,0,0.45)',
+        }}>
+          <AgentChatPanel
+            handlers={DEMO_HANDLERS}
+            title="🤖 AI 智能体（底座验证）"
+            placeholder="例如：给模型加一个标注，标题为「左翼斑纹」"
+          />
+        </div>
+      )}
     </div>
   );
 }

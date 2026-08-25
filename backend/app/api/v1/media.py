@@ -7,7 +7,6 @@ Media processing API - Video frame extraction (polling mode)
 架构：POST 提交任务 → 立即返回 task_id → 前端 GET 轮询进度/结果。
 比 SSE 更稳定，不受代理/防火墙/CORS 影响。
 """
-import asyncio
 import json
 import os
 import re
@@ -15,8 +14,8 @@ import shutil
 import time
 import logging
 from pathlib import Path
-from typing import Optional, Dict, Any
-from concurrent.futures import ThreadPoolExecutor, Future
+from typing import Dict, Any
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import numpy as np
@@ -27,7 +26,7 @@ try:
 except ImportError:
     PILImage = None  # type: ignore
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks
-from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
+from fastapi.responses import StreamingResponse, FileResponse
 
 logger = logging.getLogger(__name__)
 

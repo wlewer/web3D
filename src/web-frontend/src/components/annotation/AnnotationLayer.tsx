@@ -21,6 +21,7 @@
  */
 import React, { useMemo } from 'react';
 import { getT } from '../../i18n';
+import { getModelBase } from '../../utils/apiConfig';
 
 export interface AnnotationLayerProps {
   /** 模型 ID（用于 settings URL 和 poster URL） */
@@ -48,10 +49,10 @@ export interface AnnotationLayerProps {
   style?: React.CSSProperties;
 }
 
-export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
+export const AnnotationLayer = React.forwardRef<HTMLIFrameElement, AnnotationLayerProps>(({
   modelId,
   modelUrl,
-  editing = false,
+  editing: _editing = false, // ★ S1 修复：保留 props 向后兼容，但不再用于 iframe URL（避免编辑切换触发重建导致模型"消失"）
   isStreaming,
   customSettingsUrl,
   customPosterUrl,
@@ -61,17 +62,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   refreshKey = 0,
   className,
   style,
-}) => {
+}, ref) => {
   // 构建 viewer26 iframe URL（与 SogLabCard 同样的格式）
   const iframeSrc = useMemo(() => {
     if (!modelUrl) return '';
     const params = new URLSearchParams();
+    // ★ 缓存击穿：每次 viewer26 index.js 协议层升级必须同步改这里，否则浏览器/代理仍用旧版本
+    params.set('_cb', '20260824-12');
     params.set('content', modelUrl);
     params.set('webgl', '1');
-    // 始终隐藏 viewer26 自带 UI（NavCursor 工具栏），避免覆盖编辑器自己的顶部栏/工具栏。
-    // 相机交互（旋转/缩放）由引擎内部 inputController 处理，noui 仅隐藏 UI 层不影响交互。
-    // 编辑模式通过 window.postMessage 的 pick/focus 命令与引擎通信。
+    // ★ 始终隐藏 viewer26 自带 UI（NavCursor 工具栏），避免覆盖编辑器自己的顶部栏/工具栏。
+    // ★ 关键修复：把 editing 从 useMemo deps 移除（改成始终 noui=1）—— editing 切换不再触发 iframe 重建 → 模型不会"消失"。
     params.set('noui', '1');
+    // ★ 禁用相机自动动画：否则 cameraMode 默认 'anim' 被动画接管，用户无法手动拖拽旋转。
+    params.set('noanim', '1');
 
     // settings URL：优先 custom，否则用后端 API
     let settingsUrl = customSettingsUrl;
@@ -83,14 +87,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (customPosterUrl) {
       params.set('poster', customPosterUrl);
     } else if (!isStreaming && modelId) {
-      params.set('poster', `/static/previews/${modelId}.webp`);
+      // ★ poster 必须直连后端（或 Nginx 反代 origin），iframe 里相对路径会落在 :5173 前端 dev server 导致 404
+      params.set('poster', `${getModelBase()}/static/previews/${modelId}.webp`);
     }
 
     if (customCamera) params.set('camera', customCamera);
     if (customModelTransform) params.set('modelTransform', customModelTransform);
 
     return `/app/supersplat-viewer26/index.html?${params.toString()}`;
-  }, [modelUrl, modelId, editing, isStreaming, customSettingsUrl, customPosterUrl, customCamera, customModelTransform]);
+  }, [modelUrl, modelId, isStreaming, customSettingsUrl, customPosterUrl, customCamera, customModelTransform]);
 
   if (!modelUrl) {
     return (
@@ -107,9 +112,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   return (
     <iframe
       key={refreshKey}
+      ref={ref}
       src={iframeSrc}
       allow="autoplay; fullscreen; cross-origin-isolated; xr-spatial-tracking"
       className={className}
+      tabIndex={0}
+      onLoad={(e) => {
+        // 让 iframe 自动聚焦，确保 wheel/键盘事件优先进入引擎
+        (e.currentTarget as HTMLIFrameElement).focus();
+      }}
       style={{
         position: 'absolute',
         inset: 0,
@@ -123,6 +134,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       title={`model-${modelId || 'unknown'}`}
     />
   );
-};
+});
+AnnotationLayer.displayName = 'AnnotationLayer';
 
 export default AnnotationLayer;

@@ -192,6 +192,7 @@ function toHomepageModel(api: ApiModelResponse): HomepageModel {
       nameEn: p.nameEn || p.nameZh || p.name || '',
       description: p.description || '',
       descriptionEn: p.descriptionEn || p.description || '',
+      position: p.position || undefined,
       color: p.color || '#3b82f6',
     })) as ProductTag[],
     renderConfig: meta.renderConfig as RenderConfig | undefined,

@@ -4,7 +4,6 @@ Scene Template API endpoints with full CRUD operations
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, func
 from typing import Optional, List
 import math
 from datetime import datetime

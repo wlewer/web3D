@@ -20,6 +20,14 @@ const LoginPage: React.FC = () => {
   const [form] = Form.useForm();
   const [loading, setLoading] = React.useState(false);
 
+  // 开发环境自动预填 admin 凭证，避免被浏览器密码管理器污染（如 deepseek-chat）
+  // import.meta.env.DEV 仅在 `npm run dev` 下为 true，生产构建自动为 false
+  React.useEffect(() => {
+    if (import.meta.env.DEV) {
+      form.setFieldsValue({ username: 'admin', password: 'Admin123456' });
+    }
+  }, [form]);
+
   const onFinish = async (values: LoginFormValues) => {
     setLoading(true);
     try {

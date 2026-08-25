@@ -14,6 +14,7 @@ from app.models.page import Page, PageVersion
 from app.models.convert_task import ConvertTask
 from app.models.render_engine import RenderEngine, RenderStrategy, RenderConfigSnapshot, OfficialRepo, INITIAL_OFFICIAL_REPOS, TenantEnginePolicy
 from app.models.audit_log import AuditLog
+from app.models.annotation import Annotation
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()

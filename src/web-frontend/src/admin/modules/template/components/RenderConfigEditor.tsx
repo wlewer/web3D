@@ -8,7 +8,7 @@
  * 内部以五组 Tab 组织：相机、环绕、装饰、视觉、变换
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Tooltip, Collapse, Radio, Button, Space, Popconfirm } from 'antd';
+import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Input, Tooltip, Collapse, Radio, Button, Space, Popconfirm } from 'antd';
 import { message } from '@/shared/message';
 import { PlusOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { RenderConfig } from '@/types/render-config';
@@ -218,7 +218,7 @@ function ParamRow({ label, children, inherited, onReset }: ParamRowProps) {
   return (
     <Row align="middle" style={{ marginBottom: 12, minHeight: 32 }}>
       <Col span={6}>
-        <span style={{ fontSize: 13, color: '#ccc' }}>
+        <span style={{ fontSize: 13, color: '#666' }}>
           {inherited !== undefined && (
             <Tooltip title={inherited ? '继承全局默认值' : '已自定义'}>
               <span
@@ -373,12 +373,12 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
         {selectedPreset && (
           <div style={{
             fontSize: 12,
-            color: '#ccc',
+            color: '#555',
             margin: '4px 0 12px 0',
             padding: '6px 10px',
-            borderLeft: '2px solid #556677',
+            borderLeft: '3px solid #91caff',
             borderRadius: 4,
-            background: 'rgba(255,255,255,0.04)',
+            background: '#f0f5ff',
           }}>
             <div style={{ lineHeight: 1.5 }}>{selectedPreset.desc}</div>
             <div style={{ fontSize: 11, color: '#888', marginTop: 3, fontFamily: 'monospace' }}>
@@ -437,7 +437,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
           </ParamRow>
         )}
         {(d.showLabels ?? false) && products !== undefined && onProductsChange && (
-          <div style={{ marginTop: 8, borderTop: '1px solid #333', paddingTop: 12 }}>
+          <div style={{ marginTop: 8, borderTop: '1px solid #e8e8e8', paddingTop: 12 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: '#ccc', marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>🏷️ 标签内容</span>
               <Space size="small">
@@ -468,7 +468,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
               </Space>
             </div>
             {products.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '16px 0', color: '#666', fontSize: 12, border: '1px dashed #333', borderRadius: 6 }}>
+              <div style={{ textAlign: 'center', padding: '16px 0', color: '#999', fontSize: 12, border: '1px dashed #d9d9d9', borderRadius: 6 }}>
                 暂无标签，点击「自动生成」或「添加」创建
               </div>
             ) : (
@@ -476,7 +476,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                 <div
                   key={tag.id}
                   style={{
-                    background: '#1a1a2e',
+                    background: '#fafafa',
                     borderRadius: 6,
                     padding: '8px 10px',
                     marginBottom: 6,
@@ -493,8 +493,9 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                     </Popconfirm>
                   </div>
                   <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
-                    <input
-                      type="text"
+                    <Input
+                      size="small"
+                      style={{ flex: 1 }}
                       value={tag.name}
                       onChange={e => {
                         const next = [...products];
@@ -502,19 +503,10 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         onProductsChange(next);
                       }}
                       placeholder="中文名称"
-                      style={{
-                        flex: 1,
-                        background: '#0f0f23',
-                        border: '1px solid #333',
-                        borderRadius: 4,
-                        padding: '3px 6px',
-                        fontSize: 12,
-                        color: '#fff',
-                        outline: 'none',
-                      }}
                     />
-                    <input
-                      type="text"
+                    <Input
+                      size="small"
+                      style={{ flex: 1 }}
                       value={tag.nameEn || ''}
                       onChange={e => {
                         const next = [...products];
@@ -522,21 +514,12 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         onProductsChange(next);
                       }}
                       placeholder="English"
-                      style={{
-                        flex: 1,
-                        background: '#0f0f23',
-                        border: '1px solid #333',
-                        borderRadius: 4,
-                        padding: '3px 6px',
-                        fontSize: 12,
-                        color: '#fff',
-                        outline: 'none',
-                      }}
                     />
                   </div>
                   <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
-                    <input
-                      type="text"
+                    <Input
+                      size="small"
+                      style={{ flex: 1 }}
                       value={tag.description}
                       onChange={e => {
                         const next = [...products];
@@ -544,19 +527,10 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         onProductsChange(next);
                       }}
                       placeholder="中文描述"
-                      style={{
-                        flex: 1,
-                        background: '#0f0f23',
-                        border: '1px solid #333',
-                        borderRadius: 4,
-                        padding: '3px 6px',
-                        fontSize: 12,
-                        color: '#fff',
-                        outline: 'none',
-                      }}
                     />
-                    <input
-                      type="text"
+                    <Input
+                      size="small"
+                      style={{ flex: 1 }}
                       value={tag.descriptionEn || ''}
                       onChange={e => {
                         const next = [...products];
@@ -564,16 +538,6 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         onProductsChange(next);
                       }}
                       placeholder="English Desc"
-                      style={{
-                        flex: 1,
-                        background: '#0f0f23',
-                        border: '1px solid #333',
-                        borderRadius: 4,
-                        padding: '3px 6px',
-                        fontSize: 12,
-                        color: '#fff',
-                        outline: 'none',
-                      }}
                     />
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -603,7 +567,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                           borderRadius: 3,
                           background: c,
                           cursor: 'pointer',
-                          border: (tag.color || '#667eea') === c ? '2px solid #fff' : '1px solid #555',
+                          border: (tag.color || '#667eea') === c ? '2px solid #1677ff' : '1px solid #d9d9d9',
                         }}
                       />
                     ))}
@@ -611,7 +575,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                 </div>
               ))
             )}
-            <div style={{ fontSize: 11, color: '#555', marginTop: 4 }}>
+            <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>
               💡 标签内容会随当前配置一并保存
             </div>
           </div>
@@ -773,8 +737,8 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
   return (
     <div>
       {mode === 'model' && modelName && (
-        <div style={{ marginBottom: 8, padding: '4px 10px', background: '#1a1a2e', borderRadius: 6, fontSize: 12, color: '#aaa' }}>
-          编辑模型: <strong style={{ color: '#fff' }}>{modelName}</strong>
+        <div style={{ marginBottom: 8, padding: '4px 10px', background: '#f5f5f5', borderRadius: 6, fontSize: 12, color: '#666' }}>
+          编辑模型: <strong style={{ color: '#333' }}>{modelName}</strong>
           {globalDefaults && (
             <span style={{ marginLeft: 8 }}>
               🌐=继承 | ✏️=自定义(点击恢复全局)

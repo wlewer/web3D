@@ -213,7 +213,7 @@ export default function ComponentRegistryManagement() {
         loading={loading}
         rowKey="id"
         dataSource={shown}
-        pagination={false}
+        pagination={{ pageSize: 20, showSizeChanger: true }}
         scroll={{ x: 960 }}
         expandable={{
           expandedRowRender,

@@ -16,12 +16,10 @@ API域名: ai3d.tencentcloudapi.com
 认证方式：SecretId + SecretKey（TC3-HMAC-SHA256签名）
 """
 import time
-import uuid
 import base64
 import asyncio
-import json
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable, List
+from typing import Dict, Any, Optional, Callable
 import logging
 import aiohttp
 from PIL import Image

@@ -7,7 +7,11 @@ interface TrainingPhaseBarProps {
   status?: string;
   stepInfo?: string; // "3915/7000"
   totalIters?: number;
-  /** 当前阶段进度百分比（0-100） */
+  /**
+   * 当前阶段训练段百分比（floor(step/total*100)），由父级 OpenSplatPage 计算
+   * 作为单一真源传入；面板不再独立合成 "全局 60+40 复合百分比"，
+   * 避免与列表/日志抽屉的 "step/total 直算百分比" 出现 1% 量级漂移。
+   */
   progress?: number;
   /** 训练总步数 */
   trainIters?: number;
@@ -51,7 +55,7 @@ function parseStepInfo(stepInfo?: string): { current: number; total: number } {
 }
 
 // ─── 组件 ─────────────────────────────────────────────
-const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, stepInfo, totalIters }) => {
+const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, stepInfo, totalIters, progress }) => {
   const currentKey = resolveCurrentPhase(phase, status, stepInfo);
   const isFailed = currentKey === 'failed';
   const isDone = status === 'completed' || currentKey === 'done';
@@ -60,30 +64,26 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
 
   const { current: stepCount, total: stepTotal } = parseStepInfo(stepInfo);
   const effectiveTotal = stepTotal > 0 ? stepTotal : (totalIters || 0);
-  const trainingPct = effectiveTotal > 0 ? (stepCount / effectiveTotal) * 100 : 0;
-
-  // 整体百分比：训练占 40%，COLMAP 三阶段各占 20%
-  const globalPercent = useMemo(() => {
+  // ★ 训练段 step/total 内部填充比例（连线宽度 0-100%）
+  const trainingFillPct = effectiveTotal > 0 ? Math.min(100, (stepCount / effectiveTotal) * 100) : 0;
+  // ★ COLMAP 阶段标签：明确显示「第 N/3 阶段」，避免与训练段 0% 混淆
+  const colmapStageLabel = useMemo(() => {
+    if (currentKey === 'colmap_feature') return '1/3 特征';
+    if (currentKey === 'colmap_matcher') return '2/3 匹配';
+    if (currentKey === 'colmap_mapper') return '3/3 稀疏';
+    return '';
+  }, [currentKey]);
+  // ★ 全局百分比：直接采用父级传入的「训练段口径」百分比，
+  //   不再做 COLMAP 60% + 训练 40% 的复合加权。
+  //   训练阶段显示训练段百分比；COLMAP 阶段显示阶段序号信息（无数字，避免误导）。
+  const displayPct = useMemo(() => {
     if (isDone) return 100;
     if (isFailed) return 0;
-    if (activeIdx < 0) return 0;
-
-    let colmapPct = 0;
-    if (activeIdx < 3) {
-      colmapPct = ((activeIdx + 1) / 3) * 60;
-    } else {
-      colmapPct = 60;
+    if (currentKey === 'training' && typeof progress === 'number') {
+      return Math.max(0, Math.min(100, progress));
     }
-
-    let trainPct = 0;
-    if (currentKey === 'training' && effectiveTotal > 0) {
-      trainPct = (stepCount / effectiveTotal) * 40;
-    } else if (activeIdx > 3) {
-      trainPct = 40;
-    }
-
-    return Math.min(colmapPct + trainPct, 100);
-  }, [isDone, isFailed, activeIdx, currentKey, stepCount, effectiveTotal]);
+    return 0;
+  }, [isDone, isFailed, currentKey, progress]);
 
   return (
     <div className="os-phase-bar">
@@ -133,13 +133,13 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
                 >
                   {isTrainingNode && currentKey === 'training' && (
                     <>
-                      <div className="os-line-fill" style={{ width: `${Math.min(trainingPct, 100)}%` }} />
+                      <div className="os-line-fill" style={{ width: `${trainingFillPct}%` }} />
                       {effectiveTotal > 0 && (
                         <span
                           className="os-line-step-count"
-                          style={{ color: trainingPct >= 100 ? '#22c55e' : '#f59e0b' }}
+                          style={{ color: trainingFillPct >= 100 ? '#22c55e' : '#f59e0b' }}
                         >
-                          {stepCount} / {effectiveTotal}
+                          {stepCount.toLocaleString()} / {effectiveTotal.toLocaleString()}
                         </span>
                       )}
                     </>
@@ -150,9 +150,26 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
           );
         })}
 
-        {/* 完成节点后：百分比紧随其后 */}
+        {/* 完成节点后：百分比紧随其后（训练阶段 = 训练段 floor 百分比；COLMAP 阶段 = 阶段序号；完成 = 100%） */}
         <div className="os-overall-percent">
-          <span className="os-percent-value">{Math.round(globalPercent)}%</span>
+          {currentKey === 'training' ? (
+            <>
+              <span className="os-percent-label">训练进度</span>
+              <span className="os-percent-value">{Math.round(displayPct)}%</span>
+            </>
+          ) : colmapStageLabel ? (
+            <>
+              <span className="os-percent-label">COLMAP</span>
+              <span className="os-percent-value" style={{ fontSize: 13 }}>{colmapStageLabel}</span>
+            </>
+          ) : isDone ? (
+            <>
+              <span className="os-percent-label">已完成</span>
+              <span className="os-percent-value">100%</span>
+            </>
+          ) : (
+            <span className="os-percent-value">0%</span>
+          )}
         </div>
       </div>
 

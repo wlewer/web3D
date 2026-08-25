@@ -20,7 +20,13 @@ import logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = "sqlite+aiosqlite:///./web3d.db"
+# 读取统一配置（数据层可移植性 §17.2-5：不硬编码 DB 路径，SQLite 开发 / PostgreSQL 生产一键切换）
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+from app.config import settings
+
+DATABASE_URL = settings.DATABASE_URL
 engine = create_async_engine(DATABASE_URL, echo=False)
 async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -50,11 +56,13 @@ ADMIN_MENUS = [
     ("/admin/opensplat/generation", "本地高斯生成", "Local Gaussian", "None", "OpenSplatTabs", None, 1, False, 0),
     # 系统设置 children
     ("/admin/settings/api-keys", "API 密钥配置", "API Keys", "None", "SettingsPage", None, 1, False, 0),
-    ("/admin/settings/gallery-layouts", "Gallery 画廊布局", "Gallery Layouts", "None", "GalleryLayoutPanel", None, 1, False, 1),
-    ("/admin/settings/supersplat", "SuperSplat 模型抓取", "Supersplat Fetch", "None", "SupersplatDownloadPage", None, 1, False, 2),
-    ("/admin/settings/model-convert", "模型转换工具", "Model Convert", "SwapOutlined", "ModelConvertPage", None, 1, False, 3),
-    ("/admin/settings/streaming-test", "流式加载测试", "Streaming Test", "DashboardOutlined", "StreamingTestPage", None, 1, False, 4),
-    ("/admin/settings/schema-dict", "数据库字典", "Schema Dict", "DatabaseOutlined", "SchemaDictPage", None, 1, False, 5),
+    ("/admin/settings/supersplat", "SuperSplat 模型抓取", "Supersplat Fetch", "None", "SupersplatDownloadPage", None, 1, False, 1),
+    ("/admin/settings/model-convert", "模型转换工具", "Model Convert", "SwapOutlined", "ModelConvertPage", None, 1, False, 2),
+    ("/admin/settings/streaming-test", "流式加载测试", "Streaming Test", "DashboardOutlined", "StreamingTestPage", None, 1, False, 3),
+    ("/admin/settings/schema-dict", "数据库字典", "Schema Dict", "DatabaseOutlined", "SchemaDictPage", None, 1, False, 4),
+    # AI 管理（新增：AI 智能体驱动编辑器系统入口）
+    ("/admin/ai-group", "AI管理", "AI Management", "RobotOutlined", None, None, 0, False, 6),
+    ("/admin/ai/assistant", "AI智能助手", "AI Assistant", "RobotOutlined", "AiAssistantPage", None, 1, False, 0),
 ]
 
 # 父级路由 → 子路由映射，用于设置 parent_id
@@ -70,11 +78,11 @@ PARENT_MAP = {
     "/admin/experimental/supersplat": "/admin/experimental-group",
     "/admin/opensplat/generation": "/admin/opensplat-group",
     "/admin/settings/api-keys": "/admin/settings-group",
-    "/admin/settings/gallery-layouts": "/admin/settings-group",
     "/admin/settings/supersplat": "/admin/settings-group",
     "/admin/settings/model-convert": "/admin/settings-group",
     "/admin/settings/streaming-test": "/admin/settings-group",
     "/admin/settings/schema-dict": "/admin/settings-group",
+    "/admin/ai/assistant": "/admin/ai-group",
 }
 
 

@@ -2,7 +2,7 @@
 Web3D Backend - 应用入口
 FastAPI application entry point
 """
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -203,7 +203,27 @@ def create_application() -> FastAPI:
     # 媒体处理路由（视频抽帧工具）
     from app.api.v1 import media as media_router
     application.include_router(media_router.router, prefix="/api/v1", tags=["媒体处理"])
-    
+
+    # Agent LLM 代理（DeepSeek/阿里 Function Calling 网关，前端智能体调用）
+    from app.api.v1 import llm_agent as llm_agent_router
+    application.include_router(llm_agent_router.router, prefix="/api/v1", tags=["Agent LLM 代理"])
+
+    # LLM 模型配置（AI 助手多模型自建，Key 加密存储）
+    from app.api.v1 import llm_models as llm_models_router
+    application.include_router(llm_models_router.router, prefix="/api/v1", tags=["LLM 模型配置"])
+
+    # 资源工具域网关（AI 调 CLI/API/SDK，安全沙箱 + 全量审计）
+    from app.api.v1 import resource as resource_router
+    application.include_router(resource_router.router, prefix="/api/v1", tags=["资源工具域"])
+
+    # 数字孪生看板（园区 3DGS 看板数据源，可选鉴权）
+    from app.api.v1 import dashboard as dashboard_router
+    application.include_router(dashboard_router.router, prefix="/api/v1", tags=["数字孪生看板"])
+
+    # 本地-远程同步端点（offline-first mobile sync，零破坏：仅新增）
+    from app.api.v1 import sync as sync_router
+    application.include_router(sync_router.router, prefix="/api/v1", tags=["数据同步"])
+
     # 健康检查端点
     @application.get("/health")
     async def health_check():
@@ -437,6 +457,16 @@ def create_application() -> FastAPI:
                 await conn.run_sync(Base.metadata.create_all)
             logger.info("Database tables created (DEBUG mode)")
 
+        # 3.0 迁移: 确保 model_annotations 标注表存在（幂等，零破坏；生产 DEBUG=False 也建，
+        #    否则写标注端点 500、viewer-settings 读空）
+        try:
+            from app.models.annotation import Annotation
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all, tables=[Annotation.__table__])
+            logger.info("[Startup] model_annotations table ensured")
+        except Exception as e:
+            logger.warning(f"model_annotations table migration skipped: {e}")
+
         # 3.1 迁移: 确保 models_3d 表 format 列支持 'streaming'（SQLite CHECK约束修复）
         try:
             from app.database import async_session_maker
@@ -444,6 +474,15 @@ def create_application() -> FastAPI:
                 await _ensure_streaming_format_constraint(session)
         except Exception as e:
             logger.warning(f"Streaming format migration skipped: {e}")
+
+        # 3.2 自愈: 修复 models_3d 中 model_url 与磁盘目录不一致的 404（如漏写子目录 /static-models/xxx.sog）
+        try:
+            from app.utils.model_path import repair_model_urls
+            fixed = await repair_model_urls()
+            if fixed:
+                logger.info(f"[Startup] 自愈修复 {fixed} 条模型 model_url 路径（与磁盘目录对齐）")
+        except Exception as e:
+            logger.warning(f"Model URL repair skipped: {e}")
 
         # 3.5 加载数据库中的 API 密钥覆盖配置
         try:

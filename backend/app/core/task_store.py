@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 import json
 import asyncio
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, List
 from loguru import logger
 from app.config import settings  # 统一路径真源（无循环依赖）
 
@@ -178,10 +178,44 @@ def save_history_task(task: dict) -> None:
             encoding='utf-8',
         )
         logger.info(f"[TaskStore] 历史任务已持久化: {tid} ({merged.get('status')})")
-        # ★ 清理运行时快照（任务已结束，不再需要实时恢复）
+        # ★ 单一真源：同步回填 DB（opensplat_tasks 表），保证历史终态跨重启/断网可查。
+        #   原 cleanup_runtime_snapshot 只删快照文件，但 DB 才是权威真源，不能只靠快照。
+        try:
+            import asyncio as _asyncio
+            # 尽力同步回填（非阻塞；失败不阻塞历史任务落盘）
+            _asyncio.get_event_loop().create_task(_db_backfill_history_task(merged, tid))
+        except Exception as _bf_e:
+            logger.warning(f"[TaskStore] DB 回填历史任务失败 {tid}: {_bf_e}")
+        # 清理运行时快照（任务已结束，不再需要实时恢复；DB 已承载状态）
         cleanup_runtime_snapshot(tid)
     except Exception as e:
         logger.warning(f"[TaskStore] 持久化历史任务失败 {tid}: {e}")
+
+
+async def _db_backfill_history_task(task: dict, tid: str) -> None:
+    """把历史任务终态回填到 opensplat_tasks 表（DB 单一真源）。"""
+    try:
+        from app.services.opensplat_db import upsert_task
+        fields = {
+            'status': task.get('status', 'completed'),
+            'progress': task.get('progress', 100),
+            'step_info': task.get('step_info'),
+            'phase': task.get('phase'),
+            'total_iters': task.get('total_iters'),
+            'checkpoint_step': task.get('checkpoint_step'),
+            'message': task.get('message'),
+            'task_type': task.get('task_type', 'train'),
+            'engine': task.get('engine', 'opensplat'),
+            'device': task.get('device', 'cpu'),
+            'result_url': task.get('result_url'),
+            'error_detail': task.get('error_detail'),
+            'ai': task.get('ai'),
+            'started_at': task.get('started_at'),
+            'finished_at': task.get('finished_at'),
+        }
+        await upsert_task(tid, {k: v for k, v in fields.items() if v is not None})
+    except Exception as e:
+        logger.warning(f"[TaskStore] DB 回填历史任务失败 {tid}: {e}")
 
 
 # ============== 全局实例管理 ==============

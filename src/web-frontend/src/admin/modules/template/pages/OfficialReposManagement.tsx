@@ -180,6 +180,7 @@ export default function OfficialReposManagement() {
         dataSource={repos}
         pagination={{ pageSize: 20 }}
         columns={columns}
+        toolbar={<div />}
         actions={(
           <Space>
             <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>刷新</Button>

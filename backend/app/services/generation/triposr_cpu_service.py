@@ -5,12 +5,9 @@
 注意：Python 3.8环境下使用增强版程序化生成器
 当升级到Python 3.9+并安装TripoSR库时，可切换到真实AI生成
 """
-import asyncio
 import time
 import logging
-import subprocess
 import sys
-from pathlib import Path
 from typing import Optional, Dict, Any
 import numpy as np
 import trimesh

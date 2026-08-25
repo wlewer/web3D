@@ -13,7 +13,6 @@ from app.database import get_db
 from app.models.supersplat_task import SuperSplatTask
 from app.models.user import User
 from app.models.model import Model3D
-from app.schemas.model import ModelResponse
 from app.dependencies import require_role
 from app.services.supersplat_service import (
     create_task,
@@ -545,7 +544,11 @@ async def import_to_model_list(
         }
 
     # ★ 决定入库格式：流式（优先）vs PLY（兜底）
-    models_root = _Path(__file__).resolve().parent.parent.parent.parent / "models"
+    # ★ 2026-08-24 修复: 此前 _Path×4/models 指向 backend/models（错误），
+    #   与 /static-models 挂载的 web3D/models 不一致 → relative_to 抛 ValueError → 绝对路径入库。
+    #   统一走权威入口 get_models_root()。
+    from app.utils.model_path import get_models_root as _gmr
+    models_root = _gmr()
 
     def _to_static_url(abs_path: _Path) -> str:
         try:

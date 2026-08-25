@@ -4,7 +4,7 @@ Thumbnail Generator: generate multi-angle preview images from 3D models
 """
 import os
 import math
-from typing import List, Tuple, Optional
+from typing import List, Tuple
 from loguru import logger
 
 

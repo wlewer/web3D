@@ -22,6 +22,11 @@ rawAxios.interceptors.request.use((config) => {
   return config;
 });
 
+export interface ApiKeyItemOption {
+  label: string;
+  value: string;
+}
+
 export interface ApiKeyItem {
   id: string;
   category: string;
@@ -31,6 +36,10 @@ export interface ApiKeyItem {
   description: string;
   placeholder?: string;
   isSecret?: boolean;
+  /** 后端驱动的动态输入类型：secret / bool / enum / url / text（单一真源） */
+  inputType?: 'secret' | 'bool' | 'enum' | 'url' | 'text';
+  /** enum 类型的候选项 */
+  options?: ApiKeyItemOption[];
   sortOrder: number;
   isActive: boolean;
   source: 'db' | 'env' | 'none';

@@ -756,8 +756,40 @@ async def get_task_status(task_id: str):
         if task_data.get('status') == 'processing' and task_data.get('engine') == 'opensplat':
             _enriched = _tail_opensplat_progress(_disk_uid, task_data)
             if _enriched is not None:
+                # ★ 单一真源：DB 若已有终态（completed/failed），以 DB 为准，不用 tail 覆盖
+                try:
+                    from app.services.opensplat_db import get_task as db_get_task
+                    _db_row = await db_get_task(_disk_uid)
+                    if _db_row and _db_row.get('status') in ('completed', 'failed', 'cancelled'):
+                        return _db_row
+                except Exception:
+                    pass
                 return _enriched
+        # ★ 单一真源：内存有任务，但 DB 有终态时优先 DB（防止快照残留 processing）
+        try:
+            from app.services.opensplat_db import get_task as db_get_task
+            _db_row = await db_get_task(_disk_uid)
+            if _db_row and _db_row.get('status') in ('completed', 'failed', 'cancelled'):
+                return _db_row
+        except Exception:
+            pass
         return task_data
+
+    # ★ 单一真源：内存无任务 → 先查 DB（opensplat_tasks 表），
+    #   避免重启/断网后只靠 .runtime.json 快照（可能被 cleanup 删除/停留陈旧状态）
+    try:
+        from app.services.opensplat_db import get_task as db_get_task
+        _db_row = await db_get_task(_disk_uid)
+        if _db_row is not None:
+            logger.info(f"[EXPERIMENTAL] Task {task_id} 从 DB 恢复: status={_db_row.get('status')} progress={_db_row.get('progress')}")
+            # DB 是终态（completed/failed/cancelled）→ 直接返回，不再 tail 日志
+            if _db_row.get('status') in ('completed', 'failed', 'cancelled'):
+                return _db_row
+            # DB 是 processing → 仍 tail 日志拿最新实时进度（DB 每秒 upsert，但 tail 可更及时）
+            _enriched = _tail_opensplat_progress(_disk_uid, _db_row)
+            return _enriched if _enriched else _db_row
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] DB 恢复失败 {task_id}: {e}")
 
     # ★ 内存无任务 → 可能是后端重启丢失，但训练进程（独立子进程）可能仍在跑
     # ★ v2.58 双格式磁盘恢复：依次尝试 [_disk_uid, _alt_disk_uid]（带前缀 / 纯 uid 各试一次）
@@ -992,7 +1024,8 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
             return None
 
         # 计算百分比进度 (0~100)
-        pct = round(min(latest_step / total_iters * 100, 100), 1)
+        # ★ 单一真源口径：统一 floor（与前端抽屉/列表一致），避免 round 造成 1% 漂移
+        pct = min(100, int(latest_step / total_iters * 100))
 
         # ★ 统计磁盘上该任务已落盘的周期检查点数量（<uid>_<step>.ply），
         #   供前端阶段进度条显示「各阶段已存 N 个可恢复资源」，用户据此判断是否回退、避免重训损失。
@@ -1599,7 +1632,8 @@ def _enrich_opensplat_progress_from_log(task: dict) -> dict:
             if total_iters > 0:
                 task['step_info'] = f'{last_step}/{total_iters}'
                 task['total_iters'] = total_iters
-                task['progress'] = min(100, round(last_step / total_iters * 100))
+                # ★ 单一真源口径：统一 floor（与前端抽屉/面板一致），避免 round 造成 1% 漂移
+                task['progress'] = min(100, int(last_step / total_iters * 100))
                 task['has_log'] = True
     except Exception as _e:
         logger.warning(f"[EXPERIMENTAL] 日志进度解析失败 uid={uid}: {_e}")
@@ -1622,6 +1656,26 @@ async def _build_live_tasks(engine: str) -> list:
     except Exception as e:
         logger.warning(f"[EXPERIMENTAL] list_tasks 不支持，降级返回空: {e}")
         live_tasks = []
+    # ★ 单一真源：DB（opensplat_tasks 表）任务作为最高优先级合并。
+    #   覆盖 store/历史/磁盘兜底中的同名任务（避免快照残留 processing / 日志 round 漂移）。
+    #   注意：DB 是权威真源，但 store 中在跑任务的实时 phase 仍可能比 DB 每秒 upsert 更新，
+    #   因此仅当 DB 有终态（completed/failed/cancelled）时以 DB 覆盖。
+    try:
+        from app.services.opensplat_db import list_tasks as db_list_tasks
+        db_tasks = await db_list_tasks(limit=500)
+        db_idx = {t['uid']: t for t in db_tasks if t.get('uid')}
+        for _i, _t in enumerate(live_tasks):
+            _tid = _t.get('uid') or _t.get('task_id') or ''
+            if _tid in db_idx and db_idx[_tid].get('status') in ('completed', 'failed', 'cancelled'):
+                live_tasks[_i] = {**live_tasks[_i], **db_idx[_tid]}
+        # DB 独有任务（store 无、历史无、磁盘日志无）→ 追加
+        _seen_db = {t.get('uid') or t.get('task_id') for t in live_tasks}
+        for _uid, _t in db_idx.items():
+            if _uid not in _seen_db:
+                live_tasks.append(dict(_t))
+                _seen_db.add(_uid)
+    except Exception as e:
+        logger.warning(f"[EXPERIMENTAL] DB 任务合并失败: {e}")
     # 合并历史任务（避免重复：task_id 已存在的跳过）
     history = _load_history_tasks()
     seen = {t.get('task_id') or t.get('uid') for t in live_tasks}
@@ -1639,8 +1693,11 @@ async def _build_live_tasks(engine: str) -> list:
                 seen.add(tid)
     # ★ v3.0 统一训练进度真源：扫描每个 opensplat 任务的最新日志，覆盖 stale 的 progress/step_info。
     #   保证「模型日志列表」的百分比与「日志抽屉」(实时解析 step=X/Y) 完全一致。
+    #   但 DB 终态任务（completed/failed/cancelled）不再用日志覆盖（终态以 DB 为准）。
     for _t in live_tasks:
         _uid = _t.get('uid') or _t.get('task_id') or ''
+        if str(_t.get('status', '')) in ('completed', 'failed', 'cancelled'):
+            continue
         _log = OPENSLAT_LOGS_DIR / f'{_uid}.log'
         if str(_t.get('engine', '')) == 'opensplat' or _log.exists():
             _enrich_opensplat_progress_from_log(_t)
@@ -2237,11 +2294,27 @@ async def test_llm_connection(provider: str = Form('auto'), db: AsyncSession = D
     for name, client in candidates:
         try:
             ok = await _probe(name, client)
+            # 失败时透出真实原因（HTTP 状态 / 厂商错误码），不再笼统猜测
+            if ok:
+                detail = '连通正常'
+            else:
+                err = client.last_error
+                if err:
+                    if err.get('status') == 401 or err.get('code') in ('invalid_api_key', 'authentication_error'):
+                        detail = f"鉴权失败：API Key 无效或已过期（{err.get('status')} {err.get('code')}）"
+                    elif err.get('status') == 429:
+                        detail = f"配额不足：请求被限流（429）"
+                    elif err.get('status') == 'exception':
+                        detail = f"网络/连接异常：{err.get('message')}"
+                    else:
+                        detail = f"调用失败（{err.get('status')} {err.get('code')}）：{err.get('message')}"
+                else:
+                    detail = '调用失败（无响应）'
             results[name] = {
                 'ok': ok,
                 'model': client.model,
                 'base_url': client.base_url,
-                'message': '连通正常' if ok else '调用失败（可能配额不足或 key 无效）',
+                'message': detail,
             }
         except Exception as e:
             results[name] = {'ok': False, 'model': client.model, 'message': str(e)}

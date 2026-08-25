@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Input, Radio, Select, Space, Spin, Switch, Tabs, Tag, Typography, theme,  } from 'antd';
+import { Alert, App, Button, Input, Radio, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography, theme,  } from 'antd';
 import {
   ApiOutlined,
+  AimOutlined,
   CloudOutlined,
   CopyOutlined,
   EyeInvisibleOutlined,
@@ -80,13 +81,106 @@ const StepBadge: React.FC<{ step: string; accent: string }> = ({ step, accent })
   </span>
 );
 
-// 分类元信息（图标 / 主题色 / 描述）
+// 分类元信息（图标 / 主题色 / 描述）；未知分类在渲染处走兜底
 const categoryMeta: Record<string, { accent: string; icon: React.ReactNode; desc: string }> = {
   hunyuan3d: {
     accent: '#1677ff',
     icon: <CloudOutlined />,
     desc: '腾讯混元3D 专业版生成所需的 SecretId / SecretKey 凭证与运行参数',
   },
+  ai_llm: {
+    accent: '#722ed1',
+    icon: <AimOutlined />,
+    desc: 'AI 大模型参数顾问（阿里百炼 / DeepSeek）。配置有效 key 后 AI 参数优化即可生效；免费额度耗尽时填入付费 key 即可恢复。',
+  },
+};
+
+// 兜底推断字段输入类型（后端未返回 inputType 时使用）
+const inferInputType = (configKey: string): 'secret' | 'bool' | 'enum' | 'url' | 'text' => {
+  const k = configKey.toUpperCase();
+  if (k.includes('SECRET') || k.includes('API_KEY') || k.includes('_KEY') || k.includes('PASSWORD') || k.includes('TOKEN'))
+    return 'secret';
+  if (k.includes('_ENABLED') || k.includes('_ENABLE')) return 'bool';
+  if (k.includes('BASE_URL') || k.includes('ENDPOINT') || k.includes('URL')) return 'url';
+  return 'text';
+};
+
+// 通用分类渲染：按后端 inputType / options 动态出控件（ai_llm 等动态处理）
+const GenericCategoryBody: React.FC<{
+  categoryKey: string;
+  group: ApiKeyCategory;
+  edited: Record<string, string | boolean>;
+  setEdited: React.Dispatch<React.SetStateAction<Record<string, string | boolean>>>;
+}> = ({ categoryKey, group, edited, setEdited }) => {
+  const [reveal, setReveal] = useState<Record<string, boolean>>({});
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {group.items.map((item) => {
+        const key = `${categoryKey}.${item.configKey}`;
+        const inputType = item.inputType ?? inferInputType(item.configKey);
+        const value = (edited[key] !== undefined ? edited[key] : item.value) as string;
+        const boolVal: boolean =
+          inputType === 'bool' &&
+          (edited[key] !== undefined ? Boolean(edited[key]) : item.value === '1' || item.value === 'true');
+        return (
+          <div key={item.id}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <span style={{ fontWeight: 600 }}>{item.label}</span>
+              <SourceTag source={item.source} hasValue={!!value} />
+            </div>
+            <div style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12, marginBottom: 6 }}>
+              {item.description}
+            </div>
+            {inputType === 'bool' ? (
+              <Switch
+                checked={boolVal}
+                onChange={(checked) => setEdited((prev) => ({ ...prev, [key]: checked }))}
+              />
+            ) : inputType === 'enum' ? (
+              <Select
+                value={value || undefined}
+                onChange={(v) => setEdited((prev) => ({ ...prev, [key]: v }))}
+                style={{ width: 320, maxWidth: '100%' }}
+                placeholder="请选择"
+                options={item.options ?? []}
+              />
+            ) : inputType === 'secret' ? (
+              <Input.Password
+                value={value}
+                onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
+                placeholder={item.placeholder ?? '请输入或粘贴密钥'}
+                style={{ maxWidth: 560, fontFamily: 'monospace' }}
+                visibilityToggle={{
+                  visible: !!reveal[item.configKey],
+                  onVisibleChange: (v) => setReveal((p) => ({ ...p, [item.configKey]: v })),
+                }}
+              />
+            ) : (
+              <Input
+                value={value}
+                onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
+                type={inputType === 'url' ? 'url' : 'text'}
+                placeholder={item.placeholder ?? '请输入'}
+                style={{ maxWidth: 560, width: '100%', fontFamily: 'monospace' }}
+                suffix={
+                  value ? (
+                    <Tooltip title="复制">
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<CopyOutlined />}
+                        onClick={() => navigator.clipboard?.writeText(value)}
+                      />
+                    </Tooltip>
+                  ) : undefined
+                }
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 };
 
 // 全部混元3D生成模型（与专业版生成页 PROFESSIONAL_MODELS 对齐）
@@ -406,12 +500,13 @@ const ApiKeyTab = () => {
   const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const { token } = useToken();
 
-  // 自动高亮未配置项
+  // 自动高亮未配置项（按分类动态判断：存在非开关类字段且未填值/仅环境变量）
   useEffect(() => {
     if (!categories) return;
-    const unconfigured = Object.entries(categories).some(([cat, group]) => {
-      if (cat !== 'hunyuan3d') return false;
-      return group.items.some((it) => !it.value && it.source === 'none');
+    const unconfigured = Object.entries(categories).some(([_cat, group]) => {
+      return group.items.some(
+        (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
+      );
     });
     if (unconfigured) setShowGuide(true);
   }, [categories]);
@@ -481,6 +576,10 @@ const ApiKeyTab = () => {
   }, [categories]);
 
   const renderCategoryBody = (categoryKey: string, group: ApiKeyCategory) => {
+    // 非混元3D 分类（如 ai_llm）走通用动态渲染，按后端 inputType / options 出控件
+    if (categoryKey !== 'hunyuan3d') {
+      return <GenericCategoryBody categoryKey={categoryKey} group={group} edited={edited} setEdited={setEdited} />;
+    }
     const secretIdItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_ID');
     const secretKeyItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_KEY');
     const endpointItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_ENDPOINT');
@@ -710,7 +809,7 @@ const ApiKeyTab = () => {
           <CloudOutlined style={{ color: token.colorPrimary }} />
           API 密钥配置
           <span style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 400 }}>
-            配置腾讯混元3D 生成模型所需的密钥与 API 站点
+            动态配置各类 AI 服务的密钥与端点（按后端定义渲染）
           </span>
         </div>
         <Space size={8} wrap>
@@ -737,26 +836,32 @@ const ApiKeyTab = () => {
       </div>
 
       {/* 待配置指引 */}
-      {showGuide && (
+      {showGuide && categories && (
         <Alert
           type="warning"
           showIcon
           closable
           onClose={() => setShowGuide(false)}
           style={{ marginBottom: token.margin }}
-          message="检测到部分密钥尚未配置"
+          message="检测到部分密钥 / 参数尚未配置"
           description={
-            <>
-              专业版 3D 生成依赖腾讯混元3D 凭证。请登录腾讯云控制台开通混元3D，在{' '}
-              <a
-                href="https://console.cloud.tencent.com/cam/capi"
-                target="_blank"
-                rel="noreferrer"
-              >
-                密钥管理
-              </a>{' '}
-              获取 SecretId / SecretKey 并填入下方，保存后状态即变为「已配置」。
-            </>
+            <div>
+              <p style={{ margin: '0 0 4px' }}>以下分类的密钥 / 参数尚未配置完整，相关 AI 功能暂不可用：</p>
+              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                {Object.entries(categories)
+                  .filter(([_cat, group]) =>
+                    group.items.some(
+                      (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
+                    ),
+                  )
+                  .map(([cat, group]) => (
+                    <li key={cat}>
+                      <strong>{group.label || cat}</strong>：
+                      {categoryMeta[cat]?.desc || '请在对应分类标签页填写密钥 / 参数'}
+                    </li>
+                  ))}
+              </ul>
+            </div>
           }
         />
       )}

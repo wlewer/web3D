@@ -28,6 +28,7 @@ import { useModelAnnotations } from './useModelAnnotations';
 import AnnotationLayer from './AnnotationLayer';
 import AnnotationPanel from './AnnotationPanel';
 import type {
+  ModelAnnotation,
   ModelAnnotationEditorProps,
   ModelAnnotationEditorRef,
   AnnotationViewerHandle,
@@ -40,6 +41,7 @@ export const ModelAnnotationEditor = React.forwardRef<
   modelUrl,
   initialAnnotations = [],
   editable = false,
+  addType = 'pin',
   defaultEditMode = false,
   enableOcclusion = true,
   enableBackfaceCull = true,
@@ -51,6 +53,7 @@ export const ModelAnnotationEditor = React.forwardRef<
   saveMode = 'both',
   onSave,
   onChange,
+  onSelect,
   children,
   className = '',
 }, ref) => {
@@ -116,13 +119,17 @@ export const ModelAnnotationEditor = React.forwardRef<
       viewerHandleRef.current?.focus?.(id);
     },
 
+    /** ★ 透传子 viewer 的相机引用（不触碰 Base3DViewer，仅复用既有 viewerHandleRef） */
+    getCamera: () => viewerHandleRef.current?.getCamera?.() ?? null,
+
     setVisibility: (show) => { visibleRef.current = show; },
     refresh: () => { /* 由Layer的rAF自动处理 */ },
   }), [ann, setEditInternal, toggleEditInternal]);
 
   const handleSelect = useCallback((a: any) => {
     setSelectedId(a.id);
-  }, []);
+    onSelect?.(a as ModelAnnotation);
+  }, [onSelect]);
 
   const handleDelete = useCallback((a: any) => {
     ann.removeAnnotation(a.id);
@@ -140,13 +147,31 @@ export const ModelAnnotationEditor = React.forwardRef<
   // 编辑模式：点击模型表面添加标注（世界坐标 -> 局部坐标存储，跟随模型变换）
   const handleAddPoint = useCallback((worldPos: THREE.Vector3) => {
     const local = ann.worldToLocal(worldPos);
+    // ★ 矩形热点：在点击局部坐标处生成 4 角地面框（大小固定，后续可在属性面板精修）
+    if (addType === 'rect') {
+      const h = 0.25;
+      ann.addAnnotation({
+        title: language === 'zh-CN' ? '新楼栋' : 'New Building',
+        description: '',
+        position: [local.x, local.y, local.z],
+        type: 'rect',
+        color: pinColor,
+        corners: [
+          [local.x - h, local.y, local.z - h],
+          [local.x + h, local.y, local.z - h],
+          [local.x + h, local.y, local.z + h],
+          [local.x - h, local.y, local.z + h],
+        ],
+      });
+      return;
+    }
     ann.addAnnotation({
       title: language === 'zh-CN' ? '新标注' : 'New Annotation',
       description: '',
       position: [local.x, local.y, local.z],
       color: pinColor,
     });
-  }, [ann, language, pinColor]);
+  }, [ann, language, pinColor, addType]);
 
   // ★ 模型切换时重置标注：标注是「模型局部坐标」绑定的，换模型后旧标注无意义。
   //   重置为新模型的 initialAnnotations（不触发保存，避免污染）

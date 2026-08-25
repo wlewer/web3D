@@ -1,0 +1,63 @@
+# Web3D Backend - 训练版镜像（在 CPU 训练镜像基础上叠加后端运行环境）
+#
+# 用途：当客户需要「本地模型训练/续训(CPU)」时，用本 Dockerfile 打包后端，
+#       使 opensplat 与后端同容器（沿用现有 subprocess 调用方式，无需改业务代码）。
+#
+# 前提：
+#   1) 离线交付包 images/ 中已包含 web3d-opensplat:cpu 镜像 tar（build-offline.bat 会 load）。
+#   2) build-offline.bat 顶部 BUILD_TRAINING=1 时会自动改用本文件构建。
+#
+# 用法（手动）：
+#   docker build -t web3d-backend:offline -f Dockerfile.train .
+#
+# 注意：web3d-opensplat:cpu 应基于 python:3.12-slim（或至少 python 3.12），
+#       且已安装 opensplat 及其依赖。若版本不符请调整 FROM。
+FROM python:3.12-slim AS builder
+
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list 2>/dev/null; \
+    sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/*.sources 2>/dev/null; \
+    cat /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -q tuna && echo "[apt] mirror switched" || echo "[apt] WARN: mirror not switched"
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install \
+    -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    -r requirements.txt \
+    && pip install --no-cache-dir --prefix=/install \
+    -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    asyncpg aiosqlite
+
+# Stage 2: runtime - 以 CPU 训练镜像为底座
+FROM web3d-opensplat:cpu
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    && rm -rf /var/lib/apt/lists/* || true
+
+# 从builder阶段复制已安装的Python依赖
+COPY --from=builder /install /usr/local
+
+# 创建非root用户（若训练镜像已存在 appuser 可忽略）
+RUN (addgroup --system appgroup && adduser --system --ingroup appgroup appuser) 2>/dev/null || true
+
+COPY app/ ./app/
+COPY static/ ./static/
+
+RUN mkdir -p /app/uploads /app/cache \
+    && chown -R appuser:appgroup /app 2>/dev/null || true
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
+  CMD curl -f http://localhost:8000/health || exit 1
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

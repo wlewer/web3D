@@ -4,7 +4,7 @@ Model Pipeline API: trigger optimization, query status, get LOD versions & analy
 """
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func as sa_func
+from sqlalchemy import select
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from loguru import logger

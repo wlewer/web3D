@@ -3,7 +3,6 @@ Web3D Backend - 模型处理管线编排
 Model Processing Pipeline: analyze → LOD → compress → thumbnail
 """
 import os
-import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List
