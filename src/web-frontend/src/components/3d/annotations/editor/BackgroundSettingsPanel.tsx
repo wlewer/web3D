@@ -77,20 +77,17 @@ export const BackgroundSettingsPanel: React.FC = () => {
 
   return (
     <div className="aeed-tool-settings">
-      <div className="aeed-list-title"><span>{isZh ? '背景' : 'Background'}</span></div>
       <div className="aeed-tool-settings-body">
         {BG_FIELDS.map((f) => (
           <FieldRenderer key={f.key} field={f} value={bgValue(f.key)} isZh={isZh}
             onChange={(v) => updateBg(f.key, v)} />
         ))}
-      </div>
-      <div className="aeed-list-title"><span>{isZh ? '装饰' : 'Decoration'}</span></div>
-      <div className="aeed-tool-settings-body">
+        <div className="aeed-field-divider" />
         {DEC_FIELDS.map((f) => (
           <FieldRenderer key={f.key} field={f} value={decValue(f.key)} isZh={isZh}
             onChange={(v) => updateDec(f.key, v)} />
         ))}
-        <button className="aeed-btn" style={{ width: '100%' }}
+        <button className="aeed-btn aeed-btn-reset"
           onClick={() => { setBackground(() => DEFAULT_BACKGROUND); setDecoration(() => DEFAULT_DECORATION); }}>
           ↺ {isZh ? '重置默认' : 'Reset'}
         </button>

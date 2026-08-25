@@ -90612,9 +90612,14 @@ const main = async (canvas, settingsJson, config) => {
                     const g = viewer.global;
                     if (g && g.state && g.events) {
                         g.state.cameraMode = 'orbit'; // 确保 orbit 接管
-                        g.events.fire('orbitTarget:set', target, null);
+                        // ★ 修复：normal 不能为 null，setTarget 内部判断需要法线方向
+                        //   用从相机指向目标的方向作为 fallback 法线（确保 OrbitController 接受）
+                        const curPos = camera.camera.entity.getPosition();
+                        const fallbackNormal = new Vec3().sub2(curPos, target).normalize();
+                        g.events.fire('orbitTarget:set', target, fallbackNormal);
+                        g.events.fire('pick', target); // 兼容双击聚焦
                         window.parent.postMessage({ type: 'focus:done', position: [target.x, target.y, target.z] }, '*');
-                        console.log('[engine] 🎯 orbitTarget:set 聚焦标注:', p.map((v) => v.toFixed(2)));
+                        console.log('[engine] 🎯 orbitTarget:set 聚焦标注:', p.map((v) => v.toFixed(2)), 'normal=', fallbackNormal.toArray().map((v) => +v.toFixed(2)).join(','));
                     }
                     else {
                         // fallback：瞬时 setPosition + lookAt（无 global 时）

@@ -39,9 +39,9 @@ export const EDITOR_CSS = `
 .aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus,.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
 .aeed-tool-settings .field input[type=color],.field input[type=color]{flex:0 0 36px;width:36px;height:24px;padding:2px;cursor:pointer}
 .aeed-tool-settings .field input[type=checkbox],.field input[type=checkbox]{flex:0 0 auto;width:auto;min-width:0;margin:0}
-/* toggle 字段特殊：checkbox + label 紧凑（label 不限 64px，自然宽度居中） */
-.field-toggle{justify-content:flex-end;gap:8px}
-.field-toggle label{flex:0 0 auto;width:auto;text-align:right}
+/* toggle 字段：checkbox + label 左对齐紧凑（不要右对齐看着突兀） */
+.field-toggle{justify-content:flex-start;gap:6px;padding-left:64px}
+.field-toggle label{flex:0 0 auto;width:auto;text-align:left}
 .aeed-tool-settings button.aeed-btn{background:var(--bg-2,#12141c)}
 .aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
 .aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
@@ -89,6 +89,11 @@ export const EDITOR_CSS = `
 .aeed-prop-toolbar{display:flex;justify-content:flex-end;align-items:center;padding:6px 12px;background:var(--panel-2,#1d2130);border-bottom:1px solid var(--border,rgba(255,255,255,.08));position:sticky;top:0;z-index:2}
 .aeed-prop-toolbar-btn{background:transparent;border:1px solid var(--border,rgba(255,255,255,.12));color:var(--text-dim,#8a90a3);width:26px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;transition:all .15s}
 .aeed-prop-toolbar-btn:hover{background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6);border-color:var(--primary,#3b82f6)}
+/* ★ 第 7 轮：tool-settings 紧凑布局（gap 6px，去除嵌套标题） */
+.aeed-tool-settings-body{display:flex;flex-direction:column;gap:6px}
+.aeed-field-divider{height:1px;background:var(--border,rgba(255,255,255,.08));margin:6px -14px 4px}
+.aeed-btn-reset{margin-top:6px;padding:5px 10px;background:transparent;border:1px solid var(--border,rgba(255,255,255,.12));border-radius:5px;color:var(--text-dim,#8a90a3);font-size:11px;cursor:pointer;transition:all .15s;width:100%}
+.aeed-btn-reset:hover{background:var(--bg-2,#12141c);color:var(--text,#e6e9f2);border-color:var(--primary,#3b82f6)}
 /* 字段渲染器通用：左右布局（label 左 64px + input flex:1 右），已合并到上方 */
 .field-toggle{justify-content:flex-end;gap:8px}
 .field-toggle label{flex:0 0 auto;width:auto;text-align:right}

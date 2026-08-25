@@ -38,9 +38,6 @@ export const ToolSettingsPanel: React.FC = () => {
 
   return (
     <div className="aeed-tool-settings">
-      <div className="aeed-list-title">
-        <span>{isZh ? `工具设置 · ${settings.titleZh}` : `Tool · ${settings.titleEn}`}</span>
-      </div>
       <div className="aeed-tool-settings-body">
         {settings.fields.map((f) => {
           const field: FieldDef = {
