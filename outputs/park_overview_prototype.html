@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>SISPARK 园区空间现实可视化 · 原型 v0.1</title>
+<style>
+  :root {
+    --hud-bg: rgba(15, 23, 42, 0.55);
+    --hud-bg-solid: rgba(15, 23, 42, 0.78);
+    --hud-border: rgba(255, 255, 255, 0.12);
+    --hud-fg: #e8eef5;
+    --hud-fg-muted: #9aa6b6;
+    --hud-accent: #5ee0ff;
+    --alert: #ff6e6e;
+    --ok: #6fe88c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--hud-fg); background: #0b1220; }
+  /* 中央实景占位（鸟瞰几何图，纯 SVG） */
+  #scene {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, #9bc1d8 0%, #c8d8c8 38%, #6c7054 60%, #4b6d3e 100%);
+  }
+  #scene svg.bird-view { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* HUD 浮层 */
+  .hud { position: absolute; pointer-events: none; }
+  .hud > * { pointer-events: auto; }
+  .hud-stack {
+    display: flex; flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+  }
+  .hud-stack.left  { left: 12px;  top: 64px; width: 320px; }
+  .hud-stack.right { right: 12px; top: 64px; width: 320px; }
+  .panel {
+    background: var(--hud-bg);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    border: 1px solid var(--hud-border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.45);
+  }
+  .panel .title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; font-weight: 600; color: #fff;
+    padding-bottom: 8px;
+    border-bottom: 1px dashed rgba(255,255,255,0.06);
+    margin-bottom: 10px;
+  }
+  .panel .title .bar { width: 3px; height: 14px; background: var(--hud-accent); border-radius: 2px; }
+  .panel .meta { font-size: 11px; color: var(--hud-fg-muted); margin-top: 6px; }
+  .panel .legend { display: flex; gap: 8px; font-size: 11px; color: var(--hud-fg-muted); flex-wrap: wrap; align-items: center; }
+  .legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .svg-chart { width: 100%; height: 90px; display: block; }
+  /* 顶部条 */
+  .topbar {
+    position: absolute; top: 12px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center;
+    pointer-events: none; z-index: 10;
+  }
+  .topbar .brand {
+    background: var(--hud-bg);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--hud-border);
+    padding: 8px 14px; border-radius: 8px;
+    color: #fff; font-weight: 600; letter-spacing: 1px;
+  }
+  .topbar .brand b { color: var(--hud-accent); }
+  .topbar .clock {
+    background: var(--hud-bg);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--hud-border);
+    padding: 8px 14px; border-radius: 8px;
+    font-family: ui-monospace, Menlo, monospace;
+    color: #fff; font-size: 13px;
+  }
+  .topbar .clock .date { color: var(--hud-fg-muted); margin-left: 6px; font-size: 11px; }
+  /* 中央红色矩形热点 */
+  .rect-hot {
+    position: absolute;
+    border: 2px solid #ff3838;
+    background: rgba(255,56,56,0.08);
+    pointer-events: auto; cursor: pointer;
+    transition: background 0.2s, transform 0.2s;
+  }
+  .rect-hot:hover { background: rgba(255,56,56,0.25); }
+  .rect-hot .tag {
+    position: absolute; top: -22px; left: -2px;
+    background: #ff3838; color: #fff;
+    padding: 2px 8px; font-size: 12px; font-weight: 600;
+    border-radius: 3px; white-space: nowrap;
+  }
+  .rect-hot .tag::after {
+    content: ""; position: absolute; right: -8px; top: 0; bottom: 0;
+    width: 0; height: 0;
+    border-left: 8px solid #ff3838;
+    border-top: 11px solid transparent;
+    border-bottom: 11px solid transparent;
+  }
+  /* 风控大面积红框 */
+  .rect-zone { position: absolute; pointer-events: none; }
+  /* 图标列 */
+  .row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--hud-fg); padding: 5px 0; }
+  .row .icon { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; opacity: 0.9; }
+  .row .ok { color: var(--ok); font-weight: 600; }
+  .row .alert { color: var(--alert); font-weight: 600; }
+  /* metric 大字号 */
+  .metric .big {
+    font-size: 44px; font-weight: 700; line-height: 1; color: #fff;
+    text-shadow: 0 0 18px rgba(94,224,255,0.4);
+  }
+  .metric .sub { font-size: 12px; color: var(--hud-fg-muted); margin-top: 6px; }
+  .metric .badge { display: inline-block; padding: 2px 8px; background: rgba(255,255,255,0.08); border-radius: 4px; font-size: 11px; }
+  /* 5日预报 */
+  .forecast { display: flex; justify-content: space-between; gap: 6px; padding-top: 4px; }
+  .forecast .day { flex: 1; text-align: center; }
+  .forecast .day .icon { font-size: 18px; margin-bottom: 4px; }
+  .forecast .day .date { font-size: 11px; color: var(--hud-fg-muted); }
+  .forecast .day .temp { font-size: 12px; color: var(--hud-accent); margin-top: 2px; font-weight: 600; }
+  /* 饼图 */
+  .pie-wrap { display: flex; align-items: center; gap: 12px; }
+  .pie-wrap svg { width: 88px; height: 88px; flex-shrink: 0; }
+  /* watermark */
+  .watermark-l {
+    position: absolute; bottom: 16px; left: 16px;
+    font-size: 11px; color: rgba(255,255,255,0.4);
+    pointer-events: none;
+  }
+  /* prototype-only label */
+  .proto-tag {
+    position: fixed; right: 12px; bottom: 12px;
+    background: #ffb74d; color: #000; font-size: 11px;
+    padding: 4px 10px; border-radius: 4px; z-index: 99;
+    font-weight: 600; letter-spacing: 0.5px;
+  }
+</style>
+</head>
+<body>
+  <!-- 中央实景占位（鸟瞰几何图） -->
+  <div id="scene">
+    <svg class="bird-view" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid slice">
+      <!-- 远景云 -->
+      <defs>
+        <linearGradient id="skyG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#b8d4e8"/><stop offset="1" stop-color="#dde6e0"/>
+        </linearGradient>
+        <linearGradient id="cityG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#8aa1b3"/><stop offset="1" stop-color="#6b7e94"/>
+        </linearGradient>
+        <linearGradient id="groundG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5a7849"/><stop offset="0.5" stop-color="#3f5536"/><stop offset="1" stop-color="#2c3a26"/>
+        </linearGradient>
+      </defs>
+      <!-- 天空 -->
+      <rect x="0" y="0" width="1280" height="280" fill="url(#skyG)"/>
+      <!-- 远景建筑群（深色 = 远处） -->
+      <g fill="url(#cityG)" opacity="0.85">
+        <rect x="0" y="180" width="80" height="100"/>
+        <rect x="80" y="160" width="60" height="120"/>
+        <rect x="140" y="200" width="70" height="80"/>
+        <rect x="210" y="140" width="90" height="140"/>
+        <rect x="300" y="180" width="50" height="100"/>
+        <rect x="350" y="160" width="80" height="120"/>
+        <rect x="430" y="190" width="60" height="90"/>
+        <rect x="490" y="170" width="100" height="110"/>
+        <rect x="590" y="200" width="40" height="80"/>
+        <rect x="630" y="150" width="60" height="130"/>
+        <rect x="690" y="180" width="80" height="100"/>
+        <rect x="770" y="160" width="50" height="120"/>
+        <rect x="820" y="200" width="70" height="80"/>
+        <rect x="890" y="170" width="90" height="110"/>
+        <rect x="980" y="190" width="60" height="90"/>
+        <rect x="1040" y="150" width="80" height="130"/>
+        <rect x="1120" y="180" width="50" height="100"/>
+        <rect x="1170" y="200" width="80" height="80"/>
+        <rect x="1250" y="170" width="30" height="110"/>
+      </g>
+      <!-- 路网 -->
+      <path d="M0 380 L1280 380 L1280 400 L0 400 Z" fill="#888f7c" opacity="0.6"/>
+      <path d="M620 280 L640 800 L660 800 L640 280 Z" fill="#8a9080" opacity="0.7"/>
+      <!-- 中景楼栋（实景感） -->
+      <g>
+        <rect x="380" y="320" width="80" height="120" fill="#5b6470" opacity="0.75"/>
+        <rect x="460" y="290" width="100" height="150" fill="#46505c" opacity="0.85"/>
+        <rect x="560" y="310" width="90" height="130" fill="#5b6470" opacity="0.75"/>
+        <rect x="650" y="280" width="110" height="160" fill="#46505c" opacity="0.85"/>
+        <rect x="760" y="300" width="80" height="140" fill="#5b6470" opacity="0.75"/>
+        <rect x="840" y="320" width="90" height="120" fill="#46505c" opacity="0.85"/>
+        <rect x="930" y="290" width="100" height="150" fill="#5b6470" opacity="0.75"/>
+        <rect x="1030" y="310" width="80" height="130" fill="#46505c" opacity="0.85"/>
+        <!-- 楼栋窗户线条 -->
+        <g stroke="#2e3742" stroke-width="0.5" opacity="0.5">
+          <line x1="460" y1="320" x2="560" y2="320"/>
+          <line x1="460" y1="350" x2="560" y2="350"/>
+          <line x1="460" y1="380" x2="560" y2="380"/>
+          <line x1="650" y1="310" x2="760" y2="310"/>
+          <line x1="650" y1="340" x2="760" y2="340"/>
+          <line x1="650" y1="370" x2="760" y2="370"/>
+          <line x1="930" y1="320" x2="1030" y2="320"/>
+          <line x1="930" y1="350" x2="1030" y2="350"/>
+          <line x1="930" y1="380" x2="1030" y2="380"/>
+        </g>
+      </g>
+      <!-- 近景地面（绿地 + 路） -->
+      <path d="M0 440 L1280 440 L1280 800 L0 800 Z" fill="url(#groundG)"/>
+      <!-- 园区道路 -->
+      <path d="M0 560 L1280 560 L1280 590 L0 590 Z" fill="#5b6470"/>
+      <path d="M260 440 L290 800 L310 800 L280 440 Z" fill="#5b6470"/>
+      <path d="M820 440 L850 800 L870 800 L840 440 Z" fill="#5b6470"/>
+      <!-- 园区湖/河道 -->
+      <path d="M0 640 Q200 610 400 660 T900 670 T1280 650 L1280 700 L0 700 Z" fill="#3e5a6c" opacity="0.7"/>
+      <!-- 树木光斑 -->
+      <g fill="#2a4022" opacity="0.6">
+        <circle cx="100" cy="650" r="14"/><circle cx="180" cy="680" r="10"/>
+        <circle cx="350" cy="700" r="16"/><circle cx="450" cy="730" r="12"/>
+        <circle cx="600" cy="680" r="14"/><circle cx="700" cy="720" r="10"/>
+        <circle cx="900" cy="700" r="14"/><circle cx="1050" cy="730" r="12"/>
+        <circle cx="1150" cy="660" r="14"/><circle cx="1200" cy="700" r="10"/>
+      </g>
+    </svg>
+  </div>
+
+  <!-- 顶部 -->
+  <div class="topbar">
+    <div class="brand">SIS<b>PARK</b> · 空间现实可视化系统</div>
+    <div class="clock">08:48 <span class="date">2026/08/23</span></div>
+  </div>
+
+  <!-- 红色矩形热点（楼栋 G1/G2/D3/F1/F2） -->
+  <div class="rect-hot" style="left: 32%; top: 32%; width: 18%; height: 22%;">
+    <span class="tag">G1</span>
+  </div>
+  <div class="rect-hot" style="left: 51%; top: 30%; width: 18%; height: 24%;">
+    <span class="tag">G2</span>
+  </div>
+  <div class="rect-hot" style="left: 44%; top: 58%; width: 8%; height: 12%;">
+    <span class="tag">D3</span>
+  </div>
+  <div class="rect-hot" style="left: 64%; top: 36%; width: 6%; height: 9%;">
+    <span class="tag">F1</span>
+  </div>
+  <div class="rect-hot" style="left: 66%; top: 50%; width: 6%; height: 9%;">
+    <span class="tag">F2</span>
+  </div>
+
+  <!-- 左列：3 张看板 -->
+  <div class="hud hud-stack left">
+    <!-- 人流折线 -->
+    <div class="panel">
+      <div class="title"><span class="bar"></span>园区当日人流量数据</div>
+      <svg class="svg-chart" viewBox="0 0 280 90" preserveAspectRatio="none">
+        <defs><linearGradient id="lg1" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5ee0ff" stop-opacity="0.5"/>
+          <stop offset="1" stop-color="#5ee0ff" stop-opacity="0"/>
+        </linearGradient></defs>
+        <g stroke="#1f2a3a" stroke-width="0.5">
+          <line x1="0" y1="20" x2="280" y2="20"/>
+          <line x1="0" y1="45" x2="280" y2="45"/>
+          <line x1="0" y1="70" x2="280" y2="70"/>
+        </g>
+        <path d="M0,60 L20,55 L40,48 L60,30 L80,25 L100,20 L120,15 L140,10 L160,12 L180,18 L200,40 L220,55 L240,58 L260,52 L280,60 L280,90 L0,90 Z" fill="url(#lg1)"/>
+        <path d="M0,60 L20,55 L40,48 L60,30 L80,25 L100,20 L120,15 L140,10 L160,12 L180,18 L200,40 L220,55 L240,58 L260,52 L280,60" fill="none" stroke="#5ee0ff" stroke-width="1.5"/>
+        <g fill="#5ee0ff" font-size="6" font-family="monospace">
+          <text x="0" y="85">2195</text><text x="0" y="50">1646</text>
+          <text x="0" y="22">1097</text><text x="0" y="14">549</text><text x="0" y="8">0</text>
+        </g>
+        <g fill="#5ee0ff" font-size="6" font-family="monospace" opacity="0.4">
+          <text x="0" y="85">00</text><text x="32" y="85">02</text>
+          <text x="64" y="85">04</text><text x="96" y="85">06</text>
+          <text x="128" y="85">08</text><text x="160" y="85">10</text>
+          <text x="192" y="85">14</text><text x="224" y="85">17</text>
+          <text x="256" y="85">20</text>
+        </g>
+      </svg>
+      <div class="meta">X轴：08-20时 | Y轴：人次</div>
+    </div>
+    <!-- 车流折线 -->
+    <div class="panel">
+      <div class="title"><span class="bar" style="background:#6fe88c"></span>园区当日车流量数据</div>
+      <svg class="svg-chart" viewBox="0 0 280 90" preserveAspectRatio="none">
+        <g stroke="#1f2a3a" stroke-width="0.5">
+          <line x1="0" y1="20" x2="280" y2="20"/>
+          <line x1="0" y1="45" x2="280" y2="45"/>
+          <line x1="0" y1="70" x2="280" y2="70"/>
+        </g>
+        <defs><linearGradient id="lg2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#6fe88c" stop-opacity="0.5"/>
+          <stop offset="1" stop-color="#6fe88c" stop-opacity="0"/>
+        </linearGradient></defs>
+        <path d="M0,45 L20,42 L40,35 L60,38 L80,30 L100,28 L120,25 L140,20 L160,18 L180,15 L200,25 L220,30 L240,40 L260,48 L280,55 L280,90 L0,90 Z" fill="url(#lg2)"/>
+        <path d="M0,45 L20,42 L40,35 L60,38 L80,30 L100,28 L120,25 L140,20 L160,18 L180,15 L200,25 L220,30 L240,40 L260,48 L280,55" fill="none" stroke="#6fe88c" stroke-width="1.5"/>
+        <g fill="#6fe88c" font-size="6" font-family="monospace">
+          <text x="0" y="85">486</text><text x="0" y="50">365</text>
+          <text x="0" y="22">243</text><text x="0" y="14">122</text><text x="0" y="8">0</text>
+        </g>
+        <g fill="#6fe88c" font-size="6" font-family="monospace" opacity="0.4">
+          <text x="0" y="85">00</text><text x="32" y="85">02</text>
+          <text x="64" y="85">04</text><text x="96" y="85">06</text>
+          <text x="128" y="85">08</text><text x="160" y="85">10</text>
+          <text x="192" y="85">14</text><text x="224" y="85">17</text>
+          <text x="256" y="85">20</text>
+        </g>
+      </svg>
+      <div class="meta">X轴：08-20时 | Y轴：车次</div>
+    </div>
+    <!-- 饼图 -->
+    <div class="panel">
+      <div class="title"><span class="bar" style="background:#ffd54f"></span>园区产业收入占比</div>
+      <div class="pie-wrap">
+        <svg viewBox="0 0 88 88">
+          <circle cx="44" cy="44" r="32" fill="none" stroke="#1a2536" stroke-width="14"/>
+          <!-- 45% AI研发 -->
+          <circle cx="44" cy="44" r="32" fill="none" stroke="#5ee0ff" stroke-width="14"
+                  stroke-dasharray="90.5 110.6" stroke-dashoffset="0" transform="rotate(-90 44 44)"/>
+          <!-- 30% 智能制造 -->
+          <circle cx="44" cy="44" r="32" fill="none" stroke="#6fe88c" stroke-width="14"
+                  stroke-dasharray="60.3 140.8" stroke-dashoffset="-90.5" transform="rotate(-90 44 44)"/>
+          <!-- 15% 大数据 -->
+          <circle cx="44" cy="44" r="32" fill="none" stroke="#ffd54f" stroke-width="14"
+                  stroke-dasharray="30.2 170.9" stroke-dashoffset="-150.8" transform="rotate(-90 44 44)"/>
+          <!-- 10% 其他 -->
+          <circle cx="44" cy="44" r="32" fill="none" stroke="#ff6e9d" stroke-width="14"
+                  stroke-dasharray="20.1 181" stroke-dashoffset="-181" transform="rotate(-90 44 44)"/>
+        </svg>
+        <div style="flex:1;font-size:11px;line-height:1.7;color:#cbd5e1;">
+          <div><span class="dot" style="background:#5ee0ff"></span>AI研发：45%</div>
+          <div><span class="dot" style="background:#6fe88c"></span>智能制造：30%</div>
+          <div><span class="dot" style="background:#ffd54f"></span>大数据：15%</div>
+          <div><span class="dot" style="background:#ff6e9d"></span>其他：10%</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右列：4 张看板 -->
+  <div class="hud hud-stack right">
+    <!-- 天气 24℃ -->
+    <div class="panel metric">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;">
+        <div>
+          <div class="big">24<span style="font-size:18px;color:#9aa6b6;">℃</span></div>
+          <div class="sub">多云</div>
+          <div class="meta">2026/08/23 08:48</div>
+        </div>
+        <div style="font-size:48px;">⛅</div>
+      </div>
+      <div class="meta" style="margin-top:6px;"><span class="badge">多云舒适，园区运营正常</span></div>
+    </div>
+    <!-- 5日预报 -->
+    <div class="panel">
+      <div class="title"><span class="bar" style="background:#ffa726"></span>园区未来5日预报</div>
+      <div class="forecast">
+        <div class="day"><div class="icon">🌧</div><div class="date">周一</div><div class="temp">25/18℃</div></div>
+        <div class="day"><div class="icon">🌩</div><div class="date">周二</div><div class="temp">23/17℃</div></div>
+        <div class="day"><div class="icon">⛅</div><div class="date">周三</div><div class="temp">26/19℃</div></div>
+        <div class="day"><div class="icon">☀</div><div class="date">周四</div><div class="temp">28/21℃</div></div>
+        <div class="day"><div class="icon">☀</div><div class="date">周五</div><div class="temp">29/22℃</div></div>
+      </div>
+    </div>
+    <!-- 环境实时监测 -->
+    <div class="panel">
+      <div class="title"><span class="bar" style="background:#26a69a"></span>环境实时监测</div>
+      <div class="row"><span class="icon">💧</span>湿度：<b style="color:#5ee0ff;margin-left:auto;">62%</b></div>
+      <div class="row"><span class="icon">🌬</span>风速：<b style="color:#fff;margin-left:auto;">2.8m/s</b></div>
+      <div class="row"><span class="icon">☀</span>紫外线：<b style="color:#ffd54f;margin-left:auto;">中等</b></div>
+      <div class="row"><span class="icon">👁</span>能见度：<b style="color:#fff;margin-left:auto;">22.3km</b></div>
+      <div class="row"><span class="icon">🌡</span>气压：<b style="color:#fff;margin-left:auto;">1013hPa</b></div>
+      <div class="row"><span class="icon">🍃</span>空气质量：<b class="ok" style="margin-left:auto;">优</b></div>
+    </div>
+    <!-- 园区实时告警 -->
+    <div class="panel">
+      <div class="title"><span class="bar" style="background:#ff5252"></span>园区实时告警</div>
+      <div class="row"><span class="icon">🛡</span>安防系统<span class="ok" style="margin-left:auto;">正常</span></div>
+      <div class="row"><span class="icon">🚪</span>消防状态<span class="ok" style="margin-left:auto;">正常</span></div>
+      <div class="row"><span class="icon">⚙</span>设备运行<span class="ok" style="margin-left:auto;">正常</span></div>
+      <div class="row"><span class="icon">⚠</span>今日告警：<span class="alert" style="margin-left:auto;">0条</span></div>
+    </div>
+  </div>
+
+  <!-- watermark -->
+  <div class="watermark-l">03 · 苏州工业园区</div>
+  <div class="proto-tag">视觉原型 v0.1 · 仅展示布局，未连真实数据</div>
+
+<script>
+  // 简单时钟
+  setInterval(() => {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    document.querySelector('.clock').innerHTML =
+      `${pad(d.getHours())}:${pad(d.getMinutes())} <span class="date">${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}</span>`;
+  }, 1000);
+</script>
+</body>
+</html>

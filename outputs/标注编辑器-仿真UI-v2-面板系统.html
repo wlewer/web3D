@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D 空间标注编辑器 · 面板插件系统仿真 v2</title>
+<style>
+  :root, [data-theme="dark"] {
+    --bg:#0d0f15; --bg-2:#12141c; --panel:#171a24; --panel-2:#1d2130;
+    --border:rgba(255,255,255,.08); --text:#e6e9f2; --text-dim:#8a90a3;
+    --primary:#3b82f6; --primary-dim:rgba(59,130,246,.15);
+    --danger:#ef4444; --success:#22c55e; --warning:#f59e0b; --radius:8px;
+  }
+  [data-theme="light"] {
+    --bg:#f4f6fb; --bg-2:#eef1f7; --panel:#ffffff; --panel-2:#f0f3f9;
+    --border:rgba(20,30,60,.12); --text:#1c2333; --text-dim:#6b7385;
+    --primary:#2563eb; --primary-dim:rgba(37,99,235,.10);
+    --danger:#dc2626; --success:#16a34a; --warning:#d97706;
+  }
+  [data-theme="pro"] {
+    --bg:#0a0f1e; --bg-2:#0e1528; --panel:#111a2f; --panel-2:#182341;
+    --border:rgba(120,160,255,.15); --text:#eaf0ff; --text-dim:#8fa3cc;
+    --primary:#4f8cff; --primary-dim:rgba(79,140,255,.16);
+    --danger:#ff5d5d; --success:#2ee6a8; --warning:#ffb454;
+    --radius:10px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI','Microsoft YaHei',sans-serif; }
+  body { background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; transition:background .3s,color .3s; }
+  .topbar { display:flex; align-items:center; gap:6px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--border); flex-shrink:0; transition:background .3s; }
+  .topbar .brand { font-weight:700; font-size:14px; display:flex; align-items:center; gap:6px; margin-right:10px; }
+  .brand .dot { width:10px; height:10px; border-radius:3px; background:var(--primary); box-shadow:0 0 8px var(--primary); }
+  .tool { padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; color:var(--text-dim); border:1px solid transparent; user-select:none; transition:all .15s; }
+  .tool:hover { background:var(--bg-2); color:var(--text); }
+  .tool.active { background:var(--primary-dim); color:var(--primary); border-color:var(--primary); font-weight:600; }
+  .spacer { flex:1; }
+  .btn { padding:6px 14px; border-radius:6px; cursor:pointer; font-size:12px; border:1px solid var(--border); background:var(--bg-2); color:var(--text); transition:all .15s; }
+  .btn:hover { border-color:var(--primary); color:var(--primary); }
+  .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+  .btn.primary:hover { filter:brightness(1.1); color:#fff; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:20px; background:var(--bg-2); color:var(--text-dim); }
+  .main { flex:1; display:flex; overflow:hidden; }
+  .col-left { width:190px; background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; transition:background .3s; }
+  .col-mid { flex:1; position:relative; background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%); overflow:hidden; transition:background .3s; }
+  [data-theme="light"] .col-mid { background:radial-gradient(ellipse at center,#e8edf7 0%,#d5dcee 75%); }
+  [data-theme="pro"] .col-mid { background:radial-gradient(ellipse at center,#16203f 0%,#0a0f1e 75%); }
+  .col-right { width:330px; background:var(--panel); border-left:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; transition:background .3s; }
+  .side-title { padding:10px 12px 6px; font-size:11px; text-transform:uppercase; color:var(--text-dim); letter-spacing:1px; display:flex; justify-content:space-between; align-items:center; }
+  .model-item { padding:8px 12px; cursor:pointer; display:flex; align-items:center; gap:8px; font-size:12px; border-left:2px solid transparent; }
+  .model-item:hover { background:var(--bg-2); }
+  .model-item.active { background:var(--primary-dim); border-left-color:var(--primary); color:var(--primary); }
+  .model-item .m-icon { width:26px; height:26px; border-radius:6px; background:var(--panel-2); display:flex; align-items:center; justify-content:center; font-size:12px; flex-shrink:0; }
+  .canvas-hint { position:absolute; bottom:50px; left:50%; transform:translateX(-50%); background:rgba(20,24,36,.92); border:1px solid var(--border); padding:8px 16px; border-radius:20px; font-size:12px; color:var(--text-dim); z-index:5; }
+  .mock-model { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:300px; height:420px; opacity:.85; }
+  .mock-model .b1 { position:absolute; bottom:0; left:50%; transform:translateX(-50%); width:200px; height:220px; background:linear-gradient(160deg,#2a3350,#1a2138); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .mock-model .b2 { position:absolute; bottom:220px; left:50%; transform:translateX(-50%); width:130px; height:120px; background:linear-gradient(160deg,#323d5f,#202843); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .mock-model .b3 { position:absolute; bottom:340px; left:50%; transform:translateX(-50%); width:80px; height:80px; background:linear-gradient(160deg,#3a4670,#252e4e); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .pin { position:absolute; width:32px; height:32px; transform:translate(-50%,-50%); cursor:pointer; z-index:4; }
+  .pin .ico { width:32px; height:32px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:14px; color:#fff; box-shadow:0 2px 10px rgba(0,0,0,.5); position:relative; }
+  .pin .num { position:absolute; top:-8px; right:-8px; width:16px; height:16px; border-radius:50%; background:var(--panel-2); border:1px solid var(--border); font-size:9px; display:flex; align-items:center; justify-content:center; color:var(--text); }
+  .pin.selected .ico { box-shadow:0 0 0 3px var(--primary), 0 2px 10px rgba(0,0,0,.5); }
+  /* ===== 右侧面板插槽（PanelRegistry 演示） ===== */
+  .slot-label { padding:6px 12px; font-size:10px; color:var(--text-dim); border-bottom:1px solid var(--border); display:flex; align-items:center; gap:6px; background:var(--bg-2); }
+  .slot-label .gear { margin-left:auto; cursor:pointer; }
+  .panel-tabs { display:flex; border-bottom:1px solid var(--border); flex-shrink:0; }
+  .panel-tab { flex:1; text-align:center; padding:9px 0; font-size:12px; color:var(--text-dim); cursor:pointer; border-bottom:2px solid transparent; }
+  .panel-tab.active { color:var(--primary); border-bottom-color:var(--primary); font-weight:600; }
+  .list-area { flex:1; overflow-y:auto; padding:6px 0; }
+  .ann-item { display:flex; align-items:center; gap:8px; padding:8px 12px; cursor:pointer; border-left:2px solid transparent; font-size:12px; }
+  .ann-item:hover { background:var(--bg-2); }
+  .ann-item.active { background:var(--primary-dim); border-left-color:var(--primary); }
+  .ann-item .a-ico { width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; flex-shrink:0; }
+  .ann-item .a-info { flex:1; min-width:0; }
+  .ann-item .a-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ann-item .a-meta { font-size:10px; color:var(--text-dim); }
+  .props { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field label { font-size:11px; color:var(--text-dim); }
+  .field input, .field textarea, .field select { background:var(--bg-2); border:1px solid var(--border); border-radius:5px; padding:6px 8px; font-size:12px; color:var(--text); outline:none; }
+  .field input:focus { border-color:var(--primary); }
+  /* ===== 专业数据看板面板（演示"提升档次"） ===== */
+  .dash-panel { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:12px; }
+  .kpi-row { display:flex; gap:8px; }
+  .kpi { flex:1; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .kpi .k-val { font-size:20px; font-weight:700; color:var(--primary); }
+  .kpi .k-label { font-size:10px; color:var(--text-dim); margin-top:2px; }
+  .kpi .k-trend { font-size:10px; color:var(--success); margin-top:2px; }
+  .bar-chart { display:flex; align-items:flex-end; gap:8px; height:90px; padding:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; }
+  .bar { flex:1; border-radius:4px 4px 0 0; background:linear-gradient(180deg,var(--primary),var(--primary-dim)); animation:grow .8s ease; }
+  @keyframes grow { from{height:5%} }
+  .chart-x { display:flex; gap:8px; padding:0 8px; }
+  .chart-x span { flex:1; text-align:center; font-size:9px; color:var(--text-dim); }
+  .donut-wrap { display:flex; align-items:center; gap:12px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .donut { width:70px; height:70px; border-radius:50%; background:conic-gradient(var(--primary) 0 62%, var(--success) 62% 81%, var(--warning) 81% 94%, var(--danger) 94% 100%); }
+  .donut-legend { font-size:10px; color:var(--text-dim); display:flex; flex-direction:column; gap:3px; }
+  .donut-legend i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; }
+  /* ===== 面板管理抽屉 ===== */
+  .drawer-mask { position:fixed; inset:0; background:rgba(5,8,14,.5); z-index:150; display:none; }
+  .drawer-mask.open { display:block; }
+  .drawer { position:fixed; top:0; right:0; bottom:0; width:320px; background:var(--panel); border-left:1px solid var(--border); z-index:160; transform:translateX(100%); transition:transform .25s ease; display:flex; flex-direction:column; }
+  .drawer.open { transform:none; }
+  .drawer-head { padding:14px; border-bottom:1px solid var(--border); display:flex; align-items:center; }
+  .drawer-head .t { font-size:14px; font-weight:700; }
+  .drawer-head .close { margin-left:auto; cursor:pointer; color:var(--text-dim); background:none; border:none; font-size:14px; }
+  .panel-item { padding:12px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; font-size:12px; }
+  .panel-item .sw { width:36px; height:20px; border-radius:10px; background:var(--panel-2); border:1px solid var(--border); position:relative; cursor:pointer; transition:background .2s; }
+  .panel-item .sw::after { content:''; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--text-dim); transition:all .2s; }
+  .panel-item .sw.on { background:var(--primary); }
+  .panel-item .sw.on::after { left:18px; background:#fff; }
+  .panel-item .p-ico { font-size:16px; }
+  .panel-item .p-name { flex:1; }
+  .panel-item .p-desc { font-size:10px; color:var(--text-dim); display:block; }
+  .panel-item .upgrade { font-size:10px; color:var(--primary); cursor:pointer; border:1px solid var(--primary); border-radius:4px; padding:2px 6px; }
+  /* ===== 主题切换 ===== */
+  .theme-switch { display:flex; gap:4px; padding:3px; background:var(--bg-2); border-radius:8px; }
+  .theme-btn { padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer; color:var(--text-dim); border:none; background:transparent; }
+  .theme-btn.active { background:var(--primary); color:#fff; }
+  /* ===== 底部 ===== */
+  .statusbar { display:flex; align-items:center; gap:16px; padding:6px 14px; background:var(--panel); border-top:1px solid var(--border); font-size:11px; color:var(--text-dim); flex-shrink:0; transition:background .3s; }
+  .statusbar .ok { color:var(--success); }
+  .statusbar .right { margin-left:auto; display:flex; gap:14px; }
+  .toast { position:fixed; top:70px; left:50%; transform:translateX(-50%); z-index:300; display:none; }
+  .toast div { background:var(--success); color:#fff; padding:8px 20px; border-radius:8px; font-size:12px; box-shadow:0 4px 16px rgba(34,197,94,.4); }
+  .reg-anim { animation:flash 1.2s ease; }
+  @keyframes flash { 0%{box-shadow:0 0 0 2px var(--primary)} 100%{box-shadow:none} }
+  .scroll::-webkit-scrollbar { width:6px; }
+  .scroll::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+</style>
+</head>
+<body data-theme="dark">
+
+<div class="topbar">
+  <div class="brand"><span class="dot"></span>空间标注编辑器 <span class="badge">面板插件系统 v2</span></div>
+  <div class="tool active">↖ 选择</div>
+  <div class="tool">📍 标注</div>
+  <div class="tool">T 文字</div>
+  <div class="tool">📏 测量</div>
+  <div class="tool">⬛ 形状</div>
+  <div class="spacer"></div>
+  <!-- 主题切换 -->
+  <div class="theme-switch">
+    <button class="theme-btn active" data-theme="dark" onclick="setTheme('dark')">🌙 深色</button>
+    <button class="theme-btn" data-theme="light" onclick="setTheme('light')">☀️ 浅色</button>
+    <button class="theme-btn" data-theme="pro" onclick="setTheme('pro')">💎 专业</button>
+  </div>
+  <!-- 面板管理 -->
+  <button class="btn" onclick="openDrawer()">🧩 面板管理</button>
+  <button class="btn primary">💾 保存</button>
+</div>
+
+<div class="main">
+  <div class="col-left">
+    <div class="side-title">模型库 <span>＋</span></div>
+    <div class="model-item active"><span class="m-icon">🏢</span>塔楼.glb</div>
+    <div class="model-item"><span class="m-icon">🏭</span>园区.spz</div>
+    <div class="model-item"><span class="m-icon">🏬</span>商场.glb</div>
+  </div>
+
+  <div class="col-mid">
+    <div class="mock-model">
+      <div class="b1"></div><div class="b2"></div><div class="b3"></div>
+    </div>
+    <div class="pin" style="left:47%;top:42%"><span class="num">1</span><span class="ico" style="background:#3b82f6">🏷️</span></div>
+    <div class="pin" style="left:56%;top:48%"><span class="num">2</span><span class="ico" style="background:#22c55e">📊</span></div>
+    <div class="pin" style="left:50%;top:28%"><span class="num">3</span><span class="ico" style="background:#f59e0b">⚠️</span></div>
+    <div class="canvas-hint">🖱️ 编辑模式：点击模型表面开始标注</div>
+  </div>
+
+  <div class="col-right" id="rightSlot">
+    <!-- 插槽标注：渲染注册表当前激活面板 -->
+    <div class="slot-label">🧩 right-slot <span class="gear" onclick="openDrawer()">⚙</span></div>
+    <div class="panel-tabs">
+      <div class="panel-tab active" data-panel="annotations" onclick="switchPanel('annotations')">标注列表</div>
+      <div class="panel-tab" data-panel="props" onclick="switchPanel('props')">属性</div>
+      <div class="panel-tab" data-panel="dashboard" onclick="switchPanel('dashboard')">数据看板</div>
+    </div>
+    <!-- 面板 A：标注列表（内置） -->
+    <div id="panel-annotations" class="list-area scroll">
+      <div class="ann-item active"><span class="a-ico" style="background:#3b82f6">🏷️</span><div class="a-info"><div class="a-title">北门入口</div><div class="a-meta">pin · 1F</div></div></div>
+      <div class="ann-item"><span class="a-ico" style="background:#22c55e">📊</span><div class="a-info"><div class="a-title">能耗看板</div><div class="a-meta">pin · binding</div></div></div>
+      <div class="ann-item"><span class="a-ico" style="background:#f59e0b">⚠️</span><div class="a-info"><div class="a-title">设备告警</div><div class="a-meta">pin · 3F</div></div></div>
+    </div>
+    <!-- 面板 B：属性（内置） -->
+    <div id="panel-props" class="props" style="display:none">
+      <div class="field"><label>标题</label><input value="北门入口"></div>
+      <div class="field"><label>描述</label><textarea rows="3">园区主入口，连接地铁 3 号线</textarea></div>
+      <div class="field"><label>类型</label><select><option>pin 点标注</option><option>rect 区域框</option></select></div>
+      <div class="field"><label>颜色</label><input type="color" value="#3b82f6" style="height:32px"></div>
+    </div>
+    <!-- 面板 C：专业数据看板（升级注册的新面板） -->
+    <div id="panel-dashboard" class="dash-panel" style="display:none">
+      <div class="kpi-row">
+        <div class="kpi"><div class="k-val">24.6°C</div><div class="k-label">楼内温度</div><div class="k-trend">▲ 0.4°</div></div>
+        <div class="kpi"><div class="k-val">62.4%</div><div class="k-label">湿度</div><div class="k-trend">▼ 1.2%</div></div>
+        <div class="kpi"><div class="k-val">98.2%</div><div class="k-label">设备在线</div><div class="k-trend">● 稳定</div></div>
+      </div>
+      <div style="font-size:11px;color:var(--text-dim)">近 7 日能耗 (kWh)</div>
+      <div class="bar-chart">
+        <div class="bar" style="height:45%"></div><div class="bar" style="height:60%"></div>
+        <div class="bar" style="height:52%"></div><div class="bar" style="height:78%"></div>
+        <div class="bar" style="height:65%"></div><div class="bar" style="height:88%"></div>
+        <div class="bar" style="height:72%"></div>
+      </div>
+      <div class="chart-x"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div class="donut-wrap">
+        <div class="donut"></div>
+        <div class="donut-legend">
+          <span><i style="background:var(--primary)"></i>照明 62%</span>
+          <span><i style="background:var(--success)"></i>空调 19%</span>
+          <span><i style="background:var(--warning)"></i>动力 13%</span>
+          <span><i style="background:var(--danger)"></i>其他 6%</span>
+        </div>
+      </div>
+      <div style="font-size:10px;color:var(--text-dim)">binding: mock → data: sensor_energy · 5s 轮询</div>
+    </div>
+  </div>
+</div>
+
+<div class="statusbar">
+  <span class="ok">● 编辑模式</span>
+  <span>标注 <b>3</b> 项</span>
+  <div class="right"><span id="themeTag">主题：深色</span><span>引擎：threepipe</span></div>
+</div>
+
+<!-- 面板管理抽屉 -->
+<div class="drawer-mask" id="drawerMask" onclick="closeDrawer()"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-head"><span class="t">🧩 面板注册表 PanelRegistry</span><button class="close" onclick="closeDrawer()">✕</button></div>
+  <div style="padding:10px 14px;font-size:11px;color:var(--text-dim);border-bottom:1px solid var(--border)">
+    每个面板是独立插件：<b>可停用 / 可替换 / 可升级</b>。改动只重载该面板，全局不动。
+  </div>
+  <div id="panelList" style="flex:1;overflow-y:auto"></div>
+  <div style="padding:14px;border-top:1px solid var(--border)">
+    <button class="btn primary" style="width:100%" onclick="registerProPanel()">＋ 注册「专业数据看板」面板</button>
+    <div style="font-size:10px;color:var(--text-dim);margin-top:6px;text-align:center">演示：新面板 registerPanel 一行接入 → 提升档次</div>
+  </div>
+</div>
+
+<div class="toast" id="toast"><div>✅ registerPanel(...) 已注册</div></div>
+
+<script>
+/* ========== 面板注册表（模拟） ========== */
+const registry = {
+  panels: [
+    { id:'annotations', slot:'right', title:'标注列表', icon:'📋', desc:'内置 · 基础列表', enabled:true, core:true },
+    { id:'props',       slot:'right', title:'属性编辑', icon:'🎛️', desc:'内置 · 字段注册表驱动', enabled:true, core:true },
+    { id:'dashboard',   slot:'right', title:'数据看板', icon:'📊', desc:'★ 升级面板 · KPI/图表/环图', enabled:false, core:false },
+  ],
+  get(){ return this.panels; },
+  toggle(id){ const p=this.panels.find(p=>p.id===id); p.enabled=!p.enabled; return p; },
+  register(panel){ this.panels.push(panel); return panel; }
+};
+
+function renderPanelList(){
+  const el = document.getElementById('panelList');
+  el.innerHTML = registry.get().map(p=>`
+    <div class="panel-item ${p.enabled?'':'reg-anim'}">
+      <span class="p-ico">${p.icon}</span>
+      <div style="flex:1">
+        <span class="p-name">${p.title}</span>
+        <span class="p-desc">${p.desc}</span>
+      </div>
+      ${p.core?'<span style="font-size:10px;color:var(--text-dim)">核心</span>':(p.enabled?'':'<button class="upgrade" onclick="enableAndShow(\''+p.id+'\')">启用</button>')}
+      ${!p.core?`<div class="sw ${p.enabled?'on':''}" onclick="togglePanel('${p.id}')"></div>`:''}
+    </div>`).join('');
+}
+function openDrawer(){ document.getElementById('drawerMask').classList.add('open'); document.getElementById('drawer').classList.add('open'); renderPanelList(); }
+function closeDrawer(){ document.getElementById('drawerMask').classList.remove('open'); document.getElementById('drawer').classList.remove('open'); }
+function togglePanel(id){ registry.toggle(id); renderPanelList(); }
+function registerProPanel(){
+  if(registry.get().find(p=>p.id==='dashboard').enabled) { showToast('数据看板已注册并启用'); switchPanel('dashboard'); closeDrawer(); return; }
+  registry.get().find(p=>p.id==='dashboard').enabled = true;
+  renderPanelList(); switchPanel('dashboard'); closeDrawer();
+  showToast('registerPanel({ id:"dashboard", slot:"right" }) 已注册');
+}
+function enableAndShow(id){ registry.get().find(p=>p.id===id).enabled=true; renderPanelList(); switchPanel(id); }
+function switchPanel(id){
+  document.querySelectorAll('.panel-tab').forEach(t=>t.classList.toggle('active', t.dataset.panel===id));
+  ['annotations','props','dashboard'].forEach(p=>document.getElementById('panel-'+p).style.display = p===id?'':'none');
+}
+function setTheme(t){
+  document.body.setAttribute('data-theme', t);
+  document.querySelectorAll('.theme-btn').forEach(b=>b.classList.toggle('active', b.dataset.theme===t));
+  const map={dark:'深色',light:'浅色',pro:'专业'};
+  document.getElementById('themeTag').textContent='主题：'+map[t];
+  showToast('切换主题 → ' + map[t] + '（CSS 变量，组件零改动）');
+}
+function showToast(msg){ const t=document.getElementById('toast'); t.style.display='block'; t.querySelector('div').textContent='✅ '+msg; setTimeout(()=>t.style.display='none',1800); }
+renderPanelList();
+</script>
+</body>
+</html>

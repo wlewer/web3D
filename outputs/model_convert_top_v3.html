@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型格式转换 - 顶部布局 v3（待确认）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px;
+    background: #f0f2f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #1f1f1f;
+  }
+  .panel {
+    max-width: 1280px; margin: 0 auto;
+    background: #fff; border-radius: 10px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    padding: 0;
+  }
+  /* ===== 单条清爽操作栏 ===== */
+  .toolbar {
+    display: flex; align-items: center; gap: 10px;
+    height: 52px; padding: 0 14px;
+    border-bottom: 1px solid #f0f0f0;
+    border-radius: 10px 10px 0 0;
+    flex-wrap: nowrap;
+  }
+  .btn {
+    height: 30px; padding: 0 12px; border-radius: 6px; font-size: 13px;
+    border: 1px solid #d9d9d9; background: #fff; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    transition: all .15s;
+  }
+  .btn:hover { color: #1677ff; border-color: #1677ff; }
+  .filechip {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 26px; padding: 0 8px 0 10px; border-radius: 13px;
+    background: #e6f4ff; color: #0958d9; font-size: 12px; max-width: 200px;
+  }
+  .filechip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filechip .x { cursor: pointer; font-weight: 700; opacity: .6; }
+  .filechip .x:hover { opacity: 1; }
+
+  /* 收起态 Select（直接显示当前值，点击才展开） */
+  .select {
+    min-width: 150px; height: 30px; border-radius: 6px;
+    border: 1px solid #d9d9d9; background: #fff; padding: 0 10px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; cursor: pointer;
+  }
+  .select:hover { border-color: #1677ff; }
+  .select .arrow { color: #999; font-size: 10px; }
+
+  /* 质量分段 */
+  .seg { display: inline-flex; border: 1px solid #d9d9d9; border-radius: 6px; overflow: hidden; height: 30px; }
+  .seg .it {
+    padding: 0 11px; font-size: 12px; display: flex; align-items: center; cursor: pointer;
+    border-right: 1px solid #d9d9d9; background: #fff; color: #555;
+  }
+  .seg .it:last-child { border-right: none; }
+  .seg .it.on { background: #1677ff; color: #fff; }
+
+  .spacer { flex: 1; }
+  .btn.ghost { background: #fff; }
+  .btn.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
+  .btn.primary:hover { background: #4096ff; border-color: #4096ff; color: #fff; }
+
+  .table-ph {
+    margin: 14px; border: 1px dashed #d9d9d9; border-radius: 8px;
+    height: 220px; display: flex; align-items: center; justify-content: center;
+    color: #bbb; font-size: 13px; background: #fafafa;
+  }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <div class="toolbar">
+      <!-- 上传：单按钮 + 文件名 -->
+      <button class="btn">📁 选择文件</button>
+      <span class="filechip">
+        <span class="name">building_lobby.compressed.ply</span>
+        <span class="x">✕</span>
+      </span>
+
+      <!-- 格式：收起态，直接显示当前值（默认流式） -->
+      <div class="select">
+        <span>🔄 自动转流式</span><span class="arrow">▼</span>
+      </div>
+
+      <!-- 质量：三档 -->
+      <div class="seg">
+        <div class="it on">标准</div>
+        <div class="it">高质量</div>
+        <div class="it">极致</div>
+      </div>
+
+      <div class="spacer"></div>
+
+      <!-- 右侧动作 -->
+      <button class="btn ghost">🗄 模型库</button>
+      <button class="btn ghost">📂 其他流式库</button>
+      <button class="btn primary">⇄ 转换</button>
+    </div>
+
+    <div class="table-ph">转换记录表（保持原样，下方不变）</div>
+  </div>
+</body>
+</html>

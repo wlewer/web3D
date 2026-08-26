@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型格式转换 - 顶部布局 v2（待确认）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px;
+    background: #f0f2f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #1f1f1f;
+  }
+  .panel {
+    max-width: 1280px; margin: 0 auto;
+    background: #fff; border-radius: 10px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    padding: 0 0 16px 0;
+  }
+  .toolbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px 14px; height: 58px;
+    border-bottom: 1px solid #f0f0f0;
+    background: linear-gradient(135deg,#667eea0d,#764ba20d);
+    border-radius: 10px 10px 0 0;
+    flex-wrap: nowrap;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
+  .brand .logo {
+    width: 26px; height: 26px; border-radius: 6px;
+    background: linear-gradient(135deg,#667eea,#764ba2);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 13px;
+  }
+  .brand .title { font-size: 14px; font-weight: 600; line-height: 1.1; }
+  .brand .sub { font-size: 11px; color: #999; line-height: 1.1; }
+  .divider { width: 1px; height: 28px; background: #eee; flex-shrink: 0; }
+
+  /* 上传按钮 + 文件名 */
+  .upload-wrap { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .btn {
+    height: 30px; padding: 0 12px; border-radius: 6px; font-size: 13px;
+    border: 1px solid #d9d9d9; background: #fff; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    transition: all .15s;
+  }
+  .btn:hover { color: #1677ff; border-color: #1677ff; }
+  .filechip {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 26px; padding: 0 8px 0 10px; border-radius: 13px;
+    background: #e6f4ff; color: #0958d9; font-size: 12px; max-width: 180px;
+  }
+  .filechip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filechip .x { cursor: pointer; font-weight: 700; opacity: .6; }
+  .filechip .x:hover { opacity: 1; }
+
+  /* 格式下拉（直接展开显示） */
+  .field { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .field > label { font-size: 12px; color: #666; }
+  .select {
+    min-width: 150px; height: 30px; border-radius: 6px;
+    border: 1px solid #d9d9d9; background: #fff; padding: 0 10px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; cursor: pointer;
+  }
+  .select .arrow { color: #999; font-size: 10px; }
+  .select.open { border-color: #1677ff; box-shadow: 0 0 0 2px rgba(22,119,255,.1); }
+  .menu {
+    margin-top: 4px; border: 1px solid #f0f0f0; border-radius: 8px;
+    background: #fff; box-shadow: 0 6px 16px rgba(0,0,0,.12);
+    overflow: hidden;
+  }
+  .menu .opt { padding: 7px 12px; font-size: 13px; cursor: pointer; }
+  .menu .opt:hover { background: #f5f5f5; }
+  .menu .opt.sel { background: #e6f4ff; color: #0958d9; font-weight: 600; }
+  .menu .opt .d { font-size: 11px; color: #999; margin-top: 1px; }
+
+  /* 质量分段 */
+  .seg { display: inline-flex; border: 1px solid #d9d9d9; border-radius: 6px; overflow: hidden; height: 30px; flex-shrink: 0; }
+  .seg .it {
+    padding: 0 11px; font-size: 12px; display: flex; align-items: center; cursor: pointer;
+    border-right: 1px solid #d9d9d9; background: #fff; color: #555;
+  }
+  .seg .it:last-child { border-right: none; }
+  .seg .it.on { background: #1677ff; color: #fff; }
+  .qhint { font-size: 10px; color: #fa8c16; flex-shrink: 0; }
+
+  .spacer { flex: 1; }
+
+  .btn.ghost { background: #fff; }
+  .btn.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
+  .btn.primary:hover { background: #4096ff; border-color: #4096ff; color: #fff; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .note {
+    margin: 14px 14px 0; padding: 10px 12px; border-radius: 8px;
+    background: #fffbe6; border: 1px solid #ffe58f; font-size: 12px; color: #614700; line-height: 1.7;
+  }
+  .note b { color: #ad6800; }
+  .table-ph {
+    margin: 14px 14px 0; border: 1px dashed #d9d9d9; border-radius: 8px;
+    height: 220px; display: flex; align-items: center; justify-content: center;
+    color: #bbb; font-size: 13px; background: #fafafa;
+  }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <!-- ===== 顶部操作条（单行） ===== -->
+    <div class="toolbar">
+      <!-- 品牌 -->
+      <div class="brand">
+        <div class="logo">⇄</div>
+        <div>
+          <div class="title">模型格式转换</div>
+          <div class="sub">GSplat → 流式加载 (meta.json + .webp)</div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- 上传：单按钮 + 文件名 -->
+      <div class="upload-wrap">
+        <button class="btn">📁 选择文件</button>
+        <span class="filechip">
+          <span class="name">building_lobby.compressed.ply</span>
+          <span class="x">✕</span>
+        </span>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- 格式下拉：直接展开，默认流式 -->
+      <div class="field">
+        <label>格式</label>
+        <div class="select open" style="min-width:160px">
+          <span>🔄 自动转流式</span><span class="arrow">▲</span>
+        </div>
+        <div class="menu" style="position:absolute; margin-top:34px; min-width:230px">
+          <div class="opt sel">🔄 自动转流式<div class="d">GSplat → meta.json + .webp（推荐，全部模型都用这个）</div></div>
+          <div class="opt">PLY<div class="d">标准点云</div></div>
+          <div class="opt">SPZ<div class="d">压缩高斯溅射</div></div>
+          <div class="opt">SOG<div class="d">SuperSplat 打包格式</div></div>
+          <div class="opt">.compressed.ply<div class="d">压缩 PLY（质量三档在此生效）</div></div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- 质量：三档 + 诚实提示 -->
+      <div class="field">
+        <div class="seg">
+          <div class="it on">标准</div>
+          <div class="it">高质量</div>
+          <div class="it">极致</div>
+        </div>
+        <span class="qhint">⚠ 仅 .compressed.ply 生效</span>
+      </div>
+
+      <div class="spacer"></div>
+
+      <!-- 右侧操作 -->
+      <button class="btn ghost">🗄 模型库</button>
+      <button class="btn ghost">📂 其他流式库</button>
+      <button class="btn primary">⇄ 转换</button>
+    </div>
+
+    <div class="note">
+      <b>QA 实测结论（已查后端代码 model_convert.py）：</b><br/>
+      ① 顶部不再有 24% 空列拖拽卡片，上传收敛为「单按钮 + 文件名」，整条操作栏高度 58px；<br/>
+      ② 「标准 / 高质量 / 极致」三档——在<b>默认流式路径下完全不生效</b>（后端 _convert_splat 不读 quality，三档输出一致）；<b>仅在选 .compressed.ply 时才改变纹理分辨率（512/1024/2048）</b>。已在 UI 上用橙色小字如实标注，避免误导；<br/>
+      ③ 格式下拉默认「🔄 自动转流式」并直接展开显示，可一键切换其他格式；<br/>
+      ④ 模型库 / 其他流式库 / 转换 三个动作全部进入同一操作条右侧。
+    </div>
+
+    <div class="table-ph">转换记录表（保持原样，下方不变）</div>
+  </div>
+</body>
+</html>

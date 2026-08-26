@@ -125,7 +125,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         limit_item = parse(f"{limit}/hour")
         rate_limiter = limiter.limiter
 
-        if not rate_limiter.hit(limit_item, key, endpoint):
+        # redis 不可达时失败放行（避免健康检查/全站 500），而非崩溃
+        try:
+            allowed = rate_limiter.hit(limit_item, key, endpoint)
+        except Exception as e:
+            logger.warning(f"Rate limiter backend unavailable, allow pass: {e}")
+            allowed = True
+
+        if not allowed:
             # 超限，计算Retry-After
             try:
                 stats = rate_limiter.get_window_stats(limit_item, key, endpoint)

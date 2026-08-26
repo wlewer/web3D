@@ -80,12 +80,14 @@ export async function convert(inputPath, outputPath, options = {}) {
   throw new Error('Unsupported output format: ' + outputPath);
 }
 
-// PLY/SPZ -> meta.json + .webp streaming format
+// PLY/SPZ/SOG -> meta.json + .webp streaming format
+// splat-transform readFile 原生支持 ply/spz/sog/splat 等格式作为输入
 export async function plyToMetaJson(inputPath, outputPath, options = {}) {
   const absIn = resolvePath(inputPath);
   const absOut = resolvePath(outputPath);
   const absDir = dirname(absOut);
   const inputFormat = extname(absIn).toLowerCase().slice(1);
+  // ★ SOG 输入也走同一路径（splat-transform readFile 支持 sog 格式）
   const dt = await readFile({
     filename: absIn, inputFormat,
     options: {},

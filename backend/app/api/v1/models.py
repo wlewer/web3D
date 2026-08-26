@@ -248,7 +248,7 @@ async def list_models(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=100),
+    page_size: int = Query(10, ge=1, le=500),
     name: Optional[str] = None,
     category: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),

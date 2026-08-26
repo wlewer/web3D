@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>模型格式转换 · 顶部布局原型 (规范版)</title>
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --text: rgba(0,0,0,0.88);
+    --text-2: rgba(0,0,0,0.65);
+    --text-3: rgba(0,0,0,0.45);
+    --border: #d9d9d9;
+    --border-2: rgba(5,5,5,0.06);
+    --fill: rgba(0,0,0,0.04);
+    --card-shadow: 0 1px 2px 0 rgba(0,0,0,0.03), 0 1px 6px -1px rgba(0,0,0,0.02), 0 2px 4px 0 rgba(0,0,0,0.02);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f5f5f5;
+    color: var(--text);
+    padding: 24px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1180px; margin: 0 auto; }
+  .card {
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: var(--card-shadow);
+    padding: 16px 20px;
+    margin-bottom: 16px;
+  }
+  /* ---------- 顶部操作条 ---------- */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-ico {
+    width: 30px; height: 30px; border-radius: 7px;
+    background: linear-gradient(135deg, #667eea, #764ba2);
+    color: #fff; display: flex; align-items: center; justify-content: center;
+    font-size: 15px;
+  }
+  .brand-title { font-size: 16px; font-weight: 600; line-height: 1.2; }
+  .brand-sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .divider { width: 1px; height: 30px; background: var(--border-2); }
+  .spacer { flex: 1 1 auto; }
+  /* 控件基础 */
+  .ctl {
+    height: 32px; display: inline-flex; align-items: center;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: #fff; padding: 0 11px; font-size: 14px; color: var(--text);
+    cursor: pointer; user-select: none;
+  }
+  .ctl:hover { border-color: var(--primary); color: var(--primary); }
+  .ctl.primary { background: var(--primary); color: #fff; border-color: var(--primary); font-weight: 500; }
+  .ctl.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+  .ctl.ico-only { width: 32px; padding: 0; justify-content: center; font-size: 15px; }
+  .caret { font-size: 10px; color: var(--text-3); margin-left: 4px; }
+  .seg { display: inline-flex; height: 32px; background: var(--fill); border-radius: 6px; padding: 2px; gap: 2px; }
+  .seg .item { display: flex; align-items: center; padding: 0 12px; font-size: 13px; border-radius: 4px; color: var(--text-2); cursor: pointer; }
+  .seg .item.on { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.10); font-weight: 500; }
+  .sel-value { display: inline-flex; align-items: center; }
+  /* ---------- 宽幅上传带 ---------- */
+  .drop {
+    border: 1px dashed #d9d9d9;
+    border-radius: 8px;
+    background: #fafafa;
+    padding: 18px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    transition: border-color .2s, background .2s;
+  }
+  .drop:hover { border-color: var(--primary); background: #f0f6ff; }
+  .drop-left { display: flex; align-items: center; gap: 14px; }
+  .drop-ico {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: #e6f0ff; color: var(--primary);
+    display: flex; align-items: center; justify-content: center; font-size: 20px;
+  }
+  .drop-title { font-size: 14px; font-weight: 500; }
+  .drop-hint { font-size: 12px; color: var(--text-3); margin-top: 3px; }
+  .chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    height: 24px; display: inline-flex; align-items: center; gap: 4px;
+    padding: 0 10px; border-radius: 12px; font-size: 12px;
+    background: #fff; border: 1px solid var(--border); color: var(--text-2);
+  }
+  .chip .x { color: var(--text-3); cursor: pointer; }
+  .chip-count { font-size: 12px; color: var(--text-3); }
+  /* ---------- 记录表（简） ---------- */
+  .tbl-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .tbl-title { font-size: 14px; font-weight: 500; }
+  .tbl-count { font-size: 12px; color: var(--text-3); }
+  .row {
+    display: grid; grid-template-columns: 2fr 1.2fr 1fr 1.4fr 1.6fr 1fr 1.2fr;
+    gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-2);
+    font-size: 13px; align-items: center;
+  }
+  .row.head { color: var(--text-3); font-size: 12px; font-weight: 500; }
+  .tag { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 4px; font-size: 12px; line-height: 1; }
+  .tag-blue { background: #e6f4ff; color: #1677ff; }
+  .tag-volcano { background: #fff2e8; color: #fa541c; }
+  .tag-green { background: #f6ffed; color: #52c41a; }
+  .empty { text-align: center; color: var(--text-3); font-size: 13px; padding: 36px 0; }
+  .note { font-size: 12px; color: var(--text-3); margin-top: 10px; line-height: 1.7; }
+  .note b { color: var(--text-2); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- ========== 顶部操作条 (64px) ========== -->
+  <div class="card">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-ico">⇄</div>
+        <div>
+          <div class="brand-title">模型格式转换</div>
+          <div class="brand-sub">GSplat → 流式加载格式 (meta.json + .webp)</div>
+        </div>
+      </div>
+      <div class="divider"></div>
+
+      <div class="ctl">
+        <span class="sel-value">🔄 自动转流式</span><span class="caret">▾</span>
+      </div>
+
+      <div class="seg">
+        <div class="item on">标准</div>
+        <div class="item">高质量</div>
+        <div class="item">极致</div>
+      </div>
+
+      <div class="spacer"></div>
+
+      <div class="ctl ico-only" title="从模型库选择">▤</div>
+      <div class="ctl ico-only" title="从本地目录选择">🗁</div>
+      <div class="ctl primary">转换</div>
+    </div>
+  </div>
+
+  <!-- ========== 宽幅上传带 (占满宽) ========== -->
+  <div class="card">
+    <div class="drop">
+      <div class="drop-left">
+        <div class="drop-ico">↑</div>
+        <div>
+          <div class="drop-title">拖入 GSplat 文件，或点击选择</div>
+          <div class="drop-hint">支持 .ply · .spz · .sog · .splat · .compressed.ply · .ksplat</div>
+        </div>
+      </div>
+      <div class="chips">
+        <span class="chip">model_a.ply <span class="x">×</span></span>
+        <span class="chip">scan.spz <span class="x">×</span></span>
+        <span class="chip-count">已选 2 个</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 转换记录 (下，不变) ========== -->
+  <div class="card">
+    <div class="tbl-head">
+      <span class="tbl-title">转换记录</span>
+      <span class="tbl-count">(0 条)</span>
+    </div>
+    <div class="row head">
+      <div>文件名</div><div>格式</div><div>大小</div><div>进度/状态</div>
+      <div>路径/消息</div><div>时间</div><div>操作</div>
+    </div>
+    <div class="empty">暂无记录，上传文件开始转换</div>
+  </div>
+
+  <div class="note">
+    <b>与原顶部对比：</b> 原顶部 116px（标题栏 36 + 操作栏 80），其中上传卡片占 24% 宽度却几乎空白；
+    现顶部操作条 64px + 上传带 80px，共 144px 但<b>无空列</b>、上传成为占满宽的主操作区，信息密度与规范度均提升。
+    目标格式 / 质量 / 来源 / 转换 在同一操作条内对齐分组，符合 Ant Design 5 操作栏规范。
+  </div>
+
+</div>
+</body>
+</html>

@@ -75,8 +75,7 @@ CREATE TABLE models_3d (
         CHECK (status IN ('pending','approved','rejected','archived','disabled')),
     thumbnail_url TEXT,
     model_url TEXT NOT NULL,
-    format VARCHAR(20) NOT NULL
-        CHECK (format IN ('glb','gltf','fbx','obj','ply','splat','stl','spz')),
+    format VARCHAR(20) NOT NULL,
     file_size BIGINT NOT NULL,
     polygon_count INTEGER,
     texture_count INTEGER,

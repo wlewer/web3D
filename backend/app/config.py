@@ -7,16 +7,29 @@ from typing import List
 from pathlib import Path
 
 # ============================================================
-# 🔴 统一资源路径（唯一真源，2026-08-10 建立）
-# 所有模型/上传/工作目录的权威起点。禁止散落 `parent.parent...` 或
-# `parents[N]` 硬编码，一律引用以下常量，避免数错层级指错目录。
-# backend/app/config.py 的 __file__ 层级：
-#   config.py → app/ → backend/ → web3D(项目根)
+# Unified resource paths (single source of truth, established 2026-08-10)
+# All model/upload/workspace authoritative origins.
+# backend/app/config.py __file__ hierarchy:
+#   config.py -> app/ -> backend/ -> web3D(project root)
 #   parents[0]=app/  parents[1]=backend/  parents[2]=web3D/
-#   故 PROJECT_ROOT = __file__.resolve().parents[2]
-# （对比：api/v1/*.py 因多两层 api/v1，需用 parents[4]）
+#   So PROJECT_ROOT = __file__.resolve().parents[2]
+#
+# Docker container detection:
+#   In Docker, code lives at /app/app/config.py (Dockerfile.train COPY . /app/).
+#   parents[2] would resolve to "/" (container root), which is WRONG.
+#   Compose mounts: ./uploads->/app/uploads, ./models->/app/models, ./logs->/app/logs
+#   When running inside Docker, _PROJECT_ROOT must be /app instead.
 # ============================================================
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]  # → web3D/
+_CONFIG_FILE = Path(__file__).resolve()
+_IS_DOCKER = (_CONFIG_FILE.parts[:3] == ('/', 'app', 'app')) or Path('/.dockerenv').exists()
+
+if _IS_DOCKER:
+    # Docker: code at /app/app/config.py, project root = /app
+    _PROJECT_ROOT = Path('/app')
+else:
+    # Local dev: config.py -> app/ -> backend/ -> web3D/
+    _PROJECT_ROOT = _CONFIG_FILE.parents[2]
+
 BACKEND_DIR = _PROJECT_ROOT / "backend"
 # 模型终态库唯一真源：web3D/models/
 MODELS_DIR = _PROJECT_ROOT / "models"

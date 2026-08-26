@@ -44,8 +44,13 @@ CDN_HEADERS = {
 MAX_RETRIES = 3
 RETRY_BACKOFF_BASE = 2  # 秒
 
-# 模型输出根目录 -> D:\HBuilderProjects\web3D\models\supersplat\
-OUTPUT_ROOT = Path(__file__).resolve().parent.parent.parent.parent / "models" / "supersplat"
+# 模型输出根目录 -> 项目根/models/supersplat
+# 统一走 model_path.get_project_root()（禁止再手写层数）。
+# 容器内项目根为 /app（compose 设 PROJECT_ROOT=/app），故实际为 /app/models/supersplat，
+# 对应离线包 ./models:/app/models 挂载卷；开发侧沿用 4 层逻辑（=web3D/models/supersplat）。
+from app.utils.model_path import get_project_root
+
+OUTPUT_ROOT = get_project_root() / "models" / "supersplat"
 OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
 
 # ====== 工具函数 ======

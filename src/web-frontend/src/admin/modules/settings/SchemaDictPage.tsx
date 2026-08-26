@@ -4,14 +4,17 @@
  */
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Card, Table, Tag, Typography, Space, Statistic, Row, Col,
-  Spin, Empty, Tooltip, Input,
+  Card, Table, Tag, Typography, Space,
+  Spin, Empty, Tooltip, Input, Button, Drawer, Alert, List, Divider, Select,
 } from 'antd';
 import {
   DatabaseOutlined, TableOutlined, EyeOutlined,
   KeyOutlined, OrderedListOutlined, SearchOutlined,
+  SwapOutlined, CloudUploadOutlined, CheckCircleOutlined, CloseCircleOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { message } from '@/shared/message';
+import { dbMigrateApi } from './api';
 
 const { Text } = Typography;
 
@@ -90,6 +93,37 @@ const SchemaDictPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+
+  // ===== 数据迁移（SQLite -> PostgreSQL）抽屉状态 =====
+  const [migrateOpen, setMigrateOpen] = useState(false);
+  const [srcPath, setSrcPath] = useState('');
+  const [pgUrl, setPgUrl] = useState(
+    'postgresql://web3d_user:web3d_password_2025@localhost:25432/web3d'
+  );
+  const [mode, setMode] = useState<'upsert' | 'overwrite'>('upsert');
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<any>(null);
+
+  const runMigrate = async () => {
+    setRunning(true);
+    setResult(null);
+    try {
+      const res = await dbMigrateApi.migrateSqliteToPg({
+        sqlite_path: srcPath || undefined,
+        pg_url: pgUrl || undefined,
+        mode,
+      });
+      const data = res.data || {};
+      setResult(data);
+      const ok = (data.tables || []).filter((t: any) => t.status === 'ok').length;
+      const total = data.totalRows ?? data.total_rows ?? 0;
+      message.success(`迁移完成：${ok} 张表成功，共 ${total} 行`);
+    } catch (e: any) {
+      message.error('迁移失败：' + (e?.response?.data?.detail || e?.message || '未知错误'));
+    } finally {
+      setRunning(false);
+    }
+  };
 
   useEffect(() => {
     axiosInstance.get('/system/schema')
@@ -283,21 +317,47 @@ const SchemaDictPage: React.FC = () => {
 
   return (
     <div style={{ padding: '0 0 24px 0' }}>
-      {/* 统计卡片 */}
-      <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col xs={12} sm={6}>
-          <Card size="small"><Statistic title="表总数" value={schema.total_tables} prefix={<TableOutlined />} valueStyle={{ color: '#1677ff' }} /></Card>
-        </Col>
-        <Col xs={12} sm={6}>
-          <Card size="small"><Statistic title="视图" value={schema.total_views} prefix={<EyeOutlined />} valueStyle={{ color: '#52c41a' }} /></Card>
-        </Col>
-        <Col xs={12} sm={6}>
-          <Card size="small"><Statistic title="数据总量" value={schema.total_rows} prefix={<OrderedListOutlined />} valueStyle={{ color: '#722ed1' }} /></Card>
-        </Col>
-        <Col xs={12} sm={6}>
-          <Card size="small"><Statistic title="数据库" value="SQLite" prefix={<DatabaseOutlined />} valueStyle={{ color: '#fa8c16' }} /></Card>
-        </Col>
-      </Row>
+      {/* 统计信息 — 紧凑行 */}
+      <div
+        style={{
+          display: 'flex',
+          gap: 12,
+          marginBottom: 16,
+          padding: '8px 16px',
+          background: '#fafafa',
+          borderRadius: 8,
+          border: '1px solid #f0f0f0',
+          alignItems: 'center',
+        }}
+      >
+        {[
+          { title: '表总数', value: schema.total_tables, icon: <TableOutlined />, color: '#1677ff' },
+          { title: '视图', value: schema.total_views, icon: <EyeOutlined />, color: '#52c41a' },
+          { title: '数据总量', value: schema.total_rows, icon: <OrderedListOutlined />, color: '#722ed1' },
+        ].map((item) => (
+          <div key={item.title} style={{ flex: 1, textAlign: 'center' }}>
+            <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>{item.title}</div>
+            <div style={{ fontSize: 18, fontWeight: 600, color: item.color }}>
+              {item.icon} {item.value}
+            </div>
+          </div>
+        ))}
+        <div style={{ flex: 1.2, textAlign: 'center', borderLeft: '1px solid #e8e8e8', paddingLeft: 12 }}>
+          <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>数据库</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: '#fa8c16' }}>
+            <DatabaseOutlined /> SQLite
+          </div>
+          <Button
+            type="primary"
+            size="small"
+            icon={<SwapOutlined />}
+            onClick={() => setMigrateOpen(true)}
+            style={{ marginTop: 2, fontSize: 12, height: 24, lineHeight: '22px' }}
+          >
+            迁移 → PostgreSQL
+          </Button>
+        </div>
+      </div>
 
       {/* 搜索 + 表列表表格 */}
       <Card
@@ -365,6 +425,91 @@ const SchemaDictPage: React.FC = () => {
           />
         </Card>
       )}
+
+      {/* 数据迁移抽屉 */}
+      <Drawer
+        title="数据迁移：SQLite → PostgreSQL"
+        width={580}
+        open={migrateOpen}
+        onClose={() => setMigrateOpen(false)}
+        footer={
+          <Space>
+            <Button onClick={() => setMigrateOpen(false)}>关闭</Button>
+            <Button type="primary" loading={running} icon={<CloudUploadOutlined />} onClick={runMigrate}>
+              开始迁移
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="把开发机 SQLite（web3d.db）全量数据同步到目标 PostgreSQL"
+          description="目标表以后端 ORM 为权威自动建表；类型自动转换（JSON / 布尔 / 时间 / UUID 等）。默认目标为本地 PG（docker-compose.dev-pg.yml）。"
+        />
+
+        <Divider orientation="left">源（SQLite）</Divider>
+        <Input
+          placeholder="留空 = 默认开发机 web3d.db"
+          value={srcPath}
+          onChange={e => setSrcPath(e.target.value)}
+          addonBefore="SQLite 路径"
+          style={{ marginBottom: 12 }}
+        />
+
+        <Divider orientation="left">目标（PostgreSQL）</Divider>
+        <Input
+          placeholder="postgresql://user:pass@host:port/db"
+          value={pgUrl}
+          onChange={e => setPgUrl(e.target.value)}
+          addonBefore="PG URL"
+          style={{ marginBottom: 12 }}
+        />
+
+        <Space style={{ marginBottom: 8 }}>
+          <Text>模式：</Text>
+          <Select value={mode} onChange={setMode} style={{ width: 220 }}>
+            <Select.Option value="upsert">增量同步（按主键更新）</Select.Option>
+            <Select.Option value="overwrite">覆盖（先清空再全量）</Select.Option>
+          </Select>
+        </Space>
+
+        {result && (
+          <>
+            <Divider orientation="left">迁移结果</Divider>
+            <Alert
+              type={(result.tables || []).some((t: any) => t.status === 'write_error' || t.status === 'read_error')
+                ? 'warning' : 'success'}
+              showIcon
+              message={`共同步 ${result.totalRows ?? result.total_rows ?? 0} 行`}
+              style={{ marginBottom: 12 }}
+            />
+            <List
+              size="small"
+              bordered
+              dataSource={result.tables || []}
+              renderItem={(t: any) => (
+                <List.Item>
+                  <div style={{ width: '100%' }}>
+                    <Space>
+                      {t.status === 'ok'
+                        ? <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                        : <CloseCircleOutlined style={{ color: '#faad14' }} />}
+                      <Text strong>{t.table}</Text>
+                      <Tag color={t.status === 'ok' ? 'green' : 'orange'}>{t.status}</Tag>
+                      <Text type="secondary">{t.rows ?? 0} 行</Text>
+                    </Space>
+                    {t.error && (
+                      <div style={{ color: '#cf1322', fontSize: 12, marginTop: 4 }}>{t.error}</div>
+                    )}
+                  </div>
+                </List.Item>
+              )}
+            />
+          </>
+        )}
+      </Drawer>
     </div>
   );
 };

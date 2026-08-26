@@ -21,12 +21,24 @@ from app.models.model import Model3D
 
 
 def get_project_root() -> Path:
-    """项目根目录（web3D/）权威入口。
+    """项目根目录权威入口。
 
     ★ 2026-08-24 统一收敛：全项目此前各模块手工数 parent/dirname 层数，
       models.py 曾因误数 5 层把文件写到 D:/HBuilderProjects/models/ 造成 404。
       今后所有模块统一 import 本函数，禁止再手写层数。
+
+    容器/离线包适配：开发环境项目根为 backend 的上两级（web3D/），
+      但离线镜像里 backend/app 被复制到 /app，少了一级 backend/，
+      导致“上溯 4 层”在容器内算成 /（而实际挂载卷在 /app/models）。
+      因此容器侧通过环境变量 PROJECT_ROOT 显式声明项目根（=/app），
+      开发侧不设置则沿用原 4 层逻辑（=web3D/）。
     """
+    env = os.environ.get("PROJECT_ROOT")
+    if env:
+        return Path(env)
+    # 与 config.py 保持一致：Docker 容器内自动识别 /.dockerenv
+    if Path("/.dockerenv").exists():
+        return Path("/app")
     current_file = Path(__file__).resolve()
     # backend/app/utils/model_path.py -> 上溯 4 层到项目根
     return current_file.parent.parent.parent.parent

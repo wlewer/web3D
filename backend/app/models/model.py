@@ -25,13 +25,15 @@ class Model3D(Base):
     description = Column(Text, nullable=True)
     
     # 分类与状态 / Category and status
+    # 注意：数据库实际列类型为 character varying (varchar)，不能用 SQLEnum（PostgreSQL 不允许
+    # varchar 与 enum 类型直接比较，会报 UndefinedFunctionError）。
     category = Column(
-        SQLEnum('character', 'scene', 'prop', 'vehicle', 'other', 'box', 'animation', 'nature', 'animal', 'architecture', 'food', 'industry', 'art', name='model_category'),
+        String(20),
         nullable=False,
         default='other'
     )
     status = Column(
-        SQLEnum('pending', 'approved', 'rejected', 'archived', 'disabled', name='model_status'),
+        String(16),
         nullable=False,
         default='pending',
         index=True
@@ -41,7 +43,7 @@ class Model3D(Base):
     thumbnail_url = Column(String, nullable=True)
     model_url = Column(String, nullable=False)  # 3D模型文件URL
     format = Column(
-        SQLEnum('glb', 'gltf', 'fbx', 'obj', 'ply', 'splat', 'stl', 'spz', 'sog', 'compressed.ply', 'streaming', name='model_format'),
+        String(20),
         nullable=False
     )
     file_size = Column(BigInteger, nullable=False)  # 文件大小（字节）

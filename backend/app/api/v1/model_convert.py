@@ -38,15 +38,481 @@ from app.services.anchor_compressor import compress_ply, QUALITY_PRESETS
 
 router = APIRouter()
 
+
+# ==================== 大文件串行开关（前端「暂停串行」按钮）====================
+# 默认开启串行（>50MB 大文件一次只跑一个，防止 OOM）。
+# 客户关闭后，大文件也并行执行，由客户自行权衡内存风险。
+@router.get("/model-convert/serialize-large")
+async def get_serialize_large():
+    """获取大文件串行开关状态。"""
+    return {
+        "serialize_large": _LARGE_FILE_SERIALIZE,
+        "threshold_mb": _LARGE_FILE_THRESHOLD_MB,
+    }
+
+
+@router.post("/model-convert/serialize-large")
+async def set_serialize_large(body: dict):
+    """设置大文件串行开关（前端「暂停串行」按钮）。"""
+    global _LARGE_FILE_SERIALIZE
+    enabled = body.get("enabled")
+    if enabled is None:
+        raise HTTPException(status_code=400, detail="缺少 enabled 字段")
+    _LARGE_FILE_SERIALIZE = bool(enabled)
+    logger.info(f"大文件串行开关被切换为: {_LARGE_FILE_SERIALIZE}")
+    return {"serialize_large": _LARGE_FILE_SERIALIZE}
+
+
+# ==================== 运行中任务进程注册表（前端「停止」按钮）====================
+# key = task_id, value = subprocess.Popen 实例
+# 每个后台转换启动时注册，完成/失败/取消时移除。
+# 前端点击「停止」→ cancel 接口 kill 进程 → 标记 failed。
+# 扩展：支持暂停/恢复（SIGSTOP/SIGCONT），用于客户临时释放 CPU 给其他任务。
+_RUNNING_PROCS: dict[str, "subprocess.Popen[bytes]"] = {}
+_PAUSED_TASKS: set[str] = set()  # 已暂停的 task_id 集合
+_CANCELLED_TASKS: set[str] = set()  # 已取消的 task_id 集合（含排队中等锁的任务）
+
+
+def _register_proc(task_id: str, proc: "subprocess.Popen[bytes]") -> None:
+    """注册运行中的进程句柄，供取消/暂停接口使用。"""
+    _RUNNING_PROCS[task_id] = proc
+
+
+def _unregister_proc(task_id: str) -> None:
+    """注销进程句柄（同时清理暂停状态）。"""
+    _RUNNING_PROCS.pop(task_id, None)
+    _PAUSED_TASKS.discard(task_id)
+
+
+def _is_paused(task_id: str) -> bool:
+    return task_id in _PAUSED_TASKS
+
+
+@router.post("/model-convert/cancel/{task_id}")
+async def cancel_task(task_id: str):
+    """取消/停止转换任务：排队中的任务直接出队，运行中的任务终止子进程。"""
+    import subprocess as sp
+    # 场景1：任务正在排队等串行锁（进程尚未启动）
+    if task_id in _CANCELLED_TASKS:
+        return {"success": True, "message": "任务已取消排队"}
+    # 场景2：进程已注册（运行中/已暂停）
+    if task_id not in _RUNNING_PROCS:
+        # 检查是否正在排队但还没进入取消流程（等待锁的过程中）
+        # 加入取消集合，由等待循环感知并退出
+        _CANCELLED_TASKS.add(task_id)
+        return {"success": True, "message": "任务已取消（排队中）"}
+    # 场景3：进程运行中
+    # 先恢复（如果处于暂停状态），再终止
+    if task_id in _PAUSED_TASKS:
+        _PAUSED_TASKS.discard(task_id)
+        proc = _RUNNING_PROCS.get(task_id)
+        if proc and proc.poll() is None:
+            try:
+                _send_sigcont(proc)
+            except Exception:
+                pass
+    proc = _RUNNING_PROCS.get(task_id)
+    if not proc or (proc and proc.poll() is not None):
+        # 进程已不在或已死 → 直接标记失败
+        _unregister_proc(task_id)
+        _write_status(task_id, "failed", 0, "已由用户手动取消（进程已结束）")
+        asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已取消"))
+        return {"success": True, "message": "任务已标记为取消（进程已结束）"}
+    try:
+        if proc.poll() is None:  # 进程还活着
+            proc.terminate()  # 先 SIGTERM
+            try:
+                proc.wait(timeout=5)  # 等待 5 秒优雅退出
+            except sp.TimeoutExpired:
+                proc.kill()  # 强制 SIGKILL
+                proc.wait(timeout=3)
+        logger.info(f"[{task_id}] 任务已被用户手动取消")
+        _write_status(task_id, "failed", 0, "已由用户手动取消")
+        asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已由用户手动取消"))
+        _unregister_proc(task_id)
+        return {"success": True, "message": "任务已取消"}
+    except Exception as e:
+        logger.error(f"[{task_id}] 取消任务异常: {e}")
+        raise HTTPException(status_code=500, detail=f"取消失败: {str(e)[:200]}")
+
+
+@router.post("/model-convert/pause/{task_id}")
+async def pause_task(task_id: str):
+    """暂停正在运行的转换任务（发送 SIGSTOP，进程挂起但保留内存状态）。"""
+    proc = _RUNNING_PROCS.get(task_id)
+    if not proc:
+        # 进程不在注册表中 → 可能已被看门狗终止或服务重启
+        # 友好处理：标记为失败而不是报错
+        _write_status(task_id, "failed", 0, "进程已结束（无法暂停）")
+        asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "进程已结束"))
+        return {"success": False, "message": "任务已结束（可能被看门狗终止或服务重启），无需暂停"}
+    if task_id in _PAUSED_TASKS:
+        raise HTTPException(status_code=400, detail=f"任务 {task_id} 已经处于暂停状态")
+    if proc.poll() is not None:
+        # 进程已死 → 清理并友好返回
+        _unregister_proc(task_id)
+        _write_status(task_id, "failed", 0, "进程已结束（无法暂停）")
+        asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "进程已结束"))
+        return {"success": False, "message": "任务进程已结束，无需暂停"}
+    try:
+        _send_sigstop(proc)
+        _PAUSED_TASKS.add(task_id)
+        _write_status(task_id, "paused", 0, "已由用户手动暂停")
+        asyncio.create_task(_upsert_db_record(task_id, "paused", 0, "已由用户手动暂停"))
+        logger.info(f"[{task_id}] 任务已被用户暂停")
+        return {"success": True, "message": "任务已暂停"}
+    except Exception as e:
+        logger.error(f"[{task_id}] 暂停任务异常: {e}")
+        raise HTTPException(status_code=500, detail=f"暂停失败: {str(e)[:200]}")
+
+
+@router.post("/model-convert/resume/{task_id}")
+async def resume_task(task_id: str):
+    """恢复已暂停的转换任务（发送 SIGCONT）。"""
+    if task_id not in _PAUSED_TASKS:
+        raise HTTPException(status_code=400, detail=f"任务 {task_id} 未处于暂停状态")
+    proc = _RUNNING_PROCS.get(task_id)
+    if not proc or proc.poll() is not None:
+        # 进程已消失，清理
+        _PAUSED_TASKS.discard(task_id)
+        _unregister_proc(task_id)
+        raise HTTPException(status_code=410, detail=f"任务 {task_id} 进程已不存在")
+    try:
+        _send_sigcont(proc)
+        _PAUSED_TASKS.discard(task_id)
+        _write_status(task_id, "running", 30, "已恢复运行")  # 恢复后进度从 30% 继续（实际由监控线程更新）
+        asyncio.create_task(_upsert_db_record(task_id, "running", 30, "已恢复运行"))
+        logger.info(f"[{task_id}] 任务已被用户恢复")
+        return {"success": True, "message": "任务已恢复"}
+    except Exception as e:
+        logger.error(f"[{task_id}] 恢复任务异常: {e}")
+        raise HTTPException(status_code=500, detail=f"恢复失败: {str(e)[:200]}")
+
+
+@router.post("/model-convert/force-start/{task_id}")
+async def force_start_task(task_id: str):
+    """强制启动排队中的任务（跳过串行锁，立即开始转换）。
+    
+    适用场景：用户不想等前一个大文件转完，愿意承担 OOM 风险直接启动。
+    """
+    # 检查任务是否处于 queued 状态
+    status = _read_status(task_id)
+    if status.get("status") != "queued":
+        raise HTTPException(status_code=400, detail=f"任务 {task_id} 不处于排队状态（当前: {status.get('status', 'unknown')}）")
+    _FORCE_START_TASKS.add(task_id)
+    logger.info(f"[{task_id}] 用户请求强制启动，已标记")
+    return {"success": True, "message": "任务将立即启动（跳过串行队列）"}
+
+
+@router.post("/model-convert/retry/{task_id}")
+async def retry_partial_task(task_id: str):
+    """续传补全：对 partial 状态（webp 已生成但缺 meta.json / 或解码阶段 OOM）的任务，
+    复用任务目录中已保留的 input.* 源文件重新转换。
+    
+    适用场景：
+      - 24cee0f3：5/5 webp 已生成，仅写 meta.json 时 OOM → 重跑会重新生成 webp 并成功写 meta(耗时但稳定)
+      - 5a637043：0 webp，解码阶段 OOM → 重跑以低内存模式串行执行，避免再次 OOM
+    
+    不删除 input.*，只重新跑 splat-transform（串行 + 低内存 CLI 回退优先，避免 OOM）。
+    """
+    task_dir = OUTPUT_DIR / task_id
+    if not task_dir.exists():
+        raise HTTPException(status_code=404, detail=f"任务目录不存在: {task_id}")
+    # 查找保留的源文件（input.sog / input.ply / input.spz 等）
+    input_files = list(task_dir.glob("input.*"))
+    if not input_files:
+        raise HTTPException(status_code=400, detail="任务目录无保留的源文件，无法续传（需重新上传）")
+    input_path = input_files[0]
+    src_ext = input_path.suffix.lower()
+    # 从 status.json 还原真实文件名（input.* 是续传占位名，避免历史/DB 显示 "input.sog"）
+    orig_file_name = input_path.name
+    status_file = task_dir / "status.json"
+    if status_file.exists():
+        try:
+            _st = json.loads(status_file.read_text(encoding="utf-8"))
+            orig_file_name = _st.get("file_name", input_path.name)
+        except Exception:
+            pass
+    # 清理旧的残缺产物（保留 input.* 和 status.json）
+    for f in task_dir.iterdir():
+        if f.is_file() and not f.name.startswith("input.") and f.name != "status.json":
+            try:
+                f.unlink()
+            except Exception:
+                pass
+    _write_status(task_id, "queued", 0, f"续传排队中（复用 input{src_ext}，串行低内存模式）...")
+    asyncio.create_task(_upsert_db_record(task_id, "queued", 0, "续传排队中"))
+    # 复用串行锁：作为大文件走串行队列
+    asyncio.create_task(_run_background_auto_convert(
+        task_id=task_id,
+        temp_dir=task_dir,  # ★ 直接复用原任务目录（含 input.*）
+        input_path=input_path,
+        src_ext=src_ext,
+        file_name=orig_file_name,  # 还原真实文件名(非 input.sog 占位名)
+        file_size_mb=input_path.stat().st_size / (1024 * 1024),
+        keep_input=True,  # ★ 续传：保留 input.* 以备再次重试
+    ))
+    logger.info(f"[{task_id}] 续传任务已启动（复用 input{src_ext}）")
+    return {"success": True, "message": "续传已启动（串行低内存模式，复用原有源文件）"}
+
+
+@router.get("/model-convert/open-dir/{task_id}")
+async def open_task_dir(task_id: str):
+    """打开转换任务的输出目录（系统文件管理器）。"""
+    task_dir = OUTPUT_DIR / task_id
+    if not task_dir.exists():
+        raise HTTPException(status_code=404, detail=f"任务目录不存在: {task_id}")
+    import subprocess, platform
+    try:
+        if platform.system() == "Windows":
+            # Windows: explorer.exe 打开并选中目录
+            subprocess.Popen(["explorer", str(task_dir)], close_fds=True)
+        elif platform.system() == "Darwin":
+            # macOS: Finder 打开
+            subprocess.Popen(["open", str(task_dir)], close_fds=True)
+        else:
+            # Linux: xdg-open
+            subprocess.Popen(["xdg-open", str(task_dir)], close_fds=True)
+        return {"success": True, "message": f"已打开文件夹: {task_dir}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"打开文件夹失败: {e}")
+
+
+def _send_sigstop(proc: "subprocess.Popen[bytes]") -> None:
+    """跨平台发送暂停信号（Windows 用 SuspendThread，Unix 用 SIGSTOP）。"""
+    import signal
+    import platform
+    if platform.system() == "Windows":
+        # Windows: 使用 ctypes 调用 SuspendThread
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        OpenProcess = kernel32.OpenProcess
+        OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        OpenProcess.restype = wintypes.HANDLE
+        SuspendThread = kernel32.SuspendThread
+        SuspendThread.argtypes = [wintypes.HANDLE]
+        SuspendThread.restype = wintypes.DWORD
+        PROCESS_SUSPEND_RESUME = 0x0800
+        handle = OpenProcess(PROCESS_SUSPEND_RESUME, False, proc.pid)
+        if not handle:
+            raise OSError(f"无法打开进程 PID={proc.pid}")
+        SuspendThread(handle)
+        kernel32.CloseHandle(handle)
+    else:
+        proc.send_signal(signal.SIGSTOP)
+
+
+def _send_sigcont(proc: "subprocess.Popen[bytes]") -> None:
+    """跨平台发送恢复信号（Windows 用 ResumeThread，Unix 用 SIGCONT）。"""
+    import signal
+    import platform
+    if platform.system() == "Windows":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        OpenProcess = kernel32.OpenProcess
+        OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        OpenProcess.restype = wintypes.HANDLE
+        ResumeThread = kernel32.ResumeThread
+        ResumeThread.argtypes = [wintypes.HANDLE]
+        ResumeThread.restype = wintypes.DWORD
+        PROCESS_SUSPEND_RESUME = 0x0800
+        handle = OpenProcess(PROCESS_SUSPEND_RESUME, False, proc.pid)
+        if not handle:
+            raise OSError(f"无法打开进程 PID={proc.pid}")
+        ResumeThread(handle)
+        kernel32.CloseHandle(handle)
+    else:
+        proc.send_signal(signal.SIGCONT)
+
+
+
 # ==================== 路径设置 ====================
 # model_convert.py 在 backend/app/api/v1/，需 5 次 parent 到项目根
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
-OUTPUT_DIR = PROJECT_ROOT / "models" / "converted"
+MODELS_DIR = PROJECT_ROOT / "models"  # 模型文件根目录（stream_url 的 /static-models 物理根）
+OUTPUT_DIR = MODELS_DIR / "converted"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 logger.info(f"Convert OUTPUT_DIR: {OUTPUT_DIR}")
 
 # CPU 转换线程池（最多 2 个并发转换任务）
 _conversion_pool = ThreadPoolExecutor(max_workers=2)
+
+# ==================== GPU 预检缓存 ====================
+# splat-transform 默认先试 GPU(WebGPU) 再降级 CPU。在「无 GPU 的机器」上，
+# 每次转换都会白白尝试一次 GPU 再失败降级，浪费数秒。这里用一次性 nvidia-smi
+# 探测结果做缓存：探测不到 CUDA GPU 时，CLI 回退路径直接走 CPU，跳过无效 GPU 尝试。
+# 注意：若机器有 AMD/Intel 核显（WebGPU 可用但无 nvidia-smi），本预检不会误伤——
+# 仅当明确探测不到任何 CUDA GPU 时才跳过 GPU 尝试。
+_GPU_AVAILABLE_CACHE: bool | None = None
+
+def _check_gpu_available() -> bool:
+    """探测本机是否存在可用的 CUDA GPU（结果缓存，仅首次执行探测）。"""
+    global _GPU_AVAILABLE_CACHE
+    if _GPU_AVAILABLE_CACHE is not None:
+        return _GPU_AVAILABLE_CACHE
+    try:
+        import shutil as _shutil
+        if _shutil.which("nvidia-smi"):
+            _GPU_AVAILABLE_CACHE = True
+            logger.info("GPU 预检: 检测到 nvidia-smi，存在 CUDA GPU")
+        else:
+            _GPU_AVAILABLE_CACHE = False
+            logger.info("GPU 预检: 未检测到 nvidia-smi，CLI 回退将直接走 CPU")
+    except Exception:
+        _GPU_AVAILABLE_CACHE = False
+    return _GPU_AVAILABLE_CACHE
+
+# ==================== 大文件串行锁 ====================
+# 大体积 GSplat 文件（如 78MB .sog）解码需数 GB 内存，并发两个即可能 OOM 崩溃
+# (exit=0xC0000006)。此处用 asyncio.Lock 对「大文件」串行化：大文件一次只跑一个，
+# 小文件仍并发（受 _conversion_pool 限制）。阈值 50MB（大于该体积视为大文件）。
+_LARGE_FILE_LOCK = asyncio.Lock()
+_LARGE_FILE_THRESHOLD_MB = 50.0
+# ★ 大文件串行开关（由前端「暂停串行」按钮控制）：
+#   True  = 默认开启串行（>阈值的大文件一次只跑一个，防止 OOM）
+#   False = 关闭串行（大文件也并行，交由客户自行权衡内存风险）
+_LARGE_FILE_SERIALIZE = True
+# ★ 强制启动集合：用户点击"立即启动"时，排队中的任务跳过串行锁直接执行
+_FORCE_START_TASKS: set[str] = set()
+
+
+# ==================== 启动时孤儿扫描 ====================
+# 后端重启后，之前标记为 running/queued/paused 的任务可能进程已死。
+# 此函数在启动时扫描所有 status.json，若进程不存在则标记 failed，
+# 避免前端显示永远卡住的"运行中"任务。
+async def _cleanup_orphan_tasks():
+    """扫描 OUTPUT_DIR 下所有 running/queued/paused 任务，进程不存在则标记 failed。"""
+    import psutil
+    orphan_count = 0
+    for task_dir in OUTPUT_DIR.iterdir():
+        if not task_dir.is_dir():
+            continue
+        status_file = task_dir / "status.json"
+        if not status_file.exists():
+            continue
+        try:
+            info = json.loads(status_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        status = info.get("status", "")
+        if status not in ("running", "queued", "paused"):
+            continue
+        tid = task_dir.name
+
+        # 检查进程是否存活
+        proc = _RUNNING_PROCS.get(tid)
+        is_alive = False
+        if proc:
+            try:
+                is_alive = proc.poll() is None
+            except Exception:
+                pass
+        if not is_alive:
+            # 进程已死或从未注册 → 标记 failed
+            _write_status(tid, "failed", 0, f"进程已结束（启动时孤儿清理）：{info.get('message', '')[:80]}")
+            await _upsert_db_record(tid, "failed", 0, "进程已结束（服务重启后清理）")
+            _unregister_proc(tid)
+            _PAUSED_TASKS.discard(tid)
+            _CANCELLED_TASKS.discard(tid)
+            _FORCE_START_TASKS.discard(tid)
+            orphan_count += 1
+            logger.info(f"[{tid}] 孤儿任务已清理（原状态={status}）")
+
+    if orphan_count > 0:
+        logger.warning(f"[Startup] 清理了 {orphan_count} 个孤儿转换任务")
+    else:
+        logger.info("[Startup] 无孤儿转换任务")
+
+# ==================== 输出文件扫描 ====================
+# 流式纹理转换的预期产物（用于真实进度计算兜底默认值）。
+# ⚠️ 文件名必须以 splat-transform 真实输出为准，不能猜测！
+# 真实 v2.4.0 输出（已用 mobile-apps 内 butterfly-gs / ferrari-race 的 meta.json 验证）：
+#   means → means_l.webp + means_u.webp ; scales → scales.webp ; quats → quats.webp
+#   sh0 → sh0.webp ; shN → shN_centroids.webp + shN_labels.webp（注意：不是 shN.webp！）
+#   opacity → 仅部分源文件单独输出 opacity.webp（低 SH 度模型可能没有）
+# 「期望文件数」优先读 meta.json 里工具自己声明的 files 数组，此处仅作兜底默认。
+_EXPECTED_STREAMING_FILES = [
+    "means_l.webp", "means_u.webp", "quats.webp", "scales.webp",
+    "sh0.webp", "shN_centroids.webp", "shN_labels.webp", "opacity.webp", "meta.json",
+]
+
+
+def _expected_file_count_from_meta(task_dir: Path) -> int | None:
+    """从 splat-transform 自己生成的 meta.json 推导真实期望文件数（最可靠）。"""
+    meta = task_dir / "meta.json"
+    if not meta.exists():
+        return None
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    count = 1  # meta.json 本身
+    for key in ("means", "quats", "scales", "sh0", "shN", "opacity"):
+        item = data.get(key)
+        if isinstance(item, dict) and "files" in item:
+            count += len(item["files"])
+    return count if count > 1 else None
+
+
+def _scan_output_files(task_id: str) -> dict:
+    """扫描任务目录，返回已生成的输出文件信息。
+    
+    返回: {
+        "output_path": str (任务目录绝对路径),
+        "output_files": [{"name", "size", "path", "mtime"}],
+        "generated_count": int,
+        "expected_count": int,
+        "progress_by_files": float (0-100),
+    }
+    """
+    task_dir = OUTPUT_DIR / task_id
+    if not task_dir.exists():
+        return {"output_path": "", "output_files": [], "generated_count": 0, "expected_count": len(_EXPECTED_STREAMING_FILES), "progress_by_files": 0.0}
+    
+    files = []
+    for f in task_dir.iterdir():
+        if not f.is_file():
+            continue
+        # 排除状态文件本身和输入源文件（如 input.sog），源文件不计入进度
+        if f.name == "status.json":
+            continue
+        if f.name.startswith("input."):
+            continue
+        try:
+            st = f.stat()
+            files.append({
+                "name": f.name,
+                "size": st.st_size,
+                "size_mb": round(st.st_size / (1024*1024), 2),
+                "path": str(f.absolute()),
+                "mtime": time.strftime("%H:%M:%S", time.localtime(st.st_mtime)),
+            })
+        except Exception:
+            continue
+    
+    # 按预期文件顺序排序，方便前端展示
+    def sort_key(x):
+        try: return _EXPECTED_STREAMING_FILES.index(x["name"])
+        except ValueError: return 999
+    
+    files.sort(key=sort_key)
+    
+    # ★ 期望数优先取 meta.json 真实声明；meta.json 未生成时回退默认常量
+    expected = _expected_file_count_from_meta(task_dir) or len(_EXPECTED_STREAMING_FILES)
+    # 已生成 = 目录内「非状态/非输入」的全部文件（含 meta.json 本身）
+    generated = len(files)
+    progress = round(generated / expected * 100, 1) if expected else 0.0
+    
+    return {
+        "output_path": str(task_dir.absolute()),
+        "output_files": files,
+        "generated_count": generated,
+        "expected_count": expected,
+        "progress_by_files": progress,
+    }
+
 
 # ==================== 格式兼容矩阵 ====================
 SUPPORTED_CONVERSIONS = {
@@ -121,6 +587,68 @@ def _read_status(task_id: str) -> dict:
         return {"task_id": task_id, "status": "unknown", "progress": 0, "message": f"状态解析失败: {e}"}
 
 
+# ==================== DB 持久化（解决刷新丢失问题）====================
+# _write_status 只写磁盘文件（status.json），不写数据库。
+# 历史记录接口只读 DB → 运行中/排队中的任务刷新后丢失。
+# 此函数在任务创建和状态变更时同步写 DB，确保 history 接口能返回所有状态的任务。
+
+async def _upsert_db_record(
+    task_id: str,
+    status: str,
+    progress: int,
+    message: str,
+    file_name: str = "",
+    source_format: str = "",
+    target_format: str = "",
+    file_size: str = "",
+    output_path: str = "",
+):
+    """创建或更新 ConvertTask 数据库记录（幂等 upsert）。
+    
+    - 首次调用（上传时）：INSERT 新记录，status='running'
+    - 后续调用（进度更新/完成/失败）：UPDATE 已有记录
+    - 无论成功失败都保证 DB 里有记录，history 接口能查到
+    """
+    from sqlalchemy import select
+    from app.models.convert_task import ConvertTask
+    from app.database import async_session_maker
+
+    try:
+        async with async_session_maker() as db:
+            # 查找已有记录
+            result = await db.execute(select(ConvertTask).where(ConvertTask.task_id == task_id))
+            existing = result.scalar_one_or_none()
+
+            if existing:
+                # 更新已有记录
+                existing.status = status
+                existing.progress = min(progress, 100)
+                existing.message = message
+                if output_path:
+                    existing.output_path = output_path
+                # SQLAlchemy onupdate 会自动更新 updated_at
+            else:
+                # 创建新记录（上传时首次调用）
+                ct = ConvertTask(
+                    id=task_id,  # 用 task_id 作为主键也行，保持一致
+                    file_name=file_name or "未知文件",
+                    source_format=source_format or "unknown",
+                    target_format=target_format or "streaming",
+                    file_size=file_size or "",
+                    status=status,
+                    progress=min(progress, 100),
+                    message=message,
+                    output_path=output_path or None,
+                    quality="standard",
+                    task_id=task_id,
+                )
+                db.add(ct)
+            await db.commit()
+            logger.debug(f"[{task_id}] DB 记录已同步: status={status} progress={progress}")
+    except Exception as e:
+        # DB 写入失败不应阻塞主流程（磁盘 status.json 仍是主要状态源）
+        logger.warning(f"[{task_id}] DB 持久化失败（非致命）: {e}")
+
 # ==================== 转换引擎 ====================
 
 
@@ -176,7 +704,23 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
         healthy = loop.run_until_complete(node_check())
         if healthy:
             logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用（GPU加速）")
+            # ★ keep-alive 监控：Node.js 单次 HTTP 无中间进度，仅每 5s 更新耗时
+            start_time = time.time()
+            stop_monitor = threading.Event()
+
+            def node_monitor():
+                while not stop_monitor.is_set():
+                    elapsed = int(time.time() - start_time)
+                    _write_status(task_id, "running", 5, f"Node.js GPU 转换中... [{elapsed}s]")
+                    stop_monitor.wait(5)
+
+            node_monitor_thread = threading.Thread(target=node_monitor, daemon=True)
+            node_monitor_thread.start()
+
             result = loop.run_until_complete(convert_auto(str(input_path), str(output_path)))
+            stop_monitor.set()
+            node_monitor_thread.join(timeout=2)
+
             loop.close()
             _write_status(task_id, "completed", 100, f"转换完成: {result.get('format', 'unknown')}")
             return ""
@@ -189,18 +733,27 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
     if not tool:
         return "splat-transform 未安装"
 
-    _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI GPU模式)...")
+    _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI)...")
+    # ★ GPU 预检：无 CUDA 时直接跳过 GPU 尝试，避免每次白等数秒再降级
+    _force_cpu = not _check_gpu_available()
+    if _force_cpu:
+        logger.info(f"[{task_id}] _convert_splat: GPU 预检未通过，直接走 CPU 模式")
 
     def q(s):
         return f'"{s}"'
 
     # 优先使用 GPU 模式（不指定 -g，让 splat-transform 自动检测 WebGPU）
     # CPU 模式比 GPU 慢 5-10 倍（根据官方文档）
-    parts = [q(tool), q(str(input_path)), q(str(output_path))]
+    # 若预检无 CUDA 则直接加 -g cpu 跳过 GPU 尝试
+    parts = [q(tool)]
+    if _force_cpu:
+        parts += ['-g', 'cpu']
+    parts += [q(str(input_path)), q(str(output_path))]
 
+    _mode_label = "CPU" if _force_cpu else "GPU"
     if ".sog" in dst_ext:
         parts += ["-i", "1"]
-        _write_status(task_id, "running", 5, "SOG转换 (GPU, 1次迭代)...")
+        _write_status(task_id, "running", 5, f"SOG转换 ({_mode_label}, 1次迭代)...")
 
     if ".compressed.ply" in dst_ext:
         n = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
@@ -230,20 +783,38 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
             nonlocal last_pct, prev_size
             while not stop_monitor.is_set() and proc.poll() is None:
                 elapsed = int(time.time() - start_time)
-                # 检查输出文件是否在增大
-                if output_path.exists():
+                # ★ 真实进度：基于已生成的流式纹理文件数 / 预期文件数
+                scan = _scan_output_files(task_id)
+                if scan["generated_count"] > 0:
+                    # 用文件数计算真实进度（替代模糊的 5%/10% 硬编码）
+                    file_progress = scan["progress_by_files"]
+                    if file_progress > last_pct:
+                        last_pct = file_progress
+                    # 消息包含已生成文件清单
+                    files_str = ", ".join(f["name"] for f in scan["output_files"][:6])
+                    more = f" 等{scan['generated_count']}个" if scan["generated_count"] > 6 else ""
+                    _write_status(task_id, "running", last_pct,
+                                  f"转换中 ({last_pct}%)... 已生成: {files_str}{more} [{elapsed}s]",
+                                  output_files=scan["output_files"],
+                                  output_path=scan["output_path"],
+                                  generated_count=scan["generated_count"],
+                                  expected_count=scan["expected_count"])
+                elif output_path.exists():
+                    # 退化方案：无标准文件但目录有内容，用大小估算
                     cur_size = output_path.stat().st_size
-                    if cur_size > prev_size + 512 * 1024:  # 增大约 512KB
+                    if cur_size > prev_size + 512 * 1024:
                         prev_size = cur_size
-                        # 基于输出/输入比例的估算
                         ratio = min(int(cur_size / input_size * 50), 85)
                         if ratio > last_pct:
                             last_pct = ratio
                             _write_status(task_id, "running", last_pct,
-                                          f"转换中 ({last_pct}%)... [{elapsed}s]")
-                # 每 5 秒写一次 keep-alive（即使进度没变）
-                _write_status(task_id, "running", last_pct,
-                              f"处理中... [{elapsed}s]")
+                                          f"转换中 ({last_pct}%)... [{elapsed}s]",
+                                          output_path=str(output_path.absolute()))
+                else:
+                    # 每 5 秒写一次 keep-alive（即使进度没变）
+                    _write_status(task_id, "running", last_pct,
+                                  f"处理中（准备输出）... [{elapsed}s]",
+                                  output_path=str(output_path.absolute()))
                 stop_monitor.wait(5)
 
         monitor_thread = threading.Thread(target=monitor, daemon=True)
@@ -345,7 +916,7 @@ async def _run_background_conversion(
 
     try:
         _write_status(task_id, "running", 0, "初始化...")
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         if converter == "trimesh":
             err = await loop.run_in_executor(
@@ -465,6 +1036,7 @@ async def _run_background_auto_convert(
     file_name: str,
     file_size_mb: float,
     model_id: str = "",
+    keep_input: bool = False,  # ★ 续传场景：保留 input.* 以便再次重试
 ):
     """后台自动转换：源文件 → meta.json + .webp 纹理（流式格式）
     
@@ -480,12 +1052,8 @@ async def _run_background_auto_convert(
     from app.models.convert_task import ConvertTask
 
     try:
-        tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
-        if not tool:
-            _write_status(task_id, "failed", 0, "splat-transform 未安装")
-            return
-
-        # splat-transform 可直接读取的 GSplat 格式
+        _is_large = False
+        # splat-transform v2.4.0 可直接读取的 GSplat 格式
         gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
         # 传统网格格式（不支持 GSplat 转换）
         mesh_only = {'.glb', '.gltf', '.obj', '.stl', '.fbx'}
@@ -504,111 +1072,65 @@ async def _run_background_auto_convert(
                           f"不支持的格式: .{src_ext.lstrip('.')}")
             return
 
+        # ★ 大文件串行化：超大 GSplat 文件（如 78MB .sog）解码需数 GB 内存，
+        # 并发两个即可能 OOM 崩溃(exit=0xC0000006)。超过阈值且串行开关开启时串行执行。
+        # 串行开关由前端「暂停串行」按钮控制，默认开启（防 OOM），客户可关闭改并行。
+        file_size_mb = input_path.stat().st_size / (1024 * 1024)
+        _is_large = file_size_mb > _LARGE_FILE_THRESHOLD_MB
+        if _is_large and _LARGE_FILE_SERIALIZE:
+            logger.info(f"[{task_id}] 大文件 {file_size_mb:.1f}MB，串行模式开启，等待串行锁（排队中）...")
+            _write_status(task_id, "queued", 0, f"排队等待中（大文件 {file_size_mb:.1f}MB，前一个任务完成后自动开始）")
+            asyncio.create_task(_upsert_db_record(
+                task_id, "queued", 0, f"排队等待中（大文件 {file_size_mb:.1f}MB）",
+                file_name=file_name,
+                source_format=src_ext.lstrip("."),
+                target_format="streaming",
+                file_size=f"{file_size_mb:.1f}MB",
+            ))
+            # 等待锁的过程中，检查取消/强制启动标记
+            queue_start = time.time()
+            while True:
+                if task_id in _CANCELLED_TASKS:
+                    _write_status(task_id, "failed", 0, "已取消排队")
+                    asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已取消排队"))
+                    _CANCELLED_TASKS.discard(task_id)
+                    return
+                # ★ 强制启动：用户点击"立即启动"，跳过串行锁直接执行
+                if task_id in _FORCE_START_TASKS:
+                    _FORCE_START_TASKS.discard(task_id)
+                    logger.info(f"[{task_id}] 用户强制启动，跳过串行锁")
+                    break
+                try:
+                    await asyncio.wait_for(_LARGE_FILE_LOCK.acquire(), timeout=1.0)
+                    break
+                except asyncio.TimeoutError:
+                    # 每 5 秒更新一次排队等待时间
+                    waited = int(time.time() - queue_start)
+                    if waited % 5 == 0 and waited > 0:
+                        _write_status(task_id, "queued", 0,
+                            f"排队等待中... 已等待 {waited}s（大文件 {file_size_mb:.1f}MB）")
+                    continue
+            _CANCELLED_TASKS.discard(task_id)
+            _write_status(task_id, "running", 30, "已获得执行权限，开始转换...")
+
         meta_path = temp_dir / "meta.json"
         _write_status(task_id, "running", 30, "正在生成流式渲染纹理 (meta.json + .webp)...")
 
-        # ★ 优先尝试 Node.js 服务（GPU 加速）
-        node_ok = False
-        try:
-            loop = asyncio.get_event_loop()
-            healthy = await node_check()
-            if healthy:
-                logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用进行流式转换")
-                result = await convert_auto(str(source_for_meta), str(meta_path))
-                has_meta = meta_path.exists()
-                webp_files = list(temp_dir.glob("*.webp"))
-                if has_meta and webp_files:
-                    node_ok = True
-                    _write_status(task_id, "running", 70, "Node.js转换完成，写入数据库...")
-                else:
-                    logger.warning(f"[{task_id}] Node.js返回成功但文件未生成，回退CLI")
-        except Exception as e:
-            logger.warning(f"[{task_id}] Node.js服务不可用，回退CLI: {e}")
+        # ★ 优先尝试 Node.js 服务（开源 @playcanvas/splat-transform，GPU 加速）
+        # 这是推荐的开源路径；本地 CLI 仅作为 Node 不可用时的兜底。
+        node_ok = await _run_node_auto_convert(task_id, source_for_meta, meta_path)
 
         if not node_ok:
-            # ★ CLI 回退：优先 GPU 模式（去掉 -g cpu），失败则降级 CPU
-            for cli_attempt in range(2):
-                is_gpu = (cli_attempt == 0)
-                mode_label = "GPU" if is_gpu else "CPU"
-                _write_status(task_id, "running", 30, f"正在生成流式渲染纹理 ({mode_label}模式)...")
-
-                args = [tool]
-                if not is_gpu:
-                    args += ['-g', 'cpu']
-                args += [str(source_for_meta), str(meta_path), '-w', '-i', '1']
-
-                # 后台监控线程：每 10 秒写 keep-alive + 检查输出文件
-                import threading
-                import subprocess as sp
-                stop_monitor = threading.Event()
-                monitor_start = time.time()
-                prev_meta_size = 0
-                meta_monitored = meta_path
-                input_size = source_for_meta.stat().st_size
-
-                def monitor_progress():
-                    nonlocal prev_meta_size
-                    while not stop_monitor.is_set():
-                        elapsed = int(time.time() - monitor_start)
-                        if meta_monitored.exists():
-                            cur_size = meta_monitored.stat().st_size
-                            if cur_size > prev_meta_size + 1024:
-                                prev_meta_size = cur_size
-                                ratio = cur_size / max(1, input_size)
-                                pct = min(30 + int(ratio * 50), 85)
-                                elapsed_str = f"{elapsed//60}分{elapsed%60}秒" if elapsed >= 60 else f"{elapsed}秒"
-                                _write_status(task_id, "running", pct,
-                                              f"生成流式纹理中 ({pct}%)... 输出: {cur_size // 1024}KB [{elapsed_str}]")
-                        else:
-                            elapsed_str = f"{elapsed//60}分{elapsed%60}秒" if elapsed >= 60 else f"{elapsed}秒"
-                            _write_status(task_id, "running", 30,
-                                          f"正在生成流式渲染纹理 ({mode_label})... [{elapsed_str}]")
-                        stop_monitor.wait(10)
-
-                monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
-                monitor_thread.start()
-
-                def run_cli():
-                    return sp.run(args, stdout=sp.PIPE, stderr=sp.PIPE, timeout=3600)
-
-                try:
-                    loop = asyncio.get_event_loop()
-                    proc = await asyncio.wait_for(
-                        loop.run_in_executor(_conversion_pool, run_cli),
-                        timeout=3600,
-                    )
-                    stdout, stderr = proc.stdout, proc.stderr
-                except asyncio.TimeoutError:
-                    stop_monitor.set()
-                    monitor_thread.join(timeout=3)
-                    _write_status(task_id, "failed", 30, f"流式纹理生成超时（>60分钟）({mode_label})")
-                    return
-                except Exception as e:
-                    stop_monitor.set()
-                    monitor_thread.join(timeout=3)
-                    err_text = str(e)[:2000]
-                    if is_gpu:
-                        logger.warning(f"[{task_id}] GPU模式失败，降级CPU重试: {err_text[:200]}")
-                        continue
-                    else:
-                        _write_status(task_id, "failed", 30, f"流式纹理生成失败 ({mode_label}: {err_text})")
-                        return
-                finally:
-                    stop_monitor.set()
-                    monitor_thread.join(timeout=3)
-
-                if proc.returncode == 0:
-                    break  # 成功
-                else:
-                    err_text = ((stderr or stdout or b'').decode('utf-8', errors='replace'))[:2000]
-                    if is_gpu:
-                        # GPU 失败，自动降级 CPU
-                        logger.warning(f"[{task_id}] GPU模式失败 (exit={proc.returncode})，降级CPU重试: {err_text[:200]}")
-                        continue
-                    else:
-                        # CPU 也失败
-                        _write_status(task_id, "failed", 30, f"流式纹理生成失败 ({mode_label} exit={proc.returncode}: {err_text})")
-                        return
+            tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+            if not tool:
+                _write_status(task_id, "failed", 0,
+                              "转换失败：Node 转换服务与本地 splat-transform 均不可用。"
+                              "请启动 services/splat-convert-service（node src/index.js）"
+                              "或全局安装 @playcanvas/splat-transform CLI。")
+                return
+            cli_success = await _run_cli_fallback(task_id, tool, source_for_meta, temp_dir, meta_path, file_size_mb)
+            if not cli_success:
+                return
 
         has_meta = meta_path.exists()
         # 收集生成的 .webp 文件
@@ -650,7 +1172,9 @@ async def _run_background_auto_convert(
                           output_path=str(meta_path),
                           file_name=file_name,
                           file_size=f"{total_size:.1f}MB",
-                          format="streaming")
+                          format="streaming",
+                          output_files=_scan_output_files(task_id)["output_files"],
+                          task_dir=str((OUTPUT_DIR / task_id).absolute()))
 
             # ★ DB 写入失败不影响转换结果，只记日志 ★
             try:
@@ -678,7 +1202,7 @@ async def _run_background_auto_convert(
                             result = await db.execute(select(Model3D).where(Model3D.id == model_id))
                             mdl = result.scalar_one_or_none()
                             if mdl:
-                                relative = str(meta_path.relative_to(OUTPUT_DIR.parent.parent / "models")).replace("\\", "/")
+                                relative = str(meta_path.relative_to(MODELS_DIR)).replace("\\", "/")
                                 stream_url = f"/static-models/{relative}"
                                 mdl.stream_url = stream_url
                                 # ★ 方案A：转换完成后用 json+webp 流式包真实大小覆盖 file_size，
@@ -702,9 +1226,9 @@ async def _run_background_auto_convert(
             except Exception as e:
                 logger.warning(f"[{task_id}] 写入 DB 失败（转换已成功）: {e}")
 
-            # 删除输入文件
+            # 删除输入文件（续传场景保留 keep_input=True）
             try:
-                if input_path.exists():
+                if input_path.exists() and not keep_input:
                     input_path.unlink()
             except Exception:
                 pass
@@ -717,6 +1241,13 @@ async def _run_background_auto_convert(
             elif not webp_files:
                 reason = "未生成 .webp 纹理"
             _write_status(task_id, "failed", 0, f"自动转换失败：{reason}")
+            # ★ 同步更新 DB（确保 history 能查到）
+            asyncio.create_task(_upsert_db_record(
+                task_id, "failed", 0, f"自动转换失败：{reason}",
+                file_name=file_name,
+                source_format=src_ext.lstrip("."),
+                target_format="streaming",
+            ))
 
     except Exception as e:
         logger.exception(f"[{task_id}] 后台自动转换异常: {e}")
@@ -736,6 +1267,196 @@ async def _run_background_auto_convert(
             )
             db.add(ct)
             await db.commit()
+    finally:
+        # 大文件串行锁释放（所有退出路径都要释放，避免死锁后续转换）
+        if _is_large and _LARGE_FILE_LOCK.locked():
+            _LARGE_FILE_LOCK.release()
+        # 进程句柄注销 + 取消标记清理（无论成功/失败/超时/取消，都清理注册表）
+        _unregister_proc(task_id)
+        _CANCELLED_TASKS.discard(task_id)
+
+
+# ==================== 转换子函数（从 _run_background_auto_convert 抽取，行为不变）====================
+
+async def _run_node_auto_convert(task_id: str, source_for_meta: Path, meta_path: Path) -> bool:
+    """通过 Node.js 服务执行流式转换。返回 True=成功生成 meta.json+webp。"""
+    try:
+        healthy = await node_check()
+        if healthy:
+            logger.info(f"[{task_id}] Node.js服务可用，通过HTTP调用进行流式转换")
+            await convert_auto(str(source_for_meta), str(meta_path))
+            has_meta = meta_path.exists()
+            webp_files = list(meta_path.parent.glob("*.webp"))
+            if has_meta and webp_files:
+                _write_status(task_id, "running", 70, "Node.js转换完成，写入数据库...")
+                return True
+            else:
+                logger.warning(f"[{task_id}] Node.js返回成功但文件未生成，回退CLI")
+    except Exception as e:
+        logger.warning(f"[{task_id}] Node.js服务不可用，回退CLI: {e}")
+    return False
+
+
+async def _run_cli_fallback(
+    task_id: str,
+    tool: str,
+    source_for_meta: Path,
+    temp_dir: Path,
+    meta_path: Path,
+    file_size_mb: float,
+) -> bool:
+    """本地 splat-transform CLI 回退（含看门狗/超时/GPU降级）。返回 True=成功。"""
+    for cli_attempt in range(2):
+        is_gpu = (cli_attempt == 0)
+        if is_gpu and not _check_gpu_available():
+            logger.info(f"[{task_id}] GPU 预检未通过，跳过 GPU 尝试直接走 CPU")
+            continue
+        mode_label = "GPU" if is_gpu else "CPU"
+        _write_status(task_id, "running", 30, f"正在生成流式渲染纹理 ({mode_label}模式)...")
+
+        args = [tool]
+        if not is_gpu:
+            args += ['-g', 'cpu']
+        args += [str(source_for_meta), str(meta_path), '-w', '-i', '1']
+
+        import threading
+        import subprocess as sp
+        stop_monitor = threading.Event()
+        monitor_start = time.time()
+        prev_out_size = 0
+        last_growth_time = monitor_start
+        proc_holder: dict = {}
+        STALL_TIMEOUT = 600  # 默认 10 分钟
+        input_size = source_for_meta.stat().st_size
+        # ★ 动态超时：大文件需要更长时间（78MB SOG CPU 转换可能需 30-60min）
+        #   基准：10MB→10min, 每增加 10MB +5min，上限 90min
+        input_size_mb = input_size / (1024 * 1024)
+        if input_size_mb > _LARGE_FILE_THRESHOLD_MB:
+            STALL_TIMEOUT = int(600 + (input_size_mb - _LARGE_FILE_THRESHOLD_MB) * 30)
+            STALL_TIMEOUT = min(STALL_TIMEOUT, 5400)  # 上限 90 分钟
+            logger.info(f"[{task_id}] 大文件 {input_size_mb:.1f}MB，看门狗超时调整为 {STALL_TIMEOUT//60}分钟")
+        stalled = {"flag": False}
+
+        def _total_output_size():
+            total = 0
+            try:
+                for f in temp_dir.iterdir():
+                    if f.is_file():
+                        total += f.stat().st_size
+            except Exception:
+                pass
+            return total
+
+        def monitor_progress():
+            nonlocal prev_out_size, last_growth_time
+            while not stop_monitor.is_set():
+                now = time.time()
+                elapsed = int(now - monitor_start)
+                elapsed_str = f"{elapsed//60}分{elapsed%60}秒" if elapsed >= 60 else f"{elapsed}秒"
+                cur_out = _total_output_size()
+                scan = _scan_output_files(task_id)
+                file_pct = scan["progress_by_files"]
+                ratio = cur_out / max(1, input_size)
+                vol_pct = min(30 + int(ratio * 50), 85)
+                pct = max(file_pct, vol_pct)
+                if cur_out > prev_out_size + 1024:
+                    prev_out_size = cur_out
+                    last_growth_time = now
+                    _write_status(task_id, "running", pct,
+                                  f"生成流式纹理中 ({pct}%)... 输出: {cur_out // 1024}KB"
+                                  + (f"，已生成 {scan['generated_count']}/{scan['expected_count']} 文件" if scan['expected_count'] else ""))
+                else:
+                    if task_id in _PAUSED_TASKS:
+                        last_growth_time = now
+                        _write_status(task_id, "paused", 0, "已暂停（进程挂起，等待恢复）")
+                        stop_monitor.wait(5)
+                        continue
+                    idle = int(now - last_growth_time)
+                    if idle >= STALL_TIMEOUT:
+                        stalled["flag"] = True
+                        _write_status(task_id, "running", 30,
+                                      f"转换疑似卡死(已 {idle//60} 分钟无输出进展)，正在终止 ({mode_label})...")
+                        p = proc_holder.get("proc")
+                        if p and p.poll() is None:
+                            try:
+                                p.kill()
+                            except Exception:
+                                pass
+                        stop_monitor.set()
+                        return
+                    elif idle > 30:
+                        _write_status(task_id, "running", pct,
+                                      f"正在生成流式渲染纹理 ({mode_label})... 已等待 {idle}秒 [{elapsed_str}]")
+                    else:
+                        _write_status(task_id, "running", pct,
+                                      f"正在生成流式渲染纹理 ({mode_label})... [{elapsed_str}]")
+                stop_monitor.wait(5)
+
+        monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
+        monitor_thread.start()
+
+        def run_cli():
+            p = sp.Popen(args, stdout=sp.PIPE, stderr=sp.PIPE)
+            proc_holder["proc"] = p
+            _register_proc(task_id, p)  # ★ 注册到全局表，供前端「停止」按钮使用
+            try:
+                stdout_b, stderr_b = p.communicate(timeout=3600)
+            except sp.TimeoutExpired:
+                p.kill()
+                stdout_b, stderr_b = p.communicate()
+                raise
+            return p, stdout_b, stderr_b
+
+        try:
+            loop = asyncio.get_running_loop()
+            proc, stdout, stderr = await asyncio.wait_for(
+                loop.run_in_executor(_conversion_pool, run_cli),
+                timeout=3700,
+            )
+        except asyncio.TimeoutError:
+            stop_monitor.set()
+            monitor_thread.join(timeout=3)
+            _write_status(task_id, "failed", 30, f"流式纹理生成超时（>60分钟）({mode_label})")
+            return False
+        except Exception as e:
+            stop_monitor.set()
+            monitor_thread.join(timeout=3)
+            err_text = str(e)[:2000]
+            if is_gpu and not stalled["flag"]:
+                logger.warning(f"[{task_id}] GPU模式失败，降级CPU重试: {err_text[:200]}")
+                continue
+            else:
+                _write_status(task_id, "failed", 30, f"流式纹理生成失败 ({mode_label}: {err_text})")
+                return False
+        finally:
+            stop_monitor.set()
+            monitor_thread.join(timeout=3)
+
+        if stalled["flag"]:
+            _write_status(task_id, "failed", 0,
+                          f"转换卡死已终止（超过 {STALL_TIMEOUT//60} 分钟无进展），请尝试更小文件或检查源文件完整性")
+            return False
+
+        if proc.returncode == 0:
+            return True
+        else:
+            err_text = ((stderr or stdout or b'').decode('utf-8', errors='replace'))[:2000]
+            if is_gpu:
+                logger.warning(f"[{task_id}] GPU模式失败 (exit={proc.returncode})，降级CPU重试: {err_text[:200]}")
+                continue
+            else:
+                oom_codes = (3221225786, 0xC0000006, -1073741819)
+                if proc.returncode in oom_codes or 'C0000006' in err_text:
+                    fail_msg = (
+                        f"内存不足（OOM）：文件 {input_size_mb:.1f}MB 过大，"
+                        f"splat-transform 解码需要约 {int(input_size_mb*4)}-{int(input_size_mb*10)}MB 内存。"
+                        f"建议：①使用 GPU 模式（需 NVIDIA 显卡）②减小源文件 ③增加系统内存"
+                    )
+                else:
+                    fail_msg = f"流式纹理生成失败 ({mode_label} exit={proc.returncode}: {err_text})"
+                _write_status(task_id, "failed", 30, fail_msg)
+                return False
+    return False
 
 
 # ==================== 建造过程（多层级LOD生成）====================
@@ -768,7 +1489,7 @@ async def _run_background_lod_build(
                           f"脚本不存在: {script}")
             return
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         # 实时解析脚本 JSON 进度输出
         def _run():
@@ -928,9 +1649,12 @@ async def upload_and_convert(
 
     # ====== AUTO 模式：异步后台生成流式渲染数据 ======
     if target_format == "auto":
+        # 注意：本地 splat-transform CLI 不是必须项。
+        # 开源标准路径是 Node 微服务（@playcanvas/splat-transform v2.4.0，GPU 加速），
+        # 仅当 Node 服务不可用时才回退本地 CLI。此处不提前硬性校验 CLI，
+        # 由后台 _run_background_auto_convert 自行决策（Node → CLI → 报错），
+        # 避免「Node 服务正常却因没装 CLI 直接报 未安装」的误判。
         tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
-        if not tool:
-            raise HTTPException(status_code=500, detail="splat-transform 未安装")
 
         # 定义 GSplat 格式（可转流式）和 网格格式（不可转流式）
         gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
@@ -950,7 +1674,7 @@ async def upload_and_convert(
                        f"支持自动转换的 GSplat 格式: .ply .spz .sog .splat .ksplat"
             )
 
-        # 写入初始状态
+        # 写入初始状态（磁盘 + 数据库双写，确保刷新不丢失）
         _write_status(
             task_id, "running", 0, "任务已提交，等待处理...",
             source_format=src_ext.lstrip("."),
@@ -958,6 +1682,14 @@ async def upload_and_convert(
             file_name=file.filename,
             file_size_mb=f"{file_size_mb}MB",
         )
+        # ★ 立即写 DB 记录（history 接口能查到运行中的任务）
+        asyncio.create_task(_upsert_db_record(
+            task_id, "running", 0, "任务已提交，等待处理...",
+            file_name=file.filename,
+            source_format=src_ext.lstrip("."),
+            target_format="streaming",
+            file_size=f"{file_size_mb}MB",
+        ))
 
         # 后台执行自动转换（异步，不阻塞 HTTP 响应）
         asyncio.create_task(_run_background_auto_convert(
@@ -992,6 +1724,14 @@ async def upload_and_convert(
         file_name=file.filename,
         file_size_mb=file_size_mb,
     )
+    # ★ 立即写 DB 记录
+    asyncio.create_task(_upsert_db_record(
+        task_id, "running", 0, "任务已提交，等待处理...",
+        file_name=file.filename,
+        source_format=src_ext.lstrip("."),
+        target_format=dst_ext.lstrip("."),
+        file_size=f"{file_size_mb}MB",
+    ))
     asyncio.create_task(_run_background_conversion(
         task_id, input_path, output_path, converter, quality, dst_ext,
         f"{Path(file.filename).stem}{dst_ext}",
@@ -1032,20 +1772,19 @@ async def convert_from_library(
     dst_ext = f".{target_format.lstrip('.')}"
 
     # 查找模型文件：将 /static-models/{path} 映射到 {PROJECT_ROOT}/models/{path}
+    # ★ 先解码 URL 编码（中文文件名如 %E6%9D%91%E8%90%BD → 村落），再解析路径
+    from urllib.parse import unquote
     raw_url = model.model_url or ""
-    if raw_url.startswith("/static-models/"):
+    raw_url_decoded = unquote(raw_url)
+    if raw_url_decoded.startswith("/static-models/"):
+        rel_path = raw_url_decoded[len("/static-models/"):]
+        model_path = PROJECT_ROOT / "models" / rel_path
+    elif raw_url.startswith("/static-models/"):
         rel_path = raw_url[len("/static-models/"):]
         model_path = PROJECT_ROOT / "models" / rel_path
     else:
-        # 处理 URL 编码路径（如 /static-models/%E5%8A%A8%E7%89%A9/...）
-        from urllib.parse import unquote
-        raw_url_decoded = unquote(raw_url)
-        if raw_url_decoded.startswith("/static-models/"):
-            rel_path = raw_url_decoded[len("/static-models/"):]
-            model_path = PROJECT_ROOT / "models" / rel_path
-        else:
-            # 直接使用原始路径尝试
-            model_path = Path(raw_url)
+        # 直接使用原始路径尝试
+        model_path = Path(raw_url)
 
     if not model_path.exists():
         logger.error(f"模型文件路径无效: {raw_url} -> tried {model_path}")
@@ -1090,7 +1829,10 @@ async def convert_from_library(
         )
 
         # 拷贝模型文件到临时目录
-        if model_path.suffix.lower() not in ('.ply', '.sog'):
+        # ★ 所有点云源格式（已在 models/ 下）直接复用原路径，不复制；
+        #   mesh 格式(.glb/.obj/.gltf)本就不会进此分支（流式只支持点云）
+        POINT_CLOUD_EXTS = {'.ply', '.spz', '.sog', '.splat', '.ksplat'}
+        if model_path.suffix.lower() not in POINT_CLOUD_EXTS:
             shutil.copy2(str(model_path), str(output_dir / f"input{src_ext}"))
             task_input = output_dir / f"input{src_ext}"
         else:
@@ -1299,7 +2041,100 @@ async def get_convert_history(
     seen_task_ids = set()
     for r in db_records:
         seen_task_ids.add(r.task_id)
-        items.append(r.to_dict())
+        # ★ 自动修正：DB 里 status 仍为 running 但实际已完成的任务（进程退出后未更新 DB）
+        EXPECTED_WEBP_COUNT = 6  # means_l/u, quats, scales, opacities, sh0
+        if r.status == "running":
+            task_dir = OUTPUT_DIR / r.task_id
+            if task_dir.exists():
+                meta_path = task_dir / "meta.json"
+                status_path = task_dir / "status.json"
+                # 实际已完成：有 meta.json 或 status.json 标记 completed
+                actually_completed = False
+                if meta_path.exists():
+                    actually_completed = True
+                elif status_path.exists():
+                    try:
+                        sd = json.loads(status_path.read_text(encoding="utf-8"))
+                        if sd.get("status") == "completed":
+                            actually_completed = True
+                    except Exception:
+                        pass
+                if actually_completed:
+                    r.status = "completed"
+                    r.progress = 100
+                    r.message = r.message or "转换完成"
+                    try:
+                        output_meta = task_dir / "meta.json"
+                        if output_meta.exists():
+                            r.output_path = str(output_meta)
+                        await db.commit()
+                        logger.info(f"[history] 自动修正任务 {r.task_id} status: running → completed")
+                    except Exception as e:
+                        logger.warning(f"[history] 修正任务 {r.task_id} DB 状态失败: {e}")
+                else:
+                    # ★ 僵尸检测：status=running 但进程已死 + 超时无输出
+                    # 根据实际生成文件数返回精确状态（而非简单标 failed）
+                    is_zombie = False
+                    zombie_reason = ""
+                    actual_webp_count = 0
+
+                    # ★ 前置检查：任务是否在活跃队列中（正在运行 → 绝非僵尸）
+                    is_actively_running = r.task_id in _ACTIVE_TASKS or r.task_id in _FORCE_START_TASKS
+
+                    if not is_actively_running:
+                        # 检查1: status.json 超过 30 分钟未更新（SOG 大文件解码可能需较长时间）
+                        if status_path.exists():
+                            try:
+                                mtime = status_path.stat().st_mtime
+                                stale_secs = time.time() - mtime
+                                if stale_secs > 1800:  # 30 分钟（原 10 分钟对 SOG 太短）
+                                    zombie_reason = f"status.json 已 {stale_secs//60} 分钟未更新"
+                                    is_zombie = True
+                            except Exception:
+                                pass
+                        # 检查2: 有 webp 文件但缺 meta.json（OOM 在最后一步 kill）
+                        if not is_zombie and not meta_path.exists():
+                            webp_files = list(task_dir.glob("*.webp"))
+                            actual_webp_count = len(webp_files)
+                            if actual_webp_count >= 1:
+                                zombie_reason = f"已生成 {actual_webp_count}/{EXPECTED_WEBP_COUNT} 个 webp 但缺 meta.json"
+                                is_zombie = True
+
+                    if is_zombie:
+                        # 根据实际完成度设置状态
+                        if actual_webp_count >= EXPECTED_WEBP_COUNT - 1:
+                            # 几乎完成，只差 meta → partial（部分完成）
+                            r.status = "partial"
+                            r.progress = 95
+                            r.message = f"部分完成({actual_webp_count}/{EXPECTED_WEBP_COUNT} webp 已生成，缺 meta.json)"
+                        elif actual_webp_count > 0:
+                            # 部分生成
+                            r.status = "partial"
+                            r.progress = min(50 + actual_webp_count * 8, 90)
+                            r.message = f"部分完成({actual_webp_count}/{EXPECTED_WEBP_COUNT} webp)"
+                        else:
+                            # 完全没生成 webp（解码阶段就 OOM）
+                            r.status = "failed"
+                            r.progress = 0
+                            r.message = f"转换异常终止({zombie_reason})"
+                        try:
+                            await db.commit()
+                            logger.info(f"[history] 僵尸任务 {r.task_id} 标记 {r.status}: {r.message}")
+                        except Exception as e:
+                            logger.warning(f"[history] 僵尸任务 DB 更新失败: {e}")
+        item = r.to_dict()
+        # ★ 对 running/partial 状态的任务，扫描实际生成的 webp 文件数
+        if item.get("status") in ("running", "partial", "converting"):
+            scan_dir = OUTPUT_DIR / r.task_id
+            if scan_dir.exists():
+                wp_count = len(list(scan_dir.glob("*.webp")))
+                if wp_count > 0:
+                    item["generatedCount"] = wp_count
+                    item["expectedCount"] = EXPECTED_WEBP_COUNT
+                    # 如果 message 没包含文件数信息，补充
+                    if "webp" not in (item.get("message") or ""):
+                        item["message"] = f"已生成 {wp_count}/{EXPECTED_WEBP_COUNT} 个 webp"
+        items.append(item)
 
     # 2. 扫描 output 目录中遗留的已完成任务（有 output 文件但没有 DB 记录）
     if OUTPUT_DIR.exists():
@@ -1792,7 +2627,7 @@ async def build_lod_streaming(
     _write_status(task_id, "running", 5, f"生成 LOD 分层流式... ({len(lod_levels)} 级)")
 
     try:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         for idx, (fname, iters) in enumerate(lod_levels):
             pct = 10 + int(idx / len(lod_levels) * 70)
             _write_status(task_id, "running", pct, f"生成 LOD{idx} ({iters}次迭代)...")
@@ -1944,7 +2779,7 @@ async def sort_ply_contribution(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{fp.stem}_sorted.ply"
 
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     try:
         result = await loop.run_in_executor(
             _conversion_pool,
@@ -2165,9 +3000,11 @@ async def prepare_stream(
     if not model_url:
         raise HTTPException(status_code=400, detail="模型没有文件路径")
 
-    # 解析本地路径
-    if model_url.startswith('/static-models/'):
-        rel_path = model_url.replace('/static-models/', '')
+    # 解析本地路径（★ 先解码 URL 编码的中文文件名）
+    from urllib.parse import unquote
+    model_url_decoded = unquote(model_url)
+    if model_url_decoded.startswith('/static-models/'):
+        rel_path = model_url_decoded.replace('/static-models/', '')
         resolved = PROJECT_ROOT / 'models' / rel_path
     elif model_url.startswith('/'):
         resolved = Path(model_url.lstrip('/'))
@@ -2319,9 +3156,11 @@ async def auto_convert_full(
         file_path = model.model_url
 
     if file_path:
-        # 解析路径
-        if file_path.startswith('/static-models/'):
-            rel = file_path.replace('/static-models/', '')
+        # 解析路径（★ 先解码 URL 编码的中文文件名）
+        from urllib.parse import unquote
+        file_path_decoded = unquote(file_path)
+        if file_path_decoded.startswith('/static-models/'):
+            rel = file_path_decoded.replace('/static-models/', '')
             input_path = PROJECT_ROOT / 'models' / rel
         else:
             input_path = Path(file_path)

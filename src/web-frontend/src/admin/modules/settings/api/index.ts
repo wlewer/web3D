@@ -254,3 +254,35 @@ export const supersplatApi = {
 };
 
 export default settingsApi;
+
+// ========== 数据库迁移（SQLite -> PostgreSQL） ==========
+
+export interface MigrateTableResult {
+  table: string;
+  status: 'ok' | 'skipped_no_source' | 'read_error' | 'write_error' | 'truncate_skip';
+  rows: number;
+  error?: string;
+}
+
+export interface MigrateResponse {
+  source: string;
+  target: string;
+  mode: string;
+  totalRows: number;
+  total_rows?: number;
+  tables: MigrateTableResult[];
+}
+
+export const dbMigrateApi = {
+  /** 迁移开发机 SQLite 全量数据到目标 PostgreSQL */
+  migrateSqliteToPg: (payload: {
+    sqlite_path?: string;
+    pg_url?: string;
+    mode?: 'upsert' | 'overwrite';
+    tables?: string[];
+  }) => axiosInstance.post<MigrateResponse>('/system/db/migrate/sqlite-to-pg', payload),
+
+  /** 迁移前预览（表与行数） */
+  previewMigration: (payload: { sqlite_path?: string; pg_url?: string }) =>
+    axiosInstance.post('/system/db/migrate/preview', payload),
+};

@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 import os
 import uuid
+import asyncio
 
 from dotenv import load_dotenv
 load_dotenv()  # 加载 backend/.env，确保 OPENSPLAT_REAL 等变量生效
@@ -22,10 +23,12 @@ from app.api.v1 import audit_logs as audit_logs_router
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
+from app.api.v1 import db_migrate as db_migrate_router
 from app.api.v1 import preview as preview_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
+from app.utils.model_path import get_project_root
 from app.core.tenant_middleware import TenantResolverMiddleware
 from app.core.tenant_filter import install_tenant_filter
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -190,6 +193,9 @@ def create_application() -> FastAPI:
     
     # 系统状态/连通性测试（无认证）
     application.include_router(system_router.router, prefix="/api/v1/system", tags=["系统"])
+
+    # 数据库迁移（SQLite -> PostgreSQL，仅管理员）
+    application.include_router(db_migrate_router.router, prefix="/api/v1", tags=["数据库迁移"])
 
     # 审计日志路由（仪表盘最近活动）
     application.include_router(audit_logs_router.router, prefix="/api/v1/audit-logs", tags=["审计日志"])
@@ -378,12 +384,9 @@ def create_application() -> FastAPI:
     # 需同时配置 Vite proxy：/static-models -> http://localhost:8000/static-models
     # 注意：受上方 StaticModelsGuardMiddleware 白名单约束，仅 3D 模型扩展名可访问，
     #      meta.json / *.webp / 原图一律 404（见中间件注释）。
-    # __file__=backend/app/main.py → 上溯 3 层 → 项目根 web3D/，再拼 "models"
-    models_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "models"
-    )
-    models_dir_abs = os.path.abspath(models_dir)
+    # ★ 统一走 get_project_root()（容器侧 PROJECT_ROOT=/app，开发侧沿用 4 层=web3D/），
+    #   禁止再手写 dirname 层数（容器内少一级 backend/，手写会偏移到 /models 而非 /app/models）。
+    models_dir_abs = str(get_project_root() / "models")
     if os.path.exists(models_dir_abs):
         # ★ v6: 复用 FixedMimeStaticFiles 修正 GLB/PLY/SPZ 等 3D 格式的 MIME
         application.mount("/static-models", FixedMimeStaticFiles(directory=models_dir_abs), name="static-models")
@@ -391,27 +394,20 @@ def create_application() -> FastAPI:
     else:
         logger.warning(f"Models directory not found: {models_dir_abs}")
 
-    # ========== /static/previews → 项目根 web3D/previews/ ==========
-    # 降采样预览模型。注意不能用 /app/previews（会被 /app 静态挂载前缀拦截）。
-    # __file__=backend/app/main.py → 上溯 2 层到 backend → 再 ".." 到 web3D → 拼 "previews"
-    previews_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "previews")
-    previews_dir_abs = os.path.abspath(previews_dir)
+    # ========== /static/previews → 项目根 previews/ ==========
+    # 降采样预览模型。统一走 get_project_root()（容器=/app/previews，开发=web3D/previews）。
+    previews_dir_abs = str(get_project_root() / "previews")
     if os.path.exists(previews_dir_abs):
         application.mount("/static/previews", StaticFiles(directory=previews_dir_abs), name="previews")
         logger.info(f"Previews mounted from: {previews_dir_abs}")
     else:
         logger.warning(f"Previews directory not found: {previews_dir_abs}")
 
-    # ========== /supersplat-models → 项目根 web3D/models/supersplat/ ==========
+    # ========== /supersplat-models → 项目根 models/supersplat/ ==========
     # SuperSplat 下载/转换后的模型（含 meta.json + *.webp 流式分片）存放目录。
-    # ★ 修复(2026-08-03)：与 /static-models 一致，需上溯 3 层到项目根 web3D/。
-    # 注意：此路由未套白名单中间件，故其下的 meta.json / *.webp 可经此 URL 直接访问
-    #      （这是流式渲染能裸加载 meta.json 的原因，与 /static-models 不同）。
-    supersplat_models_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "models", "supersplat"
-    )
-    supersplat_models_dir_abs = os.path.abspath(supersplat_models_dir)
+    # 统一走 get_project_root()（容器=/app/models/supersplat，开发=web3D/models/supersplat），
+    # 与 supersplat_service.OUTPUT_ROOT 保持一致。
+    supersplat_models_dir_abs = str(get_project_root() / "models" / "supersplat")
     if os.path.exists(supersplat_models_dir_abs):
         application.mount("/supersplat-models", StaticFiles(directory=supersplat_models_dir_abs), name="supersplat-models")
         logger.info(f"SuperSplat models mounted from: {supersplat_models_dir_abs}")
@@ -451,11 +447,16 @@ def create_application() -> FastAPI:
 
         set_task_store(task_store)
 
-        # 3. 创建数据库表（生产环境应使用Alembic迁移）
-        if settings.DEBUG:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-            logger.info("Database tables created (DEBUG mode)")
+        # 3. 同步数据库表结构（建缺失表 + 给已存在表补缺失列）
+        #     生产模式也必须执行：create_all 不会给旧表加新列，残留数据卷 /
+        #     镜像升级会导致 schema 漂移（"column does not exist"），前端接口全废。
+        #     此处做幂等 schema 同步，保证 ORM 模型与库表始终一致。
+        try:
+            from app.database.schema_sync import sync_schema
+            await sync_schema(engine)
+            logger.info("Database schema synced (tables + columns)")
+        except Exception as e:
+            logger.error(f"Schema sync failed: {e}")
 
         # 3.0 迁移: 确保 model_annotations 标注表存在（幂等，零破坏；生产 DEBUG=False 也建，
         #    否则写标注端点 500、viewer-settings 读空）
@@ -491,6 +492,13 @@ def create_application() -> FastAPI:
         except Exception as e:
             logger.warning(f"Failed to load DB API key overrides: {e}")
 
+        # 3.6 启动时孤儿任务清理：扫描 running/queued/paused 但进程已死的任务，标记 failed
+        try:
+            from app.api.v1.model_convert import _cleanup_orphan_tasks
+            await _cleanup_orphan_tasks()
+        except Exception as e:
+            logger.warning(f"Orphan task cleanup skipped: {e}")
+
         # 4. 自动创建默认管理员账号（如果不存在）
         try:
             from app.database import async_session_maker
@@ -516,7 +524,46 @@ def create_application() -> FastAPI:
                     logger.debug("Admin user already exists, skipping seed")
         except Exception as e:
             logger.warning(f"Failed to seed admin user: {e}")
-    
+
+        # 5. 可选：开箱即用数据自同步（AUTO_MIGRATE_SEED）
+        #    部署时若挂载了开发机导出的 seed SQLite（如 /app/seed/web3d.db），
+        #    且本服务目标库为 PostgreSQL，则在后台自动把开发数据同步进客户库，
+        #    实现「客户解压即拥有与开发环境完全一致的数据」。失败不致命。
+        seed_path = os.getenv("AUTO_MIGRATE_SEED")
+        if seed_path and not settings.DATABASE_URL.startswith("sqlite"):
+            if not os.path.exists(seed_path):
+                logger.info(f"[AutoSeed] 跳过：seed 文件不存在 {seed_path}")
+            else:
+                async def _auto_migrate_seed():
+                    from app.database.migrate import migrate_sqlite_to_pg
+                    for attempt in range(1, 6):
+                        try:
+                            logger.info(f"[AutoSeed] 尝试同步开发数据 ({attempt}/5): {seed_path}")
+                            # ★ 排除运行时任务/日志表：避免开发机历史转换任务(convert_tasks 等)
+                            #   与审计日志污染客户交付库，客户应只拿到干净的模型/配置数据。
+                            summary = await migrate_sqlite_to_pg(
+                                sqlite_path=seed_path,
+                                pg_url=settings.DATABASE_URL,
+                                mode="upsert",
+                                exclude_tables=[
+                                    "convert_tasks", "supersplat_tasks", "opensplat_tasks", "audit_logs",
+                                ],
+                            )
+                            logger.info(
+                                f"[AutoSeed] 完成，共同步 {summary.get('total_rows', 0)} 行，"
+                                f"{len([t for t in summary.get('tables', []) if t.get('status') == 'ok'])} 张表成功"
+                            )
+                            return
+                        except Exception as e:
+                            logger.warning(f"[AutoSeed] 第 {attempt} 次失败: {e}")
+                            await asyncio.sleep(5 * attempt)
+                    logger.error("[AutoSeed] 多次重试后仍失败，请手动在后台「数据迁移」页同步")
+
+                asyncio.create_task(_auto_migrate_seed())
+                logger.info(f"[AutoSeed] 已安排后台同步任务: {seed_path}")
+        elif seed_path:
+            logger.info("[AutoSeed] 跳过：当前目标库为 SQLite，无需自动同步")
+
     # 关闭事件
     @application.on_event("shutdown")
     async def shutdown_event():
