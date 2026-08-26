@@ -1,438 +1,196 @@
-# Web3D Platform - 3D Model Generation & Management Platform
+# Web3D Offline Deployment & Database Convention Guide
 
-> English | [中文](README.md)
-
-## 📋 Introduction
-
-Web3D is a full-stack 3D model generation and management platform that integrates multiple AI 3D generation engines, providing an all-in-one solution from model generation, display, management to a website template engine. It supports **image-to-3D model generation**, **3D model gallery display**, **unified admin control**, and more.
-
----
-
-## ✨ Core Features
-
-### 🎨 3D Rendering & Display
-| Feature | Description |
-|:---|:---|
-| **SPZ Progressive Rendering** | Supports 3D Gaussian Splatting SPZ format with progressive loading — renders while downloading for instant first-frame display |
-| **Adaptive Camera** | Auto-selects optimal viewing angle based on model bounding box — flat/disc-shaped models automatically viewed from above, eliminating upside-down/sideways display |
-| **Multi-format Support** | Compatible with glTF/GLB / SPZ / PLY / STL / OBJ / FBX and other 3D formats |
-| **Smart Centering Engine** | Automatically calculates model bounding boxes and adapts camera distance — no manual tuning required |
-| **5 Orbit Modes** | Auto-rotation, manual drag, zoom, pan, and preset camera angles |
-| **Product Label System** | 3D scene annotation with configurable label count and content via admin panel |
-
-### 🤖 AI 3D Generation Engines
-| Engine | Mode | Status | Description |
-|:---|:---|:---|:---|
-| **Tencent Hunyuan 3D** | Cloud API (Standard/Pro/Express) | ✅ Production Ready | Chinese high-precision 3D generation |
-| **TRELLIS.2** | Cloud GPU Inference | ✅ Production Ready | Microsoft structured 3D generation |
-| **Gamba** | Cloud GPU Inference | ✅ Production Ready | Single image → 3DGS high-quality reconstruction |
-| **Alibaba Tongyi3D** | Cloud API | ✅ Production Ready | Alibaba 3D generation, multi-version support |
-| **TripoSR** | CPU Procedural / GPU Inference | ⚠️ CPU Fallback | Stability AI fast 3D reconstruction |
-| **ImageToSTL** | CPU Image Relief Generation | ✅ Ready | Image → 3D relief STL |
-| **SF3D** | GPU Mode (Mock Ready) | 🚧 Pending | High-fidelity single-image 3D reconstruction |
-| **InstantMesh** | GPU Mode (Mock Ready) | 🚧 Pending | Multi-view sparse reconstruction |
-
-### 🔄 Model Format Conversion
-| Feature | Description |
-|:---|:---|
-| **Multi-format Conversion** | Bidirectional conversion between GLB / GLTF / FBX / OBJ / PLY / STL / SPZ / SOG and more |
-| **Streaming Export** | Convert models to **meta.json + .webp** streaming format with progressive loading |
-| **3DGS Compression** | SPZ / SOG (Arcana 3D compressed format), compressed.ply Gaussian splat compression |
-| **Automated Pipeline** | One-click batch conversion: source detection → intermediate processing → streaming export → model library import |
-| **LOD Construction** | Automatic multi-level Level of Detail generation |
-| **Model Analysis** | Auto-analyze vertex count, face count, file size and other metrics |
-| **Anchor Sorting** | Sort Gaussian splats by contribution for optimized rendering |
-| **Viewer Config Generation** | Auto-generate optimal viewer settings for best display quality |
-
-### 🌊 Streaming Format
-| Feature | Description |
-|:---|:---|
-| **Progressive Loading** | Model first renders at low resolution, progressively sharpens as data loads — instant first-frame display |
-| **File Structure** | `meta.json` (metadata + texture manifest) + multiple `.webp` progressive textures |
-| **🎬 Visual Identifier** | Full-chain `🎬 Streaming` badges in admin panel to visually distinguish locally-generated streaming models |
-| **Auto-import** | One-click import to model library after streaming generation, auto-approved without manual review |
-| **PlayCanvas Rendering** | SuperSplat engine-based streaming viewer with full 3D interaction support |
-
-### 🏗️ Website Template Engine
-| Feature | Description |
-|:---|:---|
-| **Page Template System** | Visual page layout editor supporting full-page, section, and component template types |
-| **Slot Mechanism** | Each template contains multiple slots with independently configurable component types and parameters |
-| **Navigation Menu Management** | Tree-based menu editor with multi-level support, template binding, and batch sorting |
-| **Component Registry** | 9 built-in registered components with dynamic loading and lazy loading support |
-| **Dual-mode Rendering** | Seamless switching between template mode (dynamic rendering) and legacy component mode (hardcoded pages) |
-
-### 🛠️ Admin Dashboard
-| Module | Features |
-|:---|:---|
-| **Dashboard** | System status overview, statistics |
-| **Model Management** | Model list, upload, edit, delete, approve, preview |
-| **AI Professional Generation** | Multi-engine switching, parameter tuning, generation history, dual-vendor config (Tencent Hunyuan / Alibaba Tongyi) |
-| **Model Format Conversion** | Multi-format conversion, streaming export, 3DGS compression, LOD build, batch automation |
-| **Template Management** | Template CRUD, slot management, publish/archive |
-| **Navigation Menu** | Menu tree editing, template binding, sorting, visibility control |
-| **User Management** | User list, role assignment, status management |
-| **System Settings** | Runtime mode switching, Generator endpoint configuration, API key management, quota control |
-| **Streaming Test** | Streaming format playback testing, progressive loading verification |
-
-### 🌐 Public Pages
-| Page | Description |
-|:---|:---|
-| **Home** | 3D model carousel display, Hero section, feature entry points |
-| **Model Gallery** | Card grid display with category filtering and search |
-| **3D Workshop** | Immersive 3D scene display |
-| **Model Upload** | File upload and AI 3D generation entry |
-| **User Login** | JWT authentication |
-| **Book Viewer / Book Gallery** | E-book reading experience |
-| **Spark Editor** | Online 3D scene editing |
+> Version: v0.3+ ｜ Last updated: 2026-08-27
+> This document explains the relationship between the **dev database / production database**,
+> the meaning of "sync" (not "migrate & replace"), data-integrity guarantees, the one-click
+> deployment loop, and the **database conventions** that prevent "wrong DB / missing table / lost data" issues.
 
 ---
 
-## 🏗️ Technology Stack
+## 1. Core Concept: Dev DB ≠ Prod DB — it is "sync", not "migrate & replace"
 
-### Frontend Stack
+| Environment | Database | Location | Purpose |
+|-------------|----------|----------|---------|
+| **Dev** | SQLite | `backend/web3d.db` | Local fast development, schema changes. **This is the most complete dev DB** (35 tables). |
+| **Prod** | PostgreSQL | container `web3d-postgres` (db `web3d`) | What the customer actually runs: persistent, high-performance. |
 
-| Layer | Technology |
-|:---|:---|
-| **Framework** | React 18 + TypeScript 5 + Vite 5 |
-| **UI Components** | Ant Design 5 + @ant-design/icons |
-| **3D Rendering** | Three.js (0.180) + threepipe + @react-three/fiber + @react-three/drei |
-| **3DGS Rendering** | PlayCanvas + SuperSplat + @playcanvas/splat-transform |
-| **Admin Framework** | Refine (4.x) + @refinedev/antd |
-| **State Management** | Zustand 5 |
-| **Animation** | @tweenjs/tween.js |
-| **HTTP Client** | Axios |
-| **Routing** | react-router-dom v7 |
-| **Data Fetching** | @tanstack/react-query |
-| **i18n** | Built-in Chinese/English |
+**Key rules (avoid semantic confusion):**
 
-### Backend Stack
+1. **We do NOT "migrate SQLite away and stop using it".** SQLite is the *dev-state* source; PostgreSQL is the *runtime-state* database. Both coexist long-term.
+2. We **sync** the dev DB's **initial seed data** (accounts, models, templates, configs…) into PostgreSQL so the delivered system is "ready to use".
+3. Business data produced after go-live (user uploads, training tasks, audit logs…) lives **only in PostgreSQL** and is never written back to SQLite.
+4. When the customer upgrades the backend image, production data is preserved (volume persists) and is never overwritten.
 
-| Layer | Technology |
-|:---|:---|
-| **Web Framework** | FastAPI (0.109) |
-| **ASGI Server** | Uvicorn (0.27) |
-| **ORM** | SQLAlchemy 2.0 (Async) |
-| **Database** | SQLite (Dev) / PostgreSQL (Production) |
-| **Migrations** | Alembic |
-| **Authentication** | JWT (python-jose) + bcrypt (passlib) |
-| **Validation** | Pydantic 2 + pydantic-settings |
-| **Cloud SDK** | Tencent Cloud Official SDK |
-| **Logging** | Loguru |
-| **3D Processing** | Trimesh + numpy + Pillow + OpenCV |
+> ⚠️ **Historical pitfall**: a dummy `backend/database/web3d.db` (68KB, empty) was once mistaken for the dev DB. It has been deleted. The **only** correct dev DB is **`backend/web3d.db`**.
 
 ---
 
-## 📁 Project Structure
+## 2. Database Conventions (hard requirements, prevent omissions)
 
-```
-web3D/
-├── backend/                          # Python Backend
-│   ├── app/
-│   │   ├── api/v1/                   # API Routes
-│   │   │   ├── auth.py               # Authentication
-│   │   │   ├── users.py              # User Management
-│   │   │   ├── models.py             # 3D Model CRUD
-│   │   │   ├── website.py            # Website Template System
-│   │   │   ├── generation.py         # AI 3D Generation
-│   │   │   ├── templates.py          # Render Templates
-│   │   │   ├── experimental.py       # Experimental Features
-│   │   │   ├── settings.py           # System Settings
-│   │   │   └── quota.py              # Quota Management
-│   │   ├── models/                   # SQLAlchemy Models
-│   │   ├── schemas/                  # Pydantic Schemas
-│   │   ├── services/                 # Business Logic
-│   │   │   └── generation/           # AI Generation Services
-│   │   ├── core/                     # Core Utilities
-│   │   │   └── security.py           # JWT + Password
-│   │   ├── config.py                 # Configuration
-│   │   ├── database.py               # Database Connection
-│   │   ├── dependencies.py           # Dependency Injection
-│   │   └── main.py                   # Application Entry
-│   ├── database/                     # Migrations
-│   ├── uploads/                      # Upload Directory
-│   ├── static/                       # Static Files
-│   ├── .env                          # Environment Config
-│   └── requirements.txt              # Python Dependencies
-│
-├── src/
-│   └── web-frontend/                 # React Frontend
-│       ├── src/
-│       │   ├── admin/                # Admin Dashboard
-│       │   │   ├── modules/
-│       │   │   │   ├── dashboard/    # Dashboard
-│       │   │   │   ├── model/        # Model Management
-│       │   │   │   ├── template/     # Template Management
-│       │   │   │   ├── user/         # User Management
-│       │   │   │   ├── auth/         # Login
-│       │   │   │   └── experimental/ # Experimental
-│       │   │   ├── components/       # Shared Components
-│       │   │   ├── layout/           # Layout
-│       │   │   └── core/             # Admin Core
-│       │   ├── core/template/        # Template Engine
-│       │   │   ├── ComponentRegistry # Component Registry
-│       │   │   ├── TemplateRenderer  # Template Renderer
-│       │   │   ├── TemplateProvider  # Template Context
-│       │   │   └── builtin/          # Built-in Components
-│       │   ├── pages/                # Public Pages
-│       │   │   ├── Home/             # Home Page
-│       │   │   ├── Gallery/          # Model Gallery
-│       │   │   ├── Workshop3D/       # 3D Workshop
-│       │   │   ├── Upload/           # Model Upload
-│       │   │   ├── Auth/             # Login
-│       │   │   ├── BookViewer/       # Book Viewer
-│       │   │   ├── BookGallery/      # Book Gallery
-│       │   │   ├── Editor/           # 3D Editor
-│       │   │   └── SuperSplat/       # SuperSplat
-│       │   ├── components/3d/        # 3D Components
-│       │   ├── types/               # TypeScript Types
-│       │   ├── i18n/                 # Internationalization
-│       │   └── stores/               # State Management
-│       ├── vite.config.ts
-│       ├── tsconfig.json
-│       └── package.json
-│
-├── docs/                            # Project Documentation
-└── .vscode/                         # VS Code Config
-```
+### 2.1 ORM tables — must be explicitly imported in `models/__init__.py`
+
+**Root-cause lesson:** `app/models/template.py` (`scene_templates`/`template_versions`) and
+`app/models/llm_model.py` (`llm_model_configs`) were never imported into `Base.metadata`,
+so those tables were not registered → PostgreSQL never created them → data was missing.
+
+**Rules:**
+- After adding a model file, **you must** add `from app.models.xxx import ...` in `app/models/__init__.py`.
+- That file's header already documents this requirement.
+- On startup, `schema_sync` runs `create_all()`, which builds every registered ORM table.
+
+### 2.2 Non-ORM tables — must ship a `CREATE TABLE` script under `database/migrations/`
+
+Some tables (e.g. `opensplat_tasks`, `schema_dict`, `nav_menu_settings`, `nav_menu_versions`)
+are created by **standalone raw-DDL scripts**, not via ORM.
+
+**Rules:**
+- Such tables must have `CREATE TABLE IF NOT EXISTS ...` inside `database/migrations/*.py`.
+- `schema_sync` **auto-discovers** `CREATE TABLE` statements in `database/migrations/*.py` and
+  runs `CREATE TABLE IF NOT EXISTS` — **no hand-maintained list needed**. Adding a table only
+  requires writing the script; it is picked up automatically.
+- Never hard-code a non-ORM table list in code (that is exactly why `llm_model_configs` etc. were missed before).
+
+### 2.3 Enum changes — constraints auto-align, no manual PG edit needed
+
+If an ORM `SQLEnum` column gains a value (e.g. `models_3d.format` adds `streaming`/`sog`),
+the old PostgreSQL `CHECK` constraint becomes stale → inserting the new value raises
+`CheckViolation` → **the whole table sync fails silently**.
+
+**Guarantee:** `schema_sync` step 4 **derives and rebuilds CHECK constraints from the ORM
+`SQLEnum` values automatically**, filling in missing values — eliminating this class of bug.
+
+### 2.4 Three lines of defense against omissions
+
+| Line | Mechanism | Covers |
+|------|-----------|--------|
+| Compile-time | full import in `models/__init__.py` | ORM table registration |
+| Startup | `schema_sync` (create_all + add columns + auto-discover non-ORM + constraint align) | table/column/constraint structure |
+| Startup | `AutoSeed` (background sync of `seed/web3d.db`) | initial data rows |
 
 ---
 
-## 🚀 Quick Start
+## 3. Data Integrity Verification (required before delivery)
 
-### Prerequisites
-
-- **Node.js** >= 18
-- **Python** >= 3.11
-- **npm** >= 9
-
-### One-Click Start (Recommended)
+Compare SQLite source (`backend/web3d.db`) with PostgreSQL target:
 
 ```bash
-# Windows
-start.bat
+# Table counts
+sqlite3 backend/web3d.db "SELECT count(*) FROM sqlite_master WHERE type='table';"
+docker exec web3d-postgres psql -U web3d_user -d web3d -c \
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';"
 
-# Mac/Linux
-./start.sh
+# Row counts (per table)
+# SQLite
+python -c "import sqlite3; c=sqlite3.connect('backend/web3d.db'); ..."
+# PostgreSQL
+docker exec web3d-postgres psql -U web3d_user -d web3d -c \
+  "SELECT table_name, (xpath(...)) FROM ...;"
 ```
 
-### Manual Setup
-
-#### 1. Start Backend
-
-```bash
-cd backend
-
-# Create virtual environment (first time)
-python -m venv .venv
-
-# Activate virtual environment
-# Windows: .venv\Scripts\activate
-# Mac/Linux: source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start service
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-Backend runs at **http://localhost:8000**，API docs at **http://localhost:8000/docs**
-
-#### 2. Start Frontend
-
-```bash
-cd src/web-frontend
-
-# Install dependencies (first time)
-npm install
-
-# Start development server
-npm run dev
-
-# Start admin panel (optional)
-npm run dev:admin
-```
-
-Frontend runs at **http://localhost:5173**
+**Acceptance criteria:**
+- PG tables = SQLite tables − 1 (minus `alembic_version`, dev-only, not needed in prod)
+- PG total rows ≈ SQLite total rows (difference = a few `users` duplicate-key skips, normal)
+- Key tables must have data: `models_3d`(132), `opensplat_tasks`(51), `schema_dict`(34), `llm_model_configs`(≥2)
 
 ---
 
-## 🔧 Configuration
+## 4. One-Click Deployment Loop (customer)
 
-### Environment Variables (`backend/.env`)
-
-| Variable | Default | Description |
-|:---|:---|:---|
-| `HOST` | `0.0.0.0` | Backend listen address |
-| `PORT` | `8000` | Backend port |
-| `DEBUG` | `true` | Debug mode |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./web3d_test.db` | Database connection |
-| `SECRET_KEY` | `your-secret-key` | JWT signing key |
-| `HUNYUAN3D_MODE` | `mock` | Hunyuan 3D mode (mock/cloud) |
-| `GENERATION_MODE` | `mock` | Generation mode (mock/cpu/gpu) |
-
-### Generation Mode Switching
-
-Configure in `backend/.env`:
-
-```ini
-# Mock mode (default, no GPU needed, for development/testing)
-GENERATION_MODE=mock
-HUNYUAN3D_MODE=mock
-
-# Cloud mode (uses Tencent Hunyuan 3D API, requires SecretId/SecretKey)
-GENERATION_MODE=mock
-HUNYUAN3D_MODE=cloud
-# VERSION_LIST=hy-3d-3.0,hy-3d-3.1,HY-3D-Express
-```
-
----
-
-## 🎯 API Overview
-
-### Model Management
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `GET /api/v1/models` | Model list (paginated) | Optional |
-| `POST /api/v1/models` | Create model | Required |
-| `PUT /api/v1/models/{id}` | Update model | Required |
-| `DELETE /api/v1/models/{id}` | Delete model | Required |
-| `POST /api/v1/models/import` | Import model to library (supports streaming format) | Required |
-
-### AI 3D Generation
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `POST /api/v1/generate` | AI 3D generation (multi-engine) | Required |
-| `GET /api/v1/generate/tasks` | Generation task list | Required |
-| `GET /api/v1/generate/history` | Generation history | Required |
-
-### Model Format Conversion
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `POST /api/v1/model-convert/start` | Start format conversion task | Required |
-| `GET /api/v1/model-convert/status/{task_id}` | Query conversion status | Required |
-| `GET /api/v1/model-convert/history` | Conversion history | Required |
-| `POST /api/v1/model-convert/streaming` | Export streaming format | Required |
-| `POST /api/v1/model-convert/compress` | 3DGS compression | Required |
-| `POST /api/v1/model-convert/build-lod` | Build LOD | Required |
-| `GET /api/v1/model-convert/formats` | Supported format list | No |
-
-### Templates & Navigation
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `GET /api/v1/nav-menus/flat` | Flat nav menu list | No |
-| `GET /api/v1/nav-menus` | Tree nav menu structure | Optional |
-| `GET /api/v1/website-templates` | Template list | Optional |
-| `GET /api/v1/website-templates/{id}` | Template detail (with slots) | No |
-| `POST /api/v1/website-templates` | Create template | Required |
-| `PUT /api/v1/website-templates/{id}` | Update template | Required |
-| `DELETE /api/v1/website-templates/{id}` | Delete template | Required |
-| `POST /api/v1/website-templates/{id}/publish` | Publish template | Required |
-| `GET /api/v1/website-templates/{id}/slots` | Template slot list | No |
-| `POST /api/v1/website-templates/{id}/slots` | Add slot | Required |
-| `GET /api/v1/components` | Registered component list | No |
-
-### Users & Auth
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `POST /api/v1/auth/login` | User login | No |
-| `POST /api/v1/auth/register` | User registration | No |
-| `GET /api/v1/users` | User list | Required |
-| `GET /api/v1/users/me` | Current user info | Required |
-
-### System & Settings
-| Endpoint | Description | Auth |
-|:---|:---|:---:|
-| `GET /health` | Health check | No |
-| `GET /api/v1/settings` | System settings | Required |
-| `PUT /api/v1/settings/endpoint` | Configure generation endpoint | Required |
-| `PUT /api/v1/settings/mode` | Switch runtime mode | Required |
-| `GET /api/v1/quota` | Query generation quota | Required |
-
----
-
-## 🏗️ Website Template Engine Architecture
+### 4.1 Package layout (`release-offline/`)
 
 ```
-Nav Menu Management (Admin)
-    │
-    ▼
-NavMenu (Tree Structure)
-    ├── template_id ────→ WebsiteTemplate (Page Template)
-    │                         ├── layout_config (Section Structure)
-    │                         ├── theme_config (CSS Variables)
-    │                         └── slots[] (Component Slots)
-    │                               ├── slot_key (Slot Identifier)
-    │                               ├── component_type (Component Type)
-    │                               └── component_config (Component Config)
-    │
-    └── page_component ──→ Legacy Page (Hardcoded)
-
-Frontend Rendering Pipeline:
-    TemplateProvider (Load Template Data)
-        ↓
-    TemplateRenderer (Parse layout_config Sections)
-        ↓
-    ComponentRegistry (Lookup Component by type)
-        ↓
-    Built-in Components / Dynamic Lazy-loaded Pages
+release-offline/
+├── deploy.bat                    # customer one-click deploy (Windows)
+├── backend/
+│   ├── docker-compose.offline.yml
+│   ├── images/                  # offline image tars (already exported, all fixes included)
+│   │   ├── web3d-backend.offline.tar
+│   │   ├── web3d-nginx.offline.tar
+│   │   ├── postgres-16-alpine.tar
+│   │   ├── redis-7-alpine.tar
+│   │   ├── minio-latest.tar
+│   │   ├── node-current-alpine.tar   # for web3d-convert build
+│   │   └── web3d-convert.offline.tar
+│   └── seed/web3d.db            # dev seed data (source synced into PG)
+└── src/web-frontend/dist/       # frontend static build (mounted by nginx)
 ```
 
----
+### 4.2 Customer steps
 
-## 🤝 Community & Support
+```bat
+cd release-offline\backend
+deploy.bat --reload      # load images + start all containers + self-check
+```
 
-We don't have a public GitHub Discussions community yet, but you're welcome to reach out through the channels below for help, feedback, or the latest project updates.
+- `--reload`: if the loaded image fingerprint changed, skip `docker load` and just restart.
+- Self-check: auto `curl http://localhost:8000/health` and `http://localhost/`.
+- Wait ≤ 90s; "all ready" means deployment succeeded.
 
-### Feedback & Issues
+### 4.3 Access URLs
 
-- Found a bug or have a feature request? Please submit it via [GitHub Issues](https://github.com/wlewer/web3D/issues) with reproduction steps and environment details.
-- For business cooperation or private deployment inquiries, please contact us via Enterprise WeChat assistant.
-
-### Contact Us
-
-| Enterprise WeChat Assistant | WeChat Official Account |
-|:---|:---|
-| Scan to add the assistant and join the tech exchange group | Scan to follow for product updates and tutorials |
-| ![Enterprise WeChat Assistant](docs/mobile-ui-designs/企业微信.png) | ![WeChat Official Account](docs/mobile-ui-designs/企业公众号.jpg) |
-
-> 💡 **Tip**: The Enterprise WeChat assistant processes group join requests during working hours. Please include “Web3D Tech Exchange” in your request note.
+- Frontend home: `http://<server-ip>/`
+- Login page: `http://<server-ip>/login.html`
+- Backend API: `http://<server-ip>/api/v1/...` (nginx proxies correctly, no `/api` prefix stripped)
 
 ---
 
-## 📜 License
+## 5. Troubleshooting
 
-MIT License
-
----
-
-## 🚀 Recent Updates
-
-### 2026-07-19 — Streaming Format + Adaptive Camera + Docs Refinement
-- **New**: Full model format conversion — multi-format interconversion, streaming export (meta.json + .webp), 3DGS compression, LOD build, batch automation
-- **New**: Full-chain streaming format support — auto-detection, `🎬 Streaming` visual identifier, one-click model library import, auto-approval
-- **New**: SPZ/Splat preview adaptive camera — auto-selects best viewing angle based on model bounding box, eliminates upside-down/sideways display for flat/disc-shaped models
-- **Optimized**: Database schema extended with `stream_url`, `metadata_json` streaming fields
-- **Docs**: README.md fully updated with 8 feature modules, categorized API docs, detailed project structure
-- **Files**: `models.py`, `model_convert.py`, `ModelConvertPage.tsx`, `UniversalGaussianCardV2.tsx` and 24 more files
-
-### 2026-07-18 — Dual Engine Generation + Dynamic Config
-- **New**: TRELLIS.2 (Microsoft structured 3D generation) and Gamba (single image → 3DGS reconstruction) cloud inference backends
-- **New**: Alibaba Tongyi3D cloud API integration, dual-vendor (Tencent Hunyuan / Alibaba Tongyi) generation configuration system
-- **New**: Aholo Viewer full integration with multi-view 3DGS browsing
-- **New**: Dynamic IP / multi-backend configuration, supports env vars and UI dual config
-- **Optimized**: WebGPU auto-detection and smart engine switching, Aholo exclusive mode 20% / PlayCanvas fallback 80%
-
-### 2026-07-03 — Thumbnail Capture Save Fix (v5)
-- **Fix**: Viewer captures saved as 1x1 gray image — PlayCanvas `preserveDrawingBuffer` caused blank canvas, now solved with `frameend` sync capture + `isSolidColorDataURL` heuristic detection
-- **New**: Solid-color auto retry (8×1s), canvas size validation, detailed console.log debugging
-- **New**: `fix_orphan_thumbnails.py` cleanup script for 13 broken thumbnail records
-
-### 2026-06-02 — Pagination Cache Fix
-- **Fix**: Removed `loadedCache`, fresh card mount on pagination switch
-- **Fix**: `finalSrc` useMemo stable iframe + camera restore retry 8×
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| All `/api/*` return 404 | nginx `proxy_pass` trailing `/` strips the prefix | ensure `location /api/ { proxy_pass http://backend_api; }` (no trailing slash) |
+| Login/query 500 `column X does not exist` | schema drift, old table missing column | `schema_sync` auto-adds columns; if still missing check ORM import |
+| Whole table 0 rows but SQLite has data | stale CHECK constraint / non-ORM table not created | startup log shows `[SchemaSync]`; ensure `database/migrations` has the DDL |
+| `relation does not exist` for a table | non-ORM table missing its DDL script | add `CREATE TABLE IF NOT EXISTS` under `database/migrations/` |
+| Data lost after image upgrade | postgres volume deleted by mistake | never delete the `web3d-postgres` volume; `docker compose down` keeps volumes |
 
 ---
 
-*Last updated: 2026-08-17*
+## 6. Developer Checklist (after every schema change)
+
+- [ ] New model imported in `models/__init__.py`
+- [ ] Non-ORM table has `CREATE TABLE IF NOT EXISTS` in `database/migrations/*.py`
+- [ ] Local `docker compose up` shows no `[SchemaSync] skip` errors
+- [ ] Enum value change needs no manual PG edit (constraint auto-aligns)
+- [ ] Run "Section 3 Data Integrity Verification" before delivery
+- [ ] Re-`docker save` images and replace the tars under `release-offline/backend/images/`
+
+---
+
+## 7. Backend-only Packaging & Local Replace (when only backend code changed)
+
+> If you only changed backend code (e.g. fixed a customer crash / added an endpoint), **do NOT rebuild
+> frontend / nginx / convert / the 7 base images**. Use the incremental flow below to update only the
+> backend image and avoid redundant packaging.
+
+### 7.1 `build-backend-only.bat` (backend only, isolated)
+
+This script runs standalone and **does NOT call** `build-offline.bat`. It does only 4 things:
+
+1. Ensure the base image is loaded (training build `web3d-opensplat:cpu`, else `python:3.12-slim`) — skipped if already present locally (idempotent).
+2. Build `web3d-backend:offline` (same Dockerfile as the full build).
+3. **Export ONLY `web3d-backend.offline.tar`, overwriting** the same-named file under `release-offline\backend\images\`.
+4. Also copy the latest delivery config (`docker-compose.offline.yml` / `database/` / `nginx/` / `deploy.bat` / `deploy.sh`) — cheap, no rebuild.
+
+The other 7 base image tars (`minio` / `nginx-1.25` / `node` / `postgres-16` / `python-3.12` / `redis` / `opensplat`) + the two business tars `web3d-nginx` / `web3d-convert` are **NOT rebuilt and NOT overwritten**.
+
+### 7.2 Replace the running backend container locally (two steps)
+
+`deploy.bat` itself **does NOT build** images; it only `docker load`s tars + `docker compose up -d`.
+To swap the running backend container locally, the order is:
+
+```bat
+build-backend-only.bat            # 1) build backend image from source -> overwrite web3d-backend.offline.tar
+cd release-offline\backend
+deploy.bat                        # 2) load new tar (auto-reload on fingerprint change) + recreate backend container
+```
+
+- Running only `deploy.bat` (without building first) loads the **old tar** → backend stays unchanged.
+- `deploy.bat` skips `docker load` for unchanged tars by the SHA256 fingerprint of `manifest.json`, so re-runs **do NOT reload** the 7 base images again.
+- Same on the customer side: get the new `web3d-backend.offline.tar` → overwrite the same-named file → `deploy.bat --stop` → `deploy.bat`.
+
+### 7.3 Hard rules
+
+- Offline image tar filenames are fixed; `docker save -o` overwrites as a whole, it never creates numbered copies (e.g. `web3d-backend (1).tar`).
+- After changing backend code: **verify locally with `build-backend-only` + `deploy` first, then ship to the customer** (customer is zero-config: just overwrite the tar + `deploy.bat`).
+- After upgrading the backend image, the production data volume is preserved and never overwritten (`docker compose down` keeps volumes).
