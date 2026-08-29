@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Collapse, Input, Radio, Select, Space, Spin, Switch, TabPaneProps, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Button, Collapse, Input, Radio, Select, Space, Spin, Switch, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
+import type { TabsProps } from 'antd';
 import {
   ApiOutlined,
   AimOutlined,
@@ -793,7 +794,7 @@ const ApiKeyTab = () => {
   const defaultActiveKey = categoryOrder.length > 0 ? [categoryOrder[0]] : [];
 
   // Tabs 页签项
-  const tabItems: TabPaneProps[] = useMemo(() => [
+  const tabItems: TabsProps['items'] = useMemo(() => [
     {
       key: 'keys',
       label: '密钥配置',
