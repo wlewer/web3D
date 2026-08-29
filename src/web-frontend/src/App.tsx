@@ -6,6 +6,7 @@ import { Week2ComponentsTest, AnnotationEditorDemo } from './pages/Test';
 import { SparkEditor } from './pages/Editor/SparkEditor';
 import { AnnotationEditorApp } from './components/3d/annotations/editor/AnnotationEditorApp';
 import ParkOverviewStudioPage from './pages/ParkOverviewStudioPage';
+import { PublishedViewerPage } from './pages/PublishedViewerPage';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
 import { AdminEntry } from './admin';
 import { fetchNavMenus } from './services/templateService';
@@ -206,6 +207,8 @@ function AppContent() {
     if (path === '/supersplat-gallery') return 'supersplat-gallery';
     if (path === '/showcase') return 'showcase';
     if (path === '/app/streamed-sog/' || path === '/app/streamed-sog') return 'streamed-sog-lab';
+    // ★ Phase 4：发布展示页 /view/:modelId（只读复现编辑器标注）
+    if (path.startsWith('/view/')) return 'view-model';
     // 尝试从路径提取页面名
     const segments = path.split('/').filter(Boolean);
     return segments[0] || 'home';
@@ -320,6 +323,23 @@ function AppContent() {
 
   // 页面渲染：page_component(安全模式) > template_id > API不可用时硬编码回退
   const renderPage = () => {
+    /**
+     * ★ 标注编辑器优先拦截（第 22 轮修复 · 交付阻断级）
+     * 背景：LegacyPage.tsx 已把 'annotation-editor' 从映射表移除（注释写明"改由 App.tsx 主路由直渲染"），
+     *   但后台 nav_menu 里该菜单仍配着 page_component='annotation-editor'。
+     *   于是命中下面第 354 行的 LegacyPage 分支 → LEGACY_PAGE_MAP 查不到 → 显示"页面未找到"，
+     *   而文件末尾的硬编码兜底分支（currentPage === 'annotation-editor'）根本执行不到。
+     * 修法：与 supersplat-gallery 同款——在 LegacyPage 之前优先拦截，
+     *   无论后台怎么配都能渲染，不再依赖后台数据与代码同步。
+     */
+    if (currentPage === 'annotation-editor' || currentNavMenuItem?.page_component === 'annotation-editor') {
+      return (
+        <AnnotationEditorApp
+          pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
+        />
+      );
+    }
+
     // supersplat-gallery 跳过组件加载层直接渲染
     if (currentPage === 'supersplat-gallery') {
       // ★ 从当前 navItem 提取 gallery_layout 传给页面
@@ -371,7 +391,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab', 'view-model'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -408,6 +428,7 @@ function AppContent() {
       {currentPage === 'annotation-editor-demo' && <AnnotationEditorDemo />}
       {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
       {currentPage === 'park-overview-studio' && <ParkOverviewStudioPage />}
+      {currentPage === 'view-model' && <PublishedViewerPage />}
       {currentPage === 'upload' && <UploadPage />}
       {currentPage === 'book' && <BookViewerPage onNavigate={() => handlePageChange('home')} />}
     </>);

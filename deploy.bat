@@ -44,6 +44,9 @@ if errorlevel 1 (
   pause & exit /b 1
 )
 echo [INFO] Docker is ready
+echo [DEBUG] PROJECT_ROOT=%PROJECT_ROOT%
+echo [DEBUG] BACKEND_DIR=%BACKEND_DIR%
+echo [DEBUG] IMAGES_DIR=%IMAGES_DIR%
 
 if "%ACTION%"=="stop" (
   cd /d "%BACKEND_DIR%"
@@ -61,12 +64,11 @@ if "%ACTION%"=="logs" (
 
 REM -- load offline images --
 cd /d "%BACKEND_DIR%"
-if not exist "%IMAGES_DIR%" (
+if not exist "images\" if not exist "%IMAGES_DIR%\" (
   echo [ERROR] image dir not found: %IMAGES_DIR%
   echo [ERROR] ensure the package is fully unzipped (with backend\images\*.tar)
   pause & exit /b 1
 )
-
 echo [INFO] loading offline images (skip already-loaded / unchanged: fast on re-runs)...
 if "%ACTION%"=="reload" (set "FORCE=1") else (set "FORCE=0")
 set "STATE=%TEMP%\web3d_deploy_state.txt"

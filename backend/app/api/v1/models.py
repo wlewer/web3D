@@ -17,7 +17,7 @@ import time
 import secrets
 import urllib.parse
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 import asyncio
 
 from app.database import get_db
@@ -83,12 +83,42 @@ async def list_public_models(
     category: Optional[str] = None,
     show_on_homepage: Optional[bool] = Query(None),
     show_in_gallery: Optional[bool] = Query(None),
+    id: Optional[str] = Query(None, description="精确查找单个模型（/view/:id 分享页用）"),
 ):
     """
     公开模型列表（无需登录，仅显示已审核模型）
     Public model list (no auth required, approved models only)
+
+    传 id 时跳过分页，直接返回该模型的单元素列表（供 /view/:id 分享页使用）。
     """
     try:
+        # ★ 精确查找模式：分享页 /view/:id 用，按 ID 直接定位
+        if id:
+            result = await db.execute(
+                select(Model3D).where(Model3D.id == id, Model3D.status == "approved")
+            )
+            model = result.scalar_one_or_none()
+            if model:
+                # 复用 has_streaming 检测逻辑
+                from pathlib import Path
+                current_file = Path(__file__).resolve()
+                project_root = current_file.parent.parent.parent.parent.parent
+                resp = ModelResponse.model_validate(model)
+                raw_url = model.model_url or ""
+                if raw_url.startswith("/static-models/"):
+                    rel_path = raw_url[len("/static-models/"):]
+                    model_dir = project_root / "models" / rel_path
+                    resp.has_streaming = (model_dir / "meta.json").exists()
+                    resp.has_lod = (model_dir / "lod-meta.json").exists()
+                    if resp.has_streaming:
+                        try:
+                            meta_rel = model_dir.relative_to(project_root / "models").as_posix()
+                            resp.stream_url = f"/static-models/{meta_rel}/meta.json"
+                        except Exception:
+                            pass
+                return ModelListResponse(data=[resp], total=1, page=1, page_size=1, total_pages=1)
+            return ModelListResponse(data=[], total=0, page=1, page_size=1, total_pages=0)
+
         query = select(Model3D).where(Model3D.status == "approved")
         
         if category:
@@ -788,6 +818,60 @@ async def delete_annotation(
     await db.flush()
     items = await _load_active_annotations(db, model_id)
     return AnnotationResponse(success=True, total=len(items), data=items)
+
+
+# ============ 发布快照（Phase 4 · 商业化闭环） ============
+# 发布 = 把当前 model_annotations 表标注快照进 models_3d.metadata_json.published（JSON，零迁移），
+# 供只读展示页 /view/:modelId 读取（annotation:sync 下发）；并写审计日志（action=publish）。
+
+@router.post("/{model_id}/publish")
+async def publish_model(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """发布模型标注快照：annotations 快照 → metadata_json.published，写审计日志。"""
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    if model.created_by != current_user.id and current_user.role not in ("admin", "editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    annotations = await _load_active_annotations(db, model_id)
+    meta = dict(model.metadata_json or {})
+    prev_version = int((meta.get("published") or {}).get("version", 0))
+    snapshot = {
+        "annotations": annotations,
+        "published_by": current_user.username,
+        "published_at": datetime.now(timezone.utc).isoformat(),
+        "version": prev_version + 1,
+    }
+    meta["published"] = snapshot
+    model.metadata_json = meta
+    await db.flush()
+
+    await _log_action(
+        db, current_user, action="publish", target_type="model",
+        target_id=model.id, target_name=model.name,
+        status="published", detail=f"version={snapshot['version']}, annotations={len(annotations)}",
+    )
+    await db.commit()
+    return {"success": True, "published": snapshot}
+
+
+@router.get("/{model_id}/published")
+async def get_published_model(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """读取发布快照（无鉴权，供展示页 / 嵌入 iframe 只读访问）。未发布返回 404。"""
+    model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
+    published = (model.metadata_json or {}).get("published")
+    if not published:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not published yet")
+    return {"success": True, "published": published}
 
 
 @router.post("/", response_model=ModelResponse, status_code=status.HTTP_201_CREATED)

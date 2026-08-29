@@ -17,7 +17,7 @@
  *
  * @version 1.0.0
  */
-import type { ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type {
   AnnotationViewerHandle,
   AnnotationKind,
@@ -32,12 +32,27 @@ export interface AnnotationRenderContext {
   active: boolean;
   /** 是否编辑模式 */
   editable: boolean;
-  /** 点击标注回调 */
-  onSelect: (ann: ModelAnnotation) => void;
+  /**
+   * 点击标注回调
+   * @param e 原生鼠标事件（可选）。渲染器透传后可支持 Shift 多选等修饰键语义。
+   */
+  onSelect: (ann: ModelAnnotation, e?: ReactMouseEvent) => void;
   /** 删除标注回调 */
   onDelete: (ann: ModelAnnotation) => void;
   /** 编辑标注回调 */
   onEdit?: (ann: ModelAnnotation) => void;
+  /** ★ 世界坐标标注 3D 拖拽移动：start 记录起点，delta 传屏幕位移(px)，end 收尾（含 undo 快照） */
+  onMoveStart?: (annId: string, startPos: [number, number, number]) => void;
+  onMoveDelta?: (annId: string, startPos: [number, number, number], dx: number, dy: number) => void;
+  onMoveEnd?: (annId: string) => void;
+  /** ★ 世界坐标大屏缩放：start 前先存 undo 快照，delta 传新的设计宽/高(px)，end 提交快照 */
+  onResizeStart?: (annId: string) => void;
+  onResize?: (annId: string, width: number, height: number) => void;
+  onResizeEnd?: (annId: string) => void;
+  /** ★ 语言（供渲染器显示 i18n 文案） */
+  isZh: boolean;
+  /** ★ 编辑器 store 门面（供渲染器取 actions；刻意不引 editorStore，避免 schema→renderer→store 循环依赖） */
+  store: { getState(): any };
 }
 
 /** 标注渲染器契约：外部类型注册 project/render，接管内置默认分支 */

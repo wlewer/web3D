@@ -25,6 +25,7 @@ REM   backend\images\node-current-alpine.tar   (base image, for convert build, a
 REM   backend\images\web3d-opensplat.cpu.tar   (optional: local CPU training, see below)
 REM   backend\database\init_database.sql
 REM   backend\nginx\*
+REM   backend\static\  (3D engine viewers: supersplat-viewer26 / supersplat-sog / twin-viewer / covers ...)
 REM   backend\uploads\  backend\models\  backend\logs\   (runtime mount dirs, empty)
 REM   src\web-frontend\dist\
 REM
@@ -48,10 +49,9 @@ REM optional: build training backend (requires web3d-opensplat:cpu loaded)
 set "BUILD_TRAINING=1"
 REM optional: skip frontend build (set 1 for backend-only iteration, uses existing dist)
 set "SKIP_FRONTEND_BUILD=0"
-REM optional: bake dev SQLite data into package so customer is out-of-box with data.
-REM   1 = copy backend/web3d.db -> release-offline/backend/seed/web3d.db,
-REM       backend auto-syncs it to PostgreSQL on first start (AUTO_MIGRATE_SEED env).
-REM   0 = no seed, customer starts empty (admin imports data later).
+REM optional: 初始化数据来源（固定用 34 精选种子，由 scripts/build_seed_dataset.py 生成）。
+REM   种子库唯一可信源 = backend/seed/web3d.db（仅 34 个精选模型 + 对应海报）。
+REM   已移除「整库开发数据回填」选项——避免把全部 134 个模型带给客户（见 Step 5b 守卫）。
 set "SEED_DEV_DATA=0"
 
 REM -- precheck --
@@ -180,28 +180,32 @@ copy /Y "%BACKEND_DIR%\docker-compose.offline.yml" "%REL_BACKEND%\" >nul
 if exist "%BACKEND_DIR%\database" xcopy /E /I /Y "%BACKEND_DIR%\database" "%REL_BACKEND%\database" >nul
 if exist "%BACKEND_DIR%\nginx" xcopy /E /I /Y "%BACKEND_DIR%\nginx" "%REL_BACKEND%\nginx" >nul
 if not exist "%REL_BACKEND%\nginx\ssl" mkdir "%REL_BACKEND%\nginx\ssl"
+REM 3D 引擎静态资源（supersplat-viewer26 / supersplat-sog / twin-viewer 等）——缺失会导致 showcase 模型黑屏(404)
+if exist "%BACKEND_DIR%\static" xcopy /E /I /Y "%BACKEND_DIR%\static" "%REL_BACKEND%\static" >nul
 REM runtime mount dirs (empty)
 if not exist "%REL_BACKEND%\uploads" mkdir "%REL_BACKEND%\uploads"
 if not exist "%REL_BACKEND%\models"  mkdir "%REL_BACKEND%\models"
 if not exist "%REL_BACKEND%\logs"    mkdir "%REL_BACKEND%\logs"
 REM -- 5b. 开箱即用种子数据（AUTO_MIGRATE_SEED）--
-REM    ★ 优先用「精选种子」backend/seed/web3d.db（仅含 34 个精选模型，体积小）--
-REM      该文件由打包人员维护，build-offline 自动同步到交付包，无需客户懂代码。
-REM    ★ 若 SEED_DEV_DATA=1 且不存在精选种子，则退回「整库开发数据」（体积大，慎用）。
+REM   ★ 唯一可信源：scripts/build_seed_dataset.py 生成的 backend/seed/web3d.db（仅 34 精选）★
+REM   ★ 表结构由开发态 SQLAlchemy/Alembic 迁移生成；初始化数据仅来自 34 精选种子，
+REM     绝不使用整库开发数据（>50 条即视为异常并中止打包）★
+set "SEED_COUNT=0"
 if exist "%BACKEND_DIR%\seed\web3d.db" (
+  for /f "tokens=*" %%c in ('python -c "import sqlite3;print(sqlite3.connect(r'%BACKEND_DIR%\seed\web3d.db').execute('SELECT COUNT(*) FROM models_3d').fetchone()[0])" 2^>nul') do set "SEED_COUNT=%%c"
+)
+if %SEED_COUNT% GTR 50 (
+  echo [ERROR] 种子库 %BACKEND_DIR%\seed\web3d.db 含 %SEED_COUNT% 条模型，疑似整库开发数据（应仅 34 精选）。
+  echo [ERROR] 请先运行： python scripts/build_seed_dataset.py
+  pause & exit /b 1
+)
+if %SEED_COUNT% GTR 0 (
   if not exist "%REL_BACKEND%\seed" mkdir "%REL_BACKEND%\seed"
   copy /Y "%BACKEND_DIR%\seed\web3d.db" "%REL_BACKEND%\seed\web3d.db" >nul
-  echo [INFO] 已打包精选种子 backend/seed/web3d.db (仅 34 个精选模型，客户启动即自动同步)
-) else if "%SEED_DEV_DATA%"=="1" (
-  if exist "%BACKEND_DIR%\web3d.db" (
-    if not exist "%REL_BACKEND%\seed" mkdir "%REL_BACKEND%\seed"
-    copy /Y "%BACKEND_DIR%\web3d.db" "%REL_BACKEND%\seed\web3d.db" >nul
-    echo [WARN] 未找到精选种子，已退回整库开发数据 SEED_DEV_DATA=1（体积大，慎用）
-  ) else (
-    echo [WARN] 无种子可打包（backend/seed/web3d.db 与 backend/web3d.db 均缺失）
-  )
+  echo [INFO] 已打包精选种子 backend/seed/web3d.db ^(%SEED_COUNT% 个精选模型，客户启动即自动同步^)
 ) else (
-  echo [INFO] 无精选种子且无 SEED_DEV_DATA，交付包不含初始化数据（客户启动为空）
+  echo [ERROR] 未找到精选种子 %BACKEND_DIR%\seed\web3d.db，请先运行 build_seed_dataset.py 生成 34 精选。
+  pause & exit /b 1
 )
 REM copy frontend dist
 if not exist "%RELEASE_DIR%\src\web-frontend" mkdir "%RELEASE_DIR%\src\web-frontend"

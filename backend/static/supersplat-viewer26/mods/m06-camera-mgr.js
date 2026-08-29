@@ -56,6 +56,33 @@ class CameraManager {
         controllers.fly.fov = resetCamera.fov;
         controllers.fly.collision = collision;
         controllers.walk.collision = collision;
+        // ★ 第 22 轮：从 sseConfig（URL query）应用后台引擎属性页签配置的相机参数
+        const _cfg = global.config;
+        if (_cfg) {
+            // FOV 覆盖（默认来自 settings.cameras[0].fov 或 bbox 自动计算）
+            if (_cfg.fov != null && _cfg.fov > 0) {
+                const _fov = Math.max(10, Math.min(120, _cfg.fov));
+                controllers.orbit.fov = _fov;
+                controllers.fly.fov = _fov;
+                resetCamera.fov = _fov;
+                console.log('[CameraMgr] ✅ FOV 已设为', _fov);
+            }
+            // 轨道阻尼系数（默认 DEFAULT_CONTROLLER_DAMPING ≈ 0.98 对应 dampingFactor=0.05）
+            //   viewer26 内部 damp(damping, dt) = 1 - pow(damping, dt*1000)
+            //   映射关系：dampingFactor 0→damping≈0.98, 0.3→damping≈0.70
+            if (_cfg.dampingFactor != null) {
+                const _df = Math.max(0, Math.min(0.3, _cfg.dampingFactor));
+                const _damp = 1 - _df; // 线性近似：dampingFactor 0.05 → damping 0.95
+                controllers.orbit.controller.rotateDamping = _damp;
+                controllers.orbit.controller.moveDamping = _damp;
+                controllers.orbit.controller.zoomDamping = _damp;
+                console.log('[CameraMgr] ✅ 阻尼系数已设为', _df, '(内部 damping=', _damp.toFixed(3), ')');
+            }
+            // 自动旋转速度（注：viewer26 AnimController 不消费此参数，仅 Spark/Base3DViewer 生效；此处仅记录）
+            if (_cfg.autoRotateSpeed != null) {
+                console.log('[CameraMgr] ℹ️ autoRotateSpeed=', _cfg.autoRotateSpeed, '(viewer26 未实现，仅 Spark 引擎生效)');
+            }
+        }
         const walkSource = new WalkSource();
         const flySource = new FlySource();
         const sourcesByMode = {

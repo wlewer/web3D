@@ -37,7 +37,7 @@ function makeEchoHandler(store: { value: string }): CommandHandler {
       store.value = payload.text;
       return { ok: true, data: { echo: payload.text } };
     },
-    inverse: (payload: any) => {
+    inverse: () => {
       store.value = '';
     },
   };

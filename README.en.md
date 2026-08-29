@@ -132,6 +132,29 @@ deploy.bat --reload      # load images + start all containers + self-check
 - Login page: `http://<server-ip>/login.html`
 - Backend API: `http://<server-ip>/api/v1/...` (nginx proxies correctly, no `/api` prefix stripped)
 
+### 4.4 Manual fallback deploy (when deploy.bat misbehaves)
+
+If `deploy.bat` only prints a few `[DEBUG]` lines and then stops at `Press any key to continue` (no `[ERROR]`, no `loading offline images`), the bat file on this machine likely has hidden characters / BOM, so the batch parser skipped the middle logic. **Do not keep retrying the bat** — use the equivalent manual commands:
+
+```bat
+cd /d release-offline\backend
+for %f in (images\*.tar) do docker load -i "%f"
+docker compose -f docker-compose.offline.yml up -d
+```
+
+- Line 1 loads all image tars under `images/`, equivalent to deploy.bat's image-load step.
+- Line 2 `docker compose up -d` starts all containers, equivalent to deploy.bat's start step.
+
+**Fixing `<none>:<none>` images**: after `docker load`, an image may show as `<none>:<none>` in Docker Desktop (e.g. `web3d-backend` becomes dangling). `docker compose` will fail because it cannot find the `image: web3d-backend:offline` tag. Re-tag it manually:
+
+```bat
+docker tag 8801dc348400 web3d-backend:offline   # replace <image-id> with the actual Image ID
+```
+
+After everything is verified, free space by pruning dangling/old images: `docker image prune -f`.
+
+> Prerequisite: confirm `release-offline\backend\images\*.tar` is fully extracted (should be 10 tars). The manual commands bypass all bat logic and are the final fallback.
+
 ---
 
 ## 5. Troubleshooting
@@ -143,6 +166,7 @@ deploy.bat --reload      # load images + start all containers + self-check
 | Whole table 0 rows but SQLite has data | stale CHECK constraint / non-ORM table not created | startup log shows `[SchemaSync]`; ensure `database/migrations` has the DDL |
 | `relation does not exist` for a table | non-ORM table missing its DDL script | add `CREATE TABLE IF NOT EXISTS` under `database/migrations/` |
 | Data lost after image upgrade | postgres volume deleted by mistake | never delete the `web3d-postgres` volume; `docker compose down` keeps volumes |
+| `deploy.bat` stuck at `Press any key`, no `[ERROR]` / no `loading` | bat file hidden chars / BOM break parsing | use the §4.4 manual commands; or `findstr /n pause deploy.bat` to confirm only 1 pause |
 
 ---
 

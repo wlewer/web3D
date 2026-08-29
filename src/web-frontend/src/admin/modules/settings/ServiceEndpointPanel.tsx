@@ -16,11 +16,12 @@ import { Alert, Button, Input, Space, Typography,  } from 'antd';
 import { message } from '@/shared/message';
 import { ApiOutlined, SaveOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons';
 import { settingsApi } from './api';
-import { getApiBase, setApiBase } from '@/utils/apiConfig';
+import { getApiBase, setApiBase, getShareBase, setShareBase } from '@/utils/apiConfig';
 
 const { Text, Paragraph } = Typography;
 
 const API_BASE_KEY = 'api_base_url';
+const SHARE_BASE_KEY = 'share_base_url';
 
 /**
  * 检测是否为「硬编码 IP / 局域网地址」（生产部署应避免）
@@ -49,7 +50,9 @@ function isLocalDevEnv(): boolean {
 
 const ServiceEndpointPanel: React.FC = () => {
   const [value, setValue] = useState<string>('');
+  const [shareBaseValue, setShareBaseValue] = useState<string>('');
   const [current, setCurrent] = useState<string>('');
+  const [currentShareBase, setCurrentShareBase] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -59,9 +62,17 @@ const ServiceEndpointPanel: React.FC = () => {
     setLoading(true);
     try {
       const res = await settingsApi.getServiceEndpoints();
-      const item = res.data.items.find((i) => i.key === API_BASE_KEY);
-      setValue(item?.value || '');
+      const items = res.data.items;
+      const apiItem = items.find((i) => i.key === API_BASE_KEY);
+      const shareItem = items.find((i) => i.key === SHARE_BASE_KEY);
+      setValue(apiItem?.value || '');
+      // ★ share_base_url 回填策略：DB 优先，若 DB 为空则回退 localStorage
+      //   （因为之前环境感知保护可能拦截了 DB 写入，但 setShareBase 已写入 localStorage）
+      const dbShareVal = shareItem?.value || '';
+      const localShareVal = getShareBase();
+      setShareBaseValue(dbShareVal || (localShareVal !== window.location.origin ? localShareVal : ''));
       setCurrent(getApiBase() || '(同域代理默认)');
+      setCurrentShareBase(getShareBase() || '(当前网页地址)');
     } catch {
       // 忽略加载错误，使用空值
     } finally {
@@ -103,12 +114,14 @@ const ServiceEndpointPanel: React.FC = () => {
 
   const handleSave = useCallback(async () => {
     const base = value.trim();
+    const shareBase = shareBaseValue.trim();
 
-    // ★ 环境感知保护：localhost 开发时阻止保存硬编码 IP/局域网地址
+    // ★ 环境感知保护：仅对 api_base_url 生效
+    //   share_base_url（分享链接/二维码）在开发环境填局域网 IP 是合理场景（手机扫码访问本机）
     if (base && isLocalDevEnv() && isHardcodedIpHost(base)) {
       setTestMsg({
         type: 'warning',
-        text: '⚠️ 当前为本地开发环境，不允许保存 IP/局域网地址。生产部署时在服务器上配置域名（如 https://api.your-domain.com）。开发环境请留空，使用 Vite proxy 同域代理。',
+        text: '⚠️ 当前为本地开发环境，API 地址不允许保存 IP/局域网地址。生产部署时在服务器上配置域名（如 https://api.your-domain.com）。开发环境请留空，使用 Vite proxy 同域代理。\n\n💡 提示：下方的「分享链接基础地址」可以正常填写 IP 地址（用于手机扫码）。',
       });
       return;
     }
@@ -116,26 +129,29 @@ const ServiceEndpointPanel: React.FC = () => {
     setSaving(true);
     setTestMsg(null);
     try {
-      // 直接写入数据库（管理员明确操作，无需探活通过才允许保存）。
-      // 探活仅作提示，不阻止保存：避免因本机网络/防火墙导致正确地址存不进去。
+      // API 地址探活（仅提示不阻止）
       if (base) {
         const ok = await probe(base);
         if (!ok) {
-          // 仅提示，不 return；保存照常进行，刷新后由 applyServerEndpoint 兜底处理
           setTestMsg({ type: 'error', text: '⚠️ 当前环境探活不通，但仍已保存到数据库；部署到该地址可达的环境即可生效' });
         }
       }
-      await settingsApi.saveServiceEndpoints([{ key: API_BASE_KEY, value: base }]);
+      await settingsApi.saveServiceEndpoints([
+        { key: API_BASE_KEY, value: base },
+        { key: SHARE_BASE_KEY, value: shareBase },
+      ]);
       // 立即写入前端运行时，全站即时生效
       setApiBase(base);
+      setShareBase(shareBase);  // ★ share_base_url 无条件写入（含 IP）
       setCurrent(base || '(同域代理默认)');
+      setCurrentShareBase(shareBase || '(当前网页地址)');
       message.success('已保存并写入数据库，前端将指向该后端地址');
     } catch (err: any) {
       message.error(err?.response?.data?.detail || '保存失败');
     } finally {
       setSaving(false);
     }
-  }, [value, probe]);
+  }, [value, shareBaseValue, probe]);
 
   // 是否显示开发环境警告
   const showDevWarning = isLocalDevEnv() && value && isHardcodedIpHost(value);
@@ -190,6 +206,36 @@ const ServiceEndpointPanel: React.FC = () => {
           style={{ fontFamily: 'monospace' }}
         />
       </Space.Compact>
+
+      {/* ★ 分享链接基础地址（二维码/嵌入代码用） */}
+      <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px dashed #333' }}>
+        <Space align="center" style={{ marginBottom: 8 }}>
+          <ThunderboltOutlined style={{ color: '#faad14', fontSize: 16 }} />
+          <Text strong style={{ color: '#e6e6e6', fontSize: 13 }}>
+            分享链接基础地址（二维码 / 嵌入代码）
+          </Text>
+        </Space>
+        <Paragraph style={{ color: '#999', fontSize: 11, marginBottom: 10 }}>
+          手机扫码或嵌入网站时使用的访问地址。留空则使用当前网页地址（开发环境 localhost 扫码无法访问，请填写实际 IP 或域名）。
+        </Paragraph>
+        <Space.Compact style={{ width: '100%', maxWidth: 560 }}>
+          <Input
+            placeholder="例如: https://www.your-domain.com 或 http://192.168.1.100:80"
+            value={shareBaseValue}
+            onChange={(e) => setShareBaseValue(e.target.value)}
+            disabled={loading}
+            style={{ fontFamily: 'monospace' }}
+          />
+        </Space.Compact>
+        <div style={{ marginTop: 6 }}>
+          <Text style={{ color: '#888', fontSize: 11 }}>
+            当前分享链接生效地址：
+          </Text>{' '}
+          <Text code style={{ color: '#52c41a', fontSize: 11 }}>
+            {currentShareBase}
+          </Text>
+        </div>
+      </div>
 
       <div style={{ marginTop: 10, marginBottom: 8 }}>
         <Text style={{ color: '#888', fontSize: 12 }}>

@@ -16,6 +16,8 @@
 
 import { getEngineBase, buildApiUrl } from '../../utils/apiConfig';
 import type { NavEngineConfig } from '../../types/template';
+import type { ViewerParams } from '../../types/render-config';
+import type { EngineType } from '../../showcase/types/showcase';
 
 /** 后端 render_engines 表记录的精简视图（对齐 RenderEngineSchema） */
 export interface RenderEngineRecord {
@@ -64,6 +66,12 @@ export interface ViewerResolution {
    *   缺省 = undefined → 前端 fallback 到 engineKey@version。
    */
   displayName?: string;
+  /**
+   * ★ 第 22 轮：后台引擎「属性」页签配置的参数（render_engines.entry_params）。
+   *   包含渲染质量（budget/aa...）+ 操控（flySpeed/walkSpeed/fov...）等 18 个字段。
+   *   前端 viewer 组件读取后映射为 Base3DViewer props，实现"后台动态控制前端渲染/操控"。
+   */
+  entryParams?: ViewerParams;
 }
 
 export interface ResolveViewerOptions {
@@ -102,6 +110,19 @@ function builtinFallbackPath(): string {
  * 后端 viewer_path 存的是相对路径（/app/...），需拼接引擎资源基址后才能被 iframe 加载。
  * 已是绝对地址（http/https）则原样返回，兼容后台配置 CDN 全路径的场景。
  */
+/**
+ * ★ 后台引擎 kind → 前端展示 EngineType 映射（供 Showcase 引擎按钮联动）。
+ * render_engines.engine_kind 取值范围广（iframe/playcanvas/spark/threepipe/
+ * supersplat/sog/viewer/twin…），而 Showcase 仅暴露 iframe/spark/threepipe 三按钮，
+ * 故非 spark/threepipe 的 kind 一律归并到 iframe（最兼容、3DGS 族还原最优）。
+ */
+export function mapEngineKindToEngineType(kind: string | undefined | null): EngineType {
+  const k = (kind || '').toLowerCase();
+  if (k === 'spark') return 'spark';
+  if (k === 'threepipe') return 'threepipe';
+  return 'iframe';
+}
+
 export function toAbsoluteViewerPath(viewerPath: string): string {
   if (!viewerPath) return builtinFallbackPath();
   if (/^https?:\/\//i.test(viewerPath)) return viewerPath;
@@ -212,6 +233,10 @@ export async function resolveViewer(opts: ResolveViewerOptions = {}): Promise<Vi
 
   const hit = (rec: RenderEngineRecord, fallbackKey?: string): ViewerResolution => ({
     engineType: rec.engine_kind || fallbackKey || rec.engine_key,
+    // ★ 第 22 轮：透传后台「属性」页签参数到前端 viewer
+    entryParams: (rec.entry_params && Object.keys(rec.entry_params).length
+      ? (rec.entry_params as unknown as ViewerParams)
+      : undefined),
     // ★ 2026-08-16 修复：非 iframe 引擎（spark/threepipe）无 viewer 路径，由前端 canvas 渲染，
     //   不得 fallback 到内置 iframe viewer（否则绑定 spark 却加载 viewer26，方向/能力都错位）。
     viewerPath: rec.viewer_path

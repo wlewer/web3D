@@ -20,11 +20,12 @@ import { message } from '@/shared/message';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
   StarOutlined, RollbackOutlined, HistoryOutlined, CopyOutlined, InfoCircleOutlined,
-  LinkOutlined,
+  LinkOutlined, FileTextOutlined,
 } from '@ant-design/icons';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import ViewerParamsForm from '../components/ViewerParamsForm';
+import EngineDetailDrawer from '../components/EngineDetailDrawer';
 import type { ViewerParams } from '@/types/render-config';
 
 const API_BASE = '/api/v1';
@@ -43,7 +44,7 @@ async function apiFetch(url: string, options: RequestInit = {}) {
   return res.json();
 }
 
-interface RenderEngineRecord {
+export interface RenderEngineRecord {
   id: string;
   engine_key: string;
   version: string;
@@ -142,6 +143,10 @@ export default function EngineVersionManagement() {
 
   // ★ viewer 路径健康检查：engine_key@version -> { status, detail }，用于列表标红/绿
   const [healthMap, setHealthMap] = useState<Record<string, { status: string; detail: string }>>({});
+
+  // ★ 引擎详情抽屉：展示技术文档与对接知识库
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailRecord, setDetailRecord] = useState<RenderEngineRecord | null>(null);
 
   // ★ 路由绑定：菜单 → 引擎对应关系（用于引擎版本展开子列表）
   const [menus, setMenus] = useState<NavMenuItem[]>([]);
@@ -647,6 +652,23 @@ export default function EngineVersionManagement() {
               v ? new Date(v).toLocaleString() : <span style={{ color: '#999' }}>—</span>,
           },
           {
+            key: 'doc',
+            title: '文档',
+            width: 70,
+            fixed: 'right',
+            render: (_: any, row: RenderEngineRecord) => (
+              <Tooltip title="查看技术文档与对接指南">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<FileTextOutlined />}
+                  onClick={() => { setDetailRecord(row); setDetailOpen(true); }}
+                  style={{ color: '#6366f1' }}
+                />
+              </Tooltip>
+            ),
+          },
+          {
             key: 'action',
             title: '操作',
             width: 200,
@@ -828,6 +850,13 @@ export default function EngineVersionManagement() {
           </div>
         </Space>
       </Modal>
+
+      {/* ★ 引擎详情抽屉：技术文档与对接知识库 */}
+      <EngineDetailDrawer
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        record={detailRecord}
+      />
     </div>
   );
 }

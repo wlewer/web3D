@@ -1,14 +1,19 @@
 /**
  * AnnotationList - 标注编辑器右侧标注列表（F5 独立布局块，接 context）
  *
- * ★ 职责：列出当前模型标注，选中/删除/悬停联动画布。
- *   属性编辑走中央模态（第二轮接入 edit 模式）。
+ * ★ Phase 5：窗口化虚拟滚动——1000+ 标注时只渲染可视区行（固定行高 + 缓冲区），
+ *   大幅降低 React 渲染量；滚动由容器 onScroll 驱动，行绝对定位铺在总高度容器内。
  *
- * @date 2026-08-24（S1 · 方案 A 重写）
+ * @date 2026-08-24（S1 · 方案 A 重写）；2026-08-25（Phase 5 · 虚拟化）
  */
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
+
+/** 每行近似高度（px）——窗口化估算用 */
+const ROW_HEIGHT = 66;
+/** 可视区上下各预渲染行数（滚动缓冲，避免白闪） */
+const BUFFER_ROWS = 8;
 
 export const AnnotationList: React.FC = () => {
   const { isZh, annotations, selectedIds, deleteAnnotation, setHoveredId, openEditModal, focusAnnotation } =
@@ -18,64 +23,113 @@ export const AnnotationList: React.FC = () => {
       openEditModal: s.openEditModal, focusAnnotation: s.focusAnnotation,
     })));
 
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewH, setViewH] = useState(400);
+
+  // 容器可视高度（ResizeObserver 自适应）
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () => setViewH(el.clientHeight || 400);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const total = annotations.length;
+  // 可视行范围（含缓冲区）
+  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - BUFFER_ROWS);
+  const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + BUFFER_ROWS);
+  const visible = annotations.slice(startIdx, endIdx);
+
   return (
     <div className="aeed-right">
       <div className="aeed-list-title">
         <span>{isZh ? '标注列表' : 'Annotations'}</span>
-        <span>{annotations.length}</span>
+        <span>{total}</span>
       </div>
-      <div className="aeed-list-body scrollbar">
-        {annotations.length === 0 && (
+      {total === 0 ? (
+        <div className="aeed-list-body scrollbar">
           <div className="aeed-list-empty">{isZh ? '暂无标注' : 'No annotations'}</div>
-        )}
-        {annotations.map((a) => {
-          const selected = selectedIds.has(a.id);
-          return (
-            <div
-              key={a.id}
-              className={`aeed-item ${selected ? 'aeed-item-active' : ''}`}
-              onClick={() => focusAnnotation(a)} // ★ 点击 → 飞相机到标注位置 + 选中
-              onMouseEnter={() => setHoveredId(a.id)}
-              onMouseLeave={() => setHoveredId(null)}
-            >
-              <span className="aeed-item-ico" style={{ background: a.color || '#3b82f6' }}>
-                {a.icon || '🏷️'}
-              </span>
-              <div className="aeed-item-info">
-                <div className="aeed-item-title">{a.title || (isZh ? '未命名' : 'Untitled')}</div>
-                <div className="aeed-item-meta">
-                  {a.type || 'pin'}
-                  {a.subtitle ? ` · ${a.subtitle}` : ''}
-                  {a.visible === false ? ` · ${isZh ? '隐藏' : 'hidden'}` : ''}
+        </div>
+      ) : (
+        <div
+          className="aeed-list-body scrollbar"
+          ref={bodyRef}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        >
+          <div style={{ height: total * ROW_HEIGHT, position: 'relative' }}>
+            {visible.map((a, i) => {
+              const idx = startIdx + i;
+              const selected = selectedIds.has(a.id);
+              return (
+                <div
+                  key={a.id}
+                  className={`aeed-item ${selected ? 'aeed-item-active' : ''}`}
+                  style={{ position: 'absolute', top: idx * ROW_HEIGHT, left: 0, right: 0 }}
+                  onClick={() => focusAnnotation(a)} // ★ 点击 → 飞相机到标注位置 + 选中
+                  onMouseEnter={() => setHoveredId(a.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                >
+                  <span className="aeed-item-ico" style={{ background: a.color || '#3b82f6' }}>
+                    {a.icon || '🏷️'}
+                  </span>
+                  <div className="aeed-item-info">
+                    <div className="aeed-item-title">
+                      {/* ★ 锁定 / 隐藏在列表可见：与画布状态对齐，避免"画布锁了、列表看不出来" */}
+                      {a.locked ? '🔒 ' : ''}{a.title || (isZh ? '未命名' : 'Untitled')}
+                    </div>
+                    <div className="aeed-item-meta">
+                      {a.type || 'pin'}
+                      {a.subtitle ? ` · ${a.subtitle}` : ''}
+                      {a.visible === false ? ` · ${isZh ? '隐藏' : 'hidden'}` : ''}
+                    </div>
+                  </div>
+                  {/* ★ 层级徽标：让属性面板的「层级 L」字段有真实可见的落点（不再是死参数） */}
+                  {typeof (a as any).level === 'number' && (a as any).level > 0 && (
+                    <span
+                      title={isZh ? `层级 ${(a as any).level}` : `Level ${(a as any).level}`}
+                      style={{
+                        flex: '0 0 auto', alignSelf: 'center', fontSize: 9, lineHeight: 1,
+                        padding: '2px 4px', borderRadius: 3, marginLeft: 2,
+                        color: '#7ea6ff', background: 'rgba(59,130,246,0.16)',
+                        border: '1px solid rgba(59,130,246,0.35)', fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      L{(a as any).level}
+                    </span>
+                  )}
+                  <div className="aeed-item-actions">
+                    <button
+                      className="aeed-btn-s"
+                      title={isZh ? '定位到此标注' : 'Focus this annotation'}
+                      onClick={(e) => { e.stopPropagation(); focusAnnotation(a); }}
+                    >
+                      🔍
+                    </button>
+                    <button
+                      className="aeed-btn-s"
+                      title={isZh ? '编辑' : 'Edit'}
+                      onClick={(e) => { e.stopPropagation(); openEditModal(a); }}
+                    >
+                      ✏️
+                    </button>
+                    <button
+                      className="aeed-btn-s"
+                      title={isZh ? '删除' : 'Delete'}
+                      onClick={(e) => { e.stopPropagation(); deleteAnnotation(a.id); }}
+                    >
+                      🗑
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="aeed-item-actions">
-                <button
-                  className="aeed-btn-s"
-                  title={isZh ? '定位到此标注' : 'Focus this annotation'}
-                  onClick={(e) => { e.stopPropagation(); focusAnnotation(a); }}
-                >
-                  🔍
-                </button>
-                <button
-                  className="aeed-btn-s"
-                  title={isZh ? '编辑' : 'Edit'}
-                  onClick={(e) => { e.stopPropagation(); openEditModal(a); }}
-                >
-                  ✏️
-                </button>
-                <button
-                  className="aeed-btn-s"
-                  title={isZh ? '删除' : 'Delete'}
-                  onClick={(e) => { e.stopPropagation(); deleteAnnotation(a.id); }}
-                >
-                  🗑
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

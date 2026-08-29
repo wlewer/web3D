@@ -26,7 +26,7 @@
  */
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
-import type { ModelAnnotation, AnnotationViewerHandle } from './types/ModelAnnotationTypes';
+import type { ModelAnnotation, AnnotationViewerHandle, PickResult } from './types/ModelAnnotationTypes';
 
 /**
  * ★ Popup 默认 3D 偏移（模型局部坐标）
@@ -38,6 +38,10 @@ const POPUP_DEFAULT_OFFSET: [number, number, number] = [0.5, 0.3, 0];
 import AnnotationPin from './AnnotationPin';
 import AnnotationPopup from './AnnotationPopup';
 import { getAnnotationRenderer, type AnnotationRenderContext } from './registry';
+import { isScreenInViewport, CULL_MARGIN_DEFAULT } from './perfCulling';
+import { applyOpacity, applyAnim, animClassOf, setGeoScale } from './annotationVisual';
+import { useEditorStore } from './editor/editorStore';
+import { NorthGizmo } from './NorthGizmo';
 
 export interface AnnotationLayerProps {
   annotations: ModelAnnotation[];
@@ -62,8 +66,8 @@ export interface AnnotationLayerProps {
   onSelect?: (ann: ModelAnnotation) => void;
   onDelete?: (ann: ModelAnnotation) => void;
   onEdit?: (ann: ModelAnnotation) => void;
-  /** 点击模型表面添加标注（编辑模式，返回世界坐标） */
-  onAddPoint?: (worldPos: THREE.Vector3) => void;
+  /** 点击模型表面添加标注（编辑模式，返回世界坐标 + 可选表面法线） */
+  onAddPoint?: (pick: PickResult) => void;
   /** ★ G：媒体标注 8 角点选择框拖拽缩放（实时更新 mediaWidth/mediaHeight） */
   onResizeMedia?: (annId: string, w: number, h: number) => void;
   onResizeStart?: (annId: string) => void;
@@ -72,6 +76,10 @@ export interface AnnotationLayerProps {
   onMoveStart?: (annId: string, startPos: [number, number, number]) => void;
   onMoveDelta?: (annId: string, startPos: [number, number, number], dx: number, dy: number) => void;
   onMoveEnd?: (annId: string) => void;
+  /** ★ 世界坐标大屏缩放回调（start 前存 undo 快照，resize 传新设计宽/高，end 提交快照） */
+  onResizeStartScreen?: (annId: string) => void;
+  onResizeScreen?: (annId: string, width: number, height: number) => void;
+  onResizeEndScreen?: (annId: string) => void;
 }
 
 /** 遮挡检测降频间隔（帧数）：每5帧做一次raycast */
@@ -103,8 +111,21 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onMoveStart,
   onMoveDelta,
   onMoveEnd,
+  onResizeStartScreen,
+  onResizeScreen,
+  onResizeEndScreen,
 }) => {
+  // ★ 语言取自 store（与编辑器一致）；仅读取，不触发渲染订阅层级问题（Layer 不在 schema 加载链，import 不闭环）
+  const isZh = useEditorStore((s) => s.isZh);
+  // ★ selectedId = 「主选」（弹窗/属性面板跟随的那一项）；selectedIds = 完整选中集合。
+  //   多选时两者并存：主选负责 popup/面板，集合负责画布上「谁可交互」。
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const setSelectedIds = useEditorStore((s) => s.setSelectedIds);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  // ★ 地理配准比例（米/模型单位）：本层是渲染链上唯一可合法订阅 store 的一方，
+  //   读出来后经 annotationVisual 单向传给渲染器（渲染器拿不到 ctx，也不可 import store）。
+  const modelGeoScale = useEditorStore((s) => s.modelGeo?.scale);
+  useEffect(() => { setGeoScale(modelGeoScale ?? 1); }, [modelGeoScale]);
   // Pin 原生 DOM 引用（id -> 容器div），rAF 直接更新位置/尺寸/透明度
   const pinElsRef = useRef<Map<string, HTMLDivElement | null>>(new Map());
   // Popup 原生 DOM 引用
@@ -142,8 +163,30 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   // ★ rAF 内部读取用 ref：selectedId / annotations 等"频繁变更但不影响 rAF 本身"的
   //   数据走 ref 通道，避免引发 useEffect 重启 → 避免 rAF 1 帧静默 gap 引起的"看不见的卡顿"
   const selectedIdRef = useRef<string | null>(null);
+  /** ★ 选中集合 ref：rAF 内判断「选中卡最小尺寸保底」用（避免选中态变化重启 rAF 循环） */
+  const selectedIdsRef = useRef<Set<string>>(new Set());
+  /** ★ 已挂到 DOM 上的动画 class（id → class）：rAF 每帧跑，只在变化时改，避免 classList 抖动 */
+  const animAppliedRef = useRef<Map<string, string>>(new Map());
   const annotationsRef = useRef<ModelAnnotation[]>([]);
   useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
+  /**
+   * ★ 主选（selectedId）与选中集合（selectedIds）的收敛器。
+   *   集合是唯一真源（Ctrl+A 全选、Esc 清空、外部面板改选中都只动集合），
+   *   本层本地的 selectedId 必须跟上，否则会出现「Ctrl+A 后属性面板空白」「Esc 后主选残留」。
+   *   - 集合为空 → 清主选（对应 Esc / 取消选中）
+   *   - 主选不在集合内 → 取集合第一个（对应 Ctrl+A / 外部改选中）
+   *   - 主选在集合内 → 不动（对应正常点选 / Shift 多选，避免来回抖动）
+   */
+  useEffect(() => {
+    if (selectedIds.size === 0) {
+      if (selectedId !== null) setSelectedId(null);
+      return;
+    }
+    if (!selectedId || !selectedIds.has(selectedId)) {
+      setSelectedId([...selectedIds][0] ?? null);
+    }
+  }, [selectedIds, selectedId]);
+  useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
   useEffect(() => { annotationsRef.current = annotations; }, [annotations]);
 
   // ★ 复用对象池，避免每帧 new
@@ -213,6 +256,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const inFront = vec.z < 1;
     const x = (vec.x * 0.5 + 0.5) * cw;
     const y = (-vec.y * 0.5 + 0.5) * ch;
+
+    // ★ Phase 5：视口裁剪——背面或超出视口(含边距)直接隐藏，跳过遮挡 raycast 与弹窗计算
+    if (!inFront || !isScreenInViewport(x, y, cw, ch, CULL_MARGIN_DEFAULT)) {
+      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, false);
+      if (el) { el.style.opacity = '0'; el.style.display = 'none'; }
+      return true;
+    }
 
     let occluded = false;
     // 遮挡检测（降频）—— 仅测 pin；popup 的遮挡在下面单独测（依赖 popupWorld/popupInFront）
@@ -294,15 +344,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
     // ★ popupVisible 仅受 pin 距离 LOD 控制（pin 都不显示了 popup 就跟着不显示）。
     //   旋转相机到背面 popup 仍可见——这才是「popup 跟着模型旋转」的体验。
-    const computedVisible = inFront && distance <= lodMax && distance >= lodMin;
+    // ★ 媒体/看板标注不再弹居中大卡（避免盖住图片/视频/看板内容）；只有普通 Pin 才弹。
+    const hasDataUrl = !!(ann as any).media?.dataUrl;
+    const noPopup = hasDataUrl || (ann as any).type === 'screen' || !!(ann as any).screenType || !!(ann as any).screenLayoutId || !!(ann as any).screenTemplateId;
+    const computedVisible = !noPopup && inFront && distance <= lodMax && distance >= lodMin;
 
     // ★ E2：贴墙倾斜——用表面法线算 rotateX/rotateY（模型局部→世界→相机空间）
-    //   法线朝相机时角度≈0（正面），相机转到侧面时随墙面透视倾斜（真实贴墙，参考墙上字体）
-    //   ★ 媒体标注（海报/logo）：纯 billboard 模式——始终竖直正面展示（像广告牌），不做任何 CSS 3D 旋转
+    //   法线朝相机时角度≈0（正面），相机转到侧面时随墙面透视倾斜（真实贴墙，参考墙上字体）。
+    //   ★ 媒体标注：有 surface normal 时同样贴墙倾斜（贴合真实墙面），无 normal 则回退竖直 billboard。
     let rotateX = 0;
     let rotateY = 0;
-    const isMediaAnn = !!ann.media?.dataUrl;
-    if (!isMediaAnn && ann.normal && ann.normal.length === 3) {
+    if (ann.normal && ann.normal.length === 3) {
       try {
         tmpVec3.current.set(ann.normal[0], ann.normal[1], ann.normal[2]);
         const worldNormal = tmpVec3.current.clone().transformDirection(model.matrixWorld);
@@ -312,7 +364,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         if (camNormal.z < 0) { rotateX += 180; rotateY += 180; }
       } catch { /* 法线异常忽略 */ }
     }
-    // ★ isMediaAnn 时 rotateX=rotateY=0 → .ann-pin-media-el 无 transform → 竖直正面 billboard
+    // ★ 无法线（或 media 无 normal）时 rotateX=rotateY=0 → .ann-pin-media-el 无 transform → 竖直 billboard
 
     // ★ 计算媒体卡当前屏幕宽高（供 popup 避让使用）
     const isMedia = !!ann.media?.dataUrl;
@@ -332,37 +384,87 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       //   ★ 媒体标注（海报/logo）：不应用遮挡降透——图片不能变暗/发黑
       const alwaysVisible = (ann as any).alwaysVisible === true;
       const isVisible = (ann as any).visible !== false; // 默认 true
-      const isMediaOpaque = !!ann.media?.dataUrl; // 媒体标注保持全不透明
+      const isMediaOpaque = !!ann.media?.dataUrl; // 媒体标注不做遮挡降透（图片不能变暗/发黑）
       if (!isVisible) {
         el.style.opacity = '0';
+        el.style.display = 'none'; // ★ 隐藏标注彻底移出点击命中（不再 opacity:0 仍挡模型表面点击）
       } else if (alwaysVisible || isMediaOpaque) {
-        el.style.opacity = inFront ? '1' : '0';
+        // ★ 外观组「不透明度」生效：基准 1（穿透/媒体不降透）× 用户设定
+        applyOpacity(el, inFront ? 1 : 0, ann);
       } else {
-        el.style.opacity = inFront ? (occluded ? '0.3' : '1') : '0';
+        applyOpacity(el, inFront ? (occluded ? 0.3 : 1) : 0, ann);
+      }
+      // ★ 外观组「动画」生效：仅在 class 变化时改 DOM（rAF 每帧跑，避免无谓的 classList 抖动）
+      {
+        const cls = animClassOf(ann);
+        if (animAppliedRef.current.get(ann.id) !== cls) {
+          animAppliedRef.current.set(ann.id, cls);
+          applyAnim(el, cls);
+        }
       }
       // ★ 媒体标注用独立尺寸（mediaWidth/mediaHeight，G 角点可拖拽调整），普通 Pin 用 pinSize
       //   rAF 是 width/height 的"单一写入者"（拖拽时 AnnotationPin 通过 rAF 节流同步 store，
       //   store 变化后这里自然读到新值并重绘）→ 避免双写入冲突"乱跑"
       const isMedia = !!ann.media?.dataUrl;
-      // ★ 媒体图片上限 200px，超限等比缩放（避免 316×312 原图撑满屏幕）
-      const MEDIA_MAX_PX = 200;
-      let w = (isMedia ? (ann.mediaWidth ?? 40) : pinSize) * scale;
-      let h = (isMedia ? (ann.mediaHeight ?? 40) : pinSize) * scale;
-      if (isMedia && (w > MEDIA_MAX_PX || h > MEDIA_MAX_PX)) {
-        const ratio = Math.min(MEDIA_MAX_PX / w, MEDIA_MAX_PX / h);
-        w *= ratio; h *= ratio;
+      // ★ 立体空间锚定（修复：拉远海报不跟着屏幕）：屏幕尺寸 = 基础尺寸 × 线性透视收缩(refDist/distance)。
+      //   拉远 → distance 变大 → 尺寸线性缩小、屏幕位置随世界投影后移 → 真实贴合模型坐标。
+      //   不再用启发式 scale + 200px 上限（那会卡住上限、看起来"跟着屏幕"）。
+      let w: number;
+      let h: number;
+      let mediaFactor = scale;
+      let baseW = 0;
+      let baseH = 0;
+      if (isMedia) {
+        baseW = Math.max(24, ann.mediaWidth ?? 120);
+        baseH = Math.max(24, ann.mediaHeight ?? Math.round(baseW * 0.55));
+        // ★ recession：距离缩放因子（拉远缩小、贴近放大，真实透视感）
+        const rawRecession = (refDistRef.current > 0 && distance > 0.001)
+          ? refDistRef.current / distance
+          : 1;
+        // ★ 选中态最小尺寸保底（80px）：确保 8 角手柄可点击 + 菜单按钮可见；
+        //   非选中态允许缩到更小（仅视觉占位）
+        //   ★ 用「选中集合」而非主选：多选时所有选中卡都要保底，否则手柄被压到不可点
+        const isActive = selectedIdsRef.current.has(el.id.replace(/^ann-/, ''));
+        const minRecessionForActive = isActive ? Math.max(0.35, 80 / baseW) : 0.12;
+        const recession = Math.max(minRecessionForActive, Math.min(2.5, rawRecession));
+        mediaFactor = recession;
+        w = baseW * recession;
+        h = baseH * recession;
+        const cap = 480;
+        if (w > cap || h > cap) { const r = Math.min(cap / w, cap / h); w *= r; h *= r; }
+      } else {
+        w = pinSize * scale;
+        h = pinSize * scale;
+        baseW = w;
+        baseH = h;
       }
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
       el.style.fontSize = `${pinSize * 0.46 * scale}px`;
-      // ★ G：把距离缩放因子写入 CSS 变量，AnnotationPin 拖拽角点时换算基础尺寸
-      el.style.setProperty('--ann-scale', String(scale));
+      // ★ G：把缩放因子写入 CSS 变量，AnnotationPin 拖拽角点时换算基础尺寸（媒体用 recession）
+      el.style.setProperty('--ann-scale', String(mediaFactor));
+      // ★ 反向校准：把当前实际渲染尺寸写回 CSS 变量，AnnotationCardChrome 拖拽起点用它做基准
+      //   避免「rAF 已按新 w 投影 → onResize 又按旧 ann.w 算」造成的回弹/飘逸
+      el.style.setProperty('--ann-card-rw', String(baseW));
+      el.style.setProperty('--ann-card-rh', String(baseH));
+      // ★ 拖拽期间锁住位置：AnnotationCardChrome 在容器上写 data-resizing 锁住 rAF 改 transform/scale
+      if (el.getAttribute('data-resizing') === '1') {
+        // 不动 transform/--ann-scale——保持光标相对卡片的 1:1 体感
+        el.style.display = (isVisible && inFront) ? '' : 'none';
+        return true;
+      }
       el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
-      el.style.display = inFront ? '' : 'none';
-      // ★ E2：媒体元素按墙面法线倾斜（仅媒体卡，圆点/编号保持 billboard 直对相机）
+      el.style.display = (isVisible && inFront) ? '' : 'none';
+      // ★ E2：媒体朝向——wall(默认)按墙面法线倾斜贴墙；billboard/vertical 面向相机(不随墙倾斜)
+      const roll = typeof (ann as any).roll === 'number' ? (ann as any).roll : 0;
       const mediaEl = el.querySelector('.ann-pin-media-el') as HTMLElement | null;
       if (mediaEl) {
-        mediaEl.style.transform = `rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg)`;
+        const orient = (ann as any).mediaOrientation || 'wall';
+        if (isMedia && orient !== 'wall') {
+          mediaEl.style.transform = `rotateX(0deg) rotateY(0deg) rotateZ(${roll}deg)`; // billboard/vertical：不随墙倾斜，roll=屏幕滚动
+        } else {
+          mediaEl.style.transform = `rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) rotateZ(${roll}deg)`;
+        }
       }
     }
     return true;
@@ -420,6 +522,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       if (el) el.style.display = 'none';
       return true;
     }
+    // ★ Phase 5：视口裁剪——包围盒与视口(含边距)无交叠则隐藏，跳过遮挡 raycast
+    if (maxX < -CULL_MARGIN_DEFAULT || minX > cw + CULL_MARGIN_DEFAULT
+      || maxY < -CULL_MARGIN_DEFAULT || minY > ch + CULL_MARGIN_DEFAULT) {
+      if (el) { el.style.opacity = '0'; el.style.display = 'none'; }
+      return true;
+    }
 
     let occluded = false;
     if (enableOcclusion && doOcclusion && raycasterRef.current) {
@@ -432,10 +540,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
 
     if (el) {
+      if ((ann as any).visible === false) { el.style.display = 'none'; el.style.opacity = '0'; return true; }
       const w = maxX - minX;
       const h = maxY - minY;
       el.style.display = '';
-      el.style.opacity = occluded ? '0.25' : '1';
+      // ★ 外观组「不透明度」生效（矩形热点同样遵守）
+      applyOpacity(el, occluded ? 0.25 : 1, ann);
       el.style.left = `${minX}px`;
       el.style.top = `${minY}px`;
       el.style.width = `${w}px`;
@@ -483,8 +593,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const x = (vec.x * 0.5 + 0.5) * cw;
     const y = (-vec.y * 0.5 + 0.5) * ch;
 
+    // ★ Phase 5：视口裁剪——背面或超出视口(含边距)直接隐藏
+    if (!inFront || !isScreenInViewport(x, y, cw, ch, CULL_MARGIN_DEFAULT)) {
+      setProjCache(ann.id, { x: 0, y: 0, visible: false, occluded: false, scale: 1, popupX: 0, popupY: 0, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, false);
+      if (el) { el.style.opacity = '0'; el.style.display = 'none'; }
+      return true;
+    }
+
+    // ★ 屏幕卡 world 模式 = 信息面板：恒显示，不参与遮挡/背面剔除（不被前景模型挡住，不随背面隐藏）
+    const skipOcclusion = ann.type === 'screen' && (ann as any).screenMode !== 'hud';
     let occluded = false;
-    if (enableOcclusion && inFront && doOcclusion && raycasterRef.current) {
+    if (!skipOcclusion && enableOcclusion && inFront && doOcclusion && raycasterRef.current) {
       tmpSub.current.subVectors(camPos, world);
       const dir = tmpSub.current.normalize();
       const selfOffset = Math.max(0.01, distance * 0.001);
@@ -511,8 +630,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
     setProjCache(ann.id, { x, y, visible: inFront, occluded, scale, popupX: x, popupY: y, popupOccluded: false, popupBehind: false, popupDist: distance, mediaW: 0, mediaH: 0 }, inFront);
     if (el) {
-      el.style.opacity = inFront ? (occluded ? '0.3' : '1') : '0';
+      // ★ 屏幕卡 world 模式（非 screen 渲染器接管路径的兜底）：纯 2D 平移（billboard）
+      const isVisible = (ann as any).visible !== false;
+      // ★ 外观组「不透明度」生效
+      applyOpacity(el, (isVisible && inFront) ? (occluded ? 0.3 : 1) : 0, ann);
       el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
+      el.style.display = (isVisible && inFront) ? '' : 'none';
     }
     return true;
   }, [enableOcclusion, enableBackfaceCull, maxDisplayDistance]);
@@ -735,10 +858,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     [annotations]
   );
 
-  const handleSelect = useCallback((ann: ModelAnnotation) => {
-    setSelectedId(prev => prev === ann.id ? null : ann.id);
-    onSelect?.(ann);
-  }, [onSelect]);
+  const handleSelect = useCallback((ann: ModelAnnotation, e?: React.MouseEvent) => {
+    if (e?.shiftKey) {
+      // ★ 多选：Shift+点击 切换入/出选中集合（批量操作前置）
+      const next = new Set(useEditorStore.getState().selectedIds);
+      if (next.has(ann.id)) next.delete(ann.id); else next.add(ann.id);
+      setSelectedIds(next);
+      // ★ 主选 = 最后操作的一项（弹窗/属性面板跟随它）。
+      //   注意：此前这里在 size>1 时把主选置 null，导致画布 active 全 false
+      //   → 多选后 8 角手柄/三点菜单/拖拽全部消失（第 22 轮修复的 P0）。
+      setSelectedId(next.has(ann.id) ? ann.id : ([...next][0] ?? null));
+      return;
+    }
+    const sel = selectedIdRef.current === ann.id ? null : ann.id;
+    setSelectedId(sel);
+    setSelectedIds(sel ? new Set([sel]) : new Set());
+    if (sel) onSelect?.(ann);
+  }, [onSelect, setSelectedIds]);
 
   const handleDelete = useCallback((ann: ModelAnnotation) => {
     setSelectedId(prev => prev === ann.id ? null : prev);
@@ -752,8 +888,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if ((e.target as HTMLElement).closest('.ann-pin, .ann-popup, .ann-rect')) return;
     const viewer = onGetViewer();
     if (!viewer?.pickPoint) return;
-    const world = viewer.pickPoint(e.clientX, e.clientY);
-    if (world) onAddPoint(world);
+    const pick = viewer.pickPoint(e.clientX, e.clientY);
+    if (pick) onAddPoint(pick);
   }, [editable, onAddPoint, onGetViewer]);
 
   // 注册/注销 Pin DOM 引用
@@ -790,18 +926,28 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         if (renderer?.render) {
           const ctx: AnnotationRenderContext = {
             index: i + 1,
-            active: selectedId === ann.id,
+            // ★ 用选中集合判定：多选时每个选中项都可交互（8 角/菜单/拖拽）
+            active: selectedIds.has(ann.id),
             editable,
             onSelect: handleSelect,
             onDelete: handleDelete,
             onEdit,
+            onMoveStart: onMoveStart ? (id, p) => onMoveStart(id, p) : undefined,
+            onMoveDelta: onMoveDelta ? (id, p, dx, dy) => onMoveDelta(id, p, dx, dy) : undefined,
+            onMoveEnd: onMoveEnd ? (id) => onMoveEnd(id) : undefined,
+            onResizeStart: onResizeStartScreen ? (id) => onResizeStartScreen(id) : undefined,
+            onResize: onResizeScreen ? (id, w, h) => onResizeScreen(id, w, h) : undefined,
+            onResizeEnd: onResizeEndScreen ? (id) => onResizeEndScreen(id) : undefined,
+            // ★ 注入语言与 store 门面（不经 import，切断 schema→renderer→store 循环）
+            isZh,
+            store: { getState: () => useEditorStore.getState() },
           };
           return (
             <div
               key={ann.id}
               ref={setExtRef(ann.id)}
               className="ann-ext"
-              style={{ position: 'absolute', left: 0, top: 0, willChange: 'transform, opacity' }}
+              style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, overflow: 'visible', willChange: 'transform, opacity' }}
             >
               {renderer.render(ann, ctx)}
             </div>
@@ -813,12 +959,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             innerRef={setPinRef(ann.id)}
             annotation={ann}
             index={i + 1}
-            active={selectedId === ann.id}
+            active={selectedIds.has(ann.id)}
             editable={editable}
             pinSize={pinSize}
             showNumbers={showNumbers}
             defaultColor={pinColor}
-            onClick={(_e, a) => handleSelect(a)}
+            onClick={(_e, a) => handleSelect(a, _e)}
             onDelete={(_e, a) => handleDelete(a)}
             onResizeMedia={(w, h) => onResizeMedia?.(ann.id, w, h)}
             onResizeStart={() => onResizeStart?.(ann.id)}
@@ -838,7 +984,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           className="ann-rect"
           onClick={(e) => {
             e.stopPropagation();
-            handleSelect(ann);
+            handleSelect(ann, e);
           }}
           style={{
             position: 'absolute',
@@ -893,8 +1039,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         />
       </svg>
 
-      {/* 弹窗：内容用 React 渲染，位置由 rAF 原生更新 */}
-      {selected && (
+      {/* ★ 弹窗：screen 类型（看板/大屏）在 world 模式下由右侧面板编辑，此弹窗多余，隐藏
+          ★ 多选时不弹（弹窗只服务单一标注；批量操作走 ContextBar 批量栏） */}
+      {selected && selectedIds.size === 1 && selected.type !== 'screen' && (
         <AnnotationPopup
           innerRef={setPopupRef}
           annotation={selected}
@@ -904,6 +1051,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           onEdit={onEdit}
         />
       )}
+
+      {/* ★ 指北 / 坐标轴向 gizmo（外景硬需求，方向语义） */}
+      <NorthGizmo />
 
       <style>{`
         .ann-layer {
@@ -915,6 +1065,28 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         }
         .ann-layer > * {
           pointer-events: auto;
+        }
+        /* ★ 外观组「动画」keyframes（第 22 轮：让 ann.animation 真正生效）
+           刻意只动 box-shadow / filter —— transform 与 opacity 由 rAF 每帧改写，
+           CSS 动画若去碰这两项会被逐帧覆盖而失效。 */
+        @keyframes ann-pulse-ring {
+          0%   { box-shadow: 0 0 0 0 rgba(59,130,246,0.55); }
+          70%  { box-shadow: 0 0 0 10px rgba(59,130,246,0); }
+          100% { box-shadow: 0 0 0 0 rgba(59,130,246,0); }
+        }
+        @keyframes ann-breathe {
+          0%,100% { filter: brightness(1) drop-shadow(0 0 2px rgba(59,130,246,0.35)); }
+          50%     { filter: brightness(1.55) drop-shadow(0 0 8px rgba(59,130,246,0.75)); }
+        }
+        @keyframes ann-flash {
+          0%,100% { filter: brightness(1); }
+          50%     { filter: brightness(2.1) saturate(1.4); }
+        }
+        .ann-anim-pulse   { animation: ann-pulse-ring 1.8s cubic-bezier(0.4,0,0.2,1) infinite; }
+        .ann-anim-breathe { animation: ann-breathe 2.6s ease-in-out infinite; }
+        .ann-anim-flash   { animation: ann-flash 1s steps(1, end) infinite; }
+        @media (prefers-reduced-motion: reduce) {
+          .ann-anim-pulse, .ann-anim-breathe, .ann-anim-flash { animation: none; }
         }
       `}</style>
     </div>

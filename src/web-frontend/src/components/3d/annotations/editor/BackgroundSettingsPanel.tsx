@@ -36,7 +36,9 @@ const DEC_FIELDS: FieldDef[] = [
   { key: 'fogStart', type: 'number', labelZh: '雾起始距离', labelEn: 'Fog start' },
   { key: 'fogEnd', type: 'number', labelZh: '雾结束距离', labelEn: 'Fog end' },
   { key: 'lightIntensity', type: 'number', labelZh: '补光强度', labelEn: 'Light', min: 0.3, max: 2.5, step: 0.05 },
-  { key: 'globalParticles', type: 'toggle', labelZh: '全局粒子', labelEn: 'Particles' },
+  // ★ 全局粒子已从字段表移除：viewerProtocol 的 decoration 只有 fog / light 两个 action，
+  //   引擎侧根本不消费 particles —— 留一个能点但永远无效的开关，客户会判定为"坏了的功能"。
+  //   改为下方「引擎未支持」的静态提示行，保留概念、杜绝误解。
 ];
 
 export const BackgroundSettingsPanel: React.FC = () => {
@@ -87,6 +89,19 @@ export const BackgroundSettingsPanel: React.FC = () => {
           <FieldRenderer key={f.key} field={f} value={decValue(f.key)} isZh={isZh}
             onChange={(v) => updateDec(f.key, v)} />
         ))}
+        {/* ★ 引擎未支持的能力：明确披露，不做「点了没反应」的假开关 */}
+        <label
+          title={isZh ? 'viewer26 引擎暂不支持粒子系统，待引擎侧提供 decoration/particles 后启用' : 'Not supported by viewer26 yet'}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 6, opacity: 0.45,
+            fontSize: 11, color: 'var(--aeed-muted, #8fa3cc)', cursor: 'not-allowed',
+            userSelect: 'none', marginTop: 2,
+          }}
+        >
+          <input type="checkbox" checked={false} disabled readOnly />
+          <span>{isZh ? '全局粒子' : 'Particles'}</span>
+          <span style={{ fontSize: 10, opacity: 0.8 }}>{isZh ? '（引擎未支持）' : '(not supported)'}</span>
+        </label>
         <button className="aeed-btn aeed-btn-reset"
           onClick={() => { setBackground(() => DEFAULT_BACKGROUND); setDecoration(() => DEFAULT_DECORATION); }}>
           ↺ {isZh ? '重置默认' : 'Reset'}

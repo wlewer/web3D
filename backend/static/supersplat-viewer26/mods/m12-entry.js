@@ -659,10 +659,57 @@ const main = async (canvas, settingsJson, config) => {
     // 注册到 PlayCanvas 每帧渲染钩子（在 main 内仅注册一次）
     // ★ Viewer 类没有 .app 属性，app 挂在 viewer.global.app 上
     viewer.global.app.on('framerender', broadcastCameraState);
+    // ★ 每帧用「与覆盖层 Pin 完全相同的 modelWorld 矩阵」换算平面世界位姿（根治漂浮）。
+    let _syncMediaFrame = 0;
+    const _syncMediaTransform = (entry) => {
+        try {
+            if (!entry || !entry.entity || !entry.localPos) return;   // 未初始化保险
+            const me = viewer.modelEntity;
+            const wt = (me && me.getWorldTransform) ? me.getWorldTransform() : null;
+            const pW = wt ? wt.transformPoint(entry.localPos) : entry.localPos.clone();
+            const nW = wt ? wt.transformDirection(entry.localNormal).normalize() : entry.localNormal.clone();
+            const off = 0.01;
+            entry.entity.setLocalPosition(pW.x + nW.x * off, pW.y + nW.y * off, pW.z + nW.z * off);
+            // 朝向：有法线 → +Z 对齐世界法线（贴墙）；无法线 → 面向相机（billboard），不再"竖着飘"
+            let tgt;
+            if (entry.hasNormal) tgt = nW.clone().normalize();
+            else {
+                const cam = camera && camera.camera;
+                const cp = cam ? cam.entity.getPosition() : null;
+                tgt = cp ? new Vec3(cp.x - pW.x, cp.y - pW.y, cp.z - pW.z).normalize() : new Vec3(0, 0, 1);
+            }
+            const _from = new Vec3(0, 0, 1);
+            const _to = tgt;
+            if (_to.lengthSq() < 1e-8) _to.set(0, 0, 1);
+            _to.normalize();
+            const _dot = _from.dot(_to);
+            const _q = new Quat();
+            if (Math.abs(_dot + 1) < 1e-6) _q.setFromEulerAngles(0, Math.PI, 0);
+            else {
+                const _s = Math.sqrt((1 + _dot) * 2);
+                const _inv = 1 / _s;
+                _q.set(
+                    (_from.y * _to.z - _from.z * _to.y) * _inv,
+                    (_from.z * _to.x - _from.x * _to.z) * _inv,
+                    (_from.x * _to.y - _from.y * _to.x) * _inv,
+                    0.5 * _s
+                );
+            }
+            entry.entity.setLocalRotation(_q.x, _q.y, _q.z, _q.w);
+            // ★ 诊断遥测（降频发主页面，F12 可见）：确认 Pin 与平面是否同矩阵
+            if (++_syncMediaFrame % 30 === 0) {
+                const mw = wt ? Array.from(wt.data) : null;
+                window.parent.postMessage({ type: 'media:diag', annId: entry.annId, local: [entry.localPos.x, entry.localPos.y, entry.localPos.z], normal: [entry.localNormal.x, entry.localNormal.y, entry.localNormal.z], hasNormal: !!entry.hasNormal, world: [pW.x, pW.y, pW.z], modelWorld: mw }, '*');
+            }
+        }
+        catch (e) { /* 单帧矩阵异常忽略 */ }
+    };
+
     // ★ 视频纹理每帧上传新帧（PlayCanvas 的 HTML 视频纹理需要手动 upload）
     viewer.global.app.on('framerender', () => {
         if (!mediaMeshes.size) return;
         for (const entry of mediaMeshes.values()) {
+            _syncMediaTransform(entry);   // ★ 每帧同步世界位姿 → 跟随模型 + 与 Pin 对齐
             if (entry.isVideo && entry.texture && entry.videoEl && entry.videoEl.readyState >= 2) {
                 try {
                     if (entry.texture._needsUpload || true) entry.texture.upload();
@@ -809,6 +856,7 @@ const main = async (canvas, settingsJson, config) => {
                     entity.addComponent('render', { type: 'plane' });
                     const mat = new StandardMaterial();
                     mat.useLighting = false;
+                    mat.emissive.set(1, 1, 1); // ★ 修复黑化：unlit 材质用 emissive/emissiveMap 显示贴图（diffuseMap 需光照才生效）
                     mat.diffuse.set(1, 1, 1);
                     mat.opacity = 1;
                     mat.blendType = BLEND_NORMAL;
@@ -820,6 +868,8 @@ const main = async (canvas, settingsJson, config) => {
                     if (entity.render?.meshInstances?.length) {
                         entity.render.meshInstances[0].material = mat;
                     }
+                    // ★ A 方案（真 3D 贴墙）：平面挂场景根 app.root，由每帧 _syncMediaTransform 用 modelWorld 换算世界位姿
+                    //   ——与覆盖层 Pin 完全同坐标 → 对齐；且每帧跟随模型变换（根治漂浮）。
                     app.root.addChild(entity);
                     entity.setLocalScale(1, 1, 1);
                 }
@@ -838,7 +888,9 @@ const main = async (canvas, settingsJson, config) => {
                                 if (!entry.texture) {
                                     const tex = new Texture(app.graphicsDevice, { format: PIXELFORMAT_RGBA8, mipmaps: false });
                                     entry.texture = tex;
+                                    entry.mat.emissiveMap = tex;
                                     entry.mat.diffuseMap = tex;
+                                    entry.mat.emissive.set(1, 1, 1);
                                     entry.mat.update();
                                 }
                                 entry.texture.setSource(video);
@@ -857,33 +909,38 @@ const main = async (canvas, settingsJson, config) => {
                             tex.setSource(img);
                             tex.upload();
                             entry.texture = tex;
+                            entry.mat.emissiveMap = tex;
                             entry.mat.diffuseMap = tex;
+                            entry.mat.emissive.set(1, 1, 1);
                             entry.mat.update();
                         }
                         catch { /* ignore */ }
                     };
                     img.src = data.dataUrl;
                 }
-                // 位置：ann.position + normal * 0.02（沿法线偏移防 z-fighting）
+                // ★ A 方案（真 3D 贴墙）：存【模型局部坐标+法线】到 entry，尺寸一次设置；世界位姿由
+                //   每帧 _syncMediaTransform 用 modelWorld 换算（与覆盖层 Pin 同坐标 → 对齐、跟随、不漂浮）。
                 const p = data.position;
                 const n = data.normal;
-                let px = Array.isArray(p) && p.length === 3 ? p[0] : 0;
-                let py = Array.isArray(p) && p.length === 3 ? p[1] : 0;
-                let pz = Array.isArray(p) && p.length === 3 ? p[2] : 0;
-                if (Array.isArray(n) && n.length === 3) {
-                    px += n[0] * 0.02; py += n[1] * 0.02; pz += n[2] * 0.02;
-                }
-                entry.entity.setLocalPosition(px, py, pz);
-                // 朝向：plane 默认法线 +Z，lookAt(position + normal) 让 +Z 对齐墙面法线（真实贴墙）
-                if (Array.isArray(n) && n.length === 3) {
-                    entry.entity.lookAt(px + n[0], py + n[1], pz + n[2]);
-                }
-                // 尺寸：前端 /100（已除），再 /5 = 整体 /500 缩放为合理世界尺寸
-                // （苏州模型世界范围几百米，mediaWidth=40px 对应 ~8 米海报）
-                const w = data.width && data.width > 0 ? data.width / 5 : 1;
-                const h = data.height && data.height > 0 ? data.height / 5 : 1;
+                entry.localPos = new Vec3(
+                    Array.isArray(p) && p.length === 3 ? p[0] : 0,
+                    Array.isArray(p) && p.length === 3 ? p[1] : 0,
+                    Array.isArray(p) && p.length === 3 ? p[2] : 0
+                );
+                entry.localNormal = new Vec3(
+                    Array.isArray(n) && n.length === 3 ? n[0] : 0,
+                    Array.isArray(n) && n.length === 3 ? n[1] : 0,
+                    Array.isArray(n) && n.length === 3 ? n[2] : 1
+                );
+                entry.annId = annId;
+                entry.hasNormal = Array.isArray(data.normal) && data.normal.length === 3;
+                // 尺寸：模型局部（前端 /100 → 引擎 /5 = /500），世界尺寸随 modelWorld 缩放
+                const w = (data.width && data.width > 0 ? data.width / 5 : 1);
+                const h = (data.height && data.height > 0 ? data.height / 5 : 1);
                 entry.entity.setLocalScale(w, h, 1);
                 entry.isVideo = isVideo;
+                // 首次同步一次（后续每帧由 framerender 更新）
+                _syncMediaTransform(entry);
                 window.parent.postMessage({ type: 'media:done', annId, action: 'upsert' }, '*');
                 console.log('[engine] 🖼 media:upsert', annId, 'w/h=', w, h, isVideo ? 'video' : 'image');
             }

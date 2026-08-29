@@ -143,9 +143,18 @@ class ModelResponse(ModelBase):
 
     @staticmethod
     def _fix_model_url(url: str) -> str:
-        """将本地绝对路径转为 /static-models/ URL 路径"""
-        if not url or url.startswith('/') or url.startswith('http'):
+        """将本地绝对路径转为 /static-models/ URL 路径。
+
+        ★ 额外兜底：把 Windows 反斜杠统一为正斜杠。
+          后端部分逻辑用 os.path.join 拼接相对路径后直接入库，Windows 上会产出
+          /static-models/supersplat\\<id>\\meta.json 这类 URL，而 HTTP 路径只认
+          正斜杠，会导致模型 404（且此类脏数据不会被其他分支修复）。
+          对站点内 URL 仅替换分隔符，不影响缩略图查询串（如 ?t=xxx）。
+        """
+        if not url or url.startswith('http'):
             return url
+        if url.startswith('/'):
+            return url.replace('\\', '/')
         from pathlib import Path
         try:
             url_path = Path(url).resolve()

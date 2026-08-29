@@ -1508,3 +1508,32 @@
   }
 }
 
+/* ★ 分享按钮（第 22 轮新增） */
+.gallery-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 22px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all .2s;
+  box-shadow: 0 2px 8px rgba(59, 130, 246, .35);
+  font-family: inherit;
+}
+
+.gallery-share-btn:hover {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  box-shadow: 0 4px 14px rgba(59, 130, 246, .45);
+  transform: translateY(-1px);
+}
+
+.gallery-share-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 4px rgba(59, 130, 246, .3);
+}
+

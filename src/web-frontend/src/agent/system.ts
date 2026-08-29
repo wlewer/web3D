@@ -15,7 +15,7 @@ import { CommandRegistry } from './registry/CommandRegistry';
 import { ReActAgent } from './agent/ReActAgent';
 import { PluginManager } from './plugin/PluginManager';
 import type { AgentPlugin } from './plugin/types';
-import type { Host } from '../host/types';
+import type { Host } from './host/types';
 import type { LLMProvider } from './llm/types';
 import type { CommandContext } from './command-bus/types';
 

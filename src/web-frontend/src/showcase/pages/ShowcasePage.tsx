@@ -37,7 +37,9 @@ import ModelRail from '../../components/ModelRail';
 
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
 import type { NavEngineConfig } from '../../types/template';
-import { resolveViewer } from '../../core/template/resolveViewer';
+import { resolveViewer, mapEngineKindToEngineType } from '../../core/template/resolveViewer';
+import { ShareModal } from '../../components/ShareModal';
+import { viewerParamsToSearchParams, type ViewerParams } from '../../core/template/viewerParams';
 import './ShowcasePage.css';
 import { useTranslation, formatMessage } from '../../i18n';
 
@@ -160,13 +162,15 @@ function isIframeClassMenu(menuEngine?: NavEngineConfig | null): boolean {
  *   2. 流式模型 → 强制 iframe
  *   3. ★ 格式硬性规则（FORMAT_ENGINE_RULES.required）→ 不可被任何菜单绑定覆盖
  *   4. 菜单绑定覆盖 → 仅对 overridable=true 的格式生效
- *   5. selectBestEngine 默认推荐
+ *   5. 默认推荐：留空时跟随后台全局 stable 策略（render_engines 表），
+ *      仅对「无 size 依赖且允许覆盖」的格式生效；其余回退硬编码 selectBestEngine。
  */
 function selectShowcaseEngine(
   item: CardItem,
   _preferred: EngineType,
   deviceTier: DeviceTier,
-  menuEngine?: NavEngineConfig | null
+  menuEngine?: NavEngineConfig | null,
+  globalEngine?: EngineType | null
 ): EngineType {
   // 1. URL 参数优先级最高：便于通过链接直接指定渲染引擎，例如 ?engine=spark
   const urlEngine = getEngineFromUrl();
@@ -191,9 +195,21 @@ function selectShowcaseEngine(
     return 'iframe';
   }
 
-  // 5. 默认推荐
+  // 5. 默认推荐：留空时跟随后台全局 stable 策略，避免硬编码写死引擎。
+  //    ★ 安全约束：仅对「无 size 依赖 + 可覆盖」格式（glb/gltf/obj/stl）生效，
+  //      以免破坏 PLY 大文件动态选引擎、SPZ/Splat 色彩还原等既有规则。
+  if (
+    globalEngine &&
+    DYNAMIC_FALLBACK_FORMATS.includes(fmt) &&
+    ENGINE_CAN_RENDER[globalEngine]?.includes(fmt)
+  ) {
+    return globalEngine;
+  }
   return selectBestEngine(fmt, item.fileSize, deviceTier);
 }
+
+/** 留空默认可跟随全局 stable 动态切换的格式（无 size 依赖、允许覆盖） */
+const DYNAMIC_FALLBACK_FORMATS: ModelFormat[] = ['glb', 'gltf', 'obj', 'stl'];
 
 // ───────────────────────────────────────────────────────────────
 // ShowcaseStaticViewer — 静态模型共享单实例
@@ -483,11 +499,13 @@ function ModelPreviewModal({
   };
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [is3DReady, setIs3DReady] = useState(false);
+  // ★ 第 22 轮：分享弹窗状态
+  const [shareOpen, setShareOpen] = useState(false);
   // ★ 海报/加载层拆分：first-frame 先藏 spinner，ready/settle 后再淡出海报纸，避免 first-frame 与真正可见帧之间的黑屏
   const [posterVisible, setPosterVisible] = useState(true);
   const [posterFading, setPosterFading] = useState(false);
   const [spinnerVisible, setSpinnerVisible] = useState(true);
-  const [firstFrameArrived, setFirstFrameArrived] = useState(false);
+  const [, setFirstFrameArrived] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
   // ★ 显示用的进度：requestAnimationFrame 插值，避免 0→100 突变时视觉闪烁
   const [displayProgress, setDisplayProgress] = useState(0);
@@ -572,6 +590,8 @@ function ModelPreviewModal({
   //   ★ 关键是相对路径（/app/...）不要拼 getEngineBase()（Docker/WSL2 跨网超时问题，已踩坑）。
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
   const [, setResolvedVersion] = useState<string>('');
+  // ★ 第 22 轮：从 resolveViewer 获取引擎版本级 viewerParams（后台属性页签配置）
+  const [resolvedEntryParams, setResolvedEntryParams] = useState<ViewerParams>({});
   const meKey = menuEngine?.engine_key ?? '';
   const meVer = menuEngine?.version ?? '';
   const mePath = menuEngine?.viewer_path ?? '';
@@ -592,6 +612,8 @@ function ModelPreviewModal({
         console.log('[ShowcaseModal] 引擎解析:', res.version, '→', resolved, '(相对路径)');
         setViewerBase(resolved);
       }
+      // ★ 第 22 轮：同步保存引擎版本级 viewerParams（后台属性页签配置）
+      if (res.entryParams) setResolvedEntryParams(res.entryParams);
     }).catch(() => { /* 解析失败保持兜底 viewer26 */ });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -627,8 +649,10 @@ function ModelPreviewModal({
     if (item.modelTransform) {
       params.set('modelTransform', JSON.stringify(item.modelTransform));
     }
+    // ★ 第 22 轮：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
+    viewerParamsToSearchParams(resolvedEntryParams, params);
     return `${viewerBase}?${params.toString()}`;
-  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform]);
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform, resolvedEntryParams]);
 
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:first-frame / viewer:ready）
   useEffect(() => {
@@ -1128,7 +1152,26 @@ function ModelPreviewModal({
         <span className="sg-modal-footer-item sg-modal-footer-engine">
           {t.showcase.currentEngine}: {ENGINE_OPTIONS.find((e) => e.id === engine)?.icon} {engine.toUpperCase()}
         </span>
+        {/* ★ 第 22 轮：分享按钮（与 Gallery 对齐） */}
+        <button
+          className="sg-share-btn"
+          onClick={() => setShareOpen(true)}
+          title={modalLang === 'zh-CN' ? '分享作品' : 'Share'}
+        >
+          🔗 {modalLang === 'zh-CN' ? '分享' : 'Share'}
+        </button>
       </div>
+
+      {/* ★ 分享弹窗 */}
+      {shareOpen && (
+        <ShareModal
+          modelName={item.name}
+          modelId={item.id}
+          onClose={() => setShareOpen(false)}
+          isZh={modalLang === 'zh-CN'}
+          published={!!(item as any).published}
+        />
+      )}
     </>
   );
 }
@@ -1233,6 +1276,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   const [categories, setCategories] = useState<string[]>(['all']);
   const [deviceTier, setDeviceTier] = useState<DeviceTier>('medium');
   const [preferredEngine, setPreferredEngine] = useState<EngineType>('iframe');
+  // ★ 留空动态绑定：挂载时解析后台全局 stable 引擎，作为 selectShowcaseEngine 第 5 步默认来源
+  const [globalEngine, setGlobalEngine] = useState<EngineType | null>(null);
 
   // ★ 首页标签过滤状态
   const [selectedTagName, setSelectedTagName] = useState<string | null>(null);
@@ -1245,6 +1290,19 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
     if (engines.length > 0) {
       setPreferredEngine(engines[0].id);
     }
+  }, []);
+
+  // ★ 留空动态绑定：挂载即解析后台全局 stable 引擎（render_engines 表），
+  //   结果写入 globalEngine，供 selectShowcaseEngine 第 5 步跟随后台策略。
+  //   同时预热 resolveViewer 内部缓存，与 iframe 路径（resolveViewer）保持同一真源。
+  useEffect(() => {
+    let alive = true;
+    resolveViewer({ relativePath: true })
+      .then((res) => {
+        if (alive) setGlobalEngine(mapEngineKindToEngineType(res.engineType));
+      })
+      .catch(() => { /* 离线/后端缺数据：保持 null，回落硬编码默认 */ });
+    return () => { alive = false; };
   }, []);
 
   // ─── 获取模型数据 ───
@@ -1297,7 +1355,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
                 { id: m.id, isStreaming, streamUrl, format: fmt, fileSize: size } as CardItem,
                 preferredEngine,
                 deviceTier,
-                menuEngine
+                menuEngine,
+                globalEngine
               ),
               isStreaming,
               hasStreamingFlag,
@@ -1361,7 +1420,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
     setPreviewItem(item);
-    setPreviewEngine(selectShowcaseEngine(item, preferredEngine, deviceTier, menuEngine));
+    setPreviewEngine(selectShowcaseEngine(item, preferredEngine, deviceTier, menuEngine, globalEngine));
     document.body.style.overflow = 'hidden';
   }, [preferredEngine, deviceTier, menuEngine]);
 
@@ -1562,7 +1621,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
         if (!model || model.isStreaming) return null;
         const eng = openStaticId === id
           ? previewEngine
-          : selectShowcaseEngine(model, preferredEngine, deviceTier, menuEngine);
+          : selectShowcaseEngine(model, preferredEngine, deviceTier, menuEngine, globalEngine);
         if (eng === 'iframe') return null; // iframe 引擎由 modal 自身处理
         const isModalTarget = openStaticId === id;
         const target = isModalTarget ? modalSlotRef.current : gridSlotRefs.current.get(id);
@@ -1622,6 +1681,19 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
  */
 
 /** 单个 SOG 模型卡片（支持后台整页布局属性：高度/海报/悬浮加载/悬浮预览） */
+
+/** ★ SOG 卡片加载 spinner（纯 CSS，对齐 Showcase ModelPreviewModal 的加载指示器；动画 @keyframes sog-spin 见 ShowcasePage.css） */
+function SogCardSpinner() {
+  return (
+    <div style={{
+      width: 28, height: 28, borderRadius: '50%',
+      border: '2.5px solid rgba(255,255,255,0.15)',
+      borderTopColor: '#a5b4fc',
+      animation: 'sog-spin 0.7s linear infinite',
+    }} />
+  );
+}
+
 function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHoverActivate, menuEngine = null }: {
   model: typeof SOG_LAB_MODELS[0] & { camera?: any; thumbnail?: string };
   cardConfig?: { cardHeight: number; showPoster: boolean; hoverLoad: boolean; hoverPreview: boolean };
@@ -1645,8 +1717,28 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   const viewerReadyRef = useRef(false);
   useEffect(() => { isLoadedRef.current = isLoaded; }, [isLoaded]);
   useEffect(() => { viewerReadyRef.current = viewerReady; }, [viewerReady]);
+
+  // ★ 加载保障机制（对齐 Showcase ModelPreviewModal）：
+  //   engineError / loadTimedOut: 错误状态 + 超时兜底
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+
   const [isHovering, setIsHovering] = useState(false);
   const [active, setActive] = useState(false); // 是否已触发加载（悬浮或点击/曾全屏）
+
+  // ★ 超时兜底（对齐 ModelPreviewModal POSTER_FORCE_REMOVE_MS=30s）：
+  //   30s 无首帧/progress 完成 → 标记超时 + 错误（由下方 loading overlay 显示重试按钮；
+  //   不再把 viewerReady 置 true，否则会误判为"已就绪"而隐藏重试层 → 黑卡死）
+  useEffect(() => {
+    if (!active || viewerReady || isLoaded) return;
+    const tm = setTimeout(() => {
+      if (!viewerReadyRef.current && !isLoadedRef.current) {
+        setLoadTimedOut(true);
+        setEngineError(t.showcase.loadTimeout ?? '加载超时');
+      }
+    }, 30000);
+    return () => clearTimeout(tm);
+  }, [active, viewerReady, isLoaded]);
 
   const c = cardConfig || { cardHeight: 260, showPoster: true, hoverLoad: true, hoverPreview: true };
 
@@ -1688,85 +1780,155 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meKey, meVer, mePath, tplKey, tplVer]);
 
+  // ★ 方案 A：流式/单级 SOG 无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底
+  //   （对齐 Showcase ModelPreviewModal :524）：避免 viewer26 按增量 bbox 自动 fit
+  //   触发 figure-8 飘移 → 末帧跳到"萎缩一团"。有 saved camera 时跳过此预取。
+  const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
+  useEffect(() => {
+    if (model.camera) { setFallbackCamera(null); return; }
+    const content = model.content;
+    if (!content) { setFallbackCamera(null); return; }
+    let alive = true;
+    computeFrameCamera(content).then((c) => { if (alive) setFallbackCamera(c); }).catch(() => {});
+    return () => { alive = false; };
+  }, [model.content, model.camera]);
+
+  // ★ camera 格式适配：computeFrameCamera 返回 {position,target,fov}（FrameCamera 格式），
+  //   但 viewer26 引擎期望 {position,angles,distance,fov,mode}（OrbitControls/FlyControls 原生格式）。
+  //   SOG_LAB_CAMERAS 硬编码全部用后者格式，说明 viewer26 只识别 angles/distance 而非 target。
+  //   此函数在 src 构建时将 FrameCamera → Viewer26Camera，避免"萎缩一团"。
+  const adaptedCamera = useMemo(() => {
+    const raw = model.camera || fallbackCamera;
+    if (!raw) return undefined;
+    // 已是 viewer26 原生格式（有 angles 字段）→ 直接使用
+    if ('angles' in raw && Array.isArray((raw as any).angles)) return raw;
+    // FrameCamera 格式 {position, target, fov} → 转换为 viewer26 格式
+    if ('target' in raw && Array.isArray((raw as any).target)) {
+      const pos = (raw as any).position as number[];
+      const tgt = (raw as any).target as number[];
+      const dx = pos[0] - tgt[0], dy = pos[1] - tgt[1], dz = pos[2] - tgt[2];
+      const dist = Math.hypot(dx, dy, dz);
+      const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
+      const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
+      return { position: pos, angles: [pitch, yaw, 0], distance: dist, fov: raw.fov || 60, mode: 'fly' };
+    }
+    return raw;
+  }, [model.camera, fallbackCamera]);
+
   // ★ 构建 iframe src（每次模型切换都重建，确保显示正确模型）
   //   ★ 仅前缀来自 resolveViewer，content/webgl/noui/poster/camera 为 SOG 专用参数，保持原格式不变
   const src = useMemo(() => {
     let s = `${viewerBase}?content=${encodeURIComponent(model.content)}&webgl`;
     // ★ noui=1: 隐藏 viewer26 内部 NavCursor（相机指引的蓝色圈，干扰视觉）
     s += '&noui=1';
+    // ★ noanim=1: 关闭 viewer26 内部相机自动 fit 动画（对齐 Showcase iframeSrc）
+    //   否则首帧用默认视角、加载完后相机飞到正确位 → 视觉"萎缩一团→突然放大"
+    s += '&noanim=1';
     // 海报：优先用数据库 thumbnail_url（流式/单级都支持）；单级 SOG 无 DB 海报时回退原 previews 路径
     const poster = model.thumbnail;
     if (poster) s += `&poster=${encodeURIComponent(poster)}`;
-    const cam = model.camera;
-    if (cam) s += `&camera=${encodeURIComponent(JSON.stringify(cam))}`;
+    // ★ camera：用户保存镜头优先；否则用 fallbackCamera（已适配为 viewer26 原生格式）
+    if (adaptedCamera) s += `&camera=${encodeURIComponent(JSON.stringify(adaptedCamera))}`;
+    // ★ modelTransform：坐标系校正透传（Showcase 有但此前 SOG 缺失）
+    //   从模型 metadata_json.renderConfig.modelTransform 提取，修正 Y 轴翻转/偏移
+    const mt = (model as any).modelTransform;
+    if (mt) s += `&modelTransform=${encodeURIComponent(JSON.stringify(mt))}`;
     return s;
-  }, [model.id, model.content, model.isStreamed, viewerBase]);
+  }, [model.id, model.content, model.isStreamed, viewerBase, adaptedCamera, (model as any).modelTransform]);
 
   // ★ 加载激活策略：
   //   - 一旦触发（hover / expanded / 关闭悬浮加载）就激活并永久保留 iframe
   //   → 已加载模型之后悬浮/进出全屏都不重新加载、不再出现进度条
   //   - 但受父级 LRU 约束：若被 LRU 弹出（lruActive=false）则强制销毁 iframe 释放 WebGL
   //     （避免同源 WebGL 上下文超限，最多保留 MAX_ACTIVE_IFRAMES 个）
-  //   - active 切换时重置 viewerReady，确保新模型重新走「海报→模型」淡入
+  //   - ★ 仅在首次激活(active false→true)时重置 viewerReady；hover/expand 不再重复 reset，
+  //     避免已加载模型被海报重新盖住导致"全屏又加载一次"的感觉。
+  const prevActiveRef = useRef(false);
   useEffect(() => {
+    const isFirstActivation = active && !prevActiveRef.current;
+    prevActiveRef.current = active;
+
     if (!c.hoverLoad) {
       setActive(true);
-      setViewerReady(false);
+      if (isFirstActivation) { setViewerReady(false); setProgress(0); setEngineError(null); setLoadTimedOut(false); }
       return;
     }
     // 任一触发 → 永久 active（不回退）
     if (isHovering || isExpanded) {
-      setActive((prev) => prev || true);
-      setViewerReady(false);
+      setActive(true);
+      if (isFirstActivation) { setViewerReady(false); setProgress(0); setEngineError(null); setLoadTimedOut(false); }
     }
   }, [c.hoverLoad, isHovering, isExpanded]);
 
   // ★ LRU 弹出：active 但不在 LRU 列表 → 强制销毁 iframe（active=false）
+  //   ★ 同时重置 viewerReady/isLoaded：iframe 已从 DOM 移除，下次重新激活是全新加载，
+  //     不重置会导致 viewerReady 残留为 true → 海报层不显示 → 新 iframe 加载期间黑屏
   useEffect(() => {
     if (c.hoverLoad && lruActive === false && !isExpanded) {
       setActive(false);
+      setViewerReady(false);
+      setIsLoaded(false);
     }
   }, [lruActive, c.hoverLoad, isExpanded]);
 
   // ★ 监听 postMessage 进度
   // ★ 关键：一旦本卡片加载完成(isLoaded=true) → 忽略后续 progress 消息，
   //   避免全屏/退出全屏时 viewer 重新触发进度上报 → 进度条重复出现
+  //
+  // ★ 2026-08-29 修复黑屏 v3：
+  //   [时序] 移除 if(!active)return 守卫——改为始终注册监听器（handler 内部用 source 过滤）。
+  //   原因：React batch 更新导致 active effect 延迟到 iframe 挂载之后才执行，
+  //   若 viewer 加载极快（缓存命中），first-frame 消息可能在监听器注册前发出 → 永久丢失 → viewerReady 永远 false。
+  //   现在监听器在组件首次渲染时就注册，iframeRef.current?.contentWindow === e.source 保证只响应本卡片消息。
+  //
+  //   [settle] 对齐 Showcase 动态 settle：流式模型 1800ms+sizeExtra，静态 600ms+sizeExtra（最大 12s 兜底）。
+  //   原 300ms 对流式/大模型太短——WebGL 还在合成像素就揭海报 → 黑屏闪烁。
   useEffect(() => {
-    if (!active) return;
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
     const handler = (e: MessageEvent) => {
+      // ★ source 过滤：只响应本卡片 iframe 发出的消息
+      if (iframeRef.current?.contentWindow !== e.source) return;
       // ★ viewer26 字符串消息：viewer-loaded(初始化)/viewer:first-frame(首帧)/viewer:ready(终态)
       if (typeof e.data === 'string') {
-        if ((e.data === 'viewer:first-frame' || e.data === 'viewer:ready') && iframeRef.current?.contentWindow === e.source) {
+        if ((e.data === 'viewer:first-frame' || e.data === 'viewer:ready')) {
           if (!viewerReadyRef.current) {
-            setViewerReady(true);
-            // 首帧即视为加载完成（后续不再处理进度回退）
-            if (!isLoadedRef.current) setIsLoaded(true);
+            // ★ 动态 settle（对齐 Showcase ModelPreviewModal :678-682）：
+            //   流式/大模型需要更长时间让 WebGL 稳定输出像素，
+            //   小模型可快速揭开。避免"进度条一闪没、海报还盖着等模型出来"的断层感。
+            const isStream = model.isStreamed ?? false;
+            const baseSettle = isStream ? 1800 : 600;
+            // 文件大小额外加成（每 500MB 加 1s，最多加 6s）
+            const sizeMb = ((model as any).fileSize || 0) / (1024 * 1024);
+            const sizeExtra = Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
+            const settleMs = Math.min(baseSettle + sizeExtra, 12000);
+            settleTimer = setTimeout(() => {
+              if (!viewerReadyRef.current) {
+                setViewerReady(true);
+                if (!isLoadedRef.current) setIsLoaded(true);
+              }
+            }, settleMs);
           }
           return;
         }
       }
-      if (e.data?.type === 'viewer:progress' && iframeRef.current?.contentWindow === e.source) {
-        // 已加载完成 → 不再更新 progress / isLoaded，避免全屏进出触发进度条
+      if (e.data?.type === 'viewer:progress') {
         if (isLoadedRef.current) return;
         setProgress(e.data.progress ?? 0);
-        if ((e.data.progress ?? 1) >= 1) setTimeout(() => {
-          // 双保险：再次确认仍处于该 iframe（避免错位）
+        if ((e.data.progress ?? 1) >= 1) pendingTimer = setTimeout(() => {
           if (!isLoadedRef.current) setIsLoaded(true);
-          // ★ 流式模型没有 first-frame 消息时，progress 满也视为 ready
           if (!viewerReadyRef.current) setViewerReady(true);
-        }, 300);
+        }, 600); // progress 满的 settle 也用 600ms（比 first-frame 短一些）
       }
     };
     window.addEventListener('message', handler);
-    return () => window.removeEventListener('message', handler);
-  }, [active]);
+    return () => { window.removeEventListener('message', handler); if (pendingTimer) clearTimeout(pendingTimer); if (settleTimer) clearTimeout(settleTimer); };
+    // ★ 监听器始终注册（不依赖 active），仅当模型流式属性/文件大小变化时重建（影响 settle 时间计算）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.isStreamed, (model as any).fileSize]);
 
   const formatBadge = model.isStreamed ? 'STREAM' : 'SOG';
   const formatColor = model.isStreamed ? '#10b981' : '#8b5cf6';
-
-  // 是否显示海报占位层：仅当已激活(iframe 挂载)但尚未加载完成时叠加海报去模糊
-  // （未激活时用上方海报 div 显示，避免两处重复）
-  const showPosterLayer = c.showPoster && active && !isLoaded && !model.isStreamed;
 
   return (
     <div
@@ -1789,31 +1951,32 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
           />
         )}
 
-        {/* ★ 海报占位层：未激活时直接显示；激活后继续盖在 iframe 上方，直到 viewer 渲染出首帧(viewerReady)才淡出
-            实现「海报 → 模型」无缝衔接，避免黑屏空档。
-            ★ viewerReady 后彻底不渲染（而非仅 opacity:0），避免任何层遮挡 iframe 鼠标事件 */}
-        {!(active && viewerReady) && (
-          <div
-            style={{
-              position: 'absolute', inset: 0,
-              width: '100%', height: '100%',
-              backgroundImage: model.thumbnail
-                ? `url(${model.thumbnail})`
-                : (model.id ? `url(/static/previews/${model.id}.webp)` : 'none'),
-              backgroundSize: 'cover', backgroundPosition: 'center',
-              zIndex: active ? 3 : 1,
-              opacity: active ? 0 : 1,
-              transition: 'opacity 0.5s ease-in-out',
-              pointerEvents: 'none',
-            }}
-          >
+        {/* ★ 海报占位层：始终渲染（不用条件卸载），通过 opacity+transition 实现渐变淡出。
+            — viewerReady=false：opacity=1 显示海报（覆盖 iframe 黑屏间隙）
+            — viewerReady=true：opacity 经 0.6s 渐变至 0（海报平滑消失，模型自然露出）
+            — 始终 pointerEvents:none 不拦截 iframe 交互
+            ★ 这是"闭环加载无缝衔接"的最终方案：不再有突兀的 DOM 卸载黑屏闪烁 */}
+        <div
+          style={{
+            position: 'absolute', inset: 0,
+            width: '100%', height: '100%',
+            backgroundImage: model.thumbnail
+              ? `url(${model.thumbnail})`
+              : (model.id ? `url(/static/previews/${model.id}.webp)` : 'none'),
+            backgroundColor: '#0f172a',
+            backgroundSize: 'cover', backgroundPosition: 'center',
+            zIndex: 1,
+            pointerEvents: 'none',
+            opacity: viewerReady ? 0 : 1,
+            transition: 'opacity 0.6s ease',
+          }}
+        >
             <div style={{
               position: 'absolute', inset: 0,
               background: model.thumbnail
                 ? 'linear-gradient(transparent 40%, rgba(0,0,0,0.65))'
                 : 'linear-gradient(135deg, #1a2332 0%, #0f1724 50%, #1e3a5f 100%)',
             }} />
-            {/* 无任何缩略图时显示模型名 + 图标，避免纯黑 */}
             {!model.thumbnail && (
               <div style={{
                 position: 'absolute', inset: 0,
@@ -1825,16 +1988,49 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
                   padding: '0 12px', textOverflow: 'ellipsis', overflow: 'hidden', maxWidth: '90%',
                   whiteSpace: 'nowrap',
                 }}>{model.name}</span>
-                <span style={{ color: '#64748b', fontSize: 10 }}>{t.showcase.posterLoading}</span>
+                <span style={{ color: '#64748b', fontSize: 10 }}>{t.showcase.posterHoverLoad}</span>
               </div>
             )}
-            {model.thumbnail && !active && (
+            {model.thumbnail && (
               <div style={{
                 position: 'absolute', left: 10, bottom: 8,
                 color: '#fff', fontSize: 11, fontWeight: 600, textShadow: '0 1px 4px rgba(0,0,0,0.7)',
                 display: 'flex', alignItems: 'center', gap: 4,
               }}>
                 🖱 {t.showcase.posterHoverLoad} · {model.name}
+              </div>
+            )}
+          </div>
+
+        {/* ★ 加载指示器 overlay（独立于海报层，zIndex:4 > poster:1 > iframe:2）：
+            active 且 viewer 尚未就绪时，spinner+进度条浮在 iframe 正在渲染的内容之上（对齐 Showcase 截图3效果）。
+            viewerReady/isLoaded 后隐藏；超时/错误时显示原因+重试按钮。 */}
+        {active && !isLoaded && (
+          <div style={{
+            position: 'absolute', inset: 0,
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8,
+            zIndex: 4, pointerEvents: 'none',
+          }}>
+            {!loadTimedOut && !engineError && (
+              <>
+                <SogCardSpinner />
+                {progress > 0 && progress < 1 && (
+                  <div style={{ width: 100, height: 3, borderRadius: 2, background: 'rgba(255,255,255,0.15)', overflow: 'hidden' }}>
+                    <div style={{ width: `${Math.round(progress * 100)}%`, height: '100%', borderRadius: 2, background: 'linear-gradient(90deg,#6366f1,#8b5cf6)', transition: 'width 0.3s ease-out' }} />
+                  </div>
+                )}
+                <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 10, textShadow: '0 1px 3px rgba(0,0,0,0.8)' }}>{t.showcase.posterLoading}</span>
+              </>
+            )}
+            {(loadTimedOut || engineError) && (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, pointerEvents: 'auto' }}>
+                <span style={{ color: '#fca5a5', fontSize: 11, textShadow: '0 1px 3px rgba(0,0,0,0.9)' }}>{engineError || t.showcase.loadError || '加载失败'}</span>
+                <button
+                  onClick={(e) => { e.stopPropagation(); setEngineError(null); setLoadTimedOut(false); setProgress(0); setIsLoaded(false); setViewerReady(false); setActive(false); }}
+                  style={{ padding: '4px 16px', borderRadius: 6, fontSize: 10, fontWeight: 600, color: '#fff', background: 'rgba(99,102,241,0.75)', border: '1px solid rgba(255,255,255,0.15)', cursor: 'pointer', backdropFilter: 'blur(4px)' }}
+                >
+                  ↻ {t.showcase.retryLoad ?? '重试'}
+                </button>
               </div>
             )}
           </div>
@@ -1848,18 +2044,6 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
           color: '#fff', background: formatColor,
           pointerEvents: 'none',
         }}>{formatBadge}</span>
-
-        {/* Poster 预览层（单级SOG，随进度去模糊，viewerReady 后隐藏） */}
-        {showPosterLayer && model.id && !model.isStreamed && !viewerReady && (
-          <div style={{
-            position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 4,
-            backgroundImage: `url(/static/previews/${model.id}.webp)`,
-            backgroundSize: 'cover', backgroundPosition: 'center',
-            filter: `blur(${Math.round(40 * (1 - Math.min(progress, 1)))}px)`,
-            opacity: 1, transition: 'opacity 0.6s ease-in-out',
-            pointerEvents: 'none',
-          }} />
-        )}
       </div>
 
       {/* ── 卡片底部信息栏 ──

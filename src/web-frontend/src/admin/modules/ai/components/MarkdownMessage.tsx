@@ -61,8 +61,8 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
   return (
     <div className="md-body" style={{ fontSize: 14, lineHeight: 1.7, wordBreak: 'break-word' }}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        remarkPlugins={[remarkGfm as any]}
+        rehypePlugins={[rehypeHighlight as any]}
         components={{
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           a: ({ href, children }) => (

@@ -22,6 +22,8 @@ export interface ToolCall {
 export interface LLMChatOptions {
   tools?: ToolDefinition[];
   signal?: AbortSignal;
+  /** 采样温度（0~2，越低越确定）；下游 Provider 透传给模型网关 */
+  temperature?: number;
   /** 流式输出：传入即启用流式，每收到一个 token 增量回调（商业级体验必需） */
   onToken?: (delta: string) => void;
 }

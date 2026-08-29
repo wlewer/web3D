@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AnnotationViewerHandle } from './types/ModelAnnotationTypes';
+import type { AnnotationViewerHandle, PickResult } from './types/ModelAnnotationTypes';
 
 export interface IframeHandleOptions {
   /** viewer26 iframe 元素 */
@@ -36,6 +36,11 @@ export function createIframeAnnotationViewerHandle(
   const threeModel = new THREE.Object3D();
   threeModel.matrixAutoUpdate = false;
   let size = { width: 1, height: 1 };
+  // ★ 第 17 轮【根治】：缓存 viewer26 持续拾取的点（模型局部坐标）。
+  //   未实现 pickPoint 前看板只能漂浮；现通过 pick:enable + pick:hover 链路贴墙。
+  let lastPickLocal: [number, number, number] | null = null;
+  // ★ 表面法线（模型局部坐标），用于看板贴墙倾斜。缺失则看板 billboard。
+  let lastPickNormal: [number, number, number] | null = null;
 
   const onMessage = (e: MessageEvent) => {
     if (!opts.iframe.contentWindow || e.source !== opts.iframe.contentWindow) return;
@@ -44,7 +49,22 @@ export function createIframeAnnotationViewerHandle(
     // 引擎就绪后再订阅相机广播，避免消息在 iframe 未加载前丢失（P2-#7 竞态修复）
     if (m.type === 'viewer:ready') {
       opts.iframe.contentWindow?.postMessage({ type: 'camera:subscribe', enable: true }, '*');
+      // ★ 开启持续拾取（hover 模式）：viewer26 鼠标移动时回传 pick:hover（模型局部坐标）
+      opts.iframe.contentWindow?.postMessage({ type: 'pick', enable: true }, '*');
       return;
+    }
+    // ★ 拾取结果：pick:hover（持续）/ pick:result（once）都更新缓存；pick:error 清空
+    if ((m.type === 'pick:hover' || m.type === 'pick:result') && Array.isArray(m.position) && m.position.length === 3) {
+      lastPickLocal = m.position as [number, number, number];
+      // viewer26 在 pick 消息中回传表面法线（模型局部坐标）→ 贴墙倾斜所需
+      if (Array.isArray((m as any).normal) && (m as any).normal.length === 3) {
+        lastPickNormal = [(m as any).normal[0], (m as any).normal[1], (m as any).normal[2]];
+      } else {
+        lastPickNormal = null;
+      }
+    } else if (m.type === 'pick:error') {
+      lastPickLocal = null;
+      lastPickNormal = null;
     }
     if (m.type !== 'camera:state') return;
     // 矩阵以普通数组传输（viewer26 用 Array.from 发送），兼容 TS 端 Array.isArray 守卫
@@ -96,8 +116,20 @@ export function createIframeAnnotationViewerHandle(
     // 引擎无关标注层自带 rAF 主循环（每帧读 getCamera/getModel 重投影），
     // 本句柄不再起独立 rAF，故 onFrame 仅作接口兼容占位（P1-#5：消除双 rAF 竞争）。
     onFrame: () => () => {},
-    // 编辑器拾取走 editorStore 的 pick 模式（独立 postMessage 链路），此处同步占位返回 null
-    pickPoint: () => null,
+    // ★ 第 17 轮【根治】：世界坐标拾取（与 Base3DViewer 一致返回世界坐标）。
+    //   读取 viewer26 持续拾取的模型表面局部坐标 → localToWorld 转世界坐标 → 看板贴墙。
+    pickPoint: (): PickResult | null => {
+      if (!lastPickLocal) return null;
+      const v = new THREE.Vector3(lastPickLocal[0], lastPickLocal[1], lastPickLocal[2]);
+      threeModel.localToWorld(v); // 局部 → 世界
+      let normal: THREE.Vector3 | undefined;
+      if (lastPickNormal) {
+        // 局部法线 → 世界法线（仅旋转/缩放部分，transformDirection 自动归一化）
+        normal = new THREE.Vector3(lastPickNormal[0], lastPickNormal[1], lastPickNormal[2])
+          .transformDirection(threeModel.matrixWorld);
+      }
+      return { position: v, normal };
+    },
     projectLocalPoint: (local: [number, number, number]) => {
       const { width, height } = size;
       if (width <= 0 || height <= 0) return null;

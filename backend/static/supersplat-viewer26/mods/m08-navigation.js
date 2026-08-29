@@ -652,6 +652,7 @@ const patchKeyboardMeta = (desktopInput) => {
 };
 class KeyboardMouseDevice {
     moveSpeed = 4;
+    walkMoveSpeed = 4; // ★ 第 22 轮：独立步行速度（后台引擎属性页签 walkSpeed）
     orbitSpeed = 18;
     wheelSpeed = 0.06;
     mouseRotateSensitivity = 0.5;
@@ -730,7 +731,9 @@ class KeyboardMouseDevice {
         keyMove.normalize();
         const shiftMul = isWalk ? 2 : 4;
         const ctrlMul = isWalk ? 0.5 : 0.25;
-        const speed = this.moveSpeed * (this._shift ? shiftMul : this._ctrl ? ctrlMul : 1);
+        // ★ 第 22 轮：步行模式用独立 walkMoveSpeed（后台 walkSpeed），飞行模式用 moveSpeed（flySpeed）
+        const baseSpeed = isWalk ? (this.walkMoveSpeed ?? this.moveSpeed) : this.moveSpeed;
+        const speed = baseSpeed * (this._shift ? shiftMul : this._ctrl ? ctrlMul : 1);
         keyMove.mulScalar(speed);
         if (isFly) {
             flyKeyVelocity.copy(keyMove);
@@ -1115,6 +1118,42 @@ class InputController {
         this._pointerLock.attach(canvas, global, this._keyboardMouse);
         this._modeShortcuts.attach(global, this._pointerLock);
         this._inputModeTracker.attach(global);
+        // ★ 第 22 轮：从 sseConfig（URL query）应用后台引擎属性页签配置的操控参数
+        const cfg = global.config;
+        if (cfg) {
+            // 键盘/鼠标设备速度与灵敏度
+            if (cfg.flySpeed != null) this._keyboardMouse.moveSpeed = cfg.flySpeed;
+            if (cfg.walkSpeed != null) this._keyboardMouse.walkMoveSpeed = cfg.walkSpeed; // ★ 第 22 轮：独立步行速度
+            if (cfg.rotateSpeed != null) this._keyboardMouse.mouseRotateSensitivity = cfg.rotateSpeed;
+            if (cfg.zoomSpeed != null) this._keyboardMouse.wheelSpeed = cfg.zoomSpeed;
+            // 触控设备（touch/gamepad 仅单一 moveSpeed，步行速度复用 flySpeed，walkMoveSpeed 仅键盘路径生效）
+            if (cfg.flySpeed != null) this._touch.moveSpeed = cfg.flySpeed;
+            if (cfg.rotateSpeed != null) this._touch.touchRotateSensitivity = cfg.rotateSpeed;
+            if (cfg.zoomSpeed != null) this._touch.pinchSpeed = cfg.zoomSpeed;
+            // 游戏手柄
+            if (cfg.flySpeed != null) this._gamepad.moveSpeed = cfg.flySpeed;
+            if (cfg.rotateSpeed != null) this._gamepad.gamepadRotateSensitivity = cfg.rotateSpeed;
+            // 触控板
+            if (cfg.rotateSpeed != null) this._trackpad.trackpadOrbitSensitivity = cfg.rotateSpeed * 0.75;
+            if (cfg.zoomSpeed != null) this._trackpad.trackpadZoomSensitivity = cfg.zoomSpeed * 2.0;
+            // 注：rollSpeed / autoRotateSpeed / showCameraToolbar 仅 Spark/Base3DViewer 引擎支持；
+            //     viewer26 无 roll 概念（Q/E 是上下移动）、AnimController 不消费 autoRotateSpeed、无相机工具栏 UI，
+            //     故此处忽略，避免误导（后台属性页签在绑定 viewer26 时不应对其生效抱期待）。
+            // 键盘快捷键开关（默认开启；设为 false 禁用 1/2/3 模式切换 + WASD 触发）
+            if (cfg.enableKeyboard === false) {
+                // ★ 修复：ModeShortcuts 无 disable() 方法，调用会抛 TypeError → InputController 构造崩溃 → viewer 黑屏；
+                //   改用 detach() 移除 keydown 监听（含 WASD 触发 + 1/2/3 等全部快捷键）。
+                this._modeShortcuts.detach();
+                console.log('[InputControl] ⌨️ 键盘快捷键已禁用（后台属性页签配置）');
+            }
+            console.log('[InputControl] ✅ 操控参数已应用:', {
+                moveSpeed: this._keyboardMouse.moveSpeed,
+                walkMoveSpeed: this._keyboardMouse.walkMoveSpeed,
+                mouseRotateSensitivity: this._keyboardMouse.mouseRotateSensitivity,
+                wheelSpeed: this._keyboardMouse.wheelSpeed,
+                enableKeyboard: cfg.enableKeyboard !== false,
+            });
+        }
         // canvas-level signals: anything that interrupts an animation /
         // closes the settings panel / dismisses the walk hint
         ['wheel', 'pointerdown', 'contextmenu', 'keydown'].forEach((eventName) => {

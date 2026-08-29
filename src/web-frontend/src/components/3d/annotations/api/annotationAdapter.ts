@@ -38,6 +38,16 @@ export interface AnnotationApiAdapter {
    * 返回 { changes, server_time }。since 为上次 server_time（ISO8601）。
    */
   syncPull(modelId: string, token: string, since?: string): Promise<Record<string, any>>;
+  /**
+   * ★ Phase 4：发布标注快照（POST /api/v1/models/{id}/publish → metadata_json.published + 审计）。
+   * 可选方法；宿主未实现时由调用方降级为仅打开预览。
+   */
+  publishModel?(modelId: string, token: string): Promise<{ published?: { annotations: Record<string, any>[]; version?: number } }>;
+  /**
+   * ★ Phase 4：读取发布快照（GET /api/v1/models/{id}/published，无鉴权）。
+   * 未发布/失败返回 null → 调用方回退 listAnnotations。可选方法。
+   */
+  fetchPublished?(modelId: string, token?: string): Promise<{ annotations: Record<string, any>[]; version?: number } | null>;
 }
 
 /** 默认实现：走 buildApiUrl（项目标准，可被 setAnnotationApiAdapter 替换） */
@@ -85,6 +95,26 @@ export const defaultAnnotationApiAdapter: AnnotationApiAdapter = {
     });
     if (!resp.ok) throw new Error(`sync/pull HTTP ${resp.status}`);
     return resp.json();
+  },
+  async publishModel(modelId, token) {
+    const resp = await fetch(buildApiUrl(`/api/v1/models/${modelId}/publish`), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) throw new Error(`publish HTTP ${resp.status}`);
+    return resp.json();
+  },
+  async fetchPublished(modelId) {
+    try {
+      const resp = await fetch(buildApiUrl(`/api/v1/models/${modelId}/published`), {
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.status === 404 || !resp.ok) return null;
+      const j = await resp.json();
+      return j?.published ?? null;
+    } catch {
+      return null; // 网络/未发布 → 回退 listAnnotations
+    }
   },
 };
 

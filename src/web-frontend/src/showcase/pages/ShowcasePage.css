@@ -960,6 +960,12 @@
   100% { transform: translateX(242%); }
 }
 
+/* ★ SOG 卡片加载 spinner 旋转动画（SogCardSpinner 引用） */
+@keyframes sog-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .sg-modal-loading-sub {
   margin-top: 8px;
   font-size: 0.75rem;
@@ -1023,6 +1029,29 @@
   color: rgba(96,165,250,0.6);
   font-weight: 500;
 }
+
+/* ★ 第 22 轮：分享按钮（footer 内） */
+.sg-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 12px;
+  margin-left: 8px;
+  font-size: 0.72rem;
+  color: rgba(255,255,255,0.85);
+  background: linear-gradient(135deg, #1677ff 0%, #4096ff 100%);
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform .15s ease, box-shadow .15s ease, opacity .15s ease;
+}
+.sg-share-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(22,119,255,.35);
+  opacity: 1;
+}
+.sg-share-btn:active { transform: scale(.96); }
 
 /* ─── 静态模型共享 viewer 槽位（卡片内悬停预加载） ─── */
 .showcase-card-viewer-slot {

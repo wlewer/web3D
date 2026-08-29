@@ -44,11 +44,12 @@ import {
 } from './gallery.api';
 import type { GalleryModelItem } from './gallery.api';
 import { normalizeStreamUrl, isGalleryStreamModel } from './gallery.api';
-import type { RenderConfig } from '../../types/render-config';
+import type { RenderConfig, ViewerParams } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
+import { ShareModal } from '../../components/ShareModal';
 
 // 分类图标映射
 const CATEGORY_ICONS: Record<string, string> = {
@@ -163,6 +164,8 @@ interface GalleryStreamCardProps {
   hideInternalPoster?: boolean; // ★ 父组件已有自己的海报遮罩时关闭内部海报，避免重复海报
   onReady?: () => void; // ★ 真正 ready（镜头还原完成）后通知父组件
   onError?: (message?: string) => void; // ★ 加载失败通知父组件
+  /** ★ 第 22 轮：后台引擎属性页签配置的 viewerParams（透传给 iframe URL） */
+  viewerParams?: Record<string, any>;
 }
 
 /** 从模型 metadata_json 提取 modelTransform（数据库驱动的真实朝向）；
@@ -187,7 +190,7 @@ function extractModelTransform(metadata: any): { position?: number[]; rotation?:
   return result;
 }
 
-/** 构建 viewer iframe URL：传 poster 即时占位 + camera 镜头位姿 + modelTransform 模型朝向 + budget 控制加载质量 */
+/** 构建 viewer iframe URL：传 poster 即时占位 + camera 镜头位姿 + modelTransform 模型朝向 + budget 控制加载质量 + viewerParams 引擎参数 */
 function buildViewerSrc(
   streamUrl: string,
   thumbnailUrl?: string,
@@ -195,6 +198,7 @@ function buildViewerSrc(
   isModal = false,
   modelTransform?: { position?: number[]; rotation?: number[]; scale?: number[] },
   viewerBase: string = getViewerBase(),
+  viewerParams?: Record<string, any>,
 ) {
   const params = new URLSearchParams();
   params.set('content', streamUrl);
@@ -232,6 +236,12 @@ function buildViewerSrc(
     params.set('budget', '8');
   }
 
+  // ★ 第 22 轨：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
+  if (viewerParams && Object.keys(viewerParams).length > 0) {
+    const { viewerParamsToSearchParams } = require('../../core/template/viewerParams');
+    viewerParamsToSearchParams(viewerParams as any, params);
+  }
+
   return `${viewerBase}?${params.toString()}`;
 }
 
@@ -241,7 +251,7 @@ interface GalleryHoverCardProps {
   isZh: boolean;
   onDetail: (model: GalleryModelItem) => void;
   isPinned?: boolean;  // ★ 弹框打开时保持 viewer 存活，避免关闭弹框后重新加载
-  isLoaded?: boolean;  // ★ 共享 viewer 已加载，可以揭海报
+  isLoaded?: boolean;  // ★ 共享 viewer 已加载，可以揭载
   onRegisterSlot?: (id: string, el: HTMLDivElement | null) => void; // ★ 注册共享 viewer 插槽
   // ★ 2026-08-06：透传后台「3D-SOG 实验室」配置（admin → GalleryHoverCard），让后台开关真实生效
   cardHeight?: number;
@@ -249,11 +259,13 @@ interface GalleryHoverCardProps {
   cfgShowPoster?: boolean;
   cfgHoverLoad?: boolean;
   cfgHoverPreview?: boolean;
+  /** ★ 第 22 轮：后台引擎属性页签配置的 viewerParams */
+  viewerParams?: Record<string, any>;
 }
 
 function GalleryHoverCard({
   model, onDetail, isPinned = false, isLoaded = false, onRegisterSlot,
-  cardHeight, cardWidth, cfgShowPoster, cfgHoverLoad,
+  cardHeight, cardWidth, cfgShowPoster, cfgHoverLoad, viewerParams,
 }: GalleryHoverCardProps) {
   const t = getT();
   const [hovering, setHovering] = useState(false);
@@ -324,7 +336,7 @@ function GalleryHoverCard({
       {/* 3D 容器：流式悬停加载，非流式始终装载（海报覆盖直到定位完成） */}
       {shouldShow3D && (
         <div className="gallery-card-3d" onClick={e => e.stopPropagation()}>
-          {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} onReady={() => setStreamRevealed(true)} hideInternalPoster /> : (
+          {isStreaming ? <GalleryStreamCard model={model} autoPlay={true} onReady={() => setStreamRevealed(true)} hideInternalPoster viewerParams={viewerParams} /> : (
             // ★ 非流式模型使用共享 viewer 插槽，GalleryPage 通过 createPortal 把同一个实例注入这里或弹框
             <div
               ref={(el) => onRegisterSlot?.(model.id, el)}
@@ -370,7 +382,7 @@ function GalleryHoverCard({
   );
 }
 
-function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError }: GalleryStreamCardProps) {
+function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError, viewerParams }: GalleryStreamCardProps) {
   const t = getT();
   // ★ 2026-08-06 修复：GalleryStreamCard 此前直接用 `isZh`（未定义），导致页面渲染异常。
   //   isZh 需从 useTranslation 获取，与 GalleryHoverCard 一致。
@@ -678,7 +690,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
         <iframe
           ref={iframeRef}
           className="gallery-stream-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, readOnly, extractModelTransform(model.metadata_json), viewerBasePath)}
+          src={buildViewerSrc(streamUrl, model.thumbnail_url, cameraParams, readOnly, extractModelTransform(model.metadata_json), viewerBasePath, viewerParams)}
           title={model.name}
           loading={autoPlay ? 'eager' : 'lazy'}
           allow="xr-spatial-tracking"
@@ -798,6 +810,22 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   //   的 viewer 路径，替换首页硬编码的 getViewerBase()。首屏用兜底路径，解析完成后升级。
   //   ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
   const [, setViewerBasePath] = useState<string>(getViewerBase());
+  // ★ 第 22 轮：收集后台「属性」页签参数（entry_params），传递给 viewer 卡片实现动态操控控制
+  const [resolvedEntryParams, setResolvedEntryParams] = useState<ViewerParams>({});
+  // ★ 第 22 轮：从 entryParams 提取操控相关字段（过滤 undefined/null，不覆盖卡片布局默认）
+  //   后台配置优先于卡片内置默认；未配置的字段保持卡片 compact/featured 微调逻辑。
+  const engineControlParams = useMemo(() => {
+    const controlKeys: (keyof ViewerParams)[] = [
+      'fov', 'autoRotateSpeed', 'dampingFactor', 'flySpeed', 'walkSpeed',
+      'rollSpeed', 'rotateSpeed', 'zoomSpeed', 'showCameraToolbar', 'enableKeyboard',
+    ];
+    const out: Record<string, any> = {};
+    for (const k of controlKeys) {
+      const v = resolvedEntryParams[k];
+      if (v !== undefined && v !== null) out[k] = v;
+    }
+    return out;
+  }, [resolvedEntryParams]);
   // ★ 依赖用原始值而非对象引用：父组件每次渲染若产生新的 menuEngine 对象会导致无限重解析
   const menuEngineKey = menuEngine?.engine_key ?? '';
   const menuEngineVersion = menuEngine?.version ?? '';
@@ -821,7 +849,12 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
           }
         : null,
     })
-      .then((res) => { if (alive && res.viewerPath) setViewerBasePath(res.viewerPath); })
+      .then((res) => {
+        if (!alive) return;
+        if (res.viewerPath) setViewerBasePath(res.viewerPath);
+        // ★ 第 22 轮：透传后台属性参数（可能为空对象表示无覆盖）
+        if (res.entryParams) setResolvedEntryParams(res.entryParams);
+      })
       .catch(() => { /* 保持兜底路径 */ });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -844,6 +877,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   const [detailProgress, setDetailProgress] = useState(0); // ★ 弹框加载进度（0-100）
   const [instantPosterUrl, setInstantPosterUrl] = useState<string | null>(null); // ★ 弹框打开瞬间的海报（高清截图/缩略图）
   const [loadedModelIds, setLoadedModelIds] = useState<Set<string>>(new Set()); // ★ 已加载模型 ID，驱动网格海报隐藏
+  const [shareModalOpen, setShareModalOpen] = useState(false); // ★ 分享弹窗（第 22 轮新增）
 
   // ★ 弹框零等待：共享 viewer + Portal 机制
   // 同一个模型只保留一个 UniversalGaussianCardV3 实例，通过 createPortal 在网格/弹框之间移动，
@@ -1433,6 +1467,8 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                   cfgShowPoster={showPoster}
                   cfgHoverLoad={hoverLoad}
                   cfgHoverPreview={hoverPreview}
+                  // ★ 第 22 轮：透传后台引擎属性页签 viewerParams
+                  viewerParams={resolvedEntryParams}
                 />
               ))}</section>
 
@@ -1543,6 +1579,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                     hideInternalPoster
                     onReady={() => setIsModalReady(true)}
                     onError={(msg) => setDetailError(msg || t.gallery.streamLoadFailed)}
+                    viewerParams={resolvedEntryParams}
                   />
                 </div>
               ) : (
@@ -1612,6 +1649,15 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                     <span>📦 {formatFileSize(detailModel.file_size)}</span>
                     <span>🏷️ {getCategoryLabel(detailModel.category, isZh)}</span>
                   </div>
+                  {/* ★ 分享按钮：生成二维码 + 链接 + 嵌入代码（第 22 轮新增 · 交付必备） */}
+                  <div style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>
+                    <button
+                      className="gallery-share-btn"
+                      onClick={() => setShareModalOpen(true)}
+                    >
+                      🔗 {isZh ? '分享作品' : 'Share'}
+                    </button>
+                  </div>
                   <p className="gallery-modal-hint">
                     🖱️ {t.gallery.dragHint}
                   </p>
@@ -1620,6 +1666,17 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             </div>
           </div>
         </div>
+      )}
+
+      {/* ★ 分享弹窗（第 22 轮新增 · 交付必备） */}
+      {shareModalOpen && detailModel && (
+        <ShareModal
+          modelName={detailModel.name}
+          modelId={detailModel.id}
+          onClose={() => setShareModalOpen(false)}
+          isZh={isZh}
+          published={!!detailModel.metadata_json?.published}
+        />
       )}
 
       {/* ★ 共享 viewer 池：每个非流式模型只保留一个实例，通过 createPortal 在网格/弹框之间移动 */}
@@ -1648,6 +1705,8 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
             enableControls={true}
             autoRotate={true}
             autoRotateSpeed={isCompact ? 0.5 : 1.0}
+            // ★ 第 22 轮：后台「属性」页签操控参数（引擎级默认，覆盖上方 autoRotateSpeed 等）
+            {...engineControlParams}
             showParticles={true}
             particleSize={isCompact ? 0.05 : undefined}
             showPlatform={!isCompact}

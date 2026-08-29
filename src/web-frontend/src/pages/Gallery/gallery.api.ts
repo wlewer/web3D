@@ -54,6 +54,23 @@ export async function fetchPublicModels(params?: {
 }
 
 /**
+ * 精确查询单个公开模型（/view/:id 分享页用）。
+ * 调用 GET /api/v1/models/public?id=xxx，后端跳过分页直接按 ID 定位。
+ * 返回模型对象或 null（不存在/未审核时）。
+ */
+export async function fetchPublicModelById(modelId: string): Promise<GalleryModelItem | null> {
+  try {
+    const url = `${API_BASE}/models/public?id=${encodeURIComponent(modelId)}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data: GalleryListResponse = await res.json();
+    return data.data?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 从后端 API 获取模型分类列表
  */
 export async function fetchModelCategories(): Promise<string[]> {

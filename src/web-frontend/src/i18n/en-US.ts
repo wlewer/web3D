@@ -341,6 +341,9 @@ export const enUS = {
     posterHoverLoad: 'Hover to load',
     fullscreenPreview: 'Fullscreen preview',
     emptySog: 'No SOG / streaming models in database',
+    loadTimeout: 'Load timed out',
+    loadError: 'Failed to load',
+    retryLoad: 'Retry',
     supports: 'Supports',
     // Engine descriptions
     engIframe: 'Streaming playback / best compatibility',

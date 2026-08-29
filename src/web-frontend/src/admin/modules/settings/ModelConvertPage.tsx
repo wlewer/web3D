@@ -23,7 +23,7 @@ import {
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, FileTextOutlined, DeleteOutlined, WarningOutlined,
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined, StopOutlined,
-  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined,
+  PauseCircleOutlined, PlayCircleOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '@/admin/modules/model/api';
@@ -62,7 +62,7 @@ interface ConvertRecord {
   sourceFormat: string;
   targetFormat: string;
   fileSize: string;
-  status: 'pending' | 'queued' | 'converting' | 'paused' | 'completed' | 'partial' | 'failed';
+  status: 'pending' | 'queued' | 'converting' | 'running' | 'paused' | 'completed' | 'partial' | 'failed' | 'waiting';
   progress: number;
   message: string;
   outputPath?: string;
@@ -122,6 +122,7 @@ const ModelConvertPage: React.FC = () => {
         const elapsed = Math.floor((Date.now() - startTime) / 1000);
         const elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒` : `${elapsed}秒`;
 
+        const rec = records.find((x) => x.id === recordId);
         if (data.status === 'completed') {
           clearInterval(timer);
           pollTimers.current.delete(recordId);
@@ -140,7 +141,7 @@ const ModelConvertPage: React.FC = () => {
           ));
           // ★ 只对"本轮轮询期间从运行中变为完成"的任务弹窗
           //   loadHistory 加载的已完成记录不弹（避免每次刷新都弹）
-          const wasRunning = r.status === 'converting' || r.status === 'running';
+          const wasRunning = rec?.status === 'converting' || rec?.status === 'running';
           if (wasRunning) {
             message.success({ content: `转换完成: ${data.message || ''}`, key: `convert-ok-${taskId}`, duration: 3 });
           }
@@ -161,7 +162,7 @@ const ModelConvertPage: React.FC = () => {
           if (!isOom) {
             message.error(`转换失败: ${msg}`);
           } else {
-            message.warning(`转换因内存不足终止（${record.fileName}）`);
+            message.warning(`转换因内存不足终止（${rec?.fileName ?? ''}）`);
           }
           return;
         }
@@ -263,12 +264,11 @@ const ModelConvertPage: React.FC = () => {
       } catch { /* ignore */ }
 
       // ★ 用 taskId 去重 + 本地已完成记录覆盖 DB 过期状态
-      const dbTaskIds = new Set(dbRecords.map(r => r.taskId).filter(Boolean));
       const merged: ConvertRecord[] = [];
       const seenTaskIds = new Set<string>();
 
       for (const dbR of dbRecords) {
-        const tid = dbR.taskId;
+        const tid = dbR.taskId ?? '';
         seenTaskIds.add(tid);
         // 如果本地有同一任务的已完成/失败记录，用本地的（更准确）
         const localDone = localCompletedMap.get(tid);
@@ -367,8 +367,8 @@ const ModelConvertPage: React.FC = () => {
     setLibraryLoading(true);
     try {
       // ★ 复用 modelApi.getList（与 /admin/models 一致），避免独立 axios 路径差异
-      // 注意：后端参数名是 snake_case (page_size)，不是 camelCase
-      const res = await modelApi.getList({ page: 1, page_size: 200 });
+      // 注意：IModelListParams 用 camel(pageSize)，modelApi 层负责转 snake 下发后端
+      const res = await modelApi.getList({ page: 1, pageSize: 200 });
       const body = res.data as any;
       allModels.current = body.data || [];
       // 显示所有可转换为流式格式的 GSplat 模型（含已转换过的，后者标记"已转"不可选）
@@ -779,7 +779,7 @@ const ModelConvertPage: React.FC = () => {
               <Button
                 size="small" type="primary" ghost
                 loading={retryLoading === r.taskId}
-                onClick={() => handleRetry(r.taskId, r.fileName)}
+                onClick={() => handleRetry(r.taskId ?? '', r.fileName)}
               >
                 补全转换
               </Button>
@@ -809,7 +809,7 @@ const ModelConvertPage: React.FC = () => {
               )}
               <Tooltip title={fullUrl || r.outputPath + '\n(点击打开文件夹)'}>
                 <a
-                  onClick={() => { const tidMatch = r.outputPath.match(/converted[/\\]([a-f0-9-]+)/); handleOpenDir(tidMatch?.[1] || r.taskId); }}
+                  onClick={() => { const op = r.outputPath; const tidMatch = op ? op.match(/converted[/\\]([a-f0-9-]+)/) : null; handleOpenDir((tidMatch?.[1] || r.taskId) ?? ''); }}
                   style={{ fontSize: 11, color: token.colorPrimary, cursor: 'pointer' }}
                 >
                   {displayPath}
@@ -846,7 +846,7 @@ const ModelConvertPage: React.FC = () => {
               {/* ★ 有 taskId 就显示可点击路径 */}
               {r.taskId && (
                 <a
-                  onClick={() => handleOpenDir(r.taskId)}
+                  onClick={() => handleOpenDir(r.taskId || '')}
                   style={{ fontSize: 10, color: token.colorTextSecondary, cursor: 'pointer' }}
                 >
                   converted/{r.taskId.slice(0, 8)}...
@@ -871,7 +871,7 @@ const ModelConvertPage: React.FC = () => {
               )}
               <Tooltip title={`${fullDirPath}\n${r.message || ''}\n(点击打开文件夹)`}>
                 <a
-                  onClick={() => handleOpenDir(r.taskId)}
+                  onClick={() => handleOpenDir(r.taskId || '')}
                   style={{ fontSize: 11, color: isPartial ? token.colorWarning : token.colorTextSecondary, cursor: 'pointer' }}
                 >
                   {convertedPath}

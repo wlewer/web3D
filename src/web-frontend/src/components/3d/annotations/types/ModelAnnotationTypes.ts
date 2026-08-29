@@ -20,7 +20,7 @@ import type * as THREE from 'three';
  * - 'pin'：点标注（默认，兼容历史数据）
  * - 'rect'：矩形区域热点（园区楼栋红框），配合 corners 渲染
  */
-export type AnnotationKind = 'pin' | 'rect' | 'text' | 'measure' | 'shape';
+export type AnnotationKind = 'pin' | 'rect' | 'text' | 'measure' | 'shape' | 'hazard' | 'screen';
 
 /**
  * 空间标注内核：标注层级（park→building→floor→device）。
@@ -262,6 +262,14 @@ export interface AnnotationScreenPos {
   distance: number;
 }
 
+/** 世界坐标拾取结果（点击模型表面） */
+export interface PickResult {
+  /** 命中点的世界坐标 */
+  position: THREE.Vector3;
+  /** 命中表面的世界法线（有几何时可提供；用于看板贴墙倾斜）。缺失则看板退化为 billboard。 */
+  normal?: THREE.Vector3;
+}
+
 /** 外部提供给Layer的viewer句柄（从children viewer ref 提取） */
 export interface AnnotationViewerHandle {
   /** 获取模型对象 */
@@ -277,8 +285,11 @@ export interface AnnotationViewerHandle {
   getModelScale?: () => number;
   /** 获取容器尺寸 */
   getSize: () => { width: number; height: number };
-  /** 世界坐标拾取（点击模型表面返回世界坐标） */
-  pickPoint: (clientX: number, clientY: number) => THREE.Vector3 | null;
+  /**
+   * 世界坐标拾取（点击模型表面返回世界坐标 + 可选表面法线）。
+   * @returns 命中结果；未命中返回 null。normal 缺失时看板退化为朝向相机的 billboard。
+   */
+  pickPoint: (clientX: number, clientY: number) => PickResult | null;
   /** 将模型局部坐标投影到容器屏幕坐标（调试用，可选） */
   projectLocalPoint?: (local: [number, number, number]) => { x: number; y: number; z: number } | null;
   /** 监听相机变化（每帧回调） */

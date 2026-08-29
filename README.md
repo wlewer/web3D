@@ -130,6 +130,29 @@ deploy.bat --reload      # 加载镜像 + 启动全部容器 + 自检
 - 登录页：`http://<服务器IP>/login.html`
 - 后端 API：`http://<服务器IP>/api/v1/...`（nginx 已正确代理，不再剥离 `/api` 前缀）
 
+### 4.4 手动备用部署（deploy.bat 异常时）
+
+若 `deploy.bat` 启动后仅打印几行 `[DEBUG]` 就停在 `Press any key to continue`（无 `[ERROR]`、无 `loading offline images`），说明该 bat 在本机被写入了隐藏字符/BOM，batch 解析器跳过了中间逻辑。此时**不要反复重试 bat**，直接用等价手动命令：
+
+```bat
+cd /d release-offline\backend
+for %f in (images\*.tar) do docker load -i "%f"
+docker compose -f docker-compose.offline.yml up -d
+```
+
+- 第 1 行加载 `images/` 下全部镜像 tar，等价于 deploy.bat 的镜像加载段。
+- 第 2 行 `docker compose up -d` 启动全部容器，等价于 deploy.bat 的启动段。
+
+**镜像变成 `<none>:<none>` 的补救**：`docker load` 后某镜像在 Docker Desktop 显示为 `<none>:<none>`（如 `web3d-backend` 变悬空），`docker compose` 会因找不到 `image: web3d-backend:offline` 这个 tag 而失败。手动补回 tag：
+
+```bat
+docker tag 8801dc348400 web3d-backend:offline   # 把 <镜像ID> 换成实际 Image ID
+```
+
+全部跑通后清理悬空/旧镜像释放空间：`docker image prune -f`。
+
+> 排查前提：先确认 `release-offline\backend\images\*.tar` 已完整解压（应 10 个 tar）。手动命令绕过一切 bat 判断逻辑，是最终兜底方案。
+
 ---
 
 ## 五、排错速查
@@ -141,6 +164,7 @@ deploy.bat --reload      # 加载镜像 + 启动全部容器 + 自检
 | 整表数据为 0 但 SQLite 有 | CHECK 约束过期 / 非 ORM 表未建 | 启动日志有 `[SchemaSync]` 行；确认 `database/migrations` 有建表脚本 |
 | 某张表"relation does not exist" | 非 ORM 表漏写建表脚本 | 在 `database/migrations/` 补 `CREATE TABLE IF NOT EXISTS` |
 | 升级镜像后旧数据没了 | 误删了 postgres 数据卷 | 不要删 `web3d-postgres` 的数据卷；`docker compose down` 不删卷 |
+| `deploy.bat` 卡在 `Press any key`、无 `[ERROR]` 无 `loading` | bat 文件隐藏字符/BOM 致解析异常 | 改用 4.4 手动命令；或 `findstr /n pause deploy.bat` 确认是否仅 1 个 pause |
 
 ---
 

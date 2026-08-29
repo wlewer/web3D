@@ -341,6 +341,9 @@ export const zhCN = {
     posterHoverLoad: '悬停加载',
     fullscreenPreview: '全屏预览',
     emptySog: '数据库中暂无 SOG / 流式模型',
+    loadTimeout: '加载超时',
+    loadError: '加载失败',
+    retryLoad: '重试',
     supports: '支持',
     // 引擎描述
     engIframe: '流式播放 / 兼容性最好',

@@ -733,6 +733,7 @@ SERVICE_ENDPOINTS_DEFAULTS = {
     "minio_endpoint": "http://localhost:9000",
     "hunyuan3d_endpoint": "",
     "node_service_endpoint": "http://localhost:3001",
+    "share_base_url": "",  # ★ 分享链接基础地址（二维码/嵌入代码用，手机扫码可访问的域名或IP:端口）
 }
 
 SERVICE_ENDPOINTS_LABELS = {
@@ -741,6 +742,7 @@ SERVICE_ENDPOINTS_LABELS = {
     "minio_endpoint": "MinIO对象存储端点",
     "hunyuan3d_endpoint": "腾讯混元3D端点",
     "node_service_endpoint": "Node.js 转换服务",
+    "share_base_url": "分享链接基础地址",
 }
 
 SERVICE_ENDPOINTS_PLACEHOLDERS = {
@@ -749,6 +751,7 @@ SERVICE_ENDPOINTS_PLACEHOLDERS = {
     "minio_endpoint": "例如: http://minio.your-domain.com:9000",
     "hunyuan3d_endpoint": "例如: https://hunyuan3d.tencentcloudapi.com",
     "node_service_endpoint": "例如: http://localhost:3001",
+    "share_base_url": "例如: https://www.your-domain.com（手机扫码可访问的地址）",
 }
 
 
@@ -796,6 +799,7 @@ async def get_service_endpoints(
             "minio_endpoint": getattr(app_settings, 'MINIO_ENDPOINT', 'http://localhost:9000'),
             "hunyuan3d_endpoint": getattr(app_settings, 'HUNYUAN3D_ENDPOINT', ''),
             "node_service_endpoint": getattr(app_settings, 'NODE_SERVICE_URL', 'http://localhost:3001'),
+            "share_base_url": getattr(app_settings, 'SHARE_BASE_URL', ''),
         }
 
         items = []
@@ -828,9 +832,9 @@ async def get_service_endpoints(
 @router.get("/service-endpoints/public")
 async def get_service_endpoints_public(db: AsyncSession = Depends(get_db)):
     """
-    公开只读端点：仅暴露 api_base_url，供前端启动时动态发现后端地址。
+    公开只读端点：仅暴露 api_base_url 和 share_base_url，供前端启动时动态发现。
     无需认证（前端 bootstrap 尚未登录即可调用，且走同源 Nginx 反代）。
-    不做任何密钥/内部端点泄露，仅返回前端渲染所需的主机前缀。
+    不做任何密钥/内部端点泄露，仅返回前端渲染所需的主机前缀和分享基础地址。
     """
     try:
         from app.config import settings as app_settings
@@ -841,10 +845,14 @@ async def get_service_endpoints_public(db: AsyncSession = Depends(get_db)):
         setting = result.scalar_one_or_none()
         stored_values = setting.value if setting else {}
 
-        env_val = getattr(app_settings, 'API_BASE_URL', '') or ''
-        api_base_url = (stored_values.get('api_base_url') or env_val or '').strip()
+        env_api_base = getattr(app_settings, 'API_BASE_URL', '') or ''
+        api_base_url = (stored_values.get('api_base_url') or env_api_base or '').strip()
 
-        return {"api_base_url": api_base_url}
+        # ★ 分享链接基础地址（二维码/嵌入代码用）
+        env_share_base = getattr(app_settings, 'SHARE_BASE_URL', '') or ''
+        share_base_url = (stored_values.get('share_base_url') or env_share_base or '').strip()
+
+        return {"api_base_url": api_base_url, "share_base_url": share_base_url}
     except Exception as e:
         logger.error(f"Failed to get public service endpoint: {str(e)}")
         # 失败时静默返回空，前端回退到同源默认

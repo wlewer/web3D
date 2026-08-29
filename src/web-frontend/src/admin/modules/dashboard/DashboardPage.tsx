@@ -217,6 +217,7 @@ const Dashboard: React.FC = () => {
       <Card title="最近活动" variant="borderless">
         <UnifiedTable
           storageKey="admin_dashboard_activity"
+          rowKey="id"
           dataSource={activities}
           columns={columns}
           loading={activityLoading}

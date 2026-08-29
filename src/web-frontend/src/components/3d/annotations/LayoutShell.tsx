@@ -63,11 +63,12 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 );
 
 const LAYOUT_CSS = `
-.ae-layout{display:flex;flex-direction:column;height:100%;background:var(--bg,#0d0f15);color:var(--text,#e6e9f2)}
+.ae-layout{display:flex;flex-direction:column;height:100%;min-height:100vh;background:var(--bg,#0d0f15);color:var(--text,#e6e9f2)}
 .ae-layout-topbar{flex-shrink:0}
 .ae-layout-main{flex:1;display:flex;overflow:hidden}
-.ae-layout-left{flex-shrink:0}
+/* ★ 左右列设为 flex：让内部面板(.aeed-right/.aeed-toolbar)作为 flex 子项撑满整列高度，模型列表/标注列表才能滚满 */
+.ae-layout-left{flex-shrink:0;display:flex}
 .ae-layout-center{flex:1;position:relative;overflow:hidden}
-.ae-layout-right{flex-shrink:0}
+.ae-layout-right{flex-shrink:0;display:flex}
 .ae-layout-statusbar{flex-shrink:0}
 `;

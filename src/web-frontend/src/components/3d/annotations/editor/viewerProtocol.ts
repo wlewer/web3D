@@ -17,7 +17,9 @@ export type ViewerInMsg =
   | { type: 'pick'; enable?: boolean; once?: boolean }
   | { type: 'focus'; position: Vec3; duration?: number }
   | { type: 'background'; mode: 'color'; color: string }
-  | { type: 'background'; mode: 'gradient'; gradient: { from: string; to: string } }
+  // ★ angle 可选：引擎若不认识该字段会整体忽略，属向后兼容扩展。
+  //   打通数据链路的意义在于——将来引擎支持渐变方向时无需再改前端协议。
+  | { type: 'background'; mode: 'gradient'; gradient: { from: string; to: string; angle?: number } }
   | { type: 'background'; mode: 'image'; imageUrl: string }
   | { type: 'background'; mode: 'skybox'; skyboxUrl: string }
   | {

@@ -243,6 +243,14 @@ class Settings(BaseSettings):
     AI_DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
     AI_DEEPSEEK_MODEL: str = "deepseek-chat"
 
+    # img2threejs 视觉大模型（图像转 3D 代码的核心「大脑」）
+    # 需要支持图像输入的多模态模型（纯文本模型 deepseek-chat / qwen-plus 不支持看图）。
+    # 阿里百炼的 qwen-vl-max / qwen2-vl-72b-instruct 等；OpenAI 的 gpt-4o / gpt-4o-mini。
+    # 本地无需 GPU：大模型推理在云服务端完成，forge 确定性脚本跑在 CPU。
+    AI_IMG2THREEJS_MODEL: str = "qwen-vl-max"
+    # 视觉模型供应商：aliyun / openai（复用对应 base_url + api_key）
+    AI_IMG2THREEJS_PROVIDER: str = "aliyun"
+
     # ==================== LLM 模型配置加密（AI 助手模型 Key Fernet）====================
     # 必须固定写入 .env（LLM_KEY_ENCRYPTION_KEY=...），否则 crypto 用进程内随机 key，
     # 重启后所有已存密文（llm_model_configs.api_key_enc）无法解密（P0 铁律，v0.2.18 教训）。

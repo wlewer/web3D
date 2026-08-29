@@ -17,6 +17,7 @@ export const TOOLS: { id: ToolType; icon: string; label: string; labelZh: string
   { id: 'measure', icon: '📏', label: 'Measure', labelZh: '测量', shortcut: 'M' },
   { id: 'shape', icon: '◇', label: 'Shape', labelZh: '形状', shortcut: 'G' },
   { id: 'layer', icon: '☰', label: 'Layers', labelZh: '图层', shortcut: 'L' },
+  { id: 'screen', icon: '🖥️', label: 'Screen', labelZh: '数据屏', shortcut: 'X' },
 ];
 
 /** 预设颜色板（PS 风格） */
@@ -58,8 +59,8 @@ export const TOOL_SETTINGS: Record<ToolType, ToolSettings | null> = {
   },
   measure: {
     titleZh: '测距', titleEn: 'Measure', icon: '📏', defaultType: 'measure',
-    descZh: '在模型上创建测距标注。当前为单点，后续阶段升级为两点自动计算距离。',
-    descEn: 'Create a distance measurement annotation. Later phases support two-point auto distance.',
+    descZh: '在模型上点击两点自动计算直线距离（单位随场景坐标，默认米）。',
+    descEn: 'Click two points on the model to auto-compute straight-line distance (unit follows scene coords, default m).',
     fields: [
       { key: 'unit', labelZh: '单位', labelEn: 'Unit', type: 'select', options: ['mm', 'cm', 'm', 'km', 'in', 'ft', 'px', 'deg'], defaultValue: 'cm', apply: (v) => ({ measureUnit: v }) },
       { key: 'decimals', labelZh: '小数位', labelEn: 'Decimals', type: 'select', options: ['0', '1', '2', '3'], defaultValue: '2', apply: (v) => ({ decimals: Number(v) }) },
@@ -83,7 +84,28 @@ export const TOOL_SETTINGS: Record<ToolType, ToolSettings | null> = {
     descEn: 'Click two corners to draw a rectangle region (rendered via corners).',
     fields: [],
   },
-  layer: null,
+  hazard: {
+    titleZh: '危险', titleEn: 'Hazard', icon: '⚠️', defaultType: 'hazard',
+    descZh: '在模型表面放置危险/告警标识。红色脉冲徽章，适合隐患点标记。',
+    descEn: 'Place a hazard warning badge (red pulsing) for danger spots.',
+    fields: [
+      { key: 'color', labelZh: '默认颜色', labelEn: 'Color', type: 'color', defaultValue: '#ff4757', apply: (v) => ({ color: v || '#ff4757' }) },
+    ],
+  },
+  screen: {
+    titleZh: '数据屏', titleEn: 'Screen', icon: '🖥️', defaultType: 'screen',
+    descZh: '在模型表面放一块实时数据屏（KPI+趋势，数据驱动），看板长在模型上。',
+    descEn: 'Place a live data screen (KPI + trend) anchored to the model, data-driven.',
+    fields: [
+      { key: 'size', labelZh: '大小', labelEn: 'Size', type: 'slider', min: 12, max: 48, step: 1, unit: 'px', defaultValue: 24, apply: (v) => ({ size: v }) },
+    ],
+  },
+  layer: {
+    titleZh: '图层', titleEn: 'Layers', icon: '☰', defaultType: 'pin',
+    descZh: '图层管理在右侧「标注列表」中完成：可按类型/状态筛选、批量显隐、排序与删除。点击列表项即可在画布中定位并选中。',
+    descEn: 'Layer management lives in the right-side "标注列表" tab: filter by type/status, toggle visibility, reorder and delete. Click a list item to focus it on the canvas.',
+    fields: [],
+  },
 };
 
 /** 根据 activeTool 生成默认标注 title */

@@ -20,14 +20,18 @@ interface RawToolCall {
 export class ModelConfigProvider implements LLMProvider {
   readonly id = 'model-config';
 
-  constructor(private configId: string) {}
+  private configId: string;
+
+  constructor(configId: string) {
+    this.configId = configId;
+  }
 
   /**
    * 用箭头函数绑定调用方为 window（ESM 下裸 fetch 引用在
    * `this.fetchImpl(...)` 写法里 receiver 是 Provider 实例，
    * 会被 V8 抛 "Failed to execute 'fetch' on 'Window': Illegal invocation"）。
    */
-  private _fetch: typeof fetch = (url, init) => (globalThis as Window).fetch(url, init);
+  private _fetch: typeof fetch = (url, init) => globalThis.fetch(url, init);
 
   async chat(messages: LLMMessage[], options: LLMChatOptions = {}): Promise<LLMChatResult> {
     const tools = options.tools?.map((t: ToolDefinition) => ({

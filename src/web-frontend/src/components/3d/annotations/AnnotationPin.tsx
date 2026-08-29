@@ -5,13 +5,16 @@
  * - 支持编号/图标/自定义颜色
  * - 激活态 / 悬停态 / 编辑态
  * - ★ 位置由 Layer 的 rAF 原生 DOM 更新（innerRef），React 不参与每帧渲染
- * - 呼吸动画
+ * - ★ 选中态交互（8 角缩放 + 三点菜单）由共享组件 AnnotationCardChrome 提供（媒体卡/屏幕卡统一）
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 import React from 'react';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
 import { getT } from '../../../i18n';
+import { AnnotationCardChrome } from './renderers/AnnotationCardChrome';
+import { useEditorStore } from './editor/editorStore';
+import type { CardMenuActions } from './cardMenuRegistry';
 
 export interface AnnotationPinProps {
   annotation: ModelAnnotation;
@@ -25,7 +28,7 @@ export interface AnnotationPinProps {
   innerRef?: (el: HTMLDivElement | null) => void;
   onClick?: (e: React.MouseEvent, ann: ModelAnnotation) => void;
   onDelete?: (e: React.MouseEvent, ann: ModelAnnotation) => void;
-  /** ★ G：媒体标注 8 角点选择框拖拽缩放 */
+  /** ★ 媒体标注 8 角点选择框拖拽缩放（转交 AnnotationCardChrome） */
   onResizeMedia?: (w: number, h: number) => void;
   onResizeStart?: () => void;
   onResizeEnd?: () => void;
@@ -34,9 +37,6 @@ export interface AnnotationPinProps {
   onMoveDelta?: (annId: string, startPos: [number, number, number], dx: number, dy: number) => void;
   onMoveEnd?: (annId: string) => void;
 }
-
-/** 8 控制柄方向（4 角 + 4 边中点） */
-const HANDLE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 
 export const AnnotationPin: React.FC<AnnotationPinProps> = ({
   annotation,
@@ -58,79 +58,44 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
 }) => {
   const color = annotation.color || defaultColor;
   const size = active ? pinSize + 6 : pinSize;
-  // ★ media 渲染：有图片/视频时，Pin 变成真实内容卡（logo/海报贴附模型表面）
   const hasMedia = !!annotation.media?.dataUrl;
-  // ★ G：保存 pin DOM（读 Layer 设置的 --ann-scale 距离缩放因子，拖拽时换算基础尺寸）
+  // ★ 保存 pin DOM（读 Layer 设置的 --ann-scale 距离缩放因子，拖拽时换算基础尺寸）
   const pinDomRef = React.useRef<HTMLDivElement | null>(null);
-  // ★ C：媒体卡整体拖拽状态（不存 React state，避免每帧重渲染；用 ref 存 start/sx/sy）
+  // ★ 媒体卡整体拖拽状态（不存 React state，避免每帧重渲染）
   const dragRef = React.useRef<{ annId: string; sx: number; sy: number; startPos: [number, number, number] } | null>(null);
+  /**
+   * ★ 本次 pointerdown 是否真的产生了拖拽位移。
+   *   用途有二：
+   *   1) 没位移就不调 onMoveEnd → 不会往撤销栈里压一条「什么都没变」的废记录；
+   *   2) 有位移就吞掉紧随其后的 click → 否则拖完松手，onClick 会把「点已选中项」判成
+   *      取消选中（selectedId === ann.id → null），表现为「一拖就掉选中、8 角消失」。
+   *   ⚠ 必须「一次性消费 + 超时兜底」：若在元素外松手，浏览器不会补发 click，
+   *     标志会残留到下一次单击并把那次点击也吞掉（表现为"点不动了"）。
+   */
+  const movedRef = React.useRef(false);
+  const movedTimerRef = React.useRef(0);
   const lastMoveTsRef = React.useRef(0);
-
-  // ★ G：8 角点拖拽缩放（角点默认保持长宽比，Shift 自由；边点单方向）
-  // ★ 性能优化 v2：rAF 节流同步 store（每帧最多一次 onResizeMedia → updateAnnotation）。
-  //   Layer rAF 读新 ann.mediaWidth/mediaHeight 自然更新 DOM 尺寸（单一写入者），
-  //   彻底避免 "React 渲染 vs rAF 覆盖 width" 双写入冲突导致的"乱跑"。
-  const handleResizeDown = (dir: string) => (e: React.PointerEvent) => {
-    e.stopPropagation();
-    e.preventDefault();
-    const el = pinDomRef.current;
-    if (!el) return;
-    // ★ Pointer Capture：把后续 pointer 事件锁定到控制柄，鼠标移出控制柄
-    //   （落到 iframe/overlay pointer-events:none 区域）也能持续收到 move/up
-    const nativeTarget = (e.nativeEvent as any).target as Element | null;
-    try { nativeTarget?.setPointerCapture?.(e.pointerId); } catch { /* 个别环境不支持 */ }
-    const scale = parseFloat(el.style.getPropertyValue('--ann-scale')) || 1;
-    const startW = annotation.mediaWidth ?? 40;
-    const startH = annotation.mediaHeight ?? 40;
-    const aspect = startH > 0 ? startW / startH : 1;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    let pendingW = startW;
-    let pendingH = startH;
-    let rafId = 0;
-    const scheduleSync = () => {
-      if (rafId) return; // 已在帧队列中
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        onResizeMedia?.(pendingW, pendingH);
-      });
-    };
-    onResizeStart?.();
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - sx) / scale;
-      const dy = (ev.clientY - sy) / scale;
-      let w = startW;
-      let h = startH;
-      if (dir.includes('e')) w = startW + dx;
-      if (dir.includes('w')) w = startW - dx;
-      if (dir.includes('s')) h = startH + dy;
-      if (dir.includes('n')) h = startH - dy;
-      // ★ 角点（nw/ne/se/sw）默认等比；按 Shift 自由缩放
-      //   双保险读 shift 状态：getModifierState + shiftKey
-      const isShift = (ev as any).getModifierState ? (ev as any).getModifierState('Shift') === true : (ev as any).shiftKey === true;
-      const isCorner = dir === 'nw' || dir === 'ne' || dir === 'se' || dir === 'sw';
-      if (isCorner && !isShift) {
-        const lead = (dir.includes('e') || dir.includes('w')) ? w : h;
-        w = lead;
-        h = lead / aspect;
-      }
-      w = Math.max(16, Math.round(w));
-      h = Math.max(16, Math.round(h));
-      pendingW = w;
-      pendingH = h;
-      scheduleSync();
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (rafId) cancelAnimationFrame(rafId);
-      // 松手最终同步一次 + undo
-      onResizeMedia?.(pendingW, pendingH);
-      onResizeEnd?.();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  const armMovedSuppression = React.useCallback(() => {
+    movedRef.current = true;
+    window.clearTimeout(movedTimerRef.current);
+    movedTimerRef.current = window.setTimeout(() => { movedRef.current = false; }, 400);
+  }, []);
+  const consumeMovedSuppression = React.useCallback(() => {
+    if (!movedRef.current) return false;
+    movedRef.current = false;
+    window.clearTimeout(movedTimerRef.current);
+    return true;
+  }, []);
+  React.useEffect(() => () => window.clearTimeout(movedTimerRef.current), []);
+  // ★ 菜单注入（AnnotationPin 不在 schema→renderer 链，import store 不闭环）
+  const isZh = useEditorStore((s) => s.isZh);
+  const actions: CardMenuActions = {
+    duplicateSelected: () => useEditorStore.getState().duplicateSelected(),
+    focusAnnotation: (a) => useEditorStore.getState().focusAnnotation(a),
+    requestRightTab: (t) => useEditorStore.getState().requestRightTab(t),
+    // ★ 走带 undo 版本：卡片菜单的「隐藏」等操作可被 Ctrl+Z 回退
+    updateAnnotation: (id, p) => useEditorStore.getState().updateAnnotationUndo(id, p),
+    deleteAnnotation: (id) => useEditorStore.getState().deleteAnnotation(id),
   };
 
   return (
@@ -145,13 +110,18 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
         left: 0,
         top: 0,
         opacity: 0, // 初始隐藏，由 rAF 设置
-        cursor: hasMedia && active ? 'move' : undefined, // ★ C：媒体卡 hover 显示 move 光标
+        cursor: (hasMedia || editable) && active ? 'move' : undefined,
       }}
-      onClick={(e) => { e.stopPropagation(); onClick?.(e, annotation); }}
+      onClick={(e) => {
+        e.stopPropagation();
+        // ★ 刚拖完：吞掉这次 click，保住选中态（否则"点已选中项=取消选中"会把 8 角收掉）
+        if (consumeMovedSuppression()) return;
+        onClick?.(e, annotation);
+      }}
       onPointerDown={(e) => {
-        // ★ C：媒体卡上（非控制柄）mousedown 启动整体拖拽
-        //   控制柄由 handleResizeDown stopPropagation 拦截
-        if (hasMedia && active && onMoveStart) {
+        // ★ 媒体卡/普通 Pin 整体拖拽移动（编辑模式选中即拖）
+        //   8 角/菜单由 AnnotationCardChrome 的原生事件 stopPropagation 阻断，不会进入这里
+        if ((hasMedia || editable) && active && onMoveStart && !(annotation as any).locked) {
           e.stopPropagation();
           e.preventDefault();
           try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -161,23 +131,27 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
             sy: e.clientY,
             startPos: [annotation.position[0], annotation.position[1], annotation.position[2]],
           };
+          movedRef.current = false;
           onMoveStart(annotation.id, dragRef.current.startPos);
         }
       }}
       onPointerMove={(e) => {
-        // ★ C：媒体卡拖拽中 → 算屏幕 delta，调 onMoveDelta（EditorCanvas 算 newPosition）
         const drag = dragRef.current;
         if (!drag) return;
+        // 3px 死区：按下后的抖动不算拖拽
+        if (!movedRef.current
+          && Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) < 3) return;
+        if (!movedRef.current) armMovedSuppression();
         const now = performance.now();
         if (now - lastMoveTsRef.current < 16) return; // rAF 节流
         lastMoveTsRef.current = now;
         onMoveDelta?.(drag.annId, drag.startPos, e.clientX - drag.sx, e.clientY - drag.sy);
       }}
       onPointerUp={(e) => {
-        // ★ C：拖拽结束 → 释放 pointer + 通知 EditorCanvas
         if (dragRef.current) {
           try { (e.currentTarget as Element).releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-          onMoveEnd?.(dragRef.current.annId);
+          // ★ 只有真拖动过才提交 undo，避免「点一下就多一条撤销记录」
+          if (movedRef.current) onMoveEnd?.(dragRef.current.annId);
           dragRef.current = null;
         }
       }}
@@ -187,8 +161,28 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
     >
       {hasMedia ? (
         <>
-          {/* ★ 真实贴墙：图片/视频由 viewer26 3D mesh 渲染，DOM 只留透明交互层（hover 淡边框提示可交互） */}
-          <div className="ann-pin-media-el ann-pin-media-ghost" />
+          {/* ★ 海报/logo：前端 DOM 覆盖层渲染真实图片/视频 */}
+          <div className="ann-pin-media-el">
+            {annotation.media!.type === 'image'
+              ? (
+                <img
+                  className="ann-pin-media-img"
+                  src={annotation.media!.dataUrl}
+                  alt={annotation.title}
+                  draggable={false}
+                />
+              )
+              : (
+                <video
+                  className="ann-pin-media-video"
+                  src={annotation.media!.dataUrl}
+                  muted
+                  loop
+                  playsInline
+                />
+              )}
+            <div className="ann-pin-media-hover" />
+          </div>
           <span className="ann-pin-num">{index}</span>
         </>
       ) : showNumbers && !annotation.icon ? (
@@ -197,19 +191,23 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
         <span className="ann-pin-icon">{annotation.icon}</span>
       ) : null}
 
-      {/* ★ G：选中媒体标注 → 8 角点选择框（拖拽调整 logo/海报大小） */}
+      {/* ★ 选中媒体标注 → 共享交互层（8 角缩放 + 三点菜单），媒体卡用 world 换算（除 --ann-scale） */}
       {active && hasMedia && (
-        <div className="ann-pin-handles" data-no-action-log>
-          {HANDLE_DIRS.map((dir) => (
-            <div
-              key={dir}
-              className={`ann-pin-handle ann-pin-handle-${dir}`}
-              onPointerDown={handleResizeDown(dir)}
-              onDoubleClick={(ev) => ev.stopPropagation()}
-              data-no-action-log
-            />
-          ))}
-        </div>
+        <AnnotationCardChrome
+          ann={annotation}
+          active={active}
+          editable={editable}
+          isZh={isZh}
+          actions={actions}
+          getSize={() => ({ w: annotation.mediaWidth ?? 40, h: annotation.mediaHeight ?? 40 })}
+          onResizeStart={onResizeStart}
+          onResize={(w, h) => onResizeMedia?.(w, h)}
+          onResizeEnd={onResizeEnd}
+          scaleMode="world"
+          scaleContainerRef={pinDomRef}
+          minW={16}
+          minH={16}
+        />
       )}
 
       {/* 编辑模式的删除按钮 */}
@@ -238,7 +236,7 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           will-change: transform, opacity;
           animation: ann-pin-pulse 2.4s ease-in-out infinite;
         }
-        /* ★ 媒体标注（logo/海报贴附模型表面）：无白边/无阴影/无圆角——像直接喷绘在表面（参考墙面字体） */
+        /* ★ 媒体标注（logo/海报贴附模型表面）：无白边/无阴影/无圆角 */
         .ann-pin-media {
           border-radius: 0;
           background: transparent;
@@ -246,27 +244,33 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           box-shadow: none;
           animation: none;
           transition: width 0.2s ease, height 0.2s ease, opacity 0.3s ease;
-          /* ★ E2：媒体元素自身按墙面法线倾斜（rotateX/rotateY 由 Layer rAF 每帧设置） */
-          /* ★ G：不裁切子元素（8 角点控制柄需外扩可见） */
           overflow: visible;
         }
         .ann-pin-media .ann-pin-media-el {
           width: 100%;
           height: 100%;
-          object-fit: cover;
           display: block;
           pointer-events: none;
           user-select: none;
-          /* ★ 贴墙倾斜：绕自身中心旋转，法线朝相机时角度为 0（正面），转到侧面时贴合墙面透视 */
+          transform-origin: center center;
+          will-change: transform;
+          overflow: visible;
+        }
+        .ann-pin-media-img, .ann-pin-media-video {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          display: block;
+          border-radius: 2px;
+          pointer-events: none;
+          user-select: none;
           transform-origin: center center;
           will-change: transform;
         }
         .ann-pin-media:hover { border: 1px solid rgba(255,255,255,0.55); }
-        /* ★ 真实贴墙：DOM 透明交互层（3D mesh 渲染真实贴图），hover 时淡边框提示可交互/可拖拽 */
-        .ann-pin-media-ghost { background: transparent; border: 1px dashed rgba(255,255,255,0); pointer-events: none; user-select: none; }
-        .ann-pin-media:hover .ann-pin-media-ghost { border-color: rgba(255,255,255,0.45); }
-        .ann-pin-active .ann-pin-media-ghost { border: 1px dashed rgba(59,130,246,0.5); }
-        /* 媒体标注的序号角标（小角标显示在第几个） */
+        .ann-pin-media-hover { position: absolute; inset: 0; border: 1px dashed rgba(255,255,255,0); pointer-events: none; user-select: none; }
+        .ann-pin-media:hover .ann-pin-media-hover { border-color: rgba(255,255,255,0.45); }
+        .ann-pin-active .ann-pin-media-hover { border: 1px dashed rgba(59,130,246,0.5); }
         .ann-pin-media .ann-pin-num {
           position: absolute;
           bottom: -8px;
@@ -281,29 +285,6 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           padding: 0 4px;
           box-shadow: 0 1px 4px rgba(0,0,0,0.5);
         }
-        /* ★ G：8 角点选择框控制柄（选中媒体标注时显示，拖拽调整 logo/海报大小） */
-        .ann-pin-handles { position: absolute; inset: 0; z-index: 44; }
-        .ann-pin-handle {
-          position: absolute;
-          width: 9px;
-          height: 9px;
-          background: #3b82f6;
-          border: 1.5px solid #fff;
-          border-radius: 2px;
-          box-shadow: 0 1px 4px rgba(0,0,0,0.55);
-          z-index: 45;
-          pointer-events: auto;
-          touch-action: none;
-        }
-        .ann-pin-handle-nw { top: -5px; left: -5px; cursor: nwse-resize; }
-        .ann-pin-handle-n  { top: -5px; left: 50%; margin-left: -5px; cursor: ns-resize; }
-        .ann-pin-handle-ne { top: -5px; right: -5px; cursor: nesw-resize; }
-        .ann-pin-handle-e  { top: 50%; right: -5px; margin-top: -5px; cursor: ew-resize; }
-        .ann-pin-handle-se { bottom: -5px; right: -5px; cursor: nwse-resize; }
-        .ann-pin-handle-s  { bottom: -5px; left: 50%; margin-left: -5px; cursor: ns-resize; }
-        .ann-pin-handle-sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
-        .ann-pin-handle-w  { top: 50%; left: -5px; margin-top: -5px; cursor: ew-resize; }
-        .ann-pin-handle:hover { background: #60a5fa; transform: scale(1.25); }
         @keyframes ann-pin-pulse {
           0%, 100% { box-shadow: 0 0 8px color-mix(in srgb, var(--ann-pin-color) 50%, transparent), 0 2px 8px rgba(0,0,0,0.4); }
           50% { box-shadow: 0 0 20px color-mix(in srgb, var(--ann-pin-color) 80%, transparent), 0 2px 8px rgba(0,0,0,0.4); }
@@ -322,13 +303,7 @@ export const AnnotationPin: React.FC<AnnotationPinProps> = ({
           user-select: none;
           pointer-events: none;
         }
-        .ann-pin-active {
-          z-index: 30;
-          border-color: #fff;
-        }
-        .ann-pin:hover {
-          transform: translate(-50%, -50%) scale(1.15);
-        }
+        .ann-pin-active { z-index: 30; border-color: #fff; }
         .ann-pin-delete {
           position: absolute;
           top: -6px;

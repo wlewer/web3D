@@ -6,7 +6,11 @@ import type { CommandBus } from '../command-bus/CommandBus';
 import type { CommandHandler, ToolDefinition } from '../command-bus/types';
 
 export class CommandRegistry {
-  constructor(private bus: CommandBus) {}
+  private bus: CommandBus;
+
+  constructor(bus: CommandBus) {
+    this.bus = bus;
+  }
 
   /** 单条命令 → MCP tool 定义 */
   toToolDef(handler: CommandHandler): ToolDefinition {

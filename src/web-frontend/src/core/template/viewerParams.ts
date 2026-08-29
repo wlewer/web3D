@@ -52,17 +52,32 @@ export function mergeViewerParams(
   };
 }
 
-// 把 viewerParams 映射成 viewer26 的 URL 参数
+// 把 viewerParams 映射成 viewer26 的 URL 参数（渲染参数 + 操控参数）
 export function viewerParamsToSearchParams(vp: ViewerParams, base?: URLSearchParams): URLSearchParams {
   const p = base ? new URLSearchParams(base) : new URLSearchParams();
+
+  // ── 渲染参数（viewer26 原生支持）──
   if (vp.budget != null && vp.budget > 0) p.set('budget', String(vp.budget));
-  if (vp.performanceMode) p.set('low', '1'); // 降分辨率/降预算（模糊）
-  if (vp.forceWebgl) p.set('webgl', '1'); // 强制 WebGL（避免 WebGPU 倒立）
-  if (vp.antialias) p.set('aa', '1'); // 抗锯齿
-  if (vp.locklod) p.set('locklod', '1'); // 锁定最高 LOD
-  if (vp.hideUi) p.set('noui', 'true'); // 隐藏 UI
-  if (vp.disableAnimation) p.set('noanim', 'true'); // 关闭相机自动动画
-  if (vp.fullLoad) p.set('fullload', '1'); // 首帧全加载
+  if (vp.performanceMode) p.set('low', '1');
+  if (vp.forceWebgl) p.set('webgl', '1');
+  if (vp.antialias) p.set('aa', '1');
+  if (vp.locklod) p.set('locklod', '1');
+  if (vp.hideUi) p.set('noui', 'true');
+  if (vp.disableAnimation) p.set('noanim', 'true');
+  if (vp.fullLoad) p.set('fullload', '1');
+
+  // ── 第 22 轮：操控参数（viewer26 扩展解析）──
+  if (vp.fov != null && vp.fov > 0) p.set('fov', String(vp.fov));
+  if (vp.autoRotateSpeed != null) p.set('autoRotateSpeed', String(vp.autoRotateSpeed));
+  if (vp.dampingFactor != null) p.set('dampingFactor', String(vp.dampingFactor));
+  if (vp.flySpeed != null) p.set('flySpeed', String(vp.flySpeed));
+  if (vp.walkSpeed != null) p.set('walkSpeed', String(vp.walkSpeed));
+  if (vp.rollSpeed != null) p.set('rollSpeed', String(vp.rollSpeed));
+  if (vp.rotateSpeed != null) p.set('rotateSpeed', String(vp.rotateSpeed));
+  if (vp.zoomSpeed != null) p.set('zoomSpeed', String(vp.zoomSpeed));
+  if (vp.showCameraToolbar) p.set('showCameraToolbar', '1');
+  if (vp.enableKeyboard === false) p.set('enableKeyboard', 'false');
+
   return p;
 }
 

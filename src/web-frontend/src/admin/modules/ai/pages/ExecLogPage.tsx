@@ -6,7 +6,7 @@
  * 能力：全量列表（时间/用户/动作/类型/目标/状态/详情）+ 手动刷新 + 状态筛选
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Table, Tag, Typography } from 'antd';
 import { ApartmentOutlined, ReloadOutlined } from '@ant-design/icons';
 import axiosInstance from '../../../core/providers/axios';
 

@@ -10,7 +10,6 @@ import { ApiOutlined, CodeOutlined, ToolOutlined, UndoOutlined } from '@ant-desi
 import type { ExecLogItem } from '../types';
 
 const P = '#4F46E5';
-const GREEN = '#16a34a';
 const RED = '#dc2626';
 
 const CATEGORY_ICON: Record<ExecLogItem['category'], React.ReactNode> = {

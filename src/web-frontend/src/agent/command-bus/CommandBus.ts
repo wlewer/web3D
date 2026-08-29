@@ -13,7 +13,6 @@ import type {
   CommandHandler,
   CommandListener,
   CommandResult,
-  CommandRisk,
 } from './types';
 
 /** 极简 JSON Schema 校验（Phase 1 用；Phase 3 升级 ajv） */
@@ -31,7 +30,7 @@ function validateSchema(schema: Record<string, unknown>, payload: any): { ok: bo
   return { ok: true };
 }
 
-export class CommandBus implements ICommandBus {
+export class CommandBus {
   private handlers = new Map<string, CommandHandler>();
   private listeners = new Set<CommandListener>();
   private undoStack: Array<() => Promise<void>> = [];

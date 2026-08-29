@@ -264,7 +264,7 @@ function mergeColumnSettings(
 function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
   const {
     storageKey, columns, pagination, title: userTitle, toolbar, actions,
-    rowSelection, batchRender, emptyText,
+    rowSelection, batchRender, emptyText, rowKey,
     resizableColumns = true,
     sortable = true,
     onSortChange,
@@ -272,6 +272,10 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
     bordered = true,
     ...rest
   } = props;
+
+  // 行键默认值：页面未显式传 rowKey 时回退到 'id'（后台列表主键普遍为 id），
+  // 避免 antd Table 因找不到默认 'key' 字段而刷「Each child in a list should have a unique "key" prop」警告。
+  const resolvedRowKey: TableProps<T>['rowKey'] = rowKey ?? 'id';
 
   // ===== scroll.x 数值红线（开发期警告，防固定列失效）=====
   useEffect(() => {
@@ -675,6 +679,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
         locale={{ emptyText: unifiedEmpty }}
         onChange={handleTableChange}
         bordered={bordered}
+        rowKey={resolvedRowKey}
         {...rest}
       />
       {batchBar}

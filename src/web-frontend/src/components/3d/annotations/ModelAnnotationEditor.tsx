@@ -32,7 +32,9 @@ import type {
   ModelAnnotationEditorProps,
   ModelAnnotationEditorRef,
   AnnotationViewerHandle,
+  PickResult,
 } from './types/ModelAnnotationTypes';
+import { useEditorStore } from './editor/editorStore';
 
 export const ModelAnnotationEditor = React.forwardRef<
   ModelAnnotationEditorRef,
@@ -88,6 +90,7 @@ export const ModelAnnotationEditor = React.forwardRef<
   const viewerHandleRef = useRef<AnnotationViewerHandle | null>(null);
   const setViewerHandle = useCallback((h: AnnotationViewerHandle | null) => {
     viewerHandleRef.current = h;
+    useEditorStore.getState().setViewer(h);
   }, []);
 
   const onGetViewer = useCallback(() => viewerHandleRef.current, []);
@@ -145,8 +148,17 @@ export const ModelAnnotationEditor = React.forwardRef<
   }, []);
 
   // 编辑模式：点击模型表面添加标注（世界坐标 -> 局部坐标存储，跟随模型变换）
-  const handleAddPoint = useCallback((worldPos: THREE.Vector3) => {
+  const handleAddPoint = useCallback((pick: PickResult) => {
+    const worldPos = pick.position;
     const local = ann.worldToLocal(worldPos);
+    // 世界法线 → 模型局部法线（看板贴墙倾斜用，跟随模型旋转）
+    let localNormal: [number, number, number] | undefined;
+    if (pick.normal) {
+      const m = ann.getModelObject();
+      const n = pick.normal.clone();
+      if (m) n.transformDirection(new THREE.Matrix4().copy(m.matrixWorld).invert());
+      localNormal = [n.x, n.y, n.z];
+    }
     // ★ 矩形热点：在点击局部坐标处生成 4 角地面框（大小固定，后续可在属性面板精修）
     if (addType === 'rect') {
       const h = 0.25;
@@ -154,6 +166,7 @@ export const ModelAnnotationEditor = React.forwardRef<
         title: language === 'zh-CN' ? '新楼栋' : 'New Building',
         description: '',
         position: [local.x, local.y, local.z],
+        normal: localNormal,
         type: 'rect',
         color: pinColor,
         corners: [
@@ -169,6 +182,7 @@ export const ModelAnnotationEditor = React.forwardRef<
       title: language === 'zh-CN' ? '新标注' : 'New Annotation',
       description: '',
       position: [local.x, local.y, local.z],
+      normal: localNormal,
       color: pinColor,
     });
   }, [ann, language, pinColor, addType]);

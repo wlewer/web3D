@@ -19,6 +19,8 @@ import type {
   ModelAnnotationEditorRef,
   ModelAnnotation,
 } from '../../components/3d/annotations';
+import { AnnotationEditorProvider } from '../../components/3d/annotations/editor/AnnotationEditorContext';
+import { ToastProvider } from '../../components/3d/annotations/editor/ToastProvider';
 import type { ModelTransformParams } from '../../types/render-config';
 import { AgentChatPanel } from '../../agent/AgentChatPanel';
 import type { CommandHandler } from '../../agent/command-bus/types';
@@ -136,7 +138,18 @@ export function AnnotationEditorDemo() {
     setZoomScale(1);
   }, []);
 
+  /**
+   * ★ 必须包 ToastProvider + AnnotationEditorProvider（第 22 轮修复）
+   *   依赖链：ModelAnnotationEditor → AnnotationLayer → useEditorStore，
+   *   且 store 内部副作用要用 useToast。两者拿不到 Context 时都是**直接 throw**（无 fallback，
+   *   见 editorStore.tsx:1023 与 ToastProvider.tsx:64）。
+   *   此前本 Demo 两个 Provider 都没提供，页面一进来就抛
+   *   「must be used within …Provider」并整树崩溃白屏。
+   *   嵌套顺序与正式页面 AnnotationEditorApp 保持一致：ToastProvider 在外。
+   */
   return (
+    <ToastProvider>
+    <AnnotationEditorProvider>
     <div style={{
       minHeight: '100vh',
       background: 'linear-gradient(135deg, #0a0e1a, #1a1f2e)',
@@ -295,6 +308,8 @@ export function AnnotationEditorDemo() {
         </div>
       )}
     </div>
+    </AnnotationEditorProvider>
+    </ToastProvider>
   );
 }
 

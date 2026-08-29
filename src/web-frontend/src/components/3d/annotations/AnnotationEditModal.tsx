@@ -8,6 +8,7 @@
  * @date 2026-08-24（S1 · 标注 UX 闭环）
  */
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
 
 /** 模态确认时回传的表单数据（links 兼容旧数据 label / 新数据 name 双命名） */
@@ -135,7 +136,7 @@ export const AnnotationEditModal: React.FC<AnnotationEditModalProps> = ({
     onConfirm(data);
   };
 
-  return (
+  return createPortal(
     <>
     <style>{AE_MODAL_CSS}</style>
     <div className="ae-modal-mask" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
@@ -177,7 +178,7 @@ export const AnnotationEditModal: React.FC<AnnotationEditModalProps> = ({
           </div>
 
           {/* 媒体上传 */}
-          <div className="field">
+          <div className="field ae-media-field">
             <label>
               {isZh ? '媒体（图片 / 视频 · 推荐 1920×1080 · ≤50MB）' : 'Media (image/video · ≤50MB)'}
             </label>
@@ -237,7 +238,8 @@ export const AnnotationEditModal: React.FC<AnnotationEditModalProps> = ({
         </div>
       </div>
     </div>
-    </>
+    </>,
+    document.body,
   );
 };
 
@@ -259,9 +261,12 @@ const AE_MODAL_CSS = `
 .ae-modal-body .field input:focus,.ae-modal-body .field textarea:focus{border-color:var(--primary,#3b82f6)}
 .ae-modal-body .field-row{display:flex;gap:10px}
 .ae-modal-body .field-row .field{flex:1}
-.ae-media-zone{border:1.5px dashed var(--border,rgba(255,255,255,.18));border-radius:8px;padding:16px;text-align:center;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;transition:all .15s;background:var(--bg-2,#12141c);display:block}
+.ae-media-zone{border:1.5px dashed var(--border,rgba(255,255,255,.18));border-radius:8px;padding:24px 16px;text-align:center;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;transition:all .15s;background:var(--bg-2,#12141c);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:88px}
 .ae-media-zone:hover{border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
 .ae-media-zone.uploading{border-color:var(--success,#22c55e);color:var(--success,#22c55e)}
+/* ★ 修复媒体上传区布局：媒体字段改为全宽（label 上 + 上传区下），不再被左标签挤成窄竖条 */
+.ae-modal-body .field.ae-media-field{flex-direction:column;align-items:stretch;gap:6px;width:100%}
+.ae-modal-body .field.ae-media-field label{width:auto;text-align:left;line-height:1.4;white-space:normal}
 .ae-media-preview{display:flex;flex-direction:column;gap:6px}
 .ae-media-meta{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-dim,#8a90a3)}
 .ae-err{font-size:11px;color:var(--danger,#ef4444)}

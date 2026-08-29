@@ -24,6 +24,22 @@ export type DashboardBlockType =
   | 'map'
   | 'text';
 
+/**
+ * ★ 看板区块数据绑定：把 3D 标注/场景选中对象 与 看板 联动（数字孪生动态数据核心）。
+ * 与标注编辑器的 binding 同构，但独立于 annotation 内核（避免 admin→annotation 耦合）。
+ * fields 为「槽位显示名 → 数据源 JSON 字段路径」的映射。
+ */
+export interface DashboardBinding {
+  /** 数据源类型 */
+  source: 'mock' | 'rest' | 'ws';
+  /** 数据接口地址（rest/ws 用；mock 可省略） */
+  endpoint?: string;
+  /** 字段映射表：数据源 JSON 路径 → 看板 slot 显示名 */
+  fields: Record<string, string>;
+  /** 是否启用轮询（默认 5s；true 且 source 支持时定时刷新） */
+  live?: boolean;
+}
+
 /** chart / map 区块的可视化子类型 */
 export type DashboardChartType =
   | 'line'
@@ -56,6 +72,11 @@ export interface DashboardBlock {
   /** 区块级样式覆盖（可选） */
   bg?: string;
   border?: string;
+  /**
+   * ★ 数据绑定：该区块动态拉取的数据源（数字孪生看板核心）。
+   * 未设置时回退到内置示例数据（静态模板现状）。
+   */
+  binding?: DashboardBinding;
 }
 
 /** 主题（配色/字体），来自 theme.json */

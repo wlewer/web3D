@@ -22,13 +22,23 @@ export interface AgentHooks {
 }
 
 export class ReActAgent {
+  private provider: LLMProvider;
+  private bus: CommandBus;
+  private hooks: AgentHooks;
+  private systemPrompt?: string;
+
   constructor(
-    private provider: LLMProvider,
-    private bus: CommandBus,
-    private hooks: AgentHooks = {},
+    provider: LLMProvider,
+    bus: CommandBus,
+    hooks: AgentHooks = {},
     /** 可选：覆盖默认系统提示词（可移植 ACS §16：宿主/上下文可定制，UI-4 上下文选择器用） */
-    private systemPrompt?: string,
-  ) {}
+    systemPrompt?: string,
+  ) {
+    this.provider = provider;
+    this.bus = bus;
+    this.hooks = hooks;
+    this.systemPrompt = systemPrompt;
+  }
 
   async run(
     userInput: string,

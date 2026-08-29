@@ -38,6 +38,7 @@
     "highlight.js": "^11.12.0",
     "jszip": "^3.10.1",
     "playcanvas": "^2.18.0",
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dnd": "^16.0.1",
     "react-dnd-html5-backend": "^16.0.1",

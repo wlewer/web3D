@@ -32,6 +32,7 @@ import { globalModelCache } from './engines/GlobalModelCache';
 import { type DecorationControlProps, buildDecorationConfig } from './types/decorations';
 import { OrbitController, findPresetById } from './orbits';
 import { useTranslation } from '../../i18n';
+import type { PickResult } from './annotations/types/ModelAnnotationTypes';
 
 // ★ 重试工具：模型加载失败时自动重试（指数退避）
 async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
@@ -104,6 +105,22 @@ export interface Base3DViewerProps {
   enableControls?: boolean; // 启用控制器，默认true
   autoRotateSpeed?: number; // 自动旋转速度，默认1.0
   fov?: number;             // 视野角度(FOV)，默认50
+
+  // ========== 操控参数（第 22 轮新增 · 从 ViewerParams 动态读取） ==========
+  /** 轨道阻尼系数 (0-0.3, 默认 0.05) */
+  dampingFactor?: number;
+  /** 飞行模式 WASD 移动速度 (0.5-20, 默认 2.0) */
+  flySpeed?: number;
+  /** 步行模式 WASD 移动速度 (0.5-20, 默认 3.0) */
+  walkSpeed?: number;
+  /** 飞行/步行翻滚灵敏度 (0.001-0.02, 默认 0.005) */
+  rollSpeed?: number;
+  /** 鼠标旋转灵敏度 (0.2-3.0, 默认 1.0) */
+  rotateSpeed?: number;
+  /** 鼠标缩放灵敏度 (0.2-3.0, 默认 1.0) */
+  zoomSpeed?: number;
+  /** 启用键盘快捷键（1/2/3 + WASD），默认 true */
+  enableKeyboard?: boolean;
   
   // ========== UI配置 ==========
   backgroundColor?: string; // 背景色，默认'#0a0a0f'
@@ -167,8 +184,8 @@ export interface Base3DViewerRef {
   getCamera: () => THREE.Camera | null;
   /** ★ 获取模型当前世界缩放值（供热点标注系统 Pin 自然缩放） */
   getModelScale: () => number;
-  /** ★ 世界坐标拾取：给定屏幕 clientX/clientY，返回模型表面的世界坐标（供热点标注系统复用） */
-  pickPoint: (clientX: number, clientY: number) => THREE.Vector3 | null;
+  /** ★ 世界坐标拾取：给定屏幕 clientX/clientY，返回模型表面世界坐标 + 可选表面法线（供热点标注系统复用） */
+  pickPoint: (clientX: number, clientY: number) => PickResult | null;
   getStats: () => {
     pointCount: number;
     loaded: boolean;
@@ -210,6 +227,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   enableControls = true,
   autoRotateSpeed = 1,
   fov = 50,
+  // ★ 操控参数（第 22 轮新增）
+  dampingFactor = 0.05,
+  flySpeed = 2.0,
+  walkSpeed = 3.0,
+  rollSpeed = 0.005,
+  rotateSpeed = 1.0,
+  zoomSpeed = 1.0,
+  enableKeyboard = true,
   backgroundColor = '#0a0a0f',
   width = '100%',
   height = '100%',
@@ -534,10 +559,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         (fc as any).position0?.copy?.(cameraRef.current.position);
       }
     } else if (cameraModeProp === 'walk') {
-      // 步行模式：FlyControls WASD 漫游
+      // 步行模式：FlyControls WASD 漫游 —— 第 22 轮：速度从 props 读取
       (fc as any).enabled = true;
-      fc.movementSpeed = 3.0;
-      fc.rollSpeed = 0.003;
+      fc.movementSpeed = walkSpeed;
+      fc.rollSpeed = rollSpeed;
       if (cameraRef.current) {
         (fc as any).position0?.copy?.(cameraRef.current.position);
       }
@@ -545,8 +570,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     onCameraModeChange?.(cameraModeProp);
   }, [cameraModeProp, autoRotate, onCameraModeChange]);
 
-  // ★ 键盘快捷键：1=轨道模式，2=飞行模式，3=步行模式
+  // ★ 键盘快捷键：1=轨道模式，2=飞行模式，3=步行模式（第 22 轮：受 enableKeyboard 控制）
   useEffect(() => {
+    if (!enableKeyboard) return; // ★ 关闭时完全禁用键盘
     const handler = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
       if (e.key === '1') { cameraModeRef.current = 'orbit'; setCameraUIMode('orbit'); setStateMachine(prev => ({ ...prev })); }
@@ -774,9 +800,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     if (enableControls) {
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
-      controls.dampingFactor = 0.05;
+      controls.dampingFactor = dampingFactor;
       controls.autoRotate = autoRotate;
       controls.autoRotateSpeed = autoRotateSpeed;
+      // ★ 第 22 轮：鼠标灵敏度从 props 读取
+      controls.rotateSpeed = rotateSpeed;
+      controls.zoomSpeed = zoomSpeed;
       
       // 立即设置控制器目标点，防止加载过程中相机跳动
       controls.target.set(0, 0, 0);
@@ -806,11 +835,11 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       console.log('🎮 OrbitControls已配置完成');
     }
 
-    // ★ FlyControls：飞行模式（WASD 漫游）
+    // ★ FlyControls：飞行模式（WASD 漫游）—— 第 22 轮：速度/灵敏度从 props 读取
     if (enableControls) {
       const flyControls = new FlyControls(camera, renderer.domElement);
-      flyControls.movementSpeed = 2.0;
-      flyControls.rollSpeed = 0.005;
+      flyControls.movementSpeed = flySpeed;
+      flyControls.rollSpeed = rollSpeed;
       flyControls.dragToLook = true;
       // 初始禁用，由相机模式切换控制
       (flyControls as any).enabled = false;
@@ -2448,8 +2477,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       },
 
       // ★ 世界坐标拾取（复用内部 getClickPoint 逻辑，供热点标注系统使用）
-      //   支持 GLB/OBJ 三角面精确检测 + SplatMesh 包围球/包围盒兜底
-      pickPoint: (clientX: number, clientY: number): THREE.Vector3 | null => {
+      //   支持 GLB/OBJ 三角面精确检测 + SplatMesh 包围球/包围盒兜底。
+      //   返回世界坐标 position + 命中表面世界法线 normal（三角面命中时）。
+      //   normal 缺失时（深度点云/包围球兜底）看板退化为朝向相机的 billboard。
+      pickPoint: (clientX: number, clientY: number): PickResult | null => {
         const canvas = canvasRef.current;
         const camera = cameraRef.current;
         const model = modelRef.current;
@@ -2480,7 +2511,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
               if (depthN > 0.0001 && depthN < 0.9999) {
                 const ndc = new THREE.Vector3(mouse.x, mouse.y, depthN * 2 - 1);
                 const world = ndc.unproject(camera);
-                return world;
+                return { position: world };
               }
             }
           }
@@ -2490,9 +2521,18 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
         const raycaster = new THREE.Raycaster();
         raycaster.setFromCamera(mouse, camera);
-        // 方案1：标准三角面检测
+        // 方案1：标准三角面检测（可得到精确表面法线）
         const hits = raycaster.intersectObject(model, true);
-        if (hits.length > 0) return hits[0].point.clone();
+        if (hits.length > 0) {
+          const hit = hits[0];
+          let normal: THREE.Vector3 | undefined;
+          if (hit.face) {
+            normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+          } else if (hit.normal) {
+            normal = hit.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+          }
+          return { position: hit.point.clone(), normal };
+        }
         // 方案2：SplatMesh 包围球
         try {
           const box = new THREE.Box3().setFromObject(model);
@@ -2502,11 +2542,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           if (radius >= 0.01) {
             const sphere = new THREE.Sphere(center, radius);
             const pt = new THREE.Vector3();
-            if (raycaster.ray.intersectSphere(sphere, pt)) return pt;
+            if (raycaster.ray.intersectSphere(sphere, pt)) {
+              // 包围球表面法线（指向球心外）→ 仅用于兜底贴墙近似
+              const n = pt.clone().sub(center).normalize();
+              return { position: pt, normal: n };
+            }
           }
           // 方案3：包围盒表面兜底
           const boxPt = new THREE.Vector3();
-          if (raycaster.ray.intersectBox(box, boxPt)) return boxPt;
+          if (raycaster.ray.intersectBox(box, boxPt)) return { position: boxPt };
         } catch { /* ignore */ }
         return null;
       },

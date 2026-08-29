@@ -14,6 +14,14 @@ services:
       - SECRET_KEY=web3d-secret-key-change-in-production-min-32-chars
       - DEBUG=false
       - ENVIRONMENT=production
+      - PROJECT_ROOT=/app
+    volumes:
+      # ★ 修复：模型库/预览图必须挂进容器，否则 /static-models、/static/previews 全部 404
+      # （Dockerfile 只 COPY app/ 与 static/，models/ 在项目根，不在 backend 构建上下文内）
+      - ../models:/app/models
+      - ../previews:/app/previews
+      - ../uploads:/app/uploads
+      - ../logs:/app/logs
     depends_on:
       web3d-postgres:
         condition: service_healthy

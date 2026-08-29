@@ -40,7 +40,7 @@ export class DeepSeekProvider implements LLMProvider {
     this.apiKey = cfg.apiKey;
     // ★ P0 修复（v0.2.20）：接受 fetchImpl 注入（原测试传了 fetchImpl 但不生效，
     //   导致 vitest 真去 DNS 解析 'http://test' 报 ENOTFOUND，测试一直红）
-    this._fetch = cfg.fetchImpl || ((url, init) => (globalThis as Window).fetch(url, init));
+    this._fetch = cfg.fetchImpl || ((url, init) => globalThis.fetch(url, init));
   }
 
   private _headers(): Record<string, string> {

@@ -38,6 +38,9 @@ export interface ModelSwitcherProps {
   width?: number;
   /** 面板位置：'right'(右侧默认) | 'left'(左侧)。后台 config.model_switcher_side 控制 */
   side?: 'left' | 'right';
+  /** ★ 定位方式：'absolute'(默认，dock 在父容器边缘) | 'fixed'(贴浏览器视口右缘，真·右侧抽屉)。
+   *   编辑器里用 'fixed'，让模型列表成为右侧抽屉，不再叠在画布中。 */
+  position?: 'absolute' | 'fixed';
   /** 面板 X 坐标偏移 (px)，后台 config.model_switcher_x 控制。正数向右，负数向左 */
   offsetX?: number;
   /** 面板 Y 坐标偏移 (px)，后台 config.model_switcher_y 控制。正数向下，负数向上 */
@@ -61,6 +64,7 @@ export function ModelSwitcherSidebar({
   modelIds,
   width = 220,
   side = 'right',
+  position = 'absolute',
   offsetX = 0,
   offsetY = 0,
   height = 0,
@@ -127,7 +131,7 @@ export function ModelSwitcherSidebar({
         onClick={() => setCollapsed(false)}
         title={t.annotationEditor.expandModelList ?? '展开模型列表'}
         style={{
-          position: 'absolute',
+          position,
           top: 0,
           ...(side === 'right' ? { right: `${-offsetX}px` } : { left: `${offsetX}px` }),
           bottom: 0,
@@ -166,7 +170,7 @@ export function ModelSwitcherSidebar({
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
-      position: 'absolute',
+      position,
       top: 0,
       // ★ X 偏移：right 面板用 `right: -${offsetX}px`（正数 = 面板向右移），left 面板用 `left: ${offsetX}px`
       //   语义统一为「正数向右偏移，负数向左偏移」
@@ -243,12 +247,12 @@ export function ModelSwitcherSidebar({
         </button>
       </div>
 
-      {/* ── 模型列表（可滚动）── */}
-      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '6px 8px' }}>
+      {/* ── 模型列表（两列卡片网格，map 效果）── */}
+      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '8px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignContent: 'start' }}>
         {loading ? (
-          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarLoading}</div>
+          <div style={{ gridColumn: '1 / -1', padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarLoading}</div>
         ) : models.length === 0 ? (
-          <div style={{ padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarNoModels}</div>
+          <div style={{ gridColumn: '1 / -1', padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarNoModels}</div>
         ) : (
           models.map(model => (
             <button
@@ -256,18 +260,17 @@ export function ModelSwitcherSidebar({
               onClick={() => onModelChange(model)}
               title={model.name}
               style={{
-                display: 'flex', alignItems: 'center', gap: 10,
-                width: '100%', padding: '8px 10px', marginBottom: 4,
-                borderRadius: 10, cursor: 'pointer',
+                display: 'flex', flexDirection: 'column', gap: 6,
+                borderRadius: 12, padding: 8, cursor: 'pointer', textAlign: 'left',
+                minWidth: 0,
                 background: activeModelId === model.id
-                  ? 'linear-gradient(135deg, rgba(59,130,246,0.25), rgba(168,85,247,0.2))'
-                  : 'rgba(255,255,255,0.04)',
+                  ? 'linear-gradient(135deg, rgba(59,130,246,0.28), rgba(168,85,247,0.22))'
+                  : 'rgba(255,255,255,0.045)',
                 border: activeModelId === model.id
-                  ? '1px solid rgba(99,102,241,0.55)'
-                  : '1px solid rgba(120,160,255,0.12)',
-                color: '#E0DCDD', fontSize: 13, fontWeight: activeModelId === model.id ? 600 : 400,
-                transition: 'all 140ms ease',
-                outline: 'none',
+                  ? '1.5px solid rgba(99,102,241,0.65)'
+                  : '1px solid rgba(120,160,255,0.14)',
+                color: '#E0DCDD', fontSize: 12, fontWeight: activeModelId === model.id ? 600 : 400,
+                transition: 'all 140ms ease', outline: 'none',
               }}
               onMouseEnter={e => {
                 if (activeModelId !== model.id) {
@@ -277,35 +280,35 @@ export function ModelSwitcherSidebar({
               }}
               onMouseLeave={e => {
                 if (activeModelId !== model.id) {
-                  e.currentTarget.style.background = 'rgba(255,255,255,0.04)';
-                  e.currentTarget.style.borderColor = 'rgba(120,160,255,0.12)';
+                  e.currentTarget.style.background = 'rgba(255,255,255,0.045)';
+                  e.currentTarget.style.borderColor = 'rgba(120,160,255,0.14)';
                 }
               }}
             >
-              {/* 缩略图（有 URL 才加载，避免请求不存在的占位图产生 404） */}
+              {/* 缩略图卡片（有 URL 才加载，避免请求不存在的占位图产生 404） */}
               {model.thumbnail_url ? (
                 <img
                   src={model.thumbnail_url}
                   alt=""
                   style={{
-                    width: 44, height: 44, borderRadius: 8, objectFit: 'cover',
-                    flexShrink: 0,
+                    width: '100%', aspectRatio: '16/10', borderRadius: 8,
+                    objectFit: 'cover', display: 'block',
                     border: '1px solid rgba(120,160,255,0.15)',
                     background: 'rgba(120,160,255,0.08)',
                   }}
                   onError={e => {
                     const el = e.target as HTMLImageElement;
                     el.style.display = 'none';
-                    el.insertAdjacentHTML('afterend', '<div style="width:44px;height:44px;border-radius:8px;flex-shrink:0;background:rgba(120,160,255,0.12);display:flex;align-items:center;justify-content:center;font-size:18px">📦</div>');
+                    el.insertAdjacentHTML('afterend', '<div style="width:100%;aspect-ratio:16/10;border-radius:8px;background:rgba(120,160,255,0.12);display:flex;align-items:center;justify-content:center;font-size:22px">📦</div>');
                   }}
                 />
               ) : (
-                <div style={{ width: 44, height: 44, borderRadius: 8, flexShrink: 0, background: 'rgba(120,160,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18 }}>📦</div>
+                <div style={{ width: '100%', aspectRatio: '16/10', borderRadius: 8, background: 'rgba(120,160,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22 }}>📦</div>
               )}
               {/* 名称 */}
               <span style={{
-                flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                fontSize: 13, lineHeight: 1.35,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                fontSize: 12, lineHeight: 1.2,
               }}>
                 {model.name}
               </span>

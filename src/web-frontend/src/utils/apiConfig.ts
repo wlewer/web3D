@@ -9,6 +9,8 @@
 // ─── 常量 ───
 export const STORAGE_KEY_API_BASE = 'web3d_api_base';
 const STORAGE_KEY_WS_URL = 'web3d_ws_url';
+/** ★ 分享链接基础地址（二维码/嵌入代码用，手机扫码可访问的域名或IP:端口） */
+export const STORAGE_KEY_SHARE_BASE = 'web3d_share_base';
 
 // ─── 安全获取环境变量 ───
 function _getEnv(key: string, fallback = ''): string {
@@ -137,6 +139,47 @@ export function setWsUrl(url: string): void {
   }
 }
 
+/**
+ * 获取分享链接基础地址（二维码/嵌入代码用）。
+ *
+ * 优先级：localStorage（后台设置） > VITE_SHARE_BASE_URL 环境变量 > window.location.origin
+ *
+ * 开发环境若未配置，fallback 到 localhost:5173 导致手机扫码无法访问；
+ * 生产环境部署后应在后台「部署访问地址」中配置实际域名/IP:端口。
+ */
+export function getShareBase(): string {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY_SHARE_BASE);
+    if (stored) return stored.trim();
+  } catch { /* ignore */ }
+
+  // 环境变量
+  const envVal = _getEnv('VITE_SHARE_BASE_URL');
+  if (envVal) return envVal.trim();
+
+  // 兜底：当前 origin
+  if (typeof window !== 'undefined') return window.location.origin;
+  return '';
+}
+
+/**
+ * 设置分享链接基础地址（管理后台保存时调用）
+ * 同时派发自定义事件，通知所有已打开的 ShareModal 等组件实时更新
+ */
+export function setShareBase(url: string): void {
+  try {
+    if (url.trim()) {
+      localStorage.setItem(STORAGE_KEY_SHARE_BASE, url.trim());
+    } else {
+      localStorage.removeItem(STORAGE_KEY_SHARE_BASE);
+    }
+  } catch { /* ignore */ }
+  // ★ 派发事件，让已打开的 ShareModal / 引用该地址的组件实时刷新
+  try {
+    window.dispatchEvent(new CustomEvent('sharebase-changed', { detail: url.trim() }));
+  } catch { /* ignore */ }
+}
+
 // ─── 后端公开只读端点（前端 bootstrap 动态发现后端地址）───
 const PUBLIC_ENDPOINTS_URL = '/api/v1/settings/service-endpoints/public';
 
@@ -163,6 +206,17 @@ export async function applyServerEndpoint(): Promise<void> {
     }
     const data = await resp.json();
     const serverBase = (data?.api_base_url || '').trim();
+
+    // ★ 同时应用分享链接基础地址（二维码/嵌入代码用）
+    //   注意：share_base_url 在开发环境允许填 IP（手机扫码场景），
+    //   所以不像 api_base_url 那样做环境感知过滤。
+    const serverShareBase = (data?.share_base_url || '').trim();
+    if (serverShareBase) {
+      setShareBase(serverShareBase);
+      logger?.info?.(`[apiConfig] 已应用后端配置的 share_base_url: ${serverShareBase}`);
+    }
+    // 后端返回空时不主动清除——保留 localStorage 中可能存在的本地配置
+    // （避免开发环境保存后被启动探活清掉）
 
     // 后端未配置 → 强制回退同源，并清除任何历史脏值
     if (!serverBase) {

@@ -8,6 +8,12 @@ export const EDITOR_CSS = `
 /* topbar */
 .aeed-topbar{display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--panel,#171a24);border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
 .aeed-brand{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;white-space:nowrap}
+/* ★ 顶部上下文参数栏（Excel/PhotoShop 置顶） */
+.aeed-contextbar{display:flex;align-items:center;gap:10px;padding:6px 14px;background:var(--bg-2,#12141c);border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;overflow-x:auto;white-space:nowrap;min-height:38px}
+.aeed-ctx-idle{color:var(--text-dim,#8a90a3);font-size:12px}
+.aeed-ctx-item{display:inline-flex;align-items:center;gap:5px;color:var(--text-dim,#8a90a3);font-size:12px;white-space:nowrap}
+.aeed-ctx-toggle input{margin:0;width:14px;height:14px}
+.aeed-ctx-spacer{flex:1}
 .aeed-model{font-size:12px;color:var(--text-dim,#8a90a3);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .aeed-sep{width:1px;height:20px;background:var(--border,rgba(255,255,255,.08));margin:0 4px}
 .aeed-spacer{flex:1}
@@ -21,7 +27,7 @@ export const EDITOR_CSS = `
 /* main 三栏 */
 .aeed-main{flex:1;display:flex;overflow:hidden}
 /* 左侧工具栏 */
-.aeed-toolbar{width:72px;background:var(--panel,#171a24);border-right:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;align-items:center;padding:8px 6px;gap:4px;overflow-y:auto}
+.aeed-toolbar{width:72px;height:100%;background:var(--panel,#171a24);border-right:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;align-items:center;padding:8px 6px;gap:4px;overflow-y:auto}
 .aeed-toolbar-label{font-size:10px;color:var(--text-dim,#8a90a3);margin-bottom:4px;letter-spacing:1px}
 .aeed-tool{width:58px;padding:8px 4px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--text-dim,#8a90a3);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;transition:all .15s;font-size:11px}
 .aeed-tool:hover{border-color:var(--border,rgba(255,255,255,.12));background:var(--bg-2,#12141c);color:var(--text,#e6e9f2)}
@@ -32,9 +38,9 @@ export const EDITOR_CSS = `
 .aeed-tool-settings{padding:10px 0;border-top:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0}
 .aeed-tool-settings+.aeed-tool-settings{border-top:1px solid var(--border,rgba(255,255,255,.08))}
 .aeed-tool-settings-body{padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px}
-/* ★ 第 9 轮：字段布局改为"label 上 + input 下"小卡片，prop-group-body 用 grid 2 列自动横排 */
-.aeed-tool-settings .field,.field{display:flex;flex-direction:column;gap:3px;margin:0;min-width:0}
-.aeed-tool-settings .field label,.field label{font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px;line-height:1.2;text-align:left;flex-shrink:0}
+/* ★ 第 15 轮：字段布局改为 label 左(56px) + input 右(flex:1) 横排（紧凑一行） */
+.aeed-tool-settings .field,.field{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;min-width:0}
+.aeed-tool-settings .field label,.field label{font-size:11px;color:var(--text-dim,#8a90a3);font-weight:500;letter-spacing:.2px;line-height:1.2;text-align:left;flex:0 0 56px;white-space:nowrap}
 .aeed-tool-settings .field input,.aeed-tool-settings .field select,.aeed-tool-settings .field textarea,.field input[type=text],.field input[type=number],.field input:not([type]),.field select,.field textarea{width:100%;min-width:0;background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:5px;padding:5px 8px;font-size:12px;color:var(--text,#e6e9f2);outline:none;transition:border-color .15s;box-sizing:border-box}
 .aeed-tool-settings .field input:focus,.aeed-tool-settings .field select:focus,.field input:focus,.field select:focus{border-color:var(--primary,#3b82f6)}
 .aeed-tool-settings .field input[type=color],.field input[type=color]{width:100%;height:28px;padding:2px;cursor:pointer}
@@ -55,18 +61,8 @@ export const EDITOR_CSS = `
 .aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
 .aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
 /* 右侧 Tab 面板系统（仿真 UI v2：330px 宽 + Tabs + 深蓝面板） */
-.aeed-right{width:330px;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden;transition:width .25s ease}
-/* ★ 第 8 轮：右侧栏整体收拢（☰ 切换） */
-.aeed-right-collapsed{width:56px}
-.aeed-right-collapsed .aeed-right-tabs{flex-direction:column;height:auto;flex-shrink:0}
-.aeed-right-collapsed .aeed-right-tabs button{flex-direction:column;padding:8px 4px;gap:2px;border-bottom:none;border-right:2px solid transparent;border-bottom-color:transparent}
-.aeed-right-collapsed .aeed-right-tabs button.active{border-bottom-color:transparent;border-right-color:var(--primary,#3b82f6)}
-.aeed-right-collapsed .aeed-tab-label{display:none}
-.aeed-right-collapsed .aeed-right-body{display:none}
-/* ★ 第 10 轮：tab 区域右侧 ☰ 收拢/展开按钮 */
-.aeed-right-collapse-btn{flex:0 0 28px;background:transparent;border:none;border-left:1px solid var(--border,rgba(255,255,255,.08));color:var(--text-dim,#8a90a3);font-size:14px;cursor:pointer;transition:all .15s;display:flex;align-items:center;justify-content:center}
-.aeed-right-collapse-btn:hover{background:var(--primary-dim,rgba(59,130,246,.15));color:var(--primary,#3b82f6)}
-.aeed-right-collapsed .aeed-right-collapse-btn{border-left:none;border-top:1px solid var(--border,rgba(255,255,255,.08));flex:0 0 28px;height:28px}
+.aeed-right{width:330px;height:100%;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden;position:relative}
+/* ★ 第 12 轮：移除"◀收起/▶展开"按钮后，右侧面板常驻显示；以下历史 collapse CSS 已不再使用，保留 .aeed-right-panel/.aeed-right-tabs */
 .aeed-right-panel{display:flex;flex-direction:column;height:100%;width:100%}
 .aeed-right-tabs{display:flex;border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;background:var(--panel,#171a24)}
 .aeed-right-tabs button{flex:1;padding:10px 6px;background:transparent;border:none;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s}
@@ -74,7 +70,7 @@ export const EDITOR_CSS = `
 .aeed-right-tabs button:hover:not(.active){color:var(--text,#e6e9f2);background:rgba(255,255,255,.03)}
 .aeed-tab-icon{font-size:12px}
 .aeed-tab-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.aeed-right-body{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border,rgba(255,255,255,.18)) transparent}
+.aeed-right-body{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border,rgba(255,255,255,.18)) transparent}
 /* Webkit 滚动条明显化（用户反馈"滚动条看不到"） */
 .aeed-right-body::-webkit-scrollbar{width:8px;height:8px}
 .aeed-right-body::-webkit-scrollbar-track{background:transparent}
@@ -101,9 +97,16 @@ export const EDITOR_CSS = `
 .aeed-prop-group-icon{font-size:14px;flex-shrink:0}
 .aeed-prop-group-title{flex:1;font-size:12px;font-weight:600;color:var(--text,#e6e9f2)}
 .aeed-prop-group-more{width:20px;height:20px;border-radius:4px;border:none;background:transparent;color:var(--text-dim,#8a90a3);cursor:pointer;font-size:12px;opacity:0;transition:opacity .15s}
+/* ★ 属性面板三 Tab：样式 / 数据 / 高级（对齐 DataEase，简洁） */
+.aeed-prop-subtabs{display:flex;gap:4px;padding:8px 12px 0;flex-shrink:0}
+.aeed-prop-subtab{flex:1;padding:7px 6px;border-radius:6px 6px 0 0;border:1px solid transparent;background:transparent;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;transition:all .15s}
+.aeed-prop-subtab:hover{color:var(--text,#e6e9f2);background:var(--bg-2,#12141c)}
+.aeed-prop-subtab.on{color:var(--primary,#3b82f6);border-color:var(--border,rgba(255,255,255,.12));border-bottom-color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.1));font-weight:600}
 .aeed-prop-group-head:hover .aeed-prop-group-more{opacity:1}
 .aeed-prop-group-more:hover{background:var(--bg-3,#252a3a);color:var(--text,#e6e9f2)}
-.aeed-prop-group-body{padding:8px 14px 12px;display:flex;flex-direction:column;gap:8px}
+/* ★ 第 15 轮：紧凑布局修复 — grid 2 列 + label 左右横排（参考高级面板截图） */
+.aeed-prop-group-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px;padding:8px 14px 12px}
+.aeed-prop-group-body .aeed-prop-media{grid-column:1/-1}
 .aeed-prop-section-title{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c);border-top:1px solid var(--border,rgba(255,255,255,.08))}
 /* ★ 第 6 轮：属性面板顶部 ☰ 工具条（一键展开/折叠所有折叠组） */
 .aeed-prop-toolbar{display:flex;justify-content:flex-end;align-items:center;padding:6px 12px;background:var(--panel-2,#1d2130);border-bottom:1px solid var(--border,rgba(255,255,255,.08));position:sticky;top:0;z-index:2}
@@ -177,4 +180,26 @@ export const EDITOR_CSS = `
 .scrollbar::-webkit-scrollbar{width:6px}
 .scrollbar::-webkit-scrollbar-thumb{background:var(--border,rgba(255,255,255,.1));border-radius:3px}
 .scrollbar::-webkit-scrollbar-track{background:transparent}
+
+/* ===== 主题（data-theme 覆盖 CSS 变量 · 对齐仿真 UI v2：dark/light/pro） ===== */
+/* ---- light ---- */
+[data-theme="light"]{
+  --bg:#f4f6fb;--bg-2:#eef1f7;--panel:#ffffff;--panel-2:#f0f3f9;
+  --border:rgba(20,30,60,.12);--text:#1c2333;--text-dim:#6b7385;
+  --primary:#2563eb;--primary-dim:rgba(37,99,235,.10);
+  --success:#16a34a;--danger:#dc2626;
+}
+[data-theme="light"] .aeed-layout{background:var(--bg)}
+[data-theme="light"] .aeed-canvas{background:radial-gradient(ellipse at center,#e8edf7 0%,#d5dcee 75%)}
+[data-theme="light"] .aeed-btn,.field input, .field select, .field textarea{color:#1c2333}
+/* ---- pro ---- */
+[data-theme="pro"]{
+  --bg:#0a0f1e;--bg-2:#0e1528;--panel:#111a2f;--panel-2:#182341;
+  --border:rgba(120,160,255,.15);--text:#eaf0ff;--text-dim:#8fa3cc;
+  --primary:#4f8cff;--primary-dim:rgba(79,140,255,.16);
+  --success:#2ee6a8;--danger:#ff5d5d;
+}
+[data-theme="pro"] .aeed-layout{background:var(--bg)}
+[data-theme="pro"] .aeed-canvas{background:radial-gradient(ellipse at center,#16203f 0%,#0a0f1e 75%)}
 `;
+

@@ -9,10 +9,13 @@
 import type { ModelAnnotation } from '../types/ModelAnnotationTypes';
 
 /** 编辑工具类型（rect=楼栋框/区域框，两点绘制） */
-export type ToolType = 'select' | 'pin' | 'text' | 'measure' | 'shape' | 'rect' | 'layer';
+export type ToolType = 'select' | 'pin' | 'text' | 'measure' | 'shape' | 'rect' | 'layer' | 'hazard' | 'screen';
 
-/** 标注类型（由工具栏选择决定；rect=楼栋框两点绘制） */
-export type AnnotationType = 'pin' | 'text' | 'measure' | 'shape' | 'rect';
+/** 标注类型（由工具栏选择决定；rect=楼栋框两点绘制；hazard=危险标识演示类型，Phase 2；screen=3D 数据屏） */
+export type AnnotationType = 'pin' | 'text' | 'measure' | 'shape' | 'rect' | 'hazard' | 'screen';
+
+/** 编辑器主题（CSS 变量驱动，对齐仿真 UI v2：dark/light/pro） */
+export type EditorTheme = 'dark' | 'light' | 'pro';
 
 /** 工具设置字段类型 */
 export type ToolFieldType = 'slider' | 'select' | 'toggle' | 'color' | 'chips' | 'input';
@@ -52,6 +55,8 @@ export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
   measure: { unit: 'cm', decimals: 2, showPoints: true, showValue: true },
   shape: { fill: '', stroke: '', borderStyle: 'solid', fillOpacity: 0.15 },
   rect: { fill: '', stroke: '', borderStyle: 'solid', fillOpacity: 0.15 },
+  hazard: { size: 30, color: '#ff4757', animation: 'flash' },
+  screen: { size: 24, mediaOrientation: 'billboard', screenType: 'line' },
 };
 
 /** 标注扩展属性（PS 级） */
@@ -94,6 +99,22 @@ export interface ExtendedAnnotation extends ModelAnnotation {
   decimals?: number;
   fill?: string;
   fillOpacity?: number;
+  /** ★ 媒体朝向：wall=按表面法线贴墙（需 normal）；billboard=始终面向相机；vertical=始终竖直。默认 wall */
+  mediaOrientation?: 'wall' | 'billboard' | 'vertical';
+  /** ★ 数据屏图表类型（line/bar/donut/gauge…），来自 dashboardPanels 注册表 */
+  screenType?: string;
+  /** ★ 数据屏绑定的数据集 id（dashboard-templates datasetRegistry；addHudScreen 写入） */
+  datasetId?: string;
+  /** ★ 数据屏完整大屏布局模板 id（screenLayout 注册表；有则优先整块大屏，否则单面板 screenType） */
+  screenLayoutId?: string;
+  /** ★ 看板模板 id（admin dashboard-templates 总库 DASHBOARD_TEMPLATES；设置则渲染该完整大屏 HTML 模板） */
+  screenTemplateId?: string;
+  /** ★ 看板放置模式：hud=屏幕空间(数据驾驶舱,可拖/缩放)；world=3D世界锚定(跟随模型)。默认 world */
+  screenMode?: 'hud' | 'world';
+  /** ★ 旋转（绕法线/屏幕 Z 轴，单位°）：billboard/vertical 为屏幕滚动；wall 为绕墙法线自转（旋转 gizmo 落点） */
+  roll?: number;
+  /** ★ 地理配准（外景硬需求，模型级元数据）：scale=米/模型单位、northDeg=北向偏角(度)、origin=锚点 */
+  geo?: ModelGeo;
 }
 
 /** 背景图设置 */
@@ -129,3 +150,15 @@ export const DEFAULT_DECORATION: DecorationSettings = {
   fog: { enabled: false, fogStart: 5, fogEnd: 50, fogColor: '#1a1d2e' },
   lightIntensity: 1.0,
 };
+
+/** ★ 模型级地理配准（外景硬需求）：把模型局部坐标 → 地理语义（上=+Y、北=-Z、比例=米、原点=锚点）。
+ *  ★ 注意：geo 仅作为模型级元数据/指北 gizmo 朝向依据；真实坐标变换在模型入库阶段完成，
+ *    编辑器侧改写标注坐标会使其与模型网格脱钩，故此处不把 geo 直接作用到标注投影。 */
+export interface ModelGeo {
+  /** 1 模型单位 = scale 米（标注距离/尺寸换算用；不改变模型与标注的对齐） */
+  scale?: number;
+  /** 北向偏角（度）：模型 -Z 轴相对真北的偏角，用于指北 gizmo 旋转（不改写标注坐标） */
+  northDeg?: number;
+  /** 原点（模型坐标）= 地理锚点 */
+  origin?: [number, number, number];
+}

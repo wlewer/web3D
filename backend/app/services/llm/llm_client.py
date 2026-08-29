@@ -152,10 +152,14 @@ class LLMClient:
 
     async def chat(self, messages: list, *, temperature: float = 0.2,
                    max_tokens: int = 1024, json_mode: bool = False,
+                   model: Optional[str] = None,
                    timeout: Optional[int] = None) -> Optional[str]:
-        """调用 LLM 对话，返回 assistant 文本内容。失败返回 None。"""
+        """调用 LLM 对话，返回 assistant 文本内容。失败返回 None。
+        
+        model: 可选，覆盖实例默认模型（用于在同一供应商下切换视觉/文本模型）。
+        """
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -435,6 +439,47 @@ class _LLMManager:
                 await c.close()
             except Exception:
                 pass
+
+
+# ==================== 视觉多模态对话（img2threejs 核心）====================
+
+async def chat_with_image(
+    text: str,
+    image_data_url: str,
+    *,
+    model: str,
+    provider: str = "aliyun",
+    temperature: float = 0.4,
+    max_tokens: int = 4096,
+    timeout: int = 120,
+) -> Optional[str]:
+    """多模态对话：发送文本 + 图片（data URL）给视觉大模型，返回文本。
+
+    遍历 _llm_manager 中匹配 provider 的客户端；找不到则用主供应商。
+    图片以 OpenAI 兼容的 image_url content part 传入。
+    """
+    from app.config import settings
+    mgr = get_llm_manager()
+    if not mgr._clients:
+        logger.warning("[LLM:vision] 无可用供应商（AI_LLM_ENABLED=false 或未配置密钥）")
+        return None
+
+    # 优先匹配指定 provider 的客户端
+    client = next((c for c in mgr._clients if c.provider == provider), mgr._clients[0])
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ],
+        }
+    ]
+    return await client.chat(
+        messages, model=model, temperature=temperature,
+        max_tokens=max_tokens, timeout=timeout,
+    )
 
 
 _llm_manager: Optional[_LLMManager] = None

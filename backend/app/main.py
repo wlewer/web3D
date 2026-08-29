@@ -10,13 +10,14 @@ from loguru import logger
 import os
 import uuid
 import asyncio
+from datetime import datetime
 
 from dotenv import load_dotenv
 load_dotenv()  # 加载 backend/.env，确保 OPENSPLAT_REAL 等变量生效
 
 from app.config import settings
 from app.database import engine, Base
-from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert
+from app.api.v1 import auth, users, models, templates, generation, experimental, quota, website, tenants, model_pipeline, pages, supersplat, model_convert, img2threejs
 from app.api.v1 import render_engines as render_engines_router
 from app.api.v1 import official_repos as official_repos_router
 from app.api.v1 import audit_logs as audit_logs_router
@@ -172,6 +173,7 @@ def create_application() -> FastAPI:
     
     # 模型格式转换路由
     application.include_router(model_convert.router, prefix="/api/v1/settings", tags=["模型转换"])
+    application.include_router(img2threejs.router, prefix="/api/v1", tags=["Img2ThreeJS"])
     
     # 租户管理路由（仅平台管理员）
     application.include_router(tenants.router, prefix="/api/v1/tenants", tags=["租户管理"])
@@ -536,6 +538,37 @@ def create_application() -> FastAPI:
             else:
                 async def _auto_migrate_seed():
                     from app.database.migrate import migrate_sqlite_to_pg
+                    import sqlite3, hashlib
+
+                    # ---- 仅首次 / 版本变化才灌库：彻底隔离，保护客户对 34 模型的编辑 ----
+                    # 种子版本 = 种子库 models_3d 主键集合的哈希；模型集变化（重新打包）即自动变版。
+                    # 目标库建 seed_state 标记表记录已灌版本；版本一致则跳过，绝不覆盖客户数据。
+                    seed_version = None
+                    force = os.getenv("FORCE_RESEED", "").lower() in ("1", "true", "yes")
+                    try:
+                        sc = sqlite3.connect(seed_path)
+                        ids = [r[0] for r in sc.execute("SELECT id FROM models_3d ORDER BY id").fetchall()]
+                        sc.close()
+                        seed_version = hashlib.sha256(",".join(ids).encode("utf-8")).hexdigest()[:16]
+                    except Exception as e:
+                        logger.warning(f"[AutoSeed] 读取种子版本失败，将强制同步: {e}")
+
+                    if seed_version is not None and not force:
+                        try:
+                            async with engine.begin() as conn:
+                                await conn.execute(sa_text(
+                                    "CREATE TABLE IF NOT EXISTS seed_state ("
+                                    "  id INTEGER PRIMARY KEY, seed_version VARCHAR(64), seeded_at TEXT)"
+                                ))
+                                row = (await conn.execute(
+                                    sa_text("SELECT seed_version FROM seed_state WHERE id = 1")
+                                )).fetchone()
+                            if row is not None and row[0] == seed_version:
+                                logger.info(f"[AutoSeed] 已灌入种子版本 {seed_version}，跳过（保护客户数据）")
+                                return
+                        except Exception as e:
+                            logger.warning(f"[AutoSeed] 读取种子标记失败，将强制同步: {e}")
+
                     for attempt in range(1, 6):
                         try:
                             logger.info(f"[AutoSeed] 尝试同步开发数据 ({attempt}/5): {seed_path}")
@@ -549,6 +582,16 @@ def create_application() -> FastAPI:
                                     "convert_tasks", "supersplat_tasks", "opensplat_tasks", "audit_logs",
                                 ],
                             )
+                            # 写入/更新种子标记，记录已灌入的版本（重启不再重复覆盖）
+                            try:
+                                async with engine.begin() as conn:
+                                    await conn.execute(sa_text(
+                                        "INSERT INTO seed_state (id, seed_version, seeded_at) "
+                                        "VALUES (1, :v, :t) "
+                                        "ON CONFLICT (id) DO UPDATE SET seed_version = :v, seeded_at = :t"
+                                    ), {"v": seed_version, "t": datetime.now().isoformat()})
+                            except Exception as e:
+                                logger.warning(f"[AutoSeed] 写入种子标记失败（不影响数据）: {e}")
                             logger.info(
                                 f"[AutoSeed] 完成，共同步 {summary.get('total_rows', 0)} 行，"
                                 f"{len([t for t in summary.get('tables', []) if t.get('status') == 'ok'])} 张表成功"

@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { AnnotationLayer as Viewer26Iframe } from '../../../annotation';
 import { AnnotationLayer as EngineAnnotationLayer } from '../AnnotationLayer';
 import { createIframeAnnotationViewerHandle } from '../IframeAnnotationViewerHandle';
-import { ModelSwitcherSidebar } from '../../../../components/ModelSwitcherSidebar';
+import { TwinBigScreen } from './TwinBigScreen';
 import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from './ToastProvider';
@@ -27,20 +27,20 @@ const VIEWER_READY_TIMEOUT = 10000;
 export const EditorCanvas: React.FC = () => {
   const {
     isZh, currentModel, editing, refreshKey, engineReady,
-    setCurrentModel, showSwitcher, setShowSwitcher,
-    annotations, setSelectedIds, openEditModal, deleteAnnotation, focusAnnotation,
-    updateAnnotation, pushUndo,
+    annotations, selectedIds, showBigScreen, setSelectedIds, openEditModal, deleteAnnotation, focusAnnotation,
+    updateAnnotation, pushUndo, addHudScreen,
     placingMode, activeTool,
   } = useEditorStore(useShallow((s) => ({
     isZh: s.isZh, currentModel: s.currentModel, editing: s.editing, refreshKey: s.refreshKey,
-    engineReady: s.engineReady, setCurrentModel: s.setCurrentModel, showSwitcher: s.showSwitcher, setShowSwitcher: s.setShowSwitcher,
-    annotations: s.annotations, setSelectedIds: s.setSelectedIds, openEditModal: s.openEditModal, deleteAnnotation: s.deleteAnnotation,
-    focusAnnotation: s.focusAnnotation, updateAnnotation: s.updateAnnotation, pushUndo: s.pushUndo,
+    engineReady: s.engineReady,
+    annotations: s.annotations, selectedIds: s.selectedIds, showBigScreen: s.showBigScreen,
+    setSelectedIds: s.setSelectedIds, openEditModal: s.openEditModal, deleteAnnotation: s.deleteAnnotation,
+    focusAnnotation: s.focusAnnotation, updateAnnotation: s.updateAnnotation, pushUndo: s.pushUndo, addHudScreen: s.addHudScreen,
     placingMode: s.placingMode, activeTool: s.activeTool,
   })));
   const toast = useToast();
   const [viewerFailed, setViewerFailed] = useState(false);
-  const [showDebug, setShowDebug] = useState(true); // ★ 调试面板显隐开关（默认开，可点"✕"关闭）
+  const [showDebug, setShowDebug] = useState(false); // ★ 调试面板显隐开关（默认关，避免客户界面暴露调试信息；点左下角"🔍 调试"可开）
   const warnedRef = useRef(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const handleRef = useRef<ReturnType<typeof createIframeAnnotationViewerHandle> | null>(null);
@@ -48,8 +48,15 @@ export const EditorCanvas: React.FC = () => {
   const resizeSnapshotRef = useRef<ReturnType<typeof annotations.slice> | null>(null);
   // ★ C：媒体卡整体拖拽前快照（用于拖拽结束 pushUndo）
   const moveSnapshotRef = useRef<ReturnType<typeof annotations.slice> | null>(null);
-  // ★ C：媒体卡拖拽用 worldDelta 换算系数（拖拽开始记录：相机 right/up/像素世界比/模型逆矩阵）
-  const moveDeltaRef = useRef<{ right: THREE.Vector3; up: THREE.Vector3; pixelsPerUnit: number; invModelMatrixWorld: THREE.Matrix4; modelScale: number } | null>(null);
+  // ★ 拖拽起点的标注坐标（矩形/几何类以它为基准做增量平移，避免逐帧累积漂移）
+  const moveStartPosRef = useRef<[number, number, number] | null>(null);
+  // ★ 拖拽开始时的几何快照：rect 的 corners / measure·shape 的 points。
+  //   这两类标注的渲染不读 position（矩形框由 corners 投影，量测线由 points 投影），
+  //   只改 position 会出现「圆点跑了、框/线原地不动」的视觉失效（第 22 轮修复的 P0）。
+  const moveGeomRef = useRef<{
+    corners: [number, number, number][] | null;
+    points: [number, number, number][] | null;
+  } | null>(null);
   // ★ 稳定 onGetViewer 引用：否则 camera:state 每帧触发 setPickDebug 重渲染，onGetViewer 每次都是新箭头函数，
   //   导致引擎无关标注层的 rAF effect 依赖变化而反复 cancel/restart，投影循环无法稳定持续（Pin 不随相机更新）。
   const getViewer = useCallback(() => handleRef.current, []);
@@ -75,6 +82,29 @@ export const EditorCanvas: React.FC = () => {
   // 用 ref 持有最新 annotations（避免依赖 useEditorStore.getState，保证 focus 反查位置实时）
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
+
+  /**
+   * ★ 每帧按「当前相机」重算屏幕位移 → 世界位移的换算系数。
+   *   此前在 pointerdown 时快照一次，注释里也自认「假设用户拖拽期间不旋转相机」——
+   *   一旦拖拽中途转相机，right/up 过期，标注就朝错误方向飞。改为每次 delta 实时重算，
+   *   代价只是每帧几次向量运算，可忽略。
+   */
+  const computeMoveBasis = useCallback((startPos: [number, number, number]) => {
+    const handle = handleRef.current;
+    if (!handle) return null;
+    const cam = handle.getCamera() as THREE.PerspectiveCamera;
+    const model = handle.getModel();
+    const size = handle.getSize();
+    if (!cam || !model || !size.height) return null;
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const worldPos = new THREE.Vector3(startPos[0], startPos[1], startPos[2]).applyMatrix4(model.matrixWorld);
+    const distance = Math.max(0.1, cam.position.distanceTo(worldPos));
+    const fovRad = ((cam.fov || 50) * Math.PI) / 180;
+    const pixelsPerUnit = size.height / (2 * Math.tan(fovRad / 2) * distance);
+    const modelScale = (model.scale && Math.max(model.scale.x, model.scale.y, model.scale.z)) || 1;
+    return { right, up, pixelsPerUnit: Math.max(1e-6, pixelsPerUnit), modelScale };
+  }, []);
 
   // ★ A 路线2：创建 iframe(viewer26) 标注句柄，桥接相机矩阵给引擎无关 AnnotationLayer
   useEffect(() => {
@@ -179,7 +209,24 @@ export const EditorCanvas: React.FC = () => {
   const isStreaming = !!(currentModel?.has_streaming || currentModel?.stream_url);
 
   return (
-    <div className="aeed-canvas">
+    <div
+      className="aeed-canvas"
+      // ★ 拖放目标：从数据看板拖入单块/大屏 → 在落点创建 HUD 可编辑看板卡（8角+全屏）
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        try {
+          const raw = e.dataTransfer.getData('application/json');
+          if (!raw) return;
+          const d = JSON.parse(raw);
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          addHudScreen(
+            { screenType: d.type, screenLayoutId: d.screenLayoutId, screenTemplateId: d.screenTemplateId, datasetId: d.datasetId, title: d.title },
+            { x: Math.max(6, e.clientX - rect.left - 100), y: Math.max(6, e.clientY - rect.top - 20) },
+          );
+        } catch { /* 忽略 */ }
+      }}
+    >
       {currentModel ? (
         <>
           <Viewer26Iframe
@@ -190,6 +237,8 @@ export const EditorCanvas: React.FC = () => {
             editing={editing}
             refreshKey={refreshKey}
             className="ann-v2-viewer"
+            // ★ 传模型已保存的镜头，修复"打开是一团"（否则引擎 auto-fit 缩成一团）
+            customCamera={currentModel.camera_params || undefined}
           />
           {/* ★ 引擎无关标注层叠加（pointerEvents:none 让空白点击穿透到 iframe 拾取；Pin 自身可点） */}
           <div className="aeed-ann-overlay" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
@@ -211,28 +260,23 @@ export const EditorCanvas: React.FC = () => {
               onResizeMedia={(id, w, h) => updateAnnotation(id, { mediaWidth: w, mediaHeight: h } as any)}
               onResizeStart={() => { resizeSnapshotRef.current = annotations.slice(); }}
               onResizeEnd={() => { if (resizeSnapshotRef.current) { pushUndo(resizeSnapshotRef.current); resizeSnapshotRef.current = null; } }}
+              // ★ 世界坐标大屏缩放：start 前存 undo 快照，resize 实时更新 width/height（设计像素，投影时按透视收缩）
+              onResizeStartScreen={() => { moveSnapshotRef.current = annotations.slice(); }}
+              onResizeScreen={(id, w, h) => updateAnnotation(id, { width: w, height: h } as any)}
+              onResizeEndScreen={() => { if (moveSnapshotRef.current) { pushUndo(moveSnapshotRef.current); moveSnapshotRef.current = null; } }}
               // ★ C：媒体卡整体拖拽（屏幕 dx/dy → 局部 delta → updateAnnotation position）
-              onMoveStart={(_id, startPos) => {
+              onMoveStart={(id, startPos) => {
                 moveSnapshotRef.current = annotations.slice();
-                // 记录拖拽开始时的相机/模型换算系数（假设用户拖拽期间不旋转相机）
-                const handle = handleRef.current;
-                if (!handle) return;
-                const cam = handle.getCamera() as THREE.PerspectiveCamera;
-                const model = handle.getModel();
-                const size = handle.getSize();
-                if (!cam || !model) return;
-                const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
-                const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
-                const worldPos = new THREE.Vector3(startPos[0], startPos[1], startPos[2]).applyMatrix4(model.matrixWorld);
-                const distance = Math.max(0.1, cam.position.distanceTo(worldPos));
-                const fovRad = (cam.fov || 50) * Math.PI / 180;
-                const pixelsPerUnit = size.height / (2 * Math.tan(fovRad / 2) * distance);
-                const invModelMatrixWorld = new THREE.Matrix4().copy(model.matrixWorld).invert();
-                const modelScale = (model.scale && Math.max(model.scale.x, model.scale.y, model.scale.z)) || 1;
-                moveDeltaRef.current = { right, up, pixelsPerUnit, invModelMatrixWorld, modelScale };
+                moveStartPosRef.current = [startPos[0], startPos[1], startPos[2]];
+                // ★ 几何快照：rect(corners) / measure·shape(points) 必须与 position 一起平移
+                const a = annotationsRef.current.find((x) => x.id === id) as any;
+                const clone = (arr: any) =>
+                  Array.isArray(arr) ? arr.map((p: any) => [p[0], p[1], p[2]] as [number, number, number]) : null;
+                moveGeomRef.current = { corners: clone(a?.corners), points: clone(a?.points) };
               }}
               onMoveDelta={(id, startPos, dx, dy) => {
-                const c = moveDeltaRef.current;
+                const sp = moveStartPosRef.current ?? startPos;
+                const c = computeMoveBasis(sp);
                 if (!c) return;
                 // worldDelta = right * (dx/ppu) + up * (-dy/ppu)  ← 屏幕方向
                 const wd = new THREE.Vector3()
@@ -240,40 +284,49 @@ export const EditorCanvas: React.FC = () => {
                   .add(new THREE.Vector3().copy(c.up).multiplyScalar(-dy / c.pixelsPerUnit));
                 // ★ 第 12 轮修复：splat 模型局部 ≈ 世界方向（viewer26 拾取与渲染都在 world space），
                 //   直接 worldDelta + startPos，方向与鼠标同步；模型有缩放时除以 modelScale
-                //   （后续真实贴墙大改时再用 ann.normal 切平面投影）
-                const newPos: [number, number, number] = [
-                  startPos[0] + wd.x / c.modelScale,
-                  startPos[1] + wd.y / c.modelScale,
-                  startPos[2] + wd.z / c.modelScale,
-                ];
-                updateAnnotation(id, { position: newPos } as any);
+                const k = 1 / c.modelScale;
+                const d: [number, number, number] = [wd.x * k, wd.y * k, wd.z * k];
+                const newPos: [number, number, number] = [sp[0] + d[0], sp[1] + d[1], sp[2] + d[2]];
+                const patch: Record<string, unknown> = { position: newPos };
+                const g = moveGeomRef.current;
+                // ★ rect：框体由 corners 投影，不同步平移就会出现「圆点跑、红框不动」
+                if (g?.corners?.length) {
+                  patch.corners = g.corners.map((p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+                }
+                // ★ measure / shape：线与多边形由 points 投影，同理整体平移
+                if (g?.points?.length) {
+                  patch.points = g.points.map((p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+                }
+                updateAnnotation(id, patch as any);
               }}
               onMoveEnd={() => {
                 if (moveSnapshotRef.current) {
                   pushUndo(moveSnapshotRef.current);
                   moveSnapshotRef.current = null;
                 }
-                moveDeltaRef.current = null;
+                moveStartPosRef.current = null;
+                moveGeomRef.current = null;
               }}
             />
           </div>
-          {/* ★ 调试面板（日志看板）：桥接健康度 + 操作日志可随时打开/关闭。点击 ✕ 关闭，点标题栏可重新打开 */}
+          {/* ★ 调试面板（日志看板）：右下角，不挡中央模型。点击 ✕ 关闭，点底部"🔍 调试"可重新打开 */}
           {currentModel && showDebug && (
             <div
               style={{
-                position: 'absolute', top: 8, left: 8, zIndex: 30,
+                position: 'absolute', bottom: 8, right: 8, zIndex: 30,
                 background: 'rgba(15,17,23,0.92)', color: '#cdd6e8',
                 padding: '8px 10px', borderRadius: 6, border: '1px solid rgba(59,130,246,0.35)',
-                fontSize: 11, lineHeight: 1.5, pointerEvents: 'auto', maxWidth: 220,
+                fontSize: 11, lineHeight: 1.5, pointerEvents: 'auto', maxWidth: 240, maxHeight: '40vh', overflow: 'auto',
                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
               }}
             >
               <div style={{ color: '#7ea6ff', marginBottom: 4, fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
                 <span>{isZh ? '投影调试' : 'Projection Debug'}</span>
                 <button
-                  style={{ border: 'none', background: 'transparent', color: '#7ea6ff', cursor: 'pointer', fontSize: 12, padding: '0 2px' }}
+                  style={{ border: '1px solid rgba(255,107,107,0.5)', background: 'rgba(255,107,107,0.15)', color: '#ff6b6b', cursor: 'pointer', fontSize: 14, padding: '0 6px', height: 20, lineHeight: '18px', borderRadius: 3, fontWeight: 700 }}
                   onClick={() => setShowDebug(false)}
                   aria-label={isZh ? '关闭调试面板' : 'Close debug panel'}
+                  title={isZh ? '关闭调试面板（默认关闭，需手动开启）' : 'Close debug panel (off by default)'}
                 >✕</button>
               </div>
               <div>ready: {pickDebug.readyReceived ? '✓' : '…'} / cam: {pickDebug.cameraReady ? '✓' : '…'} / modelWorld: {pickDebug.modelWorldReady ? '✓' : '…'}</div>
@@ -292,7 +345,7 @@ export const EditorCanvas: React.FC = () => {
           {currentModel && !showDebug && (
             <button
               style={{
-                position: 'absolute', top: 8, left: 8, zIndex: 30,
+                position: 'absolute', bottom: 8, right: 8, zIndex: 30,
                 background: 'rgba(15,17,23,0.85)', color: '#7ea6ff', border: '1px solid rgba(59,130,246,0.35)',
                 fontSize: 11, padding: '3px 8px', borderRadius: 4, cursor: 'pointer',
               }}
@@ -345,14 +398,9 @@ export const EditorCanvas: React.FC = () => {
           <span style={{ fontSize: 11, opacity: 0.6 }}>{isZh ? '按 Esc 取消' : 'Esc to cancel'}</span>
         </div>
       )}
-      {showSwitcher && (
-        <ModelSwitcherSidebar
-          activeModelId={currentModel?.id}
-          onModelChange={(m) => { setCurrentModel(m); setShowSwitcher(false); }}
-          onClose={() => setShowSwitcher(false)}
-          visible
-          side="right"
-        />
+      {/* ★ 数字孪生大屏 HUD（山海鲸式场景覆盖层）：面板绝对定位、可拖/缩放，数据驱动 */}
+      {showBigScreen && (
+        <TwinBigScreen binding={annotations.find((a) => selectedIds.has(a.id))?.binding} isZh={isZh} />
       )}
     </div>
   );

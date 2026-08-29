@@ -9,7 +9,7 @@
  *
  * @date 2026-08-24（S1 · 方案 A 重写）
  */
-import React from 'react';
+import React, { useEffect } from 'react';
 import { LayoutShell, PanelSlot } from '../LayoutShell';
 import { registerPanel, PanelRegistryProvider } from '../panelRegistry';
 import { useEditorStore } from './editorStore';
@@ -29,11 +29,14 @@ import { ToastProvider } from './ToastProvider';
 import { EditorErrorBoundary } from './EditorErrorBoundary';
 import { EDITOR_CSS } from './editorCss';
 import { useActionLogger } from '../../../../utils/actionLogger';
+import { ModelSwitcherSidebar } from '../../../../components/ModelSwitcherSidebar';
+import { ContextBar } from './ContextBar';
 
 // ---- 面板注册（LayoutShell 插槽 ← PanelRegistry 渲染） ----
 registerPanel({ id: 'editor-topbar', slot: 'topbar', title: 'TopBar', component: TopBar, order: 0 });
 registerPanel({ id: 'editor-left', slot: 'left', title: '工具栏', component: LeftToolbar, order: 0 });
-// ★ 右侧面板系统：Tabs（标注列表 / 属性 / 数据看板）——新增面板=新增一行 registerPanel
+// ★ 右侧面板系统：Tabs（标注列表 / 属性 / 数据）——新增面板=新增一行 registerPanel
+//   「高级」已并入 属性面板(PropertiesPanel) 的「样式/数据/高级」子页签，消除冗余
 registerPanel({ id: 'editor-list', slot: 'right', title: '标注列表', component: AnnotationList, order: 0, icon: '📋' });
 registerPanel({ id: 'editor-properties', slot: 'right', title: '属性', component: PropertiesPanel, order: 1, icon: '⚙️' });
 registerPanel({ id: 'editor-data', slot: 'right', title: '数据看板', component: DataPanel, order: 2, icon: '📊' });
@@ -61,24 +64,46 @@ const StatusBarShell: React.FC = () => {
 
 /** 布局根（在 Provider 内） */
 const EditorRoot: React.FC = () => {
-  const { isZh, pendingPick, editModalOpen, editModalMode, editModalInit, confirmModal, cancelModal, rightCollapsed } =
+  const { isZh, pendingPick, editModalOpen, editModalMode, editModalInit, confirmModal, cancelModal, rightCollapsed, theme, currentModel, setCurrentModel, showSwitcher, setShowSwitcher } =
     useEditorStore(useShallow((s) => ({
       isZh: s.isZh, pendingPick: s.pendingPick, editModalOpen: s.editModalOpen, editModalMode: s.editModalMode,
       editModalInit: s.editModalInit, confirmModal: s.confirmModal, cancelModal: s.cancelModal,
-      rightCollapsed: s.rightCollapsed,
+      rightCollapsed: s.rightCollapsed, theme: s.theme,
+      currentModel: s.currentModel, setCurrentModel: s.setCurrentModel, showSwitcher: s.showSwitcher, setShowSwitcher: s.setShowSwitcher,
     })));
   // ★ 操作行为日志：全局监听鼠标/键盘/滚轮 + 业务动作（放置标注/切工具/保存等）自动写入 debug 日志
   useActionLogger({ enabled: true, autoListen: true });
+  // ★ 引擎平面诊断：接收 media:diag（Pin/平面对比），F12 主页面控制台可查
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      const d = e.data;
+      if (d && typeof d === 'object' && d.type === 'media:diag') console.log('[media:diag]', d);
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
 
   return (
-    <div className="aeed-layout">
+    <div className="aeed-layout" data-theme={theme}>
       <LayoutShell
-        topbar={<PanelSlot slot="topbar" />}
+        topbar={<><PanelSlot slot="topbar" /><ContextBar /></>}
         left={<PanelSlot slot="left" />}
         center={<EditorCanvas />}
         right={
           <div className={`aeed-right ${rightCollapsed ? 'aeed-right-collapsed' : ''}`}>
             <RightPanelContainer slot="right" />
+            {/* ★ 模型列表抽屉：置于右侧面板区域（absolute 于 aeed-right 内），不盖顶栏/左侧/画布 */}
+            {showSwitcher && (
+              <ModelSwitcherSidebar
+                activeModelId={currentModel?.id}
+                onModelChange={(m) => { setCurrentModel(m); setShowSwitcher(false); }}
+                onClose={() => setShowSwitcher(false)}
+                visible
+                side="right"
+                position="absolute"
+                width={320}
+              />
+            )}
           </div>
         }
         statusbar={<StatusBarShell />}

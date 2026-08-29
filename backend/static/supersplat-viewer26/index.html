@@ -77,6 +77,21 @@
                 //   流式模型绝对不能锁——其 octree 最高 LOD 需等全部数据下完才可用，
                 //   锁住会导致加载期间只渲染极少的最高级 splats（即\"萎缩一团\"）。
                 locklod: url.searchParams.has('locklod'),
+
+                // ★ 第 22 轮：操控控制参数（来自后台引擎属性页签 ViewerParamsForm）
+                fov: (() => { const v = url.searchParams.get('fov'); return v !== null ? Number(v) : undefined; })(),
+                autoRotateSpeed: (() => { const v = url.searchParams.get('autoRotateSpeed'); return v !== null ? Number(v) : undefined; })(),
+                dampingFactor: (() => { const v = url.searchParams.get('dampingFactor'); return v !== null ? Number(v) : undefined; })(),
+                flySpeed: (() => { const v = url.searchParams.get('flySpeed'); return v !== null ? Number(v) : undefined; })(),
+                walkSpeed: (() => { const v = url.searchParams.get('walkSpeed'); return v !== null ? Number(v) : undefined; })(),
+                rollSpeed: (() => { const v = url.searchParams.get('rollSpeed'); return v !== null ? Number(v) : undefined; })(),
+                rotateSpeed: (() => { const v = url.searchParams.get('rotateSpeed'); return v !== null ? Number(v) : undefined; })(),
+                zoomSpeed: (() => { const v = url.searchParams.get('zoomSpeed'); return v !== null ? Number(v) : undefined; })(),
+                showCameraToolbar: url.searchParams.has('showCameraToolbar'),
+                enableKeyboard: (() => {
+                    const v = url.searchParams.get('enableKeyboard');
+                    return v === null || v !== '0' && v !== 'false';
+                })(),
             };
 
             window.sse = {
