@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Collapse, Input, Menu, Radio, Select, Space, Spin, Switch, Tag, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Button, Collapse, Input, Radio, Select, Space, Spin, Switch, TabPaneProps, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
 import {
   ApiOutlined,
   AimOutlined,
@@ -13,9 +13,7 @@ import {
   SaveOutlined,
   SafetyOutlined,
   SyncOutlined,
-  SettingOutlined,
 } from '@ant-design/icons';
-import type { MenuProps } from 'antd';
 import {
   type ApiKeyCategory,
   type ApiKeyItem,
@@ -755,29 +753,7 @@ const ApiKeyTab = () => {
     );
   };
 
-  // 左侧菜单项
-  const menuItems: MenuProps['items'] = useMemo(() => [
-    {
-      key: 'keys',
-      icon: <KeyOutlined />,
-      label: '密钥配置',
-    },
-    {
-      key: 'endpoint',
-      icon: <ApiOutlined />,
-      label: '部署访问地址',
-    },
-    {
-      key: 'protection',
-      icon: <SafetyOutlined />,
-      label: '模型保护',
-    },
-  ], []);
-
-  const [activeMenu, setActiveMenu] = useState('keys');
-
   // 手风琴面板：默认只展开第一个（hunyuan3D），其余按需展开
-  // ★ 标题行展示图标+名称+描述摘要+配置进度，内容区用两列网格+帮助图标
   const collapseItems = useMemo(() => {
     if (!categories) return [];
     return categoryOrder.map((key) => {
@@ -814,62 +790,97 @@ const ApiKeyTab = () => {
     });
   }, [categories, categoryOrder, token]);
 
-  // 默认只展开第一个分类
   const defaultActiveKey = categoryOrder.length > 0 ? [categoryOrder[0]] : [];
 
-  return (
-    <div style={{ display: 'flex', gap: 0, minHeight: 600, background: token.colorBgLayout }}>
-      {/* ===== 左侧导航 ===== */}
-      <div
-        style={{
-          width: 220,
-          flexShrink: 0,
-          background: token.colorBgContainer,
-          borderRight: `1px solid ${token.colorBorderSecondary}`,
-          padding: '12px 0',
-        }}
-      >
-        <div style={{ padding: '0 16px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}`, marginBottom: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 700 }}>
-            <SettingOutlined style={{ color: token.colorPrimary }} />
-            系统设置
-          </div>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[activeMenu]}
-          onClick={({ key }) => setActiveMenu(key as string)}
-          items={menuItems}
-          style={{ border: 'none', background: 'transparent' }}
-        />
-      </div>
+  // Tabs 页签项
+  const tabItems: TabPaneProps[] = useMemo(() => [
+    {
+      key: 'keys',
+      label: '密钥配置',
+      icon: <KeyOutlined />,
+      children: (
+        <>
+          {/* 待配置指引 */}
+          {showGuide && categories && (
+            <Alert
+              type="warning" showIcon closable onClose={() => setShowGuide(false)}
+              style={{ marginBottom: 16 }}
+              message="检测到部分密钥 / 参数尚未配置"
+              description={
+                <div>
+                  <p style={{ margin: '0 0 4px' }}>以下分类的密钥 / 参数尚未配置完整：</p>
+                  <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                    {Object.entries(categories)
+                      .filter(([_cat, group]) =>
+                        group.items.some(
+                          (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
+                        ),
+                      )
+                      .map(([cat, group]) => (
+                        <li key={cat}>
+                          <strong>{group.label || cat}</strong>：{categoryMeta[cat]?.desc || '请在对应分类填写密钥'}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              }
+            />
+          )}
 
-      {/* ===== 右侧内容区（操作栏吸顶，长配置也始终能看到保存按钮） ===== */}
-      <div style={{ flex: 1, minWidth: 0, padding: '16px 24px' }}>
-        {/* 密钥配置视图 */}
-        {activeMenu === 'keys' && (
-          <>
-            {/* 吸顶操作栏：负边距出血到容器两侧，滚动时常驻顶部 */}
-            <div
-              style={{
-                position: 'sticky', top: 0, zIndex: 5,
-                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                gap: 8, flexWrap: 'wrap',
-                margin: '-16px -24px 16px', padding: '16px 24px',
-                background: token.colorBgLayout,
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <CloudOutlined style={{ color: token.colorPrimary }} />
-                  API 密钥配置
-                </div>
-                <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2 }}>
-                  动态配置各类 AI 服务的密钥与端点
-                </div>
-              </div>
-              <Space size={8} wrap>
+          {/* 手风琴分类 */}
+          <Spin spinning={loading}>
+            <Collapse
+              items={collapseItems}
+              defaultActiveKey={defaultActiveKey}
+              size="large"
+              style={{ background: token.colorBgContainer }}
+            />
+          </Spin>
+        </>
+      ),
+    },
+    {
+      key: 'endpoint',
+      label: '部署访问地址',
+      icon: <ApiOutlined />,
+      children: (
+        <>
+          <div style={{ marginBottom: 12, fontSize: 13, color: token.colorTextSecondary }}>
+            静态包部署后，在此填写后端 API 地址（IP:端口），前端将动态指向它，无需改代码或重新打包。
+          </div>
+          <ServiceEndpointPanel />
+        </>
+      ),
+    },
+    {
+      key: 'protection',
+      label: '模型保护',
+      icon: <SafetyOutlined />,
+      children: (
+        <>
+          <div style={{ marginBottom: 12, fontSize: 13, color: token.colorTextSecondary }}>
+            配置模型下载权限、防盗链等安全策略。
+          </div>
+          <ModelProtectionPanel />
+        </>
+      ),
+    },
+  ], [categories, showGuide, loading, collapseItems, defaultActiveKey, token]);
+
+  const [activeTab, setActiveTab] = useState('keys');
+
+  return (
+    <div style={{ padding: token.paddingLG, background: token.colorBgLayout, minHeight: '100%' }}>
+      {/* ===== 顶部页签栏 + 操作按钮 ===== */}
+      <Tabs
+        activeKey={activeTab}
+        onChange={(key) => setActiveTab(key as string)}
+        items={tabItems}
+        size="large"
+        tabBarExtraContent={
+          <Space size={8} wrap>
+            {activeTab === 'keys' && (
+              <>
                 <Button size="small" icon={<SyncOutlined />} onClick={handleSync}>同步</Button>
                 <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button>
                 <Button
@@ -881,80 +892,11 @@ const ApiKeyTab = () => {
                 {Object.keys(edited).length > 0 && (
                   <Tag color="gold">{Object.keys(edited).length} 项待保存</Tag>
                 )}
-              </Space>
-            </div>
-
-            {/* 待配置指引 */}
-            {showGuide && categories && (
-              <Alert
-                type="warning" showIcon closable onClose={() => setShowGuide(false)}
-                style={{ marginBottom: 16 }}
-                message="检测到部分密钥 / 参数尚未配置"
-                description={
-                  <div>
-                    <p style={{ margin: '0 0 4px' }}>以下分类的密钥 / 参数尚未配置完整：</p>
-                    <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                      {Object.entries(categories)
-                        .filter(([_cat, group]) =>
-                          group.items.some(
-                            (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
-                          ),
-                        )
-                        .map(([cat, group]) => (
-                          <li key={cat}>
-                            <strong>{group.label || cat}</strong>：{categoryMeta[cat]?.desc || '请在对应分类填写密钥'}
-                          </li>
-                        ))}
-                    </ul>
-                  </div>
-                }
-              />
+              </>
             )}
-
-            {/* 手风琴分类：默认只展开第一个，按需展开其余；内容区内两列网格+帮助图标 */}
-            <Spin spinning={loading}>
-              <Collapse
-                items={collapseItems}
-                defaultActiveKey={defaultActiveKey}
-                size="large"
-                style={{ background: token.colorBgContainer }}
-              />
-            </Spin>
-          </>
-        )}
-
-        {/* 部署访问地址视图 */}
-        {activeMenu === 'endpoint' && (
-          <>
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <ApiOutlined style={{ color: token.colorPrimary }} />
-                部署访问地址
-              </div>
-              <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                静态包部署后，在此填写后端 API 地址（IP:端口），前端将动态指向它，无需改代码或重新打包。
-              </div>
-            </div>
-            <ServiceEndpointPanel />
-          </>
-        )}
-
-        {/* 模型保护视图 */}
-        {activeMenu === 'protection' && (
-          <>
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <SafetyOutlined style={{ color: token.colorPrimary }} />
-                模型保护策略
-              </div>
-              <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                配置模型下载权限、防盗链等安全策略。
-              </div>
-            </div>
-            <ModelProtectionPanel />
-          </>
-        )}
-      </div>
+          </Space>
+        }
+      />
     </div>
   );
 };
