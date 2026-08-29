@@ -246,6 +246,67 @@ const SectionCard: React.FC<{
   );
 };
 
+// 凭证字段（SecretId / SecretKey）
+const SecretField: React.FC<{
+  label: string;
+  configKey: string;
+  value: string;
+  isSecret: boolean;
+  reveal: boolean;
+  onRevealToggle: () => void;
+  onChange: (v: string) => void;
+  source: string;
+  sourceHasValue: boolean;
+  messageApi: ReturnType<typeof App.useApp>['message'];
+}> = ({ label, configKey, value, isSecret, reveal, onRevealToggle, onChange, source, sourceHasValue, messageApi }) => {
+  const { token } = useToken();
+  return (
+    <div style={{ minWidth: 0 }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 6,
+        }}
+      >
+        <span style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 500 }}>{label}</span>
+        <SourceTag source={source} hasValue={sourceHasValue} />
+      </div>
+      <Input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={`请输入 ${label}`}
+        type={isSecret && !reveal ? 'password' : 'text'}
+        suffix={
+          <Space size={2}>
+            {isSecret && (
+              <Button
+                type="text"
+                size="small"
+                icon={reveal ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                onClick={onRevealToggle}
+              />
+            )}
+            <Button
+              type="text"
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() => copyText(value, messageApi)}
+            />
+          </Space>
+        }
+        style={{ width: '100%', fontFamily: 'monospace' }}
+      />
+      <div style={{ marginTop: 4 }}>
+        <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>
+          {configKey}
+        </Text>
+      </div>
+    </div>
+  );
+};
+
 // =============== 自定义 Hook ===============
 
 const useApiKeyConfigs = () => {
