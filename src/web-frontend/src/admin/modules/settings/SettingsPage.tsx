@@ -189,30 +189,6 @@ const GenericCategoryBody: React.FC<{
   );
 };
 
-// 全部混元3D生成模型（与专业版生成页 PROFESSIONAL_MODELS 对齐）
-const HUNYUAN3D_MODELS: { icon: string; label: string; version: string }[] = [
-  { icon: '🎯', label: 'hy-3d-3.0 标准版', version: 'hy-3d-3.0' },
-  { icon: '✨', label: 'hy-3d-3.1 专业版', version: 'hy-3d-3.1' },
-  { icon: '⚡', label: 'HY-3D-Express 极速版', version: 'HY-3D-Express' },
-];
-
-// 生成模型 → 启用开关配置项（与后端 API_KEY_DEFINITIONS 对齐）
-const MODEL_ENABLE_KEY: Record<string, string> = {
-  'hy-3d-3.0': 'HUNYUAN3D_MODEL_RAPID_ENABLED',
-  'hy-3d-3.1': 'HUNYUAN3D_MODEL_PRO_ENABLED',
-  'HY-3D-Express': 'HUNYUAN3D_MODEL_EXPRESS_ENABLED',
-};
-
-// 非密钥类枚举配置项的下拉/分段选项
-const MODE_OPTIONS = [
-  { label: 'cloud（真实调用腾讯混元）', value: 'cloud' },
-  { label: 'mock（仅返回示例模型，不消耗配额）', value: 'mock' },
-];
-const API_VERSION_OPTIONS = [
-  { label: 'pro 专业版（多图 / 3.1）', value: 'pro' },
-  { label: 'rapid 快速版', value: 'rapid' },
-];
-
 /** 分区卡片：标题带图标 + 帮助提示（+ 可选步骤徽标），内容紧凑对齐 */
 const SectionCard: React.FC<{
   title: React.ReactNode;
@@ -266,143 +242,6 @@ const SectionCard: React.FC<{
         {extra && <div style={{ marginLeft: 'auto' }}>{extra}</div>}
       </div>
       <div style={{ padding: token.paddingSM }}>{children}</div>
-    </div>
-  );
-};
-
-// 关联生成模型：紧凑列表 + 启用开关（可编辑）
-const ModelEnabledList: React.FC<{
-  models: { icon: string; label: string; version: string }[];
-  items: ApiKeyItem[];
-  edited: Record<string, string | boolean>;
-  categoryKey: string;
-  onToggle: (configKey: string, checked: boolean) => void;
-}> = ({ models, items, edited, categoryKey, onToggle }) => {
-  const { token } = useToken();
-  return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-      {models.map((m) => {
-        const enableKey = MODEL_ENABLE_KEY[m.version];
-        const item = items.find((i) => i.configKey === enableKey);
-        const editedVal = edited[`${categoryKey}.${enableKey}`];
-        const enabled = editedVal !== undefined ? Boolean(editedVal) : (item ? item.isActive : true);
-        return (
-          <div
-            key={m.version}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '6px 10px',
-              border: `1px solid ${token.colorBorderSecondary}`,
-              borderRadius: 8,
-              background: token.colorBgLayout,
-              minWidth: 0,
-            }}
-          >
-            <span style={{ fontSize: 15, flexShrink: 0 }}>{m.icon}</span>
-            <span style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>{m.label}</span>
-            <Switch
-              size="small"
-              checked={enabled}
-              onChange={(c) => onToggle(enableKey, c)}
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
-// 单条枚举配置项（运行模式 / 版本）：纵向紧凑，长描述走帮助图标
-const EnumRow: React.FC<{
-  item: ApiKeyItem;
-  editedValue: string | undefined;
-  configKey: string;
-  onValueChange: (value: string) => void;
-  options: { label: string; value: string }[];
-}> = ({ item, editedValue, onValueChange, options }) => {
-  const displayValue = editedValue ?? item.value ?? '';
-  const isUnconfigured = !displayValue;
-  return (
-    <div style={{ minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-        <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
-        {item.description && (
-          <Tooltip title={item.description}>
-            <InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary)', fontSize: 12, cursor: 'help' }} />
-          </Tooltip>
-        )}
-        <SourceTag source={item.source} hasValue={!!displayValue} />
-      </div>
-      <Select
-        value={displayValue || undefined}
-        onChange={onValueChange}
-        options={options}
-        style={{ width: '100%' }}
-        status={isUnconfigured ? 'warning' : undefined}
-      />
-    </div>
-  );
-};
-
-// 凭证字段（SecretId / SecretKey）
-const SecretField: React.FC<{
-  label: string;
-  configKey: string;
-  value: string;
-  isSecret: boolean;
-  reveal: boolean;
-  onRevealToggle: () => void;
-  onChange: (v: string) => void;
-  source: string;
-  sourceHasValue: boolean;
-  messageApi: ReturnType<typeof App.useApp>['message'];
-}> = ({ label, configKey, value, isSecret, reveal, onRevealToggle, onChange, source, sourceHasValue, messageApi }) => {
-  const { token } = useToken();
-  return (
-    <div style={{ minWidth: 0 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 6,
-        }}
-      >
-        <span style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 500 }}>{label}</span>
-        <SourceTag source={source} hasValue={sourceHasValue} />
-      </div>
-      <Input
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={`请输入 ${label}`}
-        type={isSecret && !reveal ? 'password' : 'text'}
-        suffix={
-          <Space size={2}>
-            {isSecret && (
-              <Button
-                type="text"
-                size="small"
-                icon={reveal ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                onClick={onRevealToggle}
-              />
-            )}
-            <Button
-              type="text"
-              size="small"
-              icon={<CopyOutlined />}
-              onClick={() => copyText(value, messageApi)}
-            />
-          </Space>
-        }
-        style={{ width: '100%', fontFamily: 'monospace' }}
-      />
-      <div style={{ marginTop: 4 }}>
-        <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>
-          {configKey}
-        </Text>
-      </div>
     </div>
   );
 };
@@ -526,14 +365,6 @@ const ApiKeyTab = () => {
     const secretIdItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_ID');
     const secretKeyItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_KEY');
     const endpointItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_ENDPOINT');
-    const modelEnableKeys = new Set(Object.values(MODEL_ENABLE_KEY));
-    const otherItems = group.items.filter(
-      (i) =>
-        i.configKey !== 'HUNYUAN3D_SECRET_ID' &&
-        i.configKey !== 'HUNYUAN3D_SECRET_KEY' &&
-        i.configKey !== 'HUNYUAN3D_ENDPOINT' &&
-        !modelEnableKeys.has(i.configKey),
-    );
 
     const endpointKey = endpointItem ? `${categoryKey}.${endpointItem.configKey}` : '';
     const endpointVal = endpointItem
@@ -600,48 +431,6 @@ const ApiKeyTab = () => {
                 sourceHasValue={!!(edited[`${categoryKey}.${secretKeyItem.configKey}`] ?? secretKeyItem.value)}
                 messageApi={messageApi}
               />
-            </div>
-          </SectionCard>
-        )}
-
-        {/* ③ 关联生成模型 */}
-        {categoryKey === 'hunyuan3d' && (
-          <SectionCard title="关联生成模型" step="3" accent="#1677ff">
-            <ModelEnabledList
-              models={HUNYUAN3D_MODELS}
-              items={group.items}
-              edited={edited}
-              categoryKey={categoryKey}
-              onToggle={(configKey, checked) => {
-                setEdited((prev) => ({ ...prev, [`${categoryKey}.${configKey}`]: checked }));
-              }}
-            />
-          </SectionCard>
-        )}
-
-        {/* ④ 运行模式与版本 */}
-        {otherItems.length > 0 && (
-          <SectionCard title="运行模式 / 版本" step="4" accent="#fa8c16">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: `${token.paddingSM}px ${token.paddingLG}px` }}>
-              {otherItems.map((item) => {
-                const key = `${item.category}.${item.configKey}`;
-                return (
-                  <EnumRow
-                    key={item.id}
-                    item={item}
-                    editedValue={edited[key] as string | undefined}
-                    configKey={item.configKey}
-                    onValueChange={(value) => setEdited((prev) => ({ ...prev, [key]: value }))}
-                    options={
-                      item.configKey === 'HUNYUAN3D_MODE'
-                        ? MODE_OPTIONS
-                        : item.configKey === 'HUNYUAN3D_API_VERSION'
-                          ? API_VERSION_OPTIONS
-                          : []
-                    }
-                  />
-                );
-              })}
             </div>
           </SectionCard>
         )}
