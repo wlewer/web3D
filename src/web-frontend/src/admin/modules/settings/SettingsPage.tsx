@@ -203,9 +203,6 @@ const MODEL_ENABLE_KEY: Record<string, string> = {
   'HY-3D-Express': 'HUNYUAN3D_MODEL_EXPRESS_ENABLED',
 };
 
-// 专业版生成页面路由（点击可直达，确认配置对应的模型）
-const MODELS_LINK = '/admin/professional/generation';
-
 // 非密钥类枚举配置项的下拉/分段选项
 const MODE_OPTIONS = [
   { label: 'cloud（真实调用腾讯混元）', value: 'cloud' },
@@ -215,14 +212,6 @@ const API_VERSION_OPTIONS = [
   { label: 'pro 专业版（多图 / 3.1）', value: 'pro' },
   { label: 'rapid 快速版', value: 'rapid' },
 ];
-
-const KEY_ROLE: Record<string, { color: string; text: string }> = {
-  HUNYUAN3D_MODE: {
-    color: 'gold',
-    text: '总开关：cloud = 真实调用腾讯（上面密钥才生效）；mock = 仅模拟返回示例模型',
-  },
-  HUNYUAN3D_API_VERSION: { color: 'default', text: '全局默认 API 版本（3.1 专业版需 pro）' },
-};
 
 /** 分区卡片：标题带图标 + 帮助提示（+ 可选步骤徽标），内容紧凑对齐 */
 const SectionCard: React.FC<{
@@ -331,10 +320,8 @@ const EnumRow: React.FC<{
   editedValue: string | undefined;
   configKey: string;
   onValueChange: (value: string) => void;
-  roleHint?: { color: string; text: string };
   options: { label: string; value: string }[];
-}> = ({ item, editedValue, onValueChange, roleHint, options }) => {
-  const { token } = useToken();
+}> = ({ item, editedValue, onValueChange, options }) => {
   const displayValue = editedValue ?? item.value ?? '';
   const isUnconfigured = !displayValue;
   return (
@@ -343,7 +330,7 @@ const EnumRow: React.FC<{
         <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
         {item.description && (
           <Tooltip title={item.description}>
-            <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 12, cursor: 'help' }} />
+            <InfoCircleOutlined style={{ color: 'var(--ant-color-text-tertiary)', fontSize: 12, cursor: 'help' }} />
           </Tooltip>
         )}
         <SourceTag source={item.source} hasValue={!!displayValue} />
@@ -355,12 +342,6 @@ const EnumRow: React.FC<{
         style={{ width: '100%' }}
         status={isUnconfigured ? 'warning' : undefined}
       />
-      {roleHint && (
-        <div style={{ marginTop: 4, fontSize: 12, color: token.colorTextSecondary, lineHeight: 1.5 }}>
-          <InfoCircleOutlined style={{ marginRight: 4, color: token.colorInfo }} />
-          {roleHint.text}
-        </div>
-      )}
     </div>
   );
 };
@@ -564,73 +545,22 @@ const ApiKeyTab = () => {
       <div>
         {/* ① 选择 API 站点 */}
         {endpointItem && (
-          <SectionCard
-            title="选择 API 站点"
-            step="1"
-            accent="#1677ff"
-            extra={
-              <Tag color={isIntl ? 'green' : 'blue'}>
-                {isIntl ? '已选：国际站 intl' : '已选：国内站 domestic'}
-              </Tag>
-            }
-          >
+          <SectionCard title="选择 API 站点" step="1" accent="#1677ff">
             <Radio.Group
               optionType="button"
               buttonStyle="solid"
               value={endpointVal}
               onChange={(e) => setEdited((prev) => ({ ...prev, [endpointKey]: e.target.value }))}
             >
-              <Radio.Button value="domestic">国内站 domestic</Radio.Button>
-              <Radio.Button value="intl">国际站 intl（免费资源包）</Radio.Button>
+              <Radio.Button value="domestic">国内站</Radio.Button>
+              <Radio.Button value="intl">国际站（免费资源包）</Radio.Button>
             </Radio.Group>
-            <div style={{ marginTop: 10 }}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {isIntl
-                  ? '已选择国际站：调用走腾讯混元「免费资源包」账号。请在 ② 填写【国际站账号】的 SecretId / SecretKey（与国内站账号不同）。'
-                  : '已选择国内站：请在 ② 填写【国内站账号】的 SecretId / SecretKey。'}
-              </Text>
-            </div>
           </SectionCard>
         )}
 
-        {/* ② 腾讯云密钥（SecretId / SecretKey 配对） */}
+        {/* ② 腾讯云密钥 */}
         {secretIdItem && secretKeyItem && (
-          <SectionCard
-            title="腾讯云密钥"
-            step="2"
-            accent="#722ed1"
-            extra={
-              <Space size={8}>
-                <Tag color={isIntl ? 'green' : 'blue'}>{isIntl ? '用于国际站' : '用于国内站'}</Tag>
-                <SecretToggle
-                  active={
-                    (edited[`${categoryKey}.${secretIdItem.configKey}`] !== undefined
-                      ? Boolean(edited[`${categoryKey}.${secretIdItem.configKey}`])
-                      : secretIdItem.isActive) &&
-                    (edited[`${categoryKey}.${secretKeyItem.configKey}`] !== undefined
-                      ? Boolean(edited[`${categoryKey}.${secretKeyItem.configKey}`])
-                      : secretKeyItem.isActive)
-                  }
-                  onToggle={async (checked) => {
-                    setSaving(true);
-                    try {
-                      await settingsApi.batchUpdateApiKeys([
-                        { id: secretIdItem.id, value: null, isActive: checked },
-                        { id: secretKeyItem.id, value: null, isActive: checked },
-                      ]);
-                      messageApi.success('状态已更新');
-                      refresh();
-                    } catch (err: any) {
-                      messageApi.error(err?.response?.data?.detail || '更新失败');
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                  messageApi={messageApi}
-                />
-              </Space>
-            }
-          >
+          <SectionCard title="腾讯云密钥" step="2" accent="#722ed1">
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <SecretField
                 label="SecretId"
@@ -671,41 +601,12 @@ const ApiKeyTab = () => {
                 messageApi={messageApi}
               />
             </div>
-            <div
-              style={{
-                marginTop: 14,
-                paddingTop: 12,
-                borderTop: `1px dashed ${token.colorBorderSecondary}`,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                🔗 用于生成模型
-              </Text>
-              {HUNYUAN3D_MODELS.map((m) => (
-                <Tag key={m.label} color="blue" style={{ margin: 0, fontSize: 12 }}>
-                  {m.icon} {m.label}
-                </Tag>
-              ))}
-            </div>
           </SectionCard>
         )}
 
         {/* ③ 关联生成模型 */}
         {categoryKey === 'hunyuan3d' && (
-          <SectionCard
-            title="关联生成模型"
-            step="3"
-            accent="#1677ff"
-            extra={
-              <a href={MODELS_LINK} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-                前往生成页核对 →
-              </a>
-            }
-          >
+          <SectionCard title="关联生成模型" step="3" accent="#1677ff">
             <ModelEnabledList
               models={HUNYUAN3D_MODELS}
               items={group.items}
@@ -718,38 +619,32 @@ const ApiKeyTab = () => {
           </SectionCard>
         )}
 
-        {/* ④ 运行模式与版本（高级） */}
-        <SectionCard title="运行模式 / 版本" step="4" accent="#fa8c16" help="全局默认运行模式与 API 版本；mock 仅返回示例模型，不消耗配额">
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: `${token.paddingSM}px ${token.paddingLG}px`,
-            }}
-          >
-            {otherItems.map((item) => {
-              const key = `${item.category}.${item.configKey}`;
-              const roleHint = KEY_ROLE[item.configKey];
-              return (
-                <EnumRow
-                  key={item.id}
-                  item={item}
-                  editedValue={edited[key] as string | undefined}
-                  configKey={item.configKey}
-                  onValueChange={(value) => setEdited((prev) => ({ ...prev, [key]: value }))}
-                  roleHint={roleHint}
-                  options={
-                    item.configKey === 'HUNYUAN3D_MODE'
-                      ? MODE_OPTIONS
-                      : item.configKey === 'HUNYUAN3D_API_VERSION'
-                        ? API_VERSION_OPTIONS
-                        : []
-                  }
-                />
-              );
-            })}
-          </div>
-        </SectionCard>
+        {/* ④ 运行模式与版本 */}
+        {otherItems.length > 0 && (
+          <SectionCard title="运行模式 / 版本" step="4" accent="#fa8c16">
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: `${token.paddingSM}px ${token.paddingLG}px` }}>
+              {otherItems.map((item) => {
+                const key = `${item.category}.${item.configKey}`;
+                return (
+                  <EnumRow
+                    key={item.id}
+                    item={item}
+                    editedValue={edited[key] as string | undefined}
+                    configKey={item.configKey}
+                    onValueChange={(value) => setEdited((prev) => ({ ...prev, [key]: value }))}
+                    options={
+                      item.configKey === 'HUNYUAN3D_MODE'
+                        ? MODE_OPTIONS
+                        : item.configKey === 'HUNYUAN3D_API_VERSION'
+                          ? API_VERSION_OPTIONS
+                          : []
+                    }
+                  />
+                );
+              })}
+            </div>
+          </SectionCard>
+        )}
       </div>
     );
   };
@@ -775,12 +670,7 @@ const ApiKeyTab = () => {
             >
               {meta.icon}
             </span>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>{group.label}</div>
-              {meta.desc && (
-                <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 1 }}>{meta.desc}</div>
-              )}
-            </div>
+            <span style={{ fontWeight: 600, fontSize: 14 }}>{group.label}</span>
             <Tag color={allSet ? 'success' : 'warning'} style={{ flexShrink: 0, margin: 0 }}>
               {allSet ? `${total}/${total}` : `${configured}/${total}`}
             </Tag>
@@ -901,30 +791,6 @@ const ApiKeyTab = () => {
     </div>
   );
 };
-
-// 凭证启用开关（与 SecretId/SecretKey 联动）
-const SecretToggle: React.FC<{
-  active: boolean;
-  onToggle: (checked: boolean) => void;
-  messageApi: ReturnType<typeof App.useApp>['message'];
-}> = ({ active, onToggle, messageApi }) => (
-  <Space size={6}>
-    <Text type="secondary" style={{ fontSize: 12 }}>
-      启用
-    </Text>
-    <Switch
-      size="small"
-      checked={active}
-      onChange={onToggle}
-      disabled={messageApi === undefined}
-    />
-    {!active && (
-      <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
-        已停用
-      </Tag>
-    )}
-  </Space>
-);
 
 // =============== 主页面 ===============
 
