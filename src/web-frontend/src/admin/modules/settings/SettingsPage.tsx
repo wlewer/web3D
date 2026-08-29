@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Collapse, Input, Menu, Radio, Select, Space, Spin, Switch, Tag, Tooltip, Typography, theme,  } from 'antd';
+import { Alert, App, Button, Collapse, Input, Menu, Radio, Select, Space, Spin, Switch, Tag, Tooltip, Typography, theme } from 'antd';
 import {
   ApiOutlined,
   AimOutlined,
@@ -108,6 +108,7 @@ const inferInputType = (configKey: string): 'secret' | 'bool' | 'enum' | 'url' |
 };
 
 // 通用分类渲染：按后端 inputType / options 动态出控件（ai_llm 等动态处理）
+// ★ 两列自适应网格铺满宽度；长描述统一走帮助图标，避免纵向堆叠导致看不到底部
 const GenericCategoryBody: React.FC<{
   categoryKey: string;
   group: ApiKeyCategory;
@@ -115,8 +116,9 @@ const GenericCategoryBody: React.FC<{
   setEdited: React.Dispatch<React.SetStateAction<Record<string, string | boolean>>>;
 }> = ({ categoryKey, group, edited, setEdited }) => {
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
+  const { token } = useToken();
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 18 }}>
       {group.items.map((item) => {
         const key = `${categoryKey}.${item.configKey}`;
         const inputType = item.inputType ?? inferInputType(item.configKey);
@@ -124,60 +126,63 @@ const GenericCategoryBody: React.FC<{
         const boolVal: boolean =
           inputType === 'bool' &&
           (edited[key] !== undefined ? Boolean(edited[key]) : item.value === '1' || item.value === 'true');
+        const control =
+          inputType === 'bool' ? (
+            <Switch checked={boolVal} onChange={(checked) => setEdited((prev) => ({ ...prev, [key]: checked }))} />
+          ) : inputType === 'enum' ? (
+            <Select
+              value={value || undefined}
+              onChange={(v) => setEdited((prev) => ({ ...prev, [key]: v }))}
+              style={{ width: '100%' }}
+              placeholder="请选择"
+              options={item.options ?? []}
+            />
+          ) : inputType === 'secret' ? (
+            <Input.Password
+              value={value}
+              onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
+              placeholder={item.placeholder ?? '请输入或粘贴密钥'}
+              style={{ width: '100%', fontFamily: 'monospace' }}
+              visibilityToggle={{
+                visible: !!reveal[item.configKey],
+                onVisibleChange: (v) => setReveal((p) => ({ ...p, [item.configKey]: v })),
+              }}
+            />
+          ) : (
+            <Input
+              value={value}
+              onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
+              type={inputType === 'url' ? 'url' : 'text'}
+              placeholder={item.placeholder ?? '请输入'}
+              style={{ width: '100%', fontFamily: 'monospace' }}
+              suffix={
+                value ? (
+                  <Tooltip title="复制">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => navigator.clipboard?.writeText(value)}
+                    />
+                  </Tooltip>
+                ) : undefined
+              }
+            />
+          );
         return (
-          <div key={item.id}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <span style={{ fontWeight: 600 }}>{item.label}</span>
-              <SourceTag source={item.source} hasValue={!!value} />
+          <div key={item.id} style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+              <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
+              {item.description && (
+                <Tooltip title={item.description}>
+                  <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 12, cursor: 'help' }} />
+                </Tooltip>
+              )}
+              <span style={{ marginLeft: 'auto' }}>
+                <SourceTag source={item.source} hasValue={!!value} />
+              </span>
             </div>
-            <div style={{ color: 'rgba(0,0,0,0.45)', fontSize: 12, marginBottom: 6 }}>
-              {item.description}
-            </div>
-            {inputType === 'bool' ? (
-              <Switch
-                checked={boolVal}
-                onChange={(checked) => setEdited((prev) => ({ ...prev, [key]: checked }))}
-              />
-            ) : inputType === 'enum' ? (
-              <Select
-                value={value || undefined}
-                onChange={(v) => setEdited((prev) => ({ ...prev, [key]: v }))}
-                style={{ width: 320, maxWidth: '100%' }}
-                placeholder="请选择"
-                options={item.options ?? []}
-              />
-            ) : inputType === 'secret' ? (
-              <Input.Password
-                value={value}
-                onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
-                placeholder={item.placeholder ?? '请输入或粘贴密钥'}
-                style={{ maxWidth: 560, fontFamily: 'monospace' }}
-                visibilityToggle={{
-                  visible: !!reveal[item.configKey],
-                  onVisibleChange: (v) => setReveal((p) => ({ ...p, [item.configKey]: v })),
-                }}
-              />
-            ) : (
-              <Input
-                value={value}
-                onChange={(e) => setEdited((prev) => ({ ...prev, [key]: e.target.value }))}
-                type={inputType === 'url' ? 'url' : 'text'}
-                placeholder={item.placeholder ?? '请输入'}
-                style={{ maxWidth: 560, width: '100%', fontFamily: 'monospace' }}
-                suffix={
-                  value ? (
-                    <Tooltip title="复制">
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<CopyOutlined />}
-                        onClick={() => navigator.clipboard?.writeText(value)}
-                      />
-                    </Tooltip>
-                  ) : undefined
-                }
-              />
-            )}
+            {control}
           </div>
         );
       })}
@@ -220,15 +225,18 @@ const KEY_ROLE: Record<string, { color: string; text: string }> = {
   HUNYUAN3D_API_VERSION: { color: 'default', text: '全局默认 API 版本（3.1 专业版需 pro）' },
 };
 
-/** 分区卡片：步骤化呈现，标题带步骤徽标，内容紧凑对齐 */
+/** 分区卡片：标题带图标 + 帮助提示（+ 可选步骤徽标），内容紧凑对齐 */
 const SectionCard: React.FC<{
   title: React.ReactNode;
+  icon?: React.ReactNode;
   step?: string;
   accent?: string;
+  help?: React.ReactNode;
   extra?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, step, accent, extra, children }) => {
+}> = ({ title, icon, step, accent, help, extra, children }) => {
   const { token } = useToken();
+  const c = accent || token.colorPrimary;
   return (
     <div
       style={{
@@ -242,15 +250,31 @@ const SectionCard: React.FC<{
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 10,
+          gap: 8,
           padding: `${token.paddingXS}px ${token.paddingSM}px`,
           borderBottom: `1px solid ${token.colorBorderSecondary}`,
         }}
       >
-        {step && <StepBadge step={step} accent={accent || '#1677ff'} />}
+        {step && <StepBadge step={step} accent={c} />}
+        {icon && (
+          <span
+            style={{
+              width: 26, height: 26, borderRadius: 6, flexShrink: 0,
+              background: c, color: '#fff',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14,
+            }}
+          >
+            {icon}
+          </span>
+        )}
         <Text strong style={{ fontSize: token.fontSize }}>
           {title}
         </Text>
+        {help && (
+          <Tooltip title={help}>
+            <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 13, cursor: 'help' }} />
+          </Tooltip>
+        )}
         {extra && <div style={{ marginLeft: 'auto' }}>{extra}</div>}
       </div>
       <div style={{ padding: token.paddingSM }}>{children}</div>
@@ -302,7 +326,7 @@ const ModelEnabledList: React.FC<{
   );
 };
 
-// 单条枚举配置项（运行模式 / 版本）
+// 单条枚举配置项（运行模式 / 版本）：纵向紧凑，长描述走帮助图标
 const EnumRow: React.FC<{
   item: ApiKeyItem;
   editedValue: string | undefined;
@@ -315,28 +339,29 @@ const EnumRow: React.FC<{
   const displayValue = editedValue ?? item.value ?? '';
   const isUnconfigured = !displayValue;
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16 }}>
-      <div style={{ flex: '0 0 160px', minWidth: 0 }}>
-        <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 2 }}>{item.label}</div>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {item.description}
-        </Text>
-        {roleHint && (
-          <div style={{ marginTop: 4, fontSize: 12, color: token.colorTextSecondary, lineHeight: 1.5 }}>
-            <InfoCircleOutlined style={{ marginRight: 4, color: token.colorInfo }} />
-            {roleHint.text}
-          </div>
+    <div style={{ minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+        <span style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</span>
+        {item.description && (
+          <Tooltip title={item.description}>
+            <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 12, cursor: 'help' }} />
+          </Tooltip>
         )}
+        <SourceTag source={item.source} hasValue={!!displayValue} />
       </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <Select
-          value={displayValue || undefined}
-          onChange={onValueChange}
-          options={options}
-          style={{ width: '100%' }}
-          status={isUnconfigured ? 'warning' : undefined}
-        />
-      </div>
+      <Select
+        value={displayValue || undefined}
+        onChange={onValueChange}
+        options={options}
+        style={{ width: '100%' }}
+        status={isUnconfigured ? 'warning' : undefined}
+      />
+      {roleHint && (
+        <div style={{ marginTop: 4, fontSize: 12, color: token.colorTextSecondary, lineHeight: 1.5 }}>
+          <InfoCircleOutlined style={{ marginRight: 4, color: token.colorInfo }} />
+          {roleHint.text}
+        </div>
+      )}
     </div>
   );
 };
@@ -572,7 +597,7 @@ const ApiKeyTab = () => {
         {/* ② 腾讯云密钥（SecretId / SecretKey 配对） */}
         {secretIdItem && secretKeyItem && (
           <SectionCard
-            title="腾讯云密钥（SecretId / SecretKey）"
+            title="腾讯云密钥"
             step="2"
             accent="#722ed1"
             extra={
@@ -695,7 +720,7 @@ const ApiKeyTab = () => {
         )}
 
         {/* ④ 运行模式与版本（高级） */}
-        <SectionCard title="运行模式与版本（高级）" step="4" accent="#fa8c16">
+        <SectionCard title="运行模式 / 版本" step="4" accent="#fa8c16" help="全局默认运行模式与 API 版本；mock 仅返回示例模型，不消耗配额">
           <div
             style={{
               display: 'grid',
@@ -751,7 +776,8 @@ const ApiKeyTab = () => {
 
   const [activeMenu, setActiveMenu] = useState('keys');
 
-  // 折叠面板配置（密钥配置区域）
+  // 手风琴面板：默认只展开第一个（hunyuan3D），其余按需展开
+  // ★ 标题行展示图标+名称+描述摘要+配置进度，内容区用两列网格+帮助图标
   const collapseItems = useMemo(() => {
     if (!categories) return [];
     return categoryOrder.map((key) => {
@@ -763,28 +789,33 @@ const ApiKeyTab = () => {
       return {
         key,
         label: (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0' }}>
             <span
               style={{
-                width: 32, height: 32, borderRadius: 8, background: meta.accent, color: '#fff',
-                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0,
+                width: 28, height: 28, borderRadius: 7, background: meta.accent, color: '#fff',
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0,
               }}
             >
               {meta.icon}
             </span>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 600 }}>{group.label}</div>
-              <div style={{ fontSize: 12, color: token.colorTextSecondary }}>{meta.desc}</div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>{group.label}</div>
+              {meta.desc && (
+                <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 1 }}>{meta.desc}</div>
+              )}
             </div>
-            <Tag color={allSet ? 'success' : 'warning'} style={{ flexShrink: 0 }}>
-              {allSet ? `已配置 ${total}/${total}` : `${configured}/${total}`}
+            <Tag color={allSet ? 'success' : 'warning'} style={{ flexShrink: 0, margin: 0 }}>
+              {allSet ? `${total}/${total}` : `${configured}/${total}`}
             </Tag>
           </div>
         ),
-        children: <div style={{ padding: '8px 0 16px' }}>{renderCategoryBody(key, group)}</div>,
+        children: <div style={{ padding: '4px 0 12px' }}>{renderCategoryBody(key, group)}</div>,
       };
     });
   }, [categories, categoryOrder, token]);
+
+  // 默认只展开第一个分类
+  const defaultActiveKey = categoryOrder.length > 0 ? [categoryOrder[0]] : [];
 
   return (
     <div style={{ display: 'flex', gap: 0, minHeight: 600, background: token.colorBgLayout }}>
@@ -813,16 +844,20 @@ const ApiKeyTab = () => {
         />
       </div>
 
-      {/* ===== 右侧内容区 ===== */}
+      {/* ===== 右侧内容区（操作栏吸顶，长配置也始终能看到保存按钮） ===== */}
       <div style={{ flex: 1, minWidth: 0, padding: '16px 24px' }}>
         {/* 密钥配置视图 */}
         {activeMenu === 'keys' && (
           <>
-            {/* 顶部操作栏 */}
+            {/* 吸顶操作栏：负边距出血到容器两侧，滚动时常驻顶部 */}
             <div
               style={{
+                position: 'sticky', top: 0, zIndex: 5,
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                marginBottom: 16, flexWrap: 'wrap', gap: 8,
+                gap: 8, flexWrap: 'wrap',
+                margin: '-16px -24px 16px', padding: '16px 24px',
+                background: token.colorBgLayout,
+                borderBottom: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <div>
@@ -876,11 +911,11 @@ const ApiKeyTab = () => {
               />
             )}
 
+            {/* 手风琴分类：默认只展开第一个，按需展开其余；内容区内两列网格+帮助图标 */}
             <Spin spinning={loading}>
               <Collapse
                 items={collapseItems}
-                // ★ 默认全部折叠：用户看到的是整洁的分类列表，按需展开
-                //   不设 defaultActiveKey = 全部收起
+                defaultActiveKey={defaultActiveKey}
                 size="large"
                 style={{ background: token.colorBgContainer }}
               />
