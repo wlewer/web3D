@@ -83,6 +83,8 @@ async def list_public_models(
     category: Optional[str] = None,
     show_on_homepage: Optional[bool] = Query(None),
     show_in_gallery: Optional[bool] = Query(None),
+    show_in_mobile: Optional[bool] = Query(None, description="仅返回已同步到手机端 App 的模型（L1 准入）"),
+    mobile_visible: Optional[bool] = Query(None, description="仅返回手机端 App 可见的模型（L2 显示）"),
     id: Optional[str] = Query(None, description="精确查找单个模型（/view/:id 分享页用）"),
 ):
     """
@@ -129,6 +131,12 @@ async def list_public_models(
         
         if show_in_gallery is not None:
             query = query.where(Model3D.show_in_gallery == show_in_gallery)
+        
+        if show_in_mobile is not None:
+            query = query.where(Model3D.show_in_mobile == show_in_mobile)
+        
+        if mobile_visible is not None:
+            query = query.where(Model3D.mobile_visible == mobile_visible)
         
         count_query = select(sa_func.count()).select_from(query.subquery())
         total_result = await db.execute(count_query)
@@ -287,6 +295,8 @@ async def list_models(
     created_by: Optional[str] = None,
     homepage_added: Optional[bool] = Query(None, description="仅返回已加入首页配置的模型（后台官网套件管理用）"),
     show_in_gallery: Optional[bool] = Query(None, description="仅返回已加入画廊展示的模型"),
+    show_in_mobile: Optional[bool] = Query(None, description="仅返回已同步到手机端 App 的模型（L1 准入）"),
+    mobile_visible: Optional[bool] = Query(None, description="仅返回手机端 App 可见的模型（L2 显示）"),
 ):
     """
     获取模型列表（分页+筛选）
@@ -311,6 +321,10 @@ async def list_models(
             query = query.where(Model3D.homepage_added == homepage_added)
         if show_in_gallery is not None:
             query = query.where(Model3D.show_in_gallery == show_in_gallery)
+        if show_in_mobile is not None:
+            query = query.where(Model3D.show_in_mobile == show_in_mobile)
+        if mobile_visible is not None:
+            query = query.where(Model3D.mobile_visible == mobile_visible)
 
         # 非管理员只能看到已审核通过的模型
         if current_user.role not in ["admin", "editor"]:

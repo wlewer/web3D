@@ -961,19 +961,19 @@
 
       // ④ 后台探测后端：连上则全量(自动翻页)合并 + 写回本地库；无网静默保持，不报错不转圈
       // 后端 /models/public 单页上限 page_size<=100，故按 total_pages 自动翻页拉全量，杜绝"模型被截断"。
-      AppConfig.ready.then(function () {
-        console.log('[Gallery] AppConfig ready, apiBase:', AppConfig.getApiBase ? AppConfig.getApiBase() : 'N/A');
-
-        // ★ ④-a 动态加载站点 Logo + 标题（从后台"账号与站点设置"读取，本地留 fallback）
-        loadSiteConfig();
-
-        // ★ 不传 show_in_gallery 过滤：手机端要拉取后端「全部」公开模型（含未标记画廊的内部/测试模型），
-        //   满足"感应到后端网自动加载全部模型"的需求；page_size=100 配合下方自动翻页拉全量。
-        var base = AppConfig.modelUrl('/public?page_size=100');
-        console.log('[Gallery] Backend URL:', base);
-        if (!base) { console.warn('[Gallery] No backend URL configured'); return; } // 未配置后端 → 维持本地模型，无感
+      // ★ 实时同步：首拉 + 定时轮询(60s) + 切回前台刷新，确保后台开关(show_in_mobile/mobile_visible)变更即时生效。
+      var _refreshing = false;   // 防并发拉取
+      var _lastRefresh = 0;      // 5s 节流
+      function refreshBackendModels() {
+        var now = Date.now();
+        if (_refreshing || now - _lastRefresh < 5000) return;
+        _refreshing = true; _lastRefresh = now;
+        // ★ 仅拉取「已同步到手机端(L1: show_in_mobile=true) 且 手机端可见(L2: mobile_visible=true)」的公开模型。
+        //   与后台 admin/mobile 两层开关逻辑一致：模型列表开关准入、admin/mobile 开关控制 App 显示。
+        var base = AppConfig.modelUrl('/public?page_size=100&show_in_mobile=true&mobile_visible=true');
+        if (!base) { _refreshing = false; return; }
         var ctrl = new AbortController();
-        setTimeout(function () { ctrl.abort(); }, 10000); // 整页拉取 10s 上限，避免挂起
+        var to = setTimeout(function () { ctrl.abort(); }, 10000); // 整页拉取 10s 上限，避免挂起
         function fetchPage(page, acc) {
           var sep = base.indexOf('?') >= 0 ? '&' : '?';
           var url = base + sep + 'page=' + page;
@@ -997,7 +997,25 @@
             // 落地本地库：下次无网也能直接看到这批后端模型
             if (window.DB && window.DB.models) window.DB.models.cache(_backendLatest);
           })
-          .catch(function (e) { console.warn('[Gallery] Backend fetch failed:', e.message || e); });
+          .catch(function (e) { console.warn('[Gallery] Backend fetch failed:', e.message || e); })
+          .then(function () { clearTimeout(to); _refreshing = false; });
+      }
+
+      AppConfig.ready.then(function () {
+        console.log('[Gallery] AppConfig ready, apiBase:', AppConfig.getApiBase ? AppConfig.getApiBase() : 'N/A');
+
+        // ★ 本地海报保险迁移：旧版 localStorage 快照 → 原生 SQLite（SQLite 为空才导，绝不覆盖）
+        //   确保 APK 迭代升级时本地拍照海报不丢；正常包本函数为 no-op。
+        if (window.DB && window.DB.posters) window.DB.posters.importFromLocalStorage();
+
+        // ★ ④-a 动态加载站点 Logo + 标题（从后台"账号与站点设置"读取，本地留 fallback）
+        loadSiteConfig();
+
+        refreshBackendModels();                          // 首拉
+        setInterval(refreshBackendModels, 60000);        // 每 60s 静默同步后台开关变更
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) refreshBackendModels();  // 切回前台即刷新
+        });
       });
     })();
   </script>

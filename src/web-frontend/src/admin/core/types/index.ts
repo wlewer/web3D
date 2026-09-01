@@ -67,6 +67,7 @@ export interface IModel {
   colorHex?: string;
   showOnHomepage?: boolean;
   homepageAdded?: boolean;  // 是否已加入首页配置（关闭后仍保留在官网套件管理）
+  showInMobile?: boolean;   // ★ 是否同步到手机端 App（admin「手机端」开关控制）
   sortOrder?: number;
   modelUrlFallback?: string;
   streamUrl?: string;        // 流式渲染URL (meta.json)

@@ -66,6 +66,8 @@ class ModelBase(BaseModel):
     show_on_homepage: bool = False
     homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
+    show_in_mobile: Optional[bool] = False  # ★ 是否同步到手机端 App（None 安全：兼容旧数据未回填）
+    mobile_visible: Optional[bool] = True  # ★ 手机端 App 是否可见（L2 显示，与 show_in_mobile 解耦）
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
     stream_url: Optional[str] = None  # 流式渲染URL
@@ -97,6 +99,8 @@ class ModelUpdate(BaseModel):
     show_on_homepage: Optional[bool] = None
     homepage_added: Optional[bool] = None
     show_in_gallery: Optional[bool] = None
+    show_in_mobile: Optional[bool] = None  # ★ 是否同步到手机端 App
+    mobile_visible: Optional[bool] = None  # ★ 手机端 App 是否可见
     sort_order: Optional[int] = None
     model_url_fallback: Optional[str] = None
     stream_url: Optional[str] = None
@@ -132,6 +136,8 @@ class ModelResponse(ModelBase):
     show_on_homepage: bool = False
     homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
+    show_in_mobile: Optional[bool] = False  # ★ 是否同步到手机端 App（None 安全：兼容旧数据未回填）
+    mobile_visible: Optional[bool] = True  # ★ 手机端 App 是否可见（L2 显示，与 show_in_mobile 解耦）
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
 

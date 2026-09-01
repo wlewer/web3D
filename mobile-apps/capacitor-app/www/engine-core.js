@@ -213,10 +213,27 @@
   const MESH_FORMATS = ['glb', 'gltf', 'obj', 'stl'];
   const SPARK_CAPABLE = ['ply', 'rad', 'ksplat', 'spz', 'splat'];
 
+  // ★ superSplat(viewer26) 原生可渲染格式（唯一真源 vendor-engine.js GSplatHandler.parsers）：
+  //     ply / splat / sog / json(含 lod-meta.json 流式) / octree
+  //   除此之外一律原生不支持——若硬送进 viewer.html，_getParser() 会 fallback 到 PlyParser，
+  //   readPly() 校验 PLY magic("ply\n") 失败 → 资源加载报错 → 模型出不来（黑屏/卡进度）。
+  const PLAYCANVAS_NATIVE = ['ply', 'splat', 'sog', 'json', 'octree', 'streaming', 'compressed.ply'];
+
+  // ★ 统一交 Spark 渲染的格式（与 web 端 EngineManager「中高端设备→spark」策略对齐）：
+  //   - spz：Spark(vendor/spark.module.min.js) 与 Aholo 均【原生】支持（非解压）。
+  //          superSplat 原生不支持；手机端曾靠 m12-entry.js 自研 PATCH
+  //          （gzip 解压后转交 SplatParser）硬撑，该 PATCH 依赖引擎内部结构、脆弱。
+  //          web 端本就走 Spark 解析 spz，手机端应保持一致 → spz 归 Spark。
+  //   - ksplat / rad：superSplat 无解析器，仅 Spark 支持。
+  const SPARK_PREFERRED = ['spz', 'ksplat', 'rad'];
+
   function pickOfflineViewer(fmt, opts) {
     opts = opts || {};
     if (MESH_FORMATS.includes(fmt)) return 'mesh-viewer.html';
+    // 后端引擎绑定 / 用户显式指定 Spark → 走 Spark
     if (opts.engine === 'spark' && SPARK_CAPABLE.includes(fmt)) return 'spark-viewer.html';
+    // ★ Spark 原生、superSplat 不原生 → 交给 Spark，避免「跑错引擎渲染不出模型」
+    if (SPARK_PREFERRED.includes(fmt)) return 'spark-viewer.html';
     return 'viewer.html';
   }
 

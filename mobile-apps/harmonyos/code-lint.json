@@ -1,0 +1,7 @@
+{
+  "codeLinterRuleConfig": [
+    {
+      "name": "no-console"
+    }
+  ]
+}

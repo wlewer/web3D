@@ -326,6 +326,34 @@
         return lsGetAllArray();
       });
     },
+    // 一次性迁移：从 localStorage 旧快照导入 SQLite（仅在 SQLite 为空时）
+    // 作用：防从「旧版走 localStorage 分支」的 APK 升级到「原生 SQLite」时本地海报丢失。
+    //       SQLite 已有数据则跳过，绝不覆盖；导入成功后清掉 localStorage 旧快照。
+    // 注意：正常 release 包（@capacitor-community/sqlite 可用）拍照一直写 SQLite，本函数为 no-op。
+    importFromLocalStorage: function () {
+      return init().then(function (ok) {
+        if (!ok || !conn || !schemaValid) return Promise.resolve(false);
+        var legacy = lsGetAllArray();
+        if (!legacy.length) return Promise.resolve(false);
+        return posters.getAll().then(function (existing) {
+          if (existing && existing.length) return Promise.resolve(false); // SQLite 已有权威数据，不覆盖
+          var chain = Promise.resolve();
+          legacy.forEach(function (r) {
+            if (!r || !r.key) return;
+            chain = chain.then(function () {
+              return conn.run(
+                'INSERT OR REPLACE INTO posters (model_key, poster, camera, backend_id, saved_at, sync_uuid, sync_version, deleted_at) VALUES (?,?,?,?,?,?,?,0)',
+                [r.key, r.poster || '', JSON.stringify(r.camera || {}), r.backendId || '', r.savedAt || Date.now(), safeUuid(), 1]
+              ).catch(function () {});
+            });
+          });
+          return chain.then(function () {
+            try { localStorage.removeItem(LS_KEY); } catch (e) {}
+            return true;
+          }).catch(function () { return false; });
+        });
+      });
+    },
     // 清空所有本地海报/镜头（用于「清除缓存」按钮）
     clearAll: function () {
       return init().then(function (ok) {

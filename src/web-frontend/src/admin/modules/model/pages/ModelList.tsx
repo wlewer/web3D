@@ -508,6 +508,23 @@ export const ModelList: React.FC = () => {
     }
   }, []);
 
+  // ★ 手机端同步开关（乐观更新）—— 与「首页」开关同模式
+  // 开启后模型会出现在手机端 App 的画廊列表中（通过 /api/v1/models/public?show_in_mobile=true 拉取）
+  const handleToggleMobile = useCallback(async (record: IModel, checked: boolean) => {
+    const prevData = dataRef.current;
+    setData(prev => prev.map(r => r.id === record.id ? { ...r, showInMobile: checked } : r));
+    try {
+      await modelApi.update(record.id, { show_in_mobile: checked } as any);
+      message.success(checked ? '已同步到手机端' : '已从手机端移除');
+      refetchDataRef.current();
+      // 通知 mobile 管理页面刷新
+      window.dispatchEvent(new Event('mobile:updated'));
+    } catch {
+      message.error('操作失败');
+      setData(prevData);
+    }
+  }, []);
+
   // ----- 编辑 -----
   const handleOpenEdit = useCallback(async (record: IModel) => {
     setEditingModel(record);
@@ -918,6 +935,20 @@ export const ModelList: React.FC = () => {
       ),
     },
     {
+      title: '手机端',
+      key: 'showInMobile',
+      width: 78,
+      render: (_: any, record: IModel) => (
+        <Switch
+          checked={!!record.showInMobile}
+          size="small"
+          checkedChildren="✓"
+          unCheckedChildren=""
+          onChange={(checked) => handleToggleMobile(record, checked)}
+        />
+      ),
+    },
+    {
       title: '展示名',
       dataIndex: 'displayName',
       key: 'displayName',
@@ -1097,6 +1128,7 @@ export const ModelList: React.FC = () => {
   ], [
     sortField, sortOrder, replacing, replacingModelId.current,
     handleOpenEdit, handleReplaceFile, handleToggleVisibility, handleToggleHomepage,
+    handleToggleMobile,
     handleReview, handleDelete,
   ]);
 

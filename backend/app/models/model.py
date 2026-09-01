@@ -63,6 +63,8 @@ class Model3D(Base):
     show_on_homepage = Column(Boolean, default=False)  # 是否在首页展示
     homepage_added = Column(Boolean, default=False)  # 是否已加入首页配置（关闭后仍保留在官网套件管理）
     show_in_gallery = Column(Boolean, default=False)  # 是否在画廊网格展示
+    show_in_mobile = Column(Boolean, default=False)  # ★ 是否同步到手机端 App（admin 模型列表「手机端」开关控制 L1 准入）
+    mobile_visible = Column(Boolean, default=True)  # ★ 手机端 App 是否可见（admin/mobile 列表 Switch 控制 L2 显示，与 show_in_mobile 解耦）
     sort_order = Column(Integer, default=0)  # 首页排序权重（越大越靠前）
     model_url_fallback = Column(Text, nullable=True)  # 备用模型文件URL
     stream_url = Column(String, nullable=True)  # 流式渲染URL（指向 meta.json 或 .sog）

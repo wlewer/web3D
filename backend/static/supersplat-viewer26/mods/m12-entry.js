@@ -235,8 +235,13 @@ const main = async (canvas, settingsJson, config) => {
     (function _patchSpzSupport(_app) {
         const handler = _app.loader.getHandler('gsplat');
         if (!handler || !handler.parsers) return;
+        // ★ 2026-08-31 修复：SPZ 规范是 gzip 容器（魔数 1f 8b），
+        //   原实现硬编码 'deflate-raw' 只能解裸 deflate，遇到 gzip 必抛
+        //   "invalid block type" → 模型加载失败。改为按魔数自动识别容器，
+        //   gzip(1f 8b) 走 'gzip'，其余按裸 deflate 处理（向后兼容）。
         const inflate = async (compressed) => {
-            const ds = new DecompressionStream('deflate-raw');
+            const isGzip = compressed[0] === 0x1f && compressed[1] === 0x8b;
+            const ds = new DecompressionStream(isGzip ? 'gzip' : 'deflate-raw');
             const out = new Blob([compressed]).stream().pipeThrough(ds);
             const ab = await new Response(out).arrayBuffer();
             return new Uint8Array(ab);
