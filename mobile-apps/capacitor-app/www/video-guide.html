@@ -390,19 +390,22 @@
       lastAzDist = azDist;
       if (recording && !engine.fillMode && Date.now() - lastProgressAt > 3000) flashHint(HINTS.pause.t, HINTS.pause.k);
 
-      // 防纯旋转 + 视觉融合（优化④）：区分"真纯旋转"与"低纹理物体小幅位移"
+      // 防纯旋转 + 视觉融合（优化④）：区分"真纯旋转/停顿"与"低纹理物体小幅位移"
+      // 关键：引擎里 moved 已含 weakMoved（moved = fullMoved || weakMoved），故 !moved 时 weakMoved 必为 false，
+      //   不可写 `!moved && weakMoved`（死分支）。正确分流：
+      //     · 视觉有位移(moved) → 正常绕拍，清零误报累频
+      //     · 视觉不动 但 陀螺仪有位移 → 低纹理/对称物体绕拍 或 原地转圈，温和提示(ok 色)，勿硬判纯旋转
+      //     · 视觉不动 且 陀螺仪也不动 → 真停顿/原地转圈，提示纯旋转
       var azNow = engine.lastAlpha;
       if (azNow != null && lastTickAlpha != null) {
         var dAz = Math.abs(circDelta(azNow, lastTickAlpha));
         if (dAz > 12) {
-          if (r.moved) pureRotStreak = Math.max(0, pureRotStreak - 1);          // 视觉确认有位移 → 正常绕拍
-          else if (r.gyroMoved && r.weakMoved) {                                // 陀螺仪动+小幅视觉变化 → 低纹理物体，勿误报
-            pureRotStreak = Math.max(0, pureRotStreak - 1);
+          if (r.moved) {
+            pureRotStreak = Math.max(0, pureRotStreak - 1);                     // 视觉确认有位移 → 正常绕拍
+          } else if (r.gyroMoved) {                                             // 视觉几乎没动但陀螺仪在动：低纹理物体绕拍 或 原地转圈
+            pureRotStreak = Math.max(0, pureRotStreak - 1);                     // 不累频误报
             if (Date.now() - lastProgressAt > 3000) flashHint(HINTS.lowTex.t, HINTS.lowTex.k);
-          } else if (r.gyroMoved) {                                             // 陀螺仪动但视觉几乎不变 → 低纹理或纯旋转，温和提示
-            pureRotStreak++;
-            if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
-          } else {                                                              // 陀螺仪也没动 → 真纯旋转/停顿
+          } else {                                                              // 视觉和陀螺仪都没动 → 真停顿/原地转圈
             pureRotStreak++;
             if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
           }
