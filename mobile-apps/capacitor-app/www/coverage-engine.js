@@ -22,7 +22,8 @@
   // ── 阈值常量（单一真源，来自 media.py；冻结防外部篡改）──
   var STD = Object.freeze({
     blurThreshold: 100,    // 拉普拉斯方差下限（清晰）
-    ssimThreshold: 0.92,   // 相邻帧 SSIM 上限（>阈值=没位移→纯旋转死因）
+    ssimThreshold: 0.92,   // 相邻帧 SSIM 上限（>阈值=没位移→纯旋转死因，后端同款硬阈值）
+    ssimSoft: 0.85,        // 软阈值：0.85~0.92 = 小幅位移（低纹理/对称物体常见），计入但权重降低
     angleStepDeg: 20,      // 绕一圈约 18 帧
     azBins: 12,            // 方位 12 格（30°/格）
     elBins: 3              // 俯仰 3 格（-30/0/30）
@@ -153,12 +154,16 @@
     this.azCovered = new Uint8Array(STD.azBins);
     this.elCovered = new Uint8Array(STD.elBins);
     this.cells = new Uint8Array(STD.azBins * STD.elBins);
+    this.cellScore = new Float32Array(STD.azBins * STD.elBins); // 分级累计：满位移+1，软位移+0.4，≥1 即算覆盖
+    this.path = [];                                // 走过格子序列（按访问顺序，供覆盖球轨迹线）
+    this._lastPathCell = -1;
     this.lastAlpha = null;                         // 连续角度（度）
     this._azAccum = 0;                             // 累计转过的总角度（度）
     this._azDir = 0;                               // 当前绕行方向 1/-1
     this._osc = 0;                                 // 方向反复次数（防来回转）
+    this._gyroMaxDelta = 0;                        // 距上次取帧的最大陀螺仪帧间角差（视觉融合用）
     this.stalling = false;                         // 是否来回晃（防停顿反向）
-    this.last = { laplacian: 0, ssim: 1, moved: false, sharp: true, lum: 128 };
+    this.last = { laplacian: 0, ssim: 1, moved: false, weakMoved: false, gyroMoved: false, sharp: true, lum: 128 };
     this.fillMode = false;                         // 只补这片模式
     this.fillTargets = null;                       // Uint8Array(azBins) 需要补的方位
     this.gray = null;                              // 复用灰度缓冲（零分配）
@@ -182,16 +187,37 @@
     for (var p = 0; p < g.length; p++) lum += g[p];
     lum /= g.length;                                   // 每帧实算，避免隐式状态过期
     var lap = laplacianVarOf(g, AW, AH);
-    var ssim = 1, moved = false;
-    if (this.hasPrev) { ssim = ssimGaussian(this.prevBuf, g, AW, AH); moved = ssim < STD.ssimThreshold; }
+    var ssim = 1, fullMoved = false, weakMoved = false;
+    if (this.hasPrev) {
+      ssim = ssimGaussian(this.prevBuf, g, AW, AH);
+      fullMoved = ssim < STD.ssimSoft;        // < 0.85 满位移
+      weakMoved = ssim < STD.ssimThreshold;   // < 0.92 含小幅位移
+    }
+    // 视觉融合：本帧内陀螺仪帧间角差很大 → 视为真实位移（应对低纹理/对称物体 SSIM 失效）
+    var gyroMoved = this._gyroMaxDelta > 8;
+    this._gyroMaxDelta = 0;          // 取帧后清零，待下次 onOrientation 重新累计
     // ⚠️ g 可能是复用缓冲 this.gray（下帧会被原地覆写），必须拷贝到 prevBuf
     this.prevBuf.set(g); this.hasPrev = true;
-    this.last = { laplacian: lap, ssim: ssim, moved: moved, sharp: lap >= STD.blurThreshold, lum: lum };
-    // 达标判定（对齐规范 §5.2.4 与后端剔除规则）：仅「清晰 且 有位移」的帧才计入有效覆盖
-    if (this.curAz != null && this.last.sharp && this.last.moved) {
-      this.azCovered[this.curAz] = 1;
-      this.elCovered[this.curEl] = 1;
-      this.cells[this.curAz * STD.elBins + this.curEl] = 1;
+    var sharp = lap >= STD.blurThreshold;
+    var anyMove = fullMoved || weakMoved;
+    this.last = {
+      laplacian: lap, ssim: ssim,
+      moved: anyMove,            // 供 UI「在移动」提示：任一真实位移即算
+      weakMoved: weakMoved,      // 供融合提示细分：小幅位移
+      gyroMoved: gyroMoved,      // 供融合提示：陀螺仪位移
+      sharp: sharp, lum: lum
+    };
+    // 分级覆盖（优化②）：清晰 且 有位移才计分
+    //   - 满位移 +1.0；小幅位移 +0.4（权重降低）；累计 ≥ 1.0 的格子才算覆盖
+    //   - 后端仍用硬阈值 0.92 抽帧，此处分级仅为前端引导宽容度，不承诺后端必过
+    if (this.curAz != null && sharp && anyMove) {
+      var idx = this.curAz * STD.elBins + this.curEl;
+      this.cellScore[idx] += fullMoved ? 1 : 0.4;
+      if (this.cellScore[idx] >= 1) {
+        this.azCovered[this.curAz] = 1;
+        this.elCovered[this.curEl] = 1;
+        this.cells[idx] = 1;
+      }
       this.validFrames++;
     }
     return this.last;
@@ -205,6 +231,7 @@
     if (this.lastAlpha != null) {
       var d = this._shortDelta(e.alpha, this.lastAlpha);
       this._azAccum += Math.abs(d);
+      this._gyroMaxDelta = Math.max(this._gyroMaxDelta, Math.abs(d));   // 视觉融合：帧间角差累计
       if (Math.abs(d) > 0.5) {
         var dir = d > 0 ? 1 : -1;
         if (this._azDir === 0) this._azDir = dir;
@@ -221,6 +248,9 @@
     this.curAz = az; this.curEl = el;
     this.azSeen[az] = 1;
     this.elSeen[el] = 1;
+    // 覆盖球轨迹线：记录走过格子序列（按格子变化去重，最多 36 格 + 重访）
+    var cell = az * STD.elBins + el;
+    if (cell !== this._lastPathCell) { this.path.push(cell); this._lastPathCell = cell; }
   };
   CoverageEngine.prototype._shortDelta = function (a, b) { return ((a - b + 540) % 360) - 180; };
 
@@ -271,10 +301,11 @@
   // 完整重置（含补拍模式）：调用方负责在 reset 之后再配置状态
   CoverageEngine.prototype.reset = function () {
     this.hasPrev = false; this.lastAlpha = null; this._azAccum = 0; this._azDir = 0; this._osc = 0; this.stalling = false;
+    this._gyroMaxDelta = 0; this._lastPathCell = -1; this.path.length = 0;
     this.curAz = null; this.curEl = null; this.validFrames = 0;
     this.azSeen.fill(0); this.elSeen.fill(0);
-    this.azCovered.fill(0); this.elCovered.fill(0); this.cells.fill(0);
-    this.last = { laplacian: 0, ssim: 1, moved: false, sharp: true, lum: 128 };
+    this.azCovered.fill(0); this.elCovered.fill(0); this.cells.fill(0); this.cellScore.fill(0);
+    this.last = { laplacian: 0, ssim: 1, moved: false, weakMoved: false, gyroMoved: false, sharp: true, lum: 128 };
     this.fillMode = false; this.fillTargets = null;
   };
 

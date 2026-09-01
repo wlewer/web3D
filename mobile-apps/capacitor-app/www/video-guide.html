@@ -215,6 +215,7 @@
       stall:   { t: '别来回转，匀速绕一圈', k: 'warn' },
       pause:   { t: '继续移动，别停下', k: 'warn' },
       noSensor:{ t: '未检测到方向传感器，请手动绕拍', k: 'warn' },
+      lowTex:  { t: '画面变化小，匀速绕拍即可', k: 'ok' },
       // 走到了但画面不合格（模糊/纯旋转）→ 后端会剔除，必须明确告知，否则用户以为在推进
       needQuality: { t: '走到了但画面不合格：走慢一点、手要稳', k: 'warn' }
     };
@@ -265,11 +266,13 @@
     var stream = null, recorder = null, recChunks = [], recTimer = null, recStart = 0;
     var running = false, recording = false, oriBound = false, suspended = false, uploading = false;
     var covSphereObj = null;
-    var orientFrames = 0, curAz = -1;
+    var orientFrames = 0, curAz = -1, prevCovCount = 0;
     var lastTickAlpha = null, pureRotStreak = 0, lastAzDist = 0, lastProgressAt = Date.now();
 
     function circDelta(a, b) { return ((a - b + 540) % 360) - 180; }
     function show(s) { [els.teach, els.guide, els.done].forEach(function (x) { x.classList.add('hidden'); }); s.classList.remove('hidden'); }
+    // 优化⑤：震动反馈（关键节点轻震，解放视线不必盯提示）。静默降级：不支持/用户禁震时不抛错
+    function vibrate(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {} }
 
     // ═══ M2 覆盖球可视化（Three.js Icosphere，对齐方案 §5/§13）═══
     // 把 12方位×3俯仰覆盖格实时映射到球面；当前注视方向高亮。数据全部来自 CoverageEngine，无需相机。
@@ -293,20 +296,22 @@
       var N = engine.std.azBins, EL = engine.std.elBins;
       var okMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
       var eyeMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      var trajMat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.75 });
       var markGeo = new THREE.SphereGeometry(0.13, 12, 12);
-      var marks = [];
+      var marks = [], trajLine = null;
       function cellPos(i, j) {
         var az = (i / N) * Math.PI * 2;
         var el = (-30 + j * 30) * Math.PI / 180;
         var ce = Math.cos(el), se = Math.sin(el);
         return new THREE.Vector3(se, ce * Math.sin(az), ce * Math.cos(az));
       }
-      var lastSig = '', lastAz = -1;
+      var lastSig = '', lastAz = -1, lastPathLen = -1;
       function rebuild() {
         var sig = '';
         for (var i = 0; i < N; i++) for (var j = 0; j < EL; j++) sig += engine.cells[i * EL + j];
-        if (sig === lastSig && engine.curAz === lastAz) return;   // 仅变化时重建，避免每帧分配
-        lastSig = sig; lastAz = engine.curAz;
+        // 仅覆盖格 / 当前方位 / 轨迹序列 变化时才重建，避免每帧分配
+        if (sig === lastSig && engine.curAz === lastAz && engine.path.length === lastPathLen) return;
+        lastSig = sig; lastAz = engine.curAz; lastPathLen = engine.path.length;
         for (var k = 0; k < marks.length; k++) group.remove(marks[k]);
         marks.length = 0;
         for (var i2 = 0; i2 < N; i2++) for (var j2 = 0; j2 < EL; j2++) {
@@ -321,6 +326,17 @@
           var eye = new THREE.Mesh(markGeo, eyeMat);
           eye.position.copy(cellPos(engine.curAz, jj)).multiplyScalar(1.14);
           group.add(eye); marks.push(eye);
+        }
+        // 优化③：轨迹线连接走过的格子（按访问顺序），直观显示"漏了哪一段"
+        if (trajLine) { group.remove(trajLine); trajLine.geometry.dispose(); trajLine = null; }
+        if (engine.path.length > 1) {
+          var pts = [];
+          for (var p = 0; p < engine.path.length; p++) {
+            var ci = engine.path[p], ai = Math.floor(ci / EL), aj = ci % EL;
+            pts.push(cellPos(ai, aj).multiplyScalar(1.1));
+          }
+          trajLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), trajMat);
+          group.add(trajLine);
         }
       }
       rebuild();
@@ -374,14 +390,25 @@
       lastAzDist = azDist;
       if (recording && !engine.fillMode && Date.now() - lastProgressAt > 3000) flashHint(HINTS.pause.t, HINTS.pause.k);
 
-      // 防纯旋转：本 tick 转角足够 但 画面没动（对齐后端 ssim<0.92）
+      // 防纯旋转 + 视觉融合（优化④）：区分"真纯旋转"与"低纹理物体小幅位移"
       var azNow = engine.lastAlpha;
       if (azNow != null && lastTickAlpha != null) {
         var dAz = Math.abs(circDelta(azNow, lastTickAlpha));
-        if (dAz > 12 && !r.moved) pureRotStreak++; else pureRotStreak = Math.max(0, pureRotStreak - 1);
-        if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
+        if (dAz > 12) {
+          if (r.moved) pureRotStreak = Math.max(0, pureRotStreak - 1);          // 视觉确认有位移 → 正常绕拍
+          else if (r.gyroMoved && r.weakMoved) {                                // 陀螺仪动+小幅视觉变化 → 低纹理物体，勿误报
+            pureRotStreak = Math.max(0, pureRotStreak - 1);
+            if (Date.now() - lastProgressAt > 3000) flashHint(HINTS.lowTex.t, HINTS.lowTex.k);
+          } else if (r.gyroMoved) {                                             // 陀螺仪动但视觉几乎不变 → 低纹理或纯旋转，温和提示
+            pureRotStreak++;
+            if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
+          } else {                                                              // 陀螺仪也没动 → 真纯旋转/停顿
+            pureRotStreak++;
+            if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
+          }
+        } else pureRotStreak = Math.max(0, pureRotStreak - 1);
+        lastTickAlpha = azNow;
       }
-      lastTickAlpha = azNow;
 
       // 质量提示（复用后端阈值）
       if (r.lum != null) {
@@ -399,6 +426,9 @@
       updateCoverage();
       pointArrow();
       if (covSphereObj) covSphereObj.update();
+      // 优化⑤：新覆盖一个角度 → 轻震一下，用户无需盯进度环即知"这里拍好了"
+      var covNow = engine.azimuthCount();
+      if (covNow > prevCovCount) { vibrate(15); prevCovCount = covNow; }
     }
     setInterval(analyzeTick, 200);   // 5fps：与 §5.1 采样节流一致，单帧 ~7ms（含高斯 SSIM），CPU<5%
 
@@ -490,13 +520,16 @@
     // 进入引导屏（不重置引擎状态：由调用方显式 reset+配置，避免隐式契约）
     function enterGuide(needPerm) {
       var go = function () {
-        running = true; orientFrames = 0; curAz = -1;
+        running = true; orientFrames = 0; curAz = -1; prevCovCount = 0;
         lastTickAlpha = null; pureRotStreak = 0;
         lastAzDist = engine.azimuthDistance(); lastProgressAt = Date.now();
         els.fillBar.classList.toggle('hidden', !engine.fillMode);
         if (!covSphereObj) covSphereObj = createCovSphere(els.covSphere);
         if (covSphereObj) covSphereObj.update();
         updateCoverage(); show(els.guide);
+        // 优化①：进入引导即自动录制（原需手动点"录制"易漏拍），结束/退出时自动停止
+        if (!recording) toggleRec();
+        vibrate(40);
       };
       if (needPerm) {
         els.teachHint.textContent = '正在请求权限…';
@@ -509,6 +542,8 @@
 
     function finishGuide() {
       running = false;
+      if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch (e) {} }   // 自动录制收尾，确保 blob 完整
+      resetRecUI();                                                                               // 复位录制按钮文案（HUD 即将隐藏）
       var valid = engine.azimuthCount(), seen = engine.azimuthSeenCount();
       var el = engine.elevationSpanned();
       var pct = engine.azimuthPct();          // 合格角度占比 = 真实质量
@@ -535,6 +570,7 @@
       els.btnFill.classList.toggle('hidden', engine.fillMode || engine.missingAzimuths().length === 0);
       els.btnFull.classList.toggle('hidden', !engine.fillMode);
       els.doneNote.textContent = recChunks.length ? '点击「去上传」提交后端抽帧' : '未录制视频（仅角度引导）';
+      vibrate(seen >= TARGET_AZ && valid >= TARGET_VALID ? [60, 40, 60] : 30);   // 优化⑤：达标长震，未达标短震
       show(els.done);
     }
 

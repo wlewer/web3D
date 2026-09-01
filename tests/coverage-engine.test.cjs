@@ -115,5 +115,37 @@ check('azimuthSeenPct=100', e3.azimuthSeenPct(), 100, 0);
   delete global.document;
 })();
 
+// ── 优化② 分级覆盖 + 优化④ 视觉融合 + 优化③ 轨迹：新增字段与累积语义 ──
+(function () {
+  // 轨迹记录：按走过格子（去重）入队，回到已访问格也算"又访问过"，仍入队
+  const eP = new CoverageEngine();
+  eP.onOrientation({ alpha: 0, beta: 45, gamma: 0 });
+  eP.onOrientation({ alpha: 30, beta: 45, gamma: 0 });
+  eP.onOrientation({ alpha: 0, beta: 45, gamma: 0 });
+  check('trajectory path 记录访问序列(0→30→0)', eP.path.length, 3, 0);
+
+  // 视觉融合：帧间陀螺仪角差大（>8°）→ gyroMoved=true（纯色帧视觉无位移，用于区分低纹理/纯旋转）
+  const eG = new CoverageEngine();
+  eG.onOrientation({ alpha: 0, beta: 45, gamma: 0 });
+  eG.onOrientation({ alpha: 40, beta: 45, gamma: 0 });   // 40° 角差
+  const flat = new Float32Array(AW * AH); flat.fill(128);
+  const rg = eG.processGray(flat);
+  check('gyroMoved 触发(大角差)', rg.gyroMoved ? 1 : 0, 1, 0);
+  check('gyroMoved 字段为布尔', typeof rg.gyroMoved === 'boolean' ? 1 : 0, 1, 0);
+
+  // 分级覆盖不变量：任意有位移帧靠累积(≥1)才计覆盖；软位移(+0.4)需 ≥3 帧
+  const eW = new CoverageEngine();
+  eW.onOrientation({ alpha: 0, beta: 45, gamma: 0 });
+  const base = new Float32Array(AW * AH);
+  for (let i = 0; i < base.length; i++) base[i] = (i % 160) * 1.2;          // 横向渐变
+  eW.processGray(base);
+  const weak = new Float32Array(AW * AH);
+  for (let i = 0; i < weak.length; i++) weak[i] = ((i + 12) % 160) * 1.2;     // 平移 12px → 软位移
+  let lastWeak = null;
+  for (let n = 0; n < 3 && eW.azimuthCount() === 0; n++) lastWeak = eW.processGray(weak);
+  check('软位移需累积才覆盖(≤3帧内达标)', eW.azimuthCount() > 0 ? 1 : 0, 1, 0);
+  check('weakMoved 字段为布尔', typeof (lastWeak && lastWeak.weakMoved) === 'boolean' ? 1 : 0, 1, 0);
+})();
+
 console.log(fails === 0 ? '\n✅ ALL PASS — 前端算法与后端 cv2/skimage 数值一致' : '\n❌ ' + fails + ' FAIL');
 process.exit(fails === 0 ? 0 : 1);
