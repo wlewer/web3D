@@ -907,6 +907,9 @@
           .load-poster-status-text.error {
             color: #ff6b6b; font-weight: 600;
           }
+          .load-poster-status-text.warning {
+            color: #f5a623; font-weight: 500;  /* 橙色警告：非致命，模型仍在后台加载 */
+          }
           .load-poster-progress {
             width: 100%; height: 6px; border-radius: 999px;
             background: rgba(120,160,255,.3); /* 加深轨道：14%→30%，在暗色背景上可见 */
@@ -1310,6 +1313,22 @@
             console.warn('[Viewer] 模型加载失败:', reason);
           }
 
+          // ★ 警告态（非错误）：用于 SOG 等流式格式初始化较慢的场景
+          //   与 error 的区别：不归零进度条、用 warning 样式（橙色）、允许自动恢复
+          var _loadWarningShown = false;
+          function onModelLoadWarning(reason) {
+            if (_loadWarningShown || _posterHidden || _loadFailureHandled) return;
+            _loadWarningShown = true;
+            // 注意：不设 _loadFailureHandled=true，保留恢复能力；也不停 progressTimer
+
+            var statusEl = document.getElementById('loadPosterStatus');
+            if (statusEl) {
+              statusEl.textContent = reason || '模型正在初始化…';
+              statusEl.classList.add('warning');  // 橙色警告，非红色错误
+            }
+            console.warn('[Viewer] 模型加载警告:', reason);
+          }
+
           // ════════════════════════════════════════
           // ⑤ 智能镜头校正（解决 sog/webp分片/特殊格式"缩成一团"）
           // ════════════════════════════════════════
@@ -1515,21 +1534,26 @@
           }, 150);
 
           // ════════════════════════════════════════
-          // ③ 智能兜底：15s 超时分情况处理（不再盲目揭黑屏）
+          // ③ 智能兜底：28s 超时分情况处理（不再盲目揭黑屏）
           // ════════════════════════════════════════
-          // ★ 为什么是 15s 而不是 5s？
+          // ★ 为什么是 28s 而不是 15s？
           //   - .splat（单文件）：通常 1~3s 就开始下载，5s 兜底够用
           //   - .sog / .spz（流式/压缩）：需先拉 meta.json → 解析分片索引 → 逐片请求纹理
-          //     前 10~15s 可能全是 0%（引擎在初始化，不是失败！）
+          //     前 10~20s 可能全是 0%（引擎在初始化，不是失败！）
           //   - 统一用 15s 给流式格式足够初始化时间，避免"误杀"
           var _fallbackHandled = false;
-          function clearErrorAndRecover(reason) {
-            if (!_loadFailureHandled || _posterHidden) return;
-            _loadFailureHandled = false; // 重置错误状态
+          function clearErrorOrWarningRecover(reason) {
+            // 同时处理 error 和 warning 两种状态的恢复
+            if (_posterHidden) return;
+            var wasError = _loadFailureHandled;
+            var wasWarning = _loadWarningShown;
+            if (!wasError && !wasWarning) return;
+            _loadFailureHandled = false;
+            _loadWarningShown = false;
             _fallbackHandled = true;
-            console.log('[Viewer] ★ 引擎恢复：' + reason + ' → 清除错误态');
+            console.log('[Viewer] ★ 引擎恢复：' + reason + ' → 清除' + (wasError ? '错误' : '警告') + '态');
             var statusEl = document.getElementById('loadPosterStatus');
-            if (statusEl) { statusEl.textContent = '正在加载模型…'; statusEl.classList.remove('error'); }
+            if (statusEl) { statusEl.textContent = '正在加载模型…'; statusEl.classList.remove('error', 'warning'); }
             var progressBar = document.getElementById('loadPosterProgress');
             if (progressBar && _lastProgressPct > 0) progressBar.style.width = Math.round(_lastProgressPct) + '%';
           }
@@ -1538,26 +1562,26 @@
             if (_posterHidden || _loadFailureHandled) return;
 
             var pct = _lastProgressPct;
-            console.log('[Viewer] ⚠️ 15s 兜底触发（当前进度: ' + pct + '%，引擎事件: ' + (_engineProgressStarted ? '有' : '无') + '）');
+            console.log('[Viewer] ⚠️ 28s 兜底触发（当前进度: ' + pct + '%，引擎事件: ' + (_engineProgressStarted ? '有' : '无') + '）');
 
             if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
 
             // ★ 分情况处理：
             //   A) 进度 > 0 或引擎已报过 progress → 模型在下载/解析，first-frame 可能丢了 → 揭海报
-            //   B) 进度 === 0 且无引擎 progress 事件 → 模型可能无法访问或 SOG 初始化极慢 → 显示错误但保留恢复能力
+            //   B) 进度 === 0 且无引擎 progress 事件 → 模型可能无法访问或 SOG 初始化极慢 → 显示警告（非错误）并保留恢复能力
             if (pct > 0 || _engineProgressStarted) {
               // 情况 A/C：模型有进展，揭海报让用户看到渲染结果
-              console.log('[Viewer] 15s 兜底 → 有下载进展(' + pct + '%)，揭海报');
+              console.log('[Viewer] 28s 兜底 → 有下载进展(' + pct + '%)，揭海报');
               var progressBar = document.getElementById('loadPosterProgress');
               if (progressBar) { progressBar.style.width = '100%'; updateProgressPct(100); }
               hideLoadPoster();
             } else {
               // 情况 B：零进展。可能是：
               //   ① 真的网络不通（localhost 在手机端不可达等）
-              //   ② SOG 流式格式初始化慢（meta.json 解析+分片索引构建耗时）
-              //   → 显示错误但不彻底放弃，保留自动恢复窗口
-              console.warn('[Viewer] 15s 兜底 → 零进展！显示错误（保留自动恢复）');
-              onModelLoadFailed('模型加载较慢，请稍候…');
+              //   ② SOG 流式格式初始化慢（meta.json 解析+分片索引构建耗时，大模型可能需 20~30s）
+              //   → 显示警告（warning 而非 error），保留进度条动画和自动恢复窗口
+              console.warn('[Viewer] 28s 兜底 → 零进展！显示警告（保留自动恢复）');
+              onModelLoadWarning('模型正在初始化，请稍候…');
 
               // ★ 自动恢复窗口：持续监听 30s
               //    恢复触发条件（任一）：
@@ -1568,7 +1592,7 @@
                 // 条件 a: 有进度了
                 if (_lastProgressPct > 0) {
                   clearInterval(_recoveryTimer);
-                  clearErrorAndRecover('引擎开始报进度(' + _lastProgressPct + '%)');
+                  clearErrorOrWarningRecover('引擎开始报进度(' + _lastProgressPct + '%)');
                   return;
                 }
                 // 条件 b: 引擎已就绪（通过标记检测——first-frame/ready 处理会设 _posterHidden=true，
@@ -1577,7 +1601,7 @@
                 if (viewer && viewer.cameraManager) {
                   // 引擎对象已完全初始化，说明模型大概率已加载
                   clearInterval(_recoveryTimer);
-                  clearErrorAndRecover('引擎已就绪(cameraManager 存在)');
+                  clearErrorOrWarningRecover('引擎已就绪(cameraManager 存在)');
                   // 再给 500ms 让首帧渲染，然后揭海报
                   setTimeout(function () {
                     if (!_posterHidden) {
@@ -1591,7 +1615,7 @@
               // 30s 后彻底停止恢复尝试
               setTimeout(function () { clearInterval(_recoveryTimer); }, 30000);
             }
-          }, 15000);
+          }, 28000);
 
           // ════════════════════════════════════════
           // ④ 资源错误快速检测（仅限核心模型文件）

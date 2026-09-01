@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto Backup 规则
+  确保用户换机/重装时，本地海报和镜头数据能通过 Google 云备份恢复
+
+  包含：
+  - SQLite 数据库（@capacitor-community/sqlite 存储的海报/镜头）
+  - SharedPreferences（应用配置）
+  - FileProvider 共享文件目录（若有导出的文件）
+
+  排除：
+  - 内部缓存（可重建）
+-->
+<full-backup-content>
+    <!-- 包含：SQLite 数据库（海报+镜头核心数据） -->
+    <include domain="database" path="." />
+    <!-- 包含：SharedPreferences -->
+    <include domain="sharedpref" path="." />
+    <!-- 包含：FileProvider 外部文件（导出图片等） -->
+    <include domain="file" path="." />
+
+    <!-- 排除：内部缓存（no_backup 目录下的内容不参与备份） -->
+    <exclude domain="cache" path="." />
+    <exclude domain="no_backup" path="." />
+</full-backup-content>

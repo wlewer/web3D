@@ -1,61 +1,53 @@
 # MEMORY — 跨会话长期事实（CodeBuddy 必读）
 
 > 每次会话先读本文件 + 最新 daily log + 总纲 `docs/项目执行总纲/项目执行框架总纲-v2.1.md`。
-
-## 跨 Agent 衔接 SOP
-- 共享通道：`.codebuddy/memory/`（仓库级）。结束前在当天 `YYYY-MM-DD.md` 末尾追加「## 交接记录」；`git add .codebuddy/memory/ && git commit -m "docs(memory): 进度更新"`。
+> 结束前在当天 `YYYY-MM-DD.md` 末尾追加「## 交接记录」并 `git add .codebuddy/memory/ && git commit`。
 
 ## 技术栈与目录
-- React18+TS5+Vite5+AntD5+Zustand + 多引擎 3D + FastAPI/SQLAlchemy2.0 async；dev 用 SQLite，prod 用 PostgreSQL。
-- 有效渲染引擎（showcase 仅 3 按钮）：`iframe`(SuperSplat/PlayCanvas 开源)、`spark`(npm,3DGS)、`threepipe`(npm,网格)。PlayCanvas 与 iframe 同底。
-- 模型库 `web3D/models/`(开发态真实资产, 130+ 条全存在)；AI 权重 `backend/models/`。静态：`/app/**`→`backend/static/`；`/static-models/**`→`models/`。
-- Node 转换服务 `services/splat-convert-service/`(端口 3001)；OpenSplat 唯一真源 `models/opensplat/`。
-- Python `.venv312`（`.venv312\Scripts\python.exe`）。端口：前端 5173 / 后端 8000 / Node 3001。改后端须重启（无 --reload）。
-- **开发态端口铁律（2026-08-28 血案）**：跑 dev(5173) 前必须确认 8000 是**原生后端**（`.venv312 uvicorn`，读源码 `web3D\backend\static` + `web3d.db`），而不是 `web3d-backend` Docker 容器（其卷指向 `release-offline\backend\`，与源码是两套资产）。二者同时存在时前端代理读到交付包副本 → 封面/模型大面积 404 + 导入异常。判据：交付包独有的资源 200、源码独有的 404 即为容器抢占。修复 `docker stop web3d-backend`；恢复交付环境 `cd release-offline && deploy.bat`。交付验证与开发态不可同时跑。
+- React18+TS5+Vite5+AntD5+Zustand + 多引擎 3D + FastAPI/SQLAlchemy2.0 async；dev=SQLite，prod=PostgreSQL。
+- 渲染引擎：iframe(SuperSplat/PlayCanvas)、spark(npm,3DGS)、threepipe(npm,网格)。
+- 模型库 `web3D/models/`；AI 权重 `backend/models/`。静态：`/app/**`→`backend/static/`；`/static-models/**`→`models/`。
+- Node 转换 `services/splat-convert-service/`(3001)；OpenSplat 真源 `models/opensplat/`。Python `.venv312`。端口：前端5173/后端8000/Node3001。
 
 ## 铁律
-- 前端：`apiConfig.ts` 动态解析地址，禁硬编码 IP；改 `src/web-frontend` 后 `tsc -b` 零红线；npm 走根 `.npmrc` npmmirror。
-- 后端：所有 fs 路径走 `app/utils/model_path.get_project_root()`（受 `PROJECT_ROOT` 环境变量覆盖），禁写死绝对路径。DB 只存环境无关 URL（模型 `/static-models/<rel>`、封面 `/app/covers/<file>`）。
-- 用户偏好：蓝色调 `#3b82f6`；爱**实际跑通+截图验证**，不爱纯文档承诺；数字孪生底座禁自研渲染、复用开源。
+- 前端：`apiConfig.ts` 动态解析地址禁硬编码 IP；改 `src/web-frontend` 后 `tsc -b` 零红线；npm 走根 `.npmrc` npmmirror。
+- 后端：fs 路径走 `app/utils/model_path.get_project_root()`(受 `PROJECT_ROOT` 覆盖)禁写死绝对路径；DB 只存环境无关 URL。
+- 用户偏好：蓝色调 `#3b82f6`；爱实际跑通+截图验证；数字孪生底座禁自研渲染复用开源。
+- 配置 UI 偏好(08-29)：吸顶操作栏+内容可滚、两列自适应网格铺满禁留白、长说明用 Tooltip、标题短、去冗余装饰。
 
-## 空间标注内核（最高优先级攻坚）
-- 按模型坐标层级(park→building→floor→device)+LOD 锚定标注。P0 已完成：`model_annotations` 表已建（data JSON 列 + 键列双轨）；端点 `GET/PUT/POST/DELETE /api/v1/models/{model_id}/annotations`（GET 公开、写需鉴权、replace 单事务 upsert+软删）；`get_model_viewer_settings` 表优先+blob 兜底。
-- 难点：SplatMesh 无干净表面(楼面自由点选仅包围盒 fallback)；无 Scene Graph；splat 无深度缓冲；同物 GLB/SPZ 坐标不通用；iframe(SOG) 黑盒不可精确标注（须先解包流式 meta.json+webp 入 Base3DViewer）。
-- 外景硬需求：模型须地理配准(上=+Y、北=-Z、比例=米、原点=锚点)，标注 xyz 才有东西南北/楼层义；Viewer 加指北 gizmo（必做）。
-- 多模型合并预留：`ModelAnnotation.modelId?: string` + `AnnotationViewerHandle.getModelById?` 占位已留（S5+ 填实现）。
+## 开发态端口铁律(08-28)
+- 跑 dev(5173) 前确认 8000=**原生后端**(`.venv312 uvicorn`)，非 `web3d-backend` Docker 容器(卷指向 `release-offline\backend\`，两套资产)。共存→404+导入异常。判据：交付包独有资源 200、源码独有 404=容器抢占。修复 `docker stop web3d-backend`。交付验证与开发态不可同时跑。
 
-## OpenSplat 进度单一真源（DB 表）
-- 权威 = `opensplat_tasks` 表；`.runtime.json` 仅热备、日志仅审计。`generation.py._pump` 每 1s upsert；终态写 error_detail/result_url/finished_at。口径 `int(step/total*100)`。
+## 空间标注内核(最高优先级,08-30)
+- 底座 = viewer26 原生标注内核 + React 业务层（不引第三方库）。资产：`m04-annotations.js`+`m09-pick.js`(SplatMesh 表面拾取返回世界坐标+法线)+`m12-entry.js`(消息桥)。
+- `model_annotations` 表(data JSON+键列双轨)；端点 GET/PUT/POST/DELETE `/api/v1/models/{model_id}/annotations`(GET 公开,写鉴权,replace 单事务 upsert+软删)。
+- 待扩展：热点图标自定义、tooltip 模板、传感器叠加、设备树联动 flyTo、外景地理配准(上+Y/北-Z/米/锚点原点)+指北 gizmo。分析 `docs/annotation-reference/ANALYSIS.md`。
 
-## 部署体系（离线闭环）
-- 两套：① 打包镜像(推荐，`deploy.bat` 自动 `docker load`+`compose -f backend/docker-compose.offline.yml up -d`)；② 不打包源码(兜底, 需 VC++ 工具链)。`build-offline.bat`→`release-offline\`（含 6 基础镜像 tar）。
-- `web3d-convert` 容器(3001，NODE_SERVICE_URL=`http://web3d-convert:3001`)；与后端共享 `./uploads`/`./models` 卷。nginx `nginx:1.25-alpine`。
-- **后端离线镜像铁律**：opensplat 底座 `web3d-opensplat:cpu`=Ubuntu22.04/glibc2.35/python3.10。①`ENTRYPOINT`须覆盖底座自带 opensplat 为 `["/opt/venv/bin/uvicorn"]`；②后端跑 3.10 venv(不追 3.12)；③`PROJECT_ROOT=/app`(get_project_root 容器里少一级 backend 会算成 `/`→`/models` 未挂载)；④以 root 运行(去 `USER appuser`，Windows Docker 挂载 UID 不稳会 PermissionError)。
-- **交付粒度**：`build-backend-only.bat` 重建 `release-offline/backend/images/web3d-backend.offline.tar`，客户重跑 `deploy.bat` 自动 load。
-- **deploy.bat 运行位置（铁律）**：`deploy.bat` 由 `build-backend-only.bat` 复制到 `release-offline\` 顶层（非 `release-offline/backend/`、非项目根）。其 `set BACKEND_DIR=%~dp0backend` 依赖 `%~dp0`=release-offline\，故**必须从 `release-offline\` 顶层运行**；从 `release-offline\backend\` 或项目根运行会因路径算错而报 `image dir not found`。调试 bat 用 `cmd` 手动跑+全选复制输出，勿双击（双击可能跑旧副本/快捷方式指向旧位置）。
-- **batch `if exist` 目录坑（已修）**：`if exist "%DIR%"` 对**无尾随 `\`的目录**会按文件判断→目录误判缺失；检查目录必须 `"%DIR%\"` 或 `"%DIR%\*"`。`deploy.bat` 的 images 目录检查已改为 `if not exist "images\" if not exist "%IMAGES_DIR%\"`（先查 cd 后相对 `images\` 兜底，避开绝对路径带 `\` 的 `if not exist` 假阳性）。
-- **交付 deploy.bat 必须重发（防客户旧副本）**：deploy.bat 改过判断逻辑后须用 `build-backend-only.bat` 重新生成 `release-offline` 包并重发客户；客户机器上的旧副本会卡在 `image dir not found`→`pause`（其文件若只含 `PROJECT_ROOT/BACKEND_DIR/IMAGES_DIR` 三行 debug、无 `EXIST_TEST`/`falling back` 即旧副本）。客户卡 pause 时先核对其 `release-offline\deploy.bat` 是否含最新判断 `if not exist "images\" if not exist "%IMAGES_DIR%\"`。
-- **nginx 静态坑**：所有后端前缀 location(`/app/covers/`、`/static/covers/`、`/static-models/`、`/models/`、`/generation-models/`、`/static/`、`/api/`)加 `^~` 优先于正则，否则正则抢静态资源→404。改完 `docker compose restart web3d-nginx`。
-- **双副本同步**：`web3D/backend/` 与 `release-offline/backend/` 的 compose+nginx 是两份独立文件，改一处同步另一处。
-- 生产模型根 = `release-offline/backend/models/`；不要全量复制 40G，交付时放要发布的。
+## OpenSplat / 模型治理
+- 进度真源=`opensplat_tasks` 表；`_pump` 每 1s upsert，口径 `int(step/total*100)`。
+- 孤儿清理 `scripts/cleanup_orphan_models.py`(默认 --dry-run)；DB 中文路径是 URL 编码须 `urllib.unquote`。定时自动化「冗余文件定时清理」周日3:00 `--apply --retain-days 30`。
 
-## 标注 API 实战要点
-- `POST /api/v1/models/` 必须带结尾斜杠；`DELETE .../annotations/{aid}` 返回 200（非 204）；`PUT .../annotations` 整体替换（破坏性，测试自建隔离模型）。e2e 脚本 `tests/annotation_e2e.py`(urllib 零依赖)。dev admin：`admin@web3d.com`/`Admin123456`。
+## 部署体系(离线闭环)
+- 打包镜像(推荐)：`build-offline.bat`→`release-offline\`；`deploy.bat` 须从 `release-offline\` 顶层运行；`build-backend-only.bat` 重建后端镜像。
+- 后端镜像底座 `web3d-opensplat:cpu`(Ubuntu22.04/py3.10)；ENTRYPOINT 覆盖为 uvicorn；`PROJECT_ROOT=/app`；以 root 运行。
+- nginx 前缀 location 加 `^~` 优先正则；`web3D/backend/` 与 `release-offline/backend/` 双副本改一处同步另一处。
 
 ## supersplat-viewer26 二开
-- 物理拆解：`index.js`→`mods/` 13 文件(由 `index.html` 经典 `<script>` 顺序加载)。权威原始源 `backend/static/supersplat-viewer26/index - 副本.js`；旧单文件 `index.bundle-legacy.js` 回滚。改动落 `mods/m05/m10/m12`；已知缺陷 M12 `parseHexColor` 未定义(落 m12-entry.js)。克隆 `_clones/viewer26-beta-*/` 受管，勿改上游。
+- `index.js`→`mods/` 13 文件；权威源 `backend/static/supersplat-viewer26/index - 副本.js`。
+- ★ 铁律：定制版主入口只 `loadGsplat`，**仅渲染点云/3DGS**(PLY/SPZ/SPLAT/KSPLAT/RAD/SOG/streaming)，**不支持 GLB/GLTF/OBJ/STL**；网格必须 threepipe/spark，勿送 iframe 否则黑屏。
 
-## 客户部署闭环分析（2026-08-27 本地 docker 实跑验证**通过**）
-- seed `release-offline/backend/seed/web3d.db`：models_3d=34、schema_dict=34、convert_tasks=21。AUTO_MIGRATE_SEED 同步链路通（已加 exclude 任务/日志表，需重建 backend 镜像生效）。
-- **2026-08-27 本地 docker 实跑**：nginx:80 / backend:8000 / convert:3001 全 200；PG 已同步 34 模型（total=34）；70 资源 URL 全 200（封面30/模型32/流式6），**0 缺失**。
-- 补全 4 个漏打包资源（从 `web3D/models/` 同步进 `release-offline/backend/models/`）：`民宿.sog`、`ztx/千岛湖.sog`、`supersplat/da96b300/`、`supersplat/05f8e1af/`。`check_seed_assets.py` 修复 URL 编码+static 卷后输出 [PASS]。
-- 教训：check_seed 初版误报 70 缺失（只查 models 卷漏掉 static 卷封面、未 unquote DB 中 URL 编码串、bind mount 新增文件延迟三重叠加），真实交付包完整。
-- Windows Docker Desktop bind mount 对新增大文件有数秒同步延迟，验证时 curl 需稍等。
+## img2threejs 铁律
+- =LLM Agent 工作流+纯 Python stdlib(CPU)确定性脚本，非神经网络。需视觉大模型(qwen-vl-max/gpt-4o)；落 `backend/app/services/img2threejs_service.py`+`api/v1/img2threejs.py`+前端沙箱。
 
-## img2threejs（图像转 3D 代码）架构铁律
-- **本质**：LLM Agent 工作流 + 纯 Python 标准库(CPU)确定性脚本。不是 3D 神经网络/扩散模型。
-- **需大模型**：是，需**视觉大模型**（多模态 LLM，如 qwen-vl-max / gpt-4o / Claude），它是「大脑」看图理解结构并写 Three.js 代码。纯文本模型(deepseek-chat/qwen-plus)不支持看图，不可用。
-- **需 GPU**：本地**不需要**。forge 脚本纯 stdlib 跑 CPU；大模型推理在云服务端(阿里云/OpenAI GPU)。仅可选 SAM2/Depth Anything/MediaPipe 证据层用本地 GPU，且不参与主流程、不审批 pass，可忽略。
-- **CPU 可以**：整个核心闭环 CPU 跑通。
-- **集成落点**：`backend/app/services/img2threejs_service.py`（视觉LLM+探针+降级）、`llm_client.chat_with_image`（多模态）、`api/v1/img2threejs.py`（任务轮询）、前端 `buildGeneratedGroup` 沙箱执行真实返回代码。
-- 配置：`AI_IMG2THREEJS_MODEL`(默认 qwen-vl-max)/`AI_IMG2THREEJS_PROVIDER`(默认 aliyun)。注意阿里云**免费额度耗尽会 403**，需开通付费或换有额度视觉 key 才出真实图衍生代码；未配置则优雅降级模板。
+## 手机端拍摄指引(09-01 定案，纯 Web 路线，推翻 AR 原生路线)
+- 核心诉求：普通手机用户按实时指引拍视频→素材符合后台 3DGS 训练→上传训练成功。唯一 KPI：一次拍的视频后端抽帧后凑够合格帧跑通 COLMAP。
+- 技术路线=纯 Web（零原生/零 Mac）。素材标准唯一权威=后端 `backend/app/api/v1/media.py`：相邻帧 SSIM<0.92(防纯旋转)、拉普拉斯方差≥100(清晰)、angle_step=20°(≈18帧)、rotation_period=8s、min_frames=8。
+- 方案文档 `docs/07-产品文档/手机端-视频拍摄指引-核心系统技术执行方案.md`(v3)。
+- 核心算法(已 node 实测)：拉普拉斯0.139ms/帧、SSIM0.051ms/帧、合计0.19ms@160×120、CPU<0.2%；陀螺仪 alpha 累计绕行角；决策核心=防纯旋转(`turned&&!moved`→提示绕行)。
+- 覆盖度 UI：实时 **Three.js Icosphere 覆盖球**(`www/vendor/three.module.js`，已 vendor) 已落地于 `www/video-guide.html` 引导屏——`engine.cells`(12方位×3俯仰)映射为球面绿色标记、注视方位高亮；无 WebGL/file:// CORS 拦截时工厂返回 null 降级（主流程不受影响）。采集=getUserMedia+Canvas(160×120灰度)+DeviceOrientation(iOS 需 requestPermission 用户手势)。
+- 制作页 `create.html` 已含「📸 拍摄指引」入口→`video-guide.html`。实现落 `www/coverage-engine.js`(算法)+`www/video-guide.html`(采集+引导+录制+上传)。
+- 安卓真机打包：`npm i`(npmmirror)→`npx cap sync android`→`cd android && ./gradlew assembleDebug`（ANDROID_HOME=C:/Android/Sdk；`~/.gradle/init.gradle` 阿里云 Maven 镜像防墙；产物 `app/build/outputs/apk/debug/app-debug.apk`）。**清单须声明 CAMERA/RECORD_AUDIO**（Capacitor 8 `BridgeWebChromeClient.onPermissionRequest` 遇 VIDEO/AUDIO_CAPTURE 自动申请并 `grant`，否则 WebView getUserMedia 被拦）。**勿用手机浏览器开 `http://IP:8080`（非安全上下文相机被拦），必须走 APK 内 WebView（源 `http://localhost`=安全上下文）**。`app-config.json` 的 `apiBase` 填电脑 LAN IP 供真机连后端（App 内「后端连接设置」可覆盖）。
+- 已落地(09-01)：① coverage-engine 数值对齐后端（Laplacian 与 cv2 零误差、SSIM 用 skimage 高斯窗偏差<0.02，非全局 SSIM）② 阈值常量冻结 `Object.freeze(STD)` ③ 上传走真实 `POST /extract-frames`（multipart，字段名 `files`，强制 mode=angle）+ 轮询 `/tasks/{id}`（**非 TUS**，TUS 仅超大视频可选）④ 拍后复盘/只补这片/防停顿反向/文案库。
+- 验证资产：`tests/ssim_reference.py`(cv2+skimage 基准) + `tests/coverage-engine.test.cjs`(数值对照+回归探针) + `tests/video-guide.smoke.cjs`(行为级 DOM 桩)。改引擎后必跑前两个。
+- 坑：根 `package.json` 是 type:module，node 里 `require(.js)` 会当 ESM 导致 `module.exports` 失效 → 用 `new Function('module','window',code)` 沙箱加载（**别把 document 作形参**，会遮蔽全局注入）。
+- 引擎内部：`prevBuf` 必须独立拷贝（`prevBuf.set(g)`），不可指向复用的 `this.gray`，否则下帧覆写 → SSIM 恒 1 → 防纯旋转失效。
