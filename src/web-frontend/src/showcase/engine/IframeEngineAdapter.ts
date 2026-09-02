@@ -41,6 +41,11 @@ export class IframeEngineAdapter implements EngineAdapter {
   private activeCaptureTimeout: ReturnType<typeof setTimeout> | null = null;
   private activeCaptureHandler: ((event: MessageEvent) => void) | null = null;
 
+  // ★ auto-fit（frame）相关：模型加载完成后自动居中到视口，对齐 PC 后台预览效果
+  private frameAttempts = 0;
+  private frameTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private readonly FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
+
   get fps(): number { return this._fps; }
   get isReady(): boolean { return this._isReady; }
 
@@ -116,6 +121,16 @@ export class IframeEngineAdapter implements EngineAdapter {
         return;
       }
 
+      // ★ 字符串协议（viewer26 原生）：加载完成后自动 frame 居中模型
+      //   与 PC 后台 ModelPreviewModal 行为一致，解决 SPZ 在窄画布下缩在角落的问题
+      if (event.data === 'viewer-loaded' || event.data === 'viewer:first-frame') {
+        this.iframeReady = true;
+        this._isReady = true;
+        this.loadCallbacks.forEach((cb) => cb(true));
+        this.autoFrame();
+        return;
+      }
+
       const msg = event.data as ViewerMessage;
       if (!msg || typeof msg !== 'object') return;
 
@@ -132,6 +147,11 @@ export class IframeEngineAdapter implements EngineAdapter {
         case 'viewer:loaded':
           this._isReady = true;
           this.loadCallbacks.forEach((cb) => cb(true));
+          this.autoFrame();
+          break;
+
+        case 'viewer:first-frame':
+          this.autoFrame();
           break;
 
         case 'viewer:error':
@@ -212,6 +232,31 @@ export class IframeEngineAdapter implements EngineAdapter {
       type: 'viewer:mode',
       content: mode,
     });
+  }
+
+  /**
+   * ★ 模型加载完成后自动居中（frame 命令）
+   *   递增延迟重试 5 次，确保不同大小/流式加载的模型都能精确框选到视口中心。
+   *   对齐 PC 后台 ModelPreviewModal 的 sendFrame 逻辑。
+   */
+  private autoFrame(): void {
+    this.frameAttempts = 0;
+    if (this.frameTimeoutId) {
+      clearTimeout(this.frameTimeoutId);
+      this.frameTimeoutId = null;
+    }
+    const send = () => {
+      this.frameAttempts++;
+      try {
+        this.iframe?.contentWindow?.postMessage('frame', '*');
+      } catch (e) {
+        console.warn('[IframeEngineAdapter] autoFrame postMessage 失败:', e);
+      }
+      if (this.frameAttempts < this.FRAME_DELAYS.length) {
+        this.frameTimeoutId = setTimeout(send, this.FRAME_DELAYS[this.frameAttempts - 1]);
+      }
+    };
+    send();
   }
 
   /**
@@ -324,6 +369,12 @@ export class IframeEngineAdapter implements EngineAdapter {
   unmount(): void {
     this.stopLoop();
     this.cleanupCapture();
+
+    // 清理 auto-frame 重试定时器
+    if (this.frameTimeoutId) {
+      clearTimeout(this.frameTimeoutId);
+      this.frameTimeoutId = null;
+    }
 
     // 移除消息监听
     if (this.messageHandler) {

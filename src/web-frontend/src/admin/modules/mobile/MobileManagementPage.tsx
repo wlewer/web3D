@@ -17,7 +17,7 @@
  *   → GET /api/v1/models?show_in_mobile=true 返回该模型
  *   → 手机端 App GET /api/v1/models/public?show_in_mobile=true 拉取到该模型
  */
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Tabs,
   Tag,
@@ -150,6 +150,7 @@ export const MobileManagementPage: React.FC = () => {
   const [previewDevice, setPreviewDevice] = useState<'ios' | 'android'>('ios');
   const [previewZoom, setPreviewZoom] = useState(1);
   const [debugDrawerOpen, setDebugDrawerOpen] = useState(false);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null); // ★ 预览 iframe ref，用于发 frame 命令
   const [savingMenu, setSavingMenu] = useState(false);
   const [form] = Form.useForm();
 
@@ -290,38 +291,55 @@ export const MobileManagementPage: React.FC = () => {
    *  ★ 关键：content 用根相对路径（/static-models/...），经 vite proxy / nginx 到后端，
    *    不拼 window.location.origin（开发态 origin=5173 但 vite proxy 已转发，等价且更稳）；
    *   用 URLSearchParams 自动 encodeURIComponent，修复中文路径（如 食物/）未编码导致 404 黑屏。
+  /**
+   * previewSrc：手机端预览 viewer URL 构建
    *
-   * ★ 引擎选择（2026-09-02 修复）：
-   *   - SPZ/PLY/SPLAT/KSPLAT/RAD/流式 → 强制用 supersplat-viewer26（项目二开版，
-   *     mods/ 拆分模块，完整支持上述格式）；
-   *   - SOG/GLB 等 → 可用 useResolvedViewerBase 解析的 stable 版。
-   *   原因：iframe-stable（stable 克隆版）是原始稳定版，不支持 SPZ 等格式 → 黑屏。
+   * ★ 格式分支（必须保留）：
+   *   SPZ/PLY/SPLAT/KSPLAT/RAD/流式 → 强制 supersplat-viewer26（二开版，含 SPZ 解析器 patch）
+   *   其他格式（SOG/GLB）→ 走 useResolvedViewerBase 动态解析
+   *   原因：后台可能配置了 iframe-stable 作为全局 stable，它没有 SPZ 解析器 → 卡在加载
+   *
+   * 参数对齐 PC 后台：ministats=true（去掉旧的 noui/noanim/webgl）
+   * 新增：frame 命令自动居中镜头（与 ModelPreviewModal 对齐）
    */
   const { base: viewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
   const previewSrc = useMemo(() => {
     const raw = previewTarget?.stream_url || previewTarget?.model_url;
     const content = resolveModelUrl(raw);
     if (!content) return '';
-    // ★ SPZ/PLY/SPLAT/KSPLAT/RAD/streaming 必须走 supersplat-viewer26（二开版完整支持）
-    //   iframe-stable 是原始克隆版，缺少这些格式的解析器 → 黑屏
+    // ★ SPZ/PLY/SPLAT/KSPLAT/RAD/streaming 必须走 viewer26（含 SPZ 解析器 patch）
     const fmt = (previewTarget?.format || '').toLowerCase();
     const needViewer26 = ['spz', 'ply', 'splat', 'ksplat', 'rad', 'streaming'].includes(fmt)
-      || (!fmt && raw); // 无格式标记但有 URL 的也走 viewer26 兜底
+      || (!fmt && raw);
     const base = needViewer26 ? '/app/supersplat-viewer26/index.html' : (viewerBase || '');
     if (!base) return '';
     const params = new URLSearchParams({
       content,
-      noui: 'true',
-      noanim: 'true',
-      webgl: '1',
+      ministats: 'true',
     });
-    // 海报：仅绝对 URL 才传
-    const thumb = previewTarget?.thumbnail_url;
-    if (thumb && (thumb.startsWith('http://') || thumb.startsWith('https://'))) {
-      params.set('poster', thumb);
-    }
     return `${base}?${params.toString()}`;
   }, [previewTarget, viewerBase]);
+
+  // ★ 模型加载完成后自动居中镜头（frame 命令）—— 与 PC 后台 ModelPreviewModal 完全对齐
+  const FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
+  useEffect(() => {
+    if (!previewTarget || !previewSrc) return;
+    const handler = (event: MessageEvent) => {
+      if (event.data === 'viewer-loaded' || event.data === 'viewer:first-frame') {
+        let attempts = 0;
+        const sendFrame = () => {
+          attempts++;
+          try { previewIframeRef.current?.contentWindow?.postMessage('frame', '*'); } catch {}
+          if (attempts < FRAME_DELAYS.length) {
+            setTimeout(sendFrame, FRAME_DELAYS[attempts - 1]);
+          }
+        };
+        sendFrame();
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [previewTarget?.id, previewSrc]);
 
   const openEditMenu = (m: MobileNavMenu) => {
     setEditingMenu(m);
@@ -696,6 +714,7 @@ export const MobileManagementPage: React.FC = () => {
               </div>
               {previewSrc ? (
                 <iframe
+                  ref={previewIframeRef}
                   key={previewTarget?.id}
                   src={previewSrc}
                   title="手机端预览"

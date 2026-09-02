@@ -191,3 +191,6 @@ ann-*.yml
 annotation-*.png
 annotation-editor-*.mjs
 
+
+# 孤立子模块 gitlink 已移除（原提交无 .gitmodules 条目，git 无法解析）；vendored 库保留在磁盘，忽略入库
+backend/triposr_lib/
