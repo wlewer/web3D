@@ -608,7 +608,14 @@ const ApiKeyTab = () => {
     },
   ], [categories, showGuide, loading, collapseItems, defaultActiveKey, token]);
 
-  const [activeTab, setActiveTab] = useState('keys');
+  const [activeTab, setActiveTab] = useState(() => {
+    // 支持 ?tab=lod-convert 等深链接（便于从模型转换页一键跳到对应配置）
+    try {
+      return new URLSearchParams(window.location.search).get('tab') || 'keys';
+    } catch {
+      return 'keys';
+    }
+  });
 
   return (
     <div style={{ padding: token.paddingLG, background: token.colorBgLayout, minHeight: '100%' }}>

@@ -1460,6 +1460,125 @@ async def _run_cli_fallback(
 
 
 # ==================== 建造过程（多层级LOD生成）====================
+
+def _probe_ply_splats(ply_path: Path):
+    """从 PLY ASCII 头部解析顶点数（element vertex N），不加载整个大文件"""
+    try:
+        with open(ply_path, "rb") as f:
+            head = f.read(65536)
+        m = re.search(rb"element\s+vertex\s+(\d+)", head)
+        return int(m.group(1)) if m else None
+    except Exception as e:
+        logger.warning(f"解析 PLY 头部失败 {ply_path}: {e}")
+        return None
+
+
+def _splat_transform_cmd() -> list:
+    """
+    splat-transform 调用命令：
+    优先仓库内 CLI（根 package.json 锁定 3.2.0，具备完整 LOD 能力），
+    回退 PATH 全局命令（实测为 2.4.0，仅够生成单文件 .sog）。
+    """
+    local_cli = (
+        PROJECT_ROOT / "node_modules" / "@playcanvas" / "splat-transform" / "bin" / "cli.mjs"
+    )
+    if local_cli.exists():
+        return ["node", str(local_cli)]
+    return ["splat-transform"]
+
+
+# 配置读取失败时的兜底值（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 保持一致）
+# ⚠ 注意：except 分支内不要再 import settings —— 若该模块本身不可用会二次抛错，
+#    反而把本可正常进行的转换任务中断掉，兜底就失去意义了。
+_FALLBACK_LOD_CONVERT_DEFAULTS = {
+    "version": 1,
+    "scale_split_enabled": False,
+    "min_lod_splats": 1_000_000,
+    "chunk_count": 256,
+    "chunk_extent": 16,
+    "lod_ratios": [0.25, 0.6, 1.0],
+    "iterations": 3,
+    "timeout_sec": 1800,
+}
+
+
+async def _load_lod_convert_config() -> dict:
+    """读取后台 LOD 转换配置；任何异常都回退内置默认，绝不因配置问题阻断转换"""
+    from app.database import async_session_maker
+    try:
+        from app.api.v1.settings import _load_lod_convert_defaults
+
+        async with async_session_maker() as db:
+            return await _load_lod_convert_defaults(db)
+    except Exception as e:
+        logger.warning(f"读取 LOD 转换配置失败，回退内置默认: {e}")
+        return dict(_FALLBACK_LOD_CONVERT_DEFAULTS)
+
+
+async def _build_single_sog(
+    task_id: str,
+    model_dir: str,
+    file_name: str,
+    ply_path: Path,
+    timeout_sec: int = 1800,
+) -> None:
+    """
+    单文件 SOG 分支（规模分流用）。
+
+    官方建议：<100万 Gaussian 用单文件 .sog（体积小 → 整体快速加载），
+    ≥100万 才生成分级 Streamed SOG；小模型强转多级 LOD 反而被分块索引开销抵消。
+    """
+    from app.database import async_session_maker
+    from app.models.convert_task import ConvertTask
+    import subprocess
+
+    out_sog = Path(model_dir) / "model.sog"
+    # ★ 必须带 -g cpu：实测本机 WebGPU 不可用（CLI 默认走 GPU，会抛
+    #   "no overload matched for copyBufferToBuffer" 而失败），'cpu' 可禁用 GPU 走纯 CPU 路径。
+    cmd = _splat_transform_cmd() + ["-g", "cpu", str(ply_path), str(out_sog), "-i", "1"]
+    try:
+        _write_status(task_id, "running", 30, "正在生成单文件 SOG ...")
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(
+            _conversion_pool,
+            lambda: subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec),
+        )
+        if result.returncode != 0 or not out_sog.exists():
+            err = (result.stderr or result.stdout or "未知错误")[:2000]
+            _write_status(
+                task_id, "failed", 0,
+                f"单文件 SOG 生成失败 (exit={result.returncode}): {err}",
+            )
+            return
+
+        size_mb = round(out_sog.stat().st_size / (1024 * 1024), 2)
+        _write_status(
+            task_id, "completed", 100,
+            f"单文件 SOG 生成完成（{size_mb}MB，点数低于分级阈值）",
+            output_path=str(out_sog),
+            file_name=file_name,
+            file_size=size_mb,
+        )
+        async with async_session_maker() as db:
+            db.add(ConvertTask(
+                file_name=file_name,
+                source_format="ply",
+                target_format="sog",
+                file_size=f"{size_mb}MB",
+                status="completed",
+                progress=100,
+                message="单文件SOG(规模分流)",
+                output_path=str(out_sog),
+                task_id=task_id,
+            ))
+            await db.commit()
+    except subprocess.TimeoutExpired:
+        _write_status(task_id, "failed", 0, f"单文件 SOG 生成超时 (> {timeout_sec // 60} 分钟)")
+    except Exception as e:
+        logger.exception(f"[{task_id}] 单文件 SOG 生成异常")
+        _write_status(task_id, "failed", 0, f"单文件 SOG 异常: {e}")
+
+
 async def _run_background_lod_build(
     task_id: str,
     model_dir: str,
@@ -1479,9 +1598,45 @@ async def _run_background_lod_build(
     from app.models.convert_task import ConvertTask
     import subprocess
 
+    # 超时秒数先给内置默认，确保后续 except 分支引用时一定已定义
+    timeout_sec = 1800
+
     try:
         _write_status(task_id, "running", 5,
-                      "读取源 PLY，准备生成 3 个 LOD 层级...")
+                      "读取源 PLY，准备生成分级 LOD ...")
+
+        # ★ 读取后台动态配置（LOD 阈值 / 分块粒度 / 级数比例 / 超时）
+        cfg = await _load_lod_convert_config()
+        timeout_sec = int(cfg.get("timeout_sec") or 1800)
+
+        # 定位源 PLY（与前端入口一致：优先 output.ply，其次目录内第一个 ply）
+        src_ply = Path(model_dir) / "output.ply"
+        if not src_ply.exists():
+            plies = sorted(Path(model_dir).glob("*.ply"))
+            if not plies:
+                _write_status(task_id, "failed", 0, f"源 PLY 不存在: {model_dir}")
+                return
+            src_ply = plies[0]
+
+        # ★ 规模分流（开关默认关闭 = 行为与今天完全一致；开启后按官方阈值走单文件 SOG）
+        if cfg.get("scale_split_enabled"):
+            splats = _probe_ply_splats(src_ply)
+            min_lod = int(cfg.get("min_lod_splats") or 1_000_000)
+            # ★ 已有分级产物时不改走单文件：列表 API 按 LOD 优先仍会指向 lod-meta.json，
+            #   此时生成 model.sog 属于「操作了但看不到效果」，故保持重建分级 LOD。
+            has_lod_product = (Path(model_dir) / "lod-meta.json").exists()
+            if splats is not None and splats < min_lod and not has_lod_product:
+                _write_status(
+                    task_id, "running", 10,
+                    f"源 {splats:,} 点 < 分级阈值 {min_lod:,}，按配置改用单文件 SOG ...",
+                )
+                await _build_single_sog(task_id, model_dir, file_name, src_ply, timeout_sec)
+                return
+            if has_lod_product:
+                logger.info(
+                    f"[{task_id}] 源 {splats} 点低于阈值，但目录已存在 lod-meta.json，"
+                    f"按 LOD 优先继续重建分级产物（避免生成前端用不到的 model.sog）"
+                )
 
         script = str(PROJECT_ROOT / "scripts" / "build-multi-lod-v4.mjs")
         if not Path(script).exists():
@@ -1494,8 +1649,17 @@ async def _run_background_lod_build(
         # 实时解析脚本 JSON 进度输出
         def _run():
             import json
+            # ★ 后台可调参数下发（缺省即历史行为：chunk=256/extent=16/ratios=0.25,0.6,1/iterations=3）
+            args = ["node", "--max-old-space-size=8192", script, model_dir]
+            args.append(f"--chunk-count={int(cfg.get('chunk_count') or 256)}")
+            args.append(f"--chunk-extent={cfg.get('chunk_extent') or 16}")
+            ratios = cfg.get("lod_ratios") or [0.25, 0.6, 1.0]
+            if isinstance(ratios, (list, tuple)) and len(ratios) >= 2:
+                args.append("--ratios=" + ",".join(str(float(r)) for r in ratios))
+            args.append(f"--iterations={int(cfg.get('iterations') or 3)}")
+            logger.info(f"[{task_id}] LOD 转换参数: {args[3:]}")
             proc = subprocess.Popen(
-                ["node", "--max-old-space-size=8192", script, model_dir],
+                args,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 cwd=str(PROJECT_ROOT),
                 encoding="utf-8", errors="ignore",
@@ -1515,7 +1679,9 @@ async def _run_background_lod_build(
                         kind = evt.get("kind")
                         msg = evt.get("message", "")
                         if kind == "progress" and "level" in evt:
-                            pct = 10 + int((evt["level"] + 1) / 3 * 70)
+                            # ★ 用脚本上报的 levels 计算：此前硬编码 /3，LOD 级数一变进度就错
+                            total_lv = max(1, int(evt.get("levels") or 3))
+                            pct = 10 + int((int(evt["level"]) + 1) / total_lv * 70)
                             last_progress = min(90, pct)
                             last_message = f"LOD{evt['level']} ({evt.get('ratio', '')}) {msg}"
                             _write_status(
@@ -1524,14 +1690,26 @@ async def _run_background_lod_build(
                         elif kind == "complete":
                             levels = evt.get("levels", [])
                             counts = ", ".join(
-                                f"LOD{l.get('level')}: {l.get('count', 0):,}"
+                                # 脚本同时输出 splats / count，兼容两种字段名
+                                f"LOD{l.get('level')}: {int(l.get('splats') or l.get('count') or 0):,}"
                                 for l in levels
                             )
-                            last_message = f"建造完成: {counts}"
+                            last_message = f"建造完成: {counts}" if counts else "建造完成"
+                            # ★ 原文只更新了局部变量、从未写状态，导致这条消息被丢弃
+                            _write_status(task_id, "running", 95, last_message)
                     except json.JSONDecodeError:
                         pass
 
-            return_code = proc.wait(timeout=1800)
+            try:
+                return_code = proc.wait(timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                # ★ 超时必须杀掉子进程：否则 node 进程泄漏，继续占用内存/CPU
+                try:
+                    proc.kill()
+                    proc.wait(timeout=30)
+                except Exception:
+                    pass
+                raise
             full_stdout = "".join(stdout_lines)
             return subprocess.CompletedProcess(
                 proc.args, return_code,
@@ -1543,14 +1721,13 @@ async def _run_background_lod_build(
         result = await loop.run_in_executor(_conversion_pool, _run)
 
         # 打印脚本输出到日志
+        # 注：Popen 以 stderr=STDOUT 启动，错误输出已并入 stdout；
+        #     原代码单独取 result.stderr 恒为空，导致失败日志分支成为死代码且脚本名写成 v3。
         out_text = (result.stdout or "")[:4000]
-        err_text = (result.stderr or "")[:4000]
-        logger.info(f"[{task_id}] build-multi-lod-v3 stdout:\n{out_text}")
-        if err_text:
-            logger.warning(f"[{task_id}] build-multi-lod-v3 stderr:\n{err_text}")
+        logger.info(f"[{task_id}] build-multi-lod-v4 output:\n{out_text}")
 
         if result.returncode != 0:
-            error_msg = (err_text or out_text or "未知错误")[:2000]
+            error_msg = (out_text or "未知错误")[:2000]
             _write_status(task_id, "failed", 0,
                           f"建造失败 (exit={result.returncode}): {error_msg}")
 
@@ -1577,13 +1754,19 @@ async def _run_background_lod_build(
                           "lod-meta.json 未生成，请检查脚本输出")
             return
 
+        # ★ 校验分块目录：只有索引没有分块，前端打开必然失败（对应文档 §9.4 合格判定）
+        chunk_dirs = [d for d in Path(model_dir).glob("[0-9]_[0-9]*") if d.is_dir()]
+        if not chunk_dirs:
+            _write_status(task_id, "failed", 0,
+                          "LOD 分块目录(如 0_0/1_0/2_0)未生成，产物不完整")
+            return
+
         # 计算总输出大小
         total_size = lod_file.stat().st_size
-        for sub in Path(model_dir).glob("[0-9]_*"):
-            if sub.is_dir():
-                for f in sub.rglob("*"):
-                    if f.is_file():
-                        total_size += f.stat().st_size
+        for sub in chunk_dirs:
+            for f in sub.rglob("*"):
+                if f.is_file():
+                    total_size += f.stat().st_size
 
         size_mb = round(total_size / (1024 * 1024), 2)
         _write_status(
@@ -1616,7 +1799,8 @@ async def _run_background_lod_build(
         logger.info(f"[{task_id}] 建造过程完成, lod-meta.json: {lod_file}")
 
     except subprocess.TimeoutExpired:
-        _write_status(task_id, "failed", 0, "建造过程超时 (>10分钟)")
+        # 实际超时由后台配置 timeout_sec 控制（默认 1800s = 30 分钟），文案与实现保持一致
+        _write_status(task_id, "failed", 0, f"建造过程超时 (> {timeout_sec // 60} 分钟)")
     except Exception as e:
         logger.exception(f"[{task_id}] 建造过程异常")
         _write_status(task_id, "failed", 0, f"建造异常: {e}")

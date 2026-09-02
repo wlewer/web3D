@@ -17,7 +17,7 @@
  *   → GET /api/v1/models?show_in_mobile=true 返回该模型
  *   → 手机端 App GET /api/v1/models/public?show_in_mobile=true 拉取到该模型
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Tabs,
   Tag,
@@ -37,6 +37,9 @@ import {
   message,
   Tooltip,
   Image,
+  Divider,
+  Segmented,
+  Drawer,
   type TabsProps,
 } from 'antd';
 import {
@@ -47,6 +50,9 @@ import {
   MobileOutlined,
   CloudSyncOutlined,
   CheckCircleOutlined,
+  InfoCircleOutlined,
+  MinusOutlined,
+  BugOutlined,
 } from '@ant-design/icons';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import { axiosInstance } from '@/admin/core/providers';
@@ -131,6 +137,18 @@ export const MobileManagementPage: React.FC = () => {
   const [menusLoading, setMenusLoading] = useState(false);
   const [menuModalOpen, setMenuModalOpen] = useState(false);
   const [editingMenu, setEditingMenu] = useState<MobileNavMenu | null>(null);
+
+  // ===== 手机端模型：编辑 / 预览（针对手机端的专属操作，不再跳通用模型库） =====
+  const [editTarget, setEditTarget] = useState<MobileModelItem | null>(null);
+  const [editForm, setEditForm] = useState<{ show_in_mobile: boolean; mobile_visible: boolean }>({
+    show_in_mobile: true,
+    mobile_visible: true,
+  });
+  const [savingModel, setSavingModel] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<MobileModelItem | null>(null);
+  const [previewDevice, setPreviewDevice] = useState<'ios' | 'android'>('ios');
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [debugDrawerOpen, setDebugDrawerOpen] = useState(false);
   const [savingMenu, setSavingMenu] = useState(false);
   const [form] = Form.useForm();
 
@@ -228,6 +246,66 @@ export const MobileManagementPage: React.FC = () => {
 
   // ===== 菜单 CRUD（保持不变） =====
   const openCreateMenu = () => { setEditingMenu(null); form.resetFields(); form.setFieldsValue({ menu_type: 1, is_visible: true }); setMenuModalOpen(true); };
+  // ===== 手机端模型：编辑属性（L1 同步开关 + L2 可见开关） =====
+  const openEditModel = (r: MobileModelItem) => {
+    setEditTarget(r);
+    setEditForm({ show_in_mobile: !!r.show_in_mobile, mobile_visible: !!r.mobile_visible });
+  };
+
+  const saveModelMobile = async () => {
+    if (!editTarget) return;
+    setSavingModel(true);
+    try {
+      await axiosInstance.put(`${API_BASE}/models/${editTarget.id}`, {
+        show_in_mobile: editForm.show_in_mobile,
+        mobile_visible: editForm.mobile_visible,
+      });
+      message.success('手机端设置已保存');
+      setEditTarget(null);
+      await fetchMobileModels(modelPage, modelPageSize);
+      fetchStats();
+      // 与模型列表页(/admin/models)双向联动
+      window.dispatchEvent(new Event('mobile:updated'));
+    } catch (err: any) {
+      message.error('保存失败: ' + (err?.response?.data?.detail || err?.message || ''));
+    } finally {
+      setSavingModel(false);
+    }
+  };
+
+  // ===== 手机端模型：预览（手机壳 + 同款 viewer26 引擎） =====
+  const openPreviewModel = (r: MobileModelItem) => {
+    setPreviewTarget(r);
+  };
+
+  /** iframe src：对齐 ShowcasePage 的 viewer26 参数构建 + 相对路径转绝对 */
+  const previewSrc = useMemo(() => {
+    let url = previewTarget?.stream_url || previewTarget?.model_url;
+    if (!url) return '';
+    // ★ 关键修复：相对路径在 iframe 内 base 是 /app/supersplat-viewer/，
+    //   会导致 /static-models/... 被解析为 /app/supersplat-viewer/static-models/... → 404
+    //   必须转为绝对路径，让 viewer26 从正确的后端地址加载文件。
+    if (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('/')) {
+      // 不带前导 / 的相对路径：拼接当前 origin
+      url = window.location.origin + '/' + url;
+    } else if (url.startsWith('/') && !url.startsWith('//')) {
+      // 带前导 / 的根相对路径：拼接 origin（后端静态文件通过 vite proxy 或直接访问）
+      url = window.location.origin + url;
+    }
+    const params = new URLSearchParams({
+      content: url,
+      noui: 'true',
+      noanim: 'true',
+      webgl: '1',
+    });
+    // 海报：仅绝对 URL 才传
+    const thumb = previewTarget?.thumbnail_url;
+    if (thumb && (thumb.startsWith('http://') || thumb.startsWith('https://'))) {
+      params.set('poster', thumb);
+    }
+    return `/app/supersplat-viewer26/index.html?${params.toString()}`;
+  }, [previewTarget]);
+
   const openEditMenu = (m: MobileNavMenu) => {
     setEditingMenu(m);
     const lb = labelText(m.label);
@@ -292,14 +370,14 @@ export const MobileManagementPage: React.FC = () => {
       title: '操作', key: 'action', width: 120, fixed: 'right' as const,
       render: (_: any, r: MobileModelItem) => (
         <Space size={4}>
-          <Tooltip title="在模型列表中查看/编辑">
-            <Button type="link" size="small" onClick={() => window.open(`/admin/models?id=${r.id}`, '_blank')}>
-              <EditOutlined /> 编辑
+          <Tooltip title="编辑手机端属性（同步到 App / App 内可见）">
+            <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEditModel(r)}>
+              编辑
             </Button>
           </Tooltip>
-          {r.id ? (
-            <Button type="link" size="small" onClick={() => window.open(`/view/${r.id}`, '_blank')}>预览</Button>
-          ) : null}
+          <Tooltip title="以手机尺寸预览（同款 viewer26 引擎）">
+            <Button type="link" size="small" onClick={() => openPreviewModel(r)}>预览</Button>
+          </Tooltip>
         </Space>
       ),
     },
@@ -444,7 +522,7 @@ export const MobileManagementPage: React.FC = () => {
         onOk={submitMenu}
         confirmLoading={savingMenu}
         onCancel={() => setMenuModalOpen(false)}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" preserve={false}>
           <Form.Item name="zh" label="中文名称" rules={[{ required: true, message: '请输入中文名称' }]}>
@@ -470,6 +548,242 @@ export const MobileManagementPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      {/* ===== 手机端模型：编辑属性（L1 同步开关 + L2 可见开关） ===== */}
+      <Modal
+        title={<>编辑手机端属性 · {editTarget?.display_name || editTarget?.name || ''}</>}
+        open={!!editTarget}
+        onOk={saveModelMobile}
+        confirmLoading={savingModel}
+        onCancel={() => setEditTarget(null)}
+        okText="保存"
+        cancelText="取消"
+        width={560}
+        destroyOnHidden
+      >
+        <Space direction="vertical" size={14} style={{ width: '100%' }}>
+          {/* 只读信息 */}
+          <div style={{ background: '#fafafa', padding: 12, borderRadius: 6, fontSize: 12, lineHeight: 1.8 }}>
+            <div><b>格式</b>：{(editTarget?.format || '-').toUpperCase()} · {formatFileSize(editTarget?.file_size)}</div>
+            <div style={{ wordBreak: 'break-all' }}>
+              <b>模型地址</b>：{editTarget?.stream_url || editTarget?.model_url || '-'}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>同步到手机端 App</div>
+              <div style={{ fontSize: 12, color: '#888' }}>
+                L1 管控开关：开启后该模型进入 App 的数据源（关闭则 App 拉不到）。
+              </div>
+            </div>
+            <Switch
+              checked={editForm.show_in_mobile}
+              onChange={(c) => setEditForm((f) => ({ ...f, show_in_mobile: c }))}
+            />
+          </div>
+
+          <Divider style={{ margin: '4px 0' }} />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>App 内可见</div>
+              <div style={{ fontSize: 12, color: '#888' }}>
+                L2 显示开关：关闭后模型仍在数据源中，但 App 前端隐藏。
+              </div>
+            </div>
+            <Switch
+              checked={editForm.mobile_visible}
+              onChange={(c) => setEditForm((f) => ({ ...f, mobile_visible: c }))}
+            />
+          </div>
+        </Space>
+      </Modal>
+
+      {/* ===== 手机端模型：手机壳预览（同款 viewer26 引擎 + 等比缩放） ===== */}
+      <Modal
+        title={
+          <Space>
+            <span>手机端预览 · {previewTarget?.display_name || previewTarget?.name || ''}</span>
+            <Tooltip title="使用与手机端 App 同款的 viewer26 渲染引擎，强制 WebGL 兼容桌面浏览器。视口尺寸与真机一致，渲染效果等同 App 内展示。">
+              <InfoCircleOutlined style={{ color: '#999', cursor: 'help' }} />
+            </Tooltip>
+          </Space>
+        }
+        open={!!previewTarget}
+        onCancel={() => { setPreviewTarget(null); setPreviewZoom(1); setDebugDrawerOpen(false); }}
+        footer={null}
+        width={Math.max(500, Math.round((previewDevice === 'ios' ? 395 : 380) * previewZoom + 80))}
+        styles={{ body: { padding: '12px 24px 16px', overflow: 'visible' } }}
+        destroyOnHidden
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+          {/* 工具栏：设备切换 + 缩放 + 调试 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%', justifyContent: 'space-between' }}>
+            <Segmented
+              size="small"
+              value={previewDevice}
+              onChange={(v) => setPreviewDevice(v as 'ios' | 'android')}
+              options={[
+                { label: 'iPhone', value: 'ios' },
+                { label: 'Android', value: 'android' },
+              ]}
+            />
+            <Space size={4}>
+              <Tooltip title="缩小">
+                <Button size="small" icon={<MinusOutlined />} disabled={previewZoom <= 0.4} onClick={() => setPreviewZoom((z) => Math.max(0.4, z - 0.1))} />
+              </Tooltip>
+              <span style={{ fontSize: 12, minWidth: 42, textAlign: 'center', color: '#666', fontFamily: 'monospace' }}>
+                {Math.round(previewZoom * 100)}%
+              </span>
+              <Tooltip title="放大">
+                <Button size="small" icon={<PlusOutlined />} disabled={previewZoom >= 1.5} onClick={() => setPreviewZoom((z) => Math.min(1.5, z + 0.1))} />
+              </Tooltip>
+              <Tooltip title="自动适应窗口高度">
+                <Button size="small" onClick={() => {
+                  const avail = window.innerHeight - 220;
+                  const phoneH = previewDevice === 'ios' ? 812 : 800;
+                  setPreviewZoom(Math.min(1.5, Math.max(0.4, avail / phoneH)));
+                }}>适应</Button>
+              </Tooltip>
+              <Tooltip title="打开调试面板">
+                <Button size="small" icon={<BugOutlined />} onClick={() => setDebugDrawerOpen(true)} />
+              </Tooltip>
+            </Space>
+          </div>
+
+          {/* 手机壳（等比缩放，完整显示不裁切） */}
+          <div style={{
+            background: '#e8e8e8', padding: 20, borderRadius: 10,
+            display: 'flex', justifyContent: 'center',
+          }}>
+            <div style={{
+              transform: `scale(${previewZoom})`,
+              transformOrigin: 'top center',
+              width: previewDevice === 'ios' ? 375 : 360,
+              height: previewDevice === 'ios' ? 812 : 800,
+              border: '10px solid #1f1f1f',
+              borderRadius: previewDevice === 'ios' ? 44 : 28,
+              background: '#000',
+              overflow: 'hidden',
+              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.35)',
+            }}>
+              {/* 模拟状态栏 */}
+              <div style={{
+                height: 24, background: '#000', color: '#fff', fontSize: 10,
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px',
+                position: 'relative', zIndex: 2,
+              }}>
+                <span>9:41</span>
+                <span>5G · 100%</span>
+              </div>
+              {previewSrc ? (
+                <iframe
+                  key={previewTarget?.id}
+                  src={previewSrc}
+                  title="手机端预览"
+                  style={{
+                    width: '100%',
+                    height: (previewDevice === 'ios' ? 812 : 800) - 24,
+                    border: 'none',
+                    display: 'block',
+                    position: 'relative', zIndex: 1,
+                  }}
+                  allow="xr-spatial-tracking; fullscreen"
+                />
+              ) : (
+                <div style={{ color: '#888', fontSize: 12, padding: 24, textAlign: 'center', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  该模型暂无可预览地址
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 底部紧凑信息行（无调试面板） */}
+          <div style={{ fontSize: 11, color: '#aaa', textAlign: 'center' }}>
+            {(previewTarget?.format || '-').toUpperCase()} · {formatFileSize(previewTarget?.file_size)} · 视口 {previewDevice === 'ios' ? '375×812' : '360×800'}
+          </div>
+        </div>
+      </Modal>
+
+      {/* ===== 调试抽屉（侧边滑出） ===== */}
+      <Drawer
+        title="🔧 预览调试信息"
+        placement="right"
+        width={480}
+        open={debugDrawerOpen && !!previewTarget}
+        onClose={() => setDebugDrawerOpen(false)}
+        mask={false}
+        styles={{ body: { padding: 16, fontSize: 12 } }}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type={previewTarget?.format === 'spz' ? 'warning' : 'info'}
+            showIcon
+            message={`格式：${(previewTarget?.format || '-').toUpperCase()}`}
+            description={
+              previewTarget?.format === 'spz'
+                ? 'SPZ 格式若黑屏，请复制下方 iframe src 到新标签页验证是否为 URL 解析问题'
+                : '以下信息用于排查渲染问题'
+            }
+          />
+
+          <div><b>模型名称：</b>{previewTarget?.display_name || previewTarget?.name || '-'}</div>
+          <div><b>文件大小：</b>{formatFileSize(previewTarget?.file_size)}</div>
+          <div><b>视口：</b>{previewDevice === 'ios' ? 'iPhone 375×812' : 'Android 360×800'}</div>
+
+          <Divider style={{ margin: '4px 0' }} />
+
+          <div>
+            <b>stream_url：</b>
+            <div style={{ marginTop: 2, wordBreak: 'break-all' }}>
+              <code style={{ color: previewTarget?.stream_url ? '#1677ff' : '#999', fontSize: 11 }}>
+                {previewTarget?.stream_url || '(空 — 无流式地址)'}
+              </code>
+            </div>
+          </div>
+
+          <div>
+            <b>model_url（原始）：</b>
+            <div style={{ marginTop: 2, wordBreak: 'break-all' }}>
+              <code style={{ color: '#666', fontSize: 11 }}>{previewTarget?.model_url || '(空)'}</code>
+            </div>
+          </div>
+
+          <Divider style={{ margin: '4px 0' }} />
+
+          <div>
+            <b>→ 完整 iframe src（可复制到新标签页测试）：</b>
+            <div
+              style={{
+                marginTop: 6, padding: '8px 10px', background: '#fff1f0', border: '1px solid #ffa39e',
+                borderRadius: 4, wordBreak: 'break-all', fontSize: 11, lineHeight: 1.7,
+                cursor: 'copy', userSelect: 'all',
+              }}
+              onClick={(e) => { navigator.clipboard?.writeText(previewSrc || ''); message.success('已复制 iframe src'); }}
+              title="点击复制"
+            >
+              <span style={{ color: '#c41d4f' }}>{previewSrc || '(无)'}</span>
+            </div>
+            <div style={{ marginTop: 6, color: '#888', fontSize: 11 }}>
+              👆 点击上方红色区域可一键复制。然后在新标签页打开验证：
+              若能渲染 → viewer26 正常、问题在 Modal 嵌入；若仍黑屏 → content URL 或后端问题。
+            </div>
+          </div>
+
+          {previewTarget?.thumbnail_url && (
+            <>
+              <Divider style={{ margin: '4px 0' }} />
+              <div>
+                <b>缩略图 URL：</b>
+                <div style={{ marginTop: 2, wordBreak: 'break-all' }}>
+                  <code style={{ fontSize: 11 }}>{previewTarget.thumbnail_url}</code>
+                </div>
+              </div>
+            </>
+          )}
+        </Space>
+      </Drawer>
     </div>
   );
 };

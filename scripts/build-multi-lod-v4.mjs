@@ -29,6 +29,30 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const SH_ITERS = 3;
 const CHUNK_K = 256;
+const CHUNK_EXTENT = 16;   // 官方 CLI --lod-chunk-extent 默认值（世界单位/米）
+const RATIOS = [0.25, 0.60, 1.0];
+
+// ── 可选参数（默认全部等同历史行为，后台可通过转换配置下发；不带参数时产物完全不变）──
+
+/** 读取 --name=<number> 数值参数，缺省/非法一律回退默认（保证向后兼容） */
+function numArg(name, def) {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  if (!hit) return def;
+  const v = Number(hit.slice(name.length + 3));
+  return Number.isFinite(v) && v > 0 ? v : def;
+}
+
+/** 读取 --ratios=0.25,0.6,1 比例列表；非法项过滤，全非法回退默认 */
+function ratiosArg(def) {
+  const hit = process.argv.find((a) => a.startsWith('--ratios='));
+  if (!hit) return def;
+  const arr = hit
+    .slice('--ratios='.length)
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0 && n <= 1);
+  return arr.length ? arr : def;
+}
 
 function log(kind, msg, data = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), kind, message: msg, ...data }));
@@ -141,23 +165,30 @@ async function build(modelDir) {
   // 4. Decimate 3 个 LOD（25%, 60%, 100%）
   // 注意：decimateSource 产生流式源（单次读取），需要 materializeToDataTable
   // 转成 seekable DataTable，才能被 writeLodSource 多次读取。
-  const ratios = [0.25, 0.60, 1.0];
-  const descs  = ['轮廓 25%', '中等 60%', '完整 100%'];
+  const ratios = ratiosArg(RATIOS);
+  const descs = ratios.map((r) =>
+    r >= 1 ? '完整 100%' : r < 0.5 ? `轮廓 ${Math.round(r * 100)}%` : `中等 ${Math.round(r * 100)}%`
+  );
   const lodSources = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < ratios.length; i++) {
     const src = await nfs.createSource(ply);
     let src2 = await readPly(src, pool);
     if (ratios[i] < 1) {
       const targetCount = Math.max(1, Math.floor(total * ratios[i]));
       src2 = await decimateSource(src2, pool, { targetCount, createDevice: null });
     }
+    const ratioText = `${Math.round(ratios[i] * 100)}%`;
     // Materialize 为 seekable source
-    log('progress', `LOD${i} ${descs[i]} 数据物化...`);
+    // ★ level/total 供后端进度解析：此前日志不带 level，后台进度条会一直停在 10%
+    // 注：字段叫 levels（总级数）而非 total —— 外层 total 已用于「总点数」，同名会严重误读
+    log('progress', `LOD${i} ${descs[i]} 数据物化...`, { level: i, levels: ratios.length, ratio: ratioText });
     const dt = await materializeToDataTable(src2, pool);
     await src2.close();
     const seekable = dataTableToChunkSource(dt, pool?.chunkSize ?? 0);
     lodSources.push(seekable);
-    log('progress', `LOD${i} ${descs[i]} 就绪`, { splats: seekable.meta?.numGaussians ?? '?' });
+    // count 与 splats 同值：后端历史代码读的是 count，保持双字段兼容
+    const splats = seekable.meta?.numGaussians ?? 0;
+    log('progress', `LOD${i} ${descs[i]} 就绪`, { level: i, levels: ratios.length, ratio: ratioText, splats, count: splats });
   }
 
   // 5. Stack
@@ -169,12 +200,15 @@ async function build(modelDir) {
   log('progress', 'writeLodSource...');
   const outPath = join(modelDir, 'lod-meta.json');
   const dfs = new NodeDiskFileSystem();
+  const iterations = numArg('iterations', SH_ITERS);
+  const chunkCount = numArg('chunk-count', CHUNK_K);
+  const chunkExtent = numArg('chunk-extent', CHUNK_EXTENT);
   await writeLodSource({
     mainSource: stacked,
     filename: outPath,
-    iterations: SH_ITERS,
-    chunkCount: CHUNK_K,
-    chunkExtent: 16,
+    iterations: Math.round(iterations),
+    chunkCount: Math.round(chunkCount),  // 单位 K：每块约 N*1024 个 Gaussian（官方 CLI 默认 512）
+    chunkExtent: chunkExtent,             // 世界单位（米），官方 CLI 默认 16
     createDevice: null,
   }, dfs);
 
@@ -188,7 +222,12 @@ async function build(modelDir) {
   const info = {
     version: '4.0', format: 'playcanvas-octree', generatedAt: new Date().toISOString(),
     source: { path: ply, sizeMB: srcMB },
-    levels: lodSources.map((s, i) => ({ level: i, desc: descs[i], ratio: `${Math.round(ratios[i]*100)}%`, splats: s.meta?.numGaussians ?? null })),
+    levels: lodSources.map((s, i) => {
+      const n = s.meta?.numGaussians ?? 0;
+      return { level: i, desc: descs[i], ratio: `${Math.round(ratios[i] * 100)}%`, splats: n, count: n };
+    }),
+    // 记录本次生效参数，便于后台/运维审计产物差异
+    params: { iterations, chunkCount, chunkExtent, ratios },
     totalSizeMB: totalMB, subdirs, durationSec: dur,
   };
   writeFileSync(join(modelDir, 'lod-build-info.json'), JSON.stringify(info, null, 2));
@@ -197,6 +236,10 @@ async function build(modelDir) {
 }
 
 // ==== 入口 ====
-const dir = process.argv[2];
-if (!dir) { console.error('用法: node build-multi-lod-v4.mjs <模型目录>'); process.exit(1); }
+// 目录取第一个非 --xxx 参数，兼容「目录 + 可选参数」两种调用形式
+const dir = process.argv.slice(2).find((a) => !a.startsWith('--'));
+if (!dir) {
+  console.error('用法: node build-multi-lod-v4.mjs <模型目录> [--chunk-count=256] [--chunk-extent=16] [--ratios=0.25,0.6,1] [--iterations=3]');
+  process.exit(1);
+}
 try { await build(dir); process.exit(0); } catch (e) { log('error', e.message, { stack: e.stack }); process.exit(1); }

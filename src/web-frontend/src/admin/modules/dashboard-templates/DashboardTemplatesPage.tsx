@@ -155,7 +155,7 @@ const DashboardTemplatesPage: React.FC = () => {
         width={760}
         open={!!active}
         onClose={() => setActive(null)}
-        destroyOnClose
+        destroyOnHidden
         extra={
           <Button
             type="link"

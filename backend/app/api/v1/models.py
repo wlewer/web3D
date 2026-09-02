@@ -112,10 +112,21 @@ async def list_public_models(
                     model_dir = project_root / "models" / rel_path
                     resp.has_streaming = (model_dir / "meta.json").exists()
                     resp.has_lod = (model_dir / "lod-meta.json").exists()
-                    if resp.has_streaming:
+                    # ★ LOD 优先：分级流式(lod-meta.json) 优先于单级流式(meta.json)。
+                    #   纯 sog-lod 产物（无单级 meta.json）此前 stream_url 保持 DB 旧值(.ply/空)，
+                    #   前端 isStreaming=!!stream_url → 不会走分级；此处对称补全。
+                    # 优先级：分级流式(lod-meta.json) > 单级流式(meta.json) > 单文件 SOG(model.sog)
+                    # model.sog 兜底用于「规模分流」产物，否则分流生成的文件前端永远不会用到
+                    suffix = (
+                        "lod-meta.json" if resp.has_lod
+                        else "meta.json" if resp.has_streaming
+                        else "model.sog" if (model_dir / "model.sog").exists()
+                        else None
+                    )
+                    if suffix:
                         try:
                             meta_rel = model_dir.relative_to(project_root / "models").as_posix()
-                            resp.stream_url = f"/static-models/{meta_rel}/meta.json"
+                            resp.stream_url = f"/static-models/{meta_rel}/{suffix}"
                         except Exception:
                             pass
                 return ModelListResponse(data=[resp], total=1, page=1, page_size=1, total_pages=1)
@@ -164,13 +175,24 @@ async def list_public_models(
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
-                # 若本地存在 meta.json 但数据库 stream_url 未指向 meta.json，则动态修正
-                if resp.has_streaming:
+                # ★ LOD 优先：分级流式(lod-meta.json) > 单级流式(meta.json)。
+                #   纯 sog-lod 产物（只有 lod-meta.json + 分块、无单级 meta.json）此前不会改写
+                #   stream_url → 前端仍走 DB 旧值(.ply)、不加载分级（文档 §9.6 未闭环项）。
+                #   改写后前端 isStreaming → selectShowcaseEngine 强制 iframe → viewer26
+                #   GSplatOctreeParser 解析 octree 分级。
+                # 优先级：分级流式(lod-meta.json) > 单级流式(meta.json) > 单文件 SOG(model.sog)
+                suffix = (
+                    "lod-meta.json" if resp.has_lod
+                    else "meta.json" if resp.has_streaming
+                    else "model.sog" if (model_dir / "model.sog").exists()
+                    else None
+                )
+                if suffix:
                     try:
                         meta_rel = model_dir.relative_to(project_root / "models").as_posix()
-                        meta_url = f"/static-models/{meta_rel}/meta.json"
+                        meta_url = f"/static-models/{meta_rel}/{suffix}"
                         current_stream = resp.stream_url or ""
-                        if not current_stream.endswith("/meta.json"):
+                        if not current_stream.endswith(f"/{suffix}"):
                             resp.stream_url = meta_url
                     except Exception:
                         pass

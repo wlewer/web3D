@@ -16,18 +16,19 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import { Upload, Button, Select, Space, Tag, Progress, Typography, Empty, Tooltip, Modal, List, Alert, Divider, theme } from 'antd';
+import { Upload, Button, Select, Space, Tag, Progress, Typography, Empty, Tooltip, Modal, List, Alert, Divider, Drawer, theme } from 'antd';
 import { message } from '@/shared/message';
 import {
   InboxOutlined, SwapOutlined, DownloadOutlined,
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, FileTextOutlined, DeleteOutlined, WarningOutlined,
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined, StopOutlined,
-  PauseCircleOutlined, PlayCircleOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ExperimentOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '@/admin/modules/model/api';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
+import LodConvertPanel from './LodConvertPanel';
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -85,6 +86,23 @@ const ModelConvertPage: React.FC = () => {
     setTargetFormat(val);
     try { localStorage.setItem(FORMAT_STORAGE_KEY, val); } catch { /* ignore */ }
   };
+
+  // ★ 当前生效 LOD 转换参数概览：让操作员一眼看到 chunk/比例/超时配置，避免盲跑
+  //   失败任务（截图案例：超时 60 分钟）往往源于此参数不匹配场景规模
+  const [lodCfg, setLodCfg] = useState<any>(null);
+  // ★ 抽屉开关：点击顶部 ParamBar 的「LOD 当前参数」标签触发
+  const [showLodDrawer, setShowLodDrawer] = useState(false);
+
+  // 抽成函数：mount + Drawer 关闭后都可重拉，保证顶部概览与抽屉保存值一致
+  const loadLodCfg = useCallback(() => {
+    fetch('/api/v1/settings/lod-convert-defaults')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.value) setLodCfg(d.value); })
+      .catch(() => { /* 接口不可用时静默，不影响主流程 */ });
+  }, []);
+
+  useEffect(() => { loadLodCfg(); }, [loadLodCfg]);
+
   const [fileList, setFileList] = useState<any[]>([]);
   const [records, setRecords] = useState<ConvertRecord[]>([]);
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
@@ -108,7 +126,7 @@ const ModelConvertPage: React.FC = () => {
   const { token } = theme.useToken();
 
   // ========== 轮询 ==========
-  const startPolling = useCallback((recordId: string, taskId: string) => {
+  const startPolling = useCallback((recordId: string, taskId: string, silent = false) => {
     const old = pollTimers.current.get(recordId);
     if (old) clearInterval(old);
 
@@ -157,12 +175,15 @@ const ModelConvertPage: React.FC = () => {
             } : r
           ));
           // ★ 仅对非预期性失败（非 OOM/内存不足）弹出提示；OOM 等资源限制已在表格行内显示详情
+          //   silent=true（loadHistory 历史轮询）不弹：用户没在跟踪这个任务，不应每次刷新都弹错
           const msg = data.message || '';
           const isOom = /oom|内存不足|0xC0000006/i.test(msg);
-          if (!isOom) {
-            message.error(`转换失败: ${msg}`);
-          } else {
-            message.warning(`转换因内存不足终止（${rec?.fileName ?? ''}）`);
+          if (!silent) {
+            if (!isOom) {
+              message.error(`转换失败: ${msg}`);
+            } else {
+              message.warning(`转换因内存不足终止（${rec?.fileName ?? ''}）`);
+            }
           }
           return;
         }
@@ -304,7 +325,8 @@ const ModelConvertPage: React.FC = () => {
         ...localRecords,
       ];
       for (const r of allActive) {
-        if (r.taskId) startPolling(r.id, r.taskId);
+        // ★ 加载历史时静默轮询：用户没在跟踪，不应每次刷新都把历史超时任务弹一次"转换失败"
+        if (r.taskId) startPolling(r.id, r.taskId, true);
       }
     } catch {
       try {
@@ -1099,6 +1121,20 @@ const ModelConvertPage: React.FC = () => {
           ))}
         </Select>
 
+        {/* ★ 当前 LOD 转换生效参数（点击标签 → 右侧抽屉显示完整配置表单） */}
+        {lodCfg && (
+          <Tooltip title="点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 规模分流）">
+            <Tag
+              icon={<ExperimentOutlined />}
+              color="processing"
+              style={{ cursor: 'pointer', fontSize: 12 }}
+              onClick={() => setShowLodDrawer(true)}
+            >
+              LOD 参数 分流={lodCfg.scale_split_enabled ? '开' : '关'} · ⚙ 点击编辑
+            </Tag>
+          </Tooltip>
+        )}
+
         {/* 转换按钮紧跟格式下拉（操作流：准备→选格式→触发） */}
         <Button type="primary" size="small" icon={<SwapOutlined />}
           onClick={handleConvert} disabled={fileList.length === 0}>
@@ -1357,6 +1393,19 @@ const ModelConvertPage: React.FC = () => {
       </Modal>
 
       {/* ========== 转换记录 ========== */}
+
+      {/* ★ LOD 转换参数抽屉（点击 ParamBar 标签触发；列表界面原样保留不被替换） */}
+      <Drawer
+        title="LOD 转换参数（同时控制单条转换与批量脚本）"
+        placement="right"
+        open={showLodDrawer}
+        onClose={() => { setShowLodDrawer(false); loadLodCfg(); }}
+        width={760}
+        destroyOnHidden
+      >
+        <LodConvertPanel />
+      </Drawer>
+
       <UnifiedTable
         storageKey="admin_model_convert"
         size="small"

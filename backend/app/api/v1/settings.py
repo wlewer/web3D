@@ -34,6 +34,36 @@ BUILTIN_MODEL_PROTECTION = {
     "allow_hotlink": False,
 }
 
+# LOD / Streamed SOG 转换参数（后台动态可调，与 render_defaults 并列、互不干扰）
+# 设计原则：默认值 == 现有脚本行为，不开开关时产物与今天完全一致（零影响）。
+# - scale_split_enabled: 规模分流开关。官方建议 <100万 Gaussian 用单文件 .sog（靠体积快开），
+#                        ≥100万 才生成分级 Streamed SOG。默认 False = 保持现状（一律 3 级 LOD）。
+# - min_lod_splats:      分流阈值（源 PLY 顶点数）。仅在 scale_split_enabled=True 时生效。
+# - chunk_count:         每块约 N*1024 个 Gaussian。官方 CLI 默认 512；现有脚本 256（默认保持）。
+# - chunk_extent:        每块世界尺寸（米）。官方 CLI 默认 16，与现有脚本一致。
+# - lod_ratios:          LOD 各级点数比例（现有 0.25 / 0.6 / 1.0）。
+# - iterations:          SH 迭代次数（现有 3）。
+# - timeout_sec:         单次转换超时秒数（现有 1800）。
+BUILTIN_LOD_CONVERT_DEFAULTS = {
+    "version": 1,
+    "scale_split_enabled": False,
+    "min_lod_splats": 1_000_000,
+    "chunk_count": 256,
+    "chunk_extent": 16,
+    "lod_ratios": [0.25, 0.6, 1.0],
+    "iterations": 3,
+    "timeout_sec": 1800,
+}
+LOD_CONVERT_KEY = "lod_convert_defaults"
+
+# 关键数值的合法区间（防止脏配置把转换任务打挂）
+_LOD_INT_RANGES = {
+    "min_lod_splats": (1, 100_000_000),
+    "chunk_count": (16, 4096),
+    "iterations": (1, 10),
+    "timeout_sec": (60, 7200),
+}
+
 
 # 后端维护的全局渲染默认值（唯一数据源）
 # 前端硬编码 DEFAULT_RENDER_CONFIG 仅作为API不可用时的最终兜底
@@ -254,6 +284,142 @@ async def update_render_defaults(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update render defaults: {str(e)}"
+        )
+
+
+def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
+    """补齐缺失字段 + 钳制非法值：脏配置只回退默认，绝不让转换任务崩溃"""
+    out = dict(BUILTIN_LOD_CONVERT_DEFAULTS)
+    out.update(value or {})
+
+    out["scale_split_enabled"] = bool(out.get("scale_split_enabled", False))
+
+    for key, (lo, hi) in _LOD_INT_RANGES.items():
+        try:
+            v = int(out.get(key))
+        except (TypeError, ValueError):
+            v = BUILTIN_LOD_CONVERT_DEFAULTS[key]
+        # 非正数视为脏值 → 回退默认；正数越界 → 钳制到合法区间
+        out[key] = BUILTIN_LOD_CONVERT_DEFAULTS[key] if v <= 0 else max(lo, min(hi, v))
+
+    # 官方 CLI 用 parseInteger 解析 --lod-chunk-extent，小数无意义，统一取整
+    try:
+        ext = int(round(float(out.get("chunk_extent"))))
+        if ext <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        ext = int(BUILTIN_LOD_CONVERT_DEFAULTS["chunk_extent"])
+    out["chunk_extent"] = ext
+
+    # LOD 比例：至少 2 级，每项 0 < r <= 1
+    clean: List[float] = []
+    ratios = out.get("lod_ratios")
+    if isinstance(ratios, (list, tuple)):
+        for r in ratios:
+            try:
+                f = float(r)
+            except (TypeError, ValueError):
+                continue
+            if 0 < f <= 1:
+                clean.append(f)
+    out["lod_ratios"] = clean if len(clean) >= 2 else list(BUILTIN_LOD_CONVERT_DEFAULTS["lod_ratios"])
+    return out
+
+
+async def _load_lod_convert_defaults(db: AsyncSession) -> Dict[str, Any]:
+    """读取 LOD 转换配置：首次自动建默认记录，缺字段自动补齐（向前/向后兼容）"""
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == LOD_CONVERT_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(
+            key=LOD_CONVERT_KEY,
+            value=dict(BUILTIN_LOD_CONVERT_DEFAULTS),
+        )
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+        return dict(setting.value or BUILTIN_LOD_CONVERT_DEFAULTS)
+
+    value = _sanitize_lod_convert(setting.value or {})
+    if (setting.value or {}) != value:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    return value
+
+
+@router.get("/lod-convert-defaults")
+async def get_lod_convert_defaults(
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    获取 LOD / Streamed SOG 转换参数（后台动态可调）
+    Get LOD conversion defaults
+
+    与 render-defaults 共用 HomepageSettings 存储，但使用独立 key，两者互不影响。
+    """
+    try:
+        value = await _load_lod_convert_defaults(db)
+        return {"key": LOD_CONVERT_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get lod convert defaults: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get lod convert defaults: {str(e)}",
+        )
+
+
+@router.put("/lod-convert-defaults")
+async def update_lod_convert_defaults(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    更新 LOD / Streamed SOG 转换参数（管理员）
+    Update LOD conversion defaults (admin only)
+
+    Body: {"value": {"scale_split_enabled": bool, "min_lod_splats": int,
+                     "chunk_count": int, "chunk_extent": float,
+                     "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int}}
+
+    非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
+    """
+    try:
+        raw = body.get("value")
+        if raw is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body",
+            )
+        value = _sanitize_lod_convert(raw)
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == LOD_CONVERT_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=LOD_CONVERT_KEY, value=value)
+            db.add(setting)
+        else:
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"LOD convert defaults updated by {current_user.username}: {value}")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update lod convert defaults: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update lod convert defaults: {str(e)}",
         )
 
 

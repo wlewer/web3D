@@ -12,6 +12,77 @@
 
   document.body.classList.add('mobile-ui');
 
+  // ---------- 模型字节缓存（IndexedDB）：二次打开秒开，避免每次整块重下 ----------
+  // 仅移动端启用。SuperSplat 加载模型走全局 fetch（index.js: asset.file.contents ?? fetch(url.load)），
+  // 故 patch window.fetch 即可透明拦截所有模型资源请求（含 .spz/.sog 流式分片），无需改动引擎内部。
+  // 命中缓存 → 直接返回 Blob Response（body 可读流可用，进度瞬时 100%）；未命中 → 下载完整块写入缓存。
+  (function installModelCache() {
+    // 含 lod-meta.json：Streamed SOG 分级流式索引（SuperSplat viewer 原生支持，index.js:69602 按此名路由 octree 解析器）
+    var MODEL_RE = /(?:\.(ply|spz|splat|sog|glb|gltf|bin|ktx2|basis)|lod-meta\.json)(\?[^#]*)?$/i;
+    // ★ 分块索引：octree 分块 0_0/1_0/2_0/meta.json + 单级流式 meta.json（§9.5 缺口补全：
+    //   此前仅 lod-meta.json 索引进缓存，分块 meta.json 未命中 → 二次打开分块仍走网络）
+    var META_RE = /(?:^|\/)meta\.json(\?[^#]*)?$/i;
+    // ★ 流式纹理：分块 .webp（means_/quats/scales/sh0/shN_）。限定模型静态目录前缀，
+    //   避免把站点 UI 图片一并塞进 IndexedDB 撑大缓存
+    var TEXTURE_RE = /\/(?:supersplat-models|static-models|models)\/.*\.webp(\?[^#]*)?$/i;
+    var DB_NAME = 'web3d_model_cache', STORE = 'models', VERSION = 1, _dbp = null;
+    function openDB() {
+      if (_dbp) return _dbp;
+      _dbp = new Promise(function (res) {
+        var r = indexedDB.open(DB_NAME, VERSION);
+        r.onupgradeneeded = function () { try { r.result.createObjectStore(STORE); } catch (e) {} };
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { res(null); };
+      });
+      return _dbp;
+    }
+    function getCached(key) {
+      return openDB().then(function (db) {
+        if (!db) return null;
+        return new Promise(function (res) {
+          try {
+            var tx = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+            tx.onsuccess = function () { res(tx.result || null); };
+            tx.onerror = function () { res(null); };
+          } catch (e) { res(null); }
+        });
+      }).catch(function () { return null; });
+    }
+    function putCached(key, blob) {
+      return openDB().then(function (db) {
+        if (!db) return false;
+        return new Promise(function (res) {
+          try {
+            var tx = db.transaction(STORE, 'readwrite').objectStore(STORE).put(blob, key);
+            tx.onsuccess = function () { res(true); };
+            tx.onerror = function () { res(false); };
+          } catch (e) { res(false); }
+        });
+      }).catch(function () { return false; });
+    }
+    var _orig = window.fetch ? window.fetch.bind(window) : null;
+    if (!_orig) return;
+    window.fetch = function (input, init) {
+      var url = (typeof input === 'string') ? input : (input && input.url) || '';
+      // 模型主体 + 分块索引(meta.json) + 流式纹理(.webp) 才进 IndexedDB
+      var isModelAsset = MODEL_RE.test(url) || META_RE.test(url) || TEXTURE_RE.test(url);
+      if (!isModelAsset) return _orig(input, init); // 非模型请求透传
+      return getCached(url).then(function (cached) {
+        if (cached) {
+          // 命中缓存：用 Blob 构造带可读流的 Response，进度瞬时 100%（秒开）
+          return new Response(cached, { status: 200, headers: { 'content-length': String(cached.size) } });
+        }
+        return _orig(input, init).then(function (res) {
+          if (!res || !res.ok) return res;
+          return res.arrayBuffer().then(function (buf) {
+            try { putCached(url, new Blob([buf])); } catch (e) {} // 异步写缓存，不阻塞返回
+            return new Response(buf, { status: res.status, headers: new Headers(res.headers) });
+          });
+        });
+      });
+    };
+  })();
+
   // ★ 页面类型判定（2026-08-11 审计）：
   //   骨架屏 / 首次交互提示 / 阻尼调优 等都只对「查看器页」有意义，其样式也只定义在 index.css 里。
   //   画廊类页面（index/create/me，带 data-page 属性，加载的是 gallery.css）此前会被注入一个
@@ -167,6 +238,30 @@
       mo.observe(lw, { attributes: true, attributeFilter: ['style'] });
       // 兜底：loading 页最迟 8s 隐藏
       setTimeout(hideSkeleton, 8000);
+
+      // ★ 停滞兜底(修复"永久卡在 93%")：index.js 仅在 progress===100 才隐藏 loadingWrap，
+      //   资源在 <100% 截断时 progress 不再触发 → 永久遮挡。这里轮询 #loadingText 判定停滞：
+      //   - 进度>0 却连续 30s 无变化 → 真卡死，揭遮挡；
+      //   - 进度==0（SPZ/SOG 流式前 10~20s 为正常初始化，见 viewer.html 28s 兜底注释）放宽到 45s，
+      //     避免"误杀"正在初始化的流式加载。
+      var _lastP = '', _stuck = 0; var _TICK = 4000;
+      (function _watch() {
+        if (!lw || lw.classList.contains('hidden') || lw.style.display === 'none' || getComputedStyle(lw).display === 'none') return;
+        var _t = lw.querySelector('#loadingText'); _t = _t ? _t.textContent : '';
+        _stuck = (_t === _lastP) ? _stuck + _TICK : 0; _lastP = _t;
+        var _cur = parseFloat(_t) || 0;
+        var _limit = _cur > 0 ? 30000 : 45000;
+        if (_stuck >= _limit) {
+          lw.classList.add('hidden'); hideSkeleton();
+          // 停滞时一并揭开其余遮挡层，避免"卡死却仍被封面盖住、视觉不通透"：
+          // ① #poster(pony 引擎封面) 仅在 loaded 时隐藏，卡死时永不兜底，会一直 display:block 盖画面；
+          // ② #loadPoster(项目自建全屏封面) 由 viewer.html 28s 兜底，这里提前统一揭开更稳。
+          var _p = document.getElementById('poster'); if (_p) _p.style.display = 'none';
+          var _lp = document.getElementById('loadPoster'); if (_lp) _lp.classList.add('hidden');
+          return;
+        }
+        setTimeout(_watch, _TICK);
+      })();
     } else {
       // 画廊首页（无 loadingWrap）：window 加载完成后尽快隐藏骨架，避免遮挡画廊
       function hideOnReady() { setTimeout(hideSkeleton, 500); }

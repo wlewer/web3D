@@ -329,7 +329,22 @@ def create_application() -> FastAPI:
                     if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp'):
                         resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
                     elif ext in ('.json',):
-                        resp.headers['Cache-Control'] = 'public, max-age=300'
+                        # ★ 分级缓存（文档 §9.5 建议的安全修正版）：
+                        #   分块目录 N_N/meta.json 内容不可变 → immutable（重复打开免校验）；
+                        #   根索引 lod-meta.json / meta.json 会被「重新转换」原地覆盖（build-multi-lod-v4
+                        #   先 cleanOld 再生成）→ 内容变而 URL 不变，若设 immutable 客户端会持旧索引
+                        #   指向已删除的分块，故保持短缓存。
+                        _segs = str(fp).replace('\\', '/').split('/')
+                        _chunk = (
+                            len(_segs) >= 2
+                            and _segs[-1] == 'meta.json'
+                            and len(_segs[-2]) >= 3
+                            and _segs[-2].replace('_', '').isdigit()
+                        )
+                        if _chunk:
+                            resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
+                        else:
+                            resp.headers['Cache-Control'] = 'public, max-age=300'
                     elif ext in ('.html', '.js', '.css'):
                         # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
                         #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效
