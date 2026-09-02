@@ -192,39 +192,142 @@ const initCanvas = (global) => {
     apply();
 };
 // ★ [PATCH] SPZ parser 注册函数（模块级，供模块内 patch 与 loadGsplat 双重兜底调用）
-//   SPZ = gzip/deflate 压缩的 .splat 数据。GSplatHandler._getParser() 不认识 .spz，
-//   fallback 到 PlyParser → readPly() 检查 PLY magic 失败 → 黑屏。
-//   修复：在 parsers 表注册 spz → 先 inflate 解压，再用 SplatParser 解析。
+//   SPZ = Niantic Spatial 的 .spz 格式（magic "NGSP"），是**独立量化格式**，不是 gzip(splat)！
+//   结构（v2/v3，单 gzip 流 + 16 字节头）：
+//     header(16): magic "NGSP" + version(u32) + numSplats(u32) + shDegree(u8) + fractionalBits(u8) + flags(u8)
+//     属性块顺序：positions(9B/点,int24定点) + alphas(1B) + colors(3B,u8) + scales(3B,u8)
+//                + rotations(3B v2 / 4B v3+,u8) + sh(harmonics 个字节/点,u8)
+//   GSplatHandler._getParser() 不认识 .spz → fallback 到 PlyParser → 黑屏。
+//   正确做法：完整解码 SPZ → 打包成标准 .splat 二进制(32B/点) → 用 blob URL 喂给 SplatParser
+//            （SplatParser.load 内部硬 fetch url.load，不读 asset.file.contents，故必须用 blob URL 注入）。
+//   格式细节来自官方 src/splat-transform/src/lib/readers/read-spz.ts（纯 JS，无 WASM）。
 const registerSpzParser = (splatParser) => {
-    // 按魔数自动识别容器：gzip(1f 8b) 走 'gzip'，其余按裸 deflate-raw（向后兼容）
-    const inflate = async (compressed) => {
-        const isGzip = compressed[0] === 0x1f && compressed[1] === 0x8b;
-        const ds = new DecompressionStream(isGzip ? 'gzip' : 'deflate-raw');
-        const out = new Blob([compressed]).stream().pipeThrough(ds);
-        const ab = await new Response(out).arrayBuffer();
-        return new Uint8Array(ab);
+    const HARMONICS_COMPONENT_COUNT = [0, 9, 24, 45, 72]; // by shDegree 0..4
+    const SPZ_COLOR_SCALE = 0.15;                         // SPZ 量化 color 的逆变换 scale
+    const SH_C0 = 0.28209479177387814;                    // PlayCanvas .splat 的 SH_DC 约定
+    const EPS = 1e-6;
+    const clampU8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : (v | 0));
+
+    // 读 1 个有符号 24-bit 定点 position 分量（little-endian，3 字节，符号扩展）
+    const getFixed24 = (view, element, member) => {
+        const o = element * 9 + member * 3;
+        let v = view.getUint8(o) | (view.getUint8(o + 1) << 8) | (view.getUint8(o + 2) << 16);
+        if (v & 0x800000) v |= 0xff000000; // sign-extend
+        return v;
     };
+
+    // gzip 解压（与官方 read-spz.ts 同款）
+    const decompressGzip = async (data) => {
+        const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        const stream = new Blob([ab]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    };
+
+    // SPZ → 标准 .splat 二进制(32B/点)，对齐 SplatParser 期望的输入格式
+    const decodeSpzToSplat = (buf) => {
+        const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        if (dv.getUint32(0, true) !== 0x5053474e) throw new Error('invalid .spz (NGSP magic missing)');
+        const version = dv.getUint32(4, true);
+        if (version < 2 || version > 3) throw new Error(`unsupported .spz version ${version} (viewer26 仅支持 v2/v3 gzip)`);
+        const numSplats = dv.getUint32(8, true);
+        const shDegree = dv.getUint8(12);
+        const fractionalBits = dv.getUint8(13);
+        const HEADER = 16;
+        const positionScale = 1.0 / (1 << fractionalBits);
+
+        const positionsByteSize = numSplats * 9;
+        const alphasByteSize = numSplats;
+        const colorsByteSize = numSplats * 3;
+        const scalesByteSize = numSplats * 3;
+        const rotationsByteSize = numSplats * (version === 2 ? 3 : 4);
+        const harmonics = HARMONICS_COMPONENT_COUNT[shDegree] || 0;
+        const shByteSize = numSplats * harmonics;
+
+        let off = HEADER;
+        const positions = new DataView(buf.buffer, buf.byteOffset + off, positionsByteSize); off += positionsByteSize;
+        const alphas = new DataView(buf.buffer, buf.byteOffset + off, alphasByteSize); off += alphasByteSize;
+        const colors = new DataView(buf.buffer, buf.byteOffset + off, colorsByteSize); off += colorsByteSize;
+        const scales = new DataView(buf.buffer, buf.byteOffset + off, scalesByteSize); off += scalesByteSize;
+        const rotations = new DataView(buf.buffer, buf.byteOffset + off, rotationsByteSize); off += rotationsByteSize;
+        // sh 块在此 viewer 中忽略（PlayCanvas GSplatData 仅含 DC 项 f_dc_0/1/2；高阶 SH 省略，颜色以 DC 为主）
+
+        const out = new ArrayBuffer(numSplats * 32);
+        const f32 = new Float32Array(out);
+        const u8 = new Uint8Array(out);
+        const q = [0, 0, 0, 0];
+        for (let i = 0; i < numSplats; i++) {
+            const f = i * 8;
+            // position（raw float，SplatParser 直接读，不做变换）
+            f32[f + 0] = getFixed24(positions, i, 0) * positionScale;
+            f32[f + 1] = getFixed24(positions, i, 1) * positionScale;
+            f32[f + 2] = getFixed24(positions, i, 2) * positionScale;
+            // rotation → quaternion(w,x,y,z)；SplatParser 期望 uint8，解码为 (r/255*2-1) 后归一化
+            if (version === 2) {
+                const rx = rotations.getUint8(i * 3 + 0) / 127.5 - 1.0;
+                const ry = rotations.getUint8(i * 3 + 1) / 127.5 - 1.0;
+                const rz = rotations.getUint8(i * 3 + 2) / 127.5 - 1.0;
+                q[3] = Math.sqrt(Math.max(0, 1 - (rx * rx + ry * ry + rz * rz)));
+                q[0] = rx; q[1] = ry; q[2] = rz;
+            } else {
+                let packed = rotations.getUint32(i * 4, true);
+                const cMask = (1 << 9) - 1;
+                const largest = packed >>> 30;
+                let sumSq = 0;
+                q[0] = q[1] = q[2] = q[3] = 0;
+                for (let j = 3; j >= 0; --j) {
+                    if (j !== largest) {
+                        const mag = packed & cMask;
+                        const neg = (packed >>> 9) & 1;
+                        packed >>>= 10;
+                        let v = Math.SQRT1_2 * mag / cMask;
+                        if (neg === 1) v = -v;
+                        q[j] = v;
+                        sumSq += v * v;
+                    }
+                }
+                q[largest] = Math.sqrt(Math.max(0, 1 - sumSq));
+            }
+            // scale：SPZ 存 log 编码 → 还原 raw（SplatParser 会 Math.log(raw)）
+            f32[f + 3] = Math.exp(scales.getUint8(i * 3 + 0) / 16.0 - 10.0);
+            f32[f + 4] = Math.exp(scales.getUint8(i * 3 + 1) / 16.0 - 10.0);
+            f32[f + 5] = Math.exp(scales.getUint8(i * 3 + 2) / 16.0 - 10.0);
+
+            const u = i * 32 + 24;
+            // color：SPZ f_dc = (byte/255 - 0.5)/0.15 → 编码回 PlayCanvas byte = (f_dc*SH_C0 + 0.5)*255
+            u8[u + 0] = clampU8((((colors.getUint8(i * 3 + 0) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            u8[u + 1] = clampU8((((colors.getUint8(i * 3 + 1) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            u8[u + 2] = clampU8((((colors.getUint8(i * 3 + 2) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            // opacity：SPZ 已量化 a*255（SplatParser 读 byte 后做 logit 还原），直接透传即可
+            u8[u + 3] = clampU8(alphas.getUint8(i));
+            // rotation：quaternion(w,x,y,z) → uint8 = (q*0.5+0.5)*255（SplatParser 解码为 (r/255*2-1) 后归一化）
+            u8[u + 4] = clampU8((q[0] * 0.5 + 0.5) * 255); // x
+            u8[u + 5] = clampU8((q[1] * 0.5 + 0.5) * 255); // y
+            u8[u + 6] = clampU8((q[2] * 0.5 + 0.5) * 255); // z
+            u8[u + 7] = clampU8((q[3] * 0.5 + 0.5) * 255); // w
+        }
+        return out;
+    };
+
     return {
-        ...splatParser,
-        // ★ 显式绑定原型方法（展开运算符只拷贝自身属性，不含 prototype 上的 _postError）
         _postError: splatParser._postError ? splatParser._postError.bind(splatParser) : undefined,
         load: async function (url, callback, asset) {
+            let blobUrl = null;
             try {
-                const response = await (asset.file?.contents ?? fetch(url.load));
-                if (!response || !response.body) { callback('Error loading SPZ', null); return; }
-                const compressed = await response.arrayBuffer();
-                if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.3), compressed.byteLength);
-                const decompressed = await inflate(new Uint8Array(compressed));
-                if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.6), compressed.byteLength);
-                const fakeResponse = new Response(decompressed.buffer);
-                const origContents = asset.file?.contents;
-                asset.file.contents = Promise.resolve(fakeResponse);
-                // ★ 必须用 splatParser 原始实例作 this（而非当前展开对象），
-                //   否则 SplatParser.load 内部 this._postError() 找不到方法 → TypeError
-                await splatParser.load.call(splatParser, url, callback, asset);
-                asset.file.contents = origContents;
+                if (asset) asset.fire('progress', 5, 100);
+                const compressed = new Uint8Array(await fetch(url.load).then(r => r.arrayBuffer()));
+                if (asset) asset.fire('progress', 20, 100);
+                let buf = compressed;
+                if (buf[0] === 0x1f && buf[1] === 0x8b) buf = await decompressGzip(buf); // gzip 容器
+                if (asset) asset.fire('progress', 60, 100);
+                const splatBuf = decodeSpzToSplat(buf); // SPZ → .splat 二进制
+                if (asset) asset.fire('progress', 80, 100);
+                // 用 blob URL 注入解压+解码后的 .splat 数据（SplatParser.load 硬 fetch url.load）
+                blobUrl = URL.createObjectURL(new Blob([splatBuf], { type: 'application/octet-stream' }));
+                await splatParser.load.call(splatParser, { load: blobUrl, original: blobUrl }, callback, asset);
             } catch (err) {
                 callback(err, null);
+            } finally {
+                if (blobUrl) URL.revokeObjectURL(blobUrl);
             }
         },
         open: splatParser.open.bind(splatParser)
