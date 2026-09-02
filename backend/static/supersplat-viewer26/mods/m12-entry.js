@@ -206,6 +206,8 @@ const registerSpzParser = (splatParser) => {
     };
     return {
         ...splatParser,
+        // ★ 显式绑定原型方法（展开运算符只拷贝自身属性，不含 prototype 上的 _postError）
+        _postError: splatParser._postError ? splatParser._postError.bind(splatParser) : undefined,
         load: async function (url, callback, asset) {
             try {
                 const response = await (asset.file?.contents ?? fetch(url.load));
@@ -217,7 +219,9 @@ const registerSpzParser = (splatParser) => {
                 const fakeResponse = new Response(decompressed.buffer);
                 const origContents = asset.file?.contents;
                 asset.file.contents = Promise.resolve(fakeResponse);
-                await splatParser.load.call(this, url, callback, asset);
+                // ★ 必须用 splatParser 原始实例作 this（而非当前展开对象），
+                //   否则 SplatParser.load 内部 this._postError() 找不到方法 → TypeError
+                await splatParser.load.call(splatParser, url, callback, asset);
                 asset.file.contents = origContents;
             } catch (err) {
                 callback(err, null);
