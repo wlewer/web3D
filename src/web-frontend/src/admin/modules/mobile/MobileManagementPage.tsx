@@ -290,13 +290,25 @@ export const MobileManagementPage: React.FC = () => {
    *  ★ 关键：content 用根相对路径（/static-models/...），经 vite proxy / nginx 到后端，
    *    不拼 window.location.origin（开发态 origin=5173 但 vite proxy 已转发，等价且更稳）；
    *   用 URLSearchParams 自动 encodeURIComponent，修复中文路径（如 食物/）未编码导致 404 黑屏。
+   *
+   * ★ 引擎选择（2026-09-02 修复）：
+   *   - SPZ/PLY/SPLAT/KSPLAT/RAD/流式 → 强制用 supersplat-viewer26（项目二开版，
+   *     mods/ 拆分模块，完整支持上述格式）；
+   *   - SOG/GLB 等 → 可用 useResolvedViewerBase 解析的 stable 版。
+   *   原因：iframe-stable（stable 克隆版）是原始稳定版，不支持 SPZ 等格式 → 黑屏。
    */
   const { base: viewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
   const previewSrc = useMemo(() => {
-    if (!viewerBase) return '';
     const raw = previewTarget?.stream_url || previewTarget?.model_url;
     const content = resolveModelUrl(raw);
     if (!content) return '';
+    // ★ SPZ/PLY/SPLAT/KSPLAT/RAD/streaming 必须走 supersplat-viewer26（二开版完整支持）
+    //   iframe-stable 是原始克隆版，缺少这些格式的解析器 → 黑屏
+    const fmt = (previewTarget?.format || '').toLowerCase();
+    const needViewer26 = ['spz', 'ply', 'splat', 'ksplat', 'rad', 'streaming'].includes(fmt)
+      || (!fmt && raw); // 无格式标记但有 URL 的也走 viewer26 兜底
+    const base = needViewer26 ? '/app/supersplat-viewer26/index.html' : (viewerBase || '');
+    if (!base) return '';
     const params = new URLSearchParams({
       content,
       noui: 'true',
