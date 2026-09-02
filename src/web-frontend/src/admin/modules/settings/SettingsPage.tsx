@@ -17,7 +17,6 @@ import {
 } from '@ant-design/icons';
 import {
   type ApiKeyCategory,
-  type ApiKeyItem,
   settingsApi,
 } from './api';
 import ServiceEndpointPanel from './ServiceEndpointPanel';
@@ -431,7 +430,6 @@ const ApiKeyTab = () => {
     const endpointVal = endpointItem
       ? edited[endpointKey] ?? endpointItem.value ?? 'domestic'
       : 'domestic';
-    const isIntl = endpointVal === 'intl';
 
     return (
       <div>

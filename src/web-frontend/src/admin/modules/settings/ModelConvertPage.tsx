@@ -23,7 +23,7 @@ import {
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, FileTextOutlined, DeleteOutlined, WarningOutlined,
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined, StopOutlined,
-  PauseCircleOutlined, PlayCircleOutlined, ExperimentOutlined, SettingOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ExperimentOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '@/admin/modules/model/api';

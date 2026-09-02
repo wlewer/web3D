@@ -6,7 +6,7 @@
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Divider, Input, InputNumber, Switch, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Input, InputNumber, Switch, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====

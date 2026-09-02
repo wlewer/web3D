@@ -42,6 +42,7 @@ import {
   Drawer,
   type TabsProps,
 } from 'antd';
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import {
   PlusOutlined,
   EditOutlined,
@@ -278,22 +279,26 @@ export const MobileManagementPage: React.FC = () => {
     setPreviewTarget(r);
   };
 
-  /** iframe src：对齐 ShowcasePage 的 viewer26 参数构建 + 相对路径转绝对 */
-  const previewSrc = useMemo(() => {
-    let url = previewTarget?.stream_url || previewTarget?.model_url;
+  // 将后端文件路径转换为浏览器可访问的 URL（与 ModelPreviewModal 对齐：根相对路径，开发态经 vite proxy 到后端 8000）
+  const resolveModelUrl = (url?: string | null): string => {
     if (!url) return '';
-    // ★ 关键修复：相对路径在 iframe 内 base 是 /app/supersplat-viewer/，
-    //   会导致 /static-models/... 被解析为 /app/supersplat-viewer/static-models/... → 404
-    //   必须转为绝对路径，让 viewer26 从正确的后端地址加载文件。
-    if (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('/')) {
-      // 不带前导 / 的相对路径：拼接当前 origin
-      url = window.location.origin + '/' + url;
-    } else if (url.startsWith('/') && !url.startsWith('//')) {
-      // 带前导 / 的根相对路径：拼接 origin（后端静态文件通过 vite proxy 或直接访问）
-      url = window.location.origin + url;
-    }
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('/')) return url;
+    return '/' + url;
+  };
+
+  /** iframe src：对齐 ModelPreviewModal 的 viewer26 参数构建
+   *  ★ 关键：content 用根相对路径（/static-models/...），经 vite proxy / nginx 到后端，
+   *    不拼 window.location.origin（开发态 origin=5173 但 vite proxy 已转发，等价且更稳）；
+   *   用 URLSearchParams 自动 encodeURIComponent，修复中文路径（如 食物/）未编码导致 404 黑屏。
+   */
+  const { base: viewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
+  const previewSrc = useMemo(() => {
+    if (!viewerBase) return '';
+    const raw = previewTarget?.stream_url || previewTarget?.model_url;
+    const content = resolveModelUrl(raw);
+    if (!content) return '';
     const params = new URLSearchParams({
-      content: url,
+      content,
       noui: 'true',
       noanim: 'true',
       webgl: '1',
@@ -303,8 +308,8 @@ export const MobileManagementPage: React.FC = () => {
     if (thumb && (thumb.startsWith('http://') || thumb.startsWith('https://'))) {
       params.set('poster', thumb);
     }
-    return `/app/supersplat-viewer26/index.html?${params.toString()}`;
-  }, [previewTarget]);
+    return `${viewerBase}?${params.toString()}`;
+  }, [previewTarget, viewerBase]);
 
   const openEditMenu = (m: MobileNavMenu) => {
     setEditingMenu(m);
@@ -691,6 +696,10 @@ export const MobileManagementPage: React.FC = () => {
                   }}
                   allow="xr-spatial-tracking; fullscreen"
                 />
+              ) : viewerLoading ? (
+                <div style={{ color: '#888', fontSize: 12, padding: 24, textAlign: 'center', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  渲染引擎解析中…
+                </div>
               ) : (
                 <div style={{ color: '#888', fontSize: 12, padding: 24, textAlign: 'center', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   该模型暂无可预览地址
@@ -760,7 +769,7 @@ export const MobileManagementPage: React.FC = () => {
                 borderRadius: 4, wordBreak: 'break-all', fontSize: 11, lineHeight: 1.7,
                 cursor: 'copy', userSelect: 'all',
               }}
-              onClick={(e) => { navigator.clipboard?.writeText(previewSrc || ''); message.success('已复制 iframe src'); }}
+              onClick={() => { navigator.clipboard?.writeText(previewSrc || ''); message.success('已复制 iframe src'); }}
               title="点击复制"
             >
               <span style={{ color: '#c41d4f' }}>{previewSrc || '(无)'}</span>
