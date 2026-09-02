@@ -320,7 +320,7 @@ export const MobileManagementPage: React.FC = () => {
     if (thumb && (thumb.startsWith('http://') || thumb.startsWith('https://'))) {
       params.set('poster', thumb);
     }
-    return `${viewerBase}?${params.toString()}`;
+    return `${base}?${params.toString()}`;
   }, [previewTarget, viewerBase]);
 
   const openEditMenu = (m: MobileNavMenu) => {
