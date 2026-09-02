@@ -6,6 +6,14 @@
  */
 const loadGsplat = async (app, config, progressCallback) => {
     const { contents, contentUrl } = config;
+    // ★ 2026-09-02 加固：加载前确保 SPZ parser 已注册（双保险）。
+    //   模块级 patch 若因任何时机原因未生效，此处兜底注册，避免 .spz 被当成 PLY
+    //   fallback 去加载 xxx.spz-gsplat companion → "Invalid ply header" 黑屏。
+    const _gsplatHandler = app.loader.getHandler('gsplat');
+    if (_gsplatHandler && _gsplatHandler.parsers && _gsplatHandler.parsers.splat && !_gsplatHandler.parsers.spz) {
+        _gsplatHandler.parsers.spz = registerSpzParser(_gsplatHandler.parsers.splat);
+        console.log('[M12 PATCH] SPZ parser 延迟注册（loadGsplat 兜底）');
+    }
     const c = contents;
     const filename = new URL(contentUrl, location.href).pathname.split('/').pop();
     const data = filename.toLowerCase() === 'meta.json' ? await (await contents).json() : undefined;
@@ -183,6 +191,42 @@ const initCanvas = (global) => {
     set(canvas.clientWidth, canvas.clientHeight);
     apply();
 };
+// ★ [PATCH] SPZ parser 注册函数（模块级，供模块内 patch 与 loadGsplat 双重兜底调用）
+//   SPZ = gzip/deflate 压缩的 .splat 数据。GSplatHandler._getParser() 不认识 .spz，
+//   fallback 到 PlyParser → readPly() 检查 PLY magic 失败 → 黑屏。
+//   修复：在 parsers 表注册 spz → 先 inflate 解压，再用 SplatParser 解析。
+const registerSpzParser = (splatParser) => {
+    // 按魔数自动识别容器：gzip(1f 8b) 走 'gzip'，其余按裸 deflate-raw（向后兼容）
+    const inflate = async (compressed) => {
+        const isGzip = compressed[0] === 0x1f && compressed[1] === 0x8b;
+        const ds = new DecompressionStream(isGzip ? 'gzip' : 'deflate-raw');
+        const out = new Blob([compressed]).stream().pipeThrough(ds);
+        const ab = await new Response(out).arrayBuffer();
+        return new Uint8Array(ab);
+    };
+    return {
+        ...splatParser,
+        load: async function (url, callback, asset) {
+            try {
+                const response = await (asset.file?.contents ?? fetch(url.load));
+                if (!response || !response.body) { callback('Error loading SPZ', null); return; }
+                const compressed = await response.arrayBuffer();
+                if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.3), compressed.byteLength);
+                const decompressed = await inflate(new Uint8Array(compressed));
+                if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.6), compressed.byteLength);
+                const fakeResponse = new Response(decompressed.buffer);
+                const origContents = asset.file?.contents;
+                asset.file.contents = Promise.resolve(fakeResponse);
+                await splatParser.load.call(this, url, callback, asset);
+                asset.file.contents = origContents;
+            } catch (err) {
+                callback(err, null);
+            }
+        },
+        open: splatParser.open.bind(splatParser)
+    };
+};
+
 const main = async (canvas, settingsJson, config) => {
     const { app, camera, renderer } = await createApp(canvas, config);
     // create events
@@ -234,45 +278,14 @@ const main = async (canvas, settingsJson, config) => {
     //   修复：在 parsers 表里注册 spz → 先 inflate 解压，再用 SplatParser 解析。
     (function _patchSpzSupport(_app) {
         const handler = _app.loader.getHandler('gsplat');
-        if (!handler || !handler.parsers) return;
-        // ★ 2026-08-31 修复：SPZ 规范是 gzip 容器（魔数 1f 8b），
-        //   原实现硬编码 'deflate-raw' 只能解裸 deflate，遇到 gzip 必抛
-        //   "invalid block type" → 模型加载失败。改为按魔数自动识别容器，
-        //   gzip(1f 8b) 走 'gzip'，其余按裸 deflate 处理（向后兼容）。
-        const inflate = async (compressed) => {
-            const isGzip = compressed[0] === 0x1f && compressed[1] === 0x8b;
-            const ds = new DecompressionStream(isGzip ? 'gzip' : 'deflate-raw');
-            const out = new Blob([compressed]).stream().pipeThrough(ds);
-            const ab = await new Response(out).arrayBuffer();
-            return new Uint8Array(ab);
-        };
-        // 包装 SplatParser：先解压再解析
-        const splatParser = handler.parsers.splat;
-        if (!splatParser) return;
-        handler.parsers.spz = {
-            ...splatParser,
-            load: async function(url, callback, asset) {
-                try {
-                    const response = await (asset.file?.contents ?? fetch(url.load));
-                    if (!response || !response.body) { callback('Error loading SPZ', null); return; }
-                    const compressed = await response.arrayBuffer();
-                    if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.3), compressed.byteLength);
-                    const decompressed = await inflate(new Uint8Array(compressed));
-                    if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.6), compressed.byteLength);
-                    // 构造伪 response 让 SplatParser 解析解压后的数据
-                    const fakeResponse = new Response(decompressed.buffer);
-                    // 用原始 SplatParser.load 处理解压后的数据
-                    const origContents = asset.file?.contents;
-                    asset.file.contents = Promise.resolve(fakeResponse);
-                    await splatParser.load.call(this, url, callback, asset);
-                    asset.file.contents = origContents;
-                } catch (err) {
-                    callback(err, null);
-                }
-            },
-            open: splatParser.open.bind(splatParser)
-        };
-        console.log('[M12 PATCH] SPZ format support registered (.spz → inflate → SplatParser)');
+        if (!handler || !handler.parsers || !handler.parsers.splat) {
+            console.warn('[M12 PATCH] ⚠️ 无法注册 SPZ parser：gsplat handler/parsers.splat 缺失');
+            return;
+        }
+        if (!handler.parsers.spz) {
+            handler.parsers.spz = registerSpzParser(handler.parsers.splat);
+            console.log('[M12 PATCH] SPZ format support registered (.spz → inflate → SplatParser)');
+        }
     })(app);
     // ★ 上报：引擎已初始化，模型加载即将开始。父页面据此把进度从 0% 推到 30%。
     _postToParent('viewer-loaded');
