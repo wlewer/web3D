@@ -57,32 +57,70 @@ class OfficialRepoUpdate(BaseModel):
 
 
 # ---------- seed ----------
+# 由 INITIAL_OFFICIAL_REPOS 同步的字段（升级官方仓库后只改常量即可落到库里）
+_SEED_SYNC_FIELDS = ("upstream", "repo_type", "local_path", "version", "commit", "status", "note")
+
+
 async def ensure_seed_official_repos(db: AsyncSession) -> None:
     """
-    首次访问时若 official_repos 为空，写入官方初始清单（幂等 + 并发安全）。
+    把官方初始清单 INITIAL_OFFICIAL_REPOS 同步进 official_repos（幂等 upsert）。
+
+    - repo_key 不存在 → 插入
+    - repo_key 已存在 → 仅当字段有差异时更新版本元数据。这样"升级官方仓库后
+      只改常量"即可自动同步到库，避免源码改了但界面仍显示旧版本
+      （历史 bug：v2.32.3 改 v2.32.5 时因旧逻辑"空表才 seed"而从未同步）。
+    - 不删除用户自建的多余记录。
+    - display_name 仅在为空时兜底补齐，不覆盖用户已改的名称。
+    - 无任何差异时不写库，避免每次列表访问都产生 UPDATE。
     """
-    result = await db.execute(select(OfficialRepo).limit(1))
-    if result.scalars().first() is not None:
-        return
+    result = await db.execute(select(OfficialRepo))
+    existing = {row.repo_key: row for row in result.scalars().all()}
+
+    added, updated = 0, 0
     for item in INITIAL_OFFICIAL_REPOS:
-        db.add(OfficialRepo(
-            repo_key=item["repo_key"],
-            display_name=item["display_name"],
-            upstream=item.get("upstream"),
-            repo_type=item.get("repo_type"),
-            local_path=item.get("local_path"),
-            version=item.get("version"),
-            commit=item.get("commit"),
-            branch=item.get("branch", "main"),
-            status=item.get("status", "synced"),
-            note=item.get("note"),
-        ))
+        key = item["repo_key"]
+        row = existing.get(key)
+
+        if row is None:
+            db.add(OfficialRepo(
+                repo_key=key,
+                display_name=item["display_name"],
+                upstream=item.get("upstream"),
+                repo_type=item.get("repo_type"),
+                local_path=item.get("local_path"),
+                version=item.get("version"),
+                commit=item.get("commit"),
+                branch=item.get("branch", "main"),
+                status=item.get("status", "synced"),
+                note=item.get("note"),
+            ))
+            added += 1
+            continue
+
+        changes: Dict[str, Any] = {}
+        for field in _SEED_SYNC_FIELDS:
+            new_val = item.get(field, "synced" if field == "status" else None)
+            if new_val is not None and getattr(row, field) != new_val:
+                changes[field] = new_val
+        # display_name 仅兜底补齐，不覆盖用户改名
+        if not row.display_name and item.get("display_name"):
+            changes["display_name"] = item["display_name"]
+
+        if changes:
+            for field, value in changes.items():
+                setattr(row, field, value)
+            updated += 1
+            logger.debug(f"official_repos[{key}] 同步更新字段: {list(changes)}")
+
+    if not (added or updated):
+        return
+
     try:
         await db.commit()
-        logger.info(f"✅ Seeded {len(INITIAL_OFFICIAL_REPOS)} official repos (官方套件备份清单)")
+        logger.info(f"✅ official_repos 同步完成：新增 {added}、更新 {updated}")
     except IntegrityError:
         await db.rollback()
-        logger.debug("official_repos 已由并发请求完成 seed，跳过")
+        logger.debug("official_repos 已由并发请求完成同步，跳过")
 
 
 # ---------- 路由 ----------
