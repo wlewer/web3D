@@ -215,8 +215,8 @@ class OfficialRepo(Base):
 # 官方套件初始 seed（基于 2026-08-05 实际同步结果）
 INITIAL_OFFICIAL_REPOS = [
     {"repo_key": "supersplat", "display_name": "SuperSplat 编辑器", "upstream": "https://github.com/playcanvas/supersplat",
-     "repo_type": "editor", "local_path": "vendors/supersplat", "version": "v2.32.3", "commit": "b9e3cb6",
-     "status": "synced", "note": "官方高斯泼溅编辑器，2026-08-05 同步"},
+     "repo_type": "editor", "local_path": "vendors/supersplat", "version": "v2.32.5", "commit": "e060989",
+     "status": "synced", "note": "官方高斯泼溅编辑器，2026-09-02 同步 v2.32.5"},
     {"repo_key": "supersplat-viewer", "display_name": "SuperSplat 纯查看器", "upstream": "https://github.com/playcanvas/supersplat-viewer",
      "repo_type": "viewer", "local_path": "vendors/supersplat-viewer", "version": "v1.28.0", "commit": "5c50edf",
      "status": "synced", "note": "官方纯渲染 Viewer，支持 ?noui/?skybox/?content，实验界面候选"},
