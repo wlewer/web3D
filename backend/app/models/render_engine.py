@@ -213,26 +213,41 @@ class OfficialRepo(Base):
 
 
 # 官方套件初始 seed（基于 2026-08-05 实际同步结果）
+#
+# ★ 版本控制约定（2026-09-03 确立）：
+#   - version / commit 仅为「回退基线」；真实版本由 official_repo_probe 从代码自动探测
+#     （按 probe_paths 顺序，优先 src/<repo> 因它受版本控制，回退 vendors/<repo>），
+#     保证"版本 == 代码实际状态"，杜绝手写版本号导致的漂移。
+#   - 探测不到本地仓库时，status 置为 untracked（诚实反映"本地未克隆"）。
+#   - 升级官方仓库的标准动作：更新子模块指针 → 访问一次 /api/v1/official-repos
+#     → 自动探测并同步入库。无需手改 version / commit。
 INITIAL_OFFICIAL_REPOS = [
     {"repo_key": "supersplat", "display_name": "SuperSplat 编辑器", "upstream": "https://github.com/playcanvas/supersplat",
      "repo_type": "editor", "local_path": "vendors/supersplat", "version": "v2.32.5", "commit": "e060989",
+     "probe_paths": ["src/supersplat", "vendors/supersplat"],
      "status": "synced", "note": "官方高斯泼溅编辑器，2026-09-02 同步 v2.32.5"},
     {"repo_key": "supersplat-viewer", "display_name": "SuperSplat 纯查看器", "upstream": "https://github.com/playcanvas/supersplat-viewer",
      "repo_type": "viewer", "local_path": "vendors/supersplat-viewer", "version": "v1.28.0", "commit": "5c50edf",
-     "status": "synced", "note": "官方纯渲染 Viewer，支持 ?noui/?skybox/?content，实验界面候选"},
+     "probe_paths": ["src/supersplat-viewer", "vendors/supersplat-viewer"],
+     "status": "synced", "note": "官方纯渲染 Viewer（src 副本为 web3d-custom 二开分支）"},
     {"repo_key": "editor", "display_name": "PlayCanvas 编辑器", "upstream": "https://github.com/playcanvas/editor",
      "repo_type": "editor", "local_path": "vendors/editor", "version": "v2.30.1", "commit": "8cf77f5",
+     "probe_paths": ["src/editor", "vendors/editor"],
      "status": "synced", "note": "PlayCanvas 完整编辑器"},
     {"repo_key": "splat-transform", "display_name": "splat-transform 转换库", "upstream": "https://github.com/playcanvas/splat-transform",
      "repo_type": "toolkit", "local_path": "vendors/splat-transform", "version": "v3.2.0", "commit": "8d6b801",
+     "probe_paths": ["src/splat-transform", "vendors/splat-transform"],
      "status": "synced", "note": "高斯泼溅转换工具库（PLY→SPZ/SOG）"},
     {"repo_key": "engine", "display_name": "PlayCanvas 引擎", "upstream": "https://github.com/playcanvas/engine",
      "repo_type": "engine", "local_path": "vendors/engine", "version": "v2.22.0-beta.9", "commit": "d88289f",
+     "probe_paths": ["src/engine", "vendors/engine"],
      "status": "synced", "note": "PlayCanvas 渲染引擎"},
     {"repo_key": "pcui", "display_name": "PlayCanvas PCUI 组件库", "upstream": "https://github.com/playcanvas/pcui",
      "repo_type": "toolkit", "local_path": "vendors/pcui", "version": "", "commit": "164587c",
+     "probe_paths": ["src/pcui", "vendors/pcui"],
      "status": "synced", "note": "PlayCanvas UI 组件库"},
     {"repo_key": "model-viewer", "display_name": "PlayCanvas 模型查看器", "upstream": "https://github.com/playcanvas/model-viewer",
      "repo_type": "viewer", "local_path": "vendors/model-viewer", "version": "", "commit": "7a46bb7",
+     "probe_paths": ["src/model-viewer", "vendors/model-viewer"],
      "status": "synced", "note": "PlayCanvas 通用模型查看器"},
 ]

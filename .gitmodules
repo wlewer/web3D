@@ -1,0 +1,25 @@
+# 官方套件子模块映射
+#
+# 背景：此前索引中存在 gitlink（160000）但缺少 .gitmodules 映射，导致
+#   - `git submodule status` 报 "no submodule mapping found" 而失败
+#   - 他人 clone 仓库后子模块不会被拉取（src/* 为空目录），版本不可复现
+# 现补全映射，使子模块指针真正可被版本控制与复现。
+#
+# ★ 版本控制的唯一真相源是 src/ 下的子模块指针（受 git 管理）；
+#   vendors/ 仅为本地只读参考副本（已 gitignore），不参与版本控制。
+
+[submodule "src/supersplat"]
+	path = src/supersplat
+	url = https://github.com/playcanvas/supersplat.git
+
+[submodule "src/splat-transform"]
+	path = src/splat-transform
+	url = https://github.com/playcanvas/splat-transform.git
+
+# ★ supersplat-viewer 为我们的二开分支（web3d-custom），其 HEAD commit 是本地二开产物，
+#   在上游仓库并不存在。若让 git 自动 update，会因 fetch 不到该 commit 而失败，
+#   故设 update = none：保留指针受版本控制，但不自动拉取/切换。
+[submodule "src/supersplat-viewer"]
+	path = src/supersplat-viewer
+	url = https://github.com/playcanvas/supersplat-viewer.git
+	update = none
