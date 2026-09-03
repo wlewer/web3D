@@ -197,3 +197,29 @@ backend/triposr_lib/
 
 # 孤立子模块 gitlink 已移除（无 .gitmodules 条目）；PlayCanvas 完整编辑器克隆保留磁盘，忽略入库
 src/editor/
+
+# 🔴 根目录卫生铁律 — 兜底防御（09-03 加固，用户零容忍）
+# 严禁在仓库根目录创建任何临时文件 / 截图 / 验证脚本 / 备份。
+# 临时产物一律写入 tests/artifacts/ 或系统临时目录，用完即删。
+# 以下为"最后一道闸"：不阻止创建，但阻止误提交入库。
+# 注：确需入库的根目录图片请用 git add -f 显式添加。
+# 注意：gitignore 仅行首 # 为注释，行内 # 会被当作 pattern 的一部分导致规则失效，故注释一律独立成行
+# 下划线 tmp 后缀（*.tmp 只匹配点号，漏掉了 .gitmodules_fix_tmp 这类）
+*_tmp
+*.temp
+*.bak
+*.old
+*.orig
+*.swp
+# 根目录截图（子目录图片如 docs/ 不受影响）
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.gif
+/screenshot*
+/screenshot-*
+/shot-*
+/capture*
+/tmp-*
+/temp-*
