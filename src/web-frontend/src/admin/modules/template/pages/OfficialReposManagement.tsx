@@ -7,9 +7,9 @@
  * 用于实验界面后续选用官方最新版时参考。
  */
 import { useState, useEffect, useCallback } from 'react';
-import { Button, Input, Select, Modal, Alert, Popconfirm, Space, Tag } from 'antd';
+import { Button, Input, Select, Modal, Popconfirm, Space, Tag } from 'antd';
 import { message } from '@/shared/message';
-import { ReloadOutlined, PlusOutlined } from '@ant-design/icons';
+import { ReloadOutlined, PlusOutlined, SafetyOutlined, SyncOutlined } from '@ant-design/icons';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 
 // 与 EngineVersionManagement.tsx 同源的 apiFetch（原生 fetch 保持 snake_case）
@@ -115,6 +115,39 @@ export default function OfficialReposManagement() {
     }
   };
 
+  // 版本真实性校验：对比库里记录 vs 本地代码实际状态（只读）
+  const verifyRepos = async () => {
+    try {
+      const json = await apiFetch('/official-repos/verify');
+      if (json.in_sync) {
+        message.success(`全部 ${json.total} 项与本地代码一致`);
+      } else {
+        const names = (json.data as any[])
+          .filter((d: any) => d.drift)
+          .map((d: any) => `${d.repo_key}(${Object.keys(d.diff || {}).join('/') || '记录缺失'})`)
+          .join('、');
+        Modal.warning({
+          title: `发现 ${json.drifted} 项版本漂移`,
+          content: `漂移项：${names}。点「同步版本」可按本地代码自动对齐。`,
+          width: 520,
+        });
+      }
+    } catch (e: any) {
+      message.error(`校验失败: ${e.message || e}`);
+    }
+  };
+
+  // 按本地代码一键对齐（探测 git/package.json 真实版本写入库）
+  const syncRepos = async () => {
+    try {
+      const json = await apiFetch('/official-repos/sync-from-local', { method: 'POST' });
+      message.success(`同步完成：新增 ${json.added}、更新 ${json.updated}、无变化 ${json.unchanged}`);
+      loadRepos();
+    } catch (e: any) {
+      message.error(`同步失败: ${e.message || e}`);
+    }
+  };
+
   const columns = [
     {
       key: 'display_name',
@@ -167,12 +200,6 @@ export default function OfficialReposManagement() {
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="PlayCanvas 官方开源套件同步清单（备份说明）— 记录本地 vendors/ 与 src/ 中各官方仓库的实际同步版本，供后续实验界面选用官方最新版。"
-      />
       <UnifiedTable<OfficialRepo>
         storageKey="admin_official_repos"
         loading={loading}
@@ -180,11 +207,17 @@ export default function OfficialReposManagement() {
         dataSource={repos}
         pagination={{ pageSize: 20 }}
         columns={columns}
-        toolbar={<div />}
+        toolbar={(
+          <span style={{ fontSize: 13, color: '#8c8c8c' }}>
+            版本由本地代码自动探测（src/ 受版本控制，vendors/ 为参考副本），点「校验版本」可随时核实真实性
+          </span>
+        )}
         actions={(
           <Space>
             <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>刷新</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增官方套件</Button>
+            <Button icon={<SafetyOutlined />} onClick={verifyRepos}>校验版本</Button>
+            <Button icon={<SyncOutlined />} onClick={syncRepos}>同步版本</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增</Button>
           </Space>
         )}
         emptyText="暂无官方套件记录"
@@ -209,8 +242,8 @@ export default function OfficialReposManagement() {
             <div style={{ flex: 1 }}><label>本地路径</label><Input value={form.local_path} onChange={(e) => setField('local_path', e.target.value)} placeholder="vendors/supersplat" /></div>
           </div>
           <div style={{ display: 'flex', gap: 12 }}>
-            <div style={{ flex: 1 }}><label>版本</label><Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder="v2.32.3" /></div>
-            <div style={{ flex: 1 }}><label>commit</label><Input value={form.commit} onChange={(e) => setField('commit', e.target.value)} placeholder="b9e3cb6" /></div>
+            <div style={{ flex: 1 }}><label>版本</label><Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder="留空自动探测" /></div>
+            <div style={{ flex: 1 }}><label>commit</label><Input value={form.commit} onChange={(e) => setField('commit', e.target.value)} placeholder="留空自动探测" /></div>
             <div style={{ flex: 1 }}><label>同步日期</label><Input value={form.synced_at} onChange={(e) => setField('synced_at', e.target.value)} placeholder="2026-08-05" /></div>
           </div>
           <div style={{ display: 'flex', gap: 12 }}>

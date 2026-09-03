@@ -13,6 +13,7 @@ Official Repos (backup manifest) API endpoints.
   POST   /api/v1/official-repos/reset-seed 重置为官方初始清单（seed）
 """
 import asyncio
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -131,6 +132,7 @@ async def ensure_seed_official_repos(db: AsyncSession) -> None:
                 branch=values["branch"],
                 status=values["status"],
                 note=item.get("note"),
+                synced_at=datetime.now(),
             ))
             added += 1
             continue
@@ -148,6 +150,8 @@ async def ensure_seed_official_repos(db: AsyncSession) -> None:
         if changes:
             for field, value in changes.items():
                 setattr(row, field, value)
+            # 有实际变更才刷新同步时间（延续"无差异不写库"原则）
+            row.synced_at = datetime.now()
             updated += 1
             logger.debug(f"official_repos[{key}] 同步更新字段: {list(changes)}")
 
@@ -308,6 +312,7 @@ async def sync_official_repos_from_local(db: AsyncSession = Depends(get_db)) -> 
                 branch=values["branch"],
                 status=values["status"],
                 note=item.get("note"),
+                synced_at=datetime.now(),
             ))
             added += 1
             changes_log.append({
@@ -331,6 +336,7 @@ async def sync_official_repos_from_local(db: AsyncSession = Depends(get_db)) -> 
             row.note = item["note"]
 
         if diff:
+            row.synced_at = datetime.now()
             updated += 1
             changes_log.append({"repo_key": key, "action": "updated", "changes": diff})
 
