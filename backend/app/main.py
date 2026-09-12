@@ -228,9 +228,21 @@ def create_application() -> FastAPI:
     from app.api.v1 import dashboard as dashboard_router
     application.include_router(dashboard_router.router, prefix="/api/v1", tags=["数字孪生看板"])
 
+    # 数据源管理（twin_datasources，全部需登录鉴权 + 归属隔离，config 加密脱敏）
+    from app.api.v1 import datasources as datasources_router
+    application.include_router(datasources_router.router, prefix="/api/v1", tags=["数据源管理"])
+
+    # 看板布局持久化（dashboard_layouts，登录 + 归属隔离 + 乐观锁 CAS）
+    from app.api.v1 import dashboard_layouts as dashboard_layouts_router
+    application.include_router(dashboard_layouts_router.router, prefix="/api/v1", tags=["看板布局"])
+
     # 本地-远程同步端点（offline-first mobile sync，零破坏：仅新增）
     from app.api.v1 import sync as sync_router
     application.include_router(sync_router.router, prefix="/api/v1", tags=["数据同步"])
+
+    # 3DGS 空间展厅：场景编排（scenes / 实例 / 标注索引；含匿名可读的已发布清单）
+    from app.api.v1 import scenes as scenes_router
+    application.include_router(scenes_router.router, prefix="/api/v1", tags=["展厅场景"])
 
     # 健康检查端点
     @application.get("/health")
@@ -484,6 +496,19 @@ def create_application() -> FastAPI:
             logger.info("[Startup] model_annotations table ensured")
         except Exception as e:
             logger.warning(f"model_annotations table migration skipped: {e}")
+
+        # 3.0b 迁移: 确保空间展厅三表存在（scenes / scene_instances / scene_annotations）
+        #    幂等零破坏；表未建时编排器读写端点会 500。显式列出以保证老库/生产库也补齐。
+        try:
+            from app.models.scene import Scene, SceneInstance, SceneAnnotation
+            async with engine.begin() as conn:
+                await conn.run_sync(
+                    Base.metadata.create_all,
+                    tables=[Scene.__table__, SceneInstance.__table__, SceneAnnotation.__table__],
+                )
+            logger.info("[Startup] scene tables ensured (scenes/scene_instances/scene_annotations)")
+        except Exception as e:
+            logger.warning(f"scene tables migration skipped: {e}")
 
         # 3.1 迁移: 确保 models_3d 表 format 列支持 'streaming'（SQLite CHECK约束修复）
         try:

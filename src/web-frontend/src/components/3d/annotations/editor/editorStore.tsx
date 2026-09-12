@@ -18,7 +18,7 @@ import { useStore } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import type { GalleryModelItem } from '../../../../pages/Gallery/gallery.api';
 import { fetchPublicModels } from '../../../../pages/Gallery/gallery.api';
-import { fetchAnnotations, saveAnnotations } from '../api/annotation.api';
+import { fetchAnnotations, saveAnnotations, getAnnotationsMeta } from '../api/annotation.api';
 import { buildApiUrl } from '../../../../utils/apiConfig';
 import { useTranslation } from '../../../../i18n';
 import type { AnnotationModalData } from '../AnnotationEditModal';
@@ -98,7 +98,15 @@ export interface AnnotationEditorContextValue {
   saveBanner: string;
   /** ★ 是否已完全同步到后端（false=有未同步修改，beforeunload 时写草稿兜底） */
   savedFully: boolean;
-  save: (opts?: { silent?: boolean }) => Promise<void>;
+  /** ★ P0-7 乐观锁：当前模型标注版本基线（模型 updated_at，ISO8601）；保存时原样回传 */
+  modelVersion: string | null;
+  /** ★ P0-7 并发冲突态：非 null 时表示上次保存被 409 拒绝，需用户决策 */
+  saveConflict: { message: string; serverVersion?: string } | null;
+  save: (opts?: { silent?: boolean; force?: boolean }) => Promise<void>;
+  /** ★ P0-7：冲突后"以服务端为准"——重新载入标注并刷新 CAS 基线 */
+  resolveConflictReload: () => Promise<void>;
+  /** ★ P0-7：冲突后"以我的为准"——不带版本强制覆盖保存 */
+  forceSave: () => Promise<void>;
   exportJSON: () => void;
   importJSON: (json: string) => void;
   editable: boolean;
@@ -263,20 +271,66 @@ export function createEditorStore(init: CreateEditorStoreInit) {
       error: null,
       currentModel: null,
       refreshKey: 0,
+      // ★ P0-7 乐观锁：版本基线与冲突态初始为空
+      modelVersion: null,
+      saveConflict: null,
       loadModels: async () => {
         set({ loading: true, error: null });
         try {
-          const data = await fetchPublicModels();
-          const list = Array.isArray(data) ? data : [];
+          const resp: any = await fetchPublicModels();
+          /**
+           * ★ 兼容两种返回形状——这是「永远显示未选模型」的**真正根因**：
+           *   - `pages/Gallery/gallery.api.fetchPublicModels` 返回**列表信封**
+           *     `{ data: [...], total, page, ... }`（本编辑器导入的就是它 → **实际形状**）
+           *   - `services/modelService.fetchPublicModels` 返回裸数组
+           * 原实现只判 `Array.isArray(data)`，而实际拿到的是信封对象 → `list` 恒为 `[]`
+           * → 编辑器永远选不到模型（用户只能看到「请选择一个模型开始标注」）。
+           */
+          const list: GalleryModelItem[] = Array.isArray(resp)
+            ? resp
+            : Array.isArray(resp?.data)
+              ? resp.data
+              : [];
           set({ models: list });
           const prev = get().currentModel;
-          const target =
-            (prev && list.find((m) => m.id === prev.id)
-              ? prev
-              : init.defaultModelId
-                ? list.find((m) => m.id === init.defaultModelId)
-                : undefined) ?? list[0] ?? null;
+          const wanted = init.defaultModelId;
+          // 1) 当前模型仍存在 → 保持不变（避免刷新/重载后跳走）
+          const stay = prev && list.find((m) => m.id === prev.id) ? prev : undefined;
+          // 2) 深链 / pageConfig 指定的模型
+          const wantedHit = wanted ? list.find((m) => m.id === wanted) : undefined;
+          /**
+           * ★ P0-A3：区分「未指定模型」与「指定了但不存在」。
+           * 原实现 `(...) ?? list[0] ?? null` 在 `?model=<不存在>` 时会**静默加载另一个模型**，
+           * 用户以为打开的是 A、实际把标注写到了 B 上（数据事故）；且规范 §11.1 明确
+           * 「深链指向的模型不存在」应属 **S0 无模型态**。现在：指定了但未命中 →
+           * `currentModel = null` + 明确提示，**不再回退 list[0]**。
+           */
+          const missingWanted = !!wanted && !wantedHit && !stay;
+          const target = stay ?? wantedHit ?? (wanted ? null : (list[0] ?? null));
           set({ currentModel: target });
+
+          if (missingWanted) {
+            get()._toast.warning(
+              init.isZh
+                ? `指定模型不存在或未公开（${wanted}），请重新选择`
+                : `Model not found or not public (${wanted}). Please choose again.`,
+            );
+          }
+          /**
+           * ★ P0-1：没有可用模型时**自动打开模型抽屉**并给出指引。
+           * 否则用户会停在画布空态「请选择一个模型开始标注」而无路可走
+           * （顶栏「模型」按钮并不显眼，用户极易卡死）——这是"界面不完整"的首要来源。
+           */
+          if (!target) {
+            set({ showSwitcher: true });
+            if (list.length === 0) {
+              get()._toast.info(
+                init.isZh
+                  ? '暂无可用模型：请先在「模型库」上传，并把模型标记为「公开」'
+                  : 'No models available: upload one in the gallery and mark it public',
+              );
+            }
+          }
         } catch (e: any) {
           const msg = String(e?.message ?? e);
           set({ error: msg });
@@ -368,11 +422,11 @@ export function createEditorStore(init: CreateEditorStoreInit) {
       saving: false,
       saveBanner: '',
       savedFully: true,
-      save: async (opts?: { silent?: boolean }) => {
+      save: async (opts?: { silent?: boolean; force?: boolean }) => {
         const s = get();
         if (!s.currentModel?.id || s.saving) return;
         logAction('annotation:save', { model: s.currentModel.id, count: s.annotations.length, silent: !!opts?.silent });
-        set({ saving: true, ...(opts?.silent ? {} : { saveBanner: s.isZh ? '💾 正在保存...' : '💾 Saving...' }) });
+        set({ saving: true, saveConflict: null, ...(opts?.silent ? {} : { saveBanner: s.isZh ? '💾 正在保存...' : '💾 Saving...' }) });
         try {
           const token = localStorage.getItem('token') || '';
           if (!token) {
@@ -387,26 +441,45 @@ export function createEditorStore(init: CreateEditorStoreInit) {
             void syncUuid; void syncVersion; void _deleted;
             return { ...rest, updatedAt: new Date().toISOString() };
           });
-          await saveAnnotations(s.currentModel.id, forBackend, token);
+          // ★ P0-7 乐观锁：传版本基线触发 409（force=以我的为准时强制覆盖不传基线）
+          const baseline = opts?.force ? null : s.modelVersion;
+          const res = await saveAnnotations(s.currentModel.id, forBackend, token, baseline);
           // ★ 成功同步 → 清本地草稿 + 标记已完全同步
           clearDraft(s.currentModel.id);
           const existingMeta = s.currentModel.metadata_json || {};
           const nextMeta = { ...existingMeta, annotations: forBackend };
           try {
-            await fetch(buildApiUrl(`/models/${s.currentModel.id}`), {
+            // ★ P0 修复：必须含 `/api/v1` 前缀（buildApiUrl 只拼 base 地址，不补版本段）。
+            //   原为 `/models/...` → 缺版本段，开发环境被 Vite `/models` 代理 rewrite 到
+            //   `/static-models`、生产被 Nginx `/models` 规则吞掉，PUT 永远打不到后端 API
+            //   （错误又被 catch 静默，导致 metadata_json 镜像长期失效而无人察觉）。
+            await fetch(buildApiUrl(`/api/v1/models/${s.currentModel.id}`), {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
               body: JSON.stringify({ metadata_json: nextMeta }),
             });
           } catch { /* blob 镜像失败不影响主真源 */ }
+          // ★ P0-7：保存成功后重新对齐 CAS 基线（metadata 镜像会推进 updated_at，须以服务端为准）
+          let nextVersion = res.version ?? null;
+          try {
+            const meta = await getAnnotationsMeta(s.currentModel.id, token);
+            if (meta.version) nextVersion = meta.version;
+          } catch { /* 取不到则用保存响应版本 */ }
           set((st) => ({
             currentModel: st.currentModel ? { ...st.currentModel, metadata_json: nextMeta } : st.currentModel,
             savedFully: true,
+            modelVersion: nextVersion,
             ...(opts?.silent ? {} : { saveBanner: s.isZh ? '✅ 已保存' : '✅ Saved' }),
             // ★ silent 自动保存不递增 refreshKey（否则触发重载→再保存循环）
             ...(opts?.silent ? {} : { refreshKey: st.refreshKey + 1 }),
           }));
         } catch (e: any) {
+          // ★ P0-7：并发冲突（409）→ 进入冲突态，提示用户重新载入或以我的为准
+          if (e?.status === 409) {
+            set({ savedFully: false, saveConflict: { message: e?.message || '已被他人更新', serverVersion: e?.serverVersion } });
+            if (!opts?.silent) get()._toast.warning(s.isZh ? '⚠️ 标注已被他人更新，请重新载入或以你的版本为准' : '⚠️ Conflict: annotations updated by others');
+            return;
+          }
           const status = String(e?.message ?? e);
           // ★ 保存失败 → 本地草稿兜底，绝不丢用户数据
           if (s.currentModel?.id) saveDraft(s.currentModel.id, s.annotations);
@@ -416,6 +489,37 @@ export function createEditorStore(init: CreateEditorStoreInit) {
         } finally {
           set({ saving: false });
         }
+      },
+
+      // ★ P0-7：冲突后"以服务端为准"——重新载入标注并刷新 CAS 基线
+      resolveConflictReload: async () => {
+        const s = get();
+        if (!s.currentModel?.id) return;
+        set({ saving: true });
+        try {
+          const token = localStorage.getItem('token') || '';
+          const arr = await fetchAnnotations(s.currentModel.id, token || undefined);
+          let ver: string | null = null;
+          try { const meta = await getAnnotationsMeta(s.currentModel.id, token || undefined); ver = meta.version ?? null; } catch { /* ignore */ }
+          set((st) => ({
+            annotations: arr as ExtendedAnnotation[],
+            selectedIds: new Set<string>(),
+            modelVersion: ver,
+            saveConflict: null,
+            savedFully: true,
+            refreshKey: st.refreshKey + 1,
+          }));
+          s._toast.info(s.isZh ? '已从服务端重新载入最新标注' : 'Reloaded latest from server');
+        } catch (e: any) {
+          s._toast.error(s.isZh ? `重新载入失败：${e?.message || e}` : `Reload failed: ${e?.message || e}`);
+        } finally {
+          set({ saving: false });
+        }
+      },
+
+      // ★ P0-7：冲突后"以我的为准"——不带版本强制覆盖保存
+      forceSave: async () => {
+        await get().save({ force: true });
       },
 
       // ---------- 导入 / 导出 ----------
@@ -902,6 +1006,13 @@ export function createEditorStore(init: CreateEditorStoreInit) {
           }
         }
         set({ annotations: list, selectedIds: new Set() });
+        // ★ P0-7 乐观锁：加载时对齐 CAS 基线（仅当从服务端拉取、无草稿恢复时基线才有意义）
+        if (!draft || draft.length === 0) {
+          try {
+            const meta = await getAnnotationsMeta(s.currentModel.id, localStorage.getItem('token') || undefined);
+            if (meta.version) set({ modelVersion: meta.version });
+          } catch { /* 取不到基线不阻塞加载 */ }
+        }
       },
       setAnnotations: (list) => set({ annotations: list }),
       applyPull: (merged) => set((s) => ({ annotations: merged, selectedIds: new Set(), refreshKey: s.refreshKey + 1 })),
@@ -1177,7 +1288,20 @@ export const AnnotationEditorProvider: React.FC<{
   const toast = useToast();
   const cfg = pageConfig || {};
   const editable = cfg.editable !== false;
-  const defaultModelId = cfg.default_model_id as string | undefined;
+  /**
+   * ★ P0-1 深链：支持 `/admin/annotation-editor?model=<id>`。
+   * 后台路由（`admin/core/menu/registry.ts`）惰性挂载时**不传 pageConfig** →
+   * 若不从 URL 兜底，从后台进入永远是「未选模型」。pageConfig 优先于 query。
+   */
+  const urlModelId = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      return new URLSearchParams(window.location.search).get('model') || undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+  const defaultModelId = (cfg.default_model_id as string | undefined) || urlModelId;
   const presetAnnotationsJson = useMemo(() => {
     const raw = cfg.annotations_json;
     return typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : '';

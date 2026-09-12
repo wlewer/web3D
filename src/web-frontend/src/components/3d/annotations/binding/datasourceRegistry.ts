@@ -9,6 +9,7 @@
 import type { DatasourcePlugin } from './types';
 import { mockPlugin } from './plugins/mockPlugin';
 import { restPlugin } from './plugins/restPlugin';
+import { wsPlugin } from './plugins/wsPlugin';
 
 const registry = new Map<string, DatasourcePlugin>();
 
@@ -23,4 +24,5 @@ export function getDatasource(source: string): DatasourcePlugin | undefined {
 // 内置数据源注册
 registerDatasource(mockPlugin);
 registerDatasource(restPlugin);
-// Phase 3: registerDatasource(wsPlugin)
+// ★ S1-4：实时数据源（endpoint 形如 /api/v1/dashboard/ws?datasource_id=xxx）
+registerDatasource(wsPlugin);

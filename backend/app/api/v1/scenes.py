@@ -1,0 +1,142 @@
+"""
+展厅场景编排 API（scenes）
+==========================
+  GET    /api/v1/scenes                            场景列表（含实例数/热点数）
+  POST   /api/v1/scenes                            新建场景
+  GET    /api/v1/scenes/{scene_id}                 取场景文档（SceneDocument）
+  PUT    /api/v1/scenes/{scene_id}                 整集保存（乐观锁，冲突 409）
+  DELETE /api/v1/scenes/{scene_id}                 软删（204）
+  POST   /api/v1/scenes/{scene_id}/publish         发布（生成 manifest 快照，体检不过 400）
+  GET    /api/v1/scenes/{scene_id}/manifest        实时清单（编辑器预览，需登录）
+  GET    /api/v1/scenes/public/{scene_id}/manifest 已发布清单（匿名可读，前台展厅）
+
+安全（延续项目 S1-0 铁律）
+--------------------------
+- 除 `/public/...` 外全部 `get_current_user`：未登录一律 401。
+- 租户隔离：越权一律 404（不泄露存在性）。
+- `/public/...` 只在 `status == 'published'` 时返回快照，草稿永不可匿名读。
+
+字段大小写：本路由**直接输出 camelCase**（与前端 SceneDocument 对齐，
+同时让 axios 拦截器幂等、避免响应体积翻倍）—— 详见 app/schemas/scene.py 文件头。
+"""
+from typing import Any, Dict
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models.user import User
+from app.schemas.scene import (
+    SceneCreate,
+    SceneDocumentResponse,
+    SceneListResponse,
+    SceneManifestResponse,
+    ScenePublishResponse,
+    SceneSave,
+)
+from app.services import scene_service as svc
+
+router = APIRouter(prefix="/scenes", tags=["展厅场景"])
+
+
+@router.get("", response_model=SceneListResponse, summary="场景列表")
+async def list_scenes(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rows = await svc.list_scenes(db, current_user)
+    return {"success": True, "total": len(rows), "data": rows}
+
+
+@router.post(
+    "", response_model=SceneDocumentResponse, status_code=status.HTTP_201_CREATED,
+    summary="新建场景",
+)
+async def create_scene(
+    payload: SceneCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    doc = await svc.create_scene(db, current_user, payload)
+    return {"success": True, "data": doc, "version": doc.get("version")}
+
+
+@router.get(
+    "/public/{scene_id}/manifest",
+    response_model=SceneManifestResponse,
+    summary="已发布场景清单（匿名可读，前台展厅消费）",
+)
+async def get_public_manifest(scene_id: str, db: AsyncSession = Depends(get_db)):
+    """前台展厅入口：只返回已发布快照；未发布/不存在一律 404。"""
+    result = await svc.get_published_manifest(db, scene_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="场景未发布或不存在")
+    return {"success": True, **result}
+
+
+@router.get(
+    "/{scene_id}", response_model=SceneDocumentResponse, summary="取场景文档"
+)
+async def get_scene_document(
+    scene_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    doc = await svc.get_document(db, current_user, scene_id)
+    return {"success": True, "data": doc, "version": doc.get("version")}
+
+
+@router.put(
+    "/{scene_id}", response_model=SceneDocumentResponse, summary="整集保存（乐观锁）"
+)
+async def save_scene_document(
+    scene_id: str,
+    payload: SceneSave,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """整集保存。带 `version` 走 CAS（冲突 409）；不带则强制覆盖。"""
+    doc = await svc.save_scene(db, current_user, scene_id, payload)
+    return {"success": True, "data": doc, "version": doc.get("version")}
+
+
+@router.delete("/{scene_id}", status_code=status.HTTP_204_NO_CONTENT, summary="软删场景")
+async def delete_scene(
+    scene_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await svc.delete_scene(db, current_user, scene_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{scene_id}/publish", response_model=ScenePublishResponse, summary="发布场景"
+)
+async def publish_scene(
+    scene_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """生成 Manifest v3 快照并置为已发布。存在阻断级问题 → 400（含具体原因）。"""
+    result: Dict[str, Any] = await svc.publish_scene(db, current_user, scene_id)
+    return {
+        "success": True,
+        "message": "已发布，前台展厅可读取该版本",
+        **result,
+    }
+
+
+@router.get(
+    "/{scene_id}/manifest",
+    response_model=SceneManifestResponse,
+    summary="实时清单（编辑器预览，含未发布草稿）",
+)
+async def get_live_manifest(
+    scene_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await svc.get_live_manifest(db, current_user, scene_id)
+    return {"success": True, **result}

@@ -3,10 +3,28 @@
  *
  * 将占位文案替换为实际 ECharts 实例，支持 line/bar/pie/radar/gauge，
  * 并能在编辑模式下禁用交互、避免拖拽冲突。
+ *
+ * ★ S1 接线（2026-09-11）：接入数据绑定层与 widget 插件层——
+ *   - `useDashboardBindingData(block.binding)`：区块绑定真实数据源（mock/rest/ws）时动态取数；
+ *   - `buildWidgetOption(...)`：走 `dashboardWidgets` 注册表构建 option（新增图表=注册 widget）；
+ *   - 无 binding / 无数据 → 回退 `seededNumbers` 示例数据，**永不白屏**。
+ *
+ * ★ S3 联动（2026-09-11）：
+ *   - 取数失败降级 → 「演示数据」黄标（避免误认为真实数据）；
+ *   - 点击图表 → 广播 `PANEL_FOCUS`，3D 相机飞向对应实体（2D → 3D）；
+ *   - `binding.alertAbove` 越阈值 → 「告警」红标 + 广播 `METRIC_ALERT`（去抖，仅跳变时发一次）。
+ *
+ * ★ S3 质量修复（2026-09-11 晚）：
+ *   - 点击回调改用 `bindingRef` 读**最新** binding（原先闭包捕获初始化时的 entityId，
+ *     binding 改了但 `data.length` 未变时点击会飞向旧实体）；
+ *   - 广播只填 `entityId`，不再把 entityId 硬塞进 `annotationId`（语义污染会导致误匹配）。
  */
 import React, { useEffect, useRef } from 'react';
 import * as echarts from 'echarts';
 import type { DashboardBlock, DashboardChartType, DashboardTheme } from '../templateAssets';
+import { useDashboardBindingData } from '../lib/dashboardBinding';
+import { buildWidgetOption } from '../lib/dashboardWidgets';
+import { emitMetricAlert, emitPanelFocus } from '../../../../core/events/twinEventBus';
 
 type Mode = 'edit' | 'preview';
 
@@ -74,7 +92,7 @@ function buildOption(type: DashboardChartType, title: string, data: number[], th
             symbol: 'none',
             lineStyle: { color: accent, width: 2 },
             areaStyle: {
-              color: new (echarts as any).graphic.LinearGradient(0, 0, 0, 1, [
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
                 { offset: 0, color: accent + '80' },
                 { offset: 1, color: accent + '05' },
               ]),
@@ -106,7 +124,7 @@ function buildOption(type: DashboardChartType, title: string, data: number[], th
             name: title,
             type: 'bar',
             itemStyle: {
-              color: new (echarts as any).graphic.LinearGradient(0, 0, 0, 1, [
+              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
                 { offset: 0, color: accent },
                 { offset: 1, color: accent + '60' },
               ]),
@@ -204,19 +222,103 @@ function buildOption(type: DashboardChartType, title: string, data: number[], th
   }
 }
 
+/** 构建 option：优先走 widget 注册表；未注册/返回 null 时回退内置 switch */
+function resolveOption(
+  type: DashboardChartType,
+  block: DashboardBlock,
+  data: number[],
+  theme: DashboardTheme,
+): echarts.EChartsCoreOption | null {
+  return buildWidgetOption(type, block, data, theme) ?? buildOption(type, block.title ?? '', data, theme);
+}
+
+/** 角标样式（演示数据 / 告警） */
+const badgeStyle = (color: string): React.CSSProperties => ({
+  position: 'absolute',
+  right: 4,
+  top: 2,
+  zIndex: 1,
+  fontSize: 10,
+  lineHeight: '15px',
+  padding: '0 4px',
+  borderRadius: 2,
+  color,
+  border: `1px solid ${color}80`,
+  background: `${color}1f`,
+  cursor: 'help',
+});
+
 const ChartBlock: React.FC<ChartBlockProps> = ({ block, theme, mode }) => {
   const chartRef = useRef<HTMLDivElement>(null);
   const chartInstance = useRef<echarts.ECharts | null>(null);
+  const alertEmittedRef = useRef(false);
+
+  // ★ P0 修复：用 ref 持有最新 binding，供 ECharts 事件回调读取
+  //   （初始化 effect 不依赖 binding，闭包会捕获旧值 → 点击会飞向旧实体）
+  const bindingRef = useRef(block.binding);
+  useEffect(() => {
+    bindingRef.current = block.binding;
+  }, [block.binding]);
 
   const chartType = block.chartType ?? inferChartType(block.title);
-  const data = block.data ?? seededNumbers(block.id, chartType === 'gauge' ? 1 : chartType === 'radar' ? 5 : 8);
+
+  // ★ S1：区块数据绑定——有 binding 走真实数据源（mock/rest/ws），无则回退示例数据
+  const { rows } = useDashboardBindingData(block.binding, 5000);
+  // ★ 有绑定但取数失败（已降级 mock）→ 显示「演示数据」角标，避免被误认为真实数据
+  const showFallback = !!block.binding && rows.some((r) => r.fallback);
+  const liveData = React.useMemo(
+    () => rows.map((r) => Number(r.raw)).filter((n) => Number.isFinite(n)),
+    [rows],
+  );
+  const data = React.useMemo(
+    () =>
+      liveData.length
+        ? liveData
+        : block.data ?? seededNumbers(block.id, chartType === 'gauge' ? 1 : chartType === 'radar' ? 5 : 8),
+    [liveData, block.data, block.id, chartType],
+  );
+
+  // ★ S3：阈值告警（仅「未告警 → 告警」跳变时广播一次，避免每轮轮询刷屏）
+  const alertAbove = block.binding?.alertAbove;
+  const breached = React.useMemo(
+    () => (typeof alertAbove === 'number' ? liveData.filter((v) => v > alertAbove) : []),
+    [liveData, alertAbove],
+  );
+  const alertHit = breached.length > 0;
+
+  useEffect(() => {
+    if (!alertHit) {
+      alertEmittedRef.current = false;
+      return;
+    }
+    if (alertEmittedRef.current || typeof alertAbove !== 'number') return;
+    alertEmittedRef.current = true;
+    emitMetricAlert({
+      metric: block.title ?? block.id,
+      value: Math.max(...breached),
+      threshold: alertAbove,
+      // ★ 只填 entityId：annotationId 应为「标注 id」，不可用 entityId 顶替（语义污染）
+      entityId: block.binding?.entityId,
+      label: block.title,
+      level: 'warning',
+    });
+  }, [alertHit, alertAbove, breached, block.title, block.id, block.binding?.entityId]);
 
   useEffect(() => {
     if (!chartRef.current) return;
     const instance = echarts.init(chartRef.current, undefined, { renderer: 'canvas' });
     chartInstance.current = instance;
-    const option = buildOption(chartType, block.title ?? '', data, theme);
+    const option = resolveOption(chartType, block, data, theme);
     if (option) instance.setOption(option, true);
+
+    // ★ S3（2D → 3D）：点击图表 → 请求 3D 相机飞向该绑定实体
+    //   读 bindingRef.current（最新值），避免闭包捕获初始化时的 entityId
+    instance.on('click', () => {
+      emitPanelFocus({
+        entityId: bindingRef.current?.entityId,
+        label: block.title,
+      });
+    });
 
     const handleResize = () => instance.resize();
     window.addEventListener('resize', handleResize);
@@ -231,7 +333,7 @@ const ChartBlock: React.FC<ChartBlockProps> = ({ block, theme, mode }) => {
   useEffect(() => {
     const instance = chartInstance.current;
     if (!instance) return;
-    const option = buildOption(chartType, block.title ?? '', data, theme);
+    const option = resolveOption(chartType, block, data, theme);
     if (option) instance.setOption(option, true);
     instance.resize();
   }, [block.w, block.h, chartType, data, block.title, theme]);
@@ -257,14 +359,29 @@ const ChartBlock: React.FC<ChartBlockProps> = ({ block, theme, mode }) => {
   }
 
   return (
-    <div
-      ref={chartRef}
-      style={{
-        width: '100%',
-        height: '100%',
-        pointerEvents: mode === 'edit' ? 'none' : 'auto',
-      }}
-    />
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      {showFallback && (
+        <span title="数据源取数失败，当前展示的是演示数据" style={badgeStyle('#faad14')}>
+          演示数据
+        </span>
+      )}
+      {alertHit && (
+        <span
+          title={`指标超过阈值 ${alertAbove}（当前 ${Math.max(...breached)}）`}
+          style={{ ...badgeStyle('#ff4d4f'), right: showFallback ? 62 : 4 }}
+        >
+          告警
+        </span>
+      )}
+      <div
+        ref={chartRef}
+        style={{
+          width: '100%',
+          height: '100%',
+          pointerEvents: mode === 'edit' ? 'none' : 'auto',
+        }}
+      />
+    </div>
   );
 };
 

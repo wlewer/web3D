@@ -1,0 +1,53 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 90, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>商务条款 · 双方权责 · 验收与保障</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'column', gap: 18, height: 500 }}>
+      <Box style={{ height: 241, flexDirection: 'row', gap: 18 }}>
+        <Box style={{ flex: 1, padding: 18, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #3B82F6', flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F8FAFC' }}>我方投入 · 资源置换</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 3DGS 采集、训练、渲染全流程技术实施</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 直播端渲染引擎与高 / 中 / 低设备分级适配</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 技术团队现场支持、运维保障与迭代升级</Text>
+          <Text style={{ fontSize: 15, color: '#F8FAFC', lineHeight: 1.4, fontWeight: 600 }}>· 我方收益：沉淀 3D 资产与案例背书，形成对外变现第二曲线</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 18, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #06B6D4', flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F8FAFC' }}>帝师方投入 · 资源提供</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 提供直播场景与拍摄素材（首场建议佛珠 / 风水小场景）</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 内容授权：用于案例展示与外景素材库沉淀</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 品牌背书与矩阵号资源协调，共同打造行业标杆案例</Text>
+        </Box>
+      </Box>
+      <Box style={{ height: 241, flexDirection: 'row', gap: 18 }}>
+        <Box style={{ flex: 1, padding: 18, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #F59E0B', flexDirection: 'column', gap: 10 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F8FAFC' }}>验收标准</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8', lineHeight: 1.45 }}>· 时效：48 小时内交付可自由视角漫游的 3DGS 片段</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8', lineHeight: 1.45 }}>· 观感：真实还原场景细节，旋转 / 缩放流畅无卡顿</Text>
+          <Text style={{ fontSize: 16, color: '#F8FAFC', lineHeight: 1.45, fontWeight: 600 }}>· 验收界定：以双方共同确认的效果指标为准，未达标即终止</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 18, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #F59E0B', flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F8FAFC' }}>风险与保障</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 实时性：设备分级渲染 + 边缘推流，首场用小场景降低算力压力</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 版权：外景拍摄前签授权；数字分身须签 IP 授权协议</Text>
+          <Text style={{ fontSize: 15, color: '#F8FAFC', lineHeight: 1.4, fontWeight: 600 }}>· 独家保障：首场景品类 6 个月内不服务直接竞品，保护独占红利</Text>
+          <Text style={{ fontSize: 15, color: '#94A3B8', lineHeight: 1.4 }}>· 持续性：素材库共建 + 分成机制，避免一次性交付</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>15 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

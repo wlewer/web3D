@@ -106,17 +106,14 @@ export interface ModelAnnotation {
    * 顺序建议为四边形四角，渲染时取投影后的屏幕包围盒画 CSS box。
    */
   corners?: [number, number, number][];
-  /** ★ 数据绑定：点击该标注时联动刷新的看板数据源（数字孪生核心） */
-  binding?: {
-    /** 数据源类型 */
-    source: 'mock' | 'rest' | 'ws';
-    /** 数据接口地址（rest/ws 用），mock 源可省略 */
-    endpoint?: string;
-    /** 字段映射表：数据源 JSON 路径 → 看板 slot 显示名 */
-    fields: Record<string, string>;
-    /** 点击标注时要刷新的看板卡片 pluginId 列表 */
-    refreshCards: string[];
-  };
+  /**
+   * ★ 数据绑定：点击该标注时联动刷新的看板数据源（数字孪生核心）
+   *
+   * ★ 2026-09-11：由**内联匿名类型**改为引用 `AnnotationBinding`。
+   *   此前同一形状在文件内重复声明两处，新增字段（如 `entityId`）只改一处时
+   *   另一处编译不过或静默漂移——收敛为单一契约来源。
+   */
+  binding?: AnnotationBinding;
 
   // ========== 空间标注内核：层级树 + 多级 LOD（PH3-A） ==========
   /**
@@ -161,6 +158,11 @@ export interface AnnotationBinding {
   fields: Record<string, string>;
   /** 点击该标注时要刷新的看板卡片 pluginId 列表（本阶段统一为 'hud.env-monitor'） */
   refreshCards: string[];
+  /**
+   * ★ 孪生实体 ID（S3 联动）：标注 ↔ 看板区块 的匹配键。
+   * 3D 选中该标注时广播此 ID，看板区块 `binding.entityId` 相同者优先刷新（下钻）。
+   */
+  entityId?: string;
 }
 
 /** 数据保存策略 */

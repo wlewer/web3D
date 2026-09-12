@@ -433,14 +433,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         const cap = 480;
         if (w > cap || h > cap) { const r = Math.min(cap / w, cap / h); w *= r; h *= r; }
       } else {
-        w = pinSize * scale;
-        h = pinSize * scale;
+        /**
+         * ★ P0-4-a 修复：原先 **写死** `pinSize`（来自 props，EditorCanvas 硬编码 28），
+         * 标注自身的 `ann.size` **从未被消费** → 属性面板/上下文条的「大小」改了**没有任何效果**
+         * （典型"影子字段"，违 L2）。现在以 `ann.size` 优先、props 为兜底 →
+         * 「标记大小」成为**真实生效**的可调项。
+         */
+        const ps = Number((ann as { size?: number }).size) || pinSize;
+        w = ps * scale;
+        h = ps * scale;
         baseW = w;
         baseH = h;
+        el.style.width = `${w}px`;
+        el.style.height = `${h}px`;
+        el.style.fontSize = `${ps * 0.46 * scale}px`;
       }
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
-      el.style.fontSize = `${pinSize * 0.46 * scale}px`;
       // ★ G：把缩放因子写入 CSS 变量，AnnotationPin 拖拽角点时换算基础尺寸（媒体用 recession）
       el.style.setProperty('--ann-scale', String(mediaFactor));
       // ★ 反向校准：把当前实际渲染尺寸写回 CSS 变量，AnnotationCardChrome 拖拽起点用它做基准

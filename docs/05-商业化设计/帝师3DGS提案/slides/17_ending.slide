@@ -1,0 +1,41 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '80px 64px 48px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  }}>
+    <Box style={{ flex: 1, flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 24 }}>
+      <Text style={{ fontSize: 18, color: '#94A3B8', letterSpacing: 4, textTransform: 'uppercase' }}>Next Step</Text>
+      <Text style={{
+        fontSize: 56,
+        fontWeight: 'bold',
+        color: '#F8FAFC',
+        textAlign: 'center',
+        lineHeight: 1.25,
+      }}>
+        让观众<span style={{ color: '#F59E0B' }}>走进来</span><br />
+        让素材<span style={{ color: '#06B6D4' }}>沉下来</span><br />
+        让技术<span style={{ color: '#3B82F6' }}>显出来</span>
+      </Text>
+      <Box style={{
+        marginTop: 16,
+        padding: '16px 40px',
+        background: 'linear-gradient(135deg, #F59E0B 0%, #FBBF24 100%)',
+        borderRadius: 8,
+        boxShadow: '0 8px 32px rgba(245,158,11,0.25)',
+      }}>
+        <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#0F172A', textAlign: 'center' }}>48 小时内，用一场直播录像生成 3DGS Demo</Text>
+      </Box>
+      <Text style={{ fontSize: 20, color: '#94A3B8', textAlign: 'center', marginTop: 8 }}>先用一场标杆项目验证价值，再定长期合作方式。</Text>
+    </Box>
+    <Box style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+      <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F8FAFC' }}>深圳市宏阳科技信息有限公司 · web3D 技术团队</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 商业合作方案 · 2026</Text>
+    </Box>
+    <Text style={{ fontSize: 14, color: '#64748B', marginTop: 8 }}>17 / 17</Text>
+  </Box>
+</Slide>

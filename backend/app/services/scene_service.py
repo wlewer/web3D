@@ -1,0 +1,399 @@
+"""
+展厅场景服务（scenes / scene_instances / scene_annotations）
+============================================================
+
+职责：场景的列表 / 新建 / 读取 / 整集保存 / 软删 / 发布 / manifest 导出。
+
+关键纪律
+--------
+- **租户隔离**：所有读写限定 `tenant_id == 当前用户 tenant_id`（平台管理员为 NULL）。
+  场景是「团队资产」（多人协作编排、前台匿名消费），与 dashboard_layouts 的
+  「每人一份」不同，故按租户而非 created_by 隔离；created_by 仅作审计。
+- **越权一律 404**：不区分「不存在」与「无权」，避免探测存在性。
+- **乐观锁（CAS）**：请求带 `version` 且与库中不一致 → 409。
+- **权威载荷 = instance.data JSON**；`scene_annotations` 表是 **write-through 派生索引**
+  （保存时整体重建），服务跨场景统计与前台轻查询。★ 读取一律以 data JSON 为准，
+  绝不双源合并——避免「同物异名」式的字段漂移。
+- **整集 diff（不重载模型）**：实例按 `instance_id` 匹配 upsert，缺失者删除。
+  前端每次保存整份文档，服务端只落差异行，保证并发安全且不产生重复历史行。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.scene import Scene, SceneAnnotation, SceneInstance
+from app.models.user import User
+from app.schemas.scene import SceneCreate, SceneSave
+from app.services.scene_manifest import build_manifest, validate_for_publish
+
+DEFAULT_CRUISE = {"enabled": False, "intervalMs": 4000}
+# 单场景实例上限（防超大载荷拖垮渲染与保存；展厅场景远超不了这个量级）
+MAX_INSTANCES = 300
+
+
+def _scoped(stmt, user: User):
+    """租户隔离：平台管理员（tenant_id 为空）只见平台级场景，租户用户只见本租户。"""
+    return stmt.where(Scene.tenant_id == getattr(user, "tenant_id", None))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: Any) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+def _num(value: Any, fallback: Optional[float] = None) -> Optional[float]:
+    """宽松转 float：脏数据（字符串/None/NaN 输入）不抛异常，回落 fallback。"""
+    if value is None or value == "":
+        return fallback
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return out if out == out else fallback  # 过滤 NaN
+
+
+# ==========================================================================
+# 读取
+# ==========================================================================
+async def list_scenes(db: AsyncSession, user: User) -> List[Dict[str, Any]]:
+    """场景列表（含实例数与热点数），按最近更新排序。"""
+    inst_agg = (
+        select(SceneInstance.scene_id, func.count().label("n"))
+        .group_by(SceneInstance.scene_id)
+        .subquery()
+    )
+    hot_agg = (
+        select(SceneAnnotation.scene_id, func.count().label("n"))
+        .where(
+            SceneAnnotation.kind == "hotspot",
+            SceneAnnotation.deleted_at.is_(None),
+        )
+        .group_by(SceneAnnotation.scene_id)
+        .subquery()
+    )
+    stmt = (
+        select(
+            Scene,
+            func.coalesce(inst_agg.c.n, 0).label("instance_count"),
+            func.coalesce(hot_agg.c.n, 0).label("hotspot_count"),
+        )
+        .outerjoin(inst_agg, inst_agg.c.scene_id == Scene.id)
+        .outerjoin(hot_agg, hot_agg.c.scene_id == Scene.id)
+        .where(Scene.deleted_at.is_(None))
+        .order_by(Scene.updated_at.desc())
+    )
+    res = await db.execute(_scoped(stmt, user))
+    return [
+        {
+            "id": row.Scene.id,
+            "name": row.Scene.name,
+            "slug": row.Scene.slug,
+            "status": row.Scene.status,
+            "version": int(row.Scene.version or 1),
+            "coverUrl": row.Scene.cover_url,
+            "roomModelId": row.Scene.room_model_id,
+            "instanceCount": int(row.instance_count or 0),
+            "hotspotCount": int(row.hotspot_count or 0),
+            "updatedAt": _iso(row.Scene.updated_at),
+            "createdAt": _iso(row.Scene.created_at),
+        }
+        for row in res.all()
+    ]
+
+
+async def get_scene(
+    db: AsyncSession, user: User, scene_id: str, *, required: bool = True
+) -> Optional[Scene]:
+    """按 id 取场景（带租户校验）。required=False 时不存在返回 None。"""
+    stmt = _scoped(
+        select(Scene).where(Scene.id == scene_id, Scene.deleted_at.is_(None)), user
+    )
+    res = await db.execute(stmt)
+    scene = res.scalars().first()
+    if scene is None and required:
+        raise HTTPException(status_code=404, detail="场景不存在或无权访问")
+    return scene
+
+
+async def load_instances(db: AsyncSession, scene_id: str) -> List[SceneInstance]:
+    stmt = (
+        select(SceneInstance)
+        .where(SceneInstance.scene_id == scene_id)
+        .order_by(SceneInstance.sort_order.asc(), SceneInstance.id.asc())
+    )
+    res = await db.execute(stmt)
+    return list(res.scalars().all())
+
+
+def to_document(scene: Scene, rows: List[SceneInstance]) -> Dict[str, Any]:
+    """ORM → 前端 SceneDocument（camelCase）。以 data JSON 为权威，键列兜正关键字段。"""
+    instances: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row.data or {}) if isinstance(row.data, dict) else {}
+        # 键列兜正：防 data 与列漂移（编辑历史/导入数据可能不一致）
+        item["instanceId"] = row.instance_id
+        if not item.get("alias"):
+            item["alias"] = row.alias or ""
+        transform = dict(item.get("transform") or {})
+        transform.setdefault("position", [row.pos_x or 0.0, row.pos_y or 0.0, row.pos_z or 0.0])
+        # ★ v2 旋转契约：rotation（欧拉 XYZ·度）为权威；旧数据仅存 rotationY 时派生 [0, ry, 0]
+        legacy_ry = float(transform.get("rotationY") or row.rotation_y or 0.0)
+        rot = transform.get("rotation")
+        if not (isinstance(rot, (list, tuple)) and len(rot) >= 3):
+            rot = [0.0, legacy_ry, 0.0]
+        transform["rotation"] = [float(rot[0] or 0.0), float(rot[1] or 0.0), float(rot[2] or 0.0)]
+        transform.pop("rotationY", None)  # 单轴旧键已废弃，统一收敛到 rotation
+        transform.setdefault("scale", row.scale if row.scale is not None else 1.0)
+        item["transform"] = transform
+        item.setdefault("fit", {})
+        item.setdefault("hotspot", None)
+        item.setdefault("notes", [])
+        item.setdefault("info", {})
+        item.setdefault("model", {})
+        instances.append(item)
+
+    return {
+        "id": scene.id,
+        "name": scene.name,
+        "slug": scene.slug,
+        "status": scene.status,
+        "version": int(scene.version or 1),
+        "updatedAt": _iso(scene.updated_at),
+        "createdAt": _iso(scene.created_at),
+        "publishedAt": _iso(scene.published_at),
+        "coverUrl": scene.cover_url,
+        "room": scene.room or None,
+        "cruise": scene.cruise or dict(DEFAULT_CRUISE),
+        "instances": instances,
+    }
+
+
+async def get_document(db: AsyncSession, user: User, scene_id: str) -> Dict[str, Any]:
+    scene = await get_scene(db, user, scene_id)
+    assert scene is not None
+    rows = await load_instances(db, scene_id)
+    return to_document(scene, rows)
+
+
+# ==========================================================================
+# 写入
+# ==========================================================================
+async def create_scene(db: AsyncSession, user: User, payload: SceneCreate) -> Dict[str, Any]:
+    scene = Scene(
+        name=(payload.name or "未命名展厅")[:128],
+        slug=payload.slug,
+        status="draft",
+        version=1,
+        room=payload.room,
+        room_model_id=((payload.room or {}).get("model") or {}).get("modelId"),
+        cruise=payload.cruise or dict(DEFAULT_CRUISE),
+        tenant_id=getattr(user, "tenant_id", None),
+        created_by=getattr(user, "id", None),
+    )
+    db.add(scene)
+    await db.commit()
+    await db.refresh(scene)
+    return to_document(scene, [])
+
+
+def _derive_annotations(scene_id: str, instances: List[Dict[str, Any]]) -> List[SceneAnnotation]:
+    """从实例载荷派生标注索引行（hotspot + note）。★ 派生索引，权威在 instance.data。"""
+    rows: List[SceneAnnotation] = []
+    for order, item in enumerate(instances):
+        instance_id = str(item.get("instanceId") or "")
+        model = item.get("model") or {}
+        model_id = model.get("modelId")
+        hotspot = item.get("hotspot")
+        if hotspot:
+            anchor = hotspot.get("anchor") or [0, 0, 0]
+            rows.append(SceneAnnotation(
+                annotation_id=f"hotspot:{instance_id}",
+                scene_id=scene_id,
+                instance_id=instance_id,
+                model_id=model_id,
+                kind="hotspot",
+                seq=int(hotspot.get("seq") or order + 1),
+                anchor_x=float(anchor[0]), anchor_y=float(anchor[1]), anchor_z=float(anchor[2]),
+                offset_along=hotspot.get("offsetAlong"),
+            ))
+        for note in item.get("notes") or []:
+            anchor = note.get("anchor") or [0, 0, 0]
+            rows.append(SceneAnnotation(
+                annotation_id=str(note.get("id") or f"note:{instance_id}:{len(rows)}"),
+                scene_id=scene_id,
+                instance_id=instance_id,
+                model_id=model_id,
+                kind="note",
+                seq=order + 1,
+                title=(note.get("title") or "标注")[:128],
+                anchor_x=float(anchor[0]), anchor_y=float(anchor[1]), anchor_z=float(anchor[2]),
+            ))
+    return rows
+
+
+async def save_scene(
+    db: AsyncSession, user: User, scene_id: str, payload: SceneSave
+) -> Dict[str, Any]:
+    """整集保存：场景字段 + 实例 diff upsert + 标注索引重建（同事务）。"""
+    scene = await get_scene(db, user, scene_id)
+    assert scene is not None
+
+    # —— 乐观锁 ——
+    if payload.version is not None and int(payload.version) != int(scene.version or 1):
+        raise HTTPException(
+            status_code=409,
+            detail=f"场景已被他人更新（服务端 v{scene.version}，你基于 v{payload.version}）。请重新载入后再保存。",
+        )
+
+    instances = payload.instances or []
+    if len(instances) > MAX_INSTANCES:
+        raise HTTPException(status_code=413, detail=f"实例过多（{len(instances)}，上限 {MAX_INSTANCES}）")
+
+    # —— 场景级字段 ——
+    if payload.name is not None:
+        scene.name = payload.name[:128]
+    if payload.slug is not None:
+        scene.slug = payload.slug
+    if payload.status is not None and payload.status in ("draft", "published", "archived"):
+        scene.status = payload.status
+    if payload.coverUrl is not None:
+        scene.cover_url = payload.coverUrl
+    if payload.cruise is not None:
+        scene.cruise = payload.cruise
+    if payload.data is not None:
+        scene.data = payload.data
+    # room 支持三态：未传=保持原值 / 传对象=设置 / 传 null=移除房间底模
+    # （Pydantic 无法用 `is not None` 区分「未传」与「传 null」，故查 model_fields_set）
+    if "room" in payload.model_fields_set:
+        scene.room = payload.room
+        scene.room_model_id = ((payload.room or {}).get("model") or {}).get("modelId")
+
+    # —— 实例 diff upsert（按 instance_id 匹配）——
+    existing_rows = await load_instances(db, scene_id)
+    existing: Dict[str, SceneInstance] = {r.instance_id: r for r in existing_rows}
+    keep: set[str] = set()
+
+    for order, item in enumerate(instances):
+        instance_id = str(item.get("instanceId") or "").strip()
+        if not instance_id:
+            continue  # 无业务主键的脏数据直接跳过（前端不会产生）
+        keep.add(instance_id)
+        transform = item.get("transform") or {}
+        position = transform.get("position") or [0.0, 0.0, 0.0]
+        fit = item.get("fit") or {}
+        row = existing.get(instance_id)
+        if row is None:
+            row = SceneInstance(scene_id=scene_id, instance_id=instance_id, data=item)
+            db.add(row)
+        else:
+            row.data = item
+        row.model_id = (item.get("model") or {}).get("modelId")
+        row.alias = (item.get("alias") or "")[:128]
+        row.category = ((item.get("info") or {}).get("category") or "")[:64] or None
+        row.sort_order = order
+        pos = [_num(position[i], 0.0) if i < len(position) else 0.0 for i in range(3)]
+        row.pos_x, row.pos_y, row.pos_z = pos[0], pos[1], pos[2]
+        # rotation_y 键列只存欧拉 Y 分量（便于统计/排序），权威仍在 data.transform.rotation
+        rot = transform.get("rotation")
+        if isinstance(rot, (list, tuple)) and len(rot) >= 3:
+            row.rotation_y = _num(rot[1], 0.0)
+        else:
+            row.rotation_y = _num(transform.get("rotationY"), 0.0)
+        row.scale = _num(transform.get("scale"), 1.0)
+        row.real_height_mm = _num(fit.get("realHeightMm"))
+        row.model_height_m = _num(fit.get("modelHeightM"))
+
+    for instance_id, row in existing.items():
+        if instance_id not in keep:
+            await db.delete(row)
+
+    # —— 标注索引重建（write-through 派生）——
+    await db.execute(delete(SceneAnnotation).where(SceneAnnotation.scene_id == scene_id))
+    for row in _derive_annotations(scene_id, instances):
+        db.add(row)
+
+    scene.version = int(scene.version or 1) + 1
+    await db.commit()
+    await db.refresh(scene)
+
+    fresh = await load_instances(db, scene_id)
+    return to_document(scene, fresh)
+
+
+async def delete_scene(db: AsyncSession, user: User, scene_id: str) -> None:
+    """软删场景（保留实例/标注行便于审计与恢复）。"""
+    scene = await get_scene(db, user, scene_id)
+    assert scene is not None
+    scene.deleted_at = _now()
+    await db.commit()
+
+
+# ==========================================================================
+# 发布 / 清单导出
+# ==========================================================================
+async def publish_scene(db: AsyncSession, user: User, scene_id: str) -> Dict[str, Any]:
+    """生成 manifest 快照并置为已发布。阻断级问题 → 400（服务端兜底体检）。"""
+    scene = await get_scene(db, user, scene_id)
+    assert scene is not None
+    rows = await load_instances(db, scene_id)
+    manifest = build_manifest(scene, [r.data for r in rows if isinstance(r.data, dict)],
+                             generated_at=_now().isoformat())
+
+    problems = validate_for_publish(manifest)
+    if problems:
+        raise HTTPException(status_code=400, detail="；".join(problems))
+
+    scene.published_manifest = manifest
+    scene.published_at = _now()
+    scene.status = "published"
+    scene.version = int(scene.version or 1) + 1
+    await db.commit()
+    await db.refresh(scene)
+
+    return {
+        "version": int(scene.version or 1),
+        "instanceCount": len(manifest.get("products") or []),
+        "hotspotCount": int((manifest.get("stats") or {}).get("hotspotCount") or 0),
+    }
+
+
+async def get_published_manifest(db: AsyncSession, scene_id: str) -> Optional[Dict[str, Any]]:
+    """匿名读取已发布清单（前台展厅用）。仅 status=published 且快照存在时返回。"""
+    stmt = select(Scene).where(Scene.id == scene_id, Scene.deleted_at.is_(None))
+    res = await db.execute(stmt)
+    scene = res.scalars().first()
+    if scene is None or scene.status != "published" or not scene.published_manifest:
+        return None
+    return {
+        "sceneId": scene.id,
+        "name": scene.name,
+        "status": scene.status,
+        "publishedAt": _iso(scene.published_at),
+        "version": int(scene.version or 1),
+        "data": scene.published_manifest,
+    }
+
+
+async def get_live_manifest(db: AsyncSession, user: User, scene_id: str) -> Dict[str, Any]:
+    """实时装配清单（编辑器预览用；可看未发布的草稿当前态）。"""
+    scene = await get_scene(db, user, scene_id)
+    assert scene is not None
+    rows = await load_instances(db, scene_id)
+    manifest = build_manifest(scene, [r.data for r in rows if isinstance(r.data, dict)],
+                             generated_at=_now().isoformat())
+    return {
+        "sceneId": scene.id,
+        "name": scene.name,
+        "status": scene.status,
+        "publishedAt": _iso(scene.published_at),
+        "version": int(scene.version or 1),
+        "data": manifest,
+    }

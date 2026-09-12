@@ -18,6 +18,8 @@ export const EDITOR_CSS = `
 .aeed-sep{width:1px;height:20px;background:var(--border,rgba(255,255,255,.08));margin:0 4px}
 .aeed-spacer{flex:1}
 .aeed-banner{font-size:12px;color:var(--primary,#3b82f6);white-space:nowrap}
+.aeed-banner-conflict{background:rgba(255,77,79,.15);color:#ff7875;border:1px solid rgba(255,77,79,.4);padding:3px 6px;border-radius:5px;display:inline-flex;align-items:center;gap:6px}
+.aeed-btn-mini{padding:2px 8px;font-size:10px;margin-left:2px}
 .aeed-btn{padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;border:1px solid var(--border,rgba(255,255,255,.1));background:var(--bg-2,#12141c);color:var(--text,#e6e9f2);transition:all .15s;white-space:nowrap}
 .aeed-btn:hover{border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
 .aeed-btn:disabled{opacity:.4;cursor:not-allowed}
@@ -60,15 +62,21 @@ export const EDITOR_CSS = `
 .aeed-tool-settings button.aeed-btn{background:var(--bg-2,#12141c)}
 .aeed-canvas{flex:1;height:100%;width:100%;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1a2030 0%,#0c0e15 75%)}
 .aeed-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--text-dim,#8a90a3);font-size:14px}
+/* ★ 画布覆盖提示（引擎加载失败 / 网格模型不支持）：
+   原先 .aeed-canvas-error 在整个项目中**没有任何样式定义** → viewerFailed 的错误提示一直
+   是"渲染了但不可见"（等于没有提示，用户只看到黑屏）。此处补齐为居中遮罩卡片。
+   pointer-events:none 保证不拦截相机操作。 */
+.aeed-canvas-error{position:absolute;inset:0;z-index:25;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--text,#e6e9f2);font-size:13px;background:radial-gradient(ellipse at center,rgba(12,14,21,.55) 0%,rgba(8,10,15,.88) 80%);animation:aeed-fade-in .22s ease;pointer-events:none}
 /* 右侧 Tab 面板系统（仿真 UI v2：330px 宽 + Tabs + 深蓝面板） */
 .aeed-right{width:330px;height:100%;background:var(--panel,#171a24);border-left:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;flex-shrink:0;overflow:hidden;position:relative}
 /* ★ 第 12 轮：移除"◀收起/▶展开"按钮后，右侧面板常驻显示；以下历史 collapse CSS 已不再使用，保留 .aeed-right-panel/.aeed-right-tabs */
 .aeed-right-panel{display:flex;flex-direction:column;height:100%;width:100%}
-.aeed-right-tabs{display:flex;border-bottom:1px solid var(--border,rgba(255,255,255,.08));flex-shrink:0;background:var(--panel,#171a24)}
-.aeed-right-tabs button{flex:1;padding:10px 6px;background:transparent;border:none;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s}
-.aeed-right-tabs button.active{color:var(--text,#e6e9f2);border-bottom-color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.08))}
-.aeed-right-tabs button:hover:not(.active){color:var(--text,#e6e9f2);background:rgba(255,255,255,.03)}
-.aeed-tab-icon{font-size:12px}
+/* ★ 2026-09-11 重设计：Tab 由「下划线平铺」→「胶囊分段控件」（内凹底槽 + 选中态渐变 + 投影），层次与点击感更强 */
+.aeed-right-tabs{display:flex;gap:3px;margin:10px 10px 8px;padding:3px;border-radius:10px;background:var(--bg,#0d0f15);border:1px solid var(--border,rgba(255,255,255,.07));flex-shrink:0}
+.aeed-right-tabs button{flex:1;min-width:0;padding:7px 4px;background:transparent;border:none;border-radius:7px;color:var(--text-dim,#8a90a3);font-size:12px;font-family:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;transition:background .18s,color .18s,box-shadow .18s}
+.aeed-right-tabs button.active{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,0)),var(--primary,#3b82f6);box-shadow:0 2px 8px var(--primary-dim,rgba(59,130,246,.4))}
+.aeed-right-tabs button:hover:not(.active){color:var(--text,#e6e9f2);background:var(--bg-2,#12141c)}
+.aeed-tab-icon{font-size:12px;line-height:1}
 .aeed-tab-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .aeed-right-body{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border,rgba(255,255,255,.18)) transparent}
 /* Webkit 滚动条明显化（用户反馈"滚动条看不到"） */
@@ -79,11 +87,11 @@ export const EDITOR_CSS = `
 .aeed-properties .aeed-tool-settings:first-child{border-top:none}
 /* 属性面板：选中标注编辑 */
 .aeed-prop-hint{padding:8px 14px;font-size:11px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c)}
-.aeed-prop-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border,rgba(255,255,255,.08))}
-.aeed-prop-badge{width:30px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+.aeed-prop-head{display:flex;align-items:center;gap:10px;padding:14px;border-bottom:1px solid var(--border,rgba(255,255,255,.08));background:linear-gradient(180deg,var(--panel-2,#1d2130),transparent)}
+.aeed-prop-badge{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.2),0 2px 8px rgba(0,0,0,.25)}
 .aeed-prop-meta{flex:1;min-width:0}
 .aeed-prop-title{font-size:13px;font-weight:600;color:var(--text,#e6e9f2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.aeed-prop-sub{font-size:10px;color:var(--text-dim,#8a90a3)}
+.aeed-prop-sub{font-size:10px;color:var(--text-dim,#8a90a3);margin-top:2px}
 .aeed-prop-fields{padding:10px 14px;display:flex;flex-direction:column;gap:10px}
 .aeed-prop-media{padding:10px 14px;border-bottom:1px solid var(--border,rgba(255,255,255,.08));display:flex;flex-direction:column;gap:6px}
 .aeed-prop-media-el{width:100%;max-height:150px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,.15);background:#000}
@@ -98,10 +106,11 @@ export const EDITOR_CSS = `
 .aeed-prop-group-title{flex:1;font-size:12px;font-weight:600;color:var(--text,#e6e9f2)}
 .aeed-prop-group-more{width:20px;height:20px;border-radius:4px;border:none;background:transparent;color:var(--text-dim,#8a90a3);cursor:pointer;font-size:12px;opacity:0;transition:opacity .15s}
 /* ★ 属性面板三 Tab：样式 / 数据 / 高级（对齐 DataEase，简洁） */
-.aeed-prop-subtabs{display:flex;gap:4px;padding:8px 12px 0;flex-shrink:0}
-.aeed-prop-subtab{flex:1;padding:7px 6px;border-radius:6px 6px 0 0;border:1px solid transparent;background:transparent;color:var(--text-dim,#8a90a3);font-size:12px;cursor:pointer;transition:all .15s}
-.aeed-prop-subtab:hover{color:var(--text,#e6e9f2);background:var(--bg-2,#12141c)}
-.aeed-prop-subtab.on{color:var(--primary,#3b82f6);border-color:var(--border,rgba(255,255,255,.12));border-bottom-color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.1));font-weight:600}
+.aeed-prop-subtabs{display:flex;gap:3px;margin:10px 10px 8px;padding:3px;border-radius:9px;background:var(--bg,#0d0f15);border:1px solid var(--border,rgba(255,255,255,.07));flex-shrink:0}
+.aeed-prop-subtab{flex:1;min-width:0;padding:6px 2px;border-radius:6px;border:none;background:transparent;color:var(--text-dim,#8a90a3);font-size:11px;font-family:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;transition:background .18s,color .18s,box-shadow .18s}
+.aeed-prop-subtab:hover:not(.on){color:var(--text,#e6e9f2);background:var(--bg-2,#12141c)}
+.aeed-prop-subtab.on{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,0)),var(--primary,#3b82f6);font-weight:600;box-shadow:0 2px 8px var(--primary-dim,rgba(59,130,246,.4))}
+.aeed-prop-subtab-ico{font-size:11px;line-height:1}
 .aeed-prop-group-head:hover .aeed-prop-group-more{opacity:1}
 .aeed-prop-group-more:hover{background:var(--bg-3,#252a3a);color:var(--text,#e6e9f2)}
 /* ★ 第 15 轮：紧凑布局修复 — grid 2 列 + label 左右横排（参考高级面板截图） */
@@ -156,24 +165,61 @@ export const EDITOR_CSS = `
 .aeed-chart-bar{height:80px;display:flex;align-items:flex-end;gap:6px;padding:6px 0}
 .aeed-chart-bar div{flex:1;background:linear-gradient(to top,var(--primary,#3b82f6),rgba(59,130,246,.4));border-radius:3px 3px 0 0;min-height:4px}
 .aeed-binding-json{font-size:10px;color:var(--text-dim,#8a90a3);background:var(--panel-2,#1d2130);padding:8px;border-radius:4px;overflow:auto;white-space:pre-wrap}
-/* 标注列表 */
-.aeed-list-title{padding:10px 14px 6px;font-size:11px;text-transform:uppercase;color:var(--text-dim,#8a90a3);letter-spacing:1px;display:flex;justify-content:space-between;border-bottom:1px solid var(--border,rgba(255,255,255,.08))}
-.aeed-list-body{flex:1;overflow-y:auto;padding:6px 0}
-.aeed-list-empty{padding:24px;text-align:center;color:var(--text-dim,#8a90a3);font-size:12px}
-.aeed-item{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;border-left:2px solid transparent;font-size:12px}
-.aeed-item:hover{background:var(--bg-2,#12141c)}
-.aeed-item-active{background:var(--primary-dim,rgba(59,130,246,.15));border-left-color:var(--primary,#3b82f6)}
-.aeed-item-ico{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;flex-shrink:0}
-.aeed-item-info{flex:1;min-width:0}
-.aeed-item-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.aeed-item-meta{font-size:10px;color:var(--text-dim,#8a90a3)}
-.aeed-item-actions{display:flex;gap:4px;opacity:0;transition:opacity .15s;flex-shrink:0}
-.aeed-item:hover .aeed-item-actions{opacity:1}
-.aeed-item-info{min-width:0;overflow:hidden}
-.aeed-item-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.aeed-list-body{overflow-x:hidden}
-.aeed-btn-s{width:22px;height:22px;border-radius:4px;border:none;background:var(--panel-2,#1d2130);color:var(--text-dim,#8a90a3);cursor:pointer;font-size:10px}
-.aeed-btn-s:hover{color:var(--danger,#ef4444)}
+/* ===== 标注列表（★ 2026-09-11 重设计：卡片行 + 徽标 + 分段工具条） ===== */
+/* ★ 面板根：原 AnnotationList 误用 .aeed-right（330px 固定宽 + 左边框）嵌套在 Tab 容器内
+   → 双重宽度约束 + 多余左边框线，改为自适应铺满 Tab 内容区。 */
+.aeed-list-panel{display:flex;flex-direction:column;height:100%;width:100%;min-height:0;overflow:hidden}
+.aeed-list-head{display:flex;align-items:center;gap:8px;padding:12px 14px 8px;flex-shrink:0}
+.aeed-list-head-title{font-size:12px;font-weight:600;color:var(--text,#e6e9f2);letter-spacing:.2px}
+.aeed-list-count{font-size:10px;line-height:1;padding:3px 7px;border-radius:20px;color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.14));border:1px solid var(--primary-dim,rgba(59,130,246,.3));font-variant-numeric:tabular-nums}
+.aeed-list-tools{display:flex;gap:6px;padding:0 12px 8px;flex-shrink:0}
+.aeed-list-search{flex:1 1 auto;min-width:0;font-size:12px;padding:6px 10px;border-radius:8px;background:var(--bg,#0d0f15);color:var(--text,#e6e9f2);border:1px solid var(--border,rgba(255,255,255,.1));outline:none;transition:border-color .15s,box-shadow .15s}
+.aeed-list-search:focus{border-color:var(--primary,#3b82f6);box-shadow:0 0 0 3px var(--primary-dim,rgba(59,130,246,.16))}
+.aeed-list-search::placeholder{color:var(--text-dim,#8a90a3)}
+.aeed-list-select{flex:0 0 auto;max-width:96px;font-size:11px;padding:6px;border-radius:8px;background:var(--bg,#0d0f15);color:var(--text-dim,#8a90a3);border:1px solid var(--border,rgba(255,255,255,.1));outline:none;cursor:pointer}
+.aeed-list-batch{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:0 12px 8px;padding:8px;border-radius:10px;background:var(--bg,#0d0f15);border:1px solid var(--primary-dim,rgba(59,130,246,.25));flex-shrink:0}
+.aeed-list-batch-count{font-size:11px;font-weight:600;color:var(--primary,#3b82f6);margin-right:2px}
+.aeed-list-chip{font-size:11px;font-family:inherit;color:var(--text,#e6e9f2);background:var(--panel-2,#1d2130);border:1px solid var(--border,rgba(255,255,255,.1));border-radius:6px;padding:4px 8px;cursor:pointer;white-space:nowrap;transition:border-color .15s,color .15s,background .15s}
+.aeed-list-chip:hover:not(:disabled){border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
+.aeed-list-chip:disabled{opacity:.35;cursor:not-allowed}
+.aeed-list-chip-danger:hover:not(:disabled){border-color:var(--danger,#ef4444);color:var(--danger,#ef4444)}
+.aeed-list-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 0 8px}
+/* 行卡片：虚拟滚动槽位高 66px（ROW_HEIGHT），卡片 58px + 上留白 4px 保证对齐不错位 */
+.aeed-item{box-sizing:border-box;height:58px;margin:4px 10px 0;display:flex;align-items:center;gap:9px;padding:0 10px;cursor:pointer;font-size:12px;border-radius:10px;border:1px solid transparent;border-left:3px solid transparent;background:transparent;transition:background .15s,border-color .15s}
+.aeed-item:hover{background:var(--bg-2,#12141c);border-color:var(--border,rgba(255,255,255,.08))}
+.aeed-item:focus-visible{outline:none;border-color:var(--primary,#3b82f6);box-shadow:0 0 0 3px var(--primary-dim,rgba(59,130,246,.18))}
+.aeed-item-active{background:var(--primary-dim,rgba(59,130,246,.15));border-color:var(--primary-dim,rgba(59,130,246,.4));border-left-color:var(--primary,#3b82f6)}
+.aeed-item-ico{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.aeed-item-info{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column;gap:3px}
+.aeed-item-title{font-size:12px;color:var(--text,#e6e9f2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aeed-item-meta{display:flex;align-items:center;gap:5px;min-width:0;font-size:10px;color:var(--text-dim,#8a90a3)}
+.aeed-item-type{padding:1px 5px;border-radius:4px;background:var(--panel-2,#1d2130);border:1px solid var(--border,rgba(255,255,255,.09));flex-shrink:0}
+.aeed-item-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.aeed-item-tag{padding:1px 5px;border-radius:4px;color:#eab308;background:rgba(234,179,8,.14);flex-shrink:0}
+.aeed-item-level{flex:0 0 auto;align-self:center;font-size:9px;line-height:1;padding:3px 5px;border-radius:4px;color:var(--primary,#3b82f6);background:var(--primary-dim,rgba(59,130,246,.16));border:1px solid var(--primary-dim,rgba(59,130,246,.35));font-variant-numeric:tabular-nums}
+.aeed-item-actions{display:flex;gap:3px;flex-shrink:0;opacity:0;transform:translateX(4px);transition:opacity .15s,transform .15s}
+.aeed-item:hover .aeed-item-actions,.aeed-item-active .aeed-item-actions,.aeed-item:focus-within .aeed-item-actions{opacity:1;transform:none}
+/* 行内小按钮：默认主色 hover；破坏性操作单独走 danger（原实现所有按钮 hover 都变红 → 语义错乱） */
+.aeed-btn-s{width:24px;height:24px;border-radius:6px;border:1px solid transparent;background:var(--panel-2,#1d2130);color:var(--text-dim,#8a90a3);cursor:pointer;font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center;transition:background .15s,color .15s,border-color .15s}
+.aeed-btn-s:hover:not(:disabled){color:var(--primary,#3b82f6);border-color:var(--primary-dim,rgba(59,130,246,.45));background:var(--primary-dim,rgba(59,130,246,.14))}
+.aeed-btn-s:disabled{opacity:.35;cursor:not-allowed}
+.aeed-btn-s-danger:hover:not(:disabled){color:var(--danger,#ef4444);border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.14)}
+/* ===== 空态（属性面板 / 标注列表共用） =====
+   ★ 2026-09-11 新增：原先属性面板空态用的 .aeed-prop-empty 在本样式表中根本没有定义
+   （裸 emoji + 裸按钮），这正是空态观感"廉价"的直接原因。此处统一为
+   「发光图标 + 标题 + 说明 + 行动 + 导览 chip」的层次化空态。 */
+.aeed-empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:34px 22px;text-align:center;animation:aeed-fade-in .22s ease}
+.aeed-empty-state-sm{padding:30px 18px}
+.aeed-empty-orb{width:56px;height:56px;border-radius:18px;display:flex;align-items:center;justify-content:center;font-size:24px;line-height:1;background:radial-gradient(circle at 50% 28%,var(--primary-dim,rgba(59,130,246,.32)),transparent 72%),var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.1));box-shadow:0 8px 24px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.04);margin-bottom:2px}
+.aeed-empty-state-sm .aeed-empty-orb{width:46px;height:46px;border-radius:14px;font-size:20px}
+.aeed-empty-title{font-size:13px;font-weight:600;color:var(--text,#e6e9f2)}
+.aeed-empty-desc{font-size:11px;line-height:1.6;color:var(--text-dim,#8a90a3);max-width:232px}
+.aeed-empty-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:4px}
+.aeed-empty-guide{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--border,rgba(255,255,255,.07));width:100%}
+.aeed-empty-chip{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--text-dim,#8a90a3);background:var(--bg-2,#12141c);border:1px solid var(--border,rgba(255,255,255,.08));border-radius:20px;padding:3px 9px;cursor:default;transition:border-color .15s,color .15s}
+.aeed-empty-chip:hover{border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
+.aeed-empty-chip em{font-style:normal;font-size:11px;line-height:1}
+@keyframes aeed-fade-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 /* statusbar */
 .aeed-statusbar{display:flex;align-items:center;gap:10px;padding:6px 14px;background:var(--panel,#171a24);border-top:1px solid var(--border,rgba(255,255,255,.08));font-size:11px;color:var(--text-dim,#8a90a3);flex-shrink:0}
 .aeed-statusbar-spacer{flex:1}

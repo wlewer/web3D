@@ -12,6 +12,8 @@ import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
 import { usePanelRegistry, type PanelDef } from '../panelRegistry';
 import { BackgroundSettingsPanel } from './BackgroundSettingsPanel';
+// ★ P0-3：工具默认样式（编辑器偏好）从属性面板移入设置抽屉
+import { ToolSettingsPanel } from './ToolSettingsPanel';
 import { pushAnnotations, pullAnnotations, type SyncableAnnotation } from '../api/sync.api';
 import type { EditorTheme } from './editorTypes';
 
@@ -33,6 +35,8 @@ export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = 
   const [panels, setPanels] = useState<PanelDef[]>(() =>
     registry.getAllPanelsBySlot('right').concat(registry.getAllPanelsBySlot('left'), registry.getAllPanelsBySlot('topbar')));
   const [syncing, setSyncing] = useState(false);
+  // ★ P0-7：最近一次推送的冲突列表（并发编辑他人已更新）
+  const [pushConflicts, setPushConflicts] = useState<Record<string, any>[]>([]);
 
   React.useEffect(() => {
     return registry.subscribePanels(() =>
@@ -51,7 +55,13 @@ export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = 
     try {
       const res = await pushAnnotations(currentModel.id, annotations as SyncableAnnotation[], token);
       applyPushResult(res.newVersions, res.generatedUuids);
-      message.info(isZh ? `已推送 ${res.applied} 条` : `Pushed ${res.applied}`);
+      // ★ P0-7：CAS 冲突可见——服务端已更新的项进入冲突列表，提示用户重新载入
+      setPushConflicts(res.conflicts || []);
+      if ((res.conflicts || []).length > 0) {
+        message.warning(isZh ? `已推送 ${res.applied} 条，${res.conflicts.length} 条被他人更新（见下方冲突）` : `Pushed ${res.applied}, ${res.conflicts.length} conflicted`);
+      } else {
+        message.info(isZh ? `已推送 ${res.applied} 条` : `Pushed ${res.applied}`);
+      }
     } catch (e: any) { message.error(isZh ? `推送失败：${e?.message || e}` : `Push failed: ${e?.message || e}`); }
     finally { setSyncing(false); }
   };
@@ -110,6 +120,14 @@ export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = 
             ))}
           </section>
 
+          {/* ★ P0-3：新建标注的默认样式（编辑器偏好）
+              原先被错放在属性面板「选中标注 → 高级」里，且在"未选中/选中"两处重复出现，
+              用户会误以为在改**当前标注**——实际作用于"以后新建的标注"。现归位到设置抽屉。 */}
+          <section className="ae-settings-sec">
+            <div className="ae-settings-label">{isZh ? '新建标注的默认样式' : 'New-annotation defaults'}</div>
+            <div className="ae-settings-bg"><ToolSettingsPanel /></div>
+          </section>
+
           {/* 背景/装饰 */}
           <section className="ae-settings-sec">
             <div className="ae-settings-label">{isZh ? '背景与装饰' : 'Background & Decoration'}</div>
@@ -127,6 +145,22 @@ export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = 
                 ☁️ {isZh ? '拉取' : 'Pull'}
               </button>
             </div>
+            {/* ★ P0-7：CAS 冲突列表——并发编辑他人已更新的标注需决策 */}
+            {pushConflicts.length > 0 && (
+              <div className="ae-sync-conflict" role="alert">
+                <div className="ae-sync-conflict-title">
+                  ⚠️ {isZh ? `检测到 ${pushConflicts.length} 条被他人更新` : `${pushConflicts.length} updated by others`}
+                </div>
+                <div className="ae-settings-row-actions">
+                  <button className="ae-btn" onClick={() => { setPushConflicts([]); doPull(); }} disabled={syncing}>
+                    ☁️ {isZh ? '重新载入（以服务端为准）' : 'Reload (server wins)'}
+                  </button>
+                  <button className="ae-btn" onClick={() => setPushConflicts([])} disabled={syncing}>
+                    {isZh ? '保留我的（忽略）' : 'Keep mine (dismiss)'}
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* ★ 导入/导出（低频管理动作，从顶栏收拢到设置抽屉） */}
@@ -182,6 +216,8 @@ export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = 
         .ae-btn{flex:1;padding:5px 10px;border-radius:5px;cursor:pointer;font-size:11px;border:1px solid var(--border,rgba(255,255,255,.1));background:var(--bg-2,#12141c);color:var(--text,#e6e9f2)}
         .ae-btn:hover{border-color:var(--primary,#3b82f6);color:var(--primary,#3b82f6)}
         .ae-btn:disabled{opacity:.4;cursor:not-allowed}
+        .ae-sync-conflict{margin-top:8px;padding:8px 10px;border:1px solid rgba(255,77,79,.4);background:rgba(255,77,79,.1);border-radius:6px}
+        .ae-sync-conflict-title{font-size:11px;color:#ff7875;margin-bottom:6px}
       `}</style>
     </>
   );

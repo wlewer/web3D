@@ -1,0 +1,53 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#06B6D4', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>从「我看你播」到「我在场」</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 40, height: 500 }}>
+      <Box style={{ width: 660, height: 500, borderRadius: 16, overflow: 'hidden' }}>
+        <Image src="assets/interaction_3d.png" style={{ width: 660, height: 500, objectFit: 'cover' }} />
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'column', justifyContent: 'center', gap: 24 }}>
+        <Text style={{ fontSize: 18, color: '#94A3B8', letterSpacing: 3 }}>交互革新</Text>
+        <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.3 }}>传统直播是单向广播<br />3DGS 直播是双向可探索空间</Text>
+        <Box style={{ flexDirection: 'column', gap: 16, marginTop: 8 }}>
+          <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6' }} />
+            <Text style={{ fontSize: 20, color: '#F8FAFC' }}><span style={{ fontWeight: 'bold', color: '#F59E0B' }}>固定机位</span> → 观众自由旋转 / 缩放</Text>
+          </Box>
+          <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#06B6D4' }} />
+            <Text style={{ fontSize: 20, color: '#F8FAFC' }}><span style={{ fontWeight: 'bold', color: '#F59E0B' }}>被动观看</span> → 主动探索 hotspots</Text>
+          </Box>
+          <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#F59E0B' }} />
+            <Text style={{ fontSize: 20, color: '#F8FAFC' }}><span style={{ fontWeight: 'bold', color: '#F59E0B' }}>主播单向输出</span> → 观众投票控镜 / 参与决策</Text>
+          </Box>
+        </Box>
+        <Box style={{
+          marginTop: 16,
+          padding: 16,
+          background: 'rgba(245,158,11,0.12)',
+          borderRadius: 8,
+          borderLeft: '4px solid #F59E0B',
+        }}>
+          <Text style={{ fontSize: 20, color: '#F59E0B', fontWeight: 600, lineHeight: 1.4 }}>核心变化：观众从「旁观者」变成「在场参与者」，停留时长与黏性同步提升。</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>07 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

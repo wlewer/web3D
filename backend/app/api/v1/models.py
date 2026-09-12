@@ -679,6 +679,30 @@ def _norm_int(v, default=0):
         return default
 
 
+def _norm_iso(v) -> Optional[str]:
+    """把 datetime / None 统一为 ISO8601 UTC 字符串（P0-7 乐观锁基线）。"""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    try:
+        return v.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return str(v)
+
+
+def _parse_iso_baseline(v: Optional[str]):
+    """把客户端传回的 version 基线解析为 naive UTC datetime，便于与 model.updated_at 比较。"""
+    if not v:
+        return None
+    try:
+        s = v.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(s)
+        return dt.replace(tzinfo=None)
+    except Exception:
+        return None
+
+
 async def _load_active_annotations(db: AsyncSession, model_id: str) -> list:
     """读取模型活跃标注（软删除外），按 sort_order/id 排序，返回前端 payload 列表。
     表尚未建（生产未跑迁移/首次启动）时兜底返回空，绝不 500 拖垮 viewer。"""
@@ -710,7 +734,8 @@ async def list_annotations(
     items = await _load_active_annotations(db, model_id)
     if not items and isinstance(model.metadata_json, dict):
         items = model.metadata_json.get("annotations", []) or []
-    return AnnotationResponse(success=True, total=len(items), data=items)
+    # ★ P0-7 乐观锁：返回模型 updated_at 基线，客户端保存时原样回传以检测并发冲突
+    return AnnotationResponse(success=True, total=len(items), data=items, version=_norm_iso(model.updated_at))
 
 
 @router.put("/{model_id}/annotations", response_model=AnnotationResponse)
@@ -722,7 +747,8 @@ async def replace_annotations(
 ):
     """
     整集替换（编辑器保存）。单事务：upsert 传入项 + 软删本模型中缺失项。
-    version 自增（乐观锁基础，P3 起前端带 version 强校验）。
+    ★ P0-7 乐观锁：若 payload.version 与模型当前 updated_at 不一致（他人已保存），返回 409 冲突；
+    成功保存后推进模型 updated_at 并返回新基线，客户端下次保存原样回传。
     """
     model = (await db.execute(select(Model3D).where(Model3D.id == model_id))).scalar_one_or_none()
     if not model:
@@ -730,6 +756,23 @@ async def replace_annotations(
     # 权限校验：与 update_model 一致——只能改自己创建的模型，除非是管理员或编辑者
     if model.created_by != current_user.id and current_user.role not in ("admin", "editor"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    # ★ P0-7 乐观锁：基线比对（仅当客户端传了 version）。纳 naive UTC 比较，规避 PG/SQLite 时区差异。
+    baseline = payload.version
+    if baseline:
+        cur = model.updated_at
+        if cur is not None:
+            cur_dt = cur.replace(tzinfo=None) if getattr(cur, "tzinfo", None) else cur
+            base_dt = _parse_iso_baseline(baseline)
+            if base_dt is not None and cur_dt > base_dt:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "error": "conflict",
+                        "message": "标注已被他人更新，请重新载入后再保存（或以我的为准强制覆盖）",
+                        "server_version": _norm_iso(cur),
+                    },
+                )
 
     incoming_ids: set = set()
     for item in payload.items:
@@ -778,9 +821,17 @@ async def replace_annotations(
     if incoming_ids:
         soft_delete = soft_delete.where(Annotation.annotation_id.notin_(list(incoming_ids)))
     await db.execute(soft_delete.values(deleted_at=func.now()))
+    # ★ P0-7 乐观锁：推进模型版本基线（供下次保存 CAS 比对）
+    new_version = datetime.utcnow()
+    model.updated_at = new_version
     await db.flush()
     items = await _load_active_annotations(db, model_id)
-    return AnnotationResponse(success=True, total=len(items), data=items)
+    return AnnotationResponse(
+        success=True,
+        total=len(items),
+        data=items,
+        version=_norm_iso(new_version),
+    )
 
 
 @router.post("/{model_id}/annotations", response_model=AnnotationResponse)

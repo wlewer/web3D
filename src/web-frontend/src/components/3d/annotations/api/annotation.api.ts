@@ -12,11 +12,18 @@ export async function fetchAnnotations(modelId: string, token?: string): Promise
   return getAnnotationApiAdapter().listAnnotations(modelId, token);
 }
 
-/** 整集保存标注（upsert + 软删缺失项；token 必填=写鉴权） */
+/** 整集保存标注（upsert + 软删缺失项；token 必填=写鉴权）。
+ * ★ P0-7 乐观锁：回传最新版本基线供下次保存 CAS 比对。 */
 export async function saveAnnotations(
   modelId: string,
   items: Record<string, any>[],
   token: string,
-): Promise<Record<string, any>[]> {
-  return getAnnotationApiAdapter().saveAnnotations(modelId, items, token);
+  version?: string | null,
+): Promise<{ items: Record<string, any>[]; version?: string }> {
+  return getAnnotationApiAdapter().saveAnnotations(modelId, items, token, version);
+}
+
+/** ★ P0-7：仅取模型标注版本基线（ISO8601），用于保存后重新对齐 CAS 基线 */
+export async function getAnnotationsMeta(modelId: string, token?: string): Promise<{ version?: string }> {
+  return getAnnotationApiAdapter().getAnnotationsMeta(modelId, token);
 }

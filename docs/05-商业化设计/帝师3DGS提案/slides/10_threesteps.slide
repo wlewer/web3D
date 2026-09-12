@@ -1,0 +1,62 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>三步走：先轻后重，利益绑定</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 48, height: 500 }}>
+      <Box style={{ width: 120, height: 500, flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0 }}>
+        <Box style={{ width: 72, height: 72, borderRadius: '50%', background: 'linear-gradient(135deg, #3B82F6 0%, #06B6D4 100%)', justifyContent: 'center', alignItems: 'center' }}>
+          <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#FFFFFF' }}>01</Text>
+        </Box>
+        <Box style={{ width: 3, height: 90, background: 'linear-gradient(180deg, #3B82F6 0%, #06B6D4 100%)' }} />
+        <Box style={{ width: 72, height: 72, borderRadius: '50%', background: 'linear-gradient(135deg, #06B6D4 0%, #3B82F6 100%)', justifyContent: 'center', alignItems: 'center' }}>
+          <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#FFFFFF' }}>02</Text>
+        </Box>
+        <Box style={{ width: 3, height: 90, background: 'linear-gradient(180deg, #06B6D4 0%, #F59E0B 100%)' }} />
+        <Box style={{ width: 72, height: 72, borderRadius: '50%', background: 'linear-gradient(135deg, #F59E0B 0%, #FBBF24 100%)', justifyContent: 'center', alignItems: 'center' }}>
+          <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#0F172A' }}>03</Text>
+        </Box>
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'column', gap: 16 }}>
+        <Box style={{ flex: 1, padding: 20, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #3B82F6', flexDirection: 'column', gap: 8, justifyContent: 'center' }}>
+          <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 24, fontWeight: 'bold', color: '#F8FAFC' }}>技术验证与内容引爆</Text>
+            <Text style={{ fontSize: 16, color: '#06B6D4', fontWeight: 600 }}>1–2 周</Text>
+          </Box>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>以资源共建方式启动一次标杆级 3DGS 直播，首选帝师擅长的「佛珠 / 风水」场景做 3D 重建。交付 1 场标杆直播 + 1 个可回放的 3DGS 片段，共同验证价值。</Text>
+          <Text style={{ fontSize: 16, color: '#F59E0B', fontWeight: 600 }}>模式：资源共建 · 以案例背书与内容授权置换技术投入</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 20, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #06B6D4', flexDirection: 'column', gap: 8, justifyContent: 'center' }}>
+          <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 24, fontWeight: 'bold', color: '#F8FAFC' }}>矩阵号商业化</Text>
+            <Text style={{ fontSize: 16, color: '#06B6D4', fontWeight: 600 }}>1–2 个月</Text>
+          </Box>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>将 3DGS 直播能力开放给矩阵号运营者，沿用现有「公司与矩阵号六四分成」机制。矩阵号用 3DGS 展示服饰 / 家居，观众旋转看细节，退货率降低、佣金收入提升。</Text>
+          <Text style={{ fontSize: 16, color: '#F59E0B', fontWeight: 600 }}>模式：按场次 / SaaS 订阅收费</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 20, background: '#1E293B', borderRadius: 12, borderLeft: '4px solid #F59E0B', flexDirection: 'column', gap: 8, justifyContent: 'center' }}>
+          <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 24, fontWeight: 'bold', color: '#F8FAFC' }}>IP 深度绑定</Text>
+            <Text style={{ fontSize: 16, color: '#06B6D4', fontWeight: 600 }}>3–6 个月</Text>
+          </Box>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>为帝师打造专属 3D 数字分身，实现「分身直播」，本人可同时出现在多个 3D 场景。IP 资产永久数字化，用于授权、周边开发、虚拟演出等新收入。</Text>
+          <Text style={{ fontSize: 16, color: '#F59E0B', fontWeight: 600 }}>模式：按价值分成 · 依实际增量收益协商比例</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>10 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

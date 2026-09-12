@@ -70,9 +70,13 @@ export default defineConfig({
     host: true,
     proxy: {
       // 代理API请求到后端
+      // ★ ws: true 必需——实时数据源/看板走 /api/v1/dashboard/ws（WebSocket），
+      //   默认 http-proxy 不代理 Upgrade 请求，不加此项则开发环境 WS 永远连不上
+      //   （表现为 wsPlugin 等 4s 超时后降级 mock，很容易被误判为「后端没实现」）。
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true,
+        ws: true,
       },
       // 代理静态文件到后端
       // ★ 例外：

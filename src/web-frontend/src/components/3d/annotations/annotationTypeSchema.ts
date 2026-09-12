@@ -147,62 +147,104 @@ const centroidOf = (pts: [number, number, number][]): [number, number, number] =
 
 /* ============ 基础属性分组（迁移自 PropertiesPanel 的 PROP_GROUPS） ============ */
 
-export const BASE_PROPERTY_GROUPS: PropertyGroup[] = [
-  {
-    id: 'content', icon: '📝', titleZh: '内容', titleEn: 'Content', defaultOpen: true,
-    fields: [
-      { key: 'title', type: 'text', labelZh: '标题', labelEn: 'Title' },
-      { key: 'subtitle', type: 'text', labelZh: '副标题', labelEn: 'Subtitle' },
-      { key: 'description', type: 'text', labelZh: '描述', labelEn: 'Description' },
-    ],
-  },
-  {
-    id: 'visibility', icon: '👁', titleZh: '可见性与行为', titleEn: 'Visibility & Behavior', defaultOpen: false,
-    fields: [
-      { key: 'visible', type: 'toggle', labelZh: '可见', labelEn: 'Visible', defaultValue: true },
-      { key: 'locked', type: 'toggle', labelZh: '锁定', labelEn: 'Locked', defaultValue: false },
-      { key: 'alwaysVisible', type: 'toggle', labelZh: '始终显示（穿透墙体）', labelEn: 'Always Visible (X-Ray)', defaultValue: false },
-    ],
-  },
-  {
-    id: 'appearance', icon: '🎨', titleZh: '外观', titleEn: 'Appearance', defaultOpen: false,
-    fields: [
-      { key: 'color', type: 'color', labelZh: '颜色', labelEn: 'Color' },
-      { key: 'size', type: 'number', labelZh: '大小', labelEn: 'Size', min: 8, max: 64, step: 1, unit: 'px' },
-      { key: 'opacity', type: 'number', labelZh: '不透明度', labelEn: 'Opacity', min: 0.1, max: 1, step: 0.05 },
-      { key: 'animation', type: 'select', labelZh: '动画', labelEn: 'Animation', options: [
-        { value: 'none', labelZh: '无', labelEn: 'None' },
-        { value: 'pulse', labelZh: '脉冲', labelEn: 'Pulse' },
-        { value: 'breathe', labelZh: '呼吸', labelEn: 'Breathe' },
-        { value: 'flash', labelZh: '闪烁', labelEn: 'Flash' },
-      ] },
-      { key: 'mediaOrientation', type: 'select', labelZh: '媒体朝向', labelEn: 'Media Orientation', options: [
-        { value: 'wall', labelZh: '贴墙(法线)', labelEn: 'Wall (normal)' },
-        { value: 'billboard', labelZh: '广告牌(面向相机)', labelEn: 'Billboard' },
-        { value: 'vertical', labelZh: '竖直', labelEn: 'Vertical' },
-      ] },
-    ],
-  },
-  {
-    id: 'lod', icon: '📏', titleZh: '范围 LOD', titleEn: 'Range LOD', defaultOpen: false,
-    fields: [
-      { key: 'minDist', type: 'number', labelZh: '最小距离', labelEn: 'Min Distance', min: 0, step: 0.1 },
-      { key: 'maxDist', type: 'number', labelZh: '最大距离', labelEn: 'Max Distance', min: 0, step: 1 },
-    ],
-  },
-  {
-    id: 'hierarchy', icon: '🏷', titleZh: '层级与绑定', titleEn: 'Hierarchy & Binding', defaultOpen: false,
-    fields: [
-      /**
-       * ★ level：会在「标注列表」以 L0~L5 徽标显示，属**真实可见**的分层语义。
-       * ★ parentId 已移除（第 22 轮）：编辑器没有父子成组行为，
-       *   留一个文本框让用户填却毫无效果，只会被当成"坏了的功能"。
-       *   （历史数据里的 parentId 字段仍然保留，不会丢。）
-       */
-      { key: 'level', type: 'number', labelZh: '层级 L', labelEn: 'Level', min: 0, max: 5, step: 1 },
-    ],
-  },
-];
+/** 内容组（与标注类型无关，全类型共用） */
+const CONTENT_GROUP: PropertyGroup = {
+  id: 'content', icon: '📝', titleZh: '内容', titleEn: 'Content', defaultOpen: true,
+  fields: [
+    { key: 'title', type: 'text', labelZh: '标题', labelEn: 'Title' },
+    { key: 'subtitle', type: 'text', labelZh: '副标题', labelEn: 'Subtitle' },
+    { key: 'description', type: 'text', labelZh: '描述', labelEn: 'Description' },
+  ],
+};
+
+/** 可见性与锁定（规范 §2.2：归「高级」Tab——它是状态/约束，不是外观） */
+const VISIBILITY_GROUP: PropertyGroup = {
+  id: 'visibility', icon: '👁', titleZh: '可见性与行为', titleEn: 'Visibility & Behavior', defaultOpen: false,
+  fields: [
+    { key: 'visible', type: 'toggle', labelZh: '可见', labelEn: 'Visible', defaultValue: true },
+    { key: 'locked', type: 'toggle', labelZh: '锁定', labelEn: 'Locked', defaultValue: false },
+    { key: 'alwaysVisible', type: 'toggle', labelZh: '始终显示（穿透墙体）', labelEn: 'Always Visible (X-Ray)', defaultValue: false },
+  ],
+};
+
+/** 范围 LOD（单位显式：米；违 L5 即缺陷） */
+const LOD_GROUP: PropertyGroup = {
+  id: 'lod', icon: '📏', titleZh: '范围 LOD', titleEn: 'Range LOD', defaultOpen: false,
+  fields: [
+    { key: 'minDist', type: 'number', labelZh: '最小距离', labelEn: 'Min Distance', min: 0, step: 0.5, unit: 'm' },
+    { key: 'maxDist', type: 'number', labelZh: '最大距离', labelEn: 'Max Distance', min: 0, step: 1, unit: 'm' },
+  ],
+};
+
+/** 层级 */
+const HIERARCHY_GROUP: PropertyGroup = {
+  id: 'hierarchy', icon: '🏷', titleZh: '层级与绑定', titleEn: 'Hierarchy & Binding', defaultOpen: false,
+  fields: [
+    /**
+     * ★ level：会在「标注列表」以 L0~L5 徽标显示，属**真实可见**的分层语义。
+     * ★ parentId 已移除（第 22 轮）：编辑器没有父子成组行为，
+     *   留一个文本框让用户填却毫无效果，只会被当成"坏了的功能"。
+     *   （历史数据里的 parentId 字段仍然保留，不会丢。）
+     */
+    { key: 'level', type: 'number', labelZh: '层级 L', labelEn: 'Level', min: 0, max: 5, step: 1 },
+  ],
+};
+
+/* ---- 通用外观字段片段（各类型按需组合，违 L1「一个 Tab 一种语义」即缺陷） ---- */
+
+const F_COLOR: FieldDef = { key: 'color', type: 'color', labelZh: '颜色', labelEn: 'Color', defaultValue: '#3b82f6' };
+const F_OPACITY: FieldDef = { key: 'opacity', type: 'number', labelZh: '不透明度', labelEn: 'Opacity', min: 0.1, max: 1, step: 0.05, defaultValue: 1 };
+const F_ANIMATION: FieldDef = {
+  key: 'animation', type: 'select', labelZh: '动画', labelEn: 'Animation',
+  options: [
+    { value: 'none', labelZh: '无', labelEn: 'None' },
+    { value: 'pulse', labelZh: '脉冲', labelEn: 'Pulse' },
+    { value: 'breathe', labelZh: '呼吸', labelEn: 'Breathe' },
+    { value: 'flash', labelZh: '闪烁', labelEn: 'Flash' },
+  ],
+};
+/** 标记尺寸：**仅屏幕像素语义**（规范 L6：3D 数据屏不得复用它） */
+const F_MARKER_SIZE: FieldDef = { key: 'size', type: 'number', labelZh: '标记大小', labelEn: 'Marker Size', min: 8, max: 64, step: 1, unit: 'px', defaultValue: 24 };
+const F_MEDIA_ORIENTATION: FieldDef = {
+  key: 'mediaOrientation', type: 'select', labelZh: '媒体朝向', labelEn: 'Media Orientation',
+  defaultValue: 'billboard',
+  options: [
+    { value: 'wall', labelZh: '贴墙(法线)', labelEn: 'Wall (normal)' },
+    { value: 'billboard', labelZh: '广告牌(面向相机)', labelEn: 'Billboard' },
+    { value: 'vertical', labelZh: '竖直', labelEn: 'Vertical' },
+  ],
+};
+
+
+/**
+ * 按类型组合属性分组（★ P0-4）
+ *
+ * 背景：原实现 8 类标注**全部** `propertyGroups: BASE_PROPERTY_GROUPS`，
+ * 导致每类的"灵魂参数"（测距单位、区域填充、标牌字号…）**只在 `defaults` 里、面板无字段**
+ * → 用户**根本改不了**（规范 §2.1 的 E6、L3）。
+ * 现改为按类型组装：`内容 + 类型专属外观 + 可见性 + LOD + 层级`。
+ * 所有暴露的键**都是渲染器已在消费的字段**（即 `defaults` 中已有者），不发明无消费方的字段。
+ */
+function groupsFor(appearanceFields: FieldDef[]): PropertyGroup[] {
+  return [
+    CONTENT_GROUP,
+    { id: 'appearance', icon: '🎨', titleZh: '外观', titleEn: 'Appearance', defaultOpen: true, fields: appearanceFields },
+    VISIBILITY_GROUP,
+    LOD_GROUP,
+    HIERARCHY_GROUP,
+  ];
+}
+
+/** 通用外观（所有类型的基础项） */
+const BASE_APPEARANCE: FieldDef[] = [F_COLOR, F_OPACITY, F_ANIMATION];
+
+/**
+ * 兼容导出：不带类型信息的基础分组（供 `PropertiesPanel` / `ToolSettingsPanel` 兜底）。
+ * 注意：**具体类型应使用各自 `propertyGroups`**，此常量仅作 schema 缺失时的降级。
+ */
+export const BASE_PROPERTY_GROUPS: PropertyGroup[] = groupsFor([
+  ...BASE_APPEARANCE, F_MARKER_SIZE, F_MEDIA_ORIENTATION,
+]);
 
 /* ============ 数据绑定配置基础字段（Phase 3 · 属性面板「数据」组由它生成） ============ */
 
@@ -216,14 +258,59 @@ export const BASE_BINDING_FIELDS: FieldDef[] = [
     ],
   },
   { key: 'endpoint', type: 'text', labelZh: '接口地址', labelEn: 'Endpoint', placeholder: '/api/v1/dashboard/...' },
+  {
+    key: 'entityId',
+    type: 'text',
+    labelZh: '实体 ID',
+    labelEn: 'Entity ID',
+    placeholder: '如 pump-01（与看板区块 entityId 相同即联动）',
+  },
 ];
 
-/* ============ 内置五种类型注册（迁移基线，对齐 §2.3） ============ */
+/* ============ 类型专属外观字段（★ P0-4：只暴露渲染器**已消费**的键） ============
+ *
+ * ★ P0-4-a 修复（重要教训）：上一版把"该类型设计上应有的字段"**全部**暴露到面板，
+ *   但**多数渲染器并未消费**，于是产生"有控件、改了没效果"的**影子字段**
+ *   （违 L2「能改才出现」/ L11「绑了没效果不许暴露」——比"没有字段"更糟，用户会当成坏功能）。
+ *   现只保留**已验证被消费**的键；未实现的字段**一律不暴露**，
+ *   其待实现状态记在规范 §12.2 的 ⏳ 暂缓标记中（含原因）。
+ *   并新增守卫测试 `annotationTypeFields.test.ts`：
+ *   断言「面板暴露的键 ⊆ 渲染器消费的键」，防止同类问题再次引入。
+ */
+
+/** pin 图标：emoji 文本编辑。消费点：AnnotationPin、属性面板徽标、标注列表 */
+const F_PIN_ICON: FieldDef = { key: 'icon', type: 'text', labelZh: '图标', labelEn: 'Icon', placeholder: '📍', defaultValue: '📍' };
+
+/** 测距单位。消费点：geometryRenderers → 数值牌 `${value}${measureUnit}` */
+const F_MEASURE_UNIT: FieldDef = {
+  key: 'measureUnit', type: 'select', labelZh: '单位', labelEn: 'Unit',
+  options: [
+    { value: 'm', labelZh: '米 (m)', labelEn: 'Meter (m)' },
+    { value: 'cm', labelZh: '厘米 (cm)', labelEn: 'Centimeter (cm)' },
+    { value: 'mm', labelZh: '毫米 (mm)', labelEn: 'Millimeter (mm)' },
+  ],
+};
+
+/** 区域填充。消费点：geometryRenderers.shapeRenderer → fill / fill-opacity
+ *  ※ 仅 `shape` 有专属渲染器；`rect` 走 AnnotationLayer 内置分支、不读这两个键 → rect 不暴露。 */
+const F_FILL: FieldDef = { key: 'fill', type: 'color', labelZh: '填充色', labelEn: 'Fill Color' };
+const F_FILL_OPACITY: FieldDef = { key: 'fillOpacity', type: 'number', labelZh: '填充透明度', labelEn: 'Fill Opacity', min: 0, max: 1, step: 0.05, defaultValue: 0.15 };
+
+/* ============ 内置类型注册（★ P0-4：各自接上专属外观字段） ============ */
 
 registerAnnotationType({
   type: 'pin',
   tool: { icon: '📍', labelZh: '标注', labelEn: 'Pin', shortcut: 'p', defaultType: 'pin' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  /* ★ 仅暴露**已被消费**的键：
+     - `icon`：AnnotationPin / 徽标 / 列表读取；
+     - `showNumber`：已接通（AnnotationLayer 传 `ann.showNumber ?? props.showNumbers` 给 AnnotationPin）；
+     - `size`：已接通（AnnotationLayer 以 `ann.size` 优先决定 Pin 像素尺寸，P0-4-a 修复）。 */
+  propertyGroups: groupsFor([
+    ...BASE_APPEARANCE,
+    F_PIN_ICON,
+    F_MARKER_SIZE,
+    { key: 'showNumber', type: 'toggle', labelZh: '显示编号', labelEn: 'Show Number', defaultValue: true },
+  ]),
   defaults: { size: 24, animation: 'pulse', showNumber: true },
   flow: 'pick-two-step',
 });
@@ -231,7 +318,10 @@ registerAnnotationType({
 registerAnnotationType({
   type: 'text',
   tool: { icon: 'T', labelZh: '文字标牌', labelEn: 'Text', shortcut: 't', defaultType: 'text' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  /* ★ 降格说明（P0-4-b）：`text` **目前没有专属渲染器**，画布上回退为图钉样式 →
+     其字号/对齐/加粗/底色改了**看不出变化**，故本期不暴露（规范 §12.2 标 ⏳ 暂缓）。
+     待实现 `textRenderer` 后再开放。 */
+  propertyGroups: groupsFor([F_COLOR, F_OPACITY, F_MEDIA_ORIENTATION]),
   defaults: { decorFontSize: 13, decorBg: 'rgba(15,17,23,0.92)', align: 'left', bold: false },
   flow: 'pick-two-step',
   onCreate: ({ isZh }) => ({
@@ -244,7 +334,8 @@ registerAnnotationType({
 registerAnnotationType({
   type: 'measure',
   tool: { icon: '📏', labelZh: '测距', labelEn: 'Measure', shortcut: 'm', defaultType: 'measure' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  // ★ 仅暴露 `measureUnit`（数值牌已消费）；decimals/showValue/showPoints 渲染器未实现 → 不暴露
+  propertyGroups: groupsFor([F_COLOR, F_MEASURE_UNIT, F_OPACITY]),
   defaults: { measureUnit: 'm', decimals: 2, showPoints: true, showValue: true },
   flow: 'draw-2',
   renderer: measureRenderer,
@@ -260,7 +351,8 @@ registerAnnotationType({
 registerAnnotationType({
   type: 'shape',
   tool: { icon: '◇', labelZh: '区域', labelEn: 'Shape', shortcut: 'g', defaultType: 'shape' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  // ★ `fill`/`fillOpacity` 被 shapeRenderer 消费；`decorBorder` 未被消费 → 不暴露
+  propertyGroups: groupsFor([F_COLOR, F_FILL, F_FILL_OPACITY, F_OPACITY]),
   defaults: { fill: undefined, decorLeader: undefined, decorBorder: 'solid', fillOpacity: 0.15 },
   flow: 'draw-vertices',
   renderer: shapeRenderer,
@@ -274,8 +366,11 @@ registerAnnotationType({
 registerAnnotationType({
   type: 'rect',
   tool: { icon: '▭', labelZh: '楼栋框', labelEn: 'Rect', shortcut: 'r', defaultType: 'rect' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
-  defaults: { decorBorder: 'solid', fillOpacity: 0.15 },
+  /* ★ `rect` 没有专属渲染器（走 AnnotationLayer 内置分支），**不读** fill/fillOpacity/decorBorder
+     → 这三个键改了没效果，故本期不暴露。 */
+  propertyGroups: groupsFor([F_COLOR, F_OPACITY]),
+  // ★ 与 shape 保持一致：显式声明 `fill: undefined`（语义=不填充）
+  defaults: { fill: undefined, decorBorder: 'solid', fillOpacity: 0.15 },
   flow: 'draw-2',
   onCreate: ({ points, seq, isZh }) => {
     const [a, b] = points.length === 2 ? points : [points[0], points[0]];
@@ -290,25 +385,27 @@ registerAnnotationType({
   },
 });
 
-/* ============ Phase 2 演示类型：hazard（危险标识） ============
- * 验证"新增标注类型 = 一个 registerAnnotationType 文件"：
- * 工具栏(⚠️/快捷键 h) / 属性面板(BASE_PROPERTY_GROUPS) / 默认值(红/闪) /
+/* ============ hazard（危险标识） ============
+ * "新增标注类型 = 一个 registerAnnotationType" 的验证：
+ * 工具栏(⚠️/快捷键 h) / 属性面板(groupsFor 专属外观) / 默认值(红/闪) /
  * 渲染器(hazardRenderer 脉冲徽章) 全部自动长出，核心文件零改动。 */
 registerAnnotationType({
   type: 'hazard',
   tool: { icon: '⚠️', labelZh: '危险', labelEn: 'Hazard', shortcut: 'h', defaultType: 'hazard' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  propertyGroups: groupsFor([F_COLOR, F_MARKER_SIZE, F_OPACITY, F_ANIMATION]),
   defaults: { color: '#ff4757', animation: 'flash', size: 30 },
   flow: 'pick-two-step',
   renderer: hazardRenderer,
 });
 
-/* ============ Phase 7 类型：screen（3D 数据屏） ============
- * 看板作为"数据屏"锚在 3D 标注点，数据驱动实时动（render = LiveScreenCard）。 */
+/* ============ screen（3D 数据屏） ============
+ * 看板作为"数据屏"锚在 3D 标注点，数据驱动实时动（render = LiveScreenCard）。
+ * ★ 注：屏幕尺寸（米）/自适应等字段**暂缓**——现有 renderer 消费的是像素级 `size`，
+ *   在未改造渲染器前暴露新字段会变成"改了没效果"（违 L2/L11）。 */
 registerAnnotationType({
   type: 'screen',
   tool: { icon: '🖥️', labelZh: '数据屏', labelEn: 'Screen', shortcut: 'x', defaultType: 'screen' },
-  propertyGroups: BASE_PROPERTY_GROUPS,
+  propertyGroups: groupsFor([F_COLOR, F_MARKER_SIZE, F_OPACITY, F_MEDIA_ORIENTATION]),
   defaults: { size: 24, mediaOrientation: 'billboard' },
   flow: 'pick-two-step',
   renderer: screenRenderer,

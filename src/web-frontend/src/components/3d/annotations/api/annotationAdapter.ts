@@ -12,6 +12,7 @@
  * @date 2026-08-24（S1 · 可移植层）
  */
 import { buildApiUrl } from '../../../../utils/apiConfig';
+import { fetchBindingShared } from '../../../../core/data/bindingRestCache';
 
 /** 标注列表响应（与后端 AnnotationResponse 对齐） */
 export interface AnnotationListResponse {
@@ -24,8 +25,19 @@ export interface AnnotationListResponse {
 export interface AnnotationApiAdapter {
   /** 读取模型标注（表优先，后端已做 blob 兜底） */
   listAnnotations(modelId: string, token?: string): Promise<Record<string, any>[]>;
-  /** 整集保存标注（upsert + 软删缺失项；token 必填=写鉴权） */
-  saveAnnotations(modelId: string, items: Record<string, any>[], token: string): Promise<Record<string, any>[]>;
+  /**
+   * 整集保存标注（upsert + 软删缺失项；token 必填=写鉴权）。
+   * ★ P0-7 乐观锁：version 为客户端加载时看到的模型 updated_at 基线，传回以触发 409 并发冲突；
+   *   返回最新基线 version 供客户端下次保存使用。
+   */
+  saveAnnotations(
+    modelId: string,
+    items: Record<string, any>[],
+    token: string,
+    version?: string | null,
+  ): Promise<{ items: Record<string, any>[]; version?: string }>;
+  /** ★ P0-7：仅取模型标注版本基线（ISO8601），用于保存后重新对齐 CAS 基线 */
+  getAnnotationsMeta(modelId: string, token?: string): Promise<{ version?: string }>;
   /** 数据源 fetch（binding rest 插件用；支持 AbortSignal 中断） */
   fetchBinding(endpoint: string, opts?: { signal?: AbortSignal }): Promise<any>;
   /**
@@ -60,23 +72,41 @@ export const defaultAnnotationApiAdapter: AnnotationApiAdapter = {
     const j = (await resp.json()) as AnnotationListResponse;
     return Array.isArray(j?.data) ? j.data : [];
   },
-  async saveAnnotations(modelId, items, token) {
+  async saveAnnotations(modelId, items, token, version) {
+    const body: Record<string, any> = { items };
+    // ★ P0-7：仅当基线存在才传 version（缺省=强制覆盖，向后兼容）
+    if (version != null) body.version = version;
     const resp = await fetch(buildApiUrl(`/api/v1/models/${modelId}/annotations`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ items }),
+      body: JSON.stringify(body),
     });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const j = (await resp.json()) as AnnotationListResponse;
-    return Array.isArray(j?.data) ? j.data : [];
+    if (!resp.ok) {
+      // ★ P0-7：409 冲突时把服务端 detail（含 server_version）透传给调用方
+      if (resp.status === 409) {
+        let detail: any = null;
+        try { detail = await resp.json(); } catch { /* ignore */ }
+        const err: any = new Error(detail?.message || `HTTP ${resp.status}`);
+        err.status = 409;
+        err.serverVersion = detail?.server_version;
+        throw err;
+      }
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const j = (await resp.json()) as AnnotationListResponse & { version?: string };
+    return { items: Array.isArray(j?.data) ? j.data : [], version: j?.version };
+  },
+  async getAnnotationsMeta(modelId, token) {
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const resp = await fetch(buildApiUrl(`/api/v1/models/${modelId}/annotations`), { headers });
+    if (!resp.ok) return { version: undefined };
+    const j = (await resp.json()) as AnnotationListResponse & { version?: string };
+    return { version: j?.version };
   },
   async fetchBinding(endpoint, opts) {
-    const r = await fetch(buildApiUrl(endpoint), {
-      headers: { Accept: 'application/json' },
-      signal: opts?.signal,
-    });
-    if (!r.ok) throw new Error(`rest ${r.status}`);
-    return r.json();
+    // ★ 共享取数（按 URL 复用 + TTL + 并发去重）：多视图同端点不再重复打后端；
+    //   token 由 bindingRestCache 统一附加（无 token → 后端 401 → binding 层降级 mock）
+    return fetchBindingShared(buildApiUrl(endpoint), { signal: opts?.signal });
   },
   async syncPush(_modelId, changes, token) {
     const resp = await fetch(buildApiUrl('/api/v1/sync/push'), {

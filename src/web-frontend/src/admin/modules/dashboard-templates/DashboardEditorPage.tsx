@@ -2,9 +2,11 @@
  * 看板模板可视化编辑器（MVP 闭环）
  * Dashboard Template Editor — 轻量绝对定位编辑器
  *
- * 能力（对应需求：插件化 / 组件化 / 拖拽随意布局 / 内容填充 / 前端预览 / 快捷编辑入口）：
+ * 能力（对应需求：插件化 / 组件化 / 拖拽随意布局 / 内容填充 / 数据绑定 / 前端预览）：
  *  - 以模板 manifest/theme/layout 三件套为资产，渲染为绝对定位可编辑区块
  *  - 拖拽移动、右下角缩放、双击标题改文字、右侧属性面板填充内容/配色
+ *  - ★ S2：右侧「数据绑定」区——选真实数据源（REST/WS）+ 字段映射（槽位=JSON路径），
+ *        chart 走 ChartBlock 已接线；number/list 由本页 BoundNumber/BoundList 消费
  *  - 一键「预览」还原最终大屏效果（隐藏编辑框）
  *  - 编辑结果存 localStorage，可导出 JSON
  *
@@ -15,11 +17,17 @@ import { useNavigate } from 'react-router-dom';
 import {
   type DashboardAsset,
   type DashboardBlock,
+  type DashboardBinding,
+  type DashboardChartType,
   loadDashboardAsset,
   loadDashboardEdits,
   saveDashboardEdits,
 } from './templateAssets';
 import ChartBlock from './components/ChartBlock';
+import { useDashboardBindingData } from './lib/dashboardBinding';
+import { listDatasources } from '../datasources/api';
+import type { DatasourceRecord } from '../datasources/types';
+import { fetchLayout, isVersionConflict, saveLayout } from './lib/layoutApi';
 
 type Mode = 'edit' | 'preview';
 
@@ -28,6 +36,81 @@ function useTemplateId(): string {
   const seg = window.location.pathname.split('/').filter(Boolean);
   return seg[seg.length - 1] || '';
 }
+
+/* ============ 数据绑定辅助 ============ */
+
+/** 数据源 → 绑定端点（REST 走统一数据帧出口；WS 走实时通道） */
+function bindingEndpoint(d: DatasourceRecord, kind: 'rest' | 'ws'): string {
+  return kind === 'ws'
+    ? `/api/v1/dashboard/ws?datasource_id=${d.id}`
+    : `/api/v1/dashboard/frames?datasource_id=${d.id}`;
+}
+
+/** 区块 binding.fields → 文本（每行「槽位=JSON路径」） */
+function fieldsTextOf(block: DashboardBlock): string {
+  return Object.entries(block.binding?.fields ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+}
+
+/** 文本 → binding.fields */
+function parseFields(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  text.split('\n').forEach((line) => {
+    const i = line.indexOf('=');
+    if (i > 0) {
+      const k = line.slice(0, i).trim();
+      const v = line.slice(i + 1).trim();
+      if (k && v) out[k] = v;
+    }
+  });
+  return out;
+}
+
+const titleBarStyle = (theme: DashboardAsset['theme']): React.CSSProperties => ({
+  fontSize: 16,
+  fontWeight: 600,
+  color: theme.titleColor,
+  padding: '8px 12px',
+  borderBottom: '1px solid rgba(64,158,255,0.18)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+});
+
+/** number 区块：有绑定取首个数值字段，否则回退静态值 */
+const BoundNumber: React.FC<{ block: DashboardBlock; theme: DashboardAsset['theme'] }> = ({ block, theme }) => {
+  const { rows } = useDashboardBindingData(block.binding, 5000);
+  const bound = rows.find((r) => Number.isFinite(Number(r.raw)));
+  const value = bound ? String(Math.round(Number(bound.raw) * 10) / 10) : block.value ?? '0';
+  return (
+    <div style={{ padding: 12 }}>
+      <div style={{ fontSize: 14, color: theme.subTextColor }}>{block.title}</div>
+      <div style={{ marginTop: 10, fontSize: 34, fontWeight: 700, color: theme.numberColor }}>
+        {value}
+        <span style={{ fontSize: 16, marginLeft: 6, color: theme.subTextColor }}>{block.unit}</span>
+      </div>
+    </div>
+  );
+};
+
+/** list 区块：有绑定用「槽位：值」逐行，否则回退静态 lines */
+const BoundList: React.FC<{ block: DashboardBlock; theme: DashboardAsset['theme'] }> = ({ block, theme }) => {
+  const { rows } = useDashboardBindingData(block.binding, 5000);
+  const lines = rows.length ? rows.map((r) => `${r.label}：${r.value}`) : block.lines ?? [];
+  return (
+    <div style={{ padding: 10 }}>
+      <div style={titleBarStyle(theme)}>{block.title}</div>
+      <ul style={{ margin: '8px 0 0 18px', padding: 0, fontSize: 14, lineHeight: 2, color: theme.textColor }}>
+        {lines.map((ln, i) => (
+          <li key={i}>{ln}</li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+/* ============ 区块渲染 ============ */
 
 /**
  * 区块渲染（编辑/预览共用，edit 模式下可加选中框）
@@ -60,17 +143,6 @@ const BlockView: React.FC<{
     outline: selected && isEdit ? `2px solid ${theme.accent}` : 'none',
   };
 
-  const titleBar: React.CSSProperties = {
-    fontSize: 16,
-    fontWeight: 600,
-    color: theme.titleColor,
-    padding: '8px 12px',
-    borderBottom: `1px solid rgba(64,158,255,0.18)`,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  };
-
   const renderInner = () => {
     switch (block.type) {
       case 'header':
@@ -93,32 +165,15 @@ const BlockView: React.FC<{
           </div>
         );
       case 'number':
-        return (
-          <div style={{ padding: 12 }}>
-            <div style={{ fontSize: 14, color: theme.subTextColor }}>{block.title}</div>
-            <div style={{ marginTop: 10, fontSize: 34, fontWeight: 700, color: theme.numberColor }}>
-              {block.value ?? '0'}
-              <span style={{ fontSize: 16, marginLeft: 6, color: theme.subTextColor }}>{block.unit}</span>
-            </div>
-          </div>
-        );
+        return <BoundNumber block={block} theme={theme} />;
       case 'list':
-        return (
-          <div style={{ padding: 10 }}>
-            <div style={titleBar}>{block.title}</div>
-            <ul style={{ margin: '8px 0 0 18px', padding: 0, fontSize: 14, lineHeight: 2, color: theme.textColor }}>
-              {(block.lines ?? []).map((ln, i) => (
-                <li key={i}>{ln}</li>
-              ))}
-            </ul>
-          </div>
-        );
+        return <BoundList block={block} theme={theme} />;
       case 'map':
       case 'chart':
       default:
         return (
           <div style={{ padding: 10, height: '100%' }}>
-            <div style={titleBar}>{block.title}</div>
+            <div style={titleBarStyle(theme)}>{block.title}</div>
             <div style={{ marginTop: 8, height: 'calc(100% - 40px)' }}>
               <ChartBlock block={block} theme={theme} mode={mode} />
             </div>
@@ -188,28 +243,79 @@ const DashboardEditorPage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scale, setScale] = useState(0.5);
   const [error, setError] = useState<string | null>(null);
+  const [datasources, setDatasources] = useState<DatasourceRecord[]>([]);
+  // ★ S4-1：后端布局持久化状态（保存中 / 结果提示 / 乐观锁版本）
+  const [saving, setSaving] = useState(false);
+  const [saveHint, setSaveHint] = useState<string | null>(null);
+  const remoteVersionRef = useRef<number | undefined>(undefined);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragState = useRef<{ id: string; startX: number; startY: number; ox: number; oy: number } | null>(null);
   const resizeState = useRef<{ id: string; startX: number; startY: number; ow: number; oh: number } | null>(null);
 
-  // 加载资产（优先 localStorage 覆盖）
+  // 加载资产 → 布局（★ S4-1：优先后端，其次 localStorage 草稿，最后模板默认）
   useEffect(() => {
     let alive = true;
-    loadDashboardAsset(templateId)
-      .then((a) => {
+    /**
+     * ★ P1-1：切换模板时必须**中断在途请求**并重置乐观锁版本。
+     * 否则：① 上一个模板的响应可能在切换后回写 → 布局串台；
+     *       ② `remoteVersionRef` 残留旧模板的 version → 保存时 CAS 必然冲突，
+     *          甚至会以「强制覆盖」语义误写另一个模板的布局。
+     */
+    const ac = new AbortController();
+    remoteVersionRef.current = undefined;
+    setSaveHint(null);
+    (async () => {
+      try {
+        const a = await loadDashboardAsset(templateId);
         if (!alive) return;
-        const saved = loadDashboardEdits(templateId);
         setAsset(a);
-        setBlocks(saved && saved.length ? saved : a.blocks.map((b) => ({ ...b })));
-      })
-      .catch((e: unknown) => {
+
+        let loaded: DashboardBlock[] | null = null;
+        try {
+          const remote = await fetchLayout(templateId, { signal: ac.signal });
+          if (!alive) return;
+          if (remote && Array.isArray(remote.blocks) && remote.blocks.length) {
+            loaded = remote.blocks as unknown as DashboardBlock[];
+            remoteVersionRef.current = remote.version;
+            setSaveHint(`已载入后端布局 v${remote.version}`);
+          }
+        } catch {
+          if (!alive) return; // ★ 主动中断不算失败，不上屏误导提示
+          setSaveHint('后端布局读取失败，已回退本地草稿');
+        }
+
+        if (!loaded) {
+          const saved = loadDashboardEdits(templateId);
+          if (saved && saved.length) loaded = saved;
+        }
+
+        if (!alive) return;
+        setBlocks(loaded && loaded.length ? loaded : a.blocks.map((b) => ({ ...b })));
+      } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => {
+      alive = false;
+      ac.abort();
+    };
+  }, [templateId]);
+
+  // ★ 加载可用数据源（供「数据绑定」下拉；失败不阻塞编辑器）
+  useEffect(() => {
+    let alive = true;
+    listDatasources()
+      .then((list) => {
+        if (alive) setDatasources(list);
+      })
+      .catch(() => {
+        if (alive) setDatasources([]);
       });
     return () => {
       alive = false;
     };
-  }, [templateId]);
+  }, []);
 
   // 响应式缩放：容器宽度 / 画布宽度（上限 1）
   useLayoutEffect(() => {
@@ -290,11 +396,43 @@ const DashboardEditorPage: React.FC = () => {
     });
   }, []);
 
-  const handleSave = () => saveDashboardEdits(templateId, blocks);
+  /**
+   * 保存（★ S4-1）：
+   * ① 先落 localStorage 草稿（后端失败/离线也不丢）；
+   * ② 再写后端（带 version 走乐观锁 CAS）；
+   * ③ 冲突（409）提示重新载入，绝不静默覆盖他人改动。
+   */
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveHint(null);
+    saveDashboardEdits(templateId, blocks);
+    try {
+      const saved = await saveLayout(templateId, {
+        name: asset?.manifest.name,
+        blocks,
+        version: remoteVersionRef.current,
+      });
+      remoteVersionRef.current = saved.version;
+      setSaveHint(`已保存到后端 v${saved.version}`);
+    } catch (e) {
+      if (isVersionConflict(e)) {
+        setSaveHint('保存冲突：布局已被他人更新，请「重置」重新载入后再改');
+      } else {
+        setSaveHint(`后端保存失败（已存本地草稿）：${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleReset = () => {
     if (!asset) return;
-    setBlocks(asset.blocks.map((b) => ({ ...b })));
-    saveDashboardEdits(templateId, asset.blocks.map((b) => ({ ...b })));
+    const defaults = asset.blocks.map((b) => ({ ...b }));
+    setBlocks(defaults);
+    saveDashboardEdits(templateId, defaults);
+    // ★ 重置 = 有意覆盖后端：清掉 CAS 版本，保存按「强制覆盖」处理（版本仍递增）
+    remoteVersionRef.current = undefined;
+    setSaveHint('已重置为模板默认（保存后将覆盖后端布局）');
   };
   const handleExport = () => {
     const blob = new Blob([JSON.stringify({ blocks }, null, 2)], { type: 'application/json' });
@@ -316,6 +454,9 @@ const DashboardEditorPage: React.FC = () => {
   const selected = blocks.find((b) => b.id === selectedId) || null;
   const canvasW = asset.manifest.canvas.width;
   const canvasH = asset.manifest.canvas.height;
+  const bindingSource = selected?.binding?.source ?? 'mock';
+  const bindKind: 'rest' | 'ws' = bindingSource === 'ws' ? 'ws' : 'rest';
+  const bindableBlocks = datasources.filter((d) => (bindKind === 'ws' ? d.type === 'ws' : d.type === 'rest'));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#0a1a30', color: '#d6ecff', fontFamily: asset.theme.fontFamily }}>
@@ -324,13 +465,25 @@ const DashboardEditorPage: React.FC = () => {
         <button onClick={() => navigate('/admin/dashboard-templates')} style={btnStyle}>← 返回</button>
         <strong style={{ fontSize: 16 }}>{asset.manifest.name}</strong>
         <span style={{ color: 'rgba(214,236,255,0.5)', fontSize: 12 }}>编辑模式（拖拽移动 · 右下角缩放 · 双击标题改文字）</span>
+        {saveHint && (
+          <span
+            style={{
+              fontSize: 12,
+              color: /失败|冲突/.test(saveHint) ? '#ff7875' : '#52c41a',
+            }}
+          >
+            {saveHint}
+          </span>
+        )}
         <div style={{ flex: 1 }} />
         <button onClick={() => setMode(mode === 'edit' ? 'preview' : 'edit')} style={{ ...btnStyle, background: mode === 'edit' ? '#1d4ed8' : '#0e7490' }}>
           {mode === 'edit' ? '👁 预览' : '✎ 编辑'}
         </button>
         {mode === 'edit' && (
           <>
-            <button onClick={handleSave} style={btnStyle}>💾 保存</button>
+            <button onClick={() => void handleSave()} disabled={saving} style={btnStyle}>
+              {saving ? '保存中…' : '💾 保存'}
+            </button>
             <button onClick={handleReset} style={btnStyle}>↺ 重置</button>
             <button onClick={handleExport} style={btnStyle}>⬇ 导出</button>
           </>
@@ -373,7 +526,7 @@ const DashboardEditorPage: React.FC = () => {
 
         {/* 右侧属性面板（仅编辑模式） */}
         {mode === 'edit' && (
-          <div style={{ width: 280, borderLeft: '1px solid rgba(64,158,255,0.25)', background: '#0c2240', padding: 16, overflow: 'auto' }}>
+          <div style={{ width: 300, borderLeft: '1px solid rgba(64,158,255,0.25)', background: '#0c2240', padding: 16, overflow: 'auto' }}>
             {!selected && <div style={{ color: 'rgba(214,236,255,0.5)', fontSize: 13 }}>选中一个区块以编辑属性</div>}
             {selected && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -387,7 +540,7 @@ const DashboardEditorPage: React.FC = () => {
                     <select
                       style={inputStyle}
                       value={selected.chartType ?? 'bar'}
-                      onChange={(e) => updateBlock(selected.id, { chartType: e.target.value as any })}
+                      onChange={(e) => updateBlock(selected.id, { chartType: e.target.value as DashboardChartType })}
                     >
                       <option value="line">折线图</option>
                       <option value="bar">柱状图</option>
@@ -401,7 +554,7 @@ const DashboardEditorPage: React.FC = () => {
 
                 {selected.type === 'number' && (
                   <>
-                    <label style={labelStyle}>数值</label>
+                    <label style={labelStyle}>数值（未绑定数据源时显示）</label>
                     <input style={inputStyle} value={selected.value ?? ''} onChange={(e) => updateBlock(selected.id, { value: e.target.value })} />
                     <label style={labelStyle}>单位</label>
                     <input style={inputStyle} value={selected.unit ?? ''} onChange={(e) => updateBlock(selected.id, { unit: e.target.value })} />
@@ -410,14 +563,135 @@ const DashboardEditorPage: React.FC = () => {
 
                 {selected.type === 'list' && (
                   <>
-                    <label style={labelStyle}>列表项（每行一项）</label>
+                    <label style={labelStyle}>列表项（每行一项，未绑定数据源时显示）</label>
                     <textarea
-                      style={{ ...inputStyle, height: 120 }}
+                      style={{ ...inputStyle, height: 100 }}
                       value={(selected.lines ?? []).join('\n')}
                       onChange={(e) => updateBlock(selected.id, { lines: e.target.value.split('\n') })}
                     />
                   </>
                 )}
+
+                {/* ★ 数据绑定：真实数据源 + 字段映射 */}
+                <div
+                  style={{
+                    borderTop: '1px solid rgba(64,158,255,0.2)',
+                    paddingTop: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: asset.theme.titleColor, fontSize: 13 }}>数据绑定</div>
+                  <label style={labelStyle}>数据来源</label>
+                  <select
+                    style={inputStyle}
+                    value={bindingSource}
+                    onChange={(e) => {
+                      const source = e.target.value as DashboardBinding['source'];
+                      updateBlock(selected.id, {
+                        binding: { ...(selected.binding ?? { fields: {} }), source, endpoint: undefined },
+                      });
+                    }}
+                  >
+                    <option value="mock">演示数据（mock）</option>
+                    <option value="rest">REST 接口（轮询）</option>
+                    <option value="ws">实时推送（WebSocket）</option>
+                  </select>
+
+                  {bindingSource !== 'mock' && (
+                    <>
+                      <label style={labelStyle}>数据源</label>
+                      <select
+                        style={inputStyle}
+                        value={selected.binding?.endpoint ?? ''}
+                        onChange={(e) =>
+                          updateBlock(selected.id, {
+                            binding: {
+                              ...(selected.binding ?? { source: bindingSource, fields: {} }),
+                              endpoint: e.target.value || undefined,
+                            },
+                          })
+                        }
+                      >
+                        <option value="">— 选择数据源 —</option>
+                        {bindableBlocks.map((d) => (
+                          <option key={d.id} value={bindingEndpoint(d, bindKind)}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                      {bindableBlocks.length === 0 && (
+                        <span style={{ fontSize: 11, color: 'rgba(214,236,255,0.45)' }}>
+                          暂无 {bindKind === 'ws' ? 'WebSocket' : 'REST'} 数据源，
+                          <button
+                            onClick={() => navigate('/admin/datasources')}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: '#409eff',
+                              cursor: 'pointer',
+                              padding: 0,
+                              fontSize: 11,
+                              textDecoration: 'underline',
+                            }}
+                          >
+                            去「数据源管理」创建
+                          </button>
+                        </span>
+                      )}
+
+                      <label style={labelStyle}>字段映射（每行：槽位=JSON路径）</label>
+                      <textarea
+                        style={{ ...inputStyle, height: 96, fontFamily: 'monospace', fontSize: 12 }}
+                        value={fieldsTextOf(selected)}
+                        placeholder={'温度=env.temperature\n湿度=env.humidity'}
+                        onChange={(e) =>
+                          updateBlock(selected.id, {
+                            binding: {
+                              ...(selected.binding ?? { source: bindingSource }),
+                              fields: parseFields(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                      <span style={{ fontSize: 11, color: 'rgba(214,236,255,0.45)' }}>
+                        依赖根路径点取法；取数失败自动回退示例数据（不会白屏）
+                      </span>
+
+                      {/* ★ S3：实体作用域 + 阈值告警 */}
+                      <label style={labelStyle}>实体 ID（可选）</label>
+                      <input
+                        style={inputStyle}
+                        value={selected.binding?.entityId ?? ''}
+                        placeholder="如 pump-01（与 3D 标注 entityId 相同即联动）"
+                        onChange={(e) =>
+                          updateBlock(selected.id, {
+                            binding: {
+                              ...(selected.binding ?? { source: bindingSource, fields: {} }),
+                              entityId: e.target.value || undefined,
+                            },
+                          })
+                        }
+                      />
+                      <label style={labelStyle}>告警阈值（可选）</label>
+                      <input
+                        style={inputStyle}
+                        type="number"
+                        value={selected.binding?.alertAbove ?? ''}
+                        placeholder="数值超过它即显示「告警」"
+                        onChange={(e) =>
+                          updateBlock(selected.id, {
+                            binding: {
+                              ...(selected.binding ?? { source: bindingSource, fields: {} }),
+                              alertAbove: e.target.value === '' ? undefined : Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </>
+                  )}
+                </div>
 
                 <label style={labelStyle}>强调色（边框/选中）</label>
                 <input type="color" value={asset.theme.accent} onChange={(e) => updateBlock(selected.id, { border: `1px solid ${e.target.value}` })} />

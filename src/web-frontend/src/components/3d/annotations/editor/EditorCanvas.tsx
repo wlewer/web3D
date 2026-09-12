@@ -11,7 +11,7 @@
  *
  * @date 2026-08-24（S1 重写 → A 路线2 引擎无关层）
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { AnnotationLayer as Viewer26Iframe } from '../../../annotation';
 import { AnnotationLayer as EngineAnnotationLayer } from '../AnnotationLayer';
@@ -20,6 +20,7 @@ import { TwinBigScreen } from './TwinBigScreen';
 import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useToast } from './ToastProvider';
+import { emitEntitySelect, onPanelFocus } from '../../../../core/events/twinEventBus';
 
 /** viewer26 引擎就绪超时阈值（ms）：超时视为加载失败，上屏提示避免空白画布（补 D2 遗漏 #6） */
 const VIEWER_READY_TIMEOUT = 10000;
@@ -39,6 +40,51 @@ export const EditorCanvas: React.FC = () => {
     placingMode: s.placingMode, activeTool: s.activeTool,
   })));
   const toast = useToast();
+
+  // ★ S3（3D → 2D）：选中单个标注 → 广播实体，看板绑定区块据此立即刷新（下钻）
+  // ★ 关键（P0 修复）：依赖必须是「选中项的稳定标识」，不能依赖 `annotations` 数组——
+  //   store 每次 set 都会 map 出新数组（拖拽时每帧 set），依赖数组会导致 emit 风暴，
+  //   进而让看板所有绑定区块被反复强制取数。
+  const selectedEntity = useMemo(() => {
+    if (selectedIds.size !== 1) return null;
+    const ann = annotations.find((a) => a.id === Array.from(selectedIds)[0]);
+    if (!ann) return null;
+    return {
+      annotationId: ann.id,
+      entityId: ann.binding?.entityId || ann.id,
+      label: ann.title || ann.id,
+    };
+  }, [selectedIds, annotations]);
+
+  // 对象每次渲染都是新引用 → 用字符串 key 做依赖，仅在「选中项或其 entityId/label 变化」时才广播
+  const selectedEntityKey = selectedEntity
+    ? `${selectedEntity.annotationId}|${selectedEntity.entityId}|${selectedEntity.label}`
+    : null;
+
+  useEffect(() => {
+    if (selectedEntity) emitEntitySelect(selectedEntity);
+    // eslint-disable-next-line react-hooks/exhaustive-deps — 依赖已由 selectedEntityKey 覆盖
+  }, [selectedEntityKey]);
+
+  // ★ S3（2D → 3D）：看板请求定位 → 相机飞向该标注（focusAnnotation 内部会 postToEngine focus）
+  // ★ P1 修复：用 ref 持有最新 annotations，订阅只建立一次（避免每次 store 变更重订阅而丢事件）
+  const panelFocusAnnRef = useRef(annotations);
+  useEffect(() => {
+    panelFocusAnnRef.current = annotations;
+  }, [annotations]);
+
+  useEffect(() => {
+    return onPanelFocus((ref) => {
+      const list = panelFocusAnnRef.current;
+      // 语义分离：annotationId 精确匹配标注 id；entityId 匹配标注绑定的实体 id（不互串）
+      const ann = ref.annotationId
+        ? list.find((a) => a.id === ref.annotationId)
+        : ref.entityId
+          ? list.find((a) => a.binding?.entityId === ref.entityId)
+          : undefined;
+      if (ann) focusAnnotation(ann);
+    });
+  }, [focusAnnotation]);
   const [viewerFailed, setViewerFailed] = useState(false);
   const [showDebug, setShowDebug] = useState(false); // ★ 调试面板显隐开关（默认关，避免客户界面暴露调试信息；点左下角"🔍 调试"可开）
   const warnedRef = useRef(false);
@@ -186,9 +232,26 @@ export const EditorCanvas: React.FC = () => {
     return () => window.removeEventListener('message', onMsg);
   }, []);
 
+  const modelUrl = currentModel?.stream_url || currentModel?.model_url || '';
+  const isStreaming = !!(currentModel?.has_streaming || currentModel?.stream_url);
+  /**
+   * ★ 网格模型识别（2026-09-11）：
+   *   viewer26 定制版只 loadGsplat，仅渲染点云/3DGS（PLY/SPZ/SPLAT/KSPLAT/RAD/SOG/streaming），
+   *   **不支持 GLB/GLTF/OBJ/STL**（送进去必然黑屏）。而标注编辑器当前只有 iframe(viewer26)
+   *   一条渲染通道 → 网格模型（如「混元3D生成」的 .glb）打开就是空白画布。
+   *   这里提前识别，用于给出**可解释**的提示，而不是让用户面对黑屏反复怀疑 UI 出错。
+   */
+  const isMeshModel = useMemo(() => {
+    const bare = (modelUrl || '').split('?')[0].toLowerCase();
+    const ext = bare.includes('.') ? bare.slice(bare.lastIndexOf('.') + 1) : '';
+    return ['glb', 'gltf', 'obj', 'stl', 'fbx', 'dae', '3ds'].includes(ext);
+  }, [modelUrl]);
+
   // ★ 引擎就绪超时检测：viewer26 起不来时用户只见空白，这里在超时后上屏提示
   useEffect(() => {
-    if (!currentModel || engineReady) {
+    // ★ 网格模型的黑屏是"已知不支持"而非"加载失败" → 不报引擎加载失败，
+    //   改由下方 isMeshModel 提示说明原因（否则提示文案会误导排查方向）
+    if (!currentModel || engineReady || isMeshModel) {
       setViewerFailed(false);
       warnedRef.current = false;
       return;
@@ -203,10 +266,7 @@ export const EditorCanvas: React.FC = () => {
       setViewerFailed(true);
     }, VIEWER_READY_TIMEOUT);
     return () => window.clearTimeout(t);
-  }, [currentModel, engineReady, isZh, toast]);
-
-  const modelUrl = currentModel?.stream_url || currentModel?.model_url || '';
-  const isStreaming = !!(currentModel?.has_streaming || currentModel?.stream_url);
+  }, [currentModel, engineReady, isZh, toast, isMeshModel]);
 
   return (
     <div
@@ -371,6 +431,41 @@ export const EditorCanvas: React.FC = () => {
         <div className="aeed-empty">
           <span style={{ fontSize: 40 }}>📦</span>
           <span>{isZh ? '请选择一个模型开始标注' : 'Select a model to start annotating'}</span>
+          {/* ★ P0-1：空态必须给出路（原实现只有图标+文案，用户无任何可点入口） */}
+          <div style={{ display: 'flex', gap: 8, marginTop: 4, pointerEvents: 'auto' }}>
+            <button
+              className="aeed-btn aeed-btn-primary"
+              onClick={() => useEditorStore.getState().setShowSwitcher(true)}
+            >
+              🗂 {isZh ? '选择模型' : 'Choose model'}
+            </button>
+            <a
+              className="aeed-btn"
+              href="/admin/models"
+              target="_blank"
+              rel="noreferrer"
+              title={isZh ? '还没有公开模型？去模型库上传并公开' : 'No models yet? Open the model gallery'}
+            >
+              {isZh ? '模型库' : 'Gallery'}
+            </a>
+          </div>
+          <span style={{ fontSize: 11, opacity: 0.55, maxWidth: 320, textAlign: 'center' }}>
+            {isZh
+              ? '提示：模型需在模型库中标记为「公开」才会出现在此列表'
+              : 'Tip: models must be marked public to appear in this list'}
+          </span>
+        </div>
+      )}
+      {/* ★ 网格模型提示（2026-09-11）：viewer26 不支持 GLB/GLTF/OBJ/STL，黑屏属"引擎能力边界"而非故障
+          → 给出可执行出路，避免用户对着黑屏反复怀疑 UI/引擎出错 */}
+      {isMeshModel && currentModel && (
+        <div className="aeed-canvas-error" role="alert">
+          <span style={{ fontSize: 40 }}>🧊</span>
+          <span style={{ maxWidth: 460, textAlign: 'center', lineHeight: 1.8 }}>
+            {isZh
+              ? '该模型是网格模型（GLB / GLTF / OBJ / STL），标注编辑器目前仅支持点云 / 3DGS（PLY · SPZ · SPLAT · SOG · 流式）。请改选点云模型，或先用「模型工具」将它转换为 3DGS。'
+              : 'This is a mesh model (GLB / GLTF / OBJ / STL). The annotation editor supports point clouds / 3DGS only (PLY · SPZ · SPLAT · SOG · streaming). Please pick a point-cloud model, or convert this one to 3DGS in Model Tools.'}
+          </span>
         </div>
       )}
       {viewerFailed && (
@@ -398,10 +493,10 @@ export const EditorCanvas: React.FC = () => {
           <span style={{ fontSize: 11, opacity: 0.6 }}>{isZh ? '按 Esc 取消' : 'Esc to cancel'}</span>
         </div>
       )}
-      {/* ★ 数字孪生大屏 HUD（山海鲸式场景覆盖层）：面板绝对定位、可拖/缩放，数据驱动 */}
-      {showBigScreen && (
-        <TwinBigScreen binding={annotations.find((a) => selectedIds.has(a.id))?.binding} isZh={isZh} />
-      )}
+      {/* ★ 数字孪生大屏 HUD（山海鲸式场景覆盖层）：HUD 屏显态看板卡片，数据驱动
+          ★ P0-8：不再传 `binding`——该 prop 原先只喂给已删除的死组件 `TwinPanelCard`；
+          HUD 卡片（HudScreenCard）按自身标注的 datasetId 取数，与此无关 */}
+      {showBigScreen && <TwinBigScreen isZh={isZh} />}
     </div>
   );
 };

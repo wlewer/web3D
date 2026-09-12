@@ -38,6 +38,13 @@ export interface DashboardBinding {
   fields: Record<string, string>;
   /** 是否启用轮询（默认 5s；true 且 source 支持时定时刷新） */
   live?: boolean;
+  /**
+   * ★ 孪生实体 ID（S3 联动）：设置后取数会附带 `entity_id`，
+   * 且 3D 选中该实体时本区块优先刷新（下钻）。
+   */
+  entityId?: string;
+  /** ★ 告警阈值（S3）：绑定的数值指标超过它 → 区块显示告警态并广播 METRIC_ALERT */
+  alertAbove?: number;
 }
 
 /** chart / map 区块的可视化子类型 */

@@ -22,10 +22,18 @@ from app.models.convert_task import ConvertTask
 from app.models.render_engine import RenderEngine, RenderStrategy, RenderConfigSnapshot, OfficialRepo, INITIAL_OFFICIAL_REPOS, TenantEnginePolicy
 from app.models.audit_log import AuditLog
 from app.models.annotation import Annotation
+# 数字孪生看板：数据源连接（twin_datasources）+ 时序指标（metric_series）
+# 遗漏 import 会导致 schema_sync 不建表（见文件头「ORM 表遗漏」防线）
+from app.models.datasource import TwinDatasource  # noqa: F401
+from app.models.metric_series import MetricSeries  # noqa: F401
+from app.models.dashboard_layout import DashboardLayout  # noqa: F401
 # 以下两个文件曾被遗漏 import，导致 scene_templates / template_versions /
 # llm_model_configs 表未注册进 ORM，已在 v0.3 起强制补回
 from app.models.template import SceneTemplate, TemplateVersion  # noqa: F401
 from app.models.llm_model import LLMModelConfig  # noqa: F401
+# 3DGS 空间展厅：场景编排三表（scenes / scene_instances / scene_annotations）
+# 遗漏 import 会导致 schema_sync 不建表（见文件头「ORM 表遗漏」防线）
+from app.models.scene import Scene, SceneInstance, SceneAnnotation  # noqa: F401
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()

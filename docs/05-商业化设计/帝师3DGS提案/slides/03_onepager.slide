@@ -1,0 +1,52 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 80, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 32, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#F8FAFC' }}>一句话提案</Text>
+      </Box>
+    </Box>
+    <Box style={{
+      flex: 1,
+      flexDirection: 'column',
+      justifyContent: 'center',
+      alignItems: 'center',
+      gap: 20,
+    }}>
+      <Text style={{ fontSize: 18, color: '#94A3B8', letterSpacing: 4, textTransform: 'uppercase' }}>给帝师的一句话</Text>
+      <Text style={{
+        fontSize: 110,
+        fontWeight: 'bold',
+        lineHeight: 1.0,
+        letterSpacing: 16,
+        backgroundImage: 'linear-gradient(135deg, #F59E0B 0%, #FBBF24 100%)',
+        backgroundClip: 'text',
+        color: 'transparent',
+      }}>走进</Text>
+      <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#F8FAFC', textAlign: 'center', marginTop: 8 }}>
+        我能让你的观众<span style={{ color: '#F59E0B' }}>走</span>进你的直播间
+      </Text>
+      <Text style={{ fontSize: 24, color: '#94A3B8', textAlign: 'center' }}>从任意角度，看你卖的东西</Text>
+      <Box style={{
+        marginTop: 32,
+        background: 'linear-gradient(135deg, #F59E0B 0%, #FBBF24 100%)',
+        padding: '16px 40px',
+        borderRadius: 8,
+        boxShadow: '0 8px 32px rgba(245,158,11,0.25)',
+      }}>
+        <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#0F172A', textAlign: 'center' }}>价值先行：一场标杆项目验证效果，再定合作方式</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>03 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

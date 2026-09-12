@@ -18,7 +18,7 @@ export const TopBar: React.FC = () => {
     isZh, currentModel, save, saving, saveBanner,
     canUndo, undo, canRedo, redo, showSwitcher, setShowSwitcher, loadModels,
     drawMode, drawHint, completeDraw, cancelDraw,
-    setShowSettings,
+    setShowSettings, saveConflict, resolveConflictReload, forceSave,
   } = useEditorStore(useShallow((s) => ({
     isZh: s.isZh, currentModel: s.currentModel,
     save: s.save, saving: s.saving, saveBanner: s.saveBanner, canUndo: s.canUndo, undo: s.undo,
@@ -26,6 +26,7 @@ export const TopBar: React.FC = () => {
     loadModels: s.loadModels,
     drawMode: s.drawMode, drawHint: s.drawHint, completeDraw: s.completeDraw, cancelDraw: s.cancelDraw,
     setShowSettings: s.setShowSettings,
+    saveConflict: s.saveConflict, resolveConflictReload: s.resolveConflictReload, forceSave: s.forceSave,
   })));
 
   const token = (() => {
@@ -68,6 +69,18 @@ export const TopBar: React.FC = () => {
       <div className="aeed-spacer" />
       <div className="aeed-sep" />
       {saveBanner && <span className="aeed-banner">{saveBanner}</span>}
+      {/* ★ P0-7 并发冲突提示：保存被 409 拒绝时给出明确决策入口 */}
+      {saveConflict && (
+        <span className="aeed-banner aeed-banner-conflict" role="alert">
+          ⚠️ {isZh ? '标注已被他人更新' : 'Updated by others'}
+          <button className="aeed-btn aeed-btn-mini" onClick={() => resolveConflictReload()} disabled={saving}>
+            {isZh ? '重新载入' : 'Reload'}
+          </button>
+          <button className="aeed-btn aeed-btn-mini aeed-btn-primary" onClick={() => forceSave()} disabled={saving}>
+            {isZh ? '以我的为准' : 'Keep mine'}
+          </button>
+        </span>
+      )}
       {drawMode && (
         <>
           <span className="aeed-banner">{drawHint}</span>

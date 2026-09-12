@@ -11,30 +11,11 @@ import React, { useRef, useState } from 'react';
 import { exportAnnotation } from '../exportAnnotation';
 import * as echarts from 'echarts';
 import { useBindingData } from '../binding';
-import type { AnnotationBinding } from '../types/ModelAnnotationTypes';
-import { getHudPanel, type HudPanelDef } from './dashboardPanels';
+import { getHudPanel } from './dashboardPanels';
 import { getDataset, datasetToBinding } from '../dataset/datasetRegistry';
 import { DASHBOARD_TEMPLATES, templateIndexUrl } from '../../../../admin/modules/dashboard-templates/dashboardTemplates';
 import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
-
-interface TwinPanel {
-  id: string;
-  type: string;
-  x: number; y: number; w: number; h: number;
-  title?: string;
-}
-
-function usePanelChart(ref: React.RefObject<HTMLDivElement>, option: echarts.EChartsCoreOption | null) {
-  React.useEffect(() => {
-    if (!ref.current || !option) return;
-    const inst = echarts.getInstanceByDom(ref.current) || echarts.init(ref.current);
-    inst.setOption(option, true);
-    const onResize = () => inst.resize();
-    window.addEventListener('resize', onResize);
-    return () => { window.removeEventListener('resize', onResize); };
-  }, [ref, option]);
-}
 
 /** 8 个八角手柄（方向 / 位置 / 光标 / 拖动时如何改变 尺寸） */
 const HANDLES: { dir: string; x: number; y: number; cursor: string; moveTop: boolean; moveLeft: boolean; isCorner: boolean }[] = [
@@ -48,91 +29,17 @@ const HANDLES: { dir: string; x: number; y: number; cursor: string; moveTop: boo
   { dir: 'w', x: 0, y: 0.5, cursor: 'ew-resize', moveTop: false, moveLeft: true, isCorner: false },
 ];
 
-const PANEL_CSS = 'rgba(11,40,78,0.55)';
-const BORDER_CSS = '1px solid rgba(64,158,255,0.4)';
-
-const TwinPanelCard: React.FC<{
-  p: TwinPanel; def?: HudPanelDef; isZh: boolean; selected: boolean; fullscreen: boolean;
-  onSelect: () => void; onMove: (dx: number, dy: number) => void; onResize: (dir: string, dx: number, dy: number) => void;
-  onClose: () => void; onDuplicate: () => void; onFullscreen: () => void;
-  data: number[]; rows: any[];
-}> = ({ p, def, isZh, selected, fullscreen, onSelect, onMove, onResize, onClose, onDuplicate, onFullscreen, data, rows }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  const [more, setMore] = useState(false);
-  const [showData, setShowData] = useState(false);
-  const option = React.useMemo(() => def?.buildOption(data, isZh) ?? null, [def, data, isZh]);
-  usePanelChart(ref, option);
-
-  const startDrag = (e: React.MouseEvent, onDelta: (dx: number, dy: number) => void) => {
-    e.stopPropagation();
-    // ★ 修复飘逸：用【相邻两次事件增量】，一次移动只加一次（而非累计增量每次重加 → 面板飞走/消失）
-    let lastX = e.clientX, lastY = e.clientY;
-    const move = (ev: MouseEvent) => { onDelta(ev.clientX - lastX, ev.clientY - lastY); lastX = ev.clientX; lastY = ev.clientY; };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-  };
-
-  return (
-    <div
-      style={{ position: 'absolute', left: p.x, top: p.y, width: p.w, height: p.h, background: PANEL_CSS, border: BORDER_CSS, borderRadius: 8, overflow: 'visible', display: 'flex', flexDirection: 'column', boxShadow: fullscreen ? '0 0 40px rgba(0,0,0,0.6)' : '0 4px 18px rgba(0,0,0,0.4)', userSelect: 'none', zIndex: fullscreen ? 50 : 1 }}
-      onClick={onSelect}
-    >
-      {/* 标题栏 */}
-      <div
-        style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', background: 'rgba(8,28,56,0.7)', borderBottom: '1px solid rgba(64,158,255,0.25)', color: '#8fd3ff', fontSize: 12, fontWeight: 600, cursor: 'move' }}
-        onMouseDown={(e) => startDrag(e, onMove)}
-      >
-        <span style={{ width: 4, height: 12, background: '#36cfc9', borderRadius: 2, display: 'inline-block' }} />
-        <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.title ?? def?.labelZh ?? p.type}</span>
-        {/* 右侧三按钮：放大 / 查看数据 / ⋯ */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }} onClick={(e) => e.stopPropagation()}>
-          <button title={isZh ? '放大' : 'Expand'} style={{ background: 'transparent', border: 'none', color: '#8fd3ff', fontSize: 14, cursor: 'pointer', padding: 0 }} onClick={onFullscreen}>{fullscreen ? '⤡' : '⤢'}</button>
-          <button title={isZh ? '查看数据' : 'Data'} style={{ background: 'transparent', border: 'none', color: '#8fd3ff', fontSize: 13, cursor: 'pointer', padding: 0 }} onClick={() => setShowData((v) => !v)}>⊗</button>
-          <div style={{ position: 'relative' }}>
-            <button title="⋯" style={{ background: 'transparent', border: 'none', color: '#8fd3ff', fontSize: 15, cursor: 'pointer', padding: 0 }} onClick={() => setMore((v) => !v)}>⋯</button>
-            {more && (
-              <div style={{ position: 'absolute', right: 0, top: 22, background: '#0a1e38', border: '1px solid rgba(64,158,255,0.5)', borderRadius: 6, padding: 4, minWidth: 120, zIndex: 60, boxShadow: '0 6px 20px rgba(0,0,0,0.5)' }}>
-                {[['复制', onDuplicate], ['放大', onFullscreen], ['查看数据', () => setShowData(true)], ['隐藏', onClose], ['删除', onClose]].map(([label, fn]) => (
-                  <div key={label as string} onClick={() => { (fn as () => void)(); setMore(false); }} style={{ color: '#d6ecff', fontSize: 12, padding: '5px 8px', borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap' }} onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(64,158,255,0.2)')} onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}>
-                    {label as string}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-      {/* 图表 或 数据视图 */}
-      <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
-        {showData ? (
-          <div style={{ position: 'absolute', inset: 0, padding: 8, overflow: 'auto', color: '#cfe6ff', fontSize: 11 }}>
-            <div style={{ color: '#8fd3ff', fontWeight: 600, marginBottom: 4 }}>{isZh ? '数据' : 'Data'}</div>
-            {rows.length === 0 ? <div style={{ color: '#8fa3cc' }}>{isZh ? '暂无绑定数据(用 mock)' : 'No bound data (mock)'}</div>
-              : (<table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <tbody>
-                    {rows.slice(0, 14).map((r, i) => (
-                      <tr key={i}>
-                        <td style={{ padding: '2px 4px', color: '#8fa3cc' }}>{r.label}</td>
-                        <td style={{ padding: '2px 4px', color: '#36cfc9', textAlign: 'right' }}>{r.value}{r.unit ? ` ${r.unit}` : ''}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>)}
-          </div>
-        ) : <div ref={ref} style={{ position: 'absolute', inset: 0 }} />}
-      </div>
-      {/* 8 个八角圆点手柄（选中时显示） */}
-      {selected && HANDLES.map((h) => (
-        <div
-          key={h.dir}
-          onMouseDown={(e) => startDrag(e, (dx, dy) => onResize(h.dir, dx, dy))}
-          style={{ position: 'absolute', left: `${h.x * 100}%`, top: `${h.y * 100}%`, width: 10, height: 10, marginLeft: -5, marginTop: -5, background: '#fff', border: '2px solid #36cfc9', borderRadius: '50%', cursor: h.cursor, boxShadow: '0 0 6px rgba(0,0,0,0.6)', zIndex: 10 }}
-        />
-      ))}
-    </div>
-  );
-};
+/**
+ * ★ P0-8 已删除 `TwinPanelCard`（原 80 行）与仅供它使用的
+ * `TwinPanel` 类型、`usePanelChart`、`PANEL_CSS`/`BORDER_CSS` 常量。
+ *
+ * 删除理由（代码级证据）：该卡片的渲染入口由 `panels` state 驱动，而 `panels` 初值恒为 `[]`，
+ * 且**只有它自己的回调**会修改（onMove/onResize/onClose/onDuplicate 全部作用于已存在项），
+ * **不存在任何"新增面板"的入口** → 该组件运行时永不渲染 = 纯死代码。
+ * 附带问题：其菜单项「隐藏」实际执行的是 `onClose`（=删除），语义混用。
+ *
+ * 真正在用的「HUD 屏显态看板卡片」见下方 `HudScreenCard`（由标注 `screenMode==='hud'` 驱动）。
+ */
 
 /** HUD 屏显态看板卡片：屏幕空间可拖/缩放（8 角），看板内容（模板真实大屏 / 单面板图表） */
 const HudScreenCard: React.FC<{ ann: any; index: number; isZh: boolean }> = ({ ann, index, isZh }) => {
@@ -285,35 +192,25 @@ const HudScreenCard: React.FC<{ ann: any; index: number; isZh: boolean }> = ({ a
   );
 };
 
-export const TwinBigScreen: React.FC<{ binding?: AnnotationBinding; isZh?: boolean; datasetId?: string }> = ({ binding, isZh = true, datasetId }) => {
-  // ★ 默认不铺面板（对齐"不是初始化进来就有"）；面板由用户从模板库拖/选放置
-  const [panels, setPanels] = useState<TwinPanel[]>([]);
+/**
+ * 数字孪生大屏 HUD 覆盖层。
+ *
+ * ★ P0-8：移除 `binding` / `datasetId` 两个 prop——它们原先只被已删除的
+ * `TwinPanelCard` 消费（`dsBinding`/`rows`/`data` 全为死路径），移除后调用方
+ * （EditorCanvas）也不再需要传参，消除"传了没用的 prop"这一隐性契约。
+ * HUD 卡片的数据取自各自标注（`ann`）自身的绑定/数据集。
+ */
+export const TwinBigScreen: React.FC<{ isZh?: boolean }> = ({ isZh = true }) => {
+  /**
+   * ★ P0-8：已移除「浮动面板」整条死路径。
+   * 原 `panels` state 初值恒为 `[]`，且**只有 TwinPanelCard 自身的回调**会改它
+   * （onMove/onResize/onClose/onDuplicate 全部作用于已存在项），**没有任何入口能新增面板**
+   * → `views` 恒为空 → `TwinPanelCard` 与其工具条（⤢/⊗/⋯/菜单/8 手柄）**运行时永不渲染**，
+   * 属纯死代码（且「隐藏」菜单项还误接了删除语义）。现只保留真正在用的 HUD 屏显态卡片。
+   */
   // ★ HUD 屏显态看板：读取标注中 screenMode='hud' 的看板，渲染为屏幕空间可拖/缩放卡片
   const { annotations } = useEditorStore(useShallow((s) => ({ annotations: s.annotations })));
   const hudScreens = annotations.filter((a) => (a as any).type === 'screen' && (a as any).screenMode === 'hud');
-  const [selId, setSelId] = useState<string | null>(null);
-  const [fsId, setFsId] = useState<string | null>(null);
-  const ds = datasetId ? getDataset(datasetId) : undefined;
-  const dsBinding = React.useMemo(() => binding ?? (ds ? datasetToBinding(ds) : undefined), [binding, ds]);
-  const { rows } = useBindingData(dsBinding, 5000);
-  const data = React.useMemo(() => {
-    const nums = rows.map((r) => Number(r.raw)).filter((n) => Number.isFinite(n));
-    return nums.length ? nums.slice(0, 7) : [86, 42, 128, 64, 95, 71, 60];
-  }, [rows]);
-
-  const onResize = (id: string) => (dir: string, dx: number, dy: number) => setPanels((ps) => ps.map((p) => {
-    if (p.id !== id) return p;
-    let { x, y, w, h } = p;
-    const hObj = HANDLES.find((hh) => hh.dir === dir)!;
-    if (hObj.moveTop) { y += dy; h -= dy; }
-    if (hObj.moveLeft) { x += dx; w -= dx; }
-    if (dir.includes('s')) h += dy;
-    if (dir.includes('e')) w += dx;
-    if (w < 120) w = 120; if (h < 90) h = 90;
-    return { ...p, x, y, w, h };
-  }));
-
-  const views = fsId ? panels.filter((p) => p.id === fsId) : panels;
 
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', zIndex: 40 }}>
@@ -323,23 +220,6 @@ export const TwinBigScreen: React.FC<{ binding?: AnnotationBinding; isZh?: boole
           <HudScreenCard ann={a} index={i} isZh={isZh} />
         </div>
       ))}
-      {views.map((p) => {
-        const def = getHudPanel(p.type);
-        return (
-          <div key={p.id} style={{ pointerEvents: 'auto' }}>
-            <TwinPanelCard
-              p={p} def={def} isZh={isZh} selected={selId === p.id} fullscreen={fsId === p.id}
-              onSelect={() => setSelId(p.id)}
-              onMove={(dx, dy) => setPanels((ps) => ps.map((pp) => (pp.id === p.id ? { ...pp, x: Math.max(0, pp.x + dx), y: Math.max(0, pp.y + dy) } : pp)))}
-              onResize={onResize(p.id)}
-              onClose={() => setPanels((ps) => ps.filter((pp) => pp.id !== p.id))}
-              onDuplicate={() => setPanels((ps) => [...ps, { ...p, id: `p-${Date.now()}`, x: p.x + 20, y: p.y + 20 }])}
-              onFullscreen={() => setFsId((f) => (f === p.id ? null : p.id))}
-              data={data} rows={rows}
-            />
-          </div>
-        );
-      })}
     </div>
   );
 };

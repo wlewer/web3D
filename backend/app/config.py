@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     # DATABASE_URL: str = "postgresql://web3d_user:web3d_password_2025@localhost:5432/web3d"
     DATABASE_POOL_SIZE: int = 20
     DATABASE_MAX_OVERFLOW: int = 10
+
+    # ==================== 数据源端点安全（SSRF 防护）====================
+    # 逗号分隔域名白名单：命中则跳过「私网/保留地址」拒绝（用于确实要连内网
+    # 私有化数据源的部署场景）。默认空 = 全量走安全校验。
+    DATASOURCE_ENDPOINT_ALLOWLIST: str = ""
+
+    # ==================== 时序指标保留策略 ====================
+    # metric_series 保留天数（超过则可由清理端点/定时任务清除；防无限增长）
+    METRIC_SERIES_RETENTION_DAYS: int = 30
     
     # ==================== Redis配置 ====================
     # 开发环境禁用Redis（可选）

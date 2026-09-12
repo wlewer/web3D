@@ -1,8 +1,16 @@
 /**
  * ContextBar - 顶部上下文参数栏（Excel/PhotoShop 置顶思路 · UI 简洁化）
  *
- * ★ 选中标注时：常用参数（标题/颜色/大小/可见/锁定）抽到顶部一条（右侧只留 样式/数据/高级）。
- *   未选中时：显示当前工具提示。通用操作置顶，避免右侧臃肿。
+ * ★ 只在「有选中项」时渲染（无选中项 → 整行不占位）：
+ *   - 选中 1 个标注：常用参数置顶（标题 / 颜色 / 大小 / 可见 / 锁定）+ 编辑 / 删除
+ *   - 选中 ≥2 个：批量操作（锁定 / 解锁 / 隐藏 / 显示 / 删除）
+ *
+ * ★ 为什么彻底去掉「无选中」时的静态工具提示（如"📍 点击模型表面添加标注"）：
+ *   该提示在**空画布**上属误导，而"画布上到底有没有模型"没有可靠信号——
+ *   ① `currentModel` 会被 `loadModels` 的 `list[0]` **默认选中**而恒非空（顶栏因此显示模型名）；
+ *   ② `engineReady` 只代表 viewer26「查看器 UI 就绪」，模型未渲染/渲染失败时同样为真。
+ *   两者都判不出空画布 → 条件渲染仍会在空画布上亮起提示栏（用户两次反馈的根因）。
+ *   工具高亮已由左侧工具栏表达、放置引导由画布内的 pick hint 承担，此栏无需重复。
  */
 import React from 'react';
 import { useEditorStore } from './editorStore';
@@ -20,9 +28,9 @@ const btnS: React.CSSProperties = {
 };
 
 export const ContextBar: React.FC = () => {
-  const { isZh, annotations, selectedIds, activeTool, updateAnnotationUndo, batchUpdateAnnotations, deleteAnnotation, openEditModal, deleteSelected } =
+  const { isZh, annotations, selectedIds, updateAnnotationUndo, batchUpdateAnnotations, deleteAnnotation, openEditModal, deleteSelected } =
     useEditorStore(useShallow((s) => ({
-      isZh: s.isZh, annotations: s.annotations, selectedIds: s.selectedIds, activeTool: s.activeTool,
+      isZh: s.isZh, annotations: s.annotations, selectedIds: s.selectedIds,
       updateAnnotationUndo: s.updateAnnotationUndo, batchUpdateAnnotations: s.batchUpdateAnnotations,
       deleteAnnotation: s.deleteAnnotation, openEditModal: s.openEditModal,
       deleteSelected: s.deleteSelected,
@@ -32,6 +40,9 @@ export const ContextBar: React.FC = () => {
   // ★ 批量操作走 batchUpdateAnnotations：整体只压一条 undo（逐条 update 会压 N 条，撤销要按 N 次）
   const batchLock = (v: boolean) => batchUpdateAnnotations([...selectedIds], { locked: v });
   const batchVisible = (v: boolean) => batchUpdateAnnotations([...selectedIds], { visible: v });
+
+  // ★ 无选中项 → 这一栏不含任何可操作控件，纯占位 → 不渲染，回收整行垂直空间
+  if (!multi && !ann) return null;
 
   return (
     <div className="aeed-contextbar">
@@ -69,15 +80,7 @@ export const ContextBar: React.FC = () => {
           <button style={{ ...btnS, opacity: ann.locked ? 0.45 : 1 }} disabled={!!ann.locked} onClick={() => openEditModal(ann)} title={ann.locked ? (isZh ? '已锁定' : 'Locked') : undefined}>✏️ {isZh ? '编辑' : 'Edit'}</button>
           <button style={{ ...btnS, color: '#ff6b6b', opacity: ann.locked ? 0.45 : 1 }} disabled={!!ann.locked} onClick={() => deleteAnnotation(ann.id)}>🗑</button>
         </>
-      ) : (
-        <>
-          <span className="aeed-ctx-idle">
-            {activeTool === 'pin' ? (isZh ? '📍 点击模型表面添加标注' : 'Click model surface to add pin')
-              : activeTool === 'rect' || activeTool === 'measure' || activeTool === 'shape' ? (isZh ? '在模型上点击绘制' : 'Click to draw on model')
-              : (isZh ? '选中标注可置顶编辑常用参数' : 'Select an annotation to edit quick params')}
-          </span>
-        </>
-      )}
+      ) : null}
     </div>
   );
 };

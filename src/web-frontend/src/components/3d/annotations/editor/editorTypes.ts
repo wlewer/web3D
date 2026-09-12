@@ -49,14 +49,26 @@ export interface ToolSettings {
 /** 新建标注默认值（由工具设置面板修改） */
 export type ToolDefaults = Record<AnnotationType, Record<string, any>>;
 
+/**
+ * 新建标注默认值（由「新建标注的默认样式」面板修改）
+ *
+ * ★ P0-5-a 修复：原先这里是**第三真源**，且用的是**别名键**
+ * （`text.fontSize` / `text.bg` / `measure.unit` / `shape.stroke` / `rect.borderStyle` /
+ * `screen.screenType`）。它经 `store` 的 `resolveTypeDefaults()` 合并后会被
+ * **注入每一条新建标注** → 数据被污染：如 `text.fontSize` 与 `decorFontSize` 并存、
+ * `measure.unit:'cm'` 与真正的 `measureUnit:'m'` 互相打架，并被导出/同步到后端。
+ *
+ * 现改为**全空**：默认值唯一真源 = `annotationTypeSchema.defaults`；
+ * 本对象只承载**用户在设置面板里的覆盖**（键与标注字段同名）。
+ */
 export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
-  pin: { size: 24, color: '', animation: 'pulse', showNumber: true },
-  text: { fontSize: 13, bg: 'rgba(15,17,23,0.92)', align: 'left', bold: false },
-  measure: { unit: 'cm', decimals: 2, showPoints: true, showValue: true },
-  shape: { fill: '', stroke: '', borderStyle: 'solid', fillOpacity: 0.15 },
-  rect: { fill: '', stroke: '', borderStyle: 'solid', fillOpacity: 0.15 },
-  hazard: { size: 30, color: '#ff4757', animation: 'flash' },
-  screen: { size: 24, mediaOrientation: 'billboard', screenType: 'line' },
+  pin: {},
+  text: {},
+  measure: {},
+  shape: {},
+  rect: {},
+  hazard: {},
+  screen: {},
 };
 
 /** 标注扩展属性（PS 级） */
@@ -66,7 +78,13 @@ export interface ExtendedAnnotation extends ModelAnnotation {
   shadow?: boolean;
   strokeColor?: string;
   strokeWidth?: number;
-  animation?: 'none' | 'pulse' | 'bounce' | 'rotate';
+  /**
+   * ★ 动画取值：**与实现对齐**（原类型写的是 `none|pulse|bounce|rotate`，其中
+   * `bounce`/`rotate` 在 `annotationVisual.animClassOf` 里**不被识别** → 选了也没效果；
+   * 而真正支持的 `breathe`/`flash` 反而不在类型里 → 类型与实现长期漂移）。
+   * 现与 `annotationTypeSchema` 的动画下拉、`animClassOf` 的支持集完全一致。
+   */
+  animation?: 'none' | 'pulse' | 'breathe' | 'flash';
   locked?: boolean;
   visible?: boolean;
   order?: number;

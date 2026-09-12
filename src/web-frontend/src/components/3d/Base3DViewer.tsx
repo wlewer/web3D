@@ -24,7 +24,7 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';  // ✅ 对
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
 import { SmartCenteringEngine, type FitConfig } from './engines/SmartCenteringEngine';
-import { ModelLoader } from './engines/ModelLoader';
+import { ModelLoader, isSplatFormat } from './engines/ModelLoader';
 import type { ModelTransformParams } from '../../types/render-config';
 import { CameraManager, type CameraConfig } from './engines/CameraManager';
 import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoration';
@@ -103,6 +103,8 @@ export interface Base3DViewerProps {
   layout?: LayoutMode;      // 布局模式，默认 'featured'（影响极角限制和CSS）
   autoRotate?: boolean;     // 自动旋转，默认true
   enableControls?: boolean; // 启用控制器，默认true
+  /** 左下角操作提示（拖拽旋转·滚轮缩放…），默认显示；嵌入编辑器等场景可关闭 */
+  showControlsHint?: boolean;
   autoRotateSpeed?: number; // 自动旋转速度，默认1.0
   fov?: number;             // 视野角度(FOV)，默认50
 
@@ -180,8 +182,17 @@ export interface Base3DViewerProps {
 
 export interface Base3DViewerRef {
   getModel: () => THREE.Object3D | SplatMesh | null;
+  /**
+   * ★ 获取 THREE 场景根（供多模型组合挂载网格族模型：GLB/GLTF/STL/OBJ）
+   * 与 `getSplatHost()` 配对使用：网格挂 scene、高斯挂 sparkRenderer。
+   */
+  getScene: () => THREE.Scene | null;
+  /** ★ 获取高斯挂载点：SparkRenderer（可用时）否则回退 Scene */
+  getSplatHost: () => THREE.Object3D | null;
   /** ★ 获取相机对象（供热点标注系统投影使用） */
   getCamera: () => THREE.Camera | null;
+  /** ★ 获取标准轨道控制器实例（供外部变换 Gizmo 拖拽时互斥启停，避免相机与拖拽打架）。可选：旧的手工 ref 实现可不提供 */
+  getOrbitControls?: () => OrbitControls | null;
   /** ★ 获取模型当前世界缩放值（供热点标注系统 Pin 自然缩放） */
   getModelScale: () => number;
   /** ★ 世界坐标拾取：给定屏幕 clientX/clientY，返回模型表面世界坐标 + 可选表面法线（供热点标注系统复用） */
@@ -225,6 +236,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   layout = 'featured' as LayoutMode,
   autoRotate = true,
   enableControls = true,
+  showControlsHint = true,
   autoRotateSpeed = 1,
   fov = 50,
   // ★ 操控参数（第 22 轮新增）
@@ -1412,16 +1424,29 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
   /**
    * 从URL检测模型格式（降级方案）
+   *
+   * ★ 扩展名提取必须剥离 query/hash，否则 `/a.sog?t=1712` 会落在默认分支被当成 spz。
    */
   const detectFormat = useCallback((url: string): string => {
-    if (url.endsWith('.spz')) return 'spz';
-    if (url.endsWith('.splat')) return 'splat';
-    if (url.endsWith('.ply')) return 'ply';
-    if (url.endsWith('.glb')) return 'glb';
-    if (url.endsWith('.gltf')) return 'gltf';
-    if (url.endsWith('.stl')) return 'stl';
-    if (url.endsWith('.obj')) return 'obj';
-    return 'spz';
+    const clean = url.split(/[?#]/, 1)[0];
+    const file = clean.slice(clean.lastIndexOf('/') + 1);
+    const ext = file.includes('.') ? file.split('.').pop()!.toLowerCase() : '';
+
+    switch (ext) {
+      case 'spz':
+      case 'splat':
+      case 'sog':
+      case 'rad':
+      case 'ksplat':
+      case 'ply':
+      case 'glb':
+      case 'gltf':
+      case 'stl':
+      case 'obj':
+        return ext;
+      default:
+        return 'spz';
+    }
   }, []);
 
   /**
@@ -1451,13 +1476,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       return;
     }
 
-    const fmt = (modelFormat || '').toLowerCase() || detectFormat(modelUrl);
-    
-    if (fmt === 'spz' || fmt === 'splat') {
-      loadSplatModel();
-    } else if (fmt === 'ply') {
+    const fmt = (modelFormat || '').toLowerCase().replace(/^\./, '').trim() || detectFormat(modelUrl);
+
+    if (fmt === 'ply') {
       // ★ 修复：先尝试SplatMesh，失败自动降级标准PLY
       loadSplatWithFallback();
+    } else if (isSplatFormat(fmt)) {
+      // ★ 高斯族统一入口：spz / splat / sog / rad / ksplat（含 streaming 标记）
+      //   注意 .sog 走这里 —— 它是 Spark 原生支持的 PCSOGSZIP，不再是"必须 iframe"的例外
+      loadSplatModel();
     } else {
       // GLB/GLTF/STL/OBJ等使用Three.js场景加载
       loadGLBModel();
@@ -1713,6 +1740,26 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       controlsRef.current.autoRotate = autoRotate;
     }
   }, [autoRotate]);
+
+  // ★ [fix] 运行时模型变换（朝向/坐标系校正）变更后，重新应用到已加载模型
+  //   根因：Base3DViewer 原本只在「加载阶段」调用 applyModelTransform；编排器「纠正倒立」通过 prop
+  //   改 modelTransform 时，已挂载的 modelRef.current 不会被动更新，导致点击按钮“没反应”。
+  //   这里监听 effectiveModelTransform，加载完成后立即重应用变换 + 重新智能居中，让校正所见即所得。
+  useEffect(() => {
+    if (!modelLoaded || !modelRef.current) return;
+    applyModelTransform(modelRef.current, effectiveModelTransform);
+    // 朝向变化会改变包围盒朝向 → 重新智能居中，避免模型跑出视野 / 入地
+    if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig) {
+      smartFitCameraToObject(modelRef.current, cameraRef.current, canvasRef.current, {
+        margin,
+        trimThreshold: 0.05,
+        preferAxis: 'auto',
+        autoCenter: true,
+      });
+    }
+    wakeAnimationLoop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveModelTransform, modelLoaded]);
 
   // ✅ 新增：单独监听视野角度变化
   useEffect(() => {
@@ -2457,8 +2504,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     return {
       getModel: () => modelRef.current,
 
+      // ★ 获取场景根 / 高斯挂载点（供多模型组合：网格族挂 Scene，高斯族挂 SparkRenderer）
+      //   新增原因：此前外部只能靠 `getModel().parent` 猜 SparkRenderer、再 `.parent` 猜 Scene，
+      //   链路脆弱（SparkRenderer 降级移除后整条链断裂）。显式暴露后挂载点稳定可预期。
+      getScene: () => sceneRef.current,
+      getSplatHost: () => sparkRef.current ?? sceneRef.current,
+
       // ★ 获取相机（供热点标注系统投影使用）
       getCamera: () => cameraRef.current,
+
+      // ★ 获取标准轨道控制器（供 TransformControls 拖拽互斥：dragging 时 enabled=false）
+      getOrbitControls: () => controlsRef.current,
 
       // ★ 获取模型当前世界缩放（供热点标注系统做 Pin 自然缩放）
       //   优先读取 effectiveModelTransform.scale（外部传入的缩放意图，最可靠）
@@ -2795,7 +2851,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       )}
       
       {/* ✅ 对齐V2：控制提示（随相机模式动态变化） */}
-      {modelLoaded && enableControls && (
+      {modelLoaded && enableControls && showControlsHint && (
         <div style={{
           position: 'absolute',
           bottom: showCameraToolbar ? '56px' : '20px',

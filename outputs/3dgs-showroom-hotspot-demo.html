@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-page-node-id="LZtw6DSLFoWN8Bv4KZXjMx">
+<head data-page-node-id="D3uES6uCOYCn9s8xnXaTMj">
+<meta charset="UTF-8" data-page-node-id="5ouE2YfgmJXbCzOKGF0EW3">
+<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="PLL1GW4oroVYC8jXg79k6B">
+<title>3DGS 空间展厅 · 设计效果 Demo</title>
+<style>
+  :root {
+    --ink: #1a1a2e;
+    --paper: #f5f1e8;
+    --candy-yellow: #ffd23f;
+    --candy-pink: #ff6b9d;
+    --candy-blue: #4ecdc4;
+    --candy-purple: #a78bfa;
+    --candy-orange: #ff9f43;
+    --border: 3px solid var(--ink);
+    --shadow: 6px 6px 0 var(--ink);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 14px 24px;
+    border-bottom: var(--border);
+    background: var(--candy-yellow);
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px;
+  }
+  header h1 { font-size: 18px; font-weight: 800; letter-spacing: 1px; }
+  header .badge {
+    font-size: 12px; font-weight: 700; background: #fff;
+    border: 2px solid var(--ink); padding: 3px 10px; border-radius: 20px;
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+
+  /* ===== 主视口 ===== */
+  .viewport {
+    flex: 1; position: relative; overflow: hidden;
+    border-bottom: var(--border);
+    background: linear-gradient(180deg, #dfe9f3 0%, #f7f4ec 100%);
+    min-height: 480px;
+  }
+  .scene {
+    position: absolute; inset: -8%;
+    transition: transform 1.2s cubic-bezier(.4,0,.2,1);
+    transform-origin: 50% 60%;
+  }
+  .scene svg { width: 100%; height: 100%; display: block; }
+
+  /* ===== 热点 pin ===== */
+  .hotspot {
+    position: absolute; width: 40px; height: 40px;
+    margin: -20px 0 0 -20px; cursor: pointer;
+    transition: transform .25s; z-index: 5;
+  }
+  .hotspot:hover { transform: scale(1.25); z-index: 6; }
+  .hotspot .dot {
+    width: 40px; height: 40px; border-radius: 50%;
+    background: var(--candy-pink); border: var(--border);
+    box-shadow: 3px 3px 0 var(--ink);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 900; font-size: 16px; color: #fff;
+    animation: pulse 2s infinite;
+  }
+  .hotspot.active .dot { background: var(--candy-orange); }
+  @keyframes pulse {
+    0%,100% { box-shadow: 3px 3px 0 var(--ink), 0 0 0 0 rgba(255,107,157,.5); }
+    50%     { box-shadow: 3px 3px 0 var(--ink), 0 0 0 12px rgba(255,107,157,0); }
+  }
+  .hotspot .tip {
+    position: absolute; top: -34px; left: 50%; transform: translateX(-50%);
+    background: var(--ink); color: #fff; font-size: 12px; font-weight: 700;
+    padding: 4px 10px; border-radius: 6px; white-space: nowrap;
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .hotspot:hover .tip { opacity: 1; }
+
+  /* ===== 视角预设栏 ===== */
+  .viewpoints {
+    position: absolute; top: 16px; left: 16px; display: flex; gap: 8px; z-index: 10;
+    flex-wrap: wrap;
+  }
+  .vp-btn {
+    font-size: 13px; font-weight: 800; padding: 7px 14px;
+    background: #fff; border: var(--border); border-radius: 10px;
+    box-shadow: 3px 3px 0 var(--ink); cursor: pointer; transition: all .15s;
+  }
+  .vp-btn:hover { transform: translate(-1px,-1px); box-shadow: 4px 4px 0 var(--ink); }
+  .vp-btn.active { background: var(--candy-blue); }
+
+  /* ===== 信息卡 ===== */
+  .info-card {
+    position: absolute; top: 16px; right: 16px; width: 300px;
+    background: #fff; border: var(--border); border-radius: 14px;
+    box-shadow: var(--shadow); z-index: 20;
+    transform: translateX(360px); transition: transform .45s cubic-bezier(.4,0,.2,1);
+  }
+  .info-card.open { transform: translateX(0); }
+  .info-card .head {
+    padding: 12px 16px; border-bottom: var(--border); border-radius: 11px 11px 0 0;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .info-card .head h3 { font-size: 17px; font-weight: 900; }
+  .info-card .close {
+    width: 28px; height: 28px; border: 2px solid var(--ink); border-radius: 8px;
+    background: #fff; font-weight: 900; cursor: pointer; line-height: 1;
+  }
+  .info-card .body { padding: 14px 16px; }
+  .info-card .summary { font-size: 13px; line-height: 1.7; color: #333; margin-bottom: 12px; }
+  .info-card .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .info-card .tag {
+    font-size: 11px; font-weight: 700; padding: 3px 9px;
+    border: 2px solid var(--ink); border-radius: 14px; background: var(--paper);
+  }
+  .info-card .price { font-size: 22px; font-weight: 900; color: #e63946; margin-bottom: 14px; }
+  .info-card .price small { font-size: 13px; color: #666; font-weight: 400; }
+  .info-card .actions { display: flex; gap: 8px; }
+  .info-card .btn {
+    flex: 1; padding: 9px 0; font-size: 13px; font-weight: 800;
+    border: var(--border); border-radius: 10px; cursor: pointer;
+    box-shadow: 3px 3px 0 var(--ink); transition: all .15s; text-align: center;
+  }
+  .info-card .btn:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 var(--ink); }
+  .info-card .btn.primary { background: var(--candy-purple); color: #fff; }
+  .info-card .btn.ghost { background: #fff; }
+  .spec-row { display: flex; justify-content: space-between; font-size: 12px; padding: 6px 0; border-bottom: 1px dashed #ccc; }
+  .spec-row:last-of-type { border-bottom: none; }
+
+  /* ===== 底部商品栏 ===== */
+  .product-bar {
+    padding: 12px 24px; display: flex; align-items: center; gap: 12px;
+    background: var(--paper); overflow-x: auto;
+  }
+  .product-bar .label { font-size: 13px; font-weight: 900; white-space: nowrap; }
+  .p-chip {
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+    background: #fff; border: var(--border); border-radius: 12px;
+    box-shadow: 3px 3px 0 var(--ink); cursor: pointer; white-space: nowrap;
+    font-size: 13px; font-weight: 700; transition: all .15s;
+  }
+  .p-chip:hover { transform: translateY(-2px); }
+  .p-chip.active { background: var(--candy-yellow); }
+  .p-chip .sw { width: 14px; height: 14px; border: 2px solid var(--ink); border-radius: 4px; }
+
+  footer {
+    padding: 8px 24px 12px; font-size: 11px; color: #888;
+    border-top: 2px dashed #ccc; background: var(--paper);
+  }
+  footer b { color: var(--ink); }
+</style>
+</head>
+<body data-page-node-id="rGGx7b0MeRmUFIxXwDhmXy">
+
+<header data-page-node-id="rMwMHMAYpRurbDxDWwoiJe">
+  <h1 data-page-node-id="KA6iRj3GJkCTPpe0AAkLrR">🏠 3DGS 空间展厅 — 商品热点标注 · 设计效果</h1>
+  <span class="badge" data-page-node-id="dHWjaIAomgVvz2ewDGxFYh">交互 Demo · 点击热点体验</span>
+</header>
+
+<div class="viewport" data-page-node-id="CbxT3jweIu7Z6jRWtl9pCt">
+  <div class="scene" id="scene" data-page-node-id="SQwHUlxqJhEHWXNojSNeQe">
+    <!-- 房间场景（示意：实际为 3DGS splat 渲染） -->
+    <svg viewBox="0 0 1200 640" preserveAspectRatio="xMidYMid slice" data-page-node-id="5BlaCplQWHMBDNbwHaiLI7">
+      <!-- 后墙与地面 -->
+      <rect x="0" y="0" width="1200" height="380" fill="#e8e0d0" data-page-node-id="2VfxwcWchlP0FAmckSxR0h"/>
+      <rect x="0" y="380" width="1200" height="260" fill="#d9b98c" data-page-node-id="qTd8ByUeOLGe5EtcjmUeI4"/>
+      <line x1="0" y1="380" x2="1200" y2="380" stroke="#b99763" stroke-width="3" data-page-node-id="uJFit3YDNUIFWIu9M8EkVH"/>
+      <!-- 地板条纹 -->
+      <g stroke="#c8a274" stroke-width="2" opacity=".6" data-page-node-id="p7BkVDGEZo1IXWhy2dBI30">
+        <line x1="100" y1="640" x2="260" y2="380" data-page-node-id="ff1eH0PEGhr5nklnOwZRqh"/><line x1="350" y1="640" x2="450" y2="380" data-page-node-id="iXB9QxebamjUCxrEIyqBjB"/>
+        <line x1="600" y1="640" x2="640" y2="380" data-page-node-id="Eb7uWHMLGHcNr80GFqw4Lj"/><line x1="850" y1="640" x2="830" y2="380" data-page-node-id="gf4BDsAnUizPdKlvRX5C0y"/>
+        <line x1="1100" y1="640" x2="1020" y2="380" data-page-node-id="yeh5HiK2hEI5ruv55n4uNZ"/>
+      </g>
+      <!-- 窗户 -->
+      <rect x="80" y="80" width="180" height="150" rx="6" fill="#aed6f1" stroke="#1a1a2e" stroke-width="4" data-page-node-id="3Nk8bKBjXW79apsgbfoD0f"/>
+      <line x1="170" y1="80" x2="170" y2="230" stroke="#1a1a2e" stroke-width="4" data-page-node-id="sXSzFQ7hPtBcxfqhBew9wN"/>
+      <line x1="80" y1="155" x2="260" y2="155" stroke="#1a1a2e" stroke-width="4" data-page-node-id="RcoxZn0M7ksAyAYG4mQ6gQ"/>
+      <rect x="72" y="72" width="196" height="166" rx="8" fill="none" stroke="#1a1a2e" stroke-width="5" data-page-node-id="HG4khWCSOekiv97XkMRaPD"/>
+      <!-- 展示柜（右侧） -->
+      <rect x="880" y="200" width="260" height="230" fill="#c78f5e" stroke="#1a1a2e" stroke-width="4" data-page-node-id="ECzNT50ZdQEBVl9eqJYhaw"/>
+      <rect x="900" y="220" width="220" height="60" fill="#f5f1e8" stroke="#1a1a2e" stroke-width="3" data-page-node-id="NzyDDBrwpcFAmd1fnnWfX4"/>
+      <rect x="900" y="300" width="220" height="60" fill="#f5f1e8" stroke="#1a1a2e" stroke-width="3" data-page-node-id="oAie8j4yIcHfzqQtaEPdTw"/>
+      <rect x="900" y="380" width="220" height="30" fill="#a9713f" stroke="#1a1a2e" stroke-width="3" data-page-node-id="Bjd2xsXog9R8jcDZ25iEnt"/>
+      <!-- 柜内小物 -->
+      <path d="M960 270 q8-30 16 0 z" fill="#ff6b9d" stroke="#1a1a2e" stroke-width="2" data-page-node-id="ivsH5BD9EnVkTt4pnAXEER"/>
+      <rect x="1030" y="245" width="34" height="25" rx="3" fill="#4ecdc4" stroke="#1a1a2e" stroke-width="2" data-page-node-id="Pt7rOMgE7q2DMfD3fhTTS2"/>
+      <!-- 沙发（左下） -->
+      <g stroke="#1a1a2e" stroke-width="4" data-page-node-id="zoBWWJ1wO8o20zZ1tK20AT">
+        <rect x="120" y="420" width="300" height="110" rx="14" fill="#7f8fa6" data-page-node-id="K1dAmpAUDvVHr753rcRHGB"/>
+        <rect x="100" y="380" width="90" height="150" rx="14" fill="#8d9db6" data-page-node-id="2gCH5pJrQK0sDHn3fzOvPD"/>
+        <rect x="230" y="395" width="80" height="45" rx="10" fill="#a4b0be" data-page-node-id="PtNkz5hW0ZuHa0SpWLGT4C"/>
+        <rect x="320" y="395" width="80" height="45" rx="10" fill="#a4b0be" data-page-node-id="FrHLDv3VBbUmH7VEeHQ9YL"/>
+      </g>
+      <!-- 茶几 + 花瓶 -->
+      <rect x="540" y="470" width="220" height="18" rx="4" fill="#c78f5e" stroke="#1a1a2e" stroke-width="4" data-page-node-id="TFZ1XGGPX7j6yFDVkAHJF5"/>
+      <rect x="560" y="488" width="14" height="70" fill="#a9713f" stroke="#1a1a2e" stroke-width="3" data-page-node-id="zXYGsL3EnBa1be80OUPPHm"/>
+      <rect x="726" y="488" width="14" height="70" fill="#a9713f" stroke="#1a1a2e" stroke-width="3" data-page-node-id="rBEOs6PMcqNc6GYDk0ZKFt"/>
+      <path d="M610 430 q14-10 10-32 q18 6 20-14 q4 22 20 14 q-4 26 12 32 z" fill="#a78bfa" stroke="#1a1a2e" stroke-width="3" data-page-node-id="Q0lh10JHKWNj8w32tSpK9Y"/>
+      <rect x="616" y="448" width="38" height="24" rx="3" fill="#a78bfa" stroke="#1a1a2e" stroke-width="3" data-page-node-id="qCVEg4W0bJrD2G4zW5xpI1"/>
+      <!-- 工作台 + 台灯 + 音箱（左上角后区） -->
+      <rect x="430" y="300" width="240" height="14" fill="#8d6e4c" stroke="#1a1a2e" stroke-width="3" data-page-node-id="zFsvWlUXHWRXO21SLtbDFy"/>
+      <rect x="445" y="314" width="12" height="90" fill="#6d5335" stroke="#1a1a2e" stroke-width="3" data-page-node-id="GtzCdm6H6t9ceDHb3lFf2c"/>
+      <rect x="643" y="314" width="12" height="90" fill="#6d5335" stroke="#1a1a2e" stroke-width="3" data-page-node-id="M6Vi8PAAFZFuk4AKQ0GFHb"/>
+      <!-- 台灯 -->
+      <line x1="500" y1="300" x2="500" y2="250" stroke="#1a1a2e" stroke-width="4" data-page-node-id="J9PGvjyfeDOlZXJkDgY9rH"/>
+      <path d="M470 250 h60 l-12-34 h-36 z" fill="#ff9f43" stroke="#1a1a2e" stroke-width="3" data-page-node-id="7VZbegJ6IFdc97jvCIa7uL"/>
+      <!-- 音箱 -->
+      <rect x="590" y="252" width="34" height="48" rx="4" fill="#4ecdc4" stroke="#1a1a2e" stroke-width="3" data-page-node-id="WdeIvnxHbksgF0tqZlgXa3"/>
+      <circle cx="607" cy="270" r="7" fill="#1a1a2e" data-page-node-id="lQ0SEweNNaTH43MaKzR9lf"/>
+      <circle cx="607" cy="288" r="4" fill="#1a1a2e" data-page-node-id="fSLWPUxuOdCa4F8yJQjJT2"/>
+      <!-- 挂画 -->
+      <rect x="480" y="110" width="150" height="100" fill="#fff" stroke="#1a1a2e" stroke-width="5" data-page-node-id="0hSKuCnowgSECREeY26l4h"/>
+      <circle cx="530" cy="155" r="24" fill="#ffd23f" stroke="#1a1a2e" stroke-width="3" data-page-node-id="tmGXj9YlKhqDTGI1uCPbYO"/>
+      <path d="M560 175 l30-40 l30 40 z" fill="#7f8fa6" stroke="#1a1a2e" stroke-width="3" data-page-node-id="HDwrBPbGBOFBvRF1T9wR2Y"/>
+      <!-- 绿植 -->
+      <rect x="770" y="530" width="46" height="52" fill="#c78f5e" stroke="#1a1a2e" stroke-width="4" data-page-node-id="nPv4eY8JueptAYAKjlVvDr"/>
+      <path d="M793 530 q-40-50-10-80 q45 25 10 80" fill="#5faa68" stroke="#1a1a2e" stroke-width="3" data-page-node-id="UQ6sx9vDeGyjiviGcVCtuH"/>
+    </svg>
+
+    <!-- 热点（坐标对应场景内商品） -->
+    <div class="hotspot" style="left:29%;top:70%" data-p="sofa" data-page-node-id="sBwN2mOQfN3JmzMQESJ774"><div class="dot" data-page-node-id="oZsGHJo6jfDwXjXMlPjmWE">1</div><div class="tip" data-page-node-id="iqqAzUhws3QZu9NxAk5ZHU">极简懒人沙发</div></div>
+    <div class="hotspot" style="left:53%;top:66%" data-p="vase" data-page-node-id="HXpAKPjN3iFCPWR16NCpE2"><div class="dot" data-page-node-id="2QRjqpdTcjVacKu422yGJE">2</div><div class="tip" data-page-node-id="2VC20jVE84GwBmj0sUBALw">手作陶瓷花瓶</div></div>
+    <div class="hotspot" style="left:42%;top:42%" data-p="lamp" data-page-node-id="AkAwgFMBlfNhdytbzyjeFB"><div class="dot" data-page-node-id="OPGePbLk8Dt2SXzCPQKiW3">3</div><div class="tip" data-page-node-id="mNzxLjD1ErfQD9JVWcSG4r">琥珀氛围台灯</div></div>
+    <div class="hotspot" style="left:83%;top:44%" data-p="speaker" data-page-node-id="c1iIGTFihRLXDZnYxHLRcE"><div class="dot" data-page-node-id="68lbPinPF5gHnIJqb025op">4</div><div class="tip" data-page-node-id="lTpRajqlEOylcSIBVtQEx2">MINI 蓝牙音箱</div></div>
+  </div>
+
+  <!-- 视角预设 -->
+  <div class="viewpoints" data-page-node-id="iOFLfJyXjjP1UY1weSBDmw">
+    <button class="vp-btn active" data-vp="entry" data-page-node-id="V6HHp5uI3CjI7AYowMhgXb">🚪 入口全景</button>
+    <button class="vp-btn" data-vp="sofa" data-page-node-id="3D5uo2rohTpvuCjRxuiaKu">🛋️ 沙发区</button>
+    <button class="vp-btn" data-vp="desk" data-page-node-id="gDYA75zf51ttgFQEygBWQ9">💡 工作台</button>
+    <button class="vp-btn" data-vp="cabinet" data-page-node-id="zeLdFxoIcITGW57oxcTd3j">🏺 展示柜</button>
+  </div>
+
+  <!-- 商品信息卡 -->
+  <aside class="info-card" id="infoCard" data-page-node-id="fKomqQht5V6pGEBiE3dQjE">
+    <div class="head" id="cardHead" data-page-node-id="1898VDDrcaAtgzX43GsSmC">
+      <h3 id="cardTitle" data-page-node-id="3Fk7fowgkwgAf1C9gdLS0h">商品</h3>
+      <button class="close" onclick="closeCard()" data-page-node-id="OGt1HfqI5sW8I4MDSe8Kjo">✕</button>
+    </div>
+    <div class="body" data-page-node-id="YWheA2m6vvHF22WEt6FN9r">
+      <p class="summary" id="cardSummary" data-page-node-id="dfY7wJdB51a33W1UiswFd6"></p>
+      <div class="tags" id="cardTags" data-page-node-id="FqTNFUasIHeLw0lCJHTGkP"></div>
+      <div class="spec-row" data-page-node-id="oQ9g92xCiP4WbCW73CLNsh"><span data-page-node-id="6ChsZlztdkSOgmaeozCjAq">模型格式</span><span id="specFmt" data-page-node-id="F5VFee4Q23RyoXofh0YKSC"></span></div>
+      <div class="spec-row" data-page-node-id="08tDK0ZJFUVvUW6f9pJq49"><span data-page-node-id="9pnj7UcDrMubrnuD4iLU2Z">高斯点数</span><span id="specPts" data-page-node-id="WUEZkKVZVIAEUIqL3wSmT0"></span></div>
+      <div class="spec-row" data-page-node-id="n8xFKXWWnwKbfqeGiTLcCV"><span data-page-node-id="MvKBEYI5zTSBeHc4tyKCeQ">扫描来源</span><span id="specSrc" data-page-node-id="WUHrO0l5gPUVSU9wAvnXJD"></span></div>
+      <div class="price" id="cardPrice" style="margin-top:10px" data-page-node-id="TGVGZm7EX2A3GreDmMDG3s"></div>
+      <div class="actions" data-page-node-id="kveCTUfHFeVP5LRAya4WIn">
+        <button class="btn primary" data-page-node-id="0ndVSQrcitkpY1I2wveUOK">🔄 360° 独立预览</button>
+        <button class="btn ghost" data-page-node-id="Emuk5ISxDUWLAbLqoU2xl1">📄 查看详情</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- 底部商品栏 -->
+<div class="product-bar" data-page-node-id="2Ngeu0yYVF1m2kKQ0z1KvE">
+  <span class="label" data-page-node-id="qjtiUWyAQmWVxE9r0EXXbD">🏷️ 商品列表</span>
+  <div class="p-chip" data-p="sofa" data-page-node-id="mxlqoG4TvbIiJ0FurKpMah"><span class="sw" style="background:#7f8fa6" data-page-node-id="05ksxoK2X6wFnmdXg9K3DH"></span>懒人沙发</div>
+  <div class="p-chip" data-p="vase" data-page-node-id="ogfsQ0ZNX0OmQHDRriky4c"><span class="sw" style="background:#a78bfa" data-page-node-id="bLeA6Pu2OTg9jtSMpbaz2F"></span>陶瓷花瓶</div>
+  <div class="p-chip" data-p="lamp" data-page-node-id="2yk0xEmADQ4SDAGHyvTTiR"><span class="sw" style="background:#ff9f43" data-page-node-id="AWoUu2hiQZVeHW2HrRhVZq"></span>氛围台灯</div>
+  <div class="p-chip" data-p="speaker" data-page-node-id="mCbG5DUmpXNZcF5B05Y56N"><span class="sw" style="background:#4ecdc4" data-page-node-id="ZbwAePPVAvw0GZtG0q9A0J"></span>蓝牙音箱</div>
+</div>
+
+<footer data-page-node-id="o0V7ZISPLnxevGRqSJuivo">
+  <b data-page-node-id="bLssLNo9rKfBCQ1hcvSViy">设计要点</b>：① 编号热点常驻面向相机，悬停显示商品名 ② 点击热点 → 相机飞行聚焦 → 右侧滑入信息卡
+  ③ 底部商品栏与热点双向联动 ④ 视角预设一键巡航 ⑤ 实际实现中房间与商品均为 3DGS splat 实例渲染（本 Demo 用插画示意布局）
+</footer>
+
+<script>
+const PRODUCTS = {
+  sofa: {
+    title: "极简懒人沙发", color: "#ff6b9d",
+    summary: "整间客厅的核心单品。3DGS 实物扫描一体成型，360° 还原布艺纹理与软包质感，支持近距离查看缝线细节。",
+    tags: ["客厅", "布艺", "可拆洗"],
+    price: "¥1,299", fmt: "SOG（流式 LOD）", pts: "约 38 万",
+    src: "手机环绕实拍 60 帧", vp: "sofa",
+    cam: "scale(1.45) translate(9%, -6%)"
+  },
+  vase: {
+    title: "手作陶瓷花瓶", color: "#a78bfa",
+    summary: "茶几上的点睛之作。高精度扫描还原釉面高光与不规则手作轮廓，转动视角可见釉色随光照的细腻变化。",
+    tags: ["装饰", "陶瓷", "手作"],
+    price: "¥329", fmt: "SPZ", pts: "约 9 万",
+    src: "转台扫描 120 帧", vp: "entry",
+    cam: "scale(1.6) translate(-4%, -8%)"
+  },
+  lamp: {
+    title: "琥珀氛围台灯", color: "#ff9f43",
+    summary: "工作台照明主力。3DGS 完整保留灯罩透光效果，开启视角预设「工作台」即可看到灯下真实光影氛围。",
+    tags: ["照明", "金属", "暖光"],
+    price: "¥459", fmt: "SOG", pts: "约 12 万",
+    src: "双机位补拍", vp: "desk",
+    cam: "scale(1.7) translate(14%, 14%)"
+  },
+  speaker: {
+    title: "MINI 蓝牙音箱", color: "#4ecdc4",
+    summary: "展示柜在售单品。扫描还原织物网面与旋钮细节，支持在展柜语境中查看真实摆放比例与反光表现。",
+    tags: ["数码", "便携", "在售"],
+    price: "¥199", fmt: "PLY（已压缩）", pts: "约 6 万",
+    src: "展柜定点扫描", vp: "cabinet",
+    cam: "scale(1.5) translate(-18%, -2%)"
+  }
+};
+
+const scene = document.getElementById("scene");
+const card = document.getElementById("infoCard");
+
+function focusProduct(key) {
+  const p = PRODUCTS[key];
+  if (!p) return;
+  // 相机伪飞行（实际实现为 viewpoint 相机缓动）
+  scene.style.transform = p.cam;
+  // 填充信息卡
+  document.getElementById("cardTitle").textContent = p.title;
+  document.getElementById("cardSummary").textContent = p.summary;
+  document.getElementById("cardTags").innerHTML = p.tags.map(t => `<span class="tag">${t}</span>`).join("");
+  document.getElementById("specFmt").textContent = p.fmt;
+  document.getElementById("specPts").textContent = p.pts;
+  document.getElementById("specSrc").textContent = p.src;
+  document.getElementById("cardPrice").innerHTML = p.price + ' <small>扫码/点击查看详情</small>';
+  document.getElementById("cardHead").style.background = p.color;
+  card.classList.add("open");
+  // 联动高亮
+  document.querySelectorAll(".hotspot, .p-chip").forEach(el =>
+    el.classList.toggle("active", el.dataset.p === key));
+  // 视角栏联动
+  document.querySelectorAll(".vp-btn").forEach(b =>
+    b.classList.toggle("active", b.dataset.vp === p.vp));
+}
+
+function closeCard() {
+  card.classList.remove("open");
+  document.querySelectorAll(".hotspot, .p-chip").forEach(el => el.classList.remove("active"));
+}
+
+// 热点 / 底部商品栏 点击
+document.querySelectorAll(".hotspot, .p-chip").forEach(el =>
+  el.addEventListener("click", () => focusProduct(el.dataset.p)));
+
+// 视角预设
+const VP_CAM = {
+  entry:   "scale(1) translate(0,0)",
+  sofa:    PRODUCTS.sofa.cam,
+  desk:    PRODUCTS.lamp.cam,
+  cabinet: PRODUCTS.speaker.cam
+};
+document.querySelectorAll(".vp-btn").forEach(btn =>
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".vp-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    scene.style.transform = VP_CAM[btn.dataset.vp];
+    if (btn.dataset.vp !== "entry") closeCard();
+  }));
+</script>
+</body>
+</html>

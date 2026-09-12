@@ -1,0 +1,79 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    position: 'relative',
+    overflow: 'hidden',
+    background: '#0F172A',
+  }}>
+    <Box style={{
+      position: 'absolute',
+      top: -200,
+      right: -200,
+      width: 800,
+      height: 800,
+      borderRadius: '50%',
+      background: 'radial-gradient(circle, rgba(245,158,11,0.14) 0%, transparent 70%)',
+      zIndex: 0,
+    }} />
+    <Box style={{
+      position: 'absolute',
+      bottom: -160,
+      left: -160,
+      width: 600,
+      height: 600,
+      borderRadius: '50%',
+      background: 'radial-gradient(circle, rgba(59,130,246,0.12) 0%, transparent 70%)',
+      zIndex: 0,
+    }} />
+    <Box style={{
+      position: 'relative',
+      zIndex: 1,
+      width: '100%',
+      height: '100%',
+      padding: '56px 80px 32px 80px',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+    }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 48 }}>
+        <Text style={{
+          fontSize: 130,
+          fontWeight: 'bold',
+          color: 'rgba(245,158,11,0.18)',
+          lineHeight: 1,
+        }}>03</Text>
+        <Box style={{ flexDirection: 'column', gap: 12 }}>
+          <Text style={{ fontSize: 16, color: '#94A3B8', letterSpacing: 4, textTransform: 'uppercase' }}>Chapter Three</Text>
+          <Text style={{ fontSize: 52, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.2 }}>三步走合作模式</Text>
+          <Text style={{ fontSize: 20, color: '#94A3B8' }}>先轻后重，用结果换长期绑定</Text>
+          <Box style={{ width: 120, height: 5, background: 'linear-gradient(90deg, #F59E0B 0%, #06B6D4 100%)', borderRadius: 3 }} />
+        </Box>
+      </Box>
+      <Box style={{
+        padding: 26,
+        background: 'rgba(255,255,255,0.04)',
+        borderRadius: 12,
+        borderLeft: '4px solid #F59E0B',
+        flexDirection: 'row',
+        gap: 32,
+      }}>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>01 资源共建启动</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>双方各投入核心资源，帝师方以场景与内容授权参与，先看效果再谈投入。</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>02 矩阵号规模化</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>能力开放给矩阵号复用，沿用现有六四分成机制，不新增管理成本。</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>03 长期利益共同体</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>按实际价值协商分成，把单次交付变成持续绑定的合作关系。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+        <Text style={{ fontSize: 14, color: '#64748B' }}>09 / 17</Text>
+      </Box>
+    </Box>
+  </Box>
+</Slide>

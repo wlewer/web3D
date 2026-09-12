@@ -1,8 +1,28 @@
 /**
  * 统一模型加载器 - ModelLoader
- * 
+ *
  * 功能：支持多种3D模型格式的统一加载
- * 支持的格式：SPZ、GLB、GLTF、PLY、STL、OBJ
+ *
+ * 【格式支持矩阵】（与 Spark 2.1.0 的 SplatFileType 对齐，勿再凭印象增删）
+ * | 格式 | 加载方式 | 说明 |
+ * |:--|:--|:--|
+ * | spz | SplatMesh(fileType=SPZ) | 压缩高斯，16 字节/点 |
+ * | splat | SplatMesh(fileType=SPLAT) | 原始高斯，32 字节/点 |
+ * | sog | SplatMesh(fileType=PCSOGSZIP) | SuperSplat SOG **包**（ZIP：meta.json + webp 纹理） |
+ * | meta.json | SplatMesh(url, lod=quality) | 已解包的 PCSOGS 流式目录 |
+ * | rad | SplatMesh(fileType=RAD) | 分块流式高斯 |
+ * | ksplat | SplatMesh(fileType=KSPLAT) | 旧版压缩格式 |
+ * | ply | SplatMesh 优先，失败降级 THREE.Points | 高斯 PLY / 普通点云 |
+ * | glb / gltf | GLTFLoader | 网格模型；失败回退 ZIP/OBJ |
+ * | stl / obj | STLLoader / OBJLoader | 网格模型 |
+ * | fbx | 不支持 | 无可用加载器 |
+ *
+ * ★ 历史纠正（2026-09-11）：`.sog` 单文件曾被本文件显式抛错，声称"必须走 SuperSplat
+ *   viewer（iframe）"。这是**误判**——Spark 的 `getSplatFileTypeFromPath()` 明确把
+ *   `sog` 映射到 `SplatFileType.PCSOGSZIP`，`getSplatFileType()` 也能从 ZIP 魔数
+ *   （PK\x03\x04）识别为 `pcsogszip`。已实测：`models/ztx/大佛寺.sog` 等真实文件
+ *   经 Spark 官方检测函数均返回 `pcsogszip`。该假限制已移除。
+ *
  * 特点：
  * - 统一的进度回调
  * - 自动格式检测
@@ -20,7 +40,26 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
 
-export type ModelFormat = 'spz' | 'splat' | 'sog' | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' | 'lod-meta';
+export type ModelFormat =
+  | 'spz' | 'splat' | 'sog' | 'rad' | 'ksplat'   // 高斯族（SplatMesh）
+  | 'glb' | 'gltf' | 'ply' | 'stl' | 'obj' | 'fbx' // 网格/点云族
+  | 'lod-meta';
+
+/** 高斯族格式：SplatMesh 可直接加载（决定实例挂载到 SparkRenderer 还是 THREE.Scene） */
+export const SPLAT_FAMILY: readonly ModelFormat[] = ['spz', 'splat', 'sog', 'rad', 'ksplat', 'ply'];
+
+/**
+ * 判断格式是否属于「高斯族」（SplatMesh 可加载，须挂在 SparkRenderer 下）
+ * 注：`ply` 既可能是高斯 PLY 也可能是普通点云——由调用方按「优先 SplatMesh、
+ * 失败降级 THREE.Points」处理，此处归类为高斯族以走成功概率更高的路径。
+ */
+export function isSplatFormat(format?: string): boolean {
+  if (!format) return false;
+  const f = format.toLowerCase().replace(/^\./, '').trim();
+  if (f === 'streaming' || f === '3dgs') return true; // 流式标记（PCSOGS）
+  return (SPLAT_FAMILY as readonly string[]).includes(f);
+}
+
 export interface LoadProgress {
   progress: number;      // 进度百分比（0-100）
   stage: 'initializing' | 'loading' | 'processing' | 'rendering';  // 加载阶段
@@ -92,17 +131,20 @@ export class ModelLoader {
       switch (detectedFormat) {
         case 'splat':
           // ★ .splat 原始格式：使用 SplatFileType.SPLAT（非压缩，与 .spz 不同）
-          return await this.loadSPZ(url, onProgress, 'splat');
+          return await this.loadSplatBinary(url, onProgress, 'splat');
         case 'spz':
-          return await this.loadSPZ(url, onProgress, 'spz');
+          return await this.loadSplatBinary(url, onProgress, 'spz');
+        case 'rad':
+          return await this.loadSplatBinary(url, onProgress, 'rad');
+        case 'ksplat':
+          return await this.loadSplatBinary(url, onProgress, 'ksplat');
         case 'sog':
-          // SOG 有两种形态：
-          // 1. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ Spark SplatMesh 可加载
-          // 2. 未解包的 .sog 单文件 → 只能由 SuperSplat viewer 的 SogBundleParser 在 iframe 中加载
-          if (url.toLowerCase().endsWith('.sog')) {
-            throw new Error(
-              'SOG 单文件请通过 SuperSplat viewer（iframe）加载，Base3DViewer/Spark 不直接支持该封装格式。'
-            );
+          // SOG 有两种形态，必须分开处理：
+          // 1. **未解包的 .sog 单文件** —— SuperSplat SOG 包（ZIP：meta.json + webp 纹理）
+          //    Spark 原生支持：PCSOGSZIP。此前"必须走 iframe"是误判，已移除。
+          // 2. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ 走流式加载
+          if (this.isSogBundle(url)) {
+            return await this.loadSog(url, onProgress);
           }
           console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用原生 SplatMesh 流式加载');
           return await this.loadStream(url, onProgress);
@@ -128,59 +170,110 @@ export class ModelLoader {
   }
 
   /**
+   * 从 URL 提取小写扩展名
+   *
+   * ★ 必须剥离 query/hash：`/a.sog?t=1712`、`/a.glb#x` 这类带签名的地址
+   *   用 `url.split('.').pop()` 会得到 `sog?t=1712`，导致格式判定漂移。
+   *   （Spark 内部 getFileExtension 也是同样手法，保持一致。）
+   */
+  static extOf(url: string): string {
+    const clean = url.split(/[?#]/, 1)[0];
+    const file = clean.slice(Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\')) + 1);
+    const dot = file.lastIndexOf('.');
+    return dot > 0 ? file.slice(dot + 1).toLowerCase() : '';
+  }
+
+  /** 是否为「未解包的 .sog 单文件」（区别于指向 meta.json 的已解包目录） */
+  private static isSogBundle(url: string): boolean {
+    return this.extOf(url) === 'sog';
+  }
+
+  /**
    * 检测模型格式
    * 
    * @param url 模型URL
    * @returns 模型格式
    */
   private static detectFormat(url: string): ModelFormat {
-    const ext = url.split('.').pop()?.toLowerCase();
-    
-    if (ext === 'spz' || ext === 'splat') return ext as ModelFormat;
-    if (ext === 'sog') return 'sog';
-    if (ext === 'glb') return 'glb';
-    if (ext === 'gltf') return 'gltf';
-    if (ext === 'ply') return 'ply';
-    if (ext === 'stl') return 'stl';
-    if (ext === 'obj') return 'obj';
-    if (ext === 'fbx') return 'fbx';
+    const ext = this.extOf(url);
 
-    // 默认返回spz
-    console.warn(`⚠️ 无法检测格式，默认使用spz: ${url}`);
-    return 'spz';
+    switch (ext) {
+      case 'spz':
+      case 'splat':
+      case 'sog':
+      case 'rad':
+      case 'ksplat':
+      case 'glb':
+      case 'gltf':
+      case 'ply':
+      case 'stl':
+      case 'obj':
+      case 'fbx':
+        return ext;
+      case 'json':
+        // meta.json = 已解包的流式 PCSOGS 目录入口
+        return 'sog';
+      default:
+        console.warn(`⚠️ 无法检测格式，默认使用spz: ${url}`);
+        return 'spz';
+    }
   }
 
   /**
-   * 加载 SPZ/SPLAT 格式
-   *
-   * @param url 文件URL
-   * @param onProgress 进度回调
-   * @param format 'spz' | 'splat' — 显式指定格式，决定 SplatMesh 的 fileType
+   * 格式 → Spark fileType 映射（**唯一真源**）
+   * 新增高斯格式时只改这里，禁止在其他地方再散落 if-else 判断。
    */
-  private static async loadSPZ(
+  private static readonly SPLAT_FILE_TYPES: Partial<Record<ModelFormat, SplatFileType>> = {
+    spz: SplatFileType.SPZ,
+    splat: SplatFileType.SPLAT,
+    sog: SplatFileType.PCSOGSZIP,
+    rad: SplatFileType.RAD,
+    ksplat: SplatFileType.KSPLAT,
+  };
+
+  /**
+   * 加载高斯二进制单文件（spz / splat / sog / rad / ksplat）
+   *
+   * 两级策略：
+   *   ① URL 直连 —— 由 Spark 内部流式 fetch + 解析（内存占用最低，首选）
+   *   ② fileBytes —— 下载完整字节再交给 Spark（绕过 worker 的 URL 类型检测限制）
+   *
+   * @param format 必须显式传入：Spark 无法从 Worker 侧可靠推断二进制格式
+   */
+  private static async loadSplatBinary(
     url: string,
-    onProgress?: (progress: LoadProgress) => void,
-    format: 'spz' | 'splat' = 'spz'
+    onProgress: ((progress: LoadProgress) => void) | undefined,
+    format: ModelFormat,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
 
-    // ★ 根据 format 选择正确的 fileType（.splat 原始文件 ≠ .spz 压缩文件）
-    const splatFileType = format === 'splat' ? SplatFileType.SPLAT : SplatFileType.SPZ;
+    const fileType = this.SPLAT_FILE_TYPES[format] ?? SplatFileType.SPZ;
 
-    // ★ [fix] 先尝试直接 URL 加载（含 fileType 显式提示）
+    // ① URL 直连
     try {
       onProgress?.({ progress: 10, stage: 'loading' });
-
-      // 尝试方案1: URL 加载 + fileType 显式提示
-      const splat = await this.tryLoadSPZByUrl(url, onProgress, splatFileType);
-      return splat;
+      return await this.makeSplatMesh(url, onProgress, fileType, format);
     } catch (urlError) {
-      console.warn('⚠️ SPZ/SPLAT URL加载失败，尝试文件字节加载:', urlError);
+      console.warn(`⚠️ ${format} URL 加载失败，回退字节加载:`, urlError);
     }
 
-    // ★ 方案2: 下载原始字节后通过 fileBytes 加载（绕过 worker URL 检测限制）
+    // ② 下载字节后加载
     onProgress?.({ progress: 10, stage: 'loading' });
-    return this.tryLoadSPZByBytes(url, onProgress, splatFileType);
+    return this.loadSplatByBytes(url, onProgress, fileType, format);
+  }
+
+  /**
+   * 加载 `.sog` 单文件（SuperSplat SOG 包 = ZIP：meta.json + webp 纹理）
+   *
+   * 复用 loadSplatBinary 的两级策略；单独成方法是为了让调用点语义清晰
+   * （.sog 是「空间底模」最常用的格式，出问题时要能一眼定位）。
+   */
+  private static loadSog(
+    url: string,
+    onProgress?: (progress: LoadProgress) => void,
+  ): Promise<LoadResult> {
+    console.log('📦 检测到 SOG 单文件（ZIP 包），使用 Spark PCSOGSZIP 原生解析:', url);
+    return this.loadSplatBinary(url, onProgress, 'sog');
   }
 
   /**
@@ -215,7 +308,7 @@ export class ModelLoader {
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
           console.log('🌊 流式GSplat模型加载成功');
-          resolve({ model: splat, format: 'spz' });
+          resolve({ model: splat, format: 'sog' });
         }).catch(reject);
       } catch (error) {
         reject(error);
@@ -224,18 +317,19 @@ export class ModelLoader {
   }
 
   /**
-   * 方案1: 通过 URL 直接加载 SplatMesh（含 fileType 提示）
+   * 方案①：通过 URL 直接加载 SplatMesh（含显式 fileType）
    */
-  private static tryLoadSPZByUrl(
+  private static makeSplatMesh(
     url: string,
-    onProgress?: (progress: LoadProgress) => void,
-    fileType: SplatFileType = SplatFileType.SPZ
+    onProgress: ((progress: LoadProgress) => void) | undefined,
+    fileType: SplatFileType,
+    format: ModelFormat,
   ): Promise<LoadResult> {
     return new Promise((resolve, reject) => {
       try {
         const splat = new SplatMesh({
           url,
-          fileType,  // ★ 根据实际格式传入 SPZ 或 SPLAT
+          fileType,
           onProgress: (event) => {
             if (event.lengthComputable) {
               const progress = 10 + Math.round((event.loaded / event.total) * 80);
@@ -246,8 +340,8 @@ export class ModelLoader {
 
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          console.log(`✅ ${fileType}模型加载成功（方案1: URL）`);
-          resolve({ model: splat, format: fileType === SplatFileType.SPLAT ? 'splat' : 'spz' });
+          console.log(`✅ ${format} 模型加载成功（URL 直连 / fileType=${fileType}）`);
+          resolve({ model: splat, format });
         }).catch(reject);
       } catch (error) {
         reject(error);
@@ -256,31 +350,32 @@ export class ModelLoader {
   }
 
   /**
-   * 方案2: 下载原始字节后通过 fileBytes 加载
+   * 方案②：下载原始字节后通过 fileBytes 加载
    * 先下载完整文件，再以 ArrayBuffer 形式传给 SplatMesh，
    * 避免 worker 内部 fetch + 类型检测失败的问题
    */
-  private static async tryLoadSPZByBytes(
+  private static async loadSplatByBytes(
     url: string,
-    onProgress?: (progress: LoadProgress) => void,
-    fileType: SplatFileType = SplatFileType.SPZ
+    onProgress: ((progress: LoadProgress) => void) | undefined,
+    fileType: SplatFileType,
+    format: ModelFormat,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 20, stage: 'loading' });
-    
-    console.log('📥 下载SPZ文件原始字节...');
+
+    console.log(`📥 下载 ${format} 文件原始字节...`);
     const response = await fetch(url);
     if (!response.ok) {
       throw new Error(getT().viewer.downloadFailedHttp.replace('{{status}}', String(response.status)).replace('{{statusText}}', response.statusText));
     }
-    
+
     const contentLength = response.headers.get('content-length');
     const total = contentLength ? parseInt(contentLength) : 0;
-    
+
     // 流式下载，支持进度
     const reader = response.body?.getReader();
     const chunks: Uint8Array[] = [];
     let received = 0;
-    
+
     if (reader) {
       while (true) {
         const { done, value } = await reader.read();
@@ -295,8 +390,9 @@ export class ModelLoader {
       // 降级：直接获取全部
       const arrayBuffer = await response.arrayBuffer();
       chunks.push(new Uint8Array(arrayBuffer));
+      received = arrayBuffer.byteLength;
     }
-    
+
     // 合并所有 chunk
     const allBytes = new Uint8Array(received);
     let offset = 0;
@@ -304,21 +400,21 @@ export class ModelLoader {
       allBytes.set(chunk, offset);
       offset += chunk.length;
     }
-    
+
     onProgress?.({ progress: 85, stage: 'processing' });
-    console.log('✅ SPZ文件下载完成，大小:', received, 'bytes');
-    
-    // ★ 使用 fileBytes + 显式 fileType 创建 SplatMesh（Worker 无法从原始字节自动检测 .splat 格式）
+    console.log(`✅ ${format} 文件下载完成，大小:`, received, 'bytes');
+
+    // ★ 使用 fileBytes + 显式 fileType 创建 SplatMesh（Worker 无法从原始字节可靠推断格式）
     return new Promise((resolve, reject) => {
       try {
         const splat = new SplatMesh({ fileBytes: allBytes.buffer, fileType });
 
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
-          console.log(`✅ ${fileType}模型加载成功（方案2: 字节）`);
-          resolve({ model: splat, format: fileType === SplatFileType.SPLAT ? 'splat' : 'spz' });
+          console.log(`✅ ${format} 模型加载成功（字节 / fileType=${fileType}）`);
+          resolve({ model: splat, format });
         }).catch((err) => {
-          console.error(`❌ ${fileType}字节加载失败:`, err);
+          console.error(`❌ ${format} 字节加载失败:`, err);
           reject(err);
         });
       } catch (error) {

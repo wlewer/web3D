@@ -1,0 +1,89 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#3B82F6', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>技术背书与商业化路径</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 36, height: 500 }}>
+      <Box style={{
+        width: 320,
+        height: 500,
+        padding: 32,
+        borderRadius: 16,
+        background: 'linear-gradient(135deg, #3B82F6 0%, #06B6D4 100%)',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+      }}>
+        <Box>
+          <Text style={{ fontSize: 18, color: 'rgba(255,255,255,0.75)' }}>技术背书</Text>
+          <Text style={{ fontSize: 32, fontWeight: 'bold', color: '#FFFFFF', lineHeight: 1.2, marginTop: 16 }}>不是概念，<br />是已落地<br />的真实能力</Text>
+        </Box>
+        <Text style={{ fontSize: 18, color: '#FFFFFF', lineHeight: 1.5 }}>优先展示 Demo 与实拍，视觉冲击大于技术名词。</Text>
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'column', gap: 20 }}>
+        <Box style={{ flex: 1, flexDirection: 'row', gap: 16 }}>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #3B82F6', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>01 点开即看 · 无需插件</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>观众零门槛进入，SuperSplat / PlayCanvas 成熟渲染底座</Text>
+          </Box>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #06B6D4', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>02 低成本 · 快交付</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>外景素材批量生产，openSplat CPU 优化降本提速</Text>
+          </Box>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'row', gap: 16 }}>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #F59E0B', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>03 一次制作 · 多端复用</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>SPZ / PLY / GLB 全格式兼容，资产零浪费</Text>
+          </Box>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #3B82F6', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>04 千元机也流畅</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>高 / 中 / 低三级适配，不流失任何一位观众</Text>
+          </Box>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'row', gap: 16 }}>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #06B6D4', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>05 手机 + 小程序双端</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>Capacitor App 与微信小程序，观众在哪都能逛</Text>
+          </Box>
+          <Box style={{ flex: 1, padding: 14, background: '#1E293B', borderRadius: 10, borderLeft: '3px solid #F59E0B', flexDirection: 'column', gap: 6 }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>06 数字分身 · 自动生产</Text>
+            <Text style={{ fontSize: 14, color: '#94A3B8', lineHeight: 1.4 }}>混元 / 通义 / TRELLIS.2 / Gamba，大幅降低内容制作成本</Text>
+          </Box>
+        </Box>
+        <Box style={{ height: 110, background: '#1E293B', borderRadius: 10, padding: 16, flexDirection: 'row', gap: 16, alignItems: 'center' }}>
+          <Box style={{ flex: 1, flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+            <Text style={{ fontSize: 14, color: '#94A3B8' }}>短期</Text>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#06B6D4' }}>资源共建</Text>
+            <Text style={{ fontSize: 13, color: '#64748B' }}>案例背书</Text>
+          </Box>
+          <Box style={{ width: 1, height: 60, background: '#334155' }} />
+          <Box style={{ flex: 1, flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+            <Text style={{ fontSize: 14, color: '#94A3B8' }}>中期</Text>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#3B82F6' }}>单场 / 订阅</Text>
+            <Text style={{ fontSize: 13, color: '#64748B' }}>SaaS 收费</Text>
+          </Box>
+          <Box style={{ width: 1, height: 60, background: '#334155' }} />
+          <Box style={{ flex: 1, flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+            <Text style={{ fontSize: 14, color: '#94A3B8' }}>长期</Text>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>按价值分成</Text>
+            <Text style={{ fontSize: 13, color: '#64748B' }}>增量共享</Text>
+          </Box>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>14 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

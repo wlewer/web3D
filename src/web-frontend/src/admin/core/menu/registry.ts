@@ -36,11 +36,15 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // 看板模板可视化编辑器（MVP 闭环）：/admin/dashboard-templates/edit/:id
   '/admin/dashboard-templates/edit/:id': React.lazy(() => import('../../modules/dashboard-templates/DashboardEditorPage').then(m => ({ default: m.default }))),
+  // ★ 数据源管理（twin_datasources CRUD + 连接测试）
+  '/admin/datasources': React.lazy(() => import('../../modules/datasources/DatasourceManagerPage').then(m => ({ default: m.default }))),
   '/admin/ai/assistant': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.AiAssistantPage }))),
   '/admin/ai/models': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ModelConfigPage }))),
   '/admin/ai/logs': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ExecLogPage }))),
   // ★ 标注编辑器后台入口（复用腾空的 twin-dashboard 位置；复用前台组件，前后台同体验）
   '/admin/annotation-editor': React.lazy(() => import('../../../components/3d/annotations/editor/AnnotationEditorApp').then(m => ({ default: m.AnnotationEditorApp }))),
+  // ★ 展厅场景编排器（规格 D1：独立编排器页；产出 SceneManifest v3，前台三栏展厅即其消费端）
+  '/admin/scene-composer': React.lazy(() => import('../../modules/scene-composer').then(m => ({ default: m.SceneComposerPage }))),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）
@@ -70,6 +74,8 @@ export const componentKeyToRoute: Record<string, string> = {
   ModelConfigPage: '/admin/ai/models',
   ExecLogPage: '/admin/ai/logs',
   AnnotationEditor: '/admin/annotation-editor',
+  SceneComposer: '/admin/scene-composer',
+  DatasourceManager: '/admin/datasources',
 };
 
 // 根据 component_key 解析出可渲染的组件（菜单动态路由核心）

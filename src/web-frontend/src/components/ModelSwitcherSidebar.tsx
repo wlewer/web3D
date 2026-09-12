@@ -71,7 +71,9 @@ export function ModelSwitcherSidebar({
   defaultCollapsed = false,
   autoCollapseOnIdle = false,
 }: ModelSwitcherProps) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  // ★ P1-6：本组件文案走 i18n，新增引导链接必须同样双语（规范 §3.6 中英同时具备）
+  const isZhSide = String(language || '').startsWith('zh');
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
   // ★ 2026-08-06 折叠状态：用户点击或自动 idle 触发
@@ -100,8 +102,13 @@ export function ModelSwitcherSidebar({
         if (modelIds && modelIds.length > 0) {
           data = data.filter(m => modelIds.includes(m.id));
         }
-        // 只保留有流式渲染能力的模型（有 stream_url 或 meta.json）
-        data = data.filter(m => m.stream_url || m.has_streaming || m.format === 'streaming' || m.format === 'sog');
+        /**
+         * ★ P0-1：**不再**只保留流式模型。
+         * 原实现（`filter(m => m.stream_url || m.has_streaming || format∈{streaming,sog})`）
+         * 会把所有非流式模型（如普通 PLY）过滤掉，导致标注编辑器的「模型」抽屉
+         * 对这类模型显示**空列表**——用户点了也看不到任何东西，无从选择。
+         * 现改为全部展示，由下游按能力决定加载方式。
+         */
         setModels(data);
       })
       .catch(() => { if (!cancelled) setModels([]); })
@@ -252,7 +259,21 @@ export function ModelSwitcherSidebar({
         {loading ? (
           <div style={{ gridColumn: '1 / -1', padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarLoading}</div>
         ) : models.length === 0 ? (
-          <div style={{ gridColumn: '1 / -1', padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12 }}>{t.annotationEditor.sidebarNoModels}</div>
+          /* ★ P0-1：空列表必须给出路（原文案只有"无模型"，用户不知下一步） */
+          <div style={{ gridColumn: '1 / -1', padding: 20, textAlign: 'center', color: '#7f92b8', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+            <span>{t.annotationEditor.sidebarNoModels}</span>
+            <a
+              href="/admin/models"
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                color: '#93c5fd', fontSize: 12, textDecoration: 'underline',
+                padding: '4px 10px', border: '1px solid rgba(147,197,253,0.35)', borderRadius: 6,
+              }}
+            >
+              {isZhSide ? '去模型库上传并标记公开' : 'Upload & publish in Gallery'}
+            </a>
+          </div>
         ) : (
           models.map(model => (
             <button
