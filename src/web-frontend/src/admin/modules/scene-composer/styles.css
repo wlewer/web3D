@@ -139,6 +139,12 @@
 /* ── 面板通用 ── */
 .sc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
 
+/* 右栏顶部页签（实例属性 / 运营信息）：紧凑、贴顶、内容随面板滚动 */
+.sc-panel__tabs { padding: 4px 4px 0; }
+.sc-panel__tabs > .ant-tabs-nav { margin: 0 0 6px; }
+.sc-panel__tabs > .ant-tabs-nav .ant-tabs-tab { padding: 6px 2px; font-size: 13px; }
+.sc-panel__tabs > .ant-tabs-content-holder { padding: 0 12px 10px; }
+
 .sc-panel__section { padding: 10px 12px; border-bottom: 1px solid var(--sc-line); }
 .sc-panel__section--grow { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-bottom: none; }
 
@@ -189,7 +195,91 @@
   flex: 0 0 auto;
 }
 .sc-roomcard__thumb img { width: 100%; height: 100%; object-fit: cover; }
-.sc-roomcard__meta { min-width: 0; flex: 1 1 auto; }
+/* 底模卡片：可点击选中（默认态），选中时高亮——与实例卡片视觉语言一致 */
+.sc-roomcard { cursor: pointer; transition: border-color .15s, background .15s; }
+.sc-roomcard.is-active {
+  border-color: var(--sc-primary);
+  background: #f2f4ff;
+  box-shadow: 0 0 0 2px rgba(102, 126, 234, .12);
+}
+
+/* 默认机位信息块 */
+.sc-campose { font-size: 12px; color: var(--sc-text-sub); }
+.sc-campose__row { display: flex; gap: 6px; align-items: baseline; }
+.sc-campose__label { color: #8a91a8; }
+.sc-campose__val { font-family: ui-monospace, Menlo, Consolas, monospace; color: #2b3350; }
+.sc-campose__ops { display: flex; gap: 6px; margin-top: 8px; }
+
+/* 体检建议列表（折叠内） */
+.sc-issue-list { margin: 0; padding-left: 18px; font-size: 12px; color: #6b7590; line-height: 1.8; }
+
+/* 右栏折叠标题的「前台效果」副标签 + 流程提示（业务语言，去内部代号） */
+.sc-sub-label {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #99a1b8;
+}
+.sc-flow-hint {
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f5f7fd;
+  color: #667;
+}
+
+/* ── 场景体检（HealthIssues）── 内容缺口按商品聚合，每行可一键直达填写 ── */
+.sc-health { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.sc-health__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-text);
+}
+.sc-health__sub { font-size: 11px; font-weight: 400; color: #99a1b8; margin-left: auto; }
+.sc-health__group {
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+.sc-health__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: #f7f8fc;
+  border-bottom: 1px solid var(--sc-line);
+}
+.sc-health__alias { font-size: 13px; font-weight: 600; color: #2b3350; }
+.sc-health__count { font-size: 11px; color: #99a1b8; }
+.sc-health__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px dashed #eef0f6;
+}
+.sc-health__item:last-child { border-bottom: none; }
+.sc-health__text { flex: 1 1 auto; min-width: 0; font-size: 12px; color: #6b7590; line-height: 1.5; }
+/* 阻断项行内的「去修复」与内容缺口项内「去填写」按钮 */
+.sc-health__row { display: flex; align-items: center; gap: 8px; }
+.sc-health__row > span:first-child { flex: 1 1 auto; }
+.sc-roomcard__meta { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+.sc-roomcard__badge {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #eef1f8;
+  color: #5b6bb0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  line-height: 16px;
+}
+.sc-roomcard__ops { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .sc-roomcard__name {
   font-size: 13px;
   font-weight: 600;
@@ -197,7 +287,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sc-roomcard__sub { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
 
 /* ── 实例清单 ── */
 .sc-instlist { display: flex; flex-direction: column; gap: 6px; }
@@ -288,6 +377,25 @@
 .sc-stage__viewport > *:first-child { height: 100%; }
 
 .sc-stage__crosshair { position: absolute; inset: 0; cursor: crosshair; }
+
+/* 落点模式的操作提示条 */
+.sc-stage__modehint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: rgba(102, 126, 234, .92);
+  color: #fff;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .25);
+}
+
+/* 锚点脱离商品本体的历史坏数据：橙红警示 */
+.sc-pin.is-stale { background: #d4380d; box-shadow: 0 0 0 3px rgba(212, 56, 13, .25); }
 
 .sc-pins { position: absolute; inset: 0; pointer-events: none; }
 
@@ -464,6 +572,76 @@
   justify-content: center;
 }
 
+/* ── 模型选择：双列海报网格（2026-09-13 用户反馈单列太浪费空间）── */
+.sc-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+.sc-picker__card {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid #e6e9f2;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.sc-picker__card:hover {
+  border-color: var(--sc-primary);
+  box-shadow: 0 4px 14px rgba(102, 126, 234, .18);
+  transform: translateY(-1px);
+}
+.sc-picker__thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: #10131c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.sc-picker__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-picker__thumb .sc-picker__ph {
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: #8b94b3;
+  font-size: 13px;
+}
+.sc-picker__badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(16, 19, 28, .72);
+  color: #dfe4f5;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+}
+.sc-picker__meta { padding: 7px 9px 9px; }
+.sc-picker__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #232a45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-picker__file {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #949cb4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sc-manifest {
   max-height: 52vh;
   overflow: auto;
@@ -474,4 +652,25 @@
   font-size: 12px;
   line-height: 1.5;
   margin: 0;
+}
+
+/* 保存态条：只在「有未同步改动 / 保存失败 / 本地暂存」时出现，避免常驻噪音 */
+.sc-savebar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 12px;
+  background: #fffbe6;
+  border-bottom: 1px solid #ffe58f;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.sc-savebar__msg {
+  flex: 1;
+  min-width: 0;
+  color: #8c6d1f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

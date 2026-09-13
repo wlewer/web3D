@@ -12,6 +12,7 @@ export const zhCN = {
     home: '首页',
     gallery: '画廊',
     showcase: '示例',
+    spaceHalls: '空间展厅',
     week2: '组件测试',
     upload: '模型作品',
     generation: 'AI生成',

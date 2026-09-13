@@ -223,3 +223,9 @@ src/editor/
 /capture*
 /tmp-*
 /temp-*
+
+# 编译/测试临时输出与截图产物（09-13 提交清理）
+tsc_out.txt
+vitest_out.txt
+tests/artifacts/
+src/web-frontend/scripts/*.png

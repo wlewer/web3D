@@ -26,13 +26,125 @@ import { isStreamInstance } from '@/admin/modules/scene-composer/format';
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
 import { normalizeTransform } from '@/admin/modules/scene-composer/types';
+import type { SceneDocument } from '@/admin/modules/scene-composer/types';
+import { instanceMatrix } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
 
-/** 选中商品 → 相机原地聚焦（规格 §3.2：不切场景，保留空间认知） */
+/** 是否编排器预览模式（?preview=1） */
+function isPreviewMode(): boolean {
+  return new URLSearchParams(window.location.search).get('preview') === '1';
+}
+
+/** 读取编排器交接的当前文档（sessionStorage，含未保存编辑） */
+function readPreviewDoc(): SceneDocument | null {
+  try {
+    const raw = sessionStorage.getItem('showroom:preview-doc');
+    if (!raw) return null;
+    return (JSON.parse(raw) as { doc?: SceneDocument }).doc ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 编排文档 → 前台消费结构（预览专用）。
+ * ★ 为什么前端要自己派生一份：公开清单只服务**已发布**场景，草稿读不到，
+ *   预览就会与编辑脱节（用户实测："预览的效果跟编辑的没体现出来"）。
+ *   字段与后端 build_manifest 对齐；worldAnchor 这里用实例矩阵现算，够相机聚焦用。
+ */
+function manifestFromDoc(doc: SceneDocument): SceneManifest {
+  const worldOf = (t: SceneInstance['transform'], anchor: [number, number, number]) => {
+    const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null);
+    const v = new THREE.Vector3(...anchor).applyMatrix4(m);
+    return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))] as [number, number, number];
+  };
+
+  const products: ManifestProduct[] = doc.instances.map((it, i) => {
+    const t = normalizeTransform(it.transform);
+    return {
+      productKey: it.instanceId,
+      seq: it.hotspot?.seq ?? i + 1,
+      alias: it.alias,
+      model: {
+        modelId: it.model.modelId ?? null,
+        name: it.model.name ?? null,
+        url: it.model.url ?? null,
+        format: it.model.format ?? null,
+        streaming: !!it.model.streaming,
+        thumbnail: it.model.thumbnail ?? null,
+        // ★ 资产级朝向校正必须带上，否则预览里商品倒立（与编排器/公开清单消费同一字段）
+        modelTransform: it.model.modelTransform ?? null,
+      },
+      transform: { position: t.position, rotation: t.rotation, scale: t.scale },
+      fit: it.fit,
+      info: it.info,
+      notes: it.notes.map((n) => ({ id: n.id, title: n.title, anchor: n.anchor, worldAnchor: worldOf(t, n.anchor) })),
+      hotspot: it.hotspot
+        ? {
+            seq: it.hotspot.seq,
+            anchor: it.hotspot.anchor,
+            worldAnchor: worldOf(t, it.hotspot.anchor),
+            offsetAlong: it.hotspot.offsetAlong ?? 0,
+          }
+        : null,
+      // ★ 拍照海报 + 镜头坐标（预览左栏卡片使用）
+      posterImage: it.posterImage ?? null,
+      shotCamera: it.shotCamera
+        ? { position: it.shotCamera.position, target: it.shotCamera.target, zoom: it.shotCamera.zoom }
+        : null,
+    } satisfies ManifestProduct;
+  });
+
+  return {
+    manifestVersion: 3,
+    sceneId: doc.id,
+    name: doc.name,
+    generatedAt: new Date().toISOString(),
+    coordinateSystem: { unit: 'meter', upAxis: 'Y', rotationUnit: 'degree', rotationOrder: 'XYZ' },
+    room: doc.room
+      ? {
+          model: {
+            modelId: doc.room.model.modelId ?? null,
+            name: doc.room.model.name ?? null,
+            url: doc.room.model.url ?? null,
+            format: doc.room.model.format ?? null,
+            streaming: !!doc.room.model.streaming,
+            thumbnail: doc.room.model.thumbnail ?? null,
+            // ★ 优先级与编排器一致：场景级覆盖（「已纠正」）> 资产级校正
+            modelTransform: doc.room.overrideTransform ?? doc.room.model.modelTransform ?? null,
+          },
+          transform: (() => {
+            const t = normalizeTransform(doc.room!.transform);
+            return { position: t.position, rotation: t.rotation, scale: t.scale };
+          })(),
+          defaultCamera: doc.room.defaultCamera,
+          description: doc.room.description || undefined,
+        }
+      : null,
+    products,
+    stats: {
+      productCount: products.length,
+      hotspotCount: products.filter((p) => p.hotspot).length,
+      noteCount: products.reduce((s, p) => s + p.notes.length, 0),
+    },
+    cruise: doc.cruise,
+  };
+}
+
+/** 选中商品 → 相机聚焦：★ 拍过照的商品飞到「拍摄机位」（所见即海报），否则按锚点/实高推算 */
 function flyToProduct(viewer: Base3DViewerRef | null, cam: THREE.Camera | null, p: ManifestProduct) {
-  if (!viewer || !cam) return;
+  if (!viewer) return;
+  if (p.shotCamera) {
+    viewer.loadCameraConfig({
+      position: p.shotCamera.position,
+      target: p.shotCamera.target,
+      zoom: p.shotCamera.zoom ?? 1,
+    });
+    return;
+  }
+  if (!cam) return;
   const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
   const target = new THREE.Vector3(...anchor);
   // 观察距离：有实高按实高推（1.8 倍），否则 1.6m 兜底
@@ -55,48 +167,65 @@ export function ShowroomPage() {
 
   const [manifest, setManifest] = useState<SceneManifest | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!!sceneId);
+  // 预览模式即使没有 scene 参数也要渲染（数据来自编排器交接的草稿）
+  const preview = isPreviewMode();
+  const [loading, setLoading] = useState(!!sceneId || preview);
   const [ready, setReady] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [category, setCategory] = useState<string>('全部');
   const [cruising, setCruising] = useState(false);
+  // ★ 左右栏收缩：收起后中间画布占满整行（对标设计稿的圆形收折按钮）
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
 
   const viewerRef = useRef<Base3DViewerRef>(null);
   const camRef = useRef<THREE.Camera | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  // ── 拉取公开清单 ──
+  // ── 清单来源：预览模式优先用编排器交接的草稿（含未保存编辑），否则读公开发布清单 ──
   useEffect(() => {
-    if (!sceneId) return;
+    if (preview) {
+      const doc = readPreviewDoc();
+      if (doc) {
+        setManifest(manifestFromDoc(doc));
+        setLoadError(null);
+        setCruising(!!doc.cruise?.enabled);
+        setLoading(false);
+        console.info('[showroom] 预览模式：使用编排器当前草稿（未发布也能预览）');
+        return;
+      }
+      console.warn('[showroom] 预览模式但未取到草稿（sessionStorage 为空），回退公开清单');
+    }
+    if (!sceneId) {
+      // 预览模式但草稿缺失时无处可读（scene 参数也没有）→ 停在空态
+      setLoading(false);
+      return;
+    }
+    const ctrl = new AbortController();
     let cancelled = false;
     setLoading(true);
-    fetchPublicManifest(sceneId)
+    fetchPublicManifest(sceneId, ctrl.signal)
       .then((m) => {
         if (cancelled) return;
         setManifest(m);
         setLoadError(null);
         setCruising(!!m.cruise?.enabled);
       })
-      .catch((e: Error) => !cancelled && setLoadError(e.message))
+      .catch((e: Error) => {
+        if (cancelled) return;
+        // 卸载/切场景导致的中止不算错误；超时给可操作的提示
+        if (e.name === 'AbortError') return;
+        setLoadError(e.name === 'TimeoutError' ? '清单加载超时，请检查网络后重试' : e.message);
+      })
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
+      ctrl.abort(); // ★ 组件卸载/切场景：真正中断在途请求（不只是忽略结果）
     };
   }, [sceneId]);
 
   const products = manifest?.products ?? [];
-
-  // 分类 Tab（规格 §2 顶栏）
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    products.forEach((p) => p.info?.category && set.add(p.info.category));
-    return ['全部', ...Array.from(set)];
-  }, [products]);
-
-  const visibleProducts = useMemo(
-    () => (category === '全部' ? products : products.filter((p) => p.info?.category === category)),
-    [products, category],
-  );
+  // ★ 分类筛选随顶栏下线，列表直接展示全部已发布商品
+  const visibleProducts = products;
 
   // manifest 商品 → 编排器 SceneInstance 形状（挂载/投影 hook 的输入契约）
   const instances: SceneInstance[] = useMemo(
@@ -112,7 +241,7 @@ export function ShowroomPage() {
           streaming: !!p.model.streaming,
           thumbnail: p.model.thumbnail ?? undefined,
           // 资产级朝向校正（倒立修正等）——与编排器同构消费
-          modelTransform: (p.model as any).modelTransform ?? undefined,
+          modelTransform: p.model.modelTransform ?? undefined,
         },
         transform: normalizeTransform(p.transform),
         fit: p.fit,
@@ -125,6 +254,8 @@ export function ShowroomPage() {
           specs: p.info?.specs ?? [],
           summary: p.info?.summary ?? '',
         },
+        posterImage: p.posterImage ?? null,
+        shotCamera: p.shotCamera ? { id: `shot-${p.productKey}`, label: `${p.alias} 拍摄机位`, ...p.shotCamera } : null,
       })),
     [products],
   );
@@ -152,19 +283,139 @@ export function ShowroomPage() {
     viewerRef.current?.loadCameraConfig({ position: c.position, target: c.target, zoom: c.zoom ?? 1 });
   }, [ready, manifest]);
 
-  // 自动巡航：每 intervalMs 切下一件（规格 §3.5，展台无人值守）
+  // ── 自动巡航：飞到模型 → 360°环绕 → 下一件 → 循环（规格 §3.5 增强） ──
+  // 状态机：idle → (flyTo → pause → orbiting 360°) → next → loop
+  // 用户交互（滚轮/拖拽/点击）自动暂停；速度约 11s/圈（不要太快）
+  const cruiseRef = useRef({
+    token: 0,        // 递增令牌，用于取消上一轮动画
+    rafId: 0,
+    phase: 'idle' as 'idle' | 'orbiting',
+  });
+
+  /** 开始一轮巡航循环 */
+  const startCruiseCycle = useCallback(() => {
+    const st = cruiseRef.current;
+    st.token += 1;                       // 取消上一轮
+    const myToken = st.token;
+    if (products.length === 0) return;
+
+    const ORBIT_MS = 11000;              // 每圈 11 秒（不要太快）
+    const FLY_PAUSE_MS = 1000;           // 飞到位后停顿 1s 再开始环绕
+
+    let curIdx = selectedKey
+      ? Math.max(0, products.findIndex((p) => p.productKey === selectedKey))
+      : 0;
+
+    /** 飞向指定模型并准备环绕 */
+    const proceedTo = (idx: number) => {
+      if (st.token !== myToken || products.length === 0) return;
+      curIdx = idx % products.length;
+      const p = products[curIdx];
+      setSelectedKey(p.productKey);
+      flyToProduct(viewerRef.current, camRef.current, p);
+      st.phase = 'orbiting';
+
+      // 短暂停顿后启动环绕
+      setTimeout(() => {
+        if (st.token !== myToken) return;
+        beginOrbit(p);
+      }, FLY_PAUSE_MS);
+    };
+
+    /** 围绕模型 360° 平滑环绕 */
+    const beginOrbit = (p: ManifestProduct) => {
+      if (st.token !== myToken) return;
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!oc || !cam) { proceedTo(curIdx + 1); return; }
+
+      // ★ 环绕中心优先用模型视觉中心（Box3 世界空间中心），而非摆放原点
+      //   摆放原点(transform.position)可能偏离模型几何中心很多，导致"绕着空气转"
+      let center: THREE.Vector3;
+      const modelObj = viewerRef.current?.getModel();
+      if (modelObj) {
+        const box = new THREE.Box3().setFromObject(modelObj);
+        center = box.getCenter(new THREE.Vector3());
+        // Box3 为空（模型尚未渲染）时回退到锚点
+        if (!isFinite(center.x)) {
+          const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
+          center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
+        }
+      } else {
+        const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
+        center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
+      }
+
+      // 记录相机相对中心的极坐标（保持当前距离和高度）
+      const rel = cam.position.clone().sub(center);
+      const radius = Math.sqrt(rel.x * rel.x + rel.z * rel.z);
+      const height = rel.y;
+      const startAngle = Math.atan2(rel.x, rel.z);
+
+      const t0 = performance.now();
+
+      const step = () => {
+        if (st.token !== myToken || st.phase !== 'orbiting') return;
+        const oc2 = viewerRef.current?.getOrbitControls?.();
+        const cam2 = viewerRef.current?.getCamera();
+        if (!oc2 || !cam2) return;
+
+        const elapsed = performance.now() - t0;
+        const k = Math.min(elapsed / ORBIT_MS, 1);
+        const angle = startAngle + k * Math.PI * 2;   // 0 → 2π（一圈）
+
+        // 水平圆周运动，Y 轴高度不变
+        cam2.position.set(
+          center.x + Math.sin(angle) * radius,
+          center.y + height,
+          center.z + Math.cos(angle) * radius,
+        );
+        oc2.target.copy(center);
+        oc2.update();
+
+        if (k < 1) {
+          st.rafId = requestAnimationFrame(step);
+        } else {
+          // 一圈完毕 → 下一个模型
+          proceedTo(curIdx + 1);
+        }
+      };
+
+      st.rafId = requestAnimationFrame(step);
+    };
+
+    proceedTo(curIdx);
+  }, [products, selectedKey]);
+
+  /** 停止巡航 */
+  const stopCruise = useCallback(() => {
+    const st = cruiseRef.current;
+    st.token += 1;              // 让正在运行的 step/proceedTo 自行退出
+    st.phase = 'idle';
+    if (st.rafId) cancelAnimationFrame(st.rafId);
+    st.rafId = 0;
+  }, []);
+
+  // 巡航开关联动
   useEffect(() => {
-    if (!cruising || products.length === 0) return;
-    const t = setInterval(() => {
-      setSelectedKey((cur) => {
-        const idx = products.findIndex((p) => p.productKey === cur);
-        const next = products[(idx + 1) % products.length];
-        flyToProduct(viewerRef.current, camRef.current, next);
-        return next.productKey;
-      });
-    }, Math.max(manifest?.cruise?.intervalMs ?? 4000, 2000));
-    return () => clearInterval(t);
-  }, [cruising, products, manifest]);
+    if (cruising) startCruiseCycle();
+    else stopCruise();
+    return () => stopCruise();   // 卸载时清理
+  }, [cruising]);               // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ★ 用户交互自动暂停巡航（滚轮/指针操作 = 用户接管）
+  useEffect(() => {
+    if (!cruising) return;
+    const canvas = stageRef.current?.querySelector('canvas');
+    if (!canvas) return;
+    const seize = () => { if (cruising) setCruising(false); };
+    canvas.addEventListener('wheel', seize, { capture: true, once: true });
+    canvas.addEventListener('pointerdown', seize, { capture: true, once: true });
+    return () => {
+      canvas.removeEventListener('wheel', seize, { capture: true } as EventListenerOptions);
+      canvas.removeEventListener('pointerdown', seize, { capture: true } as EventListenerOptions);
+    };
+  }, [cruising]);                // eslint-disable-line react-hooks/exhaustive-deps
 
   // 键盘 ←/→ 上一件/下一件（规格 §3.5）
   useEffect(() => {
@@ -182,10 +433,21 @@ export function ShowroomPage() {
 
   const selected = products.find((p) => p.productKey === selectedKey) ?? null;
 
+  // ★ 沉浸模式（全屏）：收起左右面板让画布占满整行；退出时恢复进入前的面板状态
+  const immersive = !leftOpen && !rightOpen;
+  const savedPanelsRef = useRef<{ left: boolean; right: boolean } | null>(null);
+
   const toggleFullscreen = () => {
-    const el = stageRef.current?.parentElement;
-    if (document.fullscreenElement) document.exitFullscreen();
-    else el?.requestFullscreen?.();
+    if (immersive) {
+      const saved = savedPanelsRef.current;
+      setLeftOpen(saved?.left ?? true);
+      setRightOpen(saved?.right ?? true);
+      savedPanelsRef.current = null;
+    } else {
+      savedPanelsRef.current = { left: leftOpen, right: rightOpen };
+      setLeftOpen(false);
+      setRightOpen(false);
+    }
   };
 
   const resetView = () => {
@@ -195,7 +457,7 @@ export function ShowroomPage() {
   };
 
   // ── 缺参 / 加载中 / 失败 ──
-  if (!sceneId) {
+  if (!sceneId && !preview) {
     return (
       <div className="sr-empty">
         <h2>3DGS 空间展厅</h2>
@@ -224,60 +486,48 @@ export function ShowroomPage() {
 
   return (
     <div className="sr-page">
-      {/* 顶栏 */}
-      <header className="sr-topbar">
-        <div className="sr-topbar__brand">
-          <span className="sr-topbar__logo">3D</span>
-          <span className="sr-topbar__name">{manifest.name}</span>
-          <span className="sr-topbar__count">
-            {manifest.stats?.hotspotCount ?? 0} / {manifest.stats?.productCount ?? 0} 件商品
-          </span>
-        </div>
-        <nav className="sr-topbar__tabs">
-          {categories.map((c) => (
-            <button
-              key={c}
-              type="button"
-              className={`sr-tab${category === c ? ' is-active' : ''}`}
-              onClick={() => setCategory(c)}
-            >
-              {c}
-            </button>
-          ))}
-        </nav>
-        <div className="sr-topbar__actions">
-          <button type="button" className={`sr-act${cruising ? ' is-active' : ''}`} onClick={() => setCruising((v) => !v)}>
-            {cruising ? '停止巡航' : '自动巡航'}
-          </button>
-          <button type="button" className="sr-act" onClick={toggleFullscreen}>
-            全屏
-          </button>
-        </div>
-      </header>
+      {/* ★ 顶栏已移除：场景标识冗余（画布即全部），巡航/全屏走画布右下角 FAB，
+          分类筛选随顶栏一并下线（当前按发布内容全量展示） */}
 
       <div className="sr-body">
-        {/* 左栏：标注（商品）列表 */}
-        <aside className="sr-left">
+        {/* 左栏：标注（商品）列表（可收缩） */}
+        <aside className={`sr-left${leftOpen ? '' : ' is-collapsed'}`}>
           {visibleProducts.length === 0 && <p className="sr-left__empty">该分类下暂无商品</p>}
-          {visibleProducts.map((p) => (
+          {visibleProducts.map((p) => {
+            // ★ 海报优先：有拍照图用拍照图，否则回退到模型缩略图
+            const cardImg = p.posterImage || p.model.thumbnail || '';
+            return (
             <button
               key={p.productKey}
               type="button"
               className={`sr-card${p.productKey === selectedKey ? ' is-active' : ''}`}
-              onClick={() => select(p.productKey)}
+              onClick={() => select(p.productKey)} // select 内部已含「拍照机位优先」聚焦
             >
-              <span className="sr-card__seq">{String(p.seq).padStart(2, '0')}</span>
-              {p.model.thumbnail && (
-                <img className="sr-card__thumb" src={p.model.thumbnail} alt={p.alias} loading="lazy" />
+              {cardImg ? (
+                <img className="sr-card__poster" src={cardImg} alt={p.alias} loading="lazy" />
+              ) : (
+                <span className="sr-card__poster sr-card__poster--empty" aria-hidden />
               )}
-              <span className="sr-card__text">
+              <span className="sr-card__seq">{String(p.seq).padStart(2, '0')}</span>
+              <span className="sr-card__cat">{p.info?.category || '未分类'}</span>
+              <span className="sr-card__overlay">
                 <span className="sr-card__name">{p.alias}</span>
                 {p.info?.tagline && <span className="sr-card__tagline">{p.info.tagline}</span>}
-                <span className="sr-card__cat">{p.info?.category || '未分类'}</span>
               </span>
             </button>
-          ))}
+            );
+          })}
         </aside>
+
+        {/* 左栏收缩钮（贴栏缘、垂直居中；收起后留在画布左缘） */}
+        <button
+          type="button"
+          className={`sr-collapse sr-collapse--left${leftOpen ? '' : ' is-closed'}`}
+          title={leftOpen ? '收起左栏' : '展开左栏'}
+          onClick={() => setLeftOpen((v) => !v)}
+        >
+          {leftOpen ? '‹' : '›'}
+        </button>
 
         {/* 中栏：3DGS 主视口 */}
         <main className="sr-stage">
@@ -295,7 +545,7 @@ export function ShowroomPage() {
                   format: room.model.format ?? '',
                   streaming: room.model.streaming,
                 })}
-                modelTransform={(room.model as any).modelTransform ?? undefined}
+                modelTransform={room.model.modelTransform ?? undefined}
                 showTitle={false}
                 showStats={false}
                 autoRotate={false}
@@ -350,9 +600,14 @@ export function ShowroomPage() {
                   className={cruising ? 'is-active' : ''}
                   onClick={() => setCruising((v) => !v)}
                 >
-                  ▶
+                  {cruising ? '⏸' : '▶'}
                 </button>
-                <button type="button" title="全屏" onClick={toggleFullscreen}>
+                <button
+                  type="button"
+                  title={immersive ? '退出全屏' : '全屏'}
+                  className={immersive ? 'is-active' : ''}
+                  onClick={toggleFullscreen}
+                >
                   ⛶
                 </button>
               </div>
@@ -362,10 +617,22 @@ export function ShowroomPage() {
           )}
         </main>
 
-        {/* 右栏：商品详情 */}
+        {/* 右栏收缩钮 */}
+        <button
+          type="button"
+          className={`sr-collapse sr-collapse--right${rightOpen ? '' : ' is-closed'}`}
+          title={rightOpen ? '收起右栏' : '展开右栏'}
+          onClick={() => setRightOpen((v) => !v)}
+        >
+          {rightOpen ? '›' : '‹'}
+        </button>
+
+        {/* 右栏：商品详情（可收缩） */}
         <ProductPanel
           product={selected}
           seqLabel={selected ? String(selected.seq).padStart(2, '0') : undefined}
+          room={room ? { name: manifest.name, description: room.description } : null}
+          collapsed={!rightOpen}
         />
       </div>
     </div>

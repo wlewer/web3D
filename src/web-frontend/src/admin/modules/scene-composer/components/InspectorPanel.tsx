@@ -6,12 +6,16 @@
  *
  * @date 2026-09-11
  */
-import { Alert, Button, Collapse, Divider, Empty, Input, InputNumber, Popconfirm, Slider, Space, Tag, Tooltip, message } from 'antd';
-import { AimOutlined, DeleteOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
+import { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Slider, Space, Tabs, Tag, Tooltip, message } from 'antd';
+import { AimOutlined, CameraOutlined, DeleteOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth } from '../types';
+import { checkSceneHealth, ROOM_SELECTION_ID } from '../types';
+import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { CanvasTool } from './SceneCanvas';
 import { InstanceInfoFields } from './InstanceInfoFields';
+import { RoomPanel } from './RoomPanel';
 
 const AXES = [
   { key: 0, label: 'X', color: '#f5222d' },
@@ -19,34 +23,87 @@ const AXES = [
   { key: 2, label: 'Z', color: '#1677ff' },
 ] as const;
 
-export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool) => void }) {
-  const { doc, selected, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, removeNote } = useComposer();
+/**
+ * 海报压缩：离屏画布等比缩到 ≤maxWidth 宽，输出 JPEG。
+ * 失败/异常时原样返回原图（降级不阻断拍照）。
+ */
+function compressPoster(dataUrl: string, maxWidth = 960, quality = 0.85): Promise<string> {
+  return new Promise((resolve) => {
+    if (!dataUrl.startsWith('data:image')) { resolve(dataUrl); return; }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxWidth / (img.width || maxWidth));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { resolve(dataUrl); return; }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+export function InspectorPanel({
+  onToolChange,
+  viewerRef,
+  onOpenRoomPicker,
+  captureRef,
+}: {
+  onToolChange: (t: CanvasTool) => void;
+  viewerRef: React.RefObject<Base3DViewerRef>;
+  onOpenRoomPicker: () => void;
+  /** ★ 干净截图（隐藏 Gizmo 后截取）——由 SceneCanvas 注册，海报不带坐标箭头 */
+  captureRef?: React.MutableRefObject<(() => string) | null>;
+}) {
+  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote } = useComposer();
+
+  // 右栏页签受控：日常选中商品默认停在「实例属性」；点「去填写」时一键直达对应页签
+  const [tabKey, setTabKey] = useState('props');
+  const skipTabResetRef = useRef(false);
+  useEffect(() => {
+    // 由「去填写」触发的选中：保留目标页签，不重置
+    if (skipTabResetRef.current) {
+      skipTabResetRef.current = false;
+      return;
+    }
+    setTabKey('props');
+  }, [selectedId]);
+
+  // ★ 默认态 = 选中「空间底模」：右栏展示底模信息与机位，而不是一屏非阻断体检提示
+  if (selectedId === ROOM_SELECTION_ID) {
+    return <RoomPanel viewerRef={viewerRef} onOpenRoomPicker={onOpenRoomPicker} />;
+  }
 
   if (!selected) {
+    // 未选中任何实例：只显示一行发布状态 + 操作引导，不铺体检列表
     const issues = checkSceneHealth(doc);
+    const errors = issues.filter((it) => it.level === 'error');
+    const warns = issues.filter((it) => it.level !== 'error');
     return (
       <div className="sc-panel">
-        <div className="sc-panel__section sc-panel__section--grow">
-          <div className="sc-panel__title">场景体检</div>
-          {issues.length === 0 ? (
-            <Alert type="success" showIcon message="体检通过，可发布到前台" />
-          ) : (
-            <div className="sc-issues">
-              {issues.map((it, i) => (
-                <Alert
-                  key={i}
-                  type={it.level === 'error' ? 'error' : 'warning'}
-                  showIcon
-                  message={it.message}
-                  style={{ marginBottom: 8 }}
-                />
-              ))}
-            </div>
-          )}
-          <Divider plain style={{ fontSize: 12 }}>
-            选中左栏商品实例后在此编辑
-          </Divider>
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>未选中实例</span>} />
+        <div className="sc-panel__section sc-panel__section--grow" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 200 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+            <span style={{ fontSize: 13, color: '#8c8c8c' }}>发布</span>
+            {errors.length > 0 ? (
+              <Tag color="red">{errors.length} 项需处理</Tag>
+            ) : warns.length > 0 ? (
+              <Tooltip title={`选中左栏商品后右侧会提示「去填写」`}>
+                <Tag color="orange" style={{ cursor: 'help' }}>{warns.length} 项可补</Tag>
+              </Tooltip>
+            ) : (
+              <Tag color="green">可以发布</Tag>
+            )}
+          </div>
+          <p className="sc-hint" style={{ textAlign: 'center' }}>
+            选中左栏底模或商品实例<br />在此编辑属性与运营信息
+          </p>
         </div>
       </div>
     );
@@ -90,58 +147,146 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
     message.success(`已按 ${selected.fit.realHeightMm}mm 反推缩放 = ${scale.toFixed(4)}（原始高 ${originalH.toFixed(3)}m）`);
   };
 
+  /** ★ 拍照海报：截取当前画布（隐藏 Gizmo）+ 压缩 + 记录镜头坐标 */
+  const handleTakePhoto = async () => {
+    const vr = viewerRef.current;
+    if (!vr) { message.warning('3D 视图尚未就绪'); return; }
+    // ★ 用「干净截图」（SceneCanvas 注册：截图瞬间隐藏 Gizmo 箭头），海报不带 XYZ 工具
+    const raw = captureRef?.current ? captureRef.current() : vr.screenshot();
+    if (!raw) { message.error('截图失败，请重试'); return; }
+    // ★ 压缩：全画布 PNG 约 2.5MB/张，3 件商品就让发布清单膨胀到 7MB+（前台要下完 JSON 才能渲染）。
+    //   离屏画布缩到 ≤960px 宽、JPEG 0.85 → 约 150KB，左栏海报卡（约 260px 宽）完全够用。
+    const dataUrl = await compressPoster(raw);
+    if (!dataUrl) { message.error('截图失败，请重试'); return; }
+    const cam = vr.getCamera();
+    if (!cam) { message.error('读取相机位置失败'); return; }
+    // 构造 CameraPose：位置 = 相机当前位置；注视点优先用轨道控制器的 target（回位更精准）
+    const pos: [number, number, number] = [cam.position.x, cam.position.y, cam.position.z];
+    const oc = vr.getOrbitControls?.();
+    const t = oc
+      ? oc.target.clone()
+      : cam.position.clone().add(cam.getWorldDirection(new THREE.Vector3()));
+    const pose: import('../types').CameraPose = {
+      id: `shot-${selected!.instanceId}`,
+      label: `${selected!.alias} 拍摄机位`,
+      position: pos,
+      target: [t.x, t.y, t.z],
+    };
+    setPoster(selected!.instanceId, dataUrl, pose);
+    message.success('拍照成功！前台左栏卡片将使用此图');
+  };
+
   return (
     <div className="sc-panel">
-      <div className="sc-panel__section">
-        <div className="sc-panel__title">实例属性</div>
-        <Input
-          value={selected.alias}
-          onChange={(e) => updateAlias(selected.instanceId, e.target.value)}
-          placeholder="左栏卡片标题 / 场景内别名"
-        />
-        <div className="sc-hint">
-          <Tag color="purple">{selected.hotspot ? `编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号'}</Tag>
-          <span style={{ fontSize: 12, color: '#8c8c8c' }}>
-            源模型 {selected.model.name}（{selected.model.format}）
-          </span>
+      {/* ★ 拍照海报区（Tabs 上方，始终可见） */}
+      <div className="sc-panel__section" style={{ borderBottom: '1px solid #f0f0f0', paddingBottom: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: selected?.posterImage ? 8 : 0 }}>
+          <Button
+            size="small"
+            icon={<CameraOutlined />}
+            onClick={handleTakePhoto}
+          >
+            拍照
+          </Button>
+          <Tooltip title="截取当前 3D 画布作为左栏卡片海报，同时记录镜头位置（预览点击可跳转）">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
         </div>
+        {selected?.posterImage && (
+          <div style={{ position: 'relative', width: '100%', borderRadius: 6, overflow: 'hidden', border: '1px solid #e8e8e8' }}>
+            <img
+              src={selected.posterImage}
+              alt={`${selected.alias} 拍摄海报`}
+              style={{ width: '100%', height: 'auto', display: 'block' }}
+            />
+            <Tag color="blue" style={{ position: 'absolute', top: 6, right: 6, fontSize: 11 }}>已拍照</Tag>
+          </div>
+        )}
       </div>
 
-      <Collapse
-        ghost
-        defaultActiveKey={['transform', 'fit', 'hotspot', 'notes', 'info']}
+      {/* ★ v2 布局：顶部页签「实例属性 / 运营信息」——运营信息不再压在长列表底部需要滚动找 */}
+      <Tabs
+        size="small"
+        className="sc-panel__tabs"
+        activeKey={tabKey}
+        onChange={setTabKey}
         items={[
           {
-            key: 'transform',
-            label: '摆放变换（M2）',
+            key: 'props',
+            label: '实例属性',
             children: (
               <>
-                {AXES.map((ax) => (
+                <div className="sc-panel__section">
+                  <Input
+                    value={selected.alias}
+                    onChange={(e) => updateAlias(selected.instanceId, e.target.value)}
+                    placeholder="左栏卡片标题 / 场景内别名"
+                  />
+                  <div className="sc-hint">
+                    <Tag color="purple">{selected.hotspot ? `编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号'}</Tag>
+                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                      源模型 {selected.model.name}（{selected.model.format}）
+                    </span>
+                  </div>
+                </div>
+
+                {/* 一句话讲清四个区块的逻辑顺序——收进帮助图标，不占行 */}
+                <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>摆放流程</span>
+                  <Tooltip title="依次决定：摆在哪 → 多大 → 前台编号 → 细节标注">
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+                  </Tooltip>
+                </div>
+
+                <Collapse
+                  ghost
+                  // 默认只展开「摆在哪」和「前台编号」——这两项决定前台看得见的东西；
+                  // 真实尺寸/细节标注按需展开，右栏就不会一屏拉到底（简单高效）
+                  defaultActiveKey={['transform', 'hotspot']}
+                  items={[
+          {
+            key: 'transform',
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                位置与朝向
+                <Tooltip title="前台：商品摆在哪、朝哪边">
+                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                </Tooltip>
+              </span>
+            ),
+            children: (
+              <>
+                {AXES.map((ax) => {
+                  // ★ 滑杆范围按当前值动态扩展：硬编码 ±10 会让大场景（如 88m 机位）摆不出去
+                  const v = t.position[ax.key];
+                  const span = Math.max(10, Math.abs(v) + 5);
+                  return (
                   <div className="sc-field" key={ax.label}>
                     <label style={{ color: ax.color }}>{ax.label}</label>
                     <Slider
-                      min={-10}
-                      max={10}
+                      min={-span}
+                      max={span}
                       step={0.01}
-                      value={t.position[ax.key]}
-                      onChange={(v) => {
+                      value={v}
+                      onChange={(nv) => {
                         const next = [...t.position] as [number, number, number];
-                        next[ax.key] = v;
+                        next[ax.key] = nv;
                         updateTransform(selected.instanceId, { position: next });
                       }}
                     />
                     <InputNumber
                       size="small"
                       step={0.1}
-                      value={t.position[ax.key]}
-                      onChange={(v) => {
+                      value={v}
+                      onChange={(nv) => {
                         const next = [...t.position] as [number, number, number];
-                        next[ax.key] = Number(v ?? 0);
+                        next[ax.key] = Number(nv ?? 0);
                         updateTransform(selected.instanceId, { position: next });
                       }}
                     />
                   </div>
-                ))}
+                  );
+                })}
                 {/* 旋转 X/Y/Z（欧拉角·度）压缩为一行三格：与画布面板、Gizmo 同一契约，降低右栏高度 */}
                 <div className="sc-field">
                   <label>旋转</label>
@@ -180,6 +325,12 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
                     onChange={(v) => updateTransform(selected.instanceId, { scale: Number(v ?? 1) })}
                   />
                 </div>
+                <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <Tooltip title="想按实物大小摆放？展开下面的「真实尺寸」，填高度自动算缩放，比手调准。">
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                  </Tooltip>
+                  <span style={{ color: '#8c8c8c' }}>按实高摆放更准</span>
+                </div>
                 <Space wrap>
                   <Tooltip title="按模型包围盒底部贴合地面（不假定原点在几何中心，对不同导出工具都算得对）">
                     <Button
@@ -204,7 +355,14 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
           },
           {
             key: 'fit',
-            label: '尺度校准（§6.2 实高反推）',
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                真实尺寸
+                <Tooltip title="按实物高度自动定缩放">
+                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                </Tooltip>
+              </span>
+            ),
             children: (
               <>
                 <div className="sc-field">
@@ -232,7 +390,14 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
           },
           {
             key: 'hotspot',
-            label: '编号热点（M3 · 3D 锚定）',
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                前台编号
+                <Tooltip title="前台中栏的编号胶囊落点">
+                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                </Tooltip>
+              </span>
+            ),
             children: (
               <>
                 {selected.hotspot ? (
@@ -241,7 +406,12 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
                       局部坐标：
                       {selected.hotspot.anchor.map((n) => n.toFixed(3)).join(', ')}
                     </div>
-                    <div className="sc-hint">存实例局部坐标，移动/旋转/缩放实例都会自动跟随</div>
+                    <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                      <Tooltip title="存实例局部坐标，移动/旋转/缩放实例都会自动跟随">
+                        <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                      </Tooltip>
+                      <span style={{ color: '#8c8c8c' }}>坐标随实例自动跟随</span>
+                    </div>
                   </>
                 ) : (
                   <Alert type="warning" showIcon message="未落编号：前台中栏不会有该商品的编号胶囊" />
@@ -269,11 +439,24 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
           },
           {
             key: 'notes',
-            label: `子标注（${selected.notes.length}，对应前台「N 处标注」）`,
+            label: (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                细节标注
+                {selected.notes.length > 0 && <Tag color="blue" style={{ marginLeft: 0 }}>{selected.notes.length}</Tag>}
+                <Tooltip title="前台右栏「场景标注 N 处」">
+                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                </Tooltip>
+              </span>
+            ),
             children: (
               <>
                 {selected.notes.length === 0 ? (
-                  <div className="sc-hint">还没有子标注。切到「落子标注」后在中栏点模型表面添加。</div>
+                  <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <Tooltip title="切到「落子标注」工具后，在中栏点模型表面添加子标注">
+                      <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                    </Tooltip>
+                    <span style={{ color: '#8c8c8c' }}>暂无子标注</span>
+                  </div>
                 ) : (
                   selected.notes.map((n) => (
                     <div className="sc-note" key={n.id}>
@@ -301,10 +484,20 @@ export function InspectorPanel({ onToolChange }: { onToolChange: (t: CanvasTool)
           },
         ]}
       />
-
-      <InstanceInfoFields
-        value={selected.info}
-        onChange={(patch) => updateInfo(selected.instanceId, patch)}
+              </>
+            ),
+          },
+          {
+            key: 'info',
+            label: '运营信息',
+            children: (
+              <InstanceInfoFields
+                value={selected.info}
+                onChange={(patch) => updateInfo(selected.instanceId, patch)}
+              />
+            ),
+          },
+        ]}
       />
     </div>
   );

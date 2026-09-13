@@ -15,7 +15,7 @@
  *
  * @date 2026-09-12
  */
-import React, { useCallback, useRef, useState, useEffect } from 'react';
+import React, { useCallback, useRef, useState, useEffect, useMemo } from 'react';
 import { Alert, Empty, Tooltip, message, InputNumber } from 'antd';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -24,7 +24,11 @@ import { useComposer } from '../store';
 import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
+import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
+import { readInstanceTransform as readInstanceTransformCore } from '../transformMath';
 import { TARGET_DISPLAY_HEIGHT_M } from '../types';
+import { ROOM_SELECTION_ID } from '../types';
+import type { InstanceTransform } from '../types';
 
 /** 画布工具：选择 / 落编号热点 / 落子标注 */
 export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note';
@@ -39,19 +43,17 @@ interface LiveTransform {
   s: number;
 }
 
-/** Object3D 世界姿态 → 面板数值（欧拉取 THREE 默认 XYZ 序，转度） */
-function readLiveTransform(obj: THREE.Object3D): LiveTransform {
-  const r = obj.rotation;
-  return {
-    x: Number(obj.position.x.toFixed(3)),
-    y: Number(obj.position.y.toFixed(3)),
-    z: Number(obj.position.z.toFixed(3)),
-    rx: Number(((r.x * 180) / Math.PI).toFixed(1)),
-    ry: Number(((r.y * 180) / Math.PI).toFixed(1)),
-    rz: Number(((r.z * 180) / Math.PI).toFixed(1)),
-    s: Number(obj.scale.x.toFixed(3)),
-  };
-}
+/**
+ * Object3D 世界姿态 → **实例摆放数值**（位置/欧拉角·度/统一缩放）。
+ *
+ * ★ 必须用 basis（资产校正矩阵）的逆做还原：挂载对象姿态 = 实例姿态 ∘ 基准，
+ *   若直接回写 obj 的旋转，基准会被二次相乘 → 每拖一次模型就翻转/摇摆一次。
+ *   实现与测试见 transformMath.ts（往返一致性用例已钉死）。
+ */
+const readInstanceTransform = (obj: THREE.Object3D, basis: THREE.Matrix4 | null) => {
+  const v = readInstanceTransformCore(obj, basis);
+  return { x: v.position[0], y: v.position[1], z: v.position[2], rx: v.rotation[0], ry: v.rotation[1], rz: v.rotation[2], s: v.scale };
+};
 
 export function SceneCanvas({
   tool,
@@ -59,6 +61,7 @@ export function SceneCanvas({
   viewerRef: externalRef,
   transformMode,
   onTransformModeChange,
+  captureRef,
 }: {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
@@ -67,8 +70,10 @@ export function SceneCanvas({
   transformMode?: TransformMode;
   /** 变换模式切换回调 */
   onTransformModeChange?: (mode: TransformMode) => void;
+  /** ★ 干净截图（隐藏 Gizmo 后再截，海报不带坐标箭头）——由页面层创建并传给拍照按钮消费 */
+  captureRef?: React.MutableRefObject<(() => string) | null>;
 }) {
-  const { doc, selectedId, select, setHotspot, addNote, silent, commit } = useComposer();
+  const { doc, selectedId, selectSource, selectSeq, select, setHotspot, addNote, silent, commit } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
@@ -78,12 +83,20 @@ export function SceneCanvas({
 
   // ── TransformControls 状态 ──
   const tcRef = useRef<TransformControls | null>(null);
+  /** Gizmo 可视化 helper（干净截图时需要临时隐藏） */
+  const tcHelperRef = useRef<THREE.Object3D | null>(null);
   const tcAttachedRef = useRef<string | null>(null);
   const draggingRef = useRef(false);
   /** 最近一次命中 Gizmo 手柄的时间戳（画布 click 的点选豁免；时间戳天然自愈不会卡死） */
   const gizmoHitAtRef = useRef(0);
   /** 本次按下后 Gizmo 是否真实移动过（objectChange 触发过）——区分「点击」与「拖拽」，防 commit 污染 undo 栈 */
   const movedRef = useRef(false);
+  /** 变换模式镜像（TC 事件注册在空依赖 effect 中，直接读 prop 会拿到过期值） */
+  const transformModeRef = useRef<TransformMode>('translate');
+  transformModeRef.current = transformMode ?? 'translate';
+  /** 文档镜像（拖拽回调里读最新实例变换，用于"未拖字段保持原值"） */
+  const docRef = useRef(doc);
+  docRef.current = doc;
   /** 实时坐标（供属性面板展示和编辑） */
   const [liveCoords, setLiveCoords] = useState<LiveTransform | null>(null);
   /** 编辑中的坐标（InputNumber 未确认前不写入） */
@@ -121,7 +134,7 @@ export function SceneCanvas({
     [silent],
   );
 
-  const { status, worldToLocal, getObject3D, getMatrix } = useSceneInstances({
+  const { status, worldToLocal, getObject3D, getMatrix, getBasis } = useSceneInstances({
     viewerRef,
     ready,
     instances: doc.instances,
@@ -133,6 +146,26 @@ export function SceneCanvas({
   const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances: doc.instances, getMatrix });
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
+
+  // ★ 加载完成后应用**已记录的默认机位**：机位一旦记录就该停在这个位置，
+  //   而不是让引擎自动取景（用户实测："机位已经确定了，就应该在这个位置"）。
+  const camAppliedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const cam = room?.defaultCamera;
+    const key = `${room?.model.url ?? ''}|${cam ? cam.position.join(',') : 'none'}`;
+    if (!ready || !cam || camAppliedRef.current === key) return;
+    camAppliedRef.current = key;
+    const apply = () => {
+      try {
+        viewerRef.current?.loadCameraConfig({ position: cam.position, target: cam.target, zoom: cam.zoom ?? 1 });
+        console.info('[SceneCanvas] 已应用默认机位', { position: cam.position, target: cam.target });
+      } catch { /* 机位应用失败不阻断编辑 */ }
+    };
+    apply();
+    // 引擎可能在 onLoadComplete 之后自行取景，稍后压一次确保生效
+    const t = setTimeout(apply, 400);
+    return () => clearTimeout(t);
+  }, [ready, room?.defaultCamera, room?.model.url, viewerRef]);
 
   // ── TransformControls 生命周期管理 ──
   useEffect(() => {
@@ -160,6 +193,21 @@ export function SceneCanvas({
     const tcHelper = typeof (tc as any).getHelper === 'function'
       ? ((tc as any).getHelper() as THREE.Object3D)
       : (tc as unknown as THREE.Object3D);
+    tcHelperRef.current = tcHelper;
+
+    // ★ 干净截图：隐藏 Gizmo 后再截（海报里不该有坐标箭头），截完立即恢复
+    if (captureRef) {
+      captureRef.current = () => {
+        const helper = tcHelperRef.current;
+        const wasVisible = helper?.visible ?? false;
+        if (helper) helper.visible = false;
+        try {
+          return viewerRef.current?.screenshot() ?? '';
+        } finally {
+          if (helper) helper.visible = wasVisible;
+        }
+      };
+    }
 
     // ★ 只保留三根轴箭头（X红/Y绿/Z蓝），砍掉 XY/YZ/XZ 平面手柄与万能旋转球：
     //   平面手柄视觉噪音大、点击目标重叠易误触——从父节点摘除（渲染器不再绘制，
@@ -218,23 +266,25 @@ export function SceneCanvas({
       if (dragRaf) return;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
-        const t = readLiveTransform(obj);
-        setLiveCoords(t);
-
+        const cur = docRef.current.instances.find((it) => it.instanceId === id)?.transform;
+        if (!cur) return;
+        // ★ 回读必须先除资产基准，再按模式隔离字段：
+        //   移动模式绝不碰旋转/缩放 → "拖箭头时旋转数值纹丝不动"（消除摇摆与数值漂移）
+        const t = readInstanceTransform(obj, getBasis(id));
+        const mode = transformModeRef.current;
+        const next: InstanceTransform = {
+          position: mode === 'translate' ? [t.x, t.y, t.z] : cur.position,
+          rotation: mode === 'rotate' ? [t.rx, t.ry, t.rz] : cur.rotation,
+          scale: mode === 'scale' ? t.s : cur.scale,
+        };
+        setLiveCoords({
+          x: next.position[0], y: next.position[1], z: next.position[2],
+          rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
+          s: next.scale,
+        });
         silent((d) => ({
           ...d,
-          instances: d.instances.map((it) => {
-            if (it.instanceId !== id) return it;
-            return {
-              ...it,
-              transform: {
-                ...it.transform,
-                position: [t.x, t.y, t.z],
-                rotation: [t.rx, t.ry, t.rz],
-                scale: t.s,
-              },
-            };
-          }),
+          instances: d.instances.map((it) => (it.instanceId === id ? { ...it, transform: next } : it)),
         }));
       });
     });
@@ -251,18 +301,21 @@ export function SceneCanvas({
       const obj = tc.object as unknown as THREE.Object3D;
       if (!obj) return;
 
-      const t = readLiveTransform(obj);
+      const t = readInstanceTransform(obj, getBasis(id));
+      const mode = transformModeRef.current;
+      const cur = docRef.current.instances.find((it) => it.instanceId === id)?.transform;
       commit((d) => ({
         ...d,
         instances: d.instances.map((it) => {
           if (it.instanceId !== id) return it;
+          const base = cur ?? it.transform;
+          // 与拖拽中同构：除基准 + 模式隔离（未拖字段保持原值）
           return {
             ...it,
             transform: {
-              ...it.transform,
-              position: [Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))],
-              rotation: [Number(t.rx.toFixed(2)), Number(t.ry.toFixed(2)), Number(t.rz.toFixed(2))],
-              scale: Number(t.s.toFixed(4)),
+              position: mode === 'translate' ? [Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))] : base.position,
+              rotation: mode === 'rotate' ? [Number(t.rx.toFixed(2)), Number(t.ry.toFixed(2)), Number(t.rz.toFixed(2))] : base.rotation,
+              scale: mode === 'scale' ? Number(t.s.toFixed(4)) : base.scale,
             },
           };
         }),
@@ -295,16 +348,20 @@ export function SceneCanvas({
       try { scene.remove(tcHelper); } catch { /* ignore */ }
       try { tc.dispose(); } catch { /* ignore */ }
       tcRef.current = null;
+      tcHelperRef.current = null;
       tcAttachedRef.current = null;
+      if (captureRef) captureRef.current = null;
     };
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 选中实例变化 → 挂载/卸载 TC ──
+  //   ★ 只在「画布点选」（selectSource==='canvas'）时挂 Gizmo——左栏点击只做镜头定位，
+  //     不弹 XYZ 箭头（数值编辑走右栏属性面板，互不干扰）
   useEffect(() => {
     const tc = tcRef.current;
     if (!tc || !ready) return;
 
-    if (tool !== 'select' || !selectedId) {
+    if (tool !== 'select' || !selectedId || selectSource !== 'canvas') {
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
@@ -343,7 +400,7 @@ export function SceneCanvas({
 
     try { (viewerRef.current as any)?.wakeAnimationLoop?.(); } catch { /* ignore */ }
     console.log(`[SceneCanvas] 🎯 TC 已挂载到 "${selectedId}"`, { mode: transformMode });
-  }, [selectedId, tool, ready, getObject3D, transformMode, doc.instances]);
+  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode, doc.instances]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -416,70 +473,223 @@ export function SceneCanvas({
     }
   }, [selectedId, doc.instances, commit]);
 
-  // ── 选择拾取（SplatMesh 兼容）──
-  const pickInstanceAt = useCallback((clientX: number, clientY: number): string | null => {
-    const viewer = viewerRef.current;
-    if (!viewer) return null;
+  /**
+   * 构造「选择 / 落点」候选集：世界包围盒 + 判定中心 + 判定半径。
+   * 包围盒退化（高斯 SplatMesh 常见）时退化为实例原点 + 按实高估计的半径。
+   */
+  const buildCandidates = useCallback((): DropCandidate[] => {
+    const cands: DropCandidate[] = [];
+    for (const inst of doc.instances) {
+      const obj = getObject3D(inst.instanceId);
+      if (!obj) continue;
+      let box: THREE.Box3 | null = null;
+      try {
+        const b = new THREE.Box3().setFromObject(obj);
+        box = isUsableBox(b) ? b : null;
+      } catch { box = null; }
+      const center = box ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3(...inst.transform.position);
+      const radius = box
+        ? Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.05)
+        : Math.max(0.8, (inst.fit.modelHeightM ?? TARGET_DISPLAY_HEIGHT_M) * inst.transform.scale * 1.2);
+      cands.push({ id: inst.instanceId, box, center, radius });
+    }
+    return cands;
+  }, [doc.instances, getObject3D]);
 
-    // 策略 1：pickPoint + 包围盒
-    try {
-      const pick = viewer.pickPoint(clientX, clientY);
-      if (pick) {
-        let closestId: string | null = null;
-        let closestDist = Infinity;
-        for (const inst of doc.instances) {
-          const obj = getObject3D(inst.instanceId);
-          if (!obj) continue;
-          try {
-            const box = new THREE.Box3().setFromObject(obj);
-            if (box.containsPoint(pick.position)) {
-              const dist = box.getCenter(new THREE.Vector3()).distanceTo(pick.position);
-              if (dist < closestDist) { closestDist = dist; closestId = inst.instanceId; }
-            }
-          } catch { /* skip */ }
-        }
-        if (closestId) return closestId;
+  /** 屏幕坐标 → 相机射线（统一构造，选择与落点复用） */
+  const rayFromScreen = useCallback((clientX: number, clientY: number) => {
+    const camera = viewerRef.current?.getCamera();
+    const canvasEl = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
+    if (!camera || !canvasEl) return null;
+    const rect = canvasEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(
+      new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      ),
+      camera as THREE.Camera,
+    );
+    return { raycaster, camera: camera as THREE.Camera, rect };
+  }, [viewerRef]);
+
+  // ── 选择拾取：与落点共用双路径判定，但用**严格参数**避免「点旁边就选中」──
+  //   高斯商品包围盒退化时，"点选中" 靠屏幕距离判定，不再依赖 pickPoint（对 Spark 失效）
+  //   ★ 选中比落点严格：minAllowPx=25（vs 落点 70）、radiusScale=1.0（vs 落点 1.4）
+  const pickInstanceAt = useCallback(
+    (clientX: number, clientY: number): string | null => {
+      const ray = rayFromScreen(clientX, clientY);
+      if (ray) {
+        const picked = pickDropTarget({
+          raycaster: ray.raycaster,
+          camera: ray.camera,
+          width: ray.rect.width,
+          height: ray.rect.height,
+          px: clientX - ray.rect.left,
+          py: clientY - ray.rect.top,
+          candidates: buildCandidates(),
+          minAllowPx: 25,    // 选中要求更精确：必须点在模型本体附近（±25px 内）
+          radiusScale: 1.0,  // 不放大命中半径
+        });
+        if (picked.id) return picked.id;
       }
-    } catch { /* fallback */ }
+      // 不再做「唯一实例兜底」——点底模空白处不应自动选中商品
+      return null;
+    },
+    [rayFromScreen, buildCandidates, doc.instances, getObject3D],
+  );
 
-    // 策略 2：屏幕空间投影
-    try {
-      const camera = viewer.getCamera();
+  /** 飞行动画令牌：用户滚轮/按下即抢占相机，动画立即失效（输入永远赢过动画） */
+  const flyTokenRef = useRef(0);
+
+  /** 平滑飞到指定位姿：轨道目标 + 相机位置同步 lerp（easeOutCubic 350ms；OrbitControls 自带 min/max 钳制） */
+  const animateCameraTo = useCallback(
+    (endTarget: THREE.Vector3, endPos: THREE.Vector3) => {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
       const canvasEl = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
-      if (camera && canvasEl) {
-        const rect = canvasEl.getBoundingClientRect();
-        const perspCamera = camera instanceof THREE.PerspectiveCamera ? camera : null;
-        let bestId: string | null = null;
-        let bestDist = Infinity;
+      if (!oc || !cam) return;
 
-        for (const inst of doc.instances) {
-          const obj = getObject3D(inst.instanceId);
-          if (!obj) continue;
-          try {
-            const box = new THREE.Box3().setFromObject(obj);
-            const center = box.getCenter(new THREE.Vector3());
-            center.project(camera);
-            const sx = (center.x * 0.5 + 0.5) * rect.width + rect.left;
-            const sy = (-center.y * 0.5 + 0.5) * rect.height + rect.top;
-            const dist = Math.hypot(sx - clientX, sy - clientY);
-            let threshold = 100;
-            if (perspCamera) {
-              const size = box.getSize(new THREE.Vector3());
-              const edge = Math.max(size.x, size.y, size.z);
-              threshold = Math.max(threshold, (edge / camera.position.distanceTo(center)) * perspCamera.fov * rect.height / 90);
-            }
-            if (dist < threshold && dist < bestDist) { bestDist = dist; bestId = inst.instanceId; }
-          } catch { /* skip */ }
-        }
-        if (bestId) return bestId;
+      flyTokenRef.current += 1;
+      const token = flyTokenRef.current;
+      // ★ 滚轮/按下 = 用户接管：立刻终止动画并移除监听（这就是「飞过去后缩放被锁死」的解药）
+      const seize = () => { flyTokenRef.current += 1; };
+      canvasEl?.addEventListener('wheel', seize, { capture: true, once: true });
+      canvasEl?.addEventListener('pointerdown', seize, { capture: true, once: true });
+      const detach = () => {
+        canvasEl?.removeEventListener('wheel', seize, { capture: true });
+        canvasEl?.removeEventListener('pointerdown', seize, { capture: true });
+      };
+
+      const startTarget = oc.target.clone();
+      const startPos = cam.position.clone();
+      const t0 = performance.now();
+      const dur = 350;
+      const step = () => {
+        if (token !== flyTokenRef.current) { detach(); return; } // 被新动画或用户输入抢占
+        const k = Math.min(1, (performance.now() - t0) / dur);
+        const e = 1 - Math.pow(1 - k, 3);
+        oc.target.lerpVectors(startTarget, endTarget, e);
+        cam.position.lerpVectors(startPos, endPos, e);
+        oc.update();
+        if (k < 1) { requestAnimationFrame(step); return; }
+        detach();
+      };
+      requestAnimationFrame(step);
+    },
+    [viewerRef],
+  );
+
+  /** 双击聚焦：把轨道目标平滑移到世界点、相机推到指定距离（沿原视线方向推进） */
+  const focusCameraOn = useCallback(
+    (worldPoint: THREE.Vector3, endDist: number) => {
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!cam || endDist <= 0) return;
+      const dir = cam.position.clone().sub(worldPoint);
+      if (dir.lengthSq() < 1e-6) return;
+      const endPos = worldPoint.clone().add(dir.normalize().multiplyScalar(endDist));
+      animateCameraTo(worldPoint, endPos);
+    },
+    [viewerRef, animateCameraTo],
+  );
+
+  /** 当前相机到轨道目标的距离（聚焦距离计算的基准） */
+  const currentCamDist = useCallback(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    return oc && cam ? cam.position.distanceTo(oc.target) : 6;
+  }, [viewerRef]);
+
+  /** 双击聚焦到某个商品实例：目标 = 包围盒中心（高斯退化盒则用实例原点），距离按半径取 */
+  const focusInstance = useCallback(
+    (instanceId: string) => {
+      const obj = getObject3D(instanceId);
+      const m = getMatrix(instanceId);
+      let center: THREE.Vector3 | null = null;
+      let radius = 1;
+      if (obj) {
+        try {
+          const box = new THREE.Box3().setFromObject(obj);
+          if (!box.isEmpty()) {
+            const size = box.getSize(new THREE.Vector3());
+            center = box.getCenter(new THREE.Vector3());
+            radius = Math.max(0.15, size.length() / 2);
+          }
+        } catch { /* 高斯族包围盒可能不可用 */ }
       }
-    } catch { /* fallback */ }
+      if (!center && m) center = new THREE.Vector3().setFromMatrixPosition(m);
+      if (!center) return;
+      focusCameraOn(center, Math.max(1.0, radius * 2.4));
+    },
+    [getObject3D, getMatrix, focusCameraOn],
+  );
 
-    // 策略 3：唯一实例兜底
-    const loaded = doc.instances.filter((it) => getObject3D(it.instanceId));
-    if (loaded.length === 1) return loaded[0].instanceId;
-    return null;
-  }, [viewerRef, doc.instances, getObject3D]);
+  // ── 左栏/新增商品选择（selectSource==='list'）→ 镜头自动定位 ──
+  //   优先飞到「拍照机位」（posterImage 对应的 shotCamera，海报与实际画面一致）；
+  //   没拍过照则以模型包围盒为中心凑近。底模卡片则回到默认机位。
+  //   依赖 selectSeq（每次选择自增）：重复点击同一项也能再次定位。
+  useEffect(() => {
+    if (!ready || selectSource !== 'list' || !selectedId) return;
+    if (selectedId === ROOM_SELECTION_ID) {
+      const cam = doc.room?.defaultCamera;
+      if (cam) animateCameraTo(new THREE.Vector3(...cam.target), new THREE.Vector3(...cam.position));
+      return;
+    }
+    const inst = doc.instances.find((it) => it.instanceId === selectedId);
+    if (!inst) return;
+    if (inst.shotCamera) {
+      animateCameraTo(new THREE.Vector3(...inst.shotCamera.target), new THREE.Vector3(...inst.shotCamera.position));
+    } else {
+      focusInstance(selectedId);
+    }
+    // ★ 刻意只依赖 [ready, selectSeq]：选择发生时定位一次。selectSource/selectedId/doc 从当次渲染闭包读取
+    //   （select() 原子性地同时更新它们，闭包必然新鲜）。若把不稳定的回调/文档放进依赖，
+    //   任何重渲染都会重放飞行 → 相机被反复拉回拍照机位，用户缩放完全失效（实测踩坑）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, selectSeq]);
+
+  /**
+   * 双击画布：
+   * ① 双击商品 → 选中 + 镜头凑近该商品；
+   * ② 双击底模/空白 → 镜头对准点击点并拉近（高斯底模射线失效时，沿视线方向取等距点兜底）。
+   *    解决「模型在场景另一头，找不到/看不清」——双击哪里就飞到哪里。
+   */
+  const handleStageDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (tool !== 'select') return;
+      const target = e.target as HTMLElement;
+      if (target?.closest('.sc-pin, .sc-transform-panel')) return;
+
+      const pickedId = pickInstanceAt(e.clientX, e.clientY);
+      if (pickedId) {
+        // ★ 即使是同一实例也要重选：把来源升级为 canvas → 挂上 Gizmo 进入编辑态
+        select(pickedId, 'canvas');
+        focusInstance(pickedId);
+        return;
+      }
+
+      const ray = rayFromScreen(e.clientX, e.clientY);
+      if (!ray) return;
+      const curDist = currentCamDist();
+      let hit: THREE.Vector3 | null = null;
+      const roomObj = viewerRef.current?.getModel();
+      if (roomObj) {
+        try {
+          const hits = ray.raycaster.intersectObject(roomObj, true);
+          if (hits.length > 0) hit = hits[0].point.clone();
+        } catch { /* 高斯族射线求交不支持 */ }
+      }
+      if (hit) {
+        // 命中底模表面：对准命中点，拉近到 55%（下限 0.8m，避免贴脸）
+        focusCameraOn(hit, Math.max(0.8, curDist * 0.55));
+      } else {
+        // 兜底（高斯底模射线失效）：把轨道目标移到视线上「与当前目标等距」的点，再温和拉近（避免钻进墙面）
+        focusCameraOn(ray.raycaster.ray.at(curDist, new THREE.Vector3()), Math.max(1.0, curDist * 0.7));
+      }
+    },
+    [tool, pickInstanceAt, selectedId, select, focusInstance, rayFromScreen, viewerRef, focusCameraOn, currentCamDist],
+  );
 
   const handleStageClick = useCallback(
     (e: React.MouseEvent) => {
@@ -495,70 +705,61 @@ export function SceneCanvas({
 
         const pickedId = pickInstanceAt(e.clientX, e.clientY);
         if (pickedId) {
-          select(pickedId);
+          select(pickedId, 'canvas');
         } else {
-          select(null);
+          // 点空白 → 回落到「空间底模」（默认态），右栏始终展示有意义的信息
+          select(ROOM_SELECTION_ID, 'canvas');
         }
         return;
       }
 
       // ── 落热点 / 落标注 ──
-      // ★ v3 判定：点击射线 ∩ 各商品世界包围盒——不依赖 pickPoint。
-      //   原因：pickPoint 的 GPU 深度拾取对 Spark 高斯常失效，回退只对空间底模求交，
-      //   返回的是房间表面点 → "明明点了鱼却说不在商品上"（实测两次翻车）。
-      //   射线最近命中的商品即目标；锚点 = 射线与该商品包围盒的交点（转局部坐标）。
-      const viewer = viewerRef.current;
-      const camera = viewer?.getCamera();
-      const canvasEl = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
-      if (!viewer || !camera || !canvasEl) return;
-      const rect = canvasEl.getBoundingClientRect();
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(
-        new THREE.Vector2(
-          ((e.clientX - rect.left) / rect.width) * 2 - 1,
-          -((e.clientY - rect.top) / rect.height) * 2 + 1,
-        ),
-        camera as THREE.Camera,
-      );
+      // ★ 判定复用 dropTargeting.pickDropTarget：① 射线∩世界包围盒（网格族）
+      //   ② 屏幕投影兜底（高斯 SplatMesh 包围盒退化时）。锚点：盒命中用交点，
+      //   屏幕命中用"射线离商品中心最近点"。不依赖 pickPoint（对 Spark 高斯失效）。
+      const ray = rayFromScreen(e.clientX, e.clientY);
+      if (!ray) return;
 
-      let targetId: string | null = null;
-      let anchorWorld: THREE.Vector3 | null = null;
-      let bestT = Infinity;
-      for (const inst of doc.instances) {
-        const obj = getObject3D(inst.instanceId);
-        if (!obj) continue;
-        try {
-          const box = new THREE.Box3().setFromObject(obj);
-          if (box.isEmpty()) continue;
-          const hit = raycaster.ray.intersectBox(box, new THREE.Vector3());
-          if (!hit) continue;
-          const t = hit.distanceTo(raycaster.ray.origin);
-          if (t < bestT) {
-            bestT = t;
-            targetId = inst.instanceId;
-            anchorWorld = hit;
-          }
-        } catch { /* 跳过包围盒异常的实例 */ }
-      }
+      const picked = pickDropTarget({
+        raycaster: ray.raycaster,
+        camera: ray.camera,
+        width: ray.rect.width,
+        height: ray.rect.height,
+        px: e.clientX - ray.rect.left,
+        py: e.clientY - ray.rect.top,
+        candidates: buildCandidates(),
+      });
+
+      const targetId = picked.id;
+      let anchorWorld = picked.world;
 
       if (!targetId || !anchorWorld) {
+        console.warn('[SceneCanvas] 落点未命中任何商品', {
+          候选诊断: picked.diag.map((d) => ({
+            商品: doc.instances.find((it) => it.instanceId === d.id)?.alias ?? d.id,
+            屏幕距离px: d.screenDistPx,
+            允许px: d.allowPx,
+          })),
+          提示: picked.diag.length === 0 ? '没有实例挂载到画布（模型可能仍在加载）' : '点击位置离所有商品都太远',
+        });
         message.warning('点击位置不在任何商品本体上，请对准商品再落点');
         return;
       }
+      if (picked.via === 'screen') console.info('[SceneCanvas] 落点使用屏幕投影兜底命中', targetId);
 
       // 点中的商品 ≠ 当前选中 → 自动切换选中（所见即所得）
       if (targetId !== selectedId) {
-        select(targetId);
+        select(targetId, 'canvas');
         message.info(`已自动选中「${doc.instances.find((it) => it.instanceId === targetId)?.alias ?? targetId}」`);
       }
 
-      // 锚点精修：网格族与实例自身 mesh 精确求交（真正贴在表面）；高斯族无三角面，保留包围盒交点
+      // 锚点精修：网格族与实例自身 mesh 精确求交（真正贴在表面）；高斯族无三角面，保留上面结果
       const targetObj = getObject3D(targetId);
       if (targetObj) {
         try {
-          const meshHits = raycaster.intersectObject(targetObj, true);
+          const meshHits = ray.raycaster.intersectObject(targetObj, true);
           if (meshHits.length > 0) anchorWorld = meshHits[0].point;
-        } catch { /* 高斯族射线求交不支持，保留包围盒交点 */ }
+        } catch { /* 高斯族射线求交不支持 */ }
       }
 
       const local = worldToLocal(targetId, anchorWorld);
@@ -575,8 +776,28 @@ export function SceneCanvas({
         message.success(`子标注已添加到「${targetAlias}」`);
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, onToolChange, select],
+    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, onToolChange, select, rayFromScreen, buildCandidates],
   );
+
+  // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
+  //   标红 + 提示重落，避免"编号飘在空中却看不出问题"。
+  const staleHotspots = useMemo(() => {
+    const stale: Record<string, boolean> = {};
+    for (const inst of doc.instances) {
+      if (!inst.hotspot) continue;
+      const obj = getObject3D(inst.instanceId);
+      const m = getMatrix(inst.instanceId);
+      if (!obj || !m) continue;
+      try {
+        const box = new THREE.Box3().setFromObject(obj);
+        // ★ 盒子退化（高斯 SplatMesh 常见）时不做判断，避免误报一片红
+        if (box.isEmpty() || Math.max(...box.getSize(new THREE.Vector3()).toArray()) < 0.05) continue;
+        const p = new THREE.Vector3(...inst.hotspot.anchor).applyMatrix4(m);
+        stale[inst.instanceId] = !box.expandByScalar(0.15).containsPoint(p);
+      } catch { /* 几何不可用时不做判断 */ }
+    }
+    return stale;
+  }, [doc.instances, getObject3D, getMatrix]);
 
   // ── 当前选中的实例（供属性面板使用）──
   const selectedInstance = selectedId ? doc.instances.find((it) => it.instanceId === selectedId) : null;
@@ -603,7 +824,12 @@ export function SceneCanvas({
 
   return (
     <div className="sc-stage">
-      <div ref={stageRef} className="sc-stage__viewport" onClick={handleStageClick}>
+      <div
+        ref={stageRef}
+        className="sc-stage__viewport"
+        onClick={handleStageClick}
+        onDoubleClick={handleStageDoubleClick}
+      >
         <Base3DViewer
           key={room.model.url}
           ref={viewerRef}
@@ -614,6 +840,7 @@ export function SceneCanvas({
           showTitle={false}
           showStats={false}
           showControlsHint={false}
+          enableClickFocus={false}
           autoRotate={false}
           backgroundColor="#111425"
           enableControls={tool === 'select'}
@@ -629,11 +856,21 @@ export function SceneCanvas({
             if (!inst.hotspot || !pos || !pos.visible) return null;
             const active = inst.instanceId === selectedId;
             const failed = status[inst.instanceId] === 'error' || !!errors[inst.instanceId];
+            const stale = !!staleHotspots[inst.instanceId];
             return (
-              <Tooltip key={inst.instanceId} title={`${inst.alias}${failed ? '（模型加载失败）' : ''}`}>
+              <Tooltip
+                key={inst.instanceId}
+                title={
+                  failed
+                    ? `${inst.alias}（模型加载失败）`
+                    : stale
+                      ? `${inst.alias}：编号锚点已脱离商品本体（历史数据），请在右栏「重新落点」`
+                      : inst.alias
+                }
+              >
                 <button
                   type="button"
-                  className={`sc-pin${active ? ' is-active' : ''}${failed ? ' is-error' : ''}`}
+                  className={`sc-pin${active ? ' is-active' : ''}${failed ? ' is-error' : ''}${stale ? ' is-stale' : ''}`}
                   style={{ left: pos.x, top: pos.y }}
                   onClick={(e) => { e.stopPropagation(); select(inst.instanceId); }}
                 >
@@ -644,7 +881,17 @@ export function SceneCanvas({
           })}
         </div>
 
-        {tool !== 'select' && <div className="sc-stage__crosshair" />}
+        {tool !== 'select' && (
+          <>
+            <div className="sc-stage__crosshair" />
+            {/* 落点模式操作提示（消除"点了没反应"的困惑） */}
+            <div className="sc-stage__modehint">
+              {tool === 'drop-hotspot'
+                ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
+                : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
+            </div>
+          </>
+        )}
 
         {/* ★ 变换 HUD（底部单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地；键入/失焦即改） */}
         {selectedInstance && displayCoords && tool === 'select' && (

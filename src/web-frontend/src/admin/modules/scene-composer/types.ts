@@ -150,6 +150,17 @@ export interface SceneInstance {
   notes: SceneNote[];
   /** 运营信息 */
   info: SceneInfo;
+  /**
+   * ★ 拍照海报（base64 data URL：data:image/png;base64,…）。
+   * 后台编辑器中点击「拍照」截取当前画布生成；前台左栏卡片优先使用此图（比 model.thumbnail 更有空间感）。
+   * 未拍照时为 null，前台回退到 model.thumbnail。
+   */
+  posterImage: string | null;
+  /**
+   * ★ 拍照时的镜头坐标（用于预览：点击左栏海报卡片 → 相机 flyTo 到此位置）。
+   * 与 posterImage 配对生成，每次拍照同时更新。
+   */
+  shotCamera: CameraPose | null;
 }
 
 /** 左栏卡片 + 右栏信息页所需的运营字段（规格 §3 追踪表） */
@@ -186,6 +197,8 @@ export interface RoomRef {
    * 优先级高于 model.modelTransform（数据库全局值）。
    */
   overrideTransform?: ModelTransformParams;
+  /** 空间介绍（前台右栏空态展示 + SEO 描述） */
+  description: string;
 }
 
 /** 场景清单（SceneManifest 的编排侧等价物） */
@@ -241,6 +254,8 @@ export function createInstance(model: ModelRef, alias: string, transform?: Insta
       ],
       summary: '',
     },
+    posterImage: null,
+    shotCamera: null,
   };
 }
 
@@ -250,6 +265,13 @@ export interface HealthIssue {
   instanceId?: string;
   message: string;
 }
+
+/**
+ * 「空间底模」的伪选中 ID。
+ * ★ 为什么需要它：进入编排器/取消选中实例时，右栏应默认展示**底模信息**，
+ *   而不是一屏"规格为空/未录实高"这类非阻断提示（用户实测反馈：无意义、挡视线）。
+ */
+export const ROOM_SELECTION_ID = '__room__';
 
 export function checkSceneHealth(doc: SceneDocument): HealthIssue[] {
   const issues: HealthIssue[] = [];

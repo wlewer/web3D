@@ -32,6 +32,7 @@ from app.schemas.scene import (
     SceneDocumentResponse,
     SceneListResponse,
     SceneManifestResponse,
+    ScenePublicListResponse,
     ScenePublishResponse,
     SceneSave,
 )
@@ -60,6 +61,17 @@ async def create_scene(
 ):
     doc = await svc.create_scene(db, current_user, payload)
     return {"success": True, "data": doc, "version": doc.get("version")}
+
+
+@router.get(
+    "/public",
+    response_model=ScenePublicListResponse,
+    summary="已发布场景列表（匿名可读，前台「空间展厅」入口）",
+)
+async def list_public_scenes(db: AsyncSession = Depends(get_db)):
+    """所有已发布场景的轻量卡片数据（封面/名称/统计），草稿与软删不出现。"""
+    rows = await svc.list_published_public(db)
+    return {"success": True, "total": len(rows), "data": rows}
 
 
 @router.get(

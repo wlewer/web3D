@@ -109,6 +109,47 @@ async def list_scenes(db: AsyncSession, user: User) -> List[Dict[str, Any]]:
     ]
 
 
+async def list_published_public(db: AsyncSession) -> List[Dict[str, Any]]:
+    """公开的已发布场景列表（前台「空间展厅」入口，匿名可读）。
+
+    封面取值优先级：cover_url > URL 型商品海报 > 底模缩略图。
+    ★ 列表页**不背 base64**：data: 海报体积可达数 MB，只接受 URL 型封面，
+      base64 海报留给详情 manifest（点进单个展厅才拉）。
+    统计直接读发布快照 stats——与前台实际呈现严格一致，草稿不算数。
+    """
+    stmt = (
+        select(Scene)
+        .where(Scene.status == "published", Scene.deleted_at.is_(None))
+        .order_by(Scene.published_at.desc().nullslast(), Scene.updated_at.desc())
+    )
+    res = await db.execute(stmt)
+    out: List[Dict[str, Any]] = []
+    for s in res.scalars():
+        manifest = s.published_manifest or {}
+        stats = manifest.get("stats") or {}
+        room = manifest.get("room") or {}
+        cover = s.cover_url
+        if not cover:
+            for p in manifest.get("products") or []:
+                pi = p.get("posterImage") or ""
+                if pi.startswith("/") or pi.startswith("http"):
+                    cover = pi
+                    break
+        if not cover:
+            cover = (room.get("model") or {}).get("thumbnail")
+        out.append({
+            "id": s.id,
+            "slug": s.slug,
+            "name": s.name,
+            "coverUrl": cover,
+            "productCount": int(stats.get("productCount") or 0),
+            "hotspotCount": int(stats.get("hotspotCount") or 0),
+            "publishedAt": _iso(s.published_at),
+            "updatedAt": _iso(s.updated_at),
+        })
+    return out
+
+
 async def get_scene(
     db: AsyncSession, user: User, scene_id: str, *, required: bool = True
 ) -> Optional[Scene]:

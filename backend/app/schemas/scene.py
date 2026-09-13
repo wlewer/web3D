@@ -41,6 +41,13 @@ class SceneListResponse(BaseModel):
     data: List[SceneSummary] = Field(default_factory=list)
 
 
+class ScenePublicListResponse(BaseModel):
+    """前台「空间展厅」入口的公开卡片列表（匿名可读，只含已发布场景）"""
+    success: bool = True
+    total: int = 0
+    data: List[Dict[str, Any]] = Field(default_factory=list)
+
+
 # ==========================================================================
 # 输入：整集保存（权威载荷 = SceneDocument）
 # ==========================================================================

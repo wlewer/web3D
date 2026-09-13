@@ -13,8 +13,8 @@
  * @date 2026-09-11
  */
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import type { SceneDocument, SceneInstance, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams } from './types';
-import { createEmptyScene, normalizeSceneDocument } from './types';
+import type { SceneDocument, SceneInstance, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose } from './types';
+import { createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
 import { useAutoSave, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
 import type { PublishResult, SceneSummary } from './api';
@@ -24,6 +24,10 @@ const HISTORY_LIMIT = 50;
 interface ComposerState {
   doc: SceneDocument;
   selectedId: string | null;
+  /** ★ 选择来源：canvas=画布点选（挂 Gizmo 编辑）；list=左栏点击（镜头定位，不挂 Gizmo） */
+  selectSource: 'canvas' | 'list' | null;
+  /** 每次选择自增——重复点击同一列表项也能再次触发镜头定位 */
+  selectSeq: number;
   past: SceneDocument[];
   future: SceneDocument[];
 }
@@ -32,6 +36,9 @@ interface ComposerApi {
   // —— 文档 ——
   doc: SceneDocument;
   selectedId: string | null;
+  selectSource: 'canvas' | 'list' | null;
+  /** 每次选择自增（供「重复点击同一项再次定位镜头」监听） */
+  selectSeq: number;
   selected: SceneInstance | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -40,7 +47,8 @@ interface ComposerApi {
   silent: (updater: (doc: SceneDocument) => SceneDocument) => void;
   undo: () => void;
   redo: () => void;
-  select: (instanceId: string | null) => void;
+  /** 选择实例/底模；source 区分画布点选（挂 Gizmo）与左栏点击（镜头定位） */
+  select: (instanceId: string | null, source?: 'canvas' | 'list') => void;
   setRoom: (room: RoomRef | null) => void;
   /** 设置场景级模型朝向覆盖（纠正倒立，不修改原模型数据） */
   setRoomOverrideTransform: (override: ModelTransformParams | undefined) => void;
@@ -50,6 +58,8 @@ interface ComposerApi {
   updateFit: (instanceId: string, patch: Partial<SceneInstance['fit']>) => void;
   updateInfo: (instanceId: string, patch: Partial<SceneInfo>) => void;
   updateAlias: (instanceId: string, alias: string) => void;
+  /** ★ 设置拍照海报 + 镜头坐标（配对更新） */
+  setPoster: (instanceId: string, posterImage: string | null, shotCamera: CameraPose | null) => void;
   setHotspot: (instanceId: string, anchor: [number, number, number] | null) => void;
   addNote: (instanceId: string, title: string, anchor: [number, number, number]) => void;
   removeNote: (instanceId: string, noteId: string) => void;
@@ -105,6 +115,8 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
   const [state, setState] = useState<ComposerState>(() => ({
     doc: createEmptyScene(),
     selectedId: null,
+    selectSource: null,
+    selectSeq: 0,
     past: [],
     future: [],
   }));
@@ -122,7 +134,16 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       setSceneId(serverBacked ? doc.id : null);
       setVersion(serverBacked ? (version ?? doc.version) : undefined);
       // ★ 旧契约归一：rotationY（单轴）→ rotation（完整欧拉），本地草稿/旧缓存兜底
-      setState({ doc: normalizeSceneDocument(doc), selectedId: null, past: [], future: [] });
+      // ★ 默认选中「空间底模」：进入即可看到底模信息与机位，而不是一屏非阻断体检提示
+      const normalized = normalizeSceneDocument(doc);
+      setState({
+        doc: normalized,
+        selectedId: normalized.room ? ROOM_SELECTION_ID : null,
+        selectSource: null,
+        selectSeq: 0,
+        past: [],
+        future: [],
+      });
     },
     [skipNext, setVersion],
   );
@@ -175,10 +196,12 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
   });
 
   const api = useMemo<ComposerApi>(() => {
-    const { doc, selectedId, past, future } = state;
+    const { doc, selectedId, selectSource, past, future } = state;
     return {
       doc,
       selectedId,
+      selectSource,
+      selectSeq: state.selectSeq,
       selected: doc.instances.find((it) => it.instanceId === selectedId) ?? null,
       canUndo: past.length > 0,
       canRedo: future.length > 0,
@@ -186,7 +209,13 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       silent,
       undo,
       redo,
-      select: (instanceId) => setState((s) => ({ ...s, selectedId: instanceId })),
+      select: (instanceId, source) =>
+        setState((s) => ({
+          ...s,
+          selectedId: instanceId,
+          selectSource: instanceId ? (source ?? 'canvas') : null,
+          selectSeq: s.selectSeq + 1,
+        })),
       setRoom: (room) => commit((d) => ({ ...d, room })),
       setRoomOverrideTransform: (override) =>
         commit((d) => {
@@ -195,7 +224,8 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         }),
       addInstance: (inst) => {
         commit((d) => ({ ...d, instances: [...d.instances, inst] }));
-        setState((s) => ({ ...s, selectedId: inst.instanceId }));
+        // ★ 新增商品视同「左栏选择」：镜头飞过去看位置（不直接挂 Gizmo，画布点选后再编辑）
+        setState((s) => ({ ...s, selectedId: inst.instanceId, selectSource: 'list', selectSeq: s.selectSeq + 1 }));
       },
       removeInstance: (instanceId) =>
         commit((d) => ({ ...d, instances: d.instances.filter((it) => it.instanceId !== instanceId) })),
@@ -206,6 +236,8 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       updateInfo: (instanceId, patch) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, info: { ...it.info, ...patch } }))),
       updateAlias: (instanceId, alias) => commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, alias }))),
+      setPoster: (instanceId, posterImage, shotCamera) =>
+        commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, posterImage, shotCamera }))),
       setHotspot: (instanceId, anchor) =>
         commit((d) =>
           mapInstance(d, instanceId, (it) => ({
@@ -245,7 +277,12 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       switchScene: session.switchScene,
       newScene: session.newScene,
       deleteScene: session.deleteScene,
-      publish: session.publish,
+      // ★ 发布前先把防抖中的编辑落库：发布快照由后端从数据库实时构建，
+      //   若 900ms 防抖未到就点「发布」，最后几次编辑（如空间介绍）会漏出快照
+      publish: async () => {
+        await flush();
+        return session.publish();
+      },
       reload: session.reload,
       // —— 保存状态 ——
       saveState,

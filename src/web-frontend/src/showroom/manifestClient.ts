@@ -11,6 +11,10 @@
  * @date 2026-09-12
  */
 import { buildApiUrl } from '@/utils/apiConfig';
+import type { ModelTransformParams } from '@/types/render-config';
+
+/** 清单等待上限：超过则中止并提示重试，避免慢网下永久卡在 loading */
+const MANIFEST_TIMEOUT_MS = 15000;
 
 /** 模型引用（清单内 URL 已是绝对地址，历史数据兜底再解析一次） */
 export interface ManifestModel {
@@ -20,6 +24,11 @@ export interface ManifestModel {
   format: string | null;
   streaming: boolean;
   thumbnail?: string | null;
+  /**
+   * 资产级渲染校正（倒立/侧躺修正）。
+   * 类型复用编排器同一真源 `@/types/render-config`，禁止在展厅侧另立形状。
+   */
+  modelTransform?: ModelTransformParams | null;
 }
 
 /** 摆放变换（米 / 欧拉角 XYZ·度 / 统一缩放；rotationY 旧键仅在归一前可能出现） */
@@ -73,6 +82,14 @@ export interface ManifestProduct {
   info: ManifestInfo;
   notes: ManifestNote[];
   hotspot: ManifestHotspot | null;
+  /** ★ 拍照海报（优先于 model.thumbnail 用于左栏卡片） */
+  posterImage?: string | null;
+  /** ★ 拍摄时的镜头坐标（点击左栏卡片 → 相机 flyTo 到此位置） */
+  shotCamera?: {
+    position: [number, number, number];
+    target: [number, number, number];
+    zoom?: number;
+  } | null;
 }
 
 /** 空间底模（场景级） */
@@ -86,6 +103,8 @@ export interface ManifestRoom {
     target: [number, number, number];
     zoom?: number;
   } | null;
+  /** 空间介绍（前台右栏空态展示） */
+  description?: string;
 }
 
 /** SceneManifest v3 顶层结构 */
@@ -101,25 +120,45 @@ export interface SceneManifest {
   cruise: { enabled: boolean; intervalMs: number };
 }
 
-/** 拉取公开清单。404 = 未发布或不存在（草稿永不可匿名读）。 */
-export async function fetchPublicManifest(sceneId: string): Promise<SceneManifest> {
-  const resp = await fetch(buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/manifest`));
-  if (resp.status === 404) {
-    throw new Error('场景未发布或不存在');
+/**
+ * 拉取公开清单。404 = 未发布或不存在（草稿永不可匿名读）。
+ *
+ * ★ 中断纪律（项目 P0）：外部 signal（组件卸载/切场景）与本函数自带的**超时**任一触发即中止请求，
+ *   避免「组件已卸载请求还在跑」与慢网下永久挂起（loading 永远为 true）。
+ *   中止/超时抛 AbortError / TimeoutError，调用方据此静默或提示重试。
+ */
+export async function fetchPublicManifest(sceneId: string, signal?: AbortSignal): Promise<SceneManifest> {
+  const ctrl = new AbortController();
+  const forward = () => ctrl.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) ctrl.abort(signal.reason);
+    else signal.addEventListener('abort', forward, { once: true });
   }
-  if (!resp.ok) {
-    throw new Error(`清单加载失败（HTTP ${resp.status}）`);
+  const timer = setTimeout(() => ctrl.abort(new DOMException('清单加载超时', 'TimeoutError')), MANIFEST_TIMEOUT_MS);
+
+  try {
+    const resp = await fetch(buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/manifest`), {
+      signal: ctrl.signal,
+    });
+    if (resp.status === 404) {
+      throw new Error('场景未发布或不存在');
+    }
+    if (!resp.ok) {
+      throw new Error(`清单加载失败（HTTP ${resp.status}）`);
+    }
+    // 实测响应为包装结构：{success, sceneId, name, status, publishedAt, version, data: <SceneManifest>}
+    // 兼容裸 manifest（直接含 products）的形态，防止后端响应包装层变化时前台崩掉。
+    const payload = (await resp.json()) as Record<string, unknown>;
+    const wrapped = payload.data as SceneManifest | undefined;
+    const candidate = (wrapped && Array.isArray(wrapped.products) ? wrapped : payload) as SceneManifest;
+    if (!candidate || !Array.isArray(candidate.products)) {
+      throw new Error('清单格式异常');
+    }
+    return candidate;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', forward);
   }
-  // 实测响应为包装结构：{success, sceneId, name, status, publishedAt, version, data: <SceneManifest>}
-  // 兼容裸 manifest（直接含 products）的形态，防止后端响应包装层变化时前台崩掉。
-  const payload = (await resp.json()) as Record<string, unknown>;
-  const candidate = ((payload as any)?.data && Array.isArray((payload as any).data?.products)
-    ? (payload as any).data
-    : payload) as SceneManifest;
-  if (!candidate || !Array.isArray(candidate.products)) {
-    throw new Error('清单格式异常');
-  }
-  return candidate;
 }
 
 /** 从当前 URL 取场景 id（/showroom?scene=<id>） */

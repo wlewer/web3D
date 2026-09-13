@@ -36,6 +36,8 @@ interface Props {
   onTransformModeChange?: (mode: TransformMode) => void;
   onOpenManifest?: () => void;
   onPublish?: () => void;
+  /** 发布进行中：按钮进 pending，防重复提交（规范 §3.2） */
+  publishing?: boolean;
   onPreview?: () => void;
 }
 
@@ -49,6 +51,7 @@ export function CanvasToolbar({
   onTransformModeChange,
   onOpenManifest,
   onPublish,
+  publishing,
   onPreview,
 }: Props) {
   const { doc, setRoom, selectedId } = useComposer();
@@ -146,7 +149,7 @@ export function CanvasToolbar({
       {/* ── 右：操作按钮 ── */}
       <div className="sc-toolbar__right">
         <Space size={4}>
-          <Tooltip title="重置视角（相机拉回初始位置，钻进模型里时用）">
+          <Tooltip title="重置视角（相机拉回初始位置，钻进模型里时用）。提示：双击画布任意位置，镜头会飞过去对准并拉近">
             <Button size="small" icon={<ReloadOutlined />} onClick={() => viewerRef.current?.resetCamera()} />
           </Tooltip>
           <Tooltip title={room?.defaultCamera ? '回到默认机位' : '尚未记录'}>
@@ -161,8 +164,8 @@ export function CanvasToolbar({
           <Tooltip title="前台展厅预览">
             <Button size="small" icon={<EyeOutlined />} onClick={onPreview}>预览</Button>
           </Tooltip>
-          <Tooltip title="发布场景">
-            <Button size="small" type="primary" icon={<ExportOutlined />} onClick={onPublish}>发布</Button>
+          <Tooltip title="发布场景（生成前台快照）">
+            <Button size="small" type="primary" icon={<ExportOutlined />} loading={publishing} disabled={publishing} onClick={onPublish}>发布</Button>
           </Tooltip>
         </Space>
       </div>

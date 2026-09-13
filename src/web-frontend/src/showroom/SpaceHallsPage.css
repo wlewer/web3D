@@ -1,0 +1,141 @@
+/* 空间展厅（官网公开入口）—— 暗色画廊风格，对标 3D 展厅卡片墙 */
+
+.sph {
+  min-height: calc(100vh - 56px);
+  background: #0d0f1a;
+  color: #e8eaf2;
+  padding: 20px 28px 40px;
+  box-sizing: border-box;
+}
+
+/* 状态（加载/空态/错误） */
+.sph-status {
+  padding: 80px 20px;
+  text-align: center;
+  font-size: 15px;
+  color: rgba(232, 234, 242, 0.55);
+  line-height: 1.9;
+}
+.sph-status--error {
+  color: #ff8a8a;
+}
+.sph-status__hint {
+  font-size: 13px;
+  color: rgba(232, 234, 242, 0.35);
+}
+
+/* 卡片墙 */
+.sph-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 18px;
+}
+
+.sph-card {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #161927;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.18s, box-shadow 0.18s, border-color 0.18s;
+}
+.sph-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(102, 126, 234, 0.65);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* 封面满铺整卡 */
+.sph-card__cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sph-card__cover--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Songti SC', 'Noto Serif SC', serif;
+  font-size: 40px;
+  font-weight: 700;
+  color: rgba(232, 234, 242, 0.14);
+  background: linear-gradient(160deg, #141828, #0a0c14);
+}
+
+/* 标题/统计：叠在图片底部渐变上（无独立 meta 区）；悬浮时让位给「查看详情」条 */
+.sph-card__meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 34px 14px 10px;
+  background: linear-gradient(180deg, rgba(5, 6, 12, 0), rgba(5, 6, 12, 0.82));
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+.sph-card:hover .sph-card__meta {
+  opacity: 0;
+}
+.sph-card__name {
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sph-card__info {
+  font-size: 12px;
+  color: rgba(232, 234, 242, 0.6);
+}
+
+/* 悬浮「查看详情」—— 精确复刻 /supersplat-gallery 的 .sg-card-detail-btn */
+.sph-card__hover {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  padding: 24px 12px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  color: #667eea;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  opacity: 0;
+  transition: all 0.3s ease;
+  pointer-events: none;
+}
+.sph-card:hover .sph-card__hover {
+  opacity: 1;
+  background: linear-gradient(transparent, rgba(102, 126, 234, 0.4));
+  color: #8b9cf7;
+}
+
+/* 窄屏 */
+@media (max-width: 720px) {
+  .sph {
+    padding: 16px 14px 32px;
+  }
+  .sph-grid {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+}

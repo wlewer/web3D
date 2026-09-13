@@ -105,6 +105,11 @@ export interface Base3DViewerProps {
   enableControls?: boolean; // 启用控制器，默认true
   /** 左下角操作提示（拖拽旋转·滚轮缩放…），默认显示；嵌入编辑器等场景可关闭 */
   showControlsHint?: boolean;
+  /**
+   * 单击画布自动把环绕中心迁移到点击位置（"点击重焦"），默认开启。
+   * ★ 编辑器场景应关闭：编排器里点画布是"选中商品"，相机不该跟着动。
+   */
+  enableClickFocus?: boolean;
   autoRotateSpeed?: number; // 自动旋转速度，默认1.0
   fov?: number;             // 视野角度(FOV)，默认50
 
@@ -237,6 +242,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   autoRotate = true,
   enableControls = true,
   showControlsHint = true,
+  enableClickFocus = true,
   autoRotateSpeed = 1,
   fov = 50,
   // ★ 操控参数（第 22 轮新增）
@@ -307,6 +313,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  /** 点击重焦开关镜像（上面的 click 监听 effect 依赖为空，用 ref 传递最新值避免闭包过期） */
+  const enableClickFocusRef = useRef(enableClickFocus);
+  enableClickFocusRef.current = enableClickFocus;
   const flyControlsRef = useRef<FlyControls | null>(null);
   const cameraModeRef = useRef<'orbit' | 'fly' | 'walk'>('orbit');
   const sparkRef = useRef<SparkRenderer | null>(null);
@@ -795,7 +804,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     });
     renderer.setSize(width, height);
     // 手机端 DPR 封顶 1.5（Retina 手机 DPR=3，full DPR 渲染分辨率 ×9 极吃 GPU）
-    const maxDpr = isCoarse ? 1.5 : 2;
+    // 桌面封顶 2.5（原 2 在 4K/Retina 屏低于原生像素密度导致模糊；2.5 平衡清晰度与性能）
+    const maxDpr = isCoarse ? 1.5 : 2.5;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
 
     // ★ 修复 Spark 渲染「过曝/泛白/偏冷」：补全色彩管理管线
@@ -842,6 +852,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       controls.maxAzimuthAngle = Infinity;
       
       controls.enablePan = false;
+
+      // ★ 距离限制：防止相机贴脸进入 splat 体内部（导致局部剧烈噪点/模糊）
+      controls.minDistance = 0.3;
+      controls.maxDistance = 200;
       
       controlsRef.current = controls;
       console.log('🎮 OrbitControls已配置完成');
@@ -864,14 +878,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     console.log(' 相机和控制器已初始化完成');
 
     // 创建SparkRenderer并添加到场景
-    // ★ 渲染参数优化（修复「抛光/边缘光晕/远处杂点泛白」）：
-    //   maxStdDev 收紧高斯核（√8≈2.83 → √3≈1.73，减少过度扩散与光晕）
-    //   minAlpha 提高最小透明度阈值（~0.002 → 0.02，过滤极低 alpha 远处噪点堆积）
+    // ★ 渲染参数调优（修复「噪点颗粒/模糊/斑秃」）：
+    //   maxStdDev 高斯核 √5≈2.24（原 √3≈1.73 过紧导致 splat 欠采样产生明显颗粒/噪点）
+    //   minAlpha 最小透明度 0.008（原 0.02 过高剔除薄特征导致斑秃感）
     //   premultipliedAlpha/depthWrite 保持 Spark 官方默认行为
     const spark = new SparkRenderer({
       renderer,
-      maxStdDev: Math.sqrt(3),
-      minAlpha: 0.02,
+      maxStdDev: Math.sqrt(5),
+      minAlpha: 0.008,
       premultipliedAlpha: true,
       depthWrite: false,
       depthTest: true,
@@ -1909,6 +1923,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     };
 
     const handleClick = (e: MouseEvent) => {
+      // ★ 编辑器场景关闭"点击重焦"（点画布是选中商品，相机不应跟着迁移）
+      if (!enableClickFocusRef.current) return;
       const point = getClickPoint(e);
       const controls = controlsRef.current;
       if (!point || !controls) return;

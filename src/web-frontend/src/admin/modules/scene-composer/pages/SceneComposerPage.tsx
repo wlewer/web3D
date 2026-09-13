@@ -18,7 +18,7 @@
  */
 import { useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Modal, Spin, Typography, message } from 'antd';
+import { Alert, Button, Modal, Spin, Tag, Typography, message } from 'antd';
 import { SceneComposerProvider, useComposer } from '../store';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
@@ -68,8 +68,13 @@ export function SceneComposerPage() {
 }
 
 function ComposerShell() {
-  const { doc, addInstance, setRoom, loading, notice, setNotice, sceneId } = useComposer();
+  const {
+    doc, addInstance, setRoom, loading, notice, setNotice, sceneId,
+    publish, reload, saveState, saveMessage, saveNow, dirty,
+  } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
+  /** ★ 干净截图（隐藏 Gizmo）：SceneCanvas 注册实现，InspectorPanel 拍照时调用 */
+  const captureRef = useRef<(() => string) | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [picker, setPicker] = useState<{ open: boolean; kind: 'room' | 'model' }>({
@@ -79,6 +84,51 @@ function ComposerShell() {
   const [manifestOpen, setManifestOpen] = useState(false);
   const [manifestLoading, setManifestLoading] = useState(false);
   const [serverManifest, setServerManifest] = useState<Record<string, unknown> | null>(null);
+  const [publishing, setPublishing] = useState(false);
+
+  /**
+   * 发布：先 flush 再体检式发布（由 useSceneSession.publish 保证「服务端版本 = 前端最新态」）。
+   * 失败必须**留在本页**并列出阻断项，不得打开预览（规范 §3.1「发布失败不得打开预览」）。
+   */
+  const handlePublish = () => {
+    if (!sceneId) {
+      message.info('当前是本地草稿（未连接服务端），无法发布');
+      return;
+    }
+    Modal.confirm({
+      title: '发布到前台展厅？',
+      content: '将生成发布快照，前台 /showroom 立即读取本次配置。',
+      okText: '发布',
+      cancelText: '取消',
+      onOk: async () => {
+        setPublishing(true);
+        try {
+          const res = await publish();
+          if (res.ok) {
+            Modal.success({
+              title: '发布成功',
+              content: `前台已可访问（编号 ${res.hotspotCount ?? 0} 处）。`,
+              okText: '查看前台',
+              cancelText: '留在编辑器',
+              onOk: () => window.open(`/showroom?scene=${sceneId}`, '_blank'),
+            });
+          } else {
+            Modal.warning({
+              title: '发布未通过体检',
+              width: 480,
+              content: res.problems?.length ? (
+                <ul style={{ paddingInlineStart: 18, margin: 0 }}>
+                  {res.problems.map((p) => <li key={p}>{p}</li>)}
+                </ul>
+              ) : res.message,
+            });
+          }
+        } finally {
+          setPublishing(false);
+        }
+      },
+    });
+  };
 
   const handlePick = (model: ModelRef) => {
     if (picker.kind === 'room') {
@@ -86,6 +136,7 @@ function ComposerShell() {
         model,
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
         defaultCamera: null,
+        description: '',
       });
       message.success(`空间底模已设为「${model.name}」`);
     } else {
@@ -130,12 +181,50 @@ function ComposerShell() {
         onTransformModeChange={setTransformMode}
         onOpenManifest={() => void openManifest()}
         onPreview={() => {
-          const id = sceneId;
-          if (!id) { message.info('本地草稿暂无预览链接'); return; }
-          window.open(`/showroom?scene=${id}`, '_blank');
+          // ★ 预览必须"所编即所见"：把**当前文档（含未保存的编辑）**交接给前台，
+          //   否则草稿永远读不到（公开清单只服务已发布场景），用户看到的预览就与编辑脱节。
+          try {
+            sessionStorage.setItem('showroom:preview-doc', JSON.stringify({ doc, at: Date.now() }));
+          } catch (e) {
+            console.warn('[scene-composer] 预览草稿写入失败（可能超出存储配额）', e);
+          }
+          const id = sceneId ?? '';
+          const url = `/showroom?preview=1${id ? `&scene=${id}` : ''}`;
+          window.open(url, '_blank');
         }}
-        onPublish={() => message.info('发布功能开发中')}
+        publishing={publishing}
+        onPublish={handlePublish}
       />
+
+      {/* ★ 乐观锁冲突自救入口：没有它，用户只能刷新页面并丢失本地改动 */}
+      {saveState === 'conflict' && (
+        <Alert
+          type="error"
+          showIcon
+          banner
+          style={{ borderRadius: 0, fontSize: 12 }}
+          message="版本冲突：该场景已被他人更新"
+          description={saveMessage || '为避免覆盖他人改动，自动保存已暂停。载入服务端版本将丢弃本地改动。'}
+          action={
+            <Button size="small" danger onClick={() => void reload()}>
+              载入服务端版本
+            </Button>
+          }
+        />
+      )}
+
+      {/* ★ 保存态常驻可见（原实现只在已孤立的 ComposerToolbar 中） */}
+      {saveState !== 'conflict' && (dirty || saveState === 'error' || saveState === 'offline') && (
+        <div className="sc-savebar">
+          <Tag color={saveState === 'offline' ? 'orange' : saveState === 'error' ? 'error' : 'gold'} style={{ marginInlineEnd: 8 }}>
+            {saveState === 'offline' ? '本地暂存（后端不可达）' : saveState === 'error' ? '保存失败' : '有未同步的改动'}
+          </Tag>
+          <span className="sc-savebar__msg">{saveMessage || ''}</span>
+          <Button size="small" type="link" loading={saveState === 'saving'} onClick={() => void saveNow()}>
+            立即保存
+          </Button>
+        </div>
+      )}
 
       {notice && (
         <Alert
@@ -165,11 +254,17 @@ function ComposerShell() {
               viewerRef={viewerRef}
               transformMode={transformMode}
               onTransformModeChange={setTransformMode}
+              captureRef={captureRef}
             />
           </main>
 
           <aside className="sc-col sc-col--right">
-            <InspectorPanel onToolChange={setTool} />
+            <InspectorPanel
+              onToolChange={setTool}
+              viewerRef={viewerRef}
+              onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
+              captureRef={captureRef}
+            />
           </aside>
         </div>
       </Spin>

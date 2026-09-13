@@ -147,6 +147,19 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
             "worldAnchor": _round3(local_to_world(anchor, transform)),
         })
 
+    # —— 拍照海报 + 拍摄机位（前台左栏海报卡 / 点击回位到海报视角）——
+    product["posterImage"] = instance.get("posterImage") or None
+    sc = instance.get("shotCamera") or None
+    product["shotCamera"] = (
+        {
+            "position": _vec3(sc.get("position")),
+            "target": _vec3(sc.get("target")),
+            "zoom": float(sc.get("zoom") or 1.0),
+        }
+        if sc
+        else None
+    )
+
     return product
 
 
@@ -172,14 +185,21 @@ def build_manifest(
     room_out: Optional[Dict[str, Any]] = None
     if room:
         room_transform = room.get("transform") or {}
+        room_model = room.get("model") or {}
+        # ★ 朝向覆盖优先级与编排器一致：场景级覆盖（纠正倒立）> 资产级校正
         room_out = {
-            "model": room.get("model") or {},
+            "model": {
+                **room_model,
+                "modelTransform": room.get("overrideTransform") or room_model.get("modelTransform"),
+            },
             "transform": {
                 "position": _round3(_vec3(room_transform.get("position"))),
                 "rotation": _round3(_rotation_deg(room_transform)),
                 "scale": float(room_transform.get("scale") or 1.0),
             },
             "defaultCamera": room.get("defaultCamera") or None,
+            # 空间运营介绍（前台右栏空态展示）
+            "description": room.get("description") or None,
         }
 
     products = [

@@ -7,7 +7,8 @@
  *
  * @date 2026-09-11
  */
-import { Collapse, Input, Space, Tag } from 'antd';
+import { Input, Space, Tag, Tooltip } from 'antd';
+import { QuestionCircleOutlined } from '@ant-design/icons';
 import type { SceneInfo } from '../types';
 
 const { TextArea } = Input;
@@ -35,92 +36,101 @@ export function InstanceInfoFields({
   const summaryTip = summaryLen === 0 ? '建议 60–120 字' : summaryLen < 60 ? `偏短（${summaryLen} 字）` : summaryLen > 120 ? `偏长（${summaryLen} 字）` : `合适（${summaryLen} 字）`;
 
   return (
-    <Collapse
-      ghost
-      defaultActiveKey={['info']}
-      items={[
-        {
-          key: 'info',
-          label: '运营信息（M5）',
-          children: (
-            <>
-              <div className="sc-field sc-field--stack">
-                <label>分类（顶栏筛选 + 卡片胶囊）</label>
-                <Space wrap size={4} style={{ marginBottom: 6 }}>
-                  {Object.keys(SPEC_PRESETS).map((k) => (
-                    <Tag.CheckableTag
-                      key={k}
-                      checked={value.category === k}
-                      onChange={(checked) => onChange({ category: checked ? k : '未分类' })}
-                    >
-                      {k}
-                    </Tag.CheckableTag>
-                  ))}
-                </Space>
-                <Input
-                  size="small"
-                  value={value.category}
-                  onChange={(e) => onChange({ category: e.target.value })}
-                  placeholder="如：家具 / 灯具 / 艺术品"
-                />
-              </div>
+    <>
+      <div className="sc-field sc-field--stack">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          分类
+          <Tooltip title="用于顶栏筛选 + 卡片胶囊">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
+        <Space wrap size={4} style={{ marginBottom: 6 }}>
+          {Object.keys(SPEC_PRESETS).map((k) => (
+            <Tag.CheckableTag
+              key={k}
+              checked={value.category === k}
+              onChange={(checked) => onChange({ category: checked ? k : '未分类' })}
+            >
+              {k}
+            </Tag.CheckableTag>
+          ))}
+        </Space>
+        <Input
+          size="small"
+          value={value.category}
+          onChange={(e) => onChange({ category: e.target.value })}
+          placeholder="如：家具 / 灯具 / 艺术品"
+        />
+      </div>
 
-              <div className="sc-field sc-field--stack">
-                <label>副标题（卡片第二行：简称 · 位置 · 材质）</label>
-                <Input
-                  size="small"
-                  value={value.tagline}
-                  onChange={(e) => onChange({ tagline: e.target.value })}
-                  placeholder="沙发 · 客厅 · 布艺软包"
-                />
-              </div>
+      <div className="sc-field sc-field--stack">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          副标题
+          <Tooltip title="卡片第二行：简称 · 位置 · 材质">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
+        <Input
+          size="small"
+          value={value.tagline}
+          onChange={(e) => onChange({ tagline: e.target.value })}
+          placeholder="沙发 · 客厅 · 布艺软包"
+        />
+      </div>
 
-              <div className="sc-field sc-field--stack">
-                <label>价格</label>
-                <Input
-                  size="small"
-                  value={value.price}
-                  onChange={(e) => onChange({ price: e.target.value })}
-                  placeholder="¥4,680"
-                />
-              </div>
+      <div className="sc-field sc-field--stack">
+        <label>价格</label>
+        <Input
+          size="small"
+          value={value.price}
+          onChange={(e) => onChange({ price: e.target.value })}
+          placeholder="¥4,680"
+        />
+      </div>
 
-              <div className="sc-field sc-field--stack">
-                <label>规格 6 项（右栏 2×3 网格）</label>
-                {value.specs.map(([k, v], i) => (
-                  <Space.Compact key={i} style={{ width: '100%', marginBottom: 4 }}>
-                    <Input
-                      size="small"
-                      style={{ width: '38%' }}
-                      value={k}
-                      onChange={(e) => setSpec(i, e.target.value, v)}
-                      placeholder={SPEC_PRESETS[value.category]?.[i] ?? SPEC_PRESETS.通用[i]}
-                    />
-                    <Input
-                      size="small"
-                      value={v}
-                      onChange={(e) => setSpec(i, k, e.target.value)}
-                      placeholder="值"
-                    />
-                  </Space.Compact>
-                ))}
-              </div>
+      <div className="sc-field sc-field--stack">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          规格 6 项
+          <Tooltip title="前台右栏以 2×3 网格展示">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
+        {value.specs.map(([k, v], i) => (
+          <Space.Compact key={i} style={{ width: '100%', marginBottom: 4 }}>
+            <Input
+              size="small"
+              style={{ width: '38%' }}
+              value={k}
+              onChange={(e) => setSpec(i, e.target.value, v)}
+              placeholder={SPEC_PRESETS[value.category]?.[i] ?? SPEC_PRESETS.通用[i]}
+            />
+            <Input
+              size="small"
+              value={v}
+              onChange={(e) => setSpec(i, k, e.target.value)}
+              placeholder="值"
+            />
+          </Space.Compact>
+        ))}
+      </div>
 
-              <div className="sc-field sc-field--stack">
-                <label>
-                  商品介绍 <span style={{ color: '#8c8c8c', fontSize: 12 }}>{summaryTip}</span>
-                </label>
-                <TextArea
-                  rows={4}
-                  value={value.summary}
-                  onChange={(e) => onChange({ summary: e.target.value })}
-                  placeholder="整厅视觉重心。3D 高斯扫描完整还原织物经纬纹理与软包塌陷感……"
-                />
-              </div>
-            </>
-          ),
-        },
-      ]}
-    />
+      <div className="sc-field sc-field--stack">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          商品介绍
+          <Tooltip title={summaryTip}>
+            <QuestionCircleOutlined style={{
+              color: summaryLen === 0 ? '#faad14' : (summaryLen < 60 || summaryLen > 120) ? '#faad14' : '#8c8c8c',
+              fontSize: 12,
+            }} />
+          </Tooltip>
+        </label>
+        <TextArea
+          rows={5}
+          value={value.summary}
+          onChange={(e) => onChange({ summary: e.target.value })}
+          placeholder="整厅视觉重心。3D 高斯扫描完整还原织物经纬纹理与软包塌陷感……"
+        />
+      </div>
+    </>
   );
 }

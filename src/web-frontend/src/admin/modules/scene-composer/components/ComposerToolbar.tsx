@@ -28,10 +28,10 @@ import { useComposer } from '../store';
 import type { SaveState } from '../hooks/useAutoSave';
 
 const SAVE_META: Record<SaveState, { color: string; text: string; tip: string }> = {
-  idle: { color: 'default', text: '待编辑', tip: '尚未产生改动' },
+  idle: { color: 'default', text: '就绪', tip: '尚未产生改动' },
   saving: { color: 'processing', text: '保存中…', tip: '正在写入服务端' },
-  saved: { color: 'success', text: '已保存', tip: '改动已同步到服务端' },
-  offline: { color: 'warning', text: '本地暂存', tip: '后端不可达，改动暂存在浏览器本地' },
+  saved: { color: 'success', text: '已自动保存', tip: '改动已同步到服务端' },
+  offline: { color: 'warning', text: '已存本地', tip: '后端不可达，已暂存浏览器本地（恢复网络后自动同步）' },
   conflict: { color: 'error', text: '版本冲突', tip: '他人已更新该场景，需重新载入后继续' },
   error: { color: 'error', text: '保存失败', tip: '写入失败，请重试或检查后端' },
 };
@@ -41,18 +41,15 @@ function SaveBadge() {
   const meta = SAVE_META[saveState];
   const stamp = savedAt ? savedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
 
+  // ★ 自动保存态：不再用"未同步"报警——编辑后 900ms 无操作即自动保存
+  //   dirty 只在防抖窗口内短暂为 true，用户不需要为此手动操作
+  const isAutoSaving = dirty && saveState !== 'saving';
+
   return (
     <Space size={4}>
-      {dirty && saveState !== 'saving' && (
-        <Tooltip title="有未同步的改动">
-          <Tag color="orange" style={{ marginInlineEnd: 0 }}>
-            未同步
-          </Tag>
-        </Tooltip>
-      )}
-      <Tooltip title={saveMessage || meta.tip}>
-        <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>
-          {saveState === 'saved' && stamp ? `已保存 ${stamp}` : meta.text}
+      <Tooltip title={saveMessage || (isAutoSaving ? '编辑后自动保存（稍等片刻即可）' : meta.tip)}>
+        <Tag color={isAutoSaving ? 'default' : meta.color} style={{ marginInlineEnd: 0 }}>
+          {isAutoSaving ? `已修改${stamp ? `（${stamp}）` : ''}` : saveState === 'saved' && stamp ? `${meta.text} ${stamp}` : meta.text}
         </Tag>
       </Tooltip>
       {saveState === 'conflict' ? (
@@ -60,7 +57,7 @@ function SaveBadge() {
           载入服务端版本
         </Button>
       ) : (
-        <Tooltip title="立即保存（不必等自动保存）">
+        <Tooltip title="立即保存（不必等自动保存，发布前建议点一下确保最新）">
           <Button
             size="small"
             icon={<SaveOutlined />}

@@ -31,6 +31,11 @@ const LazyShowroomPage = lazy(() =>
   import('./showroom/ShowroomPage').then((mod) => ({ default: mod.ShowroomPage })),
 );
 
+// ★ 空间展厅入口（已发布场景卡片墙，官网公开页）- 懒加载
+const LazySpaceHallsPage = lazy(() =>
+  import('./showroom/SpaceHallsPage').then((mod) => ({ default: mod.SpaceHallsPage })),
+);
+
 // ★ 官方 SuperSplat 编辑器（带模型库）- 懒加载
 const LazySplatEditorPage = lazy(() =>
   import('./admin/modules/settings/SplatEditorPage').then((mod) => ({ default: mod.default })),
@@ -101,6 +106,9 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
         const pageRouteMap: Record<string, string> = {
           'home': '/', 'gallery': '/gallery', 'supersplat-gallery': '/supersplat-gallery',
           'showcase': '/showcase',
+          'space-halls': '/spaces',
+          // ★ 展厅详情页是「空间展厅」入口的下级页：高亮归属到空间展厅菜单
+          'showroom': '/spaces',
           'upload': '/upload', 'book': '/book',
           'spark-editor': '/editor/spark',
           'splat-editor': '/app/supersplat',
@@ -176,6 +184,7 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           <button className={`app-nav-link ${currentPage === 'gallery' ? 'active' : ''}`} onClick={() => setCurrentPage('gallery')}>{t.nav.gallery}</button>
           <button className={`app-nav-link ${currentPage === 'week2-components-test' ? 'active' : ''}`} onClick={() => setCurrentPage('week2-components-test')}>{t.nav.week2}</button>
           <button className={`app-nav-link ${currentPage === 'showcase' ? 'active' : ''}`} onClick={() => setCurrentPage('showcase')}>{t.nav.showcase}</button>
+          <button className={`app-nav-link ${currentPage === 'space-halls' ? 'active' : ''}`} onClick={() => setCurrentPage('space-halls')}>{t.nav.spaceHalls}</button>
           <button className={`app-nav-link ${currentPage === 'upload' ? 'active' : ''}`} onClick={() => setCurrentPage('upload')}>{t.nav.upload}</button>
         </>)}
         {/* ★ 数据驱动模式下 Showcase 入口由 nav-menus 控制（不再写死），
@@ -211,6 +220,7 @@ function AppContent() {
     if (path === '/gallery') return 'gallery';
     if (path === '/supersplat-gallery') return 'supersplat-gallery';
     if (path === '/showcase') return 'showcase';
+    if (path === '/spaces' || path === '/space-halls') return 'space-halls';
     if (path === '/showroom' || path.startsWith('/showroom')) return 'showroom';
     if (path === '/app/streamed-sog/' || path === '/app/streamed-sog') return 'streamed-sog-lab';
     // ★ Phase 4：发布展示页 /view/:modelId（只读复现编辑器标注）
@@ -292,6 +302,7 @@ function AppContent() {
       'home': '/',
       'gallery': '/gallery',
       'showcase': '/showcase',
+      'space-halls': '/spaces',
       'showroom': '/showroom',
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
@@ -314,7 +325,9 @@ function AppContent() {
     }
     const routeMap: Record<string, string> = {
       'home': '/', 'gallery': '/gallery', 'showcase': '/showcase',
-      'showroom': '/showroom',
+      'space-halls': '/spaces',
+      // ★ 展厅详情页（含后台预览 ?preview=1）同属「空间展厅」入口，高亮其菜单
+      'showroom': '/spaces',
       'upload': '/upload', 'book': '/book',
       'spark-editor': '/editor/spark',
       'splat-editor': '/app/supersplat',
@@ -381,6 +394,16 @@ function AppContent() {
       );
     }
 
+    // ★ 空间展厅入口（已发布场景卡片墙）：同样在 LegacyPage 之前拦截。
+    //   路由 /spaces（导航入口「空间展厅」由后台 nav_menus scope=website 控制）。
+    if (currentPage === 'space-halls') {
+      return (
+        <Suspense fallback={<div className="showcase-loading">Loading Space Halls...</div>}>
+          <LazySpaceHallsPage />
+        </Suspense>
+      );
+    }
+
     // 安全模式：只要 nav_menu 有 page_component，优先使用 LegacyPage
     // 这样可以安全地在 admin 中绑定 template_id 而不会影响前端渲染
     // 现在传 navItem 下去，LegacyPage 会提取 config.gallery_layout
@@ -407,7 +430,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'showroom', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab', 'view-model'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'showroom', 'space-halls', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab', 'view-model'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>

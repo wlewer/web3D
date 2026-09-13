@@ -12,6 +12,7 @@ export const enUS = {
     home: 'Home',
     gallery: 'Gallery',
     showcase: 'Showcase',
+    spaceHalls: 'Space Halls',
     week2: 'Components Test',
     upload: 'Models',
     generation: 'AI Generate',

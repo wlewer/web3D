@@ -24,7 +24,14 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { formatLabel } from '../format';
+import { familyOf } from '../format';
+import { ROOM_SELECTION_ID } from '../types';
+import type { ModelRef } from '../types';
+
+/** 格式标识：高斯族统一显示「3DGS」，网格族显示大写格式（GLB/OBJ…） */
+function roomBadge(model: ModelRef): string {
+  return familyOf(model) === 'splat' ? '3DGS' : (model.format || 'MODEL').toUpperCase();
+}
 
 interface Props {
   onOpenRoomPicker: () => void;
@@ -44,16 +51,19 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
 
   return (
     <div className="sc-panel">
-      {/* ── 空间底模 ── */}
+      {/* ── 空间底模（v2 简化：名字 + 3DGS 标识 + 两个图标操作，去掉拥挤的按钮/标签行）── */}
       <div className="sc-panel__section">
         <div className="sc-panel__title">
           空间底模
-          <Button type="link" size="small" icon={<SwapOutlined />} onClick={onOpenRoomPicker}>
-            {doc.room ? '更换' : '选择'}
-          </Button>
+          <Tooltip title={doc.room ? '更换空间底模' : '从模型库选择空间底模'}>
+            <Button type="text" size="small" icon={<SwapOutlined />} onClick={onOpenRoomPicker} />
+          </Tooltip>
         </div>
         {doc.room ? (
-          <div className="sc-roomcard">
+          <div
+            className={`sc-roomcard${selectedId === ROOM_SELECTION_ID ? ' is-active' : ''}`}
+            onClick={() => select(ROOM_SELECTION_ID, 'list')}
+          >
             <div className="sc-roomcard__thumb">
               {doc.room.model.thumbnail ? (
                 <img src={doc.room.model.thumbnail} alt="" />
@@ -65,44 +75,42 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
               <div className="sc-roomcard__name" title={doc.room.model.name}>
                 {doc.room.model.name}
               </div>
-              <div className="sc-roomcard__sub">
-                <Tag color="geekblue">{formatLabel(doc.room.model.streaming ? 'streaming' : doc.room.model.format)}</Tag>
-                {(() => {
-                  const r = doc.room;
-                  if (!r) return null;
-                  return (
-                    <Tooltip title={r.overrideTransform ? '已纠正朝向（点击撤销，恢复原始朝向）' : '模型倒立？点击纠正（绕 X 轴翻转 180°，仅本场景生效）'}>
-                      <Button
-                        type={r.overrideTransform ? 'primary' : 'text'}
-                        size="small"
-                        icon={<ToolOutlined />}
-                        onClick={() => {
-                          if (r.overrideTransform) {
-                            setRoomOverrideTransform(undefined);
-                          } else {
-                            // Spark Y 轴朝下约定 → 绕 X 轴转 π 纠正为正立
-                            setRoomOverrideTransform({ rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 });
-                          }
-                        }}
-                      >
-                        {r.overrideTransform ? '已纠正' : '纠正倒立'}
-                      </Button>
-                    </Tooltip>
-                  );
-                })()}
-                <Popconfirm
-                  title="移除空间底模？"
-                  description="移除后中栏不再渲染空间，商品实例与热点数据仍保留。"
-                  okText="移除"
-                  cancelText="取消"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => setRoom(null)}
-                >
-                  <Button type="text" size="small" danger>
-                    移除
-                  </Button>
-                </Popconfirm>
-              </div>
+              <span className="sc-roomcard__badge">{roomBadge(doc.room.model)}</span>
+            </div>
+            <div className="sc-roomcard__ops">
+              {(() => {
+                const r = doc.room;
+                if (!r) return null;
+                return (
+                  <Tooltip title={r.overrideTransform ? '已纠正朝向（点击撤销）' : '模型倒立？点击纠正（绕 X 翻转 180°，仅本场景生效）'}>
+                    <Button
+                      type={r.overrideTransform ? 'primary' : 'text'}
+                      size="small"
+                      icon={<ToolOutlined />}
+                      onClick={() => {
+                        if (r.overrideTransform) {
+                          setRoomOverrideTransform(undefined);
+                        } else {
+                          // Spark Y 轴朝下约定 → 绕 X 轴转 π 纠正为正立
+                          setRoomOverrideTransform({ rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 });
+                        }
+                      }}
+                    />
+                  </Tooltip>
+                );
+              })()}
+              <Popconfirm
+                title="移除空间底模？"
+                description="移除后中栏不再渲染空间，商品实例与热点数据仍保留。"
+                okText="移除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => setRoom(null)}
+              >
+                <Tooltip title="移除空间底模">
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                </Tooltip>
+              </Popconfirm>
             </div>
           </div>
         ) : (
@@ -141,7 +149,7 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
                 <div
                   key={inst.instanceId}
                   className={`sc-institem${active ? ' is-active' : ''}`}
-                  onClick={() => select(inst.instanceId)}
+                  onClick={() => select(inst.instanceId, 'list')}
                 >
                   <div className="sc-institem__seq">{String(idx + 1).padStart(2, '0')}</div>
                   <div className="sc-institem__thumb">

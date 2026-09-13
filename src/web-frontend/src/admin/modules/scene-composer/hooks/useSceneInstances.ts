@@ -161,6 +161,12 @@ export interface SceneInstancesApi {
   worldToLocal: (instanceId: string, world: THREE.Vector3) => THREE.Vector3 | null;
   /** 取实例的 Three.js Object3D（供 TransformControls 挂载 / 射线拾取） */
   getObject3D: (instanceId: string) => THREE.Object3D | null;
+  /**
+   * ★ 取实例的资产基准矩阵（modelTransform 校正，如倒立翻转），无校正返回 null。
+   * 拖拽回读时必须用它做逆变换：挂载对象姿态 = 实例姿态 ∘ 基准，
+   * 直接回写会把基准二次相乘 → 模型摇摆/旋转值漂移（2026-09-12 实测）。
+   */
+  getBasis: (instanceId: string) => THREE.Matrix4 | null;
 }
 
 export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics, onError }: Params): SceneInstancesApi {
@@ -341,6 +347,11 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
     },
     getObject3D: (instanceId) => {
       return entriesRef.current.get(instanceId)?.obj ?? null;
+    },
+    getBasis: (instanceId) => {
+      const inst = instances.find((it) => it.instanceId === instanceId);
+      if (!inst) return null;
+      return entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
     },
   };
 }

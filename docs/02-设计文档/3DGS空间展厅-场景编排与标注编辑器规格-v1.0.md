@@ -772,3 +772,157 @@ LazyShowroomPage 懒加载 → `getPageFromPath` 识别 `/showroom` → **Legacy
 | 2 | 商品贴地按估算（原生高≈3m）；翻转后如有悬浮/入地，在编排器微调或重挂一次即自动重算 |
 | 3 | 服务端 worldAnchor 便捷值未复合资产校正（热点真源是 anchor 局部坐标 + 前端投影，不受影响）；如需清单级 worldAnchor 精确，后端可读 models_3d 校正再算 |
 | 4 | 旧隐患仍在：ShowcasePage 等三处 sog 归 iframe 的误区（§12.5(5)）；D4/D6/D7 待定 |
+
+### 12.9 第七轮（2026-09-12 · 质量审计与阻塞修复）
+
+#### （1）审计方式
+
+两路**相互独立**的审查，避免单方视角漏判：
+
+| 路线 | 范围 | 产出 |
+|:--|:--|:--|
+| **代码质量审计** | `scene-composer/`（7 hooks/components）+ `showroom/` + `backend` 的 `scenes`/`datasources`/`metric_series` | P0/P1/P2 清单 + **资源生命周期逐 hook 核对**（rAF / AbortController / WebGL / dispose / 订阅 / 定时器） |
+| **规范覆盖度审计** | 本规格 §三 16 行元素、§四 M1–M6、§十一 P0-1…P0-11 / P1 / P2、§八 E1–E4、`三栏联动交互设计-v2.0` | 逐条 ✅/🟡/❌ 矩阵 + 证据行号 + **遗漏点清单** |
+
+#### （2）质量判定
+
+| 层 | 判定 | 依据 |
+|:--|:--|:--|
+| 后端 `scenes` 等 | ✅ **达标** | 分层（router→service→model）、全参数化 `select()`、租户 `_scoped` 越权 404、CAS 409、`MAX_INSTANCES=300` 防载荷、`publish_scene` 服务端体检兜底、`scene_annotations` 派生索引「以 data JSON 为权威」 |
+| 前端 **hook 层** | ✅ **优秀（无泄漏）** | `useSceneInstances` 差集 dispose + `aliveRef` 判活（典范）；`useHotspotProjection` rAF 正确 cancel；`SceneCanvas` 的 TC / window+canvas 监听 / dragRaf 全清理；`useAutoSave`/`useSceneSession` 定时器与 StrictMode 守卫齐备 |
+| 前端 **页面层** | ❌ **曾不可交付 → 本轮已救回** | `SceneComposerPage.tsx:137` 发布是桩 `message.info('发布功能开发中')`；真正实现「发布 / 切换 / 新建 / 删除 / 冲突载入」的 `ComposerToolbar.tsx` **全库零引用（死码）** ⇒ **运营无法发布，前台 `/showroom` 永久 404**；冲突态（409）**无任何自救入口** |
+
+#### （3）本轮已修（4 项，`tsc -b` EXIT=0 / lint 0 error）
+
+| # | 文件 | 改法 | 依据条款 |
+|:--|:--|:--|:--|
+| 1 | `pages/SceneComposerPage.tsx`、`components/CanvasToolbar.tsx` | 新增 `handlePublish`：确认 → `session.publish()`（内部先 flush，保证**服务端 = 前端最新态**）→ 成功弹「查看前台」；失败 `Modal.warning` **逐条列出 `problems`** 且**不打开预览**；按钮加 `publishing` pending 防重复提交 | §3.1（发布失败不得打开预览）、§3.2（异步 pending） |
+| 2 | `pages/SceneComposerPage.tsx`、`styles.css` | `saveState==='conflict'` 时渲染 Alert +「载入服务端版本」按钮（**恢复唯一自救入口**）；新增 `.sc-savebar` 常驻保存态条（未同步 / 本地暂存 / 失败 +「立即保存」） | §3.3、§11.2（A2 灰显 + 说明原因） |
+| 3 | `showroom/manifestClient.ts`、`showroom/ShowroomPage.tsx` | `fetchPublicManifest(sceneId, signal)`：转发外部 `AbortSignal` + **自带 15s 超时**；调用侧 cleanup **真 `abort()`**、`AbortError` 静默、`TimeoutError` 给可操作提示 | 项目 P0 铁律（fetch + AbortController，卸载必须中断） |
+| 4 | `showroom/manifestClient.ts`、`ShowroomPage.tsx`、`scene-composer/api.ts` | `ManifestModel` 补 `modelTransform?: ModelTransformParams \| null`（**复用 `@/types/render-config` 单一真源**）→ 消除 ShowroomPage 两处 `(x.model as any)`；`publishScene` **错误分类**（400=体检项 / 无 response=网络 / 其余带 HTTP 码），不再把 500 误报成"配置问题" | 类型逃逸禁令；§3.2 失败须可区分 |
+
+#### （4）端到端验证证据（真实后端 + 进程内清单装配）
+
+| 验证 | 结果 |
+|:--|:--|
+| 发布体检（真实库） | 「大佛寺空间」→ **400「海鲈鱼未落编号热点」**；「未命名展厅」→ **400「未选择房间底模…」** ⇒ 与本轮新弹窗展示内容一致 |
+| `build_manifest` 内存装配 | 顶层 keys = `coordinateSystem / cruise / generatedAt / manifestVersion / name / products / room / sceneId / stats`，**与 `manifestClient` 接口完全一致**；`model.modelTransform` 确有输出（证明类型补字段必要且正确） |
+| `tsc -b` / `read_lints` | **EXIT=0 / 0 error** |
+
+#### （5）本轮**未修**的 P0（已定位，下一批第一件）
+
+| 项 | 位置 | 风险 |
+|:--|:--|:--|
+| 换底模后 `ready` 未复位 | `components/SceneCanvas.tsx`（`key={room.model.url}` 重建 + TC 重挂依赖 `[ready]`） | 底模 URL 变化时 TransformControls 可能 attach 到**已被销毁的旧 Object3D** → Gizmo 悬空或抛异常 |
+
+> 修法：`useEffect(() => setReady(false), [room?.model?.url])`；`useSceneInstances` 卸载清理已 `entriesRef.clear()` 缓解旧引用。
+
+#### （6）本轮改动文件
+
+**前端（改动）**：`scene-composer/pages/SceneComposerPage.tsx`、`scene-composer/components/CanvasToolbar.tsx`、`scene-composer/api.ts`、`scene-composer/styles.css`、`showroom/manifestClient.ts`、`showroom/ShowroomPage.tsx`
+
+---
+
+## 十三、缺失能力台账与排期（2026-09-12 审计产出 · 全量遗漏点）
+
+> 用途：**本表是"还缺什么、归哪批、怎么算做完"的唯一台账**，替代散落在 §11/§12 的多处"遗留"列表。
+> 分级口径沿用 §十一：**P0 = 缺则目标界面出不来**；**P1 = 界面出得来但运营不可用 / 不可对外**；**P2 = 体验增强**。
+
+### 13.1 P0 台账（缺则截图效果出不来）
+
+| # | 缺失项 | 现状与根因（证据） | 需要做什么 | 验收口径 |
+|:--|:--|:--|:--|:--|
+| **T-01** | **商品级 4 视角机位** | 规范 §五 定义 `instances[].camera.focus/presets[4]`，后端 `scene_manifest.build_product` **完全没有 `camera` 键**（`scene_manifest.py:101-125`）；前端只有 `room.defaultCamera` | 后端：`build_product` 输出 `camera{focus,presets}`；编排器：加「商品级视角槽位」（yaw/pitch/margin，**商品自身坐标系**，默认由 bbox 生成 0/180/-90/90） | 右栏四个胶囊（正面/背面/左侧/右侧）可切且小视口跟随 |
+| **T-02** | **右栏实时 3D 模型视口（LIVE）** | `ProductPanel.tsx:6` 自认"缩略图占位，实时视口为下一增量" | 后端补 `product.preview{url,format,streaming,fit{center,radius}}`（孤立渲染归一化参数）；前端复用 `Base3DViewer` **独立实例 + 懒挂载/严格 dispose**（防 WebGL 上下文耗尽） | 右栏可见实时旋转的商品模型 + 「LOD 实时渲染」徽标 |
+| **T-03** | **卡片主图 / 封面截取** | `cover_url` 列存在但**无 UI、无截取 API、无存储路径约定**（`models/scene.py:52`）；左/右栏只能读 `model.thumbnail` | 用 `Base3DViewer.screenshot()` 生成 → 媒体上传链路 → 写 `info.thumbnail` / `scenes.cover_url` | 卡片主图与模型一致（可一键截取） |
+| **T-04** | **`cruise.order` 巡航顺序** | 规范 §五 有 `cruise.order`；实现仅 `{enabled, intervalMs}`（`types.ts:203`、`scene_manifest.py:209-212`）⇒ 截图顶栏 `01/05` + 圆点分页**无从产出** | 后端扩 `cruise{order,loop,dwellMs}`；编排器加巡航顺序管理（拖拽排序 + 预览）；前台消费出分页/圆点 | 顶栏显示 `01/05`，圆点可点跳转 |
+| **T-05** | **LOD / 高斯点数（≈96 万）/ 格式标签** | `models_3d.polygon_count` 是**面数**非高斯点数；无 `point_count`/`streaming_format`/`lod_tier` | **模型入库时解析落库**（PLY 头 / splat 32B·N / SOG 解包）；**禁止手填**（对齐"真相来自代码"）；解析失败留空不显示徽标 | 右栏「SOG 流式」「约 96 万」来自真实元数据 |
+| **T-06** | **结构化尺寸 / 价格** | `SceneInfo.price` 为 `string`、尺寸混在 `specs`（`types.ts:156-167`） | 增 `info.dimension{w,d,h,unit}` / `info.price{amount,currency}`；`specs` 中的两行**由结构化生成**（避免双真相） | 「2100×950×820mm」「¥4,680」可格式化输出 |
+| **T-07** | 换底模后 `ready` 未复位（见 §12.9(5)） | `SceneCanvas.tsx` | 见 12.9(5) 修法 | 连续切换底模无 Gizmo 异常 |
+
+### 13.2 P1 台账（界面出得来，但运营不可用 / 不可对外）
+
+| # | 缺失项 | 说明 | 验收 |
+|:--|:--|:--|:--|
+| T-08 | **发布版本回滚** | `published_manifest` 为**单列**，无版本历史表 ⇒ 坏发布无法回退 | 版本表 + `rollback(id, version)` + 前台读指定版本 |
+| T-09 | **变更审计** | `audit_logs` 表存在，但 scenes 的保存/发布/删除**均未写审计**（合规缺口） | 三动作落审计（谁/何时/前后版本） |
+| T-10 | **草稿评审（未发布预览）** | 草稿匿名 404，客户评审必须"先发布" | 分享 token / 限时只读链接 |
+| T-11 | **多租户只读分享** | 匿名端点仅"已发布 + 已知 id" | 见 T-10，可合并 |
+| T-12 | **前台失败降级** | 商品模型 404/格式不支持时 `ShowroomPage` 未传 `onError` ⇒ **静默消失** | 缺件占位 + 明确提示，不静默 |
+| T-13 | **热点重叠避让 / 遮挡淡化** | v2.0 §3.1 要求 >6 件避让、遮挡 45% 透明 | 密集场景编号可点 |
+| T-14 | **移动端适配** | 仅一条 1100px 媒体查询；34px pin / 44px 命中区未实现 | 手机端可浏览可点 |
+| T-15 | **性能预算** | 后端限 300 实例，前台**一次性全量挂载**、无 LOD/剔除 | 定实例数上限 + 视锥剔除/降级策略 |
+| T-16 | **模型引用完整性** | 模型软删后场景变哑引用，体检无此项 | 体检增「引用了已删模型」 |
+| T-17 | **场景级运营字段** | `scenes` 表无 `category` / `description` 列 | 多展厅可分类管理 |
+| T-18 | **子标注改名 / 热点拖拽微调 / 非等比缩放** | M2/M3 半成品：note 名自动"标注 N"不可改；热点不可拖；`scale` 仅单值 | 运营可自服务修正 |
+| T-19 | **Ctrl+Z 键盘未绑定** | 按钮栈可用，但 `ComposerToolbar` 的 tooltip 声称 Ctrl+Z 而 `SceneCanvas` 仅处理 Esc/1/2/3 | 键位与提示一致 |
+| T-20 | **P0-10 `anchorSpace` 字段缺失** | 清单无 `anchorSpace: instance-local`（§11.2 P0-10 要求显式声明） | 清单显式声明坐标空间 |
+| T-21 | **`SceneCanvas` 774 行 / `useSceneInstances` 346 / `InspectorPanel` 311** | 超 300 行门限 | 拆分后每文件 <250 行 |
+
+### 13.3 P2 台账（体验与技术债）
+
+| # | 事项 |
+|:--|:--|
+| T-22 | 删除场景时的**孤儿静态文件清理**（现仅软删，模型为软引用） |
+| T-23 | manifest **缓存与 CDN 失效**（现直读 DB 快照，无缓存层） |
+| T-24 | 运营字段 **i18n**（全中文硬编码） |
+| T-25 | `slug` 路由（列存在未用，现仅 `?scene=<id>`） |
+| T-26 | undo 栈**跨刷新持久化**（现仅内存，刷新即失） |
+| T-27 | 无障碍（pin 无 `aria-label`；右栏页签无 `role=tablist`） |
+| T-28 | 场景复制 / 版本历史列表端点 |
+| T-29 | 草稿 vs 已发布 **diff 提示**（运营不知前台是否最新） |
+| T-30 | 网格吸附 / 旋转 15° 步进（Ctrl 吸附已有）/ 键盘方向键精调 / 对齐墙面 |
+| T-31 | 生产代码残留 `console.log/warn` 4 处（`SceneCanvas`）；位置 Slider `±10` 与 HUD 拖拽范围冲突；`newScene/deleteScene` 无 busy 互斥；`useSceneSession.refreshList` 静默吞异常（无法区分"空列表"与"请求失败"） |
+| T-32 | 每帧热点投影仍全量计算 + `getMatrix/getObject3D` 引用不稳 ⇒ `staleHotspots` useMemo **每帧失效**、`pickInstanceAt` 每次点击 O(N) 造 `Box3` |
+| T-33 | `ComposerToolbar.tsx` **死码**：本轮已把其能力（保存态条 / 冲突自救 / 发布）迁至 `SceneComposerPage` + `CanvasToolbar`，该文件应在确认无回滚需求后**删除**，避免"两套工具栏"困惑 |
+
+### 13.4 命名与契约漂移（一次性收敛，否则持续扩散）
+
+| 概念 | 规范 §五 | 实现 | 建议 |
+|:--|:--|:--|:--|
+| 商品数组 | `instances` | `products` | **改规范**（实现已落地且前台依赖，改代码属破坏性变更） |
+| 子标注标题键 | `notes[].t` | `notes[].title` | 改规范为 `title` |
+| 清单版本 | `version` | `manifestVersion` | 改规范 |
+| 单位 | `units` | `coordinateSystem.unit` | 改规范（实现更完整，含 axis/handedness） |
+| 旋转表示 | 四元数 | **欧拉角 XYZ·度** | 改规范（前端全按欧拉实现） |
+| 自动缩放标记 | `autoScale` | `autoScaled` | 改规范 |
+| 缩略图位置 | `info.thumbnail` | `model.thumbnail` | 二选一后统一（当前前台读 `model.thumbnail`） |
+| 商品标识 | `instanceId` | `productKey`（清单）/ `instanceId`（文档） | 承认两态两名的现状，在 §10 术语表登记 |
+
+### 13.5 决策待定项（阻塞排期）
+
+| # | 决策 | 现状（de facto） | 影响 |
+|:--|:--|:--|:--|
+| D4 | 商品本体是否可点 | 事实取 A（仅编号可点） | 低 |
+| D6 | 标注发布节奏 | 事实取 A（随场景发布，`scene_annotations` 为派生索引） | 中：若改 B 需拆派生逻辑 |
+| D7 | 跨场景是否共享标注 | 事实取 A（按 `scene_id` 隔离） | 低 |
+| **D8（新）** | 匿名清单是否允许**跨租户**读取已发布场景（`get_published_manifest` 未做 `_scoped`） | 现状允许 | **需产品拍板**：涉及对外投递安全 |
+| **D9（新）** | `schemas/scene.py` 的 `warnings` 字段 | **定义但从未填充**（死字段） | 补齐或删除，避免"声明即未用"的影子契约 |
+
+### 13.6 下一批执行顺序（建议）
+
+1. **T-07** 换底模 `ready` 复位（P0，10 分钟）
+2. **T-01 / T-04 / T-05** 后端字段批次：`camera.presets` + `cruise.order` + `pointCount/streaming/lodTier`（截图右上角与顶栏分页的根因字段）
+3. **T-02 / T-03** 前端消费批次：右栏实时视口 + 4 视角胶囊 + 封面截取
+4. **T-06** 结构化尺寸/价格（连带修 §13.4 双真相）
+5. **T-08 / T-09 / T-12** 回滚 + 审计 + 前台失败降级（运营可托付的前提）
+6. **T-21 / T-32** 结构拆分与引用稳定（性能债，趁改动窗口一并做）
+
+### 13.7 目标截图的最终验收对照（做完 T-01…T-06 后逐项打勾）
+
+| 截图元素 | 依赖台账项 | 通过标准 |
+|:--|:--|:--|
+| 左栏卡片（主图/名称/副标题/N 处标注/分类胶囊） | T-03 | 主图与模型一致；「N 处标注」自动统计 |
+| 顶栏「共 N 件 · M 处标注」+ 分类 Tab | —（已具备） | 自动汇总 |
+| 中栏编号胶囊 01…05 + 底部标题浮层 | —（已具备） | 3D 锚定、点选一致 |
+| 顶栏 `01/05` + 圆点分页 | T-04 | 顺序可控、可点跳转 |
+| 右栏 LIVE 实时渲染视口 + 徽标 | T-02、T-05 | 实时模型 + 真实 LOD/格式/点数 |
+| 正面/背面/左侧/右侧 | T-01 | 四视角可切且取景自适应 |
+| 基本信息 2×3（含尺寸/价格） | T-06 | 数值结构化、格式统一 |
+| 「场景标注 N 处」+ 名称胶囊 | T-18 | 名称可编辑 |
+
+---
+
+> **记账（2026-09-12）**：§12.9 已完成 4 项阻塞修复（发布接线 / 冲突自救 / 前台请求可中断 / 类型与错误分类），并经真实后端验证；
+> §十三 台账共 **33 项**（P0 7 / P1 14 / P2 12）+ 决策 **D8/D9** 新增待定 + 命名漂移 8 处待一次性收敛。
+

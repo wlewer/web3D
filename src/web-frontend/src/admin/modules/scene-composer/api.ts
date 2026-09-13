@@ -213,8 +213,18 @@ export const sceneApi = {
         hotspotCount: resp.data?.hotspotCount,
       };
     } catch (err: any) {
-      const problems = detailOf(err, '发布失败').split('；').filter(Boolean);
-      return { ok: false, message: problems[0] || '发布失败', problems };
+      // ★ 严格区分「体检不过(400)」与「网络/服务端故障」：后者不是体检问题，
+      //   否则 500/断网会被误导性展示成"场景配置有问题"，让运营白改配置。
+      const status = err?.response?.status;
+      const detail = detailOf(err, '发布失败');
+      if (status === 400) {
+        const problems = detail.split('；').filter(Boolean);
+        return { ok: false, message: problems[0] || '发布未通过体检', problems };
+      }
+      if (!err?.response) {
+        return { ok: false, message: '网络不可达，发布失败：请检查后端连接后重试' };
+      }
+      return { ok: false, message: `发布失败（HTTP ${status}）：${detail}` };
     }
   },
 
