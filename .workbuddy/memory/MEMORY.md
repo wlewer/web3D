@@ -51,8 +51,10 @@
 - **`streaming` 标记必须与被选 URL 一致**：`ext==='json' || format==='streaming'`；**不要**用 `!!streamUrl`（stream_url 被否决时选了源文件却标流式，会误导 `familyOf` 的挂载点判定）。
 - **编辑器与前台必须同内核**：两边都用 `Base3DViewer` 且同样传 `modelFormat` + `isStreaming={isStreamInstance(...)}` —— 这是「所见即所得」的结构保证，别在一边另起渲染路径。
 - **流式资产（json+webp）是标准 PCSOGS v2**：`models/supersplat/<hash>/` 同时含 `output.ply`（源）+ `meta.json`+webp 分片（流式，39 个）。`meta.json` 结构 = `version:2` + `means/scales/quats/sh0[/shN]`，`splat-transform` 生成 —— Spark `SplatMesh({lod:'quality'})` 的标准输入。
-- ⚠️ **流式加载无降级（待决策）**：`ModelLoader.load` 对 `loadStream` 无回退，且优先流式时丢掉了源 URL → 若某模型流式失败即硬失败。可考虑给 `ModelRef` 加 `fallbackUrl`。
-- **模型 URL 选择遵循既定约定**：`stream_url`（meta.json/.sog）优先，回退 `model_url`（同 `StreamModelCard:247` / `StreamingTestPage:174` / `AnnotationLayer:14`）。空间级 PLY 0.5–2.2GB，直连必超时，必须走流式。
+- **★ SOG 直连铁律（2026-09-14 悟空血案，已落库修正）**：**SOG = 标准 ZIP 打包格式（Spark 原生 `PCSOGSZIP`），前端直连 `model_url`（output.sog）即可，不许走 meta.json 解包路径**。Spark Worker 只按**扩展名**识别格式——`.json`(meta.json) 不在白名单，走流式必报 "Unknown file type"。
+  - `api.ts:toModelRef` 权威规则：`format==='sog' && model_url 以 .sog 结尾` → **优先 model_url 直连**（绕过 stream_url）；仅纯流式模型（无 output.sog）才降级 `stream_url`（meta.json）。
+  - `ModelLoader.loadStream` 必须显式 `fileType: SplatFileType.PCSOGS`（Spark 2.1.0 起合法；老注释称 "Invalid file type: pcsogs" 已过时），`url` 保留供解析 meta.json 内相对 webp 纹理。否则 meta.json 流式入口 100% 失败。
+- **模型 URL 选择遵循既定约定（修正版）**：场景编辑器/前台统一口径——**有 sog 包的模型用 `model_url`(.sog) 直连；无 output.sog 的纯流式模型用 `stream_url`(meta.json，显式 PCSOGS)**；最后回退 `model_url`。空间级 PLY 0.5–2.2GB 直连必超时，必须走流式/分片（参考 `StreamModelCard:247` / `StreamingTestPage:174` / `AnnotationLayer:14`）。
 - **静态模型实体路径**：URL `/static-models/...` 映射到**项目根 `models/`**（不是 `backend/models/`）；`supersplat/<hash>/` 目录同时含 `output.ply` + `meta.json` + webp 分片。
 
 ### 本仓环境事实（踩坑记录）
