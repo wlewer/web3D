@@ -32,6 +32,9 @@ import ModelRail from '../../components/ModelRail';
 import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
 import type { CameraConfig } from '../../components/3d/engines/CameraManager';
+// ★ 镜头参数解析已抽到 utils/cameraParams（原为本文件内联实现）：
+//   同一份 camera_params 列混着 4 种形状，收口到单一真源避免各处各写一套。
+import { parseCameraConfig } from '../../utils/cameraParams';
 import { useTranslation, formatMessage } from '../../i18n';
 import { getT } from '../../i18n';
 import { 
@@ -68,52 +71,6 @@ const CATEGORY_ICONS: Record<string, string> = {
   other: '📂',
 };
 
-
-// ====== 镜头参数解析：把数据库 camera_params(JSON 字符串)安全地还原为 CameraConfig ======
-//   支持两种 DB 格式：
-//   A) 前端 CameraConfig：{position:[x,y,z], target:[x,y,z], zoom:number}
-//   B) 引擎 snapshot   ：{p:[x,y,z], a:[pitch,yaw,roll], d:distance, f:fov, cm:mode}
-//   格式 B 转换为 A：target = position + forward(p,a) * distance
-const parseCameraConfig = (raw?: string | null): CameraConfig | null => {
-  if (!raw) return null;
-  try {
-    const obj = JSON.parse(raw);
-
-    // 格式 A：前端 CameraConfig（{position, target, zoom}）
-    if (
-      Array.isArray(obj?.position) && obj.position.length === 3 &&
-      Array.isArray(obj?.target) && obj.target.length === 3 &&
-      typeof obj?.zoom === 'number'
-    ) {
-      return obj as CameraConfig;
-    }
-
-    // 格式 B：引擎 snapshot（{p, a, d, f, cm}）→ 转换为 CameraConfig
-    //   引擎用 quaternion + Vec3.FORWARD=(0,0,-1) 计算前向向量：
-    //   forward = (-cos(pitch)*sin(yaw), sin(pitch), -cos(pitch)*cos(yaw))
-    if (Array.isArray(obj?.p) && obj.p.length === 3 &&
-        Array.isArray(obj?.a) && obj.a.length >= 2 &&
-        typeof obj?.d === 'number') {
-      const position = obj.p as [number, number, number];
-      const pitch = (obj.a[0] || 0) * Math.PI / 180;
-      const yaw = (obj.a[1] || 0) * Math.PI / 180;
-      const distance = obj.d;
-      const cosP = Math.cos(pitch);
-      const forward: [number, number, number] = [
-        -cosP * Math.sin(yaw),
-        Math.sin(pitch),
-        -cosP * Math.cos(yaw)
-      ];
-      const target: [number, number, number] = [
-        position[0] + forward[0] * distance,
-        position[1] + forward[1] * distance,
-        position[2] + forward[2] * distance
-      ];
-      return { position, target, zoom: 1 };
-    }
-  } catch { /* 解析失败则视为无保存镜头 */ }
-  return null;
-};
 
 // ====== 3D 加载状态缓存：网格悬停加载后，弹框打开直接用缓存，不再走加载流程 ======
 type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';

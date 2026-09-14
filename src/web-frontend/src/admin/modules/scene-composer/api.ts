@@ -20,7 +20,7 @@
 import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '../model/api';
 import { getEngineBase } from '@/utils/apiConfig';
-import { isRenderableFormat, isSplatFormat } from './format';
+import { isRenderableFormat, isSplatFormat, isSpaceBaseModel, isSpaceCategory } from './format';
 import type { ModelRef, SceneDocument } from './types';
 
 /** 本地暂存 key（与离线兜底共用） */
@@ -34,40 +34,132 @@ export function resolveModelUrl(url: string): string {
   return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
-/** 模型库记录 → 编排器用的引用（含 URL 解析） */
-function toModelRef(raw: any): ModelRef {
-  const streaming = !!raw.streamUrl || raw.format === 'streaming';
-  // 资产级渲染校正（倒立/侧躺修正等）：模型库 metadata_json.renderConfig.modelTransform 单一真源
-  // （axios 拦截器双写保留原 snake key，与 GalleryPage 读取方式一致）
-  const rc = raw.metadata_json?.renderConfig ?? raw.metadataJson?.renderConfig;
+/** 模型库记录 → 编排器用的引用（含 URL 解析）
+ *
+ * ★ URL 选择遵循**项目既有约定**（StreamModelCard / StreamingTestPage / AnnotationLayer 同款）：
+ *   有流式资产（stream_url 指向 meta.json/.sog）→ **优先流式 URL**，否则回退源文件 URL。
+ *   为什么：空间级 PLY 动辄 0.5–2.2 GB，直接下载体验极差；meta.json + webp 是渐进加载，
+ *   打开即可见。编排器底模与商品实例统一走这条路径。
+ *
+ * ★ 2026-09-14 修正：上一版曾用 `/\.json$/ 一律跳过` 来躲避一个坏模型（文件已丢失），
+ *   结果**误杀了全部 json+webp 流式空间模型**。正确做法是按 URL 形态判定族（见 format.ts
+ *   familyOf），而不是拉黑扩展名——坏模型交给加载失败提示兜底即可。
+ */
+function toModelRef(raw: any): ModelRef | null {
+  const modelUrl = String(raw.modelUrl || raw.modelUrlFallback || '').trim();
+  const streamUrl = String(raw.streamUrl || '').trim();
+
+  // 流式入口优先（meta.json / .sog 是项目的流式交付格式）
+  const streamUsable = !!streamUrl && /\.(json|sog)(?:\?.*)?$/i.test(streamUrl);
+  const rawUrl = (streamUsable ? streamUrl : modelUrl) || streamUrl || modelUrl;
+  if (!rawUrl) return null;
+
+  const fileName = rawUrl.split(/[?#]/)[0].split('/').pop() ?? '';
+  const ext = fileName.includes('.') ? fileName.split('.').pop()!.toLowerCase() : '';
+
+  // 可渲染性：**URL 扩展名优先，白名单复用 format.ts 单一真源**
+  //   （旧实现另起一份 RENDERABLE_EXTS，漏了 rad/ksplat，与 format.ts 分叉——已删）
+  //   · `json` 不在 format 白名单里，但它是流式 PCSOGS 的合法入口 → 放行
+  //   · 无扩展名的 URL 无法自证 → 退回看库声明的 format 是否可渲染
+  const extOk = !ext || ext === 'json' || isRenderableFormat(ext);
+  const noExtOk = !!ext || isRenderableFormat(String(raw.format || ''));
+  if (!extOk || !noExtOk) {
+    console.warn(`[scene-composer] 模型「${raw.displayName || raw.name}」不可渲染(url=.${ext || '(无)'}, format=${raw.format})，跳过`);
+    return null;
+  }
+
+  // 流式判定：必须与实际选用的 URL / 库标记一致
+  //   （不再用 `!!raw.streamUrl`——stream_url 存在但被 streamUsable 否决时，
+  //     选了源文件却标 streaming 会造成下游误判；ModelLoader 虽有防御，但标记本身就该准）
+  const streaming = ext === 'json' || raw.format === 'streaming';
+
+  const rc = raw.metadataJson?.renderConfig ?? raw.metadata_json?.renderConfig;
+  const sizeRaw = raw.fileSize ?? raw.file_size;
+  // 模型自带镜头（原始 JSON 字符串）：选底模时采纳为场景默认机位，见 types.cameraPoseFromModel
+  const camRaw = raw.cameraParams ?? raw.camera_params;
   return {
     modelId: String(raw.id),
     name: raw.displayName || raw.name || '未命名模型',
-    url: resolveModelUrl(raw.modelUrl || raw.modelUrlFallback || ''),
-    format: raw.format || 'unknown',
+    url: resolveModelUrl(rawUrl),
+    format: String(raw.format || (streaming ? 'streaming' : 'unknown')),
     streaming,
     thumbnail: raw.thumbnailUrl ? resolveModelUrl(raw.thumbnailUrl) : undefined,
     modelTransform: rc?.modelTransform ?? undefined,
+    category: raw.category ? String(raw.category) : undefined,
+    fileSize: typeof sizeRaw === 'number' ? sizeRaw : Number(sizeRaw) || undefined,
+    cameraParams: camRaw ? String(camRaw) : undefined,
   };
 }
 
+/* ==========================================================================
+ * 「空间底模」候选判定 —— 口径唯一定义在 format.ts（isSpaceBaseModel）
+ * 此处仅做导入再导出，兼容既有 `from '../api'` 引用。
+ * ========================================================================== */
+export { SPACE_CATEGORIES, SPACE_MIN_BYTES, isSpaceBaseModel, isSpaceCategory } from './format';
+
 /**
  * 拉取可用于编排的模型清单。
- * @param options.onlySplat true=只要高斯族（作为空间底模 / 乘场高斯实例）
- *   注：商品实例现已支持**全格式**（高斯族 + 网格族），所以「添加商品」不再限制 onlySplat。
+ * @param options.onlySplat true=只要高斯族（作为乘场高斯实例）
+ *   注：商品实例支持**全格式**（高斯族 + 网格族），所以「添加商品」不传此参数。
+ * @param options.spaceOnly true=只要「空间底模」候选（见 format.isSpaceBaseModel）
+ * @param options.category 按 ModelCategory 精确过滤（后端 /models/?category=）
  */
 export async function fetchModels(options?: {
   pageSize?: number;
   onlySplat?: boolean;
+  /** ★ 只要「空间底模」候选（见 format.isSpaceBaseModel） */
+  spaceOnly?: boolean;
+  category?: string;
 }): Promise<ModelRef[]> {
-  const pageSize = options?.pageSize ?? 200;
-  const resp = await modelApi.getList({ page: 1, pageSize });
+  // spaceOnly 的判定跨「分类 OR 尺寸」两条件，后端单值 category 过滤覆盖不了，
+  // 因此拉全量后在本地筛选（模型库规模百级，代价可忽略）。
+  //
+  // ★★ 参数名必须用 snake_case `page_size`（2026-09-14 血的教训）：
+  //   axios 请求拦截器（admin/core/providers/axios.ts:148）**只加 token、不做 key 转换**，
+  //   `transformKeys` 仅作用于响应（同文件 :184）。后端签名是 `page_size: int = Query(10, …)`，
+  //   传 `pageSize` 会被**静默忽略 → 永远只返回 10 条**！这正是「空间底模只有 3 个」的真凶：
+  //   全库 137 个模型，只拿到 sort_order 前 10 条，其中仅 3 个符合空间条件。
+  //   项目既有写法均显式用 page_size（MobileManagementPage / OfficialTemplateManagement /
+  //   Model3DPicker），此处对齐。
+  const pageSize = options?.pageSize ?? 500; // 后端 Query 上限即 500
+  const params: Record<string, any> = { page: 1, page_size: pageSize };
+  if (options?.category && !options?.spaceOnly) params.category = options.category;
+  const resp = await modelApi.getList(params);
   const list: any[] = (resp as any)?.data?.data ?? (resp as any)?.data?.items ?? [];
-  return list
-    .filter((m) => isRenderableFormat(String(m.format)) && m.status !== 'rejected')
+  const refs = list
+    .filter((m) => m.status !== 'rejected')
     .filter((m) => (options?.onlySplat ? isSplatFormat(String(m.format)) : true))
     .map(toModelRef)
-    .filter((m) => !!m.url);
+    .filter((m): m is ModelRef => m !== null);
+
+  if (!options?.spaceOnly) return refs;
+
+  // 空间底模候选排序：① 建筑/场景/自然分类优先（最贴切的场地）
+  //                  ② 同组内按文件大小降序（大件 = 可走进去的大场景）
+  return refs
+    .filter(isSpaceBaseModel)
+    .sort((a, b) => Number(isSpaceCategory(b)) - Number(isSpaceCategory(a)) || (b.fileSize ?? 0) - (a.fileSize ?? 0));
+}
+
+/* ==========================================================================
+ * 标注配图上传（走 /app/scene-notes 静态目录；绝不用 base64 直存）
+ * ========================================================================== */
+
+/**
+ * ★ 上传子标注配图 → 返回可直接消费的图片 URL。
+ * 为什么不用 base64：海报 base64 直存导致快照膨胀（7.3MB/3 张）与双存技术债，
+ * 标注配图从第一天就走上传管线（文件落盘 + URL 引用）。
+ */
+export async function uploadNoteImage(file: File): Promise<string> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const resp = await axiosInstance.post('/scenes/note-image', fd, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  const body = (resp.data ?? {}) as Record<string, unknown>;
+  const url = String(body.url ?? (body.data as Record<string, unknown> | undefined)?.url ?? '');
+  if (!url) throw new Error('上传成功但未返回图片地址');
+  return resolveModelUrl(url);
 }
 
 /* ==========================================================================
@@ -169,6 +261,8 @@ export const sceneApi = {
       room: doc.room,
       instances: doc.instances,
       cruise: doc.cruise,
+      // ★ B2：场景封面随整集保存落库（scenes.cover_url）；null = 未设置/已移除
+      coverUrl: doc.coverUrl ?? null,
     };
     try {
       const resp = await axiosInstance.put(`/scenes/${doc.id}`, body);

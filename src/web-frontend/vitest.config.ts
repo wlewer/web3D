@@ -39,7 +39,9 @@ export default defineConfig({
      *   会连带加载 three / echarts / 全部页面，冷启动 transform 远超默认 5s。
      *   这条测试的价值在于**拦截导入期崩溃与循环依赖**（第 10 轮血案），
      *   给它足够超时，别让「慢」被误判成「坏」。
+     *   ★ 2026-09-13 上调 120s：机器高负载时 collect 阶段可达 200s+，60s 会偶发超时
+     *     （表现为 "Test timed out"，非断言失败）——超时值要压过最坏环境而非平均环境。
      */
-    testTimeout: 60000,
+    testTimeout: 120000,
   },
 });

@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Drawer, Empty, Input, Spin } from 'antd';
 import { fetchModels } from '../api';
-import { familyOf } from '../format';
+import { formatBadgeOf } from '../format';
 import type { ModelRef } from '../types';
 
 interface Props {
@@ -23,16 +23,25 @@ interface Props {
   title: string;
   /** true = 只要高斯族；默认 false（全格式可混用） */
   onlySplat?: boolean;
+  /**
+   * ★ true = 只列「空间底模」候选（分类为建筑/场景/自然，或源文件 ≥100MB）。
+   * 判定口径唯一定义在 ../format.ts `isSpaceBaseModel` —— 落库实测校准，勿在此另立标准。
+   */
+  spaceOnly?: boolean;
   onClose: () => void;
   onPick: (model: ModelRef) => void;
 }
 
-/** 格式徽标：高斯族统一「3DGS」，网格族显示大写格式（与左栏底模卡口径一致） */
-function badgeOf(model: ModelRef): string {
-  return familyOf(model) === 'splat' ? '3DGS' : (model.format || 'MODEL').toUpperCase();
+/** 文件大小 → 人类可读（供底模候选卡片判断「是不是大场景」） */
+function humanSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const mb = bytes / 1048576;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
-export function ModelPickerDrawer({ open, title, onlySplat = false, onClose, onPick }: Props) {
+/** 格式徽标：直接显示实际格式大写（SOG/SPZ/PLY/GLB…），与左栏卡片同源 formatBadgeOf */
+
+export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = false, onClose, onPick }: Props) {
   const [list, setList] = useState<ModelRef[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,15 +51,17 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, onClose, onP
     if (!open) return;
     let alive = true;
     setLoading(true);
-    fetchModels({ onlySplat, pageSize: 200 })
+    fetchModels({ onlySplat, pageSize: 500, spaceOnly })
       .then((models) => {
         if (!alive) return;
         setList(models);
         setError(
           models.length === 0
-            ? onlySplat
-              ? '模型库里没有可嵌入的高斯模型（sog / splat / spz / ply / 流式）'
-              : '模型库里没有可渲染的模型（高斯：sog/splat/spz/ply；网格：glb/gltf/stl/obj）'
+            ? spaceOnly
+              ? '模型库里还没有可用的空间底模（需「建筑/场景/自然」分类，或源文件 ≥100MB 的大型扫描模型）'
+              : onlySplat
+                ? '模型库里没有可嵌入的高斯模型（sog / splat / spz / ply / 流式）'
+                : '模型库里没有可渲染的模型（高斯：sog/splat/spz/ply；网格：glb/gltf/stl/obj）'
             : null,
         );
       })
@@ -59,7 +70,7 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, onClose, onP
     return () => {
       alive = false;
     };
-  }, [open, onlySplat]);
+  }, [open, onlySplat, spaceOnly]);
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -84,12 +95,15 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, onClose, onP
           <div className="sc-picker__grid">
             {filtered.map((m) => {
               const fileName = m.url.split('/').pop() ?? '';
+              const size = humanSize(m.fileSize);
+              // 流式（json+webp / meta.json）单独标记：让运营一眼分辨「渐进加载」的模型
+              const kind = m.streaming ? `流式 · ${fileName}` : fileName;
               return (
                 <button
                   key={m.modelId}
                   type="button"
                   className="sc-picker__card"
-                  title={`${m.name} · ${badgeOf(m)} · ${fileName}`}
+                  title={`${m.name} · ${formatBadgeOf(m)}${size ? ` · ${size}` : ''}${m.streaming ? ' · 流式(json+webp)' : ''} · ${fileName}`}
                   onClick={() => {
                     onPick(m);
                     onClose();
@@ -99,13 +113,17 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, onClose, onP
                     {m.thumbnail ? (
                       <img src={m.thumbnail} alt="" loading="lazy" />
                     ) : (
-                      <span className="sc-picker__ph">{badgeOf(m)}</span>
+                      <span className="sc-picker__ph">{formatBadgeOf(m)}</span>
                     )}
-                    <span className="sc-picker__badge">{badgeOf(m)}</span>
+                    <span className="sc-picker__badge">{formatBadgeOf(m)}</span>
+                    {m.streaming && <span className="sc-picker__badge sc-picker__badge--stream">流式</span>}
                   </div>
                   <div className="sc-picker__meta">
                     <div className="sc-picker__name">{m.name}</div>
-                    <div className="sc-picker__file">{fileName}</div>
+                    <div className="sc-picker__file">
+                      {size ? `${size} · ` : ''}
+                      {kind}
+                    </div>
                   </div>
                 </button>
               );

@@ -229,6 +229,14 @@ export interface Base3DViewerRef {
 
 /**
  * 基础3D查看器组件
+ *
+ * ★ 闪烁修复策略（2026-09-14）：
+ *   不在 Base3DViewer 本体加 React.memo（React 18.3.1 下 memo+forwardRef 组合
+ *   在某些边界条件下可能触发 "Component is not a function" 崩溃）。
+ *   防闪烁靠调用方（SceneCanvas）稳定 props 引用：
+ *   - stableInstances useMemo 切断「编辑运营信息 → instances 新引用」链路
+ *   - onLoadComplete/onError 用 useCallback 包裹
+ *   - TC 挂载 effect 去掉 doc.instances 依赖
  */
 export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   modelUrl,
@@ -2964,5 +2972,3 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     </div>
   );
 });
-
-Base3DViewer.displayName = 'Base3DViewer';

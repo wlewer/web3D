@@ -160,7 +160,7 @@
 
 .sc-hint { font-size: 12px; color: var(--sc-text-sub); line-height: 1.6; }
 
-/* ── 房间底模卡 ── */
+/* ── 空间底模卡 ── */
 .sc-roomcard {
   display: flex;
   gap: 10px;
@@ -479,7 +479,58 @@
   font-size: 12px;
 }
 .sc-note__title { flex: 1 1 auto; font-weight: 600; }
+/* ★ 子标注标题内联编辑框：无边框近似纯文本，hover 显示下划线提示可改 */
+.sc-note__title-input {
+  flex: 1 1 auto;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.sc-note__title-input:hover,
+.sc-note__title-input:focus {
+  background: rgba(102, 126, 234, 0.08);
+  box-shadow: inset 0 -1px 0 var(--sc-primary, #667eea);
+}
 .sc-note__anchor { color: var(--sc-text-sub); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+/* ★ 子标注内容编辑（正文 + 配图）：前台「标注内容卡」的数据源 */
+.sc-note-item { border-bottom: 1px dashed var(--sc-line); }
+.sc-note-item .sc-note { border-bottom: none; }
+.sc-note-item .sc-note .ant-btn.is-on { color: var(--sc-primary, #667eea); background: rgba(102, 126, 234, 0.08); }
+.sc-note-editor {
+  padding: 4px 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-note-editor__img { display: flex; align-items: center; gap: 8px; }
+.sc-note-editor__thumb {
+  position: relative;
+  width: 96px;
+  height: 60px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--sc-line);
+}
+.sc-note-editor__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-note-editor__rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.sc-note-editor__rm:hover { background: rgba(200, 40, 40, 0.85); }
 
 /* ── 变换 HUD（画布底部居中 · 单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地）── */
 .sc-transform-panel {
@@ -624,6 +675,13 @@
   font-weight: 700;
   letter-spacing: .3px;
 }
+/* 「流式」标记（json+webp / meta.json 渐进加载）——与格式徽标分列左右两角 */
+.sc-picker__badge--stream {
+  left: auto;
+  right: 6px;
+  background: rgba(45, 122, 245, .86);
+  color: #fff;
+}
 .sc-picker__meta { padding: 7px 9px 9px; }
 .sc-picker__name {
   font-size: 13px;
@@ -673,4 +731,77 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ── 画板标签栏（§14：槽位 ≤3 / 状态点 / 关闭与删除菜单）── */
+.sc-canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sc-canvas-tab {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.sc-canvas-tab.is-active {
+  border-color: var(--sc-primary, #667eea);
+  box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.12);
+}
+.sc-canvas-tab__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 3px 4px 3px 8px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--sc-text, #2b2925);
+}
+.sc-canvas-tab__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.sc-canvas-tab__dot.is-dirty { background: #faad14; }
+.sc-canvas-tab__dot.is-published { background: #52c41a; }
+.sc-canvas-tab__dot.is-draft { background: #bfbfbf; }
+.sc-canvas-tab__name {
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.sc-canvas-tab__badge {
+  margin: 0;
+  font-size: 10px;
+  line-height: 16px;
+  padding-inline: 5px;
+}
+.sc-canvas-tab__more {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0 6px;
+  color: #9a9a9a;
+  font-size: 11px;
+  line-height: 26px;
+}
+.sc-canvas-tab__more:hover {
+  background: #f4f5fb;
+  color: var(--sc-primary, #667eea);
+}
+/* 双击 tab 就地改名：输入框与 tab 视觉齐平（无边框突兀感） */
+.sc-canvas-tab__rename {
+  width: 116px;
+  margin: 2px;
 }

@@ -8,10 +8,12 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Slider, Space, Tabs, Tag, Tooltip, message } from 'antd';
-import { AimOutlined, CameraOutlined, DeleteOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
+import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Slider, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
+import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { checkSceneHealth, ROOM_SELECTION_ID } from '../types';
+import { uploadNoteImage } from '../api';
+import { compressImageFile } from '../imageCompress';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { CanvasTool } from './SceneCanvas';
 import { InstanceInfoFields } from './InstanceInfoFields';
@@ -24,45 +26,64 @@ const AXES = [
 ] as const;
 
 /**
- * 海报压缩：离屏画布等比缩到 ≤maxWidth 宽，输出 JPEG。
- * 失败/异常时原样返回原图（降级不阻断拍照）。
+ * 标注正文编辑器：本地草稿 + 失焦提交。
+ * 为什么不用 defaultValue：非受控输入在外部更新（撤销、自愈、切换商品）后 DOM 不刷新，
+ * 显示旧文案且下次失焦会把旧值写回 → 撤销失效。受控草稿 + useEffect 同步解决。
  */
-function compressPoster(dataUrl: string, maxWidth = 960, quality = 0.85): Promise<string> {
-  return new Promise((resolve) => {
-    if (!dataUrl.startsWith('data:image')) { resolve(dataUrl); return; }
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const scale = Math.min(1, maxWidth / (img.width || maxWidth));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) { resolve(dataUrl); return; }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      } catch {
-        resolve(dataUrl);
-      }
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
+function NoteDescEditor({
+  noteId,
+  value,
+  onCommit,
+}: {
+  noteId: string;
+  value: string;
+  onCommit: (v: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [noteId, value]);
+  return (
+    <Input.TextArea
+      rows={3}
+      maxLength={500}
+      showCount
+      value={draft}
+      placeholder="标注正文：讲解这处细节的看点（前台内容卡展示，支持换行）"
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        if (draft !== value) onCommit(draft);
+      }}
+    />
+  );
 }
+
+/**
+ * 海报压缩已收口到 imageCompress.compressDataUrl（B2）：
+ * 原 compressPoster 内联实现与「场景封面截取」完全同构，两份并存属重复代码。
+ */
+import { compressDataUrl } from '../imageCompress';
 
 export function InspectorPanel({
   onToolChange,
   viewerRef,
   onOpenRoomPicker,
   captureRef,
+  previewPathRef,
 }: {
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
   onOpenRoomPicker: () => void;
   /** ★ 干净截图（隐藏 Gizmo 后截取）——由 SceneCanvas 注册，海报不带坐标箭头 */
   captureRef?: React.MutableRefObject<(() => string) | null>;
+  /** ★ 轨道巡航预览——由 SceneCanvas 注册，RoomPanel「预览巡航」调用 */
+  previewPathRef?: React.MutableRefObject<(() => void) | null>;
 }) {
-  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote } = useComposer();
+  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds } = useComposer();
+  /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
+  const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
+  /** ★ 正在上传配图的标注 id（防重复点击竞态 + 按钮 loading 态） */
+  const [uploadingNoteId, setUploadingNoteId] = useState<string | null>(null);
 
   // 右栏页签受控：日常选中商品默认停在「实例属性」；点「去填写」时一键直达对应页签
   const [tabKey, setTabKey] = useState('props');
@@ -74,16 +95,19 @@ export function InspectorPanel({
       return;
     }
     setTabKey('props');
+    // ★ 切换商品时收起标注展开编辑器（防展开态残留指向别的商品）
+    setExpandedNoteId(null);
   }, [selectedId]);
 
   // ★ 默认态 = 选中「空间底模」：右栏展示底模信息与机位，而不是一屏非阻断体检提示
   if (selectedId === ROOM_SELECTION_ID) {
-    return <RoomPanel viewerRef={viewerRef} onOpenRoomPicker={onOpenRoomPicker} />;
+    return <RoomPanel viewerRef={viewerRef} onOpenRoomPicker={onOpenRoomPicker} captureRef={captureRef} previewPathRef={previewPathRef} />;
   }
 
   if (!selected) {
     // 未选中任何实例：只显示一行发布状态 + 操作引导，不铺体检列表
-    const issues = checkSceneHealth(doc);
+    // ★ 带上模型库已知 id，才能识别「软引用已删模型」（T-16）
+    const issues = checkSceneHealth(doc, libraryModelIds);
     const errors = issues.filter((it) => it.level === 'error');
     const warns = issues.filter((it) => it.level !== 'error');
     return (
@@ -156,7 +180,7 @@ export function InspectorPanel({
     if (!raw) { message.error('截图失败，请重试'); return; }
     // ★ 压缩：全画布 PNG 约 2.5MB/张，3 件商品就让发布清单膨胀到 7MB+（前台要下完 JSON 才能渲染）。
     //   离屏画布缩到 ≤960px 宽、JPEG 0.85 → 约 150KB，左栏海报卡（约 260px 宽）完全够用。
-    const dataUrl = await compressPoster(raw);
+    const dataUrl = await compressDataUrl(raw);
     if (!dataUrl) { message.error('截图失败，请重试'); return; }
     const cam = vr.getCamera();
     if (!cam) { message.error('读取相机位置失败'); return; }
@@ -458,21 +482,115 @@ export function InspectorPanel({
                     <span style={{ color: '#8c8c8c' }}>暂无子标注</span>
                   </div>
                 ) : (
-                  selected.notes.map((n) => (
-                    <div className="sc-note" key={n.id}>
-                      <span className="sc-note__title">{n.title}</span>
-                      <span className="sc-note__anchor">
-                        {n.anchor.map((v) => v.toFixed(2)).join(', ')}
-                      </span>
-                      <Popconfirm
-                        title={`删除子标注「${n.title}」？`}
-                        okText="删除"
-                        cancelText="取消"
-                        okButtonProps={{ danger: true }}
-                        onConfirm={() => removeNote(selected.instanceId, n.id)}
-                      >
-                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>
+                  selected.notes.map((n, ni) => (
+                    <div className="sc-note-item" key={n.id}>
+                      <div className="sc-note">
+                        {/* ★ 标题内联可编辑（前台「场景标注」胶囊直接显示此标题）：
+                            blur/回车提交；key 带 title 保证撤销/改名后显示同步 */}
+                        <Input
+                          size="small"
+                          variant="borderless"
+                          className="sc-note__title-input"
+                          key={`${n.id}:${n.title}`}
+                          defaultValue={n.title}
+                          maxLength={24}
+                          placeholder={`标注名称（如：细节 ${ni + 1}）`}
+                          onPressEnter={(e) => e.currentTarget.blur()}
+                          onBlur={(e) => {
+                            const v = e.currentTarget.value.trim();
+                            if (v && v !== n.title) updateNote(selected.instanceId, n.id, { title: v });
+                          }}
+                        />
+                        <span className="sc-note__anchor">
+                          {n.anchor.map((v) => v.toFixed(2)).join(', ')}
+                        </span>
+                        <Tooltip title={expandedNoteId === n.id ? '收起内容' : '填写正文/配图（前台点击标注可见）'}>
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<FormOutlined />}
+                            className={expandedNoteId === n.id ? 'is-on' : ''}
+                            onClick={() => setExpandedNoteId(expandedNoteId === n.id ? null : n.id)}
+                          />
+                        </Tooltip>
+                        <Popconfirm
+                          title={`删除子标注「${n.title}」？`}
+                          okText="删除"
+                          cancelText="取消"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => removeNote(selected.instanceId, n.id)}
+                        >
+                          <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                        </Popconfirm>
+                      </div>
+
+                      {/* ★ 内容编辑（前台内容卡的数据源）：正文 + 配图（走上传管线，非 base64） */}
+                      {expandedNoteId === n.id && (
+                        <div className="sc-note-editor">
+                          <NoteDescEditor
+                            noteId={n.id}
+                            value={n.description ?? ''}
+                            onCommit={(v) => updateNote(selected.instanceId, n.id, { description: v })}
+                          />
+                          <div className="sc-note-editor__img">
+                            {n.imageUrl ? (
+                              <div className="sc-note-editor__thumb">
+                                <img src={n.imageUrl} alt={n.title} />
+                                <Popconfirm
+                                  title="移除配图？（不影响标注本身）"
+                                  okText="移除"
+                                  cancelText="取消"
+                                  okButtonProps={{ danger: true }}
+                                  onConfirm={() => updateNote(selected.instanceId, n.id, { imageUrl: null })}
+                                >
+                                  <button type="button" className="sc-note-editor__rm" title="移除配图">
+                                    <DeleteOutlined />
+                                  </button>
+                                </Popconfirm>
+                              </div>
+                            ) : (
+                              <Upload
+                                accept="image/png,image/jpeg,image/webp"
+                                showUploadList={false}
+                                fileList={[]}
+                                maxCount={1}
+                                beforeUpload={(file) => {
+                                  const okType = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+                                  if (!okType) {
+                                    message.error('仅支持 PNG / JPEG / WebP 图片');
+                                    return Upload.LIST_IGNORE;
+                                  }
+                                  // 大小不在此拦截：先压缩再判（手机照片常见 3–8MB）
+                                  return true;
+                                }}
+                                customRequest={async ({ file, onSuccess, onError }) => {
+                                  if (uploadingNoteId) return; // 防重复提交竞态
+                                  setUploadingNoteId(n.id);
+                                  try {
+                                    const compressed = await compressImageFile(file as File);
+                                    if (compressed.size > 2 * 1024 * 1024) {
+                                      throw new Error('图片超过 2MB（压缩后仍过大，请裁剪后重试）');
+                                    }
+                                    const url = await uploadNoteImage(compressed);
+                                    updateNote(selected.instanceId, n.id, { imageUrl: url });
+                                    onSuccess?.(url);
+                                    message.success('配图已上传');
+                                  } catch (err) {
+                                    onError?.(err as Error);
+                                    message.error((err as Error)?.message || '配图上传失败');
+                                  } finally {
+                                    setUploadingNoteId(null);
+                                  }
+                                }}
+                              >
+                                <Button size="small" icon={<PictureOutlined />} loading={uploadingNoteId === n.id}>
+                                  上传配图（自动压缩）
+                                </Button>
+                              </Upload>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))
                 )}

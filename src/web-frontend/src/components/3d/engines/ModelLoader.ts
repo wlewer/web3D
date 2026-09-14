@@ -112,9 +112,17 @@ export class ModelLoader {
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
     //   只要有流式标识（stream_url 存在），明确使用流式格式，不依赖 URL 猜测
-    if (options?.isStreaming) {
+    //   ★ 防御（2026-09-13）：流式清单必须是 .json 入口。历史脏数据可能存在
+    //     「streaming=true 但 url 指向原始大文件（如 434MB ply）」的组合——此时
+    //     loadStream 会拿二进制当 meta 解析必然失败。降级按 format 正常加载
+    //     （慢但能显示），总比黑屏强。
+    const streamEntry = url.split(/[?#]/, 1)[0];
+    if (options?.isStreaming && /\.json$/i.test(streamEntry)) {
       console.log('🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载:', url);
       return await this.loadStream(url, onProgress);
+    }
+    if (options?.isStreaming) {
+      console.warn('🌊 [ModelLoader] isStreaming=true 但 URL 不是流式清单(.json)，降级按格式加载:', url);
     }
 
     // ★ [URL 字符串匹配] 降级检测（兼容无 isStreaming 标记的老代码场景）

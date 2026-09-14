@@ -27,7 +27,7 @@
  *
  * @date 2026-09-11
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -338,20 +338,28 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
       const basis = entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
       return buildMatrix(inst.transform, basis);
     },
-    worldToLocal: (instanceId, world) => {
-      const inst = instances.find((it) => it.instanceId === instanceId);
+    /**
+     * ★ P0 闪烁修复（2026-09-14）：这三个函数必须用 useCallback 包裹且 deps=[]。
+     * 它们只从 entriesRef / instancesRef（ref）读取数据，不依赖任何 state/props，
+     * 所以引用永远稳定。如果不包裹，每次 instances 变化导致 hook 重渲染时
+     * 会产生新函数引用 → TC effect 检测到依赖变化 → 反复 detach/attach → 画布闪烁。
+     */
+    worldToLocal: useCallback((instanceId: string, world: THREE.Vector3) => {
+      const inst = instancesRef.current.find((it) => it.instanceId === instanceId);
       if (!inst) return null;
       const basis = entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
       const inv = buildMatrix(inst.transform, basis).invert();
       return world.clone().applyMatrix4(inv);
-    },
-    getObject3D: (instanceId) => {
+    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+
+    getObject3D: useCallback((instanceId: string): THREE.Object3D | null => {
       return entriesRef.current.get(instanceId)?.obj ?? null;
-    },
-    getBasis: (instanceId) => {
-      const inst = instances.find((it) => it.instanceId === instanceId);
+    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+
+    getBasis: useCallback((instanceId: string) => {
+      const inst = instancesRef.current.find((it) => it.instanceId === instanceId);
       if (!inst) return null;
       return entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
-    },
+    }, []), // eslint-disable-line react-hooks/exhaustive-deps
   };
 }

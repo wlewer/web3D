@@ -48,7 +48,7 @@ function makeInstance(partial: Partial<SceneInstance> & { instanceId: string }):
     fit: partial.fit ?? {},
     hotspot: partial.hotspot ?? null,
     notes: partial.notes ?? [],
-    info: partial.info ?? { category: '未分类', tagline: '', price: '', specs: [], summary: '' },
+    info: partial.info ?? { category: '未分类', tagline: '', price: null, dimension: null, specs: [], summary: '' },
     posterImage: partial.posterImage ?? null,
     shotCamera: partial.shotCamera ?? null,
   };

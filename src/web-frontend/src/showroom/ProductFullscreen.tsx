@@ -13,6 +13,8 @@ import * as THREE from 'three';
 import { CloseOutlined } from '@ant-design/icons';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { ManifestProduct } from './manifestClient';
+// ★ B3：价格已结构化（新对象/历史旧 string 联合），展示统一走格式化器
+import { formatPriceDisplay } from '@/admin/modules/scene-composer/types';
 
 const VIEWS = [
   { key: 'front', label: '正面', deg: 0 },
@@ -171,7 +173,7 @@ export function ProductFullscreen({ open, product, seqLabel, onClose }: Props) {
           <span>编号 {seqLabel ?? '—'}</span>
           <span>格式 {(product.model.format || '—').toUpperCase()}{product.model.streaming ? ' 流式' : ''}</span>
           <span>高斯点数 {specOf('高斯点数')}</span>
-          <span>价格 {info.price || specOf('价格')}</span>
+          <span>价格 {formatPriceDisplay(info.price) || specOf('价格')}</span>
         </div>
       </footer>
     </div>

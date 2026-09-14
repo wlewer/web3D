@@ -25,10 +25,11 @@ import { useHotspotProjection } from '@/admin/modules/scene-composer/hooks/useHo
 import { isStreamInstance } from '@/admin/modules/scene-composer/format';
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
-import { normalizeTransform } from '@/admin/modules/scene-composer/types';
+import { normalizeTransform, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
+import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
 import { instanceMatrix } from '@/admin/modules/scene-composer/transformMath';
-import { fetchPublicManifest, sceneIdFromUrl, type ManifestProduct, type SceneManifest } from './manifestClient';
+import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
 
@@ -80,7 +81,15 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       transform: { position: t.position, rotation: t.rotation, scale: t.scale },
       fit: it.fit,
       info: it.info,
-      notes: it.notes.map((n) => ({ id: n.id, title: n.title, anchor: n.anchor, worldAnchor: worldOf(t, n.anchor) })),
+      notes: it.notes.map((n) => ({
+        id: n.id,
+        title: n.title,
+        anchor: n.anchor,
+        worldAnchor: worldOf(t, n.anchor),
+        // ★ 内容卡字段必须同步透传：否则「编辑预览」与「发布后」显示不一致
+        description: n.description ?? '',
+        imageUrl: n.imageUrl ?? null,
+      })),
       hotspot: it.hotspot
         ? {
             seq: it.hotspot.seq,
@@ -173,6 +182,21 @@ export function ShowroomPage() {
   const [ready, setReady] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [cruising, setCruising] = useState(false);
+  /** 巡航运行时速度倍率（0.5x ~ 3x，编辑器 speed 为基准 1x） */
+  const [cruiseSpeedRate, setCruiseSpeedRate] = useState(1);
+  /** 巡航运行时循环覆盖（null = 跟随编辑器配置） */
+  const [cruiseLoopOverride, setCruiseLoopOverride] = useState<boolean | null>(null);
+  /** ★ 速度/循环镜像到 ref：巡航 step 每帧读取，使滑块调节**实时生效且不在拖动时重启巡游** */
+  const cruiseSpeedRateRef = useRef(cruiseSpeedRate);
+  cruiseSpeedRateRef.current = cruiseSpeedRate;
+  const cruiseLoopOverrideRef = useRef(cruiseLoopOverride);
+  cruiseLoopOverrideRef.current = cruiseLoopOverride;
+  /** 巡航阶段：idle / playing / paused（paused 保留进度，可恢复） */
+  const [cruisePhase, setCruisePhase] = useState<'idle' | 'playing' | 'paused'>('idle');
+  /** 速度弹出层开关（竖向滑条挂在独立速度按钮上） */
+  const [speedOpen, setSpeedOpen] = useState(false);
+  /** path 模式当前进度 0~1（仅 path 模式有意义，orbit 模式忽略） */
+  const [cruiseProgress, setCruiseProgress] = useState(0);
   // ★ 左右栏收缩：收起后中间画布占满整行（对标设计稿的圆形收折按钮）
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
@@ -188,7 +212,8 @@ export function ShowroomPage() {
       if (doc) {
         setManifest(manifestFromDoc(doc));
         setLoadError(null);
-        setCruising(!!doc.cruise?.enabled);
+        // ★ 不自动启动巡航：cruise.enabled 仅表示「功能可用」，
+        //   用户必须手动点 ▶ 才开始（避免打开页面就自动飞走）
         setLoading(false);
         console.info('[showroom] 预览模式：使用编排器当前草稿（未发布也能预览）');
         return;
@@ -208,7 +233,7 @@ export function ShowroomPage() {
         if (cancelled) return;
         setManifest(m);
         setLoadError(null);
-        setCruising(!!m.cruise?.enabled);
+        // ★ 同上：不自动启动，用户手动触发
       })
       .catch((e: Error) => {
         if (cancelled) return;
@@ -224,6 +249,18 @@ export function ShowroomPage() {
   }, [sceneId]);
 
   const products = manifest?.products ?? [];
+
+  // ★ B1：巡航顺序 —— manifest.cruise.order（instanceId 列表）存在时按其排序，
+  //   已删除的商品跳过、漏网商品补在末尾；未配置 → 原序（左栏顺序）。
+  const cruiseSeq = useMemo<ManifestProduct[]>(() => {
+    const order = manifest?.cruise?.order;
+    if (!order || order.length === 0) return products;
+    const byKey = new Map(products.map((p) => [p.productKey, p]));
+    const list = order.map((id) => byKey.get(id)).filter((p): p is ManifestProduct => !!p);
+    const inOrder = new Set(order);
+    for (const p of products) if (!inOrder.has(p.productKey)) list.push(p);
+    return list;
+  }, [products, manifest?.cruise?.order]);
   // ★ 分类筛选随顶栏下线，列表直接展示全部已发布商品
   const visibleProducts = products;
 
@@ -246,11 +283,23 @@ export function ShowroomPage() {
         transform: normalizeTransform(p.transform),
         fit: p.fit,
         hotspot: p.hotspot ? { seq: p.hotspot.seq, anchor: p.hotspot.anchor, offsetAlong: p.hotspot.offsetAlong } : null,
-        notes: p.notes.map((n) => ({ id: n.id, title: n.title, anchor: n.anchor })),
+        // ★ 子标注必须**原样透传**（含正文/配图）：此前只保留 id/title/anchor，
+        //   与清单形状漂移（TS 也曾报错）。当前消费方读 products[].notes，
+        //   但形状保真是契约要求——不要在这里再裁字段。
+        notes: p.notes.map((n) => ({
+          id: n.id,
+          title: n.title,
+          anchor: n.anchor,
+          worldAnchor: n.worldAnchor,
+          description: n.description ?? '',
+          imageUrl: n.imageUrl ?? null,
+        })),
         info: {
           category: p.info?.category ?? '未分类',
           tagline: p.info?.tagline ?? '',
-          price: p.info?.price ?? '',
+          // ★ B3：清单里的 price/dimension 可能是新对象或历史旧 string，统一清洗归一
+          price: sanitizePrice(p.info?.price),
+          dimension: sanitizeDimension(p.info?.dimension),
           specs: p.info?.specs ?? [],
           summary: p.info?.summary ?? '',
         },
@@ -260,7 +309,33 @@ export function ShowroomPage() {
     [products],
   );
 
-  const { getMatrix } = useSceneInstances({ viewerRef, ready, instances });
+  /**
+   * ★ T-12 前台失败降级：商品模型 404 / 格式不支持时必须**显式告知**，
+   *   绝不静默消失（此前未传 onError，运营看到的是"模型不见了"却毫无线索）。
+   *   key = productKey，value = 错误信息。
+   */
+  const [failedModels, setFailedModels] = useState<Record<string, string>>({});
+  const { getMatrix } = useSceneInstances({
+    viewerRef,
+    ready,
+    instances,
+    onError: (instanceId, msg) => setFailedModels((m) => ({ ...m, [instanceId]: msg })),
+  });
+  // 切场景时清空上一轮的失败记录，避免陈旧提示张冠李戴
+  useEffect(() => {
+    setFailedModels({});
+  }, [sceneId]);
+
+  /** 失败清单（带可读别名），供舞台提示展示 */
+  const failedList = useMemo(
+    () =>
+      Object.entries(failedModels).map(([key, msg]) => ({
+        key,
+        alias: products.find((p) => p.productKey === key)?.alias ?? key,
+        msg,
+      })),
+    [failedModels, products],
+  );
   // ★ 投影用完整世界矩阵（含资产基准校正），与编排器同源——标注不偏位
   const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances, getMatrix });
 
@@ -283,60 +358,128 @@ export function ShowroomPage() {
     viewerRef.current?.loadCameraConfig({ position: c.position, target: c.target, zoom: c.zoom ?? 1 });
   }, [ready, manifest]);
 
-  // ── 自动巡航：飞到模型 → 360°环绕 → 下一件 → 循环（规格 §3.5 增强） ──
-  // 状态机：idle → (flyTo → pause → orbiting 360°) → next → loop
-  // 用户交互（滚轮/拖拽/点击）自动暂停；速度约 11s/圈（不要太快）
+  // ── 自动巡航：飞到模型 → 360°环绕 → 下一件 / 轨道路径匀速 ──
+  // 状态机：idle → playing ↔ paused（用户交互/手动暂停）→ idle（停止）
+  //   playing 中用户交互→paused（保留进度可恢复）；stop→idle（重置）
   const cruiseRef = useRef({
     token: 0,        // 递增令牌，用于取消上一轮动画
     rafId: 0,
-    phase: 'idle' as 'idle' | 'orbiting',
+    phase: 'idle' as 'idle' | 'playing' | 'paused',
+    /** path 模式暂停时的进度（0~1），resume 从此继续 */
+    pausedProgress: 0,
+    /** path 模式本次播放起点时间戳（用于计算 elapsed） */
+    pathT0: 0,
+    /** path 模式本次总时长 ms（用于 resume 精确恢复时间偏移） */
+    pathTotalMs: 0,
+    /** orbit 模式当前商品索引 */
+    orbitIdx: 0,
   });
 
-  /** 开始一轮巡航循环 */
+  /** 开始 / 恢复巡航循环（支持暂停后 resume） */
   const startCruiseCycle = useCallback(() => {
     const st = cruiseRef.current;
     st.token += 1;                       // 取消上一轮
     const myToken = st.token;
-    if (products.length === 0) return;
+    if (cruiseSeq.length === 0 && !(manifest?.cruise?.mode === 'path' && ((manifest.cruise.waypoints?.length ?? 0) >= 2))) return;
 
-    const ORBIT_MS = 11000;              // 每圈 11 秒（不要太快）
-    const FLY_PAUSE_MS = 1000;           // 飞到位后停顿 1s 再开始环绕
+    // ★ 轨道巡航（path 模式）：沿航点样条**匀速**巡航，支持暂停/恢复/实时变速
+    const cruiseCfg = manifest?.cruise;
+    const sampler =
+      cruiseCfg && cruiseCfg.mode === 'path' ? buildCruiseSampler(cruiseCfg as CruiseConfig) : null;
+    if (sampler) {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!oc || !cam) { setCruising(false); setCruisePhase('idle'); return; }
 
-    let curIdx = selectedKey
-      ? Math.max(0, products.findIndex((p) => p.productKey === selectedKey))
-      : 0;
+      // ★ 自适应基础速度：用户未设 speed 时按路径长度自动算（保证 ≥10 秒全程）
+      const baseSpeed = effectiveCruiseSpeed(cruiseCfg as CruiseConfig, sampler.length);
+      const totalMs = (sampler.length / baseSpeed) * 1000;
+      // 恢复：从暂停进度换算时间偏移；首次从 0 开始
+      const startOffsetMs = st.pausedProgress * totalMs;
+      let t0 = performance.now() - startOffsetMs;
+      st.pathT0 = t0;
+      st.pathTotalMs = totalMs;
+      st.phase = 'playing';
+      setCruisePhase('playing');
+
+      const step = () => {
+        if (st.token !== myToken || st.phase === 'idle') return;
+        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }  // 暂停时空转
+
+        // ★ 实时读取速度倍率（滑块调节立即生效，不重启巡游）
+        const rate = cruiseSpeedRateRef.current;
+        const effectiveTotalMs = totalMs / rate;
+        const elapsed = (performance.now() - t0) * rate;
+
+        let u = elapsed / effectiveTotalMs;
+        const loopActive = cruiseLoopOverrideRef.current ?? (cruiseCfg?.loop !== false);
+
+        if (sampler.closed) {
+          u = ((u % 1) + 1) % 1;
+        } else if (u >= 1) {
+          const pose = sampler.sampleAt(1);
+          cam.position.copy(pose.position);
+          oc.target.copy(pose.target);
+          if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
+          oc.update();
+          setCruiseProgress(1);
+          if (!loopActive) { setCruising(false); setCruisePhase('idle'); return; }
+          // 非闭环 + 循环覆盖：重置时间从头再来（t0 为 let，可重赋值）
+          t0 = performance.now();
+        }
+
+        setCruiseProgress(Math.min(1, Math.max(0, u)));
+
+        const pose = sampler.sampleAt(u);
+        cam.position.copy(pose.position);
+        oc.target.copy(pose.target);
+        if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
+        oc.update();
+        st.rafId = requestAnimationFrame(step);
+      };
+      st.rafId = requestAnimationFrame(step);
+      return;
+    }
+
+    const ORBIT_MS = 11000;
+    const FLY_PAUSE_MS = Math.min(10000, Math.max(200, manifest?.cruise?.intervalMs || 4000));
+    const LOOP = cruiseLoopOverrideRef.current ?? (manifest?.cruise?.loop !== false);
+
+    let curIdx = st.orbitIdx;
+    if (curIdx === 0 && selectedKey) {
+      curIdx = Math.max(0, cruiseSeq.findIndex((p) => p.productKey === selectedKey));
+    }
 
     /** 飞向指定模型并准备环绕 */
     const proceedTo = (idx: number) => {
-      if (st.token !== myToken || products.length === 0) return;
-      curIdx = idx % products.length;
-      const p = products[curIdx];
+      if (st.token !== myToken || cruiseSeq.length === 0) return;
+      if (idx >= cruiseSeq.length && !LOOP) { setCruising(false); setCruisePhase('idle'); return; }
+      curIdx = ((idx % cruiseSeq.length) + cruiseSeq.length) % cruiseSeq.length;
+      st.orbitIdx = curIdx;
+      const p = cruiseSeq[curIdx];
       setSelectedKey(p.productKey);
       flyToProduct(viewerRef.current, camRef.current, p);
-      st.phase = 'orbiting';
+      st.phase = 'playing';
+      setCruisePhase('playing');
 
-      // 短暂停顿后启动环绕
       setTimeout(() => {
         if (st.token !== myToken) return;
         beginOrbit(p);
       }, FLY_PAUSE_MS);
     };
 
-    /** 围绕模型 360° 平滑环绕 */
+    /** 围绕模型 360° 平滑环绕（支持暂停空转 + 实时变速） */
     const beginOrbit = (p: ManifestProduct) => {
       if (st.token !== myToken) return;
-      const oc = viewerRef.current?.getOrbitControls?.();
-      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
-      if (!oc || !cam) { proceedTo(curIdx + 1); return; }
+      const oc2 = viewerRef.current?.getOrbitControls?.();
+      const cam2 = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!oc2 || !cam2) { proceedTo(curIdx + 1); return; }
 
-      // ★ 环绕中心优先用模型视觉中心（Box3 世界空间中心），而非摆放原点
-      //   摆放原点(transform.position)可能偏离模型几何中心很多，导致"绕着空气转"
       let center: THREE.Vector3;
       const modelObj = viewerRef.current?.getModel();
       if (modelObj) {
         const box = new THREE.Box3().setFromObject(modelObj);
         center = box.getCenter(new THREE.Vector3());
-        // Box3 为空（模型尚未渲染）时回退到锚点
         if (!isFinite(center.x)) {
           const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
           center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
@@ -346,37 +489,38 @@ export function ShowroomPage() {
         center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
       }
 
-      // 记录相机相对中心的极坐标（保持当前距离和高度）
-      const rel = cam.position.clone().sub(center);
+      const rel = cam2.position.clone().sub(center);
       const radius = Math.sqrt(rel.x * rel.x + rel.z * rel.z);
       const height = rel.y;
       const startAngle = Math.atan2(rel.x, rel.z);
 
-      const t0 = performance.now();
+      const bt0 = performance.now();
 
       const step = () => {
-        if (st.token !== myToken || st.phase !== 'orbiting') return;
-        const oc2 = viewerRef.current?.getOrbitControls?.();
-        const cam2 = viewerRef.current?.getCamera();
-        if (!oc2 || !cam2) return;
+        if (st.token !== myToken || st.phase === 'idle') return;
+        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }  // 暂停空转
 
-        const elapsed = performance.now() - t0;
+        const oc3 = viewerRef.current?.getOrbitControls?.();
+        const cam3 = viewerRef.current?.getCamera();
+        if (!oc3 || !cam3) return;
+
+        // ★ 实时速度倍率
+        const rate = cruiseSpeedRateRef.current;
+        const elapsed = (performance.now() - bt0) * rate;
         const k = Math.min(elapsed / ORBIT_MS, 1);
-        const angle = startAngle + k * Math.PI * 2;   // 0 → 2π（一圈）
+        const angle = startAngle + k * Math.PI * 2;
 
-        // 水平圆周运动，Y 轴高度不变
-        cam2.position.set(
+        cam3.position.set(
           center.x + Math.sin(angle) * radius,
           center.y + height,
           center.z + Math.cos(angle) * radius,
         );
-        oc2.target.copy(center);
-        oc2.update();
+        oc3.target.copy(center);
+        oc3.update();
 
         if (k < 1) {
           st.rafId = requestAnimationFrame(step);
         } else {
-          // 一圈完毕 → 下一个模型
           proceedTo(curIdx + 1);
         }
       };
@@ -385,37 +529,80 @@ export function ShowroomPage() {
     };
 
     proceedTo(curIdx);
-  }, [products, selectedKey]);
+  }, [cruiseSeq, selectedKey, manifest?.cruise]);   // 速度/循环经 *_Ref 实时读取，不依赖此 deps
 
-  /** 停止巡航 */
+  /** 停止巡航（完全终止，回到 idle） */
   const stopCruise = useCallback(() => {
     const st = cruiseRef.current;
-    st.token += 1;              // 让正在运行的 step/proceedTo 自行退出
+    st.token += 1;
     st.phase = 'idle';
+    st.pausedProgress = 0;
     if (st.rafId) cancelAnimationFrame(st.rafId);
     st.rafId = 0;
+    setCruisePhase('idle');
+    setCruiseProgress(0);
   }, []);
 
-  // 巡航开关联动
+  /** 暂停巡航（保留进度，可恢复） */
+  const pauseCruise = useCallback(() => {
+    const st = cruiseRef.current;
+    if (st.phase === 'playing') {
+      // path 模式：记录当前进度（直接从 state 读，无需反算）
+      if (manifest?.cruise?.mode === 'path' && st.pathT0 > 0) {
+        st.pausedProgress = cruiseProgress;
+      }
+      st.phase = 'paused';
+      setCruisePhase('paused');
+    }
+  }, [cruiseProgress, manifest?.cruise]);
+
+  /** 恢复巡航（从暂停处继续） */
+  const resumeCruise = useCallback(() => {
+    const st = cruiseRef.current;
+    if (st.phase === 'paused') {
+      st.phase = 'playing';
+      setCruisePhase('playing');
+      // 调整 pathT0 让 elapsed 算出正确的后续进度（用启动时存的总时长，精确恢复）
+      if (manifest?.cruise?.mode === 'path' && st.pathTotalMs > 0) {
+        st.pathT0 = performance.now() - (st.pausedProgress * st.pathTotalMs) / cruiseSpeedRate;
+      }
+      // rAF step 函数检测到 phase 变回 playing 会自动继续
+    }
+  }, [manifest?.cruise, cruiseSpeedRate]);
+
+  /** 播放/暂停切换（控制面板主按钮） */
+  const toggleCruisePlay = useCallback(() => {
+    if (!cruising) {
+      // 首次启动
+      setCruising(true);
+      setCruisePhase('playing');
+    } else if (cruisePhase === 'playing') {
+      pauseCruise();
+    } else {
+      resumeCruise();
+    }
+  }, [cruising, cruisePhase, pauseCruise, resumeCruise]);
+
+  // 巡航开关联动（cruising=true 时启动，false 时完全停止）
   useEffect(() => {
     if (cruising) startCruiseCycle();
     else stopCruise();
-    return () => stopCruise();   // 卸载时清理
+    return () => stopCruise();
   }, [cruising]);               // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ★ 用户交互自动暂停巡航（滚轮/指针操作 = 用户接管）
+  // ★ 用户交互自动**暂停**巡航（非停止！用户可点播放恢复）
   useEffect(() => {
-    if (!cruising) return;
+    if (!cruising || cruisePhase !== 'playing') return;
     const canvas = stageRef.current?.querySelector('canvas');
     if (!canvas) return;
-    const seize = () => { if (cruising) setCruising(false); };
+    const seize = () => { if (cruising && cruisePhase === 'playing') pauseCruise(); };
     canvas.addEventListener('wheel', seize, { capture: true, once: true });
     canvas.addEventListener('pointerdown', seize, { capture: true, once: true });
     return () => {
       canvas.removeEventListener('wheel', seize, { capture: true } as EventListenerOptions);
       canvas.removeEventListener('pointerdown', seize, { capture: true } as EventListenerOptions);
     };
-  }, [cruising]);                // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cruising, cruisePhase, pauseCruise]);
 
   // 键盘 ←/→ 上一件/下一件（规格 §3.5）
   useEffect(() => {
@@ -432,6 +619,38 @@ export function ShowroomPage() {
   }, [products, selectedKey, select]);
 
   const selected = products.find((p) => p.productKey === selectedKey) ?? null;
+
+  /** 巡航功能是否可用（有可巡航的内容：path 航点 ≥2 或 orbit 商品 ≥1） */
+  // ★ 巡航入口门控（闭环语义）：编辑器「启用」= 前台总开关 —— 未启用时观众
+  //   完全看不到巡航控制条（速度/循环等只是参数，前台可调，不承担开关职责）。
+  //   path 模式需 ≥2 航点成线；orbit 模式需有商品可绕。
+  const isCruiseAvailable = useMemo(() => {
+    if (!manifest?.cruise?.enabled) return false;
+    if (manifest?.cruise?.mode === 'path' && (manifest.cruise.waypoints?.length ?? 0) >= 2) return true;
+    return cruiseSeq.length > 0;
+  }, [manifest?.cruise, cruiseSeq]);
+
+  /**
+   * ★ 标注卡「在空间中定位」：相机飞到标注点附近（保持当前观察方向）。
+   * 距离自适应：标注是**细节特写**，比商品聚焦更近；按商品实高推算，
+   * 避免大小模型通吃失败（大模型糊脸 / 小模型太远）。
+   */
+  const locateNote = useCallback(
+    (note: ManifestNote) => {
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!cam) return;
+      const target = new THREE.Vector3(...note.worldAnchor);
+      const realH = selected?.fit?.realHeightMm ? selected.fit.realHeightMm / 1000 : 0;
+      const dist = realH > 0 ? Math.min(Math.max(realH * 0.7, 0.6), 4) : 1.6;
+      const dir = cam.position.clone().sub(target);
+      if (dir.lengthSq() < 1e-6) dir.set(0.3, 0.5, 1);
+      dir.normalize().multiplyScalar(dist);
+      const pos = target.clone().add(dir);
+      pos.y = Math.max(pos.y, target.y + dist * 0.2);
+      viewerRef.current?.loadCameraConfig({ position: [pos.x, pos.y, pos.z], target: [target.x, target.y, target.z], zoom: 1 });
+    },
+    [selected],
+  );
 
   // ★ 沉浸模式（全屏）：收起左右面板让画布占满整行；退出时恢复进入前的面板状态
   const immersive = !leftOpen && !rightOpen;
@@ -589,19 +808,86 @@ export function ShowroomPage() {
                 </div>
               )}
 
-              {/* 右下角功能钮 */}
+              {/* ★ T-12：商品加载失败显式提示 —— 缺件占位 + 明确原因，不静默消失 */}
+              {failedList.length > 0 && (
+                <div className="sr-stage__warn" role="alert">
+                  <strong>{failedList.length} 件商品未能加载</strong>
+                  <ul>
+                    {failedList.map((f) => (
+                      <li key={f.key}>
+                        「{f.alias}」— {f.msg || '模型加载失败'}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* 右下角功能钮列：重置 / 巡航 / 停止 / 速度(竖向弹出) / 全屏 */}
               <div className="sr-stage__fab">
                 <button type="button" title="重置视角" onClick={resetView}>
                   ⟲
                 </button>
-                <button
-                  type="button"
-                  title={cruising ? '停止巡航' : '自动巡航'}
-                  className={cruising ? 'is-active' : ''}
-                  onClick={() => setCruising((v) => !v)}
-                >
-                  {cruising ? '⏸' : '▶'}
-                </button>
+
+                {/* ★ 巡航主按钮：未巡航=▶ 开始；巡航中=⏸ 暂停 / ▶ 继续。独立干净，不被速度控件挤占 */}
+                {isCruiseAvailable && (
+                  <>
+                    <button
+                      type="button"
+                      title={cruising ? (cruisePhase === 'playing' ? '暂停巡航' : '继续巡航') : '开始巡航'}
+                      className={cruising ? 'is-active' : ''}
+                      onClick={() => {
+                        if (cruising) toggleCruisePlay();
+                        else {
+                          setCruising(true);
+                          setCruisePhase('playing');
+                        }
+                      }}
+                    >
+                      {cruising && cruisePhase === 'playing' ? '⏸' : '▶'}
+                    </button>
+                    {cruising && (
+                      <button type="button" title="停止巡航" onClick={() => setCruising(false)}>
+                        ⏹
+                      </button>
+                    )}
+                    {/* ★ 速度：独立按钮（显示当前倍率），点击向左弹出**竖向**滑条 */}
+                    <div className="sr-speed-wrap">
+                      {speedOpen && (
+                        <div className="sr-speed-pop">
+                          <span className="sr-speed-pop__val">{cruiseSpeedRate.toFixed(1)}x</span>
+                          <div className="sr-speed-pop__sliderwrap">
+                            <input
+                              type="range"
+                              className="sr-speed-pop__slider"
+                              min="0.1"
+                              max="3"
+                              step="0.1"
+                              value={cruiseSpeedRate}
+                              onChange={(e) => setCruiseSpeedRate(Number(e.target.value))}
+                            />
+                          </div>
+                          <label className="sr-cruise-loop" title="循环播放">
+                            <input
+                              type="checkbox"
+                              checked={cruiseLoopOverride ?? (manifest?.cruise?.loop !== false)}
+                              onChange={(e) => setCruiseLoopOverride(e.target.checked)}
+                            />
+                            <span>🔁</span>
+                          </label>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        title="巡航速度"
+                        className={speedOpen ? 'is-active' : ''}
+                        onClick={() => setSpeedOpen((v) => !v)}
+                      >
+                        {cruiseSpeedRate.toFixed(1)}x
+                      </button>
+                    </div>
+                  </>
+                )}
+
                 <button
                   type="button"
                   title={immersive ? '退出全屏' : '全屏'}
@@ -633,6 +919,7 @@ export function ShowroomPage() {
           seqLabel={selected ? String(selected.seq).padStart(2, '0') : undefined}
           room={room ? { name: manifest.name, description: room.description } : null}
           collapsed={!rightOpen}
+          onLocateNote={locateNote}
         />
       </div>
     </div>

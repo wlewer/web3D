@@ -16,7 +16,7 @@
  *
  * @date 2026-09-11
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Alert, Button, Modal, Spin, Tag, Typography, message } from 'antd';
 import { SceneComposerProvider, useComposer } from '../store';
@@ -25,7 +25,9 @@ import { InstanceList } from '../components/InstanceList';
 import { SceneCanvas, type CanvasTool, type TransformMode } from '../components/SceneCanvas';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { ModelPickerDrawer } from '../components/ModelPickerDrawer';
-import { createInstance } from '../types';
+import { CreateCanvasModal } from '../components/CreateCanvasModal';
+import { fetchModels } from '../api';
+import { cameraPoseFromModel, createInstance } from '../types';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { InstanceTransform, ModelRef } from '../types';
 import { sceneApi } from '../api';
@@ -70,21 +72,52 @@ export function SceneComposerPage() {
 function ComposerShell() {
   const {
     doc, addInstance, setRoom, loading, notice, setNotice, sceneId,
-    publish, reload, saveState, saveMessage, saveNow, dirty,
+    publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
   /** ★ 干净截图（隐藏 Gizmo）：SceneCanvas 注册实现，InspectorPanel 拍照时调用 */
   const captureRef = useRef<(() => string) | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  /** ★ 轨道巡航编辑模式：开启后画布显示航点轨迹，可点选航点飞行 */
+  const [pathEditMode, setPathEditMode] = useState(false);
+  /** ★ 轨道巡航预览：SceneCanvas 注册实现，RoomPanel「预览巡航」调用 */
+  const previewPathRef = useRef<(() => void) | null>(null);
   const [picker, setPicker] = useState<{ open: boolean; kind: 'room' | 'model' }>({
     open: false,
     kind: 'model',
   });
   const [manifestOpen, setManifestOpen] = useState(false);
+  /** ★ 新建画板弹层（画板标签栏 ＋ 打开） */
+  const [createCanvasOpen, setCreateCanvasOpen] = useState(false);
   const [manifestLoading, setManifestLoading] = useState(false);
   const [serverManifest, setServerManifest] = useState<Record<string, unknown> | null>(null);
   const [publishing, setPublishing] = useState(false);
+
+  /**
+   * ★ 实例模型引用自愈（每次会话对每个场景跑一次）：
+   * 文档载入后按 modelId 与模型库最新资产对账——URL/流式标记/格式/资产级朝向校正
+   * 自动跟进资产侧修正（如 PLY 转流式、加倒立校正），修复「资产改了、实例没跟上」
+   * 导致的画布不显示/姿态不对。silent 对账不进撤销栈；异步不阻塞编辑。
+   */
+  const syncedSceneRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading || !sceneId || syncedSceneRef.current === sceneId) return;
+    syncedSceneRef.current = sceneId;
+    let cancelled = false;
+    fetchModels({ pageSize: 200 })
+      .then((assets) => {
+        if (cancelled) return;
+        const fixed = syncModelRefs(assets);
+        if (fixed > 0) {
+          console.info(`[scene-composer] 模型引用自愈：${fixed} 个实例已同步资产最新引用（自动保存将跟进）`);
+        }
+      })
+      .catch((e) => console.warn('[scene-composer] 模型引用对账失败（不影响编辑）', e));
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, sceneId, syncModelRefs]);
 
   /**
    * 发布：先 flush 再体检式发布（由 useSceneSession.publish 保证「服务端版本 = 前端最新态」）。
@@ -132,13 +165,22 @@ function ComposerShell() {
 
   const handlePick = (model: ModelRef) => {
     if (picker.kind === 'room') {
+      // ★ 采纳「模型自带镜头」作为场景默认机位（2026-09-14）：
+      //   模型库的 camera_params 是模型作者保存的**最佳机位**，是取景的单一真源。
+      //   不采纳则回退引擎自动取景，实测会把镜头怼进点云内部（郴州别墅：中栏糊成一团）。
+      //   解析走 utils/cameraParams（该列有 4 种形状，禁止在此自行 JSON.parse）。
+      const inheritedCamera = cameraPoseFromModel(model);
       setRoom({
         model,
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
-        defaultCamera: null,
+        defaultCamera: inheritedCamera,
         description: '',
       });
-      message.success(`空间底模已设为「${model.name}」`);
+      message.success(
+        inheritedCamera
+          ? `空间底模已设为「${model.name}」，并继承模型自带机位`
+          : `空间底模已设为「${model.name}」（该模型未保存机位，请用「记录当前视角」补一个）`,
+      );
     } else {
       // ★ 相机感知落位：新商品直接落在视野前方地面、错开不重叠，所见即所得
       const transform = computePlacement(viewerRef.current, doc.instances.length);
@@ -170,16 +212,17 @@ function ComposerShell() {
 
   return (
     <div className="sc-root">
-      {/* ★ 单行紧凑工具栏（场景信息 + 编辑工具 + 操作按钮合为一行） */}
+      {/* ★ 单行紧凑工具栏（画板标签栏 + 编辑工具 + 操作按钮合为一行） */}
       <CanvasToolbar
         tool={tool}
         onToolChange={setTool}
         viewerRef={viewerRef}
-        sceneName={doc.name}
-        instanceCount={doc.instances.length}
         transformMode={transformMode}
         onTransformModeChange={setTransformMode}
+        pathEditMode={pathEditMode}
+        onPathEditModeChange={setPathEditMode}
         onOpenManifest={() => void openManifest()}
+        onCreateCanvas={() => setCreateCanvasOpen(true)}
         onPreview={() => {
           // ★ 预览必须"所编即所见"：把**当前文档（含未保存的编辑）**交接给前台，
           //   否则草稿永远读不到（公开清单只服务已发布场景），用户看到的预览就与编辑脱节。
@@ -213,14 +256,15 @@ function ComposerShell() {
         />
       )}
 
-      {/* ★ 保存态常驻可见（原实现只在已孤立的 ComposerToolbar 中） */}
-      {saveState !== 'conflict' && (dirty || saveState === 'error' || saveState === 'offline') && (
+      {/* ★ 保存异常才打扰用户（error/offline）；普通 dirty 由防抖自动保存消化，
+          不弹横条——每次编辑都闪「有未同步的更改」横条（2026-09-14 用户反馈）纯干扰 */}
+      {saveState !== 'conflict' && (saveState === 'error' || saveState === 'offline') && (
         <div className="sc-savebar">
           <Tag color={saveState === 'offline' ? 'orange' : saveState === 'error' ? 'error' : 'gold'} style={{ marginInlineEnd: 8 }}>
             {saveState === 'offline' ? '本地暂存（后端不可达）' : saveState === 'error' ? '保存失败' : '有未同步的改动'}
           </Tag>
           <span className="sc-savebar__msg">{saveMessage || ''}</span>
-          <Button size="small" type="link" loading={saveState === 'saving'} onClick={() => void saveNow()}>
+          <Button size="small" type="link" onClick={() => void saveNow()}>
             立即保存
           </Button>
         </div>
@@ -255,6 +299,8 @@ function ComposerShell() {
               transformMode={transformMode}
               onTransformModeChange={setTransformMode}
               captureRef={captureRef}
+              pathEditMode={pathEditMode}
+              previewPathRef={previewPathRef}
             />
           </main>
 
@@ -264,6 +310,7 @@ function ComposerShell() {
               viewerRef={viewerRef}
               onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
               captureRef={captureRef}
+              previewPathRef={previewPathRef}
             />
           </aside>
         </div>
@@ -272,9 +319,13 @@ function ComposerShell() {
       <ModelPickerDrawer
         open={picker.open}
         title={picker.kind === 'room' ? '选择空间底模' : '选择商品模型'}
+        spaceOnly={picker.kind === 'room'}
         onClose={() => setPicker({ open: false, kind: picker.kind })}
         onPick={handlePick}
       />
+
+      {/* ★ 新建画板（名称 + 底模两条路径；创建后自动入槽位并激活） */}
+      <CreateCanvasModal open={createCanvasOpen} onClose={() => setCreateCanvasOpen(false)} />
 
       <Modal
         title="SceneManifest v3（服务端派生 · 前台三栏界面读它渲染）"

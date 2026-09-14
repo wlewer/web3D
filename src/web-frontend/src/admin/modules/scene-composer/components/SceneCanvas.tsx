@@ -29,6 +29,9 @@ import { readInstanceTransform as readInstanceTransformCore } from '../transform
 import { TARGET_DISPLAY_HEIGHT_M } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import type { InstanceTransform } from '../types';
+import { MIN_PATH_WAYPOINTS } from '../types';
+import type { Vec3 } from '../types';
+import { buildCruiseSampler, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
 
 /** 画布工具：选择 / 落编号热点 / 落子标注 */
 export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note';
@@ -55,6 +58,80 @@ const readInstanceTransform = (obj: THREE.Object3D, basis: THREE.Matrix4 | null)
   return { x: v.position[0], y: v.position[1], z: v.position[2], rx: v.rotation[0], ry: v.rotation[1], rz: v.rotation[2], s: v.scale };
 };
 
+/**
+ * ★ 航点纯立体数字标记 —— 大号粗体数字 Sprite（主视觉）+ 底部小球（raycast 命中用）。
+ * 设计原则：数字就是标记本身，一眼看清序号，不要多余几何体遮挡视线。
+ * 选中态 = 金橙色底 + 深色字；普通态 = 紫色底 + 白字。
+ * 世界尺寸每帧按屏幕占比重算（屏幕恒定约 18~22px，在任何尺度场景都清晰可读）。
+ */
+function createWaypointNumber(text: string, selected = false): { group: THREE.Group; label: THREE.Sprite; hitSphere: THREE.Mesh } {
+  const group = new THREE.Group();
+
+  // ── 主视觉：大号数字 Sprite（CanvasTexture 自绘，离线安全）──
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // 圆形底色（选中=金橙 / 普通=紫）
+  ctx.clearRect(0, 0, size, size);
+  if (selected) {
+    // 金橙渐变底
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size * 0.48);
+    grad.addColorStop(0, '#ffe58f');
+    grad.addColorStop(1, '#faad14');
+    ctx.fillStyle = grad;
+  } else {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size * 0.48);
+    grad.addColorStop(0, '#b37feb');
+    grad.addColorStop(1, '#722ed1');
+    ctx.fillStyle = grad;
+  }
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2 - 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 描边（增加立体感）
+  ctx.strokeStyle = selected ? '#d48806' : '#531dab';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2 - 5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 大号粗体数字
+  ctx.fillStyle = selected ? '#5c2800' : '#ffffff';
+  ctx.font = 'bold 62px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // 轻微阴影增强立体感
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 1;
+  ctx.fillText(text, size / 2, size / 2 + 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const labelMat = new THREE.SpriteMaterial({
+    map: tex,
+    depthTest: false,
+    transparent: true,
+  });
+  const label = new THREE.Sprite(labelMat);
+  label.renderOrder = 999;
+  group.add(label);
+
+  // ── 命中球（极小，仅用于 raycast，不参与视觉）──
+  const hitGeo = new THREE.SphereGeometry(0.01, 8, 8);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });   // 完全不可见
+  const hitSphere = new THREE.Mesh(hitGeo, hitMat);
+  hitSphere.userData.isWaypointHead = true;
+  group.add(hitSphere);
+
+  return { group, label, hitSphere };
+}
+
 export function SceneCanvas({
   tool,
   onToolChange,
@@ -62,6 +139,8 @@ export function SceneCanvas({
   transformMode,
   onTransformModeChange,
   captureRef,
+  pathEditMode,
+  previewPathRef,
 }: {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
@@ -72,8 +151,12 @@ export function SceneCanvas({
   onTransformModeChange?: (mode: TransformMode) => void;
   /** ★ 干净截图（隐藏 Gizmo 后再截，海报不带坐标箭头）——由页面层创建并传给拍照按钮消费 */
   captureRef?: React.MutableRefObject<(() => string) | null>;
+  /** ★ 轨道巡航编辑模式：开启后画布显示航点轨迹，可点选航点飞行 */
+  pathEditMode?: boolean;
+  /** ★ 轨道巡航预览：由 SceneCanvas 注册，RoomPanel「预览巡航」调用（沿航点轨迹走一遍） */
+  previewPathRef?: React.MutableRefObject<(() => void) | null>;
 }) {
-  const { doc, selectedId, selectSource, selectSeq, select, setHotspot, addNote, silent, commit } = useComposer();
+  const { doc, selectedId, selectSource, selectSeq, select, setHotspot, addNote, silent, commit, undo, redo } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
@@ -97,6 +180,15 @@ export function SceneCanvas({
   /** 文档镜像（拖拽回调里读最新实例变换，用于"未拖字段保持原值"） */
   const docRef = useRef(doc);
   docRef.current = doc;
+
+  // ── 轨道巡航（path 模式）状态 ──
+  /** 当前选中的航点 id（仅编辑态高亮 + 飞行用） */
+  const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
+  /** 航点标记对象（供画布点选 raycast），userData.wpId 存 id */
+  const waypointObjsRef = useRef<THREE.Object3D[]>([]);
+  /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
+  const previewTokenRef = useRef(0);
+  const previewRafRef = useRef(0);
   /** 实时坐标（供属性面板展示和编辑） */
   const [liveCoords, setLiveCoords] = useState<LiveTransform | null>(null);
   /** 编辑中的坐标（InputNumber 未确认前不写入） */
@@ -134,16 +226,43 @@ export function SceneCanvas({
     [silent],
   );
 
+  // ★ P2 闪烁修复：稳定 Base3DViewer 回调引用（否则每次渲染新函数，React.memo 浅比较失效）
+  const handleRoomLoadComplete = useCallback(() => {
+    setReady(true);
+    setLoadError(null);
+  }, []);
+  const handleRoomLoadError = useCallback((err: Error | null) => {
+    const url = doc.room?.model.url ?? '（未知）';
+    const fmt = doc.room?.model.format ?? '（未知）';
+    const name = doc.room?.model.name ?? '（未知）';
+    console.error(`[SceneCanvas] 空间底模加载失败`, { url, format: fmt, name, rawError: err });
+    setLoadError(err?.message || `模型「${name}」(${fmt}) 加载失败，请检查文件 URL 是否有效：${url}`);
+  }, [doc.room?.model.url, doc.room?.model.format, doc.room?.model.name]);
+
+  // ★ P1 闪烁修复：稳定 instances 引用——仅当实例结构性变化（增/减/模型URL/变换值）时
+  //   才生成新引用。编辑 info/alias/notes 等不影响 3D 挂载的字段不再触发
+  //   useSceneInstances 的 effect 重跑，切断「编辑运营信息 → 画布重渲染」链路。
+  const prevInstancesKeyRef = useRef<string>('');
+  const stableInstances = useMemo(() => {
+    // 只提取 3D 挂载关心的字段做比较（id/url/transform/format），忽略 info/notes/alias 等
+    const key = JSON.stringify(doc.instances.map((it) => ({
+      id: it.instanceId, url: it.model.url, t: it.transform, f: it.model.format,
+    })));
+    if (key === prevInstancesKeyRef.current) return doc.instances; // 内容没变，返回原引用
+    prevInstancesKeyRef.current = key;
+    return doc.instances;
+  }, [doc.instances]);
+
   const { status, worldToLocal, getObject3D, getMatrix, getBasis } = useSceneInstances({
     viewerRef,
     ready,
-    instances: doc.instances,
+    instances: stableInstances,
     onModelMetrics: handleModelMetrics,
     onError: (id, msg) => setErrors((e) => ({ ...e, [id]: msg })),
   });
 
   // ★ 投影用完整世界矩阵（含资产基准校正）——与锚点采集 worldToLocal 同源，标注才不偏位
-  const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances: doc.instances, getMatrix });
+  const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances: stableInstances, getMatrix });
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
 
@@ -166,6 +285,128 @@ export function SceneCanvas({
     const t = setTimeout(apply, 400);
     return () => clearTimeout(t);
   }, [ready, room?.defaultCamera, room?.model.url, viewerRef]);
+
+  // ── 轨道巡航航点可视化（path 模式）：纯立体数字标记 + TubeGeometry 立体管道 ──
+  //   ★ 显示条件：pathEditMode 显式开启，或当前就是 path 模式（让用户随时看到已配路线）。
+  //     仅当存在 ≥1 个航点时绘制；≥2 个才连管道。
+  const cruiseMode = doc.cruise.mode === 'path' ? 'path' : 'orbit';
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const scene = viewer?.getScene();
+    const wps = (doc.cruise.waypoints ?? []).filter((w) => Array.isArray(w.position) && w.position.length === 3);
+    const showPath = !!pathEditMode || cruiseMode === 'path';
+    if (!ready || !scene || !room || !showPath || wps.length === 0) {
+      waypointObjsRef.current = [];
+      return;
+    }
+
+    const group = new THREE.Group();
+    group.name = 'cruise-waypoints';
+    const markerObjs: THREE.Object3D[] = [];
+    /** ★ 屏幕恒定尺寸：{ 数字标记组, 世界锚点, 屏幕高度占比, label Sprite } */
+    const sizers: { obj: THREE.Group; pos: THREE.Vector3; fraction: number; label: THREE.Sprite }[] = [];
+    const NUM_FRACTION = 0.022;                       // 数字牌 ≈ 画布高度 2.2%（约 18~20px），清晰可读
+
+    wps.forEach((wp, i) => {
+      const pos = new THREE.Vector3(wp.position[0], wp.position[1], wp.position[2]);
+      const isSel = wp.id === selectedWaypointId;
+      const { group: numGroup, label } = createWaypointNumber(String(i + 1).padStart(2, '0'), isSel);
+      numGroup.position.copy(pos);
+      numGroup.userData.wpId = wp.id;
+      group.add(numGroup);
+      markerObjs.push(numGroup);
+      sizers.push({ obj: numGroup, pos, fraction: isSel ? NUM_FRACTION * 1.25 : NUM_FRACTION, label });
+    });
+
+    // ★ 航点间立体管道（TubeGeometry 沿 CatmullRom 曲线生成圆柱管道）。
+    //   比 LineDashedMaterial 有真实厚度和 3D 感，不会被场景几何穿帮。
+    //   闭环与否跟随 loop 配置；<2 个航点不连线。
+    if (wps.length >= MIN_PATH_WAYPOINTS) {
+      const closed = doc.cruise.loop ?? true;
+      const curve = new THREE.CatmullRomCurve3(
+        wps.map((w) => new THREE.Vector3(w.position[0], w.position[1], w.position[2])),
+        closed,
+        'catmullrom',
+        0.5,
+      );
+      // 管道半径随轨迹总长自适应（长轨迹稍粗以免看不见，短轨迹细一点不突兀）
+      //   大场景（数百米路径）上限钳制在 0.004，小场景（几米）下限 0.0015
+      const tubeRadius = Math.max(0.0015, Math.min(0.004, curve.getLength() * 0.0003));
+      const tubeGeo = new THREE.TubeGeometry(curve, Math.max(64, wps.length * 20), tubeRadius, 8, closed);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: 0x9b59ff,
+        transparent: true,
+        opacity: 0.4,
+        metalness: 0.2,
+        roughness: 0.5,
+        emissive: 0x5a2dca,
+        emissiveIntensity: 0.1,
+        depthWrite: false,          // 不写入深度缓冲，管道始终可见不被场景遮挡
+      });
+      const tube = new THREE.Mesh(tubeGeo, tubeMat);
+      tube.renderOrder = 997;
+      group.add(tube);
+    }
+
+    scene.add(group);
+    waypointObjsRef.current = markerObjs;
+
+    // ★ 每帧重算标记屏幕尺寸（数字牌 = 主视觉，直接用 fraction 控制大小）
+    let sizeRaf = 0;
+    const updateMarkerSizes = () => {
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (cam) {
+        const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov ?? 50) / 2);
+        for (const s of sizers) {
+          const d = Math.max(1e-3, cam.position.distanceTo(s.pos));
+          const world = 2 * d * tanHalf * s.fraction;
+          // ★ 只缩放组：label 是组的子节点，二次缩放会变成 world²（约 1cm）导致数字看不见。
+          //   s.label 不额外缩放，数字牌即随组变为 world 尺寸（约 18~20px，清晰可读）。
+          s.obj.scale.setScalar(world);
+        }
+      }
+      sizeRaf = requestAnimationFrame(updateMarkerSizes);
+    };
+    sizeRaf = requestAnimationFrame(updateMarkerSizes);
+
+    return () => {
+      cancelAnimationFrame(sizeRaf);
+      scene.remove(group);
+      group.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const m = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(m)) m.forEach((x) => x.dispose());
+          else m.dispose();
+        } else if (o instanceof THREE.Sprite) {
+          const sm = o.material as THREE.SpriteMaterial;
+          sm.map?.dispose();
+          sm.dispose();
+        }
+      });
+      waypointObjsRef.current = [];
+    };
+  }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, pathEditMode, selectedWaypointId, viewerRef]);
+
+  // ★ T-07：换底模必须复位 `ready`。
+  //   为什么不能靠 Base3DViewer 的 `key={url}` 重挂解决：那个 key 只重挂 Viewer，
+  //   而 `ready` 是 SceneCanvas 自己的 state —— 不复位时它仍为**上一个底模的 true**，
+  //   于是 TC / 热点投影 / 机位这些「ready && …」的 effect 会在新模型还没加载完时
+  //   就以「已就绪」执行，表现为换底模后 Gizmo 错位、热点飘、机位不生效。
+  const lastRoomUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const url = room?.model.url ?? null;
+    if (lastRoomUrlRef.current === url) return;
+    lastRoomUrlRef.current = url;
+    if (!url) return; // 无底模：不进入 ready 流程，交给空态分支
+    setReady(false);
+    setLoadError(null);
+    setErrors({});
+    // 这三者都是「跟着某个底模走的」一次性别闩：换底模要允许重新生效
+    camAppliedRef.current = null; // 新底模要重新应用它的默认机位
+    tcAttachedRef.current = null; // 允许在新的模型对象上重挂 Gizmo
+    setLiveCoords(null);
+  }, [room?.model.url]);
 
   // ── TransformControls 生命周期管理 ──
   useEffect(() => {
@@ -372,7 +613,10 @@ export function SceneCanvas({
 
     const obj = getObject3D(selectedId);
     if (!obj) {
-      console.warn(`[SceneCanvas] ⚠️ getObject3D("${selectedId}") 返回 null`);
+      // ★ __room__ 是底模系统 ID，不在实例 entries 中，返回 null 是正常的；不输出 warn
+      if (selectedId !== '__room__') {
+        console.warn(`[SceneCanvas] ⚠️ getObject3D("${selectedId}") 返回 null`);
+      }
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
@@ -400,7 +644,9 @@ export function SceneCanvas({
 
     try { (viewerRef.current as any)?.wakeAnimationLoop?.(); } catch { /* ignore */ }
     console.log(`[SceneCanvas] 🎯 TC 已挂载到 "${selectedId}"`, { mode: transformMode });
-  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode, doc.instances]);
+  // ★ P1 闪烁修复：去掉 doc.instances 依赖——编辑运营信息等不涉及变换的字段不应触发
+  //   TC 重挂载。选中实例的变换值已通过 selectedId 切换 + 内部 liveCoords 逻辑覆盖。
+  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -409,12 +655,31 @@ export function SceneCanvas({
     tc.setMode(transformMode);
   }, [transformMode]);
 
-  // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中 ──
+  // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中，Ctrl/Cmd+Z 撤销 ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       // 输入框/文本域里打字时不劫持按键
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+
+      // ★ T-19：撤销 / 重做 —— 此前工具栏 tooltip 已承诺 Ctrl+Z 但从未绑定（承诺≠实现）。
+      //   必须放在 `tool !== 'select'` 之前：任何工具下都应能撤销；
+      //   输入框场景已由上面的 early-return 放行给浏览器原生撤销，不会误伤。
+      //   Ctrl/Cmd+Shift+Z 与 Ctrl+Y 都接受（macOS / Windows 两种习惯）。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) redo();
+          else undo();
+          return;
+        }
+        if (k === 'y') {
+          e.preventDefault();
+          redo();
+          return;
+        }
+      }
 
       if (e.key === 'Escape') {
         select(null);
@@ -427,7 +692,7 @@ export function SceneCanvas({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, select, onTransformModeChange]);
+  }, [tool, select, onTransformModeChange, undo, redo]);
 
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
@@ -625,6 +890,116 @@ export function SceneCanvas({
     [getObject3D, getMatrix, focusCameraOn],
   );
 
+  /** ★ 飞到航点：恢复位置 + 注视点 + fov（与 RoomPanel 同源） */
+  const flyToWaypoint = useCallback(
+    (wp: { position: Vec3; target: Vec3; fov?: number }) => {
+      const vr = viewerRef.current;
+      if (!vr) return;
+      try {
+        vr.loadCameraConfig({ position: wp.position, target: wp.target, zoom: 1 });
+        if (wp.fov) {
+          const cam = vr.getCamera() as THREE.PerspectiveCamera | null;
+          if (cam && typeof cam.fov === 'number') {
+            cam.fov = wp.fov;
+            cam.updateProjectionMatrix();
+          }
+        }
+      } catch { /* ignore */ }
+    },
+    [viewerRef],
+  );
+
+  /** ★ 画布点选航点球：raycast 标记对象，返回 wpId */
+  const pickWaypointAt = useCallback(
+    (clientX: number, clientY: number): string | null => {
+      const objs = waypointObjsRef.current;
+      if (objs.length === 0) return null;
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      // 递归 intersectObjects：图钉是 Group，可命中球头/锥身等子网格
+      const hits = ray.raycaster.intersectObjects(objs, true);
+      if (hits.length > 0) {
+        // 从命中对象向上查找到 Pin Group（携带 userData.wpId）
+        let o: THREE.Object3D | null = hits[0].object;
+        while (o && !o.userData.wpId) o = o.parent;
+        return (o?.userData.wpId as string) ?? null;
+      }
+      return null;
+    },
+    [rayFromScreen],
+  );
+
+  /** ★ 轨道预览：沿航点轨迹走一遍（编辑器「预览巡航」调用 RoomPanel.previewPathRef） */
+  const previewPath = useCallback(() => {
+    const vr = viewerRef.current;
+    const oc = vr?.getOrbitControls?.();
+    const cam = vr?.getCamera() as THREE.PerspectiveCamera | null;
+    const sampler = buildCruiseSampler(doc.cruise);
+    if (!vr || !oc || !cam || !sampler) return; // 航点不足 → 不巡航
+
+    const token = ++previewTokenRef.current;
+    if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
+
+    const speed = effectiveCruiseSpeed(doc.cruise, sampler.length);
+    const totalMs = (sampler.length / speed) * 1000;
+    const t0 = performance.now();
+
+    const applyPose = (u: number) => {
+      const pose = sampler.sampleAt(u);
+      cam.position.copy(pose.position);
+      oc.target.copy(pose.target);
+      if (typeof pose.fov === 'number' && Number.isFinite(pose.fov)) {
+        cam.fov = pose.fov;
+        cam.updateProjectionMatrix();
+      }
+      oc.update();
+    };
+
+    const step = () => {
+      if (previewTokenRef.current !== token) return; // 被取消（再次点击/交互/卸载）
+      const elapsed = performance.now() - t0;
+      let u = elapsed / totalMs;
+      if (sampler.closed) {
+        u = u % 1;
+      } else if (u >= 1) {
+        applyPose(1); // 非闭环：走到终点停住即结束预览
+        previewTokenRef.current = 0;
+        previewRafRef.current = 0;
+        return;
+      }
+      applyPose(u);
+      previewRafRef.current = requestAnimationFrame(step);
+    };
+
+    // ★ 用户交互（滚轮/拖拽/点击）即接管相机 → 取消预览
+    const seize = () => {
+      previewTokenRef.current = 0;
+      if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
+      previewRafRef.current = 0;
+    };
+    const canvasEl = stageRef.current?.querySelector('canvas');
+    canvasEl?.addEventListener('wheel', seize, { capture: true, once: true });
+    canvasEl?.addEventListener('pointerdown', seize, { capture: true, once: true });
+
+    previewRafRef.current = requestAnimationFrame(step);
+  }, [viewerRef, doc.cruise]);
+
+  // ★ 把预览函数挂到页面层 ref（RoomPanel「预览巡航」调用）；卸载时清空
+  useEffect(() => {
+    if (previewPathRef) previewPathRef.current = previewPath;
+    return () => {
+      if (previewPathRef) previewPathRef.current = null;
+    };
+  }, [previewPath, previewPathRef]);
+
+  // 卸载时确保预览 RAF 被清理
+  useEffect(
+    () => () => {
+      if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
+    },
+    [],
+  );
+
   // ── 左栏/新增商品选择（selectSource==='list'）→ 镜头自动定位 ──
   //   优先飞到「拍照机位」（posterImage 对应的 shotCamera，海报与实际画面一致）；
   //   没拍过照则以模型包围盒为中心凑近。底模卡片则回到默认机位。
@@ -693,6 +1068,19 @@ export function SceneCanvas({
 
   const handleStageClick = useCallback(
     (e: React.MouseEvent) => {
+      // ★ 轨道编辑模式：优先判定航点球点击（点中即飞过去 + 选中高亮，不触发实例选择）
+      if (tool === 'select' && pathEditMode) {
+        const hitId = pickWaypointAt(e.clientX, e.clientY);
+        if (hitId) {
+          const wp = (doc.cruise.waypoints ?? []).find((w) => w.id === hitId);
+          if (wp) {
+            flyToWaypoint(wp);
+            setSelectedWaypointId(hitId);
+          }
+          return;
+        }
+      }
+
       if (tool === 'select') {
         // 本次点击来自 Gizmo 手柄（300ms 内命中过）→ 不是点选，直接豁免（时间戳自愈不卡死）
         if (Date.now() - gizmoHitAtRef.current < 300) {
@@ -776,7 +1164,7 @@ export function SceneCanvas({
         message.success(`子标注已添加到「${targetAlias}」`);
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, onToolChange, select, rayFromScreen, buildCandidates],
+    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pathEditMode, pickWaypointAt, flyToWaypoint],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
@@ -845,8 +1233,8 @@ export function SceneCanvas({
           backgroundColor="#111425"
           enableControls={tool === 'select'}
           height="100%"
-          onLoadComplete={() => { setReady(true); setLoadError(null); }}
-          onError={(err) => setLoadError(err?.message || '空间底模加载失败')}
+          onLoadComplete={handleRoomLoadComplete}
+          onError={handleRoomLoadError}
         />
 
         {/* 热点叠加层 */}

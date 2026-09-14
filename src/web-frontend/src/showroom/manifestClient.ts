@@ -38,12 +38,23 @@ export interface ManifestTransform {
   scale: number;
 }
 
-/** 子标注（worldAnchor 为服务端派生便捷值） */
+/**
+ * 子标注（worldAnchor 为服务端派生便捷值）
+ * description / imageUrl 为「标注内容卡」预留字段（后台录入后随 manifest 下发；
+ * 前台在后台未录入时用演示占位展示效果，便于决策是否上线该字段）。
+ */
 export interface ManifestNote {
   id: string;
   title: string;
   anchor: [number, number, number];
   worldAnchor: [number, number, number];
+  /**
+   * ★ 后端 `build_product` 输出为 `note.get("description") or None`，
+   *   即**可能显式为 null**（不是缺字段）。此处必须 `| null`，
+   *   否则编排文档派生（`manifestFromDoc`）与清单派生的两份对象类型对不上。
+   */
+  description?: string | null;
+  imageUrl?: string | null;
 }
 
 /** 编号热点 */
@@ -54,11 +65,18 @@ export interface ManifestHotspot {
   offsetAlong: number;
 }
 
-/** 商品实例的运营信息（编排器 SceneInfo 的快照，字段可缺省） */
+/**
+ * 商品实例的运营信息（编排器 SceneInfo 的快照，字段可缺省）
+ *
+ * ★ B3（2026-09-14）：price/dimension 已升级为**结构化对象**；但**历史已发布**场景的
+ *   快照里仍是旧 string，且本文件是只读镜像不许改数据 —— 故为联合类型，
+ *   展示统一走 `formatPriceDisplay` / `formatDimensionDisplay`（两种都兼容）。
+ */
 export interface ManifestInfo {
   category?: string;
   tagline?: string;
-  price?: string;
+  price?: { amount?: number; currency?: string; note?: string } | string | null;
+  dimension?: { w?: number; h?: number; d?: number; unit?: string } | string | null;
   specs?: Array<[string, string]>;
   summary?: string;
 }
@@ -116,8 +134,31 @@ export interface SceneManifest {
   coordinateSystem: Record<string, string>;
   room: ManifestRoom | null;
   products: ManifestProduct[];
+  /** ★ B2 场景封面（scenes.cover_url）；null = 未设置（前台回退商品海报/底模缩略图） */
+  coverUrl?: string | null;
   stats: { productCount: number; hotspotCount: number; noteCount: number };
-  cruise: { enabled: boolean; intervalMs: number };
+  /**
+   * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为
+   * 新扩展字段，旧清单可能没有 —— 消费端缺省按 products 顺序 + 循环。
+   * ★ 轨道巡航（2026-09-14）：mode（orbit/path）/ waypoints（航点轨迹）/ speed（米/秒）
+   * 为 path 模式扩展；orbit 模式消费方忽略 waypoints。旧清单缺 mode → 按 orbit。
+   */
+  cruise: {
+    enabled: boolean;
+    intervalMs: number;
+    order?: string[];
+    loop?: boolean;
+    mode?: 'orbit' | 'path';
+    waypoints?: Array<{
+      id: string;
+      position: number[];
+      target: number[];
+      fov?: number;
+      dwellMs?: number;
+      label?: string;
+    }>;
+    speed?: number;
+  };
 }
 
 /**

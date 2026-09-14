@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ModelLoader, isSplatFormat } from '@/components/3d/engines/ModelLoader';
-import { familyOf, formatLabel, isRenderableFormat, isStreamInstance, loaderFormatOf } from './format';
+import { familyOf, formatLabel, isRenderableFormat, isSpaceBaseModel, isSpaceCategory, isStreamInstance, loaderFormatOf } from './format';
 import type { ModelRef } from './types';
 
 /** 构造模型引用（默认给一个合法 url，便于只测关心的字段） */
@@ -137,5 +137,51 @@ describe('formatLabel —— 运营可读标签', () => {
     expect(formatLabel('unknown')).toBe('未知格式');
     expect(formatLabel('')).toBe('未知格式');
     expect(formatLabel('weird')).toBe('weird');
+  });
+});
+
+/**
+ * 回归防线（2026-09-14 用户实测）：
+ *   底模选择器曾用 `category='scene'` 精确匹配 → 落库数据里根本没有该分类
+ *   （真实空间模型是 architecture / nature / 大件 other）→ **候选恒为 0**。
+ *   这组断言把新口径（分类 OR 尺寸）钉死，防止再次改回单值匹配。
+ */
+describe('isSpaceBaseModel —— 空间底模候选判定', () => {
+  it('建筑 / 场景 / 自然分类直接入选（不论大小）', () => {
+    expect(isSpaceBaseModel(ref({ category: 'architecture', format: 'ply', fileSize: 31 * 1048576 }))).toBe(true);
+    expect(isSpaceBaseModel(ref({ category: 'scene', format: 'sog', fileSize: 5 * 1048576 }))).toBe(true);
+    expect(isSpaceBaseModel(ref({ category: 'nature', format: 'ply', fileSize: 12 * 1048576 }))).toBe(true);
+  });
+
+  it('分类不匹配但尺寸 ≥100MB 的空间扫描也入选（other 里的餐厅/客厅）', () => {
+    expect(isSpaceBaseModel(ref({ category: 'other', format: 'ply', fileSize: 430 * 1048576 }))).toBe(true);
+    expect(isSpaceBaseModel(ref({ category: 'other', format: 'ply', fileSize: 100 * 1048576 }))).toBe(true);
+  });
+
+  it('小物件必须排除（蝴蝶 / 汉堡包 / 沙发）——这是用户抱怨的噪音来源', () => {
+    expect(isSpaceBaseModel(ref({ category: 'other', format: 'spz', fileSize: 2 * 1048576 }))).toBe(false);
+    expect(isSpaceBaseModel(ref({ category: 'food', format: 'spz', fileSize: 0.4 * 1048576 }))).toBe(false);
+    expect(isSpaceBaseModel(ref({ category: 'art', format: 'glb', fileSize: 33 * 1048576 }))).toBe(false);
+  });
+
+  it('★ 流式（meta.json）本身不是空间信号——小件流式模型不得入选', () => {
+    expect(
+      isSpaceBaseModel(ref({ category: 'other', format: 'streaming', streaming: true, fileSize: 20 * 1048576 })),
+    ).toBe(false);
+    // 上海贵州路：流式 + architecture → 靠分类入选（不是靠 streaming）
+    expect(
+      isSpaceBaseModel(ref({ category: 'architecture', format: 'streaming', streaming: true, fileSize: 26 * 1048576 })),
+    ).toBe(true);
+  });
+
+  it('分类大小写不敏感；缺字段不炸', () => {
+    expect(isSpaceBaseModel(ref({ category: 'Architecture' }))).toBe(true);
+    expect(isSpaceBaseModel(ref({ category: undefined, fileSize: undefined }))).toBe(false);
+  });
+
+  it('isSpaceCategory 仅认建筑/场景/自然（用于候选排序优先）', () => {
+    expect(isSpaceCategory(ref({ category: 'architecture' }))).toBe(true);
+    expect(isSpaceCategory(ref({ category: 'other' }))).toBe(false);
+    expect(isSpaceCategory(ref({ category: undefined }))).toBe(false);
   });
 });

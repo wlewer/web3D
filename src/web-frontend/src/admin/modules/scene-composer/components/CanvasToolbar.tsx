@@ -21,8 +21,12 @@ import {
   ExportOutlined,
   EyeOutlined,
   FileTextOutlined,
+  UndoOutlined,
+  RedoOutlined,
+  NodeIndexOutlined,
 } from '@ant-design/icons';
 import { useComposer } from '../store';
+import { CanvasTabs } from './CanvasTabs';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { CanvasTool, TransformMode } from './SceneCanvas';
 
@@ -30,8 +34,8 @@ interface Props {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
-  sceneName: string;
-  instanceCount: number;
+  /** @deprecated 画板名改由 CanvasTabs/改名输入框实时读取 doc.name */
+  sceneName?: string;
   transformMode?: TransformMode;
   onTransformModeChange?: (mode: TransformMode) => void;
   onOpenManifest?: () => void;
@@ -39,22 +43,28 @@ interface Props {
   /** 发布进行中：按钮进 pending，防重复提交（规范 §3.2） */
   publishing?: boolean;
   onPreview?: () => void;
+  /** ★ 打开「新建画板」弹层（画板标签栏的 ＋） */
+  onCreateCanvas?: () => void;
+  /** ★ 轨道巡航编辑模式（开启后画布显示航点轨迹，可点选航点） */
+  pathEditMode?: boolean;
+  onPathEditModeChange?: (v: boolean) => void;
 }
 
 export function CanvasToolbar({
   tool,
   onToolChange,
   viewerRef,
-  sceneName,
-  instanceCount,
   transformMode,
   onTransformModeChange,
   onOpenManifest,
   onPublish,
   publishing,
   onPreview,
+  onCreateCanvas,
+  pathEditMode,
+  onPathEditModeChange,
 }: Props) {
-  const { doc, setRoom, selectedId } = useComposer();
+  const { doc, setRoom, canUndo, canRedo, undo, redo } = useComposer();
   const room = doc.room;
 
   /** 机位预设：把当前视角冻结为场景默认机位 */
@@ -90,10 +100,9 @@ export function CanvasToolbar({
 
   return (
     <div className="sc-toolbar">
-      {/* ── 左：场景信息 ── */}
+      {/* ── 左：画板标签栏（双击 tab 改名）── */}
       <div className="sc-toolbar__left">
-        <span className="sc-toolbar__scene">{sceneName}</span>
-        <span className="sc-toolbar__count">实例 {instanceCount} · 热点 {doc.instances.reduce((s, it) => s + (it.hotspot ? 1 : 0), 0)}</span>
+        <CanvasTabs onCreateClick={() => onCreateCanvas?.()} />
       </div>
 
       {/* ── 中：主工具 + 变换模式 ── */}
@@ -139,9 +148,6 @@ export function CanvasToolbar({
                 <ExpandOutlined /> 缩放
               </button>
             </div>
-            {selectedId && (
-              <span className="sc-toolbar__selhint">已选中 · 拖拽 Gizmo</span>
-            )}
           </>
         )}
       </div>
@@ -149,6 +155,25 @@ export function CanvasToolbar({
       {/* ── 右：操作按钮 ── */}
       <div className="sc-toolbar__right">
         <Space size={4}>
+          {/* ★ T-19：撤销/重做。原先这两个能力只在 store 里、**无任何 UI 入口与快捷键**
+              （原按钮随 ComposerToolbar 一并删除后成了孤儿）。此处补回按钮，
+              与 SceneCanvas 的 Ctrl+Z / Ctrl+Shift+Z 键位一一对应。 */}
+          <Tooltip title="撤销（Ctrl+Z）">
+            <Button size="small" icon={<UndoOutlined />} disabled={!canUndo} onClick={undo} />
+          </Tooltip>
+          <Tooltip title="重做（Ctrl+Shift+Z）">
+            <Button size="small" icon={<RedoOutlined />} disabled={!canRedo} onClick={redo} />
+          </Tooltip>
+          <Tooltip title={pathEditMode ? '退出轨道编辑（隐藏航点轨迹）' : '轨道编辑：在画布上标记航点、沿轨迹巡航'}>
+            <Button
+              size="small"
+              type={pathEditMode ? 'primary' : 'default'}
+              icon={<NodeIndexOutlined />}
+              onClick={() => onPathEditModeChange?.(!pathEditMode)}
+            >
+              轨道编辑
+            </Button>
+          </Tooltip>
           <Tooltip title="重置视角（相机拉回初始位置，钻进模型里时用）。提示：双击画布任意位置，镜头会飞过去对准并拉近">
             <Button size="small" icon={<ReloadOutlined />} onClick={() => viewerRef.current?.resetCamera()} />
           </Tooltip>

@@ -2,8 +2,9 @@
 展厅场景编排 API（scenes）
 ==========================
   GET    /api/v1/scenes                            场景列表（含实例数/热点数）
-  POST   /api/v1/scenes                            新建场景
-  GET    /api/v1/scenes/{scene_id}                 取场景文档（SceneDocument）
+   POST   /api/v1/scenes                            新建场景
+   POST   /api/v1/scenes/note-image                 上传子标注配图（返回 /app/scene-notes/…）
+   GET    /api/v1/scenes/{scene_id}                 取场景文档（SceneDocument）
   PUT    /api/v1/scenes/{scene_id}                 整集保存（乐观锁，冲突 409）
   DELETE /api/v1/scenes/{scene_id}                 软删（204）
   POST   /api/v1/scenes/{scene_id}/publish         发布（生成 manifest 快照，体检不过 400）
@@ -20,10 +21,14 @@
 同时让 axios 拦截器幂等、避免响应体积翻倍）—— 详见 app/schemas/scene.py 文件头。
 """
 from typing import Any, Dict
+import os
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import BACKEND_DIR
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
@@ -61,6 +66,50 @@ async def create_scene(
 ):
     doc = await svc.create_scene(db, current_user, payload)
     return {"success": True, "data": doc, "version": doc.get("version")}
+
+
+@router.post("/note-image", summary="上传子标注配图")
+async def upload_note_image(
+    file: UploadFile = File(..., description="标注配图（PNG/JPEG/WebP，≤2MB）"),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    上传子标注配图 → 落 `backend/static/scene-notes/`，返回 `/app/scene-notes/<uuid>.<ext>`。
+
+    ★ 设计要点（为什么独立端点 + 不自建目录）：
+      - 不能复用 `/static-models/**`：该前缀有扩展名白名单（仅 3D 模型），图片会被 404 拦截；
+        故走 `/app/**`（→ backend/static/），与租户 logo 同一挂载，图片可直读。
+      - 不走 base64 直存：海报 base64 曾致发布快照膨胀至 7.3MB，标注配图从第一天就存 URL。
+      - 需登录（与 scenes 其它写操作一致）；目录自动创建，文件名 uuid 防碰撞/防遍历。
+    """
+    try:
+        allowed = {"image/png", "image/jpeg", "image/webp"}
+        if file.content_type not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"仅支持 PNG / JPEG / WebP 图片（收到 {file.content_type}）",
+            )
+        contents = await file.read()
+        if len(contents) > 2 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片不能超过 2MB")
+
+        static_dir = BACKEND_DIR / "static" / "scene-notes"
+        static_dir.mkdir(parents=True, exist_ok=True)
+
+        ext = os.path.splitext(file.filename or "note.png")[1].lower()
+        if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+            ext = ".png"
+        filename = f"{uuid.uuid4().hex}{ext}"
+        (static_dir / filename).write_bytes(contents)
+
+        url = f"/app/scene-notes/{filename}"
+        logger.info(f"[ScenesAPI] 标注配图已上传 user={current_user.id}: {url}")
+        return {"success": True, "url": url}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 —— 统一转 500，避免裸异常泄漏
+        logger.error(f"[ScenesAPI] 标注配图上传失败: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"上传失败: {e}")
 
 
 @router.get(

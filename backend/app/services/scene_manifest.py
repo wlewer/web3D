@@ -137,7 +137,7 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
     else:
         product["hotspot"] = None
 
-    # —— 子标注（右栏「N 处标注」）——
+    # —— 子标注（右栏「N 处标注」→ 前台内容卡）——
     for note in notes:
         anchor = _vec3(note.get("anchor"))
         product["notes"].append({
@@ -145,6 +145,10 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
             "title": note.get("title") or "标注",
             "anchor": _round3(anchor),
             "worldAnchor": _round3(local_to_world(anchor, transform)),
+            # ★ 内容卡字段：缺省归一为 None（与 room.description 同范式），
+            #   前台据此降级为引导占位；不加这两行 → 发布快照静默丢字段
+            "description": note.get("description") or None,
+            "imageUrl": note.get("imageUrl") or None,
         })
 
     # —— 拍照海报 + 拍摄机位（前台左栏海报卡 / 点击回位到海报视角）——
@@ -206,6 +210,49 @@ def build_manifest(
         build_product(inst, idx + 1) for idx, inst in enumerate(instances or [])
     ]
 
+    # ★ B1（2026-09-14）：cruise 扩展字段透传 —— enabled/intervalMs/order/loop
+    #   ★ 轨道巡航：mode（orbit/path）/ waypoints（航点轨迹）/ speed（米/秒）
+    #   随清单下发；orbit 模式前台忽略 waypoints。waypoints 仅当为合规列表时透传。
+    #   （构建须在 return 之前完成，避免把赋值语句写进字典字面量导致 SyntaxError）
+    cruise_out: Dict[str, Any] = {
+        "enabled": bool(cruise.get("enabled")),
+        "intervalMs": int(cruise.get("intervalMs") or 4000),
+    }
+    if isinstance(cruise.get("order"), list):
+        cruise_out["order"] = [str(x) for x in cruise["order"]]
+    if "loop" in cruise:
+        cruise_out["loop"] = bool(cruise["loop"])
+    if cruise.get("mode") in ("orbit", "path"):
+        cruise_out["mode"] = cruise["mode"]
+    if isinstance(cruise.get("speed"), (int, float)) and cruise["speed"] > 0:
+        cruise_out["speed"] = float(cruise["speed"])
+    wps = cruise.get("waypoints")
+    if isinstance(wps, list):
+        clean_wps: List[Dict[str, Any]] = []
+        for w in wps:
+            if not isinstance(w, dict):
+                continue
+            pos = w.get("position")
+            tgt = w.get("target")
+            if not (isinstance(pos, (list, tuple)) and len(pos) == 3):
+                continue
+            if not (isinstance(tgt, (list, tuple)) and len(tgt) == 3):
+                continue
+            item: Dict[str, Any] = {
+                "id": str(w.get("id") or ""),
+                "position": [float(x) for x in pos],
+                "target": [float(x) for x in tgt],
+            }
+            if isinstance(w.get("fov"), (int, float)):
+                item["fov"] = float(w["fov"])
+            if isinstance(w.get("dwellMs"), (int, float)):
+                item["dwellMs"] = int(w["dwellMs"])
+            if w.get("label") is not None:
+                item["label"] = str(w["label"])
+            clean_wps.append(item)
+        if clean_wps:
+            cruise_out["waypoints"] = clean_wps
+
     return {
         "manifestVersion": MANIFEST_VERSION,
         "sceneId": getattr(scene, "id", None),
@@ -221,15 +268,14 @@ def build_manifest(
         },
         "room": room_out,
         "products": products,
+        # ★ B2：场景封面（scenes.cover_url）随清单下发，前台列表/分享卡可直接消费
+        "coverUrl": getattr(scene, "cover_url", None),
         "stats": {
             "productCount": len(products),
             "hotspotCount": sum(1 for p in products if p.get("hotspot")),
             "noteCount": sum(len(p.get("notes") or []) for p in products),
         },
-        "cruise": {
-            "enabled": bool(cruise.get("enabled")),
-            "intervalMs": int(cruise.get("intervalMs") or 4000),
-        },
+        "cruise": cruise_out,
     }
 
 

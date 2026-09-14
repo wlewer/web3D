@@ -3,22 +3,61 @@
  *
  * 逐字段对应前台消费点：
  *   分类 → 顶栏筛选 + 卡片胶囊 | 副标题 → 卡片第二行 | 价格 → 卡片/浮层
- *   规格 6 项 → 右栏基本信息 2×3 网格 | 简介 → 右栏「商品介绍」页签
+ *   规格（动态 N 项） → 右栏基本信息 2 列网格 | 简介 → 右栏「商品介绍」页签
+ *
+ * ★ 规格完全动态（2026-09-13 用户诉求「每个模型特性不一样，标题与内容自己写」）：
+ *   数据层 specs 本就是 [k,v][] 数组，此前 UI 只允许改值不允许增删；现支持任意增删改，
+ *   上限 12 项（防布局失控）；空标题行前台自动过滤，不会出现空格子。
  *
  * @date 2026-09-11
  */
-import { Input, Space, Tag, Tooltip } from 'antd';
-import { QuestionCircleOutlined } from '@ant-design/icons';
-import type { SceneInfo } from '../types';
+import { AutoComplete, Button, Input, InputNumber, Select, Space, Tag, Tooltip } from 'antd';
+import { MinusCircleOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import type { SceneDimension, SceneInfo, ScenePrice } from '../types';
 
 const { TextArea } = Input;
 
-/** 规格键建议（规格 §4 M5：按类目预置 k/v 键，运营只填值） */
+/** 规格行数上限（防前台网格失控） */
+const MAX_SPECS = 12;
+
+/**
+ * 分类建议（顶栏筛选 + 卡片胶囊用）。
+ *
+ * ★ S-01/T-34（2026-09-14）：此前分类选项**误用 `SPEC_PRESETS` 的键**渲染
+ *   （家具/数码/通用）——把"分类"与"规格预设"两个概念耦合在一份常量上，
+ *   还导致「通用」这种无意义的分类标签。现独立成常量，各管各的。
+ */
+export const CATEGORY_PRESETS = ['家具', '灯具', '艺术品', '装饰摆件', '数码'];
+
+/**
+ * 规格键建议（按分类给**占位提示**，运营只填值；键本身可自由改）。
+ *
+ * ★ S-03/T-37：已删除「扫描年份 / 模型格式 / 高斯点数」（模型元数据，应由模型库带出）。
+ * ★ B3/T-06：已删除「尺寸 / 价格」——这两项升级为**结构化字段**（上方专属控件），
+ *   规格行再出现它们就是第二份真相（前台网格由结构化字段派生，规格行写了也不显示）。
+ */
 const SPEC_PRESETS: Record<string, string[]> = {
-  家具: ['扫描年份', '模型格式', '高斯点数', '尺寸', '坐感', '价格'],
-  数码: ['扫描年份', '模型格式', '高斯点数', '尺寸', '续航', '价格'],
-  通用: ['扫描年份', '模型格式', '高斯点数', '尺寸', '材质', '价格'],
+  家具: ['材质', '坐感', '面料'],
+  数码: ['材质', '续航', '接口'],
+  默认: ['材质'],
 };
+
+/** 取某分类下的规格键建议（无匹配走「默认」） */
+function specPresetOf(category: string): string[] {
+  return SPEC_PRESETS[category] ?? SPEC_PRESETS.默认;
+}
+
+const CURRENCY_OPTIONS = [
+  { value: 'CNY', label: '¥ CNY' },
+  { value: 'USD', label: '$ USD' },
+  { value: 'EUR', label: '€ EUR' },
+];
+
+const DIM_UNIT_OPTIONS = [
+  { value: 'mm', label: 'mm' },
+  { value: 'cm', label: 'cm' },
+  { value: 'm', label: 'm' },
+];
 
 export function InstanceInfoFields({
   value,
@@ -32,34 +71,60 @@ export function InstanceInfoFields({
     onChange({ specs });
   };
 
+  /** ★ 追加规格项（上限 12） */
+  const addSpec = () => {
+    if (value.specs.length >= MAX_SPECS) return;
+    onChange({ specs: [...value.specs, ['', ''] as [string, string]] });
+  };
+
+  /** ★ 删除规格项 */
+  const removeSpec = (idx: number) => {
+    onChange({ specs: value.specs.filter((_, i) => i !== idx) });
+  };
+
+  /** ★ 结构化价格补丁（B3/T-06）：三字段全空 → 归 null，不留 `{currency:'CNY'}` 空壳 */
+  const patchPrice = (patch: Partial<ScenePrice>) => {
+    const next: ScenePrice = { currency: 'CNY', ...value.price, ...patch };
+    const has = (typeof next.amount === 'number' && Number.isFinite(next.amount)) || !!(next.note ?? '').trim();
+    onChange({ price: has ? next : null });
+  };
+
+  /** ★ 结构化尺寸补丁：三个数全空 → 归 null */
+  const patchDimension = (patch: Partial<SceneDimension>) => {
+    const next: SceneDimension = { unit: 'mm', ...value.dimension, ...patch };
+    const has = [next.w, next.h, next.d].some((n) => typeof n === 'number' && Number.isFinite(n));
+    onChange({ dimension: has ? next : null });
+  };
+
   const summaryLen = value.summary.length;
   const summaryTip = summaryLen === 0 ? '建议 60–120 字' : summaryLen < 60 ? `偏短（${summaryLen} 字）` : summaryLen > 120 ? `偏长（${summaryLen} 字）` : `合适（${summaryLen} 字）`;
 
   return (
     <>
+      {/* ★ S-01/T-35：单一控件（AutoComplete）——可自由输入，也可从建议里选。
+          旧实现同时有「可勾选标签」与「自由输入框」两个控件写同一字段，
+          两者还会互不同步高亮（自由输入后标签不亮），纯困惑。 */}
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           分类
-          <Tooltip title="用于顶栏筛选 + 卡片胶囊">
+          <Tooltip title="用于顶栏筛选 + 卡片胶囊；可直接输入自定义分类">
             <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
           </Tooltip>
         </label>
-        <Space wrap size={4} style={{ marginBottom: 6 }}>
-          {Object.keys(SPEC_PRESETS).map((k) => (
-            <Tag.CheckableTag
-              key={k}
-              checked={value.category === k}
-              onChange={(checked) => onChange({ category: checked ? k : '未分类' })}
-            >
-              {k}
-            </Tag.CheckableTag>
-          ))}
-        </Space>
-        <Input
+        <AutoComplete
           size="small"
+          style={{ width: '100%' }}
           value={value.category}
-          onChange={(e) => onChange({ category: e.target.value })}
+          options={CATEGORY_PRESETS.map((c) => ({ value: c }))}
+          onChange={(v) => onChange({ category: v })}
+          // 失焦时把空值归一到「未分类」，避免前台胶囊空着
+          onBlur={() => {
+            if (!value.category.trim()) onChange({ category: '未分类' });
+          }}
           placeholder="如：家具 / 灯具 / 艺术品"
+          filterOption={(input, option) =>
+            String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+          }
         />
       </div>
 
@@ -78,20 +143,63 @@ export function InstanceInfoFields({
         />
       </div>
 
+      {/* ★ B3/T-06：价格结构化（金额+币种+备注）——旧自由文本无法排序/筛价，
+          数字归数字、说不清的落备注。前台格式化统一走 formatPriceDisplay */}
       <div className="sc-field sc-field--stack">
-        <label>价格</label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          价格
+          <Tooltip title="金额可排序/筛价；区间或「面议」请只填备注">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
+        <Space.Compact style={{ width: '100%' }}>
+          <Select
+            size="small"
+            style={{ width: 84 }}
+            value={value.price?.currency ?? 'CNY'}
+            options={CURRENCY_OPTIONS}
+            onChange={(currency) => patchPrice({ currency })}
+          />
+          <InputNumber
+            size="small"
+            style={{ flex: 1 }}
+            min={0}
+            value={value.price?.amount}
+            onChange={(n) => patchPrice({ amount: typeof n === 'number' ? n : undefined })}
+            placeholder="金额"
+          />
+        </Space.Compact>
         <Input
           size="small"
-          value={value.price}
-          onChange={(e) => onChange({ price: e.target.value })}
-          placeholder="¥4,680"
+          style={{ marginTop: 4 }}
+          value={value.price?.note ?? ''}
+          onChange={(e) => patchPrice({ note: e.target.value.trim() || undefined })}
+          placeholder="备注（如：含安装 / 面议）"
         />
+      </div>
+
+      {/* ★ B3/T-06：尺寸结构化（长×宽×高 + 单位），前台网格由它派生，规格行不再手填 */}
+      <div className="sc-field sc-field--stack">
+        <label>尺寸（长 × 宽 × 高）</label>
+        <Space.Compact style={{ width: '100%' }}>
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.w} onChange={(n) => patchDimension({ w: typeof n === 'number' ? n : undefined })} placeholder="长" />
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.d} onChange={(n) => patchDimension({ d: typeof n === 'number' ? n : undefined })} placeholder="宽" />
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.h} onChange={(n) => patchDimension({ h: typeof n === 'number' ? n : undefined })} placeholder="高" />
+          <Select
+            size="small"
+            style={{ width: 64 }}
+            value={value.dimension?.unit ?? 'mm'}
+            options={DIM_UNIT_OPTIONS}
+            onChange={(unit) => patchDimension({ unit })}
+          />
+        </Space.Compact>
       </div>
 
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          规格 6 项
-          <Tooltip title="前台右栏以 2×3 网格展示">
+          规格
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>{value.specs.length}</Tag>
+          <Tooltip title="标题与内容完全自定义：每件模型的特性不同，按需增删。前台右栏以 2 列网格展示（最多 12 项）">
             <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -102,16 +210,37 @@ export function InstanceInfoFields({
               style={{ width: '38%' }}
               value={k}
               onChange={(e) => setSpec(i, e.target.value, v)}
-              placeholder={SPEC_PRESETS[value.category]?.[i] ?? SPEC_PRESETS.通用[i]}
+              placeholder={specPresetOf(value.category)[i] ?? '标题'}
             />
             <Input
               size="small"
               value={v}
               onChange={(e) => setSpec(i, k, e.target.value)}
-              placeholder="值"
+              placeholder="内容"
             />
+            <Tooltip title="删除这一项">
+              <Button
+                size="small"
+                type="text"
+                danger
+                icon={<MinusCircleOutlined />}
+                onClick={() => removeSpec(i)}
+                aria-label="删除规格项"
+              />
+            </Tooltip>
           </Space.Compact>
         ))}
+        <Button
+          size="small"
+          type="dashed"
+          block
+          icon={<PlusOutlined />}
+          disabled={value.specs.length >= MAX_SPECS}
+          onClick={addSpec}
+          style={{ marginTop: 2 }}
+        >
+          添加一项{value.specs.length >= MAX_SPECS ? '（已达上限 12）' : ''}
+        </Button>
       </div>
 
       <div className="sc-field sc-field--stack">

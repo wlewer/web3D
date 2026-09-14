@@ -24,14 +24,8 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { familyOf } from '../format';
+import { formatBadgeOf } from '../format';
 import { ROOM_SELECTION_ID } from '../types';
-import type { ModelRef } from '../types';
-
-/** 格式标识：高斯族统一显示「3DGS」，网格族显示大写格式（GLB/OBJ…） */
-function roomBadge(model: ModelRef): string {
-  return familyOf(model) === 'splat' ? '3DGS' : (model.format || 'MODEL').toUpperCase();
-}
 
 interface Props {
   onOpenRoomPicker: () => void;
@@ -75,7 +69,7 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
               <div className="sc-roomcard__name" title={doc.room.model.name}>
                 {doc.room.model.name}
               </div>
-              <span className="sc-roomcard__badge">{roomBadge(doc.room.model)}</span>
+              <span className="sc-roomcard__badge">{formatBadgeOf(doc.room.model)}</span>
             </div>
             <div className="sc-roomcard__ops">
               {(() => {

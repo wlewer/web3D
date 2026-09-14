@@ -178,10 +178,12 @@
         "anchor": [0.42, 0.58, 0.96],         // 该实例的「局部坐标」→ 变换跟随
         "offsetAlong": 0.03                   // 沿法线外移，防止陷面
       },
-      "notes": [                              // 子标注：即界面的「N 处标注」
-        { "id": "n1", "t": "整体比例", "anchor": [0.0, 0.9, 0.5] },
-        { "id": "n2", "t": "坐垫塌陷", "anchor": [0.2, 0.45, 0.95] },
-        { "id": "n3", "t": "扶手缝线", "anchor": [0.95, 0.62, 0.3] }
+      "notes": [                              // 子标注：即界面的「N 处标注」→ 前台「场景标注」内容卡
+        { "id": "n1", "title": "整体比例", "anchor": [0.0, 0.9, 0.5],
+          "description": "沙发整体为二人位规格，座高 42cm 适合多数客厅。",   // ★ 内容卡正文（可空）
+          "imageUrl": "/app/scene-notes/ab12….jpg" },                    // ★ 内容卡配图（URL，可空）
+        { "id": "n2", "title": "坐垫塌陷", "anchor": [0.2, 0.45, 0.95], "description": "", "imageUrl": null },
+        { "id": "n3", "title": "扶手缝线", "anchor": [0.95, 0.62, 0.3], "description": "", "imageUrl": null }
       ],
       "camera": {                             // 商品级机位（右栏 4 个胶囊）
         "focus":    { "yaw": 0,   "pitch": 16, "margin": 1.10 },
@@ -821,6 +823,100 @@ LazyShowroomPage 懒加载 → `getPageFromPath` 识别 `/showroom` → **Legacy
 
 **前端（改动）**：`scene-composer/pages/SceneComposerPage.tsx`、`scene-composer/components/CanvasToolbar.tsx`、`scene-composer/api.ts`、`scene-composer/styles.css`、`showroom/manifestClient.ts`、`showroom/ShowroomPage.tsx`
 
+### 12.10 第八轮（2026-09-13 · 子标注内容化：正文 + 配图 + 上传管线）
+
+#### （1）目标（用户决策：前台先出效果 → 再上后台字段）
+「细节标注」此前只有标题+坐标，前台仅显示一排胶囊，**体现不出展示价值**。对标 Sketchfab Annotations / 数字孪生热点：3D 标注价值 = **位置(锚) × 内容(富媒体) × 镜头(视角)**。本轮补齐「内容」维度的最小完备集。
+
+#### （2）字段设计（最小完备，不做过度设计）
+| 字段 | 类型 | 语义 | 缺省行为 |
+|:--|:--|:--|:--|
+| `description` | string（≤500 字） | 标注正文（纯文本，支持换行；不用富文本避免 XSS/依赖） | 空串 → 前台显示引导占位（浅色） |
+| `imageUrl` | string \| null | 配图 URL（**上传管线产物**，同域 `/app/scene-notes/…`） | null → 前台显示占位块 |
+
+**明确不做**：多图数组、标注级独立机位（`worldAnchor` 定位已够）、标注排序拖拽、富文本——均属过度设计，后续按数据驱动再加。
+
+#### （3）全链路（9 环，两端白名单是易漏点）
+```
+编排器 UI(InspectorPanel 展开编辑器) → store.updateNote → commit → 自动保存(PUT 整集)
+  → scene_instances.data(JSON 零迁移) → 发布 build_manifest[★白名单需透传]
+  → published_manifest → GET /scenes/public/{id}/manifest → 前台 ProductPanel 内容卡
+  └ 预览旁路：manifestFromDoc[★白名单需透传] → 编辑预览与发布一致
+配图旁路：Upload customRequest → POST /api/v1/scenes/note-image → backend/static/scene-notes/
+  → 返回 /app/scene-notes/<uuid>.<ext> → 写入 note.imageUrl
+```
+
+**两个白名单（P0 风险点，漏改则字段静默丢失）**：
+1. `app/services/scene_manifest.py` `build_product` 的 notes 组装（已补 2 字段，缺省 `or None`，与 `room.description` 同范式）
+2. `showroom/ShowroomPage.tsx` `manifestFromDoc` 的预览派生（已补，否则「编辑时预览无图无文、发布后才有」）
+
+#### （4）为什么配图必须走上传管线（不是 base64）
+海报 `posterImage` 的教训：base64 直存 → 发布快照 7.3MB / 3 张、且在 `scene_instances` 与 `published_manifest` 双存。标注配图从第一天即**文件落盘 + URL 引用**。
+
+**上传端点设计**（`POST /api/v1/scenes/note-image`，仿租户 logo 范式）：
+- 白名单 `image/png|jpeg|webp`、≤2MB、uuid 文件名（防碰撞/防遍历）、非法扩展名回退 `.png`
+- **落 `backend/static/scene-notes/` → URL 前缀 `/app/**`**：★ 绝不可落 `/static-models/**`——该前缀有扩展名白名单（仅 3D 模型），图片会被 404 拦截（`main.py` StaticModelsGuardMiddleware）
+- 需登录（与 scenes 其它写操作一致）
+
+#### （5）前台消费（零改动即生效）
+`ProductPanel` 内容卡读取 `description` / `imageUrl`：有值显示真内容，无值显示引导占位（`is-demo` 浅色区分），演示占位文案明示「上线字段后此处展示运营撰写内容」。`imageUrl` 经 `resolveModelUrl` 解析（跨域部署防裂图）；正文 `white-space: pre-wrap` 保留换行。
+
+#### （6）编排器交互
+每条标注行新增「编辑」按钮 → 展开编辑器（同一时刻一条）：正文 `TextArea`（blur 提交、maxLength 500、showCount）+ 配图上传（`Upload customRequest`，2MB/类型前置校验）或已传缩略图 + 移除按钮。标题仍内联编辑。`store.updateNote(instanceId, noteId, patch)` 统一 patch（空标题回退原值、`imageUrl: null` 清图）。
+
+#### （7）兼容与归一
+`normalizeSceneDocument` 对 notes 元素补默认值（`description: ''`、`imageUrl: null`）——旧数据一处兜住全部消费点，避免 `?? ` 散落。后端 `_derive_annotations`（scene_annotations 索引表）无需改（只服务统计/轻查询）。
+
+#### （8）验证证据
+| 项 | 结果 |
+|:--|:--|
+| `tsc -b` | EXIT=0 |
+| vitest | 163/163 |
+| `py_compile` scenes.py / scene_manifest.py | OK |
+| 上传端点直调（HTTP 鉴权另测） | 7/7：正常上传落盘+`/app` URL、非图片拒 400、超 2MB 拒 400、非法扩展名回退 .png |
+| `build_manifest` 透传（纯函数） | ✅ 有内容透传、无内容归一 `None` |
+| 路由注册 | `POST /api/v1/scenes/note-image` 未授权 401（存在） |
+
+### 12.11 第九轮（2026-09-13 · 质量审计整改 + 规格完全动态）
+
+#### （1）质量审计方式与结论
+对 12.10 交付物做独立审查（审查方无文件读取权限，输出为**模式化推测**），逐项**对照真实代码核实**后分级处置：
+
+| 审查项 | 核实结论 | 处置 |
+|:--|:--|:--|
+| 路由顺序（静态路由被 `/{scene_id}` 吞） | ✅ 无误：POST 与 GET 方法不同、无 `POST /{scene_id}` 冲突；实测 401 命中 handler | 无需改 |
+| 文件名落盘目录遍历 | ✅ 无误：uuid + 白名单后缀，未使用原始文件名 | 无需改 |
+| `Content-Type: multipart/form-data` 手动设置破坏 boundary | ✅ 无误：axios 检测 FormData 时会剥离该头交由浏览器补 boundary；项目内 `modelApi.upload` 同写法且线上可用 | 无需改 |
+| ProductPanel hooks 位置（早退前） | ✅ 无误：useState/useEffect 均在 `if (!product) return` 之前 | 无需改 |
+| `updateNote` 无变化也入撤销栈 | ✅ 无误：调用点均有等值判断后才提交 | 无需改 |
+| `or None` 归一 | ✅ 无误：单值字段（非数组）语义正确；前端 `?? null` 兜底 | 无需改 |
+| **展开态残留**（切商品后 expandedNoteId 未重置） | ❗确认存在 | **已修**：`useEffect([selectedId])` 内重置 |
+| **TextArea `defaultValue` 撤销后显示不同步** | ❗确认存在（显示旧值→下次失焦写回旧文案，撤销失效） | **已修**：抽 `NoteDescEditor`（受控草稿 + `useEffect` 同步 + 失焦提交） |
+| **上传重复点击竞态 / antd 内部 fileList 累积** | ❗确认存在 | **已修**：`uploadingNoteId` 互斥 + `fileList={[]}` 受控 + 按钮 loading |
+| **`locateNote` 距离硬编码 2m**（大小模型通吃失败） | ❗确认存在 | **已修**：按 `fit.realHeightMm` 自适应 `clamp(realH×0.7, 0.6, 4)` |
+| **手机照片 >2MB 频繁失败** | ❗确认存在（体验） | **已修**：新增 `imageCompress.ts` 上传前压缩（长边 1600 / q0.82，≤1.5MB 免压，失败降级原图） |
+| App.test.tsx 偶发超时（机器高负载 collect 阶段 200s+） | ❗环境敏感 | **已修**：`testTimeout` 60s → 120s（超时值应压过最坏环境） |
+
+**判定**：审查所列 4 项 P0 中 **3 项经核实为误报**（模式化推测所致），1 项（Upload fileList）降级为 P2 并已顺手修复；P1 中 4 项确认为真问题并已修复。
+
+#### （2）规格完全动态（用户诉求：「每个模型特性不一样，标题与内容自己写」）
+现状澄清：**数据层 `specs: [k,v][]` 本就是动态数组**，是编排器 UI 只能改值、不能增删（固定 6 项来自无向量的起始模板）。
+
+| 改动 | 说明 |
+|:--|:--|
+| `InstanceInfoFields` 规格区 | 每行加删除按钮、底部「添加一项」（上限 **12** 项防布局失控）；label 从「规格 6 项」改「规格 N」（Tag 实时计数）；placeholder 保留按类目的建议键 |
+| 空行语义 | 前台 `filter(([k,v]) => !!k \|\| !!v)` 已过滤全空行；标题空时 `dt` 显示 `—`（不出现空白格） |
+| 体检文案 | 「规格 6 项为空」→「规格未填写」（去固定项数口径）；空数组也纳入告警 |
+| 前台渲染 | 双列网格对任意项数自适应（含奇数项），无需改 |
+
+#### （3）本轮留档的 P2 技术债（并入 §13.3 台账）
+| 项 | 说明 | 建议 |
+|:--|:--|:--|
+| 孤儿配图 | 替换/删除标注后旧图片文件不回收 | 落库引用表 + 定时扫孤儿（**不在请求链路全量扫描**） |
+| magic bytes 校验 | 上传仅校验 content-type 与扩展名（可伪造） | 校验 PNG/JPEG/WEBP 文件头 + 上传目录禁脚本执行 |
+| `Content-Length` 预检 | 先全量 `read()` 再判 2MB | 分块读累加限额，超限即 413（当前 Starlette 会 spool 落盘，风险低） |
+| 上传端点权限粒度 | 仅需登录（与租户 logo 同级），无场景归属校验 | 若未来做多租户素材隔离，改为 `{scene_id}/note-image` + 归属校验 |
+
 ---
 
 ## 十三、缺失能力台账与排期（2026-09-12 审计产出 · 全量遗漏点）
@@ -925,4 +1021,268 @@ LazyShowroomPage 懒加载 → `getPageFromPath` 识别 `/showroom` → **Legacy
 
 > **记账（2026-09-12）**：§12.9 已完成 4 项阻塞修复（发布接线 / 冲突自救 / 前台请求可中断 / 类型与错误分类），并经真实后端验证；
 > §十三 台账共 **33 项**（P0 7 / P1 14 / P2 12）+ 决策 **D8/D9** 新增待定 + 命名漂移 8 处待一次性收敛。
+
+---
+
+### 13.8 复审（2026-09-14 · 全景能力盘点 + 简化清单）
+
+> 本轮只**核销状态 / 新增发现 / 提简化建议**，不重启台账。§13.1~13.3 原条目保留原样，凡状态变化在此登记。
+
+#### （1）状态核销（对 §13.1~13.3 的逐项复核）
+
+| 台账项 | 2026-09-14 状态 | 证据 |
+|:--|:--|:--|
+| T-33 `ComposerToolbar` 死码 | ✅ **已闭环** | 确认全库无引用后删除 |
+| T-30 吸附 / 步进 | ✅ **已做** | `SceneCanvas:247-258`：Ctrl 吸附（平移 0.5m / 旋转 15° / 缩放 0.05） |
+| T-18 子标注改名 | 🟠 **部分** | `updateNote` 已支持 title/description/imageUrl 全量 patch；**热点拖拽微调 / 非等比缩放仍缺** |
+| T-03 卡片主图 / 封面 | 🟠 **半成品** | 商品级「拍照海报」✅ 已有（`posterImage` + `captureRef`）；**场景级 `scenes.cover_url` 无任何写入路径** |
+| T-12 前台失败降级 | 🟠 **部分** | `ShowroomPage` 仅对**底模**传 `onError`；**商品**失败仍静默消失 |
+| T-19 Ctrl+Z 键位 | ❌ 仍缺 | `SceneCanvas:449-462` keydown 只处理 `Esc / 1 / 2 / 3`；而工具栏 tooltip 声称 Ctrl+Z —— **承诺与实现不符** |
+| T-07 换底模 `ready` 复位 | ❌ 仍缺 | `SceneCanvas:80 / :139` —— `ready` **只有 `setReady(true)`**；换 URL 时 `key` 变仅重挂 Base3DViewer，SceneCanvas 的 `ready` 仍为 true → TC / 热点 effect 提前跑 |
+| T-04 巡航（UI + order） | ❌ 仍缺 | `types.ts:231` 仅 `{enabled, intervalMs}`；**组件层零命中**（无任何巡航编辑器） |
+| T-05 真实点数 / LOD 档 | ❌ 仍缺 | scene-composer 零命中 |
+| T-06 结构化尺寸 / 价格 | ❌ 仍缺 | 价格仍为 `string`（`InstanceInfoFields:101-107`） |
+| T-09 变更审计 | ❌ 仍缺 | `scenes.py` 保存 / 发布 / 删除均无 audit 调用 |
+| T-16 引用完整性 | ❌ 仍缺 | 体检无「引用了已删模型」 |
+| T-21 结构超行 | ❌ **恶化** | SceneCanvas 774 → **1014**；InspectorPanel 311 → **639**；store **456**；useSceneInstances **365**（均超 300 门限） |
+| T-01 四视角 / T-02 右栏实时视口 | ❌ 仍缺 | 右栏无 4 视角胶囊、无 LIVE 子视口 |
+
+#### （2）新增发现（T-34~T-40）
+
+| # | 问题 | 证据 | 影响 |
+|:--|:--|:--|:--|
+| T-34 | **分类标签与「规格预设」键复用** | `InstanceInfoFields:24-28` 的 `SPEC_PRESETS` 键（家具/数码/通用）在 `:66` 被直接当**分类标签**渲染 → 概念耦合，「通用」当分类毫无意义 | 语义混乱 |
+| T-35 | **分类双输入** | `:65-81` CheckableTag 与自由 Input 写同一 `category`，且互不同步高亮 | 重复 + 易困惑 |
+| T-36 | **规格默认 6 行硬模板** | `types.ts createInstance` 预塞 6 行；体检又据此判「规格未填写」 | 新建即脏、体检噪音 |
+| T-37 | **让运营手填技术元数据** | 同上的 `扫描年份 / 模型格式 / 高斯点数` 属**模型元数据**，应由 T-05 自动带出 | 双真相、必漂移 |
+| T-38 | **价格无结构** | `SceneInfo.price: string`（"¥4,680"）→ 无法排序 / 筛价 / 多币种 | 商业能力受限 |
+| T-39 | **帮助图标过密** | 5 个字段 4 个带 QuestionCircle（`:59-63 / :85-89 / :110-115 / :158-165`） | 右栏视觉噪音 |
+| T-40 | **两套朝向来源无 UI 表达** | `ModelRef.modelTransform`（资产级）与 `RoomRef.overrideTransform`（场景级）并存，优先级只写在文档 | 运营误用风险 |
+
+#### （3）「不实用参数 / 属性」简化 · 裁剪清单
+
+| # | 现状 | 建议 | 对应 |
+|:--|:--|:--|:--|
+| **S-01** | 分类双输入 + 复用 `SPEC_PRESETS` 键 | **只留一个**：预设胶囊（独立常量）+「+ 自定义」；或只留自由输入 | 消 T-34 / T-35 |
+| **S-02** | 规格默认塞 6 行 | **默认 0 行**，占位「＋ 添加一项」 | 消 T-36 |
+| **S-03** | 规格预设含技术元数据 | 从 `SPEC_PRESETS` 删除 `扫描年份 / 模型格式 / 高斯点数`，改为**只读自动展示**（依赖 T-05） | 消 T-37 |
+| **S-04** | `price` 为 string | 结构化 `{amount, currency}`，前台格式化输出 | 消 T-38 |
+| **S-05** | 4/5 字段带 `?` | 收敛为右栏顶部**一个「字段说明」折叠** | 消 T-39 |
+| **S-06** | `cruise.intervalMs` 无 UI | 要么补巡航 UI（T-04），要么**先别存**该字段 | 现存即死字段 |
+| **S-07** | `fetchModels` 的 `onlySplat` | 已无调用方传 true → 删或标 `@internal` | 半死参数 |
+| **S-08** | `schemas/scene.py` 的 `warnings` | 定义但从未填充（§13.5 D9）→ 删 | 影子契约 |
+| **S-09** | 「拍照海报」常驻右栏顶部 | 收进「海报 / 机位」折叠（与底模机位同区） | 释放右栏空间 |
+| S-10 | `specs` 上限 12 项 | **保留** ✅ | 防布局失控，合理 |
+
+#### （4）下一批执行排序（覆盖 §13.6 旧排序）
+
+1. **批次 A · 运营可托付（P1 门槛；改动小、收益大）**
+   `T-19` Ctrl+Z 键位 · `T-07` 换底模 ready 复位 · `T-12` 商品失败降级 · `T-16` 引用完整性体检 · `S-01 / S-02 / S-03` 右栏字段瘦身
+2. **批次 B · 目标效果的最后缺口**
+   `T-04` 巡航 UI + `order` · `T-03` 场景封面截取 · `T-06`+`S-04` 结构化价格 / 尺寸 · `T-05` 真实点数 + LOD 档
+3. **批次 C · 结构债（趁改动窗口一次做）**
+   `T-21` 拆 `SceneCanvas`(1014) / `InspectorPanel`(639) · `T-32` 投影引用稳定
+4. **批次 D · 增强（可选）**
+   `T-01` 四视角 · `T-02` 右栏实时子视口 · `T-13` 热点重叠避让 · `T-14` 移动端适配
+
+> **本轮账目**：§13 原 33 项（T-33 已闭环，T-30 已做，T-03 / T-12 / T-18 部分）+ 新增 **T-34~T-40（7 项）** + 简化项 **S-01~S-09（9 项）**。
+> 结论：**编辑器主干已达「能编排、能发布、能落地」**；缺口集中在 ①运营自服务闭环（快捷键 / 体检 / 降级）②截图指标字段（巡航分页 / 点数 / 封面）③结构债。
+
+---
+
+## 十四、画板（多工作区）定稿方案（2026-09-13 · 待启动开发）
+
+> 需求：后台可创建多个「画板」并列工作，**最多 3 个**，切换着做标注编辑。
+> 本章为**开发前定稿**——目标是一次做对，避免后期折腾（逻辑不通/数据丢失）。
+
+### 14.1 选型定论（三候选可靠性对比）
+
+| 维度 | A. 画板=场景（**采用**） | B. 单文档多画板 `doc.canvases[]` | C. 新表 `canvases`（后端建模） |
+|:--|:--|:--|:--|
+| 数据隔离 | ✅ 完全（独立行/独立快照） | ❌ 共享一份文档 | ✅ 完全 |
+| 发布语义 | ✅ 天然正确（1 画板 = 1 展厅链接） | ❌ 需重新定义（1 快照 = N 空间 → 前台要加空间切换 UI） | ⚠️ 需新发布链路 |
+| 改动面 | ✅ 纯前端（复用 `scenes` + `useSceneSession`） | ❌ 全链路（room/instances/hotspot/发布/前台/投影） | ❌ 前后端 + 迁移 + 会话层 |
+| 故障域 | ✅ 小（画板互不影响） | ❌ 大（文档级损坏全崩） | ⚠️ 中 |
+| 现有能力复用 | ✅ `switchScene` 已含「切换前 flush」 | ❌ 全部重写 | ❌ 新建 |
+| **判定** | **✅ 采用** | ❌ 否决 | ❌ 收益不足 |
+
+**结论**：画板 = 场景（`scenes` 行）。B 的唯一收益是「省一次网络加载」，代价是全链路重构 + 发布语义复杂化——**不划算**。
+
+### 14.2 单一真源表（防「两份状态打架」）
+
+| 数据 | 真源 | 说明 |
+|:--|:--|:--|
+| 画板内容（底模/实例/标注/运营信息） | 服务端 `scenes` + `scene_instances` | 业务唯一真源，**永不本地分叉** |
+| **当前激活画板** | **URL query `?scene=<id>`（首选）** + `localStorage` 兜底 | URL 让刷新/分享/新标签页天然正确；localStorage 只补"首次进入" |
+| 工作区槽位（≤3，含顺序） | `localStorage: web3d:composer:slots` | **界面偏好**，非业务数据；丢失可自愈（回退最近场景） |
+| 槽位有效性 | 每次 `refreshList()` 后对账 | 已删/无权限的 id 自动剔除，不留死槽 |
+
+**纪律**：工作区态（槽位/激活）**不进 store、不进文档**——避免污染撤销栈与自动保存。
+
+### 14.3 生命周期与数据安全规则（本方案核心）
+
+#### （1）操作 × 状态 决策表
+
+| 操作 | 有未落库改动 (dirty) | 草稿 (draft) | 已发布且干净 (published & !dirty) |
+|:--|:--|:--|:--|
+| **切换画板** | 先 `flush` 再切（已有） | 直接切 | 直接切 |
+| **关闭画板**（移出工作区） | 先 `flush`（防丢） → 移出 | 直接移出 | 直接移出 |
+| **删除画板** | **强提示 Modal**：「有 N 项未保存改动将丢失」+ 前台链接失效说明 | **强提示 Modal**：「草稿删除后需在库中还原」 | **直接删 + 可撤销 toast**（不打断操作） |
+
+> 用户规则落点：**提示的唯一目的是防止"未保存的劳动丢失"**；已发布且干净 → 无未保存损失，直接删 + 撤销兜底。
+
+#### （2）"干净"的判定（必须三条件同时成立，避免误放行）
+1. `dirty === false`（`useAutoSave` 无待落库改动）
+2. `saveState` ∈ {`saved`, `idle`}（排除 `saving` / `conflict` / `error` / `offline`）
+3. `doc.status === 'published'`
+
+任一不满足 → 走强提示分支。**宁可多问一次，不可静默丢数据。**
+
+#### （3）删除 = 软删（已有），且删除前**不做 flush**
+删除语义是丢弃，flush 反而会先写盘再删（无意义写 + 混乱）。**关闭/切换才 flush。**
+
+### 14.4 竞态与一致性防护（「逻辑不通」的高发区）
+
+| # | 风险 | 现状 | 方案 |
+|:--|:--|:--|:--|
+| R1 | **切换乱序**：连点 tab A→B，A 的慢响应后到覆盖 B | ❌ 无守卫（已核实 `hydrate` 裸 setState） | `switchSeqRef` generation token：`loadScene` 返回时校验序号，过期即丢弃；`useSceneSession.switchScene` 内统一收口 |
+| R2 | 切换中再次切换 | ⚠️ 仅 `loading` 态 | token 天然覆盖（R1）+ 切换期间 tab 禁用视觉 |
+| R3 | 关闭当前激活画板 | — | 顺位激活右邻 tab；无右邻取左邻；空则回退最近场景/新建（复用 `deleteScene` 顺位逻辑） |
+| R4 | 槽位与库不一致 | — | `refreshList` 后对账剔除失效 id；激活项失效 → 自动切到首个有效槽位 |
+| R5 | 多标签页并发编辑同一画板 | ✅ 已有 CAS 乐观锁（409 → 「载入服务端版本」） | 保持，无需改 |
+| R6 | localStorage 不可用/被清 | — | 全链路 try/catch 降级：无槽位则按「最近场景」启动（与现 bootstrap 同策略） |
+
+### 14.5 代码结构（职责边界，防模块膨胀）
+
+| 文件 | 类型 | 职责 | 依赖 |
+|:--|:--|:--|:--|
+| `hooks/useSceneSession.ts` | 已有（微调） | 文档**存续**：切换 / 新建 / 删除 / 发布 / 重载 | — |
+| `hooks/useCanvasWorkspace.ts` | **新增** | 工作区**编排**：槽位、URL 同步、对账、上限 3、关闭语义 | session API |
+| `components/CanvasTabs.tsx` | **新增** | 标签栏 UI：状态点 / 切换 / 关闭菜单 / 删除决策表 | workspace |
+| `components/CreateCanvasModal.tsx` | **新增** | 创建：名称 + 底模两条路径（立即选 / 稍后） | ModelPickerDrawer |
+| `components/ComposerToolbar.tsx` | 改造 | 场景 `Select` → `CanvasTabs`；其余不动 | CanvasTabs |
+| `store.tsx` | **不动**（仅 R1 由 session 层收口） | — | — |
+
+### 14.6 开发顺序（每步独立可验证，禁止跨步并行）
+
+1. **R1 乱序守卫**（先修地基）：`switchScene` 加 generation token —— 单测可覆盖（伪造乱序响应）
+2. **`useCanvasWorkspace`**：槽位 CRUD + URL 同步 + 对账（无 UI，纯逻辑可测）
+3. **`CanvasTabs`** 替换 Select：状态点 + 切换 + 关闭 + 删除决策表（含三分支提示）
+4. **`CreateCanvasModal`**：名称 + 「立即选底模 / 稍后添加」两条路径
+5. **验证矩阵全跑**（见 14.7）+ 文档回填 §12.12
+
+### 14.7 验证矩阵（做完即证据）
+
+| # | 用例 | 期望 |
+|:--|:--|:--|
+| V1 | 3 画板各改内容后来回切换 6 次 | 每板内容全落库（DB 断言），无覆盖/丢失 |
+| V2 | dirty 状态下点另一个 tab | 先落库（DB 时间戳变化）再切换 |
+| V3 | 关闭画板 | 场景仍在库中（列表可查），槽位移除 |
+| V4 | 删除「未保存/草稿/已发布干净」三种 | 前两者弹 Modal；第三者直接删 + toast（可撤销） |
+| V5 | 刷新页面 / 复制 URL 到新标签页 | 恢复到 URL 指定画板 |
+| V6 | 槽位含已删 id | 自动剔除并切换有效画板，不白屏 |
+| V7 | 连点 tab A→B（模拟慢响应） | 最终停 B，不被 A 覆盖（R1） |
+| V8 | `tsc -b` + `vitest` | 0 error / 163 通过 |
+
+### 14.8 风险与对策
+
+| 风险 | 对策 |
+|:--|:--|
+| 删除已发布画板 → 前台链接 404 | toast 明示「前台链接将失效」；软删可在库恢复 |
+| 上限 3 的发现性（库里还有别的场景） | `CanvasTabs` 尾部「全部画板」下拉：库中其余场景可换入槽位 |
+| 用户误以为关闭=删除 | 关闭按钮 tooltip 明示「移出工作区，不删数据」；删除只在菜单里 |
+| 工作区与场景列表刷新不同步 | 单一入口 `refreshList` → 统一对账（R4） |
+
+### 14.9 待确认决策（阻塞开发启动）
+
+| # | 决策点 | 建议 |
+|:--|:--|:--|
+| D-14.1 | 「已发布干净」的删除交互 | **直接删 + 可撤销 toast**（不打断）；备选：轻确认 |
+| D-14.2 | 「全部画板」下拉是否一期就做 | 建议做（否则库里多余场景无法换入，功能不闭环） |
+| D-14.3 | 复制画板（以现有画板为模板新开） | 建议二期（依赖槽位稳定后） |
+
+### 14.10 实施结果（2026-09-13 · 一期已落地）
+
+#### （1）落地文件
+| 文件 | 类型 | 说明 |
+|:--|:--|:--|
+| `hooks/useCanvasWorkspace.ts` | 新增 | 槽位 ≤3 / URL `?scene=` 同步 / 失效对账 / 关闭与删除语义 |
+| `components/CanvasTabs.tsx` | 新增 | 标签栏：状态点、切换、关闭、删除（决策表）、全部画板、＋新建 |
+| `components/CreateCanvasModal.tsx` | 新增 | 创建：名称 + 底模两条路径（立即选 / 稍后） |
+| `hooks/useSceneSession.ts` | 改造 | **R1 乱序守卫**（`loadSeqRef`）、`newScene` 返回 id、`preferredSceneId` 首屏恢复 |
+| `components/CanvasToolbar.tsx` | 改造 | 左区接入 CanvasTabs + 改名输入框（真顶栏） |
+| `pages/SceneComposerPage.tsx` | 改造 | 接 `CreateCanvasModal` |
+| `store.tsx` | 改造 | 接线 workspace + 暴露画板 API + `preferredSceneId`（ref 固定只读一次） |
+| `components/ComposerToolbar.tsx` | **删除** | 全库无引用的死代码（真顶栏是 CanvasToolbar）——留着必被误改（实施中已误改一次） |
+
+#### （2）实施中发现并修掉的两个真问题
+1. **激活项被对账误剔除**（测试暴露）：新建画板后 `refreshList` 尚未返回的窗口期，新 id 不在 `scenes` → 被当"失效"剔除 → tab 闪现即消失。
+   **修法**：对账时**豁免当前激活 id**；`slots` 映射对缺失的激活项给最小占位。
+2. **双顶栏死代码**：`ComposerToolbar`（含旧「场景 Select / 新建·删除场景」按钮）无任何引用，实施时一度改错文件。
+   **修法**：确认无引用后删除，并删除顶栏重复入口（避免"同物异名"）。
+
+#### （3）决策落地对照
+| 决策 | 落地 |
+|:--|:--|
+| D-14.1 已发布干净的删除交互 | 直接删 + **信息 toast**（非"可撤销"）：后端无 restore 端点，不做假承诺；文案如实告知"前台链接失效 / 软删可恢复"。回收站+restore 列入二期 |
+| D-14.2 全部画板下拉 | **一期已做**（满 3 时禁用并提示） |
+| D-14.3 复制画板 | 二期 |
+
+#### （4）验证证据
+| 项 | 结果 |
+|:--|:--|
+| `tsc -b` | EXIT=0 |
+| vitest | **174/174**（新增 11：useSceneSession 3 + useCanvasWorkspace 8） |
+| **V1 真链路（service 层）** | 3 画板各写 1/2/3 个实例 → 读回互不污染 ✅；各自发布（version 3）快照仅含自己实例 ✅；测试画板已软删清理 |
+| 单测覆盖 | R1 乱序 / 切换前 flush / 槽位自愈 / 上限拒绝 / 关闭顺位 / URL 同步 / 创建窗口期豁免 |
+
+#### （5）待人工验收（自动化不可覆盖部分）
+真浏览器点一遍：3 个画板来回切（含改动）、关闭与删除三分支提示、刷新后回到原画板、`?scene=` 分享到新标签页。
+
+---
+
+### 14.11 一期代码审查与修复（2026-09-13 · 实证审查）
+
+审查方式：**逐行通读 + 临时探针测试实测**（不看摘要），覆盖 `useCanvasWorkspace` / `useSceneSession` / `CanvasTabs` / `CreateCanvasModal` / `CanvasToolbar` / store 接线。
+
+#### （1）核心发现：工作区不变量断裂（P1，已实测复现）
+
+设计承诺「避免空工作区」，但**「激活画板必须始终在槽位中」这条不变量此前没有保障**：
+
+| 触发 | 实测现象 | 根因 |
+|:--|:--|:--|
+| 关闭**唯一/最后一个**画板 | `slots = []`，`switchScene` 一次未调 | `closeCanvas` 无邻居时只清槽位；补种逻辑挂在「scenes/sceneId 变化」的 effect 上，而关闭后两者都没变 → effect 不重跑 |
+| 关闭激活画板但切换失败 | 文档在编辑、标签栏却无对应 tab（失联） | 缺回滚 |
+
+**修复（三道保障）**：
+1. `closeCanvas` 关闭激活项时替代顺序 = **右邻 → 左邻 → 库中其它画板**；都没有则 **拒绝关闭**（返回 `false`，UI 提示）——不再允许工作区变空。
+2. `switchScene` 改为返回 `Promise<boolean>`；**切换失败时把刚移出的槽位恢复**（不变量兜底）。
+3. 对账 effect 增加不变量：**激活项有效却不在槽位 → 补回**（防其它路径造成失联）。
+
+#### （2）P2 质量修复
+
+| # | 问题 | 修复 |
+|:--|:--|:--|
+| 1 | `readSlotIds` 不去重 → 重复 tab + React key 重复警告（实测 `['s1','s1']`） | `[...new Set(ids)]` |
+| 2 | `Modal.confirm` 文案含 `**粗体**` → antd 不渲染 Markdown，界面出现星号 | 改 JSX `<b>未保存的改动</b>` |
+| 3 | `removeCanvas` 先移槽位后删 → 删除失败则「画板消失但数据还在」 | **先删成功再移槽位**；`deleteScene` 返回是否成功 |
+| 4 | 删除激活画板**双载入**（先载 `list[0]` 再跳邻居）→ 画面闪现非目标画板 | `deleteScene(id, preferNext)`：直接载入邻居 |
+| 5 | 激活画板名**重复显示两处**（tab + 工具栏输入框） | 删除独立输入框，改**双击 tab 就地改名**（唯一入口） |
+| 6 | 「全部画板」满时全 `disabled` → 点击静默无反应 | 不禁用，点击给明确 warning |
+| 7 | `slots` 占位用 `as SceneSummary` 断言不完整对象 | 改为补全字段的对象字面量（去掉断言） |
+| 8 | `useRef(readSceneIdFromUrl())` 每次渲染都执行解析 | 改 `useMemo(() => …, [])` |
+
+#### （3）`?scene=` 二次导航核实结论
+
+后台组件经 `AdminApp.resolveComponent(pathname)` 按路径解析（`React.lazy`），**路径变化即卸载重挂** → bootstrap 重跑 → `?scene=` 生效 ✅。
+唯一未覆盖：**同路径仅 query 变化**（`/admin/scene-composer?scene=X` → `?scene=Y`）不会重挂；当前无此类入口，若将来需要，在 store 侧监听 `location.search` 即可。
+
+#### （4）修复后验证证据
+
+| 项 | 结果 |
+|:--|:--|
+| `tsc -b` | EXIT=0 |
+| vitest | **181/181**（28 文件；较修复前 +7：`useCanvasWorkspace` +6、`useSceneSession` +1） |
+| 新增用例 | 关闭唯一画板→换入其它画板 / 库中无其它→拒绝关闭 / 切换失败→槽位回滚 / 脏数据去重 / 删除失败→槽位不变 / 删除成功→移槽位 / `deleteScene(preferNext)` 载邻居 / `switchScene` 失败返回 false |
+
 

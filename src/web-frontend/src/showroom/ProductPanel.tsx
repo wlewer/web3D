@@ -12,8 +12,11 @@
  *
  * @date 2026-09-12
  */
+import { useEffect, useState } from 'react';
 import { Empty, Tabs } from 'antd';
-import type { ManifestProduct } from './manifestClient';
+import type { ManifestProduct, ManifestNote } from './manifestClient';
+import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
+import { formatPriceDisplay, formatDimensionDisplay } from '@/admin/modules/scene-composer/types';
 import { ProductViewer } from './ProductViewer';
 import './showroom.css';
 
@@ -28,9 +31,17 @@ interface Props {
   } | null;
   /** ★ 右栏收缩态（收起后滑出视野，中间画布占满整行） */
   collapsed?: boolean;
+  /** ★ 点击标注卡「在空间中定位」→ 主画布镜头飞到该标注点 */
+  onLocateNote?: (note: ManifestNote) => void;
 }
 
-export function ProductPanel({ product, seqLabel, room, collapsed }: Props) {
+export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote }: Props) {
+  // ★ hooks 一律置于早退分支之前（React 规则）
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  // 切换商品时收起标注卡
+  useEffect(() => {
+    setActiveNoteId(null);
+  }, [product?.productKey]);
   const rootCls = `sr-right${collapsed ? ' is-collapsed' : ''}`;
   // ★ 空态：优先展示空间介绍（避免右侧空荡荡）
   if (!product) {
@@ -71,8 +82,18 @@ export function ProductPanel({ product, seqLabel, room, collapsed }: Props) {
   }
 
   const info = product.info || {};
-  const specs = (info.specs || []).filter(([k, v]) => !!k || !!v);
+  // ★ B3（T-06/S-04）：尺寸/价格改由**结构化字段**派生 —— 规格行里手填的
+  //   「尺寸/价格」是第二份真相，结构化值存在时以它为准并滤掉旧行。
+  //   formatDimensionDisplay 对旧 string 有兜底透传，历史已发布清单不丢内容。
+  const dimText = formatDimensionDisplay(info.dimension);
+  const priceText = formatPriceDisplay(info.price);
+  const specs = (info.specs || [])
+    .filter(([k, v]) => !!k || !!v)
+    .filter(([k]) => !(dimText && (k === '尺寸' || k === '规格尺寸')) && !(priceText && (k === '价格' || k === '售价')));
+  if (dimText) specs.unshift(['尺寸', dimText]);
+  if (priceText) specs.unshift(['价格', priceText]);
   const notes = product.notes || [];
+  const activeNote = notes.find((n) => n.id === activeNoteId) ?? null;
 
   return (
     <aside className={rootCls}>
@@ -100,7 +121,7 @@ export function ProductPanel({ product, seqLabel, room, collapsed }: Props) {
                 <dl className="sr-specs">
                   {specs.map(([k, v], i) => (
                     <div key={`${k}-${i}`} className="sr-specs__cell">
-                      <dt>{k}</dt>
+                      <dt>{k || '—'}</dt>
                       <dd>{v || '—'}</dd>
                     </div>
                   ))}
@@ -116,11 +137,47 @@ export function ProductPanel({ product, seqLabel, room, collapsed }: Props) {
                     </h4>
                     <div className="sr-notes__chips">
                       {notes.map((n, i) => (
-                        <span key={n.id || i} className="sr-notes__chip">
+                        <button
+                          key={n.id || i}
+                          type="button"
+                          className={`sr-notes__chip${activeNoteId === n.id ? ' is-active' : ''}`}
+                          onClick={() => setActiveNoteId(activeNoteId === n.id ? null : n.id)}
+                        >
                           {n.title}
-                        </span>
+                        </button>
                       ))}
                     </div>
+
+                    {/* ★ 标注内容卡（点击胶囊展开）：标题+正文+图+空间定位。
+                        description/imageUrl 后台未录入时用演示占位——先看效果再决定是否上线字段 */}
+                    {activeNote && (
+                      <article className="sr-note-card">
+                        <header className="sr-note-card__head">
+                          <span className="sr-note-card__no">{String(notes.indexOf(activeNote) + 1).padStart(2, '0')}</span>
+                          <h5>{activeNote.title}</h5>
+                        </header>
+                        <div className="sr-note-card__media">
+                          {activeNote.imageUrl ? (
+                            <img src={resolveModelUrl(activeNote.imageUrl)} alt={activeNote.title} loading="lazy" />
+                          ) : (
+                            <span className="sr-note-card__ph" aria-hidden>
+                              标注配图（后台可录入）
+                            </span>
+                          )}
+                        </div>
+                        <p className={`sr-note-card__desc${activeNote.description ? '' : ' is-demo'}`}>
+                          {activeNote.description ||
+                            `「${activeNote.title}」的细节讲解内容。上线「标注正文/配图」字段后，此处将展示运营为该标注撰写的介绍（支持图文），观众点开即可了解这个部位的看点。`}
+                        </p>
+                        <button
+                          type="button"
+                          className="sr-note-card__locate"
+                          onClick={() => onLocateNote?.(activeNote)}
+                        >
+                          ⟡ 在空间中定位此标注
+                        </button>
+                      </article>
+                    )}
                   </section>
                 )}
               </>

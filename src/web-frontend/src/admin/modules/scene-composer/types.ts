@@ -11,6 +11,7 @@
  * @date 2026-09-11
  */
 import type { ModelTransformParams } from '@/types/render-config';
+import { parseCameraConfig } from '@/utils/cameraParams';
 
 /** 重新导出供 store / 组件引用 */
 export type { ModelTransformParams };
@@ -45,6 +46,45 @@ export interface ModelRef {
    * 这是模型库的单一真源，编排器与前台展厅照搬消费，禁止在此二次发明约定。
    */
   modelTransform?: ModelTransformParams;
+  /**
+   * ★ 模型库分类（character/scene/architecture/nature/prop/food/other…）。
+   * 用于「空间底模」候选判定（建筑/场景/自然类优先）。
+   */
+  category?: string;
+  /**
+   * ★ 源文件大小（字节）。用于「空间底模」候选判定与展示：
+   * 空间级扫描（能走进去的大场景）通常 ≥ 100MB，而小物件只有几 MB。
+   */
+  fileSize?: number;
+  /**
+   * ★ 模型库自带的镜头参数（原始 JSON 字符串，快照自 `models_3d.camera_params`）。
+   *
+   * 为什么要在引用里带上它：模型作者在模型库里保存过「最佳机位」，选中底模时把它
+   * 采纳为**场景默认机位**（`room.defaultCamera`）即可开箱得到正确取景；
+   * 否则引擎自动取景会把镜头怼进点云内部，中栏糊成一团（用户实测：郴州别墅）。
+   *
+   * 解析一律走 `@/utils/cameraParams` 的 `parseCameraConfig`（该列混着 4 种形状，
+   * 单一真源），禁止在组件里自行 JSON.parse。
+   */
+  cameraParams?: string;
+}
+
+/**
+ * 由模型自带镜头派生场景机位（`CameraPose`）。
+ *
+ * 用途：选中空间底模时采纳模型作者的机位，避免自动取景糊成一团。
+ * 无有效镜头（未保存 / 形状不认识）时返回 `null`，由调用方回退自动取景。
+ */
+export function cameraPoseFromModel(model: Pick<ModelRef, 'cameraParams'>): CameraPose | null {
+  const cfg = parseCameraConfig(model.cameraParams);
+  if (!cfg) return null;
+  return {
+    id: 'model-default',
+    label: '模型自带机位',
+    position: cfg.position,
+    target: cfg.target,
+    zoom: cfg.zoom ?? 1,
+  };
 }
 
 /**
@@ -77,12 +117,36 @@ export function normalizeTransform(raw: unknown): InstanceTransform {
   };
 }
 
-/** 文档级归一：hydrate 前把所有实例与空间底模的 transform 统一成 v2 形状 */
-export function normalizeSceneDocument<T extends { room: { transform: InstanceTransform } | null; instances: Array<{ transform: InstanceTransform }> }>(doc: T): T {
+/**
+ * 文档级归一：hydrate 前把所有实例与空间底模的 transform 统一成 v2 形状；
+ * 实例 info 做价格/尺寸结构化归一（旧 string → ScenePrice/SceneDimension，
+ * specs 里的「价格/尺寸」行搬入结构化字段，消除双真相）。
+ */
+export function normalizeSceneDocument<
+  T extends {
+    room: { transform: InstanceTransform } | null;
+    instances: Array<{ transform: InstanceTransform; info?: unknown }>;
+  },
+>(doc: T): T {
   return {
     ...doc,
     room: doc.room ? { ...doc.room, transform: normalizeTransform(doc.room.transform) } : doc.room,
-    instances: doc.instances.map((it) => ({ ...it, transform: normalizeTransform(it.transform) })),
+    // ★ 巡航归一：旧场景缺 mode/waypoints/speed 时补齐（消费方零歧义）
+    cruise: normalizeCruise((doc as { cruise?: CruiseConfig }).cruise),
+    instances: doc.instances.map((it) => {
+      // ★ 子标注新字段补默认（旧数据无 description/imageUrl；一处兜住全部消费点）
+      //   用 Array.isArray 自然收窄 unknown，避免 `as` 硬转（TS 会判定两侧类型不可重叠）
+      const rawNotes = (it as { notes?: unknown }).notes;
+      return {
+        ...it,
+        transform: normalizeTransform(it.transform),
+        // ★ B3：价格/尺寸结构化归一（旧数据 price:'¥4,680' → 对象；specs 价格/尺寸行上收）
+        info: normalizeInfo(it.info),
+        notes: Array.isArray(rawNotes)
+          ? rawNotes.map((n) => ({ description: '', imageUrl: null, ...(n as Record<string, unknown>) }))
+          : [],
+      };
+    }),
   };
 }
 
@@ -103,13 +167,17 @@ export interface InstanceFit {
   autoScaled?: boolean;
 }
 
-/** 子标注（界面上的「N 处标注」） */
+/** 子标注（界面上的「N 处标注」→ 前台右栏「场景标注 N 处」内容卡） */
 export interface SceneNote {
   id: string;
-  /** 名称，如「整体比例」 */
+  /** 名称，如「整体比例」（前台胶囊/内容卡标题） */
   title: string;
   /** 实例局部坐标 */
   anchor: Vec3;
+  /** ★ 标注正文（细节讲解，纯文本支持换行；空串=未录入，前台显示引导占位） */
+  description: string;
+  /** ★ 标注配图 URL（上传管线产物，同域 /app/scene-notes/…；null=未配图） */
+  imageUrl: string | null;
 }
 
 /** 编号热点（3D 锚定，规格 §6.4：编号即唯一交互入口） */
@@ -163,15 +231,172 @@ export interface SceneInstance {
   shotCamera: CameraPose | null;
 }
 
+/**
+ * 结构化价格（T-06/S-04，2026-09-14）
+ *
+ * 为什么不用 string：`price: '¥4,680'` 让前台无法排序/筛价/换币种，
+ * 运营想改个数字还得连符号逗号一起重打。金额归金额、币种归币种、
+ * 说不清的（面议/区间/含安装）落 note —— 各归其位，互不污染。
+ */
+export interface ScenePrice {
+  /** 金额（数值）。缺省 = 仅备注（如「面议」） */
+  amount?: number;
+  /** 币种（ISO 4217）。缺省场景一律 CNY */
+  currency: string;
+  /** 备注（如「含安装」），或无法数值化时的原文兜底 */
+  note?: string;
+}
+
+/** 结构化尺寸（长×宽×高 + 单位） */
+export interface SceneDimension {
+  /** 长 */
+  w?: number;
+  /** 高 */
+  h?: number;
+  /** 宽 */
+  d?: number;
+  unit: 'mm' | 'cm' | 'm';
+}
+
+/** 币种 → 显示符号（未收录币种原样显示代码） */
+const CURRENCY_SYMBOLS: Record<string, string> = { CNY: '¥', RMB: '¥', USD: '$', EUR: '€' };
+
+/**
+ * 旧 string 价格解析（`'¥4,680'` / `'$1,299'` / `'¥1.2万'` / `'面议'`）。
+ * 解析不出金额时整体落 note —— **绝不丢数据**（规格 §15 防偏离纪律）。
+ */
+export function parseLegacyPrice(raw: string): ScenePrice | null {
+  const s = raw.trim();
+  if (!s) return null;
+  let currency = 'CNY';
+  if (/usd|\$/i.test(s)) currency = 'USD';
+  else if (/eur|€/i.test(s)) currency = 'EUR';
+  // 区间价（¥299-899 / 299~899）不是单一金额，整体落 note（排序语义会被一个假金额污染）
+  if (/\d[\d,]*(?:\.\d+)?\s*[-–—~－]\s*[\d,]/.test(s)) return { currency, note: s };
+  const m = s.match(/[\d][\d,]*(?:\.\d+)?\s*万?/);
+  if (!m) return { currency, note: s };
+  let amount = Number(m[0].replace(/[,\s]/g, '').replace(/万$/, ''));
+  if (/万\s*$/.test(m[0])) amount *= 10000;
+  const rest = s.replace(m[0], '').replace(/^[¥￥$€\s]+/, '').replace(/[元\s]+$/, '').trim();
+  return { amount, currency, note: rest || undefined };
+}
+
+/** 旧 string 尺寸解析（`'2100×950×820mm'` / `'2.1×0.95×0.82m'`）；单数字有歧义不猜 */
+export function parseLegacyDimension(raw: string): SceneDimension | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const unit = ((s.match(/(mm|cm|m)\s*$/i)?.[1] ?? 'mm').toLowerCase()) as SceneDimension['unit'];
+  const nums = [...s.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+  if (nums.length >= 3) return { w: nums[0], d: nums[1], h: nums[2], unit };
+  if (nums.length === 2) return { w: nums[0], h: nums[1], unit };
+  return null;
+}
+
+/**
+ * unknown → ScenePrice（object 清洗 / string 兜底解析 / 其余 null）。
+ * ★ 导出供前台 `manifestClient` 的联合类型（旧 string | 新对象）归一消费。
+ */
+export function sanitizePrice(raw: unknown): ScenePrice | null {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'string') return parseLegacyPrice(raw);
+  if (typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const amount = typeof o.amount === 'number' && Number.isFinite(o.amount) ? o.amount : undefined;
+  const note = typeof o.note === 'string' && o.note.trim() ? o.note.trim() : undefined;
+  if (amount == null && !note) return null;
+  return { amount, currency: typeof o.currency === 'string' && o.currency ? o.currency : 'CNY', note };
+}
+
+/**
+ * unknown → SceneDimension（object 清洗 / string 兜底解析 / 其余 null）。导出理由同上。
+ */
+export function sanitizeDimension(raw: unknown): SceneDimension | null {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'string') return parseLegacyDimension(raw);
+  if (typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const w = num(o.w), h = num(o.h), d = num(o.d);
+  if (w == null && h == null && d == null) return null;
+  const unit = o.unit === 'cm' || o.unit === 'm' ? o.unit : 'mm';
+  return { w, h, d, unit };
+}
+
+/** 价格展示格式化（兼容新对象与历史已发布清单里的旧 string） */
+export function formatPriceDisplay(raw: unknown): string {
+  const p = sanitizePrice(raw);
+  if (!p) return '';
+  const sym = CURRENCY_SYMBOLS[p.currency] ?? p.currency;
+  const amt =
+    typeof p.amount === 'number' && Number.isFinite(p.amount)
+      ? `${sym}${p.amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+      : '';
+  return [amt, p.note ?? ''].filter(Boolean).join(' ');
+}
+
+/** 尺寸展示格式化（兼容新对象与旧 string；旧 string 解析失败时原样透传不丢内容） */
+export function formatDimensionDisplay(raw: unknown): string {
+  const d = sanitizeDimension(raw);
+  if (!d) return typeof raw === 'string' ? raw.trim() : '';
+  const parts = [d.w, d.d, d.h].map((n) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '?'));
+  return `${parts.join('×')}${d.unit}`;
+}
+
+/** 规格 k/v 里会被搬入结构化字段的旧键（消除双真相） */
+const SPEC_PRICE_KEYS = new Set(['价格', '售价']);
+const SPEC_DIM_KEYS = new Set(['尺寸', '规格尺寸']);
+
+/** 运营信息归一：旧 string 价格 → 结构化；specs 里的「价格/尺寸」行搬入结构化字段 */
+function normalizeInfo(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const info: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+
+  let price = sanitizePrice(info.price);
+  let dimension = sanitizeDimension(info.dimension);
+
+  if (Array.isArray(info.specs)) {
+    const kept: unknown[] = [];
+    for (const row of info.specs as unknown[]) {
+      if (!Array.isArray(row) || row.length < 2) {
+        kept.push(row);
+        continue;
+      }
+      const key = String(row[0] ?? '').trim();
+      const val = String(row[1] ?? '').trim();
+      if (!val) {
+        kept.push(row);
+        continue;
+      }
+      if (SPEC_PRICE_KEYS.has(key)) {
+        // 已有结构化价格则不覆盖（结构化字段优先）；解析不出也要删行——值并入 note 不丢数据
+        if (!price) price = parseLegacyPrice(val) ?? { currency: 'CNY', note: val };
+        continue;
+      }
+      if (SPEC_DIM_KEYS.has(key)) {
+        if (!dimension) dimension = parseLegacyDimension(val);
+        if (dimension) continue; // 解析成功才删行，解析不出原样保留
+      }
+      kept.push(row);
+    }
+    info.specs = kept;
+  }
+
+  info.price = price;
+  info.dimension = dimension;
+  return info;
+}
+
 /** 左栏卡片 + 右栏信息页所需的运营字段（规格 §3 追踪表） */
 export interface SceneInfo {
   /** 分类（顶栏筛选 + 卡片胶囊） */
   category: string;
   /** 副标题：简称 · 位置 · 材质 */
   tagline: string;
-  /** 价格 */
-  price: string;
-  /** 规格 k/v（右栏 2×3 网格） */
+  /** 结构化价格；null=未定价。历史 string 由 normalizeSceneDocument 归一 */
+  price: ScenePrice | null;
+  /** 结构化尺寸（长×宽×高）；null=未录入 */
+  dimension: SceneDimension | null;
+  /** 规格 k/v（完全自定义，不确定项数；前台右栏 2 列网格，空标题行自动过滤） */
   specs: Array<[string, string]>;
   /** 简介正文 */
   summary: string;
@@ -201,6 +426,116 @@ export interface RoomRef {
   description: string;
 }
 
+/** 巡航模式 */
+export type CruiseMode = 'orbit' | 'path';
+
+/**
+ * 巡航航点（轨道模式 path 的基本单元）
+ *
+ * ★ 设计依据（开源调研，2026-09-14）：Three.js CatmullRomCurve3 / Varjo Teleport /
+ *   3DGS Viewers / Gaussian Splatting Lightning 等**全部采用「离散航点 + 样条曲线插值」**，
+ *   没有一个产品用「手画 3D 线条」——3D 空间里划线精度极差，放航点再自动拟合才是正解。
+ *
+ * 每个航点记录**完整相机态**（在哪 + 看哪），回放时沿样条曲线连续移动相机，
+ * 并**看向前方切线**（lookAhead），像人走路一样自然；比「绕底模中心转圈」更贴合室内导览。
+ */
+export interface CruiseWaypoint {
+  /** 唯一键（wp-xxx）；用于右栏列表排序/选中/删除的定位 */
+  id: string;
+  /** 相机世界坐标（米） */
+  position: Vec3;
+  /** 注视点世界坐标（米）——相机朝向，比只记 position 信息量大得多 */
+  target: Vec3;
+  /** 视野角度（度）；可选，缺省继承巡航开始时相机的 fov */
+  fov?: number;
+  /** 该航点停留毫秒数；可选，缺省继承全局 intervalMs */
+  dwellMs?: number;
+  /** 可读标签（如「入口」「主厅」「展台A」）；前台调试/右栏展示用 */
+  label?: string;
+}
+
+/**
+ * 巡航（中场漫游）配置
+ *
+ * ★ B1（2026-09-14）扩展：order / loop。此前 cruise 只有 enabled/intervalMs 两个字段
+ *   却**没有任何编辑器**（台账 T-04/S-06）——前台 360° 环绕已实现，运营却配不了。
+ *   - order：巡航顺序（instanceId 列表），缺省 = 左栏顺序
+ *   - loop：播完是否循环，缺省 true
+ *
+ * ★ 轨道巡航（2026-09-14，本批次 C1/C2/C3）：
+ *   - mode：'orbit'（商品环绕，旧行为，缺省）| 'path'（自定义航点轨迹）
+ *   - waypoints：航点列表（path 模式消费；orbit 模式忽略）
+ *   - speed：path 漫游速度（米/秒，缺省 1.5）
+ *   旧场景缺 mode 时按 'orbit' 消费，**零破坏兼容**。
+ */
+export interface CruiseConfig {
+  enabled: boolean;
+  /** 每件停留间隔（毫秒）：飞达商品后的停顿，随后开始 360° 环绕 */
+  intervalMs: number;
+  /** 巡航顺序（instanceId 列表）；未配置时按左栏序号 */
+  order?: string[];
+  /** 播完一遍是否循环；false = 播完自动停在选择最后一件 */
+  loop?: boolean;
+  /** ★ 巡航模式：orbit（商品环绕）/ path（自定义航点轨迹） */
+  mode?: CruiseMode;
+  /** ★ 航点列表（path 模式）；orbit 模式忽略 */
+  waypoints?: CruiseWaypoint[];
+  /** ★ path 漫游速度（米/秒）；缺省见 DEFAULT_CRUISE_SPEED */
+  speed?: number;
+}
+
+/** path 模式默认漫游速度（米/秒）——步行级，约 1.5m/s 观感自然 */
+export const DEFAULT_CRUISE_SPEED = 1.5;
+
+/** path 模式最少航点数（<2 视为未配置，回退 orbit 或停巡） */
+export const MIN_PATH_WAYPOINTS = 2;
+
+/**
+ * 航点 id 生成（wp- + 时间36进制 + 随机，碰撞概率可忽略）
+ */
+export function createWaypointId(): string {
+  return `wp-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+}
+
+/**
+ * ★ 由当前相机位姿生成航点。编辑器「添加当前视角」调用：
+ * 把 Base3DViewer 的 saveCameraConfig（position/target/zoom）与实时 fov 收拢成一个 CruiseWaypoint。
+ * fov 取相机当前 PerspectiveCamera.fov（CameraConfig 不含 fov，需单独读）。
+ */
+export function createWaypointFromCamera(
+  cam: { position: Vec3; target: Vec3 },
+  fov: number | undefined,
+  label?: string,
+): CruiseWaypoint {
+  return {
+    id: createWaypointId(),
+    position: [Number(cam.position[0].toFixed(4)), Number(cam.position[1].toFixed(4)), Number(cam.position[2].toFixed(4))],
+    target: [Number(cam.target[0].toFixed(4)), Number(cam.target[1].toFixed(4)), Number(cam.target[2].toFixed(4))],
+    fov: typeof fov === 'number' && Number.isFinite(fov) ? Math.round(fov) : undefined,
+    label: label?.trim() || undefined,
+  };
+}
+
+/**
+ * ★ 巡航模式归一：旧场景缺 mode → 'orbit'；waypoints 非数组 → []
+ * （前端/后端/清单三处消费统一走这里，避免各写 `?? 'orbit'`）
+ */
+export function normalizeCruise(cruise: CruiseConfig | undefined | null): CruiseConfig {
+  if (!cruise) return { enabled: false, intervalMs: 4000, loop: true, mode: 'orbit', waypoints: [], speed: DEFAULT_CRUISE_SPEED };
+  const mode: CruiseMode = cruise.mode === 'path' ? 'path' : 'orbit';
+  const waypoints = Array.isArray(cruise.waypoints) ? cruise.waypoints : [];
+  const speed = typeof cruise.speed === 'number' && cruise.speed > 0 ? cruise.speed : DEFAULT_CRUISE_SPEED;
+  return {
+    enabled: !!cruise.enabled,
+    intervalMs: typeof cruise.intervalMs === 'number' && cruise.intervalMs > 0 ? cruise.intervalMs : 4000,
+    order: Array.isArray(cruise.order) ? cruise.order : undefined,
+    loop: cruise.loop ?? true,
+    mode,
+    waypoints,
+    speed,
+  };
+}
+
 /** 场景清单（SceneManifest 的编排侧等价物） */
 export interface SceneDocument {
   id: string;
@@ -213,7 +548,14 @@ export interface SceneDocument {
   room: RoomRef | null;
   instances: SceneInstance[];
   /** 巡航（中场漫游）配置 */
-  cruise: { enabled: boolean; intervalMs: number };
+  cruise: CruiseConfig;
+  /**
+   * ★ B2 场景封面 URL（场景列表卡片 / 分享卡）。
+   * 上传管线产物（/app/scene-notes 同源目录），**不是 base64** —— 海报 base64 直存的
+   * 快照膨胀教训不重犯。后端 scenes.cover_url 列 + save/publish 链路早已就位，
+   * 此前缺的只是前端字段与写入路径（台账 T-03）。
+   */
+  coverUrl?: string | null;
 }
 
 /** 新建空白场景 */
@@ -226,7 +568,7 @@ export function createEmptyScene(name = '未命名展厅'): SceneDocument {
     updatedAt: new Date().toISOString(),
     room: null,
     instances: [],
-    cruise: { enabled: false, intervalMs: 4000 },
+    cruise: { enabled: false, intervalMs: 4000, loop: true, mode: 'orbit', waypoints: [], speed: DEFAULT_CRUISE_SPEED },
   };
 }
 
@@ -243,15 +585,15 @@ export function createInstance(model: ModelRef, alias: string, transform?: Insta
     info: {
       category: '未分类',
       tagline: '',
-      price: '',
-      specs: [
-        ['扫描年份', ''],
-        ['模型格式', ''],
-        ['高斯点数', ''],
-        ['尺寸', ''],
-        ['材质/坐感', ''],
-        ['价格', ''],
-      ],
+      /**
+       * ★ S-02/T-06（2026-09-14）：规格默认**空**、价格/尺寸走结构化字段（均 null）。
+       *   旧行为预塞 6 行空模板（含「扫描年份/价格/尺寸」）让新建即脏、体检报噪音；
+       *   现在：价格/尺寸是结构化字段（下方 price/dimension），技术元数据由模型库带出，
+       *   规格行只放真正「每件不同」的属性（材质/坐感/续航…），按需添加。
+       */
+      specs: [],
+      price: null,
+      dimension: null,
       summary: '',
     },
     posterImage: null,
@@ -273,18 +615,51 @@ export interface HealthIssue {
  */
 export const ROOM_SELECTION_ID = '__room__';
 
-export function checkSceneHealth(doc: SceneDocument): HealthIssue[] {
+/**
+ * 体检清单（规格 §4 M6）——返回阻断级问题列表，空数组=可发布
+ *
+ * ★ T-16（2026-09-14）：新增「引用已删模型」检测。
+ *   场景对模型库是**软引用**（只存 id，无外键），模型被删后引用会变哑——
+ *   表现为前台「模型不见了」却毫无线索。此处用模型库已知 id 集合识别。
+ *
+ * @param knownModelIds 模型库已知 id（来自 store.libraryModelIds）。
+ *   **传 undefined / null 时跳过该项检测** —— 尚未对账时不能误报"模型已删"。
+ */
+export function checkSceneHealth(
+  doc: SceneDocument,
+  knownModelIds?: ReadonlySet<string> | null,
+): HealthIssue[] {
   const issues: HealthIssue[] = [];
+
+  /** 该 modelId 是否已不在模型库（仅在拿到清单时才判定） */
+  const isMissing = (modelId?: string): boolean =>
+    !!knownModelIds && !!modelId && modelId !== 'room-test' && !knownModelIds.has(modelId);
+
   if (!doc.room) {
     issues.push({ level: 'error', message: '未选择空间底模，中栏无法渲染空间' });
-  } else if (!doc.room.defaultCamera) {
-    issues.push({ level: 'warn', message: '未记录默认机位，前台初始视角只能用引擎自动取景（可能不理想）' });
+  } else {
+    if (isMissing(doc.room.model.modelId)) {
+      issues.push({
+        level: 'error',
+        message: `空间底模「${doc.room.model.name}」引用的模型已不在模型库，前台会加载失败——请重新选择底模`,
+      });
+    }
+    if (!doc.room.defaultCamera) {
+      issues.push({ level: 'warn', message: '未记录默认机位，前台初始视角只能用引擎自动取景（可能不理想）' });
+    }
   }
   if (doc.instances.length === 0) {
     issues.push({ level: 'warn', message: '场景内还没有商品实例' });
   }
   const seqSet = new Set<number>();
   doc.instances.forEach((inst, i) => {
+    if (isMissing(inst.model.modelId)) {
+      issues.push({
+        level: 'error',
+        instanceId: inst.instanceId,
+        message: `「${inst.alias}」引用的模型已不在模型库，前台会静默缺件——请删除或换模型`,
+      });
+    }
     if (!inst.hotspot) {
       issues.push({ level: 'error', instanceId: inst.instanceId, message: `「${inst.alias}」未落热点，前台中栏不会出现编号 ${i + 1}` });
     } else {
@@ -302,8 +677,8 @@ export function checkSceneHealth(doc: SceneDocument): HealthIssue[] {
     if (!inst.info.summary) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」缺商品介绍正文` });
     }
-    if (inst.info.specs.every(([, v]) => !v)) {
-      issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格 6 项为空，右栏信息网格会空着` });
+    if (inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
+      issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
     }
   });
   return issues;

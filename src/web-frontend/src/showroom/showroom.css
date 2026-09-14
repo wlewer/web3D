@@ -365,6 +365,63 @@
   color: #fff;
 }
 
+/* ★ 速度独立按钮 + 竖向滑条弹出层（2026-09-14 反馈：速度别挤占巡航按钮，改竖排） */
+.sr-speed-wrap {
+  position: relative;
+}
+.sr-speed-wrap > button {
+  font-size: 12px;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.sr-speed-pop {
+  position: absolute;
+  right: calc(100% + 10px);
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  border: 1px solid #e5dfd5;
+  background: rgba(250, 247, 242, 0.96);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  z-index: 7;
+}
+.sr-speed-pop__val {
+  font-size: 11px;
+  font-weight: 600;
+  color: #667eea;
+  font-variant-numeric: tabular-nums;
+}
+/* 竖向滑条：input 旋转 -90°，外层定高居中（跨浏览器最稳的竖向 range 方案） */
+.sr-speed-pop__sliderwrap {
+  height: 104px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sr-speed-pop__slider {
+  width: 88px;
+  transform: rotate(-90deg);
+  accent-color: #667eea;
+  cursor: pointer;
+}
+.sr-cruise-loop {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  font-size: 15px;
+  margin-left: 2px;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+.sr-cruise-loop:hover { opacity: 1; }
+.sr-cruise-loop input { display: none; }
+
 /* 右栏（可收缩） */
 .sr-right {
   width: var(--sr-right-w);
@@ -671,7 +728,83 @@
   border: 1px solid #dfe5ff;
   color: #3b4a8c;
   font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
 }
+.sr-notes__chip:hover { border-color: #667eea; color: #33409a; }
+.sr-notes__chip.is-active {
+  background: #667eea;
+  border-color: #667eea;
+  color: #fff;
+}
+
+/* ★ 标注内容卡（点击胶囊展开）：纸感卡片，对齐设计稿右栏风格 */
+.sr-note-card {
+  margin-top: 10px;
+  border: 1px solid #e5dfd5;
+  border-radius: 10px;
+  background: #fffdf9;
+  overflow: hidden;
+  animation: srNoteIn 0.22s ease;
+}
+@keyframes srNoteIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.sr-note-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid #f0ebe2;
+}
+.sr-note-card__no {
+  font-size: 10px;
+  font-weight: 700;
+  color: #667eea;
+  background: #eef0fd;
+  border-radius: 6px;
+  padding: 2px 6px;
+  letter-spacing: 0.5px;
+}
+.sr-note-card__head h5 { margin: 0; font-size: 13px; color: #2b2925; }
+.sr-note-card__media {
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, #eef0fd 0%, #f7f4ef 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sr-note-card__media img { width: 100%; height: 100%; object-fit: cover; }
+.sr-note-card__ph {
+  font-size: 11px;
+  color: #9aa3c7;
+  letter-spacing: 1px;
+}
+.sr-note-card__desc {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.75;
+  color: #55524c;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sr-note-card__desc.is-demo { color: #a09a8e; }
+.sr-note-card__locate {
+  display: block;
+  width: 100%;
+  padding: 9px 0;
+  border: none;
+  border-top: 1px solid #f0ebe2;
+  background: #faf7f2;
+  color: #4a55b0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sr-note-card__locate:hover { background: #eef0fd; color: #33409a; }
 
 /* 预览卡右上角操作（重置视角 / 全屏） */
 .sr-viewer__ops {
@@ -755,3 +888,22 @@
 }
 .sr-fs__stats { font-family: ui-monospace, Menlo, Consolas, monospace; }
 .sr-fs__meta { display: flex; gap: 18px; color: #cfd6ea; }
+
+/* ★ T-12 商品加载失败提示：舞台左上角常驻，不遮挡热点与右下功能钮 */
+.sr-stage__warn {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  max-width: 320px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(58, 40, 12, .88);
+  border: 1px solid rgba(250, 173, 20, .55);
+  color: #ffe7ba;
+  font-size: 12px;
+  line-height: 1.6;
+  pointer-events: auto;
+}
+.sr-stage__warn strong { display: block; margin-bottom: 4px; color: #ffc069; font-weight: 600; }
+.sr-stage__warn ul { margin: 0; padding-left: 16px; }
+.sr-stage__warn li { word-break: break-all; }

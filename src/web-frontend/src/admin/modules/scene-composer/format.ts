@@ -59,6 +59,17 @@ export function formatLabel(format?: string): string {
   return FORMAT_LABELS[f] || f || '未知格式';
 }
 
+/**
+ * 徽标格式名：直接显示实际格式大写（SOG/SPZ/PLY/GLB…），不再把高斯族统一写成 3DGS。
+ * 用户诉求：徽标要反映「实际模型格式」，SOG 就是 SOG。（2026-09-13）
+ * 无格式信息时按族兜底：高斯族 3DGS / 网格族 MODEL。
+ */
+export function formatBadgeOf(model: ModelRef): string {
+  const f = (model.format || '').toLowerCase().replace(/^\./, '').trim();
+  if (f) return f.toUpperCase();
+  return familyOf(model) === 'splat' ? '3DGS' : 'MODEL';
+}
+
 /** 模型 URL 是否指向「已解包的流式 PCSOGS 目录」（meta.json 入口）→ 属高斯族 */
 function looksLikeStreamEntry(url: string): boolean {
   const clean = url.split(/[?#]/, 1)[0];
@@ -95,4 +106,44 @@ export function familyOf(model: ModelRef): ModelFamily {
   if (looksLikeStreamEntry(model.url)) return 'splat';
   if (isSplatFormat(model.format)) return 'splat';
   return 'mesh';
+}
+
+/* ==========================================================================
+ * 「空间底模」候选判定（2026-09-14 落库实证校准）
+ *
+ * 背景：模型库实际**没有** `scene` 分类，真正的空间/建筑模型落在
+ *   `architecture`（25 个，均值 570MB）、`nature`（8 个，均值 555MB），
+ *   以及 `other` 里的大件（餐厅 430MB / 客厅 190MB / 厨房 157MB）。
+ *   早期用 `category='scene'` 精确匹配 → 结果恒为 0 条（用户实测反馈：
+ *   「咱们不可能一个空间模型都没有」）。
+ *
+ * 判定信号（满足任一即视为空间级）：
+ *   A. 分类 ∈ {scene, architecture, nature} —— 建筑/场景/自然
+ *   B. 源文件 ≥ 100MB —— 尺寸分布天然断层：< 60MB 多为物件（蝴蝶 1.9MB /
+ *      汉堡包 / 悟空外的角色），≥ 100MB 为空间级扫描（60–100MB 区间仅 8 个）
+ *
+ * 反例警示：**不能把 `streaming` 当空间信号**——实测 6 个流式模型里只有 1 个
+ *   （上海贵州路）是空间，其余是蝴蝶/香蕉/沙发等小件（该模型另有 architecture
+ *   分类兜住，故不影响召回，但用它当信号会引入大量噪音）。
+ * ========================================================================== */
+
+/** 空间类分类（「空间底模」首选；顺序无关，仅用于集合判定） */
+export const SPACE_CATEGORIES = new Set(['scene', 'architecture', 'nature']);
+
+/** 空间底模尺寸阈值（字节）：≥ 此值视为大型空间扫描 */
+export const SPACE_MIN_BYTES = 100 * 1024 * 1024; // 100MB
+
+/** 该模型是否属于空间类分类（建筑/场景/自然）——用于候选排序优先 */
+export function isSpaceCategory(model: ModelRef): boolean {
+  return SPACE_CATEGORIES.has((model.category || '').toLowerCase());
+}
+
+/**
+ * 该模型是否适合作为「空间底模」（3DGS 空间展厅的场地 = 能走进去的大场景）。
+ * 口径唯一真源，禁止在组件里另写一套 white-list。
+ */
+export function isSpaceBaseModel(model: ModelRef): boolean {
+  if (isSpaceCategory(model)) return true;
+  if ((model.fileSize ?? 0) >= SPACE_MIN_BYTES) return true;
+  return false;
 }

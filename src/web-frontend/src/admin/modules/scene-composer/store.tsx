@@ -13,10 +13,11 @@
  * @date 2026-09-11
  */
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import type { SceneDocument, SceneInstance, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose } from './types';
-import { createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
+import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose, ModelRef } from './types';
+import { cameraPoseFromModel, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
 import { useAutoSave, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
+import { useCanvasWorkspace, readSceneIdFromUrl } from './hooks/useCanvasWorkspace';
 import type { PublishResult, SceneSummary } from './api';
 
 const HISTORY_LIMIT = 50;
@@ -30,6 +31,12 @@ interface ComposerState {
   selectSeq: number;
   past: SceneDocument[];
   future: SceneDocument[];
+  /**
+   * ★ T-16：模型库已知模型 id 集合（`syncModelRefs` 对账时写入）。
+   *   `null` = **尚未对账**，此时体检**不得**报缺件（否则会在加载途中误报"模型已删"）。
+   *   场景文档里存的是**软引用**，模型被删后引用会变哑——这是唯一能识别的地方。
+   */
+  libraryModelIds: Set<string> | null;
 }
 
 interface ComposerApi {
@@ -54,6 +61,13 @@ interface ComposerApi {
   setRoomOverrideTransform: (override: ModelTransformParams | undefined) => void;
   addInstance: (inst: SceneInstance) => void;
   removeInstance: (instanceId: string) => void;
+  /** ★ 实例模型引用自愈：按 modelId 对账模型库最新资产（silent），返回修复的实例数 */
+  syncModelRefs: (assets: ModelRef[]) => number;
+  /**
+   * ★ T-16：模型库已知 id 集合（对账后写入）；`null` = 尚未对账，体检不报缺件。
+   *   消费方：`checkSceneHealth(doc, libraryModelIds ?? undefined)`。
+   */
+  libraryModelIds: Set<string> | null;
   updateTransform: (instanceId: string, patch: Partial<InstanceTransform>) => void;
   updateFit: (instanceId: string, patch: Partial<SceneInstance['fit']>) => void;
   updateInfo: (instanceId: string, patch: Partial<SceneInfo>) => void;
@@ -63,6 +77,15 @@ interface ComposerApi {
   setHotspot: (instanceId: string, anchor: [number, number, number] | null) => void;
   addNote: (instanceId: string, title: string, anchor: [number, number, number]) => void;
   removeNote: (instanceId: string, noteId: string) => void;
+  /**
+   * ★ 子标注更新（标题/正文/配图统一 patch）
+   * title 传空串时保持原题（防前台无名胶囊）；description 可清空；imageUrl 传 null 清配图。
+   */
+  updateNote: (
+    instanceId: string,
+    noteId: string,
+    patch: Partial<Pick<SceneNote, 'title' | 'description' | 'imageUrl'>>,
+  ) => void;
   renameScene: (name: string) => void;
   reorderInstance: (instanceId: string, delta: -1 | 1) => void;
   resetScene: () => void;
@@ -72,11 +95,30 @@ interface ComposerApi {
   loading: boolean;
   notice: string | null;
   setNotice: (text: string | null) => void;
-  switchScene: (id: string) => Promise<void>;
-  newScene: (name?: string) => Promise<void>;
-  deleteScene: (id: string) => Promise<void>;
+  switchScene: (id: string) => Promise<boolean>;
+  newScene: (name?: string) => Promise<string | null>;
+  /** 软删画板；preferNext = 删除激活项后优先载入的画板；返回是否删除成功 */
+  deleteScene: (id: string, preferNext?: string) => Promise<boolean>;
   publish: () => Promise<PublishResult>;
   reload: () => Promise<void>;
+  // —— 画板工作区（§14.2/§14.3：槽位 ≤3 / URL 同步 / 关闭不删数据 / 删除软删）——
+  /** 工作区槽位（≤3，按顺序；已剔除失效项） */
+  canvasSlots: SceneSummary[];
+  /** 库中不在槽位的其余场景（「全部画板」下拉换入用） */
+  otherScenes: SceneSummary[];
+  /** 槽位是否已满（禁用「＋」） */
+  canvasFull: boolean;
+  /** 打开画板：已在槽位→切换；未满→入槽位并切换；已满/切换失败→false */
+  openCanvas: (id: string) => Promise<boolean>;
+  /**
+   * 关闭画板：仅移出工作区（不删数据），关闭激活项时顺位激活替代画板；
+   * 返回 false = 被拒绝（库中已无其它画板可换入，工作区至少保留一个画板）。
+   */
+  closeCanvas: (id: string) => boolean;
+  /** 删除画板：软删（调用方先过「删除决策表」提示）；返回是否删除成功 */
+  removeCanvas: (id: string) => Promise<boolean>;
+  /** 新建画板并激活入槽位；返回新 id（失败/已满 → null） */
+  createCanvas: (name?: string) => Promise<string | null>;
   // —— 保存状态 ——
   saveState: SaveState;
   saveMessage: string | null;
@@ -119,6 +161,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
     selectSeq: 0,
     past: [],
     future: [],
+    libraryModelIds: null,
   }));
   const [sceneId, setSceneId] = useState<string | null>(null);
 
@@ -136,14 +179,27 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       // ★ 旧契约归一：rotationY（单轴）→ rotation（完整欧拉），本地草稿/旧缓存兜底
       // ★ 默认选中「空间底模」：进入即可看到底模信息与机位，而不是一屏非阻断体检提示
       const normalized = normalizeSceneDocument(doc);
-      setState({
+
+      // ★ 旧场景自愈（2026-09-14）：底模已选但**未记录机位**时，采纳模型库自带的镜头
+      //   （`models_3d.camera_params` 是取景的单一真源）。
+      //   不自愈会双标：编辑器自动取景糊成一团、前台又用另一套取景。
+      //   与 handlePick 采纳逻辑同源（cameraPoseFromModel），此处覆盖「本次上线前已存在」的场景。
+      if (normalized.room && !normalized.room.defaultCamera) {
+        const inherited = cameraPoseFromModel(normalized.room.model);
+        if (inherited) normalized.room = { ...normalized.room, defaultCamera: inherited };
+      }
+
+      // 注意用函数式 setState：`libraryModelIds` 是**模型库级**状态（与当前文档无关），
+      // 灌入新文档时必须保留，否则换场景后体检的「已删模型」检测会退回未对账态。
+      setState((prev) => ({
         doc: normalized,
         selectedId: normalized.room ? ROOM_SELECTION_ID : null,
         selectSource: null,
         selectSeq: 0,
         past: [],
         future: [],
-      });
+        libraryModelIds: prev.libraryModelIds,
+      }));
     },
     [skipNext, setVersion],
   );
@@ -185,6 +241,13 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
     });
   }, []);
 
+  /**
+   * ★ URL 指定画板只读一次（首屏 preference）：
+   *   挂载时取值固定，避免后续 replaceState 改写 URL 触发 session 重新 bootstrap。
+   *   （用 useMemo 而非 useRef(expr)：后者每次渲染都会执行一次 URL 解析。）
+   */
+  const preferredSceneId = useMemo(() => readSceneIdFromUrl(), []);
+
   const session = useSceneSession({
     sceneId,
     hydrate,
@@ -193,6 +256,19 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
     markClean,
     patchDoc: silent,
     skipNext,
+    preferredSceneId,
+  });
+
+  /**
+   * ★ 画板工作区（§14.2/§14.3）：槽位 ≤3、URL 同步、失效对账、关闭/删除语义。
+   * 与 session 分离：session 管文档存续，workspace 管工作区编排。
+   */
+  const workspace = useCanvasWorkspace({
+    scenes: session.scenes,
+    sceneId,
+    switchScene: session.switchScene,
+    newScene: session.newScene,
+    deleteScene: session.deleteScene,
   });
 
   const api = useMemo<ComposerApi>(() => {
@@ -205,6 +281,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       selected: doc.instances.find((it) => it.instanceId === selectedId) ?? null,
       canUndo: past.length > 0,
       canRedo: future.length > 0,
+      libraryModelIds: state.libraryModelIds,
       commit,
       silent,
       undo,
@@ -229,6 +306,76 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       },
       removeInstance: (instanceId) =>
         commit((d) => ({ ...d, instances: d.instances.filter((it) => it.instanceId !== instanceId) })),
+      /**
+       * ★ 模型引用自愈（silent，不进撤销栈）：
+       * 按 modelId 与模型库最新资产对账，URL/流式标记/格式/资产级朝向校正自动跟进。
+       *
+       * 背景：资产侧修正（如 PLY 转流式、加倒立校正、补存机位）后，场景里已摆放的实例若持有
+       * 旧引用，会出现「画布不显示/姿态不对/机位丢失」——资产是这些字段的单一真源。
+       *
+       * ★ 2026-09-14 扩展：**底模也要照顾**。
+       *   旧快照的 `room.model` 里没有 `cameraParams` 字段（该字段是本次新增），
+       *   所以「选底模采纳机位」拿不到数据 → 中栏依旧自动取景糊成一团（用户实测：郴州别墅）。
+       *   这里用模型库权威资产补齐 `cameraParams`，再据此补记 `room.defaultCamera`。
+       *
+       * 纪律：
+       *   1. 只同步 model.* 引用字段，**绝不触碰实例摆放 transform**（用户场景数据）；
+       *   2. **底模只补 `cameraParams`/`thumbnail`，不跟着改 url/format** —— 底模换 URL 会让
+       *      整个中栏 viewer remount 并重载「整个空间」（代价远大于实例），而 URL 在选模时
+       *      已由用户确定；机位才是本次真正缺失的一环。
+       *
+       * @returns 变更条数（实例 + 底模机位），>0 时自动保存会跟进落库
+       */
+      syncModelRefs: (assets) => {
+        const byId = new Map(assets.map((a) => [a.modelId, a]));
+        // ★ T-16：记录「模型库已知 id」——体检据此识别软引用已删模型（哑引用）
+        setState((s) => ({ ...s, libraryModelIds: new Set(byId.keys()) }));
+        let fixed = 0;
+        silent((d) => {
+          const instances = d.instances.map((it) => {
+            const asset = it.model.modelId ? byId.get(it.model.modelId) : null;
+            if (!asset) return it;
+            const needsSync =
+              it.model.url !== asset.url ||
+              !!it.model.streaming !== !!asset.streaming ||
+              it.model.format !== asset.format ||
+              it.model.modelTransform !== asset.modelTransform;
+            if (!needsSync) return it;
+            fixed += 1;
+            return {
+              ...it,
+              model: {
+                ...it.model,
+                url: asset.url,
+                streaming: asset.streaming,
+                format: asset.format,
+                modelTransform: asset.modelTransform,
+                thumbnail: asset.thumbnail ?? it.model.thumbnail,
+              },
+            };
+          });
+
+          // ── 底模：补 cameraParams + 补记机位 ──
+          let room = d.room;
+          if (room) {
+            const asset = room.model.modelId ? byId.get(room.model.modelId) : null;
+            if (asset?.cameraParams && room.model.cameraParams !== asset.cameraParams) {
+              room = { ...room, model: { ...room.model, cameraParams: asset.cameraParams } };
+              fixed += 1;
+            }
+            if (!room.defaultCamera) {
+              const inherited = cameraPoseFromModel(room.model);
+              if (inherited) {
+                room = { ...room, defaultCamera: inherited };
+                fixed += 1;
+              }
+            }
+          }
+
+          return { ...d, instances, room };
+        });
+        return fixed;
+      },
       updateTransform: (instanceId, patch) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, transform: { ...it.transform, ...patch } }))),
       updateFit: (instanceId, patch) =>
@@ -251,11 +398,27 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         commit((d) =>
           mapInstance(d, instanceId, (it) => ({
             ...it,
-            notes: [...it.notes, { id: `note-${Date.now().toString(36)}`, title, anchor }],
+            notes: [...it.notes, { id: `note-${Date.now().toString(36)}`, title, anchor, description: '', imageUrl: null }],
           })),
         ),
       removeNote: (instanceId, noteId) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, notes: it.notes.filter((n) => n.id !== noteId) }))),
+      /**
+       * ★ 子标注更新（标题/正文/配图统一 patch；silent 之外的常规 commit 保留撤销）
+       * title 空串回退原值（防前台出现无名胶囊）；description 允许清空。
+       */
+      updateNote: (instanceId, noteId, patch) =>
+        commit((d) =>
+          mapInstance(d, instanceId, (it) => ({
+            ...it,
+            notes: it.notes.map((n) => {
+              if (n.id !== noteId) return n;
+              const next = { ...n, ...patch };
+              if (typeof patch.title === 'string' && !patch.title.trim()) next.title = n.title;
+              return next;
+            }),
+          })),
+        ),
       renameScene: (name) => commit((d) => ({ ...d, name })),
       reorderInstance: (instanceId, delta) =>
         commit((d) => {
@@ -277,6 +440,14 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       switchScene: session.switchScene,
       newScene: session.newScene,
       deleteScene: session.deleteScene,
+      // —— 画板工作区（§14.2/§14.3）——
+      canvasSlots: workspace.slots,
+      otherScenes: workspace.others,
+      canvasFull: workspace.full,
+      openCanvas: workspace.openCanvas,
+      closeCanvas: workspace.closeCanvas,
+      removeCanvas: workspace.removeCanvas,
+      createCanvas: workspace.createCanvas,
       // ★ 发布前先把防抖中的编辑落库：发布快照由后端从数据库实时构建，
       //   若 900ms 防抖未到就点「发布」，最后几次编辑（如空间介绍）会漏出快照
       publish: async () => {
@@ -291,7 +462,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       dirty,
       saveNow: flush,
     };
-  }, [state, sceneId, session, saveState, saveMessage, savedAt, dirty, flush, commit, silent, undo, redo]);
+  }, [state, sceneId, session, workspace, saveState, saveMessage, savedAt, dirty, flush, commit, silent, undo, redo]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }
