@@ -50,7 +50,16 @@ function toModelRef(raw: any): ModelRef | null {
   const streamUrl = String(raw.streamUrl || '').trim();
 
   // 流式入口优先（meta.json / .sog 是项目的流式交付格式）
-  const streamUsable = !!streamUrl && /\.(json|sog)(?:\?.*)?$/i.test(streamUrl);
+  //
+  // ★ 2026-09-14 悟空根因修正：
+  //   此前无条件优先 stream_url（meta.json），导致「有 sog 包的模型」在编辑器里走
+  //   流式加载路径 → Spark Worker 不认 .json 扩展名 → "Unknown file type" 加载失败。
+  //   而 SOG 本身就是 ZIP 打包的标准格式（Spark 原生 PCSOGSZIP 支持），无需解包。
+  //   规则改为：**sog 格式 + model_url 是 .sog 文件 → 优先用 sog 直连**；
+  //   仅当没有可用 sog 包时才降级到流式 meta.json（纯流式模型无 output.sog）。
+  const modelExt = modelUrl.split(/[?#]/)[0].split('/').pop()?.split('.').pop()?.toLowerCase() ?? '';
+  const isPackedSog = String(raw.format || '').toLowerCase() === 'sog' && modelExt === 'sog';
+  const streamUsable = !isPackedSog && !!streamUrl && /\.(json|sog)(?:\?.*)?$/i.test(streamUrl);
   const rawUrl = (streamUsable ? streamUrl : modelUrl) || streamUrl || modelUrl;
   if (!rawUrl) return null;
 

@@ -286,13 +286,16 @@ export class ModelLoader {
 
   /**
    * 加载流式 GSplat 格式（meta.json + .webp PCSOGS 流式纹理）
-   * 
-   * ★ 注意：@sparkjsdev/spark 库的 SplatMesh Worker **不支持** PCSOGS 作为 fileType。
-   *   尝试传 fileType: PCSOGS 会报 "Invalid file type: pcsogs" 错误。
-   *   不传 fileType 也无法自动检测（报 "Unknown file type"）。
-   *   
-   *   此处作为最佳尝试：传入 url + lod="quality"，期望 Worker 通过 URL 路径检测流式协议。
-   *   如果失败，由调用方负责降级到源文件加载。
+   *
+   * ★ 根因修正（2026-09-14 悟空实测，Playwright 页面内复现实锤）：
+   *   Spark 的 Worker **路径检测只认扩展名**（ply/spz/splat/ksplat/sog/rad），
+   *   **不认 `.json`** —— 旧实现只传 url 不传 fileType，Worker 端
+   *   getSplatFileTypeFromPath('.../meta.json') 返回 undefined →
+   *   必报 "Worker error: Unknown file type"，**所有** meta.json 流式实例
+   *   在画布里 100% 加载失败。
+   *   Spark 2.1.0 起 `SplatFileType.PCSOGS` 是合法 fileType（旧注释
+   *   "Invalid file type: pcsogs" 是老版本限制，已过时）——显式声明即可，
+   *   `url` 仍需传入供 Worker 解析 meta.json 内的相对 webp 纹理地址。
    */
   private static async loadStream(
     url: string,
@@ -303,8 +306,8 @@ export class ModelLoader {
       try {
         const splat = new SplatMesh({
           url,
-          // ★ 注意：不传 fileType — PCSOGS 不是合法的 fileType（Worker 会拒绝）
-          //   改用 lod: "quality" 启用渐进式 LOD，让 Worker 从 URL 路径检测流式协议
+          // ★ 显式声明 PCSOGS 绕过扩展名检测盲区；url 保留供相对纹理解析
+          fileType: SplatFileType.PCSOGS,
           lod: "quality",
           onProgress: (event) => {
             if (event.lengthComputable) {
