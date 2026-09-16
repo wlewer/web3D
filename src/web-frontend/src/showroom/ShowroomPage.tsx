@@ -195,8 +195,6 @@ export function ShowroomPage() {
   const [cruisePhase, setCruisePhase] = useState<'idle' | 'playing' | 'paused'>('idle');
   /** 速度弹出层开关（竖向滑条挂在独立速度按钮上） */
   const [speedOpen, setSpeedOpen] = useState(false);
-  /** path 模式当前进度 0~1（仅 path 模式有意义，orbit 模式忽略） */
-  const [cruiseProgress, setCruiseProgress] = useState(0);
   // ★ 左右栏收缩：收起后中间画布占满整行（对标设计稿的圆形收折按钮）
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
@@ -364,150 +362,123 @@ export function ShowroomPage() {
   const cruiseRef = useRef({
     token: 0,        // 递增令牌，用于取消上一轮动画
     rafId: 0,
+    /** 飞达商品后的「停留」定时器 id（停止时需清除，避免 stop 后仍触发环绕） */
+    flyTimer: 0,
     phase: 'idle' as 'idle' | 'playing' | 'paused',
-    /** path 模式暂停时的进度（0~1），resume 从此继续 */
-    pausedProgress: 0,
-    /** path 模式本次播放起点时间戳（用于计算 elapsed） */
-    pathT0: 0,
-    /** path 模式本次总时长 ms（用于 resume 精确恢复时间偏移） */
-    pathTotalMs: 0,
-    /** orbit 模式当前商品索引 */
+    /**
+     * ★ 进度按**每帧累加**（暂停的帧不累加），不按「当前时间 − 起点时间」。
+     *   否则暂停 N 秒后恢复，elapsed 会凭空多 N 秒 → 镜头瞬移（即「乱跑」）。
+     *   同时天然支持变速：倍率变化只影响后续帧的增量。
+     */
+    pathElapsed: 0,     // 轨道段累计播放毫秒
+    pathTotalMs: 0,     // 轨道段总时长 ms（进度显示用）
+    orbitElapsed: 0,    // 商品环绕段累计播放毫秒（每件重置）
+    /** 商品环绕序列当前索引 */
     orbitIdx: 0,
   });
 
-  /** 开始 / 恢复巡航循环（支持暂停后 resume） */
+  /**
+   * 开始 / 恢复巡航循环（支持暂停后 resume）
+   *
+   * ★ 巡航序列（2026-09-16 用户诉求 · 规范对齐）：
+   *   · **有轨道**（mode='path' 且航点 ≥2）→ 先沿航点样条**走完一圈**（u: 0→1）→
+   *     再进入「商品 360° 环绕」序列（飞达 → 停留 → 环绕一圈 → 下一件）。
+   *   · **无轨道**（未设线路 / 航点不足）→ 直接进入商品环绕序列——这就是默认行为。
+   *   · loop=true：整段序列（轨道一圈 + 商品一轮）播完后再来一遍；false：播完停在最后一件。
+   *
+   * ★ 镜头不乱跑的关键：商品环绕的中心一律取**该商品的世界锚点**（与 flyToProduct 的
+   *   聚焦目标同源）——绝不能用底模包围盒中心（那会让相机绕着整个房间甩，即「乱跑」）。
+   */
   const startCruiseCycle = useCallback(() => {
     const st = cruiseRef.current;
     st.token += 1;                       // 取消上一轮
     const myToken = st.token;
-    if (cruiseSeq.length === 0 && !(manifest?.cruise?.mode === 'path' && ((manifest.cruise.waypoints?.length ?? 0) >= 2))) return;
 
-    // ★ 轨道巡航（path 模式）：沿航点样条**匀速**巡航，支持暂停/恢复/实时变速
     const cruiseCfg = manifest?.cruise;
+    // 轨道采样器：仅 path 模式且航点 ≥2 才可用；否则视为「未设轨道线路」
     const sampler =
       cruiseCfg && cruiseCfg.mode === 'path' ? buildCruiseSampler(cruiseCfg as CruiseConfig) : null;
-    if (sampler) {
-      const oc = viewerRef.current?.getOrbitControls?.();
-      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
-      if (!oc || !cam) { setCruising(false); setCruisePhase('idle'); return; }
+    const hasProducts = cruiseSeq.length > 0;
+    if (!sampler && !hasProducts) return;   // 无任何可播内容
 
-      // ★ 自适应基础速度：用户未设 speed 时按路径长度自动算（保证 ≥10 秒全程）
-      const baseSpeed = effectiveCruiseSpeed(cruiseCfg as CruiseConfig, sampler.length);
-      const totalMs = (sampler.length / baseSpeed) * 1000;
-      // 恢复：从暂停进度换算时间偏移；首次从 0 开始
-      const startOffsetMs = st.pausedProgress * totalMs;
-      let t0 = performance.now() - startOffsetMs;
-      st.pathT0 = t0;
-      st.pathTotalMs = totalMs;
-      st.phase = 'playing';
-      setCruisePhase('playing');
+    const ORBIT_MS = 11000;                                                            // 单件 360° 环绕时长
+    const FLY_PAUSE_MS = Math.min(10000, Math.max(200, cruiseCfg?.intervalMs || 4000)); // 飞达后停留
+    const loopNow = () => cruiseLoopOverrideRef.current ?? (cruiseCfg?.loop !== false);
 
-      const step = () => {
-        if (st.token !== myToken || st.phase === 'idle') return;
-        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }  // 暂停时空转
-
-        // ★ 实时读取速度倍率（滑块调节立即生效，不重启巡游）
-        const rate = cruiseSpeedRateRef.current;
-        const effectiveTotalMs = totalMs / rate;
-        const elapsed = (performance.now() - t0) * rate;
-
-        let u = elapsed / effectiveTotalMs;
-        const loopActive = cruiseLoopOverrideRef.current ?? (cruiseCfg?.loop !== false);
-
-        if (sampler.closed) {
-          u = ((u % 1) + 1) % 1;
-        } else if (u >= 1) {
-          const pose = sampler.sampleAt(1);
-          cam.position.copy(pose.position);
-          oc.target.copy(pose.target);
-          if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
-          oc.update();
-          setCruiseProgress(1);
-          if (!loopActive) { setCruising(false); setCruisePhase('idle'); return; }
-          // 非闭环 + 循环覆盖：重置时间从头再来（t0 为 let，可重赋值）
-          t0 = performance.now();
-        }
-
-        setCruiseProgress(Math.min(1, Math.max(0, u)));
-
-        const pose = sampler.sampleAt(u);
-        cam.position.copy(pose.position);
-        oc.target.copy(pose.target);
-        if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
-        oc.update();
-        st.rafId = requestAnimationFrame(step);
-      };
-      st.rafId = requestAnimationFrame(step);
-      return;
-    }
-
-    const ORBIT_MS = 11000;
-    const FLY_PAUSE_MS = Math.min(10000, Math.max(200, manifest?.cruise?.intervalMs || 4000));
-    const LOOP = cruiseLoopOverrideRef.current ?? (manifest?.cruise?.loop !== false);
-
+    // 起始商品索引：沿用上次进度；若从未开始且当前有选中，从其对齐
     let curIdx = st.orbitIdx;
-    if (curIdx === 0 && selectedKey) {
-      curIdx = Math.max(0, cruiseSeq.findIndex((p) => p.productKey === selectedKey));
+    if (curIdx === 0 && selectedKey && hasProducts) {
+      const found = cruiseSeq.findIndex((p) => p.productKey === selectedKey);
+      if (found >= 0) curIdx = found;
     }
 
-    /** 飞向指定模型并准备环绕 */
-    const proceedTo = (idx: number) => {
-      if (st.token !== myToken || cruiseSeq.length === 0) return;
-      if (idx >= cruiseSeq.length && !LOOP) { setCruising(false); setCruisePhase('idle'); return; }
+    const setPlaying = () => { st.phase = 'playing'; setCruisePhase('playing'); };
+    const clearFlyTimer = () => { if (st.flyTimer) { clearTimeout(st.flyTimer); st.flyTimer = 0; } };
+
+    /** 无任何可播内容 / 轨道播完且无商品时的收尾 */
+    function endSequence() {
+      if (sampler && loopNow()) { startSequence(0); return; }
+      setCruising(false);
+      setCruisePhase('idle');
+    }
+
+    /** 商品环绕序列：飞到第 idx 件 → 停留 → 环绕；idx 越界表示一轮结束 */
+    function proceedTo(idx: number) {
+      if (st.token !== myToken) return;
+      if (!hasProducts) { endSequence(); return; }
+      if (idx >= cruiseSeq.length) {
+        // 商品一轮播完：循环则整段重来（有轨道则先重走轨道），否则停在最后一件
+        if (loopNow()) startSequence(0);
+        else { setCruising(false); setCruisePhase('idle'); }
+        return;
+      }
       curIdx = ((idx % cruiseSeq.length) + cruiseSeq.length) % cruiseSeq.length;
       st.orbitIdx = curIdx;
       const p = cruiseSeq[curIdx];
       setSelectedKey(p.productKey);
       flyToProduct(viewerRef.current, camRef.current, p);
-      st.phase = 'playing';
-      setCruisePhase('playing');
+      setPlaying();
 
-      setTimeout(() => {
+      clearFlyTimer();
+      st.flyTimer = window.setTimeout(() => {
+        st.flyTimer = 0;
         if (st.token !== myToken) return;
         beginOrbit(p);
       }, FLY_PAUSE_MS);
-    };
+    }
 
-    /** 围绕模型 360° 平滑环绕（支持暂停空转 + 实时变速） */
-    const beginOrbit = (p: ManifestProduct) => {
+    /** 围绕「该商品」360° 平滑环绕（支持暂停空转 + 实时变速） */
+    function beginOrbit(p: ManifestProduct) {
       if (st.token !== myToken) return;
       const oc2 = viewerRef.current?.getOrbitControls?.();
       const cam2 = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
       if (!oc2 || !cam2) { proceedTo(curIdx + 1); return; }
 
-      let center: THREE.Vector3;
-      const modelObj = viewerRef.current?.getModel();
-      if (modelObj) {
-        const box = new THREE.Box3().setFromObject(modelObj);
-        center = box.getCenter(new THREE.Vector3());
-        if (!isFinite(center.x)) {
-          const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
-          center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
-        }
-      } else {
-        const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
-        center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
-      }
+      // ★ 环绕中心 = 商品世界锚点（热点锚点优先，缺省实例原点），与 flyToProduct 聚焦目标同源。
+      //   此前误用 `getModel()`（= 空间底模）的包围盒中心 → 相机绕着整个房间甩 = 「乱跑镜头」。
+      const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
+      const center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
 
       const rel = cam2.position.clone().sub(center);
       const radius = Math.sqrt(rel.x * rel.x + rel.z * rel.z);
       const height = rel.y;
       const startAngle = Math.atan2(rel.x, rel.z);
-
-      const bt0 = performance.now();
+      let lastTs = performance.now();
+      st.orbitElapsed = 0;                                       // 每件环绕从 0 计时
 
       const step = () => {
         if (st.token !== myToken || st.phase === 'idle') return;
-        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }  // 暂停空转
+        const now = performance.now();
+        const dt = now - lastTs;
+        lastTs = now;                                            // ★ 先更新基准 → 暂停期不计入
+        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }
 
         const oc3 = viewerRef.current?.getOrbitControls?.();
         const cam3 = viewerRef.current?.getCamera();
         if (!oc3 || !cam3) return;
 
-        // ★ 实时速度倍率
-        const rate = cruiseSpeedRateRef.current;
-        const elapsed = (performance.now() - bt0) * rate;
-        const k = Math.min(elapsed / ORBIT_MS, 1);
+        st.orbitElapsed += dt * cruiseSpeedRateRef.current;      // ★ 每帧累加（暂停不增长 → 恢复不跳）
+        const k = Math.min(st.orbitElapsed / ORBIT_MS, 1);
         const angle = startAngle + k * Math.PI * 2;
 
         cam3.position.set(
@@ -518,17 +489,125 @@ export function ShowroomPage() {
         oc3.target.copy(center);
         oc3.update();
 
-        if (k < 1) {
-          st.rafId = requestAnimationFrame(step);
-        } else {
-          proceedTo(curIdx + 1);
-        }
+        if (k < 1) st.rafId = requestAnimationFrame(step);
+        else proceedTo(curIdx + 1);
       };
 
       st.rafId = requestAnimationFrame(step);
-    };
+    }
 
-    proceedTo(curIdx);
+    /** 轨道段：沿航点样条**走完一圈**（u: 0→1）后回调 onDone */
+    function runTrack(onDone: () => void) {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!oc || !cam || !sampler) { onDone(); return; }
+
+      // ★ 自适应基础速度：用户未设 speed 时按路径长度自动算（保证 ≥10 秒全程）
+      const baseSpeed = effectiveCruiseSpeed(cruiseCfg as CruiseConfig, sampler.length);
+      const totalMs = (sampler.length / baseSpeed) * 1000;
+      st.pathTotalMs = totalMs;
+      st.pathElapsed = 0;                                  // 新序列从 0 开始（stop 会清零）
+      setPlaying();
+      let lastTs = performance.now();
+
+      const applyPose = (u: number) => {
+        const pose = sampler!.sampleAt(u);
+        cam.position.copy(pose.position);
+        oc.target.copy(pose.target);
+        if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
+        oc.update();
+      };
+
+      const step = () => {
+        if (st.token !== myToken || st.phase === 'idle') return;
+        const now = performance.now();
+        const dt = now - lastTs;
+        lastTs = now;                                        // ★ 先更新基准 → 暂停期不计入
+        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }
+
+        st.pathElapsed += dt * cruiseSpeedRateRef.current;   // ★ 每帧累加（暂停不增长 → 恢复不跳）
+        const u = st.pathElapsed / totalMs;
+        if (u >= 1) {
+          applyPose(1);
+          st.pathElapsed = 0;
+          onDone();                                          // ★ 走完一圈 → 进入商品环绕
+          return;
+        }
+        applyPose(u);
+        st.rafId = requestAnimationFrame(step);
+      };
+      st.rafId = requestAnimationFrame(step);
+    }
+
+    /**
+     * 平滑入场：从当前相机缓动到轨道起点（约 0.9s），再开始沿轨迹走一圈。
+     * ★ 为什么需要它：直接把相机设到 u=0 是一次硬切（镜头瞬移）——Loop 回到轨道时尤其突兀。
+     *   缓动让「开始巡航 / 循环重走」都自然衔接（用户诉求：避免镜头乱跑/跳变）。
+     *   缓动进度同样按帧累加（暂停不增长），故暂停/停止/交互抢占都安全。
+     */
+    function flyToTrackStart(onArrive: () => void) {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!oc || !cam || !sampler) { onArrive(); return; }
+
+      const start = sampler.sampleAt(0);
+      const fromPos = cam.position.clone();
+      const fromTgt = oc.target.clone();
+      const fromFov = cam.fov;
+      // 已基本处于起点 → 无需缓动，直接开走（避免每次循环白等 1 秒）
+      if (fromPos.distanceTo(start.position) < 0.05 && fromTgt.distanceTo(start.target) < 0.05) {
+        onArrive();
+        return;
+      }
+
+      const DUR = 900;
+      const smooth = (t: number) => t * t * (3 - 2 * t);   // smoothstep
+      let elapsed = 0;
+      let lastTs = performance.now();
+
+      const step = () => {
+        if (st.token !== myToken || st.phase === 'idle') return;
+        const now = performance.now();
+        const dt = now - lastTs;
+        lastTs = now;                                       // ★ 先更新基准 → 暂停期不计入
+        if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }
+
+        elapsed += dt;                                      // 入场缓动固定时长（不受倍率影响，更自然）
+        const k = Math.min(elapsed / DUR, 1);
+        const e = smooth(k);
+        cam.position.lerpVectors(fromPos, start.position, e);
+        oc.target.lerpVectors(fromTgt, start.target, e);
+        if (Number.isFinite(start.fov)) {
+          cam.fov = fromFov + (start.fov - fromFov) * e;
+          cam.updateProjectionMatrix();
+        }
+        oc.update();
+
+        if (k < 1) st.rafId = requestAnimationFrame(step);
+        else onArrive();
+      };
+      st.rafId = requestAnimationFrame(step);
+    }
+
+    /** 商品环绕阶段（无轨道时的唯一阶段） */
+    function startProductPhase(startIdx: number) {
+      if (st.token !== myToken) return;
+      if (!hasProducts) { endSequence(); return; }
+      setPlaying();
+      st.orbitIdx = ((startIdx % cruiseSeq.length) + cruiseSeq.length) % cruiseSeq.length;
+      curIdx = st.orbitIdx;
+      proceedTo(st.orbitIdx);
+    }
+
+    /** 整段序列入口：有轨道 → 缓动入场后走轨道（一圈）→ 商品环绕；否则直接商品环绕 */
+    function startSequence(prodIdx: number) {
+      if (st.token !== myToken) return;
+      if (sampler) flyToTrackStart(() => runTrack(() => startProductPhase(prodIdx)));
+      else startProductPhase(prodIdx);
+    }
+
+    setPlaying();
+    startSequence(curIdx);
   }, [cruiseSeq, selectedKey, manifest?.cruise]);   // 速度/循环经 *_Ref 实时读取，不依赖此 deps
 
   /** 停止巡航（完全终止，回到 idle） */
@@ -536,39 +615,35 @@ export function ShowroomPage() {
     const st = cruiseRef.current;
     st.token += 1;
     st.phase = 'idle';
-    st.pausedProgress = 0;
+    st.pathElapsed = 0;
+    st.orbitElapsed = 0;
     if (st.rafId) cancelAnimationFrame(st.rafId);
     st.rafId = 0;
+    if (st.flyTimer) clearTimeout(st.flyTimer);   // ★ 清掉「飞达停留」定时器，防停后仍触发环绕
+    st.flyTimer = 0;
     setCruisePhase('idle');
-    setCruiseProgress(0);
   }, []);
 
-  /** 暂停巡航（保留进度，可恢复） */
+  /**
+   * 暂停巡航（保留进度，可恢复）。
+   * ★ 只是切 phase —— 进度按帧累加，暂停的帧不增长，恢复即无缝续播，**不会跳变**。
+   */
   const pauseCruise = useCallback(() => {
     const st = cruiseRef.current;
     if (st.phase === 'playing') {
-      // path 模式：记录当前进度（直接从 state 读，无需反算）
-      if (manifest?.cruise?.mode === 'path' && st.pathT0 > 0) {
-        st.pausedProgress = cruiseProgress;
-      }
       st.phase = 'paused';
       setCruisePhase('paused');
     }
-  }, [cruiseProgress, manifest?.cruise]);
+  }, []);
 
-  /** 恢复巡航（从暂停处继续） */
+  /** 恢复巡航（从暂停处无缝继续；rAF step 检测到 phase 变回 playing 即续播） */
   const resumeCruise = useCallback(() => {
     const st = cruiseRef.current;
     if (st.phase === 'paused') {
       st.phase = 'playing';
       setCruisePhase('playing');
-      // 调整 pathT0 让 elapsed 算出正确的后续进度（用启动时存的总时长，精确恢复）
-      if (manifest?.cruise?.mode === 'path' && st.pathTotalMs > 0) {
-        st.pathT0 = performance.now() - (st.pausedProgress * st.pathTotalMs) / cruiseSpeedRate;
-      }
-      // rAF step 函数检测到 phase 变回 playing 会自动继续
     }
-  }, [manifest?.cruise, cruiseSpeedRate]);
+  }, []);
 
   /** 播放/暂停切换（控制面板主按钮） */
   const toggleCruisePlay = useCallback(() => {
