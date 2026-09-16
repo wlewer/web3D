@@ -166,7 +166,7 @@ export function CanvasToolbar({
           <Tooltip title="重做（Ctrl+Shift+Z）">
             <Button size="small" icon={<RedoOutlined />} disabled={!canRedo} onClick={redo} />
           </Tooltip>
-          <Tooltip title={pathEditMode ? '退出轨道编辑（隐藏航点轨迹）' : '轨道编辑：在画布上标记航点、沿轨迹巡航'}>
+          <Tooltip title={pathEditMode ? '退出轨道编辑（隐藏航点轨迹）' : '轨道编辑：标记航点、沿轨迹巡航；开启后可直接拖动编号标记调整航点位置'}>
             <Button
               size="small"
               type={pathEditMode ? 'primary' : 'default'}

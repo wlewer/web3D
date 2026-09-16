@@ -30,9 +30,8 @@ import { TARGET_DISPLAY_HEIGHT_M } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
-import { MIN_PATH_WAYPOINTS } from '../types';
 import type { Vec3 } from '../types';
-import { buildCruiseSampler, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
+import { buildCruiseSampler, buildCruiseTubeGeometry, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
 
 /** 画布工具：选择 / 落编号热点 / 落子标注 / 指定新商品落点（点击画布取世界坐标） */
 export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note' | 'drop-instance';
@@ -133,6 +132,11 @@ function createWaypointNumber(text: string, selected = false): { group: THREE.Gr
   return { group, label, hitSphere };
 }
 
+/**
+ * ★ 航点轨迹 → 立体管道几何：实现已收敛到 utils/cruisePath（单一真源），
+ *   航点可视化与拖拽实时预览共用同一个 `buildCruiseTubeGeometry`。
+ */
+
 export function SceneCanvas({
   tool,
   onToolChange,
@@ -196,6 +200,33 @@ export function SceneCanvas({
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
   /** 航点标记对象（供画布点选 raycast），userData.wpId 存 id */
   const waypointObjsRef = useRef<THREE.Object3D[]>([]);
+  /** 当前航点管道 Mesh（拖拽时只重建它的几何，避免整组重建 → 拖拽才顺滑） */
+  const waypointTubeRef = useRef<THREE.Mesh | null>(null);
+  /**
+   * ★ 航点拖拽会话（2026-09-16 用户诉求：把航点/轨道拖到合适位置，修正过于曲折的线路）。
+   * 拖拽期间**不改文档**（避免每帧触发整组重建：航点数字牌是 CanvasTexture，重建代价高），
+   * 只直接移动标记对象 + 重建管道几何；松手时一次性 commit（undo 友好）。
+   */
+  const wpDragRef = useRef<{
+    id: string;
+    /** 拖拽平面：过航点当前高度 y 的水平面（保持高度，只在水平面内移动） */
+    plane: THREE.Plane;
+    /** 拖拽起点（航点位置 + 注视点），用于计算纯平移增量 */
+    startPos: Vec3;
+    startTarget: Vec3;
+    pointerId: number;
+    /** 是否真实移动过（区分「拖拽」与「点选飞行」） */
+    moved: boolean;
+    /** 最近一次计算出的新位置/注视点（松手时落库） */
+    lastPos: Vec3;
+    lastTarget: Vec3;
+  } | null>(null);
+  /**
+   * 刚结束拖拽的时间戳 → 吞掉随之而来的 click（否则会误触发「飞到该航点」）。
+   * ★ 用**时间戳**而非布尔：万一个别浏览器拖拽后不补发 click，布尔会永久卡死吞掉后续点击；
+   *   时间戳窗口（350ms）自动过期，与 gizmoHitAtRef 同一自愈套路。
+   */
+  const wpDragEndAtRef = useRef(0);
   /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
   const previewTokenRef = useRef(0);
   const previewRafRef = useRef(0);
@@ -308,14 +339,15 @@ export function SceneCanvas({
     const showPath = !!pathEditMode || cruiseMode === 'path';
     if (!ready || !scene || !room || !showPath || wps.length === 0) {
       waypointObjsRef.current = [];
+      waypointTubeRef.current = null;
       return;
     }
 
     const group = new THREE.Group();
     group.name = 'cruise-waypoints';
     const markerObjs: THREE.Object3D[] = [];
-    /** ★ 屏幕恒定尺寸：{ 数字标记组, 世界锚点, 屏幕高度占比, label Sprite } */
-    const sizers: { obj: THREE.Group; pos: THREE.Vector3; fraction: number; label: THREE.Sprite }[] = [];
+    /** ★ 屏幕恒定尺寸：{ 数字标记组, 屏幕高度占比, label Sprite }（距离实时取 obj.position，兼容拖拽位移） */
+    const sizers: { obj: THREE.Group; fraction: number; label: THREE.Sprite }[] = [];
     const NUM_FRACTION = 0.022;                       // 数字牌 ≈ 画布高度 2.2%（约 18~20px），清晰可读
 
     wps.forEach((wp, i) => {
@@ -326,24 +358,17 @@ export function SceneCanvas({
       numGroup.userData.wpId = wp.id;
       group.add(numGroup);
       markerObjs.push(numGroup);
-      sizers.push({ obj: numGroup, pos, fraction: isSel ? NUM_FRACTION * 1.25 : NUM_FRACTION, label });
+      sizers.push({ obj: numGroup, fraction: isSel ? NUM_FRACTION * 1.25 : NUM_FRACTION, label });
     });
 
     // ★ 航点间立体管道（TubeGeometry 沿 CatmullRom 曲线生成圆柱管道）。
     //   比 LineDashedMaterial 有真实厚度和 3D 感，不会被场景几何穿帮。
-    //   闭环与否跟随 loop 配置；<2 个航点不连线。
-    if (wps.length >= MIN_PATH_WAYPOINTS) {
-      const closed = doc.cruise.loop ?? true;
-      const curve = new THREE.CatmullRomCurve3(
-        wps.map((w) => new THREE.Vector3(w.position[0], w.position[1], w.position[2])),
-        closed,
-        'catmullrom',
-        0.5,
-      );
-      // 管道半径随轨迹总长自适应（长轨迹稍粗以免看不见，短轨迹细一点不突兀）
-      //   大场景（数百米路径）上限钳制在 0.004，小场景（几米）下限 0.0015
-      const tubeRadius = Math.max(0.0015, Math.min(0.004, curve.getLength() * 0.0003));
-      const tubeGeo = new THREE.TubeGeometry(curve, Math.max(64, wps.length * 20), tubeRadius, 8, closed);
+    //   闭环与否跟随 loop 配置；<2 个航点不连线。几何算法见 buildCruiseTubeGeometry（单一真源）。
+    const tubeGeo = buildCruiseTubeGeometry(
+      wps.map((w) => new THREE.Vector3(w.position[0], w.position[1], w.position[2])),
+      doc.cruise.loop ?? true,
+    );
+    if (tubeGeo) {
       const tubeMat = new THREE.MeshStandardMaterial({
         color: 0x9b59ff,
         transparent: true,
@@ -357,6 +382,9 @@ export function SceneCanvas({
       const tube = new THREE.Mesh(tubeGeo, tubeMat);
       tube.renderOrder = 997;
       group.add(tube);
+      waypointTubeRef.current = tube;   // 供拖拽时原地更新几何
+    } else {
+      waypointTubeRef.current = null;
     }
 
     scene.add(group);
@@ -369,7 +397,8 @@ export function SceneCanvas({
       if (cam) {
         const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov ?? 50) / 2);
         for (const s of sizers) {
-          const d = Math.max(1e-3, cam.position.distanceTo(s.pos));
+          // ★ 距离实时取 obj.position（而非建时快照）：拖拽移动航点后尺寸依旧正确
+          const d = Math.max(1e-3, cam.position.distanceTo(s.obj.position));
           const world = 2 * d * tanHalf * s.fraction;
           // ★ 只缩放组：label 是组的子节点，二次缩放会变成 world²（约 1cm）导致数字看不见。
           //   s.label 不额外缩放，数字牌即随组变为 world 尺寸（约 18~20px，清晰可读）。
@@ -396,6 +425,7 @@ export function SceneCanvas({
         }
       });
       waypointObjsRef.current = [];
+      waypointTubeRef.current = null;
     };
   }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, pathEditMode, selectedWaypointId, viewerRef]);
 
@@ -1025,6 +1055,126 @@ export function SceneCanvas({
     [rayFromScreen],
   );
 
+  // ── ★ 航点拖拽（2026-09-16 用户诉求：把过于曲折的轨道线路拖到合适位置）──
+  //   设计：拖拽期间**不改文档**（避免每帧触发整组重建——数字牌是 CanvasTexture，重建昂贵），
+  //   只①直接移动标记对象 ②原地更新管道几何；松手时 commit 一次（撤销友好、自动保存跟进）。
+  //   平移语义：位置与注视点**同步位移** → 该航点记录的画面朝向保持不变，只挪位置。
+
+  /** 拖拽中：只重建管道几何（保留材质），让线路跟着光标走 */
+  const updateWaypointTubePreview = useCallback((dragId: string, dragPos: Vec3) => {
+    const tube = waypointTubeRef.current;
+    if (!tube) return;
+    const d = docRef.current;
+    const wps = (d.cruise.waypoints ?? []).filter((w) => Array.isArray(w.position) && w.position.length === 3);
+    const pts = wps.map((w) =>
+      w.id === dragId
+        ? new THREE.Vector3(dragPos[0], dragPos[1], dragPos[2])
+        : new THREE.Vector3(w.position[0], w.position[1], w.position[2]),
+    );
+    const geo = buildCruiseTubeGeometry(pts, d.cruise.loop ?? true);
+    if (!geo) return;
+    tube.geometry.dispose();
+    tube.geometry = geo;
+  }, []);
+
+  /** 航点拖拽：按下（仅「轨道编辑」态 + 命中航点球才生效） */
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (!pathEditMode || tool !== 'select') return;
+      const hitId = pickWaypointAt(e.clientX, e.clientY);
+      if (!hitId) return;
+      const wp = (docRef.current.cruise.waypoints ?? []).find((w) => w.id === hitId);
+      if (!wp) return;
+
+      e.stopPropagation();                     // 避免同时触发实例选择
+      setSelectedWaypointId(hitId);            // 高亮选中（金橙色）
+      stageRef.current?.classList.remove('is-wp-hover');
+      stageRef.current?.classList.add('is-wp-drag');   // 抓取中光标
+      const y = wp.position[1];
+      wpDragRef.current = {
+        id: hitId,
+        plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -y),  // 过航点高度的水平面：n·p + d = 0 ⇒ y = −d
+        startPos: [wp.position[0], wp.position[1], wp.position[2]],
+        startTarget: [wp.target[0], wp.target[1], wp.target[2]],
+        pointerId: e.pointerId,
+        moved: false,
+        lastPos: [wp.position[0], wp.position[1], wp.position[2]],
+        lastTarget: [wp.target[0], wp.target[1], wp.target[2]],
+      };
+      // ★ 拖拽期间禁用轨道控制器：否则拖动航点的同时镜头也在转（互相打架）
+      const oc = viewerRef.current?.getOrbitControls?.();
+      if (oc) oc.enabled = false;
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch { /* 个别浏览器不支持指针捕获 → 退化为普通拖拽 */ }
+    },
+    [pathEditMode, tool, pickWaypointAt, viewerRef],
+  );
+
+  /** 航点拖拽：移动（实时移动标记 + 更新管道预览；不改文档） */
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = wpDragRef.current;
+      if (!drag) {
+        // 未拖拽：悬停在航点上给「可拖拽」光标，让功能可被发现
+        if (pathEditMode && tool === 'select' && stageRef.current) {
+          stageRef.current.classList.toggle('is-wp-hover', !!pickWaypointAt(e.clientX, e.clientY));
+        }
+        return;
+      }
+      if (e.pointerId !== drag.pointerId) return;
+      const ray = rayFromScreen(e.clientX, e.clientY);
+      if (!ray) return;
+      const hit = new THREE.Vector3();
+      // 视线与水平面近平行时 intersectPlane 返回 null（或极远点）→ 本次忽略，避免航点跳到天边
+      if (!ray.raycaster.ray.intersectPlane(drag.plane, hit) || !Number.isFinite(hit.x)) return;
+
+      const dx = hit.x - drag.startPos[0];
+      const dz = hit.z - drag.startPos[2];
+      const newPos: Vec3 = [hit.x, drag.startPos[1], hit.z];
+      // 位置 + 注视点同步位移：整体平移相机位姿，保持该航点记录的朝向不变
+      const newTarget: Vec3 = [drag.startTarget[0] + dx, drag.startTarget[1], drag.startTarget[2] + dz];
+      drag.moved = true;
+      drag.lastPos = newPos;
+      drag.lastTarget = newTarget;
+
+      const marker = waypointObjsRef.current.find((o) => o.userData.wpId === drag.id);
+      if (marker) marker.position.set(newPos[0], newPos[1], newPos[2]);
+      updateWaypointTubePreview(drag.id, newPos);
+      e.stopPropagation();
+    },
+    [pathEditMode, tool, pickWaypointAt, rayFromScreen, updateWaypointTubePreview],
+  );
+
+  /** 航点拖拽：松手（提交一次 commit → 撤销/自动保存跟进） */
+  const handleStagePointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = wpDragRef.current;
+      if (!drag) return;
+      wpDragRef.current = null;
+      stageRef.current?.classList.remove('is-wp-drag');
+      const oc = viewerRef.current?.getOrbitControls?.();
+      if (oc && tool === 'select') oc.enabled = true;      // 恢复轨道控制器
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch { /* ignore */ }
+
+      if (!drag.moved) return;                             // 没移动 → 交给 click 去「飞到该航点」
+      wpDragEndAtRef.current = Date.now();                 // 350ms 内吞掉随后的 click，避免拖完又飞镜头
+      const { id, lastPos, lastTarget } = drag;
+      commit((d) => ({
+        ...d,
+        cruise: {
+          ...d.cruise,
+          waypoints: (d.cruise.waypoints ?? []).map((w) =>
+            w.id === id ? { ...w, position: lastPos, target: lastTarget } : w,
+          ),
+        },
+      }));
+    },
+    [tool, viewerRef, commit],
+  );
+
   /** ★ 轨道预览：沿航点轨迹走一遍（编辑器「预览巡航」调用 RoomPanel.previewPathRef） */
   const previewPath = useCallback(() => {
     const vr = viewerRef.current;
@@ -1164,6 +1314,10 @@ export function SceneCanvas({
 
   const handleStageClick = useCallback(
     (e: React.MouseEvent) => {
+      // ★ 刚结束航点拖拽 → 吞掉这次 click（浏览器在 pointerup 后仍会补发 click，
+      //   不吞会先「拖到新位置」又「飞回旧位置」，看起来像拖拽失效）
+      if (Date.now() - wpDragEndAtRef.current < 350) return;
+
       // ★ 轨道编辑模式：优先判定航点球点击（点中即飞过去 + 选中高亮，不触发实例选择）
       if (tool === 'select' && pathEditMode) {
         const hitId = pickWaypointAt(e.clientX, e.clientY);
@@ -1324,6 +1478,13 @@ export function SceneCanvas({
         className="sc-stage__viewport"
         onClick={handleStageClick}
         onDoubleClick={handleStageDoubleClick}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerLeave={() => {
+          // 未在拖拽时离开画布 → 复位「可拖拽」光标
+          if (!wpDragRef.current) stageRef.current?.classList.remove('is-wp-hover');
+        }}
       >
         <Base3DViewer
           key={room.model.url}

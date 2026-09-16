@@ -615,7 +615,9 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                     </Button>
                   </div>
                   <p className="sc-hint" style={{ marginTop: 0, marginBottom: 6 }}>
-                    把画面摆到合适位置→「添加当前视角」标记航点；航点间自动连成光滑轨迹（紫线）。点击画布上的编号标记可飞过去；首航点会自动启用巡航。
+                    把画面摆到合适位置→「添加当前视角」标记航点；航点间自动连成光滑轨迹（紫线）。
+                    <b>直接拖动画布上的编号标记即可调整该航点位置</b>（线路实时跟随，用于修正过于曲折的走线）。
+                    单击编号标记可飞过去；首航点会自动启用巡航。
                   </p>
 
                   {/* ★ 闭环兜底：航点够了但忘了启用 → 明确警示 + 一键启用 */}

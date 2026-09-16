@@ -386,6 +386,13 @@
 }
 .sc-stage__viewport > *:first-child { height: 100%; }
 
+/* ★ 航点拖拽光标（轨道编辑态）：悬停航点=可抓取，拖拽中=抓取中。
+   必须带上 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
+.sc-stage__viewport.is-wp-hover,
+.sc-stage__viewport.is-wp-hover canvas { cursor: grab !important; }
+.sc-stage__viewport.is-wp-drag,
+.sc-stage__viewport.is-wp-drag canvas { cursor: grabbing !important; }
+
 .sc-stage__crosshair { position: absolute; inset: 0; cursor: crosshair; }
 
 /* 落点模式的操作提示条 */

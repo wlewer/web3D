@@ -16,6 +16,7 @@
  */
 import * as THREE from 'three';
 import type { CruiseConfig } from '../admin/modules/scene-composer/types';
+import { MIN_PATH_WAYPOINTS } from '../admin/modules/scene-composer/types';
 
 /** 采样得到的相机位姿（世界坐标 + fov，单位：米 / 度） */
 export interface CruisePose {
@@ -90,6 +91,27 @@ export function buildCruiseSampler(cruise: CruiseConfig): CruiseSampler | null {
       return { position, target, fov };
     },
   };
+}
+
+/**
+ * ★ 航点轨迹 → 立体管道几何（TubeGeometry 沿 CatmullRom 曲线生成圆柱管道）。
+ *
+ * 单一真源：编排器航点可视化 与「拖拽航点时的实时管道预览」共用本函数，
+ * 禁止两处各写一份曲线/半径算法（否则拖拽预览与最终形态会漂移）。
+ * 半径随轨迹总长自适应：长轨迹稍粗以免看不见（上限 0.004），短轨迹细一点（下限 0.0015）。
+ *
+ * @param positions 航点相机位置（世界坐标）
+ * @param closed    是否闭环（跟随 cruise.loop）
+ * @returns 管道几何；航点不足 MIN_PATH_WAYPOINTS 时返回 null
+ */
+export function buildCruiseTubeGeometry(
+  positions: THREE.Vector3[],
+  closed: boolean,
+): THREE.TubeGeometry | null {
+  if (positions.length < MIN_PATH_WAYPOINTS) return null;
+  const curve = new THREE.CatmullRomCurve3(positions, closed, 'catmullrom', 0.5);
+  const tubeRadius = Math.max(0.0015, Math.min(0.004, curve.getLength() * 0.0003));
+  return new THREE.TubeGeometry(curve, Math.max(64, positions.length * 20), tubeRadius, 8, closed);
 }
 
 /**
