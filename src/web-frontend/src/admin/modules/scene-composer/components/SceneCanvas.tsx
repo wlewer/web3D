@@ -239,6 +239,18 @@ export function SceneCanvas({
   const wpDragEndAtRef = useRef(0);
   /** 轨道编辑态的相机灵敏度备份（进入编辑态时捕获，退出时还原，不影响常规浏览手感） */
   const camSpeedBackupRef = useRef<{ rotate: number; zoom: number; pan: number } | null>(null);
+  /**
+   * ★ 俯瞰（顶视）调整模式：把相机切到「从上方俯视整条轨道」并**锁定旋转**（底模视角固定），
+   *   便于在平面上拖拽航点调线（用户诉求 2026-09-16）。退出时还原进入前的机位与旋转开关。
+   */
+  const [topView, setTopView] = useState(false);
+  const topViewSavedRef = useRef<{
+    position: Vec3;
+    target: Vec3;
+    zoom: number;
+    fov: number;
+    enableRotate: boolean;
+  } | null>(null);
   /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
   const previewTokenRef = useRef(0);
   const previewRafRef = useRef(0);
@@ -465,6 +477,91 @@ export function SceneCanvas({
     // ★ 依赖 tool：Base3DViewer 会在 enableControls(=tool==='select') 变化时把速度重置回默认，
     //   父组件的 effect 晚于子组件执行 → 带上 tool 才能在切换工具后重新压低灵敏度，不被覆盖。
   }, [pathEditMode, tool, ready, room?.model.url, viewerRef]);
+
+  /**
+   * ★ 俯瞰（顶视）调整：取景整条轨道（无航点则取底模），相机切到近乎垂直的俯视，
+   *   并**锁定旋转**——底模视角固定，鼠标只在水平面上拖航点，不会把镜头转跑。
+   *   与「轨道编辑」配合：俯视 + 拖拽 = 像看待编辑平面图一样理顺线路。
+   */
+  const enterTopView = useCallback(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (!oc || !cam) {
+      message.warning('3D 视图尚未就绪');
+      return;
+    }
+
+    // 备份当前机位与旋转开关（退出时原样还原）
+    topViewSavedRef.current = {
+      position: [cam.position.x, cam.position.y, cam.position.z],
+      target: [oc.target.x, oc.target.y, oc.target.z],
+      zoom: cam.zoom,
+      fov: cam.fov,
+      enableRotate: oc.enableRotate,
+    };
+
+    // 取景范围：优先框住**全部航点**（调整对象就是轨道）；没有航点才退而框住底模
+    const box = new THREE.Box3();
+    const wps = (docRef.current.cruise.waypoints ?? []).filter(
+      (w) => Array.isArray(w.position) && w.position.length === 3,
+    );
+    if (wps.length > 0) {
+      for (const w of wps) box.expandByPoint(new THREE.Vector3(w.position[0], w.position[1], w.position[2]));
+    } else {
+      const m = viewerRef.current?.getModel();
+      if (m) box.setFromObject(m);
+    }
+    if (box.isEmpty()) {
+      message.info('当前没有可俯瞰的内容（先添加航点或选择底模）');
+      return;
+    }
+
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const span = Math.max(size.x, size.z, 0.5);
+    const fovRad = THREE.MathUtils.degToRad(cam.fov && Number.isFinite(cam.fov) ? cam.fov : 50);
+    const dist = (span / 2) / Math.tan(fovRad / 2) * 1.3;   // 1.3 留边，避免轨道贴边被裁
+    const tilt = THREE.MathUtils.degToRad(6);               // 6° 微倾：正上方会万向节退化，稍倾更稳
+    const pos = new THREE.Vector3(
+      center.x,
+      center.y + dist * Math.cos(tilt),
+      center.z + dist * Math.sin(tilt),
+    );
+
+    viewerRef.current?.loadCameraConfig({
+      position: [pos.x, pos.y, pos.z],
+      target: [center.x, center.y, center.z],
+      zoom: 1,
+    });
+    oc.enableRotate = false;                                // ★ 锁定旋转 = 固定底模视角
+    setTopView(true);
+  }, [viewerRef]);
+
+  /** 退出俯瞰：还原进入前的机位、fov 与旋转开关 */
+  const exitTopView = useCallback(() => {
+    const saved = topViewSavedRef.current;
+    topViewSavedRef.current = null;
+    setTopView(false);
+    if (!saved) return;
+    const oc = viewerRef.current?.getOrbitControls?.();
+    if (oc) oc.enableRotate = saved.enableRotate;
+    viewerRef.current?.loadCameraConfig({ position: saved.position, target: saved.target, zoom: saved.zoom });
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (cam && Number.isFinite(saved.fov)) {
+      cam.fov = saved.fov;
+      cam.updateProjectionMatrix();
+    }
+  }, [viewerRef]);
+
+  const toggleTopView = useCallback(() => {
+    if (topView) exitTopView();
+    else enterTopView();
+  }, [topView, enterTopView, exitTopView]);
+
+  // 退出「轨道编辑」时自动退出俯瞰，避免留下一个被锁了旋转的视角
+  useEffect(() => {
+    if (!pathEditMode && topView) exitTopView();
+  }, [pathEditMode, topView, exitTopView]);
 
   // ★ T-07：换底模必须复位 `ready`。
   //   为什么不能靠 Base3DViewer 的 `key={url}` 重挂解决：那个 key 只重挂 Viewer，
@@ -1695,6 +1792,36 @@ export function SceneCanvas({
           </div>
         )}
       </div>
+
+      {/* ★ 俯瞰（顶视）调整：**仅在「轨道编辑」时出现**的上下文控件，浮在画布左缘——
+          刻意不进顶部工具栏（用户诉求：顶栏按钮已多、不易辨识）。
+          放在 viewport 之外 → 点击不会冒泡进画布点击逻辑。 */}
+      {pathEditMode && (
+        <div className="sc-stage__viewctl">
+          <Tooltip
+            placement="right"
+            title={topView ? '退出俯瞰：恢复进入前的机位' : '俯瞰全景：从上方看整条轨道并固定底模，直接拖拽航点调线'}
+          >
+            <button
+              type="button"
+              className={`sc-stage__viewbtn${topView ? ' is-active' : ''}`}
+              onClick={toggleTopView}
+              aria-pressed={topView}
+            >
+              <svg
+                width="14" height="14" viewBox="0 0 16 16" fill="none"
+                stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                {/* 俯视：一块平面 + 自上而下的箭头 */}
+                <rect x="2.2" y="6.4" width="11.6" height="7.4" rx="1.2" />
+                <path d="M8 1.4v3.4M6.3 3.1 8 4.8l1.7-1.7" />
+              </svg>
+              <span>{topView ? '退出俯瞰' : '俯瞰'}</span>
+            </button>
+          </Tooltip>
+        </div>
+      )}
 
       {/* ★ 错误提示 */}
       {(loadError || Object.keys(errors).length > 0) && (

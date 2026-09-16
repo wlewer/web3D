@@ -386,6 +386,31 @@
 }
 .sc-stage__viewport > *:first-child { height: 100%; }
 
+/* ★ 俯瞰（顶视）调整控件：仅「轨道编辑」时出现，浮在画布左缘中部。
+   刻意不进顶部工具栏——顶栏按钮已多，放这里上下文更清楚、也不增加辨识负担。 */
+.sc-stage__viewctl {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 20;
+}
+.sc-stage__viewbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, .22);
+  border-radius: 8px;
+  background: rgba(20, 24, 42, .82);
+  color: #d9d9d9;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.sc-stage__viewbtn:hover { background: rgba(38, 44, 74, .92); color: #fff; }
+.sc-stage__viewbtn.is-active { background: #667eea; border-color: #667eea; color: #fff; }
+
 /* ★ 航点拖拽光标（轨道编辑态）：悬停航点=可抓取，拖拽中=抓取中。
    必须带上 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
 .sc-stage__viewport.is-wp-hover,
