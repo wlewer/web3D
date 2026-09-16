@@ -30,9 +30,14 @@ import { ROOM_SELECTION_ID } from '../types';
 interface Props {
   onOpenRoomPicker: () => void;
   onOpenModelPicker: () => void;
+  /**
+   * ★ 已用「落点」工具在画布点选了落点（草稿）：在「添加商品」旁给出确认提示，
+   *   让用户知道下一个商品会落到那个点，而不是又"随便乱跑"。
+   */
+  hasPendingDrop?: boolean;
 }
 
-export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
+export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDrop = false }: Props) {
   const {
     doc,
     selectedId,
@@ -123,6 +128,14 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker }: Props) {
             添加商品
           </Button>
         </div>
+
+        {/* ★ 落点确认：用户已用「落点」工具点选了位置 → 明确告知下一个商品将落在该点，
+            避免"设了落点却没提示"导致的困惑（这也是旧版"坐标乱跑"体验的另一半根因）。 */}
+        {hasPendingDrop && (
+          <div className="sc-hint sc-pendingdrop">
+            ● 已指定落点：新增商品将落在你点击的位置（按 Esc 可取消）
+          </div>
+        )}
 
         {doc.instances.length === 0 ? (
           <Empty

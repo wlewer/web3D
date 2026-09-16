@@ -16,7 +16,7 @@
  *
  * @date 2026-09-11
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Alert, Button, Modal, Spin, Tag, Typography, message } from 'antd';
 import { SceneComposerProvider, useComposer } from '../store';
@@ -33,9 +33,11 @@ import type { InstanceTransform, ModelRef } from '../types';
 import { sceneApi } from '../api';
 
 /**
- * 新商品「相机感知落位」：落在当前视野正前方的地面上、按序号轻微错开，
- * 避免所有商品叠在世界原点（寺庙基座）而看不见、也互不重叠。
- * y 先置 0，待模型加载后由 useSceneInstances 按包围盒自动贴地（position.y = −bottom·scale）。
+ * 新商品「相机感知落位」——**兜底路径**：仅当用户未指定落点时才走这里
+ * （落在当前视野正前方的地面上、按序号轻微错开，避免所有商品叠在世界原点看不见/互相重叠）。
+ * y 先置 0，待模型加载后按包围盒自动贴到**接触面**（groundY，缺省 0 = 世界地面）。
+ *
+ * ★ 用户指定落点时走 handlePick 的 pendingDrop 分支（见下），本函数不参与。
  */
 function computePlacement(viewer: Base3DViewerRef | null, index: number): InstanceTransform {
   const fallback = (): InstanceTransform => ({
@@ -99,6 +101,16 @@ function ComposerShell() {
    * null=未指定（此时 handlePick 回退旧行为 computePlacement，零破坏）。
    */
   const [pendingDrop, setPendingDrop] = useState<[number, number, number] | null>(null);
+  /** 清除草稿落点（稳定引用：SceneCanvas 的 Esc 键位与提示条按钮共用，避免监听反复重挂） */
+  const clearDrop = useCallback(() => setPendingDrop(null), []);
+
+  /**
+   * ★ 切换画板/场景时丢弃草稿落点：落点是**当前空间的世界坐标**，带到另一个场景必然错位，
+   *   若不清会「在 A 场景点了落点、切到 B 场景添加商品 → 商品飘到 B 场景的错误位置」。
+   */
+  useEffect(() => {
+    setPendingDrop(null);
+  }, [sceneId]);
 
   /**
    * ★ 实例模型引用自愈（每次会话对每个场景跑一次）：
@@ -312,6 +324,7 @@ function ComposerShell() {
             <InstanceList
               onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
               onOpenModelPicker={() => setPicker({ open: true, kind: 'model' })}
+              hasPendingDrop={pendingDrop !== null}
             />
           </aside>
 
@@ -327,7 +340,7 @@ function ComposerShell() {
               previewPathRef={previewPathRef}
               pendingDropPoint={pendingDrop}
               onPickPlacement={setPendingDrop}
-              onClearPlacement={() => setPendingDrop(null)}
+              onClearPlacement={clearDrop}
             />
           </main>
 

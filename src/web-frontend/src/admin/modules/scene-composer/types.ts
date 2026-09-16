@@ -171,11 +171,32 @@ export interface InstanceFit {
    * 背景（2026-09-16 用户实测）：此前新商品一律按 `position.y = −bottom × scale` 贴到
    * **世界地面 y=0**，于是「点在茶桌上 → 添加商品」的模型会从桌面掉到地板下——
    * 用户看到的正是「坐标乱跑」。落点交互记录点击处的**表面高度**后，贴面改为
-   * `position.y = groundY − bottom × scale`：点桌面就站桌面，点地面才站地面。
+   * `position.y = groundY − bottom × scale`：点桌面就站桌面、点地面才站地面。
    *
    * 缺省 0 = 世界地面（旧数据/旧流程行为完全不变，零破坏）。
    */
   groundY?: number;
+}
+
+/**
+ * ★ 贴面吸附目标 y（米）——「落到接触面」的**单一真源**（2026-09-16）。
+ *
+ * 世界 y_bottom = position.y + scale × modelBottomM；令其落到接触面高度 groundY：
+ *   ⇒ position.y = groundY − scale × modelBottomM
+ * groundY 缺省 0 = 世界地面（旧数据/旧流程零破坏）。
+ *
+ * ★ 消费方必须走本函数，禁止各自手写公式（防「同物异名」双实现漂移）：
+ *   · SceneCanvas.handleModelMetrics（模型加载后自动贴面）
+ *   · SceneCanvas.snapSelectedToGround（HUD 一键贴地）
+ *   · InspectorPanel.snapToGround（右栏一键贴地）
+ *
+ * @param bottomM 模型局部包围盒底部（米，已含资产基准校正）
+ * @param scale   实例统一缩放
+ * @param groundY 接触面世界高度（米）；缺省 0
+ * @returns 吸附后的 position.y（米，4 位小数）
+ */
+export function groundSnapY(bottomM: number, scale: number, groundY = 0): number {
+  return Number((groundY - bottomM * scale).toFixed(4));
 }
 
 /** 子标注（界面上的「N 处标注」→ 前台右栏「场景标注 N 处」内容卡） */

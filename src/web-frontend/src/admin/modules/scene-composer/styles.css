@@ -160,6 +160,16 @@
 
 .sc-hint { font-size: 12px; color: var(--sc-text-sub); line-height: 1.6; }
 
+/* 左栏「已指定落点」确认条（青色 = 与画布落点标记同色，形成视觉呼应） */
+.sc-pendingdrop {
+  margin: -2px 0 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(54, 207, 201, .14);
+  color: #08979c;
+  font-size: 12px;
+}
+
 /* ── 空间底模卡 ── */
 .sc-roomcard {
   display: flex;

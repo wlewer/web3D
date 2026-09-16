@@ -28,6 +28,7 @@ import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargetin
 import { readInstanceTransform as readInstanceTransformCore } from '../transformMath';
 import { TARGET_DISPLAY_HEIGHT_M } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
+import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
 import { MIN_PATH_WAYPOINTS } from '../types';
 import type { Vec3 } from '../types';
@@ -214,14 +215,14 @@ export function SceneCanvas({
           const needBottom = typeof it.fit.modelBottomM !== 'number';
           if (it.fit.autoScaled && !needHeight && !needBottom) return it;
           const scale = Math.min(60, Math.max(0.02, TARGET_DISPLAY_HEIGHT_M / Math.max(metrics.heightM, 1e-3)));
-          // ★ 落到「点击处表面高度」而非世界地面：groundY 缺省 0 = 旧行为（站地面），零破坏
-          const posY = (it.fit.groundY ?? 0) - metrics.bottomM * scale;
+          // ★ 落到「点击处表面高度」而非世界地面（公式唯一定义在 types.groundSnapY）
+          const posY = groundSnapY(metrics.bottomM, scale, it.fit.groundY);
           return {
             ...it,
             transform: {
               ...it.transform,
               scale,
-              position: [it.transform.position[0], Number(posY.toFixed(3)), it.transform.position[2]],
+              position: [it.transform.position[0], posY, it.transform.position[2]],
             },
             fit: {
               ...it.fit,
@@ -738,8 +739,9 @@ export function SceneCanvas({
     if (!inst) return;
     const bottom = inst.fit.modelBottomM;
     // ★ 贴回「记录的接触面」（groundY，点桌面即桌面、点地面即地面），缺省 0 = 世界地面
+    //   公式唯一定义在 types.groundSnapY，禁止此处手写（防与 InspectorPanel 双实现漂移）
     const y = bottom != null
-      ? Number(((inst.fit.groundY ?? 0) - bottom * inst.transform.scale).toFixed(4))
+      ? groundSnapY(bottom, inst.transform.scale, inst.fit.groundY)
       : (inst.fit.groundY ?? 0);
     commit((d) => ({
       ...d,
@@ -905,33 +907,51 @@ export function SceneCanvas({
 
   // ── 落点预览标记（pendingDropPoint）：用户已点选的「新商品落点」可视化 ──
   //   青色小球 + 水平光环，深度测试关闭始终可见，提示"下一个商品将落在此处"。
+  //   ★ 尺寸必须屏幕恒定（每帧按相机距离重算，同巡航航点规则）：固定米数在大尺度
+  //     3DGS 场景会小到看不见、小场景又会过大——项目铁律，勿用固定世界尺寸。
   useEffect(() => {
     const viewer = viewerRef.current;
     const scene = viewer?.getScene();
     if (!ready || !scene || !pendingDropPoint) return;
-    const p = new THREE.Vector3(...pendingDropPoint);
+
     const group = new THREE.Group();
     group.name = 'drop-marker';
+    group.position.set(pendingDropPoint[0], pendingDropPoint[1], pendingDropPoint[2]);
 
+    // 单位尺寸（整组直径 1）；实际屏幕尺寸由每帧 group.scale 决定
     const ball = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 16, 16),
+      new THREE.SphereGeometry(0.5, 16, 16),
       new THREE.MeshBasicMaterial({ color: 0x36cfc9, depthTest: false, transparent: true, opacity: 0.9 }),
     );
-    ball.position.copy(p);
     ball.renderOrder = 998;
     group.add(ball);
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.35, 0.5, 32),
+      new THREE.RingGeometry(0.62, 0.86, 32),
       new THREE.MeshBasicMaterial({ color: 0x36cfc9, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.6 }),
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.copy(p);
     ring.renderOrder = 998;
     group.add(ring);
 
     scene.add(group);
+
+    // ★ 每帧重算屏幕恒定尺寸（≈ 画布高度 3%）
+    const FRACTION = 0.03;
+    let raf = 0;
+    const sizeMarker = () => {
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (cam) {
+        const d = Math.max(1e-3, cam.position.distanceTo(group.position));
+        const world = 2 * d * Math.tan(THREE.MathUtils.degToRad(cam.fov ?? 50) / 2) * FRACTION;
+        group.scale.setScalar(world);
+      }
+      raf = requestAnimationFrame(sizeMarker);
+    };
+    raf = requestAnimationFrame(sizeMarker);
+
     return () => {
+      cancelAnimationFrame(raf);
       scene.remove(group);
       group.traverse((o) => {
         if (o instanceof THREE.Mesh) {
@@ -1367,7 +1387,16 @@ export function SceneCanvas({
                   ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
                   : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
               {tool === 'drop-instance' && pendingDropPoint && (
-                <button type="button" className="sc-stage__cleardrop" onClick={() => onClearPlacement?.()}>
+                // ★ 必须 stopPropagation：本按钮在画布 viewport 内，否则点击会冒泡到
+                //   handleStageClick → 在 drop-instance 模式下"刚清掉又立刻落了一个新点"
+                <button
+                  type="button"
+                  className="sc-stage__cleardrop"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClearPlacement?.();
+                  }}
+                >
                   清除落点
                 </button>
               )}
@@ -1441,7 +1470,7 @@ export function SceneCanvas({
             <button
               type="button"
               className="sc-transform-panel__ground"
-              title="一键贴地：包围盒底部落到 y=0"
+              title="一键贴面：包围盒底部落到「接触面高度」（落点处表面；未指定落点则落世界地面 y=0）"
               onClick={snapSelectedToGround}
             >
               贴地

@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Slider, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
 import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth, ROOM_SELECTION_ID } from '../types';
+import { checkSceneHealth, groundSnapY, ROOM_SELECTION_ID } from '../types';
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -137,21 +137,23 @@ export function InspectorPanel({
   const originalH = selected.fit.modelHeightM;
 
   /**
-   * 贴地吸附：令包围盒底部落到世界 y=0。
-   * 世界 y = position.y + scale × modelBottomM（绕 Y 旋转不影响 y）⇒ position.y = −scale × modelBottomM
+   * 贴面吸附：令包围盒底部落到「接触面高度」groundY（落点处表面；缺省 0 = 世界地面）。
+   * ★ 公式唯一定义在 types.groundSnapY —— 与 SceneCanvas 的两处贴地同源，禁止手写，
+   *   否则「同物异名」双实现必然漂移（2026-09-16 统一）。
    * ★ 用实测 box.min.y 而非「原点在中心」的假设——splat 导出工具的原点约定不一，
-   *   假设法会让部分模型浮空 h/2。取不到度量时退回 y=0 并如实告知。
+   *   假设法会让部分模型浮空 h/2。取不到度量时退回接触面高度并如实告知。
    */
   const snapToGround = () => {
     const bottom = selected.fit.modelBottomM;
+    const groundY = selected.fit.groundY ?? 0;
     if (bottom == null) {
-      updateTransform(selected.instanceId, { position: [t.position[0], 0, t.position[2]] });
-      message.info('尚未取到包围盒底部（模型可能还在加载），已按 y = 0 粗略落地');
+      updateTransform(selected.instanceId, { position: [t.position[0], groundY, t.position[2]] });
+      message.info('尚未取到包围盒底部（模型可能还在加载），已按接触面高度粗略落地');
       return;
     }
-    const y = Number((-bottom * t.scale).toFixed(4));
+    const y = groundSnapY(bottom, t.scale, groundY);
     updateTransform(selected.instanceId, { position: [t.position[0], y, t.position[2]] });
-    message.success(`已贴地：y = ${y}（包围盒底部 ${bottom.toFixed(3)}m × 缩放 ${t.scale}）`);
+    message.success(`已贴到接触面：y = ${y}（包围盒底部 ${bottom.toFixed(3)}m × 缩放 ${t.scale}）`);
   };
 
   /** 规格 §6.2 方案 A：实高反推 scale */
@@ -356,7 +358,7 @@ export function InspectorPanel({
                   <span style={{ color: '#8c8c8c' }}>按实高摆放更准</span>
                 </div>
                 <Space wrap>
-                  <Tooltip title="按模型包围盒底部贴合地面（不假定原点在几何中心，对不同导出工具都算得对）">
+                  <Tooltip title="按模型包围盒底部贴合「接触面」（落点处表面；未指定落点则贴世界地面）。不假定原点在几何中心，对不同导出工具都算得对。">
                     <Button
                       size="small"
                       icon={<VerticalAlignBottomOutlined />}

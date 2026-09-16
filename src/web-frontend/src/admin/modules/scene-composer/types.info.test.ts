@@ -13,9 +13,11 @@ import {
   createInstance,
   formatDimensionDisplay,
   formatPriceDisplay,
+  groundSnapY,
   normalizeSceneDocument,
   parseLegacyDimension,
   parseLegacyPrice,
+  type InstanceTransform,
   type ModelRef,
 } from './types';
 
@@ -147,7 +149,7 @@ describe('createInstance —— 新实例默认结构化空值', () => {
  */
 describe('createInstance —— 落点 groundY 透传', () => {
   it('传入 { groundY } 落到 inst.fit.groundY（落点贴面真源）', () => {
-    const transform = { position: [1.2, 0.82, -0.4], rotation: [0, 0, 0], scale: 1 };
+    const transform: InstanceTransform = { position: [1.2, 0.82, -0.4], rotation: [0, 0, 0], scale: 1 };
     const inst = createInstance(mkModel(), '茶几上的杯', transform, { groundY: 0.82 });
     expect(inst.fit.groundY).toBe(0.82);
     expect(inst.transform.position).toEqual([1.2, 0.82, -0.4]);
@@ -157,5 +159,23 @@ describe('createInstance —— 落点 groundY 透传', () => {
     const inst = createInstance(mkModel(), '旧流程商品');
     expect(inst.fit).toEqual({});
     expect(inst.fit.groundY).toBeUndefined();
+  });
+});
+
+/**
+ * ★ 接触面吸附公式（单一真源）。三处消费方（handleModelMetrics / SceneCanvas 贴地 /
+ * InspectorPanel 贴地）必须走本函数，此测试锁死其语义，防有人再手写公式导致双实现漂移。
+ */
+describe('groundSnapY —— 接触面吸附公式（单一真源）', () => {
+  it('groundY 缺省 → 世界地面：position.y = −bottom×scale', () => {
+    expect(groundSnapY(0.5, 2)).toBe(-1);
+  });
+
+  it('groundY>0 → 落到桌面等接触面：position.y = groundY − bottom×scale', () => {
+    expect(groundSnapY(0.5, 2, 0.82)).toBe(-0.18);
+  });
+
+  it('scale=1 且 groundY=0 时即 −bottom（原点在地面的模型不动）', () => {
+    expect(groundSnapY(0, 1)).toBe(0);
   });
 });
