@@ -140,6 +140,28 @@ function createWaypointNumber(text: string, selected = false): { group: THREE.Gr
  *   航点可视化与拖拽实时预览共用同一个 `buildCruiseTubeGeometry`。
  */
 
+/** 视角预设（顶/前/左/右）：只切方位并框住内容，不改变「俯瞰锁定」状态 */
+type ViewPreset = 'top' | 'front' | 'left' | 'right';
+const VIEW_PRESET_LABEL: Record<ViewPreset, string> = { top: '顶', front: '前', left: '左', right: '右' };
+
+/**
+ * 「好读」的网格单元尺寸：取 0.1/0.2/0.5/1/2/5/10… 中最接近 span/12 的值，
+ * 使跨度上大约 8~16 格，便于俯视时目测间距（写进 UI「网格 N m」）。
+ */
+function niceGridCell(span: number): number {
+  const raw = Math.max(span, 1e-3) / 12;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / pow;
+  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  return step * pow;
+}
+
+/** 网格尺寸文案：0.5 → 0.5m；1 → 1m；20 → 20m */
+function formatCell(m: number): string {
+  const v = m >= 1 ? Math.round(m * 100) / 100 : Math.round(m * 1000) / 1000;
+  return `${v}m`;
+}
+
 export function SceneCanvas({
   tool,
   onToolChange,
@@ -225,6 +247,14 @@ export function SceneCanvas({
     startPos: Vec3;
     startTarget: Vec3;
     pointerId: number;
+    /**
+     * ★ 垂直模式（按下时按住 Shift）：拖动改**航点高度 y**（上下幅度），X/Z 不变。
+     *   在按下瞬间定死模式（拖到一半按 Shift 不切，避免基准切换导致跳变）。
+     */
+    vertical: boolean;
+    /** 垂直模式的基准：按下时的屏幕 y + 该航点深度处「每像素多少米」 */
+    startClientY: number;
+    worldPerPixel: number;
     /** 是否真实移动过（区分「拖拽」与「点选飞行」） */
     moved: boolean;
     /** 最近一次计算出的新位置/注视点（松手时落库） */
@@ -244,6 +274,8 @@ export function SceneCanvas({
    *   便于在平面上拖拽航点调线（用户诉求 2026-09-16）。退出时还原进入前的机位与旋转开关。
    */
   const [topView, setTopView] = useState(false);
+  /** 俯瞰网格的单元尺寸（米，0=未显示）；供 UI 标注「网格 N m」便于目测间距 */
+  const [gridCell, setGridCell] = useState(0);
   const topViewSavedRef = useRef<{
     position: Vec3;
     target: Vec3;
@@ -478,29 +510,8 @@ export function SceneCanvas({
     //   父组件的 effect 晚于子组件执行 → 带上 tool 才能在切换工具后重新压低灵敏度，不被覆盖。
   }, [pathEditMode, tool, ready, room?.model.url, viewerRef]);
 
-  /**
-   * ★ 俯瞰（顶视）调整：取景整条轨道（无航点则取底模），相机切到近乎垂直的俯视，
-   *   并**锁定旋转**——底模视角固定，鼠标只在水平面上拖航点，不会把镜头转跑。
-   *   与「轨道编辑」配合：俯视 + 拖拽 = 像看待编辑平面图一样理顺线路。
-   */
-  const enterTopView = useCallback(() => {
-    const oc = viewerRef.current?.getOrbitControls?.();
-    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
-    if (!oc || !cam) {
-      message.warning('3D 视图尚未就绪');
-      return;
-    }
-
-    // 备份当前机位与旋转开关（退出时原样还原）
-    topViewSavedRef.current = {
-      position: [cam.position.x, cam.position.y, cam.position.z],
-      target: [oc.target.x, oc.target.y, oc.target.z],
-      zoom: cam.zoom,
-      fov: cam.fov,
-      enableRotate: oc.enableRotate,
-    };
-
-    // 取景范围：优先框住**全部航点**（调整对象就是轨道）；没有航点才退而框住底模
+  /** 取景范围：优先**全部航点**（被调整对象就是轨道）；没有航点才退而框住底模包围盒 */
+  const computeContentBox = useCallback((): THREE.Box3 | null => {
     const box = new THREE.Box3();
     const wps = (docRef.current.cruise.waypoints ?? []).filter(
       (w) => Array.isArray(w.position) && w.position.length === 3,
@@ -511,37 +522,162 @@ export function SceneCanvas({
       const m = viewerRef.current?.getModel();
       if (m) box.setFromObject(m);
     }
-    if (box.isEmpty()) {
+    return box.isEmpty() ? null : box;
+  }, [viewerRef]);
+
+  /**
+   * 把相机框到内容上（preset 决定方位：顶/前/左/右）。俯视带 6° 微倾（正上方会万向节退化）。
+   * @returns 是否成功（无内容/视图未就绪 → false）
+   */
+  const frameContentView = useCallback(
+    (preset: ViewPreset): boolean => {
+      const viewer = viewerRef.current;
+      const cam = viewer?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!viewer || !cam) return false;
+      const box = computeContentBox();
+      if (!box) return false;
+
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const spanAll = Math.max(size.x, size.z, size.y, 0.5);
+      const fovRad = THREE.MathUtils.degToRad(cam.fov && Number.isFinite(cam.fov) ? cam.fov : 50);
+      const tanHalf = Math.tan(fovRad / 2);
+      const aspect = cam.aspect && Number.isFinite(cam.aspect) ? cam.aspect : 1.6;
+      const half = spanAll / 2;
+      // 同时满足纵向与横向容纳，再留 1.3 倍边（轨道不贴边被裁）
+      const dist = Math.max(half / tanHalf, half / (tanHalf * aspect), 0.5) * 1.3;
+
+      let dir: THREE.Vector3;
+      switch (preset) {
+        case 'top': {
+          const tilt = THREE.MathUtils.degToRad(6);
+          dir = new THREE.Vector3(0, Math.cos(tilt), Math.sin(tilt));
+          break;
+        }
+        case 'front': dir = new THREE.Vector3(0, 0, 1); break;
+        case 'left': dir = new THREE.Vector3(-1, 0, 0); break;
+        default: dir = new THREE.Vector3(1, 0, 0); break;      // right
+      }
+      const pos = center.clone().add(dir.multiplyScalar(dist));
+      viewer.loadCameraConfig({
+        position: [pos.x, pos.y, pos.z],
+        target: [center.x, center.y, center.z],
+        zoom: 1,
+      });
+      return true;
+    },
+    [viewerRef, computeContentBox],
+  );
+
+  /**
+   * ★ 俯瞰（顶视）锁定：取景整条轨道 + 近乎垂直的俯视 + **锁定旋转**（底模视角固定）
+   *   + 显示地面网格/坐标轴 → 像看平面图纸一样拖拽航点理顺线路。
+   */
+  const enterTopView = useCallback(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (!oc || !cam) {
+      message.warning('3D 视图尚未就绪');
+      return;
+    }
+    // 备份当前机位与旋转开关（必须在移动相机**之前**）
+    const saved = {
+      position: [cam.position.x, cam.position.y, cam.position.z] as Vec3,
+      target: [oc.target.x, oc.target.y, oc.target.z] as Vec3,
+      zoom: cam.zoom,
+      fov: cam.fov,
+      enableRotate: oc.enableRotate,
+    };
+    if (!frameContentView('top')) {
       message.info('当前没有可俯瞰的内容（先添加航点或选择底模）');
+      return;
+    }
+    topViewSavedRef.current = saved;
+    oc.enableRotate = false;                                // ★ 锁定旋转 = 固定底模视角
+    setTopView(true);
+  }, [viewerRef, frameContentView]);
+
+  /** 视角预设（顶/前/左/右）：只切方位并框住内容；已处于俯瞰锁定时，锁定与网格保持 */
+  const applyViewPreset = useCallback(
+    (preset: ViewPreset) => {
+      if (!frameContentView(preset)) message.info('当前没有可取景的内容（先添加航点或选择底模）');
+    },
+    [frameContentView],
+  );
+
+  // ★ 俯瞰地面网格 + 坐标轴（仅俯瞰时显示）：俯视编辑的「尺度参照」，便于目测间距。
+  //   网格单元取「好读数字」（0.1/0.2/0.5/1/2/5…）并把尺寸标注在画布控件上。
+  //   depthTest=false：高斯底模深度不可靠，网格作为**编辑参照**始终可见（不参与遮挡）。
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const scene = viewer?.getScene();
+    if (!ready || !scene || !topView) {
+      setGridCell(0);
+      return;
+    }
+    const box = computeContentBox();
+    if (!box) {
+      setGridCell(0);
       return;
     }
 
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
-    const span = Math.max(size.x, size.z, 0.5);
-    const fovRad = THREE.MathUtils.degToRad(cam.fov && Number.isFinite(cam.fov) ? cam.fov : 50);
-    const dist = (span / 2) / Math.tan(fovRad / 2) * 1.3;   // 1.3 留边，避免轨道贴边被裁
-    const tilt = THREE.MathUtils.degToRad(6);               // 6° 微倾：正上方会万向节退化，稍倾更稳
-    const pos = new THREE.Vector3(
-      center.x,
-      center.y + dist * Math.cos(tilt),
-      center.z + dist * Math.sin(tilt),
-    );
+    const spanH = Math.max(size.x, size.z, 0.5);
 
-    viewerRef.current?.loadCameraConfig({
-      position: [pos.x, pos.y, pos.z],
-      target: [center.x, center.y, center.z],
-      zoom: 1,
-    });
-    oc.enableRotate = false;                                // ★ 锁定旋转 = 固定底模视角
-    setTopView(true);
-  }, [viewerRef]);
+    // 地面高度：优先取底模包围盒底（真正的地板），取不到才退用内容最低点
+    let floorY = box.min.y;
+    const roomObj = viewer?.getModel();
+    if (roomObj) {
+      try {
+        const rb = new THREE.Box3().setFromObject(roomObj);
+        if (!rb.isEmpty() && Number.isFinite(rb.min.y)) floorY = rb.min.y;
+      } catch { /* 高斯包围盒不可用 → 用内容最低点 */ }
+    }
+
+    const cell = niceGridCell(spanH);
+    const divisions = Math.min(80, Math.max(4, Math.round((spanH * 1.8) / cell)));
+    const gridSize = cell * divisions;
+
+    const group = new THREE.Group();
+    group.name = 'topview-grid';
+
+    const grid = new THREE.GridHelper(gridSize, divisions, 0x667eea, 0x8a93b8);
+    const gm = grid.material as THREE.Material;
+    gm.transparent = true;
+    gm.opacity = 0.22;
+    gm.depthWrite = false;
+    gm.depthTest = false;
+    grid.renderOrder = 1;
+    grid.position.set(center.x, floorY, center.z);
+    group.add(grid);
+
+    const axes = new THREE.AxesHelper(cell * 3);   // X 红 / Y 绿 / Z 蓝，判方位
+    const am = axes.material as THREE.Material;
+    am.transparent = true;
+    am.opacity = 0.9;
+    am.depthTest = false;
+    axes.renderOrder = 2;
+    axes.position.set(center.x, floorY, center.z);
+    group.add(axes);
+
+    scene.add(group);
+    setGridCell(cell);
+    return () => {
+      scene.remove(group);
+      grid.geometry.dispose();
+      gm.dispose();
+      axes.geometry.dispose();
+      am.dispose();
+    };
+  }, [ready, topView, doc.cruise.waypoints, room?.model.url, viewerRef, computeContentBox]);
 
   /** 退出俯瞰：还原进入前的机位、fov 与旋转开关 */
   const exitTopView = useCallback(() => {
     const saved = topViewSavedRef.current;
     topViewSavedRef.current = null;
     setTopView(false);
+    setGridCell(0);
     if (!saved) return;
     const oc = viewerRef.current?.getOrbitControls?.();
     if (oc) oc.enableRotate = saved.enableRotate;
@@ -1241,6 +1377,12 @@ export function SceneCanvas({
       const hitOk = !!ray0 && !!ray0.raycaster.ray.intersectPlane(plane, startHit) && Number.isFinite(startHit.x);
       if (!hitOk) startHit.copy(wpVec);        // 兜底：以航点本身作零点（位移从 0 起算）
 
+      // ★ Shift 起拖 = 垂直模式（调航点高度/上下幅度）：每像素多少米按该航点深度换算
+      const stageH = stageRef.current?.clientHeight ?? 600;
+      const camDist = cam ? cam.position.distanceTo(wpVec) : 1;
+      const fovRad = THREE.MathUtils.degToRad(cam?.fov && Number.isFinite(cam.fov) ? cam.fov : 50);
+      const worldPerPixel = (2 * Math.max(camDist, 1e-3) * Math.tan(fovRad / 2)) / Math.max(stageH, 1);
+
       wpDragRef.current = {
         id: hitId,
         plane,
@@ -1248,6 +1390,9 @@ export function SceneCanvas({
         startPos,
         startTarget,
         pointerId: e.pointerId,
+        vertical: e.shiftKey,
+        startClientY: e.clientY,
+        worldPerPixel,
         moved: false,
         lastPos: startPos,
         lastTarget: startTarget,
@@ -1274,19 +1419,27 @@ export function SceneCanvas({
         return;
       }
       if (e.pointerId !== drag.pointerId) return;
-      const ray = rayFromScreen(e.clientX, e.clientY);
-      if (!ray) return;
-      const hit = new THREE.Vector3();
-      if (!ray.raycaster.ray.intersectPlane(drag.plane, hit) || !Number.isFinite(hit.x)) return;
 
-      // ★ 位移 = 本次命中点相对「按下时命中点」的增量。相机朝向平面与视线近乎垂直 →
-      //   任意视角（含近平视）都稳定、且与鼠标位移严格成比例，不会像水平面那样"飘到天边"。
-      const dx = hit.x - drag.startHit.x;
-      const dz = hit.z - drag.startHit.z;
-      // 只取水平增量：航点高度（y）保持不变
-      const newPos: Vec3 = [drag.startPos[0] + dx, drag.startPos[1], drag.startPos[2] + dz];
-      // 位置 + 注视点同步位移：整体平移相机位姿，保持该航点记录的朝向不变
-      const newTarget: Vec3 = [drag.startTarget[0] + dx, drag.startTarget[1], drag.startTarget[2] + dz];
+      let newPos: Vec3;
+      let newTarget: Vec3;
+      if (drag.vertical) {
+        // ★ Shift 垂直模式：按屏幕纵向位移改高度 y（X/Z 不变）；屏幕往下拖 = 降低
+        const dy = -(e.clientY - drag.startClientY) * drag.worldPerPixel;
+        newPos = [drag.startPos[0], drag.startPos[1] + dy, drag.startPos[2]];
+        newTarget = [drag.startTarget[0], drag.startTarget[1] + dy, drag.startTarget[2]];
+      } else {
+        const ray = rayFromScreen(e.clientX, e.clientY);
+        if (!ray) return;
+        const hit = new THREE.Vector3();
+        if (!ray.raycaster.ray.intersectPlane(drag.plane, hit) || !Number.isFinite(hit.x)) return;
+        // ★ 位移 = 本次命中点相对「按下时命中点」的增量。相机朝向平面与视线近乎垂直 →
+        //   任意视角（含近平视）都稳定、且与鼠标位移严格成比例，不会像水平面那样"飘到天边"。
+        const dx = hit.x - drag.startHit.x;
+        const dz = hit.z - drag.startHit.z;
+        // 只取水平增量：航点高度（y）保持不变
+        newPos = [drag.startPos[0] + dx, drag.startPos[1], drag.startPos[2] + dz];
+        newTarget = [drag.startTarget[0] + dx, drag.startTarget[1], drag.startTarget[2] + dz];
+      }
       drag.moved = true;
       drag.lastPos = newPos;
       drag.lastTarget = newTarget;
@@ -1820,6 +1973,27 @@ export function SceneCanvas({
               <span>{topView ? '退出俯瞰' : '俯瞰'}</span>
             </button>
           </Tooltip>
+
+          {/* 视角预设：顶/前/左/右（框住整条轨道；俯瞰锁定时方位可自由切换） */}
+          <div className="sc-stage__viewpresets" role="group" aria-label="视角预设">
+            {(['top', 'front', 'left', 'right'] as ViewPreset[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className="sc-stage__viewpreset"
+                onClick={() => applyViewPreset(k)}
+                title={`切到「${VIEW_PRESET_LABEL[k]}」视并框住轨道`}
+              >
+                {VIEW_PRESET_LABEL[k]}
+              </button>
+            ))}
+          </div>
+
+          {/* 编辑提示：Shift 拖拽 = 调高度（上下幅度）；俯瞰时标注网格单元尺寸 */}
+          <div className="sc-stage__viewmeta">Shift+拖拽 调高度</div>
+          {topView && gridCell > 0 && (
+            <div className="sc-stage__viewmeta sc-stage__viewmeta--grid">网格 {formatCell(gridCell)}</div>
+          )}
         </div>
       )}
 
