@@ -122,8 +122,11 @@ function createWaypointNumber(text: string, selected = false): { group: THREE.Gr
   label.renderOrder = 999;
   group.add(label);
 
-  // ── 命中球（极小，仅用于 raycast，不参与视觉）──
-  const hitGeo = new THREE.SphereGeometry(0.01, 8, 8);
+  // ── 命中球（不可见，仅用于 raycast；**抓取热区**）──
+  // ★ 半径 1（单位）→ 经「屏幕恒定缩放」后约 = 画布高度 4.4%（≈40px），是数字牌（约 20px）的 2 倍。
+  //   原先写 0.01 时热区不到 1px，只有数字牌本身可命中——手稍微偏一点就抓空，
+  //    PointerDown 落到 OrbitControls 上 → 变成「拖一下镜头飞走」（用户实测痛点）。
+  const hitGeo = new THREE.SphereGeometry(1, 12, 12);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });   // 完全不可见
   const hitSphere = new THREE.Mesh(hitGeo, hitMat);
   hitSphere.userData.isWaypointHead = true;
@@ -209,8 +212,15 @@ export function SceneCanvas({
    */
   const wpDragRef = useRef<{
     id: string;
-    /** 拖拽平面：过航点当前高度 y 的水平面（保持高度，只在水平面内移动） */
+    /**
+     * ★ 拖拽平面 = **过航点、法线朝相机**的平面（three.js DragControls 同款）。
+     * 为什么不用「过航点高度的水平面」：视线接近水平时，射线与水平面几乎平行 →
+     * 交点飞到天边，航点一拖就"飘走"（用户实测）。相机朝向的平面与视线近乎垂直，
+     * 命中点始终在航点附近、位移与鼠标严格成比例，任意视角都稳定。
+     */
     plane: THREE.Plane;
+    /** 按下瞬间「射线 ∩ 拖拽平面」的命中点（位移基准） */
+    startHit: THREE.Vector3;
     /** 拖拽起点（航点位置 + 注视点），用于计算纯平移增量 */
     startPos: Vec3;
     startTarget: Vec3;
@@ -227,6 +237,8 @@ export function SceneCanvas({
    *   时间戳窗口（350ms）自动过期，与 gizmoHitAtRef 同一自愈套路。
    */
   const wpDragEndAtRef = useRef(0);
+  /** 轨道编辑态的相机灵敏度备份（进入编辑态时捕获，退出时还原，不影响常规浏览手感） */
+  const camSpeedBackupRef = useRef<{ rotate: number; zoom: number; pan: number } | null>(null);
   /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
   const previewTokenRef = useRef(0);
   const previewRafRef = useRef(0);
@@ -428,6 +440,31 @@ export function SceneCanvas({
       waypointTubeRef.current = null;
     };
   }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, pathEditMode, selectedWaypointId, viewerRef]);
+
+  // ★ 轨道编辑态**降低相机灵敏度**（2026-09-16 用户实测：镜头太敏感，手一拖就甩到别处，没法调线）。
+  //   旋转降到 35%、缩放 70%、平移 50%——编辑航点时手抖不再把镜头甩飞；退出编辑态原样还原，
+  //   常规浏览手感完全不变。灵敏度基准在进入编辑态时捕获，避免多次切换累积缩小。
+  useEffect(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    if (!oc) return;
+    if (pathEditMode) {
+      if (!camSpeedBackupRef.current) {
+        camSpeedBackupRef.current = { rotate: oc.rotateSpeed, zoom: oc.zoomSpeed, pan: oc.panSpeed };
+      }
+      const b = camSpeedBackupRef.current;
+      oc.rotateSpeed = b.rotate * 0.35;
+      oc.zoomSpeed = b.zoom * 0.7;
+      oc.panSpeed = b.pan * 0.5;
+    } else if (camSpeedBackupRef.current) {
+      const b = camSpeedBackupRef.current;
+      oc.rotateSpeed = b.rotate;
+      oc.zoomSpeed = b.zoom;
+      oc.panSpeed = b.pan;
+      camSpeedBackupRef.current = null;
+    }
+    // ★ 依赖 tool：Base3DViewer 会在 enableControls(=tool==='select') 变化时把速度重置回默认，
+    //   父组件的 effect 晚于子组件执行 → 带上 tool 才能在切换工具后重新压低灵敏度，不被覆盖。
+  }, [pathEditMode, tool, ready, room?.model.url, viewerRef]);
 
   // ★ T-07：换底模必须复位 `ready`。
   //   为什么不能靠 Base3DViewer 的 `key={url}` 重挂解决：那个 key 只重挂 Viewer，
@@ -1090,16 +1127,33 @@ export function SceneCanvas({
       setSelectedWaypointId(hitId);            // 高亮选中（金橙色）
       stageRef.current?.classList.remove('is-wp-hover');
       stageRef.current?.classList.add('is-wp-drag');   // 抓取中光标
-      const y = wp.position[1];
+
+      const startPos: Vec3 = [wp.position[0], wp.position[1], wp.position[2]];
+      const startTarget: Vec3 = [wp.target[0], wp.target[1], wp.target[2]];
+      // 拖拽平面：过航点、法线朝相机（DragControls 同款）→ 任意视角下命中点都稳定
+      const plane = new THREE.Plane();
+      const wpVec = new THREE.Vector3(startPos[0], startPos[1], startPos[2]);
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      const camDir = new THREE.Vector3();
+      if (cam) cam.getWorldDirection(camDir);
+      else camDir.set(0, 0, -1);
+      plane.setFromNormalAndCoplanarPoint(camDir, wpVec);
+
+      const startHit = new THREE.Vector3();
+      const ray0 = rayFromScreen(e.clientX, e.clientY);
+      const hitOk = !!ray0 && !!ray0.raycaster.ray.intersectPlane(plane, startHit) && Number.isFinite(startHit.x);
+      if (!hitOk) startHit.copy(wpVec);        // 兜底：以航点本身作零点（位移从 0 起算）
+
       wpDragRef.current = {
         id: hitId,
-        plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -y),  // 过航点高度的水平面：n·p + d = 0 ⇒ y = −d
-        startPos: [wp.position[0], wp.position[1], wp.position[2]],
-        startTarget: [wp.target[0], wp.target[1], wp.target[2]],
+        plane,
+        startHit,
+        startPos,
+        startTarget,
         pointerId: e.pointerId,
         moved: false,
-        lastPos: [wp.position[0], wp.position[1], wp.position[2]],
-        lastTarget: [wp.target[0], wp.target[1], wp.target[2]],
+        lastPos: startPos,
+        lastTarget: startTarget,
       };
       // ★ 拖拽期间禁用轨道控制器：否则拖动航点的同时镜头也在转（互相打架）
       const oc = viewerRef.current?.getOrbitControls?.();
@@ -1108,7 +1162,7 @@ export function SceneCanvas({
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       } catch { /* 个别浏览器不支持指针捕获 → 退化为普通拖拽 */ }
     },
-    [pathEditMode, tool, pickWaypointAt, viewerRef],
+    [pathEditMode, tool, pickWaypointAt, rayFromScreen, viewerRef],
   );
 
   /** 航点拖拽：移动（实时移动标记 + 更新管道预览；不改文档） */
@@ -1126,12 +1180,14 @@ export function SceneCanvas({
       const ray = rayFromScreen(e.clientX, e.clientY);
       if (!ray) return;
       const hit = new THREE.Vector3();
-      // 视线与水平面近平行时 intersectPlane 返回 null（或极远点）→ 本次忽略，避免航点跳到天边
       if (!ray.raycaster.ray.intersectPlane(drag.plane, hit) || !Number.isFinite(hit.x)) return;
 
-      const dx = hit.x - drag.startPos[0];
-      const dz = hit.z - drag.startPos[2];
-      const newPos: Vec3 = [hit.x, drag.startPos[1], hit.z];
+      // ★ 位移 = 本次命中点相对「按下时命中点」的增量。相机朝向平面与视线近乎垂直 →
+      //   任意视角（含近平视）都稳定、且与鼠标位移严格成比例，不会像水平面那样"飘到天边"。
+      const dx = hit.x - drag.startHit.x;
+      const dz = hit.z - drag.startHit.z;
+      // 只取水平增量：航点高度（y）保持不变
+      const newPos: Vec3 = [drag.startPos[0] + dx, drag.startPos[1], drag.startPos[2] + dz];
       // 位置 + 注视点同步位移：整体平移相机位姿，保持该航点记录的朝向不变
       const newTarget: Vec3 = [drag.startTarget[0] + dx, drag.startTarget[1], drag.startTarget[2] + dz];
       drag.moved = true;
