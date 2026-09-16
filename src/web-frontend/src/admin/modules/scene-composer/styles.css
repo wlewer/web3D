@@ -394,6 +394,20 @@
   box-shadow: 0 2px 10px rgba(0, 0, 0, .25);
 }
 
+/* 落点模式下「清除落点」按钮（内嵌于提示条右侧） */
+.sc-stage__cleardrop {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: 4px;
+  background: transparent;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.sc-stage__cleardrop:hover { background: rgba(255, 255, 255, .18); }
+
 /* 锚点脱离商品本体的历史坏数据：橙红警示 */
 .sc-pin.is-stale { background: #d4380d; box-shadow: 0 0 0 3px rgba(212, 56, 13, .25); }
 

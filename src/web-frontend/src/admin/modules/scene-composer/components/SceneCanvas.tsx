@@ -33,8 +33,8 @@ import { MIN_PATH_WAYPOINTS } from '../types';
 import type { Vec3 } from '../types';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
 
-/** 画布工具：选择 / 落编号热点 / 落子标注 */
-export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note';
+/** 画布工具：选择 / 落编号热点 / 落子标注 / 指定新商品落点（点击画布取世界坐标） */
+export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note' | 'drop-instance';
 
 /** TransformControls 模式（对标 SuperSplat：移动 / 旋转 / 缩放） */
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -141,6 +141,9 @@ export function SceneCanvas({
   captureRef,
   pathEditMode,
   previewPathRef,
+  pendingDropPoint,
+  onPickPlacement,
+  onClearPlacement,
 }: {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
@@ -155,6 +158,12 @@ export function SceneCanvas({
   pathEditMode?: boolean;
   /** ★ 轨道巡航预览：由 SceneCanvas 注册，RoomPanel「预览巡航」调用（沿航点轨迹走一遍） */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /** ★ 落点预览标记（用户已点选的「新商品落点」世界坐标）；null=未设定 */
+  pendingDropPoint?: Vec3 | null;
+  /** ★ 落点模式点击画布 → 回传世界坐标（SceneComposerPage 暂存为草稿落点） */
+  onPickPlacement?: (p: Vec3) => void;
+  /** ★ 清除草稿落点（Esc / 清除按钮） */
+  onClearPlacement?: () => void;
 }) {
   const { doc, selectedId, selectSource, selectSeq, select, setHotspot, addNote, silent, commit, undo, redo } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
@@ -205,7 +214,8 @@ export function SceneCanvas({
           const needBottom = typeof it.fit.modelBottomM !== 'number';
           if (it.fit.autoScaled && !needHeight && !needBottom) return it;
           const scale = Math.min(60, Math.max(0.02, TARGET_DISPLAY_HEIGHT_M / Math.max(metrics.heightM, 1e-3)));
-          const posY = -metrics.bottomM * scale;
+          // ★ 落到「点击处表面高度」而非世界地面：groundY 缺省 0 = 旧行为（站地面），零破坏
+          const posY = (it.fit.groundY ?? 0) - metrics.bottomM * scale;
           return {
             ...it,
             transform: {
@@ -682,6 +692,11 @@ export function SceneCanvas({
       }
 
       if (e.key === 'Escape') {
+        // ★ 落点模式：先清草稿落点（而非取消选中），Esc 即"重设落点"的捷径
+        if (pendingDropPoint) {
+          onClearPlacement?.();
+          return;
+        }
         select(null);
         return;
       }
@@ -692,7 +707,7 @@ export function SceneCanvas({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, select, onTransformModeChange, undo, redo]);
+  }, [tool, select, onTransformModeChange, undo, redo, pendingDropPoint, onClearPlacement]);
 
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
@@ -722,7 +737,10 @@ export function SceneCanvas({
     const inst = doc.instances.find((it) => it.instanceId === selectedId);
     if (!inst) return;
     const bottom = inst.fit.modelBottomM;
-    const y = bottom != null ? Number((-bottom * inst.transform.scale).toFixed(4)) : 0;
+    // ★ 贴回「记录的接触面」（groundY，点桌面即桌面、点地面即地面），缺省 0 = 世界地面
+    const y = bottom != null
+      ? Number(((inst.fit.groundY ?? 0) - bottom * inst.transform.scale).toFixed(4))
+      : (inst.fit.groundY ?? 0);
     commit((d) => ({
       ...d,
       instances: d.instances.map((it) =>
@@ -732,9 +750,9 @@ export function SceneCanvas({
       ),
     }));
     if (bottom != null) {
-      message.success(`已贴地：y = ${y}`);
+      message.success(`已贴到接触面：y = ${y}`);
     } else {
-      message.info('暂无包围盒数据（模型可能仍在加载），已按 y = 0 粗略落地');
+      message.info('暂无包围盒数据（模型可能仍在加载），已按落点高度粗略落地');
     }
   }, [selectedId, doc.instances, commit]);
 
@@ -865,6 +883,64 @@ export function SceneCanvas({
     const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
     return oc && cam ? cam.position.distanceTo(oc.target) : 6;
   }, [viewerRef]);
+
+  /**
+   * ★ 落点模式：把屏幕点击换算为新商品的世界落点。
+   * 优先 `pickPoint`（GPU 深度拾取，3DGS 底模表面命中，返回世界坐标）——
+   * 点桌面/地面即取该表面高度（groundY 的单一真源）；
+   * 点中空白（底模之外）兜底：沿视线取「当前相机距离」处的点，让模型落在空间里而非无穷远。
+   */
+  const computeDropWorld = useCallback(
+    (clientX: number, clientY: number): Vec3 | null => {
+      const picked = viewerRef.current?.pickPoint(clientX, clientY);
+      if (picked) return [picked.position.x, picked.position.y, picked.position.z];
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      const d = currentCamDist();
+      const p = ray.raycaster.ray.at(d, new THREE.Vector3());
+      return [p.x, p.y, p.z];
+    },
+    [viewerRef, rayFromScreen, currentCamDist],
+  );
+
+  // ── 落点预览标记（pendingDropPoint）：用户已点选的「新商品落点」可视化 ──
+  //   青色小球 + 水平光环，深度测试关闭始终可见，提示"下一个商品将落在此处"。
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const scene = viewer?.getScene();
+    if (!ready || !scene || !pendingDropPoint) return;
+    const p = new THREE.Vector3(...pendingDropPoint);
+    const group = new THREE.Group();
+    group.name = 'drop-marker';
+
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0x36cfc9, depthTest: false, transparent: true, opacity: 0.9 }),
+    );
+    ball.position.copy(p);
+    ball.renderOrder = 998;
+    group.add(ball);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.5, 32),
+      new THREE.MeshBasicMaterial({ color: 0x36cfc9, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.6 }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.copy(p);
+    ring.renderOrder = 998;
+    group.add(ring);
+
+    scene.add(group);
+    return () => {
+      scene.remove(group);
+      group.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+    };
+  }, [ready, pendingDropPoint, viewerRef]);
 
   /** 双击聚焦到某个商品实例：目标 = 包围盒中心（高斯退化盒则用实例原点），距离按半径取 */
   const focusInstance = useCallback(
@@ -1101,6 +1177,17 @@ export function SceneCanvas({
         return;
       }
 
+      // ── 指定新商品落点 ──
+      // ★ 核心需求（2026-09-16 用户实测）：点哪落哪，模型不再"乱跑"到相机前方地面。
+      //   点画布即记录世界坐标（pickPoint 命中底模表面）作为草稿落点，再「添加商品」即落此处；
+      //   可重复点击刷新落点。不切走本模式，方便用户先瞄好位置再挑模型。
+      if (tool === 'drop-instance') {
+        const world = computeDropWorld(e.clientX, e.clientY);
+        if (world) onPickPlacement?.(world);
+        else message.warning('未能取到落点（底模可能未加载完），请稍候再点');
+        return;
+      }
+
       // ── 落热点 / 落标注 ──
       // ★ 判定复用 dropTargeting.pickDropTarget：① 射线∩世界包围盒（网格族）
       //   ② 屏幕投影兜底（高斯 SplatMesh 包围盒退化时）。锚点：盒命中用交点，
@@ -1164,7 +1251,7 @@ export function SceneCanvas({
         message.success(`子标注已添加到「${targetAlias}」`);
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pathEditMode, pickWaypointAt, flyToWaypoint],
+    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pathEditMode, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
@@ -1274,9 +1361,16 @@ export function SceneCanvas({
             <div className="sc-stage__crosshair" />
             {/* 落点模式操作提示（消除"点了没反应"的困惑） */}
             <div className="sc-stage__modehint">
-              {tool === 'drop-hotspot'
-                ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
-                : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
+              {tool === 'drop-instance'
+                ? '指定落点：点击画布上的位置（桌面/地面/任意表面）即记录为新商品落点；可重复点击刷新。之后从左侧「添加商品」选取模型即落在此处'
+                : tool === 'drop-hotspot'
+                  ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
+                  : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
+              {tool === 'drop-instance' && pendingDropPoint && (
+                <button type="button" className="sc-stage__cleardrop" onClick={() => onClearPlacement?.()}>
+                  清除落点
+                </button>
+              )}
             </div>
           </>
         )}

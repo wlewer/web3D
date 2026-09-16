@@ -140,3 +140,22 @@ describe('createInstance —— 新实例默认结构化空值', () => {
     expect(inst.info.specs).toEqual([]);
   });
 });
+
+/**
+ * ★ 落点交互（2026-09-16「坐标乱跑」根解）：createInstance 携带 fit.groundY，
+ * 使模型加载后自动站到「点击处表面高度」而非世界地面 y=0。
+ */
+describe('createInstance —— 落点 groundY 透传', () => {
+  it('传入 { groundY } 落到 inst.fit.groundY（落点贴面真源）', () => {
+    const transform = { position: [1.2, 0.82, -0.4], rotation: [0, 0, 0], scale: 1 };
+    const inst = createInstance(mkModel(), '茶几上的杯', transform, { groundY: 0.82 });
+    expect(inst.fit.groundY).toBe(0.82);
+    expect(inst.transform.position).toEqual([1.2, 0.82, -0.4]);
+  });
+
+  it('不传 fit 时 fit 为空对象（旧流程零破坏，默认站地面）', () => {
+    const inst = createInstance(mkModel(), '旧流程商品');
+    expect(inst.fit).toEqual({});
+    expect(inst.fit.groundY).toBeUndefined();
+  });
+});

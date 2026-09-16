@@ -165,6 +165,17 @@ export interface InstanceFit {
   modelBottomM?: number;
   /** 是否已按实高自动反推过 */
   autoScaled?: boolean;
+  /**
+   * ★ 接触面高度（米）——「落在什么面上」的单一真源。
+   *
+   * 背景（2026-09-16 用户实测）：此前新商品一律按 `position.y = −bottom × scale` 贴到
+   * **世界地面 y=0**，于是「点在茶桌上 → 添加商品」的模型会从桌面掉到地板下——
+   * 用户看到的正是「坐标乱跑」。落点交互记录点击处的**表面高度**后，贴面改为
+   * `position.y = groundY − bottom × scale`：点桌面就站桌面，点地面才站地面。
+   *
+   * 缺省 0 = 世界地面（旧数据/旧流程行为完全不变，零破坏）。
+   */
+  groundY?: number;
 }
 
 /** 子标注（界面上的「N 处标注」→ 前台右栏「场景标注 N 处」内容卡） */
@@ -573,13 +584,19 @@ export function createEmptyScene(name = '未命名展厅'): SceneDocument {
 }
 
 /** 新建实例（可指定初始摆放；不传则落在世界原点，由编排器落点交互调整） */
-export function createInstance(model: ModelRef, alias: string, transform?: InstanceTransform): SceneInstance {
+export function createInstance(
+  model: ModelRef,
+  alias: string,
+  transform?: InstanceTransform,
+  /** ★ 落点交互回填：如 groundY（点击处表面高度），使模型站在所点面上而非世界地面 */
+  fit?: Partial<InstanceFit>,
+): SceneInstance {
   return {
     instanceId: `inst-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`,
     model,
     alias,
     transform: transform ?? { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
-    fit: {},
+    fit: fit ?? {},
     hotspot: null,
     notes: [],
     info: {

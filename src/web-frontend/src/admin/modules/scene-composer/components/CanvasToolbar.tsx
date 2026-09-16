@@ -14,6 +14,7 @@ import {
   CameraOutlined,
   DragOutlined,
   TagOutlined,
+  EnvironmentOutlined,
   VideoCameraOutlined,
   RotateLeftOutlined,
   ExpandOutlined,
@@ -113,6 +114,7 @@ export function CanvasToolbar({
           onChange={(v) => onToolChange(v as CanvasTool)}
           options={[
             { label: '选择', value: 'select', icon: <DragOutlined /> },
+            { label: '落点', value: 'drop-instance', icon: <EnvironmentOutlined /> },
             { label: '落热点', value: 'drop-hotspot', icon: <AimOutlined /> },
             { label: '落标注', value: 'drop-note', icon: <TagOutlined /> },
           ]}

@@ -93,6 +93,12 @@ function ComposerShell() {
   const [manifestLoading, setManifestLoading] = useState(false);
   const [serverManifest, setServerManifest] = useState<Record<string, unknown> | null>(null);
   const [publishing, setPublishing] = useState(false);
+  /**
+   * ★ 草稿落点（2026-09-16 用户实测「坐标乱跑」的根解）：
+   * 用户在「落点」模式下点画布 → 记一个世界坐标；随后「添加商品」选模型即落在此处。
+   * null=未指定（此时 handlePick 回退旧行为 computePlacement，零破坏）。
+   */
+  const [pendingDrop, setPendingDrop] = useState<[number, number, number] | null>(null);
 
   /**
    * ★ 实例模型引用自愈（每次会话对每个场景跑一次）：
@@ -182,7 +188,25 @@ function ComposerShell() {
           : `空间底模已设为「${model.name}」（该模型未保存机位，请用「记录当前视角」补一个）`,
       );
     } else {
-      // ★ 相机感知落位：新商品直接落在视野前方地面、错开不重叠，所见即所得
+      // ★ 落点优先：用户已点选落点 → 直接落在该世界坐标（点桌面站桌面、点地面站地面），
+      //   不再用 computePlacement 跑到相机前方地面（即「坐标乱跑」的根源）。
+      //   未指定落点时回退旧行为，保障「直接点添加商品」流程不变。
+      if (pendingDrop) {
+        const [dx, dy, dz] = pendingDrop;
+        const transform: InstanceTransform = {
+          position: [Number(dx.toFixed(3)), Number(dy.toFixed(3)), Number(dz.toFixed(3))],
+          rotation: [0, 0, 0],
+          scale: 1,
+        };
+        // groundY = 点击处的表面高度：模型加载后自动贴到该面（而非世界地面 y=0）
+        const inst = createInstance(model, model.name, transform, { groundY: Number(dy.toFixed(3)) });
+        addInstance(inst);
+        setPendingDrop(null);
+        setTool('select');
+        message.success(`已落到你点击的位置（已记录落点高度，模型会自动站在该面上）`);
+        return;
+      }
+      // 旧行为（未指定落点）：相机感知落位到视野前方地面、错开不重叠
       const transform = computePlacement(viewerRef.current, doc.instances.length);
       const inst = createInstance(model, model.name, transform);
       addInstance(inst);
@@ -301,6 +325,9 @@ function ComposerShell() {
               captureRef={captureRef}
               pathEditMode={pathEditMode}
               previewPathRef={previewPathRef}
+              pendingDropPoint={pendingDrop}
+              onPickPlacement={setPendingDrop}
+              onClearPlacement={() => setPendingDrop(null)}
             />
           </main>
 
