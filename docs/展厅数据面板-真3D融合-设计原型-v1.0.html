@@ -2,13 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>展厅数据面板 · 真 3D 世界坐标融合 · 设计原型 v1.0</title>
+<title>展厅数据面板 · 真 3D 世界坐标融合 · 设计原型 v1.1</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root{
     --ink:#e8eefc; --sub:#8b98b8; --line:rgba(255,255,255,.10);
     --cyan:#38d0ff; --cyan-dim:rgba(56,208,255,.35); --bg:#070b14;
-    --ok:#3ddc97; --warn:#ffb648;
+    --ok:#3ddc97; --warn:#ffb648; --alarm:#ff7b45;
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
@@ -16,7 +16,6 @@
   #app{position:fixed;inset:0}
   canvas{display:block}
 
-  /* ── 顶栏 ── */
   .bar{position:absolute;left:0;right:0;top:0;height:46px;display:flex;align-items:center;gap:12px;
     padding:0 16px;background:linear-gradient(180deg,rgba(7,11,20,.92),rgba(7,11,20,.55));
     border-bottom:1px solid var(--line);backdrop-filter:blur(6px);z-index:20}
@@ -26,47 +25,79 @@
   .bar__tag{font-size:11px;color:var(--sub);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
   .bar__spacer{flex:1}
 
-  /* ── 右栏：模式与开关 ── */
-  .panelCtl{position:absolute;right:16px;top:62px;width:268px;z-index:20;
+  .panelCtl{position:absolute;right:16px;top:62px;width:288px;z-index:20;
     background:rgba(12,18,32,.86);border:1px solid var(--line);border-radius:12px;padding:12px 12px 10px;
-    backdrop-filter:blur(10px);box-shadow:0 12px 40px rgba(0,0,0,.45)}
-  .ctl__h{font-size:11px;color:var(--sub);letter-spacing:.6px;margin:2px 0 6px;display:flex;align-items:center;gap:6px}
-  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}
-  .seg button{flex:1;background:transparent;border:0;color:var(--sub);font-size:12px;padding:7px 0;cursor:pointer}
+    backdrop-filter:blur(10px);box-shadow:0 12px 40px rgba(0,0,0,.45);
+    max-height:calc(100vh - 78px);overflow:auto}
+  .sec{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+  .sec:first-child{border-top:0;margin-top:0;padding-top:0}
+  .sec__h{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub);
+    letter-spacing:.6px;margin-bottom:8px;font-weight:600}
+  .q{position:relative;flex:none;width:15px;height:15px;border-radius:50%;border:1px solid var(--line);
+    background:transparent;color:var(--sub);font-size:10px;line-height:1;cursor:help;padding:0;font-weight:400}
+  .q:hover,.q:focus-visible{color:#061018;background:var(--cyan);border-color:var(--cyan)}
+  .q .tip{position:absolute;right:-6px;top:21px;width:240px;padding:8px 10px;border-radius:8px;
+    background:rgba(7,11,20,.97);border:1px solid rgba(56,208,255,.35);color:#c6d2ee;
+    font-size:11px;line-height:1.65;letter-spacing:0;text-align:left;font-weight:400;white-space:normal;
+    box-shadow:0 10px 30px rgba(0,0,0,.5);opacity:0;visibility:hidden;transition:opacity .15s;z-index:60;cursor:default}
+  .q:hover .tip,.q:focus-visible .tip{opacity:1;visibility:visible}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:8px}
+  .seg button{flex:1;background:transparent;border:0;color:var(--sub);font-size:12px;padding:7px 0;cursor:pointer;
+    transition:background .15s,color .15s}
+  .seg button:hover{color:var(--ink);background:rgba(56,208,255,.08)}
   .seg button.is-on{background:linear-gradient(180deg,rgba(56,208,255,.22),rgba(56,208,255,.10));color:#dff6ff}
-  .sw{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink);padding:5px 0;cursor:pointer}
-  .sw input{accent-color:var(--cyan)}
-  .kv{font-size:11px;color:var(--sub);line-height:1.75;border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
+  .seg button:active{transform:translateY(1px)}
+  .sw{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink);padding:5px 0;cursor:pointer;border-radius:6px}
+  .sw:hover{color:#dff6ff}
+  .sw input{accent-color:var(--cyan);cursor:pointer}
+  .sw--inline{padding:0;margin-left:auto}
+  .row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--sub);padding:4px 0}
+  select.ctl{background:#0d1524;border:1px solid var(--line);border-radius:6px;color:var(--ink);
+    font-size:12px;padding:3px 6px;cursor:pointer}
+  select.ctl:hover{border-color:var(--cyan-dim)}
+  .kv{font-size:11px;color:var(--sub);line-height:1.8;background:rgba(56,208,255,.04);
+    border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:2px}
   .kv b{color:var(--ink);font-weight:600}
   .kv .no{color:#ff7b7b}
   .kv .yes{color:var(--ok)}
-
-  .btn{width:100%;margin-top:10px;background:transparent;border:1px solid var(--cyan-dim);color:#cdf1ff;
-    border-radius:8px;padding:8px 0;font-size:12px;cursor:pointer}
+  .mini{font-size:11px;color:var(--sub);line-height:1.8;border-top:1px dashed var(--line);margin-top:6px;padding-top:6px}
+  .mini b{color:var(--ink);font-variant-numeric:tabular-nums}
+  .btn{width:100%;margin-top:8px;background:transparent;border:1px solid var(--cyan-dim);color:#cdf1ff;
+    border-radius:8px;padding:8px 0;font-size:12px;cursor:pointer;transition:background .15s,border-color .15s}
   .btn:hover{background:rgba(56,208,255,.12)}
+  .btn:active{transform:translateY(1px)}
+  .btn--ghost{border-color:var(--line);color:var(--sub)}
+  .btn--ghost:hover{border-color:var(--cyan-dim);color:#cdf1ff;background:rgba(56,208,255,.06)}
+  :focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
 
-  /* ── 左下：模式说明 ── */
   .hint{position:absolute;left:16px;bottom:16px;max-width:520px;z-index:20;font-size:12px;line-height:1.7;
     background:rgba(12,18,32,.8);border:1px solid var(--line);border-radius:10px;padding:10px 12px;backdrop-filter:blur(8px)}
   .hint b{color:var(--cyan)}
   .hint .dim{color:var(--sub)}
 
-  /* ── HUD 模式卡片（现状技术：DOM 浮层）── */
-  #hudCard{position:absolute;width:288px;pointer-events:none;z-index:15;display:none;
-    border-radius:12px;overflow:hidden;border:1px solid rgba(56,208,255,.45);
+  #hudCard{position:absolute;width:288px;pointer-events:none;z-index:15;display:none;opacity:0;
+    transition:opacity .2s;border-radius:12px;overflow:hidden;border:1px solid rgba(56,208,255,.45);
     background:linear-gradient(180deg,rgba(10,18,34,.95),rgba(8,14,26,.92));
     box-shadow:0 14px 40px rgba(0,0,0,.5)}
   #hudCard .hd{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line)}
   #hudCard .hd i{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  #hudCard .hd i.stale{background:#6b7688;box-shadow:none}
+  #hudCard .hd i.alarm{background:var(--alarm);box-shadow:0 0 8px var(--alarm)}
   #hudCard .hd span{font-size:12px;font-weight:600}
   #hudCard .hd em{margin-left:auto;font-style:normal;font-size:10px;color:var(--sub)}
+  #hudCard .badge{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid;margin-left:6px}
+  #hudCard .badge--live{color:#8ff0c4;border-color:rgba(61,220,151,.6)}
+  #hudCard .badge--demo{color:#ffd08a;border-color:rgba(255,182,72,.7)}
+  #hudCard .badge--alarm{color:#ffb199;border-color:rgba(255,124,69,.8)}
+  #hudCard .badge--offline{color:#9aa6c2;border-color:rgba(139,152,184,.55)}
   #hudCard .bd{padding:10px}
   #hudCard .kpis{display:flex;gap:8px}
   #hudCard .kpi{flex:1;background:rgba(56,208,255,.06);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
   #hudCard .kpi u{display:block;text-decoration:none;font-size:10px;color:var(--sub)}
-  #hudCard .kpi b{font-size:19px;font-variant-numeric:tabular-nums}
+  #hudCard .kpi b{font-size:19px;font-variant-numeric:tabular-nums;color:#dff6ff}
+  #hudCard .kpi b.over{color:#ff9f43}
+  #hudCard .src{font-size:10px;color:var(--sub);margin-top:8px}
 
-  /* ── 截图对比浮层 ── */
   #shot{position:absolute;inset:0;background:rgba(4,7,13,.86);z-index:40;display:none;align-items:center;justify-content:center}
   #shot .box{max-width:86vw;max-height:86vh;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0a1020}
   #shot img{display:block;max-width:86vw;max-height:72vh}
@@ -78,48 +109,94 @@
 <body>
 <div id="app"></div>
 
-<!-- 顶栏 -->
 <div class="bar">
   <span class="bar__logo">Web3D</span>
   <span class="bar__title">展厅数据面板 · 真 3D 世界坐标融合</span>
-  <span class="bar__tag">设计原型 v1.0 · 2026-09-18</span>
+  <span class="bar__tag">原型 v1.1 · 2026-09-18</span>
   <span class="bar__spacer"></span>
   <span class="bar__tag" id="fps">-- fps</span>
 </div>
 
-<!-- 右栏控制 -->
+<!-- 右栏：四分区规范（每区小标题 + ?Tooltip） -->
 <div class="panelCtl">
-  <div class="ctl__h">渲染模式（同一份数据、三种做法）</div>
-  <div class="seg" id="modeSeg">
-    <button data-mode="surface" class="is-on">贴墙 Surface</button>
-    <button data-mode="billboard">朝向 Billboard</button>
-    <button data-mode="hud">HUD（现状）</button>
+  <div class="sec">
+    <div class="sec__h">① 渲染模式
+      <button class="q" aria-label="渲染模式说明">?<span class="tip">同一份数据、三种做法：<b>贴墙</b>=世界坐标真实平面、固定法向；<b>朝向</b>=真 3D 但每帧面向相机；<b>HUD</b>=现状 DOM 浮层（不在 WebGL 场景内，不被遮挡、不进画布截图）。</span></button>
+    </div>
+    <div class="seg" id="modeSeg">
+      <button data-mode="surface" class="is-on">贴墙 Surface</button>
+      <button data-mode="billboard">朝向 Billboard</button>
+      <button data-mode="hud">HUD（现状）</button>
+    </div>
+    <div class="kv" id="facts"></div>
   </div>
 
-  <label class="sw"><input type="checkbox" id="cbPillar" checked /> 遮挡立柱（深度测试）</label>
-  <label class="sw"><input type="checkbox" id="cbCloud" checked /> 3DGS 点云（depthWrite:false）</label>
-  <label class="sw"><input type="checkbox" id="cbLive" checked /> 实时取数（2s 刷新）</label>
+  <div class="sec">
+    <div class="sec__h">② 场景开关
+      <button class="q" aria-label="场景开关说明">?<span class="tip">验证深度遮挡边界：立柱（网格几何）<b>会</b>遮挡面板；3DGS 点云不写深度缓冲，<b>物理上永不遮挡</b>面板。遮挡率由射线采样实时测得（验收 ≥20%）。</span></button>
+    </div>
+    <label class="sw"><input type="checkbox" id="cbPillar" checked /> 遮挡立柱（深度测试）</label>
+    <label class="sw"><input type="checkbox" id="cbCloud" checked /> 3DGS 点云（depthWrite:false）</label>
+    <label class="sw"><input type="checkbox" id="cbGrid" checked /> 地面网格</label>
+    <div class="mini">立柱遮挡率 <b id="occVal">--</b>（验收 ≥20%）</div>
+  </div>
 
-  <div class="kv" id="facts"></div>
-  <button class="btn" id="btnShot">📸 截取画布对比（证明是否真融入）</button>
+  <div class="sec">
+    <div class="sec__h">③ 数据模拟
+      <button class="q" aria-label="数据模拟说明">?<span class="tip">四态共用同一套语义模型：温度=慢趋势+高频抖动；在馆人数=进/出双向随机游走（午峰/闭馆回落）；能耗=人数×系数强正相关。<b>断连</b>=停止取数但保留上一帧，验证「永不白屏」。</span></button>
+    </div>
+    <div class="seg" id="stateSeg">
+      <button data-state="live" class="is-on">实时</button>
+      <button data-state="demo">演示</button>
+      <button data-state="alarm">越限</button>
+      <button data-state="offline">断连</button>
+    </div>
+    <div class="row"><span>模拟时段（人数基线）</span>
+      <select class="ctl" id="selHour">
+        <option value="auto">自动 · 真实时钟</option>
+        <option value="10">10:00 开馆爬坡</option>
+        <option value="12.4" selected>12:30 午峰（默认）</option>
+        <option value="16.5">16:30 下午峰</option>
+        <option value="17.5">17:30 闭馆回落</option>
+      </select>
+    </div>
+    <div class="row"><span>刷新率</span>
+      <select class="ctl" id="selRate">
+        <option value="1000">1s</option>
+        <option value="2000" selected>2s（默认）</option>
+        <option value="4000">4s</option>
+      </select>
+      <label class="sw sw--inline"><input type="checkbox" id="cbPause" /> 暂停取数</label>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec__h">④ 取证
+      <button class="q" aria-label="取证说明">?<span class="tip">「截取画布」取的是 WebGL 画布本身（非屏幕截图）：真 3D 模式面板出现在图里且被立柱遮挡；HUD 模式图里没有面板。2m 机位用于验收 KPI 可读性。</span></button>
+    </div>
+    <button class="btn" id="btnShot">📸 截取画布对比（证明是否真融入）</button>
+    <button class="btn btn--ghost" id="btnCam">🎯 复位 2m 验收机位</button>
+    <div class="mini">相机距面板 <b id="distVal">--</b>（验收 2m 清晰可读）</div>
+  </div>
 </div>
 
 <!-- HUD 对比卡（现状技术：DOM 浮层 + 每帧投影） -->
 <div id="hudCard">
-  <div class="hd"><i></i><span>展陈实时态势</span><em id="hudTime">--:--:--</em></div>
+  <div class="hd"><i id="hudDot"></i><span>展陈实时态势</span>
+    <span class="badge badge--live" id="hudBadge">实时</span>
+    <em id="hudTime">--:--:--</em></div>
   <div class="bd">
     <div class="kpis">
       <div class="kpi"><u>温度</u><b id="hudT">--</b></div>
       <div class="kpi"><u>在馆人数</u><b id="hudP">--</b></div>
       <div class="kpi"><u>能耗 kW</u><b id="hudE">--</b></div>
     </div>
+    <div class="src" id="hudSrc">温控系统 · 实时</div>
   </div>
 </div>
 
-<!-- 说明 -->
 <div class="hint" id="hint"></div>
 
-<!-- 截图浮层 -->
 <div id="shot"><div class="box">
   <img id="shotImg" alt="canvas capture" />
   <div class="cap"><b>这是 WebGL 画布本身的截图</b>（不是屏幕截图）。<span id="shotCap"></span>
@@ -137,27 +214,20 @@
 
 <script type="module">
 /**
- * 设计原型：展厅数据面板「真 3D 世界坐标融合」vs「HUD DOM 浮层」
- * ------------------------------------------------------------------
- * 目标：用可跑的原型回答三件事——
- *   ① 面板贴进 3D 空间是什么观感（透视 / 深度 / 遮挡 / 贴墙法向 / 背面剔除）
- *   ② 与现状 HUD 浮层的硬差异（截图取证：HUD 不进画布截图）
- *   ③ 3DGS 的诚实边界（点云 depthWrite:false → 永不遮挡面板）
- *
- * 技术路线（生产建议：不自研渲染，用开源）：
- *   · 本原型：ECharts（开源图表）→ canvas → CanvasTexture → PlaneGeometry（three.js 原生）
- *   · 可直接替换为 @pmndrs/uikit 的 **vanilla** 版（真 WebGL UI，Yoga 布局，无需 React）
- *   · 需要单行高质量 3D 文字 → troika-three-text（SDF）
- *   · 必须保 DOM 排版/交互时 → 借鉴 drei <Html occlude> 的射线遮挡判定（three-mesh-bvh）
+ * 设计原型 v1.1（2026-09-18 改版）：
+ *  ① 动态数据做真：三指标语义分层（温度=慢趋势+高频抖动；人数=进/出双向随机游走、
+ *     午峰/闭馆回落；能耗=人数×系数强正相关）+ 真实时间戳 5 分钟窗 + min/max 参考带。
+ *  ② 三态切换（演示/越限/断连）+ 心跳/数据源 + 面板四态胶囊。
+ *  ③ 右栏四分区规范 + 8pt 栅格 + 字号三档 22/32/13。
+ *  ④ 交互：hover/active、键盘可达、200ms 过渡、raycast hover 描边、点击「定位关联商品」浮标。
+ *  ⑤ 验收可量化：遮挡率实测（≥20%）、相机距离读数、2m 验收机位、画布截图取证。
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const app = document.getElementById('app');
 let mode = 'surface';
-let live = true;
 
-// ── 渲染器（preserveDrawingBuffer：让「画布截图对比」可取图）──────────────
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -169,7 +239,6 @@ scene.background = new THREE.Color(0x070b14);
 scene.fog = new THREE.Fog(0x070b14, 12, 34);
 
 const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.05, 120);
-// 默认机位：面板占画面高度 ~1/3（贴片可读距离），左前 45° 略带透视
 camera.position.set(0.95, 1.78, 0.25);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -179,7 +248,6 @@ controls.minDistance = 0.8;
 controls.maxDistance = 10;
 controls.maxPolarAngle = Math.PI * 0.52;
 
-// ── 灯光（面板用 Basic 材质不受光；此处只为商品/墙体）────────────────────
 scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x0a1020, 1.15));
 const key = new THREE.DirectionalLight(0xffffff, 1.5);
 key.position.set(4, 6, 5);
@@ -188,7 +256,6 @@ const rim = new THREE.PointLight(0x38d0ff, 22, 14, 2);
 rim.position.set(-2.6, 2.4, -1.6);
 scene.add(rim);
 
-// ── 空间：地面 + 网格 + 玻璃墙（面板贴这面墙）─────────────────────────────
 const floor = new THREE.Mesh(
   new THREE.PlaneGeometry(26, 26),
   new THREE.MeshStandardMaterial({ color: 0x0d1524, roughness: .92, metalness: .05 }),
@@ -207,7 +274,6 @@ const wall = new THREE.Mesh(
 );
 wall.position.set(0, 1.7, WALL_Z);
 scene.add(wall);
-// 墙面灯带（提升科技感）
 const strip = new THREE.Mesh(
   new THREE.PlaneGeometry(7.4, 0.03),
   new THREE.MeshBasicMaterial({ color: 0x38d0ff, transparent: true, opacity: .55 }),
@@ -215,7 +281,6 @@ const strip = new THREE.Mesh(
 strip.position.set(0, 3.22, WALL_Z + 0.01);
 scene.add(strip);
 
-// ── 商品（占位：金属体块 + 底座）─────────────────────────────────────────
 const plinth = new THREE.Mesh(
   new THREE.CylinderGeometry(0.42, 0.46, 0.62, 40),
   new THREE.MeshStandardMaterial({ color: 0x18233a, roughness: .4, metalness: .5 }),
@@ -225,36 +290,43 @@ scene.add(plinth);
 
 const product = new THREE.Mesh(
   new THREE.IcosahedronGeometry(0.34, 1),
-  new THREE.MeshStandardMaterial({ color: 0xc9d6ff, roughness: .18, metalness: .95, flatShading: true }),
+  new THREE.MeshStandardMaterial({ color: 0xc9d6ff, roughness: .18, metalness: .95, flatShading: true, emissive: 0x38d0ff, emissiveIntensity: 0 }),
 );
 product.position.set(-1.9, 0.95, -0.5);
 scene.add(product);
 
-// ── 遮挡立柱（用于证明「深度遮挡」：面板会被它挡住）───────────────────────
+// 商品「定位脉冲环」：点击面板 → 定位关联商品时亮起
+const ring = new THREE.Mesh(
+  new THREE.RingGeometry(0.5, 0.56, 48),
+  new THREE.MeshBasicMaterial({ color: 0x38d0ff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
+);
+ring.rotation.x = -Math.PI / 2;
+ring.position.set(-1.9, 0.02, -0.5);
+scene.add(ring);
+
+// 遮挡立柱：默认机位下压住面板右侧（遮挡率由射线采样实测，验收 ≥20%）
 const pillar = new THREE.Group();
 const pillarMat = new THREE.MeshStandardMaterial({ color: 0x22304c, roughness: .7, metalness: .2 });
-const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.5, 0.16), pillarMat);  // 细柱：只遮面板右侧 ~1/4
+const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.5, 0.16), pillarMat);  // 细柱：只遮面板右侧 ~1/4（v1.0 已确认取景）
 p1.position.y = 1.25;
 pillar.add(p1);
-const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.34), pillarMat);
+const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.1, 0.36), pillarMat);
 p2.position.y = 2.55;
 pillar.add(p2);
-// 位置经取景计算：默认机位下压住面板右侧 ~1/4，用于直观证明「被几何遮挡」
 pillar.position.set(0.61, 0, -1.35);
 scene.add(pillar);
 
-// ── 3DGS 点云（诚实模拟：透明 + depthWrite:false，与 Spark SplatMesh 一致）──
+// 3DGS 点云（诚实模拟：透明 + depthWrite:false，与 Spark SplatMesh 一致）
 const CLOUD_N = 16000;
 const cloudPos = new Float32Array(CLOUD_N * 3);
 const cloudCol = new Float32Array(CLOUD_N * 3);
 const c1 = new THREE.Color(0x9bb6ff), c2 = new THREE.Color(0x2f6ea8);
 for (let i = 0; i < CLOUD_N; i++) {
-  // 一团"展台"形状点云，**压在相机与面板之间**：用来演示「点云不写深度 → 面板照常清晰可见」
   const t = Math.random() * Math.PI * 2;
   const r = Math.pow(Math.random(), .6) * 0.72;
   const x = Math.cos(t) * r * 0.95;
   const z = Math.sin(t) * r * 0.8;
-  const y = Math.pow(Math.random(), 1.7) * 1.45 + 0.05;   // 高到能压住面板下缘
+  const y = Math.pow(Math.random(), 1.7) * 1.45 + 0.05;
   cloudPos.set([x + 0.05, y, z - 0.95], i * 3);
   const col = c1.clone().lerp(c2, Math.random());
   cloudCol.set([col.r, col.g, col.b], i * 3);
@@ -264,33 +336,110 @@ cloudGeo.setAttribute('position', new THREE.BufferAttribute(cloudPos, 3));
 cloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
 const cloud = new THREE.Points(cloudGeo, new THREE.PointsMaterial({
   size: 0.022, vertexColors: true, transparent: true, opacity: .5,
-  depthWrite: false,          // ★ 关键：3DGS 不写深度 → 不会遮挡任何东西
+  depthWrite: false,
   sizeAttenuation: true,
 }));
 cloud.position.set(0, 0, 0);
 scene.add(cloud);
 
 // ══════════════════════════════════════════════════════════════════════════
-// 数据面板：ECharts（开源）渲染到 canvas → CanvasTexture → 真 3D 平面
+// 数据面板：ECharts → canvas → CanvasTexture → 真 3D 平面
 // ══════════════════════════════════════════════════════════════════════════
-const PW = 512, PH = 320;                 // 贴图分辨率（生产按世界尺寸分档 512/1024）
+const PW = 528, PH = 320;                 // 设计基准（8pt 栅格），@2x 渲染保证 2m 可读
+const SCALE = 2;
 const cv = document.createElement('canvas');
-cv.width = PW; cv.height = PH;
+cv.width = PW * SCALE; cv.height = PH * SCALE;
 const ctx = cv.getContext('2d');
 
 const chartCv = document.createElement('canvas');   // 图表子画布（ECharts 渲染目标）
-chartCv.width = PW - 36; chartCv.height = 96;
 let chart = null;
 
-// 数据（模拟实时帧；生产走 匿名代理 /scenes/public/{id}/panel-frame）
-const data = {
-  t: 22.4, p: 128, e: 318,
-  tHist: Array.from({ length: 24 }, (_, i) => 22 + Math.sin(i / 3) * 1.6),
-  pHist: Array.from({ length: 24 }, (_, i) => 120 + Math.sin(i / 4) * 14),
-  updated: new Date(),
-  demo: true,   // 未绑真实数据源 → 演示数据角标
+// 指标定义（语义分层 + min/max 参考带 + 越限阈值；dir 限定越限判定方向）
+const METRICS = {
+  temp:   { label: '温度',     unit: '℃', band: [21, 24],   axis: [19, 27],  source: '温控系统', dir: 'both', fmt: (v) => v.toFixed(1) },
+  people: { label: '在馆人数', unit: '人', band: [40, 175],  axis: [0, 240],  source: '闸机系统', dir: 'high', fmt: (v) => String(Math.round(v)) },
+  energy: { label: '能耗',     unit: 'kW', band: [130, 345], axis: [80, 430], source: '配电系统', dir: 'high', fmt: (v) => String(Math.round(v)) },
+};
+const ALARM_FORCE = {   // 越限场景：保证确定性越过参考带上阈
+  temp:   (v) => v + 2.8,
+  people: (v) => Math.max(v + 60, 182),
+  energy: (v) => Math.max(v + 70, 356),
 };
 
+// ── 数据引擎（生产走 匿名代理 /scenes/public/{id}/panel-frame）────────────
+const eng = {
+  state: 'live',                 // live | demo | alarm | offline
+  temp: 22.4, people: 128, energy: 318,
+  hist: { temp: [], people: [], energy: [] },   // [ts(ms), v]
+  updated: Date.now(),
+  staleSince: 0,
+  paused: false,
+  refreshMs: 2000,
+  hourOverride: 12.4,            // 默认 12:30 午峰基线（观感最佳）；可切回「自动 · 真实时钟」
+  hourSetAt: Date.now(),
+  beatAt: performance.now(),
+};
+let chartMetric = 'temp';
+
+// 展馆日客流基线：9:00 爬坡 → 12:30 午峰 → 14:00 回落 → 15:45 下午峰 → 17:00 闭馆急落
+const DAY_KEYS = [
+  [0, 2], [7.6, 2], [8.6, 8], [9.5, 34], [10.5, 62], [11.75, 148], [12.4, 156],
+  [13.2, 118], [14.6, 112], [15.8, 132], [16.8, 98], [17.3, 42], [17.8, 8], [19, 3], [24, 2],
+];
+function dayProfile(h) {
+  for (let i = 1; i < DAY_KEYS.length; i++) {
+    if (h <= DAY_KEYS[i][0]) {
+      const [h0, v0] = DAY_KEYS[i - 1], [h1, v1] = DAY_KEYS[i];
+      const t = (h - h0) / Math.max(1e-6, h1 - h0);
+      const sm = t * t * (3 - 2 * t);
+      return v0 + (v1 - v0) * sm;
+    }
+  }
+  return 2;
+}
+function hourFloat(ts) {
+  if (eng.hourOverride != null) return (eng.hourOverride + (ts - eng.hourSetAt) / 3.6e6) % 24;
+  const d = new Date(ts);
+  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+}
+function stepTemp(tSec) {                       // ① 慢趋势 + 高频小抖动
+  eng.temp = +(22.2 + Math.sin(tSec / 330) * 1.1 + (Math.random() - 0.5) * 0.3).toFixed(1);
+}
+function stepPeople(ts) {                       // ② 进/出双向随机游走 + 向基线回归
+  const base = dayProfile(hourFloat(ts));
+  let d = (base - eng.people) * 0.045 + (Math.random() - 0.47) * 5.2;
+  eng.people = Math.max(0, eng.people + d);
+}
+function stepEnergy() {                         // ③ 人数 × 系数强正相关 + 底载慢漂
+  eng.energy = 148 + Math.sin(performance.now() / 90000) * 7 + eng.people * 1.06 + (Math.random() - 0.5) * 5;
+}
+function metricValue(k) {
+  const raw = k === 'temp' ? eng.temp : k === 'people' ? eng.people : eng.energy;
+  return eng.state === 'alarm' ? ALARM_FORCE[k](raw) : raw;
+}
+function pushHist(ts) {
+  eng.hist.temp.push([ts, +metricValue('temp').toFixed(1)]);
+  eng.hist.people.push([ts, Math.round(metricValue('people'))]);
+  eng.hist.energy.push([ts, Math.round(metricValue('energy'))]);
+  const cutoff = ts - 5.5 * 60 * 1000;
+  for (const k in eng.hist) {
+    const h = eng.hist[k];
+    while (h.length && h[0][0] < cutoff) h.shift();
+  }
+}
+// 预置最近 5.5 分钟历史（打开即是满窗口）
+(function seedHistory() {
+  const step = eng.refreshMs, now = Date.now(), n = Math.ceil(330000 / step);
+  eng.people = dayProfile(hourFloat(now - n * step));
+  for (let i = n; i > 0; i--) {
+    const ts = now - i * step;
+    stepTemp(ts / 1000); stepPeople(ts); stepEnergy();
+    pushHist(ts);
+  }
+  eng.updated = now;
+})();
+
+// ── 画板小工具 ────────────────────────────────────────────────────────────
 function roundRect(c, x, y, w, h, r) {
   c.beginPath();
   c.moveTo(x + r, y);
@@ -300,11 +449,44 @@ function roundRect(c, x, y, w, h, r) {
   c.arcTo(x, y, x + w, y, r);
   c.closePath();
 }
+const FS = (w, s) => `${w} ${s}px system-ui,"PingFang SC","Microsoft YaHei",sans-serif`;
+const FM = (w, s) => `${w} ${s}px ui-monospace,Consolas,monospace`;
+const fmtClock = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
+function staleText() {
+  const s = Math.max(0, Math.floor((performance.now() - eng.staleSince) / 1000));
+  return `数据已过期 ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function capsule() {
+  const st = eng.state;
+  if (st === 'offline') return { text: staleText(), fg: '#9aa6c2', bd: 'rgba(139,152,184,.55)' };
+  if (st === 'alarm') return { text: '⚠ 越限告警', fg: '#ffb199', bd: 'rgba(255,124,69,.85)' };
+  if (st === 'demo') return { text: '演示数据', fg: '#ffd08a', bd: 'rgba(255,182,72,.7)' };
+  return { text: '实时', fg: '#8ff0c4', bd: 'rgba(61,220,151,.6)' };
+}
+function sourceLabel() {
+  const st = eng.state;
+  if (st === 'offline') return '温控系统 · 连接中断';
+  if (st === 'demo') return '内置模拟源 · 演示';
+  return '温控系统 · 实时';
+}
+function isOver(k, v) {
+  const [lo, hi] = METRICS[k].band;
+  return METRICS[k].dir === 'both' ? (v < lo || v > hi) : v > hi;
+}
 
-/** 画整块面板（生产：每次取数后重绘 + texture.needsUpdate = true） */
+// ── 画整块面板（8pt 栅格；字号三档 22/32/13；单位右下固定）────────────────
+const hit = { tabs: [] };            // 图表指标页签命中区（设计坐标）
+const KPI_Y = 56, KPI_H = 88, KPI_W = 160, KPI_GAP = 8;
+const TAB_Y = 152, TAB_H = 20;
+const CH_Y = 176, CH_H = 96, CH_W = 496;
+
 function drawPanel() {
   const c = ctx;
+  c.setTransform(SCALE, 0, 0, SCALE, 0, 0);
   c.clearRect(0, 0, PW, PH);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+
+  const st = eng.state, alarm = st === 'alarm', offline = st === 'offline';
 
   // 卡片底（深色玻璃）
   const g = c.createLinearGradient(0, 0, 0, PH);
@@ -314,109 +496,170 @@ function drawPanel() {
   roundRect(c, 6, 6, PW - 12, PH - 12, 16);
   c.fill();
 
-  // 描边 + 四角科技感角标
-  c.strokeStyle = 'rgba(56,208,255,.55)';
-  c.lineWidth = 2;
+  // 描边（四态：越限橙红 / 过期灰 / 其余青）+ 四角角标
+  const strokeCol = offline ? 'rgba(139,152,184,.5)' : alarm ? 'rgba(255,124,69,.85)' : 'rgba(56,208,255,.55)';
+  c.strokeStyle = strokeCol; c.lineWidth = 2;
   roundRect(c, 6, 6, PW - 12, PH - 12, 16);
   c.stroke();
-  c.strokeStyle = 'rgba(56,208,255,.95)';
+  c.strokeStyle = offline ? 'rgba(139,152,184,.85)' : alarm ? 'rgba(255,124,69,.95)' : 'rgba(56,208,255,.95)';
   c.lineWidth = 4;
   const L = 34, X0 = 6, Y0 = 6, X1 = PW - 6, Y1 = PH - 6;
   [[X0, Y0, 1, 1], [X1, Y0, -1, 1], [X0, Y1, 1, -1], [X1, Y1, -1, -1]].forEach(([x, y, sx, sy]) => {
     c.beginPath(); c.moveTo(x + sx * L, y); c.lineTo(x, y); c.lineTo(x, y + sy * L); c.stroke();
   });
 
-  // 标题行
-  c.fillStyle = '#3ddc97';
-  c.beginPath(); c.arc(30, 40, 5, 0, Math.PI * 2); c.fill();
+  // 标题行（22px 档）：状态点 + 标题 ‖ 心跳点 + 数据源名 + 四态胶囊
+  c.fillStyle = offline ? '#6b7688' : alarm ? '#ff7b45' : '#3ddc97';
+  c.beginPath(); c.arc(24, 33, 5, 0, Math.PI * 2); c.fill();
   c.fillStyle = '#e8eefc';
-  c.font = '600 22px system-ui,"PingFang SC","Microsoft YaHei",sans-serif';
-  c.fillText('展陈实时态势', 46, 48);
-  c.fillStyle = data.demo ? '#ffb648' : '#8b98b8';
-  c.font = '500 14px system-ui,"PingFang SC",sans-serif';
-  const badge = data.demo ? '演示数据' : '实时';
-  const bw = c.measureText(badge).width + 18;
-  c.strokeStyle = data.demo ? 'rgba(255,182,72,.7)' : 'rgba(139,152,184,.5)';
-  c.lineWidth = 1;
-  roundRect(c, PW - 30 - bw, 26, bw, 24, 12); c.stroke();
-  c.fillStyle = data.demo ? '#ffb648' : '#8b98b8';
-  c.fillText(badge, PW - 30 - bw + 9, 43);
+  c.font = FS('600', 22);
+  c.fillText('展陈实时态势', 38, 41);
 
-  // KPI 三块
+  const cap = capsule();
+  c.font = FS('600', 13);
+  const capW = c.measureText(cap.text).width + 20;
+  c.strokeStyle = cap.bd; c.lineWidth = 1;
+  roundRect(c, 512 - capW, 18, capW, 24, 12); c.stroke();
+  c.fillStyle = cap.fg;
+  c.fillText(cap.text, 512 - capW + 10, 35);
+
+  c.font = FS('500', 13);
+  c.textAlign = 'right';
+  const srcRight = 512 - capW - 10;
+  c.fillStyle = '#8b98b8';
+  c.fillText(sourceLabel(), srcRight, 35);
+  const srcW = c.measureText(sourceLabel()).width;
+  c.textAlign = 'left';
+  const beatA = offline ? .3 : Math.max(.25, Math.min(1, 1 - (performance.now() - eng.beatAt) / 900));
+  c.fillStyle = offline ? `rgba(107,118,136,${beatA})` : `rgba(61,220,151,${beatA})`;
+  c.beginPath(); c.arc(srcRight - srcW - 12, 30, 4, 0, Math.PI * 2); c.fill();
+
+  // KPI 三卡（32px 档读数 / 13px 档标签；等宽等高、单位右下固定、越限数字变橙）
   const kpis = [
-    { u: '温度', v: data.t.toFixed(1), s: '℃' },
-    { u: '在馆人数', v: String(Math.round(data.p)), s: '人' },
-    { u: '能耗', v: data.e.toFixed(0), s: 'kW' },
+    { k: 'temp', u: '温度', v: METRICS.temp.fmt(metricValue('temp')), s: '℃' },
+    { k: 'people', u: '在馆人数', v: METRICS.people.fmt(metricValue('people')), s: '人' },
+    { k: 'energy', u: '能耗', v: METRICS.energy.fmt(metricValue('energy')), s: 'kW' },
   ];
-  const cw = (PW - 60 - 24) / 3;
   kpis.forEach((k, i) => {
-    const x = 30 + i * (cw + 12), y = 70, h = 76;
+    const x = 16 + i * (KPI_W + KPI_GAP), y = KPI_Y;
     c.fillStyle = 'rgba(56,208,255,.07)';
-    roundRect(c, x, y, cw, h, 10); c.fill();
+    roundRect(c, x, y, KPI_W, KPI_H, 10); c.fill();
     c.strokeStyle = 'rgba(255,255,255,.10)'; c.lineWidth = 1; c.stroke();
     c.fillStyle = '#8b98b8';
-    c.font = '500 13px system-ui,"PingFang SC",sans-serif';
-    c.fillText(k.u, x + 12, y + 24);
-    c.fillStyle = '#dff6ff';
-    c.font = '700 30px ui-monospace,Consolas,monospace';
-    c.fillText(k.v, x + 12, y + 58);
+    c.font = FS('500', 13);
+    c.fillText(k.u, x + 12, y + 22);
+    const over = isOver(k.k, metricValue(k.k));
+    c.fillStyle = over ? '#ff9f43' : '#dff6ff';
+    c.font = FM('700', 32);
+    c.fillText(k.v, x + 12, y + 66);
     c.fillStyle = '#8b98b8';
-    c.font = '500 13px system-ui,"PingFang SC",sans-serif';
-    c.fillText(k.s, x + 14 + c.measureText(k.v).width * 1.62, y + 58);
+    c.font = FS('500', 13);
+    c.textAlign = 'right';
+    c.fillText(k.s, x + KPI_W - 12, y + 66);
+    c.textAlign = 'left';
+    if (over) {
+      c.fillStyle = '#ff9f43';
+      c.beginPath(); c.moveTo(x + KPI_W - 14, y + 14); c.lineTo(x + KPI_W - 6, y + 14);
+      c.lineTo(x + KPI_W - 10, y + 6); c.closePath(); c.fill();
+    }
   });
 
-  // 图表区（ECharts 渲染到子画布后合成；失败则退回自绘折线）
+  // 图表指标页签（3D 内可点：raycast 命中子区域切换指标）
+  hit.tabs = [];
+  let tx = 16;
+  ['temp', 'people', 'energy'].forEach((k) => {
+    c.font = FS('500', 12);
+    const label = METRICS[k].label;
+    const w = c.measureText(label).width + 18;
+    const on = k === chartMetric;
+    roundRect(c, tx, TAB_Y, w, TAB_H, 10);
+    c.fillStyle = on ? 'rgba(56,208,255,.18)' : 'rgba(255,255,255,.04)';
+    c.fill();
+    c.strokeStyle = on ? 'rgba(56,208,255,.7)' : 'rgba(255,255,255,.12)'; c.lineWidth = 1; c.stroke();
+    c.fillStyle = on ? '#dff6ff' : '#8b98b8';
+    c.fillText(label, tx + 9, TAB_Y + 14);
+    hit.tabs.push({ id: k, x: tx, y: TAB_Y, w, h: TAB_H });
+    tx += w + 6;
+  });
+
+  // 图表区（ECharts 子画布合成；未就绪退回自绘折线）
   if (chart && chartCv.width) {
-    c.drawImage(chartCv, 30, 158, PW - 60, 96);
+    c.drawImage(chartCv, 16, CH_Y, CH_W, CH_H);
   } else {
-    c.strokeStyle = 'rgba(56,208,255,.9)'; c.lineWidth = 2;
-    c.beginPath();
-    data.tHist.forEach((v, i) => {
-      const x = 30 + (i / (data.tHist.length - 1)) * (PW - 60);
-      const y = 254 - ((v - 18) / 8) * 90;
-      i ? c.lineTo(x, y) : c.moveTo(x, y);
-    });
-    c.stroke();
+    const h = eng.hist[chartMetric];
+    if (h.length > 1) {
+      const [lo, hi] = METRICS[chartMetric].axis;
+      const now = Date.now(), t0 = now - 5 * 60 * 1000;
+      c.strokeStyle = 'rgba(56,208,255,.9)'; c.lineWidth = 2;
+      c.beginPath();
+      h.forEach(([ts, v], i) => {
+        const x = 16 + ((ts - t0) / (now - t0)) * CH_W;
+        const y = CH_Y + CH_H - ((v - lo) / (hi - lo)) * CH_H;
+        i ? c.lineTo(x, y) : c.moveTo(x, y);
+      });
+      c.stroke();
+    }
   }
 
-  // 底部读数
+  // 底部读数（13px 档）
   c.fillStyle = '#8b98b8';
-  c.font = '500 13px system-ui,"PingFang SC",sans-serif';
-  c.fillText(`更新 ${data.updated.toLocaleTimeString('zh-CN', { hour12: false })} · 2s 刷新`, 30, PH - 26);
-  c.fillText('世界坐标锚定 · 真 3D 贴片', PW - 232, PH - 26);
+  c.font = FS('500', 13);
+  const left = offline
+    ? `最后更新 ${fmtClock(eng.updated)} · 取数已停止`
+    : eng.paused
+      ? `更新 ${fmtClock(eng.updated)} · 已暂停`
+      : `更新 ${fmtClock(eng.updated)} · ${eng.refreshMs / 1000}s 刷新`;
+  c.fillText(left, 16, 300);
+  c.textAlign = 'right';
+  c.fillText('世界坐标锚定 · 真 3D 贴片', 512, 300);
+  c.textAlign = 'left';
 }
 
-// ── ECharts（开源图表库，canvas 渲染 → 直接进纹理）──────────────────────
+// ── ECharts（真实时间戳 + 5 分钟窗 + min/max 参考带）──────────────────────
 function initChart() {
   if (!window.echarts) return;
-  chart = window.echarts.init(chartCv, null, { renderer: 'canvas' });
-  chart.setOption({
-    grid: { left: 34, right: 8, top: 10, bottom: 18 },
-    xAxis: { type: 'category', show: false, data: data.tHist.map((_, i) => i) },
-    yAxis: {
-      type: 'value', min: 18, max: 27,
-      axisLabel: { color: '#5d6b8c', fontSize: 10 },
-      splitLine: { lineStyle: { color: 'rgba(255,255,255,.06)' } },
-    },
+  chart = window.echarts.init(chartCv, null, { renderer: 'canvas', width: CH_W, height: CH_H, devicePixelRatio: SCALE });
+  applyChartOption(true);
+}
+function applyChartOption(full) {
+  if (!chart) return;
+  const M = METRICS[chartMetric];
+  const alarmC = eng.state === 'alarm';
+  const base = {
+    xAxis: { min: Date.now() - 5 * 60 * 1000, max: Date.now() },
+    yAxis: { min: M.axis[0], max: M.axis[1] },
     series: [{
-      type: 'line', smooth: true, showSymbol: false, data: data.tHist,
-      lineStyle: { width: 2, color: '#38d0ff' },
+      data: eng.hist[chartMetric],
+      lineStyle: { width: 2, color: alarmC ? '#ff9f43' : '#38d0ff' },
       areaStyle: {
         color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: 'rgba(56,208,255,.45)' },
-          { offset: 1, color: 'rgba(56,208,255,0)' },
+          { offset: 0, color: alarmC ? 'rgba(255,159,67,.40)' : 'rgba(56,208,255,.40)' },
+          { offset: 1, color: 'rgba(0,0,0,0)' },
         ]),
       },
+      markArea: { silent: true, itemStyle: { color: 'rgba(61,220,151,.07)' }, data: [[{ yAxis: M.band[0] }, { yAxis: M.band[1] }]] },
+      markLine: {
+        silent: true, symbol: 'none', label: { show: false },
+        lineStyle: { type: 'dashed', color: 'rgba(61,220,151,.35)', width: 1 },
+        data: [{ yAxis: M.band[0] }, { yAxis: M.band[1] }],
+      },
     }],
-    animation: false,
-  });
+  };
+  if (full) {
+    base.grid = { left: 36, right: 6, top: 6, bottom: 18 };
+    base.xAxis = { ...base.xAxis, axisLabel: { color: '#5d6b8c', fontSize: 10, formatter: '{HH}:{mm}', hideOverlap: true }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false } };
+    base.yAxis = { ...base.yAxis, axisLabel: { color: '#5d6b8c', fontSize: 10 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,.06)' } } };
+    base.animation = false;
+  }
+  chart.setOption(base, { lazyUpdate: !full, notMerge: full });
+  window.__chart = true;
 }
 const s = document.createElement('script');
 s.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js';
 s.onload = () => { initChart(); drawPanel(); texture.needsUpdate = true; };
 document.head.appendChild(s);
 
-// ── 三件：贴图 / 平面 / 面板组（世界坐标锚定）─────────────────────────────
+// ── 贴图 / 平面 / 面板组（世界坐标锚定；@2x 贴图保证 2m 可读）─────────────
 const texture = new THREE.CanvasTexture(cv);
 texture.colorSpace = THREE.SRGBColorSpace;
 texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -424,15 +667,38 @@ texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 const PW_M = 0.78, PH_M = PW_M * PH / PW;      // 世界尺寸（米）—— 与场景 1:1
 const panelMat = new THREE.MeshBasicMaterial({
   map: texture, transparent: true,
-  depthTest: true, depthWrite: false,          // 参与深度测试（会被遮挡），但不破坏透明排序
-  side: THREE.FrontSide,                       // 背面剔除：如同真实海报，从墙后看不到
+  depthTest: true, depthWrite: false,
+  side: THREE.FrontSide,
 });
 const panelMesh = new THREE.Mesh(new THREE.PlaneGeometry(PW_M, PH_M), panelMat);
-panelMesh.renderOrder = 998;                    // 与航点管道同族：晚于场景几何绘制
-panelMesh.position.set(0.35, 1.62, WALL_Z + 0.02);
+panelMesh.renderOrder = 998;
+const PANEL_CENTER = new THREE.Vector3(0.35, 1.62, WALL_Z + 0.02);
+panelMesh.position.copy(PANEL_CENTER);
 scene.add(panelMesh);
 
-// 「世界坐标锚定」视觉线索：从面板垂到地面的锚线 + 地面光晕（让观众一眼看出它锚在空间里）
+// hover 高亮描边（真 3D 描边贴片，非 DOM；挂面板下随姿态移动）
+function makeOutlineTexture() {
+  const o = document.createElement('canvas');
+  o.width = 128; o.height = 128;
+  const oc = o.getContext('2d');
+  oc.strokeStyle = 'rgba(56,208,255,.95)';
+  oc.lineWidth = 5;
+  oc.shadowColor = 'rgba(56,208,255,.9)'; oc.shadowBlur = 8;
+  roundRect(oc, 7, 7, 114, 114, 18);
+  oc.stroke();
+  const t = new THREE.CanvasTexture(o);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const outline = new THREE.Mesh(
+  new THREE.PlaneGeometry(PW_M * 1.05, PH_M * 1.09),
+  new THREE.MeshBasicMaterial({ map: makeOutlineTexture(), transparent: true, opacity: 0, depthWrite: false }),
+);
+outline.renderOrder = 999;
+outline.position.z = -0.004;
+panelMesh.add(outline);
+
+// 「世界坐标锚定」视觉线索：锚线 + 地面光晕
 const anchorLine = new THREE.Mesh(
   new THREE.CylinderGeometry(0.008, 0.008, 1.62, 6),
   new THREE.MeshBasicMaterial({ color: 0x38d0ff, transparent: true, opacity: .35 }),
@@ -447,14 +713,68 @@ pad.rotation.x = -Math.PI / 2;
 pad.position.set(0.35, 0.004, WALL_Z + 0.35);
 scene.add(pad);
 
+// ── 「定位关联商品」浮标（真 3D billboard + 引线 + 商品脉冲环，非 DOM）─────
+function makeCalloutTexture() {
+  const o = document.createElement('canvas');
+  o.width = 512; o.height = 128;
+  const oc = o.getContext('2d');
+  const g = oc.createLinearGradient(0, 0, 0, 128);
+  g.addColorStop(0, 'rgba(11,19,35,.97)'); g.addColorStop(1, 'rgba(8,14,26,.95)');
+  oc.fillStyle = g;
+  roundRect(oc, 8, 24, 496, 80, 22); oc.fill();
+  oc.strokeStyle = 'rgba(56,208,255,.8)'; oc.lineWidth = 4;
+  roundRect(oc, 8, 24, 496, 80, 22); oc.stroke();
+  oc.fillStyle = '#38d0ff';
+  oc.beginPath(); oc.arc(52, 64, 12, 0, Math.PI * 2); oc.fill();
+  oc.fillStyle = '#061018'; oc.font = '700 30px system-ui,"Microsoft YaHei",sans-serif';
+  oc.fillText('◎', 40, 75);
+  oc.fillStyle = '#e8eefc'; oc.font = '600 34px system-ui,"PingFang SC","Microsoft YaHei",sans-serif';
+  oc.fillText('定位关联商品 › 智能温控主机', 84, 76);
+  const t = new THREE.CanvasTexture(o);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const callout = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.56, 0.14),
+  new THREE.MeshBasicMaterial({ map: makeCalloutTexture(), transparent: true, opacity: 0, depthWrite: false }),
+);
+callout.renderOrder = 1000;
+callout.position.set(-1.9, 1.78, -0.5);
+scene.add(callout);
+const leader = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1.9, 1.71, -0.5), new THREE.Vector3(-1.9, 1.32, -0.5)]),
+  new THREE.LineDashedMaterial({ color: 0x38d0ff, dashSize: 0.035, gapSize: 0.025, transparent: true, opacity: 0 }),
+);
+leader.computeLineDistances();
+leader.renderOrder = 1000;
+scene.add(leader);
+
 // HUD 对照卡（现状技术）：DOM + 每帧投影
 const hudCard = document.getElementById('hudCard');
+const hudBadge = document.getElementById('hudBadge');
+const hudDot = document.getElementById('hudDot');
+const hudSrc = document.getElementById('hudSrc');
+function syncHud() {
+  const st = eng.state;
+  document.getElementById('hudT').textContent = `${metricValue('temp').toFixed(1)}℃`;
+  document.getElementById('hudP').textContent = String(Math.round(metricValue('people')));
+  document.getElementById('hudE').textContent = String(Math.round(metricValue('energy')));
+  document.getElementById('hudTime').textContent = fmtClock(eng.updated);
+  hudBadge.textContent = capsule().text;
+  hudBadge.className = `badge badge--${st}`;
+  hudDot.className = st === 'offline' ? 'stale' : st === 'alarm' ? 'alarm' : '';
+  hudSrc.textContent = sourceLabel();
+  const over = (k) => isOver(k, metricValue(k));
+  document.getElementById('hudT').classList.toggle('over', over('temp'));
+  document.getElementById('hudP').classList.toggle('over', over('people'));
+  document.getElementById('hudE').classList.toggle('over', over('energy'));
+}
 
-// ── 模式切换 ─────────────────────────────────────────────────────────────
+// ── 模式说明 / 硬差异 facts ───────────────────────────────────────────────
 const facts = document.getElementById('facts');
 const hint = document.getElementById('hint');
 const HINTS = {
-  surface: '<b>贴墙 Surface</b>：面板是世界坐标系里的真实平面（0.78×0.45 m），固定法向贴墙。<span class="dim">透视正确、被立柱遮挡、背面剔除、进画布截图；鼠标点选靠 raycast。</span>',
+  surface: '<b>贴墙 Surface</b>：面板是世界坐标系里的真实平面（0.78×0.49 m），固定法向贴墙。<span class="dim">透视正确、被立柱遮挡、背面剔除、进画布截图；hover 描边 + 点击定位商品靠 raycast。</span>',
   billboard: '<b>朝向 Billboard</b>：同样是真 3D 平面，但每帧面向相机（KPI 永远正对观众）。<span class="dim">适合指标卡；贴墙感弱于 Surface。</span>',
   hud: '<b>HUD（当前实现）</b>：DOM 卡片 + 每帧把世界坐标投影成屏幕坐标。<span class="dim">排版与交互最方便，但它不在 WebGL 场景里——不被遮挡、无真透视、不进画布截图。</span>',
 };
@@ -472,41 +792,179 @@ function renderFacts() {
     `<span style="opacity:.75">点云遮挡：<span class="no">✘</span>（3DGS 不写深度，物理上不可达）</span>`;
   hint.innerHTML = HINTS[mode];
   hudCard.style.display = mode === 'hud' ? 'block' : 'none';
-  pillar.visible = document.getElementById('cbPillar').checked;
-  cloud.visible = document.getElementById('cbCloud').checked;
+  applySceneToggles();
 }
+
+// ── 控制接线（全部原生控件：Tab 可达 / Enter·Space 可触发）────────────────
+let fadeT0 = 0; const FADE = 200;      // 模式切换 200ms 过渡
 document.getElementById('modeSeg').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b) return;
+  const b = e.target.closest('button'); if (!b || b.dataset.mode === mode) return;
   mode = b.dataset.mode;
+  fadeT0 = performance.now();
+  if (mode === 'hud') {                 // HUD 卡淡入
+    hudCard.style.opacity = '0';
+    requestAnimationFrame(() => { hudCard.style.opacity = '1'; });
+  }
   [...e.currentTarget.children].forEach((x) => x.classList.toggle('is-on', x === b));
   renderFacts();
+  occDirty = true;
 });
-document.getElementById('cbPillar').addEventListener('change', renderFacts);
-document.getElementById('cbCloud').addEventListener('change', renderFacts);
-document.getElementById('cbLive').addEventListener('change', (e) => { live = e.target.checked; });
-renderFacts();
+function applySceneToggles() {
+  pillar.visible = document.getElementById('cbPillar').checked;
+  cloud.visible = document.getElementById('cbCloud').checked;
+  grid.visible = document.getElementById('cbGrid').checked;
+}
+document.getElementById('cbPillar').addEventListener('change', () => { applySceneToggles(); occDirty = true; });
+document.getElementById('cbCloud').addEventListener('change', applySceneToggles);
+document.getElementById('cbGrid').addEventListener('change', applySceneToggles);
 
-// ── 数据刷新（2s）────────────────────────────────────────────────────────
-function tickData() {
-  data.t = +(22 + Math.sin(performance.now() / 9000) * 2).toFixed(1);
-  data.p = Math.round(126 + Math.sin(performance.now() / 13000) * 16);
-  data.e = +(316 + Math.sin(performance.now() / 7000) * 28).toFixed(0);
-  data.tHist = [...data.tHist.slice(1), data.t];
-  data.updated = new Date();
-  if (chart) chart.setOption({ series: [{ data: data.tHist }] });
+// 数据场景（四态）
+function setState(next) {
+  if (next === eng.state) return;
+  const was = eng.state;
+  eng.state = next;
+  if (next === 'offline') eng.staleSince = performance.now();
+  else if (was === 'offline') { eng.staleSince = 0; tick(); }
+  else tick();
+  drawPanel(); texture.needsUpdate = true; syncHud();
+}
+document.getElementById('stateSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  [...e.currentTarget.children].forEach((x) => x.classList.toggle('is-on', x === b));
+  setState(b.dataset.state);
+});
+// 模拟时段（人数基线：午峰 / 闭馆回落演示）
+document.getElementById('selHour').addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (v === 'auto') eng.hourOverride = null;
+  else { eng.hourOverride = +v; eng.hourSetAt = Date.now(); }
+  eng.people = dayProfile(hourFloat(Date.now()));   // 立即对齐基线，方便观察
+  tick();
+});
+// 刷新率 + 暂停
+let tickTimer = 0;
+function startTicker() {
+  clearInterval(tickTimer);
+  tickTimer = setInterval(tick, eng.refreshMs);
+}
+document.getElementById('selRate').addEventListener('change', (e) => {
+  eng.refreshMs = +e.target.value;
+  if (!eng.paused) startTicker();
+  drawPanel(); texture.needsUpdate = true;
+});
+document.getElementById('cbPause').addEventListener('change', (e) => {
+  eng.paused = e.target.checked;
+  drawPanel(); texture.needsUpdate = true; syncHud();
+});
+// 断连角标每秒走字
+setInterval(() => {
+  if (eng.state === 'offline') { drawPanel(); texture.needsUpdate = true; syncHud(); }
+}, 1000);
+
+// ── 数据刷新循环 ──────────────────────────────────────────────────────────
+function tick() {
+  if (eng.state === 'offline' || eng.paused) return;   // 断连/暂停：停止取数，保留上一帧
+  const ts = Date.now();
+  stepTemp(ts / 1000); stepPeople(ts); stepEnergy();
+  pushHist(ts);
+  eng.updated = ts; eng.beatAt = performance.now();
+  applyChartOption(false);
   drawPanel();
   texture.needsUpdate = true;
-  // HUD 卡同步
-  document.getElementById('hudT').textContent = `${data.t.toFixed(1)}℃`;
-  document.getElementById('hudP').textContent = String(data.p);
-  document.getElementById('hudE').textContent = String(data.e);
-  document.getElementById('hudTime').textContent = data.updated.toLocaleTimeString('zh-CN', { hour12: false });
+  syncHud();
 }
-drawPanel();
-tickData();
-setInterval(() => { if (live) tickData(); }, 2000);
+drawPanel(); texture.needsUpdate = true; syncHud(); renderFacts(); startTicker();
 
-// ── 每帧：billboard 朝向 / HUD 投影 / 点云轻微呼吸 ─────────────────────────
+// ── 遮挡率实测（射线采样面板矩形，验收 ≥20%）─────────────────────────────
+const occVal = document.getElementById('occVal');
+let occDirty = true, lastOcc = 0;
+function occluders() { return pillar.visible ? [panelMesh, p1, p2] : [panelMesh]; }
+function measureOcclusion() {
+  if (mode === 'hud') return null;
+  const NX = 44, NY = 28;
+  const p = new THREE.Vector3(), n = new THREE.Vector2(), rc = new THREE.Raycaster();
+  const occ = occluders();
+  let hitPillar = 0, tot = 0;
+  for (let i = 0; i < NX; i++) for (let j = 0; j < NY; j++) {
+    p.set(((i + .5) / NX - .5) * PW_M, ((j + .5) / NY - .5) * PH_M, 0);
+    panelMesh.localToWorld(p);
+    p.project(camera);
+    if (p.z > 1) continue;
+    n.set(p.x, p.y);
+    rc.setFromCamera(n, camera);
+    const hs = rc.intersectObjects(occ, false);
+    if (!hs.length) continue;
+    tot++;
+    if (hs[0].object !== panelMesh) hitPillar++;
+  }
+  return tot ? hitPillar / tot : 0;
+}
+function refreshOcclusion() {
+  const now = performance.now();
+  if (!occDirty || now - lastOcc < 250) return;
+  occDirty = false; lastOcc = now;
+  const r = measureOcclusion();
+  if (r == null) { occVal.textContent = '--（HUD 不参与深度）'; occVal.style.color = ''; return; }
+  occVal.textContent = `${(r * 100).toFixed(1)}%`;
+  occVal.style.color = r >= .2 ? 'var(--ok)' : '#ff9f43';
+}
+controls.addEventListener('end', () => { occDirty = true; });
+
+// ── 2m 验收机位 ───────────────────────────────────────────────────────────
+const distVal = document.getElementById('distVal');
+document.getElementById('btnCam').addEventListener('click', () => {
+  const dir = new THREE.Vector3(0.62, 0.17, 1.9).normalize();
+  camera.position.copy(PANEL_CENTER.clone().add(dir.multiplyScalar(2.0)));
+  controls.target.copy(PANEL_CENTER);
+  controls.update();
+  occDirty = true;
+});
+
+// ── 面板 raycast 交互：hover 描边 / 页签切换 / 点击定位商品 ────────────────
+const ray = new THREE.Raycaster(), pn = new THREE.Vector2();
+let hoverPanel = false, hoverTab = null, downAt = null;
+let calloutUntil = 0, ringUntil = 0;
+function pickPanel(e) {
+  if (mode === 'hud') return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  pn.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(pn, camera);
+  const hs = ray.intersectObject(panelMesh, false);
+  return hs.length ? hs[0] : null;
+}
+function uvToDesign(h) { return { x: h.uv.x * PW, y: (1 - h.uv.y) * PH }; }
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const h = pickPanel(e);
+  hoverPanel = !!h;
+  renderer.domElement.style.cursor = h ? 'pointer' : 'grab';
+  hoverTab = null;
+  if (h) {
+    const d = uvToDesign(h);
+    hoverTab = (hit.tabs.find((t) => d.x >= t.x && d.x <= t.x + t.w && d.y >= t.y && d.y <= t.y + t.h) || {}).id || null;
+  }
+});
+renderer.domElement.addEventListener('pointerleave', () => { hoverPanel = false; hoverTab = null; });
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt) return;
+  const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
+  downAt = null;
+  if (moved > 6) return;                       // 拖拽相机不算点击
+  const h = pickPanel(e);
+  if (!h) return;
+  const d = uvToDesign(h);
+  const tab = hit.tabs.find((t) => d.x >= t.x && d.x <= t.x + t.w && d.y >= t.y && d.y <= t.y + t.h);
+  if (tab) {                                   // 命中页签 → 切图表指标
+    chartMetric = tab.id;
+    applyChartOption(false); drawPanel(); texture.needsUpdate = true;
+  } else {                                     // 面板主体 → 定位关联商品
+    calloutUntil = performance.now() + 4200;
+    ringUntil = performance.now() + 1800;
+    product.material.emissiveIntensity = 0.9;
+  }
+});
+
+// ── 每帧：过渡 / billboard / HUD 投影 / 浮标 / 点云呼吸 ────────────────────
 const v = new THREE.Vector3();
 const clock = new THREE.Clock();
 let fpsAcc = 0, fpsN = 0;
@@ -515,48 +973,65 @@ const fpsEl = document.getElementById('fps');
 function frame() {
   requestAnimationFrame(frame);
   const dt = clock.getDelta();
+  const now = performance.now();
   controls.update();
   product.rotation.y += dt * 0.5;
 
+  panelMat.opacity = Math.min(1, (now - fadeT0) / FADE);          // 200ms 模式过渡
+  outline.material.opacity += ((hoverPanel ? 1 : 0) - outline.material.opacity) * Math.min(1, dt * 12);
+
   if (mode === 'billboard') {
-    panelMesh.quaternion.copy(camera.quaternion);           // 面向相机
+    panelMesh.quaternion.copy(camera.quaternion);
     panelMesh.position.z = WALL_Z + 0.02;
   } else if (mode === 'surface') {
-    panelMesh.quaternion.set(0, 0, 0, 1);                    // 固定法向（贴墙）
+    panelMesh.quaternion.set(0, 0, 0, 1);
   }
 
-  // HUD 卡：世界坐标 → 屏幕坐标（现状技术，仅作对照）
   if (mode === 'hud') {
     v.copy(panelMesh.position).project(camera);
-    const sx = (v.x * 0.5 + 0.5) * innerWidth;
-    const sy = (-v.y * 0.5 + 0.5) * innerHeight;
+    const sx = (v.x * .5 + .5) * innerWidth, sy = (-v.y * .5 + .5) * innerHeight;
     const dist = camera.position.distanceTo(panelMesh.position);
-    const k = Math.max(0.7, Math.min(1.25, 4 / Math.max(1, dist)));
+    const k = Math.max(.7, Math.min(1.25, 4 / Math.max(1, dist)));
     hudCard.style.left = `${sx - 144 * k}px`;
     hudCard.style.top = `${sy - 60 * k}px`;
     hudCard.style.transform = `scale(${k})`;
     hudCard.style.transformOrigin = 'top left';
     hudCard.style.opacity = v.z < 1 ? '1' : '0';
-    panelMesh.visible = false;                               // HUD 模式不画 3D 面板
+    panelMesh.visible = false;
+    callout.visible = leader.visible = false;
   } else {
     panelMesh.visible = true;
+    callout.visible = leader.visible = true;
   }
+
+  const co = Math.max(0, Math.min(1, (calloutUntil - now) / 400));   // 浮标淡入淡出
+  callout.material.opacity = co; leader.material.opacity = co * .8;
+  if (co > 0) callout.quaternion.copy(camera.quaternion);
+  const re = Math.max(0, Math.min(1, (ringUntil - now) / 1800));
+  ring.material.opacity = re * (.35 + .35 * Math.sin(now / 120));
+  product.material.emissiveIntensity *= Math.pow(.02, dt);
 
   renderer.render(scene, camera);
 
   fpsAcc += dt; fpsN++;
-  if (fpsAcc > 0.5) { fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps`; fpsAcc = 0; fpsN = 0; }
+  if (fpsAcc > .5) {
+    fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps`;
+    distVal.textContent = `${camera.position.distanceTo(PANEL_CENTER).toFixed(2)} m`;
+    fpsAcc = 0; fpsN = 0;
+  }
+  refreshOcclusion();
 }
 frame();
 
 // ── 画布截图对比（硬证据）─────────────────────────────────────────────────
 document.getElementById('btnShot').addEventListener('click', () => {
-  renderer.render(scene, camera);                            // 确保 buffer 最新
+  renderer.render(scene, camera);
   const url = renderer.domElement.toDataURL('image/png');
   document.getElementById('shotImg').src = url;
+  const occ = mode === 'hud' ? null : measureOcclusion();
   document.getElementById('shotCap').textContent = mode === 'hud'
     ? '当前是 HUD 模式：请注意画面里没有面板——它只是浮在网页上层，导出/录屏/海报里都不会出现。'
-    : '当前是真 3D 模式：面板出现在画面里（且被立柱遮挡），导出、录屏、海报与观众看到的一致。';
+    : `当前是真 3D 模式：面板出现在画面里（立柱遮挡率 ${(occ * 100).toFixed(1)}%），导出、录屏、海报与观众看到的一致。`;
   document.getElementById('shot').style.display = 'flex';
 });
 document.getElementById('shotCls').addEventListener('click', () => {
@@ -569,6 +1044,23 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+
+// ── 自动化验证 API（Playwright 用）────────────────────────────────────────
+window.__proto = {
+  setMode: (m) => document.querySelector(`#modeSeg [data-mode="${m}"]`)?.click(),
+  setState: (st) => document.querySelector(`#stateSeg [data-state="${st}"]`)?.click(),
+  setMetric: (k) => { chartMetric = k; applyChartOption(false); drawPanel(); texture.needsUpdate = true; },
+  occlusion: measureOcclusion,
+  camDist: () => camera.position.distanceTo(PANEL_CENTER),
+  goVerifyCam: () => document.getElementById('btnCam').click(),
+  staleSeconds: () => (eng.state === 'offline' ? (performance.now() - eng.staleSince) / 1000 : 0),
+  snapshot: () => { renderer.render(scene, camera); return renderer.domElement.toDataURL('image/png'); },
+  openShot: () => document.getElementById('btnShot').click(),
+  closeShot: () => document.getElementById('shotCls').click(),
+  get state() { return eng.state; },
+  get mode() { return mode; },
+};
+window.__ready = true;
 </script>
 </body>
 </html>
