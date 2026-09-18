@@ -197,6 +197,51 @@ async def test_panel_frame_publish_token_and_server_ts(db):
     assert frame2 is not None and frame2.get("server_ts")
 
 
+async def test_panel_frame_persists_and_history(db, monkeypatch):
+    """P2（数据源处理设计 §7）：成功帧白名单字段自动落库 → panel-history 回填。"""
+    panels = [{
+        "id": "p1", "component": "line", "instanceId": "inst-1", "anchor": [0, 1, 0],
+        "binding": {"datasourceId": "ds-1",
+                    "fields": [{"label": "温度", "path": "env.temperature", "unit": "℃"}]},
+    }]
+    async def fake_fetch_raw(_ds):
+        return {"env": {"temperature": 22.5, "secret": "x"}}, None
+    monkeypatch.setattr(svc, "fetch_raw", fake_fetch_raw)
+    await _seed_published_scene(db, panels)
+
+    frame = await svc.get_public_panel_frame(db, "s1", "p1")
+    assert frame is not None and frame["fallback"] is False
+    assert frame["data"]["温度"] == 22.5 and frame.get("server_ts")
+
+    hist = await svc.get_public_panel_history(db, "s1", "p1", 5)
+    assert hist is not None and hist.get("server_ts")
+    s = hist["series"][0]
+    assert s["label"] == "温度" and s["unit"] == "℃" and s["path"] == "env.temperature"
+    assert len(s["points"]) == 1 and s["points"][0]["value"] == 22.5
+
+    # 白名单外（secret）路径绝不入库；绑定路径恰好 1 点
+    from app.models.metric_series import MetricSeries
+    res = await db.execute(select(MetricSeries).where(MetricSeries.metric == "env.secret"))
+    assert res.scalars().all() == []
+    res2 = await db.execute(select(MetricSeries).where(MetricSeries.metric == "env.temperature"))
+    assert len(res2.scalars().all()) == 1
+    # 面板不存在 → None
+    assert await svc.get_public_panel_history(db, "s1", "p-none") is None
+
+
+def test_sliding_window_limiter():
+    """P2 限流器：窗口内超限拒绝 / key 隔离 / 滑出窗口恢复。"""
+    from app.services.rate_limit import SlidingWindowLimiter
+    lim = SlidingWindowLimiter(max_events=3, window_seconds=60)
+    t0 = 1000.0
+    assert lim.hit("ip1", now=t0)
+    assert lim.hit("ip1", now=t0 + 1)
+    assert lim.hit("ip1", now=t0 + 2)
+    assert not lim.hit("ip1", now=t0 + 3)      # 第 4 次 → 拒绝
+    assert lim.hit("ip2", now=t0 + 3)          # 其它 key 独立计数
+    assert lim.hit("ip1", now=t0 + 61)         # 窗口滑出 → 恢复放行
+
+
 async def test_save_roundtrip_panels(db):
     scene = Scene(id="s2", name="草稿2", status="draft", version=1)
     db.add(scene)

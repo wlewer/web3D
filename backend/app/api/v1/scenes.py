@@ -24,7 +24,7 @@ from typing import Any, Dict, Optional
 import os
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,7 @@ from app.schemas.scene import (
     SceneSave,
 )
 from app.services import scene_service as svc
+from app.services.rate_limit import PANEL_RATE_LIMITER
 
 router = APIRouter(prefix="/scenes", tags=["展厅场景"])
 
@@ -142,6 +143,7 @@ async def get_public_manifest(scene_id: str, db: AsyncSession = Depends(get_db))
 )
 async def get_public_panel_frame(
     scene_id: str,
+    request: Request,
     panel_id: str = Query(description="面板 id（必须存在于发布快照 panels 中）"),
     token: Optional[str] = Query(default=None, description="发布令牌（场景设置 publish_token 后必填）"),
     db: AsyncSession = Depends(get_db),
@@ -155,10 +157,33 @@ async def get_public_panel_frame(
       ③ datasourceId 不可枚举 —— 只代理快照面板绑定的数据源；
       ④ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200。
     """
+    if not PANEL_RATE_LIMITER.hit(f"pf:{request.client.host if request.client else 'unknown'}"):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
     frame = await svc.get_public_panel_frame(db, scene_id, panel_id, token)
     if frame is None:
         raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
     return {"success": True, "data": frame}
+
+
+@router.get(
+    "/public/{scene_id}/panel-history",
+    summary="已发布场景数据面板历史序列（匿名，P2 断连重连回填）",
+)
+async def get_public_panel_history(
+    scene_id: str,
+    request: Request,
+    panel_id: str = Query(description="面板 id（必须存在于发布快照 panels 中）"),
+    minutes: int = Query(default=5, ge=1, le=60, description="历史窗长（分钟，1-60，缺省 5）"),
+    token: Optional[str] = Query(default=None, description="发布令牌（场景设置 publish_token 后必填）"),
+    db: AsyncSession = Depends(get_db),
+):
+    """返回面板绑定字段在最近 N 分钟的时序点（来自 panel-frame 成功帧的自动落点）。"""
+    if not PANEL_RATE_LIMITER.hit(f"ph:{request.client.host if request.client else 'unknown'}"):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    result = await svc.get_public_panel_history(db, scene_id, panel_id, minutes, token)
+    if result is None:
+        raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
+    return {"success": True, "data": result}
 
 
 @router.get(

@@ -99,6 +99,26 @@ async function fetchPanelFrame(sceneId: string, panelId: string, signal?: AbortS
   return payload?.data ?? null;
 }
 
+interface HistorySeries {
+  label: string;
+  path: string;
+  unit?: string | null;
+  points: { ts: string | null; value: number }[];
+}
+
+/** 匿名取历史序列（P2 回填：面板折线一次性补满最近 5 分钟窗口） */
+async function fetchPanelHistory(sceneId: string, panelId: string, signal?: AbortSignal): Promise<HistorySeries[] | null> {
+  const qs = new URLSearchParams({ panel_id: panelId, minutes: '5' });
+  if (PUBLISH_TOKEN) qs.set('token', PUBLISH_TOKEN);
+  const url = buildApiUrl(
+    `/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-history?${qs.toString()}`,
+  );
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
+  const payload = (await resp.json()) as { data?: { series?: HistorySeries[] } };
+  return payload?.data?.series ?? null;
+}
+
 /** 主槽位取值：优先映射槽位（frame.data[label]），回退原始路径（frame.raw[path]） */
 function primaryValue(panel: ManifestPanel, frame: FramePayload | null): { v: unknown; unit?: string } {
   const f = panel.binding.fields[0];
@@ -192,6 +212,25 @@ function PanelCard({
       if (timer) window.clearTimeout(timer);
     };
   }, [sceneId, panel.id, panel.binding.refreshMs, panel.component, paused]);
+
+  // P2 历史回填：折线面板挂载时一次拉最近窗口，断连重连后折线即刻补满（不打断实时轮询）
+  useEffect(() => {
+    if (panel.component !== 'line') return;
+    const ctrl = new AbortController();
+    fetchPanelHistory(sceneId, panel.id, ctrl.signal)
+      .then((series) => {
+        if (!series?.length) return;
+        const primary = panel.binding.fields[0];
+        const hit = series.find((s) => s.path === primary?.path) || series[0];
+        const vals = (hit.points || []).map((p) => p.value).filter(Number.isFinite).slice(-40);
+        if (vals.length >= 2) {
+          historyRef.current = vals;
+          setHistory(vals);
+        }
+      })
+      .catch(() => { /* 历史不可得则从零攒点 */ });
+    return () => ctrl.abort();
+  }, [sceneId, panel.id, panel.component, panel.binding.fields]);
 
   const primary = panel.binding.fields[0];
   const { v, unit } = primaryValue(panel, frame);

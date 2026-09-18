@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -32,7 +32,8 @@ from app.models.datasource import TwinDatasource
 from app.models.scene import Scene, SceneAnnotation, SceneInstance
 from app.models.user import User
 from app.schemas.scene import SceneCreate, SceneSave
-from app.services.dashboard_frame_service import build_frame, fallback_raw, fetch_raw
+from app.services.dashboard_frame_service import build_frame, fallback_raw, fetch_raw, resolve_json_path
+from app.services.metric_series_service import append_points, query_series
 from app.services.scene_manifest import build_manifest, validate_for_publish
 
 DEFAULT_CRUISE = {"enabled": False, "intervalMs": 4000}
@@ -524,4 +525,109 @@ async def get_public_panel_frame(
 
     # server_ts：前端「3s 无帧 → 数据已过期」判定的时钟基准（数据源处理设计 §4.2）
     frame["server_ts"] = _now().isoformat()
+    # 成功帧落时序库（P2 历史回填数据源）：只写绑定字段白名单路径，演示帧绝不入库
+    await _persist_panel_points(db, frame, fields, panel_id, ds)
     return frame
+
+
+async def _persist_panel_points(
+    db: AsyncSession,
+    frame: Dict[str, Any],
+    fields: Optional[List[Dict[str, Any]]],
+    panel_id: str,
+    ds: Optional[TwinDatasource],
+) -> None:
+    """把面板成功帧的绑定字段（白名单路径）写入 metric_series，供历史窗回填。
+
+    - 只写 binding.fields 声明的路径（非数值/布尔跳过）→ 表体积与绑定字段数成正比；
+    - metric = 原始路径（如 env.temperature），与 /dashboard 侧同键；
+    - 任何异常只记日志，绝不影响取帧响应（永不白屏铁律）。
+    """
+    try:
+        if frame.get("fallback") or not fields:
+            return
+        raw = frame.get("raw")
+        if not isinstance(raw, dict):
+            return
+        pts = []
+        for f in fields:
+            path = str((f or {}).get("path") or "").strip()
+            if not path:
+                continue
+            v = resolve_json_path(raw, path)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                continue
+            pts.append({
+                "metric": path,
+                "value": float(v),
+                "entity_id": panel_id,
+                "datasource_id": ds.id if ds else None,
+                "tenant_id": None,
+                "ts": _now(),
+            })
+        if pts:
+            await append_points(db, pts)
+    except Exception as e:  # noqa: BLE001 —— 落库失败不影响取帧
+        logger.warning(f"[ScenesAPI] 面板帧落时序库失败 panel={panel_id}: {e}")
+
+
+async def get_public_panel_history(
+    db: AsyncSession,
+    scene_id: str,
+    panel_id: str,
+    minutes: int = 5,
+    token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """已发布场景数据面板的历史序列（匿名可读，P2 历史回填）。
+
+    - 与 get_public_panel_frame 同款安全闸：发布白名单 + publish_token + 字段白名单；
+    - 数据源：metric_series（panel-frame 成功帧自动落点）；
+    - 返回按绑定 label 分组的序列，前端断连重连后一次补满折线。
+    """
+    published = await get_published_manifest(db, scene_id)
+    if published is None:
+        return None
+    scene = await db.get(Scene, scene_id)
+    required_token = (scene.publish_token if scene else None) or None
+    if required_token and not secrets.compare_digest(str(token or "").strip(), required_token):
+        raise HTTPException(status_code=403, detail="面板取数令牌无效或已过期")
+
+    manifest = published.get("data") or {}
+    panel = next(
+        (p for p in (manifest.get("panels") or []) if str(p.get("id")) == str(panel_id)),
+        None,
+    )
+    if panel is None:
+        return None
+
+    binding = panel.get("binding") or {}
+    ds_id = str(binding.get("datasourceId") or "").strip() or None
+    until = _now()
+    since = until - timedelta(minutes=max(1, min(60, int(minutes or 5))))
+
+    series: List[Dict[str, Any]] = []
+    for f in binding.get("fields") or []:
+        path = str((f or {}).get("path") or "").strip()
+        if not path:
+            continue
+        try:
+            pts = await query_series(
+                db, entity_id=panel_id, metric=path, datasource_id=ds_id,
+                tenant_id=None, since=since, until=until, max_points=120,
+            )
+        except Exception as e:  # noqa: BLE001 —— 查询失败该序列置空，不影响其它字段
+            logger.warning(f"[ScenesAPI] 面板历史查询失败 panel={panel_id} path={path}: {e}")
+            pts = []
+        series.append({
+            "label": str((f or {}).get("label") or path),
+            "path": path,
+            "unit": (f or {}).get("unit"),
+            "points": [
+                {
+                    "ts": p["ts"].isoformat() if isinstance(p.get("ts"), datetime) else p.get("ts"),
+                    "value": p.get("value"),
+                }
+                for p in pts if isinstance(p.get("value"), (int, float))
+            ],
+        })
+    return {"series": series, "server_ts": _now().isoformat()}
