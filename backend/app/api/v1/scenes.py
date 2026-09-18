@@ -20,7 +20,7 @@
 字段大小写：本路由**直接输出 camelCase**（与前端 SceneDocument 对齐，
 同时让 axios 拦截器幂等、避免响应体积翻倍）—— 详见 app/schemas/scene.py 文件头。
 """
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import os
 import uuid
 
@@ -143,17 +143,19 @@ async def get_public_manifest(scene_id: str, db: AsyncSession = Depends(get_db))
 async def get_public_panel_frame(
     scene_id: str,
     panel_id: str = Query(description="面板 id（必须存在于发布快照 panels 中）"),
+    token: Optional[str] = Query(default=None, description="发布令牌（场景设置 publish_token 后必填）"),
     db: AsyncSession = Depends(get_db),
 ):
     """
     前台展厅「空间锚定数据面板」的唯一取数口（2026-09-18）。
 
-    ★ 三条安全/可用性铁律（服务层同款）：
+    ★ 四条安全/可用性铁律（服务层同款）：
       ① 发布快照即白名单 —— panel_id 不在快照中 → 404（不泄露存在性）；
-      ② datasourceId 不可枚举 —— 只代理快照面板绑定的数据源；
-      ③ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200。
+      ② publish_token —— 场景设置令牌后必须携带匹配 token，否则 403；
+      ③ datasourceId 不可枚举 —— 只代理快照面板绑定的数据源；
+      ④ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200。
     """
-    frame = await svc.get_public_panel_frame(db, scene_id, panel_id)
+    frame = await svc.get_public_panel_frame(db, scene_id, panel_id, token)
     if frame is None:
         raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
     return {"success": True, "data": frame}

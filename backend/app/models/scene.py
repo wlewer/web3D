@@ -60,6 +60,9 @@ class Scene(Base):
     # —— 发布快照（前台只读消费的冻结清单，与草稿解耦）——
     published_manifest = Column(JSON, nullable=True)
     published_at = Column(DateTime(timezone=True), nullable=True)
+    # 匿名取帧令牌（数据源处理设计 v1.0 §5.1）：发布时生成，发布者随展厅链接分发；
+    # NULL = 不校验（历史场景灰度兼容），一旦设置 panel-frame 必须携带匹配 token
+    publish_token = Column(String(64), nullable=True)
 
     # —— 乐观锁：整集保存计数（前端带回 version，冲突返回 409）——
     version = Column(Integer, default=1, nullable=False)

@@ -14,7 +14,10 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
 import pytest_asyncio
+from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
@@ -121,12 +124,13 @@ def test_manifest_without_panels_omits_key():
 
 # ==================== 匿名白名单代理取帧 ====================
 
-async def _seed_published_scene(db, panels, ds_active=True):
+async def _seed_published_scene(db, panels, ds_active=True, publish_token=None):
     ds = TwinDatasource(id="ds-1", name="温控", type="ws", config_enc="", is_active=ds_active)
     db.add(ds)
     scene = Scene(
         id="s1", name="展厅", status="published", version=2,
         panels=panels,
+        publish_token=publish_token,
         published_manifest=build_manifest(
             _scene(panels),
             [_INST],
@@ -160,6 +164,37 @@ async def test_panel_frame_whitelist_and_fallback(db):
     db.add(draft)
     await db.commit()
     assert await svc.get_public_panel_frame(db, "s-draft", "p1") is None
+
+
+async def test_panel_frame_publish_token_and_server_ts(db):
+    """P1（数据源处理设计 v1.0 §5）：设置 publish_token 后强制校验；帧带 server_ts。"""
+    panels = [{
+        "id": "p1", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+        "binding": {"datasourceId": "ds-1",
+                    "fields": [{"label": "温度", "path": "env.temperature"}]},
+    }]
+    await _seed_published_scene(db, panels, publish_token="T0K3N")
+
+    # 无 token / 错 token → 403（防 scene_id/panel_id 遍历）
+    with pytest.raises(HTTPException) as no_tok:
+        await svc.get_public_panel_frame(db, "s1", "p1")
+    assert no_tok.value.status_code == 403
+    with pytest.raises(HTTPException) as bad_tok:
+        await svc.get_public_panel_frame(db, "s1", "p1", "wrong")
+    assert bad_tok.value.status_code == 403
+
+    # 正确 token → 通过；永不白屏（演示帧）+ server_ts（前端断连判定基准）
+    frame = await svc.get_public_panel_frame(db, "s1", "p1", "T0K3N")
+    assert frame is not None and frame["fallback"] is True
+    assert frame.get("server_ts")
+
+    # 未设置令牌的场景不校验（历史场景灰度兼容）：清空令牌后免 token 直取
+    res = await db.execute(select(Scene).where(Scene.id == "s1"))
+    sc = res.scalars().first()
+    sc.publish_token = None
+    await db.commit()
+    frame2 = await svc.get_public_panel_frame(db, "s1", "p1")
+    assert frame2 is not None and frame2.get("server_ts")
 
 
 async def test_save_roundtrip_panels(db):

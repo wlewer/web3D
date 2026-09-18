@@ -27,12 +27,25 @@ import type { ManifestPanel } from './manifestClient';
 /** 面板可视距离上限（米）：超过即隐藏（离屏护栏，避免远处一堆小字还白白取数） */
 const MAX_VISIBLE_DISTANCE_M = 30;
 
+/** 匿名取帧令牌：展厅分享链接 ?pt=…（场景设置 publish_token 后必须携带，未设置不校验） */
+const PUBLISH_TOKEN = (() => {
+  try {
+    return new URLSearchParams(window.location.search).get('pt') || '';
+  } catch {
+    return '';
+  }
+})();
+
+/** 断连判定阈值（数据源处理设计 v1.0 §4.2）：超时未续帧 →「数据已过期」并冻结上一帧 */
+const STALE_AFTER_MS = 5000;
+
 interface FramePayload {
   data: Record<string, unknown> | null;
   raw: Record<string, unknown> | null;
   fallback: boolean;
   error: string | null;
   updated_at: string | null;
+  server_ts?: string | null;
 }
 
 /** 点路径取值（与后端 dashboard_frame_service.resolve_json_path 同语义） */
@@ -64,10 +77,12 @@ function formatValue(v: unknown, unit?: string): string {
   return `${v}${unit ? ` ${unit}` : ''}`;
 }
 
-/** 匿名取一帧（面板必须在发布快照中；404 = 未发布/面板不存在） */
+/** 匿名取一帧（面板必须在发布快照中；404=未发布/面板不存在，403=令牌无效） */
 async function fetchPanelFrame(sceneId: string, panelId: string, signal?: AbortSignal): Promise<FramePayload | null> {
+  const qs = new URLSearchParams({ panel_id: panelId });
+  if (PUBLISH_TOKEN) qs.set('token', PUBLISH_TOKEN);
   const url = buildApiUrl(
-    `/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?panel_id=${encodeURIComponent(panelId)}`,
+    `/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?${qs.toString()}`,
   );
   const resp = await fetch(url, { signal });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -85,11 +100,21 @@ function primaryValue(panel: ManifestPanel, frame: FramePayload | null): { v: un
   return { v: raw ?? null, unit: f.unit };
 }
 
-/** 取数标签：fallback 帧显示「演示数据」，正常帧显示更新时刻 */
-function frameBadge(frame: FramePayload | null): string {
+function formatStale(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** 取数标签：fallback→演示数据；超时未续帧→数据已过期（冻结上一帧）；正常→更新时刻 */
+function frameBadge(frame: FramePayload | null, lastOkAt: number, now: number): string {
   if (!frame) return '加载中…';
   if (frame.fallback) return '演示数据';
-  const t = frame.updated_at ? new Date(frame.updated_at) : null;
+  if (now - lastOkAt > STALE_AFTER_MS) return `数据已过期 ${formatStale(now - lastOkAt)}`;
+  const t = frame.server_ts
+    ? new Date(frame.server_ts)
+    : frame.updated_at
+      ? new Date(frame.updated_at)
+      : null;
   return t && !Number.isNaN(t.getTime()) ? `更新 ${t.toLocaleTimeString('zh-CN', { hour12: false })}` : '已更新';
 }
 
@@ -110,6 +135,14 @@ function PanelCard({
   const [frame, setFrame] = useState<FramePayload | null>(null);
   const [history, setHistory] = useState<number[]>([]);
   const historyRef = useRef<number[]>([]);
+  const lastOkAtRef = useRef<number>(Date.now());
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  // 断连走字：每秒刷新一次本地时钟（驱动「数据已过期 mm:ss」角标）
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (paused) return; // 离屏护栏：不可见即暂停取数
@@ -121,6 +154,7 @@ function PanelCard({
       try {
         const f = await fetchPanelFrame(sceneId, panel.id, ctrl.signal);
         if (!stopped && f) {
+          lastOkAtRef.current = Date.now();
           setFrame(f);
           if (panel.component === 'line') {
             const { v } = primaryValue(panel, f);
@@ -148,6 +182,7 @@ function PanelCard({
   const primary = panel.binding.fields[0];
   const { v, unit } = primaryValue(panel, frame);
   const isDemo = !!frame?.fallback;
+  const isStale = !!frame && !isDemo && nowTick - lastOkAtRef.current > STALE_AFTER_MS;
   const errText = !isDemo && frame?.error ? frame.error : null;
 
   // line 组件：把历史画成 96×28 的 sparkline（零依赖，不为此引入图表库）
@@ -162,10 +197,10 @@ function PanelCard({
   }
 
   return (
-    <div className={`sr-panel-card${active ? ' is-active' : ''}${isDemo ? ' is-demo' : ''}`}>
+    <div className={`sr-panel-card${active ? ' is-active' : ''}${isDemo ? ' is-demo' : ''}${isStale ? ' is-stale' : ''}`}>
       <div className="sr-panel-card__head">
         <span className="sr-panel-card__title">{panel.title || '数据面板'}</span>
-        <span className="sr-panel-card__badge">{frameBadge(frame)}</span>
+        <span className="sr-panel-card__badge">{frameBadge(frame, lastOkAtRef.current, nowTick)}</span>
       </div>
 
       {panel.component === 'line' && spark ? (

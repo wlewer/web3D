@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -404,6 +405,8 @@ async def publish_scene(db: AsyncSession, user: User, scene_id: str) -> Dict[str
     scene.published_at = _now()
     scene.status = "published"
     scene.version = int(scene.version or 1) + 1
+    # 匿名取帧令牌：每次发布轮换（泄露可重发布刷新），发布者随展厅链接分发
+    scene.publish_token = secrets.token_urlsafe(32)
     await db.commit()
     await db.refresh(scene)
 
@@ -411,6 +414,7 @@ async def publish_scene(db: AsyncSession, user: User, scene_id: str) -> Dict[str
         "version": int(scene.version or 1),
         "instanceCount": len(manifest.get("products") or []),
         "hotspotCount": int((manifest.get("stats") or {}).get("hotspotCount") or 0),
+        "publishToken": scene.publish_token,
     }
 
 
@@ -452,25 +456,35 @@ async def get_live_manifest(db: AsyncSession, user: User, scene_id: str) -> Dict
 # 数据面板：匿名白名单代理取帧（2026-09-18）
 # ==========================================================================
 async def get_public_panel_frame(
-    db: AsyncSession, scene_id: str, panel_id: str
+    db: AsyncSession, scene_id: str, panel_id: str, token: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
     """已发布场景的数据面板取一帧（匿名可读，**永不白屏**）。
 
     ★ 安全设计（对应融合方案 §5.6-1，本端点是数据面板价值链的总闸）：
       ① **发布快照即白名单**：只认 `published_manifest.panels` 里存在的面板，
         草稿 / 未发布 / 面板不存在一律返回 None（API 层转 404，不泄露存在性）；
-      ② **datasourceId 不可枚举**：只允许快照面板绑定的数据源 id —— 匿名调用者
+      ② **publish_token**（数据源处理设计 v1.0 §5.2）：场景设置令牌后必须携带
+        匹配 token，否则 403（防 scene_id/panel_id 遍历；NULL=灰度兼容不校验）；
+      ③ **datasourceId 不可枚举**：只允许快照面板绑定的数据源 id —— 匿名调用者
         无法拿任意 id 探测/读取其它数据源（与 /dashboard/frames 需登录形成互补）；
-      ③ **永不白屏**：数据源停用 / 取数失败 / 帧异常 → 回退演示帧（fallback=True +
+      ④ **永不白屏**：数据源停用 / 取数失败 / 帧异常 → 回退演示帧（fallback=True +
         error 说明），HTTP 恒 200 —— 前台展示层只管渲染，无需处理取数异常分支。
 
     Returns:
-        统一帧 dict（build_frame 产物：{updated_at, data, raw, fallback, error, ...}）；
+        统一帧 dict（build_frame 产物 + server_ts 供前端断连判定）；
         场景不可匿名读或面板不在快照中 → None。
     """
     published = await get_published_manifest(db, scene_id)
     if published is None:
         return None
+
+    # 令牌校验：场景设置 publish_token 后强制匹配（每次发布轮换）
+    res = await db.execute(select(Scene.publish_token).where(Scene.id == scene_id))
+    row = res.first()
+    required_token = (row[0] if row else None) or None
+    if required_token and str(token or "").strip() != required_token:
+        raise HTTPException(status_code=403, detail="面板取数令牌无效或已过期")
+
     manifest = published.get("data") or {}
     panel = next(
         (p for p in (manifest.get("panels") or []) if str(p.get("id")) == str(panel_id)),
@@ -497,14 +511,18 @@ async def get_public_panel_frame(
         ds = res.scalars().first()
 
     if ds is None or not ds.is_active:
-        return build_frame(
+        frame = build_frame(
             ds, raw=fallback_raw(), fields=fields_map, fallback=True, error="数据源不可用",
         )
+    else:
+        raw, err = await fetch_raw(ds)
+        if err:
+            # 取数失败也回退演示帧（与 /dashboard/frames 同语义），并记日志便于排查
+            logger.warning(f"[ScenesAPI] 面板取数失败 scene={scene_id} panel={panel_id} ds={ds_id}: {err}")
+            frame = build_frame(ds, raw=fallback_raw(), fields=fields_map, fallback=True, error=err)
+        else:
+            frame = build_frame(ds, raw=raw, fields=fields_map)
 
-    raw, err = await fetch_raw(ds)
-    if err:
-        # 取数失败也回退演示帧（与 /dashboard/frames 同语义），并记日志便于排查
-        logger.warning(f"[ScenesAPI] 面板取数失败 scene={scene_id} panel={panel_id} ds={ds_id}: {err}")
-        return build_frame(ds, raw=fallback_raw(), fields=fields_map, fallback=True, error=err)
-
-    return build_frame(ds, raw=raw, fields=fields_map)
+    # server_ts：前端「3s 无帧 → 数据已过期」判定的时钟基准（数据源处理设计 §4.2）
+    frame["server_ts"] = _now().isoformat()
+    return frame
