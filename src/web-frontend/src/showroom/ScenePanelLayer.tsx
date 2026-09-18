@@ -77,6 +77,15 @@ function formatValue(v: unknown, unit?: string): string {
   return `${v}${unit ? ` ${unit}` : ''}`;
 }
 
+/** 匿名取帧的永久性失败（区别于网络抖动）：404=面板/场景不存在，403=令牌无效 */
+class PanelFrameHTTPError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 /** 匿名取一帧（面板必须在发布快照中；404=未发布/面板不存在，403=令牌无效） */
 async function fetchPanelFrame(sceneId: string, panelId: string, signal?: AbortSignal): Promise<FramePayload | null> {
   const qs = new URLSearchParams({ panel_id: panelId });
@@ -85,7 +94,7 @@ async function fetchPanelFrame(sceneId: string, panelId: string, signal?: AbortS
     `/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?${qs.toString()}`,
   );
   const resp = await fetch(url, { signal });
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
   const payload = (await resp.json()) as { data?: FramePayload };
   return payload?.data ?? null;
 }
@@ -165,8 +174,13 @@ function PanelCard({
             }
           }
         }
-      } catch {
-        /* 网络失败：保留上一帧继续显示（降级策略），不打断轮询 */
+      } catch (e) {
+        if (e instanceof PanelFrameHTTPError && (e.status === 403 || e.status === 404)) {
+          // 永久性失败（面板下架/令牌无效）：停止无效轮询，冻结上一帧 + 过期角标
+          stopped = true;
+          return;
+        }
+        /* 其余网络抖动：保留上一帧继续显示（降级策略），不打断轮询 */
       }
       if (!stopped) timer = window.setTimeout(tick, Math.max(2000, panel.binding.refreshMs));
     };

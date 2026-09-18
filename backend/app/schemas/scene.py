@@ -102,4 +102,6 @@ class ScenePublishResponse(BaseModel):
     version: Optional[int] = None
     hotspotCount: int = 0
     instanceCount: int = 0
+    # 匿名取帧令牌（数据源处理设计 v1.0 §5.2）：每次发布轮换，发布者随展厅链接（?pt=）分发
+    publishToken: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)

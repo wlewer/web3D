@@ -478,11 +478,10 @@ async def get_public_panel_frame(
     if published is None:
         return None
 
-    # 令牌校验：场景设置 publish_token 后强制匹配（每次发布轮换）
-    res = await db.execute(select(Scene.publish_token).where(Scene.id == scene_id))
-    row = res.first()
-    required_token = (row[0] if row else None) or None
-    if required_token and str(token or "").strip() != required_token:
+    # 令牌校验：场景设置 publish_token 后强制匹配（每次发布轮换；常量时间比较防时序侧信道）
+    scene = await db.get(Scene, scene_id)
+    required_token = (scene.publish_token if scene else None) or None
+    if required_token and not secrets.compare_digest(str(token or "").strip(), required_token):
         raise HTTPException(status_code=403, detail="面板取数令牌无效或已过期")
 
     manifest = published.get("data") or {}
