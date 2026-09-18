@@ -518,33 +518,7 @@
 }
 .sc-help:hover { color: var(--sc-primary); opacity: 1; }
 
-/* ── 数据面板页签（ScenePanelsPanel，2026-09-18）──
-   列表行复用 .sc-note（与航点/环绕顺序同构）；编辑区字段行用紧凑横排。 */
-.sc-panels__ds {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--sc-primary, #667eea);
-  font-size: 12px;
-}
-.sc-panels__ds.is-missing { color: #b07d1f; }
-.sc-cruise__list .sc-note-item.is-editing { background: rgba(102, 126, 234, 0.08); }
-.sc-cruise__list .sc-note-item { cursor: pointer; }
-.sc-panels__editor { margin-top: 8px; }
-.sc-panels__fields { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 6px; }
-.sc-panels__field-row { display: flex; align-items: center; gap: 4px; }
-.sc-panels__test {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: #389e0d;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sc-panels__test.is-warn { color: #b07d1f; }
+/* 数据面板页签样式已随组件移除（2026-09-18 用户判定不达标 → 撤下，待真 3D 版重做） */
 
 /* 左栏「已指定落点」确认条（青色 = 与画布落点标记同色，形成视觉呼应） */
 .sc-pendingdrop {
