@@ -28,6 +28,11 @@ from typing import Any, Dict, List, Optional
 
 MANIFEST_VERSION = 3
 
+# 数据面板上限（同场景；性能护栏，见 docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §5.4）
+MAX_PANELS = 12
+# 面板组件白名单（未识别组件一律降级 kpi——清单不背垃圾，前台不用判脏）
+_PANEL_COMPONENTS = ("kpi", "line", "table", "status")
+
 
 def _vec3(value: Any, fallback: Optional[List[float]] = None) -> List[float]:
     """把任意形状的三元组收敛为 [x, y, z]，脏数据回退默认值。"""
@@ -212,6 +217,83 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
     return product
 
 
+def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """场景数据面板（ScenePanel[]）→ 清单条目。
+
+    ★ 三条铁律（docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §3/§5.1）：
+      ① 只透传**绑定引用**（datasourceId / resource / fields / refreshMs），
+        绝不把帧数据写进快照 —— 快照背数据必然过期 + 体积爆炸；
+      ② 3D 锚定与 hotspot/note 同口径：instanceId 非空 → anchor 为该实例**局部坐标**，
+        worldAnchor 走 local_to_world 全链（摆放 ∘ 资产基准 ∘ 枢轴）；空 → anchor 即世界坐标；
+      ③ 非法面板（缺 id / 缺绑定 / 数据源空）**静默剔除** —— 发布不因面板阻断（提醒级），
+        但绝不让脏面板进快照（前台免判脏）。
+    """
+    by_id: Dict[str, Dict[str, Any]] = {
+        str(i.get("instanceId") or ""): i for i in instances or [] if isinstance(i, dict)
+    }
+    out: List[Dict[str, Any]] = []
+    raw_panels = getattr(scene, "panels", None)
+    for p in (raw_panels or [])[:MAX_PANELS]:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        binding = p.get("binding") if isinstance(p.get("binding"), dict) else None
+        ds_id = str((binding or {}).get("datasourceId") or "").strip()
+        if not pid or not ds_id:
+            continue
+
+        component = p.get("component")
+        fields: List[Dict[str, Any]] = []
+        for f in (binding.get("fields") if isinstance(binding.get("fields"), list) else [])[:6]:
+            if not isinstance(f, dict) or not str(f.get("path") or "").strip():
+                continue
+            entry: Dict[str, Any] = {
+                "label": str(f.get("label") or "指标"),
+                "path": str(f.get("path")).strip(),
+            }
+            if f.get("unit"):
+                entry["unit"] = str(f["unit"])
+            fields.append(entry)
+
+        refresh_ms = binding.get("refreshMs")
+        item: Dict[str, Any] = {
+            "id": pid,
+            "title": p.get("title") or None,
+            "component": component if component in _PANEL_COMPONENTS else "kpi",
+            "instanceId": p.get("instanceId") or None,
+            "anchor": _round3(_vec3(p.get("anchor"))),
+            "size": {
+                "w": max(0.1, min(6.0, float((p.get("size") or {}).get("w") or 0.6))),
+                "h": max(0.1, min(4.0, float((p.get("size") or {}).get("h") or 0.4))),
+            },
+            # —— 绑定引用（白名单键；快照里没有连接明文，只有 id）——
+            "binding": {
+                "datasourceId": ds_id,
+                "fields": fields,
+                "refreshMs": max(2000, min(3600000, int(refresh_ms) if isinstance(refresh_ms, (int, float)) else 5000)),
+            },
+        }
+        resource = binding.get("resource")
+        if resource:
+            item["binding"]["resource"] = str(resource)
+
+        # —— 世界锚点（前台投影直接用；真源仍是 anchor + 实例变换）——
+        inst = by_id.get(str(p.get("instanceId") or ""))
+        if inst is not None:
+            item["worldAnchor"] = _round3(
+                local_to_world(
+                    _vec3(p.get("anchor")),
+                    inst.get("transform") or {},
+                    basis=(inst.get("model") or {}).get("modelTransform"),
+                    pivot=(inst.get("fit") or {}).get("pivot"),
+                )
+            )
+        else:
+            item["worldAnchor"] = _round3(_vec3(p.get("anchor")))
+        out.append(item)
+    return out
+
+
 def build_manifest(
     scene: Any,
     instances: List[Dict[str, Any]],
@@ -305,7 +387,10 @@ def build_manifest(
         if clean_wps:
             cruise_out["waypoints"] = clean_wps
 
-    return {
+    # ★ 数据面板（2026-09-18）：只下发绑定引用；非空才出键（旧清单零破坏）
+    panels_out = build_panels(scene, instances)
+
+    manifest: Dict[str, Any] = {
         "manifestVersion": MANIFEST_VERSION,
         "sceneId": getattr(scene, "id", None),
         "name": getattr(scene, "name", None),
@@ -329,6 +414,10 @@ def build_manifest(
         },
         "cruise": cruise_out,
     }
+    if panels_out:
+        manifest["panels"] = panels_out
+        manifest["stats"]["panelCount"] = len(panels_out)
+    return manifest
 
 
 # ==========================================================================

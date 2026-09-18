@@ -36,6 +36,7 @@ import {
 import { buildCruiseSampler } from '../../../../utils/cruisePath';
 import { uploadNoteImage } from '../api';
 import { compressDataUrl, dataUrlToFile } from '../imageCompress';
+import { ScenePanelsPanel } from './ScenePanelsPanel';
 
 interface Props {
   viewerRef: React.RefObject<Base3DViewerRef>;
@@ -565,6 +566,16 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
               </div>
             </>
           ),
+        },
+        {
+          key: 'panels',
+          label: (
+            <span>
+              数据面板
+              {(doc.panels?.length ?? 0) > 0 ? <Tag color="blue">{doc.panels!.length}</Tag> : null}
+            </span>
+          ),
+          children: <ScenePanelsPanel />,
         },
         {
           key: 'cruise',

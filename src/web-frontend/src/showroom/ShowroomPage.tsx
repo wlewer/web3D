@@ -29,7 +29,8 @@ import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimens
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
 import { instanceMatrix, contentMatrix, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
-import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestProduct, type SceneManifest } from './manifestClient';
+import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
+import { ScenePanelLayer } from './ScenePanelLayer';
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
 
@@ -116,7 +117,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
     } satisfies ManifestProduct;
   });
 
-  return {
+  const manifest: SceneManifest = {
     manifestVersion: 3,
     sceneId: doc.id,
     name: doc.name,
@@ -149,7 +150,37 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       noteCount: products.reduce((s, p) => s + p.notes.length, 0),
     },
     cruise: doc.cruise,
-  };
+  } satisfies SceneManifest;
+
+  // ★ 数据面板（2026-09-18）：预览派生与后端 build_panels 同口径 ——
+  //   挂实例的锚点走 worldOf 全链（摆放 ∘ 资产基准 ∘ 枢轴），场景级锚点即世界坐标；
+  //   仅配置了面板才出键（旧文档零破坏）。
+  const panels: ManifestPanel[] = (doc.panels ?? []).map((p) => {
+    const inst = p.instanceId ? doc.instances.find((it) => it.instanceId === p.instanceId) : undefined;
+    const t = inst ? normalizeTransform(inst.transform) : null;
+    const anchor = p.anchor as [number, number, number];
+    return {
+      id: p.id,
+      title: p.title ?? null,
+      component: p.component,
+      instanceId: p.instanceId ?? null,
+      anchor,
+      worldAnchor: t
+        ? worldOf(t, anchor, inst?.model.modelTransform ?? null, inst?.fit.pivot ?? null)
+        : ([...anchor] as [number, number, number]),
+      size: p.size,
+      binding: {
+        datasourceId: p.binding.datasourceId,
+        fields: p.binding.fields,
+        refreshMs: p.binding.refreshMs,
+      },
+    } satisfies ManifestPanel;
+  });
+  if (panels.length > 0) {
+    manifest.panels = panels;
+    manifest.stats.panelCount = panels.length;
+  }
+  return manifest;
 }
 
 /** 选中商品 → 相机聚焦：★ 拍过照的商品飞到「拍摄机位」（所见即海报），否则按锚点/实高推算 */
@@ -994,6 +1025,16 @@ export function ShowroomPage() {
                   );
                 })}
               </div>
+
+              {/* ★ 空间锚定活数据面板层（2026-09-18）：面板世界锚点投影 + 匿名白名单代理取帧 */}
+              <ScenePanelLayer
+                panels={manifest.panels ?? []}
+                sceneId={manifest.sceneId}
+                viewerRef={viewerRef}
+                containerRef={stageRef}
+                selectedKey={selectedKey}
+                onFocusProduct={(key) => select(key)}
+              />
 
               {/* 底部标题浮层 */}
               {selected && (

@@ -133,6 +133,8 @@ export function normalizeSceneDocument<
     room: doc.room ? { ...doc.room, transform: normalizeTransform(doc.room.transform) } : doc.room,
     // ★ 巡航归一：旧场景缺 mode/waypoints/speed 时补齐（消费方零歧义）
     cruise: normalizeCruise((doc as { cruise?: CruiseConfig }).cruise),
+    // ★ 数据面板归一：旧文档缺 panels → []；脏项剔除（与后端 build_panels 同口径）
+    panels: sanitizePanels((doc as { panels?: unknown }).panels),
     instances: doc.instances.map((it) => {
       // ★ 子标注新字段补默认（旧数据无 description/imageUrl；一处兜住全部消费点）
       //   用 Array.isArray 自然收窄 unknown，避免 `as` 硬转（TS 会判定两侧类型不可重叠）
@@ -583,6 +585,99 @@ export function createWaypointId(): string {
   return `wp-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
 }
 
+// ── 数据面板（ScenePanel：3D 空间锚定的活数据看板，2026-09-18）──────────────
+// ★ 铁律（docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §3）：
+//   场景文档/发布清单**只存绑定引用**（datasourceId + 取数字段映射），绝不存帧数据 ——
+//   前台按面板 id 走匿名白名单代理端点取活帧（GET /scenes/public/{id}/panel-frame）。
+
+/** 同场景面板上限（性能护栏；后端 MAX_PANELS 同值，双端各自收敛） */
+export const MAX_SCENE_PANELS = 12;
+/** 轮询下限（ms）：低于 2s 的刷新既打厽数据源也无观感收益 */
+export const MIN_PANEL_REFRESH_MS = 2000;
+
+export type ScenePanelComponent = 'kpi' | 'line';
+
+/** 面板取数绑定（引用型载荷；fields 即「显示槽位 → 数据 JSON 路径」映射） */
+export interface ScenePanelBinding {
+  datasourceId: string;
+  fields: Array<{ label: string; path: string; unit?: string }>;
+  refreshMs: number;
+}
+
+export interface ScenePanel {
+  id: string;
+  title?: string;
+  /** 挂载实例；null = 场景级（anchor 即世界坐标，挂底模） */
+  instanceId: string | null;
+  /** 锚点：挂实例时为**实例局部坐标**（随摆放矩阵变换，与 note/hotspot 同口径） */
+  anchor: Vec3;
+  /** 面板世界尺寸（米） */
+  size: { w: number; h: number };
+  component: ScenePanelComponent;
+  binding: ScenePanelBinding;
+}
+
+export function createPanelId(): string {
+  return `pnl-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+}
+
+const _num3 = (v: unknown, fallback: number): number => {
+  const n = typeof v === 'string' ? Number.parseFloat(v) : (v as number);
+  return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
+};
+
+/**
+ * 面板归一/清洗：hydrate（旧文档无 panels）与保存前都走这里，消费方零判脏。
+ * 非法项（缺 id / 缺数据源 / 组件不支持）直接剔除——与后端 build_panels 同口径。
+ */
+export function sanitizePanels(raw: unknown): ScenePanel[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ScenePanel[] = [];
+  for (const item of raw.slice(0, MAX_SCENE_PANELS)) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Record<string, unknown>;
+    const id = typeof p.id === 'string' ? p.id.trim() : '';
+    const binding = (p.binding ?? null) as Record<string, unknown> | null;
+    const datasourceId = typeof binding?.datasourceId === 'string' ? binding.datasourceId.trim() : '';
+    if (!id || !datasourceId) continue;
+    const rawFields = Array.isArray(binding?.fields) ? binding!.fields : [];
+    const fields = rawFields
+      .slice(0, 6)
+      .map((f) => {
+        const it = (f ?? {}) as Record<string, unknown>;
+        const label = typeof it.label === 'string' && it.label.trim() ? it.label.trim() : '指标';
+        const path = typeof it.path === 'string' ? it.path.trim() : '';
+        if (!path) return null;
+        const unit = typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : undefined;
+        return unit ? { label, path, unit } : { label, path };
+      })
+      .filter((f): f is ScenePanelBinding['fields'][number] => f !== null);
+    const size = (p.size ?? {}) as Record<string, unknown>;
+    const refreshMsRaw = _num3(binding?.refreshMs, 5000);
+    out.push({
+      id,
+      title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : undefined,
+      instanceId: typeof p.instanceId === 'string' && p.instanceId ? p.instanceId : null,
+      anchor: [
+        _num3((p.anchor as unknown[] | undefined)?.[0], 0),
+        _num3((p.anchor as unknown[] | undefined)?.[1], 1),
+        _num3((p.anchor as unknown[] | undefined)?.[2], 0),
+      ],
+      size: {
+        w: Math.max(0.2, Math.min(6, _num3(size.w, 0.6))),
+        h: Math.max(0.15, Math.min(4, _num3(size.h, 0.4))),
+      },
+      component: p.component === 'line' ? 'line' : 'kpi',
+      binding: {
+        datasourceId,
+        fields,
+        refreshMs: Math.max(MIN_PANEL_REFRESH_MS, Math.round(refreshMsRaw)),
+      },
+    });
+  }
+  return out;
+}
+
 /**
  * ★ 由当前相机位姿生成航点。编辑器「添加当前视角」调用：
  * 把 Base3DViewer 的 saveCameraConfig（position/target/zoom）与实时 fov 收拢成一个 CruiseWaypoint。
@@ -648,6 +743,11 @@ export interface SceneDocument {
    * 此前缺的只是前端字段与写入路径（台账 T-03）。
    */
   coverUrl?: string | null;
+  /**
+   * ★ 数据面板（2026-09-18）：3D 空间锚定的活数据看板。
+   * 只存绑定引用不存帧数据；展示走匿名白名单代理端点取活帧。
+   */
+  panels: ScenePanel[];
 }
 
 /** 新建空白场景 */
@@ -660,6 +760,7 @@ export function createEmptyScene(name = '未命名展厅'): SceneDocument {
     updatedAt: new Date().toISOString(),
     room: null,
     instances: [],
+    panels: [],
     cruise: { enabled: false, intervalMs: 4000, loop: true, mode: 'orbit', waypoints: [], speed: DEFAULT_CRUISE_SPEED },
   };
 }

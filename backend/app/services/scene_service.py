@@ -23,12 +23,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from loguru import logger
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.datasource import TwinDatasource
 from app.models.scene import Scene, SceneAnnotation, SceneInstance
 from app.models.user import User
 from app.schemas.scene import SceneCreate, SceneSave
+from app.services.dashboard_frame_service import build_frame, fallback_raw, fetch_raw
 from app.services.scene_manifest import build_manifest, validate_for_publish
 
 DEFAULT_CRUISE = {"enabled": False, "intervalMs": 4000}
@@ -214,6 +217,8 @@ def to_document(scene: Scene, rows: List[SceneInstance]) -> Dict[str, Any]:
         "room": scene.room or None,
         "cruise": scene.cruise or dict(DEFAULT_CRUISE),
         "instances": instances,
+        # 数据面板（场景级权威载荷；None 归一为 []，前端 types.ts 同口径）
+        "panels": scene.panels or [],
     }
 
 
@@ -309,6 +314,9 @@ async def save_scene(
         scene.cover_url = payload.coverUrl
     if payload.cruise is not None:
         scene.cruise = payload.cruise
+    if payload.panels is not None:
+        # 数据面板整集覆盖（与 cruise 同范式）；上限与合法性在发布派生时再收敛
+        scene.panels = payload.panels[:12] if isinstance(payload.panels, list) else None
     if payload.data is not None:
         scene.data = payload.data
     # room 支持三态：未传=保持原值 / 传对象=设置 / 传 null=移除房间底模
@@ -438,3 +446,65 @@ async def get_live_manifest(db: AsyncSession, user: User, scene_id: str) -> Dict
         "version": int(scene.version or 1),
         "data": manifest,
     }
+
+
+# ==========================================================================
+# 数据面板：匿名白名单代理取帧（2026-09-18）
+# ==========================================================================
+async def get_public_panel_frame(
+    db: AsyncSession, scene_id: str, panel_id: str
+) -> Optional[Dict[str, Any]]:
+    """已发布场景的数据面板取一帧（匿名可读，**永不白屏**）。
+
+    ★ 安全设计（对应融合方案 §5.6-1，本端点是数据面板价值链的总闸）：
+      ① **发布快照即白名单**：只认 `published_manifest.panels` 里存在的面板，
+        草稿 / 未发布 / 面板不存在一律返回 None（API 层转 404，不泄露存在性）；
+      ② **datasourceId 不可枚举**：只允许快照面板绑定的数据源 id —— 匿名调用者
+        无法拿任意 id 探测/读取其它数据源（与 /dashboard/frames 需登录形成互补）；
+      ③ **永不白屏**：数据源停用 / 取数失败 / 帧异常 → 回退演示帧（fallback=True +
+        error 说明），HTTP 恒 200 —— 前台展示层只管渲染，无需处理取数异常分支。
+
+    Returns:
+        统一帧 dict（build_frame 产物：{updated_at, data, raw, fallback, error, ...}）；
+        场景不可匿名读或面板不在快照中 → None。
+    """
+    published = await get_published_manifest(db, scene_id)
+    if published is None:
+        return None
+    manifest = published.get("data") or {}
+    panel = next(
+        (p for p in (manifest.get("panels") or []) if str(p.get("id")) == str(panel_id)),
+        None,
+    )
+    if panel is None:
+        return None
+
+    binding = panel.get("binding") or {}
+    fields_map: Optional[Dict[str, Any]] = None
+    fields = binding.get("fields")
+    if isinstance(fields, list) and fields:
+        # {label: path} 映射交给 dashboard_frame_service.map_fields → frame.data[label]=值
+        fields_map = {
+            str(f.get("label") or "指标"): str(f.get("path"))
+            for f in fields
+            if isinstance(f, dict) and str(f.get("path") or "").strip()
+        } or None
+
+    ds: Optional[TwinDatasource] = None
+    ds_id = str(binding.get("datasourceId") or "").strip()
+    if ds_id:
+        res = await db.execute(select(TwinDatasource).where(TwinDatasource.id == ds_id))
+        ds = res.scalars().first()
+
+    if ds is None or not ds.is_active:
+        return build_frame(
+            ds, raw=fallback_raw(), fields=fields_map, fallback=True, error="数据源不可用",
+        )
+
+    raw, err = await fetch_raw(ds)
+    if err:
+        # 取数失败也回退演示帧（与 /dashboard/frames 同语义），并记日志便于排查
+        logger.warning(f"[ScenesAPI] 面板取数失败 scene={scene_id} panel={panel_id} ds={ds_id}: {err}")
+        return build_frame(ds, raw=fallback_raw(), fields=fields_map, fallback=True, error=err)
+
+    return build_frame(ds, raw=raw, fields=fields_map)

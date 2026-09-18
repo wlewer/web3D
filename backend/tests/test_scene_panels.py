@@ -1,0 +1,174 @@
+"""
+场景数据面板测试（2026-09-18，融合方案 §5 落地验证）
+====================================================
+验证要点：
+- build_manifest 面板派生：绑定引用透传 / worldAnchor 全链（实例局部 → 世界）/ 非法面板剔除
+- 零破坏：无面板的旧场景清单**不含** panels 键（前台/缓存/快照消费方零感知）
+- 匿名白名单代理取帧：发布快照即白名单；未发布/面板不存在一律 None（404）
+- 永不白屏：数据源无帧 → 回退演示帧（fallback=True + error），不抛异常
+- 整集保存：panels 落库 + to_document 读回
+"""
+import os
+import sys
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.database import Base
+from app.models.datasource import TwinDatasource
+from app.models.scene import Scene, SceneInstance  # noqa: F401 — 确保建表
+from app.schemas.scene import SceneSave
+from app.services import scene_service as svc
+from app.services.scene_manifest import build_manifest
+
+TEST_URL = "sqlite+aiosqlite:///:memory:"
+
+USER = SimpleNamespace(id="u1", tenant_id=None, role="admin")
+
+
+@pytest_asyncio.fixture
+async def db():
+    engine = create_async_engine(TEST_URL, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session:
+        yield session
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+def _scene(panels=None):
+    return SimpleNamespace(
+        id="s1",
+        name="测试展厅",
+        room={"model": {"modelId": "m-room"}},
+        cruise={"enabled": False, "intervalMs": 4000},
+        panels=panels,
+    )
+
+
+_INST = {
+    "instanceId": "inst-1",
+    "alias": "展台A",
+    "model": {"modelId": "m1", "modelTransform": None},
+    "transform": {"position": [1.0, 0.0, 2.0], "rotation": [0.0, 90.0, 0.0], "scale": 2.0},
+    "fit": {},
+    "hotspot": {"seq": 1, "anchor": [0.0, 0.0, 0.0]},
+    "notes": [],
+    "info": {},
+}
+
+
+# ==================== build_manifest 面板派生 ====================
+
+def test_manifest_panels_world_anchor_and_binding_ref():
+    panels = [
+        {
+            "id": "p1",
+            "title": "展台A 实时温度",
+            "component": "kpi",
+            "instanceId": "inst-1",
+            "anchor": [0.0, 1.0, 0.0],
+            "size": {"w": 0.6, "h": 0.4},
+            "binding": {
+                "datasourceId": "ds-1",
+                "fields": [{"label": "温度", "path": "env.temperature", "unit": "℃"}],
+                "refreshMs": 1500,  # 低于下限 → 收敛到 2000
+            },
+        },
+    ]
+    manifest = build_manifest(_scene(panels), [_INST])
+    out = manifest.get("panels") or []
+    assert len(out) == 1
+    p = out[0]
+    # 绑定引用透传 + refreshMs 下限收敛
+    assert p["binding"]["datasourceId"] == "ds-1"
+    assert p["binding"]["refreshMs"] == 2000
+    assert p["binding"]["fields"][0]["path"] == "env.temperature"
+    # 世界锚点 = 摆放(1,0,2) ∘ 旋转90°∘缩放2 ∘ 局部(0,1,0) → (1, 2, 2)
+    assert p["worldAnchor"] == [1.0, 2.0, 2.0]
+    assert manifest["stats"]["panelCount"] == 1
+    # 快照里只有绑定引用，绝无帧数据
+    assert "rows" not in p["binding"] and "data" not in p["binding"]
+
+
+def test_manifest_panels_scene_level_and_invalid_dropped():
+    panels = [
+        {"id": "p-world", "component": "line", "instanceId": None,
+         "anchor": [3.0, 1.5, 0.0], "binding": {"datasourceId": "ds-2", "fields": []}},
+        {"id": "p-bad", "binding": {"datasourceId": ""}},          # 缺数据源 → 剔除
+        {"component": "kpi", "binding": {"datasourceId": "ds-1"}},  # 缺 id → 剔除
+        "not-a-dict",                                              # 脏数据 → 剔除
+    ]
+    manifest = build_manifest(_scene(panels), [_INST])
+    out = manifest.get("panels") or []
+    assert [p["id"] for p in out] == ["p-world"]
+    assert out[0]["instanceId"] is None
+    assert out[0]["worldAnchor"] == [3.0, 1.5, 0.0]  # 场景级：anchor 即世界坐标
+
+
+def test_manifest_without_panels_omits_key():
+    """零破坏：旧场景（panels 空）清单不含 panels 键，消费方零感知。"""
+    manifest = build_manifest(_scene(None), [_INST])
+    assert "panels" not in manifest
+    assert "panelCount" not in manifest["stats"]
+
+
+# ==================== 匿名白名单代理取帧 ====================
+
+async def _seed_published_scene(db, panels, ds_active=True):
+    ds = TwinDatasource(id="ds-1", name="温控", type="ws", config_enc="", is_active=ds_active)
+    db.add(ds)
+    scene = Scene(
+        id="s1", name="展厅", status="published", version=2,
+        panels=panels,
+        published_manifest=build_manifest(
+            _scene(panels),
+            [_INST],
+            generated_at="2026-09-18T00:00:00+00:00",
+        ),
+    )
+    db.add(scene)
+    await db.commit()
+
+
+async def test_panel_frame_whitelist_and_fallback(db):
+    panels = [{
+        "id": "p1", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+        "binding": {"datasourceId": "ds-1",
+                    "fields": [{"label": "温度", "path": "env.temperature"}]},
+    }]
+    await _seed_published_scene(db, panels)
+
+    frame = await svc.get_public_panel_frame(db, "s1", "p1")
+    assert frame is not None
+    # ws 数据源无帧 → 永不白屏：回退演示帧并带 error 说明
+    assert frame["fallback"] is True and frame["error"]
+    # fields 映射生效：frame.data 里以 label 为槽位
+    assert "温度" in (frame.get("data") or {})
+
+    # 白名单外 / 未发布 / 不存在 → 一律 None（API 层转 404，不泄露存在性）
+    assert await svc.get_public_panel_frame(db, "s1", "p-none") is None
+    assert await svc.get_public_panel_frame(db, "s-none", "p1") is None
+
+    draft = Scene(id="s-draft", name="草稿", status="draft", panels=panels)
+    db.add(draft)
+    await db.commit()
+    assert await svc.get_public_panel_frame(db, "s-draft", "p1") is None
+
+
+async def test_save_roundtrip_panels(db):
+    scene = Scene(id="s2", name="草稿2", status="draft", version=1)
+    db.add(scene)
+    await db.commit()
+    panels = [{"id": "p1", "component": "kpi", "instanceId": None, "anchor": [0, 0, 0],
+               "binding": {"datasourceId": "ds-1", "fields": []}}]
+    doc = await svc.save_scene(db, USER, "s2", SceneSave(panels=panels, version=1))
+    assert doc["panels"] == panels
+    fresh = await svc.get_document(db, USER, "s2")
+    assert fresh["panels"] == panels

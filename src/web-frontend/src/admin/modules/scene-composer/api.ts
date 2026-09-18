@@ -270,6 +270,8 @@ export const sceneApi = {
       room: doc.room,
       instances: doc.instances,
       cruise: doc.cruise,
+      // ★ 数据面板（2026-09-18）：场景级权威载荷随整集保存落库（scenes.panels JSON 列）
+      panels: doc.panels ?? [],
       // ★ B2：场景封面随整集保存落库（scenes.cover_url）；null = 未设置/已移除
       coverUrl: doc.coverUrl ?? null,
     };
@@ -339,3 +341,63 @@ export const sceneApi = {
 };
 
 export type SceneApi = typeof sceneApi;
+
+/** 数据源下拉选项（面板绑定用；脱敏后的列表项） */
+export interface DatasourceOption {
+  id: string;
+  name: string;
+  type: string;
+  isActive: boolean;
+}
+
+/**
+ * 数据源列表（面板绑定配置的下拉数据源）。
+ * 响应形状兼容：datasources 路由返回**裸数组**，但统一兜一层信封（历史事故：两处
+ * fetchPublicModels 同名不同形状 → 永远空列表，见 MEMORY 易踩坑）。
+ */
+export async function fetchDatasourceOptions(): Promise<DatasourceOption[]> {
+  const resp = await axiosInstance.get('/datasources');
+  const rows: Array<Record<string, unknown>> = Array.isArray(resp.data)
+    ? resp.data
+    : (resp.data?.data ?? []);
+  return rows
+    .map((r) => ({
+      id: String(r.id ?? ''),
+      name: String(r.name ?? '未命名数据源'),
+      type: String(r.type ?? 'rest'),
+      isActive: (r.isActive ?? r.is_active) !== false,
+    }))
+    .filter((r) => !!r.id);
+}
+
+/** 面板绑定试取结果（走 /dashboard/frames，与匿名代理同一取数语义） */
+export interface PanelBindingTestResult {
+  data: Record<string, unknown> | null;
+  fallback: boolean;
+  error: string | null;
+  updatedAt: string | null;
+}
+
+/**
+ * 试取一帧（编辑器「测试取数」用）：复用统一数据帧出口，验证「数据源可用 + 字段路径正确」。
+ * fields 映射成 {label: path}（与后端 map_fields / 匿名代理同一语义），返回帧 data 以 label 为键。
+ */
+export async function testPanelBinding(
+  datasourceId: string,
+  fields: Array<{ label: string; path: string }>,
+): Promise<PanelBindingTestResult> {
+  const fieldsParam = encodeURIComponent(
+    JSON.stringify(Object.fromEntries(fields.filter((f) => f.path).map((f) => [f.label, f.path]))),
+  );
+  const resp = await axiosInstance.get(
+    `/dashboard/frames?datasource_id=${encodeURIComponent(datasourceId)}&fields=${fieldsParam}`,
+  );
+  const frame = (resp.data ?? {}) as Record<string, unknown>;
+  return {
+    data: (frame.data ?? null) as Record<string, unknown> | null,
+    fallback: !!frame.fallback,
+    error: (frame.error ?? null) as string | null,
+    updatedAt: (frame.updated_at ?? null) as string | null,
+  };
+}
+

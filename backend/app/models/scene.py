@@ -51,6 +51,12 @@ class Scene(Base):
     cruise = Column(JSON, nullable=True)
     cover_url = Column(String(512), nullable=True)  # 场景封面（列表卡片）
 
+    # —— 数据面板（ScenePanel[]：3D 空间锚定的活数据看板）——
+    #   ★ 权威载荷；只存「绑定引用」（datasourceId/fields/...），绝不存帧数据 ——
+    #   发布快照一旦背数据必然过期 + 体积爆炸（posterImage base64 是前车之鉴）。
+    #   前台按面板 id 走匿名白名单代理端点取活帧（scenes.py /public/{id}/panel-frame）。
+    panels = Column(JSON, nullable=True)
+
     # —— 发布快照（前台只读消费的冻结清单，与草稿解耦）——
     published_manifest = Column(JSON, nullable=True)
     published_at = Column(DateTime(timezone=True), nullable=True)

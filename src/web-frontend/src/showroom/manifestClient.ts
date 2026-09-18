@@ -129,6 +129,30 @@ export interface ManifestRoom {
   description?: string;
 }
 
+/**
+ * 数据面板绑定引用（快照里**只有引用**，没有帧数据；活帧走匿名白名单代理端点：
+ * GET /scenes/public/{sceneId}/panel-frame?panel_id=…，永不白屏）
+ */
+export interface ManifestPanelBinding {
+  datasourceId: string;
+  /** 显示槽位映射：label 为帧 data 的键，path 为数据源 JSON 路径 */
+  fields: Array<{ label: string; path: string; unit?: string }>;
+  refreshMs: number;
+  resource?: string;
+}
+
+/** 数据面板（3D 空间锚定；worldAnchor 服务端已按「摆放 ∘ 资产基准 ∘ 枢轴」派生） */
+export interface ManifestPanel {
+  id: string;
+  title?: string | null;
+  component: 'kpi' | 'line' | 'table' | 'status';
+  instanceId: string | null;
+  anchor: [number, number, number];
+  worldAnchor: [number, number, number];
+  size: { w: number; h: number };
+  binding: ManifestPanelBinding;
+}
+
 /** SceneManifest v3 顶层结构 */
 export interface SceneManifest {
   manifestVersion: number;
@@ -140,7 +164,9 @@ export interface SceneManifest {
   products: ManifestProduct[];
   /** ★ B2 场景封面（scenes.cover_url）；null = 未设置（前台回退商品海报/底模缩略图） */
   coverUrl?: string | null;
-  stats: { productCount: number; hotspotCount: number; noteCount: number };
+  /** ★ 数据面板（2026-09-18）：仅当场景配置了面板才存在（旧清单零破坏） */
+  panels?: ManifestPanel[];
+  stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number };
   /**
    * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为
    * 新扩展字段，旧清单可能没有 —— 消费端缺省按 products 顺序 + 循环。

@@ -24,7 +24,7 @@ from typing import Any, Dict
 import os
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,6 +134,29 @@ async def get_public_manifest(scene_id: str, db: AsyncSession = Depends(get_db))
     if result is None:
         raise HTTPException(status_code=404, detail="场景未发布或不存在")
     return {"success": True, **result}
+
+
+@router.get(
+    "/public/{scene_id}/panel-frame",
+    summary="已发布场景数据面板取一帧（匿名白名单代理，永不白屏）",
+)
+async def get_public_panel_frame(
+    scene_id: str,
+    panel_id: str = Query(description="面板 id（必须存在于发布快照 panels 中）"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    前台展厅「空间锚定数据面板」的唯一取数口（2026-09-18）。
+
+    ★ 三条安全/可用性铁律（服务层同款）：
+      ① 发布快照即白名单 —— panel_id 不在快照中 → 404（不泄露存在性）；
+      ② datasourceId 不可枚举 —— 只代理快照面板绑定的数据源；
+      ③ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200。
+    """
+    frame = await svc.get_public_panel_frame(db, scene_id, panel_id)
+    if frame is None:
+        raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
+    return {"success": True, "data": frame}
 
 
 @router.get(

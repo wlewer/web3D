@@ -63,6 +63,8 @@ class SceneSave(BaseModel):
     room: Optional[Dict[str, Any]] = None
     instances: List[Dict[str, Any]] = Field(default_factory=list)
     cruise: Optional[Dict[str, Any]] = None
+    # 数据面板（ScenePanel[]，场景级；只存绑定引用）。None=未传保持原值（与 room 三态同范式）
+    panels: Optional[List[Dict[str, Any]]] = None
     coverUrl: Optional[str] = None
     data: Optional[Dict[str, Any]] = None
 
