@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>场景编辑器 · 工具栏设计原型 v1.1（主栏 + 上下文子栏）</title>
+<style>
+  :root{
+    --bg:#f0f2f7; --panel:#fff; --bar:#fff; --bar2:#fafbfe; --line:#e6e9f2; --line-strong:#d7dbe8;
+    --text:#1f2233; --sub:#8c93a8; --primary:#667eea; --primary-soft:rgba(102,126,234,.10);
+    --accent:#e8833a; --danger:#e5484d;
+    --btn-bg:#fff; --btn-hover:#f2f4fa; --btn-active-bg:var(--primary-soft);
+    --shadow:0 6px 24px rgba(20,26,60,.10);
+  }
+  body.dark{
+    --bg:#12151f; --panel:#1b1f2c; --bar:#1b1f2c; --bar2:#171b26; --line:#2a3040; --line-strong:#39415a;
+    --text:#e7eaf3; --sub:#8f97ad; --primary:#7a90ff; --primary-soft:rgba(122,144,255,.16);
+    --accent:#ffa94d;
+    --btn-bg:transparent; --btn-hover:#242a3a; --btn-active-bg:rgba(122,144,255,.16);
+    --shadow:0 10px 30px rgba(0,0,0,.45);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1220px;margin:0 auto;padding:28px 20px 80px}
+  h1{font-size:20px;margin:0 0 6px}
+  h2{font-size:15px;margin:34px 0 10px;display:flex;align-items:center;gap:8px}
+  h2 .tag{font-size:11px;font-weight:500;padding:1px 7px;border-radius:99px;background:var(--primary-soft);color:var(--primary)}
+  h2 .tag.warn{background:rgba(229,72,77,.12);color:var(--danger)}
+  h2 .tag.ok{background:rgba(48,164,108,.14);color:#30a46c}
+  .lead{color:var(--sub);margin:0 0 4px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+  .card + .card{margin-top:14px}
+  .card__hd{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+  .card__hd b{font-size:13px}
+  .card__hd .hint{color:var(--sub);font-size:12px}
+
+  /* ══ 主栏：只放顶层工具 ══ */
+  .tb{display:flex;align-items:center;gap:10px;padding:6px 12px;background:var(--bar);min-height:48px;flex-wrap:wrap}
+  .tb__tabs{display:flex;align-items:center;gap:4px;min-width:0}
+  .tab{padding:4px 10px;border-radius:8px;font-size:13px;color:var(--sub);border:1px solid transparent;cursor:pointer;white-space:nowrap}
+  .tab.is-active{color:var(--primary);background:var(--primary-soft);border-color:color-mix(in srgb, var(--primary) 30%, transparent);font-weight:600}
+  .tb__spacer{flex:1 1 auto;min-width:8px}
+  .grp{display:flex;align-items:center;gap:2px}
+  .div{width:1px;height:22px;background:var(--line-strong);margin:0 6px;flex:0 0 auto}
+  .ib{position:relative;display:inline-flex;align-items:center;justify-content:center;
+      width:34px;height:34px;border-radius:8px;border:1px solid transparent;background:var(--btn-bg);
+      color:var(--text);cursor:pointer;transition:background .12s,border-color .12s,color .12s,transform .06s}
+  .ib:hover{background:var(--btn-hover)}
+  .ib:active{transform:translateY(1px)}
+  .ib:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+  .ib[aria-pressed="true"]{background:var(--btn-active-bg);border-color:var(--primary);color:var(--primary)}
+  .ib[disabled]{opacity:.35;cursor:not-allowed}
+  .ib[disabled]:hover{background:transparent}
+  .ib svg{width:18px;height:18px;display:block}
+  .ib.is-primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+  .ib.is-primary:hover{filter:brightness(1.06);background:var(--primary)}
+  .ib.is-mode[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb, var(--accent) 12%, transparent)}
+
+  /* ══ 子栏：上下文选项栏（Options Bar）══ */
+  .tb2{display:flex;align-items:center;gap:7px;padding:5px 12px;min-height:42px;
+    background:var(--bar2);border-top:1px solid var(--line);flex-wrap:wrap;font-size:12px;
+    transition:min-height .16s}
+  .tb2.is-hidden{display:none}
+  .tb2.is-collapsed{min-height:30px}
+  .tb2.is-collapsed .tb2__body{display:none}
+  /* 锚点：当前工具名 —— 让用户立刻明白“为什么这行内容变了” */
+  .tb2__anchor{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--primary);
+    background:var(--primary-soft);padding:3px 10px;border-radius:99px;white-space:nowrap;flex:0 0 auto}
+  .tb2__anchor i{width:6px;height:6px;border-radius:99px;background:var(--primary);display:inline-block}
+  .tb2__anchor.mode{color:var(--accent);background:color-mix(in srgb, var(--accent) 13%, transparent)}
+  .tb2__anchor.mode i{background:var(--accent)}
+  .tb2__body{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+  .tb2__spacer{flex:1 1 auto;min-width:8px}
+  .tdiv{width:1px;height:18px;background:var(--line-strong);margin:0 3px;flex:0 0 auto}
+  .sgrp{display:flex;align-items:center;gap:3px;padding:2px 6px;border-radius:8px;background:var(--btn-hover)}
+
+  /* 子栏里的小号控件 */
+  .ib.sm{width:28px;height:28px;border-radius:7px}
+  .ib.sm svg{width:15px;height:15px}
+  .xbtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:7px;
+    border:1px solid transparent;background:var(--btn-bg);color:var(--text);cursor:pointer;
+    font-size:11.5px;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+  .xbtn:hover{background:var(--btn-hover)}
+  .xbtn:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+  .xbtn[aria-pressed="true"]{background:var(--btn-active-bg);border-color:var(--primary);color:var(--primary)}
+  .xbtn svg{width:14px;height:14px;flex:0 0 auto}
+  .xbtn.warn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb, var(--accent) 12%, transparent)}
+
+  .seg{display:inline-flex;background:var(--btn-hover);border-radius:7px;padding:2px}
+  .seg button{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--sub);
+    font-size:11.5px;padding:3px 8px;border-radius:5px;cursor:pointer;white-space:nowrap}
+  .seg button:focus-visible{outline:none;box-shadow:0 0 0 2px var(--primary)}
+  .seg button.is-active{background:var(--panel);color:var(--primary);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .seg-label{color:var(--sub);font-size:11.5px;padding-left:2px}
+
+  .chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:99px;font-size:11.5px;
+    background:var(--btn-hover);color:var(--text);border:1px solid var(--line);white-space:nowrap}
+  .chip.ok{background:color-mix(in srgb, var(--primary) 12%, transparent);color:var(--primary);
+    border-color:color-mix(in srgb, var(--primary) 30%, transparent)}
+  .chip.warn{background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent);
+    border-color:color-mix(in srgb, var(--accent) 35%, transparent)}
+  .hintline{color:var(--sub);font-size:11.5px;white-space:nowrap}
+  .foldbtn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;
+    border:1px solid var(--line);background:var(--btn-bg);color:var(--sub);cursor:pointer}
+  .foldbtn:hover{background:var(--btn-hover);color:var(--text)}
+
+  /* 旧版文字型 seg（现状复刻） */
+  .pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);background:var(--btn-bg);
+    color:var(--text);font-size:12px;padding:4px 10px;border-radius:8px;cursor:pointer}
+  .pill.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+
+  /* 自定义提示（悬停 + 键盘聚焦都出现） */
+  #tip{position:fixed;z-index:9999;pointer-events:none;opacity:0;transform:translateY(-4px);
+    transition:opacity .12s, transform .12s;background:#20242f;color:#fff;border-radius:7px;
+    padding:6px 9px;font-size:12px;line-height:1.4;box-shadow:0 8px 24px rgba(0,0,0,.35);max-width:290px}
+  body.dark #tip{background:#2f3547;border:1px solid #444c66}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .k{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:rgba(255,255,255,.16);
+    font-size:11px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  #tip .d{display:block;color:#b9c0d4;font-size:11px;margin-top:2px}
+
+  .pop{position:absolute;top:44px;right:8px;min-width:212px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;box-shadow:var(--shadow);padding:6px;display:none;z-index:30}
+  .pop.show{display:block}
+  .pop button{display:flex;width:100%;align-items:center;gap:8px;border:0;background:transparent;color:var(--text);
+    font-size:12.5px;padding:7px 9px;border-radius:7px;cursor:pointer;text-align:left}
+  .pop button:hover{background:var(--btn-hover)}
+  .pop .sep{height:1px;background:var(--line);margin:5px 4px}
+  .pop .kbd{margin-left:auto;color:var(--sub);font-size:11px;font-family:ui-monospace,Menlo,Consolas,monospace}
+
+  ul.rules{margin:6px 0 0;padding-left:18px}
+  ul.rules li{margin:5px 0}
+  code{background:var(--btn-hover);padding:1px 5px;border-radius:4px;font-size:12px}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--sub);font-size:12px;margin-top:10px;align-items:center}
+  .legend b{color:var(--text)}
+  .swatch{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;margin-right:4px}
+
+  table.mtx{width:100%;border-collapse:collapse;font-size:12.5px}
+  table.mtx th,table.mtx td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  table.mtx th{color:var(--sub);font-weight:600;font-size:12px;background:var(--bar2)}
+  table.mtx td b{color:var(--primary)}
+  table.mtx td.mode b{color:var(--accent)}
+  table.mtx tr:last-child td{border-bottom:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>场景编辑器 · 工具栏设计原型 <span style="font-size:12px;color:var(--sub)">v1.1 —— 主栏 + 上下文子栏</span></h1>
+  <p class="lead">回答你的问题：<b>可以，而且这是规范做法</b>。主栏只放「顶层工具」，工具自己的子选项下沉到<b>第二栏（上下文选项栏 / Options Bar）</b>，随当前工具切换内容 —— 对标 Photoshop 选项栏、SuperSplat 的工具属性区。</p>
+
+  <div class="legend">
+    <label><b>主题</b>
+      <button class="pill" id="themeBtn" style="margin-left:6px">切换 深/浅</button>
+    </label>
+    <span><span class="swatch" style="background:var(--primary)"></span>主色 = 当前工具 / 激活项</span>
+    <span><span class="swatch" style="background:var(--accent)"></span>强调 = 编辑模式（轨道编辑）</span>
+    <span><b>提示</b>：鼠标悬停 <b>或</b> 按 Tab 聚焦，都会弹出</span>
+  </div>
+
+  <!-- ══════════ 现状 ══════════ -->
+  <h2>现状 <span class="tag warn">13 个控件挤一行 · 无分组 · 子选项无处安放</span></h2>
+  <div class="card">
+    <div class="card__bd" style="padding:0">
+      <div class="tb">
+        <div class="tb__tabs">
+          <span class="tab is-active">大佛寺空间</span><span class="tab">郴州别墅</span><span class="tab">画板 5</span><span class="tab">＋</span>
+        </div>
+        <div class="tb__spacer"></div>
+        <div class="seg">
+          <button class="is-active">▣ 选择</button><button>◈ 落点</button><button>◎ 落热点</button><button>🏷 落标注</button>
+        </div>
+        <div class="seg"><button class="is-active">✥ 移动</button><button>↻ 旋转</button><button>⤢ 缩放</button></div>
+        <div class="tb__spacer"></div>
+        <button class="pill">↩</button><button class="pill">↪</button>
+        <button class="pill">轨道编辑</button>
+        <button class="pill">⟲</button><button class="pill">🎥</button><button class="pill">机位</button>
+        <button class="pill">清单</button><button class="pill">预览</button><button class="pill primary">发布</button>
+      </div>
+    </div>
+  </div>
+  <p class="lead" style="margin-top:8px;color:var(--danger)">
+    诊断：① 一行塞 13 个控件，扫视成本高；② 图标与文字混排；③ 「轨道编辑」这类<b>模式</b>与普通命令混在一起，看不出激活；④ 提示只靠原生 title，键盘聚焦看不到；⑤ 低频项（清单/封面）常驻；⑥ <b>最要命的是——子选项根本没地方放</b>，只能挤在主栏或另做浮层，越加越乱。
+  </p>
+
+  <!-- ══════════ 提案 v1.1 ══════════ -->
+  <h2>提案 v1.1 <span class="tag ok">主栏（工具）+ 子栏（该工具的选项）</span></h2>
+  <div class="card">
+    <div class="card__hd">
+      <b>可直接操作</b>
+      <span class="hint">点主栏任一工具 → 下方子栏内容会随之切换；子栏右侧 <code>⌃</code> 可折叠</span>
+    </div>
+    <div class="card__bd" style="padding:0">
+
+      <!-- ── 主栏 ── -->
+      <div class="tb" id="tbMain">
+        <div class="tb__tabs">
+          <span class="tab is-active">大佛寺空间</span><span class="tab">郴州别墅</span><span class="tab">画板 5</span><span class="tab">＋</span>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" role="group" aria-label="历史">
+          <button class="ib" data-tip="撤销" data-key="Ctrl+Z" data-desc="回退上一步编辑">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7H15a4 4 0 0 1 0 8H7"/><path d="M10 4 7 7l3 3"/></svg>
+          </button>
+          <button class="ib" data-tip="重做" data-key="Ctrl+Shift+Z" data-desc="重做被回退的编辑">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7H9a4 4 0 0 0 0 8h8"/><path d="m14 4 3 3-3 3"/></svg>
+          </button>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" role="radiogroup" aria-label="画布工具" data-radio="canvasTool">
+          <button class="ib" data-radio-value="select" data-tip="选择" data-key="V" data-desc="点选商品/底模，显示变换手柄">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v16l4-4h6z"/></svg>
+          </button>
+          <button class="ib" data-radio-value="drop-instance" data-tip="落点" data-key="I" data-desc="点击画布指定新商品落点（点桌面就站桌面）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11Z"/><circle cx="12" cy="10" r="2.4"/></svg>
+          </button>
+          <button class="ib" data-radio-value="drop-hotspot" data-tip="落编号热点" data-key="H" data-desc="点击商品锚定它的编号">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+          </button>
+          <button class="ib" data-radio-value="drop-note" data-tip="落子标注" data-key="N" data-desc="在商品上添加说明标注，可连落多个">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11V4h7l10 10-7 7L3 11Z"/><circle cx="7.5" cy="8" r="1.4"/></svg>
+          </button>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" role="radiogroup" aria-label="变换方式" data-radio="transform">
+          <button class="ib" data-radio-value="translate" data-tip="移动" data-key="1" data-desc="拖 XYZ 轴平移">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9 3 12l3 3M18 9l3 3-3 3"/></svg>
+          </button>
+          <button class="ib" data-radio-value="rotate" data-tip="旋转" data-key="2" data-desc="拖三轴旋转">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/></svg>
+          </button>
+          <button class="ib" data-radio-value="scale" data-tip="缩放" data-key="3" data-desc="拖手柄等比缩放">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4"/><path d="M14 4h6v6"/><rect x="4" y="15" width="5" height="5" rx="1"/></svg>
+          </button>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" role="group" aria-label="轨道">
+          <button class="ib is-mode" id="pathEditBtn" data-tip="轨道编辑" data-desc="标记航点、拖拽航点调线、沿轨迹巡航；开启后子栏切换为轨道选项">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h6a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h8" stroke-dasharray="3 2.4"/></svg>
+          </button>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" role="group" aria-label="视图与机位">
+          <button class="ib" data-tip="重置视角" data-desc="相机拉回初始位置（钻进模型里时用）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 4v4.5h4.5"/></svg>
+          </button>
+          <button class="ib" data-tip="回到默认机位" data-desc="把相机拉回已记录的机位">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 11 6-3.5v9L15 13z"/></svg>
+          </button>
+          <button class="ib" data-tip="记录当前视角为默认机位" data-desc="前台展厅打开时用的机位">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l1.4-2h7.2L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>
+          </button>
+        </div>
+
+        <div class="tb__spacer"></div>
+
+        <div class="grp" role="group" aria-label="交付">
+          <button class="ib" data-tip="前台预览" data-desc="打开前台展厅看效果（含未发布草稿）">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          </button>
+          <button class="ib is-primary" data-tip="发布场景" data-key="Ctrl+S" data-desc="生成前台快照，前台立即可看">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 15v4h16v-4"/></svg>
+          </button>
+        </div>
+        <span class="div"></span>
+
+        <div class="grp" style="position:relative">
+          <button class="ib" id="gearBtn" data-tip="设置" data-desc="场景清单 / 封面 / 体检 / 快捷键 等低频项">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>
+          </button>
+          <div class="pop" id="gearPop">
+            <button data-tip="查看服务端 SceneManifest">📄 场景清单<span class="kbd">JSON</span></button>
+            <button data-tip="用当前画面截取场景封面">🖼️ 截取场景封面</button>
+            <button data-tip="打开场景体检详情">🩺 发布体检<span class="kbd">8 项</span></button>
+            <div class="sep"></div>
+            <button data-tip="查看全部快捷键">⌨️ 快捷键一览</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── 子栏（上下文选项栏）── -->
+      <div class="tb2" id="tbSub">
+        <span class="tb2__anchor" id="subAnchor"><i></i><span>选择</span></span>
+        <span class="tdiv"></span>
+        <div class="tb2__body" id="subBody"><!-- JS 渲染 --></div>
+        <div class="tb2__spacer"></div>
+        <button class="foldbtn" id="foldBtn" data-tip="折叠选项栏" data-desc="折叠后画布拿回高度；再次点击展开" aria-expanded="true">⌃</button>
+      </div>
+
+    </div>
+  </div>
+
+  <p class="lead" style="margin-top:8px">
+    试一下：<b>选择</b>（默认）→ 子栏是「坐标系/吸附/步进/显示」；点 <b>落点</b> → 变成「落点坐标 + 清除 + 落到哪个面」；点 <b>轨道编辑</b>（橙色）→ 变成「俯瞰 + 顶前左右 + 网格 + 航点」。<b>主栏一个按钮都没多</b>。
+  </p>
+
+  <!-- ══════════ 子栏内容矩阵 ══════════ -->
+  <h2>子栏内容矩阵 <span class="tag">主栏工具 ↔ 子栏内容 的一一对应</span></h2>
+  <div class="card">
+    <table class="mtx">
+      <thead><tr><th style="width:150px">主栏工具</th><th style="width:130px">子栏标题（锚点）</th><th>子栏内容</th></tr></thead>
+      <tbody>
+        <tr><td><b>选择</b></td><td><b>选择 · 移动</b></td><td>坐标系（世界/局部）· 吸附 · 角度吸附（15°/45°/关）· 步进（0.1/0.5/1/5m）· 重置该变换 ‖ 显示：热点 / 标注 / 网格</td></tr>
+        <tr><td><b>落点</b></td><td><b>落点</b></td><td>落点坐标读数 + 清除落点 · 落到（表面/地面）· 落完回到「选择」</td></tr>
+        <tr><td><b>落编号热点</b></td><td><b>落编号热点</b></td><td>起始编号 · 自动递增 · 清除全部热点</td></tr>
+        <tr><td><b>落子标注</b></td><td><b>落子标注</b></td><td>样式（气泡/标签/图钉）· 字号（小/中/大）· 连续落点 · 清除本商品标注</td></tr>
+        <tr class="mode"><td><b>轨道编辑</b>（模式）</td><td><b>轨道编辑</b></td><td>俯瞰锁定 · 视角（顶/前/左/右）· 网格 + 单元（自动/1/2/5m）· 航点数 · 添加当前视角 · 删除选中航点 · 相机灵敏度（慢/中/快）</td></tr>
+        <tr><td colspan="2" style="color:var(--sub)">无子项的工具（撤销 / 重做 / 重置视角 / 机位 / 预览 / 发布）</td><td style="color:var(--sub)">子栏<b>自动隐藏</b>，画布拿回一整行高度 —— 不为了对齐而留空行</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ══════════ 规范自检 ══════════ -->
+  <div class="card">
+    <div class="card__hd"><b>规范自检（请逐条确认）</b><span class="hint">主栏与子栏都可 Tab 聚焦</span></div>
+    <div class="card__bd">
+      <ul class="rules">
+        <li><b>① 悬停提示</b>：名称 + 快捷键 + 一句说明。</li>
+        <li><b>② 键盘聚焦提示（焦点事件）</b>：<code>Tab</code> / <code>Shift+Tab</code> 走一遍 → 有蓝色焦点环<b>且同样弹提示</b>（WCAG 2.4.7 / 3.3.2）。主栏、子栏、设置弹层一致。</li>
+        <li><b>③ 主栏分组 + 分隔线</b>：历史 ｜ 画布工具 ｜ 变换 ｜ 轨道 ｜ 视图机位 ｜ 交付 ｜ 设置，每组 ≤4 项。</li>
+        <li><b>④ 单选组</b>：画布工具 / 变换用 <code>aria-pressed</code>，激活项主色高亮。</li>
+        <li><b>⑤ 模式开关用强调色</b>：轨道编辑是「模式」，激活时橙色描边，与「当前工具」的主色区分。</li>
+        <li><b>⑥ 低频项收进 ⚙️</b>：清单 / 封面 / 体检 / 快捷键。</li>
+        <li><b>⑦ 禁用态</b>：未记录机位时「回到机位」置灰。</li>
+        <li><b>⑧ 子工具项下沉第二栏</b>：主栏只保留顶层工具；子选项随激活工具切换 —— 这是「不挤」的根本解法。</li>
+        <li><b>⑨ 子栏必须有锚点</b>：左侧常显当前工具名（如「选择 · 移动」），用户立刻明白「为什么这行内容变了」。</li>
+        <li><b>⑩ 子栏为空则隐藏</b>：没有子选项的工具不占行，画布拿回高度。</li>
+        <li><b>⑪ 一行放不下 → 折行，不做横向滚动</b>；再放不下则尾部收「更多 ⋯」。</li>
+        <li><b>⑫ 视觉强度递减</b>：主栏 48px / 子栏 42px，子栏底色更淡、控件更小（28px），层级一眼可辨。</li>
+        <li><b>⑬ 子栏可折叠</b>：右侧 <code>⌃</code> 收起，只看工具不看参数。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  /* ═══════ 图标库 ═══════ */
+  var SW = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+  function svg(inner, w){ return '<svg viewBox="0 0 24 24" ' + SW + '>' + inner + '</svg>'; }
+  var I = {
+    world:   svg('<path d="M12 3 20 7.5v9L12 21 4 16.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12 4 7.5"/>'),
+    local:   svg('<rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M4.5 9.5h15"/>'),
+    magnet:  svg('<path d="M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4z"/>'),
+    aim:     svg('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+    tag:     svg('<path d="M3 11V4h7l10 10-7 7L3 11Z"/><circle cx="7.5" cy="8" r="1.4"/>'),
+    grid:    svg('<path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>'),
+    reset:   svg('<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 4v4.5h4.5"/>'),
+    clear:   svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+    surface: svg('<path d="M3 15h18"/><rect x="8" y="6" width="8" height="8" rx="1.2"/>'),
+    ground:  svg('<path d="M3 18h18"/><path d="M8 18V9l4-3 4 3v9"/>'),
+    overlook:svg('<rect x="3.5" y="9" width="17" height="11" rx="1.6"/><path d="M12 2.5v4M9.8 4.7 12 6.9l2.2-2.2"/>'),
+    cam:     svg('<path d="M4 8h3l1.4-2h7.2L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>'),
+    trash:   svg('<path d="M5 7h14M10 7V5h4v2M8 7l1 13h6l1-13"/>'),
+    plus:    svg('<path d="M12 5v14M5 12h14"/>'),
+    undo:    svg('<path d="M9 7H15a4 4 0 0 1 0 8H7"/><path d="M10 4 7 7l3 3"/>'),
+    eye:     svg('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>')
+  };
+
+  /* ═══════ 状态 ═══════ */
+  var S = { tool:'select', transform:'translate', pathEdit:false, collapsed:false };
+  var SUB = {
+    pending: [0.00, 1.20, -2.40]   // 演示用落点读数
+  };
+
+  /* ═══════ 子栏规格（数据驱动，便于迁移到 React）═══════ */
+  function spec(){
+    if (S.pathEdit) {
+      return { label:'轨道编辑', mode:true, items:[
+        {k:'tgl', icon:'overlook', text:'俯瞰', tip:'俯瞰锁定', desc:'俯视整条轨道 + 固定底模视角，鼠标只在平面上拖航点', on:true},
+        {k:'seg', label:'视角', name:'view', opts:[['顶','top'],['前','front'],['左','left'],['右','right']], v:'top'},
+        {k:'sep'},
+        {k:'tgl', icon:'grid', text:'网格', tip:'地面网格', desc:'俯视时显示地面网格与坐标轴，便于目测间距', on:true},
+        {k:'seg', label:'单元', name:'cell', opts:[['自动','auto'],['1m','1'],['2m','2'],['5m','5']], v:'auto'},
+        {k:'sep'},
+        {k:'chip', tone:'ok', text:'航点 12'},
+        {k:'btn', icon:'cam', tip:'添加当前视角', desc:'把当前机位记录为新航点（首航点自动启用巡航）'},
+        {k:'btn', icon:'trash', tip:'删除选中航点', desc:'移除当前高亮的航点'},
+        {k:'sep'},
+        {k:'seg', label:'灵敏度', name:'sens', opts:[['慢','low'],['中','mid'],['快','high']], v:'low'},
+        {k:'hint', text:'拖编号标记调水平 · Shift+拖调高度 · 单击飞到该航点'}
+      ]};
+    }
+    if (S.tool === 'drop-instance') return { label:'落点', items:[
+      {k:'chip', tone:'warn', text:'未选落点'},
+      {k:'btn', icon:'clear', text:'清除落点', tip:'清除落点', desc:'取消已选落点，新增商品回到自动落位'},
+      {k:'sep'},
+      {k:'seg', label:'落到', name:'land', opts:[['表面','surface'],['地面','ground']], v:'surface'},
+      {k:'tgl', text:'落完回到选择', tip:'落完回到选择', desc:'避免连续误落（默认开启）', on:true},
+      {k:'hint', text:'点击画布（桌面/地面）确定新商品落点，再到左栏点「添加商品」'}
+    ]};
+    if (S.tool === 'drop-hotspot') return { label:'落编号热点', items:[
+      {k:'seg', label:'起始编号', name:'hs', opts:[['1','1'],['续号','auto'],['两位','pad']], v:'1'},
+      {k:'tgl', text:'自动递增', tip:'自动递增', desc:'每落一个热点编号自动 +1', on:true},
+      {k:'btn', icon:'trash', text:'清除全部热点', tip:'清除全部热点', desc:'移除本场景内所有编号热点'},
+      {k:'hint', text:'点击画布上的商品即可锚定编号热点'}
+    ]};
+    if (S.tool === 'drop-note') return { label:'落子标注', items:[
+      {k:'seg', label:'样式', name:'ns', opts:[['气泡','bubble'],['标签','label'],['图钉','pin']], v:'bubble'},
+      {k:'seg', label:'字号', name:'nf', opts:[['小','s'],['中','m'],['大','l']], v:'m'},
+      {k:'tgl', text:'连续落点', tip:'连续落点', desc:'落完一个不退出，可连续添加多个', on:true},
+      {k:'btn', icon:'trash', text:'清除本商品标注', tip:'清除本商品标注', desc:'移除当前选中商品的全部说明标注'},
+      {k:'hint', text:'点击商品添加说明标注'}
+    ]};
+    // 默认：选择（含当前变换方式）
+    var tfName = { translate:'移动', rotate:'旋转', scale:'缩放' }[S.transform];
+    return { label:'选择 · ' + tfName, items:[
+      {k:'seg', label:'坐标系', name:'space', opts:[['世界','world'],['局部','local']], v:'world'},
+      {k:'tgl', icon:'magnet', tip:'吸附', desc:'拖动时吸附到网格与角度', on:true},
+      {k:'seg', label:'角度', name:'snap', opts:[['15°','15'],['45°','45'],['关','off']], v:'15'},
+      {k:'sep'},
+      {k:'seg', label:'步进', name:'step', opts:[['0.1','.1'],['0.5','.5'],['1m','1'],['5m','5']], v:'.5'},
+      {k:'btn', icon:'reset', tip:'重置该变换', desc:'把选中商品的当前变换（' + tfName + '）恢复为 0'},
+      {k:'sep'},
+      {k:'tgl', icon:'aim', text:'热点', tip:'显示编号热点', desc:'画布上显示编号热点标记', on:true},
+      {k:'tgl', icon:'tag', text:'标注', tip:'显示子标注', desc:'画布上显示说明标注', on:true},
+      {k:'tgl', icon:'grid', text:'网格', tip:'显示地面网格', desc:'画布上显示地面网格（默认关）', on:false},
+      {k:'hint', text:'点选商品或底模 → 拖动手柄调整' + tfName}
+    ]};
+  }
+
+  /* ═══════ 渲染子栏 ═══════ */
+  var anchor = document.getElementById('subAnchor');
+  var body   = document.getElementById('subBody');
+  var sub    = document.getElementById('tbSub');
+  var uid = 0;
+
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  function render(){
+    var sp = spec();
+    anchor.className = 'tb2__anchor' + (sp.mode ? ' mode' : '');
+    anchor.lastElementChild.textContent = sp.label;
+
+    var out = '';
+    sp.items.forEach(function(it){
+      if (it.k === 'sep') { out += '<span class="tdiv"></span>'; return; }
+      if (it.k === 'hint') { out += '<span class="hintline">' + esc(it.text) + '</span>'; return; }
+      if (it.k === 'chip') {
+        out += '<span class="chip ' + (it.tone||'') + '">' + esc(it.text) + '</span>'; return;
+      }
+      if (it.k === 'seg') {
+        var n = 'sg' + (uid++);
+        out += '<span class="seg-label">' + esc(it.label) + '</span><span class="seg" data-seg="' + n + '">';
+        it.opts.forEach(function(o){
+          out += '<button type="button" data-seg-value="' + esc(o[1]) + '" class="' + (o[1] === it.v ? 'is-active' : '') + '">' + esc(o[0]) + '</button>';
+        });
+        out += '</span>';
+        return;
+      }
+      // btn / tgl
+      var tipAttrs = ' data-tip="' + esc(it.tip || it.text || '') + '"'
+                   + (it.desc ? ' data-desc="' + esc(it.desc) + '"' : '')
+                   + (it.key ? ' data-key="' + esc(it.key) + '"' : '');
+      if (it.text) {
+        out += '<button type="button" class="xbtn' + (it.icon ? '' : '') + '"'
+             + tipAttrs
+             + (it.k === 'tgl' ? ' aria-pressed="' + (it.on ? 'true' : 'false') + '"' : '')
+             + '>' + (it.icon ? I[it.icon] : '') + '<span>' + esc(it.text) + '</span></button>';
+      } else {
+        out += '<button type="button" class="ib sm"' + tipAttrs + '>' + (I[it.icon] || '') + '</button>';
+      }
+    });
+
+    body.innerHTML = out;
+    bindTips(body);
+    // segmented 单选
+    body.querySelectorAll('.seg').forEach(function(g){
+      g.querySelectorAll('button').forEach(function(b){
+        b.addEventListener('click', function(){
+          g.querySelectorAll('button').forEach(function(x){ x.classList.remove('is-active'); });
+          b.classList.add('is-active');
+        });
+      });
+    });
+    // 子栏 toggle
+    body.querySelectorAll('.xbtn[aria-pressed]').forEach(function(b){
+      b.addEventListener('click', function(){
+        b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+      });
+    });
+  }
+
+  /* ═══════ 提示：悬停 + 键盘聚焦（焦点事件）═══════ */
+  var tip = document.getElementById('tip');
+  function showTip(el){
+    var t = el.getAttribute('data-tip'); if(!t) return;
+    var k = el.getAttribute('data-key'), d = el.getAttribute('data-desc');
+    tip.innerHTML = '<b>'+esc(t)+'</b>' + (k ? '<span class="k">'+esc(k)+'</span>' : '') + (d ? '<span class="d">'+esc(d)+'</span>' : '');
+    tip.classList.add('show'); tip.setAttribute('aria-hidden','false');
+    var r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = Math.min(Math.max(8, r.left + r.width/2 - tw/2), window.innerWidth - tw - 8);
+    var top = r.bottom + 8;
+    if (top + th > window.innerHeight - 8) top = r.top - th - 8;
+    tip.style.left = left + 'px'; tip.style.top = top + 'px';
+  }
+  function hideTip(){ tip.classList.remove('show'); tip.setAttribute('aria-hidden','true'); }
+  function bindTips(root){
+    root.querySelectorAll('[data-tip]').forEach(function(el){
+      if (el.__tipBound) return; el.__tipBound = true;
+      el.addEventListener('mouseenter', function(){ showTip(el); });
+      el.addEventListener('mouseleave', hideTip);
+      el.addEventListener('focus', function(){ showTip(el); });
+      el.addEventListener('blur', hideTip);
+    });
+  }
+  bindTips(document);
+  window.addEventListener('scroll', hideTip, true);
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') hideTip(); });
+
+  /* ═══════ 主栏单选组 ═══════ */
+  document.querySelectorAll('#tbMain [data-radio]').forEach(function(grp){
+    var name = grp.getAttribute('data-radio');
+    var btns = grp.querySelectorAll('[data-radio-value]');
+    var setActive = function(v){ btns.forEach(function(b){ b.setAttribute('aria-pressed', String(b.getAttribute('data-radio-value') === v)); }); };
+    btns.forEach(function(b){
+      b.addEventListener('click', function(){
+        var v = b.getAttribute('data-radio-value');
+        setActive(v);
+        if (name === 'canvasTool') S.tool = v; else S.transform = v;
+        render();
+      });
+    });
+    setActive(btns[0].getAttribute('data-radio-value'));
+    if (name === 'canvasTool') S.tool = btns[0].getAttribute('data-radio-value');
+    else S.transform = btns[0].getAttribute('data-radio-value');
+  });
+
+  /* ═══════ 轨道编辑（模式）→ 子栏切换 ═══════ */
+  var pathBtn = document.getElementById('pathEditBtn');
+  pathBtn.setAttribute('aria-pressed','false');
+  pathBtn.addEventListener('click', function(){
+    S.pathEdit = pathBtn.getAttribute('aria-pressed') !== 'true';
+    pathBtn.setAttribute('aria-pressed', String(S.pathEdit));
+    render();
+  });
+
+  /* ═══════ 子栏折叠 ═══════ */
+  var fold = document.getElementById('foldBtn');
+  fold.addEventListener('click', function(){
+    S.collapsed = !S.collapsed;
+    sub.classList.toggle('is-collapsed', S.collapsed);
+    fold.setAttribute('aria-expanded', String(!S.collapsed));
+    fold.textContent = S.collapsed ? '⌄' : '⌃';
+    fold.setAttribute('data-tip', S.collapsed ? '展开选项栏' : '折叠选项栏');
+    hideTip();
+    render();
+  });
+
+  /* ═══════ 设置弹层 ═══════ */
+  var gear = document.getElementById('gearBtn'), pop = document.getElementById('gearPop');
+  gear.addEventListener('click', function(e){ e.stopPropagation(); pop.classList.toggle('show'); });
+  document.addEventListener('click', function(){ pop.classList.remove('show'); });
+  pop.addEventListener('click', function(e){ e.stopPropagation(); });
+
+  /* ═══════ 主题 ═══════ */
+  document.getElementById('themeBtn').addEventListener('click', function(){
+    document.body.classList.toggle('dark'); hideTip();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

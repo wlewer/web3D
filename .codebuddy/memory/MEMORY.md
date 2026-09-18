@@ -65,3 +65,19 @@
 - `fetchPublicModels` 两同名不同形状：Gallery 版返回列表信封 `{data:[],total,...}`；modelService 版返回裸数组。取列表兼容：`Array.isArray(resp)?resp:resp?.data??[]`。历史事故：标注编辑器 `loadModels` 只判 `Array.isArray` 且导入 Gallery 版→`list` 恒 `[]`→永远「未选择模型」。
 - `metric_series_service.query_series` 有默认时间窗，很早时间点返回空；断言存在性用 `select(MetricSeries)` 直接计数。
 - `purge_old_metrics` 无 `tenant_id` 必须显式 `allow_all=True` 才全量，否则 ValueError；API 对无租户非管理员 403。
+
+## 标注编辑器 UI 规范定位(09-15,重要)
+- **视觉基准 = 山海鲸 HTML 设计稿**（`docs/08-项目管理/3D标注编辑器/images/html/` 两份）。用户判定现有 V2 React 视觉风格"完全不符合要求逻辑"，UI 需对齐 HTML 观感（深色三栏山海鲸风）。
+- **逻辑基准 = v1.0 方案**（3D 世界坐标 + 插件化 schema + 渲染分工），不可因视觉套 BI 壳而违背。
+- **原则：视觉照 HTML、逻辑照方案、操作更简便**。HTML 中 BI 冗余必须删：语音播报/响应式布局/代码Tab/2D屏幕坐标(W/H/X/Y，改 X/Y/Z 世界坐标)/顶栏 项目·数据·操作·3D 菜单。
+- 已产出规范文档：`标注编辑器UI设计规范-优化后-v1.0.md`（结构+字段+交互清单+取舍表+验收）。后续 React 开发以此文档为唯一 UI 基准。
+
+## 内容形态与数据融合水位(09-17,权威评估)
+- 评估文档：`docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md`。六维：数据模型 A / 画布交互 A / 巡航 A- / **内容表达 C** / **数据动态 D(底座 B+)** / 发布治理 C。
+- **两条标注血统并行**（勿混淆）：①模型级 `annotation-editor-v2`（`model_annotations` 表 + 插件 registry + media/数据屏）；②场景级 `scene-composer`（`scenes` 表 + SceneManifest v3 + showroom 消费）。新能力**只在场景线实现一次**。
+- **数据底座已齐但未接**：`twin_datasources`/`datasources.py`、`/api/v1/dashboard/frames`(需登录)、`WS /api/v1/dashboard/ws`、`ws_hub`(进程内)、`binding/useBindingData`+`core/ws/bindingWsClient`、`dashboardWidgets`(6图表)+`ChartBlock`、`dashboard_layouts`、`twinEventBus`、`screenRenderer`(3D世界坐标ECharts)。**匿名展厅取数=硬阻塞**→需服务端白名单代理 + `publish_token`。
+- **视频**：viewer26 内核已有贴墙媒体 mesh 池（`m12-entry.js`，`media:upsert`，每帧 `texture.upload()`），但 `annotationTypeSchema` 未注册 media 类型。媒体文件必须走 `/app/...`（`/static-models` 白名单中间件不含 mp4/webm，`main.py:57-59`）。
+- **3DGS 不写深度缓冲 → 无法投射真阴影**：融合观感只能靠假影贴片 + 底模采样 envMap（PMREM）。
+- **架构拍板**：单上下文（Base3DViewer = Three+Spark 同上下文）；doc1「父层 Three+OrthographicCamera 双层」作废（与 doc4 iframe 铁律冲突）。
+- 发布治理范式：照抄 `pages/page_versions`（`models/page.py:66-94`+`pages.py:186,214`）补场景版本历史/回滚；场景现仅单 `published_manifest` 快照。
+- `@ant-design/icons` 本版本无 `ChevronLeft/RightOutlined`（用 `LeftOutlined/RightOutlined`）。
