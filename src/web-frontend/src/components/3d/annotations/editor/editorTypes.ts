@@ -72,6 +72,43 @@ export const DEFAULT_TOOL_DEFAULTS: ToolDefaults = {
 };
 
 /** 标注扩展属性（PS 级） */
+/**
+ * ★ 看板配置（E3 展示形态）：一个标注要"长成"哪块看板——选哪些指标、按哪个维度、用什么图表。
+ * 与 `binding`（取数契约）配套：binding 决定"数从哪来"，board 决定"数怎么显示"。
+ * 存于 `data` JSON（后端零迁移）。
+ */
+export interface AnnotationBoardSpec {
+  /** 选中的指标 key（来自 DatasetMetric.key） */
+  metricKeys: string[];
+  /** 分组/下钻维度 key（来自 DatasetDimension.key） */
+  dimensionKey?: string;
+  /** 聚合方式（多行数据时） */
+  aggregate?: 'sum' | 'avg' | 'max' | 'min' | 'count';
+  /** 图表类型（来自 listDashboardWidgets：line/bar/pie/radar/gauge/map） */
+  widget: string;
+  /** ★ 阈值告警：指标值 > alertAbove 时进入告警态（E4 数据流动） */
+  alertAbove?: number;
+  /** 告警等级 */
+  alertLevel?: 'warning' | 'critical';
+}
+
+/** 交互规则：触发方式 */
+export type AnnotationRuleTrigger = 'click' | 'hover' | 'select' | 'data:changed';
+/** 交互规则：动作（依序执行） */
+export type AnnotationRuleAction =
+  | { type: 'focus' }
+  | { type: 'nav'; url: string }
+  | { type: 'show'; panelId: string }
+  | { type: 'refresh'; cardId: string }
+  | { type: 'set'; key: string; value: string };
+/** 标注交互规则（设计稿 §8，对标山海鲸「交互」Tab / Axure interactions） */
+export interface AnnotationEventRule {
+  id: string;
+  name: string;
+  trigger: AnnotationRuleTrigger;
+  actions: AnnotationRuleAction[];
+}
+
 export interface ExtendedAnnotation extends ModelAnnotation {
   size?: number;
   opacity?: number;
@@ -99,6 +136,16 @@ export interface ExtendedAnnotation extends ModelAnnotation {
   tags?: string[];
   measureValue?: number;
   measureUnit?: 'mm' | 'cm' | 'm' | 'km' | 'in' | 'ft' | 'px' | 'deg';
+  /**
+   * ★ 交互规则（设计稿 §8）：触发 → 动作（聚焦/跳转/开面板/刷新看板卡/改字段）。
+   * 存于 `data` JSON（后端零迁移）；由 Inspector「交互」Tab 编辑，展示页消费。
+   */
+  rules?: AnnotationEventRule[];
+  /**
+   * ★ 看板配置（E3）：本标注承载哪块看板（指标/维度/图表/阈值告警）。
+   * 与 `datasetId` + `binding` 三件套构成"数据 → 展示 → 告警"闭环。
+   */
+  board?: AnnotationBoardSpec;
   quantity?: number;
   rating?: number;
   standardValue?: number;
@@ -129,6 +176,15 @@ export interface ExtendedAnnotation extends ModelAnnotation {
   screenTemplateId?: string;
   /** ★ 看板放置模式：hud=屏幕空间(数据驾驶舱,可拖/缩放)；world=3D世界锚定(跟随模型)。默认 world */
   screenMode?: 'hud' | 'world';
+  /**
+   * ★ HUD 屏幕几何（`screenMode='hud'` 时有效，单位=像素，相对画布左上角）。
+   * 原先这 4 个字段在 `TwinBigScreen` / `editorStore` 里以 `as any` 写入（无处声明），
+   * 此处补为**正式契约**：屏幕布局编辑（拖拽/缩放）与持久化都以此为准。
+   */
+  hudX?: number;
+  hudY?: number;
+  hudW?: number;
+  hudH?: number;
   /** ★ 旋转（绕法线/屏幕 Z 轴，单位°）：billboard/vertical 为屏幕滚动；wall 为绕墙法线自转（旋转 gizmo 落点） */
   roll?: number;
   /** ★ 地理配准（外景硬需求，模型级元数据）：scale=米/模型单位、northDeg=北向偏角(度)、origin=锚点 */

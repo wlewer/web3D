@@ -13,12 +13,14 @@ export interface AdminLayoutProps {
 }
 
 /**
- * 需要全屏 iframe 铺满的路由白名单
+ * 需要全屏铺满的路由白名单
  * 进入这些页面时：隐藏顶部 Header、Content 无 padding 且固定铺满
+ * （场景编排器是全屏三栏编辑器，顶栏只会浪费纵向空间 —— 用户明确要求隐藏）
  */
 const FULLSCREEN_IFRAME_ROUTES: string[] = [
   '/admin/engine-binding',
   '/admin/engine-management',
+  '/admin/scene-composer',
 ];
 
 /**
