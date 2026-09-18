@@ -33,6 +33,7 @@ import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { ModelLoader } from '@/components/3d/engines/ModelLoader';
 import { familyOf, isStreamInstance, loaderFormatOf, type ModelFamily } from '../format';
+import { contentMatrix } from '../transformMath';
 import type { InstanceTransform, SceneInstance } from '../types';
 
 /** 度 → 弧度 */
@@ -74,8 +75,20 @@ export interface ModelMetrics {
   bottomM: number;
 }
 
-/** 一次测量：优先用模型自带包围盒，兜底用 Box3.setFromObject 实算 */
-function measureMetrics(obj: THREE.Object3D, basis?: THREE.Matrix4 | null): ModelMetrics | null {
+/**
+ * 一次测量：优先用模型自带包围盒，兜底用 Box3.setFromObject 实算。
+ *
+ * ★ pivot 参数（2026-09-17 枢轴归一后补）：挂载时内容被平移 −pivot 使「wrapper 原点 = 视觉
+ *   底面中心」，度量必须**以 wrapper 原点为参照**（bottomM ≈ 0 才是对的），否则贴地吸附会
+ *   按未被平移的原始盒底部再抬/降一次，把商品顶到空中或埋进地面。
+ *   注意这里**不对 wrapper 做 setFromObject**——那样会丢失模型自带 boundingBox 的快捷路径，
+ *   对高斯族（几何非标准三角网格）既慢又不可靠。
+ */
+function measureMetrics(
+  obj: THREE.Object3D,
+  basis?: THREE.Matrix4 | null,
+  pivot?: THREE.Vector3 | null,
+): ModelMetrics | null {
   let box: THREE.Box3 | null = null;
 
   const own = (obj as any).boundingBox;
@@ -101,6 +114,11 @@ function measureMetrics(obj: THREE.Object3D, basis?: THREE.Matrix4 | null): Mode
   //   否则贴地吸附会按错误方向的底部计算（翻转模型会贴到"头顶"）。
   if (basis) {
     box.applyMatrix4(basis);
+  }
+  // ★ 枢轴平移（与挂载时 content.position.sub(pivot) 同源）→ 换到 wrapper 参照系，
+  //   归一后 bottomM 才会 ≈0（否则贴地吸附会按未平移的原始盒再抬降一次，商品悬空或入地）。
+  if (pivot) {
+    box.translate(new THREE.Vector3(-pivot.x, -pivot.y, -pivot.z));
   }
   const size = new THREE.Vector3();
   box.getSize(size);
@@ -135,10 +153,16 @@ function disposeInstance(obj: THREE.Object3D, family: ModelFamily): void {
 
 /** 已挂载的实例条目 */
 interface MountedEntry {
+  /** ★ 包裹组（Gizmo 挂点 / 射线拾取 / 变换同步目标）：其原点 = 视觉包围盒底面中心 */
   obj: THREE.Object3D;
+  /** 内容根节点（基准校正 + 枢轴平移都作用在它身上，wrapper 的子节点） */
+  content: THREE.Object3D;
   family: ModelFamily;
-  /** 资产基准矩阵（modelTransform 校正，如倒立翻转）；无校正为 null */
-  basis: THREE.Matrix4 | null;
+  /**
+   * 内容节点矩阵 = T(basis.pos − pivot)·R_b·S_b（＝基准 ∘ T(−(R_bS_b)⁻¹pivot)）。
+   * ★ 单源：transformMath.contentMatrix——全链 = 摆放(wrapper) × inner(内容)。
+   */
+  inner: THREE.Matrix4;
 }
 
 interface Params {
@@ -150,6 +174,12 @@ interface Params {
   onModelMetrics?: (instanceId: string, metrics: ModelMetrics) => void;
   /** 挂载失败上报 */
   onError?: (instanceId: string, message: string) => void;
+  /**
+   * ★ 枢轴归一存量迁移：模型几何自带烘焙偏移（原点≠视觉中心）时，挂载会把内容平移 −pivot
+   *   使「摆放位置 = 视觉底面中心」。对 pivotDone 未标记的**存量**实例，需同步把 doc 位置
+   *   补偿 R·s·pivot（视觉保持不动）；新建实例 createInstance 已置 pivotDone，不会进这里。
+   */
+  onPivotFix?: (instanceId: string, pivot: [number, number, number]) => void;
 }
 
 export interface SceneInstancesApi {
@@ -162,14 +192,15 @@ export interface SceneInstancesApi {
   /** 取实例的 Three.js Object3D（供 TransformControls 挂载 / 射线拾取） */
   getObject3D: (instanceId: string) => THREE.Object3D | null;
   /**
-   * ★ 取实例的资产基准矩阵（modelTransform 校正，如倒立翻转），无校正返回 null。
-   * 拖拽回读时必须用它做逆变换：挂载对象姿态 = 实例姿态 ∘ 基准，
-   * 直接回写会把基准二次相乘 → 模型摇摆/旋转值漂移（2026-09-12 实测）。
+   * ★ 枢轴归一后恒返回 null（2026-09-16）：挂载对象是 wrapper，其矩阵 = **纯摆放**，
+   *   基准校正与枢轴平移都在内层 content 上 → 拖拽回读 wrapper 无需再做基准逆变换。
+   *   （历史教训保留：旧结构"挂载对象 = 摆放 ∘ 基准"时，回读必须除基准，
+   *   否则基准二次相乘 → 模型摇摆/旋转值漂移。改结构后此坑从机制上消失。）
    */
   getBasis: (instanceId: string) => THREE.Matrix4 | null;
 }
 
-export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics, onError }: Params): SceneInstancesApi {
+export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics, onError, onPivotFix }: Params): SceneInstancesApi {
   const entriesRef = useRef<Map<string, MountedEntry>>(new Map());
   /** 在途加载的实例 id（防止 effect 重入导致同一实例被加载两次） */
   const inflightRef = useRef<Set<string>>(new Set());
@@ -189,8 +220,8 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
 
   const [status, setStatus] = useState<Record<string, 'loading' | 'ready' | 'error'>>({});
   // 回调存入 ref，避免因回调变化触发整轮重挂载
-  const cbRef = useRef({ onModelMetrics, onError });
-  cbRef.current = { onModelMetrics, onError };
+  const cbRef = useRef({ onModelMetrics, onError, onPivotFix });
+  cbRef.current = { onModelMetrics, onError, onPivotFix };
 
   /** 取实例在场景世界中的变换矩阵（顺序：缩放 → 旋转 → 平移；可复合资产基准） */
   const buildMatrix = (t: InstanceTransform, basis?: THREE.Matrix4 | null): THREE.Matrix4 => {
@@ -235,7 +266,8 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
       } catch (e) {
         console.warn('[scene-composer] 实例卸载失败', id, e);
       }
-      disposeInstance(entry.obj, entry.family);
+      // ★ 释放内容节点（wrapper 只是容器，GPU 资源都在 content 上）
+      disposeInstance(entry.content, entry.family);
       entriesRef.current.delete(id);
       setStatus((s) => {
         const next = { ...s };
@@ -280,15 +312,50 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
           // 变换取最新文档值（加载期间用户可能已改过摆放）
           const latest = instancesRef.current.find((it) => it.instanceId === instanceId);
           const useInst = latest ?? inst;
-          // 资产基准（倒立/侧躺校正）——先于实例摆放、也先于度量生效
+          // 资产基准（倒立/侧躺校正）
           const basis = assetBasisMatrix(useInst.model);
-          applyTransform(obj, useInst.transform, basis);
-          host.add(obj);
-          entriesRef.current.set(instanceId, { obj, family, basis });
+
+          // ★★ 枢轴归一（修「XYZ 世界坐标与实际模型不在一个点位」）：
+          //   部分模型几何自带烘焙偏移（顶点不在原点），若直接把"摆放∘基准"写到模型根节点，
+          //   Gizmo/文档坐标在根节点原点、视觉却在别处。改为：
+          //     wrapper（挂载对象）原点 = 内容包围盒底面中心；内容在 wrapper 内平移 −pivot。
+          //   ⇒ 摆放位置即视觉底面中心：落点即所见、Gizmo 贴着模型、旋转绕自身底面转。
+          const wrapper = new THREE.Group();
+          wrapper.name = `instance-${instanceId}`;
+          const content = result.model as THREE.Object3D;
+          if (basis) basis.decompose(content.position, content.quaternion, content.scale);
+          wrapper.add(content);
+          content.updateMatrixWorld(true);
+          const pivotBox = new THREE.Box3().setFromObject(wrapper);
+          let pivot: THREE.Vector3 | null = null;
+          if (!pivotBox.isEmpty()) {
+            const pc = pivotBox.getCenter(new THREE.Vector3());
+            const p = new THREE.Vector3(pc.x, pivotBox.min.y, pc.z);
+            // 偏移量可忽略（<1cm）就不折腾，避免无谓的数值漂移
+            if (p.lengthSq() > 1e-4) pivot = p;
+          }
+          if (pivot) content.position.sub(pivot);
+          // ★ 内容节点矩阵单源：transformMath.contentMatrix（与前台 worldOf / 服务端 local_to_world
+          //   三方同构——任何一处改动必须同步其余两处，禁止手写第二份矩阵公式）
+          const inner = contentMatrix(useInst.model.modelTransform, pivot ? [pivot.x, pivot.y, pivot.z] : null);
+
+          // ★ 存量实例迁移：pivotDone 未标记 = 旧坐标没算过烘焙偏移 → doc 位置补偿 R·s·pivot，
+          //   视觉保持原地不动；新建实例（createInstance 已置 pivotDone）跳过，落点即视觉。
+          if (pivot && !useInst.fit?.pivotDone) {
+            cbRef.current.onPivotFix?.(instanceId, [pivot.x, pivot.y, pivot.z]);
+          }
+
+          host.add(wrapper);
+          entriesRef.current.set(instanceId, { obj: wrapper, content, family, inner });
+          // 摆放写到 wrapper（无基准复合——基准已在内层内容节点上）
+          const placed = instancesRef.current.find((it) => it.instanceId === instanceId) ?? useInst;
+          applyTransform(wrapper, placed.transform, null);
 
           setStatus((s) => ({ ...s, [instanceId]: 'ready' }));
 
-          const metrics = measureMetrics(obj, basis);
+          // ★ 传 content（保留模型自带 boundingBox 快捷路径）+ 基准矩阵 + 枢轴平移，
+          //   三者合成即「wrapper 参照系下的包围盒」，与挂载变换严格同构。
+          const metrics = measureMetrics(content, basis, pivot);
           if (metrics) cbRef.current.onModelMetrics?.(instanceId, metrics);
         } catch (e: any) {
           if (aliveRef.current.has(instanceId)) {
@@ -303,11 +370,12 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
   }, [ready, instances, viewerRef]);
 
   // ── 变换同步（拖动/输入即时生效，不重载模型） ──
+  //   ★ 只把"摆放"写到 wrapper（无基准复合——基准/枢轴平移都在内层 content 上）
   useEffect(() => {
     for (const inst of instances) {
       const entry = entriesRef.current.get(inst.instanceId);
       if (!entry) continue;
-      applyTransform(entry.obj, inst.transform, entry.basis);
+      applyTransform(entry.obj, inst.transform, null);
     }
   }, [instances]);
 
@@ -318,7 +386,7 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
       for (const [, entry] of entriesRef.current.entries()) {
         try {
           entry.obj.parent?.remove(entry.obj);
-          disposeInstance(entry.obj, entry.family);
+          disposeInstance(entry.content, entry.family);
         } catch {
           /* 忽略卸载期异常 */
         }
@@ -334,9 +402,10 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
     getMatrix: (instanceId) => {
       const inst = instances.find((it) => it.instanceId === instanceId);
       if (!inst) return null;
-      // 必须与挂载变换同构：复合资产基准，热点投影才能落在校正后的模型表面
-      const basis = entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
-      return buildMatrix(inst.transform, basis);
+      const entry = entriesRef.current.get(instanceId);
+      if (!entry) return null;
+      // ★ 全链 = 摆放(wrapper) ∘ 内容(inner = 基准 ∘ 枢轴平移)——热点投影必须走完整链
+      return buildMatrix(inst.transform, null).multiply(entry.inner);
     },
     /**
      * ★ P0 闪烁修复（2026-09-14）：这三个函数必须用 useCallback 包裹且 deps=[]。
@@ -347,8 +416,9 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
     worldToLocal: useCallback((instanceId: string, world: THREE.Vector3) => {
       const inst = instancesRef.current.find((it) => it.instanceId === instanceId);
       if (!inst) return null;
-      const basis = entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
-      const inv = buildMatrix(inst.transform, basis).invert();
+      const entry = entriesRef.current.get(instanceId);
+      if (!entry) return null;
+      const inv = buildMatrix(inst.transform, null).multiply(entry.inner).invert();
       return world.clone().applyMatrix4(inv);
     }, []), // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -356,10 +426,10 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
       return entriesRef.current.get(instanceId)?.obj ?? null;
     }, []), // eslint-disable-line react-hooks/exhaustive-deps
 
-    getBasis: useCallback((instanceId: string) => {
-      const inst = instancesRef.current.find((it) => it.instanceId === instanceId);
-      if (!inst) return null;
-      return entriesRef.current.get(instanceId)?.basis ?? assetBasisMatrix(inst.model);
+    getBasis: useCallback((_instanceId: string): THREE.Matrix4 | null => {
+      // ★ 枢轴归一后：Gizmo 挂在 wrapper 上，wrapper 矩阵 = 纯摆放（基准/枢轴都在内层 content）
+      //   → 拖拽回读 wrapper 无需再做基准逆变换，恒返回 null。
+      return null;
     }, []), // eslint-disable-line react-hooks/exhaustive-deps
   };
 }

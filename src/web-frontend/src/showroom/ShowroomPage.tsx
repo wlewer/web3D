@@ -25,10 +25,10 @@ import { useHotspotProjection } from '@/admin/modules/scene-composer/hooks/useHo
 import { isStreamInstance } from '@/admin/modules/scene-composer/format';
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
-import { normalizeTransform, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
+import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
-import { instanceMatrix } from '@/admin/modules/scene-composer/transformMath';
+import { instanceMatrix, contentMatrix, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
@@ -56,14 +56,24 @@ function readPreviewDoc(): SceneDocument | null {
  *   字段与后端 build_manifest 对齐；worldAnchor 这里用实例矩阵现算，够相机聚焦用。
  */
 function manifestFromDoc(doc: SceneDocument): SceneManifest {
-  const worldOf = (t: SceneInstance['transform'], anchor: [number, number, number]) => {
-    const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null);
+  // ★ worldAnchor 必须走「摆放 ∘ 内容」全链（基准 + 枢轴归一），与 useSceneInstances 挂载、
+  //   服务端 scene_manifest.local_to_world 三方同构——否则预览聚焦/环绕中心会偏离视觉。
+  const worldOf = (
+    t: SceneInstance['transform'],
+    anchor: [number, number, number],
+    basis?: Parameters<typeof contentMatrix>[0],
+    pivot?: [number, number, number] | null,
+  ) => {
+    const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null)
+      .multiply(contentMatrix(basis, pivot));
     const v = new THREE.Vector3(...anchor).applyMatrix4(m);
     return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))] as [number, number, number];
   };
 
   const products: ManifestProduct[] = doc.instances.map((it, i) => {
     const t = normalizeTransform(it.transform);
+    const basis = it.model.modelTransform ?? null;
+    const pivot = it.fit.pivot ?? null;
     return {
       productKey: it.instanceId,
       seq: it.hotspot?.seq ?? i + 1,
@@ -85,7 +95,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         id: n.id,
         title: n.title,
         anchor: n.anchor,
-        worldAnchor: worldOf(t, n.anchor),
+        worldAnchor: worldOf(t, n.anchor as [number, number, number], basis, pivot),
         // ★ 内容卡字段必须同步透传：否则「编辑预览」与「发布后」显示不一致
         description: n.description ?? '',
         imageUrl: n.imageUrl ?? null,
@@ -94,7 +104,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         ? {
             seq: it.hotspot.seq,
             anchor: it.hotspot.anchor,
-            worldAnchor: worldOf(t, it.hotspot.anchor),
+            worldAnchor: worldOf(t, it.hotspot.anchor, basis, pivot),
             offsetAlong: it.hotspot.offsetAlong ?? 0,
           }
         : null,
@@ -143,7 +153,13 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
 }
 
 /** 选中商品 → 相机聚焦：★ 拍过照的商品飞到「拍摄机位」（所见即海报），否则按锚点/实高推算 */
-function flyToProduct(viewer: Base3DViewerRef | null, cam: THREE.Camera | null, p: ManifestProduct) {
+function flyToProduct(
+  viewer: Base3DViewerRef | null,
+  cam: THREE.Camera | null,
+  p: ManifestProduct,
+  /** ★ 环绕距离（cruise.orbitDistance）；>0 时飞达距离与之取齐，避免飞进来再跳一下 */
+  orbitDistance?: number,
+) {
   if (!viewer) return;
   if (p.shotCamera) {
     viewer.loadCameraConfig({
@@ -156,9 +172,8 @@ function flyToProduct(viewer: Base3DViewerRef | null, cam: THREE.Camera | null, 
   if (!cam) return;
   const anchor = p.hotspot?.worldAnchor ?? p.transform.position;
   const target = new THREE.Vector3(...anchor);
-  // 观察距离：有实高按实高推（1.8 倍），否则 1.6m 兜底
-  const realH = p.fit?.realHeightMm ? p.fit.realHeightMm / 1000 : 0;
-  const dist = realH > 0 ? Math.max(realH * 1.8, 1.2) : 1.6;
+  // 观察距离：显式环绕距离优先 → 否则按实高推（1.8 倍，下限 1.2m）→ 兜底 1.6m（单源解析）
+  const dist = resolveOrbitDistance(orbitDistance, p.fit?.realHeightMm);
   const dir = cam.position.clone().sub(target);
   if (dir.lengthSq() < 1e-6) dir.set(0.3, 0.5, 1);
   dir.normalize().multiplyScalar(dist);
@@ -278,7 +293,23 @@ export function ShowroomPage() {
           // 资产级朝向校正（倒立修正等）——与编排器同构消费
           modelTransform: p.model.modelTransform ?? undefined,
         },
-        transform: normalizeTransform(p.transform),
+        transform: (() => {
+          const t = normalizeTransform(p.transform);
+          const pivot = p.fit?.pivot;
+          // ★ 旧发布快照补偿（2026-09-16 枢轴归一）：pivotDone 未标记 = 发布时坐标未含烘焙偏移，
+          //   挂载归一后需补 R·s·pivot 才能与发布时视觉一致（只读消费，本地补偿不回写）。
+          //   公式单源：transformMath.compensatePivot（与编辑器存量迁移共用，勿手写第二份）。
+          if (pivot && !p.fit?.pivotDone) {
+            return {
+              ...t,
+              ...compensatePivot(
+                { position: t.position, rotation: t.rotation, scale: t.scale },
+                pivot,
+              ),
+            };
+          }
+          return t;
+        })(),
         fit: p.fit,
         hotspot: p.hotspot ? { seq: p.hotspot.seq, anchor: p.hotspot.anchor, offsetAlong: p.hotspot.offsetAlong } : null,
         // ★ 子标注必须**原样透传**（含正文/配图）：此前只保留 id/title/anchor，
@@ -343,10 +374,11 @@ export function ShowroomPage() {
       setSelectedKey(key);
       if (key && fly) {
         const p = products.find((x) => x.productKey === key);
-        if (p) flyToProduct(viewerRef.current, camRef.current, p);
+        // ★ 飞达距离与「环绕距离」取齐：环绕时不再跳变
+        if (p) flyToProduct(viewerRef.current, camRef.current, p, manifest?.cruise?.orbitDistance);
       }
     },
-    [products],
+    [products, manifest?.cruise?.orbitDistance],
   );
 
   // 底模就绪 → 应用场景默认机位（编排器「记录机位」的产物）
@@ -355,6 +387,47 @@ export function ShowroomPage() {
     const c = manifest.room.defaultCamera;
     viewerRef.current?.loadCameraConfig({ position: c.position, target: c.target, zoom: c.zoom ?? 1 });
   }, [ready, manifest]);
+
+  /**
+   * ★ 无默认机位时的兜底取景（2026-09-17 语义收口：展厅里不存在"以底模为中心"）。
+   *
+   * target = **商品锚点均值**，绝不落到 Base3DViewer.resetCamera 的底模包围盒中心——
+   * 巡航语义只有「环绕商品 / 沿航点轨迹」两种，target 停在底模中心时，用户任何拖拽
+   * 都是"绕着整个房间转"，且极易把场景外的重建噪点转进画面（用户实测反馈）。
+   * 相机保持当前观察方向，距离按商品锚点分布的包围球半径估算；
+   * 纯底模、一件商品都没有的极简场景才退回引擎自动取景。
+   */
+  const fallbackCamera = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const anchors = products
+      .map((p) => p.hotspot?.worldAnchor ?? p.transform.position)
+      .filter((a): a is [number, number, number] => Array.isArray(a) && a.length === 3);
+    if (anchors.length === 0) {
+      viewer.resetCamera();
+      return;
+    }
+    const n = anchors.length;
+    const sum = anchors.reduce((acc, v) => [acc[0] + v[0], acc[1] + v[1], acc[2] + v[2]], [0, 0, 0]);
+    const center = new THREE.Vector3(sum[0] / n, sum[1] / n, sum[2] / n);
+    const radius = Math.max(...anchors.map((a) => new THREE.Vector3(...a).distanceTo(center)), 0.8);
+    const cam = viewer.getCamera() as THREE.PerspectiveCamera | null;
+    const dist = Math.max(radius * 2.2, 2);
+    const dir = cam ? cam.position.clone().sub(center) : new THREE.Vector3(0.6, 0.5, 1);
+    if (dir.lengthSq() < 1e-6) dir.set(0.6, 0.5, 1);
+    dir.normalize().multiplyScalar(dist);
+    const pos = center.clone().add(dir);
+    pos.y = Math.max(pos.y, center.y + dist * 0.25);
+    viewer.loadCameraConfig({ position: [pos.x, pos.y, pos.z], target: [center.x, center.y, center.z], zoom: 1 });
+  }, [products]);
+
+  // 初始取景兜底（一次）：无默认机位 → 商品锚点均值；有默认机位由上面的 effect 负责
+  const initialFramedRef = useRef(false);
+  useEffect(() => {
+    if (initialFramedRef.current || !ready || !manifest) return;
+    initialFramedRef.current = true;
+    if (!manifest.room?.defaultCamera) fallbackCamera();
+  }, [ready, manifest, fallbackCamera]);
 
   // ── 自动巡航：飞到模型 → 360°环绕 → 下一件 / 轨道路径匀速 ──
   // 状态机：idle → playing ↔ paused（用户交互/手动暂停）→ idle（停止）
@@ -380,11 +453,12 @@ export function ShowroomPage() {
   /**
    * 开始 / 恢复巡航循环（支持暂停后 resume）
    *
-   * ★ 巡航序列（2026-09-16 用户诉求 · 规范对齐）：
-   *   · **有轨道**（mode='path' 且航点 ≥2）→ 先沿航点样条**走完一圈**（u: 0→1）→
-   *     再进入「商品 360° 环绕」序列（飞达 → 停留 → 环绕一圈 → 下一件）。
+   * ★ 巡航序列（2026-09-16 制定 · 2026-09-17 按用户实测修订）：
+   *   · **有轨道**（mode='path' 且航点 ≥2）→ 沿航点样条**走完一圈**（u: 0→1）→
+   *     随后按 `cruise.orbitAfterPath` 决定：**缺省/true** 继续「商品 360° 环绕」序列
+   *     （飞达 → 停留 → 环绕一圈 → 下一件）；显式 **false = 纯轨道漫游**（循环重走轨道线）。
    *   · **无轨道**（未设线路 / 航点不足）→ 直接进入商品环绕序列——这就是默认行为。
-   *   · loop=true：整段序列（轨道一圈 + 商品一轮）播完后再来一遍；false：播完停在最后一件。
+   *   · loop=true：整段序列播完后再来一遍；false：播完停住（轨道模式停在轨道终点）。
    *
    * ★ 镜头不乱跑的关键：商品环绕的中心一律取**该商品的世界锚点**（与 flyToProduct 的
    *   聚焦目标同源）——绝不能用底模包围盒中心（那会让相机绕着整个房间甩，即「乱跑」）。
@@ -436,7 +510,8 @@ export function ShowroomPage() {
       st.orbitIdx = curIdx;
       const p = cruiseSeq[curIdx];
       setSelectedKey(p.productKey);
-      flyToProduct(viewerRef.current, camRef.current, p);
+      // ★ 飞达距离与「环绕距离」取齐（配置了环绕距离时，飞达即站位、环绕不跳变）
+      flyToProduct(viewerRef.current, camRef.current, p, cruiseCfg?.orbitDistance);
       setPlaying();
 
       clearFlyTimer();
@@ -460,9 +535,25 @@ export function ShowroomPage() {
       const center = new THREE.Vector3(anchor[0], anchor[1], anchor[2]);
 
       const rel = cam2.position.clone().sub(center);
-      const radius = Math.sqrt(rel.x * rel.x + rel.z * rel.z);
-      const height = rel.y;
+      // ★ 环绕半径与「飞达距离」必须同源（resolveOrbitDistance 单一真源）。
+      //   修复（2026-09-17 用户实测「以模型为中心环绕，绕到场景外看到重建噪点」）：
+      //   此前未配置 orbitDistance 时，直接把「相机到商品的水平距离」当半径——而飞达若落在
+      //   商品拍摄机位（shotCamera，常见 5~10m 远景），该距离就被放大成远景半径，
+      //   整圈环绕跑到展厅外 → 满屏 3DGS 重建噪点。现自动模式一律按商品实高推算，
+      //   与 flyToProduct 完全一致，半径永不失控（配置固定值时同样取齐）。
+      const radius = resolveOrbitDistance(cruiseCfg?.orbitDistance, p.fit?.realHeightMm);
+      const height = Math.max(radius * 0.25, 0.05);              // 轻微俯角，与 flyToProduct 同比例
       const startAngle = Math.atan2(rel.x, rel.z);
+      // ★ 并入环绕圆：飞达落点不在环绕圆上时（拍摄机位 / 手动换焦点），
+      //   先 600ms 平滑并入，避免环绕开场瞬间「跳一下」。
+      const ringStart = new THREE.Vector3(
+        center.x + Math.sin(startAngle) * radius,
+        center.y + height,
+        center.z + Math.cos(startAngle) * radius,
+      );
+      const entryFrom = cam2.position.clone();
+      const entryMs = entryFrom.distanceTo(ringStart) > 0.05 ? 600 : 0;
+      let entryElapsed = 0;
       let lastTs = performance.now();
       st.orbitElapsed = 0;                                       // 每件环绕从 0 计时
 
@@ -477,6 +568,19 @@ export function ShowroomPage() {
         const cam3 = viewerRef.current?.getCamera();
         if (!oc3 || !cam3) return;
 
+        // ① 并入环绕圆（仅当飞达落点不在圆上；固定时长，不受倍率影响）
+        if (entryElapsed < entryMs) {
+          entryElapsed += dt;
+          const e = Math.min(entryElapsed / entryMs, 1);
+          const s = e * e * (3 - 2 * e);                         // smoothstep
+          cam3.position.lerpVectors(entryFrom, ringStart, s);
+          oc3.target.copy(center);
+          oc3.update();
+          st.rafId = requestAnimationFrame(step);
+          return;
+        }
+
+        // ② 环绕本体
         st.orbitElapsed += dt * cruiseSpeedRateRef.current;      // ★ 每帧累加（暂停不增长 → 恢复不跳）
         const k = Math.min(st.orbitElapsed / ORBIT_MS, 1);
         const angle = startAngle + k * Math.PI * 2;
@@ -599,11 +703,27 @@ export function ShowroomPage() {
       proceedTo(st.orbitIdx);
     }
 
-    /** 整段序列入口：有轨道 → 缓动入场后走轨道（一圈）→ 商品环绕；否则直接商品环绕 */
+    /**
+     * 整段序列入口：
+     *   有轨道 → 缓动入场 → 走轨道一圈 → **按 orbitAfterPath 决定去向**；无轨道 → 直接商品环绕。
+     *
+     * ★ 去向（2026-09-17）：
+     *   · `orbitAfterPath !== false`（**缺省/开**）→ 进入商品 360° 环绕序列（历史行为）
+     *   · 显式 `false`                          → **纯轨道漫游**：loop 则无缝重走一圈，否则收尾停住
+     *   重走时相机已在轨道起点（u=0 与 u=1 重合），flyToTrackStart 会直接开走，无停顿。
+     */
     function startSequence(prodIdx: number) {
       if (st.token !== myToken) return;
-      if (sampler) flyToTrackStart(() => runTrack(() => startProductPhase(prodIdx)));
-      else startProductPhase(prodIdx);
+      if (sampler) {
+        flyToTrackStart(() =>
+          runTrack(() => {
+            if (cruiseCfg?.orbitAfterPath !== false) { startProductPhase(prodIdx); return; }
+            if (loopNow()) { startSequence(prodIdx); return; }
+            setCruising(false);
+            setCruisePhase('idle');
+          }),
+        );
+      } else startProductPhase(prodIdx);
     }
 
     setPlaying();
@@ -747,7 +867,8 @@ export function ShowroomPage() {
   const resetView = () => {
     const c = manifest?.room?.defaultCamera;
     if (c) viewerRef.current?.loadCameraConfig({ position: c.position, target: c.target, zoom: c.zoom ?? 1 });
-    else viewerRef.current?.resetCamera();
+    // ★ 无机位兜底走"商品锚点均值"取景（语义同上），不落底模包围盒中心
+    else fallbackCamera();
   };
 
   // ── 缺参 / 加载中 / 失败 ──

@@ -70,6 +70,8 @@ export function InspectorPanel({
   onOpenRoomPicker,
   captureRef,
   previewPathRef,
+  selectedWaypointId,
+  onSelectedWaypointIdChange,
 }: {
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
@@ -78,6 +80,9 @@ export function InspectorPanel({
   captureRef?: React.MutableRefObject<(() => string) | null>;
   /** ★ 轨道巡航预览——由 SceneCanvas 注册，RoomPanel「预览巡航」调用 */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /** ★ 巡航航点选中态——右栏「航点轮播」与画布标记双向联动（2026-09-17） */
+  selectedWaypointId?: string | null;
+  onSelectedWaypointIdChange?: (id: string | null) => void;
 }) {
   const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds } = useComposer();
   /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
@@ -101,7 +106,16 @@ export function InspectorPanel({
 
   // ★ 默认态 = 选中「空间底模」：右栏展示底模信息与机位，而不是一屏非阻断体检提示
   if (selectedId === ROOM_SELECTION_ID) {
-    return <RoomPanel viewerRef={viewerRef} onOpenRoomPicker={onOpenRoomPicker} captureRef={captureRef} previewPathRef={previewPathRef} />;
+    return (
+      <RoomPanel
+        viewerRef={viewerRef}
+        onOpenRoomPicker={onOpenRoomPicker}
+        captureRef={captureRef}
+        previewPathRef={previewPathRef}
+        selectedWaypointId={selectedWaypointId}
+        onSelectedWaypointIdChange={onSelectedWaypointIdChange}
+      />
+    );
   }
 
   if (!selected) {

@@ -52,17 +52,57 @@ def _rotation_deg(transform: Dict[str, Any]) -> List[float]:
 
 
 def local_to_world(
-    anchor: List[float], transform: Dict[str, Any]
+    anchor: List[float],
+    transform: Dict[str, Any],
+    basis: Dict[str, Any] | None = None,
+    pivot: List[float] | None = None,
 ) -> List[float]:
     """实例局部坐标 → 场景世界坐标（统一缩放 → 欧拉旋转 XYZ·度 → 平移）。
 
     旋转矩阵与 three.js 默认 Euler('XYZ') 严格同构：R = Rx(x)·Ry(y)·Rz(z)。
+
+    ★ 2026-09-16 枢轴归一对齐（与前端 useSceneInstances 挂载链/transformMath.contentMatrix
+      **三方同构**，任何一处改动必须同步其余两处）：
+      world = pos + R·s·(bp + B_lin·anchor − pivot)
+      · B_lin：资产基准（modelTransform，rotation 为**弧度**）的旋转·缩放；bp 其平移。
+        ——此前本函数完全忽略 modelTransform，翻转类资产的世界锚点本就偏（潜伏 bug，一并修复）。
+      · pivot：枢轴归一偏移（fit.pivot，模型几何烘焙偏移校正）。
+      basis/pivot 缺省为无 → 公式退化为旧版 pos + R·s·anchor（零破坏）。
     """
     scale = float(transform.get("scale") or 1.0)
     rx, ry, rz = [math.radians(v) for v in _rotation_deg(transform)]
     pos = _vec3(transform.get("position"))
 
-    ax, ay, az = [float(v) * scale for v in _vec3(anchor)]
+    ax, ay, az = _vec3(anchor)
+
+    # —— 资产基准链段：q = B_lin·anchor + bp（rotation 弧度·XYZ，缩放支持标量/逐轴）——
+    if basis:
+        brx, bry, brz = _vec3(basis.get("rotation") or [0.0, 0.0, 0.0])
+        bpos = _vec3(basis.get("position") or [0.0, 0.0, 0.0])
+        bs = basis.get("scale")
+        if isinstance(bs, (list, tuple)):
+            bsv = [float(bs[i]) if i < len(bs) else 1.0 for i in range(3)]
+        else:
+            bsv = [float(bs if bs is not None else 1.0)] * 3
+        cbx, sbx = math.cos(brx), math.sin(brx)
+        cby, sby = math.cos(bry), math.sin(bry)
+        cbz, sbz = math.cos(brz), math.sin(brz)
+        # R_b = Rbx·Rby·Rbz（列向量右乘，同 three.js Euler('XYZ')）
+        b00, b01, b02 = cby * cbz, -cby * sbz, sby
+        b10, b11, b12 = sbx * sby * cbz + cbx * sbz, -sbx * sby * sbz + cbx * cbz, -sbx * cby
+        b20, b21, b22 = -cbx * sby * cbz + sbx * sbz, cbx * sby * sbz + sbx * cbz, cbx * cby
+        qx = b00 * ax * bsv[0] + b01 * ay * bsv[1] + b02 * az * bsv[2] + bpos[0]
+        qy = b10 * ax * bsv[0] + b11 * ay * bsv[1] + b12 * az * bsv[2] + bpos[1]
+        qz = b20 * ax * bsv[0] + b21 * ay * bsv[1] + b22 * az * bsv[2] + bpos[2]
+        ax, ay, az = qx, qy, qz
+
+    # —— 枢轴归一偏移（模型局部）——
+    if pivot:
+        ax -= float(pivot[0])
+        ay -= float(pivot[1])
+        az -= float(pivot[2])
+
+    ax, ay, az = ax * scale, ay * scale, az * scale
 
     # R = Rx·Ry·Rz（列向量右乘），与 three.js Matrix4.makeRotationFromEuler('XYZ') 一致
     cx, sx = math.cos(rx), math.sin(rx)
@@ -131,7 +171,10 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
             "seq": int(hotspot.get("seq") or seq),
             "anchor": _round3(anchor),
             # 派生便捷值：前台直接可用；真源仍是 anchor + transform
-            "worldAnchor": _round3(local_to_world(anchor, transform)),
+            # ★ 全链 = 摆放 ∘ 资产基准 ∘ 枢轴平移（与前端挂载链三方同构，2026-09-16）
+            "worldAnchor": _round3(
+                local_to_world(anchor, transform, basis=model.get("modelTransform"), pivot=(instance.get("fit") or {}).get("pivot"))
+            ),
             "offsetAlong": float(hotspot.get("offsetAlong") or 0.0),
         }
     else:
@@ -144,7 +187,9 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
             "id": note.get("id"),
             "title": note.get("title") or "标注",
             "anchor": _round3(anchor),
-            "worldAnchor": _round3(local_to_world(anchor, transform)),
+            "worldAnchor": _round3(
+                local_to_world(anchor, transform, basis=model.get("modelTransform"), pivot=(instance.get("fit") or {}).get("pivot"))
+            ),
             # ★ 内容卡字段：缺省归一为 None（与 room.description 同范式），
             #   前台据此降级为引导占位；不加这两行 → 发布快照静默丢字段
             "description": note.get("description") or None,
@@ -226,6 +271,13 @@ def build_manifest(
         cruise_out["mode"] = cruise["mode"]
     if isinstance(cruise.get("speed"), (int, float)) and cruise["speed"] > 0:
         cruise_out["speed"] = float(cruise["speed"])
+    # ★ 商品环绕距离（2026-09-17）：>0 才下发；缺省=前台按实高自动推算（旧清单零破坏）
+    if isinstance(cruise.get("orbitDistance"), (int, float)) and cruise["orbitDistance"] > 0:
+        cruise_out["orbitDistance"] = float(cruise["orbitDistance"])
+    # ★ path 模式走完轨道后是否续接商品环绕（2026-09-17）：
+    #   只有作者**显式关闭**才下发 false；缺省不下发 → 前台按 true（历史行为，零破坏）。
+    if cruise.get("orbitAfterPath") is False:
+        cruise_out["orbitAfterPath"] = False
     wps = cruise.get("waypoints")
     if isinstance(wps, list):
         clean_wps: List[Dict[str, Any]] = []

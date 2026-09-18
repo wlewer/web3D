@@ -155,9 +155,11 @@ describe('createInstance —— 落点 groundY 透传', () => {
     expect(inst.transform.position).toEqual([1.2, 0.82, -0.4]);
   });
 
-  it('不传 fit 时 fit 为空对象（旧流程零破坏，默认站地面）', () => {
+  it('不传 fit 时只带 pivotDone（旧流程零破坏，默认站地面）', () => {
     const inst = createInstance(mkModel(), '旧流程商品');
-    expect(inst.fit).toEqual({});
+    // ★ 2026-09-17 枢轴归一：新建实例「落点即视觉底面中心」，无需存量补偿 → 直接标记完成。
+    //   存量旧数据（无 pivotDone）才走挂载期的一次性位置补偿。
+    expect(inst.fit).toEqual({ pivotDone: true });
     expect(inst.fit.groundY).toBeUndefined();
   });
 });

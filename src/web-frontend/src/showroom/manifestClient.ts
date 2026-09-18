@@ -87,6 +87,10 @@ export interface ManifestFit {
   modelHeightM?: number;
   modelBottomM?: number;
   autoScaled?: boolean;
+  /** ★ 枢轴归一偏移（2026-09-16）：模型几何烘焙偏移校正，挂载链/世界锚点全链对齐用 */
+  pivot?: [number, number, number];
+  /** 枢轴归一迁移标记：true = 坐标已含烘焙偏移（新建实例/已迁移存量） */
+  pivotDone?: boolean;
 }
 
 /** 商品条目（productKey = 编排器 instanceId，前台选中态唯一键） */
@@ -158,6 +162,14 @@ export interface SceneManifest {
       label?: string;
     }>;
     speed?: number;
+    /** ★ 商品 360° 环绕半径（米）；缺省/0 = 自动按实高推算（2026-09-17 环绕距离控制） */
+    orbitDistance?: number;
+    /**
+     * ★ path 模式走完一圈后是否继续商品 360° 环绕（2026-09-17）。
+     * 缺省/true = 轨道 + 商品环绕（历史行为）；**显式 false = 纯轨道漫游**（循环重走）。
+     * 只作用于 path 模式。
+     */
+    orbitAfterPath?: boolean;
   };
 }
 

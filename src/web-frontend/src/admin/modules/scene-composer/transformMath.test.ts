@@ -8,7 +8,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { applyInstanceTransform, instanceMatrix, readInstanceTransform, type InstanceTransformValues } from './transformMath';
+import {
+  applyInstanceTransform,
+  compensatePivot,
+  contentMatrix,
+  instanceMatrix,
+  readInstanceTransform,
+  type BasisParams,
+  type InstanceTransformValues,
+} from './transformMath';
 
 /** 真实场景里的资产基准：倒立修正（绕 X 轴 π） */
 const FLIP_X = new THREE.Matrix4().makeRotationX(Math.PI);
@@ -84,5 +92,92 @@ describe('transformMath · 实例姿态 ↔ 挂载对象 换算', () => {
     const p = new THREE.Vector3();
     m.decompose(p, new THREE.Quaternion(), new THREE.Vector3());
     expect(p.toArray()).toEqual([1, 2, 3]);
+  });
+});
+
+/**
+ * ★★ 枢轴归一（2026-09-16/17）：内容链矩阵 + 补偿公式
+ *
+ * 期望值来源：与后端 `scene_manifest.local_to_world`（basis+pivot 版本）的
+ * **跨栈数值对拍**（4 用例 0 失配，误差 < 1e-4）。此测试把「三方同构」契约钉死：
+ *   世界 = instanceMatrix(摆放) × contentMatrix(基准, 枢轴)
+ * 任一侧改公式而不同步，这里立刻红。
+ */
+describe('transformMath · 枢轴归一链（与后端 local_to_world 契约一致）', () => {
+  const CASES: Array<{
+    name: string;
+    anchor: [number, number, number];
+    t: InstanceTransformValues;
+    basis: Parameters<typeof contentMatrix>[0];
+    pivot: [number, number, number] | null;
+    world: [number, number, number];
+  }> = [
+    {
+      name: '无基准无枢轴（退化为纯 TRS 链）',
+      anchor: [0.3, 0.5, -0.2],
+      t: { position: [1.0, 0.2, 2.5], rotation: [0, 30, 0], scale: 1.4 },
+      basis: null,
+      pivot: null,
+      world: [1.223731, 0.9, 2.047513],
+    },
+    {
+      name: '仅枢轴（模型几何烘焙偏移校正）',
+      anchor: [0.3, 0.5, -0.2],
+      t: { position: [1.0, 0.2, 2.5], rotation: [10, -45, 5], scale: 2.0 },
+      basis: null,
+      pivot: [0.12, -0.34, 0.56],
+      world: [2.224856, 2.039661, 1.885368],
+    },
+    {
+      name: '★ 基准（倒立 π）+ 枢轴（真实组合）',
+      anchor: [-0.7, 0.15, 0.9],
+      t: { position: [-2.0, 0.9, 0.4], rotation: [0, 90, 12], scale: 0.6 },
+      basis: { position: [0, 0, 0], rotation: [Math.PI, 0, 0], scale: 1 },
+      pivot: [0.05, -1.2, 0],
+      world: [-2.54, 1.422673, 0.971151],
+    },
+    {
+      name: '基准含平移 + 逐轴缩放 + 枢轴',
+      anchor: [1.1, -0.4, 0.25],
+      t: { position: [0.5, 1.5, -1.2], rotation: [-20, 15, 0], scale: 1.0 },
+      basis: { position: [0.2, 0.1, -0.3], rotation: [0.5, -0.25, 1.0], scale: [1.0, 2.0, 0.5] },
+      pivot: [-0.1, 0.3, 0.2],
+      world: [1.976711, 1.429548, -1.465407],
+    },
+  ];
+
+  for (const c of CASES) {
+    it(`世界锚点契约：${c.name}`, () => {
+      const m = instanceMatrix(c.t, null).multiply(contentMatrix(c.basis, c.pivot));
+      const v = new THREE.Vector3(...c.anchor).applyMatrix4(m);
+      expect(v.x).toBeCloseTo(c.world[0], 4);
+      expect(v.y).toBeCloseTo(c.world[1], 4);
+      expect(v.z).toBeCloseTo(c.world[2], 4);
+    });
+  }
+
+  it('contentMatrix：无基准无枢轴 = 单位矩阵', () => {
+    const m = contentMatrix(null, null);
+    expect(m.equals(new THREE.Matrix4())).toBe(true);
+  });
+
+  it('★ compensatePivot：补偿后视觉不变（归一前后世界锚点一致）', () => {
+    const t: InstanceTransformValues = { position: [1.2, 0.4, -0.8], rotation: [0, 35, 0], scale: 1.3 };
+    // 显式标注为 BasisParams：字面量数组会被推断成 number[]，与 Vec3 元组不兼容
+    const basis: BasisParams = { position: [0.1, -0.2, 0.3], rotation: [0.4, 0, 0], scale: 1.1 };
+    const pivot: [number, number, number] = [0.25, -0.6, 0.15];
+    const anchor = new THREE.Vector3(0.5, 0.2, -0.1);
+
+    // 老链（归一前）：摆放 ∘ 基准（内容原点 = 模型根节点，含烘焙偏移）
+    const legacy = instanceMatrix(t, null).multiply(contentMatrix(basis, null));
+    // 新链（归一后）：摆放位置补偿 R·s·pivot ∘ 内容链（基准内再平移 −pivot）
+    const t2 = compensatePivot(t, pivot);
+    const normalized = instanceMatrix(t2, null).multiply(contentMatrix(basis, pivot));
+
+    const w1 = anchor.clone().applyMatrix4(legacy);
+    const w2 = anchor.clone().applyMatrix4(normalized);
+    expect(w2.x).toBeCloseTo(w1.x, 3);
+    expect(w2.y).toBeCloseTo(w1.y, 3);
+    expect(w2.z).toBeCloseTo(w1.z, 3);
   });
 });

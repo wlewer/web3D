@@ -187,14 +187,20 @@ describe('useSceneInstances · 嵌入挂载', () => {
     );
 
     await waitFor(() => expect(splatHost.children.length).toBe(1));
-    const obj = splatHost.children[0] as THREE.Object3D;
+    // ★ 2026-09-17 枢轴归一后结构：host 下第一层是 wrapper（**纯实例摆放**），
+    //   模型本体（content）在 wrapper 内，资产基准与枢轴平移都作用在它身上。
+    const wrapper = splatHost.children[0] as THREE.Object3D;
+    const obj = wrapper.children[0] as THREE.Object3D;
+    expect(obj).toBeTruthy();
 
-    // 位置/缩放仍来自实例摆放
-    expect(obj.position.toArray()).toEqual([5, 0.7, 2]);
-    expect(obj.scale.x).toBeCloseTo(0.5);
-    // ★ 关键：四元数必须含 π 翻转分量（纯 rotY=0 时 |x|≈1、w≈0），证明校正没被 applyTransform 覆盖掉
-    expect(Math.abs(obj.quaternion.x)).toBeCloseTo(1, 5);
-    expect(Math.abs(obj.quaternion.w)).toBeLessThan(1e-6);
+    // 位置/缩放来自实例摆放（挂在 wrapper 上）
+    expect(wrapper.position.toArray()).toEqual([5, 0.7, 2]);
+    expect(wrapper.scale.x).toBeCloseTo(0.5);
+    // ★ 关键：基准的 π 翻转分量必须体现**在世界复合姿态**上（纯 rotY=0 时 |x|≈1、w≈0），
+    //   证明校正既没被 applyTransform 覆盖、也没在 wrapper/content 拆分中被丢掉。
+    const worldQ0 = new THREE.Quaternion().multiplyQuaternions(wrapper.quaternion, obj.quaternion);
+    expect(Math.abs(worldQ0.x)).toBeCloseTo(1, 5);
+    expect(Math.abs(worldQ0.w)).toBeLessThan(1e-6);
 
     // ★ 度量必须是「校正后」包围盒：盒 y∈[-0.2,0.8] 翻转后 → [-0.8,0.2]，bottom≈-0.8、height≈1
     //   若实现漏乘基准，bottom 会按未翻转盒的 -0.2 计算，贴地吸附就会贴到"头顶"
@@ -207,7 +213,8 @@ describe('useSceneInstances · 嵌入挂载', () => {
     //   （flip 先把 +Z 翻成 -Z，再绕 Y 转 90° → -X。若校正被覆盖，+Z 会映射到 +X）
     rerender({ instances: [{ ...inst, transform: { ...inst.transform, rotation: [0, 90, 0] } }] });
     await waitFor(() => {
-      const v = new THREE.Vector3(0, 0, 1).applyQuaternion(obj.quaternion);
+      const q = new THREE.Quaternion().multiplyQuaternions(wrapper.quaternion, obj.quaternion);
+      const v = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       expect(v.x).toBeCloseTo(-1, 5);
       expect(v.y).toBeCloseTo(0, 5);
       expect(v.z).toBeCloseTo(0, 5);

@@ -19,14 +19,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Alert, Button, Modal, Spin, Tag, Typography, message } from 'antd';
+import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { SceneComposerProvider, useComposer } from '../store';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
-import { SceneCanvas, type CanvasTool, type TransformMode } from '../components/SceneCanvas';
+import { SceneCanvas, type CanvasTool, type TransformMode, type EditorPrefs } from '../components/SceneCanvas';
+import { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
+import { TOOL_DEFAULTS } from '../components/toolbar/toolRegistry';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { ModelPickerDrawer } from '../components/ModelPickerDrawer';
 import { CreateCanvasModal } from '../components/CreateCanvasModal';
-import { fetchModels } from '../api';
+import { fetchModels, uploadNoteImage } from '../api';
+import { compressDataUrl, dataUrlToFile } from '../imageCompress';
 import { cameraPoseFromModel, createInstance } from '../types';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { InstanceTransform, ModelRef } from '../types';
@@ -61,6 +65,9 @@ function computePlacement(viewer: Base3DViewerRef | null, index: number): Instan
     scale: 1,
   };
 }
+
+/** ★ 选项栏默认展开态已收敛到注册表单源：toolbar/toolRegistry 的 TOOL_DEFAULTS（勿在此再写一份） */
+
 import '../styles.css';
 
 export function SceneComposerPage() {
@@ -73,7 +80,7 @@ export function SceneComposerPage() {
 
 function ComposerShell() {
   const {
-    doc, addInstance, setRoom, loading, notice, setNotice, sceneId,
+    doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId,
     publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -81,10 +88,25 @@ function ComposerShell() {
   const captureRef = useRef<(() => string) | null>(null);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
-  /** ★ 轨道巡航编辑模式：开启后画布显示航点轨迹，可点选航点飞行 */
-  const [pathEditMode, setPathEditMode] = useState(false);
+  /** ★ 俯瞰（顶视）锁定态：提升到页面层，工具栏「轨道选项栏」与画布共用单一真源 */
+  const [topView, setTopView] = useState(false);
   /** ★ 轨道巡航预览：SceneCanvas 注册实现，RoomPanel「预览巡航」调用 */
   const previewPathRef = useRef<(() => void) | null>(null);
+  /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView，工具栏「视角」按钮调用 */
+  const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
+  /** ★ 选中航点 id（受控提升）：轨道选项栏「删除选中航点」可用性由它决定 */
+  const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
+  /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置的单一真源；不进场景文档） */
+  const [editor, setEditor] = useState<EditorPrefs>(DEFAULT_EDITOR_PREFS);
+  const updateEditor = useCallback((patch: Partial<EditorPrefs>) => setEditor((p) => ({ ...p, ...patch })), []);
+  /** ★ 选项栏展开/收起：切工具时按注册表 TOOL_DEFAULTS 重置（高频展开，低频收起） */
+  const [optionsOpen, setOptionsOpen] = useState(true);
+  useEffect(() => {
+    setOptionsOpen(TOOL_DEFAULTS[tool]);
+  }, [tool]);
+  /** ★ 左右面板折叠态：折叠后画布拿满宽度（面板保持挂载，仅隐藏，状态不丢） */
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [picker, setPicker] = useState<{ open: boolean; kind: 'room' | 'model' }>({
     open: false,
     kind: 'model',
@@ -204,7 +226,10 @@ function ComposerShell() {
       //   不再用 computePlacement 跑到相机前方地面（即「坐标乱跑」的根源）。
       //   未指定落点时回退旧行为，保障「直接点添加商品」流程不变。
       if (pendingDrop) {
-        const [dx, dy, dz] = pendingDrop;
+        const [dx, dyRaw, dz] = pendingDrop;
+        // ★ 落到（表面/地面）由工具栏「落点选项栏」决定（editor 偏好单一真源）：
+        //   表面 = 点击处表面高度；地面 = 强制世界地面 y=0。
+        const dy = editor.landingMode === 'ground' ? 0 : dyRaw;
         const transform: InstanceTransform = {
           position: [Number(dx.toFixed(3)), Number(dy.toFixed(3)), Number(dz.toFixed(3))],
           rotation: [0, 0, 0],
@@ -214,7 +239,8 @@ function ComposerShell() {
         const inst = createInstance(model, model.name, transform, { groundY: Number(dy.toFixed(3)) });
         addInstance(inst);
         setPendingDrop(null);
-        setTool('select');
+        // ★ 落完回到选择（editor 偏好）：false = 留在落点模式，方便连续落多个
+        if (editor.returnAfterDrop) setTool('select');
         message.success(`已落到你点击的位置（已记录落点高度，模型会自动站在该面上）`);
         return;
       }
@@ -223,7 +249,27 @@ function ComposerShell() {
       const inst = createInstance(model, model.name, transform);
       addInstance(inst);
       message.success(`已添加实例「${model.name}」并落在视野前方；右侧调摆放、中栏落编号`);
-      setTool('select');
+      if (editor.returnAfterDrop) setTool('select');
+    }
+  };
+
+  /**
+   * ★ 截取场景封面（⚙️ 设置快捷入口）：干净截图 → 压缩 → 上传管线（URL 引用，非 base64）
+   *   → 落 doc.coverUrl。与左栏「空间 → 场景封面」同一能力（设置里是快捷入口，不重复实现逻辑）。
+   */
+  const handleCaptureCover = async () => {
+    const raw = captureRef.current?.();
+    if (!raw) {
+      message.error('截图失败，请重试');
+      return;
+    }
+    try {
+      const dataUrl = await compressDataUrl(raw, 1280, 0.85);
+      const url = await uploadNoteImage(dataUrlToFile(dataUrl, `scene-cover-${doc.id}`));
+      commit((d) => ({ ...d, coverUrl: url }));
+      message.success('封面已截取，将随自动保存落库');
+    } catch (e: any) {
+      message.error(e?.message || '封面上传失败');
     }
   };
 
@@ -248,17 +294,27 @@ function ComposerShell() {
 
   return (
     <div className="sc-root">
-      {/* ★ 单行紧凑工具栏（画板标签栏 + 编辑工具 + 操作按钮合为一行） */}
+      {/* ★ 单行紧凑工具栏 + 上下文选项栏（v1.2：主栏 8 组，工具参数下沉选项栏） */}
       <CanvasToolbar
         tool={tool}
         onToolChange={setTool}
         viewerRef={viewerRef}
         transformMode={transformMode}
         onTransformModeChange={setTransformMode}
-        pathEditMode={pathEditMode}
-        onPathEditModeChange={setPathEditMode}
         onOpenManifest={() => void openManifest()}
         onCreateCanvas={() => setCreateCanvasOpen(true)}
+        topView={topView}
+        onToggleTopView={() => setTopView((v) => !v)}
+        waypointCount={doc.cruise.waypoints?.length ?? 0}
+        selectedWaypointId={selectedWaypointId}
+        editor={editor}
+        onEditorChange={updateEditor}
+        optionsOpen={optionsOpen}
+        onToggleOptions={() => setOptionsOpen((v) => !v)}
+        viewPresetRef={viewPresetRef}
+        pendingDropPoint={pendingDrop}
+        onClearPlacement={clearDrop}
+        onCaptureCover={() => void handleCaptureCover()}
         onPreview={() => {
           // ★ 预览必须"所编即所见"：把**当前文档（含未保存的编辑）**交接给前台，
           //   否则草稿永远读不到（公开清单只服务已发布场景），用户看到的预览就与编辑脱节。
@@ -320,12 +376,22 @@ function ComposerShell() {
 
       <Spin spinning={loading} tip="正在载入场景…" wrapperClassName="sc-spinwrap">
         <div className="sc-body">
-          <aside className="sc-col sc-col--left">
-            <InstanceList
-              onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
-              onOpenModelPicker={() => setPicker({ open: true, kind: 'model' })}
-              hasPendingDrop={pendingDrop !== null}
-            />
+          <aside className={`sc-col sc-col--left${leftCollapsed ? ' is-collapsed' : ''}`}>
+            <div className="sc-col__body">
+              <InstanceList
+                onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
+                onOpenModelPicker={() => setPicker({ open: true, kind: 'model' })}
+                hasPendingDrop={pendingDrop !== null}
+              />
+            </div>
+            <button
+              type="button"
+              className="sc-col__tab"
+              title={leftCollapsed ? '展开空间面板' : '收起空间面板（画布加宽）'}
+              onClick={() => setLeftCollapsed((v) => !v)}
+            >
+              {leftCollapsed ? <RightOutlined /> : <LeftOutlined />}
+            </button>
           </aside>
 
           <main className="sc-col sc-col--center">
@@ -336,22 +402,39 @@ function ComposerShell() {
               transformMode={transformMode}
               onTransformModeChange={setTransformMode}
               captureRef={captureRef}
-              pathEditMode={pathEditMode}
+              topView={topView}
+              onTopViewChange={setTopView}
               previewPathRef={previewPathRef}
               pendingDropPoint={pendingDrop}
               onPickPlacement={setPendingDrop}
               onClearPlacement={clearDrop}
+              editor={editor}
+              selectedWaypointId={selectedWaypointId}
+              onSelectedWaypointIdChange={setSelectedWaypointId}
+              viewPresetRef={viewPresetRef}
             />
           </main>
 
-          <aside className="sc-col sc-col--right">
-            <InspectorPanel
-              onToolChange={setTool}
-              viewerRef={viewerRef}
-              onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
-              captureRef={captureRef}
-              previewPathRef={previewPathRef}
-            />
+          <aside className={`sc-col sc-col--right${rightCollapsed ? ' is-collapsed' : ''}`}>
+            <button
+              type="button"
+              className="sc-col__tab"
+              title={rightCollapsed ? '展开属性面板' : '收起属性面板（画布加宽）'}
+              onClick={() => setRightCollapsed((v) => !v)}
+            >
+              {rightCollapsed ? <LeftOutlined /> : <RightOutlined />}
+            </button>
+            <div className="sc-col__body">
+              <InspectorPanel
+                onToolChange={setTool}
+                viewerRef={viewerRef}
+                onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
+                captureRef={captureRef}
+                previewPathRef={previewPathRef}
+                selectedWaypointId={selectedWaypointId}
+                onSelectedWaypointIdChange={setSelectedWaypointId}
+              />
+            </div>
           </aside>
         </div>
       </Spin>

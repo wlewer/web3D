@@ -25,7 +25,7 @@ import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
-import { readInstanceTransform as readInstanceTransformCore } from '../transformMath';
+import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
 import { TARGET_DISPLAY_HEIGHT_M } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
@@ -33,11 +33,17 @@ import type { InstanceTransform } from '../types';
 import type { Vec3 } from '../types';
 import { buildCruiseSampler, buildCruiseTubeGeometry, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
 
-/** 画布工具：选择 / 落编号热点 / 落子标注 / 指定新商品落点（点击画布取世界坐标） */
-export type CanvasTool = 'select' | 'drop-hotspot' | 'drop-note' | 'drop-instance';
-
-/** TransformControls 模式（对标 SuperSplat：移动 / 旋转 / 缩放） */
-export type TransformMode = 'translate' | 'rotate' | 'scale';
+/**
+ * ★ 工具模型类型单源迁移（2026-09-16 组件化/插件化重构）：
+ * CanvasTool / TransformMode / ViewPreset 定义在 `toolbar/toolRegistry`（工具注册表），
+ * EditorPrefs 定义在模块根 `editorPrefs` —— 本文件 re-export 保持既有 import 路径兼容。
+ * 新增工具 = 在 toolRegistry 的 TOOL_DEFINITIONS 加一条注册项，画布/工具栏零改动。
+ */
+export type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
+export type { EditorPrefs } from '../editorPrefs';
+export { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
+import type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
+import type { EditorPrefs } from '../editorPrefs';
 
 /** 变换面板的实时数值（位置 XYZ / 欧拉角 XYZ 度 / 统一缩放） */
 interface LiveTransform {
@@ -142,7 +148,6 @@ function createWaypointNumber(text: string, selected = false): { group: THREE.Gr
 
 /** 视角预设（顶/前/左/右）：只切方位并框住内容，不改变「俯瞰锁定」状态 */
 type ViewPreset = 'top' | 'front' | 'left' | 'right';
-const VIEW_PRESET_LABEL: Record<ViewPreset, string> = { top: '顶', front: '前', left: '左', right: '右' };
 
 /**
  * 「好读」的网格单元尺寸：取 0.1/0.2/0.5/1/2/5/10… 中最接近 span/12 的值，
@@ -156,12 +161,6 @@ function niceGridCell(span: number): number {
   return step * pow;
 }
 
-/** 网格尺寸文案：0.5 → 0.5m；1 → 1m；20 → 20m */
-function formatCell(m: number): string {
-  const v = m >= 1 ? Math.round(m * 100) / 100 : Math.round(m * 1000) / 1000;
-  return `${v}m`;
-}
-
 export function SceneCanvas({
   tool,
   onToolChange,
@@ -169,11 +168,20 @@ export function SceneCanvas({
   transformMode,
   onTransformModeChange,
   captureRef,
-  pathEditMode,
+  /** ★ 俯瞰（顶视）锁定态：提升到页面层，供工具栏「选项栏」同步控制（单一真源） */
+  topView,
+  onTopViewChange,
   previewPathRef,
   pendingDropPoint,
   onPickPlacement,
   onClearPlacement,
+  /** ★ 编辑器偏好（坐标系/吸附/显示开关/灵敏度…）；由页面层持有，画布据此驱动引擎 */
+  editor,
+  /** ★ 选中航点 id：提升到页面层（工具栏「删除选中航点」需要它），画布内部点选/拖拽仍回写 */
+  selectedWaypointId,
+  onSelectedWaypointIdChange,
+  /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView 实现，工具栏「视角」段控件调用 */
+  viewPresetRef,
 }: {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
@@ -184,8 +192,9 @@ export function SceneCanvas({
   onTransformModeChange?: (mode: TransformMode) => void;
   /** ★ 干净截图（隐藏 Gizmo 后再截，海报不带坐标箭头）——由页面层创建并传给拍照按钮消费 */
   captureRef?: React.MutableRefObject<(() => string) | null>;
-  /** ★ 轨道巡航编辑模式：开启后画布显示航点轨迹，可点选航点飞行 */
-  pathEditMode?: boolean;
+  /** ★ 俯瞰（顶视）锁定态：提升到页面层，供工具栏「选项栏」同步控制（单一真源） */
+  topView: boolean;
+  onTopViewChange: (v: boolean) => void;
   /** ★ 轨道巡航预览：由 SceneCanvas 注册，RoomPanel「预览巡航」调用（沿航点轨迹走一遍） */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
   /** ★ 落点预览标记（用户已点选的「新商品落点」世界坐标）；null=未设定 */
@@ -194,8 +203,16 @@ export function SceneCanvas({
   onPickPlacement?: (p: Vec3) => void;
   /** ★ 清除草稿落点（Esc / 清除按钮） */
   onClearPlacement?: () => void;
+  /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置单一真源） */
+  editor: EditorPrefs;
+  /** ★ 选中航点 id（受控，页面层持有） */
+  selectedWaypointId: string | null;
+  /** ★ 选中航点变化回调（画布内点选/拖拽回写） */
+  onSelectedWaypointIdChange: (id: string | null) => void;
+  /** ★ 视角预设注册点：SceneCanvas 写入 frameContentView，工具栏「视角」段调用 */
+  viewPresetRef?: React.MutableRefObject<((p: ViewPreset) => boolean) | null>;
 }) {
-  const { doc, selectedId, selectSource, selectSeq, select, setHotspot, addNote, silent, commit, undo, redo } = useComposer();
+  const { doc, selectedId, selectSource, selectSeq, select, silent, commit, undo, redo } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
@@ -221,8 +238,8 @@ export function SceneCanvas({
   docRef.current = doc;
 
   // ── 轨道巡航（path 模式）状态 ──
-  /** 当前选中的航点 id（仅编辑态高亮 + 飞行用） */
-  const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
+  /** 当前选中的航点 id（受控：页面层持有，画布内点选/拖拽回写） */
+  const setSelectedWaypointId = onSelectedWaypointIdChange;
   /** 航点标记对象（供画布点选 raycast），userData.wpId 存 id */
   const waypointObjsRef = useRef<THREE.Object3D[]>([]);
   /** 当前航点管道 Mesh（拖拽时只重建它的几何，避免整组重建 → 拖拽才顺滑） */
@@ -272,10 +289,9 @@ export function SceneCanvas({
   /**
    * ★ 俯瞰（顶视）调整模式：把相机切到「从上方俯视整条轨道」并**锁定旋转**（底模视角固定），
    *   便于在平面上拖拽航点调线（用户诉求 2026-09-16）。退出时还原进入前的机位与旋转开关。
+   *   ★ topView 已提升到页面层（单一真源）：`topView` 读页面值，`setTopView` 即 onTopViewChange。
    */
-  const [topView, setTopView] = useState(false);
-  /** 俯瞰网格的单元尺寸（米，0=未显示）；供 UI 标注「网格 N m」便于目测间距 */
-  const [gridCell, setGridCell] = useState(0);
+  const setTopView = onTopViewChange;
   const topViewSavedRef = useRef<{
     position: Vec3;
     target: Vec3;
@@ -337,6 +353,36 @@ export function SceneCanvas({
     setLoadError(err?.message || `模型「${name}」(${fmt}) 加载失败，请检查文件 URL 是否有效：${url}`);
   }, [doc.room?.model.url, doc.room?.model.format, doc.room?.model.name]);
 
+  /**
+   * ★ 枢轴归一存量迁移（修「XYZ 世界坐标与实际模型不在一个点位」）：
+   * 模型几何自带烘焙偏移时，挂载会把内容平移 −pivot（摆放位置=视觉底面中心）。
+   * 对旧数据（pivotDone 未标记）需同步把 doc 位置补偿 R·s·pivot —— **视觉保持原地不动**，
+   * 之后 Gizmo/落点/坐标读数与视觉完全一致。silent 更新（不进撤销栈），fit 记账防重复迁移。
+   * ★ 补偿公式单源：transformMath.compensatePivot（与前台旧快照补偿共用，勿手写第二份）。
+   */
+  const handlePivotFix = useCallback(
+    (instanceId: string, pivot: [number, number, number]) => {
+      silent((d) => ({
+        ...d,
+        instances: d.instances.map((it) => {
+          if (it.instanceId !== instanceId || it.fit?.pivotDone) return it;
+          return {
+            ...it,
+            transform: {
+              ...it.transform,
+              ...compensatePivot(
+                { position: it.transform.position, rotation: it.transform.rotation, scale: it.transform.scale },
+                pivot,
+              ),
+            },
+            fit: { ...it.fit, pivot, pivotDone: true },
+          };
+        }),
+      }));
+    },
+    [silent],
+  );
+
   // ★ P1 闪烁修复：稳定 instances 引用——仅当实例结构性变化（增/减/模型URL/变换值）时
   //   才生成新引用。编辑 info/alias/notes 等不影响 3D 挂载的字段不再触发
   //   useSceneInstances 的 effect 重跑，切断「编辑运营信息 → 画布重渲染」链路。
@@ -357,6 +403,7 @@ export function SceneCanvas({
     instances: stableInstances,
     onModelMetrics: handleModelMetrics,
     onError: (id, msg) => setErrors((e) => ({ ...e, [id]: msg })),
+    onPivotFix: handlePivotFix,
   });
 
   // ★ 投影用完整世界矩阵（含资产基准校正）——与锚点采集 worldToLocal 同源，标注才不偏位
@@ -385,14 +432,14 @@ export function SceneCanvas({
   }, [ready, room?.defaultCamera, room?.model.url, viewerRef]);
 
   // ── 轨道巡航航点可视化（path 模式）：纯立体数字标记 + TubeGeometry 立体管道 ──
-  //   ★ 显示条件：pathEditMode 显式开启，或当前就是 path 模式（让用户随时看到已配路线）。
+  //   ★ 显示条件：tool === 'track' 显式开启，或当前就是 path 模式（让用户随时看到已配路线）。
   //     仅当存在 ≥1 个航点时绘制；≥2 个才连管道。
   const cruiseMode = doc.cruise.mode === 'path' ? 'path' : 'orbit';
   useEffect(() => {
     const viewer = viewerRef.current;
     const scene = viewer?.getScene();
     const wps = (doc.cruise.waypoints ?? []).filter((w) => Array.isArray(w.position) && w.position.length === 3);
-    const showPath = !!pathEditMode || cruiseMode === 'path';
+    const showPath = tool === 'track' || editor.showTrack || cruiseMode === 'path';
     if (!ready || !scene || !room || !showPath || wps.length === 0) {
       waypointObjsRef.current = [];
       waypointTubeRef.current = null;
@@ -483,22 +530,23 @@ export function SceneCanvas({
       waypointObjsRef.current = [];
       waypointTubeRef.current = null;
     };
-  }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, pathEditMode, selectedWaypointId, viewerRef]);
+  }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, tool, selectedWaypointId, editor.showTrack, viewerRef]);
 
   // ★ 轨道编辑态**降低相机灵敏度**（2026-09-16 用户实测：镜头太敏感，手一拖就甩到别处，没法调线）。
-  //   旋转降到 35%、缩放 70%、平移 50%——编辑航点时手抖不再把镜头甩飞；退出编辑态原样还原，
-  //   常规浏览手感完全不变。灵敏度基准在进入编辑态时捕获，避免多次切换累积缩小。
+  //   倍率由 ⚙️「偏好 · 编辑态相机灵敏度」决定（慢=0.35 / 中=0.65 / 快=1.0）；
+  //   灵敏度基准在进入编辑态时捕获，避免多次切换累积缩小，退出编辑态原样还原。
   useEffect(() => {
     const oc = viewerRef.current?.getOrbitControls?.();
     if (!oc) return;
-    if (pathEditMode) {
+    const sensFactor = editor.sensLevel === 'low' ? 0.35 : editor.sensLevel === 'mid' ? 0.65 : 1;
+    if (tool === 'track') {
       if (!camSpeedBackupRef.current) {
         camSpeedBackupRef.current = { rotate: oc.rotateSpeed, zoom: oc.zoomSpeed, pan: oc.panSpeed };
       }
       const b = camSpeedBackupRef.current;
-      oc.rotateSpeed = b.rotate * 0.35;
-      oc.zoomSpeed = b.zoom * 0.7;
-      oc.panSpeed = b.pan * 0.5;
+      oc.rotateSpeed = b.rotate * sensFactor;
+      oc.zoomSpeed = b.zoom * sensFactor;
+      oc.panSpeed = b.pan * sensFactor;
     } else if (camSpeedBackupRef.current) {
       const b = camSpeedBackupRef.current;
       oc.rotateSpeed = b.rotate;
@@ -508,7 +556,7 @@ export function SceneCanvas({
     }
     // ★ 依赖 tool：Base3DViewer 会在 enableControls(=tool==='select') 变化时把速度重置回默认，
     //   父组件的 effect 晚于子组件执行 → 带上 tool 才能在切换工具后重新压低灵敏度，不被覆盖。
-  }, [pathEditMode, tool, ready, room?.model.url, viewerRef]);
+  }, [tool, ready, room?.model.url, viewerRef, editor.sensLevel]);
 
   /** 取景范围：优先**全部航点**（被调整对象就是轨道）；没有航点才退而框住底模包围盒 */
   const computeContentBox = useCallback((): THREE.Box3 | null => {
@@ -559,15 +607,24 @@ export function SceneCanvas({
         default: dir = new THREE.Vector3(1, 0, 0); break;      // right
       }
       const pos = center.clone().add(dir.multiplyScalar(dist));
-      viewer.loadCameraConfig({
-        position: [pos.x, pos.y, pos.z],
-        target: [center.x, center.y, center.z],
-        zoom: 1,
-      });
-      return true;
-    },
-    [viewerRef, computeContentBox],
+    viewer.loadCameraConfig({
+      position: [pos.x, pos.y, pos.z],
+      target: [center.x, center.y, center.z],
+      zoom: 1,
+    });
+    return true;
+  },
+  [viewerRef, computeContentBox],
   );
+
+  // ★ 视角预设（顶/前/左/右）注册点：工具栏「选项栏 · 视角」段控件调用 frameContentView
+  useEffect(() => {
+    if (!viewPresetRef) return;
+    viewPresetRef.current = frameContentView;
+    return () => {
+      if (viewPresetRef) viewPresetRef.current = null;
+    };
+  }, [viewPresetRef, frameContentView]);
 
   /**
    * ★ 俯瞰（顶视）锁定：取景整条轨道 + 近乎垂直的俯视 + **锁定旋转**（底模视角固定）
@@ -590,6 +647,7 @@ export function SceneCanvas({
     };
     if (!frameContentView('top')) {
       message.info('当前没有可俯瞰的内容（先添加航点或选择底模）');
+      setTopView(false); // ★ 框架取景失败 → 回退页面 topView，避免开关卡在「开」
       return;
     }
     topViewSavedRef.current = saved;
@@ -597,27 +655,19 @@ export function SceneCanvas({
     setTopView(true);
   }, [viewerRef, frameContentView]);
 
-  /** 视角预设（顶/前/左/右）：只切方位并框住内容；已处于俯瞰锁定时，锁定与网格保持 */
-  const applyViewPreset = useCallback(
-    (preset: ViewPreset) => {
-      if (!frameContentView(preset)) message.info('当前没有可取景的内容（先添加航点或选择底模）');
-    },
-    [frameContentView],
-  );
-
-  // ★ 俯瞰地面网格 + 坐标轴（仅俯瞰时显示）：俯视编辑的「尺度参照」，便于目测间距。
+  // ★ 地面网格 + 坐标轴：**俯瞰时必显**，或在 ⚙️「显示与网格」里手动开启时显示。
   //   网格单元取「好读数字」（0.1/0.2/0.5/1/2/5…）并把尺寸标注在画布控件上。
   //   depthTest=false：高斯底模深度不可靠，网格作为**编辑参照**始终可见（不参与遮挡）。
   useEffect(() => {
     const viewer = viewerRef.current;
     const scene = viewer?.getScene();
-    if (!ready || !scene || !topView) {
-      setGridCell(0);
+    const showGrid = editor.showGrid || topView;
+    const showAxes = editor.showAxes || topView;
+    if (!ready || !scene || (!showGrid && !showAxes) || !room) {
       return;
     }
     const box = computeContentBox();
     if (!box) {
-      setGridCell(0);
       return;
     }
 
@@ -642,42 +692,46 @@ export function SceneCanvas({
     const group = new THREE.Group();
     group.name = 'topview-grid';
 
-    const grid = new THREE.GridHelper(gridSize, divisions, 0x667eea, 0x8a93b8);
-    const gm = grid.material as THREE.Material;
-    gm.transparent = true;
-    gm.opacity = 0.22;
-    gm.depthWrite = false;
-    gm.depthTest = false;
-    grid.renderOrder = 1;
-    grid.position.set(center.x, floorY, center.z);
-    group.add(grid);
+    let grid: THREE.GridHelper | null = null;
+    if (showGrid) {
+      grid = new THREE.GridHelper(gridSize, divisions, 0x667eea, 0x8a93b8);
+      const gm = grid.material as THREE.Material;
+      gm.transparent = true;
+      gm.opacity = 0.22;
+      gm.depthWrite = false;
+      gm.depthTest = false;
+      grid.renderOrder = 1;
+      grid.position.set(center.x, floorY, center.z);
+      group.add(grid);
+    }
 
-    const axes = new THREE.AxesHelper(cell * 3);   // X 红 / Y 绿 / Z 蓝，判方位
-    const am = axes.material as THREE.Material;
-    am.transparent = true;
-    am.opacity = 0.9;
-    am.depthTest = false;
-    axes.renderOrder = 2;
-    axes.position.set(center.x, floorY, center.z);
-    group.add(axes);
+    let axes: THREE.AxesHelper | null = null;
+    if (showAxes) {
+      axes = new THREE.AxesHelper(cell * 3);   // X 红 / Y 绿 / Z 蓝，判方位
+      const am = axes.material as THREE.Material;
+      am.transparent = true;
+      am.opacity = 0.9;
+      am.depthTest = false;
+      axes.renderOrder = 2;
+      axes.position.set(center.x, floorY, center.z);
+      group.add(axes);
+    }
 
     scene.add(group);
-    setGridCell(cell);
     return () => {
       scene.remove(group);
-      grid.geometry.dispose();
-      gm.dispose();
-      axes.geometry.dispose();
-      am.dispose();
+      grid?.geometry.dispose();
+      (grid?.material as THREE.Material | undefined)?.dispose();
+      axes?.geometry.dispose();
+      (axes?.material as THREE.Material | undefined)?.dispose();
     };
-  }, [ready, topView, doc.cruise.waypoints, room?.model.url, viewerRef, computeContentBox]);
+  }, [ready, topView, editor.showGrid, editor.showAxes, doc.cruise.waypoints, room?.model.url, viewerRef, computeContentBox]);
 
   /** 退出俯瞰：还原进入前的机位、fov 与旋转开关 */
   const exitTopView = useCallback(() => {
     const saved = topViewSavedRef.current;
     topViewSavedRef.current = null;
     setTopView(false);
-    setGridCell(0);
     if (!saved) return;
     const oc = viewerRef.current?.getOrbitControls?.();
     if (oc) oc.enableRotate = saved.enableRotate;
@@ -689,15 +743,17 @@ export function SceneCanvas({
     }
   }, [viewerRef]);
 
-  const toggleTopView = useCallback(() => {
-    if (topView) exitTopView();
-    else enterTopView();
-  }, [topView, enterTopView, exitTopView]);
-
-  // 退出「轨道编辑」时自动退出俯瞰，避免留下一个被锁了旋转的视角
+  // 退出「轨道」工具时自动退出俯瞰，避免留下一个被锁了旋转的视角
   useEffect(() => {
-    if (!pathEditMode && topView) exitTopView();
-  }, [pathEditMode, topView, exitTopView]);
+    if (tool !== 'track' && topView) exitTopView();
+  }, [tool, topView, exitTopView]);
+
+  // ★ topView 提升到页面层（单一真源）后：prop 变化即驱动相机「俯瞰/还原」副作用。
+  //   工具栏「选项栏」的俯瞰开关只改页面 topView，真正的飞行/旋转锁定在 enter/exit 内完成。
+  useEffect(() => {
+    if (topView) enterTopView();
+    else exitTopView();
+  }, [topView, enterTopView, exitTopView]);
 
   // ★ T-07：换底模必须复位 `ready`。
   //   为什么不能靠 Base3DViewer 的 `key={url}` 重挂解决：那个 key 只重挂 Viewer，
@@ -769,18 +825,9 @@ export function SceneCanvas({
     tcHelper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
     doomed.forEach((o) => o.parent?.remove(o));
 
-    // ★ Ctrl 按住时启用吸附（行业惯例：Blender/UE/three editor 同款）——
-    //   平移 0.5m 一格、旋转 15° 一格、缩放 0.05 一格；松开 Ctrl 恢复自由拖拽。
-    const applySnap = (e: KeyboardEvent) => {
-      const snap = e.type === 'keydown' && e.ctrlKey;
-      try {
-        tc.setTranslationSnap(snap ? 0.5 : null);
-        tc.setRotationSnap(snap ? THREE.MathUtils.degToRad(15) : null);
-        (tc as any).setScaleSnap?.(snap ? 0.05 : null);
-      } catch { /* ignore */ }
-    };
-    window.addEventListener('keydown', applySnap);
-    window.addEventListener('keyup', applySnap);
+    // ★ 吸附（平移/旋转/缩放按步进与角度对齐）由工具栏「选项栏 · 吸附」持久开关驱动，
+    //   不再依赖 Ctrl 临时按住（单一真源，避免与编辑器偏好漂移）。具体数值在下方
+    //   `editor` 偏好 effect 里随 tc 同步设置。
 
     /** 拖 Gizmo 期间互斥禁用轨道/飞行控制器（否则移动模型的同时相机会跟着转） */
     const setViewerControlsEnabled = (enabled: boolean) => {
@@ -892,8 +939,6 @@ export function SceneCanvas({
 
     return () => {
       window.removeEventListener('mouseup', handleMouseUp);
-      window.removeEventListener('keydown', applySnap);
-      window.removeEventListener('keyup', applySnap);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       if (dragRaf) cancelAnimationFrame(dragRaf);
       try { tc.detach(); } catch { /* ignore */ }
@@ -965,6 +1010,21 @@ export function SceneCanvas({
     if (!tc || !transformMode) return;
     tc.setMode(transformMode);
   }, [transformMode]);
+
+  // ── 编辑器偏好 → Gizmo（坐标系 / 吸附 / 步进 / 角度）──
+  //   ★ 吸附由工具栏「选项栏 · 吸附」持久开关驱动（单一真源），不再依赖 Ctrl 临时按住。
+  useEffect(() => {
+    const tc = tcRef.current;
+    if (!tc) return;
+    try {
+      tc.space = editor.coordSpace;
+      const step = parseFloat(editor.step);
+      const angle = editor.snapAngle !== 'off' ? THREE.MathUtils.degToRad(parseFloat(editor.snapAngle)) : null;
+      tc.setTranslationSnap(editor.snapEnabled ? step : null);
+      tc.setRotationSnap(editor.snapEnabled && angle !== null ? angle : null);
+      (tc as any).setScaleSnap?.(editor.snapEnabled ? 0.05 : null);
+    } catch { /* ignore */ }
+  }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step, ready]);
 
   // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中，Ctrl/Cmd+Z 撤销 ──
   useEffect(() => {
@@ -1206,7 +1266,8 @@ export function SceneCanvas({
   );
 
   // ── 落点预览标记（pendingDropPoint）：用户已点选的「新商品落点」可视化 ──
-  //   青色小球 + 水平光环，深度测试关闭始终可见，提示"下一个商品将落在此处"。
+  //   ★ 视觉（2026-09-16 用户定稿）：立体悬浮「对称陀螺」线框（纬线环叠成双锥菱形体）
+  //     + 上下顶端辉光球 + 地面光波涟漪（外扩渐隐循环）——替代旧"青色小球+光环"。
   //   ★ 尺寸必须屏幕恒定（每帧按相机距离重算，同巡航航点规则）：固定米数在大尺度
   //     3DGS 场景会小到看不见、小场景又会过大——项目铁律，勿用固定世界尺寸。
   useEffect(() => {
@@ -1218,25 +1279,83 @@ export function SceneCanvas({
     group.name = 'drop-marker';
     group.position.set(pendingDropPoint[0], pendingDropPoint[1], pendingDropPoint[2]);
 
-    // 单位尺寸（整组直径 1）；实际屏幕尺寸由每帧 group.scale 决定
-    const ball = new THREE.Mesh(
-      new THREE.SphereGeometry(0.5, 16, 16),
-      new THREE.MeshBasicMaterial({ color: 0x36cfc9, depthTest: false, transparent: true, opacity: 0.9 }),
-    );
-    ball.renderOrder = 998;
-    group.add(ball);
+    /** 纬线圆环（XZ 平面，半径 r、高度 y）——陀螺线框的基本单元 */
+    const ringMat = new THREE.LineBasicMaterial({ color: 0x53c8ff, transparent: true, opacity: 0.85, depthTest: false });
+    const latRing = (r: number, y: number): THREE.LineLoop => {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < 40; i++) {
+        const a = (i / 40) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.LineLoop(geo, ringMat);
+      line.renderOrder = 998;
+      return line;
+    };
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.86, 32),
-      new THREE.MeshBasicMaterial({ color: 0x36cfc9, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.6 }),
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.renderOrder = 998;
-    group.add(ring);
+    // ── 对称陀螺：纬线环从上尖到下尖，半径按 (1-|t|)^0.8 收口 → 菱形双锥线框 ──
+    const gyro = new THREE.Group();
+    const GYRO_R = 0.34;
+    const GYRO_H = 0.42; // 半高（上下尖各 0.42）
+    const LAT = 9;
+    for (let i = 0; i < LAT; i++) {
+      const t = (i / (LAT - 1)) * 2 - 1; // -1..1
+      const r = GYRO_R * Math.pow(1 - Math.abs(t), 0.8);
+      if (r < 0.015) continue;
+      gyro.add(latRing(r, t * GYRO_H));
+    }
+    // 中腰加一道略亮的环（参考图中部最宽处的重点线）
+    const waist = latRing(GYRO_R, 0);
+    (waist.material as THREE.LineBasicMaterial).opacity = 1;
+    gyro.add(waist);
 
+    // ── 顶端辉光球（径向渐变 Sprite，加色混合）——上下尖各一颗，呼吸脉动 ──
+    const glowTexture = (() => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const g = c.getContext('2d')!;
+      const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.25, 'rgba(160,225,255,0.95)');
+      grad.addColorStop(0.6, 'rgba(70,180,255,0.35)');
+      grad.addColorStop(1, 'rgba(70,180,255,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(c);
+      return tex;
+    })();
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      transparent: true,
+      depthTest: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const glowTop = new THREE.Sprite(glowMat);
+    glowTop.position.set(0, GYRO_H, 0);
+    glowTop.scale.setScalar(0.34);
+    glowTop.renderOrder = 999;
+    const glowBottom = new THREE.Sprite(glowMat.clone());
+    glowBottom.position.set(0, -GYRO_H, 0);
+    glowBottom.scale.setScalar(0.26);
+    glowBottom.renderOrder = 999;
+    gyro.add(glowTop, glowBottom);
+
+    // ── 地面光波涟漪：两道薄环外扩渐隐循环（相位差半周期）──
+    const rippleMat = new THREE.MeshBasicMaterial({
+      color: 0x36cfc9, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.7,
+    });
+    const ripples = [0, 1].map((i) => {
+      const m = new THREE.Mesh(new THREE.RingGeometry(0.96, 1.0, 48), rippleMat.clone());
+      m.rotation.x = -Math.PI / 2;
+      m.renderOrder = 998;
+      m.userData.phase = i * 0.5;
+      return m;
+    });
+
+    group.add(gyro, ...ripples);
     scene.add(group);
 
-    // ★ 每帧重算屏幕恒定尺寸（≈ 画布高度 3%）
+    // ★ 每帧：屏幕恒定尺寸 + 陀螺自转 + 上下悬浮呼吸 + 辉光脉动 + 涟漪外扩
     const FRACTION = 0.03;
     let raf = 0;
     const sizeMarker = () => {
@@ -1246,6 +1365,17 @@ export function SceneCanvas({
         const world = 2 * d * Math.tan(THREE.MathUtils.degToRad(cam.fov ?? 50) / 2) * FRACTION;
         group.scale.setScalar(world);
       }
+      const t = performance.now() / 1000;
+      gyro.rotation.y = t * 0.9;                       // 陀螺慢速自转
+      gyro.position.y = Math.sin(t * 2.2) * 0.06;      // 悬浮呼吸
+      const pulse = 1 + Math.sin(t * 3.2) * 0.18;
+      glowTop.scale.setScalar(0.34 * pulse);
+      glowBottom.scale.setScalar(0.26 * (2 - pulse));
+      for (const m of ripples) {
+        const k = ((t * 0.55 + (m.userData.phase as number)) % 1 + 1) % 1; // 0..1 循环
+        m.scale.setScalar(0.55 + k * 1.9);             // 外扩
+        (m.material as THREE.MeshBasicMaterial).opacity = 0.75 * (1 - k); // 渐隐
+      }
       raf = requestAnimationFrame(sizeMarker);
     };
     raf = requestAnimationFrame(sizeMarker);
@@ -1254,11 +1384,16 @@ export function SceneCanvas({
       cancelAnimationFrame(raf);
       scene.remove(group);
       group.traverse((o) => {
-        if (o instanceof THREE.Mesh) {
-          o.geometry.dispose();
-          (o.material as THREE.Material).dispose();
-        }
+        const anyObj = o as unknown as {
+          geometry?: { dispose(): void };
+          material?: (THREE.Material & { map?: { dispose(): void } }) | Array<THREE.Material & { map?: { dispose(): void } }>;
+        };
+        anyObj.geometry?.dispose?.();
+        const mat = anyObj.material;
+        if (Array.isArray(mat)) mat.forEach((m) => { m.map?.dispose?.(); m.dispose(); });
+        else mat?.dispose?.();
       });
+      glowTexture.dispose();
     };
   }, [ready, pendingDropPoint, viewerRef]);
 
@@ -1350,7 +1485,7 @@ export function SceneCanvas({
   /** 航点拖拽：按下（仅「轨道编辑」态 + 命中航点球才生效） */
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent) => {
-      if (!pathEditMode || tool !== 'select') return;
+      if (tool !== 'track') return;
       const hitId = pickWaypointAt(e.clientX, e.clientY);
       if (!hitId) return;
       const wp = (docRef.current.cruise.waypoints ?? []).find((w) => w.id === hitId);
@@ -1404,7 +1539,7 @@ export function SceneCanvas({
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       } catch { /* 个别浏览器不支持指针捕获 → 退化为普通拖拽 */ }
     },
-    [pathEditMode, tool, pickWaypointAt, rayFromScreen, viewerRef],
+    [tool, pickWaypointAt, rayFromScreen, viewerRef],
   );
 
   /** 航点拖拽：移动（实时移动标记 + 更新管道预览；不改文档） */
@@ -1413,7 +1548,7 @@ export function SceneCanvas({
       const drag = wpDragRef.current;
       if (!drag) {
         // 未拖拽：悬停在航点上给「可拖拽」光标，让功能可被发现
-        if (pathEditMode && tool === 'select' && stageRef.current) {
+        if (tool === 'track' && stageRef.current) {
           stageRef.current.classList.toggle('is-wp-hover', !!pickWaypointAt(e.clientX, e.clientY));
         }
         return;
@@ -1449,7 +1584,7 @@ export function SceneCanvas({
       updateWaypointTubePreview(drag.id, newPos);
       e.stopPropagation();
     },
-    [pathEditMode, tool, pickWaypointAt, rayFromScreen, updateWaypointTubePreview],
+    [tool, pickWaypointAt, rayFromScreen, updateWaypointTubePreview],
   );
 
   /** 航点拖拽：松手（提交一次 commit → 撤销/自动保存跟进） */
@@ -1460,7 +1595,7 @@ export function SceneCanvas({
       wpDragRef.current = null;
       stageRef.current?.classList.remove('is-wp-drag');
       const oc = viewerRef.current?.getOrbitControls?.();
-      if (oc && tool === 'select') oc.enabled = true;      // 恢复轨道控制器
+      if (oc) oc.enabled = true;      // 恢复轨道控制器（track 态拖完航点后）
       try {
         (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
       } catch { /* ignore */ }
@@ -1624,8 +1759,8 @@ export function SceneCanvas({
       //   不吞会先「拖到新位置」又「飞回旧位置」，看起来像拖拽失效）
       if (Date.now() - wpDragEndAtRef.current < 350) return;
 
-      // ★ 轨道编辑模式：优先判定航点球点击（点中即飞过去 + 选中高亮，不触发实例选择）
-      if (tool === 'select' && pathEditMode) {
+      // ★ 轨道工具：只与航点交互（点中航点即飞过去并选中；点空白不触发实例选择/落点）
+      if (tool === 'track') {
         const hitId = pickWaypointAt(e.clientX, e.clientY);
         if (hitId) {
           const wp = (doc.cruise.waypoints ?? []).find((w) => w.id === hitId);
@@ -1633,8 +1768,8 @@ export function SceneCanvas({
             flyToWaypoint(wp);
             setSelectedWaypointId(hitId);
           }
-          return;
         }
+        return;
       }
 
       if (tool === 'select') {
@@ -1722,16 +1857,53 @@ export function SceneCanvas({
       const anchor: [number, number, number] = [local.x, local.y, local.z];
       const targetAlias = doc.instances.find((it) => it.instanceId === targetId)?.alias ?? '';
       if (tool === 'drop-hotspot') {
-        setHotspot(targetId, anchor);
-        message.success(`编号热点已锚定到「${targetAlias}」`);
+        // ★ 编号由「选项栏 · 起始编号 / 自动递增」决定（单一真源在 editor 偏好）：
+        //   · auto/续号 → 在现有最大编号基础上 +1；· 固定1 → 从 1 起（不递增则都标 1）。
+        const maxSeq = doc.instances.reduce(
+          (m, it) => (it.hotspot?.seq && it.hotspot.seq > m ? it.hotspot.seq : m),
+          0,
+        );
+        const seq = editor.hsStart === 'auto' || editor.hsAuto ? maxSeq + 1 : 1;
+        commit((d) => ({
+          ...d,
+          instances: d.instances.map((it) =>
+            it.instanceId === targetId
+              ? { ...it, hotspot: { seq, anchor, offsetAlong: it.hotspot?.offsetAlong ?? 0.03 } }
+              : it,
+          ),
+        }));
+        message.success(`编号热点 ${String(seq).padStart(2, '0')} 已锚定到「${targetAlias}」`);
         onToolChange('select');
       } else {
-        const inst = doc.instances.find((it) => it.instanceId === targetId);
-        addNote(targetId, `标注 ${(inst?.notes.length ?? 0) + 1}`, anchor);
+        // ★ 标注由「选项栏 · 样式 / 字号 / 连续落点」决定（editor 偏好）；样式字号落库随标注。
+        const nid = `note-${Date.now().toString(36)}`;
+        commit((d) => ({
+          ...d,
+          instances: d.instances.map((it) =>
+            it.instanceId === targetId
+              ? {
+                  ...it,
+                  notes: [
+                    ...it.notes,
+                    {
+                      id: nid,
+                      title: `标注 ${it.notes.length + 1}`,
+                      anchor,
+                      description: '',
+                      imageUrl: null,
+                      style: editor.noteStyle,
+                      font: editor.noteFont,
+                    },
+                  ],
+                }
+              : it,
+          ),
+        }));
         message.success(`子标注已添加到「${targetAlias}」`);
+        if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, setHotspot, addNote, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pathEditMode, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
+    [tool, selectedId, viewerRef, worldToLocal, commit, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
@@ -1805,7 +1977,7 @@ export function SceneCanvas({
           enableClickFocus={false}
           autoRotate={false}
           backgroundColor="#111425"
-          enableControls={tool === 'select'}
+          enableControls={tool === 'select' || tool === 'track'}
           height="100%"
           onLoadComplete={handleRoomLoadComplete}
           onError={handleRoomLoadError}
@@ -1814,6 +1986,7 @@ export function SceneCanvas({
         {/* 热点叠加层 */}
         <div className="sc-pins">
           {doc.instances.map((inst) => {
+            if (!editor.showHotspots) return null;
             const pos = pins[inst.instanceId];
             if (!inst.hotspot || !pos || !pos.visible) return null;
             const active = inst.instanceId === selectedId;
@@ -1845,14 +2018,16 @@ export function SceneCanvas({
 
         {tool !== 'select' && (
           <>
-            <div className="sc-stage__crosshair" />
-            {/* 落点模式操作提示（消除"点了没反应"的困惑） */}
+            {tool !== 'track' && <div className="sc-stage__crosshair" />}
+            {/* 落点 / 轨道模式操作提示（消除"点了没反应"的困惑） */}
             <div className="sc-stage__modehint">
               {tool === 'drop-instance'
                 ? '指定落点：点击画布上的位置（桌面/地面/任意表面）即记录为新商品落点；可重复点击刷新。之后从左侧「添加商品」选取模型即落在此处'
                 : tool === 'drop-hotspot'
                   ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
-                  : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
+                  : tool === 'track'
+                    ? '轨道编辑：点航点飞过去并选中；拖拽编号标记调整线路；Shift+拖调高度'
+                    : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
               {tool === 'drop-instance' && pendingDropPoint && (
                 // ★ 必须 stopPropagation：本按钮在画布 viewport 内，否则点击会冒泡到
                 //   handleStageClick → 在 drop-instance 模式下"刚清掉又立刻落了一个新点"
@@ -1946,56 +2121,7 @@ export function SceneCanvas({
         )}
       </div>
 
-      {/* ★ 俯瞰（顶视）调整：**仅在「轨道编辑」时出现**的上下文控件，浮在画布左缘——
-          刻意不进顶部工具栏（用户诉求：顶栏按钮已多、不易辨识）。
-          放在 viewport 之外 → 点击不会冒泡进画布点击逻辑。 */}
-      {pathEditMode && (
-        <div className="sc-stage__viewctl">
-          <Tooltip
-            placement="right"
-            title={topView ? '退出俯瞰：恢复进入前的机位' : '俯瞰全景：从上方看整条轨道并固定底模，直接拖拽航点调线'}
-          >
-            <button
-              type="button"
-              className={`sc-stage__viewbtn${topView ? ' is-active' : ''}`}
-              onClick={toggleTopView}
-              aria-pressed={topView}
-            >
-              <svg
-                width="14" height="14" viewBox="0 0 16 16" fill="none"
-                stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                {/* 俯视：一块平面 + 自上而下的箭头 */}
-                <rect x="2.2" y="6.4" width="11.6" height="7.4" rx="1.2" />
-                <path d="M8 1.4v3.4M6.3 3.1 8 4.8l1.7-1.7" />
-              </svg>
-              <span>{topView ? '退出俯瞰' : '俯瞰'}</span>
-            </button>
-          </Tooltip>
-
-          {/* 视角预设：顶/前/左/右（框住整条轨道；俯瞰锁定时方位可自由切换） */}
-          <div className="sc-stage__viewpresets" role="group" aria-label="视角预设">
-            {(['top', 'front', 'left', 'right'] as ViewPreset[]).map((k) => (
-              <button
-                key={k}
-                type="button"
-                className="sc-stage__viewpreset"
-                onClick={() => applyViewPreset(k)}
-                title={`切到「${VIEW_PRESET_LABEL[k]}」视并框住轨道`}
-              >
-                {VIEW_PRESET_LABEL[k]}
-              </button>
-            ))}
-          </div>
-
-          {/* 编辑提示：Shift 拖拽 = 调高度（上下幅度）；俯瞰时标注网格单元尺寸 */}
-          <div className="sc-stage__viewmeta">Shift+拖拽 调高度</div>
-          {topView && gridCell > 0 && (
-            <div className="sc-stage__viewmeta sc-stage__viewmeta--grid">网格 {formatCell(gridCell)}</div>
-          )}
-        </div>
-      )}
+      {/* ★ 俯瞰（顶视）控件已移至顶部「工具栏 → 轨道选项栏」（v1.2 规范：删画布左缘浮层，避免与选项栏重复） */}
 
       {/* ★ 错误提示 */}
       {(loadError || Object.keys(errors).length > 0) && (

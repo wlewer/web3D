@@ -8,7 +8,7 @@
  *
  * @date 2026-09-13 · B1 巡航配置 2026-09-14 · 标签页化 2026-09-14
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type * as THREE from 'three';
 import { Button, Image, Input, InputNumber, Radio, Segmented, Switch, Tabs, Tag, Tooltip, message } from 'antd';
 import {
@@ -16,16 +16,18 @@ import {
   ArrowUpOutlined,
   CameraOutlined,
   DeleteOutlined,
-  PlusOutlined,
+  ExclamationCircleOutlined,
+  LeftOutlined,
   PlayCircleOutlined,
   QuestionCircleOutlined,
+  RightOutlined,
   VideoCameraAddOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
-import { checkSceneHealth } from '../types';
-import type { SceneInstance, CruiseWaypoint, CruiseMode } from '../types';
+import { checkSceneHealth, checkCruiseTrackHealth } from '../types';
+import type { HealthIssue, SceneInstance, CruiseWaypoint, CruiseMode } from '../types';
 import {
   DEFAULT_CRUISE_SPEED,
   MIN_PATH_WAYPOINTS,
@@ -42,9 +44,12 @@ interface Props {
   captureRef?: React.MutableRefObject<(() => string) | null>;
   /** ★ 轨道巡航预览：由 SceneCanvas 注册，点击「预览巡航」沿航点轨迹走一遍 */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /** ★ 巡航航点选中态：画布点选 ↔ 右栏「航点轮播」当前格双向联动（2026-09-17） */
+  selectedWaypointId?: string | null;
+  onSelectedWaypointIdChange?: (id: string | null) => void;
 }
 
-export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef }: Props) {
+export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef, selectedWaypointId = null, onSelectedWaypointIdChange }: Props) {
   const { doc, commit, libraryModelIds } = useComposer();
   const [recording, setRecording] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
@@ -52,6 +57,10 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
 
   // ★ 带上模型库已知 id，才能识别「软引用已删模型」（T-16）
   const issues = checkSceneHealth(doc, libraryModelIds);
+  // ★ 轨道几何提示（2026-09-17）：就地反馈"轨道绕成小圈/镜头几乎不动"，
+  //   不必等发布体检才发现（用户实测：以为摆的是漫游动线，实际是围着商品原地打转）。
+  //   非 path 模式返回空数组，此处无需额外判断。
+  const trackHints: HealthIssue[] = checkCruiseTrackHealth(doc);
   const errors = issues.filter((it) => it.level === 'error');
   const warns = issues.filter((it) => it.level !== 'error');
 
@@ -125,6 +134,74 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
   const waypoints: CruiseWaypoint[] = Array.isArray(doc.cruise.waypoints) ? doc.cruise.waypoints : [];
   const cruiseSpeed = typeof doc.cruise.speed === 'number' && doc.cruise.speed > 0 ? doc.cruise.speed : DEFAULT_CRUISE_SPEED;
 
+  /** ★ 航点轮播状态（2026-09-17 用户反馈：「列表整列铺开把底部信息全顶没了」）──────
+   *  改为一屏一格：箭头 / ←→ 键 / 触屏滑动切换，面板高度恒定。
+   *  当前格用「航点 id」而非下标记录：删除或重排后不会指错人。 */
+  const [curWpId, setCurWpId] = useState<string | null>(null);
+  const wpViewportRef = useRef<HTMLDivElement | null>(null);
+  /** 程序化滚动的忽略窗口：滑动动画的中间态不参与「计数器 / 画布高亮」同步，
+   *  否则计数会来回跳、画布标记被反复重建 */
+  const wpProgUntilRef = useRef(0);
+  const wpSettleTimerRef = useRef<number | null>(null);
+  /** 当前格下标（id 已被删则退化到第 1 格，永不越界） */
+  const wpIdxFound = waypoints.findIndex((w) => w.id === curWpId);
+  const wpIdx = wpIdxFound >= 0 ? wpIdxFound : 0;
+
+  const goToSlide = useCallback((i: number) => {
+    const el = wpViewportRef.current;
+    if (!el) return;
+    wpProgUntilRef.current = Date.now() + 650;
+    el.scrollTo({ left: i * el.clientWidth, behavior: 'smooth' });
+  }, []);
+
+  /** 切到第 i 格（箭头 / 键盘）：计数器与画布高亮同步更新 */
+  const goWaypoint = (i: number) => {
+    if (waypoints.length === 0) return;
+    const idx = Math.max(0, Math.min(waypoints.length - 1, i));
+    const id = waypoints[idx].id;
+    setCurWpId(id);
+    onSelectedWaypointIdChange?.(id);
+    goToSlide(idx);
+  };
+
+  /** 触屏 / 触控板滑动：计数器实时跟随，停稳后才同步画布高亮（拖动全程不重建标记） */
+  const onWpScroll = () => {
+    if (waypoints.length === 0) return;
+    if (Date.now() < wpProgUntilRef.current) return;
+    const el = wpViewportRef.current;
+    if (!el) return;
+    const i = Math.max(0, Math.min(waypoints.length - 1, Math.round(el.scrollLeft / Math.max(1, el.clientWidth))));
+    if (i !== wpIdx) setCurWpId(waypoints[i].id);
+    if (wpSettleTimerRef.current) window.clearTimeout(wpSettleTimerRef.current);
+    wpSettleTimerRef.current = window.setTimeout(() => {
+      onSelectedWaypointIdChange?.(waypoints[i]?.id ?? null);
+    }, 140);
+  };
+
+  const onWpKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.target as HTMLElement).tagName === 'INPUT') return;   // 改标签时 ←→ 交还给输入框
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goWaypoint(wpIdx - 1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      goWaypoint(wpIdx + 1);
+    }
+  };
+
+  /** 画布点选航点 → 轮播自动滑到对应格（反向联动） */
+  useEffect(() => {
+    if (!selectedWaypointId) return;
+    const i = waypoints.findIndex((w) => w.id === selectedWaypointId);
+    if (i < 0) return;
+    setCurWpId(selectedWaypointId);
+    goToSlide(i);
+  }, [selectedWaypointId, waypoints, goToSlide]);
+
+  useEffect(() => () => {
+    if (wpSettleTimerRef.current) window.clearTimeout(wpSettleTimerRef.current);
+  }, []);
+
   /** 时间显示单位（秒/分） */
   const [timeUnit, setTimeUnit] = useState<'s' | 'min'>('s');
   /** 参数输入方式：漫游速度（m/s）或 总时长（反推速度）。默认漫游。 */
@@ -187,6 +264,39 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
 
   const setMode = (mode: CruiseMode) => patchCruise({ mode });
 
+  /** 环绕距离输入：环绕模式独立成节；轨道模式挂在「走完轨道后」开关下（同一控件两处复用）。
+   *  ★ 行布局复用全模块统一的 .sc-field（对齐左栏「位置与朝向」X/Y/Z 的观感），
+   *    单位走 InputNumber 的 addonAfter（同「真实尺寸」的 mm），不再自造第二套行布局。 */
+  const orbitDistanceField = (
+    <div className="sc-field">
+      <label>环绕距离</label>
+      <InputNumber
+        size="small"
+        min={0}
+        max={20}
+        step={0.2}
+        addonAfter="m"
+        value={doc.cruise.orbitDistance ?? 0}
+        onChange={(v) => patchCruise({ orbitDistance: typeof v === 'number' && v > 0 ? v : undefined })}
+      />
+      <Tooltip
+        title={
+          <>
+            商品 360° 环绕时相机与商品的距离。
+            <br />
+            <b>0 = 自动</b>：按商品实高推算（约 1.2~2m）。
+            <br />
+            商品贴墙时建议固定为 0.8~1.2m，避免绕到背面被墙挡住。
+            <br />
+            设定后飞达距离会一并对齐，环绕不再跳变。
+          </>
+        }
+      >
+        <span className="sc-help">{doc.cruise.orbitDistance ? '固定' : '自动'} ?</span>
+      </Tooltip>
+    </div>
+  );
+
   /** 取当前相机位姿（position/target + fov） */
   const readCamera = () => {
     const vr = viewerRef.current;
@@ -212,6 +322,11 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     // ★ 闭环：标记航点即自动启用巡航并把模式切到 path —— 不然航点配好了、
     //   作者忘了开「启用」，发布后前台没有入口（最常见的断链点）。
     patchCruise({ mode: 'path', enabled: true, waypoints: [...waypoints, wp] });
+    // ★ 新航点追加在末尾：轮播直接滑到它、画布同时高亮，省得手动翻找
+    const nextIdx = waypoints.length;
+    setCurWpId(wp.id);
+    onSelectedWaypointIdChange?.(wp.id);
+    requestAnimationFrame(() => goToSlide(nextIdx));
     message.success(`已添加「${wp.label}」（共 ${waypoints.length + 1} 个航点），巡航已自动启用`);
   };
 
@@ -222,11 +337,22 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     const list = [...waypoints];
     [list[idx], list[j]] = [list[j], list[idx]];
     patchCruise({ waypoints: list });
+    // ★ 轮播停在「被移动的那一格」：卡片换位后当前格仍指着同一个航点
+    setCurWpId(list[j].id);
+    requestAnimationFrame(() => goToSlide(j));
   };
 
-  /** 删除航点 */
-  const removeWaypoint = (id: string) => {
-    patchCruise({ waypoints: waypoints.filter((w) => w.id !== id) });
+  /** 删除航点（按下标操作：删完轮播停在同格的继承者上，末格则回退一格） */
+  const removeWaypointAt = (idx: number) => {
+    const cur = waypoints[idx];
+    if (!cur) return;
+    const rest = waypoints.filter((w) => w.id !== cur.id);
+    const nextIdx = Math.max(0, Math.min(idx, rest.length - 1));
+    const nextId = rest[nextIdx]?.id ?? null;
+    patchCruise({ waypoints: rest });
+    setCurWpId(nextId);
+    onSelectedWaypointIdChange?.(nextId);      // 画布高亮跟着落到继承格
+    requestAnimationFrame(() => goToSlide(nextIdx));
   };
 
   /** 改航点标签 */
@@ -444,18 +570,37 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
           key: 'cruise',
           label: '自动巡航',
           children: (
-            <div className="sc-panel__section">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+            <div className="sc-panel__section sc-cruise">
+              {/* ① 总开关（说明统一收进 ? 帮助）——两枚开关成组浅底，与下方参数区在视觉上分离；
+                  帮助标识上提到分节标题，避免挤进开关条把「?」折到第二行（2026-09-17 实测） */}
+              <div className="sc-cruise__sub">
+                <span>巡航开关</span>
+                <Tooltip
+                  title={
+                    <>
+                      启用后前台才出现巡航入口（未启用则发布后无漫游按钮）。
+                      <br />
+                      循环播放：轨道模式走完一圈无缝重走轨道线；环绕模式走完最后一件回到第一件。
+                    </>
+                  }
+                >
+                  <span className="sc-help">?</span>
+                </Tooltip>
+              </div>
+              <div className="sc-cruise__switchbar">
+                <label className="sc-cruise__sw">
                   <Switch size="small" checked={doc.cruise.enabled} onChange={(v) => patchCruise({ enabled: v })} />
-                  启用
+                  启用巡航
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                <span className="sc-cruise__switchbar__sep" />
+                <label className="sc-cruise__sw">
                   <Switch size="small" checked={doc.cruise.loop ?? true} onChange={(v) => patchCruise({ loop: v })} />
-                  循环
+                  循环播放
                 </label>
               </div>
 
+              {/* ② 巡航方式（环商品 / 走轨道）——补分节标题，避免与上方开关混作一团 */}
+              <div className="sc-cruise__sub">巡航方式</div>
               <Segmented
                 size="small"
                 block
@@ -465,69 +610,86 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   { label: '环绕模式', value: 'orbit' },
                   { label: '轨道模式', value: 'path' },
                 ]}
-                style={{ marginBottom: 8 }}
               />
+              <div className="sc-cruise__meta">
+                {cruiseMode === 'orbit' ? '以每件商品为中心环绕' : '沿航点轨迹漫游'}
+                <Tooltip
+                  title={
+                    <>
+                      环绕模式：依次飞到每件商品，以商品为圆心做 360° 环绕，再换下一件。
+                      <br />
+                      轨道模式：沿你摆放的航点连成的样条轨迹漫游；可再选择走完轨道后是否接商品环绕。
+                    </>
+                  }
+                >
+                  <span className="sc-help">?</span>
+                </Tooltip>
+              </div>
 
-              {/* ── 环绕模式：商品顺序 + 停留 ── */}
+              {/* ── 环绕模式：商品距离 + 停留 + 顺序 ── */}
               {cruiseMode === 'orbit' && (
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, marginBottom: 6 }}>
-                    每件停留
+                <>
+                  <div className="sc-cruise__sub">环绕参数</div>
+                  {orbitDistanceField}
+                  <div className="sc-field">
+                    <label>每件停留</label>
                     <InputNumber
                       size="small"
-                      style={{ width: 76 }}
                       min={200}
                       max={10000}
                       step={100}
+                      addonAfter="ms"
                       value={doc.cruise.intervalMs}
                       onChange={(v) => patchCruise({ intervalMs: typeof v === 'number' ? v : 4000 })}
                     />
-                    ms
+                    <Tooltip title="飞到该商品后停留多久再开始 360° 环绕，给观众留出看清的时间。">
+                      <span className="sc-help">?</span>
+                    </Tooltip>
                   </div>
-                  {cruiseOrdered.length > 1 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 180, overflowY: 'auto' }}>
+
+                  <div className="sc-cruise__sub">环绕顺序</div>
+                  {cruiseOrdered.length > 1 ? (
+                    <div className="sc-cruise__list">
                       {cruiseOrdered.map((it, i) => (
-                        <div
-                          key={it.instanceId}
-                          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '1px 0' }}
-                        >
-                          <Tag style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', padding: '0 5px' }}>
-                            {String(i + 1).padStart(2, '0')}
-                          </Tag>
-                          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {it.alias}
-                          </span>
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<ArrowUpOutlined />}
-                            disabled={i === 0}
-                            onClick={() => moveCruiseItem(i, -1)}
-                            aria-label="上移"
-                          />
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<ArrowDownOutlined />}
-                            disabled={i === cruiseOrdered.length - 1}
-                            onClick={() => moveCruiseItem(i, 1)}
-                            aria-label="下移"
-                          />
+                        <div key={it.instanceId} className="sc-note-item">
+                          <div className="sc-note">
+                            <span className="sc-note__idx">{String(i + 1).padStart(2, '0')}</span>
+                            <span className="sc-note__title">{it.alias}</span>
+                            {/* 操作组：统一 .sc-note__ops 容器（与航点行同宽同位），不再各自散排 */}
+                            <div className="sc-note__ops">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<ArrowUpOutlined />}
+                                disabled={i === 0}
+                                onClick={() => moveCruiseItem(i, -1)}
+                                aria-label="上移"
+                              />
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<ArrowDownOutlined />}
+                                disabled={i === cruiseOrdered.length - 1}
+                                onClick={() => moveCruiseItem(i, 1)}
+                                aria-label="下移"
+                              />
+                            </div>
+                          </div>
                         </div>
                       ))}
                     </div>
+                  ) : (
+                    doc.cruise.enabled && <p className="sc-hint">先在左栏添加 ≥2 件商品，巡航才有顺序可排。</p>
                   )}
-                  {doc.cruise.enabled && cruiseOrdered.length <= 1 && (
-                    <p className="sc-hint">先在左栏添加 ≥2 件商品，巡航才有顺序可排。</p>
-                  )}
-                </div>
+                </>
               )}
 
-              {/* ── 轨道模式：参数（漫游速度 / 总时长 单选互斥）+ 航点列表 ── */}
+              {/* ── 轨道模式：轨道漫游 → 航点 → 走完轨道后 ── */}
               {cruiseMode === 'path' && (
-                <div>
-                  {/* 单选：按速度 或 按总时长 反推。两者互斥，只显示所选的输入框 */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 8, flexWrap: 'wrap' }}>
+                <>
+                  {/* ① 轨道漫游：方式一行、取值一行（统一 .sc-field），读数下沉为提示行不再挤参数行 */}
+                  <div className="sc-cruise__sub">轨道漫游</div>
+                  <div className="sc-cruise__row">
                     <Radio.Group
                       size="small"
                       value={speedInputMode}
@@ -535,37 +697,43 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                       optionType="button"
                       buttonStyle="solid"
                       options={[
-                        { label: '漫游速度', value: 'speed' },
-                        { label: '总时长', value: 'time' },
+                        { label: '按漫游速度', value: 'speed' },
+                        { label: '按总时长', value: 'time' },
                       ]}
                       disabled={waypoints.length < MIN_PATH_WAYPOINTS}
                     />
-                    {speedInputMode === 'speed' ? (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-                        漫游
+                  </div>
+                  {speedInputMode === 'speed' ? (
+                    <>
+                      <div className="sc-field">
+                        <label>漫游速度</label>
                         <InputNumber
                           size="small"
-                          style={{ width: 72 }}
                           min={0.01}
                           max={100}
                           step={0.1}
+                          addonAfter="m/s"
                           value={cruiseSpeed}
                           onChange={(v) => patchCruise({ speed: typeof v === 'number' && v > 0 ? v : DEFAULT_CRUISE_SPEED })}
                         />
-                        m/s
-                        {/* ★ 换算结果可见：当前速度下全程耗时 */}
-                        {pathLengthM > 0 && (
-                          <span style={{ color: '#8c8c8c' }}>
-                            全程约 {estimatedSeconds >= 90 ? `${(estimatedSeconds / 60).toFixed(1)} 分` : `${Math.round(estimatedSeconds)} 秒`}
-                          </span>
-                        )}
-                      </label>
-                    ) : (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-                        时间
+                        <Tooltip title="镜头沿轨道前进的线速度；改这里，下面的「全程约」会实时换算。">
+                          <span className="sc-help">?</span>
+                        </Tooltip>
+                      </div>
+                      {/* ★ 换算结果可见：当前速度下全程耗时 */}
+                      {pathLengthM > 0 && (
+                        <div className="sc-hint">
+                          轨道全长 {pathLengthM.toFixed(1)} 米 · 全程约{' '}
+                          {estimatedSeconds >= 90 ? `${(estimatedSeconds / 60).toFixed(1)} 分` : `${Math.round(estimatedSeconds)} 秒`}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="sc-field">
+                        <label>总时长</label>
                         <InputNumber
                           size="small"
-                          style={{ width: 72 }}
                           min={timeUnit === 'min' ? 0.1 : 5}
                           max={timeUnit === 'min' ? 120 : 7200}
                           step={timeUnit === 'min' ? 0.5 : 5}
@@ -586,25 +754,66 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                             { label: '分', value: 'min' },
                           ]}
                         />
-                        {/* ★ 换算结果可见：该时长对应的实际巡航速度 */}
-                        {pathLengthM > 0 && (
-                          <span style={{ color: '#8c8c8c' }}>≈ {cruiseSpeed.toFixed(2)} m/s</span>
-                        )}
-                      </label>
+                        <Tooltip title="想走多久就填多久，系统按轨道全长反推速度（与「按漫游速度」一一对应）。">
+                          <span className="sc-help">?</span>
+                        </Tooltip>
+                      </div>
+                      {/* ★ 换算结果可见：该时长对应的实际巡航速度 */}
+                      {pathLengthM > 0 && <div className="sc-hint">对应巡航速度 ≈ {cruiseSpeed.toFixed(2)} m/s</div>}
+                    </>
+                  )}
+
+                  {/* ② 航点：标题一行、操作按钮独立一行（同左栏「贴地吸附/重置变换」），
+                      列表复用面板统一的 .sc-note 虚线行，与「细节标注」同构 */}
+                  <div className="sc-cruise__sub">
+                    <span>航点（{waypoints.length}）</span>
+                    <Tooltip
+                      title={
+                        <>
+                          <b>当前视角</b>：把画面摆到合适位置 → 点「当前视角」，即把此刻机位记为一个航点，
+                          航点会自动连成光滑轨迹（紫线）。
+                          <br />
+                          <b>调轨迹</b>：在画布上直接拖编号标记改位置（线路实时跟随），按住 Shift 拖可调高度；单击编号可飞过去。
+                          <br />
+                          <b>俯瞰与顶/前/左/右视角</b>：在顶部工具栏「轨道」选项栏里（俯视锁定＋地面网格，便于对照调整）。
+                        </>
+                      }
+                    >
+                      <span className="sc-help">?</span>
+                    </Tooltip>
+                    {/* ★ 轮播分页器：标题右侧显示「当前格/总数」，取代原先一次铺开 12 行 */}
+                    {waypoints.length > 1 && (
+                      <div className="sc-cruise__pager">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<LeftOutlined />}
+                          disabled={wpIdx === 0}
+                          onClick={() => goWaypoint(wpIdx - 1)}
+                          aria-label="上一个航点"
+                        />
+                        <span className="sc-cruise__pager-num">
+                          {String(wpIdx + 1).padStart(2, '0')}/{String(waypoints.length).padStart(2, '0')}
+                        </span>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<RightOutlined />}
+                          disabled={wpIdx === waypoints.length - 1}
+                          onClick={() => goWaypoint(wpIdx + 1)}
+                          aria-label="下一个航点"
+                        />
+                      </div>
                     )}
                   </div>
-
-                  <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-                    <Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      icon={<PlusOutlined />}
-                      onClick={addWaypoint}
-                      disabled={!room}
-                    >
-                      添加当前视角
-                    </Button>
+                  <div className="sc-cruise__row">
+                    {/* ★ 文案收敛为四字「当前视角」（2026-09-17 用户要求）：把「添加」的含义
+                        交给 Tooltip 与左侧「航点（n）」标题，按钮只保留动作对象，行内不再拥挤 */}
+                    <Tooltip title="把当前画面记录为新航点">
+                      <Button size="small" type="primary" ghost onClick={addWaypoint} disabled={!room}>
+                        当前视角
+                      </Button>
+                    </Tooltip>
                     <Button
                       size="small"
                       icon={<PlayCircleOutlined />}
@@ -614,54 +823,93 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                       预览巡航
                     </Button>
                   </div>
-                  <p className="sc-hint" style={{ marginTop: 0, marginBottom: 6 }}>
-                    把画面摆到合适位置→「添加当前视角」标记航点；航点间自动连成光滑轨迹（紫线）。
-                    <b>直接拖动画布上的编号标记即可调整该航点位置</b>（水平移动，线路实时跟随）；
-                    <b>按住 Shift 拖拽可调高度</b>（上下幅度）。画布左缘还有「俯瞰」（顶视锁定＋地面网格）
-                    与 顶/前/左/右 视角预设，便于对照调整。单击编号标记可飞过去；首航点会自动启用巡航。
-                  </p>
 
                   {/* ★ 闭环兜底：航点够了但忘了启用 → 明确警示 + 一键启用 */}
                   {waypoints.length >= MIN_PATH_WAYPOINTS && !doc.cruise.enabled && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                      <p className="sc-hint" style={{ flex: 1, margin: 0, color: '#d46b08' }}>
-                        已标记航点但未启用巡航，发布后前台不会显示漫游入口
-                      </p>
-                      <Button size="small" type="link" style={{ padding: 0 }} onClick={() => patchCruise({ enabled: true })}>
+                    <div className="sc-cruise__note sc-cruise__note--warn" style={{ marginBottom: 6 }}>
+                      <ExclamationCircleOutlined />
+                      <span className="sc-cruise__note-text">已标记航点但未启用巡航，发布后前台不会显示漫游入口</span>
+                      <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => patchCruise({ enabled: true })}>
                         一键启用
                       </Button>
                     </div>
                   )}
 
-                  {waypoints.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 220, overflowY: 'auto' }}>
+                  {waypoints.length > 0 ? (
+                    /* ★ 一屏一格的航点轮播（2026-09-17 用户反馈：「列表全展开，底部被遮得看不见」）：
+                       面板高度恒定 1 行，切换方式＝箭头 / ←→ 键 / 触屏滑动；
+                       当前格自动高亮画布上的编号标记（反之画布点选也会滑过来）。 */
+                    <div className="sc-cruise__viewport" ref={wpViewportRef} tabIndex={0} onScroll={onWpScroll} onKeyDown={onWpKeyDown} role="group" aria-label="航点轮播">
                       {waypoints.map((wp, i) => (
-                        <div
-                          key={wp.id}
-                          style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '1px 0' }}
-                        >
-                          <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px', padding: '0 5px' }}>
-                            {String(i + 1).padStart(2, '0')}
-                          </Tag>
-                          <Input
-                            size="small"
-                            variant="borderless"
-                            placeholder={`航点 ${i + 1}`}
-                            value={wp.label}
-                            onChange={(e) => renameWaypoint(wp.id, e.target.value)}
-                            style={{ flex: 1, minWidth: 0, padding: '0 4px' }}
-                          />
-                          <Tooltip title="飞到该航点">
-                            <Button size="small" type="text" icon={<VideoCameraOutlined />} onClick={() => flyToWaypoint(wp)} />
-                          </Tooltip>
-                          <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0} onClick={() => moveWaypoint(i, -1)} aria-label="上移" />
-                          <Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === waypoints.length - 1} onClick={() => moveWaypoint(i, 1)} aria-label="下移" />
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeWaypoint(wp.id)} aria-label="删除" />
+                        <div key={wp.id} className={`sc-cruise__slide${wp.id === selectedWaypointId ? ' is-sel' : ''}`}>
+                          <div className="sc-note">
+                            <span className="sc-note__idx">{String(i + 1).padStart(2, '0')}</span>
+                            <Input
+                              size="small"
+                              variant="borderless"
+                              className="sc-note__title-input"
+                              placeholder={`航点 ${i + 1}`}
+                              value={wp.label}
+                              onChange={(e) => renameWaypoint(wp.id, e.target.value)}
+                            />
+                            {/* 操作组：与「环绕顺序」行同构（统一 .sc-note__ops、统一 22px 图标位） */}
+                            <div className="sc-note__ops">
+                              <Tooltip title="飞到该航点">
+                                <Button size="small" type="text" icon={<VideoCameraOutlined />} onClick={() => flyToWaypoint(wp)} />
+                              </Tooltip>
+                              <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0} onClick={() => moveWaypoint(i, -1)} aria-label="上移" />
+                              <Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === waypoints.length - 1} onClick={() => moveWaypoint(i, 1)} aria-label="下移" />
+                              <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeWaypointAt(i)} aria-label="删除" />
+                            </div>
+                          </div>
                         </div>
                       ))}
                     </div>
+                  ) : (
+                    <p className="sc-hint">还没有航点：摆好镜头后点「当前视角」，至少 {MIN_PATH_WAYPOINTS} 个才能巡航。</p>
                   )}
-                </div>
+
+                  {/* ③ 走完轨道后：是否续接商品环绕 + 环绕距离（仅在开启时露出参数） */}
+                  <div className="sc-cruise__sub">走完轨道后</div>
+                  <div className="sc-cruise__row">
+                    <label className="sc-cruise__sw">
+                      <Switch
+                        size="small"
+                        checked={doc.cruise.orbitAfterPath !== false}
+                        onChange={(v) => patchCruise({ orbitAfterPath: v })}
+                      />
+                      环绕商品
+                    </label>
+                    <Tooltip
+                      title={
+                        <>
+                          <b>开（默认）</b>：走完一圈轨道 → 再逐件商品 360° 环绕（环绕半径取下方「环绕距离」）。
+                          <br />
+                          <b>关</b>：全程只沿轨道线循环漫游，不切商品环绕。
+                          <br />
+                          前台「开始巡航」与编辑器「预览巡航」都按此设置播放。
+                        </>
+                      }
+                    >
+                      <span className="sc-help">?</span>
+                    </Tooltip>
+                  </div>
+                  {doc.cruise.orbitAfterPath !== false && orbitDistanceField}
+
+                  {/* ★ 轨道几何提示：单行摘要 + 悬停看全文，替代大块 Alert 占版面 */}
+                  {trackHints.length > 0 && (
+                    <div className="sc-cruise__notes">
+                      {trackHints.map((h, i) => (
+                        <Tooltip key={i} title={h.message}>
+                          <div className="sc-cruise__note sc-cruise__note--warn">
+                            <ExclamationCircleOutlined />
+                            <span className="sc-cruise__note-text">{h.message}</span>
+                          </div>
+                        </Tooltip>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           ),

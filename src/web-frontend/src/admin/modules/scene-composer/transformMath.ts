@@ -64,3 +64,52 @@ export function readInstanceTransform(obj: THREE.Object3D, basis: THREE.Matrix4 
 export function applyInstanceTransform(obj: THREE.Object3D, t: InstanceTransformValues, basis: THREE.Matrix4 | null): void {
   instanceMatrix(t, basis).decompose(obj.position, obj.quaternion, obj.scale);
 }
+
+/**
+ * ★ 枢轴补偿（单源公式）：存量实例坐标迁移用。
+ * doc 位置' = position + R(rotation·度)·scale·pivot —— 使枢轴归一前后**视觉完全一致**。
+ * 消费方：SceneCanvas.handlePivotFix（编辑器存量迁移）、ShowroomPage（旧发布快照只读补偿）。
+ * 禁止再手写第二份（项目「同物异名/双实现」铁律）。
+ */
+export function compensatePivot(t: InstanceTransformValues, pivot: [number, number, number]): InstanceTransformValues {
+  const q = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(t.rotation[0] / DEG, t.rotation[1] / DEG, t.rotation[2] / DEG),
+  );
+  const off = new THREE.Vector3(pivot[0], pivot[1], pivot[2]).applyQuaternion(q).multiplyScalar(t.scale);
+  const r4 = (v: number) => Number(v.toFixed(4));
+  return {
+    position: [r4(t.position[0] + off.x), r4(t.position[1] + off.y), r4(t.position[2] + off.z)],
+    rotation: t.rotation,
+    scale: t.scale,
+  };
+}
+
+/** 模型库资产基准参数（modelTransform：rotation 为弧度 / position 米 / scale 统一或逐轴） */
+export interface BasisParams {
+  position?: [number, number, number] | null;
+  rotation?: [number, number, number] | null;
+  scale?: number | [number, number, number] | null;
+}
+
+/**
+ * ★ 内容节点矩阵 = T(bp − pivot)·R_b·S_b（＝基准 ∘ T(−(R_bS_b)⁻¹·pivot) 的等价形）。
+ *
+ * 枢轴归一挂载链（2026-09-16，修「XYZ 世界坐标与实际模型不在一个点位」）的第二段：
+ *   全链世界矩阵 = instanceMatrix(摆放, null) × contentMatrix(资产基准, 枢轴偏移)
+ * 与 useSceneInstances 挂载、服务端 scene_manifest.local_to_world **三方严格同构**——
+ * 任何一处改动必须同步其余两处（项目「同物异名/双实现」铁律）。
+ */
+export function contentMatrix(basis?: BasisParams | null, pivot?: [number, number, number] | null): THREE.Matrix4 {
+  const rot = basis?.rotation ?? [0, 0, 0];
+  const pos = basis?.position ?? [0, 0, 0];
+  const s = basis?.scale ?? 1;
+  const sv = Array.isArray(s)
+    ? new THREE.Vector3(s[0] ?? 1, s[1] ?? 1, s[2] ?? 1)
+    : new THREE.Vector3(s, s, s);
+  const p = pivot ?? [0, 0, 0];
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(pos[0] - p[0], pos[1] - p[1], pos[2] - p[2]),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0] ?? 0, rot[1] ?? 0, rot[2] ?? 0)),
+    sv,
+  );
+}

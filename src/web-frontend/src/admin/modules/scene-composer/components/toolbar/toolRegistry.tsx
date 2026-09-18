@@ -1,0 +1,447 @@
+/**
+ * toolRegistry —— 工具注册表（工具栏「插件化」的单一真源）
+ * ================================================================
+ *
+ * ★ 一个工具 = 一条注册项。新增工具的完整步骤：
+ *   1. 在 TOOL_IDS 加 id、在 TOOL_DEFINITIONS 加一条 ToolDefinition
+ *      （icon / tooltip / 选项栏默认展开 / renderOptions）；
+ *   2. 在 SceneCanvas 的 handleStageClick 加对应画布交互分支 + 快捷键；
+ *   3. 完成——工具栏主栏 Segmented、选项栏渲染、画布提示条、默认展开态
+ *      全部由注册表派生，CanvasToolbar / SceneComposerPage **零改动**。
+ *
+ * 单一真源派生关系（v1.2 规范 ③b）：
+ *   tool → ① 主栏工具组（本注册表）② 选项栏（renderOptions）③ 选项栏默认展开（TOOL_DEFAULTS）
+ *   ④ 画布提示条/交互/快捷键（SceneCanvas 按 id 分支）——不存在第二层覆盖。
+ *
+ * 依赖约束：本文件**禁止** import store / SceneCanvas（保持纯 UI 注册表，
+ * 场景数据一律经 ToolOptionsContext 注入）——这是插件化不倒挂的关键。
+ *
+ * @date 2026-09-16
+ */
+import type { ReactNode, RefObject, MutableRefObject } from 'react';
+import { Button, Space, Tooltip, Modal, message } from 'antd';
+import {
+  AimOutlined,
+  DragOutlined,
+  TagOutlined,
+  EnvironmentOutlined,
+  NodeIndexOutlined,
+  ReloadOutlined,
+  ClearOutlined,
+  PlusOutlined,
+  DeleteOutlined,
+} from '@ant-design/icons';
+import { createWaypointFromCamera } from '../../types';
+import type { InstanceTransform, SceneDocument, SceneInstance, Vec3 } from '../../types';
+import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import type { EditorPrefs } from '../../editorPrefs';
+import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
+
+/* ══ 工具模型类型 ══ */
+
+/** 画布工具 id：五选一互斥单选（新增工具在此追加字面量） */
+export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'track'] as const;
+export type CanvasTool = (typeof TOOL_IDS)[number];
+
+/** TransformControls 模式（对标 SuperSplat：移动 / 旋转 / 缩放） */
+export type TransformMode = 'translate' | 'rotate' | 'scale';
+
+/** 视角预设名（与 SceneCanvas.frameContentView 对齐） */
+export type ViewPresetName = 'top' | 'front' | 'left' | 'right';
+
+/* ══ 选项栏渲染上下文（CanvasToolbar 组装后注入；工具只消费自己需要的字段） ══ */
+
+export interface ToolOptionsContext {
+  /** 编辑器偏好（读写经 onEditorChange，页面层持有） */
+  editor: EditorPrefs;
+  onEditorChange: (patch: Partial<EditorPrefs>) => void;
+  /** 变换模式（select 工具） */
+  transformMode: TransformMode;
+  onTransformModeChange: (m: TransformMode) => void;
+  /** 当前选中实例（null = 未选） */
+  selectedId: string | null;
+  /** 场景实例快照（清除类动作判断用） */
+  instances: SceneInstance[];
+  /** 文档提交（进撤销栈） */
+  commit: (updater: (doc: SceneDocument) => SceneDocument) => void;
+  updateTransform: (instanceId: string, patch: Partial<InstanceTransform>) => void;
+  /** 俯瞰锁定态（track 工具） */
+  topView: boolean;
+  onToggleTopView: () => void;
+  /** 航点数量与选中航点（track 工具） */
+  waypointCount: number;
+  selectedWaypointId: string | null;
+  /** 相机访问（轨道「添加当前视角」）与视角预设执行点 */
+  viewerRef: RefObject<Base3DViewerRef>;
+  viewPresetRef: MutableRefObject<((p: ViewPresetName) => boolean) | null>;
+  /** 草稿落点（drop-instance 工具） */
+  pendingDropPoint: Vec3 | null;
+  onClearPlacement?: () => void;
+}
+
+/* ══ 工具注册项 ══ */
+
+export interface ToolDefinition {
+  id: CanvasTool;
+  /** tooltip 标题（= 主栏原名，选项栏绝不复述——规范 ⑧） */
+  label: string;
+  /** 快捷键（tooltip 与设置抽屉「快捷键一览」共用） */
+  hotkey: string;
+  /** tooltip 一句话说明 */
+  description: string;
+  icon: ReactNode;
+  /** 选项栏默认展开（v1.2 子栏矩阵：高频展开 / 低频收起） */
+  optionsOpenDefault: boolean;
+  /** 选项栏内容；返回 null = 该工具无选项（选项栏仅留恒定行槽） */
+  renderOptions: (ctx: ToolOptionsContext) => ReactNode;
+}
+
+/** ★ 俯瞰图标（自上方俯视平面 + 向下箭头） */
+const OverlookIcon = () => (
+  <svg
+    width="14" height="14" viewBox="0 0 16 16" fill="none"
+    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+  >
+    <rect x="2.2" y="6.4" width="11.6" height="7.4" rx="1.2" />
+    <path d="M8 1.4v3.4M6.3 3.1 8 4.8l1.7-1.7" />
+  </svg>
+);
+
+/* ══ 各工具选项栏（从 CanvasToolbar 迁入，行为逐字保留） ══ */
+
+function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
+  const { editor, onEditorChange, transformMode, onTransformModeChange, selectedId, updateTransform } = ctx;
+  const handleTfReset = () => {
+    if (!selectedId) {
+      message.info('先在画布选中一个商品');
+      return;
+    }
+    if (transformMode === 'translate') updateTransform(selectedId, { position: [0, 0, 0] });
+    else if (transformMode === 'rotate') updateTransform(selectedId, { rotation: [0, 0, 0] });
+    else updateTransform(selectedId, { scale: 1 });
+    message.success('已重置该变换');
+  };
+  return (
+    <>
+      <OptSeg
+        label="变换"
+        value={transformMode}
+        options={[
+          { label: '移动', value: 'translate' as const },
+          { label: '旋转', value: 'rotate' as const },
+          { label: '缩放', value: 'scale' as const },
+        ]}
+        onChange={(v) => onTransformModeChange(v)}
+      />
+      <OptDivider />
+      <OptSeg
+        label="坐标系"
+        value={editor.coordSpace}
+        options={[
+          { label: '世界', value: 'world' as const },
+          { label: '局部', value: 'local' as const },
+        ]}
+        onChange={(v) => onEditorChange({ coordSpace: v })}
+      />
+      <OptToggle
+        label="吸附"
+        checked={editor.snapEnabled}
+        onChange={(v) => onEditorChange({ snapEnabled: v })}
+        tip="拖动时按步进/角度对齐（网格与角度吸附）"
+      />
+      <OptSeg
+        label="角度"
+        value={editor.snapAngle}
+        options={[
+          { label: '15°', value: '15' as const },
+          { label: '45°', value: '45' as const },
+          { label: '关', value: 'off' as const },
+        ]}
+        onChange={(v) => onEditorChange({ snapAngle: v })}
+      />
+      <OptDivider />
+      <OptSeg
+        label="步进"
+        value={editor.step}
+        options={[
+          { label: '0.1', value: '0.1' as const },
+          { label: '0.5', value: '0.5' as const },
+          { label: '1m', value: '1' as const },
+          { label: '5m', value: '5' as const },
+        ]}
+        onChange={(v) => onEditorChange({ step: v })}
+      />
+      <Tooltip title={`把选中商品的${transformMode === 'translate' ? '位置' : transformMode === 'rotate' ? '旋转' : '缩放'}恢复为初始值`}>
+        <Button size="small" icon={<ReloadOutlined />} disabled={!selectedId} onClick={handleTfReset}>
+          重置该变换
+        </Button>
+      </Tooltip>
+      <OptHint text={selectedId ? '拖 Gizmo 手柄即可变换' : '点画布选中商品后拖动手柄'} />
+    </>
+  );
+}
+
+function renderDropInstanceOptions(ctx: ToolOptionsContext): ReactNode {
+  const { editor, onEditorChange, pendingDropPoint, onClearPlacement } = ctx;
+  return (
+    <>
+      <OptChip tone={pendingDropPoint ? 'ok' : 'warn'}>
+        {pendingDropPoint
+          ? `落点 (${pendingDropPoint[0].toFixed(2)}, ${pendingDropPoint[2].toFixed(2)})`
+          : '未选落点'}
+      </OptChip>
+      <Button size="small" icon={<ClearOutlined />} disabled={!pendingDropPoint} onClick={() => onClearPlacement?.()}>
+        清除落点
+      </Button>
+      <OptDivider />
+      <OptSeg
+        label="落到"
+        value={editor.landingMode}
+        options={[
+          { label: '表面', value: 'surface' as const },
+          { label: '地面', value: 'ground' as const },
+        ]}
+        onChange={(v) => onEditorChange({ landingMode: v })}
+      />
+      <OptToggle
+        label="落完回到选择"
+        checked={editor.returnAfterDrop}
+        onChange={(v) => onEditorChange({ returnAfterDrop: v })}
+        tip="落完自动切回「选择」工具，避免连续误落"
+      />
+      <OptHint text="点画布确定落点 → 左栏「添加商品」" />
+    </>
+  );
+}
+
+function renderDropHotspotOptions(ctx: ToolOptionsContext): ReactNode {
+  const { editor, onEditorChange, instances, commit } = ctx;
+  const handleHsClear = () => {
+    if (!instances.some((it) => it.hotspot)) {
+      message.info('还没有热点可清除');
+      return;
+    }
+    Modal.confirm({
+      title: '清除全部编号热点？',
+      content: '将移除所有商品的编号热点（可用 Ctrl+Z 撤销）。',
+      okText: '清除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => {
+        commit((d) => ({ ...d, instances: d.instances.map((it) => ({ ...it, hotspot: null })) }));
+        message.success('已清除全部热点');
+      },
+    });
+  };
+  return (
+    <>
+      <OptSeg
+        label="起始编号"
+        value={editor.hsStart}
+        options={[
+          { label: '1', value: '1' as const },
+          { label: '续号', value: 'auto' as const },
+          { label: '两位', value: 'pad' as const },
+        ]}
+        onChange={(v) => onEditorChange({ hsStart: v })}
+      />
+      <OptToggle
+        label="自动递增"
+        checked={editor.hsAuto}
+        onChange={(v) => onEditorChange({ hsAuto: v })}
+        tip="每落一个热点编号自动 +1"
+      />
+      <Button size="small" danger icon={<DeleteOutlined />} onClick={handleHsClear}>
+        清除全部热点
+      </Button>
+      <OptHint text="点画布上的商品即可锚定编号热点" />
+    </>
+  );
+}
+
+function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
+  const { editor, onEditorChange, instances, selectedId, commit } = ctx;
+  const handleNoteClear = () => {
+    if (!selectedId) {
+      message.info('先在画布选中一个商品');
+      return;
+    }
+    const inst = instances.find((it) => it.instanceId === selectedId);
+    if (!inst || inst.notes.length === 0) {
+      message.info('选中的商品还没有标注');
+      return;
+    }
+    commit((d) => ({
+      ...d,
+      instances: d.instances.map((it) => (it.instanceId === selectedId ? { ...it, notes: [] } : it)),
+    }));
+    message.success(`已清除「${inst.alias}」的 ${inst.notes.length} 条标注`);
+  };
+  return (
+    <>
+      <OptSeg
+        label="样式"
+        value={editor.noteStyle}
+        options={[
+          { label: '气泡', value: 'bubble' as const },
+          { label: '标签', value: 'label' as const },
+          { label: '图钉', value: 'pin' as const },
+        ]}
+        onChange={(v) => onEditorChange({ noteStyle: v })}
+      />
+      <OptSeg
+        label="字号"
+        value={editor.noteFont}
+        options={[
+          { label: '小', value: 's' as const },
+          { label: '中', value: 'm' as const },
+          { label: '大', value: 'l' as const },
+        ]}
+        onChange={(v) => onEditorChange({ noteFont: v })}
+      />
+      <OptToggle
+        label="连续落点"
+        checked={editor.noteChain}
+        onChange={(v) => onEditorChange({ noteChain: v })}
+        tip="落完不退出，可连续添加多个标注"
+      />
+      <Button size="small" danger icon={<ClearOutlined />} disabled={!selectedId} onClick={handleNoteClear}>
+        清除本商品标注
+      </Button>
+      <OptHint text="点画布上的商品添加说明标注" />
+    </>
+  );
+}
+
+function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
+  const { topView, onToggleTopView, waypointCount, selectedWaypointId, viewerRef, viewPresetRef, commit } = ctx;
+  const handleWpAdd = () => {
+    const viewer = viewerRef.current;
+    if (!viewer) {
+      message.warning('3D 视图尚未就绪');
+      return;
+    }
+    try {
+      const cfg = viewer.saveCameraConfig();
+      // getCamera 返回基类 THREE.Camera → 取 fov 需按透视相机收窄
+      const cam = viewer.getCamera?.() as { fov?: number } | undefined;
+      const next = waypointCount + 1;
+      const wp = createWaypointFromCamera(cfg, cam?.fov, `航点 ${next}`);
+      // ★ 闭环（与左栏同语义）：加航点自动启用巡航并切 path，防「标完忘启用」断链
+      commit((d) => ({ ...d, cruise: { ...d.cruise, mode: 'path', enabled: true, waypoints: [...(d.cruise.waypoints ?? []), wp] } }));
+      message.success(`已添加「${wp.label ?? '航点'}」（共 ${next} 个航点），巡航已自动启用`);
+    } catch (e: any) {
+      message.warning(`添加航点失败：${e?.message || '相机尚未就绪'}`);
+    }
+  };
+  const handleWpDel = () => {
+    if (!selectedWaypointId) {
+      message.info('先在画布点选一个航点');
+      return;
+    }
+    commit((d) => ({ ...d, cruise: { ...d.cruise, waypoints: (d.cruise.waypoints ?? []).filter((w) => w.id !== selectedWaypointId) } }));
+    message.success('已删除选中航点');
+  };
+  return (
+    <>
+      <Tooltip title={topView ? '退出俯瞰：恢复进入前的机位' : '俯瞰全景：从上方看整条轨道并固定底模，网格与坐标轴自动开启'}>
+        <Button size="small" type={topView ? 'primary' : 'default'} icon={<OverlookIcon />} onClick={onToggleTopView}>
+          {topView ? '退出俯瞰' : '俯瞰'}
+        </Button>
+      </Tooltip>
+      {/* ★ 视角预设（顶/前/左/右）：动作型按钮组（非状态切换，不做激活高亮） */}
+      <span className="sc-toolbar__optgroup">
+        <span className="sc-toolbar__optlabel">视角</span>
+        <Space size={2}>
+          {(['top', 'front', 'left', 'right'] as ViewPresetName[]).map((p) => (
+            <Button
+              key={p}
+              size="small"
+              onClick={() => {
+                const ok = viewPresetRef.current?.(p);
+                if (ok === false) message.info('当前没有可取景的内容（先添加航点或选择底模）');
+              }}
+            >
+              {p === 'top' ? '顶' : p === 'front' ? '前' : p === 'left' ? '左' : '右'}
+            </Button>
+          ))}
+        </Space>
+      </span>
+      <OptDivider />
+      <OptChip tone="ok">航点 {waypointCount}</OptChip>
+      <Tooltip title="把当前机位记录为新航点">
+        <Button size="small" icon={<PlusOutlined />} onClick={handleWpAdd}>
+          添加当前视角
+        </Button>
+      </Tooltip>
+      <Tooltip title={selectedWaypointId ? '移除高亮的航点' : '先在画布点选一个航点'}>
+        <Button size="small" danger icon={<DeleteOutlined />} disabled={!selectedWaypointId} onClick={handleWpDel}>
+          删除选中航点
+        </Button>
+      </Tooltip>
+      <OptHint text="拖编号标记调水平 · Shift+拖调高度 · 单击选中" />
+    </>
+  );
+}
+
+/* ══ 注册表（唯一需要改动的数组） ══ */
+
+export const TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    id: 'select',
+    label: '选择',
+    hotkey: 'V',
+    description: '点选商品；变换方式在下方选项栏',
+    icon: <DragOutlined />,
+    optionsOpenDefault: true,
+    renderOptions: renderSelectOptions,
+  },
+  {
+    id: 'drop-instance',
+    label: '落点',
+    hotkey: 'I',
+    description: '点画布指定新商品落点（点桌面就站桌面）',
+    icon: <EnvironmentOutlined />,
+    optionsOpenDefault: true,
+    renderOptions: renderDropInstanceOptions,
+  },
+  {
+    id: 'drop-hotspot',
+    label: '落编号热点',
+    hotkey: 'H',
+    description: '点商品锚定它的编号',
+    icon: <AimOutlined />,
+    optionsOpenDefault: false,
+    renderOptions: renderDropHotspotOptions,
+  },
+  {
+    id: 'drop-note',
+    label: '落子标注',
+    hotkey: 'N',
+    description: '给商品添加说明标注，可连落多个',
+    icon: <TagOutlined />,
+    optionsOpenDefault: false,
+    renderOptions: renderDropNoteOptions,
+  },
+  {
+    // ★ 轨道：编辑对象是「镜头轨迹」而非场景内容 → 强调色区分（CSS .ant-segmented-item:last-child），
+    //   但仍是同组互斥的第 5 个工具，不是模式开关
+    id: 'track',
+    label: '轨道',
+    hotkey: 'T',
+    description: '编辑巡航相机轨迹——拖编号航点改线、Shift+拖调高度、单击选中；与上面 4 个工具互斥',
+    icon: <NodeIndexOutlined />,
+    optionsOpenDefault: true,
+    renderOptions: renderTrackOptions,
+  },
+];
+
+/** 选项栏默认展开态（页面切换工具时套用；由注册表派生，勿在页面再手写一份） */
+export const TOOL_DEFAULTS: Record<CanvasTool, boolean> = Object.fromEntries(
+  TOOL_DEFINITIONS.map((t) => [t.id, t.optionsOpenDefault]),
+) as Record<CanvasTool, boolean>;
+
+/** 按 id 取注册项 */
+export function toolDefinitionOf(id: CanvasTool): ToolDefinition | undefined {
+  return TOOL_DEFINITIONS.find((t) => t.id === id);
+}

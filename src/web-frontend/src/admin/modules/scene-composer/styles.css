@@ -13,7 +13,9 @@
   --sc-text-sub: #8c8c8c;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 88px);
+  /* ★ 编排器已加入 AdminLayout 全屏路由白名单（FullscreenContent fixed 铺满，无 Header/padding）
+       → 高度直接吃满容器；旧的 calc(100vh - 88px) 是给「Header 64 + padding 24」留的，已不需要 */
+  height: 100%;
   min-height: 560px;
   background: var(--sc-bg);
   color: var(--sc-text);
@@ -22,13 +24,166 @@
 /* ── 单行紧凑工具栏（合并原顶栏+画布工具条） ── */
 .sc-toolbar {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 6px 12px;
+  flex-direction: column;
+  align-items: stretch;
   background: #fff;
   border-bottom: 1px solid var(--sc-line);
   flex: 0 0 auto;
+}
+.sc-toolbar__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
   min-height: 40px;
+}
+/* ★ 选项栏：按当前工具出现的第二行上下文控件。
+   ★ 行高恒定：min-height 必须与「有控件时」的自然高度一致（实测内容行 41px = 控件 29 + padding 12），
+     否则空行 36 / 内容行 41 → 切工具时画布高度跳 5px（用户实测闪烁）。 */
+.sc-toolbar__options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px 7px;
+  border-top: 1px solid var(--sc-line);
+  background: #fafbfe;
+  flex-wrap: wrap;
+  min-height: 41px;
+  box-sizing: border-box;
+}
+.sc-toolbar__options.is-collapsed {
+  border-top-color: transparent;
+}
+/* 选项栏控件：分组 / 组标签 / 组内分隔 / 状态 chip */
+.sc-toolbar__optgroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sc-toolbar__optlabel {
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+}
+.sc-toolbar__optdiv {
+  width: 1px;
+  height: 16px;
+  background: var(--sc-line);
+  margin: 0 3px;
+  flex: 0 0 auto;
+}
+.sc-toolbar__chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  border: 1px solid var(--sc-line);
+  background: #f5f6fa;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__chip.is-ok {
+  color: var(--sc-primary);
+  border-color: rgba(102, 126, 234, .35);
+  background: rgba(102, 126, 234, .10);
+}
+.sc-toolbar__chip.is-warn {
+  color: #ff7a45;
+  border-color: rgba(255, 122, 69, .4);
+  background: rgba(255, 122, 69, .10);
+}
+/* 主栏只读 meta：底模 · 商品 · 航点（信息不占按钮位） */
+.sc-toolbar__spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+.sc-toolbar__meta {
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__meta b {
+  color: var(--sc-text);
+  font-weight: 600;
+}
+/* 主栏「选项」开关：有被收起的选项时橙色描边提示（安静但有指向） */
+.sc-toolbar__optbtn.has-hidden {
+  color: #ff7a45;
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 69, .55);
+  border-radius: 6px;
+}
+/* ⚙️ 设置抽屉分组 */
+.sc-set__hd {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.sc-set__hd:first-child { margin-top: 2px; }
+.sc-set__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 0;
+  font-size: 12.5px;
+}
+.sc-set__row--col {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.sc-set__icon {
+  width: 18px;
+  text-align: center;
+  color: var(--sc-text-sub);
+  flex: 0 0 auto;
+}
+.sc-set__lb {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.4;
+}
+.sc-set__lb small {
+  display: block;
+  color: var(--sc-text-sub);
+  font-size: 11px;
+}
+.sc-set__info {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  line-height: 1.6;
+}
+.sc-set__keys {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  line-height: 2;
+}
+.sc-set__keys b {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sc-text);
+}
+.sc-toolbar__optmeta {
+  font-size: 12px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__optmeta b { color: var(--sc-text); }
+.sc-toolbar__setnote {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sc-text-sub);
 }
 .sc-toolbar__left {
   flex: 0 0 auto;
@@ -62,6 +217,38 @@
   background: var(--sc-line);
   flex: 0 0 auto;
 }
+/* ★ 主工具组：对齐 v1.2 原型——纯图标方钮 + 激活主色描边 */
+.sc-toolbar__tools .ant-segmented-item-label {
+  min-width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sc-toolbar__tools .ant-segmented-item-selected {
+  box-shadow: inset 0 0 0 1px var(--sc-primary);
+  border-radius: 6px;
+}
+.sc-toolbar__tools .ant-segmented-item-selected .ant-segmented-item-icon {
+  color: var(--sc-primary);
+}
+/* ★ 轨道工具：与「编辑场景内容」分组用分隔线区分；图标橙色强调（镜头轨迹 ≠ 场景内容） */
+.sc-toolbar__main .ant-segmented-item:last-child {
+  margin-left: 13px;
+  position: relative;
+}
+.sc-toolbar__main .ant-segmented-item:last-child::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 18px;
+  background: var(--sc-line);
+}
+.sc-toolbar__main .ant-segmented-item:last-child .ant-segmented-item-icon {
+  color: #ff7a45;
+}
 /* ★ 变换模式按钮组：次级控件，比主 Segmented 弱 */
 .sc-toolbar__transform {
   display: flex;
@@ -93,7 +280,7 @@
 }
 .sc-toolbar__selhint {
   font-size: 11px;
-  color: var(--sc-primary);
+  color: var(--sc-text-sub);
   white-space: nowrap;
 }
 .sc-toolbar__right {
@@ -132,16 +319,50 @@
   overflow: hidden;
 }
 
-.sc-col--left { flex: 0 0 250px; width: 250px; }
+.sc-col--left { flex: 0 0 250px; width: 250px; flex-direction: row; }
 .sc-col--center { flex: 1 1 auto; min-width: 0; }
-.sc-col--right { flex: 0 0 280px; width: 280px; }
+.sc-col--right { flex: 0 0 280px; width: 280px; flex-direction: row; }
+
+/* ★ 左右面板折叠：面板保持挂载（display:none 不丢状态），宽度让给画布。
+   折叠后只剩 18px 竖条手柄，点手柄展开。Base3DViewer 的 ResizeObserver 会自适应画布尺寸。
+   ★ aside 用横向 flex（body | 手柄），手柄 align-items:center → 箭头垂直居中（用户要求）。 */
+.sc-col__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.sc-col__tab {
+  flex: 0 0 18px;
+  width: 18px;
+  align-self: stretch;
+  border: none;
+  background: #fafbfe;
+  color: var(--sc-text-sub);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 11px;
+  transition: background .15s, color .15s;
+}
+.sc-col__tab:hover { color: var(--sc-primary); background: rgba(102, 126, 234, .10); }
+.sc-col--left .sc-col__tab { border-left: 1px dashed var(--sc-line); }
+.sc-col--right .sc-col__tab { border-right: 1px dashed var(--sc-line); }
+.sc-col--left.is-collapsed { flex: 0 0 18px; width: 18px; }
+.sc-col--right.is-collapsed { flex: 0 0 18px; width: 18px; }
+.sc-col.is-collapsed .sc-col__body { display: none; }
+.sc-col.is-collapsed .sc-col__tab { border-left-color: transparent; border-right-color: transparent; }
 
 /* ── 面板通用 ── */
 .sc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
 
 /* 右栏顶部页签（实例属性 / 运营信息）：紧凑、贴顶、内容随面板滚动 */
 .sc-panel__tabs { padding: 4px 4px 0; }
-.sc-panel__tabs > .ant-tabs-nav { margin: 0 0 6px; }
+.sc-panel__tabs > .ant-tabs-nav { position: sticky; top: 0; z-index: 2; background: #fff; margin: 0 0 6px; }
 .sc-panel__tabs > .ant-tabs-nav .ant-tabs-tab { padding: 6px 2px; font-size: 13px; }
 .sc-panel__tabs > .ant-tabs-content-holder { padding: 0 12px 10px; }
 
@@ -159,6 +380,143 @@
 .sc-panel__title > .ant-btn:last-child { margin-left: auto; }
 
 .sc-hint { font-size: 12px; color: var(--sc-text-sub); line-height: 1.6; }
+
+/* ── 巡航面板（右栏「自动巡航」页签，2026-09-17 布局规范化）──
+   规范：① 参数行**一律复用全模块统一的 .sc-field**（label 52px + 控件 + InputNumber 88px），
+          与左栏「位置与朝向」X/Y/Z 同一观感；禁止再自造第二套行布局；
+        ② 带单位的参数统一用 InputNumber 的 addonAfter（同「真实尺寸」的 mm）；
+        ③ 读数（全程约… / 对应速度）下沉为 .sc-hint 提示行，不挤进参数行；
+        ④ 列表（航点 / 环绕顺序）复用 .sc-note-item + .sc-note 虚线行，与「细节标注」同构；
+        ⑤ 任何长说明一律收进 <Tooltip> + .sc-help「?」，面板内只留读数与警示。 */
+.sc-cruise__sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  margin: 12px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--sc-line);
+  letter-spacing: 0.3px;
+}
+/* 开关 / 按钮行：仅横向排列容器，字号间距与 .sc-field 对齐 */
+.sc-cruise__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.sc-cruise__sw {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+/* 总开关条（启用巡航 ｜ 循环播放）：浅底成组，与下方「巡航方式」按钮组拉开层级，
+   修 2026-09-17 用户反馈「开关和模式按钮挤成一团、分不清哪是哪」。 */
+.sc-cruise__switchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+}
+.sc-cruise__switchbar__sep { width: 1px; height: 14px; background: var(--sc-line); }
+/* 「巡航方式」Segmented：紧贴分节标题、与下方说明留 6px */
+.sc-cruise__sub + .ant-segmented { margin-bottom: 6px; }
+/* 选项列表（航点 / 环绕顺序）：限高内滚——列表再长也不把面板下方分节顶出可视区。
+   高度取 320px（约 12 行）：常规航点数量不必滚，超长列表才滚，且滚动条常显提示还有内容 */
+.sc-cruise__list {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: #fff;
+  scrollbar-width: thin;
+}
+.sc-cruise__list::-webkit-scrollbar { width: 6px; }
+.sc-cruise__list::-webkit-scrollbar-thumb { background: #d0d5e2; border-radius: 3px; }
+.sc-cruise__list .sc-note-item:last-child { border-bottom: none; }
+.sc-cruise__list .sc-note { padding: 2px 6px; }
+/* ── 航点轮播（2026-09-17 用户反馈：「整列铺开把底部信息全顶没了」）──
+   一次只显示一个航点卡（高度恒定 ≈ 1 行），左右箭头 / ←→ 键 / 触屏滑动切换；
+   面板高度不再随航点数量增长，「走完轨道后」与轨道几何提示永远留在可视区。 */
+.sc-cruise__viewport {
+  position: relative;          /* 让 slide 的 offsetLeft 以视口为参照，便于精确滚动 */
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;       /* 轮播不露出横向滚动条：靠箭头/滑动切换 */
+  -ms-overflow-style: none;
+  border-radius: 6px;
+}
+.sc-cruise__viewport::-webkit-scrollbar { display: none; }
+.sc-cruise__viewport:focus-visible { outline: 2px solid rgba(102, 126, 234, .45); outline-offset: 1px; }
+.sc-cruise__slide {
+  flex: 0 0 100%;              /* 一屏一格：无缝隙对齐，滚动位 = 下标 × 视口宽 */
+  min-width: 0;
+  padding: 0 2px;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;    /* 快速滑动也不跳过中间航点 */
+}
+.sc-cruise__slide .sc-note {
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 2px 6px;
+}
+.sc-cruise__slide.is-sel .sc-note { border-color: rgba(102, 126, 234, .5); background: rgba(102, 126, 234, .05); }
+/* 分页器（「航点（n）」标题右侧：‹ 02/12 ›）：与行尾操作组同尺寸，不额外占高 */
+.sc-cruise__pager { margin-left: auto; display: flex; align-items: center; gap: 0; }
+.sc-cruise__pager .ant-btn { width: 22px; min-width: 22px; height: 22px; padding: 0; font-size: 11px; }
+.sc-cruise__pager-num {
+  min-width: 46px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+/* 模式说明等次级一行文案（比正文小一号、更淡） */
+.sc-cruise__meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  margin-bottom: 2px;
+}
+
+/* 就地提示（轨道几何警示等）：单行摘要 + 悬停 Tooltip 看全文，替代大块 Alert 占版面 */
+.sc-cruise__notes { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.sc-cruise__note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sc-cruise__note--warn { color: #d46b08; }
+.sc-cruise__note-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 帮助标识：统一外观，悬停变主色（把长提示从面板正文里请出去） */
+.sc-help {
+  color: var(--sc-text-sub);
+  cursor: help;
+  font-size: 11px;
+  opacity: 0.85;
+  transition: color 0.15s, opacity 0.15s;
+  white-space: nowrap;
+}
+.sc-help:hover { color: var(--sc-primary); opacity: 1; }
 
 /* 左栏「已指定落点」确认条（青色 = 与画布落点标记同色，形成视觉呼应） */
 .sc-pendingdrop {
@@ -386,61 +744,6 @@
 }
 .sc-stage__viewport > *:first-child { height: 100%; }
 
-/* ★ 俯瞰（顶视）调整控件：仅「轨道编辑」时出现，浮在画布左缘中部。
-   刻意不进顶部工具栏——顶栏按钮已多，放这里上下文更清楚、也不增加辨识负担。 */
-.sc-stage__viewctl {
-  position: absolute;
-  left: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 20;
-}
-.sc-stage__viewbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid rgba(255, 255, 255, .22);
-  border-radius: 8px;
-  background: rgba(20, 24, 42, .82);
-  color: #d9d9d9;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background .15s, color .15s, border-color .15s;
-}
-.sc-stage__viewbtn:hover { background: rgba(38, 44, 74, .92); color: #fff; }
-.sc-stage__viewbtn.is-active { background: #667eea; border-color: #667eea; color: #fff; }
-
-/* 视角预设（顶/前/左/右）：2×2 小按钮，与「俯瞰」同属视图工具 */
-.sc-stage__viewpresets {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  margin-top: 6px;
-}
-.sc-stage__viewpreset {
-  padding: 3px 0;
-  border: 1px solid rgba(255, 255, 255, .18);
-  border-radius: 6px;
-  background: rgba(20, 24, 42, .82);
-  color: #d9d9d9;
-  font-size: 12px;
-  line-height: 18px;
-  cursor: pointer;
-  transition: background .15s, color .15s, border-color .15s;
-}
-.sc-stage__viewpreset:hover { background: rgba(56, 64, 104, .95); color: #fff; border-color: rgba(255, 255, 255, .3); }
-
-/* 控件内说明文字（Shift 调高度提示 / 网格单元尺寸） */
-.sc-stage__viewmeta {
-  margin-top: 6px;
-  font-size: 11px;
-  color: #9aa3b8;
-  text-align: center;
-  white-space: nowrap;
-}
-.sc-stage__viewmeta--grid { color: #8ab4ff; }
-
 /* ★ 航点拖拽光标（轨道编辑态）：悬停航点=可抓取，拖拽中=抓取中。
    必须带上 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
 .sc-stage__viewport.is-wp-hover,
@@ -514,6 +817,9 @@
 .sc-field > label { flex: 0 0 52px; font-size: 12px; color: var(--sc-text-sub); }
 .sc-field .ant-slider { flex: 1 1 auto; margin: 4px 0; }
 .sc-field .ant-input-number { flex: 0 0 88px; width: 88px; }
+/* 带单位后缀（addonAfter）时外层 group wrapper 不参与拉伸：内层输入仍是 88px，
+   与纯数字行宽度一致（巡航「环绕距离 m」「每件停留 ms」「漫游速度 m/s」） */
+.sc-field .ant-input-number-group-wrapper { flex: 0 0 auto; }
 .sc-field--stack { display: block; }
 .sc-field--stack > label { display: block; margin-bottom: 4px; }
 
@@ -578,6 +884,32 @@
   box-shadow: inset 0 -1px 0 var(--sc-primary, #667eea);
 }
 .sc-note__anchor { color: var(--sc-text-sub); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+/* ★ 行首序号：巡航「航点 / 环绕顺序」复用 .sc-note 行式时的序号位（与 .sc-note__anchor 同字体） */
+.sc-note__idx {
+  flex: 0 0 auto;
+  min-width: 22px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-primary, #667eea);
+}
+/* ★ 行尾操作组（巡航「航点 / 环绕顺序」共用）：靠右对齐、图标位等宽 22px、
+   间距归零——修 2026-09-17 用户反馈「底部图标散乱、挤住标题看不全」。 */
+.sc-note__ops {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-left: auto;
+}
+.sc-note__ops .ant-btn {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 12px;
+}
+/* 行 hover 高亮：长列表里定位当前操作行 */
+.sc-note-item:hover { background: rgba(102, 126, 234, 0.05); }
 /* ★ 子标注内容编辑（正文 + 配图）：前台「标注内容卡」的数据源 */
 .sc-note-item { border-bottom: 1px dashed var(--sc-line); }
 .sc-note-item .sc-note { border-bottom: none; }

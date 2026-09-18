@@ -173,9 +173,22 @@ export interface InstanceFit {
    * 用户看到的正是「坐标乱跑」。落点交互记录点击处的**表面高度**后，贴面改为
    * `position.y = groundY − bottom × scale`：点桌面就站桌面、点地面才站地面。
    *
-   * 缺省 0 = 世界地面（旧数据/旧流程行为完全不变，零破坏）。
-   */
+  * 缺省 0 = 世界地面（旧数据/旧流程行为完全不变，零破坏）。
+  */
   groundY?: number;
+  /**
+   * ★ 枢轴归一偏移（模型局部、含资产基准校正后的空间，米）——「点位工具准确」的单一真源。
+   *
+   * 背景（2026-09-16 用户实测）：部分模型几何自带**烘焙偏移**（顶点不在原点，原点≠视觉中心），
+   * 导致 Gizmo/文档坐标在根节点原点、视觉模型却在别处（"XYZ 世界坐标与实际模型不在一个点位"）。
+   * 修法：挂载时把内容平移 −pivot（包围盒底面中心）挂进包裹组 → 摆放位置 = 视觉底面中心。
+   *
+   * 存量实例迁移约定：挂载时若无 pivotDone，自动把 doc 位置补偿 R·s·pivot（视觉保持不动）
+   * 并写入本字段；新建实例 createInstance 直接置 pivotDone=true（落点即视觉，无需补偿）。
+   */
+  pivot?: Vec3;
+  /** 枢轴归一迁移是否已完成（新建实例默认 true；存量实例首次挂载时补齐） */
+  pivotDone?: boolean;
 }
 
 /**
@@ -210,6 +223,10 @@ export interface SceneNote {
   description: string;
   /** ★ 标注配图 URL（上传管线产物，同域 /app/scene-notes/…；null=未配图） */
   imageUrl: string | null;
+  /** ★ 标注样式（气泡 / 标签 / 图钉），由工具栏「落子标注 · 选项栏」设定 */
+  style?: 'bubble' | 'label' | 'pin';
+  /** ★ 标注字号（小 / 中 / 大），同上 */
+  font?: 's' | 'm' | 'l';
 }
 
 /** 编号热点（3D 锚定，规格 §6.4：编号即唯一交互入口） */
@@ -514,6 +531,43 @@ export interface CruiseConfig {
   waypoints?: CruiseWaypoint[];
   /** ★ path 漫游速度（米/秒）；缺省见 DEFAULT_CRUISE_SPEED */
   speed?: number;
+  /**
+   * ★ 商品 360° 环绕半径（米）——「环绕距离」控制（2026-09-17）。
+   *
+   * 背景（用户实测）：环绕半径此前**不可配**，只能按商品实高推算（1.8 倍、下限 1.2m）——
+   * 商品贴着墙面时，环绕到背面镜头就被墙挡住（汉堡包实测）。
+   *
+   * 语义：> 0 = 用该半径环绕（含飞达距离，避免飞进来再跳一下）；0/缺省 = 自动（现状行为，零破坏）。
+   * 环绕段在两种模式下都会执行（path 走完轨道路后进环绕），故这里是**模式无关**参数。
+   * 解析统一走 `resolveOrbitDistance`（单一真源，编辑器/前台共用）。
+   */
+  orbitDistance?: number;
+  /**
+   * ★ 轨道模式走完一圈后，是否继续进入「商品 360° 环绕」序列（2026-09-17 用户实测诉求）。
+   *
+   * 背景：此前 path 模式**恒为**「走完轨道一圈 → 每件商品各绕一圈」。用户实测反馈
+   * 「自巡航没有按轨道线走，而是以模型为中心环绕，绕到场景外看到重建噪点」——
+   * 因为播放时长里真正占大头的其实是后半段的商品环绕，轨道只是一段过场。
+   *
+   * 语义：`false` = **纯轨道漫游**（走完一圈若 loop 则无缝重走，不再切商品环绕）；
+   *       `true` / **缺省** = 轨道 + 商品环绕（**历史行为，保持零破坏**）。
+   * 只作用于 path 模式；orbit 模式恒为商品环绕。
+   */
+  orbitAfterPath?: boolean;
+}
+
+/** 自动环绕距离的下限（米）——商品无实高时的兜底，也是历史默认行为 */
+export const DEFAULT_ORBIT_DISTANCE = 1.6;
+
+/**
+ * ★ 商品环绕半径解析（**单一真源**，前台环绕 / 飞达预览共用）：
+ *   显式配置优先 → 否则按商品实高推算（1.8 倍，下限 1.2m）→ 再兜底 1.6m。
+ * 与历史行为完全一致（未配置时不改变任何现有场景的观感）。
+ */
+export function resolveOrbitDistance(orbitDistance?: number, realHeightMm?: number): number {
+  if (typeof orbitDistance === 'number' && orbitDistance > 0) return orbitDistance;
+  const realH = realHeightMm ? realHeightMm / 1000 : 0;
+  return realH > 0 ? Math.max(realH * 1.8, 1.2) : DEFAULT_ORBIT_DISTANCE;
 }
 
 /** path 模式默认漫游速度（米/秒）——步行级，约 1.5m/s 观感自然 */
@@ -557,6 +611,8 @@ export function normalizeCruise(cruise: CruiseConfig | undefined | null): Cruise
   const mode: CruiseMode = cruise.mode === 'path' ? 'path' : 'orbit';
   const waypoints = Array.isArray(cruise.waypoints) ? cruise.waypoints : [];
   const speed = typeof cruise.speed === 'number' && cruise.speed > 0 ? cruise.speed : DEFAULT_CRUISE_SPEED;
+  const orbitDistance =
+    typeof cruise.orbitDistance === 'number' && cruise.orbitDistance > 0 ? cruise.orbitDistance : undefined;
   return {
     enabled: !!cruise.enabled,
     intervalMs: typeof cruise.intervalMs === 'number' && cruise.intervalMs > 0 ? cruise.intervalMs : 4000,
@@ -565,6 +621,10 @@ export function normalizeCruise(cruise: CruiseConfig | undefined | null): Cruise
     mode,
     waypoints,
     speed,
+    orbitDistance,
+    // ★ 缺省 = true（走完轨道续接商品环绕）——历史行为，零破坏。
+    //   仅当作者显式关闭（false）才走「纯轨道漫游」。
+    orbitAfterPath: cruise.orbitAfterPath !== false,
   };
 }
 
@@ -617,7 +677,8 @@ export function createInstance(
     model,
     alias,
     transform: transform ?? { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
-    fit: fit ?? {},
+    // ★ 新建实例默认「已完成枢轴归一」：落点即视觉底面中心，挂载时无需存量补偿迁移
+    fit: { pivotDone: true, ...fit },
     hotspot: null,
     notes: [],
     info: {
@@ -719,5 +780,80 @@ export function checkSceneHealth(
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
     }
   });
+
+  issues.push(...checkCruiseTrackHealth(doc));
   return issues;
+}
+
+/** 站姿眼高参考（米）：轨道水平跨度低于它，基本等于"原地打转" */
+const CRUISE_MIN_SPAN_M = 2;
+/** 相邻航点的最小合理间距（米）：低于此值巡航时镜头几乎不动 */
+const CRUISE_MIN_SEG_M = 0.3;
+/** 航点高差低于此值 = 几乎同一水平面（漫游缺起伏，且贴低视角易看到重建模糊） */
+const CRUISE_MIN_HEIGHT_SPAN_M = 0.3;
+
+/**
+ * ★ 巡航轨道体检（2026-09-17 用户实测新增）。
+ *
+ * 背景：用户报「自动巡航没按轨道线走，还是以模型为中心环绕，把外面噪点都弄出来了」。
+ * 实测其场景数据：12 个航点水平跨度仅 1.1×1.2 米、高差 0.15 米 —— 也就是**围着某件商品
+ * 摆了极小一圈**。轨迹本身没错（相机确实沿这条环走），但呈现在屏幕上就是"绕着模型转圈"，
+ * 且站位贴近物体时 3DGS 近景会糊成高斯团。
+ *
+ * 结论：这类「几何上说得通、观感上不像漫游」的轨道，**必须在编辑器里被指出来**，
+ * 否则作者只能靠反复预览去猜。以下三条是纯几何判据，与场景尺度无关。
+ */
+export function checkCruiseTrackHealth(doc: SceneDocument): HealthIssue[] {
+  const out: HealthIssue[] = [];
+  if (doc.cruise.mode !== 'path') return out;
+  const wps = (doc.cruise.waypoints ?? []).filter(
+    (w) => Array.isArray(w.position) && w.position.length === 3,
+  );
+  if (wps.length < MIN_PATH_WAYPOINTS) return out;
+
+  const xs = wps.map((w) => w.position[0]);
+  const ys = wps.map((w) => w.position[1]);
+  const zs = wps.map((w) => w.position[2]);
+  const spanX = Math.max(...xs) - Math.min(...xs);
+  const spanY = Math.max(...ys) - Math.min(...ys);
+  const spanZ = Math.max(...zs) - Math.min(...zs);
+  const spanH = Math.max(spanX, spanZ);
+
+  if (spanH < CRUISE_MIN_SPAN_M) {
+    out.push({
+      level: 'warn',
+      message: `巡航轨道水平跨度仅 ${spanX.toFixed(1)}×${spanZ.toFixed(1)} 米、共 ${wps.length} 个航点，镜头基本在原地打转——想让前台像"逛空间"，请沿地面动线把航点拉开（跨度建议 4 米以上）`,
+    });
+  }
+
+  // 闭环比较（loop 默认 true）：末点→首点也算一段
+  const closed = doc.cruise.loop ?? true;
+  let minSeg = Infinity;
+  let minIdx = 0;
+  for (let i = 0; i < wps.length; i++) {
+    const j = i + 1;
+    if (j >= wps.length && !closed) break;
+    const a = wps[i].position;
+    const b = wps[j % wps.length].position;
+    const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    if (d < minSeg) {
+      minSeg = d;
+      minIdx = j % wps.length;
+    }
+  }
+  if (minSeg < CRUISE_MIN_SEG_M) {
+    out.push({
+      level: 'warn',
+      message: `第 ${minIdx + 1} 个航点与相邻航点仅相距 ${minSeg.toFixed(2)} 米，巡航经过时镜头几乎不动——可合并或拉开间距`,
+    });
+  }
+
+  if (spanY < CRUISE_MIN_HEIGHT_SPAN_M) {
+    out.push({
+      level: 'warn',
+      message: `巡航航点几乎在同一水平面（高差仅 ${(spanY * 100).toFixed(0)} 厘米），漫游缺少起伏；站位贴近物体时 3DGS 近景容易出现模糊噪点`,
+    });
+  }
+
+  return out;
 }
