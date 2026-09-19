@@ -98,3 +98,8 @@
 - 链路：商品 `info.entityId`（运营填设备编号）→ 快照 `products[].entityId`；面板 `binding.entityScope='selected'` → 展厅点商品时 `panel-frame?entity_id=` 带选中商品实体取数（实测 67ms << 2s 验收）。
 - 安全：匿名端点只对 `entityScope='selected'` 面板放行 `entity_id`，且**必须命中快照商品 entityId 白名单**，越权静默忽略回退默认作用域（不 4xx 不白屏）；字符白名单单一真源 = 后端 `is_safe_entity_id` / 前端 `isSafeEntityId`（同规则两份实现，改名需双侧同步）。
 - **坑**：①本地 uvicorn（`.venv312` `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000`）**无 `--reload`** → 改后端必须重启进程才生效；②展厅 `ShowroomPage` 的 products/panels 是**字段级重建 memo**——新增契约字段漏一行就静默丢字段（notes/resource/entityId 三次踩坑），新字段必须全局搜重建点。
+
+## 面板贴墙放置(S3.6, 09-19)
+- **放置语义**：`pickPoint`（GPU 深度拾取）现已返回**深度邻域估计的表面法线**（3×3 双叉积互验 dot>0.9，失败=无 normal）；`types.panelPlacementFromHit`：墙面→法线对齐+外移 2cm、地面/顶面→竖直+抬升半高、无表面→面向相机（旧行为）。`panelYawOfNormal` 与 `panelNormalOfYaw` 互逆。
+- **为何重要**：此前面板一律「面向放置时的相机」→ 侧墙面板垂直悬浮、随视角摆（用户报"不融入空间"）。**存量面板仍是旧朝向**，需重放或检查器手调；P2 备选「重新贴墙」按钮。
+- **教训**：`PickResult.normal` 能力早已存在（热点系统在用）——同一拾取器的能力必须对所有消费方对齐。
