@@ -63,6 +63,7 @@ function NoteDescEditor({
  * 原 compressPoster 内联实现与「场景封面截取」完全同构，两份并存属重复代码。
  */
 import { compressDataUrl } from '../imageCompress';
+import { PanelInspector } from './PanelInspector';
 
 export function InspectorPanel({
   onToolChange,
@@ -72,6 +73,7 @@ export function InspectorPanel({
   previewPathRef,
   selectedWaypointId,
   onSelectedWaypointIdChange,
+  selectedPanelId,
 }: {
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
@@ -83,8 +85,10 @@ export function InspectorPanel({
   /** ★ 巡航航点选中态——右栏「航点轮播」与画布标记双向联动（2026-09-17） */
   selectedWaypointId?: string | null;
   onSelectedWaypointIdChange?: (id: string | null) => void;
+  /** ★ 选中数据面板 id（S2，受控提升）：命中即优先展示面板检查器（先于底模/实例分支） */
+  selectedPanelId?: string | null;
 }) {
-  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds } = useComposer();
+  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel } = useComposer();
   /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
   const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
   /** ★ 正在上传配图的标注 id（防重复点击竞态 + 按钮 loading 态） */
@@ -103,6 +107,18 @@ export function InspectorPanel({
     // ★ 切换商品时收起标注展开编辑器（防展开态残留指向别的商品）
     setExpandedNoteId(null);
   }, [selectedId]);
+
+  // ★ 数据面板优先（S2）：选中面板 → 直接进面板检查器（先于底模/实例分支；互斥由画布侧维护）
+  const panel = selectedPanelId ? (doc.panels ?? []).find((p) => p.id === selectedPanelId) : undefined;
+  if (panel) {
+    return (
+      <PanelInspector
+        panel={panel}
+        onPatch={(patch) => updatePanel(panel.id, patch)}
+        onDelete={() => removePanel(panel.id)}
+      />
+    );
+  }
 
   // ★ 默认态 = 选中「空间底模」：右栏展示底模信息与机位，而不是一屏非阻断体检提示
   if (selectedId === ROOM_SELECTION_ID) {

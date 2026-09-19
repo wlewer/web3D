@@ -628,7 +628,8 @@ const _num3 = (v: unknown, fallback: number): number => {
 
 /**
  * 面板归一/清洗：hydrate（旧文档无 panels）与保存前都走这里，消费方零判脏。
- * 非法项（缺 id / 缺数据源 / 组件不支持）直接剔除——与后端 build_panels 同口径。
+ * 非法项（缺 id / 组件不支持）直接剔除；**空数据源保留**（S2 草稿态：编辑器刚放置尚未绑定，
+ * 若剔除会静默丢面板）——展厅取帧对空/无效数据源一律回退演示帧（永不白屏），发布前由检查器提示补绑。
  */
 export function sanitizePanels(raw: unknown): ScenePanel[] {
   if (!Array.isArray(raw)) return [];
@@ -639,7 +640,7 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
     const id = typeof p.id === 'string' ? p.id.trim() : '';
     const binding = (p.binding ?? null) as Record<string, unknown> | null;
     const datasourceId = typeof binding?.datasourceId === 'string' ? binding.datasourceId.trim() : '';
-    if (!id || !datasourceId) continue;
+    if (!id) continue;
     const rawFields = Array.isArray(binding?.fields) ? binding!.fields : [];
     const fields = rawFields
       .slice(0, 6)

@@ -80,7 +80,7 @@ export function SceneComposerPage() {
 
 function ComposerShell() {
   const {
-    doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId,
+    doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId, selectSeq,
     publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -96,6 +96,17 @@ function ComposerShell() {
   const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
   /** ★ 选中航点 id（受控提升）：轨道选项栏「删除选中航点」可用性由它决定 */
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
+  /**
+   * ★ 选中数据面板 id（S2，受控提升）：画布点选/放置回写 → 右栏检查器消费。
+   *   与实例选中（store.selectedId）**互斥**由画布侧维护：点到面板即置本值、点到实例/空白清空。
+   *   不进 store：面板选中不是文档状态、无需撤销。
+   */
+  const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  // ★ 实例选中（任意来源，含左栏列表/画布）→ 清空面板选中：保证右栏「一屏只讲一件事」。
+  //   画布点面板**不调** store.select（selectSeq 不变）→ 面板选中不会被自己误清。
+  useEffect(() => {
+    setSelectedPanelId(null);
+  }, [selectSeq]);
   /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置的单一真源；不进场景文档） */
   const [editor, setEditor] = useState<EditorPrefs>(DEFAULT_EDITOR_PREFS);
   const updateEditor = useCallback((patch: Partial<EditorPrefs>) => setEditor((p) => ({ ...p, ...patch })), []);
@@ -411,6 +422,7 @@ function ComposerShell() {
               editor={editor}
               selectedWaypointId={selectedWaypointId}
               onSelectedWaypointIdChange={setSelectedWaypointId}
+              onSelectedPanelIdChange={setSelectedPanelId}
               viewPresetRef={viewPresetRef}
             />
           </main>
@@ -433,6 +445,7 @@ function ComposerShell() {
                 previewPathRef={previewPathRef}
                 selectedWaypointId={selectedWaypointId}
                 onSelectedWaypointIdChange={setSelectedWaypointId}
+                selectedPanelId={selectedPanelId}
               />
             </div>
           </aside>

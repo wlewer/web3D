@@ -27,7 +27,7 @@ import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
 import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
-import { TARGET_DISPLAY_HEIGHT_M } from '../types';
+import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
@@ -181,6 +181,8 @@ export function SceneCanvas({
   /** ★ 选中航点 id：提升到页面层（工具栏「删除选中航点」需要它），画布内部点选/拖拽仍回写 */
   selectedWaypointId,
   onSelectedWaypointIdChange,
+  /** ★ 数据面板点选回写（S2）：命中面板置 id、命中实例/空白清空——页面层持有，右栏检查器消费 */
+  onSelectedPanelIdChange,
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView 实现，工具栏「视角」段控件调用 */
   viewPresetRef,
 }: {
@@ -210,6 +212,8 @@ export function SceneCanvas({
   selectedWaypointId: string | null;
   /** ★ 选中航点变化回调（画布内点选/拖拽回写） */
   onSelectedWaypointIdChange: (id: string | null) => void;
+  /** ★ 数据面板点选回写（S2；可选：不接面板能力的宿主可不传） */
+  onSelectedPanelIdChange?: (id: string | null) => void;
   /** ★ 视角预设注册点：SceneCanvas 写入 frameContentView，工具栏「视角」段调用 */
   viewPresetRef?: React.MutableRefObject<((p: ViewPreset) => boolean) | null>;
 }) {
@@ -413,7 +417,7 @@ export function SceneCanvas({
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
+  const { pickPanel } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
 
@@ -1065,6 +1069,7 @@ export function SceneCanvas({
           return;
         }
         select(null);
+        onSelectedPanelIdChange?.(null);   // ★ S2：Esc 同时清空面板选中（一次取消干净）
         return;
       }
       if (tool !== 'select') return;
@@ -1074,7 +1079,7 @@ export function SceneCanvas({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, select, onTransformModeChange, undo, redo, pendingDropPoint, onClearPlacement]);
+  }, [tool, select, onTransformModeChange, undo, redo, pendingDropPoint, onClearPlacement, onSelectedPanelIdChange]);
 
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
@@ -1788,6 +1793,15 @@ export function SceneCanvas({
         // 热点按钮自带 stopPropagation；面板已 stopPropagation，这里只兜底
         if (target?.closest('.sc-pin, .sc-transform-panel')) return;
 
+        // ★ 先拾取数据面板（S2）：真 3D 贴片可能挡在商品前；命中即选中面板并结束本次点选
+        const rayPanel = rayFromScreen(e.clientX, e.clientY);
+        const panelHit = rayPanel ? pickPanel(rayPanel.raycaster) : null;
+        if (panelHit) {
+          onSelectedPanelIdChange?.(panelHit.id);
+          return;
+        }
+        onSelectedPanelIdChange?.(null);   // 未命中面板（点实例/空白）→ 清空面板选中
+
         const pickedId = pickInstanceAt(e.clientX, e.clientY);
         if (pickedId) {
           select(pickedId, 'canvas');
@@ -1806,6 +1820,36 @@ export function SceneCanvas({
         const world = computeDropWorld(e.clientX, e.clientY);
         if (world) onPickPlacement?.(world);
         else message.warning('未能取到落点（底模可能未加载完），请稍候再点');
+        return;
+      }
+
+      // ── 落数据面板（S2）──
+      // ★ 默认落为**场景级**面板（anchor=世界坐标，instanceId=null）：点哪落哪（pickPoint 底模表面），
+      //   与 drop-instance 同源；放置后自动选中 → 右栏检查器绑数据源/字段，画布实时预览（示意视图）。
+      if (tool === 'drop-panel') {
+        const world = computeDropWorld(e.clientX, e.clientY);
+        if (!world) {
+          message.warning('未能取到落点（底模可能未加载完），请稍候再点');
+          return;
+        }
+        const cur = doc.panels ?? [];
+        if (cur.length >= MAX_SCENE_PANELS) {
+          message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
+          return;
+        }
+        const panel: ScenePanel = {
+          id: createPanelId(),
+          title: `数据面板 ${cur.length + 1}`,
+          instanceId: null,
+          anchor: [world[0], world[1], world[2]],
+          size: { w: 0.66, h: 0.4 },
+          component: 'kpi',
+          binding: { datasourceId: '', fields: [], refreshMs: 5000 },
+        };
+        commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] }));
+        onToolChange('select');
+        onSelectedPanelIdChange?.(panel.id);
+        message.success('数据面板已放置——请在右栏绑定数据源');
         return;
       }
 
@@ -1909,7 +1953,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──

@@ -81,3 +81,8 @@
 - **架构拍板**：单上下文（Base3DViewer = Three+Spark 同上下文）；doc1「父层 Three+OrthographicCamera 双层」作废（与 doc4 iframe 铁律冲突）。
 - 发布治理范式：照抄 `pages/page_versions`（`models/page.py:66-94`+`pages.py:186,214`）补场景版本历史/回滚；场景现仅单 `published_manifest` 快照。
 - `@ant-design/icons` 本版本无 `ChevronLeft/RightOutlined`（用 `LeftOutlined/RightOutlined`）。
+
+## 场景编辑器右栏铁律(09-18,用户否决后确立)
+- `RoomPanel` 右栏**只能有两个页签**（默认机位 / 自动巡航）：AntD Tabs 在这两个已占满宽度，**再加第三个页签会被折叠进 ··· 溢出菜单**，直接遮挡「自动巡航」→ 用户判定为不可接受回归。面板类编辑入口一律另找位置（独立抽屉 / 左栏 / 工具栏）。
+- **用户不接受「HUD/DOM 浮层式伪 3D」**：场景内数据面板必须真 3D 世界坐标贴片（CanvasTexture→Plane 路线，见 `docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md` §11）。UI/交互方案须先出原型确认，别直接写实现。
+- 对**真实场景**做写入型验证后必须回滚；优先用一次性临时场景（发布校验可能 400 中断脚本，导致脏数据残留——09-18 已踩）。

@@ -13,7 +13,7 @@
  * @date 2026-09-11
  */
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose, ModelRef } from './types';
+import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel } from './types';
 import { cameraPoseFromModel, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
 import { useAutoSave, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
@@ -74,6 +74,11 @@ interface ComposerApi {
   updateAlias: (instanceId: string, alias: string) => void;
   /** ★ 设置拍照海报 + 镜头坐标（配对更新） */
   setPoster: (instanceId: string, posterImage: string | null, shotCamera: CameraPose | null) => void;
+  // ── 数据面板 CRUD（S2）：面板是**文档级实体**（与实例解耦），全部走 commit 进撤销栈 ──
+  addPanel: (panel: ScenePanel) => void;
+  /** 局部更新（binding 需整对象替换）；patch 不允许改 id */
+  updatePanel: (id: string, patch: Partial<Omit<ScenePanel, 'id'>>) => void;
+  removePanel: (id: string) => void;
   setHotspot: (instanceId: string, anchor: [number, number, number] | null) => void;
   addNote: (instanceId: string, title: string, anchor: [number, number, number]) => void;
   removeNote: (instanceId: string, noteId: string) => void;
@@ -385,6 +390,11 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       updateAlias: (instanceId, alias) => commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, alias }))),
       setPoster: (instanceId, posterImage, shotCamera) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, posterImage, shotCamera }))),
+      // ★ 数据面板 CRUD（S2）：数组一律**换新引用**（禁止 push 原地改），usePanelSurfaces 靠引用变化跟随
+      addPanel: (panel) => commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] })),
+      updatePanel: (id, patch) =>
+        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)) })),
+      removePanel: (id) => commit((d) => ({ ...d, panels: (d.panels ?? []).filter((p) => p.id !== id) })),
       setHotspot: (instanceId, anchor) =>
         commit((d) =>
           mapInstance(d, instanceId, (it) => ({

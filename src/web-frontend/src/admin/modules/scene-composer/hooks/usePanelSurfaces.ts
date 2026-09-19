@@ -11,7 +11,7 @@
  *
  * @date 2026-09-19
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -41,11 +41,16 @@ export interface UsePanelSurfacesOptions {
   instances: SceneInstance[];
 }
 
+/** 拾取接口：画布 select 模式优先拾取面板（真 3D 贴片可能挡在商品前） */
+export interface PanelSurfacePickApi {
+  pickPanel: (raycaster: THREE.Raycaster) => { id: string; instanceId?: string | null } | null;
+}
+
 /**
- * 挂载数据面板真 3D 渲染（编辑器画布）。
- * 返回 void：面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
+ * 挂载数据面板真 3D 渲染（编辑器画布），并暴露拾取接口供画布点选面板。
+ * 面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
  */
-export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePanelSurfacesOptions): void {
+export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePanelSurfacesOptions): PanelSurfacePickApi {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   /** 每面板的同步签名：structural=结构（尺寸/组件/标题/字段），anchor=世界锚点 */
   const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
@@ -144,4 +149,12 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   }, [ready, viewerRef]);
+
+  // 画布拾取（select 模式优先于实例拾取）：引用稳定，无重渲染负担
+  const pickPanel = useCallback(
+    (raycaster: THREE.Raycaster) => rendererRef.current?.pick(raycaster) ?? null,
+    [],
+  );
+
+  return { pickPanel };
 }

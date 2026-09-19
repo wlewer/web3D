@@ -22,6 +22,7 @@ import type { ReactNode, RefObject, MutableRefObject } from 'react';
 import { Button, Space, Tooltip, Modal, message } from 'antd';
 import {
   AimOutlined,
+  DashboardOutlined,
   DragOutlined,
   TagOutlined,
   EnvironmentOutlined,
@@ -39,8 +40,8 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
 
 /* ══ 工具模型类型 ══ */
 
-/** 画布工具 id：五选一互斥单选（新增工具在此追加字面量） */
-export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'track'] as const;
+/** 画布工具 id：六选一互斥单选（新增工具在此追加字面量） */
+export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'track'] as const;
 export type CanvasTool = (typeof TOOL_IDS)[number];
 
 /** TransformControls 模式（对标 SuperSplat：移动 / 旋转 / 缩放） */
@@ -384,6 +385,20 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
   );
 }
 
+/**
+ * 落数据面板（S2）：选项栏只放提示——数据源绑定统一在右栏检查器完成
+ * （双入口会带来「选项栏改了但选中面板没跟上」的状态同步负担，此处刻意不做）。
+ */
+function renderDropPanelOptions() {
+  return (
+    <>
+      <OptHint text="点击场景放置数据面板（无数据源 = 展厅显示演示帧，永不白屏）" />
+      <OptDivider />
+      <OptHint text="放置后自动选中：右栏绑定数据源与指标字段（≤6 个）" />
+    </>
+  );
+}
+
 /* ══ 注册表（唯一需要改动的数组） ══ */
 
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
@@ -422,6 +437,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     icon: <TagOutlined />,
     optionsOpenDefault: false,
     renderOptions: renderDropNoteOptions,
+  },
+  {
+    id: 'drop-panel',
+    label: '落数据面板',
+    hotkey: 'P',
+    description: '点场景放置空间锚定的数据面板（真 3D 贴片，≤12 块）',
+    icon: <DashboardOutlined />,
+    optionsOpenDefault: false,
+    renderOptions: renderDropPanelOptions,
   },
   {
     // ★ 轨道：编辑对象是「镜头轨迹」而非场景内容 → 强调色区分（CSS .ant-segmented-item:last-child），
