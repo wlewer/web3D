@@ -229,6 +229,8 @@
       <label class="sw sw--inline" style="font-size:11px"><input type="checkbox" id="cbRatio" checked />锁定</label></div>
     <div class="field"><span>图片</span><input class="text" id="inImg" placeholder="图片 URL（留空回样例图）" /></div>
     <div class="field"><span>视频</span><input class="text" id="inVid" placeholder="视频 URL（.mp4）" /></div>
+    <div class="stat"><span>图片状态</span><b id="imgState">--</b></div>
+    <div class="stat"><span>视频状态</span><b id="vidState">--</b></div>
     <div class="btnrow">
       <button class="btn" id="btnFocus">🔍 聚焦放大</button>
       <button class="btn btn--ghost" id="btnHome">↩ 默认机位</button>
@@ -1124,14 +1126,45 @@ function drawImagePanel(p) {
   c.textAlign = 'left';
   applyEnvTint(c, W, H);
 }
+// ── 素材定位（一次性探测，非回退链）────────────────────────────────────────
+// 页面可能被不同静态服务打开（服务根 = docs 目录 / = 仓库根…），相对路径会解析失配。
+// 这里对候选路径做 HEAD 探测，取第一个可用的作为最终 URL；仅同源 http 场景生效。
+async function resolveMedia(rel) {
+  const clean = rel.replace(/^\.\//, '');
+  const cands = [`./${clean}`, `/${clean}`, `/docs/${clean}`];
+  for (const u of cands) {
+    try {
+      const r = await fetch(encodeURI(u), { method: 'HEAD' });
+      if (r.ok) return { url: u, ok: true };
+    } catch (e) { /* 试下一个候选 */ }
+  }
+  return { url: `./${clean}`, ok: false };
+}
+/** 仅跨域 http 才设 crossOrigin：同源设了反而在 file:// 等场景加载失败（canvas 污染由跨域码路径规避） */
+function needsCors(url) {
+  try {
+    const abs = new URL(url, document.baseURI);
+    return /^https?$/.test(abs.protocol.replace(':', '')) && abs.origin !== location.origin;
+  } catch (e) { return false; }
+}
+
 /** 应用图片 URL（跨域/404 → 回退样例图并提示，不影响屏体其它属性） */
 function applyImageUrl(url) {
   imagePanel.img.err = '';
   if (!url) { imagePanel.img.el = null; imagePanel.img.url = ''; redrawTile('image'); return; }
   const im = new Image();
-  im.crossOrigin = 'anonymous';
-  im.onload = () => { imagePanel.img.el = im; imagePanel.img.url = url; imagePanel.img.err = ''; redrawTile('image'); };
-  im.onerror = () => { imagePanel.img.el = null; imagePanel.img.err = 'URL 无法加载（跨域或 404）'; redrawTile('image'); };
+  if (needsCors(url)) im.crossOrigin = 'anonymous';
+  im.onload = () => {
+    imagePanel.img.el = im; imagePanel.img.url = url; imagePanel.img.err = '';
+    setMediaState('img', `✔ ${im.naturalWidth}×${im.naturalHeight}`);
+    redrawTile('image');
+  };
+  im.onerror = () => {
+    imagePanel.img.el = null;
+    imagePanel.img.err = 'URL 无法加载（404 / 跨域无 CORS 头）';
+    setMediaState('img', '✘ 加载失败');
+    redrawTile('image');
+  };
   im.src = url;
 }
 
@@ -1221,7 +1254,8 @@ function applyVideoUrl(url) {
   if (!url) { teardownVideo(); return; }
   teardownVideo(true);
   const el = document.createElement('video');
-  el.src = url; el.muted = true; el.loop = true; el.playsInline = true; el.crossOrigin = 'anonymous';
+  el.src = url; el.muted = true; el.loop = true; el.playsInline = true;
+  if (needsCors(url)) el.crossOrigin = 'anonymous';   // 仅跨域才设，避免同源/特殊协议下加载失败
   el.style.display = 'none';
   document.body.appendChild(el);
   el.oncanplay = () => {
@@ -1231,12 +1265,14 @@ function applyVideoUrl(url) {
     videoPanel.screen.material.map = tex;          // 视频只占「画面区」，面板 UI 保留
     videoPanel.screen.material.needsUpdate = true;
     videoPanel.screen.visible = true;
+    setMediaState('vid', `✔ ${el.videoWidth}×${el.videoHeight} · ${el.duration.toFixed(0)}s`);
     redrawTile('video');                           // 画面区擦洞 → 视频透出
     el.play().then(() => { st.playing = true; redrawTile('video'); })
       .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
   };
   el.onerror = () => {
     st.err = '视频取不到源（404 / 未转码的 HEVC）→ 回退占位源';
+    setMediaState('vid', '✘ 加载失败');
     teardownVideo(true);
   };
 }
@@ -1809,12 +1845,20 @@ function goWideCam() {
 }
 // 图片 / 视频资源接线（URL 留空 → 回退样例图 / 占位源）
 document.getElementById('inImg').addEventListener('change', (e) => applyImageUrl(e.target.value.trim()));
-// 默认演示图：docs/mage-UI/Home/故宫.png（本地素材；加载失败自动回退内置样例海报）
-const DEFAULT_IMAGE_URL = './mage-UI/Home/故宫.png';
-(() => {
+/** 素材状态读数（编排页显示 ✔ 实际尺寸 / ✘ 失败原因） */
+function setMediaState(kind, text) {
+  const el = document.getElementById(kind === 'img' ? 'imgState' : 'vidState');
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = text.startsWith('✔') ? 'var(--ok)' : '#ff9f43';
+}
+// 默认演示图：mage-UI/Home/故宫.png（本地素材；先探测可用路径再绑定，失败回退样例海报）
+const DEFAULT_IMAGE_REL = 'mage-UI/Home/故宫.png';
+(async () => {
   const input = document.getElementById('inImg');
-  if (input && !input.value) input.value = DEFAULT_IMAGE_URL;
-  applyImageUrl(encodeURI(DEFAULT_IMAGE_URL));
+  const r = await resolveMedia(DEFAULT_IMAGE_REL);
+  if (input && !input.value) input.value = r.url;
+  applyImageUrl(encodeURI(r.url));
 })();
 document.getElementById('inVid').addEventListener('change', (e) => applyVideoUrl(e.target.value.trim()));
 document.getElementById('btnVid').addEventListener('click', toggleVideo);
@@ -1839,11 +1883,12 @@ redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动
 // 默认演示视频：入库时已用 ffmpeg 统一转 720p H.264（libx264 + faststart）——浏览器通用。
 // ★ 生产口径：格式归一在「上传/入库」阶段完成（服务端转码），播放端只认一个 URL，
 //   前端不做格式分支；只在取不到源时回退占位动画（永不黑屏）。
-const DEFAULT_VIDEO_URL = './media/生产线3DGS-h264.mp4';
-(() => {
+const DEFAULT_VIDEO_REL = 'media/生产线3DGS-h264.mp4';
+(async () => {
   const input = document.getElementById('inVid');
-  if (input && !input.value) input.value = DEFAULT_VIDEO_URL;
-  applyVideoUrl(encodeURI(DEFAULT_VIDEO_URL));   // 中文路径需 encodeURI
+  const r = await resolveMedia(DEFAULT_VIDEO_REL);   // 探测可用路径（兼容不同服务根）
+  if (input && !input.value) input.value = r.url;
+  applyVideoUrl(encodeURI(r.url));                   // 中文路径需 encodeURI
 })();
 
 renderer.domElement.addEventListener('pointermove', (e) => {
