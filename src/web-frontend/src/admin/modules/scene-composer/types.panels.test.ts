@@ -18,7 +18,9 @@ import {
   isSafeEntityId,
   normalizePanelYaw,
   panelNormalOfYaw,
+  panelPlacementFromHit,
   panelWorldAnchor,
+  panelYawOfNormal,
   sanitizePanels,
   type SceneInstance,
   type ScenePanel,
@@ -194,6 +196,53 @@ describe('面板朝向（rotationY）—— 归一化与法向派生', () => {
     expect(c.rotationY).toBeUndefined();
     const [d] = sanitizePanels([validPanel()]);
     expect(d.rotationY).toBeUndefined();
+  });
+});
+
+describe('panelPlacementFromHit —— 贴面放置（S3.6 融入感）', () => {
+  const CAM: [number, number, number] = [0, 1.6, 5];
+
+  it('★ 墙面：法线对齐（+X 墙 → yaw 90）+ 沿法线外移 2cm —— 贴在墙上而非悬浮', () => {
+    const p = panelPlacementFromHit({ position: [2, 1.5, 1], normal: [1, 0, 0] }, CAM);
+    expect(p.snapped).toBe('wall');
+    expect(p.rotationY).toBe(90);
+    expect(p.anchor[0]).toBeCloseTo(2.02, 10);
+    expect(p.anchor[1]).toBeCloseTo(1.5, 10);
+    expect(p.anchor[2]).toBeCloseTo(1, 10);
+  });
+
+  it('斜墙：法线含 y 分量仍贴面（外移沿法线全向量，yaw 只取水平分量）', () => {
+    const n: [number, number, number] = [0.6, 0.2, 0.6];
+    const p = panelPlacementFromHit({ position: [1, 1, 1], normal: n }, CAM);
+    expect(p.snapped).toBe('wall');
+    expect(p.rotationY).toBeCloseTo(panelYawOfNormal(n), 5);
+    expect(p.anchor[0]).toBeCloseTo(1 + 0.6 * 0.02, 10);
+    expect(p.anchor[1]).toBeCloseTo(1 + 0.2 * 0.02, 10);
+  });
+
+  it('地面/顶面：竖直面向相机 + 抬升/下垂 半高+1cm（不半埋）', () => {
+    const floor = panelPlacementFromHit({ position: [0, 0, 0], normal: [0, 1, 0] }, CAM);
+    expect(floor.snapped).toBe('floor');
+    expect(floor.anchor[1]).toBeCloseTo(0.21, 10);
+    expect(floor.rotationY).toBe(0);                        // 相机在 +Z → 面向 +Z
+
+    const ceil = panelPlacementFromHit({ position: [0, 3, 0], normal: [0, -1, 0] }, CAM);
+    expect(ceil.snapped).toBe('floor');
+    expect(ceil.anchor[1]).toBeCloseTo(3 - 0.21, 10);       // 顶面下垂
+  });
+
+  it('★ 无表面信息：维持旧行为（朝向相机、anchor 原位）—— 零回归承诺', () => {
+    const p = panelPlacementFromHit({ position: [1, 1, 1], normal: null }, CAM);
+    expect(p.snapped).toBe('camera');
+    expect(p.anchor).toEqual([1, 1, 1]);
+    // 相机 (0,1.6,5) → 目标 (1,1,1)：dx=-1, dz=4 → atan2(-1,4)≈-14.04° → 归一 [0,360)
+    expect(p.rotationY).toBeCloseTo(345.96, 1);
+  });
+
+  it('panelYawOfNormal 与 panelNormalOfYaw 互逆（整数倍处 -0 已归一，严格往返成立）', () => {
+    for (const yaw of [0, 45, 90, 180, 270, 359.5]) {
+      expect(panelYawOfNormal(panelNormalOfYaw(yaw))).toBeCloseTo(yaw, 4);
+    }
   });
 });
 

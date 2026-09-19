@@ -2558,8 +2558,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       // ★ 世界坐标拾取（复用内部 getClickPoint 逻辑，供热点标注系统使用）
       //   支持 GLB/OBJ 三角面精确检测 + SplatMesh 包围球/包围盒兜底。
-      //   返回世界坐标 position + 命中表面世界法线 normal（三角面命中时）。
-      //   normal 缺失时（深度点云/包围球兜底）看板退化为朝向相机的 billboard。
+      //   返回世界坐标 position + 命中表面世界法线 normal（三角面命中，或深度邻域估计成功时）。
+      //   normal 缺失时（深度邻域不可信/包围盒兜底）看板退化为朝向相机的 billboard。
       pickPoint: (clientX: number, clientY: number): PickResult | null => {
         const canvas = canvasRef.current;
         const camera = cameraRef.current;
@@ -2574,6 +2574,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         //   用于 3DGS/SplatMesh 等无三角面模型：读取当前帧深度缓冲→反投影得到表面世界坐标。
         //   若 spark 未写深度缓冲、或运行环境不支持深度回读，则 depthN 落在远裁剪面附近，
         //   此处主动放弃并回退到下方三角面/包围球逻辑（零回归）。
+        // ★ S3.6 深度邻域法线估计（贴墙融入）：3DGS 无三角面，墙面朝向只能从**深度邻域**反推——
+        //   十字+四角 9 点反投影 → 两组独立叉积互相验证（一致才可信）→ 法线朝向相机一侧。
+        //   任一邻点落空（背景/深度断裂）或两组估计分歧 → 放弃法线（调用方回退 billboard，零回归）。
         try {
           const renderer = rendererRef.current;
           const scene = sceneRef.current;
@@ -2584,14 +2587,56 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             const py = Math.floor((rect.height - (clientY - rect.top)) * dpr); // GL 原点在左下，需翻转 Y
             if (px >= 0 && py >= 0 && px < renderer.domElement.width && py < renderer.domElement.height) {
               renderer.render(scene, camera); // 确保深度缓冲为最新帧
-              const buf = new Uint32Array(1);
-              gl.readPixels(px, py, 1, 1, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, buf);
-              const depthN = buf[0] / 0xffffffff; // 归一化到 [0,1]
+              const domW = renderer.domElement.width;
+              const domH = renderer.domElement.height;
+              const depthAt = (dx: number, dy: number): number | null => {
+                const sx = px + dx;
+                const sy = py + dy;
+                if (sx < 0 || sy < 0 || sx >= domW || sy >= domH) return null;
+                const b = new Uint32Array(1);
+                gl.readPixels(sx, sy, 1, 1, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, b);
+                const d = b[0] / 0xffffffff; // 归一化到 [0,1]
+                return d > 0.0001 && d < 0.9999 ? d : null; // 背景像素（清屏值）→ null
+              };
+              const unprojectAt = (dx: number, dy: number, dN: number): THREE.Vector3 =>
+                new THREE.Vector3(
+                  mouse.x + (dx / domW) * 2,
+                  mouse.y - (dy / domH) * 2,
+                  dN * 2 - 1,
+                ).unproject(camera);
+              const dC = depthAt(0, 0);
               // 命中真实表面：深度介于近/远裁剪面之间（非清屏值 1.0）
-              if (depthN > 0.0001 && depthN < 0.9999) {
-                const ndc = new THREE.Vector3(mouse.x, mouse.y, depthN * 2 - 1);
-                const world = ndc.unproject(camera);
-                return { position: world };
+              if (dC !== null) {
+                const world = unprojectAt(0, 0, dC);
+                // —— 深度邻域法线（3×3，步长约为短边 1%：太小噪声大、太大跨墙面断裂）——
+                const STEP = Math.max(4, Math.round(Math.min(domW, domH) * 0.01));
+                const at = (dx: number, dy: number): THREE.Vector3 | null => {
+                  const d = depthAt(dx, dy);
+                  return d === null ? null : unprojectAt(dx, dy, d);
+                };
+                const L = at(-STEP, 0);
+                const R = at(STEP, 0);
+                const U = at(0, -STEP);
+                const D = at(0, STEP);
+                const TL = at(-STEP, -STEP);
+                const TR = at(STEP, -STEP);
+                const BL = at(-STEP, STEP);
+                const BR = at(STEP, STEP);
+                let normal: THREE.Vector3 | undefined;
+                if (L && R && U && D && TL && TR && BL && BR) {
+                  const n1 = new THREE.Vector3().subVectors(R, L).cross(new THREE.Vector3().subVectors(U, D));
+                  const n2 = new THREE.Vector3().subVectors(TR, BL).cross(new THREE.Vector3().subVectors(TL, BR));
+                  if (n1.lengthSq() > 1e-14 && n2.lengthSq() > 1e-14) {
+                    n1.normalize();
+                    n2.normalize();
+                    if (n1.dot(n2) > 0.9) { // 两组独立估计一致 → 平面可信（跨门洞/边缘时分歧被拒绝）
+                      normal = n1.add(n2).normalize();
+                      const toCam = new THREE.Vector3().subVectors(camera.position, world);
+                      if (normal.dot(toCam) < 0) normal.negate(); // 法线朝向观察者一侧（FrontSide 语义）
+                    }
+                  }
+                }
+                return normal ? { position: world, normal } : { position: world };
               }
             }
           }

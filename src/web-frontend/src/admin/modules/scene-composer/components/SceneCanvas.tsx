@@ -27,7 +27,7 @@ import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
 import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
-import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, normalizePanelYaw, panelWorldAnchor, type ScenePanel } from '../types';
+import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, panelWorldAnchor, panelPlacementFromHit, type PanelPlacement, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
@@ -1401,6 +1401,35 @@ export function SceneCanvas({
     [viewerRef, rayFromScreen, currentCamDist],
   );
 
+  /**
+   * ★ 面板放置（S3.6 贴墙融入）：拾取命中点 + 表面法线 → 贴面 anchor 与朝向。
+   * 与 computeDropWorld 同源（pickPoint 深度拾取），但**保留法线**——面板要「贴」在表面上而非悬浮；
+   * 点中空白时沿视线取相机距离处的点（与商品落点同款兜底），朝向相机。
+   * 贴面判定/外移/抬升等纯逻辑在 types.panelPlacementFromHit（可单测）。
+   */
+  const computePanelPlacement = useCallback(
+    (clientX: number, clientY: number): PanelPlacement | null => {
+      const cam = viewerRef.current?.getCamera();
+      const camPos: Vec3 = cam ? [cam.position.x, cam.position.y, cam.position.z] : [0, 1.6, 5];
+      const picked = viewerRef.current?.pickPoint(clientX, clientY);
+      if (picked) {
+        return panelPlacementFromHit(
+          {
+            position: [picked.position.x, picked.position.y, picked.position.z],
+            normal: picked.normal ? [picked.normal.x, picked.normal.y, picked.normal.z] : null,
+          },
+          camPos,
+        );
+      }
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      const d = currentCamDist();
+      const p = ray.raycaster.ray.at(d, new THREE.Vector3());
+      return panelPlacementFromHit({ position: [p.x, p.y, p.z], normal: null }, camPos);
+    },
+    [viewerRef, rayFromScreen, currentCamDist],
+  );
+
   // ── 落点预览标记（pendingDropPoint）：用户已点选的「新商品落点」可视化 ──
   //   ★ 视觉（2026-09-16 用户定稿）：立体悬浮「对称陀螺」线框（纬线环叠成双锥菱形体）
   //     + 上下顶端辉光球 + 地面光波涟漪（外扩渐隐循环）——替代旧"青色小球+光环"。
@@ -1948,12 +1977,14 @@ export function SceneCanvas({
         return;
       }
 
-      // ── 落数据面板（S2）──
-      // ★ 默认落为**场景级**面板（anchor=世界坐标，instanceId=null）：点哪落哪（pickPoint 底模表面），
-      //   与 drop-instance 同源；放置后自动选中 → 右栏检查器绑数据源/字段，画布实时预览（示意视图）。
+      // ── 落数据面板（S2 / S3.6 贴墙融入）──
+      // ★ 默认落为**场景级**面板（anchor=世界坐标，instanceId=null）：点哪落哪 + **贴面朝向**——
+      //   命中墙面 → 法线对齐 + 沿法线外移 2cm（贴在墙上，不再垂直于视线悬浮）；
+      //   命中地面/顶面 → 竖直摆放 + 抬升半高；无表面信息 → 维持面向相机（旧行为零回归）。
+      //   放置后自动选中 → 右栏检查器绑数据源/字段，画布实时预览（示意视图）。
       if (tool === 'drop-panel') {
-        const world = computeDropWorld(e.clientX, e.clientY);
-        if (!world) {
+        const placement = computePanelPlacement(e.clientX, e.clientY);
+        if (!placement) {
           message.warning('未能取到落点（底模可能未加载完），请稍候再点');
           return;
         }
@@ -1962,29 +1993,24 @@ export function SceneCanvas({
           message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
           return;
         }
-        // 朝向：放置瞬间让面板正面**面向当前视角**——否则贴侧墙的面板会因背面剔除
-        // 直接看不见（用户以为「没放上去」，这是 FrontSide 渲染下最常被误报的「bug」）
-        const camNow = viewerRef.current?.getCamera();
-        let yawDeg = 0;
-        if (camNow) {
-          const dx = camNow.position.x - world[0];
-          const dz = camNow.position.z - world[2];
-          if (Math.hypot(dx, dz) > 1e-3) yawDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
-        }
         const panel: ScenePanel = {
           id: createPanelId(),
           title: `数据面板 ${cur.length + 1}`,
           instanceId: null,
-          anchor: [world[0], world[1], world[2]],
+          anchor: placement.anchor,
           size: { w: 0.66, h: 0.4 },
-          rotationY: Number(normalizePanelYaw(yawDeg).toFixed(1)),
+          rotationY: placement.rotationY,
           component: 'kpi',
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };
         commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] }));
         onToolChange('select');
         onSelectedPanelIdChange?.(panel.id);
-        message.success('数据面板已放置——请在右栏绑定数据源');
+        message.success(
+          placement.snapped === 'wall'
+            ? '面板已贴墙放置（朝向随墙面）——请在右栏绑定数据源'
+            : '数据面板已放置——请在右栏绑定数据源',
+        );
         return;
       }
 
@@ -2088,7 +2114,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, onPickPlacement],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──

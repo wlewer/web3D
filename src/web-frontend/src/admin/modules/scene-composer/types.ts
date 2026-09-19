@@ -721,6 +721,59 @@ export function panelNormalOfYaw(deg: number): [number, number, number] {
   return [fix(Math.sin(r)), 0, fix(Math.cos(r))];
 }
 
+/** `panelNormalOfYaw` 的逆变换：世界法向（取水平分量）→ 朝向角（度，[0,360)）。 */
+export function panelYawOfNormal(n: Vec3): number {
+  return normalizePanelYaw((Math.atan2(n[0], n[2]) * 180) / Math.PI);
+}
+
+/** 面板放置结论（S3.6 贴面融入）：anchor=面板中心世界坐标；rotationY=正面朝向（度） */
+export interface PanelPlacement {
+  anchor: Vec3;
+  rotationY: number;
+  /** 命中类型：wall=贴墙（法线对齐）/ floor=地面/顶面（竖直摆放）/ camera=无表面信息（朝向相机） */
+  snapped: 'wall' | 'floor' | 'camera';
+}
+
+/**
+ * 拾取命中点 → 面板放置（2026-09-19 S3.6「贴墙融入」）。
+ *
+ * 背景（用户实测）：此前面板朝向一律「面向放置时的相机」——贴侧墙就变成**垂直于墙面悬浮**，
+ * 视角一动就像跟着底模一起摆，毫无融入感。现在：
+ *   · 命中面法线近水平（|ny|<0.6，墙面）→ 面板法线**对齐墙面** + 沿法线外移 2cm（防嵌面闪面）；
+ *   · 命中地面/顶面（|ny|≥0.6）→ 保持竖直、面向相机，并抬升/下垂 半高+1cm（避免半埋进表面）；
+ *   · 无表面信息（深度邻域不可信/点中空气）→ 维持旧「面向相机」行为（零回归）。
+ *
+ * ★ 纯函数：拾取器只负责给 position/normal，本函数不碰 THREE —— 与渲染层 panelNormalOfYaw 互逆可单测。
+ */
+export function panelPlacementFromHit(
+  hit: { position: Vec3; normal?: Vec3 | null },
+  camPos: Vec3,
+  panelH = 0.4,
+  wallOffset = 0.02,
+): PanelPlacement {
+  const [x, y, z] = hit.position;
+  const n = hit.normal ?? null;
+  const yawToCam = (): number => {
+    const dx = camPos[0] - x;
+    const dz = camPos[2] - z;
+    return Math.hypot(dx, dz) > 1e-3 ? normalizePanelYaw((Math.atan2(dx, dz) * 180) / Math.PI) : 0;
+  };
+  if (n && Math.abs(n[1]) < 0.6) {
+    // 墙面：面板正面朝墙外 + 沿法线外移 —— 贴在墙上而非悬浮
+    return {
+      anchor: [x + n[0] * wallOffset, y + n[1] * wallOffset, z + n[2] * wallOffset],
+      rotationY: Number(panelYawOfNormal(n).toFixed(1)),
+      snapped: 'wall',
+    };
+  }
+  if (n) {
+    // 地面（ny>0）：立在表面上方；顶面（ny<0）：吊在表面下方 —— 都避免半埋
+    const lift = Math.sign(n[1]) * (panelH / 2 + 0.01);
+    return { anchor: [x, y + lift, z], rotationY: Number(yawToCam().toFixed(1)), snapped: 'floor' };
+  }
+  return { anchor: [x, y, z], rotationY: Number(yawToCam().toFixed(1)), snapped: 'camera' };
+}
+
 const _num3 = (v: unknown, fallback: number): number => {
   const n = typeof v === 'string' ? Number.parseFloat(v) : (v as number);
   return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
