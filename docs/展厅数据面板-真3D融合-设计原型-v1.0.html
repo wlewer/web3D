@@ -205,6 +205,9 @@
     <div class="row row--tight"><span>X</span><input class="num" id="inX" type="number" step="0.01" />
       <span>Y</span><input class="num" id="inY" type="number" step="0.01" />
       <span>Z</span><input class="num" id="inZ" type="number" step="0.01" /></div>
+    <div class="row row--tight"><span>宽 W</span><input class="num" id="inW" type="number" step="0.05" min="0.3" max="2.6" />
+      <span>高 H</span><input class="num" id="inH" type="number" step="0.05" min="0.2" max="1.8" />
+      <label class="sw sw--inline" style="font-size:11px"><input type="checkbox" id="cbRatio" checked />锁定比例</label></div>
     <div class="row row--tight"><span>图片 URL</span><input class="text" id="inImg" placeholder="https://…（留空回样例图）" /></div>
     <div class="row row--tight"><span>视频 URL</span><input class="text" id="inVid" placeholder="https://….mp4（VideoTexture）" /></div>
     <div class="row row--tight">
@@ -823,8 +826,10 @@ function makePanel(spec) {
   shadow.material.opacity = spec.shadowOpacity ?? .5;
   scene.add(shadow);
   return {
-    spec, cv: pcanvas, ctx: pctx, texture: ptex, mesh, mat, outline: out, shadow,
+    spec, cv: pcanvas, ctx: pctx, texture: ptex, mesh, mat, outline: out, shadow, bezel,
     hit: { tabs: [] }, chart: null, chartCv: null, hover: false, fade: 1, scale,
+    // 运行时尺寸（世界米）与初始基准：支持「编辑宽高」时按比例重建几何
+    w: wm, h: hm, baseW: wm, baseH: hm,
   };
 }
 /** 描边贴图按面板宽高比生成（非方形面板不被拉伸） */
@@ -1114,6 +1119,7 @@ videoPanel.screen = new THREE.Mesh(
 // 世界 Y 偏移 = (面板中心设计 y135 - 画面区中心设计 y143) 换算成米（负值 = 画面区在面板中心下方）
 videoPanel.screen.position.set(0, -((54 + (270 - 54 - 38) / 2) - 135) / 270 * 0.45, -0.0015);
 videoPanel.screen.visible = false;
+videoPanel.screen.userData.baseY = videoPanel.screen.position.y;   // 供改尺寸时按比例复位
 videoPanel.mesh.add(videoPanel.screen);
 function drawVideoPanel(p) {
   const c = p.ctx, W = p.spec.w, H = p.spec.h;
@@ -1229,6 +1235,32 @@ function driveVideo(now) {
     drawVideoPanel(videoPanel);
     videoPanel.texture.needsUpdate = true;
   }
+}
+
+// ── 面板「编辑宽高」（世界米；数据屏/图片屏/视频屏统一支持）──────────────────
+const SZ = { minW: 0.30, maxW: 2.60, minH: 0.20, maxH: 1.80 };
+function tileByKey(key) { return ALL_TILES.find((t) => t.spec.id === key) || null; }
+/** 改尺寸：重建贴片/屏体边框/描边几何，假影与视频画面子层按比例跟随；画布分辨率不变 */
+function resizeTile(key, w, h) {
+  const p = tileByKey(key);
+  if (!p) return false;
+  w = Math.min(SZ.maxW, Math.max(SZ.minW, w));
+  h = Math.min(SZ.maxH, Math.max(SZ.minH, h));
+  if (Math.abs(p.w - w) < 1e-4 && Math.abs(p.h - h) < 1e-4) return false;
+  p.w = w; p.h = h;
+  p.mesh.geometry.dispose();
+  p.mesh.geometry = new THREE.PlaneGeometry(w, h);
+  p.bezel.geometry.dispose();
+  p.bezel.geometry = new THREE.BoxGeometry(w + 0.048, h + 0.048, 0.02);
+  p.outline.geometry.dispose();
+  p.outline.geometry = new THREE.PlaneGeometry(w * 1.05, h * 1.07);
+  p.shadow.scale.set(w / p.baseW, 1, w / p.baseW);
+  if (p.screen) {                                  // 视频画面子层：按 宽/高 比例跟随（不拉伸错位）
+    p.screen.scale.set(w / p.baseW, h / p.baseH, 1);
+    p.screen.position.y = (p.screen.userData.baseY || 0) * (h / p.baseH);
+  }
+  occDirty = true;
+  return true;
 }
 
 // ── 贴图档位动态（LOD）：近处 2x 保 2m 可读、远处降档省纹理带宽 ──────────────
@@ -1678,11 +1710,36 @@ function endDrag() {
 }
 const selTile = document.getElementById('selTile');
 const inX = document.getElementById('inX'), inY = document.getElementById('inY'), inZ = document.getElementById('inZ');
-/** 编排区 ↔ 3D 面板坐标双向绑定（拖拽实时回填、输入即刻生效） */
+const inW = document.getElementById('inW'), inH = document.getElementById('inH'), cbRatio = document.getElementById('cbRatio');
+/** 尺寸输入 ↔ 面板尺寸双向绑定（主看板不参与缩放，保持遮挡验收口径） */
+function syncSize() {
+  const p = tileByKey(selTile.value);
+  inW.disabled = inH.disabled = !p;
+  inW.value = p ? p.w.toFixed(2) : '—';
+  inH.value = p ? p.h.toFixed(2) : '—';
+}
+/** 编排区 ↔ 3D 面板坐标/尺寸双向绑定（拖拽实时回填、输入即刻生效） */
 function syncArrange() {
   const m = TILE_MESH(selTile.value).position;
   inX.value = m.x.toFixed(2); inY.value = m.y.toFixed(2); inZ.value = m.z.toFixed(2);
+  syncSize();
 }
+inW.addEventListener('change', () => {
+  const p = tileByKey(selTile.value);
+  if (!p) { syncSize(); return; }
+  const w = parseFloat(inW.value);
+  if (!Number.isFinite(w)) { syncSize(); return; }
+  resizeTile(selTile.value, w, cbRatio.checked ? w * (p.baseH / p.baseW) : p.h);
+  syncSize(); refreshOcclusion();
+});
+inH.addEventListener('change', () => {
+  const p = tileByKey(selTile.value);
+  if (!p) { syncSize(); return; }
+  const h = parseFloat(inH.value);
+  if (!Number.isFinite(h)) { syncSize(); return; }
+  resizeTile(selTile.value, cbRatio.checked ? h * (p.baseW / p.baseH) : p.w, h);
+  syncSize(); refreshOcclusion();
+});
 [inX, inY, inZ].forEach((el, i) => el.addEventListener('change', () => {
   const v = parseFloat(el.value);
   if (!Number.isFinite(v)) { syncArrange(); return; }
@@ -1706,6 +1763,13 @@ function goWideCam() {
 }
 // 图片 / 视频资源接线（URL 留空 → 回退样例图 / 占位源）
 document.getElementById('inImg').addEventListener('change', (e) => applyImageUrl(e.target.value.trim()));
+// 默认演示图：docs/mage-UI/Home/故宫.png（本地素材；加载失败自动回退内置样例海报）
+const DEFAULT_IMAGE_URL = './mage-UI/Home/故宫.png';
+(() => {
+  const input = document.getElementById('inImg');
+  if (input && !input.value) input.value = DEFAULT_IMAGE_URL;
+  applyImageUrl(encodeURI(DEFAULT_IMAGE_URL));
+})();
 document.getElementById('inVid').addEventListener('change', (e) => applyVideoUrl(e.target.value.trim()));
 document.getElementById('btnVid').addEventListener('click', toggleVideo);
 document.getElementById('btnWide').addEventListener('click', goWideCam);
@@ -1901,6 +1965,8 @@ window.__proto = {
     occDirty = true;
   },
   applyImageUrl, applyVideoUrl, toggleVideo, goWideCam,
+  resizeTile,
+  tileSize: (key) => { const p = tileByKey(key); return p ? { w: +p.w.toFixed(3), h: +p.h.toFixed(3) } : null; },
   /** 视频屏状态（e2e：真实视频是否接管 / 播放进度 / 解码尺寸） */
   videoState: () => {
     const st = videoPanel.vid;
