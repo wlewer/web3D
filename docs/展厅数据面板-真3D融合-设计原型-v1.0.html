@@ -208,6 +208,10 @@
     <div class="row row--tight"><span>图片 URL</span><input class="text" id="inImg" placeholder="https://…（留空回样例图）" /></div>
     <div class="row row--tight"><span>视频 URL</span><input class="text" id="inVid" placeholder="https://….mp4（VideoTexture）" /></div>
     <div class="row row--tight">
+      <button class="btn" id="btnFocus" style="margin-top:4px">🔍 聚焦放大</button>
+      <button class="btn btn--ghost" id="btnHome" style="margin-top:4px">↩ 默认机位</button>
+    </div>
+    <div class="row row--tight">
       <button class="btn btn--ghost" id="btnVid" style="margin-top:4px">⏯ 播放 / 暂停</button>
       <button class="btn btn--ghost" id="btnWide" style="margin-top:4px">🎥 五屏全景</button>
     </div>
@@ -1171,8 +1175,9 @@ function teardownVideo(keepErr) {
   videoPanel.screen.visible = false;
   redrawTile('video');
 }
-/** 应用视频 URL：VideoTexture 接管材质（同屏单路，绑定即抢断旧播放） */
-function applyVideoUrl(url) {
+/** 应用视频 URL：VideoTexture 接管材质（同屏单路，绑定即抢断旧播放）
+ *  onFail：解码/加载失败回调（用于多源回退链：H.264 优先 → HEVC → 占位） */
+function applyVideoUrl(url, onFail) {
   const st = videoPanel.vid;
   st.err = '';
   if (!url) { teardownVideo(); return; }
@@ -1193,8 +1198,10 @@ function applyVideoUrl(url) {
       .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
   };
   el.onerror = () => {
-    st.err = '视频加载失败：编码不被支持或 404（HEVC 请用 Chrome）';
     teardownVideo(true);
+    if (onFail) { onFail(); return; }             // 多源回退：交给调用方试下一个源
+    st.err = '视频加载失败：编码不被支持或 404（HEVC 请用 Chrome）';
+    redrawTile('video');
   };
 }
 function toggleVideo() {
@@ -1703,15 +1710,38 @@ document.getElementById('inImg').addEventListener('change', (e) => applyImageUrl
 document.getElementById('inVid').addEventListener('change', (e) => applyVideoUrl(e.target.value.trim()));
 document.getElementById('btnVid').addEventListener('click', toggleVideo);
 document.getElementById('btnWide').addEventListener('click', goWideCam);
+// 聚焦放大 / 回默认机位（双击画布任意面板亦可进入特写，编辑器习惯同款）
+function goHomeCam() {
+  camera.position.set(0.0, 2.05, 1.45);
+  controls.target.set(-0.43, 1.55, -1.58);
+  controls.update();
+  occDirty = true; refreshOcclusion();
+}
+document.getElementById('btnFocus').addEventListener('click', () => window.__proto.focusTile(selTile.value));
+document.getElementById('btnHome').addEventListener('click', goHomeCam);
+renderer.domElement.addEventListener('dblclick', (e) => {
+  const t = pickAny(e);
+  if (!t) return;
+  selTile.value = t.key; syncArrange();
+  window.__proto.focusTile(t.key);
+});
 redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动画）
 
-// 默认演示视频：docs/media/生产线3DGS.mp4（本地素材不入库；HEVC 编码，Chrome 可播，
-// 其它浏览器（含开源 Chromium）解码失败会自动回退占位源并提示，不影响原型其它能力）
-const DEFAULT_VIDEO_URL = './media/生产线3DGS.mp4';
+// 默认演示视频（本地素材不入库）：H.264 优先（全浏览器兼容）→ HEVC 回退 → 占位源。
+// 源文件为 HEVC/hvc1（多数浏览器不支持），已用 ffmpeg 转 720p H.264（libx264 + faststart）。
+const DEFAULT_VIDEO_SOURCES = ['./media/生产线3DGS-h264.mp4', './media/生产线3DGS.mp4'];
+function applyVideoChain(list, i = 0) {
+  if (i >= list.length) {
+    videoPanel.vid.err = '全部视频源均无法播放（编码不支持或 404）';
+    redrawTile('video');
+    return;
+  }
+  applyVideoUrl(encodeURI(list[i]), () => applyVideoChain(list, i + 1));   // 中文路径需 encodeURI
+}
 (() => {
   const input = document.getElementById('inVid');
-  if (input && !input.value) input.value = DEFAULT_VIDEO_URL;
-  applyVideoUrl(encodeURI(DEFAULT_VIDEO_URL));   // 中文路径需 encodeURI
+  if (input && !input.value) input.value = DEFAULT_VIDEO_SOURCES[0];
+  applyVideoChain(DEFAULT_VIDEO_SOURCES);
 })();
 
 renderer.domElement.addEventListener('pointermove', (e) => {
