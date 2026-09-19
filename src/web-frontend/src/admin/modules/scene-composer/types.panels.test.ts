@@ -1,0 +1,118 @@
+/**
+ * 数据面板归一（sanitizePanels / createPanelId）单测
+ * ============================================================================
+ * 重点回归保护（S2 修复）：**空数据源面板必须保留**。
+ * 原实现「缺数据源即剔除」→ 编辑器里刚放置、尚未绑定数据源的草稿面板，
+ * 一旦重新打开文档就被静默删除（用户视角=面板凭空消失，最伤信任的一类 bug）。
+ *
+ * 其余断言锁死归一契约（与后端 build_panels 同口径的本地防线）：
+ * 数量上限、字段上限/路径非空、尺寸限幅、刷新下限、组件/锚点兜底。
+ *
+ * @date 2026-09-19
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_SCENE_PANELS,
+  MIN_PANEL_REFRESH_MS,
+  createPanelId,
+  sanitizePanels,
+} from './types';
+
+/** 合法面板草稿（各用例按需覆盖字段） */
+const validPanel = (over: Record<string, unknown> = {}) => ({
+  id: 'p1',
+  binding: { datasourceId: 'ds-1', fields: [{ label: '温度', path: 'env.temp' }], refreshMs: 3000 },
+  ...over,
+});
+
+describe('sanitizePanels —— 面板归一', () => {
+  it('★ 回归保护：空数据源的草稿面板**保留**（勿退回「缺数据源即剔除」）', () => {
+    const out = sanitizePanels([validPanel({ binding: { datasourceId: '', fields: [], refreshMs: 3000 } })]);
+    expect(out).toHaveLength(1);
+    expect(out[0].binding.datasourceId).toBe('');
+  });
+
+  it('缺 id 的项、非对象项一律剔除；非数组输入返回空数组', () => {
+    expect(sanitizePanels([{ binding: { datasourceId: 'ds-1' } }, null, 5, 'x'])).toHaveLength(0);
+    expect(sanitizePanels(null)).toEqual([]);
+    expect(sanitizePanels(undefined)).toEqual([]);
+  });
+
+  it('字段：path 空的行剔除、上限 6 条、label 缺省「指标」、空 unit 归一为 undefined', () => {
+    const out = sanitizePanels([
+      validPanel({
+        binding: {
+          datasourceId: 'ds-1',
+          refreshMs: 3000,
+          fields: [
+            { label: '', path: 'a' },
+            { label: '人', path: '  b  ', unit: '  ' },
+            { label: '丢', path: '   ' },
+            ...Array.from({ length: 8 }, (_, i) => ({ label: `f${i}`, path: `p${i}`, unit: 'kW' })),
+          ],
+        },
+      }),
+    ]);
+    const fields = out[0].binding.fields;
+    expect(fields).toHaveLength(5);                                   // 先取前 6 条，其中 1 条空路径被剔除
+    expect(fields[0]).toEqual({ label: '指标', path: 'a' });
+    expect(fields[1]).toEqual({ label: '人', path: 'b' });            // 空 unit 不落库
+    expect(fields.some((f) => f.path === '')).toBe(false);
+
+    // 上限独立断言：8 条**有效**字段 → 截断为 6
+    const [cap] = sanitizePanels([
+      validPanel({
+        binding: {
+          datasourceId: 'ds-1',
+          refreshMs: 3000,
+          fields: Array.from({ length: 8 }, (_, i) => ({ label: `f${i}`, path: `p${i}` })),
+        },
+      }),
+    ]);
+    expect(cap.binding.fields).toHaveLength(6);
+  });
+
+  it('尺寸限幅：w∈[0.2,6] / h∈[0.15,4]，缺省 0.6×0.4（防像素值被当米用）', () => {
+    const [a] = sanitizePanels([validPanel({ size: { w: 99, h: 0.01 } })]);
+    expect(a.size).toEqual({ w: 6, h: 0.15 });
+    const [b] = sanitizePanels([validPanel()]);
+    expect(b.size).toEqual({ w: 0.6, h: 0.4 });
+  });
+
+  it('刷新下限钳到 2000ms；缺省 5000ms', () => {
+    const [a] = sanitizePanels([validPanel({ binding: { datasourceId: 'ds-1', fields: [], refreshMs: 1000 } })]);
+    expect(a.binding.refreshMs).toBe(MIN_PANEL_REFRESH_MS);
+    const [b] = sanitizePanels([validPanel({ binding: { datasourceId: 'ds-1', fields: [] } })]);
+    expect(b.binding.refreshMs).toBe(5000);
+  });
+
+  it('组件与锚点兜底：非 line 一律 kpi；锚点非法/缺失 → [0,1,0]；instanceId 非字符串 → null', () => {
+    const [a] = sanitizePanels([validPanel({ component: 'weird', anchor: 'bad', instanceId: 7 })]);
+    expect(a.component).toBe('kpi');
+    expect(a.anchor).toEqual([0, 1, 0]);
+    expect(a.instanceId).toBeNull();
+    const [b] = sanitizePanels([validPanel({ component: 'line', anchor: ['1.5', 2, -3.25] })]);
+    expect(b.component).toBe('line');
+    expect(b.anchor).toEqual([1.5, 2, -3.25]);                        // 字符串数字可解析
+  });
+
+  it(`数量上限 ${MAX_SCENE_PANELS} 块：超出的直接截断`, () => {
+    const many = Array.from({ length: MAX_SCENE_PANELS + 5 }, (_, i) => validPanel({ id: `p${i}` }));
+    expect(sanitizePanels(many)).toHaveLength(MAX_SCENE_PANELS);
+  });
+
+  it('标题：空白串归一为 undefined（不落空标题）', () => {
+    const [a] = sanitizePanels([validPanel({ title: '   ' })]);
+    expect(a.title).toBeUndefined();
+    const [b] = sanitizePanels([validPanel({ title: '  配电实时  ' })]);
+    expect(b.title).toBe('配电实时');
+  });
+});
+
+describe('createPanelId', () => {
+  it('固定 pnl- 前缀且短时间连续生成不撞号', () => {
+    const ids = new Set(Array.from({ length: 50 }, () => createPanelId()));
+    expect(ids.size).toBe(50);
+    for (const id of ids) expect(id.startsWith('pnl-')).toBe(true);
+  });
+});
