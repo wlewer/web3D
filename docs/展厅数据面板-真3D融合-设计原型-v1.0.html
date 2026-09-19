@@ -479,6 +479,8 @@ function isOver(k, v) {
 
 // ── 画整块面板（8pt 栅格；字号三档 22/32/13；单位右下固定）────────────────
 const hit = { tabs: [] };            // 图表指标页签命中区（设计坐标）
+// hover 状态（三屏共用；声明必须早于首次 drawPanel 调用，避免 TDZ）
+let hoverKpi = null;                 // { key: 'main'|'trend'|'env', i: 卡/行序号 }
 const KPI_Y = 56, KPI_H = 88, KPI_W = 160, KPI_GAP = 8;
 const TAB_Y = 152, TAB_H = 20;
 const CH_Y = 176, CH_H = 96, CH_W = 496;
@@ -545,9 +547,10 @@ function drawPanel() {
   ];
   kpis.forEach((k, i) => {
     const x = 16 + i * (KPI_W + KPI_GAP), y = KPI_Y;
-    c.fillStyle = 'rgba(56,208,255,.07)';
+    const on = hoverKpi && hoverKpi.key === 'main' && hoverKpi.i === i;   // 卡级 hover 高亮
+    c.fillStyle = on ? 'rgba(56,208,255,.16)' : 'rgba(56,208,255,.07)';
     roundRect(c, x, y, KPI_W, KPI_H, 10); c.fill();
-    c.strokeStyle = 'rgba(255,255,255,.10)'; c.lineWidth = 1; c.stroke();
+    c.strokeStyle = on ? 'rgba(56,208,255,.75)' : 'rgba(255,255,255,.10)'; c.lineWidth = on ? 2 : 1; c.stroke();
     c.fillStyle = '#8b98b8';
     c.font = FS('500', 13);
     c.fillText(k.u, x + 12, y + 22);
@@ -749,6 +752,13 @@ function makePanel(spec) {
   out.renderOrder = 999;
   out.position.z = -0.004;
   mesh.add(out);
+  // 屏体金属边框（实物感：不透明实体先渲染，面板贴片再盖上去）
+  const bezel = new THREE.Mesh(
+    new THREE.BoxGeometry(wm + 0.024, hm + 0.024, 0.014),
+    new THREE.MeshStandardMaterial({ color: 0x1b2333, roughness: .45, metalness: .65 }),
+  );
+  bezel.position.z = -0.009;
+  mesh.add(bezel);
   const shadow = makeShadow(wm, hm);
   shadow.position.set(spec.pos[0], 0.012, spec.pos[2] + (spec.shadowOff || 0.34));
   shadow.material.opacity = spec.shadowOpacity ?? .5;
@@ -842,10 +852,16 @@ function drawTrendPanel(p) {
   c.fillStyle = '#e8eefc'; c.font = FS('600', 22);
   c.fillText('在馆人数 · 实时趋势', 38, 41);
   drawStatusRow(c, p, W - 16, 20);
-  // 当前值 + 涨跌
+  // 当前值 + 涨跌（卡级 hover 高亮）
   const cur = metricValue('people');
   const prev = (eng.hist.people.at(-2) || [0, cur])[1];
   const dv = cur - prev;
+  if (hoverKpi && hoverKpi.key === 'trend') {
+    c.fillStyle = 'rgba(61,220,151,.10)';
+    roundRect(c, 12, 62, W - 24, 68, 10); c.fill();
+    c.strokeStyle = 'rgba(61,220,151,.55)'; c.lineWidth = 2;
+    roundRect(c, 12, 62, W - 24, 68, 10); c.stroke();
+  }
   c.fillStyle = isOver('people', cur) ? '#ff9f43' : '#dff6ff';
   c.font = FM('700', 32);
   c.fillText(String(Math.round(cur)), 16, 116);
@@ -899,6 +915,12 @@ function drawEnvPanel(p) {
   ];
   rows.forEach((r, i) => {
     const y = 118 + i * 52;
+    if (hoverKpi && hoverKpi.key === 'env' && hoverKpi.i === i) {   // 行级 hover 高亮
+      c.fillStyle = 'rgba(56,208,255,.10)';
+      roundRect(c, 12, y - 20, W - 24, 36, 8); c.fill();
+      c.strokeStyle = 'rgba(56,208,255,.5)'; c.lineWidth = 1.5;
+      roundRect(c, 12, y - 20, W - 24, 36, 8); c.stroke();
+    }
     c.fillStyle = '#8b98b8'; c.font = FS('500', 13);
     c.fillText(r.k, 20, y);
     c.fillStyle = r.over ? '#ff9f43' : '#dff6ff'; c.font = FM('700', 26);
@@ -940,6 +962,14 @@ panelMesh.renderOrder = 998;
 const PANEL_CENTER = new THREE.Vector3(-0.30, 1.62, WALL_Z + 0.02);
 panelMesh.position.copy(PANEL_CENTER);
 scene.add(panelMesh);
+
+// 主面板屏体金属边框（与额外面板同款实物感）
+const mainBezel = new THREE.Mesh(
+  new THREE.BoxGeometry(PW_M + 0.024, PH_M + 0.024, 0.014),
+  new THREE.MeshStandardMaterial({ color: 0x1b2333, roughness: .45, metalness: .65 }),
+);
+mainBezel.position.z = -0.009;
+panelMesh.add(mainBezel);
 
 // hover 高亮描边（真 3D 描边贴片，非 DOM；挂面板下随姿态移动）
 function makeOutlineTexture() {
@@ -1198,46 +1228,77 @@ document.getElementById('btnCam').addEventListener('click', () => {
 
 // ── 面板 raycast 交互：hover 描边 / 页签切换 / 点击定位商品 ────────────────
 const ray = new THREE.Raycaster(), pn = new THREE.Vector2();
-let hoverPanel = false, hoverTab = null, downAt = null;
+let hoverPanel = false, hoverTab = null, downAt = null;   // hoverKpi 已在绘制段提前声明
 let calloutUntil = 0, ringUntil = 0;
-function pickPanel(e) {
+/** 三屏统一拾取（key: main | trend | env；design=面板设计坐标，用于热区命中） */
+function pickAny(e) {
   if (mode === 'hud') return null;
   const r = renderer.domElement.getBoundingClientRect();
   pn.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(pn, camera);
-  const hs = ray.intersectObject(panelMesh, false);
-  return hs.length ? hs[0] : null;
+  const list = [
+    { key: 'main', mesh: panelMesh, w: PW, h: PH },
+    { key: 'trend', mesh: trendPanel.mesh, w: trendPanel.spec.w, h: trendPanel.spec.h },
+    { key: 'env', mesh: envPanel.mesh, w: envPanel.spec.w, h: envPanel.spec.h },
+  ].filter((t) => t.mesh.visible);
+  const hs = ray.intersectObjects(list.map((t) => t.mesh), false);
+  if (!hs.length) return null;
+  const t = list.find((x) => x.mesh === hs[0].object);
+  return { ...t, hit: hs[0], design: { x: hs[0].uv.x * t.w, y: (1 - hs[0].uv.y) * t.h } };
 }
-function uvToDesign(h) { return { x: h.uv.x * PW, y: (1 - h.uv.y) * PH }; }
-renderer.domElement.addEventListener('pointermove', (e) => {
-  const h = pickPanel(e);
-  hoverPanel = !!h;
-  renderer.domElement.style.cursor = h ? 'pointer' : 'grab';
-  hoverTab = null;
-  if (h) {
-    const d = uvToDesign(h);
-    hoverTab = (hit.tabs.find((t) => d.x >= t.x && d.x <= t.x + t.w && d.y >= t.y && d.y <= t.y + t.h) || {}).id || null;
+/** KPI 卡级命中（主面板 3 卡 / 趋势卡大数字区 / 环境卡 4 行） */
+function kpiAt(key, d) {
+  if (key === 'main') {
+    for (let i = 0; i < 3; i++) {
+      const x = 16 + i * (KPI_W + KPI_GAP);
+      if (d.x >= x && d.x <= x + KPI_W && d.y >= KPI_Y && d.y <= KPI_Y + KPI_H) return i;
+    }
+    return null;
   }
+  if (key === 'trend') return d.y >= 60 && d.y <= 130 ? 0 : null;
+  if (key === 'env') return d.y >= 96 && d.y <= 300 ? Math.min(3, Math.max(0, Math.floor((d.y - 96) / 52))) : null;
+  return null;
+}
+/** hover 状态收敛 + 变化时重绘（描边/卡级高亮的唯一触发点） */
+function setHover(key, kpi) {
+  hoverPanel = key === 'main';
+  trendPanel.hover = key === 'trend';
+  envPanel.hover = key === 'env';
+  const same = (hoverKpi?.key ?? null) === (key ?? null) && (hoverKpi?.i ?? null) === (kpi ?? null);
+  if (same) return;
+  hoverKpi = key ? { key, i: kpi ?? null } : null;
+  drawPanel(); texture.needsUpdate = true;
+  drawExtraPanels();
+}
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const h = pickAny(e);
+  renderer.domElement.style.cursor = h ? 'pointer' : 'grab';
+  hoverTab = h && h.key === 'main'
+    ? ((hit.tabs.find((t) => h.design.x >= t.x && h.design.x <= t.x + t.w && h.design.y >= t.y && h.design.y <= t.y + t.h) || {}).id || null)
+    : null;
+  setHover(h ? h.key : null, h ? kpiAt(h.key, h.design) : null);
 });
-renderer.domElement.addEventListener('pointerleave', () => { hoverPanel = false; hoverTab = null; });
+renderer.domElement.addEventListener('pointerleave', () => { hoverTab = null; setHover(null, null); });
 renderer.domElement.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downAt) return;
   const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
   if (moved > 6) return;                       // 拖拽相机不算点击
-  const h = pickPanel(e);
+  const h = pickAny(e);
   if (!h) return;
-  const d = uvToDesign(h);
-  const tab = hit.tabs.find((t) => d.x >= t.x && d.x <= t.x + t.w && d.y >= t.y && d.y <= t.y + t.h);
+  const tab = h.key === 'main'
+    ? hit.tabs.find((t) => h.design.x >= t.x && h.design.x <= t.x + t.w && h.design.y >= t.y && h.design.y <= t.y + t.h)
+    : null;
   if (tab) {                                   // 命中页签 → 切图表指标
     chartMetric = tab.id;
     applyChartOption(false); drawPanel(); texture.needsUpdate = true;
-  } else {                                     // 面板主体 → 定位关联商品
-    calloutUntil = performance.now() + 4200;
-    ringUntil = performance.now() + 1800;
-    product.material.emissiveIntensity = 0.9;
+    return;
   }
+  // 主体 / 指标卡 → 「定位关联商品」（3D 浮标 + 商品脉冲环）
+  calloutUntil = performance.now() + 4200;
+  ringUntil = performance.now() + 1800;
+  product.material.emissiveIntensity = 0.9;
 });
 
 // ── 每帧：过渡 / billboard / HUD 投影 / 浮标 / 点云呼吸 ────────────────────
@@ -1299,7 +1360,8 @@ function frame() {
   ring.material.opacity = re * (.35 + .35 * Math.sin(now / 120));
   product.material.emissiveIntensity *= Math.pow(.02, dt);
 
-  renderer.render(scene, camera);
+  // 后台标签页暂停渲染（省电/省 GPU；切回时 clock 已在 visibilitychange 里重置，避免大 dt 跳变）
+  if (!document.hidden) renderer.render(scene, camera);
 
   fpsAcc += dt; fpsN++;
   if (fpsAcc > .5) {
