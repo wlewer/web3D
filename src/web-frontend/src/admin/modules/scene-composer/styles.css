@@ -731,8 +731,11 @@
 .sc-stage--empty { align-items: center; justify-content: center; height: 100%; }
 
 /* ── TransformControls Gizmo 样式覆盖 ── */
-/* 确保 Gizmo 渲染在热点/标注之上、UI 之下 */
-.sc-stage__viewport :global(.gizmo-lines) {
+/* 确保 Gizmo 渲染在热点/标注之上、UI 之下。
+   ★ 2026-09-19 修复：本文件是**普通 CSS**，原 `:global(.gizmo-lines)` 是 CSS Modules 语法，
+   伪类非法 → 整条规则被构建器丢弃（vite build lightningcss 告警），层级覆盖从未生效；
+   改为普通后代选择器。 */
+.sc-stage__viewport .gizmo-lines {
   z-index: 10;
 }
 

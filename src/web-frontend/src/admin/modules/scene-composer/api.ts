@@ -205,6 +205,11 @@ export interface PublishResult {
   ok: boolean;
   message: string;
   hotspotCount?: number;
+  /**
+   * 匿名取帧令牌（数据源处理设计 v1.0 §5.2）：**每次发布轮换**，
+   * 随「展厅链接 ?pt=」分发；展厅匿名读面板数据需携带（未设置令牌的历史场景不校验）。
+   */
+  publishToken?: string | null;
   /** 阻断级问题清单（服务端体检返回） */
   problems?: string[];
 }
@@ -316,6 +321,8 @@ export const sceneApi = {
         ok: true,
         message: resp.data?.message || '已发布',
         hotspotCount: resp.data?.hotspotCount,
+        // ★ 令牌透传（S2.6）：丢掉它 = 受令牌保护的场景在展厅取数 403，面板永远只能演示帧
+        publishToken: resp.data?.publishToken ?? null,
       };
     } catch (err: any) {
       // ★ 严格区分「体检不过(400)」与「网络/服务端故障」：后者不是体检问题，

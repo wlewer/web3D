@@ -18,8 +18,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Modal, Spin, Tag, Typography, message } from 'antd';
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { Alert, Button, Input, Modal, Spin, Tag, Typography, message } from 'antd';
+import { CopyOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { SceneComposerProvider, useComposer } from '../store';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
@@ -76,6 +76,18 @@ export function SceneComposerPage() {
       <ComposerShell />
     </SceneComposerProvider>
   );
+}
+
+/**
+ * 本会话最近一次发布得到的取数令牌（S2.6）——供「预览 / 查看前台」复用。
+ * 仅存 sessionStorage：刷新标签页即失效；跨用户分发的唯一正确途径仍是发布弹窗里的分享链接。
+ */
+function readPublishedToken(sceneId: string): string {
+  try {
+    return sessionStorage.getItem(`showroom:pt:${sceneId}`) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 function ComposerShell() {
@@ -189,12 +201,55 @@ function ComposerShell() {
         try {
           const res = await publish();
           if (res.ok) {
+            // ★ 发布令牌闭环（S2.6）：后端每次发布都会**轮换** publish_token，必须随链接分发给观众；
+            //   否则受保护的场景在展厅取数 403 → 面板永远只能显示演示帧（P1 令牌链路在此收口）。
+            const token = res.publishToken ?? '';
+            try {
+              if (token) sessionStorage.setItem(`showroom:pt:${sceneId}`, token);  // 预览/复查复用（见 readPublishedToken）
+            } catch {
+              /* 隐私模式可能禁用存储：不影响发布本身 */
+            }
+            const shareUrl =
+              `${window.location.origin}/showroom?scene=${encodeURIComponent(sceneId)}` +
+              (token ? `&pt=${encodeURIComponent(token)}` : '');
+            const copyShareUrl = () => {
+              if (!navigator.clipboard) {
+                message.warning('当前环境不支持自动复制，请手动选中链接复制');
+                return;
+              }
+              void navigator.clipboard.writeText(shareUrl).then(
+                () => message.success('展厅链接已复制'),
+                () => message.warning('复制失败，请手动选中链接复制'),
+              );
+            };
             Modal.success({
               title: '发布成功',
-              content: `前台已可访问（编号 ${res.hotspotCount ?? 0} 处）。`,
+              width: 520,
+              content: (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <span>前台已可访问（编号 {res.hotspotCount ?? 0} 处）。</span>
+                  {token ? (
+                    <>
+                      <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                        展厅链接（含匿名取数令牌，可直接分发给观众；每次发布会刷新令牌，旧链接随即失效）
+                      </span>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <Input readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
+                        <Button icon={<CopyOutlined />} onClick={copyShareUrl}>
+                          复制
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                      本场景未启用取数令牌（灰度兼容），展厅链接无需携带令牌。
+                    </span>
+                  )}
+                </div>
+              ),
               okText: '查看前台',
               cancelText: '留在编辑器',
-              onOk: () => window.open(`/showroom?scene=${sceneId}`, '_blank'),
+              onOk: () => window.open(shareUrl, '_blank'),
             });
           } else {
             Modal.warning({
@@ -335,7 +390,10 @@ function ComposerShell() {
             console.warn('[scene-composer] 预览草稿写入失败（可能超出存储配额）', e);
           }
           const id = sceneId ?? '';
-          const url = `/showroom?preview=1${id ? `&scene=${id}` : ''}`;
+          // ★ 预览同样带令牌（S2.6）：场景一旦发布并启用令牌，预览取数也受保护——
+          //   不带令牌会让运营在预览里看到「面板取数失败」，误判成发布出了问题。
+          const pt = id ? readPublishedToken(id) : '';
+          const url = `/showroom?preview=1${id ? `&scene=${id}` : ''}${pt ? `&pt=${encodeURIComponent(pt)}` : ''}`;
           window.open(url, '_blank');
         }}
         publishing={publishing}
