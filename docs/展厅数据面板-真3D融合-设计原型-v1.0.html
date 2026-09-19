@@ -1212,8 +1212,8 @@ function applyVideoUrl(url) {
 function toggleVideo() {
   const st = videoPanel.vid;
   if (!st.el) { st.err = '未绑定视频 URL，当前为占位源'; redrawTile('video'); return; }
-  if (st.playing) { st.el.pause(); st.playing = false; }
-  else { st.el.play().then(() => { st.playing = true; }).catch(() => { /* 保持暂停态 */ }); }
+  if (st.playing) { st.userPaused = true; st.el.pause(); st.playing = false; }
+  else { st.userPaused = false; st.el.play().then(() => { st.playing = true; }).catch(() => { /* 保持暂停态 */ }); }
   redrawTile('video');
 }
 
@@ -1673,7 +1673,11 @@ function beginDrag(t, e) {
   const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, mesh.position);
   const hitP = rayOnPlane(e, plane);
   if (!hitP) return;
-  drag = { key: t.key, plane, offset: mesh.position.clone().sub(hitP), lockZ: e.altKey ? mesh.position.z : null };
+  drag = {
+    key: t.key, plane, offset: mesh.position.clone().sub(hitP),
+    lockZ: e.altKey ? mesh.position.z : null,
+    startPos: mesh.position.clone(),          // 原地单击时回滚微位移用
+  };
   controls.enabled = false;                       // 拖面板时锁定相机
   renderer.domElement.style.cursor = 'grabbing';
   selTile.value = t.key;
@@ -1816,12 +1820,18 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (t) beginDrag(t, e);                      // 命中面板 → 直接拖拽（相机锁定）
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  const wasDrag = !!drag;
+  const moved = downAt ? Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) : 0;
+  const pivot = drag;                            // 拖拽会话引用（endDrag 会清空）
+  // 原地单击（≤6px）：回滚拖拽产生的微位移，保证「单击=选中/触发动作」精确
+  if (pivot && moved <= 6) {
+    TILE_MESH(pivot.key).position.copy(pivot.startPos);
+    occDirty = true;
+    syncArrange();
+  }
   endDrag();
   if (!downAt) return;
-  const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
-  if (wasDrag || moved > 6) return;             // 拖过面板 / 拖过相机 → 不算点击
+  if (moved > 6) return;                         // 移动超过阈值 = 拖拽/转相机，不做点击动作
   const h = pickAny(e);
   if (!h) return;
   const tab = h.key === 'main'
@@ -1867,6 +1877,13 @@ function frame() {
     p.shadow.position.set(p.mesh.position.x, 0.012, p.mesh.position.z + (p.spec.shadowOff || 0.34));
     p.outline.material.opacity += ((p.hover ? 1 : 0) - p.outline.material.opacity) * Math.min(1, dt * 12);
   });
+  // 视频离屏护栏（§4.3）：面板不可见/超距/后台标签页时暂停解码，回来自动续播
+  const vst = videoPanel.vid;
+  if (vst.el) {
+    const want = videoPanel.mesh.visible && !vst.userPaused && !document.hidden;
+    if (want && vst.el.paused) vst.el.play().then(() => { vst.playing = true; }).catch(() => { /* 需用户手势 */ });
+    else if (!want && !vst.el.paused) { vst.el.pause(); vst.playing = false; }
+  }
   driveVideo(now);                                 // 视频屏：真实帧上传 / 占位动画 10fps
 
   if (mode === 'billboard') {
@@ -1966,6 +1983,19 @@ window.__proto = {
   },
   applyImageUrl, applyVideoUrl, toggleVideo, goWideCam,
   resizeTile,
+  /** 面板任意归一化点位 (u,v ∈ 0..1) → 屏幕坐标（点击指定热区用） */
+  screenPosAt: (key, u, v) => {
+    const mesh = key === 'main' ? panelMesh : TILE_MESH(key);
+    const w = key === 'main' ? PW_M : tileByKey(key).w;
+    const h = key === 'main' ? PH_M : tileByKey(key).h;
+    const pt = new THREE.Vector3((u - .5) * w, -(v - .5) * h, 0);
+    mesh.localToWorld(pt);
+    pt.project(camera);
+    return { x: (pt.x * .5 + .5) * innerWidth, y: (-pt.y * .5 + .5) * innerHeight };
+  },
+  tabsRect: () => hit.tabs.map((t) => ({ ...t })),
+  chartMetricNow: () => chartMetric,
+  calloutActive: () => performance.now() < calloutUntil,
   tileSize: (key) => { const p = tileByKey(key); return p ? { w: +p.w.toFixed(3), h: +p.h.toFixed(3) } : null; },
   /** 视频屏状态（e2e：真实视频是否接管 / 播放进度 / 解码尺寸） */
   videoState: () => {
