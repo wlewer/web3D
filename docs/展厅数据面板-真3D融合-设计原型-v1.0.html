@@ -106,6 +106,25 @@
   .hudcard .kpi b.over{color:#ff9f43}
   .hudcard .src{font-size:10px;color:var(--sub);margin-top:8px}
 
+  /* ── 右栏页签（渲染 / 数据 / 编排 / 取证）── */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:4px}
+  .tabs button{flex:1;background:transparent;border:1px solid var(--line);border-radius:8px;color:var(--sub);
+    font-size:12px;padding:6px 0;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+  .tabs button:hover{color:var(--ink);border-color:var(--cyan-dim)}
+  .tabs button.is-on{background:linear-gradient(180deg,rgba(56,208,255,.22),rgba(56,208,255,.10));
+    color:#dff6ff;border-color:rgba(56,208,255,.5)}
+  .tabpane{display:none}
+  .tabpane.is-on{display:block}
+  /* 读数行：标签左 / 值右，禁止换行截断；控件统一成整行栅格 */
+  .stat{display:flex;align-items:center;justify-content:space-between;gap:8px;
+    font-size:11px;color:var(--sub);line-height:2;white-space:nowrap}
+  .stat b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+  .field{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub);padding:3px 0}
+  .field > span{flex:none;min-width:44px}
+  .field select,.field input.num,.field input.text{flex:1;min-width:0}
+  input.num{width:100%}
+  .btnrow{display:flex;gap:8px;margin-top:8px}
+  .btnrow .btn{margin-top:0;flex:1;width:auto}
   #shot{position:absolute;inset:0;background:rgba(4,7,13,.86);z-index:40;display:none;align-items:center;justify-content:center}
   #shot .box{max-width:86vw;max-height:86vh;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0a1020}
   #shot img{display:block;max-width:86vw;max-height:72vh}
@@ -127,8 +146,16 @@
 
 <!-- 右栏：四分区规范（每区小标题 + ?Tooltip） -->
 <div class="panelCtl">
-  <div class="sec">
-    <div class="sec__h">① 渲染模式
+  <!-- 页签导航：渲染 / 数据 / 编排 / 取证（分组规范，避免长条堆叠） -->
+  <div class="tabs" id="tabsBar">
+    <button data-tab="render" class="is-on">渲染</button>
+    <button data-tab="data">数据</button>
+    <button data-tab="arrange">编排</button>
+    <button data-tab="evidence">取证</button>
+  </div>
+
+  <div class="tabpane is-on" data-pane="render">
+    <div class="field"><span>模式</span>
       <button class="q" aria-label="渲染模式说明">?<span class="tip">同一份数据、三种做法：<b>贴墙</b>=世界坐标真实平面、固定法向；<b>朝向</b>=真 3D 但每帧面向相机；<b>HUD</b>=现状 DOM 浮层（不在 WebGL 场景内，不被遮挡、不进画布截图）。</span></button>
     </div>
     <div class="seg" id="modeSeg">
@@ -137,21 +164,21 @@
       <button data-mode="hud">HUD（现状）</button>
     </div>
     <div class="kv" id="facts"></div>
-  </div>
-
-  <div class="sec">
-    <div class="sec__h">② 场景开关
-      <button class="q" aria-label="场景开关说明">?<span class="tip">验证深度遮挡边界：立柱（网格几何）<b>会</b>遮挡面板；3DGS 点云不写深度缓冲，<b>物理上永不遮挡</b>面板。遮挡率由射线采样实时测得（验收 ≥20%）。</span></button>
+    <div class="field" style="margin-top:8px"><span>场景</span>
+      <button class="q" aria-label="场景开关说明">?<span class="tip">验证深度遮挡边界：立柱（网格几何）<b>会</b>遮挡面板；3DGS 点云不写深度缓冲，<b>物理上永不遮挡</b>。遮挡率由射线采样实时测得（验收 ≥20%）。</span></button>
     </div>
     <label class="sw"><input type="checkbox" id="cbPillar" checked /> 遮挡立柱（深度测试）</label>
-    <label class="sw"><input type="checkbox" id="cbCloud" checked /> 3DGS 点云（depthWrite:false）</label>
+    <label class="sw"><input type="checkbox" id="cbCloud" checked /> 3DGS 点云（不写深度）</label>
     <label class="sw"><input type="checkbox" id="cbGrid" checked /> 地面网格</label>
-    <label class="sw"><input type="checkbox" id="cbMulti" checked /> 多屏编排（趋势卡 + 环境卡）</label>
-    <div class="mini">立柱遮挡率 <b id="occVal">--</b>（验收 ≥20%）</div>
+    <label class="sw"><input type="checkbox" id="cbMulti" checked /> 多屏编排（4 块副屏）</label>
+    <div class="stat" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px">
+      <span>立柱遮挡率</span><b id="occVal">--</b></div>
+    <div class="stat"><span>贴图档位</span><b id="lodVal">--</b></div>
+    <div class="stat"><span>纹理预算</span><b id="texVal">--</b></div>
   </div>
 
-  <div class="sec">
-    <div class="sec__h">③ 数据模拟
+  <div class="tabpane" data-pane="data">
+    <div class="field"><span>场景</span>
       <button class="q" aria-label="数据模拟说明">?<span class="tip">四态共用同一套语义模型：温度=慢趋势+高频抖动；在馆人数=进/出双向随机游走（午峰/闭馆回落）；能耗=人数×系数强正相关。<b>断连</b>=停止取数但保留上一帧，验证「永不白屏」。</span></button>
     </div>
     <div class="seg" id="stateSeg">
@@ -160,7 +187,7 @@
       <button data-state="alarm">越限</button>
       <button data-state="offline">断连</button>
     </div>
-    <div class="row"><span>模拟时段（人数基线）</span>
+    <div class="field"><span>时段</span>
       <select class="ctl" id="selHour">
         <option value="auto">自动 · 真实时钟</option>
         <option value="10">10:00 开馆爬坡</option>
@@ -169,31 +196,20 @@
         <option value="17.5">17:30 闭馆回落</option>
       </select>
     </div>
-    <div class="row"><span>刷新率</span>
+    <div class="field"><span>刷新</span>
       <select class="ctl" id="selRate">
         <option value="1000">1s</option>
         <option value="2000" selected>2s（默认）</option>
         <option value="4000">4s</option>
       </select>
-      <label class="sw sw--inline"><input type="checkbox" id="cbPause" /> 暂停取数</label>
     </div>
+    <label class="sw"><input type="checkbox" id="cbPause" /> 暂停取数</label>
+    <div class="stat" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px">
+      <span>人数基线</span><b id="hourState">12:30 午峰</b></div>
   </div>
 
-  <div class="sec">
-    <div class="sec__h">④ 取证
-      <button class="q" aria-label="取证说明">?<span class="tip">「截取画布」取的是 WebGL 画布本身（非屏幕截图）：真 3D 模式面板出现在图里且被立柱遮挡；HUD 模式图里没有面板。2m 机位用于验收 KPI 可读性。</span></button>
-    </div>
-    <button class="btn" id="btnShot">📸 截取画布对比（证明是否真融入）</button>
-    <button class="btn btn--ghost" id="btnCam">🎯 复位 2m 验收机位</button>
-    <div class="mini">相机距面板 <b id="distVal">--</b>（验收 2m 清晰可读）<br>
-      贴图档位 <b id="lodVal">--</b> · 纹理预算 <b id="texVal">--</b></div>
-  </div>
-
-  <div class="sec">
-    <div class="sec__h">⑤ 面板编排
-      <button class="q" aria-label="面板编排说明">?<span class="tip">在画布上<b>直接拖动面板</b>即可改 xyz：默认自由平面跟手；按住 <b>Alt</b>=锁 Z 贴墙移动，按住 <b>Shift</b>=0.1m 网格吸附。也可在下方输入精确坐标（拖拽实时回填）。</span></button>
-    </div>
-    <div class="row"><span>目标面板</span>
+  <div class="tabpane" data-pane="arrange">
+    <div class="field"><span>面板</span>
       <select class="ctl" id="selTile">
         <option value="main">主看板 · 数据 KPI</option>
         <option value="trend">趋势卡 · 数据折线</option>
@@ -201,25 +217,40 @@
         <option value="image">图片屏 · 海报</option>
         <option value="video">视频屏 · 宣传片</option>
       </select>
+      <button class="q" aria-label="编排说明">?<span class="tip">画布上<b>直接拖动面板</b>改 xyz（Alt=锁 Z 贴墙，Shift=0.1m 吸附）；双击面板进入特写。宽高单位=米，锁定比例时联动换算。</span></button>
     </div>
-    <div class="row row--tight"><span>X</span><input class="num" id="inX" type="number" step="0.01" />
-      <span>Y</span><input class="num" id="inY" type="number" step="0.01" />
-      <span>Z</span><input class="num" id="inZ" type="number" step="0.01" /></div>
-    <div class="row row--tight"><span>宽 W</span><input class="num" id="inW" type="number" step="0.05" min="0.3" max="2.6" />
-      <span>高 H</span><input class="num" id="inH" type="number" step="0.05" min="0.2" max="1.8" />
-      <label class="sw sw--inline" style="font-size:11px"><input type="checkbox" id="cbRatio" checked />锁定比例</label></div>
-    <div class="row row--tight"><span>图片 URL</span><input class="text" id="inImg" placeholder="https://…（留空回样例图）" /></div>
-    <div class="row row--tight"><span>视频 URL</span><input class="text" id="inVid" placeholder="https://….mp4（VideoTexture）" /></div>
-    <div class="row row--tight">
-      <button class="btn" id="btnFocus" style="margin-top:4px">🔍 聚焦放大</button>
-      <button class="btn btn--ghost" id="btnHome" style="margin-top:4px">↩ 默认机位</button>
+    <div class="field"><span>坐标</span>
+      <input class="num" id="inX" type="number" step="0.01" title="X（米）" />
+      <input class="num" id="inY" type="number" step="0.01" title="Y（米）" />
+      <input class="num" id="inZ" type="number" step="0.01" title="Z（米）" /></div>
+    <div class="field"><span>宽高</span>
+      <input class="num" id="inW" type="number" step="0.05" min="0.3" max="2.6" title="宽（米）" />
+      <input class="num" id="inH" type="number" step="0.05" min="0.2" max="1.8" title="高（米）" />
+      <label class="sw sw--inline" style="font-size:11px"><input type="checkbox" id="cbRatio" checked />锁定</label></div>
+    <div class="field"><span>图片</span><input class="text" id="inImg" placeholder="图片 URL（留空回样例图）" /></div>
+    <div class="field"><span>视频</span><input class="text" id="inVid" placeholder="视频 URL（.mp4）" /></div>
+    <div class="btnrow">
+      <button class="btn" id="btnFocus">🔍 聚焦放大</button>
+      <button class="btn btn--ghost" id="btnHome">↩ 默认机位</button>
     </div>
-    <div class="row row--tight">
-      <button class="btn btn--ghost" id="btnVid" style="margin-top:4px">⏯ 播放 / 暂停</button>
-      <button class="btn btn--ghost" id="btnWide" style="margin-top:4px">🎥 五屏全景</button>
+    <div class="btnrow">
+      <button class="btn btn--ghost" id="btnVid">⏯ 播放/暂停</button>
+      <button class="btn btn--ghost" id="btnWide">🎥 五屏全景</button>
     </div>
-    <div class="mini">拖拽会同步此坐标并随动重测遮挡率；拖拽时相机自动锁定。</div>
   </div>
+
+  <div class="tabpane" data-pane="evidence">
+    <div class="field"><span>取证</span>
+      <button class="q" aria-label="取证说明">?<span class="tip">「截取画布」取的是 WebGL 画布本身（非屏幕截图）：真 3D 模式面板出现在图里且被立柱遮挡；HUD 模式图里没有面板。2m 机位用于验收 KPI 可读性。</span></button>
+    </div>
+    <button class="btn" id="btnShot">📸 截取画布对比（硬证据）</button>
+    <button class="btn btn--ghost" id="btnCam">🎯 复位 2m 验收机位</button>
+    <div class="stat" style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px">
+      <span>相机距面板</span><b id="distVal">--</b></div>
+    <div class="stat"><span>进画布截图</span><b>真 3D ✔ / HUD ✘</b></div>
+    <div class="stat"><span>点云遮挡</span><b>不可达（不写深度）</b></div>
+  </div>
+
 </div>
 
 <!-- HUD 对比卡（现状技术：DOM 浮层 + 每帧投影）——三屏各一张，公平对比 -->
@@ -1520,7 +1551,17 @@ document.getElementById('selHour').addEventListener('change', (e) => {
   if (v === 'auto') eng.hourOverride = null;
   else { eng.hourOverride = +v; eng.hourSetAt = Date.now(); }
   eng.people = dayProfile(hourFloat(Date.now()));   // 立即对齐基线，方便观察
+  document.getElementById('hourState').textContent = e.target.selectedOptions[0].textContent;
   tick();
+});
+// ── 右栏页签切换（分组规范：渲染 / 数据 / 编排 / 取证）────────────────────
+document.getElementById('tabsBar').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-tab]');
+  if (!b) return;
+  [...e.currentTarget.children].forEach((x) => x.classList.toggle('is-on', x === b));
+  document.querySelectorAll('.tabpane').forEach((p) => {
+    p.classList.toggle('is-on', p.dataset.pane === b.dataset.tab);
+  });
 });
 // 刷新率 + 暂停
 let tickTimer = 0;
@@ -1719,8 +1760,9 @@ const inW = document.getElementById('inW'), inH = document.getElementById('inH')
 function syncSize() {
   const p = tileByKey(selTile.value);
   inW.disabled = inH.disabled = !p;
-  inW.value = p ? p.w.toFixed(2) : '—';
-  inH.value = p ? p.h.toFixed(2) : '—';
+  inW.placeholder = inH.placeholder = p ? '' : '主看板不可缩放';
+  inW.value = p ? p.w.toFixed(2) : '';
+  inH.value = p ? p.h.toFixed(2) : '';
 }
 /** 编排区 ↔ 3D 面板坐标/尺寸双向绑定（拖拽实时回填、输入即刻生效） */
 function syncArrange() {
