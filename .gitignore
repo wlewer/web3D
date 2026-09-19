@@ -229,3 +229,6 @@ tsc_out.txt
 vitest_out.txt
 tests/artifacts/
 src/web-frontend/scripts/*.png
+
+# 原型演示媒体（大文件不入库；本地自备 docs/media/生产线3DGS.mp4）
+docs/media/*.mp4

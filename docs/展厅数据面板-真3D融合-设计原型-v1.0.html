@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <title>展厅数据面板 · 真 3D 世界坐标融合 · 设计原型 v1.2（多屏编排）</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
 <style>
   :root{
     --ink:#e8eefc; --sub:#8b98b8; --line:rgba(255,255,255,.10);
@@ -1096,10 +1097,20 @@ function applyImageUrl(url) {
 
 // ── 额外屏 4：视频屏（VideoTexture 每帧上传；离线回退 canvas 占位动画）────────
 const videoPanel = makePanel({
-  id: 'video', kind: 'video', source: '媒体资产 · 宣传片',
+  id: 'video', kind: 'video', source: '媒体资产 · 生产线 3DGS',
   w: 480, h: 270, mw: 0.80, pos: [2.02, 1.68, WALL_Z + 0.02], shadowOff: 0.34,
 });
 videoPanel.vid = { el: null, tex: null, live: false, playing: false, err: '', url: '' };
+// 视频画面子层：内嵌在面板「画面区」（设计坐标 16,52 → 480-32 × 178 → 世界米），
+// 位于面板 canvas 之后；真实视频时 canvas 在画面区擦出透明洞 → 视频透出，UI 边框/标题/读数保留。
+videoPanel.screen = new THREE.Mesh(
+  new THREE.PlaneGeometry((480 - 32) / 480 * 0.80, (270 - 54 - 38) / 270 * 0.45),
+  new THREE.MeshBasicMaterial({ color: 0xffffff }),   // ★ 必须白底：color 与 map 相乘，黑底会把视频乘成全黑
+);
+// 世界 Y 偏移 = (面板中心设计 y135 - 画面区中心设计 y143) 换算成米（负值 = 画面区在面板中心下方）
+videoPanel.screen.position.set(0, -((54 + (270 - 54 - 38) / 2) - 135) / 270 * 0.45, -0.0015);
+videoPanel.screen.visible = false;
+videoPanel.mesh.add(videoPanel.screen);
 function drawVideoPanel(p) {
   const c = p.ctx, W = p.spec.w, H = p.spec.h;
   c.setTransform(p.scale, 0, 0, p.scale, 0, 0);
@@ -1109,31 +1120,40 @@ function drawVideoPanel(p) {
   c.fillStyle = p.vid.live ? '#3ddc97' : '#ffb648';
   c.beginPath(); c.arc(24, 33, 5, 0, Math.PI * 2); c.fill();
   c.fillStyle = '#e8eefc'; c.font = FS('600', 22);
-  c.fillText('展厅宣传片', 38, 41);
+  c.fillText('生产线 3DGS · 实录', 38, 41);
+  const tf = (sec) => `${String(Math.floor((Number.isFinite(sec) ? sec : 0) / 60)).padStart(2, '0')}:${String(Math.floor((Number.isFinite(sec) ? sec : 0) % 60)).padStart(2, '0')}`;
   drawStatusRow(c, p, W - 16, 20);
   const ix = 16, iy = 54, iw = W - 32, ih = H - 54 - 38;
   c.save(); roundRect(c, ix, iy, iw, ih, 10); c.clip();
-  const t = performance.now() / 1000;
-  const g = c.createLinearGradient(ix, iy, ix + iw, iy + ih);
-  g.addColorStop(0, '#0b2038'); g.addColorStop(1, '#123a5c');
-  c.fillStyle = g; c.fillRect(ix, iy, iw, ih);
-  for (let i = 0; i < 5; i++) {                    // 运动光带
-    const bx = ix + ((t * 40 + i * 90) % (iw + 80)) - 40;
-    c.fillStyle = `rgba(56,208,255,${(.10 + i * .03).toFixed(2)})`;
-    c.fillRect(bx, iy, 26, ih);
+  if (p.vid.live) {
+    // 真实视频：画面区擦出透明洞 → 下层 VideoTexture 子平面透出（UI 边框/标题/读数保留）
+    c.globalCompositeOperation = 'destination-out';
+    c.fillStyle = '#000';
+    c.fillRect(ix, iy, iw, ih);
+    c.globalCompositeOperation = 'source-over';
+  } else {
+    const t = performance.now() / 1000;
+    const g = c.createLinearGradient(ix, iy, ix + iw, iy + ih);
+    g.addColorStop(0, '#0b2038'); g.addColorStop(1, '#123a5c');
+    c.fillStyle = g; c.fillRect(ix, iy, iw, ih);
+    for (let i = 0; i < 5; i++) {                  // 运动光带
+      const bx = ix + ((t * 40 + i * 90) % (iw + 80)) - 40;
+      c.fillStyle = `rgba(56,208,255,${(.10 + i * .03).toFixed(2)})`;
+      c.fillRect(bx, iy, 26, ih);
+    }
+    c.fillStyle = 'rgba(255,255,255,.06)';         // 扫描线
+    for (let y = iy; y < iy + ih; y += 4) c.fillRect(ix, y + ((t * 30) % 4), iw, 1);
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(ix + 10, iy + ih - 30, 152, 22);
+    c.fillStyle = '#dff6ff'; c.font = FM('600', 14);
+    c.fillText(`▶ 00:${String(Math.floor(t % 60)).padStart(2, '0')} / 02:30`, ix + 18, iy + ih - 14);
   }
-  c.fillStyle = 'rgba(255,255,255,.06)';           // 扫描线
-  for (let y = iy; y < iy + ih; y += 4) c.fillRect(ix, y + ((t * 30) % 4), iw, 1);
-  c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(ix + 10, iy + ih - 30, 152, 22);
-  c.fillStyle = '#dff6ff'; c.font = FM('600', 14);
-  c.fillText(`▶ 00:${String(Math.floor(t % 60)).padStart(2, '0')} / 02:30`, ix + 18, iy + ih - 14);
   c.restore();
   c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1;
   roundRect(c, ix, iy, iw, ih, 10); c.stroke();
   c.fillStyle = '#8b98b8'; c.font = FS('500', 13);
   c.fillText(
     p.vid.live
-      ? `VideoTexture · ${p.vid.playing ? '播放中' : '已暂停'}（实时帧上传）`
+      ? `VideoTexture · ${p.vid.playing ? '播放中' : '已暂停'} ${tf(p.vid.el?.currentTime)} / ${tf(p.vid.el?.duration)}`
       : (p.vid.err || '占位源 · 右栏填视频 URL 即播真实视频'),
     16, H - 16,
   );
@@ -1146,8 +1166,9 @@ function teardownVideo(keepErr) {
   if (st.tex) st.tex.dispose();
   st.el = null; st.tex = null; st.live = false; st.playing = false; st.url = '';
   if (!keepErr) st.err = '';
-  videoPanel.mat.map = videoPanel.texture;          // 回到 canvas 占位纹理
-  videoPanel.mat.needsUpdate = true;
+  videoPanel.screen.material.map = null;            // 隐藏视频子层 → 回到 canvas 占位动画
+  videoPanel.screen.material.needsUpdate = true;
+  videoPanel.screen.visible = false;
   redrawTile('video');
 }
 /** 应用视频 URL：VideoTexture 接管材质（同屏单路，绑定即抢断旧播放） */
@@ -1164,11 +1185,17 @@ function applyVideoUrl(url) {
     const tex = new THREE.VideoTexture(el);
     tex.colorSpace = THREE.SRGBColorSpace;
     st.el = el; st.tex = tex; st.live = true; st.url = url;
-    videoPanel.mat.map = tex; videoPanel.mat.needsUpdate = true;
+    videoPanel.screen.material.map = tex;          // 视频只占「画面区」，面板 UI 保留
+    videoPanel.screen.material.needsUpdate = true;
+    videoPanel.screen.visible = true;
+    redrawTile('video');                           // 画面区擦洞 → 视频透出
     el.play().then(() => { st.playing = true; redrawTile('video'); })
       .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
   };
-  el.onerror = () => { st.err = '视频 URL 无法加载'; teardownVideo(true); };
+  el.onerror = () => {
+    st.err = '视频加载失败：编码不被支持或 404（HEVC 请用 Chrome）';
+    teardownVideo(true);
+  };
 }
 function toggleVideo() {
   const st = videoPanel.vid;
@@ -1184,8 +1211,14 @@ let lastVidDraw = 0;
 /** 视频帧驱动：真实视频→每帧上传纹理；占位源→10fps 重绘（观感同视频，成本可控） */
 function driveVideo(now) {
   const st = videoPanel.vid;
-  if (st.tex) st.tex.needsUpdate = true;                       // VideoTexture 每帧上传
-  else if (videoPanel.mesh.visible && now - lastVidDraw > 100) {
+  if (st.tex) {
+    st.tex.needsUpdate = true;                                 // VideoTexture 每帧上传
+    if (now - lastVidDraw > 1000) {                            // 每秒重绘一次 canvas：刷新播放进度读数
+      lastVidDraw = now;
+      drawVideoPanel(videoPanel);
+      videoPanel.texture.needsUpdate = true;
+    }
+  } else if (videoPanel.mesh.visible && now - lastVidDraw > 100) {
     lastVidDraw = now;
     drawVideoPanel(videoPanel);
     videoPanel.texture.needsUpdate = true;
@@ -1672,6 +1705,15 @@ document.getElementById('btnVid').addEventListener('click', toggleVideo);
 document.getElementById('btnWide').addEventListener('click', goWideCam);
 redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动画）
 
+// 默认演示视频：docs/media/生产线3DGS.mp4（本地素材不入库；HEVC 编码，Chrome 可播，
+// 其它浏览器（含开源 Chromium）解码失败会自动回退占位源并提示，不影响原型其它能力）
+const DEFAULT_VIDEO_URL = './media/生产线3DGS.mp4';
+(() => {
+  const input = document.getElementById('inVid');
+  if (input && !input.value) input.value = DEFAULT_VIDEO_URL;
+  applyVideoUrl(encodeURI(DEFAULT_VIDEO_URL));   // 中文路径需 encodeURI
+})();
+
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (drag) { moveDrag(e); return; }              // 拖拽中：只改位置，不做 hover
   const h = pickAny(e);
@@ -1828,7 +1870,25 @@ window.__proto = {
   },
   tilePos: (key) => { const p = TILE_MESH(key).position; return { x: p.x, y: p.y, z: p.z }; },
   tileKeys: () => ['main', ...ALL_TILES.map((p) => p.spec.id)],
+  /** 聚焦某块屏（正前方 1.7m；编辑器「定位面板」同款语义） */
+  focusTile: (key) => {
+    const m = key === 'main' ? PANEL_CENTER : TILE_MESH(key).position;
+    camera.position.copy(m.clone().add(new THREE.Vector3(0, 0.12, 1.7)));
+    controls.target.copy(m);
+    controls.update();
+    occDirty = true;
+  },
   applyImageUrl, applyVideoUrl, toggleVideo, goWideCam,
+  /** 视频屏状态（e2e：真实视频是否接管 / 播放进度 / 解码尺寸） */
+  videoState: () => {
+    const st = videoPanel.vid;
+    return {
+      live: st.live, playing: st.playing, err: st.err, url: st.url,
+      t: st.el ? +st.el.currentTime.toFixed(2) : 0,
+      dur: st.el && Number.isFinite(st.el.duration) ? +st.el.duration.toFixed(2) : 0,
+      w: st.el ? st.el.videoWidth : 0,
+    };
+  },
   goVerifyCam: () => document.getElementById('btnCam').click(),
   staleSeconds: () => (eng.state === 'offline' ? (performance.now() - eng.staleSince) / 1000 : 0),
   snapshot: () => { renderer.render(scene, camera); return renderer.domElement.toDataURL('image/png'); },
