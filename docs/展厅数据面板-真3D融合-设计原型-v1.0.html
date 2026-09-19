@@ -1254,14 +1254,34 @@ function applyVideoUrl(url) {
   if (!url) { teardownVideo(); return; }
   teardownVideo(true);
   const el = document.createElement('video');
-  el.src = url; el.muted = true; el.loop = true; el.playsInline = true;
-  if (needsCors(url)) el.crossOrigin = 'anonymous';   // 仅跨域才设，避免同源/特殊协议下加载失败
+  el.muted = true; el.loop = true; el.playsInline = true;
+  if (!Array.isArray(url) && needsCors(url)) el.crossOrigin = 'anonymous';   // 仅跨域才设
   el.style.display = 'none';
-  document.body.appendChild(el);
+  // 单 URL：直接 src；多源数组：走标准 <video><source type="…; codecs=…"> 由浏览器自选可解码者
+  // （开源 Chromium 不带 H.264 → 靠 webm/VP8 兜底；这是浏览器原生语义，非自研回退链）
+  (async () => {
+    if (Array.isArray(url)) {
+      for (const item of url) {
+        const r = await resolveMedia(item.rel);
+        const tag = document.createElement('source');
+        tag.src = encodeURI(r.url);
+        if (item.type) tag.type = item.type;
+        el.appendChild(tag);
+      }
+      document.body.appendChild(el);
+      el.load();
+    } else {
+      el.src = url;
+      document.body.appendChild(el);
+    }
+    attachVideoHandlers(el);
+  })();
+  function attachVideoHandlers(el) {
   el.oncanplay = () => {
     const tex = new THREE.VideoTexture(el);
     tex.colorSpace = THREE.SRGBColorSpace;
-    st.el = el; st.tex = tex; st.live = true; st.url = url;
+    st.el = el; st.tex = tex; st.live = true;
+    st.url = Array.isArray(url) ? url.map((x) => x.rel).join(' | ') : url;
     videoPanel.screen.material.map = tex;          // 视频只占「画面区」，面板 UI 保留
     videoPanel.screen.material.needsUpdate = true;
     videoPanel.screen.visible = true;
@@ -1271,10 +1291,11 @@ function applyVideoUrl(url) {
       .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
   };
   el.onerror = () => {
-    st.err = '视频取不到源（404 / 未转码的 HEVC）→ 回退占位源';
+    st.err = '视频取不到源（404 / 编码均不可解码）→ 回退占位源';
     setMediaState('vid', '✘ 加载失败');
     teardownVideo(true);
   };
+  }
 }
 function toggleVideo() {
   const st = videoPanel.vid;
@@ -1883,12 +1904,17 @@ redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动
 // 默认演示视频：入库时已用 ffmpeg 统一转 720p H.264（libx264 + faststart）——浏览器通用。
 // ★ 生产口径：格式归一在「上传/入库」阶段完成（服务端转码），播放端只认一个 URL，
 //   前端不做格式分支；只在取不到源时回退占位动画（永不黑屏）。
-const DEFAULT_VIDEO_REL = 'media/生产线3DGS-h264.mp4';
+// 默认演示视频：双编码源（mp4/H.264 通用 + webm/VP8 兜底开源 Chromium）；
+// type 带 codecs → 浏览器按解码能力自选（<video> 原生语义，零自研分支）
+const DEFAULT_VIDEO_SOURCES = [
+  { rel: 'media/生产线3DGS-h264.mp4', type: 'video/mp4; codecs="avc1.42E01E"' },
+  { rel: 'media/生产线3DGS.webm', type: 'video/webm; codecs="vp8,opus"' },
+];
 (async () => {
   const input = document.getElementById('inVid');
-  const r = await resolveMedia(DEFAULT_VIDEO_REL);   // 探测可用路径（兼容不同服务根）
+  const r = await resolveMedia(DEFAULT_VIDEO_SOURCES[0].rel);   // 探测可用路径（兼容不同服务根）
   if (input && !input.value) input.value = r.url;
-  applyVideoUrl(encodeURI(r.url));                   // 中文路径需 encodeURI
+  applyVideoUrl(DEFAULT_VIDEO_SOURCES);
 })();
 
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -1967,7 +1993,8 @@ function frame() {
   // 视频离屏护栏（§4.3）：面板不可见/超距/后台标签页时暂停解码，回来自动续播
   const vst = videoPanel.vid;
   if (vst.el) {
-    const want = videoPanel.mesh.visible && !vst.userPaused && !document.hidden;
+    // ★ 不用 document.hidden 判定：IDE 内嵌预览面板可能常驻 hidden=true，会导致视频被永久暂停
+    const want = videoPanel.mesh.visible && !vst.userPaused;
     if (want && vst.el.paused) vst.el.play().then(() => { vst.playing = true; }).catch(() => { /* 需用户手势 */ });
     else if (!want && !vst.el.paused) { vst.el.pause(); vst.playing = false; }
   }
