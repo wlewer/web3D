@@ -1176,8 +1176,9 @@ function teardownVideo(keepErr) {
   redrawTile('video');
 }
 /** 应用视频 URL：VideoTexture 接管材质（同屏单路，绑定即抢断旧播放）
- *  onFail：解码/加载失败回调（用于多源回退链：H.264 优先 → HEVC → 占位） */
-function applyVideoUrl(url, onFail) {
+ *  格式口径：库里的视频已在**入库阶段**统一转码为 H.264，播放端只认一个 URL、不做格式分支；
+ *  仅当取不到源/解码失败时回退占位动画（永不黑屏）。 */
+function applyVideoUrl(url) {
   const st = videoPanel.vid;
   st.err = '';
   if (!url) { teardownVideo(); return; }
@@ -1198,10 +1199,8 @@ function applyVideoUrl(url, onFail) {
       .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
   };
   el.onerror = () => {
+    st.err = '视频取不到源（404 / 未转码的 HEVC）→ 回退占位源';
     teardownVideo(true);
-    if (onFail) { onFail(); return; }             // 多源回退：交给调用方试下一个源
-    st.err = '视频加载失败：编码不被支持或 404（HEVC 请用 Chrome）';
-    redrawTile('video');
   };
 }
 function toggleVideo() {
@@ -1727,21 +1726,14 @@ renderer.domElement.addEventListener('dblclick', (e) => {
 });
 redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动画）
 
-// 默认演示视频（本地素材不入库）：H.264 优先（全浏览器兼容）→ HEVC 回退 → 占位源。
-// 源文件为 HEVC/hvc1（多数浏览器不支持），已用 ffmpeg 转 720p H.264（libx264 + faststart）。
-const DEFAULT_VIDEO_SOURCES = ['./media/生产线3DGS-h264.mp4', './media/生产线3DGS.mp4'];
-function applyVideoChain(list, i = 0) {
-  if (i >= list.length) {
-    videoPanel.vid.err = '全部视频源均无法播放（编码不支持或 404）';
-    redrawTile('video');
-    return;
-  }
-  applyVideoUrl(encodeURI(list[i]), () => applyVideoChain(list, i + 1));   // 中文路径需 encodeURI
-}
+// 默认演示视频：入库时已用 ffmpeg 统一转 720p H.264（libx264 + faststart）——浏览器通用。
+// ★ 生产口径：格式归一在「上传/入库」阶段完成（服务端转码），播放端只认一个 URL，
+//   前端不做格式分支；只在取不到源时回退占位动画（永不黑屏）。
+const DEFAULT_VIDEO_URL = './media/生产线3DGS-h264.mp4';
 (() => {
   const input = document.getElementById('inVid');
-  if (input && !input.value) input.value = DEFAULT_VIDEO_SOURCES[0];
-  applyVideoChain(DEFAULT_VIDEO_SOURCES);
+  if (input && !input.value) input.value = DEFAULT_VIDEO_URL;
+  applyVideoUrl(encodeURI(DEFAULT_VIDEO_URL));   // 中文路径需 encodeURI
 })();
 
 renderer.domElement.addEventListener('pointermove', (e) => {
