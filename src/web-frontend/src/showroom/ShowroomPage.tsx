@@ -28,7 +28,7 @@ import type { SceneInstance } from '@/admin/modules/scene-composer/types';
 import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
-import { instanceMatrix, contentMatrix, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
+import { anchorWorldOf, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真 3D 贴片层（DOM 投影层 ScenePanelLayer 保留可回退）
 import { ProductPanel } from './ProductPanel';
@@ -57,19 +57,8 @@ function readPreviewDoc(): SceneDocument | null {
  *   字段与后端 build_manifest 对齐；worldAnchor 这里用实例矩阵现算，够相机聚焦用。
  */
 function manifestFromDoc(doc: SceneDocument): SceneManifest {
-  // ★ worldAnchor 必须走「摆放 ∘ 内容」全链（基准 + 枢轴归一），与 useSceneInstances 挂载、
-  //   服务端 scene_manifest.local_to_world 三方同构——否则预览聚焦/环绕中心会偏离视觉。
-  const worldOf = (
-    t: SceneInstance['transform'],
-    anchor: [number, number, number],
-    basis?: Parameters<typeof contentMatrix>[0],
-    pivot?: [number, number, number] | null,
-  ) => {
-    const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null)
-      .multiply(contentMatrix(basis, pivot));
-    const v = new THREE.Vector3(...anchor).applyMatrix4(m);
-    return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))] as [number, number, number];
-  };
+  // ★ worldAnchor 必须走「摆放 ∘ 内容」全链（基准 + 枢轴归一）——单一真源
+  //   transformMath.anchorWorldOf（2026-09-19 S1.5 提取：编辑器画布与展厅预览共用同一实现）。
 
   const products: ManifestProduct[] = doc.instances.map((it, i) => {
     const t = normalizeTransform(it.transform);
@@ -96,7 +85,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         id: n.id,
         title: n.title,
         anchor: n.anchor,
-        worldAnchor: worldOf(t, n.anchor as [number, number, number], basis, pivot),
+        worldAnchor: anchorWorldOf(t, n.anchor as [number, number, number], basis, pivot),
         // ★ 内容卡字段必须同步透传：否则「编辑预览」与「发布后」显示不一致
         description: n.description ?? '',
         imageUrl: n.imageUrl ?? null,
@@ -105,7 +94,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         ? {
             seq: it.hotspot.seq,
             anchor: it.hotspot.anchor,
-            worldAnchor: worldOf(t, it.hotspot.anchor, basis, pivot),
+            worldAnchor: anchorWorldOf(t, it.hotspot.anchor, basis, pivot),
             offsetAlong: it.hotspot.offsetAlong ?? 0,
           }
         : null,
@@ -166,7 +155,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       instanceId: p.instanceId ?? null,
       anchor,
       worldAnchor: t
-        ? worldOf(t, anchor, inst?.model.modelTransform ?? null, inst?.fit.pivot ?? null)
+        ? anchorWorldOf(t, anchor, inst?.model.modelTransform ?? null, inst?.fit.pivot ?? null)
         : ([...anchor] as [number, number, number]),
       size: p.size,
       binding: {

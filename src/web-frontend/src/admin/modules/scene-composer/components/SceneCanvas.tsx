@@ -22,6 +22,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
 import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
+import { usePanelSurfaces } from '../hooks/usePanelSurfaces';
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
@@ -408,6 +409,11 @@ export function SceneCanvas({
 
   // ★ 投影用完整世界矩阵（含资产基准校正）——与锚点采集 worldToLocal 同源，标注才不偏位
   const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances: stableInstances, getMatrix });
+  // ★ 真 3D 数据面板（S1.5）：编辑器画布与展厅共用 panelSurfaceRenderer —— 所见即所得，
+  //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
+  //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
+  const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
+  usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
 

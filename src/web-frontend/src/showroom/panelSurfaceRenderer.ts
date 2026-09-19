@@ -119,6 +119,11 @@ export class PanelSurfaceRenderer {
     return this.entries.size;
   }
 
+  /** 当前挂载的场景根：调用方（编辑器 hook）据此检测「场景已重建」并自愈 */
+  get mountedScene(): THREE.Scene {
+    return this.scene;
+  }
+
   /** 纹理预算估算（MB）：各面板 canvas 面积 × 4B */
   get textureBudgetMB(): number {
     let bytes = 0;
@@ -206,6 +211,12 @@ export class PanelSurfaceRenderer {
       const target = pickScale(dist, e.scale);
       if (target !== e.scale) this.setScale(e, target);
     });
+  }
+
+  /** 仅改锚点位置（零纹理开销）：编辑器拖动实例时高频调用；尺寸/组件/标题等结构变化请走 remove+add */
+  setAnchor(id: string, anchor: THREE.Vector3): void {
+    const e = this.entries.get(id);
+    if (e) e.mesh.position.copy(anchor);
   }
 
   /** raycast 拾取面板（点击「定位关联商品」用；返回最近命中的面板 id 与其关联实例） */

@@ -99,6 +99,25 @@ export interface BasisParams {
  * 与 useSceneInstances 挂载、服务端 scene_manifest.local_to_world **三方严格同构**——
  * 任何一处改动必须同步其余两处（项目「同物异名/双实现」铁律）。
  */
+/**
+ * 锚点 → 世界坐标（「摆放 ∘ 内容」全链：实例变换 ∘ 资产基准 ∘ 枢轴归一）。
+ *
+ * ★ 单一真源（2026-09-19 S1.5 从 ShowroomPage 提取）：
+ *   编辑器画布（usePanelSurfaces 挂真 3D 面板）、展厅预览（manifestFromDoc 派生 worldAnchor）
+ *   与服务端 scene_manifest.local_to_world 三方同构 —— **禁止在本文件之外手写第二份矩阵公式**。
+ */
+export function anchorWorldOf(
+  t: InstanceTransformValues,
+  anchor: [number, number, number],
+  basis?: BasisParams | null,
+  pivot?: [number, number, number] | null,
+): [number, number, number] {
+  const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null)
+    .multiply(contentMatrix(basis, pivot));
+  const v = new THREE.Vector3(...anchor).applyMatrix4(m);
+  return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))];
+}
+
 export function contentMatrix(basis?: BasisParams | null, pivot?: [number, number, number] | null): THREE.Matrix4 {
   const rot = basis?.rotation ?? [0, 0, 0];
   const pos = basis?.position ?? [0, 0, 0];

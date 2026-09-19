@@ -1,0 +1,147 @@
+/**
+ * usePanelSurfaces —— 编辑器画布「真 3D 数据面板」挂载（S1.5）
+ * ============================================================================
+ * 目标（融合方案 §11.4 第 4 条）：编辑器画布与展厅**共用同一个渲染器**
+ * （`showroom/panelSurfaceRenderer`），做到所见即所得，同时消除「编辑器画布看不到面板」的遗留。
+ *
+ * 与展厅层（ScenePanelSurfaceLayer）的差异：
+ *   · 编辑态只渲染**示意视图**（字段标签 + 占位值 + 「编辑态」胶囊），不发起取数 —— 数据归展厅页；
+ *   · 锚点走 `transformMath.anchorWorldOf` 全链（摆放 ∘ 资产基准 ∘ 枢轴），与发布口径同构；
+ *   · 拖动实例高频更新时只调 `setAnchor`（零纹理开销），结构变化（尺寸/组件/标题/字段）才重建贴片。
+ *
+ * @date 2026-09-19
+ */
+import { useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import * as THREE from 'three';
+import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { PanelSurfaceRenderer, type PanelComponent } from '@/showroom/panelSurfaceRenderer';
+import { anchorWorldOf } from '../transformMath';
+import { normalizeTransform, type SceneInstance, type ScenePanel } from '../types';
+
+/** 编辑器缺省面板宽度（米）：size.w 非法时的兜底（≈24 寸屏，与原型 0.66m 同档） */
+const DEFAULT_PANEL_W_M = 0.66;
+
+/**
+ * size.w 合法性判定：仅接受合理**米级**尺寸。
+ * 防御历史/脏数据把像素值（如 320）当米用 → 面板会变成 3m 巨屏遮挡全场；
+ * 非法值静默回退默认宽度（渲染层自身也有 0.3–3m 限幅兜底）。
+ */
+function resolveWidthM(size: ScenePanel['size'] | undefined): number {
+  const w = size?.w;
+  return typeof w === 'number' && w >= 0.3 && w <= 3 ? w : DEFAULT_PANEL_W_M;
+}
+
+export interface UsePanelSurfacesOptions {
+  viewerRef: React.RefObject<Base3DViewerRef | null> | React.RefObject<Base3DViewerRef>;
+  /** Base3DViewer 就绪（scene 可用）后才创建渲染器 */
+  ready: boolean;
+  panels: ScenePanel[];
+  /** 实例数组（查 instanceId 对应变换，算世界锚点用） */
+  instances: SceneInstance[];
+}
+
+/**
+ * 挂载数据面板真 3D 渲染（编辑器画布）。
+ * 返回 void：面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
+ */
+export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePanelSurfacesOptions): void {
+  const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
+  /** 每面板的同步签名：structural=结构（尺寸/组件/标题/字段），anchor=世界锚点 */
+  const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
+  /** 场景代际：Base3DViewer 重建 THREE.Scene（切底模/配置）时递增，驱动渲染器与面板整体重挂 */
+  const [sceneEpoch, setSceneEpoch] = useState(0);
+
+  // 渲染器生命周期：跟随 scene 就绪创建；随卸载 / 场景重建 dispose
+  useEffect(() => {
+    if (!ready) return;
+    const scene = viewerRef.current?.getScene();
+    if (!scene) return;
+    const renderer = new PanelSurfaceRenderer({ scene });
+    rendererRef.current = renderer;
+    sigRef.current.clear();
+    return () => {
+      renderer.dispose();
+      rendererRef.current = null;
+      sigRef.current.clear();
+    };
+  }, [ready, viewerRef, sceneEpoch]);
+
+  // 面板同步：结构变化 → 重建贴片；仅锚点变化 → setAnchor（拖动实例高频路径零纹理开销）
+  //  依赖 sceneEpoch：场景重建后渲染器是新实例，必须整体重挂
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || !ready) return;
+    const seen = new Set<string>();
+    for (const p of panels) {
+      seen.add(p.id);
+      const inst = p.instanceId ? instances.find((it) => it.instanceId === p.instanceId) : undefined;
+      const t = inst ? normalizeTransform(inst.transform) : null;
+      const worldAnchor: [number, number, number] = t
+        ? anchorWorldOf(
+            { position: t.position, rotation: t.rotation, scale: t.scale },
+            p.anchor as [number, number, number],
+            inst?.model.modelTransform ?? null,
+            inst?.fit.pivot ?? null,
+          )
+        : (p.anchor as [number, number, number]);
+      const worldW = resolveWidthM(p.size);
+      const fieldLabels = (p.binding?.fields ?? []).map((f) => f.label);
+      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', fieldLabels]);
+      const anchorKey = worldAnchor.join(',');
+      const prev = sigRef.current.get(p.id);
+
+      if (!prev || prev.structural !== structural) {
+        renderer.removePanel(p.id);   // 结构变化：先移除再重建（addPanel 对已存在 id 是幂等忽略）
+        renderer.addPanel({
+          id: p.id,
+          title: p.title ?? undefined,
+          component: (p.component ?? 'kpi') as PanelComponent,
+          worldW,
+          orientation: 'surface',
+          anchor: new THREE.Vector3(...worldAnchor),
+          instanceId: p.instanceId ?? undefined,
+        });
+        // 编辑态示意视图：字段标签 + 占位值（真实取数归展厅层，这里只做所见即所得）
+        renderer.updateFrame(p.id, {
+          state: 'live',
+          stateText: '编辑态',
+          values: fieldLabels.map((label) => ({ label, value: '—' })),
+        });
+        sigRef.current.set(p.id, { structural, anchor: anchorKey });
+      } else if (prev.anchor !== anchorKey) {
+        renderer.setAnchor(p.id, new THREE.Vector3(...worldAnchor));
+        prev.anchor = anchorKey;
+      }
+    }
+    // 删除已从文档中移除的面板（含实例被删后重建文档的情形）
+    for (const id of [...sigRef.current.keys()]) {
+      if (!seen.has(id)) {
+        renderer.removePanel(id);
+        sigRef.current.delete(id);
+      }
+    }
+  }, [panels, instances, ready, sceneEpoch]);
+
+  // 每帧：LOD 档位 + 离屏剔除；并自愈「场景已重建」——Base3DViewer 切底模会 clear()+null
+  //   旧 THREE.Scene，若渲染器仍挂在旧场景上，面板会连旧场景一起从画面消失。
+  useEffect(() => {
+    if (!ready) return;
+    let raf = 0;
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const cam = viewerRef.current?.getCamera();
+      if (cam) rendererRef.current?.update(cam);
+      const sceneNow = viewerRef.current?.getScene();
+      const renderer = rendererRef.current;
+      if (renderer && sceneNow && sceneNow !== renderer.mountedScene) {
+        renderer.dispose();
+        rendererRef.current = null;
+        sigRef.current.clear();
+        setSceneEpoch((v) => v + 1);   // 触发创建 effect + 面板同步 effect 重挂
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [ready, viewerRef]);
+}
