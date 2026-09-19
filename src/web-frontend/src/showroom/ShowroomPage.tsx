@@ -30,7 +30,7 @@ import type { SceneDocument } from '@/admin/modules/scene-composer/types';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
 import { instanceMatrix, contentMatrix, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
-import { ScenePanelLayer } from './ScenePanelLayer';
+import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真 3D 贴片层（DOM 投影层 ScenePanelLayer 保留可回退）
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
 
@@ -1026,8 +1026,9 @@ export function ShowroomPage() {
                 })}
               </div>
 
-              {/* ★ 空间锚定活数据面板层（2026-09-18）：面板世界锚点投影 + 匿名白名单代理取帧 */}
-              <ScenePanelLayer
+              {/* ★ 真 3D 世界坐标面板层（2026-09-19 S1）：CanvasTexture→PlaneGeometry 贴片，
+                  可被几何遮挡 / 真透视 / 背面剔除 / 进画布截图；取数走匿名白名单代理 */}
+              <ScenePanelSurfaceLayer
                 panels={manifest.panels ?? []}
                 sceneId={manifest.sceneId}
                 viewerRef={viewerRef}
