@@ -56,6 +56,9 @@
     font-size:12px;padding:3px 6px;cursor:pointer}
   input.num{width:62px;background:#0d1524;border:1px solid var(--line);border-radius:6px;color:var(--ink);
     font-size:12px;padding:3px 6px;font-variant-numeric:tabular-nums}
+  input.text{flex:1;min-width:0;background:#0d1524;border:1px solid var(--line);border-radius:6px;
+    color:var(--ink);font-size:11px;padding:3px 6px}
+  input.text:focus{border-color:var(--cyan-dim)}
   input.num:focus{border-color:var(--cyan-dim)}
   .row--tight{padding:2px 0;gap:6px}
   select.ctl:hover{border-color:var(--cyan-dim)}
@@ -194,11 +197,19 @@
         <option value="main">主看板 · 数据 KPI</option>
         <option value="trend">趋势卡 · 数据折线</option>
         <option value="env">环境卡 · 数据列表</option>
+        <option value="image">图片屏 · 海报</option>
+        <option value="video">视频屏 · 宣传片</option>
       </select>
     </div>
     <div class="row row--tight"><span>X</span><input class="num" id="inX" type="number" step="0.01" />
       <span>Y</span><input class="num" id="inY" type="number" step="0.01" />
       <span>Z</span><input class="num" id="inZ" type="number" step="0.01" /></div>
+    <div class="row row--tight"><span>图片 URL</span><input class="text" id="inImg" placeholder="https://…（留空回样例图）" /></div>
+    <div class="row row--tight"><span>视频 URL</span><input class="text" id="inVid" placeholder="https://….mp4（VideoTexture）" /></div>
+    <div class="row row--tight">
+      <button class="btn btn--ghost" id="btnVid" style="margin-top:4px">⏯ 播放 / 暂停</button>
+      <button class="btn btn--ghost" id="btnWide" style="margin-top:4px">🎥 五屏全景</button>
+    </div>
     <div class="mini">拖拽会同步此坐标并随动重测遮挡率；拖拽时相机自动锁定。</div>
   </div>
 </div>
@@ -993,6 +1004,194 @@ function drawExtraPanels() {
   envPanel.texture.needsUpdate = true;
 }
 
+/** 单屏重绘分派（拖拽/URL/档位变化后按 key 精准重绘，避免全量） */
+function redrawTile(key) {
+  if (key === 'main') { drawPanel(); texture.needsUpdate = true; return; }
+  const map = { trend: trendPanel, env: envPanel, image: imagePanel, video: videoPanel };
+  const p = map[key];
+  if (!p) return;
+  if (key === 'trend') drawTrendPanel(p);
+  else if (key === 'env') drawEnvPanel(p);
+  else if (key === 'image') drawImagePanel(p);
+  else drawVideoPanel(p);
+  p.texture.needsUpdate = true;
+}
+
+// ── 额外屏 3：图片海报屏（静态资产；右栏可填 URL 换真实图片）──────────────────
+const imagePanel = makePanel({
+  id: 'image', kind: 'image', source: '静态资产 · 海报',
+  w: 420, h: 300, mw: 0.70, pos: [1.02, 1.80, WALL_Z + 0.02], shadowOff: 0.32,
+});
+imagePanel.img = { url: '', el: null, err: '' };
+/** 程序生成样例海报（渐变天幕 + 星点 + 月 + 双层山峦 + 光带 + 标题） */
+function drawSamplePoster(c, x, y, w, h) {
+  const g = c.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, '#0e2a4a'); g.addColorStop(.55, '#123b63'); g.addColorStop(1, '#0a1a30');
+  c.fillStyle = g; c.fillRect(x, y, w, h);
+  for (let i = 0; i < 40; i++) {
+    c.fillStyle = `rgba(200,230,255,${(.15 + ((i * 37) % 50) / 100).toFixed(2)})`;
+    c.fillRect(x + ((i * 97) % w), y + ((i * 53) % (h * .5)), 1.4, 1.4);
+  }
+  c.fillStyle = 'rgba(226,240,255,.9)';
+  c.beginPath(); c.arc(x + w * .74, y + h * .3, Math.min(w, h) * .09, 0, Math.PI * 2); c.fill();
+  const ridge = (base, amp, color, seed) => {
+    c.fillStyle = color; c.beginPath(); c.moveTo(x, y + h);
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24;
+      c.lineTo(x + t * w, y + h * (base + Math.sin(t * 6 + seed) * amp + Math.sin(t * 13 + seed * 2) * amp * .4));
+    }
+    c.lineTo(x + w, y + h); c.closePath(); c.fill();
+  };
+  ridge(0.62, .05, 'rgba(24,58,96,.95)', 1.2);
+  ridge(0.78, .04, 'rgba(14,34,60,.98)', 3.4);
+  c.fillStyle = 'rgba(56,208,255,.35)'; c.fillRect(x, y + h * .56, w, 2);
+  c.fillStyle = '#eaf4ff'; c.font = FS('700', Math.round(h * .12));
+  c.fillText('数字孪生 · 展厅', x + 14, y + h * .87);
+}
+function drawImagePanel(p) {
+  const c = p.ctx, W = p.spec.w, H = p.spec.h;
+  c.setTransform(p.scale, 0, 0, p.scale, 0, 0);
+  c.clearRect(0, 0, W, H);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  panelFrame(c, W, H);
+  c.fillStyle = '#38d0ff';
+  c.beginPath(); c.arc(24, 33, 5, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#e8eefc'; c.font = FS('600', 22);
+  c.fillText('展陈海报', 38, 41);
+  c.font = FS('500', 13); c.textAlign = 'right';
+  c.fillStyle = p.img.el ? '#8ff0c4' : '#ffb648';
+  c.fillText(p.img.el ? '真实图片' : '内置样例图', W - 18, 35);
+  c.textAlign = 'left';
+  const ix = 16, iy = 52, iw = W - 32, ih = H - 52 - 40;
+  c.save();
+  roundRect(c, ix, iy, iw, ih, 10); c.clip();
+  if (p.img.el) {                                   // cover 裁切，铺满画面区
+    const im = p.img.el;
+    const s = Math.max(iw / im.width, ih / im.height);
+    const dw = im.width * s, dh = im.height * s;
+    c.drawImage(im, ix + (iw - dw) / 2, iy + (ih - dh) / 2, dw, dh);
+  } else {
+    drawSamplePoster(c, ix, iy, iw, ih);
+  }
+  c.restore();
+  c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1;
+  roundRect(c, ix, iy, iw, ih, 10); c.stroke();
+  c.fillStyle = '#8b98b8'; c.font = FS('500', 13);
+  c.fillText(p.img.err ? `加载失败：${p.img.err.slice(0, 26)}` : '静态资产 · 贴墙海报（可拖拽 / 可换 URL）', 16, H - 16);
+  c.textAlign = 'right';
+  c.fillText(new Date().toLocaleDateString('zh-CN'), W - 16, H - 16);
+  c.textAlign = 'left';
+  applyEnvTint(c, W, H);
+}
+/** 应用图片 URL（跨域/404 → 回退样例图并提示，不影响屏体其它属性） */
+function applyImageUrl(url) {
+  imagePanel.img.err = '';
+  if (!url) { imagePanel.img.el = null; imagePanel.img.url = ''; redrawTile('image'); return; }
+  const im = new Image();
+  im.crossOrigin = 'anonymous';
+  im.onload = () => { imagePanel.img.el = im; imagePanel.img.url = url; imagePanel.img.err = ''; redrawTile('image'); };
+  im.onerror = () => { imagePanel.img.el = null; imagePanel.img.err = 'URL 无法加载（跨域或 404）'; redrawTile('image'); };
+  im.src = url;
+}
+
+// ── 额外屏 4：视频屏（VideoTexture 每帧上传；离线回退 canvas 占位动画）────────
+const videoPanel = makePanel({
+  id: 'video', kind: 'video', source: '媒体资产 · 宣传片',
+  w: 480, h: 270, mw: 0.80, pos: [2.02, 1.68, WALL_Z + 0.02], shadowOff: 0.34,
+});
+videoPanel.vid = { el: null, tex: null, live: false, playing: false, err: '', url: '' };
+function drawVideoPanel(p) {
+  const c = p.ctx, W = p.spec.w, H = p.spec.h;
+  c.setTransform(p.scale, 0, 0, p.scale, 0, 0);
+  c.clearRect(0, 0, W, H);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  panelFrame(c, W, H);
+  c.fillStyle = p.vid.live ? '#3ddc97' : '#ffb648';
+  c.beginPath(); c.arc(24, 33, 5, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#e8eefc'; c.font = FS('600', 22);
+  c.fillText('展厅宣传片', 38, 41);
+  drawStatusRow(c, p, W - 16, 20);
+  const ix = 16, iy = 54, iw = W - 32, ih = H - 54 - 38;
+  c.save(); roundRect(c, ix, iy, iw, ih, 10); c.clip();
+  const t = performance.now() / 1000;
+  const g = c.createLinearGradient(ix, iy, ix + iw, iy + ih);
+  g.addColorStop(0, '#0b2038'); g.addColorStop(1, '#123a5c');
+  c.fillStyle = g; c.fillRect(ix, iy, iw, ih);
+  for (let i = 0; i < 5; i++) {                    // 运动光带
+    const bx = ix + ((t * 40 + i * 90) % (iw + 80)) - 40;
+    c.fillStyle = `rgba(56,208,255,${(.10 + i * .03).toFixed(2)})`;
+    c.fillRect(bx, iy, 26, ih);
+  }
+  c.fillStyle = 'rgba(255,255,255,.06)';           // 扫描线
+  for (let y = iy; y < iy + ih; y += 4) c.fillRect(ix, y + ((t * 30) % 4), iw, 1);
+  c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(ix + 10, iy + ih - 30, 152, 22);
+  c.fillStyle = '#dff6ff'; c.font = FM('600', 14);
+  c.fillText(`▶ 00:${String(Math.floor(t % 60)).padStart(2, '0')} / 02:30`, ix + 18, iy + ih - 14);
+  c.restore();
+  c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1;
+  roundRect(c, ix, iy, iw, ih, 10); c.stroke();
+  c.fillStyle = '#8b98b8'; c.font = FS('500', 13);
+  c.fillText(
+    p.vid.live
+      ? `VideoTexture · ${p.vid.playing ? '播放中' : '已暂停'}（实时帧上传）`
+      : (p.vid.err || '占位源 · 右栏填视频 URL 即播真实视频'),
+    16, H - 16,
+  );
+  c.textAlign = 'right'; c.fillText('单路视频护栏', W - 16, H - 16); c.textAlign = 'left';
+  applyEnvTint(c, W, H);
+}
+function teardownVideo(keepErr) {
+  const st = videoPanel.vid;
+  if (st.el) { try { st.el.pause(); } catch (e) { /* 忽略 */ } st.el.remove(); }
+  if (st.tex) st.tex.dispose();
+  st.el = null; st.tex = null; st.live = false; st.playing = false; st.url = '';
+  if (!keepErr) st.err = '';
+  videoPanel.mat.map = videoPanel.texture;          // 回到 canvas 占位纹理
+  videoPanel.mat.needsUpdate = true;
+  redrawTile('video');
+}
+/** 应用视频 URL：VideoTexture 接管材质（同屏单路，绑定即抢断旧播放） */
+function applyVideoUrl(url) {
+  const st = videoPanel.vid;
+  st.err = '';
+  if (!url) { teardownVideo(); return; }
+  teardownVideo(true);
+  const el = document.createElement('video');
+  el.src = url; el.muted = true; el.loop = true; el.playsInline = true; el.crossOrigin = 'anonymous';
+  el.style.display = 'none';
+  document.body.appendChild(el);
+  el.oncanplay = () => {
+    const tex = new THREE.VideoTexture(el);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    st.el = el; st.tex = tex; st.live = true; st.url = url;
+    videoPanel.mat.map = tex; videoPanel.mat.needsUpdate = true;
+    el.play().then(() => { st.playing = true; redrawTile('video'); })
+      .catch(() => { st.err = '浏览器阻止自动播放（点播放按钮）'; redrawTile('video'); });
+  };
+  el.onerror = () => { st.err = '视频 URL 无法加载'; teardownVideo(true); };
+}
+function toggleVideo() {
+  const st = videoPanel.vid;
+  if (!st.el) { st.err = '未绑定视频 URL，当前为占位源'; redrawTile('video'); return; }
+  if (st.playing) { st.el.pause(); st.playing = false; }
+  else { st.el.play().then(() => { st.playing = true; }).catch(() => { /* 保持暂停态 */ }); }
+  redrawTile('video');
+}
+
+/** 除主面板外的全部屏（统一显隐/降载/hover/拖拽遍历） */
+const ALL_TILES = [trendPanel, envPanel, imagePanel, videoPanel];
+let lastVidDraw = 0;
+/** 视频帧驱动：真实视频→每帧上传纹理；占位源→10fps 重绘（观感同视频，成本可控） */
+function driveVideo(now) {
+  const st = videoPanel.vid;
+  if (st.tex) st.tex.needsUpdate = true;                       // VideoTexture 每帧上传
+  else if (videoPanel.mesh.visible && now - lastVidDraw > 100) {
+    lastVidDraw = now;
+    drawVideoPanel(videoPanel);
+    videoPanel.texture.needsUpdate = true;
+  }
+}
+
 // ── 贴图档位动态（LOD）：近处 2x 保 2m 可读、远处降档省纹理带宽 ──────────────
 function setTileRes(key, s) {
   if (key === 'main') {
@@ -1007,7 +1206,9 @@ function setTileRes(key, s) {
     drawPanel(); texture.needsUpdate = true;
     return;
   }
-  const p = key === 'trend' ? trendPanel : envPanel;
+  const p = { trend: trendPanel, env: envPanel, image: imagePanel, video: videoPanel }[key];
+  if (!p) return;
+  if (key === 'video' && p.vid.live) return;   // 真实视频：纹理由 VideoTexture 接管，不走 canvas 档位
   if (p.scale === s) return;
   p.scale = s;
   p.cv.width = Math.round(p.spec.w * s); p.cv.height = Math.round(p.spec.h * s);
@@ -1017,7 +1218,7 @@ function setTileRes(key, s) {
   p.texture.dispose();
   p.texture = nt; p.mat.map = nt; p.mat.needsUpdate = true;
   if (p.chart) p.chart.resize({ width: 336 * s, height: 96 * s, devicePixelRatio: 1 });
-  drawExtraPanels();
+  redrawTile(key);
 }
 const lodVal = document.getElementById('lodVal');
 const texVal = document.getElementById('texVal');
@@ -1025,14 +1226,14 @@ const texVal = document.getElementById('texVal');
 function applyLod() {
   const dMain = camera.position.distanceTo(PANEL_CENTER);
   setTileRes('main', dMain <= 7 ? 2 : dMain <= 13 ? 1.5 : 1);
-  const dT = camera.position.distanceTo(trendPanel.mesh.position);
-  setTileRes('trend', dT <= 5 ? 2 : dT <= 10 ? 1.5 : 1);
-  const dE = camera.position.distanceTo(envPanel.mesh.position);
-  setTileRes('env', dE <= 5 ? 2 : dE <= 10 ? 1.5 : 1);
+  ALL_TILES.forEach((p) => {
+    const d = camera.position.distanceTo(p.mesh.position);
+    setTileRes(p.spec.id, d <= 5 ? 2 : d <= 10 ? 1.5 : 1);
+  });
   const area = cv.width * cv.height
-    + trendPanel.cv.width * trendPanel.cv.height
-    + envPanel.cv.width * envPanel.cv.height;
-  lodVal.textContent = `${mainRes}x/${trendPanel.scale}x/${envPanel.scale}x`;
+    + ALL_TILES.reduce((sum, p) => sum + p.cv.width * p.cv.height, 0);
+  const scales = ALL_TILES.map((p) => (p.vid?.live ? 'video' : `${p.scale}x`));
+  lodVal.textContent = `${mainRes}x / ${scales.join(' ')}`;
   texVal.textContent = `${(area * 4 / 1048576).toFixed(1)} MB`;
 }
 
@@ -1218,7 +1419,7 @@ function applySceneToggles() {
   grid.visible = document.getElementById('cbGrid').checked;
   // 多屏编排开关（v1.2）：额外面板与假影同显隐
   const multi = document.getElementById('cbMulti')?.checked ?? true;
-  [trendPanel, envPanel].forEach((p) => { p.mesh.visible = multi; p.shadow.visible = multi; });
+  ALL_TILES.forEach((p) => { p.mesh.visible = multi; p.shadow.visible = multi; });
 }
 document.getElementById('cbPillar').addEventListener('change', () => { applySceneToggles(); occDirty = true; });
 document.getElementById('cbCloud').addEventListener('change', applySceneToggles);
@@ -1346,8 +1547,7 @@ function pickAny(e) {
   ray.setFromCamera(pn, camera);
   const list = [
     { key: 'main', mesh: panelMesh, w: PW, h: PH },
-    { key: 'trend', mesh: trendPanel.mesh, w: trendPanel.spec.w, h: trendPanel.spec.h },
-    { key: 'env', mesh: envPanel.mesh, w: envPanel.spec.w, h: envPanel.spec.h },
+    ...ALL_TILES.map((p) => ({ key: p.spec.id, mesh: p.mesh, w: p.spec.w, h: p.spec.h })),
   ].filter((t) => t.mesh.visible);
   const hs = ray.intersectObjects(list.map((t) => t.mesh), false);
   if (!hs.length) return null;
@@ -1383,7 +1583,10 @@ function setHover(key, kpi) {
 //   默认：自由平面跟手（过面板中心、法向朝相机的平面）
 //   Alt ：锁 Z 贴墙移动（沿墙 X/Y）    Shift：0.1m 网格吸附
 let drag = null;               // { key, plane, offset, lockZ }
-const TILE_MESH = (key) => (key === 'main' ? panelMesh : key === 'trend' ? trendPanel.mesh : envPanel.mesh);
+const TILE_MESH = (key) => (key === 'main' ? panelMesh
+  : key === 'trend' ? trendPanel.mesh
+    : key === 'env' ? envPanel.mesh
+      : key === 'image' ? imagePanel.mesh : videoPanel.mesh);
 function rayOnPlane(e, plane) {
   const r = renderer.domElement.getBoundingClientRect();
   pn.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -1455,6 +1658,19 @@ function syncArrange() {
 }));
 selTile.addEventListener('change', syncArrange);
 syncArrange();
+// 五屏全景机位（5 屏 + 灯带全入画；取景经屏幕投影核算，避开右栏控制区）
+function goWideCam() {
+  camera.position.set(0.15, 2.45, 4.30);
+  controls.target.set(0.35, 1.62, WALL_Z + 0.02);
+  controls.update();
+  occDirty = true; refreshOcclusion();
+}
+// 图片 / 视频资源接线（URL 留空 → 回退样例图 / 占位源）
+document.getElementById('inImg').addEventListener('change', (e) => applyImageUrl(e.target.value.trim()));
+document.getElementById('inVid').addEventListener('change', (e) => applyVideoUrl(e.target.value.trim()));
+document.getElementById('btnVid').addEventListener('click', toggleVideo);
+document.getElementById('btnWide').addEventListener('click', goWideCam);
+redrawTile('image'); redrawTile('video');   // 首帧（样例海报 / 占位动画）
 
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (drag) { moveDrag(e); return; }              // 拖拽中：只改位置，不做 hover
@@ -1513,7 +1729,7 @@ function frame() {
 
   // 多屏编排（v1.2）：随模式过渡淡入 + hover 描边 + 距离分级降载（>18m 隐藏，省纹理带宽）
   const multiOn = document.getElementById('cbMulti')?.checked ?? true;
-  [trendPanel, envPanel].forEach((p) => {
+  ALL_TILES.forEach((p) => {
     p.mat.opacity = fade;
     const near = camera.position.distanceTo(p.mesh.position) <= 18;
     const on = multiOn && near && mode !== 'hud';   // HUD 模式：3D 屏隐藏，由对应 DOM 卡替代
@@ -1523,6 +1739,7 @@ function frame() {
     p.shadow.position.set(p.mesh.position.x, 0.012, p.mesh.position.z + (p.spec.shadowOff || 0.34));
     p.outline.material.opacity += ((p.hover ? 1 : 0) - p.outline.material.opacity) * Math.min(1, dt * 12);
   });
+  driveVideo(now);                                 // 视频屏：真实帧上传 / 占位动画 10fps
 
   if (mode === 'billboard') {
     panelMesh.quaternion.copy(camera.quaternion);
@@ -1610,6 +1827,8 @@ window.__proto = {
     return { x: (m.x * .5 + .5) * innerWidth, y: (-m.y * .5 + .5) * innerHeight };
   },
   tilePos: (key) => { const p = TILE_MESH(key).position; return { x: p.x, y: p.y, z: p.z }; },
+  tileKeys: () => ['main', ...ALL_TILES.map((p) => p.spec.id)],
+  applyImageUrl, applyVideoUrl, toggleVideo, goWideCam,
   goVerifyCam: () => document.getElementById('btnCam').click(),
   staleSeconds: () => (eng.state === 'offline' ? (performance.now() - eng.staleSince) / 1000 : 0),
   snapshot: () => { renderer.render(scene, camera); return renderer.domElement.toDataURL('image/png'); },
