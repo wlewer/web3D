@@ -140,7 +140,7 @@ export function PanelInspector({
               min={0.2}
               max={6}
               step={0.05}
-              addonBefore="宽"
+              prefix="宽"
               onChange={(v) => num(v, (n) => onPatch({ size: { w: n, h: Number((n * aspect).toFixed(3)) } }))}
             />
             <span className="sc-hint">
@@ -184,7 +184,7 @@ export function PanelInspector({
               size="small"
               value={panel.rotationY ?? 0}
               step={15}
-              addonAfter="°"
+              suffix="°"
               onChange={(v) => num(v, (n) => onPatch({ rotationY: Number(normalizePanelYaw(n).toFixed(2)) }))}
             />
           </div>
@@ -281,7 +281,7 @@ export function PanelInspector({
             value={binding.refreshMs}
             min={2000}
             step={1000}
-            addonAfter="ms"
+            suffix="ms"
             onChange={(v) => num(v, (n) => patchBinding({ refreshMs: Math.round(n) }))}
           />
         </div>
