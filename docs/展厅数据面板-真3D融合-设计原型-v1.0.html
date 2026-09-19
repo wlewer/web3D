@@ -79,28 +79,28 @@
   .hint b{color:var(--cyan)}
   .hint .dim{color:var(--sub)}
 
-  #hudCard{position:absolute;width:288px;pointer-events:none;z-index:15;display:none;opacity:0;
+  .hudcard{position:absolute;width:288px;pointer-events:none;z-index:15;display:none;opacity:0;
     transition:opacity .2s;border-radius:12px;overflow:hidden;border:1px solid rgba(56,208,255,.45);
     background:linear-gradient(180deg,rgba(10,18,34,.95),rgba(8,14,26,.92));
     box-shadow:0 14px 40px rgba(0,0,0,.5)}
-  #hudCard .hd{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line)}
-  #hudCard .hd i{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
-  #hudCard .hd i.stale{background:#6b7688;box-shadow:none}
-  #hudCard .hd i.alarm{background:var(--alarm);box-shadow:0 0 8px var(--alarm)}
-  #hudCard .hd span{font-size:12px;font-weight:600}
-  #hudCard .hd em{margin-left:auto;font-style:normal;font-size:10px;color:var(--sub)}
-  #hudCard .badge{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid;margin-left:6px}
-  #hudCard .badge--live{color:#8ff0c4;border-color:rgba(61,220,151,.6)}
-  #hudCard .badge--demo{color:#ffd08a;border-color:rgba(255,182,72,.7)}
-  #hudCard .badge--alarm{color:#ffb199;border-color:rgba(255,124,69,.8)}
-  #hudCard .badge--offline{color:#9aa6c2;border-color:rgba(139,152,184,.55)}
-  #hudCard .bd{padding:10px}
-  #hudCard .kpis{display:flex;gap:8px}
-  #hudCard .kpi{flex:1;background:rgba(56,208,255,.06);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
-  #hudCard .kpi u{display:block;text-decoration:none;font-size:10px;color:var(--sub)}
-  #hudCard .kpi b{font-size:19px;font-variant-numeric:tabular-nums;color:#dff6ff}
-  #hudCard .kpi b.over{color:#ff9f43}
-  #hudCard .src{font-size:10px;color:var(--sub);margin-top:8px}
+  .hudcard .hd{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line)}
+  .hudcard .hd i{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .hudcard .hd i.stale{background:#6b7688;box-shadow:none}
+  .hudcard .hd i.alarm{background:var(--alarm);box-shadow:0 0 8px var(--alarm)}
+  .hudcard .hd span{font-size:12px;font-weight:600}
+  .hudcard .hd em{margin-left:auto;font-style:normal;font-size:10px;color:var(--sub)}
+  .hudcard .badge{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid;margin-left:6px}
+  .hudcard .badge--live{color:#8ff0c4;border-color:rgba(61,220,151,.6)}
+  .hudcard .badge--demo{color:#ffd08a;border-color:rgba(255,182,72,.7)}
+  .hudcard .badge--alarm{color:#ffb199;border-color:rgba(255,124,69,.8)}
+  .hudcard .badge--offline{color:#9aa6c2;border-color:rgba(139,152,184,.55)}
+  .hudcard .bd{padding:10px}
+  .hudcard .kpis{display:flex;gap:8px}
+  .hudcard .kpi{flex:1;background:rgba(56,208,255,.06);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+  .hudcard .kpi u{display:block;text-decoration:none;font-size:10px;color:var(--sub)}
+  .hudcard .kpi b{font-size:19px;font-variant-numeric:tabular-nums;color:#dff6ff}
+  .hudcard .kpi b.over{color:#ff9f43}
+  .hudcard .src{font-size:10px;color:var(--sub);margin-top:8px}
 
   #shot{position:absolute;inset:0;background:rgba(4,7,13,.86);z-index:40;display:none;align-items:center;justify-content:center}
   #shot .box{max-width:86vw;max-height:86vh;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0a1020}
@@ -181,7 +181,8 @@
     </div>
     <button class="btn" id="btnShot">📸 截取画布对比（证明是否真融入）</button>
     <button class="btn btn--ghost" id="btnCam">🎯 复位 2m 验收机位</button>
-    <div class="mini">相机距面板 <b id="distVal">--</b>（验收 2m 清晰可读）</div>
+    <div class="mini">相机距面板 <b id="distVal">--</b>（验收 2m 清晰可读）<br>
+      贴图档位 <b id="lodVal">--</b> · 纹理预算 <b id="texVal">--</b></div>
   </div>
 
   <div class="sec">
@@ -202,8 +203,8 @@
   </div>
 </div>
 
-<!-- HUD 对比卡（现状技术：DOM 浮层 + 每帧投影） -->
-<div id="hudCard">
+<!-- HUD 对比卡（现状技术：DOM 浮层 + 每帧投影）——三屏各一张，公平对比 -->
+<div class="hudcard" id="hudCard">
   <div class="hd"><i id="hudDot"></i><span>展陈实时态势</span>
     <span class="badge badge--live" id="hudBadge">实时</span>
     <em id="hudTime">--:--:--</em></div>
@@ -214,6 +215,25 @@
       <div class="kpi"><u>能耗 kW</u><b id="hudE">--</b></div>
     </div>
     <div class="src" id="hudSrc">温控系统 · 实时</div>
+  </div>
+</div>
+
+<div class="hudcard" id="hudTrend" style="width:214px">
+  <div class="hd"><i id="hudTrendDot"></i><span>在馆人数趋势</span>
+    <span class="badge badge--live" id="hudTrendBadge">实时</span></div>
+  <div class="bd">
+    <div class="kpis">
+      <div class="kpi"><u>当前 / 涨跌</u><b id="hudTrendV">--</b></div>
+    </div>
+    <div class="src" id="hudTrendSrc">闸机系统 · 实时</div>
+  </div>
+</div>
+
+<div class="hudcard" id="hudEnv" style="width:208px">
+  <div class="hd"><i id="hudEnvDot"></i><span>环境品质</span>
+    <span class="badge badge--live" id="hudEnvBadge">实时</span></div>
+  <div class="bd">
+    <div class="src" id="hudEnvRows">--</div>
   </div>
 </div>
 
@@ -331,13 +351,14 @@ scene.add(ring);
 // 遮挡立柱：默认机位下压住面板右侧（遮挡率由射线采样实测，验收 ≥20%）
 const pillar = new THREE.Group();
 const pillarMat = new THREE.MeshStandardMaterial({ color: 0x22304c, roughness: .7, metalness: .2 });
-const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.5, 0.16), pillarMat);  // 细柱：只遮面板右侧 ~1/4（v1.0 已确认取景）
-p1.position.y = 1.25;
+const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.15, 2.24, 0.15), pillarMat);  // 细柱：只遮面板右侧 ~1/4
+p1.position.y = 1.12;
 pillar.add(p1);
-const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.1, 0.36), pillarMat);
-p2.position.y = 2.55;
+const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.34), pillarMat);
+p2.position.y = 2.29;
 pillar.add(p2);
-pillar.position.set(-0.02, 0, -1.35);  // 随主面板左移，保持「遮主面板右侧 ~1/4」（留 ≥20% 余量）
+// 取景微调：柱身改细降高（不再贯穿画面）+ 靠近相机（z -1.25）保住投影遮挡率
+pillar.position.set(-0.02, 0, -1.25);
 scene.add(pillar);
 
 // 3DGS 点云（诚实模拟：透明 + depthWrite:false，与 Spark SplatMesh 一致）
@@ -508,7 +529,7 @@ const CH_Y = 176, CH_H = 96, CH_W = 496;
 
 function drawPanel() {
   const c = ctx;
-  c.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  c.setTransform(mainRes, 0, 0, mainRes, 0, 0);   // 随贴图档位缩放（设计坐标不变）
   c.clearRect(0, 0, PW, PH);
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
 
@@ -689,9 +710,10 @@ s.onload = () => { initChart(); drawPanel(); texture.needsUpdate = true; };
 document.head.appendChild(s);
 
 // ── 贴图 / 平面 / 面板组（世界坐标锚定；@2x 贴图保证 2m 可读）─────────────
-const texture = new THREE.CanvasTexture(cv);
+let texture = new THREE.CanvasTexture(cv);          // v1.3：可重建（贴图档位动态升降）
 texture.colorSpace = THREE.SRGBColorSpace;
 texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+let mainRes = SCALE;                                // 主面板当前渲染分辨率档（@x）
 
 // ==========================================================================
 // v1.2：多面板编排 / 假影贴地 / 环境光一致性（对齐底模移植清单 1-4）
@@ -773,12 +795,12 @@ function makePanel(spec) {
   out.renderOrder = 999;
   out.position.z = -0.004;
   mesh.add(out);
-  // 屏体金属边框（实物感：不透明实体先渲染，面板贴片再盖上去）
+  // 屏体金属边框（实物感：加厚到 0.048m 边、0.02m 机身；不透明实体先渲染，面板贴片再盖上去）
   const bezel = new THREE.Mesh(
-    new THREE.BoxGeometry(wm + 0.024, hm + 0.024, 0.014),
+    new THREE.BoxGeometry(wm + 0.048, hm + 0.048, 0.02),
     new THREE.MeshStandardMaterial({ color: 0x1b2333, roughness: .45, metalness: .65 }),
   );
-  bezel.position.z = -0.009;
+  bezel.position.z = -0.013;
   mesh.add(bezel);
   const shadow = makeShadow(wm, hm);
   shadow.position.set(spec.pos[0], 0.012, spec.pos[2] + (spec.shadowOff || 0.34));
@@ -786,7 +808,7 @@ function makePanel(spec) {
   scene.add(shadow);
   return {
     spec, cv: pcanvas, ctx: pctx, texture: ptex, mesh, mat, outline: out, shadow,
-    hit: { tabs: [] }, chart: null, chartCv: null, hover: false, fade: 1,
+    hit: { tabs: [] }, chart: null, chartCv: null, hover: false, fade: 1, scale,
   };
 }
 /** 描边贴图按面板宽高比生成（非方形面板不被拉伸） */
@@ -864,7 +886,7 @@ function ensureTrendChart() {
 }
 function drawTrendPanel(p) {
   const c = p.ctx, W = p.spec.w, H = p.spec.h;
-  c.setTransform(2, 0, 0, 2, 0, 0);
+  c.setTransform(p.scale, 0, 0, p.scale, 0, 0);   // 随贴图档位缩放
   c.clearRect(0, 0, W, H);
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
   panelFrame(c, W, H);
@@ -918,7 +940,7 @@ const envPanel = makePanel({
 });
 function drawEnvPanel(p) {
   const c = p.ctx, W = p.spec.w, H = p.spec.h;
-  c.setTransform(2, 0, 0, 2, 0, 0);
+  c.setTransform(p.scale, 0, 0, p.scale, 0, 0);   // 随贴图档位缩放
   c.clearRect(0, 0, W, H);
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
   panelFrame(c, W, H);
@@ -971,6 +993,49 @@ function drawExtraPanels() {
   envPanel.texture.needsUpdate = true;
 }
 
+// ── 贴图档位动态（LOD）：近处 2x 保 2m 可读、远处降档省纹理带宽 ──────────────
+function setTileRes(key, s) {
+  if (key === 'main') {
+    if (mainRes === s) return;
+    mainRes = s;
+    cv.width = Math.round(PW * s); cv.height = Math.round(PH * s);
+    const nt = new THREE.CanvasTexture(cv);
+    nt.colorSpace = THREE.SRGBColorSpace;
+    nt.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    texture.dispose();
+    texture = nt; panelMat.map = nt; panelMat.needsUpdate = true;
+    drawPanel(); texture.needsUpdate = true;
+    return;
+  }
+  const p = key === 'trend' ? trendPanel : envPanel;
+  if (p.scale === s) return;
+  p.scale = s;
+  p.cv.width = Math.round(p.spec.w * s); p.cv.height = Math.round(p.spec.h * s);
+  const nt = new THREE.CanvasTexture(p.cv);
+  nt.colorSpace = THREE.SRGBColorSpace;
+  nt.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  p.texture.dispose();
+  p.texture = nt; p.mat.map = nt; p.mat.needsUpdate = true;
+  if (p.chart) p.chart.resize({ width: 336 * s, height: 96 * s, devicePixelRatio: 1 });
+  drawExtraPanels();
+}
+const lodVal = document.getElementById('lodVal');
+const texVal = document.getElementById('texVal');
+/** 每 0.5s（与 fps 节流同拍）：按相机距离选档 + 刷新纹理预算读数 */
+function applyLod() {
+  const dMain = camera.position.distanceTo(PANEL_CENTER);
+  setTileRes('main', dMain <= 7 ? 2 : dMain <= 13 ? 1.5 : 1);
+  const dT = camera.position.distanceTo(trendPanel.mesh.position);
+  setTileRes('trend', dT <= 5 ? 2 : dT <= 10 ? 1.5 : 1);
+  const dE = camera.position.distanceTo(envPanel.mesh.position);
+  setTileRes('env', dE <= 5 ? 2 : dE <= 10 ? 1.5 : 1);
+  const area = cv.width * cv.height
+    + trendPanel.cv.width * trendPanel.cv.height
+    + envPanel.cv.width * envPanel.cv.height;
+  lodVal.textContent = `${mainRes}x/${trendPanel.scale}x/${envPanel.scale}x`;
+  texVal.textContent = `${(area * 4 / 1048576).toFixed(1)} MB`;
+}
+
 const PW_M = 0.78, PH_M = PW_M * PH / PW;      // 世界尺寸（米）—— 与场景 1:1
 const panelMat = new THREE.MeshBasicMaterial({
   map: texture, transparent: true,
@@ -984,12 +1049,12 @@ const PANEL_CENTER = new THREE.Vector3(-0.30, 1.62, WALL_Z + 0.02);
 panelMesh.position.copy(PANEL_CENTER);
 scene.add(panelMesh);
 
-// 主面板屏体金属边框（与额外面板同款实物感）
+// 主面板屏体金属边框（与额外面板同款实物感，加厚版）
 const mainBezel = new THREE.Mesh(
-  new THREE.BoxGeometry(PW_M + 0.024, PH_M + 0.024, 0.014),
+  new THREE.BoxGeometry(PW_M + 0.048, PH_M + 0.048, 0.02),
   new THREE.MeshStandardMaterial({ color: 0x1b2333, roughness: .45, metalness: .65 }),
 );
-mainBezel.position.z = -0.009;
+mainBezel.position.z = -0.013;
 panelMesh.add(mainBezel);
 
 // hover 高亮描边（真 3D 描边贴片，非 DOM；挂面板下随姿态移动）
@@ -1070,6 +1135,12 @@ const hudCard = document.getElementById('hudCard');
 const hudBadge = document.getElementById('hudBadge');
 const hudDot = document.getElementById('hudDot');
 const hudSrc = document.getElementById('hudSrc');
+/** HUD 三卡：每块 3D 屏配一张对应 DOM 卡（公平对比，不再只比主面板） */
+const HUD_CARDS = [
+  { key: 'main', el: hudCard, w: 288, h: 60 },
+  { key: 'trend', el: document.getElementById('hudTrend'), w: 214, h: 46 },
+  { key: 'env', el: document.getElementById('hudEnv'), w: 208, h: 46 },
+];
 function syncHud() {
   const st = eng.state;
   document.getElementById('hudT').textContent = `${metricValue('temp').toFixed(1)}℃`;
@@ -1084,6 +1155,22 @@ function syncHud() {
   document.getElementById('hudT').classList.toggle('over', over('temp'));
   document.getElementById('hudP').classList.toggle('over', over('people'));
   document.getElementById('hudE').classList.toggle('over', over('energy'));
+  // 趋势卡（人数 + 涨跌）
+  const cur = metricValue('people');
+  const prev = (eng.hist.people.at(-2) || [0, cur])[1];
+  const dv = cur - prev;
+  document.getElementById('hudTrendV').textContent = `${Math.round(cur)}（${dv >= 0 ? '▲' : '▼'}${Math.abs(dv).toFixed(0)}）`;
+  document.getElementById('hudTrendBadge').textContent = capsule().text;
+  document.getElementById('hudTrendBadge').className = `badge badge--${st}`;
+  document.getElementById('hudTrendDot').className = hudDot.className;
+  // 环境卡（四指标一行）
+  const t = metricValue('temp'), ppl = Math.round(metricValue('people'));
+  document.getElementById('hudEnvRows').innerHTML =
+    `温度 ${t.toFixed(1)}℃ · 湿度 ${(46 + Math.sin(performance.now() / 21000) * 6).toFixed(0)}%<br>` +
+    `CO₂ ${430 + Math.round(ppl * 2.4)}ppm · PM2.5 ${12 + Math.round(Math.abs(Math.sin(performance.now() / 37000)) * 9)}μg/m³`;
+  document.getElementById('hudEnvBadge').textContent = capsule().text;
+  document.getElementById('hudEnvBadge').className = `badge badge--${st}`;
+  document.getElementById('hudEnvDot').className = hudDot.className;
 }
 
 // ── 模式说明 / 硬差异 facts ───────────────────────────────────────────────
@@ -1107,7 +1194,7 @@ function renderFacts() {
     `真透视变形 ${y(f.persp)}　进画布截图 ${y(f.shot)}<br>` +
     `<span style="opacity:.75">点云遮挡：<span class="no">✘</span>（3DGS 不写深度，物理上不可达）</span>`;
   hint.innerHTML = HINTS[mode];
-  hudCard.style.display = mode === 'hud' ? 'block' : 'none';
+  HUD_CARDS.forEach((c) => { c.el.style.display = mode === 'hud' ? 'block' : 'none'; });
   applySceneToggles();
 }
 
@@ -1429,7 +1516,7 @@ function frame() {
   [trendPanel, envPanel].forEach((p) => {
     p.mat.opacity = fade;
     const near = camera.position.distanceTo(p.mesh.position) <= 18;
-    const on = multiOn && near;
+    const on = multiOn && near && mode !== 'hud';   // HUD 模式：3D 屏隐藏，由对应 DOM 卡替代
     p.mesh.visible = on;
     p.shadow.visible = on;
     // 假影跟随（拖拽面板时影子同移，保持「站得住」）
@@ -1445,15 +1532,20 @@ function frame() {
   }
 
   if (mode === 'hud') {
-    v.copy(panelMesh.position).project(camera);
-    const sx = (v.x * .5 + .5) * innerWidth, sy = (-v.y * .5 + .5) * innerHeight;
-    const dist = camera.position.distanceTo(panelMesh.position);
-    const k = Math.max(.7, Math.min(1.25, 4 / Math.max(1, dist)));
-    hudCard.style.left = `${sx - 144 * k}px`;
-    hudCard.style.top = `${sy - 60 * k}px`;
-    hudCard.style.transform = `scale(${k})`;
-    hudCard.style.transformOrigin = 'top left';
-    hudCard.style.opacity = v.z < 1 ? '1' : '0';
+    // 三卡各自投影到对应 3D 屏位置（现状技术：DOM 浮层 + 每帧 project，三屏都参与对比）
+    const posOf = { main: panelMesh.position, trend: trendPanel.mesh.position, env: envPanel.mesh.position };
+    HUD_CARDS.forEach(({ key, el, w, h }) => {
+      const pos = posOf[key];
+      v.copy(pos).project(camera);
+      const sx = (v.x * .5 + .5) * innerWidth, sy = (-v.y * .5 + .5) * innerHeight;
+      const dist = camera.position.distanceTo(pos);
+      const k = Math.max(.7, Math.min(1.25, 4 / Math.max(1, dist)));
+      el.style.left = `${sx - (w / 2) * k}px`;
+      el.style.top = `${sy - h * k}px`;
+      el.style.transform = `scale(${k})`;
+      el.style.transformOrigin = 'top left';
+      el.style.opacity = v.z < 1 ? '1' : '0';
+    });
     panelMesh.visible = false;
     callout.visible = leader.visible = false;
   } else {
@@ -1475,6 +1567,7 @@ function frame() {
   if (fpsAcc > .5) {
     fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps`;
     distVal.textContent = `${camera.position.distanceTo(PANEL_CENTER).toFixed(2)} m`;
+    applyLod();                                  // 贴图档位 + 纹理预算（每 0.5s 评估）
     fpsAcc = 0; fpsN = 0;
   }
   refreshOcclusion();
