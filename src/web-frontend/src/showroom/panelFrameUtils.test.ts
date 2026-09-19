@@ -86,7 +86,8 @@ describe('永久失败语义（403/404 → PanelFrameHTTPError，上层据此停
       throw new Error('应当抛出');
     } catch (e) {
       expect(e).toBeInstanceOf(PanelFrameHTTPError);
-      expect((e as PanelFrameHTTPError).status).toBe(status);
+      // 动态 import 的解构绑定是「值」不是「类型」→ 用 InstanceType<typeof …> 取实例类型
+      expect((e as InstanceType<typeof PanelFrameHTTPError>).status).toBe(status);
     }
   });
 

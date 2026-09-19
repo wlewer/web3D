@@ -66,6 +66,15 @@ const DESIGN: Record<PanelComponent, { w: number; h: number }> = {
   table: { w: 480, h: 320 },
 };
 
+/**
+ * 组件设计宽高比（高 / 宽）——编辑器检查器据此显示「自动高度」并把 size.h 派生写回。
+ * ★ 与 DESIGN 表同源：要改比例只改 DESIGN 一处。
+ */
+export function panelDesignAspect(component: PanelComponent): number {
+  const d = DESIGN[component];
+  return d.h / d.w;
+}
+
 /** LOD 档位（按相机距离选渲染分辨率；远处降档省纹理带宽与显存） */
 const LOD_STEPS: Array<{ maxDist: number; scale: number }> = [
   { maxDist: 6, scale: 2 },

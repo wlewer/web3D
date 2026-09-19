@@ -86,13 +86,21 @@ describe('sanitizePanels —— 面板归一', () => {
     expect(b.binding.refreshMs).toBe(5000);
   });
 
-  it('组件与锚点兜底：非 line 一律 kpi；锚点非法/缺失 → [0,1,0]；instanceId 非字符串 → null', () => {
-    const [a] = sanitizePanels([validPanel({ component: 'weird', anchor: 'bad', instanceId: 7 })]);
-    expect(a.component).toBe('kpi');
+  it('组件白名单（kpi/line/table/status 三方同名单）：合法保留、未识别降级 kpi', () => {
+    for (const c of ['kpi', 'line', 'table', 'status'] as const) {
+      const [p] = sanitizePanels([validPanel({ component: c })]);
+      // ★ 回归保护：table/status 曾被旧白名单**静默降级为 kpi**（编辑器选了表格、展厅出指标卡）
+      expect(p.component).toBe(c);
+    }
+    const [bad] = sanitizePanels([validPanel({ component: 'weird' })]);
+    expect(bad.component).toBe('kpi');
+  });
+
+  it('锚点兜底：非法/缺失 → [0,1,0]；instanceId 非字符串 → null；字符串数字锚点可解析', () => {
+    const [a] = sanitizePanels([validPanel({ anchor: 'bad', instanceId: 7 })]);
     expect(a.anchor).toEqual([0, 1, 0]);
     expect(a.instanceId).toBeNull();
-    const [b] = sanitizePanels([validPanel({ component: 'line', anchor: ['1.5', 2, -3.25] })]);
-    expect(b.component).toBe('line');
+    const [b] = sanitizePanels([validPanel({ anchor: ['1.5', 2, -3.25] })]);
     expect(b.anchor).toEqual([1.5, 2, -3.25]);                        // 字符串数字可解析
   });
 

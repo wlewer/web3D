@@ -595,7 +595,16 @@ export const MAX_SCENE_PANELS = 12;
 /** 轮询下限（ms）：低于 2s 的刷新既打厽数据源也无观感收益 */
 export const MIN_PANEL_REFRESH_MS = 2000;
 
-export type ScenePanelComponent = 'kpi' | 'line';
+/**
+ * 面板组件类型。
+ * ★ 三方同名单（新增类型必须**三处同步**）：本文件 / 渲染器 `PanelComponent` /
+ *   后端 `scene_manifest._PANEL_COMPONENTS` —— 任一处漏改，症状是
+ *   「编辑器选了表格，展厅出指标卡」（静默降级，最难查的一类不一致）。
+ */
+export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status';
+
+/** 组件白名单（sanitize 判定用；与上面的类型同源，勿另写一份字面量） */
+const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status'];
 
 /** 面板取数绑定（引用型载荷；fields 即「显示槽位 → 数据 JSON 路径」映射） */
 export interface ScenePanelBinding {
@@ -668,7 +677,10 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         w: Math.max(0.2, Math.min(6, _num3(size.w, 0.6))),
         h: Math.max(0.15, Math.min(4, _num3(size.h, 0.4))),
       },
-      component: p.component === 'line' ? 'line' : 'kpi',
+      // 组件白名单与后端 / 渲染器三方同步；未识别一律降级 kpi（清单不背垃圾）
+      component: SCENE_PANEL_COMPONENTS.includes(p.component as ScenePanelComponent)
+        ? (p.component as ScenePanelComponent)
+        : 'kpi',
       binding: {
         datasourceId,
         fields,

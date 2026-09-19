@@ -15,10 +15,19 @@ import { useEffect, useState } from 'react';
 import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip, message } from 'antd';
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
-import type { ScenePanel, ScenePanelBinding } from '../types';
+import type { ScenePanel, ScenePanelBinding, ScenePanelComponent } from '../types';
+import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
 
 /** 指标字段上限：与 sanitizePanels 的 6 条上限一致（超出的会在 hydrate 时被截断） */
 const MAX_FIELDS = 6;
+
+/** 各组件对字段的消费方式提示（写清「多配了会怎样」，避免运营困惑） */
+const FIELD_HINT: Record<ScenePanelComponent, string> = {
+  kpi: '第 1 个字段为主读数（大字），其余为副行',
+  line: '仅用第 1 个字段画折线（第 2 个起不参与）',
+  table: '逐行显示「显示名 / 值」，最多 6 行',
+  status: '状态条列表，最多显示 4 条',
+};
 
 export function PanelInspector({
   panel,
@@ -45,6 +54,8 @@ export function PanelInspector({
   }, []);
 
   const binding = panel.binding;
+  /** 组件设计宽高比：渲染层按「宽 × 比例」建几何，故高度是派生值（改宽时同步写回 size.h，保持文档自洽） */
+  const aspect = panelDesignAspect(panel.component);
   const patchBinding = (patch: Partial<ScenePanelBinding>) => onPatch({ binding: { ...binding, ...patch } });
   const setField = (i: number, patch: Partial<ScenePanelBinding['fields'][number]>) =>
     patchBinding({ fields: binding.fields.map((f, idx) => (idx === i ? { ...f, ...patch } : f)) });
@@ -106,14 +117,18 @@ export function PanelInspector({
             options={[
               { label: '指标卡', value: 'kpi' },
               { label: '趋势图', value: 'line' },
+              { label: '表格', value: 'table' },
+              { label: '状态列', value: 'status' },
             ]}
             onChange={(v) => onPatch({ component: v as ScenePanel['component'] })}
           />
         </div>
 
+        {/* 尺寸：只让用户改「宽」——高由组件设计比例派生（渲染层按比例建几何，改 h 不会改渲染）；
+            改宽时把派生高写回 size.h，保证文档与渲染自洽（消除「改了高没反应」的死控件） */}
         <div className="sc-field">
           <label>尺寸</label>
-          <div className="sc-rot3">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <InputNumber
               size="small"
               value={panel.size.w}
@@ -121,17 +136,11 @@ export function PanelInspector({
               max={6}
               step={0.05}
               addonBefore="宽"
-              onChange={(v) => num(v, (n) => onPatch({ size: { ...panel.size, w: n } }))}
+              onChange={(v) => num(v, (n) => onPatch({ size: { w: n, h: Number((n * aspect).toFixed(3)) } }))}
             />
-            <InputNumber
-              size="small"
-              value={panel.size.h}
-              min={0.15}
-              max={4}
-              step={0.05}
-              addonBefore="高"
-              onChange={(v) => num(v, (n) => onPatch({ size: { ...panel.size, h: n } }))}
-            />
+            <span className="sc-hint">
+              高 {panel.size.h.toFixed(2)} m（自动 = 宽 × {aspect.toFixed(2)}）
+            </span>
           </div>
         </div>
 
@@ -220,6 +229,7 @@ export function PanelInspector({
             >
               添加字段（{binding.fields.length}/{MAX_FIELDS}）
             </Button>
+            <span className="sc-hint">{FIELD_HINT[panel.component]}</span>
             <span className="sc-hint">字段路径留空的行，重新打开后会被归一清理</span>
           </div>
         </div>
