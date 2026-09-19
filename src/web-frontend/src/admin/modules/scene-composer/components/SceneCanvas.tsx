@@ -27,7 +27,7 @@ import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
 import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
-import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, type ScenePanel } from '../types';
+import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, normalizePanelYaw, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
@@ -1837,12 +1837,22 @@ export function SceneCanvas({
           message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
           return;
         }
+        // 朝向：放置瞬间让面板正面**面向当前视角**——否则贴侧墙的面板会因背面剔除
+        // 直接看不见（用户以为「没放上去」，这是 FrontSide 渲染下最常被误报的「bug」）
+        const camNow = viewerRef.current?.getCamera();
+        let yawDeg = 0;
+        if (camNow) {
+          const dx = camNow.position.x - world[0];
+          const dz = camNow.position.z - world[2];
+          if (Math.hypot(dx, dz) > 1e-3) yawDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
+        }
         const panel: ScenePanel = {
           id: createPanelId(),
           title: `数据面板 ${cur.length + 1}`,
           instanceId: null,
           anchor: [world[0], world[1], world[2]],
           size: { w: 0.66, h: 0.4 },
+          rotationY: Number(normalizePanelYaw(yawDeg).toFixed(1)),
           component: 'kpi',
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };

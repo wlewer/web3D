@@ -256,6 +256,12 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
             fields.append(entry)
 
         refresh_ms = binding.get("refreshMs")
+        # 朝向（度，绕 Y 轴；0=正面朝 +Z）：归一 [0,360)；非法/缺省 → None（前台按 +Z 渲染）
+        # ★ 与前端 types.ts 的 normalizePanelYaw 同语义；前台 side=FrontSide，朝向错了面板会被整块剔除
+        rotation_y_raw = p.get("rotationY")
+        rotation_y: Optional[float] = None
+        if isinstance(rotation_y_raw, (int, float)) and not isinstance(rotation_y_raw, bool):
+            rotation_y = round(float(rotation_y_raw) % 360.0, 2)
         item: Dict[str, Any] = {
             "id": pid,
             "title": p.get("title") or None,
@@ -266,6 +272,7 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
                 "w": max(0.1, min(6.0, float((p.get("size") or {}).get("w") or 0.6))),
                 "h": max(0.1, min(4.0, float((p.get("size") or {}).get("h") or 0.4))),
             },
+            "rotationY": rotation_y,
             # —— 绑定引用（白名单键；快照里没有连接明文，只有 id）——
             "binding": {
                 "datasourceId": ds_id,

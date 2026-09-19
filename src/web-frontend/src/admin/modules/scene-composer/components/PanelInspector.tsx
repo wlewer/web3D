@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react';
 import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip, message } from 'antd';
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
-import type { ScenePanel, ScenePanelBinding, ScenePanelComponent } from '../types';
+import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
 import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
 
 /** 指标字段上限：与 sanitizePanels 的 6 条上限一致（超出的会在 hydrate 时被截断） */
@@ -28,6 +28,9 @@ const FIELD_HINT: Record<ScenePanelComponent, string> = {
   table: '逐行显示「显示名 / 值」，最多 6 行',
   status: '状态条列表，最多显示 4 条',
 };
+
+/** 朝向快捷角度（度，绕 Y）：0=+Z 正面 / 90=右墙 / 180=背面 / 270=左墙 */
+const QUICK_YAWS = [0, 90, 180, 270];
 
 export function PanelInspector({
   panel,
@@ -162,6 +165,26 @@ export function PanelInspector({
                 }
               />
             ))}
+          </div>
+        </div>
+
+        {/* 朝向（度，绕 Y）：渲染层 side=FrontSide，朝向不对的面板会被**背面剔除「看不见」** */}
+        <div className="sc-field">
+          <label>朝向</label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+            <Segmented
+              size="small"
+              value={QUICK_YAWS.includes(panel.rotationY ?? 0) ? (panel.rotationY ?? 0) : ''}
+              options={QUICK_YAWS.map((v) => ({ label: `${v}°`, value: v }))}
+              onChange={(v) => num(Number(v), (n) => onPatch({ rotationY: normalizePanelYaw(n) }))}
+            />
+            <InputNumber
+              size="small"
+              value={panel.rotationY ?? 0}
+              step={15}
+              addonAfter="°"
+              onChange={(v) => num(v, (n) => onPatch({ rotationY: Number(normalizePanelYaw(n).toFixed(2)) }))}
+            />
           </div>
         </div>
 

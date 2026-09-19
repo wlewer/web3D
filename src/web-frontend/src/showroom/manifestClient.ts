@@ -146,6 +146,8 @@ export interface ManifestPanel {
   id: string;
   title?: string | null;
   component: 'kpi' | 'line' | 'table' | 'status';
+  /** 正面朝向（度，绕 Y；0=+Z）；null/缺省 = +Z（后端 build_panels 归一后透传） */
+  rotationY?: number | null;
   instanceId: string | null;
   anchor: [number, number, number];
   worldAnchor: [number, number, number];

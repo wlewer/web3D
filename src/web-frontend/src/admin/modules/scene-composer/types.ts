@@ -622,12 +622,40 @@ export interface ScenePanel {
   anchor: Vec3;
   /** 面板世界尺寸（米） */
   size: { w: number; h: number };
+  /**
+   * 正面朝向（绕 Y 轴角度，度；0 = 面向 +Z）。
+   * ★ 为什么必须有：渲染层 side=FrontSide（背面剔除，等同真实海报）——
+   *   贴在侧墙上的面板若朝向不对会被整块剔掉，用户以为是「没放上去」。
+   *   缺省 undefined = +Z；放置工具会自动设为面向当前视角。
+   */
+  rotationY?: number;
   component: ScenePanelComponent;
   binding: ScenePanelBinding;
 }
 
 export function createPanelId(): string {
   return `pnl-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+}
+
+/** 朝向角归一化到 [0, 360)（度）——编辑器输入 / hydrate / 后端 build_panels 三处同语义 */
+export function normalizePanelYaw(deg: number): number {
+  const n = deg % 360;
+  return n < 0 ? n + 360 : n;
+}
+
+/**
+ * 朝向角 → 世界法向（面板正面朝向的单位向量；y 恒 0 = 面板保持竖直）。
+ * 渲染层 surface 模式据此 lookAt 摆正——side=FrontSide，法向即「看得见的那一面」。
+ */
+export function panelNormalOfYaw(deg: number): [number, number, number] {
+  const r = (deg * Math.PI) / 180;
+  // ★ 定点化并把 `-0` 归一为 `0`：cos/sin 在 90° 整数倍处留下 ±1e-16 级尾数，
+  //   toFixed 后会得到 `-0`（Object.is(-0,0)=false），让下游严格比较/快照 diff 出现假不等。
+  const fix = (n: number): number => {
+    const v = Number(n.toFixed(6));
+    return v === 0 ? 0 : v;
+  };
+  return [fix(Math.sin(r)), 0, fix(Math.cos(r))];
 }
 
 const _num3 = (v: unknown, fallback: number): number => {
@@ -664,6 +692,7 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
       .filter((f): f is ScenePanelBinding['fields'][number] => f !== null);
     const size = (p.size ?? {}) as Record<string, unknown>;
     const refreshMsRaw = _num3(binding?.refreshMs, 5000);
+    const yawRaw = _num3(p.rotationY, Number.NaN);
     out.push({
       id,
       title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : undefined,
@@ -677,6 +706,8 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         w: Math.max(0.2, Math.min(6, _num3(size.w, 0.6))),
         h: Math.max(0.15, Math.min(4, _num3(size.h, 0.4))),
       },
+      // 朝向（度）：归一 [0,360)；非法/缺失 → undefined（渲染层按 +Z 处理）
+      rotationY: Number.isFinite(yawRaw) ? Number(normalizePanelYaw(yawRaw).toFixed(2)) : undefined,
       // 组件白名单与后端 / 渲染器三方同步；未识别一律降级 kpi（清单不背垃圾）
       component: SCENE_PANEL_COMPONENTS.includes(p.component as ScenePanelComponent)
         ? (p.component as ScenePanelComponent)

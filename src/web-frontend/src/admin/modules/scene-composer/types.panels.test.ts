@@ -15,6 +15,8 @@ import {
   MAX_SCENE_PANELS,
   MIN_PANEL_REFRESH_MS,
   createPanelId,
+  normalizePanelYaw,
+  panelNormalOfYaw,
   sanitizePanels,
 } from './types';
 
@@ -122,5 +124,31 @@ describe('createPanelId', () => {
     const ids = new Set(Array.from({ length: 50 }, () => createPanelId()));
     expect(ids.size).toBe(50);
     for (const id of ids) expect(id.startsWith('pnl-')).toBe(true);
+  });
+});
+
+describe('面板朝向（rotationY）—— 归一化与法向派生', () => {
+  it('normalizePanelYaw：负角与超 360 都归一 [0,360)（与后端 %360 同语义）', () => {
+    expect(normalizePanelYaw(-90)).toBe(270);
+    expect(normalizePanelYaw(450)).toBe(90);
+    expect(normalizePanelYaw(720)).toBe(0);
+  });
+
+  it('panelNormalOfYaw：0/90/180/270 → +Z/+X/-Z/-X（面板竖直，y 恒 0）', () => {
+    expect(panelNormalOfYaw(0)).toEqual([0, 0, 1]);
+    expect(panelNormalOfYaw(90)).toEqual([1, 0, 0]);
+    expect(panelNormalOfYaw(180)).toEqual([0, 0, -1]);
+    expect(panelNormalOfYaw(270)).toEqual([-1, 0, 0]);
+  });
+
+  it('sanitizePanels：rotationY 归一化落库；缺省/非法 → undefined（渲染层按 +Z，勿落 NaN）', () => {
+    const [a] = sanitizePanels([validPanel({ rotationY: 450 })]);
+    expect(a.rotationY).toBe(90);
+    const [b] = sanitizePanels([validPanel({ rotationY: -0.5 })]);
+    expect(b.rotationY).toBe(359.5);
+    const [c] = sanitizePanels([validPanel({ rotationY: 'bad' })]);
+    expect(c.rotationY).toBeUndefined();
+    const [d] = sanitizePanels([validPanel()]);
+    expect(d.rotationY).toBeUndefined();
   });
 });

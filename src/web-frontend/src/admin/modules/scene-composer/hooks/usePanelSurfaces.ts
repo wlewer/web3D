@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { PanelSurfaceRenderer, type PanelComponent } from '@/showroom/panelSurfaceRenderer';
 import { anchorWorldOf } from '../transformMath';
-import { normalizeTransform, type SceneInstance, type ScenePanel } from '../types';
+import { normalizeTransform, panelNormalOfYaw, type SceneInstance, type ScenePanel } from '../types';
 
 /** 编辑器缺省面板宽度（米）：size.w 非法时的兜底（≈24 寸屏，与原型 0.66m 同档） */
 const DEFAULT_PANEL_W_M = 0.66;
@@ -91,8 +91,10 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
           )
         : (p.anchor as [number, number, number]);
       const worldW = resolveWidthM(p.size);
+      const yaw = p.rotationY ?? 0;
       const fieldLabels = (p.binding?.fields ?? []).map((f) => f.label);
-      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', fieldLabels]);
+      // 结构签名含朝向：法向在 addPanel 时一次性 lookAt 摆正 → 改朝向等价于结构变化（重建贴片）
+      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, fieldLabels]);
       const anchorKey = worldAnchor.join(',');
       const prev = sigRef.current.get(p.id);
 
@@ -104,6 +106,7 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
           component: (p.component ?? 'kpi') as PanelComponent,
           worldW,
           orientation: 'surface',
+          normal: new THREE.Vector3(...panelNormalOfYaw(yaw)),
           anchor: new THREE.Vector3(...worldAnchor),
           instanceId: p.instanceId ?? undefined,
         });

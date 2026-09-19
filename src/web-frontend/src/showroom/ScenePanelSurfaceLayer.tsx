@@ -19,6 +19,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { ManifestPanel } from './manifestClient';
+import { panelNormalOfYaw } from '@/admin/modules/scene-composer/types';
 import { PanelSurfaceRenderer, type PanelComponent, type PanelFrameView } from './panelSurfaceRenderer';
 import {
   PANEL_STALE_AFTER_MS, PanelFrameHTTPError,
@@ -101,10 +102,12 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridg
       worldW: panel.size?.w,
       orientation: 'surface',
       anchor: new THREE.Vector3(panel.worldAnchor[0], panel.worldAnchor[1], panel.worldAnchor[2]),
+      // 朝向：后端 build_panels 归一后透传 rotationY（null/缺省 = +Z）
+      normal: new THREE.Vector3(...panelNormalOfYaw(panel.rotationY ?? 0)),
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
-  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId]);
+  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId, panel.rotationY]);
 
   // 取数轮询（离屏暂停；403/404 永久失败即停）
   useEffect(() => {
