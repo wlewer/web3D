@@ -54,6 +54,10 @@
   .row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--sub);padding:4px 0}
   select.ctl{background:#0d1524;border:1px solid var(--line);border-radius:6px;color:var(--ink);
     font-size:12px;padding:3px 6px;cursor:pointer}
+  input.num{width:62px;background:#0d1524;border:1px solid var(--line);border-radius:6px;color:var(--ink);
+    font-size:12px;padding:3px 6px;font-variant-numeric:tabular-nums}
+  input.num:focus{border-color:var(--cyan-dim)}
+  .row--tight{padding:2px 0;gap:6px}
   select.ctl:hover{border-color:var(--cyan-dim)}
   .kv{font-size:11px;color:var(--sub);line-height:1.8;background:rgba(56,208,255,.04);
     border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:2px}
@@ -178,6 +182,23 @@
     <button class="btn" id="btnShot">📸 截取画布对比（证明是否真融入）</button>
     <button class="btn btn--ghost" id="btnCam">🎯 复位 2m 验收机位</button>
     <div class="mini">相机距面板 <b id="distVal">--</b>（验收 2m 清晰可读）</div>
+  </div>
+
+  <div class="sec">
+    <div class="sec__h">⑤ 面板编排
+      <button class="q" aria-label="面板编排说明">?<span class="tip">在画布上<b>直接拖动面板</b>即可改 xyz：默认自由平面跟手；按住 <b>Alt</b>=锁 Z 贴墙移动，按住 <b>Shift</b>=0.1m 网格吸附。也可在下方输入精确坐标（拖拽实时回填）。</span></button>
+    </div>
+    <div class="row"><span>目标面板</span>
+      <select class="ctl" id="selTile">
+        <option value="main">主看板 · 数据 KPI</option>
+        <option value="trend">趋势卡 · 数据折线</option>
+        <option value="env">环境卡 · 数据列表</option>
+      </select>
+    </div>
+    <div class="row row--tight"><span>X</span><input class="num" id="inX" type="number" step="0.01" />
+      <span>Y</span><input class="num" id="inY" type="number" step="0.01" />
+      <span>Z</span><input class="num" id="inZ" type="number" step="0.01" /></div>
+    <div class="mini">拖拽会同步此坐标并随动重测遮挡率；拖拽时相机自动锁定。</div>
   </div>
 </div>
 
@@ -1270,7 +1291,86 @@ function setHover(key, kpi) {
   drawPanel(); texture.needsUpdate = true;
   drawExtraPanels();
 }
+
+// ── 面板拖拽（编辑器式：直接拖面板改 xyz，对齐真实编辑器的落点链路）─────────
+//   默认：自由平面跟手（过面板中心、法向朝相机的平面）
+//   Alt ：锁 Z 贴墙移动（沿墙 X/Y）    Shift：0.1m 网格吸附
+let drag = null;               // { key, plane, offset, lockZ }
+const TILE_MESH = (key) => (key === 'main' ? panelMesh : key === 'trend' ? trendPanel.mesh : envPanel.mesh);
+function rayOnPlane(e, plane) {
+  const r = renderer.domElement.getBoundingClientRect();
+  pn.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(pn, camera);
+  const out = new THREE.Vector3();
+  return ray.ray.intersectPlane(plane, out) ? out : null;
+}
+function beginDrag(t, e) {
+  const mesh = TILE_MESH(t.key);
+  const camDir = new THREE.Vector3();
+  camera.getWorldDirection(camDir);
+  const normal = e.altKey ? new THREE.Vector3(0, 0, 1) : camDir.clone().negate();
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, mesh.position);
+  const hitP = rayOnPlane(e, plane);
+  if (!hitP) return;
+  drag = { key: t.key, plane, offset: mesh.position.clone().sub(hitP), lockZ: e.altKey ? mesh.position.z : null };
+  controls.enabled = false;                       // 拖面板时锁定相机
+  renderer.domElement.style.cursor = 'grabbing';
+  selTile.value = t.key;
+  syncArrange();
+}
+function moveDrag(e) {
+  if (!drag) return;
+  const p = rayOnPlane(e, drag.plane);
+  if (!p) return;
+  const pos = p.add(drag.offset);
+  if (e.shiftKey) {                               // 0.1m 网格吸附
+    pos.x = Math.round(pos.x * 10) / 10;
+    pos.y = Math.round(pos.y * 10) / 10;
+    pos.z = Math.round(pos.z * 10) / 10;
+  }
+  if (drag.lockZ !== null) pos.z = drag.lockZ;     // Alt：锁 Z 贴墙
+  const mesh = TILE_MESH(drag.key);
+  mesh.position.copy(pos);
+  if (drag.key === 'main') {                      // 主面板：世界坐标锚线与地面光晕跟随
+    anchorLine.position.x = pos.x;
+    pad.position.x = pos.x;
+    pad.position.z = pos.z + 0.35;
+  }
+  occDirty = true;
+  syncArrange();
+}
+function endDrag() {
+  if (!drag) return;
+  drag = null;
+  controls.enabled = true;
+  renderer.domElement.style.cursor = 'grab';
+  occDirty = true;
+  refreshOcclusion();
+}
+const selTile = document.getElementById('selTile');
+const inX = document.getElementById('inX'), inY = document.getElementById('inY'), inZ = document.getElementById('inZ');
+/** 编排区 ↔ 3D 面板坐标双向绑定（拖拽实时回填、输入即刻生效） */
+function syncArrange() {
+  const m = TILE_MESH(selTile.value).position;
+  inX.value = m.x.toFixed(2); inY.value = m.y.toFixed(2); inZ.value = m.z.toFixed(2);
+}
+[inX, inY, inZ].forEach((el, i) => el.addEventListener('change', () => {
+  const v = parseFloat(el.value);
+  if (!Number.isFinite(v)) { syncArrange(); return; }
+  const mesh = TILE_MESH(selTile.value);
+  mesh.position.setComponent(i, v);
+  if (selTile.value === 'main') {
+    anchorLine.position.x = mesh.position.x;
+    pad.position.x = mesh.position.x;
+    pad.position.z = mesh.position.z + 0.35;
+  }
+  occDirty = true; refreshOcclusion(); syncArrange();
+}));
+selTile.addEventListener('change', syncArrange);
+syncArrange();
+
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (drag) { moveDrag(e); return; }              // 拖拽中：只改位置，不做 hover
   const h = pickAny(e);
   renderer.domElement.style.cursor = h ? 'pointer' : 'grab';
   hoverTab = h && h.key === 'main'
@@ -1279,12 +1379,18 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   setHover(h ? h.key : null, h ? kpiAt(h.key, h.design) : null);
 });
 renderer.domElement.addEventListener('pointerleave', () => { hoverTab = null; setHover(null, null); });
-renderer.domElement.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downAt = { x: e.clientX, y: e.clientY };
+  const t = pickAny(e);
+  if (t) beginDrag(t, e);                      // 命中面板 → 直接拖拽（相机锁定）
+});
 renderer.domElement.addEventListener('pointerup', (e) => {
+  const wasDrag = !!drag;
+  endDrag();
   if (!downAt) return;
   const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
-  if (moved > 6) return;                       // 拖拽相机不算点击
+  if (wasDrag || moved > 6) return;             // 拖过面板 / 拖过相机 → 不算点击
   const h = pickAny(e);
   if (!h) return;
   const tab = h.key === 'main'
@@ -1326,6 +1432,8 @@ function frame() {
     const on = multiOn && near;
     p.mesh.visible = on;
     p.shadow.visible = on;
+    // 假影跟随（拖拽面板时影子同移，保持「站得住」）
+    p.shadow.position.set(p.mesh.position.x, 0.012, p.mesh.position.z + (p.spec.shadowOff || 0.34));
     p.outline.material.opacity += ((p.hover ? 1 : 0) - p.outline.material.opacity) * Math.min(1, dt * 12);
   });
 
@@ -1402,6 +1510,13 @@ window.__proto = {
   setMetric: (k) => { chartMetric = k; applyChartOption(false); drawPanel(); texture.needsUpdate = true; },
   occlusion: measureOcclusion,
   camDist: () => camera.position.distanceTo(PANEL_CENTER),
+  /** 面板中心的世界→屏幕坐标（e2e 拖拽/点击定位用） */
+  screenPos: (key) => {
+    const m = (key === 'main' ? PANEL_CENTER.clone() : TILE_MESH(key).position.clone());
+    m.project(camera);
+    return { x: (m.x * .5 + .5) * innerWidth, y: (-m.y * .5 + .5) * innerHeight };
+  },
+  tilePos: (key) => { const p = TILE_MESH(key).position; return { x: p.x, y: p.y, z: p.z }; },
   goVerifyCam: () => document.getElementById('btnCam').click(),
   staleSeconds: () => (eng.state === 'offline' ? (performance.now() - eng.staleSince) / 1000 : 0),
   snapshot: () => { renderer.render(scene, camera); return renderer.domElement.toDataURL('image/png'); },
