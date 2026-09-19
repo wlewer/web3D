@@ -66,6 +66,24 @@ def test_component_whitelist_and_binding_guard():
     assert out[1]["component"] == "kpi"
 
 
+def test_image_panel_without_datasource_is_published():
+    """S3.3 放行规则：有媒体资源（无数据源）的图片面板必须进快照。
+
+    旧规则「缺数据源即剔除」会把图片面板连快照一起丢掉——编辑器配了、展厅里却没有，
+    是「远端症状、本地根因」的典型。无数据源**且**无资源才是真垃圾，仍应剔除。
+    """
+    out = _build([
+        _panel(id="img1", component="image", binding={
+            "datasourceId": "", "fields": [], "refreshMs": 5000, "resource": "/uploads/banner.png",
+        }),
+        _panel(id="img2", component="image", binding={"datasourceId": "", "fields": [], "refreshMs": 5000}),
+        _panel(id="p3"),   # 纯数据源面板照旧放行
+    ])
+    assert [i["id"] for i in out] == ["img1", "p3"]
+    assert out[0]["component"] == "image"
+    assert out[0]["binding"]["resource"] == "/uploads/banner.png"
+
+
 def test_max_panels_guard():
     """数量护栏：超过 MAX_PANELS 直接截断（与前端 MAX_SCENE_PANELS 同值）"""
     out = _build([_panel(id=f"p{i}") for i in range(MAX_PANELS + 3)])

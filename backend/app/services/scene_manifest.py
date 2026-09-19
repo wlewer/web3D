@@ -31,7 +31,7 @@ MANIFEST_VERSION = 3
 # 数据面板上限（同场景；性能护栏，见 docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §5.4）
 MAX_PANELS = 12
 # 面板组件白名单（未识别组件一律降级 kpi——清单不背垃圾，前台不用判脏）
-_PANEL_COMPONENTS = ("kpi", "line", "table", "status")
+_PANEL_COMPONENTS = ("kpi", "line", "table", "status", "image")
 
 
 def _vec3(value: Any, fallback: Optional[List[float]] = None) -> List[float]:
@@ -239,7 +239,11 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
         pid = str(p.get("id") or "").strip()
         binding = p.get("binding") if isinstance(p.get("binding"), dict) else None
         ds_id = str((binding or {}).get("datasourceId") or "").strip()
-        if not pid or not ds_id:
+        # 媒体资源（图片面板用；binding.resource 是既有契约键，前端 ManifestPanelBinding 同名字段）
+        resource = str((binding or {}).get("resource") or "").strip()
+        # ★ 放行规则（2026-09-19 S3.3）：有数据源**或**有媒体资源即保留 ——
+        #   图片面板本就没有数据源，旧规则会把它连同快照一起丢掉（编辑器配了、展厅里没有）。
+        if not pid or (not ds_id and not resource):
             continue
 
         component = p.get("component")
@@ -280,9 +284,8 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
                 "refreshMs": max(2000, min(3600000, int(refresh_ms) if isinstance(refresh_ms, (int, float)) else 5000)),
             },
         }
-        resource = binding.get("resource")
         if resource:
-            item["binding"]["resource"] = str(resource)
+            item["binding"]["resource"] = resource
 
         # —— 世界锚点（前台投影直接用；真源仍是 anchor + 实例变换）——
         inst = by_id.get(str(p.get("instanceId") or ""))

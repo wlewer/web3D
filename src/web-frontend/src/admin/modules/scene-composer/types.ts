@@ -601,16 +601,22 @@ export const MIN_PANEL_REFRESH_MS = 2000;
  *   后端 `scene_manifest._PANEL_COMPONENTS` —— 任一处漏改，症状是
  *   「编辑器选了表格，展厅出指标卡」（静默降级，最难查的一类不一致）。
  */
-export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status';
+export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image';
 
 /** 组件白名单（sanitize 判定用；与上面的类型同源，勿另写一份字面量） */
-const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status'];
+const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status', 'image'];
 
 /** 面板取数绑定（引用型载荷；fields 即「显示槽位 → 数据 JSON 路径」映射） */
 export interface ScenePanelBinding {
   datasourceId: string;
   fields: Array<{ label: string; path: string; unit?: string }>;
   refreshMs: number;
+  /**
+   * 媒体地址（component='image' 用；图片面板不取数）。
+   * 站内相对路径或 https 直链；后端 build_panels 把它作为「有绑定」的放行依据之一
+   * （有数据源**或**有资源 → 进快照），前端 ManifestPanelBinding 同名字段消费。
+   */
+  resource?: string;
 }
 
 export interface ScenePanel {
@@ -693,6 +699,8 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
     const size = (p.size ?? {}) as Record<string, unknown>;
     const refreshMsRaw = _num3(binding?.refreshMs, 5000);
     const yawRaw = _num3(p.rotationY, Number.NaN);
+    // 媒体地址（图片面板）：trim 后为空 → undefined（不落空串，便于前端判别「未配置」）
+    const resourceRaw = typeof binding?.resource === 'string' ? binding.resource.trim() : '';
     out.push({
       id,
       title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : undefined,
@@ -716,6 +724,8 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         datasourceId,
         fields,
         refreshMs: Math.max(MIN_PANEL_REFRESH_MS, Math.round(refreshMsRaw)),
+        // 媒体地址（图片面板）：仅非空才落键（后端 build_panels 同口径透传）
+        ...(resourceRaw ? { resource: resourceRaw } : {}),
       },
     });
   }

@@ -43,6 +43,8 @@ function toView(
   const isDemo = !!frame?.fallback;
   const isStale = !!frame && !isDemo && now - lastOkAt > PANEL_STALE_AFTER_MS;
   let stateText = '实时';
+  // 图片面板不取数：胶囊固定标「图片」，避免显示「实时」暗示有活数据
+  if (panel.component === 'image') stateText = '图片';
   let state: PanelFrameView['state'] = 'live';
   if (isDemo) {
     state = 'demo';
@@ -104,10 +106,12 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridg
       anchor: new THREE.Vector3(panel.worldAnchor[0], panel.worldAnchor[1], panel.worldAnchor[2]),
       // 朝向：后端 build_panels 归一后透传 rotationY（null/缺省 = +Z）
       normal: new THREE.Vector3(...panelNormalOfYaw(panel.rotationY ?? 0)),
+      // 媒体地址（图片面板）：清单 binding.resource 透传
+      mediaUrl: panel.binding?.resource || undefined,
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
-  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId, panel.rotationY]);
+  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId, panel.rotationY, panel.binding?.resource]);
 
   // 取数轮询（离屏暂停；403/404 永久失败即停）
   useEffect(() => {

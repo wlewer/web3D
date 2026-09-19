@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 
 export type PanelOrientation = 'surface' | 'billboard';
-export type PanelComponent = 'kpi' | 'line' | 'table' | 'status';
+export type PanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image';
 export type PanelState = 'live' | 'demo' | 'stale';
 
 export interface PanelSurfaceSpec {
@@ -37,6 +37,8 @@ export interface PanelSurfaceSpec {
   anchor: THREE.Vector3;
   /** 墙面法向（surface 模式），缺省 +Z（锚点即墙面外法向一侧） */
   normal?: THREE.Vector3;
+  /** 媒体地址（component='image' 时生效；站内相对路径或 https 直链，跨域需服务端允许 CORS） */
+  mediaUrl?: string;
   /** 关联商品实例 key（点击面板 → 定位关联商品） */
   instanceId?: string | null;
 }
@@ -64,6 +66,7 @@ const DESIGN: Record<PanelComponent, { w: number; h: number }> = {
   line: { w: 512, h: 288 },
   status: { w: 288, h: 352 },
   table: { w: 480, h: 320 },
+  image: { w: 480, h: 300 },
 };
 
 /**
@@ -100,6 +103,8 @@ interface PanelEntry {
   baseH: number;
   designW: number;
   designH: number;
+  /** 图片组件的异步加载状态（component='image' 时存在） */
+  media?: { url: string; img: HTMLImageElement | null; error: boolean };
 }
 
 function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -176,6 +181,27 @@ export class PanelSurfaceRenderer {
     }
     this.scene.add(mesh);
     this.entries.set(spec.id, entry);
+    // ★ 图片组件：异步加载（跨域自动带 CORS —— 否则 canvas 被污染，WebGL 上传直接失败报安全错误）
+    if (spec.component === 'image' && spec.mediaUrl) {
+      const media = { url: spec.mediaUrl, img: null as HTMLImageElement | null, error: false };
+      entry.media = media;
+      const img = new Image();
+      try {
+        const u = new URL(spec.mediaUrl, window.location.href);
+        if (u.origin !== window.location.origin) img.crossOrigin = 'anonymous';
+      } catch { /* 非法 URL 交给 onerror 兜底 */ }
+      img.onload = () => {
+        if (this.entries.get(spec.id) !== entry) return;   // 已移除/替换 → 丢弃在途结果（防重绘已释放贴片）
+        media.img = img;
+        this.redraw(entry);
+      };
+      img.onerror = () => {
+        if (this.entries.get(spec.id) !== entry) return;
+        media.error = true;
+        this.redraw(entry);
+      };
+      img.src = spec.mediaUrl;
+    }
   }
 
   /** 更新数据视图并重绘（成功取数 / 断连走字 / 演示态 均走这里） */
@@ -290,6 +316,7 @@ export class PanelSurfaceRenderer {
       case 'line': drawLineBody(c, e.designW, e.designH, e.view); break;
       case 'status': drawStatusBody(c, e.designW, e.designH, e.view); break;
       case 'table': drawTableBody(c, e.designW, e.designH, e.view); break;
+      case 'image': drawImageBody(c, e.designW, e.designH, e.media); break;
       default: drawKpiBody(c, e.designW, e.designH, e.view); break;
     }
     e.texture.needsUpdate = true;
@@ -455,6 +482,38 @@ function drawLineBody(c: CanvasRenderingContext2D, W: number, H: number, view: P
     c.fillStyle = '#8b98b8'; c.font = FS(500, 13);
     c.fillText('等待数据…', px + 12, py + 26);
   }
+}
+
+/**
+ * image：媒体贴图（cover 裁切，保持画幅不拉伸）+ 三态兜底（未配置 / 加载中 / 加载失败）。
+ * 加载失败文案同时提示 CORS —— 这是图片面板最常见的线上问题（canvas 污染会导致 WebGL 上传失败）。
+ */
+function drawImageBody(
+  c: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  media?: { url: string; img: HTMLImageElement | null; error: boolean },
+): void {
+  const x = 16, y = 56, w = W - 32, h = H - 72;
+  c.save();
+  roundRect(c, x, y, w, h, 10);
+  c.clip();
+  if (media?.img) {
+    const iw = media.img.naturalWidth || 1, ih = media.img.naturalHeight || 1;
+    const s = Math.max(w / iw, h / ih);              // cover：铺满不拉伸
+    const dw = iw * s, dh = ih * s;
+    c.drawImage(media.img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    c.restore();
+    return;
+  }
+  // 兜底：未配置 / 加载中 / 加载失败
+  c.fillStyle = 'rgba(56,208,255,.05)';
+  c.fillRect(x, y, w, h);
+  c.fillStyle = '#8b98b8';
+  c.font = FS(500, 15);
+  const text = !media?.url ? '未配置图片地址' : media.error ? '图片加载失败（检查地址或跨域 CORS）' : '图片加载中…';
+  c.fillText(text, x + (w - c.measureText(text).width) / 2, y + h / 2 + 5);
+  c.restore();
 }
 
 /** status：多字段列表 + 条形指示 */

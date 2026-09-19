@@ -88,14 +88,30 @@ describe('sanitizePanels —— 面板归一', () => {
     expect(b.binding.refreshMs).toBe(5000);
   });
 
-  it('组件白名单（kpi/line/table/status 三方同名单）：合法保留、未识别降级 kpi', () => {
-    for (const c of ['kpi', 'line', 'table', 'status'] as const) {
+  it('组件白名单（kpi/line/table/status/image 同名单）：合法保留、未识别降级 kpi', () => {
+    for (const c of ['kpi', 'line', 'table', 'status', 'image'] as const) {
       const [p] = sanitizePanels([validPanel({ component: c })]);
       // ★ 回归保护：table/status 曾被旧白名单**静默降级为 kpi**（编辑器选了表格、展厅出指标卡）
       expect(p.component).toBe(c);
     }
     const [bad] = sanitizePanels([validPanel({ component: 'weird' })]);
     expect(bad.component).toBe('kpi');
+  });
+
+  it('媒体地址（binding.resource）：trim 落库；空白/缺省 → undefined（图片面板不落空串）', () => {
+    const [a] = sanitizePanels([
+      validPanel({
+        component: 'image',
+        binding: { datasourceId: '', fields: [], refreshMs: 3000, resource: '  /uploads/a.png  ' },
+      }),
+    ]);
+    expect(a.binding.resource).toBe('/uploads/a.png');
+    const [b] = sanitizePanels([
+      validPanel({ binding: { datasourceId: 'ds-1', fields: [], refreshMs: 3000, resource: '   ' } }),
+    ]);
+    expect(b.binding.resource).toBeUndefined();
+    const [c] = sanitizePanels([validPanel()]);
+    expect(c.binding.resource).toBeUndefined();
   });
 
   it('锚点兜底：非法/缺失 → [0,1,0]；instanceId 非字符串 → null；字符串数字锚点可解析', () => {

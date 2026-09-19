@@ -92,9 +92,10 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
         : (p.anchor as [number, number, number]);
       const worldW = resolveWidthM(p.size);
       const yaw = p.rotationY ?? 0;
+      const mediaUrl = p.binding?.resource ?? '';
       const fieldLabels = (p.binding?.fields ?? []).map((f) => f.label);
-      // 结构签名含朝向：法向在 addPanel 时一次性 lookAt 摆正 → 改朝向等价于结构变化（重建贴片）
-      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, fieldLabels]);
+      // 结构签名含朝向与媒体地址：法向/贴图都在 addPanel 时定死 → 任一变化等价于结构变化（重建贴片）
+      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, mediaUrl, fieldLabels]);
       const anchorKey = worldAnchor.join(',');
       const prev = sigRef.current.get(p.id);
 
@@ -108,6 +109,7 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
           orientation: 'surface',
           normal: new THREE.Vector3(...panelNormalOfYaw(yaw)),
           anchor: new THREE.Vector3(...worldAnchor),
+          mediaUrl: mediaUrl || undefined,
           instanceId: p.instanceId ?? undefined,
         });
         // 编辑态示意视图：字段标签 + 占位值（真实取数归展厅层，这里只做所见即所得）

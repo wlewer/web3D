@@ -27,6 +27,7 @@ const FIELD_HINT: Record<ScenePanelComponent, string> = {
   line: '仅用第 1 个字段画折线（第 2 个起不参与）',
   table: '逐行显示「显示名 / 值」，最多 6 行',
   status: '状态条列表，最多显示 4 条',
+  image: '不取数：显示「图片地址」内容（数据源/字段对图片面板不生效）',
 };
 
 /** 朝向快捷角度（度，绕 Y）：0=+Z 正面 / 90=右墙 / 180=背面 / 270=左墙 */
@@ -122,6 +123,7 @@ export function PanelInspector({
               { label: '趋势图', value: 'line' },
               { label: '表格', value: 'table' },
               { label: '状态列', value: 'status' },
+              { label: '图片', value: 'image' },
             ]}
             onChange={(v) => onPatch({ component: v as ScenePanel['component'] })}
           />
@@ -188,6 +190,21 @@ export function PanelInspector({
           </div>
         </div>
 
+        {/* 图片面板：用「图片地址」替代整组取数配置（不让无意义控件出现，避免死控件/误解） */}
+        {panel.component === 'image' && (
+          <div className="sc-field sc-field--stack">
+            <label>图片</label>
+            <Input
+              value={binding.resource ?? ''}
+              placeholder="站内相对路径（/uploads/xx.png）或 https 直链"
+              onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
+            />
+            <span className="sc-hint">跨域图片需服务端允许 CORS，否则会被浏览器安全策略拦成空白</span>
+          </div>
+        )}
+
+        {panel.component !== 'image' && (
+          <>
         <div className="sc-field">
           <label>数据源</label>
           <Select
@@ -294,6 +311,8 @@ export function PanelInspector({
           </div>
           <span className="sc-hint">登录态实取（/dashboard/frames）；展厅匿名端走 panel-frame 代理</span>
         </div>
+          </>
+        )}
 
         <div className="sc-field">
           <label>删除</label>
