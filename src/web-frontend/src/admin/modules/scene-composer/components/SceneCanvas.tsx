@@ -27,7 +27,7 @@ import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
 import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
-import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, normalizePanelYaw, type ScenePanel } from '../types';
+import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, normalizePanelYaw, panelWorldAnchor, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
@@ -181,6 +181,8 @@ export function SceneCanvas({
   /** ★ 选中航点 id：提升到页面层（工具栏「删除选中航点」需要它），画布内部点选/拖拽仍回写 */
   selectedWaypointId,
   onSelectedWaypointIdChange,
+  /** ★ 选中数据面板 id（S3.4）：非空时挂 XYZ 平移 Gizmo（面板迁移），与实例 Gizmo 互斥 */
+  selectedPanelId,
   /** ★ 数据面板点选回写（S2）：命中面板置 id、命中实例/空白清空——页面层持有，右栏检查器消费 */
   onSelectedPanelIdChange,
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView 实现，工具栏「视角」段控件调用 */
@@ -214,6 +216,8 @@ export function SceneCanvas({
   onSelectedWaypointIdChange: (id: string | null) => void;
   /** ★ 数据面板点选回写（S2；可选：不接面板能力的宿主可不传） */
   onSelectedPanelIdChange?: (id: string | null) => void;
+  /** ★ 选中数据面板 id（S3.4，可选）：非空即挂平移 Gizmo */
+  selectedPanelId?: string | null;
   /** ★ 视角预设注册点：SceneCanvas 写入 frameContentView，工具栏「视角」段调用 */
   viewPresetRef?: React.MutableRefObject<((p: ViewPreset) => boolean) | null>;
 }) {
@@ -418,6 +422,126 @@ export function SceneCanvas({
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
   const { pickPanel } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
+
+  // ── 数据面板平移 Gizmo（S3.4）：选中面板 → 挂 XYZ 手柄，拖拽即改锚点（面板迁移/精调）──
+  //   ★ 独立一个 TransformControls（不复用实例那把）：实例 Gizmo 的事件闭包强绑实例语义
+  //     （instances / getBasis / transformMode），复用会让两套语义互相污染；
+  //     两个 TC 各自只在被 attach 时渲染手柄，互不干扰。
+  const panelTcRef = useRef<TransformControls | null>(null);
+  const panelTcHelperRef = useRef<THREE.Object3D | null>(null);
+  const panelProxyRef = useRef<THREE.Object3D | null>(null);
+  const panelIdRef = useRef<string | null>(null);
+  const panelDraggingRef = useRef(false);
+  const panelMovedRef = useRef(false);
+  panelIdRef.current = selectedPanelId ?? null;   // 事件闭包读最新值（本 effect 空依赖）
+
+  useEffect(() => {
+    if (!ready || !stageRef.current || !viewerRef.current) return;
+    const viewer = viewerRef.current;
+    const scene = viewer.getScene();
+    const camera = viewer.getCamera();
+    const canvas = stageRef.current.querySelector('canvas') as HTMLCanvasElement | undefined;
+    if (!scene || !camera || !canvas) return;
+
+    const proxy = new THREE.Object3D();   // 坐标载体：不参与渲染，只给 TC 挂
+    proxy.visible = false;
+    scene.add(proxy);
+    panelProxyRef.current = proxy;
+
+    const tc = new TransformControls(camera as THREE.Camera, canvas);
+    tc.setSize(0.9);
+    tc.setSpace('world');
+    tc.setMode('translate');   // 面板只做平移：旋转走检查器「朝向」，缩放走「尺寸」
+    const helper = typeof (tc as any).getHelper === 'function'
+      ? ((tc as any).getHelper() as THREE.Object3D)
+      : (tc as unknown as THREE.Object3D);
+    // 与实例 Gizmo 同款精简：摘掉 XY/YZ/XZ 平面手柄与万能球（视觉噪音 + 误触）
+    const planeKill = new Set(['XY', 'YZ', 'XZ', 'XYZE']);
+    const doomed: THREE.Object3D[] = [];
+    helper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
+    doomed.forEach((o) => o.parent?.remove(o));
+    scene.add(helper);
+    panelTcRef.current = tc;
+    panelTcHelperRef.current = helper;
+
+    const setControls = (enabled: boolean) => {
+      const oc = viewer.getOrbitControls?.();
+      if (oc) oc.enabled = enabled;
+    };
+
+    tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
+    tc.addEventListener('dragging-changed', (event: any) => {
+      panelDraggingRef.current = event.value;
+      setControls(!event.value);
+      try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
+    });
+
+    /** 手柄位置 → 写回面板锚点：场景级=世界坐标；挂实例=经 worldToLocal 折回**实例局部** */
+    const writeAnchor = (final: boolean) => {
+      const id = panelIdRef.current;
+      const panel = id ? (docRef.current.panels ?? []).find((p) => p.id === id) : undefined;
+      if (!panel) return;
+      const wp = proxy.position;
+      let anchor: [number, number, number] = [
+        Number(wp.x.toFixed(4)), Number(wp.y.toFixed(4)), Number(wp.z.toFixed(4)),
+      ];
+      if (panel.instanceId) {
+        const local = worldToLocal(panel.instanceId, new THREE.Vector3(wp.x, wp.y, wp.z));
+        if (!local) return;
+        anchor = [Number(local.x.toFixed(4)), Number(local.y.toFixed(4)), Number(local.z.toFixed(4))];
+      }
+      // 拖拽中 silent（不进撤销栈，免得每帧一步）；松手 commit（整段拖拽 = 一步撤销）
+      if (final) {
+        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) }));
+      } else {
+        silent((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) }));
+      }
+    };
+
+    let dragRaf = 0;
+    tc.addEventListener('objectChange', () => {
+      if (!panelDraggingRef.current) return;
+      panelMovedRef.current = true;
+      if (dragRaf) return;
+      dragRaf = requestAnimationFrame(() => { dragRaf = 0; writeAnchor(false); });
+    });
+    const onUp = () => {
+      panelDraggingRef.current = false;
+      setControls(true);
+      if (!panelMovedRef.current) return;   // 纯点击不 commit（不污染撤销栈）
+      panelMovedRef.current = false;
+      writeAnchor(true);
+    };
+    canvas.addEventListener('mouseup', onUp);
+
+    return () => {
+      canvas.removeEventListener('mouseup', onUp);
+      tc.detach();
+      scene.remove(helper);
+      scene.remove(proxy);
+      try { (tc as any).dispose?.(); } catch { /* 旧版无 dispose */ }
+      panelTcRef.current = null;
+      panelTcHelperRef.current = null;
+      panelProxyRef.current = null;
+    };
+  }, [ready, viewerRef, commit, silent, worldToLocal]);
+
+  // 选中面板 → 挂手柄（与实例 Gizmo 互斥）；无选中 / 非 select 工具即收起
+  useEffect(() => {
+    const tc = panelTcRef.current;
+    const proxy = panelProxyRef.current;
+    if (!tc || !proxy) return;
+    const panel = selectedPanelId ? (doc.panels ?? []).find((p) => p.id === selectedPanelId) : undefined;
+    if (!panel || tool !== 'select') {
+      tc.detach();
+      return;
+    }
+    tcRef.current?.detach();   // 互斥：收起实例手柄，避免两个 Gizmo 同屏
+    const w = panelWorldAnchor(panel, doc.instances);
+    proxy.position.set(w[0], w[1], w[2]);
+    tc.attach(proxy);
+  }, [selectedPanelId, tool, ready, doc.panels, doc.instances]);
+
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
 
@@ -816,13 +940,14 @@ export function SceneCanvas({
     // ★ 干净截图：隐藏 Gizmo 后再截（海报里不该有坐标箭头），截完立即恢复
     if (captureRef) {
       captureRef.current = () => {
-        const helper = tcHelperRef.current;
-        const wasVisible = helper?.visible ?? false;
-        if (helper) helper.visible = false;
+        // ★ 干净截图：实例手柄 + 面板手柄都要藏（海报里不该有坐标箭头），截完立即恢复
+        const helpers = [tcHelperRef.current, panelTcHelperRef.current].filter(Boolean) as THREE.Object3D[];
+        const wasVisible = helpers.map((h) => h.visible);
+        helpers.forEach((h) => { h.visible = false; });
         try {
           return viewerRef.current?.screenshot() ?? '';
         } finally {
-          if (helper) helper.visible = wasVisible;
+          helpers.forEach((h, i) => { h.visible = wasVisible[i]; });
         }
       };
     }

@@ -16,8 +16,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { PanelSurfaceRenderer, type PanelComponent } from '@/showroom/panelSurfaceRenderer';
-import { anchorWorldOf } from '../transformMath';
-import { normalizeTransform, panelNormalOfYaw, type SceneInstance, type ScenePanel } from '../types';
+import { panelNormalOfYaw, panelWorldAnchor, type SceneInstance, type ScenePanel } from '../types';
 
 /** 编辑器缺省面板宽度（米）：size.w 非法时的兜底（≈24 寸屏，与原型 0.66m 同档） */
 const DEFAULT_PANEL_W_M = 0.66;
@@ -80,16 +79,8 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
     const seen = new Set<string>();
     for (const p of panels) {
       seen.add(p.id);
-      const inst = p.instanceId ? instances.find((it) => it.instanceId === p.instanceId) : undefined;
-      const t = inst ? normalizeTransform(inst.transform) : null;
-      const worldAnchor: [number, number, number] = t
-        ? anchorWorldOf(
-            { position: t.position, rotation: t.rotation, scale: t.scale },
-            p.anchor as [number, number, number],
-            inst?.model.modelTransform ?? null,
-            inst?.fit.pivot ?? null,
-          )
-        : (p.anchor as [number, number, number]);
+      // 锚点 → 世界坐标：单一真源（与 SceneCanvas 的 Gizmo、展厅预览、发布快照同口径）
+      const worldAnchor = panelWorldAnchor(p, instances);
       const worldW = resolveWidthM(p.size);
       const yaw = p.rotationY ?? 0;
       const mediaUrl = p.binding?.resource ?? '';

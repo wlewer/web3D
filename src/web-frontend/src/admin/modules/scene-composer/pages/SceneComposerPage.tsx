@@ -480,6 +480,7 @@ function ComposerShell() {
               editor={editor}
               selectedWaypointId={selectedWaypointId}
               onSelectedWaypointIdChange={setSelectedWaypointId}
+              selectedPanelId={selectedPanelId}
               onSelectedPanelIdChange={setSelectedPanelId}
               viewPresetRef={viewPresetRef}
             />

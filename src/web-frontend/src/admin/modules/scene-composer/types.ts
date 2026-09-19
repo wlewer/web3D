@@ -12,6 +12,7 @@
  */
 import type { ModelTransformParams } from '@/types/render-config';
 import { parseCameraConfig } from '@/utils/cameraParams';
+import { anchorWorldOf } from './transformMath';
 
 /** 重新导出供 store / 组件引用 */
 export type { ModelTransformParams };
@@ -647,6 +648,26 @@ export function createPanelId(): string {
 export function normalizePanelYaw(deg: number): number {
   const n = deg % 360;
   return n < 0 ? n + 360 : n;
+}
+
+/**
+ * 面板锚点 → 世界坐标（单一真源，S3.4 提取）：
+ *   场景级（instanceId=null）→ anchor 即世界坐标；
+ *   挂实例 → 走 `anchorWorldOf` 全链（摆放 ∘ 资产基准 ∘ 枢轴），与发布口径 / 服务端 local_to_world 同构。
+ * @date 2026-09-19
+ */
+export function panelWorldAnchor(panel: ScenePanel, instances: SceneInstance[]): [number, number, number] {
+  const a = panel.anchor as [number, number, number];
+  if (!panel.instanceId) return [a[0], a[1], a[2]];
+  const inst = instances.find((it) => it.instanceId === panel.instanceId);
+  if (!inst) return [a[0], a[1], a[2]];
+  const t = normalizeTransform(inst.transform);
+  return anchorWorldOf(
+    { position: t.position, rotation: t.rotation, scale: t.scale },
+    a,
+    inst.model.modelTransform ?? null,
+    inst.fit.pivot ?? null,
+  );
 }
 
 /**

@@ -17,7 +17,10 @@ import {
   createPanelId,
   normalizePanelYaw,
   panelNormalOfYaw,
+  panelWorldAnchor,
   sanitizePanels,
+  type SceneInstance,
+  type ScenePanel,
 } from './types';
 
 /** 合法面板草稿（各用例按需覆盖字段） */
@@ -132,6 +135,30 @@ describe('sanitizePanels —— 面板归一', () => {
     expect(a.title).toBeUndefined();
     const [b] = sanitizePanels([validPanel({ title: '  配电实时  ' })]);
     expect(b.title).toBe('配电实时');
+  });
+});
+
+describe('panelWorldAnchor —— 锚点 → 世界坐标（Gizmo/渲染/发布三方共用真源）', () => {
+  const inst = {
+    instanceId: 'inst-1',
+    transform: { position: [1, 1.5, 0], rotation: [0, 0, 0], scale: 2 },
+    model: { modelTransform: null },
+    fit: { pivot: null },
+  } as unknown as SceneInstance;
+
+  it('场景级（instanceId=null）：anchor 即世界坐标，原样返回', () => {
+    const p = { ...validPanel(), instanceId: null, anchor: [1, 2, 3] } as unknown as ScenePanel;
+    expect(panelWorldAnchor(p, [])).toEqual([1, 2, 3]);
+  });
+
+  it('挂实例：走「摆放 ∘ 资产基准 ∘ 枢轴」全链（缩放 2 + 位移 [1,1.5,0]）', () => {
+    const p = { ...validPanel(), instanceId: 'inst-1', anchor: [0.5, 0, 0] } as unknown as ScenePanel;
+    expect(panelWorldAnchor(p, [inst])).toEqual([2, 1.5, 0]);
+  });
+
+  it('实例缺失（尚未挂载/已被删）：退化为 anchor 原值，不抛错（Gizmo 仍可用）', () => {
+    const p = { ...validPanel(), instanceId: 'gone', anchor: [0, 1, 0] } as unknown as ScenePanel;
+    expect(panelWorldAnchor(p, [])).toEqual([0, 1, 0]);
   });
 });
 
