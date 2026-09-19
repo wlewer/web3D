@@ -236,6 +236,12 @@ async def public_scene_ws(
         while True:
             try:
                 msg = await websocket.receive_json()
+            except WebSocketDisconnect:
+                # ★ 客户端已断开：必须**原样上抛**交给外层收尾。
+                #   它也是 Exception 子类——若被下面的「非 JSON 帧」兜底吞掉，
+                #   循环会再次 receive() 永久阻塞（僵尸循环）：生产上空转并发噪声、
+                #   测试里 TestClient 会话关闭死锁（2026-09-19 实测）。
+                raise
             except Exception:  # noqa: BLE001 —— 非 JSON 帧：提示后继续
                 await websocket.send_json({"type": "error", "error": "消息必须是 JSON"})
                 continue
