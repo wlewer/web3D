@@ -242,6 +242,66 @@ def test_sliding_window_limiter():
     assert lim.hit("ip1", now=t0 + 61)         # 窗口滑出 → 恢复放行
 
 
+def test_filter_panel_ids():
+    """P2 WS：快照白名单过滤（保序去重 / 未知拒绝 / 空值跳过）。"""
+    valid, rejected = svc.filter_panel_ids(
+        [{"id": "p1"}, {"id": "p2"}], ["p2", "p1", "p1", "px", "", None],
+    )
+    assert valid == ["p2", "p1"]
+    assert rejected == ["px"]
+
+
+def test_public_ws_handshake_and_subscribe(monkeypatch):
+    """P2 WS：4403/4404 握手拒绝 + subscribe 白名单 ack + 泵首帧。"""
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from app.database import get_db
+    from app.main import app
+
+    async def _gen():
+        yield object()
+
+    app.dependency_overrides[get_db] = _gen
+    client = TestClient(app)
+    try:
+        async def _forbidden(_db, _sid, token=None):
+            raise HTTPException(status_code=403)
+
+        monkeypatch.setattr(svc, "get_public_ws_context", _forbidden)
+        with pytest.raises(WebSocketDisconnect) as ei:
+            with client.websocket_connect("/api/v1/scenes/public/s1/ws"):
+                pass
+        assert ei.value.code == 4403
+
+        async def _none(_db, _sid, token=None):
+            return None
+
+        monkeypatch.setattr(svc, "get_public_ws_context", _none)
+        with pytest.raises(WebSocketDisconnect) as ei2:
+            with client.websocket_connect("/api/v1/scenes/public/s1/ws"):
+                pass
+        assert ei2.value.code == 4404
+
+        async def _ok(_db, _sid, token=None):
+            return {"panel_ids": ["p1", "p2"]}
+
+        async def _frame(_db, _sid, panel_id, token=None):
+            return {"fallback": True, "data": {}, "server_ts": "2026-09-18T00:00:00"}
+
+        monkeypatch.setattr(svc, "get_public_ws_context", _ok)
+        monkeypatch.setattr(svc, "get_public_panel_frame", _frame)
+        with client.websocket_connect("/api/v1/scenes/public/s1/ws") as ws:
+            ws.send_json({"action": "subscribe", "panel_ids": ["p1", "px", "p2"]})
+            ack = ws.receive_json()
+            assert ack == {"type": "subscribed", "panel_ids": ["p1", "p2"], "rejected": ["px"]}
+            first = ws.receive_json()          # 泵 2s 后首帧（p1 在前）
+            assert first["type"] == "frame" and first["panel_id"] == "p1"
+            assert first["data"]["fallback"] is True and first["data"]["server_ts"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
 async def test_save_roundtrip_panels(db):
     scene = Scene(id="s2", name="草稿2", status="draft", version=1)
     db.add(scene)

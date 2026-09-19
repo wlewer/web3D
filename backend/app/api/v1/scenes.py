@@ -24,7 +24,11 @@ from typing import Any, Dict, Optional
 import os
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+import asyncio
+from typing import Any, Dict, Optional
+
+from fastapi import (APIRouter, Depends, File, HTTPException, Query, Request,
+                     Response, UploadFile, WebSocket, WebSocketDisconnect, status)
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -184,6 +188,80 @@ async def get_public_panel_history(
     if result is None:
         raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
     return {"success": True, "data": result}
+
+
+@router.websocket("/public/{scene_id}/ws")
+async def public_scene_ws(
+    websocket: WebSocket,
+    scene_id: str,
+    token: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """已发布场景数据面板实时推送（匿名；协议对齐 /dashboard/ws）。
+
+    握手：场景已发布 + publish_token 匹配（设置后）才 accept；
+    协议：客户端 `{action:"subscribe", panel_ids:[...]}`（白名单过滤，上限 12）/
+    `{action:"ping"}`；服务端每 2s 对订阅面板推 `{type:"frame", panel_id, data}`。
+    """
+    try:
+        ctx = await svc.get_public_ws_context(db, scene_id, token)
+    except HTTPException:
+        await websocket.close(code=4403)
+        return
+    if ctx is None:
+        await websocket.close(code=4404)
+        return
+
+    await websocket.accept()
+    subscribed: list[str] = []
+    pump_task: Optional[asyncio.Task] = None
+
+    async def pump() -> None:
+        """每 2s 轮询全部订阅面板并推送（单面板异常不中断整泵）。"""
+        while True:
+            await asyncio.sleep(2)
+            for pid in subscribed:
+                try:
+                    frame = await svc.get_public_panel_frame(db, scene_id, pid, token)
+                except Exception as e:  # noqa: BLE001 —— 单面板失败推错误帧
+                    logger.warning(f"[ScenesWS] 面板取帧失败 scene={scene_id} panel={pid}: {e}")
+                    frame = None
+                if frame is not None:
+                    try:
+                        await websocket.send_json({"type": "frame", "panel_id": pid, "data": frame})
+                    except Exception:  # noqa: BLE001 —— 发送失败即退出泵
+                        return
+
+    try:
+        while True:
+            try:
+                msg = await websocket.receive_json()
+            except Exception:  # noqa: BLE001 —— 非 JSON 帧：提示后继续
+                await websocket.send_json({"type": "error", "error": "消息必须是 JSON"})
+                continue
+
+            action = (msg or {}).get("action")
+            if action == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+
+            if action == "subscribe":
+                valid, rejected = svc.filter_panel_ids(
+                    [{"id": pid} for pid in ctx["panel_ids"]],
+                    list(msg.get("panel_ids") or []),
+                )
+                subscribed.clear()
+                subscribed.extend(valid[:12])   # 对齐后端 MAX_SCENE_PANELS 上限
+                if pump_task is None and subscribed:
+                    pump_task = asyncio.create_task(pump())
+                await websocket.send_json({
+                    "type": "subscribed", "panel_ids": list(subscribed), "rejected": rejected,
+                })
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if pump_task is not None:
+            pump_task.cancel()
 
 
 @router.get(

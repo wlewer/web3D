@@ -631,3 +631,52 @@ async def get_public_panel_history(
             ],
         })
     return {"series": series, "server_ts": _now().isoformat()}
+
+
+# ==========================================================================
+# 数据面板：匿名 WS 推送（P2 尾巴，协议对齐 /dashboard/ws）
+# ==========================================================================
+def filter_panel_ids(
+    manifest_panels: List[Dict[str, Any]], requested: List[str]
+) -> tuple[List[str], List[str]]:
+    """按发布快照过滤请求的 panel_id（纯函数，便于单测）。
+
+    Returns:
+        (合法且在快照中的 id 列表（保序去重）, 被拒绝的 id 列表)
+    """
+    known = {str(p.get("id")) for p in (manifest_panels or []) if isinstance(p, dict)}
+    valid: List[str] = []
+    rejected: List[str] = []
+    for pid in requested or []:
+        pid = str(pid or "").strip()
+        if not pid:
+            continue
+        if pid in known and pid not in valid:
+            valid.append(pid)
+        elif pid not in known:
+            rejected.append(pid)
+    return valid, rejected
+
+
+async def get_public_ws_context(
+    db: AsyncSession, scene_id: str, token: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """匿名 WS 连接准入校验（握手一次性；泵内取帧仍走 get_public_panel_frame 全闸）。
+
+    Returns:
+        {"panel_ids": 快照内全部合法面板 id}；场景不可匿名读 → None（close 4404）；
+        令牌不匹配 → HTTPException(403)（handler 转 close 4403）。
+    """
+    published = await get_published_manifest(db, scene_id)
+    if published is None:
+        return None
+    scene = await db.get(Scene, scene_id)
+    required_token = (scene.publish_token if scene else None) or None
+    if required_token and not secrets.compare_digest(str(token or "").strip(), required_token):
+        raise HTTPException(status_code=403, detail="面板取数令牌无效或已过期")
+    manifest = published.get("data") or {}
+    panel_ids = [
+        str(p.get("id")) for p in (manifest.get("panels") or [])
+        if isinstance(p, dict) and str(p.get("id") or "").strip()
+    ]
+    return {"panel_ids": panel_ids}
