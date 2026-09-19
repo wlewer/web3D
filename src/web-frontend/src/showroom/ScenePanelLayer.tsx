@@ -15,6 +15,9 @@
  *
  * 网络失败降级：保留上一帧继续显示（陈旧数据也比空白好），不打断轮询。
  *
+ * ⚠ 2026-09-19 S1 起本层已被真 3D 层 `ScenePanelSurfaceLayer` 取代（ShowroomPage 不再引用），
+ *   仅作回退保留；其取数工具已抽到 `panelFrameUtils.ts`，**删除本文件时无需迁移任何逻辑**。
+ *
  * @date 2026-09-18
  */
 import { useEffect, useRef, useState } from 'react';

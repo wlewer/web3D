@@ -203,7 +203,7 @@ export class PanelSurfaceRenderer {
       e.mesh.visible = dist <= MAX_VISIBLE_DISTANCE_M;
       if (!e.mesh.visible) return;
       if (e.spec.orientation === 'billboard') e.mesh.quaternion.copy(camera.quaternion);
-      const target = (LOD_STEPS.find((s) => dist <= s.maxDist) ?? LOD_STEPS[LOD_STEPS.length - 1]).scale;
+      const target = pickScale(dist, e.scale);
       if (target !== e.scale) this.setScale(e, target);
     });
   }
@@ -278,6 +278,18 @@ export class PanelSurfaceRenderer {
 
 function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
+}
+
+/**
+ * 档位选择（带滞后）：降档阈值放宽 25%、升档阈值不变
+ * —— 避免相机停在临界距离时反复重建 canvas/纹理（质量审查 P1）
+ */
+function pickScale(dist: number, current: number): number {
+  for (const s of LOD_STEPS) {
+    const th = s.maxDist * (s.scale < current ? 1.25 : 1);
+    if (dist <= th) return s.scale;
+  }
+  return LOD_STEPS[LOD_STEPS.length - 1].scale;
 }
 
 /** 四态配色：live 青 / demo 橙 / stale 灰（越限橙红由调用方在 values 里体现数值即可） */

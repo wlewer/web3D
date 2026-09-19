@@ -1,0 +1,114 @@
+/**
+ * 展厅数据面板 · 取数公共工具（DOM 层与真 3D 层共用）
+ * ============================================================================
+ * 抽取自 `ScenePanelLayer` / `ScenePanelSurfaceLayer` 的重复实现（2026-09-19 质量审查）。
+ * 契约与后端一致：
+ *   · 匿名白名单代理 `GET /api/v1/scenes/public/{sceneId}/panel-frame`
+ *   · 历史回填 `GET …/panel-history?minutes=5`
+ *   · 断连判定 `STALE_AFTER_MS`；403/404 视为永久失败（停轮询）
+ *   · 分享链接 `?pt=` → publish_token（场景设置令牌后必须携带）
+ */
+import { buildApiUrl } from '@/utils/apiConfig';
+
+/** 匿名取帧令牌：展厅分享链接 ?pt=…（未设置令牌的场景不校验） */
+export const PANEL_PUBLISH_TOKEN = (() => {
+  try {
+    return new URLSearchParams(window.location.search).get('pt') || '';
+  } catch {
+    return '';
+  }
+})();
+
+/** 断连判定阈值（ms）：超时未续帧 →「数据已过期 mm:ss」并冻结上一帧 */
+export const PANEL_STALE_AFTER_MS = 5000;
+
+export interface PanelFramePayload {
+  data: Record<string, unknown> | null;
+  raw: Record<string, unknown> | null;
+  fallback: boolean;
+  error: string | null;
+  updated_at: string | null;
+  server_ts?: string | null;
+}
+
+export interface PanelHistorySeries {
+  label: string;
+  path: string;
+  unit?: string | null;
+  points: { ts: string | null; value: number }[];
+}
+
+/** 永久性失败（区别于网络抖动）：404=面板/场景不存在，403=令牌无效 */
+export class PanelFrameHTTPError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+/** 点路径取值（与后端 resolve_json_path 同语义） */
+export function readPath(obj: unknown, path: string): unknown {
+  let cur: unknown = obj;
+  for (const seg of path.split('.')) {
+    if (!seg) continue;
+    if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+/** 值格式化（含单位；空值 → —） */
+export function formatPanelValue(v: unknown, unit?: string): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'number') {
+    const text = Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 2 : 1);
+    return unit ? `${text} ${unit}` : text;
+  }
+  const n = Number(v);
+  if (Number.isFinite(n)) return unit ? `${n.toFixed(2)} ${unit}` : String(v);
+  return `${v}${unit ? ` ${unit}` : ''}`;
+}
+
+/** mm:ss（过期走字） */
+export function formatStaleClock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** 取一帧（匿名白名单代理；404/403 → PanelFrameHTTPError） */
+export async function fetchPanelFrame(
+  sceneId: string, panelId: string, signal?: AbortSignal,
+): Promise<PanelFramePayload | null> {
+  const qs = new URLSearchParams({ panel_id: panelId });
+  if (PANEL_PUBLISH_TOKEN) qs.set('token', PANEL_PUBLISH_TOKEN);
+  const resp = await fetch(
+    buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?${qs.toString()}`),
+    { signal },
+  );
+  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
+  const payload = (await resp.json()) as { data?: PanelFramePayload };
+  return payload?.data ?? null;
+}
+
+/** 取历史序列（P2 回填：最近 N 分钟，缺省 5） */
+export async function fetchPanelHistory(
+  sceneId: string, panelId: string, minutes = 5, signal?: AbortSignal,
+): Promise<PanelHistorySeries[] | null> {
+  const qs = new URLSearchParams({ panel_id: panelId, minutes: String(minutes) });
+  if (PANEL_PUBLISH_TOKEN) qs.set('token', PANEL_PUBLISH_TOKEN);
+  const resp = await fetch(
+    buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-history?${qs.toString()}`),
+    { signal },
+  );
+  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
+  const payload = (await resp.json()) as { data?: { series?: PanelHistorySeries[] } };
+  return payload?.data?.series ?? null;
+}

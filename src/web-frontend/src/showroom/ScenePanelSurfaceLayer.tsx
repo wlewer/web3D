@@ -6,7 +6,7 @@
  * 取数语义完全保留（同一套后端契约）：
  *   · 匿名白名单代理 panel-frame 轮询（间隔 max(2s, binding.refreshMs)）
  *   · 永不白屏：fallback 帧 → 「演示数据」；403/404 永久失败 → 停轮询 + 冻结上一帧
- *   · 断连：STALE_AFTER_MS 无续帧 → 「数据已过期 mm:ss」（1s 走字）
+ *   · 断连：PANEL_STALE_AFTER_MS 无续帧 → 「数据已过期 mm:ss」（1s 走字）
  *   · 历史回填：line 面板挂载时一次拉最近 5 分钟
  *   · 离屏暂停取数（相机背面 / 超距）
  * 交互：点击面板 → 定位关联商品（raycast 命中真 3D 平面）
@@ -18,112 +18,29 @@ import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
-import { buildApiUrl } from '@/utils/apiConfig';
 import type { ManifestPanel } from './manifestClient';
 import { PanelSurfaceRenderer, type PanelComponent, type PanelFrameView } from './panelSurfaceRenderer';
-
-/** 匿名取帧令牌：展厅分享链接 ?pt=…（场景设置 publish_token 后必须携带，未设置不校验） */
-const PUBLISH_TOKEN = (() => {
-  try {
-    return new URLSearchParams(window.location.search).get('pt') || '';
-  } catch {
-    return '';
-  }
-})();
-
-/** 断连判定阈值：超时未续帧 →「数据已过期」并冻结上一帧 */
-const STALE_AFTER_MS = 5000;
+import {
+  PANEL_STALE_AFTER_MS, PanelFrameHTTPError,
+  fetchPanelFrame, fetchPanelHistory, formatPanelValue, formatStaleClock, readPath,
+  type PanelFramePayload,
+} from './panelFrameUtils';
 
 /** 离屏护栏：超过该距离暂停取数（渲染层同样在 30m 外隐藏） */
 const MAX_FETCH_DISTANCE_M = 30;
 
-interface FramePayload {
-  data: Record<string, unknown> | null;
-  raw: Record<string, unknown> | null;
-  fallback: boolean;
-  error: string | null;
-  updated_at: string | null;
-  server_ts?: string | null;
-}
-
-interface HistorySeries {
-  label: string;
-  path: string;
-  unit?: string | null;
-  points: { ts: string | null; value: number }[];
-}
-
-/** 永久性失败（区别于网络抖动）：404=面板/场景不存在，403=令牌无效 */
-class PanelFrameHTTPError extends Error {
-  status: number;
-  constructor(status: number) {
-    super(`HTTP ${status}`);
-    this.status = status;
-  }
-}
-
-function readPath(obj: unknown, path: string): unknown {
-  let cur: unknown = obj;
-  for (const seg of path.split('.')) {
-    if (!seg) continue;
-    if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
-      cur = (cur as Record<string, unknown>)[seg];
-    } else if (Array.isArray(cur)) {
-      const idx = Number(seg);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
-      cur = cur[idx];
-    } else {
-      return undefined;
-    }
-  }
-  return cur;
-}
-
-function formatValue(v: unknown, unit?: string): string {
-  if (v === null || v === undefined || v === '') return '—';
-  if (typeof v === 'number') {
-    const text = Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 2 : 1);
-    return unit ? `${text} ${unit}` : text;
-  }
-  const n = Number(v);
-  if (Number.isFinite(n)) return unit ? `${n.toFixed(2)} ${unit}` : String(v);
-  return `${v}${unit ? ` ${unit}` : ''}`;
-}
-
-async function fetchPanelFrame(sceneId: string, panelId: string, signal?: AbortSignal): Promise<FramePayload | null> {
-  const qs = new URLSearchParams({ panel_id: panelId });
-  if (PUBLISH_TOKEN) qs.set('token', PUBLISH_TOKEN);
-  const resp = await fetch(buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?${qs.toString()}`), { signal });
-  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
-  const payload = (await resp.json()) as { data?: FramePayload };
-  return payload?.data ?? null;
-}
-
-async function fetchPanelHistory(sceneId: string, panelId: string, signal?: AbortSignal): Promise<HistorySeries[] | null> {
-  const qs = new URLSearchParams({ panel_id: panelId, minutes: '5' });
-  if (PUBLISH_TOKEN) qs.set('token', PUBLISH_TOKEN);
-  const resp = await fetch(buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-history?${qs.toString()}`), { signal });
-  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
-  const payload = (await resp.json()) as { data?: { series?: HistorySeries[] } };
-  return payload?.data?.series ?? null;
-}
-
-function formatStale(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
 
 /** 把帧 + 断连状态折算成渲染层视图（渲染层不碰网络/时间语义） */
 function toView(
   panel: ManifestPanel,
-  frame: FramePayload | null,
+  frame: PanelFramePayload | null,
   history: number[],
   lastOkAt: number,
   now: number,
   active: boolean,
 ): PanelFrameView {
   const isDemo = !!frame?.fallback;
-  const isStale = !!frame && !isDemo && now - lastOkAt > STALE_AFTER_MS;
+  const isStale = !!frame && !isDemo && now - lastOkAt > PANEL_STALE_AFTER_MS;
   let stateText = '实时';
   let state: PanelFrameView['state'] = 'live';
   if (isDemo) {
@@ -131,7 +48,7 @@ function toView(
     stateText = '演示数据';
   } else if (isStale) {
     state = 'stale';
-    stateText = `数据已过期 ${formatStale(now - lastOkAt)}`;
+    stateText = `数据已过期 ${formatStaleClock(now - lastOkAt)}`;
   } else if (frame?.updated_at) {
     const t = new Date(frame.server_ts || frame.updated_at);
     stateText = Number.isNaN(t.getTime()) ? '实时' : `更新 ${t.toLocaleTimeString('zh-CN', { hour12: false })}`;
@@ -139,7 +56,7 @@ function toView(
   const values = (panel.binding?.fields ?? []).map((f) => {
     const mapped = frame?.data ? readPath(frame.data, f.label) : undefined;
     const raw = mapped !== undefined && mapped !== null ? mapped : frame?.raw ? readPath(frame.raw, f.path) : undefined;
-    return { label: f.label, value: formatValue(raw, f.unit) };
+    return { label: f.label, value: formatPanelValue(raw, f.unit) };
   });
   return {
     state,
@@ -161,7 +78,7 @@ interface PanelBridgeProps {
 
 /** 单面板桥接：负责取数 + 把状态推给真 3D 渲染层（不产出 DOM） */
 function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridgeProps) {
-  const [frame, setFrame] = useState<FramePayload | null>(null);
+  const [frame, setFrame] = useState<PanelFramePayload | null>(null);
   const [history, setHistory] = useState<number[]>([]);
   const historyRef = useRef<number[]>([]);
   const lastOkAtRef = useRef<number>(Date.now());
@@ -234,7 +151,7 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridg
   useEffect(() => {
     if (panel.component !== 'line') return;
     const ctrl = new AbortController();
-    fetchPanelHistory(sceneId, panel.id, ctrl.signal)
+    fetchPanelHistory(sceneId, panel.id, 5, ctrl.signal)
       .then((series) => {
         if (!series?.length) return;
         const primary = panel.binding.fields[0];
@@ -340,10 +257,11 @@ export function ScenePanelSurfaceLayer({
       ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
       ray.setFromCamera(ndc, cam);
       const hit = rendererRef.current?.pick(ray);
+      if (hit) ev.stopPropagation();               // 命中面板：阻止场景自身的选择逻辑双触发
       if (hit?.instanceId) onFocusProduct(hit.instanceId);
     };
-    el.addEventListener('pointerup', onUp);
-    return () => el.removeEventListener('pointerup', onUp);
+    el.addEventListener('pointerup', onUp, true);   // capture 阶段：先于场景监听处理
+    return () => el.removeEventListener('pointerup', onUp, true);
   }, [ready, onFocusProduct, containerRef, viewerRef]);
 
   if (panels.length === 0) return null;
