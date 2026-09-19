@@ -1,7 +1,8 @@
 # MEMORY — 跨会话长期事实（CodeBuddy 必读）
 
 > 每次会话先读本文件 + 最新 daily log + 总纲 `docs/项目执行总纲/项目执行框架总纲-v2.1.md`。
-> 结束前在当天 `YYYY-MM-DD.md` 末尾追加「## 交接记录」并 `git add .codebuddy/memory/ && git commit`。
+> 结束前在当天 `YYYY-MM-DD.md` 末尾追加「## 交接记录」。
+> ⚠️ `.codebuddy/memory/` 已被 `.gitignore:171` 忽略（2026-09-19 实测）：**新建的** daily 文件不可追踪（如 `2026-09-19.md`）；但**早于该规则已跟踪**的文件（`MEMORY.md`、`2026-09-18.md` 及更早）仍是跟踪态，可正常 `git add` 指定文件提交。批量 `git add .codebuddy/memory/` 会因含未跟踪的忽略文件而整体报错 → 请**按文件名逐个 add**。
 
 ## 技术栈与目录
 - React18+TS5+Vite5+AntD5+Zustand + 多引擎 3D + FastAPI/SQLAlchemy2.0 async；dev=SQLite，prod=PostgreSQL。
@@ -86,3 +87,9 @@
 - `RoomPanel` 右栏**只能有两个页签**（默认机位 / 自动巡航）：AntD Tabs 在这两个已占满宽度，**再加第三个页签会被折叠进 ··· 溢出菜单**，直接遮挡「自动巡航」→ 用户判定为不可接受回归。面板类编辑入口一律另找位置（独立抽屉 / 左栏 / 工具栏）。
 - **用户不接受「HUD/DOM 浮层式伪 3D」**：场景内数据面板必须真 3D 世界坐标贴片（CanvasTexture→Plane 路线，见 `docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md` §11）。UI/交互方案须先出原型确认，别直接写实现。
 - 对**真实场景**做写入型验证后必须回滚；优先用一次性临时场景（发布校验可能 400 中断脚本，导致脏数据残留——09-18 已踩）。
+
+## 场景发布口径与数据现状(09-19)
+- **发布阻断真源** = 后端 `backend/app/services/scene_manifest.py::validate_for_publish`，只拦 4 类：缺房间 / 无商品 / 未落热点 / 编号重复（文案缺失不拦，避免运营被卡死）。
+- 前端同口径实现：`scene-composer/types.ts` 的 `HealthIssue.publishBlocking` 标记 + `publishGate()` 分流（blocking→发布前就地拦下并切右栏「场景体检」；前端独有项如「引用已删模型」只做二次确认，避免前端比后端严）。**改任一侧必须同步 `publishGate.test.ts`**（口径漂移防线）。
+- **端到端验证已通过**（09-19）：真实公网数据源 → 面板 → 发布 → **匿名 `?pt=` 令牌取数拿真实值（fallback:false）**；临时场景/数据源用完即删。
+- **场景数据现状**：`大佛寺空间`(ad221af8…) = room + 4 实例，可作验证供体；`画板 5` / `郴州别墅` **DB 实例为 0** → 直接点发布会 400「场景内没有商品实例」，需先补商品。
