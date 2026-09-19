@@ -891,6 +891,15 @@ export interface HealthIssue {
   level: 'error' | 'warn';
   instanceId?: string;
   message: string;
+  /**
+   * ★ 与服务端 `validate_for_publish` 的**阻断级判据同口径**（S2.7）。
+   *
+   * 为什么需要单独标记：服务端发布校验只拦 4 类（缺房间 / 无商品 / 未落热点 / 编号重复），
+   * 而体检清单里另有「引用已删模型」这类**前端独有**的 error（服务端不拦）。
+   * 发布前预检若把两者一视同仁，就会拦下服务端本可发布的场景（前端比后端严 = 行为回归）。
+   * 因此：`publishBlocking: true` → 预检直接拦下；前端独有 error → 仅风险确认（用户可继续）。
+   */
+  publishBlocking?: boolean;
 }
 
 /**
@@ -921,7 +930,7 @@ export function checkSceneHealth(
     !!knownModelIds && !!modelId && modelId !== 'room-test' && !knownModelIds.has(modelId);
 
   if (!doc.room) {
-    issues.push({ level: 'error', message: '未选择空间底模，中栏无法渲染空间' });
+    issues.push({ level: 'error', message: '未选择空间底模，中栏无法渲染空间', publishBlocking: true });
   } else {
     if (isMissing(doc.room.model.modelId)) {
       issues.push({
@@ -934,7 +943,13 @@ export function checkSceneHealth(
     }
   }
   if (doc.instances.length === 0) {
-    issues.push({ level: 'warn', message: '场景内还没有商品实例' });
+    // ★ 口径对齐（S2.7）：服务端 validate_for_publish 对「无商品」是**阻断**，
+    //   前端原先标 warn（右栏还显示"阻断项检查通过，可发布"）→ 点发布必吃 400「场景内没有商品实例」。
+    issues.push({
+      level: 'error',
+      message: '场景内还没有商品实例——请先从左栏添加商品',
+      publishBlocking: true,
+    });
   }
   const seqSet = new Set<number>();
   doc.instances.forEach((inst, i) => {
@@ -946,10 +961,16 @@ export function checkSceneHealth(
       });
     }
     if (!inst.hotspot) {
-      issues.push({ level: 'error', instanceId: inst.instanceId, message: `「${inst.alias}」未落热点，前台中栏不会出现编号 ${i + 1}` });
+      issues.push({ level: 'error', instanceId: inst.instanceId, message: `「${inst.alias}」未落热点，前台中栏不会出现编号 ${i + 1}`, publishBlocking: true });
     } else {
       if (seqSet.has(inst.hotspot.seq)) {
-        issues.push({ level: 'warn', instanceId: inst.instanceId, message: `编号 ${inst.hotspot.seq} 重复` });
+        // ★ 口径对齐（S2.7）：服务端对编号重复同样是**阻断**（「编号 N 重复占用」）
+        issues.push({
+          level: 'error',
+          instanceId: inst.instanceId,
+          message: `编号 ${inst.hotspot.seq} 重复占用——同一编号在前台只能对应一个商品`,
+          publishBlocking: true,
+        });
       }
       seqSet.add(inst.hotspot.seq);
     }
@@ -969,6 +990,32 @@ export function checkSceneHealth(
 
   issues.push(...checkCruiseTrackHealth(doc));
   return issues;
+}
+
+/** 发布前闸门结论：blocking=必须修（服务端同口径）；risks=前端独有风险（确认后可继续） */
+export interface PublishGate {
+  blocking: string[];
+  risks: string[];
+}
+
+/**
+ * ★ 发布前闸门（S2.7）：把服务端 `validate_for_publish` 的判据**前移**到编辑器。
+ *
+ * 背景（用户实测数据）：画板 5 / 郴州别墅的实例数为 0，点发布直接吃 400「场景内没有商品实例」，
+ * 而当时右栏体检还写着"阻断项检查通过，可发布到前台"——**前后端口径不一致**造成的体验裂缝。
+ *
+ * 判据来源：`checkSceneHealth` 的 error 项，按 `publishBlocking` 分流（见 HealthIssue 注释）。
+ * - blocking 非空 → 不调发布接口，就地引导修复（省一次必然失败的请求 + 说清缺什么）
+ * - 只有 risks → 二次确认（保留用户决策权：模型已删这类问题服务端不拦）
+ *
+ * ★ 单一真源：本函数不重复实现任何矩阵/字段判据，只做分流——口径永远由 checkSceneHealth 决定。
+ */
+export function publishGate(issues: HealthIssue[]): PublishGate {
+  const errors = issues.filter((it) => it.level === 'error');
+  return {
+    blocking: errors.filter((it) => it.publishBlocking).map((it) => it.message),
+    risks: errors.filter((it) => !it.publishBlocking).map((it) => it.message),
+  };
 }
 
 /** 站姿眼高参考（米）：轨道水平跨度低于它，基本等于"原地打转" */

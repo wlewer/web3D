@@ -31,7 +31,7 @@ import { ModelPickerDrawer } from '../components/ModelPickerDrawer';
 import { CreateCanvasModal } from '../components/CreateCanvasModal';
 import { fetchModels, uploadNoteImage } from '../api';
 import { compressDataUrl, dataUrlToFile } from '../imageCompress';
-import { cameraPoseFromModel, createInstance } from '../types';
+import { cameraPoseFromModel, checkSceneHealth, createInstance, publishGate } from '../types';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { InstanceTransform, ModelRef } from '../types';
 import { sceneApi } from '../api';
@@ -93,6 +93,7 @@ function readPublishedToken(sceneId: string): string {
 function ComposerShell() {
   const {
     doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId, selectSeq,
+    libraryModelIds, select,
     publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -185,17 +186,52 @@ function ComposerShell() {
   /**
    * 发布：先 flush 再体检式发布（由 useSceneSession.publish 保证「服务端版本 = 前端最新态」）。
    * 失败必须**留在本页**并列出阻断项，不得打开预览（规范 §3.1「发布失败不得打开预览」）。
+   *
+   * ★ S2.7 发布体检前移：点击即先跑 `publishGate`（与服务端 validate_for_publish 同口径）——
+   *   有阻断项就地拦下并引导修复，不再"打了请求才拿到 400"；只有前端独有风险项时二次确认。
    */
   const handlePublish = () => {
     if (!sceneId) {
       message.info('当前是本地草稿（未连接服务端），无法发布');
       return;
     }
+    // 判据由 checkSceneHealth 单一真源给出；publishGate 只做「服务端口径 / 前端额外风险」分流
+    const gate = publishGate(checkSceneHealth(doc, libraryModelIds));
+    if (gate.blocking.length) {
+      select(null);   // 顺手取消选中：右栏回到「场景体检」清单，可逐条「去修复」直达设置
+      Modal.error({
+        title: '发布前检查未通过',
+        width: 520,
+        content: (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <ul style={{ paddingInlineStart: 18, margin: 0 }}>
+              {gate.blocking.map((p) => <li key={p}>{p}</li>)}
+            </ul>
+            <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+              已切到右栏「场景体检」——每条都能一键跳到对应设置。
+            </span>
+          </div>
+        ),
+        okText: '知道了',
+      });
+      return;
+    }
+    const risky = gate.risks.length > 0;
     Modal.confirm({
-      title: '发布到前台展厅？',
-      content: '将生成发布快照，前台 /showroom 立即读取本次配置。',
-      okText: '发布',
-      cancelText: '取消',
+      title: risky ? '存在风险项，仍要发布？' : '发布到前台展厅？',
+      width: risky ? 520 : 416,
+      content: risky ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <ul style={{ paddingInlineStart: 18, margin: 0 }}>
+            {gate.risks.map((p) => <li key={p}>{p}</li>)}
+          </ul>
+          <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+            这类问题服务端不拦截，但前台访客可能看到缺件或加载失败。
+          </span>
+        </div>
+      ) : '将生成发布快照，前台 /showroom 立即读取本次配置。',
+      okText: risky ? '仍要发布' : '发布',
+      cancelText: risky ? '先去修复' : '取消',
       onOk: async () => {
         setPublishing(true);
         try {
