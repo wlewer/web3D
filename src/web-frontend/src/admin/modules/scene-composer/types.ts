@@ -640,8 +640,18 @@ export interface ScenePanel {
   binding: ScenePanelBinding;
 }
 
+/**
+ * 同毫秒内自增序号（36^3 循环）。
+ * ★ 为什么需要它：原实现只用 `Date.now() + 1e4 随机`，同毫秒只有 1 万种取值 ——
+ *   同一批生成 50 个 id 就有 ~11% 概率撞号（单测"靠运气过"，2026-09-19 实测复现）。
+ *   序号保证**会话内确定性唯一**，随机尾再兜住跨会话同毫秒的极小概率。
+ */
+let panelIdSeq = 0;
+
 export function createPanelId(): string {
-  return `pnl-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+  panelIdSeq = (panelIdSeq + 1) % 46656;   // 36^3
+  const rand = Math.floor(Math.random() * 46656).toString(36).padStart(3, '0');
+  return `pnl-${Date.now().toString(36)}-${panelIdSeq.toString(36).padStart(3, '0')}${rand}`;
 }
 
 /** 朝向角归一化到 [0, 360)（度）——编辑器输入 / hydrate / 后端 build_panels 三处同语义 */

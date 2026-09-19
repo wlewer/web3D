@@ -16,6 +16,7 @@ import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
+import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
 import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
 
 /** 指标字段上限：与 sanitizePanels 的 6 条上限一致（超出的会在 hydrate 时被截断） */
@@ -45,6 +46,8 @@ export function PanelInspector({
   const [dsOptions, setDsOptions] = useState<DatasourceOption[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [testText, setTestText] = useState<{ ok: boolean; text: string } | null>(null);
+  /** 当前套用的模板 id（仅用于展示建议字段；**不落库** —— 面板不引用模板，契约①） */
+  const [tplId, setTplId] = useState('');
 
   // 数据源下拉：进入时取一次；失败降级为空列表（当前 id 仍直显，不阻塞编辑）
   useEffect(() => {
@@ -102,6 +105,39 @@ export function PanelInspector({
             <Tag color="blue">数据面板</Tag>
             <span className="sc-hint">{panel.instanceId ? '挂在商品（局部坐标）' : '场景级（世界坐标）'}</span>
           </div>
+        </div>
+
+        {/* 模板（P1）：一键套用版式 —— 只换「组件/尺寸/标题」，锚点、朝向、数据源、已填字段全部保留 */}
+        <div className="sc-field">
+          <label>模板</label>
+          <Select
+            size="small"
+            style={{ width: '100%' }}
+            placeholder={`选模板快速建立效果（${PANEL_TEMPLATES.length} 个）`}
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            value={tplId || undefined}
+            options={Object.entries(TEMPLATE_CATEGORY_LABEL).map(([cat, label]) => ({
+              label,
+              options: PANEL_TEMPLATES.filter((t) => t.category === cat).map((t) => ({
+                label: `${t.name}｜${t.note}`,
+                value: t.id,
+              })),
+            }))}
+            onChange={(v) => {
+              if (!v) {
+                setTplId('');
+                return;
+              }
+              const tpl = panelTemplateOf(v);
+              if (!tpl) return;
+              const next = applyTemplateToPanel(panel, tpl);
+              onPatch({ title: next.title, component: next.component, size: next.size });
+              setTplId(v);
+              message.success(`已套用模板「${tpl.name}」，字段建议见下方`);
+            }}
+          />
         </div>
 
         <div className="sc-field">
@@ -270,6 +306,15 @@ export function PanelInspector({
               添加字段（{binding.fields.length}/{MAX_FIELDS}）
             </Button>
             <span className="sc-hint">{FIELD_HINT[panel.component]}</span>
+            {tplId && (panelTemplateOf(tplId)?.fields.length ?? 0) > 0 && (
+              <span className="sc-hint">
+                模板建议字段：
+                {(panelTemplateOf(tplId)?.fields ?? [])
+                  .map((f) => `${f.label}${f.unit ? `（${f.unit}）` : ''}`)
+                  .join(' · ')}
+                {' '}—— 点「添加字段」后填显示名/单位，「路径」按你的数据源填（留空会被归一清理）
+              </span>
+            )}
             <span className="sc-hint">字段路径留空的行，重新打开后会被归一清理</span>
           </div>
         </div>
