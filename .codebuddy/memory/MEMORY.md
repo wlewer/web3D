@@ -93,3 +93,8 @@
 - 前端同口径实现：`scene-composer/types.ts` 的 `HealthIssue.publishBlocking` 标记 + `publishGate()` 分流（blocking→发布前就地拦下并切右栏「场景体检」；前端独有项如「引用已删模型」只做二次确认，避免前端比后端严）。**改任一侧必须同步 `publishGate.test.ts`**（口径漂移防线）。
 - **端到端验证已通过**（09-19）：真实公网数据源 → 面板 → 发布 → **匿名 `?pt=` 令牌取数拿真实值（fallback:false）**；临时场景/数据源用完即删。
 - **场景数据现状**：`大佛寺空间`(ad221af8…) = room + 4 实例，可作验证供体；`画板 5` / `郴州别墅` **DB 实例为 0** → 直接点发布会 400「场景内没有商品实例」，需先补商品。
+
+## 实体下钻契约(S3.5, 09-19)
+- 链路：商品 `info.entityId`（运营填设备编号）→ 快照 `products[].entityId`；面板 `binding.entityScope='selected'` → 展厅点商品时 `panel-frame?entity_id=` 带选中商品实体取数（实测 67ms << 2s 验收）。
+- 安全：匿名端点只对 `entityScope='selected'` 面板放行 `entity_id`，且**必须命中快照商品 entityId 白名单**，越权静默忽略回退默认作用域（不 4xx 不白屏）；字符白名单单一真源 = 后端 `is_safe_entity_id` / 前端 `isSafeEntityId`（同规则两份实现，改名需双侧同步）。
+- **坑**：①本地 uvicorn（`.venv312` `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000`）**无 `--reload`** → 改后端必须重启进程才生效；②展厅 `ShowroomPage` 的 products/panels 是**字段级重建 memo**——新增契约字段漏一行就静默丢字段（notes/resource/entityId 三次踩坑），新字段必须全局搜重建点。
