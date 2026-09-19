@@ -150,20 +150,26 @@ async def get_public_panel_frame(
     request: Request,
     panel_id: str = Query(description="面板 id（必须存在于发布快照 panels 中）"),
     token: Optional[str] = Query(default=None, description="发布令牌（场景设置 publish_token 后必填）"),
+    entity_id: Optional[str] = Query(
+        default=None,
+        description="实体下钻 id（仅面板声明 entityScope='selected' 时生效，且须命中快照商品 entityId 白名单）",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """
     前台展厅「空间锚定数据面板」的唯一取数口（2026-09-18）。
 
-    ★ 四条安全/可用性铁律（服务层同款）：
+    ★ 四+一条安全/可用性铁律（服务层同款）：
       ① 发布快照即白名单 —— panel_id 不在快照中 → 404（不泄露存在性）；
       ② publish_token —— 场景设置令牌后必须携带匹配 token，否则 403；
       ③ datasourceId 不可枚举 —— 只代理快照面板绑定的数据源；
-      ④ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200。
+      ④ 永不白屏 —— 数据源停用/取数失败回退演示帧（fallback=True），HTTP 恒 200；
+      ⑤ 实体下钻白名单（2026-09-19）—— entity_id 仅对 entityScope='selected' 的面板生效，
+         且必须命中快照内商品 entityId；越权值静默忽略（不泄露、不报错）。
     """
     if not PANEL_RATE_LIMITER.hit(f"pf:{request.client.host if request.client else 'unknown'}"):
         raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
-    frame = await svc.get_public_panel_frame(db, scene_id, panel_id, token)
+    frame = await svc.get_public_panel_frame(db, scene_id, panel_id, token, entity_id)
     if frame is None:
         raise HTTPException(status_code=404, detail="面板不存在或场景未发布")
     return {"success": True, "data": frame}

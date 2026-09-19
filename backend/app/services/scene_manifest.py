@@ -26,6 +26,10 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional
 
+# ★ 实体 ID 字符白名单**单一真源**：商品 entityId / 面板实体作用域 / 取数占位替换
+#   三处共用同一判据（禁各写一份正则——否则「编辑器能填、服务端不认」这类静默不一致）。
+from app.services.dashboard_frame_service import is_safe_entity_id
+
 MANIFEST_VERSION = 3
 
 # 数据面板上限（同场景；性能护栏，见 docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §5.4）
@@ -169,6 +173,14 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
         "notes": [],
     }
 
+    # ★ 商品 ↔ 业务实体（2026-09-19 S3.5 实体下钻）：运营在「运营信息」填写的实体 ID
+    #   （设备编号等）随快照固化 —— 匿名面板取数只接受**快照内出现过的 entityId**。
+    #   非法字符不进快照（与取数同一白名单判据），前端也不会把它发出去。
+    _info = instance.get("info") or {}
+    _eid = str(_info.get("entityId") or "").strip()
+    if _eid and is_safe_entity_id(_eid):
+        product["entityId"] = _eid
+
     # —— 编号热点（3D 锚定）——
     if hotspot:
         anchor = _vec3(hotspot.get("anchor"))
@@ -286,6 +298,12 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
         }
         if resource:
             item["binding"]["resource"] = resource
+        # ★ 实体作用域（2026-09-19 S3.5）：'selected' = 取数时跟随前台所选商品的 entityId 下钻。
+        #   只有面板**显式声明**该模式，服务端才接受调用方传 entity_id，且必须命中快照白名单
+        #   （scene_service 校验）—— 匿名者无法拿任意实体探测数据源。
+        scope = str((binding or {}).get("entityScope") or "").strip()
+        if scope == "selected":
+            item["binding"]["entityScope"] = "selected"
 
         # —— 世界锚点（前台投影直接用；真源仍是 anchor + 实例变换）——
         inst = by_id.get(str(p.get("instanceId") or ""))

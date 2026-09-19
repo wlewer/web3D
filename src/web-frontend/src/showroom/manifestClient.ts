@@ -104,6 +104,11 @@ export interface ManifestProduct {
   info: ManifestInfo;
   notes: ManifestNote[];
   hotspot: ManifestHotspot | null;
+  /**
+   * ★ 商品 ↔ 业务实体（S3.5 实体下钻）：随快照固化；面板 entityScope='selected' 时，
+   * 展厅把它作为 `entity_id` 透传取数。服务端只认快照内出现过的值（白名单）。
+   */
+  entityId?: string | null;
   /** ★ 拍照海报（优先于 model.thumbnail 用于左栏卡片） */
   posterImage?: string | null;
   /** ★ 拍摄时的镜头坐标（点击左栏卡片 → 相机 flyTo 到此位置） */
@@ -139,6 +144,8 @@ export interface ManifestPanelBinding {
   fields: Array<{ label: string; path: string; unit?: string }>;
   refreshMs: number;
   resource?: string;
+  /** ★ 实体下钻（S3.5）：'selected' = 取数带当选商品的 entity_id（服务端白名单校验后才生效） */
+  entityScope?: 'selected' | null;
 }
 
 /** 数据面板（3D 空间锚定；worldAnchor 服务端已按「摆放 ∘ 资产基准 ∘ 枢轴」派生） */

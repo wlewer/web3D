@@ -134,6 +134,19 @@ describe('normalizeSceneDocument —— specs 价格/尺寸行上收（消除双
   });
 });
 
+describe('商品实体 ID（S3.5 实体下钻）', () => {
+  it('非法字符归一为 undefined；合法值 trim 后保留（防「编辑器填了、发布快照没有」的静默不一致）', () => {
+    const doc = createEmptyScene('实体测试');
+    const inst = createInstance(mkModel(), '展台');
+    inst.info.entityId = 'dev/evil';            // 斜杠 = 路径注入面 → 不落文档
+    doc.instances.push(inst);
+    expect(normalizeSceneDocument(doc).instances[0].info.entityId).toBeUndefined();
+
+    inst.info.entityId = '  dev-42  ';          // 合法：trim 后保留（与后端 is_safe_entity_id 同规则）
+    expect(normalizeSceneDocument(doc).instances[0].info.entityId).toBe('dev-42');
+  });
+});
+
 describe('createInstance —— 新实例默认结构化空值', () => {
   it('price / dimension 默认 null，specs 默认空数组', () => {
     const inst = createInstance(mkModel(), '新商品');

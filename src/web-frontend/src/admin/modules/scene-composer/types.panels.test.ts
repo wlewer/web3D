@@ -15,6 +15,7 @@ import {
   MAX_SCENE_PANELS,
   MIN_PANEL_REFRESH_MS,
   createPanelId,
+  isSafeEntityId,
   normalizePanelYaw,
   panelNormalOfYaw,
   panelWorldAnchor,
@@ -193,5 +194,33 @@ describe('面板朝向（rotationY）—— 归一化与法向派生', () => {
     expect(c.rotationY).toBeUndefined();
     const [d] = sanitizePanels([validPanel()]);
     expect(d.rotationY).toBeUndefined();
+  });
+});
+
+describe('实体下钻（S3.5）—— 实体 ID 白名单与 entityScope 归一', () => {
+  it('isSafeEntityId：与后端 `is_safe_entity_id` 同规则（1–64 位字母数字与 _ . : -）', () => {
+    expect(isSafeEntityId('dev-42')).toBe(true);
+    expect(isSafeEntityId('sensor:01.a_b-9')).toBe(true);
+    expect(isSafeEntityId('  dev-42  ')).toBe(true);            // 两侧空白 trim 后合法
+    expect(isSafeEntityId('dev/evil')).toBe(false);             // 斜杠 = 路径注入面
+    expect(isSafeEntityId('a b')).toBe(false);
+    expect(isSafeEntityId('')).toBe(false);
+    expect(isSafeEntityId(null)).toBe(false);
+    expect(isSafeEntityId('x'.repeat(65))).toBe(false);         // 超长拒绝
+  });
+
+  it('sanitizePanels：entityScope 只认 selected；脏值/缺省都不落键（与后端 build_panels 同口径）', () => {
+    const [a] = sanitizePanels([
+      validPanel({ binding: { datasourceId: 'ds-1', fields: [], refreshMs: 3000, entityScope: 'selected' } }),
+    ]);
+    expect(a.binding.entityScope).toBe('selected');
+
+    const [b] = sanitizePanels([
+      validPanel({ binding: { datasourceId: 'ds-1', fields: [], refreshMs: 3000, entityScope: 'hacked' } }),
+    ]);
+    expect('entityScope' in b.binding).toBe(false);
+
+    const [c] = sanitizePanels([validPanel()]);
+    expect('entityScope' in c.binding).toBe(false);
   });
 });

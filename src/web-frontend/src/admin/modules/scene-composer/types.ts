@@ -435,6 +435,10 @@ function normalizeInfo(raw: unknown): unknown {
 
   info.price = price;
   info.dimension = dimension;
+  // ★ 实体 ID（S3.5）：只保留合法字符的值（与后端 is_safe_entity_id 同规则）。
+  //   否则会出现「编辑器里看着填了、发布快照里没有」的静默不一致（最难排查的一类）。
+  const rawEntity = String((info as { entityId?: unknown }).entityId ?? '').trim();
+  info.entityId = rawEntity && isSafeEntityId(rawEntity) ? rawEntity : undefined;
   return info;
 }
 
@@ -452,6 +456,13 @@ export interface SceneInfo {
   specs: Array<[string, string]>;
   /** 简介正文 */
   summary: string;
+  /**
+   * ★ 商品 ↔ 业务实体 ID（2026-09-19 S3.5 实体下钻）：设备编号 / 测点编码等。
+   * 数据面板声明「跟随所选商品」（entityScope='selected'）时，展厅把它作为 `entity_id`
+   * 透传给数据源取数（数据源 endpoint/params 需含 `{entity_id}` 占位才生效）。
+   * 字符白名单与后端取数同源（isSafeEntityId）；未填 = 该商品不参与下钻（零影响）。
+   */
+  entityId?: string;
 }
 
 /**
@@ -618,6 +629,21 @@ export interface ScenePanelBinding {
    * （有数据源**或**有资源 → 进快照），前端 ManifestPanelBinding 同名字段消费。
    */
   resource?: string;
+  /**
+   * ★ 实体下钻（2026-09-19 S3.5）：'selected' = 展厅取数时跟随**当前所选商品**的
+   * `info.entityId` 透传 `entity_id`。缺省 = 不做实体作用域（请求不带 entity_id，历史行为零变化）。
+   * ★ 服务端只对该模式的面板放行 entity_id，且必须命中**快照商品 entityId 白名单**（防越权探测）。
+   */
+  entityScope?: 'selected';
+}
+
+/**
+ * 实体 ID 字符白名单（与后端 `dashboard_frame_service.is_safe_entity_id` **同规则**）：
+ * 1–64 位字母数字与 `_ . : -`。前端用于录入校验与「可下钻」判定，
+ * 避免把服务端会拒绝的值发出去（否则表现为「下钻静默无效」，最难排查）。
+ */
+export function isSafeEntityId(v: unknown): boolean {
+  return /^[A-Za-z0-9_.:-]{1,64}$/.test(String(v ?? '').trim());
 }
 
 export interface ScenePanel {
@@ -757,6 +783,8 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         refreshMs: Math.max(MIN_PANEL_REFRESH_MS, Math.round(refreshMsRaw)),
         // 媒体地址（图片面板）：仅非空才落键（后端 build_panels 同口径透传）
         ...(resourceRaw ? { resource: resourceRaw } : {}),
+        // 实体下钻：只认白名单取值 'selected'（与后端 build_panels 同口径，脏值不落键）
+        ...(binding?.entityScope === 'selected' ? { entityScope: 'selected' as const } : {}),
       },
     });
   }

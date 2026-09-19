@@ -124,7 +124,7 @@ def test_manifest_without_panels_omits_key():
 
 # ==================== 匿名白名单代理取帧 ====================
 
-async def _seed_published_scene(db, panels, ds_active=True, publish_token=None):
+async def _seed_published_scene(db, panels, ds_active=True, publish_token=None, inst=None):
     ds = TwinDatasource(id="ds-1", name="温控", type="ws", config_enc="", is_active=ds_active)
     db.add(ds)
     scene = Scene(
@@ -133,7 +133,7 @@ async def _seed_published_scene(db, panels, ds_active=True, publish_token=None):
         publish_token=publish_token,
         published_manifest=build_manifest(
             _scene(panels),
-            [_INST],
+            [inst or _INST],
             generated_at="2026-09-18T00:00:00+00:00",
         ),
     )
@@ -204,7 +204,7 @@ async def test_panel_frame_persists_and_history(db, monkeypatch):
         "binding": {"datasourceId": "ds-1",
                     "fields": [{"label": "温度", "path": "env.temperature", "unit": "℃"}]},
     }]
-    async def fake_fetch_raw(_ds):
+    async def fake_fetch_raw(_ds, **_kw):
         return {"env": {"temperature": 22.5, "secret": "x"}}, None
     monkeypatch.setattr(svc, "fetch_raw", fake_fetch_raw)
     await _seed_published_scene(db, panels)
@@ -227,6 +227,80 @@ async def test_panel_frame_persists_and_history(db, monkeypatch):
     assert len(res2.scalars().all()) == 1
     # 面板不存在 → None
     assert await svc.get_public_panel_history(db, "s1", "p-none") is None
+
+
+# ==================== 实体下钻（S3.5：点商品 → 关联面板按实体取数） ====================
+
+_INST_SCOPED = {**_INST, "info": {"entityId": "dev-42"}}
+
+
+def test_manifest_product_entity_id_and_panel_scope():
+    """快照契约：商品 entityId 只带合法字符（非法不进快照）；面板 entityScope='selected' 才透出。"""
+    bad_inst = {**_INST, "info": {"entityId": "dev/evil"}}
+    manifest = build_manifest(_scene([
+        {"id": "p1", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+         "binding": {"datasourceId": "ds-1", "entityScope": "selected", "fields": []}},
+        {"id": "p2", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+         "binding": {"datasourceId": "ds-1", "fields": []}},
+    ]), [bad_inst])
+    # 非法实体字符不进快照（前端也不会把它发出去）
+    assert "entityId" not in manifest["products"][0]
+    # 合法实体随快照固化
+    ok = build_manifest(_scene([]), [_INST_SCOPED])
+    assert ok["products"][0]["entityId"] == "dev-42"
+    # 实体作用域：显式声明才透出，否则快照里连键都没有（零破坏）
+    panels = {p["id"]: p for p in manifest["panels"]}
+    assert panels["p1"]["binding"]["entityScope"] == "selected"
+    assert "entityScope" not in panels["p2"]["binding"]
+
+
+async def test_panel_frame_entity_scope_whitelist(db, monkeypatch):
+    """实体下钻白名单：命中快照商品 entityId → 透传到取数；越权值 → 静默忽略（返帧不报错）。"""
+    panels = [{
+        "id": "p1", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+        "binding": {"datasourceId": "ds-1", "entityScope": "selected",
+                    "fields": [{"label": "温度", "path": "env.temperature"}]},
+    }]
+    seen = {}
+
+    async def fake_fetch_raw(_ds, *, entity_id=None, **_kw):
+        seen["entity_id"] = entity_id
+        return {"env": {"temperature": 22.5}}, None
+
+    monkeypatch.setattr(svc, "fetch_raw", fake_fetch_raw)
+    await _seed_published_scene(db, panels, inst=_INST_SCOPED)
+
+    # ① 命中白名单 → 真下钻（透传 + 帧内回显 entity_id）
+    frame = await svc.get_public_panel_frame(db, "s1", "p1", None, "dev-42")
+    assert seen["entity_id"] == "dev-42"
+    assert frame is not None and frame["entity_id"] == "dev-42" and frame["fallback"] is False
+    assert frame["data"]["温度"] == 22.5
+
+    # ② 越权/失效实体 → 忽略（回退默认作用域；不 4xx、不白屏 —— 铁律优先）
+    frame2 = await svc.get_public_panel_frame(db, "s1", "p1", None, "dev-evil")
+    assert seen["entity_id"] is None
+    assert frame2 is not None and frame2["entity_id"] is None
+
+
+async def test_panel_frame_entity_scope_not_declared_ignored(db, monkeypatch):
+    """未声明 entityScope 的面板：调用方传 entity_id 也一律忽略（零破坏 + 防越权）。"""
+    panels = [{
+        "id": "p1", "component": "kpi", "instanceId": "inst-1", "anchor": [0, 1, 0],
+        "binding": {"datasourceId": "ds-1",
+                    "fields": [{"label": "温度", "path": "env.temperature"}]},
+    }]
+    seen = {}
+
+    async def fake_fetch_raw(_ds, *, entity_id=None, **_kw):
+        seen["entity_id"] = entity_id
+        return {"env": {"temperature": 22.5}}, None
+
+    monkeypatch.setattr(svc, "fetch_raw", fake_fetch_raw)
+    await _seed_published_scene(db, panels, inst=_INST_SCOPED)
+
+    frame = await svc.get_public_panel_frame(db, "s1", "p1", None, "dev-42")
+    assert seen["entity_id"] is None
+    assert frame is not None and frame["entity_id"] is None
 
 
 def test_sliding_window_limiter():

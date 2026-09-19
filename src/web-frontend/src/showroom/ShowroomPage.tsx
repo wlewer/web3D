@@ -103,6 +103,8 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       shotCamera: it.shotCamera
         ? { position: it.shotCamera.position, target: it.shotCamera.target, zoom: it.shotCamera.zoom }
         : null,
+      // ★ 商品 ↔ 业务实体（S3.5）：预览与发布同口径透传（否则预览里下钻有值、发布后没了）
+      entityId: it.info.entityId ?? null,
     } satisfies ManifestProduct;
   });
 
@@ -162,6 +164,11 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         datasourceId: p.binding.datasourceId,
         fields: p.binding.fields,
         refreshMs: p.binding.refreshMs,
+        // ★ 媒体地址必须透传（2026-09-19 修复）：此前预览路径重建 binding 时丢了 resource，
+        //   图片面板在「编辑预览」里不显示、发布后才有 —— 典型的所见非所得。
+        ...(p.binding.resource ? { resource: p.binding.resource } : {}),
+        // ★ 实体下钻（S3.5）：预览与发布同口径（后端 build_panels 白名单同值）
+        ...(p.binding.entityScope === 'selected' ? { entityScope: 'selected' as const } : {}),
       },
     } satisfies ManifestPanel;
   });
@@ -354,6 +361,9 @@ export function ShowroomPage() {
         },
         posterImage: p.posterImage ?? null,
         shotCamera: p.shotCamera ? { id: `shot-${p.productKey}`, label: `${p.alias} 拍摄机位`, ...p.shotCamera } : null,
+        // ★ 商品 ↔ 业务实体（S3.5）：本 memo 是字段级重建，**漏一行就等于丢字段** ——
+        //   丢了它，展厅点商品时 selectedEntityId 恒 undefined，下钻静默失效（面板永远默认作用域）。
+        entityId: p.entityId ?? null,
       })),
     [products],
   );
@@ -834,6 +844,13 @@ export function ShowroomPage() {
   }, [products, selectedKey, select]);
 
   const selected = products.find((p) => p.productKey === selectedKey) ?? null;
+  /**
+   * 当前所选商品的业务实体 ID（S3.5 下钻）：透传给真 3D 面板层——
+   * 声明 entityScope='selected' 的面板据此带 `entity_id` 取数，点商品即刷新对应数据。
+   * ★ 为什么走 props 不走 twinEventBus：面板层与本页**同模块**，props 是单一路径（无漏 emit 的静默失效）；
+   *   事件总线保留给跨模块消费方（admin 看板区块），避免同一条链出现两套传递。
+   */
+  const selectedEntityId = selected?.entityId ?? null;
 
   /** 巡航功能是否可用（有可巡航的内容：path 航点 ≥2 或 orbit 商品 ≥1） */
   // ★ 巡航入口门控（闭环语义）：编辑器「启用」= 前台总开关 —— 未启用时观众
@@ -1024,6 +1041,7 @@ export function ShowroomPage() {
                 containerRef={stageRef}
                 selectedKey={selectedKey}
                 onFocusProduct={(key) => select(key)}
+                selectedEntityId={selectedEntityId}
               />
 
               {/* 底部标题浮层 */}

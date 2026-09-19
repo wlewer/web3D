@@ -457,7 +457,11 @@ async def get_live_manifest(db: AsyncSession, user: User, scene_id: str) -> Dict
 # 数据面板：匿名白名单代理取帧（2026-09-18）
 # ==========================================================================
 async def get_public_panel_frame(
-    db: AsyncSession, scene_id: str, panel_id: str, token: Optional[str] = None
+    db: AsyncSession,
+    scene_id: str,
+    panel_id: str,
+    token: Optional[str] = None,
+    entity_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """已发布场景的数据面板取一帧（匿名可读，**永不白屏**）。
 
@@ -469,7 +473,10 @@ async def get_public_panel_frame(
       ③ **datasourceId 不可枚举**：只允许快照面板绑定的数据源 id —— 匿名调用者
         无法拿任意 id 探测/读取其它数据源（与 /dashboard/frames 需登录形成互补）；
       ④ **永不白屏**：数据源停用 / 取数失败 / 帧异常 → 回退演示帧（fallback=True +
-        error 说明），HTTP 恒 200 —— 前台展示层只管渲染，无需处理取数异常分支。
+        error 说明），HTTP 恒 200 —— 前台展示层只管渲染，无需处理取数异常分支；
+      ⑤ **实体作用域白名单**（2026-09-19 S3.5 下钻）：仅当快照面板声明
+        `binding.entityScope='selected'` 时才接受调用方 `entity_id`，且必须命中
+        **快照内商品的 entityId**；越权/失效值静默忽略（回退默认作用域，不报错不白屏）。
 
     Returns:
         统一帧 dict（build_frame 产物 + server_ts 供前端断连判定）；
@@ -494,6 +501,23 @@ async def get_public_panel_frame(
         return None
 
     binding = panel.get("binding") or {}
+    # ★ 实体作用域（2026-09-19 S3.5）：只认声明了 entityScope='selected' 的面板 + 快照白名单。
+    #   越权/失效的 entity_id 静默忽略 —— 回退数据源默认作用域并照常返帧（永不白屏优先）。
+    scoped_entity: Optional[str] = None
+    if str(binding.get("entityScope") or "") == "selected" and entity_id:
+        allowed = {
+            str(p.get("entityId"))
+            for p in (manifest.get("products") or [])
+            if isinstance(p, dict) and p.get("entityId")
+        }
+        candidate = str(entity_id).strip()
+        if candidate in allowed:
+            scoped_entity = candidate
+        else:
+            logger.info(
+                f"[ScenesAPI] 面板实体作用域越权/失效已忽略 scene={scene_id} panel={panel_id} "
+                f"entity_id={candidate[:64]}"
+            )
     fields_map: Optional[Dict[str, Any]] = None
     fields = binding.get("fields")
     if isinstance(fields, list) and fields:
@@ -513,15 +537,17 @@ async def get_public_panel_frame(
     if ds is None or not ds.is_active:
         frame = build_frame(
             ds, raw=fallback_raw(), fields=fields_map, fallback=True, error="数据源不可用",
+            entity_id=scoped_entity,
         )
     else:
-        raw, err = await fetch_raw(ds)
+        raw, err = await fetch_raw(ds, entity_id=scoped_entity)
         if err:
             # 取数失败也回退演示帧（与 /dashboard/frames 同语义），并记日志便于排查
             logger.warning(f"[ScenesAPI] 面板取数失败 scene={scene_id} panel={panel_id} ds={ds_id}: {err}")
-            frame = build_frame(ds, raw=fallback_raw(), fields=fields_map, fallback=True, error=err)
+            frame = build_frame(ds, raw=fallback_raw(), fields=fields_map, fallback=True, error=err,
+                                entity_id=scoped_entity)
         else:
-            frame = build_frame(ds, raw=raw, fields=fields_map)
+            frame = build_frame(ds, raw=raw, fields=fields_map, entity_id=scoped_entity)
 
     # server_ts：前端「3s 无帧 → 数据已过期」判定的时钟基准（数据源处理设计 §4.2）
     frame["server_ts"] = _now().isoformat()

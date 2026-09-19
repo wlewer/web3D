@@ -76,6 +76,23 @@ describe('令牌注入（?pt= → token 查询参数）', () => {
   });
 });
 
+describe('实体下钻（entity_id 透传，S3.5）', () => {
+  it('传 entityId → 携带 entity_id（与 token 共存，服务端据此走白名单下钻）', async () => {
+    const calls = stubFetch(200, { data: { fallback: false, data: { 温度: 22 } } });
+    await fetchPanelFrame('scene-1', 'pnl-9', undefined, 'dev-42');
+    expect(calls[0]).toContain('entity_id=dev-42');
+    expect(calls[0]).toContain('token=tk-abc');
+  });
+
+  it('未传 / null → 不带 entity_id（历史行为零变化：按面板默认作用域取数）', async () => {
+    const calls = stubFetch(200, { data: { fallback: false, data: {} } });
+    await fetchPanelFrame('scene-1', 'pnl-9');
+    await fetchPanelFrame('scene-1', 'pnl-9', undefined, null);
+    expect(calls[0]).not.toContain('entity_id');
+    expect(calls[1]).not.toContain('entity_id');
+  });
+});
+
 describe('永久失败语义（403/404 → PanelFrameHTTPError，上层据此停轮询）', () => {
   it.each([403, 404])('HTTP %i 抛出携带状态码的 PanelFrameHTTPError', async (status) => {
     stubFetch(status, {});

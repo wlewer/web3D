@@ -12,7 +12,7 @@
  * @date 2026-09-19
  */
 import { useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip, message } from 'antd';
+import { Button, Checkbox, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip, message } from 'antd';
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
@@ -329,6 +329,22 @@ export function PanelInspector({
             suffix="ms"
             onChange={(v) => num(v, (n) => patchBinding({ refreshMs: Math.round(n) }))}
           />
+        </div>
+
+        {/* 实体下钻（S3.5）：展厅点商品 → 本面板按该商品的「实体 ID」重新取数（≤2s，不等轮询） */}
+        <div className="sc-field sc-field--stack">
+          <label>实体下钻</label>
+          <Checkbox
+            checked={binding.entityScope === 'selected'}
+            onChange={(e) => patchBinding({ entityScope: e.target.checked ? 'selected' : undefined })}
+          >
+            跟随所选商品取数
+          </Checkbox>
+          <span className="sc-hint">
+            开启后：展厅点某商品 → 本面板立刻带该商品的「实体 ID」重取一次。
+            需两件事配合：① 商品「运营信息」里填了实体 ID；② 数据源地址/参数含 {'{entity_id}'} 占位
+            （如 https://api/devices/{'{entity_id}'}/metrics）。缺任一样 → 面板照常显示默认数据，不报错。
+          </span>
         </div>
 
         <div className="sc-field sc-field--stack">

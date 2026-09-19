@@ -13,6 +13,7 @@
  */
 import { AutoComplete, Button, Input, InputNumber, Select, Space, Tag, Tooltip } from 'antd';
 import { MinusCircleOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { isSafeEntityId } from '../types';
 import type { SceneDimension, SceneInfo, ScenePrice } from '../types';
 
 const { TextArea } = Input;
@@ -126,6 +127,27 @@ export function InstanceInfoFields({
             String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
           }
         />
+      </div>
+
+      {/* ★ 实体 ID（S3.5 实体下钻）：商品 ↔ 业务实体（设备编号 / 测点编码）。
+          数据面板开启「跟随所选商品取数」时，展厅用它作 entity_id 向数据源下钻；留空 = 不参与。 */}
+      <div className="sc-field sc-field--stack">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          实体 ID（选填）
+          <Tooltip title="数据面板下钻用：填设备编号/测点编码等，需与数据源 {entity_id} 占位配合">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
+        <Input
+          size="small"
+          value={value.entityId ?? ''}
+          status={value.entityId && !isSafeEntityId(value.entityId) ? 'error' : undefined}
+          onChange={(e) => onChange({ entityId: e.target.value || undefined })}
+          placeholder="如 dev-42 / sensor:01"
+        />
+        <span className="sc-hint">
+          仅允许字母数字与 _ . : -（1–64 位）；非法值不会被发布快照收录，下钻也不会生效。
+        </span>
       </div>
 
       <div className="sc-field sc-field--stack">

@@ -83,12 +83,19 @@ export function formatStaleClock(ms: number): string {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** 取一帧（匿名白名单代理；404/403 → PanelFrameHTTPError） */
+/**
+ * 取一帧（匿名白名单代理；404/403 → PanelFrameHTTPError）。
+ *
+ * `entityId`：实体下钻（S3.5，点商品 → 面板按实体取数）。**仅**对声明了
+ * `binding.entityScope='selected'` 的面板才有服务端意义；其它情况传了也会被忽略
+ * （服务端白名单校验），故调用方无需自行判断，可统一传「当前所选商品的 entityId」。
+ */
 export async function fetchPanelFrame(
-  sceneId: string, panelId: string, signal?: AbortSignal,
+  sceneId: string, panelId: string, signal?: AbortSignal, entityId?: string | null,
 ): Promise<PanelFramePayload | null> {
   const qs = new URLSearchParams({ panel_id: panelId });
   if (PANEL_PUBLISH_TOKEN) qs.set('token', PANEL_PUBLISH_TOKEN);
+  if (entityId) qs.set('entity_id', entityId);
   const resp = await fetch(
     buildApiUrl(`/api/v1/scenes/public/${encodeURIComponent(sceneId)}/panel-frame?${qs.toString()}`),
     { signal },

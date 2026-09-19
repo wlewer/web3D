@@ -14,7 +14,7 @@
  * 备注：本层与 `ScenePanelLayer` 暂时并存（可一键回退）；取数逻辑后续抽成公共 hook 去重。
  * @date 2026-09-19
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -77,16 +77,23 @@ interface PanelBridgeProps {
   viewerRef: React.RefObject<Base3DViewerRef>;
   active: boolean;
   renderer: PanelSurfaceRenderer | null;
+  /** 当前所选商品的实体 ID（S3.5 下钻）：仅 entityScope='selected' 的面板消费 */
+  selectedEntityId: string | null;
 }
 
 /** 单面板桥接：负责取数 + 把状态推给真 3D 渲染层（不产出 DOM） */
-function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridgeProps) {
+function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEntityId }: PanelBridgeProps) {
   const [frame, setFrame] = useState<PanelFramePayload | null>(null);
   const [history, setHistory] = useState<number[]>([]);
   const historyRef = useRef<number[]>([]);
   const lastOkAtRef = useRef<number>(Date.now());
   const [nowTick, setNowTick] = useState(Date.now());
   const offscreenRef = useRef(false);
+  /** 实体下钻（S3.5）：声明 entityScope='selected' 的面板取数时带当选商品的 entity_id */
+  const scoped = panel.binding.entityScope === 'selected';
+  const entityRef = useRef<string | null>(null);
+  /** 永久失败（403/404）或卸载 → 停止轮询（沿用旧语义） */
+  const stoppedRef = useRef(false);
 
   // 断连走字：每秒刷新本地时钟
   useEffect(() => {
@@ -113,46 +120,75 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer }: PanelBridg
     return () => renderer.removePanel(panel.id);
   }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId, panel.rotationY, panel.binding?.resource]);
 
-  // 取数轮询（离屏暂停；403/404 永久失败即停）
+  /**
+   * 单次取数（轮询与「下钻立即刷新」共用）。
+   * entity 从 ref 读 → 轮询定时器不因选中变化重建（不重置节奏、不叠加并发）。
+   */
+  const pull = useCallback(
+    async (signal?: AbortSignal) => {
+      if (stoppedRef.current) return;
+      try {
+        const f = await fetchPanelFrame(sceneId, panel.id, signal, entityRef.current);
+        if (stoppedRef.current || !f) return;
+        lastOkAtRef.current = Date.now();
+        setFrame(f);
+        if (panel.component === 'line') {
+          const first = panel.binding.fields[0];
+          const v = f.data ? readPath(f.data, first.label) : undefined;
+          const n = typeof v === 'number' ? v : Number(v);
+          if (Number.isFinite(n)) {
+            historyRef.current = [...historyRef.current, n].slice(-40);
+            setHistory(historyRef.current);
+          }
+        }
+      } catch (e) {
+        if (e instanceof PanelFrameHTTPError && (e.status === 403 || e.status === 404)) {
+          stoppedRef.current = true;   // 永久性失败：面板下架/令牌无效 → 停止无效轮询
+          return;
+        }
+        /* 网络抖动：保留上一帧继续显示 */
+      }
+    },
+    [sceneId, panel.id, panel.component, panel.binding.fields],
+  );
+
+  // 取数轮询（离屏暂停；403/404 永久失败即停；卸载即中断在途请求 —— fetch 纪律）
   useEffect(() => {
     if (panel.binding.fields.length === 0) return;
     const ctrl = new AbortController();
     let timer: number | undefined;
-    let stopped = false;
+    let alive = true;
     const tick = async () => {
-      if (!offscreenRef.current) {
-        try {
-          const f = await fetchPanelFrame(sceneId, panel.id, ctrl.signal);
-          if (!stopped && f) {
-            lastOkAtRef.current = Date.now();
-            setFrame(f);
-            if (panel.component === 'line') {
-              const first = panel.binding.fields[0];
-              const v = f.data ? readPath(f.data, first.label) : undefined;
-              const n = typeof v === 'number' ? v : Number(v);
-              if (Number.isFinite(n)) {
-                historyRef.current = [...historyRef.current, n].slice(-40);
-                setHistory(historyRef.current);
-              }
-            }
-          }
-        } catch (e) {
-          if (e instanceof PanelFrameHTTPError && (e.status === 403 || e.status === 404)) {
-            stopped = true;   // 永久性失败：面板下架/令牌无效 → 停止无效轮询
-            return;
-          }
-          /* 网络抖动：保留上一帧继续显示 */
-        }
+      if (!offscreenRef.current) await pull(ctrl.signal);
+      if (alive && !stoppedRef.current) {
+        timer = window.setTimeout(tick, Math.max(2000, panel.binding.refreshMs));
       }
-      if (!stopped) timer = window.setTimeout(tick, Math.max(2000, panel.binding.refreshMs));
     };
-    tick();
+    void tick();
     return () => {
-      stopped = true;
+      alive = false;
       ctrl.abort();
       if (timer) window.clearTimeout(timer);
     };
-  }, [sceneId, panel.id, panel.component, panel.binding.refreshMs, panel.binding.fields]);
+  }, [pull, panel.binding.fields.length, panel.binding.refreshMs]);
+
+  // ★ 点商品 → 本面板立即刷新（S3.5 下钻闭环，对应验收「点商品 → 面板刷新 ≤2s」）：
+  //   ① 跟随所选实体的面板（entityScope='selected'）且实体变化 → 带新 entity_id 立刻重取；
+  //   ② 面板正挂在该商品上（active = 选中 == instanceId）→ 刚被选中时立刻重取。
+  //   挂载首帧交给轮询 effect（避免瞬间重复请求）。
+  const prevRef = useRef<{ entity: string | null; active: boolean } | undefined>(undefined);
+  useEffect(() => {
+    entityRef.current = scoped ? (selectedEntityId ?? null) : null;
+    const prev = prevRef.current;
+    prevRef.current = { entity: entityRef.current, active };
+    if (prev === undefined || stoppedRef.current) return;
+    const entityChanged = scoped && prev.entity !== entityRef.current;
+    const justSelected = active && !prev.active;
+    if (!entityChanged && !justSelected) return;
+    const ctrl = new AbortController();
+    void pull(ctrl.signal);
+    return () => ctrl.abort();
+  }, [scoped, selectedEntityId, active, pull]);
 
   // 历史回填（line 面板挂载时一次拉齐最近 5 分钟）
   useEffect(() => {
@@ -208,13 +244,15 @@ export interface ScenePanelSurfaceLayerProps {
   containerRef: React.RefObject<HTMLElement>;
   selectedKey: string | null;
   onFocusProduct?: (productKey: string) => void;
+  /** 当前所选商品的实体 ID（S3.5 下钻）：声明 entityScope='selected' 的面板据此带 entity_id 取数 */
+  selectedEntityId?: string | null;
 }
 
 /**
  * 真 3D 面板层：创建渲染器（场景就绪后）、每帧驱动 billboard/LOD、点击面板定位商品。
  */
 export function ScenePanelSurfaceLayer({
-  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct,
+  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct, selectedEntityId,
 }: ScenePanelSurfaceLayerProps) {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   const [ready, setReady] = useState(false);
@@ -282,6 +320,7 @@ export function ScenePanelSurfaceLayer({
           viewerRef={viewerRef}
           active={!!p.instanceId && p.instanceId === selectedKey}
           renderer={rendererRef.current}
+          selectedEntityId={selectedEntityId ?? null}
         />
       ))}
     </>
