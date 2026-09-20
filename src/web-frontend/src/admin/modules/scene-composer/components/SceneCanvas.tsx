@@ -495,6 +495,8 @@ export function SceneCanvas({
     const guardParent = { obj: null as THREE.Object3D | null, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
     const guardCam = { p: new THREE.Vector3(), q: new THREE.Quaternion(), t: new THREE.Vector3() };
     let guardWarned = false;
+    /** ★ S3.11：拖拽期间被接管的「阻尼开关」原值（松手还原）——见 guardSnapshot 的「结清」说明 */
+    let guardDampingPrev: boolean | null = null;
     /**
      * ★ 是否已武装（S3.8 自审修复 P0）：只有**拖拽开始时快照过**才允许还原。
      * 否则快照还是零向量，「未武装就还原」会把相机/底模拉回世界原点（守卫自己制造新 bug）。
@@ -516,6 +518,16 @@ export function SceneCanvas({
       }
       const cam = viewer.getCamera();
       const oc = viewer.getOrbitControls?.();
+      // ★ S3.11 阻尼残量「结清」（假警报根治）：Base3DViewer 常开 enableDamping，而
+      //   OrbitControls.update() **不受 enabled=false 约束**——起步前若残留旋转/平移阻尼
+      //   （刚拨过滚轮、刚转过视角），拖拽期间它仍会逐帧推相机，与守卫的逐帧还原互相拉扯
+      //   （弹「相机位姿漂移」= 两者在打架，不代表真有外力）。
+      //   结清法：临时关阻尼 → 同步 update() 一次性吃掉残量（此后 _sphericalDelta/_panOffset 归零）
+      //   → 再快照位姿。此后若仍告警，就是**真有外力**在移动相机；告警自带位移量 + 漂移指纹（见 guardRestore）。
+      guardDampingPrev = oc ? !!oc.enableDamping : null;
+      if (oc) {
+        try { oc.enableDamping = false; oc.update(); } catch { /* ignore */ }
+      }
       if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
       if (oc) guardCam.t.copy(oc.target);
       guardWarned = false;
@@ -537,13 +549,22 @@ export function SceneCanvas({
         hits.push(`底模变换漂移 ${m.position.toArray().map((v) => Number(v.toFixed(3))).join(',')}`);
         m.position.copy(guardRoom.p); m.quaternion.copy(guardRoom.q); m.scale.copy(guardRoom.s);
       }
-      // ③ 相机位姿（含轨道目标）
+      // ③ 相机位姿（含轨道目标）——★ S3.11：带**阈值**（亚可见抖动不算）+ **漂移指纹**（指名机制）
       const cam = viewer.getCamera();
       const oc = viewer.getOrbitControls?.();
-      if (cam && (!cam.position.equals(guardCam.p) || !cam.quaternion.equals(guardCam.q))) {
-        hits.push('相机位姿漂移');
-        cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
-        if (oc) oc.target.copy(guardCam.t);
+      if (cam) {
+        const dPos = cam.position.distanceTo(guardCam.p);                              // 米
+        const dAng = THREE.MathUtils.radToDeg(cam.quaternion.angleTo(guardCam.q));     // 度
+        const dTgt = oc ? oc.target.distanceTo(guardCam.t) : 0;                        // 米
+        if (dPos > 1e-4 || dAng > 0.05) {   // 0.1mm / 0.05° 以内视为噪声（阻尼结清后的自然抖动）
+          // 指纹三种：轨道被驱动（相机+目标同步移动）/ 有人改目标 / 有人直写相机位置（如飞行动画）
+          const sig = dTgt > 1e-4
+            ? (dPos > 1e-4 ? '轨道被驱动(相机+目标同步)' : '有人改轨道目标')
+            : (dPos > 1e-4 ? '有人直写相机位置' : '仅姿态变化');
+          hits.push(`相机位姿漂移〔${sig}〕位移${(dPos * 1000).toFixed(1)}mm/转${dAng.toFixed(2)}°/目标${(dTgt * 1000).toFixed(1)}mm`);
+          cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
+          if (oc) oc.target.copy(guardCam.t);
+        }
       }
       if (hits.length && !guardWarned) {
         guardWarned = true;
@@ -554,10 +575,24 @@ export function SceneCanvas({
       }
     };
 
+    /**
+     * 松手收尾：还原拖拽期间接管的开关（阻尼）+ 解除武装。
+     * ★ S3.11：与 guardSnapshot 严格成对——任何退出路径（dragging-changed(false) / window mouseup /
+     *   异常中断自愈 / 组件卸载）都必须走到这里，否则「阻尼被永久关闭」会传染给整个编辑器。
+     */
+    const guardRelease = () => {
+      const oc = viewer.getOrbitControls?.();
+      if (oc && guardDampingPrev !== null) {
+        try { oc.enableDamping = guardDampingPrev; } catch { /* ignore */ }
+      }
+      guardDampingPrev = null;
+      guardArmed = false;
+    };
+
     tc.addEventListener('dragging-changed', (event: any) => {
       panelDraggingRef.current = event.value;
       if (event.value) guardSnapshot();
-      else { guardRestore(); guardArmed = false; }   // 松手：还原后解除武装
+      else { guardRestore(); guardRelease(); }   // 松手：还原后解除武装
       setControls(!event.value);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
@@ -566,6 +601,7 @@ export function SceneCanvas({
     const onCanvasPointerDown = () => {
       if (!panelDraggingRef.current) {
         setControls(true);
+        guardRelease();   // ★ S3.11：上次拖拽若异常中断（没收到 mouseup），在此补还原阻尼开关
         // ★ 清掉上次「异常中断」的残留标记：否则下一次纯点击会被当成"拖过"→ 误 commit 空变更污染撤销栈
         panelMovedRef.current = false;
       }
@@ -617,7 +653,7 @@ export function SceneCanvas({
       panelDraggingRef.current = false;
       setControls(true);
       guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
-      guardArmed = false;
+      guardRelease();   // ★ S3.11：还原阻尼开关 + 解除武装
       if (!panelMovedRef.current) return;   // 纯点击不 commit（不污染撤销栈）
       panelMovedRef.current = false;
       writeAnchor(true);
@@ -630,6 +666,7 @@ export function SceneCanvas({
     return () => {
       window.removeEventListener('mouseup', onUp);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+      guardRelease();   // ★ S3.11：卸载时兜底还原阻尼开关（拖拽中被卸载的极端路径）
       tc.detach();
       scene.remove(helper);
       scene.remove(proxy);
