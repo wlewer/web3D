@@ -502,6 +502,55 @@ export function SceneCanvas({
      * 否则快照还是零向量，「未武装就还原」会把相机/底模拉回世界原点（守卫自己制造新 bug）。
      */
     let guardArmed = false;
+    /**
+     * ★ S3.12 写入方取证（write-barrier）：「相机位姿漂移〔有人直写相机位置〕位移 229.7mm」连续两轮
+     *   指向"直写相机"，但静态审计已穷尽已知调用方仍无法确证 → 改为**运行时抓现行**：
+     *   拖拽期间拦截 `cam.position` 的写入方法，首个**真实改变**的写入记录「方法 + 调用栈前两帧」，
+     *   随告警一起进提示条 —— 谁在写、写在哪个文件哪一行，一次抓住。
+     *   三道过滤防误抓：① mute（守卫自身还原）；② 栈含 OrbitControls（three 内部 update 的恒等回写）；
+     *   ③ 仅记首个（不刷屏）。松手即卸载，不留长期开销。
+     */
+    const guardTap = {
+      installed: false,
+      last: '',
+      mute: false,
+      restores: [] as Array<() => void>,
+    };
+    const installGuardTap = (cam: THREE.Camera | null) => {
+      if (!cam || guardTap.installed) return;
+      guardTap.installed = true;
+      guardTap.last = '';
+      const p = cam.position;
+      const capture = (api: string) => {
+        if (!guardArmed || guardTap.mute || guardTap.last) return;
+        const frames = (new Error().stack || '').split('\n')
+          .map((s) => s.trim())
+          .filter((s) => s.startsWith('at ') && !s.includes('guardTap') && !s.includes('OrbitControls'))
+          .slice(0, 2)
+          .map((s) => s.replace(/https?:\/\/[^\s)]+\//g, '').replace(/^at\s+/, ''))
+          .join(' ← ');
+        guardTap.last = `${api} @ ${frames || '未知调用栈'}`;
+      };
+      const changed = (x: number, y: number, z: number) =>
+        Math.abs(x - p.x) + Math.abs(y - p.y) + Math.abs(z - p.z) > 1e-5;   // 值未变不算"写入"
+      const posAny = p as unknown as Record<string, unknown>;
+      const origCopy = p.copy.bind(p);
+      const origSet = p.set.bind(p);
+      const origLerp = p.lerpVectors.bind(p);
+      posAny.copy = function guardTapProxyCopy(v: THREE.Vector3) { if (changed(v.x, v.y, v.z)) capture('copy'); return origCopy(v); };
+      posAny.set = function guardTapProxySet(x: number, y: number, z: number) { if (changed(x, y, z)) capture('set'); return origSet(x, y, z); };
+      posAny.lerpVectors = function guardTapProxyLerp(a: THREE.Vector3, b: THREE.Vector3, t: number) {
+        if (changed(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)) capture('lerpVectors');
+        return origLerp(a, b, t);
+      };
+      guardTap.restores.push(() => { posAny.copy = origCopy; posAny.set = origSet; posAny.lerpVectors = origLerp; });
+    };
+    const uninstallGuardTap = () => {
+      if (!guardTap.installed) return;
+      guardTap.restores.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
+      guardTap.restores = [];
+      guardTap.installed = false;
+    };
     const drifted = (o: THREE.Object3D, p: THREE.Vector3, q: THREE.Quaternion, s: THREE.Vector3) =>
       !o.position.equals(p) || !o.quaternion.equals(q) || !o.scale.equals(s);
     const guardSnapshot = () => {
@@ -532,6 +581,7 @@ export function SceneCanvas({
       if (oc) guardCam.t.copy(oc.target);
       guardWarned = false;
       guardArmed = true;
+      installGuardTap(cam);   // ★ S3.12：武装取证——拖拽期间任何"真实改变相机位置"的写入都会被记录来源
     };
     const guardRestore = () => {
       if (!guardArmed) return;   // ★ 未武装绝不动作（P0）
@@ -587,6 +637,7 @@ export function SceneCanvas({
       }
       guardDampingPrev = null;
       guardArmed = false;
+      uninstallGuardTap();   // ★ S3.12：卸载取证拦截（还原原方法，不留长期开销）
     };
 
     tc.addEventListener('dragging-changed', (event: any) => {
