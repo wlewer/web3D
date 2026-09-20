@@ -43,6 +43,8 @@ export interface UsePanelSurfacesOptions {
 /** 拾取接口：画布 select 模式优先拾取面板（真 3D 贴片可能挡在商品前） */
 export interface PanelSurfacePickApi {
   pickPanel: (raycaster: THREE.Raycaster) => { id: string; instanceId?: string | null } | null;
+  /** ★ 取面板真实网格（S3.9）：供 TransformControls 直接挂载（与商品同构，消除代理间接层） */
+  getPanelObject: (id: string) => THREE.Object3D | null;
 }
 
 /**
@@ -152,5 +154,11 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
     [],
   );
 
-  return { pickPanel };
+  // ★ 面板真实网格（S3.9）：Gizmo 直接挂它 —— 与「商品挂真实对象」同构
+  const getPanelObject = useCallback(
+    (id: string) => rendererRef.current?.getPanelObject(id) ?? null,
+    [],
+  );
+
+  return { pickPanel, getPanelObject };
 }

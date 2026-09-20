@@ -204,6 +204,16 @@ export class PanelSurfaceRenderer {
     }
   }
 
+  /**
+   * ★ 取面板的**真实网格对象**（S3.9）：编辑器把 TransformControls 直接挂到它上面，
+   * 与「商品实例挂真实对象」完全同构 —— 拖拽时手柄与面板零延迟同步，
+   * 不再依赖「代理对象 + React 回灌」这一层间接（用户实测：面板拖拽逻辑未体现/带动空间）。
+   * 未挂载 → null（调用方回退代理，行为零回归）。
+   */
+  getPanelObject(id: string): THREE.Object3D | null {
+    return this.entries.get(id)?.mesh ?? null;
+  }
+
   /** 更新数据视图并重绘（成功取数 / 断连走字 / 演示态 均走这里） */
   updateFrame(id: string, view: PanelFrameView): void {
     const e = this.entries.get(id);

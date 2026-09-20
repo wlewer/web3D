@@ -421,7 +421,7 @@ export function SceneCanvas({
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  const { pickPanel } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
+  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
 
   // ── 数据面板平移 Gizmo（S3.4）：选中面板 → 挂 XYZ 手柄，拖拽即改锚点（面板迁移/精调）──
   //   ★ 独立一个 TransformControls（不复用实例那把）：实例 Gizmo 的事件闭包强绑实例语义
@@ -430,6 +430,11 @@ export function SceneCanvas({
   const panelTcRef = useRef<TransformControls | null>(null);
   const panelTcHelperRef = useRef<THREE.Object3D | null>(null);
   const panelProxyRef = useRef<THREE.Object3D | null>(null);
+  /**
+   * ★ 当前 Gizmo 实际挂载的对象（S3.9）：优先**面板真实网格**，未挂载时回退代理。
+   * 拖拽回读以此为准 —— 与商品实例「挂真实对象」完全同构。
+   */
+  const panelDragObjRef = useRef<THREE.Object3D | null>(null);
   const panelIdRef = useRef<string | null>(null);
   const panelDraggingRef = useRef(false);
   const panelMovedRef = useRef(false);
@@ -569,7 +574,8 @@ export function SceneCanvas({
       const id = panelIdRef.current;
       const panel = id ? (docRef.current.panels ?? []).find((p) => p.id === id) : undefined;
       if (!panel) return;
-      const wp = proxy.position;
+      // ★ 回读「实际被拖的对象」（S3.9）：真实网格优先、代理兜底 —— 与商品同构
+      const wp = (panelDragObjRef.current ?? proxy).position;
       let anchor: [number, number, number] = [
         Number(wp.x.toFixed(4)), Number(wp.y.toFixed(4)), Number(wp.z.toFixed(4)),
       ];
@@ -627,6 +633,7 @@ export function SceneCanvas({
       panelTcRef.current = null;
       panelTcHelperRef.current = null;
       panelProxyRef.current = null;
+      panelDragObjRef.current = null;
     };
   }, [ready, viewerRef, commit, silent, worldToLocal]);
 
@@ -646,9 +653,16 @@ export function SceneCanvas({
     if (panelDraggingRef.current) return;
     tcRef.current?.detach();   // 互斥：收起实例手柄，避免两个 Gizmo 同屏
     const w = panelWorldAnchor(panel, doc.instances);
-    proxy.position.set(w[0], w[1], w[2]);
-    tc.attach(proxy);
-  }, [selectedPanelId, tool, ready, doc.panels, doc.instances]);
+    // ★ S3.9：优先挂**面板真实网格**（与商品实例「挂真实对象」完全同构 ——
+    //   手柄与面板零延迟同步、无「代理 + React 回灌」间接层）；网格未挂载才回退代理（零回归）。
+    const target = getPanelObject(panel.id) ?? proxy;
+    panelDragObjRef.current = target;
+    target.position.set(w[0], w[1], w[2]);
+    if (tc.object !== target) {
+      tc.detach();
+      tc.attach(target);
+    }
+  }, [selectedPanelId, tool, ready, doc.panels, doc.instances, getPanelObject]);
 
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
