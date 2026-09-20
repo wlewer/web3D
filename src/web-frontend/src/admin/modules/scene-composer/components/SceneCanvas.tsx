@@ -455,6 +455,7 @@ export function SceneCanvas({
 
     const tc = new TransformControls(camera as THREE.Camera, canvas);
     tc.setSize(0.9);
+    // 初值 world；真正的坐标系/吸附由下方「编辑器偏好 → Gizmo」effect 统一驱动（与实例手柄同一真源）
     tc.setSpace('world');
     tc.setMode('translate');   // 面板只做平移：旋转走检查器「朝向」，缩放走「尺寸」
     const helper = typeof (tc as any).getHelper === 'function'
@@ -547,6 +548,9 @@ export function SceneCanvas({
       if (hits.length && !guardWarned) {
         guardWarned = true;
         console.warn('[SceneCanvas/S3.8] 面板拖拽期间检测到非预期漂移（已自动还原）→', hits.join('；'), new Error().stack);
+        // ★ S3.10：**可见化**告警——用户不需要开 DevTools：拖动时异常一旦发生，屏幕上直接弹提示条，
+        //   把「底模漂移 / 父节点漂移 / 相机漂移」指名道姓报出来（真凶定位不再依赖控制台）。
+        message.warning(`已阻止拖拽期间的异常移动：${hits.join('、')}（如需排查请反馈这条提示）`, 6);
       }
     };
 
@@ -1282,6 +1286,20 @@ export function SceneCanvas({
       (tc as any).setScaleSnap?.(editor.snapEnabled ? 0.05 : null);
     } catch { /* ignore */ }
   }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step, ready]);
+
+  // ── ★ S3.10：面板手柄 = **同一套编辑器偏好**（坐标系 / 吸附 / 步进）──
+  //   此前面板手柄写死 `space='world'` 且无吸附：用户在工具栏切「局部」只影响商品，
+  //   拖面板"方向不一样、还飘"，手感与商品割裂（用户实测："逻辑怎么这么乱"）。
+  //   切「局部」后面板箭头即对齐面板自身（X=沿面板横向，Z=法向），沿墙滑动直观。
+  //   ★ 声明顺序保证：本 effect 在面板 TC 创建 effect 之后执行 → 挂载即校正初值。
+  useEffect(() => {
+    const tc = panelTcRef.current;
+    if (!tc) return;
+    try {
+      tc.space = editor.coordSpace;
+      tc.setTranslationSnap(editor.snapEnabled ? parseFloat(editor.step) : null);
+    } catch { /* ignore */ }
+  }, [editor.coordSpace, editor.snapEnabled, editor.step, ready]);
 
   // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中，Ctrl/Cmd+Z 撤销 ──
   useEffect(() => {
