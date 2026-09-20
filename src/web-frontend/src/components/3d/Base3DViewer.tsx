@@ -413,8 +413,13 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   // ★ 标记控制器已就绪，用于 prop effect 的依赖（替代不稳的 cameraReady）
   const [ctrlReady, setCtrlReady] = useState(false);
 
-  // ★ [fix] 默认 autoRotate=true（与 prop 默认值一致），防止 else 分支意外覆盖为 false
-  const savedAutoRotateRef = useRef<boolean>(true);
+  // ★ [fix] 环绕快照的初值必须取 **prop 值**。
+  //   第 22 轮曾硬编码 true（"防止 else 分支意外覆盖为 false"），但宿主显式传 `autoRotate={false}`
+  //   时（如编排器 SceneCanvas），`orbitEnabled=false` 的 else 分支会把 oc.autoRotate **强制写回 true**：
+  //   ⇒ OrbitControls 每帧绕 target 匀速自转（不写 target、半径恒定）——相机被"直写位置+朝向"，
+  //     拖拽期间渲染循环被唤醒（每帧 objectChange），整个空间肉眼可见地"移动方位"，
+  //     且与面板/商品手势无关（两者一视同仁）。这就是「拖面板底模跟着动」的真凶（S3.14 根因）。
+  const savedAutoRotateRef = useRef<boolean>(autoRotate);
 
   useEffect(() => {
     if (!cameraReady || !cameraRef.current || !controlsRef.current || orbitControllerRef.current) return;
