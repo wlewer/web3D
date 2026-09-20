@@ -497,6 +497,8 @@ export function SceneCanvas({
     let guardWarned = false;
     /** ★ S3.11：拖拽期间被接管的「阻尼开关」原值（松手还原）——见 guardSnapshot 的「结清」说明 */
     let guardDampingPrev: boolean | null = null;
+    /** ★ S3.15：拖拽期间被接管的「自转开关」原值（松手还原）——双重保险 + 判别实验 */
+    let guardAutoRotatePrev: boolean | null = null;
     /**
      * ★ 是否已武装（S3.8 自审修复 P0）：只有**拖拽开始时快照过**才允许还原。
      * 否则快照还是零向量，「未武装就还原」会把相机/底模拉回世界原点（守卫自己制造新 bug）。
@@ -586,6 +588,15 @@ export function SceneCanvas({
       if (oc) {
         try { oc.enableDamping = false; oc.update(); } catch { /* ignore */ }
       }
+      // ★ S3.15 自转钉死（双重保险 + 判别实验）：Viewer 内建 autoRotate 曾因快照初值 bug 被误置 true
+      //   （S3.14 已修根因：快照初值改取 prop）。此处拖拽期间再钉一次 false：
+      //   ① 兜底——即使还有别的路径写 true，拖拽期间也不会被自转污染；
+      //   ② 判别——若钉死后**仍**出现「相机位姿漂移」，即可彻底排除 autoRotate，
+      //      按提示条里的「写入方/未捕获」信息进入下一层定位。
+      guardAutoRotatePrev = oc ? !!oc.autoRotate : null;
+      if (oc) {
+        try { oc.autoRotate = false; } catch { /* ignore */ }
+      }
       if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
       if (oc) {
         guardCam.t.copy(oc.target);
@@ -666,7 +677,11 @@ export function SceneCanvas({
       if (oc && guardDampingPrev !== null) {
         try { oc.enableDamping = guardDampingPrev; } catch { /* ignore */ }
       }
+      if (oc && guardAutoRotatePrev !== null) {
+        try { oc.autoRotate = guardAutoRotatePrev; } catch { /* ignore */ }
+      }
       guardDampingPrev = null;
+      guardAutoRotatePrev = null;
       guardArmed = false;
       uninstallGuardTap();   // ★ S3.12：卸载取证拦截（还原原方法，不留长期开销）
     };
