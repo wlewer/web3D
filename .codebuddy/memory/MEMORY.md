@@ -108,3 +108,4 @@
 - **`/admin/scene-composer` 等 FULLSCREEN_IFRAME_ROUTES 路由运行在 iframe 里**：Playwright 必须先 `page.frames().find(f => f.url().includes(路由名))` 进 frame，再找 canvas/交互——主 frame 找 canvas 永远超时。
 - 长跑 nohup 脚本：逐阶段 `fs.appendFileSync` 落盘 + goto/wait 全 try-catch + `page.on('pageerror')`，否则一崩全丢。
 - 多个 TC（实例/面板）共存时，**控制互斥（禁 Orbit/Fly）与自愈逻辑必须每把 TC 都对齐**——漏一个就会出现「拖 A 时 B/相机跟着动」的感知 bug。
+- **拖拽不变量铁律（S3.8）**：任何 Gizmo 拖拽**只允许改自己的目标**——拖拽开始快照「底模对象 + 相机位姿」，拖拽中/松手任何漂移立即还原并 `console.warn`（每拖一次最多一次）。面板 TC 挂的是不可见 proxy（商品 TC 挂真实对象），守卫是它的兜底；若继续出问题，下一步把 TC 直接挂到面板 mesh 上消除间接层。
