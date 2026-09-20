@@ -486,24 +486,52 @@ export function SceneCanvas({
      *   拖拽开始快照 → 拖拽中/松手每次检查，任何漂移**当场还原**并告警一次（把真凶写进控制台）。
      */
     const guardRoom = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
+    const guardParent = { obj: null as THREE.Object3D | null, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
     const guardCam = { p: new THREE.Vector3(), q: new THREE.Quaternion(), t: new THREE.Vector3() };
     let guardWarned = false;
+    /**
+     * ★ 是否已武装（S3.8 自审修复 P0）：只有**拖拽开始时快照过**才允许还原。
+     * 否则快照还是零向量，「未武装就还原」会把相机/底模拉回世界原点（守卫自己制造新 bug）。
+     */
+    let guardArmed = false;
+    const drifted = (o: THREE.Object3D, p: THREE.Vector3, q: THREE.Quaternion, s: THREE.Vector3) =>
+      !o.position.equals(p) || !o.quaternion.equals(q) || !o.scale.equals(s);
     const guardSnapshot = () => {
       const m = viewer.getModel?.() as THREE.Object3D | null;
-      if (m) { guardRoom.p.copy(m.position); guardRoom.q.copy(m.quaternion); guardRoom.s.copy(m.scale); }
+      if (m) {
+        guardRoom.p.copy(m.position); guardRoom.q.copy(m.quaternion); guardRoom.s.copy(m.scale);
+        // ★ 父节点也要快照（如 SparkRenderer 层）：只守本地变换会漏掉「父层漂移」这类移动
+        guardParent.obj = m.parent ?? null;
+        if (guardParent.obj) {
+          guardParent.p.copy(guardParent.obj.position);
+          guardParent.q.copy(guardParent.obj.quaternion);
+          guardParent.s.copy(guardParent.obj.scale);
+        }
+      }
       const cam = viewer.getCamera();
       const oc = viewer.getOrbitControls?.();
       if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
       if (oc) guardCam.t.copy(oc.target);
       guardWarned = false;
+      guardArmed = true;
     };
     const guardRestore = () => {
+      if (!guardArmed) return;   // ★ 未武装绝不动作（P0）
       const hits: string[] = [];
+      // ① 父节点（先还原，随后本地比较才有效）
+      if (guardParent.obj && drifted(guardParent.obj, guardParent.p, guardParent.q, guardParent.s)) {
+        hits.push('底模父节点漂移');
+        guardParent.obj.position.copy(guardParent.p);
+        guardParent.obj.quaternion.copy(guardParent.q);
+        guardParent.obj.scale.copy(guardParent.s);
+      }
+      // ② 底模对象本身
       const m = viewer.getModel?.() as THREE.Object3D | null;
-      if (m && (!m.position.equals(guardRoom.p) || !m.quaternion.equals(guardRoom.q) || !m.scale.equals(guardRoom.s))) {
+      if (m && drifted(m, guardRoom.p, guardRoom.q, guardRoom.s)) {
         hits.push(`底模变换漂移 ${m.position.toArray().map((v) => Number(v.toFixed(3))).join(',')}`);
         m.position.copy(guardRoom.p); m.quaternion.copy(guardRoom.q); m.scale.copy(guardRoom.s);
       }
+      // ③ 相机位姿（含轨道目标）
       const cam = viewer.getCamera();
       const oc = viewer.getOrbitControls?.();
       if (cam && (!cam.position.equals(guardCam.p) || !cam.quaternion.equals(guardCam.q))) {
@@ -520,18 +548,23 @@ export function SceneCanvas({
     tc.addEventListener('dragging-changed', (event: any) => {
       panelDraggingRef.current = event.value;
       if (event.value) guardSnapshot();
-      else guardRestore();
+      else { guardRestore(); guardArmed = false; }   // 松手：还原后解除武装
       setControls(!event.value);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
     // ★ 自愈兜底（与实例 TC 同款）：任何新指针交互开始时若非面板拖拽，强制恢复控制器——
     //   无论哪条异常路径把控制器禁用/漏禁，都不会把「画布卡死」或「拖面板带着相机跑」留给用户。
     const onCanvasPointerDown = () => {
-      if (!panelDraggingRef.current) setControls(true);
+      if (!panelDraggingRef.current) {
+        setControls(true);
+        // ★ 清掉上次「异常中断」的残留标记：否则下一次纯点击会被当成"拖过"→ 误 commit 空变更污染撤销栈
+        panelMovedRef.current = false;
+      }
     };
     canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
     /** 手柄位置 → 写回面板锚点：场景级=世界坐标；挂实例=经 worldToLocal 折回**实例局部** */
+    let localWarned = false;   // 挂实例但实例未挂载：只提醒一次（否则"拖拽不跟手"无任何线索）
     const writeAnchor = (final: boolean) => {
       const id = panelIdRef.current;
       const panel = id ? (docRef.current.panels ?? []).find((p) => p.id === id) : undefined;
@@ -542,7 +575,13 @@ export function SceneCanvas({
       ];
       if (panel.instanceId) {
         const local = worldToLocal(panel.instanceId, new THREE.Vector3(wp.x, wp.y, wp.z));
-        if (!local) return;
+        if (!local) {
+          if (!localWarned) {
+            localWarned = true;
+            console.warn(`[SceneCanvas] 面板挂载的实例「${panel.instanceId}」尚未挂载，锚点暂不写入（拖拽不会跟手）`);
+          }
+          return;
+        }
         anchor = [Number(local.x.toFixed(4)), Number(local.y.toFixed(4)), Number(local.z.toFixed(4))];
       }
       // 拖拽中 silent（不进撤销栈，免得每帧一步）；松手 commit（整段拖拽 = 一步撤销）
@@ -568,14 +607,18 @@ export function SceneCanvas({
       panelDraggingRef.current = false;
       setControls(true);
       guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
+      guardArmed = false;
       if (!panelMovedRef.current) return;   // 纯点击不 commit（不污染撤销栈）
       panelMovedRef.current = false;
       writeAnchor(true);
     };
-    canvas.addEventListener('mouseup', onUp);
+    // ★ 与实例 Gizmo 对齐（S3.8 自审修复 P1）：绑 window 而非 canvas ——
+    //   「松手在画布外/右栏上」时 canvas.mouseup 不触发，会导致：拖拽标记卡真（轨道控制器不恢复＝画布卡死不能转）
+    //   + 最后一段拖拽不入撤销栈 + 守卫未解除。
+    window.addEventListener('mouseup', onUp);
 
     return () => {
-      canvas.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', onUp);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       tc.detach();
       scene.remove(helper);
@@ -597,6 +640,10 @@ export function SceneCanvas({
       tc.detach();
       return;
     }
+    // ★ S3.8 自审修复（P1）：拖拽进行中**不重挂**——本 effect 依赖 doc.panels，而拖拽每帧 silent 写文档，
+    //   逐帧 attach 会反复干扰拖拽会话（部分 three 版本会重置拖拽内部基准 → 抖动/跳变）。
+    //   拖拽期间代理由手柄驱动、文档由 writeAnchor 反向同步，本 effect 无需插手。
+    if (panelDraggingRef.current) return;
     tcRef.current?.detach();   // 互斥：收起实例手柄，避免两个 Gizmo 同屏
     const w = panelWorldAnchor(panel, doc.instances);
     proxy.position.set(w[0], w[1], w[2]);
