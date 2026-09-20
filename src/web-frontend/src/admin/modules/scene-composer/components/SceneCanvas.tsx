@@ -523,21 +523,30 @@ export function SceneCanvas({
       const p = cam.position;
       const capture = (api: string) => {
         if (!guardArmed || guardTap.mute || guardTap.last) return;
+        // ★ S3.13 校准：不再按「栈里有没有 OrbitControls」做过滤——那会**屏蔽掉真凶**
+        //   （若另一个 OrbitControls 实例/autoRotate 在推相机，写入栈正是 OrbitControls）；
+        //   改为**精准豁免**：只豁免 `position.copy(本实例的 oc.target)` 这一种恒等前奏（见下）。
         const frames = (new Error().stack || '').split('\n')
           .map((s) => s.trim())
-          .filter((s) => s.startsWith('at ') && !s.includes('guardTap') && !s.includes('OrbitControls'))
+          .filter((s) => s.startsWith('at ') && !s.includes('guardTap'))
           .slice(0, 2)
           .map((s) => s.replace(/https?:\/\/[^\s)]+\//g, '').replace(/^at\s+/, ''))
           .join(' ← ');
         guardTap.last = `${api} @ ${frames || '未知调用栈'}`;
       };
+      const ocRef = viewer.getOrbitControls?.() ?? null;
       const changed = (x: number, y: number, z: number) =>
         Math.abs(x - p.x) + Math.abs(y - p.y) + Math.abs(z - p.z) > 1e-5;   // 值未变不算"写入"
       const posAny = p as unknown as Record<string, unknown>;
       const origCopy = p.copy.bind(p);
       const origSet = p.set.bind(p);
       const origLerp = p.lerpVectors.bind(p);
-      posAny.copy = function guardTapProxyCopy(v: THREE.Vector3) { if (changed(v.x, v.y, v.z)) capture('copy'); return origCopy(v); };
+      posAny.copy = function guardTapProxyCopy(v: THREE.Vector3) {
+        // 豁免：OrbitControls.update() 的恒等前奏 `position.copy(oc.target)`（紧接 .add() 还原成原值）。
+        // 仅豁免"参数恰为本轨道目标对象"的那一次；其它 copy（含**另一个** OrbitControls 实例的 update）照抓。
+        if (v !== ocRef?.target && changed(v.x, v.y, v.z)) capture('copy');
+        return origCopy(v);
+      };
       posAny.set = function guardTapProxySet(x: number, y: number, z: number) { if (changed(x, y, z)) capture('set'); return origSet(x, y, z); };
       posAny.lerpVectors = function guardTapProxyLerp(a: THREE.Vector3, b: THREE.Vector3, t: number) {
         if (changed(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)) capture('lerpVectors');
@@ -578,7 +587,12 @@ export function SceneCanvas({
         try { oc.enableDamping = false; oc.update(); } catch { /* ignore */ }
       }
       if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
-      if (oc) guardCam.t.copy(oc.target);
+      if (oc) {
+        guardCam.t.copy(oc.target);
+        // ★ S3.13：同步给 OrbitControls 打一份「权威存档」——还原时用 reset() 全量回锚
+        //   （位置/目标/zoom + 内部球坐标重算），比手工 copy 更抗版本内部状态差异。
+        try { (oc as unknown as { saveState?: () => void }).saveState?.(); } catch { /* ignore */ }
+      }
       guardWarned = false;
       guardArmed = true;
       installGuardTap(cam);   // ★ S3.12：武装取证——拖拽期间任何"真实改变相机位置"的写入都会被记录来源
@@ -612,8 +626,20 @@ export function SceneCanvas({
             ? (dPos > 1e-4 ? '轨道被驱动(相机+目标同步)' : '有人改轨道目标')
             : (dPos > 1e-4 ? '有人直写相机位置' : '仅姿态变化');
           hits.push(`相机位姿漂移〔${sig}〕位移${(dPos * 1000).toFixed(1)}mm/转${dAng.toFixed(2)}°/目标${(dTgt * 1000).toFixed(1)}mm`);
-          cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
-          if (oc) oc.target.copy(guardCam.t);
+          guardTap.mute = true;   // ★ S3.12：守卫自身的还原写入不进取证（否则自己抓自己）
+          // ★ S3.13：优先走 OrbitControls 权威还原（saveState→reset，位置/目标/zoom 与内部球坐标一并回锚），兜底才手工 copy
+          try {
+            const ocAny = oc as unknown as { reset?: () => void } | null;
+            if (ocAny?.reset) ocAny.reset();
+            else {
+              cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
+              if (oc) oc.target.copy(guardCam.t);
+            }
+          } catch {
+            cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
+            if (oc) oc.target.copy(guardCam.t);
+          }
+          guardTap.mute = false;
         }
       }
       if (hits.length && !guardWarned) {
@@ -621,7 +647,12 @@ export function SceneCanvas({
         console.warn('[SceneCanvas/S3.8] 面板拖拽期间检测到非预期漂移（已自动还原）→', hits.join('；'), new Error().stack);
         // ★ S3.10：**可见化**告警——用户不需要开 DevTools：拖动时异常一旦发生，屏幕上直接弹提示条，
         //   把「底模漂移 / 父节点漂移 / 相机漂移」指名道姓报出来（真凶定位不再依赖控制台）。
-        message.warning(`已阻止拖拽期间的异常移动：${hits.join('、')}（如需排查请反馈这条提示）`, 6);
+        // ★ S3.12：把**写入方**（方法 + 文件:行号）一并报出来——"谁在动相机"不再靠猜。
+        // ★ S3.13：抓不到写入方时**显式声明**（=非 position 直写，疑为轨道内部状态），两种分支都能一次定案。
+        const writer = guardTap.last
+          ? `；写入方 → ${guardTap.last}`
+          : '；未捕获写入方(=非 position 直写，疑为轨道内部状态)';
+        message.warning(`已阻止拖拽期间的异常移动：${hits.join('、')}${writer}（请反馈这条完整提示）`, 9);
       }
     };
 
