@@ -476,8 +476,51 @@ export function SceneCanvas({
     };
 
     tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
+
+    /**
+     * ★ S3.8 拖拽不变量守卫（用户实测：拖面板时"底模跟着动"）。
+     *
+     * 契约（与商品 Gizmo 对齐）：**面板拖拽只允许改 `panels[].anchor`** ——
+     * 底模对象与相机位姿在整个拖拽期间必须保持不变（商品拖拽即如此）。
+     * 代码审计已排除所有「改底模数据」的路径，故此处按**硬不变量**兜底：
+     *   拖拽开始快照 → 拖拽中/松手每次检查，任何漂移**当场还原**并告警一次（把真凶写进控制台）。
+     */
+    const guardRoom = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
+    const guardCam = { p: new THREE.Vector3(), q: new THREE.Quaternion(), t: new THREE.Vector3() };
+    let guardWarned = false;
+    const guardSnapshot = () => {
+      const m = viewer.getModel?.() as THREE.Object3D | null;
+      if (m) { guardRoom.p.copy(m.position); guardRoom.q.copy(m.quaternion); guardRoom.s.copy(m.scale); }
+      const cam = viewer.getCamera();
+      const oc = viewer.getOrbitControls?.();
+      if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
+      if (oc) guardCam.t.copy(oc.target);
+      guardWarned = false;
+    };
+    const guardRestore = () => {
+      const hits: string[] = [];
+      const m = viewer.getModel?.() as THREE.Object3D | null;
+      if (m && (!m.position.equals(guardRoom.p) || !m.quaternion.equals(guardRoom.q) || !m.scale.equals(guardRoom.s))) {
+        hits.push(`底模变换漂移 ${m.position.toArray().map((v) => Number(v.toFixed(3))).join(',')}`);
+        m.position.copy(guardRoom.p); m.quaternion.copy(guardRoom.q); m.scale.copy(guardRoom.s);
+      }
+      const cam = viewer.getCamera();
+      const oc = viewer.getOrbitControls?.();
+      if (cam && (!cam.position.equals(guardCam.p) || !cam.quaternion.equals(guardCam.q))) {
+        hits.push('相机位姿漂移');
+        cam.position.copy(guardCam.p); cam.quaternion.copy(guardCam.q);
+        if (oc) oc.target.copy(guardCam.t);
+      }
+      if (hits.length && !guardWarned) {
+        guardWarned = true;
+        console.warn('[SceneCanvas/S3.8] 面板拖拽期间检测到非预期漂移（已自动还原）→', hits.join('；'), new Error().stack);
+      }
+    };
+
     tc.addEventListener('dragging-changed', (event: any) => {
       panelDraggingRef.current = event.value;
+      if (event.value) guardSnapshot();
+      else guardRestore();
       setControls(!event.value);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
@@ -515,11 +558,16 @@ export function SceneCanvas({
       if (!panelDraggingRef.current) return;
       panelMovedRef.current = true;
       if (dragRaf) return;
-      dragRaf = requestAnimationFrame(() => { dragRaf = 0; writeAnchor(false); });
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = 0;
+        writeAnchor(false);
+        guardRestore();   // ★ S3.8：拖拽中每帧兜底——底模/相机一旦漂移立即还原
+      });
     });
     const onUp = () => {
       panelDraggingRef.current = false;
       setControls(true);
+      guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
       if (!panelMovedRef.current) return;   // 纯点击不 commit（不污染撤销栈）
       panelMovedRef.current = false;
       writeAnchor(true);
