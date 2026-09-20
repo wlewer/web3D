@@ -369,6 +369,20 @@
 .sc-panel__section { padding: 10px 12px; border-bottom: 1px solid var(--sc-line); }
 .sc-panel__section--grow { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-bottom: none; }
 
+/* ── 检查器分组标题（S3.7 面板检查器布局规范化）：内容/摆放/数据/操作 四段 ──
+   虚线分隔 + 小号加宽字距，让「一群字段」变成「有序的组」，长说明一律进 Tooltip 不占行 */
+.sc-insp__head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.sc-insp__group {
+  margin: 12px 0 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--sc-line);
+  font-size: 11px;
+  font-weight: 600;
+  color: #5b6472;
+  letter-spacing: 3px;
+}
+.sc-panel__section > .sc-insp__group:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+
 .sc-panel__title {
   display: flex;
   align-items: center;

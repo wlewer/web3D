@@ -464,9 +464,15 @@ export function SceneCanvas({
     panelTcRef.current = tc;
     panelTcHelperRef.current = helper;
 
+    // ★ 与实例 Gizmo 同款控制互斥（S3.6 补齐）：**轨道 + 飞行都要禁**——
+    //   此前面板只禁轨道：飞行控制器在拖拽中仍响应鼠标 → 相机被同时转动，
+    //   整个空间（底模）看起来跟着面板一起移动/摆动（用户实测反馈「拖面板底模也跟着动」）。
     const setControls = (enabled: boolean) => {
-      const oc = viewer.getOrbitControls?.();
-      if (oc) oc.enabled = enabled;
+      try {
+        const oc = viewer.getOrbitControls?.();
+        if (oc) oc.enabled = enabled;
+      } catch { /* ignore */ }
+      try { ((viewer as any).getFlyControls?.() ?? { enabled: false }).enabled = enabled; } catch { /* ignore */ }
     };
 
     tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
@@ -475,6 +481,12 @@ export function SceneCanvas({
       setControls(!event.value);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
+    // ★ 自愈兜底（与实例 TC 同款）：任何新指针交互开始时若非面板拖拽，强制恢复控制器——
+    //   无论哪条异常路径把控制器禁用/漏禁，都不会把「画布卡死」或「拖面板带着相机跑」留给用户。
+    const onCanvasPointerDown = () => {
+      if (!panelDraggingRef.current) setControls(true);
+    };
+    canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
     /** 手柄位置 → 写回面板锚点：场景级=世界坐标；挂实例=经 worldToLocal 折回**实例局部** */
     const writeAnchor = (final: boolean) => {
@@ -516,6 +528,7 @@ export function SceneCanvas({
 
     return () => {
       canvas.removeEventListener('mouseup', onUp);
+      canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       tc.detach();
       scene.remove(helper);
       scene.remove(proxy);

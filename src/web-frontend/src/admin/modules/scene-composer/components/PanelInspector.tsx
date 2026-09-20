@@ -12,8 +12,8 @@
  * @date 2026-09-19
  */
 import { useEffect, useState } from 'react';
-import { Button, Checkbox, Input, InputNumber, Popconfirm, Segmented, Select, Tag, Tooltip, message } from 'antd';
-import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
+import { DeleteOutlined, PlusOutlined, QuestionCircleOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
 import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
@@ -98,22 +98,21 @@ export function PanelInspector({
 
   return (
     <div className="sc-panel">
-      <div className="sc-panel__section">
-        <div className="sc-field">
-          <label>面板</label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <Tag color="blue">数据面板</Tag>
-            <span className="sc-hint">{panel.instanceId ? '挂在商品（局部坐标）' : '场景级（世界坐标）'}</span>
-          </div>
-        </div>
+      {/* 头部：类型 + 锚定方式（信息行，不占字段行） */}
+      <div className="sc-insp__head">
+        <Tag color="blue">数据面板</Tag>
+        <span className="sc-hint">{panel.instanceId ? '挂在商品（局部坐标）' : '场景级（世界坐标）'}</span>
+      </div>
 
-        {/* 模板（P1）：一键套用版式 —— 只换「组件/尺寸/标题」，锚点、朝向、数据源、已填字段全部保留 */}
+      <div className="sc-panel__section">
+        {/* ── 内容：模板 / 标题 / 组件 / 尺寸 ── */}
+        <div className="sc-insp__group">内容</div>
         <div className="sc-field">
           <label>模板</label>
           <Select
             size="small"
             style={{ width: '100%' }}
-            placeholder={`选模板快速建立效果（${PANEL_TEMPLATES.length} 个）`}
+            placeholder={`快速套用版式（${PANEL_TEMPLATES.length} 个）`}
             allowClear
             showSearch
             optionFilterProp="label"
@@ -139,7 +138,6 @@ export function PanelInspector({
             }}
           />
         </div>
-
         <div className="sc-field">
           <label>标题</label>
           <Input
@@ -148,7 +146,6 @@ export function PanelInspector({
             onChange={(e) => onPatch({ title: e.target.value || undefined })}
           />
         </div>
-
         <div className="sc-field">
           <label>组件</label>
           <Segmented
@@ -164,9 +161,7 @@ export function PanelInspector({
             onChange={(v) => onPatch({ component: v as ScenePanel['component'] })}
           />
         </div>
-
-        {/* 尺寸：只让用户改「宽」——高由组件设计比例派生（渲染层按比例建几何，改 h 不会改渲染）；
-            改宽时把派生高写回 size.h，保证文档与渲染自洽（消除「改了高没反应」的死控件） */}
+        {/* 尺寸：只改「宽」——高由组件设计比例派生（改宽时把派生高写回，文档与渲染自洽） */}
         <div className="sc-field">
           <label>尺寸</label>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -185,6 +180,8 @@ export function PanelInspector({
           </div>
         </div>
 
+        {/* ── 摆放：位置 / 朝向 ── */}
+        <div className="sc-insp__group">摆放</div>
         <div className="sc-field">
           <label>位置</label>
           <div className="sc-rot3">
@@ -204,11 +201,15 @@ export function PanelInspector({
               />
             ))}
           </div>
+          <span className="sc-hint">也可直接拖画布上的彩色箭头（更直观）</span>
         </div>
-
-        {/* 朝向（度，绕 Y）：渲染层 side=FrontSide，朝向不对的面板会被**背面剔除「看不见」** */}
         <div className="sc-field">
-          <label>朝向</label>
+          <label>
+            朝向
+            <Tooltip title="绕竖直轴的角度，0°=正面朝 +Z。若面板突然看不见，多半是背对视角被剔除了——调这里即可">
+              <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            </Tooltip>
+          </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
             <Segmented
               size="small"
@@ -226,157 +227,154 @@ export function PanelInspector({
           </div>
         </div>
 
-        {/* 图片面板：用「图片地址」替代整组取数配置（不让无意义控件出现，避免死控件/误解） */}
-        {panel.component === 'image' && (
-          <div className="sc-field sc-field--stack">
-            <label>图片</label>
-            <Input
-              value={binding.resource ?? ''}
-              placeholder="站内相对路径（/uploads/xx.png）或 https 直链"
-              onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
-            />
-            <span className="sc-hint">跨域图片需服务端允许 CORS，否则会被浏览器安全策略拦成空白</span>
-          </div>
-        )}
-
-        {panel.component !== 'image' && (
+        {/* ── 数据：图片面板只给地址；其余给取数配置（不让无意义控件出现） ── */}
+        {panel.component === 'image' ? (
           <>
-        <div className="sc-field">
-          <label>数据源</label>
-          <Select
-            size="small"
-            style={{ width: '100%' }}
-            placeholder={dsOptions === null ? '加载中…' : '选择数据源（未绑定 = 演示帧）'}
-            loading={dsOptions === null}
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            value={binding.datasourceId || undefined}
-            options={(dsOptions ?? []).map((d) => ({
-              label: `${d.name}（${d.type}）`,
-              value: d.id,
-              disabled: !d.isActive,
-            }))}
-            onChange={(v) => patchBinding({ datasourceId: v ?? '' })}
-          />
-        </div>
+            <div className="sc-insp__group">图片</div>
+            <div className="sc-field sc-field--stack">
+              <label>图片地址</label>
+              <Input
+                value={binding.resource ?? ''}
+                placeholder="站内相对路径（/uploads/xx.png）或 https 直链"
+                onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
+              />
+              <span className="sc-hint">跨域图片需服务端允许 CORS，否则会被拦成空白</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="sc-insp__group">数据</div>
+            <div className="sc-field">
+              <label>数据源</label>
+              <Select
+                size="small"
+                style={{ width: '100%' }}
+                placeholder={dsOptions === null ? '加载中…' : '选择数据源（未绑定 = 演示帧）'}
+                loading={dsOptions === null}
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                value={binding.datasourceId || undefined}
+                options={(dsOptions ?? []).map((d) => ({
+                  label: `${d.name}（${d.type}）`,
+                  value: d.id,
+                  disabled: !d.isActive,
+                }))}
+                onChange={(v) => patchBinding({ datasourceId: v ?? '' })}
+              />
+            </div>
 
-        {/* 指标字段（≤6）：显示名 = 展厅面板文案；字段路径 = 数据源取数路径（点分） */}
-        <div className="sc-field sc-field--stack">
-          <label>指标字段</label>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {binding.fields.map((f, i) => (
-              <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <Input
-                  size="small"
-                  style={{ width: 88 }}
-                  value={f.label}
-                  placeholder="显示名"
-                  onChange={(e) => setField(i, { label: e.target.value })}
-                />
-                <Input
-                  size="small"
-                  style={{ flex: 1, minWidth: 0 }}
-                  value={f.path}
-                  placeholder="字段路径如 env.temperature"
-                  onChange={(e) => setField(i, { path: e.target.value })}
-                />
-                <Input
-                  size="small"
-                  style={{ width: 56 }}
-                  value={f.unit ?? ''}
-                  placeholder="单位"
-                  onChange={(e) => setField(i, { unit: e.target.value || undefined })}
-                />
+            {/* 指标字段（≤6）：显示名 = 展厅面板文案；路径 = 数据源 JSON 取数路径 */}
+            <div className="sc-field sc-field--stack">
+              <label>指标字段</label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {binding.fields.map((f, i) => (
+                  <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <Input
+                      size="small"
+                      style={{ width: 88 }}
+                      value={f.label}
+                      placeholder="显示名"
+                      onChange={(e) => setField(i, { label: e.target.value })}
+                    />
+                    <Input
+                      size="small"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={f.path}
+                      placeholder="字段路径如 env.temperature"
+                      onChange={(e) => setField(i, { path: e.target.value })}
+                    />
+                    <Input
+                      size="small"
+                      style={{ width: 56 }}
+                      value={f.unit ?? ''}
+                      placeholder="单位"
+                      onChange={(e) => setField(i, { unit: e.target.value || undefined })}
+                    />
+                    <Button
+                      size="small"
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={() => patchBinding({ fields: binding.fields.filter((_, idx) => idx !== i) })}
+                    />
+                  </div>
+                ))}
                 <Button
                   size="small"
-                  type="text"
-                  danger
-                  icon={<DeleteOutlined />}
-                  onClick={() => patchBinding({ fields: binding.fields.filter((_, idx) => idx !== i) })}
-                />
-              </div>
-            ))}
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
-              disabled={binding.fields.length >= MAX_FIELDS}
-              onClick={() => patchBinding({ fields: [...binding.fields, { label: '指标', path: '' }] })}
-            >
-              添加字段（{binding.fields.length}/{MAX_FIELDS}）
-            </Button>
-            <span className="sc-hint">{FIELD_HINT[panel.component]}</span>
-            {tplId && (panelTemplateOf(tplId)?.fields.length ?? 0) > 0 && (
-              <span className="sc-hint">
-                模板建议字段：
-                {(panelTemplateOf(tplId)?.fields ?? [])
-                  .map((f) => `${f.label}${f.unit ? `（${f.unit}）` : ''}`)
-                  .join(' · ')}
-                {' '}—— 点「添加字段」后填显示名/单位，「路径」按你的数据源填（留空会被归一清理）
-              </span>
-            )}
-            <span className="sc-hint">字段路径留空的行，重新打开后会被归一清理</span>
-          </div>
-        </div>
-
-        <div className="sc-field">
-          <label>刷新</label>
-          <InputNumber
-            size="small"
-            value={binding.refreshMs}
-            min={2000}
-            step={1000}
-            suffix="ms"
-            onChange={(v) => num(v, (n) => patchBinding({ refreshMs: Math.round(n) }))}
-          />
-        </div>
-
-        {/* 实体下钻（S3.5）：展厅点商品 → 本面板按该商品的「实体 ID」重新取数（≤2s，不等轮询） */}
-        <div className="sc-field sc-field--stack">
-          <label>实体下钻</label>
-          <Checkbox
-            checked={binding.entityScope === 'selected'}
-            onChange={(e) => patchBinding({ entityScope: e.target.checked ? 'selected' : undefined })}
-          >
-            跟随所选商品取数
-          </Checkbox>
-          <span className="sc-hint">
-            开启后：展厅点某商品 → 本面板立刻带该商品的「实体 ID」重取一次。
-            需两件事配合：① 商品「运营信息」里填了实体 ID；② 数据源地址/参数含 {'{entity_id}'} 占位
-            （如 https://api/devices/{'{entity_id}'}/metrics）。缺任一样 → 面板照常显示默认数据，不报错。
-          </span>
-        </div>
-
-        <div className="sc-field sc-field--stack">
-          <label>取数</label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Button size="small" icon={<ThunderboltOutlined />} loading={testing} onClick={runTest}>
-              测试取数
-            </Button>
-            {testText && (
-              <Tooltip title={testText.text}>
-                <Tag
-                  color={testText.ok ? 'green' : 'orange'}
-                  style={{
-                    maxWidth: 200,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    marginInlineEnd: 0,
-                  }}
+                  icon={<PlusOutlined />}
+                  disabled={binding.fields.length >= MAX_FIELDS}
+                  onClick={() => patchBinding({ fields: [...binding.fields, { label: '指标', path: '' }] })}
                 >
-                  {testText.text}
-                </Tag>
-              </Tooltip>
-            )}
-          </div>
-          <span className="sc-hint">登录态实取（/dashboard/frames）；展厅匿名端走 panel-frame 代理</span>
-        </div>
+                  添加字段（{binding.fields.length}/{MAX_FIELDS}）
+                </Button>
+                <span className="sc-hint">{FIELD_HINT[panel.component]}</span>
+                {tplId && (panelTemplateOf(tplId)?.fields.length ?? 0) > 0 && (
+                  <span className="sc-hint">
+                    模板建议：{(panelTemplateOf(tplId)?.fields ?? []).map((f) => `${f.label}${f.unit ? `（${f.unit}）` : ''}`).join(' · ')}
+                  </span>
+                )}
+                <span className="sc-hint">路径留空的行会被自动清理</span>
+              </div>
+            </div>
+
+            <div className="sc-field">
+              <label>刷新</label>
+              <InputNumber
+                size="small"
+                value={binding.refreshMs}
+                min={2000}
+                step={1000}
+                suffix="ms"
+                onChange={(v) => num(v, (n) => patchBinding({ refreshMs: Math.round(n) }))}
+              />
+            </div>
+
+            {/* 实体下钻（S3.5）：细则收进 Tooltip——默认关（多数面板用不到），不铺长文 */}
+            <div className="sc-field">
+              <label>
+                实体下钻
+                <Tooltip title="开启后：展厅点某商品 → 本面板立刻带该商品的「实体 ID」重取一次。需配合：① 商品「运营信息」里填了实体 ID；② 数据源地址含 {entity_id} 占位。缺任一样 → 面板照常显示默认数据，不报错">
+                <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                </Tooltip>
+              </label>
+              <Switch
+                size="small"
+                checked={binding.entityScope === 'selected'}
+                onChange={(v) => patchBinding({ entityScope: v ? 'selected' : undefined })}
+              />
+            </div>
+
+            <div className="sc-field sc-field--stack">
+              <label>测试取数</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Button size="small" icon={<ThunderboltOutlined />} loading={testing} onClick={runTest}>
+                  测试
+                </Button>
+                {testText && (
+                  <Tooltip title={testText.text}>
+                    <Tag
+                      color={testText.ok ? 'green' : 'orange'}
+                      style={{
+                        maxWidth: 200,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        marginInlineEnd: 0,
+                      }}
+                    >
+                      {testText.text}
+                    </Tag>
+                  </Tooltip>
+                )}
+              </div>
+            </div>
           </>
         )}
 
+        {/* ── 操作：删除（危险动作单独成组，与编辑字段隔离） ── */}
+        <div className="sc-insp__group">操作</div>
         <div className="sc-field">
-          <label>删除</label>
           <Popconfirm
             title="删除该数据面板？"
             description="可 Ctrl+Z 撤销"
