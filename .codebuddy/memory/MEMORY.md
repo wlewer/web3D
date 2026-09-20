@@ -103,3 +103,8 @@
 - **放置语义**：`pickPoint`（GPU 深度拾取）现已返回**深度邻域估计的表面法线**（3×3 双叉积互验 dot>0.9，失败=无 normal）；`types.panelPlacementFromHit`：墙面→法线对齐+外移 2cm、地面/顶面→竖直+抬升半高、无表面→面向相机（旧行为）。`panelYawOfNormal` 与 `panelNormalOfYaw` 互逆。
 - **为何重要**：此前面板一律「面向放置时的相机」→ 侧墙面板垂直悬浮、随视角摆（用户报"不融入空间"）。**存量面板仍是旧朝向**，需重放或检查器手调；P2 备选「重新贴墙」按钮。
 - **教训**：`PickResult.normal` 能力早已存在（热点系统在用）——同一拾取器的能力必须对所有消费方对齐。
+
+## 自动化/e2e 铁律(09-20)
+- **`/admin/scene-composer` 等 FULLSCREEN_IFRAME_ROUTES 路由运行在 iframe 里**：Playwright 必须先 `page.frames().find(f => f.url().includes(路由名))` 进 frame，再找 canvas/交互——主 frame 找 canvas 永远超时。
+- 长跑 nohup 脚本：逐阶段 `fs.appendFileSync` 落盘 + goto/wait 全 try-catch + `page.on('pageerror')`，否则一崩全丢。
+- 多个 TC（实例/面板）共存时，**控制互斥（禁 Orbit/Fly）与自愈逻辑必须每把 TC 都对齐**——漏一个就会出现「拖 A 时 B/相机跟着动」的感知 bug。
