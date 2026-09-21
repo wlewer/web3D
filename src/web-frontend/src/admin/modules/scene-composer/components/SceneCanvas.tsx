@@ -17,6 +17,7 @@
  */
 import React, { useCallback, useRef, useState, useEffect, useMemo } from 'react';
 import { Alert, Empty, Tooltip, message, InputNumber } from 'antd';
+import { WarningOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -660,10 +661,16 @@ export function SceneCanvas({
         //   把「底模漂移 / 父节点漂移 / 相机漂移」指名道姓报出来（真凶定位不再依赖控制台）。
         // ★ S3.12：把**写入方**（方法 + 文件:行号）一并报出来——"谁在动相机"不再靠猜。
         // ★ S3.13：抓不到写入方时**显式声明**（=非 position 直写，疑为轨道内部状态），两种分支都能一次定案。
-        const writer = guardTap.last
-          ? `；写入方 → ${guardTap.last}`
-          : '；未捕获写入方(=非 position 直写，疑为轨道内部状态)';
-        message.warning(`已阻止拖拽期间的异常移动：${hits.join('、')}${writer}（请反馈这条完整提示）`, 9);
+        // ★ S3.16 提示收敛（用户反馈"没必要显示这么多，可以用图标"）：屏幕只留**图标 + 一行短讯**，
+        //   完整的漂移指纹 / 写入方证据进 console.warn（排查用，不打扰现场操作）。
+        const shortName = hits[0].replace(/[〔 ].*$/, '');
+        message.warning({
+          icon: <WarningOutlined style={{ color: '#faad14' }} />,
+          content: `已阻止一次异常移动 · ${shortName}`,
+          duration: 4,
+        });
+        if (guardTap.last) console.warn('[SceneCanvas/S3.16] 写入方 →', guardTap.last);
+        console.warn('[SceneCanvas/S3.16] 完整证据 →', hits);
       }
     };
 
@@ -672,7 +679,18 @@ export function SceneCanvas({
      * ★ S3.11：与 guardSnapshot 严格成对——任何退出路径（dragging-changed(false) / window mouseup /
      *   异常中断自愈 / 组件卸载）都必须走到这里，否则「阻尼被永久关闭」会传染给整个编辑器。
      */
+    // ★ S3.16 每帧守卫：不再等 gizmo 移动（objectChange）才检查——缓慢的持续漂移会在两次移动之间
+    //   悄悄累积（实测一次报出 31°/1775mm，正是这个盲区）。改为拖拽期间**每帧**检查：
+    //   ① 任何漂移当帧即被还原（用户完全无感）；② 上报量=真实每帧速率（~0.1°/帧即自转类驱动，一眼可判）。
+    let guardRaf = 0;
+    const guardTick = () => {
+      if (!panelDraggingRef.current) { guardRaf = 0; return; }
+      guardRestore();
+      guardRaf = requestAnimationFrame(guardTick);
+    };
+
     const guardRelease = () => {
+      if (guardRaf) { cancelAnimationFrame(guardRaf); guardRaf = 0; }
       const oc = viewer.getOrbitControls?.();
       if (oc && guardDampingPrev !== null) {
         try { oc.enableDamping = guardDampingPrev; } catch { /* ignore */ }
@@ -743,7 +761,7 @@ export function SceneCanvas({
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
         writeAnchor(false);
-        guardRestore();   // ★ S3.8：拖拽中每帧兜底——底模/相机一旦漂移立即还原
+        // 漂移兜底已由 S3.16 的 guardTick（拖拽期间每帧）接管，此处不再重复
       });
     });
     const onUp = () => {
