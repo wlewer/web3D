@@ -45,7 +45,7 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
  * 排查「改了但没生效」类问题的闭环工具——用户截图里能看到当前实际运行的版本，
  * 避免把「旧页面 + 新代码」误判为「修复无效」（本次 S3.14~S3.16 连续踩过）。
  */
-export const COMPOSER_BUILD = 'v3.18';
+export const COMPOSER_BUILD = 'v3.22';
 
 /** 画布工具 id：六选一互斥单选（新增工具在此追加字面量） */
 export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'track'] as const;

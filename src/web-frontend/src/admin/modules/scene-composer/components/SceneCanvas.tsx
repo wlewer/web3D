@@ -21,25 +21,28 @@ import { WarningOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 
-/* ══ S3.19 落点安全域（防「拖一下飞出世界」）══
- * 实测事故：相机自转混乱期拖拽，把面板锚点写到 Y=-47.8m、商品写到 14.9m 外并**持久化入库**——
- * 此后无论渲染多正确，这些对象都永远「住在底模外面」。防线：所有拖拽/手输的世界坐标写入
- * 一律钳制到场景合理尺度（室内展陈：水平 ±15m、高度 -2~12m），越界时提示一次。
+/* ══ S3.19/S3.23 落点安全域（防「拖一下飞出世界」）══
+ * 实测事故：混乱期拖拽把面板锚点写到 Y=-47.8m、商品 14.9m 外并**持久化入库**。
+ * ★ S3.23：安全域**按底模包围盒自适应**（+2m 余量）——场景世界尺度任意：
+ *   茶馆≈±0.5m 微缩 ⇒ 域≈±2.5m；人类尺度房间 ⇒ 域≈±7m。底模未就绪/包围盒退化时退回 ±30 兜底。
  * 钳制而非拒绝：拖拽体验连续，数值永远落在安全域内。 */
 let s319OutOfRangeWarned = false;
-// ★ S3.19b 修正：Y 不能按「地板=0」假设钳制——实测茶馆地板在 ≈-3m，-2 下限会顶住正常贴墙/贴桌放置。
-//   改为对称 ±30（原事故 -47.8 仍被拦住），各房间地板/层高差异不再影响放置。
-const clampSceneAnchor = (a: [number, number, number]): [number, number, number] => [
-  Math.max(-30, Math.min(30, a[0])),
-  Math.max(-30, Math.min(30, a[1])),
-  Math.max(-30, Math.min(30, a[2])),
-];
-const anchorWasClamped = (before: [number, number, number], after: [number, number, number]) =>
-  before.some((v, i) => Math.abs(v - after[i]) > 1e-9);
 const warnOutOfRangeOnce = () => {
   if (s319OutOfRangeWarned) return;
   s319OutOfRangeWarned = true;
   message.warning('落点超出场景合理范围，已限制在安全域内——请把对象拖回房间附近', 5);
+};
+const anchorWasClamped = (before: [number, number, number], after: [number, number, number]) =>
+  before.some((v, i) => Math.abs(v - after[i]) > 1e-9);
+type SceneBounds = { min: [number, number, number]; max: [number, number, number] } | null;
+const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [number, number, number] => {
+  const lo = (i: number) => (bounds ? bounds.min[i] - 2 : -30);
+  const hi = (i: number) => (bounds ? bounds.max[i] + 2 : 30);
+  return [
+    Math.max(lo(0), Math.min(hi(0), a[0])),
+    Math.max(lo(1), Math.min(hi(1), a[1])),
+    Math.max(lo(2), Math.min(hi(2), a[2])),
+  ];
 };
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
@@ -337,6 +340,8 @@ export function SceneCanvas({
   const panelDragAltRef = useRef(false);
   const panelDragShiftRef = useRef(false);
   const panelDragStartZRef = useRef<number | null>(null);
+  /** ★ S3.23 场景安全域：底模包围盒（min/max），拖拽/手输写入按它 +2m 余量钳制 */
+  const sceneBoundsRef = useRef<SceneBounds>(null);
   /** 实时坐标（供属性面板展示和编辑） */
   const [liveCoords, setLiveCoords] = useState<LiveTransform | null>(null);
   /** 编辑中的坐标（InputNumber 未确认前不写入） */
@@ -812,7 +817,7 @@ export function SceneCanvas({
       if (panel.instanceId) {
         anchor = anchor.map((v) => Math.max(-30, Math.min(30, v))) as [number, number, number];
       } else {
-        const c = clampSceneAnchor(anchor);
+        const c = clampSceneAnchor(anchor, sceneBoundsRef.current);
         if (anchorWasClamped(anchor, c)) warnOutOfRangeOnce();
         anchor = c;
       }
@@ -1267,6 +1272,19 @@ export function SceneCanvas({
     setErrors({});
     // 这三者都是「跟着某个底模走的」一次性别闩：换底模要允许重新生效
     camAppliedRef.current = null; // 新底模要重新应用它的默认机位
+    // ★ S3.23：按底模包围盒标定「场景安全域」——微缩/人类尺度自适应（面板/商品拖拽钳制用）
+    try {
+      const m = viewerRef.current?.getModel?.();
+      if (m) {
+        const box = new THREE.Box3().setFromObject(m);
+        if (Number.isFinite(box.min.x) && box.max.x - box.min.x > 0.1) {
+          sceneBoundsRef.current = {
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+          };
+        }
+      }
+    } catch { /* 高斯族包围盒可能不可用：保持 ±30 兜底 */ }
     tcAttachedRef.current = null; // 允许在新的模型对象上重挂 Gizmo
     setLiveCoords(null);
   }, [room?.model.url]);
@@ -1371,7 +1389,7 @@ export function SceneCanvas({
         const next: InstanceTransform = {
           position: mode === 'translate'
             ? (() => {
-                const c = clampSceneAnchor([t.x, t.y, t.z]);
+                const c = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
                 if (anchorWasClamped([t.x, t.y, t.z], c)) warnOutOfRangeOnce();
                 return c;
               })()
@@ -1416,7 +1434,7 @@ export function SceneCanvas({
             ...it,
             transform: {
               position: mode === 'translate'
-                ? clampSceneAnchor([Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))])
+                ? clampSceneAnchor([Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))], sceneBoundsRef.current)
                 : base.position,
               rotation: mode === 'rotate' ? [Number(t.rx.toFixed(2)), Number(t.ry.toFixed(2)), Number(t.rz.toFixed(2))] : base.rotation,
               scale: mode === 'scale' ? Number(t.s.toFixed(4)) : base.scale,
@@ -1601,7 +1619,7 @@ export function SceneCanvas({
           ...it,
           transform: {
             ...it.transform,
-            position: clampSceneAnchor([editingCoords.x, editingCoords.y, editingCoords.z]),
+            position: clampSceneAnchor([editingCoords.x, editingCoords.y, editingCoords.z], sceneBoundsRef.current),
             rotation: [editingCoords.rx, editingCoords.ry, editingCoords.rz],
             scale: editingCoords.s,
           },
