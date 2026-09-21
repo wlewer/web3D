@@ -40,6 +40,13 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
 
 /* ══ 工具模型类型 ══ */
 
+/**
+ * ★ 编辑器构建戳（S3.18）：显示在「移动」工具选项栏末尾。
+ * 排查「改了但没生效」类问题的闭环工具——用户截图里能看到当前实际运行的版本，
+ * 避免把「旧页面 + 新代码」误判为「修复无效」（本次 S3.14~S3.16 连续踩过）。
+ */
+export const COMPOSER_BUILD = 'v3.18';
+
 /** 画布工具 id：六选一互斥单选（新增工具在此追加字面量） */
 export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'track'] as const;
 export type CanvasTool = (typeof TOOL_IDS)[number];
@@ -178,6 +185,9 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
         </Button>
       </Tooltip>
       <OptHint text={selectedId ? '拖 Gizmo 手柄即可变换' : '点画布选中商品后拖动手柄'} />
+      <Tooltip title="编辑器构建版本——反馈问题时请带上它，用于确认运行的是最新修复">
+        <span className="sc-toolbar__selhint" style={{ cursor: 'default', opacity: 0.65 }}>{COMPOSER_BUILD}</span>
+      </Tooltip>
     </>
   );
 }

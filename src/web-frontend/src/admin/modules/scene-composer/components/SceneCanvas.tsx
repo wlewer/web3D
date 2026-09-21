@@ -663,10 +663,13 @@ export function SceneCanvas({
         // ★ S3.13：抓不到写入方时**显式声明**（=非 position 直写，疑为轨道内部状态），两种分支都能一次定案。
         // ★ S3.16 提示收敛（用户反馈"没必要显示这么多，可以用图标"）：屏幕只留**图标 + 一行短讯**，
         //   完整的漂移指纹 / 写入方证据进 console.warn（排查用，不打扰现场操作）。
+        // ★ S3.18 保留一个**每帧位移量**（mm）——守卫已是每帧检查，这个数就是"驱动源的真实速率"：
+        //   ~5mm 级 = 自转类（0.1°/帧）；~0 级 = 噪声；大值 = 外部直写。用户念一个数就能定案。
         const shortName = hits[0].replace(/[〔 ].*$/, '');
+        const mm = /位移([\d.]+)mm/.exec(hits[0] ?? '')?.[1];
         message.warning({
           icon: <WarningOutlined style={{ color: '#faad14' }} />,
-          content: `已阻止一次异常移动 · ${shortName}`,
+          content: `已阻止一次异常移动 · ${shortName}${mm ? ` · ${mm}mm/帧` : ''}`,
           duration: 4,
         });
         if (guardTap.last) console.warn('[SceneCanvas/S3.16] 写入方 →', guardTap.last);
