@@ -83,13 +83,15 @@ interface ComposerApi {
   addNote: (instanceId: string, title: string, anchor: [number, number, number]) => void;
   removeNote: (instanceId: string, noteId: string) => void;
   /**
-   * ★ 子标注更新（标题/正文/配图统一 patch）
-   * title 传空串时保持原题（防前台无名胶囊）；description 可清空；imageUrl 传 null 清配图。
+   * ★ 子标注更新（标题/正文/配图/展签形态/大小/锚点统一 patch）
+   * title 传空串时保持原题（防前台无名胶囊）；description 可清空；imageUrl 传 null 清配图；
+   * style 决定 3D 展签形态（auto/pole/leader）；badgeSize = 徽章直径（米，直接输入）；
+   * anchor = 实例局部坐标（数值挪移展签；渲染层走 setAnchor 零纹理快路径）。
    */
   updateNote: (
     instanceId: string,
     noteId: string,
-    patch: Partial<Pick<SceneNote, 'title' | 'description' | 'imageUrl'>>,
+    patch: Partial<Pick<SceneNote, 'title' | 'description' | 'imageUrl' | 'style' | 'badgeSize' | 'anchor'>>,
   ) => void;
   renameScene: (name: string) => void;
   reorderInstance: (instanceId: string, delta: -1 | 1) => void;

@@ -23,6 +23,7 @@ import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer
 import { useSceneInstances } from '@/admin/modules/scene-composer/hooks/useSceneInstances';
 import { useHotspotProjection } from '@/admin/modules/scene-composer/hooks/useHotspotProjection';
 import { isStreamInstance } from '@/admin/modules/scene-composer/format';
+import { normalizeBadgeSize, normalizeNoteSignFont, normalizeNoteSignStyle } from './noteSignLayout';   // 展签形态/大小归一（含历史值）
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
 import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
@@ -31,6 +32,8 @@ import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
 import { anchorWorldOf, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真 3D 贴片层（DOM 投影层 ScenePanelLayer 保留可回退）
+import { NoteSignLayer } from './NoteSignLayer';                       // 标注展签层（A+B 混合，真 3D）
+import { createRoomOccluder, removeRoomOccluder } from './roomOccluder';   // 空间遮挡壳（3DGS 不写深度的补偿）
 import { ProductPanel } from './ProductPanel';
 import './showroom.css';
 
@@ -89,6 +92,11 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         // ★ 内容卡字段必须同步透传：否则「编辑预览」与「发布后」显示不一致
         description: n.description ?? '',
         imageUrl: n.imageUrl ?? null,
+        // ★ 展签形态/大小（2026-09-21）：漏传 → 预览里展签形态与发布后不一致。
+        //   在此**归一**（形态含历史值 pin/bubble/label；大小非法/越域 → null 走档位兜底）。
+        style: normalizeNoteSignStyle(n.style),
+        badgeSize: normalizeBadgeSize(n.badgeSize) ?? undefined,
+        font: normalizeNoteSignFont(n.font),
       })),
       hotspot: it.hotspot
         ? {
@@ -154,6 +162,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       id: p.id,
       title: p.title ?? null,
       component: p.component,
+      text: p.text ?? null,
       instanceId: p.instanceId ?? null,
       anchor,
       worldAnchor: t
@@ -240,6 +249,11 @@ export function ShowroomPage() {
   // ★ 左右栏收缩：收起后中间画布占满整行（对标设计稿的圆形收折按钮）
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  /**
+   * ★ 当前展开的标注 id（2026-09-21 上提为单一真源）：右栏「标注卡」与中栏「3D 展签」
+   *   共用同一 id —— 否则两处各存一半：点 3D 徽章右栏不亮、点右栏胶囊 3D 不展开。
+   */
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
 
   const viewerRef = useRef<Base3DViewerRef>(null);
   const camRef = useRef<THREE.Camera | null>(null);
@@ -349,6 +363,10 @@ export function ShowroomPage() {
           worldAnchor: n.worldAnchor,
           description: n.description ?? '',
           imageUrl: n.imageUrl ?? null,
+          // ★ 展签形态/大小（2026-09-21）：历史快照可能是 null / 旧值 → 一律归一后再进实例
+          style: normalizeNoteSignStyle(n.style),
+          badgeSize: normalizeBadgeSize(n.badgeSize) ?? undefined,
+          font: normalizeNoteSignFont(n.font),
         })),
         info: {
           category: p.info?.category ?? '未分类',
@@ -374,7 +392,8 @@ export function ShowroomPage() {
    *   key = productKey，value = 错误信息。
    */
   const [failedModels, setFailedModels] = useState<Record<string, string>>({});
-  const { getMatrix } = useSceneInstances({
+  // getObject3D：标注展签的**遮挡盒**来源（商品挡在展签前 → 展签降到 25% 透明提示；高斯族退化则跳过）
+  const { getMatrix, getObject3D } = useSceneInstances({
     viewerRef,
     ready,
     instances,
@@ -852,6 +871,18 @@ export function ShowroomPage() {
    */
   const selectedEntityId = selected?.entityId ?? null;
 
+  /**
+   * ★ 标注展开态自愈：当前 selected 不再包含该标注（切商品 / 该标注被删）→ 收起。
+   *   为什么按「是否包含」判而不是按 selectedKey 变化清空：点 3D 徽章会**同时**换选中，
+   *   按 key 清空会把刚展开的展签立刻收掉（两者顺序不可靠）。
+   */
+  useEffect(() => {
+    if (activeNoteId && !selected?.notes.some((n) => n.id === activeNoteId)) setActiveNoteId(null);
+  }, [selected, activeNoteId]);
+
+  /** 3D 展签展开键（key 口径 = `${productKey}:${noteId}`，与 noteSignRenderer 同源） */
+  const expandedNoteKey = selected && activeNoteId ? `${selected.productKey}:${activeNoteId}` : null;
+
   /** 巡航功能是否可用（有可巡航的内容：path 航点 ≥2 或 orbit 商品 ≥1） */
   // ★ 巡航入口门控（闭环语义）：编辑器「启用」= 前台总开关 —— 未启用时观众
   //   完全看不到巡航控制条（速度/循环等只是参数，前台可调，不承担开关职责）。
@@ -935,6 +966,25 @@ export function ShowroomPage() {
   }
 
   const room = manifest.room;
+
+  // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/展签/海报/视频会"穿帮"。
+  //   按底模包围盒生成隐形深度壳：墙外视角屋内内容被墙挡住，屋内视角零影响（展厅默认开）。
+  useEffect(() => {
+    if (!ready || !room) return;
+    const scene = viewerRef.current?.getScene();
+    const model = viewerRef.current?.getModel?.();
+    if (!scene || !model) return;
+    let shell: THREE.Mesh | null = null;
+    try {
+      shell = createRoomOccluder(new THREE.Box3().setFromObject(model));
+      if (shell) scene.add(shell);
+    } catch {
+      shell = null;
+    }
+    return () => {
+      removeRoomOccluder(scene, shell);
+    };
+  }, [ready, room, viewerRef]);
 
   return (
     <div className="sr-page">
@@ -1042,6 +1092,23 @@ export function ShowroomPage() {
                 selectedKey={selectedKey}
                 onFocusProduct={(key) => select(key)}
                 selectedEntityId={selectedEntityId}
+                cullM={manifest.panelCullM}
+              />
+
+              {/* ★ 标注展签层（2026-09-21 A+B 混合）：徽章常显 → 点击展开立柱/引线真 3D 卡片。
+                  与右栏「场景标注」共用 activeNoteId；点展签选中商品但**不飞相机**（飞走会把人推离展签） */}
+              <NoteSignLayer
+                products={products}
+                viewerRef={viewerRef}
+                containerRef={stageRef}
+                selectedKey={selectedKey}
+                expandedKey={expandedNoteKey}
+                getObject3D={getObject3D}
+                onPick={(hit) => {
+                  if (hit.productKey && hit.productKey !== selectedKey) select(hit.productKey, false);
+                  const noteId = hit.id.slice(hit.id.indexOf(':') + 1);
+                  setActiveNoteId((cur) => (cur === noteId ? null : noteId));
+                }}
               />
 
               {/* 底部标题浮层 */}
@@ -1165,6 +1232,9 @@ export function ShowroomPage() {
           room={room ? { name: manifest.name, description: room.description } : null}
           collapsed={!rightOpen}
           onLocateNote={locateNote}
+          // ★ 标注展开态上提（2026-09-21）：右栏胶囊 ⇄ 中栏 3D 展签联动
+          activeNoteId={activeNoteId}
+          onActiveNoteChange={setActiveNoteId}
         />
       </div>
     </div>

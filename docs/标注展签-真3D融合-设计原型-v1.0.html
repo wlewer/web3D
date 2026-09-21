@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>标注展签 · 真 3D 世界坐标融合 · 设计原型 v1.0（A+B 混合）</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<style>
+  :root{
+    --ink:#eef3ff; --sub:#8b98b8; --line:rgba(255,255,255,.10); --bg:#070b14;
+    --gold:#ffcf7d; --gold-dim:rgba(255,182,72,.55); --cyan:#38d0ff; --ok:#3ddc97;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;overflow:hidden}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+
+  .bar{position:absolute;left:0;right:0;top:0;height:46px;display:flex;align-items:center;gap:12px;
+    padding:0 16px;background:linear-gradient(180deg,rgba(7,11,20,.92),rgba(7,11,20,.55));
+    border-bottom:1px solid var(--line);backdrop-filter:blur(6px);z-index:20}
+  .bar__logo{font-weight:700;font-size:13px;letter-spacing:.4px;color:#1c1206;background:var(--gold);
+    padding:3px 8px;border-radius:6px}
+  .bar__title{font-size:14px;font-weight:600}
+  .bar__tag{font-size:11px;color:var(--sub);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+  .bar__spacer{flex:1}
+  .bar__hint{font-size:11px;color:var(--sub)}
+
+  .panelCtl{position:absolute;right:16px;top:62px;width:292px;z-index:20;
+    background:rgba(12,18,32,.86);border:1px solid var(--line);border-radius:12px;padding:12px 12px 10px;
+    backdrop-filter:blur(10px);box-shadow:0 12px 40px rgba(0,0,0,.45);
+    max-height:calc(100vh - 78px);overflow:auto}
+  .tabs{display:flex;gap:4px;margin-bottom:10px}
+  .tabs button{flex:1;background:transparent;border:1px solid var(--line);border-radius:8px;color:var(--sub);
+    font-size:12px;padding:6px 0;cursor:pointer;transition:all .15s}
+  .tabs button.is-on{background:linear-gradient(180deg,rgba(255,207,125,.20),rgba(255,182,72,.08));
+    color:#ffe6b8;border-color:rgba(255,182,72,.45)}
+  .sec{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+  .sec__h{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub);
+    letter-spacing:.6px;margin-bottom:8px;font-weight:600}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:8px}
+  .seg button{flex:1;background:transparent;border:0;color:var(--sub);font-size:12px;padding:7px 0;cursor:pointer;
+    transition:background .15s,color .15s}
+  .seg button:hover{color:var(--ink);background:rgba(255,207,125,.08)}
+  .seg button.is-on{background:linear-gradient(180deg,rgba(255,207,125,.22),rgba(255,182,72,.10));color:#ffe6b8}
+  .sw{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink);padding:5px 0;cursor:pointer;border-radius:6px}
+  .sw:hover{color:#ffe6b8}
+  .sw input{accent-color:var(--gold);cursor:pointer}
+  .field{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--sub);padding:4px 0}
+  .field>span{flex:none;width:58px}
+  select.ctl{flex:1;background:#0d1524;border:1px solid var(--line);border-radius:6px;color:var(--ink);
+    font-size:12px;padding:3px 6px;cursor:pointer}
+  input[type=range].rng{flex:1;accent-color:var(--gold);cursor:pointer}
+  .stat{display:flex;justify-content:space-between;font-size:11.5px;color:var(--sub);padding:3px 0}
+  .stat b{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:600}
+  .btn{width:100%;background:linear-gradient(180deg,rgba(255,207,125,.22),rgba(255,182,72,.10));
+    border:1px solid rgba(255,182,72,.45);color:#ffe6b8;font-size:12px;padding:7px 0;border-radius:8px;
+    cursor:pointer;transition:filter .15s}
+  .btn:hover{filter:brightness(1.15)}
+  .btn--ghost{background:transparent;border-color:var(--line);color:var(--sub)}
+  .btn--ghost:hover{color:var(--ink)}
+  .btnrow{display:flex;gap:8px;margin-top:8px}
+  .btnrow .btn{flex:1}
+  .kv{font-size:11.5px;line-height:1.7;color:var(--sub)}
+  .kv b{color:#ffe6b8;font-weight:600}
+  .legend{margin-top:8px;padding:8px 10px;border:1px dashed rgba(255,182,72,.35);border-radius:8px;
+    font-size:11px;line-height:1.75;color:#c9b globalization}
+
+  .tipbar{position:absolute;left:16px;bottom:14px;z-index:20;display:flex;gap:10px;align-items:center;
+    background:rgba(12,18,32,.82);border:1px solid var(--line);border-radius:10px;padding:8px 12px;
+    font-size:11.5px;color:var(--sub);backdrop-filter:blur(8px)}
+  .tipbar b{color:#ffe6b8}
+  .flash{position:absolute;left:50%;top:56px;transform:translateX(-50%);z-index:30;
+    background:rgba(255,182,72,.14);border:1px solid rgba(255,182,72,.5);color:#ffe6b8;
+    font-size:12px;padding:6px 14px;border-radius:999px;opacity:0;transition:opacity .25s;pointer-events:none}
+  .flash.is-on{opacity:1}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="bar">
+  <span class="bar__logo">展签</span>
+  <span class="bar__title">标注展签 · 真 3D 世界坐标融合 · 设计原型</span>
+  <span class="bar__tag">A+B 混合 · v1.0</span>
+  <span class="bar__spacer"></span>
+  <span class="bar__hint">点击徽章展开展签卡 · 拖动旋转 · 滚轮缩放</span>
+</div>
+
+<div class="flash" id="flash"></div>
+
+<div class="panelCtl">
+  <div class="tabs">
+    <button data-pane="form" class="is-on">形态</button>
+    <button data-pane="look">外观</button>
+    <button data-pane="evidence">验收</button>
+  </div>
+
+  <div class="tabpane" data-pane="form">
+    <div class="sec">
+      <div class="sec__h">选中展签</div>
+      <div class="field"><span>标注</span>
+        <select class="ctl" id="selSign"></select>
+      </div>
+      <div class="seg" id="styleSeg">
+        <button data-style="auto" class="is-on">自动</button>
+        <button data-style="pole">立柱</button>
+        <button data-style="leader">引线</button>
+      </div>
+      <div class="kv" id="autoInfo">—</div>
+    </div>
+    <div class="sec">
+      <div class="sec__h">批量</div>
+      <div class="btnrow">
+        <button class="btn" id="btnAllOpen">全部展开（看互压）</button>
+        <button class="btn btn--ghost" id="btnAllClose">全部收起</button>
+      </div>
+      <label class="sw"><input type="checkbox" id="cbBadges" checked /> 显示徽章（常显标记）</label>
+      <label class="sw"><input type="checkbox" id="cbOccl" checked /> 遮挡淡化（被商品挡住 → 25%）</label>
+    </div>
+    <div class="sec">
+      <div class="sec__h">判定说明</div>
+      <div class="kv">
+        <b>自动</b>：锚点离地 ≤ <b>1.8m</b> → 立柱展签（博物馆说明牌）；更高 / 挂墙 → 引线悬浮。
+        判据只用<b>离地高度</b>，不依赖表面法线（3DGS 无三角面）。
+        桌面商品 ≈ 1.1m → 立柱；挂轴 2.15m / 宫灯 2.42m → 引线。
+      </div>
+    </div>
+  </div>
+
+  <div class="tabpane" data-pane="look" hidden>
+    <div class="sec">
+      <div class="sec__h">展签卡</div>
+      <div class="field"><span>卡片宽</span>
+        <input type="range" class="rng" id="rngW" min="0.30" max="0.60" step="0.01" value="0.40" />
+        <b id="rngWVal" style="color:var(--ink);width:44px;text-align:right">0.40m</b>
+      </div>
+      <div class="field"><span>主题色</span>
+        <select class="ctl" id="selAccent">
+          <option value="gold" selected>鎏金（琥珀）</option>
+          <option value="cyan">青蓝（数据感）</option>
+        </select>
+      </div>
+      <div class="field"><span>卡片内容</span>
+        <select class="ctl" id="selFill">
+          <option value="full" selected>图文齐备</option>
+          <option value="text">仅正文（无配图）</option>
+          <option value="empty">空正文（引导态）</option>
+        </select>
+      </div>
+    </div>
+    <div class="sec">
+      <div class="sec__h">立柱 / 引线</div>
+      <label class="sw"><input type="checkbox" id="cbCollar" checked /> 立柱鎏金环 + 底座</label>
+      <label class="sw"><input type="checkbox" id="cbDots" checked /> 引线端点光珠</label>
+      <label class="sw"><input type="checkbox" id="cbPulse" checked /> 徽章呼吸光环</label>
+      <label class="sw"><input type="checkbox" id="cbShadow" checked /> 地面软影</label>
+    </div>
+    <div class="sec">
+      <div class="sec__h">场景</div>
+      <label class="sw"><input type="checkbox" id="cbCloud" checked /> 3DGS 点云（不写深度）</label>
+      <label class="sw"><input type="checkbox" id="cbGrid" checked /> 地面网格</label>
+      <label class="sw"><input type="checkbox" id="cbPillar" checked /> 遮挡立柱</label>
+    </div>
+  </div>
+
+  <div class="tabpane" data-pane="evidence" hidden>
+    <div class="sec">
+      <div class="sec__h">硬证据</div>
+      <button class="btn" id="btnShot">📸 截取画布（真 3D 进图）</button>
+      <button class="btn btn--ghost" id="btnCam" style="margin-top:8px">🎯 复位验收机位</button>
+    </div>
+    <div class="sec">
+      <div class="sec__h">实时读数</div>
+      <div class="stat"><span>相机距选中展签</span><b id="stDist">--</b></div>
+      <div class="stat"><span>贴图档位（LOD）</span><b id="stLod">--</b></div>
+      <div class="stat"><span>纹理预算</span><b id="stTex">--</b></div>
+      <div class="stat"><span>立柱遮挡率（射线采样）</span><b id="stOcc">--</b></div>
+      <div class="stat"><span>帧率</span><b id="stFps">--</b></div>
+    </div>
+    <div class="sec">
+      <div class="sec__h">验收口径</div>
+      <div class="kv">
+        ① 真 3D：被网格遮挡 / 真透视 / 截图入画；② 徽章常显可点，卡片同刻只开一张；
+        ③ 立柱落地「站得住」；④ 遮挡时 25% 仍可点；⑤ 远距 LOD 降档。
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="tipbar">
+  <span>自动判定</span><b id="tipModes">—</b>
+  <span style="opacity:.4">|</span>
+  <span>点击空白收起</span>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://registry.npmmirror.com/three/0.170.0/files/build/three.module.js",
+    "three/addons/": "https://registry.npmmirror.com/three/0.170.0/files/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+/**
+ * 标注展签 · 真 3D 融合 · 设计原型 v1.0（2026-09-21）
+ * ============================================================================
+ * 目的：在「仿真界面」里验收子标注（note）的 3D 呈现——A 立柱展签 / B 引线悬浮 /
+ *      auto 按离地高度自动判定；徽章常显、点击展开、同刻一张。
+ * 与生产同口径：排布常数、auto 判据、字号→卡片尺寸、LOD、遮挡淡化 25% 全部一致
+ * （生产真源 = showroom/noteSignLayout.ts + noteSignRenderer.ts，本文件只做**视觉精修**，
+ *  用户验收观感后再回灌生产渲染器）。
+ */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ── 布局常数（与 noteSignLayout.ts 同源，勿改数值只改观感）────────────────── */
+const CARD_DESIGN = { w: 480, h: 300 };
+const BADGE_DESIGN = 144;
+const CARD_W_BY_FONT = { s: 0.32, m: 0.40, l: 0.50 };
+const BADGE_D_BY_FONT = { s: 0.10, m: 0.12, l: 0.15 };
+const POLE_MAX_H = 1.8;
+const OFF_H = { pole: 0.34, leader: 0.40 };
+const LIFT = { pole: 0.18, leader: 0.06 };
+const CARD_Y_MIN = 0.70, CARD_Y_MAX = 1.50;
+const BADGE_LIFT = 0.045;
+const POLE_R = 0.008, LEADER_R = 0.0035;
+const LOD_STEPS = [ { maxDist: 6, scale: 2 }, { maxDist: 14, scale: 1.5 }, { maxDist: Infinity, scale: 1 } ];
+const MAX_DIST = 30;
+const OCCLUDED_OP = 0.25;
+const SCALE = 2;
+
+/* ── 渲染器 / 场景 ────────────────────────────────────────────────────────── */
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b14);
+scene.fog = new THREE.Fog(0x070b14, 10, 30);
+
+const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.05, 120);
+const HOME = { pos: new THREE.Vector3(2.05, 1.62, 2.55), tgt: new THREE.Vector3(-0.15, 1.12, -0.55) };
+camera.position.copy(HOME.pos);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(HOME.tgt);
+controls.enableDamping = true;
+controls.minDistance = 0.7;
+controls.maxDistance = 12;
+controls.maxPolarAngle = Math.PI * 0.52;
+
+scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x0a1020, 1.05));
+const key = new THREE.DirectionalLight(0xffffff, 1.4);
+key.position.set(4, 6, 5);
+scene.add(key);
+const warm = new THREE.PointLight(0xffc890, 9, 7, 2);   // 桌面暖光：文物展陈氛围
+warm.position.set(-0.75, 2.0, 0.5);
+scene.add(warm);
+const rim = new THREE.PointLight(0x38d0ff, 16, 14, 2);
+rim.position.set(-2.8, 2.3, -1.8);
+scene.add(rim);
+
+/* ── 展厅小景：墙 + 两张展台 + 挂轴 + 宫灯 + 遮挡柱 + 点云 ─────────────────── */
+const WALL_Z = -1.85;
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(26, 26),
+  new THREE.MeshStandardMaterial({ color: 0x0d1524, roughness: .92, metalness: .05 }),
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+const grid = new THREE.GridHelper(26, 52, 0x1d2b45, 0x141e33);
+grid.position.y = 0.002;
+scene.add(grid);
+
+const wall = new THREE.Mesh(
+  new THREE.PlaneGeometry(9, 3.4),
+  new THREE.MeshStandardMaterial({ color: 0x142033, roughness: .55, metalness: .1, side: THREE.DoubleSide }),
+);
+wall.position.set(0, 1.7, WALL_Z);
+scene.add(wall);
+const strip = new THREE.Mesh(
+  new THREE.PlaneGeometry(9, 0.03),
+  new THREE.MeshBasicMaterial({ color: 0xffcf7d, transparent: true, opacity: .5 }),
+);
+strip.position.set(0, 3.22, WALL_Z + 0.01);
+scene.add(strip);
+
+/** 展台 A + 青釉瓷瓶（LatheGeometry）：auto → 立柱 */
+function makeVase() {
+  const pts = [];
+  const prof = [[0,0],[.16,.02],[.19,.10],[.15,.26],[.09,.34],[.085,.40],[.13,.52],[.155,.62],[.10,.70],[.05,.74],[0,.75]];
+  prof.forEach(([r, y]) => pts.push(new THREE.Vector2(r, y)));
+  const geo = new THREE.LatheGeometry(pts, 40);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x9fd8c2, roughness: .25, metalness: .1, emissive: 0x1d4a3a, emissiveIntensity: .35 });
+  const m = new THREE.Mesh(geo, mat);
+  return m;
+}
+const plinthA = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.40, 0.44, 0.90, 40),
+  new THREE.MeshStandardMaterial({ color: 0x18233a, roughness: .4, metalness: .5 }),
+);
+plinthA.position.set(-0.85, 0.45, -0.35);
+scene.add(plinthA);
+const vase = makeVase();
+vase.position.set(-0.85, 0.90, -0.35);
+scene.add(vase);
+const VASE_TOP = 0.90 + 0.75;
+
+/** 展台 B + 粗陶茶碗：auto → 立柱（更矮） */
+const plinthB = new THREE.Mesh(
+  new THREE.BoxGeometry(0.95, 0.78, 0.62),
+  new THREE.MeshStandardMaterial({ color: 0x1a2438, roughness: .5, metalness: .3 }),
+);
+plinthB.position.set(0.85, 0.39, -0.25);
+scene.add(plinthB);
+const bowl = new THREE.Mesh(
+  new THREE.SphereGeometry(0.13, 32, 20, 0, Math.PI * 2, Math.PI * 0.42, Math.PI * 0.5),
+  new THREE.MeshStandardMaterial({ color: 0xb0876a, roughness: .8, metalness: .05 }),
+);
+bowl.position.set(0.85, 0.845, -0.25);
+bowl.scale.set(1, 0.78, 1);
+scene.add(bowl);
+
+/** 挂轴（墙面 2.15m）：auto → 引线 */
+function drawScrollArt(c, w, h) {
+  const g = c.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#f5efe2'); g.addColorStop(1, '#e8dfc8');
+  c.fillStyle = g; c.fillRect(0, 0, w, h);
+  c.fillStyle = 'rgba(90,110,90,.85)';
+  const ridge = (base, amp, color, seed) => {
+    c.beginPath(); c.moveTo(0, h);
+    for (let x = 0; x <= w; x += 6) {
+      const y = base - Math.sin((x / w) * 5 + seed) * amp - Math.sin((x / w) * 11 + seed * 2) * amp * .4;
+      c.lineTo(x, y);
+    }
+    c.lineTo(w, h); c.closePath(); c.fillStyle = color; c.fill();
+  };
+  ridge(h * .62, h * .10, 'rgba(96,116,96,.55)', 1.2);
+  ridge(h * .74, h * .08, 'rgba(70,90,72,.75)', 2.6);
+  ridge(h * .86, h * .05, 'rgba(50,66,52,.9)', 4.1);
+  c.fillStyle = 'rgba(160,40,40,.85)';
+  c.fillRect(w - 26, 14, 12, 26);
+}
+const scrollCv = document.createElement('canvas');
+scrollCv.width = 220; scrollCv.height = 300;
+drawScrollArt(scrollCv.getContext('2d'), 220, 300);
+const scrollTex = new THREE.CanvasTexture(scrollCv);
+scrollTex.colorSpace = THREE.SRGBColorSpace;
+const scroll = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.62, 0.86),
+  new THREE.MeshStandardMaterial({ map: scrollTex, roughness: .8 }),
+);
+scroll.position.set(0.95, 2.15, WALL_Z + 0.012);
+scene.add(scroll);
+const scrollBar = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.014, 0.014, 0.70, 12),
+  new THREE.MeshStandardMaterial({ color: 0x3a2b1c, roughness: .6 }),
+);
+scrollBar.rotation.z = Math.PI / 2;
+scrollBar.position.set(0.95, 2.15 + 0.45, WALL_Z + 0.02);
+scene.add(scrollBar);
+
+/** 宫灯（悬挂 2.42m）：auto → 引线 */
+const lampGroup = new THREE.Group();
+const cord = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.004, 0.004, 0.5, 8),
+  new THREE.MeshBasicMaterial({ color: 0x22304c }),
+);
+cord.position.y = 0.25;
+lampGroup.add(cord);
+const lampBody = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.16, 0.16, 0.20, 24, 1, true),
+  new THREE.MeshStandardMaterial({ color: 0xd8543a, roughness: .5, emissive: 0xff7a45, emissiveIntensity: .55, side: THREE.DoubleSide }),
+);
+lampBody.position.y = -0.05;
+lampGroup.add(lampBody);
+const lampCap = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.05, 0.17, 0.05, 24),
+  new THREE.MeshStandardMaterial({ color: 0x2c221a, roughness: .5 }),
+);
+lampCap.position.y = 0.08;
+lampGroup.add(lampCap);
+const lampGlow = new THREE.PointLight(0xff8a50, 3.2, 2.6, 2);
+lampGlow.position.y = -0.05;
+lampGroup.add(lampGlow);
+lampGroup.position.set(-0.10, 2.62, -0.95);
+scene.add(lampGroup);
+const LAMP_ANCHOR = new THREE.Vector3(-0.10, 2.40, -0.95);
+
+/** 遮挡立柱（演示遮挡淡化） */
+const pillar = new THREE.Mesh(
+  new THREE.BoxGeometry(0.15, 2.3, 0.15),
+  new THREE.MeshStandardMaterial({ color: 0x22304c, roughness: .7, metalness: .2 }),
+);
+pillar.position.set(0.38, 1.15, 0.62);
+scene.add(pillar);
+
+/** 3DGS 点云（诚实模拟：transparent + depthWrite:false） */
+const CLOUD_N = 14000;
+const cloudPos = new Float32Array(CLOUD_N * 3);
+const cloudCol = new Float32Array(CLOUD_N * 3);
+const c1 = new THREE.Color(0x9bb6ff), c2 = new THREE.Color(0x2f6ea8);
+for (let i = 0; i < CLOUD_N; i++) {
+  const t = Math.random() * Math.PI * 2;
+  const r = Math.pow(Math.random(), .6) * 0.95;
+  const x = Math.cos(t) * r;
+  const z = Math.sin(t) * r * 0.8 - 0.5;
+  const y = Math.pow(Math.random(), 1.7) * 1.9 + 0.05;
+  cloudPos.set([x, y, z], i * 3);
+  const col = c1.clone().lerp(c2, Math.random());
+  cloudCol.set([col.r, col.g, col.b], i * 3);
+}
+const cloudGeo = new THREE.BufferGeometry();
+cloudGeo.setAttribute('position', new THREE.BufferAttribute(cloudPos, 3));
+cloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
+const cloud = new THREE.Points(cloudGeo, new THREE.PointsMaterial({
+  size: 0.02, vertexColors: true, transparent: true, opacity: .45, depthWrite: false, sizeAttenuation: true,
+}));
+cloud.position.set(0.4, 0, -1.2);
+scene.add(cloud);
+
+/* ── 小工具 ───────────────────────────────────────────────────────────────── */
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+function ellipsis(c, text, maxW) {
+  if (c.measureText(text).width <= maxW) return text;
+  let s = text;
+  while (s.length > 1 && c.measureText(`${s}…`).width > maxW) s = s.slice(0, -1);
+  return `${s}…`;
+}
+function wrapText(c, text, x, y, maxW, lineH, maxLines) {
+  const paras = String(text).split(/\r?\n/);
+  let line = 0;
+  let truncated = false;
+  for (let pi = 0; pi < paras.length && line < maxLines; pi++) {
+    let cur = '';
+    const chars = paras[pi];
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (c.measureText(cur + ch).width > maxW && cur) {
+        // 还有剩余内容但行数将尽 → 最后一行以省略号收尾
+        if (line === maxLines - 1 && (i < chars.length - 1 || pi < paras.length - 1)) {
+          c.fillText(ellipsis(c, cur, maxW), x, y + line * lineH);
+          line += 1;
+          return;
+        }
+        c.fillText(cur, x, y + line * lineH); line += 1; cur = ch;
+        if (line >= maxLines) { truncated = true; break; }
+      } else cur += ch;
+    }
+    if (line >= maxLines) break;
+    if (pi < paras.length - 1 && line === maxLines - 1) {
+      c.fillText(ellipsis(c, cur, maxW), x, y + line * lineH);
+      line += 1;
+      truncated = true;
+      break;
+    }
+    c.fillText(cur, x, y + line * lineH); line += 1;
+  }
+}
+const FS = (w, s) => `${w} ${s}px system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif`;
+
+/** 过程化「文物配图」：渐变底 + 主体剪影 + 颗粒（零外部资产 / 零 CORS） */
+function makeSamplePhoto(hue, kind) {
+  const w = 220, h = 220;
+  const cv = document.createElement('canvas');
+  cv.width = w * SCALE; cv.height = h * SCALE;
+  const c = cv.getContext('2d');
+  c.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  const bg = c.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, `hsl(${hue} 30% 24%)`);
+  bg.addColorStop(1, `hsl(${hue} 34% 12%)`);
+  c.fillStyle = bg; c.fillRect(0, 0, w, h);
+  const glow = c.createRadialGradient(w / 2, h * .42, 8, w / 2, h * .42, w * .62);
+  glow.addColorStop(0, 'rgba(255,232,190,.30)'); glow.addColorStop(1, 'rgba(255,232,190,0)');
+  c.fillStyle = glow; c.fillRect(0, 0, w, h);
+  c.save();
+  c.translate(w / 2, h * .88);
+  if (kind === 'vase') {
+    c.scale(1, 1.15);
+    const prof = [[0,0],[.30,-.06],[.36,-.22],[.26,-.52],[.16,-.72],[.30,-.94],[.34,-1.06],[.18,-1.22],[0,-1.28]];
+    c.beginPath(); c.moveTo(prof[0][0], prof[0][1]);
+    prof.slice(1).forEach(([x, y]) => c.lineTo(x * w * .5, y * h * .5));
+    for (let i = prof.length - 1; i >= 0; i--) c.lineTo(-prof[i][0] * w * .5, prof[i][1] * h * .5);
+    c.closePath();
+    const g2 = c.createLinearGradient(-w * .2, 0, w * .2, 0);
+    g2.addColorStop(0, 'hsl(160 32% 30%)'); g2.addColorStop(.5, 'hsl(160 40% 52%)'); g2.addColorStop(1, 'hsl(160 30% 24%)');
+    c.fillStyle = g2; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.25)'; c.lineWidth = 1.5; c.stroke();
+  } else {
+    c.beginPath();
+    c.ellipse(0, -h * .18, w * .30, h * .17, 0, 0, Math.PI * 2);
+    const g3 = c.createLinearGradient(0, -h * .35, 0, 0);
+    g3.addColorStop(0, 'hsl(28 45% 55%)'); g3.addColorStop(1, 'hsl(24 38% 32%)');
+    c.fillStyle = g3; c.fill();
+    c.strokeStyle = 'rgba(0,0,0,.35)'; c.lineWidth = 2; c.stroke();
+  }
+  c.restore();
+  for (let i = 0; i < 240; i++) {
+    c.fillStyle = `rgba(255,255,255,${Math.random() * .05})`;
+    c.fillRect(Math.random() * w, Math.random() * h, 1, 1);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return { canvas: cv, img: cv };
+}
+
+/* ── 展签定义（锚点/文案=示意；auto 全部交给判定）────────────────────────── */
+const SIGNS = [
+  {
+    id: 's1', seq: 1, title: '官窑青釉 · 冰裂纹', product: '青釉瓷瓶',
+    anchor: new THREE.Vector3(-0.615, 1.12, -0.30),
+    ref: new THREE.Vector3(-0.85, 1.15, -0.35),
+    desc: '釉面开片如冰裂，纹路交错自然。此件为南宋官窑典型器，烧成冷却阶段釉与胎收缩率不同而开片，「金丝铁线」即由此来。',
+    img: makeSamplePhoto(160, 'vase'),
+  },
+  {
+    id: 's2', seq: 2, title: '柴烧 · 落灰釉', product: '粗陶茶碗',
+    anchor: new THREE.Vector3(0.70, 0.88, -0.12),
+    ref: new THREE.Vector3(0.85, 0.85, -0.25),
+    desc: '松柴灰烬落落釉面，经 1300℃ 火痕熔融成自然釉色。每只茶碗的流釉与火痕皆不可复制，是柴烧器最大魅力。',
+    img: makeSamplePhoto(30, 'bowl'),
+  },
+  {
+    id: 's3', seq: 3, title: '馆藏复制 · 溪山行旅', product: '宋画挂轴',
+    anchor: new THREE.Vector3(0.95, 2.18, WALL_Z + 0.03),
+    ref: new THREE.Vector3(0.95, 2.15, WALL_Z),
+    desc: '此轴为馆藏宋画高精度复制件，绢本设色。主峰巍峨占了半幅，山头灌木密布，一线瀑布入涧——看原作才能体会范宽「雨点皴」的质感。',
+    img: null,
+  },
+  {
+    id: 's4', seq: 4, title: '结构 · 榫卯灯骨', product: '红纱宫灯',
+    anchor: LAMP_ANCHOR.clone(),
+    ref: new THREE.Vector3(-0.10, 2.62, -0.95),
+    desc: '灯骨以竹篾榫卯咬合，不用一钉。六面红纱糊面，灯亮时暖光透纱——抬头看灯口一圈包边，是老手艺的收口功夫。',
+    img: null,
+  },
+];
+SIGNS.forEach((s) => { s.style = 'auto'; s.font = 'm'; s.expanded = false; });
+
+/* ── 展签构建 ─────────────────────────────────────────────────────────────── */
+const ACCENTS = {
+  gold: { hi: '#ffe3ae', mid: '#ffcf7d', lo: 'rgba(255,182,72,.55)', line: 'rgba(255,203,107,.9)', med1: '#ffe9bd', med2: '#e2a23d', ink: '#2a1c07', glow: 'rgba(255,182,72,.4)' },
+  cyan: { hi: '#b8ecff', mid: '#5fd4ff', lo: 'rgba(56,208,255,.5)', line: 'rgba(120,220,255,.9)', med1: '#d8f4ff', med2: '#2f9cc8', ink: '#06202c', glow: 'rgba(56,208,255,.4)' },
+};
+let ACCENT = 'gold';
+let cardFillMode = 'full';
+let showBadges = true, occlFade = true, showCollar = true, showDots = true, showPulse = true, showShadow = true;
+
+function makeShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(128, 64, 8, 128, 64, 120);
+  g.addColorStop(0, 'rgba(4,8,16,.55)'); g.addColorStop(.55, 'rgba(4,8,16,.26)'); g.addColorStop(1, 'rgba(4,8,16,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 128);
+  return new THREE.CanvasTexture(c);
+}
+const shadowTex = makeShadowTexture();
+
+/** 精修徽章（S=144）：玻璃方牌 + 渐变金边 + 顶部高光 + 序号 */
+function drawBadge(e) {
+  const c = e.badgeCtx, S = BADGE_DESIGN, A = ACCENTS[ACCENT];
+  c.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  c.clearRect(0, 0, S, S);
+  const pad = 12, size = S - pad * 2, r = size * 0.30;
+  // 外发光
+  const glow = c.createRadialGradient(S / 2, S / 2, size * .3, S / 2, S / 2, S * .52);
+  glow.addColorStop(0, A.glow); glow.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = glow; c.fillRect(0, 0, S, S);
+  // 玻璃底
+  const g = c.createLinearGradient(pad, pad, pad, pad + size);
+  g.addColorStop(0, 'rgba(30,38,60,.96)'); g.addColorStop(1, 'rgba(10,14,26,.96)');
+  c.save();
+  c.shadowColor = 'rgba(0,0,0,.5)'; c.shadowBlur = 14; c.shadowOffsetY = 5;
+  c.fillStyle = g; roundRect(c, pad, pad, size, size, r); c.fill();
+  c.restore();
+  // 金边（上亮下暗）
+  const rimG = c.createLinearGradient(pad, pad, pad, pad + size);
+  rimG.addColorStop(0, A.hi); rimG.addColorStop(1, A.lo);
+  c.strokeStyle = e.active ? A.hi : rimG;
+  c.lineWidth = e.active ? 4 : 2.5;
+  roundRect(c, pad, pad, size, size, r); c.stroke();
+  // 顶部内高光
+  c.strokeStyle = 'rgba(255,255,255,.16)'; c.lineWidth = 1.4;
+  c.beginPath(); c.arc(S / 2, S / 2, size * .40, Math.PI * 1.15, Math.PI * 1.85); c.stroke();
+  // 序号
+  c.fillStyle = A.mid;
+  c.font = FS(800, 52);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(String(e.spec.seq).padStart(2, '0'), S / 2, S / 2 + 3);
+  // 小徽记（菱形点）
+  c.fillStyle = A.mid;
+  c.save(); c.translate(S / 2, pad + 15); c.rotate(Math.PI / 4); c.fillRect(-3, -3, 6, 6); c.restore();
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  e.badgeTex.needsUpdate = true;
+}
+
+/** 精修展签卡（W×H=480×300）：玻璃 + 金边 + 顶部饰线 + 奖章序号 + 图文 + 页脚 */
+function drawCard(e) {
+  const c = e.cardCtx, W = CARD_DESIGN.w, H = CARD_DESIGN.h, A = ACCENTS[ACCENT];
+  const pad = 8, r = 20;
+  c.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  c.clearRect(0, 0, W, H);
+  // 投影
+  c.save();
+  c.shadowColor = 'rgba(0,0,0,.55)'; c.shadowBlur = 26; c.shadowOffsetY = 12;
+  c.fillStyle = '#0b1220'; roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r); c.fill();
+  c.restore();
+  // 玻璃主体
+  const bg = c.createLinearGradient(0, pad, 0, H - pad);
+  bg.addColorStop(0, 'rgba(23,31,52,.97)'); bg.addColorStop(.55, 'rgba(14,20,36,.96)'); bg.addColorStop(1, 'rgba(8,12,22,.97)');
+  c.fillStyle = bg; roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r); c.fill();
+  // 左上冷光 sheen
+  const sheen = c.createRadialGradient(110, 6, 8, 110, 6, 300);
+  sheen.addColorStop(0, 'rgba(255,255,255,.10)'); sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = sheen; roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r); c.fill();
+  // 金边 + 内 hairline
+  const rimG = c.createLinearGradient(0, pad, 0, H - pad);
+  rimG.addColorStop(0, A.line); rimG.addColorStop(1, A.lo);
+  c.strokeStyle = e.active ? A.hi : rimG; c.lineWidth = e.active ? 3 : 1.6;
+  roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r); c.stroke();
+  c.strokeStyle = 'rgba(255,255,255,.06)'; c.lineWidth = 1;
+  roundRect(c, pad + 4, pad + 4, W - pad * 2 - 8, H - pad * 2 - 8, r - 4); c.stroke();
+  // 顶部饰线（两端渐隐金条 + 中央菱形）
+  const ax = pad + 26, aw = W - (pad + 26) * 2, ay = pad + 16;
+  const bar = c.createLinearGradient(ax, 0, ax + aw, 0);
+  bar.addColorStop(0, 'rgba(255,207,125,0)'); bar.addColorStop(.5, A.mid); bar.addColorStop(1, 'rgba(255,207,125,0)');
+  c.fillStyle = bar; c.fillRect(ax, ay, aw, 2.5);
+  c.save(); c.translate(W / 2, ay + 1.2); c.rotate(Math.PI / 4); c.fillStyle = A.mid; c.fillRect(-3.4, -3.4, 6.8, 6.8); c.restore();
+
+  const x0 = pad + 28, x1 = W - pad - 20;
+  // ① 奖章序号 + 标题 + 商品名胶囊
+  const my = 62, mr = 17;
+  const med = c.createRadialGradient(x0 + mr - 5, my - 6, 2, x0 + mr, my, mr + 2);
+  med.addColorStop(0, A.med1); med.addColorStop(1, A.med2);
+  c.save();
+  c.shadowColor = 'rgba(0,0,0,.4)'; c.shadowBlur = 8; c.shadowOffsetY = 2;
+  c.fillStyle = med; c.beginPath(); c.arc(x0 + mr, my, mr, 0, Math.PI * 2); c.fill();
+  c.restore();
+  c.strokeStyle = 'rgba(255,255,255,.35)'; c.lineWidth = 1;
+  c.beginPath(); c.arc(x0 + mr, my, mr, 0, Math.PI * 2); c.stroke();
+  c.fillStyle = A.ink; c.font = FS(800, 19);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(String(e.spec.seq).padStart(2, '0'), x0 + mr, my + 1);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillStyle = '#f4f8ff'; c.font = FS(700, 27);
+  try { c.letterSpacing = '1px'; } catch { /* 旧浏览器忽略 */ }
+  c.fillText(ellipsis(c, e.spec.title, x1 - (x0 + mr * 2 + 130)), x0 + mr * 2 + 16, my + 10);
+  try { c.letterSpacing = '0px'; } catch { /* ignore */ }
+  const chip = e.spec.product;
+  c.font = FS(500, 12);
+  const cw = c.measureText(chip).width + 20;
+  c.strokeStyle = 'rgba(255,255,255,.16)'; c.lineWidth = 1;
+  roundRect(c, x1 - cw, my - 13, cw, 26, 13); c.stroke();
+  c.fillStyle = '#9fb0d0';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(chip, x1 - cw / 2, my + 1);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  // ② 分隔 hairline
+  const dv = c.createLinearGradient(x0, 0, x1, 0);
+  dv.addColorStop(0, 'rgba(255,255,255,0)'); dv.addColorStop(.5, 'rgba(255,255,255,.15)'); dv.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = dv; c.fillRect(x0, 94, x1 - x0, 1.2);
+  // ③ 正文 + 配图
+  const bodyTop = 106, bodyBottom = H - 46;
+  let tx = x0, tw = x1 - x0;
+  const hasImg = cardFillMode !== 'text' && e.spec.img;
+  if (hasImg) {
+    const bw = 148, bh = bodyBottom - bodyTop;
+    c.save();
+    roundRect(c, x0, bodyTop, bw, bh, 12); c.clip();
+    c.drawImage(e.spec.img.canvas, 0, 0, e.spec.img.canvas.width, e.spec.img.canvas.height, x0, bodyTop, bw, bh);
+    const vg = c.createLinearGradient(0, bodyTop + bh - 40, 0, bodyTop + bh);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(4,8,16,.45)');
+    c.fillStyle = vg; c.fillRect(x0, bodyTop + bh - 40, bw, 40);
+    c.restore();
+    c.strokeStyle = 'rgba(255,255,255,.14)'; c.lineWidth = 1;
+    roundRect(c, x0, bodyTop, bw, bh, 12); c.stroke();
+    tx = x0 + bw + 16; tw = x1 - tx;
+  }
+  const desc = cardFillMode === 'empty' ? '' : (e.spec.desc || '');
+  if (desc) {
+    c.fillStyle = '#dde6f6'; c.font = FS(400, 15.5);
+    try { c.letterSpacing = '.3px'; } catch { /* ignore */ }
+    wrapText(c, desc, tx, bodyTop + 20, tw, 26, Math.floor((bodyBottom - bodyTop - 8) / 26));
+    try { c.letterSpacing = '0px'; } catch { /* ignore */ }
+  } else {
+    c.fillStyle = '#8b98b8'; c.font = FS(400, 14);
+    wrapText(c, '正文待录入 —— 编辑器「细节标注」中填写讲解内容，前台展签与内容卡同步展示。', tx, bodyTop + 20, tw, 22, 3);
+  }
+  // ④ 页脚
+  const fh = H - 26;
+  const fv = c.createLinearGradient(x0, 0, x1, 0);
+  fv.addColorStop(0, 'rgba(255,255,255,0)'); fv.addColorStop(.5, 'rgba(255,255,255,.10)'); fv.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = fv; c.fillRect(x0, fh - 14, x1 - x0, 1);
+  c.fillStyle = '#77839d'; c.font = FS(500, 11);
+  c.fillText(`细节标注 · ${String(e.spec.seq).padStart(2, '0')}`, x0, fh);
+  c.textAlign = 'right';
+  c.fillText(e.spec.product, x1, fh);
+  c.textAlign = 'left';
+  e.cardTex.needsUpdate = true;
+}
+
+function buildSign(s) {
+  const font = s.font || 'm';
+  const cardW = CARD_W_BY_FONT[font], cardH = cardW * CARD_DESIGN.h / CARD_DESIGN.w;
+  const badgeD = BADGE_D_BY_FONT[font];
+  const group = new THREE.Group();
+  group.position.copy(s.anchor);
+
+  const badgeCv = document.createElement('canvas');
+  badgeCv.width = BADGE_DESIGN * SCALE; badgeCv.height = BADGE_DESIGN * SCALE;
+  const badgeTex = new THREE.CanvasTexture(badgeCv);
+  badgeTex.colorSpace = THREE.SRGBColorSpace;
+  badgeTex.anisotropy = 8;
+  const badge = new THREE.Mesh(
+    new THREE.PlaneGeometry(badgeD, badgeD),
+    new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true, depthTest: true, depthWrite: false }),
+  );
+  badge.renderOrder = 996;
+  group.add(badge);
+
+  // 呼吸光环（独立 mesh：加色混合，billboard 全朝向）
+  const pulse = new THREE.Mesh(
+    new THREE.RingGeometry(0.85, 1.0, 40),
+    new THREE.MeshBasicMaterial({ color: 0xffcf7d, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  pulse.renderOrder = 995;
+  group.add(pulse);
+
+  const hit = new THREE.Mesh(
+    new THREE.PlaneGeometry(badgeD * 2.0, badgeD * 2.0),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+  );
+  group.add(hit);
+
+  const cardCv = document.createElement('canvas');
+  cardCv.width = CARD_DESIGN.w * SCALE; cardCv.height = CARD_DESIGN.h * SCALE;
+  const cardTex = new THREE.CanvasTexture(cardCv);
+  cardTex.colorSpace = THREE.SRGBColorSpace;
+  cardTex.anisotropy = 8;
+  const card = new THREE.Mesh(
+    new THREE.PlaneGeometry(cardW, cardH),
+    new THREE.MeshBasicMaterial({ map: cardTex, transparent: true, depthTest: true, depthWrite: false }),
+  );
+  card.renderOrder = 997;
+  card.visible = false;
+  group.add(card);
+
+  const entry = {
+    spec: s, group, cardW, cardH, badgeD,
+    badge, badgeCtx: badgeCv.getContext('2d'), badgeTex,
+    pulse, hit, card, cardCtx: cardCv.getContext('2d'), cardTex,
+    mode: 'pole', pole: null, collar: null, base: null, leader: null,
+    dots: [], shadow: null, scale: 2, lod: 2,
+  };
+
+  // 立柱（金属质感 + 鎏金环 + 底座）——原型用 Standard 材质吃灯光，观感优先
+  const mkPole = () => {
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(POLE_R * 0.85, POLE_R, 1, 12),
+      new THREE.MeshStandardMaterial({ color: 0xc9a15c, roughness: .3, metalness: .85, transparent: true }),
+    );
+    shaft.renderOrder = 990;
+    group.add(shaft);
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(POLE_R * 1.9, POLE_R * 1.9, 0.016, 12),
+      new THREE.MeshStandardMaterial({ color: 0xffd98e, roughness: .25, metalness: .9, emissive: 0x442200, emissiveIntensity: .35, transparent: true }),
+    );
+    group.add(collar);
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.052, 0.068, 0.014, 20),
+      new THREE.MeshStandardMaterial({ color: 0x2a3346, roughness: .4, metalness: .7, transparent: true }),
+    );
+    group.add(base);
+    return { shaft, collar, base };
+  };
+  entry.mkPole = mkPole;
+
+  const mkLeader = () => {
+    const line = new THREE.Mesh(
+      new THREE.CylinderGeometry(LEADER_R, LEADER_R, 1, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffca7a, transparent: true, opacity: .85 }),
+    );
+    line.renderOrder = 991;
+    group.add(line);
+    const dotGeo = new THREE.SphereGeometry(0.009, 12, 10);
+    const dotMat = new THREE.MeshBasicMaterial({ color: 0xffd98e, transparent: true });
+    const d1 = new THREE.Mesh(dotGeo, dotMat);
+    const d2 = new THREE.Mesh(dotGeo, dotMat);
+    group.add(d1); group.add(d2);
+    return { line, d1, d2 };
+  };
+  entry.mkLeader = mkLeader;
+
+  const mkShadow = () => {
+    const sh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.30, 0.15),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: .28, depthWrite: false }),
+    );
+    sh.rotation.x = -Math.PI / 2;
+    sh.renderOrder = 989;
+    scene.add(sh);
+    return sh;
+  };
+
+  entry.relayout = () => {
+    const a = s.anchor, ref = s.ref || a;
+    const dx = a.x - ref.x, dz = a.z - ref.z;
+    const len = Math.hypot(dx, dz);
+    const dirH = len < 1e-3 ? [1, 0] : [dx / len, dz / len];
+    const mode = s.style === 'pole' || s.style === 'leader'
+      ? s.style
+      : ((a.y - 0) <= POLE_MAX_H ? 'pole' : 'leader');
+    entry.mode = mode;
+    const offH = OFF_H[mode], lift = mode === 'pole' ? LIFT.pole : LIFT.leader;
+    const cardY = mode === 'pole'
+      ? Math.min(Math.max(a.y + lift, CARD_Y_MIN), CARD_Y_MAX)
+      : a.y + lift;
+    const cardPos = new THREE.Vector3(a.x + dirH[0] * offH, cardY, a.z + dirH[1] * offH);
+    const badgePos = new THREE.Vector3(a.x + dirH[0] * BADGE_LIFT, a.y, a.z + dirH[1] * BADGE_LIFT);
+    const edge = new THREE.Vector3(cardPos.x - dirH[0] * (entry.cardW / 2), cardY, cardPos.z - dirH[1] * (entry.cardW / 2));
+
+    badge.position.copy(badgePos).sub(group.position);
+    entry.pulse.position.copy(badge.position);
+    hit.position.copy(badge.position);
+    card.position.copy(cardPos).sub(group.position);
+
+    // 立柱（★ 局部 y = 世界 y - 组锚 y：组锚在锚点高度上，杆/环/底座都按世界高度换算）
+    if (mode === 'pole') {
+      if (!entry.pole) {
+        const p = entry.mkPole();
+        entry.pole = p.shaft; entry.collar = p.collar; entry.base = p.base;
+      }
+      const topY = Math.max(0.02, cardY - entry.cardH / 2 - 0.015);
+      entry.pole.visible = true;
+      entry.pole.scale.set(1, topY, 1);
+      entry.pole.position.set(
+        cardPos.x - group.position.x, topY / 2 - group.position.y, cardPos.z - group.position.z,
+      );
+      entry.collar.visible = showCollar;
+      entry.collar.position.set(
+        cardPos.x - group.position.x, topY - 0.012 - group.position.y, cardPos.z - group.position.z,
+      );
+      entry.base.visible = showCollar;
+      entry.base.position.set(
+        cardPos.x - group.position.x, 0.007 - group.position.y, cardPos.z - group.position.z,
+      );
+    } else if (entry.pole) {
+      entry.pole.visible = false; entry.collar.visible = false; entry.base.visible = false;
+    }
+
+    // 引线 + 端点光珠
+    const from = new THREE.Vector3(a.x, a.y, a.z);
+    const delta = edge.clone().sub(from);
+    const dLen = delta.length();
+    if (dLen > 0.03) {
+      if (!entry.leader) entry.leader = entry.mkLeader();
+      entry.leader.line.visible = true;
+      entry.leader.line.position.copy(from).addScaledVector(delta, 0.5).sub(group.position);
+      entry.leader.line.scale.set(1, dLen, 1);
+      entry.leader.line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+      const dotsOn = showDots;
+      entry.leader.d1.visible = dotsOn;
+      entry.leader.d2.visible = dotsOn;
+      entry.leader.d1.position.copy(from).sub(group.position);
+      entry.leader.d2.position.copy(edge).sub(group.position);
+    } else if (entry.leader) {
+      entry.leader.line.visible = false;
+      entry.leader.d1.visible = false; entry.leader.d2.visible = false;
+    }
+
+    // 软影（立柱态）
+    if (mode === 'pole' && showShadow) {
+      if (!entry.shadow) entry.shadow = mkShadow();
+      entry.shadow.visible = true;
+      entry.shadow.position.set(cardPos.x, 0.005, cardPos.z);
+    } else if (entry.shadow) {
+      entry.shadow.visible = false;
+    }
+
+    // 展开态可见性
+    card.visible = s.expanded;
+    if (entry.pole) entry.pole.visible = entry.pole.visible && s.expanded;
+    if (entry.collar) entry.collar.visible = entry.collar.visible && s.expanded;
+    if (entry.base) entry.base.visible = entry.base.visible && s.expanded;
+    if (entry.leader) {
+      entry.leader.line.visible = entry.leader.line.visible && s.expanded;
+      entry.leader.d1.visible = entry.leader.d1.visible && s.expanded;
+      entry.leader.d2.visible = entry.leader.d2.visible && s.expanded;
+    }
+    if (entry.shadow) entry.shadow.visible = entry.shadow.visible && s.expanded;
+  };
+
+  entry.applyStyle = () => { entry.relayout(); drawBadge(entry); if (s.expanded) drawCard(entry); };
+
+  drawBadge(entry);
+  entry.relayout();
+  return entry;
+}
+
+const entries = SIGNS.map(buildSign);
+entries.forEach((e) => scene.add(e.group));
+let expandedId = null;
+let selectedSignId = SIGNS[0].id;
+
+function setExpanded(id) {
+  expandedId = id;
+  entries.forEach((e) => {
+    const want = e.spec.id === id;
+    if (want !== e.spec.expanded) {
+      e.spec.expanded = want;
+      if (want) drawCard(e);
+    }
+    e.relayout();
+  });
+}
+function refreshAll() {
+  entries.forEach((e) => { e.applyStyle(); });
+  updateAutoInfo();
+}
+
+/* ── 遮挡体（立柱 / 展台 / 墙）────────────────────────────────────────────── */
+const occluders = [
+  new THREE.Box3().setFromObject(pillar),
+  new THREE.Box3().setFromObject(plinthA),
+  new THREE.Box3().setFromObject(plinthB),
+  new THREE.Box3().setFromObject(wall),
+];
+const _ray = new THREE.Ray();
+const _hit = new THREE.Vector3();
+const _wp = new THREE.Vector3();
+function isOccluded(camPos, target) {
+  const dir = target.clone().sub(camPos);
+  const dist = dir.length();
+  if (dist < 1e-3) return false;
+  dir.divideScalar(dist);
+  _ray.set(camPos, dir);
+  for (const box of occluders) {
+    if (_ray.intersectBox(box, _hit) === null) continue;
+    if (_hit.distanceTo(camPos) < dist - 0.05) return true;
+  }
+  return false;
+}
+
+/* ── 主循环：yaw-billboard + LOD + 遮挡淡化 + 呼吸光环 ────────────────────── */
+const _v3w = new THREE.Vector3();
+let lodNow = 2;
+function setYawFacing(obj, camPos) {
+  const w = obj.getWorldPosition(_v3w);
+  const dx = camPos.x - w.x, dz = camPos.z - w.z;
+  if (Math.abs(dx) < 1e-6 && Math.abs(dz) < 1e-6) return;
+  obj.rotation.set(0, Math.atan2(dx, dz), 0);
+}
+function pickScale(dist, cur) {
+  for (const s of LOD_STEPS) {
+    const th = s.maxDist * (s.scale < cur ? 1.25 : 1);
+    if (dist <= th) return s.scale;
+  }
+  return 1;
+}
+let frames = 0, fpsT = performance.now(), fps = 0;
+const clock = new THREE.Clock();
+
+function tick() {
+  requestAnimationFrame(tick);
+  const t = clock.getElapsedTime();
+  controls.update();
+  renderer.render(scene, camera);
+  const camPos = camera.position;
+  let texBytes = 0;
+  entries.forEach((e) => {
+    const dist = camPos.distanceTo(e.group.position);
+    const visible = dist <= MAX_DIST;
+    e.group.visible = visible;
+    if (!visible) return;
+    setYawFacing(e.badge, camPos);
+    setYawFacing(e.hit, camPos);
+    e.pulse.quaternion.copy(camera.quaternion);
+    if (e.spec.expanded) setYawFacing(e.card, camPos);
+    // 呼吸光环
+    const ph = (t % 1.8) / 1.8;
+    e.pulse.material.opacity = showPulse ? Math.max(0, .38 * (1 - ph)) : 0;
+    const ps = e.badgeD * (0.9 + ph * 1.5);
+    e.pulse.scale.set(ps, ps, 1);
+    // LOD 档位（带滞后；原型纹理恒 2x，仅读数演示降档判定）
+    lodNow = pickScale(dist, lodNow);
+    // 遮挡淡化
+    const occ = occlFade && isOccluded(camPos, (e.spec.expanded ? e.card : e.badge).getWorldPosition(_v3w));
+    const op = occ ? OCCLUDED_OP : 1;
+    e.badge.material.opacity = op;
+    e.card.material.opacity = op;
+    if (e.pole) e.pole.material.opacity = occ ? .18 : 1;
+    if (e.collar) e.collar.material.opacity = occ ? .22 : 1;
+    if (e.base) e.base.material.opacity = occ ? .18 : 1;
+    if (e.leader) {
+      e.leader.line.material.opacity = occ ? .18 : .85;
+      e.leader.d1.material.opacity = occ ? .25 : 1;
+      e.leader.d2.material.opacity = occ ? .25 : 1;
+    }
+    if (e.shadow) e.shadow.material.opacity = occ ? .06 : .28;
+    texBytes += e.badgeTex.image.width * e.badgeTex.image.height * 4;
+    if (e.spec.expanded) texBytes += e.cardTex.image.width * e.cardTex.image.height * 4;
+  });
+  // 读数
+  const sel = entries.find((e) => e.spec.id === selectedSignId);
+  if (sel) document.getElementById('stDist').textContent = `${camPos.distanceTo(sel.group.position).toFixed(2)} m`;
+  document.getElementById('stLod').textContent = `${lodNow}×`;
+  document.getElementById('stTex').textContent = `${(texBytes / 1048576).toFixed(1)} MB`;
+  frames += 1;
+  const now = performance.now();
+  if (now - fpsT > 800) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; document.getElementById('stFps').textContent = `${fps} fps`; }
+  // 遮挡率采样（选中展签 36 条随机射线）
+  if (sel) {
+    let blocked = 0; const N = 36;
+    for (let i = 0; i < N; i++) {
+      const jitter = new THREE.Vector3((Math.random() - .5) * sel.cardW, (Math.random() - .5) * sel.cardH, 0);
+      const p = sel.spec.expanded ? sel.card.getWorldPosition(new THREE.Vector3()).add(jitter) : sel.badge.getWorldPosition(new THREE.Vector3());
+      if (isOccluded(camPos, p)) blocked += 1;
+    }
+    document.getElementById('stOcc').textContent = `${Math.round(blocked / N * 100)}%`;
+  }
+}
+tick();
+
+/* ── 拾取：点击徽章/卡片（区分拖拽收尾）────────────────────────────────── */
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let downAt = 0, downX = 0, downY = 0;
+renderer.domElement.addEventListener('pointerdown', (ev) => { downAt = performance.now(); downX = ev.clientX; downY = ev.clientY; });
+renderer.domElement.addEventListener('pointerup', (ev) => {
+  const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
+  if (moved > 6 || performance.now() - downAt > 800) return;
+  ndc.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  let best = null;
+  entries.forEach((e) => {
+    if (!e.group.visible) return;
+    const test = (obj, kind) => {
+      const hits = raycaster.intersectObject(obj, false);
+      if (hits.length && (!best || hits[0].distance < best.dist)) best = { entry: e, kind, dist: hits[0].distance };
+    };
+    test(e.hit, 'badge');
+    if (e.spec.expanded) test(e.card, 'card');
+  });
+  if (!best) { setExpanded(null); flash('已全部收起'); syncSel(); return; }
+  if (best.kind === 'card') { setExpanded(null); flash('已收起'); }
+  else {
+    setExpanded(best.entry.spec.id);
+    selectedSignId = best.entry.spec.id;
+    flash(`已展开「${best.entry.spec.title}」`);
+  }
+  syncSel();
+});
+
+/* 悬停光标 */
+renderer.domElement.addEventListener('pointermove', (ev) => {
+  ndc.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  let hover = false;
+  entries.forEach((e) => {
+    if (raycaster.intersectObject(e.hit, false).length) hover = true;
+    if (e.spec.expanded && raycaster.intersectObject(e.card, false).length) hover = true;
+  });
+  renderer.domElement.style.cursor = hover ? 'pointer' : 'grab';
+});
+
+/* ── 右栏交互 ─────────────────────────────────────────────────────────────── */
+const flashEl = document.getElementById('flash');
+let flashTimer = 0;
+function flash(msg) {
+  flashEl.textContent = msg;
+  flashEl.classList.add('is-on');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => flashEl.classList.remove('is-on'), 1600);
+}
+
+const selSign = document.getElementById('selSign');
+SIGNS.forEach((s) => {
+  const o = document.createElement('option');
+  o.value = s.id; o.textContent = `${String(s.seq).padStart(2, '0')} ${s.title}`;
+  selSign.appendChild(o);
+});
+selSign.value = selectedSignId;
+selSign.addEventListener('change', () => { selectedSignId = selSign.value; syncSel(); });
+
+function updateAutoInfo() {
+  const e = entries.find((x) => x.spec.id === selectedSignId);
+  if (!e) return;
+  const h = e.spec.anchor.y;
+  const resolved = e.mode;
+  const auto = e.spec.style === 'auto';
+  document.getElementById('autoInfo').innerHTML =
+    `锚点离地 <b>${h.toFixed(2)}m</b> → 当前形态 <b>${resolved === 'pole' ? '立柱' : '引线'}</b>` +
+    (auto ? '（自动判定）' : '（手动指定）');
+  const modes = entries.map((x) => `${String(x.spec.seq).padStart(2, '0')}${x.mode === 'pole' ? '柱' : '线'}`).join(' · ');
+  document.getElementById('tipModes').textContent = modes;
+}
+function syncSel() {
+  selSign.value = selectedSignId;
+  document.querySelectorAll('#styleSeg button').forEach((b) => {
+    const e = entries.find((x) => x.spec.id === selectedSignId);
+    b.classList.toggle('is-on', e && b.dataset.style === e.spec.style);
+  });
+  entries.forEach((e) => { e.active = e.spec.id === selectedSignId; drawBadge(e); });
+  updateAutoInfo();
+}
+document.querySelectorAll('#styleSeg button').forEach((b) => {
+  b.addEventListener('click', () => {
+    const e = entries.find((x) => x.spec.id === selectedSignId);
+    if (!e) return;
+    e.spec.style = b.dataset.style;
+    document.querySelectorAll('#styleSeg button').forEach((x) => x.classList.toggle('is-on', x === b));
+    e.applyStyle();
+    updateAutoInfo();
+  });
+});
+document.getElementById('btnAllOpen').addEventListener('click', () => {
+  entries.forEach((e) => { e.spec.expanded = true; drawCard(e); e.relayout(); });
+  expandedId = null;
+  flash('全部展开：观察多卡互压与避让');
+});
+document.getElementById('btnAllClose').addEventListener('click', () => { setExpanded(null); flash('已全部收起'); });
+document.getElementById('cbBadges').addEventListener('change', (ev) => {
+  showBadges = ev.target.checked;
+  entries.forEach((e) => { e.badge.visible = showBadges; e.hit.visible = showBadges; e.pulse.visible = showBadges; });
+});
+document.getElementById('cbOccl').addEventListener('change', (ev) => { occlFade = ev.target.checked; });
+document.getElementById('cbCollar').addEventListener('change', (ev) => { showCollar = ev.target.checked; refreshAll(); });
+document.getElementById('cbDots').addEventListener('change', (ev) => { showDots = ev.target.checked; refreshAll(); });
+document.getElementById('cbPulse').addEventListener('change', (ev) => { showPulse = ev.target.checked; });
+document.getElementById('cbShadow').addEventListener('change', (ev) => { showShadow = ev.target.checked; refreshAll(); });
+document.getElementById('cbCloud').addEventListener('change', (ev) => { cloud.visible = ev.target.checked; });
+document.getElementById('cbGrid').addEventListener('change', (ev) => { grid.visible = ev.target.checked; });
+document.getElementById('cbPillar').addEventListener('change', (ev) => {
+  pillar.visible = ev.target.checked;
+  occluders[0] = ev.target.checked ? new THREE.Box3().setFromObject(pillar) : new THREE.Box3();
+});
+document.getElementById('rngW').addEventListener('input', (ev) => {
+  const w = Number(ev.target.value);
+  document.getElementById('rngWVal').textContent = `${w.toFixed(2)}m`;
+  entries.forEach((e) => {
+    const h = w * CARD_DESIGN.h / CARD_DESIGN.w;
+    e.cardW = w; e.cardH = h;
+    e.card.geometry.dispose();
+    e.card.geometry = new THREE.PlaneGeometry(w, h);
+    if (e.spec.expanded) drawCard(e);
+    e.relayout();
+  });
+});
+document.getElementById('selAccent').addEventListener('change', (ev) => {
+  ACCENT = ev.target.value;
+  const A = ACCENTS[ACCENT];
+  const pulseColor = ACCENT === 'gold' ? 0xffcf7d : 0x5fd4ff;
+  const lineColor = ACCENT === 'gold' ? 0xffca7a : 0x7adcff;
+  const dotColor = ACCENT === 'gold' ? 0xffd98e : 0xbdeeff;
+  entries.forEach((e) => {
+    e.pulse.material.color.set(pulseColor);
+    if (e.leader) {
+      e.leader.line.material.color.set(lineColor);
+      e.leader.d1.material.color.set(dotColor);
+      e.leader.d2.material.color.set(dotColor);
+    }
+    drawBadge(e);
+    if (e.spec.expanded) drawCard(e);
+  });
+  flash(ACCENT === 'gold' ? '主题：鎏金琥珀' : '主题：青蓝数据感');
+});
+document.getElementById('selFill').addEventListener('change', (ev) => {
+  cardFillMode = ev.target.value;
+  entries.forEach((e) => { if (e.spec.expanded) drawCard(e); });
+});
+document.getElementById('btnShot').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = renderer.domElement.toDataURL('image/png');
+  a.download = '展签原型-画布截图.png';
+  a.click();
+  flash('已截取 WebGL 画布（展签在图里 = 真 3D）');
+});
+document.getElementById('btnCam').addEventListener('click', () => {
+  camera.position.copy(HOME.pos);
+  controls.target.copy(HOME.tgt);
+  flash('已复位验收机位');
+});
+
+document.querySelectorAll('.tabs button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('is-on', x === b));
+    document.querySelectorAll('.tabpane').forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.pane; });
+  });
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* 初始：展开 1 号（青釉瓷瓶 → 立柱）让用户一进来就看到主角 */
+syncSel();
+setExpanded('s1');
+flash('案例：青釉瓷瓶=立柱 · 宋画挂轴/宫灯=引线（自动判定）');
+</script>
+</body>
+</html>

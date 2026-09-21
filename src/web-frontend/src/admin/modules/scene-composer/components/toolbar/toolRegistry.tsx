@@ -20,7 +20,7 @@
  */
 import type { ReactNode, RefObject, MutableRefObject } from 'react';
 import { useEffect, useState } from 'react';
-import { Button, Segmented, Space, Tooltip, Modal, message } from 'antd';
+import { Button, InputNumber, Segmented, Space, Tooltip, Modal, message } from 'antd';
 import {
   AimOutlined,
   DashboardOutlined,
@@ -35,6 +35,7 @@ import {
 } from '@ant-design/icons';
 import { createWaypointFromCamera } from '../../types';
 import type { InstanceTransform, SceneDocument, SceneInstance, Vec3 } from '../../types';
+import { BADGE_D_MAX_M, BADGE_D_MIN_M } from '@/showroom/noteSignLayout';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { EditorPrefs } from '../../editorPrefs';
 import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
@@ -49,10 +50,10 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
 export const COMPOSER_BUILD = 'v3.25';
 
 /* ══ S3.26b 面板子工具（落数据面板的「类型入口」单一真源）══
- * 用户需求：面板工具下要让**子工具直接体现在工具条上**（数据看板 / 图片海报 / 视频屏 / 大屏模板）。
- * 选中类型决定**下一块**面板的组件；视频屏/大屏=待接入（置灰，接入时放开）。
- * 状态走模块级微型 pub/sub：选项栏选择器订阅刷新，SceneCanvas 落点动作读取当前值。 */
-export type PanelSubTool = 'dashboard' | 'image' | 'video' | 'bigscreen';
+ * ★ 2026-09-21 用户定稿四选一：**看板 / 展签 / 海报 / 视频**（大屏模板走「模板库」，不占子工具位）。
+ * 选中类型决定**下一块**面板的组件；状态走模块级微型 pub/sub：选项栏选择器订阅刷新，
+ * SceneCanvas 落点动作读取当前值。 */
+export type PanelSubTool = 'dashboard' | 'sign' | 'image' | 'video' | 'bigscreen';
 let panelSubTool: PanelSubTool = 'dashboard';
 const subToolListeners = new Set<() => void>();
 export const getPanelSubTool = (): PanelSubTool => panelSubTool;
@@ -77,10 +78,10 @@ function PanelSubToolPicker() {
       value={v}
       onChange={(val) => setPanelSubTool(val as PanelSubTool)}
       options={[
-        { label: '数据看板', value: 'dashboard' },
-        { label: '图片海报', value: 'image' },
-        { label: '视频屏', value: 'video', disabled: true },
-        { label: '大屏', value: 'bigscreen', disabled: true },
+        { label: '看板', value: 'dashboard' },
+        { label: '展签', value: 'sign' },
+        { label: '海报', value: 'image' },
+        { label: '视频', value: 'video' },
       ]}
     />
   );
@@ -332,23 +333,32 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
       <OptSeg
         label="样式"
         value={editor.noteStyle}
+        // ★ 2026-09-21 展签形态（A+B 混合）：auto=按摆放自动选立柱/引线；显式立柱 / 引线可覆盖
         options={[
-          { label: '气泡', value: 'bubble' as const },
-          { label: '标签', value: 'label' as const },
-          { label: '图钉', value: 'pin' as const },
+          { label: '自动', value: 'auto' as const },
+          { label: '立柱', value: 'pole' as const },
+          { label: '引线', value: 'leader' as const },
         ]}
         onChange={(v) => onEditorChange({ noteStyle: v })}
       />
-      <OptSeg
-        label="字号"
-        value={editor.noteFont}
-        options={[
-          { label: '小', value: 's' as const },
-          { label: '中', value: 'm' as const },
-          { label: '大', value: 'l' as const },
-        ]}
-        onChange={(v) => onEditorChange({ noteFont: v })}
-      />
+      {/* ★ 大小 = 徽章直径（米）直接输入（2026-09-21 用户反馈：小/中/大档位没意义）；
+          卡片宽按设计比例联动（0.12↔0.40）。 */}
+      <div className="sc-opt-size">
+        <span className="sc-opt-size__label">大小</span>
+        <InputNumber
+          size="small"
+          min={BADGE_D_MIN_M}
+          max={BADGE_D_MAX_M}
+          step={0.005}
+          value={editor.noteSize}
+          addonAfter="m"
+          controls={false}
+          style={{ width: 96 }}
+          onChange={(v) => {
+            if (typeof v === 'number' && Number.isFinite(v)) onEditorChange({ noteSize: v });
+          }}
+        />
+      </div>
       <OptToggle
         label="连续落点"
         checked={editor.noteChain}
@@ -490,11 +500,12 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     id: 'drop-panel',
-    label: '落数据面板',
+    label: '落内容面板',
     hotkey: 'P',
-    description: '点场景放置空间锚定的数据面板（真 3D 贴片，≤12 块）',
+    description: '点场景放置内容面板：看板 / 展签 / 海报 / 视频（真 3D 贴片，≤12 块）',
     icon: <DashboardOutlined />,
-    optionsOpenDefault: false,
+    // ★ 2026-09-21 用户反馈「子工具没有呢」：默认收起让四个子工具隐形 → 激活即展开选项栏
+    optionsOpenDefault: true,
     renderOptions: renderDropPanelOptions,
   },
   {

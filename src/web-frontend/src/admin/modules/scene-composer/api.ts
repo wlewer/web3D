@@ -158,6 +158,11 @@ export async function fetchModels(options?: {
  * ★ 上传子标注配图 → 返回可直接消费的图片 URL。
  * 为什么不用 base64：海报 base64 直存导致快照膨胀（7.3MB/3 张）与双存技术债，
  * 标注配图从第一天就走上传管线（文件落盘 + URL 引用）。
+ *
+ * ★ 2026-09-21 返回**站内相对路径**（/app/scene-notes/xx.jpg），不再 resolveModelUrl 拼绝对地址：
+ *   ① 文档/快照里存 localhost:8000 绝对地址 → 换环境（部署域）全部死链；
+ *   ② 画布贴图消费：dev 页(5173) 吃 8000 绝对地址 = 跨源，还需 CORS 头；相对路径经
+ *      vite /app 代理或生产同域，天然免跨域。showroom 消费端 new URL(u, location.href) 自会解析。
  */
 export async function uploadNoteImage(file: File): Promise<string> {
   const fd = new FormData();
@@ -168,7 +173,7 @@ export async function uploadNoteImage(file: File): Promise<string> {
   const body = (resp.data ?? {}) as Record<string, unknown>;
   const url = String(body.url ?? (body.data as Record<string, unknown> | undefined)?.url ?? '');
   if (!url) throw new Error('上传成功但未返回图片地址');
-  return resolveModelUrl(url);
+  return url.startsWith('/') ? url : `/${url}`;
 }
 
 /* ==========================================================================

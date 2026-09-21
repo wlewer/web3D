@@ -49,6 +49,15 @@ export interface ManifestNote {
   anchor: [number, number, number];
   worldAnchor: [number, number, number];
   /**
+   * ★ 展签形态（2026-09-21 A+B 混合）：auto / pole（立柱）/ leader（引线悬浮）。
+   *   历史快照可能带旧值 pin / bubble / label —— 渲染层归一（noteSignLayout），此处不裁。
+   */
+  style?: string | null;
+  /** ★ 展签字号：s / m / l（历史档位，仅旧快照兜底） */
+  font?: string | null;
+  /** ★ 展签大小 = 徽章直径（米，直接输入；2026-09-21 起新文档用这个，卡片按比例联动） */
+  badgeSize?: number | null;
+  /**
    * ★ 后端 `build_product` 输出为 `note.get("description") or None`，
    *   即**可能显式为 null**（不是缺字段）。此处必须 `| null`，
    *   否则编排文档派生（`manifestFromDoc`）与清单派生的两份对象类型对不上。
@@ -152,7 +161,10 @@ export interface ManifestPanelBinding {
 export interface ManifestPanel {
   id: string;
   title?: string | null;
-  component: 'kpi' | 'line' | 'table' | 'status' | 'image';
+  /** ★ 与 types.ts ScenePanelComponent / 渲染器 PanelComponent / 后端白名单四方同步 */
+  component: 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign';
+  /** ★ 展签正文（component='sign' 用；标题复用 title） */
+  text?: string | null;
   /** 正面朝向（度，绕 Y；0=+Z）；null/缺省 = +Z（后端 build_panels 归一后透传） */
   rotationY?: number | null;
   instanceId: string | null;
@@ -175,6 +187,8 @@ export interface SceneManifest {
   coverUrl?: string | null;
   /** ★ 数据面板（2026-09-18）：仅当场景配置了面板才存在（旧清单零破坏） */
   panels?: ManifestPanel[];
+  /** ★ 看板距离剔除阈值（米；0=不剔除；缺省 30）——场景数据透传，消费端钳制 */
+  panelCullM?: number | null;
   stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number };
   /**
    * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为

@@ -113,12 +113,14 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
       anchor: new THREE.Vector3(panel.worldAnchor[0], panel.worldAnchor[1], panel.worldAnchor[2]),
       // 朝向：后端 build_panels 归一后透传 rotationY（null/缺省 = +Z）
       normal: new THREE.Vector3(...panelNormalOfYaw(panel.rotationY ?? 0)),
+      // 展签正文（component='sign'）：清单透传
+      text: panel.text ?? undefined,
       // 媒体地址（图片面板）：清单 binding.resource 透传
       mediaUrl: panel.binding?.resource || undefined,
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
-  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.instanceId, panel.rotationY, panel.binding?.resource]);
+  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.text, panel.instanceId, panel.rotationY, panel.binding?.resource]);
 
   /**
    * 单次取数（轮询与「下钻立即刷新」共用）。
@@ -246,13 +248,15 @@ export interface ScenePanelSurfaceLayerProps {
   onFocusProduct?: (productKey: string) => void;
   /** 当前所选商品的实体 ID（S3.5 下钻）：声明 entityScope='selected' 的面板据此带 entity_id 取数 */
   selectedEntityId?: string | null;
+  /** ★ 看板距离剔除阈值（米；0=不剔除；缺省 30）——场景数据 doc.panelCullM 透传 */
+  cullM?: number | null;
 }
 
 /**
  * 真 3D 面板层：创建渲染器（场景就绪后）、每帧驱动 billboard/LOD、点击面板定位商品。
  */
 export function ScenePanelSurfaceLayer({
-  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct, selectedEntityId,
+  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct, selectedEntityId, cullM,
 }: ScenePanelSurfaceLayerProps) {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   const [ready, setReady] = useState(false);
@@ -265,6 +269,7 @@ export function ScenePanelSurfaceLayer({
       const scene = viewerRef.current?.getScene();
       if (!scene || rendererRef.current) return;
       rendererRef.current = new PanelSurfaceRenderer({ scene });
+      rendererRef.current.setCullDistance(cullM ?? 30);   // ★ 场景剔除阈值（海报/视频不受剔除）
       setReady(true);
     };
     raf = requestAnimationFrame(boot);
@@ -274,6 +279,11 @@ export function ScenePanelSurfaceLayer({
       rendererRef.current = null;
     };
   }, [viewerRef]);
+
+  // ★ 剔除阈值随场景数据实时生效（场景切换/运行时调整都吃得到）
+  useEffect(() => {
+    rendererRef.current?.setCullDistance(cullM ?? 30);
+  }, [cullM, ready]);
 
   // 每帧：billboard 朝向 + LOD 档位 + 离屏剔除
   useEffect(() => {

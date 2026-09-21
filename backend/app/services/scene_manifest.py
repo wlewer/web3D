@@ -35,7 +35,9 @@ MANIFEST_VERSION = 3
 # 数据面板上限（同场景；性能护栏，见 docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md §5.4）
 MAX_PANELS = 12
 # 面板组件白名单（未识别组件一律降级 kpi——清单不背垃圾，前台不用判脏）
-_PANEL_COMPONENTS = ("kpi", "line", "table", "status", "image")
+# ★ 2026-09-21 +video：视频屏（binding.resource = mp4/webm 地址，静音循环、无边框全出血）
+# ★ 2026-09-21 +sign：展签（空间独立内容牌：标题 + text 正文，鎏金标牌视觉，不取数）
+_PANEL_COMPONENTS = ("kpi", "line", "table", "status", "image", "video", "sign")
 
 
 def _vec3(value: Any, fallback: Optional[List[float]] = None) -> List[float]:
@@ -140,6 +142,18 @@ def _round3(values: List[float]) -> List[float]:
     return [round(float(v), 4) for v in values]
 
 
+def _safe_badge_size(value: Any) -> Optional[float]:
+    """展签大小（徽章直径，米）归一：数值保留 3 位；非法/越域 → None（前端回退档位兜底）。
+    域 [0.01, 0.60]：微缩场景（实测茶馆=±0.5m）需要 0.02~0.04 的小牌，勿按人类尺度钳下限。"""
+    if value is None:
+        return None
+    try:
+        n = round(float(value), 3)
+    except (TypeError, ValueError):
+        return None
+    return n if 0.01 <= n <= 0.60 else None
+
+
 def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
     """单个商品实例 → 前台商品条目。"""
     transform = instance.get("transform") or {}
@@ -211,6 +225,13 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
             #   前台据此降级为引导占位；不加这两行 → 发布快照静默丢字段
             "description": note.get("description") or None,
             "imageUrl": note.get("imageUrl") or None,
+            # ★ 展签形态/大小（2026-09-21 A+B 混合）：随快照固化，前台据此摆「立柱 / 引线」展签。
+            #   历史值 pin/bubble/label 原样透传（前端归一，见 showroom/noteSignLayout）——
+            #   此处不判脏：判脏会让旧快照的标注静默换形态。
+            #   badgeSize = 徽章直径（米，直接输入）；非法值置 None → 前端回退 font 档兜底。
+            "style": note.get("style") or "auto",
+            "font": note.get("font") or "m",
+            "badgeSize": _safe_badge_size(note.get("badgeSize")),
         })
 
     # —— 拍照海报 + 拍摄机位（前台左栏海报卡 / 点击回位到海报视角）——
@@ -298,6 +319,10 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
         }
         if resource:
             item["binding"]["resource"] = resource
+        # ★ 展签正文（component='sign'）：trim 后非空才落键（与前端 sanitize 同口径）
+        text_val = str(p.get("text") or "").strip()
+        if text_val:
+            item["text"] = text_val
         # ★ 实体作用域（2026-09-19 S3.5）：'selected' = 取数时跟随前台所选商品的 entityId 下钻。
         #   只有面板**显式声明**该模式，服务端才接受调用方传 entity_id，且必须命中快照白名单
         #   （scene_service 校验）—— 匿名者无法拿任意实体探测数据源。
@@ -445,6 +470,15 @@ def build_manifest(
     if panels_out:
         manifest["panels"] = panels_out
         manifest["stats"]["panelCount"] = len(panels_out)
+        # ★ 看板距离剔除阈值（米；0=不剔除；缺省 30，2026-09-22 用户定稿可设参数）——
+        #   随面板一起出键（没面板就没剔除的概念），前台 ScenePanelSurfaceLayer 据此配置渲染器。
+        #   只透传不判脏：非法值由前台消费端钳制（sanitizePanelCullM 同口径）。
+        raw_cull = getattr(scene, "panelCullM", None)
+        if raw_cull is not None:
+            try:
+                manifest["panelCullM"] = max(0.0, min(500.0, float(raw_cull)))
+            except (TypeError, ValueError):
+                pass   # 非法值不出键 → 前台回退缺省 30
     return manifest
 
 

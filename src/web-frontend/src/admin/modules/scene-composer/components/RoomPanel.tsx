@@ -26,8 +26,8 @@ import {
 } from '@ant-design/icons';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
-import { checkSceneHealth, checkCruiseTrackHealth } from '../types';
-import type { HealthIssue, SceneInstance, CruiseWaypoint, CruiseMode } from '../types';
+import { checkSceneHealth, checkCruiseTrackHealth, sanitizePanelCullM } from '../types';
+import type { HealthIssue, SceneInstance, CruiseWaypoint, CruiseMode, Vec3 } from '../types';
 import {
   DEFAULT_CRUISE_SPEED,
   MIN_PATH_WAYPOINTS,
@@ -47,9 +47,12 @@ interface Props {
   /** ★ 巡航航点选中态：画布点选 ↔ 右栏「航点轮播」当前格双向联动（2026-09-17） */
   selectedWaypointId?: string | null;
   onSelectedWaypointIdChange?: (id: string | null) => void;
+  /** ★ 视角速度（拖拽/平移/滚轮手感；2026-09-21 用户：底模稍拖就漂移远） */
+  sensLevel?: 'low' | 'mid' | 'high';
+  onSensLevelChange?: (v: 'low' | 'mid' | 'high') => void;
 }
 
-export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef, selectedWaypointId = null, onSelectedWaypointIdChange }: Props) {
+export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef, selectedWaypointId = null, onSelectedWaypointIdChange, sensLevel = 'mid', onSensLevelChange }: Props) {
   const { doc, commit, libraryModelIds } = useComposer();
   const [recording, setRecording] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
@@ -360,6 +363,16 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     patchCruise({ waypoints: waypoints.map((w) => (w.id === id ? { ...w, label: label.trim() || undefined } : w)) });
   };
 
+  /** ★ 数值挪移航点（2026-09-21 用户诉求：空间里的东西都能 XYZ 输入位移）——改单轴写回 */
+  const moveWaypointAxis = (id: string, axis: 0 | 1 | 2, v: number | null) => {
+    if (v === null || !Number.isFinite(v)) return;
+    patchCruise({
+      waypoints: waypoints.map((w) =>
+        w.id === id ? { ...w, position: w.position.map((c, i) => (i === axis ? v : c)) as Vec3 } : w,
+      ),
+    });
+  };
+
   /** 飞到航点（位置 + 注视点 + fov 一并恢复） */
   const flyToWaypoint = (wp: CruiseWaypoint) => {
     const vr = viewerRef.current;
@@ -497,6 +510,26 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                     </Button>
                   </Tooltip>
                 </div>
+
+                {/* ★ 视角速度（2026-09-21 用户：底模稍拖就漂移远）——拖拽/平移/滚轮手感，
+                    慢/中/快 三档实时生效（编辑器偏好，不进场景文档）；⚙️ 设置里同源可调 */}
+                <div className="sc-field" style={{ marginTop: 10 }}>
+                  <label>视角速度</label>
+                  <Segmented
+                    block
+                    size="small"
+                    value={sensLevel}
+                    options={[
+                      { label: '慢', value: 'low' as const },
+                      { label: '中', value: 'mid' as const },
+                      { label: '快', value: 'high' as const },
+                    ]}
+                    onChange={(v) => onSensLevelChange?.(v as 'low' | 'mid' | 'high')}
+                  />
+                  <Tooltip title="拖拽/平移/滚轮的手感：底模「稍拖就漂移很远」就调「慢」。编辑器偏好，不影响发布。">
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
               </div>
 
               {/* ── 空间介绍（前台右栏空态展示 + SEO 描述）——并入本页签，不再单独占位 ── */}
@@ -562,6 +595,32 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                     </p>
                   </div>
                 )}
+              </div>
+
+              {/* ── 看板显示（2026-09-22）：距离剔除阈值——场景数据，编辑器预览与发布展厅同源 ── */}
+              <div className="sc-panel__section">
+                <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>看板显示</span>
+                  <Tooltip title="相机距看板超过该距离（米）时隐藏看板，避免多看板拖慢渲染。填 0 = 不剔除；海报/视频是物理内容不受此限，始终显示">
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
+                <InputNumber
+                  size="small"
+                  style={{ width: '100%' }}
+                  min={0}
+                  max={500}
+                  step={5}
+                  addonAfter="米（0 = 不剔除）"
+                  value={sanitizePanelCullM(doc.panelCullM)}
+                  onChange={(v) => {
+                    const n = typeof v === 'number' && v > 0 ? Math.min(500, v) : 0;
+                    commit((d) => ({ ...d, panelCullM: n }));
+                  }}
+                />
+                <p className="sc-hint" style={{ marginTop: 6 }}>
+                  数据看板（指标/趋势/表格/状态）超过该距离自动隐藏；海报与视频始终显示。
+                </p>
               </div>
             </>
           ),
@@ -861,6 +920,22 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                               <Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === waypoints.length - 1} onClick={() => moveWaypoint(i, 1)} aria-label="下移" />
                               <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeWaypointAt(i)} aria-label="删除" />
                             </div>
+                          </div>
+                          {/* ★ 数值挪移（2026-09-21）：位置 X/Y/Z 三格直输（米，世界坐标）——
+                              与「实例旋转」三格同款控件；注视点不动（要看新方向请重新「当前视角」） */}
+                          <div className="sc-rot3" style={{ padding: '0 6px 6px' }}>
+                            {(['X', 'Y', 'Z'] as const).map((axis, ai) => (
+                              <div className="sc-rot3__cell" key={axis}>
+                                <span className="sc-rot3__axis">{axis}</span>
+                                <InputNumber
+                                  size="small"
+                                  controls={false}
+                                  step={0.05}
+                                  value={wp.position[ai]}
+                                  onChange={(v) => moveWaypointAxis(wp.id, ai as 0 | 1 | 2, v)}
+                                />
+                              </div>
+                            ))}
                           </div>
                         </div>
                       ))}

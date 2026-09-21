@@ -14,6 +14,14 @@ import type { ModelTransformParams } from '@/types/render-config';
 import { parseCameraConfig } from '@/utils/cameraParams';
 import { anchorWorldOf } from './transformMath';
 
+/**
+ * ★ 展签形态 / 字号类型真源 = 渲染内核 `@/showroom/noteSignLayout`（归一逻辑也在那边），
+ *   此处 import + re-export 供文档模型与 UI 复用 —— 禁止在本文件另写一份联合类型（同物异名铁律）。
+ *   为什么真源在 showroom：卡片世界尺寸/排布数学与形态判定同源，编辑器与展厅共用同一内核。
+ */
+import type { NoteSignStyle, NoteSignFont, LegacyNoteSignStyle } from '@/showroom/noteSignLayout';
+export type { NoteSignStyle, NoteSignFont, LegacyNoteSignStyle };
+
 /** 重新导出供 store / 组件引用 */
 export type { ModelTransformParams };
 
@@ -215,21 +223,34 @@ export function groundSnapY(bottomM: number, scale: number, groundY = 0): number
   return Number((groundY - bottomM * scale).toFixed(4));
 }
 
-/** 子标注（界面上的「N 处标注」→ 前台右栏「场景标注 N 处」内容卡） */
+/**
+ * 子标注（界面上的「N 处标注」→ 前台右栏「场景标注 N 处」内容卡）。
+ * ★ 3D 呈现 = **展签**（2026-09-21 A+B 混合）：徽章常显、点击展开立柱/引线卡片。
+ */
 export interface SceneNote {
   id: string;
-  /** 名称，如「整体比例」（前台胶囊/内容卡标题） */
+  /** 名称，如「整体比例」（前台胶囊/内容卡标题；展签卡头也印它） */
   title: string;
   /** 实例局部坐标 */
   anchor: Vec3;
-  /** ★ 标注正文（细节讲解，纯文本支持换行；空串=未录入，前台显示引导占位） */
+  /** ★ 标注正文（细节讲解，纯文本支持换行；空串=未录入，按空态引导展示） */
   description: string;
   /** ★ 标注配图 URL（上传管线产物，同域 /app/scene-notes/…；null=未配图） */
   imageUrl: string | null;
-  /** ★ 标注样式（气泡 / 标签 / 图钉），由工具栏「落子标注 · 选项栏」设定 */
-  style?: 'bubble' | 'label' | 'pin';
-  /** ★ 标注字号（小 / 中 / 大），同上 */
-  font?: 's' | 'm' | 'l';
+  /**
+   * ★ 展签形态（工具栏「落子标注 · 选项栏」设定）：
+   *   auto=按摆放自动选（离地 ≤1.8m 立柱 / 更高走引线）/ pole=立柱展签 / leader=引线悬浮。
+   *   历史值 pin / bubble / label 仍可能出现（旧草稿与已发布快照）——渲染层归一，勿在此裁剪。
+   */
+  style?: NoteSignStyle | LegacyNoteSignStyle;
+  /**
+   * ★ 展签大小 = **徽章直径（米）**，直接输入（2026-09-21 用户反馈：小/中/大档位没意义）；
+   *   卡片宽按设计比例联动（0.12↔0.40）。域 [0.06, 0.30]，非法/越域回退 font 档兜底。
+   *   `font` 仅服务历史文档（s/m/l），新文档不再写入。
+   */
+  badgeSize?: number;
+  /** ★ 历史字号档（小 / 中 / 大）：仅旧数据兜底，新文档不再写入 */
+  font?: NoteSignFont;
 }
 
 /** 编号热点（3D 锚定，规格 §6.4：编号即唯一交互入口） */
@@ -612,11 +633,13 @@ export const MIN_PANEL_REFRESH_MS = 2000;
  * ★ 三方同名单（新增类型必须**三处同步**）：本文件 / 渲染器 `PanelComponent` /
  *   后端 `scene_manifest._PANEL_COMPONENTS` —— 任一处漏改，症状是
  *   「编辑器选了表格，展厅出指标卡」（静默降级，最难查的一类不一致）。
+ * ★ 2026-09-21 +video：视频屏（挂墙视频，静音循环、无边框全出血）
+ * ★ 2026-09-21 +sign：展签（空间独立内容牌，标题+正文，鎏金标牌视觉，不取数）
  */
-export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image';
+export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign';
 
 /** 组件白名单（sanitize 判定用；与上面的类型同源，勿另写一份字面量） */
-const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status', 'image'];
+const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status', 'image', 'video', 'sign'];
 
 /** 面板取数绑定（引用型载荷；fields 即「显示槽位 → 数据 JSON 路径」映射） */
 export interface ScenePanelBinding {
@@ -663,6 +686,8 @@ export interface ScenePanel {
    */
   rotationY?: number;
   component: ScenePanelComponent;
+  /** ★ 展签正文（component='sign' 用；标题复用 title。不取数，随快照固化） */
+  text?: string;
   binding: ScenePanelBinding;
 }
 
@@ -831,6 +856,8 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
       component: SCENE_PANEL_COMPONENTS.includes(p.component as ScenePanelComponent)
         ? (p.component as ScenePanelComponent)
         : 'kpi',
+      // 展签正文（component='sign'）：trim 后为空 → undefined（与 title 同口径）
+      ...(typeof p.text === 'string' && p.text.trim() ? { text: p.text.trim() } : {}),
       binding: {
         datasourceId,
         fields,
@@ -915,6 +942,12 @@ export interface SceneDocument {
    * 只存绑定引用不存帧数据；展示走匿名白名单代理端点取活帧。
    */
   panels: ScenePanel[];
+  /**
+   * ★ 看板距离剔除阈值（米，2026-09-22 用户定稿「可设参数随意改动」）：
+   *   相机距看板超过该值隐藏看板（性能护栏）；0 = 不剔除；缺省 30。
+   *   只作用于看板族（海报/视频是物理内容永不剔除）。进场景数据 → 编辑器与发布展厅同源。
+   */
+  panelCullM?: number;
 }
 
 /** 新建空白场景 */
@@ -928,8 +961,16 @@ export function createEmptyScene(name = '未命名展厅'): SceneDocument {
     room: null,
     instances: [],
     panels: [],
+    panelCullM: 30,
     cruise: { enabled: false, intervalMs: 4000, loop: true, mode: 'orbit', waypoints: [], speed: DEFAULT_CRUISE_SPEED },
   };
+}
+
+/** 看板剔除阈值归一（消费端兜底）：非法/缺省 → 30；0 = 不剔除；域 [0, 500] */
+export function sanitizePanelCullM(raw: unknown): number {
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0) return 30;
+  return Math.min(500, v);
 }
 
 /** 新建实例（可指定初始摆放；不传则落在世界原点，由编排器落点交互调整） */

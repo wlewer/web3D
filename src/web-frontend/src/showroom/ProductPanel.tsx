@@ -33,14 +33,29 @@ interface Props {
   collapsed?: boolean;
   /** ★ 点击标注卡「在空间中定位」→ 主画布镜头飞到该标注点 */
   onLocateNote?: (note: ManifestNote) => void;
+  /**
+   * ★ 当前展开的标注 id（受控；2026-09-21）。宿主传入 → 与 3D 展签展开态联动；
+   *   不传则沿用面板内部状态（非受控，行为零回归）。
+   */
+  activeNoteId?: string | null;
+  /** ★ 标注展开变化回调（受控时的写入口） */
+  onActiveNoteChange?: (id: string | null) => void;
 }
 
-export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote }: Props) {
+export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote, activeNoteId, onActiveNoteChange }: Props) {
   // ★ hooks 一律置于早退分支之前（React 规则）
-  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
-  // 切换商品时收起标注卡
+  // ★ 受控 / 非受控双态（2026-09-21）：宿主传入 activeNoteId 时由宿主持有——
+  //   展厅要让「右栏标注卡」与「3D 展签展开」联动，状态必须上提，否则两处各存一半。
+  const [innerNoteId, setInnerNoteId] = useState<string | null>(null);
+  const activeId = activeNoteId !== undefined ? activeNoteId : innerNoteId;
+  const setActiveNoteId = (id: string | null) => {
+    if (onActiveNoteChange) onActiveNoteChange(id);
+    else setInnerNoteId(id);
+  };
+  // 切换商品时收起标注卡（非受控态；受控态由宿主按「当前商品是否含该标注」自愈）
   useEffect(() => {
-    setActiveNoteId(null);
+    setInnerNoteId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.productKey]);
   const rootCls = `sr-right${collapsed ? ' is-collapsed' : ''}`;
   // ★ 空态：优先展示空间介绍（避免右侧空荡荡）
@@ -93,7 +108,7 @@ export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote 
   if (dimText) specs.unshift(['尺寸', dimText]);
   if (priceText) specs.unshift(['价格', priceText]);
   const notes = product.notes || [];
-  const activeNote = notes.find((n) => n.id === activeNoteId) ?? null;
+  const activeNote = notes.find((n) => n.id === activeId) ?? null;
 
   return (
     <aside className={rootCls}>
@@ -140,8 +155,8 @@ export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote 
                         <button
                           key={n.id || i}
                           type="button"
-                          className={`sr-notes__chip${activeNoteId === n.id ? ' is-active' : ''}`}
-                          onClick={() => setActiveNoteId(activeNoteId === n.id ? null : n.id)}
+                          className={`sr-notes__chip${activeId === n.id ? ' is-active' : ''}`}
+                          onClick={() => setActiveNoteId(activeId === n.id ? null : n.id)}
                         >
                           {n.title}
                         </button>

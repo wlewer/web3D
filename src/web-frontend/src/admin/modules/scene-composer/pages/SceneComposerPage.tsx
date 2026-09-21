@@ -541,6 +541,8 @@ function ComposerShell() {
                 selectedWaypointId={selectedWaypointId}
                 onSelectedWaypointIdChange={setSelectedWaypointId}
                 selectedPanelId={selectedPanelId}
+                sensLevel={editor.sensLevel}
+                onSensLevelChange={(v) => updateEditor({ sensLevel: v })}
               />
             </div>
           </aside>

@@ -8,10 +8,11 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Slider, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
+import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
 import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth, groundSnapY, ROOM_SELECTION_ID } from '../types';
+import { checkSceneHealth, groundSnapY, panelWorldAnchor, ROOM_SELECTION_ID, type NoteSignStyle, type Vec3 } from '../types';
+import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle, resolveNoteSignBadgeDiameter } from '@/showroom/noteSignLayout';
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -74,6 +75,8 @@ export function InspectorPanel({
   selectedWaypointId,
   onSelectedWaypointIdChange,
   selectedPanelId,
+  sensLevel,
+  onSensLevelChange,
 }: {
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
@@ -87,6 +90,9 @@ export function InspectorPanel({
   onSelectedWaypointIdChange?: (id: string | null) => void;
   /** ★ 选中数据面板 id（S2，受控提升）：命中即优先展示面板检查器（先于底模/实例分支） */
   selectedPanelId?: string | null;
+  /** ★ 视角速度（编辑器偏好，透传 RoomPanel「默认机位」；2026-09-21 用户要入口在默认机位） */
+  sensLevel?: 'low' | 'mid' | 'high';
+  onSensLevelChange?: (v: 'low' | 'mid' | 'high') => void;
 }) {
   const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel } = useComposer();
   /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
@@ -116,6 +122,24 @@ export function InspectorPanel({
         panel={panel}
         onPatch={(patch) => updatePanel(panel.id, patch)}
         onDelete={() => removePanel(panel.id)}
+        onLocate={() => {
+          // ★ 对准面板（2026-09-21）：相机保持当前方位飞到面板正前 1.8m 注视它 ——
+          // 海报 0.66m 宽在大场景里几像素大，画布里「找不到」是常态而非异常。
+          const [ax, ay, az] = panelWorldAnchor(panel, doc.instances);
+          const cam = viewerRef.current?.getCamera();
+          let dx = 0, dy = 0.3, dz = 1;
+          if (cam) {
+            const len = Math.hypot(cam.position.x - ax, cam.position.y - ay, cam.position.z - az) || 1;
+            dx = (cam.position.x - ax) / len; dy = (cam.position.y - ay) / len; dz = (cam.position.z - az) / len;
+          }
+          try {
+            viewerRef.current?.loadCameraConfig({
+              position: [ax + dx * 1.8, ay + dy * 1.8 + 0.2, az + dz * 1.8],
+              target: [ax, ay, az],
+              zoom: 1,
+            });
+          } catch { /* 相机未就绪时静默 */ }
+        }}
       />
     );
   }
@@ -130,6 +154,8 @@ export function InspectorPanel({
         previewPathRef={previewPathRef}
         selectedWaypointId={selectedWaypointId}
         onSelectedWaypointIdChange={onSelectedWaypointIdChange}
+        sensLevel={sensLevel}
+        onSensLevelChange={onSensLevelChange}
       />
     );
   }
@@ -273,16 +299,22 @@ export function InspectorPanel({
             children: (
               <>
                 <div className="sc-panel__section">
-                  <Input
-                    value={selected.alias}
-                    onChange={(e) => updateAlias(selected.instanceId, e.target.value)}
-                    placeholder="左栏卡片标题 / 场景内别名"
-                  />
-                  <div className="sc-hint">
-                    <Tag color="purple">{selected.hotspot ? `编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号'}</Tag>
-                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>
-                      源模型 {selected.model.name}（{selected.model.format}）
-                    </span>
+                  {/* ★ 2026-09-21 用户定稿：标题 + 编号状态 + 源模型格式**并一行**——
+                      此前分两行且折行成三行，太占空间。格式 chip 悬停看完整源模型名 */}
+                  <div className="sc-inst-head">
+                    <Input
+                      value={selected.alias}
+                      onChange={(e) => updateAlias(selected.instanceId, e.target.value)}
+                      placeholder="左栏卡片标题 / 场景内别名"
+                    />
+                    <Tooltip title={selected.hotspot ? `前台编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号：前台中栏不会有该商品的编号胶囊'}>
+                      <Tag color={selected.hotspot ? 'purple' : 'orange'} style={{ marginInlineEnd: 0 }}>
+                        {selected.hotspot ? `编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号'}
+                      </Tag>
+                    </Tooltip>
+                    <Tooltip title={`源模型：${selected.model.name ?? '—'}（${selected.model.format ?? '—'}）`}>
+                      <span className="sc-inst-head__fmt">{selected.model.format ?? '—'}</span>
+                    </Tooltip>
                   </div>
                 </div>
 
@@ -312,37 +344,31 @@ export function InspectorPanel({
             ),
             children: (
               <>
-                {AXES.map((ax) => {
-                  // ★ 滑杆范围按当前值动态扩展：硬编码 ±10 会让大场景（如 88m 机位）摆不出去
-                  const v = t.position[ax.key];
-                  const span = Math.max(10, Math.abs(v) + 5);
-                  return (
-                  <div className="sc-field" key={ax.label}>
-                    <label style={{ color: ax.color }}>{ax.label}</label>
-                    <Slider
-                      min={-span}
-                      max={span}
-                      step={0.01}
-                      value={v}
-                      onChange={(nv) => {
-                        const next = [...t.position] as [number, number, number];
-                        next[ax.key] = nv;
-                        updateTransform(selected.instanceId, { position: next });
-                      }}
-                    />
-                    <InputNumber
-                      size="small"
-                      step={0.1}
-                      value={v}
-                      onChange={(nv) => {
-                        const next = [...t.position] as [number, number, number];
-                        next[ax.key] = Number(nv ?? 0);
-                        updateTransform(selected.instanceId, { position: next });
-                      }}
-                    />
-                  </div>
-                  );
-                })}
+                {/* ★ 2026-09-21 用户定稿：X/Y/Z 改「表头行 + 三格输入」网格——
+                    三行全宽输入框太浪费空间；表头上色与轴一致，一眼对位 */}
+                <div className="sc-xyz">
+                  {AXES.map((ax) => (
+                    <span className="sc-xyz__h" key={ax.label} style={{ color: ax.color }}>{ax.label}</span>
+                  ))}
+                  {AXES.map((ax) => {
+                    const v = t.position[ax.key];
+                    return (
+                      <InputNumber
+                        key={ax.label}
+                        size="small"
+                        controls={false}
+                        step={0.1}
+                        style={{ width: '100%' }}
+                        value={v}
+                        onChange={(nv) => {
+                          const next = [...t.position] as [number, number, number];
+                          next[ax.key] = Number(nv ?? 0);
+                          updateTransform(selected.instanceId, { position: next });
+                        }}
+                      />
+                    );
+                  })}
+                </div>
                 {/* 旋转 X/Y/Z（欧拉角·度）压缩为一行三格：与画布面板、Gizmo 同一契约，降低右栏高度 */}
                 <div className="sc-field">
                   <label>旋转</label>
@@ -367,16 +393,12 @@ export function InspectorPanel({
                 </div>
                 <div className="sc-field">
                   <label>缩放</label>
-                  <Slider
-                    min={0.01}
-                    max={5}
-                    step={0.01}
-                    value={t.scale}
-                    onChange={(v) => updateTransform(selected.instanceId, { scale: v })}
-                  />
                   <InputNumber
                     size="small"
+                    className="sc-field__grow"
+                    controls={false}
                     step={0.05}
+                    min={0.01}
                     value={t.scale}
                     onChange={(v) => updateTransform(selected.instanceId, { scale: Number(v ?? 1) })}
                   />
@@ -421,8 +443,10 @@ export function InspectorPanel({
             ),
             children: (
               <>
+                {/* ★ 2026-09-21 行式定稿：标签缩短（「实体真实高度」在 52px 标签栏折行），
+                    长说明进页签 Tooltip；状态行精简为「原始高度 x.xxx m」 */}
                 <div className="sc-field">
-                  <label>实体真实高度</label>
+                  <label>实体高度</label>
                   <InputNumber
                     size="small"
                     min={1}
@@ -435,10 +459,12 @@ export function InspectorPanel({
                 <Button type="primary" size="small" onClick={applyRealHeight} disabled={!originalH}>
                   按实高反推缩放
                 </Button>
-                <div className="sc-hint" style={{ marginTop: 8 }}>
-                  {originalH
-                    ? `模型原始高度 ${originalH.toFixed(3)}m（加载后回填）`
-                    : '等待模型加载完成以回填原始高度…'}
+                <div
+                  className="sc-hint"
+                  style={{ marginTop: 8 }}
+                  title={originalH ? `模型加载后自动回填；填「实体高度」再点上方按钮即按实高定缩放` : undefined}
+                >
+                  {originalH ? `原始高度 ${originalH.toFixed(3)}m` : '原始高度 待模型加载'}
                 </div>
                 {selected.fit.autoScaled && <Tag color="green">已按实高缩放</Tag>}
               </>
@@ -458,9 +484,11 @@ export function InspectorPanel({
               <>
                 {selected.hotspot ? (
                   <>
-                    <div className="sc-anchor">
-                      局部坐标：
-                      {selected.hotspot.anchor.map((n) => n.toFixed(3)).join(', ')}
+                    <div
+                      className="sc-anchor"
+                      title={`锚点（实例局部坐标）：${selected.hotspot.anchor.map((n) => n.toFixed(3)).join(', ')}`}
+                    >
+                      坐标：{selected.hotspot.anchor.map((n) => n.toFixed(3)).join(', ')}
                     </div>
                     <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                       <Tooltip title="存实例局部坐标，移动/旋转/缩放实例都会自动跟随">
@@ -470,7 +498,19 @@ export function InspectorPanel({
                     </div>
                   </>
                 ) : (
-                  <Alert type="warning" showIcon message="未落编号：前台中栏不会有该商品的编号胶囊" />
+                  /* ★ 2026-09-21 提示瘦身：行内只留短文案，长解释进 Tooltip（用户反馈「提示内容太多」） */
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message={
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        未落编号
+                        <Tooltip title="前台中栏不会有该商品的编号胶囊；不处理将无法通过发布体检">
+                          <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12, cursor: 'help' }} />
+                        </Tooltip>
+                      </span>
+                    }
+                  />
                 )}
                 <Space style={{ marginTop: 8 }}>
                   <Button size="small" icon={<AimOutlined />} onClick={() => onToolChange('drop-hotspot')}>
@@ -516,9 +556,9 @@ export function InspectorPanel({
                 ) : (
                   selected.notes.map((n, ni) => (
                     <div className="sc-note-item" key={n.id}>
+                      {/* ★ 行1：标题 + 操作。锚点挪到下行小字（2026-09-21 用户反馈：窄栏里坐标
+                          挤成三行跨行难看）—— 单行省略，悬停看全值 */}
                       <div className="sc-note">
-                        {/* ★ 标题内联可编辑（前台「场景标注」胶囊直接显示此标题）：
-                            blur/回车提交；key 带 title 保证撤销/改名后显示同步 */}
                         <Input
                           size="small"
                           variant="borderless"
@@ -533,9 +573,6 @@ export function InspectorPanel({
                             if (v && v !== n.title) updateNote(selected.instanceId, n.id, { title: v });
                           }}
                         />
-                        <span className="sc-note__anchor">
-                          {n.anchor.map((v) => v.toFixed(2)).join(', ')}
-                        </span>
                         <Tooltip title={expandedNoteId === n.id ? '收起内容' : '填写正文/配图（前台点击标注可见）'}>
                           <Button
                             type="text"
@@ -555,71 +592,149 @@ export function InspectorPanel({
                           <Button type="text" size="small" danger icon={<DeleteOutlined />} />
                         </Popconfirm>
                       </div>
+                      <div
+                        className="sc-note__meta"
+                        title={`锚点（实例局部坐标）：${n.anchor.map((v) => v.toFixed(3)).join(', ')}`}
+                      >
+                        锚点 {n.anchor.map((v) => v.toFixed(2)).join(', ')}
+                      </div>
 
-                      {/* ★ 内容编辑（前台内容卡的数据源）：正文 + 配图（走上传管线，非 base64） */}
+                      {/* ★ 内容编辑（前台内容卡的数据源）：行式布局 = 标签一栏 + 参数一栏
+                          （2026-09-21 用户定稿：与「摆放」区同构，一行一事、上下排列、杜绝跨行） */}
                       {expandedNoteId === n.id && (
                         <div className="sc-note-editor">
-                          <NoteDescEditor
-                            noteId={n.id}
-                            value={n.description ?? ''}
-                            onCommit={(v) => updateNote(selected.instanceId, n.id, { description: v })}
-                          />
-                          <div className="sc-note-editor__img">
-                            {n.imageUrl ? (
-                              <div className="sc-note-editor__thumb">
-                                <img src={n.imageUrl} alt={n.title} />
-                                <Popconfirm
-                                  title="移除配图？（不影响标注本身）"
-                                  okText="移除"
-                                  cancelText="取消"
-                                  okButtonProps={{ danger: true }}
-                                  onConfirm={() => updateNote(selected.instanceId, n.id, { imageUrl: null })}
-                                >
-                                  <button type="button" className="sc-note-editor__rm" title="移除配图">
-                                    <DeleteOutlined />
-                                  </button>
-                                </Popconfirm>
-                              </div>
-                            ) : (
-                              <Upload
-                                accept="image/png,image/jpeg,image/webp"
-                                showUploadList={false}
-                                fileList={[]}
-                                maxCount={1}
-                                beforeUpload={(file) => {
-                                  const okType = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
-                                  if (!okType) {
-                                    message.error('仅支持 PNG / JPEG / WebP 图片');
-                                    return Upload.LIST_IGNORE;
-                                  }
-                                  // 大小不在此拦截：先压缩再判（手机照片常见 3–8MB）
-                                  return true;
-                                }}
-                                customRequest={async ({ file, onSuccess, onError }) => {
-                                  if (uploadingNoteId) return; // 防重复提交竞态
-                                  setUploadingNoteId(n.id);
-                                  try {
-                                    const compressed = await compressImageFile(file as File);
-                                    if (compressed.size > 2 * 1024 * 1024) {
-                                      throw new Error('图片超过 2MB（压缩后仍过大，请裁剪后重试）');
+                          {/* ★ 位置 XYZ 数值挪移（2026-09-21）：展签跟随（实例局部坐标，米）——
+                              失焦/回车提交；画布徽章与卡片即时跟随（syncNoteSigns 锚点快路径） */}
+                          <div className="sc-note-editor__row">
+                            <span className="sc-note-editor__label">位置</span>
+                            <div className="sc-rot3" style={{ flex: 1, minWidth: 0 }}>
+                              {AXES.map((ax) => (
+                                <div className="sc-rot3__cell" key={ax.label}>
+                                  <span className="sc-rot3__axis" style={{ color: ax.color }}>{ax.label}</span>
+                                  <InputNumber
+                                    size="small"
+                                    controls={false}
+                                    step={0.05}
+                                    key={`${n.id}:${n.anchor[ax.key]}`}
+                                    defaultValue={n.anchor[ax.key]}
+                                    onPressEnter={(e) => e.currentTarget.blur()}
+                                    onBlur={(e) => {
+                                      const v = Number((e.target as HTMLInputElement).value);
+                                      if (Number.isFinite(v) && Math.abs(v - n.anchor[ax.key]) > 1e-6) {
+                                        const a: Vec3 = [n.anchor[0], n.anchor[1], n.anchor[2]];
+                                        a[ax.key] = Number(v.toFixed(3));
+                                        updateNote(selected.instanceId, n.id, { anchor: a });
+                                      }
+                                    }}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="sc-note-editor__row">
+                            <span className="sc-note-editor__label">样式</span>
+                            <Segmented
+                              block
+                              size="small"
+                              value={normalizeNoteSignStyle(n.style)}
+                              options={[
+                                { label: '自动', value: 'auto' },
+                                { label: '立柱', value: 'pole' },
+                                { label: '引线', value: 'leader' },
+                              ]}
+                              onChange={(v) => updateNote(selected.instanceId, n.id, { style: v as NoteSignStyle })}
+                            />
+                          </div>
+                          <div className="sc-note-editor__row">
+                            <span className="sc-note-editor__label">大小</span>
+                            <InputNumber
+                              size="small"
+                              key={`${n.id}:${n.badgeSize ?? ''}`}
+                              min={BADGE_D_MIN_M}
+                              max={BADGE_D_MAX_M}
+                              step={0.005}
+                              defaultValue={resolveNoteSignBadgeDiameter(n.badgeSize, n.font)}
+                              addonAfter="m"
+                              controls={false}
+                              style={{ width: '100%' }}
+                              onPressEnter={(e) => e.currentTarget.blur()}
+                              onBlur={(e) => {
+                                const v = Number((e.target as HTMLInputElement).value);
+                                if (Number.isFinite(v) && Math.abs(v - resolveNoteSignBadgeDiameter(n.badgeSize, n.font)) > 1e-6) {
+                                  updateNote(selected.instanceId, n.id, { badgeSize: Number(v.toFixed(3)) });
+                                }
+                              }}
+                            />
+                          </div>
+                          <div className="sc-note-editor__row">
+                            <span className="sc-note-editor__label">正文</span>
+                            <div className="sc-note-editor__grow">
+                              <NoteDescEditor
+                                noteId={n.id}
+                                value={n.description ?? ''}
+                                onCommit={(v) => updateNote(selected.instanceId, n.id, { description: v })}
+                              />
+                            </div>
+                          </div>
+                          <div className="sc-note-editor__row">
+                            <span className="sc-note-editor__label">配图</span>
+                            <div className="sc-note-editor__grow sc-note-editor__img">
+                              {n.imageUrl ? (
+                                <div className="sc-note-editor__thumb">
+                                  <img src={n.imageUrl} alt={n.title} />
+                                  <Popconfirm
+                                    title="移除配图？（不影响标注本身）"
+                                    okText="移除"
+                                    cancelText="取消"
+                                    okButtonProps={{ danger: true }}
+                                    onConfirm={() => updateNote(selected.instanceId, n.id, { imageUrl: null })}
+                                  >
+                                    <button type="button" className="sc-note-editor__rm" title="移除配图">
+                                      <DeleteOutlined />
+                                    </button>
+                                  </Popconfirm>
+                                </div>
+                              ) : (
+                                <Upload
+                                  accept="image/png,image/jpeg,image/webp"
+                                  showUploadList={false}
+                                  fileList={[]}
+                                  maxCount={1}
+                                  beforeUpload={(file) => {
+                                    const okType = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+                                    if (!okType) {
+                                      message.error('仅支持 PNG / JPEG / WebP 图片');
+                                      return Upload.LIST_IGNORE;
                                     }
-                                    const url = await uploadNoteImage(compressed);
-                                    updateNote(selected.instanceId, n.id, { imageUrl: url });
-                                    onSuccess?.(url);
-                                    message.success('配图已上传');
-                                  } catch (err) {
-                                    onError?.(err as Error);
-                                    message.error((err as Error)?.message || '配图上传失败');
-                                  } finally {
-                                    setUploadingNoteId(null);
-                                  }
-                                }}
-                              >
-                                <Button size="small" icon={<PictureOutlined />} loading={uploadingNoteId === n.id}>
-                                  上传配图（自动压缩）
-                                </Button>
-                              </Upload>
-                            )}
+                                    // 大小不在此拦截：先压缩再判（手机照片常见 3–8MB）
+                                    return true;
+                                  }}
+                                  customRequest={async ({ file, onSuccess, onError }) => {
+                                    if (uploadingNoteId) return; // 防重复提交竞态
+                                    setUploadingNoteId(n.id);
+                                    try {
+                                      const compressed = await compressImageFile(file as File);
+                                      if (compressed.size > 2 * 1024 * 1024) {
+                                        throw new Error('图片超过 2MB（压缩后仍过大，请裁剪后重试）');
+                                      }
+                                      const url = await uploadNoteImage(compressed);
+                                      updateNote(selected.instanceId, n.id, { imageUrl: url });
+                                      onSuccess?.(url);
+                                      message.success('配图已上传');
+                                    } catch (err) {
+                                      onError?.(err as Error);
+                                      message.error((err as Error)?.message || '配图上传失败');
+                                    } finally {
+                                      setUploadingNoteId(null);
+                                    }
+                                  }}
+                                >
+                                  <Button size="small" icon={<PictureOutlined />} loading={uploadingNoteId === n.id}>
+                                    上传配图（自动压缩）
+                                  </Button>
+                                </Upload>
+                              )}
+                            </div>
                           </div>
                         </div>
                       )}

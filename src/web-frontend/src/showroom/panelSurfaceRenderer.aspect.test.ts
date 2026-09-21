@@ -16,6 +16,8 @@ const CASES: Array<[PanelComponent, number, number]> = [
   ['line', 512, 288],
   ['table', 480, 320],
   ['status', 288, 352],
+  ['video', 512, 288],
+  ['sign', 480, 300],
 ];
 
 describe('panelDesignAspect —— 组件设计宽高比', () => {

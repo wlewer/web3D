@@ -48,6 +48,7 @@ import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer
 import { useComposer } from '../store';
 import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
 import { usePanelSurfaces } from '../hooks/usePanelSurfaces';
+import { useNoteSigns } from '../hooks/useNoteSigns';
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
@@ -71,6 +72,10 @@ export { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
 import type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
 import { getPanelSubTool } from './toolbar/toolRegistry';
 import type { EditorPrefs } from '../editorPrefs';
+import { createRoomOccluder, removeRoomOccluder } from '@/showroom/roomOccluder';
+
+/** ★ 相机手感基准（S3.27 降敏定稿 = 「中」档）；档位倍率见灵敏度 effect（慢 0.5× / 快 1.8×） */
+const CAM_SPEED_BASE = { rotate: 0.55, pan: 0.7, zoom: 0.8 } as const;
 
 /** 变换面板的实时数值（位置 XYZ / 欧拉角 XYZ 度 / 统一缩放） */
 interface LiveTransform {
@@ -319,8 +324,6 @@ export function SceneCanvas({
    *   时间戳窗口（350ms）自动过期，与 gizmoHitAtRef 同一自愈套路。
    */
   const wpDragEndAtRef = useRef(0);
-  /** 轨道编辑态的相机灵敏度备份（进入编辑态时捕获，退出时还原，不影响常规浏览手感） */
-  const camSpeedBackupRef = useRef<{ rotate: number; zoom: number; pan: number } | null>(null);
   /**
    * ★ 俯瞰（顶视）调整模式：把相机切到「从上方俯视整条轨道」并**锁定旋转**（底模视角固定），
    *   便于在平面上拖拽航点调线（用户诉求 2026-09-16）。退出时还原进入前的机位与旋转开关。
@@ -453,7 +456,15 @@ export function SceneCanvas({
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances });
+  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances, cullM: doc.panelCullM });
+
+  // ★ 标注展签（2026-09-21 A+B 混合）：编辑器画布与展厅共用 noteSignRenderer ——
+  //   徽章常显、点击展开立柱/引线卡片；开关沿用「设置 → 显示说明标注」（原先是死开关）。
+  //   同一时刻只展开一张（key = `${instanceId}:${noteId}`，noteId 只在实例内唯一）。
+  const { pickNote, toggleNote, expandNote } = useNoteSigns({
+    viewerRef, ready, instances: stableInstances, enabled: editor.showNotes,
+    activeProductKey: selectedId, getMatrix, getObject3D,
+  });
 
   // ── 数据面板平移 Gizmo（S3.4）：选中面板 → 挂 XYZ 手柄，拖拽即改锚点（面板迁移/精调）──
   //   ★ 独立一个 TransformControls（不复用实例那把）：实例 Gizmo 的事件闭包强绑实例语义
@@ -525,6 +536,9 @@ export function SceneCanvas({
      */
     const guardRoom = { p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
     const guardParent = { obj: null as THREE.Object3D | null, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
+    /** ★ S3.27：高斯宿主（SparkRenderer）单独看守——流式 SOG 房间的可见内容在这里，
+     *  若 getModel() 返回的不是它（占位壳），守卫盯错对象 =「塔在动而守卫无感」的盲区 */
+    const guardSplat = { obj: null as THREE.Object3D | null, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() };
     const guardCam = { p: new THREE.Vector3(), q: new THREE.Quaternion(), t: new THREE.Vector3() };
     let guardWarned = false;
     /** ★ S3.11：拖拽期间被接管的「阻尼开关」原值（松手还原）——见 guardSnapshot 的「结清」说明 */
@@ -621,6 +635,15 @@ export function SceneCanvas({
           guardParent.s.copy(guardParent.obj.scale);
         }
       }
+      // ★ S3.27：高斯宿主入册（与底模/父层同权看守）——流式 SOG 房间的可见内容在 SparkRenderer，
+      //   getModel() 若返回的是占位壳，可见塔在动而守卫无感 = 最后一类盲区
+      const sp = (viewer as { getSplatHost?: () => THREE.Object3D | null }).getSplatHost?.() ?? null;
+      guardSplat.obj = sp && sp !== m ? sp : null;   // 与底模同一对象时不重复看守
+      if (guardSplat.obj) {
+        guardSplat.p.copy(guardSplat.obj.position);
+        guardSplat.q.copy(guardSplat.obj.quaternion);
+        guardSplat.s.copy(guardSplat.obj.scale);
+      }
       const cam = viewer.getCamera();
       const oc = viewer.getOrbitControls?.();
       // ★ S3.11 阻尼残量「结清」（假警报根治）：Base3DViewer 常开 enableDamping，而
@@ -685,6 +708,21 @@ export function SceneCanvas({
           );
         }
       }
+      // ★ S3.27 底模身份对照：一次拖拽定案「守卫盯的是不是可见塔」——
+      //   getModel 与 splatHost 是否同一棵树；若不同且 splat 不在底模子树 → 上一版守卫是盲的
+      const inSubtree = (root: THREE.Object3D | null, node: THREE.Object3D | null): boolean => {
+        if (!root || !node) return false;
+        let n: THREE.Object3D | null = node;
+        while (n) { if (n === root) return true; n = n.parent; }
+        return false;
+      };
+      const mm = viewer.getModel?.() as THREE.Object3D | null;
+      const desc = (o: THREE.Object3D | null) => (o ? `${o.type}:${o.name || '(匿名)'}` : 'null');
+      console.warn(
+        `[SceneCanvas/S3.27] 底模身份 → getModel=${desc(mm)}${mm ? ` children=${mm.children.length}` : ''}；` +
+        `splatHost=${desc(sp)}；同一对象=${sp && mm ? sp === mm : 'n/a'}；` +
+        `splat在底模子树=${sp && mm ? inSubtree(mm, sp) : 'n/a'}`,
+      );
     };
     const guardRestore = () => {
       if (!guardArmed) return;   // ★ 未武装绝不动作（P0）
@@ -701,6 +739,13 @@ export function SceneCanvas({
       if (m && drifted(m, guardRoom.p, guardRoom.q, guardRoom.s)) {
         hits.push(`底模变换漂移 ${m.position.toArray().map((v) => Number(v.toFixed(3))).join(',')}`);
         m.position.copy(guardRoom.p); m.quaternion.copy(guardRoom.q); m.scale.copy(guardRoom.s);
+      }
+      // ②b ★ S3.27：高斯宿主漂移（可见塔的真正载体；与底模/父层同权还原）
+      if (guardSplat.obj && drifted(guardSplat.obj, guardSplat.p, guardSplat.q, guardSplat.s)) {
+        hits.push(`高斯宿主漂移 ${guardSplat.obj.position.toArray().map((v) => Number(v.toFixed(3))).join(',')}`);
+        guardSplat.obj.position.copy(guardSplat.p);
+        guardSplat.obj.quaternion.copy(guardSplat.q);
+        guardSplat.obj.scale.copy(guardSplat.s);
       }
       // ③ 相机位姿（含轨道目标）——★ S3.11：带**阈值**（亚可见抖动不算）+ **漂移指纹**（指名机制）
       const cam = viewer.getCamera();
@@ -916,13 +961,25 @@ export function SceneCanvas({
     const panel = selectedPanelId ? (doc.panels ?? []).find((p) => p.id === selectedPanelId) : undefined;
     if (!panel || tool !== 'select') {
       tc.detach();
+      // ★ 2026-09-21 双向互斥：面板放手时把实例 Gizmo 的指针监听解禁（与 attach 分支成对）
+      if (tcRef.current) tcRef.current.enabled = true;
       return;
     }
     // ★ S3.8 自审修复（P1）：拖拽进行中**不重挂**——本 effect 依赖 doc.panels，而拖拽每帧 silent 写文档，
     //   逐帧 attach 会反复干扰拖拽会话（部分 three 版本会重置拖拽内部基准 → 抖动/跳变）。
     //   拖拽期间代理由手柄驱动、文档由 writeAnchor 反向同步，本 effect 无需插手。
     if (panelDraggingRef.current) return;
-    tcRef.current?.detach();   // 互斥：收起实例手柄，避免两个 Gizmo 同屏
+    // ★ 2026-09-21 双向互斥（用户实测「拖海报底模也动」·第二刀）： detach 只摘 gizmo 网格，
+    //   实例 TC 的指针监听仍活着 —— 拖拽光标若同时命中两套 picker 会双双起拖。
+    //   enabled=false 让 TransformControls 全部指针 handler 早退，是唯一的硬闸。
+    if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
+    // ★ 版本标记（排查「拖海报底模也动」三轮拉锯）：控制台看到这行 = 互斥硬闸已生效。
+    //   看不到 = 页面在跑旧代码，先 Ctrl+F5 再谈复现。
+    console.info('[SceneCanvas/面板Gizmo] v3 双向互斥生效', panel.id);
+    // ★ 2026-09-21 防串扰（用户实测「拖海报 xyz 底模跟着动」）：面板接管 Gizmo 时必须清掉
+    //   实例侧的 attached 标记 —— 实例 TC 的 objectChange/mouseup 兜底都拿它当写入 id，
+    //   残留旧实例 id 时任何误触发都会把面板位移写进商品/底模变换。
+    tcAttachedRef.current = null;
     const w = panelWorldAnchor(panel, doc.instances);
     // ★ S3.9：优先挂**面板真实网格**（与商品实例「挂真实对象」完全同构 ——
     //   手柄与面板零延迟同步、无「代理 + React 回灌」间接层）；网格未挂载才回退代理（零回归）。
@@ -1059,31 +1116,39 @@ export function SceneCanvas({
     };
   }, [ready, room?.model.url, cruiseMode, doc.cruise.waypoints, doc.cruise.loop, tool, selectedWaypointId, editor.showTrack, viewerRef]);
 
-  // ★ 轨道编辑态**降低相机灵敏度**（2026-09-16 用户实测：镜头太敏感，手一拖就甩到别处，没法调线）。
-  //   倍率由 ⚙️「偏好 · 编辑态相机灵敏度」决定（慢=0.35 / 中=0.65 / 快=1.0）；
-  //   灵敏度基准在进入编辑态时捕获，避免多次切换累积缩小，退出编辑态原样还原。
+  // ★ 相机灵敏度**全局生效**（2026-09-21 用户：默认机位加「视角速度」，普通拖拽也漂移很远）——
+  //   不再只限轨道工具：统一盖「S3.27 基准 × 档位倍率」（慢=0.5 / 中=1 / 快=1.8），
+  //   入口在右栏「默认机位 · 视角速度」（与 ⚙️ 设置同一 editorPrefs.sensLevel）。
+  //   依赖 tool：Base3DViewer 会在 enableControls 变化时把速度重置回默认，
+  //   父组件 effect 晚于子组件执行 → 带上 tool 才能在切工具后重新盖回，不被覆盖。
   useEffect(() => {
     const oc = viewerRef.current?.getOrbitControls?.();
     if (!oc) return;
-    const sensFactor = editor.sensLevel === 'low' ? 0.35 : editor.sensLevel === 'mid' ? 0.65 : 1;
-    if (tool === 'track') {
-      if (!camSpeedBackupRef.current) {
-        camSpeedBackupRef.current = { rotate: oc.rotateSpeed, zoom: oc.zoomSpeed, pan: oc.panSpeed };
-      }
-      const b = camSpeedBackupRef.current;
-      oc.rotateSpeed = b.rotate * sensFactor;
-      oc.zoomSpeed = b.zoom * sensFactor;
-      oc.panSpeed = b.pan * sensFactor;
-    } else if (camSpeedBackupRef.current) {
-      const b = camSpeedBackupRef.current;
-      oc.rotateSpeed = b.rotate;
-      oc.zoomSpeed = b.zoom;
-      oc.panSpeed = b.pan;
-      camSpeedBackupRef.current = null;
-    }
-    // ★ 依赖 tool：Base3DViewer 会在 enableControls(=tool==='select') 变化时把速度重置回默认，
-    //   父组件的 effect 晚于子组件执行 → 带上 tool 才能在切换工具后重新压低灵敏度，不被覆盖。
+    const f = editor.sensLevel === 'low' ? 0.5 : editor.sensLevel === 'mid' ? 1 : 1.8;
+    oc.rotateSpeed = CAM_SPEED_BASE.rotate * f;
+    oc.panSpeed = CAM_SPEED_BASE.pan * f;
+    oc.zoomSpeed = CAM_SPEED_BASE.zoom * f;
   }, [tool, ready, room?.model.url, viewerRef, editor.sensLevel]);
+
+  // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/海报/视频/展签会"穿帮"。
+  //   按底模包围盒生成隐形深度壳（colorWrite:false 只写深度）：墙外视角屋内内容被墙挡住，
+  //   屋内视角零影响。开关 ⚙️ 设置「空间遮挡壳」；底模包围盒退化（高斯族）自动跳过。
+  useEffect(() => {
+    if (!ready || !room || !editor.roomOccluder) return;
+    const scene = viewerRef.current?.getScene();
+    const model = viewerRef.current?.getModel?.();
+    if (!scene || !model) return;
+    let shell: THREE.Mesh | null = null;
+    try {
+      shell = createRoomOccluder(new THREE.Box3().setFromObject(model));
+      if (shell) scene.add(shell);
+    } catch {
+      shell = null;   // 包围盒不可用：无壳（维持现状）
+    }
+    return () => {
+      removeRoomOccluder(scene, shell);
+    };
+  }, [ready, room?.model.url, editor.roomOccluder, viewerRef]);
 
   /** 取景范围：优先**全部航点**（被调整对象就是轨道）；没有航点才退而框住底模包围盒 */
   const computeContentBox = useCallback((): THREE.Box3 | null => {
@@ -1300,9 +1365,10 @@ export function SceneCanvas({
     camAppliedRef.current = null; // 新底模要重新应用它的默认机位
     // ★ S3.27 相机手感降敏（"稍微移动下底模就飞快跑动"）：OrbitControls 默认 rotateSpeed=1
     //   对室内 3DGS 房间偏快——降敏后小鼠标位移=小视角变化，空间不再"飘"。
+    //   基准收敛到 CAM_SPEED_BASE（=「中」档），档位倍率由灵敏度 effect 统一盖回。
     try {
       const oc = viewerRef.current?.getOrbitControls?.();
-      if (oc) { oc.rotateSpeed = 0.55; oc.panSpeed = 0.7; oc.zoomSpeed = 0.8; }
+      if (oc) { oc.rotateSpeed = CAM_SPEED_BASE.rotate; oc.panSpeed = CAM_SPEED_BASE.pan; oc.zoomSpeed = CAM_SPEED_BASE.zoom; }
     } catch { /* ignore */ }
     // ★ S3.23：按底模包围盒标定「场景安全域」——微缩/人类尺度自适应（面板/商品拖拽钳制用）
     try {
@@ -1404,7 +1470,9 @@ export function SceneCanvas({
     let dragRaf = 0;
     tc.addEventListener('objectChange', () => {
       const id = tcAttachedRef.current;
-      if (!id || !draggingRef.current) return;
+      // ★ 2026-09-21 防串扰：面板 Gizmo 拖拽期间实例处理器必须闭嘴（双 TC 共享画布指针事件，
+      //   任何异常时序下把面板位移写进实例变换 = 用户实测的「拖海报底模跟着动」）
+      if (!id || !draggingRef.current || panelDraggingRef.current) return;
       const obj = tc.object as unknown as THREE.Object3D;
       if (!obj) return;
 
@@ -1447,7 +1515,8 @@ export function SceneCanvas({
       draggingRef.current = false;
       setViewerControlsEnabled(true);
       // 只有真实发生过拖拽（objectChange 触发过）才 commit——普通点击不能污染 undo 栈
-      if (!movedRef.current || !tcAttachedRef.current) return;
+      // ★ 2026-09-21 防串扰：面板拖拽期间绝不写实例变换（与 objectChange 守卫成对）
+      if (!movedRef.current || !tcAttachedRef.current || panelDraggingRef.current) return;
       movedRef.current = false;
       const id = tcAttachedRef.current;
       const obj = tc.object as unknown as THREE.Object3D;
@@ -1517,6 +1586,19 @@ export function SceneCanvas({
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
+      // ★ 2026-09-21 双向互斥：实例放手时恢复面板 Gizmo 的指针监听（与面板 effect 成对）
+      if (panelTcRef.current) panelTcRef.current.enabled = true;
+      return;
+    }
+
+    // ★ 2026-09-21 面板互斥（用户实测「拖海报底模也动」·根因）：选中数据面板期间 Gizmo 归面板所有。
+    //   此前本 effect 不知道面板存在 —— selectedId（底模/商品）残留 + transformMode/tool 任一变化，
+    //   实例 Gizmo 就会**在面板 Gizmo 还挂着时**重新挂回底模 → 两套 Gizmo 同屏且都开着指针监听，
+    //   拖一下各动各的（海报和底模一起跑）。面板选中期间实例侧一律不挂。
+    if (selectedPanelId) {
+      tc.detach();
+      tcAttachedRef.current = null;
+      setLiveCoords(null);
       return;
     }
 
@@ -1538,6 +1620,8 @@ export function SceneCanvas({
     tc.setMode(transformMode ?? 'translate');
     tc.attach(obj);
     tcAttachedRef.current = selectedId;
+    // ★ 2026-09-21 双向互斥：实例持有 Gizmo 期间，面板 TC 整体禁用（指针 handler 早退，硬闸）
+    if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
 
     // 显示当前变换
     const inst = doc.instances.find((it) => it.instanceId === selectedId);
@@ -1557,7 +1641,8 @@ export function SceneCanvas({
     console.log(`[SceneCanvas] 🎯 TC 已挂载到 "${selectedId}"`, { mode: transformMode });
   // ★ P1 闪烁修复：去掉 doc.instances 依赖——编辑运营信息等不涉及变换的字段不应触发
   //   TC 重挂载。选中实例的变换值已通过 selectedId 切换 + 内部 liveCoords 逻辑覆盖。
-  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode]);
+  //   ★ 2026-09-21 补 selectedPanelId 依赖：面板选中/取消必须即时夺回/交还 Gizmo（互斥根因修复）
+  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode, selectedPanelId]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -2382,13 +2467,22 @@ export function SceneCanvas({
         if (target?.closest('.sc-pin, .sc-transform-panel')) return;
 
         // ★ 先拾取数据面板（S2）：真 3D 贴片可能挡在商品前；命中即选中面板并结束本次点选
-        const rayPanel = rayFromScreen(e.clientX, e.clientY);
-        const panelHit = rayPanel ? pickPanel(rayPanel.raycaster) : null;
+        const rayStage = rayFromScreen(e.clientX, e.clientY);
+        const panelHit = rayStage ? pickPanel(rayStage.raycaster) : null;
         if (panelHit) {
           onSelectedPanelIdChange?.(panelHit.id);
           return;
         }
         onSelectedPanelIdChange?.(null);   // 未命中面板（点实例/空白）→ 清空面板选中
+
+        // ★ 标注展签拾取（2026-09-21）：徽章/展开卡片也可能挡在商品前 ——
+        //   命中即选中其所属商品，并展开/收起该展签（同一条再点 = 收起）
+        const noteHit = rayStage ? pickNote(rayStage.raycaster) : null;
+        if (noteHit) {
+          if (noteHit.productKey && noteHit.productKey !== selectedId) select(noteHit.productKey, 'canvas');
+          toggleNote(noteHit.id);
+          return;
+        }
 
         const pickedId = pickInstanceAt(e.clientX, e.clientY);
         if (pickedId) {
@@ -2427,14 +2521,22 @@ export function SceneCanvas({
           message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
           return;
         }
-        // ★ S3.26b：按「子工具」类型落面板（数据看板=kpi / 图片海报=image；视频屏/大屏=待接入置灰）
-        const subComponent: ScenePanel['component'] = getPanelSubTool() === 'image' ? 'image' : 'kpi';
+        // ★ S3.26b：按「子工具」类型落面板（看板=kpi / 展签=sign / 海报=image / 视频=video）
+        const subTool = getPanelSubTool();
+        const subComponent: ScenePanel['component'] =
+          subTool === 'image' ? 'image' : subTool === 'video' ? 'video' : subTool === 'sign' ? 'sign' : 'kpi';
         const panel: ScenePanel = {
           id: createPanelId(),
-          title: `${subComponent === 'image' ? '图片海报' : '数据面板'} ${cur.length + 1}`,
+          title: `${subComponent === 'image' ? '海报' : subComponent === 'video' ? '视频屏' : subComponent === 'sign' ? '展签' : '看板'} ${cur.length + 1}`,
           instanceId: null,
           anchor: placement.anchor,
-          size: { w: 0.66, h: 0.4 },
+          // 视频屏默认 16:9、展签 480×300 比例（与渲染器 DESIGN 同比例），看板 0.66×0.40
+          size:
+            subComponent === 'video'
+              ? { w: 0.66, h: 0.37 }
+              : subComponent === 'sign'
+                ? { w: 0.4, h: 0.25 }
+                : { w: 0.66, h: 0.4 },
           rotationY: placement.rotationY,
           component: subComponent,
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
@@ -2539,7 +2641,7 @@ export function SceneCanvas({
                       description: '',
                       imageUrl: null,
                       style: editor.noteStyle,
-                      font: editor.noteFont,
+                      badgeSize: editor.noteSize,
                     },
                   ],
                 }
@@ -2547,10 +2649,13 @@ export function SceneCanvas({
           ),
         }));
         message.success(`子标注已添加到「${targetAlias}」`);
+        // ★ 落完即展开该展签（2026-09-21）：此前落完点在画布上「什么都没发生」，
+        //   用户不知道落到了哪、卡片长什么样。key 口径与 useNoteSigns 一致。
+        expandNote(`${targetId}:${nid}`);
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteFont, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteSize, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──

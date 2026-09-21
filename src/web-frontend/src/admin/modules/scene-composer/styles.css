@@ -65,6 +65,10 @@
   font-size: 11.5px;
   color: var(--sc-text-sub);
 }
+/* ★ 展签大小（数值直输，2026-09-21）：标签 + 窄 InputNumber，与选项栏其他控件同高 */
+.sc-opt-size { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.sc-opt-size__label { font-size: 11.5px; color: var(--sc-text-sub); }
+.sc-opt-size .ant-input-number-group-addon { font-size: 11px; padding: 0 6px; }
 .sc-toolbar__optdiv {
   width: 1px;
   height: 16px;
@@ -836,6 +840,26 @@
 .sc-field > label { flex: 0 0 52px; font-size: 12px; color: var(--sc-text-sub); }
 .sc-field .ant-slider { flex: 1 1 auto; margin: 4px 0; }
 .sc-field .ant-input-number { flex: 0 0 88px; width: 88px; }
+/* ★ 铺满行（2026-09-21 用户定稿：有输入框就不要滑条）——标签一栏 + 输入框一栏 */
+.sc-field .ant-input-number.sc-field__grow { flex: 1 1 auto; width: 100%; }
+/* ★ XYZ 网格（2026-09-21 用户定稿）：表头行（X Y Z）+ 三格输入行——
+    替代三行全宽输入（太浪费空间）；表头上色与轴一致 */
+.sc-xyz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 6px; margin-bottom: 8px; }
+.sc-xyz__h { text-align: center; font-size: 11px; font-weight: 600; line-height: 18px; }
+.sc-xyz .ant-input-number { width: 100%; }
+/* ★ 实例头（2026-09-21）：标题 + 编号状态 + 源模型格式并一行，不再折成三行 */
+.sc-inst-head { display: flex; align-items: center; gap: 6px; }
+.sc-inst-head .ant-input { flex: 1 1 auto; min-width: 0; }
+.sc-inst-head__fmt {
+  flex: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  border: 1px solid var(--sc-line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  cursor: help;
+}
 /* 带单位后缀（addonAfter）时外层 group wrapper 不参与拉伸：内层输入仍是 88px，
    与纯数字行宽度一致（巡航「环绕距离 m」「每件停留 ms」「漫游速度 m/s」） */
 .sc-field .ant-input-number-group-wrapper { flex: 0 0 auto; }
@@ -878,7 +902,17 @@
   background: #f5f6fa;
   border: 1px solid var(--sc-line);
   border-radius: 6px;
-  padding: 6px 8px;
+  padding: 3px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ★ 右栏折叠面板（2026-09-21 用户圈空隙）：压掉 AntD 默认 16px 上下内边距——
+    「位置与朝向」头部与内容之间、「前台编号」头部与坐标条之间的空带都源于它 */
+.sc-panel .ant-collapse-content > .ant-collapse-content-box,
+.sc-panel__tabs .ant-collapse-content > .ant-collapse-content-box {
+  padding: 4px 0 8px;
 }
 
 .sc-note {
@@ -903,6 +937,16 @@
   box-shadow: inset 0 -1px 0 var(--sc-primary, #667eea);
 }
 .sc-note__anchor { color: var(--sc-text-sub); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+/* ★ 锚点元信息行（2026-09-21）：单行小字，不再与标题/按钮挤一行被挤断成三行 */
+.sc-note__meta {
+  padding: 0 8px 4px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* ★ 行首序号：巡航「航点 / 环绕顺序」复用 .sc-note 行式时的序号位（与 .sc-note__anchor 同字体） */
 .sc-note__idx {
   flex: 0 0 auto;
@@ -939,7 +983,35 @@
   flex-direction: column;
   gap: 8px;
 }
+/* ★ 展签编辑器（2026-09-21 定稿）：行式布局 = 标签一栏 + 参数一栏，一行一事上下排，
+    与「摆放」区同构 —— 窄右栏里杜绝控件跨行/挤行 */
+.sc-note-editor__row { display: flex; align-items: flex-start; gap: 8px; }
+.sc-note-editor__label {
+  flex: none;
+  width: 34px;
+  padding-top: 4px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  text-align: right;
+}
+.sc-note-editor__grow { flex: 1 1 auto; min-width: 0; }
+.sc-note-editor__row .ant-segmented { flex: 1 1 auto; }
+.sc-note-editor__row .ant-input-number { width: 100%; }
+.sc-note-editor__row .ant-input-number-group-addon { font-size: 11px; padding: 0 6px; }
+.sc-note-editor__form .ant-segmented-item-label { min-height: 22px; line-height: 22px; padding: 0 8px; }
 .sc-note-editor__img { display: flex; align-items: center; gap: 8px; }
+
+/* ★ 面板检查器外链警示（2026-09-21）：琥珀色细字一行，不弹窗打断编辑流 */
+.sc-panel__warn {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #e8a33d;
+  background: rgba(232, 163, 61, 0.08);
+  border: 1px solid rgba(232, 163, 61, 0.25);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
 .sc-note-editor__thumb {
   position: relative;
   width: 96px;

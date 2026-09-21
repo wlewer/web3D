@@ -18,6 +18,7 @@
  */
 import { useEffect, useState } from 'react';
 import {
+  AimOutlined,
   AppstoreOutlined,
   DatabaseOutlined,
   DeleteOutlined,
@@ -27,9 +28,12 @@ import {
   QuestionCircleOutlined,
   SettingOutlined,
   ThunderboltOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
-import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
-import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
+import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, Upload, message } from 'antd';
+import { fetchDatasourceOptions, testPanelBinding, uploadNoteImage, type DatasourceOption } from '../api';
+import { compressImageFile } from '../imageCompress';
+import { getEngineBase } from '@/utils/apiConfig';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
 import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
 import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
@@ -44,15 +48,19 @@ const FIELD_HINT: Record<ScenePanelComponent, string> = {
   table: '逐行显示「显示名 / 值」，最多 6 行',
   status: '状态条列表，最多显示 4 条',
   image: '不取数：显示「图片地址」内容（数据源/字段对图片面板不生效）',
+  video: '不取数：播放「视频地址」内容，mp4/webm 静音循环、无边框（数据源/字段对视频屏不生效）',
+  sign: '不取数：显示「标题 + 正文」（内容区编辑，数据源/字段对展签不生效）',
 };
 
-/** 组件简称（窄栏内 5 段不分截断；与 types.ts 组件白名单一一对应） */
+/** 组件简称（Select 下拉展示；与 types.ts 组件白名单一一对应） */
 const COMPONENT_LABEL: Record<ScenePanelComponent, string> = {
-  kpi: '指标',
+  kpi: '指标看板',
   line: '趋势',
   table: '表格',
   status: '状态',
-  image: '图片',
+  image: '图片海报',
+  video: '视频屏',
+  sign: '展签',
 };
 
 /** 朝向快捷角度（度，绕 Y）：0=+Z 正面 / 90=右墙 / 180=背面 / 270=左墙 */
@@ -68,8 +76,8 @@ const QUICK_YAWS = [0, 90, 180, 270];
  */
 const PANEL_TOOL_GROUPS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'dashboard', label: '数据看板', hint: '指标卡 / 趋势线 / 数据表格 / 状态条（实时取数）' },
-  { id: 'media-img', label: '图片海报', hint: '静态图片（本站路径或外链）' },
-  { id: 'media-video', label: '视频屏', hint: '视频屏（待组件接入）' },
+  { id: 'media-img', label: '图片海报', hint: '静态图片（本站路径或外链），无边框全出血' },
+  { id: 'media-video', label: '视频屏', hint: 'mp4 / webm，静音循环、无边框全出血' },
   { id: 'bigscreen', label: '大屏模板', hint: '多块面板组合的大屏编排（待接入）' },
 ];
 
@@ -153,10 +161,13 @@ export function PanelInspector({
   panel,
   onPatch,
   onDelete,
+  onLocate,
 }: {
   panel: ScenePanel;
   onPatch: (patch: Partial<Omit<ScenePanel, 'id'>>) => void;
   onDelete: () => void;
+  /** ★ 镜头对准面板（2026-09-21）：海报体积小/易落远，画布里找不到就点这里一键飞到跟前 */
+  onLocate?: () => void;
 }) {
   const [dsOptions, setDsOptions] = useState<DatasourceOption[] | null>(null);
   const [testing, setTesting] = useState(false);
@@ -176,9 +187,30 @@ export function PanelInspector({
   }, []);
 
   const binding = panel.binding;
+  /** ★ 子工具类型分族（2026-09-21）：看板族才有模板/组件/建议字段；海报/视频/展签按各自参数裁剪 */
+  const isDashboard = ['kpi', 'line', 'table', 'status'].includes(panel.component);
   /** 组件设计宽高比：渲染层按「宽 × 比例」建几何，故高度是派生值（改宽时同步写回 size.h，保持文档自洽） */
   const aspect = panelDesignAspect(panel.component);
   const patchBinding = (patch: Partial<ScenePanelBinding>) => onPatch({ binding: { ...binding, ...patch } });
+  /**
+   * ★ 真外链判定（2026-09-21）：http(s) 且 origin 既非本页、也非引擎后端（getEngineBase）才算外链。
+   * 上一版只比 window.location.origin → dev 下上传产物（localhost:8000/...）被误报为外链。
+   */
+  const isExternalMedia = (() => {
+    const res = binding.resource ?? '';
+    if (!/^https?:\/\//i.test(res)) return false;
+    try {
+      const u = new URL(res);
+      const here = new URL(window.location.href);
+      if (u.origin === here.origin) return false;
+      const base = getEngineBase();
+      if (base) {
+        const b = new URL(base, here.href);
+        if (u.origin === b.origin) return false;
+      }
+      return true;
+    } catch { return false; }
+  })();
   const setField = (i: number, patch: Partial<ScenePanelBinding['fields'][number]>) =>
     patchBinding({ fields: binding.fields.map((f, idx) => (idx === i ? { ...f, ...patch } : f)) });
 
@@ -244,8 +276,11 @@ export function PanelInspector({
       </div>
 
       <div className="sc-panel__section">
-        {/* ── 内容：模板 / 标题 / 组件 / 尺寸 ── */}
+        {/* ── 内容：按子工具类型裁剪（2026-09-21 用户定稿「面板内容只体现子工具本身」）——
+            看板族 = 模板/标题/组件/尺寸；海报/视频 = 标题/尺寸（媒体区给地址）；
+            展签 = 标题/正文/尺寸。看板专属控件（模板/组件/建议字段）不对媒体/展签出现 */}
         <Group icon={<AppstoreOutlined style={{ fontSize: 11 }} />} text="内容" />
+        {isDashboard && (
         <div className="sc-field">
           <Label text="模板" tip={`快速套用版式（共 ${PANEL_TEMPLATES.length} 个，按场景分组）；套用会覆盖标题/组件/尺寸。也可点「模板库」按效果图挑选`} />
           <Select
@@ -269,8 +304,10 @@ export function PanelInspector({
             模板库
           </Button>
         </div>
+        )}
 
-        {/* ★ S3.26 模板库画廊（对齐设计原型）：按「子工具分类」分组的卡片，点卡片即套用 */}
+        {/* ★ S3.26 模板库画廊（对齐设计原型）：按「子工具分类」分组的卡片，点卡片即套用（仅看板族） */}
+        {isDashboard && (
         <Modal
           title="模板库 · 点卡片套用"
           open={galleryOpen}
@@ -313,7 +350,7 @@ export function PanelInspector({
                         {g.id === 'media-img'
                           ? '图片海报：把「组件」切到「图片」并在「图片」区填地址即可（模板套用后自动切换）'
                           : g.id === 'media-video'
-                            ? '视频屏：组件待接入（需 manifest 白名单六处同步 + VideoTexture），下一批交付'
+                            ? '视频屏：把「组件」切到「视频」并填视频地址（mp4/webm，静音循环、无边框）'
                             : '大屏模板：多块面板组合编排（模板大屏），下一批交付'}
                       </div>
                     )}
@@ -322,30 +359,64 @@ export function PanelInspector({
             ))}
           </div>
         </Modal>
+        )}
         <div className="sc-field">
-          <Label text="标题" tip="展厅现场大屏标题，可留空（面板仍显示数值）" />
+          <Label
+            text="标题"
+            tip={
+              panel.component === 'sign'
+                ? '展签卡上展示的标题'
+                : panel.component === 'image' || panel.component === 'video'
+                  ? '编辑器列表 / 场景体检用名（海报与视频无边框，前台不显示标题）'
+                  : '展厅现场大屏标题，可留空（面板仍显示数值）'
+            }
+          />
           <Input
             value={panel.title ?? ''}
             placeholder="可留空"
             onChange={(e) => onPatch({ title: e.target.value || undefined })}
           />
         </div>
+        {/* ★ 组件切换仅看板族可见（2026-09-21 用户定稿）：海报/视频/展签的类型由子工具决定，
+            在此暴露全部 7 种组件 = 诱导误切 + 冗余。要换类型 → 选项栏换子工具重新落点 */}
+        {isDashboard && (
         <div className="sc-field">
-          <Label text="组件" tip="指标卡=主读数大字；趋势=单线折线；表格=名值行；状态=状态条；图片=静态图（不取数）" />
-          <Segmented
+          <Label text="组件" tip="指标卡=主读数大字；趋势=单线折线；表格=名值行；状态=状态条" />
+          <Select
             size="small"
-            block
+            style={{ flex: 1, minWidth: 0 }}
             value={panel.component}
-            options={(Object.keys(COMPONENT_LABEL) as ScenePanelComponent[]).map((c) => ({
-              label: COMPONENT_LABEL[c],
-              value: c,
-            }))}
+            options={(Object.keys(COMPONENT_LABEL) as ScenePanelComponent[])
+              .filter((c) => c !== 'image' && c !== 'video' && c !== 'sign')
+              .map((c) => ({ label: COMPONENT_LABEL[c], value: c }))}
             onChange={(v) => onPatch({ component: v as ScenePanel['component'] })}
           />
         </div>
-        {/* 尺寸：只改「宽」——高由组件设计比例派生（改宽时把派生高写回，文档与渲染自洽） */}
+        )}
+        {/* ★ 展签正文（component='sign'）：内容即 title + text，无数据源/字段 */}
+        {panel.component === 'sign' && (
+          <div className="sc-field sc-field--stack">
+            <Label text="正文" tip="展签卡上展示的讲解文字（支持换行；空则显示引导占位）" />
+            <Input.TextArea
+              rows={3}
+              maxLength={300}
+              value={panel.text ?? ''}
+              onChange={(e) => onPatch({ text: e.target.value || undefined })}
+              placeholder="这块展签要讲什么……"
+            />
+          </div>
+        )}
+        {/* 尺寸：只改「宽」——高由组件设计比例派生（改宽时把派生高写回，文档与渲染自洽）；
+            ★ 海报例外（2026-09-22）：加载原图后按原图比例自适应，此处为加载前占位比例 */}
         <div className="sc-field">
-          <Label text="尺寸" tip={`高由组件比例自动派生：高 = 宽 × ${aspect.toFixed(2)}（不可单独改）`} />
+          <Label
+            text="尺寸"
+            tip={
+              panel.component === 'image'
+                ? `宽为设定值；高按原图比例自适应（加载原图后自动更新，当前占位比例 ${aspect.toFixed(2)}）`
+                : `高由组件比例自动派生：高 = 宽 × ${aspect.toFixed(2)}（不可单独改）`
+            }
+          />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <InputNumber
               size="small"
@@ -359,7 +430,7 @@ export function PanelInspector({
             <span className="sc-hint">高 {panel.size.h.toFixed(2)} m</span>
           </div>
         </div>
-        {tpl && tpl.fields.length > 0 && (
+        {isDashboard && tpl && tpl.fields.length > 0 && (
           <div className="sc-field">
             <Label text="建议字段" tip="模板给出的字段建议（仅供参考；到下方「数据」里添加同名字段即可）" />
             <Tooltip
@@ -380,22 +451,21 @@ export function PanelInspector({
           <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴分别是 X/Y/Z" />
           <div className="sc-rot3">
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
-              <div key={axis} style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 10, color: '#8c8c8c', lineHeight: '12px', marginBottom: 2 }}>{axis}</div>
-                <InputNumber
-                  size="small"
-                  style={{ width: '100%' }}
-                  value={panel.anchor[i]}
-                  step={0.05}
-                  onChange={(v) =>
-                    num(v, (n) => {
-                      const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
-                      a[i] = n;
-                      onPatch({ anchor: a });
-                    })
-                  }
-                />
-              </div>
+              <InputNumber
+                key={axis}
+                size="small"
+                style={{ width: '100%' }}
+                prefix={axis}
+                value={panel.anchor[i]}
+                step={0.05}
+                onChange={(v) =>
+                  num(v, (n) => {
+                    const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
+                    a[i] = n;
+                    onPatch({ anchor: a });
+                  })
+                }
+              />
             ))}
           </div>
         </div>
@@ -404,36 +474,81 @@ export function PanelInspector({
             text="朝向"
             tip="绕竖直轴的角度，0°=正面朝 +Z。若面板突然看不见，多半是背对视角被剔除了——调这里即可"
           />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-            <Segmented
-              size="small"
-              value={QUICK_YAWS.includes(panel.rotationY ?? 0) ? (panel.rotationY ?? 0) : ''}
-              options={QUICK_YAWS.map((v) => ({ label: `${v}°`, value: v }))}
-              onChange={(v) => num(Number(v), (n) => onPatch({ rotationY: normalizePanelYaw(n) }))}
-            />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0 }}>
             <InputNumber
               size="small"
+              style={{ width: 72, flexShrink: 0 }}
               value={panel.rotationY ?? 0}
               step={15}
               suffix="°"
               onChange={(v) => num(v, (n) => onPatch({ rotationY: Number(normalizePanelYaw(n).toFixed(2)) }))}
             />
+            <Segmented
+              size="small"
+              style={{ minWidth: 0 }}
+              value={QUICK_YAWS.includes(panel.rotationY ?? 0) ? (panel.rotationY ?? 0) : ''}
+              options={QUICK_YAWS.map((v) => ({ label: `${v}°`, value: v }))}
+              onChange={(v) => num(Number(v), (n) => onPatch({ rotationY: normalizePanelYaw(n) }))}
+            />
           </div>
         </div>
 
-        {/* ── 数据：图片面板只给地址；其余给取数配置（不让无意义控件出现） ── */}
-        {panel.component === 'image' ? (
+        {/* ── 数据：图片/视频面板只给地址、展签无数据；其余给取数配置（不让无意义控件出现） ── */}
+        {panel.component === 'image' || panel.component === 'video' ? (
           <>
-            <Group icon={<PictureOutlined style={{ fontSize: 11 }} />} text="图片" />
+            <Group icon={<PictureOutlined style={{ fontSize: 11 }} />} text={panel.component === 'video' ? '视频' : '图片'} />
             <div className="sc-field sc-field--stack">
-              <Label text="图片地址" tip="站内相对路径（/uploads/xx.png）或 https 直链；跨域图片需服务端允许 CORS，否则会被拦成空白" />
-              <Input
-                value={binding.resource ?? ''}
-                placeholder="/uploads/xx.png 或 https://…"
-                onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
+              <Label
+                text={panel.component === 'video' ? '视频地址' : '图片地址'}
+                tip={
+                  panel.component === 'video'
+                    ? 'mp4 / webm 直链或站内路径；展厅静音循环播放、无边框全出血；跨域需服务端允许 CORS'
+                    : '推荐用「上传」走站内同域；外链图床多数禁止跨域（如百度图片）会显示加载失败'
+                }
               />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <Input
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={binding.resource ?? ''}
+                  placeholder={panel.component === 'video' ? 'https://…/demo.mp4' : '/app/scene-notes/xx.jpg 或 https://…'}
+                  onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
+                />
+                {/* ★ 站内上传（2026-09-21）：海报图与标注配图同管线（压缩 → /app/scene-notes 同域落盘）。
+                    外链图床（百度等）不回 CORS 头且带防盗链 → 贴图必然加载失败，上传是唯一可靠路径 */}
+                {panel.component === 'image' && (
+                  <Upload
+                    accept="image/*"
+                    showUploadList={false}
+                    beforeUpload={async (file) => {
+                      try {
+                        const up = await compressImageFile(file);
+                        const url = await uploadNoteImage(up);
+                        patchBinding({ resource: url });
+                        message.success('图片已上传');
+                      } catch (err) {
+                        message.error(`上传失败：${err instanceof Error ? err.message : '未知错误'}`);
+                      }
+                      return false;   // 手动接管：不走 antd 默认上传
+                    }}
+                  >
+                    <Button size="small" icon={<UploadOutlined />} type="primary" ghost>
+                      上传
+                    </Button>
+                  </Upload>
+                )}
+              </div>
+              {/* 外链风险前置警示（★ 只对真外链：站内相对路径/本域/引擎后端 origin 都不算外链，
+                  2026-09-21 修正——上传产物此前被误报） */}
+              {panel.component === 'image' && isExternalMedia && (
+                <div className="sc-panel__warn">
+                  外链图片可能被图床的跨域/防盗链拦截而显示「加载失败」。建议点「上传」换站内地址，或确认该图床允许跨域。
+                </div>
+              )}
             </div>
           </>
+        ) : panel.component === 'sign' ? (
+          /* ★ 展签：内容即标题+正文（上方「内容」区），无数据概念 —— 隐藏整段取数配置 */
+          null
         ) : (
           <>
             <Group icon={<DatabaseOutlined style={{ fontSize: 11 }} />} text="数据" />
@@ -559,6 +674,11 @@ export function PanelInspector({
         {/* ── 操作：删除（危险动作单独成组，与编辑字段隔离） ── */}
         <Group icon={<SettingOutlined style={{ fontSize: 11 }} />} text="操作" />
         <div className="sc-field">
+          {onLocate && (
+            <Button size="small" icon={<AimOutlined />} onClick={onLocate} style={{ marginRight: 8 }}>
+              对准面板
+            </Button>
+          )}
           <Popconfirm
             title="删除该数据面板？"
             description="可 Ctrl+Z 撤销"

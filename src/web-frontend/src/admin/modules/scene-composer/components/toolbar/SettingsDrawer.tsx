@@ -65,6 +65,9 @@ export function SettingsDrawer({
       {row('巡航轨道', '非「轨道」工具下也显示航点轨道（显示 ≠ 可编辑）', (
         <Switch size="small" checked={editor.showTrack} onChange={(v) => onEditorChange({ showTrack: v })} />
       ), '〰️')}
+      {row('空间遮挡壳', '按底模包围盒生成隐形深度壳：墙外视角不再看见屋内面板/海报/视频/展签（3DGS 点云不写深度的补偿）。底模外观异常时可关', (
+        <Switch size="small" checked={editor.roomOccluder} onChange={(v) => onEditorChange({ roomOccluder: v })} />
+      ), '🏢')}
 
       <h4 className="sc-set__hd">偏好</h4>
       <div className="sc-set__row sc-set__row--col">

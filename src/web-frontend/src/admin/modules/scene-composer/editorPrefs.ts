@@ -11,6 +11,8 @@
  *
  * @date 2026-09-16
  */
+import { BADGE_D_DEFAULT_M } from '@/showroom/noteSignLayout';
+import type { NoteSignStyle } from './types';
 
 export interface EditorPrefs {
   /** 变换坐标系：世界 / 局部（驱动 TransformControls.space） */
@@ -29,10 +31,13 @@ export interface EditorPrefs {
   hsStart: '1' | 'auto' | 'pad';
   /** 自动递增：每落一个热点编号 +1 */
   hsAuto: boolean;
-  /** 标注样式：气泡 / 标签 / 图钉 */
-  noteStyle: 'bubble' | 'label' | 'pin';
-  /** 标注字号：小 / 中 / 大 */
-  noteFont: 's' | 'm' | 'l';
+  /**
+   * 展签形态（2026-09-21 A+B 混合）：
+   *   auto=按摆放自动（离地 ≤1.8m 立柱展签 / 更高引线悬浮）/ pole=立柱展签 / leader=引线悬浮
+   */
+  noteStyle: NoteSignStyle;
+  /** ★ 展签大小 = 徽章直径（米），直接输入（小/中/大档位已废）；卡片按设计比例联动 */
+  noteSize: number;
   /** 连续落点：落完不退出可连续添加 */
   noteChain: boolean;
   /** 地面网格显示 */
@@ -45,6 +50,11 @@ export interface EditorPrefs {
   showNotes: boolean;
   /** 巡航轨道显示（非「轨道」工具下也可见） */
   showTrack: boolean;
+  /**
+   * ★ 空间遮挡壳（2026-09-21）：按底模包围盒生成隐形深度壳——3DGS 点云不写深度，
+   *   墙外看面板/海报/视频/展签会"穿帮"；开启后墙外视角被墙挡住。底模外观异常时可关。
+   */
+  roomOccluder: boolean;
   /** 编辑态（轨道）相机灵敏度：慢/中/快 */
   sensLevel: 'low' | 'mid' | 'high';
 }
@@ -59,13 +69,14 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   returnAfterDrop: true,
   hsStart: '1',
   hsAuto: true,
-  noteStyle: 'bubble',
-  noteFont: 'm',
+  noteStyle: 'auto',
+  noteSize: BADGE_D_DEFAULT_M,
   noteChain: false,
   showGrid: false,
   showAxes: false,
   showHotspots: true,
   showNotes: true,
   showTrack: false,
+  roomOccluder: true,
   sensLevel: 'low',
 };

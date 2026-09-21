@@ -60,6 +60,11 @@ const DIM_UNIT_OPTIONS = [
   { value: 'm', label: 'm' },
 ];
 
+/** 实体 ID 规则（2026-09-21 从行内段落收进 Tooltip） */
+const ENTITY_ID_TIP =
+  '选填。数据面板下钻用：填设备编号/测点编码，需与数据源 {entity_id} 占位配合。' +
+  '仅允许字母数字与 _ . : -（1–64 位）；非法值不会进发布快照、下钻不生效。';
+
 export function InstanceInfoFields({
   value,
   onChange,
@@ -130,11 +135,13 @@ export function InstanceInfoFields({
       </div>
 
       {/* ★ 实体 ID（S3.5 实体下钻）：商品 ↔ 业务实体（设备编号 / 测点编码）。
-          数据面板开启「跟随所选商品取数」时，展厅用它作 entity_id 向数据源下钻；留空 = 不参与。 */}
+          数据面板开启「跟随所选商品取数」时，展厅用它作 entity_id 向数据源下钻；留空 = 不参与。
+          ★ 2026-09-21 提示瘦身：标签短化 + 规则段落收进 Tooltip（用户反馈「提示内容太多」）；
+            非法值由输入框 error 态提示，不再占一行正文。 */}
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          实体 ID（选填）
-          <Tooltip title="数据面板下钻用：填设备编号/测点编码等，需与数据源 {entity_id} 占位配合">
+          实体 ID
+          <Tooltip title={ENTITY_ID_TIP}>
             <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -143,11 +150,8 @@ export function InstanceInfoFields({
           value={value.entityId ?? ''}
           status={value.entityId && !isSafeEntityId(value.entityId) ? 'error' : undefined}
           onChange={(e) => onChange({ entityId: e.target.value || undefined })}
-          placeholder="如 dev-42 / sensor:01"
+          placeholder="选填，如 dev-42 / sensor:01"
         />
-        <span className="sc-hint">
-          仅允许字母数字与 _ . : -（1–64 位）；非法值不会被发布快照收录，下钻也不会生效。
-        </span>
       </div>
 
       <div className="sc-field sc-field--stack">
@@ -200,9 +204,15 @@ export function InstanceInfoFields({
         />
       </div>
 
-      {/* ★ B3/T-06：尺寸结构化（长×宽×高 + 单位），前台网格由它派生，规格行不再手填 */}
+      {/* ★ B3/T-06：尺寸结构化（长×宽×高 + 单位），前台网格由它派生，规格行不再手填。
+          ★ 2026-09-21：标签缩短为「尺寸」（长标签在窄栏折行），构成说明进 Tooltip */}
       <div className="sc-field sc-field--stack">
-        <label>尺寸（长 × 宽 × 高）</label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          尺寸
+          <Tooltip title="长 × 宽 × 高 + 单位；填任意一项即生效，前台规格网格由它派生">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+          </Tooltip>
+        </label>
         <Space.Compact style={{ width: '100%' }}>
           <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.w} onChange={(n) => patchDimension({ w: typeof n === 'number' ? n : undefined })} placeholder="长" />
           <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.d} onChange={(n) => patchDimension({ d: typeof n === 'number' ? n : undefined })} placeholder="宽" />

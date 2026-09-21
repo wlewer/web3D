@@ -39,6 +39,8 @@ export interface UsePanelSurfacesOptions {
   panels: ScenePanel[];
   /** 实例数组（查 instanceId 对应变换，算世界锚点用） */
   instances: SceneInstance[];
+  /** ★ 看板距离剔除阈值（米；0=不剔除）——场景数据 `doc.panelCullM`，编辑器/展厅同源 */
+  cullM?: number;
 }
 
 /** 拾取接口：画布 select 模式优先拾取面板（真 3D 贴片可能挡在商品前） */
@@ -52,7 +54,7 @@ export interface PanelSurfacePickApi {
  * 挂载数据面板真 3D 渲染（编辑器画布），并暴露拾取接口供画布点选面板。
  * 面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
  */
-export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePanelSurfacesOptions): PanelSurfacePickApi {
+export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM }: UsePanelSurfacesOptions): PanelSurfacePickApi {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   /** 每面板的同步签名：structural=结构（尺寸/组件/标题/字段），anchor=世界锚点 */
   const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
@@ -93,6 +95,11 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
     } catch { /* 高斯族包围盒可能不可用：保持 y=0，下次面板同步再试 */ }
   }, [ready, viewerRef, panels, sceneEpoch]);
 
+  // ★ 看板剔除阈值 → 渲染器（场景数据驱动；0=不剔除；渲染器内部再钳 [1,500]/Infinity）
+  useEffect(() => {
+    rendererRef.current?.setCullDistance(cullM ?? 30);
+  }, [cullM, ready, sceneEpoch]);
+
   // 面板同步：结构变化 → 重建贴片；仅锚点变化 → setAnchor（拖动实例高频路径零纹理开销）
   //  依赖 sceneEpoch：场景重建后渲染器是新实例，必须整体重挂
   useEffect(() => {
@@ -107,8 +114,8 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
       const yaw = p.rotationY ?? 0;
       const mediaUrl = p.binding?.resource ?? '';
       const fieldLabels = (p.binding?.fields ?? []).map((f) => f.label);
-      // 结构签名含朝向与媒体地址：法向/贴图都在 addPanel 时定死 → 任一变化等价于结构变化（重建贴片）
-      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, mediaUrl, fieldLabels]);
+      // 结构签名含朝向/媒体地址/展签正文：这些都在 addPanel 时定死 → 任一变化等价于结构变化（重建贴片）
+      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, mediaUrl, p.text ?? '', fieldLabels]);
       const anchorKey = worldAnchor.join(',');
       const prev = sigRef.current.get(p.id);
 
@@ -122,13 +129,17 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
           orientation: 'surface',
           normal: new THREE.Vector3(...panelNormalOfYaw(yaw)),
           anchor: new THREE.Vector3(...worldAnchor),
+          text: p.text,
           mediaUrl: mediaUrl || undefined,
+          // ★ 视频懒媒体：编辑器不建 <video>/不解码/不自动播放（多面板不吃性能），
+          //   只画「编辑态」占位；图片仍真实加载（海报所见即所得）。
+          lazyMedia: p.component === 'video',
           instanceId: p.instanceId ?? undefined,
         });
         // 编辑态示意视图：字段标签 + 占位值（真实取数归展厅层，这里只做所见即所得）
         renderer.updateFrame(p.id, {
           state: 'live',
-          stateText: '编辑态',
+          stateText: p.component === 'video' ? '编辑态 · 发布后自动播放' : '编辑态',
           values: fieldLabels.map((label) => ({ label, value: '—' })),
         });
         sigRef.current.set(p.id, { structural, anchor: anchorKey });

@@ -46,21 +46,14 @@
 - LLM Agent 工作流+纯 Python stdlib(CPU)确定性脚本，非 NN。需视觉大模型(qwen-vl-max/gpt-4o)；落 backend `img2threejs_service.py`+`api/v1/img2threejs.py`+前端沙箱。
 
 ## 手机端拍摄指引(09-01,纯 Web 路线)
-- KPI：一次拍的视频后端抽帧凑够合格帧跑通 COLMAP。素材标准唯一权威 `backend/app/api/v1/media.py`：相邻帧 SSIM<0.92、拉普拉斯方差≥100、angle_step=20°、rotation_period=8s、min_frames=8。
-- 覆盖球 Three.js Icosphere(`www/vendor/three.module.js`)落 `www/video-guide.html`；采集 getUserMedia+Canvas(160×120)+DeviceOrientation(iOS 需 requestPermission)。
-- 安卓打包：`npm i`(npmmirror)→`npx cap sync android`→`gradlew assembleDebug`(ANDROID_HOME=C:/Android/Sdk；`~/.gradle/init.gradle` 阿里云 Maven)。清单声明 CAMERA/RECORD_AUDIO。必须走 APK WebView(`http://localhost` 安全上下文)，勿手机浏览器开 `IP:8080`。
-- 已落地：coverage-engine 数值对齐后端(Laplacian 零误差/SSIM skimage 偏差<0.02)、`STD` 冻结、上传 `POST /extract-frames`(multipart `files`,mode=angle)+轮询 `/tasks/{id}`、防纯旋转(`turned&&!moved`)。验证 `tests/ssim_reference.py`+`coverage-engine.test.cjs`+`video-guide.smoke.cjs`。
-- 坑：根 `package.json` type:module→node 用 `new Function('module','window',code)` 沙箱(别把 document 作形参)；`prevBuf` 须独立拷贝不可指 `this.gray` 否则 SSIM 恒 1。
+- 素材标准唯一权威 `backend/app/api/v1/media.py`：相邻帧 SSIM<0.92、拉普拉斯方差≥100、angle_step=20°、rotation_period=8s、min_frames=8。
+- 覆盖球 Three.js Icosphere(`www/vendor/three.module.js`)落 `www/video-guide.html`；采集 getUserMedia+Canvas(160×120)+DeviceOrientation(iOS 需 requestPermission)。已落地 coverage-engine 数值对齐后端、`POST /extract-frames`+轮询 `/tasks/{id}`、防纯旋转(`turned&&!moved`)；验证 `tests/ssim_reference.py`+`coverage-engine.test.cjs`+`video-guide.smoke.cjs`。
+- 安卓打包：`npm i`(npmmirror)→`npx cap sync android`→`gradlew assembleDebug`(ANDROID_HOME=C:/Android/Sdk；`~/.gradle/init.gradle` 阿里云 Maven)，清单声明 CAMERA/RECORD_AUDIO；必须走 APK WebView(`http://localhost` 安全上下文)。
+- 坑：根 `package.json` type:module → node 用 `new Function('module','window',code)` 沙箱；`prevBuf` 须独立拷贝否则 SSIM 恒 1。
 
-## 训练算力与硬件选型(09-04)
-- 主路线：本地台式机 CUDA 训练 + 云端 AutoDL RTX4090≈2.68元/时弹性。必做前提：`Dockerfile.train` 升 CUDA 版 OpenSplat 镜像。
-- GPU：5060 Ti 16GB≈甜点(勿买 5060 8GB OOM)；5070 Ti 16GB 进阶；5080/5090 过剩。原则=钱砸显存。
-- 机型红线：商务/全能本(ThinkBook 等)≠训练机(轻薄散热限满载降频)；一台全包须游戏本/台式机。Ultra7≥i9-HX 性价比好，CPU 占比<5% 别过度投。
-- 4D 前瞻：需 24GB+ 显存，笔记本基本无解→为 4D 留路只能台式机(4090/3090/5090 可换卡)。Mac 统一内存只利于 LLM，3DGS 靠 CUDA，OpenSplat CUDA 优先 Mac 跑不了原管线。
-
-## 多机编排(09-04)
-- 一台控多台=任务队列 Worker 化：主控写任务→队列→Worker 拉取→回传。雏形 `opensplat_tasks`+`_pump`+subprocess。新增 GPU 机=起 Worker 自动接入。
-- 配套共享存储：SMB/NAS 或 MinIO/OSS。工具 n8n/Airflow。AI 眼镜采集仅快速预览，正式建模仍手机/相机。
+## 训练算力与多机(09-04)
+- 路线：本地台式机 CUDA + 云端 AutoDL RTX4090≈2.68元/时；前提 `Dockerfile.train` 升 CUDA 版 OpenSplat 镜像。原则=**钱砸显存**（5060 Ti 16GB 甜点、勿买 8GB；≥5070 Ti 进阶；4D 需 24GB+ ⇒ 只能台式机）。商务本≠训练机（散热限降频）。
+- 多机=任务队列 Worker 化（`opensplat_tasks`+`_pump`+subprocess 为雏形）+ 共享存储 SMB/NAS 或 MinIO；工具 n8n/Airflow。
 
 ## 易踩坑(09-11)
 - `fetchPublicModels` 两同名不同形状：Gallery 版返回列表信封 `{data:[],total,...}`；modelService 版返回裸数组。取列表兼容：`Array.isArray(resp)?resp:resp?.data??[]`。历史事故：标注编辑器 `loadModels` 只判 `Array.isArray` 且导入 Gallery 版→`list` 恒 `[]`→永远「未选择模型」。
@@ -74,19 +67,24 @@
 - 已产出规范文档：`标注编辑器UI设计规范-优化后-v1.0.md`（结构+字段+交互清单+取舍表+验收）。后续 React 开发以此文档为唯一 UI 基准。
 
 ## 内容形态与数据融合水位(09-17,权威评估)
-- 评估文档：`docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md`。六维：数据模型 A / 画布交互 A / 巡航 A- / **内容表达 C** / **数据动态 D(底座 B+)** / 发布治理 C。
-- **两条标注血统并行**（勿混淆）：①模型级 `annotation-editor-v2`（`model_annotations` 表 + 插件 registry + media/数据屏）；②场景级 `scene-composer`（`scenes` 表 + SceneManifest v3 + showroom 消费）。新能力**只在场景线实现一次**。
-- **数据底座已齐但未接**：`twin_datasources`/`datasources.py`、`/api/v1/dashboard/frames`(需登录)、`WS /api/v1/dashboard/ws`、`ws_hub`(进程内)、`binding/useBindingData`+`core/ws/bindingWsClient`、`dashboardWidgets`(6图表)+`ChartBlock`、`dashboard_layouts`、`twinEventBus`、`screenRenderer`(3D世界坐标ECharts)。**匿名展厅取数=硬阻塞**→需服务端白名单代理 + `publish_token`。
-- **视频**：viewer26 内核已有贴墙媒体 mesh 池（`m12-entry.js`，`media:upsert`，每帧 `texture.upload()`），但 `annotationTypeSchema` 未注册 media 类型。媒体文件必须走 `/app/...`（`/static-models` 白名单中间件不含 mp4/webm，`main.py:57-59`）。
-- **3DGS 不写深度缓冲 → 无法投射真阴影**：融合观感只能靠假影贴片 + 底模采样 envMap（PMREM）。
-- **架构拍板**：单上下文（Base3DViewer = Three+Spark 同上下文）；doc1「父层 Three+OrthographicCamera 双层」作废（与 doc4 iframe 铁律冲突）。
-- 发布治理范式：照抄 `pages/page_versions`（`models/page.py:66-94`+`pages.py:186,214`）补场景版本历史/回滚；场景现仅单 `published_manifest` 快照。
+- 评估文档：`docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md`（六维：数据模型 A / 画布交互 A / 巡航 A- / **内容表达 C** / **数据动态 D(底座 B+)** / 发布治理 C）。
+- **两条标注血统并行（勿混淆）**：①模型级 `annotation-editor-v2`（`model_annotations`）；②场景级 `scene-composer`（`scenes` + SceneManifest v3 + showroom）。**新能力只在场景线实现一次**。
+- **数据底座已齐但未接**：`twin_datasources`、`/api/v1/dashboard/frames`(需登录)、`WS /api/v1/dashboard/ws`+`ws_hub`、`useBindingData`+`bindingWsClient`、`dashboardWidgets`+`ChartBlock`、`screenRenderer`(3D世界坐标ECharts)。**匿名展厅取数=硬阻塞** → 走白名单代理 + `publish_token`。
+- **视频**：viewer26 已有贴墙媒体 mesh 池（`m12-entry.js` 的 `media:upsert`），但 `annotationTypeSchema` 未注册 media；媒体文件必须走 `/app/...`（`/static-models` 白名单不含 mp4/webm）。
+- **3DGS 不写深度缓冲 → 无真阴影**（只能假影贴片 + envMap）；**架构拍板=单上下文**（Base3DViewer 内 Three+Spark），doc1「父子双层」作废。
+- 发布治理范式：照抄 `pages/page_versions`（`models/page.py:66-94` + `pages.py:186,214`）补场景版本历史/回滚（现仅单 `published_manifest` 快照）。
 - `@ant-design/icons` 本版本无 `ChevronLeft/RightOutlined`（用 `LeftOutlined/RightOutlined`）。
 
 ## 场景编辑器右栏铁律(09-18,用户否决后确立)
 - `RoomPanel` 右栏**只能有两个页签**（默认机位 / 自动巡航）：AntD Tabs 在这两个已占满宽度，**再加第三个页签会被折叠进 ··· 溢出菜单**，直接遮挡「自动巡航」→ 用户判定为不可接受回归。面板类编辑入口一律另找位置（独立抽屉 / 左栏 / 工具栏）。
 - **用户不接受「HUD/DOM 浮层式伪 3D」**：场景内数据面板必须真 3D 世界坐标贴片（CanvasTexture→Plane 路线，见 `docs/03-技术文档/场景标注与数据内容融合技术方案-v1.0.md` §11）。UI/交互方案须先出原型确认，别直接写实现。
 - 对**真实场景**做写入型验证后必须回滚；优先用一次性临时场景（发布校验可能 400 中断脚本，导致脏数据残留——09-18 已踩）。
+
+## 标注展签（note 的 3D 呈现，09-21 用户选定 A+B 混合）
+- **形态**：立柱（A，落地/落桌）/ 引线悬浮（B，挂墙/悬空）/ **自动默认**：`auto` = 锚点**离地 ≤1.8m 走立柱**，否则引线。判据只用离地高度，**不存表面法线**（3DGS 无三角面）。旧值归一 `pin→pole` / `bubble→leader` / `label→auto`。
+- **单一真源**：纯内核 `showroom/noteSignLayout.ts`（17 单测）→ 渲染器 `showroom/noteSignRenderer.ts`（真 3D + `syncNoteSigns`）→ 展厅层 `NoteSignLayer.tsx` / 编辑器 `useNoteSigns.ts`（编辑器与展厅**共用**内核与渲染器，禁双实现）。点击徽章展开唯一一张；命中展签只选中商品**不飞相机**。
+- **契约**：`SceneNote.style = auto|pole|leader`、`font = s|m|l`；后端 `build_product` 透传（历史值原样过）；ShowroomPage **两处 memo 派生**必须同步（第 5 次提醒）。
+- **坑**：组内子对象的 billboard/遮挡射线必须 `getWorldPosition`（`obj.position` 是局部量）；`addNote` 要补「先 setExpanded 后 addNote」的即时展开。
 
 ## 场景发布口径与数据现状(09-19)
 - **发布阻断真源** = 后端 `backend/app/services/scene_manifest.py::validate_for_publish`，只拦 4 类：缺房间 / 无商品 / 未落热点 / 编号重复（文案缺失不拦，避免运营被卡死）。
@@ -117,12 +115,9 @@
 - **`/admin/scene-composer` 等 FULLSCREEN_IFRAME_ROUTES 路由运行在 iframe 里**：Playwright 必须先 `page.frames().find(f => f.url().includes(路由名))` 进 frame，再找 canvas/交互——主 frame 找 canvas 永远超时。
 - 长跑 nohup 脚本：逐阶段 `fs.appendFileSync` 落盘 + goto/wait 全 try-catch + `page.on('pageerror')`，否则一崩全丢。
 - 多个 TC（实例/面板）共存时，**控制互斥（禁 Orbit/Fly）与自愈逻辑必须每把 TC 都对齐**——漏一个就会出现「拖 A 时 B/相机跟着动」的感知 bug。
-- **拖拽不变量铁律（S3.8）**：任何 Gizmo 拖拽**只允许改自己的目标**——拖拽开始快照「底模对象 + 相机位姿」，拖拽中/松手任何漂移立即还原并告警（每拖一次最多一次）。~~面板 TC 挂的是不可见 proxy，下一步把 TC 直接挂到面板 mesh 上~~（**已于 S3.9 落地**：面板 TC 挂真实网格，与商品完全同构；S3.10 坐标系/吸附同源；S3.11 起步结清轨道阻尼残量；S3.12/3.13 写入方取证进提示条）。
+- **拖拽不变量铁律（S3.8~S3.13）**：任何 Gizmo 拖拽**只允许改自己的目标**——起步快照「底模对象 + 相机位姿」，漂移立即还原并告警（每拖一次最多一次）。面板 TC 已挂**真实网格**（S3.9，与商品完全同构）；坐标系/吸附同源 + 起步结清轨道阻尼残量 + 写入方取证进提示条。
 
-## ★ 拖拽时「空间自转 / 底模跟着面板移动方位」根因定案(09-20, S3.14)
-- **真凶**：`Base3DViewer.tsx` 的 `savedAutoRotateRef` 初值硬编码 `true`（"对齐 prop 默认值 `autoRotate=true`"，但**宿主显式传 `autoRotate={false}`**）；`orbitEnabled` 未传=默认 false ⇒ 环绕效果的 **else 分支**（退出环绕时"恢复 autoRotate"）执行 `controls.autoRotate = savedAutoRotateRef.current` ⇒ **把 false 覆盖回 true** ⇒ OrbitControls **每帧绕 target 匀速自转**（只写相机位置/朝向、**不写 target**）。
-- **定量指纹**（识别此类问题的方法）：位移/转角比恒定 = 圆周半径（用户两次 229.7mm/3.97° 与 413.2mm/7.14° ⇒ 均 57.9mm/° ⇒ **固定半径 3.32m 圆周**）+ `目标 0.0mm`（自转不动 target）+ 速度≈0.1°/帧⇒6°/s（3.97°≈0.66s、7.14°≈1.19s）。
-- **为何只在拖拽时可见**：渲染循环平时休眠（`wakeAnimationLoop`），拖拽每帧 `objectChange` 唤醒 ⇒ 自转飞快累积。**与面板/商品手势无关**（只是面板有守卫会告警，商品没有 ⇒ 造成"只有面板有问题"的错觉）。
-- **两条通用教训**：① **Viewer 组件的 prop 默认值 ≠ 宿主的显式值**——凡是"用 ref/state 快照 prop 以便恢复"的代码，快照初值必须取 **prop 实参**，绝不能用硬编码的默认值（尤其是 `true` 的开关类 prop）；② 排查"某操作导致相机/空间移动"时，先量**位移/转角比**判断是否圆周运动（=自转/环绕类），再查 `autoRotate`/环绕控制器/飞控，而不是查被操作对象的逻辑。
-- **保留防线**：守卫（S3.8/3.11 逐帧还原 + 屏幕告警）+ 写入方取证（S3.12/3.13：提示条直接报「方法 + 文件:行号」，未捕获时显式声明"疑为轨道内部状态"）。
-- ⚠️ **工作流教训**：**IDE 打开的旧缓冲保存会覆盖已改的文件**（S3.12 的"写入方进提示条"就这样丢过，用户一直看到旧文案）⇒ 改完关键文件后 **必须 `git show HEAD:<file> | grep <关键标记>` 验证提交内容**。
+## ★ 「相机/空间自己漂移」排查法 + autoRotate 根因(09-20, S3.14)
+- **真凶范式**：`Base3DViewer.savedAutoRotateRef` 初值硬编码 `true`（宿主显式传 `autoRotate={false}`）⇒ 退出环绕的 else 分支把 `controls.autoRotate` 覆盖回 true ⇒ **每帧绕 target 匀速自转（只写相机位姿、不写 target）**。修复=快照初值取 **prop 实参**。
+- **定量指纹（复用）**：位移/转角比恒定=圆周半径（57.9mm/° ⇒ 固定 3.32m 圆周）+ `目标移动 0.0mm` + 速度≈0.1°/帧。**先量这个比值，再查 `autoRotate`/环绕控制器/飞控，别查被操作对象的逻辑。** 只在拖拽时可见 = 渲染循环平时休眠、拖拽每帧唤醒。
+- **保留防线**：逐帧守卫还原 + 屏幕告警 + 写入方取证（提示条报「方法 + 文件:行号」）。
