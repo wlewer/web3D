@@ -331,6 +331,10 @@ export function SceneCanvas({
   /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
   const previewTokenRef = useRef(0);
   const previewRafRef = useRef(0);
+  /** ★ S3.20 面板拖拽修饰键（原型同款）：Alt=锁 Z 贴墙、Shift=0.1m 吸附；拖拽起步 Z 供 Alt 回锚 */
+  const panelDragAltRef = useRef(false);
+  const panelDragShiftRef = useRef(false);
+  const panelDragStartZRef = useRef<number | null>(null);
   /** 实时坐标（供属性面板展示和编辑） */
   const [liveCoords, setLiveCoords] = useState<LiveTransform | null>(null);
   /** 编辑中的坐标（InputNumber 未确认前不写入） */
@@ -728,8 +732,11 @@ export function SceneCanvas({
 
     tc.addEventListener('dragging-changed', (event: any) => {
       panelDraggingRef.current = event.value;
-      if (event.value) guardSnapshot();
-      else { guardRestore(); guardRelease(); }   // 松手：还原后解除武装
+      if (event.value) {
+        guardSnapshot();
+        panelDragStartZRef.current = (panelDragObjRef.current ?? proxy).position.z;   // ★ S3.20：Alt 锁 Z 回锚点
+        if (!guardRaf) guardRaf = requestAnimationFrame(guardTick);   // ★ S3.16：拖拽期间每帧守卫
+      } else { guardRestore(); guardRelease(); }   // 松手：还原后解除武装
       setControls(!event.value);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
@@ -745,6 +752,14 @@ export function SceneCanvas({
     };
     canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
+    // ★ S3.20 拖拽修饰键（原型同款）：Alt=锁 Z（贴墙深度不动）、Shift=0.1m 网格吸附
+    const syncDragMods = (e: KeyboardEvent) => {
+      panelDragAltRef.current = e.altKey;
+      panelDragShiftRef.current = e.shiftKey;
+    };
+    window.addEventListener('keydown', syncDragMods);
+    window.addEventListener('keyup', syncDragMods);
+
     /** 手柄位置 → 写回面板锚点：场景级=世界坐标；挂实例=经 worldToLocal 折回**实例局部** */
     let localWarned = false;   // 挂实例但实例未挂载：只提醒一次（否则"拖拽不跟手"无任何线索）
     const writeAnchor = (final: boolean) => {
@@ -756,6 +771,15 @@ export function SceneCanvas({
       let anchor: [number, number, number] = [
         Number(wp.x.toFixed(4)), Number(wp.y.toFixed(4)), Number(wp.z.toFixed(4)),
       ];
+      // ★ S3.20 拖拽修饰键（原型同款，仅场景级=贴墙语义）：Alt=锁 Z（贴墙深度不动）、Shift=0.1m 吸附
+      if (!panel.instanceId) {
+        if (panelDragAltRef.current && panelDragStartZRef.current != null) {
+          anchor[2] = panelDragStartZRef.current;
+        }
+        if (panelDragShiftRef.current) {
+          anchor = anchor.map((v) => Math.round(v * 10) / 10) as [number, number, number];
+        }
+      }
       // ★ S3.19 安全域：场景级面板直接钳世界坐标；挂实例的局部坐标钳在**世界域的 2 倍**（实例可能带位移）
       if (panel.instanceId) {
         anchor = anchor.map((v) => Math.max(-30, Math.min(30, v))) as [number, number, number];
@@ -810,6 +834,8 @@ export function SceneCanvas({
 
     return () => {
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('keydown', syncDragMods);
+      window.removeEventListener('keyup', syncDragMods);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       guardRelease();   // ★ S3.11：卸载时兜底还原阻尼开关（拖拽中被卸载的极端路径）
       tc.detach();

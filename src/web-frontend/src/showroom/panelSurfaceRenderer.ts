@@ -103,8 +103,31 @@ interface PanelEntry {
   baseH: number;
   designW: number;
   designH: number;
+  /** ★ 融合②：地面软影贴片（原型 §6.2「站不住是融合观感第一杀手」） */
+  shadow?: THREE.Mesh;
   /** 图片组件的异步加载状态（component='image' 时存在） */
   media?: { url: string; img: HTMLImageElement | null; error: boolean };
+}
+
+/** ★ 融合②：软影所在地面高度——项目约定世界地面 = y 0（贴地/落点系统同源） */
+const SHADOW_FLOOR_Y = 0.005;
+
+/** 软影纹理（径向渐变 2:1，全渲染器共享一张） */
+let shadowTexture: THREE.CanvasTexture | null = null;
+function getShadowTexture(): THREE.CanvasTexture {
+  if (shadowTexture) return shadowTexture;
+  const o = document.createElement('canvas');
+  o.width = 256;
+  o.height = 128;
+  const c = o.getContext('2d')!;
+  const g = c.createRadialGradient(128, 64, 8, 128, 64, 120);
+  g.addColorStop(0, 'rgba(6,10,20,.55)');
+  g.addColorStop(0.55, 'rgba(6,10,20,.28)');
+  g.addColorStop(1, 'rgba(6,10,20,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 256, 128);
+  shadowTexture = new THREE.CanvasTexture(o);
+  return shadowTexture;
 }
 
 function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -180,6 +203,16 @@ export class PanelSurfaceRenderer {
       mesh.lookAt(mesh.position.clone().add(n));
     }
     this.scene.add(mesh);
+    // ★ 融合②：地面软影——面板「站」在空间里而不是悬浮贴图（原型 §6.2，观感第一要素）
+    const shadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(worldW * 1.35, worldW * 0.68),
+      new THREE.MeshBasicMaterial({ map: getShadowTexture(), transparent: true, opacity: 0.26, depthWrite: false }),
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.set(spec.anchor.x, SHADOW_FLOOR_Y, spec.anchor.z);
+    shadow.renderOrder = 997;   // 面板(998)之下、场景之上
+    this.scene.add(shadow);
+    entry.shadow = shadow;
     this.entries.set(spec.id, entry);
     // ★ 图片组件：异步加载（跨域自动带 CORS —— 否则 canvas 被污染，WebGL 上传直接失败报安全错误）
     if (spec.component === 'image' && spec.mediaUrl) {
@@ -238,10 +271,12 @@ export class PanelSurfaceRenderer {
     if (!e) return;
     const w = clampNum(worldW, 0.3, 3);
     const h = w * e.designH / e.designW;
+    const grow = w / Math.max(0.3, e.spec.worldW);
     e.spec.worldW = w;
     e.mesh.geometry.dispose();
     e.mesh.geometry = new THREE.PlaneGeometry(w, h);
     e.baseH = h;
+    if (e.shadow) e.shadow.scale.multiplyScalar(grow);   // ★ 软影随面板等比缩放
     this.redraw(e);
   }
 
@@ -251,6 +286,7 @@ export class PanelSurfaceRenderer {
     this.entries.forEach((e) => {
       const dist = camera.position.distanceTo(e.mesh.position);
       e.mesh.visible = dist <= MAX_VISIBLE_DISTANCE_M;
+      if (e.shadow) e.shadow.visible = e.mesh.visible;   // ★ 软影随面板同隐同现
       if (!e.mesh.visible) return;
       if (e.spec.orientation === 'billboard') e.mesh.quaternion.copy(camera.quaternion);
       const target = pickScale(dist, e.scale);
@@ -261,7 +297,14 @@ export class PanelSurfaceRenderer {
   /** 仅改锚点位置（零纹理开销）：编辑器拖动实例时高频调用；尺寸/组件/标题等结构变化请走 remove+add */
   setAnchor(id: string, anchor: THREE.Vector3): void {
     const e = this.entries.get(id);
-    if (e) e.mesh.position.copy(anchor);
+    if (!e) return;
+    e.mesh.position.copy(anchor);
+    // ★ 融合②：软影跟随锚点水平位置；离地越高影越淡（原型同语义）
+    if (e.shadow) {
+      e.shadow.position.set(anchor.x, SHADOW_FLOOR_Y, anchor.z);
+      const h = Math.max(0, anchor.y - SHADOW_FLOOR_Y);
+      (e.shadow.material as THREE.MeshBasicMaterial).opacity = 0.26 * Math.max(0.35, 1 - h / 2.5);
+    }
   }
 
   /** raycast 拾取面板（点击「定位关联商品」用；返回最近命中的面板 id 与其关联实例） */
@@ -284,6 +327,11 @@ export class PanelSurfaceRenderer {
       e.mesh.geometry.dispose();
       e.texture.dispose();
       e.mat.dispose();
+      if (e.shadow) {
+        this.scene.remove(e.shadow);
+        e.shadow.geometry.dispose();
+        (e.shadow.material as THREE.MeshBasicMaterial).dispose();
+      }
     });
     this.entries.clear();
   }
@@ -296,6 +344,11 @@ export class PanelSurfaceRenderer {
     e.mesh.geometry.dispose();
     e.texture.dispose();
     e.mat.dispose();
+    if (e.shadow) {
+      this.scene.remove(e.shadow);
+      e.shadow.geometry.dispose();
+      (e.shadow.material as THREE.MeshBasicMaterial).dispose();
+    }
     this.entries.delete(id);
   }
 
@@ -329,6 +382,13 @@ export class PanelSurfaceRenderer {
       case 'image': drawImageBody(c, e.designW, e.designH, e.media); break;
       default: drawKpiBody(c, e.designW, e.designH, e.view); break;
     }
+    // ★ 融合①：环境光一致性染色（原型 applyEnvTint 同配方）——面板是「发光屏」，
+    //   但轻微受环境色影响才不「发飘」：顶部冷蓝渐亮 + 底部压暗，强度克制。
+    const tint = c.createLinearGradient(0, 0, 0, e.designH);
+    tint.addColorStop(0, 'rgba(159,196,255,.075)');
+    tint.addColorStop(1, 'rgba(10,16,32,.14)');
+    c.fillStyle = tint;
+    c.fillRect(0, 0, e.designW, e.designH);
     e.texture.needsUpdate = true;
   }
 }
