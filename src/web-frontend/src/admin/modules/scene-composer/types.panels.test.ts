@@ -80,9 +80,11 @@ describe('sanitizePanels —— 面板归一', () => {
     expect(cap.binding.fields).toHaveLength(6);
   });
 
-  it('尺寸限幅：w∈[0.2,6] / h∈[0.15,4]，缺省 0.6×0.4（防像素值被当米用）', () => {
+  it('尺寸限幅：w∈[0.05,6] / h∈[0.02,4]，缺省 0.6×0.4（防像素值被当米用；下限放宽支持微缩场景——实测茶馆≈±0.5m）', () => {
     const [a] = sanitizePanels([validPanel({ size: { w: 99, h: 0.01 } })]);
-    expect(a.size).toEqual({ w: 6, h: 0.15 });
+    expect(a.size).toEqual({ w: 6, h: 0.02 });
+    const [mini] = sanitizePanels([validPanel({ size: { w: 0.18, h: 0.109 } })]);
+    expect(mini.size).toEqual({ w: 0.18, h: 0.109 });   // ★ 微缩场景合法尺寸不再被判非法
     const [b] = sanitizePanels([validPanel()]);
     expect(b.size).toEqual({ w: 0.6, h: 0.4 });
   });

@@ -227,9 +227,9 @@ export function PanelInspector({
             <InputNumber
               size="small"
               value={panel.size.w}
-              min={0.2}
-              max={6}
-              step={0.05}
+              min={0.05}
+              max={5}
+              step={0.01}
               prefix="宽"
               onChange={(v) => num(v, (n) => onPatch({ size: { w: n, h: Number((n * aspect).toFixed(3)) } }))}
             />
@@ -254,23 +254,25 @@ export function PanelInspector({
         {/* ── 摆放：位置 / 朝向 ── */}
         <Group icon={<DragOutlined style={{ fontSize: 11 }} />} text="摆放" />
         <div className="sc-field">
-          <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米）" />
+          <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴分别是 X/Y/Z" />
           <div className="sc-rot3">
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
-              <InputNumber
-                key={axis}
-                size="small"
-                value={panel.anchor[i]}
-                step={0.05}
-                prefix={axis}
-                onChange={(v) =>
-                  num(v, (n) => {
-                    const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
-                    a[i] = n;
-                    onPatch({ anchor: a });
-                  })
-                }
-              />
+              <div key={axis} style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 10, color: '#8c8c8c', lineHeight: '12px', marginBottom: 2 }}>{axis}</div>
+                <InputNumber
+                  size="small"
+                  style={{ width: '100%' }}
+                  value={panel.anchor[i]}
+                  step={0.05}
+                  onChange={(v) =>
+                    num(v, (n) => {
+                      const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
+                      a[i] = n;
+                      onPatch({ anchor: a });
+                    })
+                  }
+                />
+              </div>
             ))}
           </div>
         </div>

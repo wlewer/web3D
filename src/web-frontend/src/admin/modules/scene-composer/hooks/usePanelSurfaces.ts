@@ -28,7 +28,8 @@ const DEFAULT_PANEL_W_M = 0.66;
  */
 function resolveWidthM(size: ScenePanel['size'] | undefined): number {
   const w = size?.w;
-  return typeof w === 'number' && w >= 0.3 && w <= 3 ? w : DEFAULT_PANEL_W_M;
+  // ★ 尺寸域 [0.05,5]m：场景世界尺度任意（实测茶馆=±0.5m 微缩场景）
+  return typeof w === 'number' && w >= 0.05 && w <= 5 ? w : DEFAULT_PANEL_W_M;
 }
 
 export interface UsePanelSurfacesOptions {

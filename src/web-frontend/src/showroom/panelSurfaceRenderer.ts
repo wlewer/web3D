@@ -193,7 +193,8 @@ export class PanelSurfaceRenderer {
       depthWrite: false,      // 不破坏透明排序（与原型/航点管道同族）
       side: THREE.FrontSide,  // 背面剔除：等同真实海报
     });
-    const worldW = clampNum(spec.worldW ?? 0.66, 0.3, 3);
+    // ★ 尺寸域 [0.05,5]m：场景世界尺度任意（实测茶馆=±0.5m 微缩，0.66m 默认面板在其中是巨幕）
+    const worldW = clampNum(spec.worldW ?? 0.66, 0.05, 5);
     const baseH = worldW * design.h / design.w;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(worldW, baseH), mat);
     mesh.renderOrder = 998;
@@ -275,9 +276,9 @@ export class PanelSurfaceRenderer {
   setWorldWidth(id: string, worldW: number): void {
     const e = this.entries.get(id);
     if (!e) return;
-    const w = clampNum(worldW, 0.3, 3);
+    const w = clampNum(worldW, 0.05, 5);
     const h = w * e.designH / e.designW;
-    const grow = w / Math.max(0.3, e.spec.worldW);
+    const grow = w / Math.max(0.05, e.spec.worldW);
     e.spec.worldW = w;
     e.mesh.geometry.dispose();
     e.mesh.geometry = new THREE.PlaneGeometry(w, h);

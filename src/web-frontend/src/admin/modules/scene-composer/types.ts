@@ -821,8 +821,9 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         _num3((p.anchor as unknown[] | undefined)?.[2], 0),
       ],
       size: {
-        w: Math.max(0.2, Math.min(6, _num3(size.w, 0.6))),
-        h: Math.max(0.15, Math.min(4, _num3(size.h, 0.4))),
+        // ★ 尺寸域 [0.05,6]：场景世界尺度任意（实测茶馆=±0.5m 微缩，0.2 下限会把微缩面板判为非法）
+        w: Math.max(0.05, Math.min(6, _num3(size.w, 0.6))),
+        h: Math.max(0.02, Math.min(4, _num3(size.h, 0.4))),
       },
       // 朝向（度）：归一 [0,360)；非法/缺失 → undefined（渲染层按 +Z 处理）
       rotationY: Number.isFinite(yawRaw) ? Number(normalizePanelYaw(yawRaw).toFixed(2)) : undefined,
