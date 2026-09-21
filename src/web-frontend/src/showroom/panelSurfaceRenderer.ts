@@ -109,8 +109,7 @@ interface PanelEntry {
   media?: { url: string; img: HTMLImageElement | null; error: boolean };
 }
 
-/** ★ 融合②：软影所在地面高度——项目约定世界地面 = y 0（贴地/落点系统同源） */
-const SHADOW_FLOOR_Y = 0.005;
+/** ★ 融合②：软影地面高度**按房间标定**（setFloorY）——3DGS 房间地板不一定在 y=0（实测茶馆≈-3m） */
 
 /** 软影纹理（径向渐变 2:1，全渲染器共享一张） */
 let shadowTexture: THREE.CanvasTexture | null = null;
@@ -145,10 +144,17 @@ export class PanelSurfaceRenderer {
   private maxAniso: number;
   private entries = new Map<string, PanelEntry>();
   private disposed = false;
+  /** ★ 软影地面标高：按房间内容包围盒最低点标定（宿主经 setFloorY 注入；缺省 0） */
+  private floorY = 0;
 
   constructor(opts: { scene: THREE.Scene; renderer?: THREE.WebGLRenderer | null }) {
     this.scene = opts.scene;
     this.maxAniso = opts.renderer?.capabilities.getMaxAnisotropy() ?? 8;
+  }
+
+  /** ★ 软影地面标定：3DGS 房间地板不一定在 y=0（实测茶馆≈-3m），宿主在场景构建后注入 */
+  setFloorY(y: number): void {
+    this.floorY = Number.isFinite(y) ? y : 0;
   }
 
   /** 面板数量（护栏读数用） */
@@ -209,7 +215,7 @@ export class PanelSurfaceRenderer {
       new THREE.MeshBasicMaterial({ map: getShadowTexture(), transparent: true, opacity: 0.26, depthWrite: false }),
     );
     shadow.rotation.x = -Math.PI / 2;
-    shadow.position.set(spec.anchor.x, SHADOW_FLOOR_Y, spec.anchor.z);
+    shadow.position.set(spec.anchor.x, this.floorY + 0.005, spec.anchor.z);
     shadow.renderOrder = 997;   // 面板(998)之下、场景之上
     this.scene.add(shadow);
     entry.shadow = shadow;
@@ -301,8 +307,8 @@ export class PanelSurfaceRenderer {
     e.mesh.position.copy(anchor);
     // ★ 融合②：软影跟随锚点水平位置；离地越高影越淡（原型同语义）
     if (e.shadow) {
-      e.shadow.position.set(anchor.x, SHADOW_FLOOR_Y, anchor.z);
-      const h = Math.max(0, anchor.y - SHADOW_FLOOR_Y);
+      e.shadow.position.set(anchor.x, this.floorY + 0.005, anchor.z);
+      const h = Math.max(0, anchor.y - this.floorY);
       (e.shadow.material as THREE.MeshBasicMaterial).opacity = 0.26 * Math.max(0.35, 1 - h / 2.5);
     }
   }

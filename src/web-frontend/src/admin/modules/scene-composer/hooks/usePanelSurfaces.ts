@@ -57,6 +57,8 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
   const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
   /** 场景代际：Base3DViewer 重建 THREE.Scene（切底模/配置）时递增，驱动渲染器与面板整体重挂 */
   const [sceneEpoch, setSceneEpoch] = useState(0);
+  /** ★ 软影地面是否已按底模包围盒标定（一次；换底模经 sceneEpoch 重置） */
+  const floorCalibratedRef = useRef(false);
 
   // 渲染器生命周期：跟随 scene 就绪创建；随卸载 / 场景重建 dispose
   useEffect(() => {
@@ -66,12 +68,29 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances }: UsePan
     const renderer = new PanelSurfaceRenderer({ scene });
     rendererRef.current = renderer;
     sigRef.current.clear();
+    floorCalibratedRef.current = false;   // ★ 新场景 = 新地板，软影标定重来
     return () => {
       renderer.dispose();
       rendererRef.current = null;
       sigRef.current.clear();
     };
   }, [ready, viewerRef, sceneEpoch]);
+
+  // ★ 软影地面标定（S3.20b）：3DGS 房间地板不一定在 y=0（实测茶馆≈-3m）——
+  //   用底模包围盒最低点注入渲染器；包围盒退化（高斯族常见）时保持 y=0，下次同步再试。
+  useEffect(() => {
+    if (!ready || floorCalibratedRef.current) return;
+    const renderer = rendererRef.current;
+    const model = viewerRef.current?.getModel?.();
+    if (!renderer || !model) return;
+    try {
+      const box = new THREE.Box3().setFromObject(model);
+      if (Number.isFinite(box.min.y) && box.max.y - box.min.y > 0.5) {
+        renderer.setFloorY(box.min.y);
+        floorCalibratedRef.current = true;
+      }
+    } catch { /* 高斯族包围盒可能不可用：保持 y=0，下次面板同步再试 */ }
+  }, [ready, viewerRef, panels, sceneEpoch]);
 
   // 面板同步：结构变化 → 重建贴片；仅锚点变化 → setAnchor（拖动实例高频路径零纹理开销）
   //  依赖 sceneEpoch：场景重建后渲染器是新实例，必须整体重挂

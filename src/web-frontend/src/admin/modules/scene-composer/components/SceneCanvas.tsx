@@ -27,10 +27,12 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
  * 一律钳制到场景合理尺度（室内展陈：水平 ±15m、高度 -2~12m），越界时提示一次。
  * 钳制而非拒绝：拖拽体验连续，数值永远落在安全域内。 */
 let s319OutOfRangeWarned = false;
+// ★ S3.19b 修正：Y 不能按「地板=0」假设钳制——实测茶馆地板在 ≈-3m，-2 下限会顶住正常贴墙/贴桌放置。
+//   改为对称 ±30（原事故 -47.8 仍被拦住），各房间地板/层高差异不再影响放置。
 const clampSceneAnchor = (a: [number, number, number]): [number, number, number] => [
-  Math.max(-15, Math.min(15, a[0])),
-  Math.max(-2, Math.min(12, a[1])),
-  Math.max(-15, Math.min(15, a[2])),
+  Math.max(-30, Math.min(30, a[0])),
+  Math.max(-30, Math.min(30, a[1])),
+  Math.max(-30, Math.min(30, a[2])),
 ];
 const anchorWasClamped = (before: [number, number, number], after: [number, number, number]) =>
   before.some((v, i) => Math.abs(v - after[i]) > 1e-9);
