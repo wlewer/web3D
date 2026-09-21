@@ -659,6 +659,31 @@ export function SceneCanvas({
       guardWarned = false;
       guardArmed = true;
       installGuardTap(cam);   // ★ S3.12：武装取证——拖拽期间任何"真实改变相机位置"的写入都会被记录来源
+      // ★ S3.24 层级自检（用户反复报「面板跟着底模动/不是世界坐标」——若面板网格被挂进了
+      //   底模子树、或其本地位≠世界位（存在父变换），这里一次拖拽就能定案）：
+      //   ① 父节点链（应=Scene 直挂）；② 本地位 vs 世界位（场景直挂时两者必须相等）。
+      const pm = (panelDragObjRef.current ?? proxy) as THREE.Object3D | null;
+      if (pm) {
+        const pw = pm.getWorldPosition(new THREE.Vector3());
+        const chain: string[] = [];
+        let n: THREE.Object3D | null = pm.parent;
+        for (let i = 0; n && i < 4; i += 1) {
+          chain.push(`${n.type}${n.name ? `:${n.name}` : ''}`);
+          n = n.parent;
+        }
+        const parentDesc = chain.join(' ← ') || '（无父节点）';
+        const offAxis = pm.position.distanceTo(pw);
+        console.warn(
+          `[SceneCanvas/S3.24] 面板网格层级自检 → 父链: ${parentDesc}；本地位(${pm.position.toArray().map((v) => v.toFixed(3)).join(',')}) ` +
+            `世界位(${pw.toArray().map((v) => v.toFixed(3)).join(',')})${offAxis > 1e-6 ? ` ⚠ 本地≠世界(偏差${offAxis.toFixed(3)}m)=存在父变换` : ' =本地即世界 ✓'}`,
+        );
+        if (offAxis > 0.01 || !/Scene/.test(parentDesc)) {
+          message.warning(
+            `面板网格挂在「${parentDesc}」下${offAxis > 0.01 ? `且本地≠世界（偏差 ${offAxis.toFixed(2)}m）` : ''}——这就是「跟着底模」的机制`,
+            8,
+          );
+        }
+      }
     };
     const guardRestore = () => {
       if (!guardArmed) return;   // ★ 未武装绝不动作（P0）
