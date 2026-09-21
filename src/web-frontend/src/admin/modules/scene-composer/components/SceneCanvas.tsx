@@ -20,6 +20,25 @@ import { Alert, Empty, Tooltip, message, InputNumber } from 'antd';
 import { WarningOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+
+/* ══ S3.19 落点安全域（防「拖一下飞出世界」）══
+ * 实测事故：相机自转混乱期拖拽，把面板锚点写到 Y=-47.8m、商品写到 14.9m 外并**持久化入库**——
+ * 此后无论渲染多正确，这些对象都永远「住在底模外面」。防线：所有拖拽/手输的世界坐标写入
+ * 一律钳制到场景合理尺度（室内展陈：水平 ±15m、高度 -2~12m），越界时提示一次。
+ * 钳制而非拒绝：拖拽体验连续，数值永远落在安全域内。 */
+let s319OutOfRangeWarned = false;
+const clampSceneAnchor = (a: [number, number, number]): [number, number, number] => [
+  Math.max(-15, Math.min(15, a[0])),
+  Math.max(-2, Math.min(12, a[1])),
+  Math.max(-15, Math.min(15, a[2])),
+];
+const anchorWasClamped = (before: [number, number, number], after: [number, number, number]) =>
+  before.some((v, i) => Math.abs(v - after[i]) > 1e-9);
+const warnOutOfRangeOnce = () => {
+  if (s319OutOfRangeWarned) return;
+  s319OutOfRangeWarned = true;
+  message.warning('落点超出场景合理范围，已限制在安全域内——请把对象拖回房间附近', 5);
+};
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
 import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
@@ -737,6 +756,14 @@ export function SceneCanvas({
       let anchor: [number, number, number] = [
         Number(wp.x.toFixed(4)), Number(wp.y.toFixed(4)), Number(wp.z.toFixed(4)),
       ];
+      // ★ S3.19 安全域：场景级面板直接钳世界坐标；挂实例的局部坐标钳在**世界域的 2 倍**（实例可能带位移）
+      if (panel.instanceId) {
+        anchor = anchor.map((v) => Math.max(-30, Math.min(30, v))) as [number, number, number];
+      } else {
+        const c = clampSceneAnchor(anchor);
+        if (anchorWasClamped(anchor, c)) warnOutOfRangeOnce();
+        anchor = c;
+      }
       if (panel.instanceId) {
         const local = worldToLocal(panel.instanceId, new THREE.Vector3(wp.x, wp.y, wp.z));
         if (!local) {
@@ -1288,7 +1315,13 @@ export function SceneCanvas({
         const t = readInstanceTransform(obj, getBasis(id));
         const mode = transformModeRef.current;
         const next: InstanceTransform = {
-          position: mode === 'translate' ? [t.x, t.y, t.z] : cur.position,
+          position: mode === 'translate'
+            ? (() => {
+                const c = clampSceneAnchor([t.x, t.y, t.z]);
+                if (anchorWasClamped([t.x, t.y, t.z], c)) warnOutOfRangeOnce();
+                return c;
+              })()
+            : cur.position,
           rotation: mode === 'rotate' ? [t.rx, t.ry, t.rz] : cur.rotation,
           scale: mode === 'scale' ? t.s : cur.scale,
         };
@@ -1328,7 +1361,9 @@ export function SceneCanvas({
           return {
             ...it,
             transform: {
-              position: mode === 'translate' ? [Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))] : base.position,
+              position: mode === 'translate'
+                ? clampSceneAnchor([Number(t.x.toFixed(4)), Number(t.y.toFixed(4)), Number(t.z.toFixed(4))])
+                : base.position,
               rotation: mode === 'rotate' ? [Number(t.rx.toFixed(2)), Number(t.ry.toFixed(2)), Number(t.rz.toFixed(2))] : base.rotation,
               scale: mode === 'scale' ? Number(t.s.toFixed(4)) : base.scale,
             },
@@ -1512,7 +1547,7 @@ export function SceneCanvas({
           ...it,
           transform: {
             ...it.transform,
-            position: [editingCoords.x, editingCoords.y, editingCoords.z],
+            position: clampSceneAnchor([editingCoords.x, editingCoords.y, editingCoords.z]),
             rotation: [editingCoords.rx, editingCoords.ry, editingCoords.rz],
             scale: editingCoords.s,
           },
