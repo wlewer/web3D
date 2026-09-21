@@ -69,6 +69,7 @@ export type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
 export type { EditorPrefs } from '../editorPrefs';
 export { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
 import type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
+import { getPanelSubTool } from './toolbar/toolRegistry';
 import type { EditorPrefs } from '../editorPrefs';
 
 /** 变换面板的实时数值（位置 XYZ / 欧拉角 XYZ 度 / 统一缩放） */
@@ -1297,6 +1298,12 @@ export function SceneCanvas({
     setErrors({});
     // 这三者都是「跟着某个底模走的」一次性别闩：换底模要允许重新生效
     camAppliedRef.current = null; // 新底模要重新应用它的默认机位
+    // ★ S3.27 相机手感降敏（"稍微移动下底模就飞快跑动"）：OrbitControls 默认 rotateSpeed=1
+    //   对室内 3DGS 房间偏快——降敏后小鼠标位移=小视角变化，空间不再"飘"。
+    try {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      if (oc) { oc.rotateSpeed = 0.55; oc.panSpeed = 0.7; oc.zoomSpeed = 0.8; }
+    } catch { /* ignore */ }
     // ★ S3.23：按底模包围盒标定「场景安全域」——微缩/人类尺度自适应（面板/商品拖拽钳制用）
     try {
       const m = viewerRef.current?.getModel?.();
@@ -2420,14 +2427,16 @@ export function SceneCanvas({
           message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
           return;
         }
+        // ★ S3.26b：按「子工具」类型落面板（数据看板=kpi / 图片海报=image；视频屏/大屏=待接入置灰）
+        const subComponent: ScenePanel['component'] = getPanelSubTool() === 'image' ? 'image' : 'kpi';
         const panel: ScenePanel = {
           id: createPanelId(),
-          title: `数据面板 ${cur.length + 1}`,
+          title: `${subComponent === 'image' ? '图片海报' : '数据面板'} ${cur.length + 1}`,
           instanceId: null,
           anchor: placement.anchor,
           size: { w: 0.66, h: 0.4 },
           rotationY: placement.rotationY,
-          component: 'kpi',
+          component: subComponent,
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };
         commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] }));

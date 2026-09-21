@@ -19,7 +19,8 @@
  * @date 2026-09-16
  */
 import type { ReactNode, RefObject, MutableRefObject } from 'react';
-import { Button, Space, Tooltip, Modal, message } from 'antd';
+import { useEffect, useState } from 'react';
+import { Button, Segmented, Space, Tooltip, Modal, message } from 'antd';
 import {
   AimOutlined,
   DashboardOutlined,
@@ -45,7 +46,45 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
  * 排查「改了但没生效」类问题的闭环工具——用户截图里能看到当前实际运行的版本，
  * 避免把「旧页面 + 新代码」误判为「修复无效」（本次 S3.14~S3.16 连续踩过）。
  */
-export const COMPOSER_BUILD = 'v3.22';
+export const COMPOSER_BUILD = 'v3.25';
+
+/* ══ S3.26b 面板子工具（落数据面板的「类型入口」单一真源）══
+ * 用户需求：面板工具下要让**子工具直接体现在工具条上**（数据看板 / 图片海报 / 视频屏 / 大屏模板）。
+ * 选中类型决定**下一块**面板的组件；视频屏/大屏=待接入（置灰，接入时放开）。
+ * 状态走模块级微型 pub/sub：选项栏选择器订阅刷新，SceneCanvas 落点动作读取当前值。 */
+export type PanelSubTool = 'dashboard' | 'image' | 'video' | 'bigscreen';
+let panelSubTool: PanelSubTool = 'dashboard';
+const subToolListeners = new Set<() => void>();
+export const getPanelSubTool = (): PanelSubTool => panelSubTool;
+const setPanelSubTool = (t: PanelSubTool) => {
+  panelSubTool = t;
+  subToolListeners.forEach((fn) => fn());
+};
+const onPanelSubToolChange = (fn: () => void) => {
+  subToolListeners.add(fn);
+  return () => {
+    subToolListeners.delete(fn);
+  };
+};
+
+/** 面板子工具选择器（落数据面板选项栏的可见入口） */
+function PanelSubToolPicker() {
+  const [v, setV] = useState<PanelSubTool>(getPanelSubTool());
+  useEffect(() => onPanelSubToolChange(() => setV(getPanelSubTool())), []);
+  return (
+    <Segmented
+      size="small"
+      value={v}
+      onChange={(val) => setPanelSubTool(val as PanelSubTool)}
+      options={[
+        { label: '数据看板', value: 'dashboard' },
+        { label: '图片海报', value: 'image' },
+        { label: '视频屏', value: 'video', disabled: true },
+        { label: '大屏', value: 'bigscreen', disabled: true },
+      ]}
+    />
+  );
+}
 
 /** 画布工具 id：六选一互斥单选（新增工具在此追加字面量） */
 export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'track'] as const;
@@ -402,9 +441,10 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
 function renderDropPanelOptions() {
   return (
     <>
-      <OptHint text="点击场景放置数据面板（无数据源 = 展厅显示演示帧，永不白屏）" />
+      <OptHint text="类型" />
+      <PanelSubToolPicker />
       <OptDivider />
-      <OptHint text="放置后自动选中：右栏绑定数据源与指标字段（≤6 个）" />
+      <OptHint text="点击场景放置（无数据源 = 展厅显示演示帧，永不白屏）；放置后自动选中，右栏配置" />
     </>
   );
 }
