@@ -104,6 +104,15 @@
 - **为何重要**：此前面板一律「面向放置时的相机」→ 侧墙面板垂直悬浮、随视角摆（用户报"不融入空间"）。**存量面板仍是旧朝向**，需重放或检查器手调；P2 备选「重新贴墙」按钮。
 - **教训**：`PickResult.normal` 能力早已存在（热点系统在用）——同一拾取器的能力必须对所有消费方对齐。
 
+## ★ 场景世界尺度任意 + 面板防线全套(S3.14~S3.23, 09-20/21 定案)
+- **场景世界尺度任意（最重要）**：实测茶馆=**±0.5m 微缩**（巡航环 ±0.4m、机位 (0.37,0.24,0.41)）——**禁止硬编码人类尺度**。已自适应：面板尺寸域 [0.05,6]（渲染器/resolveWidthM/sanitize/检查器四处同步）、安全域=底模包围盒+2m（sceneBoundsRef，退化退回 ±30）、软影地面=底模包围盒最低点（renderer.setFloorY）。**新增任何"米级"常量前先想微缩场景**。
+- **拖面板只动面板=结构性保证**：拖拽期 `oc.update` 置空（OrbitControls 影响相机的唯一通道；enabled 只拦输入不拦 update 内部结算）+ autoRotate 钉死 + 阻尼结清 + **每帧守卫**（guardTick，勿退回 objectChange 触发——31°/1775mm 累积盲区）+ 落点钳制。恢复顺序：先还 update 本体再其它。
+- **底模/商品/面板=互相独立的世界对象**：移动底模只动底模（商品不动=设计如此）；「底模带着全场走」=场景组迁移功能（未做，需产品确认）。
+- **取证器教训**：每加一条豁免（如 `copy(oc.target)` 恒等豁免）必须评估真凶改走其它方法（`.add`）的盲区——1724mm/帧 曾因此漏抓；`.add` 判定基准=守卫快照位。
+- **面板融合三件套已实现**（对照原型 `docs/展厅数据面板-真3D融合-设计原型-v1.0.html` v1.2）：环境光染色（redraw 末尾渐变）+ 地面软影（共享纹理/随锚点/离地淡出/同隐同现）+ Alt 锁 Z/Shift 吸附。未做：hover 描边、双击特写、多屏编排、视频屏。
+- **排障工具链**：临时探针（login→GET→读 doc→PUT 修复→回读）放 `tests/*.tmp.py` 用完即删；token 在 `data.access_token`；对象 id 带随机后缀须前缀匹配；**用户编辑中 PUT 会被其自动保存覆盖**——数据修复在用户停止编辑后做。
+- **IDE 旧缓冲覆盖（多次发生）**：用户 IDE 开着被改文件时保存会覆盖磁盘 ⇒ **每轮编辑后 grep 关键标记 + 看 tsc 报错行数；提交后 `git show HEAD:file | grep` 复核；构建戳 COMPOSER_BUILD 每次递增并在 UI 可见**。
+
 ## 自动化/e2e 铁律(09-20)
 - **`/admin/scene-composer` 等 FULLSCREEN_IFRAME_ROUTES 路由运行在 iframe 里**：Playwright 必须先 `page.frames().find(f => f.url().includes(路由名))` 进 frame，再找 canvas/交互——主 frame 找 canvas 永远超时。
 - 长跑 nohup 脚本：逐阶段 `fs.appendFileSync` 落盘 + goto/wait 全 try-catch + `page.on('pageerror')`，否则一崩全丢。
