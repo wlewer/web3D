@@ -523,6 +523,8 @@ export function SceneCanvas({
     let guardWarned = false;
     /** ★ S3.11：拖拽期间被接管的「阻尼开关」原值（松手还原）——见 guardSnapshot 的「结清」说明 */
     let guardDampingPrev: boolean | null = null;
+    /** ★ S3.21：拖拽期间被置换的 oc.update 本体（松手还原）——保证级隔离的钥匙 */
+    let ocUpdateOrig: (() => void) | null = null;
     /** ★ S3.15：拖拽期间被接管的「自转开关」原值（松手还原）——双重保险 + 判别实验 */
     let guardAutoRotatePrev: boolean | null = null;
     /**
@@ -575,12 +577,23 @@ export function SceneCanvas({
         if (v !== ocRef?.target && changed(v.x, v.y, v.z)) capture('copy');
         return origCopy(v);
       };
+      // ★ S3.21 补盲区：oc.update() 真正位移相机的是紧随其后的 `position.add(偏移)`——
+      //   它绕过 copy/set/lerpVectors 三个拦截点（1724mm/帧 未捕获的原因）。判定基准 =
+      //   **守卫快照位**（结果偏离快照才算真移动，恒等往返不误报）。
+      const origAdd = p.add.bind(p);
+      posAny.add = function guardTapProxyAdd(v: THREE.Vector3) {
+        const nx = p.x + v.x, ny = p.y + v.y, nz = p.z + v.z;
+        if (Math.abs(nx - guardCam.p.x) + Math.abs(ny - guardCam.p.y) + Math.abs(nz - guardCam.p.z) > 1e-5) {
+          capture('add');
+        }
+        return origAdd(v);
+      };
       posAny.set = function guardTapProxySet(x: number, y: number, z: number) { if (changed(x, y, z)) capture('set'); return origSet(x, y, z); };
       posAny.lerpVectors = function guardTapProxyLerp(a: THREE.Vector3, b: THREE.Vector3, t: number) {
         if (changed(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)) capture('lerpVectors');
         return origLerp(a, b, t);
       };
-      guardTap.restores.push(() => { posAny.copy = origCopy; posAny.set = origSet; posAny.lerpVectors = origLerp; });
+      guardTap.restores.push(() => { posAny.copy = origCopy; posAny.set = origSet; posAny.lerpVectors = origLerp; posAny.add = origAdd; });
     };
     const uninstallGuardTap = () => {
       if (!guardTap.installed) return;
@@ -622,6 +635,14 @@ export function SceneCanvas({
       guardAutoRotatePrev = oc ? !!oc.autoRotate : null;
       if (oc) {
         try { oc.autoRotate = false; } catch { /* ignore */ }
+      }
+      // ★ S3.21 保证级隔离（一次性解决的核心）：OrbitControls 影响相机的**唯一通道**就是
+      //   update()（enabled 只拦输入，不拦 update 的内部结算——残量/自转都从这走）。
+      //   拖拽期间把 update 本体临时置空：无论内部什么状态，轨道**物理无法**改写相机
+      //   ⇒「拖面板只动面板」从守卫兜底升级为结构性保证。松手 guardRelease 还原本体。
+      ocUpdateOrig = oc ? oc.update.bind(oc) : null;
+      if (oc) {
+        try { (oc as unknown as { update: () => void }).update = () => {}; } catch { /* ignore */ }
       }
       if (cam) { guardCam.p.copy(cam.position); guardCam.q.copy(cam.quaternion); }
       if (oc) {
@@ -720,6 +741,11 @@ export function SceneCanvas({
     const guardRelease = () => {
       if (guardRaf) { cancelAnimationFrame(guardRaf); guardRaf = 0; }
       const oc = viewer.getOrbitControls?.();
+      // ★ S3.21：还原本体 update（必须最先做——后续还原动作依赖真实的 update 语义）
+      if (oc && ocUpdateOrig) {
+        try { (oc as unknown as { update: () => void }).update = ocUpdateOrig; } catch { /* ignore */ }
+      }
+      ocUpdateOrig = null;
       if (oc && guardDampingPrev !== null) {
         try { oc.enableDamping = guardDampingPrev; } catch { /* ignore */ }
       }
