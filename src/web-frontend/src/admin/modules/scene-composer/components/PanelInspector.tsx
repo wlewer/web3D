@@ -28,7 +28,7 @@ import {
   SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { Button, Input, InputNumber, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
+import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, message } from 'antd';
 import { fetchDatasourceOptions, testPanelBinding, type DatasourceOption } from '../api';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
 import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
@@ -57,6 +57,73 @@ const COMPONENT_LABEL: Record<ScenePanelComponent, string> = {
 
 /** 朝向快捷角度（度，绕 Y）：0=+Z 正面 / 90=右墙 / 180=背面 / 270=左墙 */
 const QUICK_YAWS = [0, 90, 180, 270];
+
+/**
+ * ★ S3.26 面板「子工具/模板」分类（对齐设计原型 `docs/展厅数据面板-真3D融合-设计原型` 的模板画廊）：
+ *   数据看板 = kpi/line/table/status（实时取数，最常用）
+ *   图片媒体 = image（静态海报/图）
+ *   视频屏   = video（**待组件接入**：manifest 白名单六处同步 + VideoTexture，下一批）
+ *   大屏模板 = 多块面板组合编排（模板大屏，下一批）
+ * 本表是「面板工具的子工具入口」单一真源：模板画廊分组、检查器选项、后续工具栏都从这里派生。
+ */
+const PANEL_TOOL_GROUPS: Array<{ id: string; label: string; hint: string }> = [
+  { id: 'dashboard', label: '数据看板', hint: '指标卡 / 趋势线 / 数据表格 / 状态条（实时取数）' },
+  { id: 'media-img', label: '图片海报', hint: '静态图片（本站路径或外链）' },
+  { id: 'media-video', label: '视频屏', hint: '视频屏（待组件接入）' },
+  { id: 'bigscreen', label: '大屏模板', hint: '多块面板组合的大屏编排（待接入）' },
+];
+
+/** 模板卡片的迷你示意图（纯 CSS/SVG，无新依赖）——让「套用模板」像选图一样直观 */
+function TemplatePreview({ component }: { component: ScenePanelComponent }) {
+  const box: React.CSSProperties = { height: 54, borderRadius: 6, background: '#0f172a', border: '1px solid #1e293b', padding: 8, display: 'flex', gap: 6, alignItems: 'flex-end', overflow: 'hidden' };
+  if (component === 'line') {
+    return (
+      <div style={box}>
+        <svg width="100%" height="100%" viewBox="0 0 120 40" preserveAspectRatio="none">
+          <polyline points="0,32 20,24 40,27 60,14 80,18 100,7 120,10" fill="none" stroke="#38d0ff" strokeWidth="2" />
+        </svg>
+      </div>
+    );
+  }
+  if (component === 'table') {
+    return (
+      <div style={{ ...box, flexDirection: 'column', gap: 4, alignItems: 'stretch' }}>
+        {[0, 1, 2].map((i) => (
+          <div key={i} style={{ display: 'flex', gap: 4 }}>
+            <span style={{ flex: 1, height: 6, background: '#1e3a5f', borderRadius: 3 }} />
+            <span style={{ width: 22, height: 6, background: '#38d0ff', opacity: 0.7, borderRadius: 3 }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (component === 'status') {
+    return (
+      <div style={{ ...box, flexDirection: 'column', gap: 5, alignItems: 'stretch', justifyContent: 'center' }}>
+        {['#3ddc97', '#ffd08a', '#8b98b8'].map((c) => (
+          <span key={c} style={{ height: 7, borderRadius: 4, background: c, opacity: 0.85 }} />
+        ))}
+      </div>
+    );
+  }
+  if (component === 'image') {
+    return (
+      <div style={{ ...box, alignItems: 'center', justifyContent: 'center' }}>
+        <span style={{ width: 40, height: 30, borderRadius: 4, background: 'linear-gradient(135deg,#1e3a5f,#38d0ff55)', border: '1px solid #38d0ff66' }} />
+      </div>
+    );
+  }
+  return (
+    <div style={{ ...box, alignItems: 'center', justifyContent: 'space-between' }}>
+      <span style={{ fontSize: 22, fontWeight: 700, color: '#8ff0c4', lineHeight: 1 }}>88</span>
+      <span style={{ display: 'flex', gap: 3, alignItems: 'flex-end' }}>
+        {[14, 22, 9, 18].map((h, i) => (
+          <span key={i} style={{ width: 6, height: h, background: '#38d0ff', opacity: 0.65, borderRadius: 2 }} />
+        ))}
+      </span>
+    </div>
+  );
+}
 
 /** 分组标题（图标 + 短字）：右栏的「秩序骨架」 */
 function Group({ icon, text }: { icon: React.ReactNode; text: string }) {
@@ -145,6 +212,17 @@ export function PanelInspector({
   };
 
   const tpl = tplId ? panelTemplateOf(tplId) : undefined;
+  /** ★ S3.26 模板库画廊开关（对齐原型「各式效果可调用模板」） */
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  /** 套用模板（Select 与画廊共用同一口子，单一真源） */
+  const applyTemplate = (id: string) => {
+    const next = panelTemplateOf(id);
+    if (!next) return;
+    const applied = applyTemplateToPanel(panel, next);
+    onPatch({ title: applied.title, component: applied.component, size: applied.size });
+    setTplId(id);
+    message.success(`已套用模板「${next.name}」`);
+  };
 
   return (
     <div className="sc-panel">
@@ -169,10 +247,10 @@ export function PanelInspector({
         {/* ── 内容：模板 / 标题 / 组件 / 尺寸 ── */}
         <Group icon={<AppstoreOutlined style={{ fontSize: 11 }} />} text="内容" />
         <div className="sc-field">
-          <Label text="模板" tip={`快速套用版式（共 ${PANEL_TEMPLATES.length} 个，按场景分组）；套用会覆盖标题/组件/尺寸`} />
+          <Label text="模板" tip={`快速套用版式（共 ${PANEL_TEMPLATES.length} 个，按场景分组）；套用会覆盖标题/组件/尺寸。也可点「模板库」按效果图挑选`} />
           <Select
             size="small"
-            style={{ width: '100%' }}
+            style={{ flex: 1, minWidth: 0 }}
             placeholder="快速套用版式"
             allowClear
             showSearch
@@ -185,20 +263,65 @@ export function PanelInspector({
                 value: t.id,
               })),
             }))}
-            onChange={(v) => {
-              if (!v) {
-                setTplId('');
-                return;
-              }
-              const next = panelTemplateOf(v);
-              if (!next) return;
-              const applied = applyTemplateToPanel(panel, next);
-              onPatch({ title: applied.title, component: applied.component, size: applied.size });
-              setTplId(v);
-              message.success(`已套用模板「${next.name}」`);
-            }}
+            onChange={(v) => (v ? applyTemplate(v) : setTplId(''))}
           />
+          <Button size="small" icon={<AppstoreOutlined />} onClick={() => setGalleryOpen(true)}>
+            模板库
+          </Button>
         </div>
+
+        {/* ★ S3.26 模板库画廊（对齐设计原型）：按「子工具分类」分组的卡片，点卡片即套用 */}
+        <Modal
+          title="模板库 · 点卡片套用"
+          open={galleryOpen}
+          onCancel={() => setGalleryOpen(false)}
+          footer={null}
+          width={760}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {PANEL_TOOL_GROUPS.map((g) => (
+              <div key={g.id}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>{g.label}</span>
+                  <span style={{ fontSize: 11, color: '#8c8c8c' }}>{g.hint}</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 10 }}>
+                  {g.id === 'dashboard'
+                    ? PANEL_TEMPLATES.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            applyTemplate(t.id);
+                            setGalleryOpen(false);
+                          }}
+                          style={{
+                            textAlign: 'left', cursor: 'pointer', padding: 8, borderRadius: 8,
+                            border: tplId === t.id ? '1px solid #3b82f6' : '1px solid #2b3244',
+                            background: tplId === t.id ? 'rgba(59,130,246,.10)' : '#141a26',
+                          }}
+                        >
+                          <TemplatePreview component={t.component} />
+                          <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600 }}>{t.name}</div>
+                          <div style={{ fontSize: 11, color: '#8c8c8c', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {TEMPLATE_CATEGORY_LABEL[t.category]}｜{t.note}
+                          </div>
+                        </button>
+                      ))
+                    : (
+                      <div style={{ gridColumn: '1 / -1', fontSize: 12, color: '#8c8c8c', padding: '10px 2px' }}>
+                        {g.id === 'media-img'
+                          ? '图片海报：把「组件」切到「图片」并在「图片」区填地址即可（模板套用后自动切换）'
+                          : g.id === 'media-video'
+                            ? '视频屏：组件待接入（需 manifest 白名单六处同步 + VideoTexture），下一批交付'
+                            : '大屏模板：多块面板组合编排（模板大屏），下一批交付'}
+                      </div>
+                    )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Modal>
         <div className="sc-field">
           <Label text="标题" tip="展厅现场大屏标题，可留空（面板仍显示数值）" />
           <Input

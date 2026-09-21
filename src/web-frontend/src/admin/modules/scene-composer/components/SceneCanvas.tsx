@@ -2614,6 +2614,13 @@ export function SceneCanvas({
           showControlsHint={false}
           enableClickFocus={false}
           autoRotate={false}
+          // ★ S3.25 真凶修复（"松开鼠标后底模跟着漂浮拉动"）：
+          //   编辑器把 1/2/3 用作「移动/旋转/缩放」，而 Viewer 默认也把 1/2/3 当
+          //   「轨道/飞行/步行」——快捷键冲突让 Viewer **静默切进飞行模式**（模式 UI 在编辑器里不可见），
+          //   于是 FlyControls 的 dragToLook 接管画布拖拽、残留输入每帧推相机：拖拽期被禁（拖时不动）、
+          //   松手恢复 ⇒ 相机立刻被拉走 = 用户看到的"底模跟着漂浮"（也解释了 1724mm/帧 与「未捕获写入方」）。
+          enableKeyboard={false}
+          cameraMode="orbit"
           backgroundColor="#111425"
           enableControls={tool === 'select' || tool === 'track'}
           height="100%"
