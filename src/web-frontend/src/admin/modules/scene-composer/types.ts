@@ -151,6 +151,8 @@ export function normalizeSceneDocument<
       return {
         ...it,
         transform: normalizeTransform(it.transform),
+        // ★ 动效归一（2026-09-24）：非法/越域参数回退缺省；无配置时**不下发键**（旧文档零负担）
+        motion: sanitizeMotion((it as { motion?: unknown }).motion),
         // ★ B3：价格/尺寸结构化归一（旧数据 price:'¥4,680' → 对象；specs 价格/尺寸行上收）
         info: normalizeInfo(it.info),
         notes: Array.isArray(rawNotes)
@@ -276,6 +278,185 @@ export interface CameraPose {
 }
 
 /** 商品实例 */
+/**
+ * ★ 实例动效（2026-09-24 用户定稿「商品可以以自己为中心 360° 旋转，相当于动态效果」）
+ *
+ * 命名空间设计：`spin`（turntable 自转）先落地，后续「颗粒化分解→整合」特效
+ * （`particles`）复用同一容器，避免以后再加一堆并列字段。
+ *
+ * 渲染契约（双端一致）：
+ *   · **动画是偏移，不写文档**——每帧由 `useInstanceMotion` 计算
+ *     `rotation[axis] = 文档基准角 + 累计角度`，文档/检查器/Gizmo 始终是唯一真源；
+ *   · 与 `transform.rotation`（度·XYZ）同轴叠加，因此拖动 Gizmo 改角度不会打架；
+ *   · 轴旋转中心 = 实例 wrapper 原点 = **视觉底面中心**（枢轴归一，2026-09-16）：
+ *     y 轴即"绕自身中轴转"；x/z 轴会绕底面中心翻滚（如需绕几何中心翻滚需另加枢轴偏移）。
+ */
+export interface InstanceSpin {
+  enabled: boolean;
+  /** 角速度（度/秒）：正=俯视逆时针；域 [-360, 360]，缺省 30 */
+  speedDegPerSec?: number;
+  /** 旋转轴，缺省 'y' */
+  axis?: 'x' | 'y' | 'z';
+  /** 启动延迟（毫秒）：进场 0~60s 后开始转，缺省 0 */
+  startDelayMs?: number;
+  /** 相位偏移（度）：多实例错开起始角度，缺省 0 */
+  phaseDeg?: number;
+  /**
+   * 触发方式（2026-09-24 用户定稿「默认关闭，点开哪个就触发播放」）：
+   *   'always'（缺省）= 进入即持续自转（展台常转）；
+   *   'click' = 默认**静止**，点击该商品（左栏卡片 / 画布商品 / 热点）才开始播放。
+   */
+  trigger?: 'always' | 'click';
+  /** 仅 click 有效：true = 触发后持续循环；false（缺省）= 播完 durationMs 后停住（终态回到初始朝向） */
+  loop?: boolean;
+  /** 仅 click + !loop 有效：单次播放时长（毫秒）；0/缺省 = **恰好一整圈**（360° ÷ 速度） */
+  durationMs?: number;
+}
+
+/**
+ * ★ 颗粒化特效（2026-09-24 P2a）：模型「分解 → 整合」点云特效，完成后可接力自转。
+ *
+ * 视觉契约：progress = sin(π·u)（u∈[0,1] 为单次周期）→ 0(实体)→1(全散)→0(归位)，
+ * 整合末段与原模型交叉接管（粒子归位后原模型重新可见），全程无黑帧无跳变。
+ *
+ * 格式支持：mesh 族（glb/gltf/stl/obj，以及以 THREE.Points 兜底加载的点云）；
+ * 高斯族（sog/spz/splat/ply-splat）走 P2b 的 SplatMesh.objectModifier 路线（另行实现）。
+ */
+export interface InstanceParticles {
+  enabled: boolean;
+  /**
+   * 触发方式：
+   *   'load'（缺省）= 进入场景自动播放一次；
+   *   'click' = 默认静止，点击该商品才开始播放（与自转共用同一触发令牌）；
+   *   'loop' = 循环播放（分解↔整合往返）。
+   */
+  trigger?: 'load' | 'click' | 'loop';
+  /** 单次周期时长（毫秒）：分解+整合往返总时长；域 [800, 20000]，缺省 2400 */
+  durationMs?: number;
+  /** 粒子数量：域 [1000, 60000]，缺省 12000（移动端自动减半） */
+  particleCount?: number;
+  /** 散开距离系数（× 模型高度）：域 [0.2, 4]，缺省 1.2 */
+  scatterScale?: number;
+}
+
+export interface InstanceMotion {
+  spin?: InstanceSpin;
+  particles?: InstanceParticles;
+}
+
+/** 自转参数归一（消费端兜底）：非法/越域值一律回退安全缺省，绝不产出 NaN */
+export function sanitizeSpin(raw: unknown): InstanceSpin | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const enabled = r.enabled === true;
+  const num = (v: unknown, dflt: number, lo: number, hi: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dflt;
+    return Math.min(hi, Math.max(lo, n));
+  };
+  const axis = r.axis === 'x' || r.axis === 'z' || r.axis === 'y' ? r.axis : 'y';
+  const spin: InstanceSpin = {
+    enabled,
+    speedDegPerSec: num(r.speedDegPerSec, 30, -360, 360),
+    axis,
+    startDelayMs: num(r.startDelayMs, 0, 0, 60000),
+    phaseDeg: num(r.phaseDeg, 0, -360, 360),
+    // ★ 触发方式（2026-09-24）：只认白名单值，其余一律回退 'always'（旧数据 = 常转，行为不变）
+    trigger: r.trigger === 'click' ? 'click' : 'always',
+    loop: r.loop === true,
+    durationMs: num(r.durationMs, 0, 0, 60000),
+  };
+  return spin;
+}
+
+/**
+ * 单次播放时长（毫秒）：
+ *   显式 durationMs > 0 用它；否则缺省 = **恰好一整圈**（|360 / 速度|），
+ *   这样「播完停住」的终态与初始朝向**视觉一致**（整圈 ≡ 0°），不会停在一个奇怪的角度。
+ *   速度为 0 时兜底 4000ms（避免除零 → Infinity）。
+ */
+export function spinDurationMs(spin?: InstanceSpin): number {
+  const explicit = spin?.durationMs ?? 0;
+  if (explicit > 0) return explicit;
+  const speed = Math.abs(spin?.speedDegPerSec ?? 30);
+  if (!Number.isFinite(speed) || speed < 1e-3) return 4000;
+  return (360 / speed) * 1000;
+}
+
+/** 颗粒特效归一（消费端兜底）：非对象 → undefined；越域值钳制；非法枚举回退缺省 */
+export function sanitizeParticles(raw: unknown): InstanceParticles | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown, dflt: number, lo: number, hi: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dflt;
+    return Math.min(hi, Math.max(lo, n));
+  };
+  const trigger = r.trigger === 'click' || r.trigger === 'loop' ? r.trigger : 'load';
+  const particles: InstanceParticles = {
+    enabled: r.enabled === true,
+    trigger,
+    durationMs: num(r.durationMs, 2400, 800, 20000),
+    particleCount: Math.round(num(r.particleCount, 12000, 1000, 60000)),
+    scatterScale: num(r.scatterScale, 1.2, 0.2, 4),
+  };
+  return particles;
+}
+
+/**
+ * 颗粒特效周期进度 → 视觉 progress（0=实体，1=全散）。
+ * 纯函数，三段非对称（2026-09-24 用户反馈「分解与整合不够自然」后重做）：
+ *   0 → 0.42 分解（ease-out：起手快，粒子"炸开"感）
+ *   0.42 → 0.52 悬停（全散停留一拍，读得清"分解完成"）
+ *   0.52 → 1 整合（ease-in-out：先慢后快再收，"聚拢归位"感）
+ * 对照旧实现 `sin(πu)`：对称、无悬停、起收速度一样 —— 观感机械。
+ */
+export function particleProgressAt(u: number): number {
+  const c = Math.min(1, Math.max(0, Number.isFinite(u) ? u : 0));
+  const DISSOLVE_END = 0.42;
+  const HOLD_END = 0.52;
+  if (c <= DISSOLVE_END) {
+    const t = c / DISSOLVE_END;
+    // ease-in-out：分解也要"看得见过程"——ease-out 压进 42% 区间会变成 0.2 秒瞬散（实测教训）
+    const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    return eased;
+  }
+  if (c <= HOLD_END) return 1;                // 全散悬停
+  const t = (c - HOLD_END) / (1 - HOLD_END);
+  const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // ease-in-out
+  return 1 - eased;                           // 归位
+}
+
+/** 实例动效归一：无配置返回 undefined（旧文档零负担，不产生空对象） */
+export function sanitizeMotion(raw: unknown): InstanceMotion | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const spin = sanitizeSpin((raw as Record<string, unknown>).spin);
+  const particles = sanitizeParticles((raw as Record<string, unknown>).particles);
+  if (!spin && !particles) return undefined;
+  return { ...(spin ? { spin } : {}), ...(particles ? { particles } : {}) };
+}
+
+/**
+ * 自转累计角度（度）——纯函数，便于单测与双端复用。
+ * 语义：未开启/未到启动延迟 → 0（保持文档基准角）；否则 `相位 + 速度 × (已过时间 − 延迟)`。
+ * 注意返回值不取模——由渲染层加到基准角后交给 Euler（自然支持连续增长/负速度反转）。
+ */
+export function spinAngleDeg(spin: InstanceSpin | undefined, elapsedMs: number): number {
+  if (!spin || !spin.enabled) return 0;
+  const delay = spin.startDelayMs ?? 0;
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || elapsedMs < delay) return 0;
+  const speed = spin.speedDegPerSec ?? 30;
+  const phase = spin.phaseDeg ?? 0;
+  let active = elapsedMs - delay;
+  // ★ 点击播放 + 不循环：播到「时长（缺省整圈）」即定格 —— 终态 = 相位（整圈等价），
+  //   不会停在半圈这类奇怪角度；循环模式（loop=true）与常转（always）不钳制。
+  if ((spin.trigger ?? 'always') === 'click' && spin.loop !== true) {
+    const cap = spinDurationMs(spin);
+    if (active > cap) active = cap;
+  }
+  return phase + (speed * active) / 1000;
+}
+
 export interface SceneInstance {
   /** 场景内唯一 id */
   instanceId: string;
@@ -284,6 +465,11 @@ export interface SceneInstance {
   /** 本场景内的别名（左栏标题） */
   alias: string;
   transform: InstanceTransform;
+  /**
+   * ★ 实例动效（2026-09-24）：自转等动态效果。可选——旧文档缺该键 = 无动效（零破坏）。
+   * 编辑与展示都不修改 transform，动效由渲染层逐帧叠加（详见 InstanceMotion 注释）。
+   */
+  motion?: InstanceMotion;
   fit: InstanceFit;
   /** 热点（3D 锚定）；未落点时为 null */
   hotspot: SceneHotspot | null;
@@ -1123,6 +1309,27 @@ export function checkSceneHealth(
     }
     if (inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
+    }
+  });
+
+  // ── 内容面板体检（2026-09-24）：面板是编排器标注体系的一等公民，
+  //    这两类问题前台表现为「白块 / 面板漂移消失」且无任何提示，必须发布前拦住。 ──
+  const panelIds = new Set(doc.instances.map((it) => it.instanceId));
+  (doc.panels ?? []).forEach((p, i) => {
+    const label = p.title?.trim() || `面板 ${i + 1}（${p.component}）`;
+    // ① 悬空挂载：面板指向已删除/不存在的实例 → 锚定失败，前台漂移或消失
+    if (p.instanceId && !panelIds.has(p.instanceId)) {
+      issues.push({
+        level: 'error',
+        message: `内容面板「${label}」挂载的商品已不存在，前台会漂移或消失——请在画布选中该面板重新指定位置或删除`,
+      });
+    }
+    // ② 媒体面板缺素材：海报/视频没有 resource → 前台显示空白块
+    if ((p.component === 'image' || p.component === 'video') && !p.binding?.resource?.trim()) {
+      issues.push({
+        level: 'error',
+        message: `${p.component === 'image' ? '海报' : '视频'}面板「${label}」还没上传素材，前台会显示空白块——请选中面板后补传资源`,
+      });
     }
   });
 

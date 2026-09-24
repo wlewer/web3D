@@ -118,6 +118,11 @@ export interface ManifestProduct {
    * 展厅把它作为 `entity_id` 透传取数。服务端只认快照内出现过的值（白名单）。
    */
   entityId?: string | null;
+  /**
+   * ★ 实例动效（2026-09-24）：自转等动态效果，与编排器 SceneInstance.motion 同构。
+   *   渲染由 useInstanceMotion 驱动（编辑器/展厅同一 hook）。旧快照无该键 = 无动效。
+   */
+  motion?: { spin?: { enabled: boolean; speedDegPerSec?: number; axis?: 'x' | 'y' | 'z'; startDelayMs?: number; phaseDeg?: number } };
   /** ★ 拍照海报（优先于 model.thumbnail 用于左栏卡片） */
   posterImage?: string | null;
   /** ★ 拍摄时的镜头坐标（点击左栏卡片 → 相机 flyTo 到此位置） */

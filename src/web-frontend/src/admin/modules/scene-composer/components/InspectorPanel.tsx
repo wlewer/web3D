@@ -8,10 +8,10 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
-import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
+import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Switch, Tabs, Tag, Tooltip, Upload, message } from 'antd';
+import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, PlayCircleOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelWorldAnchor, ROOM_SELECTION_ID, type NoteSignStyle, type Vec3 } from '../types';
+import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelWorldAnchor, ROOM_SELECTION_ID, type InstanceParticles, type InstanceSpin, type NoteSignStyle, type Vec3 } from '../types';
 import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle } from '@/showroom/noteSignLayout';
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
@@ -77,6 +77,7 @@ export function InspectorPanel({
   selectedPanelId,
   sensLevel,
   onSensLevelChange,
+  onPreviewMotion,
 }: {
   onToolChange: (t: CanvasTool) => void;
   viewerRef: React.RefObject<Base3DViewerRef>;
@@ -93,8 +94,10 @@ export function InspectorPanel({
   /** ★ 视角速度（编辑器偏好，透传 RoomPanel「默认机位」；2026-09-21 用户要入口在默认机位） */
   sensLevel?: 'low' | 'mid' | 'high';
   onSensLevelChange?: (v: 'low' | 'mid' | 'high') => void;
+  /** ★ 动效试播（2026-09-24）：click 触发模式的实例，点一下在编辑器里预演一次 */
+  onPreviewMotion?: (instanceId: string) => void;
 }) {
-  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel } = useComposer();
+  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, updateMotion, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel } = useComposer();
   /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
   const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
   /** ★ 正在上传配图的标注 id（防重复点击竞态 + 按钮 loading 态） */
@@ -227,6 +230,24 @@ export function InspectorPanel({
     updateTransform(selected.instanceId, { scale: Number(scale.toFixed(4)) });
     updateFit(selected.instanceId, { autoScaled: true });
     message.success(`已按 ${selected.fit.realHeightMm}mm 反推缩放 = ${scale.toFixed(4)}（原始高 ${originalH.toFixed(3)}m）`);
+  };
+
+  /**
+   * ★ 动效·自转参数局部更新（2026-09-24）：
+   *   合并式 patch（只改一项不动其余），落库前由 store→normalizeSceneDocument 的 sanitizeMotion
+   *   统一钳制（速度域 ±360、延迟 ≤60s）——UI 只做引导，不作为唯一防线。
+   */
+  const patchSpin = (patch: Partial<InstanceSpin>) => {
+    if (!selected) return;
+    const cur: InstanceSpin = selected.motion?.spin ?? { enabled: true, speedDegPerSec: 30, axis: 'y', startDelayMs: 0, phaseDeg: 0 };
+    updateMotion(selected.instanceId, { spin: { ...cur, ...patch } });
+  };
+
+  /** ★ 动效·颗粒特效参数局部更新（P2a）：合并式 patch，归一同上 */
+  const patchParticles = (patch: Partial<InstanceParticles>) => {
+    if (!selected) return;
+    const cur = selected.motion?.particles ?? { enabled: true, trigger: 'load' as const, durationMs: 2400, particleCount: 12000, scatterScale: 1.2 };
+    updateMotion(selected.instanceId, { spin: selected.motion?.spin, particles: { ...cur, ...patch } });
   };
 
   /** ★ 拍照海报：截取当前画布（隐藏 Gizmo）+ 压缩 + 记录镜头坐标 */
@@ -451,6 +472,231 @@ export function InspectorPanel({
                     重置变换
                   </Button>
                 </Space>
+
+                {/* ★ 动效 · 自转（2026-09-24 用户定稿「商品以自己为中心 360° 旋转」）：
+                    参数落文档 → 编辑器预览与展厅发布同源；渲染层逐帧叠加角度偏移，从不改写 transform。
+                    旋转中心 = wrapper 原点 = 视觉底面中心（枢轴归一）→ Y 轴即绕自身中轴。
+                    注意：文本不做逐字动画描述，仅一行提示；后续「颗粒化分解→整合」复用同一 motion 命名空间。 */}
+                <div className="sc-field" style={{ marginTop: 4 }}>
+                  <label>动效</label>
+                  <Space size={6}>
+                    <Switch
+                      size="small"
+                      checked={selected.motion?.spin?.enabled === true}
+                      onChange={(on) =>
+                        on
+                          ? patchSpin({ enabled: true })
+                          : updateMotion(selected.instanceId, undefined)
+                      }
+                    />
+                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>自转</span>
+                    <Tooltip title="开启后商品在编辑器与展厅里持续绕自身中轴旋转（展品转台效果）。参数随场景保存、发布后同样生效；不写进摆放角度，撤销/Gizmo 不受影响。">
+                      <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    </Tooltip>
+                  </Space>
+                </div>
+                {selected.motion?.spin?.enabled === true && (
+                  <>
+                    <div className="sc-field">
+                      <label>速度</label>
+                      <InputNumber
+                        size="small"
+                        controls={false}
+                        className="sc-field__grow"
+                        min={-360}
+                        max={360}
+                        step={5}
+                        value={selected.motion.spin.speedDegPerSec ?? 30}
+                        onChange={(v) => patchSpin({ speedDegPerSec: Number(v ?? 30) })}
+                        addonAfter="°/秒"
+                      />
+                      <Tooltip title="正=俯视逆时针，负=反向。30°/秒 ≈ 12 秒一圈（展品转台常见速度）；快过 90°/秒 会看不清细节。">
+                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                      </Tooltip>
+                    </div>
+                    <div className="sc-field">
+                      <label>转轴</label>
+                      <Segmented
+                        size="small"
+                        value={selected.motion.spin.axis ?? 'y'}
+                        options={[
+                          { label: 'Y 中轴', value: 'y' },
+                          { label: 'X', value: 'x' },
+                          { label: 'Z', value: 'z' },
+                        ]}
+                        onChange={(v) => patchSpin({ axis: v as InstanceSpin['axis'] })}
+                      />
+                    </div>
+                    <div className="sc-field">
+                      <label>触发</label>
+                      <Segmented
+                        size="small"
+                        value={selected.motion.spin.trigger ?? 'always'}
+                        options={[
+                          { label: '常转', value: 'always' },
+                          { label: '点击播放', value: 'click' },
+                        ]}
+                        onChange={(v) => patchSpin({ trigger: v as InstanceSpin['trigger'] })}
+                      />
+                      <Tooltip title="常转 = 进入展厅一直转；点击播放 = 默认静止，观众点这件商品（左栏卡片/画布商品/热点）才开始转。">
+                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                      </Tooltip>
+                    </div>
+                    {(selected.motion.spin.trigger ?? 'always') === 'click' && (
+                      <>
+                        <div className="sc-field">
+                          <label>循环</label>
+                          <Space size={6}>
+                            <Switch
+                              size="small"
+                              checked={selected.motion.spin.loop === true}
+                              onChange={(on) => patchSpin({ loop: on })}
+                            />
+                            <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                              {selected.motion.spin.loop === true ? '触发后持续转' : '播完一轮停住'}
+                            </span>
+                          </Space>
+                        </div>
+                        {selected.motion.spin.loop !== true && (
+                          <div className="sc-field">
+                            <label>时长</label>
+                            <InputNumber
+                              size="small"
+                              controls={false}
+                              className="sc-field__grow"
+                              min={0}
+                              max={60000}
+                              step={500}
+                              value={selected.motion.spin.durationMs ?? 0}
+                              onChange={(v) => patchSpin({ durationMs: Number(v ?? 0) })}
+                              addonAfter="毫秒"
+                            />
+                            <Tooltip title="单次播放多久；填 0 = 恰好转一整圈（终态与初始朝向一致，不会停在奇怪角度）。">
+                              <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                            </Tooltip>
+                          </div>
+                        )}
+                        <div className="sc-field">
+                          <label>试播</label>
+                          <Button
+                            size="small"
+                            icon={<PlayCircleOutlined />}
+                            onClick={() => onPreviewMotion?.(selected.instanceId)}
+                          >
+                            在画布预演一次
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                    <div className="sc-field">
+                      <label>延迟</label>
+                      <InputNumber
+                        size="small"
+                        controls={false}
+                        className="sc-field__grow"
+                        min={0}
+                        max={60000}
+                        step={500}
+                        value={selected.motion.spin.startDelayMs ?? 0}
+                        onChange={(v) => patchSpin({ startDelayMs: Number(v ?? 0) })}
+                        addonAfter="毫秒"
+                      />
+                      <Tooltip title="开始转之前等多久（0 = 立即）。点击播放模式下 = 点下去到开始转的间隔；有颗粒特效时 = 特效播完到开始转的间隔。">
+                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                      </Tooltip>
+                    </div>
+
+                    {/* ★ 颗粒化特效（P2a）：分解→整合点云，播完自动接力自转。mesh 族（glb/gltf/stl/obj） */}
+                    <div className="sc-field" style={{ marginTop: 2 }}>
+                      <label>颗粒</label>
+                      <Space size={6}>
+                        <Switch
+                          size="small"
+                          checked={selected.motion.particles?.enabled === true}
+                          onChange={(on) => patchParticles({ enabled: on })}
+                        />
+                        <span style={{ fontSize: 12, color: '#8c8c8c' }}>分解→整合</span>
+                        <Tooltip title="把模型表面采样成粒子：播放时模型散成点云再聚合复原，播完自动接力自转。mesh 类模型（GLB/GLTF/STL/OBJ）支持；高斯模型（SOG/SPZ/PLY）暂不支持。">
+                          <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                        </Tooltip>
+                      </Space>
+                    </div>
+                    {selected.motion.particles?.enabled === true && (
+                      <>
+                        <div className="sc-field">
+                          <label>触发</label>
+                          <Segmented
+                            size="small"
+                            value={selected.motion.particles.trigger ?? 'load'}
+                            options={[
+                              { label: '进场', value: 'load' },
+                              { label: '点击', value: 'click' },
+                              { label: '循环', value: 'loop' },
+                            ]}
+                            onChange={(v) => patchParticles({ trigger: v as 'load' | 'click' | 'loop' })}
+                          />
+                        </div>
+                        <div className="sc-field">
+                          <label>周期</label>
+                          <InputNumber
+                            size="small"
+                            controls={false}
+                            className="sc-field__grow"
+                            min={800}
+                            max={20000}
+                            step={200}
+                            value={selected.motion.particles.durationMs ?? 2400}
+                            onChange={(v) => patchParticles({ durationMs: Number(v ?? 2400) })}
+                            addonAfter="毫秒"
+                          />
+                          <Tooltip title="分解→整合一个来回的总时长。">
+                            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                          </Tooltip>
+                        </div>
+                        <div className="sc-field">
+                          <label>粒子</label>
+                          <InputNumber
+                            size="small"
+                            controls={false}
+                            className="sc-field__grow"
+                            min={1000}
+                            max={60000}
+                            step={1000}
+                            value={selected.motion.particles.particleCount ?? 12000}
+                            onChange={(v) => patchParticles({ particleCount: Number(v ?? 12000) })}
+                            addonAfter="颗"
+                          />
+                          <Tooltip title="粒子数量（按表面积加权采样）。越多越细腻、越吃性能；手机端自动减半。">
+                            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                          </Tooltip>
+                        </div>
+                        <div className="sc-field">
+                          <label>散开</label>
+                          <InputNumber
+                            size="small"
+                            controls={false}
+                            className="sc-field__grow"
+                            min={0.2}
+                            max={4}
+                            step={0.1}
+                            value={selected.motion.particles.scatterScale ?? 1.2}
+                            onChange={(v) => patchParticles({ scatterScale: Number(v ?? 1.2) })}
+                            addonAfter="× 高度"
+                          />
+                        </div>
+                        {(selected.motion.particles.trigger ?? 'load') === 'click' && (
+                          <div className="sc-hint" style={{ fontSize: 12, color: '#8c8c8c' }}>
+                            点击触发：用上面的「试播」预演（展厅里观众点这件商品时播放）。
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    <div className="sc-hint" style={{ fontSize: 12, color: '#8c8c8c' }}>
+                      绕自身中轴自转（展品转台效果）。发布后展厅同样生效；手机端自动降到 30fps，页面切后台或画布滚出视口会自动暂停。
+                    </div>
+                  </>
+                )}
               </>
             ),
           },

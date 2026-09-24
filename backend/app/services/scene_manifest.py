@@ -187,6 +187,14 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
         "notes": [],
     }
 
+    # ★ 实例动效（2026-09-24）：自转等动态效果原样透传。
+    #   发布快照是**显式白名单**（漏加即静默丢字段），故新动效字段必须在此显式出键；
+    #   合法性由前端 sanitizeMotion 归一后落库——此处只"有则透传、无则不出键"，
+    #   保证无动效实例的旧快照形态零变化。
+    _motion = instance.get("motion")
+    if isinstance(_motion, dict) and _motion:
+        product["motion"] = _motion
+
     # ★ 商品 ↔ 业务实体（2026-09-19 S3.5 实体下钻）：运营在「运营信息」填写的实体 ID
     #   （设备编号等）随快照固化 —— 匿名面板取数只接受**快照内出现过的 entityId**。
     #   非法字符不进快照（与取数同一白名单判据），前端也不会把它发出去。

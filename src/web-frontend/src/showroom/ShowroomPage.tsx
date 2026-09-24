@@ -21,6 +21,8 @@ import { Spin, message } from 'antd';
 import * as THREE from 'three';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useSceneInstances } from '@/admin/modules/scene-composer/hooks/useSceneInstances';
+// ★ 实例动效（2026-09-24 P1 自转）：与编辑器画布共用同一驱动，保证「编辑所见 = 发布所得」
+import { useInstanceMotion } from '@/admin/modules/scene-composer/hooks/useInstanceMotion';
 import { useHotspotProjection } from '@/admin/modules/scene-composer/hooks/useHotspotProjection';
 import { isStreamInstance } from '@/admin/modules/scene-composer/format';
 import { normalizeBadgeSize, normalizeNoteSignFont, normalizeNoteSignStyle } from './noteSignLayout';   // 展签形态/大小归一（含历史值）
@@ -390,6 +392,8 @@ export function ShowroomPage() {
           summary: p.info?.summary ?? '',
         },
         posterImage: p.posterImage ?? null,
+        // ★ 实例动效（2026-09-24）：自转等动态效果原样透传（本 memo 是字段级重建，漏一行 = 丢字段）
+        motion: p.motion,
         shotCamera: p.shotCamera ? { id: `shot-${p.productKey}`, label: `${p.alias} 拍摄机位`, ...p.shotCamera } : null,
         // ★ 商品 ↔ 业务实体（S3.5）：本 memo 是字段级重建，**漏一行就等于丢字段** ——
         //   丢了它，展厅点商品时 selectedEntityId 恒 undefined，下钻静默失效（面板永远默认作用域）。
@@ -416,6 +420,37 @@ export function ShowroomPage() {
     setFailedModels({});
   }, [sceneId]);
 
+  /**
+   * ★ 实例动效（2026-09-24 P1 自转）：商品以自身为中心 360° 旋转。
+   *   与编辑器同一 hook（编辑所见 = 发布所得）；页面隐藏/舞台滚出视口自动暂停；
+   *   移动端（粗指针或窄屏）降到 30fps —— 3DGS 场景持续渲染代价真实，护栏不是可选优化。
+   */
+  /**
+   * ★ 动效触发令牌（2026-09-24 用户定稿「默认关闭，点开哪个就触发播放」）：
+   *   递增 = 让该商品的 click 触发动效从头播一次（再点重播）。
+   *   触发点：① 观众点商品（卡片/画布/热点，均走 select）；② 巡航轮到该商品（自动导览 = 自动"点开"）。
+   */
+  const [playTokens, setPlayTokens] = useState<Record<string, number>>({});
+  const triggerMotion = useCallback((key: string | null | undefined) => {
+    if (!key) return;
+    setPlayTokens((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
+  }, []);
+
+  const motionMaxFps = useMemo(() => {
+    if (typeof window === 'undefined') return 60;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    return coarse || window.innerWidth < 900 ? 30 : 60;
+  }, []);
+  useInstanceMotion({
+    viewerRef,
+    ready,
+    instances,
+    getObject3D,
+    maxFps: motionMaxFps,
+    containerRef: stageRef,
+    playTokens,
+  });
+
   /** 失败清单（带可读别名），供舞台提示展示 */
   const failedList = useMemo(
     () =>
@@ -433,6 +468,7 @@ export function ShowroomPage() {
   const select = useCallback(
     (key: string | null, fly = true) => {
       setSelectedKey(key);
+      triggerMotion(key);   // ★ 点中即播放该商品的点击态动效（常转实例不受影响）
       if (key && fly) {
         const p = products.find((x) => x.productKey === key);
         // ★ 飞达距离与「环绕距离」取齐：环绕时不再跳变
@@ -571,6 +607,7 @@ export function ShowroomPage() {
       st.orbitIdx = curIdx;
       const p = cruiseSeq[curIdx];
       setSelectedKey(p.productKey);
+      triggerMotion(p.productKey);   // ★ 自动导览轮到该商品 = 自动"点开"，同样播放
       // ★ 飞达距离与「环绕距离」取齐（配置了环绕距离时，飞达即站位、环绕不跳变）
       flyToProduct(viewerRef.current, camRef.current, p, cruiseCfg?.orbitDistance);
       setPlaying();

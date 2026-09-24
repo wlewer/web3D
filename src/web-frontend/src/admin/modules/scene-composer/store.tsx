@@ -13,7 +13,7 @@
  * @date 2026-09-11
  */
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel } from './types';
+import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceMotion, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel } from './types';
 import { cameraPoseFromModel, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
 import { useAutoSave, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
@@ -72,6 +72,12 @@ interface ComposerApi {
   updateFit: (instanceId: string, patch: Partial<SceneInstance['fit']>) => void;
   updateInfo: (instanceId: string, patch: Partial<SceneInfo>) => void;
   updateAlias: (instanceId: string, alias: string) => void;
+  /**
+   * ★ 实例动效（2026-09-24）：整体替换 motion。
+   *   传 undefined = 清除动效（**删键**而非写 undefined，文档保持干净）；
+   *   参数经 `sanitizeMotion` 归一后落库（非法值一律回退缺省）。
+   */
+  updateMotion: (instanceId: string, motion: InstanceMotion | undefined) => void;
   /** ★ 设置拍照海报 + 镜头坐标（配对更新） */
   setPoster: (instanceId: string, posterImage: string | null, shotCamera: CameraPose | null) => void;
   // ── 数据面板 CRUD（S2）：面板是**文档级实体**（与实例解耦），全部走 commit 进撤销栈 ──
@@ -390,6 +396,14 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       updateInfo: (instanceId, patch) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, info: { ...it.info, ...patch } }))),
       updateAlias: (instanceId, alias) => commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, alias }))),
+      // ★ 实例动效（2026-09-24）：清除时删键（不留 `motion: undefined` 脏键，JSON 化后文档干净）
+      updateMotion: (instanceId, motion) =>
+        commit((d) => mapInstance(d, instanceId, (it) => {
+          const next: SceneInstance = { ...it };
+          if (motion) next.motion = motion;
+          else delete next.motion;
+          return next;
+        })),
       setPoster: (instanceId, posterImage, shotCamera) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, posterImage, shotCamera }))),
       // ★ 数据面板 CRUD（S2）：数组一律**换新引用**（禁止 push 原地改），usePanelSurfaces 靠引用变化跟随

@@ -45,10 +45,6 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/annotation-editor': React.lazy(() => import('../../../components/3d/annotations/editor/AnnotationEditorApp').then(m => ({ default: m.AnnotationEditorApp }))),
   // ★ 展厅场景编排器（规格 D1：独立编排器页；产出 SceneManifest v3，前台三栏展厅即其消费端）
   '/admin/scene-composer': React.lazy(() => import('../../modules/scene-composer').then(m => ({ default: m.SceneComposerPage }))),
-  // ★ 标注编辑器 V2 Demo（界面与架构重构设计稿的落地验证；与老入口 /admin/annotation-editor 并存）
-  //   设计稿：docs/02-设计文档/标注编辑器界面与架构重构设计方案-v1.0.md
-  //   无需 nav_menus 行即可访问（按 pathname 精确匹配渲染）
-  '/admin/annotation-editor-v2': React.lazy(() => import('../../modules/annotation-editor-v2').then(m => ({ default: m.AnnotationEditorV2Page }))),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）

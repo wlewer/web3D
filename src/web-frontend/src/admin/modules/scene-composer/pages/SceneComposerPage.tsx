@@ -107,6 +107,8 @@ function ComposerShell() {
   const previewPathRef = useRef<(() => void) | null>(null);
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView，工具栏「视角」按钮调用 */
   const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
+  /** ★ 动效试播（2026-09-24）：SceneCanvas 注册，右栏「动效 → 试播」调用（click 触发预览） */
+  const motionPreviewRef = useRef<((instanceId: string) => void) | null>(null);
   /** ★ 选中航点 id（受控提升）：轨道选项栏「删除选中航点」可用性由它决定 */
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
   /**
@@ -519,6 +521,7 @@ function ComposerShell() {
               selectedPanelId={selectedPanelId}
               onSelectedPanelIdChange={setSelectedPanelId}
               viewPresetRef={viewPresetRef}
+              motionPreviewRef={motionPreviewRef}
             />
           </main>
 
@@ -543,6 +546,7 @@ function ComposerShell() {
                 selectedPanelId={selectedPanelId}
                 sensLevel={editor.sensLevel}
                 onSensLevelChange={(v) => updateEditor({ sensLevel: v })}
+                onPreviewMotion={(instanceId) => motionPreviewRef.current?.(instanceId)}
               />
             </div>
           </aside>

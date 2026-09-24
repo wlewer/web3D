@@ -47,6 +47,7 @@ const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [nu
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
 import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
+import { useInstanceMotion } from '../hooks/useInstanceMotion';
 import { usePanelSurfaces } from '../hooks/usePanelSurfaces';
 import { useNoteSigns } from '../hooks/useNoteSigns';
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
@@ -204,6 +205,7 @@ export function SceneCanvas({
   topView,
   onTopViewChange,
   previewPathRef,
+  motionPreviewRef,
   pendingDropPoint,
   onPickPlacement,
   onClearPlacement,
@@ -233,6 +235,11 @@ export function SceneCanvas({
   onTopViewChange: (v: boolean) => void;
   /** ★ 轨道巡航预览：由 SceneCanvas 注册，RoomPanel「预览巡航」调用（沿航点轨迹走一遍） */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /**
+   * ★ 动效试播（2026-09-24）：由 SceneCanvas 注册，右栏「动效 → 试播」调用。
+   *   对 `trigger:'click'` 的实例递增播放令牌 = 在编辑器里预览"点一下开始转"的效果。
+   */
+  motionPreviewRef?: React.MutableRefObject<((instanceId: string) => void) | null>;
   /** ★ 落点预览标记（用户已点选的「新商品落点」世界坐标）；null=未设定 */
   pendingDropPoint?: Vec3 | null;
   /** ★ 落点模式点击画布 → 回传世界坐标（SceneComposerPage 暂存为草稿落点） */
@@ -453,6 +460,32 @@ export function SceneCanvas({
     onModelMetrics: handleModelMetrics,
     onError: (id, msg) => setErrors((e) => ({ ...e, [id]: msg })),
     onPivotFix: handlePivotFix,
+  });
+
+  // ★ 实例动效（2026-09-24 P1 自转）：编辑器即所见即所得——与展厅同一 hook 驱动。
+  //   30fps 上限（编辑期省电，3DGS 持续渲染代价真实）；离屏自动暂停；Gizmo 拖拽期间让位
+  //   （draggingRef 由实例 TC 逐帧写入，动效必须停手否则两边打架）。
+  // ★ 动效试播令牌（2026-09-24）：递增 = 从头播放一次（trigger:'click' 的实例用它预览）
+  const [playTokens, setPlayTokens] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!motionPreviewRef) return;
+    motionPreviewRef.current = (instanceId: string) => {
+      setPlayTokens((prev) => ({ ...prev, [instanceId]: (prev[instanceId] ?? 0) + 1 }));
+    };
+    return () => { motionPreviewRef.current = null; };
+  }, [motionPreviewRef]);
+
+  //   ★ 注意 instances 传 `doc.instances`（而非 stableInstances）：后者稳定性 key 只比
+  //     id/url/transform/format —— 改速度/转轴/触发方式不会换引用，动效参数会"改了不生效"。
+  useInstanceMotion({
+    viewerRef,
+    ready,
+    instances: doc.instances,
+    getObject3D,
+    maxFps: 30,
+    containerRef: stageRef,
+    pausedRef: draggingRef,
+    playTokens,
   });
 
   // ★ 投影用完整世界矩阵（含资产基准校正）——与锚点采集 worldToLocal 同源，标注才不偏位

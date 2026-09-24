@@ -27,9 +27,10 @@ const LazyShowcasePage = lazy(() =>
 );
 
 // ★ 3DGS 空间展厅（前台三栏消费端，E3）- 懒加载
-/** ★ 标注编辑器 V2（界面与架构重构 Demo）：独立模块，与老入口并存互不影响 */
-const LazyAnnotationEditorV2 = lazy(() =>
-  import('./admin/modules/annotation-editor-v2').then((mod) => ({ default: mod.AnnotationEditorV2Page })),
+
+// ★ Spark 2.x LoD 验证 Demo（独立页，零侵入主链路；验证达标后主链路才切 lod/paged 新 API）
+const LazySparkLodDemo = lazy(() =>
+  import('./pages/Test/SparkLodDemo').then((mod) => ({ default: mod.default })),
 );
 
 const LazyShowroomPage = lazy(() =>
@@ -216,9 +217,8 @@ function AppContent() {
     if (path === '/' || path === '') return 'home';
     if (path === '/test/week2-components-test') return 'week2-components-test';
     if (path === '/test/annotation-editor-demo') return 'annotation-editor-demo';
+    if (path === '/test/spark-lod-demo') return 'spark-lod-demo';
     if (path === '/annotation-editor') return 'annotation-editor';
-    // ★ 标注编辑器 V2（界面与架构重构 Demo：/admin/annotation-editor-v2）
-    if (path === '/admin/annotation-editor-v2') return 'annotation-editor-v2';
     if (path === '/studio/park-overview') return 'park-overview-studio';
     if (path === '/upload') return 'upload';
     if (path === '/editor/spark') return 'spark-editor';
@@ -313,8 +313,8 @@ function AppContent() {
       'showroom': '/showroom',
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
+      'spark-lod-demo': '/test/spark-lod-demo',
       'annotation-editor': '/annotation-editor',
-      'annotation-editor-v2': '/admin/annotation-editor-v2',
       'park-overview-studio': '/studio/park-overview',
       'upload': '/upload',
       'spark-editor': '/editor/spark',
@@ -341,8 +341,8 @@ function AppContent() {
       'splat-editor': '/app/supersplat',
       'week2-components-test': '/test/week2-components-test',
       'annotation-editor-demo': '/test/annotation-editor-demo',
+      'spark-lod-demo': '/test/spark-lod-demo',
       'annotation-editor': '/annotation-editor',
-      'annotation-editor-v2': '/admin/annotation-editor-v2',
       'park-overview-studio': '/studio/park-overview',
       'streamed-sog-lab': '/app/streamed-sog/',
     };
@@ -439,7 +439,7 @@ function AppContent() {
     }
 
     // navItems 已加载但当前页面没有匹配的导航项 → 显示"未找到页面"（硬编码页面除外）
-    const KNOWN_HARDCODED_PAGES = ['showcase', 'showroom', 'space-halls', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'annotation-editor', 'annotation-editor-v2', 'park-overview-studio', 'streamed-sog-lab', 'view-model'];
+    const KNOWN_HARDCODED_PAGES = ['showcase', 'showroom', 'space-halls', 'supersplat-gallery', 'book', 'spark-editor', 'splat-editor', 'week2-components-test', 'annotation-editor-demo', 'spark-lod-demo', 'annotation-editor', 'park-overview-studio', 'streamed-sog-lab', 'view-model'];
     if (navItems && navItems.length > 0 && !currentNavMenuItem && !KNOWN_HARDCODED_PAGES.includes(currentPage)) {
       return (
         <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
@@ -474,9 +474,13 @@ function AppContent() {
       {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
       {currentPage === 'annotation-editor-demo' && <AnnotationEditorDemo />}
+      {/* ★ Spark 2.x LoD 验证 Demo：独立分包，验证「先轮廓后清晰」真实效果 */}
+      {currentPage === 'spark-lod-demo' && (
+        <Suspense fallback={<div style={{ padding: '4rem', textAlign: 'center' }}>LoD Demo 加载中…</div>}>
+          <LazySparkLodDemo />
+        </Suspense>
+      )}
       {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
-      {/* ★ 标注编辑器 V2 Demo：不依赖后台菜单配置，直接访问 /admin/annotation-editor-v2 */}
-      {currentPage === 'annotation-editor-v2' && <LazyAnnotationEditorV2 pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
       {currentPage === 'park-overview-studio' && <ParkOverviewStudioPage />}
       {currentPage === 'view-model' && <PublishedViewerPage />}
       {currentPage === 'upload' && <UploadPage />}

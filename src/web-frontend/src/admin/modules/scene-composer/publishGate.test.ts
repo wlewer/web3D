@@ -13,7 +13,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { checkSceneHealth, createEmptyScene, createInstance, publishGate } from './types';
-import type { CameraPose, ModelRef, RoomRef, SceneDocument, SceneHotspot } from './types';
+import type { CameraPose, ModelRef, RoomRef, SceneDocument, SceneHotspot, ScenePanel } from './types';
 
 const roomModel: ModelRef = { modelId: 'room-1', name: '茶馆底模', url: 'http://x/room.sog', format: 'sog' };
 const goodsModel: ModelRef = { modelId: 'm-1', name: '毛绒标志', url: 'http://x/toy.spz', format: 'spz' };
@@ -79,5 +79,55 @@ describe('publishGate（发布前闸门）', () => {
     const all = [...g.blocking, ...g.risks].join();
     expect(all).not.toContain('副标题');
     expect(all).not.toContain('真实高度');
+  });
+});
+
+/**
+ * 内容面板体检（2026-09-24）——面板是编排器标注体系的一等公民，
+ * 这两类问题前台表现为「白块 / 面板漂移消失」。★ 均为**前端独有判据**（服务端
+ * validate_for_publish 无面板判据）→ 只进 risks 不进 blocking，
+ * 否则会拦下服务端本可发布的场景（与「引用已删模型」同一条铁律，见测试②）。
+ */
+describe('内容面板体检（checkSceneHealth）', () => {
+  const panel = (over: Partial<ScenePanel>): ScenePanel => ({
+    id: 'pnl-1',
+    instanceId: null,
+    anchor: [0, 1.5, 0],
+    size: { w: 0.66, h: 0.4 },
+    component: 'image',
+    binding: { datasourceId: '', fields: [], refreshMs: 5000, resource: 'http://x/poster.jpg' },
+    ...over,
+  });
+  const emptyBinding = { datasourceId: '', fields: [], refreshMs: 5000 };
+
+  it('海报面板缺素材 → error 进 risks（前台白块）', () => {
+    const doc = readyDoc();
+    doc.panels = [panel({ title: '入口海报', binding: emptyBinding })];
+    const g = gateOf(doc);
+    expect(g.blocking).toEqual([]);
+    expect(g.risks.join()).toContain('还没上传素材');
+  });
+
+  it('视频面板缺素材 → error 进 risks（前台黑块）', () => {
+    const doc = readyDoc();
+    doc.panels = [panel({ component: 'video', binding: emptyBinding })];
+    expect(gateOf(doc).risks.join()).toContain('还没上传素材');
+  });
+
+  it('面板挂载已删除的实例 → error 进 risks（悬空漂移/消失）', () => {
+    const doc = readyDoc();
+    doc.panels = [panel({ title: '旧面板', instanceId: 'inst-gone' })];
+    expect(gateOf(doc).risks.join()).toContain('已不存在');
+  });
+
+  it('素材齐全 + 挂载有效 → 无面板告警；展签（sign）组件不要求 resource', () => {
+    const doc = readyDoc();
+    doc.panels = [
+      panel({ title: '入口海报' }),
+      panel({ title: '欢迎展签', component: 'sign', text: '欢迎光临', binding: emptyBinding }),
+    ];
+    const g = gateOf(doc);
+    expect(g.blocking).toEqual([]);
+    expect(g.risks.join()).not.toContain('面板');
   });
 });

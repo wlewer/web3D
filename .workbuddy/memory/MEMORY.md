@@ -38,8 +38,24 @@
 - `camera_params` 同列四种形状，解析唯一在 `src/utils/cameraParams.parseCameraConfig`（不可二次发明）。选底模必须采纳模型自带机位为 `room.defaultCamera`（handlePick + store.hydrate 两处）。
 - ★ 场景快照字段不是真源：新增字段靠 `store.syncModelRefs` 对账补齐（含底模 cameraParams）；底模**不同步 url/format**（会 remount 重载全空间）。
 - TS/vitest 在**根 node_modules**：`node node_modules/typescript/bin/tsc -b src/web-frontend --noEmit`；`node node_modules/vitest/vitest.mjs run [路径]`。
-- ★★ vitest 跑法（2026-09-17 纠正）：**仓库根已补 `vitest.config.ts`**（alias 指向 web-frontend 源码 + three 指根 node_modules；改 alias 必须与 `src/web-frontend/vitest.config.ts` 双副本同步）。此前从根跑**没有任何配置被加载** → `@/` 全部解析失败，被长期误判为"预存失败"；**现全量 34 suite / 259 tests 全绿，任何失败都是真失败**，不许再说"预存"。
+- ★★ vitest 跑法（2026-09-17 纠正）：**仓库根已补 `vitest.config.ts`**（alias 指向 web-frontend 源码 + three 指根 node_modules；改 alias 必须与 `src/web-frontend/vitest.config.ts` 双副本同步）。此前从根跑**没有任何配置被加载** → `@/` 全部解析失败，被长期误判为"预存失败"；**现全量 34 suite / 259 tests 全绿，任何失败都是真失败**，不许再说"预存"。**根目录清理必须白名单化**——09-24 该文件曾被当垃圾删掉导致测试再度全红。
 - 本机 Git Bash shim 损坏 → 一律 PowerShell（stdout 不回显 → 重定向文件再 Read；命令禁字面 `%`）。沙箱 safe-delete 会拦 PowerShell `Remove-Item`（fail-closed，删不掉），**改用 python `os.remove` 可正常删除**（已验证一次清空 22 个临时文件）。
+
+## 7.5 ★★ Spark 2.x（@sparkjsdev/spark，= World Labs Spark）使用铁律（2026-09-24 实测）
+- **`spark.update({ scene, camera })` 签名必须带 `scene`**——缺了每帧抛 `No next accumulator`、渲染中断黑屏（Base3DViewer:1630 为权威写法）。
+- **SplatMesh 取景**：geometry 是自定义 instanced 属性，`Box3.setFromObject` 恒无效 → 必须 `SmartCenteringEngine` boundsOverride 或 `sampleSplatBounds()`（已内置）；**LoD 模式下 packedSplats/forEachSplat 均可能不可用** → 最可靠兜底 = 直接解析 PLY 字节流顶点坐标（demo 的 parsePlyBounds 可复用）。
+- **LoD 模式**：`splat.splats.numSplats` 恒 0（按页填充），点数读 `packedSplats.getNumSplats()`，兜底 PLY 头；`initialized` 后画面即开始渲染（建树 WebWorker 不阻塞）；建树耗时 ≈ 点数×12μs（193 万→24.4s）。
+- 升级 2.2.0 零破坏（12+ 入口 tsc 0）；验证 demo：`/test/spark-lod-demo`。
+- 2.2.0 types 里**没有** `NewSparkRenderer`（官方文档超前），旧名 `SparkRenderer` 即正确类名。
+- ★★ **渐进骨架已接入主链路（2026-09-24）**：共享模块 `components/3d/utils/pointCloudSkeleton.ts`
+  （parsePlyLayout/splatLayout/PointCloudSkeleton/loadGaussianProgressive/animateCameraTo/boxesSimilar）
+  ＝单一真源；接入点 ① Base3DViewer 高斯 PLY 分支（原旁路直连，超时 25s→90s 自适应）
+  ② ModelLoader `.splat` 大文件。铁律：字节布局解析**严禁用字节偏移当 props 数组下标**
+  （宽窄不一取错 getter，单测必保）；骨架与 SplatMesh 必须同 modelTransform；
+  onSkeleton(null)=淡化完成仅清引用，移除由骨架类自管。
+- ★★ **运行时 lod:true 默认禁用**（09-24 定稿）：LoD 树建树阻塞 `initialized`（193 万点 ~20s 干等），
+  接管必须即时；取景跳变三防：早取景点位 ≥30%、相机动画 700ms、`boxesSimilar` 相近跳过二次取景。
+  泼溅级渐进细化 = .RAD 离线路线（P2）。骨架=真实文件字节解析的坐标+颜色（渐进渲染，非模拟）。
 
 ## 8. React / 编辑器通用教训
 - StrictMode effect 双执行：bootstrap 写操作加 ref 并发守卫，**清理函数不重置**。Gizmo 命中豁免用 300ms 时间戳（勿用布尔）。
