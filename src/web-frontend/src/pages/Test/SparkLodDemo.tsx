@@ -25,6 +25,21 @@ const PRESETS: Array<{ label: string; url: string; size: string }> = [
 
 type LogLine = { t: string; msg: string };
 
+/** 模型库条目（GET /api/v1/models/public，免鉴权） */
+interface LibModel {
+  id: string;
+  name: string;
+  format: string;
+  model_url: string;
+  thumbnail_url: string | null;
+  file_size: number;
+}
+
+const FORMAT_COLORS: Record<string, string> = {
+  ply: '#8a6ff0', splat: '#36cfc9', spz: '#f59e0b', sog: '#5b8cff',
+  rad: '#f87171', ksplat: '#94a3b8', glb: '#4ade80', gltf: '#4ade80',
+};
+
 /** 行级日志（带相对时间戳，ms 精度——验证"首帧可见时间"的关键读数） */
 function useLog() {
   const [lines, setLines] = useState<LogLine[]>([]);
@@ -64,6 +79,21 @@ export default function SparkLodDemo() {
   const [fps, setFps] = useState(0);
   const [splatCount, setSplatCount] = useState<number | null>(null);
   const { lines, log, reset } = useLog();
+  /** ★ 模型库（右侧面板）：随时点选库里任意格式的模型做渲染体验测试 */
+  const [libModels, setLibModels] = useState<LibModel[]>([]);
+
+  // 拉取模型库（公开接口免鉴权；只留高斯族 + glb，点选即测）
+  useEffect(() => {
+    fetch('/api/v1/models/public?page=1&page_size=100')
+      .then((r) => r.json())
+      .then((j) => {
+        const list: LibModel[] = (j?.data ?? []).filter((m: LibModel) =>
+          ['ply', 'splat', 'spz', 'sog', 'rad', 'ksplat', 'glb', 'gltf'].includes((m.format || '').toLowerCase()),
+        );
+        setLibModels(list);
+      })
+      .catch(() => { /* 模型库拉取失败不阻塞 demo（可手输 URL） */ });
+  }, []);
 
   // ── 场景初始化（一次）：渲染器 / 相机 / Spark / 网格 / 渲染循环 ──
   useEffect(() => {
@@ -359,6 +389,56 @@ export default function SparkLodDemo() {
 
       {/* 画布 */}
       <div ref={mountRef} style={{ flex: 1, minWidth: 0, position: 'relative' }} />
+
+      {/* ★ 模型库面板（对标标注编辑器右侧模型数据栏）：随时点选不同格式模型测渲染体验 */}
+      <div style={{ width: 252, flex: '0 0 252px', padding: 12, overflowY: 'auto', borderLeft: '1px solid #232738' }}>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+          模型库 <span style={{ color: '#8a90a3', fontSize: 11, fontWeight: 400 }}>（点击加载测试）</span>
+        </div>
+        {libModels.length === 0 && (
+          <div style={{ fontSize: 11, color: '#8a90a3' }}>库为空或接口不可达（可左侧手输 URL）</div>
+        )}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          {libModels.map((m) => {
+            const fmt = (m.format || '').toLowerCase();
+            const active = url === m.model_url;
+            return (
+              <button
+                key={m.id}
+                onClick={() => { setUrl(m.model_url); void loadModel(m.model_url); }}
+                style={{
+                  textAlign: 'left', padding: 0, overflow: 'hidden', borderRadius: 8,
+                  border: active ? '1px solid #5b7cfa' : '1px solid #2a2f42',
+                  background: '#161927', color: '#dfe3ee', cursor: 'pointer', position: 'relative',
+                }}
+              >
+                <div style={{ height: 64, background: '#0f1119', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                  {m.thumbnail_url ? (
+                    <img src={m.thumbnail_url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  ) : (
+                    <span style={{ fontSize: 20, fontWeight: 700, color: FORMAT_COLORS[fmt] ?? '#8a90a3' }}>
+                      {(fmt || '?').toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <div style={{ padding: '6px 8px' }}>
+                  <div style={{ fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={m.name}>
+                    {m.name}
+                  </div>
+                  <div style={{ display: 'flex', gap: 4, marginTop: 3, alignItems: 'center' }}>
+                    <span style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3, background: 'rgba(91,124,250,.16)', color: FORMAT_COLORS[fmt] ?? '#8a90a3' }}>
+                      {fmt || '?'}
+                    </span>
+                    <span style={{ fontSize: 9, color: '#8a90a3' }}>
+                      {m.file_size > 0 ? `${(m.file_size / 1048576).toFixed(m.file_size >= 1048576 ? 0 : 1)}M` : ''}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
