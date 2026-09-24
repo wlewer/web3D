@@ -25,7 +25,7 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
 import { SmartCenteringEngine, type FitConfig } from './engines/SmartCenteringEngine';
 import { ModelLoader, isSplatFormat } from './engines/ModelLoader';
-import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type PointCloudSkeleton } from './utils/pointCloudSkeleton';
+import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike } from './utils/pointCloudSkeleton';
 import type { ModelTransformParams } from '../../types/render-config';
 import { CameraManager, type CameraConfig } from './engines/CameraManager';
 import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoration';
@@ -340,7 +340,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   /** ★ 渐进加载的骨架点云（SplatMesh 就绪后交叉淡化自毁；模型切换/出错时手动清理） */
-  const skeletonRef = useRef<PointCloudSkeleton | null>(null);
+  const skeletonRef = useRef<SkeletonLike | null>(null);
   const frameIdRef = useRef<number>(0);
   /**
    * ★ 外部持续渲染请求集合（2026-09-24）：非空时主循环不得空闲自停。
@@ -1062,7 +1062,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       /** ★ 骨架生命周期（PLY 直连与 ModelLoader .splat 渐进路径共用）：
        *  创建→同 modelTransform 挂场景；null=交叉淡化完成仅清引用；失败/切换→disposeNow */
-      const handleSkeleton = (sk: PointCloudSkeleton | null) => {
+      const handleSkeleton = (sk: SkeletonLike | null) => {
         if (skeletonRef.current && skeletonRef.current !== sk) {
           skeletonRef.current.disposeNow();
         }

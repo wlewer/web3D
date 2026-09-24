@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';
-import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type PointCloudSkeleton } from '../../components/3d/utils/pointCloudSkeleton';
+import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike } from '../../components/3d/utils/pointCloudSkeleton';
 
 /** 预设素材（走 /models 代理 → 根 models/；从小到大覆盖典型场景） */
 const PRESETS: Array<{ label: string; url: string; size: string }> = [
@@ -67,7 +67,7 @@ export default function SparkLodDemo() {
   /** ★ 加载序号令牌：React 18 StrictMode 下 effect 双执行，旧加载完成后必须自弃（项目既有教训） */
   const loadSeqRef = useRef(0);
   /** ★ 骨架点云（渐进解析期显示，交叉淡化自毁） */
-  const skeletonRef = useRef<PointCloudSkeleton | null>(null);
+  const skeletonRef = useRef<SkeletonLike | null>(null);
   /** ★ 翻转计数（测试态：只影响当前画布对象，不写数据库/模型库） */
   const flipCountRef = useRef(0);
   /** ★ 模型视觉中心（翻转的旋转枢轴——绕原点转会让模型甩出视野，实测教训） */

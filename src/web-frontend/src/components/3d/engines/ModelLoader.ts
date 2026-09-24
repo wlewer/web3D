@@ -39,7 +39,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
-import { loadGaussianProgressive, type PointCloudSkeleton } from '../utils/pointCloudSkeleton';
+import { loadGaussianProgressive, type SkeletonLike } from '../utils/pointCloudSkeleton';
 
 export type ModelFormat =
   | 'spz' | 'splat' | 'sog' | 'rad' | 'ksplat'   // 高斯族（SplatMesh）
@@ -112,7 +112,7 @@ export class ModelLoader {
     options?: {
       isStreaming?: boolean  // ★ 数据驱动流式标识
       /** ★ 渐进骨架回调（仅 .splat 大文件渐进路径会触发；null = 骨架已淡化退场） */
-      onSkeleton?: (skeleton: PointCloudSkeleton | null) => void;
+      onSkeleton?: (skeleton: SkeletonLike | null) => void;
     }
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
@@ -283,7 +283,7 @@ export class ModelLoader {
   private static async loadSplatProgressive(
     url: string,
     onProgress: ((progress: LoadProgress) => void) | undefined,
-    onSkeleton?: (skeleton: PointCloudSkeleton | null) => void,
+    onSkeleton?: (skeleton: SkeletonLike | null) => void,
   ): Promise<LoadResult> {
     try {
       onProgress?.({ progress: 0, stage: 'initializing' });

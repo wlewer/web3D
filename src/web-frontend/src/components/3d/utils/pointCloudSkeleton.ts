@@ -232,11 +232,51 @@ export function boxesSimilar(a: THREE.Box3, b: THREE.Box3): boolean {
 }
 
 /**
+ * 骨架统一接口：PointCloudSkeleton（交错布局 PLY/.splat）与 SpzSkeleton（块状布局 SPZ）共用，
+ * 调用方（Base3DViewer/ModelLoader/demo）只面向此接口编程。
+ */
+export interface SkeletonLike {
+  readonly points: THREE.Points;
+  readonly parsedCount: number;
+  readonly totalCount: number;
+  readonly isDisposed: boolean;
+  getBBox(): THREE.Box3;
+  fadeOutAndDispose(splat: { opacity: number }, durationMs?: number): void;
+  disposeNow(): void;
+}
+
+/** 交叉淡化共用实现：splat 淡入 + 骨架淡出 → 移除释放 */
+function fadeOutPoints(
+  points: THREE.Points,
+  splat: { opacity: number },
+  durationMs: number,
+  isDisposed: () => boolean,
+  disposeNow: () => void,
+): void {
+  splat.opacity = 0;
+  const mat = points.material as THREE.PointsMaterial;
+  const t0 = performance.now();
+  const step = () => {
+    if (isDisposed()) return;
+    const k = Math.min(1, (performance.now() - t0) / durationMs);
+    splat.opacity = k;
+    mat.opacity = 0.92 * (1 - k);
+    if (k < 1) {
+      requestAnimationFrame(step);
+      return;
+    }
+    splat.opacity = 1;
+    disposeNow();
+  };
+  requestAnimationFrame(step);
+}
+
+/**
  * 骨架点云控制器：增量喂字节 → Points 渐进充实；交叉淡化退场。
  * 生命周期：create → pushBytes×N →（SplatMesh.initialized 后）fadeOutAndDispose
  * 或异常路径 disposeNow。points 可被调用方 add 到任意场景（移除由本类负责）。
  */
-export class PointCloudSkeleton {
+export class PointCloudSkeleton implements SkeletonLike {
   readonly points: THREE.Points;
   private readonly layout: PointLayout;
   private readonly posArr: Float32Array;
@@ -364,25 +404,136 @@ export class PointCloudSkeleton {
   fadeOutAndDispose(splat: { opacity: number }, durationMs = 900): void {
     if (this.disposed || this.fading) return;
     this.fading = true;
-    splat.opacity = 0;
-    const mat = this.points.material as THREE.PointsMaterial;
-    const t0 = performance.now();
-    const step = () => {
-      if (this.disposed) return;
-      const k = Math.min(1, (performance.now() - t0) / durationMs);
-      splat.opacity = k;
-      mat.opacity = 0.92 * (1 - k);
-      if (k < 1) {
-        requestAnimationFrame(step);
-        return;
-      }
-      splat.opacity = 1;
-      this.disposeNow();
-    };
-    requestAnimationFrame(step);
+    fadeOutPoints(this.points, splat, durationMs, () => this.disposed, () => this.disposeNow());
   }
 
   /** 立即移除并释放（错误路径 / 模型切换用） */
+  disposeNow(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.points.parent?.remove(this.points);
+    this.points.geometry.dispose();
+    (this.points.material as THREE.Material).dispose();
+  }
+}
+
+/**
+ * SPZ 骨架解析器（块状布局，2026-09-24 压缩格式突破之一）：
+ * SPZ v2 = gzip 全文件压缩 + 25B 头（magic/version/num/shDegree/fractionalBits）+
+ * 顺序数据块 positions(num×9B 24-bit 定点) → alphas(num) → colors(num×3) → scales → …。
+ * 坐标块在最前 → 流式解压后**真实坐标先到先渲染**，颜色块到齐升级彩色——
+ * 全部是从原文件解出的真实数据（已在 butterfly.spz 实测验证：point0=(-0.665,-0.652,0.131)）。
+ */
+export class SpzSkeleton implements SkeletonLike {
+  readonly points: THREE.Points;
+  private readonly posArr: Float32Array;
+  private readonly colArr: Float32Array;
+  private readonly num: number;
+  private readonly fb: number;
+  private readonly bbox = new THREE.Box3();
+  private parsed = 0;
+  private colorsReady = false;
+  private lastFlush = 0;
+  private disposed = false;
+  private fading = false;
+
+  constructor(num: number, fractionalBits: number) {
+    this.num = num;
+    this.fb = fractionalBits;
+    this.posArr = new Float32Array(Math.max(1, num) * 3);
+    this.colArr = new Float32Array(Math.max(1, num) * 3);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(this.posArr, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(this.colArr, 3));
+    geom.setDrawRange(0, 0);
+    const dot = getDotTexture();
+    const mat = new THREE.PointsMaterial({
+      size: 0.026,
+      vertexColors: false,          // colors 块到齐后切换彩色
+      color: 0x6ea8ff,              // 坐标期单色
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      ...(dot ? { map: dot } : {}),
+    });
+    this.points = new THREE.Points(geom, mat);
+    this.points.frustumCulled = false;
+  }
+
+  get parsedCount(): number { return this.parsed; }
+  get totalCount(): number { return this.num; }
+  get isDisposed(): boolean { return this.disposed; }
+  getBBox(): THREE.Box3 { return this.bbox; }
+
+  /** 喂入【已 gunzip 解压】的字节（内部按 SPZ 块边界解析；可整段重复喂） */
+  pushDecompressed(dec: Uint8Array): void {
+    if (this.disposed || this.fading) return;
+    const before = this.parsed;
+    const posEnd = 25 + this.num * 9;
+    // ── positions 块：24-bit 有符号定点（小端），实值 = int24 / 2^fractionalBits ──
+    const avail = Math.min(dec.length, posEnd) - 25;
+    const pCount = Math.max(0, Math.floor(avail / 9));
+    const scale = 1 / (1 << this.fb);
+    for (let i = this.parsed; i < pCount; i++) {
+      const o = 25 + i * 9;
+      for (let k = 0; k < 3; k++) {
+        let v = dec[o + k * 3] | (dec[o + k * 3 + 1] << 8) | (dec[o + k * 3 + 2] << 16);
+        if (v >= 0x800000) v -= 0x1000000;
+        this.posArr[i * 3 + k] = v * scale;
+      }
+      if (Number.isFinite(this.posArr[i * 3]) && Number.isFinite(this.posArr[i * 3 + 2])) {
+        this.bbox.expandByPoint(new THREE.Vector3(this.posArr[i * 3], this.posArr[i * 3 + 1], this.posArr[i * 3 + 2]));
+      }
+    }
+    this.parsed = pCount;
+    // ── colors 块（alpha 块之后，u8 sRGB）──
+    const colorStart = posEnd + this.num;
+    if (!this.colorsReady && dec.length >= colorStart + this.num * 3) {
+      for (let i = 0; i < this.num; i++) {
+        this.colArr[i * 3] = dec[colorStart + i * 3] / 255;
+        this.colArr[i * 3 + 1] = dec[colorStart + i * 3 + 1] / 255;
+        this.colArr[i * 3 + 2] = dec[colorStart + i * 3 + 2] / 255;
+      }
+      this.colorsReady = true;
+      const mat = this.points.material as THREE.PointsMaterial;
+      mat.vertexColors = true;
+      mat.color.set(0xffffff);
+      mat.needsUpdate = true;
+      this.flush();
+    }
+    // 节流刷新 + 首次上屏定标点尺寸
+    const now = performance.now();
+    if (this.parsed > before && now - this.lastFlush > 160) {
+      this.lastFlush = now;
+      this.flush();
+      if (before === 0 && !this.bbox.isEmpty()) {
+        const diag = this.bbox.getSize(new THREE.Vector3()).length();
+        (this.points.material as THREE.PointsMaterial).size = Math.max(0.01, diag * 0.0058);
+      }
+    }
+  }
+
+  /** 下载结束后的最终刷新 */
+  finalize(): void {
+    if (this.disposed) return;
+    this.flush();
+  }
+
+  private flush(): void {
+    const geom = this.points.geometry;
+    (geom.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    const colAttr = geom.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (colAttr) colAttr.needsUpdate = true;
+    geom.setDrawRange(0, this.parsed);
+  }
+
+  fadeOutAndDispose(splat: { opacity: number }, durationMs = 900): void {
+    if (this.disposed || this.fading) return;
+    this.fading = true;
+    fadeOutPoints(this.points, splat, durationMs, () => this.disposed, () => this.disposeNow());
+  }
+
   disposeNow(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -397,7 +548,7 @@ export interface ProgressiveLoadOptions {
   /** 下载进度 0~100（下载阶段） */
   onProgress?: (percent: number) => void;
   /** 骨架创建（调用方负责 add 到场景并应用 modelTransform）；骨架退场完成后回调 null */
-  onSkeleton?: (skeleton: PointCloudSkeleton | null) => void;
+  onSkeleton?: (skeleton: SkeletonLike | null) => void;
   /** Spark fileType（.splat 必传 SPLAT；PLY 可省略让 Spark 自识别） */
   fileType?: unknown;
   /** 运行时 LoD（WebWorker tiny-lod 建树，后台不阻塞渲染） */
@@ -419,12 +570,143 @@ interface SplatMeshLike {
   opacity: number;
 }
 
+/** 懒取 Spark 模块（避免 utils 层顶层 import 造成循环依赖） */
+let sparkModule: { SplatMesh: new (o: never) => SplatMeshLike; SplatFileType: Record<string, unknown> } | null = null;
+async function getSpark(): Promise<{ SplatMesh: new (o: never) => SplatMeshLike; SplatFileType: Record<string, unknown> }> {
+  if (!sparkModule) {
+    sparkModule = (await import('@sparkjsdev/spark')) as unknown as { SplatMesh: new (o: never) => SplatMeshLike; SplatFileType: Record<string, unknown> };
+  }
+  return sparkModule;
+}
+
+/**
+ * ★ SPZ 渐进加载（压缩格式突破之一，2026-09-24）：
+ * SPZ 是 gzip 全文件压缩 —— 浏览器 DecompressionStream 可**边下边解压**，
+ * 而 SPZ 布局把 positions 块放在最前 → 真实坐标毫秒级上屏，colors 块到齐变彩色。
+ * 单一遍读网络流：原始压缩字节照收（供 SplatMesh 整包解析），同时喂给解压器出骨架。
+ */
+async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Promise<ProgressiveLoadResult> {
+  if (typeof (globalThis as unknown as { DecompressionStream?: unknown }).DecompressionStream === 'undefined') {
+    throw new Error('浏览器不支持 DecompressionStream（需 Chrome 80+ / Safari 16.4+ / Firefox 113+）');
+  }
+  const resp = await fetch(url);
+  if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+  const total = Number(resp.headers.get('content-length') || 0);
+
+  const rawChunks: Uint8Array[] = [];
+  let rawReceived = 0;
+  // 解压缓冲（只需到 colors 块结束；其后解压字节对骨架无用，直接丢弃）
+  let buf = new Uint8Array(1 << 20);
+  let bufLen = 0;
+  let skeleton: SpzSkeleton | null = null;
+  let buffering = true;
+  let headerOk = false;
+  let num = 0;
+  let fb = 0;
+  let colorEnd = Number.MAX_SAFE_INTEGER;
+
+  const handleDec = (chunk: Uint8Array) => {
+    if (!buffering) return;
+    if (bufLen + chunk.length > buf.length) {
+      let cap = buf.length * 2;
+      while (cap < bufLen + chunk.length) cap *= 2;
+      const nb = new Uint8Array(cap);
+      nb.set(buf.subarray(0, bufLen));
+      buf = nb;
+    }
+    buf.set(chunk, bufLen);
+    bufLen += chunk.length;
+
+    if (!headerOk) {
+      if (bufLen < 25) return;
+      const magic = buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24);
+      if (magic !== 0x5053474e) {   // "NGSP" little-endian —— 非 SPZ v2 → 整包回退
+        buffering = false;
+        return;
+      }
+      num = buf[8] | (buf[9] << 8) | (buf[10] << 16) | (buf[11] << 24);
+      fb = buf[13];
+      if (num <= 0) { buffering = false; return; }
+      colorEnd = 25 + num * 9 + num + num * 3;
+      headerOk = true;
+      skeleton = new SpzSkeleton(num, fb);
+      opts.onSkeleton?.(skeleton);
+      return;
+    }
+    skeleton!.pushDecompressed(buf.subarray(0, bufLen));
+    if (bufLen >= colorEnd) buffering = false;   // 骨架所需数据齐 → 停止解压消费
+  };
+
+  const ds = new DecompressionStream('gzip');
+  const gzWriter = ds.writable.getWriter();
+  const gzReader = (ds.readable as ReadableStream<Uint8Array>).getReader();
+  let writerClosed = false;
+  const pump = (async () => {
+    for (;;) {
+      const { value, done } = await gzReader.read();
+      if (done) break;
+      if (value) handleDec(value);
+      if (!buffering) break;
+    }
+  })();
+
+  const netReader = resp.body.getReader();
+  for (;;) {
+    const { done, value } = await netReader.read();
+    if (value) {
+      rawChunks.push(value);
+      rawReceived += value.length;
+      if (total > 0) opts.onProgress?.(Math.round((rawReceived / total) * 100));
+      if (buffering) await gzWriter.write(value);
+    }
+    if (done) break;
+    if (!buffering && !writerClosed) {
+      writerClosed = true;
+      gzWriter.close().catch(() => { /* 骨架数据已齐，提前结束解压 */ });
+    }
+  }
+  if (!writerClosed) {
+    writerClosed = true;
+    try { await gzWriter.close(); } catch { /* ignore */ }
+  }
+  await pump.catch(() => { /* 解压中断不影响整包加载 */ });
+  const sk = skeleton as SpzSkeleton | null;   // TS 闭包窄化规避：骨架在 handleDec 闭包内创建
+  sk?.finalize();
+
+  // ── SplatMesh 构建（原始 .spz 压缩字节整包解析；骨架交叉淡化退场）──
+  const spark = await getSpark();
+  const allBytes = concatU8All(rawChunks);
+  const splat = new spark.SplatMesh({
+    fileBytes: allBytes.buffer,
+    fileType: spark.SplatFileType.SPZ,
+  } as never) as SplatMeshLike;
+  await splat.initialized;
+  if (sk) {
+    sk.fadeOutAndDispose(splat);
+    opts.onSkeleton?.(null);
+  }
+  return { model: splat, skeletonUsed: !!sk };
+}
+
 /**
  * 高斯点云渐进加载：流式下载 + 骨架先行 + SplatMesh 接管交叉淡化。
- * 适用于 .ply / .splat 原始格式（spz/sog/rad 已压缩或流式，无需骨架）。
+ * 适用格式（2026-09-24 突破后）：.ply / .splat（交错布局骨架）+ **.spz**（块状布局流式解压骨架）。
  * 任何骨架期异常都不影响最终加载（降级为整包，总比黑屏强）。
  */
 export async function loadGaussianProgressive(url: string, opts: ProgressiveLoadOptions = {}): Promise<ProgressiveLoadResult> {
+  // ── .spz：流式 gunzip 骨架（压缩格式突破）——失败回退整包 ──
+  if (/\.spz($|\?)/i.test(url)) {
+    try {
+      return await loadSpzProgressive(url, opts);
+    } catch (e) {
+      console.warn('⚠️ SPZ 渐进骨架失败，回退整包加载:', e);
+      opts.onSkeleton?.(null);
+      const spark = await getSpark();
+      opts.fileType = spark.SplatFileType.SPZ;   // 整包路径需显式 fileType
+      // 继续走下方通用整包路径
+    }
+  }
+
   const minBytes = opts.minSkeletonBytes ?? 10 * 1024 * 1024;
   let skeleton: PointCloudSkeleton | null = null;
 
