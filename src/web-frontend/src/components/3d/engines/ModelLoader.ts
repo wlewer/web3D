@@ -39,6 +39,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
+import { loadGaussianProgressive, type PointCloudSkeleton } from '../utils/pointCloudSkeleton';
 
 export type ModelFormat =
   | 'spz' | 'splat' | 'sog' | 'rad' | 'ksplat'   // 高斯族（SplatMesh）
@@ -108,7 +109,11 @@ export class ModelLoader {
     url: string,
     onProgress?: (progress: LoadProgress) => void,
     format?: ModelFormat,  // ★ 可选：数据库格式，优先于URL检测
-    options?: { isStreaming?: boolean }  // ★ 数据驱动流式标识
+    options?: {
+      isStreaming?: boolean  // ★ 数据驱动流式标识
+      /** ★ 渐进骨架回调（仅 .splat 大文件渐进路径会触发；null = 骨架已淡化退场） */
+      onSkeleton?: (skeleton: PointCloudSkeleton | null) => void;
+    }
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
     //   只要有流式标识（stream_url 存在），明确使用流式格式，不依赖 URL 猜测
@@ -138,8 +143,9 @@ export class ModelLoader {
     try {
       switch (detectedFormat) {
         case 'splat':
-          // ★ .splat 原始格式：使用 SplatFileType.SPLAT（非压缩，与 .spz 不同）
-          return await this.loadSplatBinary(url, onProgress, 'splat');
+          // ★ .splat 原始格式：非压缩、大文件白屏重灾区 → 大文件走渐进骨架（边下边上屏）；
+          //   小文件/渐进失败回退原两级策略（URL 直连 → 字节加载），行为完全兼容
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton);
         case 'spz':
           return await this.loadSplatBinary(url, onProgress, 'spz');
         case 'rad':
@@ -268,6 +274,32 @@ export class ModelLoader {
     // ② 下载字节后加载
     onProgress?.({ progress: 10, stage: 'loading' });
     return this.loadSplatByBytes(url, onProgress, fileType, format);
+  }
+
+  /**
+   * ★ .splat 渐进骨架加载（2026-09-24）：流式下载 + 点云骨架先行 + SplatMesh 接管交叉淡化。
+   * 仅 .splat 走此路径（spz/sog/rad 已压缩或流式，无需骨架）；任何失败回退 loadSplatBinary。
+   */
+  private static async loadSplatProgressive(
+    url: string,
+    onProgress: ((progress: LoadProgress) => void) | undefined,
+    onSkeleton?: (skeleton: PointCloudSkeleton | null) => void,
+  ): Promise<LoadResult> {
+    try {
+      onProgress?.({ progress: 0, stage: 'initializing' });
+      console.log('⚡ [ModelLoader] .splat 渐进骨架加载（边下边上屏）:', url);
+      const result = await loadGaussianProgressive(url, {
+        onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
+        onSkeleton,
+        fileType: SplatFileType.SPLAT,
+      });
+      onProgress?.({ progress: 100, stage: 'rendering' });
+      console.log('✅ .splat 渐进加载完成（骨架已交叉淡化退场）');
+      return { model: result.model as unknown as SplatMesh, format: 'splat' };
+    } catch (e) {
+      console.warn('⚠️ .splat 渐进加载失败，回退两级策略:', e);
+      return await this.loadSplatBinary(url, onProgress, 'splat');
+    }
   }
 
   /**

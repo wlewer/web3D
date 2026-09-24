@@ -25,6 +25,7 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
 import { SmartCenteringEngine, type FitConfig } from './engines/SmartCenteringEngine';
 import { ModelLoader, isSplatFormat } from './engines/ModelLoader';
+import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type PointCloudSkeleton } from './utils/pointCloudSkeleton';
 import type { ModelTransformParams } from '../../types/render-config';
 import { CameraManager, type CameraConfig } from './engines/CameraManager';
 import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoration';
@@ -225,6 +226,16 @@ export interface Base3DViewerRef {
   setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => void;
   /** ★ 获取当前相机模式 */
   getCameraMode: () => 'orbit' | 'fly' | 'walk';
+  /**
+   * ★ 外部动画驱动（2026-09-24）：注册「持续渲染请求」。
+   *
+   * 背景：主循环空闲即自停（`needsNext` 判定，省 GPU），因此外部每帧改对象
+   * （如实例自转 `useInstanceMotion`）若不按住主循环，改动不会被渲染出来。
+   *
+   * 契约：`key` 幂等（同一 key 重复 true/false 无副作用）；active=true 时唤醒主循环并保持；
+   *      全部 key 置 false 后主循环恢复空闲自停。调用方必须在卸载/暂停时置 false。
+   */
+  setContinuousRender?: (key: string, active: boolean) => void;
 }
 
 /**
@@ -328,7 +339,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const cameraModeRef = useRef<'orbit' | 'fly' | 'walk'>('orbit');
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
+  /** ★ 渐进加载的骨架点云（SplatMesh 就绪后交叉淡化自毁；模型切换/出错时手动清理） */
+  const skeletonRef = useRef<PointCloudSkeleton | null>(null);
   const frameIdRef = useRef<number>(0);
+  /**
+   * ★ 外部持续渲染请求集合（2026-09-24）：非空时主循环不得空闲自停。
+   *   用途：实例自转等「外部逐帧改对象」的动效（见 setContinuousRender 契约）。
+   */
+  const continuousRenderKeysRef = useRef<Set<string>>(new Set());
   // ★ 指针按下状态：拖拽期间保持动画循环运行（OrbitControls 需要每帧 update）
   const pointerDownRef = useRef(false);
   // ★ 环绕未运行警告只提示一次（避免每 60 帧刷屏）
@@ -1019,7 +1037,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // 使用 ModelLoader 加载 Splat 模型
       setLoadingStage('loading');  // 阶段2: 加载中
 
-      // 超时保护：25秒
+      // ★ 高斯 PLY 走渐进骨架管线（2026-09-24）：边下边上屏 + LoD 后台建树，
+      //   总耗时可能远超 25s（如 435M≈40s）但全程有画面 → 该分支超时自适应放宽到 90s。
+      const plyFormat = !isStreaming && ((modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply'));
+      const loadTimeoutMs = plyFormat ? 90000 : 25000;
+
+      // 超时保护（默认 25 秒；渐进 PLY 90 秒）
       const timeoutGuard = setTimeout(() => {
         if (!loadingTimedOut) {
           loadingTimedOut = true;
@@ -1028,27 +1051,80 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           setLoading(false);
           setModelLoaded(false);
         }
-      }, 25000);
+      }, loadTimeoutMs);
 
       let splat: SplatMesh;
+      /** ★ 骨架早取景状态：已动画取景的盒子 + 是否可跳过接管后的二次取景（盒相近则跳，避免相机跳变） */
+      let earlyFitBox: THREE.Box3 | null = null;
+      let skipFinalFit = false;
+
+      /** ★ 骨架生命周期（PLY 直连与 ModelLoader .splat 渐进路径共用）：
+       *  创建→同 modelTransform 挂场景；null=交叉淡化完成仅清引用；失败/切换→disposeNow */
+      const handleSkeleton = (sk: PointCloudSkeleton | null) => {
+        if (skeletonRef.current && skeletonRef.current !== sk) {
+          skeletonRef.current.disposeNow();
+        }
+        skeletonRef.current = sk;
+        if (!sk) return;   // null = 交叉淡化完成，骨架已自行移除，仅需清引用
+        applyModelTransform(sk.points, effectiveModelTransform);
+        sceneRef.current?.add(sk.points);
+        console.log('⚡ 骨架先行：点云已上屏（边下边充实）');
+        // ★ 骨架早取景：解析达 30%（或 ≥20 万）点 → 相机**动画**飞向轮廓（平滑不跳变）；
+        //   盒按 matrixWorld 变换到世界系（骨架已应用 modelTransform）
+        const iv = window.setInterval(() => {
+          if (skeletonRef.current !== sk || sk.isDisposed) { window.clearInterval(iv); return; }
+          const need = sk.totalCount > 0 ? Math.max(50000, Math.floor(sk.totalCount * 0.3)) : 200000;
+          if (sk.parsedCount < need || sk.getBBox().isEmpty()) return;
+          window.clearInterval(iv);
+          const canvas = canvasRef.current;
+          const cam = cameraRef.current;
+          const ctl = controlsRef.current;
+          if (!canvas || !cam || !ctl || customCameraConfig) return;
+          sk.points.updateMatrixWorld(true);
+          const box = sk.getBBox().clone().applyMatrix4(sk.points.matrixWorld);
+          const fit = SmartCenteringEngine.calculateFit(new THREE.Object3D(), canvas, {
+            margin, trimThreshold: 0.05, preferAxis: 'auto', autoCenter: true, boundsOverride: box,
+          });
+          animateCameraTo(cam, ctl, fit.cameraPosition, fit.modelCenter, 700);
+          earlyFitBox = box;
+          console.log('🎯 骨架早取景完成（相机动画飞向轮廓）');
+        }, 250);
+      };
 
       // ★ [优先级] isStreaming 优先于 modelFormat 判断
       //   如果 isStreaming=true（有 stream_url/3DGS 标识），直接走 ModelLoader 流式路径
       //   此时 modelFormat 可能是 'ply'（源文件格式），但 URL 是 meta.json，不能按 PLY 加载
-      const plyFormat = !isStreaming && ((modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply'));
       if (plyFormat) {
-        // 高斯泼溅PLY使用原生SplatMesh
-        console.log('🌟 使用原生SplatMesh加载高斯PLY文件');
-        splat = new SplatMesh({ url: modelUrl });
-        progressReceived = true;
-        setProgress(50);
-        await splat.initialized;
+        // ★ 高斯泼溅PLY → 渐进骨架管线（2026-09-24，替代原「旁路直连 SplatMesh」）：
+        //   原实现对 435M 级大文件要等整包下载+解析才可见（25s 超时高发）；
+        //   现在边下边解析边显示点云骨架（毫秒级轮廓），就绪后交叉淡化接管。
+        // ★ 刻意不用运行时 lod:true（2026-09-24 实测）：LoD 树建树会阻塞 initialized
+        //   ~20s（193 万点），用户要干等；泼溅级渐进细化走 .RAD 离线路线（方案 P2）。
+        console.log('🌟 高斯PLY：渐进骨架管线（边下边上屏 → 泼溅接管）');
+        const prog = await loadGaussianProgressive(modelUrl, {
+          onProgress: (p) => {
+            if (loadingTimedOut) return;
+            progressReceived = true;
+            setProgress(Math.min(90, Math.max(10, p)));
+          },
+          onSkeleton: handleSkeleton,
+        });
+        splat = prog.model as SplatMesh;
+        // ★ 骨架早取景后：完整盒与早取景盒相近 → 跳过下方二次取景（避免相机跳变）；
+        //   相差大（点序空间偏斜的文件）→ 保留修正（必要时的一次校正）
+        if (earlyFitBox) {
+          const full = SmartCenteringEngine.sampleSplatBounds(splat);
+          if (full && boxesSimilar(earlyFitBox, full)) {
+            skipFinalFit = true;
+            console.log('⏭️ 骨架取景已覆盖完整盒，跳过二次取景（无跳变）');
+          }
+        }
       } else {
         const loadResult = await withRetry(() => ModelLoader.load(modelUrl, (progress) => {
           if (loadingTimedOut) return;
           setProgress(progress.progress);
           if (progress.stage === 'loading') progressReceived = true;
-        }, modelFormat as any, { isStreaming }));
+        }, modelFormat as any, { isStreaming, onSkeleton: handleSkeleton }));
 
         splat = loadResult.model as SplatMesh;
       }
@@ -1082,7 +1158,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       globalModelCache.set(modelUrl, splat);  // 同步到全局缓存
 
       // ★ 关键修复：如果有自定义相机配置，跳过智能居中
-      if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig) {
+      //   （渐进骨架早取景已覆盖完整盒时也跳过——二次取景会让相机跳变，用户实测反馈）
+      if (autoCenter && cameraRef.current && canvasRef.current && !customCameraConfig && !skipFinalFit) {
         console.log('🎯 开始执行智能居中...');
         smartFitCameraToObject(splat, cameraRef.current, canvasRef.current, {
           margin: margin,
@@ -1123,6 +1200,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     } catch (err) {
       console.error('❌ Splat model load error:', err);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      // ★ 骨架清理：加载失败时点云骨架不能残留在场景里
+      skeletonRef.current?.disposeNow();
+      skeletonRef.current = null;
       setStateMachine(prev => ({ ...prev, state: 'ERROR' }));  // ★ 状态机转换：进入ERROR状态
       if (!loadingTimedOut) {
         setError((err as Error).message);
@@ -1652,7 +1732,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       //   浪费 GPU/CPU 且看起来"一直在加载"。现在空闲即暂停，交互时由 wake 恢复。
       const hasTween = !!currentTweenRef.current;
       const isFlying = cameraModeRef.current === 'fly';
-      const needsNext = !modelRef.current || isOrbitRunning || hasTween || isFlying || pointerDownRef.current;
+      // ★ 2026-09-24：外部有持续渲染请求（实例自转等）时不得自停，否则外部改动不会被画出来
+      const hasContinuousRender = continuousRenderKeysRef.current.size > 0;
+      const needsNext = !modelRef.current || isOrbitRunning || hasTween || isFlying || pointerDownRef.current || hasContinuousRender;
       if (needsNext) {
         frameIdRef.current = requestAnimationFrame(animate);
       } else {
@@ -1731,6 +1813,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       if (sceneRef.current) {
         sceneRef.current.clear();
       }
+      // ★ 骨架点云随查看器销毁（scene.clear 已摘除，这里释放 GPU 资源并阻止未完成的淡化回调）
+      skeletonRef.current?.disposeNow();
+      skeletonRef.current = null;
       if (decorationRef.current) {
         decorationRef.current.dispose();
         decorationRef.current = null;
@@ -2544,6 +2629,19 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       // ★ 获取标准轨道控制器（供 TransformControls 拖拽互斥：dragging 时 enabled=false）
       getOrbitControls: () => controlsRef.current,
+
+      /**
+       * ★ 外部持续渲染请求（2026-09-24）：实例自转等动效必须「按住」主循环，
+       *   否则空闲自停后外部逐帧改动不会被渲染（用户会看到动效不生效/半途停住）。
+       */
+      setContinuousRender: (key: string, active: boolean) => {
+        const set = continuousRenderKeysRef.current;
+        const has = set.has(key);
+        if (active === has) return;          // 幂等：状态未变直接返回，避免无意义唤醒
+        if (active) set.add(key);
+        else set.delete(key);
+        if (active) wakeAnimationLoop();
+      },
 
       // ★ 获取模型当前世界缩放（供热点标注系统做 Pin 自然缩放）
       //   优先读取 effectiveModelTransform.scale（外部传入的缩放意图，最可靠）

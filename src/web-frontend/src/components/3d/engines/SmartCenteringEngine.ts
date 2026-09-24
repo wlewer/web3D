@@ -17,6 +17,8 @@ export interface FitConfig {
   trimThreshold: number;    // 百分位裁剪阈值（默认0.05 = 5%）
   preferAxis: 'auto' | 'x' | 'y' | 'z';  // 主导维度（默认auto）
   autoCenter: boolean;      // 是否自动居中（默认true）
+  /** ★ 可选：调用方已知的真实包围盒（如从 PLY 字节流解析所得）。提供时跳过内部包围盒计算。 */
+  boundsOverride?: THREE.Box3;
 }
 
 export interface FitResult {
@@ -54,30 +56,45 @@ export class SmartCenteringEngine {
     let center = new THREE.Vector3(0, 0, 0);  // 默认值原点
     
     try {
-      // Step 1: 计算包围盒（关键修复：SplatMesh也要动态计算）
-      if (object instanceof SplatMesh) {
+      // Step 0: 调用方提供了真实包围盒（如从 PLY 字节流解析）→ 直接采用
+      if (config.boundsOverride) {
+        boundingBox = config.boundsOverride.clone();
+        size = boundingBox.getSize(new THREE.Vector3());
+        center = boundingBox.getCenter(new THREE.Vector3());
+        console.log('✅ 使用调用方提供的包围盒:', size.toArray());
+      } else if (object instanceof SplatMesh) {
         // SplatMesh：动态计算真实包围盒
         console.log('📦 SplatMesh：计算真实包围盒');
         boundingBox = new THREE.Box3().setFromObject(object);
-        
+
         // 获取尺寸和中心点
         const newSize = boundingBox.getSize(new THREE.Vector3());
         const newCenter = boundingBox.getCenter(new THREE.Vector3());
-        
+
         // 如果包围盒有效，更新size和center
         if (newSize.length() > 0 && !isNaN(newSize.length())) {
           size = newSize;
           center = newCenter;
           console.log('✅ SplatMesh包围盒尺寸:', size.toArray());
         } else {
-          // 包围盒无效，使用扩展固定包围盒
-          console.log('⚠️ 包围盒无效，使用扩展固定包围盒');
-          boundingBox = new THREE.Box3(
-            new THREE.Vector3(-3, -3, -3),
-            new THREE.Vector3(3, 3, 3)
-          );
-          size = boundingBox.getSize(new THREE.Vector3());
-          center = boundingBox.getCenter(new THREE.Vector3());
+          // ★ 包围盒无效 → 从 splat 数据本身采样真实包围盒（Spark 自定义 geometry
+          //   不含 three 标准位置属性，setFromObject 恒无效——2026-09-24 LoD Demo 实测）。
+          //   均匀采样 ≤2 万个中心点，毫秒级，足够拟合取景盒。
+          const sampled = SmartCenteringEngine.sampleSplatBounds(object);
+          if (sampled) {
+            console.log('✅ SplatMesh包围盒（splat 采样）:', sampled.getSize(new THREE.Vector3()).toArray());
+            boundingBox = sampled;
+            size = sampled.getSize(new THREE.Vector3());
+            center = sampled.getCenter(new THREE.Vector3());
+          } else {
+            console.log('⚠️ 包围盒无效且 splat 采样失败，使用扩展固定包围盒');
+            boundingBox = new THREE.Box3(
+              new THREE.Vector3(-3, -3, -3),
+              new THREE.Vector3(3, 3, 3)
+            );
+            size = boundingBox.getSize(new THREE.Vector3());
+            center = boundingBox.getCenter(new THREE.Vector3());
+          }
         }
       } else {
         // GLB模型：使用标准方法
@@ -303,7 +320,7 @@ export class SmartCenteringEngine {
 
   /**
    * 创建默认配置
-   * 
+   *
    * @returns 默认配置对象
    */
   static createDefaultConfig(): FitConfig {
@@ -314,4 +331,59 @@ export class SmartCenteringEngine {
       autoCenter: true
     };
   }
+
+  /**
+   * ★ 从 splat 数据采样真实包围盒（2026-09-24）
+   *
+   * Spark SplatMesh 的 geometry 是自定义 instanced 属性，three 的 Box3.setFromObject
+   * 读不到位置 → 恒返回空盒。此方法直接读 splat 中心点采样拟合：
+   * - 优先 packedSplats.getSplat(i).center（LoD 模式下 initialized 后即可用）；
+   * - 兜底 forEachSplat（源头遍历，抛异常截断到 5 万个）。
+   * 均匀采样 ≤2 万点，毫秒级，对取景足够。
+   *
+   * @returns 有效包围盒；无法取得任何 splat 时返回 null
+   */
+  static sampleSplatBounds(mesh: SplatMesh): THREE.Box3 | null {
+    const box = new THREE.Box3();
+    let got = 0;
+    try {
+      const packed = (mesh as unknown as { packedSplats?: { getNumSplats(): number; getSplat(i: number): { center: THREE.Vector3 } } | undefined }).packedSplats;
+      const total = packed?.getNumSplats?.() ?? 0;
+      if (packed && total > 0) {
+        // 均匀采样 ≤20000 个中心点
+        const step = Math.max(1, Math.floor(total / 20000));
+        const v = new THREE.Vector3();
+        for (let i = 0; i < total; i += step) {
+          const s = packed.getSplat(i);
+          v.copy(s.center);
+          if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+            box.expandByPoint(v);
+            got += 1;
+          }
+        }
+      } else {
+        // 兜底：forEachSplat 遍历（大模型可能百万级 → 用异常截断到 5 万）
+        let visited = 0;
+        try {
+          mesh.forEachSplat((_i, center) => {
+            if (visited++ > 50000) throw new BREAK_LOOP();
+            if (Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(center.z)) {
+              box.expandByPoint(center);
+              got += 1;
+            }
+          });
+        } catch (e) {
+          if (!(e instanceof BREAK_LOOP)) throw e;
+        }
+      }
+    } catch (e) {
+      console.warn('[SmartCentering] splat 采样失败:', e);
+    }
+    return got > 0 && !box.isEmpty() ? box : null;
+  }
+}
+
+/** 内部控制流标记：截断 forEachSplat 长遍历 */
+class BREAK_LOOP extends Error {
+  constructor() { super('break'); this.name = 'BREAK_LOOP'; }
 }
