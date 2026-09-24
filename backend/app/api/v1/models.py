@@ -1610,6 +1610,15 @@ async def upload_model(
         detail=f"上传模型文件 {safe_filename}，format={fmt}",
     )
 
+    # ★ 入库自动压缩转换（P0-A）：≥20MB 的 .ply/.splat 后台转 SOG 并切 model_url，
+    #   原始文件保留（fallback）；失败静默降级（渐进骨架已兜底体验），不阻塞上传响应。
+    if existing_rel:
+        _abs = os.path.join(models_dir, existing_rel)
+    else:
+        _abs = os.path.join(models_dir, safe_filename)
+    from app.services.auto_convert import schedule_auto_convert
+    schedule_auto_convert(str(new_model.id), _abs)
+
     return ModelResponse.model_validate(new_model)
 
 
@@ -1833,6 +1842,13 @@ async def import_model_by_path(
         new_model.name or name, status=auto_status,
         detail=f"从格式转换导入 {db_format}，大小 {file_size}B",
     )
+
+    # ★ 入库自动压缩转换（P0-A）：训练/转换产出的 .ply/.splat 大文件后台转 SOG
+    if not is_streaming:
+        from app.services.auto_convert import model_url_to_abs, schedule_auto_convert
+        _abs = model_url_to_abs(model_url)
+        if _abs and os.path.exists(_abs):
+            schedule_auto_convert(str(new_model.id), _abs)
 
     status_msg = "已自动通过审核" if is_streaming else "等待审核"
     logger.info(
