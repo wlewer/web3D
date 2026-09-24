@@ -388,6 +388,8 @@ export const enUS = {
     loadingFull: 'Loading 3DGS...',
     loadingInit: '🚀 Initializing scene...',
     loadingLoading: '📦 Loading model data...',
+    loadingSkeleton: '⚡ Outline ready · filling in progressively…',
+    loadingRefine: '✨ Points → realistic gaussians…',
     loadingProcessing: '⚙️ Processing model data...',
     loadingRendering: '✨ Rendering 3D view...',
     loadingHint: '💡 First load may take a few seconds',

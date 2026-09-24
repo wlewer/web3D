@@ -379,6 +379,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const [cameraReady, setCameraReady] = useState(false);  // ✅ 对齐V2：相机就绪状态
   const [loadingStage, setLoadingStage] = useState<'initializing' | 'loading' | 'processing' | 'rendering'>('initializing');  // ✅ 对齐V2：加载阶段
   const [isFadingOut, setIsFadingOut] = useState(false);  // ✅ 对齐V2：加载完成淡出状态
+  /** ★ 渐进骨架激活中（2026-09-24）：加载 UI 切到底部细条，把画面让给"点云充实过程" */
+  const [skeletonActive, setSkeletonActive] = useState(false);
 
   // ★ 关键修复：之前 Base3DViewer 只在内部 setProgress，onProgress prop 从未被调用过
   //   导致 UniversalGaussianCardV3 → GalleryPage 的 detailProgress 永远是 0，弹框进度条没数字。
@@ -1065,6 +1067,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           skeletonRef.current.disposeNow();
         }
         skeletonRef.current = sk;
+        setSkeletonActive(!!sk);   // ★ 骨架激活 → 加载 UI 挪到底部细条（不遮挡充实过程）
         if (!sk) return;   // null = 交叉淡化完成，骨架已自行移除，仅需清引用
         applyModelTransform(sk.points, effectiveModelTransform);
         sceneRef.current?.add(sk.points);
@@ -1203,6 +1206,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 骨架清理：加载失败时点云骨架不能残留在场景里
       skeletonRef.current?.disposeNow();
       skeletonRef.current = null;
+      setSkeletonActive(false);
       setStateMachine(prev => ({ ...prev, state: 'ERROR' }));  // ★ 状态机转换：进入ERROR状态
       if (!loadingTimedOut) {
         setError((err as Error).message);
@@ -2952,8 +2956,28 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         </div>
       )}
       
-      {/* ✅ 对齐V2：加载指示器 - 优化版 */}
-      {loading && (
+      // ★ 渐进骨架激活中：进度 UI 挪到底部细条 + 轮廓阶段文案——画面完整让给"点云充实过程"，
+      //   用户看的是真实加载进度（点云从稀疏到致密），不是干等（2026-09-24 核心诉求）
+      {loading && skeletonActive && (
+        <div style={{
+          position: 'absolute', bottom: '28px', left: '50%', transform: 'translateX(-50%)',
+          display: 'flex', alignItems: 'center', gap: '10px',
+          background: 'rgba(10,12,20,0.72)', borderRadius: '999px', padding: '6px 16px',
+          pointerEvents: 'none', zIndex: 15, backdropFilter: 'blur(4px)',
+          color: '#ffffff',
+        }}>
+          <span style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+            {progress >= 100 ? t.viewer.loadingRefine : t.viewer.loadingSkeleton}
+          </span>
+          <div style={{ width: '140px', height: '4px', background: 'rgba(255,255,255,0.18)', borderRadius: 2, overflow: 'hidden' }}>
+            <div style={{ width: `${progress}%`, height: '100%', background: '#5b8cff', transition: 'width .2s ease' }} />
+          </div>
+          <span style={{ fontSize: '11px', opacity: 0.75 }}>{Math.round(progress)}%</span>
+        </div>
+      )}
+
+      {/* ✅ 对齐V2：加载指示器 - 优化版（骨架未激活时保持原居中样式） */}
+      {loading && !skeletonActive && (
         <div style={{
           ...overlayStyle,
           opacity: isFadingOut ? 0 : 1,

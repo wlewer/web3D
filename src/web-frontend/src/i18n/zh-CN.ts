@@ -388,6 +388,8 @@ export const zhCN = {
     loadingFull: '正在加载3DGS...',
     loadingInit: '🚀 初始化场景...',
     loadingLoading: '📦 加载模型数据...',
+    loadingSkeleton: '⚡ 轮廓已就绪 · 点云持续充实中…',
+    loadingRefine: '✨ 点云 → 写实高斯 过渡中…',
     loadingProcessing: '⚙️ 处理模型数据...',
     loadingRendering: '✨ 渲染 3D 视图...',
     loadingHint: '💡 首次加载可能需要几秒钟',
