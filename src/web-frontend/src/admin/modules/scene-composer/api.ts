@@ -176,6 +176,24 @@ export async function uploadNoteImage(file: File): Promise<string> {
   return url.startsWith('/') ? url : `/${url}`;
 }
 
+/**
+ * ★ 上传视频屏片源（2026-09-22 用户定稿「视频也可以上传」）→ /scenes/note-video。
+ *   返回站内相对路径（与图片同口径：免跨域 + 防死链）。
+ *   ★ timeout: 0 豁免全局 30s——大视频慢网上传必超 30s，不豁免必失败。
+ */
+export async function uploadNoteVideo(file: File): Promise<string> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const resp = await axiosInstance.post('/scenes/note-video', fd, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 0,
+  });
+  const body = (resp.data ?? {}) as Record<string, unknown>;
+  const url = String(body.url ?? (body.data as Record<string, unknown> | undefined)?.url ?? '');
+  if (!url) throw new Error('上传成功但未返回视频地址');
+  return url.startsWith('/') ? url : `/${url}`;
+}
+
 /* ==========================================================================
  * 场景读写（后端 scenes API）
  * ========================================================================== */

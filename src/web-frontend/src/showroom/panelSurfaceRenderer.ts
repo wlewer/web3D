@@ -43,10 +43,17 @@ export interface PanelSurfaceSpec {
   /** 媒体地址（component='image'/'video' 时生效；站内相对路径或 https 直链，跨域需服务端允许 CORS） */
   mediaUrl?: string;
   /**
-   * ★ 懒媒体（编辑器用）：true = 不创建媒体元素，只画占位（编辑器不做视频解码/自动播放，
-   *   多面板编辑不吃性能）；展厅层不传 → 真实加载播放。
+   * ★ 媒体预览（2026-09-22 改版）：true = 创建视频元素但**不自动播放**，只把首帧画上贴片
+   *   （编辑器 WYSIWYG：看得见内容、不吃解码/播放性能）；不传/false（展厅）→ 真实加载并自动播放。
+   *   历史：原「lazyMedia 不建元素只画占位」已废弃——用户实测编辑器永远看不到视频画面像 bug。
    */
   lazyMedia?: boolean;
+  /**
+   * ★ 视频声音模式（2026-09-22 用户定稿，随场景数据透传）：
+   *   near（缺省）=默认静音、相机 ≤6m 小声出声（0.55）/>9m 关声（双阈值滞回）；
+   *   muted=始终静音；always=播放期间始终出声（音量 0.8；浏览器要求观众先点过页面）。
+   */
+  audioMode?: 'muted' | 'near' | 'always';
   /** 关联商品实例 key（点击面板 → 定位关联商品） */
   instanceId?: string | null;
 }
@@ -101,6 +108,23 @@ const MAX_VISIBLE_DISTANCE_M = 30;
 const FS = (w: number | string, s: number) => `${w} ${s}px system-ui,"PingFang SC","Microsoft YaHei",sans-serif`;
 const FM = (w: number | string, s: number) => `${w} ${s}px ui-monospace,Consolas,monospace`;
 
+/**
+ * ★ 外链媒体 → 同源代理（2026-09-22 用户定稿「百度外链播放也应该支持」）：
+ *   3D 贴图管线（canvas→WebGL）要求媒体同源/CORS 干净，而绝大多数图床/视频 CDN 不回
+ *   Access-Control-Allow-Origin → 图片 onerror、视频黑屏。外链一律经后端
+ *   `/scenes/media-proxy` 同源流式转发（Range 透传支持视频拖进度），跨域从机制上消失。
+ *   站内相对路径/同源地址原样返回（零开销）。
+ */
+export function proxiedMediaUrl(url: string): string {
+  if (!url) return url;
+  try {
+    const u = new URL(url, window.location.href);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return url;
+    if (u.origin === window.location.origin) return url;
+    return `/api/v1/scenes/media-proxy?url=${encodeURIComponent(u.href)}`;
+  } catch { return url; }
+}
+
 interface PanelEntry {
   spec: Required<Pick<PanelSurfaceSpec, 'id' | 'component' | 'worldW' | 'orientation'>> & PanelSurfaceSpec;
   canvas: HTMLCanvasElement;
@@ -117,8 +141,8 @@ interface PanelEntry {
   shadow?: THREE.Mesh;
   /** 图片组件的异步加载状态（component='image' 时存在） */
   media?: { url: string; img: HTMLImageElement | null; error: boolean };
-  /** 视频组件（component='video'）：muted 循环播放，每帧把当前帧画上画布 */
-  video?: { url: string; el: HTMLVideoElement; ready: boolean; error: boolean };
+  /** 视频组件（component='video'）：muted 循环播放，每帧把当前帧画上画布；near=近场开声滞回态 */
+  video?: { url: string; el: HTMLVideoElement; ready: boolean; error: boolean; near?: boolean };
 }
 
 /** ★ 融合②：软影地面高度**按房间标定**（setFloorY）——3DGS 房间地板不一定在 y=0（实测茶馆≈-3m） */
@@ -154,6 +178,9 @@ export class PanelSurfaceRenderer {
   private floorY = 0;
   /** 看板距离剔除阈值（米）；setCullDistance 可按场景覆盖 */
   private cullM: number = MAX_VISIBLE_DISTANCE_M;
+  /** ★ 全局音量（0~1）与全局静音（2026-09-23 用户定稿：前台右上角音量控制） */
+  private masterVolume = 1;
+  private masterMuted = false;
 
   constructor(opts: { scene: THREE.Scene; renderer?: THREE.WebGLRenderer | null }) {
     this.scene = opts.scene;
@@ -174,6 +201,17 @@ export class PanelSurfaceRenderer {
     const v = Number(m);
     if (!Number.isFinite(v) || v <= 0) { this.cullM = Infinity; return; }
     this.cullM = Math.min(500, Math.max(1, v));
+  }
+
+  /**
+   * ★ 全局音量/静音（2026-09-23 用户定稿「前台音量按键」）：
+   *   乘在每块视频屏的基础音量上（近场 0.55 / 始终 0.8）；静音优先于一切模式。
+   *   下一帧 update() 自动应用（逐帧读取，无需逐条遍历）。
+   */
+  setAudio(muted: boolean, volume: number): void {
+    this.masterMuted = !!muted;
+    const v = Number(volume);
+    this.masterVolume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
   }
 
   /** 面板数量（护栏读数用） */
@@ -218,8 +256,8 @@ export class PanelSurfaceRenderer {
       depthWrite: opaque,     // 不透明面板写深度 = 参与遮挡
       side: THREE.FrontSide,  // 背面剔除：等同真实海报
     });
-    // ★ 尺寸域 [0.05,5]m：场景世界尺度任意（实测茶馆=±0.5m 微缩，0.66m 默认面板在其中是巨幕）
-    const worldW = clampNum(spec.worldW ?? 0.66, 0.05, 5);
+    // ★ 尺寸域 [0.05,1000]m（2026-09-22 放开：大外景需要大屏）；茶馆 ±0.5m 微缩仍由缺省尺寸适配
+    const worldW = clampNum(spec.worldW ?? 0.66, 0.05, 1000);
     const baseH = worldW * design.h / design.w;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(worldW, baseH), mat);
     mesh.renderOrder = 998;
@@ -258,22 +296,35 @@ export class PanelSurfaceRenderer {
       img.onload = () => {
         if (this.entries.get(spec.id) !== entry) return;   // 已移除/替换 → 丢弃在途结果（防重绘已释放贴片）
         media.img = img;
-        // ★ 原图比例（2026-09-22 用户定稿「海报必须原图尺寸，别被裁减」）：
-        //   图片加载成功后按 naturalWidth/naturalHeight 重建贴片几何 —— 宽度保持作者设定值，
-        //   高度自适应原图比例，cover 退化为精确贴合（不再裁切任何像素）。
-        this.fitImageAspect(entry, img.naturalWidth, img.naturalHeight);
+        // ★ 先上屏再适配（2026-09-22 加固）：此前适配逻辑抛任何异常都会跳过 redraw，
+        //   贴片永远停在「图片加载中…」占位（用户实测卡死）。现在原图就绪立即上屏，
+        //   比例/透明识别全部后置 try/catch——适配失败最多退化为设计比例，绝不吞画面。
         this.redraw(entry);
+        try {
+          // ★ 原图比例（2026-09-22 用户定稿「海报必须原图尺寸，别被裁减」）：
+          //   按 naturalWidth/naturalHeight 重建贴片几何 —— 宽度保持作者设定值，高度自适应，
+          //   cover 退化为精确贴合（不再裁切任何像素）。
+          this.fitImageAspect(entry, img.naturalWidth, img.naturalHeight);
+          this.redraw(entry);
+          // ★ 透明图自动识别（2026-09-22「logo 透明背景黑屏」）：透明 PNG 在不透明材质下
+          //   alpha 被忽略 → 透明区渲染成黑色。抽样 canvas alpha：有显著透明区 → 切透明材质；
+          //   纯不透明图保持防穿墙。
+          this.detectImageAlpha(entry);
+        } catch (err) {
+          console.warn('[PanelSurface] 图片适配失败（已按原图上屏）:', err);
+          this.redraw(entry);
+        }
       };
       img.onerror = () => {
         if (this.entries.get(spec.id) !== entry) return;
         media.error = true;
         this.redraw(entry);
       };
-      img.src = spec.mediaUrl;
+      img.src = proxiedMediaUrl(spec.mediaUrl);
     }
-    // ★ 视频组件（2026-09-21）：muted 循环播放；编辑器传 lazyMedia → 只画占位不建元素
-    if (spec.component === 'video' && spec.mediaUrl && !spec.lazyMedia) {
-      this.attachVideo(entry, spec.mediaUrl);
+    // ★ 视频组件（2026-09-21）：muted 循环播放；编辑器传 lazyMedia → 建元素但只预览首帧（WYSIWYG）
+    if (spec.component === 'video' && spec.mediaUrl) {
+      this.attachVideo(entry, proxiedMediaUrl(spec.mediaUrl), !spec.lazyMedia);
     }
   }
 
@@ -307,11 +358,41 @@ export class PanelSurfaceRenderer {
     if (e.shadow) e.shadow.scale.set(1, newH / oldH, 1);
   }
 
-  /** 建视频元素并挂到条目：muted+loop+playsInline（匿名展厅免交互自动播放的唯一合法组合） */
-  private attachVideo(e: PanelEntry, url: string): void {
+  /**
+   * ★ 图片透明区检测（2026-09-22）：抽样 canvas alpha 通道（每 97 像素采 1 个，≈1% 开销），
+   *   显著透明区（>2%）→ 切透明材质 + 关深度写（logo 抠图正确，但失去防穿墙——logo 类小贴片可接受）；
+   *   纯不透明图 → 维持不透明材质（防穿墙有效）。
+   */
+  private detectImageAlpha(e: PanelEntry): void {
+    if (e.spec.component !== 'image') return;
+    try {
+      const { width, height } = e.canvas;
+      const data = e.ctx.getImageData(0, 0, width, height).data;
+      let transparent = 0;
+      let total = 0;
+      for (let i = 3; i < data.length; i += 4 * 97) {
+        total += 1;
+        if (data[i] < 250) transparent += 1;
+      }
+      const hasAlpha = total > 0 && transparent / total > 0.02;
+      if (e.mat.transparent !== hasAlpha) {
+        e.mat.transparent = hasAlpha;
+        e.mat.depthWrite = !hasAlpha;
+        e.mat.needsUpdate = true;
+        this.redraw(e);
+      }
+    } catch { /* getImageData 受污染等异常：维持当前材质 */ }
+  }
+
+  /**
+   * 建视频元素并挂到条目：muted+loop+playsInline（匿名展厅免交互自动播放的唯一合法组合）。
+   * ★ autoplay=false（编辑器预览）：加载到首帧后**微 seek**（0.05s，避开部分编码的纯黑首帧）
+   *   画上贴片即止——不 play、不逐帧重绘，WYSIWYG 且零播放开销。
+   */
+  private attachVideo(e: PanelEntry, url: string, autoplay: boolean): void {
     const el = document.createElement('video');
     el.muted = true;
-    el.loop = true;
+    el.loop = autoplay;   // 预览模式循环无意义
     el.playsInline = true;
     el.preload = 'auto';
     try {
@@ -322,6 +403,17 @@ export class PanelSurfaceRenderer {
     el.addEventListener('loadeddata', () => {
       if (this.entries.get(e.spec.id) !== e) return;   // 已移除/替换 → 丢弃
       e.video!.ready = true;
+      if (!autoplay) {
+        // ★ 预览：微 seek 出真实首帧再上屏（loadeddata 的第 0 帧常为黑帧）
+        try {
+          el.addEventListener('seeked', () => {
+            if (this.entries.get(e.spec.id) === e) this.redraw(e);
+          }, { once: true });
+          el.currentTime = 0.05;
+        } catch { /* 某些流不支持 seek：直接画第 0 帧 */ }
+        this.redraw(e);
+        return;
+      }
       this.redraw(e);
       void el.play().catch(() => { /* 自动播放被策略拦：首帧已就绪，相机靠近 update() 会再尝试 */ });
     });
@@ -376,7 +468,7 @@ export class PanelSurfaceRenderer {
   setWorldWidth(id: string, worldW: number): void {
     const e = this.entries.get(id);
     if (!e) return;
-    const w = clampNum(worldW, 0.05, 5);
+    const w = clampNum(worldW, 0.05, 1000);
     const h = w * e.designH / e.designW;
     const grow = w / Math.max(0.05, e.spec.worldW);
     e.spec.worldW = w;
@@ -405,6 +497,39 @@ export class PanelSurfaceRenderer {
         } else {
           if (e.video.ready && e.video.el.paused) void e.video.el.play().catch(() => { /* 策略拦截：下次可见再试 */ });
           if (e.video.ready && !e.video.el.paused) this.redraw(e);   // 当前帧上画布 → 贴片
+        }
+        // ★ 声音模式（2026-09-22 用户定稿，三档）+ 全局音量（09-23）：默认静音合规自动播放；
+        //   near=近场自动（≤6m 小声 0.55 / >9m 关声，双阈值滞回防临界抖动）；
+        //   muted=始终静音；always=播放期间始终出声（0.8）。全局静音优先于一切模式；
+        //   全局音量乘在基础音量上。浏览器策略：页面有过任意点击后解除静音才生效。
+        if (e.video.ready) {
+          const el = e.video.el;
+          const mode = e.spec.audioMode ?? 'near';
+          let wantSound = false;
+          if (mode === 'always') {
+            wantSound = true;
+          } else if (mode === 'near') {
+            const near = e.video.near ?? false;
+            const wantNear = near ? dist <= 9 : dist <= 6;   // 滞回：进 6 开 / 退 9 关
+            if (wantNear !== near) e.video.near = wantNear;
+            wantSound = wantNear;
+          }
+          // ★ 合规兜底（2026-09-23）：浏览器禁止无用户交互时解除静音——若直接 unmute，
+          //   Chrome 会把视频**暂停**（不是静音），画面定格像卡死。故无交互时保持静音播放，
+          //   观众点过页面（hasBeenActive）后下一帧自动出声。不支持该 API 的环境按允许处理。
+          const canUnmute = (navigator as { userActivation?: { hasBeenActive?: boolean } })
+            .userActivation?.hasBeenActive !== false;
+          const shouldSound = wantSound && !this.masterMuted && canUnmute;
+          if (el.muted === shouldSound) {   // muted=true 表示不出声，故与 shouldSound 相反才需写
+            try { el.muted = !shouldSound; } catch { /* 部分浏览器拒解除静音：维持静音播放 */ }
+          }
+          if (!el.muted) {
+            const base = mode === 'always' ? 0.8 : 0.55;
+            const targetVol = Number((base * this.masterVolume).toFixed(3));
+            if (Math.abs(el.volume - targetVol) > 1e-3) {
+              try { el.volume = targetVol; } catch { /* ignore */ }
+            }
+          }
         }
       }
       if (!e.mesh.visible) return;

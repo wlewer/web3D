@@ -33,7 +33,7 @@ import {
   horizontalDirFrom,
   noteSignCardSizeForBadge,
   noteSignLayout,
-  resolveNoteSignBadgeDiameter,
+  effectiveBadgeDiameter,
   resolveNoteSignMode,
   type NoteSignMode,
 } from './noteSignLayout';
@@ -60,9 +60,12 @@ export interface NoteSignSpec {
   style?: unknown;
   /**
    * ★ 展签大小 = 徽章直径（米），直接输入（2026-09-21 起新文档用这个）；
-   *   卡片宽按设计比例联动。非法/越域回退 `font` 档兜底。
+   *   **null/undefined = 自动**：按商品世界尺寸比例推导（productMaxDim × 12%，见 noteSignLayout）；
+   *   显式数值 = 用户自定义覆盖。非法/越域回退 `font` 档兜底。
    */
   badgeSize?: number | null;
+  /** ★ 商品世界包围盒最长边（米）：自动徽章直径的推导源（随商品缩放/换模由调用方重算） */
+  productMaxDim?: number | null;
   /** 历史字号档（s/m/l）：仅旧数据兜底 */
   font?: unknown;
   /** 正文为空时的引导文案（编辑态 / 展厅态口径不同，由调用方给） */
@@ -88,7 +91,7 @@ export interface NoteSignSig {
 function specContentSig(s: NoteSignSpec): string {
   return JSON.stringify([
     s.seq, s.title, s.description ?? '', s.imageUrl ?? '', s.alias ?? '',
-    typeof s.style === 'string' ? s.style : '', s.badgeSize ?? '', typeof s.font === 'string' ? s.font : '', s.emptyText ?? '',
+    typeof s.style === 'string' ? s.style : '', s.badgeSize ?? '', s.productMaxDim ?? '', typeof s.font === 'string' ? s.font : '', s.emptyText ?? '',
   ]);
 }
 
@@ -285,8 +288,9 @@ export class NoteSignRenderer {
 
   addNote(spec: NoteSignSpec): void {
     if (this.disposed || this.entries.has(spec.id)) return;
-    // ★ 大小解析单一真源：显式数值（badgeSize）优先 → 历史字号档兜底；卡片按定稿比例联动
-    const badgeD = resolveNoteSignBadgeDiameter(spec.badgeSize, spec.font);
+    // ★ 大小解析单一真源（v2）：显式 badgeSize（自定义）优先 → 商品尺寸自动 → font 档兜底；
+    //   卡片按定稿比例联动
+    const badgeD = effectiveBadgeDiameter(spec.badgeSize, spec.productMaxDim, spec.font);
     const { w: cardW, h: cardH } = noteSignCardSizeForBadge(badgeD);
 
     const group = new THREE.Group();
@@ -408,8 +412,8 @@ export class NoteSignRenderer {
         img.src = e.spec.imageUrl;
       }
     }
-    // 大小变了 → 卡片/徽章世界尺寸变化（几何重建）；解析真源同 addNote
-    const badgeD = resolveNoteSignBadgeDiameter(e.spec.badgeSize, e.spec.font);
+    // 大小变了 → 卡片/徽章世界尺寸变化（几何重建）；解析真源同 addNote（自定义优先 → 商品自动 → font 档）
+    const badgeD = effectiveBadgeDiameter(e.spec.badgeSize, e.spec.productMaxDim, e.spec.font);
     const { w: cardW, h: cardH } = noteSignCardSizeForBadge(badgeD);
     if (Math.abs(cardW - e.cardW) > 1e-6 || Math.abs(cardH - e.cardH) > 1e-6) {
       e.cardW = cardW; e.cardH = cardH;

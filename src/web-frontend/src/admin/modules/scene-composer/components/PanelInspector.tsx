@@ -31,7 +31,7 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, Upload, message } from 'antd';
-import { fetchDatasourceOptions, testPanelBinding, uploadNoteImage, type DatasourceOption } from '../api';
+import { fetchDatasourceOptions, testPanelBinding, uploadNoteImage, uploadNoteVideo, type DatasourceOption } from '../api';
 import { compressImageFile } from '../imageCompress';
 import { getEngineBase } from '@/utils/apiConfig';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
@@ -69,8 +69,8 @@ const QUICK_YAWS = [0, 90, 180, 270];
 /**
  * ★ S3.26 面板「子工具/模板」分类（对齐设计原型 `docs/展厅数据面板-真3D融合-设计原型` 的模板画廊）：
  *   数据看板 = kpi/line/table/status（实时取数，最常用）
- *   图片媒体 = image（静态海报/图）
- *   视频屏   = video（**待组件接入**：manifest 白名单六处同步 + VideoTexture，下一批）
+ *   图片媒体 = image（静态海报/图，站内上传或外链同源代理）
+ *   视频屏   = video（**已交付**：画布逐帧上屏 + 声音三档 + 近场音效；manifest 白名单已同步）
  *   大屏模板 = 多块面板组合编排（模板大屏，下一批）
  * 本表是「面板工具的子工具入口」单一真源：模板画廊分组、检查器选项、后续工具栏都从这里派生。
  */
@@ -422,7 +422,7 @@ export function PanelInspector({
               size="small"
               value={panel.size.w}
               min={0.05}
-              max={5}
+              max={1000}
               step={0.01}
               prefix="宽"
               onChange={(v) => num(v, (n) => onPatch({ size: { w: n, h: Number((n * aspect).toFixed(3)) } }))}
@@ -448,24 +448,33 @@ export function PanelInspector({
         {/* ── 摆放：位置 / 朝向 ── */}
         <Group icon={<DragOutlined style={{ fontSize: 11 }} />} text="摆放" />
         <div className="sc-field">
-          <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴分别是 X/Y/Z" />
+          <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴配色与 Gizmo 一致：X红 / Y绿 / Z蓝" />
           <div className="sc-rot3">
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
-              <InputNumber
-                key={axis}
-                size="small"
-                style={{ width: '100%' }}
-                prefix={axis}
-                value={panel.anchor[i]}
-                step={0.05}
-                onChange={(v) =>
-                  num(v, (n) => {
-                    const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
-                    a[i] = n;
-                    onPatch({ anchor: a });
-                  })
-                }
-              />
+              <div key={axis} style={{ minWidth: 0 }}>
+                {/* ★ 轴标彩色（2026-09-22 用户参考图定稿）：与 Gizmo 三轴同色，一眼对应 */}
+                <div
+                  style={{
+                    fontSize: 10, fontWeight: 600, textAlign: 'center', lineHeight: '13px', marginBottom: 2,
+                    color: axis === 'X' ? '#ff5b5b' : axis === 'Y' ? '#5ec269' : '#4d9dff',
+                  }}
+                >
+                  {axis}
+                </div>
+                <InputNumber
+                  size="small"
+                  style={{ width: '100%' }}
+                  value={panel.anchor[i]}
+                  step={0.05}
+                  onChange={(v) =>
+                    num(v, (n) => {
+                      const a: [number, number, number] = [panel.anchor[0], panel.anchor[1], panel.anchor[2]];
+                      a[i] = n;
+                      onPatch({ anchor: a });
+                    })
+                  }
+                />
+              </div>
             ))}
           </div>
         </div>
@@ -474,23 +483,23 @@ export function PanelInspector({
             text="朝向"
             tip="绕竖直轴的角度，0°=正面朝 +Z。若面板突然看不见，多半是背对视角被剔除了——调这里即可"
           />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0 }}>
-            <InputNumber
-              size="small"
-              style={{ width: 72, flexShrink: 0 }}
-              value={panel.rotationY ?? 0}
-              step={15}
-              suffix="°"
-              onChange={(v) => num(v, (n) => onPatch({ rotationY: Number(normalizePanelYaw(n).toFixed(2)) }))}
-            />
-            <Segmented
-              size="small"
-              style={{ minWidth: 0 }}
+          <InputNumber
+            size="small"
+            style={{ width: 96 }}
+            value={panel.rotationY ?? 0}
+            step={15}
+            suffix="°"
+            onChange={(v) => num(v, (n) => onPatch({ rotationY: Number(normalizePanelYaw(n).toFixed(2)) }))}
+          />
+        </div>
+        <div className="sc-field">
+          <Label text="快捷角度" tip="常用朝向一键切换（0°=朝 +Z，90°=朝 +X，180°=朝 -Z，270°=朝 -X）" />
+          <Segmented
+            size="small"
               value={QUICK_YAWS.includes(panel.rotationY ?? 0) ? (panel.rotationY ?? 0) : ''}
               options={QUICK_YAWS.map((v) => ({ label: `${v}°`, value: v }))}
               onChange={(v) => num(Number(v), (n) => onPatch({ rotationY: normalizePanelYaw(n) }))}
             />
-          </div>
         </div>
 
         {/* ── 数据：图片/视频面板只给地址、展签无数据；其余给取数配置（不让无意义控件出现） ── */}
@@ -502,7 +511,7 @@ export function PanelInspector({
                 text={panel.component === 'video' ? '视频地址' : '图片地址'}
                 tip={
                   panel.component === 'video'
-                    ? 'mp4 / webm 直链或站内路径；展厅静音循环播放、无边框全出血；跨域需服务端允许 CORS'
+                    ? '推荐用「上传」传站内片源（MP4/WebM ≤200MB）；展厅静音循环播放、无边框全出血'
                     : '推荐用「上传」走站内同域；外链图床多数禁止跨域（如百度图片）会显示加载失败'
                 }
               />
@@ -513,18 +522,29 @@ export function PanelInspector({
                   placeholder={panel.component === 'video' ? 'https://…/demo.mp4' : '/app/scene-notes/xx.jpg 或 https://…'}
                   onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
                 />
-                {/* ★ 站内上传（2026-09-21）：海报图与标注配图同管线（压缩 → /app/scene-notes 同域落盘）。
-                    外链图床（百度等）不回 CORS 头且带防盗链 → 贴图必然加载失败，上传是唯一可靠路径 */}
-                {panel.component === 'image' && (
+                {/* ★ 站内上传（2026-09-21 图片 / 09-22 视频）：与标注配图同管线（→ /app/scene-notes 同域落盘）。
+                    外链直链多数不回 CORS 头或带防盗链 → 贴片必然加载失败，上传是唯一可靠路径。
+                    图片走压缩；视频原样上传（≤200MB，后端分块落盘，前端豁免全局超时） */}
+                {(panel.component === 'image' || panel.component === 'video') && (
                   <Upload
-                    accept="image/*"
+                    accept={panel.component === 'video' ? 'video/mp4,video/webm' : 'image/*'}
                     showUploadList={false}
                     beforeUpload={async (file) => {
                       try {
-                        const up = await compressImageFile(file);
-                        const url = await uploadNoteImage(up);
-                        patchBinding({ resource: url });
-                        message.success('图片已上传');
+                        if (panel.component === 'video') {
+                          if (file.size > 200 * 1024 * 1024) {
+                            message.error('视频不能超过 200MB，请先压缩');
+                            return false;
+                          }
+                          const url = await uploadNoteVideo(file);
+                          patchBinding({ resource: url });
+                          message.success('视频已上传，发布后自动静音循环播放');
+                        } else {
+                          const up = await compressImageFile(file);
+                          const url = await uploadNoteImage(up);
+                          patchBinding({ resource: url });
+                          message.success('图片已上传');
+                        }
                       } catch (err) {
                         message.error(`上传失败：${err instanceof Error ? err.message : '未知错误'}`);
                       }
@@ -538,10 +558,30 @@ export function PanelInspector({
                 )}
               </div>
               {/* 外链风险前置警示（★ 只对真外链：站内相对路径/本域/引擎后端 origin 都不算外链，
-                  2026-09-21 修正——上传产物此前被误报） */}
-              {panel.component === 'image' && isExternalMedia && (
+                  2026-09-21 修正——上传产物此前被误报；09-22 扩展到视频直链） */}
+              {isExternalMedia && (
                 <div className="sc-panel__warn">
-                  外链图片可能被图床的跨域/防盗链拦截而显示「加载失败」。建议点「上传」换站内地址，或确认该图床允许跨域。
+                  外链将经本站同源代理播放（已规避跨域限制）；若上游有防盗链/鉴权仍可能加载失败，此时请点「上传」换站内地址。
+                </div>
+              )}
+              {/* ★ 视频声音模式（2026-09-22 用户定稿）：默认静音合规自动播放；近场自动=观众走近小声出声 */}
+              {panel.component === 'video' && (
+                <div className="sc-field">
+                  <Label
+                    text="声音"
+                    tip="静音=永不发声；近场自动=默认静音，观众走近视频（≤6 米）小声出声、走远自动关闭；始终出声=发布后一直有声（浏览器要求观众先点过页面任意位置）"
+                  />
+                  <Segmented
+                    size="small"
+                    style={{ width: '100%' }}
+                    value={panel.audioMode ?? 'near'}
+                    options={[
+                      { label: '静音', value: 'muted' },
+                      { label: '近场自动', value: 'near' },
+                      { label: '始终出声', value: 'always' },
+                    ]}
+                    onChange={(v) => onPatch({ audioMode: v as ScenePanel['audioMode'] })}
+                  />
                 </div>
               )}
             </div>

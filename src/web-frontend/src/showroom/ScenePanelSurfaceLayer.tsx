@@ -117,6 +117,8 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
       text: panel.text ?? undefined,
       // 媒体地址（图片面板）：清单 binding.resource 透传
       mediaUrl: panel.binding?.resource || undefined,
+      // ★ 视频声音模式（muted/near/always）：清单透传（缺省 near 近场自动）
+      audioMode: (panel.audioMode ?? 'near') as 'muted' | 'near' | 'always',
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
@@ -246,17 +248,26 @@ export interface ScenePanelSurfaceLayerProps {
   containerRef: React.RefObject<HTMLElement>;
   selectedKey: string | null;
   onFocusProduct?: (productKey: string) => void;
+  /**
+   * ★ 点击面板 → 相机到面板正前方（2026-09-23 用户定稿「点海报/视频自动摆正正面对照镜头」）。
+   *   传入时优先于 onFocusProduct（面板自身是主角；关联商品定位仍可从右栏走）。
+   */
+  onFocusPanel?: (panel: ManifestPanel) => void;
   /** 当前所选商品的实体 ID（S3.5 下钻）：声明 entityScope='selected' 的面板据此带 entity_id 取数 */
   selectedEntityId?: string | null;
   /** ★ 看板距离剔除阈值（米；0=不剔除；缺省 30）——场景数据 doc.panelCullM 透传 */
   cullM?: number | null;
+  /** ★ 全局音量（0~1）与全局静音（2026-09-23 前台音量按键）——乘在视频屏基础音量上 */
+  audioVolume?: number;
+  audioMuted?: boolean;
 }
 
 /**
  * 真 3D 面板层：创建渲染器（场景就绪后）、每帧驱动 billboard/LOD、点击面板定位商品。
  */
 export function ScenePanelSurfaceLayer({
-  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct, selectedEntityId, cullM,
+  panels, sceneId, viewerRef, containerRef, selectedKey, onFocusProduct, onFocusPanel, selectedEntityId, cullM,
+  audioVolume, audioMuted,
 }: ScenePanelSurfaceLayerProps) {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   const [ready, setReady] = useState(false);
@@ -285,6 +296,11 @@ export function ScenePanelSurfaceLayer({
     rendererRef.current?.setCullDistance(cullM ?? 30);
   }, [cullM, ready]);
 
+  // ★ 全局音量/静音实时生效（前台音量按键 → 下一帧应用到所有视频屏）
+  useEffect(() => {
+    rendererRef.current?.setAudio(audioMuted ?? false, audioVolume ?? 1);
+  }, [audioMuted, audioVolume, ready]);
+
   // 每帧：billboard 朝向 + LOD 档位 + 离屏剔除
   useEffect(() => {
     if (!ready) return;
@@ -298,9 +314,9 @@ export function ScenePanelSurfaceLayer({
     return () => cancelAnimationFrame(raf);
   }, [ready, viewerRef]);
 
-  // 点击面板 → 定位关联商品（真 3D 平面的 raycast 命中）
+  // 点击面板 → 相机到面板正前方（onFocusPanel 优先）或定位关联商品（旧行为兜底）
   useEffect(() => {
-    if (!ready || !onFocusProduct) return;
+    if (!ready || (!onFocusProduct && !onFocusPanel)) return;
     const el = containerRef.current;
     if (!el) return;
     const ray = new THREE.Raycaster();
@@ -313,11 +329,17 @@ export function ScenePanelSurfaceLayer({
       ray.setFromCamera(ndc, cam);
       const hit = rendererRef.current?.pick(ray);
       if (hit) ev.stopPropagation();               // 命中面板：阻止场景自身的选择逻辑双触发
-      if (hit?.instanceId) onFocusProduct(hit.instanceId);
+      if (!hit) return;
+      // ★ 点面板/海报/视频 → 正面对照镜头（2026-09-23 用户定稿）；无该回调时才退旧行为
+      if (onFocusPanel) {
+        const panel = panels.find((p) => p.id === hit.id);
+        if (panel) { onFocusPanel(panel); return; }
+      }
+      if (hit.instanceId && onFocusProduct) onFocusProduct(hit.instanceId);
     };
     el.addEventListener('pointerup', onUp, true);   // capture 阶段：先于场景监听处理
     return () => el.removeEventListener('pointerup', onUp, true);
-  }, [ready, onFocusProduct, containerRef, viewerRef]);
+  }, [ready, onFocusProduct, onFocusPanel, panels, containerRef, viewerRef]);
 
   if (panels.length === 0) return null;
   return (

@@ -50,8 +50,10 @@ export interface NoteSignsApi {
 }
 
 /** 把实例数组拍平成展签规格（key 必须**实例内唯一**：noteId 只在实例内唯一） */
-function buildSpecs(instances: SceneInstance[]): NoteSignSpec[] {
+function buildSpecs(instances: SceneInstance[], getObject3D?: (id: string) => THREE.Object3D | null): NoteSignSpec[] {
   const out: NoteSignSpec[] = [];
+  /** ★ 自动徽章直径的推导源缓存：商品世界包围盒最长边（transform/模型变化才重算） */
+  const dimCache = new Map<string, { sig: string; dim: number | null }>();
   for (const inst of instances) {
     const t = inst.transform;
     const basis = inst.model.modelTransform ?? null;
@@ -59,6 +61,30 @@ function buildSpecs(instances: SceneInstance[]): NoteSignSpec[] {
     // 卡片偏出方向参考点：实例内容原点（换模型/改枢轴都跟着走，无需另存方向）
     const ref = anchorWorldOf({ position: t.position, rotation: t.rotation, scale: t.scale }, [0, 0, 0], basis, pivot);
     const productRef = new THREE.Vector3(ref[0], ref[1], ref[2]);
+    // ★ 自动徽章直径推导源（2026-09-22「标注比例随商品」）：商品世界包围盒最长边。
+    //   只对该实例**确有标注**时才算（重模型包围盒不便宜）；缓存按 transform+模型 签名失效
+    //   ——商品缩放/换模 → 签名变 → 重算，徽章/卡片自动跟随。
+    let productMaxDim: number | null = null;
+    if (inst.notes.length && getObject3D) {
+      const sig = `${inst.model.url ?? ''}|${JSON.stringify(t)}`;
+      const hit = dimCache.get(inst.instanceId);
+      if (hit && hit.sig === sig) {
+        productMaxDim = hit.dim;
+      } else {
+        const obj = getObject3D(inst.instanceId);
+        if (obj) {
+          try {
+            const box = new THREE.Box3().setFromObject(obj);
+            if (Number.isFinite(box.min.x) && Number.isFinite(box.max.x)) {
+              productMaxDim = Math.max(
+                box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z,
+              );
+            }
+          } catch { /* 高斯族包围盒可能退化：回退 font 档 */ }
+        }
+        dimCache.set(inst.instanceId, { sig, dim: productMaxDim });
+      }
+    }
     inst.notes.forEach((n, i) => {
       const w = anchorWorldOf({ position: t.position, rotation: t.rotation, scale: t.scale }, n.anchor, basis, pivot);
       out.push({
@@ -73,6 +99,7 @@ function buildSpecs(instances: SceneInstance[]): NoteSignSpec[] {
         alias: inst.alias,
         style: n.style,
         badgeSize: n.badgeSize,
+        productMaxDim,
         font: n.font,
         emptyText: EDITOR_EMPTY_TEXT,
       });
@@ -138,7 +165,7 @@ export function useNoteSigns({
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !ready) return;
-    syncNoteSigns(renderer, enabled ? buildSpecs(instances) : [], sigRef.current);
+    syncNoteSigns(renderer, enabled ? buildSpecs(instances, getObject3D) : [], sigRef.current);
   }, [instances, ready, enabled, sceneEpoch]);
 
   // 遮挡盒：商品包围盒（高斯族包围盒退化时自动跳过 → 该件不参与遮挡淡化）

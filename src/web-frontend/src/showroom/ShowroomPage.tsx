@@ -17,7 +17,7 @@
  * @date 2026-09-12
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Spin } from 'antd';
+import { Spin, message } from 'antd';
 import * as THREE from 'three';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useSceneInstances } from '@/admin/modules/scene-composer/hooks/useSceneInstances';
@@ -35,6 +35,7 @@ import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真
 import { NoteSignLayer } from './NoteSignLayer';                       // 标注展签层（A+B 混合，真 3D）
 import { createRoomOccluder, removeRoomOccluder } from './roomOccluder';   // 空间遮挡壳（3DGS 不写深度的补偿）
 import { ProductPanel } from './ProductPanel';
+import { startCanvasRecorder, createBrandOverlay, disposeBrandOverlay } from './videoExport';   // 短视频导出（引流素材）
 import './showroom.css';
 
 /** 是否编排器预览模式（?preview=1） */
@@ -210,9 +211,12 @@ function flyToProduct(
   const target = new THREE.Vector3(...anchor);
   // 观察距离：显式环绕距离优先 → 否则按实高推（1.8 倍，下限 1.2m）→ 兜底 1.6m（单源解析）
   const dist = resolveOrbitDistance(orbitDistance, p.fit?.realHeightMm);
-  const dir = cam.position.clone().sub(target);
-  if (dir.lengthSq() < 1e-6) dir.set(0.3, 0.5, 1);
-  dir.normalize().multiplyScalar(dist);
+  // ★ 正面视角优先（2026-09-23 用户定稿「点击自动摆正正面对照镜头」）：兜底不再保持当前机位方位，
+  //   改为按商品正面推导 —— 正面 = +Z 前向 ∘ 摆放旋转 ∘ 资产基准旋转（modelTransform）后的方向，
+  //   相机移到正面正前方注视商品（观众点一下就正对，不用绕圈找角度）。
+  const ryDeg = (p.transform.rotation?.[1] ?? 0) + (p.model?.modelTransform?.rotation?.[1] ?? 0);
+  const ry = (ryDeg * Math.PI) / 180;
+  const dir = new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry)).multiplyScalar(dist);
   const pos = target.clone().add(dir);
   pos.y = Math.max(pos.y, target.y + dist * 0.25); // 轻微俯角
   viewer.loadCameraConfig({
@@ -254,6 +258,14 @@ export function ShowroomPage() {
    *   共用同一 id —— 否则两处各存一半：点 3D 徽章右栏不亮、点右栏胶囊 3D 不展开。
    */
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  /** ★ 全局音量（0~1）与静音（2026-09-23 用户定稿：有视频时右下角出现音量按键） */
+  const [audioVol, setAudioVol] = useState(1);
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [volOpen, setVolOpen] = useState(false);
+  /** ★ 短视频导出进度（0~1；null = 未在导出）——沿巡航路线录制，带品牌水印 */
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  /** 导出取消令牌 + 提前收尾入口（再点按钮 = 提前结束并出片） */
+  const exportRef = useRef<{ token: number; stop: (() => void) | null }>({ token: 0, stop: null });
 
   const viewerRef = useRef<Base3DViewerRef>(null);
   const camRef = useRef<THREE.Camera | null>(null);
@@ -834,6 +846,43 @@ export function ShowroomPage() {
     return () => stopCruise();
   }, [cruising]);               // eslint-disable-line react-hooks/exhaustive-deps
 
+  /**
+   * ★ 巡航播放期控制器守卫（2026-09-23，与编辑器预览巡航同款修复）：
+   *   路径独占相机期间钉死 autoRotate（双保险）并**关闭阻尼**——进播放态时 update 一次结清
+   *   历史 sphericalDelta/panOffset；否则刚拖过视角的惯性残量会与路径"抢方向盘"（一走一停的顿挫）。
+   *   暂停/停止时恢复原值（暂停后用户要能正常带阻尼地逛）。
+   */
+  const cruiseOcRestoreRef = useRef<{ autoRotate: boolean; damping: boolean } | null>(null);
+  useEffect(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    if (!oc) return;
+    const playing = cruising && cruisePhase === 'playing';
+    if (playing) {
+      if (!cruiseOcRestoreRef.current) {
+        cruiseOcRestoreRef.current = { autoRotate: !!oc.autoRotate, damping: !!oc.enableDamping };
+      }
+      try {
+        oc.autoRotate = false;
+        oc.enableDamping = false;
+        oc.update();   // 一次性吃残量（此后动画循环里的 update 成为恒等）
+      } catch { /* ignore */ }
+    } else {
+      const prev = cruiseOcRestoreRef.current;
+      if (prev) {
+        cruiseOcRestoreRef.current = null;
+        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; } catch { /* ignore */ }
+      }
+    }
+    return () => {
+      // 卸载兜底：接管期间被卸载也要恢复（防止跨页残留）
+      const prev = cruiseOcRestoreRef.current;
+      if (prev) {
+        cruiseOcRestoreRef.current = null;
+        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; } catch { /* ignore */ }
+      }
+    };
+  }, [cruising, cruisePhase, ready, viewerRef]);
+
   // ★ 用户交互自动**暂停**巡航（非停止！用户可点播放恢复）
   useEffect(() => {
     if (!cruising || cruisePhase !== 'playing') return;
@@ -880,8 +929,57 @@ export function ShowroomPage() {
     if (activeNoteId && !selected?.notes.some((n) => n.id === activeNoteId)) setActiveNoteId(null);
   }, [selected, activeNoteId]);
 
+  const room = manifest?.room ?? null;
+
+  // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/展签/海报/视频会"穿帮"。
+  //   按底模包围盒生成隐形深度壳：墙外视角屋内内容被墙挡住，屋内视角零影响（展厅默认开）。
+  // ★ 2026-09-22 移入 hooks 区（致命修复）：原位置在「缺参/加载中/失败」提前 return **之后**——
+  //   loading→loaded 转换时 hook 数量 +1 → React「Rendered more hooks」→ 整页崩溃黑屏。
+  //   教训：React 组件里任何 hook 都必须在所有提前 return 之前，新增页面级 hook 时先看 return 位置。
+  useEffect(() => {
+    if (!ready || !room) return;
+    const scene = viewerRef.current?.getScene();
+    const model = viewerRef.current?.getModel?.();
+    if (!scene || !model) return;
+    let shell: THREE.Mesh | null = null;
+    try {
+      shell = createRoomOccluder(new THREE.Box3().setFromObject(model));
+      if (shell) scene.add(shell);
+    } catch {
+      shell = null;
+    }
+    return () => {
+      removeRoomOccluder(scene, shell);
+    };
+  }, [ready, room, viewerRef]);
+
   /** 3D 展签展开键（key 口径 = `${productKey}:${noteId}`，与 noteSignRenderer 同源） */
   const expandedNoteKey = selected && activeNoteId ? `${selected.productKey}:${activeNoteId}` : null;
+
+  /** ★ 场景是否有「会出声的视频屏」（audioMode != muted）——决定右下角是否出现音量按键（2026-09-23） */
+  const hasVideoAudio = useMemo(
+    () => (manifest?.panels ?? []).some((p) => p.component === 'video' && (p.audioMode ?? 'near') !== 'muted'),
+    [manifest?.panels],
+  );
+
+  /**
+   * ★ 短视频导出可用性（2026-09-23）：有航点路线（≥2 航点）→ 沿路线录制；
+   *   否则只要场内有商品 → 退化为「环绕首个商品 360°」录制——保证绝大多数场景都能出片，
+   *   避免「功能存在但按钮永远不出现」的隐形门槛。
+   */
+  const canExportVideo = useMemo(() => {
+    const c = manifest?.cruise;
+    const pathOk = !!c && c.mode === 'path' && (c.waypoints?.length ?? 0) >= 2;
+    return pathOk || cruiseSeq.length > 0;
+  }, [manifest?.cruise, cruiseSeq.length]);
+
+  // ★ 卸载兜底：**先走 finish 完整收尾**（停录制器/卸水印/还控制器），再清入口。
+  //   旧写法只 bump token + 清 stop —— step 会早退，但 MediaRecorder/相机流/水印全悬挂（泄漏）。
+  useEffect(() => () => {
+    try { exportRef.current.stop?.(); } catch { /* finish 内部已 try */ }
+    exportRef.current.token += 1;
+    exportRef.current.stop = null;
+  }, []);
 
   /** 巡航功能是否可用（有可巡航的内容：path 航点 ≥2 或 orbit 商品 ≥1） */
   // ★ 巡航入口门控（闭环语义）：编辑器「启用」= 前台总开关 —— 未启用时观众
@@ -892,6 +990,142 @@ export function ShowroomPage() {
     if (manifest?.cruise?.mode === 'path' && (manifest.cruise.waypoints?.length ?? 0) >= 2) return true;
     return cruiseSeq.length > 0;
   }, [manifest?.cruise, cruiseSeq]);
+
+  /**
+   * ★ 点面板/海报/视频 → 相机到其正前方（2026-09-23 用户定稿「点击自动摆正正面对照镜头」）：
+   *   面板是物理内容（位置/朝向已定），"摆正正面"的语义 = 相机移到面板法线正前方注视它。
+   *   距离按面板宽推（1.6 倍，下限 0.8m），轻微俯角——点一下就正对，不用绕圈找角度。
+   */
+  const focusPanel = useCallback(
+    (p: ManifestPanel) => {
+      const vr = viewerRef.current;
+      if (!vr) return;
+      const a = p.worldAnchor;
+      const yaw = ((p.rotationY ?? 0) * Math.PI) / 180;
+      const dist = Math.max((p.size?.w ?? 0.66) * 1.6, 0.8);
+      try {
+        vr.loadCameraConfig({
+          position: [a[0] + Math.sin(yaw) * dist, a[1] + dist * 0.18, a[2] + Math.cos(yaw) * dist],
+          target: [a[0], a[1], a[2]],
+          zoom: 1,
+        });
+      } catch { /* 相机未就绪静默 */ }
+    },
+    [viewerRef],
+  );
+
+  /**
+   * ★ 短视频导出（2026-09-23 · 引流素材生产）：沿巡航航点路线录一遍相机运动，
+   *   录 WebGL 画布流（captureStream 兜住未开 preserveDrawingBuffer 的现实），
+   *   录制期间挂品牌水印（3D 贴片，天然进片）。再点一次 = 提前收尾出片。
+   */
+  const startVideoExport = useCallback(() => {
+    // 已在导出 → 再点即提前结束（保留已录内容，方便只取喜欢的片段）
+    if (exportProgress !== null) {
+      exportRef.current.stop?.();
+      return;
+    }
+    const vr = viewerRef.current;
+    const canvas = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
+    const cam = vr?.getCamera() as THREE.PerspectiveCamera | null;
+    const oc = vr?.getOrbitControls?.();
+    const scene = vr?.getScene();
+    const cruiseCfg = manifest?.cruise;
+    if (!vr || !canvas || !cam || !oc || !scene || !cruiseCfg) return;
+    const sampler = cruiseCfg.mode === 'path' ? buildCruiseSampler(cruiseCfg as CruiseConfig) : null;
+    const orbitTarget = sampler ? null : (cruiseSeq[0] ?? null);
+    if (!sampler && !orbitTarget) {
+      message.warning('暂无可录内容：需要 ≥2 个巡航航点，或至少一件商品');
+      return;
+    }
+    const recorder = startCanvasRecorder(canvas);
+    if (!recorder) {
+      message.error('当前浏览器不支持视频录制（需 Chrome/Edge 现代版本）');
+      return;
+    }
+    // 停掉在跑的巡航：避免两套相机驱动打架（本导出器独占相机）
+    setCruising(false);
+    // 水印：挂相机前 → 场景图必须含相机（引擎默认不挂，无父时补挂并在收尾移除）
+    let addedCamera = false;
+    if (!cam.parent) { scene.add(cam); addedCamera = true; }
+    const shareSub = `${window.location.origin}/showroom?scene=${manifest?.sceneId ?? ''}`;
+    const overlay = createBrandOverlay(cam, manifest?.name ?? '3D 展厅', shareSub);
+
+    // 环绕分支参数（无航点路线时的退化录制）：绕首个巡航商品 360°
+    let orbitDrive: { center: THREE.Vector3; radius: number; height: number; startAngle: number } | null = null;
+    if (!sampler && orbitTarget) {
+      const a = orbitTarget.hotspot?.worldAnchor ?? orbitTarget.transform.position;
+      const center = new THREE.Vector3(a[0], a[1], a[2]);
+      const radius = resolveOrbitDistance(cruiseCfg.orbitDistance, orbitTarget.fit?.realHeightMm);
+      orbitDrive = {
+        center,
+        radius,
+        height: Math.max(0.6, radius * 0.32),   // 微俯视，商品不糊脸
+        // 从当前机位方位起转：画面开场不突兀
+        startAngle: Math.atan2(cam.position.x - center.x, cam.position.z - center.z),
+      };
+    }
+
+    const token = exportRef.current.token + 1;
+    exportRef.current.token = token;
+    const totalMs = sampler
+      ? Math.max(4000, (sampler.length / effectiveCruiseSpeed(cruiseCfg as CruiseConfig, sampler.length)) * 1000)
+      : 11000;   // 环绕一圈固定 11s（与巡航单件环绕时长同节拍）
+    const t0 = performance.now();
+    let raf = 0;
+
+    const finish = () => {
+      if (exportRef.current.token !== token) return;
+      exportRef.current.token = token + 1;   // 防重入
+      exportRef.current.stop = null;
+      if (raf) cancelAnimationFrame(raf);
+      setExportProgress(null);
+      void (async () => {
+        await new Promise((r) => { setTimeout(r, 650); });   // 尾帧停留（水印可见收尾）
+        const blob = await recorder.stop();
+        disposeBrandOverlay(overlay);
+        if (addedCamera) scene.remove(cam);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${manifest?.name ?? 'showroom'}-巡游.${recorder.ext}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        message.success(`短视频已导出（${recorder.ext.toUpperCase()}，可直接投抖音/视频号）`);
+      })();
+    };
+
+    const step = () => {
+      if (exportRef.current.token !== token) return;
+      const u = Math.min((performance.now() - t0) / totalMs, 1);
+      if (sampler) {
+        const pose = sampler.sampleAt(u);
+        cam.position.copy(pose.position);
+        oc.target.copy(pose.target);
+        if (Number.isFinite(pose.fov)) {
+          cam.fov = pose.fov as number;
+          cam.updateProjectionMatrix();
+        }
+      } else if (orbitDrive) {
+        const angle = orbitDrive.startAngle + u * Math.PI * 2;
+        cam.position.set(
+          orbitDrive.center.x + Math.sin(angle) * orbitDrive.radius,
+          orbitDrive.center.y + orbitDrive.height,
+          orbitDrive.center.z + Math.cos(angle) * orbitDrive.radius,
+        );
+        oc.target.copy(orbitDrive.center);
+      }
+      oc.update();
+      // ★ 进度节流（2026-09-23 质量审 P1）：只在整数百分比变化时 setState——
+      //   否则导出期间整页会以 60fps 重渲染（3DGS 场景本就吃 GPU，白白抢帧）。
+      setExportProgress((p) => (p === null || Math.round(p * 100) !== Math.round(u * 100) ? u : p));
+      if (u >= 1) { finish(); return; }
+      raf = requestAnimationFrame(step);
+    };
+    exportRef.current.stop = finish;
+    setExportProgress(0);
+    raf = requestAnimationFrame(step);
+  }, [exportProgress, manifest, stageRef, viewerRef, cruiseSeq]);
 
   /**
    * ★ 标注卡「在空间中定位」：相机飞到标注点附近（保持当前观察方向）。
@@ -965,27 +1199,6 @@ export function ShowroomPage() {
     );
   }
 
-  const room = manifest.room;
-
-  // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/展签/海报/视频会"穿帮"。
-  //   按底模包围盒生成隐形深度壳：墙外视角屋内内容被墙挡住，屋内视角零影响（展厅默认开）。
-  useEffect(() => {
-    if (!ready || !room) return;
-    const scene = viewerRef.current?.getScene();
-    const model = viewerRef.current?.getModel?.();
-    if (!scene || !model) return;
-    let shell: THREE.Mesh | null = null;
-    try {
-      shell = createRoomOccluder(new THREE.Box3().setFromObject(model));
-      if (shell) scene.add(shell);
-    } catch {
-      shell = null;
-    }
-    return () => {
-      removeRoomOccluder(scene, shell);
-    };
-  }, [ready, room, viewerRef]);
-
   return (
     <div className="sr-page">
       {/* ★ 顶栏已移除：场景标识冗余（画布即全部），巡航/全屏走画布右下角 FAB，
@@ -1032,7 +1245,10 @@ export function ShowroomPage() {
         </button>
 
         {/* 中栏：3DGS 主视口 */}
-        <main className="sr-stage">
+        {/* ★ 2026-09-23 修复：此处**从未绑定 stageRef** —— 导致 containerRef 恒 null：
+            面板点击（对焦/定位）、短视频导出等一切「容器内查询 canvas/坐标换算」静默失效。
+            排查线索：功能存在但点了没反应 + 无任何提示 = 常见于 ref 未挂。 */}
+        <main className="sr-stage" ref={stageRef}>
           {room ? (
             <>
               <Base3DViewer
@@ -1091,8 +1307,11 @@ export function ShowroomPage() {
                 containerRef={stageRef}
                 selectedKey={selectedKey}
                 onFocusProduct={(key) => select(key)}
+                onFocusPanel={focusPanel}
                 selectedEntityId={selectedEntityId}
                 cullM={manifest.panelCullM}
+                audioVolume={audioVol}
+                audioMuted={audioMuted}
               />
 
               {/* ★ 标注展签层（2026-09-21 A+B 混合）：徽章常显 → 点击展开立柱/引线真 3D 卡片。
@@ -1198,6 +1417,60 @@ export function ShowroomPage() {
                       </button>
                     </div>
                   </>
+                )}
+
+                {/* ★ 短视频导出（2026-09-23 · 引流素材）：有航点路线才出现；导出中显示进度、再点提前收尾 */}
+                {canExportVideo && (
+                  <button
+                    type="button"
+                    title={exportProgress !== null ? '提前结束并导出当前片段' : '沿巡航路线录制短视频（带品牌水印，可投抖音/视频号）'}
+                    className={exportProgress !== null ? 'is-active' : ''}
+                    onClick={startVideoExport}
+                  >
+                    {exportProgress !== null ? `${Math.round(exportProgress * 100)}%` : '🎬'}
+                  </button>
+                )}
+
+                {/* ★ 音量（2026-09-23 用户定稿）：场景有会出声的视频屏才出现；点开向左弹出滑条 + 静音开关 */}
+                {hasVideoAudio && (
+                  <div className="sr-speed-wrap">
+                    {volOpen && (
+                      <div className="sr-speed-pop">
+                        <span className="sr-speed-pop__val">{audioMuted ? '🔇' : `${Math.round(audioVol * 100)}%`}</span>
+                        <div className="sr-speed-pop__sliderwrap">
+                          <input
+                            type="range"
+                            className="sr-speed-pop__slider"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={audioVol}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              setAudioVol(v);
+                              if (v > 0) setAudioMuted(false);   // 拉起来即解除静音
+                            }}
+                          />
+                        </div>
+                        <label className="sr-cruise-loop" title="静音">
+                          <input
+                            type="checkbox"
+                            checked={audioMuted}
+                            onChange={(e) => setAudioMuted(e.target.checked)}
+                          />
+                          <span>🔇</span>
+                        </label>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      title="音量（视频屏声音；走近才会出声）"
+                      className={volOpen ? 'is-active' : ''}
+                      onClick={() => setVolOpen((v) => !v)}
+                    >
+                      {audioMuted || audioVol === 0 ? '🔇' : audioVol < 0.5 ? '🔉' : '🔊'}
+                    </button>
+                  </div>
                 )}
 
                 <button

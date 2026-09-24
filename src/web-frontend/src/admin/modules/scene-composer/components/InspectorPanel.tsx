@@ -11,8 +11,8 @@ import * as THREE from 'three';
 import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Tabs, Tag, Tooltip, Upload, message } from 'antd';
 import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth, groundSnapY, panelWorldAnchor, ROOM_SELECTION_ID, type NoteSignStyle, type Vec3 } from '../types';
-import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle, resolveNoteSignBadgeDiameter } from '@/showroom/noteSignLayout';
+import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelWorldAnchor, ROOM_SELECTION_ID, type NoteSignStyle, type Vec3 } from '../types';
+import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle } from '@/showroom/noteSignLayout';
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -391,6 +391,29 @@ export function InspectorPanel({
                     ))}
                   </div>
                 </div>
+                {/* ★ 面向镜头（2026-09-23 用户定稿「点击自动摆正正面对照镜头」）：按商品↔相机方位
+                    写回 Y 旋转 —— 模型正面按 +Z 估算（换模型后如正面定义不同，仍可手调覆盖）。 */}
+                <div className="sc-field">
+                  <label>朝向</label>
+                  <Button
+                    size="small"
+                    icon={<AimOutlined />}
+                    onClick={() => {
+                      const cam = viewerRef.current?.getCamera();
+                      if (!cam) { message.warning('3D 视图尚未就绪'); return; }
+                      const [x, , z] = t.position;
+                      const yaw = Math.atan2(cam.position.x - x, cam.position.z - z) * 180 / Math.PI;
+                      const next = [...t.rotation] as [number, number, number];
+                      next[1] = Number(normalizePanelYaw(yaw).toFixed(2));
+                      updateTransform(selected.instanceId, { rotation: next });
+                    }}
+                  >
+                    面向镜头
+                  </Button>
+                  <Tooltip title="把商品正面转到面对当前镜头（模型正面按 +Z 估算）；面板/海报/视频在各自的检查器里也有此按钮">
+                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
                 <div className="sc-field">
                   <label>缩放</label>
                   <InputNumber
@@ -647,24 +670,41 @@ export function InspectorPanel({
                           </div>
                           <div className="sc-note-editor__row">
                             <span className="sc-note-editor__label">大小</span>
-                            <InputNumber
-                              size="small"
-                              key={`${n.id}:${n.badgeSize ?? ''}`}
-                              min={BADGE_D_MIN_M}
-                              max={BADGE_D_MAX_M}
-                              step={0.005}
-                              defaultValue={resolveNoteSignBadgeDiameter(n.badgeSize, n.font)}
-                              addonAfter="m"
-                              controls={false}
-                              style={{ width: '100%' }}
-                              onPressEnter={(e) => e.currentTarget.blur()}
-                              onBlur={(e) => {
-                                const v = Number((e.target as HTMLInputElement).value);
-                                if (Number.isFinite(v) && Math.abs(v - resolveNoteSignBadgeDiameter(n.badgeSize, n.font)) > 1e-6) {
-                                  updateNote(selected.instanceId, n.id, { badgeSize: Number(v.toFixed(3)) });
-                                }
-                              }}
-                            />
+                            <div className="sc-note-editor__grow" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <InputNumber
+                                size="small"
+                                key={`${n.id}:${n.badgeSize ?? ''}`}
+                                min={BADGE_D_MIN_M}
+                                max={BADGE_D_MAX_M}
+                                step={0.005}
+                                placeholder="自动（随商品）"
+                                defaultValue={n.badgeSize ?? undefined}
+                                addonAfter="m"
+                                controls={false}
+                                style={{ width: '100%' }}
+                                onPressEnter={(e) => e.currentTarget.blur()}
+                                onBlur={(e) => {
+                                  const v = Number((e.target as HTMLInputElement).value);
+                                  // 空值 = 恢复自动（badgeSize 置空 → 渲染层按商品尺寸推导）；数值 = 自定义覆盖
+                                  if (!Number.isFinite(v) || v <= 0) {
+                                    if (n.badgeSize != null) updateNote(selected.instanceId, n.id, { badgeSize: undefined });
+                                    return;
+                                  }
+                                  if (Math.abs(v - (n.badgeSize ?? -1)) > 1e-6) {
+                                    updateNote(selected.instanceId, n.id, { badgeSize: Number(v.toFixed(3)) });
+                                  }
+                                }}
+                              />
+                              {n.badgeSize != null && (
+                                <Tooltip title="恢复自动：按商品实际尺寸自动计算徽章/卡片大小，商品缩放时自动跟随">
+                                  <Button
+                                    size="small"
+                                    icon={<QuestionCircleOutlined />}
+                                    onClick={() => updateNote(selected.instanceId, n.id, { badgeSize: undefined })}
+                                  />
+                                </Tooltip>
+                              )}
+                            </div>
                           </div>
                           <div className="sc-note-editor__row">
                             <span className="sc-note-editor__label">正文</span>

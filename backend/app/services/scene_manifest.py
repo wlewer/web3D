@@ -306,10 +306,15 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
             "instanceId": p.get("instanceId") or None,
             "anchor": _round3(_vec3(p.get("anchor"))),
             "size": {
-                "w": max(0.1, min(6.0, float((p.get("size") or {}).get("w") or 0.6))),
-                "h": max(0.1, min(4.0, float((p.get("size") or {}).get("h") or 0.4))),
+                # ★ 尺寸域 [0.05,1000]（2026-09-22 放开：大外景需要大屏），与前端 sanitize 同口径
+                "w": max(0.05, min(1000.0, float((p.get("size") or {}).get("w") or 0.6))),
+                "h": max(0.02, min(600.0, float((p.get("size") or {}).get("h") or 0.4))),
             },
             "rotationY": rotation_y,
+            # ★ 视频声音模式（muted/near/always；缺省 near 近场自动）——白名单归一，随快照固化
+            "audioMode": (
+                p.get("audioMode") if p.get("audioMode") in ("muted", "near", "always") else "near"
+            ),
             # —— 绑定引用（白名单键；快照里没有连接明文，只有 id）——
             "binding": {
                 "datasourceId": ds_id,

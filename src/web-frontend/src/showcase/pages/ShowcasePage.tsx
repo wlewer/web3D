@@ -190,8 +190,17 @@ function selectShowcaseEngine(
     return rule.required;
   }
 
-  // 4. 菜单绑定覆盖：仅对 overridable 格式生效
-  if (isIframeClassMenu(menuEngine) && !item.isStreaming && isFormatOverridable(fmt)) {
+  // 4. 菜单绑定覆盖：仅对 overridable **且 iframe 真能渲染**的格式生效。
+  //    ★ 2026-09-23 修复（用户实测：GLB 时 Spark/Threepipe 两个 chip 全不选中、加载卡 40%）：
+  //    原条件只看 overridable —— glb/gltf/obj/stl 均为 true，于是被菜单绑定判成 iframe；
+  //    但 iframe 的 ENGINE_CAN_RENDER 不含这些格式 → chip 被裁剪、0 高亮，且 iframe 硬吃 glb。
+  //    收口口径与能力表同源：**iframe 渲染不了的格式，菜单绑定无权覆盖**。
+  if (
+    isIframeClassMenu(menuEngine) &&
+    !item.isStreaming &&
+    isFormatOverridable(fmt) &&
+    (ENGINE_CAN_RENDER.iframe ?? []).includes(fmt)
+  ) {
     return 'iframe';
   }
 
@@ -480,6 +489,7 @@ interface ModelPreviewModalProps {
 function ModelPreviewModal({
   item,
   engine,
+  deviceTier,
   onEngineChange,
   onClose,
   onThumbnailSaved,
@@ -588,6 +598,26 @@ function ModelPreviewModal({
   //   menuEngine 命中时直接拿到引擎记录 viewer_path（如 '/app/supersplat/index.html' 官方原版）；
   //   未绑定时回退全局 stable iframe → 仍然是 viewer26（行为兼容）。
   //   ★ 关键是相对路径（/app/...）不要拼 getEngineBase()（Docker/WSL2 跨网超时问题，已踩坑）。
+  /**
+   * ★ 引擎兜底自愈（2026-09-23）：传入引擎若**渲染不了当前格式**，就地纠正为格式最优引擎。
+   *   历史故障链（用户实测 GLB「Spark/Threepipe 都不选中、卡 40%」）：菜单 iframe 绑定把 glb
+   *   判成 iframe → chip 按能力表裁剪掉 iframe → 0 个 active；而 iframe 分支仍硬吃 glb。
+   *   本自愈与 chip 裁剪**同口径**（ENGINE_CAN_RENDER + 流式/未知特判），保证：
+   *   按钮高亮、加载分支、iframe 解析三处永远指向同一个能用的引擎。
+   */
+  const engineCanRender = useCallback(
+    (id: EngineType): boolean => {
+      const f = (item.format || '').toLowerCase();
+      if (item.isStreaming) return id === 'iframe' || id === 'spark';
+      if (f === '' || f === 'unknown') return id === 'iframe' || id === 'spark';
+      return (ENGINE_CAN_RENDER[id] || []).includes(f);
+    },
+    [item.format, item.isStreaming],
+  );
+  const effEngine: EngineType = engineCanRender(engine)
+    ? engine
+    : selectBestEngine((item.format || 'unknown').toLowerCase() as ModelFormat, item.fileSize, deviceTier);
+
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
   const [, setResolvedVersion] = useState<string>('');
   // ★ 第 22 轮：从 resolveViewer 获取引擎版本级 viewerParams（后台属性页签配置）
@@ -596,8 +626,8 @@ function ModelPreviewModal({
   const meVer = menuEngine?.version ?? '';
   const mePath = menuEngine?.viewer_path ?? '';
   useEffect(() => {
-    // 仅在 iframe 引擎时解析（spark/playcanvas 等走 canvas，不消费 viewerBase）
-    if (engine !== 'iframe') return;
+    // 仅在 iframe 引擎时解析（spark/playcanvas 等走 canvas，不消费 viewerBase）；用 effEngine 与加载分支同口径
+    if (effEngine !== 'iframe') return;
     let cancelled = false;
     resolveViewer({
       engineType: 'iframe',
@@ -607,7 +637,15 @@ function ModelPreviewModal({
     }).then((res) => {
       if (cancelled) return;
       setResolvedVersion(res.version || '');
-      const resolved = res.viewerPath || VIEWER_HTML;
+      let resolved = res.viewerPath || VIEWER_HTML;
+      // ★ 2026-09-23 修复倒立（用户实测：/showcase 倒立、/gallery 正常同一模型）：
+      //   菜单引擎可能解析到**未实现 modelTransform 参数**的旧查看器（如 supersplat-sog /
+      //   supersplat-viewer 均无该参数处理）；参数被忽略后 viewer26 的 else 分支还会硬翻
+      //   180° → 倒立。凡带方向校正的模型，一律钉回支持该参数的 viewer26。
+      if (item.modelTransform && !/viewer26/.test(resolved)) {
+        console.warn('[ShowcaseModal] 模型带方向校正，但解析到的查看器不支持 modelTransform，回退 viewer26:', resolved);
+        resolved = VIEWER_HTML;
+      }
       if (resolved !== viewerBase) {
         console.log('[ShowcaseModal] 引擎解析:', res.version, '→', resolved, '(相对路径)');
         setViewerBase(resolved);
@@ -617,7 +655,7 @@ function ModelPreviewModal({
     }).catch(() => { /* 解析失败保持兜底 viewer26 */ });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, meKey, meVer, mePath]);
+  }, [effEngine, meKey, meVer, mePath, item.modelTransform]);
 
   const iframeSrc = useMemo(() => {
     // ★ 流式模型必须传 meta.json，viewer26 才能走 octree 流式加载并读取内部 transform；
@@ -656,7 +694,7 @@ function ModelPreviewModal({
 
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:first-frame / viewer:ready）
   useEffect(() => {
-    if (engine !== 'iframe') return;
+    if (effEngine !== 'iframe') return;
     let progressTimer: number | undefined;
     let timeoutTimer: number | undefined;
     let settleTimer: number | undefined;
@@ -924,7 +962,7 @@ function ModelPreviewModal({
     if (savingRef.current) return;
 
     // —— iframe 引擎：保持原有 postMessage 流程 ——
-    if (engine === 'iframe') {
+    if (effEngine === 'iframe') {
       if (!is3DReady) {
         setSaveMsg(t.showcase.saveWaiting3D);
         setTimeout(() => setSaveMsg(null), 2000);
@@ -1067,7 +1105,7 @@ function ModelPreviewModal({
             return (
               <button
                 key={opt.id}
-                className={`sg-modal-engine-btn ${engine === opt.id ? 'active' : ''}`}
+                className={`sg-modal-engine-btn ${effEngine === opt.id ? 'active' : ''}`}
                 onClick={() => handleEngineSwitch(opt.id)}
                 title={ENGINE_DESC[opt.id] + ' | ' + t.showcase.supports + ': ' + opt.formats.join(', ')}
               >
@@ -1087,7 +1125,7 @@ function ModelPreviewModal({
       </div>
 
       {/* 弹框主体（iframe 引擎时一直存在，canvas 引擎时切换） */}
-      {engine === 'iframe' ? (
+      {effEngine === 'iframe' ? (
         <div className="sg-modal-viewer" onClick={(e) => e.stopPropagation()}>
           {/*
             ★ 海报占位：modal 覆盖显示（流式 + 静态都显示），让大文件加载期间用户能看到画面
@@ -1196,7 +1234,7 @@ interface ShowcasePageProps {
 }
 
 // ★ SOG 实验模型列表（与 streamed-sog/index.html 的 <select> 保持一致）
-type SogLabModelItem = { id: string; name: string; content: string; isStreamed: boolean; thumbnail?: string };
+type SogLabModelItem = { id: string; name: string; content: string; isStreamed: boolean; thumbnail?: string; fileSize?: number };
 const SOG_LAB_MODELS: SogLabModelItem[] = [
   { id: '22602c8d', name: '大模型 · 1000万点 (单级SOG)', content: '/supersplat-models/22602c8d/meta.json', isStreamed: false },
   { id: '651571cf', name: '鲲鹏展翅 · 884万点 (单级SOG)', content: '/supersplat-models/651571cf/meta.json', isStreamed: false },
@@ -1330,9 +1368,35 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
             // ★ 相机参数（上次保存的视角）
             const cameraParams = m.camera_params || null;
             // ★ 模型方向校正（来自 metadata_json.renderConfig.modelTransform）
-            const meta = m.metadata_json || {};
-            const renderConfig = (meta.renderConfig || {}) as RenderConfig;
-            const modelTransform = renderConfig.modelTransform;
+            //   ★ 2026-09-23 修复倒立根因之一：原实现假设 metadata_json 是**对象**且键名固定
+            //   camelCase——后端常见**字符串 JSON**（及 snake 双键）时静默丢失 transform，
+            //   viewer26 拿不到参数 → 落回硬编码 180° 翻转 → 倒立（同模型 gallery 正常）。
+            //   现在对齐 Gallery 的宽容语义：字符串解析 + renderConfig/render_config 双键 +
+            //   modelTransform/model_transform 双键 + scale 标量→三元组。
+            const meta: Record<string, any> = (() => {
+              const raw = m.metadata_json;
+              if (typeof raw === 'string') {
+                try { return JSON.parse(raw) || {}; } catch { return {}; }
+              }
+              return raw && typeof raw === 'object' ? raw : {};
+            })();
+            const renderConfig = (meta.renderConfig || meta.render_config || {}) as RenderConfig;
+            const rcMt: any = (renderConfig as any).modelTransform ?? (renderConfig as any).model_transform;
+            const modelTransform: ModelTransformParams | undefined = (() => {
+              if (!rcMt || typeof rcMt !== 'object') return undefined;
+              const pos = Array.isArray(rcMt.position) && rcMt.position.length === 3
+                ? (rcMt.position.map(Number) as [number, number, number]) : undefined;
+              const rot = Array.isArray(rcMt.rotation) && rcMt.rotation.length === 3
+                ? (rcMt.rotation.map(Number) as [number, number, number]) : undefined;
+              let scale: [number, number, number] | undefined;
+              if (typeof rcMt.scale === 'number' && Number.isFinite(rcMt.scale)) {
+                scale = [rcMt.scale, rcMt.scale, rcMt.scale];
+              } else if (Array.isArray(rcMt.scale) && rcMt.scale.length === 3) {
+                scale = rcMt.scale.map(Number) as [number, number, number];
+              }
+              if (!pos && !rot && !scale) return undefined;
+              return { position: pos, rotation: rot, scale } as ModelTransformParams;
+            })();
             // ★ 产品标签（优先 product_tags 字段，回退 metadata_json.products）
             const rawTags = m.product_tags || meta.products || [];
             const products = Array.isArray(rawTags) ? rawTags.map((t: any) => ({
@@ -1723,6 +1787,45 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
   const [engineError, setEngineError] = useState<string | null>(null);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
 
+  /**
+   * ★ 2026-09-23 黑屏修复 A：揭海报 settle 时间统一。
+   *   原实现两条路径不一致：first-frame 走「流式 1800ms + 体积加成」，而 progress==1 只等 **600ms**
+   *   → 流式大模型数据下完但 WebGL 还没合成出亮像素就揭海报 = **黑卡**（用户实测「网格加载黑屏」）。
+   *   现在两条路径共用本函数（流式 1800ms / 静态 600ms + 每 500MB 加 1s，上限 12s）。
+   */
+  const settleMsFor = useCallback(() => {
+    const isStream = (model as any).isStreamed ?? false;
+    // ★ 单级 SOG（非流式）也要给足：38MB 的 SOG 在 600ms 内往往还没合成出亮像素
+    const baseSettle = isStream ? 1800 : 1200;
+    const sizeMb = ((model as any).fileSize || 0) / (1024 * 1024);
+    // ★ 线性体积加成（每 MB ≈ 25ms，上限 6s）：原 500MB 粒度导致 82MB 与 38MB 都拿 0 加成、
+    //   却和几 MB 的小模型同一档 → 大模型仍会提前揭海报露黑帧。
+    const sizeExtra = Math.min(Math.round(sizeMb * 25), 6000);
+    return Math.min(baseSettle + sizeExtra, 12000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [(model as any).isStreamed, (model as any).fileSize]);
+
+  /**
+   * ★ 2026-09-23 黑屏修复 B：封面可用性预检。
+   *   海报层用 CSS background-image，**加载失败是静默的** → 卡片只剩暗色兜底底（看着就是"黑卡"）。
+   *   这里用 Image() 预检：失败则标记 posterFailed，渲染层退化为「品牌渐变 + 🎬 + 名称」占位，
+   *   绝不出现"无封面的黑洞"。
+   */
+  const [posterFailed, setPosterFailed] = useState(false);
+  const posterCandidate = (model as any).thumbnail as string | undefined;
+  useEffect(() => {
+    setPosterFailed(false);
+    if (!posterCandidate) return;
+    let alive = true;
+    const im = new Image();
+    im.onload = () => { if (alive) setPosterFailed(false); };
+    im.onerror = () => { if (alive) setPosterFailed(true); };
+    im.src = posterCandidate;
+    return () => { alive = false; };
+  }, [posterCandidate]);
+  /** 真正可用的封面（URL 存在且预检通过） */
+  const hasPoster = !!posterCandidate && !posterFailed;
+
   const [isHovering, setIsHovering] = useState(false);
   const [active, setActive] = useState(false); // 是否已触发加载（悬浮或点击/曾全屏）
 
@@ -1896,12 +1999,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
             // ★ 动态 settle（对齐 Showcase ModelPreviewModal :678-682）：
             //   流式/大模型需要更长时间让 WebGL 稳定输出像素，
             //   小模型可快速揭开。避免"进度条一闪没、海报还盖着等模型出来"的断层感。
-            const isStream = model.isStreamed ?? false;
-            const baseSettle = isStream ? 1800 : 600;
-            // 文件大小额外加成（每 500MB 加 1s，最多加 6s）
-            const sizeMb = ((model as any).fileSize || 0) / (1024 * 1024);
-            const sizeExtra = Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
-            const settleMs = Math.min(baseSettle + sizeExtra, 12000);
+            const settleMs = settleMsFor();
             settleTimer = setTimeout(() => {
               if (!viewerReadyRef.current) {
                 setViewerReady(true);
@@ -1915,10 +2013,16 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
       if (e.data?.type === 'viewer:progress') {
         if (isLoadedRef.current) return;
         setProgress(e.data.progress ?? 0);
-        if ((e.data.progress ?? 1) >= 1) pendingTimer = setTimeout(() => {
+        if ((e.data.progress ?? 1) >= 1) {
+          // ★ 2026-09-23 黑屏修复 C：**进度满 ≠ 画面有了**。
+          //   原实现在 progress==1 后固定 600ms 就揭海报 → 大模型此时 WebGL 常还是黑帧 → 黑卡。
+          //   现在改为「等首帧信号（viewer:first-frame / viewer:ready）」由上面分支揭海报，
+          //   这里只保留 spinning 停止 + **兜底揭海报**（settle + 4s 仍未收到首帧才揭，避免永久盖住）。
           if (!isLoadedRef.current) setIsLoaded(true);
-          if (!viewerReadyRef.current) setViewerReady(true);
-        }, 600); // progress 满的 settle 也用 600ms（比 first-frame 短一些）
+          pendingTimer = setTimeout(() => {
+            if (!viewerReadyRef.current) setViewerReady(true);
+          }, settleMsFor() + 4000);
+        }
       }
     };
     window.addEventListener('message', handler);
@@ -1955,17 +2059,20 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
             — viewerReady=false：opacity=1 显示海报（覆盖 iframe 黑屏间隙）
             — viewerReady=true：opacity 经 0.6s 渐变至 0（海报平滑消失，模型自然露出）
             — 始终 pointerEvents:none 不拦截 iframe 交互
-            ★ 这是"闭环加载无缝衔接"的最终方案：不再有突兀的 DOM 卸载黑屏闪烁 */}
+            ★ 这是"闭环加载无缝衔接"的最终方案：不再有突兀的 DOM 卸载黑屏闪烁
+            ★ 2026-09-23 修（zIndex 1 → 3）：海报层原先在 iframe(zIndex:2) **下面** —— 注释说"覆盖 iframe
+              黑屏间隙"，实际根本盖不住，加载期看到的就是 iframe 的黑色画布（用户实测「网格加载黑屏」）。
+              现在 3 > iframe 2，海报真正盖住加载期；加载指示器 overlay 仍在其上（zIndex 4）。 */}
         <div
           style={{
             position: 'absolute', inset: 0,
             width: '100%', height: '100%',
-            backgroundImage: model.thumbnail
-              ? `url(${model.thumbnail})`
-              : (model.id ? `url(/static/previews/${model.id}.webp)` : 'none'),
+            backgroundImage: hasPoster
+              ? `url(${posterCandidate})`
+              : (model.id && !posterFailed ? `url(/static/previews/${model.id}.webp)` : 'none'),
             backgroundColor: '#0f172a',
             backgroundSize: 'cover', backgroundPosition: 'center',
-            zIndex: 1,
+            zIndex: 3,
             pointerEvents: 'none',
             opacity: viewerReady ? 0 : 1,
             transition: 'opacity 0.6s ease',
@@ -1973,11 +2080,12 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
         >
             <div style={{
               position: 'absolute', inset: 0,
-              background: model.thumbnail
+              background: hasPoster
                 ? 'linear-gradient(transparent 40%, rgba(0,0,0,0.65))'
                 : 'linear-gradient(135deg, #1a2332 0%, #0f1724 50%, #1e3a5f 100%)',
             }} />
-            {!model.thumbnail && (
+            {/* ★ 无封面 / 封面加载失败 → 品牌渐变占位（绝不露黑洞）：图标 + 名称 + 状态提示 */}
+            {!hasPoster && (
               <div style={{
                 position: 'absolute', inset: 0,
                 display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8,
@@ -1988,10 +2096,12 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
                   padding: '0 12px', textOverflow: 'ellipsis', overflow: 'hidden', maxWidth: '90%',
                   whiteSpace: 'nowrap',
                 }}>{model.name}</span>
-                <span style={{ color: '#64748b', fontSize: 10 }}>{t.showcase.posterHoverLoad}</span>
+                <span style={{ color: '#64748b', fontSize: 10 }}>
+                  {posterFailed ? '封面加载失败 · 悬停可查看' : t.showcase.posterHoverLoad}
+                </span>
               </div>
             )}
-            {model.thumbnail && (
+            {hasPoster && (
               <div style={{
                 position: 'absolute', left: 10, bottom: 8,
                 color: '#fff', fontSize: 11, fontWeight: 600, textShadow: '0 1px 4px rgba(0,0,0,0.7)',
@@ -2108,6 +2218,8 @@ function SogLabView({ config, menuEngine = null }: { config?: Record<string, any
               isStreamed,
               // 海报优先取数据库 thumbnail_url（/app/covers/{id}_thumb.jpg），缺失回退原 previews 路径
               thumbnail: m.thumbnail_url || (isStreamed ? '' : `/static/previews/${m.id}.webp`),
+              // ★ 2026-09-23：带上文件体积 —— 揭海报的 settle 时长需要按体积放大（否则大模型提前揭=黑卡）
+              fileSize: m.file_size || m.fileSize || 0,
             };
           });
           // 相机参数优先取数据库 camera_params，缺失回退硬编码表

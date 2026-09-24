@@ -24,7 +24,6 @@ import {
   UndoOutlined,
   RedoOutlined,
   SettingOutlined,
-  DownOutlined,
 } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { CanvasTabs } from './CanvasTabs';
@@ -59,7 +58,8 @@ interface Props {
   onEditorChange: (patch: Partial<EditorPrefs>) => void;
   /** ★ 选项栏展开/收起（展开默认由注册表 optionsOpenDefault 决定） */
   optionsOpen: boolean;
-  onToggleOptions: () => void;
+  /** 保留字段（兼容页面层传参）；2026-09-23 起 UI 不再提供手动收起 */
+  onToggleOptions?: () => void;
   /** ★ 视角预设执行点：SceneCanvas 注册的 frameContentView */
   viewPresetRef: React.MutableRefObject<((p: ViewPresetName) => boolean) | null>;
   /** ★ 草稿落点（落点选项栏读数 chip） */
@@ -88,7 +88,7 @@ export function CanvasToolbar({
   editor,
   onEditorChange,
   optionsOpen,
-  onToggleOptions,
+
   viewPresetRef,
   pendingDropPoint,
   onClearPlacement,
@@ -203,13 +203,6 @@ export function CanvasToolbar({
 
         <div className="sc-toolbar__spacer" />
 
-        {/* ── 主栏只读 meta：底模 · 商品 · 航点（信息不占按钮位） ── */}
-        <span className="sc-toolbar__meta">
-          底模 <b>{roomName}</b> · 商品 <b>{doc.instances.length}</b> · 航点 <b>{waypointCount}</b>
-        </span>
-
-        <div className="sc-toolbar__spacer" />
-
         {/* ── 右：预览 / 发布 ── */}
         <Space size={4}>
           <Tooltip title="前台展厅预览">
@@ -222,21 +215,9 @@ export function CanvasToolbar({
           </Tooltip>
         </Space>
 
-        {/* ── 选项开关：收起后只留恒定行槽；有被收起的选项时橙色描边提示 ── */}
-        <span className="sc-toolbar__sep" />
-        <Tooltip title={optionsOpen ? '收起当前工具的选项栏' : '展开当前工具的选项栏'}>
-          <Button
-            size="small"
-            type="text"
-            className={`sc-toolbar__optbtn${!optionsOpen ? ' has-hidden' : ''}`}
-            icon={<DownOutlined rotate={optionsOpen ? 0 : -90} />}
-            onClick={onToggleOptions}
-          >
-            选项
-          </Button>
-        </Tooltip>
-
         {/* ── 设置 ── */}
+        {/* ★ 2026-09-23 用户定稿：删除「选项」收起按钮——选项栏恒定展示（行高恒定已有保障），
+            该开关只占空间。optionsOpen 仍由注册表默认值驱动，不再提供手动收起。 */}
         <Tooltip title="设置：场景 / 显示与网格 / 偏好 / 质量与帮助">
           <Button size="small" icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)}>
             设置

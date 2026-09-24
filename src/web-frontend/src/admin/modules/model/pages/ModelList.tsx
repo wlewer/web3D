@@ -626,7 +626,11 @@ export const ModelList: React.FC = () => {
       if (Object.keys(newRenderConfig).length === 0) {
         const newMeta = { ...currentMeta };
         delete newMeta.renderConfig;
-        payload.metadata_json = Object.keys(newMeta).length > 0 ? newMeta : undefined;
+        // ★ 2026-09-23 修复「关闭开关关不掉」：此前 newMeta 为空时发 `undefined` ——
+        //   axios/JSON.stringify 会**丢掉该键**，后端 `model_dump(exclude_unset=True)` 便跳过
+        //   该字段 → 库里旧 modelTransform 残留 → 重开弹窗开关回弹。
+        //   空对象也要显式下发（`{}` 是合法 JSON，会进入 update_data 被 setattr 落库清空）。
+        payload.metadata_json = newMeta;
       } else {
         payload.metadata_json = { ...currentMeta, renderConfig: newRenderConfig };
       }

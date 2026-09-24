@@ -219,7 +219,7 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
         ]}
         onChange={(v) => onEditorChange({ step: v })}
       />
-      <Tooltip title={`把选中商品的${transformMode === 'translate' ? '位置' : transformMode === 'rotate' ? '旋转' : '缩放'}恢复为初始值`}>
+      <Tooltip title={`按当前模式归位：位置归零 / 旋转清零 / 缩放归 1（= 模型资产原位；可 Ctrl+Z 撤销）`}>
         <Button size="small" icon={<ReloadOutlined />} disabled={!selectedId} onClick={handleTfReset}>
           重置该变换
         </Button>
@@ -286,13 +286,14 @@ function renderDropHotspotOptions(ctx: ToolOptionsContext): ReactNode {
   };
   return (
     <>
+      {/* ★ 2026-09-23 审计修复：删除「两位」死档——它从未被任何代码消费，
+          而编号在所有出口恒补零（padStart(2,'0')），该档位纯属误导。 */}
       <OptSeg
         label="起始编号"
         value={editor.hsStart}
         options={[
           { label: '1', value: '1' as const },
           { label: '续号', value: 'auto' as const },
-          { label: '两位', value: 'pad' as const },
         ]}
         onChange={(v) => onEditorChange({ hsStart: v })}
       />

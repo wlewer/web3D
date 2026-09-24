@@ -688,8 +688,18 @@ export interface ScenePanel {
   component: ScenePanelComponent;
   /** ★ 展签正文（component='sign' 用；标题复用 title。不取数，随快照固化） */
   text?: string;
+  /**
+   * ★ 视频声音模式（2026-09-22 用户定稿「默认声音关闭，靠近小声播放」+ 要有控制项）：
+   *   near=近场自动（缺省）：默认静音合规自动播放，观众走近（≤6m）小声出声、走远（>9m）关声；
+   *   muted=始终静音；always=始终出声（音量 0.8；浏览器要求观众先点过页面）。
+   *   仅 component='video' 消费，其余组件忽略。
+   */
+  audioMode?: PanelAudioMode;
   binding: ScenePanelBinding;
 }
+
+/** 视频声音模式（随快照固化；非法值 sanitize 归一为 near） */
+export type PanelAudioMode = 'muted' | 'near' | 'always';
 
 /**
  * 同毫秒内自增序号（36^3 循环）。
@@ -846,12 +856,17 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
         _num3((p.anchor as unknown[] | undefined)?.[2], 0),
       ],
       size: {
-        // ★ 尺寸域 [0.05,6]：场景世界尺度任意（实测茶馆=±0.5m 微缩，0.2 下限会把微缩面板判为非法）
-        w: Math.max(0.05, Math.min(6, _num3(size.w, 0.6))),
-        h: Math.max(0.02, Math.min(4, _num3(size.h, 0.4))),
+        // ★ 尺寸域 [0.05,1000]（2026-09-22 用户定稿「宽度无限制——大外景需要大屏」）：
+        //   上限只防手滑（1000m 足够任何外景巨幕）；茶馆微缩下限 0.05 保留
+        w: Math.max(0.05, Math.min(1000, _num3(size.w, 0.6))),
+        h: Math.max(0.02, Math.min(600, _num3(size.h, 0.4))),
       },
       // 朝向（度）：归一 [0,360)；非法/缺失 → undefined（渲染层按 +Z 处理）
       rotationY: Number.isFinite(yawRaw) ? Number(normalizePanelYaw(yawRaw).toFixed(2)) : undefined,
+      // ★ 视频声音模式：白名单归一（非法/缺省 → near 近场自动），随快照固化
+      audioMode: (['muted', 'near', 'always'] as const).includes(p.audioMode as PanelAudioMode)
+        ? (p.audioMode as PanelAudioMode)
+        : 'near',
       // 组件白名单与后端 / 渲染器三方同步；未识别一律降级 kpi（清单不背垃圾）
       component: SCENE_PANEL_COMPONENTS.includes(p.component as ScenePanelComponent)
         ? (p.component as ScenePanelComponent)

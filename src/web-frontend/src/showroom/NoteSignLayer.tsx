@@ -35,12 +35,32 @@ export interface NoteSignLayerProps {
   getObject3D?: (instanceId: string) => THREE.Object3D | null;
 }
 
-/** 清单商品 → 展签规格（key 口径：`${productKey}:${noteId}`） */
-function buildSpecs(products: ManifestProduct[]): NoteSignSpec[] {
+/** 清单商品 → 展签规格（key 口径：`${productKey}:${noteId}`）；
+ *  ★ 2026-09-22 接入 productMaxDim：自动徽章直径推导源 = 商品世界包围盒最长边（有缓存） */
+function buildSpecs(products: ManifestProduct[], getObject3D?: (id: string) => THREE.Object3D | null): NoteSignSpec[] {
   const out: NoteSignSpec[] = [];
+  const dimCache = new Map<string, number | null>();
   for (const p of products) {
     const ref = p.hotspot?.worldAnchor ?? p.transform.position;
     const productRef = new THREE.Vector3(ref[0], ref[1], ref[2]);
+    let productMaxDim: number | null = null;
+    if ((p.notes ?? []).length && getObject3D) {
+      if (dimCache.has(p.productKey)) {
+        productMaxDim = dimCache.get(p.productKey) ?? null;
+      } else {
+        const obj = getObject3D(p.productKey);
+        if (obj) {
+          try {
+            const b = new THREE.Box3().setFromObject(obj);
+            const s = b.getSize(new THREE.Vector3());
+            if (Number.isFinite(s.x) && s.x > 0) {
+              productMaxDim = Math.max(s.x, s.y, s.z);
+            }
+          } catch { /* 高斯族包围盒可能退化：回退 font 档 */ }
+        }
+        dimCache.set(p.productKey, productMaxDim);
+      }
+    }
     (p.notes ?? []).forEach((n, i) => {
       out.push({
         id: `${p.productKey}:${n.id}`,
@@ -54,6 +74,7 @@ function buildSpecs(products: ManifestProduct[]): NoteSignSpec[] {
         alias: p.alias,
         style: n.style,
         badgeSize: n.badgeSize,
+        productMaxDim,
         font: n.font,
         emptyText: SHOWROOM_EMPTY_TEXT,
       });
@@ -115,8 +136,8 @@ export function NoteSignLayer({
   useEffect(() => {
     if (!ready) return;
     const renderer = rendererRef.current;
-    if (renderer) syncNoteSigns(renderer, buildSpecs(products), sigRef.current);
-  }, [products, ready]);
+    if (renderer) syncNoteSigns(renderer, buildSpecs(products, getObject3D), sigRef.current);
+  }, [products, ready, getObject3D]);
 
   // 遮挡盒：商品包围盒（高斯族退化 / 巨盒不进集合）
   useEffect(() => {

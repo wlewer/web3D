@@ -29,6 +29,8 @@ from typing import Any, Dict, Optional
 
 from fastapi import (APIRouter, Depends, File, HTTPException, Query, Request,
                      Response, UploadFile, WebSocket, WebSocketDisconnect, status)
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,6 +117,153 @@ async def upload_note_image(
     except Exception as e:  # noqa: BLE001 —— 统一转 500，避免裸异常泄漏
         logger.error(f"[ScenesAPI] 标注配图上传失败: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"上传失败: {e}")
+
+
+@router.post("/note-video", summary="上传视频屏片源（MP4/WebM，≤200MB）")
+async def upload_note_video(
+    file: UploadFile = File(..., description="视频屏片源（MP4/WebM，≤200MB）"),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    上传视频屏片源 → 落 `backend/static/scene-notes/`，返回 `/app/scene-notes/<uuid>.<ext>`。
+
+    ★ 与 note-image 同目录同范式，两处差异（2026-09-22 用户定稿「视频也可以上传」）：
+      - 体积大 → **分块写盘**（1MB 流式，不整读进内存），超限即删半成品；
+      - 仅 MP4/WebM（`<video>` 全平台免转码直接播；MOV/AVI 兼容性参差拒收）。
+      需登录（与 scenes 其它写操作一致）。
+    """
+    try:
+        allowed = {"video/mp4", "video/webm"}
+        if file.content_type not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"仅支持 MP4 / WebM 视频（收到 {file.content_type}）",
+            )
+        ext = os.path.splitext(file.filename or "clip.mp4")[1].lower()
+        if ext not in {".mp4", ".webm"}:
+            ext = ".mp4" if file.content_type == "video/mp4" else ".webm"
+        static_dir = BACKEND_DIR / "static" / "scene-notes"
+        static_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{uuid.uuid4().hex}{ext}"
+        total = 0
+        limit = 200 * 1024 * 1024
+        with open(static_dir / filename, "wb") as fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    fh.close()
+                    (static_dir / filename).unlink(missing_ok=True)   # 半成品即删，不留垃圾
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="视频不能超过 200MB")
+                fh.write(chunk)
+        url = f"/app/scene-notes/{filename}"
+        logger.info(f"[ScenesAPI] 视频片源已上传 user={current_user.id}: {url} ({total // 1048576}MB)")
+        return {"success": True, "url": url}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[ScenesAPI] 视频片源上传失败: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"上传失败: {e}")
+
+
+# ---------------------------------------------------------------------------
+# 跨域媒体代理（2026-09-22 用户定稿「百度外链播放也应该支持」）
+# ---------------------------------------------------------------------------
+# 3D 贴图管线（canvas → WebGL）要求媒体同源/CORS 干净：绝大多数外链图床/视频 CDN
+# 不回 Access-Control-Allow-Origin → 图片 onerror、视频黑屏。本端点把任意 http(s)
+# 媒体**同源流式转发**：贴片经 /scenes/media-proxy 拉流，跨域问题从机制上消失。
+# 关键设计：
+#   · Range 透传（视频 seek 必需）：客户端 Range → 上游，206/Content-Range 原样回传；
+#   · 匿名可读（发布展厅无登录）；SSRF 防护：仅 http/https + 私网/localhost 黑名单；
+#   · 流式转发不落盘；上游连接用 BackgroundTask 收尾（响应结束后释放）。
+def _ssrf_guard(raw_url: str) -> str:
+    """
+    仅放行公网 http/https（防内网探测/文件协议）。
+
+    ★ 2026-09-23 质量审加固（两处旧洞）：
+      ① 旧实现用 `host.startswith(前缀)` 黑名单——漏掉整个 172.16-31/12 私网段，
+         且挡不住十进制/八进制 IP 变体；改用 **ipaddress 标准库**对 IP 字面量做
+         is_private / is_loopback / is_link_local / is_reserved / is_multicast 判定。
+      ② `follow_redirects=True` 时上游可 302 到内网绕过本守卫——调用方必须对
+         **重定向后的最终 URL 复查**（见 media_proxy 的落地校验）。
+      域名类主机（非 IP 字面量）不做 DNS 解析（同步解析会阻塞事件循环），
+      残余风险由「最终 URL 复查 + 仅媒体 GET」收敛。
+    """
+    import ipaddress
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(raw_url)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法 URL")
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅支持 http/https 外链")
+    host = (u.hostname or "").strip("[]").lower()
+    if host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不允许访问内网地址")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不允许访问内网地址")
+    except ValueError:
+        pass   # 非 IP 字面量（普通域名）：放行，交给最终 URL 复查兜底
+    return raw_url
+
+
+@router.get("/media-proxy", summary="跨域媒体同源代理（视频/图片外链 → 流式转发，匿名可读）")
+async def media_proxy(
+    request: Request,
+    url: str = Query(..., description="上游媒体直链（http/https）"),
+):
+    """外链媒体 → 同源流式转发。Range 透传（视频拖动进度条必需），上游 403/404 原样透传。"""
+    import httpx
+
+    target = _ssrf_guard(url)
+    upstream_headers: Dict[str, str] = {"User-Agent": "Mozilla/5.0 (Web3D-MediaProxy)"}
+    rng = request.headers.get("range")
+    if rng:
+        upstream_headers["Range"] = rng
+
+    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30.0, read=60.0))
+    try:
+        upstream = client.build_request("GET", target, headers=upstream_headers)   # 同步：只构建请求对象
+        resp = await client.send(upstream, stream=True)
+    except httpx.HTTPError as e:
+        await client.aclose()
+        logger.warning(f"[ScenesAPI] 媒体代理上游失败 url={url[:120]}: {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"上游拉取失败: {e}")
+    # ★ 重定向复查（2026-09-23 SSRF 加固）：follow_redirects 后最终地址可能是内网——
+    #   必须对 `str(resp.url)` 再过一次守卫，命中即中止并释放上游连接。
+    try:
+        _ssrf_guard(str(resp.url))
+    except HTTPException as e:
+        await resp.aclose()
+        await client.aclose()
+        logger.warning(f"[ScenesAPI] 媒体代理重定向到受限地址，已中止: {resp.url}")
+        raise e
+
+    passthrough = {}
+    for h in ("content-type", "content-length", "content-range", "accept-ranges", "last-modified", "etag"):
+        v = resp.headers.get(h)
+        if v:
+            passthrough[h] = v
+
+    async def _stream():
+        try:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _stream(),
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "application/octet-stream"),
+        headers=passthrough,
+        background=BackgroundTask(lambda: None),
+    )
 
 
 @router.get(

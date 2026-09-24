@@ -22,14 +22,14 @@ import { panelNormalOfYaw, panelWorldAnchor, type SceneInstance, type ScenePanel
 const DEFAULT_PANEL_W_M = 0.66;
 
 /**
- * size.w 合法性判定：仅接受合理**米级**尺寸。
- * 防御历史/脏数据把像素值（如 320）当米用 → 面板会变成 3m 巨屏遮挡全场；
- * 非法值静默回退默认宽度（渲染层自身也有 0.3–3m 限幅兜底）。
+ * size.w 合法性判定：接受 [0.05, 1000] 米。
+ * 下限防历史/脏数据把像素值（如 320）当米用；上限 1000m（2026-09-22 用户定稿
+ * 「宽度无限制——大外景需要大屏」），只防手滑不设业务限制；
+ * 非法值静默回退默认宽度（渲染层自身也有同域限幅兜底）。
  */
 function resolveWidthM(size: ScenePanel['size'] | undefined): number {
   const w = size?.w;
-  // ★ 尺寸域 [0.05,5]m：场景世界尺度任意（实测茶馆=±0.5m 微缩场景）
-  return typeof w === 'number' && w >= 0.05 && w <= 5 ? w : DEFAULT_PANEL_W_M;
+  return typeof w === 'number' && w >= 0.05 && w <= 1000 ? w : DEFAULT_PANEL_W_M;
 }
 
 export interface UsePanelSurfacesOptions {
@@ -134,12 +134,14 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM }:
           // ★ 视频懒媒体：编辑器不建 <video>/不解码/不自动播放（多面板不吃性能），
           //   只画「编辑态」占位；图片仍真实加载（海报所见即所得）。
           lazyMedia: p.component === 'video',
+          // ★ 视频声音模式（muted/near/always）：随场景数据透传（编辑器不播放，仅存储）
+          audioMode: p.audioMode,
           instanceId: p.instanceId ?? undefined,
         });
         // 编辑态示意视图：字段标签 + 占位值（真实取数归展厅层，这里只做所见即所得）
         renderer.updateFrame(p.id, {
           state: 'live',
-          stateText: p.component === 'video' ? '编辑态 · 发布后自动播放' : '编辑态',
+          stateText: p.component === 'video' ? '首帧预览 · 发布后自动播放' : '编辑态',
           values: fieldLabels.map((label) => ({ label, value: '—' })),
         });
         sigRef.current.set(p.id, { structural, anchor: anchorKey });

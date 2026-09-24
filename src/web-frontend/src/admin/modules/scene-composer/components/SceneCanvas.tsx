@@ -340,6 +340,11 @@ export function SceneCanvas({
   /** 预览令牌：用户交互/切换即 ++，让正在跑的预览 self-exit */
   const previewTokenRef = useRef(0);
   const previewRafRef = useRef(0);
+  /** ★ 预览巡航期间被接管的 OrbitControls 开关原值（autoRotate/damping）；null=未接管 */
+  const previewOcRestoreRef = useRef<{ autoRotate: boolean; damping: boolean } | null>(null);
+  /** ★ 预览 seize 监听器的清理函数（2026-09-23 质量审）：此前每次预览 addEventListener(once)
+   *   只在用户交互时才自动移除 —— 连续预览不交互会累积监听器；改为显式登记、释放时移除 */
+  const previewSeizeCleanupRef = useRef<(() => void) | null>(null);
   /** ★ S3.20 面板拖拽修饰键（原型同款）：Alt=锁 Z 贴墙、Shift=0.1m 吸附；拖拽起步 Z 供 Alt 回锚 */
   const panelDragAltRef = useRef(false);
   const panelDragShiftRef = useRef(false);
@@ -973,9 +978,13 @@ export function SceneCanvas({
     //   实例 TC 的指针监听仍活着 —— 拖拽光标若同时命中两套 picker 会双双起拖。
     //   enabled=false 让 TransformControls 全部指针 handler 早退，是唯一的硬闸。
     if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
+    // ★ 2026-09-22 v4 修复（用户实测「海报没法拖拽 + 拖拽底模跟着动」）：面板接管时必须**把自己解禁**——
+    //   实例侧 attach 时会把面板 TC enabled=false（硬闸是双向的）；只关对方不重新武装自己，
+    //   面板 Gizmo 就永久失能：拖不动海报，手势漏给轨道控制器 = 相机转动 = 「底模跟着动」。
+    tc.enabled = true;
     // ★ 版本标记（排查「拖海报底模也动」三轮拉锯）：控制台看到这行 = 互斥硬闸已生效。
     //   看不到 = 页面在跑旧代码，先 Ctrl+F5 再谈复现。
-    console.info('[SceneCanvas/面板Gizmo] v3 双向互斥生效', panel.id);
+    console.info('[SceneCanvas/面板Gizmo] v4 接管即解禁（双向硬闸完整版）', panel.id);
     // ★ 2026-09-21 防串扰（用户实测「拖海报 xyz 底模跟着动」）：面板接管 Gizmo 时必须清掉
     //   实例侧的 attached 标记 —— 实例 TC 的 objectChange/mouseup 兜底都拿它当写入 id，
     //   残留旧实例 id 时任何误触发都会把面板位移写进商品/底模变换。
@@ -1653,8 +1662,9 @@ export function SceneCanvas({
 
   // ── 编辑器偏好 → Gizmo（坐标系 / 吸附 / 步进 / 角度）──
   //   ★ 吸附由工具栏「选项栏 · 吸附」持久开关驱动（单一真源），不再依赖 Ctrl 临时按住。
-  useEffect(() => {
-    const tc = tcRef.current;
+  //   ★ 2026-09-23 审计修复：两套 TC 偏好收敛为**同一个 helper**——此前面板 effect 少写
+  //     旋转/缩放吸附（一放开面板旋转即静默失效）；缩放步长原硬编码 0.05，现读「步进」。
+  const applyEditorPrefsToTc = useCallback((tc: TransformControls | null) => {
     if (!tc) return;
     try {
       tc.space = editor.coordSpace;
@@ -1662,9 +1672,13 @@ export function SceneCanvas({
       const angle = editor.snapAngle !== 'off' ? THREE.MathUtils.degToRad(parseFloat(editor.snapAngle)) : null;
       tc.setTranslationSnap(editor.snapEnabled ? step : null);
       tc.setRotationSnap(editor.snapEnabled && angle !== null ? angle : null);
-      (tc as any).setScaleSnap?.(editor.snapEnabled ? 0.05 : null);
+      (tc as unknown as { setScaleSnap?: (v: number | null) => void }).setScaleSnap?.(editor.snapEnabled ? step : null);
     } catch { /* ignore */ }
-  }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step, ready]);
+  }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step]);
+
+  useEffect(() => {
+    applyEditorPrefsToTc(tcRef.current);
+  }, [applyEditorPrefsToTc, ready]);
 
   // ── ★ S3.10：面板手柄 = **同一套编辑器偏好**（坐标系 / 吸附 / 步进）──
   //   此前面板手柄写死 `space='world'` 且无吸附：用户在工具栏切「局部」只影响商品，
@@ -1672,13 +1686,8 @@ export function SceneCanvas({
   //   切「局部」后面板箭头即对齐面板自身（X=沿面板横向，Z=法向），沿墙滑动直观。
   //   ★ 声明顺序保证：本 effect 在面板 TC 创建 effect 之后执行 → 挂载即校正初值。
   useEffect(() => {
-    const tc = panelTcRef.current;
-    if (!tc) return;
-    try {
-      tc.space = editor.coordSpace;
-      tc.setTranslationSnap(editor.snapEnabled ? parseFloat(editor.step) : null);
-    } catch { /* ignore */ }
-  }, [editor.coordSpace, editor.snapEnabled, editor.step, ready]);
+    applyEditorPrefsToTc(panelTcRef.current);
+  }, [applyEditorPrefsToTc, ready]);
 
   // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中，Ctrl/Cmd+Z 撤销 ──
   useEffect(() => {
@@ -1716,6 +1725,20 @@ export function SceneCanvas({
         onSelectedPanelIdChange?.(null);   // ★ S2：Esc 同时清空面板选中（一次取消干净）
         return;
       }
+      // ★ 工具快捷键（2026-09-23 审计修复）：V/I/H/N/P/T —— 工具栏 tooltip 与设置抽屉
+      //   长期公示，实际从未绑定（承诺≠实现）。放在 tool!=='select' 之前：任意工具下可切换。
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const TOOL_KEYS: Record<string, CanvasTool> = {
+          v: 'select', i: 'drop-instance', h: 'drop-hotspot',
+          n: 'drop-note', p: 'drop-panel', t: 'track',
+        };
+        const nextTool = TOOL_KEYS[e.key.toLowerCase()];
+        if (nextTool && nextTool !== tool) {
+          e.preventDefault();
+          onToolChange?.(nextTool);
+          return;
+        }
+      }
       if (tool !== 'select') return;
       if (e.key === '1') onTransformModeChange?.('translate');
       else if (e.key === '2') onTransformModeChange?.('rotate');
@@ -1723,7 +1746,7 @@ export function SceneCanvas({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, select, onTransformModeChange, undo, redo, pendingDropPoint, onClearPlacement, onSelectedPanelIdChange]);
+  }, [tool, select, onTransformModeChange, onToolChange, undo, redo, pendingDropPoint, onClearPlacement, onSelectedPanelIdChange]);
 
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
@@ -2311,6 +2334,32 @@ export function SceneCanvas({
     const token = ++previewTokenRef.current;
     if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
 
+    // ★ 2026-09-23「预览巡航一走一停」修复：预览是「相机由路径独占」模式，
+    //   任何自转 / 阻尼残量都在与路径争夺控制权（历史 S3.14 曾因快照 bug 把 autoRotate
+    //   误置 true；面板拖拽为此专门加了守卫，**预览巡航此前漏了**）。
+    //   进入时：钉死 autoRotate + 临时关阻尼并同步 update 吃掉残量；释放时恢复原值。
+    //   恢复值用 ref 保存**首次进入前**的状态：重复点击重入时不覆盖真值。
+    if (!previewOcRestoreRef.current) {
+      previewOcRestoreRef.current = { autoRotate: !!oc.autoRotate, damping: !!oc.enableDamping };
+    }
+    try {
+      oc.autoRotate = false;
+      oc.enableDamping = false;   // 关阻尼吃残量（预览期不需要缓动，路径本身就是运动源）
+      oc.update();                // 一次性结清历史 sphericalDelta / panOffset
+    } catch { /* ignore */ }
+    const releaseControls = () => {
+      // ★ 先摘 seize 监听器（无论是否触发过），再归还控制器——两者必须成对，防监听器累积
+      previewSeizeCleanupRef.current?.();
+      previewSeizeCleanupRef.current = null;
+      const prev = previewOcRestoreRef.current;
+      if (!prev) return;
+      previewOcRestoreRef.current = null;
+      try {
+        oc.autoRotate = prev.autoRotate;
+        oc.enableDamping = prev.damping;
+      } catch { /* ignore */ }
+    };
+
     const speed = effectiveCruiseSpeed(doc.cruise, sampler.length);
     const totalMs = (sampler.length / speed) * 1000;
     const t0 = performance.now();
@@ -2336,21 +2385,31 @@ export function SceneCanvas({
         applyPose(1); // 非闭环：走到终点停住即结束预览
         previewTokenRef.current = 0;
         previewRafRef.current = 0;
+        releaseControls();
         return;
       }
       applyPose(u);
       previewRafRef.current = requestAnimationFrame(step);
     };
 
-    // ★ 用户交互（滚轮/拖拽/点击）即接管相机 → 取消预览
+    // ★ 用户交互（滚轮/拖拽/点击）即接管相机 → 取消预览（同时恢复控制器开关 + 摘监听器）
     const seize = () => {
       previewTokenRef.current = 0;
       if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
       previewRafRef.current = 0;
+      releaseControls();
     };
     const canvasEl = stageRef.current?.querySelector('canvas');
-    canvasEl?.addEventListener('wheel', seize, { capture: true, once: true });
-    canvasEl?.addEventListener('pointerdown', seize, { capture: true, once: true });
+    if (canvasEl) {
+      // 重入前先摘下上一次的（若有）——幂等，不依赖 once 的自动移除
+      previewSeizeCleanupRef.current?.();
+      canvasEl.addEventListener('wheel', seize, { capture: true });
+      canvasEl.addEventListener('pointerdown', seize, { capture: true });
+      previewSeizeCleanupRef.current = () => {
+        canvasEl.removeEventListener('wheel', seize, true);
+        canvasEl.removeEventListener('pointerdown', seize, true);
+      };
+    }
 
     previewRafRef.current = requestAnimationFrame(step);
   }, [viewerRef, doc.cruise]);
@@ -2363,10 +2422,21 @@ export function SceneCanvas({
     };
   }, [previewPath, previewPathRef]);
 
-  // 卸载时确保预览 RAF 被清理
+  // 卸载时确保预览 RAF 被清理 + 控制器守卫释放（2026-09-23 质量审：此前漏释放，
+  // 中途卸载会把 pin 过的 autoRotate/damping 状态残留在 viewer 上）
   useEffect(
     () => () => {
       if (previewRafRef.current) cancelAnimationFrame(previewRafRef.current);
+      previewSeizeCleanupRef.current?.();
+      previewSeizeCleanupRef.current = null;
+      const prev = previewOcRestoreRef.current;
+      if (prev) {
+        previewOcRestoreRef.current = null;
+        const oc = viewerRef.current?.getOrbitControls?.();
+        try {
+          if (oc) { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; }
+        } catch { /* ignore */ }
+      }
     },
     [],
   );
@@ -2530,13 +2600,19 @@ export function SceneCanvas({
           title: `${subComponent === 'image' ? '海报' : subComponent === 'video' ? '视频屏' : subComponent === 'sign' ? '展签' : '看板'} ${cur.length + 1}`,
           instanceId: null,
           anchor: placement.anchor,
-          // 视频屏默认 16:9、展签 480×300 比例（与渲染器 DESIGN 同比例），看板 0.66×0.40
-          size:
-            subComponent === 'video'
-              ? { w: 0.66, h: 0.37 }
-              : subComponent === 'sign'
-                ? { w: 0.4, h: 0.25 }
-                : { w: 0.66, h: 0.4 },
+          // ★ 场景感知默认尺寸（2026-09-22 用户反馈「海报怎么这么大」——茶馆 ±0.5m 微缩场景里
+          //   0.66m 缺省=一面墙）。底模包围盒最长边 × 12% 为缺省宽（大佛寺 30m → 钳回 0.66 上限；
+          //   茶馆 ~1m → ≈0.12m）。无包围盒信息时维持 0.66 原缺省。
+          size: (() => {
+            const sb = sceneBoundsRef.current;
+            const maxDim = sb
+              ? Math.max(sb.max[0] - sb.min[0], sb.max[1] - sb.min[1], sb.max[2] - sb.min[2])
+              : 0;
+            const defW = maxDim > 0.5 ? Math.min(0.66, Math.max(0.08, Number((maxDim * 0.12).toFixed(3)))) : 0.66;
+            if (subComponent === 'video') return { w: defW, h: Number((defW * 9 / 16).toFixed(3)) };
+            if (subComponent === 'sign') return { w: Number(Math.min(defW, 0.4).toFixed(3)), h: Number((Math.min(defW, 0.4) * 0.625).toFixed(3)) };
+            return { w: defW, h: Number((defW * 0.4 / 0.66).toFixed(3)) };
+          })(),
           rotationY: placement.rotationY,
           component: subComponent,
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
@@ -2606,13 +2682,21 @@ export function SceneCanvas({
       const anchor: [number, number, number] = [local.x, local.y, local.z];
       const targetAlias = doc.instances.find((it) => it.instanceId === targetId)?.alias ?? '';
       if (tool === 'drop-hotspot') {
-        // ★ 编号由「选项栏 · 起始编号 / 自动递增」决定（单一真源在 editor 偏好）：
-        //   · auto/续号 → 在现有最大编号基础上 +1；· 固定1 → 从 1 起（不递增则都标 1）。
+        // ★ 编号由「选项栏 · 起始编号 / 自动递增」决定（单一真源在 editor 偏好）。
+        //   ★ 2026-09-23 审计修复：原式 `auto || hsAuto ? max+1 : 1` 在「自动递增」默认开启时
+        //   会**架空起始编号**（选 5 也没用）。现改组合语义：
+        //   · auto/续号 → max+1；· 起始 N + 递增 → max(N, max+1)（新场地从 N 起、已有号续排）；
+        //   · 起始 N + 不递增 → 固定 N。
         const maxSeq = doc.instances.reduce(
           (m, it) => (it.hotspot?.seq && it.hotspot.seq > m ? it.hotspot.seq : m),
           0,
         );
-        const seq = editor.hsStart === 'auto' || editor.hsAuto ? maxSeq + 1 : 1;
+        const startNum = editor.hsStart === 'auto' ? 0 : Number(editor.hsStart) || 1;
+        const seq = editor.hsStart === 'auto'
+          ? maxSeq + 1
+          : editor.hsAuto
+            ? Math.max(startNum, maxSeq + 1)
+            : startNum;
         commit((d) => ({
           ...d,
           instances: d.instances.map((it) =>

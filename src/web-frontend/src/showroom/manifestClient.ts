@@ -171,6 +171,8 @@ export interface ManifestPanel {
   anchor: [number, number, number];
   worldAnchor: [number, number, number];
   size: { w: number; h: number };
+  /** ★ 视频声音模式（muted/near/always；缺省 near 近场自动）——消费端归一 */
+  audioMode?: string | null;
   binding: ManifestPanelBinding;
 }
 

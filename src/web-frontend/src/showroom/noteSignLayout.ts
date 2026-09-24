@@ -62,6 +62,27 @@ export function resolveNoteSignBadgeDiameter(badgeSize: unknown, font: unknown):
   return BADGE_D_BY_FONT[normalizeNoteSignFont(font)];
 }
 
+/**
+ * ★ 自动徽章直径（2026-09-22 用户定稿「标注比例应随商品大小」）：
+ *   按商品**世界包围盒最长边 × 12%** 推导（0.6m 汉堡 → 0.072m 徽章；2m 花瓶 → 0.24m），
+ *   钳 [0.05, 1.2]；商品缺尺寸信息（包围盒退化）→ null（调用方回退 font 档兜底）。
+ *   商品缩放/换模后由调用方重算 → 徽章/卡片自动跟随，杜绝「太大太小不协调」。
+ */
+export function autoBadgeDiameter(productMaxDim: unknown): number | null {
+  const n = typeof productMaxDim === 'number' ? productMaxDim : Number(productMaxDim);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return round3(Math.min(1.2, Math.max(0.05, n * 0.12)));
+}
+
+/** ★ 徽章有效直径解析（新单一真源）：显式 badgeSize（自定义）优先 → 商品自动 → 历史字号档兜底 */
+export function effectiveBadgeDiameter(badgeSize: unknown, productMaxDim: unknown, font: unknown): number {
+  if (badgeSize == null) {
+    const auto = autoBadgeDiameter(productMaxDim);
+    if (auto !== null) return auto;
+  }
+  return resolveNoteSignBadgeDiameter(badgeSize, font);
+}
+
 /** 卡片尺寸随徽章等比（锁定设计定稿比例）并钳到合理域（下限跟随微缩场景放开） */
 export function noteSignCardSizeForBadge(badgeD: number): { w: number; h: number } {
   const w = Math.min(1.2, Math.max(0.06, badgeD * CARD_W_PER_BADGE_D));
@@ -70,10 +91,15 @@ export function noteSignCardSizeForBadge(badgeD: number): { w: number; h: number
 
 /** 立柱模式：锚点离地超过该高度就不再立柱（改成引线，避免出现 2m 高的怪杆） */
 export const POLE_MAX_ANCHOR_H_M = 1.8;
-/** 卡片中心相对锚点的水平偏出距离（米）：立柱 / 引线两态 */
-const CARD_OFFSET_H = { pole: 0.34, leader: 0.4 } as const;
-/** 引线模式卡片相对锚点的抬高（米） */
-const CARD_OFFSET_V = { leader: 0.06 } as const;
+/**
+ * ★ 卡片中心相对锚点的水平偏出 = **卡片宽 × 系数**（2026-09-23 用户反馈「有些指引长度太过于夸张」）：
+ *   原为绝对值 0.34/0.4m —— 小商品（自动徽章后卡片可能仅 0.2m 宽）或微缩场景里，
+ *   0.4m 的间隙比卡片本身还长，引线像天线。改比例制：基准尺寸（0.4m 卡）下与旧值一致，
+ *   小卡自动收紧、大卡自动拉开，任何商品比例都协调。
+ */
+const CARD_OFFSET_H_PER_CARD_W = { pole: 0.85, leader: 1.0 } as const;
+/** 引线模式卡片相对锚点的抬高 = 卡片高 × 系数（比例制，同理） */
+const CARD_OFFSET_V_PER_CARD_H = { leader: 0.24 } as const;
 /** 立柱模式卡片中心高度的钳制区间（相对地面） */
 const CARD_Y_MIN_M = 0.7;
 const CARD_Y_MAX_M = 1.5;
@@ -173,15 +199,18 @@ export function noteSignLayout(input: NoteSignLayoutInput): NoteSignLayout {
   const { anchor, dirH, mode, cardW, cardH, floorY } = input;
   const [ax, ay, az] = anchor;
   const [dx, dz] = dirH;
-  const offH = CARD_OFFSET_H[mode];
-  const lift = mode === 'leader' ? CARD_OFFSET_V.leader : CARD_Y_LIFT_M;
+  const offH = cardW * CARD_OFFSET_H_PER_CARD_W[mode];          // ★ 比例制（见常量注释）
+  const lift = mode === 'leader' ? cardH * CARD_OFFSET_V_PER_CARD_H.leader : CARD_Y_LIFT_M;
   const cardY = mode === 'pole'
     ? clamp(ay + lift, floorY + CARD_Y_MIN_M, floorY + CARD_Y_MAX_M)
     : ay + lift;
   const cardCenter: [number, number, number] = [ax + dx * offH, cardY, az + dz * offH];
   const badgeCenter: [number, number, number] = [ax + dx * BADGE_LIFT_M, ay, az + dz * BADGE_LIFT_M];
-  // 贴边点：卡片中心往锚点方向退回半个卡宽（引线 / 立柱与卡片的视觉接点）
-  const edge: [number, number, number] = [cardCenter[0] - dx * (cardW / 2), cardY, cardCenter[2] - dz * (cardW / 2)];
+  // ★ 引线终点 = 卡片**底边**靠锚点一侧（2026-09-23）：原为侧边中点，视觉上是"长线插卡"；
+  //   改底边后线更短、贴卡片下缘，读感接近参考设计的"指针尾"。立柱模式的接点同用此点（水平偏出）。
+  const edge: [number, number, number] = mode === 'leader'
+    ? [cardCenter[0] - dx * (cardW * 0.32), cardY - cardH / 2 + 0.01, cardCenter[2] - dz * (cardW * 0.32)]
+    : [cardCenter[0] - dx * (cardW / 2), cardY, cardCenter[2] - dz * (cardW / 2)];
   const pole = mode === 'pole'
     ? {
       x: cardCenter[0],

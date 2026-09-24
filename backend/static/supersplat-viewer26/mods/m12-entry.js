@@ -24,8 +24,15 @@ const loadGsplat = async (app, config, progressCallback) => {
             // 模型自身坐标系校正：优先用 URL 传入的 modelTransform（动态镜头校正，来自拍照/metadata）
 			// 注意：camera（拍照保存的镜头）是相机位姿，与此处模型自身坐标校正相互独立，互不覆盖
 			if (config.modelTransform && config.modelTransform.rotation) {
-			const r = config.modelTransform.rotation;          // [x, y, z] 弧度
-			entity.setLocalEulerAngles(r[0], r[1], r[2]);
+			// ★ 2026-09-23 单位契约修复（用户实测「后台设 X180° 但界面无变化」的终极根因）：
+			//   modelTransform.rotation 的**存储契约是弧度**（后台编辑器 toRad、THREE 生态一致），
+			//   而 PlayCanvas 的 setLocalEulerAngles/Quat.setFromEulerAngles **吃角度**——
+			//   直接传 3.1416 会被当 3.14°≈不转；else 分支的 180（度）却有效，
+			//   造成「没配置的模型被硬翻、认真配了校正的模型反而没效果」的悖论。
+			//   此处按契约做弧度→度转换：admin 设 180° → 存 3.1416 → 这里 setLocalEulerAngles(180,…)。
+			const RAD2DEG = 180 / Math.PI;
+			const r = config.modelTransform.rotation;          // [x, y, z] 弧度（存储契约）
+			entity.setLocalEulerAngles(r[0] * RAD2DEG, r[1] * RAD2DEG, r[2] * RAD2DEG);
 			if (config.modelTransform.position) {
 				const p = config.modelTransform.position;        // [x, y, z]
 				entity.setLocalPosition(p[0], p[1], p[2]);
@@ -36,7 +43,7 @@ const loadGsplat = async (app, config, progressCallback) => {
 				else entity.setLocalScale(s, s, s);
 			}
 			} else {
-			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为）
+			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为，单位为度）
 			entity.setLocalEulerAngles(0, 0, 180);
 			}
             entity.addComponent('gsplat', {

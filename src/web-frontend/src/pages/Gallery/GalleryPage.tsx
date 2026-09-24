@@ -49,6 +49,8 @@ import type { GalleryModelItem } from './gallery.api';
 import { normalizeStreamUrl, isGalleryStreamModel } from './gallery.api';
 import type { RenderConfig, ViewerParams } from '../../types/render-config';
 import { getEngineBase } from '../../utils/apiConfig';
+// ★ 2026-09-23：viewerParams → URL 参数映射（原为 buildViewerSrc 内 require() 动态取，浏览器报错）
+import { viewerParamsToSearchParams } from '../../core/template/viewerParams';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../types/template';
 import './GalleryPage.css';
@@ -123,6 +125,17 @@ interface GalleryStreamCardProps {
   onError?: (message?: string) => void; // ★ 加载失败通知父组件
   /** ★ 第 22 轮：后台引擎属性页签配置的 viewerParams（透传给 iframe URL） */
   viewerParams?: Record<string, any>;
+  /**
+   * ★ 进度上报（2026-09-23）：弹框顶部居中进度条要「有提示作用」——此前弹框里的流式卡片
+   *   从不把 displayProgress 传给父组件，detailProgress 恒为 0，进度条形同虚设。
+   */
+  onProgress?: (progress: number) => void;
+  /**
+   * ★ 优先加载通道（2026-09-23，治「茶馆打开全黑」）：全局并发上限 2 个槽位，
+   *   网格卡片占满后弹窗模型永远抢不到 → iframe 从不挂载 → 兜底揭海报露出全黑画布。
+   *   弹框（用户当前正在看的目标）声明 priority 即**绕过并发队列**，立即挂载。
+   */
+  priority?: boolean;
 }
 
 /** 从模型 metadata_json 提取 modelTransform（数据库驱动的真实朝向）；
@@ -194,8 +207,10 @@ function buildViewerSrc(
   }
 
   // ★ 第 22 轨：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
+  //   ★ 2026-09-23 修：原实现用 CommonJS `require(...)` 动态取工具函数——浏览器 ESM 无 require，
+  //   只要 viewerParams 非空就抛 `require is not defined`，GalleryStreamCard 整个被 ErrorBoundary
+  //   接走（页面显示「页面渲染异常」，弹窗打不开）。改为顶部静态 import。
   if (viewerParams && Object.keys(viewerParams).length > 0) {
-    const { viewerParamsToSearchParams } = require('../../core/template/viewerParams');
     viewerParamsToSearchParams(viewerParams as any, params);
   }
 
@@ -339,7 +354,7 @@ function GalleryHoverCard({
   );
 }
 
-function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError, viewerParams }: GalleryStreamCardProps) {
+function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInternalPoster = false, onReady, onError, viewerParams, onProgress, priority = false }: GalleryStreamCardProps) {
   const t = getT();
   // ★ 2026-08-06 修复：GalleryStreamCard 此前直接用 `isZh`（未定义），导致页面渲染异常。
   //   isZh 需从 useTranslation 获取，与 GalleryHoverCard 一致。
@@ -421,6 +436,11 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // ★ 进度上报父组件（2026-09-23）：弹框居中进度条显示真实百分比（此前恒 0，形同虚设）
+  useEffect(() => {
+    onProgress?.(Math.round(displayProgress));
+  }, [displayProgress, onProgress]);
+
   // 网格模式下默认不加载（hover 才挂载，避免 6 个一起加载卡顿）；弹框用 autoPlay=true 立即挂载
   const shouldMount = autoPlay || isHovered || phase !== 'idle';
 
@@ -439,6 +459,13 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
       }
       return;
     }
+    // ★ 优先通道（2026-09-23）：弹框目标模型不受全局 2 槽并发限制，立即挂载。
+    //   实测「茶馆打开全黑」：网格卡片占满槽位 → 弹窗 iframe 从不挂载 → 8s 兜底揭海报 → 黑画布。
+    //   注意：priority 不占用槽位（slotAcquiredRef 保持 false），卸载时无需释放，不会破坏配额记账。
+    if (priority) {
+      if (!canLoad) setCanLoad(true);
+      return;
+    }
     // 已拿到槽位则无需重复获取
     if (slotAcquiredRef.current) return;
     let cancelled = false;
@@ -453,7 +480,7 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
     return () => {
       cancelled = true;
     };
-  }, [shouldMount]);
+  }, [shouldMount, priority, canLoad]);
   // 组件彻底 unmount 时释放
   useEffect(() => {
     return () => {
@@ -833,6 +860,15 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
   const [detailError, setDetailError] = useState<string | null>(null); // ★ 弹框模型加载失败信息
   const [detailProgress, setDetailProgress] = useState(0); // ★ 弹框加载进度（0-100）
   const [instantPosterUrl, setInstantPosterUrl] = useState<string | null>(null); // ★ 弹框打开瞬间的海报（高清截图/缩略图）
+  /**
+   * ★ 当前**实际显示**的海报 URL（2026-09-23 无缝切换）：
+   *   切换模型时不直接换 src（新图解码期空白 = 用户看到的「黑屏切换」），而是先用 Image()
+   *   预加载新海报，解码完成才切换 —— 期间上一张海报继续撑住画面，切换全程无黑帧。
+   *   新模型没有海报时也保留旧海报，直到 3D 首帧就绪（onReady）才随遮罩一起淡出。
+   */
+  const [posterUrl, setPosterUrl] = useState<string | null>(null);
+  /** ★ 弹框内流式卡片是否已真正挂载（进度上报即证明）——8s 兜底揭海报前的安全检查 */
+  const detailMountedRef = useRef(false);
   const [loadedModelIds, setLoadedModelIds] = useState<Set<string>>(new Set()); // ★ 已加载模型 ID，驱动网格海报隐藏
   const [shareModalOpen, setShareModalOpen] = useState(false); // ★ 分享弹窗（第 22 轮新增）
 
@@ -1177,6 +1213,16 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       instantPoster = model.thumbnail_url || null;
     }
     setInstantPosterUrl(instantPoster);
+    // ★ 无缝海报切换（2026-09-23）：先预加载解码，成功后才替换显示中的海报。
+    //   失败/无海报：保留上一张（比露黑屏好），等 3D 首帧就绪随遮罩淡出。
+    if (instantPoster) {
+      const nextPoster = instantPoster;
+      const im = new Image();
+      im.onload = () => setPosterUrl(nextPoster);
+      im.onerror = () => { /* 保持旧海报撑画面 */ };
+      im.src = nextPoster;
+    }
+    detailMountedRef.current = false;
 
     if (options.isOpen) {
       // ★ 把共享 viewer 移动到弹框
@@ -1262,6 +1308,8 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
     setDetailError(null);
     setDetailProgress(0);
     setInstantPosterUrl(null);
+    setPosterUrl(null);          // ★ 关闭即清海报：下次打开不从上一个模型残影开始
+    detailMountedRef.current = false;
     sharedViewerModelIdRef.current = null;
     setSharedViewerTarget('grid');
   }, []);
@@ -1273,11 +1321,17 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
     setDetailProgress(0);
   }, [detailModel?.id, detailModel?.model_url]);
 
-  // ★ 弹框加载兜底：无论成功/失败，最多 8s 后自动揭开海报，避免永远卡在海报告示
+  // ★ 弹框加载兜底（2026-09-23 修）：原实现 8s 无条件揭开海报——若流式卡片因**并发槽位饥饿**
+  //   根本没挂上 iframe（实测「茶馆打开全黑」），揭开海报 = 露出空画布全黑。
+  //   现在只在「卡片确实已挂载（进度有上报）」时兜底揭开；未挂载则保持海报并延长等待。
   useEffect(() => {
     if (!detailModel) return;
     if (isModalReady || detailError) return;
     const timer = setTimeout(() => {
+      if (!detailMountedRef.current) {
+        console.warn('[GalleryPage] 模型尚未挂载（等待加载槽位/引擎就绪），保持海报避免露黑屏');
+        return;
+      }
       console.warn('[GalleryPage] modal reveal fallback triggered');
       setIsModalReady(true);
     }, 8000);
@@ -1534,6 +1588,11 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                     autoPlay
                     readOnly={true}
                     hideInternalPoster
+                    priority
+                    onProgress={(p) => {
+                      detailMountedRef.current = true;   // ★ 已挂载证据（兜底揭海报前必须为真）
+                      setDetailProgress(p);
+                    }}
                     onReady={() => setIsModalReady(true)}
                     onError={(msg) => setDetailError(msg || t.gallery.streamLoadFailed)}
                     viewerParams={resolvedEntryParams}
@@ -1545,10 +1604,10 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                 null
               )}
               {/* 弹框海报覆盖层：始终渲染（之前条件渲染导致缩略图加载失败时黑屏） */}
-              {/* 缩略图存在时优先显示，不存在则用渐变背景 + 加载提示，避免黑屏 */}
+              {/* ★ 2026-09-23 无缝切换：src 用 posterUrl（预加载解码完成才切换），切换间隙由上一张撑住 */}
               {!detailError && (
                 <div className={`gallery-modal-poster ${isModalReady ? 'gallery-modal-poster--hidden' : ''}`}>
-                  {(instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && (
+                  {(posterUrl || instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && (
                     <img
                       // ★ loading="eager" + fetchpriority="high" 让缩略图第一时间加载
                       // 注意：React 不识别驼峰 fetchPriority，必须用全小写 fetchpriority 才能落到 DOM
@@ -1556,7 +1615,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                       decoding="async"
                       // @ts-expect-error React DOM 使用小写 fetchpriority 以避免运行时警告
                       fetchpriority="high"
-                      src={instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
+                      src={posterUrl || instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url}
                       alt={detailModel.name}
                       onError={(e) => {
                         // 缩略图加载失败时隐藏图片元素，露出渐变背景+加载提示，避免黑屏
@@ -1564,19 +1623,30 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
                       }}
                     />
                   )}
-                  {!isModalReady && !instantPosterUrl && !modelScreenshotRef.current.has(detailModel.id) && (
-                    <div className="gallery-modal-loading">
-                      <div className="gallery-modal-loading__bar">
-                        <div
-                          className="gallery-modal-loading__fill"
-                          style={{ width: `${detailProgress}%` }}
-                        />
-                      </div>
-                      <span className="gallery-modal-loading__text">
-                        {formatMessage(t.gallery.loadingModel, { progress: detailProgress })}
-                      </span>
-                    </div>
-                  )}
+                </div>
+              )}
+
+              {/* ★ 居中显眼加载进度（2026-09-23 用户定稿「显眼些、居中、100% 效果」）：
+                  独立于海报层渲染（z 更高）——无论有无海报都可见，不再缩在底部一条细线；
+                  大号百分比 + 进度条 + 状态文案；进度到 100 显示「即将就绪」。 */}
+              {!isModalReady && !detailError && (
+                <div className="gallery-modal-loading">
+                  <div className="gallery-modal-loading__pct">
+                    {detailProgress >= 100 ? '100%' : `${detailProgress}%`}
+                  </div>
+                  <div className="gallery-modal-loading__bar">
+                    <div
+                      className="gallery-modal-loading__fill"
+                      style={{ width: `${Math.max(2, detailProgress)}%` }}
+                    />
+                  </div>
+                  <span className="gallery-modal-loading__text">
+                    {!detailMountedRef.current
+                      ? t.gallery.waitForLoad
+                      : detailProgress >= 100
+                        ? t.gallery.restoringCamera
+                        : formatMessage(t.gallery.loadingModel, { progress: detailProgress })}
+                  </span>
                 </div>
               )}
             </div>

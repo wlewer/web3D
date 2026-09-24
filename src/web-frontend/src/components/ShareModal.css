@@ -7,8 +7,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(4px);
+  /* ★ 2026-09-23 用户定稿：分享弹窗**不加蒙板**（原 rgba(0,0,0,.55) + blur 会把背后的
+     展厅/画廊压黑一层，分享是「顺手动作」不应打断浏览）。遮罩层仍保留：只承担
+     「点击空白处关闭」的命中区域，视觉全透明。 */
+  background: transparent;
   animation: share-fade-in .18s ease-out;
 }
 
