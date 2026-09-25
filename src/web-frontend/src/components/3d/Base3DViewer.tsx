@@ -184,6 +184,12 @@ export interface Base3DViewerProps {
   onCameraConfigSave?: (config: CameraConfig) => void;
   /** 相机模式变化回调 */
   onCameraModeChange?: (mode: 'orbit' | 'fly' | 'walk') => void;
+  /**
+   * ★ 加载期海报 URL（2026-09-25）：渐进骨架（边下边充实）阶段画面往往还是大片黑底+稀疏点，
+   * 观感差。传入封面图（场景封面/模型缩略图）后，骨架阶段以海报垫底、
+   * 加载完成随 isFadingOut 淡出，露出真实 3D。不传 = 维持原行为。
+   */
+  posterUrl?: string;
 }
 
 export interface Base3DViewerRef {
@@ -301,6 +307,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onInteraction,
   onCameraConfigSave,
   onCameraModeChange,
+  /** ★ 加载期海报（2026-09-25）：渐进骨架阶段用封面图垫底、加载完成淡出，替代黑屏稀疏点云观感 */
+  posterUrl,
 }, ref) => {
   const { t } = useTranslation();
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
@@ -829,12 +837,24 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     //   显著降低 GPU 负载，避免多卡片同屏渲染掉帧（"不丝滑"主因）。
     const isCoarse = typeof window !== 'undefined' &&
       window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-    const renderer = new THREE.WebGLRenderer({
-      canvas: canvasRef.current,
-      antialias: !isCoarse,
-      alpha: false,
-      powerPreference: isCoarse ? 'low-power' : 'high-performance'
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas: canvasRef.current,
+        antialias: !isCoarse,
+        alpha: false,
+        powerPreference: isCoarse ? 'low-power' : 'high-performance'
+      });
+    } catch (err) {
+      // ★ WebGL 上下文创建失败：记录诊断信息后抛出，由初始化调用方统一置 ERROR 态，
+      //   避免异常逃逸导致 UI 永远停留在「初始化场景 0%」。
+      let probe = '探测异常';
+      try { probe = canvasRef.current!.getContext('webgl2') ? '可用' : '不可用'; } catch { probe = '探测异常'; }
+      console.error('❌ WebGL 渲染器创建失败:', err, '；webgl2 直探:', probe);
+      throw new Error(
+        `WebGL 上下文创建失败（webgl2 直探=${probe}）。常见原因：① 浏览器 GPU 加速被禁用（地址栏打开 chrome://gpu 检查）；② 同页 WebGL 上下文过多（关闭其他 3D 标签页或重启浏览器）。原始错误：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     renderer.setSize(width, height);
     // 手机端 DPR 封顶 1.5（Retina 手机 DPR=3，full DPR 渲染分辨率 ×9 极吃 GPU）
     // 桌面封顶 2.5（原 2 在 4K/Retina 屏低于原生像素密度导致模糊；2.5 平衡清晰度与性能）
@@ -1077,14 +1097,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         const iv = window.setInterval(() => {
           if (skeletonRef.current !== sk || sk.isDisposed) { window.clearInterval(iv); return; }
           const need = sk.totalCount > 0 ? Math.max(50000, Math.floor(sk.totalCount * 0.3)) : 200000;
-          if (sk.parsedCount < need || sk.getBBox().isEmpty()) return;
+          if (sk.parsedCount < need || sk.getDenseBBox().isEmpty()) return;   // ★ 密集盒：离群点不参与取景
           window.clearInterval(iv);
           const canvas = canvasRef.current;
           const cam = cameraRef.current;
           const ctl = controlsRef.current;
           if (!canvas || !cam || !ctl || customCameraConfig) return;
           sk.points.updateMatrixWorld(true);
-          const box = sk.getBBox().clone().applyMatrix4(sk.points.matrixWorld);
+          const box = sk.getDenseBBox().clone().applyMatrix4(sk.points.matrixWorld);
           const fit = SmartCenteringEngine.calculateFit(new THREE.Object3D(), canvas, {
             margin, trimThreshold: 0.05, preferAxis: 'auto', autoCenter: true, boundsOverride: box,
           });
@@ -1691,6 +1711,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         renderingLockTimerRef.current = 0;
       }
 
+      // ★ 屏幕空间深度边缘（视角无关轮廓）：与列高判定取并集，舱内自带节流
+      //   ——航拍/俯视机位也能勾出建筑体块，剪影期就能读出结构
+      skeletonRef.current?.refreshDepthEdges?.(camera);
+
       // 使用SparkRenderer渲染SplatMesh，降级到普通Three.js渲染GLB
       if (spark && !sparkFailedRef.current && modelRef.current && !renderingLockRef.current) {
         renderingLockRef.current = true;
@@ -2281,7 +2305,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     setStateMachine({ state: 'INITIALIZING', currentModelUrl: '' });
 
     const timer = setTimeout(() => {
-      const result = initScene();
+      let result: boolean;
+      try {
+        result = initScene();
+      } catch (err) {
+        // ★ 初始化抛出（如 WebGL 上下文创建失败）：显示可诊断的错误信息，避免 UI 卡死
+        console.error('❌ 场景初始化异常:', err);
+        setError(err instanceof Error ? err.message : 'Failed to initialize 3D viewer');
+        setLoading(false);
+        setStateMachine(prev => ({ ...prev, state: 'ERROR' }));
+        return;
+      }
       if (result) {
         console.log('✅ 场景初始化成功，进入READY状态');
         setStateMachine(prev => ({ ...prev, state: 'READY' }));
@@ -2353,6 +2387,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         sparkRef.current = null;
       }
       if (rendererRef.current) {
+        // ★ forceContextLoss：dispose() 只释放 three 资源，不会归还 WebGL 上下文槽位；
+        //   不强制丢失上下文的话，SPA 反复进出 3D 页面会累积上下文直至浏览器上限（~16 个），
+        //   之后所有页面都会报「WebGL context could not be created / BindToCurrentSequence failed」。
+        try {
+          rendererRef.current.forceContextLoss();
+        } catch (e) {
+          console.warn('forceContextLoss 警告:', e);
+        }
         rendererRef.current.dispose();
         rendererRef.current = null;
       }
@@ -2956,8 +2998,27 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         </div>
       )}
       
-      // ★ 渐进骨架激活中：进度 UI 挪到底部细条 + 轮廓阶段文案——画面完整让给"点云充实过程"，
-      //   用户看的是真实加载进度（点云从稀疏到致密），不是干等（2026-09-24 核心诉求）
+      {/* ★ 加载期海报垫底（2026-09-25）：骨架阶段用封面图盖住黑底稀疏点云，底部进度条仍可见；
+          加载完成随 isFadingOut 淡出露出真实 3D。海报层 zIndex 10 < 进度条 15，不挡交互（pointerEvents none）。 */}
+      {loading && skeletonActive && posterUrl && (
+        <div style={{
+          position: 'absolute', inset: 0, zIndex: 10, pointerEvents: 'none',
+          opacity: isFadingOut ? 0 : 1, transition: 'opacity 0.5s ease-out',
+          backgroundColor: '#111425',
+        }}>
+          <img
+            src={posterUrl}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
+          />
+          {/* 轻压暗保证底部进度条可读，同时暗示"下面还有内容在加载" */}
+          <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to top, rgba(10,12,20,0.55) 0%, rgba(10,12,20,0.08) 40%)' }} />
+        </div>
+      )}
+
+      {/* ★ 渐进骨架激活中：进度 UI 挪到底部细条 + 轮廓阶段文案——画面完整让给"点云充实过程"，
+          用户看的是真实加载进度（点云从稀疏到致密），不是干等（2026-09-24 核心诉求） */}
       {loading && skeletonActive && (
         <div style={{
           position: 'absolute', bottom: '28px', left: '50%', transform: 'translateX(-50%)',

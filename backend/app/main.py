@@ -7,6 +7,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+import inspect
 import os
 import uuid
 import asyncio
@@ -327,41 +328,89 @@ def create_application() -> FastAPI:
         mimetypes.add_type('application/wasm', '.wasm')
 
         class FixedMimeStaticFiles(StaticFiles):
-            """修正 3D 模型文件的 MIME + 静态资源缓存优化"""
+            """修正 3D 模型文件的 MIME + 静态资源缓存优化 + HTTP Range(206)"""
+
+            @staticmethod
+            def _guess_mime(fp: str) -> str:
+                mt, _ = mimetypes.guess_type(fp)
+                return mt or 'application/octet-stream'
+
+            @classmethod
+            def _apply_model_headers(cls, resp: Response, fp: str) -> None:
+                """3D 静态资源的 MIME 修正 + 分级缓存策略（file_response 与 Range 分支共用）"""
+                resp.headers['content-type'] = cls._guess_mime(fp)
+                resp.headers['Accept-Ranges'] = 'bytes'   # ★ 声明支持 Range（渐进采样探测用）
+                ext = os.path.splitext(fp)[1].lower()
+                if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp'):
+                    resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
+                elif ext in ('.json',):
+                    # ★ 分级缓存（文档 §9.5 建议的安全修正版）：
+                    #   分块目录 N_N/meta.json 内容不可变 → immutable（重复打开免校验）；
+                    #   根索引 lod-meta.json / meta.json 会被「重新转换」原地覆盖（build-multi-lod-v4
+                    #   先 cleanOld 再生成）→ 内容变而 URL 不变，若设 immutable 客户端会持旧索引
+                    #   指向已删除的分块，故保持短缓存。
+                    _segs = str(fp).replace('\\', '/').split('/')
+                    _chunk = (
+                        len(_segs) >= 2
+                        and _segs[-1] == 'meta.json'
+                        and len(_segs[-2]) >= 3
+                        and _segs[-2].replace('_', '').isdigit()
+                    )
+                    if _chunk:
+                        resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
+                    else:
+                        resp.headers['Cache-Control'] = 'public, max-age=300'
+                elif ext in ('.html', '.js', '.css'):
+                    # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
+                    #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效
+                    resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
+
             def file_response(self, *args, **kwargs):
                 resp = super().file_response(*args, **kwargs)
                 # 从路径猜 mime
                 fp = str(args[0]) if args else kwargs.get('full_path', '')
                 if fp:
-                    mt, _ = mimetypes.guess_type(fp)
-                    if mt:
-                        resp.headers['content-type'] = mt
-                    # ★ 3D 模型文件 + 纹理长期缓存（不可变内容，版本通过 URL 更新管理）
-                    ext = os.path.splitext(fp)[1].lower()
-                    if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp'):
-                        resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
-                    elif ext in ('.json',):
-                        # ★ 分级缓存（文档 §9.5 建议的安全修正版）：
-                        #   分块目录 N_N/meta.json 内容不可变 → immutable（重复打开免校验）；
-                        #   根索引 lod-meta.json / meta.json 会被「重新转换」原地覆盖（build-multi-lod-v4
-                        #   先 cleanOld 再生成）→ 内容变而 URL 不变，若设 immutable 客户端会持旧索引
-                        #   指向已删除的分块，故保持短缓存。
-                        _segs = str(fp).replace('\\', '/').split('/')
-                        _chunk = (
-                            len(_segs) >= 2
-                            and _segs[-1] == 'meta.json'
-                            and len(_segs[-2]) >= 3
-                            and _segs[-2].replace('_', '').isdigit()
-                        )
-                        if _chunk:
-                            resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
-                        else:
-                            resp.headers['Cache-Control'] = 'public, max-age=300'
-                    elif ext in ('.html', '.js', '.css'):
-                        # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
-                        #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效
-                        resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
+                    self._apply_model_headers(resp, fp)
                 return resp
+
+            async def get_response(self, path: str, scope):
+                # ★ HTTP Range(206) 单区间支持（2026-09-24 渐进加载「轮廓先行」地基）：
+                #   旧 starlette(<0.37) 的 StaticFiles 忽略 Range 头 → 前端 24 窗口稀疏采样
+                #   会退化成 24 次全量下载（1.8GB 级文件灾难）。这里自实现单区间 206，
+                #   多区间/非法区间回退父类（200 全量，语义不变）。
+                try:
+                    range_hdr = None
+                    for _k, _v in (scope.get('headers') or []):
+                        if _k == b'range':
+                            range_hdr = _v.decode('latin-1', 'ignore')
+                            break
+                    import re as _re
+                    m = _re.fullmatch(r'\s*bytes=(\d+)-(\d*)\s*', range_hdr or '')
+                    if m:
+                        # lookup_path 新版 starlette 为 async、旧版为 sync——两者兼容
+                        _lp = self.lookup_path(path)
+                        full_path, stat_result = (await _lp) if inspect.isawaitable(_lp) else _lp
+                        if stat_result is not None and os.path.isfile(full_path):
+                            size = stat_result.st_size
+                            start = int(m.group(1))
+                            end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+                            if 0 <= start <= end < size:
+                                from starlette.concurrency import run_in_threadpool
+
+                                def _read_slice() -> bytes:
+                                    with open(full_path, 'rb') as f:
+                                        f.seek(start)
+                                        return f.read(end - start + 1)
+
+                                body = await run_in_threadpool(_read_slice)
+                                resp = Response(body, status_code=206)
+                                self._apply_model_headers(resp, full_path)
+                                resp.headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+                                resp.headers['Content-Length'] = str(len(body))
+                                return resp
+                except Exception as e:  # noqa: BLE001 —— Range 分支任何异常回退父类全量响应
+                    logger.warning(f"[static] Range 分支异常，回退全量: {e}")
+                return await super().get_response(path, scope)
 
         # --- /app → web3D/backend/static/ ---
         # 前端构建产物（dist）+ viewer26 引擎等。html=True 支持 SPA 入口。

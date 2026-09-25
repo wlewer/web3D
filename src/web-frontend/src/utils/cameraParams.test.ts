@@ -95,3 +95,18 @@ describe('parseCameraConfig —— 非法输入一律返回 null（调用方回�
     expect(parseCameraConfig(raw as any)).toBeNull();
   });
 });
+
+
+describe('targetFromOrbit —— 前向公式 = Rx(pitch)·Ry(yaw)·(-Z)（对齐 PlayCanvas/three.js 引擎序）', () => {
+  it('组合角 pitch=30/yaw=90 → 注视点在 -X 轴上（旧公式会得到 (-8.66, 5, 0)，引擎序为 (-10, 0, 0)）', () => {
+    const c = parseCameraConfig('{"position":[0,0,0],"angles":[30,90,0],"distance":10}');
+    expect(c!.target[0]).toBeCloseTo(-10, 9);
+    expect(c!.target[1]).toBeCloseTo(0, 9);
+    expect(c!.target[2]).toBeCloseTo(0, 9);
+  });
+
+  it('②③ 形状携带 fov → 透传（viewer26 拍摄机位还原 fov）', () => {
+    const c = parseCameraConfig('{"position":[0,0,5],"angles":[0,0,0],"distance":5,"fov":75}');
+    expect((c as any)!.fov).toBe(75);
+  });
+});

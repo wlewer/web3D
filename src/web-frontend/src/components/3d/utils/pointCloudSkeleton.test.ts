@@ -8,6 +8,14 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
   PointCloudSkeleton,
+  SogSkeleton,
+  StructureIndex,
+  VoxelSet,
+  DepthEdgeDetector,
+  buildBitReversePerm,
+  FILL_EDGE_SIZE,
+  SILH_EDGE_SIZE,
+  SILH_INTERIOR_SHADE,
   parsePlyLayout,
   splatLayout,
 } from './pointCloudSkeleton';
@@ -138,5 +146,393 @@ describe('PointCloudSkeleton（增量解析）', () => {
     const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
     const sk = new PointCloudSkeleton(layout);
     expect((sk.points.material as THREE.PointsMaterial).vertexColors).toBe(true);
+  });
+});
+
+describe('PointCloudSkeleton（轮廓采样 reveal）', () => {
+  it('pushSampleAt 乱序纳入单点 → drawRange=1；顺序通道到达同点不重复计数', () => {
+    const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
+    const sk = new PointCloudSkeleton(layout);
+    const bytes = makePly();
+    const body = bytes.subarray(layout.dataStart);
+    const dv = new DataView(bytes.buffer);
+    // 采样最后一个点（序号 2）：模拟 Range 窗口命中文件尾部
+    const stride = layout.stride;
+    sk.pushSampleAt(2, dv, layout.dataStart + 2 * stride);
+    sk.finalize();
+    expect(sk.points.geometry.drawRange.count).toBe(1);
+    expect(sk.parsedCount).toBe(0);                 // 采样不计入顺序解析进度
+    expect(sk.getBBox().max.z).toBeCloseTo(4.0);    // 采样点进入包围盒
+    // 顺序流随后到达 → 该点已被 seen 标记，不重复 reveal
+    sk.pushBytes(body);
+    sk.finalize();
+    expect(sk.parsedCount).toBe(3);
+    expect(sk.points.geometry.drawRange.count).toBe(3);   // 1+2 新增，无重复
+  });
+
+  it('pushSampleAt 越界/非法点安全忽略', () => {
+    const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
+    const sk = new PointCloudSkeleton(layout);
+    const dv = new DataView(makePly().buffer);
+    expect(() => sk.pushSampleAt(-1, dv, 0)).not.toThrow();
+    expect(() => sk.pushSampleAt(99, dv, 0)).not.toThrow();
+    sk.finalize();
+    expect(sk.points.geometry.drawRange.count).toBe(0);
+  });
+});
+
+describe('PointCloudSkeleton（轮廓先行 hold）', () => {
+  /**
+   * 同步 raf stub + 假时钟（2026-09-25 写实填充节奏阀配套）：
+   * releaseHeld 现按 WRITE_FILL_MS(4s) 节奏渐进 reveal——同步递归 + 恒定时钟会
+   * target=0 无限递归爆栈。这里每次 rAF 推进 500ms 假时间 → 数帧内走完节奏收尾。
+   */
+  function stubRaf(): () => void {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalNow = performance.now.bind(performance);
+    let fake = originalNow();
+    performance.now = () => (fake += 500);
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 0; }) as typeof requestAnimationFrame;
+    return () => {
+      globalThis.requestAnimationFrame = originalRaf;
+      performance.now = originalNow;
+    };
+  }
+
+  it('hold 期间顺序流只解析不上屏；释放后积压点批量补显示（数据不丢）', () => {
+    const restore = stubRaf();
+    try {
+      const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
+      const sk = new PointCloudSkeleton(layout);
+      sk.setHoldSequence(true);
+      sk.pushBytes(makePly().subarray(layout.dataStart));
+      sk.finalize();
+      expect(sk.parsedCount).toBe(3);                       // 解析照常
+      expect(sk.points.geometry.drawRange.count).toBe(0);   // 显示被 hold
+      expect(sk.getBBox().max.y).toBeCloseTo(2.0);          // bbox 照常增长（供取景）
+      sk.setHoldSequence(false);                            // 释放 → 积压点批量补 reveal
+      expect(sk.points.geometry.drawRange.count).toBe(3);
+    } finally {
+      restore();
+    }
+  });
+
+  it('轮廓采样不受 hold 影响：剪影阶段画面独占给采样点', () => {
+    const restore = stubRaf();
+    try {
+      const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
+      const sk = new PointCloudSkeleton(layout);
+      sk.setHoldSequence(true);
+      const bytes = makePly();
+      const dv = new DataView(bytes.buffer);
+      sk.pushSampleAt(1, dv, layout.dataStart + 1 * layout.stride);
+      sk.finalize();
+      expect(sk.points.geometry.drawRange.count).toBe(1);   // 采样点照常上屏
+      sk.pushBytes(bytes.subarray(layout.dataStart));       // 顺序流仍被 hold
+      sk.finalize();
+      expect(sk.points.geometry.drawRange.count).toBe(1);
+      sk.setHoldSequence(false);                            // 释放 → 补齐其余点（无重复）
+      expect(sk.points.geometry.drawRange.count).toBe(3);
+      expect(sk.parsedCount).toBe(3);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('SogSkeleton（分批渐进 reveal）', () => {
+  it('0 点起步 → reveal(n) 递增显示 + 包围盒增量扩展 + 定标尺寸', () => {
+    const positions = new Float32Array([1, 2, 3, -1, 0, 1, 0.5, -2, 4]);
+    const colors = new Float32Array(9);
+    colors.fill(0.5);
+    const sk = new SogSkeleton(3, positions, colors);
+    expect(sk.points.geometry.drawRange.count).toBe(0);   // 构造时 0 点（容器先行）
+    sk.reveal(2);
+    expect(sk.points.geometry.drawRange.count).toBe(2);
+    expect(sk.getBBox().min.x).toBeCloseTo(-1);
+    expect(sk.getBBox().max.x).toBeCloseTo(1);
+    sk.reveal(3);
+    expect(sk.points.geometry.drawRange.count).toBe(3);
+    expect(sk.getBBox().min.y).toBeCloseTo(-2);
+    expect(sk.parsedCount).toBe(3);
+    expect((sk.points.material as THREE.PointsMaterial).vertexColors).toBe(true);
+    // 幂等 / 越界安全
+    sk.reveal(1);
+    expect(sk.points.geometry.drawRange.count).toBe(3);
+    sk.reveal(99);
+    expect(sk.points.geometry.drawRange.count).toBe(3);
+  });
+
+  it('revealIndices 稀疏抽样先行 → reveal 顺序补齐非抽样点（SOG 轮廓先行两阶段）', () => {
+    const positions = new Float32Array([1, 2, 3, -1, 0, 1, 0.5, -2, 4, 2, 2, 2]);
+    const colors = new Float32Array(12);
+    colors.fill(0.5);
+    const sk = new SogSkeleton(4, positions, colors);
+    sk.revealIndices([0, 2]);                             // 抽样 0/2 → 全模型剪影
+    expect(sk.points.geometry.drawRange.count).toBe(2);
+    expect(sk.parsedCount).toBe(2);
+    expect(sk.getBBox().min.x).toBeCloseTo(0.5);          // 只有抽样点参与 bbox
+    sk.reveal(4);                                         // 全量推进 → 补 1/3（抽样点 seen 跳过）
+    expect(sk.points.geometry.drawRange.count).toBe(4);   // 无重复
+    expect(sk.getBBox().min.x).toBeCloseTo(-1);           // 点 1/3 纳入 bbox
+    expect(sk.getBBox().max.x).toBeCloseTo(2);
+    // 抽样后顺序推进的幂等/越界安全
+    sk.reveal(2);
+    expect(sk.points.geometry.drawRange.count).toBe(4);
+    sk.reveal(99);
+    expect(sk.points.geometry.drawRange.count).toBe(4);
+  });
+
+  it('getDenseBBox 排除离群 floaters（密集盒取景/机位校验鲁棒的地基）', () => {
+    // 197 个密集点聚在 [0,1]，3 个离群点（1.5% < 2% 分位）在 ±1 万——
+    // 实测西红柿首富 SOG：min/max 盒跨 ±17362 → 自动取景把内容缩成"一坨"
+    const N = 200;
+    const positions = new Float32Array(N * 3);
+    for (let i = 0; i < 197; i += 1) {
+      positions[i * 3] = i / 197;
+      positions[i * 3 + 1] = 0.5;
+      positions[i * 3 + 2] = 0.5;
+    }
+    positions[197 * 3] = 10000; positions[197 * 3 + 1] = 0.5; positions[197 * 3 + 2] = 0.5;
+    positions[198 * 3] = 12000; positions[198 * 3 + 1] = 0.5; positions[198 * 3 + 2] = 0.5;
+    positions[199 * 3] = -10000; positions[199 * 3 + 1] = 0.5; positions[199 * 3 + 2] = 0.5;
+    const sk = new SogSkeleton(N, positions, new Float32Array(N * 3));
+    sk.reveal(N);
+    expect(sk.getBBox().min.x).toBeCloseTo(-10000);   // 全盒被离群点撑爆（min/max 语义不变）
+    const dense = sk.getDenseBBox();
+    expect(dense.min.x).toBeGreaterThan(-1);          // 密集盒排除离群点
+    expect(dense.max.x).toBeGreaterThan(0.9);
+    expect(dense.max.x).toBeLessThan(2);
+  });
+});
+
+describe('buildBitReversePerm —— 「处处均匀加密」显示序', () => {
+  it('2 的幂域内是双射：perm 过滤 -1 后恰为 {0..skCount-1} 的一个排列', () => {
+    for (const n of [1, 3, 16, 100, 1000]) {
+      const perm = buildBitReversePerm(n);
+      const seen = new Set<number>();
+      for (let j = 0; j < perm.length; j += 1) {
+        const k = perm[j];
+        if (k >= 0) {
+          expect(k).toBeLessThan(n);
+          seen.add(k);
+        }
+      }
+      expect(seen.size).toBe(n);   // 每个骨架点恰好出现一次
+    }
+  });
+
+  it('任意前缀在索引域上近似均匀（Morton 序 → 空间均匀）：首半与后半的取样数相等', () => {
+    const n = 1024;
+    const perm = buildBitReversePerm(n);
+    let lower = 0;
+    let upper = 0;
+    const half = perm.length / 2;
+    for (let j = 0; j < half; j += 1) {
+      const k = perm[j];
+      if (k >= 0) (k < n / 2 ? lower++ : upper++);
+    }
+    // bit-reversal 前缀的经典性质：前一半秩（512 个）在索引两半各取一半（偶数索引均匀分布）
+    expect(lower).toBe(256);
+    expect(upper).toBe(256);
+  });
+
+  it('skCount=1 退化安全（bits≥1，越界秩记 -1）', () => {
+    const perm = buildBitReversePerm(1);
+    expect(perm[0]).toBe(0);
+    expect(perm.every((v) => v === 0 || v === -1)).toBe(true);
+  });
+});
+
+describe('StructureIndex —— 结构感知剪影列高统计', () => {
+  /** 合成场景：100×100 平地网格（y=0）+ 中心 9×9 高塔每列顶(40)/底(0)成对，562 个全局样本 */
+  function makeScene(): StructureIndex {
+    const si = new StructureIndex(512);
+    for (let gx = 0; gx < 20; gx += 1) {
+      for (let gz = 0; gz < 20; gz += 1) {
+        si.observe(-50 + gx * 5, 0, -50 + gz * 5, true);
+      }
+    }
+    for (let i = 0; i < 162; i += 1) {
+      si.observe(((i % 9) | 0) - 4, i % 2 === 0 ? 40 : 0, (((i / 9) | 0) % 9) - 4, true);
+    }
+    return si;
+  }
+
+  it('塔顶=边缘（结构顶），塔中/平地=内部', () => {
+    const si = makeScene();
+    expect(si.inited).toBe(true);
+    expect(si.voxelCell).toBeGreaterThan(0);
+    expect(si.classify(0, 40, 0)).toBe(true);      // 塔顶：列高差 40 达标 + 位于顶部边缘带
+    expect(si.classify(0, 20, 0)).toBe(false);     // 塔中：同一结构柱但不在顶部带
+    expect(si.classify(-40, 0, -40)).toBe(false);  // 平地：列高差为 0
+  });
+
+  it('未定标（全局样本不足）→ 一律内部（安全中性）', () => {
+    const si = new StructureIndex(512);
+    si.observe(0, 0, 0);   // 顺序流观测不触发定标
+    expect(si.inited).toBe(false);
+    expect(si.classify(0, 100, 0)).toBe(false);
+  });
+});
+
+describe('VoxelSet —— 剪影体素去重', () => {
+  it('同体素 second-wins 拒绝，异体素放行，cell≤0 全放行', () => {
+    const v = new VoxelSet();
+    expect(v.tryAdmit(0.05, 0.05, 0.05, 1)).toBe(true);
+    expect(v.tryAdmit(0.2, 0.9, 0.3, 1)).toBe(false);   // 同在体素 (0,0,0)
+    expect(v.tryAdmit(5.5, 0, 0, 1)).toBe(true);
+    expect(v.tryAdmit(99, 99, 99, 0)).toBe(true);       // 未定标 → 去重旁路
+  });
+});
+
+/**
+ * ★★ DepthEdgeDetector：屏幕空间深度边缘（视角无关轮廓）
+ *
+ * 存在的理由：StructureIndex 的「XZ 列高差」是世界空间判定，航拍俯视时楼顶与地面
+ * 的深度差在屏幕上被压扁，列高再准也投不出可读轮廓。这里改成只看「相机 + 已上屏点」，
+ * 邻格深度突变即判为近侧轮廓 —— 任何机位都成立。
+ */
+describe('DepthEdgeDetector —— 屏幕空间深度边缘（视角无关轮廓）', () => {
+  /**
+   * 斜俯视相机（航拍机位）+「物体块立在大地面上」：
+   * 中心 ±10 的块放在 z=0（近），整个画面铺满 z=-40 的地面（远，且延伸到画面外）。
+   *
+   * ★ 地面必须铺到画面之外：早先的夹具里地面只有 ±24、比物体块只大一圈，
+   *   物体块下沿那条边在屏幕上对应的射线**打不到任何地面点**——那道边界对面是
+   *   虚空，没有深度可比较，严格说就构不成轮廓（真实航拍里地面本来就是铺满画面的）。
+   */
+  function boxOverGround() {
+    const PAD = 10;      // 物体块半边长
+    const PAD_S = 0.5;   // 物体块网格步长（41×41）
+    const GS = 0.6;      // 地面网格步长（201×201 → 铺到 ±60，超出画面）
+    const GN = 201;
+    const near: { k: number; edge: boolean; dist: number }[] = [];
+    const pos: number[] = [];
+    for (let i = -PAD; i <= PAD; i += PAD_S) {
+      for (let j = -PAD; j <= PAD; j += PAD_S) {
+        // dist = 到块边界的切比雪夫距离，用来区分「轮廓圈」与「真正的内侧」
+        const dist = Math.min(PAD - Math.abs(i), PAD - Math.abs(j));
+        pos.push(i, j, 0);
+        near.push({ k: pos.length / 3 - 1, edge: dist < 1e-6, dist });
+      }
+    }
+    const groundStart = pos.length / 3;
+    const groundHalf = ((GN - 1) * GS) / 2;
+    for (let a = 0; a < GN; a += 1) {
+      for (let b = 0; b < GN; b += 1) {
+        pos.push(-groundHalf + a * GS, -groundHalf + b * GS, -40);
+      }
+    }
+    const count = pos.length / 3;
+    const parr = new Float32Array(pos);
+
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 1000);
+    cam.position.set(0, 30, 60);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const det = new DepthEdgeDetector(count);
+    det.scan(parr, null, count, cam.matrixWorldInverse, cam.projectionMatrix, 100);
+    return { det, count, near, groundStart };
+  }
+
+  it('深度不连续 → 近侧物体块勾出边界一圈轮廓，内部与远处地面都不误判', () => {
+    const { det, near, count, groundStart } = boxOverGround();
+    let bEdge = 0;
+    let bTotal = 0;
+    let iEdge = 0;
+    let iTotal = 0;
+    for (const n of near) {
+      if (n.edge) {
+        bTotal += 1;
+        if (det.out[n.k]) bEdge += 1;
+      } else if (n.dist > 3) {
+        // 离轮廓线 3 格以外的才算「内侧」：轮廓本身有厚度（格离散化固有行为），
+        // 紧贴边界的那一圈不算误判
+        iTotal += 1;
+        if (det.out[n.k]) iEdge += 1;
+      }
+    }
+    expect(bTotal).toBeGreaterThan(4);          // 近块边界圈
+    expect(iTotal).toBeGreaterThan(4);          // 近块内部
+    expect(bEdge / bTotal).toBeGreaterThan(0.85);  // 一圈轮廓基本无遗漏
+    expect(iEdge / iTotal).toBeLessThan(0.2);
+    // ★ 远处地面本身不能被判成边缘（它是一整片连续面）。
+    //   注意不能按「地面点里有多少被标」来判：块正后方会被块挡住的地面点，
+    //   和块上的轮廓格**共用同一个屏幕格**，会顺带继承 out[k]=1 —— 那是格→点的
+    //   映射固有行为（同格多曲面），不是误判。要看的是：有没有地面自己的格被标。
+    const depth: Float32Array = (det as unknown as { depth: Float32Array }).depth;
+    const ptCell: Int32Array = (det as unknown as { ptCell: Int32Array }).ptCell;
+    let farCell = 0;
+    for (let k = groundStart; k < count; k += 1) {
+      if (det.out[k] && depth[ptCell[k]] > 100) farCell += 1;   // 地面深度 ≈120，块 ≈72
+    }
+    expect(farCell).toBe(0);
+    expect(det.edgeCount).toBeGreaterThan(0);
+  });
+
+  it('同深度连续面 → 不判边缘（纯平面不该满屏轮廓）', () => {
+    const N = 24;
+    const S = 2;
+    const count = N * N;
+    const pos = new Float32Array(count * 3);
+    let w = 0;
+    for (let i = 0; i < N; i += 1) {
+      for (let j = 0; j < N; j += 1) {
+        pos[w] = -((N - 1) * S) / 2 + i * S;
+        pos[w + 1] = -((N - 1) * S) / 2 + j * S;
+        pos[w + 2] = 0;
+        w += 3;
+      }
+    }
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 1000);
+    cam.position.set(0, 30, 60);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const det = new DepthEdgeDetector(count);
+    det.scan(pos, null, count, cam.matrixWorldInverse, cam.projectionMatrix, 100);
+    // 平面内部：邻格同深度 → 全部非边缘
+    expect(det.edgeCount).toBe(0);
+  });
+
+  it('相机后方 / 裁剪外的点不参与（不崩 + 不误判）', () => {
+    const count = 8;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      pos[i * 3] = i;
+      pos[i * 3 + 1] = 0;
+      pos[i * 3 + 2] = 500;   // 相机原点朝 -z，这些点全在身后
+    }
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 1000);
+    cam.position.set(0, 0, 0);
+    cam.lookAt(0, 0, -1);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const det = new DepthEdgeDetector(count);
+    expect(() => {
+      det.scan(pos, null, count, cam.matrixWorldInverse, cam.projectionMatrix, 100);
+    }).not.toThrow();
+    expect(det.edgeCount).toBe(0);
+  });
+});
+
+describe('逐点结构样式（aPtSize/aPtShade）', () => {
+  it('SogSkeleton.markStructure 写入对应样式，未标记点保持中性', () => {
+    const sk = new SogSkeleton(4, new Float32Array(12), new Float32Array(12));
+    sk.markStructure(1, true, true);    // 剪影边缘
+    sk.markStructure(2, false, true);   // 剪影内部
+    const geom = sk.points.geometry;
+    const size = geom.getAttribute('aPtSize').array as Float32Array;
+    const shade = geom.getAttribute('aPtShade').array as Float32Array;
+    expect(size[1]).toBeCloseTo(SILH_EDGE_SIZE);
+    expect(shade[1]).toBe(1);
+    expect(size[2]).toBeLessThan(1);
+    expect(shade[2]).toBeCloseTo(SILH_INTERIOR_SHADE);
+    expect(size[0]).toBe(1);   // 未标记 = 中性
+    expect(shade[0]).toBe(1);
+    sk.markStructure(3, true, false);   // 填充态描边
+    expect(size[3]).toBeCloseTo(FILL_EDGE_SIZE);
   });
 });

@@ -13,10 +13,10 @@
  *
  * 本模块统一收口：任何形状都还原为 `{ position, target, zoom }`。
  *
- * 几何约定（与引擎 snapshot 一致）：相机前向为 `-Z`，欧拉角按 `(pitch, yaw, roll)`·度，
- * 则 `target = position + forward(pitch, yaw) × distance`，
- * 其中 `forward = (-cosP·sinY, sinP, -cosP·cosY)`。此约定不可在此二次发明，
- * 与 `Base3DViewer` / `CameraManager` 保持同源。
+ * 几何约定（与引擎 snapshot 一致，2026-09-25 按 viewer26 Camera.calcFocusPoint 源码核对）：
+ * 相机前向为 `-Z`，欧拉角按 `(pitch, yaw, roll)`·度，则 `target = position + forward(pitch, yaw) × distance`，
+ * 其中 `forward = Rx(pitch)·Ry(yaw)·(0,0,-1) = (-sinY, cosY·sinP, -cosY·cosP)`。
+ * 此约定不可在此二次发明，与 `Base3DViewer` / `CameraManager` / viewer26 同源。
  *
  * @date 2026-09-14
  */
@@ -31,7 +31,11 @@ function isVec3(v: unknown): v is [number, number, number] {
   );
 }
 
-/** 位置 + 欧拉角(度) + 距离 → 注视点 */
+/** 位置 + 欧拉角(度) + 距离 → 注视点
+ *  ★ 前向公式（2026-09-25 对齐引擎源码修正）：forward = Rx(P)·Ry(Y)·(0,0,-1)
+ *    = (-sinY, cosY·sinP, -cosY·cosP)。PlayCanvas Quat.setFromEulerAngles 与
+ *    three.js Euler 'XYZ' 均为 **先 Y 后 X**（R = Rx·Ry·Rz，roll=0 时 Rx·Ry）——
+ *    旧公式 (-cosP·sinY, sinP, -cosP·cosY) 是 Ry·Rx 序，yaw≠0 时视角偏转。 */
 function targetFromOrbit(
   position: [number, number, number],
   angles: [number, number, number],
@@ -39,11 +43,10 @@ function targetFromOrbit(
 ): [number, number, number] {
   const pitch = ((angles[0] || 0) * Math.PI) / 180;
   const yaw = ((angles[1] || 0) * Math.PI) / 180;
-  const cosP = Math.cos(pitch);
   const forward: [number, number, number] = [
-    -cosP * Math.sin(yaw),
-    Math.sin(pitch),
-    -cosP * Math.cos(yaw),
+    -Math.sin(yaw),
+    Math.cos(yaw) * Math.sin(pitch),
+    -Math.cos(yaw) * Math.cos(pitch),
   ];
   return [
     position[0] + forward[0] * distance,
@@ -79,6 +82,7 @@ export function parseCameraConfig(raw?: string | null): CameraConfig | null {
       position,
       target: [obj.target[0], obj.target[1], obj.target[2]],
       zoom: typeof obj.zoom === 'number' && Number.isFinite(obj.zoom) ? obj.zoom : 1,
+      ...(typeof obj.fov === 'number' && Number.isFinite(obj.fov) ? { fov: obj.fov } : {}),
     };
   }
 
@@ -88,7 +92,13 @@ export function parseCameraConfig(raw?: string | null): CameraConfig | null {
   const distance =
     typeof obj.distance === 'number' ? obj.distance : typeof obj.d === 'number' ? obj.d : null;
   if (angles && distance !== null && Number.isFinite(distance) && distance > 0) {
-    return { position, target: targetFromOrbit(position, angles, distance), zoom: 1 };
+    const fov = typeof obj.fov === 'number' && Number.isFinite(obj.fov) ? obj.fov : typeof obj.f === 'number' && Number.isFinite(obj.f) ? obj.f : undefined;
+    return {
+      position,
+      target: targetFromOrbit(position, angles, distance),
+      zoom: 1,
+      ...(fov !== undefined ? { fov } : {}),
+    };
   }
 
   return null;

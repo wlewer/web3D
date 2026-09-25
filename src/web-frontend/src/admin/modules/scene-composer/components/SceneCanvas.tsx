@@ -2855,6 +2855,8 @@ export function SceneCanvas({
           backgroundColor="#111425"
           enableControls={tool === 'select' || tool === 'track'}
           height="100%"
+          // ★ 加载期海报垫底（2026-09-25）：流式底模骨架阶段用缩略图/场景封面盖住黑底稀疏点云
+          posterUrl={room.model.thumbnail || doc.coverUrl || undefined}
           onLoadComplete={handleRoomLoadComplete}
           onError={handleRoomLoadError}
         />

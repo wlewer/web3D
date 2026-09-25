@@ -39,7 +39,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
-import { loadGaussianProgressive, type SkeletonLike } from '../utils/pointCloudSkeleton';
+import { loadGaussianProgressive, loadSogsFullSplat, type SkeletonLike } from '../utils/pointCloudSkeleton';
 
 export type ModelFormat =
   | 'spz' | 'splat' | 'sog' | 'rad' | 'ksplat'   // 高斯族（SplatMesh）
@@ -113,6 +113,16 @@ export class ModelLoader {
       isStreaming?: boolean  // ★ 数据驱动流式标识
       /** ★ 渐进骨架回调（仅 .splat 大文件渐进路径会触发；null = 骨架已淡化退场） */
       onSkeleton?: (skeleton: SkeletonLike | null) => void;
+      /** ★ SOGS 自解码阶段回调（接入调用方页面日志） */
+      onStage?: (msg: string) => void;
+      /**
+       * ★ 渐进模式（2026-09-24 用户定稿两档，默认 true=「先轮廓骨架」）：
+       * PLY/.splat/.spz = hold 顺序流、Range 剪影独占后写实；
+       * SOG/meta.json = 抽样剪影先行再全量加密。false = 纯顺序渐进。
+       */
+      outlineFirst?: boolean;
+      /** ★ 中止信号：切换模型时立即停下载/停解码并释放中间产物（「切换即消掉」） */
+      signal?: AbortSignal;
     }
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
@@ -124,7 +134,7 @@ export class ModelLoader {
     const streamEntry = url.split(/[?#]/, 1)[0];
     if (options?.isStreaming && /\.json$/i.test(streamEntry)) {
       console.log('🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载:', url);
-      return await this.loadStream(url, onProgress);
+      return await this.loadStream(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal);
     }
     if (options?.isStreaming) {
       console.warn('🌊 [ModelLoader] isStreaming=true 但 URL 不是流式清单(.json)，降级按格式加载:', url);
@@ -133,7 +143,7 @@ export class ModelLoader {
     // ★ [URL 字符串匹配] 降级检测（兼容无 isStreaming 标记的老代码场景）
     if (url.includes('/meta.json') || url.match(/\.json(?:\?.*)?$/i)) {
       console.log('🌊 检测到流式格式 (meta.json)，使用原生 SplatMesh 流式加载');
-      return await this.loadStream(url, onProgress);
+      return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
     }
 
     const detectedFormat = format || this.detectFormat(url);
@@ -145,9 +155,11 @@ export class ModelLoader {
         case 'splat':
           // ★ .splat 原始格式：非压缩、大文件白屏重灾区 → 大文件走渐进骨架（边下边上屏）；
           //   小文件/渐进失败回退原两级策略（URL 直连 → 字节加载），行为完全兼容
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal);
         case 'spz':
-          return await this.loadSplatBinary(url, onProgress, 'spz');
+          // ★ .spz 也走渐进骨架（2026-09-24）：SPZ=整文件 gzip，浏览器可边下边解压，
+          //   positions 块在最前 → 毫秒级轮廓先上屏；失败回退原两级策略
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal);
         case 'rad':
           return await this.loadSplatBinary(url, onProgress, 'rad');
         case 'ksplat':
@@ -155,19 +167,50 @@ export class ModelLoader {
         case 'sog':
           // SOG 有两种形态，必须分开处理：
           // 1. **未解包的 .sog 单文件** —— SuperSplat SOG 包（ZIP：meta.json + webp 纹理）
-          //    Spark 原生支持：PCSOGSZIP。此前"必须走 iframe"是误判，已移除。
           // 2. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ 走流式加载
+          // ★ 两种形态统一先走自解码管线（loadSogsFullSplat，含骨架先行），
+          //   失败回退 Spark 原生路径（PCSOGSZIP 魔数识别 / PCSOGS 显式 fileType）
           if (this.isSogBundle(url)) {
-            return await this.loadSog(url, onProgress);
+            return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
           }
-          console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用原生 SplatMesh 流式加载');
-          return await this.loadStream(url, onProgress);
+          console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用 SogsSplat 自解码加载');
+          return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
         case 'glb':
         case 'gltf':
           // GLB加载失败时自动回退到ZIP/OBJ检测
           return await this.loadGLBWithFallback(url, onProgress);
-        case 'ply':
-          return await this.loadPLY(url, onProgress);
+        case 'ply': {
+          // ★ PLY 两态：高斯 PLY（3DGS 捕获）优先走渐进骨架（SplatMesh 解码），
+          //   失败降级普通点云 THREE.Points（loadPLY）——与 SPLAT_FAMILY 注释
+          //   「优先 SplatMesh、失败降级 THREE.Points」一致。
+          //   （此前直接 loadPLY 导致用户 9 轮打磨的「稀疏→写实」对 PLY 在主 viewer 失效；
+          //    demo 早已把 PLY 当高斯走 loadGaussianProgressive，主链路与 demo 不一致）
+          try {
+            const r = await loadGaussianProgressive(url, {
+              onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
+              onSkeleton: options?.onSkeleton,
+              onStage: options?.onStage,
+              outlineFirst: options?.outlineFirst,
+              signal: options?.signal,
+            });
+            onProgress?.({ progress: 100, stage: 'rendering' });
+            console.log('✅ PLY 高斯渐进加载完成（骨架已无缝衔接退场）');
+            return { model: r.model as unknown as SplatMesh, format: 'ply' };
+          } catch (e) {
+            // ★ abort 不回退（「切换即消掉」）：切换模型的中止直接向上抛
+            if (options?.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) throw e;
+            console.warn('⚠️ PLY 高斯解码失败，降级普通点云 THREE.Points:', e);
+            // ★ 降级用的 PLYLoader 拿不到 AbortSignal、无法中断下载；
+            //   至少在拿到结果那一刻若已中止就立刻丢弃——否则整份点云白占显存，
+            //   且会被上层「迟到结果兜底」多轮 dispose。抛出的错误给调用方按 abort 静默处理。
+            const r = await this.loadPLY(url, onProgress);
+            if (options?.signal?.aborted) {
+              (r.model as unknown as { dispose?: () => void })?.dispose?.();
+              throw new Error('加载已中止（切换模型）');
+            }
+            return r;
+          }
+        }
         case 'stl':
           return await this.loadSTL(url, onProgress);
         case 'obj':
@@ -277,63 +320,152 @@ export class ModelLoader {
   }
 
   /**
-   * ★ .splat 渐进骨架加载（2026-09-24）：流式下载 + 点云骨架先行 + SplatMesh 接管交叉淡化。
-   * 仅 .splat 走此路径（spz/sog/rad 已压缩或流式，无需骨架）；任何失败回退 loadSplatBinary。
+   * ★ 渐进骨架加载（2026-09-24）：流式下载 + 点云骨架先行 + SplatMesh 接管交叉淡化。
+   * .splat（交错布局）/ .spz（gzip 流式解压块状布局）均走此路径；
+   * 任何失败回退 loadSplatBinary（两级策略），行为完全兼容。
    */
   private static async loadSplatProgressive(
     url: string,
     onProgress: ((progress: LoadProgress) => void) | undefined,
     onSkeleton?: (skeleton: SkeletonLike | null) => void,
+    format: 'splat' | 'spz' = 'splat',
+    onStage?: (msg: string) => void,
+    outlineFirst?: boolean,
+    signal?: AbortSignal,
   ): Promise<LoadResult> {
     try {
       onProgress?.({ progress: 0, stage: 'initializing' });
-      console.log('⚡ [ModelLoader] .splat 渐进骨架加载（边下边上屏）:', url);
+      console.log(`⚡ [ModelLoader] .${format} 渐进骨架加载（边下边上屏）:`, url);
       const result = await loadGaussianProgressive(url, {
         onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
         onSkeleton,
-        fileType: SplatFileType.SPLAT,
+        // ★ 渐进两档 + 阶段日志 + 中止信号全透传（2026-09-25 修复：主链路 splat/spz
+        //   此前没按「轮廓骨架/逐渐写实」两档渐进，abort 时还会错误地回退两级策略）
+        onStage,
+        outlineFirst,
+        fileType: format === 'splat' ? SplatFileType.SPLAT : SplatFileType.SPZ,
+        signal,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
-      console.log('✅ .splat 渐进加载完成（骨架已交叉淡化退场）');
-      return { model: result.model as unknown as SplatMesh, format: 'splat' };
+      console.log(`✅ .${format} 渐进加载完成（骨架已无缝衔接退场）`);
+      return { model: result.model as unknown as SplatMesh, format };
     } catch (e) {
-      console.warn('⚠️ .splat 渐进加载失败，回退两级策略:', e);
-      return await this.loadSplatBinary(url, onProgress, 'splat');
+      // ★ abort 不回退（「切换即消掉」）：切换模型的中止直接向上抛，后备路径只会白费带宽/显存
+      if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
+        throw e;
+      }
+      console.warn(`⚠️ .${format} 渐进加载失败，回退两级策略:`, e);
+      return await this.loadSplatBinary(url, onProgress, format);
     }
   }
 
   /**
    * 加载 `.sog` 单文件（SuperSplat SOG 包 = ZIP：meta.json + webp 纹理）
    *
-   * 复用 loadSplatBinary 的两级策略；单独成方法是为了让调用点语义清晰
-   * （.sog 是「空间底模」最常用的格式，出问题时要能一眼定位）。
+   * ★ 2026-09-24：首选自解码管线（loadSogsFullSplat 内部 fflate 解包 + 全属性解码，
+   *   带真实颜色骨架先行）；失败回退 Spark 原生 PCSOGSZIP（魔数自动识别，2.2.0 可用）。
    */
-  private static loadSog(
+  private static async loadSog(
     url: string,
     onProgress?: (progress: LoadProgress) => void,
+    onSkeleton?: (skeleton: SkeletonLike | null) => void,
+    onStage?: (msg: string) => void,
+    outlineFirst?: boolean,
+    signal?: AbortSignal,
   ): Promise<LoadResult> {
-    console.log('📦 检测到 SOG 单文件（ZIP 包），使用 Spark PCSOGSZIP 原生解析:', url);
-    return this.loadSplatBinary(url, onProgress, 'sog');
+    onProgress?.({ progress: 0, stage: 'initializing' });
+    let localSkeleton: SkeletonLike | null = null;
+    let firstError = '';
+    try {
+      console.log('📦 检测到 SOG 单文件（ZIP 包），使用 SogsSplat 自解码加载:', url);
+      const model = await loadSogsFullSplat(url, {
+        onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
+        onSkeleton: (sk) => {
+          localSkeleton = sk;
+          onSkeleton?.(sk);
+        },
+        onStage,
+        outlineFirst,
+        signal,
+      });
+      onProgress?.({ progress: 100, stage: 'rendering' });
+      return { model: model as unknown as SplatMesh, format: 'sog' };
+    } catch (e) {
+      // ★ abort 不回退（2026-09-24「切换即消掉」）：切换模型的中止直接向上抛，
+      //   后备路径只会白费带宽/显存——清骨架后 rethrow
+      if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
+        (localSkeleton as SkeletonLike | null)?.disposeNow();
+        localSkeleton = null;
+        onSkeleton?.(null);
+        throw e;
+      }
+      console.warn('⚠️ SOG 自解码失败，回退 Spark PCSOGSZIP 原生路径:', e);
+      firstError = e instanceof Error ? e.message : String(e);
+      // ★ 显式断言打破 narrow：localSkeleton 在 onSkeleton 闭包内赋值，TS 控制流
+      //   无法跟踪闭包执行，catch 里会把类型 narrow 成 null/never（TS2339）
+      (localSkeleton as SkeletonLike | null)?.disposeNow();   // 骨架若已挂出，不能残留叠屏
+      localSkeleton = null;
+      onSkeleton?.(null);
+    }
+    try {
+      const r = await this.loadSplatBinary(url, onProgress, 'sog');
+      // 原生路径成功但骨架已挂出过？自解码失败时骨架已清理，这里无需处理
+      return r;
+    } catch (err) {
+      throw new Error(`SOG自解码失败(${firstError || '未知'})；后备PCSOGSZIP：${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**
    * 加载流式 GSplat 格式（meta.json + .webp PCSOGS 流式纹理）
    *
-   * ★ 根因修正（2026-09-14 悟空实测，Playwright 页面内复现实锤）：
-   *   Spark 的 Worker **路径检测只认扩展名**（ply/spz/splat/ksplat/sog/rad），
-   *   **不认 `.json`** —— 旧实现只传 url 不传 fileType，Worker 端
-   *   getSplatFileTypeFromPath('.../meta.json') 返回 undefined →
-   *   必报 "Worker error: Unknown file type"，**所有** meta.json 流式实例
-   *   在画布里 100% 加载失败。
-   *   Spark 2.1.0 起 `SplatFileType.PCSOGS` 是合法 fileType（旧注释
-   *   "Invalid file type: pcsogs" 是老版本限制，已过时）——显式声明即可，
-   *   `url` 仍需传入供 Worker 解析 meta.json 内的相对 webp 纹理地址。
+   * ★ 2026-09-24 重写为 **SOGS 全量自解码**（loadSogsFullSplat）：
+   *   spark 2.1.0 时代靠显式 `fileType: PCSOGS` 通过（当时 wasm 白名单接受）；
+   *   升级 2.2.0 后 wasm 白名单**拒绝 "pcsogs"**（"Invalid file type: pcsogs"），
+   *   且 worker 侧没有任何 unpacked SOGS 多文件拉取逻辑——meta.json 目录在 2.2.0
+   *   上已无法经 Spark 加载。自解码公式与 GPU 着色器逐一对照并在真实 179.5 万点
+   *   文件上验证，不经过 spark wasm 解码器 → 版本免疫；天然带真实颜色骨架先行。
+   *   旧 PCSOGS 显式路径保留为后备（万一回落 2.1.0 环境）。
    */
   private static async loadStream(
     url: string,
-    onProgress?: (progress: LoadProgress) => void
+    onProgress?: (progress: LoadProgress) => void,
+    onSkeleton?: (skeleton: SkeletonLike | null) => void,
+    onStage?: (msg: string) => void,
+    outlineFirst?: boolean,
+    signal?: AbortSignal,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
+    /** 本方法内已挂出的骨架（两条路径共用的退场/清理责任方） */
+    let localSkeleton: SkeletonLike | null = null;
+    /** ★ 首错保留：页面日志必须看到自解码的真实失败原因（后备路径的错会掩盖它） */
+    let firstError = '';
+    const handleSkeleton = (sk: SkeletonLike | null) => {
+      localSkeleton = sk;
+      onSkeleton?.(sk);
+    };
+    try {
+      const model = await loadSogsFullSplat(url, {
+        onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
+        onSkeleton: handleSkeleton,
+        onStage,
+        outlineFirst,
+        signal,
+      });
+      onProgress?.({ progress: 100, stage: 'rendering' });
+      console.log('🌊 SOGS 目录自解码加载成功（含骨架先行）');
+      return { model: model as unknown as SplatMesh, format: 'sog' };
+    } catch (e) {
+      // ★ abort 不回退（2026-09-24「切换即消掉」）：切换模型的中止直接向上抛
+      if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
+        (localSkeleton as SkeletonLike | null)?.disposeNow();
+        localSkeleton = null;
+        onSkeleton?.(null);
+        throw e;
+      }
+      console.warn('⚠️ SOGS 自解码失败，回退 Spark PCSOGS 显式路径:', e);
+      firstError = e instanceof Error ? e.message : String(e);
+    }
     return new Promise((resolve, reject) => {
       try {
         const splat = new SplatMesh({
@@ -351,10 +483,25 @@ export class ModelLoader {
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
           console.log('🌊 流式GSplat模型加载成功');
+          // ★ 本体就绪 → 骨架无缝衔接退场（与渐进管线同一观感）
+          if (localSkeleton && !localSkeleton.isDisposed) {
+            localSkeleton.fadeOutAndDispose(splat);
+            localSkeleton = null;
+            onSkeleton?.(null);
+          }
           resolve({ model: splat, format: 'sog' });
-        }).catch(reject);
+        }).catch((err) => {
+          // 后备路径也失败：清掉已挂出的骨架，避免点云永远叠屏
+          localSkeleton?.disposeNow();
+          localSkeleton = null;
+          onSkeleton?.(null);
+          reject(new Error(`SOG自解码失败(${firstError || '未知'})；后备PCSOGS：${err instanceof Error ? err.message : String(err)}`));
+        });
       } catch (error) {
-        reject(error);
+        localSkeleton?.disposeNow();
+        localSkeleton = null;
+        onSkeleton?.(null);
+        reject(new Error(`SOG自解码失败(${firstError || '未知'})；后备PCSOGS：${error instanceof Error ? error.message : String(error)}`));
       }
     });
   }
