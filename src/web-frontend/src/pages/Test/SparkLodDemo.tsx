@@ -464,11 +464,21 @@ export default function SparkLodDemo() {
         cam0.far = dist * 10;
         cam0.updateProjectionMatrix();
       }
-      // ★ 保存 fov 一并还原（viewer26 拍摄机位带 fov 75；与展厅观感一致）
+      // ★ 保存 fov 一并还原 —— ★★ 视场语义必须对齐 viewer26（2026-09-25 实测不一致根因）：
+      //   viewer26 applyCamera（m10-renderer.js）横屏时 horizontalFov=true，即保存的 fov 75
+      //   是【水平】视场（等效垂直 fov 仅 ~46-50°）；three.js fov 是【垂直】视场。
+      //   直接赋值=超广角，取景比展厅参照「拉远+畸变」（用户截图对比实锤）。
+      //   横屏：vfov = 2·atan(tan(hfov/2)/aspect)；竖屏 viewer26 本身就按垂直用，原样还原。
       const fov = (camCfg as { fov?: number }).fov;
-      if (typeof fov === 'number' && fov >= 20 && fov <= 120 && cam0.fov !== fov) {
-        cam0.fov = fov;
-        cam0.updateProjectionMatrix();
+      if (typeof fov === 'number' && fov >= 20 && fov <= 120) {
+        const aspect = cam0.aspect || 1;
+        const vfov = aspect > 1
+          ? (2 * Math.atan(Math.tan((fov * Math.PI) / 360) / aspect) * 180) / Math.PI
+          : fov;
+        if (Math.abs(cam0.fov - vfov) > 0.01) {
+          cam0.fov = vfov;
+          cam0.updateProjectionMatrix();
+        }
       }
       animateCameraTo(cam0, ctl0, new THREE.Vector3(...camCfg.position), new THREE.Vector3(...camCfg.target), 700);
       pivotRef.current.set(...camCfg.target);

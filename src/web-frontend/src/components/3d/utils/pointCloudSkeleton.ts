@@ -539,7 +539,6 @@ export class VoxelSet {
   }
 }
 
-/**
 /** 逐点尺寸/明暗属性（PointsMaterial 单 size 无法逐点 → 着色器补丁注入） */
 function attachStructureAttrs(geom: THREE.BufferGeometry, n: number): void {
   geom.setAttribute('aPtSize', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
@@ -1068,7 +1067,7 @@ export class PointCloudSkeleton implements SkeletonLike {
     }
     if (this.baseSize > 0) {
       (this.points.material as THREE.PointsMaterial).size =
-        this.hold ? this.baseSize * 1.7 : this.baseSize;
+        this.hold ? this.baseSize * SILHOUETTE_HOLD_SIZE_SCALE : this.baseSize;
     }
   }
 
@@ -1421,6 +1420,15 @@ const OUTLINE_WINDOW_MAX = 2 * 1024 * 1024;
  * 保证剪影点距不劣于 ~1.9×体素格（500k/150k 的面积比开根），与点径定标匹配。
  */
 const SILH_MIN_OUTLINE = 150_000;
+
+/**
+ * ★ hold 剪影期点径放大系数（2026-09-25 西红柿首富实测二轮）：
+ * 剪影预算 50 万封顶 → 大场景抽样占比仅 ~8%，1.7× 时点径≈点距（马赛克感，
+ * 用户实测截图）。剪影「全模型轮廓」的观赏性要求**连续覆盖**：50万/597万 的
+ * 面积占比开根 ≈ 3.5× 全量泼溅直径 → 3.0× 起步（连续覆盖下限附近），实测调优。
+ * 注意与 baseSize=密集盒对角线×0.0058（≈1.33×体素格，同源尺度无关）配合看。
+ */
+const SILHOUETTE_HOLD_SIZE_SCALE = 3.0;
 
 /**
  * ★ 写实填充节奏（2026-09-25「观赏感」定稿）：剪影独占结束后，骨架点云的 reveal 上限
