@@ -1074,12 +1074,17 @@ export class ModelLoader {
   static async loadLodSequence(
     lodMetaUrl: string,
     onLevelLoaded?: (info: LodLevelInfo, mesh: SplatMesh) => void,
-    onProgress?: (progress: LoadProgress) => void
+    onProgress?: (progress: LoadProgress) => void,
+    /** ★ 2026-09-25 补：中断信号贯穿到每一级 LOD 的 fetch 与 loadStream，
+     *  切换模型时能即时取消在途加载，避免已建 SplatMesh 泄漏。
+     *  ⚠ 本方法当前**无任何调用方**（死代码路径），补此参数是为「将来启用时不会忘记」，
+     *  而非修复线上问题——主路径 loadStream 早已在 137/146/177 三处传好 signal。 */
+    signal?: AbortSignal,
   ): Promise<LodSequenceResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
 
     const baseUrl = lodMetaUrl.substring(0, lodMetaUrl.lastIndexOf('/') + 1);
-    const response = await fetch(lodMetaUrl);
+    const response = await fetch(lodMetaUrl, signal ? { signal } : undefined);
     if (!response.ok) {
       throw new Error(getT().viewer.lodMetaFailed.replace('{{status}}', String(response.status)));
     }
@@ -1119,7 +1124,7 @@ export class ModelLoader {
 
       console.log(`🏗️ 加载 LOD${entry.level} (${entry.description}): ${entry.url}`);
 
-      const result = await this.loadStream(entry.url);
+      const result = await this.loadStream(entry.url, undefined, undefined, undefined, undefined, signal);
       const mesh = result.model as SplatMesh;
 
       loadedLevels.push(mesh);

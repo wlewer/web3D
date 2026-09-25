@@ -234,3 +234,10 @@ src/web-frontend/scripts/*.png
 # 原始 HEVC 大文件不入库；H.264 兼容版（720p，浏览器通用）入库
 docs/media/*.mp4
 !docs/media/*-h264.mp4
+
+# 技术更迭前的代码快照/备份（2026-09-25 起；非删除，仅移出工作区视线）
+.backups/
+
+# npm workspaces monorepo：工具链的权威入口在根目录
+# （依赖 hoist 到 /node_modules，在子目录查 node_modules 会误判「依赖缺失」）
+
