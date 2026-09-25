@@ -486,20 +486,56 @@ export class StructureIndex {
   }
 }
 
-/** 剪影期 3D 体素去重：每体素只放行第一个点（first-wins），cell≤0 时全部放行 */
+/**
+ * 剪影期 3D 体素去重：每体素只放行第一个点（first-wins），cell≤0 时全部放行。
+ *
+ * ★★ 分级准入 tryAdmitTiered（2026-09-25 马赛克根因修复）：
+ * 单级「每体素 1 点」在密集成团的模型上会大量丢样——实测西红柿首富 50 万剪影采样
+ * 只剩 41925 点（通过率 8.4%，丢弃 91.6%）→ 剪影点距 ≈ 3.4×体素格 ≫ 点径
+ * （baseSize=对角线/172 ≈ 1.34×体素格，按【设计密度】定标）→ 一颗颗分离的大圆盘 = 马赛克。
+ * 分级规则：粗格（cell）未占 → 占粗格+同时占住其细分格；粗格已占 → 试细分格
+ * （cell/2，每粗格恰 2³=8 个细分格，粗格内代表点间距 ≥ cell/2）。
+ * 稀疏表面（粗格首点即中）行为与旧版逐点一致、零差异；密集区通过率自适应恢复
+ * （8.4% → 最坏也 ~67%），无需任何模型特判/格式分支——「游刃有余」就在这一层。
+ */
 export class VoxelSet {
   private map = new Map<number, number>();
+  /** 细分格占用表（cell/2）：只记录「粗格已满后降级进来的点」+ 粗格首点自身 */
+  private fine = new Map<number, number>();
 
-  tryAdmit(x: number, y: number, z: number, cell: number): boolean {
-    if (!(cell > 0)) return true;
+  private static hash(x: number, y: number, z: number, cell: number): number {
     const gx = Math.floor(x / cell);
     const gy = Math.floor(y / cell);
     const gz = Math.floor(z / cell);
     let h = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663) ^ Math.imul(gz, 83492791)) | 0;
     if (h < 0) h = -h;
+    return h;
+  }
+
+  /** 旧版单级去重：语义保留（单元测试/兼容），渲染链路一律走 tryAdmitTiered */
+  tryAdmit(x: number, y: number, z: number, cell: number): boolean {
+    if (!(cell > 0)) return true;
+    const h = VoxelSet.hash(x, y, z, cell);
     if (this.map.has(h)) return false;
     this.map.set(h, 1);
     return true;
+  }
+
+  /** ★ 分级准入：粗格优先、细格兜底（见类注释）。渲染链路统一入口。 */
+  tryAdmitTiered(x: number, y: number, z: number, cell: number): boolean {
+    if (!(cell > 0)) return true;
+    if (!this.map.has(VoxelSet.hash(x, y, z, cell))) {
+      this.map.set(VoxelSet.hash(x, y, z, cell), 1);
+      // 首点同时占住所在细分格：同细分格的后续点不得再进（保证粗格内代表点 ≥ cell/2 间距）
+      this.fine.set(VoxelSet.hash(x, y, z, cell / 2), 1);
+      return true;
+    }
+    const hf = VoxelSet.hash(x, y, z, cell / 2);
+    if (!this.fine.has(hf)) {
+      this.fine.set(hf, 1);
+      return true;
+    }
+    return false;
   }
 }
 
@@ -747,10 +783,11 @@ export class PointCloudSkeleton implements SkeletonLike {
     const y = layout.readY(dv, base);
     const z = layout.readZ(dv, base);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
-    // ★ 剪影期体素去重：每体素只留 1 个代表点 → 表面均匀覆盖、消除窗口采样斑块
-    //   （被去重的点不写不显，顺序流到达时照常经 pushBytes 充实）
+    // ★ 剪影期分级体素去重（2026-09-25 马赛克修复）：每粗体素至多 8 代表点（细格兜底）
+    //   → 密集成团模型的剪影通过率自适应恢复，点距回到 ≈体素格（与点径定标匹配）。
+    //   被去重的点不写不显，顺序流到达时照常经 pushBytes 充实
     this.struct.observe(x, y, z, true);
-    if (this.silhouetting && !this.vox.tryAdmit(x, y, z, this.struct.voxelCell)) return;
+    if (this.silhouetting && !this.vox.tryAdmitTiered(x, y, z, this.struct.voxelCell)) return;
     this.posArr[pointIdx * 3] = x;
     this.posArr[pointIdx * 3 + 1] = y;
     this.posArr[pointIdx * 3 + 2] = z;
@@ -1377,6 +1414,13 @@ const OUTLINE_WINDOWS = 24;
 const OUTLINE_RATIO = 0.12;
 const OUTLINE_MAX_POINTS = 500_000;
 const OUTLINE_WINDOW_MAX = 2 * 1024 * 1024;
+/**
+ * ★ 剪影预算保底下限（SOG 轮廓先行专用，2026-09-25 马赛克修复第二道）：
+ * 分级体素去重后 admit 数仍低于此值（极端成团：细格也全撞车）→ 免去重补采
+ * 同一抽样网格，把未上屏的抽样点全部补进剪影（总量仍 ≤ 50 万预算）。
+ * 保证剪影点距不劣于 ~1.9×体素格（500k/150k 的面积比开根），与点径定标匹配。
+ */
+const SILH_MIN_OUTLINE = 150_000;
 
 /**
  * ★ 写实填充节奏（2026-09-25「观赏感」定稿）：剪影独占结束后，骨架点云的 reveal 上限
@@ -2234,6 +2278,8 @@ export async function loadSogsFullSplat(
     const sn = Math.min(skCount, 500000);   // 剪影目标 ≤50 万骨架点
     const outlineStride = Math.max(1, Math.floor(skCount / sn));
     const sparseSkIdx = new Int32Array(Math.ceil(skCount / outlineStride) + 2);
+    /** 已 admit 的骨架点标记：预算保底补采免重复（skCount ≤ 150 万 → 1.5MB） */
+    const skAdmitted = new Uint8Array(skCount);
     let sn2 = 0;
     for (let k = 0; k < skCount; k += outlineStride) {
       // ★ i 钳制到 count-1：ceil 步长下尾部 k×skStride 可能 ≥ count（越界读像素=花点）
@@ -2253,8 +2299,10 @@ export async function loadSogsFullSplat(
           edgeSkelList.push(sk);
         }
       }
-      // ★ 剪影体素去重：被去重的骨架点不进剪影（Phase B 顺序/bitRev 照常补显）
-      if (vox.tryAdmit(cx, cy, cz, struct.voxelCell)) {
+      // ★ 剪影分级体素去重（2026-09-25 马赛克修复，同 PointCloudSkeleton.pushSampleAt）：
+      //   被去重的骨架点不进剪影（Phase B 顺序/bitRev 照常补显）
+      if (vox.tryAdmitTiered(cx, cy, cz, struct.voxelCell)) {
+        skAdmitted[sk] = 1;
         skeleton.markStructure(sk, edge, true);
         // ★ reveal 索引必须用【实际写入的骨架点】（钳制后 ≠ k）；重复项由 admit 的 seen 去重
         sparseSkIdx[sn2] = sk;
@@ -2267,6 +2315,33 @@ export async function loadSogsFullSplat(
         skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
         await yieldUI();
         abortCheck();
+      }
+    }
+    // ★★ 剪影预算保底（2026-09-25 马赛克修复第二道）：分级去重后仍不足下限
+    //    （极端成团：细格也全撞车）→ 对同一抽样网格做一次免去重补采，把未上屏的
+    //    抽样点全部补进剪影（总量仍 ≤ sn 预算，sparseSkIdx 容量恰为网格数，不会越界）。
+    //    结构 observe / 边缘标记不重跑（主循环已对每个抽样 k 记过 edgeSkelFlag），
+    //    decodePosColor / markStructure / revealIndices 均幂等。
+    if (sn2 < SILH_MIN_OUTLINE) {
+      const before = sn2;
+      for (let k = 0; k < skCount && sn2 < sn; k += outlineStride) {
+        const si = Math.min(k * skStride, count - 1);
+        const sk = Math.floor(si / skStride);
+        if (skAdmitted[sk]) continue;
+        decodePosColor(si, true);
+        skAdmitted[sk] = 1;
+        skeleton.markStructure(sk, edgeSkelFlag[sk] === 1, true);
+        sparseSkIdx[sn2] = sk;
+        sn2 += 1;
+        if ((sn2 & 0xffff) === 0) {
+          skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
+          await yieldUI();
+          abortCheck();
+        }
+      }
+      if (sn2 !== before) {
+        skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
+        stage(`剪影预算保底：分级去重仅 ${before} 点（< ${SILH_MIN_OUTLINE}），补采至 ${sn2} 点`);
       }
     }
     skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));

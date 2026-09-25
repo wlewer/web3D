@@ -384,6 +384,49 @@ describe('VoxelSet —— 剪影体素去重', () => {
     expect(v.tryAdmit(5.5, 0, 0, 1)).toBe(true);
     expect(v.tryAdmit(99, 99, 99, 0)).toBe(true);       // 未定标 → 去重旁路
   });
+
+  // ★★ 分级准入（2026-09-25 马赛克根因修复）：粗格满员降级细格（cell/2）兜底
+  it('tryAdmitTiered 稀疏表面与单级版逐点一致', () => {
+    const a = new VoxelSet();
+    const b = new VoxelSet();
+    // 互不邻近的散点：两种准入应给出完全相同的结果
+    const pts: [number, number, number][] = [
+      [0.05, 0.05, 0.05], [2.2, 0.1, 0.3], [0.1, 5.9, 0.2], [7.7, 7.7, 7.7], [0.05, 0.05, 0.05],
+    ];
+    for (const [x, y, z] of pts) {
+      expect(a.tryAdmit(x, y, z, 1)).toBe(b.tryAdmitTiered(x, y, z, 1));
+    }
+  });
+
+  it('tryAdmitTiered 密集成团：每粗格至多 8 代表点，同细格拒绝', () => {
+    const v = new VoxelSet();
+    // 8 个细分格（cell/2=0.5）各一格：全部放行
+    const oct = [0.05, 0.55];
+    let admitted = 0;
+    for (const x of oct) for (const y of oct) for (const z of oct) {
+      if (v.tryAdmitTiered(x, y, z, 1)) admitted += 1;
+    }
+    expect(admitted).toBe(8);
+    // 第 9 个点无论落在哪个已有细分格都被拒（粗格 8 细格全占满）
+    expect(v.tryAdmitTiered(0.1, 0.1, 0.1, 1)).toBe(false);
+    expect(v.tryAdmitTiered(0.6, 0.6, 0.6, 1)).toBe(false);
+  });
+
+  it('tryAdmitTiered 首点占住自身细分格：同细格的后续点不得再进', () => {
+    const v = new VoxelSet();
+    expect(v.tryAdmitTiered(0.05, 0.05, 0.05, 1)).toBe(true);   // 粗格 (0,0,0) 首点
+    // 与首点同在细格 (0,0,0)：拒绝（保证粗格内代表点 ≥ cell/2 间距）
+    expect(v.tryAdmitTiered(0.1, 0.1, 0.1, 1)).toBe(false);
+    // 不同细格：放行
+    expect(v.tryAdmitTiered(0.6, 0.05, 0.05, 1)).toBe(true);
+  });
+
+  it('tryAdmitTiered cell≤0 旁路（未定标不去重）', () => {
+    const v = new VoxelSet();
+    for (let i = 0; i < 5; i += 1) {
+      expect(v.tryAdmitTiered(i * 0.01, i * 0.01, i * 0.01, 0)).toBe(true);
+    }
+  });
 });
 
 /**
