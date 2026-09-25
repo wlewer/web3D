@@ -582,6 +582,11 @@ export class PointCloudSkeleton implements SkeletonLike {
   /** ★ 屏幕空间深度边缘检测器（视角无关轮廓）；构造时按真实点数重设容量 */
   private detector = new DepthEdgeDetector(1);
   private lastEdgeScan = 0;
+  /** ★ 深度边缘扫描开关：写实填充填满后自动置 false → 终态停扫（见 finishEdgeScan） */
+  private edgeScanActive = true;
+  /** ★ 手动恢复标志：resumeEdgeScan() 置 true → 填满状态下放行**一轮**扫描后自动回落，
+   *  否则「重新开启」会被入口的完成判定立刻再次停掉，恢复通道形同虚设。 */
+  private edgeScanManual = false;
 
   constructor(layout: PointLayout, opts?: { color?: number }) {
     this.layout = layout;
@@ -834,6 +839,18 @@ export class PointCloudSkeleton implements SkeletonLike {
     if (this.disposed || this.revealed === 0) return;
     const now = performance.now();
     if (!force && now - this.lastEdgeScan < DEPTH_EDGE_INTERVAL) return;
+    // ★ 写实已填满 → 终态停扫（2026-09-25）：深度描边是加载过渡期的可读性辅助，
+    //   留着既反写实，又会让下面这段 O(revealed) 的 scan + 属性回写在填满后继续空转
+    //   （150 万点实测单次约 61ms，节流间隔调多大都省不掉）。force 同样拒绝——
+    //   终态重新描边一样违背写实目标；确需再看轮廓请显式 resumeEdgeScan()（只放行一轮）。
+    if (!this.edgeScanActive) return;        // 已停扫：每帧到此为止，零开销
+    if (this.revealed >= this.totalCount) {
+      if (!this.edgeScanManual) {
+        this.finishEdgeScan();
+        return;
+      }
+      this.edgeScanManual = false;
+    }
     this.lastEdgeScan = now;
     // 相机矩阵就地刷新：调用方可能在首帧 render 之前就调（否则 matrixWorldInverse 还是单位阵）
     camera.updateMatrixWorld();
@@ -859,6 +876,34 @@ export class PointCloudSkeleton implements SkeletonLike {
       this.attrDirty = true;
       this.flush();
     }
+  }
+
+  /**
+   * ★ 写实填充填满 → 收尾并永久停止深度边缘扫描（2026-09-25）。
+   *
+   * 收尾刻意复用 buildStructFillState() 而不是自己按猜测写回中性值：
+   * 那正是「回到填充态权威基线」的实现，且它写的 (FILL_EDGE_SIZE,1)/(1,1)
+   * 与本方法 fill 分支完全一致 → 停扫瞬间视觉连续、无跳变，
+   * 也避免自己写死一个值而把结构判定算出的边缘点一并抹平。
+   */
+  private finishEdgeScan(): void {
+    if (this.disposed || !this.edgeScanActive) return;
+    this.edgeScanActive = false;
+    this.buildStructFillState();
+    this.attrDirty = true;
+    this.flush();
+  }
+
+  /**
+   * 重新开启深度边缘扫描（重载 / 重置场景 / 想再看一次轮廓时调用）。
+   * ★ 语义是「放行一轮」而非长期开启：reveal 水位一旦已满，下一帧会自动再次停扫，
+   *   因为终态画面本来就不该留描边。骨架实例重建时 edgeScanActive 默认即为 true。
+   */
+  resumeEdgeScan(): void {
+    if (this.disposed) return;
+    this.edgeScanActive = true;
+    this.edgeScanManual = true;
+    this.lastEdgeScan = 0;
   }
 
   /** 场景尺度（密集盒对角线）：深度边缘阈值的绝对下限，盒未就绪时回退包围盒 */
@@ -1647,6 +1692,10 @@ export class SogSkeleton implements SkeletonLike {
   /** ★ 屏幕空间深度边缘检测器（视角无关轮廓）；构造时按真实点数重设容量 */
   private detector = new DepthEdgeDetector(1);
   private lastEdgeScan = 0;
+  /** ★ 深度边缘扫描开关：骨架全量填满后自动置 false → 终态停扫（见 finishEdgeScan） */
+  private edgeScanActive = true;
+  /** ★ 手动恢复标志：resumeEdgeScan() 置 true → 填满状态下放行**一轮**扫描后自动回落 */
+  private edgeScanManual = false;
   /** ★ 密集域包围盒缓存（离群点鲁棒）；denseAt=上次计算时的显示点数（增长 ≥10% 才重算） */
   private denseBbox = new THREE.Box3();
   private denseAt = -1;
@@ -1767,6 +1816,18 @@ export class SogSkeleton implements SkeletonLike {
     if (this.disposed || this.revealed === 0) return;
     const now = performance.now();
     if (!force && now - this.lastEdgeScan < DEPTH_EDGE_INTERVAL) return;
+    // ★ 骨架已全量填满 → 终态停扫（2026-09-25）：与 PointCloudSkeleton 同口径。
+    //   骨架最终由 SplatMesh 交叉淡入接管，残留描边不会留在终态写实画面；
+    //   但填满后继续每 240ms 空扫全量点是纯浪费，故此处同样收尾停扫。
+    //   resumeEdgeScan() 可放行一轮，之后自动回落。
+    if (!this.edgeScanActive) return;        // 已停扫：每帧到此为止，零开销
+    if (this.revealed >= this.totalCount) {
+      if (!this.edgeScanManual) {
+        this.finishEdgeScan();
+        return;
+      }
+      this.edgeScanManual = false;
+    }
     this.lastEdgeScan = now;
     // 相机矩阵就地刷新：调用方可能在首帧 render 之前就调（否则 matrixWorldInverse 还是单位阵）
     camera.updateMatrixWorld();
@@ -1792,6 +1853,33 @@ export class SogSkeleton implements SkeletonLike {
       this.attrDirty = true;
       this.flushDraw();
     }
+  }
+
+  /**
+   * ★ 骨架填满 → 收尾并停止深度边缘扫描（2026-09-25）。
+   *
+   * 刻意**不做**全量样式重建（与 PointCloudSkeleton 不同的取舍，原因如下）：
+   * SOG 的结构判定器 struct/vox 是加载函数内的局部变量，SogSkeleton 类内并不持有，
+   * 想回到「纯结构基线」就只能靠猜着写值，反而可能抹掉 recall 判定；而骨架随后会被
+   * SplatMesh 交叉淡入接管、本体淡出，残留描边不会留在终态写实画面。
+   * 这里只保证「最后一帧样式确实已上传」即止。
+   */
+  private finishEdgeScan(): void {
+    if (this.disposed || !this.edgeScanActive) return;
+    this.edgeScanActive = false;
+    this.attrDirty = true;
+    this.flushDraw();
+  }
+
+  /**
+   * 重新开启深度边缘扫描（重载 / 重置场景 / 想再看一次轮廓时调用）。
+   * ★ 语义是「放行一轮」而非长期开启：reveal 水位一旦已满，下一帧会自动再次停扫。
+   */
+  resumeEdgeScan(): void {
+    if (this.disposed) return;
+    this.edgeScanActive = true;
+    this.edgeScanManual = true;
+    this.lastEdgeScan = 0;
   }
 
   /** 场景尺度（密集盒对角线）：深度边缘阈值的绝对下限，盒未就绪时回退包围盒 */

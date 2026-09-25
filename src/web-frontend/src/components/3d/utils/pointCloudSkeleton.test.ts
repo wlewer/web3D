@@ -4,7 +4,7 @@
  * ★ 夹具直接在内存构造二进制 PLY（与 OpenSplat/3DGS 导出格式同构），
  *   验证「边下边解析」管线的数据正确性——这是渐进加载的地基，公式错一处全链偏移。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   PointCloudSkeleton,
@@ -534,5 +534,82 @@ describe('逐点结构样式（aPtSize/aPtShade）', () => {
     expect(shade[0]).toBe(1);
     sk.markStructure(3, true, false);   // 填充态描边
     expect(size[3]).toBeCloseTo(FILL_EDGE_SIZE);
+  });
+});
+
+/**
+ * 深度边缘扫描的终态停扫（2026-09-25）：
+ * 写实填充填满后，扫描与属性回写就是纯空转（150 万点单次约 61ms，节流调多大都省不掉），
+ * 且残留描边反写实。这里钉住三条边界：何时停、停后是否真停、收尾是否视觉无跳变。
+ */
+describe('refreshDepthEdges 终态停扫', () => {
+  const mkCamera = () => {
+    const c = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    c.position.set(0, 0, 10);
+    c.updateMatrixWorld();
+    return c;
+  };
+
+  /** 已完全填实的 PLY 骨架：totalCount = revealed = 3 */
+  const filledPcs = () => {
+    const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
+    const sk = new PointCloudSkeleton(layout);
+    const bytes = makePly();
+    sk.pushBytes(bytes.subarray(layout.dataStart));
+    sk.finalize();
+    return sk;
+  };
+
+  it('写实填满后首次刷新即停扫：不再调用 detector.scan', () => {
+    const sk = filledPcs();
+    expect(sk.totalCount).toBe(3);
+    const det = (sk as unknown as { detector: { scan: unknown } }).detector;
+    const spy = vi.spyOn(det as { scan: (...a: unknown[]) => void }, 'scan');
+    sk.refreshDepthEdges!(mkCamera(), true);      // force=true 跳过 240ms 节流
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('停扫后反复刷新仍保持停止（force 也不复活描边）', () => {
+    const sk = filledPcs();
+    sk.refreshDepthEdges!(mkCamera(), true);
+    const det = (sk as unknown as { detector: { scan: unknown } }).detector;
+    const spy = vi.spyOn(det as { scan: (...a: unknown[]) => void }, 'scan');
+    const cam = mkCamera();
+    for (let i = 0; i < 5; i += 1) sk.refreshDepthEdges!(cam, true);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('resumeEdgeScan 后恢复扫描（重载 / 重置场景的恢复通道）', () => {
+    const sk = filledPcs();
+    sk.refreshDepthEdges!(mkCamera(), true);
+    sk.resumeEdgeScan();
+    const det = (sk as unknown as { detector: { scan: unknown } }).detector;
+    const spy = vi.spyOn(det as { scan: (...a: unknown[]) => void }, 'scan');
+    sk.refreshDepthEdges!(mkCamera(), true);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ 收尾回到权威填充态基线：逐点样式与停扫前完全一致（视觉无跳变）', () => {
+    const sk = filledPcs();
+    const geom = sk.points.geometry;
+    const size = geom.getAttribute('aPtSize').array as Float32Array;
+    const shade = geom.getAttribute('aPtShade').array as Float32Array;
+    const beforeSize = Float32Array.from(size);
+    const beforeShade = Float32Array.from(shade);
+    sk.refreshDepthEdges!(mkCamera(), true);
+    expect(Array.from(size)).toEqual(Array.from(beforeSize));
+    expect(Array.from(shade)).toEqual(Array.from(beforeShade));
+  });
+
+  it('未填满（SOG 抽样先行）时不触发停扫，扫描照常', () => {
+    const positions = new Float32Array(12);
+    const colors = new Float32Array(12);
+    const sk = new SogSkeleton(4, positions, colors);
+    sk.revealIndices([0, 2]);                 // revealed=2 < totalCount=4
+    const det = (sk as unknown as { detector: { scan: unknown } }).detector;
+    const spy = vi.spyOn(det as { scan: (...a: unknown[]) => void }, 'scan');
+    sk.refreshDepthEdges!(mkCamera(), true);
+    expect(sk.totalCount).toBe(4);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });
