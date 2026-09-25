@@ -545,13 +545,26 @@ function attachStructureAttrs(geom: THREE.BufferGeometry, n: number): void {
   geom.setAttribute('aPtShade', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
 }
 
+/**
+ * ★ 屏幕空间点径上限（device px，2026-09-25 大场景马赛克三轮修复）：
+ * 世界空间定标的点径（baseSize=密集盒对角线×0.0058）在近景会被 sizeAttenuation
+ * 放大成几十 px 的大颗圆盘——大场景密集区局部点距 ≪ 场景定标点径时尤其严重
+ * （互相重叠的马赛克大圆盘，用户实测截图）。钳制后近景 = 细小泼溅点（写实点云
+ * 观感），远景不受影响（衰减后本就小于上限）。gl_PointSize 为 device px，
+ * HiDPI 下 CSS 尺寸自动减半，无需读 DPR。
+ */
+const SILHOUETTE_MAX_PX = 20;
+/** 共享 uniform 对象：所有骨架材质引用同一份，改值即全局生效 */
+const structSharedUniforms = { uMaxPtPx: { value: SILHOUETTE_MAX_PX } };
+
 /** 注入逐点 size/shade：锚点经 three 0.180.0 points 模板核对（gl_PointSize = size; / color_fragment） */
 function patchStructureMaterial(mat: THREE.PointsMaterial): void {
-  mat.customProgramCacheKey = () => 'wb-struct-silhouette-v1';
+  mat.customProgramCacheKey = () => 'wb-struct-silhouette-v2';
   mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uMaxPtPx = structSharedUniforms.uMaxPtPx;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aPtSize;\nattribute float aPtShade;\nvarying float vPtShade;')
-      .replace('gl_PointSize = size;', 'gl_PointSize = size * aPtSize;\n\tvPtShade = aPtShade;');
+      .replace('#include <common>', '#include <common>\nuniform float uMaxPtPx;\nattribute float aPtSize;\nattribute float aPtShade;\nvarying float vPtShade;')
+      .replace('gl_PointSize = size;', 'gl_PointSize = min(size * aPtSize, uMaxPtPx);\n\tvPtShade = aPtShade;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vPtShade;')
       .replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb *= vPtShade;');
@@ -1414,19 +1427,11 @@ const OUTLINE_RATIO = 0.12;
 const OUTLINE_MAX_POINTS = 500_000;
 const OUTLINE_WINDOW_MAX = 2 * 1024 * 1024;
 /**
- * ★ 剪影预算保底下限（SOG 轮廓先行专用，2026-09-25 马赛克修复第二道）：
- * 分级体素去重后 admit 数仍低于此值（极端成团：细格也全撞车）→ 免去重补采
- * 同一抽样网格，把未上屏的抽样点全部补进剪影（总量仍 ≤ 50 万预算）。
- * 保证剪影点距不劣于 ~1.9×体素格（500k/150k 的面积比开根），与点径定标匹配。
- */
-const SILH_MIN_OUTLINE = 150_000;
-
-/**
  * ★ hold 剪影期点径放大系数（2026-09-25 西红柿首富实测二轮）：
- * 剪影预算 50 万封顶 → 大场景抽样占比仅 ~8%，1.7× 时点径≈点距（马赛克感，
- * 用户实测截图）。剪影「全模型轮廓」的观赏性要求**连续覆盖**：50万/597万 的
- * 面积占比开根 ≈ 3.5× 全量泼溅直径 → 3.0× 起步（连续覆盖下限附近），实测调优。
- * 注意与 baseSize=密集盒对角线×0.0058（≈1.33×体素格，同源尺度无关）配合看。
+ * 剪影「全模型轮廓」的观赏性要求**连续覆盖**。注意与 baseSize=密集盒对角线×0.0058
+ * （≈1.33×体素格，同源尺度无关）配合看。三轮修复后剪影准入已空间均匀
+ * （全池分级去重，局部点距 ≈ 体素格），近景大圆盘由着色器 SILHOUETTE_MAX_PX 钳制，
+ * 本系数只影响远景剪影的饱满度。
  */
 const SILHOUETTE_HOLD_SIZE_SCALE = 3.0;
 
@@ -2283,14 +2288,19 @@ export async function loadSogsFullSplat(
   let sparseSkIdxFinal: Int32Array = new Int32Array(0);
   let sn2Final = 0;
   if (outlineFirst) {
-    const sn = Math.min(skCount, 500000);   // 剪影目标 ≤50 万骨架点
-    const outlineStride = Math.max(1, Math.floor(skCount / sn));
-    const sparseSkIdx = new Int32Array(Math.ceil(skCount / outlineStride) + 2);
-    /** 已 admit 的骨架点标记：预算保底补采免重复（skCount ≤ 150 万 → 1.5MB） */
-    const skAdmitted = new Uint8Array(skCount);
+    // ★★ 全骨架池逐点过分级准入（2026-09-25 大场景马赛克三轮根因修复）：
+    // 此前 outlineStride 隔步抽样（≈1/3 池）在 Morton 序文件上空间偏斜——密集区
+    // 独占抽样份额（西红柿 49.7 万抽样只有 5.67 万个不重复细格，8.8 点/格），
+    // 稀疏区零覆盖；「保底补采」再从同一偏斜池灌回重复点 = 密集 blob + 空洞，
+    // 叠加世界空间点径 = 大颗圆盘马赛克（用户实测截图）。改为全池 150 万逐点
+    // 准入：分级去重天然保证每粗格 ≤8 代表点（空间均匀与文件序/密度无关），
+    // 均匀模型预算到顶提前停（尾部 ≤~10% Morton 偏斜由 Phase B 秒级补齐），
+    // 成团模型扫满全池 = 「轮廓点少就加大限制」的正解（池 ×3 而非预算放宽）。
+    const sn = Math.min(skCount, 500000);   // 剪影预算 ≤50 万骨架点
+    const sparseSkIdx = new Int32Array(skCount + 2);
     let sn2 = 0;
-    for (let k = 0; k < skCount; k += outlineStride) {
-      // ★ i 钳制到 count-1：ceil 步长下尾部 k×skStride 可能 ≥ count（越界读像素=花点）
+    for (let k = 0; k < skCount; k += 1) {
+      // ★ i 钳制到 count-1：尾部 k×skStride 可能 ≥ count（越界读像素=花点）
       const si = Math.min(k * skStride, count - 1);
       decodePosColor(si, true);   // 全量点 i（实际写入骨架点 ⌊i/skStride⌋）
       const sk = Math.floor(si / skStride);
@@ -2307,14 +2317,14 @@ export async function loadSogsFullSplat(
           edgeSkelList.push(sk);
         }
       }
-      // ★ 剪影分级体素去重（2026-09-25 马赛克修复，同 PointCloudSkeleton.pushSampleAt）：
-      //   被去重的骨架点不进剪影（Phase B 顺序/bitRev 照常补显）
+      // ★ 剪影分级体素去重（每粗格 ≤8 代表点，空间均匀）：被去重的骨架点
+      //   不进剪影（Phase B 顺序/bitRev 照常补显）
       if (vox.tryAdmitTiered(cx, cy, cz, struct.voxelCell)) {
-        skAdmitted[sk] = 1;
         skeleton.markStructure(sk, edge, true);
         // ★ reveal 索引必须用【实际写入的骨架点】（钳制后 ≠ k）；重复项由 admit 的 seen 去重
         sparseSkIdx[sn2] = sk;
         sn2 += 1;
+        if (sn2 >= sn) break;   // 预算到顶（均匀模型省解码；成团模型达不到顶=全池覆盖）
       }
       if ((sn2 & 0xffff) === 0) {
         // ★ 剪影边解边上屏（2026-09-25）：86MB SOG 的 means 图解码要数秒，
@@ -2325,37 +2335,10 @@ export async function loadSogsFullSplat(
         abortCheck();
       }
     }
-    // ★★ 剪影预算保底（2026-09-25 马赛克修复第二道）：分级去重后仍不足下限
-    //    （极端成团：细格也全撞车）→ 对同一抽样网格做一次免去重补采，把未上屏的
-    //    抽样点全部补进剪影（总量仍 ≤ sn 预算，sparseSkIdx 容量恰为网格数，不会越界）。
-    //    结构 observe / 边缘标记不重跑（主循环已对每个抽样 k 记过 edgeSkelFlag），
-    //    decodePosColor / markStructure / revealIndices 均幂等。
-    if (sn2 < SILH_MIN_OUTLINE) {
-      const before = sn2;
-      for (let k = 0; k < skCount && sn2 < sn; k += outlineStride) {
-        const si = Math.min(k * skStride, count - 1);
-        const sk = Math.floor(si / skStride);
-        if (skAdmitted[sk]) continue;
-        decodePosColor(si, true);
-        skAdmitted[sk] = 1;
-        skeleton.markStructure(sk, edgeSkelFlag[sk] === 1, true);
-        sparseSkIdx[sn2] = sk;
-        sn2 += 1;
-        if ((sn2 & 0xffff) === 0) {
-          skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
-          await yieldUI();
-          abortCheck();
-        }
-      }
-      if (sn2 !== before) {
-        skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
-        stage(`剪影预算保底：分级去重仅 ${before} 点（< ${SILH_MIN_OUTLINE}），补采至 ${sn2} 点`);
-      }
-    }
     skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
     sparseSkIdxFinal = sparseSkIdx;
     sn2Final = sn2;
-    stage(`轮廓先行：稀疏抽样 ${sn2} 点全模型剪影已上屏，开始全量加密写实…`);
+    stage(`轮廓先行：${sn2 >= sn ? '预算满额' : '全池去重'} ${sn2} 点全模型剪影已上屏，开始全量加密写实…`);
     opts.onProgress?.(92);
     await yieldUI();
   }
