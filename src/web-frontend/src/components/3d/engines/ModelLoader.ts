@@ -123,6 +123,24 @@ export class ModelLoader {
       outlineFirst?: boolean;
       /** ★ 中止信号：切换模型时立即停下载/停解码并释放中间产物（「切换即消掉」） */
       signal?: AbortSignal;
+      /**
+       * ★★ 渐现水位广播（2026-09-26）：SOG/meta.json 渐现期每档 numSplats 变化时回调。
+       * HUD 计数必须用它——packed.getNumSplats() 会被 Spark 排序器回写污染
+       * （实测 89.7万→139.1万→倒退 89.7万 乱跳），用户观感=「卡在 80 多万」。
+       */
+      onWatermark?: (n: number) => void;
+      /**
+       * ★★ 视口提供者（2026-09-27 统一轮廓标准）：SOG 覆盖率门控需要相机 + 画布尺寸。
+       *   不传 = 该格式不做真实覆盖率实测（门控退化，日志会如实标注）。
+       */
+      getViewport?: () => { camera: unknown; width: number; height: number } | null;
+      /**
+       * ★★ ZIP 包内 meta 起点取景回调（2026-09-27「假立体小盒子」修复）：
+       * .sog 整包的 meta 在包内，调用方无法提前取景 → 下载期间相机停默认机位，
+       * 剪影上屏即「边视带/小线框」。解包拿到 means.mins/maxs 立即回调，
+       * 调用方 fitCamera 后薄膜第一帧即正确机位。仅 .sog ZIP 路径回调。
+       */
+      onMeansBBox?: (mins: number[], maxs: number[]) => void;
     }
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
@@ -134,7 +152,11 @@ export class ModelLoader {
     const streamEntry = url.split(/[?#]/, 1)[0];
     if (options?.isStreaming && /\.json$/i.test(streamEntry)) {
       console.log('🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载:', url);
-      return await this.loadStream(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal);
+      // ★★ 透传 getViewport / onMeansBBox（2026-09-27 修「假立体小盒子 / 稀疏框架」）：
+      //   本处与下方 `/meta.json` 的 URL 兜底分支才是**真正**的流式入口（早于 switch 的
+      //   case 'sog'），此前只透传 7 个参数 ⇒ 流式路径永远拿不到视口与 meta 包围盒，
+      //   骨架第一帧即错机位、且密度上限永不定标。见 loadStream 的参数注释。
+      return await this.loadStream(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal, options.onWatermark, options.getViewport, options.onMeansBBox);
     }
     if (options?.isStreaming) {
       console.warn('🌊 [ModelLoader] isStreaming=true 但 URL 不是流式清单(.json)，降级按格式加载:', url);
@@ -143,7 +165,9 @@ export class ModelLoader {
     // ★ [URL 字符串匹配] 降级检测（兼容无 isStreaming 标记的老代码场景）
     if (url.includes('/meta.json') || url.match(/\.json(?:\?.*)?$/i)) {
       console.log('🌊 检测到流式格式 (meta.json)，使用原生 SplatMesh 流式加载');
-      return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
+      // ★★ 同上：这才是 meta.json 模型（如「其域-沙发 streaming」）的实际入口，
+      //   `switch(detectedFormat)` 里的 `case 'sog'` 根本不会到达。
+      return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
     }
 
     const detectedFormat = format || this.detectFormat(url);
@@ -155,11 +179,11 @@ export class ModelLoader {
         case 'splat':
           // ★ .splat 原始格式：非压缩、大文件白屏重灾区 → 大文件走渐进骨架（边下边上屏）；
           //   小文件/渐进失败回退原两级策略（URL 直连 → 字节加载），行为完全兼容
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark);
         case 'spz':
           // ★ .spz 也走渐进骨架（2026-09-24）：SPZ=整文件 gzip，浏览器可边下边解压，
           //   positions 块在最前 → 毫秒级轮廓先上屏；失败回退原两级策略
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark);
         case 'rad':
           return await this.loadSplatBinary(url, onProgress, 'rad');
         case 'ksplat':
@@ -171,10 +195,16 @@ export class ModelLoader {
           // ★ 两种形态统一先走自解码管线（loadSogsFullSplat，含骨架先行），
           //   失败回退 Spark 原生路径（PCSOGSZIP 魔数识别 / PCSOGS 显式 fileType）
           if (this.isSogBundle(url)) {
-            return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
+            return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
           }
           console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用 SogsSplat 自解码加载');
-          return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal);
+          // ★★ 与 .sog ZIP 路径**对齐**（2026-09-27 修「假立体小盒子」在流式路径复现）：
+          //   此前流式分支只透传 7 个参数，把 getViewport / onMeansBBox 丢在半路 ⇒
+          //     ① 无起点取景（ZIP 路径靠 onMeansBBox 在解包后立刻把相机放到 meta 包围盒）
+          //     ② 无闭环定标（getViewport 缺失 → 密度上限永不定标）
+          //   两者叠加 = 骨架第一帧就在**错误机位/错误密度**上，用户看到的就是
+          //   「稀疏的立体框架/小盒子，且固定不动」。ZIP 路径早就修过，流式路径漏了。
+          return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
         case 'glb':
         case 'gltf':
           // GLB加载失败时自动回退到ZIP/OBJ检测
@@ -192,6 +222,8 @@ export class ModelLoader {
               onStage: options?.onStage,
               outlineFirst: options?.outlineFirst,
               signal: options?.signal,
+              // ★ 第四层色彩高斯填充水位（2026-09-26 四层管线对齐）
+              onWatermark: options?.onWatermark,
             });
             onProgress?.({ progress: 100, stage: 'rendering' });
             console.log('✅ PLY 高斯渐进加载完成（骨架已无缝衔接退场）');
@@ -332,6 +364,7 @@ export class ModelLoader {
     onStage?: (msg: string) => void,
     outlineFirst?: boolean,
     signal?: AbortSignal,
+    onWatermark?: (n: number) => void,
   ): Promise<LoadResult> {
     try {
       onProgress?.({ progress: 0, stage: 'initializing' });
@@ -345,6 +378,8 @@ export class ModelLoader {
         outlineFirst,
         fileType: format === 'splat' ? SplatFileType.SPLAT : SplatFileType.SPZ,
         signal,
+        // ★ 第四层色彩高斯填充水位（2026-09-26 四层管线对齐）：HUD 计数真源
+        onWatermark,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log(`✅ .${format} 渐进加载完成（骨架已无缝衔接退场）`);
@@ -372,6 +407,11 @@ export class ModelLoader {
     onStage?: (msg: string) => void,
     outlineFirst?: boolean,
     signal?: AbortSignal,
+    onWatermark?: (n: number) => void,
+    /** ★★ 视口提供者（2026-09-27）：透传给 SOG 加载器做真实覆盖率门控（统一标准） */
+    getViewport?: () => { camera: unknown; width: number; height: number } | null,
+    /** ★★ ZIP 包内 meta 起点取景回调（2026-09-27）：透传，薄膜第一帧即正确机位 */
+    onMeansBBox?: (mins: number[], maxs: number[]) => void,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
     let localSkeleton: SkeletonLike | null = null;
@@ -387,6 +427,11 @@ export class ModelLoader {
         onStage,
         outlineFirst,
         signal,
+        onWatermark,
+        // ★ 统一轮廓标准：视口透传（真实投影覆盖率门控；不传则该格式不做实测）
+        ...(getViewport ? { getViewport: getViewport as unknown as () => { camera: THREE.Camera; width: number; height: number } | null } : {}),
+        // ★★ ZIP 起点取景回调透传（2026-09-27「假立体小盒子」修复）
+        ...(onMeansBBox ? { onMeansBBox } : {}),
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       return { model: model as unknown as SplatMesh, format: 'sog' };
@@ -434,6 +479,11 @@ export class ModelLoader {
     onStage?: (msg: string) => void,
     outlineFirst?: boolean,
     signal?: AbortSignal,
+    onWatermark?: (n: number) => void,
+    /** ★★ 视口提供者（2026-09-27 与 loadSog 对齐）：真实覆盖率门控 / 密度上限定标 */
+    getViewport?: () => { camera: unknown; width: number; height: number } | null,
+    /** ★★ meta 起点取景回调（2026-09-27 与 loadSog 对齐）：薄膜第一帧即正确机位 */
+    onMeansBBox?: (mins: number[], maxs: number[]) => void,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
     /** 本方法内已挂出的骨架（两条路径共用的退场/清理责任方） */
@@ -451,6 +501,10 @@ export class ModelLoader {
         onStage,
         outlineFirst,
         signal,
+        onWatermark,
+        // ★ 与 .sog ZIP 分支同款透传（2026-09-27）：缺这两项 ⇒ 无起点取景 + 无闭环定标
+        ...(getViewport ? { getViewport: getViewport as unknown as () => { camera: THREE.Camera; width: number; height: number } | null } : {}),
+        ...(onMeansBBox ? { onMeansBBox } : {}),
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log('🌊 SOGS 目录自解码加载成功（含骨架先行）');

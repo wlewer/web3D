@@ -3,8 +3,13 @@
  *
  * ★ 夹具直接在内存构造二进制 PLY（与 OpenSplat/3DGS 导出格式同构），
  *   验证「边下边解析」管线的数据正确性——这是渐进加载的地基，公式错一处全链偏移。
+ *
+ * @vitest-environment jsdom
+ *   hold 释放（releaseHeld）与后台追帧依赖 document/visibilitychange/rAF（真实浏览器
+ *   API，2026-09-26 后台冻结修复引入），Node 环境没有 document → 该组用例假失败。
+ *   用 jsdom 环境如实模拟浏览器，而不是给生产代码加环境分支。
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
 import {
   PointCloudSkeleton,
@@ -13,11 +18,21 @@ import {
   VoxelSet,
   DepthEdgeDetector,
   buildBitReversePerm,
+  calibrateSkeletonPointSize,
+  getSkeletonDotTuning,
+  setSkeletonDotTuning,
+  DEFAULT_SKELETON_DOT_TUNING,
   FILL_EDGE_SIZE,
+  DUST_COLOR_LINEAR,
   SILH_EDGE_SIZE,
+  SILH_INTERIOR_SIZE,
   SILH_INTERIOR_SHADE,
   parsePlyLayout,
   splatLayout,
+  patchPointSizeShader,
+  orderSlotsBySize,
+  buildSizeBuckets,
+  SIZE_BUCKET_ORDER,
 } from './pointCloudSkeleton';
 
 /** 构造 3 顶点二进制小端 PLY（x/y/z float + f_dc_0..2 float，24B/点） */
@@ -142,10 +157,19 @@ describe('PointCloudSkeleton（增量解析）', () => {
     expect(sk.parsedCount).toBe(0);
   });
 
-  it('points 材质为彩色模式（有 f_dc 字段时）', () => {
+  it('★ 三层定稿：L1 薄膜色底座 + L2 可染真实色（顶点色开启）', () => {
     const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
     const sk = new PointCloudSkeleton(layout);
-    expect((sk.points.material as THREE.PointsMaterial).vertexColors).toBe(true);
+    const mat = sk.points.material as THREE.PointsMaterial;
+    // 2026-09-26 三层定稿（用户定稿）：①白色颗粒薄膜 → ②彩色颗粒填充 → ③真高斯接管。
+    // 底座必须是薄膜色（薄膜通道不写真实色），顶点色通道开启以便填充期染色。
+    expect(mat.vertexColors).toBe(true);
+    const col = sk.points.geometry.getAttribute('color');
+    expect(col).toBeDefined();
+    const buf = (col as THREE.BufferAttribute).array as Float32Array;
+    expect(buf[0]).toBeCloseTo(DUST_COLOR_LINEAR[0], 5);
+    expect(buf[1]).toBeCloseTo(DUST_COLOR_LINEAR[1], 5);
+    expect(buf[2]).toBeCloseTo(DUST_COLOR_LINEAR[2], 5);
   });
 });
 
@@ -183,24 +207,39 @@ describe('PointCloudSkeleton（轮廓采样 reveal）', () => {
 
 describe('PointCloudSkeleton（轮廓先行 hold）', () => {
   /**
-   * 同步 raf stub + 假时钟（2026-09-25 写实填充节奏阀配套）：
-   * releaseHeld 现按 WRITE_FILL_MS(4s) 节奏渐进 reveal——同步递归 + 恒定时钟会
-   * target=0 无限递归爆栈。这里每次 rAF 推进 500ms 假时间 → 数帧内走完节奏收尾。
+   * rAF stub + 假时钟（2026-09-25 写实填充节奏阀配套；2026-09-26 闭环收口改为「显式驱动」）：
+   * releaseHeld 现为**按 WRITE_FILL_MS(4s) 节奏渐进 reveal**——每个 step 只放行「时间比例
+   * 内的点」，且不再同步递归自调度（新增 setInterval 兜底 + visibilitychange 追帧）。
+   * 故测试须显式驱动帧：pump() 每帧推进 500ms 假时间，直到节奏收尾（5~9 帧走完 4s）。
    */
-  function stubRaf(): () => void {
+  function stubRaf(): { restore: () => void; pump: (frames?: number) => number } {
     const originalRaf = globalThis.requestAnimationFrame;
     const originalNow = performance.now.bind(performance);
     let fake = originalNow();
     performance.now = () => (fake += 500);
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 0; }) as typeof requestAnimationFrame;
-    return () => {
-      globalThis.requestAnimationFrame = originalRaf;
-      performance.now = originalNow;
+    let pending: FrameRequestCallback | null = null;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { pending = cb; return 0; }) as typeof requestAnimationFrame;
+    const pump = (frames = 40): number => {
+      let n = 0;
+      while (n < frames && pending) {
+        const cb = pending;
+        pending = null;
+        cb(0);
+        n += 1;
+      }
+      return n;
+    };
+    return {
+      pump,
+      restore: () => {
+        globalThis.requestAnimationFrame = originalRaf;
+        performance.now = originalNow;
+      },
     };
   }
 
-  it('hold 期间顺序流只解析不上屏；释放后积压点批量补显示（数据不丢）', () => {
-    const restore = stubRaf();
+  it('hold 期间顺序流只解析不上屏；释放后按节奏渐进补显示（数据不丢、非瞬间铺满）', () => {
+    const raf = stubRaf();
     try {
       const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
       const sk = new PointCloudSkeleton(layout);
@@ -210,15 +249,20 @@ describe('PointCloudSkeleton（轮廓先行 hold）', () => {
       expect(sk.parsedCount).toBe(3);                       // 解析照常
       expect(sk.points.geometry.drawRange.count).toBe(0);   // 显示被 hold
       expect(sk.getBBox().max.y).toBeCloseTo(2.0);          // bbox 照常增长（供取景）
-      sk.setHoldSequence(false);                            // 释放 → 积压点批量补 reveal
-      expect(sk.points.geometry.drawRange.count).toBe(3);
+      sk.setHoldSequence(false);                            // 释放 → 启动写实填充节奏阀
+      raf.pump(1);
+      const early = sk.points.geometry.drawRange.count;
+      expect(early).toBeGreaterThan(0);
+      expect(early).toBeLessThan(3);                        // ★ 一帧不满 = 「过程可感知」回归保护
+      raf.pump();                                           // 节奏走完
+      expect(sk.points.geometry.drawRange.count).toBe(3);   // 积压点全部补齐（数据不丢）
     } finally {
-      restore();
+      raf.restore();
     }
   });
 
   it('轮廓采样不受 hold 影响：剪影阶段画面独占给采样点', () => {
-    const restore = stubRaf();
+    const raf = stubRaf();
     try {
       const layout = parsePlyLayout(makePly()) as Exclude<ReturnType<typeof parsePlyLayout>, 'pending' | null>;
       const sk = new PointCloudSkeleton(layout);
@@ -231,11 +275,12 @@ describe('PointCloudSkeleton（轮廓先行 hold）', () => {
       sk.pushBytes(bytes.subarray(layout.dataStart));       // 顺序流仍被 hold
       sk.finalize();
       expect(sk.points.geometry.drawRange.count).toBe(1);
-      sk.setHoldSequence(false);                            // 释放 → 补齐其余点（无重复）
-      expect(sk.points.geometry.drawRange.count).toBe(3);
+      sk.setHoldSequence(false);                            // 释放 → 按节奏补齐其余点
+      raf.pump();
+      expect(sk.points.geometry.drawRange.count).toBe(3);    // 无重复、无遗漏
       expect(sk.parsedCount).toBe(3);
     } finally {
-      restore();
+      raf.restore();
     }
   });
 });
@@ -427,6 +472,48 @@ describe('VoxelSet —— 剪影体素去重', () => {
       expect(v.tryAdmitTiered(i * 0.01, i * 0.01, i * 0.01, 0)).toBe(true);
     }
   });
+
+  // ★★ 配额准入（2026-09-25 四轮：剪影第二遍加密）——每粗格至多 quota 点，跨格均匀
+  it('tryAdmitQuota 单格配额封顶、quota≤0 全拒', () => {
+    const v = new VoxelSet();
+    v.startQuota(72);
+    // 全部挤进粗格 (0,0,0)：quota=72 → 恰好放行 72 个
+    let admitted = 0;
+    for (let i = 0; i < 200; i += 1) {
+      if (v.tryAdmitQuota(i * 0.001, 0.002, 0.003, 1)) admitted += 1;
+    }
+    expect(admitted).toBe(72);
+    // 邻近另一粗格 (1,0,0)：不受前一格影响
+    expect(v.tryAdmitQuota(1.5, 0.1, 0.1, 1)).toBe(true);
+    // 配额逐轮翻倍续扫：同一实例 cnt 累计，提升后可再进（不重复 admit）
+    v.startQuota(144);
+    expect(v.tryAdmitQuota(0.5, 0.1, 0.1, 1)).toBe(true);
+    const v0 = new VoxelSet();
+    v0.startQuota(0);
+    expect(v0.tryAdmitQuota(0.5, 0.1, 0.1, 1)).toBe(false);   // quota≤0
+    expect(v0.tryAdmitQuota(0.5, 0.1, 0.1, 0)).toBe(true);    // cell≤0 旁路
+  });
+
+  it('tryAdmitQuota 跨格均匀：两格同配额互不挤占，coarseCount 对账', () => {
+    const tiered = new VoxelSet();
+    // 模拟第一遍分级准入：两格各 8 点（满员）
+    for (const ox of [0, 10]) {
+      for (const x of [0.05, 0.55]) for (const y of [0.05, 0.55]) for (const z of [0.05, 0.55]) {
+        expect(tiered.tryAdmitTiered(ox + x, y, z, 1)).toBe(true);
+      }
+    }
+    expect(tiered.coarseCount).toBe(2);
+    // 第二遍配额加密（独立实例）：quota=4/格 → 两格各 4 个新点，互不挤占
+    const q = new VoxelSet();
+    q.startQuota(4);
+    let c0 = 0, c1 = 0;
+    for (let i = 0; i < 20; i += 1) {
+      if (q.tryAdmitQuota(i * 0.01, 0.02, 0.03, 1)) c0 += 1;
+      if (q.tryAdmitQuota(10 + i * 0.01, 0.02, 0.03, 1)) c1 += 1;
+    }
+    expect(c0).toBe(4);
+    expect(c1).toBe(4);
+  });
 });
 
 /**
@@ -561,6 +648,26 @@ describe('DepthEdgeDetector —— 屏幕空间深度边缘（视角无关轮廓
   });
 });
 
+describe('calibrateSkeletonPointSize —— 点径定标尺度不变（2026-09-25 伊娃马赛克定案）', () => {
+  it('点径恒 = 对角线×sizeCoef，无世界单位地板（小坐标系模型不再被抬升）', () => {
+    // ★ 断言绑「真源系数」而非字面量（2026-09-26）：系数是观感标定量，会被基准图标定调整
+    //   （0.0058 → 0.0045），写死字面量会让「合法调参」变成假失败。不变的是**尺度不变性**。
+    const k = DEFAULT_SKELETON_DOT_TUNING.sizeCoef;
+    // 伊娃：denseBBox 对角线 0.264；旧 Math.max(0.01,…) 地板曾抬到 0.01 = 6.5×，
+    // hold 放大后投影 65px 被 uMaxPtPx 全员钳到顶格 = 均匀大圆盘马赛克。回归：定标与尺度无关。
+    expect(calibrateSkeletonPointSize(0.264)).toBeCloseTo(0.264 * k, 12);
+    // 西红柿首富 diag=36.99：地板本就不生效，行为不变（对照基准）
+    expect(calibrateSkeletonPointSize(36.987)).toBeCloseTo(36.987 * k, 12);
+    // 香港科技大学 diag=1.322：旧地板中招 1.3×，现回归设计值
+    expect(calibrateSkeletonPointSize(1.322)).toBeCloseTo(1.322 * k, 12);
+  });
+
+  it('零/退化对角线不产生 0 点径（亚像素由 uMinPtPx 屏幕空间兜底）', () => {
+    expect(calibrateSkeletonPointSize(0)).toBeGreaterThan(0);
+    expect(calibrateSkeletonPointSize(-1)).toBeGreaterThan(0);
+  });
+});
+
 describe('逐点结构样式（aPtSize/aPtShade）', () => {
   it('SogSkeleton.markStructure 写入对应样式，未标记点保持中性', () => {
     const sk = new SogSkeleton(4, new Float32Array(12), new Float32Array(12));
@@ -571,7 +678,10 @@ describe('逐点结构样式（aPtSize/aPtShade）', () => {
     const shade = geom.getAttribute('aPtShade').array as Float32Array;
     expect(size[1]).toBeCloseTo(SILH_EDGE_SIZE);
     expect(shade[1]).toBe(1);
-    expect(size[2]).toBeLessThan(1);
+    // ★ 断言对「真源常量」而非字面量 1（2026-09-26 闭环收口）：内部点尺寸曾被调参到
+    //   1.0（= 中性值），写死 `< 1` 会让调参即假失败；真正的不变量是「内部 < 边缘」。
+    expect(size[2]).toBeCloseTo(SILH_INTERIOR_SIZE);
+    expect(size[2]).toBeLessThan(SILH_EDGE_SIZE);
     expect(shade[2]).toBeCloseTo(SILH_INTERIOR_SHADE);
     expect(size[0]).toBe(1);   // 未标记 = 中性
     expect(shade[0]).toBe(1);
@@ -654,5 +764,251 @@ describe('refreshDepthEdges 终态停扫', () => {
     sk.refreshDepthEdges!(mkCamera(), true);
     expect(sk.totalCount).toBe(4);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** ★ 点径调参（2026-09-25 伊娃马赛克）：参数必须逐模型自适应 + 可动态调，禁止统一硬编码 */
+describe('骨架点径：逐模型自适应 + 动态调参', () => {
+  // ★ 模块级单例是真源：每个用例必须还原默认，否则污染其它用例
+  afterEach(() => {
+    setSkeletonDotTuning(DEFAULT_SKELETON_DOT_TUNING);
+  });
+
+  it('点径与模型坐标系尺度成正比（伊娃 0.264 / 西红柿 36.99 同一比例）', () => {
+    const eva = calibrateSkeletonPointSize(0.264);      // 伊娃：小坐标系模型
+    const tomato = calibrateSkeletonPointSize(36.99);   // 西红柿首富：大场景
+    expect(eva / 0.264).toBeCloseTo(tomato / 36.99, 12);
+    // ★ 旧地板 Math.max(0.01, …) 会把伊娃抬到 0.01（6.5×）→ 全员顶格钳制 = 马赛克瓷砖
+    expect(eva).toBeLessThan(0.01);
+    expect(eva).toBeCloseTo(0.264 * DEFAULT_SKELETON_DOT_TUNING.sizeCoef, 8);
+  });
+
+  it('改定标系数 → 已定标骨架按新系数重算（无需重载模型）', () => {
+    const positions = new Float32Array([1, 2, 3, -1, 0, 1, 0.5, -2, 4]);
+    const sk = new SogSkeleton(3, positions, new Float32Array(9).fill(0.5));
+    sk.reveal(3);
+    const mat = sk.points.material as THREE.PointsMaterial;
+    const diag = sk.getBBox().getSize(new THREE.Vector3()).length();
+    const base = calibrateSkeletonPointSize(diag);
+    expect(mat.size).toBeCloseTo(base, 10);
+
+    // ★ 系数翻倍从真源推导（勿写死字面量：观感标定会调 sizeCoef，写死即假失败）
+    setSkeletonDotTuning({ sizeCoef: DEFAULT_SKELETON_DOT_TUNING.sizeCoef * 2 });
+    expect(mat.size).toBeCloseTo(base * 2, 10);   // ★ 注册表广播到在册骨架
+    sk.disposeNow();
+  });
+
+  it('整体增益直接作用于世界点径（面板滑块首选微调手段）', () => {
+    const positions = new Float32Array([1, 2, 3, -1, 0, 1, 0.5, -2, 4]);
+    const sk = new SogSkeleton(3, positions, new Float32Array(9).fill(0.5));
+    sk.reveal(3);
+    const mat = sk.points.material as THREE.PointsMaterial;
+    const base = mat.size;
+
+    setSkeletonDotTuning({ gain: 2.5 });
+    expect(getSkeletonDotTuning().gain).toBe(2.5);
+    expect(mat.size).toBeCloseTo(base * 2.5, 10);
+    setSkeletonDotTuning({ gain: 0.4 });
+    expect(mat.size).toBeCloseTo(base * 0.4, 10);
+    sk.disposeNow();
+  });
+
+  it('非法调参被夹到安全域（maxPx≥1 / minPx≥0.25 / gain>0）', () => {
+    setSkeletonDotTuning({ maxPx: 0, minPx: 0, gain: 0 });
+    const t = getSkeletonDotTuning();
+    expect(t.maxPx).toBeGreaterThanOrEqual(1);
+    expect(t.minPx).toBeGreaterThanOrEqual(0.25);
+    expect(t.gain).toBeGreaterThan(0);
+  });
+
+  it('dispose 后的骨架不再参与调参广播（无泄漏、无副作用）', () => {
+    const positions = new Float32Array([1, 2, 3, -1, 0, 1, 0.5, -2, 4]);
+    const sk = new SogSkeleton(3, positions, new Float32Array(9).fill(0.5));
+    sk.reveal(3);
+    const mat = sk.points.material as THREE.PointsMaterial;
+    sk.disposeNow();
+    expect(() => setSkeletonDotTuning({ gain: 3 })).not.toThrow();
+    expect(sk.isDisposed).toBe(true);
+    expect(mat.size).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * ★★ 点径钳制注入位置（2026-09-26 巨盘回归定案）
+ * 「钳制必须在 sizeAttenuation 之后」曾被写反（v3 在 `gl_PointSize = size;` 处先
+ * clamp 下限 1.25px，再被引擎乘 scale/-z≈150 ⇒ 投影出 ~190px 巨盘，面板拖 minPx
+ * 画面按 150 倍同步放大 = 用户体感「参数不管用」）。这里用 three 真实模板做文本断言，
+ * 锁死顺序，防止再被「想当然改回」。
+ */
+describe('点径钳制注入位置（铁律）', () => {
+  /** three 0.180.0 points.glsl.js 顶点模板（与本工程 three 版本一致） */
+  const THREE_POINTS_VERT = `
+uniform float size;
+uniform float scale;
+#include <common>
+void main() {
+  #include <begin_vertex>
+  #include <project_vertex>
+  gl_PointSize = size;
+  #ifdef USE_SIZEATTENUATION
+    bool isPerspective = isPerspectiveMatrix( projectionMatrix );
+    if ( isPerspective ) gl_PointSize *= ( scale / - mvPosition.z );
+  #endif
+  #include <logdepthbuf_vertex>
+}
+`;
+
+  it('sizeAttenuation 开启：钳制出现在衰减行之后（★顺序反了就是巨盘）', () => {
+    const vs = patchPointSizeShader(THREE_POINTS_VERT);
+    const iAtten = vs.indexOf('gl_PointSize *= ( scale / - mvPosition.z )');
+    const iClamp = vs.indexOf('gl_PointSize = clamp( gl_PointSize');
+    expect(iAtten).toBeGreaterThan(-1);
+    expect(iClamp).toBeGreaterThan(-1);
+    expect(iClamp).toBeGreaterThan(iAtten);
+  });
+
+  it('钳制只注入一次（重复注入会把点径二次压回上限）', () => {
+    const vs = patchPointSizeShader(THREE_POINTS_VERT);
+    expect(vs.match(/gl_PointSize = clamp\( gl_PointSize/g)).toHaveLength(1);
+  });
+
+  it('逐点尺寸/明暗沿用 aPtSize，明暗赋值只一处', () => {
+    const vs = patchPointSizeShader(THREE_POINTS_VERT);
+    expect(vs).toContain('gl_PointSize = size * aPtSize;');
+    expect(vs).toContain('vPtShade = aPtShade;');
+    expect(vs.match(/vPtShade = aPtShade/g)).toHaveLength(1);
+  });
+
+  it('逐点属性/钳制 uniform 已声明', () => {
+    const vs = patchPointSizeShader(THREE_POINTS_VERT);
+    expect(vs).toContain('attribute float aPtSize;');
+    expect(vs).toContain('attribute float aPtShade;');
+    expect(vs).toContain('uniform float uMinPtPx;');
+    expect(vs).toContain('uniform float uMaxPtPx;');
+  });
+
+  it('兜底：无 sizeAttenuation 分支时钳制仍生效（logdepthbuf 之前）', () => {
+    const noAtten = THREE_POINTS_VERT.replace(
+      '#ifdef USE_SIZEATTENUATION\n    bool isPerspective = isPerspectiveMatrix( projectionMatrix );\n    if ( isPerspective ) gl_PointSize *= ( scale / - mvPosition.z );\n  #endif\n',
+      '',
+    );
+    expect(noAtten).not.toContain('gl_PointSize *= ( scale / - mvPosition.z )');
+    const vs = patchPointSizeShader(noAtten);
+    expect((vs.match(/gl_PointSize = clamp\( gl_PointSize/g) ?? []).length).toBe(1);
+    expect(vs.indexOf('gl_PointSize = clamp( gl_PointSize')).toBeLessThan(
+      vs.indexOf('#include <logdepthbuf_vertex>'),
+    );
+  });
+});
+
+// ═══ 渐现写入序不变量（2026-09-26 安全机制：管线改动后此组必须全绿）═══
+// 背景：其域沙发「满屏漂浮 blob」= 显示序破坏了隐含约束。本组把约束显式锁死——
+// 任何改动 orderSlotsBySize / buildSizeBuckets 破坏 I1~I4 任一条，此处立即红。
+describe('渐现写入序不变量 orderSlotsBySize/buildSizeBuckets', () => {
+  /** 伪随机（mulberry32，确定性） */
+  const rng = (seed: number) => () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it('I1 双射：输出是 0..n-1 的排列（无重无漏）', () => {
+    const rand = rng(42);
+    const n = 10_000;
+    const morton = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) morton[i] = i;
+    // 简单打乱成「某种输入序」（函数不假设输入是排列也成立，但用排列更贴近真实）
+    for (let i = n - 1; i > 0; i -= 1) {
+      const j = Math.floor(rand() * (i + 1));
+      const t = morton[i]; morton[i] = morton[j]; morton[j] = t;
+    }
+    const bkt = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) bkt[i] = Math.floor(rand() * 64);
+    const out = orderSlotsBySize(morton, bkt);
+    const seen = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) {
+      expect(out[i]).toBeLessThan(n);
+      expect(seen[out[i]]).toBe(0);
+      seen[out[i]] = 1;
+    }
+  });
+
+  it('I2 桶序单调：沿输出序的桶秩（中位扩散序）非降', () => {
+    const rand = rng(7);
+    const n = 10_000;
+    const morton = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) morton[i] = i;
+    const bkt = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) bkt[i] = Math.floor(rand() * 64);
+    const rank = new Uint8Array(64);
+    for (let k = 0; k < 64; k += 1) rank[SIZE_BUCKET_ORDER[k]] = k;
+    const out = orderSlotsBySize(morton, bkt);
+    let prev = -1;
+    for (let s = 0; s < n; s += 1) {
+      const r = rank[bkt[out[s]]];
+      expect(r).toBeGreaterThanOrEqual(prev);
+      prev = r;
+    }
+  });
+
+  it('I5 中位最先：输出首点必为中位桶 32；前 1/8 全部落在中位 ±4 桶', () => {
+    // v1 尺寸升序的实测教训：小颗粒独占前 2/3 进度、主体表面缺席（浏览器截图定案）。
+    // 中位交错必须保证：任意早期进度已覆盖「中位附近尺寸带 × 全空间」。
+    const rand = rng(99);
+    const n = 20_000;
+    const morton = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) morton[i] = i;
+    for (let i = n - 1; i > 0; i -= 1) { const j = Math.floor(rand() * (i + 1)); const t = morton[i]; morton[i] = morton[j]; morton[j] = t; }
+    const bkt = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) bkt[i] = Math.floor(rand() * 64);
+    const out = orderSlotsBySize(morton, bkt);
+    expect(bkt[out[0]]).toBe(32);                       // 首点 = 中位桶
+    let maxDev = 0;
+    for (let s = 0; s < n / 8; s += 1) maxDev = Math.max(maxDev, Math.abs(bkt[out[s]] - 32));
+    expect(maxDev).toBeLessThanOrEqual(4);              // 前 1/8 桶号距中位 ≤4
+    expect(bkt[out[n - 1]]).toBe(0);                    // 最小桶（0）殿后
+  });
+
+  it('I3 桶内保序：同桶内相对次序与输入一致（空间均匀不丢）', () => {
+    const n = 5_000;
+    const morton = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) morton[i] = i;
+    // 交替两桶：同桶内的点应保持输入次序
+    const bkt = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) bkt[i] = i % 2 === 0 ? 3 : 40;
+    const out = orderSlotsBySize(morton, bkt);
+    let prevEven = -2;
+    let prevOdd = -2;
+    for (let s = 0; s < n; s += 1) {
+      const p = out[s];
+      if (p % 2 === 0) {
+        expect(p).toBeGreaterThan(prevEven);
+        prevEven = p;
+      } else {
+        expect(p).toBeGreaterThan(prevOdd);
+        prevOdd = p;
+      }
+    }
+  });
+
+  it('I4 恒等：全部同桶时输出 = 输入；buildSizeBuckets 全同值恒 0 桶', () => {
+    const n = 1_000;
+    const morton = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) morton[i] = (i * 7919) % n;
+    const bkt = new Uint8Array(n);   // 全 0
+    const out = orderSlotsBySize(morton, bkt);
+    for (let i = 0; i < n; i += 1) expect(out[i]).toBe(morton[i]);
+    const lgs = new Float32Array(n).fill(-3.2);
+    const built = buildSizeBuckets(lgs);
+    for (let i = 0; i < n; i += 1) expect(built[i]).toBe(0);
+  });
+
+  it('buildSizeBuckets：最小→0 桶、最大→63 桶、均匀分布在 64 桶内', () => {
+    const lgs = new Float32Array([0, 1, 2, 3, 4, 5, 6, 7]);
+    const bkt = buildSizeBuckets(lgs);
+    expect(bkt[0]).toBe(0);
+    expect(bkt[7]).toBe(63);
+    for (let i = 0; i < 8; i += 1) expect(bkt[i]).toBeLessThanOrEqual(63);
   });
 });

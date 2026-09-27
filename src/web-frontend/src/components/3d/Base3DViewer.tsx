@@ -1131,6 +1131,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             setProgress(Math.min(90, Math.max(10, p)));
           },
           onSkeleton: handleSkeleton,
+          // ★★ 视口提供者（2026-09-27 统一轮廓标准）：生产链路必须接，否则覆盖率门控
+          //   在生产环境退化为"不测量"（demo 接了、生产没接 = 两个环境判据不同）。
+          getViewport: () => {
+            const cam = cameraRef.current;
+            const el = rendererRef.current?.domElement;
+            const w = el?.width ?? 0;
+            const h = el?.height ?? 0;
+            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+          },
         });
         splat = prog.model as SplatMesh;
         // ★ 骨架早取景后：完整盒与早取景盒相近 → 跳过下方二次取景（避免相机跳变）；

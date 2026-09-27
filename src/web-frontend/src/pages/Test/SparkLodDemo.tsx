@@ -16,7 +16,98 @@ import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';
 import { ModelLoader } from '../../components/3d/engines/ModelLoader';
 import { parseCameraConfig } from '../../utils/cameraParams';
-import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike } from '../../components/3d/utils/pointCloudSkeleton';
+import {
+  animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike,
+  getSkeletonDotTuning, setSkeletonDotTuning, DEFAULT_SKELETON_DOT_TUNING,
+  getProgressiveSpeed, setProgressiveSpeed, DEFAULT_PROGRESSIVE_SPEED, fillBatchSize,
+} from '../../components/3d/utils/pointCloudSkeleton';
+
+/**
+ * ★ 点径调参持久化（作用域 = 本 demo 页生命周期，2026-09-26 定稿）：
+ * dotTuning/progressiveSpeed 是模块级单例、生产查看器只读不写——demo 必须在卸载时
+ * 还原出厂值（见下方 cleanup effect），否则调参值残留会作用于同标签页后续打开的
+ * 生产加载。localStorage 记忆仅供 demo 自己回读。
+ */
+const DOT_TUNE_STORAGE_KEY = 'wb:skel-dot-tuning';
+/**
+ * ★ 滑块安全域（2026-09-26 第二次收紧）：历史上滑块可拖到破坏性最低值并被 localStorage
+ * 永久记住 → 剪影亚像素隐身 =「黑屏消失」（用户实测：0.001×0.5增益×1.6倍率 =
+ * 设计点径的 1/23，投影像素压到下限再乘暗部系数 → 肉眼不可见）。
+ * 下限原则：**最小值组合也必须清晰可见**（0.0029×0.75 = 设计值 37%，hold 期投影 ≥4px）；
+ * holdScale 下限 = 2.0 实测定稿值（1.6 曾实测剪影偏稀，禁止回落）；
+ * minPx 下限 = 1.25（亚像素兜底真源，再低点云消失）。
+ * 低于下限的值剪影必然碎裂/隐身，直接不许拖到——下限即安全域。
+ */
+const DOT_SAFE_DOMAIN = {
+  // ★ 安全域必须与 DEFAULT_SKELETON_DOT_TUNING 同步（2026-09-26 修真实缺陷）：
+  //   观感重定标后（holdScale 2.0→1.1、maxPx 20→2.5、minPx 1.25→1.0）安全域未跟着改，
+  //   结果「默认值落在滑块范围之外」→ 面板显示 A、滑块只能表达 B，且坏值自愈逻辑会
+  //   把默认配置判为越界丢弃。★ 改 DEFAULT 必须同步改这里（下限 ≤ 默认 ≤ 上限）。
+  sizeCoef: [0.0025, 0.012],
+  holdScale: [1.0, 3.0],
+  gain: [0.75, 3.0],
+  maxPx: [1.5, 24],
+  minPx: [0.75, 3],
+} as const;
+
+function loadStoredDotTuning(): Partial<typeof DEFAULT_SKELETON_DOT_TUNING> {
+  try {
+    const raw = localStorage.getItem(DOT_TUNE_STORAGE_KEY);
+    if (!raw) return {};
+    const p = JSON.parse(raw) as Record<string, unknown>;
+    // ★ 坏值自愈：任一字段越出安全域（含旧版脏数据/NaN）= 整份不可信，丢弃回默认
+    for (const k of Object.keys(DEFAULT_SKELETON_DOT_TUNING) as Array<keyof typeof DEFAULT_SKELETON_DOT_TUNING>) {
+      const v = p[k];
+      const [lo, hi] = DOT_SAFE_DOMAIN[k];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+        localStorage.removeItem(DOT_TUNE_STORAGE_KEY);
+        return {};
+      }
+    }
+    return p as Partial<typeof DEFAULT_SKELETON_DOT_TUNING>;
+  } catch { return {}; }
+}
+
+/** 滑块行（紧凑、读数齐全——用户调参不看代码就能定位马赛克/糊屏） */
+/** 「?」提示图标（悬停显示完整说明；避免说明文字跨行占空间——用户 09-26 要求） */
+function HintIcon({ tip }: { tip: string }) {
+  return (
+    <span
+      title={tip}
+      style={{
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        width: 13, height: 13, marginLeft: 4, borderRadius: '50%', flex: '0 0 13px',
+        border: '1px solid #2a2f42', background: '#0f1119', color: '#8a90a3',
+        fontSize: 9, lineHeight: 1, cursor: 'help', userSelect: 'none',
+      }}
+    >?</span>
+  );
+}
+
+function DotSlider(props: {
+  label: string; value: number; min: number; max: number; step: number;
+  text: string; hint: string;
+  onChange: (v: number) => void;
+}) {
+  const { label, value, min, max, step, text, hint, onChange } = props;
+  return (
+    <div style={{ marginBottom: 7 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 2 }}>
+        <span style={{ color: '#a7adc0', display: 'inline-flex', alignItems: 'center' }}>
+          {label}
+          <HintIcon tip={hint} />
+        </span>
+        <span style={{ color: '#5b7cfa', fontFamily: 'ui-monospace, monospace' }}>{text}</span>
+      </div>
+      <input
+        type="range" min={min} max={max} step={step} value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        title={hint}
+        style={{ width: '100%', accentColor: '#5b7cfa' }}
+      />
+    </div>
+  );
+}
 
 /** 预设素材（走 /models 代理 → 根 models/；从小到大覆盖典型场景）。
  *  ★ flip180：预设文件没有库记录，此标记 = 套用 viewer26 无配置兜底（Z 轴 180°，
@@ -128,6 +219,8 @@ export default function SparkLodDemo() {
   const skeletonRef = useRef<SkeletonLike | null>(null);
   /** ★ 翻转计数（测试态：只影响当前画布对象，不写数据库/模型库） */
   const flipCountRef = useRef(0);
+  /** ★ 点径读数日志只打一次（换模型重置：loadModel 开头复位） */
+  const dotLoggedRef = useRef(false);
   /** ★ 当前模型的数据库方向校正（renderConfig.modelTransform）：骨架与泼溅都要应用同一变换 */
   const baseTransformRef = useRef<{ rotation: [number, number, number]; position: [number, number, number]; scale: number } | null>(null);
   /** ★ 重新加载按钮的参数记忆：库模型点击时存下镜头+方向校正，重载不丢（丢了又会倒立） */
@@ -160,6 +253,64 @@ export default function SparkLodDemo() {
    * SOG/meta.json 走自解码管线，解码阶段天然分批渐进（两种观感合一），无需选择。
    */
   const [outlineFirst, setOutlineFirst] = useState(true);
+  /** ★ 骨架点径调参（逐模型自动定标 + 手动微调；滑块即时生效，不重载模型） */
+  const [dot, setDot] = useState(() => ({ ...DEFAULT_SKELETON_DOT_TUNING, ...loadStoredDotTuning() }));
+  /** ★ 点径实测读数：当前模型的密集盒对角线 → 世界点径 → 屏幕投影像素 */
+  const [dotRead, setDotRead] = useState<{ diag: number; world: number; px: number } | null>(null);
+  /** ★ 左右面板收缩（2026-09-26 用户要求）：收起后画布占满全宽，方便整体看渲染效果 */
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  /**
+   * ★ 真源回读（「面板不管用」的侦探工具）：模块真源 = setSkeletonDotTuning 实际落地的
+   * 值（可能被上层按模型自适应覆盖）。与面板滑块状态对账——不一致即说明有代码在面板
+   * 之外改了参数，画面表现与滑块对不上号时先看这里，而不是怀疑滑块链路坏掉。
+   */
+  const effectiveDot = getSkeletonDotTuning();
+  const dotMismatch = (['sizeCoef', 'holdScale', 'maxPx', 'minPx', 'gain'] as const).filter(
+    (k) => Math.abs(effectiveDot[k] - dot[k]) > 1e-9,
+  );
+
+  // ──★ 加载速度倍率（2026-09-26 用户「让速度可控」）：只压时间轴，不动任何画质参数。
+  //   生效后【下一次加载】开始生效（回放/实测：速度改变会同步作用于切片步长与渐现窗口）。
+  const SPEED_STORAGE_KEY = 'wb:progressive-speed';
+  const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
+  const [speed, setSpeed] = useState<number>(() => {
+    const raw = Number(localStorage.getItem(SPEED_STORAGE_KEY));
+    return SPEED_OPTIONS.includes(raw as (typeof SPEED_OPTIONS)[number]) ? raw : DEFAULT_PROGRESSIVE_SPEED;
+  });
+  const applySpeed = useCallback((v: number) => {
+    setSpeed(v);
+    setProgressiveSpeed(v);
+    try { localStorage.setItem(SPEED_STORAGE_KEY, String(v)); } catch { /* 隐私模式忽略 */ }
+  }, []);
+  useEffect(() => {
+    const raw = Number(localStorage.getItem(SPEED_STORAGE_KEY));
+    if (SPEED_OPTIONS.includes(raw as (typeof SPEED_OPTIONS)[number])) setProgressiveSpeed(raw);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const applyDot = useCallback((patch: Partial<typeof dot>) => {
+    setDot((prev) => {
+      const next = { ...prev, ...patch };
+      setSkeletonDotTuning(next);
+      try { localStorage.setItem(DOT_TUNE_STORAGE_KEY, JSON.stringify(next)); } catch { /* 隐私模式忽略 */ }
+      return next;
+    });
+  }, []);
+
+  /** ★ 挂载同步：面板状态（含 localStorage 记忆值）立刻生效为模块真源——
+   *  否则「面板显示 A、实际生效 B」不一致，用户看到的效果和参数对不上号 */
+  useEffect(() => {
+    setSkeletonDotTuning(dot);
+    // 只在挂载时同步一次（此后滑块 onChange 已经实时双向同步）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // ★★ 卸载还原出厂值（2026-09-26 修 P0 泄漏）：单例真源若残留 demo 调参值，
+  //   用户离开本页后同标签页打开的生产查看器（Base3DViewer → loadGaussianProgressive）
+  //   会读到 demo 的点径/速度。挂载恢复记忆值 → 卸载还原默认 = 作用域严格限定本页。
+  useEffect((): (() => void) => (): void => {
+    setSkeletonDotTuning(DEFAULT_SKELETON_DOT_TUNING);
+    setProgressiveSpeed(DEFAULT_PROGRESSIVE_SPEED);
+  }, []);
 
   // 拉取模型库（公开接口免鉴权；只留高斯族 + glb，点选即测。
   // ★ 拉满两页：接口 page_size 上限 100，库超过 100 条时单页会漏模型）
@@ -257,6 +408,11 @@ export default function SparkLodDemo() {
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x0d0f16);
       sceneRef.current = scene;
+      // ★ 调试出口（测试页专用）：控制台排查渲染层——scene 遍历 / 相机位置 / 骨架材质读数
+      (window as unknown as { __wbDebug: unknown }).__wbDebug = {
+        getScene: () => sceneRef.current,
+        getCamera: () => cameraRef.current,
+      };
 
       // ★ 网格格式（GLB/GLTF/STL/OBJ）灯光（2026-09-25 质量审计修复）：此前场景只有背景色、
       //   无任何光源 → 这类用 MeshStandardMaterial 的模型渲染成全黑（"格式没法加载处理"假象）。
@@ -320,9 +476,14 @@ export default function SparkLodDemo() {
         renderer.setSize(mount.clientWidth, mount.clientHeight);
       };
       window.addEventListener('resize', onResize);
+      // ★ 容器尺寸观察（2026-09-26 面板收缩配套）：收起/展开面板只改容器宽度、
+      //   window 尺寸不变 → window resize 不触发，画布会留在旧尺寸。ResizeObserver 补位。
+      const panelRo = new ResizeObserver(() => onResize());
+      panelRo.observe(mount);
 
       cleanupScene = () => {
         window.removeEventListener('resize', onResize);
+        panelRo.disconnect();
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
         cancelAnimationFrame(rafRef.current);
         controls.dispose();
@@ -386,6 +547,12 @@ export default function SparkLodDemo() {
     }
     skeletonRef.current?.disposeNow();
     skeletonRef.current = null;
+    // ★ 禁止清扫场景根上的 _SparkRenderer（2026-09-26 回归撤销）：那不是「残留」，
+    //   而是本组件挂载时创建的常驻泼溅渲染体（scene.add(spark)，sparkRef 持有）。
+    //   按类名摘除它 ⇒ 泼溅接管后无人渲染 SplatMesh ⇒ 加载完成黑屏（FPS 正常、
+    //   readPixels 全黑、场景根无渲染体，实测定位）。「加载期巨盘」的真凶是骨架
+    //   着色器把 minPx 钳制写在 sizeAttenuation 之前（pointCloudSkeleton v4 已修），
+    //   幽灵渲染体属误判。切换模型 dispose SplatMesh 即可，Spark 会自行跳过已释放数据。
   }, []);
 
   /** ★ 用实时包围盒取景。平坦场景自动抬仰角。 */
@@ -428,6 +595,9 @@ export default function SparkLodDemo() {
     pivotRef.current.copy(fit.modelCenter);   // 翻转枢轴 = 视觉中心
     const s = box.getSize(new THREE.Vector3());
     log(`${tag}：尺寸 (${s.x.toFixed(2)}, ${s.y.toFixed(2)}, ${s.z.toFixed(2)})，中心 (${fit.modelCenter.x.toFixed(2)}, ${fit.modelCenter.y.toFixed(2)}, ${fit.modelCenter.z.toFixed(2)})`);
+    // ★ console 镜像（2026-09-27）：e2e harness 只收 console 不收页面日志面板——
+    //   取景次数/落点轨迹进 harness 日志，「相机俯冲/二次飞行」类问题不用猜。
+    console.info(`[FIT] ${tag} size=(${s.x.toFixed(1)},${s.y.toFixed(1)},${s.z.toFixed(1)}) center=(${fit.modelCenter.x.toFixed(1)},${fit.modelCenter.y.toFixed(1)},${fit.modelCenter.z.toFixed(1)}) cam=(${fit.cameraPosition.x.toFixed(1)},${fit.cameraPosition.y.toFixed(1)},${fit.cameraPosition.z.toFixed(1)})`);
   }, [log]);
 
   /** 加载模型：共享渐进管线（与主链路同源）→ 骨架先行 → 泼溅接管。
@@ -443,6 +613,7 @@ export default function SparkLodDemo() {
     const signal = ac.signal;
     clearAll();
     flipCountRef.current = 0;   // ★ 加载新模型即复位翻转（调试态不跨模型残留，避免"每个模型都歪"的误读）
+    dotLoggedRef.current = false;   // ★ 点径读数随模型换届（每模型重新报一次自适应值）
     setSplatCount(null);
     setLoading(true);
     setProgress(0);
@@ -488,6 +659,14 @@ export default function SparkLodDemo() {
     try {
       let lastBox: THREE.Box3 | null = null;
       let earlyFitBox: THREE.Box3 | null = null;
+      // ★★ 密集盒精化一次性开关（2026-09-27 floater 取景修复）：
+      //   起点取景用的 means 盒包含离群 floater splat（西红柿 means 盒对角线 ~37 vs
+      //   密集盒 ~13）→ 按 means 取景相机偏远、floater 泼溅挂在相机与场景之间，
+      //   渐现期糊满屏（终态模糊特写实证）。精化时机 = 密集盒【收敛稳定】后
+      //   （剪影点里 floater 份额被体素去重放大，过早的密集盒仍被撑大——实测
+      //   西红柿 30% 填充时 915 单位 vs 真实 ~13；填充点把 floater 稀释到 2% 分位
+      //   以下盒子才可信）。稳定后、泼溅上屏前完成飞行 → 无模糊窗口。
+      let denseFitRefined = false;
       /**
        * 骨架生命周期：创建→挂场景（同翻转态）；null=无缝衔接开始仅清引用。
        * ★ skeletonUsed 必须在这里置位（2026-09-25）：此前只在 ply/splat/spz 分支从
@@ -503,6 +682,7 @@ export default function SparkLodDemo() {
           // ★ 库机位权威（2026-09-25 定稿）：有机位就**永不**二次取景/尺度校验——
           //   室内机位（距焦点几米）被比值校验误杀推到墙外 = 「萎缩一坨」的元凶。
           //   机位不对的模型在展厅里重新拍摄即可（数据修复，非代码魔法）。
+          //   ★ 密集盒取景是泼溅期的正确机位（floater 已剔除）——退场校验保留。
           if (!cameraOverrideRef.current && lastBox && !lastBox.isEmpty() && (!earlyFitBox || !boxesSimilar(earlyFitBox, lastBox))) {
             void fitCameraToBox(lastBox, '自动取景（完整盒）');
           }
@@ -520,7 +700,10 @@ export default function SparkLodDemo() {
           // ★ 盒变换到世界系（骨架已应用 modelTransform，取景/机位校验必须用世界盒——与 Base3DViewer 同源）
           sk.points.updateMatrixWorld(true);
           lastBox = sk.getDenseBBox().clone().applyMatrix4(sk.points.matrixWorld);   // ★ 密集盒：离群 floaters 不参与取景/机位校验
-          setSplatCount(sk.parsedCount);
+          // ★ 计数交接守卫（2026-09-26）：泼溅接管后（splatRef 已就位）骨架轮询必须停写
+          //   计数——骨架 parsedCount（如 89.7万）会周期性覆盖渐现水位（onWatermark 直供），
+          //   HUD 表现为「89.7万 → 157万 → 掉回 89.7万」反复倒车（浏览器采样实锤）。
+          if (!splatRef.current) setSplatCount(sk.parsedCount);
           if (cameraOverrideRef.current) {
             // ★ 库机位权威：不做任何尺度校验/重拟合（2026-09-25 定稿，见骨架退场注释）
             return;
@@ -529,9 +712,55 @@ export default function SparkLodDemo() {
           if (!earlyFitBox && sk.parsedCount >= need && !lastBox.isEmpty()) {
             earlyFitBox = lastBox.clone();
             void fitCameraToBox(earlyFitBox, '骨架自动取景');
+          } else if (earlyFitBox && !denseFitRefined && !lastBox.isEmpty()) {
+            // ★★ 剪影密集盒精化（2026-09-27 floater 取景修复，r8 定稿）：
+            //   时机 = 剪影上屏后的【首个轮询拍点】——SOG 轮廓先行模式下剪影前
+            //   parsedCount 恒为 0，首个非零拍点 = 剪影刚上屏（时机天然精确，
+            //   不需要平台/水位启发式——r5 的假平台（缓存落盘窗口）、r6 的 60% 水位
+            //   都被实测证伪）。剪影密集盒剔除 floater：
+            //   · 诚实文件（means 盒≈真域）：boxesSimilar → 零飞行，无扰动；
+            //   · 谎报文件（西红柿 meta 盒 24 单位 vs 真域 ~480，起点取景=云内机位，
+            //     近处尘点被衰减成白亮大点、均亮 208/薄膜带状）：一次性飞到剪影
+            //     密集盒机位，薄膜全程在正确机位呈现全模型微尘。
+            //   退场「完整盒」取景保留作最终校正（填充稀释 floater 后盒子更紧）。
+            denseFitRefined = true;
+            if (!boxesSimilar(earlyFitBox, lastBox)) {
+              earlyFitBox = lastBox.clone();
+              void fitCameraToBox(earlyFitBox, '剪影密集盒取景（剔除 floater）');
+            }
+          }
+          // ★ 本模型生效点径读数落日志（每个模型的自适应值一眼可见，不必猜参数）
+          if (!dotLoggedRef.current) {
+            const world = (sk.points.material as THREE.PointsMaterial).size;
+            const d = lastBox.getSize(new THREE.Vector3()).length();
+            log(`📏 点径自适应：密集盒对角线 ${d.toFixed(3)} → 世界点径 ${world.toExponential(2)}（系数 1/${Math.round(1 / dot.sizeCoef)}，增益 ×${dot.gain.toFixed(2)}）`);
+            dotLoggedRef.current = true;
           }
         }, 250);
       };
+
+      // ★ 起点取景（2026-09-26「大像素窗口」定案）：meta.json 自带 means.mins/maxs，
+      //   加载起点（骨架还没解出 30% 时）就能拿到包围盒把相机放对——消灭此前
+      //   「默认近机位 + 泼溅渐进」糊满屏大圆盘的头 7~10s。库机位权威规则不破：
+      //   有 cameraOverride（库模型带机位）时不抢。取景失败静默跳过，不阻塞加载。
+      if (!cameraOverrideRef.current && /meta\.json(?:$|\?)/i.test(targetUrl)) {
+        try {
+          const r = await fetch(targetUrl, { signal });
+          if (r.ok && seq === loadSeqRef.current) {
+            const meta = await r.json();
+            const mins = meta?.means?.mins;
+            const maxs = meta?.means?.maxs;
+            if (Array.isArray(mins) && Array.isArray(maxs) && mins.length === 3 && maxs.length === 3) {
+              const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
+              if (!box.isEmpty()) {
+                await fitCameraToBox(box, '起点取景（meta 包围盒）');
+                earlyFitBox = box;   // ★ 占住早取景位：骨架 30% 轮询不再「从零」取景（防坐标二次跳变）
+                // ★ means 盒含 floater，密集盒精化可在 30% 轮询时一次性接管（见 denseFitRefined）
+              }
+            }
+          }
+        } catch { /* 起点取景失败不阻塞加载；后续骨架早取景兜底 */ }
+      }
 
       // ★ 闭环路由（2026-09-24 修复 SOG 黑屏）：loadGaussianProgressive 只认 PLY/.splat/.spz
       //   （定长字节布局可边下边解）；其余格式（.sog 包/meta.json 流式/rad/ksplat/glb）必须走
@@ -552,6 +781,14 @@ export default function SparkLodDemo() {
           },
           outlineFirst,   // ★ 渐进模式：先轮廓骨架 / 直接渐进写实
           fileType: /\.splat$/i.test(targetUrl) ? (SplatFileType.SPLAT as never) : undefined,
+          // ★★ 视口提供者（2026-09-27「真达标」）：把当前相机 + 画布尺寸交给加载器，
+          //   供「彩色填充 ≥80% 覆盖率」的**真实屏幕投影实测**门控（不再靠面积估算）。
+          getViewport: () => {
+            const cam = cameraRef.current;
+            const w = rendererRef.current?.domElement?.width ?? 0;
+            const h = rendererRef.current?.domElement?.height ?? 0;
+            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+          },
           signal,
         });
         skeletonUsed = r.skeletonUsed || skeletonUsed;
@@ -563,10 +800,41 @@ export default function SparkLodDemo() {
         }, undefined, {
           onSkeleton: handleSkeleton,
           outlineFirst,   // ★ 渐进模式对 SOG/meta.json 同样生效（抽样剪影先行/纯顺序加密）
+          // ★★ 视口提供者（2026-09-27 统一标准）：SOG/meta.json 也要做真实覆盖率门控，
+          //   否则「四个格式同一套判据」在这条路径上缺失（此前只有 PLY 接了）。
+          getViewport: () => {
+            const cam = cameraRef.current;
+            const w = rendererRef.current?.domElement?.width ?? 0;
+            const h = rendererRef.current?.domElement?.height ?? 0;
+            const r = cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+            // ★ 诊断探针（2026-09-27）：闭环定标是否拿到视口，直接决定密度上限能否定标
+            (window as unknown as Record<string, unknown>).__wbVpProbe = {
+              hasCam: !!cam, hasRenderer: !!rendererRef.current, w, h, ok: !!r,
+              at: Math.round(performance.now()),
+            };
+            return r;
+          },
           // ★ SOGS 自解码阶段直通页面日志（ZIP 解包/解码/打包全程可见）
           onStage: (msg) => {
             if (seq !== loadSeqRef.current) return;
             log(`⏳ ${msg}`);
+          },
+          // ★★ ZIP 包内 meta 起点取景（2026-09-27「假立体小盒子」修复）：与上方
+          //   meta.json 起点取景（718 行）同语义——ZIP 的 meta 在包内，解包即回调；
+          //   早取景盒占位后骨架 30% 轮询不再二次取景（防坐标跳变）。库机位权威不破。
+          onMeansBBox: (mins, maxs) => {
+            if (seq !== loadSeqRef.current || cameraOverrideRef.current || earlyFitBox) return;
+            const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
+            if (!box.isEmpty()) {
+              earlyFitBox = box;
+              void fitCameraToBox(box, '起点取景（SOG 包内 meta）');
+            }
+          },
+          // ★ 渐现水位直连 HUD 计数（2026-09-26）：packed.getNumSplats() 会被 Spark
+          //   排序器回写污染（实测 89.7万→139万→倒退 89.7万 乱跳），轮询只作兜底
+          onWatermark: (n) => {
+            if (seq !== loadSeqRef.current) return;
+            if (n > 1) setSplatCount(n);
           },
           signal,
         })).model;
@@ -589,10 +857,14 @@ export default function SparkLodDemo() {
       //   UI 计数会定格 0.0万，填充再热闹计数也不动（用户观感 = 卡住/断续）。
       //   250ms 轮询直读 getNumSplats()，与骨架轮询同节奏；切模型时随 splatRef 换届自停。
       if (packed?.getNumSplats) {
+        // ★ 单调锁存（2026-09-26）：getNumSplats() 会被 Spark 排序器回写污染（实测
+        //   89.7万→139.1万→倒退 89.7万），渐现期计数只升不降；渐现主水位由
+        //   onWatermark 回调直供，此处轮询仅作无回调路径（PLY/SPZ 等）的兜底。
+        let lastN = packedCount;
         const iv = window.setInterval(() => {
           if (splatRef.current !== splat) { window.clearInterval(iv); return; }
           const n = packed.getNumSplats?.() ?? 0;
-          if (n > 1) setSplatCount(n);
+          if (n > lastN) { lastN = n; setSplatCount(n); }
         }, 250);
       }
       if (packedCount > 1) setSplatCount(packedCount);
@@ -637,6 +909,33 @@ export default function SparkLodDemo() {
   // ★ WebGL 崩溃自动恢复的桥接（场景 effect 通过 ref 调用最新加载器，避免依赖循环）
   loadModelRef.current = loadModel;
 
+  /** ★ 点径读数轮询（400ms）：把「自适应算出来的值」变成可见数字，参数不再靠猜 */
+  useEffect(() => {
+    const iv = window.setInterval(() => {
+      const sk = skeletonRef.current;
+      const cam = cameraRef.current;
+      const canvas = rendererRef.current?.domElement;
+      if (!sk || !cam || !canvas) return;
+      const box = sk.getDenseBBox();
+      if (box.isEmpty()) return;
+      const world = (sk.points.material as THREE.PointsMaterial).size;
+      const dist = Math.max(1e-6, cam.position.distanceTo(box.getCenter(new THREE.Vector3())));
+      const h = canvas.clientHeight || 600;
+      // ★ 调试出口：相机位置镜像（判定「填充期上半 / 终态下半」是取景变了还是模型位移）
+      ((window as unknown as { __wbCam?: Record<string, unknown> }).__wbCam ??= {});
+      const wc = (window as unknown as { __wbCam: Record<string, unknown> }).__wbCam;
+      wc.pos = [+cam.position.x.toFixed(2), +cam.position.y.toFixed(2), +cam.position.z.toFixed(2)];
+      wc.fov = cam.fov;
+      // ★ 探针出口：pointCloudSkeleton 的骨架渲染快照（window.__wbFill.viz / __wbSkSnap）
+      //   要拿相机回算「已上屏点的屏幕投影栅格」，故在此镜像相机对象。
+      (window as unknown as { __wbCamObj?: unknown }).__wbCamObj = cam;
+      // ★ 世界点径 → 屏幕像素（sizeAttenuation 公式反解）：clamp 前的原始投影尺寸
+      const px = (world / (2 * dist * Math.tan((cam.fov * Math.PI) / 360))) * h;
+      setDotRead({ diag: box.getSize(new THREE.Vector3()).length(), world, px });
+    }, 400);
+    return () => window.clearInterval(iv);
+  }, []);
+
   /** 首次自动加载默认预设（★ StrictMode 双执行守卫：didInitRef 只放行一次，清理函数不重置） */
   const didInitRef = useRef(false);
   useEffect(() => {
@@ -651,16 +950,27 @@ export default function SparkLodDemo() {
 
   return (
     <div style={{ display: 'flex', height: '100vh', background: '#0d0f16', color: '#dfe3ee', fontFamily: 'ui-sans-serif, system-ui' }}>
-      {/* 控制栏 */}
+      {/* 控制栏（可收缩：收起后画布占满全宽，方便整体查看渲染效果） */}
+      {leftOpen ? (
       <div style={{ width: 320, flex: '0 0 320px', padding: 16, overflowY: 'auto', borderRight: '1px solid #232738' }}>
-        <h2 style={{ fontSize: 16, margin: '0 0 4px' }}>Spark 2.x 渐进加载验证 Demo</h2>
-        <p style={{ fontSize: 11, color: '#8a90a3', margin: '0 0 12px' }}>
-          「骨架轮廓 → 点云写实 → 无缝衔接」：Range 采样先出全模型剪影，顺序流持续充实写实；
-          泼溅就绪后长过渡融合（无切换模型感）。PLY/.splat/.spz/meta.json(SOG) 全格式骨架先行。
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, margin: '0 0 4px' }}>
+          <h2 style={{ fontSize: 16, margin: 0 }}>Spark 2.x 渐进加载验证 Demo</h2>
+          <button
+            onClick={() => setLeftOpen(false)}
+            title="收起控制面板（整体查看渲染效果）"
+            style={{ flex: '0 0 auto', width: 22, height: 22, borderRadius: 5, border: '1px solid #2a2f42', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, lineHeight: 1 }}
+          >‹</button>
+        </div>
+        <p style={{ fontSize: 11, color: '#8a90a3', margin: '0 0 12px', display: 'flex', alignItems: 'center' }}>
+          骨架轮廓 → 点云写实 → 无缝衔接
+          <HintIcon tip="Range 采样先出全模型剪影，顺序流持续充实写实；泼溅就绪后长过渡融合（无切换模型感）。PLY/.splat/.spz/meta.json(SOG) 全格式骨架先行。" />
         </p>
 
         <div style={{ fontSize: 12, marginBottom: 10 }}>
-          <div style={{ color: '#8a90a3', marginBottom: 4 }}>渐进模式（PLY/.splat/.spz/SOG/meta.json 全格式生效）</div>
+          <div style={{ color: '#8a90a3', marginBottom: 4, display: 'flex', alignItems: 'center' }}>
+            渐进模式
+            <HintIcon tip="PLY/.splat/.spz/SOG/meta.json 全格式生效：轮廓骨架=先出全模型稀疏剪影再写实充实；逐渐写实=跳过剪影，点云按序逐渐显现" />
+          </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               onClick={() => setOutlineFirst(true)}
@@ -688,32 +998,137 @@ export default function SparkLodDemo() {
         </div>
 
         <div style={{ fontSize: 12, marginBottom: 10 }}>
-          <div style={{ color: '#8a90a3', marginBottom: 4 }}>预设素材（/models 代理）</div>
-          {PRESETS.map((p) => (
-            <button
-              key={p.url}
-              onClick={() => {
-                setUrl(p.url);
-                // ★ camCfg 一律传 undefined（2026-09-25 代码审查修复）：预设没有库镜头参数，
-                //   若沿用 lastLoadArgsRef 会串入"上一次点的库模型"的机位——看小猫却用大场景机位。
-                //   方向校正仍按预设自身的 flip180（预设文件无库记录，套 viewer26 兜底）。
-                void loadModel(p.url, undefined, p.flip180 ? DEFAULT_GAUSSIAN_FLIP : null);
-              }}
-              style={{
-                display: 'block', width: '100%', textAlign: 'left', marginBottom: 6, padding: '6px 10px',
-                borderRadius: 6, border: url === p.url ? '1px solid #5b7cfa' : '1px solid #2a2f42',
-                background: url === p.url ? 'rgba(91,124,250,.14)' : '#161927', color: '#dfe3ee', cursor: 'pointer',
-              }}
-            >
-              {p.label} <span style={{ color: '#8a90a3', fontSize: 11 }}>({p.size})</span>
-            </button>
-          ))}
+          <div style={{ color: '#8a90a3', marginBottom: 4, display: 'flex', alignItems: 'center' }}>
+            加载速度
+            <HintIcon tip="只压缩时间轴，画质/点径/最终写实形态完全不变。1×=原始节奏；2×、4×=步数变少、每步更粗、整体更快；0.5×=过程更细腻、用时翻倍。不适用于已在途的加载" />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}>
+            {SPEED_OPTIONS.map((s) => (
+              <button
+                key={s}
+                onClick={() => applySpeed(s)}
+                title={`${s}×：${s === 1 ? '原始节奏' : `${s > 1 ? '更快' : '更慢'}（用时约 ${s > 1 ? '÷' : '×'}${1 / s}）`}`}
+                style={{
+                  padding: '6px 4px', borderRadius: 6, cursor: 'pointer', fontSize: 12,
+                  border: Math.abs(speed - s) < 1e-6 ? '1px solid #5b7cfa' : '1px solid #2a2f42',
+                  background: Math.abs(speed - s) < 1e-6 ? 'rgba(91,124,250,.14)' : '#161927', color: '#dfe3ee',
+                }}
+              >{s}×</button>
+            ))}
+          </div>
+          <div style={{ fontSize: 10, color: '#8a90a3', marginTop: 5, lineHeight: 1.5 }}>
+            生效：{getProgressiveSpeed()}× · 写实步长 {fillBatchSize().toLocaleString()} 点/步
+            {Math.abs(speed - getProgressiveSpeed()) > 1e-9 && '（切到该档后下次加载生效）'}
+          </div>
+        </div>
+
+        <div style={{ fontSize: 12, marginBottom: 10 }}>
+          <div style={{ color: '#8a90a3', marginBottom: 4, display: 'flex', alignItems: 'center' }}>
+            预设素材
+            <HintIcon tip="走 /models 代理 → 根 models/ 目录；按钮两列排布节省纵向空间（悬停可看完整地址与大小）" />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            {PRESETS.map((p) => (
+              <button
+                key={p.url}
+                onClick={() => {
+                  setUrl(p.url);
+                  // ★ camCfg 一律传 undefined（2026-09-25 代码审查修复）：预设没有库镜头参数，
+                  //   若沿用 lastLoadArgsRef 会串入"上一次点的库模型"的机位——看小猫却用大场景机位。
+                  //   方向校正仍按预设自身的 flip180（预设文件无库记录，套 viewer26 兜底）。
+                  void loadModel(p.url, undefined, p.flip180 ? DEFAULT_GAUSSIAN_FLIP : null);
+                }}
+                title={`${p.url}（${p.size}）`}
+                style={{
+                  textAlign: 'left', padding: '6px 8px',
+                  borderRadius: 6, border: url === p.url ? '1px solid #5b7cfa' : '1px solid #2a2f42',
+                  background: url === p.url ? 'rgba(91,124,250,.14)' : '#161927', color: '#dfe3ee', cursor: 'pointer',
+                  fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           <input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="或输入任意 /models/xxx.ply"
             style={{ width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '6px 8px', borderRadius: 6, border: '1px solid #2a2f42', background: '#161927', color: '#dfe3ee', fontSize: 12 }}
           />
+        </div>
+
+        {/* ★ 骨架点径调参（2026-09-25）：同一套参数对不同模型观感天差地别——
+            默认全部按「模型密集盒对角线」现算（尺度不变），滑块只做人工微调，即时生效 */}
+        <div style={{ fontSize: 12, marginBottom: 12, padding: 10, background: '#161927', borderRadius: 8, border: '1px solid #2a2f42' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <span style={{ color: '#dfe3ee', fontWeight: 600 }}>骨架点径（自适应 + 微调）</span>
+            <HintIcon tip="这些滑块只作用于骨架剪影层（加载前段）；写实泼溅层由模型数据驱动、不随滑块变化。加载完成后骨架已退场，此时拖滑块画面不会再变——属正常而非失控" />
+            <button
+              onClick={() => {
+                setDot({ ...DEFAULT_SKELETON_DOT_TUNING });
+                setSkeletonDotTuning(DEFAULT_SKELETON_DOT_TUNING);
+                try { localStorage.removeItem(DOT_TUNE_STORAGE_KEY); } catch { /* ignore */ }
+                log('↺ 点径已恢复默认（全部按模型对角线自适应）');
+              }}
+              style={{ padding: '3px 8px', borderRadius: 5, cursor: 'pointer', fontSize: 11, border: '1px solid #2a2f42', background: '#0f1119', color: '#8a90a3' }}
+            >
+              恢复默认
+            </button>
+          </div>
+          <div style={{ fontSize: 10, color: '#6b7183', lineHeight: 1.6, marginBottom: 8 }}>
+            生效值：1/{Math.round(1 / effectiveDot.sizeCoef)} 对角线 · ×{effectiveDot.holdScale.toFixed(1)} · ×{effectiveDot.gain.toFixed(2)} · px[{effectiveDot.minPx}~{effectiveDot.maxPx}]
+            {dotMismatch.length > 0 && (
+              <span style={{ color: '#f59e0b' }}>{` ⚠ 与滑块不一致（被其他代码覆盖：${dotMismatch.join('、')}）`}</span>
+            )}
+          </div>
+          {/*
+            ★ 面板审计（2026-09-26）：「定标系数 sizeCoef」已从面板移除。
+            最终点径 = 模型密集盒对角线 × sizeCoef × gain —— 它与「整体增益」在数学上
+            完全等价（都是最终尺寸的纯乘数），两个滑块做同一件事会互相干扰、且调参者
+            分不清该动哪个；sizeCoef 是「换模型自动换值」的自适应量，不该手调。
+            ⇒ 保留为内建常量（DEFAULT_SKELETON_DOT_TUNING），面板只留「整体增益」。
+          */}
+          <DotSlider
+            label="剪影期倍率（薄膜层）" value={dot.holdScale}
+            min={DOT_SAFE_DOMAIN.holdScale[0]} max={DOT_SAFE_DOMAIN.holdScale[1]} step={0.1}
+            text={`×${dot.holdScale.toFixed(1)}`}
+            hint="仅作用于第一层「白色薄膜」（hold 期）：值越大薄膜越连续（像一层膜），越小颗粒越分明。1.1 = 基准图标定值（2.0 会把颗粒糊成亮面，实测 grain 从 0.22 掉到 0.11）"
+            onChange={(holdScale) => applyDot({ holdScale })}
+          />
+          <DotSlider
+            label="整体增益" value={dot.gain}
+            min={DOT_SAFE_DOMAIN.gain[0]} max={DOT_SAFE_DOMAIN.gain[1]} step={0.05}
+            text={`×${dot.gain.toFixed(2)}`}
+            hint="在自适应结果上整体放大/缩小（微调首选，不重定标即刻生效）。低于 0.75 剪影不可见"
+            onChange={(gain) => applyDot({ gain })}
+          />
+          <DotSlider
+            label="屏幕最大像素（颗粒粗细主控）" value={dot.maxPx}
+            min={DOT_SAFE_DOMAIN.maxPx[0]} max={DOT_SAFE_DOMAIN.maxPx[1]} step={0.5}
+            text={`${dot.maxPx} px`}
+            hint="★ 颗粒感主控：近景点径被这个值钳死。2.5 = 基准图标定（细颗粒，grain 0.22）；调到 8 以上会糊成「马赛克亮面」（grain 掉到 0.1 以下），只应在远景看不见点时上调"
+            onChange={(maxPx) => applyDot({ maxPx })}
+          />
+          <DotSlider
+            label="屏幕最小像素" value={dot.minPx}
+            min={DOT_SAFE_DOMAIN.minPx[0]} max={DOT_SAFE_DOMAIN.minPx[1]} step={0.05}
+            text={`${dot.minPx} px`}
+            hint="拉远兜底：点小于此值时强制可见（小模型/远景防点云消失）。1.0 = 单像素可见下限，再低点云消失"
+            onChange={(minPx) => applyDot({ minPx })}
+          />
+          <div style={{ fontSize: 10, color: '#6b7183', lineHeight: 1.6, marginTop: 4 }}>
+            ⚠ 近景若被「屏幕最大像素」钳死，调「整体增益」会看不出变化——先加大最大像素，
+            再用增益微调；远景则相反（先调最小像素/增益）。
+          </div>
+          <div style={{ fontSize: 10, color: '#6b7183', lineHeight: 1.6, marginTop: 6 }}>
+            {dotRead
+              ? <>本模型：密集盒对角线 <span style={{ color: '#a7adc0' }}>{dotRead.diag.toFixed(3)}</span>
+                  → 世界点径 <span style={{ color: '#a7adc0' }}>{dotRead.world.toExponential(2)}</span>
+                  （当前机位投影 ≈ <span style={{ color: dotRead.px > dot.maxPx ? '#f87171' : '#4ade80' }}>{dotRead.px.toFixed(1)} px</span>
+                  ，钳制 {dot.minPx}~{dot.maxPx} px）</>
+              : '加载模型后显示本模型的生效点径读数'}
+          </div>
         </div>
 
         {/* ★ 进度条（用户要求）：下载/构建阶段可视化 */}
@@ -767,6 +1182,13 @@ export default function SparkLodDemo() {
           ))}
         </div>
       </div>
+      ) : (
+        <button
+          onClick={() => setLeftOpen(true)}
+          title="展开控制面板"
+          style={{ width: 24, flex: '0 0 24px', padding: 0, border: 'none', borderRight: '1px solid #232738', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, writingMode: 'vertical-rl', letterSpacing: 2 }}
+        >控制面板 ›</button>
+      )}
 
       {/* 画布 */}
       <div ref={mountRef} style={{ flex: 1, minWidth: 0, position: 'relative' }} />
@@ -796,10 +1218,18 @@ export default function SparkLodDemo() {
         </div>
       )}
 
-      {/* ★ 模型库面板（对标标注编辑器右侧模型数据栏）：随时点选不同格式模型测渲染体验 */}
+      {/* ★ 模型库面板（可收缩：收起后画布占满全宽） */}
+      {rightOpen ? (
       <div style={{ width: 252, flex: '0 0 252px', padding: 12, overflowY: 'auto', borderLeft: '1px solid #232738' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-          模型库 <span style={{ color: '#8a90a3', fontSize: 11, fontWeight: 400 }}>（点击加载测试）</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>
+            模型库 <span style={{ color: '#8a90a3', fontSize: 11, fontWeight: 400 }}>（点击加载测试）</span>
+          </div>
+          <button
+            onClick={() => setRightOpen(false)}
+            title="收起模型库面板（整体查看渲染效果）"
+            style={{ flex: '0 0 auto', width: 22, height: 22, borderRadius: 5, border: '1px solid #2a2f42', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, lineHeight: 1 }}
+          >›</button>
         </div>
         {libModels.length === 0 && (
           <div style={{ fontSize: 11, color: '#8a90a3' }}>库为空或接口不可达（可左侧手输 URL）</div>
@@ -865,6 +1295,13 @@ export default function SparkLodDemo() {
           })}
         </div>
       </div>
+      ) : (
+        <button
+          onClick={() => setRightOpen(true)}
+          title="展开模型库面板"
+          style={{ width: 24, flex: '0 0 24px', padding: 0, border: 'none', borderLeft: '1px solid #232738', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, writingMode: 'vertical-rl', letterSpacing: 2 }}
+        >‹ 模型库</button>
+      )}
     </div>
   );
 }
