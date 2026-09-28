@@ -16,6 +16,7 @@ import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';
 import { ModelLoader } from '../../components/3d/engines/ModelLoader';
 import { parseCameraConfig } from '../../utils/cameraParams';
+import { detectDeviceProfile } from '../../components/3d/utils/deviceProfile';
 import {
   animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike,
   getSkeletonDotTuning, setSkeletonDotTuning, DEFAULT_SKELETON_DOT_TUNING,
@@ -257,9 +258,12 @@ export default function SparkLodDemo() {
   const [dot, setDot] = useState(() => ({ ...DEFAULT_SKELETON_DOT_TUNING, ...loadStoredDotTuning() }));
   /** ★ 点径实测读数：当前模型的密集盒对角线 → 世界点径 → 屏幕投影像素 */
   const [dotRead, setDotRead] = useState<{ diag: number; world: number; px: number } | null>(null);
-  /** ★ 左右面板收缩（2026-09-26 用户要求）：收起后画布占满全宽，方便整体看渲染效果 */
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  /** ★ 左右面板收缩（2026-09-26 用户要求）：收起后画布占满全宽，方便整体看渲染效果
+   *  ★ 手机端适配（2026-09-28）：窄视口（<760px）默认折叠两侧——否则 320px 控制栏 +
+   *     250px 模型库把画布挤成 0 宽（实测 clientWidth=0，四层画面完全不可见）。
+   *     折叠后仍可经边缘 ‹/› 按钮展开（既有交互不变）。 */
+  const [leftOpen, setLeftOpen] = useState(() => !detectDeviceProfile().isNarrow);
+  const [rightOpen, setRightOpen] = useState(() => !detectDeviceProfile().isNarrow);
   /**
    * ★ 真源回读（「面板不管用」的侦探工具）：模块真源 = setSkeletonDotTuning 实际落地的
    * 值（可能被上层按模型自适应覆盖）。与面板滑块状态对账——不一致即说明有代码在面板
@@ -345,9 +349,15 @@ export default function SparkLodDemo() {
     const initScene = (): boolean => {
       cleanupScene();
       // ★ WebGL 上下文防护：连续加载大泼溅后浏览器可能拒绝新上下文（上限/GPU 崩溃恢复期）
+      // ★ 手机端降配（2026-09-28）：对齐 Base3DViewer 既有约定——coarse pointer 关 MSAA /
+      //   low-power 供电 / DPR 封顶 1.5。桌面行为完全不变（antialias:true · 2.5）。
+      const profile = detectDeviceProfile();
       let renderer: THREE.WebGLRenderer;
       try {
-        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer = new THREE.WebGLRenderer({
+          antialias: profile.antialias,
+          powerPreference: profile.powerPreference,
+        });
       } catch {
         try {
           renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -360,7 +370,8 @@ export default function SparkLodDemo() {
       //   此前 demo 曝光用 three 默认 1.0（Base3DViewer=0.7），高光占比大的航拍大场景
       //   在 demo 里整体泛白/雾感，被误判为「渐进管线改了色调」——是渲染参数没对齐，
       //   不是数据被处理。桌面 DPR 封顶也从 2 提到 2.5（4K/Retina 低密度发糊）。
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+      //   手机端封顶 1.5（2026-09-28）：DPR 2.625 全开 = 后备缓冲 ×6.9 像素，手机 GPU 扛不住。
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.maxDpr));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.NoToneMapping;
       renderer.toneMappingExposure = 0.7;
