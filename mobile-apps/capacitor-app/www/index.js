@@ -90055,6 +90055,14 @@ const initXr = (global) => {
  */
 const loadGsplat = async (app, config, progressCallback) => {
     const { contents, contentUrl } = config;
+    // ★ 2026-09-02 加固：加载前确保 SPZ parser 已注册（双保险）。
+    //   模块级 patch 若因任何时机原因未生效，此处兜底注册，避免 .spz 被当成 PLY
+    //   fallback 去加载 xxx.spz-gsplat companion → "Invalid ply header" 黑屏。
+    const _gsplatHandler = app.loader.getHandler('gsplat');
+    if (_gsplatHandler && _gsplatHandler.parsers && _gsplatHandler.parsers.splat && !_gsplatHandler.parsers.spz) {
+        _gsplatHandler.parsers.spz = registerSpzParser(_gsplatHandler.parsers.splat);
+        console.log('[M12 PATCH] SPZ parser 延迟注册（loadGsplat 兜底）');
+    }
     const c = contents;
     const filename = new URL(contentUrl, location.href).pathname.split('/').pop();
     const data = filename.toLowerCase() === 'meta.json' ? await (await contents).json() : undefined;
@@ -90065,8 +90073,15 @@ const loadGsplat = async (app, config, progressCallback) => {
             // 模型自身坐标系校正：优先用 URL 传入的 modelTransform（动态镜头校正，来自拍照/metadata）
 			// 注意：camera（拍照保存的镜头）是相机位姿，与此处模型自身坐标校正相互独立，互不覆盖
 			if (config.modelTransform && config.modelTransform.rotation) {
-			const r = config.modelTransform.rotation;          // [x, y, z] 弧度
-			entity.setLocalEulerAngles(r[0], r[1], r[2]);
+			// ★ 2026-09-23 单位契约修复（用户实测「后台设 X180° 但界面无变化」的终极根因）：
+			//   modelTransform.rotation 的**存储契约是弧度**（后台编辑器 toRad、THREE 生态一致），
+			//   而 PlayCanvas 的 setLocalEulerAngles/Quat.setFromEulerAngles **吃角度**——
+			//   直接传 3.1416 会被当 3.14°≈不转；else 分支的 180（度）却有效，
+			//   造成「没配置的模型被硬翻、认真配了校正的模型反而没效果」的悖论。
+			//   此处按契约做弧度→度转换：admin 设 180° → 存 3.1416 → 这里 setLocalEulerAngles(180,…)。
+			const RAD2DEG = 180 / Math.PI;
+			const r = config.modelTransform.rotation;          // [x, y, z] 弧度（存储契约）
+			entity.setLocalEulerAngles(r[0] * RAD2DEG, r[1] * RAD2DEG, r[2] * RAD2DEG);
 			if (config.modelTransform.position) {
 				const p = config.modelTransform.position;        // [x, y, z]
 				entity.setLocalPosition(p[0], p[1], p[2]);
@@ -90077,7 +90092,7 @@ const loadGsplat = async (app, config, progressCallback) => {
 				else entity.setLocalScale(s, s, s);
 			}
 			} else {
-			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为）
+			// 兜底：无 modelTransform 时保持原硬编码 Z 轴 180° 翻转（历史行为，单位为度）
 			entity.setLocalEulerAngles(0, 0, 180);
 			}
             entity.addComponent('gsplat', {
@@ -90232,6 +90247,149 @@ const initCanvas = (global) => {
     set(canvas.clientWidth, canvas.clientHeight);
     apply();
 };
+// ★ [PATCH] SPZ parser 注册函数（模块级，供模块内 patch 与 loadGsplat 双重兜底调用）
+//   SPZ = Niantic Spatial 的 .spz 格式（magic "NGSP"），是**独立量化格式**，不是 gzip(splat)！
+//   结构（v2/v3，单 gzip 流 + 16 字节头）：
+//     header(16): magic "NGSP" + version(u32) + numSplats(u32) + shDegree(u8) + fractionalBits(u8) + flags(u8)
+//     属性块顺序：positions(9B/点,int24定点) + alphas(1B) + colors(3B,u8) + scales(3B,u8)
+//                + rotations(3B v2 / 4B v3+,u8) + sh(harmonics 个字节/点,u8)
+//   GSplatHandler._getParser() 不认识 .spz → fallback 到 PlyParser → 黑屏。
+//   正确做法：完整解码 SPZ → 打包成标准 .splat 二进制(32B/点) → 用 blob URL 喂给 SplatParser
+//            （SplatParser.load 内部硬 fetch url.load，不读 asset.file.contents，故必须用 blob URL 注入）。
+//   格式细节来自官方 src/splat-transform/src/lib/readers/read-spz.ts（纯 JS，无 WASM）。
+const registerSpzParser = (splatParser) => {
+    const HARMONICS_COMPONENT_COUNT = [0, 9, 24, 45, 72]; // by shDegree 0..4
+    const SPZ_COLOR_SCALE = 0.15;                         // SPZ 量化 color 的逆变换 scale
+    const SH_C0 = 0.28209479177387814;                    // PlayCanvas .splat 的 SH_DC 约定
+    const EPS = 1e-6;
+    const clampU8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : (v | 0));
+
+    // 读 1 个有符号 24-bit 定点 position 分量（little-endian，3 字节，符号扩展）
+    const getFixed24 = (view, element, member) => {
+        const o = element * 9 + member * 3;
+        let v = view.getUint8(o) | (view.getUint8(o + 1) << 8) | (view.getUint8(o + 2) << 16);
+        if (v & 0x800000) v |= 0xff000000; // sign-extend
+        return v;
+    };
+
+    // gzip 解压（与官方 read-spz.ts 同款）
+    const decompressGzip = async (data) => {
+        const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        const stream = new Blob([ab]).stream().pipeThrough(new DecompressionStream('gzip'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+    };
+
+    // SPZ → 标准 .splat 二进制(32B/点)，对齐 SplatParser 期望的输入格式
+    const decodeSpzToSplat = (buf) => {
+        const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        if (dv.getUint32(0, true) !== 0x5053474e) throw new Error('invalid .spz (NGSP magic missing)');
+        const version = dv.getUint32(4, true);
+        if (version < 2 || version > 3) throw new Error(`unsupported .spz version ${version} (viewer26 仅支持 v2/v3 gzip)`);
+        const numSplats = dv.getUint32(8, true);
+        const shDegree = dv.getUint8(12);
+        const fractionalBits = dv.getUint8(13);
+        const HEADER = 16;
+        const positionScale = 1.0 / (1 << fractionalBits);
+
+        const positionsByteSize = numSplats * 9;
+        const alphasByteSize = numSplats;
+        const colorsByteSize = numSplats * 3;
+        const scalesByteSize = numSplats * 3;
+        const rotationsByteSize = numSplats * (version === 2 ? 3 : 4);
+        const harmonics = HARMONICS_COMPONENT_COUNT[shDegree] || 0;
+        const shByteSize = numSplats * harmonics;
+
+        let off = HEADER;
+        const positions = new DataView(buf.buffer, buf.byteOffset + off, positionsByteSize); off += positionsByteSize;
+        const alphas = new DataView(buf.buffer, buf.byteOffset + off, alphasByteSize); off += alphasByteSize;
+        const colors = new DataView(buf.buffer, buf.byteOffset + off, colorsByteSize); off += colorsByteSize;
+        const scales = new DataView(buf.buffer, buf.byteOffset + off, scalesByteSize); off += scalesByteSize;
+        const rotations = new DataView(buf.buffer, buf.byteOffset + off, rotationsByteSize); off += rotationsByteSize;
+        // sh 块在此 viewer 中忽略（PlayCanvas GSplatData 仅含 DC 项 f_dc_0/1/2；高阶 SH 省略，颜色以 DC 为主）
+
+        const out = new ArrayBuffer(numSplats * 32);
+        const f32 = new Float32Array(out);
+        const u8 = new Uint8Array(out);
+        const q = [0, 0, 0, 0];
+        for (let i = 0; i < numSplats; i++) {
+            const f = i * 8;
+            // position（raw float，SplatParser 直接读，不做变换）
+            f32[f + 0] = getFixed24(positions, i, 0) * positionScale;
+            f32[f + 1] = getFixed24(positions, i, 1) * positionScale;
+            f32[f + 2] = getFixed24(positions, i, 2) * positionScale;
+            // rotation → quaternion(w,x,y,z)；SplatParser 期望 uint8，解码为 (r/255*2-1) 后归一化
+            if (version === 2) {
+                const rx = rotations.getUint8(i * 3 + 0) / 127.5 - 1.0;
+                const ry = rotations.getUint8(i * 3 + 1) / 127.5 - 1.0;
+                const rz = rotations.getUint8(i * 3 + 2) / 127.5 - 1.0;
+                q[3] = Math.sqrt(Math.max(0, 1 - (rx * rx + ry * ry + rz * rz)));
+                q[0] = rx; q[1] = ry; q[2] = rz;
+            } else {
+                let packed = rotations.getUint32(i * 4, true);
+                const cMask = (1 << 9) - 1;
+                const largest = packed >>> 30;
+                let sumSq = 0;
+                q[0] = q[1] = q[2] = q[3] = 0;
+                for (let j = 3; j >= 0; --j) {
+                    if (j !== largest) {
+                        const mag = packed & cMask;
+                        const neg = (packed >>> 9) & 1;
+                        packed >>>= 10;
+                        let v = Math.SQRT1_2 * mag / cMask;
+                        if (neg === 1) v = -v;
+                        q[j] = v;
+                        sumSq += v * v;
+                    }
+                }
+                q[largest] = Math.sqrt(Math.max(0, 1 - sumSq));
+            }
+            // scale：SPZ 存 log 编码 → 还原 raw（SplatParser 会 Math.log(raw)）
+            f32[f + 3] = Math.exp(scales.getUint8(i * 3 + 0) / 16.0 - 10.0);
+            f32[f + 4] = Math.exp(scales.getUint8(i * 3 + 1) / 16.0 - 10.0);
+            f32[f + 5] = Math.exp(scales.getUint8(i * 3 + 2) / 16.0 - 10.0);
+
+            const u = i * 32 + 24;
+            // color：SPZ f_dc = (byte/255 - 0.5)/0.15 → 编码回 PlayCanvas byte = (f_dc*SH_C0 + 0.5)*255
+            u8[u + 0] = clampU8((((colors.getUint8(i * 3 + 0) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            u8[u + 1] = clampU8((((colors.getUint8(i * 3 + 1) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            u8[u + 2] = clampU8((((colors.getUint8(i * 3 + 2) / 255 - 0.5) / SPZ_COLOR_SCALE) * SH_C0 + 0.5) * 255);
+            // opacity：SPZ 已量化 a*255（SplatParser 读 byte 后做 logit 还原），直接透传即可
+            u8[u + 3] = clampU8(alphas.getUint8(i));
+            // rotation：quaternion(w,x,y,z) → uint8 = (q*0.5+0.5)*255（SplatParser 解码为 (r/255*2-1) 后归一化）
+            u8[u + 4] = clampU8((q[0] * 0.5 + 0.5) * 255); // x
+            u8[u + 5] = clampU8((q[1] * 0.5 + 0.5) * 255); // y
+            u8[u + 6] = clampU8((q[2] * 0.5 + 0.5) * 255); // z
+            u8[u + 7] = clampU8((q[3] * 0.5 + 0.5) * 255); // w
+        }
+        return out;
+    };
+
+    return {
+        _postError: splatParser._postError ? splatParser._postError.bind(splatParser) : undefined,
+        load: async function (url, callback, asset) {
+            let blobUrl = null;
+            try {
+                if (asset) asset.fire('progress', 5, 100);
+                const compressed = new Uint8Array(await fetch(url.load).then(r => r.arrayBuffer()));
+                if (asset) asset.fire('progress', 20, 100);
+                let buf = compressed;
+                if (buf[0] === 0x1f && buf[1] === 0x8b) buf = await decompressGzip(buf); // gzip 容器
+                if (asset) asset.fire('progress', 60, 100);
+                const splatBuf = decodeSpzToSplat(buf); // SPZ → .splat 二进制
+                if (asset) asset.fire('progress', 80, 100);
+                // 用 blob URL 注入解压+解码后的 .splat 数据（SplatParser.load 硬 fetch url.load）
+                blobUrl = URL.createObjectURL(new Blob([splatBuf], { type: 'application/octet-stream' }));
+                await splatParser.load.call(splatParser, { load: blobUrl, original: blobUrl }, callback, asset);
+            } catch (err) {
+                callback(err, null);
+            } finally {
+                if (blobUrl) URL.revokeObjectURL(blobUrl);
+            }
+        },
+        open: splatParser.open.bind(splatParser)
+    };
+};
+
 const main = async (canvas, settingsJson, config) => {
     const { app, camera, renderer } = await createApp(canvas, config);
     // create events
@@ -90283,45 +90441,14 @@ const main = async (canvas, settingsJson, config) => {
     //   修复：在 parsers 表里注册 spz → 先 inflate 解压，再用 SplatParser 解析。
     (function _patchSpzSupport(_app) {
         const handler = _app.loader.getHandler('gsplat');
-        if (!handler || !handler.parsers) return;
-        // ★ 2026-08-31 修复：SPZ 规范是 gzip 容器（魔数 1f 8b），
-        //   原实现硬编码 'deflate-raw' 只能解裸 deflate，遇到 gzip 必抛
-        //   "invalid block type" → 模型加载失败。改为按魔数自动识别容器，
-        //   gzip(1f 8b) 走 'gzip'，其余按裸 deflate 处理（向后兼容）。
-        const inflate = async (compressed) => {
-            const isGzip = compressed[0] === 0x1f && compressed[1] === 0x8b;
-            const ds = new DecompressionStream(isGzip ? 'gzip' : 'deflate-raw');
-            const out = new Blob([compressed]).stream().pipeThrough(ds);
-            const ab = await new Response(out).arrayBuffer();
-            return new Uint8Array(ab);
-        };
-        // 包装 SplatParser：先解压再解析
-        const splatParser = handler.parsers.splat;
-        if (!splatParser) return;
-        handler.parsers.spz = {
-            ...splatParser,
-            load: async function(url, callback, asset) {
-                try {
-                    const response = await (asset.file?.contents ?? fetch(url.load));
-                    if (!response || !response.body) { callback('Error loading SPZ', null); return; }
-                    const compressed = await response.arrayBuffer();
-                    if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.3), compressed.byteLength);
-                    const decompressed = await inflate(new Uint8Array(compressed));
-                    if (asset) asset.fire('progress', Math.floor(compressed.byteLength * 0.6), compressed.byteLength);
-                    // 构造伪 response 让 SplatParser 解析解压后的数据
-                    const fakeResponse = new Response(decompressed.buffer);
-                    // 用原始 SplatParser.load 处理解压后的数据
-                    const origContents = asset.file?.contents;
-                    asset.file.contents = Promise.resolve(fakeResponse);
-                    await splatParser.load.call(this, url, callback, asset);
-                    asset.file.contents = origContents;
-                } catch (err) {
-                    callback(err, null);
-                }
-            },
-            open: splatParser.open.bind(splatParser)
-        };
-        console.log('[M12 PATCH] SPZ format support registered (.spz → inflate → SplatParser)');
+        if (!handler || !handler.parsers || !handler.parsers.splat) {
+            console.warn('[M12 PATCH] ⚠️ 无法注册 SPZ parser：gsplat handler/parsers.splat 缺失');
+            return;
+        }
+        if (!handler.parsers.spz) {
+            handler.parsers.spz = registerSpzParser(handler.parsers.splat);
+            console.log('[M12 PATCH] SPZ format support registered (.spz → inflate → SplatParser)');
+        }
     })(app);
     // ★ 上报：引擎已初始化，模型加载即将开始。父页面据此把进度从 0% 推到 30%。
     _postToParent('viewer-loaded');
@@ -91256,6 +91383,1429 @@ const main = async (canvas, settingsJson, config) => {
 };
 console.log(`SuperSplat Viewer v${version} | Engine v${version$1} (${revision})`);
 
+
+
+// ═══════════════════════════════════════════════════
+/* ===== M13 四层渐进渲染：splat 显形水位闸门（★ 自研，2026-09-28） =====
+ * 加载方式: 经典 <script> 顺序加载，必须排在 m12-entry.js 之后（index.html:611）
+ * 加载前提: mods/vendor-engine.js 以「顶层 class 声明」定义 GSplatQuadRenderer /
+ *          GSplatResourceBase。经典 <script> 共享全局词法作用域 ⇒ 本模块可直接引用，
+ *          无需改动 vendor-engine.js（m10-renderer.js 跨脚本使用
+ *          GSPLAT_RENDERER_RASTER_CPU_SORT 已是同一范式）。
+ *
+ * --- ★.17 引擎融合 · 步骤 1「阀门连通性」成品 ---
+ * 目标：证明引擎能被外部逐帧钳制为「只绘制前 N 个 splat」，且相机移动/流式到达后保持。
+ *
+ * 【为什么要两个阀门都要设】（vendor-engine.js 行号以 mods/vendor-engine.js 为准）
+ *   - `numSplats`（引擎 59253 由 update 设置 → shader 63433/63437）
+ *       作用 = VS 早退：`if (source.order >= numSplats) return false;` → gl_Position = discardVec。
+ *       ⚠ 它**只省顶点执行，不省光栅负载**（被裁的 splat 仍会走完顶点变换）。
+ *   - `meshInstance.instancingCount`（引擎 59252 → 24512 → 15397 的 gl.drawElementsInstanced）
+ *       作用 = **真正的 draw 闸**，直接决定实例数。
+ *   ⇒ 只设一个会出现「实例数对了但 shader 不裁（浪费 GPU）」或「反之（多余实例被画，画面缺内容）」。
+ *
+ * 【为什么还要 hook frameUpdate】（本模块最关键的一条工程约束）
+ *   `update()` 只在 `result.rebuilt === true` 的三条路径被调用（引擎 62083 / 62091 / 62152），
+ *   ⇒ 渐进放宽水位时若不再 rebuilt，`update` 不会被调用 ⇒ 钳制会「卡住」甚至被别的路径覆盖。
+ *   `frameUpdate()`（引擎 59287）是 **per-renderer 每帧**入口 ⇒ 用它做兜底重设。
+ *
+ * 自研改动登记：见 CUSTOM_PATCHES.md「改动 7」。
+ * re-apply 提示：升级 bundle 后搜索 `__wbProgressiveCheck` 确认本模块仍被加载。
+ */
+(function () {
+    'use strict';
+
+    const TAG = '[wb:progressive]';
+    const __wbProgressiveCheck = true;   // re-apply 探针：搜这个字符串确认模块在场
+
+    // ---------- 0. 依赖探测（决定性前提：拿不到 GSplatQuadRenderer 就整条路走不通）----------
+    let RENDERER = null;
+    let INSTANCE_SIZE = 0;
+    try {
+        if (typeof GSplatQuadRenderer === 'undefined') {
+            throw new Error('GSplatQuadRenderer 不可见（vendor-engine.js 未以全局形式暴露，或本模块加载顺序错误）');
+        }
+        RENDERER = GSplatQuadRenderer;
+        INSTANCE_SIZE = (typeof GSplatResourceBase !== 'undefined' && GSplatResourceBase.instanceSize) || 128;
+    } catch (e) {
+        console.error(`${TAG} ❌ 模块未激活，四层渐进显形不可用：`, e && e.message);
+        window.__wbProgressive = {
+            installed: false,
+            reason: (e && e.message) || String(e),
+            setLimit: function () { return false; },
+            setRatio: function () { return false; },
+            disable: function () { return false; },
+            state: function () { return { installed: false }; }
+        };
+        return;
+    }
+
+    // ---------- 1. 状态 ----------
+    let wbLimit = 0;          // 显形水位（splat 绝对数量）；0 = 不限制（终态红线默认值）
+    const seenRenderers = new Set();
+    const stats = {
+        installed: true,
+        instanceSize: INSTANCE_SIZE,
+        frames: 0,            // frameUpdate 兜底命中次数（证明每帧通道在跑）
+        updates: 0,           // update 钩子命中次数
+        renderers: 0,
+        lastCount: 0,         // 引擎上报的全量 active splats
+        applied: 0,           // 本模块实际写入的水位
+        instancingCount: 0,
+        numSplats: 0
+    };
+
+    /**
+     * 把某个 renderer 的显形水位钳到当前 wbLimit。
+     * @returns {number} 实际生效的水位
+     */
+    const applyLimit = (renderer) => {
+        const count = renderer.__wbCount || 0;
+        if (!renderer.__wbApplied) renderer.__wbApplied = -1;   // -1 = 尚未写入（与合法值 0 区分）
+        const target = wbLimit > 0 && count > 0 ? Math.min(wbLimit, count) : count;
+        const applied = Math.max(0, Math.floor(target));
+        if (applied === renderer.__wbApplied) return applied;
+
+        renderer.__wbApplied = applied;
+        try {
+            if (renderer._material) {
+                renderer._material.setParameter('numSplats', applied);
+            }
+            if (renderer.meshInstance) {
+                renderer.meshInstance.instancingCount = Math.ceil(applied / INSTANCE_SIZE);
+            }
+        } catch (e) {
+            console.warn(`${TAG} ⚠️ 写入阀门失败（已回退为不限制）:`, e && e.message);
+            renderer.__wbApplied = count;
+            return count;
+        }
+        return applied;
+    };
+
+    // ---------- 2. 钩子 A：update —— 立刻生效用的（引擎只在 rebuilt 时调用）----------
+    if (typeof RENDERER.prototype.update === 'function') {
+        const origUpdate = RENDERER.prototype.update;
+        RENDERER.prototype.update = function (count, textureSize) {
+            this.__wbCount = count || 0;
+            stats.updates++;
+            stats.lastCount = count || 0;
+            origUpdate.call(this, count, textureSize);
+            applyLimit(this);
+        };
+    } else {
+        console.warn(`${TAG} ⚠️ GSplatQuadRenderer.prototype.update 缺失，update 钩子未安装`);
+    }
+
+    // ---------- 3. 钩子 B：frameUpdate —— 每帧兜底（解决「不 rebuilt 时 update 不触发」）----------
+    if (typeof RENDERER.prototype.frameUpdate === 'function') {
+        const origFrameUpdate = RENDERER.prototype.frameUpdate;
+        RENDERER.prototype.frameUpdate = function (params) {
+            origFrameUpdate.call(this, params);
+            stats.frames++;
+            if (!seenRenderers.has(this)) {
+                seenRenderers.add(this);
+                stats.renderers = seenRenderers.size;
+            }
+            const applied = applyLimit(this);
+            stats.applied = applied;
+            if (this.meshInstance) stats.instancingCount = this.meshInstance.instancingCount;
+        };
+    } else {
+        console.warn(`${TAG} ⚠️ GSplatQuadRenderer.prototype.frameUpdate 缺失，每帧兜底未安装`);
+    }
+
+    // ---------- 4. 对外 API（供页面/父进程驱动）----------
+    const clampInt = (v) => {
+        const n = Math.floor(Number(v));
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+
+    window.__wbProgressive = {
+        installed: true,
+
+        /** 绝对数量水位。0 = 不限制（终态红线） */
+        setLimit: (n) => { wbLimit = clampInt(n); return wbLimit; },
+
+        /** 比例水位（0~1 的浮点数），按引擎上报的 active splats 折算 */
+        setRatio: (r) => {
+            const p = Number(r);
+            wbLimit = (Number.isFinite(p) && p > 0 && p < 1) ? Math.max(1, Math.floor(stats.lastCount * p)) : 0;
+            return wbLimit;
+        },
+
+        /** 解除限制，回到引擎原行为（终态必须调用此函数或 setLimit(0)） */
+        disable: () => { wbLimit = 0; return 0; },
+
+        /** 读数（验收脚本用） */
+        state: () => ({
+            installed: true,
+            limit: wbLimit,
+            frames: stats.frames,
+            updates: stats.updates,
+            renderers: stats.renderers,
+            lastCount: stats.lastCount,
+            applied: wbLimit > 0 && stats.lastCount > 0
+                ? Math.min(wbLimit, stats.lastCount)
+                : stats.lastCount,
+            instancingCount: stats.instancingCount,
+            numSplats: stats.applied
+        })
+    };
+
+    console.log(`${TAG} ✅ 已激活（instanceSize=${INSTANCE_SIZE}，rebuilt 钩子 + 每帧兜底双通道）`);
+})();
+
+
+// ═══════════════════════════════════════════════════
+/**
+ * m14-wb-core.js —— 四层渐进「显示调度地基」移植版（纯算法，零引擎依赖）
+ *
+ * port from: src/web-frontend/src/components/3d/utils/skeleton/bitReverse.ts @ 2026-09-28
+ *            （buildBitReversePerm / SIZE_BUCKET_ORDER / orderSlotsBySize / buildSizeBuckets）
+ *            + pointCloudSkeleton.ts 时间轴常量（rampMsFor / FILL_* / RAMP_STEPS，:414-529）
+ *            + dotTuning.ts 数值部分（calibrateSkeletonPointSize :137）
+ *
+ * ★ 为什么单独成文件：这些是**纯函数**（无 THREE / 无 DOM / 无模块状态），可独立验证，
+ *   且不依赖任何渲染后端 —— 手机端（PlayCanvas）与桌面端（three.js/Spark）共用同一套显形序。
+ *
+ * ★ 改动联动纪律（见 四层渐进渲染管线总设计方案-v1.0.md §9.1）：
+ *   桌面核心算法若改动，**必须同步改本文件**，否则两端口径会漂移。
+ *
+ * 用法：window.__wbCore.{ buildBitReversePerm, orderSlotsBySize, buildSizeBuckets,
+ *                         buildMortonOrder, rampMsFor, revealEase, ... }
+ */
+(function () {
+    'use strict';
+
+    var TAG = '[wb:core]';
+    if (!window.__wbCoreProbe) window.__wbCoreProbe = true; // re-apply 探针
+
+    // ==================================================================
+    // 1. 位反转置换
+    // ==================================================================
+
+    /**
+     * ★ bit-reversal 置换：perm[j] = j 的 B 位位反转（≥skCount 记 -1）。
+     * 对 Morton 空间序数据，该序的任意前缀**在空间上均匀铺满全场** —— 这正是
+     * 「order 前缀显形」陷阱（见 m13 验收：暖度偏移 54.7）的解药。
+     *
+     * ★ 预留（**当前未被调用**，步骤 3 的骨架显形会用到）：保留它是为了和桌面
+     *   bitReverse.ts 保持同口径 —— 一旦有人「清理未使用代码」删掉，
+     *   步骤 3 就要重新推导一遍 bit-reversal 的数学。别删。
+     */
+    function buildBitReversePerm(skCount) {
+        var bits = Math.max(1, 32 - Math.clz32(Math.max(1, skCount - 1)));
+        var perm = new Int32Array(1 << bits);
+        for (var j = 0; j < perm.length; j += 1) {
+            var x = j, r = 0, b;
+            for (b = 0; b < bits; b += 1) {
+                r = (r << 1) | (x & 1);
+                x >>>= 1;
+            }
+            perm[j] = r < skCount ? r : -1;
+        }
+        return perm;
+    }
+
+    /** 条纹交错序（O(1) 内存版位反转；无需 2^B 大数组，76M 点也不会爆内存）。★ 同预留，见上 */
+    var REVEAL_STRIPES = 256;
+    function stripedIndex(k, n, stripes) {
+        if (stripes === undefined) stripes = REVEAL_STRIPES;
+        var base = Math.ceil(n / stripes);
+        var s = k % stripes;
+        return s * base + (k - s) / stripes;
+    }
+
+    // ==================================================================
+    // 2. 尺寸桶 + 显形槽位（★ 中位桶最先、向两端交替）
+    // ==================================================================
+
+    /** 硬编码的桶间次序：o[0]=32（中位桶最先），随后 33/31、34/30 …… 向两端扩散，o[63]=0（最小桶殿后） */
+    var SIZE_BUCKET_ORDER = (function () {
+        var o = new Uint8Array(64), d;
+        o[0] = 32;
+        for (d = 1; d <= 31; d += 1) { o[2 * d - 1] = 32 + d; o[2 * d] = 32 - d; }
+        o[63] = 0;
+        return o;
+    })();
+
+    /**
+     * log-体积 → 64 桶。按 [min,max] 均匀分桶；全同值时 span 兜底为 1。
+     * @param {Float32Array} logVols 每点的 log 体积
+     * @returns {Uint8Array} 每点的桶号 0..63
+     */
+    function buildSizeBuckets(logVols) {
+        var lgMin = Infinity, lgMax = -Infinity, i;
+        if (!logVols || logVols.length === 0) {
+            // ★ 空输入必须挡住：否则 lgMin=+Inf, lgMax=-Inf ⇒ span = -Inf（非 0，|| 兜底失效）
+            //   ⇒ 桶号变成 NaN ⇒ Uint8Array 静默写 0。虽然调用方已保证 count>=2，仍加守门。
+            return new Uint8Array(0);
+        }
+        for (i = 0; i < logVols.length; i += 1) {
+            if (logVols[i] < lgMin) lgMin = logVols[i];
+            if (logVols[i] > lgMax) lgMax = logVols[i];
+        }
+        var span = (lgMax - lgMin) || 1;
+        if (!Number.isFinite(span) || span <= 0) span = 1;
+        var bkt = new Uint8Array(logVols.length);
+        for (i = 0; i < logVols.length; i += 1) {
+            bkt[i] = Math.min(63, Math.floor(((logVols[i] - lgMin) / span) * 64));
+        }
+        return bkt;
+    }
+
+    /**
+     * ★ 显形槽位分配：out[k] = 「第 k 个显形槽位放哪个点」（槽 → 点 正序）
+     * 桶内保持 Morton 序 ⇒ 槽位在空间上散布；桶间按 SIZE_BUCKET_ORDER 中位扩散。
+     */
+    function orderSlotsBySize(mortonOrdered, sizeBkt) {
+        var n = mortonOrdered.length;
+        var cnt = new Uint32Array(65);
+        var i, k, b;
+        for (i = 0; i < n; i += 1) cnt[sizeBkt[mortonOrdered[i]] + 1] += 1;
+        var fill = new Uint32Array(64);
+        var acc = 0;
+        for (k = 0; k < 64; k += 1) {
+            b = SIZE_BUCKET_ORDER[k];
+            fill[b] = acc;
+            acc += cnt[b + 1];
+        }
+        var out = new Uint32Array(n);
+        for (i = 0; i < n; i += 1) {
+            var p = mortonOrdered[i];
+            out[fill[sizeBkt[p]]] = p;
+            fill[sizeBkt[p]] += 1;
+        }
+        return out;
+    }
+
+    /** SIZE_BUCKET_ORDER 的反查：桶号 → 它在「显形位次」中的 rank（0=最先） */
+    var BUCKET_RANK = (function () {
+        var r = new Uint8Array(64), k;
+        for (k = 0; k < 64; k += 1) r[SIZE_BUCKET_ORDER[k]] = k;
+        return r;
+    })();
+
+    /**
+     * ★★★ 手机端专用的「桶间轮转」槽位分配（**不是** orderSlotsBySize 的替代品，而是它的补强）
+     *
+     * ★★ 为什么手机端需要它（2026-09-28 实测取证，wall.splat）：
+     *    该模型只有 **4 个尺寸桶**（{0:20022, 21:20022, 44:20022, 63:20022}，各占 1/4），
+     *    而 SIZE_BUCKET_ORDER 的中位桶是 **32（本模型点数 = 0）** ⇒ 「中位最先」退化成
+     *    「先整桶显示桶 21 的 20022 点 = 空间上 4 块中的**一块**」，前缀 25% 只覆盖 **4/16**
+     *    空间簇（同口径下纯 Morton 是 16/16）。⇒ 尺寸维度一旦**量化不足**，分段式桶序就会
+     *    把显形退化成"一块一块亮"，重蹈 m13 的 order 前缀陷阱。
+     *
+     *   ★ 桌面为什么没暴露这个问题：桌面的 reveal 阶段还有一层 **stripedIndex**
+     *     （bitReverse.ts:42，「第 k 次显示 = 第 (k mod stripes) 段 的第 floor(k/stripes) 个点」）
+     *     —— 那是**按时间轮转**的，等价于把各桶**交错**进进度轴。
+     *     而手机端没有独立的 reveal 阶段（闸门直接吃数据行号前缀），那层轮转**被省略了**
+     *     ⇒ 必须在布局里补回来。本函数就是它。
+     *
+     * ★ 做法：把「桶间分段」改成「桶间轮转」——
+     *     槽位 k → 轮次 t = floor(k / A)、位次 r = k mod A（A = 非空桶数）→ 取第 r 个活跃桶的第 t 个点。
+     *   于是任意进度 p 下**每个桶都按同一比例推进**，各桶的点在空间上同时铺开。
+     *   同桶内仍保持输入（Morton 位反转）序 ⇒ I3 成立。
+     *
+     * 不变量：I1 双射（每桶第 t 个点恰好落一个槽）；I3 桶内保序。
+     *
+     * @param {Uint32Array} mortonOrdered 显形输入序（必须是 [0,n) 的排列，见 mortonOrder）
+     * @param {Uint8Array} sizeBkt 每点的桶号
+     * @returns {Uint32Array} out[k] = 「第 k 个显形槽位放哪个点」
+     */
+    function orderSlotsStriped(mortonOrdered, sizeBkt) {
+        var n = mortonOrdered.length, i, b, k;
+        if (n === 0) return new Uint32Array(0);
+
+        // ① 桶计数 + 桶内列表（按输入序收集同桶点）
+        var cnt = new Uint32Array(65);
+        for (i = 0; i < n; i += 1) cnt[sizeBkt[mortonOrdered[i]] + 1] += 1;
+        var start = new Uint32Array(65);
+        var acc = 0;
+        for (k = 0; k < 64; k += 1) {
+            b = SIZE_BUCKET_ORDER[k];
+            start[b + 1] = acc;
+            acc += cnt[b + 1];
+        }
+        var cursor = new Uint32Array(65);
+        for (k = 0; k < 64; k += 1) cursor[SIZE_BUCKET_ORDER[k] + 1] = start[SIZE_BUCKET_ORDER[k] + 1];
+        var list = new Uint32Array(n);
+        for (i = 0; i < n; i += 1) {
+            var p = mortonOrdered[i];
+            list[cursor[sizeBkt[p] + 1]] = p;
+            cursor[sizeBkt[p] + 1] += 1;
+        }
+
+        // ② 只把**非空**桶按显形位次排成轮转环（空桶不能占位，否则整轮空转）
+        var active = [], t;
+        for (k = 0; k < 64; k += 1) {
+            b = SIZE_BUCKET_ORDER[k];
+            if (cnt[b + 1] > 0) active.push(b);
+        }
+        var A = active.length;
+        if (A === 0) return mortonOrdered.slice(0);
+        if (A === 1) {
+            // 退化到只剩一个桶：轮转无意义，直接按输入序（此时它必须与 orderSlotsBySize 等价）
+            var out1 = new Uint32Array(n);
+            for (i = 0; i < n; i += 1) out1[i] = list[i];
+            return out1;
+        }
+
+        // ③ 轮转输出
+        var out = new Uint32Array(n);
+        for (k = 0; k < n; k += 1) {
+            var r = k % A;
+            t = (k - r) / A;
+            b = active[r];
+            var end = start[b + 1] + cnt[b + 1];
+            // ★ 只取该桶**实际存在**的第 t 个；不足时停下（双射：每个点恰好被取一次）
+            var idx = start[b + 1] + t;
+            if (idx < end) out[k] = list[idx];
+            else break;                     // 本轮之后所有桶都不够了 ⇒ 剩余槽位留空（由调用方兜底）
+        }
+        // ④ 兜底：理论上不会发生。留空槽会读到 src 的第 0 条记录（即"重复第一个点"），
+        //    宁可轻微重复也不能出现"槽位未写入"（那会让最终画面缺内容）。
+        if (out[n - 1] === undefined || out[n - 1] === 0) {
+            for (k = 0; k < n; k += 1) if (!out[k]) out[k] = list[k % n];
+        }
+        return out;
+    }
+
+    /**
+     * 反演成「点 → 槽位」（这才是 per-splat 的 rank 数组）。
+     * port from: loadSogs.ts:1964  for (let s = 0; s < count; s += 1) writeSlot[ordered[s]] = s;
+     */
+    function invertWriteSlot(ordered, count) {
+        var writeSlot = new Uint32Array(count);
+        for (var s = 0; s < ordered.length; s += 1) writeSlot[ordered[s]] = s;
+        return writeSlot;
+    }
+
+    /** 不变量卫兵：校验 writeSlot 是 [0,count) 上的双射（开发期红字报警用，不抛异常） */
+    function assertWriteSlotInvariants(writeSlot, sizeBkt, label) {
+        var seen = new Uint8Array(writeSlot.length);
+        var i, v;
+        for (i = 0; i < writeSlot.length; i += 1) {
+            v = writeSlot[i];
+            if (v < 0 || v >= writeSlot.length) {
+                console.error(TAG + ' ❌ ' + label + ' writeSlot 越界 i=' + i + ' v=' + v); return;
+            }
+            if (seen[v]) { console.error(TAG + ' ❌ ' + label + ' writeSlot 非双射（重复 v=' + v + '）'); return; }
+            seen[v] = 1;
+        }
+        if (sizeBkt) {
+            // 桶内槽位必须连续（同桶的点不得被拆到两个区段）
+            var lastBkt = -1, lastSlot = -1;
+            for (i = 0; i < writeSlot.length; i += 1) {
+                v = writeSlot[i];
+                var b = sizeBkt[v];
+                if (b === lastBkt && lastSlot >= 0 && v !== lastSlot + 1) {
+                    console.error(TAG + ' ❌ ' + label + ' 桶 ' + b + ' 内的槽位非连续'); return;
+                }
+                lastBkt = b; lastSlot = v;
+            }
+        }
+        console.log(TAG + ' ✅ ' + label + ' writeSlot 双射校验通过（n=' + writeSlot.length + '）');
+    }
+
+    // ==================================================================
+    // 3. Morton 空间序（★ 与桌面 loadSogs.ts:1936-1946 同构，24 位 LSD radix）
+    // ==================================================================
+    /**
+     * ★★ 为什么必须有它（QA-P1-1：手机端实测两次踩坑，偏移 111.98 / 110.62 ≫ 阈值 15）：
+     *
+     *   ① 早期传的是 `identityOrder`（文件序）。一旦模型空间聚集（COLMAP 输出常按
+     *      视角/时间分块 ⇒ wall.splat 的 4 块平行板正好按深度顺序写入），低水位就
+     *      只显示其中一小块 ⇒ 前缀显形退化成空间偏斜。⇒ 输入序必须是**空间序**。
+     *
+     *   ② ★★ 补了 Morton 序后偏移几乎没变（110.62）——**这才是真正的坑**：
+     *      **纯 Morton 序的前缀在空间上是聚集的**。Morton 曲线早期只扫过包围盒的
+     *      一小块区域，取前 25% 的点 = 空间上一小片，而不是"铺满全场"的 25%。
+     *      ⇒ 必须再叠一层**位反转置换**才能让任意前缀空间均匀。
+     *      ✅ 桌面 `bitReverse.ts:49` 正是「输入 **Morton 位反转序**（空间均匀）」，
+     *         而 bit-reversal permutation 的核心作用就是「让排序序的短前缀也铺满全场」。
+     *         ⇒ 本函数的输出 = Morton 序 ∘ 位反转，与桌面完全同口径。
+     *
+     * @param {Float32Array} pos   每点 3 个分量（.splat 的 0..11 字节）
+     * @param {number} count 点数
+     * @returns {Uint32Array} 空间均匀的显形输入序（out[i] = 第 i 位的点索引）
+     */
+    function mortonOrder(pos, count) {
+        var i, o;
+        var minx = Infinity, miny = Infinity, minz = Infinity;
+        var maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+        if (!pos || !count) return identityOrder(count);
+        for (i = 0; i < count; i += 1) {
+            o = i * 3;
+            var x = pos[o], y = pos[o + 1], z = pos[o + 2];
+            if (x < minx) minx = x; if (x > maxx) maxx = x;
+            if (y < miny) miny = y; if (y > maxy) maxy = y;
+            if (z < minz) minz = z; if (z > maxz) maxz = z;
+        }
+        // 全同值/退化包围盒时给 1，避免除零
+        var sx = (maxx - minx) || 1, sy = (maxy - miny) || 1, sz = (maxz - minz) || 1;
+
+        var q = new Uint8Array(count * 3);
+        for (i = 0; i < count; i += 1) {
+            o = i * 3;
+            q[o] = ((pos[o] - minx) / sx * 255) | 0;
+            q[o + 1] = ((pos[o + 1] - miny) / sy * 255) | 0;
+            q[o + 2] = ((pos[o + 2] - minz) / sz * 255) | 0;
+        }
+        var keys = new Uint32Array(count);
+        for (i = 0; i < count; i += 1) {
+            o = i * 3;
+            keys[i] = (q[o] | (q[o + 1] << 8) | (q[o + 2] << 16)) >>> 0;
+        }
+        // 3 轮 × 8 位 LSD radix（与桌面 loadSogs.ts:1936 同构；稳定 ⇒ 同 key 保原相对序）
+        var cur = new Uint32Array(count), alt = new Uint32Array(count), tmp;
+        for (i = 0; i < count; i += 1) cur[i] = i;
+        for (var shift = 0; shift < 24; shift += 8) {
+            var cnt = new Uint32Array(256), sum = 0, b, c, k;
+            for (i = 0; i < count; i += 1) cnt[(keys[cur[i]] >>> shift) & 0xff] += 1;
+            for (b = 0; b < 256; b += 1) { c = cnt[b]; cnt[b] = sum; sum += c; }
+            for (i = 0; i < count; i += 1) {
+                k = (keys[cur[i]] >>> shift) & 0xff;
+                alt[cnt[k]] = cur[i];
+                cnt[k] += 1;
+            }
+            tmp = cur; cur = alt; alt = tmp;
+        }
+
+        // ④ ★ 叠一层位反转置换（见函数头 ②）：perm[j] = j 的位反转。
+        //    位反转是「空间的位重排」：Morton 序前 1/4 只覆盖包围盒一角，
+        //    而位反转后任意前缀都铺满全场 —— 这才是「空间均匀」的定义。
+        var perm = buildBitReversePerm(count);          // 对 [0,count) 全命中，无 -1
+        var out = new Uint32Array(count);
+        for (i = 0; i < count; i += 1) {
+            var pi = perm[i];
+            out[i] = (pi >= 0) ? cur[pi] : cur[i % count];
+        }
+        return out;
+    }
+
+    // ==================================================================
+    // 4. 「显形序输入序」：默认 Morton 空间序（QA-P1-1 修复后由 mortonOrder 提供）
+    // ==================================================================
+    // ★★ 已知风险（QA-P1-1，尚未最终定论，必须实测确认）：
+    //   桌面 pointCloudSkeleton 传给 orderSlotsBySize 的 `mortonOrdered` 是**真正的 Morton 序**
+    //   ⇒ 「桶内保持 Morton 序 ⇒ 槽位在空间上散布」这个前提成立。
+    //   本移植版传的是 identityOrder（文件序）。若模型文件本身是**空间聚集**的
+    //   （COLMAP 输出常按视角/时间分块），那么桶内的槽位区段就是**空间聚集**的
+    //   ⇒ 前缀显形会重新退化成「某一块区域先实」，重蹈 m13 的 order 前缀陷阱（暖度偏移 54.7）。
+    //   ⚠ 判据：用 verify-pc-valve.mjs 第 7 步看「显形偏移」，> 15 即不成立。
+    //   ✅ 成立的解法（.splat 前 12 字节就是位置，代价只有一次 O(n) 扫描 + radix sort）：
+    //      算出 Morton 序后再交给 orderSlotsBySize，与桌面端完全同口径。
+    function identityOrder(count) {
+        var a = new Uint32Array(count);
+        for (var i = 0; i < count; i += 1) a[i] = i;
+        return a;
+    }
+
+    // ==================================================================
+    // 4. 时间轴常量（与桌面 pointCloudSkeleton.ts:414-529 完全同口径）
+    // ==================================================================
+
+    var RAMP_STEPS = 120;
+    var FILL_WATER_HEAD = 0.1;
+    var FILL_TONE_MIN = 0.4;
+    var FILL_TONE_MS = 5000;
+
+    /** 渐现总时长：≥4e6 → 9s / ≥1.5e6 → 6s / 其余 3.8s */
+    function rampMsFor(count) {
+        if (count >= 4e6) return 9000;
+        if (count >= 1.5e6) return 6000;
+        return 3800;
+    }
+
+    /** ★ L4 渐现曲线 e = k^0.9（准线性）。2026-09-27 由 1-(1-k)² 改，消除末段停滞平台 */
+    function revealEase(k) { return Math.pow(Math.max(0, Math.min(1, k)), 0.9); }
+
+    /** 点径标定：密集盒对角线 × 0.0058（dotTuning.ts:137） */
+    function calibrateSkeletonPointSize(diag) { return diag * 0.0058; }
+
+    // ==================================================================
+    // ★★ 总开关（index.html head 计算 window.__wbM14）：默认关闭。
+    //    本页面 desktop + mobile 共用，而 m14 的技术前提（splatId 是否真等于显形槽位）
+    //    在 2026-09-28 审查中尚未实测坐实 ⇒ 默认不注册任何引擎钩子，桌面模型预览保持原样。
+    //    开启：URL 加 ?wb=1，或 localStorage['wb:m14']='1'。
+    //    ⚠ 关掉时下面整个导出表的**值**仍然计算（纯算法，无副作用、无引擎钩子），
+    //      只是 exposed=false ⇒ reveal/order 会据此自觉不接管。
+    var enabled = window.__wbM14 !== false;
+
+    window.__wbCore = {
+        TAG: TAG,
+        enabled: enabled,
+        REVEAL_STRIPES: REVEAL_STRIPES,
+        SIZE_BUCKET_ORDER: SIZE_BUCKET_ORDER,
+        RAMP_STEPS: RAMP_STEPS,
+        FILL_WATER_HEAD: FILL_WATER_HEAD,
+        FILL_TONE_MIN: FILL_TONE_MIN,
+        FILL_TONE_MS: FILL_TONE_MS,
+        buildBitReversePerm: buildBitReversePerm,
+        stripedIndex: stripedIndex,
+        mortonOrder: mortonOrder,
+        buildSizeBuckets: buildSizeBuckets,
+        orderSlotsBySize: orderSlotsBySize,
+        orderSlotsStriped: orderSlotsStriped,
+        invertWriteSlot: invertWriteSlot,
+        assertWriteSlotInvariants: assertWriteSlotInvariants,
+        identityOrder: identityOrder,
+        rampMsFor: rampMsFor,
+        revealEase: revealEase,
+        calibrateSkeletonPointSize: calibrateSkeletonPointSize
+    };
+    console.log(TAG + (enabled ? ' ✅ 已启用' : ' ⏸ 已加载但未启用（默认关闭；加 ?wb=1 开启）')
+        + '（显形序纯算法核心，port from bitReverse.ts @ 2026-09-28）');
+})();
+
+
+// ═══════════════════════════════════════════════════
+/**
+ * m14-wb-order.js —— 「让 splatId 成为显形序」的数据侧实现
+ *
+ * ★ 原理（见 四层渐进渲染管线总设计方案-v1.0.md §9.3）：
+ *   只要模型字节按「显形序」重排，解析后 splatId（数据纹理行号）就**恰好等于显形槽位**，
+ *   于是 shader 里一句 `splatId >= uRevealK` 就是显形门控 —— 与 CPU 排序、与相机无关。
+ *
+ * ★ 为什么在「字节层」做（踩过的坑，写在这里避免后人重蹈）：
+ *   最初想在 parser 回调里重排 GSplatData，实测**行不通**：
+ *     - `SplatParser.load` 的回调契约是 `callback(err, resource)`，不是 `callback(asset)`
+ │        → 传错参数会让整个模型加载静默失败（实测：wrapped 后 count 从 80088 变 0）；
+ *     - 更要命的是 `new GSplatResource(...)`（vendor-engine.js:69572）在**回调之前**就把
+ *       数据打进纹理了 ⇒ 回调里再改数据已来不及。
+ *   ⇒ 唯一干净时机是 **parser fetch 到 bytes 之后、GSplatData 构造之前** ⇒  hook `fetch`。
+ *
+ * ★★ 只处理「32B/点」的定长格式，且必须**白名单 + magic 双重校验**（QA-P0-1）：
+ *   早期只排除 PLY 的 magic "ply\n"，导致 **SOG(ZIP, magic "PK\x03\x04") 会被当成 32B 定长
+ *   记录重排 ⇒ 模型数据被静默打乱**（scale 读到乱码 ⇒ 桶号错乱 ⇒ 显形段错位）。
+ *   现在：扩展名白名单（.splat/.spz/.ksplat）+ magic 排除（ply / PK）。
+ *
+ * ★ 体积上限（QA-P1-3）：dst 需 count×32 字节。800 万点 = 256MB，加上中间数组峰值 ~350MB
+ *   在移动端会直接 OOM。超出 MAX_REORDER_POINTS 一律降级（放行原始字节，画面正常无渐进）。
+ */
+(function () {
+    'use strict';
+
+    var TAG = '[wb:order]';
+    if (!window.__wbOrderProbe) window.__wbOrderProbe = true; // re-apply 探针
+
+    var core = window.__wbCore;
+    if (!core) {
+        console.error(TAG + ' ❌ 未找到 __wbCore，数据重排不启用（画面正常，但无显形序渐进）');
+        window.__wbOrder = { installed: false, reason: 'missing-core' };
+        return;
+    }
+    // ★★ 总开关未开（core.enabled=false）：**连 fetch 都不要 hook**，
+    //    否则会在桌面端加载模型时白白多一次 arrayBuffer 拷贝 + 可能的重排开销。
+    if (!core.enabled) {
+        console.log(TAG + ' ⏸ 未启用（core 总开关关闭），不拦截 fetch');
+        window.__wbOrder = { installed: false, reason: 'disabled', ready: function () { return false; } };
+        return;
+    }
+
+    var REC = 32;                 // .splat 定长记录
+    var MAX_REORDER_POINTS = 4e6; // ★ 超过此点数直接降级（内存安全）
+    var OK_EXT = /\.(splat|spz|ksplat)(\?|#|$)/i;   // ★ 定长 32B 白名单
+    var BAD_MAGIC = /^(ply|PK)/;                    // ★ PLY / ZIP 必须排除
+
+    var stats = { installed: true, hooked: false, reordered: 0, skipped: 0, bytes: 0, lastCount: 0 };
+
+    /**
+     * 按「槽 → 点」置换重排 32B 记录（另存新数组，不修改入参）。
+     * ★ 用 DataView 而不是 `new Float32Array(buf, off, 1)`：后者要求 off 是 4 的
+     *   倍数，否则抛 RangeError；且传入的 buffer 可能 byteOffset>0/byteLength>length。
+     *   DataView 对任意对齐都安全（QA-P0-3）。
+     * @returns {Uint8Array|null} 重排后的新数组；拒绝处理时返回 null（调用方放行原始字节）
+     */
+    function reorderBytes(src) {
+        var count = src.length / REC;
+        if (!Number.isInteger(count) || count < 2) return null;
+        if (src.length < 64) return null;
+        if (count > MAX_REORDER_POINTS) {
+            console.warn(TAG + ' ⚠️ count=' + count + ' 超过上限 ' + MAX_REORDER_POINTS +
+                '，跳过重排（内存保护，画面正常但无显形序）');
+            return null;
+        }
+
+        // ① magic 双重校验（QA-P0-1）：PLY 非定长；ZIP/SOG 是打包格式，按 32B 切会打乱数据
+        var head = String.fromCharCode(src[0], src[1], src[2], src[3]);
+        if (BAD_MAGIC.test(head)) return null;
+        // 扩展名白名单要**重排前**就判（调用处只有 url）。这里只做二次兜底。
+        if (src.length < REC * 2) return null;
+
+        var i, o;
+        var dv = new DataView(src.buffer, src.byteOffset, src.length);
+        // ② .splat 布局：pos 0..11(float×3) / scale 12..23(float×3, **线性值**，引擎取 log) /
+        //    rgba 24..27 / rot 28..31
+        var logVols = new Float32Array(count);
+        for (i = 0; i < count; i += 1) {
+            o = i * REC;
+            if (o + REC > src.length) return null;                 // 长度被截断 ⇒ 拒绝
+            var sx = Math.max(1e-20, dv.getFloat32(o + 12, true));
+            var sy = Math.max(1e-20, dv.getFloat32(o + 16, true));
+            var sz = Math.max(1e-20, dv.getFloat32(o + 20, true));
+            logVols[i] = Math.log(sx * sy * sz);
+        }
+        // ★★ 输入序必须是 Morton 空间序（QA-P1-1 / 见 core.mortonOrder 的注释）：
+        //    orderSlotsBySize 的「桶内 Morton 均匀」前提，靠的就是输入是Morton序。
+        //    早期这里传的是 identityOrder（文件序），实测 wall.splat 显形偏移 111.98 ≫ 15。
+        var positions = new Float32Array(count * 3);
+        for (i = 0; i < count; i += 1) {
+            o = i * REC;
+            positions[3 * i] = dv.getFloat32(o, true);
+            positions[3 * i + 1] = dv.getFloat32(o + 4, true);
+            positions[3 * i + 2] = dv.getFloat32(o + 8, true);
+        }
+        var bkt = core.buildSizeBuckets(logVols);
+        // ★ 2026-09-28 换用 orderSlotsStriped（桶间轮转）：
+        //   orderSlotsBySize 是「桶间分段」，实测 wall.splat（只有 4 个尺寸桶，且中位桶 32
+        //   点数为 0）时前缀 25% 只覆盖 4/16 空间簇 —— 尺寸维度量化不足 ⇒ 显形退化成
+        //   "一块一块亮"。orderSlotsStriped 把桌面 reveal 阶段的 stripedIndex 轮转折进布局，
+        //   实测覆盖 16/16/16，且双射成立。orderSlotsBySize 仍保留（桌面口径，勿删）。
+        var order = core.orderSlotsStriped(core.mortonOrder(positions, count), bkt);   // 槽 k 放哪个点
+
+        var dst = new Uint8Array(src.length);
+        for (i = 0; i < count; i += 1) {
+            o = order[i] * REC;
+            dst.set(src.subarray(o, o + REC), i * REC);
+        }
+        // ③ writeSlot（点→槽）只在开发校验时用；上线关掉，否则白占 count×4 字节（QA-P1-4）
+        if (window.__wbOrderAudit) {
+            core.assertWriteSlotInvariants(core.invertWriteSlot(order, count), bkt, 'wb-order');
+        }
+        stats.reordered += 1;
+        stats.lastCount = count;
+        console.log(TAG + ' ✅ 字节重排完成 count=' + count + '（splatId 现在 = 显形序）');
+        return dst;
+    }
+
+    /**
+     * 判断这次 fetch 是否就是当前要加载的模型。
+     * ★ 无「当前模型 URL」时不猜 —— 直接放行（宁可没有渐进，也不能猜错格式）：
+     *   早期依赖 `location.search` 的 content 参数，页面未带该参数 ⇒ 永远不成立
+     *   ⇒ 功能静默失效且没有任何告警。现在由调用方显式注入 `window.__wbRevealModelURL`。
+     */
+    function isModelUrl(u) {
+        if (!u) return false;
+        var want = window.__wbRevealModelURL || '';
+        if (!want) return false;
+        try {
+            var abs = new URL(u, location.href).href;
+            var w = new URL(want, location.href).href;
+            return abs === w;
+        } catch (e) { return false; }
+    }
+
+    /** 定长 32B 格式白名单（在重排前就拦，避免把 SOG/ZIP 误当记录切） */
+    function isReorderable(url) {
+        return OK_EXT.test(String(url || ''));
+    }
+
+    /**
+     * ★★ _DEBUG A/B 开关：`?wb=noorder=1`（或 `window.__wbM14NoOrder=true`）⇒ **只拦 fetch，但不重排**。
+     *   用途：证明「闸门到底是不是落在数据行号（splatId）上」。
+     *     ① 开着重排  → 数据行 = 显形槽位
+     *     ② 关着重排  → 数据行 = 文件序
+     *   若 ①② 在低水位（如 progress=0.25）给出**同一幅画面**，说明闸门与数据行无关
+     *      ⇒ 「splatId 即显形槽位」被证伪，显形落回 CPU 排序（front-to-back）；
+     *   若**不同**，说明闸门确实在数据行号上，则问题只是「order 序列本身空间不均匀」。
+     *   ⚠ 移出生产前必须删掉这个分支（它会让 m14 在最易被质疑的场景下自证）。
+     */
+    var noOrder = /[?&]wb=noorder=1\b/.test(location.search) || window.__wbM14NoOrder === true;
+
+    function hookFetch() {
+        if (noOrder) {
+            console.log(TAG + ' 🔬 A/B 模式：只拦 fetch 但不重排（wb=noorder=1）');
+            window.__wbOrder = {
+                installed: true, noOrder: true,
+                // ★ 字段口径与 m14-wb-reveal.state() 对齐（2026-09-28）：判定脚本只认
+                //   installed / dataReady / count 三个字段，两侧必须同名，否则验收会静默取到 undefined。
+                state: function () {
+                    return {
+                        installed: true, noOrder: true, reordered: 0,
+                        dataReady: false, count: 0
+                    };
+                },
+                ready: function () { return false; }
+            };
+            return null;
+        }
+        if (!window.fetch || window.fetch.__wbHooked) return 'fetch 已拦截过';
+        window.fetch = (function (orig) {
+            return function (input, init) {
+                var url = typeof input === 'string' ? input : (input && input.url ? input.url : null);
+                if (!isModelUrl(url) || !isReorderable(url)) return orig(input, init);
+                return orig(input, init).then(function (res) {
+                    if (!res || !res.ok) return res;
+                    // ★ 透传原始 headers（Content-Type / Content-Length）。
+                    //   只给 {status:200} 的裸 Response 会让下游的 content-length 校验/流式
+                    //   reader 拿到 0 或不一致的长度（QA-P1-5）。
+                    var headers = {};
+                    try { res.headers.forEach(function (v, k) { headers[k] = v; }); } catch (e) { /* ignore */ }
+                    return res.arrayBuffer().then(function (buf) {
+                        try {
+                            var src = new Uint8Array(buf);
+                            var out = reorderBytes(src);
+                            if (out) {
+                                stats.bytes = out.length;
+                                return new Response(out, { status: 200, statusText: 'OK', headers: headers });
+                            }
+                            stats.skipped += 1;
+                            console.log(TAG + ' ⚠️ 该模型非 32B 定长格式，跳过重排（不启用显形序）');
+                        } catch (e) {
+                            console.warn(TAG + ' ⚠️ 重排异常，放行原始字节: ' + e.message);
+                        }
+                        return new Response(src, { status: 200, statusText: 'OK', headers: headers });
+                    });
+                });
+            };
+        })(window.fetch);
+        window.fetch.__wbHooked = true;
+        stats.hooked = true;
+        return null;
+    }
+
+    var err = hookFetch();
+    if (err) { console.warn(TAG + ' ⚠️ fetch 拦截失败: ' + err); stats.installed = false; }
+    else console.log(TAG + ' ✅ 已激活（模型字节级显形序重排）');
+
+    window.__wbOrder = {
+        installed: stats.installed,
+        noOrder: noOrder,
+        /**
+         * ★ 字段口径与 m14-wb-reveal.state() 对齐（2026-09-28）：
+         *   `dataReady` 与 reveal 侧取自同一谓词；`count` 是 `lastCount` 的规范名。
+         *   判定脚本请统一读 `installed / dataReady / count`，勿再混用 lastCount。
+         */
+        state: function () {
+            return {
+                installed: stats.installed, noOrder: noOrder, hooked: stats.hooked,
+                reordered: stats.reordered, skipped: stats.skipped, bytes: stats.bytes,
+                count: stats.lastCount, lastCount: stats.lastCount,
+                dataReady: !noOrder && stats.installed && stats.reordered > 0
+            };
+        },
+        /** 暴露给 m14-wb-reveal 判断是否可启用显形闸门 */
+        ready: function () { return !noOrder && stats.installed && stats.reordered > 0; }
+    };
+})();
+
+
+// ═══════════════════════════════════════════════════
+/**
+ * m14-wb-reveal.js —— 四层渐进「显形序闸门」（★ 替代 order 前缀显形）
+ *
+ * ★★ 解决什么（方案 §7.2 / §9.3）
+ * 引擎 CPU 排序输出是 front-to-back，直接取 order 前缀显形 = 「近处的先实」。
+ * 步骤 1 实测：4 块「深度→色相」平行板，水位 100%→25% 的画面暖度偏移 **54.7**（阈值 15）⇒ 陷阱成立。
+ *
+ * ★★ 解法（零额外内存）
+ *   m14-wb-order 已把模型字节按显形序重排 ⇒ splatId（数据纹理行号）**就是显形槽位**；
+ *   本模块只在 shader 里插一句闸门，再按时间轴推进 `uRevealK`：
+ *       if (float(splatId) >= uRevealK) return false;
+ *   ⇒ 显形只与 splatId 有关，**与 CPU 排序、与相机无关** ⇒ 空间均匀。
+ *
+ * ★ 安全设计（宁可没有渐进，也不能让画面消失）：
+ *   数据未成功重排 / shader 注入失败 ⇒ **闸门保持 uRevealK=1e9（不裁剪任何点）**。
+ */
+(function () {
+    'use strict';
+
+    var TAG = '[wb:reveal]';
+    if (!window.__wbRevealProbe) window.__wbRevealProbe = true; // re-apply 探针
+
+    var core = window.__wbCore;
+    var orderMod = window.__wbOrder;
+    if (!core) {
+        console.error(TAG + ' ❌ 未找到 __wbCore，本模块 no-op');
+        window.__wbReveal = { installed: false, reason: 'missing-core' };
+        return;
+    }
+
+    var stats = {
+        installed: true, shaderPatched: false, dataReady: false,
+        count: 0, revealK: 1e9, frames: 0, done: false, ms: 0
+    };
+    var timeline = { t0: 0, enabled: true, count: 0 };
+
+    // ★★ 总开关未开：不 hook GSplatQuadRenderer.frameUpdate，也不注入任何 shader。
+    //    桌面端的模型预览因此完全走原引擎路径（该页面 desktop/mobile 共用，见 index.html head）。
+    if (!core.enabled) {
+        window.__wbReveal = {
+            installed: false, reason: 'disabled',
+            state: function () { return { installed: false, reason: 'disabled', shaderPatched: false }; },
+            setProgress: function () { return false; },
+            auto: function () { return true; },
+            setDriver: function () { return false; },
+            clearDriver: function () { return true; },
+            disable: function () { }
+        };
+        console.log(TAG + ' ⏸ 未启用（core 总开关关闭，桌面端不受影响）');
+        return;
+    }
+
+    /**
+     * ★ 手动水位覆盖（验收脚本用）。
+     * 时间轴每帧都会把 stats.revealK 写回，若不挂锁，`setProgress()` 会在**下一帧**被
+     * 时间轴值覆盖 ⇒ 验收脚本读到「两次采样完全一样」的假象（第一版就踩了这个坑：
+     * 看起来是「空间均匀」，实际是「闸门根本没被驱动」）。
+     */
+    var manual = null;                       // null = 走时间轴；否则为 0~1 的进度锁定值
+
+    /**
+     * ★★ 外部时间轴驱动（m15-wb-skeleton 专用）：注册后本模块的「默认单段时间轴」让位，
+     *    revealK 完全由 `driver(elapsedMs) → 0~1` 决定。
+     *   ★ 为什么需要它：桌面四层渐变的节奏是由「骨架 L1 / 填充 L2 / 色调 L3 / 接管 L4」
+     *     四段构成的，不是单段 `e = k^0.9`。若 m15 改用 setProgress() 手动锁，锁一旦设上
+     *     就再也回不到「自动推进」⇒ 无法表达「L1 走完自动接 L2」。
+     *   driver 里可直接读 __wbReveal.state().revealK 之外的东西（点数等），本模块只负责
+     *     把返回值乘以 count 并写均匀匀（clamp + 取整，避免浮点毛刺导致闸门抖动）。
+     */
+    var driver = null;
+
+    // ==================================================================
+    // 1. shader：给 initSource 插显形闸门
+    // ==================================================================
+
+    /** ★ 主 VS 的 chunk 键（vendor-engine.js:63864 `gsplatVS: gsplat_default$2`） */
+    var MAIN_VS_CHUNK = 'gsplatVS';
+
+    /**
+     * ① 显形闸门（chunk = `gsplatSourceVS`，即 `gsplatSource_default$1`）
+     *    ⚠ 这个 chunk **只有 initSource 一个函数**，没有 gaussianColor —— 2026-09-28 第一版
+     *      把色调调制也塞在这里，实测「注入看似成功、运行无效果」：替换正则压根没匹配
+     *      （`changed=false`），却因为 uniform 声明注入成功而显得「打上了」。
+     *      ⇒ chunk 边界必须先用真实源码文本验证，不能凭经验猜（见 `_check-inject.mjs`）。
+     */
+    function injectSource(src) {
+        if (!src || src.indexOf('uRevealK') >= 0) return null;         // 已打过补丁
+        var out = src.replace(
+            /uniform\s+highp\s+usampler2D\s+splatOrder\s*;/,
+            'uniform highp usampler2D splatOrder;\nuniform float uRevealK;'
+        );
+        if (out === src) return null;
+        // 插在 setSplat 之后：setSplat 只定位纹理，判据依赖的 splatId 此刻已求得
+        out = out.replace(
+            /([ \t]*)setSplat\(splatId\);/,
+            '$1setSplat(splatId);\n$1if (float(splatId) >= uRevealK) {\n$1\treturn false;\n$1}'
+        );
+        return out === src ? null : out;
+    }
+
+    /**
+     * ② 骨架色调通道（chunk = `gsplatVS`，主 VS）。m15-wb-skeleton 的 shader 侧。
+     *
+     *   · uniform 声明**只能**放在这里，不能像 uRevealK 那样放 gsplatSourceVS：
+     *     两个 chunk 会被拼进**同一个 shader 源码**，重复声明同名 uniform ⇒ GLSL 编译错误。
+     *   · 调制点 = `gaussianColor` 的最终赋值之后：那是主 VS 唯一一次产出颜色，且已在
+     *     `prepareOutputFromGamma`（gamma 校正）之后 ⇒ 直接乘线性因子即可，不必动 alpha
+     *     （骨架 vs 填充的可见性差异由 L1 的显形水位控制，不由透明度控制）。
+     *   · ★ 必须用 `splat.index` 而非 `splatId`：`splatId` 是 initSource() 的**局部**变量，
+     *     main() 里不可见；而 setSplat() 已把它写进全局 `Splat splat` 的 index 字段
+     *     （vendor-engine.js:63012-63015 `Splat splat; splat.index = idx;`）⇒ main() 可读，
+     *     且与 uRevealK 闸门判据**同源**（同一个显形槽位）。
+     */
+    function injectMainVS(src) {
+        if (!src || src.indexOf('uWbSkelK') >= 0) return null;         // 已打过补丁
+        var out = src;
+        // (a) uniform 声明：插在 discardVec 之前（主 VS 顶层的固定锚点，不会像 #ifdef 那样被裁）
+        if (out.indexOf('uWbSkelK') < 0) {
+            var decl = /([ \t]*)mediump vec4 discardVec/.exec(out);
+            if (!decl) return null;
+            out = out.replace(
+                /([ \t]*)mediump vec4 discardVec/,
+                'uniform float uWbSkelK;\nuniform float uWbTone;\n$1mediump vec4 discardVec'
+            );
+        }
+        if (out === src) return null;
+        // (b) 调制：挂到 gaussianColor 最终赋值之后
+        var g = /([ \t]*)gaussianColor\s*=\s*vec4\(prepareOutputFromGamma\([^;]*\);/.exec(out);
+        if (!g) return null;
+        out = out.replace(
+            /([ \t]*)gaussianColor\s*=\s*vec4\(prepareOutputFromGamma\([^;]*\);/,
+            '$1gaussianColor = vec4(prepareOutputFromGamma(max(clr.xyz, 0.0), -center.view.z), clr.w);\n'
+            + '$1if (splat.index < uWbSkelK) { gaussianColor.rgb *= uWbTone; }'
+        );
+        return out === src ? null : out;
+    }
+
+    /**
+     * ★ 一个 chunk、两处补丁（显形闸门 + 骨架色调）都由 applyInject 统一打。
+     *   ★ 为什么不让 m15 自己再打一次：两者幂等判定用的是「源码里有没有该 uniform 名」，
+     *     若各打各的，无论谁先到，另一个都会 skip ⇒ 另一半补丁被静默丢弃
+     *     （与本文件历史踩坑同型：「注入失败且**连告警都不会有**」）。
+     *     统一入口后只可能出现「一次全打上」或「一次都没打上」，不存在半截状态。
+     */
+    function applyInject(chunkMap) {
+        if (!chunkMap || typeof chunkMap.get !== 'function' || typeof chunkMap.set !== 'function') return false;
+        var hit = 0;
+        var src = chunkMap.get('gsplatSourceVS');
+        if (typeof src === 'string') {
+            var p = injectSource(src);
+            if (p) { chunkMap.set('gsplatSourceVS', p); hit += 1; }
+            else if (src.indexOf('uRevealK') >= 0) hit += 1;           // 已打过（重入）
+        }
+        var main = chunkMap.get(MAIN_VS_CHUNK);
+        if (typeof main === 'string') {
+            var m2 = injectMainVS(main);
+            if (m2) { chunkMap.set(MAIN_VS_CHUNK, m2); hit += 1; }
+            else if (main.indexOf('uWbSkelK') >= 0) hit += 1;         // 已打过（重入）
+        }
+        return hit > 0;
+    }
+
+    /**
+     * ★★ 两次踩坑后定下的注入点（行号以 mods/vendor-engine.js 为准）
+     *   ❌ 错误一：`getProgramLibrary(device)`（:17650）—— 实际返回的 ProgramLibrary（:33633）
+    *      **根本没有 chunks 字段**（只有 processedCache/definitionsCache/_generators…），
+     *      取到它 ⇒ 怎么找都找不到 gsplatSourceVS ⇒ 注入静默失败。
+     *   ✅ 正确一：gsplat chunk 表在 **`ShaderChunks.get(device)`** —— 引擎 :65048
+     *      `ShaderChunks.get(app.graphicsDevice, GLSL).add(gsplatChunksGLSL)` 就是往这儿塞的。
+     *      ⚠ `get` 是**静态方法**（`static get(device, lang = GLSL)`，:17806），**不是 getter**
+     *         ⇒ 它返回的已经是 `cache.glsl` 这个 `ShaderChunkMap` 本身，**不要再 `.glsl`**！
+     *         （探针实测：`ShaderChunks.get(dev)` 的 constructor 名 = `ShaderChunkMap`；
+     *           再加一层 `.glsl` 会得到 undefined ⇒ 注入静默失败，且**连告警都不会有**。）
+     *      `ShaderChunkMap extends Map`（:17732），`set()` 会 markDirty 且让 `.key` 变化
+     *      ⇒ 程序缓存 key 失效 ⇒ 重新编译（这是我们要的证据链）。
+     *   ✅ 正确二（兜底）：material 自带 `shaderChunks.glsl`（:21851 / :22008）；
+     *      若该材质的 shader **已经先编译过**，只改设备级表来不及 ⇒ 必须改它并 `material.update()`。
+     */
+    function applyInject(chunkMap) {
+        if (!chunkMap || typeof chunkMap.get !== 'function' || typeof chunkMap.set !== 'function') return false;
+        var cur = chunkMap.get('gsplatSourceVS');
+        if (typeof cur !== 'string') return false;
+        var patched = injectSource(cur);
+        if (!patched) return false;
+        chunkMap.set('gsplatSourceVS', patched);     // 内部会 markDirty + 改 .key
+        return true;
+    }
+
+    function patchDeviceChunk(device) {
+        if (!device || device.__wbChunkPatched) return false;
+        try {
+            if (typeof ShaderChunks !== 'function') { console.warn(TAG + ' ⚠️ ShaderChunks 不可见'); return false; }
+            // ★ 不要再取 `.glsl`：静态 get(device, lang=GLSL) 返回的已经是 GLSL 的 ShaderChunkMap
+            var map = ShaderChunks.get(device);
+            if (!map || typeof map.get !== 'function' || map.constructor.name !== 'ShaderChunkMap') {
+                map = (map && map.glsl) ? map.glsl : null;   // 兼容未来改为包装对象的写法
+            }
+            if (!applyInject(map)) return false;
+            device.__wbChunkPatched = true;
+            stats.shaderPatched = true;
+            console.log(TAG + ' ✅ shader 显形闸门已注入（ShaderChunks.get(device).glsl）');
+            return true;
+        } catch (e) {
+            console.warn(TAG + ' ⚠️ chunk 注入异常: ' + e.message);
+            return false;
+        }
+    }
+
+    /** 兜底：material 级改表 + update() 触发重编译（只在设备级补丁失效时用） */
+    function patchMaterialChunk(material) {
+        if (!material || material.__wbMatPatched) return false;
+        try {
+            var mglsl = material.shaderChunks && material.shaderChunks.glsl;
+            if (!applyInject(mglsl)) return false;
+            material.__wbMatPatched = true;
+            stats.shaderPatched = true;
+            material.update();                        // :22008 → clearVariants + dirty=true
+            console.log(TAG + ' ✅ shader 显形闸门已注入（material.shaderChunks，触发重编译）');
+            return true;
+        } catch (e) {
+            console.warn(TAG + ' ⚠️ material chunk 注入异常: ' + e.message);
+            return false;
+        }
+    }
+
+    // ==================================================================
+    // 2. 时间轴：uRevealK 0 → count（e = k^0.9，沿用桌面契约）
+    // ==================================================================
+
+    function tick(now) {
+        if (manual !== null) {                       // 手动锁：不让时间轴回写
+            stats.revealK = Math.round(manual * timeline.count);
+            return;
+        }
+        if (driver) {                                // 外部四层时间轴（m15）接管
+            var dp = Number(driver(now - (timeline.t0 || now)));
+            if (Number.isFinite(dp)) {
+                stats.revealK = Math.round(Math.max(0, Math.min(1, dp)) * timeline.count);
+                if (dp >= 1 && !stats.done) { stats.done = true; }
+            }
+            return;
+        }
+        if (!timeline.enabled || timeline.count === 0) return;
+        if (!timeline.t0) { timeline.t0 = now; return; }
+        var k = (now - timeline.t0) / (timeline.ms || core.rampMsFor(timeline.count));
+        if (k >= 1) {
+            stats.revealK = timeline.count;
+            if (!stats.done) { stats.done = true; console.log(TAG + ' ✅ 显形完成 count=' + timeline.count); }
+        } else {
+            stats.revealK = Math.round(core.revealEase(Math.max(0, k)) * timeline.count);
+        }
+    }
+
+    // ==================================================================
+    // 3. 每帧驱动（GSplatQuadRenderer.frameUpdate，m13 已验证可行）
+    // ==================================================================
+
+    /** 把当前水位写进材质。旧 shader 没有 uRevealK 时 setParameter 被忽略，故静默失败即可。 */
+    function pushUniform(mat) {
+        if (!mat) return;
+        try { mat.setParameter('uRevealK', stats.revealK); } catch (e) { /* ignore */ }
+    }
+
+    function hookRenderer() {
+        if (typeof GSplatQuadRenderer === 'undefined') return 'GSplatQuadRenderer 不可见';
+        if (GSplatQuadRenderer.prototype.__wbRevealHooked) return null;
+        var origFrame = GSplatQuadRenderer.prototype.frameUpdate;
+        GSplatQuadRenderer.prototype.frameUpdate = function (params) {
+            origFrame.call(this, params);
+            stats.frames += 1;
+
+            // ① 数据就绪？ splatId 现在是显形序（ready()=重排成功过）
+            if (this.__wbCount && !timeline.count) {
+                timeline.count = this.__wbCount;
+                stats.count = this.__wbCount;
+                timeline.t0 = 0;
+            }
+            if (!stats.dataReady && orderMod && orderMod.ready() && timeline.count) {
+                stats.dataReady = true;
+                timeline.t0 = 0;                       // 时间轴从头计
+            }
+            // ② 先推进水位，后面统一写 uniform（保证「注入成功那一帧」也能拿到正确值）
+            if (timeline.count) {
+                timeline.ms = core.rampMsFor(timeline.count);
+                tick(performance.now());
+            }
+            // ③ 设备级 chunk（覆盖尚未编译的材质）
+            patchDeviceChunk(this.device);
+            // ④ 兜底：>= 第 3 帧再打一次 material 级 —— 那时若 shader 已编译，只能靠它 + update() 重编译。
+            //    ★ 必须是 `>= 3`：写成 `=== 3` 时，一旦 rAF 被节流跳帧（后台标签页），
+            //      数值会从 2 直接跳到 4 ⇒ 补丁永远打不上（QA-P1-2）。
+            //    patchMaterialChunk 内部有 __wbMatPatched 守卫 ⇒ 只会真正执行一次。
+            if (stats.frames >= 3) patchMaterialChunk(this._material);
+
+            // ⑤ ★ QA-P0-2：shader 刚注入成功的那一帧，GPU 侧 uRevealK 仍是 GLSL 默认 0，
+            //    而闸门是 `splatId >= uRevealK` ⇒ **全部 splat 被裁 = 全黑**。
+            //    ⇒ 注入一旦成功，同帧必须把门开到最大（stats.revealK 初值即 1e9）。
+            pushUniform(this._material);
+        };
+        GSplatQuadRenderer.prototype.__wbRevealHooked = true;
+        return null;
+    }
+
+    var r3 = hookRenderer();
+    if (r3) {
+        console.warn(TAG + ' ⚠️ 渲染器钩子失败（降级）: ' + r3);
+        stats.installed = false;
+    }
+
+    window.__wbReveal = {
+        installed: stats.installed,
+        state: function () {
+            return {
+                installed: stats.installed, shaderPatched: stats.shaderPatched,
+                dataReady: stats.dataReady, count: stats.count, revealK: stats.revealK,
+                ms: timeline.ms, done: stats.done, frames: stats.frames,
+                manual: manual, timelineEnabled: timeline.enabled
+            };
+        },
+        /**
+         * 调试/验收用：把水位**手动锁**在进度 p（0~1）。
+         * ★ 锁的是 `manual`，时间轴每帧不再回写（见 tick 内的短路）。
+         */
+        setProgress: function (p) {
+            var v = Number(p);
+            if (!timeline.count || !Number.isFinite(v)) return false;
+            manual = Math.max(0, Math.min(1, v));
+            stats.revealK = Math.round(manual * timeline.count);
+            stats.done = manual >= 1;
+            return true;
+        },
+
+        /** 释放手动锁，交还时间轴（终态必须调用，否则会永久停在某个水位） */
+        auto: function () { manual = null; return true; },
+
+        /** 注册外部时间轴（m15-wb-skeleton）。传 null 取消，回到本模块默认时间轴 */
+        setDriver: function (fn) {
+            if (fn === null || fn === undefined) { driver = null; return true; }
+            if (typeof fn !== 'function') return false;
+            driver = fn; manual = null; timeline.t0 = 0;
+            return true;
+        },
+        clearDriver: function () { driver = null; return true; },
+
+        disable: function () { timeline.enabled = false; manual = null; driver = null; stats.revealK = 1e9; }
+    };
+    console.log(TAG + ' ✅ 已激活（shader 注入 + 每帧驱动）');
+})();
+
+
+// ═══════════════════════════════════════════════════
+/**
+ * m15-wb-skeleton.js —— 四层渐进「L1 骨架 → L2/L3 填充·色调 → L4 接管」★ 分段编排层
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★ 与桌面的同构关系（移植口径，2026-09-28）
+ *   桌面真源：`src/web-frontend/src/components/3d/utils/pointCloudSkeleton.ts`
+ *     · `PointCloudSkeleton.applyDensityThin()` :1424-1457 → L3 色调通道
+ *     · `PointCloudSkeleton.finishTone()`       :1404-1422 → 色调锁 + 兜底过渡
+ *     · 常量   :517 `FILL_TONE_MIN=0.4` / :529 `FILL_TONE_MS=5000`
+ *     · 常量   :2176 `OUTLINE_RATIO=0.35` / :2177 `OUTLINE_MAX_POINTS=1e6`
+ *   桌面是「骨架 = 独立 THREE.Points 点云（抽样子集）」；
+ *   手机端只有**一个** GSplat 数据集、一条渲染路径 ⇒ **骨架就是显形序的前缀**。
+ *   这不是妥协，而是同构：m14-wb-order 已把数据字节按
+ *   「Morton 空间序 ∘ 中位尺寸桶轮转」重排 ⇒ 它的**任意前缀在空间上均匀铺满全场**
+ *   （该性质正是桌面 `buildBitReversePerm` 文档里写的「对 Morton 空间序数据，该序的
+ *   任意前缀在空间上均匀铺满全场」）⇒ 前缀 35% = 空间均匀的骨架，与桌面抽样子集等效。
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★ 四层在本模块里的落地
+ *
+ *   L1 骨架期   [0, l1Ms]            显形 0 → skelK        tone = 1.0（骨架原色，稀疏可见）
+ *   L2 填充期   (l1Ms, l1Ms+spanMs]  显形 skelK → count    tone 0.4 → 1.0（★ 色调通道）
+ *   L3 色调窗   = 填充期的后半段        由 `p = (ef/span)^1.5` 驱动（桌面 :1441-1448 同式）
+ *   L4 接管期   done                  显形 = count          tone = 1.0（骨架段与填充段无从区分）
+ *
+ *   ★ 「骨架退场」在手机端不需要额外动作：桌面 L4 是 `skeleton.disposeNow()` 删掉骨架对象；
+ *     这里骨架不是独立对象，终态 `tone=1.0` 后骨架段即回归为普通高斯 ⇒ 语义等价。
+ *
+ * ★ 安全设计（与 m14 同款：宁可没有渐进，也不能让画面消失）
+ *   任一环节失败 ⇒ 不注册 driver、不推 uniform ⇒ `uWbSkelK` 恒为 GLSL 默认 0
+ *   ⇒ `splat.index < 0` 恒假 ⇒ 色调分支永不执行 ⇒ 画面 100% 等同于未装本模块。
+ * ════════════════════════════════════════════════════════════════════════════
+ *
+ * 依赖：m14-wb-core（常量）、m14-wb-reveal（时间轴接管点 + shader 注入）。
+ * 加载顺序：必须排在 m14-wb-reveal.js 之后（index.html）。
+ */
+(function () {
+    'use strict';
+
+    var TAG = '[wb:skeleton]';
+    if (!window.__wbSkeletonProbe) window.__wbSkeletonProbe = true;   // re-apply 探针
+
+    var core = window.__wbCore;
+    var reveal = window.__wbReveal;
+
+    /**
+     * ★★ 总开关未开 / 依赖缺失：完全不介入。
+     *   本页面 desktop 与 mobile 共用（桌面走 `backend/static/.../index.html`，
+     *   手机走 `capacitor-app/www/viewer.html`），桌面默认关闭 ⇒ 桌面模型预览零影响。
+     */
+    if (!core || !reveal || core.enabled !== true || reveal.installed !== true) {
+        window.__wbSkeleton = {
+            installed: false,
+            reason: (!core) ? 'missing-core' : (!reveal ? 'missing-reveal'
+                : (core.enabled !== true ? 'disabled' : 'reveal-disabled')),
+            phase: function () { return 'off'; },
+            state: function () {
+                return { installed: false, phase: 'off', tone: 1, skelK: 0, done: false };
+            },
+            reset: function () { return false; },
+            setSkelRatio: function () { return false; },
+            disable: function () { }
+        };
+        console.log(TAG + ' ⏸ 未启用（core/reveal 开关未开，桌面端不受影响）');
+        return;
+    }
+
+    // ==================================================================
+    // 1. Pacing 常量（★ 全部与桌面同口径，勿随手改数值 —— 跨端 PSS 对比的前提）
+    // ==================================================================
+    /** 骨架占全量的比例（桌面 :2176 `OUTLINE_RATIO`）。★ 语义变更必须同步 `silhouetteCache` 的 SIL_CACHE_VER */
+    var SKEL_RATIO = 0.35;
+    /** 骨架点数硬顶（桌面 :2177 `OUTLINE_MAX_POINTS`） */
+    var SKEL_MAX = 1e6;
+    /** 填充展示期色调起点的暗度（桌面 :517 `FILL_TONE_MIN`） */
+    var TONE_MIN = core.FILL_TONE_MIN;
+    /** 色调窗时长基数（桌面 :529 `FILL_TONE_MS`） */
+    var TONE_BASE_MS = core.FILL_TONE_MS;
+    /** 色调窗自适应 clamp（桌面 :1439 `Math.max(9000, Math.min(34000, FILL_TONE_MS + count/18))`） */
+    var SPAN_MIN_MS = 9000;
+    var SPAN_MAX_MS = 34000;
+    /** 色调曲线 γ（桌面 :1446 `p = pow(el/span, 1.5)`，后段发力） */
+    var TONE_GAMMA = 1.5;
+    /** L1 骨架期时长 clamp（手机端独立参数：桌面骨架是「解码窗口」阶段的副产品，无独立时长） */
+    var L1_MIN_MS = 1200;
+    var L1_MAX_MS = 3000;
+
+    var clamp01 = function (v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
+
+    function spanMsFor(count) {
+        return Math.max(SPAN_MIN_MS, Math.min(SPAN_MAX_MS, TONE_BASE_MS + count / 18));
+    }
+    function l1MsFor(count) {
+        return Math.max(L1_MIN_MS, Math.min(L1_MAX_MS, core.rampMsFor(count) * SKEL_RATIO));
+    }
+
+    // ==================================================================
+    // 2. 状态
+    // ==================================================================
+    var st = {
+        count: 0, skelK: 0, skelRatio: SKEL_RATIO,
+        phase: 'idle', tone: 1, toneP: 0, el: 0,
+        l1Ms: 0, spanMs: 0, t0: 0, ready: false, done: false,
+        frames: 0, phases: { L1: 0, L2: 0 }
+    };
+
+    /** 骨架槽位边界：`min(count*ratio, SKEL_MAX)`。与桌面「抽样点数取 min」同口径 */
+    function recalcSkelK() {
+        if (!st.count) { st.skelK = 0; return; }
+        st.skelK = Math.max(1, Math.min(SKEL_MAX, Math.round(st.count * st.skelRatio)));
+    }
+
+    /**
+     * ★★ 时间轴 driver（注册进 m14-wb-reveal，每帧被调用一次）。
+     *  @returns {number} 显形进度 0~1（reveal 会乘以 count）
+     *
+     *  ★★ 为什么自己算 elapsed 而不用 reveal 传进来的：
+     *     第一版直接吃 reveal 的 `now - timeline.t0`，结果**永远停在 L1**——
+     *     reveal 的 tick 里 `timeline.t0` 的初始化写在 `if (driver)` 分支**之后**
+     *     ⇒ 一旦注册了外部 driver，那个分支永不执行 ⇒ t0 恒为 0 ⇒ elapsed 恒为
+     *     `now - now = 0` ⇒ el 恒 0 ⇒ 四层卡死在 L1（本脚本 304 个样本全是 L1 就是这么来的）。
+     *     与其改 reveal 的分支顺序（会让两个模块的时间基准互相纠缠），不如让 m15 用
+     *     自己的 `st.t0`：单一时间源、互不干扰，也避免了「reveal 重入/复位把 m15 一起带走」。
+     */
+    function driver() {
+        if (!st.count) return 0;
+        if (!st.t0) st.t0 = performance.now();
+        var el = performance.now() - st.t0;
+        st.el = el;
+
+        if (el < st.l1Ms) {
+            // ── L1 骨架期：显形推进到骨架边界为止；骨架保持原色（tone=1.0）
+            st.phase = 'L1';
+            st.phases.L1 += 1;
+            st.toneP = 0;
+            st.tone = 1;
+            return core.revealEase(el / st.l1Ms) * st.skelRatio;
+        }
+        // ── L2 填充期 + L3 色调窗：填充段继续显形，骨架段色调由暗转亮
+        st.phase = 'L2';
+        st.phases.L2 += 1;
+        var ef = el - st.l1Ms;
+        var p = clamp01(ef / st.spanMs);
+        // ★ 曲线 pow(p, 1.5)：后段发力。线性会把变化均匀摊开 ⇒ 后段每窗口增量不足，
+        //   实测被 PSS 阈值卡死（桌面同式，见 pointCloudSkeleton.ts:1443-1447 注释）
+        st.toneP = Math.pow(p, TONE_GAMMA);
+        st.tone = TONE_MIN + (1 - TONE_MIN) * st.toneP;
+        if (p < 1) return st.skelRatio + (1 - st.skelRatio) * core.revealEase(p);
+        // ── L4 接管期：显形已满，色调补满（等价于桌面 finishTone() 的收口）
+        st.phase = 'L4';
+        st.tone = 1;
+        st.done = true;
+        return 1;
+    }
+
+    // ==================================================================
+    // 3. 引擎绑定：每帧推 uniform + 数据就绪时标定时间轴
+    // ==================================================================
+    function pushUniform(mat) {
+        if (!mat) return;
+        try {
+            mat.setParameter('uWbSkelK', st.skelK);
+            mat.setParameter('uWbTone', st.tone);
+        } catch (e) { /* shader 未注入时 setParameter 被忽略 ⇒ 静默 */ }
+    }
+
+    function hookRenderer() {
+        if (typeof GSplatQuadRenderer === 'undefined') return 'GSplatQuadRenderer 不可见';
+        if (GSplatQuadRenderer.prototype.__wbSkeletonHooked) return null;
+        var origFrame = GSplatQuadRenderer.prototype.frameUpdate;
+        GSplatQuadRenderer.prototype.frameUpdate = function (params) {
+            origFrame.call(this, params);
+            st.frames += 1;
+            // ① 数据就绪 ⇒ 标定本模块的时间轴（l1Ms / spanMs 依赖 count）
+            var c = this.__wbCount || 0;
+            if (c > 0 && !st.ready) {
+                st.count = c;
+                st.l1Ms = l1MsFor(c);
+                st.spanMs = spanMsFor(c);
+                recalcSkelK();
+                st.ready = true;
+                st.done = false;
+                st.t0 = 0;
+                console.log(TAG + ' 📐 时间轴标定 count=' + c
+                    + ' skelK=' + st.skelK + '(' + (st.skelRatio * 100).toFixed(0) + '%)'
+                    + ' l1=' + Math.round(st.l1Ms) + 'ms span=' + Math.round(st.spanMs) + 'ms');
+            }
+            // ② t0 在 count 就绪那一帧尽早落定（driver 内部若还发现 t0 为 0 会自行补设，
+            //    两者是同一时间基准，不存在两套时刻）
+            if (st.ready && !st.t0) st.t0 = performance.now();
+            // ③ 推 uniform（tone / 骨架边界）。driver 本身由 m14 的 hook 每帧调用，
+            //    两者时序无关：uniform 是「当帧写入」，driver 只是改变 st.tone 的值。
+            if (st.ready) pushUniform(this._material);
+        };
+        GSplatQuadRenderer.prototype.__wbSkeletonHooked = true;
+        return null;
+    }
+
+    var herr = hookRenderer();
+    if (herr) {
+        console.warn(TAG + ' ⚠️ 渲染器钩子失败（四层降级为原引擎）: ' + herr);
+        window.__wbSkeleton = {
+            installed: false, reason: herr,
+            state: function () { return { installed: false, reason: herr }; },
+            reset: function () { return false; },
+            setSkelRatio: function () { return false; },
+            disable: function () { }
+        };
+        return;
+    }
+
+    // 注册进 m14 的时间轴（★ 必须注册，否则 reveal 用默认单段时间轴，L1 骨架期不会出现）
+    reveal.setDriver(driver);
+
+    // ==================================================================
+    // 4. 探针（★ 与桌面 `__wbTone` 同名字段，既有 PSS 脚本可跨端直读）
+    // ==================================================================
+    window.__wbSkeleton = {
+        installed: true,
+
+        state: function () {
+            return {
+                installed: true, ready: st.ready, done: st.done,
+                phase: st.phase, count: st.count, skelK: st.skelK,
+                skelRatio: st.skelRatio, tone: st.tone, toneP: st.toneP,
+                el: Math.round(st.el), l1Ms: Math.round(st.l1Ms), spanMs: Math.round(st.spanMs),
+                frames: st.frames, phases: { L1: st.phases.L1, L2: st.phases.L2 }
+            };
+        },
+
+        /** ★ 与桌面 `__wbTone` 完全同口径（p / tone / el / span / locked / layer） */
+        toneProbe: function () {
+            return {
+                p: +st.toneP.toFixed(3), tone: +st.tone.toFixed(3),
+                el: Math.round(st.el), span: Math.round(st.spanMs),
+                locked: st.done ? 1 : 0, layer: st.done ? 4 : (st.phase === 'L1' ? 1 : 3)
+            };
+        },
+
+        /** 复位时间轴（验收脚本多次采样用；等价「重新加载一次加载流程」） */
+        reset: function () {
+            st.ready = false; st.done = false; st.t0 = 0;
+            st.phase = 'idle'; st.tone = 1; st.toneP = 0;
+            st.count = 0; st.skelK = 0;
+            return true;
+        },
+
+        /** 运行时调骨架比例（0.05~0.9）；只影响后续标定，当前 count 已标定则立即重算 */
+        setSkelRatio: function (r) {
+            var v = Number(r);
+            if (!Number.isFinite(v) || v <= 0 || v > 0.9) return false;
+            st.skelRatio = v;
+            if (st.count) recalcSkelK();
+            return true;
+        },
+
+        disable: function () { reveal.clearDriver(); st.ready = false; st.done = true; st.tone = 1; }
+    };
+
+    console.log(TAG + ' ✅ 已激活（L1 骨架 ' + (SKEL_RATIO * 100).toFixed(0)
+        + '% → L2 填充 + L3 色调「' + TONE_MIN + '→1.0」→ L4 接管）');
+})();
 
 
 export { main };

@@ -47,15 +47,11 @@ mkdirSync(OUT_DIR, { recursive: true });
 //   初期用 Playwright screenshot 实测 ~1.5s/次，把主轮询从 200ms 拖到 1.8s ⇒ 反而采不到
 //   L4 的 13 个档位（样本=1，误报「多档渐现失败」）。页面内采样开销可忽略。
 const WANT_PSS = process.argv.includes('--pss');
-const PSS_MS = 500;            // 窗口宽度（= PSS 定义）
-const PSS_MIN_DELTA = 0.005;        // 结构性变化阈值：0.5% 抽样像素发生明显变化（|Δ|>24）
-// ★ 全局色调演化阈值（2026-09-27 新增）：上面那维只能捕捉**结构变化**（点出现/消失），
-//   会漏掉**整幅渐变**——而「微尘由暗转亮」这类渐进写实恰恰是 L3 的主要观感（色调通道）。
-//   故补一维：整幅平均亮度差 ≥1（约 0.4%）也计为「可感知变化」。
-const PSS_MIN_MEAN_DELTA = 1.0;      // 绝对兜底（防极暗/噪声）
-// ★ 相对阈值（2026-09-27）：模型区平均亮度的**变化率** ≥1%（大面积亮度的感知阈约 1~2%）。
-//   绝对阈值对暗模型不公平：均亮 23 的模型全幅色调变化也只有 0.8 绝对差，却已是 3.5% 相对变化。
-const PSS_MIN_MEAN_REL = 0.01;
+// ★ 2026-09-28：PSS 基建抽到 `./lib/pss-sampler.mjs` 作**唯一真源**。
+//   此前只有桌面 three.js 路径有 PSS，PlayCanvas 侧（viewer26 + m14/m15）没有；
+//   若各自写一份就会重新制造「同一套四层技术、两套 PSS 算法」的碎片化（红线 §0.5）。
+//   ⇒ 本文件改为 import 后**必须复跑一次 --pss 确认桌面基线无漂移**。
+import { PSS_INIT, isPssHit } from './lib/pss-sampler.mjs';
 /**
  * 由探针推断当前所处层（逐层 PSS 统计用）。
  * ★ 骨架未上屏前一律归 L1（骨架容器 = 设计上不可见、仅占位防黑屏）——实测 `__wbFill`
@@ -63,76 +59,7 @@ const PSS_MIN_MEAN_REL = 0.01;
  *   （SOG 大场景因此虚报 8 窗口 L3 静止，而那其实是骨架还没上屏）。
  */
 const layerOf = (s) => (s.ramp ? 'L4' : s.silMs == null ? 'L1' : s.fill ? 'L3' : 'L2');
-/** 注入页面的 PSS 采样器（自包含，供 addInitScript 使用） */
-const PSS_INIT = () => {
-  const W = 80; const H = 60;
-  let prev = null; let rafId = 0; let running = false; let lastGrab = 0;
-  const samples = [];
-  const c2 = document.createElement('canvas');
-  c2.width = W; c2.height = H;
-  const ctx = c2.getContext('2d', { willReadFrequently: true });
-  const grab = () => {
-    const src = document.querySelector('canvas');
-    if (!src || !src.width) return null;
-    ctx.drawImage(src, 0, 0, W, H);
-    const d = ctx.getImageData(0, 0, W, H).data;
-    const g = new Float32Array(W * H);
-    let sum = 0;
-    for (let i = 0, j = 0; i < d.length; i += 4, j += 1) {
-      g[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-      sum += g[j];
-    }
-    window.__wbPssMean = Math.round(sum / g.length);   // 诊断：≈0 表示抓到空白（未在 rAF 内）
-    return g;
-  };
-  // ★ 必须在 rAF 内读：WebGL 的 drawing buffer 在合成后即失效，
-  //   在定时器/task 里 drawImage 会抓到空白（实测首版全 0 即是此因）。
-  const loop = () => {
-    if (!running) return;
-    rafId = requestAnimationFrame(loop);
-    const now = performance.now();
-    if (now - lastGrab < 500) return;
-    lastGrab = now;
-    try {
-      const g = grab();
-      if (!g) return;
-      if (prev) {
-        let c = 0; let sa = 0; let sb = 0; let na = 0;
-        for (let i = 0; i < g.length; i += 1) {
-          const dd = Math.abs(g[i] - prev[i]);
-          if (dd > 24) c += 1;
-          // ★ dm 只统计**非背景格**（2026-09-27）：全幅平均会被恒定黑背景稀释——
-          //   模型区约占屏 40% 时，真实的模型亮度变化 2.0 被摊薄成 0.8，导致「整幅缓亮」
-          //   这一核心观感被误判为「无变化」（实测静止段 dm 卡在 0.2）。阈值 20 区分近黑背景。
-          if (g[i] > 20 || prev[i] > 20) { sa += g[i]; sb += prev[i]; na += 1; }
-        }
-        const mA = na > 0 ? sa / na : 0;
-        const mB = na > 0 ? sb / na : 0;
-        samples.push({
-          t: Math.round(now),
-          d: +(c / g.length).toFixed(4),                        // 结构变化：明显变化像素占比
-          dm: +Math.abs(mA - mB).toFixed(2),                     // 色调演化：模型区平均亮度差（绝对值）
-          // ★ 相对量（2026-09-27）：绝对差对**暗模型**不公平——小猫模型区均亮仅约 23，
-          //   色调全幅变化也只带来 0.8 绝对差，但这已是 **3.5% 的相对变化**（人眼可感）。
-          //   故色调维改用「变化率」判据（大面积亮度变化的感知阈约 1~2%）。
-          dr: +(mB > 1 ? Math.abs(mA - mB) / mB : 0).toFixed(4),
-        });
-      }
-      prev = g;
-    } catch (e) { window.__wbPssErr = String(e); }
-  };
-  window.__wbPssStart = () => {
-    samples.length = 0; prev = null; running = true; lastGrab = 0;
-    if (!rafId) loop();
-    return true;
-  };
-  window.__wbPssStop = () => {
-    running = false;
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = 0;
-    return { samples: samples.slice(), err: window.__wbPssErr ?? null, mean: window.__wbPssMean ?? null };
-  };
-};
+/** 注入页面的 PSS 采样器 = `./lib/pss-sampler.mjs` 的 `PSS_INIT`（唯一真源，勿在本文件重写） */
 
 const browser = await pw.chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
@@ -325,17 +252,34 @@ try {
         .filter((x) => x.t >= silAt && x.t <= cold.elapsed)
         .map((x) => ({ ...x, layer: layerAt(x.t) }));
       const secs = Math.max(0.5, (cold.elapsed - silAt) / 1000);
-      const isHit = (x) => x.d >= PSS_MIN_DELTA || x.dr >= PSS_MIN_MEAN_REL || x.dm >= PSS_MIN_MEAN_DELTA;
-      const hit = samples.filter(isHit).length;
+      const hit = samples.filter(isPssHit).length;
       const globalPss = hit / secs;
       const byLayer = new Map();
       samples.forEach((x) => { const a = byLayer.get(x.layer) ?? []; a.push(x); byLayer.set(x.layer, a); });
       const layerLine = [...byLayer.entries()]
-        .map(([L, arr]) => `${L}:${(arr.filter(isHit).length / arr.length).toFixed(2)}(n=${arr.length})`)
+        .map(([L, arr]) => `${L}:${(arr.filter(isPssHit).length / arr.length).toFixed(2)}(n=${arr.length})`)
         .join('  ');
-      let streak = 0; let maxStreak = 0;
-      samples.forEach((x) => { streak = isHit(x) ? 0 : streak + 1; maxStreak = Math.max(maxStreak, streak); });
-      const lowLayers = [...byLayer.entries()].filter(([, arr]) => arr.filter(isHit).length / arr.length < 0.6).map(([L]) => L);
+      // ★★ 2026-09-28 加固：STALL 只报「最长停滞 N 窗口」是**定位不了问题**的判据——
+      //   桌面基线两次复现都卡在 L3 0.47~0.56 + 7 窗口，但看不出是「填充期真的静止」
+      //   还是「抓帧链路失效」。故：① 记下最长停滞段的**逐窗口明细**；② 补空白帧自检
+      //   （`n=0` 表示 drawImage 读到空 drawing buffer，与「画面静止」必须区分开）。
+      // ★ bestRun **只在「新一段开始」时重建**，绝不在命中时清空：
+      //   否则最长的一段若发生在前面，会被后面命中帧的清空动作抹掉（2026-09-28 第一版
+      //   就这么写的，结果 STALL 明细只打印表头、一行窗口读数都没有，等于没加固）。
+      let streak = 0; let maxStreak = 0; let bestRun = []; let run = [];
+      samples.forEach((x) => {
+        if (isPssHit(x)) { streak = 0; run = []; return; }
+        streak += 1; run.push(x);
+        if (streak > maxStreak) { maxStreak = streak; bestRun = run.slice(); }
+      });
+      const lowLayers = [...byLayer.entries()].filter(([, arr]) => arr.filter(isPssHit).length / arr.length < 0.6).map(([L]) => L);
+      const blankFrames = samples.filter((x) => !(x.n > 0)).length;
+      if (blankFrames) checks.push(`  ⚠️ 空白帧 ${blankFrames}/${samples.length}（PSS 判据不可信，可能是抓帧时机问题）`);
+      if (maxStreak >= 3) {
+        checks.push(`  · STALL 明细（连续 ${maxStreak} 窗口无变化，逐窗口读数）：`);
+        bestRun.forEach((x) => checks.push(`      ${String(x.layer).padEnd(3)} t=${String(Math.round(x.t)).padStart(6)}ms`
+            + ` d=${x.d} dr=${x.dr} dm=${x.dm} m=${x.m} n=${x.n}`));
+      }
 
       checks.push(`  · PSS 全局 = ${globalPss.toFixed(2)}（命中 ${hit}/${samples.length} 窗口 / ${secs.toFixed(1)}s · 采样均值 ${r.mean}）`);
       checks.push(`  · PSS 逐层 = ${layerLine}`);

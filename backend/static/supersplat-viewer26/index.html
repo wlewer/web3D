@@ -21,6 +21,23 @@
             const settingsUrl = url.searchParams.has('settings') ? url.searchParams.get('settings') : './settings.json';
             const contentUrl = url.searchParams.has('content') ? url.searchParams.get('content') : './scene.compressed.ply';
 
+            // ★ 2026-09-28：把当前模型 URL 显式交给 m14-wb-order（四层渐进「显形序」融合）。
+            //   必须在这里注入：本内联脚本位于 <head>，先于 body 末尾的 m14 脚本执行 ⇒
+            //   m14 若在加载时才自行从 location.search 猜 URL，会与真正的模型地址不同源/不同参数，
+            //   导致「字节重排静默不生效」。显形序是这个方案的地基，URL 必须由这里唯一确定。
+            window.__wbRevealModelURL = contentUrl;
+
+            // ★★ 2026-09-28 默认关闭开关（安全兜底，见 总设计方案 §8「改动隔离纪律」）：
+            //   本页面 desktop + mobile 共用（src/web-frontend 的 PlaycanvasViewer / ModelPreviewModal /
+            //   StreamingTestPage / AnnotationLayer 全指向它），而 m14 的「字节重排 + shader 闸门」
+            //   在 2026-09-28 代码审查中查出**技术前提尚未实测坐实**（splatId 是否真等于显形槽位）。
+            //   默认 OFF ⇒ 桌面端模型预览保持原样，不受未验证链路影响；
+            //   开启方式：URL 带 ?wb=1，或 localStorage['wb:m14']='1'（验收脚本用前者）。
+            //   ⚠ 关掉后 m14 的 window.__wbCore/__wbOrder/__wbReveal 全部 installed=false，
+            //     调用方（m13 等）必须能容忍 —— 见各模块开头的 disabled 分支。
+            window.__wbM14 = /[?&]wb=1\b/.test(location.search)
+                || (function () { try { return localStorage.getItem('wb:m14') === '1'; } catch (e) { return false; } })();
+
             const renderer = url.searchParams.has('webgl') ? 'webgl' : 'webgpu';
 
             const budgetParam = url.searchParams.get('budget');
@@ -608,6 +625,21 @@
         <script src="./mods/m10-renderer.js?_cb=20260902"></script>
         <script src="./mods/m11-xr.js?_cb=20260902"></script>
         <script src="./mods/m12-entry.js?_cb=20260902"></script>
+        <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
+             依赖 vendor-engine.js 暴露的 GSplatQuadRenderer 顶层 class。
+             升级 bundle 后若四层渐进失效，先确认本行仍在且 m13-progressive.js 未被删除。 -->
+        <script src="./mods/m13-progressive.js?_cb=20260928b"></script>
+        <!-- ★ 自研：四层渐进「显形序」融合（★.17 §9）。m13 只给了「序索引」阀门，
+             但那是 front-to-back 前缀（实测空间偏斜 54.7，见验收 §7.2），必须靠 m14 解耦。
+             加载顺序：core（纯算法）→ reveal（注入 + 时间轴），reveal 依赖 core 的 window.__wbCore。 -->
+        <script src="./mods/m14-wb-core.js?_cb=20260928b"></script>
+        <script src="./mods/m14-wb-order.js?_cb=20260928b"></script>
+        <script src="./mods/m14-wb-reveal.js?_cb=20260928b"></script>
+        <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
+             必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
+             uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
+             升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
+        <script src="./mods/m15-wb-skeleton.js?_cb=20260928b"></script>
         <script>
             const { config, settings } = window.sse;
             const { poster } = config;

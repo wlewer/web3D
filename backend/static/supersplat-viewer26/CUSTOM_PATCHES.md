@@ -37,7 +37,76 @@
 
 ---
 
-## 改动清单（共 6 处，全部带 `★` 标记）
+## 改动清单（共 7 处，全部带 `★` 标记）
+
+### 改动 7：四层渐进渲染的 splat 显形水位闸门（★ 2026-09-28）
+
+**文件**：`mods/m13-progressive.js`（新增）+ `index.html`（script 列表末尾插一行）
+**位置**：`m13-progressive.js` 整体；`index.html` 第 610 行后
+**背景**：方案 `04-开发文档/四层渐进渲染管线总设计方案` ★.17「引擎融合」要把四层渐进显形
+（L1 骨架容器 / L2 微尘剪影 / L3 写实加密 / L4 色彩高斯填充）搬进 PlayCanvas 引擎。
+前置假设是「引擎能被外部逐帧钳制成只绘制前 N 个 splat」，本改动即为该假设的可执行验证与成品。
+
+**原因**：引擎原生只有两个「显形量」阀门，且它们**缺一不可**：
+| 阀门 | 作用 | 代价 |
+|------|------|------|
+| `material.numSplats` → GLSL `if (source.order >= numSplats) return false` | VS 早退 | **只省顶点执行，不省光栅负载** |
+| `meshInstance.instancingCount` | 真正的 draw 闸（`gl.drawElementsInstanced` 的实例数） | 只省 draw，不省 shader 判定 |
+
+只设一个会出现「实例数对了但 shader 不裁」的浪费，或「反之」的画面缺内容。
+
+**★ 最关键的一条工程约束**：`GsplatQuadRenderer.prototype.update()`（vendor-engine.js:59251）
+**只在 `result.rebuilt === true` 时被调用**（三处调用点 62083 / 62091 / 62152 全在 `if (rebuilt)` 内）。
+渐进放宽水位时若不再 rebuilt，单靠 `update` 会「卡住」甚至被别的路径覆盖。
+因此本模块**同时**包装 `update`（立即生效）与 `frameUpdate`（引擎 59287，per-renderer 每帧，兜底重设）。
+
+**自研代码块**（`m13-progressive.js`，不含任何 vendor-engine.js 改动）：
+```js
+// 依赖 vendor-engine.js 的顶层 class 声明：经典 <script> 共享全局词法作用域，
+// 后续 mods 可直接引用（m10-renderer.js 跨脚本使用 GSPLAT_RENDERER_RASTER_CPU_SORT 同范式）。
+const RENDERER = GSplatQuadRenderer;
+const INSTANCE_SIZE = GSplatResourceBase.instanceSize;   // = 128
+
+const applyLimit = (renderer) => {
+    const count = renderer.__wbCount || 0;
+    const target = wbLimit > 0 && count > 0 ? Math.min(wbLimit, count) : count;
+    const applied = Math.max(0, Math.floor(target));
+    if (applied === renderer.__wbApplied) return applied;
+    renderer.__wbApplied = applied;
+    renderer._material.setParameter('numSplats', applied);
+    renderer.meshInstance.instancingCount = Math.ceil(applied / INSTANCE_SIZE);
+    return applied;
+};
+
+// 钩子 A：立即生效
+const origUpdate = RENDERER.prototype.update;
+RENDERER.prototype.update = function (count, textureSize) {
+    this.__wbCount = count || 0;
+    origUpdate.call(this, count, textureSize);
+    applyLimit(this);
+};
+// 钩子 B：每帧兜底（解决「不 rebuilt 时 update 不触发」）
+const origFrameUpdate = RENDERER.prototype.frameUpdate;
+RENDERER.prototype.frameUpdate = function (params) {
+    origFrameUpdate.call(this, params);
+    applyLimit(this);
+};
+```
+
+对外 API：`window.__wbProgressive.setLimit(n)` / `setRatio(0~1)` / `disable()` / `state()`。
+
+**re-apply 提示**：升级 bundle 后若四层渐进失效，依次检查
+① `index.html` 是否仍加载 `m13-progressive.js`；
+② 控制台是否出现 `[wb:progressive] ❌ 模块未激活`（表示 `GSplatQuadRenderer` 不再以全局形式暴露，需改用其他方式定位）；
+③ 搜 `__wbProgressiveCheck` 确认模块仍被执行。
+
+**实测结论（步骤 1 验收，脚本 `src/web-frontend/scripts/verify-pc-valve.mjs`）**：
+模块激活 / 钩子真实调用 / 水位精确可控 / 画面随水位单调变少 / 静止 3s 保持 / 终态回到全量 —— 全部通过。
+同时**实测确认了「order 前缀显形」的空间偏斜陷阱**：测试模型是 4 块「深度→色相」平行板，
+水位 100%→25% 时画面暖度(r-b) 从 **+17.26 掉到 -37.45（偏移 54.7）**，
+证明直接取 order 前缀显形 ≠ 均匀显形，**必须走 revealRank 与排序解耦的路线**。
+
+---
 
 ### 改动 6：注册 .spz 压缩格式支持（★ 2026-08-25）
 

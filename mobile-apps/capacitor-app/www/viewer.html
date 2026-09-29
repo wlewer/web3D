@@ -635,6 +635,19 @@
             </symbol>
         </svg>
 
+        <!-- ★ 2026-09-28：手机端默认「开启」四层渐进的显形序闸门（m14-wb-*）。
+             为什么要在这里置位、而不是沿用桌面 index.html 的「默认关闭」：
+               · backend/static/supersplat-viewer26/index.html 是**桌面与手机共用的页面**，Web 端的
+                 PlaycanvasViewer / ModelPreviewModal / StreamingTestPage / AnnotationLayer 全指向它，
+                 那边的「默认关闭」是为了不让未充分验证的链路影响桌面预览（改动隔离纪律 §8）。
+               · 手机端 WebView 走的**不是**那个 index.html，而是本文件 + ./index.js（打包后的 mods），
+                 没有 head 里的那段内联脚本 ⇒ 必须在入口处显式置位，否则 m14 恒为关闭，
+                 手机端等于完全没接过四层渐进。
+             仍可用 URL 回退：?wb=0 或 ?wb=m14off 关闭（排查用）。 -->
+        <script>
+            window.__wbM14 = !/[?&]wb=(0|m14off)\b/.test(location.search);
+        </script>
+
         <!-- Application Script -->
         <script type="module">
             import { main } from './index.js';
