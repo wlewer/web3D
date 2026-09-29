@@ -1,0 +1,17 @@
+{
+  "A-blur0.3": {
+    "sharpness": 1.34,
+    "saturation": 0.5181,
+    "meanLum": 19.4
+  },
+  "A-blur0.12": {
+    "sharpness": 1.566,
+    "saturation": 0.5186,
+    "meanLum": 19.4
+  },
+  "B-viewer26": {
+    "sharpness": 6.022,
+    "saturation": 0.028,
+    "meanLum": 7.7
+  }
+}

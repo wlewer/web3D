@@ -935,10 +935,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     //   maxStdDev 高斯核 √5≈2.24（原 √3≈1.73 过紧导致 splat 欠采样产生明显颗粒/噪点）
     //   minAlpha 最小透明度 0.008（原 0.02 过高剔除薄特征导致斑秃感）
     //   premultipliedAlpha/depthWrite 保持 Spark 官方默认行为
+    // ★ 清晰度铁律（2026-09-29 三栈 A/B 实测，见 _probe-ab-stack.mjs）：
+    //   默认 blurAmount=0.3 是终态画面发糊的头号元凶——同模型梯度清晰度实测
+    //   0.30→1.34 / 0.12→1.57 / 0.00→1.94（blur 占约 45% 模糊量；viewer26 因引擎级
+    //   EWA + 后处理锐化达 6.0）。0.12 在保留 AA 抗锯齿前提下 +17%，是对标 viewer26
+    //   观感的稳妥起点；若仍嫌糊且不介意边缘锯齿可继续下调至 0（但缺失 AA 会出现噪点）。
     const spark = new SparkRenderer({
       renderer,
       maxStdDev: Math.sqrt(5),
       minAlpha: 0.008,
+      blurAmount: 0.12,
       premultipliedAlpha: true,
       depthWrite: false,
       depthTest: true,

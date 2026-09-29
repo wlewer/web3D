@@ -448,7 +448,20 @@ export default function SparkLodDemo() {
       controls.update();
       controlsRef.current = controls;
 
-      const spark = new SparkRenderer({ renderer });
+      // ★ 对齐 Base3DViewer（2026-09-29 三栈 A/B 实测铁律）：demo 与前台必须同内核同传参，
+      //   demo 此前裸 `new SparkRenderer({ renderer })` 用 Spark 默认 blur=0.3（最糊档），
+      //   导致「测试界面」终态画面与真实前台观感脱节、被误判为四层管线降质。
+      //   blur 0.30→1.34 / 0.12→1.57 / 0.00→1.94（同模型梯度清晰度，viewer26=6.02）。
+      //   0.12 在保留 AA 前提下 +17%，是稳妥起点；maxStdDev √5 防颗粒、minAlpha 0.008 防斑秃。
+      const spark = new SparkRenderer({
+        renderer,
+        maxStdDev: Math.sqrt(5),
+        minAlpha: 0.008,
+        blurAmount: 0.12,
+        premultipliedAlpha: true,
+        depthWrite: false,
+        depthTest: true,
+      });
       sparkRef.current = spark;
       scene.add(spark);
       // ★ 不放地面网格（用户要求：纯测试技术效果，网格面板干扰观察）
