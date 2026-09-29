@@ -1152,11 +1152,26 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           }
         }
       } else {
+        // ★ P0-2（2026-09-29 审计）：生产链路此前只透传 {isStreaming, onSkeleton} ⇒
+        //   PLY/.splat/.spz 的 skelCov 门控、drawCap 密度上限、真实投影实测全部退化
+        //   （「无视口→不做覆盖率实测」），SOG 分支却正常——同机不同格式判据不同。
+        //   补齐 getViewport（与上方 PLY 直连分支同款）；onMeansBBox/onStage/signal
+        //   属于更深接线（ModelLoader options 已支持），本波先接门控关键项。
         const loadResult = await withRetry(() => ModelLoader.load(modelUrl, (progress) => {
           if (loadingTimedOut) return;
           setProgress(progress.progress);
           if (progress.stage === 'loading') progressReceived = true;
-        }, modelFormat as any, { isStreaming, onSkeleton: handleSkeleton }));
+        }, modelFormat as any, {
+          isStreaming,
+          onSkeleton: handleSkeleton,
+          getViewport: () => {
+            const cam = cameraRef.current;
+            const el = rendererRef.current?.domElement;
+            const w = el?.width ?? 0;
+            const h = el?.height ?? 0;
+            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+          },
+        }));
 
         splat = loadResult.model as SplatMesh;
       }

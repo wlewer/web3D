@@ -305,7 +305,11 @@ function startColorRamp(
   const stepRamp = (): boolean => {
     if (done) return true;
     if (opts.signal?.aborted) {
-      // 中止（切换模型）：调用方负责释放模型与骨架，这里只停驱动并收尾探针
+      // 中止（切换模型）：停驱动并收尾探针。
+      // ★ P1-1（2026-09-29 审计）：此前「调用方负责释放」——而生产链路（Base3DViewer）
+      //   未接 signal ⇒ 没人释放，数百 MB PackedSplats 等 GC。向 SOG 口径（主动
+      //   splat.dispose()，loadSogs stepRamp 中止分支）收敛；骨架由调用方清场不变。
+      (splat as unknown as { dispose?: () => void }).dispose?.();
       (w.__wbRamp ??= {}).aborted = true;
       (w.__wbRamp ??= {}).done = true;
       done = true;
@@ -617,6 +621,17 @@ export class PointCloudSkeleton implements SkeletonLike {
   private edgeQ: Uint32Array = new Uint32Array(0);
   private edgeLen = 0;
   private edgeCursor = 0;
+  /**
+   * ★ 解析域内已见点数（2026-09-29 P0-1 泵账本）：`#{i < parsed : seen[i]=1}`。
+   *   `revealed` 是全局账本——含「绝对序号在 parsed 之外」的剪影点（Range 采样/缓存
+   *   回填分布全文件任意位置），慢网下 release 时 parsed 可能远小于剪影数 ⇒ 用
+   *   revealed 判收敛会**提前假退出**（误报 100%）且此后 parsed 增长无人上屏
+   *   （holdPipeline 永久关闭内联 reveal）⇒ waitFillDone 每次烧满 8s。
+   *   泵的收敛判定必须用本专账。维护规则（每槽恰好计一次）：
+   *   - 标记 seen 时 i ≥ parsed → 不计，由 pushBytes 越过该槽的时刻补计；
+   *   - 标记 seen 时 i < parsed（reveal/补标）→ 标记时刻计（越过时刻已过、当时 seen=0 未计）。
+   */
+  private seenInParsed = 0;
   /** ★ 屏幕空间深度边缘检测器（视角无关轮廓）；构造时按真实点数重设容量 */
   private detector = new DepthEdgeDetector(1);
   private lastEdgeScan = 0;
@@ -750,6 +765,7 @@ export class PointCloudSkeleton implements SkeletonLike {
   private reveal(i: number): void {
     if (i < 0 || i >= this.seen.length || this.seen[i]) return;
     this.seen[i] = 1;
+    if (i < this.parsed) this.seenInParsed += 1;   // ★ P0-1 专账：解析域内才计（越界的由 pushBytes 越过时补计）
     this.idxArr[this.revealed] = i;
     this.revealed += 1;
     // ★ 边缘点按填充态描边样式上屏（结构线在填充期保持可读，随密度增长自然融入）
@@ -805,7 +821,25 @@ export class PointCloudSkeleton implements SkeletonLike {
       //     文件序内联上屏会造成空间连续的块状补丁（用户截图实证）。
       if (!this.holdPipeline && this.revealAllowed(vi)) this.reveal(vi);
     }
-    this.parsed += nv;
+    // ★ P0-1 专账（2026-09-29）：parsed 前移 p0→p1，区间内所有 seen=1 的槽此刻首次
+    //   进入解析域——无论 seen 来自更早的剪影标记（标记时 i ≥ parsed 未计）还是本批
+    //   内联 reveal（vi ≥ parsed 未计）——此处各补计一次，每槽恒计一次（见 seenInParsed 注释）。
+    {
+      const p0 = this.parsed;
+      // ★ P1-3（2026-09-29 审计）：头部少报/尾部 padding 会把 parsed 推过 count
+      //   ⇒ seen/posArr 越界（静默丢点）且 revealed 永远追不上 parsed ⇒ 泵死循环。
+      this.parsed = Math.min(this.layout.count, p0 + nv);
+      let preSeen = 0;
+      for (let q = p0; q < this.parsed; q += 1) if (this.seen[q]) preSeen += 1;
+      this.seenInParsed += preSeen;
+      // ★ 泵复活（2026-09-29 P0-1）：泵可能已正常退出（旧解析域全 seen）而字节后到——
+      //   holdPipeline 永久关闭内联 reveal ⇒ 新解析点永远不上屏。检测到解析域出现未见槽
+      //   且泵未运行时重启（releaseHeld 对 releasing 幂等）。
+      if (this.holdPipeline && !this.hold && !this.releasing &&
+          !this.disposed && !this.fading && this.seenInParsed < this.parsed) {
+        this.releaseHeld();
+      }
+    }
     this.carry = avail.length > nv * layout.stride ? avail.slice(nv * layout.stride) : new Uint8Array(0);
 
     // 节流刷新（~160ms）：GPU 只画 drawRange 内的点；hold 期间顺序点不上屏，跳过 flush
@@ -850,6 +884,7 @@ export class PointCloudSkeleton implements SkeletonLike {
     );
     this.attrDirty = true;
     this.seen[pointIdx] = 1;
+    if (pointIdx < this.parsed) this.seenInParsed += 1;   // ★ P0-1 专账（同 reveal 规则）
     this.idxArr[this.revealed] = pointIdx;
     this.revealed += 1;
     this.scatteredSinceFlush = true;   // 散写 → 下次 flush 走全量重传
@@ -976,6 +1011,7 @@ export class PointCloudSkeleton implements SkeletonLike {
       );
       this.bbox.expandByPoint(bboxTmp.set(x, y, z));
       this.seen[i] = 1;
+      if (i < this.parsed) this.seenInParsed += 1;   // ★ P0-1 专账（同 reveal 规则）
       list.push(i);
     }
     return list;
@@ -1237,7 +1273,10 @@ export class PointCloudSkeleton implements SkeletonLike {
       }
       // ★ 100% 终点心跳（2026-09-29）：填充泵停止的**可时间戳标记**——若「100% → 覆盖
       //   完成」之间仍有长间隔，间隙在 waitFillDone/覆盖率侧而非泵本身。
-      if (this.revealed < this.parsed || this.edgeCursor < this.edgeLen) {
+      //   ★ P0-1（2026-09-29）：收敛判定改用「解析域内已见专账」——revealed 含绝对序号
+      //     在 parsed 之外的剪影点，慢网下会提前假收敛；且 100% 必须是 revealed≥count
+      //     的真实口径，parsed<count 时如实报当前百分比。
+      if (this.seenInParsed < this.parsed || this.edgeCursor < this.edgeLen) {
         // ★ 帧驱动续拍（2026-09-26 闭环修复，实测回归）：此前只在启动时调了一次
         //   requestAnimationFrame，step 返回 false 后无人续拍 → 所谓「双通道」实际只剩
         //   400ms 兜底定时器在推进，写实填充退化成 ~10 次跳跃（设计意图是逐帧平滑生长）。
@@ -1246,7 +1285,9 @@ export class PointCloudSkeleton implements SkeletonLike {
         requestAnimationFrame(step);
         return false;   // 节奏未追平 / 顺序流仍在写入，下一拍继续
       }
-      if (this.fillProgress) this.fillProgress(100, this.revealed, count);
+      if (this.fillProgress) {
+        this.fillProgress(Math.min(100, Math.round((this.revealed / count) * 100)), this.revealed, count);
+      }
       this.releasing = false;
       stop();
       return true;
@@ -1561,12 +1602,15 @@ export class PointCloudSkeleton implements SkeletonLike {
     const t0 = performance.now();
     for (;;) {
       if (this.disposed) return false;
-      if (!this.releasing && this.revealed >= this.parsed && this.edgeCursor >= this.edgeLen) return true;
+      // ★ P0-1（2026-09-29）：收敛判定改用「解析域内已见专账」——revealed 含绝对序号
+      //   在 parsed 之外的剪影点，慢网/缓存命中下会提前假收敛（泵误退 + 100% 假报），
+      //   parsed 后续增长反而永远追不上 ⇒ 本超时每次烧满。
+      if (!this.releasing && this.seenInParsed >= this.parsed && this.edgeCursor >= this.edgeLen) return true;
       if (performance.now() - t0 > timeoutMs) {
         // ★ 2026-09-29：超时放行必须留痕——两台机器实测「覆盖完成」都精确等于
         //   下载完成+8.00s，即本超时**每次被烧满** ⇒ 条件从未成立（幽灵间隔的来源）。
-        console.warn(`[skeleton] waitFillDone 超时放行：revealed=${this.revealed} parsed=${this.parsed} `
-            + `edgeCursor=${this.edgeCursor}/${this.edgeLen} releasing=${this.releasing}`);
+        console.warn(`[skeleton] waitFillDone 超时放行：seenInParsed=${this.seenInParsed} revealed=${this.revealed} `
+            + `parsed=${this.parsed} edgeCursor=${this.edgeCursor}/${this.edgeLen} releasing=${this.releasing}`);
         return false;
       }
       await new Promise((r) => { setTimeout(r, 100); });
@@ -1574,10 +1618,13 @@ export class PointCloudSkeleton implements SkeletonLike {
   }
 
   /** ★ 填充泵状态快照（09-29 幽灵间隔排查用；覆盖率日志会带上它） */
-  get fillStats(): { revealed: number; parsed: number; releasing: boolean; edgeCursor: number; edgeLen: number } {
+  get fillStats(): {
+    revealed: number; parsed: number; seenInParsed: number;
+    releasing: boolean; edgeCursor: number; edgeLen: number;
+  } {
     return {
-      revealed: this.revealed, parsed: this.parsed, releasing: this.releasing,
-      edgeCursor: this.edgeCursor, edgeLen: this.edgeLen,
+      revealed: this.revealed, parsed: this.parsed, seenInParsed: this.seenInParsed,
+      releasing: this.releasing, edgeCursor: this.edgeCursor, edgeLen: this.edgeLen,
     };
   }
 
@@ -1762,7 +1809,10 @@ export class SpzSkeleton implements SkeletonLike {
         this.bbox.expandByPoint(bboxTmp.set(this.posArr[i * 3], this.posArr[i * 3 + 1], this.posArr[i * 3 + 2]));
       }
     }
-    this.parsed = pCount;
+    // ★ P0-4（2026-09-29 审计）：单调化——缓存命中路径已置 parsed=num（全量），
+    //   此处无条件覆盖 `parsed = pCount` 会把计数**回退**到解压早期小值 ⇒
+    //   setDrawRange 回退 =「全轮廓闪现 → 塌缩 → 重新长出」。取 max 保单调。
+    this.parsed = Math.max(this.parsed, pCount);
     // ── colors 块（alpha 块之后，u8 sRGB）──
     const colorStart = posEnd + this.num;
     if (!this.colorsReady && dec.length >= colorStart + this.num * 3) {

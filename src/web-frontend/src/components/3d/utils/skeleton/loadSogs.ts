@@ -290,6 +290,9 @@ export class SogSkeleton implements SkeletonLike {
   }
 
   get parsedCount(): number { return this.revealed; }
+  /** ★ 2026-09-29 审计补齐：与 PLY/SPZ 同名同义（已上屏点数）——此前 SOG 只有内部
+   *   `revealed` 无 getter，跨格式消费方只能误用 parsedCount（实为显示水位）。 */
+  get revealedCount(): number { return this.revealed; }
   get totalCount(): number { return this._count; }
   get isDisposed(): boolean { return this.disposed; }
   getBBox(): THREE.Box3 { return this.bbox; }
@@ -844,6 +847,18 @@ export class SogSkeleton implements SkeletonLike {
     this.filmScale = Math.min(2, Math.max(0.3, target / audit.dotPx));
     this.refreshDotSize();
     return this.measureCoverage(vp);   // 复测：返回闭环后的真实口径
+  }
+
+  /**
+   * ★ W2（2026-09-29 审计 P0-3）：填充完整度不足时的闭环放大点径——按因子上调
+   *   filmScale 后重定标。屏幕点径上限由 structSharedUniforms.uMaxPtPx 钳制
+   *   （screenDotPxFor），与 PLY 的 FILL_MAX_PX 同源，天然防马赛克。
+   *   供「skelCov < minSkelCov → 放大点径重测」循环使用（对齐 PLY 填充门控）。
+   */
+  raiseDotScale(factor: number): void {
+    if (this.disposed || !(factor > 1)) return;
+    this.filmScale = Math.min(2, this.filmScale * factor);
+    this.refreshDotSize();
   }
 
   fadeOutAndDispose(splat: { opacity: number }, durationMs = 2200): void {
@@ -1879,8 +1894,14 @@ export async function loadSogsFullSplat(
     }
     bitRevPending.length = wri;
     if (newly.length) {
+      // ★ P0-5（2026-09-29 审计）：perm 覆盖全部 skCount 槽位——含 Phase A 已 reveal 的
+      //   剪影槽（admit 幂等跳过但旧代码照加计数）⇒ skRevealed 虚增上限=剪影数，
+      //   自己的注释都实锤过「骨架已显示 238 万 > 总点数 179 万」（L1769），而 e2e
+      //   依据它断言。改为只计 `revealIndices` 真实新增（revealIndices 幂等，返回前
+      //   后差值即新增数）。
+      const before = skeleton.revealedCount;
       skeleton.revealIndices(newly);
-      skRevealed += newly.length;
+      skRevealed += Math.max(0, skeleton.revealedCount - before);
     }
   };
   // ★ 先描边（2026-09-25 结构感知剪影）：解码进度前 15% 内按比例放行边缘骨架点
@@ -2153,13 +2174,21 @@ export async function loadSogsFullSplat(
   // ★ 第三层「纹理浮现」在 SOG 路径是**内嵌在填充期**的（FILL_THIN_START 起颗粒由粗转细、
   //   结构线先描边）；与 PLY 的独立纹理阶段观感等价，仅呈现方式不同（避免重复造一个阶段）。
   stage('🎨 纹理已随填充收细浮现 → 真高斯接续');
-  // ★★ 统一轮廓标准门控（2026-09-27 接入，与 PLY/SPZ 同一判据）：
-  //   用**真实屏幕投影**测「骨架完整度」（有≥1点的格 / 轮廓格）与「像素覆盖」，
-  //   完整度 <80% 如实上报。此前 SOG 完全没有覆盖率门控 → 三个格式判据不一致。
+  // ★★ 统一轮廓标准门控（2026-09-27 接入；★ 2026-09-29 W2 升级为闭环，审计 P0-3）：
+  //   用**真实屏幕投影**测「骨架完整度」（有≥1点的格 / 轮廓格）与「像素覆盖」。
+  //   此前 SOG 只上报不门控：填充按步数走完即进 L4，完整度不足时用户看到的是
+  //   「没填满就开始写实」——与 PLY 的「先填满再写实」契约（FILL_MIN_SKEL_COV 硬门控
+  //   + 2 轮闭环重定标）不一致。现对齐：完整度不足 → 放大点径重测（≤2 轮，
+  //   屏幕点径上限由 uMaxPtPx 钳制防马赛克，与 PLY 的 FILL_MAX_PX 同源）。
   {
     const covVp = opts.getViewport?.() ?? null;
     if (covVp) {
-      const a = skeleton.measureCoverage(covVp);
+      let a = skeleton.measureCoverage(covVp);
+      for (let attempt = 0; attempt < 2 && a && a.skelCov < Math.min(OUTLINE_STD.minSkelCov, a.availableCov); attempt += 1) {
+        stage(`📐 彩色填充实测：完整度 ${(a.skelCov * 100).toFixed(1)}% · 像素覆盖 ${(a.pixCov * 100).toFixed(1)}% · 放大点径重测`);
+        skeleton.raiseDotScale(1.3);
+        a = skeleton.measureCoverage(covVp);
+      }
       if (a) {
         stage(a.skelCov >= Math.min(OUTLINE_STD.minSkelCov, a.availableCov)
           ? `✅ 轮廓骨架完整（实测完整度 ${(a.skelCov * 100).toFixed(1)}% ≥ ${(OUTLINE_STD.minSkelCov * 100).toFixed(0)}% · 像素覆盖 ${(a.pixCov * 100).toFixed(1)}% 保持颗粒）`

@@ -132,8 +132,10 @@ export class ModelLoader {
       /**
        * ★★ 视口提供者（2026-09-27 统一轮廓标准）：SOG 覆盖率门控需要相机 + 画布尺寸。
        *   不传 = 该格式不做真实覆盖率实测（门控退化，日志会如实标注）。
+       *   ★ 2026-09-29 P0-2：camera 类型收口为 THREE.Camera（与 loadGaussianProgressive
+       *   一致）——此前 unknown 使 PLY/.splat/.spz 的透传在类型层就被卡死。
        */
-      getViewport?: () => { camera: unknown; width: number; height: number } | null;
+      getViewport?: () => { camera: THREE.Camera; width: number; height: number } | null;
       /**
        * ★★ ZIP 包内 meta 起点取景回调（2026-09-27「假立体小盒子」修复）：
        * .sog 整包的 meta 在包内，调用方无法提前取景 → 下载期间相机停默认机位，
@@ -179,11 +181,11 @@ export class ModelLoader {
         case 'splat':
           // ★ .splat 原始格式：非压缩、大文件白屏重灾区 → 大文件走渐进骨架（边下边上屏）；
           //   小文件/渐进失败回退原两级策略（URL 直连 → 字节加载），行为完全兼容
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport);
         case 'spz':
           // ★ .spz 也走渐进骨架（2026-09-24）：SPZ=整文件 gzip，浏览器可边下边解压，
           //   positions 块在最前 → 毫秒级轮廓先上屏；失败回退原两级策略
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport);
         case 'rad':
           return await this.loadSplatBinary(url, onProgress, 'rad');
         case 'ksplat':
@@ -224,6 +226,10 @@ export class ModelLoader {
               signal: options?.signal,
               // ★ 第四层色彩高斯填充水位（2026-09-26 四层管线对齐）
               onWatermark: options?.onWatermark,
+              // ★ P0-2（2026-09-29 审计）：此前漏传 getViewport ⇒ 生产 PLY 的 skelCov
+              //   门控、drawCap 密度上限、fillCov 闭环全部退化成「无视口→不做覆盖率
+              //   实测」（日志自证）；SOG 分支早已透传，PLY 漏了。补齐。
+              getViewport: options?.getViewport,
             });
             onProgress?.({ progress: 100, stage: 'rendering' });
             console.log('✅ PLY 高斯渐进加载完成（骨架已无缝衔接退场）');
@@ -365,6 +371,7 @@ export class ModelLoader {
     outlineFirst?: boolean,
     signal?: AbortSignal,
     onWatermark?: (n: number) => void,
+    getViewport?: () => { camera: THREE.Camera; width: number; height: number } | null,
   ): Promise<LoadResult> {
     try {
       onProgress?.({ progress: 0, stage: 'initializing' });
@@ -380,6 +387,9 @@ export class ModelLoader {
         signal,
         // ★ 第四层色彩高斯填充水位（2026-09-26 四层管线对齐）：HUD 计数真源
         onWatermark,
+        // ★ P0-2（2026-09-29 审计）：补 getViewport 透传——此前生产 .splat/.spz 的
+        //   覆盖率门控 / drawCap 密度上限全部退化（SOG 分支早已透传，此处漏了）。
+        getViewport,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log(`✅ .${format} 渐进加载完成（骨架已无缝衔接退场）`);
