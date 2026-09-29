@@ -11,6 +11,45 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ★ 后处理锐化（unsharp mask）：拉回 Spark 默认预模糊造成的边缘软化。
+//   同 harness 控制实验（_probe-post.mjs）实测 amount=0.6 时清晰度 +67%，且无二次编码风险
+//   （Spark 写 linear 进 composer RT，由 OutputPass 统一做 ACES+sRGB）。resolution 须随
+//   绘制缓冲尺寸更新（见 resize），否则 kernel 尺寸错配导致锐化强度随窗口缩放漂移。
+const UnsharpShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    amount: { value: 0.6 },
+    resolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float amount;
+    uniform vec2 resolution;
+    varying vec2 vUv;
+    void main() {
+      vec2 texel = 1.0 / resolution;
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec4 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
+      vec4 s = texture2D(tDiffuse, vUv + vec2(0.0, -texel.y));
+      vec4 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
+      vec4 w = texture2D(tDiffuse, vUv + vec2(-texel.x, 0.0));
+      vec4 blur = (n + s + e + w) * 0.25;
+      gl_FragColor = c + (c - blur) * amount;
+    }
+  `,
+};
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';
@@ -22,6 +61,7 @@ import {
   getSkeletonDotTuning, setSkeletonDotTuning, DEFAULT_SKELETON_DOT_TUNING,
   getProgressiveSpeed, setProgressiveSpeed, DEFAULT_PROGRESSIVE_SPEED, fillBatchSize,
 } from '../../components/3d/utils/pointCloudSkeleton';
+import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';   // ★ 双击镜头重焦的平滑过渡（与 Base3DViewer 同库）
 
 /**
  * ★ 点径调参持久化（作用域 = 本 demo 页生命周期，2026-09-26 定稿）：
@@ -209,7 +249,11 @@ export default function SparkLodDemo() {
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const sparkRef = useRef<SparkRenderer | null>(null);
+  const composerRef = useRef<EffectComposer | null>(null);
+  const unsharpPassRef = useRef<ShaderPass | null>(null);
   const splatRef = useRef<SplatMesh | null>(null);
+  /** ★ 双击镜头重焦的活跃 Tween（2026-09-29）：连续双击需先 stop 旧 tween 防止抖动；卸载时清理 */
+  const dblClickTweenRef = useRef<{ stop: () => void } | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rafRef = useRef(0);
   /** ★ 加载序号令牌：React 18 StrictMode 下 effect 双执行，旧加载完成后必须自弃（项目既有教训） */
@@ -367,14 +411,14 @@ export default function SparkLodDemo() {
       }
       renderer.setSize(mount.clientWidth || 800, mount.clientHeight || 600);
       // ★ DPR 与色彩管理对齐 Base3DViewer（2026-09-25）——「demo 与前台同内核同传参」铁律：
-      //   此前 demo 曝光用 three 默认 1.0（Base3DViewer=0.7），高光占比大的航拍大场景
-      //   在 demo 里整体泛白/雾感，被误判为「渐进管线改了色调」——是渲染参数没对齐，
-      //   不是数据被处理。桌面 DPR 封顶也从 2 提到 2.5（4K/Retina 低密度发糊）。
-      //   手机端封顶 1.5（2026-09-28）：DPR 2.625 全开 = 后备缓冲 ×6.9 像素，手机 GPU 扛不住。
+      //   桌面 DPR 封顶从 2 提到 2.5（4K/Retina 低密度发糊）；手机端封顶 1.5（2026-09-28）：
+      //   DPR 2.625 全开 = 后备缓冲 ×6.9 像素，手机 GPU 扛不住。
+      //   2026-09-29：色调改 ACESFilmic（与 Base3DViewer 同链路，经后处理 OutputPass 生效，
+      //   three 的 renderer.toneMapping 对 Spark ShaderMaterial 本身无效）。
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.maxDpr));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.toneMapping = THREE.NoToneMapping;
-      renderer.toneMappingExposure = 0.7;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
       mount.appendChild(renderer.domElement);
       rendererRef.current = renderer;
 
@@ -448,6 +492,65 @@ export default function SparkLodDemo() {
       controls.update();
       controlsRef.current = controls;
 
+      // ★ 双击镜头重焦（2026-09-29，对齐 SuperSplat 习惯）：双击模型 → 以当前相机位置为镜头中心，
+      //   把环绕中心（controls.target）平滑迁移到双击命中点；相机 position 保持不变。
+      //   高斯泼溅 SplatMesh 无三角面、标准 raycaster 打不中 → 退化为包围球/盒近似交点
+      //   （与 Base3DViewer.getClickPoint 同口径，命中落在模型包围几何上，观感足够自然）。
+      const onDblClick = (e: MouseEvent) => {
+        const canvas = renderer.domElement;
+        const rect = canvas.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1,
+        );
+        const cam = cameraRef.current;
+        const ct = controlsRef.current;
+        const model = splatRef.current;
+        if (!cam || !ct || !model) return;
+
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(ndc, cam);
+        let point: THREE.Vector3 | null = null;
+
+        // 方案 1：标准 raycaster（GLB / 网格族格式有效）
+        const hits = ray.intersectObject(model, true);
+        if (hits.length > 0) point = hits[0].point.clone();
+        else {
+          // 方案 2/3：SplatMesh 无三角面 → 包围球/盒近似
+          const box = new THREE.Box3().setFromObject(model);
+          if (!box.isEmpty()) {
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const radius = Math.max(size.x, size.y, size.z) / 2;
+            const spherePt = new THREE.Vector3();
+            if (ray.ray.intersectSphere(new THREE.Sphere(center, radius), spherePt)) point = spherePt;
+            else {
+              const boxPt = new THREE.Vector3();
+              if (ray.ray.intersectBox(box, boxPt)) point = boxPt;
+            }
+          }
+        }
+        // 终极兜底：沿视线方向、以当前 target 距离放置（保证任何点击都能重焦，不抛空）
+        if (!point) {
+          point = cam.position.clone().add(
+            ray.ray.direction.clone().normalize().multiplyScalar(cam.position.distanceTo(ct.target)),
+          );
+        }
+
+        // ★ 停止旧 tween，避免连续双击叠加抖动
+        dblClickTweenRef.current?.stop();
+        const cur = ct.target.clone();
+        const tween = new Tween({ x: cur.x, y: cur.y, z: cur.z })
+          .to({ x: point.x, y: point.y, z: point.z }, 450)
+          .easing(Easing.Quadratic.InOut)
+          .onUpdate(({ x, y, z }) => { ct.target.set(x, y, z); ct.update(); })
+          .onComplete(() => { ct.target.copy(point!); ct.update(); })
+          .start();
+        dblClickTweenRef.current = tween;
+        TWEEN.add(tween);
+      };
+      renderer.domElement.addEventListener('dblclick', onDblClick);
+
       // ★ 对齐 Base3DViewer（2026-09-29 三栈 A/B 实测铁律）：demo 与前台必须同内核同传参，
       //   demo 此前裸 `new SparkRenderer({ renderer })` 用 Spark 默认 blur=0.3（最糊档），
       //   导致「测试界面」终态画面与真实前台观感脱节、被误判为四层管线降质。
@@ -464,6 +567,22 @@ export default function SparkLodDemo() {
       });
       sparkRef.current = spark;
       scene.add(spark);
+
+      // ★ 后处理链（2026-09-29 深度评估，见 MEMORY §4 + _probe-post.mjs 控制实验）：
+      //   RenderPass(场景) → OutputPass(ACES 色调+色彩管理) → unsharp 锐化。
+      //   Spark 渲染进 composer RT 时按 RT 的 linear 色空间自动输出线性（spark.module.js:13828），
+      //   由 OutputPass 统一做 ACES + sRGB 编码，无二次编码风险；unsharp amount=0.6 实测 +67% 清晰度。
+      const composer = new EffectComposer(renderer);
+      composer.setPixelRatio(renderer.getPixelRatio());
+      composer.setSize(mount.clientWidth, mount.clientHeight);
+      composer.addPass(new RenderPass(scene, camera));
+      composer.addPass(new OutputPass());
+      const unsharp = new ShaderPass(UnsharpShader);
+      unsharp.uniforms.amount.value = 0.6;
+      unsharp.uniforms.resolution.value.set(renderer.domElement.width, renderer.domElement.height);
+      composer.addPass(unsharp);
+      composerRef.current = composer;
+      unsharpPassRef.current = unsharp;
       // ★ 不放地面网格（用户要求：纯测试技术效果，网格面板干扰观察）
 
       // ★ 渲染循环全部走 refs（而非闭包局部变量）：GPU 崩溃恢复重建场景后，
@@ -481,8 +600,11 @@ export default function SparkLodDemo() {
         sp.update({ scene: sc, camera: cam });
         // ★ 屏幕空间深度边缘（视角无关轮廓）：舱内自带节流，与列高判定取并集
         skeletonRef.current?.refreshDepthEdges?.(cam);
-        renderer.render(sc, cam);
+        const composer = composerRef.current;
+        if (composer) composer.render();
+        else renderer.render(sc, cam);
         ct.update();
+        TWEEN.update();   // ★ 双击重焦 tween 推进（2026-09-29）
         frames += 1;
         const now = performance.now();
         if (now - last >= 500) {
@@ -498,6 +620,15 @@ export default function SparkLodDemo() {
         camera.aspect = mount.clientWidth / Math.max(1, mount.clientHeight);
         camera.updateProjectionMatrix();
         renderer.setSize(mount.clientWidth, mount.clientHeight);
+        const composer = composerRef.current;
+        if (composer) {
+          composer.setPixelRatio(renderer.getPixelRatio());
+          composer.setSize(mount.clientWidth, mount.clientHeight);
+          unsharpPassRef.current?.uniforms.resolution.value.set(
+            renderer.domElement.width,
+            renderer.domElement.height,
+          );
+        }
       };
       window.addEventListener('resize', onResize);
       // ★ 容器尺寸观察（2026-09-26 面板收缩配套）：收起/展开面板只改容器宽度、
@@ -509,6 +640,9 @@ export default function SparkLodDemo() {
         window.removeEventListener('resize', onResize);
         panelRo.disconnect();
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
+        renderer.domElement.removeEventListener('dblclick', onDblClick);   // ★ 双击重焦监听清理（2026-09-29）
+        dblClickTweenRef.current?.stop();
+        dblClickTweenRef.current = null;
         cancelAnimationFrame(rafRef.current);
         controls.dispose();
         spark.dispose();
@@ -517,6 +651,9 @@ export default function SparkLodDemo() {
         //   不强制丢失的话很快撞上浏览器上下文上限（~16）→ 之后所有 3D 页面报 context lost。
         try { renderer.forceContextLoss(); } catch { /* 上下文已丢失时忽略 */ }
         renderer.dispose();
+        composerRef.current?.dispose();
+        composerRef.current = null;
+        unsharpPassRef.current = null;
         if (renderer.domElement.parentElement === mount) mount.removeChild(renderer.domElement);
       };
       return true;

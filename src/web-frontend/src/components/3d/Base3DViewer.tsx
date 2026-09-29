@@ -18,6 +18,45 @@
 
 import React, { useEffect, useRef, useState, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+// ★ 后处理锐化（unsharp mask）：拉回 Spark 默认预模糊造成的边缘软化。
+//   同 harness 控制实验（_probe-post.mjs）实测 amount=0.6 时清晰度 +67%，且无二次编码风险
+//   （Spark 写 linear 进 composer RT，由 OutputPass 统一做 ACES+sRGB）。resolution 须随
+//   绘制缓冲尺寸更新（见 resize），否则 kernel 尺寸错配导致锐化强度随窗口缩放漂移。
+const UnsharpShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    amount: { value: 0.6 },
+    resolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float amount;
+    uniform vec2 resolution;
+    varying vec2 vUv;
+    void main() {
+      vec2 texel = 1.0 / resolution;
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec4 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
+      vec4 s = texture2D(tDiffuse, vUv + vec2(0.0, -texel.y));
+      vec4 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
+      vec4 w = texture2D(tDiffuse, vUv + vec2(-texel.x, 0.0));
+      vec4 blur = (n + s + e + w) * 0.25;
+      gl_FragColor = c + (c - blur) * amount;
+    }
+  `,
+};
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { FlyControls } from 'three/examples/jsm/controls/FlyControls.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';  // ✅ 对齐V2：PLY 加载
@@ -346,6 +385,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const flyControlsRef = useRef<FlyControls | null>(null);
   const cameraModeRef = useRef<'orbit' | 'fly' | 'walk'>('orbit');
   const sparkRef = useRef<SparkRenderer | null>(null);
+  const composerRef = useRef<EffectComposer | null>(null);
+  const unsharpPassRef = useRef<ShaderPass | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   /** ★ 渐进加载的骨架点云（SplatMesh 就绪后交叉淡化自毁；模型切换/出错时手动清理） */
   const skeletonRef = useRef<SkeletonLike | null>(null);
@@ -795,6 +836,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     if (rendererRef.current) {
       rendererRef.current.dispose();
     }
+    composerRef.current?.dispose();
+    composerRef.current = null;
+    unsharpPassRef.current = null;
     if (controlsRef.current) {
       controlsRef.current.dispose();
     }
@@ -861,13 +905,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     const maxDpr = isCoarse ? 1.5 : 2.5;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
 
-    // ★ 修复 Spark 渲染「过曝/泛白/偏冷」：补全色彩管理管线
-    //   默认 outputColorSpace 已是 SRGB，但显式声明避免被其它初始化路径覆盖；
-    //   splat 自带显示颜色，关闭 toneMapping 防止 HDR 值二次提亮造成死白；
-    //   ★ 曝光度降至 0.7（默认 1.0 太亮，splat 数据自带高值直接输出到屏幕）。
+    // ★ 色彩管理管线（2026-09-29 深度评估，见 MEMORY §4 + _probe-post.mjs）：
+    //   输出色空间恒为 SRGB（显式声明防被其它初始化路径覆盖）。
+    //   toneMapping 改 ACESFilmic —— three 的 renderer.toneMapping 对 Spark ShaderMaterial
+    //   本身无效（Spark 自带 encodeLinear），ACES 真正生效是在后处理 OutputPass 读取本值；
+    //   直渲兜底（composer 未就绪）仍为扁平输出。曝光 1.0 配 ACES 为标准 filmic 压缩。
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NoToneMapping;
-    renderer.toneMappingExposure = 0.7;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
 
     rendererRef.current = renderer;
 
@@ -951,6 +996,25 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     });
     sparkRef.current = spark;
     scene.add(spark);
+
+    // ★ 后处理链（2026-09-29 深度评估，见 MEMORY §4 + _probe-post.mjs 控制实验）：
+    //   RenderPass(场景) → OutputPass(ACES 色调+色彩管理) → unsharp 锐化。
+    //   关键：Spark 渲染进 composer 的 RT 时按 RT 的 linear 色空间自动输出线性
+    //   （spark.module.js:13828 按 currentRenderTarget.colorSpace 切换编码），OutputPass
+    //   再统一做 ACES + sRGB 编码，无二次编码风险；three 的 renderer.toneMapping 对 Spark
+    //   ShaderMaterial 无效，故 ACES 必须走 OutputPass（不能只设 renderer.toneMapping）。
+    //   unsharp amount=0.6 在同 harness 实测清晰度 +67%（跳过 UnrealBloom：对清晰度是负贡献）。
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(width, height);
+    composer.addPass(new RenderPass(scene, camera));
+    composer.addPass(new OutputPass());
+    const unsharp = new ShaderPass(UnsharpShader);
+    unsharp.uniforms.amount.value = 0.6;
+    unsharp.uniforms.resolution.value.set(renderer.domElement.width, renderer.domElement.height);
+    composer.addPass(unsharp);
+    composerRef.current = composer;
+    unsharpPassRef.current = unsharp;
 
     console.log('✨ SparkRenderer已创建并添加到场景');
     
@@ -1753,7 +1817,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           spark.update({ scene: currentScene, camera })
             .then(() => {
               if (sceneRef.current) {  // ✅ 再次检查
-                spark.render(sceneRef.current, camera);
+                const composer = composerRef.current;
+                if (composer) composer.render();
+                else spark.render(sceneRef.current, camera);
               }
               renderingLockRef.current = false;
             })
@@ -1772,7 +1838,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         sparkReadyRef.current = true;
       } else if (sceneRef.current && camera && renderer) {
         // 降级到普通Three.js渲染（GLB模型）
-        renderer.render(sceneRef.current, camera);
+        const composer = composerRef.current;
+        if (composer) composer.render();
+        else renderer.render(sceneRef.current, camera);
       }
 
       // FPS计数（对齐V2：使用精确的elapsed时间）
@@ -1824,6 +1892,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     cameraRef.current.aspect = width / height;
     cameraRef.current.updateProjectionMatrix();
     rendererRef.current.setSize(width, height);
+    const composer = composerRef.current;
+    if (composer) {
+      composer.setPixelRatio(rendererRef.current.getPixelRatio());
+      composer.setSize(width, height);
+      unsharpPassRef.current?.uniforms.resolution.value.set(
+        rendererRef.current.domElement.width,
+        rendererRef.current.domElement.height,
+      );
+    }
   }, []);
 
   // ✅ 窗口 resize 监听 + 组件卸载清理（不调用 initScene/animate，由状态机统一管理）
@@ -1861,6 +1938,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       if (rendererRef.current) {
         rendererRef.current.dispose();
       }
+      composerRef.current?.dispose();
+      composerRef.current = null;
+      unsharpPassRef.current = null;
       if (controlsRef.current) {
         controlsRef.current.dispose();
       }
