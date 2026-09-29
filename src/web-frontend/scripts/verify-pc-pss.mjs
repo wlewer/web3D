@@ -2,6 +2,14 @@
  * ★.17 引擎融合 · 步骤 3 后半「跨端 PSS 观赏性 + 色调通道隔离验证」（PlayCanvas 侧）
  *
  *   node src/web-frontend/scripts/verify-pc-pss.mjs [--model=/app/.../xxx.splat] [--save]
+ *                                                   [--device=low|mid|high|desktop]
+ *
+ * ★ 步骤 4「低端机 PSS 门」入口 = --device=low（2026-09-29 新增）：
+ *   映射与 `verify-mobile-four-layer.mjs` **同一套**（三档口径跨脚本一致）。
+ *   判定仍走「hit 率 + 无 STALL」（铁律 ④：swiftshader 下 PSS 被系统性低估，
+ *   窗口宽 >500ms 时哪怕 100% 命中 PSS 也到不了 1.0），全局 PSS 打印作跨档参考。
+ *   ★ 这是**模拟档位**（viewport/UA/DPR/touch），GPU 仍是桌面 swiftshader ——
+ *     真机 Adreno/Mali 数值另行取证，勿把本结果当真机结论。
  *
  * 补的是 `verify-pc-skeleton.mjs`（判「分层对不对」）与 `verify-pc-valve.mjs`
  * （判「闸门连不连得上」）都答不了的问题：
@@ -34,7 +42,7 @@
  *      三轮取证（真因：`applyInject` 在同文件里定义了两次，函数声明提升让色调分支成了死代码）。
  *      ⇒ 阶段 0 先断言调制语句出现在送进驱动器的 GLSL 里，不通过直接判红，别去跑后面的数字。
  */
-import { chromium } from 'playwright-core';
+import { chromium, devices as PW_DEVICES } from 'playwright-core';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PSS_INIT, isPssHit } from './lib/pss-sampler.mjs';
@@ -56,6 +64,24 @@ const MODEL = process.argv.find((a) => a.startsWith('--model='))?.split('=').sli
 const SAVE = process.argv.includes('--save');
 /** 加载全程上限（wall.splat ≈ 11s，放大到 90s 留足余量） */
 const TIMEOUT_MS = 90000;
+
+/**
+ * ★ 2026-09-29 新增：--device=low|mid|high 设备模拟档（步骤 4「低端机 PSS 门」入口）。
+ *   ★ 键名必须先验证存在于 playwright 设备表 —— 'Galaxy S24+' 是错误记忆（不存在），
+ *     undefined 静默回退会让「high」档跑出 mid 的 UA/DPR（09-28 白跑一轮的教训）。
+ */
+const DEVICE_KEY = (process.argv.find((a) => a.startsWith('--device=')) || '').split('=')[1] || 'desktop';
+const DEVICE_PRESETS = {
+    low: 'Pixel 4',      // 353×745 @ DPR 3 · Android 10 —— 低端档
+    mid: 'Pixel 7',      // 412×839 @ DPR 2.625 · Android 14 —— 中高端档
+    high: 'Galaxy S24',  // 360×780 @ DPR 3 · Android 14 —— 旗舰压力档
+};
+const DEV_DESC = DEVICE_PRESETS[DEVICE_KEY] ? PW_DEVICES[DEVICE_PRESETS[DEVICE_KEY]] : null;
+if (DEVICE_KEY !== 'desktop' && !DEV_DESC) {
+    console.error(`❌ --device=${DEVICE_KEY} 无法解析：档位无效，或设备键 `
+        + `"${DEVICE_PRESETS[DEVICE_KEY]}" 不在 playwright 设备表（有效：low/mid/high/desktop）`);
+    process.exit(2);
+}
 
 const PAGE_URL = `${BASE}/app/supersplat-viewer26/index.html`
     + `?content=${encodeURIComponent(MODEL)}&webgl=1&noui=1&aa=0&wb=1`;
@@ -213,12 +239,18 @@ const corr = (xs, ys) => {
     console.log('═══ ★.17 步骤 3 后半：PlayCanvas 四层渐进 PSS + 色调通道隔离验证 ═══');
     console.log(`  页面 : ${PAGE_URL}`);
     console.log(`  模型 : ${MODEL}`);
+    const CTX_OPTS = DEV_DESC
+        ? { ...DEV_DESC }                                     // viewport/UA/DPR/touch 一并生效
+        : { viewport: { width: 1100, height: 900 } };
+    console.log(`  档位 : ${DEVICE_KEY}${DEV_DESC
+        ? `（${DEVICE_PRESETS[DEVICE_KEY]} · ${DEV_DESC.viewport.width}×${DEV_DESC.viewport.height} @${DEV_DESC.deviceScaleFactor}x）`
+        : '（桌面 1100×900）'}`);
 
     const browser = await chromium.launch({ args: LAUNCH_ARGS });
 
     // ---- 0. 预热页（铁律 ①）----
     {
-        const pw = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+        const pw = await browser.newPage(CTX_OPTS);
         await pw.goto(PAGE_URL, { waitUntil: 'domcontentloaded' });
         await sleep(12000);
         await pw.close();
@@ -226,7 +258,7 @@ const corr = (xs, ys) => {
     }
 
     const errs = [];
-    const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+    const ctx = await browser.newContext(CTX_OPTS);
     // ★ 必须在**任何页面加载之前**装：material 一旦编译完 variant，chunk 补丁就来不及了。
     //   本钩子只收集文本不碰 drawing buffer，故不会踩「addInitScript ⇒ 抓帧全黑」那个坑。
     await ctx.addInitScript(SHADER_GUARD_INIT, GUARD_TOKENS);
@@ -396,12 +428,18 @@ const corr = (xs, ys) => {
     if (SAVE) {
         const dir = fileURLToPath(new URL('../tmp/', import.meta.url));
         mkdirSync(dir, { recursive: true });
-        const f = `${dir}pc-pss-${MODEL.replace(/[^\w.]+/g, '_')}.json`;
-        writeFileSync(f, JSON.stringify({ model: MODEL, pssT0, silAt: globalThis.__A?.silAt, track, iso }, null, 2));
+        // ★ 2026-09-29：原 JSON 里引用了未定义的 `iso`（--save 一跑就 ReferenceError），
+        //   `silAt` 也取自 __A 上不存在的字段 ⇒ 存档功能实际从未可用。一并修正。
+        const f = `${dir}pc-pss-${DEVICE_KEY}-${MODEL.replace(/[^\w.]+/g, '_')}.json`;
+        writeFileSync(f, JSON.stringify({
+            device: DEVICE_KEY, model: MODEL, pssT0, track,
+            errs: [...new Set(errs)],
+        }, null, 2));
         console.log(`\n  [存档] ${f}`);
     }
 
-    console.log(`\n${fail === 0 ? '✅ 步骤 3 后半判定全部通过' : `❌ ${fail} 项未通过`}`);
+    console.log(`\n${fail === 0 ? '✅ 步骤 3 后半判定全部通过' : `❌ ${fail} 项未通过`}`
+        + `${DEVICE_KEY !== 'desktop' ? `（档位 ${DEVICE_KEY}）` : ''}`);
     await browser.close();
     process.exit(fail === 0 ? 0 : 1);
 })();
