@@ -170,6 +170,28 @@ try {
   const cold = await runLoad('cold', { pss: WANT_PSS });
   await page.screenshot({ path: resolve(OUT_DIR, 'four-layer-cold-final.png') });
 
+  // ★ 终态像素闸门（2026-09-29 黑屏盲区）：done 标志/水位计数从不反映「画面是否有
+  //   内容」——用户实测 L4 完成后骨架退场即黑屏，而全链路判定绿灯通过。此处 rAF 内
+  //   抓帧（铁律②）断言终态非空：lit = 80×60 降采样后亮像素数。
+  const finLit = await page.evaluate(() => new Promise((res) => {
+    requestAnimationFrame(() => {
+      const src = document.querySelector('canvas');
+      if (!src || !src.width) return res(-1);
+      const off = document.createElement('canvas');
+      off.width = 80; off.height = 60;
+      const c = off.getContext('2d', { willReadFrequently: true });
+      c.drawImage(src, 0, 0, 80, 60);
+      const d = c.getImageData(0, 0, 80, 60).data;
+      let lit = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114 > 20) lit += 1;
+      }
+      res(lit);
+    });
+  }));
+  if (finLit > 50) ok('终态画面非空（黑屏闸门）', `lit=${finLit}`);
+  else bad('终态画面非空（黑屏闸门）', `lit=${finLit}（骨架退场后泼溅不可见？查 Spark 渲染/排序器）`);
+
   const coldSil = cold.timeline.at(-1)?.sil ?? null;
   // ★ 全量口径（跨路径统一）：优先日志「开始渐进解码 N 点」（SOG），否则读 HUD Splats
   //   （PLY/SPLAT/SPZ 的 HUD 由 onWatermark 直供 = 真值，getNumSplats 会被排序器污染不可用）

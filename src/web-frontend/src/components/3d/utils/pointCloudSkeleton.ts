@@ -2424,7 +2424,14 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       // ★ 填充心跳转接（2026-09-29）：骨架类不持有 onStage，由 loader 桥接。
       //   dlPct（函数级，Phase-2 下载循环里更新）—— 填充被下载限速时（revealed 追 parsed），
       //   心跳里能直接看到「卡在哪一步是下载」，把等待归因到真凶。
+      //   ★ 防刷屏（2026-09-29 二次）：下载尾段每个 chunk 都会触发「泵复活→立即收敛→
+      //     终点心跳」循环（实测 13 个 chunk = 13 条 100% 刷屏）——同百分比 600ms 内去重。
+      //   （dlPct 引用 Phase-2 处的函数级声明，闭包调用时已初始化。）
+      let lastBeat = { pct: -1, at: 0 };
       skeleton.fillProgress = (pct, n, total) => {
+        const now = performance.now();
+        if (pct === lastBeat.pct && now - lastBeat.at < 600) return;
+        lastBeat = { pct, at: now };
         const dl = dlPct >= 0 && dlPct < 100 ? ` · 下载 ${Math.round(dlPct)}%` : '';
         opts.onStage?.(`⏳ 写实充实 ${pct}%（${(n / 10000).toFixed(1)}/${(total / 10000).toFixed(1)} 万点${dl}）…`);
       };

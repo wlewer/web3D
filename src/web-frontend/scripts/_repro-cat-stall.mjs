@@ -68,7 +68,18 @@ async function runOnce(label) {
         if (line && line !== lastLine) { console.log(`  [${String(t).padStart(3)}s] ${line}`); lastLine = line; }
         if (/写实充实/.test(logs.join('')) && fillStart < 0) fillStart = Number(t);
         if (ramp && rampStart < 0) { rampStart = Number(t); console.log(`  [${String(t).padStart(3)}s] ★ L4 启动 n=${ramp.n}`); }
-        if (ramp?.done && !done) { done = true; console.log(`  [${String(t).padStart(3)}s] ✅ L4 done n=${ramp.n}`); break; }
+        if (ramp?.done && !done) {
+            done = true;
+            console.log(`  [${String(t).padStart(3)}s] ✅ L4 done n=${ramp.n}`);
+            // ★ 终态像素断言（2026-09-29 黑屏盲区）：e2e/探针此前只断言 done 标志与
+            //   水位计数，从不断言「终态画面非空」——用户实测 L4 完成后黑屏（骨架
+            //   退场、泼溅不可见）全部绿灯通过。此处 done 后 1.5s 再采一次像素。
+            await page.waitForTimeout(1500);
+            const fin = await page.evaluate(() => window.__snap());
+            console.log(`  [终态] lit=${fin.lit} mean=${fin.mean} `
+                + `${fin.lit < 50 ? '❌ 黑屏！（骨架退场后泼溅不可见）' : '✅ 终态有内容'}`);
+            break;
+        }
         if (Number(t) % 5 === 0) console.log(`      · t=${t}s lit=${snap.lit} mean=${snap.mean} fill=${fill?.n ?? '-'} silMs=${silMs ? Math.round(silMs) : '-'}`);
     }
     if (errs.length) { console.log('  ⚠ 页面错误：'); errs.slice(-6).forEach((e) => console.log(`    ${e}`)); }
