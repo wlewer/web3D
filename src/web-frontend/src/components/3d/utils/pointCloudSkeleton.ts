@@ -641,6 +641,13 @@ export class PointCloudSkeleton implements SkeletonLike {
   /** ★ 彩色填充脏标 + 已上传颜色水位（顺序前缀，范围式上传；见 flush） */
   private colorDirty = false;
   private colorWater = 0;
+  /**
+   * ★ 写实填充心跳（2026-09-29）：hold release 后的填充期原先有 ~4~6s **零文字反馈**
+   *   （下一条日志要等 waitFillDone + 覆盖率实测），用户实测中把这段静默当成「卡死」
+   *   （09-29 猫 3.42s 写实充实后日志戛然而止）。填充泵每跨过 25/50/75% 回调一次，
+   *   由 loader 转接 onStage —— 同时也是「泵死了」的可观测信号（心跳停在某个 % 不动）。
+   */
+  fillProgress?: (pct: number, revealed: number, total: number) => void;
 
   constructor(layout: PointLayout) {
     this.layout = layout;
@@ -1172,6 +1179,7 @@ export class PointCloudSkeleton implements SkeletonLike {
     const count = this.layout.count;
     let k = 0;              // ★ 条纹交错显示序数（0..count，回绕补漏慢网迟到的点）
     let fillDone = 0;       // 本轮填充已 reveal 数（不含剪影，节奏阀按它计量）
+    let lastMile = 0;       // 心跳已报的最高里程碑（25/50/75）
     let tid = 0;
     // ★ 双通道驱动（2026-09-26）：此前纯 rAF——后台标签页 rAF 被浏览器冻结，
     //   用户加载中切走再回来，写实充实永远停在骨架态（渐现 loopRaf 已修同款）。
@@ -1215,6 +1223,16 @@ export class PointCloudSkeleton implements SkeletonLike {
         }
       }
       this.flush();
+      // ★ 填充心跳（2026-09-29）：25/50/75% 里程碑各报一次，消灭「写实充实→纹理浮现」
+      //   之间 ~4~6s 的零反馈空窗；若心跳停在某个 % 不动 = 填充泵死亡，可直接定位。
+      if (this.fillProgress && count > 0) {
+        const pct = (this.revealed / count) * 100;
+        const mile = pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : 0;
+        if (mile > lastMile) {
+          lastMile = mile;
+          this.fillProgress(mile, this.revealed, count);
+        }
+      }
       if (this.revealed < this.parsed || this.edgeCursor < this.edgeLen) {
         // ★ 帧驱动续拍（2026-09-26 闭环修复，实测回归）：此前只在启动时调了一次
         //   requestAnimationFrame，step 返回 false 后无人续拍 → 所谓「双通道」实际只剩
@@ -1281,7 +1299,9 @@ export class PointCloudSkeleton implements SkeletonLike {
       (geom.getAttribute('aPtShade') as THREE.BufferAttribute).needsUpdate = true;
       this.attrDirty = false;
     }
-    geom.setDrawRange(0, this.revealed);
+    // ★★ 2026-09-29：删除原在此处的 `geom.setDrawRange(0, this.revealed)` ——
+    //   它把上方 1248 行按 drawCap 截断后的 drawRange **无条件覆盖回全量**，
+    //   密度上限截断（09-27 场景76M 防糊面）从此变成死代码（setDrawRange 后写者胜）。
     this.flushParsed = this.parsed;
     this.flushRevealed = this.revealed;
     this.scatteredSinceFlush = false;
@@ -2332,6 +2352,10 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       if (outlineFirst && total > 0) skeleton.setHoldSequence(true);
       if (headBuf.length > layout.dataStart) skeleton.pushBytes(headBuf.subarray(layout.dataStart));
       opts.onSkeleton?.(skeleton);
+      // ★ 填充心跳转接（2026-09-29）：骨架类不持有 onStage，由 loader 桥接
+      skeleton.fillProgress = (pct, n, total) => {
+        opts.onStage?.(`⏳ 写实充实 ${pct}%（${(n / 10000).toFixed(1)}/${(total / 10000).toFixed(1)} 万点）…`);
+      };
       if (outlineFirst && total > 0) {
         const skRef = skeleton;
         const kind: SilCacheProbeKind = /\.splat($|\?)/i.test(url) ? 'splat' : 'ply';
@@ -2495,6 +2519,9 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       opts.onStage?.('✅ 纹理完成 → 真高斯泼溅接续');
     }
     throwIfAborted(opts.signal);
+    // ★ 第二个静默空窗（2026-09-29）：纹理完成后到泼溅接管之间是 Spark 全量解码+打包，
+    //   大文件/低帧率机器上可达 10s+ 且无任何日志 —— 09-29 用户猫案例「卡住」的高发嫌疑段。
+    opts.onStage?.('⏳ 真高斯泼溅构建中（全量解码 + 打包）…');
     const bytes = concatU8All(chunks);
 
     // ── SplatMesh 构建（fileBytes；.splat 显式 fileType，PLY 由 Spark 自识别）──
