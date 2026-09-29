@@ -1223,11 +1223,13 @@ export class PointCloudSkeleton implements SkeletonLike {
         }
       }
       this.flush();
-      // ★ 填充心跳（2026-09-29）：25/50/75% 里程碑各报一次，消灭「写实充实→纹理浮现」
+      // ★ 填充心跳（2026-09-29）：里程碑各报一次，消灭「写实充实→纹理浮现」
       //   之间 ~4~6s 的零反馈空窗；若心跳停在某个 % 不动 = 填充泵死亡，可直接定位。
+      //   ★ 90% 档（2026-09-29 二次）：75→100% 跨度最长（下载尾段拖慢时可达 10s+），
+      //     用户的 7s→17s 等待正落在此区间 —— 加一档让「下载受限」可见。
       if (this.fillProgress && count > 0) {
         const pct = (this.revealed / count) * 100;
-        const mile = pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : 0;
+        const mile = pct >= 90 ? 90 : pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : 0;
         if (mile > lastMile) {
           lastMile = mile;
           this.fillProgress(mile, this.revealed, count);
@@ -2352,9 +2354,12 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       if (outlineFirst && total > 0) skeleton.setHoldSequence(true);
       if (headBuf.length > layout.dataStart) skeleton.pushBytes(headBuf.subarray(layout.dataStart));
       opts.onSkeleton?.(skeleton);
-      // ★ 填充心跳转接（2026-09-29）：骨架类不持有 onStage，由 loader 桥接
+      // ★ 填充心跳转接（2026-09-29）：骨架类不持有 onStage，由 loader 桥接。
+      //   dlPct（函数级，Phase-2 下载循环里更新）—— 填充被下载限速时（revealed 追 parsed），
+      //   心跳里能直接看到「卡在哪一步是下载」，把等待归因到真凶。
       skeleton.fillProgress = (pct, n, total) => {
-        opts.onStage?.(`⏳ 写实充实 ${pct}%（${(n / 10000).toFixed(1)}/${(total / 10000).toFixed(1)} 万点）…`);
+        const dl = dlPct >= 0 && dlPct < 100 ? ` · 下载 ${Math.round(dlPct)}%` : '';
+        opts.onStage?.(`⏳ 写实充实 ${pct}%（${(n / 10000).toFixed(1)}/${(total / 10000).toFixed(1)} 万点${dl}）…`);
       };
       if (outlineFirst && total > 0) {
         const skRef = skeleton;
@@ -2455,13 +2460,17 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     // ★ L3 探针（2026-09-26 四层管线统一观测）：每 5% 写入 __wbFill 水位，
     //   与 SOG 路径同口径——e2e 才能对四条路径用同一套断言（此前只有 SOG 有该探针）。
     let nextFillProbe = 0.05;
+    let dlPct = -1;            // ★ 下载百分比（填充心跳归因用，见 fillProgress 桥接）
     for (;;) {
       throwIfAborted(opts.signal);
       const { done, value } = await reader.read();
       if (value) {
         chunks.push(value);
         received += value.length;
-        if (total > 0) opts.onProgress?.(Math.round((received / total) * 100));
+        if (total > 0) {
+          dlPct = (received / total) * 100;
+          opts.onProgress?.(Math.round(dlPct));
+        }
         skeleton?.pushBytes(value);
         if (skeleton && total > 0 && received / total >= nextFillProbe) {
           nextFillProbe += 0.05;
