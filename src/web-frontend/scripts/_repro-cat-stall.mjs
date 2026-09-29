@@ -47,7 +47,9 @@ const errs = [];
 page.on('pageerror', (e) => errs.push(`PAGEERROR: ${String(e).slice(0, 160)}`));
 page.on('console', (m) => {
     if (m.type() === 'error') errs.push(`CONSOLE: ${m.text().slice(0, 160)}`);
-    if (m.type() === 'warning' && /泼溅|门控|骨架|0 点/.test(m.text())) errs.push(`WARN: ${m.text().slice(0, 160)}`);
+    if (m.type() === 'warning' && /泼溅|门控|骨架|0 点|waitFillDone|skeleton/.test(m.text())) {
+        errs.push(`WARN: ${m.text().slice(0, 200)}`);
+    }
 });
 
 async function runOnce(label) {

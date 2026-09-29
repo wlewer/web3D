@@ -1235,6 +1235,8 @@ export class PointCloudSkeleton implements SkeletonLike {
           this.fillProgress(mile, this.revealed, count);
         }
       }
+      // ★ 100% 终点心跳（2026-09-29）：填充泵停止的**可时间戳标记**——若「100% → 覆盖
+      //   完成」之间仍有长间隔，间隙在 waitFillDone/覆盖率侧而非泵本身。
       if (this.revealed < this.parsed || this.edgeCursor < this.edgeLen) {
         // ★ 帧驱动续拍（2026-09-26 闭环修复，实测回归）：此前只在启动时调了一次
         //   requestAnimationFrame，step 返回 false 后无人续拍 → 所谓「双通道」实际只剩
@@ -1244,6 +1246,7 @@ export class PointCloudSkeleton implements SkeletonLike {
         requestAnimationFrame(step);
         return false;   // 节奏未追平 / 顺序流仍在写入，下一拍继续
       }
+      if (this.fillProgress) this.fillProgress(100, this.revealed, count);
       this.releasing = false;
       stop();
       return true;
@@ -1559,9 +1562,23 @@ export class PointCloudSkeleton implements SkeletonLike {
     for (;;) {
       if (this.disposed) return false;
       if (!this.releasing && this.revealed >= this.parsed && this.edgeCursor >= this.edgeLen) return true;
-      if (performance.now() - t0 > timeoutMs) return false;
+      if (performance.now() - t0 > timeoutMs) {
+        // ★ 2026-09-29：超时放行必须留痕——两台机器实测「覆盖完成」都精确等于
+        //   下载完成+8.00s，即本超时**每次被烧满** ⇒ 条件从未成立（幽灵间隔的来源）。
+        console.warn(`[skeleton] waitFillDone 超时放行：revealed=${this.revealed} parsed=${this.parsed} `
+            + `edgeCursor=${this.edgeCursor}/${this.edgeLen} releasing=${this.releasing}`);
+        return false;
+      }
       await new Promise((r) => { setTimeout(r, 100); });
     }
+  }
+
+  /** ★ 填充泵状态快照（09-29 幽灵间隔排查用；覆盖率日志会带上它） */
+  get fillStats(): { revealed: number; parsed: number; releasing: boolean; edgeCursor: number; edgeLen: number } {
+    return {
+      revealed: this.revealed, parsed: this.parsed, releasing: this.releasing,
+      edgeCursor: this.edgeCursor, edgeLen: this.edgeLen,
+    };
   }
 
   /** 覆盖率闭环定标（薄膜 / 填充共用；cov = 目标覆盖率） */
@@ -2483,6 +2500,37 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     }
     throwIfAborted(opts.signal);
     skeleton?.finalize();
+    // ★★ L4 预构建并行化（2026-09-29，用户命题「第一层显示就开始准备最后一层」）：
+    //   字节此刻已全量（下载在 L2 剪影/L3 填充期间早已完成）⇒ SplatMesh 全量解码+打包
+    //   与 L3 填充/覆盖率/纹理层**并行**，L3 结束时泼溅已就绪 = 零等待续接。
+    //   对齐 SOG 路径既有「真高斯预载」范式（loadSogs 填充期并行构建 packed splats）。
+    //   内存：预构建期间骨架+泼溅共存——与原 L4 ramp 期间的共存窗口等量，只是前移。
+    const buildT0 = performance.now();
+    let splatDoneAt = -1;
+    const splatPromise = (async (): Promise<SplatMeshLike> => {
+      const bytesAll = concatU8All(chunks);
+      let s = new (await getSplatMeshCtor())({
+        fileBytes: bytesAll.buffer,
+        ...(opts.fileType ? { fileType: opts.fileType } : {}),
+        ...(opts.lod ? { lod: true } : {}),
+      } as never) as SplatMeshLike;
+      await s.initialized;
+      // ★ 构建完才发现已切换：立即释放（PackedSplats 数百 MB 级，不能等 GC）
+      if (opts.signal?.aborted) {
+        (s as unknown as { dispose?: () => void }).dispose?.();
+        throw new DOMException('加载已中止（切换模型）', 'AbortError');
+      }
+      // ★ 解码守卫（2026-09-24）：Spark 解出 0 点 = 解码异常（骨架在屏、泼溅是空的 →
+      //   淡出结束必黑屏）→ .splat 32B 布局自打包兜底。
+      if (readSplatCount(s) === 0) {
+        console.warn('⚠️ SplatMesh 解码 0 点（Spark 解码异常）→ .splat 32B 布局自打包兜底');
+        const fallbackSplat = await packSplatsFromBytes(bytesAll).catch(() => null);
+        if (fallbackSplat) s = fallbackSplat;
+      }
+      return s;
+    })();
+    splatPromise.then(() => { splatDoneAt = performance.now(); }, () => { });
+    splatPromise.catch(() => { });   // 防 unhandled rejection；错误在下方 await 处原样重抛
     // ★★ 第三层「纹理浮现」（2026-09-26 四层定稿）：填充完成后**先收细颗粒让表面纹理浮现**，
     //   再交棒给真高斯泼溅。此前 PLY 路径「填充完 → 直接进泼溅」，中间缺一个可感知事件，
     //   过程感只有两步；现在骨架仍在屏（泼溅尚未构建），这一层是纯骨架动画 → 效果明确可见。
@@ -2513,9 +2561,11 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
           m = skeleton.measureCoverage(vp);
         }
         const done = m;
+        const pump = skeleton.fillStats;
+        const pumpNote = `泵${pump.releasing ? '未停' : '已停'} ${pump.revealed}/${pump.parsed}`;
         opts.onStage?.(done && done.skelCov >= Math.min(FILL_MIN_SKEL_COV, done.availableCov)
-          ? `✅ 彩色微尘轮廓骨架完整（实测完整度 ${(done.skelCov * 100).toFixed(1)}% ≥ ${(FILL_MIN_SKEL_COV * 100).toFixed(0)}% · 像素覆盖 ${(done.pixCov * 100).toFixed(1)}% 保持颗粒）→ 进入纹理层`
-          : `⚠️ 轮廓骨架完整度未达 ${(FILL_MIN_SKEL_COV * 100).toFixed(0)}%（实测 ${done ? (done.skelCov * 100).toFixed(1) : '-'}% · 像素覆盖 ${done ? (done.pixCov * 100).toFixed(1) : '-'}%）→ 进入纹理层`);
+          ? `✅ 彩色微尘轮廓骨架完整（实测完整度 ${(done.skelCov * 100).toFixed(1)}% ≥ ${(FILL_MIN_SKEL_COV * 100).toFixed(0)}% · 像素覆盖 ${(done.pixCov * 100).toFixed(1)}% 保持颗粒 · ${filled ? '泵正常收敛' : `⚠ 超时放行 ${pumpNote}`}）→ 进入纹理层`
+          : `⚠️ 轮廓骨架完整度未达 ${(FILL_MIN_SKEL_COV * 100).toFixed(0)}%（实测 ${done ? (done.skelCov * 100).toFixed(1) : '-'}% · 像素覆盖 ${done ? (done.pixCov * 100).toFixed(1) : '-'}% · ${filled ? '泵正常收敛' : `⚠ 超时放行 ${pumpNote}`}）→ 进入纹理层`);
       } else {
         // 无视口 → 无法真测，如实说明（不谎称达标）
         opts.onStage?.(filled
@@ -2528,33 +2578,13 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       opts.onStage?.('✅ 纹理完成 → 真高斯泼溅接续');
     }
     throwIfAborted(opts.signal);
-    // ★ 第二个静默空窗（2026-09-29）：纹理完成后到泼溅接管之间是 Spark 全量解码+打包，
-    //   大文件/低帧率机器上可达 10s+ 且无任何日志 —— 09-29 用户猫案例「卡住」的高发嫌疑段。
-    opts.onStage?.('⏳ 真高斯泼溅构建中（全量解码 + 打包）…');
-    const bytes = concatU8All(chunks);
-
-    // ── SplatMesh 构建（fileBytes；.splat 显式 fileType，PLY 由 Spark 自识别）──
-    let splat = new (await getSplatMeshCtor())({
-      fileBytes: bytes.buffer,
-      ...(opts.fileType ? { fileType: opts.fileType } : {}),
-      ...(opts.lod ? { lod: true } : {}),
-    } as never) as SplatMeshLike;
-    await splat.initialized;
-    // ★ 构建完才发现已切换：立即释放（PackedSplats 数百 MB 级，不能等 GC）
-    if (opts.signal?.aborted) {
-      (splat as unknown as { dispose?: () => void }).dispose?.();
-      throw new DOMException('加载已中止（切换模型）', 'AbortError');
-    }
-
-    // ★ 解码守卫（2026-09-24）：Spark 解出 0 点 = 解码异常（骨架在屏、泼溅是空的 →
-    //   淡出结束必黑屏，用户实测"写实 2 秒后消失"）→ .splat 32B 布局自打包兜底。
-    const readCount = (m: SplatMeshLike) =>
-      (m as unknown as { packedSplats?: { getNumSplats?: () => number } }).packedSplats?.getNumSplats?.() ?? -1;
-    if (readCount(splat) === 0) {
-      console.warn('⚠️ SplatMesh 解码 0 点（Spark 解码异常）→ .splat 32B 布局自打包兜底');
-      const fallbackSplat = await packSplatsFromBytes(bytes).catch(() => null);
-      if (fallbackSplat) splat = fallbackSplat;
-    }
+    // ★ 预构建未就绪才提示（并行化后大概率已就绪；此提示出现 = 解码确实还需时间）
+    if (splatDoneAt < 0) opts.onStage?.('⏳ 真高斯泼溅构建中（全量解码 + 打包）…');
+    const awaitStart = performance.now();
+    const splat = await splatPromise;
+    const buildMs = Math.round((splatDoneAt > 0 ? splatDoneAt : performance.now()) - buildT0);
+    const overlapped = splatDoneAt > 0 && splatDoneAt <= awaitStart;
+    opts.onStage?.(`⚡ 真高斯泼溅就绪（构建 ${buildMs}ms${overlapped ? ' · 与填充并行，零等待续接' : ''}）`);
 
     // ── ★★ 第四层：色彩高斯填充（2026-09-26 四层管线对齐）──
     //   此前只有一次性 2200ms 交叉淡化 = 缺第四层（用户诉求「轮廓加载完后面就是色彩
@@ -2562,9 +2592,9 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     //   水位门控渐增 → 色彩高斯在微尘底衬上逐层填充，骨架绑进度让位。
     //   门控不可写（Spark 版本差异）→ 回退原交叉淡化（行为完全兼容）。
     if (skeleton) {
-      if (readCount(splat) === 0) {
+      if (readSplatCount(splat) === 0) {
         console.warn('⚠️ 泼溅仍为 0 点：保留骨架点云显示（不淡出、不黑屏）');
-      } else if (startColorRamp(splat, skeleton, readCount(splat), opts)) {
+      } else if (startColorRamp(splat, skeleton, readSplatCount(splat), opts)) {
         opts.onSkeleton?.(null);   // 通知调用方清除引用（移除由本层的 ramp 完成）
       } else {
         console.warn('⚠️ numSplats 门控不可用 → 回退交叉淡化（无第四层渐现）');
@@ -2580,6 +2610,10 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     throw e;
   }
 }
+
+/** 读取 SplatMesh 实际解码点数（解码守卫专用；HUD 计数禁用它——会被排序器回写污染） */
+const readSplatCount = (m: SplatMeshLike) =>
+  (m as unknown as { packedSplats?: { getNumSplats?: () => number } }).packedSplats?.getNumSplats?.() ?? -1;
 
 export const concatU8All = (chunks: Uint8Array[]): Uint8Array => {
   const total = chunks.reduce((s, c) => s + c.length, 0);

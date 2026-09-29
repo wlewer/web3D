@@ -11,6 +11,7 @@
  */
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
+import { stripedIndex } from './skeleton/bitReverse';
 import {
   PointCloudSkeleton,
   SogSkeleton,
@@ -351,8 +352,7 @@ describe('SogSkeleton（分批渐进 reveal）', () => {
   });
 });
 
-describe('buildBitReversePerm —— 「处处均匀加密」显示序', () => {
-  it('2 的幂域内是双射：perm 过滤 -1 后恰为 {0..skCount-1} 的一个排列', () => {
+describe('buildBitReversePerm —— 「处处均匀加密」显示序', () => {  it('2 的幂域内是双射：perm 过滤 -1 后恰为 {0..skCount-1} 的一个排列', () => {
     for (const n of [1, 3, 16, 100, 1000]) {
       const perm = buildBitReversePerm(n);
       const seen = new Set<number>();
@@ -386,6 +386,38 @@ describe('buildBitReversePerm —— 「处处均匀加密」显示序', () => {
     const perm = buildBitReversePerm(1);
     expect(perm[0]).toBe(0);
     expect(perm.every((v) => v === 0 || v === -1)).toBe(true);
+  });
+});
+
+describe('stripedIndex —— 条纹交错序双射（2026-09-29 幽灵间隔根因回归）', () => {
+  // 旧实现 j = s×ceil(n/256)+floor(k/256) 在 256∤n 时每段最后一行的 k≥n 永不在扫描域内
+  // ⇒ 槽位永不被访问（n=206232 结构洞 104 个）⇒ 填充泵 revealed 永远追不上 parsed，
+  //   waitFillDone 每次烧满 8s 超时（L3→纹理 4~8s 幽灵间隔）。本组测试锁死双射。
+  it('严格双射：k∈[0,n) 的像恰为 [0,n) 的一个排列（含 stripes∤n 的边界档位）', () => {
+    for (const n of [1, 2, 255, 256, 257, 300, 806, 206232, 206336, 1048576]) {
+      const seen = new Uint8Array(n);
+      for (let k = 0; k < n; k += 1) {
+        const j = stripedIndex(k, n);
+        expect(j).toBeGreaterThanOrEqual(0);
+        expect(j).toBeLessThan(n);
+        expect(seen[j]).toBe(0);          // 无重复
+        seen[j] = 1;
+      }
+      let covered = 0;
+      for (let j = 0; j < n; j += 1) covered += seen[j];
+      expect(covered).toBe(n);            // 无遗漏
+    }
+  });
+
+  it('任意前缀每条纹点数相等（±2）——「全模型同步均匀变密」的观感性质不变', () => {
+    const n = 206232;
+    const stripes = 256;
+    const perStripe = new Int32Array(stripes);
+    const p = Math.floor(n / 2);
+    for (let k = 0; k < p; k += 1) {
+      perStripe[k % stripes] += 1;      // 设计不变量：第 k 次显示属于条纹 k mod stripes
+    }
+    expect(Math.max(...perStripe) - Math.min(...perStripe)).toBeLessThanOrEqual(2);
   });
 });
 

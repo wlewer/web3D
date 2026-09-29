@@ -33,16 +33,50 @@ export function buildBitReversePerm(skCount: number): Int32Array {
  * 把 [0,n) 等分为 stripes 段，第 k 次显示 = 段 (k mod stripes) 的第 floor(k/stripes) 个点。
  * 任意进度 p 的已显示集合 = 每段前 p×n/stripes 个点的并集 → 文件序数据（空间连续）也能
  * 全模型同步加密，消除「空间扫掠锋面 / 半密半疏」（用户 2026-09-27 截图实证的块状填充）。
- * 双射可证：k < n 时 j = s×base + floor(k/stripes)（s = k mod stripes）恰好遍历 [0,n)——
- * 段 s 的长度 L_s = min(base, n−s×base)，而 floor(k/stripes) < L_s ⟺ k < n。
+ *
+ * ★★ 双射修复（2026-09-29，幽灵间隔根因）：旧实现 `j = s×ceil(n/stripes) + floor(k/stripes)`
+ *   在 stripes ∤ n 时**不是双射**——注释里「floor(k/stripes) < L_s ⟺ k < n」的证明搞反了
+ *   约束方向：真实约束是 k < n 反过来限制 q。以 n=206232、stripes=256（base=806）为例：
+ *   段 s 最后一行 q=805 的 k = s+206080，当 s ≥ 152 时 k ≥ n ⇒ 该槽位**永不被访问**
+ *   （结构上 104 个洞；剪影/边缘通道会偶然补掉一部分，cat 实测剩 62 个）。
+ *   后果：填充泵 `revealed` 永远差 62 追不上 `parsed` ⇒ 泵永不终止（每帧全量扫描烧 CPU，
+ *   FPS 9~20 的来源）+ `waitFillDone` 每次烧满 8s 超时 ⇒ L3→纹理层的 4~8s 幽灵间隔，
+ *   即用户持续反馈的「无缝衔接没实现」的真根因。
+ *   修法 = 段长取「该段在 [0,n) 内实际拥有的 k 数」L_s = ceil((n−s)/stripes)，
+ *   段偏移 = 前缀和 ⇒ 段划分 [0,n) 不重不漏，严格双射；段内均匀推进的观感性质不变。
+ *   （offsets 按 n 缓存，O(1) 查询；泵每加载调数十万次，不能每次 O(stripes) 求和。）
+ *
  * 对比 buildBitReversePerm：无需 2^B 大数组（76M 点要 536MB），无需跳过 -1 槽位。
  */
 export const REVEAL_STRIPES = 256;
 
+const stripedOffsetCache = new Map<string, Int32Array>();
+
+function stripedOffsets(n: number, stripes: number): Int32Array {
+  const key = `${n}:${stripes}`;
+  let off = stripedOffsetCache.get(key);
+  if (!off) {
+    off = new Int32Array(stripes + 1);
+    let acc = 0;
+    for (let u = 0; u < stripes; u += 1) {
+      off[u] = acc;
+      acc += Math.ceil(Math.max(0, n - u) / stripes);
+    }
+    off[stripes] = acc;
+    if (stripedOffsetCache.size > 8) stripedOffsetCache.clear();   // 换模型即弃，防膨胀
+    stripedOffsetCache.set(key, off);
+  }
+  return off;
+}
+
 export function stripedIndex(k: number, n: number, stripes: number = REVEAL_STRIPES): number {
-  const base = Math.ceil(n / stripes);
+  if (n <= 0) return 0;
+  if (k >= n) k = n - 1;                 // 调用方约定 k<n；钳位兜底（越界k映射段内末位）
+  if (k < 0) k = 0;
   const s = k % stripes;
-  return s * base + (k - s) / stripes;
+  const q = (k - s) / stripes;
+  const off = stripedOffsets(n, stripes);
+  return off[s] + q;                     // q < L_s（k<n 保证）⇒ j < off[s+1] ≤ n ✓
 }
 
 /**
