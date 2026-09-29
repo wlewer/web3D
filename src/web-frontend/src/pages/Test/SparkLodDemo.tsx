@@ -20,36 +20,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 //   同 harness 控制实验（_probe-post.mjs）实测 amount=0.6 时清晰度 +67%，且无二次编码风险
 //   （Spark 写 linear 进 composer RT，由 OutputPass 统一做 ACES+sRGB）。resolution 须随
 //   绘制缓冲尺寸更新（见 resize），否则 kernel 尺寸错配导致锐化强度随窗口缩放漂移。
-const UnsharpShader = {
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    amount: { value: 0.6 },
-    resolution: { value: new THREE.Vector2(1, 1) },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float amount;
-    uniform vec2 resolution;
-    varying vec2 vUv;
-    void main() {
-      vec2 texel = 1.0 / resolution;
-      vec4 c = texture2D(tDiffuse, vUv);
-      vec4 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
-      vec4 s = texture2D(tDiffuse, vUv + vec2(0.0, -texel.y));
-      vec4 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
-      vec4 w = texture2D(tDiffuse, vUv + vec2(-texel.x, 0.0));
-      vec4 blur = (n + s + e + w) * 0.25;
-      gl_FragColor = c + (c - blur) * amount;
-    }
-  `,
-};
+import { UnsharpShader } from '../../components/3d/utils/unsharpShader';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';

@@ -201,7 +201,9 @@ try {
   const hudLast = hudAll.at(-1)?.[1] ?? '';
   const coldDecoded = decM
     ? Number(decM[1].replace(/,/g, ''))
-    : (hudLast ? (hudLast.includes('万') ? Math.round(parseFloat(hudLast) * 10_000) : Number(hudLast)) : 0);
+    : (hudLast && typeof hudLast === 'string' && hudLast.includes('万')
+        ? Math.round(parseFloat(hudLast) * 10_000)
+        : Number(hudLast) || 0);
 
   if (cold.silMs != null) ok('L2 微尘剪影上屏', `__silMs=${Math.round(cold.silMs)}ms`);
   else bad('L2 微尘剪影上屏', '__silMs 未写入');
