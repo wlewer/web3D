@@ -551,6 +551,16 @@ export class SogSkeleton implements SkeletonLike {
   }
 
   /**
+   * ★ 位置缓冲已被外部重写 → 申请一次全量重传（2026-09-30 渐进拼接用）：
+   * revealIndices 只在首次消费 posScattered，若「粗点云先上屏、随后写全量/精化点位」，
+   * 必须在写完后显式申请一次重传，否则补全的点位不会上传。
+   */
+  markPositionsDirty(): void {
+    if (this.disposed) return;
+    this.posScattered = true;
+  }
+
+  /**
    * ★★ 绘制序随机化（2026-09-27 截断偏斜修复）：把 [0, n) 的显示序 Fisher-Yates 洗牌。
    * idxArr 前段 = 剪影准入序（体素分级扫描按 Morton 文件序走，空间成簇）——任何
    * setDrawRange 尾部截断（薄膜 filmCap / 填充 drawCap）都会画出「空间上的一小块」。
@@ -948,8 +958,13 @@ export async function loadSogsFullSplat(
     onMeansBBox?: (mins: number[], maxs: number[]) => void;
     /** ★★ 视口提供者（2026-09-27 统一标准）：真实屏幕投影覆盖率门控需要相机 + 画布尺寸 */
     getViewport?: () => { camera: THREE.Camera; width: number; height: number } | null;
+    /**
+     * ★★ iframe 四层预览模式（2026-09-29）：填充/纹理浮现完成后保留粒子骨架、
+     * 不构建最终 SplatMesh（最终模型由 viewer26 引擎渲染），返回 null 交棒。
+     */
+    previewOnly?: boolean;
   } = {},
-): Promise<SplatMeshLike> {
+): Promise<SplatMeshLike | null> {
   const t0 = performance.now();
   silProbeReset();   // ★ 每轮加载重置探针
   const stage = (msg: string) => {
@@ -987,12 +1002,35 @@ export async function loadSogsFullSplat(
     }
     return new Promise<void>((r) => setTimeout(r, 0));
   };
+
+  // ★★ 进度唯一真源：单调不减出口（审计 P1-7，2026-09-29 修「92→90 回退」）
+  //   —— 三处 Stage 各自按自己的口径起算，段间/迭代间出现「后报 < 先报」的倒退：
+  //     ① 剪影快路径报 92(:1658/:1769) → 填充循环按 90+×8 起算(:2208 首次≈90)
+  //        ⇒ 进度条肉眼可见从 92 倒回 90；
+  //     ② 目录两段式 doFetch 各自 doneCount 从 0 起算 ⇒ 第二段开头从 ≈40 掉回接近 0。
+  //   收敛为单一出口：所有阶段一律经 reportPct 上报，只放行严格更大的值，
+  //   下行静默丢弃 ⇒ 外部进度条严格单调递增（符合审计「抽统一映射表」的修法）。
+  let lastPct = -1;
+  const reportPct = (rawPct: number): void => {
+    if (!opts.onProgress) return;
+    const v = Math.max(0, Math.min(100, Math.round(rawPct)));
+    if (v <= lastPct) return;   // 单调闸门：同值/下行不重复上报
+    lastPct = v;
+    opts.onProgress(v);
+    // ★ 调试出口：上报序列快照（e2e 可据此断言「单调不减」，P1-7 的回归证据）
+    ((window as unknown as { __wbPctSeq?: number[] }).__wbPctSeq ??= []).push(v);
+  };
   const isZip = /\.sog($|\?)/i.test(source);
-  let files: Record<string, Uint8Array>;
+  // ★ 必须就地初始化（2026-09-29 修复「SOG/meta.json 预览全灭」）：目录分支原靠
+  //   fetchDataFiles 内 files={} 兜底，两段式重构后 doFetch 直接 files[k]=data ——
+  //   未初始化 = TypeError 静默炸掉整条管线（Network 实锤：fetch 200 后无下文）
+  let files: Record<string, Uint8Array> = {};
   let meta: any;
   let baseUrl: string;
-  // ★ 数据文件拉取函数（目录分支定义）：缓存命中时延迟到填充期调用，剪影阶段不拉取 → 毫秒级关键
-  let fetchDataFiles: (() => Promise<void>) | null = null;
+  // ★ 数据文件拉取函数（目录分支定义）：两段式（2026-09-29「SOG 预览无粒子」修复）——
+  //   'silhouette' 只拉剪影必需（means+sh0，约 2-3 成体积）→ 剪影不再等全量 80MB；
+  //   'all' 补拉 quats/scales 供填充期（与剪影扫描并行预热，Phase B 前 await 收口）
+  let fetchDataFiles: ((scope?: 'silhouette' | 'all') => Promise<void>) | null = null;
 
   if (isZip) {
     // ── .sog ZIP：整包下载 → fflate 解包（与 Spark PCSOGSZIP 同源数据）──
@@ -1008,12 +1046,12 @@ export async function loadSogsFullSplat(
       if (value) {
         chunks.push(value);
         received += value.length;
-        if (total > 0) opts.onProgress?.(Math.round((received / total) * 88));
+        if (total > 0) reportPct(Math.round((received / total) * 88));
       }
       if (done) break;
     }
     const zipBytes = concatU8All(chunks);
-    opts.onProgress?.(89);
+    reportPct(89);
     stage(`ZIP 下载完成 ${Math.round(zipBytes.length / 1048576)}MB，开始解包…`);
     const { unzipSync } = await import('fflate');
     const unzipped = unzipSync(zipBytes);
@@ -1061,34 +1099,62 @@ export async function loadSogsFullSplat(
       if (!r.ok) throw new Error(`HTTP ${r.status}: ${file}`);
       return new Uint8Array(await r.arrayBuffer());
     };
-    // ★ 数据文件拉取抽成函数：缓存命中时延迟到填充期（剪影阶段不拉取 → 毫秒级关键）
-    fetchDataFiles = async (): Promise<void> => {
-      const need = ['means', 'quats', 'scales', 'sh0'];
+    // ★ 数据文件拉取抽成函数 + 两段式（2026-09-29「SOG 预览无粒子」修复）：
+    //   原版一次性拉全部属性文件（≈全量 80MB）才扫描剪影 → 剪影等到内核自己下完全量
+    //   才出现，几乎必然晚于 viewer26 首帧 → 粒子从未被看见（交棒已先发生）。
+    //   现拆两段：'silhouette' 只拉 means+sh0（剪影扫描仅需位置+基色）→ 提前数倍；
+    //   'all' 串行补拉 quats/scales 供填充期（去重：fetchAll 先收敛 fetchSil）。
+    //   ★ pctBase/pctCap（2026-09-29 修段间回退）：两段式各自 doneCount 从 0 起算，
+    //     若都乘同一个 cap，第二段开头会从第一段的终点掉回接近 0 ⇒ 进度条倒退。
+    //     现按【段区间】线性映射：pctBase→pctCap，两段首尾相接且严格上行。
+    const doFetch = async (
+      keys: string[], tag: string, pctBase = 0, pctCap = 88,
+    ): Promise<void> => {
       const names: string[] = [];
       const jobs: Promise<void>[] = [];
-      files = {};
       let doneCount = 0;
       // ★ 按【属性键】取 files 数组（means 有两个文件；此前误用 'means_l' 当键 → means 双文件漏拉）
-      for (const key of need) {
+      for (const key of keys) {
         for (const f of (meta?.[key]?.files ?? []) as string[]) {
-          if (!f || names.includes(f)) continue;
+          // ★ 已拉过就跳过（渐进拼接：剪影段只拉 means_l，补齐轮不重复下载同一文件）
+          if (!f || names.includes(f) || files[f.split('/').pop()!]) continue;
           names.push(f);
           jobs.push(
             fetchFile(f).then((data) => {
               // ★ 统一按 basename 存取（meta 里 files 可能带子路径）
               files[f.split('/').pop()!] = data;
               doneCount += 1;
-              opts.onProgress?.(Math.round((doneCount / names.length) * 88));
+              // ★ 进度按【本段区间】映射而非从 0 乘封顶值（剪影段 0→40 / 填充段 40→88）
+              reportPct(pctBase + (doneCount / Math.max(1, names.length)) * (pctCap - pctBase));
             }),
           );
         }
       }
-      if (!names.length) throw new Error('meta.json 缺少数据文件列表');
+      if (!names.length) {
+        // 剪影段（means/sh0）缺失 = meta 结构损坏，保持原报错语义；填充段缺失交 lookup 报
+        if (tag === '剪影段') throw new Error('meta.json 缺少数据文件列表');
+        return;
+      }
       await Promise.all(jobs);
-      stage(`目录文件拉取完成：${names.join(', ')}`);
+      stage(`目录文件拉取完成（${tag}）：${names.join(', ')}`);
+    };
+    let fetchSil: Promise<void> | null = null;
+    let fetchAll: Promise<void> | null = null;
+    fetchDataFiles = (scope: 'silhouette' | 'all' = 'all'): Promise<void> => {
+      if (scope === 'silhouette') {
+        fetchSil ??= doFetch(['means', 'sh0'], '剪影段', 0, 40);
+        return fetchSil;
+      }
+      fetchAll ??= (async () => {
+        await (fetchSil ??= doFetch(['means', 'sh0'], '剪影段', 0, 40));
+        // ★ 渐进拼接：补齐 means_u / sh0（means_l 已在剪影段拉过 → doFetch 自动跳过）
+        await doFetch(['means', 'sh0'], '剪影段补齐', 40, 60);
+        await doFetch(['quats', 'scales'], '填充段', 60, 88);
+      })();
+      return fetchAll;
     };
   }
-  opts.onProgress?.(90);
+  reportPct(90);
 
   const count = Number(meta.count);
   if (!(count > 0)) throw new Error('meta.json count 非法');
@@ -1132,6 +1198,15 @@ export async function loadSogsFullSplat(
   //     但两次观感完全一致，且不再需要跨加载播种（播种已随之自动失效：silKey 为空）。
   //   **恢复方式**：把下面的 `false` 改回 `true` 即恢复旧行为（含毫秒级轮廓）。
   const SIL_CACHE_ENABLED = false;
+  /**
+   * ★★ 剪影「渐进拼接」总开关（2026-09-30 用户命题「不如从一开始就渲染点云逐渐形成薄膜」）：
+   * - true：means_l 解出即刻上屏一层**稀疏均匀点云**（索引等距抽样 → Morton 序下空间均匀），
+   *   全量轮廓扫描随后补全加密 —— 用户立刻看得到点云，轮廓一点点成形；
+   * - false：复原「扫描完一次成型」行为（观感基准对照 / 一键熔断）。
+   */
+  const SOG_PROGRESSIVE_OUTLINE = true;
+  /** 首屏稀疏点云是否已上屏（决定全量/精化后是否需要申请位置重传） */
+  let earlyOutlineRevealed = false;
   if (outlineFirst && SIL_CACHE_ENABLED) {
     silKey = silKeyOf(source, count, fnv1a(JSON.stringify(meta)));
     const tr0 = performance.now();
@@ -1164,8 +1239,14 @@ export async function loadSogsFullSplat(
       }
     }
   }
-  // ★ 缓存未命中：提前拉取数据文件（剪影扫描需 means 字节）；命中则延迟到填充期（deferred 段）
-  if (!silhouetteCached && fetchDataFiles) await fetchDataFiles();
+  // ★ 缓存未命中：剪影段只拉 means+sh0（剪影扫描仅需位置+基色，≈2-3 成体积 → 粒子
+  //   提前数十秒；2026-09-29「SOG 流式预览无粒子」修复——此前缺省 'all' 等于没拆段）；
+  //   quats/scales（填充段）与剪影扫描/渐显并行预热，Phase A 末尾 await 收口。
+  if (!silhouetteCached && fetchDataFiles) {
+    await fetchDataFiles('silhouette');
+    // ★ 后台预热填充段（失败由 Phase A 末尾 await 统一暴露；catch 防 unhandled rejection）
+    void fetchDataFiles('all').catch(() => { });
+  }
 
   // ── webp → 像素：means 仅剪影需要位置；缓存命中时位置已在缓存，means 解码头
   //   延迟到填充期（见 Phase A 末尾），这里跳过 → 剪影少等 ~0.8s = 毫秒级关键 ──
@@ -1175,15 +1256,19 @@ export async function loadSogsFullSplat(
   let pxU: Uint8ClampedArray = new Uint8ClampedArray(0);
   if (!silhouetteCached) {
     // ★ means 双图并行解码（串行 await 白白多等半张图的解码时间——剪影提速）
-    const [iL, iU] = await Promise.all([
-      bitmapOf(lookup(means.files[0])),
-      bitmapOf(lookup(means.files[1])),
-    ]);
+    const iL = await bitmapOf(lookup(means.files[0]));
     w = iL.width;
     meansH = iL.height;
-    if (w * iL.height < count || iU.width !== w || iU.height !== iL.height) throw new Error('means webp 尺寸与 count 不符');
+    if (w * iL.height < count) throw new Error('means webp 尺寸与 count 不符');
     pxL = webpPixels(iL);
-    pxU = webpPixels(iU);
+    // ★ 渐进拼接：means_u 可能尚未到位（剪影段只保证 means_l）→ pxU 暂空走 8bit 粗位置，
+    //   Phase A 末尾填充段收口后按全精度补全
+    const uName = (means.files[1] ?? '').split('/').pop()!;
+    if (uName && files[uName]) {
+      const iU = await bitmapOf(files[uName]);
+      if (iU.width === w && iU.height === meansH) pxU = webpPixels(iU);
+      else console.warn('⚠️ SOG means_u 尺寸不符，剪影先用粗位置');
+    }
   }
   /** 可选属性图（sh0/quats/scales）：缺失/尺寸不符/解码失败一律退 null（安全默认值，不阻断加载） */
   const optionalPixels = async (attr: any): Promise<Uint8ClampedArray | null> => {
@@ -1279,7 +1364,7 @@ export async function loadSogsFullSplat(
   // ★★ onSkeleton 已下移到【首帧预热之后】（见 decodePosColor 定义末尾）：调用方
   //    add 的那一刻 drawRange 就必须已有值，否则画面纯黑（见下方预热注释）。
   stage(`开始渐进解码 ${count} 点（v${isV2 ? 2 : 1}，means 图 ${w}×${meansH}）`);
-  opts.onProgress?.(90);
+  reportPct(90);
 
   /** ★ abort 检查：切换模型 → 立即清骨架并停止（解码/打包的中间缓冲随调用栈释放） */
   const abortCheck = () => {
@@ -1356,7 +1441,11 @@ export async function loadSogsFullSplat(
     const o = givenOff >= 0 ? givenOff : sogsPixelOffset(i, w);
     // means → 真实位置：码 = bL + 256·bU → 查逐位精确预计算表（sign·(exp|v|−1)）
     for (let c = 0; c < 3; c += 1) {
-      centers[i * 3 + c] = posLut[c][pxL[o + c] + 256 * pxU[o + c]];
+      // ★ 渐进拼接（2026-09-30）：means_u 尚未到位时 pxU 为空 → 用 pxL 走 8bit 粗位置。
+      //   v*257 把 0..255 线性映射到 0..65535，复用同一张 posLut（无第二套数学）。
+      centers[i * 3 + c] = pxU
+        ? posLut[c][pxL[o + c] + 256 * pxU[o + c]]
+        : posLut[c][pxL[o + c] * 257];
     }
     if (!silhouette) {
       // sh0 → 颜色 + 透明度（v2 codebook / v1 线性；图缺失退灰白）
@@ -1415,6 +1504,22 @@ export async function loadSogsFullSplat(
     if (warmIdx.length && opts.outlineFirst === false) skeleton.revealIndices(warmIdx);
     tl('skelAdded');
     opts.onSkeleton?.(skeleton);
+    // ★★ 剪影「渐进拼接」（2026-09-30 用户命题）：means_l 刚解出就先上屏一层**稀疏均匀
+    //   点云**（索引等距抽样，Morton 序下即空间均匀）→ 用户立刻看得到点云；全量轮廓
+    //   扫描随后补全加密，观感=点云一点点拼出轮廓，而不是对着海报等整幅剪影。
+    if (SOG_PROGRESSIVE_OUTLINE && !silhouetteCached && pxL) {
+      const earlyStep = Math.max(1, Math.ceil(skCount / 120000));   // 首屏约 12 万点上限
+      const earlyIdx: number[] = [];
+      for (let k = 0; k < skCount; k += earlyStep) {
+        const si = Math.min(k * skStride, count - 1);
+        decodePosColor(si, true, -1, true);
+        earlyIdx.push(Math.floor(si / skStride));
+      }
+      skeleton.revealIndices(earlyIdx);
+      skeleton.randomizeDrawOrder(earlyIdx.length);
+      earlyOutlineRevealed = true;
+      stage(`✨ 渐进拼接：首屏 ${earlyIdx.length} 点稀疏轮廓已上屏，全量轮廓扫描中…`);
+    }
   }
   // ── Phase A（轮廓先行，outlineFirst 默认 true）：在骨架抽样网格上隔步取点解码位置+颜色
   //    → 稀疏骨架点均匀覆盖全模型 → 剪影瞬时上屏。SOG 数据在 webp 里无法 HTTP Range 采样，
@@ -1617,7 +1722,7 @@ export async function loadSogsFullSplat(
         bytes: q.byteLength + (edgeBits?.byteLength ?? 0),
       });
       // ★ 快路径跳过诊断快照（probeSkelState 全量遍历 1M 点 ≈300ms，纯调试用，会拖垮「毫秒级」诉求）
-      opts.onProgress?.(92);
+      reportPct(92);
       await yieldUI();
     } else {
     silProbe({ kind: 'sog', src: source, key: silKey, hit: false, n: null, readMs: silReadMs });
@@ -1711,6 +1816,9 @@ export async function loadSogsFullSplat(
     }
     // ★★ 剪影「一次成型」的唯一上屏点（2026-09-26 用户定稿）：完整 50 万点剪影
     //    毫秒级闪现（一次全量重传 ~50ms），蝴蝶视频同款——先完整轮廓、后写实加密。
+    // ★ 渐进拼接：首屏粗点云已消费掉唯一一次全量重传 → 全量轮廓写完后申请重传，
+    //   否则补全的点位不会上传（revealIndices 只在首次消费 posScattered）
+    if (earlyOutlineRevealed) skeleton.markPositionsDirty();
     skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
     // ★ 截断前提（2026-09-27）：准入序沿 Morton 文件序空间成簇，任何尾部截断
     //   （薄膜 filmCap / 填充 drawCap）都会画出「空间上的一小块」——先洗牌再截断。
@@ -1728,7 +1836,7 @@ export async function loadSogsFullSplat(
     stage(`轮廓先行：${sn2 >= sn ? '预算满额' : '全池去重'} ${sn2} 点全模型剪影一次性上屏，开始全量加密写实…`);
     // ★ 剪影期末快照（对照填充期 viz：包围盒是否偏小 → 取景框是否框住了「半个模型」）
     ((window as unknown as { __wbSkSnapA?: unknown }).__wbSkSnapA ??= probeSkelState(skeleton));
-    opts.onProgress?.(92);
+    reportPct(92);
     await yieldUI();
     // ★ 首次算出 → 量化落盘 IndexedDB（Uint16，体量减半→读取快一倍），供后续加载毫秒级回填。
     //   落盘时机刻意放在「剪影刚上屏、填充尚未开始」：用户中途切走/中止也不影响下次命中。
@@ -1800,6 +1908,22 @@ export async function loadSogsFullSplat(
         };
       }
     }
+    // ★ 填充段数据收口（2026-09-29 两段式拉取配套）：quats/scales 已与剪影并行预热，
+    //   此处 await 确保填充解码前就位（剪影早已上屏，不损「触发即出轮廓」）
+    if (fetchDataFiles) await fetchDataFiles('all');
+    // ★ 精化轮（渐进拼接）：means_u 到位 → 16bit 全精度重解点位，消除 8bit 粗位置的块感
+    if (pxL && !pxU) {
+      const uName = (means.files[1] ?? '').split('/').pop()!;
+      if (uName && files[uName]) {
+        const iU = await bitmapOf(files[uName]);
+        if (iU.width === w && iU.height === meansH) pxU = webpPixels(iU);
+      }
+    }
+    if (earlyOutlineRevealed && pxU) {
+      for (let k = 0; k < skCount; k += 1) decodePosColor(Math.min(k * skStride, count - 1), true, -1, true);
+      skeleton.markPositionsDirty();
+      stage('🔍 轮廓精化：means_u 到位，点位已按全精度刷新');
+    }
     // ★ 延迟解码可选属性图（剪影只用 means 位置）→ 剪影少等 ~1s webp 解码 =
     //   「触发即出轮廓」关键提速。解码完重建颜色/缩放查表，填充期才用真色彩。
     px0 = await optionalPixels(meta.sh0);
@@ -1816,6 +1940,9 @@ export async function loadSogsFullSplat(
   //    （半边密半边疏，用户截图观感=缺失/半吊子）。解码仍按文件序（缓存友好），
   //    只改显示调度：显示水位跟随解码比例，秩已到但点未解码的进延迟队列自动补显。──
   // ★ 切片步长 = 基准 × 加载速度倍率：步数 = count/BATCH（倍速 = 步少但每步更粗，终态不变）
+  // ★ Phase B 数据保险（2026-09-29 两段式拉取配套）：两档渐进路径都必经此处，幂等收口
+  //   （fetchAll ??= 去重）——保证 quats/scales 无论 outlineFirst 与否都已就位。
+  if (fetchDataFiles) await fetchDataFiles('all');
   const BATCH = fillBatchSize();
   // ★ 结构感知剪影 → 填充态样式切换：边缘点统一填充态描边样式（含剪影期被体素去重
   //   跳过的边缘点）。★剪影内部点「回归中性」已移到渐现开始时（见下 packed.numSplats=1
@@ -2161,7 +2288,9 @@ export async function loadSogsFullSplat(
         _sz.needsUpdate = true; _sh.needsUpdate = true;
       }
     }
-    opts.onProgress?.(90 + Math.round((end / count) * 8));
+    // ★ 填充期从【剪影已报到的 92】接续上行到 98：原 `90+×8` 起点低于前方已报的 92，
+    //   循环首次迭代就报 ≈90 ⇒ 进度条肉眼可见从 92 倒回 90（审计 P1-7 的典型倒退）。
+    reportPct(92 + Math.round((end / count) * 6));
     await yieldUI();
     abortCheck();
   }
@@ -2201,6 +2330,15 @@ export async function loadSogsFullSplat(
   advanceEdgeReveal(count);
   stage('全部点解码完成，构建泼溅本体…');
 
+  // ★★ iframe 四层预览模式（previewOnly，2026-09-29）：填充/纹理浮现完成后保留粒子
+  //   骨架、不构建最终 SplatMesh（PackedSplats 数组无 GPU 资源，交 GC 即可），交棒由
+  //   调用方在 viewer26 首帧时交叉淡出。与 Spark 同内核同编排，仅末段收口不同。
+  if (opts.previewOnly) {
+    reportPct(100);
+    stage('🔆 四层预览就绪：粒子留屏，等待引擎首帧交棒…');
+    return null;
+  }
+
   // ── SplatMesh 构建（打包已并入上方分批循环；不经过 spark wasm 解码器，版本免疫）──
   // ★ 此处不再置 numSplats=count：上屏瞬间七成内容已在（FILL_WATER_HEAD），
   //   由渐现期从该水位补到全量（见 stepRamp 的 RAMP_W0）。
@@ -2212,7 +2350,7 @@ export async function loadSogsFullSplat(
   // ★ 构建完才发现已切换：立即释放（PackedSplats 数百 MB 级，不能等 GC）再抛 AbortError
   if (opts.signal?.aborted) (splat as unknown as { dispose?: () => void }).dispose?.();
   abortCheck();
-  opts.onProgress?.(100);
+  reportPct(100);
   // ★★ 真高斯渐现（2026-09-25「观赏感」核心突破）：纹理已一次性进显存，此后渐进改
   //   packed.numSplats 是零上传成本的渲染门控（Dyno 每帧重读）——真实高斯按文件序
   //   在骨架上逐渐填充，而非 2200ms opacity 淡化。此前骨架封顶 150 万=全量 13%，
