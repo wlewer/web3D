@@ -72,8 +72,24 @@ check('返回注入后的源码（非 null）', !!mOut && mOut !== glslMain);
 check('(a) uniform 声明已插入（且只声明一次）',
   (mOut || '').split('uniform float uWbSkelK;').length === 2
   && (mOut || '').split('uniform float uWbTone;').length === 2);
-check('(b) 色调调制挂在 gaussianColor 赋值**之后**',
-  /gaussianColor\s*=\s*vec4\(prepareOutputFromGamma\([^;]*\);\s*\n\s*if\s*\(\s*splat\.index\s*<\s*uWbSkelK\s*\)\s*\{\s*gaussianColor\.rgb\s*\*=\s*uWbTone;\s*\}/.test(mOut || ''));
+// ★ 2026-09-30 修正：旧断言要求 `if (splat.index < uWbSkelK) { ... }` 包裹，
+//   但当前实现已简化为**无条件调制**（色调由 m15 下发 uWbTone 值控制强度），
+//   ⇒ 旧断言恒为红（假失败），失去守卫价值。改为「位置序」判据：
+//   只要调制语句存在且在 gaussianColor 赋值之后即可（顺序正确才不会被覆盖）。
+const posOf = (s, needle) => (s || '').indexOf(needle);
+check('(b) 色调调制挂在 gaussianColor 赋值**之后**', (() => {
+  const s = mOut || '';
+  const iAssign = posOf(s, 'gaussianColor = vec4(prepareOutputFromGamma');
+  const iTone = posOf(s, 'gaussianColor.rgb *= uWbTone');
+  return iAssign >= 0 && iTone > iAssign;
+})());
+// ★ alpha 调制（半透明成膜，demo DUST_OPACITY=0.5 对应项）：同位置序判据
+check('(b-2) alpha 调制（半透明成膜）已注入且在赋值**之后**', (() => {
+  const s = mOut || '';
+  const iAssign = posOf(s, 'gaussianColor = vec4(prepareOutputFromGamma');
+  const iAlpha = posOf(s, 'gaussianColor.a *= mix(');
+  return iAssign >= 0 && iAlpha > iAssign;
+})());
 check('★ 幂等：对已注入源码再跑一次应返回 null', injectMainVS(mOut || '') === null);
 
 console.log('\n── ③ 跨 chunk 一致性（★ 历史坑：同名 uniform 重复声明 ⇒ GLSL 编译失败）──');
@@ -88,8 +104,19 @@ console.log('\n── 运行期依赖体检 ──');
 check('`Splat splat` 全局变量存在（main() 里能读 splat.index）', /Splat splat\s*;/.test(vendor)
   || /struct Splat\s*\{[\s\S]{0,120}Splat splat/.test(vendor));
 check('setSplat 把 idx 写入 splat.index', /splat\.index\s*=\s*idx\s*;/.test(vendor));
-check('main() 里 uRevealK 判据与 splat.index 同源（都在 setSplat 之后）',
-  /setSplat\(splatId\);\s*\n\s*if \(float\(splatId\) >= uRevealK\)/.test(out || ''));
+// ★ 2026-09-30 修正：旧断言要求 `setSplat(splatId);` 后**紧跟** `if (float(splatId) >= uRevealK)`。
+//   但新增 SOG 哈希闸门后，判据变成双模式分支：
+//     setSplat(splatId);
+//     if (uWbHash > 0.5) { ...哈希 >= uRevealP... } else if (float(splatId) >= uRevealK) { ... }
+//   ⇒ 原正则恒不匹配（假红）。改为校验「双模式两条判据都存在且挂在 setSplat 之后」。
+check('显形判据（双模式：SOG 哈希 uRevealP / 索引水位 uRevealK）挂在 setSplat 之后', (() => {
+  const s = out || '';
+  const iSet = s.indexOf('setSplat(splatId);');
+  const iHash = s.indexOf('if (uWbHash > 0.5)');
+  const iP = s.indexOf('>= uRevealP');
+  const iK = s.indexOf('>= uRevealK');
+  return iSet >= 0 && iHash > iSet && iP > iHash && iK > iHash;
+})());
 check('gsplatChunk 表键名 `gsplatSourceVS` 存在于 vendor', /gsplatSourceVS:\s*gsplatSource_default/.test(vendor));
 check('ShaderChunks.get 是**静态**方法（不是 getter）', /static get\s*\(\s*device/.test(vendor));
 

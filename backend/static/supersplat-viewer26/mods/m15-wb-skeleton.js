@@ -84,6 +84,10 @@
     /** L1 骨架期时长 clamp（手机端独立参数：桌面骨架是「解码窗口」阶段的副产品，无独立时长） */
     var L1_MIN_MS = 1200;
     var L1_MAX_MS = 3000;
+    /** 微尘剪影期高斯的收细系数（越小越细；引擎原生用「高斯收细」近似 demo 的独立点云尘埃观感，可调） */
+    var SKEL_DUST_SCALE = 0.08;   // ★ 2026-09-30 观感校准：0.18 的收缩高斯=高频散斑糊（用户截图实证），
+                                  //   0.08 颗粒更细更稀，接近 demo Points 点云观感（引擎无 Points 载体，靠缩小逼近）
+    var _speed = 1;               // ★ 节奏压缩因子（>1 = 快进）。附加 API：不改 demo 曲线，只缩放时间轴
 
     var clamp01 = function (v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
 
@@ -101,8 +105,11 @@
         count: 0, skelK: 0, skelRatio: SKEL_RATIO,
         phase: 'idle', tone: 1, toneP: 0, el: 0,
         l1Ms: 0, spanMs: 0, t0: 0, ready: false, done: false,
-        frames: 0, phases: { L1: 0, L2: 0 }
+        frames: 0, phases: { L1: 0, L2: 0 }, skelScale: 1
     };
+    // ★ 共享相位真源：m15 每帧把 skelScale/tone 等写入，供 m14-wb-reveal 的 pushUniform 读取；
+    //   安全默认 skelScale=1.0（不收细），即便 m15 未就绪也无副作用。
+    window.__wbPhase = window.__wbPhase || { revealK: 1, tone: 1, skelScale: 1, phase: 'off' };
 
     /**
      * ★★ tone 覆盖（验收用，默认 null ⇒ 完全走时间轴）。
@@ -141,19 +148,37 @@
      *     与其改 reveal 的分支顺序（会让两个模块的时间基准互相纠缠），不如让 m15 用
      *     自己的 `st.t0`：单一时间源、互不干扰，也避免了「reveal 重入/复位把 m15 一起带走」。
      */
+    // ★★ 引擎四层阶段回传父页面（→ chips）：phase 变化时才广播，避免每帧刷消息。
+    var _lastWbStage = null;
+    function postStage() {
+        if (st.phase !== _lastWbStage) {
+            _lastWbStage = st.phase;
+            try {
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({ type: 'wb:stage', phase: st.phase, done: st.done, tone: +st.tone.toFixed(3) }, '*');
+                }
+            } catch (e) { /* 跨域/父窗口不可达：忽略 */ }
+        }
+    }
     function driver() {
         if (!st.count) return 0;
         if (!st.t0) st.t0 = performance.now();
-        var el = performance.now() - st.t0;
+        var el = (performance.now() - st.t0) * _speed;   // ★ _speed：整体节奏压缩因子（m18 按实际
+                                                         //   加载时长设定，防「载完还陪 36s 时间线」）
         st.el = el;
 
         if (el < st.l1Ms) {
             // ── L1 骨架期：显形推进到骨架边界为止；骨架保持原色（tone=1.0）
+            //    ★ 微尘剪影：该期高斯收细成尘埃（skelScale=尘埃系数），复用 demo 微尘点云观感
             st.phase = 'L1';
             st.phases.L1 += 1;
             st.toneP = 0;
             st.tone = toneOverride === null ? 1 : toneOverride;
-            return core.revealEase(el / st.l1Ms) * st.skelRatio;
+            st.skelScale = SKEL_DUST_SCALE;
+            postStage();
+            var r1 = core.revealEase(el / st.l1Ms) * st.skelRatio;
+            window.__wbPhase = { revealK: r1, tone: st.tone, skelScale: st.skelScale, phase: st.phase };
+            return r1;
         }
         // ── L2 填充期 + L3 色调窗：填充段继续显形，骨架段色调由暗转亮
         st.phase = 'L2';
@@ -169,11 +194,21 @@
             st.toneP = clamp01((toneOverride - TONE_MIN) / (1 - TONE_MIN));
             st.tone = toneOverride;
         }
-        if (p < 1) return st.skelRatio + (1 - st.skelRatio) * core.revealEase(p);
+        // ★ 微尘→写实：尘埃尺寸随填充进度回升（L2 起始=尘埃，L2 末=满尺寸）
+        st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(p);
+        if (p < 1) {
+            postStage();
+            var r2 = st.skelRatio + (1 - st.skelRatio) * core.revealEase(p);
+            window.__wbPhase = { revealK: r2, tone: st.tone, skelScale: st.skelScale, phase: st.phase };
+            return r2;
+        }
         // ── L4 接管期：显形已满，色调补满（等价于桌面 finishTone() 的收口）
         st.phase = 'L4';
         st.tone = 1;
+        st.skelScale = 1;
         st.done = true;
+        postStage();
+        window.__wbPhase = { revealK: 1, tone: st.tone, skelScale: st.skelScale, phase: st.phase };
         return 1;
     }
 
@@ -267,12 +302,14 @@
         reset: function () {
             st.ready = false; st.done = false; st.t0 = 0;
             st.phase = 'idle'; st.tone = 1; st.toneP = 0;
-            st.count = 0; st.skelK = 0;
+            st.count = 0; st.skelK = 0; st.skelScale = 1;
+            window.__wbPhase = { revealK: 1, tone: 1, skelScale: 1, phase: 'off' };
             return true;
         },
 
         /** 验收/调试：把色调钉在固定值（null = 交还时间轴）。详见 toneOverride 的注释 */
         setToneOverride: function (v) { return setToneOverride(v); },
+        setSpeed: function (s) { _speed = Math.max(0.1, Math.min(50, Number(s) || 1)); return _speed; },   // ★ m18 节奏压缩
         toneOverride: function () { return toneOverride; },
 
         /** 运行时调骨架比例（0.05~0.9）；只影响后续标定，当前 count 已标定则立即重算 */

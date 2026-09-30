@@ -33,6 +33,18 @@
         window.__wbOrder = { installed: false, reason: 'missing-core' };
         return;
     }
+    // ★★ 注入「当前模型 URL」：原设计由调用方显式注入 window.__wbRevealModelURL，否则 isModelUrl
+    //   永远不成立 ⇒ reorderBytes 静默跳过 ⇒ 引擎四层退化成原始逐点序/前到后揭示（碎片化、残缺）。
+    //   这里在引擎内自取 URL query 的 content 参数（与 ShowcasePage 的 ?content= 同源），使 isModelUrl
+    //   能匹配 fetch ⇒ demo 的「显形序重排」技术真正在原生引擎生效（2026-09-30 修复）。
+    //   若外部已注入则尊重之，不覆盖。
+    if (!window.__wbRevealModelURL) {
+        try {
+            var _q = new URLSearchParams(location.search);
+            var _m = _q.get('content') || _q.get('scene') || _q.get('model') || _q.get('url') || _q.get('src') || '';
+            if (_m) window.__wbRevealModelURL = _m;
+        } catch (e) { /* 无 query：不注入，退化回原始序（画面正常但无渐进） */ }
+    }
     // ★★ 总开关未开（core.enabled=false）：**连 fetch 都不要 hook**，
     //    否则会在桌面端加载模型时白白多一次 arrayBuffer 拷贝 + 可能的重排开销。
     if (!core.enabled) {
@@ -128,9 +140,9 @@
         var want = window.__wbRevealModelURL || '';
         if (!want) return false;
         try {
-            var abs = new URL(u, location.href).href;
-            var w = new URL(want, location.href).href;
-            return abs === w;
+            // 按 origin + pathname 比对（忽略 query 差异，鲁棒于缓存参数/代理改写）
+            var a = new URL(u, location.href), b = new URL(want, location.href);
+            return a.origin === b.origin && a.pathname === b.pathname;
         } catch (e) { return false; }
     }
 
