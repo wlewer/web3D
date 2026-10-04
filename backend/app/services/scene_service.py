@@ -40,6 +40,55 @@ DEFAULT_CRUISE = {"enabled": False, "intervalMs": 4000}
 # 单场景实例上限（防超大载荷拖垮渲染与保存；展厅场景远超不了这个量级）
 MAX_INSTANCES = 300
 
+# ★ 巡航数据校验（2026-10-01 质量加固）：服务端不信任前端 cruise 载荷，补前端
+#   checkCruiseTrackHealth 之外的硬约束——限航点数、钳坐标域、去重相邻重合点；
+#   非法结构回退 None（前端编辑器会提示作者修）。非 path 模式（如 orbit）无 waypoints 原样放行。
+MAX_CRUISE_WAYPOINTS = 200
+_COORD_LIMIT = 1e5
+
+
+def _is_coord_triple(v) -> bool:
+    if not isinstance(v, (list, tuple)) or len(v) != 3:
+        return False
+    import math
+    return all(isinstance(x, (int, float)) and math.isfinite(x) for x in v)
+
+
+def sanitize_cruise(cruise):
+    if not isinstance(cruise, dict):
+        return None
+    wps = cruise.get("waypoints")
+    if not isinstance(wps, list):
+        return cruise  # 非 path 模式无航点，原样放行
+    clean: list = []
+    prev = None
+    for w in wps:
+        if not isinstance(w, dict):
+            continue
+        pos = w.get("position")
+        tgt = w.get("target")
+        if not _is_coord_triple(pos) or not _is_coord_triple(tgt):
+            continue
+        pos = [max(-_COORD_LIMIT, min(_COORD_LIMIT, float(x))) for x in pos]
+        tgt = [max(-_COORD_LIMIT, min(_COORD_LIMIT, float(x))) for x in tgt]
+        if prev is not None:
+            d2 = sum((a - b) ** 2 for a, b in zip(pos, prev))
+            if d2 < 1e-8:  # 相邻重合点去重
+                continue
+        prev = pos
+        item = dict(w)
+        item["position"] = pos
+        item["target"] = tgt
+        clean.append(item)
+    if len(clean) > MAX_CRUISE_WAYPOINTS:
+        clean = clean[:MAX_CRUISE_WAYPOINTS]
+    if not clean:
+        return None
+    out = dict(cruise)
+    out["waypoints"] = clean
+    return out
+
+
 
 def _scoped(stmt, user: User):
     """租户隔离：平台管理员（tenant_id 为空）只见平台级场景，租户用户只见本租户。"""
@@ -242,7 +291,7 @@ async def create_scene(db: AsyncSession, user: User, payload: SceneCreate) -> Di
         version=1,
         room=payload.room,
         room_model_id=((payload.room or {}).get("model") or {}).get("modelId"),
-        cruise=payload.cruise or dict(DEFAULT_CRUISE),
+        cruise=sanitize_cruise(payload.cruise) or dict(DEFAULT_CRUISE),
         tenant_id=getattr(user, "tenant_id", None),
         created_by=getattr(user, "id", None),
     )
@@ -315,7 +364,7 @@ async def save_scene(
     if payload.coverUrl is not None:
         scene.cover_url = payload.coverUrl
     if payload.cruise is not None:
-        scene.cruise = payload.cruise
+        scene.cruise = sanitize_cruise(payload.cruise)
     if payload.panels is not None:
         # 数据面板整集覆盖（与 cruise 同范式）；上限与合法性在发布派生时再收敛
         scene.panels = payload.panels[:12] if isinstance(payload.panels, list) else None

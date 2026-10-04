@@ -42,6 +42,8 @@ import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoratio
 import { globalModelCache } from './engines/GlobalModelCache';
 import { type DecorationControlProps, buildDecorationConfig } from './types/decorations';
 import { OrbitController, findPresetById } from './orbits';
+// ★ 2026-09-30：变换（旋转/朝向纠正）后需广播点径重标定，否则包围盒变化会让点径失标⇒巨泡
+import { setSkeletonDotTuning } from './utils/skeleton/dotTuning';
 import { useTranslation } from '../../i18n';
 import type { PickResult } from './annotations/types/ModelAnnotationTypes';
 
@@ -51,6 +53,9 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
     try {
       return await fn();
     } catch (err) {
+      // ★ 中止不重试（2026-10-01）：卸载/换模型/超时触发的 AbortError 是主动取消，
+      //   重试 = 把刚释放的 83MB 下载 + 百万点解码整个再跑一遍（正是「卡住」的帮凶）
+      if ((err as Error)?.name === 'AbortError') throw err;
       if (i === retries - 1) throw err;
       const delay = Math.min(1000 * Math.pow(2, i), 10000);
       console.warn(`\u91cd\u8bd5 ${i + 1}/${retries}，${delay}ms\u540e\u91cd\u8bd5...`);
@@ -361,6 +366,13 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
   /** ★ 渐进加载的骨架点云（SplatMesh 就绪后交叉淡化自毁；模型切换/出错时手动清理） */
   const skeletonRef = useRef<SkeletonLike | null>(null);
+  /**
+   * ★ 在途加载中止器（2026-10-01 修「卡 90%」）：渐进管线（SOG/PLY，百万点级解码）
+   *   此前**无任何中止通道**——StrictMode 双挂载（dev 必现）会让两条完整管线并发跑，
+   *   卸载/换模型/超时后旧管线也继续烧主线程到解码结束 ⇒ 加载时长翻倍、页面卡死感。
+   *   每次 loadModel 前旧控制器 abort；卸载 dispose 与 90s 超时守卫同样 abort。
+   */
+  const loadAbortRef = useRef<AbortController | null>(null);
   const frameIdRef = useRef<number>(0);
   /**
    * ★ 外部持续渲染请求集合（2026-09-24）：非空时主循环不得空闲自停。
@@ -704,6 +716,22 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     object.updateMatrixWorld(true);
   }, []);
 
+  /**
+   * ★ 变换响应式传播（2026-09-30 修复「旋转工具/朝向纠正对底模无效」）：
+   *   加载时只施加一次 `applyModelTransform`，之后合成器 gizmo 旋转、实例 overrideTransform
+   *   （绕 X 翻转 180° 纠正倒立）改变 `effectiveModelTransform` 时，**已上屏的对象不会重新施加**
+   *   ⇒ 表现为「工具没反应」。该 effect 在变换变化时重新施加到当前模型与骨架点云。
+   *   ★ 安全性：`applyModelTransform` 内部用 `.set()/.copy()` 直接赋值（非累乘），可安全重复施加。
+   */
+  useEffect(() => {
+    if (modelRef.current) applyModelTransform(modelRef.current, effectiveModelTransform);
+    if (skeletonRef.current?.points) applyModelTransform(skeletonRef.current.points, effectiveModelTransform);
+    // ★ 变换变了 ⇒ 包围盒（长宽高/对角线）随之变化，而点径是按 bbox 对角线定标的
+    //   （calibrateSkeletonPointSize = diag × 0.0058）⇒ 必须广播一次重标定，
+    //   否则会出现「纠正朝向/旋转后点云变成巨泡」。传空 patch = 只重算、不改调参。
+    try { setSkeletonDotTuning({}); } catch (e) { /* 重标定失败不影响变换 */ }
+  }, [effectiveModelTransform, applyModelTransform]);
+
   /** 从缓存模型派生出一个带当前变换的独立实例，避免全局缓存被污染。
    *  对 GLB/OBJ/PLY 等标准网格执行 clone；对 SplatMesh 直接复用（同一模型通常在各视图使用同一校正）。 */
   const deriveModelFromCache = useCallback((cached: THREE.Object3D | SplatMesh): THREE.Object3D | SplatMesh => {
@@ -805,6 +833,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     // 清理旧场景
     if (rendererRef.current) {
+      // ★★ 2026-10-01 P0：`dispose()` 不归还 WebGL 上下文，必须 forceContextLoss()
+      //   否则反复重建 ⇒ 上下文泄漏 ⇒ 浏览器「Too many active WebGL contexts」⇒ 画面不再渲染。
+      //   详见 SparkEngineAdapter.unmount 同款注释。
+      try { (rendererRef.current as any).forceContextLoss?.(); } catch { /* 忽略 */ }
       rendererRef.current.dispose();
     }
     composerRef.current?.dispose();
@@ -1073,6 +1105,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     let loadingTimedOut = false;
     let progressReceived = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    // ★ 本轮加载的中止器（loadModel 已发新；捕获局部引用，防止超时 abort 误伤更新的加载轮）
+    const ac = loadAbortRef.current;
+    const signal = ac?.signal;
 
     try {
       setError(null);
@@ -1080,7 +1115,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       setModelLoaded(false);
       setProgress(10);
       setLoadingStage('initializing');  // 阶段1: 初始化
-      
+
       // 关键修复：加载开始时立即禁用控制器，防止相机位置被修改
       if (controlsRef.current) {
         controlsRef.current.enabled = false;
@@ -1103,13 +1138,21 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 高斯 PLY 走渐进骨架管线（2026-09-24）：边下边上屏 + LoD 后台建树，
       //   总耗时可能远超 25s（如 435M≈40s）但全程有画面 → 该分支超时自适应放宽到 90s。
       const plyFormat = !isStreaming && ((modelFormat || '').toLowerCase() === 'ply' || modelUrl.endsWith('.ply'));
-      const loadTimeoutMs = plyFormat ? 90000 : 25000;
+      // ★ 2026-09-30 修复黑屏误报：SOG 流式同样走「轮廓先行 → 薄膜闭环 → 全量加密 → 高斯渐现」
+      //   渐进管线（实测 2026国庆 173 万点耗时 34s），25s 绝对超时会在成功前 ~4s 开枪，把已渲染
+      //   好的画面切成「加载失败」。⇒ 所有渐进链路（PLY / 流式 / meta.json）统一放宽到 90s。
+      const progressivePipeline = plyFormat || isStreaming === true || /\/meta\.json($|\?)/i.test(modelUrl);
+      const loadTimeoutMs = progressivePipeline ? 90000 : 25000;
 
-      // 超时保护（默认 25 秒；渐进 PLY 90 秒）
+      // 超时保护（默认 25 秒；渐进管线 90 秒）
       const timeoutGuard = setTimeout(() => {
         if (!loadingTimedOut) {
           loadingTimedOut = true;
           console.warn(`⚠️ Splat模型加载超时: ${modelUrl}`);
+          // ★ 超时同时中止在途管线（2026-10-01）：此前超时只是 UI 认输，百万点解码
+          //   仍在后台空转到结束（结果被 `if (loadingTimedOut) return` 丢弃）——
+          //   期间主线程持续满载 = 「报了失败还越来越卡」。
+          try { ac?.abort(); } catch { /* ignore */ }
           setError(t.viewer.loadingTimeout);
           setLoading(false);
           setModelLoaded(false);
@@ -1129,7 +1172,24 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         }
         skeletonRef.current = sk;
         setSkeletonActive(!!sk);   // ★ 骨架激活 → 加载 UI 挪到底部细条（不遮挡充实过程）
-        if (!sk) return;   // null = 交叉淡化完成，骨架已自行移除，仅需清引用
+        if (!sk) {
+          // ★ 2026-09-30 修复「卡 90% → 最终误报加载超时」：骨架交叉淡化完成 = 真高斯已接管
+          //   = 真·就绪。此前此处仅清引用，成功收尾完全依赖 ModelLoader 的 await 链 —— 该链
+          //   一旦不 resolve，加载态永不退（进度停 ~90%），最终被超时守卫误报「加载失败」。
+          //   现以「骨架退场」为**独立完成信号**强制收尾（安全网：只清 UI，不重复触发
+          //   onLoadComplete，避免与正常成功路径重复取景）。
+          if (!loadingTimedOut) {
+            setProgress(100);
+            setIsFadingOut(true);
+            window.setTimeout(() => {
+              setLoading(false);
+              setModelLoaded(true);
+              setSkeletonActive(false);
+              setIsFadingOut(false);
+            }, 300);
+          }
+          return;
+        }   // null = 交叉淡化完成，骨架已自行移除，仅需清引用
         applyModelTransform(sk.points, effectiveModelTransform);
         sceneRef.current?.add(sk.points);
         console.log('⚡ 骨架先行：点云已上屏（边下边充实）');
@@ -1172,6 +1232,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             setProgress(Math.min(90, Math.max(10, p)));
           },
           onSkeleton: handleSkeleton,
+          // ★ 中止通道（2026-10-01）：卸载/换模型/超时立即停下载停解码（不再空转到解码结束）
+          signal,
           // ★★ 视口提供者（2026-09-27 统一轮廓标准）：生产链路必须接，否则覆盖率门控
           //   在生产环境退化为"不测量"（demo 接了、生产没接 = 两个环境判据不同）。
           getViewport: () => {
@@ -1205,6 +1267,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         }, modelFormat as any, {
           isStreaming,
           onSkeleton: handleSkeleton,
+          // ★ 中止通道（2026-10-01）：StrictMode 双挂载 / 换模型 / 超时 → 旧管线立即自毁
+          signal,
           getViewport: () => {
             const cam = cameraRef.current;
             const el = rendererRef.current?.domElement;
@@ -1288,6 +1352,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     } catch (err) {
       console.error('❌ Splat model load error:', err);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      // ★ 主动中止（卸载/换模型/超时）不是错误（2026-10-01）：不得置 ERROR 态、不得报错 UI，
+      //   更不能触发 PLY 降级重载——新一轮加载可能已在 LOADING，翻状态机会把它打断。
+      if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+        skeletonRef.current?.disposeNow();
+        skeletonRef.current = null;
+        setSkeletonActive(false);
+        return;
+      }
       // ★ 骨架清理：加载失败时点云骨架不能残留在场景里
       skeletonRef.current?.disposeNow();
       skeletonRef.current = null;
@@ -1482,7 +1554,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         controlsRef.current.enabled = false;
       }
       
-      // 超时保护：25秒
+      // 超时保护：渐进 PLY 骨架管线同样放宽到 90s（25s 会在成功前误杀，见 Splat 分支同款修复）
       const timeoutGuard = setTimeout(() => {
         if (!loadingTimedOut) {
           loadingTimedOut = true;
@@ -1491,7 +1563,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           setLoading(false);
           setModelLoaded(false);
         }
-      }, 25000);
+      }, 90000);   // ★ 渐进 PLY 骨架管线：25s 会在成功前误杀（与 Splat 分支同款修复）
 
       const loader = new PLYLoader();
       const geometry = await new Promise<THREE.BufferGeometry>((resolve, reject) => {
@@ -1659,6 +1731,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       onError?.(new Error('modelUrl is empty or undefined'));
       return;
     }
+
+    // ★ 中止上一轮在途加载，为本轮发新控制器（下游 loadSplatModel/loadGLBModel 读 ref 取 signal）
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = new AbortController();
 
     // ★ [数据驱动] 流式模型判断逻辑
     //   优先级：
@@ -2304,6 +2380,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       }, duration)
       .easing(Easing.Quadratic.InOut)
       .onUpdate(({ pos, target, zoom }) => {
+        // ★ 用户输入抢占（2026-10-01 修「点击视频后镜头跟鼠标乱跑」）：过渡动画期间
+        //   用户按下拖拽 = 想自己控制视角——立即终止动画，绝不与轨道控制抢相机
+        //   （项目既定原则：输入永远赢过动画，与编排器 animateCameraTo 的 seize 同语义）。
+        if (pointerDownRef.current) {
+          tween.stop();
+          TWEEN.remove(tween);
+          return;
+        }
         camera.position.set(pos.x, pos.y, pos.z);
         controls.target.set(target.x, target.y, target.z);
         controls.update();
@@ -2668,6 +2752,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   // 暴露方法给父组件
   useImperativeHandle(ref, () => {
     const dispose = () => {
+      // ★ 卸载先中止在途加载（2026-10-01）：StrictMode 双挂载下，旧管线若无 abort 通道
+      //   会与新一轮管线并发解码百万点级模型（主线程双倍占用 = 「卡」的直接来源）
+      try { loadAbortRef.current?.abort(); } catch { /* ignore */ }
       cancelAnimationFrame(frameIdRef.current);
       // ★ 停止所有Tween动画
       if (currentTweenRef.current) {
@@ -3109,7 +3196,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           color: '#ffffff',
         }}>
           <span style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
-            {progress >= 100 ? t.viewer.loadingRefine : t.viewer.loadingSkeleton}
+            {/* ★ 三段文案（2026-10-01 修「卡 90 的困惑」）：<92 = 还在全模型解码/扫描期
+                （此时"轮廓已就绪"是假话，用户对着海报+冻结进度只能判定卡死）；
+                ≥92 = 剪影已上屏、点云加密中；≥100 = 真高斯渐现过渡。 */}
+            {progress >= 100
+              ? t.viewer.loadingRefine
+              : progress >= 92
+                ? t.viewer.loadingSkeleton
+                : t.viewer.loadingDecode}
           </span>
           <div style={{ width: '140px', height: '4px', background: 'rgba(255,255,255,0.18)', borderRadius: 2, overflow: 'hidden' }}>
             <div style={{ width: `${progress}%`, height: '100%', background: '#5b8cff', transition: 'width .2s ease' }} />

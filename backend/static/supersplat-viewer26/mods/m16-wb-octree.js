@@ -42,6 +42,65 @@
         return -1;
     }
 
+    // ★★ 节点中心空间交错序（2026-09-30 修扫掠锋面）：八叉树 nodes 数组序 = DFS 深度序，
+    //   相邻 index 在空间也相邻 ⇒ 按 index 顺序入队时并发下载同一空间块簇 ⇒ 出现锐利
+    //   左右/前后扫掠锋面（用户实测 HKU streaming 帧实证）。修法 = 把节点按包围盒中心
+    //   归一化到 [0,2^k)^3 后按位反转（Morton Z-order 反转）排列 ⇒ 入队顺序在空间全场
+    //   散布，并发加载画面同步变密而非逐块推进（与桌面 pointCloudSkeleton.stripedIndex
+    //   条纹交错同思想，移植到 3D 八叉树）。复杂度 O(n)，对 ≤几万节点 negligible。
+    function buildSpatialInterleaveOrder(octree) {
+        var nodes = octree.nodes;
+        var n = nodes.length;
+        if (n <= 1) return [0];
+        // 包围盒整体 min/max
+        var bf = octree.nodeBoundsMinMax;
+        if (!bf || bf.length < n * 6) return null;   // 兜底：无 bounds 数据则退回原序
+        var minx = Infinity, miny = Infinity, minz = Infinity;
+        var maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+        for (var i = 0; i < n; i++) {
+            var b = i * 6;
+            if (bf[b] < minx) minx = bf[b];
+            if (bf[b+1] < miny) miny = bf[b+1];
+            if (bf[b+2] < minz) minz = bf[b+2];
+            if (bf[b+3] > maxx) maxx = bf[b+3];
+            if (bf[b+4] > maxy) maxy = bf[b+4];
+            if (bf[b+5] > maxz) maxz = bf[b+5];
+        }
+        var dx = maxx - minx || 1, dy = maxy - miny || 1, dz = maxz - minz || 1;
+        // 量化到 256^3 格，按位反转交错（Morton 解码视角的倒序）
+        var BITS = 8, MASK = (1 << BITS) - 1;
+        function rev(x) {
+            x = ((x & 0xF0) >> 4) | ((x & 0x0F) << 4);
+            x = ((x & 0xCC) >> 2) | ((x & 0x33) << 2);
+            x = ((x & 0xAA) >> 1) | ((x & 0x55) << 1);
+            return x & MASK;
+        }
+        function mortonRev(gx, gy, gz) {
+            // 各轴 bitReverse 后交错排列（不真做 Morton 编码，仅按 bitReverse 位交错
+            // 组合 ⇒ 得到「全场空间散布」序，效果等同 Z-order 反转且常数因子更小）
+            var v = 0;
+            for (var b = 0; b < BITS; b++) {
+                v |= (((gx >> b) & 1) << (b * 3))
+                  |  (((gy >> b) & 1) << (b * 3 + 1))
+                  |  (((gz >> b) & 1) << (b * 3 + 2));
+            }
+            return v;
+        }
+        // 对每个节点算交错键，按键排序 ⇒ 散布序
+        var keyed = new Array(n);
+        for (var i = 0; i < n; i++) {
+            var bb = i * 6;
+            var cx = ((bf[bb] + bf[bb+3]) * 0.5 - minx) / dx * MASK | 0;
+            var cy = ((bf[bb+1] + bf[bb+4]) * 0.5 - miny) / dy * MASK | 0;
+            var cz = ((bf[bb+2] + bf[bb+5]) * 0.5 - minz) / dz * MASK | 0;
+            keyed[i] = { i: i, k: mortonRev(rev(cx & MASK), rev(cy & MASK), rev(cz & MASK)) };
+        }
+        keyed.sort(function (a, b) { return a.k - b.k; });
+        var order = new Array(n);
+        for (var j = 0; j < n; j++) order[j] = keyed[j].i;
+        return order;
+    }
+
     // 首帧自动预取全树最粗 LOD（复刻引擎自身两步；只跑一次）
     function prefetchCoarsest(inst) {
         if (inst.__wbPrefetched) return;
@@ -58,8 +117,12 @@
         } catch (e) { /* 并发提升失败不影响主流程 */ }
 
         var nodes = octree.nodes;
+        // ★ 按空间交错序入队（修扫掠锋面）：原数组序=DFS 邻接 ⇒ 并发下载成块浮现；
+        //   交错序让并发请求分散全场 ⇒ 画面同步变密。详见 buildSpatialInterleaveOrder。
+        var order = buildSpatialInterleaveOrder(octree) || nodes.map(function (_, i) { return i; });
         var queued = 0;
-        for (var i = 0; i < nodes.length; i++) {
+        for (var oi = 0; oi < order.length; oi++) {
+            var i = order[oi];
             var fi = coarsestFileIndex(octree, nodes[i]);
             if (fi === -1) continue;
             try {
@@ -72,8 +135,8 @@
         }
         STATE.prefetched = queued;
         STATE.totalNodes = nodes.length;
-        console.log(TAG + ' ✅ 首帧自动预取最粗 LOD：' + queued + '/' + nodes.length
-            + ' 节点（全模型剪影自动呈现，不依赖相机）');
+        console.log(TAG + ' ✅ 首帧自动预取最粗 LOD（空间交错序）：' + queued + '/' + nodes.length
+            + ' 节点（全场散布入队消除扫掠锋面）');
     }
 
     function hookInstance() {

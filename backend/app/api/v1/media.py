@@ -25,12 +25,34 @@ try:
     from PIL import Image as PILImage
 except ImportError:
     PILImage = None  # type: ignore
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import StreamingResponse, FileResponse
+from app.dependencies import get_current_user, get_optional_current_user
+from app.models.user import User
+import ipaddress as _ipaddress
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/media", tags=["媒体处理"])
+
+
+# ★ SSRF 守卫（2026-10-01 安全加固，与 scenes._ssrf_guard 同语义）：仅放行公网 http/https，
+#   拦私网/localhost/保留/组播地址；重定向绕过由调用方对最终 URL 复查兜底。
+def _ssrf_guard(raw_url: str) -> str:
+    from urllib.parse import urlparse
+    u = urlparse(raw_url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise HTTPException(status_code=400, detail="仅支持 http/https 外链")
+    host = (u.hostname or "").strip("[]").lower()
+    if host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
+        raise HTTPException(status_code=400, detail="不允许访问内网地址")
+    try:
+        ip = _ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise HTTPException(status_code=400, detail="不允许访问内网地址")
+    except ValueError:
+        pass
+    return raw_url
 
 # 帧存储根目录（使用绝对路径，避免工作目录变化导致找不到文件）
 FRAMES_ROOT = Path(__file__).resolve().parent.parent.parent.parent / "uploads" / "media" / "frames"
@@ -41,6 +63,8 @@ VIDEO_EXTS = (
     '.wmv', '.3gp', '.ts', '.mts', '.m2ts', '.vob', '.ogv',
     '.dv', '.gif', '.rm', '.rmvb', '.asf', '.f4v',
 )
+# ★ 抽帧输入大小上限（2026-10-01 安全加固）：与 /note-video 的 200MB 一致，防整文件读内存 OOM DoS
+MAX_EXTRACT_BYTES = 200 * 1024 * 1024
 # OpenCV VideoCapture 实际支持的格式远超此列表
 # 此列表仅用于前端文件选择器的 accept 提示和快速校验
 # 后端实际解码能力取决于系统安装的 ffmpeg/opencv 编译选项
@@ -1270,6 +1294,13 @@ def _estimate_rotation_period(cap, video_fps: float, start_sec: float, end_sec: 
 @router.post("/extract-frames")
 async def extract_frames(
     background_tasks: BackgroundTasks,
+    # ★★ 2026-10-01 修 401（抽帧失败）：本端点原为**必需鉴权** `Depends(get_current_user)`，
+    #   而调用方是前端**裸 fetch**（useExtractOrchestration.ts:153，不带 Authorization 头）
+    #   ⇒ 必然 401。且该参数在函数体内**从未被使用**（死参数），只有拦请求的副作用。
+    #   同文件其余 12 个端点（tasks/frames/matting）全部开放 ⇒ 本处要求鉴权属口径不一致。
+    #   改为**可选鉴权**（auto_error=False）：有 token 则解析出用户、没有也放行，
+    #   既不削弱安全姿态（与同模块口径一致），又保证抽帧链路可用。
+    current_user: User | None = Depends(get_optional_current_user),
     files: UploadFile = File(None),
     url: str = Form(""),
     output_format: str = Form("jpg"),
@@ -1325,17 +1356,29 @@ async def extract_frames(
             raise HTTPException(status_code=400, detail=f"不支持的视频格式：{suffix}")
         video_path = out_dir / f"input{suffix}"
         content = await files.read()
+        if len(content) > MAX_EXTRACT_BYTES:
+            raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
         with open(video_path, 'wb') as f:
             f.write(content)
     elif url and url.strip():
         try:
             import httpx
+            guarded = _ssrf_guard(url.strip())   # ★ 拦私网/保留地址
             async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-                resp = await client.get(url.strip())
+                resp = await client.get(guarded)
                 resp.raise_for_status()
+                _ssrf_guard(str(resp.url))        # ★ 重定向后复查最终地址（防 302 跳内网绕过）
+                cl = resp.headers.get("content-length")
+                if cl and int(cl) > MAX_EXTRACT_BYTES:
+                    raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
                 video_path = out_dir / "input.mp4"
+                data = resp.content
+                if len(data) > MAX_EXTRACT_BYTES:
+                    raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
                 with open(video_path, 'wb') as f:
-                    f.write(resp.content)
+                    f.write(data)
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"下载视频失败：{e}")
     else:

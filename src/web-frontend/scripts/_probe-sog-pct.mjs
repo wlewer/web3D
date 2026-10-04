@@ -23,8 +23,9 @@ page.on('pageerror', (e) => errs.push('pageerror: ' + e.message));
 await page.goto(PAGE_URL, { waitUntil: 'domcontentloaded' });
 await page.waitForSelector('button:has-text("SOG包 西红柿首富")', { timeout: 30000 });
 
-// 加载开始前清空序列，避免页面可能的前置自动加载污染断言
-await page.evaluate(() => { window.__wbPctSeq = []; });
+// ★ 刻意**不**清空 __wbPctSeq：改由被测代码在每次加载入口自重置。
+//   若此处手动清空，会掩盖「跨加载串味」缺陷（新序列续在上次 [1..100] 之后 ⇒ 100→1 假回退），
+//   让有问题的实现也能跑绿。本探针必须能在不清空的前提下通过，才算真正验证到位。
 await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('SOG包 西红柿首富'));
   btn?.click();

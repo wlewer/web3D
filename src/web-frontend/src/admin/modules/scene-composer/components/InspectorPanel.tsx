@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Switch, Tabs, Tag, Tooltip, Upload, message } from 'antd';
 import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, PlayCircleOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
-import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelWorldAnchor, ROOM_SELECTION_ID, type InstanceParticles, type InstanceSpin, type NoteSignStyle, type Vec3 } from '../types';
+import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelNormalOfYaw, panelWorldAnchor, ROOM_SELECTION_ID, type InstanceParticles, type InstanceSpin, type NoteSignStyle, type Vec3 } from '../types';
 import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle } from '@/showroom/noteSignLayout';
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
@@ -126,18 +126,18 @@ export function InspectorPanel({
         onPatch={(patch) => updatePanel(panel.id, patch)}
         onDelete={() => removePanel(panel.id)}
         onLocate={() => {
-          // ★ 对准面板（2026-09-21）：相机保持当前方位飞到面板正前 1.8m 注视它 ——
-          // 海报 0.66m 宽在大场景里几像素大，画布里「找不到」是常态而非异常。
+          // ★ 对准面板（2026-10-01 用户「对准应该是正面海报对准」）：沿**面板正面法线**
+          //   飞到正前方注视它——旧实现「保持当前方位退后 1.8m」会斜着看（透视变形）。
+          //   法线真源 = panelNormalOfYaw(rotationY)（与渲染层摆正面同一套，side=FrontSide
+          //   下该方向必是可见面）；距离按面板宽度自适应（宽屏退远些，小海报凑近些）。
           const [ax, ay, az] = panelWorldAnchor(panel, doc.instances);
-          const cam = viewerRef.current?.getCamera();
-          let dx = 0, dy = 0.3, dz = 1;
-          if (cam) {
-            const len = Math.hypot(cam.position.x - ax, cam.position.y - ay, cam.position.z - az) || 1;
-            dx = (cam.position.x - ax) / len; dy = (cam.position.y - ay) / len; dz = (cam.position.z - az) / len;
-          }
+          const [nx, , nz] = panelNormalOfYaw(panel.rotationY ?? 0);
+          // 水平法线退化为 0（rotationY 异常）时兜底朝 +Z，保证仍能飞到面板跟前
+          const nl = Math.hypot(nx, nz) < 1e-4 ? [0, 1] : [nx, nz];
+          const dist = Math.max(1.8, (panel.size?.w ?? 2) * 1.2);
           try {
             viewerRef.current?.loadCameraConfig({
-              position: [ax + dx * 1.8, ay + dy * 1.8 + 0.2, az + dz * 1.8],
+              position: [ax + nl[0] * dist, ay + 0.2, az + nl[1] * dist],
               target: [ax, ay, az],
               zoom: 1,
             });

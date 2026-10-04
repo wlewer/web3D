@@ -18,6 +18,11 @@ import {
 } from '../silhouetteCache';
 import { StructureIndex, VoxelSet } from './structureIndex';
 import { computeDenseBBox, denseBBoxWork } from './denseBBox';
+// ★ 2026-10-01 可插拔特效（方案 docs/04-开发文档/L1-L4可插拔特效架构设计方案-v1.0.md）：
+//   填充序不再写死，改由**策略表**提供（默认 stripe = demo 口径）。
+//   切换：URL ?wbfx=<name> > localStorage('wb:fx') > 默认；?wbfx=sequential 即回退旧顺序前缀。
+import { getStrategy, resolveFxName } from './fxStrategies';
+import type { FxContext, FxStrategy } from './fxStrategies';
 import {
   buildBitReversePerm, orderSlotsBySize, buildSizeBuckets, assertWriteSlotInvariants,
 } from './bitReverse';
@@ -87,6 +92,11 @@ export class SogSkeleton implements SkeletonLike {
   private readonly seen: Uint8Array;
   private revealed = 0;        // idxArr 显示水位
   private nextSeq = 0;         // 顺序前缀推进水位
+  /** ★ v2 均匀填充序：固定置换（域=_count）上的单调游标；每点恰好放行一次 ⇒ 终态全量 */
+  private fillCursor = 0;
+  /** ★ 特效策略（2026-10-01）：延迟解析——需等 positions/密集盒就绪后才能构造 ctx */
+  private fxStrategy: FxStrategy | null = null;
+  private fxCtx: FxContext = { count: 0 };
   private posWater = 0;        // pos/col 连续前缀已上传水位（点序）
   private posScattered = false; // 抽样超前散写 → 下次 flush 全量重传
   private idxFlushed = 0;      // idxArr 已上传水位
@@ -218,9 +228,19 @@ export class SogSkeleton implements SkeletonLike {
    */
   private get effectiveCap(): number {
     const base = this.densityCapActive ? this.drawCap : this.filmCap;
-    if (this.cellCap <= 0) return base;
-    return base > 0 ? Math.min(base, this.cellCap) : this.cellCap;
+    const cap = this.cellCap <= 0 ? base : (base > 0 ? Math.min(base, this.cellCap) : this.cellCap);
+    // ★★ 轮廓保持（2026-09-30 用户定稿）：薄膜期**不做「先给后收」的截断** —— 全量轮廓
+    //   一次成型后，若再被 filmCap 截到 1/10，观感就是「轮廓已完整 → 突然变少变暗」
+    //   （用户对比图实锤：图1 亮而完整 → 图2 变暗变少）。薄膜闭环此期只用于**点径定标**
+    //   （filmScale 照常生效），不缩点数；填充期（densityCapActive=true）不受影响，
+    //   颗粒感仍由 drawCap 控制。
+    if (this.outlineFullHold && !this.densityCapActive) return Math.max(cap, this.revealed);
+    return cap;
   }
+
+  /** ★ 轮廓保持开关（薄膜期不截断点数；填充期自动失效） */
+  private outlineFullHold = false;
+  setOutlineFullHold(on: boolean): void { this.outlineFullHold = on; }
 
   /**
    * ★ 自适应刷新密度上限（填充期由加载器每 4 批调用）：内部就是重测一次覆盖率——
@@ -586,15 +606,75 @@ export class SogSkeleton implements SkeletonLike {
   }
 
   /**
-   * ★ 顺序前缀补显示：把 [nextSeq, n) 中未被抽样命中的点补进显示
-   * （抽样点已 seen 跳过）。配合分批解码循环 → 点云从剪影逐渐加密到全量。
+   * ★★★ 2026-10-01 均匀填充序 v2（**固定置换 + 游标**；对齐 demo/PLY 口径，格式无关）
+   *
+   * 【缺陷】原实现是**顺序前缀**：`for (i = nextSeq; i < end; i++) admit(i)`。
+   *   SOG 纹理行主序 + 转换器空间连贯写入 ⇒ 前缀 = 空间上一小块 ⇒ **一块一块亮**
+   *   （方块/棋盘 + 硬竖缝扫掠）。用户两组序列图（cat / 港科大）实证。
+   *
+   * 【v1 的错误（自查纠正，勿重蹈）】v1 写成 `stripedIndex(k, end)`，而 `end` 每次调用都变
+   *   ⇒ **同一个槽位 k 在不同调用里映射到不同下标** ⇒ 后一次算出已用过的下标（被 seen 吞掉），
+   *   而另一些下标**永远轮不到** ⇒ 终态**填不满**，违反「终态必须全量」红线。
+   *
+   * 【v2 正确做法】置换的**域固定为 _count**（一次确定、全程不变），用一个**游标**在置换上顺序推进：
+   *   · 游标处的下标**尚未就绪**（≥ bound）⇒ 停在原地等 n 增长（**不跳过、不丢弃**）
+   *   · 已就绪 ⇒ 放行并推进游标
+   *   正确性：游标单调扫完全排列；每个下标 j 终会等到 bound=_count ⇒ **必然恰好全部放行一次**
+   *     （seen 去重 + 全排列双射）⇒ 终态全量 ✓
+   *   均匀性：任一时刻已放行集合 = { P[j] : j < cursor, P[j] < bound }，即**可用范围内的均匀子集**
+   *     ⇒ 任意进度都整片均匀铺开（正是 demo「任意进度每个条纹密度相同」）✓
+   *
+   * 【安全性】只放行 `P[j] < bound`（当前就绪范围）⇒ **绝不取未解码下标，无垃圾几何**；
+   *   乱序下标由既有 `posScattered` 通道兜底（flushDraw 全量重传一次，之后 posWater=_count）。
+   *
+   * 【回滚】`SOS_FILL_UNIFORM = false` ⇒ 置换退化为恒等（P[j]=j）⇒ 与旧顺序前缀**逐字节等价**。
+   * 【覆盖格式】sog / meta.json（本路径）；ply / splat / ksplat 走 PointCloudSkeleton 的 stripedIndex；
+   *   spz 解码为 32B splat 后走上述之一；viewer26 引擎侧 .splat 走 Morton+条纹水位、其余走哈希闸门。
    */
   reveal(n: number): void {
     if (this.disposed) return;
-    const end = Math.min(Math.max(n, this.nextSeq), this._count);
-    if (end <= this.nextSeq) return;   // 幂等/回退安全
-    for (let i = this.nextSeq; i < end; i += 1) this.admit(i);
-    this.nextSeq = end;
+    const total = this._count;
+    const bound = Math.min(Math.max(n, 0), total);
+    let scattered = false;
+    // §3.2 契约里的 progress（[0,1]）：每次 reveal 更新一次（不是每点一次，零额外开销）
+    if (total > 0) this.fxCtx.progress = Math.min(1, this.revealed / total);
+    // ★ 策略延迟解析（首次 reveal 时装配；此后固定，避免中途换策略导致重复/遗漏放行）
+    if (!this.fxStrategy) {
+      // ★ 密集盒而非全量 AABB（项目铁律 §2：离群点/取景/点径定标一律用 getDenseBBox）。
+      //   原先这里用 this.bbox（随 admit 单调增长的全量盒），与引擎栈 m23 的逐轴 2%/98%
+      //   分位盒**同名字不同义**（P1-3 两栈对齐才发现的偏差）⇒ 同一个「center」在两栈指向
+      //   不同的点，形状类策略移植过去就跑偏。
+      const box = this.getDenseBBox();
+      const has = !box.isEmpty();
+      // 先用 min/max 直接算中心（不经过 Vector3）⇒ 之后 getSize 复用 bboxTmp 不会踩脏
+      const c = has
+        ? [(box.min.x + box.max.x) * 0.5, (box.min.y + box.max.y) * 0.5, (box.min.z + box.max.z) * 0.5]
+        : null;
+      const r = has ? box.getSize(bboxTmp).length() * 0.5 : 0;
+      this.fxCtx = {
+        count: total,
+        positions: this.positions,
+        center: c ?? undefined,
+        radius: has ? r : undefined,
+        // §3.2 契约补全（两栈逐字段对齐）：与 center/radius 同源的密集盒 + 装配时刻 + 进度
+        bbox: has
+          ? { min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] }
+          : undefined,
+        time: (typeof performance !== 'undefined' ? performance.now() : 0) / 1000,
+        progress: 0,
+      };
+      this.fxStrategy = getStrategy(resolveFxName(1));
+    }
+    const fx = this.fxStrategy;
+    while (this.fillCursor < total) {
+      const i = fx(this.fillCursor, total, this.fxCtx);
+      if (i >= bound) break;                 // 尚未就绪 ⇒ 原地等待，下批继续
+      if (i !== this.fillCursor) scattered = true;
+      if (!this.seen[i]) this.admit(i);
+      this.fillCursor += 1;
+    }
+    if (scattered) this.posScattered = true;
+    this.nextSeq = this.fillCursor;          // 与 flushDraw 的顺序上传判定保持同一语义
     this.flushDraw();
   }
 
@@ -926,6 +1006,33 @@ const clamp01b = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 //   SOG / PLY·SPLAT / SPZ 三条渐进路径共用（含 key 规范化、内容指纹、量化、LRU 淘汰、
 //   统一探针）。本文件只负责「何时查 / 何时写 / 命中后怎么回填骨架」。
 
+/**
+ * meta.json 里**用到的**字段（2026-10-02 清 eslint any 时补的类型；原先是 `meta: any`）。
+ * means / sh0 / quats / scales 都是「一张或若干张 webp + 量化域」的同一形状 ⇒ 抽 SOGAttrMeta。
+ * `[k: string]: unknown` 保留索引签名：meta.json 里其它字段（version/count/…）照读不误，
+ * 只是**用到的**这些被显式钉住 —— 字段名拼错 ⇒ 编译期红，不会在运行时变静默 undefined。
+ */
+interface SOGAttrMeta {
+  /** 属性图文件列表（webp）；渐进路径下可能有 2 张（means_l / means_u），其余表通常 1 张 */
+  files?: string[];
+  /** 量化域最小值（v1 水准：mins/maxs 显式给出） */
+  mins?: number[];
+  /** 量化域最大值 */
+  maxs?: number[];
+  /** v2 码本（v1 由 means.min/max 直接导出） */
+  codebook?: number[];
+}
+
+interface SOGMeta {
+  count?: number;
+  version?: number;
+  means?: SOGAttrMeta;
+  sh0?: SOGAttrMeta;
+  quats?: SOGAttrMeta;
+  scales?: SOGAttrMeta;
+  [k: string]: unknown;
+}
+
 export async function loadSogsFullSplat(
   source: string,
   opts: {
@@ -992,6 +1099,22 @@ export async function loadSogsFullSplat(
       };
       ch.port2.postMessage(0);
     });
+  /**
+   * ★ 临时诊断埋点（2026-10-03，`?wbsogdbg=1` 才生效）：用于定位「大 SOG 包填充段静默停滞」。
+   *   背景：173 万点 SOG 卡在 92% 且**零 pageerror / 零挂起 fetch / 零挂起图片解码**，
+   *   主线程空闲 ⇒ 常规探针无法定位，必须在每个 await 前后打印才能夹出真凶。
+   *   默认关闭 ⇒ 生产路径逐字不变；定位完成后可整体删除。
+   */
+  const sogDbgOn = typeof location !== 'undefined' && /(\?|&)wbsogdbg=1/.test(location.search);
+  const dbg = (m: string): void => {
+    if (!sogDbgOn) return;
+    try {
+      const g = window as unknown as { __sogTrace?: unknown[] };
+      (g.__sogTrace ??= []).push(m);
+    } catch { /* ignore */ }
+    console.log('[SOGDBG] ' + m);
+  };
+  dbg('Z0 埋点信道就绪');
   const yieldUI = (): Promise<void> => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       try {
@@ -1011,6 +1134,12 @@ export async function loadSogsFullSplat(
   //   收敛为单一出口：所有阶段一律经 reportPct 上报，只放行严格更大的值，
   //   下行静默丢弃 ⇒ 外部进度条严格单调递增（符合审计「抽统一映射表」的修法）。
   let lastPct = -1;
+  // ★ 每次加载重置序列表（2026-09-30 审查补）：`lastPct` 是**本次调用**的函数局部态，
+  //   而 `__wbPctSeq` 挂在 window 上**跨加载存活**——若不重置，第二次加载会把新序列
+  //   续在上次的 [1..100] 之后，呈现「100 → 1」的**假回退**，令单调断言误判。
+  //   ★ 此缺陷易被掩盖：若调用方/探针每次跑前手动清空则看不出来，必须在入口自兜住，
+  //     令 lastPct 与序列的生命周期对齐（同为「每次加载」）。
+  (window as unknown as { __wbPctSeq?: number[] }).__wbPctSeq = [];
   const reportPct = (rawPct: number): void => {
     if (!opts.onProgress) return;
     const v = Math.max(0, Math.min(100, Math.round(rawPct)));
@@ -1025,12 +1154,34 @@ export async function loadSogsFullSplat(
   //   fetchDataFiles 内 files={} 兜底，两段式重构后 doFetch 直接 files[k]=data ——
   //   未初始化 = TypeError 静默炸掉整条管线（Network 实锤：fetch 200 后无下文）
   let files: Record<string, Uint8Array> = {};
-  let meta: any;
+  // ★ meta.json 按**用到的字段**声明类型（原先 `meta: any` ⇒ 整张表隐形，属性图名字
+  //   拼错也是静默 undefined，运行时才发现）。索引签名仍留 unknown ⇒ 老字段照用不误。
+  let meta: SOGMeta | null;
   let baseUrl: string;
   // ★ 数据文件拉取函数（目录分支定义）：两段式（2026-09-29「SOG 预览无粒子」修复）——
   //   'silhouette' 只拉剪影必需（means+sh0，约 2-3 成体积）→ 剪影不再等全量 80MB；
   //   'all' 补拉 quats/scales 供填充期（与剪影扫描并行预热，Phase B 前 await 收口）
   let fetchDataFiles: ((scope?: 'silhouette' | 'all') => Promise<void>) | null = null;
+
+  /**
+   * meta.json 用到的字段（means / sh0 / quats / scales 共用「一张 or 多张webp」的形状，
+   * 故抽成 SOGAttrMeta）。只声明用到的 —— 少一个 ⇒ 编译期就红，不会在运行时才发现。
+   */
+  const optionalPixels = async (attr: SOGAttrMeta | null | undefined): Promise<Uint8ClampedArray | null> => {
+    const file = attr?.files?.[0];        // 多图表只取第一张（剪影/填充都按单张解码）
+    if (!file) return null;
+    try {
+      const img = await bitmapOf(lookup(file));
+      if (img.width !== w || img.height !== meansH) {
+        console.warn(`⚠️ SOG 属性图尺寸不符（${img.width}×${img.height}，期望 ${w}×${meansH}），退默认值`);
+        return null;
+      }
+      return webpPixels(img);
+    } catch (e) {
+      console.warn('⚠️ SOG 属性图解码失败（退默认值，不阻断）:', e);
+      return null;
+    }
+  };
 
   if (isZip) {
     // ── .sog ZIP：整包下载 → fflate 解包（与 Spark PCSOGSZIP 同源数据）──
@@ -1115,7 +1266,10 @@ export async function loadSogsFullSplat(
       let doneCount = 0;
       // ★ 按【属性键】取 files 数组（means 有两个文件；此前误用 'means_l' 当键 → means 双文件漏拉）
       for (const key of keys) {
-        for (const f of (meta?.[key]?.files ?? []) as string[]) {
+        // ★ 下标访问绕开 `unknown` 索引签名（SOGMeta 的 [k: string]: unknown 让 meta[key] 变 unknown），
+        //   这里键是**运行期**字符串 ⇒ 只能集中 cast 回属性表，不能预生成字面量类型
+        const attr = (meta as Record<string, SOGAttrMeta | undefined> | null)?.[key];
+        for (const f of attr?.files ?? []) {
           // ★ 已拉过就跳过（渐进拼接：剪影段只拉 means_l，补齐轮不重复下载同一文件）
           if (!f || names.includes(f) || files[f.split('/').pop()!]) continue;
           names.push(f);
@@ -1156,6 +1310,9 @@ export async function loadSogsFullSplat(
   }
   reportPct(90);
 
+  // ★ 窄化：ZIP 分支缺 meta.json 时上面 1203 行已抛；目录分支必然赋值 ⇒ 到这儿一定非空
+  //   （原先 `meta: any` 把「可能为空」这个事实整个藏掉了，这里是补回它）
+  if (!meta) throw new Error('SOG 包内无 meta.json');
   const count = Number(meta.count);
   if (!(count > 0)) throw new Error('meta.json count 非法');
   // ★ 旧版 SOG 工具 bug 防御（PlayCanvas _patchCodebooks 同款）：codebook[0] 为 null 时
@@ -1207,6 +1364,9 @@ export async function loadSogsFullSplat(
   const SOG_PROGRESSIVE_OUTLINE = true;
   /** 首屏稀疏点云是否已上屏（决定全量/精化后是否需要申请位置重传） */
   let earlyOutlineRevealed = false;
+  /** ★ 是否真的用过 8bit 粗解码（means_u 缺席）——只有粗解码才需要「精化轮」，
+   *  否则白跑一次全池重解 + 一次全量重传（2026-09-30 日志自证的质量缺陷修复） */
+  let coarseDecoded = false;
   if (outlineFirst && SIL_CACHE_ENABLED) {
     silKey = silKeyOf(source, count, fnv1a(JSON.stringify(meta)));
     const tr0 = performance.now();
@@ -1269,22 +1429,10 @@ export async function loadSogsFullSplat(
       if (iU.width === w && iU.height === meansH) pxU = webpPixels(iU);
       else console.warn('⚠️ SOG means_u 尺寸不符，剪影先用粗位置');
     }
+    if (!pxU) coarseDecoded = true;   // ★ 标记：本次剪影用的是 8bit 粗位置 → 后续需精化
   }
-  /** 可选属性图（sh0/quats/scales）：缺失/尺寸不符/解码失败一律退 null（安全默认值，不阻断加载） */
-  const optionalPixels = async (attr: any): Promise<Uint8ClampedArray | null> => {
-    if (!attr?.files?.[0]) return null;
-    try {
-      const img = await bitmapOf(lookup(attr.files[0]));
-      if (img.width !== w || img.height !== meansH) {
-        console.warn(`⚠️ SOG 属性图尺寸不符（${img.width}×${img.height}，期望 ${w}×${meansH}），退默认值`);
-        return null;
-      }
-      return webpPixels(img);
-    } catch (e) {
-      console.warn('⚠️ SOG 属性图解码失败（退默认值，不阻断）:', e);
-      return null;
-    }
-  };
+  // ★ 注：可选属性图（sh0/quats/scales）的解码函数 `optionalPixels` 已上移到 files/meta
+  //   声明区（那里就近定义 `lookup`，读起来是一条链；本处只留调用）。
   // ★ sh0/quats/scales 仅为「填充写实」所需，剪影只需 means 位置 → 延迟到剪影上屏后
   //   再解码（见 Phase A 末尾），剪影少等 ~1s 的 webp 解码 =「触发即出轮廓」关键提速。
   let px0: Uint8ClampedArray | null = null;
@@ -1405,9 +1553,11 @@ export async function loadSogsFullSplat(
   //   ★ alpha（px0[o+3]/255）与 quats 同理但只 1~3 次除法/点，不进表（非热项）。
   //   ★ 注：px0/pxS 延迟到剪影上屏后才解码（见下），故此处只建空表，由 rebuildLuts()
   //     在解码完成后填充；剪影期不取色（silhouette=true 已跳过）。
-  let shLut = new Float32Array(256 * 3);        // [px] → RGB（三通道同表：同一函数）
-  let scLut = new Float32Array(3 * 256);        // [c][px] → 缩放
-  /** 用已解码的 px0/pxS 重建颜色/缩放查表（剪影上屏后调用，可重复调用） */
+  // ★ const 而非 let：rebuildLuts() 是**原地**逐格写（见下），从不重新绑定数组 ——
+  //   2026-10-02 清 lint 时顺手钉死，免得后人误以为「重建 = 换一个新数组」。
+  const shLut = new Float32Array(256 * 3);        // [px] → RGB（三通道同表：同一函数）
+  const scLut = new Float32Array(3 * 256);        // [c][px] → 缩放
+  /** 用已解码的 px0/pxS 重建颜色/缩放查表（剪影上屏后调用，可重复调用；原地写回） */
   const rebuildLuts = (): void => {
     const v2sh = isV2 ? sh0cb : [];
     const lastSh = v2sh.length - 1;
@@ -1508,17 +1658,37 @@ export async function loadSogsFullSplat(
     //   点云**（索引等距抽样，Morton 序下即空间均匀）→ 用户立刻看得到点云；全量轮廓
     //   扫描随后补全加密，观感=点云一点点拼出轮廓，而不是对着海报等整幅剪影。
     if (SOG_PROGRESSIVE_OUTLINE && !silhouetteCached && pxL) {
-      const earlyStep = Math.max(1, Math.ceil(skCount / 120000));   // 首屏约 12 万点上限
-      const earlyIdx: number[] = [];
-      for (let k = 0; k < skCount; k += earlyStep) {
-        const si = Math.min(k * skStride, count - 1);
-        decodePosColor(si, true, -1, true);
-        earlyIdx.push(Math.floor(si / skStride));
+      // ★★ 多档等距抽样（2026-09-30 二次迭代，修「首屏后干等 2s 再整块出现」）：
+      //   stride 逐档减半，每档都覆盖**全模型** → 每档上屏一次 = 点云一层层均匀加密
+      //   拼出轮廓。几何级数总成本 ≈ 最大档的 2 倍，首档 6 万点约百毫秒级。
+      // ★★ 位反转序渐进（2026-09-30 二次修正「第 2 档点云退化变暗」）：
+      //   位反转置换的**任意前缀都是全场均匀抽样**（内核既有定论，见 bitReverse.ts）
+      //   ⇒ 逐档只增不减、可见构成不 churn。旧 stride 档在密度封顶（薄膜封顶）下会重洗
+      //   可见子集 → 用户实测「第二张点云数量退化、暗了很多」。
+      //   档位 skCount/16 → /8 → /4 → /2，每档一次上屏；主扫描随后补满全量。
+      const perm = buildBitReversePerm(skCount);
+      const tiers = [16, 8, 4, 2].map((d) => Math.max(1, Math.floor(skCount / d)));
+      let tierDone = 0;
+      const tierTotal = tiers.reduce((s, t) => s + t, 0);
+      for (let ti = 0; ti < tiers.length; ti += 1) {
+        const tier = tiers[ti];
+        const end = Math.min(tier, perm.length);
+        for (let i = 0; i < end; i += 1) {
+          decodePosColor(Math.min(perm[i] * skStride, count - 1), true, -1, true);
+        }
+        tierDone += end;
+        // ★ 扫描期进度可见（2026-10-01 修「卡 90」）：此前 90 → 92 之间隔着数秒的
+        //   解码+全池扫描，进度条纹丝不动、海报又盖住画面 ⇒ 用户只能判定"卡死"。
+        //   渐进拼接档位映射 90→91，主扫描再 91→92。
+        reportPct(90 + (tierDone / Math.max(1, tierTotal)));
+        // ★ 每档申请位置重传（revealIndices 只在首次消费 posScattered，不申请则不上传）
+        skeleton.markPositionsDirty();
+        skeleton.revealIndices(perm.subarray(0, end));
+        earlyOutlineRevealed = true;
+        stage(`✨ 渐进拼接：${end} 点位反转序上屏（全场均匀）`);
+        await yieldUI();
+        abortCheck();
       }
-      skeleton.revealIndices(earlyIdx);
-      skeleton.randomizeDrawOrder(earlyIdx.length);
-      earlyOutlineRevealed = true;
-      stage(`✨ 渐进拼接：首屏 ${earlyIdx.length} 点稀疏轮廓已上屏，全量轮廓扫描中…`);
     }
   }
   // ── Phase A（轮廓先行，outlineFirst 默认 true）：在骨架抽样网格上隔步取点解码位置+颜色
@@ -1767,6 +1937,9 @@ export async function loadSogsFullSplat(
       //   让出主线程保页面响应 + 响应中止切换）；完整剪影在扫描+配额加密结束后由
       //   revealIndices 一次性毫秒级闪现。解码等待期交给加载进度条（生产端另有海报垫底）。
       if ((k & 0xffff) === 0) {
+        // ★ 全池扫描进度可见（2026-10-01 修「卡 90」）：91→92 随扫描推进
+        reportPct(91 + (k / Math.max(1, skCount)));
+        dbg('M 主扫描 k=' + k + '/' + skCount + ' sn2=' + sn2 + '/' + sn);
         await yieldUI();
         abortCheck();
       }
@@ -1787,6 +1960,7 @@ export async function loadSogsFullSplat(
       const before = sn2;
       let beforeRound = sn2;
       for (let round = 0; round < 4 && sn2 < sn; round += 1) {
+        dbg('Q 配额轮开始 round=' + round + ' sn2=' + sn2);
         if (round > 0) {
           if (sn2 === beforeRound) break;   // 池已榨干（格内点数全部 < 配额）
           quota = Math.min(512, quota * 2);
@@ -1795,7 +1969,14 @@ export async function loadSogsFullSplat(
         }
         for (let k = 0; k < skCount && sn2 < sn; k += 1) {
           const si = Math.min(k * skStride, count - 1);
-          decodePosColor(si, true, -1, true);   // 配额加密轮：剪影期，无色彩
+          // ★★ 2026-10-04 提速（大 SOG「卡 92% 十分钟」根因修复）：
+          //   配额轮与主扫描遍历的是**同一批 si**（k*skStride 钳制序完全一致），
+          //   主扫描已把每个 si 的位置写进常驻的 centers[]、把 skPositions/skColorsArr
+          //   写进骨架缓冲 ⇒ 此处的 decodePosColor（LUT 解码 + sogsPixelOffset 像素
+          //   偏移计算 + 骨架缓冲重写同值）是**纯冗余重算**，实测 173 万点每轮多付
+          //   一整遍解码代价（×4 轮 ≈ 分钟级观感卡死）。
+          //   直接读 centers（与刚解出的值逐位相同），语义零变化：
+          //   tryAdmitQuota / markStructure / sparseSkIdx 全不受影响。
           const sk = Math.floor(si / skStride);
           if (voxQ.tryAdmitQuota(centers[si * 3], centers[si * 3 + 1], centers[si * 3 + 2], struct.voxelCell)) {
             skeleton.markStructure(sk, edgeSkelFlag[sk] === 1, true);
@@ -1805,20 +1986,25 @@ export async function loadSogsFullSplat(
           }
           if (sn2 > 0 && (sn2 & 0xffff) === 0) {
             // ★ 加密轮次同样不上屏（「剪影一次成型」定稿）：只让出主线程保响应
+            reportPct(92);   // 配额加密已是扫描末段，进度顶到剪影上屏点（单调闸门防回退）
             await yieldUI();
             abortCheck();
           }
         }
+        dbg('Q 配额轮结束 round=' + round + ' sn2=' + sn2);
       }
       if (sn2 !== before) {
         stage(`剪影配额加密：每格 ${quota} 点，${before} → ${sn2}（预算 ${sn}）`);
       }
     }
+    dbg('R 配额加密全部结束 sn2=' + sn2 + ' 准备一次成型上屏');
     // ★★ 剪影「一次成型」的唯一上屏点（2026-09-26 用户定稿）：完整 50 万点剪影
     //    毫秒级闪现（一次全量重传 ~50ms），蝴蝶视频同款——先完整轮廓、后写实加密。
     // ★ 渐进拼接：首屏粗点云已消费掉唯一一次全量重传 → 全量轮廓写完后申请重传，
     //   否则补全的点位不会上传（revealIndices 只在首次消费 posScattered）
     if (earlyOutlineRevealed) skeleton.markPositionsDirty();
+    // ★ 轮廓保持：薄膜期不截断点数（消除「先给后收」回退，见 effectiveCap 注释）
+    skeleton.setOutlineFullHold(true);
     skeleton.revealIndices(sparseSkIdx.subarray(0, sn2));
     // ★ 截断前提（2026-09-27）：准入序沿 Morton 文件序空间成簇，任何尾部截断
     //   （薄膜 filmCap / 填充 drawCap）都会画出「空间上的一小块」——先洗牌再截断。
@@ -1910,30 +2096,41 @@ export async function loadSogsFullSplat(
     }
     // ★ 填充段数据收口（2026-09-29 两段式拉取配套）：quats/scales 已与剪影并行预热，
     //   此处 await 确保填充解码前就位（剪影早已上屏，不损「触发即出轮廓」）
+    dbg('A 剪影段结束，进入填充段收口');
     if (fetchDataFiles) await fetchDataFiles('all');
+    dbg('B fetchDataFiles(all) 已收口');
     // ★ 精化轮（渐进拼接）：means_u 到位 → 16bit 全精度重解点位，消除 8bit 粗位置的块感
-    if (pxL && !pxU) {
+    if (coarseDecoded && !pxU) {
       const uName = (means.files[1] ?? '').split('/').pop()!;
       if (uName && files[uName]) {
         const iU = await bitmapOf(files[uName]);
         if (iU.width === w && iU.height === meansH) pxU = webpPixels(iU);
       }
     }
-    if (earlyOutlineRevealed && pxU) {
+    // ★ 仅在「确实用过粗解码」时才精化（否则白跑全池重解 + 20MB 全量重传，日志自证缺陷）
+    if (coarseDecoded && earlyOutlineRevealed && pxU) {
       for (let k = 0; k < skCount; k += 1) decodePosColor(Math.min(k * skStride, count - 1), true, -1, true);
       skeleton.markPositionsDirty();
       stage('🔍 轮廓精化：means_u 到位，点位已按全精度刷新');
     }
     // ★ 延迟解码可选属性图（剪影只用 means 位置）→ 剪影少等 ~1s webp 解码 =
     //   「触发即出轮廓」关键提速。解码完重建颜色/缩放查表，填充期才用真色彩。
+    dbg('C 精化轮结束，准备解可选属性图');
     px0 = await optionalPixels(meta.sh0);
+    dbg('D sh0 解码完');
     pxQ = await optionalPixels(meta.quats);
+    dbg('E quats 解码完');
     pxS = await optionalPixels(meta.scales);
+    dbg('F scales 解码完');
     rebuildLuts();
+    dbg('G LUT 重建完');
     abortCheck();
     await yieldUI();
+    dbg('H yieldUI 返回，剪影准备阶段全部完成');
   }
 
+  // ★ 填充期恢复封顶（颗粒感由 drawCap 控制；轮廓保持只作用于薄膜期）
+  skeleton.setOutlineFullHold(false);
   // ── Phase B（全量加密写实）：逐批解全部四属性 + 打包 PackedSplats +
   //    skeleton 按 bit-reversal 置换序补显示非抽样点 + 让帧 —— 点云从剪影「处处均匀」
   //    地逐渐加密到全量。此前按文件序 reveal：Morton 空间序数据呈「空间扫掠锋面」
@@ -1942,8 +2139,11 @@ export async function loadSogsFullSplat(
   // ★ 切片步长 = 基准 × 加载速度倍率：步数 = count/BATCH（倍速 = 步少但每步更粗，终态不变）
   // ★ Phase B 数据保险（2026-09-29 两段式拉取配套）：两档渐进路径都必经此处，幂等收口
   //   （fetchAll ??= 去重）——保证 quats/scales 无论 outlineFirst 与否都已就位。
+  dbg('I 进入 Phase B 入口');
   if (fetchDataFiles) await fetchDataFiles('all');
+  dbg('J Phase B 数据保险完');
   const BATCH = fillBatchSize();
+  dbg('K BATCH=' + BATCH + ' 就绪');
   // ★ 结构感知剪影 → 填充态样式切换：边缘点统一填充态描边样式（含剪影期被体素去重
   //   跳过的边缘点）。★剪影内部点「回归中性」已移到渐现开始时（见下 packed.numSplats=1
   //   处）——填充期画面上只有骨架（真实泼溅 numSplats=1 未上屏），提前静音内部点会让
@@ -2017,7 +2217,7 @@ export async function loadSogsFullSplat(
     for (let q = 0; q < bitRevPending.length; q += 1) {
       const k = bitRevPending[q];
       if (k * skStride < decodedEnd) newly.push(k);
-      else bitRevPending[wri] = k, wri += 1;
+      else { bitRevPending[wri] = k; wri += 1; }   // 未解码：原地左移，去重写（防 spread 爆栈）
     }
     bitRevPending.length = wri;
     if (newly.length) {

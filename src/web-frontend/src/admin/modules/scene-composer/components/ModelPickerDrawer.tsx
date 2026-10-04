@@ -13,9 +13,10 @@
  * @date 2026-09-11（双列改版 2026-09-13）
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Drawer, Empty, Input, Spin } from 'antd';
+import { Alert, Drawer, Empty, Input, Modal, Spin } from 'antd';
+import { ExclamationCircleOutlined } from '@ant-design/icons';
 import { fetchModels } from '../api';
-import { formatBadgeOf } from '../format';
+import { formatBadgeOf, isSpaceBaseModel, isSpaceCategory } from '../format';
 import type { ModelRef } from '../types';
 
 interface Props {
@@ -26,6 +27,8 @@ interface Props {
   /**
    * ★ true = 只列「空间底模」候选（分类为建筑/场景/自然，或源文件 ≥100MB）。
    * 判定口径唯一定义在 ../format.ts `isSpaceBaseModel` —— 落库实测校准，勿在此另立标准。
+   * ★ 2026-10-01 补：关键词命中了「被空间条件滤掉」的模型时不再静默隐藏——
+   *   以警示样式列出并需确认后强制选用（2026国庆 分类 art 被静默滤掉的实测教训）。
    */
   spaceOnly?: boolean;
   onClose: () => void;
@@ -43,6 +46,8 @@ function humanSize(bytes?: number): string {
 
 export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = false, onClose, onPick }: Props) {
   const [list, setList] = useState<ModelRef[]>([]);
+  /** spaceOnly=true 时的「未满足空间条件」备选集（仅关键词命中时以警示样式露出） */
+  const [rest, setRest] = useState<ModelRef[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState('');
@@ -51,19 +56,34 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
     if (!open) return;
     let alive = true;
     setLoading(true);
-    fetchModels({ onlySplat, pageSize: 500, spaceOnly })
+    fetchModels({ onlySplat, pageSize: 500 })
       .then((models) => {
         if (!alive) return;
-        setList(models);
-        setError(
-          models.length === 0
-            ? spaceOnly
-              ? '模型库里还没有可用的空间底模（需「建筑/场景/自然」分类，或源文件 ≥100MB 的大型扫描模型）'
-              : onlySplat
+        if (spaceOnly) {
+          // 与 fetchModels({spaceOnly}) 同一判定真源（isSpaceBaseModel），但保留被滤掉的部分：
+          // 关键词搜索命中它们时以警示卡片露出，避免「搜名字搜不到、不知道被什么过滤了」。
+          const ok = models
+            .filter(isSpaceBaseModel)
+            .sort((a, b) => Number(isSpaceCategory(b)) - Number(isSpaceCategory(a)) || (b.fileSize ?? 0) - (a.fileSize ?? 0));
+          const okIds = new Set(ok.map((m) => m.modelId));
+          setList(ok);
+          setRest(models.filter((m) => !okIds.has(m.modelId)));
+          setError(
+            ok.length === 0
+              ? '模型库里还没有符合「空间底模」条件的模型（分类 = 场景/建筑/自然，或文件 ≥100MB）。可按关键词搜索非空间模型并确认后强制使用。'
+              : null,
+          );
+        } else {
+          setList(models);
+          setRest([]);
+          setError(
+            models.length === 0
+              ? onlySplat
                 ? '模型库里没有可嵌入的高斯模型（sog / splat / spz / ply / 流式）'
                 : '模型库里没有可渲染的模型（高斯：sog/splat/spz/ply；网格：glb/gltf/stl/obj）'
-            : null,
-        );
+              : null,
+          );
+        }
       })
       .catch((e) => alive && setError(e?.message || '模型库加载失败'))
       .finally(() => alive && setLoading(false));
@@ -72,11 +92,65 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
     };
   }, [open, onlySplat, spaceOnly]);
 
-  const filtered = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    if (!kw) return list;
-    return list.filter((m) => m.name.toLowerCase().includes(kw) || m.format.includes(kw));
-  }, [list, keyword]);
+  const kw = keyword.trim().toLowerCase();
+  const matchKw = (m: ModelRef) => !kw || m.name.toLowerCase().includes(kw) || m.format.includes(kw);
+  const filtered = useMemo(() => list.filter(matchKw), [list, kw]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const restFiltered = useMemo(
+    () => (spaceOnly && kw ? rest.filter(matchKw) : []),
+    [rest, kw, spaceOnly],   // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  /** 非空间模型强制用作底模：明确告知代价后再放行（软护栏，不是硬禁） */
+  const confirmPickNonSpace = (m: ModelRef) => {
+    Modal.confirm({
+      title: `「${m.name}」未标记为空间类模型`,
+      content: `分类 ${m.category || '未分类'} · ${humanSize(m.fileSize) || '体积未知'}。空间底模建议用「场景/建筑/自然」分类或 ≥100MB 的大场景——用它当底模可能导致取景/比例不合适。仍要用作空间底模吗？`,
+      okText: '仍要用作底模',
+      cancelText: '取消',
+      onOk: () => {
+        onPick(m);
+        onClose();
+      },
+    });
+  };
+
+  /** 卡片渲染工厂：rest=true = 非空间候选（半透明 + 确认后选用）；false = 合格候选直接选用 */
+  const renderCard = (rest: boolean) => (m: ModelRef) => {
+    const fileName = m.url.split('/').pop() ?? '';
+    const size = humanSize(m.fileSize);
+    const kind = m.streaming ? `流式 · ${fileName}` : fileName;
+    return (
+      <button
+        key={m.modelId}
+        type="button"
+        className="sc-picker__card"
+        style={rest ? { opacity: 0.75 } : undefined}
+        title={rest
+          ? `⚠️ 非空间类（${m.category || '未分类'}${size ? ` · ${size}` : ''}）——点击确认后强制用作底模`
+          : `${m.name} · ${formatBadgeOf(m)}${size ? ` · ${size}` : ''}${m.streaming ? ' · 流式(json+webp)' : ''} · ${fileName}`}
+        onClick={() => (rest ? confirmPickNonSpace(m) : (onPick(m), onClose()))}
+      >
+        <div className="sc-picker__thumb">
+          {m.thumbnail ? (
+            <img src={m.thumbnail} alt="" loading="lazy" />
+          ) : (
+            <span className="sc-picker__ph">{formatBadgeOf(m)}</span>
+          )}
+          <span className="sc-picker__badge">{formatBadgeOf(m)}</span>
+          {(rest || m.streaming) && (
+            <span className="sc-picker__badge sc-picker__badge--stream">{rest ? '非空间类' : '流式'}</span>
+          )}
+        </div>
+        <div className="sc-picker__meta">
+          <div className="sc-picker__name">{m.name}</div>
+          <div className="sc-picker__file">
+            {size ? `${size} · ` : ''}
+            {kind}
+          </div>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <Drawer title={title} open={open} onClose={onClose} width={560} destroyOnClose>
@@ -89,46 +163,33 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
       />
       {error && <Alert type="info" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Spin spinning={loading}>
-        {filtered.length === 0 && !loading ? (
+        {restFiltered.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            icon={<ExclamationCircleOutlined />}
+            style={{ marginBottom: 12 }}
+            message={`有 ${restFiltered.length} 个模型匹配「${kw}」，但不满足空间底模条件`}
+            description="条件：分类为 场景/建筑/自然，或文件 ≥100MB。如确需使用，请点击下方卡片确认（建议先在模型库把分类改对）。"
+          />
+        )}
+        {filtered.length === 0 && restFiltered.length === 0 && !loading ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
         ) : (
-          <div className="sc-picker__grid">
-            {filtered.map((m) => {
-              const fileName = m.url.split('/').pop() ?? '';
-              const size = humanSize(m.fileSize);
-              // 流式（json+webp / meta.json）单独标记：让运营一眼分辨「渐进加载」的模型
-              const kind = m.streaming ? `流式 · ${fileName}` : fileName;
-              return (
-                <button
-                  key={m.modelId}
-                  type="button"
-                  className="sc-picker__card"
-                  title={`${m.name} · ${formatBadgeOf(m)}${size ? ` · ${size}` : ''}${m.streaming ? ' · 流式(json+webp)' : ''} · ${fileName}`}
-                  onClick={() => {
-                    onPick(m);
-                    onClose();
-                  }}
-                >
-                  <div className="sc-picker__thumb">
-                    {m.thumbnail ? (
-                      <img src={m.thumbnail} alt="" loading="lazy" />
-                    ) : (
-                      <span className="sc-picker__ph">{formatBadgeOf(m)}</span>
-                    )}
-                    <span className="sc-picker__badge">{formatBadgeOf(m)}</span>
-                    {m.streaming && <span className="sc-picker__badge sc-picker__badge--stream">流式</span>}
-                  </div>
-                  <div className="sc-picker__meta">
-                    <div className="sc-picker__name">{m.name}</div>
-                    <div className="sc-picker__file">
-                      {size ? `${size} · ` : ''}
-                      {kind}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          <>
+            {/* 合格候选（空间类）：直接选用 */}
+            {filtered.length > 0 && (
+              <div className="sc-picker__grid">
+                {filtered.map(renderCard(false))}
+              </div>
+            )}
+            {/* 非空间但关键词命中：警示 + 确认后强制选用（2026-10-01 起始终可见，不再静默隐藏） */}
+            {restFiltered.length > 0 && (
+              <div className="sc-picker__grid">
+                {restFiltered.map(renderCard(true))}
+              </div>
+            )}
+          </>
         )}
       </Spin>
     </Drawer>

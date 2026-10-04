@@ -75,6 +75,48 @@ describe('buildCruiseSampler —— 航点样条采样', () => {
     expect(s!.sampleAt(0).fov).toBeCloseTo(30, 2);
     expect(s!.sampleAt(1).fov).toBeCloseTo(70, 2);
   });
+
+  it('★ waypointU 与航点一一对应：sampleAt(waypointU[i]) 恰落在航点 i（到站停留契约，2026-10-01）', () => {
+    const wps = [wp('a', [0, 0, 0]), wp('b', [3, 0, 1]), wp('c', [6, 0, 0]), wp('d', [3, 0, -1])];
+    const open = buildCruiseSampler(cfg({ loop: false, waypoints: wps }))!;
+    // 开环：首点 u=0、末点 u=1，逐点采样位置与航点重合（误差仅来自弧长表线性插值）
+    expect(open.waypointU[0]).toBeCloseTo(0, 5);
+    expect(open.waypointU[3]).toBeCloseTo(1, 5);
+    wps.forEach((w, i) => {
+      const p = open.sampleAt(open.waypointU[i]).position;
+      expect(p.distanceTo(new THREE.Vector3(...(w.position as [number, number, number])))).toBeLessThan(0.01);
+    });
+    // 闭环：u 单调递增、首点 u=0（回绕点），采样位置同样逐点重合
+    const closed = buildCruiseSampler(cfg({ loop: true, waypoints: wps }))!;
+    expect(closed.waypointU[0]).toBeCloseTo(0, 5);
+    for (let i = 1; i < closed.waypointU.length; i += 1) {
+      expect(closed.waypointU[i]).toBeGreaterThan(closed.waypointU[i - 1]);
+      const p = closed.sampleAt(closed.waypointU[i]).position;
+      expect(p.distanceTo(new THREE.Vector3(...(wps[i].position as [number, number, number])))).toBeLessThan(0.01);
+    }
+  });
+
+  it('★ 航点处注视点+fov 精确复现作者视角（2026-10-01 角度错位回归锁）：位置/注视两条曲线形状差异大时，sampleAt(waypointU[i]) 的 target/fov 仍必须等于航点 i', () => {
+    // 故意让 target 点云与位置点云形状/弧长分布完全不同（target 全挤在一侧远方），
+    // 复现「镜头到了航点上空、朝向却按注视曲线自身弧长错位」的原始 bug。
+    const wps: CruiseWaypoint[] = [
+      { ...wp('a', [0, 0, 0], [10, 5, -20]), fov: 30 },
+      { ...wp('b', [3, 0, 1], [9, 2, -25]), fov: 60 },
+      { ...wp('c', [6, 0, 0], [12, 8, -18]), fov: 45 },
+      { ...wp('d', [3, 0, -1], [8, 1, -30]), fov: 70 },
+    ];
+    for (const loop of [false, true]) {
+      const s = buildCruiseSampler(cfg({ loop, waypoints: wps }))!;
+      wps.forEach((w, i) => {
+        const pose = s.sampleAt(s.waypointU[i]);
+        const wantTarget = new THREE.Vector3(...(w.target as [number, number, number]));
+        const wantPos = new THREE.Vector3(...(w.position as [number, number, number]));
+        expect(pose.position.distanceTo(wantPos)).toBeLessThan(0.01);
+        expect(pose.target.distanceTo(wantTarget)).toBeLessThan(0.01);   // 旧实现此处偏差巨大
+        expect(pose.fov).toBeCloseTo(w.fov as number, 1);                // fov 同步对齐
+      });
+    }
+  });
 });
 
 describe('buildCruiseTubeGeometry —— 轨迹管道几何（单一真源）', () => {

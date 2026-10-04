@@ -30,8 +30,8 @@ import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
 import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
-import { buildCruiseSampler, effectiveCruiseSpeed } from '@/utils/cruisePath';
-import { anchorWorldOf, compensatePivot } from '@/admin/modules/scene-composer/transformMath';
+import { buildCruiseSampler, effectiveCruiseSpeed, validCruiseWaypoints } from '@/utils/cruisePath';
+import { anchorWorldOf, compensatePivot, applyInstanceTransform } from '@/admin/modules/scene-composer/transformMath';
 import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
 import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真 3D 贴片层（DOM 投影层 ScenePanelLayer 保留可回退）
 import { NoteSignLayer } from './NoteSignLayer';                       // 标注展签层（A+B 混合，真 3D）
@@ -245,6 +245,9 @@ export function ShowroomPage() {
   const [cruiseLoopOverride, setCruiseLoopOverride] = useState<boolean | null>(null);
   /** ★ 速度/循环镜像到 ref：巡航 step 每帧读取，使滑块调节**实时生效且不在拖动时重启巡游** */
   const cruiseSpeedRateRef = useRef(cruiseSpeedRate);
+  /** ★ 朝向阻尼 ref（2026-10-01 体验优化）：维护上一帧相机注视点，每帧向目标 lerp
+   *   限幅角速度，消除急转弯「甩头眩晕」；每段巡航开始置 null → 首帧精确落作者视角。 */
+  const cruiseLookTargetRef = useRef<THREE.Vector3 | null>(null);
   cruiseSpeedRateRef.current = cruiseSpeedRate;
   const cruiseLoopOverrideRef = useRef(cruiseLoopOverride);
   cruiseLoopOverrideRef.current = cruiseLoopOverride;
@@ -564,6 +567,7 @@ export function ShowroomPage() {
     const st = cruiseRef.current;
     st.token += 1;                       // 取消上一轮
     const myToken = st.token;
+    cruiseLookTargetRef.current = null;  // ★ 新一段：首帧朝向精确落到起点，避免残值跳变
 
     const cruiseCfg = manifest?.cruise;
     // 轨道采样器：仅 path 模式且航点 ≥2 才可用；否则视为「未设轨道线路」
@@ -712,12 +716,39 @@ export function ShowroomPage() {
       setPlaying();
       let lastTs = performance.now();
 
-      const applyPose = (u: number) => {
+      // ★ 到站停留（2026-10-01 用户需求「镜头这里加个停留时间，最多 90 秒」）：
+      //    配了 dwellMs 的航点，镜头走到该点后**钉住停 dwellMs**，停满继续沿样条走。
+      //    停留走真实时间（不乘倍速）——作者配几秒就停几秒，不受前台变速影响。
+      //    未配置 dwellMs 的航点不停（行为与历史完全一致）。起点航点（u=0）配了停留
+      //    = 到达即停，循环重走时同样生效。dwellIdx/elapsed 是 runTrack 局部量，
+      //    每圈重建 → 闭环重走停留自然重放，无需手动复位。
+      const dwellList = validCruiseWaypoints(cruiseCfg as CruiseConfig)
+        .map((w, i) => ({
+          u: sampler!.waypointU[i] ?? 0,
+          ms: typeof w.dwellMs === 'number' && w.dwellMs > 0 ? Math.min(90_000, w.dwellMs) : 0,
+        }))
+        .filter((d) => d.ms > 0)
+        .sort((a, b) => a.u - b.u);
+      let dwellIdx = 0;
+      let dwellElapsed = 0;
+
+      const applyPose = (u: number, dtMs: number) => {
         const pose = sampler!.sampleAt(u);
         cam.position.copy(pose.position);
-        oc.target.copy(pose.target);
+        // ★ 朝向阻尼（2026-10-01 体验优化）：直接 copy target 急转弯会「甩头眩晕」。
+        //   ★ 2026-10-02 修复「小碎步/走走停停」：原固定 lerp(0.35) 在帧率波动时朝向追赶
+        //     速度不均 → 弯道顿挫、像卡顿。改为帧率无关临界阻尼 1-exp(-dt/τ)（τ=100ms），
+        //     且**不再调 oc.update()**——OrbitControls.update() 即便 enableDamping=false 仍会按
+        //     内部 spherical 重算相机位置/朝向，与巡航每帧 copy(position) 打架 = 碎步真凶。
+        //     现相机完全由样条采样器驱动：直接 cam.lookAt(注视点阻尼值)。
+        if (!cruiseLookTargetRef.current) cruiseLookTargetRef.current = pose.target.clone();
+        else {
+          const k = 1 - Math.exp(-Math.min(dtMs, 100) / 100);
+          cruiseLookTargetRef.current.lerp(pose.target, k);
+        }
+        oc.target.copy(cruiseLookTargetRef.current);
+        cam.lookAt(cruiseLookTargetRef.current);
         if (Number.isFinite(pose.fov)) { cam.fov = pose.fov; cam.updateProjectionMatrix(); }
-        oc.update();
       };
 
       const step = () => {
@@ -727,15 +758,28 @@ export function ShowroomPage() {
         lastTs = now;                                        // ★ 先更新基准 → 暂停期不计入
         if (st.phase === 'paused') { st.rafId = requestAnimationFrame(step); return; }
 
+        // ① 到站停留：命中停留点期间【完全不推进行走钟】= 轨道真正停下。
+        //    2026-10-01 修复「停满 N 秒镜头瞬移」：此前行走钟在停留帧仍被累加、
+        //    只把 u 钉住显示——停满瞬间 u 已偷偷走到 N 秒后的位置 → 跳变。
+        //    现在停留只走 dwellElapsed（真实秒数、不乘倍速），pathElapsed 冻结。
+        const dw = dwellList[dwellIdx];
+        if (dw && st.pathElapsed / totalMs >= dw.u) {
+          applyPose(dw.u, dt);
+          dwellElapsed += dt;
+          if (dwellElapsed >= dw.ms) { dwellIdx += 1; dwellElapsed = 0; }
+          st.rafId = requestAnimationFrame(step);
+          return;
+        }
+
         st.pathElapsed += dt * cruiseSpeedRateRef.current;   // ★ 每帧累加（暂停不增长 → 恢复不跳）
         const u = st.pathElapsed / totalMs;
         if (u >= 1) {
-          applyPose(1);
+          applyPose(1, dt);
           st.pathElapsed = 0;
           onDone();                                          // ★ 走完一圈 → 进入商品环绕
           return;
         }
-        applyPose(u);
+        applyPose(u, dt);
         st.rafId = requestAnimationFrame(step);
       };
       st.rafId = requestAnimationFrame(step);
@@ -889,25 +933,28 @@ export function ShowroomPage() {
    *   历史 sphericalDelta/panOffset；否则刚拖过视角的惯性残量会与路径"抢方向盘"（一走一停的顿挫）。
    *   暂停/停止时恢复原值（暂停后用户要能正常带阻尼地逛）。
    */
-  const cruiseOcRestoreRef = useRef<{ autoRotate: boolean; damping: boolean } | null>(null);
+  const cruiseOcRestoreRef = useRef<{ autoRotate: boolean; damping: boolean; enabled: boolean } | null>(null);
   useEffect(() => {
     const oc = viewerRef.current?.getOrbitControls?.();
     if (!oc) return;
     const playing = cruising && cruisePhase === 'playing';
     if (playing) {
       if (!cruiseOcRestoreRef.current) {
-        cruiseOcRestoreRef.current = { autoRotate: !!oc.autoRotate, damping: !!oc.enableDamping };
+        cruiseOcRestoreRef.current = { autoRotate: !!oc.autoRotate, damping: !!oc.enableDamping, enabled: !!oc.enabled };
       }
       try {
+        // ★ 2026-10-02 修复巡航碎步：整个巡航期彻底禁用 OrbitControls 接管相机
+        //   （enabled=false 断用户输入 + 渲染循环 update 干扰；damping=false 让残留惯性清零）。
         oc.autoRotate = false;
         oc.enableDamping = false;
+        oc.enabled = false;
         oc.update();   // 一次性吃残量（此后动画循环里的 update 成为恒等）
       } catch { /* ignore */ }
     } else {
       const prev = cruiseOcRestoreRef.current;
       if (prev) {
         cruiseOcRestoreRef.current = null;
-        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; } catch { /* ignore */ }
+        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; oc.enabled = prev.enabled; } catch { /* ignore */ }
       }
     }
     return () => {
@@ -915,7 +962,7 @@ export function ShowroomPage() {
       const prev = cruiseOcRestoreRef.current;
       if (prev) {
         cruiseOcRestoreRef.current = null;
-        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; } catch { /* ignore */ }
+        try { oc.autoRotate = prev.autoRotate; oc.enableDamping = prev.damping; oc.enabled = prev.enabled; } catch { /* ignore */ }
       }
     };
   }, [cruising, cruisePhase, ready, viewerRef]);
@@ -967,6 +1014,32 @@ export function ShowroomPage() {
   }, [selected, activeNoteId]);
 
   const room = manifest?.room ?? null;
+
+  // ★ 底模摆放 wrapper（2026-09-30）：编排器已支持移动/旋转/缩放底模（doc.room.transform），
+  //   前台必须同样应用——否则「所编即所见」被打破（编辑器转正了底模、展厅还是倒的）。
+  //   结构与编排器/商品实例同构：wrapper = 纯摆放，模型本体（含资产级校正）在内容层。
+  //   ★ 必须在遮挡壳 effect 之前声明：遮挡壳按 matrixWorld 取盒，先摆正再量盒才不错位。
+  const roomWrapperRef = useRef<THREE.Group | null>(null);
+  useEffect(() => {
+    if (!ready || !room) return;
+    const viewer = viewerRef.current;
+    const scene = viewer?.getScene();
+    const model = viewer?.getModel();
+    if (!viewer || !scene || !model) return;
+    let wrapper = roomWrapperRef.current;
+    if (!wrapper || !wrapper.parent || model.parent !== wrapper) {
+      const host = model.parent && model.parent !== wrapper ? model.parent : scene;
+      if (wrapper?.parent) wrapper.parent.remove(wrapper);
+      if (!wrapper) {
+        wrapper = new THREE.Group();
+        wrapper.name = 'showroom-room';
+        roomWrapperRef.current = wrapper;
+      }
+      host.add(wrapper);
+      wrapper.add(model);
+    }
+    applyInstanceTransform(wrapper, room.transform, null);
+  }, [ready, room, viewerRef]);
 
   // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/展签/海报/视频会"穿帮"。
   //   按底模包围盒生成隐形深度壳：墙外视角屋内内容被墙挡住，屋内视角零影响（展厅默认开）。
@@ -1082,6 +1155,7 @@ export function ShowroomPage() {
     }
     // 停掉在跑的巡航：避免两套相机驱动打架（本导出器独占相机）
     setCruising(false);
+    cruiseLookTargetRef.current = null;   // ★ 导出独占相机：重置阻尼，首帧朝向精确
     // 水印：挂相机前 → 场景图必须含相机（引擎默认不挂，无父时补挂并在收尾移除）
     let addedCamera = false;
     if (!cam.parent) { scene.add(cam); addedCamera = true; }
@@ -1108,7 +1182,6 @@ export function ShowroomPage() {
     const totalMs = sampler
       ? Math.max(4000, (sampler.length / effectiveCruiseSpeed(cruiseCfg as CruiseConfig, sampler.length)) * 1000)
       : 11000;   // 环绕一圈固定 11s（与巡航单件环绕时长同节拍）
-    const t0 = performance.now();
     let raf = 0;
 
     const finish = () => {
@@ -1132,13 +1205,45 @@ export function ShowroomPage() {
       })();
     };
 
+    // ★ 到站停留（2026-10-01）：与播放端 runTrack 同语义（停留走真实时间、不乘倍速），
+    //   成片才与预览/前台播放一致——否则导出的视频里镜头一路滑过该停的地方。
+    const dwellList = sampler
+      ? validCruiseWaypoints(cruiseCfg as CruiseConfig)
+          .map((w, i) => ({
+            u: sampler!.waypointU[i] ?? 0,
+            ms: typeof w.dwellMs === 'number' && w.dwellMs > 0 ? Math.min(90_000, w.dwellMs) : 0,
+          }))
+          .filter((d) => d.ms > 0)
+          .sort((a, b) => a.u - b.u)
+      : [];
+    let walkElapsed = 0;   // 行走钟（决定 u；停留期间不增长 = 相机钉住）
+    let dwellIdx = 0;
+    let dwellElapsed = 0;
+    let lastTs = performance.now();
+
     const step = () => {
       if (exportRef.current.token !== token) return;
-      const u = Math.min((performance.now() - t0) / totalMs, 1);
+      const now = performance.now();
+      const dt = now - lastTs;
+      lastTs = now;
+      // ★ 到站停留：命中停留点期间【不推进行走钟】（2026-10-01 修复「停满即瞬移」，
+      //    与前台 runTrack 同修：行走钟被偷偷推进 = 停满后 u 跳到 N 秒后的位置）。
+      const dw = sampler ? dwellList[dwellIdx] : undefined;
+      const dwellNow = !!dw && walkElapsed / totalMs >= dw.u;
+      if (dwellNow) {
+        dwellElapsed += dt;
+        if (dwellElapsed >= dw!.ms) { dwellIdx += 1; dwellElapsed = 0; }
+      } else {
+        walkElapsed += dt;
+      }
+      const u = dwellNow ? dw!.u : Math.min(walkElapsed / totalMs, 1);
       if (sampler) {
         const pose = sampler.sampleAt(u);
         cam.position.copy(pose.position);
-        oc.target.copy(pose.target);
+        // ★ 朝向阻尼（与播放端一致）：导出片同样平滑、不甩头
+        if (!cruiseLookTargetRef.current) cruiseLookTargetRef.current = pose.target.clone();
+        else cruiseLookTargetRef.current.lerp(pose.target, 0.35);
+        oc.target.copy(cruiseLookTargetRef.current);
         if (Number.isFinite(pose.fov)) {
           cam.fov = pose.fov as number;
           cam.updateProjectionMatrix();
@@ -1156,7 +1261,7 @@ export function ShowroomPage() {
       // ★ 进度节流（2026-09-23 质量审 P1）：只在整数百分比变化时 setState——
       //   否则导出期间整页会以 60fps 重渲染（3DGS 场景本就吃 GPU，白白抢帧）。
       setExportProgress((p) => (p === null || Math.round(p * 100) !== Math.round(u * 100) ? u : p));
-      if (u >= 1) { finish(); return; }
+      if (u >= 1 && !dwellNow) { finish(); return; }
       raf = requestAnimationFrame(step);
     };
     exportRef.current.stop = finish;

@@ -289,6 +289,8 @@ function startColorRamp(
   if (packed.numSplats !== w0) return false;   // 只读属性（防御）
   // 本层用「水位门控」取代「不透明度淡化」：真高斯从第一帧就是实色，靠数量增长浮现
   splat.opacity = 1;
+  // ★ L4 分支可见化（2026-09-29）：哪条渐现路径直接上 chips，用户/排障一眼可判
+  opts.onStage?.(`🌊 L4 路径【numSplats 水位渐现】：${w0} → ${total}（${(rampMsFor(total) / getProgressiveSpeed() / 1000).toFixed(1)}s 逐层浮现）`);
   // ★ L4 接管兜底（2026-09-27）：填充期色调若未走完（展示期短于 span），在此平滑推到 1.0，
   //   避免骨架残留暗色调在接管瞬间造成亮度断层（闭环收口，见 SkeletonLike.finishTone）。
   skeleton.finishTone?.();
@@ -427,8 +429,32 @@ export const RAMP_STEPS = 120;
  *   ★ 只改显示调度节奏：终态 `numSplats = count`（全量泼溅、原画质）。
  */
 export const FILL_WATER_HEAD = 0.1;
+/**
+ * ★ 观赏时长倍率（2026-10-04，对齐引擎栈 m15.setDuration / ?wbdur= 的用户诉求）：
+ * 「两三秒演完的 L1-L4 体现不了动态观赏价值」⇒ rampMsFor 的基准值乘此倍率。
+ * URL `?wbdurscale=<倍率>` 可指定（0.25~8）；只缩放时间轴，终态 numSplats 恒全量。
+ */
+let revealDurationScale = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('wbdurscale');
+    const v = q ? Number(q) : 1;
+    if (Number.isFinite(v) && v > 0) return Math.min(8, Math.max(0.25, v));
+  } catch { /* 非浏览器 ⇒ 默认 */ }
+  return 1;
+})();
+export function getRevealDurationScale(): number {
+  return revealDurationScale;
+}
+export function setRevealDurationScale(v: number): void {
+  if (!Number.isFinite(v) || v <= 0) return;
+  revealDurationScale = Math.min(8, Math.max(0.25, v));
+}
 export function rampMsFor(count: number): number {
-  return count >= 4_000_000 ? 9000 : count >= 1_500_000 ? 6000 : 3800;
+  // ★ 基准值 2026-10-04 复原观赏节奏（9000/6000/3800，即 2026-09-30 收紧前的原值）：
+  //   当时收紧是为解「SOG 双下载整轮拖到 13~24s」；现在时长已有倍率/引擎侧 ?wbdur=
+  //   统一调度，基准回到「逐层浮现可观赏」，快路径交给倍率压。
+  const base = count >= 4_000_000 ? 9000 : count >= 1_500_000 ? 6000 : 3800;
+  return base * revealDurationScale;
 }
 /**
  * ★ 填充后期收掉深度边缘扫描的阈值（2026-09-26 实测定标）：
@@ -1699,6 +1725,15 @@ export class SpzSkeleton implements SkeletonLike {
   /** ★ 点径定标态：baseDiag=定标用密集盒对角线，calibrated=已定标（调参后可重算） */
   private baseDiag = 0;
   private calibrated = false;
+  /**
+   * ★★ 密度上限（P1-4，2026-09-30 对齐 PLY/SOG 口径）：
+   *   SPZ 骨架按真实坐标点云顺序上屏（idxArr=null，不做体素去重），大模型时已解析点数
+   *   远超屏幕分辨率 ⇒ 全画 = 像素饱和糊成「白面」（PLY 自 09-27 场景76M 起就有这道
+   *   截断防护，SPZ 独缺）。此值 = 实际允许上屏的点数上限，由 measureCoverage 按实测
+   *   轮廓面积经 drawCapFor() 定标；0 = 尚未定标 ⇒ flush 退化为全量（同修复前行为）。
+   *   ★ 必须【定标 + 截断】两条都接上：只声明字段不接线即死字段（TS 未使用红线）。
+   */
+  private drawCap = 0;
 
   constructor(num: number, fractionalBits: number) {
     this.num = num;
@@ -1754,6 +1789,11 @@ export class SpzSkeleton implements SkeletonLike {
       availableCount: this.num,
     });
     if (audit) {
+      // ★★ P1-4 密度锚定标（与 PointCloudSkeleton.measureCoverage 同口径）：
+      //   必须【单调 max】保序——上限收紧会让画出点变少、测得轮廓变小、上限更紧，
+      //   PLY 侧踩过的「反馈死循环」不得在 SPZ 重演；填充期轮廓只随铺开增长 ⇒ max 物理正确。
+      this.drawCap = Math.max(this.drawCap, drawCapFor(audit.silPx));
+      this.flush();                       // 定标后立即按新上限重画
       (window as unknown as { __wbCov?: unknown }).__wbCov = {
         kind: 'spz', skelCov: +audit.skelCov.toFixed(4), pixCov: +audit.pixCov.toFixed(4),
         silPx: audit.silPx, dotPx: +audit.dotPx.toFixed(2), drawnPts: audit.drawnPts,
@@ -1891,7 +1931,10 @@ export class SpzSkeleton implements SkeletonLike {
     (geom.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     const colAttr = geom.getAttribute('color') as THREE.BufferAttribute | undefined;
     if (colAttr) colAttr.needsUpdate = true;
-    geom.setDrawRange(0, this.parsed);
+    // ★★ P1-4 密度截断（见 drawCap 字段注释）：此前无条件 `setDrawRange(0, parsed)`
+    //   画出**全部**已解析点 ⇒ 大模型 SPZ 糊白面。drawCap=0（未定标）退化为原行为，零破坏。
+    const drawCount = this.drawCap > 0 ? Math.min(this.drawCap, this.parsed) : this.parsed;
+    geom.setDrawRange(0, drawCount);
   }
 
   fadeOutAndDispose(splat: { opacity: number }, durationMs = 2200): void {
@@ -1949,6 +1992,15 @@ export interface ProgressiveLoadOptions {
    * 未传则行为不变（编辑器等长生命周期调用方零破坏）。
    */
   signal?: AbortSignal;
+  /**
+   * ★★ iframe 四层预览模式（2026-09-29，与 Showcase iframe 引擎协作）：
+   * - true：剪影→薄膜→写实填充→纹理浮现 前三层跑完后**保留粒子骨架不淡出、不建最终
+   *   SplatMesh**（最终模型由 viewer26 引擎独立渲染），由调用方在 iframe 首帧
+   *   （viewer:first-frame）时交叉淡出交棒。与 Spark 同内核同编排，仅末段收口不同。
+   * - undefined/false：走原第四层（色彩高斯填充 + 交叉淡化）并构建最终 SplatMesh，
+   *   供 Spark 等自带渲染能力的引擎使用。
+   */
+  previewOnly?: boolean;
 }
 
 /** abort 检查：已中止则抛 AbortError（调用方 catch 负责清理骨架/泼溅） */
@@ -1958,7 +2010,8 @@ export function throwIfAborted(signal?: AbortSignal): void {
 
 /** 渐进加载结果 */
 export interface ProgressiveLoadResult {
-  model: SplatMeshLike;
+  /** previewOnly 模式返回 null（不建最终 SplatMesh，骨架由调用方持有交棒） */
+  model: SplatMeshLike | null;
   /** 骨架是否参与过本次加载（false = 体积小/布局解析失败，走整包） */
   skeletonUsed: boolean;
 }
@@ -2388,7 +2441,7 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       throwIfAborted(opts.signal);
       const { done, value } = await reader.read();
       if (value) {
-        chunks.push(value);
+        if (!opts.previewOnly) chunks.push(value);   // ★ previewOnly 免存整份文件（骨架增量直接用 value）
         received += value.length;
         headBuf = concatU8(headBuf, value);
         if (total > 0) opts.onProgress?.(Math.round((received / total) * 100));
@@ -2539,7 +2592,7 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       throwIfAborted(opts.signal);
       const { done, value } = await reader.read();
       if (value) {
-        chunks.push(value);
+        if (!opts.previewOnly) chunks.push(value);   // ★ previewOnly 免存整份文件（省一份内存拷贝）
         received += value.length;
         if (total > 0) {
           dlPct = (received / total) * 100;
@@ -2564,7 +2617,9 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     //   内存：预构建期间骨架+泼溅共存——与原 L4 ramp 期间的共存窗口等量，只是前移。
     const buildT0 = performance.now();
     let splatDoneAt = -1;
-    const splatPromise = (async (): Promise<SplatMeshLike> => {
+    // ★ previewOnly（iframe 四层预览）不预构建 SplatMesh：最终模型由 viewer26 渲染，
+    //   构建数百 MB 级 PackedSplats 纯属浪费显存/CPU；chunks 累积也一并跳过（省整份文件拷贝）。
+    const splatPromise: Promise<SplatMeshLike> | null = opts.previewOnly ? null : (async (): Promise<SplatMeshLike> => {
       const bytesAll = concatU8All(chunks);
       let s = new (await getSplatMeshCtor())({
         fileBytes: bytesAll.buffer,
@@ -2586,8 +2641,8 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       }
       return s;
     })();
-    splatPromise.then(() => { splatDoneAt = performance.now(); }, () => { });
-    splatPromise.catch(() => { });   // 防 unhandled rejection；错误在下方 await 处原样重抛
+    splatPromise?.then(() => { splatDoneAt = performance.now(); }, () => { });
+    splatPromise?.catch(() => { });   // 防 unhandled rejection；错误在下方 await 处原样重抛
     // ★★ 第三层「纹理浮现」（2026-09-26 四层定稿）：填充完成后**先收细颗粒让表面纹理浮现**，
     //   再交棒给真高斯泼溅。此前 PLY 路径「填充完 → 直接进泼溅」，中间缺一个可感知事件，
     //   过程感只有两步；现在骨架仍在屏（泼溅尚未构建），这一层是纯骨架动画 → 效果明确可见。
@@ -2635,10 +2690,17 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
       opts.onStage?.('✅ 纹理完成 → 真高斯泼溅接续');
     }
     throwIfAborted(opts.signal);
+    // ★★ iframe 四层预览模式（previewOnly）：剪影→薄膜→写实填充→纹理浮现 前三层跑完后
+    //   保留粒子骨架不淡出、不建最终 SplatMesh（最终模型由 viewer26 引擎独立渲染），交棒时机
+    //   由调用方在 iframe 首帧（viewer:first-frame）时交叉淡出。与 Spark 同内核同编排，仅末段收口不同。
+    if (opts.previewOnly) {
+      opts.onStage?.('🔆 四层预览就绪：粒子留屏，等待引擎首帧交棒…');
+      return { model: null, skeletonUsed: !!skeleton };
+    }
     // ★ 预构建未就绪才提示（并行化后大概率已就绪；此提示出现 = 解码确实还需时间）
     if (splatDoneAt < 0) opts.onStage?.('⏳ 真高斯泼溅构建中（全量解码 + 打包）…');
     const awaitStart = performance.now();
-    const splat = await splatPromise;
+    const splat = await splatPromise!;   // previewOnly 已在上方早返回，此处必非空
     const buildMs = Math.round((splatDoneAt > 0 ? splatDoneAt : performance.now()) - buildT0);
     const overlapped = splatDoneAt > 0 && splatDoneAt <= awaitStart;
     opts.onStage?.(`⚡ 真高斯泼溅就绪（构建 ${buildMs}ms${overlapped ? ' · 与填充并行，零等待续接' : ''}）`);
@@ -2651,10 +2713,13 @@ export async function loadGaussianProgressive(url: string, opts: ProgressiveLoad
     if (skeleton) {
       if (readSplatCount(splat) === 0) {
         console.warn('⚠️ 泼溅仍为 0 点：保留骨架点云显示（不淡出、不黑屏）');
+        opts.onStage?.('⚠️ L4 路径【0 点守卫】：泼溅解码为 0，保留骨架不淡出');
       } else if (startColorRamp(splat, skeleton, readSplatCount(splat), opts)) {
         opts.onSkeleton?.(null);   // 通知调用方清除引用（移除由本层的 ramp 完成）
       } else {
         console.warn('⚠️ numSplats 门控不可用 → 回退交叉淡化（无第四层渐现）');
+        // ★ 回退分支也上 chips（此前只在 console，用户看不到走了哪条路）
+        opts.onStage?.('⚠️ L4 路径【回退交叉淡化】：numSplats 门控不可写（无逐层渐现，2.2s 淡化）');
         skeleton.fadeOutAndDispose(splat);
         opts.onSkeleton?.(null);
       }
@@ -2684,11 +2749,47 @@ export const concatU8All = (chunks: Uint8Array[]): Uint8Array => {
 };
 
 /**
+ * ★★ 2026-10-01 P1 加固：自打包兜底只对「真 32B 定长 .splat」成立。
+ *   旧实现无条件把 bytes 当 32B 记录解释——若 Spark 解码 0 点的真是 .spz(gzip+NGSP)/.ply/.sog(ZIP)，
+ *   这里会把**压缩流/头部字节**解成满屏垃圾几何且无任何告警（与 viewer26 侧 m14-wb-order
+ *   2026-10-01 修的「.spz 误列 32B 白名单」是同一类缺陷，见 MEMORY §0.10）。
+ *   ⇒ 双重把关：① 容器魔数显式拒绝（gzip/zlib/ZIP/PLY/NGSP）② 首记录必须是有限 f32
+ *     （.splat 首字段 = 3×f32 位置；gzip 头字节当 f32 读出来必是巨值/NaN）。
+ *   拒绝时返回 null 并留痕告警——宁可如实报错，绝不静默产出垃圾几何。
+ */
+function looksLikeSplat32(bytes: Uint8Array): boolean {
+  if (bytes.length < 32) return false;
+  const b0 = bytes[0], b1 = bytes[1], b2 = bytes[2], b3 = bytes[3];
+  // ① 容器魔数：这些格式**绝不可**按 32B 定长切（压缩流是比特流，不是块流）
+  if (b0 === 0x1f && b1 === 0x8b) return false;                                   // gzip（.spz 原文件）
+  if (b0 === 0x78 && (b1 === 0x01 || b1 === 0x5e || b1 === 0x9c || b1 === 0xda)) return false; // zlib
+  if (b0 === 0x50 && b1 === 0x4b) return false;                                   // ZIP（.sog）
+  if (b0 === 0x4e && b1 === 0x47 && b2 === 0x53 && b3 === 0x50) return false;     // NGSP（.spz 解压后）
+  if (b0 === 0x70 && b1 === 0x6c && b2 === 0x79) return false;                    // "ply"（PLY 文本头）
+  // ② 内容合理性：.splat 首记录 = 3×f32 位置 + 3×f32 线性缩放，必须有限且缩放为正
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < 6; i += 1) {
+    const v = dv.getFloat32(i * 4, true);
+    if (!Number.isFinite(v) || Math.abs(v) > 1e7) return false;   // gzip 头当 f32 = 巨值/NaN
+  }
+  const s0 = dv.getFloat32(12, true), s1 = dv.getFloat32(16, true), s2 = dv.getFloat32(20, true);
+  if (!(s0 > 0 && s1 > 0 && s2 > 0)) return false;                // 线性缩放必须为正
+  return true;
+}
+
+/**
  * .splat 32B 记录自打包兜底（2026-09-24）：Spark 解码异常时，用与骨架同一份字节
  * 直接构建 PackedSplats——布局 = 3×f32 位置 + 3×f32 线性缩放 + 4×u8 四元数(±128 编码)
  * + 4×u8 RGBA。不经过 spark wasm 解码器，版本免疫。
+ * ★★ 2026-10-01 加固：入口先过 looksLikeSplat32，非 32B 定长格式一律拒绝并留痕。
  */
 async function packSplatsFromBytes(bytes: Uint8Array): Promise<SplatMeshLike | null> {
+  if (!looksLikeSplat32(bytes)) {
+    console.warn('⚠️ 32B 自打包兜底拒绝：字节不是 .splat 定长布局（gzip/zlib/ZIP/PLY/NGSP 容器）'
+      + ' head=0x' + bytes[0]?.toString(16) + ' 0x' + bytes[1]?.toString(16)
+      + ' ⇒ 兜底放弃，如实报错（不再静默产出垃圾几何）');
+    return null;
+  }
   const n = Math.floor(bytes.length / 32);
   if (n <= 0) return null;
   const spark = await import('@sparkjsdev/spark');

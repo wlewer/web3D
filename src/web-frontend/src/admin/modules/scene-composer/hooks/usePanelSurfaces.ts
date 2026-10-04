@@ -16,6 +16,7 @@ import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { PanelSurfaceRenderer, type PanelComponent } from '@/showroom/panelSurfaceRenderer';
+import { useVideoScrub } from '@/showroom/useVideoScrub';
 import { panelNormalOfYaw, panelWorldAnchor, type SceneInstance, type ScenePanel } from '../types';
 
 /** 编辑器缺省面板宽度（米）：size.w 非法时的兜底（≈24 寸屏，与原型 0.66m 同档） */
@@ -41,6 +42,17 @@ export interface UsePanelSurfacesOptions {
   instances: SceneInstance[];
   /** ★ 看板距离剔除阈值（米；0=不剔除）——场景数据 `doc.panelCullM`，编辑器/展厅同源 */
   cullM?: number;
+  /**
+   * ★ 画布容器（2026-10-01 可选）：提供后启用「视频屏 hover 进度条」——
+   *   指针悬停在视频贴片上时渲染层画出进度条（所见即所得）。
+   */
+  containerRef?: React.RefObject<HTMLElement | null>;
+  /**
+   * ★ 视频进度条可拖拽（2026-10-01 用户定稿「进度条显示了那就是进度条拖拽可执行」）：
+   *   指针按在进度条热区 → 进入拖拽 seek（capture 阶段拦截，先于选中/Gizmo/画布点选），
+   *   热区外行为零变化。编辑器视频是首帧预览，拖拽验证的是交互链路；真实可拖在展厅。
+   */
+  enableVideoScrub?: boolean;
 }
 
 /** 拾取接口：画布 select 模式优先拾取面板（真 3D 贴片可能挡在商品前） */
@@ -54,7 +66,7 @@ export interface PanelSurfacePickApi {
  * 挂载数据面板真 3D 渲染（编辑器画布），并暴露拾取接口供画布点选面板。
  * 面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
  */
-export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM }: UsePanelSurfacesOptions): PanelSurfacePickApi {
+export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, containerRef, enableVideoScrub }: UsePanelSurfacesOptions): PanelSurfacePickApi {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   /** 每面板的同步签名：structural=结构（尺寸/组件/标题/字段），anchor=世界锚点 */
   const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
@@ -131,17 +143,17 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM }:
           anchor: new THREE.Vector3(...worldAnchor),
           text: p.text,
           mediaUrl: mediaUrl || undefined,
-          // ★ 视频懒媒体：编辑器不建 <video>/不解码/不自动播放（多面板不吃性能），
-          //   只画「编辑态」占位；图片仍真实加载（海报所见即所得）。
-          lazyMedia: p.component === 'video',
-          // ★ 视频声音模式（muted/near/always）：随场景数据透传（编辑器不播放，仅存储）
+          // ★ 视频编辑器也真实播放（2026-10-01 用户反馈「预览巡航时视频怎么停了」）：
+          //   原 lazyMedia 定格首帧被用户误读为坏；现与展厅同策略——渲染层的
+          //   videoPlayDist 距离门限内真播（近处看到动态、远处定格不解码），
+          //   所见即所得且不吃性能（多屏同帧解码已被门限压制）。
           audioMode: p.audioMode,
           instanceId: p.instanceId ?? undefined,
         });
         // 编辑态示意视图：字段标签 + 占位值（真实取数归展厅层，这里只做所见即所得）
         renderer.updateFrame(p.id, {
           state: 'live',
-          stateText: p.component === 'video' ? '首帧预览 · 发布后自动播放' : '编辑态',
+          stateText: p.component === 'video' ? '近场自动播放 · 走近即开播' : '编辑态',
           values: fieldLabels.map((label) => ({ label, value: '—' })),
         });
         sigRef.current.set(p.id, { structural, anchor: anchorKey });
@@ -180,6 +192,18 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM }:
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   }, [ready, viewerRef]);
+
+  // ★ 视频屏 hover 进度条 + 拖拽 seek（2026-10-01 抽离到 useVideoScrub，编辑器/展厅共用）：
+  //   命中条带热区 capture 阶段拦截，先于选中/Gizmo，避免与 XYZ 移动冲突；热区外零变化。
+  useVideoScrub({
+    ready,
+    containerRef,
+    viewerRef,
+    rendererRef,
+    // ★ 严格等价原语义：未显式开启（undefined/false）即禁用拖拽，仅 true 启用
+    //   （Hook 内 enabled 默认 true，必须这里把 undefined 归一成 false，否则会误启用）
+    enabled: enableVideoScrub === true,
+  });
 
   // 画布拾取（select 模式优先于实例拾取）：引用稳定，无重渲染负担
   const pickPanel = useCallback(

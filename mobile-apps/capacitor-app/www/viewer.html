@@ -6,11 +6,12 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
 <link rel="stylesheet" href="./index.css?v=20260811d">
+
     <!-- 统一配置入口（模型 snapshot 在线同步需要 AppConfig.modelUrl/resolveUrl） -->
     <script src="./app-config.js"></script>
     <script src="./db-sqlite.js?v=20260811e"></script>
     <!-- 首屏骨架 / 移动端体验补丁：defer 保证 DOM 解析后、模块执行前插入占位，避免白屏 -->
-    <script defer src="./custom-patches.js?v=20260811d"></script>
+    <script defer src="./custom-patches.js?v=20261003b"></script>
         <script type="module">
             const createImage = (url) => {
                 const img = new Image();
@@ -26,7 +27,16 @@
             const settingsUrl = url.searchParams.has('settings') ? url.searchParams.get('settings') : './settings.json';
             const contentUrl = url.searchParams.has('content') ? url.searchParams.get('content') : './models/burger.ply';
 
-            const renderer = url.searchParams.has('webgl') ? 'webgl' : 'webgpu';
+            // ★★ 默认值必须是 webgl（2026-10-02 对齐源端 backend/static/supersplat-viewer26/index.html:58）
+            //   本引擎有两条互不相通的 gsplat 渲染路径：
+            //     WebGL2 ──► GSplatQuadRenderer  ──► GLSL  ──► ✅ m13~m18 注入生效（四层渐进可用）
+            //     WebGPU ──► GSplatHybridRenderer ──► WGSL(gsplatHybridVS) ──► ❌ 零接管
+            //   只要 WebView 存在 navigator.gpu 就自动掉进 WGSL 分支 ⇒ 整条四层微尘链路
+            //   **静默失效**，画面看起来"加载了但观感不对"，极易误判成参数没调好。
+            //   旧写法 has('webgl')?'webgl':'webgpu' 把未加参的默认情况判给了 webgpu，
+            //   等于手机端每一次打开都走失效路径（详见 m19-wb-path.js 头部说明）。
+            //   ⇒ 反转：显式加 ?webgpu 才走 WebGPU；默认/排查用 ?webgl 一律走 WebGL2。
+            const renderer = url.searchParams.has('webgpu') ? 'webgpu' : 'webgl';
 
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
@@ -36,6 +46,9 @@
                 skyboxUrl,
                 collisionUrl,
                 contentUrl,
+                // 2026-10-03：曾改为复用 __wbModelPrefetch 预取 Promise；实测证伪（模型本就与 JS
+                //   并行并行，预取零收益反增复杂度）已回退原样。主体下载无论何时发起，都会经过
+                //   custom-patches.js 的 fetch 覆写写 IndexedDB ⇒ 全程仅 1 次网络请求。
                 contents: fetch(contentUrl),
                 noui: url.searchParams.has('noui'),
                 noanim: url.searchParams.has('noanim'),
@@ -77,6 +90,58 @@
         backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,0.4);
       }
       .back-fab:active { transform: scale(0.95); }
+    </style>
+
+    <!--
+      ── 移动端手势（2026-10-03）──────────────────────────────────────────────
+      【先说结论：canvas 的 touch-action 并不需要在这里写】
+        index.css 第 5~9 行已有全局守卫：  `* { margin:0; padding:0; touch-action: none; }`
+        A/B 对照取证已证实：即使完全不加载本 style，canvas 的 computed touch-action
+        仍是 none（详见 scripts/_verify-mobile-touch.mjs 对照组）。
+        ⇒ 在这里再写一遍只会制造**第二份事实**（改一处忘另一处），违反项目红线。
+        ⇒ 正确做法是**监测而非重复**：运行时治理会定期读 computed 值，
+           一旦发现不是 none 就 console.warn + `__wbPerfQ.touchGuard='lost'`。
+           这种回归在桌面 headless 上完全看不出来（鼠标不受 touch-action 约束），
+           所以必须留痕，不能只靠 CSS 静止地"应该没问题"。
+
+      【本 style 唯一职责：overscroll-behavior】
+        这是 A/B 对照中**确实缺失**的一项（对照组测出 auto）。它与 touch-action 是两回事：
+        管的是"滚到边界后要不要把滚动传给父级/触发下拉刷新"。
+        放在 html,body 上是安全的——不阻止自身滚动，只掐掉橡皮筋与下拉刷新。
+      ─────────────────────────────────────────────────────────────────────────
+    -->
+    <!--
+      ── 引擎原生封面 #poster 的"透明墙"（2026-10-03）────────────────────────
+      viewer.html:127 原本写死：
+          <div id="poster" style="display:none !important; visibility:hidden !important;">
+      设计意图写得明明白白（见 :898 注释）：手机端**用自己的全屏封面 #loadPoster 替代**
+      引擎自带的简陋加载条 ⇒ #poster 理应彻底退出舞台。
+
+      但实测发现**引擎在运行期会把它改回去**：
+          elementsFromPoint(195,420) 命中栈：
+            #0 <DIV id="poster" class="revealed">  display=block op=1 pointer-events=auto 全屏
+            #1 <CANVAS id="application-canvas">
+      它看不见（内部没有视觉内容），却是 z-index 上压在 canvas 之前的**透明墙**：
+      所有手指事件的 target 都是 #poster，而引擎的相机控制器监听在 canvas 上
+      ⇒ **一个 pointerdown 都收不到 ⇒ 真机上怎么搓模型都不动**。
+      桌面用鼠标同样会中，但历史上没发现，是因为它不产生任何报错、也不影响截图观感。
+
+      这里用 CSS 做首帧前的兜底；运行时另有 MutationObserver 持久校正（见治理模块），
+      因为单靠 CSS 挡不住 JS 反复改 style/class。
+      逃生开关：?wbposter=0（供 A/B 取证对照）。
+      ─────────────────────────────────────────────────────────────────────────
+    -->
+    <style id="wbPosterGuard">
+      #poster {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    </style>
+    <style id="wbTouchGuard">
+      html, body {
+        overscroll-behavior: none;
+      }
     </style>
     </head>
     <body>
@@ -774,8 +839,11 @@
         <script>
         (function () {
           var url = new URL(location.href);
-          var isWebgl = url.searchParams.has('webgl');
           var isLocal = url.searchParams.has('local');
+          // ★ 2026-10-02：跟随上方默认值反转。看门狗的含义彻底变了——
+          //   旧语义「没加 ?webgl 就有风险」在默认已是 webgl 后不再成立；
+          //   现在只有**显式**要求 WebGPU 的人才可能在 WGSL 分支上黑屏，才需要兜底。
+          var isWebgpu = url.searchParams.has('webgpu');
 
           // 1) 本地预览模式：拦截「‹ 模型库」返回按钮，改为关闭父页 iframe 预览层
           if (isLocal) {
@@ -788,17 +856,25 @@
             }
           }
 
-          // 2) 渲染看门狗：若 18s 内模型仍未首帧就绪（非 webgl 时可能是 WebGPU 不兼容导致黑屏），
-          //    自动以 WebGL 渲染器重载本页，彻底规避“渲染不出模型”类问题。
-          if (!isWebgl) {
+          // 2) 渲染看门狗：**仅在显式 ?webgpu 时启用**（默认已是 WebGL2，本来就不需要兜底）。
+          //    不再具备兜底条件却仍启用，会在 SOG/SPZ 流式慢加载（常 >18s，见下方 28s 兜底说明）
+          //    时把正在初始化的页面 reload 掉 ⇒ 用户体验是"加载一半又从头开始"，直接破坏衔接。
+          //
+          //    ★★ 判据必须是「引擎真的渲染出模型」，不能用 canvas 尺寸：
+          //       旧判据 web3d:model-ready 由下方 postMessage 桥接段的 `c.width>1 && c.height>1`
+          //       触发 —— 那**只证明画布被创建**（首轮询 600ms 就满足），与模型有没有出图毫无关系。
+          //       后果有两面：WebGPU 黑屏时它认为"已就绪" ⇒ 保护形同虚设；
+          //       而真有慢场景时，它又可能在模型还没出图前就抢跑重载。
+          //       ⇒ 改听 web3d:model-rendered（由 onModelActuallyRendered 派发，真·出图信号）。
+          if (isWebgpu) {
             var fired = false;
-            window.addEventListener('web3d:model-ready', function () { fired = true; });
+            window.addEventListener('web3d:model-rendered', function () { fired = true; });
             setTimeout(function () {
               if (fired) return;
               fired = true;
               try {
                 var u = new URL(location.href);
-                u.searchParams.set('webgl', '1');
+                u.searchParams.delete('webgpu');   // 回落到默认 WebGL2 路径（而非叠加 ?webgl）
                 location.replace(u.toString());
               } catch (e) {}
             }, 18000);
@@ -1163,6 +1239,16 @@
               const progressBar = document.getElementById('loadPosterProgress');
               if (!posterEl) return;
 
+              // ★ L0 守卫：模型已出图之后（海报层已收尾，或正在淡出），
+              //   不允许再被"迟到的数据"重新拉回来 —— 本函数会被 SQLite 水合 / 后端快照
+              //   两处异步重调来补海报图，若不拦，封面会在已渲染好的画面上复辟，
+              //   而此时 L0 watcher 已经退出 ⇒ **再也没有人揭盖子**。这是个硬性回归点。
+              if (_posterHidden || _posterDissolving) {
+                console.log('[showLoadPoster] 已过出图节点(_posterHidden=' + !!_posterHidden +
+                            ', dissolving=' + !!_posterDissolving + ')，忽略本次重入');
+                return;
+              }
+
               // 记录显示起始时间（用于最短显示时间计算）
               _posterShowTime = Date.now();
               _hideScheduled = false;
@@ -1261,7 +1347,98 @@
             //    确认画布上有模型内容，再加 rAF 只会凭空增加 50-100ms 的"卡住"感）
             if (posterEl) posterEl.classList.add('hidden');
           }
+
+          // ════════════════════════════════════════════════════════════════
+          // ★★ L0 海报层：把海报接进四层时间轴（2026-10-02 无缝衔接改造）
+          // ════════════════════════════════════════════════════════════════
+          // 【症状】从画廊海报卡片点进 viewer，海报会在某一瞬间整块消失、露出一个还很空的画面。
+          //
+          // 【根因】海报退场挂在 viewer:first-frame ⇒ onModelActuallyRendered ⇒ instant display:none。
+          //   但 first-frame 只代表"第一批像素落地"，此刻四层才刚进 L1：画面上只有极稀疏的微尘，
+          //   远不是海报那种"完整模型"。⇒ 满屏海报 → 近乎空白，是一刀切的**视觉断崖**。
+          //   （进度条虽走到 100%，但它衡量的是"加载"，不是"画面密度"，两者不同步。）
+          //
+          // 【原理】海报不该是"加载占位"，它是四层的 **L0 层**，必须跟同一条显形时间轴退场。
+          //   驱动量 = window.__wbPhase.revealK（m15-wb-skeleton 每帧写出的显形水位）。
+          //   ★ 量纲注意：__wbPhase.revealK 是**归一化 0→1**；而 shader 里的 uRevealK 是
+          //     0→count 的绝对数量。两者同名不同义，这里只能用前者。
+          //
+          // 【为什么 opacity 不直接等于 f(revealK)】m18-wb-adaptive 会按实际加载时长 fastForward，
+          //   revealK 可能**跳变**（例如从 0.2 一下冲到 1.0）。若 opacity 跟着它跳，淡出依旧是硬切。
+          //   ⇒ 采用「水位触发 + 固定时长平滑」：到达阈值才起跑，起跑后按固定时长匀速蚕食，
+          //     与实际水位解耦，保证观感一定连续。
+          var _posterDissolving = false;   // 已进入淡出流程（此后不再重复调度）
+          var _L0_START = 0.30;            // 显形水位到此才让位：约"骨架铺出轮廓"的密度
+          var _L0_DUR_MS = 900;            // 固定平滑时长
+          var _L0_TIMEOUT_MS = 15000;      // ★ 绝对兜底：水位迟迟不到也要揭封面
+
+          function runPosterDissolve(hitK) {
+            if (_posterHidden || _posterDissolving) return;
+            _posterDissolving = true;
+            var p = document.getElementById('loadPoster');
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+            var bar = document.getElementById('loadPosterProgress');
+            if (bar) try { bar.style.setProperty('width', '100%', 'important'); } catch (e) { bar.style.width = '100%'; }
+            updateProgressPct(100);
+            if (!p) { _posterHidden = true; return; }
+
+            // 起跑时水位已远超阈值 ⇒ 被 fastForward 压缩过，缩短淡出，免得海报"赖着不走"
+            var dur = (hitK >= 0.75) ? 260 : _L0_DUR_MS;
+
+            try {
+              // inline transition 覆盖 .load-poster 的 transition:none；本阶段只动 opacity，
+              // **绝不加 .hidden**（它是 display:none !important，会瞬间掐掉淡出）。
+              p.style.transition = 'opacity ' + dur + 'ms ease-out';
+              p.style.opacity = '1';
+              void p.offsetWidth;            // 强制 reflow，让起始值真正生效，否则可能一次跳到 0
+              p.style.opacity = '0';
+            } catch (e) { /* 老 WebView 不支持亦无害，下面的兜底会把盖子揭开 */ }
+
+            setTimeout(function () {
+              try {
+                p.classList.add('hidden');   // 淡出结束才移除占位层，避免透明层挡触摸
+                p.style.transition = '';
+                p.style.opacity = '';
+              } catch (e) {}
+              _posterHidden = true;
+            }, dur + 60);
+          }
+
+          function startPosterDissolveWatcher() {
+            var waited = 0, TICK = 100;
+            var iv = setInterval(function () {
+              waited += TICK;
+              if (_posterHidden || _posterDissolving) { clearInterval(iv); return; }
+
+              // ★ 兜底优先：永远不允许封面把画面堵死（历史上出过"卡 93% 且封面不揭"的事故）
+              if (waited >= _L0_TIMEOUT_MS) {
+                clearInterval(iv);
+                console.warn('[Viewer] L0 兜底：显形水位未达标（waited=' + waited + 'ms）→ 强制揭封面');
+                runPosterDissolve(1);
+                return;
+              }
+
+              // ★ 降级：连 __wbPhase 都没有 ⇒ 四层模块不在场（挂载失败 / __wbM14 关闭），
+              //   此处完全不介入，交给原有的 first-frame / 停滞检测 / 28s 兜底那套逻辑。
+              var ph = window.__wbPhase;
+              // ★★ 关键陷阱：__wbPhase **一旦存在就带着 revealK=1 的初值**（m15 模块加载即刻
+              //   写入 { revealK:1, phase:'off' }，见 m15-wb-skeleton.js 初始化行），
+              //   而那会儿 driver 根本还没跑。若只看 revealK>=阈值，就会在四层尚未启动时
+              //   误判成"显形已满" ⇒ 海报立刻快淡出 ⇒ **断崖原封不动地重现**。
+              //   ⇒ 必须以 phase !== 'off' 作为"四层真的在推进"的前提，和 revalK 才算数。
+              if (!ph || ph.phase === 'off' || typeof ph.revealK !== 'number') return;
+
+              if (ph.revealK >= _L0_START) {
+                clearInterval(iv);
+                console.log('[Viewer] ★ 海报 L0 淡出：revealK=' + ph.revealK.toFixed(3) +
+                            '（phase=' + ph.phase + '）');
+                runPosterDissolve(ph.revealK);
+              }
+            }, TICK);
+          }
+
           showLoadPoster();
+          startPosterDissolveWatcher();
           // ★ 后端快照已在 main() 前预取（DOMContentLoaded 阶段），此处不再重复请求
           //   保留 fetchBackendSnapshot 函数体以备手动调用，但不再自动触发
           // if (CFG && CFG.ready) CFG.ready.then(fetchBackendSnapshot); // 已移至 main() 前
@@ -1286,7 +1463,28 @@
           var _loadFailureHandled = false;
 
           function onModelActuallyRendered() {
+            // ★★ 真·出图信号：派发给上方 WebGPU 看门狗。
+            //    取代 web3d:model-ready —— 后者基于 canvas.width>1，只是"画布被创建"的**假判据**。
+            try { window.dispatchEvent(new Event('web3d:model-rendered')); } catch (e) {}
+
             if (_posterHidden) return;
+
+            // ★ L0 改造：四层模块在场时，海报退场交给 runPosterDissolve 按显形水位蚕食淡出。
+            //   此处若照旧 instant display:none，就会重演「满屏海报 → 稀疏微尘」的视觉断崖。
+            //   放心：startPosterDissolveWatcher 带 15s 兜底，四层卡住也一定揭封面，
+            //   不会重蹈当年「poster 永远盖着画面」那次事故。
+            //   ★ 判定必须与 startPosterDissolveWatcher 里的完全一致：
+            //     __wbPhase 存在就带 revealK=1 的初值（phase='off'，driver 未跑），
+            //     只判 __wbPhase 存在会把「四层根本没启动」也当成「渐进已在进行」，
+            //     于此处 return 之后 watcher 又因 phase='off' 不动 ⇒ **两边都撒手**，
+            //     海报再也无人揭。⇒ 同样要求 phase !== 'off'。
+            var _ph = window.__wbPhase;
+            if (_ph && _ph.phase !== 'off' && !_posterDissolving) {
+              console.log('[Viewer] 首帧已出但四层渐进在场（phase=' + _ph.phase +
+                          ', revealK=' + (_ph.revealK || 0) + '）→ 海报退场交 L0 时间轴');
+              return;
+            }
+
             _posterHidden = true;
 
             // ★ 如果之前因兜底显示了错误，清除错误态（引擎最终成功了）
@@ -1761,6 +1959,399 @@
             applyCameraState(viewer, rec.camera);
           }
           setTimeout(tryRestore, 2000);
+        })();
+        </script>
+
+        <!-- ═══════════════════════════════════════════════════════════════════════
+             手机端运行时治理（Mobile Runtime Guard）· 2026-10-02
+             ───────────────────────────────────────────────────────────────────────
+             为什么单独一个 script 块、且放在最后：
+               这三件事都属于「运行时兜底/调优」，与主业务（海报、截图、相机同步）无耦合，
+               独立成块才能保证：加错不影响主流程、出问题能整块 ?wbguard=0 关掉逃生。
+
+             【本模块要解决的实测事实，勿凭直觉改动，改前请重新取证】
+               1) 引擎 canvas 定尺链路（mods/m12-entry.js:158~180）：
+                      maxPixelDim = platform.mobile ? 1080 : 2160
+                      ratio       = min(maxPixelDim / min(screen.w, screen.h), dpr)
+                      deviceSize  = clientSize * ratio            // iPhone 视口 ⇒ 1080
+                      apply()     : w = ceil(deviceSize * (performanceMode ? 0.5 : 1.0))
+                  ⇒ iPhone(390×844, dpr3) 实测 **canvas 仅 540×1169**，而该屏吃满应是 1170px。
+                  性能模式把 iTerm 的一半砍掉 ⇒ L4 终态的「微尘颗粒」在手机上根本看不清。
+
+               2) performanceMode 默认取自 mods/m12-entry.js:357 —— `platform.mobile`，
+                  而 platform.mobile 判定是 ["android","ios"].includes(平台名)。
+                  ⇒ 手机端**出厂即半分辨率**，且 localStorage 无值时永远如此。
+
+               3) 想提分辨率有三条路，已逐条实测（scripts/_probe-perfmode.mjs）：
+                    ① 覆写 window.devicePixelRatio —— ❌ 不行。ratio 已被 maxPixelDim 封顶，
+                       再乘 0.5 之后**仍然是 540**，放大 dpr 无处使力。
+                    ② 点 UI 的 #performanceModeRow —— ✅ 可行，实测 540 → 1080（像素量 4×）。
+                       该行 m03-ui.js:1258 绑定了 click ⇒ 改 state 并派发 performanceMode:changed，
+                       apply() 在 framerender 每帧重跑 ⇒ 下一帧即生效。**本模块采用此路**。
+                    ③ 写 localStorage 后 reload —— 可靠但要重载画面，体验断层，**仅作兜底**。
+
+              【URL 开关（真机调优/取证必备）】
+                   ?wbguard=0        关闭本模块全部行为（逃生开关）
+                   ?wbperf=full      终态无条件全分辨率（不测帧率，取证/演示用）
+                   ?wbperf=fast      始终性能模式（低端机 / 明确优先流畅时）
+                   ?wbperfmin=<fps>  覆盖最低可接受帧率（默认 24）
+             ═══════════════════════════════════════════════════════════════════════ -->
+        <script>
+        (function () {
+          'use strict';
+          var TAG = '[wb:guard]';
+          try {
+            var Q = new URLSearchParams(location.search);
+            if (Q.get('wbguard') === '0') { console.log(TAG + ' ⏸ ?wbguard=0 ⇒ 已关闭'); return; }
+
+            var MODE = Q.get('wbperf') || 'auto';           // auto | full | fast
+            var MIN_FPS = Number(Q.get('wbperfmin')) || 24; // 升级后的最低可接受帧率
+
+            // ── 逃生开关（2026-10-03）：?wbtouch=0 ⇒ 停用触摸手势独占 ──
+            //   存在的唯一目的是给 A/B 取证提供对照组。没有对照组，
+            //   "加了 touch-action 就好"这句话和"本来就好"在取证上无法区分。
+            if (Q.get('wbtouch') === '0') {
+              var _tg = document.getElementById('wbTouchGuard');
+              if (_tg) { _tg.disabled = true; _tg.remove(); }
+              console.log(TAG + ' ⚠ ?wbtouch=0 ⇒ 已停用 overscroll 修正（对照取证用）');
+            }
+
+            // ── 手势守卫监测（2026-10-03）───────────────────────────────────
+            //   移动端「拖得动」这件事，全靠 index.css 第 5~9 行的全局通配符：
+            //       * { margin:0; padding:0; touch-action: none; }
+            //   它一旦被误删、被更高优先级规则覆盖、或被某次 CSS 重构顺手清掉，
+            //   浏览器就会重新把手势当页面滚动 ⇒ 抛 pointercancel ⇒
+            //   真机上表现为「转一半卡住」，而桌面 headless **完全看不出来**。
+            //   ⇒ 所以运行时读真实 computed 值来监测，而不是在这里再声明一遍。
+            //     重复声明会形成两份事实，改一处忘另一处（本项目红线）；
+            //     且 A/B 对照已证实 canvas 本来就是 none（额外声明属于冗余）。
+            function checkTouchGuard() {
+              var c = document.getElementById('application-canvas');
+              if (!c) { window.__wbPerfQ.touchGuard = 'no-canvas'; return; }
+              var ta = getComputedStyle(c).touchAction;
+              if (ta !== 'none') {
+                window.__wbPerfQ.touchGuard = 'lost(' + ta + ')';
+                console.warn(TAG + ' ⚠ 移动端手势守卫失效：canvas touch-action=' + ta +
+                             '（应为 none）。多半是 index.css 的 "* { touch-action:none }" ' +
+                             '被删或被覆盖 ⇒ 拖拽会被浏览器抢走，须真机复验。');
+              } else {
+                window.__wbPerfQ.touchGuard = 'ok';
+              }
+            }
+            var IDLE_MS = 1200;                             // 静置多久才动分辨率
+            var PROBE_MS = 900;                             // 单次帧率采样窗口
+
+            // ── 状态 ──────────────────────────────────────────────────────────
+            var lastInteract = Date.now();
+            var readyAt = 0;
+            var upgraded = false, downgraded = false, busy = false;
+            var reloadCount = 0;
+            var canvasEl = null;
+
+            // ── 设备分级（2026-10-03 新增）─────────────────────────────────────
+            //   iPadOS 13+ 的 Safari / WKWebView 出于兼容把 UA 伪装成 Macintosh：
+            //       Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 …
+            //   里面**没有 iPad/iPhone 字样**，但 navigator.maxTouchPoints > 0。
+            //   引擎 vendor-engine.js 据此判 platformName='osx' ⇒ mobile=false, desktop=true
+            //   ⇒ maxPixelDim 取 2160（手机只有 1080），且 performanceMode 默认等于
+            //     platform.mobile ⇒ iPad 为 false，**连砍半这一步都没有**。
+            //   实测（详见 scripts/_probe-touch-device.mjs 三组 UA 对照）：
+            //       iPhone  390×844  dpr3 → canvas 540×1169  = 0.63M
+            //       iPad  1024×1366 dpr2 → canvas 2048×2732 = 5.60M  ← 比桌面 Mac 的 5.18M 还多
+            //     桌面Mac 1440×900  dpr2 → canvas 2880×1800 = 5.18M
+            //   同样是 5M+ 像素，桌面有独显、iPad 只有移动 GPU ⇒ 掉帧/发热/上下文丢失/闪退。
+            //   ★ 对照组是判据的关键：同样的 Macintosh UA，**不带触屏**的桌面就该全分辨率。
+            //     所以被漏判的那一维是「触屏」而不是「Macintosh」。
+            var _ua = navigator.userAgent || '';
+            var IS_TOUCH_MAC = /Macintosh/i.test(_ua) &&
+                               (navigator.maxTouchPoints || 0) > 0 &&
+                               !/iPhone|iPad|iPod/i.test(_ua);
+            // 这类设备屏幕大，一旦放开就是数倍像素量 ⇒ 校验必须比手机更严：
+            //   · 最低帧率提到 45（手机 24）—— 它们本不该靠"卡着能跑"来达标
+            //   · 校验轮次 3 次（手机 2 次）—— 避免单次抖动就被判成扛得住
+            var MIN_FPS_EFF = IS_TOUCH_MAC ? Math.max(MIN_FPS, 45) : MIN_FPS;
+            var VERIFY_ROUNDS = IS_TOUCH_MAC ? 3 : 2;
+
+            window.__wbPerfQ = {                 // 取证/调试读这里
+              mode: MODE, minFps: MIN_FPS, upgraded: false, downgraded: false,
+              lossCount: 0, lastReason: 'init',
+              deviceClass: IS_TOUCH_MAC ? 'tablet(macintosh+touch)' : 'phone/desktop',
+              effMinFps: MIN_FPS_EFF, verifyRounds: VERIFY_ROUNDS,
+              baselineGuard: 'not-run', baselineWidth: 0,
+              touchGuard: 'pending',
+            };
+
+            // ── 启动手势守卫监测 ────────────────────────────────────────────
+            // ★ 必须写在 __wbPerfQ 赋值**之后**：上面那段曾是踩过的坑
+            //   （在对象尚未创建时写 `window.__wbPerfQ.touchGuard = ...` ⇒ TypeError ⇒
+            //    外层 try/catch 吞掉 ⇒ **整个治理模块静默初始化失败**，
+            //    连带自适应分辨率、上下文丢失恢复、iPad 基线保护全部失效）。
+            //   语法检查看不出来，只有跑起来读 __wbPerfQ 才会暴露，务必保持此顺序。
+            // 暴露给取证脚本与真机远程调试：可随时手动复验手势守卫是否还在
+            // （阴性对照靠它：注入一条覆盖规则把 touch-action 改坏，守卫必须报 lost）
+            window.__wbCheckTouchGuard = checkTouchGuard;
+            setTimeout(checkTouchGuard, 3000);
+            window.addEventListener('web3d:model-ready', function () { setTimeout(checkTouchGuard, 1000); });
+
+            // ── 引擎原生封面 #poster 的持久校正（2026-10-03）────────────────
+            //   CSS 挡不住 JS：引擎会在运行期把 #poster 改回 class="revealed"、display:block，
+            //   变成一层**看不见却吃掉全部手指操作**的全屏透明墙（详见 <style id="wbPosterGuard">）。
+            //   ⇒ 必须用 MutationObserver 盯着它改回来就纠正。
+            //   ★ 注意这与 touch-action 是两回事：这里的问题不是"手势被浏览器抢"，
+            //     而是**事件的 target 根本不是 canvas**，相机控制器一个事件都收不到，
+            //     所以就算 touch-action 完美也照样不能转。
+            function fixEnginePoster() {
+              var p = document.getElementById('poster');
+              if (!p) return;
+              // 已处于目标态就早退 —— 这同时掐断了 Observer 死循环：
+              // 本函数改 style 会再触发 MutationObserver，但第二次进来时条件成立 ⇒ 不再改 ⇒ 收敛。
+              if (p.style.getPropertyValue('display') === 'none' &&
+                  p.style.getPropertyPriority('display') === 'important' &&
+                  p.style.getPropertyValue('pointer-events') === 'none') return;
+              p.style.setProperty('display', 'none', 'important');
+              p.style.setProperty('visibility', 'hidden', 'important');
+              p.style.setProperty('pointer-events', 'none', 'important');
+              window.__wbPerfQ.posterGuard = 'corrected';
+            }
+            window.__wbPerfQ.posterGuard = 'pending';
+            if (Q.get('wbposter') === '0') {
+              // 逃生开关：A/B 取证的**阴性对照**——必须能复现"确实被挡"，才能证明修复有效。
+              var _pg = document.getElementById('wbPosterGuard');
+              if (_pg) { _pg.disabled = true; _pg.remove(); }
+              window.__wbPerfQ.posterGuard = 'disabled(?wbposter=0)';
+              console.log(TAG + ' ⚠ ?wbposter=0 ⇒ 已停用 #poster 透明墙修正（对照取证用）');
+            } else {
+              fixEnginePoster();
+              var _pEl = document.getElementById('poster');
+              if (_pEl) {
+                new MutationObserver(fixEnginePoster).observe(_pEl, {
+                  attributes: true, attributeFilter: ['style', 'class'],
+                });
+                window.__wbPerfQ.posterGuard = 'armed(observer)';
+              }
+            }
+
+            // 用户操作期间不要重分配 framebuffer —— 那正是最容易被看见卡顿的时刻
+            ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(function (ev) {
+              window.addEventListener(ev, function () { lastInteract = Date.now(); }, { passive: true });
+            });
+            window.addEventListener('web3d:model-ready', function () { readyAt = Date.now(); });
+
+            // ── 工具：读/写 performanceMode ───────────────────────────────────
+            //   约定：localStorage['performanceMode'] 为 'true' ⇒ 性能模式（半分辨率）
+            //         'false' ⇒ 全分辨率；null ⇒ 走 platform.mobile 默认（手机端＝半分辨率）。
+            function lsPerf() { try { return localStorage.getItem('performanceMode'); } catch (e) { return null; } }
+            function wantFull() { return lsPerf() === 'false'; }
+            // 真机唯一走得通的一条路：借用 UI 行自身的 click 处理器去切 state。
+            // row 虽然视觉隐藏（offsetParent===null），但 click() 照常派发且生效 —— 已实测。
+            function flip() {
+              var row = document.getElementById('performanceModeRow');
+              if (!row) return false;
+              row.click();
+              return true;
+            }
+            function canvasW() { return canvasEl ? canvasEl.width : 0; }
+            function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+            // ── 平板基线保护（2026-10-03 新增）─────────────────────────────────
+            //   触屏 Macintosh 设备出厂就是「全分辨率 + maxPixelDim 2160」，起步即在危险区。
+            //   这里把它拉回性能模式（半分辨率）作为基线，之后由 tick() 按更严门槛决定要不要升上去。
+            //
+            //   ★★ flip() 是 **toggle**，认错方向会适得其反（把半分辨率拨成全分辨率，
+            //   在弱设备上那一瞬间可能直接把上下文撑爆）。所以不能假设当前处于哪一档，
+            //   必须**先判断、后动手**：
+            //     全分辨率时 canvas.width ≈ clientWidth × dpr
+            //     半分辨率时 canvas.width ≈ clientWidth × dpr × 0.5
+            //   取 0.85 作为分界，两边都留足余量：
+            //     iPad 全 2048 ≥ 1024×2×0.85=1741 ✅ / iPad 半 1024 ✗
+            //     iPhone 全 1080 ≥ 390×3×0.85=995 ✅ / iPhone 半 540 ✗
+            //     Mac 全 2880 ≥ 1440×2×0.85=2448 ✅
+            //   （比复算引擎内部的 maxPixelDim 公式稳健得多 —— 那套公式一改就会误判。）
+            function looksFullRes() {
+              if (!canvasEl || !canvasEl.clientWidth) return false;
+              return canvasEl.width >= canvasEl.clientWidth * (window.devicePixelRatio || 1) * 0.85;
+            }
+
+            async function tabletBaselineGuard() {
+              if (!IS_TOUCH_MAC) { window.__wbPerfQ.baselineGuard = 'n/a(非触屏Macintosh)'; return; }
+              if (window.__wbPerfQ.baselineGuard !== 'not-run') return;   // 幂等：只认​​首次
+              if (looksFullRes() === false) {                            // canvas 还没出图时也走这里
+                return;                                                  // 保持 not-run，下一轮再试
+              }
+              if (lsPerf() !== null) {                                   // 上层/用户已显式设定 ⇒ 尊重它
+                window.__wbPerfQ.baselineGuard = 'skipped(lsPerf=' + lsPerf() + ')';
+                return;
+              }
+              var row = document.getElementById('performanceModeRow');
+              if (!row) return;                                          // UI 未挂载，下一轮再试
+              var before = canvasW();
+              if (!flip()) { window.__wbPerfQ.baselineGuard = 'no-row'; return; }
+              await sleep(300);
+              var after = canvasW();
+              if (after >= before) {          // 方向反了（理论上到不了这里）⇒ 立刻拨回去
+                flip();
+                window.__wbPerfQ.baselineGuard =
+                  'flip 后宽度未降（' + before + '→' + after + '）⇒ 已回拨';
+                console.warn(TAG + ' ⚠ ' + window.__wbPerfQ.baselineGuard);
+                return;
+              }
+              window.__wbPerfQ.baselineGuard = 'halved(' + before + '→' + after + ')';
+              window.__wbPerfQ.baselineWidth = after;
+              console.log(TAG + ' ⬇ 触屏大屏设备基线保护：canvas ' + before + '→' + after +
+                          'px（像素量 ' + ((after * after / (before * before)) * 100).toFixed(0) + '% 面积比）');
+            }
+
+            // ── 帧率采样 ─────────────────────────────────────────────────────
+            // ★ 只在 document.hidden===false 时采样：后台时 rAF 被浏览器节流甚至暂停，
+            //   测出来接近 0，若拿去判"卡"就会**把后台浏览误判成设备跑不动**而永久降画质。
+            function sampleFps() {
+              return new Promise(function (resolve) {
+                if (document.hidden) return resolve(-1);
+                var n = 0, t0 = performance.now();
+                (function tick() {
+                  if (document.hidden) return resolve(-1);
+                  n++;
+                  var el = performance.now() - t0;
+                  if (el >= PROBE_MS) return resolve(n / (el / 1000));
+                  requestAnimationFrame(tick);
+                })();
+              });
+            }
+
+            // ── 终态判定：此刻提升分辨率才有意义 ─────────────────────────────
+            //   四层在场 ⇒ 到 L4；四层不在场（phase==='off'/缺失）⇒ 模型就绪后保守等待再给。
+            //   ★ 早期踩过的坑：__wbPhase 一存在就带 revealK:1 的初值（m15-wb-skeleton.js:121），
+            //     只认 revealK 会把"还没开始"误判成"已经到底" ⇒ 必须以 phase 为准。
+            function reachedTerminal() {
+              var ph = window.__wbPhase;
+              if (ph && typeof ph.phase === 'string') {
+                if (ph.phase === 'L4') return true;
+                if (ph.phase === 'off') return readyAt && Date.now() - readyAt > 6000;
+                return false;
+              }
+              return readyAt && Date.now() - readyAt > 6000;
+            }
+
+            // ── 主循环 ───────────────────────────────────────────────────────
+            async function tick() {
+              // 平板基线保护放在最前且幂等；MODE=full 表示用户显式要求全分辨率，此时不作干预。
+              if (MODE !== 'full') { try { await tabletBaselineGuard(); } catch (e) { /* 不拖累主流程 */ } }
+
+              if (busy || downgraded) return;
+
+              if (MODE === 'fast') { window.__wbPerfQ.lastReason = 'mode=fast 常驻性能模式'; return; }
+              if (!document.hidden && !reachedTerminal()) return;
+              // 静置不足 ⇒ 不动。避免在拖拽中重分配 framebuffer 造成可感知卡顿。
+              if (MODE === 'auto' && Date.now() - lastInteract < IDLE_MS) return;
+
+              busy = true;
+              try {
+                if (!wantFull()) {
+                  if (!flip()) { window.__wbPerfQ.lastReason = '未找到 performanceModeRow（UI 未挂载）'; return; }
+                  await new Promise(function (r) { setTimeout(r, 260); });
+                  console.log(TAG + ' ⬆ 终态已达 ⇒ 提升至全分辨率，canvas.width=' + canvasW());
+                }
+                window.__wbPerfQ.upgraded = true;
+
+                if (MODE === 'full') { window.__wbPerfQ.lastReason = 'mode=full 跳过帧率校验'; return; }
+
+                // 升级后二次校验：连续 N 次都跌破阈值才回落（迟滞，防止来回抖）。
+                // 触屏 Macintosh（iPad）用 N=3 + 门槛 45fps，比手机严格一档。
+                var bad = 0;
+                for (var i = 0; i < VERIFY_ROUNDS; i++) {
+                  var f = await sampleFps();
+                  if (f < 0) { window.__wbPerfQ.lastReason = '页面不可见，推迟校验'; return; }
+                  window.__wbPerfQ.lastFps = Math.round(f);
+                  if (f < MIN_FPS_EFF) bad++; else break;
+                }
+                if (bad >= VERIFY_ROUNDS) {
+                  flip();
+                  downgraded = true;
+                  window.__wbPerfQ.downgraded = true;
+                  window.__wbPerfQ.lastReason =
+                    '帧率不足（< ' + MIN_FPS_EFF + 'fps，连续 ' + VERIFY_ROUNDS +
+                    ' 次）⇒ 回落性能模式，不再自动升级';
+                  console.log(TAG + ' ⬇ ' + window.__wbPerfQ.lastReason);
+                } else {
+                  window.__wbPerfQ.lastReason = '全分辨率稳定，保持';
+                }
+              } finally { busy = false; }
+            }
+
+            // ══ WebGL 上下文丢失 ═════════════════════════════════════════════
+            // 移动端在这件事上是高频场景：熄屏解锁、切后台被系统回收 GPU、内存吃紧都会触发。
+            // 引擎层完全没有监听 ⇒ 一旦丢失就是**永久黑屏，且无任何提示**，用户只能杀进程重进。
+            function ensureOverlay(text) {
+              var el = document.getElementById('wbGuardOverlay');
+              if (!el) {
+                el = document.createElement('div');
+                el.id = 'wbGuardOverlay';
+                el.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;' +
+                  'align-items:center;justify-content:center;flex-direction:column;gap:10px;' +
+                  'background:#0a0f1a;color:#e6e9f0;font:14px/1.6 system-ui,-apple-system,sans-serif;' +
+                  'text-align:center;padding:24px;';
+                document.body.appendChild(el);
+              }
+              el.innerHTML = '<div style="width:26px;height:26px;border:2px solid #4a5570;' +
+                'border-top-color:#7aa2f7;border-radius:50%;animation:wbspin 0.9s linear infinite"></div>' +
+                '<div>' + text + '</div>';
+              if (!document.getElementById('wbspin')) {
+                var st = document.createElement('style');
+                st.id = 'wbspin';
+                st.textContent = '@keyframes wbspin{to{transform:rotate(360deg)}}';
+                document.head.appendChild(st);
+              }
+              return el;
+            }
+            function bindContextGuard() {
+              var c = document.querySelector('canvas');
+              if (!c) return false;
+              canvasEl = c;
+              c.addEventListener('webglcontextlost', function (e) {
+                e.preventDefault();               // ★ 必须 preventDefault，否则系统不再发 restored
+                window.__wbPerfQ.lossCount++;
+                console.warn(TAG + ' ⚠ WebGL 上下文丢失 #' + window.__wbPerfQ.lossCount);
+                ensureOverlay('渲染上下文已丢失，正在恢复…');
+              }, false);
+              c.addEventListener('webglcontextrestored', function () {
+                // 四层注入、序纹理、算子补丁都是在 init 期一次性钩上去的；
+                // restored 不等于这些补丁还在 ⇒ 唯一的诚实做法是重载并从 localStorage 里的相机/海报状态重建。
+                try { sessionStorage.setItem('wbGuardReloads', String(reloadCount)); } catch (_) {}
+                var ov = document.getElementById('wbGuardOverlay');
+                if (ov) ov.innerHTML = '<div>渲染上下文已恢复，正在重新载入…</div>';
+                location.reload();
+              }, false);
+              return true;
+            }
+            try { reloadCount = Number(sessionStorage.getItem('wbGuardReloads') || 0) || 0; } catch (e) {}
+            if (reloadCount >= 3) {
+              // 丢/恢复/丢/恢复 的死循环会让用户陷入"永远在重载"。到第三次就停在提示上让他选。
+              ensureOverlay('渲染上下文反复丢失（第 ' + reloadCount + ' 次）。<br>' +
+                '通常是显存不足或后台被系统回收 —— 建议降低模型规模后重试。');
+              try { sessionStorage.removeItem('wbGuardReloads'); } catch (_) {}
+              console.error(TAG + ' ❌ 上下文丢失已进入死循环（' + reloadCount + '次），停止自动重载');
+            } else if (!bindContextGuard()) {
+              setTimeout(bindContextGuard, 1500);
+            }
+
+            // ══ 页面可见性 ═══════════════════════════════════════════════════
+            // 两个用途：① 不在后台做帧率决策（见 sampleFps）；② 回前台时把"静置计时"归零，
+            // 免得用户回到页面就被当成"静置已久"而立刻重分配 framebuffer。
+            document.addEventListener('visibilitychange', function () {
+              if (document.hidden) {
+                window.__wbPerfQ.lastReason = '页面进入后台，暂停调优';
+              } else {
+                lastInteract = Date.now();
+                busy = false;
+              }
+            });
+
+            setInterval(tick, 900);
+            console.log(TAG + ' ✅ 已启用（mode=' + MODE + '，最低帧率 ' + MIN_FPS + '）');
+          } catch (e) {
+            // 治理模块的任何异常都不允许影响主流程 —— 最坏情况就是不治理。
+            console.warn(TAG + ' ⚠ 初始化失败，已放弃运行时治理：' + (e && e.message));
+          }
         })();
         </script>
     </body>

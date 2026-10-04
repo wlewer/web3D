@@ -252,7 +252,7 @@ export class NoteSignRenderer {
   private disposed = false;
   private floorY = 0;
   /** 遮挡体（商品包围盒）：宿主注入；空数组 = 不做遮挡淡化 */
-  private occluders: THREE.Box3[] = [];
+  private occluders: { box: THREE.Box3; id: string }[] = [];
   private expandedId: string | null = null;
   private activeProductKey: string | null = null;
   /** 主题（设计定稿=鎏金琥珀；cyan 备用） */
@@ -273,8 +273,10 @@ export class NoteSignRenderer {
     this.entries.forEach((e) => this.relayout(e));
   }
 
-  /** ★ 遮挡体注入：商品包围盒（宿主在实例挂载/变换变化后刷新；空 = 关闭该特性） */
-  setOccluders(boxes: THREE.Box3[]): void {
+  /** ★ 遮挡体注入：商品包围盒（宿主在实例挂载/变换变化后刷新；空 = 关闭该特性）
+   *   ★ 2026-10-02 修复「遮挡自误判」：带 id 后射线判定会**排除展签所属商品自己的盒**——
+   *     此前贴面/立柱标注常被自己宿主商品的包围盒挡住，被误判为遮挡而降到 25% 透明。 */
+  setOccluders(boxes: { box: THREE.Box3; id: string }[]): void {
     this.occluders = boxes;
   }
 
@@ -284,6 +286,13 @@ export class NoteSignRenderer {
 
   get mountedScene(): THREE.Scene {
     return this.scene;
+  }
+
+  /** ★ 标注 Gizmo 挂点（2026-10-02 标注画布拖拽定位）：返回徽章 group——其 position = 锚点世界坐标，
+   *   billboard（update 里 setYawFacing）只改 quaternion 不改 position → TransformControls 拖拽安全；
+   *   syncNoteSigns 的 setAnchor 走零纹理开销增量路径，拖拽回写 anchor 即时重定位、不抖。 */
+  getObject3D(id: string): THREE.Object3D | null {
+    return this.entries.get(id)?.group ?? null;
   }
 
   addNote(spec: NoteSignSpec): void {
@@ -487,9 +496,16 @@ export class NoteSignRenderer {
     const camPos = camera.position;
     this.entries.forEach((e) => {
       const dist = camPos.distanceTo(e.group.position);
-      const visible = dist <= MAX_VISIBLE_DISTANCE_M;
-      e.group.visible = visible;
-      if (!visible) return;
+      // ★ 远距淡出（2026-10-02 优化）：原 dist>MAX 直接 visible=false 硬切，大场景标注整片
+      //   "啪"地消失，过渡生硬。现在 [FADE_START_M, MAX_VISIBLE_DISTANCE_M] 区间线性淡出，
+      //   超出 MAX 才真正隐藏（拾取门限仍为 MAX，淡出期仍可点）。
+      const FADE_START_M = 24;
+      let fade = 1;
+      if (dist > FADE_START_M) {
+        if (dist >= MAX_VISIBLE_DISTANCE_M) { e.group.visible = false; return; }
+        fade = 1 - (dist - FADE_START_M) / (MAX_VISIBLE_DISTANCE_M - FADE_START_M);
+      }
+      e.group.visible = true;
       // ★ 朝向与遮挡判定一律走**世界坐标**：徽章/卡片是组内子对象（组锚在锚点上），
       //   直接用 obj.position 是局部小量，远离原点（如茶馆 x≈10m）时朝向会明显算错。
       setYawFacing(e.badge, camPos);
@@ -498,24 +514,25 @@ export class NoteSignRenderer {
       // 呼吸光环（1.8s 一息；全 billboard——光环是"效果"不是"标牌"，跟相机完全对齐）
       e.pulse.quaternion.copy(camera.quaternion);
       const ph = (performance.now() % 1800) / 1800;
+      // ★ 传宿主 id：展签 spec.id = `${instanceId}:${noteId}`（展厅侧为 `${productKey}:${noteId}`）
+      const ownerId = e.spec.id.split(':')[0];
+      const occluded = this.isOccluded(camPos, (e.expanded ? e.card : e.badge).getWorldPosition(_v3w), ownerId);
       const pulseMat = e.pulse.material as THREE.MeshBasicMaterial;
-      pulseMat.opacity = 0.38 * (1 - ph);
+      pulseMat.opacity = 0.38 * (1 - ph) * (occluded ? 0.25 : 1) * fade;
       const ps = e.badgeD * (0.9 + ph * 1.5);
       e.pulse.scale.set(ps, ps, 1);
-      const occluded = this.isOccluded(camPos, (e.expanded ? e.card : e.badge).getWorldPosition(_v3w));
-      const op = occluded ? OCCLUDED_OPACITY : 1;
+      const op = (occluded ? OCCLUDED_OPACITY : 1) * fade;
       (e.badge.material as THREE.MeshBasicMaterial).opacity = op;
       (e.card.material as THREE.MeshBasicMaterial).opacity = op;
-      if (occluded) pulseMat.opacity *= 0.25;
-      if (e.pole) (e.pole.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.15 : 1;
-      if (e.collar) (e.collar.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.22 : 1;
-      if (e.base) (e.base.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.15 : 1;
+      if (e.pole) (e.pole.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 1) * fade;
+      if (e.collar) (e.collar.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.22 : 1) * fade;
+      if (e.base) (e.base.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 1) * fade;
       if (e.leader) {
-        (e.leader.line.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.15 : 0.85;
-        (e.leader.d1.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.25 : 1;
-        (e.leader.d2.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.25 : 1;
+        (e.leader.line.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 0.85) * fade;
+        (e.leader.d1.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.25 : 1) * fade;
+        (e.leader.d2.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.25 : 1) * fade;
       }
-      if (e.shadow) (e.shadow.material as THREE.MeshBasicMaterial).opacity = occluded ? 0.06 : 0.22;
+      if (e.shadow) (e.shadow.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.06 : 0.22) * fade;
     });
   }
 
@@ -673,7 +690,7 @@ export class NoteSignRenderer {
     if (e.shadow) e.shadow.visible = e.expanded && e.mode === 'pole';
   }
 
-  private isOccluded(camPos: THREE.Vector3, target: THREE.Vector3): boolean {
+  private isOccluded(camPos: THREE.Vector3, target: THREE.Vector3, ownerId?: string): boolean {
     if (this.occluders.length === 0) return false;
     const dir = target.clone().sub(camPos);
     const dist = dir.length();
@@ -681,8 +698,9 @@ export class NoteSignRenderer {
     dir.divideScalar(dist);
     const ray = _ray.set(camPos, dir);
     const hit = _v3;
-    for (const box of this.occluders) {
-      if (ray.intersectBox(box, hit) === null) continue;
+    for (const occ of this.occluders) {
+      if (ownerId && occ.id === ownerId) continue;   // ★ 排除宿主自身：贴面标注不该被自己挡住
+      if (ray.intersectBox(occ.box, hit) === null) continue;
       if (hit.distanceTo(camPos) < dist - 0.05) return true;
     }
     return false;

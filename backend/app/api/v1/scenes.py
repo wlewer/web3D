@@ -48,6 +48,7 @@ from app.schemas.scene import (
     SceneSave,
 )
 from app.services import scene_service as svc
+from app.services.media_faststart import ensure_web_codec
 from app.services.rate_limit import PANEL_RATE_LIMITER
 
 router = APIRouter(prefix="/scenes", tags=["展厅场景"])
@@ -159,6 +160,14 @@ async def upload_note_video(
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="视频不能超过 200MB")
                 fh.write(chunk)
         url = f"/app/scene-notes/{filename}"
+        # ★ 上传预处理（2026-10-01 修复「视频屏切换老卡」两连根因）：
+        #   HEVC 等非通用编码 → 自动转码 H.264（Chrome 仅硬解 HEVC，每次起播/切点
+        #   重初始化解码器 = 切换卡顿）；H.264 → faststart 重封装（moov 前置修 seek 卡）。
+        #   走线程池不阻塞事件循环；失败保留原片永不阻断上传。
+        try:
+            await asyncio.to_thread(ensure_web_codec, static_dir / filename)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[ScenesAPI] 上传预处理异常（保留原片）: {e}")
         logger.info(f"[ScenesAPI] 视频片源已上传 user={current_user.id}: {url} ({total // 1048576}MB)")
         return {"success": True, "url": url}
     except HTTPException:

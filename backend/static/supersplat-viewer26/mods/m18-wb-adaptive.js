@@ -58,6 +58,26 @@
         return totalCache;
     }
     var OBSERVE_MS = 1500;     // 最短观察窗（防首帧毛刺误判）
+
+    // ★★ 观赏时长（2026-10-04，用户需求「四层要有动态观赏价值，别两三秒演完」）：
+    //   ① 显式指定：URL `?wbdur=<秒>` > localStorage `wb:fxdur`（面板记忆）。
+    //      命中后骨架模块 setDuration(sec)（用户锁，流式/一次性两种模型都生效），
+    //      本模块的自动压缩**让位**（durationLocked）。
+    //   ② 自动压缩下限从 5s 抬到 12s：原 D=max(5000, min(15000, load*1.3+2s)) 让快载模型
+    //      总演出只有 ~5s（L1 2.1s + 压缩后的 span ≈3s）⇒ 用户实测「两三秒就演完了，
+    //      没有观赏价值」。12s 下限保住 L1 微尘→L2 填充→L3 上色→L4 接管的完整观感；
+    //      上限 15s→45s 同步放宽（慢网模型不再被过度压缩，但也绝不陪跑满 36s 基准）。
+    function resolveDurSec() {
+        var m = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec(location.search);
+        if (m) return Number(m[1]);
+        try {
+            var ls = localStorage.getItem('wb:fxdur');
+            if (ls && Number(ls) > 0) return Number(ls);
+        } catch (e) { /* ignore */ }
+        return 0;
+    }
+    var DUR_SEC = resolveDurSec();
+    var WB_MIN_SHOW_MS = 12000;
     var lastCount = 0;
     var lastGrowAt = 0;
     var everGrew = false;
@@ -97,13 +117,26 @@
                     if (sk && typeof sk.setSpeed === 'function' && typeof sk.state === 'function'
                         && !speedSet && firstCountAt > 0) {
                         var totS = getTotal();
+                        // ★★ 用户显式定时长（?wbdur= / 面板记忆）⇒ setDuration 并让位，不做自动压缩。
+                        //    一次性 setDuration 也要靠 speedSet 守卫只执行一次（避免每帧重算）。
+                        if (DUR_SEC > 0) {
+                            if (typeof sk.setDuration === 'function') {
+                                sk.setDuration(DUR_SEC);
+                                speedSet = true;
+                                console.log(TAG + ' ⏱ 观赏时长（显式 ' + DUR_SEC + 's）⇒ 自动压缩让位');
+                            }
+                        }
                         // ★ 只在「数据确认到齐」时压缩节奏：SOG（count==total 即刻满足）；
                         //   PLY 流式全程 speed=1（四层随数据流生长），杜绝误压缩导致的满尺寸补块。
-                        if (!totS || c < totS * 0.99) { /* 未到齐 ⇒ 不压缩 */ }
+                        else if (!totS || c < totS * 0.99) { /* 未到齐 ⇒ 不压缩 */ }
+                        else if (typeof sk.durationLocked === 'function' && sk.durationLocked()) {
+                            speedSet = true;   // 用户已在面板定过时长 ⇒ 不覆盖（只标已处理）
+                        }
                         else {
                             var ks = sk.state();
                             var loadMs = firstCountAt - t0;
-                            var D = Math.max(5000, Math.min(15000, loadMs * 1.3 + 2000));
+                            // ★ 2026-10-04：下限 5000→WB_MIN_SHOW_MS(12s)（观赏价值），上限 15000→45000
+                            var D = Math.max(WB_MIN_SHOW_MS, Math.min(45000, loadMs * 1.3 + 2000));
                             var total = (ks.l1Ms || 2100) + (ks.spanMs || 34000);
                             sk.setSpeed(total / D);
                             speedSet = true;
@@ -115,8 +148,18 @@
                 //   跳过四层动画直接 setProgress(1)。观赏性只在「等得久」时才有价值。
                 if (!fired && !everGrew && firstCountAt > 0 && (firstCountAt - t0) < 1500
                     && Date.now() - firstCountAt > STABLE_MS && !s.done && s.revealK < c) {
-                    sweepT0 = Date.now(); sweeping = true; fired = true;
-                    console.log(TAG + ' ⚡ 快载（首帧 ' + (firstCountAt - t0) + 'ms）⇒ 均匀快显 L4（~900ms 扫满，非瞬间跳变）');
+                    // ★★ 2026-10-01 用户裁决：**默认不跳过四层**。
+                    //   该快载分支此前无条件触发 ⇒ 首帧 <1500ms 的模型（缓存命中/小模型/20MB 级流式）
+                    //   直接「均匀快显 L4」，四层动画一帧都不演 —— 现场证据：
+                    //   `[wb:adaptive] ⚡ 快载（首帧 974ms）⇒ 均匀快显 L4` + 页面角标「渲染: 直接写实 L4」，
+                    //   用户据此判定「没达到 L1-L4 效果」。demo 从不等价于「跳过」——
+                    //   它每一个环节都完整演出（cat-new.ply 全程 9.92s 逐环节可见）。
+                    //   ⇒ 快进改为**显式开启**：URL 带 ?wbfast=1 才走快路径；默认完整演四层。
+                    if (/[?&]wbfast=1\b/.test(location.search)) {
+                        sweepT0 = Date.now(); sweeping = true; fired = true;
+                        try { if (window.__wbSkeleton && typeof window.__wbSkeleton.fastForward === 'function') window.__wbSkeleton.fastForward(); } catch (e) { /* 失败仅剩慢坡 */ }
+                        console.log(TAG + ' ⚡ 快载（首帧 ' + (firstCountAt - t0) + 'ms）⇒ 均匀快显 L4（?wbfast=1 显式开启）');
+                    }
                 }
                 // ★ 均匀快显：revealK 沿 revealEase 在 ~900ms 内 0→count 扫满 —— 全模型空间均匀
                 //   materialize（用户纠正：不是「瞬间全加载」，是「快速均匀渲染」）。
@@ -132,8 +175,12 @@
                 var dataComplete = tot ? (c >= tot * 0.99)
                     : (Date.now() - lastGrowAt > STABLE_MS);
                 if (!fired && everGrew && s.dataReady && !s.done && s.revealK < c
-                    && Date.now() - t0 > OBSERVE_MS && dataComplete) {
+                    && Date.now() - t0 > OBSERVE_MS && dataComplete
+                    && /[?&]wbfast=1\b/.test(location.search)) {   // ★ 同上：默认不跳过四层（?wbfast=1 才快进）
                     rev.setProgress(1);
+                    // ★★ 2026-10-01：同上——水位收口时**必须同步推相位到 L4**，
+                    //   否则 skelScale 卡在尘埃值 ⇒ 全揭示+全尘埃 = 满屏噪点（用户截图实锤）。
+                    try { if (window.__wbSkeleton && typeof window.__wbSkeleton.fastForward === 'function') window.__wbSkeleton.fastForward(); } catch (e) { /* 收口失败仅剩慢坡变亮 */ }
                     try { window.__wbSkeleton.setToneOverride(1); } catch (e) { /* 收口失败仅剩慢坡变亮 */ }
                     fired = true;
                     console.log(TAG + ' ✅ 数据到齐（count=' + c + '）⇒ 快进 L4 + tone 收口（防「reveal 满了还暗 34s」）');

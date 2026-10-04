@@ -16,11 +16,14 @@ import {
   ArrowUpOutlined,
   CameraOutlined,
   DeleteOutlined,
+  DoubleLeftOutlined,
+  DoubleRightOutlined,
   ExclamationCircleOutlined,
   LeftOutlined,
   PlayCircleOutlined,
   QuestionCircleOutlined,
   RightOutlined,
+  SaveOutlined,
   VideoCameraAddOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
@@ -333,6 +336,36 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     message.success(`已添加「${wp.label}」（共 ${waypoints.length + 1} 个航点），巡航已自动启用`);
   };
 
+  /** ★ 写回视角（2026-10-01 用户：「当前视角」应能更新选中航点，避免航线/停留错乱）：
+   *  把当前镜头（位置+注视点+fov，与 createWaypointFromCamera 同精度归一）写回
+   *  指定航点；**id / label / dwellMs（停留时长）原样保留**。
+   *  Why：「飞到航点 → 微调视角 → 保存」是二次调整的主工作流，此前只有「当前视角」
+   *  （永远新建）——新航点没有停留时长、旧航点的停留还挂在旧机位上，视角与停留错位。
+   *  UI：入口在航点卡片操作组的 💾 图标（2026-10-01 用户：避免顶部按钮跨行）。 */
+  const updateWaypointFromCamera = (id: string, label?: string) => {
+    const c = readCamera();
+    if (!c) {
+      message.warning('3D 视图尚未就绪');
+      return;
+    }
+    const idx = waypoints.findIndex((w) => w.id === id);
+    if (idx < 0) return;
+    const round = (v: Vec3): Vec3 => [Number(v[0].toFixed(4)), Number(v[1].toFixed(4)), Number(v[2].toFixed(4))];
+    patchCruise({
+      waypoints: waypoints.map((w) =>
+        w.id === id
+          ? {
+              ...w,
+              position: round(c.cfg.position as Vec3),
+              target: round(c.cfg.target as Vec3),
+              ...(typeof c.fov === 'number' && Number.isFinite(c.fov) ? { fov: Math.round(c.fov) } : {}),
+            }
+          : w,
+      ),
+    });
+    message.success(`已把当前视角写回「${label ?? waypoints[idx].label ?? `航点 ${idx + 1}`}」（停留时长保留）`);
+  };
+
   /** 上下移动航点 */
   const moveWaypoint = (idx: number, dir: -1 | 1) => {
     const j = idx + dir;
@@ -369,6 +402,19 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     patchCruise({
       waypoints: waypoints.map((w) =>
         w.id === id ? { ...w, position: w.position.map((c, i) => (i === axis ? v : c)) as Vec3 } : w,
+      ),
+    });
+  };
+
+  /** ★ 航点停留时长（2026-10-01 用户需求「镜头这里加个停留时间，最多 90 秒」）：
+   *  秒为单位输入，>0 存毫秒（钳 0–90s）；0/清空 = 不停留（dwellMs 移除，沿样条直接走过）。
+   *  播放端（前台 runTrack / 短视频导出 / 编辑器预览）都按该值到站钉住。 */
+  const setWaypointDwell = (id: string, seconds: number | null) => {
+    patchCruise({
+      waypoints: waypoints.map((w) =>
+        w.id === id
+          ? { ...w, dwellMs: seconds && seconds > 0 ? Math.round(Math.min(90, seconds) * 1000) : undefined }
+          : w,
       ),
     });
   };
@@ -846,6 +892,14 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                         <Button
                           size="small"
                           type="text"
+                          icon={<DoubleLeftOutlined />}
+                          disabled={wpIdx === 0}
+                          onClick={() => goWaypoint(0)}
+                          aria-label="第一个航点"
+                        />
+                        <Button
+                          size="small"
+                          type="text"
                           icon={<LeftOutlined />}
                           disabled={wpIdx === 0}
                           onClick={() => goWaypoint(wpIdx - 1)}
@@ -861,6 +915,14 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                           disabled={wpIdx === waypoints.length - 1}
                           onClick={() => goWaypoint(wpIdx + 1)}
                           aria-label="下一个航点"
+                        />
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<DoubleRightOutlined />}
+                          disabled={wpIdx === waypoints.length - 1}
+                          onClick={() => goWaypoint(waypoints.length - 1)}
+                          aria-label="最后一个航点"
                         />
                       </div>
                     )}
@@ -916,6 +978,17 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                               <Tooltip title="飞到该航点">
                                 <Button size="small" type="text" icon={<VideoCameraOutlined />} onClick={() => flyToWaypoint(wp)} />
                               </Tooltip>
+                              {/* ★ 写回视角（2026-10-01）：把当前画面更新为此航点（位置+注视点+fov），
+                                  停留时长/标签保留——「飞到→微调→写回」二次调整，避免新建航点造成错乱 */}
+                              <Tooltip title="写回视角：把当前画面更新为此航点（位置＋注视点＋fov），停留时长与标签保留">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<SaveOutlined />}
+                                  onClick={() => updateWaypointFromCamera(wp.id, wp.label)}
+                                  aria-label="写回视角"
+                                />
+                              </Tooltip>
                               <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0} onClick={() => moveWaypoint(i, -1)} aria-label="上移" />
                               <Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === waypoints.length - 1} onClick={() => moveWaypoint(i, 1)} aria-label="下移" />
                               <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => removeWaypointAt(i)} aria-label="删除" />
@@ -936,6 +1009,27 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                                 />
                               </div>
                             ))}
+                          </div>
+                          {/* ★ 停留时间（2026-10-01 用户需求「镜头这里加个停留时间，最多 90 秒」）：
+                              镜头到该航点后停住 N 秒再继续走；留空 = 不停留（直接沿样条走过）。
+                              前台播放、短视频导出、编辑器预览三处同语义（停留不随前台倍速伸缩）。 */}
+                          <div className="sc-cruise__row" style={{ padding: '0 6px 6px' }}>
+                            <span className="sc-hint">停留</span>
+                            <InputNumber
+                              size="small"
+                              min={0}
+                              max={90}
+                              step={1}
+                              controls={false}
+                              style={{ width: 76 }}
+                              addonAfter="秒"
+                              placeholder="不停留"
+                              value={wp.dwellMs && wp.dwellMs > 0 ? Math.round(wp.dwellMs / 100) / 10 : undefined}
+                              onChange={(v) => setWaypointDwell(wp.id, v)}
+                            />
+                            <Tooltip title="镜头走到该航点后停住的秒数（0–90）。留空则不停留；停留不随前台倍速变化。">
+                              <span className="sc-help">?</span>
+                            </Tooltip>
                           </div>
                         </div>
                       ))}

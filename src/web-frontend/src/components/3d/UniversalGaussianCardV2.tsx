@@ -7,7 +7,27 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { Tween, Easing } from '@tweenjs/tween.js';
 import { useTranslation } from '../../i18n';
+import { isGaussianPlyHeader } from './utils/skeleton/layout';
+import { loadGaussianProgressive } from './utils/pointCloudSkeleton';
+import type { SkeletonLike } from './utils/pointCloudSkeleton';
 import './UniversalGaussianCardV2.css';
+
+/**
+ * ★ PLY 内容探测（2026-10-01）：抓文件首块读头文本 → isGaussianPlyHeader。
+ * Range 请求只拉 64KB（服务器已验证支持 206）；Range 不支持时退化为 200 全量响应的
+ * 前段（blob 仍只取前 64KB 文本，不再多下）。任何异常 = 判定失败 → 调用方走老路。
+ */
+async function detectGaussianPly(url: string): Promise<boolean> {
+  try {
+    const resp = await fetch(url, { headers: { Range: 'bytes=0-65535' } });
+    if (!resp.ok && resp.status !== 206) return false;
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    const text = new TextDecoder('latin1').decode(buf.subarray(0, Math.min(buf.length, 65536)));
+    return isGaussianPlyHeader(text);
+  } catch {
+    return false;
+  }
+}
 
 // ========== 类型定义 ==========
 
@@ -146,6 +166,8 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
   const controlsRef = useRef<OrbitControls | null>(null);
   const sparkRef = useRef<SparkRenderer | null>(null);
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
+  /** ★ 高斯 PLY 渐进加载的轮廓骨架（与最终 SplatMesh 交叉淡化；切换/出错时释放） */
+  const skeletonRef = useRef<SkeletonLike | null>(null);
   const frameIdRef = useRef<number>(0);
   const labelsGroupRef = useRef<THREE.Group | null>(null);
 
@@ -1176,6 +1198,89 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
     }
   }, [modelUrl, autoCenter, margin, smartFitCameraToObject, onLoadComplete, onError]);
 
+  // 加载高斯 PLY（3DGS / chunk 元素 / INRIA 格式）
+  // ★ 2026-10-01 改用**已验证的渐进管线** loadGaussianProgressive（而非 new SplatMesh({url})
+  //   URL-direct）：splat-transform 导出的 `element chunk` 压缩高斯 PLY 由 parsePlyLayout
+  //   显式解析（跳过前导块、读取 vertex 属性）——Spark 的 URL-direct PLY 解析是否支持该变体
+  //   未经实证，不可作为唯一路径。此管线即 Base3DViewer 的 .ply 高斯分支（同源逻辑）。
+  const loadGaussianPlyModel = useCallback(async () => {
+    if (!sceneRef.current || !sparkRef.current || !cameraRef.current || !canvasRef.current) return;
+    setStateMachine({ state: 'LOADING', currentModelUrl: modelUrl });
+    setLoading(true);
+    setProgress(0);
+    setError(null);
+    setLoadingStage('loading');
+
+    let loadingTimedOut = false;
+    const timeoutGuard = setTimeout(() => {
+      if (!loadingTimedOut) {
+        loadingTimedOut = true;
+        console.warn(`⚠️ 高斯PLY加载超时: ${modelUrl}`);
+        setError(t.viewer.loadingTimeout);
+        setLoading(false);
+        setModelLoaded(false);
+      }
+    }, 90000);   // 百万点级渐进：90s 上限（与 Base3DViewer 同步）
+
+    // ★ 骨架生命周期：创建→挂场景；null=交叉淡化完成；失败/切换→disposeNow
+    const handleSkeleton = (sk: SkeletonLike | null) => {
+      if (skeletonRef.current && skeletonRef.current !== sk) skeletonRef.current.disposeNow();
+      skeletonRef.current = sk;
+      if (sk) sceneRef.current?.add(sk.points);
+    };
+
+    try {
+      const prog = await loadGaussianProgressive(modelUrl, {
+        onProgress: (p) => { if (!loadingTimedOut) setProgress(Math.min(90, Math.max(10, p))); },
+        onSkeleton: handleSkeleton,
+        getViewport: () => {
+          const cam = cameraRef.current;
+          const el = canvasRef.current;
+          const w = el?.clientWidth ?? 0;
+          const h = el?.clientHeight ?? 0;
+          return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+        },
+      });
+      clearTimeout(timeoutGuard);
+      if (loadingTimedOut) return;
+
+      const model = prog.model;
+      if (!model) throw new Error('高斯PLY解析未产出 SplatMesh（可能是不支持的属性的变体）');
+      const splat = model as SplatMesh;
+      modelRef.current = splat;
+      sparkRef.current.add(splat);
+
+      // SplatMesh 保持原始姿态，由相机自动适配（与 loadSplatModel 一致）
+      if (autoCenter && !customCameraConfig) {
+        smartFitCameraToObject(splat, cameraRef.current, canvasRef.current, {
+          margin, trimThreshold: 0.05, preferAxis: 'auto', autoCenter: true,
+        });
+      }
+      if (controlsRef.current) controlsRef.current.enabled = true;
+
+      setProgress(100);
+      setIsFadingOut(true);
+      setTimeout(() => {
+        setLoading(false);
+        setModelLoaded(true);
+        setIsFadingOut(false);
+        setStateMachine(prev => ({ ...prev, state: 'LOADED' }));
+        onLoadComplete?.();
+      }, 500);
+    } catch (err) {
+      clearTimeout(timeoutGuard);
+      console.error('❌ 高斯PLY加载错误:', err);
+      skeletonRef.current?.disposeNow();
+      skeletonRef.current = null;
+      if (!loadingTimedOut) {
+        setStateMachine(prev => ({ ...prev, state: 'ERROR' }));
+        setError((err as Error).message);
+        setLoading(false);
+        onError?.(err as Error);
+      }
+    }
+  }, [modelUrl, autoCenter, margin, smartFitCameraToObject, customCameraConfig, onLoadComplete, onError]);
+
   // 加载PLY模型
   const loadPLYModel = useCallback(async () => {
     if (!sceneRef.current || !rendererRef.current || !cameraRef.current) return;
@@ -1183,7 +1288,9 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
     const canvas = canvasRef.current;
     if (!canvas) return;
     
-    setStateMachine(prev => ({ ...prev, state: 'LOADING' }));
+    // ★ 带 currentModelUrl（2026-10-01）：只翻 state 不记 URL 会让加载守卫把后续
+    //   effect 全部拦成「LOADING 中收到新 URL」——状态机自锁（本次排查实录）
+    setStateMachine({ state: 'LOADING', currentModelUrl: modelUrl });
     setLoading(true);
     setProgress(0);
     setError(null);
@@ -1217,7 +1324,25 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
       });
       
       console.log('🔧 Creating PLY mesh...');
-      
+
+      // ★ NaN 防御（2026-10-01 质量审查）：抽样坐标，非有限值占比 >1% = 解析错位
+      //   （如 chunk 元素高斯 PLY 被按普通网格解析）。绝不把 NaN 几何挂上场景——
+      //   那是「模型不显示还无任何提示」的直接来源；显式报错让用户知道格式不被支持。
+      {
+        const pos = geometry.attributes.position;
+        const sampleN = Math.min(pos.count, 2048);
+        const step = Math.max(1, Math.floor(pos.count / sampleN));
+        let bad = 0;
+        let sampled = 0;
+        for (let i = 0; i < pos.count && sampled < sampleN; i += step) {
+          sampled += 1;
+          if (!Number.isFinite(pos.getX(i)) || !Number.isFinite(pos.getY(i)) || !Number.isFinite(pos.getZ(i))) bad += 1;
+        }
+        if (sampled > 0 && bad / sampled > 0.01) {
+          throw new Error(`PLY 解析结果含 ${Math.round((bad / sampled) * 100)}% 无效坐标——该文件可能是不被标准渲染支持的高斯格式变体（请转换为流式格式或 SPZ 后预览）`);
+        }
+      }
+
       // 检查几何体类型：点云还是网格
       const vertexCount = geometry.attributes.position?.count || 0;
       const hasNormals = geometry.hasAttribute('normal');
@@ -1384,27 +1509,26 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
   }, [modelUrl, autoCenter, margin, smartFitCameraToObject, products, onLoadComplete, onError]);
 
   // 加载模型（根据URL后缀判断类型）
+  // ★ 2026-10-01 修「刚上传的 -new.ply 不显示」：PLY 是否高斯**按文件头内容判定**
+  //   （isGaussianPlyHeader，见 utils/skeleton/layout.ts），彻底废除文件名关键词白名单
+  //   （dragon/scene/butterfly——真实上传的哈希文件名永远猜不中 ⇒ 高斯 PLY 落进
+  //   THREE.PLYLoader ⇒ chunk 元素被解析成 NaN 顶点 + 丢颜色 ⇒ 渲染不可见）。
   const loadModel = useCallback(() => {
     const isSplat = modelUrl.endsWith('.spz') || modelUrl.endsWith('.splat');
-    const isGaussianSplatPLY = modelUrl.endsWith('.ply') && (
-      modelUrl.includes('dragon') || 
-      modelUrl.includes('scene') ||
-      modelUrl.includes('butterfly')
-    );
-    
     if (isSplat) {
       loadSplatModel();
-    } else if (isGaussianSplatPLY) {
-      // ★ 关键修复：3D高斯泼溅格式的PLY文件使用SparkRenderer渲染
-      console.log('🌟 检测到3D高斯泼溅PLY文件，使用SparkRenderer渲染');
-      loadSplatModel();
-    } else if (modelUrl.endsWith('.ply')) {
-      // 标准PLY网格/点云文件
-      loadPLYModel();
-    } else {
-      loadGLBModel();
+      return;
     }
-  }, [modelUrl, loadSplatModel, loadGLBModel, loadPLYModel]);
+    if (modelUrl.endsWith('.ply')) {
+      detectGaussianPly(modelUrl).then((gaussian) => {
+        console.log(`🌟 PLY 内容判定：${gaussian ? '3DGS 高斯点云 → 渐进管线渲染' : '标准网格/点云 → PLYLoader 渲染'}`);
+        if (gaussian) loadGaussianPlyModel();   // ★ 已验证管线（parsePlyLayout 支持 chunk 元素）
+        else loadPLYModel();
+      }).catch(() => loadPLYModel());   // 探测失败按老路走（零回归）
+      return;
+    }
+    loadGLBModel();
+  }, [modelUrl, loadSplatModel, loadGaussianPlyModel, loadGLBModel, loadPLYModel]);
 
   // ========== 动画循环 ==========
 
@@ -1573,6 +1697,11 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
           console.warn('模型清理警告:', e);
         }
         modelRef.current = null;
+      }
+      // ★ 高斯 PLY 渐进骨架随查看器销毁（scene.clear 已摘除，这里释放 GPU 资源）
+      if (skeletonRef.current) {
+        try { skeletonRef.current.disposeNow(); } catch { /* ignore */ }
+        skeletonRef.current = null;
       }
       if (sparkRef.current) {
         sparkRef.current = null;

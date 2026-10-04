@@ -24,14 +24,14 @@ import { UnsharpShader } from '../../components/3d/utils/unsharpShader';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SplatFileType, SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { SmartCenteringEngine } from '../../components/3d/engines/SmartCenteringEngine';
-import { ModelLoader } from '../../components/3d/engines/ModelLoader';
 import { parseCameraConfig } from '../../utils/cameraParams';
 import { detectDeviceProfile } from '../../components/3d/utils/deviceProfile';
 import {
-  animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike,
+  animateCameraTo, boxesSimilar, type SkeletonLike,
   getSkeletonDotTuning, setSkeletonDotTuning, DEFAULT_SKELETON_DOT_TUNING,
   getProgressiveSpeed, setProgressiveSpeed, DEFAULT_PROGRESSIVE_SPEED, fillBatchSize,
 } from '../../components/3d/utils/pointCloudSkeleton';
+import { loadProgressiveGaussian, ProgressiveFitPlanner } from '../../components/3d/utils/progressiveSplat';   // ★ 稳定插件内核：统一加载分发 + 取景决策状态机
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';   // ★ 双击镜头重焦的平滑过渡（与 Base3DViewer 同库）
 
 /**
@@ -790,15 +790,12 @@ export default function SparkLodDemo() {
 
     try {
       let lastBox: THREE.Box3 | null = null;
-      let earlyFitBox: THREE.Box3 | null = null;
-      // ★★ 密集盒精化一次性开关（2026-09-27 floater 取景修复）：
-      //   起点取景用的 means 盒包含离群 floater splat（西红柿 means 盒对角线 ~37 vs
-      //   密集盒 ~13）→ 按 means 取景相机偏远、floater 泼溅挂在相机与场景之间，
-      //   渐现期糊满屏（终态模糊特写实证）。精化时机 = 密集盒【收敛稳定】后
-      //   （剪影点里 floater 份额被体素去重放大，过早的密集盒仍被撑大——实测
-      //   西红柿 30% 填充时 915 单位 vs 真实 ~13；填充点把 floater 稀释到 2% 分位
-      //   以下盒子才可信）。稳定后、泼溅上屏前完成飞行 → 无模糊窗口。
-      let denseFitRefined = false;
+      // ★★ 取景决策状态机（2026-09-27 floater 取景修复）：早取景盒 / 密集盒精化开关
+      //   已收进稳定插件内核 ProgressiveFitPlanner（progressiveSplat.ts），此处只持有实例。
+      //   起点取景 means 盒含离群 floater（西红柿 means 盒对角线 ~37 vs 密集盒 ~13）→ 按 means
+      //   取景相机偏远、floater 泼溅挂相机与场景间；状态机在剪影上屏后做密集盒精化剔除
+      //   floater，泼溅上屏前完成飞行 → 无模糊窗口。
+      const fit = new ProgressiveFitPlanner();
       /**
        * 骨架生命周期：创建→挂场景（同翻转态）；null=无缝衔接开始仅清引用。
        * ★ skeletonUsed 必须在这里置位（2026-09-25）：此前只在 ply/splat/spz 分支从
@@ -815,7 +812,7 @@ export default function SparkLodDemo() {
           //   室内机位（距焦点几米）被比值校验误杀推到墙外 = 「萎缩一坨」的元凶。
           //   机位不对的模型在展厅里重新拍摄即可（数据修复，非代码魔法）。
           //   ★ 密集盒取景是泼溅期的正确机位（floater 已剔除）——退场校验保留。
-          if (!cameraOverrideRef.current && lastBox && !lastBox.isEmpty() && (!earlyFitBox || !boxesSimilar(earlyFitBox, lastBox))) {
+          if (!cameraOverrideRef.current && lastBox && !lastBox.isEmpty() && (!fit.currentFitBox || !boxesSimilar(fit.currentFitBox, lastBox))) {
             void fitCameraToBox(lastBox, '自动取景（完整盒）');
           }
           return;
@@ -840,27 +837,15 @@ export default function SparkLodDemo() {
             // ★ 库机位权威：不做任何尺度校验/重拟合（2026-09-25 定稿，见骨架退场注释）
             return;
           }
-          const need = sk.totalCount > 0 ? Math.max(30000, Math.floor(sk.totalCount * 0.3)) : 30000;
-          if (!earlyFitBox && sk.parsedCount >= need && !lastBox.isEmpty()) {
-            earlyFitBox = lastBox.clone();
-            void fitCameraToBox(earlyFitBox, '骨架自动取景');
-          } else if (earlyFitBox && !denseFitRefined && !lastBox.isEmpty()) {
-            // ★★ 剪影密集盒精化（2026-09-27 floater 取景修复，r8 定稿）：
-            //   时机 = 剪影上屏后的【首个轮询拍点】——SOG 轮廓先行模式下剪影前
-            //   parsedCount 恒为 0，首个非零拍点 = 剪影刚上屏（时机天然精确，
-            //   不需要平台/水位启发式——r5 的假平台（缓存落盘窗口）、r6 的 60% 水位
-            //   都被实测证伪）。剪影密集盒剔除 floater：
-            //   · 诚实文件（means 盒≈真域）：boxesSimilar → 零飞行，无扰动；
-            //   · 谎报文件（西红柿 meta 盒 24 单位 vs 真域 ~480，起点取景=云内机位，
-            //     近处尘点被衰减成白亮大点、均亮 208/薄膜带状）：一次性飞到剪影
-            //     密集盒机位，薄膜全程在正确机位呈现全模型微尘。
-            //   退场「完整盒」取景保留作最终校正（填充稀释 floater 后盒子更紧）。
-            denseFitRefined = true;
-            if (!boxesSimilar(earlyFitBox, lastBox)) {
-              earlyFitBox = lastBox.clone();
-              void fitCameraToBox(earlyFitBox, '剪影密集盒取景（剔除 floater）');
-            }
-          }
+          // ★★ 取景决策交状态机（ProgressiveFitPlanner，r8 定稿逻辑原样收编）：
+          //   解析达 30%（或 ≥3 万点）首次取景；剪影上屏后首个非零拍点做一次密集盒
+          //   精化剔除 floater（与早取景盒不相似才飞行，避免坐标二次跳变）。
+          fit.tick(lastBox, {
+            parsedCount: sk.parsedCount,
+            totalCount: sk.totalCount,
+            cameraOverride: !!cameraOverrideRef.current,
+            applyFit: (b, tag) => void fitCameraToBox(b, tag),
+          });
           // ★ 本模型生效点径读数落日志（每个模型的自适应值一眼可见，不必猜参数）
           if (!dotLoggedRef.current) {
             const world = (sk.points.material as THREE.PointsMaterial).size;
@@ -885,92 +870,74 @@ export default function SparkLodDemo() {
             if (Array.isArray(mins) && Array.isArray(maxs) && mins.length === 3 && maxs.length === 3) {
               const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
               if (!box.isEmpty()) {
-                await fitCameraToBox(box, '起点取景（meta 包围盒）');
-                earlyFitBox = box;   // ★ 占住早取景位：骨架 30% 轮询不再「从零」取景（防坐标二次跳变）
-                // ★ means 盒含 floater，密集盒精化可在 30% 轮询时一次性接管（见 denseFitRefined）
+                // ★ 占住早取景位：骨架 30% 轮询不再「从零」取景（防坐标二次跳变）；
+                //   means 盒含 floater，密集盒精化由状态机在 30% 轮询时一次性接管。
+                fit.registerMeansBBox(box, '起点取景（meta 包围盒）', {
+                  cameraOverride: !!cameraOverrideRef.current,
+                  applyFit: (b, tag) => void fitCameraToBox(b, tag),
+                });
               }
             }
           }
         } catch { /* 起点取景失败不阻塞加载；后续骨架早取景兜底 */ }
       }
 
-      // ★ 闭环路由（2026-09-24 修复 SOG 黑屏）：loadGaussianProgressive 只认 PLY/.splat/.spz
-      //   （定长字节布局可边下边解）；其余格式（.sog 包/meta.json 流式/rad/ksplat/glb）必须走
-      //   ModelLoader——否则 ZIP/JSON 会被当裸高斯字节塞给 SplatMesh → Spark worker 报错黑屏。
-      const isGaussianFile = /\.(ply|splat|spz)(?:$|\?)/i.test(targetUrl);
-      let loaded: unknown;
-      if (isGaussianFile) {
-        const r = await loadGaussianProgressive(targetUrl, {
-          onProgress: (p) => {
-            if (seq !== loadSeqRef.current) return;
-            setProgress(p);
-          },
-          onSkeleton: handleSkeleton,
-          // ★ 剪影上屏/采样不可用等关键阶段直通页面日志（可当版本指纹：看到「⚡ 轮廓剪影」=新代码）
-          onStage: (msg) => {
-            if (seq !== loadSeqRef.current) return;
-            log(`⏳ ${msg}`);
-          },
-          outlineFirst,   // ★ 渐进模式：先轮廓骨架 / 直接渐进写实
-          fileType: /\.splat$/i.test(targetUrl) ? (SplatFileType.SPLAT as never) : undefined,
-          // ★★ 视口提供者（2026-09-27「真达标」）：把当前相机 + 画布尺寸交给加载器，
-          //   供「彩色填充 ≥80% 覆盖率」的**真实屏幕投影实测**门控（不再靠面积估算）。
-          getViewport: () => {
-            const cam = cameraRef.current;
-            const w = rendererRef.current?.domElement?.width ?? 0;
-            const h = rendererRef.current?.domElement?.height ?? 0;
-            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
-          },
-          signal,
-        });
-        skeletonUsed = r.skeletonUsed || skeletonUsed;
-        loaded = r.model;
-      } else {
-        loaded = (await ModelLoader.load(targetUrl, (p) => {
+      // ★ 闭环路由（2026-09-24 修复 SOG 黑屏）：统一走稳定插件内核 loadProgressiveGaussian，
+      //   内部按扩展名分发（.ply/.splat/.spz → loadGaussianProgressive；其余 → ModelLoader/loadSogs）。
+      //   此处只保留 demo 专属的 seq/override 守卫与诊断探针，纯编排已收进 progressiveSplat.ts。
+      const { model: loadedModel, skeletonUsed: loadedSkeletonUsed } = await loadProgressiveGaussian(targetUrl, {
+        onProgress: (p) => {
+          if (seq !== loadSeqRef.current) return;
+          setProgress(p);
+        },
+        onLoadProgress: (p) => {
           if (seq !== loadSeqRef.current) return;
           setProgress(p.progress);
-        }, undefined, {
-          onSkeleton: handleSkeleton,
-          outlineFirst,   // ★ 渐进模式对 SOG/meta.json 同样生效（抽样剪影先行/纯顺序加密）
-          // ★★ 视口提供者（2026-09-27 统一标准）：SOG/meta.json 也要做真实覆盖率门控，
-          //   否则「四个格式同一套判据」在这条路径上缺失（此前只有 PLY 接了）。
-          getViewport: () => {
-            const cam = cameraRef.current;
-            const w = rendererRef.current?.domElement?.width ?? 0;
-            const h = rendererRef.current?.domElement?.height ?? 0;
-            const r = cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
-            // ★ 诊断探针（2026-09-27）：闭环定标是否拿到视口，直接决定密度上限能否定标
-            (window as unknown as Record<string, unknown>).__wbVpProbe = {
-              hasCam: !!cam, hasRenderer: !!rendererRef.current, w, h, ok: !!r,
-              at: Math.round(performance.now()),
-            };
-            return r;
-          },
-          // ★ SOGS 自解码阶段直通页面日志（ZIP 解包/解码/打包全程可见）
-          onStage: (msg) => {
-            if (seq !== loadSeqRef.current) return;
-            log(`⏳ ${msg}`);
-          },
-          // ★★ ZIP 包内 meta 起点取景（2026-09-27「假立体小盒子」修复）：与上方
-          //   meta.json 起点取景（718 行）同语义——ZIP 的 meta 在包内，解包即回调；
-          //   早取景盒占位后骨架 30% 轮询不再二次取景（防坐标跳变）。库机位权威不破。
-          onMeansBBox: (mins, maxs) => {
-            if (seq !== loadSeqRef.current || cameraOverrideRef.current || earlyFitBox) return;
-            const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
-            if (!box.isEmpty()) {
-              earlyFitBox = box;
-              void fitCameraToBox(box, '起点取景（SOG 包内 meta）');
-            }
-          },
-          // ★ 渐现水位直连 HUD 计数（2026-09-26）：packed.getNumSplats() 会被 Spark
-          //   排序器回写污染（实测 89.7万→139万→倒退 89.7万 乱跳），轮询只作兜底
-          onWatermark: (n) => {
-            if (seq !== loadSeqRef.current) return;
-            if (n > 1) setSplatCount(n);
-          },
-          signal,
-        })).model;
-      }
+        },
+        onSkeleton: handleSkeleton,
+        // ★ 剪影上屏/采样不可用等关键阶段直通页面日志（可当版本指纹：看到「⚡ 轮廓剪影」=新代码）
+        onStage: (msg) => {
+          if (seq !== loadSeqRef.current) return;
+          log(`⏳ ${msg}`);
+        },
+        outlineFirst,   // ★ 渐进模式：先轮廓骨架 / 直接渐进写实
+        fileType: /\.splat$/i.test(targetUrl) ? (SplatFileType.SPLAT as never) : undefined,
+        // ★★ 视口提供者（2026-09-27「真达标」）：把当前相机 + 画布尺寸交给加载器，
+        //   供「彩色填充 ≥80% 覆盖率」的**真实屏幕投影实测**门控（不再靠面积估算）。
+        getViewport: () => {
+          const cam = cameraRef.current;
+          const w = rendererRef.current?.domElement?.width ?? 0;
+          const h = rendererRef.current?.domElement?.height ?? 0;
+          const r = cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
+          // ★ 诊断探针（2026-09-27）：闭环定标是否拿到视口，直接决定密度上限能否定标
+          (window as unknown as Record<string, unknown>).__wbVpProbe = {
+            hasCam: !!cam, hasRenderer: !!rendererRef.current, w, h, ok: !!r,
+            at: Math.round(performance.now()),
+          };
+          return r;
+        },
+        // ★★ ZIP 包内 meta 起点取景（2026-09-27「假立体小盒子」修复）：交给取景状态机占位，
+        //   早取景盒占位后骨架 30% 轮询不再二次取景（防坐标跳变）。库机位权威不破。
+        onMeansBBox: (mins, maxs) => {
+          if (seq !== loadSeqRef.current || cameraOverrideRef.current) return;
+          const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
+          if (!box.isEmpty()) {
+            fit.registerMeansBBox(box, '起点取景（SOG 包内 meta）', {
+              cameraOverride: !!cameraOverrideRef.current,
+              applyFit: (b, tag) => void fitCameraToBox(b, tag),
+            });
+          }
+        },
+        // ★ 渐现水位直连 HUD 计数（2026-09-26）：packed.getNumSplats() 会被 Spark
+        //   排序器回写污染（实测 89.7万→139万→倒退 89.7万 乱跳），轮询只作兜底
+        onWatermark: (n) => {
+          if (seq !== loadSeqRef.current) return;
+          if (n > 1) setSplatCount(n);
+        },
+        signal,
+      });
+      skeletonUsed = loadedSkeletonUsed || skeletonUsed;
+      const loaded: unknown = loadedModel;
       // ★ 迟到结果兜底（abort 已覆盖绝大多数；万一竞态漏网）——不 dispose 就是数百 MB 显存泄漏
       if (seq !== loadSeqRef.current) {
         (loaded as unknown as { dispose?: () => void })?.dispose?.();

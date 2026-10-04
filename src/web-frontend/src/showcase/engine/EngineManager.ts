@@ -300,7 +300,7 @@ export class EngineManager {
   }
 
   // ─── 加载模型（回退链不递归到 switchTo） ───
-  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; progressive?: boolean; onStage?: (msg: string) => void }): Promise<void> {
     if (!this.currentAdapter) return;
     try {
       await this.currentAdapter.loadModel(url, options);

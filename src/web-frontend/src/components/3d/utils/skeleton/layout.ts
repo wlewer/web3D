@@ -136,6 +136,24 @@ export function parsePlyLayout(bytes: Uint8Array): PointLayout | 'pending' | nul
   }
 }
 
+/**
+ * ★ 判定 PLY 头是否为「3DGS 高斯点云」（2026-10-01 修「-new.ply 不显示」）：
+ * 以前调用方靠**文件名关键词白名单**（dragon/scene/butterfly）区分高斯/标准 PLY——
+ * 真实上传的文件名（如 7b095e088055.ply）永远猜不中 ⇒ 高斯 PLY 走 THREE.PLYLoader，
+ * chunk 元素高斯格式被解析成 NaN 顶点 + 丢颜色 ⇒ 渲染不可见。
+ * 现改为**按头内容判定**（纯函数，单测锁死）：
+ *   ① 有 `element chunk`（压缩/分块高斯 PLY，splat-transform/Postshot 导出）；或
+ *   ② 有 3DGS 标志性属性 `f_dc_0`（SH DC 系数）；或
+ *   ③ 同时有 `opacity` + `scale_0`（无 chunk 的 INRIA v1 高斯 PLY）。
+ * 只看头文本（调用方抓首块即可），与 parsePlyLayout 同一判据家族。
+ */
+export function isGaussianPlyHeader(headerText: string): boolean {
+  if (!/^ply\b/i.test(headerText.trimStart())) return false;
+  if (/element\s+chunk\s+\d+/i.test(headerText)) return true;
+  if (/property\s+\w+\s+f_dc_0\b/i.test(headerText)) return true;
+  return /property\s+\w+\s+opacity\b/i.test(headerText) && /property\s+\w+\s+scale_0\b/i.test(headerText);
+}
+
 /** .splat 固定布局：32B/点 = f32 x/y/z + f32 scales + quaternion + f32 opacity + u8 rgba */
 export function splatLayout(count: number): PointLayout {
   const f = (o: number) => (dv: DataView, base: number) => dv.getFloat32(base + o, true);

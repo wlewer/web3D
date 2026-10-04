@@ -38,7 +38,24 @@
             window.__wbM14 = /[?&]wb=1\b/.test(location.search)
                 || (function () { try { return localStorage.getItem('wb:m14') === '1'; } catch (e) { return false; } })();
 
-            const renderer = url.searchParams.has('webgl') ? 'webgl' : 'webgpu';
+            // ★★ 2026-09-30 渲染路径唯一真源（P0）：默认 WebGL，不再默认 WebGPU。
+            //   取证链（逐行核对 mods/vendor-engine.js + m12-entry.js）：
+            //     m12-entry.js:109  useWebGPU = config.renderer === 'webgpu'
+            //     m12-entry.js:114  deviceTypes: useWebGPU ? ['webgpu'] : []
+            //     vendor-engine.js:16015  (deviceType==='webgpu' && window.navigator.gpu) → WebGPU 设备
+            //     vendor-engine.js:27768  _resolveRenderer(AUTO) = isWebGPU ? RASTER_GPU_SORT : RASTER_CPU_SORT
+            //     vendor-engine.js:62055  GPU_SORT → GSplatHybridRenderer（vertexWGSL: gsplatHybridVS）
+            //                             CPU_SORT → GSplatQuadRenderer（GLSL，m13~m15 注入点）
+            //   ⇒ 只要浏览器有 navigator.gpu（Chrome 113+ 桌面默认开），旧默认值 'webgpu' 会让
+            //     整条自研四层链路（m13 水位闸门 / m14 显形序+shader 补丁 / m15 分段编排 /
+            //     m17 循环接管 / m18 快进）**全部零接管**——因为补丁只改 GLSL，WGSL 是另一份源码。
+            //     这正是「同一引擎两种观感」的根因：ShowcasePage / StreamingTestPage 显式传了
+            //     webgl=1（四层生效），而 StreamModelCard.buildViewerSrc 等入口没传（走 WGSL，
+            //     四层全失效，只剩原生长出的大光斑 + 无渐进）。
+            //   修法：把默认值反过来，让 WebGL 成为唯一权威路径（与项目既有决策一致：
+            //     ShowcasePage:778 注释「强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转」）。
+            //     需要压测原生 WebGPU 性能时，显式带 ?webgpu=1 开启，属例外而非常态。
+            const renderer = url.searchParams.has('webgpu') ? 'webgpu' : 'webgl';
 
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
@@ -612,19 +629,19 @@
 
         <!-- Application Script -->
         <!-- 物理拆分：按原 index.js 行号顺序加载 mods/ 下模块，经典 <script> 共享全局作用域 -->
-        <script src="./mods/vendor-engine.js?_cb=20260902"></script>
-        <script src="./mods/m01-input.js?_cb=20260902"></script>
-        <script src="./mods/m02-collision.js?_cb=20260902"></script>
-        <script src="./mods/m03-ui.js?_cb=20260902"></script>
-        <script src="./mods/m04-annotations.js?_cb=20260902"></script>
-        <script src="./mods/m05-camera.js?_cb=20260902"></script>
-        <script src="./mods/m06-camera-mgr.js?_cb=20260902"></script>
-        <script src="./mods/m07-debug.js?_cb=20260902"></script>
-        <script src="./mods/m08-navigation.js?_cb=20260902"></script>
-        <script src="./mods/m09-pick.js?_cb=20260902"></script>
-        <script src="./mods/m10-renderer.js?_cb=20260902"></script>
-        <script src="./mods/m11-xr.js?_cb=20260902"></script>
-        <script src="./mods/m12-entry.js?_cb=20260902"></script>
+        <script src="./mods/vendor-engine.js?_cb=20261004"></script>
+        <script src="./mods/m01-input.js?_cb=20261004"></script>
+        <script src="./mods/m02-collision.js?_cb=20261004"></script>
+        <script src="./mods/m03-ui.js?_cb=20261004"></script>
+        <script src="./mods/m04-annotations.js?_cb=20261004"></script>
+        <script src="./mods/m05-camera.js?_cb=20261004"></script>
+        <script src="./mods/m06-camera-mgr.js?_cb=20261004"></script>
+        <script src="./mods/m07-debug.js?_cb=20261004"></script>
+        <script src="./mods/m08-navigation.js?_cb=20261004"></script>
+        <script src="./mods/m09-pick.js?_cb=20261004"></script>
+        <script src="./mods/m10-renderer.js?_cb=20261004"></script>
+        <script src="./mods/m11-xr.js?_cb=20261004"></script>
+        <script src="./mods/m12-entry.js?_cb=20261004"></script>
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
              依赖 vendor-engine.js 暴露的 GSplatQuadRenderer 顶层 class。
              升级 bundle 后若四层渐进失效，先确认本行仍在且 m13-progressive.js 未被删除。 -->
@@ -633,25 +650,61 @@
              但那是 front-to-back 前缀（实测空间偏斜 54.7，见验收 §7.2），必须靠 m14 解耦。
              加载顺序：core（纯算法）→ reveal（注入 + 时间轴），reveal 依赖 core 的 window.__wbCore。 -->
         <script src="./mods/m14-wb-core.js?_cb=20260930b"></script>
-        <script src="./mods/m14-wb-order.js?_cb=20260930b"></script>
-        <script src="./mods/m14-wb-reveal.js?_cb=20260930e"></script>
+        <script src="./mods/m14-wb-order.js?_cb=20261001a"></script>
+        <!-- ★ P2（2026-10-02）：**独立** uWbOrder 显形序纹理通道。
+             必须排在 m14-wb-reveal **之前**：reveal 每帧从 window.__wbOrderTex.state() 读
+             ready / texW 并下发 uWbOrderReady / uWbOrderSize；排在 m13 之后：它包的是
+             GSplatQuadRenderer.prototype.update（m13 已包一层，m22 只是再包一层，顺序无碍）。
+             ★ 默认关闭（?wfbo=1 或 __wbOrderTexOn=true 才开）⇒ 未开时 uWbOrderReady=0，
+             reveal 闸门走原 ②③ 分支，与改动前逐帧一致（零回归）。 -->
+        <!-- ★ P3（2026-10-02）：策略表（radial / noise / shape:heart …）。
+             必须排在 m22 之前：m23 往 `window.__wbOrderTexGen` 装的是**单例**，
+             m22 在首次 GSplatQuadRenderer.update 时取一次 —— 顺序反了会取到空。
+             策略文件自身不依赖任何 wb 模块（只依赖引擎的 getApplication / resource.centers），
+             ?wbfx=<策略> 切换；不指定则 m22 用自己的随机置换（零回归）。 -->
+        <script src="./mods/m23-wb-strategies.js?_cb=20261002h"></script>
+        <script src="./mods/m22-wb-ordertex.js?_cb=20261002d"></script>
+        <script src="./mods/m14-wb-reveal.js?_cb=20261002d"></script>
+        <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
+             点开是形状网格（矩形块/同心环/磁盘/扇形/中心扩散/爱心/噪声/随机/文件序），
+             选中即重建 uWbOrder 纹理并把水位打回 0 重播。
+             必须排在 m23 + m22 + m14 之后：它要用 __wbStrategiesSetStrategy（m23 提供）、
+             __wbOrderTexRebuild（m22 提供）、__wbReveal.setProgress/auto（m14 提供）。
+             面板文案一律英文（零中文硬要求），标签直接用策略英文名。
+             升级 bundle 后若面板不出现，先确认本行仍在。 -->
+        <script src="./mods/m24-fx-panel.js?_cb=20261002a"></script>
+        <script src="./mods/m25-fit.js?_cb=20261004"></script>
         <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
              必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
              uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
              升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
-        <script src="./mods/m15-wb-skeleton.js?_cb=20260930b"></script>
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261002a"></script>
         <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
              → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
              不依赖相机）+ 提升拉取并发（细化自动推进）。必须排在 m12-entry 之后。 -->
-        <script src="./mods/m16-wb-octree.js?_cb=20260930c"></script>
+        <script src="./mods/m16-wb-octree.js?_cb=20260930d"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
         <script src="./mods/m17-wb-loop.js?_cb=20260930c"></script>
         <!-- ★ 自研：四层渐进「数据到齐快进」（2026-09-30）。流式模型 count 停止增长 ~60 帧后
              setProgress(1) 锁定 L4 ⇒ 数据下完不陪时间线干等；SOG 一次到位模型不触发。 -->
-        <script src="./mods/m18-wb-adaptive.js?_cb=20260930d"></script>
+        <script src="./mods/m18-wb-adaptive.js?_cb=20261001b"></script>
+        <!-- ★ 自研：渲染路径守卫 / 运行时诊断（2026-09-30 P0）。引擎有 GLSL(GSplatQuadRenderer)
+             与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
+             跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。
+             m19 只测量不修改：输出 window.__wbDiag / console 汇总，WebGPU+wb 时打醒目 ERROR。 -->
+        <script src="./mods/m19-wb-path.js?_cb=20261002a"></script>
+        <!-- ★ 自研：四层「真实环境自检器」（2026-10-01）。URL 带 &wbselftest=1 时运行：
+             在 frameend（与渲染同任务，规避 preserveDrawingBuffer 读空）内自采样画布，
+             量化 lum/grain/sat/innerCov，按 L1 plateau + L4 终态 + 失步哨兵三组判据出 PASS/FAIL。
+             报告打在页面左上角面板 + console，截图即可验收。fail-soft，不影响渲染。 -->
+        <script src="./mods/m20-wb-selftest.js?_cb=20261001a"></script>
+        <!-- ★ 自研：四层毫秒级分环节日志（2026-10-01）。URL 带 &wbtrace=1 时按相位/进度里程碑
+             打印与 demo 同款措辞的逐环节日志（L1 骨架 → L2 写实充实 25/50/75/90/100% → L3 纹理 → L4 接管）。
+             只读探针，只在状态变化时打印，静默失败。 -->
+        <script src="./mods/m21-wb-trace.js?_cb=20261001a"></script>
         <script>
             const { config, settings } = window.sse;
             const { poster } = config;

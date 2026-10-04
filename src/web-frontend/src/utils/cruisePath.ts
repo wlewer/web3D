@@ -15,7 +15,7 @@
  * 航点 < 2 个视为未配置，返回 null（调用方回退 orbit / 停巡）。
  */
 import * as THREE from 'three';
-import type { CruiseConfig } from '../admin/modules/scene-composer/types';
+import type { CruiseConfig, CruiseWaypoint } from '../admin/modules/scene-composer/types';
 import { MIN_PATH_WAYPOINTS } from '../admin/modules/scene-composer/types';
 
 /** 采样得到的相机位姿（世界坐标 + fov，单位：米 / 度） */
@@ -32,6 +32,11 @@ export interface CruiseSampler {
   /** 是否闭环（loop） */
   closed: boolean;
   /**
+   * ★ 各航点的弧长归一化参数 u（与 sampleAt 同参系，按传入顺序一一对应）。
+   * 「航点到站停留」用：播放端检测 u 越过 waypointU[i] 即钉住该点停 dwellMs。
+   */
+  waypointU: number[];
+  /**
    * 在弧长归一化参数 u∈[0,1] 处采样。
    * 闭环时自动回绕；非闭环时钳制到 [0,1]（终点停住）。
    */
@@ -44,44 +49,83 @@ function vecOf(v: number[] | undefined): THREE.Vector3 {
   return new THREE.Vector3(v?.[0] ?? 0, v?.[1] ?? 0, v?.[2] ?? 0);
 }
 
-/** 由巡航配置构建轨迹采样器；航点不足返回 null */
-export function buildCruiseSampler(cruise: CruiseConfig): CruiseSampler | null {
-  const wps = (cruise.waypoints ?? []).filter(
+/**
+ * 合规航点（position + target 都是三元数组）——**单一真源**：
+ * buildCruiseSampler 内部按它取样条点，外部（播放/预览的到站停留）按它对齐
+ * sampler.waypointU 下标。禁止两处各写一份过滤（否则下标错位 = 停错航点）。
+ */
+export function validCruiseWaypoints(cruise: CruiseConfig): CruiseWaypoint[] {
+  return (cruise.waypoints ?? []).filter(
     (w) => Array.isArray(w.position) && w.position.length === 3 && Array.isArray(w.target) && w.target.length === 3,
   );
+}
+
+/**
+ * 曲线参数 t∈[0,1]（CatmullRom 域）→ 弧长归一化 u（getPointAt 的逆映射）。
+ * 用 getLengths 累积长度表线性插值：与 three 内部 getUtoTmapping 同离散度，误差可忽略。
+ */
+function paramToU(t: number, lens: number[], div: number): number {
+  const tc = Math.min(1, Math.max(0, t)) * div;
+  const j = Math.min(div - 1, Math.floor(tc));
+  const f = tc - j;
+  const l = lens[j] + (lens[j + 1] - lens[j]) * f;
+  return l / lens[div];
+}
+
+/** 由巡航配置构建轨迹采样器；航点不足返回 null */
+export function buildCruiseSampler(cruise: CruiseConfig): CruiseSampler | null {
+  const wps = validCruiseWaypoints(cruise);
   if (wps.length < 2) return null;
 
   const closed = cruise.loop ?? true;
-  const posCurve = new THREE.CatmullRomCurve3(wps.map((w) => vecOf(w.position)), closed, 'catmullrom', 0.5);
-  const tgtCurve = new THREE.CatmullRomCurve3(wps.map((w) => vecOf(w.target)), closed, 'catmullrom', 0.5);
+  // ★ 向心(Centripetal) Catmull-Rom（2026-10-01 体验优化，达顶尖水准）：均匀 'catmullrom'
+  //   在急转弯处会过冲/自交、切线突变 → 巡航「甩尾眩晕」。向心参数化按段长幂次(α=0.5)分配
+  //   参数，杜绝尖角过冲与自交，Three.js 原生支持。tension 仅 uniform 模式生效，此处忽略。
+  const posCurve = new THREE.CatmullRomCurve3(wps.map((w) => vecOf(w.position)), closed, 'centripetal', 0.5);
+  const tgtCurve = new THREE.CatmullRomCurve3(wps.map((w) => vecOf(w.target)), closed, 'centripetal', 0.5);
   const fovs = wps.map((w) => (typeof w.fov === 'number' && Number.isFinite(w.fov) ? w.fov : DEFAULT_FOV));
   const length = posCurve.getLength();
+
+  // ★ 各航点的弧长 u：闭闭环 CatmullRom 上航点 i 位于参数 t=i/n（闭环）/ i/(n-1)（开环），
+  //   换算成弧长 u 供「到站停留」按 u 越界检测（闭环时 u=1 与 u=0 同为首航点）。
+  const div = 400;
+  const lens = posCurve.getLengths(div);
+  const n = wps.length;
+  const waypointU = wps.map((_, i) => paramToU(closed ? i / n : i / (n - 1), lens, div));
 
   return {
     length,
     closed,
+    waypointU,
     sampleAt(u: number): CruisePose {
       let uu = u;
       if (closed) uu = ((u % 1) + 1) % 1;
       else uu = Math.min(1, Math.max(0, u));
 
-      const position = posCurve.getPointAt(uu);
-      const target = tgtCurve.getPointAt(uu);
+      // ★ 公共参数采样（2026-10-01 用户实测「巡航到航点上空，镜头角度完全不是
+      //   作者摆的视角」的根因）：位置曲线与注视曲线**形状完全不同 → 各自弧长分布
+      //   不同**。此前 target 也用 getPointAt(uu)（按 tgtCurve 自身弧长参数化），
+      //   在 u=waypointU[i] 处到达的不是注视控制点 i——镜头位置沿轨道走（正确），
+      //   朝向却是乱插点。正解：先用**位置曲线**把弧长 u 映射成公共参数 t，
+      //   两条曲线都按 t 采样：CatmullRom 控制点 i 恒位于 t=i/n（闭环）/i/(n-1)，
+      //   故 u=waypointU[i] ⇔ t≈i/n ⇔ position 与 target 同时精确落回航点 i。
+      const t = posCurve.getUtoTmapping(uu, 0);
+      const position = posCurve.getPoint(t);
+      const target = tgtCurve.getPoint(t);
 
-      // fov 在相邻航点间线性插值（按弧长归一化 u 映射到航点序号，闭合时末→首）。
-      // 注：不用 getUtoTmapping —— 其类型要求 distance 参数，且弧长↔参数换算对 fov 无必要，
-      // 直接用 u（已按弧长归一化）近似即可，视觉上足够平滑。
+      // fov 在相邻航点间线性插值——**必须用公共参数 t 映射航点序号**：
+      // 若按弧长 u 近似（旧实现），航点处 fov ≠ 作者设的值（与 target 同款错位）。
       const n = fovs.length;
       let i0: number;
       let i1: number;
       let f: number;
       if (closed) {
-        const ft = uu * n;
+        const ft = t * n;
         i0 = Math.floor(ft) % n;
         i1 = (i0 + 1) % n;
         f = ft - Math.floor(ft);
       } else {
-        const ft = Math.min(uu * (n - 1), n - 1);
+        const ft = Math.min(t * (n - 1), n - 1);
         i0 = Math.floor(ft);
         i1 = Math.min(i0 + 1, n - 1);
         f = ft - i0;
@@ -109,7 +153,7 @@ export function buildCruiseTubeGeometry(
   closed: boolean,
 ): THREE.TubeGeometry | null {
   if (positions.length < MIN_PATH_WAYPOINTS) return null;
-  const curve = new THREE.CatmullRomCurve3(positions, closed, 'catmullrom', 0.5);
+  const curve = new THREE.CatmullRomCurve3(positions, closed, 'centripetal', 0.5);
   const tubeRadius = Math.max(0.0015, Math.min(0.004, curve.getLength() * 0.0003));
   return new THREE.TubeGeometry(curve, Math.max(64, positions.length * 20), tubeRadius, 8, closed);
 }

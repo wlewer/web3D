@@ -28,7 +28,7 @@ export type LoadingStage = 'idle' | 'poster' | 'loading' | 'ready' | 'error';
 
 export interface EngineAdapter {
   mount(container: HTMLElement): Promise<void>;
-  loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void>;
+  loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; progressive?: boolean; onStage?: (msg: string) => void }): Promise<void>;
   setPerformanceTier(tier: DeviceTier): void;
   startLoop(): void;
   stopLoop(): void;

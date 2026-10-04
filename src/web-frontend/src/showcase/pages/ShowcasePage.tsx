@@ -20,6 +20,9 @@ import { createPortal } from 'react-dom';
 import { usePageContext } from '../../core/template/PageContext';
 import type { RenderConfig, ModelTransformParams } from '../../types/render-config';
 import { EngineManager } from '../engine/EngineManager';
+import { IframeProgressiveOverlay } from '../engine/iframeProgressiveOverlay';
+import { IframeCameraProxy } from '../engine/iframeCameraProxy';
+import { SplatFileType } from '@sparkjsdev/spark';
 import {
   detectModelFormat,
   getFormatLabel,
@@ -32,7 +35,7 @@ import {
   isFormatOverridable,
 } from '../utils/formatDetector';
 import { getEngineFromUrl } from '../utils/engineSelector';
-import { computeFrameCamera, type FrameCamera } from '../../components/stream/StreamModelCard';
+import { computeFrameCamera, isCameraParamsUsable, type FrameCamera } from '../../components/stream/StreamModelCard';
 import ModelRail from '../../components/ModelRail';
 
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
@@ -233,30 +236,50 @@ export interface ShowcaseStaticViewerHandle {
   getCamera: () => { position: [number, number, number]; target: [number, number, number] } | null;
 }
 
+type ProgressiveStage = 'idle' | 'parsing' | 'skeleton' | 'filling' | 'ready';
+
 const ShowcaseStaticViewer = forwardRef<
   ShowcaseStaticViewerHandle,
-  { model: CardItem; engine: EngineType; deviceTier: DeviceTier; onStatus: (status: EngineStatus, msg?: string) => void; menuEngine?: NavEngineConfig | null }
->(function ShowcaseStaticViewer({ model, engine, deviceTier, onStatus, menuEngine = null }, ref) {
+  { model: CardItem; engine: EngineType; deviceTier: DeviceTier; onStatus: (status: EngineStatus, msg?: string) => void; menuEngine?: NavEngineConfig | null; onStageChange?: (stage: ProgressiveStage) => void }
+>(function ShowcaseStaticViewer({ model, engine, deviceTier, onStatus, menuEngine = null, onStageChange }, ref) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const emRef = useRef<EngineManager | null>(null);
+  const stageRef = useRef<ProgressiveStage>('idle');
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     let cancelled = false;
+    stageRef.current = 'idle';
+    onStageChange?.('idle');
     const em = new EngineManager();
     // ★ 菜单级引擎选配（OK 渲染引擎插件化方案）：使后台菜单版本生效
     em.menuEngine = menuEngine;
     emRef.current = em;
+    // ★ ready 放行门控（2026-09-29 修复「进 modal 黑屏」）：EngineManager 的 ready
+    //   只代表 mount 完成，Spark 渐进管线此时骨架薄膜还没上屏（要等下载+解析）——
+    //   提前揭海报 = 黑屏窗口。规则：mountReady 且「内核首帧真实上屏（stage ≥ skeleton，
+    //   即骨架/薄膜已渲染）」或「无骨架路径 loadModel 完成（传统网格）」才报 ready。
+    let mountReady = false;
+    let loadDone = false;
+    let readyTimer: number | undefined;
+    const maybeReportReady = () => {
+      if (cancelled || !mountReady) return;
+      const stageOrder = { idle: 0, parsing: 1, skeleton: 2, filling: 3, ready: 4 } as const;
+      const kernelFirstFrame = stageOrder[stageRef.current] >= stageOrder.skeleton;
+      if (!kernelFirstFrame && !loadDone) return;
+      if (readyTimer !== undefined) return;
+      readyTimer = window.setTimeout(() => {
+        readyTimer = undefined;
+        if (!cancelled) onStatus('ready');
+      }, 450);
+    };
     const unsub = em.subscribe((status) => {
       if (cancelled) return;
       if (status === 'ready') {
-        // ★ 延迟报告 ready，给 canvas/WebGL 至少一次真实绘制机会，
-        //   避免 poster 在首帧黑屏前就被移除（Spark 尤其明显）。
-        window.setTimeout(() => {
-          if (!cancelled) onStatus('ready');
-        }, 450);
+        mountReady = true;
+        maybeReportReady();
         return;
       }
       if (status === 'error') onStatus('error');
@@ -270,7 +293,28 @@ const ShowcaseStaticViewer = forwardRef<
         const isExplicit = !!getEngineFromUrl() || (model.isStreaming && !!model.streamUrl) || !isFormatOverridable(fmt);
         await em.mount(container, deviceTier, engine, isExplicit);
         if (cancelled) return;
-        await em.loadModel(model.modelUrl, { modelTransform: model.modelTransform });
+        await em.loadModel(model.modelUrl, {
+          modelTransform: model.modelTransform,
+          // ★ 透传内核阶段事件 → 驱动阶段 chips（与 SparkLodDemo 同款 onStage）
+          onStage: (msg: string) => {
+            const order = { idle: 0, parsing: 1, skeleton: 2, filling: 3, ready: 4 } as const;
+            let target: ProgressiveStage = 'idle';
+            if (/剪影|轮廓|骨架先行/.test(msg)) target = 'skeleton';
+            else if (/写实|加密|填充|渐现|接管/.test(msg)) target = 'filling';
+            else if (/采样|解码|解包|元信息|fetch|下载|拉取/.test(msg)) target = 'parsing';
+            else return;
+            // ★ 顺序保护：只前进不回退（避免后期采样日志把阶段倒拨）
+            if (order[target] >= order[stageRef.current]) {
+              stageRef.current = target;
+              onStageChange?.(target);
+              // ★ 骨架/薄膜阶段 = 内核首帧已真实上屏 → 满足 ready 放行条件
+              maybeReportReady();
+            }
+          },
+        });
+        // ★ loadModel 返回 = 无骨架路径（传统网格/GLB）已渲染完成，放行 ready
+        loadDone = true;
+        maybeReportReady();
       } catch (e) {
         if (!cancelled) onStatus('error', e instanceof Error ? e.message : t.showcase.loadFailedFallback);
       }
@@ -480,6 +524,10 @@ interface ModelPreviewModalProps {
   initialCameraParams?: string | null;
   /** ★ 静态模型加载状态（来自共享池） */
   staticLoad: Record<string, StaticLoadState>;
+  /** ★ 渐进加载阶段（Spark 内核上报，驱动阶段 chips） */
+  stage: ProgressiveStage;
+  /** ★ 渐进阶段上报（iframe 四层预览内核 onStage 也经此驱动 chips） */
+  onStageChange?: (stage: ProgressiveStage) => void;
   /** ★ 静态模型共享 viewer 引用（用于截图/相机） */
   sharedViewerRefs: MutableRefObject<Map<string, ShowcaseStaticViewerHandle>>;
   /** ★ 菜单级渲染引擎选配（驱动菜单绑定版本生效；之前的 iframe 是写死的 viewer26） */
@@ -495,6 +543,8 @@ function ModelPreviewModal({
   onThumbnailSaved,
   initialCameraParams,
   staticLoad,
+  stage,
+  onStageChange,
   sharedViewerRefs,
   menuEngine = null,
 }: ModelPreviewModalProps) {
@@ -508,6 +558,15 @@ function ModelPreviewModal({
     threepipe: t.showcase.engThreepipe,
   };
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // ★ 四层颗粒预览层（iframe 引擎 + .ply/.splat 时挂载；与 Spark 同内核）
+  const previewHostRef = useRef<HTMLDivElement>(null);
+  // ★ 方案 C：交棒后的事件代理层（终态渲染归引擎、交互归我们）
+  const camProxyHostRef = useRef<HTMLDivElement>(null);
+  const camProxyRef = useRef<IframeCameraProxy | null>(null);
+  // ★ 引擎原生四层模式下，相机代理接管的初始机位（与引擎 &camera= 入参同源，接管零跳变）
+  const camPoseRef = useRef<{ position: [number, number, number]; target: [number, number, number] } | null>(null);
+  const overlayRef = useRef<IframeProgressiveOverlay | null>(null);
+  const previewStageRef = useRef<ProgressiveStage>('idle');
   const [is3DReady, setIs3DReady] = useState(false);
   // ★ 第 22 轮：分享弹窗状态
   const [shareOpen, setShareOpen] = useState(false);
@@ -531,15 +590,23 @@ function ModelPreviewModal({
   const cameraRestoredRef = useRef(false);
   // ★ 方案 A：流式模型无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底，
   //   避免引擎按增量 bbox 自动 fit 触发 figure-8 飘移 -> 末帧跳到萎缩一团。
+  // ★★ 2026-09-30 修「camera_params 有值却不生效 → 萎缩一团」：
+  //   旧判定用**字符串真值**（`initialCameraParams` 非空就算有相机）⇒ DB 里只要存了值
+  //   （哪怕是短键 {p,a,d,f} 或解析不出的脏数据），就**永远不走 bbox 兜底**，
+  //   而 URL 构造侧又转换不出有效相机 ⇒ 两侧皆空 ⇒ 引擎 auto-fit 到增量 bbox ⇒
+  //   「中央小簇 + 近点巨斑/拖条」。现改为按**有效性**（能解析出 position 且能得出朝向）判定。
+  // ★★ 2026-10-01：判定逻辑提为**单一真源** `isCameraParamsUsable`（StreamModelCard 导出），
+  //   首页卡片 / 展示页 / 画廊共用同一口径 —— 此前两处各写一份，极易再次走偏。
+  const camParamsValid = useMemo(() => isCameraParamsUsable(initialCameraParams), [initialCameraParams]);
   const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
   useEffect(() => {
-    if (!item.isStreaming || initialCameraParams) { setFallbackCamera(null); return; }
+    if (!item.isStreaming || camParamsValid) { setFallbackCamera(null); return; }
     const contentUrl = item.streamUrl || item.modelUrl;
     if (!contentUrl) { setFallbackCamera(null); return; }
     let alive = true;
     computeFrameCamera(contentUrl).then(c => { if (alive) setFallbackCamera(c); }).catch(() => {});
     return () => { alive = false; };
-  }, [item.isStreaming, item.streamUrl, item.modelUrl, initialCameraParams]);
+  }, [item.isStreaming, item.streamUrl, item.modelUrl, camParamsValid]);
 
   // ★ 切换模型/引擎时重置海报与加载层，避免旧状态导致新模型无海报或提前揭开
   useEffect(() => {
@@ -617,6 +684,22 @@ function ModelPreviewModal({
   const effEngine: EngineType = engineCanRender(engine)
     ? engine
     : selectBestEngine((item.format || 'unknown').toLowerCase() as ModelFormat, item.fileSize, deviceTier);
+  // ★ 四层颗粒预览适用性：iframe 引擎 + 高斯族（.ply/.splat/.sog 单文件 + meta.json 流式）。
+  //   URL 与 iframe content 参数同源（流式用 streamUrl=meta.json，共享同一份下载）。
+  const previewUrl = (item.isStreaming && item.streamUrl ? item.streamUrl : item.modelUrl) || '';
+  const isGaussianModel = !!previewUrl
+    && (/\.(ply|splat|spz|sog)(?:$|\?)/i.test(previewUrl) || /meta\.json(?:$|\?)/i.test(previewUrl));
+  // ★★ 引擎内建四层渐进（m13/m14/m15，?wb=1 触发）已**开启**（2026-09-30 决策）：
+  //   四层全程由 viewer26 引擎原生渲染，L1→L4 是**同一个模型**连续成形，杜绝「overlay 粒子
+  //   → 引擎」的换模型跳变。
+  //   · 单文件 (.splat/.spz/.ksplat)：m14 字节重排 ⇒ splatId=空间(Morton)显形序 ⇒ L1 剪影→L2 薄膜
+  //     →L3 写实→L4 满模，空间均匀薄膜。
+  //   · SOG/meta.json（webp 瓦片纹理，GPU 内按瓦片序）：无法做均匀薄膜，引擎原生即「按瓦片
+  //     分阶段浮现」同一模型（无跳变，但非均匀薄膜）。用户已确认接受此方案（瓦片分阶段）。
+  //   交互仍由 IframeCameraProxy 接管（引擎原生鼠标链路不可靠），但代理不再依赖 overlay，
+  //   改为对高斯 iframe 模型独立建立（见下方 camera-proxy effect）。
+  const IFRAME_WB_IN_ENGINE = true;
+  const isGaussianPreview = effEngine === 'iframe' && !IFRAME_WB_IN_ENGINE && isGaussianModel;
 
   const [viewerBase, setViewerBase] = useState<string>(VIEWER_HTML);
   const [, setResolvedVersion] = useState<string>('');
@@ -657,6 +740,23 @@ function ModelPreviewModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effEngine, meKey, meVer, mePath, item.modelTransform]);
 
+  // ★ 四层模式开关（state，可被透明按钮实时切换）：'1' = 四层渐进（L1→L4 闭环）；
+  //   'direct' = 引擎纯原生直渲（无四层调制）。URL ?wbmode= 是初始值，localStorage 持久化用户选择。
+  const [wbMode, setWbMode] = useState<'1' | 'direct'>(() => {
+    try {
+      const v = new URLSearchParams(window.location.search).get('wbmode')
+        || localStorage.getItem('wb:mode') || '1';
+      console.info('[Showcase] wb mode =', v, '（来源：',
+        new URLSearchParams(window.location.search).get('wbmode') ? 'url' : 'localStorage/默认', '）');
+      return String(v).toLowerCase() === 'direct' ? 'direct' : '1';
+    } catch { return '1'; }
+  });
+  const toggleWbMode = (): void => {
+    const next = wbMode === 'direct' ? '1' : 'direct';
+    try { localStorage.setItem('wb:mode', next); } catch { /* 忽略 */ }
+    setWbMode(next);   // ⇒ iframeSrc 的 wb 参数变化 ⇒ iframe 重载到新模式
+  };
+
   const iframeSrc = useMemo(() => {
     // ★ 流式模型必须传 meta.json，viewer26 才能走 octree 流式加载并读取内部 transform；
     //   传 output.ply 会被当普通大文件加载，1.35GB 首帧数据不齐 → 黑屏/萎缩团状。
@@ -672,14 +772,85 @@ function ModelPreviewModal({
       // ★ 强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转，与后台预览对齐
       webgl: '1',
     });
+    // ★ 引擎内建四层渐进（?wb=1，仅高斯族）：四层在引擎场景内渲染，父页面 overlay 停用。
+    //   wbMode='direct' ⇒ 传 wb=direct：viewer26 侧 mods 总开关只认 wb=1 ⇒ direct = 引擎
+    //   纯原生流式直渲（无四层调制），留作 A/B 对比与兜底。
+    if (IFRAME_WB_IN_ENGINE && isGaussianModel) {
+      params.set('wb', wbMode === 'direct' ? 'direct' : '1');
+    }
+    // ★ 透传「真实环境自检器」开关（2026-10-01）：父页面 URL 带 ?wbselftest=1 ⇒ 引擎 iframe
+    //   内的 m20 自检器启动，在真机 GPU 上量化 L1→L4 并在页面左上角出 PASS/FAIL 报告。
+    //   用途：本机浏览器自动化被安全策略拦截，运行时验证只能借用户真机完成。
+    if (new URLSearchParams(window.location.search).has('wbselftest')) {
+      params.set('wbselftest', '1');
+    }
     // ★ 海报：流式 / 静态都传，只要库里有缩略图就透传；
     //   viewer26 内部 #loadingWrap 背景图就是靠这个参数注入，避免用户看到 1.79GB 加载期的黑屏。
     if (item.thumbnailUrl) {
       const sep = item.thumbnailUrl.includes('?') ? '&' : '?';
       params.set('poster', iframeSrcPath(item.thumbnailUrl) + sep + '_v=' + (item.thumbnailVersion || 0));
     }
-    // ★ saved camera_params 通过 URL 传入 iframe（viewer26 在 DOMContentLoaded 读取）
-    const cam = initialCameraParams || (fallbackCamera ? JSON.stringify(fallbackCamera) : undefined);
+    // ★★ 相机格式统一（2026-09-30 修「薄膜镜头与最终不一致」根因）：
+    //   viewer26 只认原生 {position,angles,distance,fov,mode}；而无 DB 相机时用的是
+    //   computeFrameCamera 的 {position,target,fov} —— **直传引擎会读不懂 → 引擎自行
+    //   auto-fit**，此时父页面 overlay 却按 {position,target} 解析出了另一套机位 ⇒
+    //   两边必然分叉（用户 9 帧抽样实锤：薄膜一个机位、最终跳另一个）。
+    //   转换口径照抄 SogLabView 的 adaptedCamera（2026-08-29 第33轮修复，已验证）。
+    type CamLike = { position?: number[]; angles?: number[]; target?: number[]; fov?: number; mode?: string };
+    // ★ 短键别名归一（2026-09-30 修「camera_params 有值却不生效 / 相机没有获取成功」）：
+    //   DB 同列混 4 种生产者形状，其中 ②{p,a,d,f,ap,at,cm}（28 个）与 ③{position,angles,
+    //   distance,fov,mode}（26 个）本就是引擎原生 orbit 语义；旧代码只认长键 ⇒ ② 静默丢弃
+    //   ⇒ 不传 &camera= ⇒ 引擎 auto-fit ⇒「萎缩一团」。
+    //   ★★ 这里**只做键名别名、保留原始数值**交给下方原生透传分支，**绝不走 orbit↔target
+    //      二次换算**：本项目并存两种欧拉约定（utils/cameraParams.ts 用 forward=
+    //      (-sinY, cosY·sinP, -cosY·cosP)；而 target 反算隐含 (sinY, -sinP, cosY)），
+    //      round-trip 会让视角方向漂移（实测建造设计 yaw206.9°→ 前向 x 分量符号翻转）。
+    const aliasShortKeys = (o: CamLike | null): CamLike | null => {
+      if (!o) return null;
+      let r: any = o;
+      if (!r.position && Array.isArray((o as any).p)) r = { ...r, position: (o as any).p };
+      if (!r.angles && Array.isArray((o as any).a)) r = { ...r, angles: (o as any).a };
+      if (typeof r.distance !== 'number' && typeof (o as any).d === 'number') r = { ...r, distance: (o as any).d };
+      if (typeof r.fov !== 'number' && typeof (o as any).f === 'number') r = { ...r, fov: (o as any).f };
+      return r as CamLike;
+    };
+    const camRaw: CamLike | null = camParamsValid
+      ? aliasShortKeys((() => { try { return JSON.parse(initialCameraParams as string) as CamLike; } catch { return null; } })())
+      : ((fallbackCamera as CamLike | undefined) ?? null);
+    let cam: string | undefined;
+    if (camRaw && Array.isArray(camRaw.position)) {
+      if (Array.isArray(camRaw.angles)) {
+        cam = JSON.stringify(camRaw);                       // 已是原生格式，原样透传
+      } else if (Array.isArray(camRaw.target)) {
+        const pos = camRaw.position;
+        const tgt = camRaw.target;
+        const dx = pos[0] - tgt[0], dy = pos[1] - tgt[1], dz = pos[2] - tgt[2];
+        const dist = Math.hypot(dx, dy, dz) || 1;
+        const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
+        const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
+        cam = JSON.stringify({ position: pos, angles: [pitch, yaw, 0], distance: dist, fov: camRaw.fov || 60 });
+      }
+    }
+    // ★ 兜底回退（2026-09-30）：上面两条分支都没产出相机（脏 camera_params / 缺 angles+target）
+    //   时，若已预取 meta.json bbox 得到 fallbackCamera 则用它——保证「绝不无相机 auto-fit」。
+    // ★★ 2026-10-01 修「双击聚焦失灵」回归：**不再写死 mode:'fly'**（下面兜底分支同理）。
+    //   根因链（取证 m08-navigation.js + m12-entry.js:360）：
+    //     引擎默认 cameraMode = 'orbit'；m08 的双击行为**随模式翻转**：
+    //       orbit → 切 fly 并 navigateTo（一次看得见的飞行导航直奔点击点）＝ 用户习惯的"双击过去"
+    //       fly   → 只切 orbit 并挪环绕中心（相机位置不动）＝ 观感上"双击没反应"
+    //   此前相机参数缺失时 URL 无 camera ⇒ 引擎默认 orbit ⇒ 双击是可见的飞行导航；
+    //   相机兜底补齐后所有模型都带显式 camera，而这里写死了 fly ⇒ 双击行为被静默改变。
+    //   ⇒ 转换/兜底生成的相机**省略 mode 字段**（交还引擎默认 orbit）；DB 里用户**显式**保存的
+    //     mode（原生格式透传分支 :817）不受影响，依旧尊重用户选择。
+    if (!cam && fallbackCamera && Array.isArray(fallbackCamera.position) && Array.isArray(fallbackCamera.target)) {
+      const pos = fallbackCamera.position;
+      const tgt = fallbackCamera.target;
+      const dx = pos[0] - tgt[0], dy = pos[1] - tgt[1], dz = pos[2] - tgt[2];
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
+      const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
+      cam = JSON.stringify({ position: pos, angles: [pitch, yaw, 0], distance: dist, fov: fallbackCamera.fov || 55 });
+    }
     if (cam) {
       params.set('camera', cam);
     }
@@ -690,7 +861,147 @@ function ModelPreviewModal({
     // ★ 第 22 轮：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
     viewerParamsToSearchParams(resolvedEntryParams, params);
     return `${viewerBase}?${params.toString()}`;
-  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform, resolvedEntryParams]);
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform, resolvedEntryParams, wbMode]);
+
+  // ★ iframe 四层颗粒点云预览（2026-09-29）：与 Spark 同内核（loadProgressiveGaussian previewOnly），
+  //   剪影→薄膜→写实填充→纹理浮现 前三层在父页面透明 canvas 上先行；viewer26 首帧
+  //   （revealPoster / first-frame 兜底）时交叉淡出交棒。引擎零侵入。
+  useEffect(() => {
+    if (!isGaussianPreview) return;
+    const host = previewHostRef.current;
+    if (!host) return;
+    previewStageRef.current = 'idle';
+    onStageChange?.('idle');
+    const ov = new IframeProgressiveOverlay();
+    overlayRef.current = ov;
+    ov.mount(host);
+    // ★ 方案 C：准备事件代理层（预览期保持 none，交棒后启用驱动引擎相机）
+    camProxyRef.current?.dispose();
+    camProxyRef.current = camProxyHostRef.current
+      ? new IframeCameraProxy(camProxyHostRef.current, () => iframeRef.current)
+      : null;
+    // 与 iframe content 参数同源 URL（共享 HTTP 缓存/Range 语义）
+    const url = iframeSrcPath(previewUrl);
+    const fileType = /\.splat$/i.test(previewUrl) ? (SplatFileType.SPLAT as never) : undefined;
+    // ★ 镜头同源（2026-09-29）：overlay 采用与 viewer26 相同的库机位（DB 保存相机 /
+    //   预览计算相机），消除「粒子镜头与引擎渲染不对应 → 交接整块跳变」
+    let cameraHint: { position?: number[]; target?: number[]; fov?: number } | null = null;
+    try {
+      const parsed = initialCameraParams ? JSON.parse(initialCameraParams) : fallbackCamera;
+      if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.target)) {
+        // 形态 A：{position, target}（预览计算相机）
+        cameraHint = { position: parsed.position, target: parsed.target };
+      } else if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.angles)) {
+        // 形态 B：viewer26 开发版相机快照 {position, angles:[pitch,yaw,roll], distance, fov, mode}
+        //   target = position + forward·distance；forward = R(angles)·(0,0,-1)。
+        //   R 逐分量照抄引擎 Quat.setFromEulerAngles（vendor-engine.js:3023，不猜 THREE 欧拉顺序）
+        const D = Math.PI / 360;   // 0.5 × DEG_TO_RAD
+        const ex = parsed.angles[0] * D, ey = parsed.angles[1] * D, ez = (parsed.angles[2] ?? 0) * D;
+        const sx = Math.sin(ex), cx = Math.cos(ex);
+        const sy = Math.sin(ey), cy = Math.cos(ey);
+        const sz = Math.sin(ez), cz = Math.cos(ez);
+        const qx = sx * cy * cz - cx * sy * sz;
+        const qy = cx * sy * cz + sx * cy * sz;
+        const qz = cx * cy * sz - sx * sy * cz;
+        const qw = cx * cy * cz + sx * sy * sz;
+        const dist = Number(parsed.distance) || 1;
+        const pos = parsed.position;
+        // q·(0,0,-1)（单位四元数旋转向量，展开式）
+        const fwd = [-2 * (qw * qy + qx * qz), 2 * (qw * qx - qy * qz), 2 * qx * qx + 2 * qy * qy - 1];
+        cameraHint = {
+          position: [pos[0], pos[1], pos[2]],
+          target: [pos[0] + fwd[0] * dist, pos[1] + fwd[1] * dist, pos[2] + fwd[2] * dist],
+          fov: Number(parsed.fov) || undefined,
+        };
+      }
+    } catch { /* 非法 JSON → 走 overlay 自动取景 */ }
+    // ★ 排障留痕：镜头 hint 是否解析成功（控制台一眼可判 overlay 为何取景不对）
+    console.info('[Showcase] overlay 镜头 hint：', cameraHint ? cameraHint : `未解析（源=${initialCameraParams ? 'DB' : 'fallback'}）`);
+    void ov.run(url, {
+      modelTransform: item.modelTransform,
+      fileType,
+      cameraHint,
+      onStage: (msg: string) => {
+        // 内核阶段消息 → chips（与 ShowcaseStaticViewer 同一套映射，另接「预览就绪→ready」）
+        const order = { idle: 0, parsing: 1, skeleton: 2, filling: 3, ready: 4 } as const;
+        let target: ProgressiveStage = 'idle';
+        if (/纹理完成|预览就绪|骨架退场/.test(msg)) target = 'ready';
+        else if (/剪影|轮廓|骨架先行/.test(msg)) target = 'skeleton';
+        else if (/写实|加密|填充|渐现|接管/.test(msg)) target = 'filling';
+        else if (/采样|解码|解包|元信息|fetch|下载|拉取/.test(msg)) target = 'parsing';
+        else return;
+        if (order[target] >= order[previewStageRef.current]) {
+          previewStageRef.current = target;
+          onStageChange?.(target);
+          // ★ 薄膜出现即退进度条（与海报同权；2026-09-29 用户定稿「薄膜出现进度条就退掉」）
+          if (order[target] >= order.skeleton) {
+            setSpinnerVisible(false);
+            setLoadProgress(100);
+          }
+        }
+      },
+    });
+    return () => {
+      ov.dispose();
+      if (overlayRef.current === ov) overlayRef.current = null;
+      // ★ 切模型/卸载：交出交互权（避免代理层残留拦截事件）
+      camProxyRef.current?.dispose();
+      camProxyRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGaussianPreview, item.id, previewUrl]);
+
+  // ★ 引擎原生四层（IFRAME_WB_IN_ENGINE=true）：overlay 不再挂载，L1~L4 全由 viewer26 引擎
+  //   同一模型渲染。但终态交互仍需 IframeCameraProxy（引擎原生鼠标链路不可靠）→ 在此独立建立，
+  //   不再依赖 overlay（overlay 路径在 isGaussianPreview 为真时才走，本 effect 反之）。
+  useEffect(() => {
+    if (isGaussianPreview) return;                 // overlay 路径会自行建立代理
+    if (effEngine !== 'iframe' || !isGaussianModel) return;
+    const host = camProxyHostRef.current;
+    if (!host) return;
+    camProxyRef.current?.dispose();
+    camProxyRef.current = new IframeCameraProxy(host, () => iframeRef.current);
+    // 初始机位同源（库机位 / 落底相机），与引擎 &camera= 入参一致 ⇒ 接管零跳变
+    const parsed: any = initialCameraParams ? JSON.parse(initialCameraParams) : fallbackCamera;
+    let pose: { position: [number, number, number]; target: [number, number, number] } | null = null;
+    if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.target)) {
+      pose = { position: parsed.position as [number, number, number], target: parsed.target as [number, number, number] };
+    } else if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.angles)) {
+      const D = Math.PI / 360;
+      const ex = parsed.angles[0] * D, ey = parsed.angles[1] * D, ez = (parsed.angles[2] ?? 0) * D;
+      const sx = Math.sin(ex), cx = Math.cos(ex), sy = Math.sin(ey), cy = Math.cos(ey), sz = Math.sin(ez), cz = Math.cos(ez);
+      const qx = sx * cy * cz - cx * sy * sz, qy = cx * sy * cz + sx * cy * sz, qz = cx * cy * sz - sx * sy * cz, qw = cx * cy * cz + sx * sy * sz;
+      const dist = Number(parsed.distance) || 1;
+      const pos = parsed.position as number[];
+      const fwd = [-2 * (qw * qy + qx * qz), 2 * (qw * qx - qy * qz), 2 * qx * qx + 2 * qy * qy - 1];
+      pose = { position: [pos[0], pos[1], pos[2]], target: [pos[0] + fwd[0] * dist, pos[1] + fwd[1] * dist, pos[2] + fwd[2] * dist] };
+    }
+    camPoseRef.current = pose;
+    return () => {
+      camProxyRef.current?.dispose();
+      camProxyRef.current = null;
+    };
+    // ★ wbMode：切换渲染模式 ⇒ iframe 重载 ⇒ 代理层同步重建（否则旧实例 active 状态跨iframe残留）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGaussianPreview, effEngine, isGaussianModel, item.id, fallbackCamera, wbMode]);
+
+  // ★ 引擎原生四层阶段广播（m15-wb-skeleton → postMessage 'wb:stage'）→ 驱动 chips。
+  //   overlay 路径不再运行，故四层进度需改由引擎回传；非高斯模型引擎不会广播，安全忽略。
+  useEffect(() => {
+    if (effEngine !== 'iframe') return;
+    const onMsg = (e: MessageEvent) => {
+      const d = e.data as { type?: string; phase?: string; done?: boolean } | null;
+      if (!d || d.type !== 'wb:stage') return;
+      let target: ProgressiveStage = 'idle';
+      if (d.done || d.phase === 'L4') target = 'ready';
+      else if (d.phase === 'L3' || d.phase === 'L2') target = 'filling';
+      else if (d.phase === 'L1') target = 'skeleton';
+      else return;
+      onStageChange?.(target);
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [effEngine, onStageChange]);
 
   // ★ 监听 iframe 进度消息（viewer:progress / viewer:first-frame / viewer:ready）
   useEffect(() => {
@@ -713,11 +1024,16 @@ function ModelPreviewModal({
     //     - viewer:first-frame：标记首帧到达，根据流式/大小计算 settle 时间后淡出海报纸。
     //     - 兜底：first-frame 后最长 12s 仍揭开，避免永远卡住。
     const POSTER_FADE_DURATION_MS = 500;
-    const POSTER_SETTLE_BASE_MS = item.isStreaming ? 1800 : 600;
+    // ★ 2026-09-30 提速：引擎原生四层（wb=1）下，first-frame 即可见帧（四层微尘/薄膜就是加载观感），
+    //   海报不再按「流式 1.8s + 体积加成」干等 ⇒ 350ms 快速揭幕，让用户立刻看到模型逐层生长。
+    // ★ P1-7：direct 模式无四层观感去掩盖早期帧 ⇒ 不享受 350ms 提速（沿用原口径，
+    //   防 2026-08-16 修过的「early reveal 黑屏/萎缩团状」回归）。
+    const wbNative = IFRAME_WB_IN_ENGINE && isGaussianModel && wbMode !== 'direct';
+    const POSTER_SETTLE_BASE_MS = wbNative ? 350 : (item.isStreaming ? 1800 : 600);
     const sizeMb = (item.fileSize || 0) / (1024 * 1024);
-    const sizeExtraMs = Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
+    const sizeExtraMs = wbNative ? 0 : Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
     const POSTER_SETTLE_FROM_FIRST_FRAME_MS = POSTER_SETTLE_BASE_MS + sizeExtraMs;
-    const POSTER_SETTLE_MAX_MS = 12000;
+    const POSTER_SETTLE_MAX_MS = wbNative ? 1200 : 12000;
 
     const revealPoster = () => {
       if (posterFadingRef.current || !posterVisibleRef.current) return;
@@ -726,6 +1042,23 @@ function ModelPreviewModal({
       //   才隐藏进度条遮罩，避免「进度条一闪消失、海报还盖着模型慢慢出来」的断层感。
       setSpinnerVisible(false);
       setPosterFading(true);
+      // ★★ 交棒①：把 overlay 当前相机推给引擎（引擎原生协议 restore-camera，m12-entry.js:919
+      //   → camera.look(position, target) + snap）⇒ 引擎接住用户已调好的机位，交接零跳变
+      // ★ 引擎原生四层模式 overlay 不挂载 ⇒ 用 camPoseRef 作为接管机位（否则沿用 overlay 实时机位）
+      const camNow = overlayRef.current?.getCameraState?.() ?? camPoseRef.current;
+      if (camNow) {
+        try {
+          iframeRef.current?.contentWindow?.postMessage(
+            { type: 'restore-camera', content: { position: camNow.position, target: camNow.target } }, '*');
+        } catch { /* 忽略竞态 */ }
+      }
+      // ★ 交棒②：viewer26 首帧 settle 到位、海报淡出的同一刻，粒子预览层交叉淡出
+      overlayRef.current?.revealToIframe();
+      // ★★ 方案 C：overlay 淡出释放后（~1.1s），由事件代理层接管交互——
+      //   终态渲染在引擎（最高清），拖拽/滚轮由我们算轨道相机后推给引擎
+      if (camNow) {
+        window.setTimeout(() => { camProxyRef.current?.enable(camNow); }, 1100);
+      }
       readyTimer = window.setTimeout(() => {
         posterVisibleRef.current = false;
         setPosterVisible(false);
@@ -743,17 +1076,22 @@ function ModelPreviewModal({
       if (typeof e.data === 'string') {
         if (e.data === 'viewer-loaded') {
           setLoadProgress((p) => Math.max(p, 40));
+          subscribeCam();   // ★ 引擎已上车 → 补发订阅（防 load 竞态丢消息）
           return;
         }
         if (e.data === 'viewer:ready') {
           // ★ 2026-08-21 修复：ready 早于 first-frame/可见帧时，若海报仍在显示则不打断进度条，
           //   否则进度条会提前一闪消失、海报却还盖着模型。仅在海报已揭开后才隐藏进度条兜底。
           if (!posterVisibleRef.current) setSpinnerVisible(false);
+          subscribeCam();   // ★ 补发订阅
           return;
         }
         if (e.data === 'viewer:first-frame') {
           setLoadProgress(100);
           setFirstFrameArrived(true);
+          subscribeCam();   // ★ 补发订阅（首帧=引擎相机已就绪）
+          // ★ 海报已提前揭开（无 settle 等待路径）→ 立即交棒粒子层
+          if (!posterVisibleRef.current) overlayRef.current?.revealToIframe();
           // ★ 2026-08-21 修复：进度条不再随 first-frame 提前隐藏！first-frame 在流式/大模型下
           //   早于真正可见帧，此刻隐藏进度条会导致「进度条一闪没、海报盖着等模型出来」。
           //   进度条改为与海报同步：在 revealPoster（settle 完成、海报淡出、模型可见）时一并隐藏。
@@ -771,6 +1109,39 @@ function ModelPreviewModal({
       const msg = e.data as { type?: string; progress?: number } | null;
       if (!msg || !msg.type) return;
 
+      // ★ 订阅确认（排障用：控制台确认引擎广播真的开了）
+      if (msg.type === 'camera:subscribe:done') {
+        console.info('[Showcase] 引擎相机广播开关：', (msg as unknown as { enable?: boolean }).enable);
+        return;
+      }
+      // ★ 引擎实时相机/模型矩阵 → overlay（2026-09-29 矩阵级同源：视角+空间全对齐）
+      if (msg.type === 'camera:state') {
+        camStateSeen = true;   // 订阅确认：停止重试
+        overlayRef.current?.adoptEngineState(msg as unknown as { view?: number[]; proj?: number[]; camPos?: number[]; modelWorld?: number[] });
+        // ★★ 兜底（2026-10-04 修「showcase 鼠标单击/双击/滚轮全失效」）：
+        //   wbNative 路径 overlay 不挂载 ⇒ camPoseRef 只剩「库机位/fallbackCamera」两个来源；
+        //   模型两者皆无（如无 DB 相机的流式包）时 camPoseRef 恒 null ⇒ revealPoster 的
+        //   camNow=null ⇒ camProxy.enable() **永不执行** ⇒ 代理层 pe=none，事件落进引擎
+        //   原生鼠标链路（既定结论：不可靠）⇒ 用户侧「点什么都没反应」。
+        //   引擎每帧广播本身就是权威机位：position=camPos，target=模型中心
+        //   （modelWorld 平移分量 —— 天然轨道枢轴，与 &camera= 缺省取景同口径）。
+        if (!camPoseRef.current) {
+          const m = msg as unknown as { camPos?: number[]; modelWorld?: number[] | null };
+          if (Array.isArray(m.camPos) && m.camPos.length === 3 && m.camPos.every(Number.isFinite)) {
+            const t = (Array.isArray(m.modelWorld) && m.modelWorld.length >= 14)
+              ? [m.modelWorld[12], m.modelWorld[13], m.modelWorld[14]]
+              : [0, 0, 0];
+            if (t.every(Number.isFinite)) {
+              camPoseRef.current = {
+                position: [m.camPos[0], m.camPos[1], m.camPos[2]] as [number, number, number],
+                target: t as [number, number, number],
+              };
+            }
+          }
+        }
+        return;
+      }
+
       if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
         const p = msg.progress;
         lastRealProgress = p;
@@ -783,9 +1154,31 @@ function ModelPreviewModal({
       }
     };
 
+    // ★ 订阅引擎相机广播（camera:state）：overlay 与引擎视角/模型空间逐帧对齐
+    //   封装成可重发：iframe load 时引擎 message 监听可能尚未注册 → 重试 + 事件补发
+    // ★ targetOrigin 用 '*'：引擎若是绝对地址（跨源）时，指定 origin 的 postMessage 会被
+    //   浏览器直接丢弃 → 相机广播订阅失效 → overlay 不跟随 → 观感「鼠标没反应」。
+    let camStateSeen = false;
+    const subscribeCam = () => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage({ type: 'camera:subscribe', enable: true }, '*');
+      } catch { /* 忽略竞态 */ }
+    };
+    // 周期性重试直到收到 camera:state（最多 8 次），自愈加载竞态与跨源丢包
+    let camSubTries = 0;
+    const camSubTimer = window.setInterval(() => {
+      if (camStateSeen || camSubTries >= 8) { window.clearInterval(camSubTimer); return; }
+      camSubTries += 1;
+      subscribeCam();
+    }, 1500);
+
     // iframe 加载完成时至少给 30% 反馈，避免 0% 卡死
     const iframeLoadHandler = () => {
       setLoadProgress((p) => Math.max(p, 30));
+      subscribeCam();
+      // ★ 竞态兜底：400ms / 1.5s 各补发一次（引擎自报事件也会补发）
+      window.setTimeout(subscribeCam, 400);
+      window.setTimeout(subscribeCam, 1500);
     };
     iframeRef.current?.addEventListener('load', iframeLoadHandler);
 
@@ -815,6 +1208,11 @@ function ModelPreviewModal({
     window.addEventListener('message', handler);
 
     return () => {
+      // ★ 退订引擎相机广播（省引擎每帧开销）
+      if (camSubTimer) window.clearInterval(camSubTimer);
+      try {
+        iframeRef.current?.contentWindow?.postMessage({ type: 'camera:subscribe', enable: false }, '*');
+      } catch { /* 忽略 */ }
       window.removeEventListener('message', handler);
       iframeRef.current?.removeEventListener('load', iframeLoadHandler);
       if (progressTimer) window.clearInterval(progressTimer);
@@ -822,7 +1220,7 @@ function ModelPreviewModal({
       if (settleTimer) window.clearTimeout(settleTimer);
       if (readyTimer) window.clearTimeout(readyTimer);
     };
-  }, [engine, item.id]);
+  }, [engine, item.id, wbMode]);   // ★ wbMode：切换渲染模式 ⇒ iframe 重载 ⇒ 监听/海报逻辑按新模式重跑
 
   // ★ [已移除] 自动恢复上次保存的镜头 — 用户反馈每次打开模型自动恢复+弹提示反而体验不好
   //    （保存的镜头距离=6 对大场景太近，画面显糊；且反复弹 Toast 干扰操作）
@@ -1154,9 +1552,21 @@ function ModelPreviewModal({
             data-model-id={item.id}
             allow="autoplay; cross-origin-isolated; xr-spatial-tracking"
           />
-          {/* 加载中遮罩：first-frame 时即隐藏，海报纸继续占位避免黑屏 */}
-          {spinnerVisible && !engineError && (
-            <div className="sg-modal-loading">
+          {/* ★ 四层颗粒预览层：盖在 iframe/poster 之上（z35），chips(z40) 仍在其上可见 */}
+          {isGaussianPreview && (
+            <div ref={previewHostRef} style={{ position: 'absolute', inset: 0, zIndex: 35 }} />
+          )}
+          {/* ★★ 事件代理层（方案 C）：终态由引擎渲染，交互由本层接管
+               引擎原生四层模式下也需它（overlay 不挂载）→ 对高斯 iframe 模型始终渲染 */}
+          {(effEngine === 'iframe' && isGaussianModel) && (
+            <div ref={camProxyHostRef} style={{ position: 'absolute', inset: 0, zIndex: 36, pointerEvents: 'none' }} />
+          )}
+          {/* 加载中遮罩：first-frame 时即隐藏，海报纸继续占位避免黑屏。
+              ★ 2026-09-30：iframe 引擎高斯路径（四层 wb=1 / 直接 wb=direct）**不再渲染进度条**——
+                四层微尘→薄膜→写实（或 direct 的流式补块）本身就是替代进度条的观赏性加载特效，
+                用户不该再盯着百分比干等；海报缩略图仅作防黑屏背板，first-frame 后 350ms 无缝淡出。 */}
+          {spinnerVisible && !engineError && !(effEngine === 'iframe' && isGaussianModel) && (
+            <div className="sg-modal-loading" style={isGaussianPreview ? { zIndex: 50 } : undefined}>
               <div className="sg-modal-loading-card">
                 <span className="sg-modal-loading-percent">{Math.round(displayProgress)}%</span>
                 <div className="sg-modal-loading-bar">
@@ -1168,8 +1578,77 @@ function ModelPreviewModal({
               </div>
             </div>
           )}
+          {/* ★ 渲染模式切换（仅 iframe 高斯模型）：四层渐进 L1→L4 ↔ 直接写实 L4。
+              点击持久化 localStorage['wb:mode'] 并重载 iframe（wb 参数变化 ⇒ mods 分流）。
+              ★ 2026-10-02 改为**图标按钮**（用户要求）：图标表达「可切换」的语义，文案仅保留
+              英文技术标识 L1→L4 / L4 —— 零中文（与引擎页特效面板同一约定）。
+              图标含义：L1→L4 = 三层堆叠（四层渐进）；L4 = 单个实心方块（直接写实）。 */}
+          {(effEngine === 'iframe' && isGaussianModel) && (
+            <button
+              type="button"
+              onClick={toggleWbMode}
+              aria-label={wbMode === 'direct' ? 'Render mode: direct L4' : 'Render mode: progressive L1 to L4'}
+              title={wbMode === 'direct' ? 'Render mode: direct L4 (native streaming) — click to switch' : 'Render mode: progressive L1→L4 — click to switch'}
+              style={{
+                position: 'absolute', top: 12, right: 12, zIndex: 45,
+                display: 'flex', alignItems: 'center', gap: 6,
+                padding: '5px 10px', borderRadius: 14, cursor: 'pointer',
+                background: 'rgba(0,0,0,0.35)', color: 'rgba(255,255,255,0.9)',
+                border: '1px solid rgba(255,255,255,0.22)', fontSize: 11, lineHeight: 1,
+                letterSpacing: '0.3px', fontVariantNumeric: 'tabular-nums',
+                backdropFilter: 'blur(6px)', pointerEvents: 'auto',
+              }}
+            >
+              {wbMode === 'direct' ? (
+                /* 单层实心：直接写实 L4 */
+                <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"
+                  fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
+                  <rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2" fill="currentColor" fillOpacity="0.85" />
+                </svg>
+              ) : (
+                /* 三层堆叠：四层渐进（由虚到实表示逐层填充） */
+                <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"
+                  fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round">
+                  <path d="M8 2.2 14 5.4 8 8.6 2 5.4Z" fillOpacity="0.85" fill="currentColor" stroke="none" />
+                  <path d="M2 8 8 11.2 14 8" opacity="0.75" />
+                  <path d="M2 10.7 8 13.9 14 10.7" opacity="0.45" />
+                </svg>
+              )}
+              <span>{wbMode === 'direct' ? 'L4' : 'L1→L4'}</span>
+            </button>
+          )}
         </div>
       ) : null /* 静态 canvas 模型的 3D 由父级常驻 static-layer 渲染（单实例复用，零重载） */}
+
+      {/* ★ 渐进加载阶段指示（仅 Spark 内核 onStage 触发；iframe 引擎不触发 → 不显示，海报/精度条照常） */}
+      {!is3DReady && !engineError && stage !== 'idle' && (
+        <div
+          style={{
+            position: 'absolute', top: 56, left: '50%', transform: 'translateX(-50%)',
+            display: 'flex', gap: 8, zIndex: 40, pointerEvents: 'none',
+          }}
+        >
+          {(['parsing', 'skeleton', 'filling', 'ready'] as const).map((s) => {
+            const order = { idle: 0, parsing: 1, skeleton: 2, filling: 3, ready: 4 } as const;
+            const reached = stage === s;
+            const active = order[stage] >= order[s];
+            const label = s === 'parsing' ? '解析' : s === 'skeleton' ? '骨架剪影' : s === 'filling' ? '写实填充' : '完成';
+            return (
+              <span
+                key={s}
+                style={{
+                  padding: '4px 11px', borderRadius: 999, fontSize: 12, fontWeight: 600,
+                  background: reached ? 'rgba(64,156,255,0.92)' : active ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)',
+                  color: active ? '#fff' : 'rgba(255,255,255,0.5)',
+                  border: '1px solid rgba(255,255,255,0.14)', transition: 'all .25s',
+                }}
+              >
+                {label}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {/* 底部元数据栏 */}
       <div className="sg-modal-footer" onClick={(e) => e.stopPropagation()}>
@@ -1261,6 +1740,9 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   const [models, setModels] = useState<CardItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [previewItem, setPreviewItem] = useState<CardItem | null>(null);
+  // ★ 每次打开弹窗递增的 nonce：作为 ModelPreviewModal 的 key，强制完整重挂载。
+  //   否则同模型二次打开若复用上次 React 子树，海报状态残留为「已揭开(false)」→ 重加载期间无海报黑屏。
+  const [openNonce, setOpenNonce] = useState(0);
   // ── 静态模型共享单实例（悬停预加载 + createPortal 复用，与 Gallery 一致）──
   const [previewEngine, setPreviewEngine] = useState<EngineType>('iframe');
   const gridSlotRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1270,6 +1752,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   const [staticLoad, setStaticLoad] = useState<Record<string, { progress: number; ready: boolean; error: string | null }>>({});
   // ★ 记录哪些预加载的静态模型已经真正 ready，hover 时 thumbnail 保持到 ready 后再淡出，避免黑屏
   const [readyItemIds, setReadyItemIds] = useState<Set<string>>(new Set());
+  // ★ 渐进加载阶段（Spark 内核 onStage 经 ShowcaseStaticViewer.onStageChange 上报；iframe 引擎不触发 → 不显示 chips）
+  const [stage, setStage] = useState<ProgressiveStage>('idle');
 
   // ★ 根据后台 pageConfig.gallery_layout 计算网格列数（grid-NxM → repeat(N, 1fr)）
   const gridStyle = useMemo(() => {
@@ -1484,6 +1968,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   // ★ 模态框打开/关闭
   const handleOpen = useCallback((item: CardItem) => {
     setPreviewItem(item);
+    setOpenNonce((n) => n + 1);
     setPreviewEngine(selectShowcaseEngine(item, preferredEngine, deviceTier, menuEngine, globalEngine));
     document.body.style.overflow = 'hidden';
   }, [preferredEngine, deviceTier, menuEngine]);
@@ -1664,6 +2149,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
       {/* ─── 模态框预览 ─── */}
       {previewItem && (
         <ModelPreviewModal
+          key={`${previewItem.id}-${openNonce}`}
           item={previewItem}
           deviceTier={deviceTier}
           engine={previewEngine}
@@ -1672,6 +2158,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
           onThumbnailSaved={handleThumbnailSaved}
           initialCameraParams={previewItem.cameraParams}
           staticLoad={staticLoad}
+          stage={stage}
+          onStageChange={setStage}
           sharedViewerRefs={sharedViewerRefs}
           menuEngine={menuEngine}
         />
@@ -1700,6 +2188,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
             engine={eng}
             deviceTier={deviceTier}
             menuEngine={menuEngine}
+            onStageChange={setStage}
             onStatus={(status, msg) => {
               setStaticLoad((p) => {
                 const cur = p[id] || { progress: 0, ready: false, error: null };
@@ -1913,7 +2402,9 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
       const dist = Math.hypot(dx, dy, dz);
       const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
       const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
-      return { position: pos, angles: [pitch, yaw, 0], distance: dist, fov: raw.fov || 60, mode: 'fly' };
+      // ★★ 2026-10-01：与上方兜底分支同修——**不写死 mode:'fly'**，交还引擎默认 orbit，
+      //   保住「双击 = 飞行导航」的原生交互（根因链见 :830 注释）。
+      return { position: pos, angles: [pitch, yaw, 0], distance: dist, fov: raw.fov || 60 };
     }
     return raw;
   }, [model.camera, fallbackCamera]);

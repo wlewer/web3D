@@ -142,7 +142,18 @@ interface PanelEntry {
   /** 图片组件的异步加载状态（component='image' 时存在） */
   media?: { url: string; img: HTMLImageElement | null; error: boolean };
   /** 视频组件（component='video'）：muted 循环播放，每帧把当前帧画上画布；near=近场开声滞回态 */
-  video?: { url: string; el: HTMLVideoElement; ready: boolean; error: boolean; near?: boolean };
+  video?: {
+    url: string; el: HTMLVideoElement; ready: boolean; error: boolean; near?: boolean;
+    /** ★ requestVideoFrameCallback 句柄：支持时由 rVFC 逐呈现帧重画（与音频锁帧），
+     *  消除"声画不同频/卡顿"；不支持则 undefined，update() 退化为每帧重画。 */
+    rvfcId?: number;
+  };
+  /** ★ 视频屏交互态（2026-10-01 用户命题「鼠标放上能出进度条」）：hover=指针悬停；scrub=拖拽进度中 */
+  hovered?: boolean;
+  scrubbing?: boolean;
+  scrubU?: number;
+  /** ★ 拖拽心跳（moveScrub 逐次刷新）：update() 检测超时即强制收尾（指针事件丢失自愈） */
+  scrubAt?: number;
 }
 
 /** ★ 融合②：软影地面高度**按房间标定**（setFloorY）——3DGS 房间地板不一定在 y=0（实测茶馆≈-3m） */
@@ -178,6 +189,14 @@ export class PanelSurfaceRenderer {
   private floorY = 0;
   /** 看板距离剔除阈值（米）；setCullDistance 可按场景覆盖 */
   private cullM: number = MAX_VISIBLE_DISTANCE_M;
+  /**
+   * ★ 视频播放激活距离（米；2026-10-01 修复多视频同帧解码卡顿）。
+   * 仅在相机 ≤ 此距离内才真正 decode+play 视频，更远处暂停但不隐藏
+   * （海报可见性另按 09-22 规则保持）——避免巡航/多屏场景里所有视频屏同时
+   * 解码把 GPU/解码带宽打满 → 画面卡顿。声音 near 门限（6/9m）独立于此。
+   * 缺省 12m：巡航途经的「同时解码窗口」更小（用户实测 18m 仍偶发卡顿）。
+   */
+  private videoPlayDist: number = 12;
   /** ★ 全局音量（0~1）与全局静音（2026-09-23 用户定稿：前台右上角音量控制） */
   private masterVolume = 1;
   private masterMuted = false;
@@ -201,6 +220,13 @@ export class PanelSurfaceRenderer {
     const v = Number(m);
     if (!Number.isFinite(v) || v <= 0) { this.cullM = Infinity; return; }
     this.cullM = Math.min(500, Math.max(1, v));
+  }
+
+  /** ★ 视频播放激活距离（米；2026-10-01）：≤ 此距离才 decode+play，更远处定格暂停。大场景可调大 */
+  setVideoPlayDistance(m: number): void {
+    const v = Number(m);
+    if (!Number.isFinite(v) || v <= 0) { this.videoPlayDist = 12; return; }
+    this.videoPlayDist = Math.min(500, Math.max(1, v));
   }
 
   /**
@@ -392,7 +418,8 @@ export class PanelSurfaceRenderer {
   private attachVideo(e: PanelEntry, url: string, autoplay: boolean): void {
     const el = document.createElement('video');
     el.muted = true;
-    el.loop = autoplay;   // 预览模式循环无意义
+    el.loop = true;   // ★ 视频面板一律循环：消除「loop=false 播完一片即 paused 定格」这类「卡住不动」
+                      //   （endScrub 亦会置 loop=true；autoplay 仅决定「加载即播」与否，与循环无关）
     el.playsInline = true;
     el.preload = 'auto';
     try {
@@ -403,6 +430,7 @@ export class PanelSurfaceRenderer {
     el.addEventListener('loadeddata', () => {
       if (this.entries.get(e.spec.id) !== e) return;   // 已移除/替换 → 丢弃
       e.video!.ready = true;
+      this.startVideoFrameSync(e);   // ★ rVFC 锁帧（与音频对齐）；不支持时退化为 update() 每帧重画
       if (!autoplay) {
         // ★ 预览：微 seek 出真实首帧再上屏（loadeddata 的第 0 帧常为黑帧）
         try {
@@ -428,12 +456,58 @@ export class PanelSurfaceRenderer {
   /** 释放视频元素（removePanel / dispose 共用） */
   private detachVideo(e: PanelEntry): void {
     if (!e.video) return;
+    this.stopVideoFrameSync(e);   // ★ 先摘 rVFC，避免回调里再碰已释放元素
     try {
       e.video.el.pause();
       e.video.el.removeAttribute('src');
       e.video.el.load();
     } catch { /* 已释放的元素再释放无害 */ }
     e.video = undefined;
+  }
+
+  /**
+   * ★ 声画锁帧（2026-10-01 修复「声音与画面不同频、画面像卡顿」）：
+   * 视频每**呈现一帧**回调一次 → 把该帧画上画布（drawBareMedia 取 el 当前显示帧）。
+   * 浏览器呈现视频帧与播放其音频是同一时钟 ⇒ 画布帧与正在响的音频帧严格对齐，
+   * 不再受「rAF 每帧硬画 + 3D 场景渲染掉帧」导致的画面跳变/声画错位影响。
+   * 仅播放中（!paused && !scrubbing）重画：拖拽期间视频暂停，由 moveScrub 驱动；
+   * 暂停/拖完未续播时不重画（避免无谓 GPU 上传）。不支持 rVFC 的环境 rvfcId=undefined，
+   * 由 update() 的每帧重画兜底（旧行为，仅老浏览器降级）。
+   */
+  private startVideoFrameSync(e: PanelEntry): void {
+    this.stopVideoFrameSync(e);   // ★ 先摘旧链（幂等）：paused 期间 rVFC 回调不触发 → 旧链已悬空断开，
+                                  //   重连必须 cancel 旧 handle 再注册，否则出现双链/双速重绘或旧链泄漏
+    const v = e.video;
+    if (!v) return;
+    const el = v.el as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: VideoFrameRequestCallback) => number;
+    };
+    if (typeof el.requestVideoFrameCallback !== 'function') { v.rvfcId = undefined; return; }
+    const tick = () => {
+      if (this.entries.get(e.spec.id) !== e || !e.video) return;   // 条目已被替换/移除 → 停止
+      const elv = e.video.el;
+      // ★ 绘制异常不得中断 rVFC 链（2026-10-02 加固）：跨域污染/解码失败会让 redraw 抛错，
+      //   若不本帧兜住，下面「注册下一帧」的语句就执行不到 → 链永久断掉、视频定格不动
+      //   （与「切换/巡航回来卡住」是同款失败模式，只是诱因是被污染/损坏的片源）。
+      try {
+        if (!e.scrubbing && !elv.paused) this.redraw(e);           // 仅播放中逐呈现帧重画
+      } catch { /* 本帧失败：保链，下一帧继续尝试 */ }
+      e.video.rvfcId = elv.requestVideoFrameCallback!(tick);
+    };
+    v.rvfcId = el.requestVideoFrameCallback(tick);
+  }
+
+  /** 摘掉 rVFC 循环（dispose / detach 共用） */
+  private stopVideoFrameSync(e: PanelEntry): void {
+    const v = e.video;
+    if (!v || v.rvfcId === undefined) return;
+    const el = v.el as HTMLVideoElement & {
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    if (typeof el.cancelVideoFrameCallback === 'function') {
+      try { el.cancelVideoFrameCallback(v.rvfcId); } catch { /* 已取消/不支持：无害 */ }
+    }
+    v.rvfcId = undefined;
   }
 
   /**
@@ -491,18 +565,49 @@ export class PanelSurfaceRenderer {
       e.mesh.visible = alwaysVisible || dist <= this.cullM;
       if (e.shadow) e.shadow.visible = e.mesh.visible;   // ★ 软影随面板同隐同现
       // ★ 视频：离屏即暂停（不解码不耗电），回屏续播（muted 免交互）
+      //   ★ 拖拽进度期间（scrubbing）豁免自动续播（2026-10-01 质量审查修复）：
+      //     否则 update() 每帧把拖拽暂停的视频 play() 回去——「拖着进度条视频自己跑」，
+      //     播放头与手柄互相打架，拖拽功能等于失效。
+      //   ★ 拖拽心跳自愈（2026-10-01 用户实测「卡在拖拽态」）：scrubbing 超 15s 无心跳
+      //     （指针事件在任何路径下丢失）→ 强制 endScrub。15s 而非更短：用户拖住不动是
+      //     合法操作，不能掐断；即便误触发，endScrub 现在会自动续播，失败模式是良性的。
       if (e.video?.el) {
-        if (!e.mesh.visible) {
-          if (!e.video.el.paused) e.video.el.pause();
+        if (e.scrubbing && e.scrubAt !== undefined && performance.now() - e.scrubAt > 15000) {
+          this.endScrub(e.spec.id);
+        }
+        // ★ 播放门限（2026-10-01 修复多视频同帧解码卡顿）：此前仅按 mesh.visible 判断，
+        //   而媒体面板 visible 恒 true（09-22 用户要求海报拉远不消失）→ 每帧 paused 即被强制
+        //   play() → 所有屏同时解码 → 巡航卡顿。现在：仅相机 ≤ videoPlayDist 才 play，
+        //   远处 pause 但**保持可见**（海报不消失），同时解码的视频数压到「当前在看的几块」。
+        //   lazyMedia（PanelSpec）保留为可选「强制懒」开关，当前编辑器/展厅均未写入，
+        //   统一走距离门限（编辑器近处也能看到视频动起来，所见即所得）。
+        const lazy = e.spec.lazyMedia === true;
+        const shouldPlay = !lazy && e.mesh.visible && dist <= this.videoPlayDist;
+        if (!shouldPlay) {
+          if (!e.video.el.paused) e.video.el.pause();   // 远处/编辑预览：定格暂停，不解码
         } else {
-          if (e.video.ready && e.video.el.paused) void e.video.el.play().catch(() => { /* 策略拦截：下次可见再试 */ });
-          if (e.video.ready && !e.video.el.paused) this.redraw(e);   // 当前帧上画布 → 贴片
+          if (e.video.ready && e.video.el.paused && !e.scrubbing) {
+            void e.video.el.play().catch(() => { /* 策略拦截：下次 update 再试 */ });
+            // ★ 重连 rVFC（2026-10-01 修复「切换/巡航后视频卡住不动」）：paused 期间无呈现帧 →
+            //   requestVideoFrameCallback 回调不触发、旧链悬空断开；仅 play 不重连会让底层已恢复播放、
+            //   但 webgl 纹理永远定格。重连须在同一帧排上新 rVFC，视频呈现首帧即重绘（stop 幂等无双链）。
+            this.startVideoFrameSync(e);
+          }
+          // ★ 画面刷新：支持 requestVideoFrameCallback 时由 rVFC 锁帧（与音频对齐），
+          //   这里不再每帧硬画——否则 rAF 节奏与视频呈现帧错位 ⇒ 声画不同频/卡顿。
+          //   旧浏览器（无 rVFC）退化为每帧重画（下方条件）。hover/拖拽等交互态由
+          //   setHovered/moveScrub/endScrub 显式 redraw，与 rVFC 互不打架。
+          const elv = e.video.el as HTMLVideoElement & { requestVideoFrameCallback?: unknown };
+          if (typeof elv.requestVideoFrameCallback !== 'function' && e.video.ready && !e.video.el.paused) {
+            this.redraw(e);
+          }
         }
         // ★ 声音模式（2026-09-22 用户定稿，三档）+ 全局音量（09-23）：默认静音合规自动播放；
         //   near=近场自动（≤6m 小声 0.55 / >9m 关声，双阈值滞回防临界抖动）；
         //   muted=始终静音；always=播放期间始终出声（0.8）。全局静音优先于一切模式；
-        //   全局音量乘在基础音量上。浏览器策略：页面有过任意点击后解除静音才生效。
-        if (e.video.ready) {
+        //   全局音量乘在基础音量上。lazy 预览不解码 → 声音随之关闭（!lazy 守卫）。
+        //   浏览器策略：页面有过任意点击后解除静音才生效。
+        if (e.video.ready && !lazy) {
           const el = e.video.el;
           const mode = e.spec.audioMode ?? 'near';
           let wantSound = false;
@@ -520,15 +625,22 @@ export class PanelSurfaceRenderer {
           const canUnmute = (navigator as { userActivation?: { hasBeenActive?: boolean } })
             .userActivation?.hasBeenActive !== false;
           const shouldSound = wantSound && !this.masterMuted && canUnmute;
-          if (el.muted === shouldSound) {   // muted=true 表示不出声，故与 shouldSound 相反才需写
-            try { el.muted = !shouldSound; } catch { /* 部分浏览器拒解除静音：维持静音播放 */ }
+          const base = mode === 'always' ? 0.8 : 0.55;
+          const targetVol = shouldSound ? Number((base * this.masterVolume).toFixed(3)) : 0;
+          // ★ 平滑音量（2026-10-01 体验优化）：near 模式 6/9m 滞回、全局静音切换若硬跳
+          //   volume/muted 会爆音(pop)。每帧把 el.volume 向 targetVol 线性逼近（≈0.15s 到位），
+          //   muted 仅在「要静音」或「音量已归零」时置位——出声前先把音量从 0 ramp 起来，
+          //   进/退场与静音切换无瞬态 click，标准播放体感。
+          const cur = Number.isFinite(el.volume) ? el.volume : 0;
+          if (Math.abs(cur - targetVol) > 1e-3) {
+            const maxStep = 0.08;
+            const next = cur + Math.max(-maxStep, Math.min(maxStep, targetVol - cur));
+            try { el.volume = next; } catch { /* ignore */ }
           }
-          if (!el.muted) {
-            const base = mode === 'always' ? 0.8 : 0.55;
-            const targetVol = Number((base * this.masterVolume).toFixed(3));
-            if (Math.abs(el.volume - targetVol) > 1e-3) {
-              try { el.volume = targetVol; } catch { /* ignore */ }
-            }
+          const wantMuted = !shouldSound || targetVol <= 1e-3;
+          if (el.muted !== wantMuted) {
+            if (!wantMuted && el.volume < 1e-3) { try { el.volume = targetVol; } catch { /* ignore */ } }
+            try { el.muted = wantMuted; } catch { /* 部分浏览器拒解除静音：维持静音播放 */ }
           }
         }
       }
@@ -554,15 +666,111 @@ export class PanelSurfaceRenderer {
 
   /** raycast 拾取面板（点击「定位关联商品」用；返回最近命中的面板 id 与其关联实例） */
   pick(raycaster: THREE.Raycaster): { id: string; instanceId?: string | null } | null {
-    let best: { id: string; instanceId?: string | null; dist: number } | null = null;
+    const d = this.pickDetail(raycaster);
+    return d ? { id: d.id, instanceId: d.instanceId } : null;
+  }
+
+  /**
+   * ★ 拾取面板（含命中点 uv，2026-10-01 视频进度条交互用）：
+   * FrontSide 材质 ⇒ 背面不参与 raycast ⇒「命中」本身就等价于「面板正面朝向相机」，
+   * 无需再做朝向点积判定（用户命题「正面的时候可以显示进度条」由几何天然保证）。
+   */
+  pickDetail(raycaster: THREE.Raycaster): { id: string; instanceId?: string | null; uv: THREE.Vector2 } | null {
+    let best: { id: string; instanceId?: string | null; dist: number; uv: THREE.Vector2 } | null = null;
     this.entries.forEach((e) => {
       if (!e.mesh.visible) return;
       const hits = raycaster.intersectObject(e.mesh, false);
       if (!hits.length) return;
       const dist = hits[0].distance;
-      if (!best || dist < best.dist) best = { id: e.spec.id, instanceId: e.spec.instanceId, dist };
+      if (!best || dist < best.dist) {
+        best = {
+          id: e.spec.id,
+          instanceId: e.spec.instanceId,
+          dist,
+          uv: hits[0].uv ? hits[0].uv.clone() : new THREE.Vector2(0.5, 0.5),
+        };
+      }
     });
-    return best ? { id: (best as { id: string }).id, instanceId: (best as { instanceId?: string | null }).instanceId } : null;
+    return best
+      ? { id: (best as { id: string }).id, instanceId: (best as { instanceId?: string | null }).instanceId, uv: (best as { uv: THREE.Vector2 }).uv }
+      : null;
+  }
+
+  /**
+   * ★ 悬停高亮（2026-10-01）：宿主在指针移动时喂入命中面板 id（null=离开）；
+   * 仅视频屏响应（出进度条），其余组件零开销。变化即重绘该块贴片。
+   */
+  setHovered(id: string | null): void {
+    this.entries.forEach((e) => {
+      const want = !!id && e.spec.id === id && e.spec.component === 'video';
+      if (!!e.hovered === want) return;
+      e.hovered = want;
+      if (e.spec.component === 'video') this.redraw(e);
+    });
+  }
+
+  /**
+   * ★ 命中点是否落在「进度条热区」（贴片底部条带）：是 → 返回归一化进度 u∈[0,1]。
+   * 仅对「视频就绪且时长有限」的视频屏成立——直播流 duration=Infinity 无进度可拖。
+   * PlaneGeometry uv：y=1 顶 / y=0 底 ⇒ 条带即 uv.y ≤ 48/designH（含时间文字与手柄余量）。
+   */
+  videoScrubU(id: string, uv: THREE.Vector2): number | null {
+    const e = this.entries.get(id);
+    if (!e || e.spec.component !== 'video' || !e.video?.ready) return null;
+    const el = e.video.el;
+    if (!Number.isFinite(el.duration) || el.duration <= 0) return null;   // 直播流：无进度可拖
+    if (uv.x < 0.005 || uv.x > 0.995) return null;
+    if (uv.y > 48 / e.designH) return null;   // PlaneGeometry 的 uv.y 从底部 0 起（y=0 是贴片底边）
+    return clampNum(uv.x, 0, 1);
+  }
+
+  /** 开始拖拽进度：暂停（拖动中画面由 moveScrub 重绘驱动；松手 endScrub 自动续播） */
+  beginScrub(id: string): void {
+    const e = this.entries.get(id);
+    if (!e?.video?.ready) return;
+    e.scrubbing = true;
+    e.scrubAt = performance.now();
+    try { e.video.el.pause(); } catch { /* ignore */ }
+    this.redraw(e);
+  }
+
+  /** 拖拽中：只记进度草稿（scrubU）+ 重绘进度条，**不写 currentTime**。
+   *  ★ 2026-10-01 用户定稿「松手瞬间播放，不要等待」：此前 ~10Hz 节流 seek 会对
+   *  media-proxy/磁盘文件连环 Range 拉流，松手后的最终 seek 排在一串被 abort 的
+   *  fetch 之后 =「拖完要等一会才动」的直接来源。现在拖拽中画面停在起始帧、
+   *  进度条跟手（scrubU）；seek 只在松手时发生一次（endScrub），最快落定。
+   *  拖拽心跳（scrubAt）：update() 对超 15s 无心跳的 scrubbing 强制收尾（指针丢失自愈）。
+   */
+  moveScrub(id: string, u: number): void {
+    const e = this.entries.get(id);
+    if (!e?.video?.ready || !e.scrubbing) return;
+    e.scrubU = clampNum(u, 0, 1);
+    e.scrubAt = performance.now();
+    this.redraw(e);
+  }
+
+  /** 结束拖拽：**立即续播 + 一次性定版 seek**（2026-10-01 用户定稿「拖拽了就瞬间播放，不要等待」）。
+   *  ① 先 play() 再 seek：播放不等 seek——目标在缓冲区内时两者几乎同时完成；
+   *     跨远段需拉流时，画面/声音从原位先动起来，到位后无缝跳转，不再黑等；
+   *  ② seek 目标钳 duration-0.05：精确 seek 到片尾 + loop=true 会触发「画面回卷从头、
+   *     音频尾帧继续」的浏览器边界行为——永远不 seek 到最后一帧；
+   *  ③ 一律置 loop=true：编辑器预览元素 loop=false 播到片尾会停 = 另一种「卡住」；
+   *  ④ 播放被浏览器策略拦截时静默（update() 下一帧会再试）。
+   */
+  endScrub(id: string): void {
+    const e = this.entries.get(id);
+    if (!e || !e.scrubbing) return;
+    e.scrubbing = false;
+    if (e.video) {
+      const el = e.video.el;
+      e.video.el.loop = true;
+      try { void el.play().catch(() => { /* 策略拦截：下帧 update() 会再试 */ }); } catch { /* ignore */ }
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        const u = clampNum(e.scrubU ?? (el.currentTime / el.duration), 0, 1);
+        try { el.currentTime = u * (el.duration - 0.05); } catch { /* 不支持 seek 的流：保持原位 */ }
+      }
+    }
+    this.redraw(e);
   }
 
   dispose(): void {
@@ -824,6 +1032,9 @@ function drawBareMedia(c: CanvasRenderingContext2D, e: PanelEntry): void {
   if (e.spec.component === 'video') {
     if (e.video?.ready && e.video.el.videoWidth > 0) {
       drawCover(c, e.video.el, e.video.el.videoWidth, e.video.el.videoHeight, W, H);
+      // ★ 悬停/拖拽进度条（2026-10-01 用户命题「鼠标放上能出进度条、可拖拽」）：
+      //   hover 或拖拽中才画；直播流（duration=∞）无进度可拖，不出条。
+      if (e.hovered || e.scrubbing) drawVideoScrubBar(c, e);
       return;
     }
     drawBarePlaceholder(c, W, H, e.video?.error ? '视频加载失败（检查地址或跨域 CORS）' : (e.view?.stateText || '视频加载中…'));
@@ -851,6 +1062,60 @@ function drawCover(
   const dw = (sw || 1) * s;
   const dh = (sh || 1) * s;
   c.drawImage(src, (W - dw) / 2, (H - dh) / 2, dw, dh);
+}
+
+/** 秒 → m:ss（进度条时间标注用；小时级片源进位到 h:mm:ss） */
+function fmtTime(sec: number): string {
+  const t = Math.max(0, Math.floor(sec));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * 视频屏悬停进度条（2026-10-01 用户命题）：贴片底部「时间 + 圆角轨道 + 播放头」，
+ * 与 B 站/抖音的 hover 进度条同语义——鼠标放上浮现、拖拽跟手、松手续播。
+ * 绘制坐标系 = 设计分辨率（redraw 已按 scale setTransform），与贴片 uv 热区
+ * （videoScrubU：底部 48px 条带）严格对齐，改位置两处必须同步。
+ */
+function drawVideoScrubBar(c: CanvasRenderingContext2D, e: PanelEntry): void {
+  const el = e.video?.el;
+  if (!el || !e.video?.ready) return;
+  if (!Number.isFinite(el.duration) || el.duration <= 0) return;   // 直播流
+  const W = e.designW, H = e.designH;
+  const frac = e.scrubbing
+    ? clampNum(e.scrubU ?? 0, 0, 1)
+    : clampNum(el.currentTime / el.duration, 0, 1);
+  // 底部渐变承托（文字/轨道可读性）
+  const scrim = c.createLinearGradient(0, H - 72, 0, H);
+  scrim.addColorStop(0, 'rgba(0,0,0,0)');
+  scrim.addColorStop(1, 'rgba(0,0,0,.58)');
+  c.fillStyle = scrim;
+  c.fillRect(0, H - 72, W, 72);
+  // 时间行
+  const x0 = 14, x1 = W - 14, y = H - 24, h = 7;
+  c.font = FS(600, 12);
+  c.fillStyle = 'rgba(255,255,255,.95)';
+  c.textAlign = 'right';
+  c.fillText(`${fmtTime(e.scrubbing ? (e.scrubU ?? 0) * el.duration : el.currentTime)} / ${fmtTime(el.duration)}`, x1, y - 10);
+  c.textAlign = 'left';
+  // 轨道 + 已播
+  c.fillStyle = 'rgba(255,255,255,.30)';
+  roundRect(c, x0, y, x1 - x0, h, h / 2); c.fill();
+  if (frac > 0) {
+    c.fillStyle = '#38d0ff';
+    roundRect(c, x0, y, Math.max(h, (x1 - x0) * frac), h, h / 2); c.fill();
+  }
+  // 播放头
+  c.beginPath();
+  c.arc(x0 + (x1 - x0) * frac, y + h / 2, e.scrubbing ? 9 : 7, 0, Math.PI * 2);
+  c.fillStyle = '#ffffff';
+  c.fill();
+  c.strokeStyle = 'rgba(56,208,255,.9)';
+  c.lineWidth = 2;
+  c.stroke();
 }
 
 /** 无边框占位：深底 + 居中一行说明（编辑态/加载中/失败共用） */

@@ -21,6 +21,7 @@ import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { ManifestPanel } from './manifestClient';
 import { panelNormalOfYaw } from '@/admin/modules/scene-composer/types';
 import { PanelSurfaceRenderer, type PanelComponent, type PanelFrameView } from './panelSurfaceRenderer';
+import { useVideoScrub } from './useVideoScrub';
 import {
   PANEL_STALE_AFTER_MS, PanelFrameHTTPError,
   fetchPanelFrame, fetchPanelHistory, formatPanelValue, formatStaleClock, readPath,
@@ -314,7 +315,12 @@ export function ScenePanelSurfaceLayer({
     return () => cancelAnimationFrame(raf);
   }, [ready, viewerRef]);
 
+  // ★ 视频屏拖拽状态由 useVideoScrub 统一维护（2026-10-01 抽离消重）。ref 在组件顶部创建，
+  //   供下方聚焦 effect 在 capture 阶段先于本 Hook 注册并读取，以抑制「拖完松手误触发聚焦」。
+  const scrubbingIdRef = useRef<string | null>(null);
+
   // 点击面板 → 相机到面板正前方（onFocusPanel 优先）或定位关联商品（旧行为兜底）
+  // ★ 拖进度条期间（scrubbingRef 非空）不触发聚焦跳转——松手是"结束拖拽"不是"点面板"
   useEffect(() => {
     if (!ready || (!onFocusProduct && !onFocusPanel)) return;
     const el = containerRef.current;
@@ -327,6 +333,13 @@ export function ScenePanelSurfaceLayer({
       if (!cam || r.width === 0) return;
       ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
       ray.setFromCamera(ndc, cam);
+      // ★ 拖进度中松手：只抑制聚焦，收尾归 scrub effect（两个 effect 都在 capture 阶段、
+      //   注册序旧的先跑——若在这里 endScrub，而宿主未传聚焦回调时本 effect 不注册，
+      //   pointerup 就无人收尾 ⇒ 视频永久暂停。单一职责：这里只让位。）
+      if (scrubbingIdRef.current) {
+        ev.stopPropagation();
+        return;
+      }
       const hit = rendererRef.current?.pick(ray);
       if (hit) ev.stopPropagation();               // 命中面板：阻止场景自身的选择逻辑双触发
       if (!hit) return;
@@ -340,6 +353,11 @@ export function ScenePanelSurfaceLayer({
     el.addEventListener('pointerup', onUp, true);   // capture 阶段：先于场景监听处理
     return () => el.removeEventListener('pointerup', onUp, true);
   }, [ready, onFocusProduct, onFocusPanel, panels, containerRef, viewerRef]);
+
+  // ★ 视频屏 hover 进度条 + 拖拽 seek（2026-10-01 抽离到 useVideoScrub，编辑器/展厅共用）。
+  //   放在聚焦 effect 之后调用：保证 capture 阶段「聚焦 onUp 先注册、本 Hook onUpOrCancel 后注册」
+  //   的时序（拖完松手先被聚焦 effect 判定为 scrubbing 而抑制跳转，再归本 Hook 收尾 endScrub）。
+  useVideoScrub({ ready, containerRef, viewerRef, rendererRef, enabled: true, scrubbingRef: scrubbingIdRef });
 
   if (panels.length === 0) return null;
   return (

@@ -143,6 +143,11 @@ export class ModelLoader {
        * 调用方 fitCamera 后薄膜第一帧即正确机位。仅 .sog ZIP 路径回调。
        */
       onMeansBBox?: (mins: number[], maxs: number[]) => void;
+      /**
+       * ★★ iframe 四层预览模式（2026-09-29）：内核只跑「剪影→薄膜→填充→纹理」前三层、
+       *   保留粒子骨架不建最终模型；自解码失败不再回退原生路径（预览无意义）。
+       */
+      previewOnly?: boolean;
     }
   ): Promise<LoadResult> {
     // ★ [数据驱动] isStreaming=true → 直接走 PCSOGS 流式加载
@@ -158,7 +163,7 @@ export class ModelLoader {
       //   本处与下方 `/meta.json` 的 URL 兜底分支才是**真正**的流式入口（早于 switch 的
       //   case 'sog'），此前只透传 7 个参数 ⇒ 流式路径永远拿不到视口与 meta 包围盒，
       //   骨架第一帧即错机位、且密度上限永不定标。见 loadStream 的参数注释。
-      return await this.loadStream(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal, options.onWatermark, options.getViewport, options.onMeansBBox);
+      return await this.loadStream(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal, options.onWatermark, options.getViewport, options.onMeansBBox, options.previewOnly);
     }
     if (options?.isStreaming) {
       console.warn('🌊 [ModelLoader] isStreaming=true 但 URL 不是流式清单(.json)，降级按格式加载:', url);
@@ -169,7 +174,7 @@ export class ModelLoader {
       console.log('🌊 检测到流式格式 (meta.json)，使用原生 SplatMesh 流式加载');
       // ★★ 同上：这才是 meta.json 模型（如「其域-沙发 streaming」）的实际入口，
       //   `switch(detectedFormat)` 里的 `case 'sog'` 根本不会到达。
-      return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
+      return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
     }
 
     const detectedFormat = format || this.detectFormat(url);
@@ -181,11 +186,11 @@ export class ModelLoader {
         case 'splat':
           // ★ .splat 原始格式：非压缩、大文件白屏重灾区 → 大文件走渐进骨架（边下边上屏）；
           //   小文件/渐进失败回退原两级策略（URL 直连 → 字节加载），行为完全兼容
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'splat', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.previewOnly);
         case 'spz':
           // ★ .spz 也走渐进骨架（2026-09-24）：SPZ=整文件 gzip，浏览器可边下边解压，
           //   positions 块在最前 → 毫秒级轮廓先上屏；失败回退原两级策略
-          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport);
+          return await this.loadSplatProgressive(url, onProgress, options?.onSkeleton, 'spz', options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.previewOnly);
         case 'rad':
           return await this.loadSplatBinary(url, onProgress, 'rad');
         case 'ksplat':
@@ -197,7 +202,7 @@ export class ModelLoader {
           // ★ 两种形态统一先走自解码管线（loadSogsFullSplat，含骨架先行），
           //   失败回退 Spark 原生路径（PCSOGSZIP 魔数识别 / PCSOGS 显式 fileType）
           if (this.isSogBundle(url)) {
-            return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
+            return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
           }
           console.log('🌊 检测到 SOG 流式目录 (meta.json)，使用 SogsSplat 自解码加载');
           // ★★ 与 .sog ZIP 路径**对齐**（2026-09-27 修「假立体小盒子」在流式路径复现）：
@@ -206,7 +211,7 @@ export class ModelLoader {
           //     ② 无闭环定标（getViewport 缺失 → 密度上限永不定标）
           //   两者叠加 = 骨架第一帧就在**错误机位/错误密度**上，用户看到的就是
           //   「稀疏的立体框架/小盒子，且固定不动」。ZIP 路径早就修过，流式路径漏了。
-          return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox);
+          return await this.loadStream(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
         case 'glb':
         case 'gltf':
           // GLB加载失败时自动回退到ZIP/OBJ检测
@@ -230,6 +235,7 @@ export class ModelLoader {
               //   门控、drawCap 密度上限、fillCov 闭环全部退化成「无视口→不做覆盖率
               //   实测」（日志自证）；SOG 分支早已透传，PLY 漏了。补齐。
               getViewport: options?.getViewport,
+              previewOnly: options?.previewOnly,
             });
             onProgress?.({ progress: 100, stage: 'rendering' });
             console.log('✅ PLY 高斯渐进加载完成（骨架已无缝衔接退场）');
@@ -372,6 +378,8 @@ export class ModelLoader {
     signal?: AbortSignal,
     onWatermark?: (n: number) => void,
     getViewport?: () => { camera: THREE.Camera; width: number; height: number } | null,
+    /** ★ iframe 四层预览：透传内核 previewOnly（不建最终 SplatMesh） */
+    previewOnly?: boolean,
   ): Promise<LoadResult> {
     try {
       onProgress?.({ progress: 0, stage: 'initializing' });
@@ -390,6 +398,7 @@ export class ModelLoader {
         // ★ P0-2（2026-09-29 审计）：补 getViewport 透传——此前生产 .splat/.spz 的
         //   覆盖率门控 / drawCap 密度上限全部退化（SOG 分支早已透传，此处漏了）。
         getViewport,
+        previewOnly,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log(`✅ .${format} 渐进加载完成（骨架已无缝衔接退场）`);
@@ -399,6 +408,9 @@ export class ModelLoader {
       if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
         throw e;
       }
+      // ★ previewOnly（iframe 四层预览）：内核失败直接抛——预览只需骨架管线，
+      //   回退两级策略会整包下载构建 SplatMesh（预览无意义，纯浪费）
+      if (previewOnly) throw e;
       console.warn(`⚠️ .${format} 渐进加载失败，回退两级策略:`, e);
       return await this.loadSplatBinary(url, onProgress, format);
     }
@@ -422,6 +434,8 @@ export class ModelLoader {
     getViewport?: () => { camera: unknown; width: number; height: number } | null,
     /** ★★ ZIP 包内 meta 起点取景回调（2026-09-27）：透传，薄膜第一帧即正确机位 */
     onMeansBBox?: (mins: number[], maxs: number[]) => void,
+    /** ★ iframe 四层预览：透传内核 previewOnly（不建最终 SplatMesh、失败不回退） */
+    previewOnly?: boolean,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
     let localSkeleton: SkeletonLike | null = null;
@@ -442,6 +456,7 @@ export class ModelLoader {
         ...(getViewport ? { getViewport: getViewport as unknown as () => { camera: THREE.Camera; width: number; height: number } | null } : {}),
         // ★★ ZIP 起点取景回调透传（2026-09-27「假立体小盒子」修复）
         ...(onMeansBBox ? { onMeansBBox } : {}),
+        previewOnly,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       return { model: model as unknown as SplatMesh, format: 'sog' };
@@ -454,6 +469,9 @@ export class ModelLoader {
         onSkeleton?.(null);
         throw e;
       }
+      // ★ previewOnly（iframe 四层预览）：自解码失败直接抛——预览只需骨架管线，
+      //   回退原生路径会构建最终 SplatMesh（纯浪费）
+      if (previewOnly) throw e;
       console.warn('⚠️ SOG 自解码失败，回退 Spark PCSOGSZIP 原生路径:', e);
       firstError = e instanceof Error ? e.message : String(e);
       // ★ 显式断言打破 narrow：localSkeleton 在 onSkeleton 闭包内赋值，TS 控制流
@@ -494,6 +512,8 @@ export class ModelLoader {
     getViewport?: () => { camera: unknown; width: number; height: number } | null,
     /** ★★ meta 起点取景回调（2026-09-27 与 loadSog 对齐）：薄膜第一帧即正确机位 */
     onMeansBBox?: (mins: number[], maxs: number[]) => void,
+    /** ★ iframe 四层预览：透传内核 previewOnly（不建最终 SplatMesh、失败不回退） */
+    previewOnly?: boolean,
   ): Promise<LoadResult> {
     onProgress?.({ progress: 0, stage: 'initializing' });
     /** 本方法内已挂出的骨架（两条路径共用的退场/清理责任方） */
@@ -506,7 +526,12 @@ export class ModelLoader {
     };
     try {
       const model = await loadSogsFullSplat(url, {
-        onProgress: (p) => onProgress?.({ progress: Math.min(90, Math.max(5, p)), stage: 'loading' }),
+        // ★ 2026-10-01 修「老卡在 90% 不动」：此处此前硬钳 `Math.min(90, …)`——而
+        //   loadSogsFullSplat 的自解码映射是 下载0→88 / 填充92→98 / 本体构建100，
+        //   钳制后整个填充期（最大模型 173 万点 ≈ 30-60s+，主流耗时最长的阶段）
+        //   永远显示 90% ⇒ 用户无法区分"在干活"与"死循环"，观感=卡死。
+        //   内核映射本就单调且终值 100 恰在 SplatMesh 构建完成时上报，直接透传。
+        onProgress: (p) => onProgress?.({ progress: Math.min(100, Math.max(5, p)), stage: 'loading' }),
         onSkeleton: handleSkeleton,
         onStage,
         outlineFirst,
@@ -515,6 +540,7 @@ export class ModelLoader {
         // ★ 与 .sog ZIP 分支同款透传（2026-09-27）：缺这两项 ⇒ 无起点取景 + 无闭环定标
         ...(getViewport ? { getViewport: getViewport as unknown as () => { camera: THREE.Camera; width: number; height: number } | null } : {}),
         ...(onMeansBBox ? { onMeansBBox } : {}),
+        previewOnly,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log('🌊 SOGS 目录自解码加载成功（含骨架先行）');
@@ -527,6 +553,9 @@ export class ModelLoader {
         onSkeleton?.(null);
         throw e;
       }
+      // ★ previewOnly（iframe 四层预览）：自解码失败直接抛——预览只需骨架管线，
+      //   回退显式路径会构建最终 SplatMesh（纯浪费）
+      if (previewOnly) throw e;
       console.warn('⚠️ SOGS 自解码失败，回退 Spark PCSOGS 显式路径:', e);
       firstError = e instanceof Error ? e.message : String(e);
     }

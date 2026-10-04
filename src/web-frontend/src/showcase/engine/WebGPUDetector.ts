@@ -43,12 +43,33 @@ export interface GPUInfo {
 
 export class WebGPUDetector {
   private static cachedResult: GPUInfo | null = null;
+  /** ★ 持久化缓存键与 TTL（2026-10-01）：见 detect() 内注释 */
+  private static readonly LS_KEY = 'wb:gpu-detect:v1';
+  private static readonly LS_VER = 1;
+  private static readonly LS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
   /**
    * 检测设备 GPU 能力（结果缓存）
    */
   static async detect(): Promise<GPUInfo> {
     if (this.cachedResult) return this.cachedResult;
+
+    // ★★ 2026-10-01 持久化缓存（用户诉求：「检测到了最好存到缓存/数据库，避免每次检测耽误时间」）。
+    //   旧实现只有**内存级** static 缓存 ⇒ 刷新页面即失效 ⇒ 每次进大模型都重跑一遍
+    //   （adapter 查询 + 内存/特性探测），控制台会重复打印「🎮 GPU检测: …」。
+    //   现落 localStorage：7 天 TTL + 版本键（结构变更时递增即可自动失效）。
+    //   硬件/驱动变更 → 调 clearCache() 或等 TTL 过期；隐私模式下写失败会静默走真实检测。
+    try {
+      const raw = localStorage.getItem(WebGPUDetector.LS_KEY);
+      if (raw) {
+        const p = JSON.parse(raw) as { at?: number; ver?: number; info?: GPUInfo };
+        if (p && p.ver === WebGPUDetector.LS_VER && p.info
+          && typeof p.at === 'number' && Date.now() - p.at < WebGPUDetector.LS_TTL_MS) {
+          this.cachedResult = p.info;
+          return p.info;
+        }
+      }
+    } catch { /* 读失败（隐私模式/配额）⇒ 忽略，走真实检测 */ }
 
     let tier: GPUTier = GPUTier.MEDIUM;
     let webgpu = false;
@@ -191,6 +212,11 @@ export class WebGPUDetector {
     };
 
     this.cachedResult = result;
+    // ★ 写入持久化缓存（失败静默：隐私模式/配额满不应影响检测结果返回）
+    try {
+      localStorage.setItem(WebGPUDetector.LS_KEY,
+        JSON.stringify({ at: Date.now(), ver: WebGPUDetector.LS_VER, info: result }));
+    } catch { /* ignore */ }
     return result;
   }
 
@@ -226,6 +252,8 @@ export class WebGPUDetector {
    */
   static clearCache(): void {
     this.cachedResult = null;
+    // ★ 2026-10-01：同步清持久化缓存，否则「重新检测」会被 localStorage 命中而无效
+    try { localStorage.removeItem(WebGPUDetector.LS_KEY); } catch { /* ignore */ }
   }
 
   // ─── Internal helpers ───

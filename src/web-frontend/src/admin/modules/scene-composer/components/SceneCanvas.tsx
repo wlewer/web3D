@@ -53,13 +53,13 @@ import { useNoteSigns } from '../hooks/useNoteSigns';
 import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
-import { readInstanceTransform as readInstanceTransformCore, compensatePivot } from '../transformMath';
-import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, panelWorldAnchor, panelPlacementFromHit, type PanelPlacement, type ScenePanel } from '../types';
+import { readInstanceTransform as readInstanceTransformCore, applyInstanceTransform, compensatePivot } from '../transformMath';
+import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, panelWorldAnchor, panelPlacementFromHit, normalizePanelYaw, panelYawOfNormal, type PanelPlacement, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
 import type { InstanceTransform } from '../types';
 import type { Vec3 } from '../types';
-import { buildCruiseSampler, buildCruiseTubeGeometry, effectiveCruiseSpeed } from '../../../../utils/cruisePath';
+import { buildCruiseSampler, buildCruiseTubeGeometry, effectiveCruiseSpeed, validCruiseWaypoints } from '../../../../utils/cruisePath';
 
 /**
  * ★ 工具模型类型单源迁移（2026-09-16 组件化/插件化重构）：
@@ -259,7 +259,7 @@ export function SceneCanvas({
   /** ★ 视角预设注册点：SceneCanvas 写入 frameContentView，工具栏「视角」段调用 */
   viewPresetRef?: React.MutableRefObject<((p: ViewPreset) => boolean) | null>;
 }) {
-  const { doc, selectedId, selectSource, selectSeq, select, silent, commit, undo, redo } = useComposer();
+  const { doc, selectedId, selectSource, selectSeq, select, silent, commit, undo, redo, updateNote } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
@@ -283,6 +283,11 @@ export function SceneCanvas({
   /** 文档镜像（拖拽回调里读最新实例变换，用于"未拖字段保持原值"） */
   const docRef = useRef(doc);
   docRef.current = doc;
+  /** ★ 面板旋转拖拽草稿（rotate 模式）：拖拽中只记 yaw 不提交——rotationY 属结构签名，
+   *  逐帧提交 = 每帧 removePanel+addPanel 重建贴片，Gizmo 正挂着的网格被销毁；松手一次性 commit。 */
+  const panelYawDraftRef = useRef<number | null>(null);
+  /** ★ 面板缩放拖拽基准（scale 模式）：按下瞬间的 size 与对象 scale——松手折算成新尺寸一次性提交 */
+  const panelScaleBaseRef = useRef<{ w: number; h: number; sx: number; sy: number } | null>(null);
 
   // ── 轨道巡航（path 模式）状态 ──
   /** 当前选中的航点 id（受控：页面层持有，画布内点选/拖拽回写） */
@@ -443,13 +448,19 @@ export function SceneCanvas({
   //   才生成新引用。编辑 info/alias/notes 等不影响 3D 挂载的字段不再触发
   //   useSceneInstances 的 effect 重跑，切断「编辑运营信息 → 画布重渲染」链路。
   const prevInstancesKeyRef = useRef<string>('');
+  // ★ 2026-10-02 修复「稳定化空转」：此前两个分支都 `return doc.instances` —— 结构性 key 未变
+  //   时返回的仍是**本次**的新引用，引用从不保持，注释宣称的「切断编辑运营信息 → 画布重渲染」
+  //   实际从未生效。现在缓存上一次的引用：key 不变则原样返回它（引用稳定），
+  //   只有真的结构变化（增/减/换模型/改变换）才换新引用。
+  const stableInstancesRef = useRef(doc.instances);
   const stableInstances = useMemo(() => {
     // 只提取 3D 挂载关心的字段做比较（id/url/transform/format），忽略 info/notes/alias 等
     const key = JSON.stringify(doc.instances.map((it) => ({
       id: it.instanceId, url: it.model.url, t: it.transform, f: it.model.format,
     })));
-    if (key === prevInstancesKeyRef.current) return doc.instances; // 内容没变，返回原引用
+    if (key === prevInstancesKeyRef.current) return stableInstancesRef.current;
     prevInstancesKeyRef.current = key;
+    stableInstancesRef.current = doc.instances;
     return doc.instances;
   }, [doc.instances]);
 
@@ -494,12 +505,12 @@ export function SceneCanvas({
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances, cullM: doc.panelCullM });
+  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances, cullM: doc.panelCullM, containerRef: stageRef, enableVideoScrub: true });
 
   // ★ 标注展签（2026-09-21 A+B 混合）：编辑器画布与展厅共用 noteSignRenderer ——
   //   徽章常显、点击展开立柱/引线卡片；开关沿用「设置 → 显示说明标注」（原先是死开关）。
   //   同一时刻只展开一张（key = `${instanceId}:${noteId}`，noteId 只在实例内唯一）。
-  const { pickNote, toggleNote, expandNote } = useNoteSigns({
+  const { pickNote, toggleNote, expandNote, getObject3D: getNoteObject3D } = useNoteSigns({
     viewerRef, ready, instances: stableInstances, enabled: editor.showNotes,
     activeProductKey: selectedId, getMatrix, getObject3D,
   });
@@ -511,6 +522,12 @@ export function SceneCanvas({
   const panelTcRef = useRef<TransformControls | null>(null);
   const panelTcHelperRef = useRef<THREE.Object3D | null>(null);
   const panelProxyRef = useRef<THREE.Object3D | null>(null);
+  // ★ 标注拖拽定位（2026-10-02）：选中展签 → 挂 Gizmo 拖拽改锚点
+  const [selectedNoteKey, setSelectedNoteKey] = useState<string | null>(null);
+  const noteTcRef = useRef<TransformControls | null>(null);
+  const noteTcHelperRef = useRef<THREE.Object3D | null>(null);
+  const noteDraggingRef = useRef(false);
+  const noteKeyRef = useRef<{ instanceId: string; noteId: string } | null>(null);
   /**
    * ★ 当前 Gizmo 实际挂载的对象（S3.9）：优先**面板真实网格**，未挂载时回退代理。
    * 拖拽回读以此为准 —— 与商品实例「挂真实对象」完全同构。
@@ -538,7 +555,10 @@ export function SceneCanvas({
     tc.setSize(0.9);
     // 初值 world；真正的坐标系/吸附由下方「编辑器偏好 → Gizmo」effect 统一驱动（与实例手柄同一真源）
     tc.setSpace('world');
-    tc.setMode('translate');   // 面板只做平移：旋转走检查器「朝向」，缩放走「尺寸」
+    // ★ Gizmo 模式跟随工具栏（2026-10-01 用户定稿「切了旋转，模型/图片/视频都得是这个工具，别搞混」）：
+    //   此前面板固定 translate（旋转只能走检查器「朝向」）——现在旋转/缩放手柄也直接给：
+    //   旋转 → rotationY（竖直贴片只允许绕 Y，倾斜当场归零）；缩放 → size.w/h（松手折算提交）。
+    tc.setMode(transformModeRef.current);
     const helper = typeof (tc as any).getHelper === 'function'
       ? ((tc as any).getHelper() as THREE.Object3D)
       : (tc as unknown as THREE.Object3D);
@@ -877,6 +897,12 @@ export function SceneCanvas({
       if (event.value) {
         guardSnapshot();
         panelDragStartZRef.current = (panelDragObjRef.current ?? proxy).position.z;   // ★ S3.20：Alt 锁 Z 回锚点
+        // ★ 缩放模式基准（松手 commitPanelScale 折算尺寸用）
+        if (transformModeRef.current === 'scale') {
+          const bp = (docRef.current.panels ?? []).find((x) => x.id === panelIdRef.current);
+          const bo = panelDragObjRef.current ?? proxy;
+          panelScaleBaseRef.current = bp ? { w: bp.size.w, h: bp.size.h, sx: bo.scale.x || 1, sy: bo.scale.y || 1 } : null;
+        }
         if (!guardRaf) guardRaf = requestAnimationFrame(guardTick);   // ★ S3.16：拖拽期间每帧守卫
       } else { guardRestore(); guardRelease(); }   // 松手：还原后解除武装
       setControls(!event.value);
@@ -949,6 +975,47 @@ export function SceneCanvas({
       }
     };
 
+    // ── ★ 旋转/缩放手柄（2026-10-01 用户定稿「切了旋转，图片/视频面板也得是这个工具」）──
+    const yawTmpQ = new THREE.Quaternion();
+    const yawTmpF = new THREE.Vector3();
+    /** 旋转拖拽中：从被拖对象世界朝向取水平 yaw 草稿 + 倾斜当场归零。
+     *  面板数据模型只有绕 Y 朝向（rotationY，竖直贴片）——俯仰/滚转不存在的语义，
+     *  拖 X/Z 环视觉上不动（归零），拖 Y 环即转朝向。**不提交**：rotationY 在结构签名里，
+     *  逐帧提交 = 每帧重建贴片（removePanel+addPanel），Gizmo 正挂着的网格被销毁。 */
+    const draftPanelYaw = () => {
+      const obj = panelDragObjRef.current ?? proxy;
+      obj.getWorldQuaternion(yawTmpQ);
+      yawTmpF.set(0, 0, 1).applyQuaternion(yawTmpQ);   // 面板网格正面 = 局部 +Z（lookAt 法向同口径）
+      const yaw = normalizePanelYaw(panelYawOfNormal([yawTmpF.x, 0, yawTmpF.z]));
+      obj.rotation.set(0, (yaw * Math.PI) / 180, 0);
+      panelYawDraftRef.current = yaw;
+    };
+    /** 旋转松手：yaw 草稿一次性入库（贴片只重建一次，undo 一步）；朝向没变不进撤销栈 */
+    const commitPanelYaw = () => {
+      const id = panelIdRef.current;
+      const yaw = panelYawDraftRef.current;
+      panelYawDraftRef.current = null;
+      if (!id || yaw === null) return;
+      const cur = (docRef.current.panels ?? []).find((p) => p.id === id);
+      if (!cur || Math.abs(normalizePanelYaw(cur.rotationY ?? 0) - yaw) < 0.05) return;
+      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, rotationY: Number(yaw.toFixed(1)) } : p)) }));
+    };
+    /** 缩放松手：scale.x/y 折算成 size.w/h 一次性入库（限幅与 types 归一同域），scale 归一。
+     *  拖拽中视觉由 mesh.scale 承载（渲染层尺寸走几何，scale 不打架），零提交零重建。 */
+    const commitPanelScale = () => {
+      const id = panelIdRef.current;
+      const base = panelScaleBaseRef.current;
+      panelScaleBaseRef.current = null;
+      if (!id || !base) return;
+      const obj = panelDragObjRef.current ?? proxy;
+      const kx = Math.min(50, Math.max(0.02, obj.scale.x / base.sx || 1));
+      const ky = Math.min(50, Math.max(0.02, obj.scale.y / base.sy || 1));
+      obj.scale.set(1, 1, 1);
+      const w = Math.max(0.05, Math.min(1000, Number((base.w * kx).toFixed(3))));
+      const h = Math.max(0.02, Math.min(600, Number((base.h * ky).toFixed(3))));
+      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, size: { w, h } } : p)) }));
+    };
+
     let dragRaf = 0;
     tc.addEventListener('objectChange', () => {
       if (!panelDraggingRef.current) return;
@@ -956,6 +1023,9 @@ export function SceneCanvas({
       if (dragRaf) return;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
+        const mode = transformModeRef.current;
+        if (mode === 'rotate') { draftPanelYaw(); return; }   // 旋转：只记草稿不提交（防每帧重建贴片）
+        if (mode === 'scale') return;                          // 缩放：视觉由 mesh.scale 承载，松手一次提交
         writeAnchor(false);
         // 漂移兜底已由 S3.16 的 guardTick（拖拽期间每帧）接管，此处不再重复
       });
@@ -965,8 +1035,15 @@ export function SceneCanvas({
       setControls(true);
       guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
       guardRelease();   // ★ S3.11：还原阻尼开关 + 解除武装
-      if (!panelMovedRef.current) return;   // 纯点击不 commit（不污染撤销栈）
+      if (!panelMovedRef.current) {   // 纯点击不 commit（不污染撤销栈）；草稿一并作废
+        panelYawDraftRef.current = null;
+        panelScaleBaseRef.current = null;
+        return;
+      }
       panelMovedRef.current = false;
+      const mode = transformModeRef.current;
+      if (mode === 'rotate') { commitPanelYaw(); return; }
+      if (mode === 'scale') { commitPanelScale(); return; }
       writeAnchor(true);
     };
     // ★ 与实例 Gizmo 对齐（S3.8 自审修复 P1）：绑 window 而非 canvas ——
@@ -991,11 +1068,69 @@ export function SceneCanvas({
     };
   }, [ready, viewerRef, commit, silent, worldToLocal]);
 
+  // ★ 标注 Gizmo 创建（2026-10-02 标注画布拖拽定位）：选中展签挂手柄直接拖拽改锚点；
+  //   标注只平移（billboard 面向相机、不站三维）→ 固定 translate，摘掉旋转/缩放/平面手柄。
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!ready || !viewer) return;
+    const scene = viewer.getScene();
+    const camera = viewer.getCamera();
+    const canvas = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | undefined;
+    if (!scene || !camera || !canvas) return;
+    const tc = new TransformControls(camera as THREE.Camera, canvas);
+    tc.setSize(0.9);
+    tc.setSpace('world');
+    tc.setMode('translate');
+    const helper = typeof (tc as any).getHelper === 'function'
+      ? ((tc as any).getHelper() as THREE.Object3D)
+      : (tc as unknown as THREE.Object3D);
+    const planeKill = new Set(['XY', 'YZ', 'XZ', 'XYZE']);
+    const doomed: THREE.Object3D[] = [];
+    helper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
+    doomed.forEach((o) => o.parent?.remove(o));
+    scene.add(helper);
+    noteTcRef.current = tc;
+    noteTcHelperRef.current = helper;
+    const setControls = (enabled: boolean) => {
+      try { const oc = viewer.getOrbitControls?.(); if (oc) oc.enabled = enabled; } catch { /* ignore */ }
+      try { ((viewer as any).getFlyControls?.() ?? { enabled: false }).enabled = enabled; } catch { /* ignore */ }
+    };
+    tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
+    tc.addEventListener('dragging-changed', (ev: any) => {
+      noteDraggingRef.current = ev.value;
+      setControls(!ev.value);
+      try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
+    });
+    tc.addEventListener('objectChange', () => {
+      if (!noteDraggingRef.current || !noteKeyRef.current) return;
+      const obj = tc.object as THREE.Object3D;
+      if (!obj) return;
+      // group.position = 锚点世界坐标 → 转实例局部 anchor（worldToLocal 已含 basis/pivot）
+      const local = worldToLocal(noteKeyRef.current.instanceId, obj.position.clone());
+      if (!local) return;
+      updateNote(noteKeyRef.current.instanceId, noteKeyRef.current.noteId, {
+        anchor: [local.x, local.y, local.z],
+      });
+    });
+    return () => {
+      scene.remove(helper);
+      try { (tc as any).dispose?.(); } catch { /* ignore */ }
+      noteTcRef.current = null;
+      noteTcHelperRef.current = null;
+    };
+  }, [ready, viewerRef, worldToLocal, updateNote]);
+
   // 选中面板 → 挂手柄（与实例 Gizmo 互斥）；无选中 / 非 select 工具即收起
   useEffect(() => {
     const tc = panelTcRef.current;
     const proxy = panelProxyRef.current;
     if (!tc || !proxy) return;
+    // ★ 标注互斥（2026-10-02）：选中展签拖拽期间面板 Gizmo 让位
+    if (selectedNoteKey) {
+      tc.detach();
+      if (tcRef.current) tcRef.current.enabled = true;
+      return;
+    }
     const panel = selectedPanelId ? (doc.panels ?? []).find((p) => p.id === selectedPanelId) : undefined;
     if (!panel || tool !== 'select') {
       tc.detach();
@@ -1017,7 +1152,7 @@ export function SceneCanvas({
     tc.enabled = true;
     // ★ 版本标记（排查「拖海报底模也动」三轮拉锯）：控制台看到这行 = 互斥硬闸已生效。
     //   看不到 = 页面在跑旧代码，先 Ctrl+F5 再谈复现。
-    console.info('[SceneCanvas/面板Gizmo] v4 接管即解禁（双向硬闸完整版）', panel.id);
+    console.debug('[SceneCanvas/面板Gizmo] v4 接管即解禁（双向硬闸完整版）', panel.id);
     // ★ 2026-09-21 防串扰（用户实测「拖海报 xyz 底模跟着动」）：面板接管 Gizmo 时必须清掉
     //   实例侧的 attached 标记 —— 实例 TC 的 objectChange/mouseup 兜底都拿它当写入 id，
     //   残留旧实例 id 时任何误触发都会把面板位移写进商品/底模变换。
@@ -1032,10 +1167,79 @@ export function SceneCanvas({
       tc.detach();
       tc.attach(target);
     }
-  }, [selectedPanelId, tool, ready, doc.panels, doc.instances, getPanelObject]);
+  }, [selectedPanelId, tool, ready, doc.panels, doc.instances, getPanelObject, selectedNoteKey]);
+
+  // ★ 标注 Gizmo 挂载（2026-10-02 与实例/面板 TC 三角互斥）：选中展签且 select 工具 → 挂手柄拖拽；
+  //   挂上时实例/面板 TC 全撤 + 禁用（硬闸），避免「拖标注底模/海报也动」的串扰。
+  useEffect(() => {
+    const tc = noteTcRef.current;
+    if (!tc) return;
+    if (!selectedNoteKey || tool !== 'select') {
+      tc.detach();
+      if (tcRef.current) tcRef.current.enabled = true;
+      if (panelTcRef.current) panelTcRef.current.enabled = true;
+      return;
+    }
+    if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
+    if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
+    tcAttachedRef.current = null;
+    const key = selectedNoteKey;
+    const ci = key.indexOf(':');
+    const instanceId = key.slice(0, ci);
+    const noteId = key.slice(ci + 1);
+    noteKeyRef.current = { instanceId, noteId };
+    const obj = getNoteObject3D(key);
+    if (!obj) { tc.detach(); return; }
+    if (tc.object !== obj) { tc.detach(); tc.attach(obj); }
+    tc.enabled = true;
+  }, [selectedNoteKey, tool, ready, getNoteObject3D]);
 
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
+
+  // ── ★ 底模可操作（2026-09-30「底模没法操作 / 旋转不行」根修）──────────────────
+  // 此前底模只是"被渲染的背景"：getObject3D('__room__') 恒 null → TransformControls
+  // 永远挂不上，移动/旋转/缩放无从谈起，纠正姿态只剩「一键 π 翻转」一条路。
+  // 现在与商品实例**同构**：
+  //   wrapper（Group，纯摆放 = doc.room.transform）
+  //     └─ 模型本体（仍归 Base3DViewer 管；资产级校正 modelTransform/override 在模型上）
+  // Gizmo 挂 wrapper → 拖拽/旋转/缩放回写 doc.room.transform，三层职责互不污染
+  //（避免了「Gizmo 直接挂模型、与 applyModelTransform 抢同一个 rotation」的串写陷阱）。
+  const roomWrapperRef = useRef<THREE.Group | null>(null);
+  /** 底模挂载对象（Gizmo 挂点）；未就绪/未包裹时返回 null */
+  const getRoomObject = useCallback(() => roomWrapperRef.current, []);
+  const isRoomSelected = selectedId === ROOM_SELECTION_ID;
+
+  // 创建/重挂 wrapper：模型加载完成后把 model 包进 wrapper（宿主 = 模型原父节点，
+  // 高斯族即 SparkRenderer —— Spark 遍历整个 scene 收集 SplatGenerator，中间多一层 Group 无影响）
+  useEffect(() => {
+    if (!ready || !room) return;
+    const viewer = viewerRef.current;
+    const scene = viewer?.getScene();
+    const model = viewer?.getModel();
+    if (!viewer || !scene || !model) return;
+    let wrapper = roomWrapperRef.current;
+    if (!wrapper || !wrapper.parent || model.parent !== wrapper) {
+      const host = model.parent && model.parent !== wrapper ? model.parent : scene;
+      if (wrapper?.parent) wrapper.parent.remove(wrapper);   // 换底模重挂后旧 wrapper 已随旧场景销毁
+      if (!wrapper) {
+        wrapper = new THREE.Group();
+        wrapper.name = 'scene-room';
+        roomWrapperRef.current = wrapper;
+      }
+      host.add(wrapper);
+      wrapper.add(model);   // Object3D.add 自动从旧父摘除
+    }
+    applyInstanceTransform(wrapper, room.transform, null);
+    // room.transform 的响应式同步在下方独立 effect（避免本 effect 随 transform 高频重跑）
+  }, [ready, room?.model.url]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // doc.room.transform 变化（撤销/重做/数值输入/历史文档载入）→ 写回 wrapper
+  useEffect(() => {
+    const wrapper = roomWrapperRef.current;
+    if (!wrapper || !room) return;
+    applyInstanceTransform(wrapper, room.transform, null);
+  }, [room?.transform, ready]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ★ 加载完成后应用**已记录的默认机位**：机位一旦记录就该停在这个位置，
   //   而不是让引擎自动取景（用户实测："机位已经确定了，就应该在这个位置"）。
@@ -1522,6 +1726,23 @@ export function SceneCanvas({
       if (dragRaf) return;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
+        // ★ 底模拖拽：wrapper = 纯摆放（无资产基准），全量回写 doc.room.transform。
+        //   位置不做安全域钳制——底模是场景参照系本身，钳制会让它"拖不动"。
+        if (id === ROOM_SELECTION_ID) {
+          const t = readInstanceTransformCore(obj, null);
+          const next: InstanceTransform = {
+            position: [t.position[0], t.position[1], t.position[2]],
+            rotation: [t.rotation[0], t.rotation[1], t.rotation[2]],
+            scale: t.scale,
+          };
+          setLiveCoords({
+            x: next.position[0], y: next.position[1], z: next.position[2],
+            rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
+            s: next.scale,
+          });
+          silent((d) => (d.room ? { ...d, room: { ...d.room, transform: next } } : d));
+          return;
+        }
         const cur = docRef.current.instances.find((it) => it.instanceId === id)?.transform;
         if (!cur) return;
         // ★ 回读必须先除资产基准，再按模式隔离字段：
@@ -1564,6 +1785,33 @@ export function SceneCanvas({
       const obj = tc.object as unknown as THREE.Object3D;
       if (!obj) return;
 
+      // ★ 底模松手：一次性 commit（进撤销栈），与商品拖拽同款「silent 预览 + commit 落库」节奏
+      if (id === ROOM_SELECTION_ID) {
+        const t = readInstanceTransformCore(obj, null);
+        commit((d) => (d.room
+          ? {
+              ...d,
+              room: {
+                ...d.room,
+                transform: {
+                  position: [
+                    Number(t.position[0].toFixed(4)),
+                    Number(t.position[1].toFixed(4)),
+                    Number(t.position[2].toFixed(4)),
+                  ],
+                  rotation: [
+                    Number(t.rotation[0].toFixed(2)),
+                    Number(t.rotation[1].toFixed(2)),
+                    Number(t.rotation[2].toFixed(2)),
+                  ],
+                  scale: Number(t.scale.toFixed(4)),
+                },
+              },
+            }
+          : d));
+        return;
+      }
+
       const t = readInstanceTransform(obj, getBasis(id));
       const mode = transformModeRef.current;
       const cur = docRef.current.instances.find((it) => it.instanceId === id)?.transform;
@@ -1601,7 +1849,7 @@ export function SceneCanvas({
     scene.add(tcHelper);
     tcRef.current = tc;
 
-    console.log('[SceneCanvas] ✅ TransformControls 已创建', { mode: transformMode ?? 'translate' });
+    console.debug('[SceneCanvas] ✅ TransformControls 已创建', { mode: transformMode ?? 'translate' });
 
     return () => {
       window.removeEventListener('mouseup', handleMouseUp);
@@ -1644,11 +1892,20 @@ export function SceneCanvas({
       return;
     }
 
+    // ★ 标注互斥（2026-10-02）：选中展签拖拽期间 Gizmo 归标注所有，实例侧一律不挂
+    if (selectedNoteKey) {
+      tc.detach();
+      tcAttachedRef.current = null;
+      setLiveCoords(null);
+      return;
+    }
+
     if (tcAttachedRef.current === selectedId) return;
 
-    const obj = getObject3D(selectedId);
+    // ★ 底模（__room__）也纳入 Gizmo 可操作范围：挂到 wrapper（纯摆放），不再只服务商品实例
+    const obj = selectedId === ROOM_SELECTION_ID ? getRoomObject() : getObject3D(selectedId);
     if (!obj) {
-      // ★ __room__ 是底模系统 ID，不在实例 entries 中，返回 null 是正常的；不输出 warn
+      // ★ __room__ 底模 wrapper 尚未就绪（模型仍在加载）时返回 null 也属正常，不输出 warn
       if (selectedId !== '__room__') {
         console.warn(`[SceneCanvas] ⚠️ getObject3D("${selectedId}") 返回 null`);
       }
@@ -1665,26 +1922,38 @@ export function SceneCanvas({
     // ★ 2026-09-21 双向互斥：实例持有 Gizmo 期间，面板 TC 整体禁用（指针 handler 早退，硬闸）
     if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
 
-    // 显示当前变换
-    const inst = doc.instances.find((it) => it.instanceId === selectedId);
-    if (inst) {
+    // 显示当前变换（底模读 doc.room.transform，商品读实例 transform）
+    if (selectedId === ROOM_SELECTION_ID && room) {
       setLiveCoords({
-        x: inst.transform.position[0],
-        y: inst.transform.position[1],
-        z: inst.transform.position[2],
-        rx: inst.transform.rotation[0],
-        ry: inst.transform.rotation[1],
-        rz: inst.transform.rotation[2],
-        s: inst.transform.scale,
+        x: room.transform.position[0],
+        y: room.transform.position[1],
+        z: room.transform.position[2],
+        rx: room.transform.rotation[0],
+        ry: room.transform.rotation[1],
+        rz: room.transform.rotation[2],
+        s: room.transform.scale,
       });
+    } else {
+      const inst = doc.instances.find((it) => it.instanceId === selectedId);
+      if (inst) {
+        setLiveCoords({
+          x: inst.transform.position[0],
+          y: inst.transform.position[1],
+          z: inst.transform.position[2],
+          rx: inst.transform.rotation[0],
+          ry: inst.transform.rotation[1],
+          rz: inst.transform.rotation[2],
+          s: inst.transform.scale,
+        });
+      }
     }
 
     try { (viewerRef.current as any)?.wakeAnimationLoop?.(); } catch { /* ignore */ }
-    console.log(`[SceneCanvas] 🎯 TC 已挂载到 "${selectedId}"`, { mode: transformMode });
+    console.debug(`[SceneCanvas] 🎯 TC 已挂载到 "${selectedId}"`, { mode: transformMode });
   // ★ P1 闪烁修复：去掉 doc.instances 依赖——编辑运营信息等不涉及变换的字段不应触发
   //   TC 重挂载。选中实例的变换值已通过 selectedId 切换 + 内部 liveCoords 逻辑覆盖。
   //   ★ 2026-09-21 补 selectedPanelId 依赖：面板选中/取消必须即时夺回/交还 Gizmo（互斥根因修复）
-  }, [selectedId, tool, ready, selectSource, getObject3D, transformMode, selectedPanelId]);
+  }, [selectedId, tool, ready, selectSource, getObject3D, getRoomObject, transformMode, selectedPanelId, room, selectedNoteKey]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -1692,6 +1961,15 @@ export function SceneCanvas({
     if (!tc || !transformMode) return;
     tc.setMode(transformMode);
   }, [transformMode]);
+
+  // ★ 面板 Gizmo 模式跟随工具栏（2026-10-01 用户定稿「切了旋转，模型/图片/视频都得是这个工具，别搞混」）：
+  //   面板 TC 此前固定 translate——现在移动/旋转/缩放手柄一一对应；旋转/缩放的回写语义
+  //   见面板 TC objectChange/onUp 分支（rotationY / size.w-h，松手一次性提交防每帧重建贴片）。
+  useEffect(() => {
+    const ptc = panelTcRef.current;
+    if (!ptc) return;
+    ptc.setMode(transformMode ?? 'translate');
+  }, [transformMode, ready]);
 
   // ── 编辑器偏好 → Gizmo（坐标系 / 吸附 / 步进 / 角度）──
   //   ★ 吸附由工具栏「选项栏 · 吸附」持久开关驱动（单一真源），不再依赖 Ctrl 临时按住。
@@ -1784,6 +2062,26 @@ export function SceneCanvas({
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
     if (!editingCoords || !selectedId) return;
+    // ★ 底模数值输入：直接写 doc.room.transform（wrapper 同步 effect 会跟上）
+    if (selectedId === ROOM_SELECTION_ID) {
+      const c = editingCoords;
+      commit((d) => (d.room
+        ? {
+            ...d,
+            room: {
+              ...d.room,
+              transform: {
+                position: [c.x, c.y, c.z],
+                rotation: [c.rx, c.ry, c.rz],
+                scale: c.s,
+              },
+            },
+          }
+        : d));
+      setLiveCoords(c);
+      setEditingCoords(null);
+      return;
+    }
     commit((d) => ({
       ...d,
       instances: d.instances.map((it) => {
@@ -2395,7 +2693,20 @@ export function SceneCanvas({
 
     const speed = effectiveCruiseSpeed(doc.cruise, sampler.length);
     const totalMs = (sampler.length / speed) * 1000;
-    const t0 = performance.now();
+
+    // ★ 到站停留（2026-10-01 用户需求「航点停留时间，最多 90 秒」）：预览与前台 runTrack
+    //   同语义——配了 dwellMs 的航点镜头钉住停满（真实时间，不乘倍速），所见即发布所见。
+    const dwellList = validCruiseWaypoints(doc.cruise)
+      .map((w, i) => ({
+        u: sampler.waypointU[i] ?? 0,
+        ms: typeof w.dwellMs === 'number' && w.dwellMs > 0 ? Math.min(90_000, w.dwellMs) : 0,
+      }))
+      .filter((d) => d.ms > 0)
+      .sort((a, b) => a.u - b.u);
+    let walkElapsed = 0;   // 行走钟（决定 u；停留期间不增长）
+    let dwellIdx = 0;
+    let dwellElapsed = 0;
+    let lastTs = performance.now();
 
     const applyPose = (u: number) => {
       const pose = sampler.sampleAt(u);
@@ -2410,11 +2721,25 @@ export function SceneCanvas({
 
     const step = () => {
       if (previewTokenRef.current !== token) return; // 被取消（再次点击/交互/卸载）
-      const elapsed = performance.now() - t0;
-      let u = elapsed / totalMs;
+      const now = performance.now();
+      const dt = Math.min(100, now - lastTs);        // 切窗回来 dt 钳制（防预览跳变）
+      lastTs = now;
+      // ★ 到站停留：命中停留点期间【不推进行走钟】= 轨道真正停下（2026-10-01 修复
+      //    「停满即瞬移」：此前 walkElapsed 停留帧仍累加、只钉 u 显示，停满后 u 跳到
+      //    N 秒后的位置）。停留只走 dwellElapsed（真实秒数），walkElapsed 冻结。
+      const dw = dwellList[dwellIdx];
+      const dwellNow = !!dw && walkElapsed / totalMs >= dw.u;
+      if (dwellNow) {
+        dwellElapsed += dt;
+        if (dwellElapsed >= dw!.ms) { dwellIdx += 1; dwellElapsed = 0; }
+      } else {
+        walkElapsed += dt;
+      }
+      let u = dwellNow ? dw!.u : walkElapsed / totalMs;   // 闭环回绕需重赋值 → let
       if (sampler.closed) {
-        u = u % 1;
-      } else if (u >= 1) {
+        if (!dwellNow && u >= 1) dwellIdx = 0;   // 闭环回绕：停留游标复位，每圈停留都重放
+        if (!dwellNow) u = u % 1;
+      } else if (!dwellNow && u >= 1) {
         applyPose(1); // 非闭环：走到终点停住即结束预览
         previewTokenRef.current = 0;
         previewRafRef.current = 0;
@@ -2582,11 +2907,14 @@ export function SceneCanvas({
         //   命中即选中其所属商品，并展开/收起该展签（同一条再点 = 收起）
         const noteHit = rayStage ? pickNote(rayStage.raycaster) : null;
         if (noteHit) {
+          // ★ 标注画布拖拽定位（2026-10-02）：select/move 工具下点击展签 → 挂 Gizmo 直接拖拽改锚点
+          if (tool === 'select' || tool === 'move') setSelectedNoteKey(noteHit.id);
           if (noteHit.productKey && noteHit.productKey !== selectedId) select(noteHit.productKey, 'canvas');
           toggleNote(noteHit.id);
           return;
         }
 
+        setSelectedNoteKey(null);   // ★ 点实例/空白 → 退出标注拖拽，恢复实例 Gizmo
         const pickedId = pickInstanceAt(e.clientX, e.clientY);
         if (pickedId) {
           select(pickedId, 'canvas');
@@ -2742,7 +3070,8 @@ export function SceneCanvas({
         onToolChange('select');
       } else {
         // ★ 标注由「选项栏 · 样式 / 字号 / 连续落点」决定（editor 偏好）；样式字号落库随标注。
-        const nid = `note-${Date.now().toString(36)}`;
+        // ★ 同上（2026-10-02）：连续落标注同毫秒会撞 id，补随机段
+        const nid = `note-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
         commit((d) => ({
           ...d,
           instances: d.instances.map((it) =>
@@ -2772,7 +3101,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteSize, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteSize, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
   );
 
   // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
@@ -2796,7 +3125,6 @@ export function SceneCanvas({
   }, [doc.instances, getObject3D, getMatrix]);
 
   // ── 当前选中的实例（供属性面板使用）──
-  const selectedInstance = selectedId ? doc.instances.find((it) => it.instanceId === selectedId) : null;
   const displayCoords = editingCoords ?? liveCoords;
 
   if (!room) {
@@ -2924,8 +3252,9 @@ export function SceneCanvas({
           </>
         )}
 
-        {/* ★ 变换 HUD（底部单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地；键入/失焦即改） */}
-        {selectedInstance && displayCoords && tool === 'select' && (
+        {/* ★ 变换 HUD（底部单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地；键入/失焦即改）
+            ★ 底模选中同样显示（2026-09-30 底模可操作配套）——无 fit 数据故不显示「贴地」 */}
+        {selectedId && displayCoords && tool === 'select' && (
           <div className="sc-transform-panel" onClick={(e) => e.stopPropagation()}>
             <span className="sc-transform-panel__glabel">位置</span>
             {(['x', 'y', 'z'] as const).map((axis) => (
@@ -2987,14 +3316,16 @@ export function SceneCanvas({
               />
             </span>
 
-            <button
-              type="button"
-              className="sc-transform-panel__ground"
-              title="一键贴面：包围盒底部落到「接触面高度」（落点处表面；未指定落点则落世界地面 y=0）"
-              onClick={snapSelectedToGround}
-            >
-              贴地
-            </button>
+            {!isRoomSelected && (
+              <button
+                type="button"
+                className="sc-transform-panel__ground"
+                title="一键贴面：包围盒底部落到「接触面高度」（落点处表面；未指定落点则落世界地面 y=0）"
+                onClick={snapSelectedToGround}
+              >
+                贴地
+              </button>
+            )}
           </div>
         )}
       </div>

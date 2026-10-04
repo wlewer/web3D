@@ -57,7 +57,9 @@ export type PanelSubTool = 'dashboard' | 'sign' | 'image' | 'video' | 'bigscreen
 let panelSubTool: PanelSubTool = 'dashboard';
 const subToolListeners = new Set<() => void>();
 export const getPanelSubTool = (): PanelSubTool => panelSubTool;
-const setPanelSubTool = (t: PanelSubTool) => {
+// ★ 2026-10-02：导出 setter —— 此前只有 getter 导出，外部（画板切换/场景重建/重置）
+//   无法把子工具复位，模块级单例一旦被改只能靠选项栏 UI 改回，切画板会串味。
+export const setPanelSubTool = (t: PanelSubTool) => {
   panelSubTool = t;
   subToolListeners.forEach((fn) => fn());
 };
@@ -487,7 +489,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     hotkey: 'H',
     description: '点商品锚定它的编号',
     icon: <AimOutlined />,
-    optionsOpenDefault: false,
+    // ★ 2026-10-02 修复「选项永久不可达」P0：选项栏的收起/展开按钮已按 09-23 定稿删除，
+    //   optionsOpen 只由本默认值驱动；false 会让该工具的选项（起始编号/自动递增/清除热点）
+    //   渲染不出来、且无手动入口 → 功能等于消失。与 drop-panel 同款坑，统一恒 true。
+    optionsOpenDefault: true,
     renderOptions: renderDropHotspotOptions,
   },
   {
@@ -496,7 +501,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     hotkey: 'N',
     description: '给商品添加说明标注，可连落多个',
     icon: <TagOutlined />,
-    optionsOpenDefault: false,
+    // ★ 同上（2026-10-02）：收起按钮已删，false 会让标注样式/大小/连续落点等选项永久打不开。
+    optionsOpenDefault: true,
     renderOptions: renderDropNoteOptions,
   },
   {

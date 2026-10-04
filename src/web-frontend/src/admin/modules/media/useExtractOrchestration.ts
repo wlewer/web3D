@@ -3,6 +3,18 @@ import { getApiBase, buildApiUrl } from '../../../utils/apiConfig';
 import { sleep, mapFrameItem, buildZipUrl, parseTimeToSec } from './extractUtils';
 import type { VideoSession, FrameItem } from '@/admin/modules/media/types';
 
+/**
+ * ★★ 2026-10-01 进度单调钳制（P0，对齐本项目铁律「进度单调不减·单一真源」）。
+ * 【症状】用户实测：提取帧进度涨到 61% 后**掉回 ~10% 重新加载**。
+ * 【根因】UI 进度直接取后端 `task.percent`（:172 `const percent = task.percent ?? 0`），
+ *   后端在阶段切换/重算时会把 percent 归零重计（提取→分析清晰度跨阶段），
+ *   UI 无单调保证 ⇒ 进度条回退，观感=「重来一次」。
+ * 【修法】模块级记录本次任务见过的**最大**百分比，展示值一律 max(历史峰值, 后端当前值)。
+ *   模块级而非 ref：同一时刻只允许一个抽帧任务，且该文件已是编排单点（无需跨实例共享）。
+ *   本次运行开始时归零（见 progressStartTimeRef.current = Date.now() 处）。
+ */
+let _extractPercentPeak = 0;
+
 /** 编排 hook 所需的参数与状态接口 */
 export interface ExtractOrchestrationArgs {
   // 输入源
@@ -70,6 +82,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
     }
 
     progressStartTimeRef.current = Date.now();
+    _extractPercentPeak = 0;   // ★ 本次运行起点：归零单调钳制基准
     setProcessing(true);
     pollEndedRef.current = false;
 
@@ -353,7 +366,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
             }
           } else {
             setProgressSteps((prev) => [
-              { label: '提取帧', percent: percent || 0, status: 'active', current: currentFrame, total: estimatedTotal },
+              { label: '提取帧', percent: (_extractPercentPeak = Math.max(_extractPercentPeak, percent || 0)), status: 'active', current: currentFrame, total: estimatedTotal },
               prev[1],
             ]);
           }

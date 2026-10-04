@@ -1310,6 +1310,36 @@ export function checkSceneHealth(
     if (inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
     }
+    // ★ 标注体检（2026-10-02 补齐）：此前 checkSceneHealth 完全不查 notes，
+    //   空标题/空正文/非法锚点在前台表现为「徽章点了没内容 / 卡片空白 / 标注飞出商品」
+    //   却无任何提示，作者只能靠肉眼发现。空间类问题（重叠/锚点飘出包围盒）依赖 3D
+    //   包围盒，静态体检无法判定，故只做确定性校验。
+    (inst.notes ?? []).forEach((n, ni) => {
+      const nLabel = `标注 ${ni + 1}`;
+      if (!n.title?.trim() && !n.description?.trim()) {
+        issues.push({
+          level: 'warn',
+          instanceId: inst.instanceId,
+          message: `「${inst.alias}」的${nLabel}标题与正文都为空，前台点开徽章没有内容`,
+        });
+      }
+      const a = n.anchor;
+      if (!Array.isArray(a) || a.length !== 3 || a.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        issues.push({
+          level: 'error',
+          instanceId: inst.instanceId,
+          message: `「${inst.alias}」的${nLabel}锚点非法（需三个有限数），前台会飞出商品`,
+          publishBlocking: true,
+        });
+      }
+    });
+    if ((inst.notes ?? []).length > 9) {
+      issues.push({
+        level: 'warn',
+        instanceId: inst.instanceId,
+        message: `「${inst.alias}」标注 ${(inst.notes ?? []).length} 条，过多会互相遮挡、前台读不清`,
+      });
+    }
   });
 
   // ── 内容面板体检（2026-09-24）：面板是编排器标注体系的一等公民，

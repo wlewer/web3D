@@ -35,11 +35,16 @@ export interface NoteSignLayerProps {
   getObject3D?: (instanceId: string) => THREE.Object3D | null;
 }
 
+/** ★ 模块级缓存（2026-10-02 修复，同 useNoteSigns 的「假缓存」）：原在函数体内新建、
+ *   每次调用即丢弃。展厅商品包围盒来自已发布清单快照（静态），按 productKey 缓存即可
+ *   跨帧复用，避免每帧对每个有标注商品重算昂贵 Box3.setFromObject。 */
+const _dimCache = new Map<string, number | null>();
+
 /** 清单商品 → 展签规格（key 口径：`${productKey}:${noteId}`）；
  *  ★ 2026-09-22 接入 productMaxDim：自动徽章直径推导源 = 商品世界包围盒最长边（有缓存） */
 function buildSpecs(products: ManifestProduct[], getObject3D?: (id: string) => THREE.Object3D | null): NoteSignSpec[] {
   const out: NoteSignSpec[] = [];
-  const dimCache = new Map<string, number | null>();
+  const dimCache = _dimCache;
   for (const p of products) {
     const ref = p.hotspot?.worldAnchor ?? p.transform.position;
     const productRef = new THREE.Vector3(ref[0], ref[1], ref[2]);
@@ -144,7 +149,7 @@ export function NoteSignLayer({
     if (!ready) return;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    const boxes: THREE.Box3[] = [];
+    const boxes: { box: THREE.Box3; id: string }[] = [];
     for (const p of products) {
       const obj = getObject3D?.(p.productKey);
       if (!obj) continue;
@@ -153,7 +158,7 @@ export function NoteSignLayer({
         const size = b.getSize(new THREE.Vector3());
         if (!Number.isFinite(size.x) || size.x <= 0) continue;
         if (Math.max(size.x, size.y, size.z) > 50) continue;
-        boxes.push(b);
+        boxes.push({ box: b, id: p.productKey });
       } catch { /* 忽略该实例 */ }
     }
     renderer.setOccluders(boxes);

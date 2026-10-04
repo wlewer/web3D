@@ -43,16 +43,33 @@ export interface CanvasRecorder {
 
 /**
  * 启动画布录制。canvas 必须是**可见的渲染画布**（captureStream 抓的是合成输出）。
- * @param bitrate 目标码率（默认 12Mbps，1080p 级清晰度；3DGS 颗粒细节吃码率）
+ * @param bitrate 目标码率；缺省按画布**真实像素数**分档（2026-10-01 修复「导出片马赛克闪屏」，
+ *   并据 3DGS 颗粒细节上调高清档位）：高 DPI 屏下 canvas 已是设备像素（dpr=2 → 1080p CSS 实为
+ *   4K 画布），早期 px×9.6 公式几乎必撞 28M 封顶、自适应事实失效；现按真实分辨率分档，
+ *   4K/超采样给到 40M、1080p 级 22M，运动剧烈也不出量化块。显式传参可覆盖。
  */
-export function startCanvasRecorder(canvas: HTMLCanvasElement, bitrate = 12_000_000): CanvasRecorder | null {
+export function startCanvasRecorder(canvas: HTMLCanvasElement, bitrate?: number): CanvasRecorder | null {
   const pick = pickRecorderFormat();
   if (!pick) return null;
+  // ★ 防御（2026-10-01 质量加固）：captureStream 对未挂载/0 尺寸的画布会抛错或被合成器忽略，
+  //   导致录制静默失败/黑片。前端 ShowroomPage 保证传可见画布，这里加一道断言提前退出，
+  //   把「抓不到帧」的诡异现象转成明确 warn，而非在 MediaRecorder 构造处偶发崩溃。
+  if (!canvas || canvas.width === 0 || canvas.height === 0) {
+    console.warn('[videoExport] 画布未就绪（不可见或 0 尺寸），放弃录制');
+    return null;
+  }
+  const px = canvas.width * canvas.height;
+  const auto = px >= 6_200_000 ? 40_000_000   // 4K / 超采样画布：颗粒细节最吃码率
+    : px >= 3_000_000 ? 30_000_000            // 2.5K 级
+    : px >= 1_600_000 ? 22_000_000            // 1080p 级（CSS 1080p + dpr2 ≈ 8.3M px 落此/上一档）
+    : px >= 700_000 ? 15_000_000             // 720p 级
+    : 12_000_000;                            // 更低：保底清晰
+  const targetBitrate = bitrate ?? auto;
   let stream: MediaStream;
   let rec: MediaRecorder;
   try {
     stream = canvas.captureStream(30);
-    rec = new MediaRecorder(stream, { mimeType: pick.mime, videoBitsPerSecond: bitrate });
+    rec = new MediaRecorder(stream, { mimeType: pick.mime, videoBitsPerSecond: targetBitrate });
   } catch {
     return null;
   }

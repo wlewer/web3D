@@ -389,6 +389,7 @@ export const enUS = {
     loadingInit: '🚀 Initializing scene...',
     loadingLoading: '📦 Loading model data...',
     loadingSkeleton: '⚡ Outline ready · filling in progressively…',
+    loadingDecode: '🧭 Decoding full point cloud (first load is slow; cached afterwards)…',
     loadingRefine: '✨ Points → realistic gaussians…',
     loadingProcessing: '⚙️ Processing model data...',
     loadingRendering: '✨ Rendering 3D view...',

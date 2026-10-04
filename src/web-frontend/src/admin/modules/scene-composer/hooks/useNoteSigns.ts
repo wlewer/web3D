@@ -47,13 +47,20 @@ export interface NoteSignsApi {
   expandNote: (key: string) => void;
   /** 全部收起 */
   collapse: () => void;
+  /** ★ Gizmo 挂点（2026-10-02 标注画布拖拽定位）：返回徽章 group，供 TransformControls 挂载拖拽 */
+  getObject3D: (id: string) => THREE.Object3D | null;
 }
+
+/** ★ 徽章直径推导源缓存（2026-10-02 修复 P0「假缓存」）：原声明在 buildSpecs **函数体内**
+ *   → 每次调用即重建丢弃，跨帧缓存从未生效（旧注释宣称的「按 transform+模型签名失效」是假的），
+ *   于是编辑标注/运营信息这类**与 transform 无关**的改动也会触发全量 Box3.setFromObject
+ *   （重模型包围盒很贵）。提到模块级后：签名未变则命中缓存，只有真正变化才重算。 */
+const _dimCache = new Map<string, { sig: string; dim: number | null }>();
 
 /** 把实例数组拍平成展签规格（key 必须**实例内唯一**：noteId 只在实例内唯一） */
 function buildSpecs(instances: SceneInstance[], getObject3D?: (id: string) => THREE.Object3D | null): NoteSignSpec[] {
   const out: NoteSignSpec[] = [];
-  /** ★ 自动徽章直径的推导源缓存：商品世界包围盒最长边（transform/模型变化才重算） */
-  const dimCache = new Map<string, { sig: string; dim: number | null }>();
+  const dimCache = _dimCache;
   for (const inst of instances) {
     const t = inst.transform;
     const basis = inst.model.modelTransform ?? null;
@@ -62,11 +69,14 @@ function buildSpecs(instances: SceneInstance[], getObject3D?: (id: string) => TH
     const ref = anchorWorldOf({ position: t.position, rotation: t.rotation, scale: t.scale }, [0, 0, 0], basis, pivot);
     const productRef = new THREE.Vector3(ref[0], ref[1], ref[2]);
     // ★ 自动徽章直径推导源（2026-09-22「标注比例随商品」）：商品世界包围盒最长边。
-    //   只对该实例**确有标注**时才算（重模型包围盒不便宜）；缓存按 transform+模型 签名失效
-    //   ——商品缩放/换模 → 签名变 → 重算，徽章/卡片自动跟随。
+    //   只对该实例**确有标注**时才算（重模型包围盒不便宜）。
+    //   ★ 缓存签名（2026-10-02 性能优化）：仅含 `scale + rotation + 模型`，**剔除 position**。
+    //   商品包围盒尺寸只随缩放/旋转/模型几何变，与平移无关；原签名含全量 transform →
+    //   拖拽实例（只改 position）每帧令缓存失效、每帧重算 Box3.setFromObject（重模型很贵，
+    //   即编辑器拖实例掉帧的真凶）。去 position 后纯拖动命中缓存、零包围盒重算。
     let productMaxDim: number | null = null;
     if (inst.notes.length && getObject3D) {
-      const sig = `${inst.model.url ?? ''}|${JSON.stringify(t)}`;
+      const sig = `${inst.model.url ?? ''}|s:${JSON.stringify(t.scale)}|r:${JSON.stringify(t.rotation)}`;
       const hit = dimCache.get(inst.instanceId);
       if (hit && hit.sig === sig) {
         productMaxDim = hit.dim;
@@ -175,7 +185,7 @@ export function useNoteSigns({
       renderer?.setOccluders([]);
       return;
     }
-    const boxes: THREE.Box3[] = [];
+    const boxes: { box: THREE.Box3; id: string }[] = [];
     for (const inst of instances) {
       if (!getMatrixRef.current?.(inst.instanceId)) continue;   // 未挂载：跳过
       const obj = getObject3D?.(inst.instanceId);
@@ -186,7 +196,7 @@ export function useNoteSigns({
         const size = b.getSize(new THREE.Vector3());
         if (!Number.isFinite(size.x) || size.x <= 0) continue;
         if (Math.max(size.x, size.y, size.z) > 50) continue;
-        boxes.push(b);
+        boxes.push({ box: b, id: inst.instanceId });
       } catch { /* 忽略该实例 */ }
     }
     renderer.setOccluders(boxes);
@@ -236,5 +246,5 @@ export function useNoteSigns({
 
   const collapse = useCallback(() => applyExpanded(null), [applyExpanded]);
 
-  return { pickNote, toggleNote, expandNote, collapse };
+  return { pickNote, toggleNote, expandNote, collapse, getObject3D: (id: string) => rendererRef.current?.getObject3D(id) ?? null };
 }

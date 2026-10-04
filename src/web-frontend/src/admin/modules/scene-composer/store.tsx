@@ -424,7 +424,10 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         commit((d) =>
           mapInstance(d, instanceId, (it) => ({
             ...it,
-            notes: [...it.notes, { id: `note-${Date.now().toString(36)}`, title, anchor, description: '', imageUrl: null }],
+            // ★ 2026-10-02 修复 id 碰撞：原只有 Date.now() 段，「连续落点」同毫秒建两条标注
+            //   会得到同一个 id → 渲染层 key（`${instanceId}:${noteId}`）撞车、编辑/删除串条。
+            //   补随机段，与 createWaypointId / instanceId 同范。
+            notes: [...it.notes, { id: `note-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`, title, anchor, description: '', imageUrl: null }],
           })),
         ),
       removeNote: (instanceId, noteId) =>

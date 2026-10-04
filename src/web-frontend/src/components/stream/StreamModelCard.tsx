@@ -112,6 +112,35 @@ export interface StreamModelCardProps {
 // 取 bbox：SOG(meta.json) -> means.mins/maxs；Streamed SOG(lod-meta.json) -> tree.bound.min/max
 export interface FrameCamera { position: number[]; target: number[]; fov: number; }
 const DEFAULT_FOV = 55;
+
+/**
+ * ★★ 相机参数「有效性」判定（单一真源，2026-10-01）。
+ *
+ * 【为什么需要它】此前判断"有没有相机"用的是**字符串真值**（`cameraParams` 非空即为有），
+ *   而 DB 里 camera_params 是多形状混存（见 utils/cameraParams.ts：长键 {position,angles/target,
+ *   distance,fov} / 短键 {p,a,d,f,ap,at,cm} / 脏数据），只要存了**任何**值，
+ *   旧逻辑就认定"有相机" ⇒ **永不**预取 meta.json 算兜底相机；
+ *   而 URL 构造侧又转换不出有效相机 ⇒ **两侧皆空** ⇒ 引擎按**增量 bbox** 自动 fit
+ *   ⇒ 加载期 figure-8 飘移 ⇒ 末帧跳到「中央小簇 + 近点巨斑」=「萎缩一团」。
+ *
+ * 【判据】必须同时满足：能解析出 **position**（或短键 p）**且**能得出**朝向**
+ *   （angles / a / target 任一）。只有 position 没有朝向 = 无法定机位，等同无效。
+ *
+ * ★ 同一个 bug 曾在 ShowcasePage（:598 camParamsValid）单独修过；这里是**全面排查后**把它
+ *   提成单一真源导出，杜绝两处再各写一份判定而再次走偏。
+ */
+export function isCameraParamsUsable(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const o: any = JSON.parse(raw);
+    if (!o || typeof o !== 'object') return false;
+    const hasPos = Array.isArray(o.position) || Array.isArray(o.p);
+    const hasDir = Array.isArray(o.angles) || Array.isArray(o.a) || Array.isArray(o.target);
+    return hasPos && hasDir;
+  } catch {
+    return false;
+  }
+}
 export async function computeFrameCamera(metaUrl: string): Promise<FrameCamera | null> {
   try {
     const abs = metaUrl.startsWith('http') ? metaUrl : `${window.location.origin}${metaUrl.startsWith('/') ? '' : '/'}${metaUrl}`;
@@ -156,11 +185,21 @@ export function buildViewerSrc(
   // ★ 引擎(supersplat-viewer26/index.html)只读 ?content= 参数，之前用 url= 引擎不识别，
   //   会回退到默认 ./scene.compressed.ply 场景。修正为 content=。
   url.searchParams.set('content', streamUrl);
+  // ★ 透传「真实环境自检器」开关（2026-10-01）：父页面 URL 带 ?wbselftest=1 ⇒ 引擎 iframe 内
+  //   m20 自检器启动（真机 GPU 量化 L1→L4，页面左上角出报告）。本机浏览器自动化被拦，验证借真机完成。
+  try {
+    if (new URLSearchParams(window.location.search).has('wbselftest')) {
+      url.searchParams.set('wbselftest', '1');
+    }
+  } catch { /* 非浏览器环境（SSR/测试）忽略 */ }
   if (thumbnailUrl) {
     url.searchParams.set('poster', thumbnailUrl);
   }
   // 优先用用户已保存镜头(cameraParams)，否则用 bbox 固化兜底相机(fallbackCamera)
-  const cam = cameraParams || (fallbackCamera ? JSON.stringify(fallbackCamera) : undefined);
+  // ★★ 2026-10-01：cameraParams 必须过**有效性**判定，不能只看字符串真值——
+  //   否则脏/短键数据会占位却传不出可用相机，同时把兜底相机也挡掉（→ 萎缩一团）。
+  const cam = (isCameraParamsUsable(cameraParams) ? cameraParams : undefined)
+    || (fallbackCamera ? JSON.stringify(fallbackCamera) : undefined);
   if (cam) {
     url.searchParams.set('camera', cam);
   }
@@ -260,13 +299,19 @@ export function StreamModelCard({
 
   // ★ 方案 A：流式模型无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底，
   //   避免引擎按增量 bbox 自动 fit 触发 figure-8 飘移 -> 末帧跳到萎缩一团。
+  // ★★ 2026-10-01 与 ShowcasePage 同型缺陷（全面排查）：旧条件用**字符串真值** model.cameraParams
+  //   ⇒ 短键/脏数据也算"有相机" ⇒ 永不预取 bbox 兜底 ⇒ 引擎 auto-fit → 末帧「萎缩一团」。
+  //   改为按**有效性**判定（同一真源 isCameraParamsUsable）。
+  const camParamsValid = useMemo(() => isCameraParamsUsable(model.cameraParams), [model.cameraParams]);
   const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
   useEffect(() => {
-    if (!streamUrl || model.cameraParams) { setFallbackCamera(null); return; }
+    if (!streamUrl || camParamsValid) { setFallbackCamera(null); return; }
     let alive = true;
     computeFrameCamera(streamUrl).then(c => { if (alive) setFallbackCamera(c); }).catch(() => {});
     return () => { alive = false; };
-  }, [streamUrl, model.cameraParams]);
+  }, [streamUrl, camParamsValid]);
+  // ★ 兜底相机迟到时，iframe 的 src 必须**重建**一次（否则挂了 iframe 才算出 bbox ⇒ 相机永远进不去）。
+  //   纳入下面的 src 依赖：用 state 触发一次重渲染即可（fallbackCamera 已是 state）。
 
   const posterUrl = model.thumbnailUrl || '/images/placeholder-3d.png';
   const categoryIcon = model.categoryIcon || '📦';

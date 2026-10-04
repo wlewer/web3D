@@ -49,6 +49,13 @@ export function useHotspotProjection({ viewerRef, containerRef, instances, getMa
     let raf = 0;
     const v = new THREE.Vector3();
     let last: Record<string, HotspotScreenPos> = {};
+    // ★ 性能闸（2026-09-30「编排器卡」治理之一）：该循环此前无条件 60fps 跑
+    //   getBoundingClientRect（强制 layout）+ 逐实例矩阵投影——空闲时也在烧主线程。
+    //   编排器画布同时挂着 4 个 rAF 循环（热点/面板/展签/动效），空闲开销叠加明显。
+    //   ① 相机与视口都没变的帧直接跳过；② 有变化时限 ~30fps（DOM 胶囊无需渲染帧率）。
+    let lastCamKey = '';
+    let lastSizeKey = '';
+    let lastRun = 0;
 
     const tick = () => {
       raf = requestAnimationFrame(tick);
@@ -59,6 +66,18 @@ export function useHotspotProjection({ viewerRef, containerRef, instances, getMa
 
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
+      const p = cam.position;
+      const q = cam.quaternion;
+      const camKey = `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)}|`
+        + `${q.x.toFixed(4)},${q.y.toFixed(4)},${q.z.toFixed(4)},${q.w.toFixed(4)}|`
+        + `${(cam as THREE.PerspectiveCamera).fov ?? ''}|${(cam as THREE.OrthographicCamera).zoom ?? ''}`;
+      const sizeKey = `${rect.width}x${rect.height}`;
+      const now = performance.now();
+      if (camKey === lastCamKey && sizeKey === lastSizeKey && (now - lastRun < 2000)) return;   // 空闲：完全跳过
+      if (now - lastRun < 33) return;   // 变化中：30fps 上限
+      lastRun = now;
+      lastCamKey = camKey;
+      lastSizeKey = sizeKey;
 
       const next: Record<string, HotspotScreenPos> = {};
       let dirty = false;

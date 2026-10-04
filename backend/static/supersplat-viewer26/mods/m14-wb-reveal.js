@@ -32,6 +32,8 @@
         installed: true, shaderPatched: false, dataReady: false,
         count: 0, revealK: 1e9, frames: 0, done: false, ms: 0
     };
+    /** ★ P2：最近一次 pushUniform 真正写进去的 uWbOrderReady 取值（0/1），只用于留痕与验收取证 */
+    var lastOrderTexReady = 0;
     var timeline = { t0: 0, enabled: true, count: 0 };
 
     // ★★ 总开关未开：不 hook GSplatQuadRenderer.frameUpdate，也不注入任何 shader。
@@ -91,21 +93,60 @@
      */
     function injectSource(src) {
         if (!src || src.indexOf('uRevealK') >= 0) return null;         // 已打过补丁
+        // ★★ 声明 `usampler2D uWbOrder` 的前提（成对铁律，m22 侧同向）：
+        //    WebGL 里 sampler 一旦进入 program，**整条 draw 期间必须绑着同类型(unsigned)纹理**，
+        //    否则每次 glDrawElementsInstanced 都报
+        //    GL_INVALID_OPERATION「Mismatch between texture format and sampler type」⇒ 整屏黑
+        //    （2026-10-02 实测：对照组（wfbo=0）就是这么黑的，而 pageerror 为 0 ⇒ 极难察觉）。
+        //    ⇒ 只有 m22 报告"sampler 已绑定（占位或真纹理）"才声明，否则**一个字都不注入**。
+        var ot = (typeof window !== 'undefined' && window.__wbOrderTex) ? window.__wbOrderTex.state() : null;
+        var otBind = !!(ot && ot.samplerBound);
+        if (!otBind) {                                                  // 未绑定 ⇒ 完全走原路径（零回归）
+            console.log('[wb:reveal] uWbOrder 未绑定 ⇒ 不声明 sampler，闸门保持原路径');
+            return null;
+        }
         var out = src.replace(
             /uniform\s+highp\s+usampler2D\s+splatOrder\s*;/,
             'uniform highp usampler2D splatOrder;\nuniform float uRevealK;\n'
-            + 'uniform float uRevealP;\nuniform float uWbHash;'
+            + 'uniform float uRevealP;\nuniform float uWbHash;\n'
+            // ★ P2（m22-wb-ordertex）：**独立**显形序纹理通道。
+            //   uWbOrder 索引的是 **splatId（数据下标）**，不是 draw slot —— 所以显形序
+            //   **与字节重排、与相机/CPU 排序全都解耦**（sorter 只改 slot↔splat 映射，
+            //   动不了 splatId），且 splatOrder 一个字节都不动
+            //   （它还得干 3DGS 的 alpha 混合排序，动了就画面错乱）。
+            //   ★ 索引空间换回 splatId 的原因见下方分支① 注释里的推导（slot 空间 ⇒ 恒随机）。
+            // ★★ uWbOrderSize 必须是 **uint**：闸门里 `source.order % uWbOrderSize` 左值 source.order
+            //    <arg_value:6124c78e>highp uint，`uint % int` 在 GLSL ES 里**没有合法重载** ⇒ 声明成 int 会直接
+            //    「Failed to compile vertex shader」（2026-09-30 实测：整屏全黑，且开关两组一起黑，
+            //    极易被误判成「P2  territorial 破坏了画面」）。
+            + 'uniform highp usampler2D uWbOrder;\nuniform highp uint uWbOrderSize;\nuniform float uWbOrderReady;'
         );
         if (out === src) return null;
-        // 双模式闸门（插在 setSplat 之后）：
-        //   · uWbHash=0（.splat/.ply 已字节重排）：索引水位 uRevealK——索引即显形槽位（位反转均匀序）。
-        //   · uWbHash=1（SOG meta.json 无法重排字节）：**空间均匀哈希闸门**——uint 哈希把 splatId
-        //     映射成 0~1 均匀散布，uRevealP 0→1 推进 ⇒ 任意进度下全模型均匀显形（轮廓先全场成型，
-        //     不会出现「一角写实、一角全黑」的簇状偏斜——2026-09-30 西红柿首富用户截图实证）。
+        // 闸门（插在 setSplat 之后），**三分支按优先级**：
+        //   ① uWbOrderReady=1（m22 建好独立序纹理）：查表水位——rank = uWbOrder[slot]；
+        //      任意格式、任意策略（条纹/分块/花形…）都能表达，且不碰数据本体。
+        //   ② uWbHash=1（SOG meta.json 无法重排字节）：**空间均匀哈希闸门**——uint 哈希把 splatId
+        //      映射成 0~1 均匀散布，uRevealP 0→1 推进 ⇒ 任意进度下全模型均匀显形（轮廓先全场成型，
+        //      不会出现「一角写实、一角全黑」的簇状偏斜——2026-09-30 西红柿首富用户截图实证）。
+        //   ③ 否则（.splat/.ply 已字节重排）：索引水位——索引即显形槽位（位反转均匀序）。
         out = out.replace(
             /([ \t]*)setSplat\(splatId\);/,
             '$1setSplat(splatId);\n'
-            + '$1if (uWbHash > 0.5) {\n'
+            + '$1if (uWbOrderReady > 0.5) {\n'
+            // ★★ 索引空间必须是 **splatId（数据下标）**，不能是 `source.order`（draw slot）。
+            //    `source.order = gl_InstanceID * INSTANCE + corner`（vendor:63436），
+            //    slot → splatId 由 `splatOrder` 查表映射（vendor:63441），而 splatOrder 是
+            //    **CPU 前到后排序纹理，随相机每帧变**（GSplatSorter worker，radialSorting）。
+            //    ⇒ 若 uWbOrder 按 slot 索引：`{s : rank[s] < X}` 对任意**双射** rank 都恰好是
+            //      「任意 X 个槽位」（集合只由 X 决定，与权重无关），再经 slot→splat 映射后
+            //      ⇒ 显形集合恒为「X 个**随机** splat」——radial / noise / shape:heart 这类
+            //      **空间显式序在结构上不可能实现**（2026-10-02 P2 实现时的空间误判，
+            //      当时只验了「均匀」这一条判据 ⇒ 假绿；P3 必须先把索引空间纠正到 splatId）。
+            //    ⇒ 分支① 与文档 §9.2 原意「查 uWbOrder 得到**该实例**的显形序」对齐。
+            //      换到 splatId 后相机仍完全解耦（sorter 只改 slot↔splat 映射，不改 splatId）。
+            + '$1\tuint wbRank = texelFetch(uWbOrder, ivec2(splatId % uWbOrderSize, splatId / uWbOrderSize), 0).r;\n'
+            + '$1\tif (float(wbRank) >= uRevealK) { return false; }\n'
+            + '$1} else if (uWbHash > 0.5) {\n'
             + '$1\tuint wbH = splatId * 747796405u + 2891336453u;\n'
             + '$1\twbH = ((wbH >> ((wbH >> 28u) + 4u)) ^ wbH) * 277803737u;\n'
             + '$1\twbH = (wbH >> 22u) ^ wbH;\n'
@@ -120,7 +161,8 @@
     /**
      * ② 主 VS（chunk = `gsplatVS`）：仅骨架色调调制。
      *   · uWbSkelK/uWbTone **只在此 chunk 声明一次**；gsplatSourceVS 只声明 uRevealK；
-     *     微尘 uWbSkelScale 在 gsplatContainerReadVS 声明 —— 三 chunk 拼进同一 shader，
+     *     微尘 uWbSkelScale 在各**格式 read chunk**（gsplatCompressedVS / gsplatSogVS /
+     *     gsplatUncompressedVS）声明 —— 它们与主 VS 拼进同一 shader（经 gsplatReadVS），
      *     同名 uniform 只能在一处声明，否则 GLSL 编译错。
      *   · 色调子补丁 fail-soft：锚点变了只跳过、不破编译。
      */
@@ -132,7 +174,7 @@
         if (!decl) { console.warn(TAG + ' ⚠️ 主 VS 缺 discardVec 锚点，跳过色调声明'); return null; }
         out = out.replace(
             /([ \t]*)mediump vec4 discardVec/,
-            'uniform float uWbSkelK;\nuniform float uWbTone;\nuniform float uWbAlpha;\n$1mediump vec4 discardVec'
+            'uniform float uWbSkelK;\nuniform float uWbTone;\nuniform float uWbAlpha;\nuniform float uWbColorMix;\n$1mediump vec4 discardVec'
         );
         if (out === src) return null;
         // (b) 色调调制：挂到 gaussianColor 最终赋值之后（prepareOutputFromGamma 之后）
@@ -141,16 +183,38 @@
             out = out.replace(
                 /([ \t]*)gaussianColor\s*=\s*vec4\(prepareOutputFromGamma\([^;]*\);/,
                 '$1gaussianColor = vec4(prepareOutputFromGamma(max(clr.xyz, 0.0), -center.view.z), clr.w);\n'
-                + '$1gaussianColor.rgb *= uWbTone;\n'
-                // ★★ alpha 调制（2026-09-30）：demo 观感第二要素 —— 半透明成膜。
-                //   demo 侧证据：`dotTuning.ts:75 DUST_OPACITY = 0.5`（骨架不透明度 0.5）。
+                // ★★ 色彩空间修复（2026-09-30 量化取证定案）：此处 gaussianColor 在
+                //     prepareOutputFromGamma 之后 = **gamma/sRGB 输出空间**（m10 覆写版
+                //     prepareOutputFromGamma 是直通 return gammaColor），而 demo 侧
+                //     DUST_COLOR_LINEAR（线性常量）是 three.js **线性工作空间**常量——
+                //     把线性常量注进 gamma 空间输出 = 微尘 4.3× 过暗（sRGB ~17 vs 应 ~74），
+                //     实测 cov=0（低于 lum12 阈值）= 微尘期完全不可见。
+                // ★★ 灰基 mix + 暖调掺色（2026-09-30 三点出帧标定，dust-metrics 同口径）：
+                //     demo 微尘观感 = 亮暖灰（膜均亮 115 / sat 31.6 / 彩% 28.2，色相来自场景真实色）。
+                //     引擎三点实测（butterfly 同模型）：L1 colorMix=0 纯灰 ⇒ lum91/sat2.3（冷灰死板）；
+                //     real×0.45 纯乘法 ⇒ lum51/sat42.5（过暗——真实色偏暗乘 0.45 更暗，innerCov 崩到 11.5）；
+                //     mix 掺 k≈0.35 ⇒ 插值命中 lum≈0.66×115灰底+0.34×真实色≈114 / sat≈32（对齐 demo）。
+                //     ∴ L1 colorMix=DUST_COLOR_TINT(0.35，m15 下发)，L2→L4 回升 1.0 = 渐染上色。
+                // ★★ 亮度标定：灰基 0.45/0.455/0.46（=sRGB 115，对齐 demo 实测膜 115）；
+                //     α 地板 0.60 实测膜均亮 91（α0.50 时 59）、innerCov 38.8 对齐 demo 37.6。
+                //     ★ 改此常量或 TINT 必须重跑 verify-engine-dust.mjs + dust-metrics 同口径复测
+                //       （grain≥0.32 / 均亮向 115 靠拢 / sat 向 31 靠拢）。
+                + '$1gaussianColor.rgb = mix(vec3(0.45, 0.455, 0.46), gaussianColor.rgb, uWbColorMix);\n' + '$1gaussianColor.rgb *= uWbTone;\n'
+                // ★★ alpha 调制（2026-09-30 校准：0.85→0.50→0.60，出帧量化取证迭代）：
+                //   demo 观感要素 = 半透明叠层成膜：`dotTuning.ts DUST_OPACITY=0.5` ⇒ 单层 50%
+                //   alpha，2~3 层才接近不透明，**间隙保持暗** ⇒ 实测 grain 0.545 / 均亮 115。
+                //   0.85 地板实测（σ0.0016 时代 dust-engine-film.png）把 ~14× 叠层完全饱和 ⇒ grain 0.03 /
+                //   均亮 158.8 = 平涂亮面（「大片白色」用户反馈同型）。0.60 恢复叠层渐进：
+                //   单层 ~0.6×软边 ≈ 90，两层 ~0.84×147 ≈ 123 ⇒ 膜区均亮落回 100~130 窗口。
                 //   ★ 只动 alpha，高斯本体（颜色/纹理/形状）一毫米不动 ⇒ 与「改几何伪造圆点」
                 //     彻底划清界限（后者是此前「假/脏/糊」的根因）。
-                //   ★ smoothstep 区间与尺寸收细同款（0.05→0.7）⇒ 尺寸与透明度**同步**交还
-                //     真实高斯，避免出现「尺寸已写实但仍半透」或反之的割裂态。
-                //   ★ 安全默认 uWbAlpha=1.0 ⇒ a *= 1.0 **零影响**：m15 未就绪 / 已退场 /
-                //     非四层路径下完全不改变原观感（与 uWbSkelScale 默认 1.0 同款设计）。
-                + '$1gaussianColor.a *= mix(0.35, 1.0, smoothstep(0.05, 0.7, uWbAlpha));'
+                //   ★ smoothstep 交接窗（2026-10-01 用户裁决：0.05→0.7 ⇒ **0.60→0.95**）：
+                //     旧窗从 L2 中段就开始放大/提亮 ⇒ 大半个填充期都是「半大不小」的中间态
+                //     （用户截图：茶馆 L2 满屏又脏又暗的碎块）。demo 的做法是薄膜**一直保持
+                //     均匀尘埃、到末期快速转写实** ⇒ 交接窗后移到 L2 末段。
+                //     L1（skelScale=0.05）与 L4（=1.0）两端完全不受影响；尺寸与透明度仍**同窗
+                //     同步**交还（0.60→0.95），不产生「尺寸已写实但仍半透」的割裂态。
+                + '$1gaussianColor.a *= mix(0.60, 1.0, smoothstep(0.60, 0.95, uWbAlpha));'
             );
         } else {
             console.warn(TAG + ' ⚠️ 色调锚点缺失，跳过色调调制（仅影响 L3 色调）');
@@ -159,28 +223,92 @@
     }
 
     /**
-     * ③ 微尘尺寸收细（chunk = `gsplatContainerReadVS`，`getScale()` 函数体内）。
-     *   ★ 为什么放这里，而非主 VS / gsplatSourceVS：
-     *     `splatScale`（高斯 3D 尺寸 vec3）的**声明**在 `gsplatContainerDeclarationsVS`，
-     *     该 chunk 被拼在 `void main()` **之后**；故在 main 体内引用 splatScale 会
-     *     `undeclared identifier`（2026-09-30 连踩两坑）。`getScale()` 定义在 splatScale 声明
-     *     之后，作用域内合法 ⇒ 在此把返回值 `splatScale * uWbSkelScale` 即完成收细；且所有消费方
-     *     （initCorner 等）经 getScale 统一拿到收缩后尺寸 ⇒ 复用 demo 微尘观感（L1 期 <1 ⇒ 尘埃）。
-     *   · fail-soft：getScale 锚点变了只跳过、不破编译（模型照常渲染，仅缺 L1 微尘）。
+     * ③ 微尘尺寸收细（getScale() 返回值 × uWbSkelScale）。
+     *
+     * ★★★★ 2026-09-30 P0 修复：注入点从 `gsplatContainerReadVS` 改到**各格式 read chunk**。
+     *   【原实现为什么是死的】（编译产物探针实锤：TOK_GETSCALE ❌ 不在编译产物）
+     *     vendor-engine.js 中 `gsplatContainerReadVS` **只注册，从不被任何 shader `#include`**：
+     *       · grep 'gsplatContainerReadVS' → 仅 63874(GLSL chunk 表) / 65023(WGSL chunk 表) 两处
+     *       · grep '#include "gsplatContainerReadVS"' → **0 处**
+     *     ⇒ 补丁打在一个永远不会被编译的孤儿 chunk 上，补丁文本永远进不了 GPU。
+     *     ⇒ 更危险的是 `_check-inject.mjs` 当时是**绿**的：它用合成 fixture 直接调
+     *       injectContainerReadVS，只验「函数能把 A 改成 B」，从不验「A 是否真被 include」
+     *       ⇒ 与 MEMORY §0.7 铁律同型（注入日志/标志全绿是假象），已把「chunk 被 include」
+     *       补进守卫断言。
+     *   【真正的活路】
+     *     vendor-engine.js:34791 / 59249 / 61870  configureMaterial 时
+     *       `chunks.set('gsplatReadVS', this.format.getReadCode())`
+     *     而各格式 readGLSL =
+     *       '#include "gsplatUncompressedVS"'(35640) / '"gsplatSogVS"'(36237) / '"gsplatCompressedVS"'(68325)
+     *     主 VS `gsplatCommon_default$1`(62987) 中 `#include "gsplatReadVS"`(62989) 排在
+     *     `#include "gsplatSourceVS"`(62990) **之前** ⇒ 在此声明 uniform、改 getScale 返回，
+     *     作用域与顺序都成立。消费方 gsplatCornerVS(63321 `vec3 scale = getScale();`) 自动拿到收缩值。
+     *
+     *   · fail-soft：任一格式锚点变了只跳过该格式、不破编译（模型照常渲染，仅缺 L1 微尘）。
      */
-    function injectContainerReadVS(src) {
+    // ★ 收细总开关（2026-09-30 隔离纪律 + A/B 用）：
+    //   本补丁此前打在孤儿 chunk 上从未生效，而 L1 尘埃尺寸实际由**角落 chunk** 的
+    //   `scale = mix(vec3(wbDepth*0.0009), scale, smoothstep(0.05,0.7,wbD))` 独立实现
+    //   （wbD 与本补丁同取 skelScale）。故二者在 **L2 段会叠加**：同一系数被用两次
+    //   ⇒ L2 比历史上（无收细时）偏小偏稀。L1（smoothstep=0，角落尘埃优先）与
+    //   L4（skelScale=1 ⇒ ×1）两端完全不受影响 ⇒ 终态全量原画质红线安全。
+    //   ★★ 2026-10-01 最终裁决：**默认关闭**（false）。
+    //     理由（静态可判定，无需出帧）：`gsplatCornerVS` 里已有尘埃坡道
+    //       `scale = mix(vec3(wbDepth*0.0009), getScale(), smoothstep(0.05,0.7,sk))`
+    //     而 `getScale()` 在整个 GLSL 里只有**两个**消费点：
+    //       · gsplatCornerVS:63321  `vec3 scale = getScale();`   ← 尘埃坡道（已含 sk）
+    //       · gsplatCopyToWorkbufferVS:33904（WebGL CPU-sort 路径不走）
+    //     ⇒ 再让 getScale() 乘 uWbSkelScale = **同一系数 (sk) 用两次**：
+    //       sk=0.4 时新值 = 0.443·dust + 0.223·raw，旧值 = 0.443·dust + 0.557·raw
+    //       ⇒ L2 中段"往写实走"的分量只剩 40% ⇒ 静默改变用户已标定的 L2 观感（grain/均亮基线作废）。
+    //     而 L1（smoothstep=0，角落尘埃优先）与 L4（sk=1，×1）两端本就完全不受影响，
+    //     即**这个补丁从来不是 L1 尘埃尺寸的决定因素**——角落坡道才是。
+    //   ⇒ 纪律：「注入点修好」≠「必须开启」。机制已验证可用 + 断言留在守卫里（②.5），
+    //     但默认不改变已标定行为；需要 A/B 时把此开关置 true 再跑 verify-engine-dust 复测。
+    var SCALE_SHRINK_ENABLED = false;
+    var FORMAT_READ_CHUNKS = ['gsplatCompressedVS', 'gsplatSogVS', 'gsplatUncompressedVS'];
+    // 三格式 getScale() 的真实 return（vendor-engine.js 行号：uncompressed 63601 / compressed 63695 / sog 63781）
+    var SCALE_RETURN_PATCHES = [
+        {
+            name: 'uncompressed',
+            re: /return tBcached\.xyz;/,
+            to: 'return tBcached.xyz * uWbSkelScale;'
+        },
+        {
+            name: 'compressed',
+            re: /return exp\(mix\(vec3\(chunkDataB\.zw, chunkDataC\.x\), chunkDataC\.yzw, unpack111011\(packedData\.z\)\)\);/,
+            to: 'return exp(mix(vec3(chunkDataB.zw, chunkDataC.x), chunkDataC.yzw, unpack111011(packedData.z))) * uWbSkelScale;'
+        },
+        {
+            name: 'sog',
+            re: /return exp\(logS\);/,
+            to: 'return exp(logS) * uWbSkelScale;'
+        }
+    ];
+
+    /**
+     * @param {string} src 某个格式 read chunk 的 GLSL 源码
+     * @param {string} which 格式名（用于告警定位）
+     * @returns {string|null} null = 未改动（已打过 / 锚点缺失）
+     */
+    function injectFormatReadVS(src, which) {
+        if (!SCALE_SHRINK_ENABLED) return null;
         if (!src || src.indexOf('uWbSkelScale') >= 0) return null;     // 已打过补丁
-        var g = /vec3 getScale\(\)\s*\{\s*return splatScale\s*;\s*\}/.exec(src);
-        if (!g) { console.warn(TAG + ' ⚠️ getScale 锚点缺失，跳过微尘收细（仅影响 L1 微尘观感）'); return null; }
-        var out = src.replace(
-            /vec3 getScale\(\)\s*\{\s*return splatScale\s*;\s*\}/,
-            // ★ 2026-09-30 用户裁决：各向同性化被否——SOG 规则采样网格下各向同性微点呈现
-            //   **摩尔纹格子**（假），必须保持**真实高斯形状**。纯净感来自均匀显形序 + 均匀
-            //   尘埃系数，不伪造形状。真·点云纯净感若仍不足，走 m19 真 POINTS 层方案。
-            'vec3 getScale() { return splatScale * uWbSkelScale; }'
-        );
-        out = out.replace(/^/, 'uniform float uWbSkelScale;\n');        // 顶部声明 uniform（该 chunk 顶层即全局作用域）
-        return out === src ? null : out;
+        var out = src;
+        var matched = null;
+        for (var i = 0; i < SCALE_RETURN_PATCHES.length; i++) {
+            var p = SCALE_RETURN_PATCHES[i];
+            if (p.re.test(out)) { out = out.replace(p.re, p.to); matched = p.name; break; }
+        }
+        if (!matched) {
+            console.warn(TAG + ' ⚠️ 微尘收细锚点缺失（' + which + '），跳过该格式（仅影响 L1 微尘观感）');
+            return null;
+        }
+        // ★ 2026-09-30 用户裁决：各向同性化被否——SOG 规则采样网格下各向同性微点呈现
+        //   **摩尔纹格子**（假），必须保持**真实高斯形状**。纯净感来自均匀显形序 + 均匀
+        //   尘埃系数，不伪造形状。真·点云纯净感若仍不足，走真 POINTS 层方案。
+        // ★ 顶部声明 uniform（chunk 顶层即全局作用域；每 shader 仅一个格式 read chunk，不会重复声明）
+        return out.replace(/^/, 'uniform float uWbSkelScale;\n');
     }
 
     /**
@@ -208,9 +336,10 @@
         var out = src.replace(anchor,
             '$1vec3 scale = getScale();\n'
             // ★ 球外降级不隐藏：球内=全尺寸写实(1.0)，球外=uWbDust（当前尘埃系数）。
-            //   ⚠ 不可引用 uWbSkelScale（声明在 gsplatContainerReadVS，部分 pass 变体不拼该
-            //     chunk ⇒ undeclared ⇒ 编译失败全黑——2026-09-30 千岛湖实测踩坑）。故在本
-            //     chunk 自声明 uWbDust（pushUniform 下发同值），自给自足、全变体可编译。
+            //   ⚠ 不可引用 uWbSkelScale（声明在格式 read chunk，而 gsplatCornerVS 也会被
+            //     work-buffer 变体等不含该 read chunk 的 shader 引用 ⇒ undeclared ⇒ 编译
+            //     失败全黑——2026-09-30 千岛湖实测踩坑）。故在本 chunk 自声明 uWbDust
+            //     （pushUniform 下发同值），自给自足、全变体可编译。
             // ★ 2026-09-30 用户反馈「薄膜轮廓立不起来」：缩小高斯在远深度=亚像素，只剩零星闪光。
             //   demo 点云均匀可见的本质是**屏幕恒定点径** ⇒ 尘埃相改为按深度补偿的恒定屏幕尺寸
             //   （真实高斯纹理，非伪造形状）：wbDepth×0.0055 ≈ 全深度统一可视圆点；随 uWbDust→1
@@ -218,9 +347,18 @@
             + '$1float wbDepth = max(0.1, -center.view.z);\n'
             + '$1float wbD = uWbDust;\n'
             + '$1wbD = min(1.0, wbD * mix(1.0, 1.6, (distance(center.modelCenterModified, uWbFocus) <= uWbRadius) ? 1.0 : 0.0));\n'
-            + '$1scale = mix(vec3(wbDepth * 0.0014), scale, smoothstep(0.05, 0.7, wbD));'
-            // ★ 0.0055 实测=5px 软圆点 × 180万 splat = 肥皂泡铺满（用户截图实证）；0.0014≈1.5px 细粒。
-            //   smoothstep 上限 1.0→0.7：泡泡期缩短，L2 中段即交还真实高斯尺度。
+            + '$1scale = mix(vec3(wbDepth * 0.0009), scale, smoothstep(0.60, 0.95, wbD));'
+            // ★ 0.0009 实测标定（2026-09-30 · 真实出帧量化定案，非推断）：
+            //   根因纠正——前几轮把「实心平涂」误判为「深度比例尺寸→远机位巨点」，
+            //   但 `screen_px = scale_world×focalPx/wbDepth = 0.0016×focalPx` 与深度
+            //   **无关**（depth 抵消）= 屏幕恒定点径。真因是**软高斯 σ 过大**：
+            //   0.0016≈σ1.6px ⇒ 投影足迹 ~12-20px²，48k 点 ÷ 剪影 65k px² ≈ 14× 叠层
+            //   ⇒ 邻域被填平（grain 0.064 / 均亮 147 = 平滑灰幕）。demo 硬边点径
+            //   1.3~2.5px（足迹~5px²）叠层仅 ~5× ⇒ 留暗隙 = 颗粒感（grain 0.545）。
+            //   ⇒ 0.0009≈σ0.9px（足迹~5-8px²）把叠层压到 ~6× ⇒ 暗隙重现、grain 回升。
+            //   配合灰基色 0.45（=sRGB~115，对齐 demo 实测膜 115 而非规格 63）+ alpha 0.50
+            //   （对齐 demo DUST_OPACITY=0.5）→ 均亮 100~120、grain≥0.4。
+            //   0.0055→肥皂泡铺满（用户截图实证）勿回；0.0025/0.0016 叠层仍饱和勿回。
             // ★ 分幕纯粹性（2026-09-30 用户审查：无层级感）：球内不再无条件 1.0（那会让 L1 期
             //   中心写实+外围尘埃三态混一幅=脏糊），改为「球内加速恢复」——dust×1.6 封顶 1.0：
             //   L1 期全场同为尘埃（中心仅 1.6× 微强调，分幕干净）；L2 中段起中心先到写实、
@@ -261,15 +399,24 @@
             } else if (main !== undefined) {
                 console.warn(TAG + ' ⚠️ ' + MAIN_VS_CHUNK + ' 不是字符串，跳过注入');
             }
-            // ③ 微尘收细（gsplatContainerReadVS / getScale）—— 独立子补丁，fail-soft
-            var read = chunkMap.get('gsplatContainerReadVS');
-            if (typeof read === 'string') {
-                var m3 = injectContainerReadVS(read);
-                if (m3) { chunkMap.set('gsplatContainerReadVS', m3); hit += 1; }
-                else if (read.indexOf('uWbSkelScale') >= 0) hit += 1;    // 已打过（重入）
-                else console.warn(TAG + ' ⚠️ 微尘收细补丁未匹配（getScale 可能已改）');
-            } else if (read !== undefined) {
-                console.warn(TAG + ' ⚠️ gsplatContainerReadVS 不是字符串，跳过注入');
+            // ③ 微尘收细（★ 活 chunk = 各格式 read chunk，不再打孤儿 gsplatContainerReadVS；
+            //    取证见 injectFormatReadVS 注释）—— 独立子补丁，fail-soft。
+            //    ★ 一个 shader 只会 include 一个格式的 read chunk，故命中即止、且 uniform 不会重复声明。
+            var scaled = 0;
+            for (var fi = 0; fi < FORMAT_READ_CHUNKS.length; fi++) {
+                var fkey = FORMAT_READ_CHUNKS[fi];
+                var rd = chunkMap.get(fkey);
+                if (typeof rd !== 'string') { continue; }
+                var m3 = injectFormatReadVS(rd, fkey);
+                if (m3) { chunkMap.set(fkey, m3); scaled += 1; }
+                else if (rd.indexOf('uWbSkelScale') >= 0) { scaled += 1; }   // 已打过（重入）
+            }
+            if (scaled > 0) hit += 1;
+            // ★ 2026-10-01 日志纪律修正：SCALE_SHRINK_ENABLED=false（默认）时三格式**必然**全部不匹配，
+            //   此处若告警，每次注入都会刷一条 ⇒ 常态路径刷噪音 = 盖真信号（本项目铁律）。
+            //   仅在「开关已开却仍不匹配」这一真正异常路径才告警。
+            else if (SCALE_SHRINK_ENABLED) {
+                console.warn(TAG + ' ⚠️ 收细开关已开但三格式均未匹配（getScale return 可能已改）');
             }
             // ④ 中心优先径向闸门（gsplatCornerVS / initCorner）—— 独立子补丁，fail-soft
             var corner = chunkMap.get('gsplatCornerVS');
@@ -365,8 +512,19 @@
         if (driver) {                                // 外部四层时间轴（m15）接管
             var dp = Number(driver(now - (timeline.t0 || now)));
             if (Number.isFinite(dp)) {
-                stats.revealK = Math.round(Math.max(0, Math.min(1, dp)) * timeline.count);
-                if (dp >= 1 && !stats.done) { stats.done = true; }
+                // ★★ 2026-10-02 修：`done` 必须与**最终生效的**水位一致。
+                //   原实现先按 driver 的 dp 置 done=true，随后 manual 覆盖 revealK 却**不管 done**
+                //   ⇒ 一旦「时间轴已跑完」再 `setProgress(0.35)`，state() 会报
+                //     `{revealK: 0.35·count, done: true}` —— 自相矛盾。
+                //   危害不是观感而是**判据污染**：6 个验收脚本都用 `while(!done)` 等「终态到齐」，
+                //   done 假真会让它们在 35% 的画面上做「终态全量」判定（本项目反复踩的假绿形态）。
+                if (manual === null) {
+                    stats.revealK = Math.round(Math.max(0, Math.min(1, dp)) * timeline.count);
+                    if (dp >= 1 && !stats.done) { stats.done = true; }
+                } else {
+                    stats.revealK = Math.round(Math.max(0, Math.min(1, manual)) * timeline.count);
+                    stats.done = manual >= 1;        // ★ 手动锁自己决定 done（不再让 driver 抢答）
+                }
             }
             // ★★ 2026-09-28 语义澄清（为「色调通道隔离实验」而改，勿退回短路写法）：
             //   此前 manual 锁是**放在最前面并直接 return**的 ⇒ 它会把 m15 的 driver 一起冻住，
@@ -377,13 +535,12 @@
             //   现在：manual 只**覆盖水位**，driver 仍每帧执行（其返回值随后被覆盖丢弃）。
             //   ⇒ 无 driver 的桌面路径行为**完全不变**（manual 仍短路）；
             //     有 driver 的 m15 路径获得「钉住填充、只推进色调」的受控能力。
-            if (manual !== null) {
-                stats.revealK = Math.round(Math.max(0, Math.min(1, manual)) * timeline.count);
-            }
             return;
         }
         if (manual !== null) {                       // 手动锁：不让时间轴回写
-            stats.revealK = Math.round(manual * timeline.count);
+            stats.revealK = Math.round(Math.max(0, Math.min(1, manual)) * timeline.count);
+            // ★ 同一不变式：手动锁下 done 必须由锁值推出（否则它停在上一轮的 true 上）
+            stats.done = manual >= 1;
             return;
         }
         if (!timeline.enabled || timeline.count === 0) return;
@@ -406,8 +563,22 @@
         if (!mat) return;
         try {
             mat.setParameter('uRevealK', stats.revealK);
+            // ★ P2（m22-wb-ordertex）：独立序纹理通道就绪 ⇒ 闸门改走查表。
+            //   未就绪（默认开关关着 / 建纹理失败 / 超内存上限）恒为 0 ⇒ 闸门分支 ②③ 照旧，
+            //   与本次改动前**逐帧一致**（零回归）。
+            var ot = (typeof window !== 'undefined' && window.__wbOrderTex) ? window.__wbOrderTex.state() : null;
+            var otReady = !!(ot && ot.ready);
+            lastOrderTexReady = otReady ? 1 : 0;
+            mat.setParameter('uWbOrderReady', otReady ? 1 : 0);
+            // ★ 每帧重推纹理：占位纹理换真纹理后就地替换，sampler 永远有合法	unsigned 纹理绑着，
+            //   既避免「声明了没绑 ⇒ 全黑」，也让 m22 的绑定失败能在下一帧自然回落。
+            if (ot && ot.samplerBound && window.__wbOrderTexTex) {
+                try { mat.setParameter('uWbOrder', window.__wbOrderTexTex); } catch (e) { /* 静默：setParameter 失败不致命 */ }
+            }
+            mat.setParameter('uWbOrderSize', (otReady && ot.texW) ? ot.texW : 0);
             // ★ 双模式闸门参数：SOG（无字节重排）⇒ 哈希均匀散布模式（uRevealP=进度 0~1）；
             //   已重排模型 ⇒ 索引水位模式（uWbHash=0，原语义不变）。
+            //   ★ 注意：uWbOrderReady 高优先级 ⇒ 此时 uWbHash/uRevealP 即使置位也不生效（分支 ① 先走）。
             var useHash = !stats.dataReady;
             mat.setParameter('uWbHash', useHash ? 1 : 0);
             mat.setParameter('uRevealP', timeline.count ? Math.max(0, Math.min(1, stats.revealK / timeline.count)) : 0);
@@ -419,9 +590,14 @@
             // ★ 角落 chunk 径向降级用的尘埃系数（与 uWbSkelScale 同值；独立 uniform 防跨 chunk 编译失败）
             mat.setParameter('uWbDust', (sk && sk > 0.001) ? sk : 1.0);
             // ★ 尘埃期半透明成膜系数（与 uWbDust 同值；独立 uniform 防跨 chunk 编译失败）：
-            //   shader 内 `a *= mix(0.35, 1.0, smoothstep(0.05, 0.7, uWbAlpha))`。
+            //   shader 内 `a *= mix(0.60, 1.0, smoothstep(0.05, 0.7, uWbAlpha))`（0.85→0.50→0.60 出帧标定）。
             //   默认 1.0 ⇒ 完全不调 alpha ⇒ 非四层路径零影响（安全默认，与 uWbSkelScale 同款）。
             mat.setParameter('uWbAlpha', (sk && sk > 0.001) ? sk : 1.0);
+            // ★ 微尘期灰白基色混合（对应 demo L1/L2 薄膜 DUST_COLOR_LINEAR 固定灰白）：
+            //   colorMix=0 → 纯灰白微尘（非真实色），colorMix=1 → 真实色。
+            //   安全默认 1.0 ⇒ 非四层路径（m15 未激活/未就绪）= 真实色，零影响（防全灰白）。
+            var cm = ph && typeof ph.colorMix === 'number' ? ph.colorMix : 1.0;
+            mat.setParameter('uWbColorMix', cm);
             // ★ 中心优先径向闸门：radius=1e9 表示「失效=不裁剪任何点」（与 uRevealK 初值同款安全设计）
             mat.setParameter('uWbFocus', radial.focus);
             mat.setParameter('uWbRadius', radial.radius);
@@ -551,6 +727,9 @@
                 installed: stats.installed, shaderPatched: stats.shaderPatched,
                 dataReady: stats.dataReady, count: stats.count, revealK: stats.revealK,
                 ms: timeline.ms, done: stats.done, frames: stats.frames,
+                // ★ P2：本次已真正写进材质的那个值（验收脚本据此证明「开=1 / 关=0」运行期取值，
+                //   而不是只看纹理有没有建出来 —— 只建不推同样会静默走错分支）
+                orderTexReady: lastOrderTexReady === 1,
                 manual: manual, timelineEnabled: timeline.enabled
             };
         },

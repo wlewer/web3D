@@ -55,8 +55,32 @@
 
     var REC = 32;                 // .splat 定长记录
     var MAX_REORDER_POINTS = 4e6; // ★ 超过此点数直接降级（内存安全）
-    var OK_EXT = /\.(splat|spz|ksplat)(\?|#|$)/i;   // ★ 定长 32B 白名单
+    // ★★★★★ 2026-10-01 P0 修复：白名单收窄到**只有 `.splat`**。
+    //   【原缺陷】OK_EXT 曾含 `spz|ksplat`，注释写「定长 32B 白名单」——这是错的：
+    //     · `.spz` = Niantic **gzip 压缩**的独立量化格式（magic 解压后为 "NGSP"；原始文件头
+    //       是 gzip `1f 8b`）。见 m12-entry.js:202-208 的原话「SPZ…是**独立量化格式**，
+    //       **不是 gzip(splat)**！」，解码链路是 解压→NGSP 解析→**另生成 32B splat blob**。
+    //     · `.ksplat` 是 JSON 头 + 分段打包，同样不是 32B 定长。
+    //   ⇒ 对 .spz 原文件按 32B 切块置换 = **把 deflate 比特流打散**（gzip 是比特流，不是块流）。
+    //   【为什么可能一直没炸 / 却偶尔炸】reorderBytes 的唯一拦截是 `count = len/32 必须为整数`
+    //     ⇒ 只有**文件长度恰好是 32 的倍数**时才会真的执行置换（约 1/32 概率）。
+    //     实测 butterfly.spz = 4025604 B，4025604 % 32 = 4 ⇒ 侥幸 return null。
+    //     一旦命中（cat.spz 类模型），gzip 被静默损坏 ⇒ 解压失败/部分解压出乱码 ⇒
+    //     微尘期出现块状/棋盘马赛克或直接黑屏，且**没有任何告警**（本文件历史同型坑）。
+    //   ⇒ 正确口径：只有 `.splat` 才是真 32B 定长；`.spz` 走「哈希均匀闸门」即可
+    //     （见 m14-wb-reveal 的 uWbHash 分支），观感同样均匀，且零损坏风险。
+    var OK_EXT = /\.(splat)(\?|#|$)/i;              // ★ 仅 .splat 是真定长 32B
     var BAD_MAGIC = /^(ply|PK)/;                    // ★ PLY / ZIP 必须排除
+    /** 容器魔数（gzip / zlib / NGSP）——这些是**压缩或自带头部**的格式，绝不可按 32B 切 */
+    function isCompressedContainer(src) {
+        if (!src || src.length < 4) return false;
+        var b0 = src[0], b1 = src[1];
+        if (b0 === 0x1f && b1 === 0x8b) return true;                       // gzip
+        if (b0 === 0x78 && (b1 === 0x01 || b1 === 0x5e || b1 === 0x9c || b1 === 0xda)) return true; // zlib
+        // "NGSP"（小端 4e 47 53 50）——若上游已解压出 SPZ 本体，同样不是 32B splat
+        if (b0 === 0x4e && b1 === 0x47 && src[2] === 0x53 && src[3] === 0x50) return true;
+        return false;
+    }
 
     var stats = { installed: true, hooked: false, reordered: 0, skipped: 0, bytes: 0, lastCount: 0 };
 
@@ -80,6 +104,14 @@
         // ① magic 双重校验（QA-P0-1）：PLY 非定长；ZIP/SOG 是打包格式，按 32B 切会打乱数据
         var head = String.fromCharCode(src[0], src[1], src[2], src[3]);
         if (BAD_MAGIC.test(head)) return null;
+        // ★★ 2026-10-01 P0：压缩容器必须显式拒绝并**留痕**（旧代码在此静默放过 gzip ⇒ 静默损坏）。
+        if (isCompressedContainer(src)) {
+            console.warn(TAG + ' ⛔ 拒绝重排：疑似压缩容器（gzip/zlib/NGSP），按 32B 切块会破坏比特流。'
+                + ' head=0x' + src[0].toString(16) + ' 0x' + src[1].toString(16)
+                + ' ⇒ 该模型改用「哈希均匀闸门」显形（观感同样均匀，无损坏风险）。');
+            stats.skipped += 1;
+            return null;
+        }
         // 扩展名白名单要**重排前**就判（调用处只有 url）。这里只做二次兜底。
         if (src.length < REC * 2) return null;
 
