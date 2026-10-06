@@ -622,6 +622,9 @@ function ModelPreviewModal({
   // ★ 用 ref 同步 poster 状态，避免消息监听 effect 因 state 变化反复订阅/清理
   const posterVisibleRef = useRef(true);
   const posterFadingRef = useRef(false);
+  // ★ 2026-10-07：流式海报「同源直查」轮询的停止钩子（在下一次 effect 重挂载/卸载时调用，
+  //   防止旧模型的轮询定时器跨模型残留、对已销毁的 iframe 反复读状态）
+  const pollStopRef = useRef<(() => void) | null>(null);
   useEffect(() => { posterVisibleRef.current = posterVisible; }, [posterVisible]);
   useEffect(() => { posterFadingRef.current = posterFading; }, [posterFading]);
 
@@ -1206,6 +1209,33 @@ function ModelPreviewModal({
                 console.log('[Showcase] ⚠ 未等到 wb:stage=L1，按兜底上限揭开海报纸');
                 revealPoster();
               }, POSTER_SETTLE_MAX_MS);
+              // ★★ 2026-10-07 双通道之二的「同源直查」（解决海报久不揭的真实根因）：
+              //   `postMessage` 是**即发即忘**——我们已把 L1 起跑提前到 first-frame 之前
+              //   （流式早期播种，m13/m15），而那一刻父页要么还在等 first-frame 挂载回执、
+              //   要么消息被后来的载荷淹没 ⇒ **L1 广播永久丢失**，只能苦等 12s 兜底。
+              //   实测：引擎内 L1 起跑 @6s，海报却 @65s 才揭（走的正是兜底）。
+              //   同源 iframe 可直接读引擎状态 ⇒ 这条不打消息、不依赖时序，可靠性高。
+              //   两条通道并存：先到先揭（revealPoster 内部有守卫，重复调用安全）。
+              let stopPoll = false;
+              pollStopRef.current = () => { stopPoll = true; };
+              const wbStatusReader = () => {
+                const w = iframeRef.current?.contentWindow as unknown as
+                  { __wbSkeleton?: { state?: () => { phase?: string; done?: boolean } } } | null;
+                return w?.__wbSkeleton?.state?.() ?? null;
+              };
+              const poll = () => {
+                if (stopPoll || posterFadingRef.current || !posterVisibleRef.current) return;
+                let ph: string | undefined;
+                try { ph = wbStatusReader()?.phase; } catch { /* iframe 未就绪：下一拍再试 */ }
+                if (ph === 'L1' || ph === 'L2' || ph === 'L4') {
+                  if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+                  console.log(`[Showcase] 四层 ${ph} 起跑（同源直查通道，画面已可看）→ 立即揭开海报纸`);
+                  revealPoster();
+                  return;
+                }
+                window.setTimeout(poll, 400);
+              };
+              poll();
             } else {
               settleTimer = window.setTimeout(() => {
                 console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
@@ -1364,6 +1394,9 @@ function ModelPreviewModal({
       if (timeoutTimer) window.clearTimeout(timeoutTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
       if (readyTimer) window.clearTimeout(readyTimer);
+      // ★ 2026-10-07：停掉流式「同源直查」轮询（避免跨模型残留定时器）
+      pollStopRef.current?.();
+      pollStopRef.current = null;
     };
   }, [engine, item.id, wbMode]);   // ★ wbMode：切换渲染模式 ⇒ iframe 重载 ⇒ 监听/海报逻辑按新模式重跑
 

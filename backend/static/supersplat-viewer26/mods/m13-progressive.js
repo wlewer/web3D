@@ -126,6 +126,34 @@
         console.warn(`${TAG} ⚠️ GSplatQuadRenderer.prototype.frameUpdate 缺失，每帧兜底未安装`);
     }
 
+    // ---------- 3.5 钩子 A2：流式「已到位点数」实时出口（★ 2026-10-07）----------
+    //   【为什么必须这一条】`RENDERER.update(count)` 只在 world **rebuilt** 时被调用
+    //   （vendor-engine.js:62083/62091/62152，`if (result.rebuilt)`）。流式模型在
+    //   数据到齐前**从不 rebuilt** ⇒ `renderer.__wbCount` 恒 0 ⇒ m15 的 `st.count` 恒 0
+    //   ⇒ driver 直接 `return 0` ⇒ **L1 完全不起跑**，海报从头盖到尾。
+    //   实测（流式卡 #0，779 万点）：策略/序纹理 @56.2s → L1 @56.9s → 海报 @68.6s 移除，
+    //   前 57 秒屏幕被海报死死挡住，"L1-L4 渐进"的价值完全看不见。
+    //   【解法】GSplatWorldState.totalActiveSplats 是**每批数据到位就增长**的实时计数
+    //   （vendor-engine.js:58230，`assignSplatOffsets` 末尾赋值），比 rebuilt 早得多。
+    //   这里把它导出为 `window.__wbLiveSplats`，供 m15 播种 L1 时间轴。
+    if (typeof GSplatWorldState !== 'undefined'
+        && typeof GSplatWorldState.prototype.assignSplatOffsets === 'function'
+        && !GSplatWorldState.prototype.__wbCountHooked) {
+        const origAssign = GSplatWorldState.prototype.assignSplatOffsets;
+        GSplatWorldState.prototype.assignSplatOffsets = function (...args) {
+            const r = origAssign.apply(this, args);
+            try {
+                const n = this.totalActiveSplats || 0;
+                if (n > 0) window.__wbLiveSplats = n;
+            } catch (e) { /* 忽略：仅用于早期播种 */ }
+            return r;
+        };
+        GSplatWorldState.prototype.__wbCountHooked = true;
+        console.log(`${TAG} ✅ 流式到位点数出口已安装（GSplatWorldState.totalActiveSplats → __wbLiveSplats）`);
+    } else {
+        console.warn(`${TAG} ⚠️ GSplatWorldState.assignSplatOffsets 不可见，流式早期 L1 播种不可用（退化为终态才起跑）`);
+    }
+
     // ---------- 4. 对外 API（供页面/父进程驱动）----------
     const clampInt = (v) => {
         const n = Math.floor(Number(v));

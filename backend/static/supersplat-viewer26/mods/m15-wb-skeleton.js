@@ -153,6 +153,24 @@
     }
 
     /**
+     * ★★ 2026-10-07 流式增长刷新：数据分批到位时上调 count。
+     *   【为什么不清 t0 / 不重算进度】四层是按「elapsed ÷ l1Ms/spanMs」推进的单时间轴，
+     *   重设 t0 会把已演出的画面**倒回去重播**（用户看到"模型突然缩回灰尘再来一遍"）。
+     *   ⇒ 只更新 count / skelK / l1Ms / spanMs：新到的数据让画面继续变密，
+     *     时间轴保持连续，观感是「越加载越清晰」而不是「重来一次」。
+     * @returns {boolean} 是否真的上调了
+     */
+    function growCount(c) {
+        if (!Number.isFinite(c) || c <= 0) return false;
+        if (c <= st.count) return false;
+        st.count = c;
+        st.l1Ms = l1MsFor(c);
+        st.spanMs = spanMsFor(c);
+        recalcSkelK();
+        return true;
+    }
+
+    /**
      * ★★ 时间轴 driver（注册进 m14-wb-reveal，每帧被调用一次）。
      *  @returns {number} 显形进度 0~1（reveal 会乘以 count）
      *
@@ -169,12 +187,32 @@
     function postStage() {
         if (st.phase !== _lastWbStage) {
             _lastWbStage = st.phase;
-            try {
-                if (window.parent && window.parent !== window) {
-                    window.parent.postMessage({ type: 'wb:stage', phase: st.phase, done: st.done, tone: +st.tone.toFixed(3) }, '*');
-                }
-            } catch (e) { /* 跨域/父窗口不可达：忽略 */ }
+            postStageRaw();
         }
+    }
+    /** 立即发一条 wb:stage（父页幂等消费，重复调用无害） */
+    function postStageRaw() {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'wb:stage', phase: st.phase, done: st.done, tone: +st.tone.toFixed(3) }, '*');
+            }
+        } catch (e) { /* 跨域/父窗口不可达：忽略 */ }
+    }
+    /**
+     * ★★ 2026-10-07 周期性重发（海报久不揭的消息侧根因）：
+     *   postMessage 是**即发即忘**——首个 L1 广播若发生在父页监听器挂好之前
+     *   （或父页正被首帧渲染阻塞导致消息积压）就**永久丢失**，父页只能苦等 12s 兜底；
+     *   超大流式场景一帧数秒，把这个窗口放大到几十秒。
+     *   ⇒ 每 ≥600ms 补发一次当前 phase：消息事件在事件循环里优先于 setTimeout，
+     *     比父页轮询更早出队；父页对重复 wb:stage 幂等（revealPoster 内部有守卫）。
+     */
+    var _lastStagePost = 0;
+    function maybeRepostStage() {
+        if (!st.ready || st.phase === 'idle') return;
+        var now = performance.now();
+        if (now - _lastStagePost < 600) return;
+        _lastStagePost = now;
+        postStageRaw();
     }
     // ★★ 2026-10-01 对齐 demo「hold 语义」（修「中途闪烁、写实重刷」）：
     //   demo（桌面真源）的四层 = A 抽样骨架 → **B 全量解码打包** → C 渐现 ramp ⇒
@@ -330,7 +368,21 @@
         GSplatQuadRenderer.prototype.frameUpdate = function (params) {
             st.frames += 1;
             // ① 数据就绪 ⇒ 标定本模块的时间轴（l1Ms / spanMs 依赖 count）
-            var c = this.__wbCount || 0;
+            // ★★ 2026-10-07 早期播种：`__wbCount` 只在 world rebuilt 时才写
+            //   （流式模型数据到齐前恒为 0 ⇒ L1 一直不起跑）。改用 `window.__wbLiveSplats`
+            //   （m13 钩出的 GSplatWorldState.totalActiveSplats，每批到位就增长）：
+            //   第一批数据到达即播种 ⇒ **L1 立即起跑**，用户看到微尘由疏变密，
+            //   而不是盯着海报干等几十秒。rebuilt 后 __wbCount 是终态权威值，优先取它。
+            var rebuilt = this.__wbCount || 0;
+            var live = window.__wbLiveSplats || 0;
+            var c = Math.max(rebuilt, live);
+            if (st.ready && !rebuilt && live > st.count) {
+                // ② 流式仍在增长：上调 count 但**不动 st.t0**（时间轴连续，绝不重播）
+                //    只在还没放行 L2 时允许增长（已经进入 L2 之后再改会拉伸已演出的进度）
+                if (!_released && st.phase === 'L1' && live > st.count * 1.05) {
+                    growCount(live);
+                }
+                }
             if (c > 0 && !st.ready) {
                 st.count = c;
                 st.l1Ms = l1MsFor(c);
@@ -372,6 +424,8 @@
             //    一帧 ≈ 1 秒，实测会让色调推进与画面亮度系统性错开（亮度曲线与 tone 的
             //    关系因此变成"滞后对称"的假象）。放在前面才是「当帧生效」。
             if (st.ready) pushUniform(this._material);
+            // ★ 每帧检查、≥600ms 补发一次当前 phase（见 maybeRepostStage 注释）
+            maybeRepostStage();
             origFrame.call(this, params);
         };
         GSplatQuadRenderer.prototype.__wbSkeletonHooked = true;

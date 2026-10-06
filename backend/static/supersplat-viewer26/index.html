@@ -645,7 +645,7 @@
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
              依赖 vendor-engine.js 暴露的 GSplatQuadRenderer 顶层 class。
              升级 bundle 后若四层渐进失效，先确认本行仍在且 m13-progressive.js 未被删除。 -->
-        <script src="./mods/m13-progressive.js?_cb=20260930b"></script>
+        <script src="./mods/m13-progressive.js?_cb=20261007a"></script>
         <!-- ★ 自研：四层渐进「显形序」融合（★.17 §9）。m13 只给了「序索引」阀门，
              但那是 front-to-back 前缀（实测空间偏斜 54.7，见验收 §7.2），必须靠 m14 解耦。
              加载顺序：core（纯算法）→ reveal（注入 + 时间轴），reveal 依赖 core 的 window.__wbCore。 -->
@@ -678,7 +678,7 @@
              必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
              uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
              升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
-        <script src="./mods/m15-wb-skeleton.js?_cb=20261006b"></script>
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261007b"></script>
         <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
              → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
