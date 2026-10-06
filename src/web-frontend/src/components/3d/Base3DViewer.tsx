@@ -1141,7 +1141,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // ★ 2026-09-30 修复黑屏误报：SOG 流式同样走「轮廓先行 → 薄膜闭环 → 全量加密 → 高斯渐现」
       //   渐进管线（实测 2026国庆 173 万点耗时 34s），25s 绝对超时会在成功前 ~4s 开枪，把已渲染
       //   好的画面切成「加载失败」。⇒ 所有渐进链路（PLY / 流式 / meta.json）统一放宽到 90s。
-      const progressivePipeline = plyFormat || isStreaming === true || /\/meta\.json($|\?)/i.test(modelUrl);
+      //   ★ 2026-10-05 补：.sog 单文件 bundle 直链（场景底模 ModelRef 无 streaming 标记、URL 非
+      //     meta.json）同样走 loadSplatModel 渐进管线 → 必须纳入 90s，否则 25s 必误杀（郴州别墅实例）。
+      const progressivePipeline = plyFormat || isStreaming === true || /\/meta\.json($|\?)/i.test(modelUrl) || /\.sog($|\?)/i.test(modelUrl);
       const loadTimeoutMs = progressivePipeline ? 90000 : 25000;
 
       // 超时保护（默认 25 秒；渐进管线 90 秒）

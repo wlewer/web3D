@@ -208,6 +208,162 @@ async def _load_render_defaults(db: AsyncSession) -> dict:
         setting.updated_at = datetime.utcnow()
         db.add(setting)
         await db.commit()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 手机端 4 层显形偏好（2026-10-05）
+#   存「上次选了哪个图案 + 每个图案用了多少次 + 旋钮/混合值」。
+#   为什么要落库而不是只放 localStorage：清缓存/换设备会让计数归零、排序回到原样，
+#   而排序正是"把最好用的效果推到最前"的关键，丢了就等于白做。
+#   口径与 m24 面板的 `wb:fxpref` 一一对应（引擎侧唯一真源）。
+#
+#   ★ 复用 HomepageSettings(key-value, JSON) 而不是新建表：
+#     这类"用户偏好"本质是 KV，字段会随前端演进而增删（今天 4 个字段，
+#     明天可能加"图案过渡时长"），独立表就得跟着一套 migration 走；
+#     放 KV 里加字段只是 value 变宽，零迁移。
+FX_PREF_KEY = "wb_fx_pref"
+
+# 允许写入的字段白名单 + 取值上限：这是**客户端可写**的公开接口，
+# 不做钳制就等于任何人往里塞任意 JSON（也容易被脏数据撑爆）。
+_FX_PREF_MAX_LAST_LEN = 64
+_FX_PREF_MAX_USAGE = 10_000          # 单个模板的累计次数上限
+_FX_PREF_MAX_ENTRIES = 64# 模板/旋钮条目数上限
+_FX_PREF_MAX_KEY_LEN = 64
+_FX_PREF_MAX_NESTED = 32             # knobs 每个模板的旋钮数上限
+
+
+def _sanitize_fx_pref(raw: Any) -> Dict[str, Any]:
+    """把客户端 payload 收敛成一个安全形状。
+
+    设计原则：**宁可丢字段，绝不把脏数据写进库**。
+    丢一个字段的代价只是"这处偏好回到默认"，而存进脏数据的代价是
+    面板下次加载直接崩（用户连模板列表都打不开）。
+    """
+    src = raw if isinstance(raw, dict) else {}
+    out: Dict[str, Any] = {"last": "", "usage": {}, "mix": {}, "knobs": {}}
+
+    last = src.get("last")
+    if isinstance(last, str) and 0 < len(last) <= _FX_PREF_MAX_LAST_LEN:
+        out["last"] = last
+
+    usage = src.get("usage")
+    if isinstance(usage, dict):
+        items = list(usage.items())[:_FX_PREF_MAX_ENTRIES]
+        for k, v in items:
+            if not isinstance(k, str) or not k or len(k) > _FX_PREF_MAX_KEY_LEN:
+                continue
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                continue
+            if n < 0:
+                continue
+            out["usage"][k] = min(n, _FX_PREF_MAX_USAGE)
+
+    mix = src.get("mix")
+    if isinstance(mix, dict):
+        sec = mix.get("secondary")
+        if isinstance(sec, str) and len(sec) <= _FX_PREF_MAX_KEY_LEN:
+            out["mix"]["secondary"] = sec
+        try:
+            w = float(mix.get("weight"))
+            if 0.0 <= w <= 1.0:
+                out["mix"]["weight"] = w
+        except (TypeError, ValueError):
+            pass
+
+    knobs = src.get("knobs")
+    if isinstance(knobs, dict):
+        for tpl, kv in list(knobs.items())[:_FX_PREF_MAX_ENTRIES]:
+            if not isinstance(tpl, str) or not tpl or len(tpl) > _FX_PREF_MAX_KEY_LEN:
+                continue
+            if not isinstance(kv, dict):
+                continue
+            clean: Dict[str, float] = {}
+            for k, v in list(kv.items())[:_FX_PREF_MAX_NESTED]:
+                if not isinstance(k, str) or not k or len(k) > _FX_PREF_MAX_KEY_LEN:
+                    continue
+                try:
+                    f = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if f == f and f not in (float("inf"), float("-inf")):   # 拒 NaN/Inf
+                    clean[k] = f
+            if clean:
+                out["knobs"][tpl] = clean
+
+    return out
+
+
+@router.get("/wb-fx-pref")
+async def get_wb_fx_pref(db: AsyncSession = Depends(get_db)):
+    """取手机端显形偏好（未设置过 ⇒ 返回空形状，前端据此走默认值）
+
+    无需登录：这是纯观感偏好，且 App 可能未登录；真正的"跨设备"由登录态决定。
+    """
+    try:
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == FX_PREF_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            return {"key": FX_PREF_KEY, "value": _sanitize_fx_pref({}), "exists": False}
+        # ★ 读出来也过一次钳制：库里可能是旧版本写入的宽结构，
+        #   而前端只认四个字段 ⇒ 不钳制会让前端读到意料之外的键。
+        return {"key": FX_PREF_KEY, "value": _sanitize_fx_pref(setting.value), "exists": True}
+    except Exception as e:
+        logger.error(f"Failed to get wb fx pref: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get wb fx pref: {str(e)}"
+        )
+
+
+@router.put("/wb-fx-pref")
+async def update_wb_fx_pref(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+):
+    """写入手机端显形偏好
+
+    Body: {"last":..., "usage":{...}, "mix":{...}, "knobs":{...}}  （或 {"value": {...}}）
+    与 m24 面板的 localStorage 形状**同物同名**，不做二次包装（少一层映射 = 少一处可能跑偏）。
+    """
+    try:
+        value = body.get("value") if isinstance(body.get("value"), dict) else body
+        value = _sanitize_fx_pref(value)
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == FX_PREF_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=FX_PREF_KEY, value=value)
+            db.add(setting)
+        else:
+            # ★ 计数取**最大**而不是直接覆盖：多设备（手机 App + 桌面 H5）
+            #   先后 PUT 时，后到的请求不该把另一端已累加的次数抹回 0。
+            #   面板每点一次就 PUT 一次，纯覆盖在多端交替使用下会出现"计数来回跳"。
+            prev_usage = (setting.value or {}).get("usage") if isinstance(setting.value, dict) else None
+            if isinstance(prev_usage, dict):
+                merged = dict(prev_usage)
+                for k, v in (value.get("usage") or {}).items():
+                    merged[k] = min(int(prev_usage.get(k) or 0) + int(v), _FX_PREF_MAX_USAGE)
+                value["usage"] = merged
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+
+        await db.commit()
+        await db.refresh(setting)
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update wb fx pref: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update wb fx pref: {str(e)}"
+        )
         await db.refresh(setting)
     return value
 

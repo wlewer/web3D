@@ -45,6 +45,31 @@ export interface FxContext {
   time?: number;
   /** [0,1] 填充进度（调用方每次 reveal 更新 ⇒ 时间相关策略可据此做渐变） */
   progress?: number;
+  /**
+   * ★★ 2026-10-05 新增（与引擎栈 m23 的 `ctx.frame` **同名同义**）：**镜头平面（屏幕系）**。
+   *
+   * 【为什么必须有】`shape:star` / `shape:heart` 这类「画一个看得出来的形状」的策略，若按
+   *   世界轴（如 X/Y）取坐标，在相机不沿该轴看时会被压扁/斜切 ⇒ 观众屏幕上根本看不出形状。
+   *   取证：`scripts/_probe-star-planes.mjs`（真实点云 + 真实相机）——旧口径
+   *   `fit@世界XY gain 13.9` 而 `fit@屏幕 gain **1.17**`（≈随机）；相机与世界 XY 离轴 48°。
+   *   ⇒ 形状类必须在**屏幕系**里算，并给一个「图案半径」= `ss × 注视距离` 才不会 5 个角全出视野。
+   *
+   * 【两栈口径】引擎栈（m23）能取到 PlayCanvas 相机 ⇒ 填本字段；**桌面栈（本文件所在的
+   *   showcase 桌面播放器）不接管引擎相机 ⇒ 恒不填** ⇒ 形状类策略走世界 XY 回退分支。
+   *   同一份策略函数因此仍**两栈通用**（回退分支就是老口径，逐字不变）。
+   */
+  frame?: {
+    /** 镜头右轴（单位向量） */
+    right: number[];
+    /** 镜头上轴（单位向量） */
+    up: number[];
+    /** 镜头前向（单位向量，诊断用） */
+    fwd: number[];
+    /** 图案中心（镜头注视点） */
+    center: number[];
+    /** 相机到中心的距离（形状尺度的基准：`ss × dist`） */
+    dist: number;
+  };
 }
 
 /** 策略签名：槽位 → 点下标（严格双射） */
@@ -550,10 +575,86 @@ export const torus = keyRankStrategy((i, ctx, pos) => {
   return Math.sqrt(dr * dr + hn * hn);
 });
 
+/**
+ * 球面壳层（**空腔球壳**先现，再向内外长满；`?wbfxp=sr=` 壳半径 0.05~0.95）
+ * 与 radial 的正相反：这里是一圈壳先结出来 ⇒ 与引擎 m23 `shell` 同式。
+ */
+export const shell = keyRankStrategy((i, ctx, pos) => {
+  const c = ctx?.center, radius = ctx?.radius;
+  if (!c || typeof radius !== 'number' || !(radius > 0)) return hash01(i, 0x9e3779b9);
+  const sr = typeof ctx.params?.sr === 'number' ? Math.max(0.05, Math.min(0.95, ctx.params.sr)) : 0.55;
+  const d = Math.hypot(pos[3 * i] - c[0], pos[3 * i + 1] - c[1], pos[3 * i + 2] - c[2]) / radius - sr;
+  return d < 0 ? -d : d;
+});
+
+/** Gielis 超公式（n1=0.45, n2=n3=0.9，m 角数）半径 r(θ)，与引擎 m23 `superStar` 同式 */
+function superStarR(px: number, py: number, m: number): number {
+  const th = Math.atan2(py, px);
+  const t = m * th * 0.25;
+  const a = Math.abs(Math.cos(t)), b = Math.abs(Math.sin(t));
+  const s = a ** 0.9 + b ** 0.9;
+  return Math.max(1e-6, Math.pow(s, -1 / 0.45));
+}
+
+/**
+ * shape:star —— 五角星轮廓先被"描"出来，再向内外填；`?wbfxp=st=` 角数 3~12
+ * 与 shape:heart（SDF 描边族）同族但轮廓是**另一条解析曲线**。
+ */
+export const starShape = keyRankStrategy((i, ctx, pos) => {
+  const c = ctx?.center, radius = ctx?.radius;
+  if (!c || typeof radius !== 'number' || !(radius > 0)) return hash01(i, 0x9e3779b9);
+  const m = typeof ctx.params?.st === 'number' ? Math.max(3, Math.min(12, Math.round(ctx.params.st))) : 5;
+  const nx = (pos[3 * i] - c[0]) / radius, ny = (pos[3 * i + 1] - c[1]) / radius;
+  const rad = superStarR(nx, ny, m);
+  const e = (Math.hypot(nx, ny) - rad) / rad;
+  return e < 0 ? -e : e;
+});
+
+/**
+ * wave —— 主平面内两正交行波的**驻波节线**先出现（`?wbfxp=wk=` 周期数 0.5~16）
+ * 观感：先浮出一张规则交错节线网格，再由节线向波腹填满（棋盘条纹，与 gyroid 的迷宫曲面不同）。
+ */
+export const wave = keyRankStrategy((i, ctx, pos) => {
+  const bb = ctx?.bbox;
+  if (!bb) return hash01(i, 0x9e3779b9);
+  const ax = axesOf2(bb);
+  const su = bb.max[ax.u] - bb.min[ax.u], sv = bb.max[ax.v] - bb.min[ax.v];
+  if (!(su > 0) || !(sv > 0)) return hash01(i, 0x9e3779b9);
+  const kw = typeof ctx.params?.wk === 'number' ? Math.max(0.5, Math.min(16, ctx.params.wk)) : 3;
+  const uu = (pos[3 * i + ax.u] - bb.min[ax.u]) / su;
+  const vv = (pos[3 * i + ax.v] - bb.min[ax.v]) / sv;
+  const v = (Math.cos(Math.PI * 2 * kw * uu) + Math.cos(Math.PI * 2 * kw * vv)) * 0.5;
+  return v < 0 ? -v : v;
+});
+
+/**
+ * mobius —— 半扭结窄带先显形（`?wbfxp=mr=` 主环半径 / `mt=` 半扭结圈数 1~6）
+ * 带面：主平面内半径≈mr 的一圈，法向高度随相位做 sin 摆动（绕一圈翻转 mt 个半周）。
+ */
+export const mobius = keyRankStrategy((i, ctx, pos) => {
+  const bb = ctx?.bbox, c = ctx?.center, radius = ctx?.radius;
+  if (!bb || !c || typeof radius !== 'number' || !(radius > 0)) return hash01(i, 0x9e3779b9);
+  const ax = axesOf2(bb);
+  const mr = typeof ctx.params?.mr === 'number' ? Math.max(0.1, Math.min(0.9, ctx.params.mr)) : 0.5;
+  const tw = typeof ctx.params?.mt === 'number' ? Math.max(1, Math.min(6, Math.round(ctx.params.mt))) : 2;
+  const du = pos[3 * i + ax.u] - c[ax.u], dv = pos[3 * i + ax.v] - c[ax.v];
+  const pr = Math.sqrt(du * du + dv * dv) / radius;
+  let a = Math.atan2(dv, du) / (Math.PI * 2);
+  if (a < 0) a += 1;
+  const hn = (pos[3 * i + ax.n] - c[ax.n]) / radius;
+  const dr = pr - mr;
+  const band = hn - 0.35 * Math.sin(Math.PI * tw * a);
+  return Math.abs(dr) * 0.85 + Math.abs(band) * 0.6;
+});
+
 registerStrategy('hilbert', hilbert);
 registerStrategy('gyroid', gyroid);
 registerStrategy('helix', helix);
 registerStrategy('torus', torus);
+registerStrategy('shell', shell);
+registerStrategy('shape:star', starShape);
+registerStrategy('wave', wave);
+registerStrategy('mobius', mobius);
 registerStrategy('sequential', sequential);
 registerStrategy('stripe', stripe);
 registerStrategy('tile', tile);

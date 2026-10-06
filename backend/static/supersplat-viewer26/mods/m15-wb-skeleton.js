@@ -98,6 +98,12 @@
     var DUST_COLOR_TINT = 0.35;
     var _speed = 1;               // ★ 节奏压缩因子（>1 = 快进）。附加 API：不改 demo 曲线，只缩放时间轴
     var _durLocked = false;       // ★ 用户显式定过时长（setDuration）⇒ m18 自动压缩让位
+    var _fillSpeed = 0;           // ★★ 2026-10-05：切图案用的**一次性**回填压缩（0=不压缩）。
+                                  //   与 _speed 的区别：_speed 是「整场观赏」的常驻节奏（m18/时长钮可控），
+                                  //   本因子只在 replay({fromL2, fillMs}) 之后生效，**一进 L4 立刻清 0**
+                                  //   ⇒ 终态画质/后续行为与未压缩完全等价（红线：终态全量原画质）。
+                                  //   为什么必须有它：切图案后时间轴从 L2 起点走起，L2 段是完整
+                                  //   rampMsFor（实测大挂件数秒），用户眼里的「切了半天没补齐」就是这段。
 
     var clamp01 = function (v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
 
@@ -193,6 +199,24 @@
      *   ⇒ L1 灰尘骨架平台期一闪而过（实测 0.0s，探针坐实）。现在保证 L1 平台期
      *   **至少 3s**：骨架膜成形可感，之后才放行 L2 填充。流式模型不受影响
      *   （它们的 hold 本来就长，由 HOLD_MAX_MS 兜底）。
+     *
+     * ★★★ 2026-10-06 **撤回一次违规改动（记录在此以免重犯）**
+     *   本轮曾把 settled 时的门槛从 3s 降到 `L1_SETTLE_MIN_MS=260`，理由是
+     *   「实测 L1 平台期 5.4s 是纯干等」。**该改动已撤销**，原因三条：
+     *   ① ★★ **直接违反用户原始需求**：`memory/2026-10-04.md:45` 记原话
+     *      「每层具体效果截图完整一套，**避免一晃而过**」，:47 明确记录当时
+     *      正是因为"L1 平台期一闪而过（实测 0.0s）"才引入 3s。
+     *      降到 260ms（真机 60fps ≈ 15 帧，低帧率下可能仅 1~3 帧）= 把用户
+     *      亲手提的需求反向撤销。**用户没提新要求前，不得再动这个值。**
+     *   ② 260ms **无任何测量依据**（注释引用的 1330ms 是 `l1Ms`，两个数没打通）。
+     *   ③ 用户 2026-10-04 的验收是「沿真实时间轴抓 8 帧截图、相邻帧最小 diff 7.68%」，
+     *      判的是**观感连续性**；而我那轮只测「L1 平台期帧数」，
+     *      **根本没有验证改完之后每层效果是否还能看清** ⇒ 判据与验收目标错位。
+     *   ⇒ 结论：干等待的正解不是削 L1 观赏期，而是让这3s **有内容可看**（见下 TODO）。
+     *
+     * ★★ 待办（下次动之前必须先做用户验收，勿擅自改）：
+     *   真机实测「海报→L1」与「L1→L2」的墙钟，并按2026-10-04 同款截图法
+     *   （`_capture-l1l4-full.mjs`）确认 8 帧里 L1 阶段仍可辨认。
      */
     var L1_MIN_WATCH_MS = 3000;
     function dataSettled(c) {
@@ -206,6 +230,9 @@
         if (!st.t0) st.t0 = performance.now();
         // ★ hold：数据未到齐（或 L1 平台期未满最短观赏时长）⇒ 钳在 L1 plateau，不放行 L2
         var heldMs = performance.now() - (st.t0 || performance.now());
+        // ★ 注意：dataSettled 带副作用（更新 _lastCount/_lastCountAt）⇒ 放在短路条件里
+        //   是**有意的**：只要 hold 条件已由第一个子句成立（heldMs>=3s 就走 else），
+        //   就不需要更新沉降状态。放在 if 之前会让它每帧都写模块级变量，无谓且难推理。
         if (!_released && (heldMs < L1_MIN_WATCH_MS
             || (!dataSettled(st.count) && heldMs < HOLD_MAX_MS))) {
             st.phase = 'L1';
@@ -221,8 +248,10 @@
         }
         // ★ 释放瞬间：t0 归到「L2 起点」，保证 L2 完整走完（demo：数据齐 → ramp 才开始）
         if (!_released) { _released = true; st.t0 = performance.now() - st.l1Ms / (_speed > 0 ? _speed : 1); }
-        var el = (performance.now() - st.t0) * _speed;   // ★ _speed：整体节奏压缩因子（m18 按实际
-                                                         //   加载时长设定，防「载完还陪 36s 时间线」）
+        var el = (performance.now() - st.t0) * _speed * (_fillSpeed > 0 ? _fillSpeed : 1);  // ★ _speed：整体
+                                                         //   节奏压缩因子（m18 按实际加载时长设定，防
+                                                         //   「载完还陪 36s 时间线」）；_fillSpeed：仅本
+                                                         //   次回填的一次性压缩，L4 落定即清（见 L4 分支）
         st.el = el;
 
         if (el < st.l1Ms) {
@@ -266,6 +295,7 @@
         }
         // ── L4 接管期：显形已满，色调补满（等价于桌面 finishTone() 的收口）
         st.phase = 'L4';
+        _fillSpeed = 0;              // ★★ 一次性回填压缩到此为止：终态与未压缩完全等价（红线）
         st.tone = 1;
         st.skelScale = 1;
         st.colorMix = 1;
@@ -323,6 +353,13 @@
                 st.done = false;
                 st.t0 = 0;
                 _released = false;                            // ★ 新模型 ⇒ hold 重新武装（等数据到齐再放行 L2）
+                // ★ 2026-10-06 审计修复：与 reset() 同理 —— 新模型标定时必须一并清空沉降观测，
+                //   否则「上一个模型的 count 恰好等于新模型」（同名模型重开/不同模型同点数）时
+                //   `dataSettled` 会立刻返 true，配合上面的 _released=false 又变成
+                //   「只等 heldMs<3000」—— 看似正常；但若 count 继续小幅增长，
+                //   _lastCountAt 会被当成新模型的数据到达时间而**推迟 settled 判定**。
+                //   归零后语义才干净：这是新模型，它的沉降窗口从此刻开始计。
+                _lastCount = 0; _lastCountAt = 0;
                 console.log(TAG + ' 📐 时间轴标定 count=' + c
                     + ' skelK=' + st.skelK + '(' + (st.skelRatio * 100).toFixed(0) + '%)'
                     + ' l1=' + Math.round(st.l1Ms) + 'ms span=' + Math.round(st.spanMs) + 'ms');
@@ -368,8 +405,13 @@
                 installed: true, ready: st.ready, done: st.done,
                 phase: st.phase, count: st.count, skelK: st.skelK,
                 skelRatio: st.skelRatio, tone: st.tone, toneP: st.toneP,
+                // ★★ 2026-10-05：暴露 skelScale/colorMix —— 二者被 replay/full-replay **同步写入**
+                //   （不依赖渲染帧）⇒ 验收可以断言「点击瞬间是不是又变回尘埃」，
+                //   而不必去读只在渲染帧里回写的 __wbPhase（软渲染 ≈0.2FPS 下那是个假绿陷阱）。
+                skelScale: st.skelScale, colorMix: st.colorMix,
                 el: Math.round(st.el), l1Ms: Math.round(st.l1Ms), spanMs: Math.round(st.spanMs),
-                frames: st.frames, phases: { L1: st.phases.L1, L2: st.phases.L2 }
+                frames: st.frames, phases: { L1: st.phases.L1, L2: st.phases.L2 },
+                fillSpeed: +(_fillSpeed > 0 ? _fillSpeed : 0).toFixed(3)   // ★ 验收用：进 L4 必须归 0
             };
         },
 
@@ -387,6 +429,16 @@
             st.ready = false; st.done = false; st.t0 = 0;
             st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1;
             st.count = 0; st.skelK = 0; st.skelScale = 1;
+            // ★★ 2026-10-06 审计修复（**与本轮撤回的 hold 改动无关，是既有隐患**）：
+            //   reset 原本只重置 st.*，漏了三个 hold 相关的模块级变量 ⇒ 切模型时可能
+            //   「L1 一闪而过」。两个具体故障：
+            //   ① `_released` 残留 true ⇒ driver 的 hold 条件整体短路 ⇒ **完全不 hold**；
+            //   ② `_lastCount/_lastCountAt` 残留上一个模型的值 ⇒ 若新模型 count 恰好等于
+            //      旧模型（同名模型重复打开、不同模型同点数都很常见），`dataSettled` 会
+            //      **立刻返 true** ⇒ 又一次跳过 hold。
+            //   ⇒ 三者必须与 st.t0/st.count 一起归零，保持「reset 后 hold 重新武装」的语义。
+            _released = false;
+            _lastCount = 0; _lastCountAt = 0;
             window.__wbPhase = { revealK: 1, tone: 1, skelScale: 1, phase: 'off' };
             return true;
         },
@@ -419,6 +471,29 @@
         durationLocked: function () { return _durLocked; },
 
         /**
+         * ★★ 2026-10-05 新增：**交互即释放 hold**（治「超大流式模型干等 L1 灰微尘 ~10s」）。
+         *   【为什么必须有它】driver 的放行条件是 `dataSettled(count)`——要求 count 连续
+         *   **800ms 无增长**才算数据到齐。流式模型（meta.json 分片，如 1.9GB PLY）边下边填，
+         *   count 持续涨数秒甚至几十秒 ⇒ 该条件几乎永不成立 ⇒ 一路 hold 到
+         *   `HOLD_MAX_MS = 12000` 超时。用户已经开始拖/滚/点 = 他想看内容了，此时继续 hold
+         *   只会让人觉得"卡住/灰屏"（用户实测"海报到 L1 要 10 秒"）。
+         *   ⇒ 交互即放行：**与 driver 里「自然释放」走完全同一条路径**（t0 归到 L2 起点），
+         *     保证 L2 完整走完、相位不回退、终态仍是全量原画质（红线 1 不变）。
+         *   ★ 幂等：已释放 / 尚未标定时间轴 / 模块未启用 ⇒ 返回 false，零副作用。
+         * @returns {boolean} 是否真的触发了释放
+         */
+        releaseHold: function () {
+            if (!st.count || !st.ready) return false;
+            if (_released) return false;
+            _released = true;
+            st.t0 = performance.now() - st.l1Ms / (_speed > 0 ? _speed : 1);
+            console.log(TAG + ' ▶ 交互触发：hold 提前释放（L1 平台期结束，进 L2 填充）');
+            return true;
+        },
+        /** 验收/调试：hold 是否已被放行（含自然释放与交互释放两种路径） */
+        holdReleased: function () { return !!_released; },
+
+        /**
          * ★★ 2026-10-04 新增：四层**从头重播**（时长/策略切换后面板调用）。
          *   【为什么必须有它】此前 m24 切策略只 `setProgress(0)+auto()`（m14 侧），那只能
          *   重置「水位」——m15 的时间轴若已走到 done，driver 下一帧仍返回 1 ⇒ 画面立刻
@@ -426,12 +501,123 @@
          *   做法：只退标定位（ready/done/t0/_released），**不清 count** ⇒ 帧钩子下一帧
          *   重新标定 l1Ms/spanMs 并从 0 重启时间轴（hold 重新武装，等价重新加载的观感）。
          */
-        replay: function () {
+        /**
+         * ★★ 2026-10-05 新增 `replay({fromL2:true})`：**切图案专用**——从 L2 填充期起点起播，
+         *   跳过 L1 骨架空窗。
+         *   【为什么需要它】用户实测「点一下图案要干等 1~3 秒才看到点云」⇒ 判定"选图案没效果"。
+         *   根因：原 replay() 把 ready/done/t0/_released 全部退位，下一帧 count 就绪分支
+         *   （本文件 304-329 行）会**重新标定并把 t0 归零** ⇒ 相位从头走 ⇒ 先播一遍 L1 骨架期
+         *   （此时画面只有稀疏骨架，正是那 1~3 秒空窗）。
+         *   【为什么这样改是安全的】· 相位仍只有时间轴一个真源（只是起点设在 l1Ms，不是第二真源）；
+         *   · **不动终态画质**（仍一路填到 L4，L4 分支恒为全量原画质，红线）。
+         *   · `_released = true` 是必须的：hold 释放逻辑（223 行）会据此不再把 t0 硬拉回 L2 起点，
+         *     否则本次设置会被自己覆盖。
+         *   · 时长/策略之外的既有调用（如观赏时长圆钮）不传参 ⇒ 保持完整回放，行为不变。
+         * @param {{fromL2?: boolean, fillMs?: number}} opts 是否跳过 L1 骨架期；fillMs 见下
+         * @param {number} [opts.fillMs] 回填总时长上限（毫秒）。传了就把「L2 起点→L4」压到
+         *         这么久（内部换算成 _fillSpeed，>1 才生效，绝不比原时长更慢），**进 L4 自动清 0**。
+         *          不传 = 保持原完整观赏时长（首次加载/时长圆钮路径行为完全不变）。
+         */
+        replay: function (opts) {
             if (!st.count) return false;
+            // ★★ 2026-10-05 新增 `fillFrom`：从时间轴**某一比例处**续播（切图案专用）。
+            //   【为什么必须有】此前切图案走 fromL2：t0 = now - l1Ms ⇒ 相位被打回 L1/L2 边界，
+            //   revealK 立刻掉回 skelRatio(0.35)、skelScale=尘埃(0.05)、colorMix=0.35
+            //   ⇒ **点击瞬间画面就变成「加载后第 1~2 秒」那副灰稀疏骨架**，再花 fillMs 补满。
+            //   用户实测原话：“为啥每个点击都重复前面一两秒的”——因为 L1 骨架期与策略
+            //   **完全无关**（13 个图案长得一模一样），重播它既不好看，又是纯浪费。
+            //   【做法】只从策略真正起作用的 L2 中段续播：尘埃/暗调已被时间轴顺行带过 ⇒
+            //   点击瞬间仍是近满模，随后把剩余点按**新策略**的次序补齐 ⇒ 图案看得见，
+            //   又不再回退到开头。调用方（m24）会把 fillFrom 与「当前进度」取 max ⇒ 绝不后退。
+            // ★★★ 2026-10-06【修「切图案虚晃」回归 · 用户实测截图】
+            //   【现象】每次切图案，画面先"虚晃一遍"（大量点已到、中间大片空缺），
+            //     再重新按图案逐渐显形。用户原话：「为啥每次切换虚晃一遍再重新按照图案
+            //     逐渐点云呢。这个虚晃没必要感觉重复了。」
+            //   【根因】m24 传的是**固定** fillFrom=0.62（见 m24:1000）。本函数原先的注释
+            //     写着「调用方会把 fillFrom 与当前进度**取 max** ⇒ 永不后退」——
+            //     ★ 但那个取 max **从未被实现**（注释与实现脱节）⇒ 终态时强制回退到 62%：
+            //     revealK 从 1.0 掉回 skelRatio+0.62 段 ⇒ 画面瞬间回到「部分显形」中间态
+            //     ⇒ 这就是用户看到的"虚晃"。m24:1009 的注释其实已诚实写明
+            //     「终态下会**回退到 62%**」——当时为了"看得见新图案"接受了该代价。
+            //   【本版做法】**真正实现取 max**（兑现注释承诺，消除回退），
+            //     并把下限从 0.62 提到 0.88：
+            //       · 取 max ⇒ 已在 100% 的终态不会被拉回 ⇒ 无虚晃、已放过的绝不重放。
+            //       · 下限 0.88 ⇒ 若当前进度很靠前（首次加载刚过 L2），仍留一小段
+            //         「按新图案补齐」的动作，图案可辨识度不至于完全消失。
+            //     ★ 不是回到 0.62：那样又会重现"回退一大截 ⇒ 虚晃"。0.88 意味着
+            //       最多只回退 12% 的显形量，肉眼几乎不可见。
+            //   ★ 逃生口：`?wbfillfrom=<0~1>` 仍可强制指定（保留排障能力）。
+            var fillFromRaw = Number(opts && opts.fillFrom);
+            var hasFillFrom = Number.isFinite(fillFromRaw);
+            // ★★ 2026-10-06【修「写实完成后切图案没反应」· Playwright e2e 实锤】
+            //   【现象】L4 done（进度=1.0）后点任何图案：m24 日志一切正常
+            //     （"✅ 已切到策略并从头重播"），但画面零变化（用户："完成写实后点击没有反应"）。
+            //   【根因】上一版在此实现的「fillFrom 与当前进度取 max」：
+            //     max(0.88, 1.0) = 1.0 ⇒ startEl = total ⇒ 从 100%"续播" ⇒ 一帧都不用放
+            //     ⇒ 新图案像素差=0。e2e 日志实锤："▶ 四层续播（从 100% 补满…）"。
+            //   【为什么整段取 max 可以删掉】防"虚晃"靠的是**下限 0.88**（回退 ≤12%，
+            //     肉眼几乎不可见），不是取 max——取 max 只在进度 >0.88 时才生效，
+            //     恰好把「晚期/完成后切图案」变得完全不可见，与 m24 的设计目标
+            //     「保留 ≥12% 显形量变化（图案仍看得见）」直接矛盾。
+            //   ⇒ fillFrom 恒取调用方给定值（默认 0.88）：完成后切图案 = 短暂回退 12%
+            //     再按新图案 ~1.1s 补齐——新图案看得见，又无大面积虚晃。
+            //   ★ 逃生口 `?wbfillfrom=` 语义不变（默认路径与强制路径现已一致）。
+            var fillFrom = fillFromRaw;
+            if (hasFillFrom && st.ready && (st.l1Ms + st.spanMs) > 0) {
+                st.done = false;
+                _fillSpeed = 0;
+                var total = st.l1Ms + st.spanMs;
+                var startEl = clamp01(fillFrom) * total;
+                var fillMs = Number(opts.fillMs);
+                if (Number.isFinite(fillMs) && fillMs > 0) {
+                    var sp2 = (total - startEl) / fillMs;
+                    if (sp2 > 1) _fillSpeed = sp2;
+                }
+                st.t0 = performance.now() - startEl / ((_speed && _speed > 0 ? _speed : 1) * (_fillSpeed > 0 ? _fillSpeed : 1));
+                st.phase = startEl < st.l1Ms ? 'L1' : 'L2';
+                _released = true;                              // ★ 别让 hold 把 t0 拉回起点
+                // ★ 与 driver 同式算出续播点的 skelScale/tone/colorMix/revealK：
+                //   一是让本帧 uniform 与后续帧连续（无跳变），二是**不把尘埃/暗调重新上膛**。
+                var pf = st.spanMs > 0 ? clamp01((startEl - st.l1Ms) / st.spanMs) : 0;
+                var eased = core.revealEase(pf);
+                var toneP = Math.pow(pf, TONE_GAMMA);
+                st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * eased;
+                st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * toneP;
+                st.tone = TONE_MIN + (1 - TONE_MIN) * toneP;
+                var rk = startEl < st.l1Ms
+                    ? core.revealEase(clamp01(startEl / (st.l1Ms || 1))) * st.skelRatio
+                    : st.skelRatio + (1 - st.skelRatio) * eased;
+                try { reveal.setProgress(rk); } catch (e) { /* m14 未就绪 ⇒ 忽略 */ }
+                try { reveal.auto(); } catch (e) { /* 同上 */ }
+                console.log(TAG + ' ▶ 四层续播（从 ' + Math.round(clamp01(fillFrom) * 100)
+                    + '% 补满：跳过灰稀疏开头，count=' + st.count + '）');
+                return true;
+            }
+            if (!hasFillFrom && opts && opts.fromL2 && st.ready) {
+                st.done = false;
+                // ★★ 一次性回填压缩：把 L1+L2 全长的基准时间压到 fillMs，且下限 1（不许变慢）。
+                //   例如 l1Ms=1330 / spanMs=9000（共 10.3s）⇒ fillMs=1200 时 _fillSpeed≈8.6。
+                //   只压缩**节奏**，不削减任何渲染量 ⇒ 终态仍是全量原画质（红线 1）。
+                _fillSpeed = 0;
+                var fillMs = Number(opts.fillMs);
+                if (Number.isFinite(fillMs) && fillMs > 0) {
+                    var base = st.l1Ms + st.spanMs;
+                    var sp = base / fillMs;
+                    if (sp > 1) _fillSpeed = sp;
+                }
+                st.t0 = performance.now() - st.l1Ms / ((_speed && _speed > 0 ? _speed : 1) * (_fillSpeed > 0 ? _fillSpeed : 1));
+                st.phase = 'L2';
+                _released = true;                              // ★ 关键：不让 hold 再把 t0 拉回 L2 起点
+                try { reveal.setProgress(0); } catch (e) { /* m14 未就绪 ⇒ 忽略 */ }
+                try { reveal.auto(); } catch (e) { /* 同上 */ }
+                console.log(TAG + ' ▶ 四层重播（从 L2 填充起点，跳过骨架空窗 count=' + st.count + '）');
+                return true;
+            }
             st.ready = false; st.done = false; st.t0 = 0;
             st.phase = 'L1'; st.tone = 1; st.toneP = 0;
             st.skelScale = SKEL_DUST_SCALE; st.colorMix = DUST_COLOR_TINT;
             _released = false;
+            _fillSpeed = 0;                                // ★ 完整回放不压缩（与「首次加载」同口径）
             try { reveal.setProgress(0); } catch (e) { /* m14 未就绪 ⇒ 忽略 */ }
             try { reveal.auto(); } catch (e) { /* 同上 */ }
             console.log(TAG + ' ▶ 四层重播（count=' + st.count + '）');
@@ -454,6 +640,7 @@
             var sp = _speed > 0 ? _speed : 1;
             st.t0 = performance.now() - endMs / sp;      // ⇒ 下一帧 el = endMs ⇒ L4
             st.done = true;
+            _fillSpeed = 0;                               // ★ 快进直接落终态：一次性压缩立刻作废
             _released = true;                             // ★ 快进绕过 hold（否则释放逻辑会把 t0 拉回 L2 起点）
             return true;
         },

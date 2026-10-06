@@ -20,6 +20,21 @@ import * as THREE from 'three';
 
 type Pose = { position: [number, number, number]; target: [number, number, number] };
 
+/**
+ * ★ 2026-10-06 改默认行为：单击 / 双击**均不绑定相机复位**（默认关）。
+ *   【为什么】前一轮把"单击复位 + 双击复位初始视角"设为默认，本意是"点击有反馈 / 双击恢复"，
+ *     但用户实测反馈「单击、双击都会把镜头拽回原坐标」＝被当成 bug（2026-10-06）。
+ *     用户预期是自由浏览：在画布上点一下不应移动相机。
+ *   【默认】两者关。逃生口（按需开启，不影响 Alt+双击的引擎原生 fly↔orbit 导航）：
+ *     · `?wbscreset=1`    开启「单击复位」（仅在已偏离初始位时 320ms 后回原位）；
+ *     · `?wbscdblreset=1` 开启「双击复位初始视角」（恢复机位）。
+ *   旧逃生口 `?wbscreset=0` 语义作废（默认已是关闭）。
+ */
+const urlHas = (k: string): boolean =>
+  typeof location !== 'undefined' && new RegExp('[#?&]' + k + '=1').test(location.href);
+const SINGLE_TAP_RESET = urlHas('wbscreset');
+const DBL_TAP_RESET = urlHas('wbscdblreset');
+
 export class IframeCameraProxy {
   private el: HTMLElement;
   private getIframe: () => HTMLIFrameElement | null;
@@ -39,7 +54,16 @@ export class IframeCameraProxy {
   private downY = 0;
   private moved = false;
   private lastTapAt = 0;
+  /** 双击是否已按「引擎原生语义」转发（避免同一次双击既复位又转发） */
+  private tapForwarded = false;
+  /** 本次按下是否带引擎原生双击的 modifier（Alt） */
+  private tapHasEngineModifier = false;
   private initialPose: Pose | null = null;
+
+  // ★★ 2026-10-05：单击复位用的延时器（320ms 内来了第二下 ⇒ 取消，改走双击分支）
+  private singleTapTimer = 0;
+  /** ★ 2026-10-05：首次交互已通知引擎释放 L1 hold（一次性，见 armHoldRelease） */
+  private holdReleased = false;
 
   // 推送节流（每帧最多一次）
   private needPush = false;
@@ -83,7 +107,7 @@ export class IframeCameraProxy {
   }
 
   /** 把被本层拦下的面板事件转发进 iframe（同源派发，m24 按原生 click/wheel 处理） */
-  private forwardIntoIframe(e: MouseEvent | WheelEvent, kind: 'click' | 'wheel'): void {
+  private forwardIntoIframe(e: MouseEvent | WheelEvent, kind: 'click' | 'wheel' | 'dblclick'): void {
     try {
       const w = this.getIframe();
       const doc = (w && w.contentDocument) || null;
@@ -100,6 +124,18 @@ export class IframeCameraProxy {
           clientX: e.clientX, clientY: e.clientY,
           button: 0, detail: 1,
         }));
+      } else if (kind === 'dblclick') {
+        // ★ 转发的是 **pointerdown**，不是 dblclick ——
+        //   引擎侧 m08-navigation.js **自己做**双击检测：它在 window 上听 `pointerdown`，
+        //   用「距上次 <300ms 且坐标偏移 <8px」判定，然后 `events.fire('inputEvent','dblclick')`
+        //   （见 m08:286-310、m08:16）。`grep -n detail m08` 零命中 ⇒ 它**不看 event.detail**。
+        //   ⇒ 派发 dblclick 事件是**无效的**（没人监听），必须让它收到两次 pointerdown。
+        //   pointerup 也要，否则 m08 的 `_onPointerUp`（拾取/导航落地）拿不到事件。
+        target.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, cancelable: true, view: win,
+          clientX: e.clientX, clientY: e.clientY,
+          button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        }));
       } else {
         const we = e as WheelEvent;
         target.dispatchEvent(new WheelEvent('wheel', {
@@ -113,6 +149,7 @@ export class IframeCameraProxy {
 
   private readonly onDown = (e: PointerEvent): void => {
     if (!this.active) return;
+    this.armHoldRelease();
     // ★ 面板/弹窗区：转发 click 给 m24，绝不当作相机操作（clip 洞失效点位的确定性兜底）
     if (this.inPanelZone(e.clientX, e.clientY)) {
       this.forwardIntoIframe(e, 'click');
@@ -124,6 +161,13 @@ export class IframeCameraProxy {
     this.downX = e.clientX;
     this.downY = e.clientY;
     this.moved = false;
+    // ★ 记录本次按下是否带引擎原生双击的 modifier（Alt）。
+    //   为什么要记：引擎侧 m08 的 dblclick 有真实语义
+    //   （fly↔orbit 模式切换 + 拾取目标导航，见 m08-navigation.js:365-390），
+    //   而手势层的自管双击语义是「复位初始机位」——**两者语义不同，不能互相顶替**。
+    //   约定：**Alt+双击 = 交给引擎**（原生导航），**裸双击 = 复位机位**（保持既有行为）。
+    //   这样既拿到引擎能力，又不破坏已有的复位手感，也不用去抢原生 dblclick。
+    this.tapHasEngineModifier = e.altKey;
     this.pointerId = e.pointerId;
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     e.preventDefault();
@@ -171,13 +215,66 @@ export class IframeCameraProxy {
         const now = performance.now();
         if (now - this.lastTapAt < 300) {
           this.lastTapAt = 0;
-          this.resetToInitial();
+          // ★ 第二下点按来了 ⇒ 取消「单击复位」的待执行定时器（同一次交互只走一条路径）
+          if (this.singleTapTimer) {
+            window.clearTimeout(this.singleTapTimer);
+            this.singleTapTimer = 0;
+          }
+          // ★★ 2026-10-05：**必须读一次 tapForwarded**——它守卫的是「一次双击只走一条路径」。
+          //   原写法只在 Alt 分支写 `tapForwarded = true` 且**从不清零**，于是写完那个标记之后
+          //   它就再也没被读过（TS6133 直接暴露了这点：只写不读的死字段）。
+          //   后果：① 一次 Alt+双击后标记常驻 true ⇒ 裸双击复位**永久失效**（"双击突然没反应"）；
+          //        ② 且没有任何东西阻止同一次双击被二次转发。
+          //   修法：把标记真正纳入判定（同一对点按内不重复走任一分支），判定完立即复位。
+          if (!this.tapForwarded) {
+            if (this.tapHasEngineModifier) {
+              // ★ Alt+双击：保留引擎原生 fly↔orbit 导航（高级语义，交给引擎自管）
+              this.forwardIntoIframe(e, 'dblclick');
+              this.tapForwarded = true;
+              console.debug('[iframeCameraProxy] Alt+双击 ⇒ 转发引擎原生 dblclick（fly↔orbit 导航）');
+            } else {
+              // ★★ 2026-10-06：裸双击默认**不**复位（见 SINGLE_TAP_RESET 注释——用户预期自由浏览）。
+              //   仅在 `?wbscdblreset=1` 时，裸双击 = 复位初始视角（恢复机位）。
+              //   Alt+双击始终保留引擎原生 fly↔orbit 导航（上面分支转发），不受此开关影响。
+              if (DBL_TAP_RESET) {
+                this.resetToInitial();
+                this.tapForwarded = true;
+                console.debug('[iframeCameraProxy] 裸双击 ⇒ 复位初始视角（恢复，wbscdblreset=1）');
+              }
+            }
+          }
         } else {
           this.lastTapAt = now;
+          // ★★ 2026-10-05：单击给一个**确定语义** = 复位初始机位（仅在已偏离时有可见效果）。
+          //   旧行为是「单击不绑定任何相机行为」（防误触跳变），代价是用户在画布上点一下
+          //   **完全没有反馈** ⇒ 被当成"鼠标失灵/点击没效果"（用户本轮反馈）。
+          //   现改为：延时 320ms 执行 —— 若 320ms 内来了第二下点按，上面的分支会清掉本定时器
+          //   并改走双击语义 ⇒ 绝不会「既复位又转发」。
+          if (SINGLE_TAP_RESET && this.active && !this.isAtInitialPose()) {
+            if (this.singleTapTimer) window.clearTimeout(this.singleTapTimer);
+            this.singleTapTimer = window.setTimeout(() => {
+              this.singleTapTimer = 0;
+              this.resetToInitial();
+            }, 320);
+          }
         }
       }
+      // ★★ 2026-10-05：本标记**必须每次判定后复位**。原写法只在 Alt 分支置 true 且从不清零
+      //   ⇒ 一次 Alt+双击之后 `!this.tapForwarded` 永远为假 ⇒ **裸双击复位永久失效**
+      //   （这正是"双击怎么突然没反应了"的根因，现场极易被误判成"引擎坏了"）。
+      this.tapForwarded = false;
     }
   };
+
+  /** 当前机位是否仍在接管时刻的初始位（容差随视距缩放，避免大场景误判为"已偏离"） */
+  private isAtInitialPose(): boolean {
+    const ip = this.initialPose;
+    if (!ip) return false;
+    const dp = this.position.distanceTo(new THREE.Vector3(ip.position[0], ip.position[1], ip.position[2]));
+    const dt = this.target.distanceTo(new THREE.Vector3(ip.target[0], ip.target[1], ip.target[2]));
+    const tol = Math.max(1e-4, this.position.distanceTo(this.target) * 2e-3);
+    return dp <= tol && dt <= tol;
+  }
 
   /** 复位到接管时刻的初始机位 */
   private resetToInitial(): void {
@@ -185,10 +282,17 @@ export class IframeCameraProxy {
     this.position.set(this.initialPose.position[0], this.initialPose.position[1], this.initialPose.position[2]);
     this.target.set(this.initialPose.target[0], this.initialPose.target[1], this.initialPose.target[2]);
     this.schedulePush();
+    // ★★ 2026-10-05：复位是**一次性用户动作**，不该被 rAF 节流拖住。
+    //   软渲染/低端机下 rAF 会被渲染循环饿死（实测 1.36M 点约 0.1FPS ⇒ 一帧 10s 量级），
+    //   ⇒ 用户双击复位后画面**纹丝不动**，又变回"双击没反应"。
+    //   ⇒ 这里立即推一次（幂等：rAF 那趟若还跑，推的也是同一个机位，无害）；
+    //     高频的拖拽/滚轮继续走 schedulePush 节流，避免 postMessage 淹没引擎消息循环。
+    this.flushPush();
   }
 
   private readonly onWheel = (e: WheelEvent): void => {
     if (!this.active) return;
+    this.armHoldRelease();
     // ★ 面板/弹窗区：滚轮转发进 iframe（引擎原生缩放链路），本层不吞
     if (this.inPanelZone(e.clientX, e.clientY)) {
       this.forwardIntoIframe(e, 'wheel');
@@ -282,13 +386,39 @@ export class IframeCameraProxy {
     window.addEventListener('resize', this.onResize);
   }
 
-  /** 接管交互（传入当前机位：通常来自 overlay 的 getCameraState） */
-  enable(pose: Pose): void {
+  /**
+   * 接管交互（传入当前机位：通常来自 overlay 的 getCameraState）。
+   *
+   * ★★ 2026-10-05：pose 改为**可选**——父页可能一处机位都拿不到（无 DB 相机 + overlay 未挂载
+   *   的流式包，实测 79.9MB PLY 就是这个路径）。这种情形下**绝不能跳过 enable**
+   *   （跳过 ⇒ `active` 恒 false、`pe` 恒 none ⇒ 事件只能落引擎原生 ⇒ 用户侧"鼠标没反应"），
+   *   而应显式退让：保持 pe=none，事件原样落引擎（m08 自管链路），代理层状态保持干净。
+   */
+  enable(pose?: Pose | null): void {
     // ★ 2026-09-30 用户反馈「每层镜头被拉回原坐标」：enable 若在用户已拖拽后被重调
     //   （revealPoster 的 1.1s 定时器/消息重放），会把机位拽回初始值。已激活 ⇒ 忽略重入。
     if (this.active) return;
-    this.position.set(pose.position[0], pose.position[1], pose.position[2]);
-    this.target.set(pose.target[0], pose.target[1], pose.target[2]);
+    if (!pose) {
+      console.debug('[iframeCameraProxy] 父页未提供任何机位 ⇒ 退让，事件交回引擎原生交互');
+      this.disable();
+      return;
+    }
+    // ★★ 2026-10-05 修「鼠标拖不动 / 滚不动」：初始机位一旦**退化**（position == target，
+    //   offset 长度为 0，实测这个模型拿到的是 (0,0,0)），轨道半径恒为 0 ⇒
+    //     · onMove：`spherical.setFromVector3(0向量)` ⇒ radius=0，之后 `position = target +
+    //       Vector3().setFromSpherical(spherical)` 恒等于 target ⇒ **拖到天亮相机也不动**；
+    //     · onWheel：`r = 0 ⇒ dist = clamp(0)` ⇒ **滚轮同样被卡死**。
+    //    ⇒ 这种机位下接管只会让事件被本层吃掉（preventDefault），比不接管还糟（引擎原生
+    //      链路能正常转）。故**拒绝接管**：保持 pe=none，事件落回引擎（m08 自管轨道相机）。
+    const p0 = new THREE.Vector3(pose.position[0], pose.position[1], pose.position[2]);
+    const t0 = new THREE.Vector3(pose.target[0], pose.target[1], pose.target[2]);
+    if (p0.distanceTo(t0) < 1e-6) {
+      console.debug('[iframeCameraProxy] 初始机位退化（position==target）⇒ 拒绝接管，交回引擎原生交互');
+      this.disable();
+      return;
+    }
+    this.position.copy(p0);
+    this.target.copy(t0);
     // ★ P2-8：显式三元组（不依赖 TS 可变元组推断）；重置拖拽态防上次会话残留
     this.initialPose = {
       position: [pose.position[0], pose.position[1], pose.position[2]],
@@ -309,6 +439,10 @@ export class IframeCameraProxy {
     this.active = false;
     this.dragMode = 'none';
     this.pointerId = -1;
+    if (this.singleTapTimer) {
+      window.clearTimeout(this.singleTapTimer);
+      this.singleTapTimer = 0;
+    }
     this.el.style.pointerEvents = 'none';
     this.el.style.cursor = '';
     this.el.style.clipPath = '';   // ★ 洞随代理层一起撤（未启用=整面穿透）
@@ -339,22 +473,43 @@ export class IframeCameraProxy {
   private schedulePush(): void {
     this.needPush = true;
     if (this.rafId) return;
-    const tick = (): void => {
+    this.rafId = requestAnimationFrame(() => {
       this.rafId = 0;
-      if (!this.needPush || !this.active) return;
-      this.needPush = false;
-      const iframe = this.getIframe();
-      if (!iframe?.contentWindow) return;
-      try {
-        iframe.contentWindow.postMessage({
-          type: 'restore-camera',
-          content: {
-            position: [this.position.x, this.position.y, this.position.z],
-            target: [this.target.x, this.target.y, this.target.z],
-          },
-        }, '*');
-      } catch { /* 忽略竞态 */ }
-    };
-    this.rafId = requestAnimationFrame(tick);
+      this.flushPush();
+    });
+  }
+
+  /**
+   * ★★ 2026-10-05：用户**首次交互**即通知引擎提前释放 L1 hold。
+   *   引擎侧 m15 的放行条件要求 count 连续 800ms 无增长 ⇒ 超大流式模型（1.9GB PLY）几乎
+   *   永不成立 ⇒ 一路 hold 到 12s 上限，画面长时间停在 L1 灰微尘（用户实测"海报到 L1 要 10 秒"）。
+   *   用户已经开始拖/滚/点 = 他想看内容了，继续 hold 没有意义 ⇒ 幂等通知一次即可。
+   *   （退让路径下事件本来就落在 iframe 里，由 m12 自己的 window 监听兜底，两条路径都幂等。）
+   */
+  private armHoldRelease(): void {
+    if (this.holdReleased) return;
+    this.holdReleased = true;
+    const iframe = this.getIframe();
+    try {
+      iframe?.contentWindow?.postMessage({ type: 'wb:release-hold' }, '*');
+      console.debug('[iframeCameraProxy] 首次交互 ⇒ 通知引擎提前释放 L1 hold');
+    } catch { /* 忽略竞态 */ }
+  }
+
+  /** 真正发机位（供 rAF 节流路径 + 一次性动作立即刷新共用） */
+  private flushPush(): void {
+    if (!this.needPush || !this.active) return;
+    this.needPush = false;
+    const iframe = this.getIframe();
+    if (!iframe?.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage({
+        type: 'restore-camera',
+        content: {
+          position: [this.position.x, this.position.y, this.position.z],
+          target: [this.target.x, this.target.y, this.target.z],
+        },
+      }, '*');
+    } catch { /* 忽略竞态 */ }
   }
 }

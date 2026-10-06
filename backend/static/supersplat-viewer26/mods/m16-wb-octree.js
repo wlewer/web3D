@@ -109,6 +109,11 @@
         if (!octree || !Array.isArray(octree.nodes)) return;
 
         // 并发提升：细化自动推进，不等相机
+        // ★ 2026-10-06 曾把 6 提到 12（理由：以为「首瓦片串行下载拖慢 L1」）——
+        //   **实测证伪并已回滚**：冷缓存下把海报停留 5.6s → 5.4s（仅 0.2s，在噪声内），
+        //   且 `first-frame→L1` 空窗期间**瓦片请求一条都没发出**（427 条请求全是前端资源）
+        //   ⇒ 那 2.7s 是**软渲染下 GPU 出画**耗时，不是下载并发。
+        //   ⇒ 并发不是瓶颈，保持 6（与原值一致，避免无依据的改动）。
         try {
             var loader = octree.assetLoader;
             if (loader && typeof loader.maxConcurrentLoads === 'number') {

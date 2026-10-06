@@ -964,8 +964,16 @@ function ModelPreviewModal({
     // 初始机位同源（库机位 / 落底相机），与引擎 &camera= 入参一致 ⇒ 接管零跳变
     const parsed: any = initialCameraParams ? JSON.parse(initialCameraParams) : fallbackCamera;
     let pose: { position: [number, number, number]; target: [number, number, number] } | null = null;
+    // ★★ 2026-10-05：退化机位（position==target）**不能**当轨道枢轴——实测会让
+    //   IframeCameraProxy 的轨道半径恒为 0 ⇒ 拖/滚全失效（用户报「鼠标没反应」）。
+    //   ⇒ 退化就当"没机位"处理（pose=null ⇒ enable 不执行 ⇒ 事件落引擎原生链路）。
+    const isDegenerate = (p?: number[], t?: number[]) =>
+      !p || !t || p.length < 3 || t.length < 3 ||
+      !(Math.hypot(p[0] - t[0], p[1] - t[1], p[2] - t[2]) > 1e-6);
     if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.target)) {
-      pose = { position: parsed.position as [number, number, number], target: parsed.target as [number, number, number] };
+      if (!isDegenerate(parsed.position as number[], parsed.target as number[])) {
+        pose = { position: parsed.position as [number, number, number], target: parsed.target as [number, number, number] };
+      }
     } else if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.angles)) {
       const D = Math.PI / 360;
       const ex = parsed.angles[0] * D, ey = parsed.angles[1] * D, ez = (parsed.angles[2] ?? 0) * D;
@@ -1023,20 +1031,91 @@ function ModelPreviewModal({
     //     - viewer:ready：只隐藏 spinner，不揭开海报（避免 early reveal）。
     //     - viewer:first-frame：标记首帧到达，根据流式/大小计算 settle 时间后淡出海报纸。
     //     - 兜底：first-frame 后最长 12s 仍揭开，避免永远卡住。
+    // ★★ 2026-10-05 提速（用户诉求「别让海报占太久」）：淡出 500ms → 240ms。
+    //   淡出一旦开始 `.sg-modal-poster--fading` 就带 `pointer-events:none`（ShowcasePage.css:843），
+    //   所以**决定"海报吃多久事件"的是 fade 起点**，把 settle 缩短 = 同一时刻更早唤起 fade。
+    // ★★ 2026-10-06【修真实缺陷：淡出被截断】
+    //   实测 CSS 是 `.sg-modal-poster { transition: opacity 0.5s }`（ShowcasePage.css:837），
+    //   而本常量是 240ms ⇒ JS 在 240ms 就把海报 `posterVisible=false` 卸载，
+    //   **淡出动画只跑了 240/500 = 48% 就被硬切** ⇒ 观感是「海报啪一下消失」而非「淡出」。
+    //   ⇒ 两者必须同源：这里取 CSS 的 500ms。
+    //   ★ 这不是为了变慢，而是让淡出**跑完整**；且 wbNative 下 settle 已为 0，
+    //     总停留 ≈ 0 + 500ms 淡出，比改动前的 350 + 240(截断) 观感更好。
     const POSTER_FADE_DURATION_MS = 500;
     // ★ 2026-09-30 提速：引擎原生四层（wb=1）下，first-frame 即可见帧（四层微尘/薄膜就是加载观感），
     //   海报不再按「流式 1.8s + 体积加成」干等 ⇒ 350ms 快速揭幕，让用户立刻看到模型逐层生长。
     // ★ P1-7：direct 模式无四层观感去掩盖早期帧 ⇒ 不享受 350ms 提速（沿用原口径，
     //   防 2026-08-16 修过的「early reveal 黑屏/萎缩团状」回归）。
     const wbNative = IFRAME_WB_IN_ENGINE && isGaussianModel && wbMode !== 'direct';
-    const POSTER_SETTLE_BASE_MS = wbNative ? 350 : (item.isStreaming ? 1800 : 600);
+    // ★★ 2026-10-05 提速：流式档 1800ms → 700ms、普通档 600ms → 300ms。
+    //   【依据】`viewer:first-frame` 此刻引擎已经在画了，海报下面就是真实渲染（四层也已开跑），
+    //   settle 只是防「揭开瞬间还是空屏」。原先流式档干等 1.8s 是实测「海报占太久」的主因
+    //   （取证：_probe-timing.mjs —— 点卡片 2175ms 才 first-frame，再 +1800+500 才揭开）。
+    //   【为什么留 700/300 而不是直接归零】见下方 2026-08-16「early reveal 黑屏/萎缩团状」的回归教训：
+    //   首帧到"真可见帧"之间仍有黑屏/稀疏断层的窗口，settle 是这段的保险；只砍到"够用"即可。
+    //   ★ 逃生口：本 settle 是随卡片动态计算的局部常量（`?wbfill=` 管的是另一件事——
+    //     切图案后的回填时长，见 m24）；若某种机型仍感黑屏/断层，把这里调回原值即可，
+    //     验收脚本 `_verify-swap-fast.mjs` 的 P3 阴性对照覆盖这条回归。
+    // ★ 2026-10-06【海报停留优化·用户诉求「海报停留太久」】
+    //   实测（79.94MB PLY，事件驱动打点，非轮询）：
+    //     first-frame @1265ms → 四层 stage:L1 @2715ms → 海报 fadeStart @2726ms
+    //   ⇒ **海报在 first-frame 之后又盖了 1.46s**，而这 1.46s 里四层**已经在开跑**
+    //     （L1 广播 @2715ms 早于淡出 @2726ms），只是被海报完全挡住看不见。
+    //   CPU 采样归因该空窗：`(program)` 占 82.6%、**全部 JS 合计 <1000ms**
+    //     ⇒ 它不是我们的代码在算，而是引擎"资源终态就绪→真正出画"的渲染积压
+    //     （`m12:489` 注释也写明 first-frame 报的是**终态就绪**）。
+    //   ⇒ 结论：**海报是唯一遮挡物，四层演出其实早就开始了。**
+    //
+    //   ★★ 为什么 wbNative 可以几乎零等待就揭开（三条依据，缺一即翻车）：
+    //     ① 2026-08-16「early reveal 黑屏/萎缩团状」的教训是针对 **direct 模式**——
+    //        没有四层观感去掩盖早期帧 ⇒ 掀开就是空屏。`wbNative` 下掀开看到的是
+    //        **骨架微尘/薄膜**，是内容不是空屏（本文件 1038 行原注释已确认此前提）。
+    //     ② 不动 `L1_MIN_WATCH_MS`（用户 2026-10-04 明确要求 L1 ≥3s「避免一晃而过」）
+    //        —— 改的是**海报遮挡**，不是**演出时长**。L1 该看多久仍看多久，
+    //        只是观众从第 1 帧就看得见（这才是"消除干等"的正解，不是"缩短演出"）。
+    //     ③ 保留 `direct` 分支原口径不动（仍 700/300 + sizeExtra），防历史回归复发。
+    // ══════════════════════════════════════════════════════════════════════
+    // ★★★ 2026-10-06【黑屏回归修复 + 海报停留优化·信号驱动版】
+    //
+    // 【我犯的错】第一版把 `wbNative`（= IFRAME_WB_IN_ENGINE && isGaussianModel
+    //   && wbMode!=='direct'）当归零条件，**里面没有 isStreaming** ⇒ 流式模型也被归零。
+    //   流式的 first-frame 只表示"引擎开画"，画面仍是空的 ⇒ 揭开即黑屏
+    //   （用户实测：STREAMING 82.6MB 全黑截图）。连带 sizeExtraMs 在 wbNative 下
+    //   也被置 0（81MB 本该+1000ms）⇒ **双重失保**。
+    //   ⇒ 教训：**只用单发 PLY 验证就推广到全部分类 = 单例当普适结论。**
+    //     凡「按模型形态分档」的常量，判据必须显式含形态。
+    //
+    // 【为什么流式不能只"等固定时长"】实测流式卡（STREAMING 2026国庆）：
+    //   first-frame @2227ms → 海报淡出 @4614ms（遮挡 2387ms）→ L1 广播 @4590ms
+    //   ⇒ 遮挡时长**完全由常量决定**，与「数据是否真的填出画面」无关
+    //   ⇒ 等 1700ms 只是碰巧接近，且换个网络/体积就又不对。
+    //
+    // 【本版方案：等"四层真的出画面"这个信号，而非猜时长】
+    //   `wb:stage`(phase='L1') 由 m15 postStage() 广播（m15:174）⇒ 那一刻四层
+    //   真正开始出画面。实测它与海报淡出几乎同步（L1@4590 / fade@4614，差 24ms）
+    //   ⇒ 它就是「画面可看」的权威时刻，比任何时长常量都准。
+    //   · 单发（数据一次到位）：first-frame 时下面已是内容 ⇒ 立即淡出（0ms 等待）。
+    //   · 流式：等 wb:stage=L1（最迟等到 maxWait 兜底）⇒ 揭开即有画面。
+    //   · direct（无四层，无 wb:stage）：沿用旧常量口径，防 2026-08-16 回归。
+    // ══════════════════════════════════════════════════════════════════════
+    // ★「可立即让位」= 四层已接管 + 数据一次到位（非流式）
+    const posterCanRevealFast = wbNative && !item.isStreaming;
+    const POSTER_SETTLE_BASE_MS = posterCanRevealFast ? 0 : (item.isStreaming ? 700 : 300);
     const sizeMb = (item.fileSize || 0) / (1024 * 1024);
-    const sizeExtraMs = wbNative ? 0 : Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
+    const sizeExtraMs = posterCanRevealFast ? 0 : Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
     const POSTER_SETTLE_FROM_FIRST_FRAME_MS = POSTER_SETTLE_BASE_MS + sizeExtraMs;
-    const POSTER_SETTLE_MAX_MS = wbNative ? 1200 : 12000;
+    // ★ 流式的兜底上限：不能无限等 L1 信号（万一四层没起来要有出路）
+    const POSTER_SETTLE_MAX_MS = posterCanRevealFast ? 0 : 12000;
 
     const revealPoster = () => {
-      if (posterFadingRef.current || !posterVisibleRef.current) return;
+      // ★★ 2026-10-05 分层诊断（排障用）：海报"一直盖着、事件全被吃掉"曾静默无日志，
+      //   加日志后一眼能看出是「早退」还是「提交失败」。
+      if (posterFadingRef.current || !posterVisibleRef.current) {
+        console.warn('[Showcase] ⚠️ revealPoster 早退（posterFadingRef='
+          + `${!!posterFadingRef.current}/posterVisibleRef=${!!posterVisibleRef.current}）⇒ 海报纸不会揭`);
+        return;
+      }
+      console.info('[Showcase] revealPoster 开始揭幕（camNow=' + (overlayRef.current?.getCameraState ? '有' : '无') + '）');
       posterFadingRef.current = true;
       // ★ 2026-08-21 修复：进度条必须与海报同步收尾——海报纸淡出（模型真正可见）的同一刻
       //   才隐藏进度条遮罩，避免「进度条一闪消失、海报还盖着模型慢慢出来」的断层感。
@@ -1046,7 +1125,22 @@ function ModelPreviewModal({
       //   → camera.look(position, target) + snap）⇒ 引擎接住用户已调好的机位，交接零跳变
       // ★ 引擎原生四层模式 overlay 不挂载 ⇒ 用 camPoseRef 作为接管机位（否则沿用 overlay 实时机位）
       const camNow = overlayRef.current?.getCameraState?.() ?? camPoseRef.current;
-      if (camNow) {
+      // ★★ 2026-10-05 决定性修复「鼠标点击/拖拽/滚轮/双击都没反应」：
+      //   交棒原本写成 `if (camNow) { postMessage; setTimeout(enable, 1100) }` —— camNow 一为空，
+      //   **整段跳过** ⇒ 代理层 `active` 恒 false、`pe` 恒 none ⇒ 事件只能落引擎原生
+      //   （既定结论：m08 自管链路不可靠）。实测无 DB 相机 + overlay 未挂载的流式 PLY 包
+      //   就走这条路径（探针日志：`revealPoster 开始揭幕（camNow=无）`）。
+      //   ⇒ 拆成两半：`restore-camera` 仍只在**有效机位**下发（退化机位会把引擎机位写成
+      //     position==target，反而毁掉构图），但 `enable()` **无条件调用**——它对缺失/退化
+      //     机位会自动 disable() 退让，正好把"事件落引擎原生"这条兜底路径保住。
+      const poseValid = (p?: { position?: unknown; target?: unknown }): boolean => {
+        const pos = p?.position as number[] | undefined;
+        const tgt = p?.target as number[] | undefined;
+        if (!pos || !tgt || pos.length !== 3 || tgt.length !== 3) return false;
+        if (!pos.every(Number.isFinite) || !tgt.every(Number.isFinite)) return false;
+        return Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]) > 1e-6;
+      };
+      if (camNow && poseValid(camNow)) {
         try {
           iframeRef.current?.contentWindow?.postMessage(
             { type: 'restore-camera', content: { position: camNow.position, target: camNow.target } }, '*');
@@ -1056,13 +1150,15 @@ function ModelPreviewModal({
       overlayRef.current?.revealToIframe();
       // ★★ 方案 C：overlay 淡出释放后（~1.1s），由事件代理层接管交互——
       //   终态渲染在引擎（最高清），拖拽/滚轮由我们算轨道相机后推给引擎
-      if (camNow) {
-        window.setTimeout(() => { camProxyRef.current?.enable(camNow); }, 1100);
-      }
+      // ★★ 交棒③：无条件 enable（见上）。机位都没有 ⇒ 不必等 overlay 淡出，立刻退让。
+      window.setTimeout(() => {
+        camProxyRef.current?.enable(camNow ?? null);
+      }, camNow ? 1100 : 0);
       readyTimer = window.setTimeout(() => {
         posterVisibleRef.current = false;
         setPosterVisible(false);
         setIs3DReady(true);
+        console.info('[Showcase] 海报纸已移除（settle+淡出走完）');
       }, POSTER_FADE_DURATION_MS);
     };
 
@@ -1098,16 +1194,44 @@ function ModelPreviewModal({
           // first-frame 后继续保留海报纸，按模型大小 settle 后再揭开
           if (!posterFadingRef.current && posterVisibleRef.current) {
             if (settleTimer) clearTimeout(settleTimer);
-            settleTimer = window.setTimeout(() => {
-              console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
-              revealPoster();
-            }, Math.min(POSTER_SETTLE_FROM_FIRST_FRAME_MS, POSTER_SETTLE_MAX_MS));
+            // ── 流式 + 四层：**等「四层真的出画面」的信号**（wb:stage phase='L1'），
+            //     不再用固定时长去猜。两条出路都留着：
+            //       · 主路径：L1 广播到达 ⇒ 立刻揭开（画面已有内容 ⇒ 不会黑屏）
+            //       · 兜底：POSTER_SETTLE_MAX_MS 到点 ⇒ 强制揭开（防四层没起来的死等）
+            //     ⚠ 注意不能像单发那样直接 setTimeout(revealPoster, 0)：流式此刻画面是空的
+            //     ⇒ 那正是用户截图里的黑屏。
+            if (item.isStreaming && wbNative) {
+              settleTimer = window.setTimeout(() => {
+                if (posterFadingRef.current || !posterVisibleRef.current) return;
+                console.log('[Showcase] ⚠ 未等到 wb:stage=L1，按兜底上限揭开海报纸');
+                revealPoster();
+              }, POSTER_SETTLE_MAX_MS);
+            } else {
+              settleTimer = window.setTimeout(() => {
+                console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
+                revealPoster();
+              }, Math.min(POSTER_SETTLE_FROM_FIRST_FRAME_MS, POSTER_SETTLE_MAX_MS));
+            }
           }
         }
         return;
       }
-      const msg = e.data as { type?: string; progress?: number } | null;
+      const msg = e.data as { type?: string; progress?: number; phase?: string } | null;
       if (!msg || !msg.type) return;
+
+      // ★★★ 2026-06【流式海报交棒】等「四层真的出画面」再揭开海报。
+      //   `wb:stage`(phase='L1') 由 m15 postStage() 广播（m15-wb-skeleton.js:174），
+      //   那一刻四层开始出画面 ⇒ 揭开必然无黑屏（比任何固定时长都准）。
+      //   ⚠ 必须清掉兜底计时器，否则它到点会二次调用 revealPoster（内部有守卫，
+      //     但留着会造成"日志出现兜底字样"的误导排障信号）。
+      if (msg.type === 'wb:stage' && msg.phase === 'L1' && item.isStreaming && wbNative) {
+        if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+        if (!posterFadingRef.current && posterVisibleRef.current) {
+          console.log('[Showcase] 四层 L1 起跑（流式：画面已可看）→ 立即揭开海报纸');
+          revealPoster();
+        }
+        return;
+      }
 
       // ★ 订阅确认（排障用：控制台确认引擎广播真的开了）
       if (msg.type === 'camera:subscribe:done') {
@@ -1128,15 +1252,36 @@ function ModelPreviewModal({
         if (!camPoseRef.current) {
           const m = msg as unknown as { camPos?: number[]; modelWorld?: number[] | null };
           if (Array.isArray(m.camPos) && m.camPos.length === 3 && m.camPos.every(Number.isFinite)) {
-            const t = (Array.isArray(m.modelWorld) && m.modelWorld.length >= 14)
-              ? [m.modelWorld[12], m.modelWorld[13], m.modelWorld[14]]
-              : [0, 0, 0];
-            if (t.every(Number.isFinite)) {
-              camPoseRef.current = {
-                position: [m.camPos[0], m.camPos[1], m.camPos[2]] as [number, number, number],
-                target: t as [number, number, number],
-              };
+            // ★★ 2026-10-06 加固（用户 encore 反馈「鼠标拖不动」）：轨道枢轴 target 优先用模型中心
+            //   （modelWorld 平移分量）；**缺失/退化时由相机位置反推一个非退化目标点**，
+            //   保证代理层 enable 必能接管（dist>0），消除「事件被吞却拖不动」的失灵。
+            //   原实现 modelWorld 缺失即令 t=[0,0,0]，若 camPos 与原点重合(dist=0)则 enable 拒接管 ⇒ 失灵。
+            const c = m.camPos;
+            let t: [number, number, number] = [0, 0, 0];
+            if (Array.isArray(m.modelWorld) && m.modelWorld.length >= 14
+                && m.modelWorld.slice(12, 15).every(Number.isFinite)) {
+              t = [m.modelWorld[12], m.modelWorld[13], m.modelWorld[14]] as [number, number, number];
+            } else {
+              const r = Math.hypot(c[0], c[1], c[2]);
+              if (r > 1e-6) {
+                t = [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5] as [number, number, number]; // 相机与原点中点 ⇒ dist=r/2>0
+              } else {
+                return; // camPos 也退化 ⇒ 无解，交回引擎原生（保持既有安全行为）
+              }
             }
+            // ★ 拒绝把退化机位当成轨道枢轴（position==target ⇒ 代理层轨道半径恒 0 ⇒ 拖/滚全失效）
+            const dist = Math.hypot(c[0] - t[0], c[1] - t[1], c[2] - t[2]);
+            if (!(dist > 1e-6)) return;
+            camPoseRef.current = {
+              position: [c[0], c[1], c[2]] as [number, number, number],
+              target: t as [number, number, number],
+            };
+            // ★★ 2026-10-06 决定性修复「交棒后鼠标点击/双击/拖拽/滚轮全失灵」：
+            //   上面填好了引擎权威机位，但 revealPoster 早已 return —— 它当时 camNow=null 调了
+            //   enable(null) ⇒ 内部 disable() 退让（pe=none），不会再回来第二次 enable ⇒
+            //   代理层永远不接管 ⇒ 事件落引擎原生（m08 链路不可靠）⇒ 用户侧"什么都没反应"。
+            //   引擎广播一到立即补 enable：enable 内部 `if(active) return` ⇒ 已接管不跳变、幂等安全。
+            camProxyRef.current?.enable(camPoseRef.current);
           }
         }
         return;

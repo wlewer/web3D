@@ -641,7 +641,7 @@
         <script src="./mods/m09-pick.js?_cb=20261004"></script>
         <script src="./mods/m10-renderer.js?_cb=20261004"></script>
         <script src="./mods/m11-xr.js?_cb=20261004"></script>
-        <script src="./mods/m12-entry.js?_cb=20261004"></script>
+        <script src="./mods/m12-entry.js?_cb=20261005a"></script>
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
              依赖 vendor-engine.js 暴露的 GSplatQuadRenderer 顶层 class。
              升级 bundle 后若四层渐进失效，先确认本行仍在且 m13-progressive.js 未被删除。 -->
@@ -662,7 +662,7 @@
              m22 在首次 GSplatQuadRenderer.update 时取一次 —— 顺序反了会取到空。
              策略文件自身不依赖任何 wb 模块（只依赖引擎的 getApplication / resource.centers），
              ?wbfx=<策略> 切换；不指定则 m22 用自己的随机置换（零回归）。 -->
-        <script src="./mods/m23-wb-strategies.js?_cb=20261002h"></script>
+        <script src="./mods/m23-wb-strategies.js?_cb=20261006a"></script>
         <script src="./mods/m22-wb-ordertex.js?_cb=20261002d"></script>
         <script src="./mods/m14-wb-reveal.js?_cb=20261002d"></script>
         <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
@@ -672,18 +672,18 @@
              __wbOrderTexRebuild（m22 提供）、__wbReveal.setProgress/auto（m14 提供）。
              面板文案一律英文（零中文硬要求），标签直接用策略英文名。
              升级 bundle 后若面板不出现，先确认本行仍在。 -->
-        <script src="./mods/m24-fx-panel.js?_cb=20261002a"></script>
+        <script src="./mods/m24-fx-panel.js?_cb=20261006a"></script>
         <script src="./mods/m25-fit.js?_cb=20261004"></script>
         <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
              必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
              uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
              升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
-        <script src="./mods/m15-wb-skeleton.js?_cb=20261002a"></script>
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261006b"></script>
         <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
              → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
              不依赖相机）+ 提升拉取并发（细化自动推进）。必须排在 m12-entry 之后。 -->
-        <script src="./mods/m16-wb-octree.js?_cb=20260930d"></script>
+        <script src="./mods/m16-wb-octree.js?_cb=20261006a"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
@@ -705,6 +705,12 @@
              打印与 demo 同款措辞的逐环节日志（L1 骨架 → L2 写实充实 25/50/75/90/100% → L3 纹理 → L4 接管）。
              只读探针，只在状态变化时打印，静默失败。 -->
         <script src="./mods/m21-wb-trace.js?_cb=20261001a"></script>
+        <!-- ★ 自研：H5 链手机端守卫（2026-10-05）。画质自适应此前只有 Capacitor 壳
+             （www/viewer.html）才有，手机浏览器直接访问 /showcase 走的是本页 ⇒ 治理整块缺席，
+             canvas 恒锁半档 540，而全档开关藏在 noui 隐藏的引擎 UI 里、用户点不到。
+             本模块补上：终态静置后升全画质 + 连续掉帧回落 + WebGL 上下文丢失恢复。
+             桌面与 Capacitor 壳自动让位（见模块内判定），不重复治理。 -->
+        <script src="./mods/m26-mobile-guard.js?_cb=20261005a"></script>
         <script>
             const { config, settings } = window.sse;
             const { poster } = config;

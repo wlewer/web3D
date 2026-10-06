@@ -457,6 +457,32 @@ const main = async (canvas, settingsJson, config) => {
             once: true
         });
     }
+    // ==================================================================
+    // ★★ 2026-10-05：交互即释放 hold（退让路径）
+    //   父页手势层在「机位退化/缺失」时会 disable() 退让 ⇒ 事件原样落回本 iframe ⇒
+    //   这里能收到。接管路径则由父页显式转发 wb:release-hold（见上面的 message 分支）。
+    //   两条路径都调 m15.releaseHold()（幂等），目的只有一个：用户一动手就不再干等 L1 灰微尘。
+    // ==================================================================
+    (function armHoldReleaseOnFirstInput() {
+        var done = false;
+        function fire() {
+            if (done) return;
+            done = true;
+            try {
+                if (window.__wbSkeleton && window.__wbSkeleton.releaseHold) window.__wbSkeleton.releaseHold();
+            } catch (e) { /* 静默 */ }
+            window.removeEventListener('pointerdown', fire, true);
+            window.removeEventListener('wheel', fire, true);
+            window.removeEventListener('touchstart', fire, true);
+            window.removeEventListener('keydown', fire, true);
+        }
+        window.addEventListener('pointerdown', fire, true);
+        window.addEventListener('wheel', fire, true);
+        window.addEventListener('touchstart', fire, true);
+        window.addEventListener('keydown', fire, true);
+        // 兜底：m18 自适应/自动播放路径下若用户始终不交互，也不该让 release 机制空转
+    })();
+
     // Create the viewer
     const viewer = new Viewer(global, gsplatLoad, skyboxLoad, collisionLoad);
     // ★ 上报：模型第一帧已渲染（启用 locklod 后 = 终态已就绪）。
@@ -884,6 +910,17 @@ const main = async (canvas, settingsJson, config) => {
         // ===== 心跳探测 =====
         if (msgType === 'ping') {
             window.parent.postMessage({ type: 'pong', version: 'viewer26-bridge-20260824' }, '*');
+            return;
+        }
+        // ===== ★ 2026-10-05：父页首次交互 ⇒ 提前释放 L1 hold =====
+        //   父页手势层（IframeCameraProxy）在接管状态下会 preventDefault，事件进不了本 iframe，
+        //   只能由它显式转发；退让状态下事件本来就在本 iframe 里 ⇒ 走下面的自监听。两条路径
+        //   都调 m15.releaseHold()（幂等），谁先到谁生效。
+        if (msgType === 'wb:release-hold') {
+            try {
+                var _ok = !!(window.__wbSkeleton && window.__wbSkeleton.releaseHold && window.__wbSkeleton.releaseHold());
+                window.parent.postMessage({ type: 'wb:release-hold', ok: _ok }, '*');
+            } catch (e) { /* m15 未安装：静默，不影响主流程 */ }
             return;
         }
         // ===== 截图 + 相机捕获（capture-thumbnail / save-camera）=====
@@ -1319,8 +1356,16 @@ const main = async (canvas, settingsJson, config) => {
         }
     });
     // 定时重发 viewer:ready，直到父页面订阅相机广播（解决父页面监听挂载晚于 iframe 加载的竞态）
+    // ★ 2026-10-05 手机端实测修复：停止条件此前**只认** _camBroadcast。而手机端 H5
+    //   （viewer.html）与多数嵌入场景根本不订阅相机广播 ⇒ 该标志永为 false ⇒
+    //   800ms 重发一路空转满 30s（≈37 次 postMessage + 父页面每条一记 console.log），
+    //   低端机上是实打实的主线程/跨帧通信开销，且把真实日志彻底淹没。
+    //   竞态本身只需「补发几次」即可覆盖（父页面监听器挂载通常 <1s），
+    //   故加次数上限 8 次（≈6.4s）：订阅到位立即停，未订阅也不再空转到 30s。
+    let _readyResendCount = 0;
     const _readyResendInterval = setInterval(() => {
-        if (_camBroadcast) {
+        _readyResendCount += 1;
+        if (_camBroadcast || _readyResendCount >= 8) {
             clearInterval(_readyResendInterval);
             return;
         }
