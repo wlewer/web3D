@@ -29,6 +29,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, statSync, readdirSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,6 +40,28 @@ const VIEWER_SRC = join(PROJECT_ROOT, 'backend', 'static', 'supersplat-viewer26'
 const MOBILE_WWW = join(PROJECT_ROOT, 'mobile-apps', 'capacitor-app', 'www');
 const OUTPUT_FILE = join(MOBILE_WWW, 'index.js');
 const VERSION_FILE = join(MOBILE_WWW, '.viewer-version');
+
+// ★★ 2026-10-05 新增：下游镜像目标（鸿蒙 rawfile/www）
+//
+// 【为什么必须管】鸿蒙侧 `entry/src/main/resources/rawfile/www/` 是 capacitor-app/www 的
+//   **整目录拷贝**（见 mobile-apps/harmonyos/sync-www.bat），由 LocalHttpServer 以
+//   http://localhost 提供给 Web 组件。也就是说**同一份 H5 在磁盘上有两处**，
+//   而本脚本此前只写 capacitor 一处 ⇒ 鸿蒙包跑的是上一次 xcopy 时的旧 bundle。
+//   本次实测：cap 的 index.js 2581146 B（含 m26 / 手机面板形态 / 4 新模板），
+//   har 的 2571370 B，全部新特性零命中 ⇒ 鸿蒙手机上"四层/模板面板/新模板"全都没有，
+//   且**没有任何报错**（页面照常加载），属于最难自查的那一类漂移。
+//
+// 【为什么不写进 MODS_ORDER 或另开脚本】那份"哪些文件要跟着走"的知识只能有一份。
+//   这里复用**已经生成好的产物**（index.js + .viewer-version）做镜像，而不是重新拼一遍，
+//   于是"生成"这件事永远只发生一次，镜像不可能与源端产生第二种算法。
+//
+// 【降级】目录不存在（未检出鸿蒙工程）就跳过，绝不因此中断同步。
+const MIRROR_TARGETS = [
+  {
+    tag: 'harmonyos',
+    dir: join(PROJECT_ROOT, 'mobile-apps', 'harmonyos', 'entry', 'src', 'main', 'resources', 'rawfile', 'www'),
+  },
+];
 
 // ★★ 2026-10-02 重写：MODS_ORDER 不再写死，改为**从源端 index.html 动态解析**。
 //
@@ -120,6 +143,15 @@ const REQUIRED_MOD_KEYS = [
   'm19-wb-path',
   'm22-wb-ordertex',
   'm23-wb-strategies',
+  // ★ 2026-10-04 补：特效面板本体。它不在渲染链上（只负责选模板），
+  //   一旦缺席的表现是"模型照常显示、但手机上找不到任何模板入口"——
+  //   既没有报错也不影响加载，属于最难自查的那一类缺失，必须纳入命中校验。
+  'm24-fx-panel',
+  // ★ 2026-10-05 补：m26（H5 链手机端守卫）。
+  //   它只活在「手机浏览器直接访问 /showcase」这条链上，缺席时 canvas 恒锁半档
+  //   （540×1169），而页面照常加载、四层照常走 ⇒ 表象是"手机端画质差"，
+  //   会被误判成设备性能问题，实际是治理模块没进包。
+  'm26-mobile-guard',
 ];
 
 // Mobile-only 文件保护列表（绝对不能被覆盖）
@@ -136,6 +168,55 @@ const PROTECTED_FILES = new Set([
   'spark-viewer.html',
   'mesh-viewer.html',
 ]);
+
+// ==================== 下游镜像（鸿蒙 rawfile/www） ====================
+
+/** 参与镜像的文件：只有"本脚本生成的产物"。mobile-only 文件由 harmonyos/sync-www.bat 的 xcopy 负责。 */
+const MIRROR_FILES = ['index.js', '.viewer-version'];
+
+function sha1(p) {
+  return createHash('sha1').update(readFileSync(p)).digest('hex');
+}
+
+/** 返回 [{tag, file, reason}]，空数组表示无漂移。目录不存在直接跳过。 */
+function checkMirrorDrift() {
+  const drifts = [];
+  for (const t of MIRROR_TARGETS) {
+    if (!existsSync(t.dir)) {
+      log(`↷ 镜像目标不存在，跳过：${relative(PROJECT_ROOT, t.dir)}`);
+      continue;
+    }
+    for (const f of MIRROR_FILES) {
+      const src = join(MOBILE_WWW, f);
+      const dst = join(t.dir, f);
+      if (!existsSync(src)) continue;
+      if (!existsSync(dst)) {
+        drifts.push({ tag: t.tag, file: f, reason: '镜像缺失（从未同步过）' });
+        continue;
+      }
+      if (statSync(dst).size === statSync(src).size && sha1(src) === sha1(dst)) continue;
+      drifts.push({ tag: t.tag, file: f, reason: '内容不一致（镜像落后于 capacitor 产物）' });
+    }
+  }
+  return drifts;
+}
+
+function syncMirrors() {
+  let copied = 0;
+  for (const t of MIRROR_TARGETS) {
+    if (!existsSync(t.dir)) continue;
+    for (const f of MIRROR_FILES) {
+      const src = join(MOBILE_WWW, f);
+      if (!existsSync(src)) continue;
+      const dst = join(t.dir, f);
+      if (existsSync(dst) && sha1(src) === sha1(dst) && statSync(dst).size === statSync(src).size) continue;
+      writeFileSync(dst, readFileSync(src));
+      copied++;
+      log(`  ↪ 镜像 ${t.tag}: ${f} (${(statSync(dst).size / 1024).toFixed(1)} KB)`);
+    }
+  }
+  return copied;
+}
 
 // ==================== 主逻辑 ====================
 
@@ -272,7 +353,16 @@ if (!FORCE && existsSync(VERSION_FILE)) {
   if (sameMtime && sameCount) {
     log('⚠️ 源 mods 无变化（src_max_mtime 与 mods_count 均一致），跳过；若要强制重跑请加 --force');
     if (!DRY_RUN) {
-      log('（未写入，版本未变）');
+      // ★ 源没变**不等于**下游没变：鸿蒙 rawfile/www 可能被别人 xcopy 覆盖成旧包，
+      //   或上次同步后新加了镜像目标。这里仍然校验+补齐镜像，
+      //   否则「源未变」会把已经漂移的下游永久冻在旧版。
+      const d = checkMirrorDrift();
+      if (d.length) {
+        log(`↪ 检测到 ${d.length} 处镜像漂移，自动补齐：`);
+        syncMirrors();
+      } else {
+        log('（未写入，版本未变；镜像一致）');
+      }
       process.exit(0);
     }
   } else if (!Number.isNaN(prevMaxMs)) {
@@ -299,6 +389,16 @@ if (DRY_RUN) {
   log('[DRY RUN] 将写入:');
   log(`  → ${relative(PROJECT_ROOT, OUTPUT_FILE)} (${(outputSize / 1024).toFixed(1)} KB)`);
   log(`  → ${relative(PROJECT_ROOT, VERSION_FILE)}`);
+  for (const t of MIRROR_TARGETS) {
+    if (existsSync(t.dir)) {
+      log(`  → 镜像 ${t.tag}: ${relative(PROJECT_ROOT, t.dir)}/{${MIRROR_FILES.join(', ')}}`);
+    }
+  }
+  const preDrift = checkMirrorDrift();
+  if (preDrift.length) {
+    log(`  ⚠️ 现状镜像漂移 ${preDrift.length} 处（本次将修正）：`);
+    for (const x of preDrift) log(`      - ${x.tag}/${x.file}: ${x.reason}`);
+  }
   process.exit(0);
 }
 
@@ -345,9 +445,34 @@ if (missingMods.length) {
 //   keepNames+mangle 的产物确实判红，对仅去空白的产物确实判绿。）
 const IDENT_SENTINELS = [
   {
+    // ★ 2026-10-04 新增：面板的**手机端形态**守卫。
+    //   锚点必须是"运行时真的加上这个 class"那一行，而**不能**只匹配 `wb-fx-pop-mob` 这个字符串
+    //   —— 第一次就是这么写的，结果阴性对照（把 add() 那行改成 if(false)）跑出来仍是绿：
+    //   因为 CSS 里那一大段 `@media{...#wb-fx-pop.wb-fx-pop-mob{...}}` 同样含有该字符串，
+    //   CSS 永远在 ⇒ 守卫永远绿 ⇒ 等于没写。**判据必须锚在"行为"上，不能锚在"名词"上**。
+    //   这个 class 承载着三件手机上必需的事：触摸目标放大到 ≥48px、标签常显（触屏没有 hover）、
+    //   弹层改贴底部的横向滑动条（19 个模板竖排会正好压住模型中心）。
+    //   若产物里没有它 ⇒ 手机端拿到的仍是桌面那套布局 ⇒ 面板在手机上"能开但没法用"。
+    re: /classList\.add\(\s*['"]wb-fx-pop-mob['"]\s*\)/,
+    why: 'm24-fx-panel.js 的手机端形态 class 缺失 ⇒ 面板在手机上沿用桌面布局：' +
+         '触摸目标不足 48px、标签依赖 hover 而触屏没有 hover、19 个模板竖排压住模型中心',
+  },
+  {
     re: /class\s+ShaderChunkMap\b/,
     why: 'm14-wb-reveal.js:473 用 `map.constructor.name !== "ShaderChunkMap"` 做守卫；' +
          '类名一旦被压缩 ⇒ 守卫短路 ⇒ reveal 注入链静默失效（不报错，只是四层渐进没了）',
+  },
+  {
+    // ★ 2026-10-05 新增：m26（H5 链手机端守卫）的**让位判定**守卫。
+    //   m26 补的是「手机浏览器直接访问 /showcase」这条链的画质治理（终态升全画质 /
+    //   掉帧回落 / 上下文恢复），而 Capacitor 壳 viewer.html 自带一整套治理（__wbPerfQ）。
+    //   m26 会随 index.html 一起被打进本 bundle，所以它**必须让位**；若这条判定丢失，
+    //   手机端就是两套治理并存：一个判定该升档、一个判定该降档 ⇒ 画质反复抖动。
+    //   ★ 同样只锚「运行时行为」（读取 __wbPerfQ 并短路），不锚注释里的名词。
+    //     注意压缩后空格会被去掉（__wbPerfQ||/viewer\.html），正则里的 \s* 必须允许 0 个。
+    re: /__wbPerfQ\s*\|\|\s*\/viewer/,
+    why: 'm26-mobile-guard.js 的「Capacitor 壳让位」判定缺失 ⇒ 手机端装了两套画质治理，' +
+         '互相拉扯导致画质反复升降（表现为画面周期性变糊/变清）',
   },
 ];
 for (const s of IDENT_SENTINELS) {
@@ -359,6 +484,24 @@ for (const s of IDENT_SENTINELS) {
   }
 }
 log('  ✓ 标识符守卫：关键类名未被改动（mangle 防护）');
+
+// 7.7 ★ 下游镜像同步 + 漂移守卫（鸿蒙 rawfile/www）
+//   写在**所有产物级判据之后**：先确认 capacitor 侧产物本身是对的，再把它复制出去。
+//   守卫的判据是**字节一致**（sha1 + size），不是"看起来像"——因为四层/面板/新模板
+//   缺失时页面照常加载，只会让人以为"鸿蒙机性能不够"。
+const mirrored = syncMirrors();
+const postDrift = checkMirrorDrift();
+if (postDrift.length) {
+  err('❌ 镜像写入后仍存在漂移：');
+  for (const x of postDrift) err(`   ${x.tag}/${x.file}: ${x.reason}`);
+  err('   目标目录可能被占用或只读，请检查后重跑。');
+  process.exit(1);
+}
+for (const t of MIRROR_TARGETS) {
+  if (existsSync(t.dir)) {
+    log(`  ✓ 镜像守卫：${t.tag} rawfile/www 与 capacitor 产物字节一致（${MIRROR_FILES.length} 文件，本次写入 ${mirrored}）`);
+  }
+}
 
 log('');
 if (hasExport && hasVersion) {

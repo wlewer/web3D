@@ -31,7 +31,19 @@
 - ★★★★ **bundle 压缩红线**：`m14-wb-reveal.js:473` 用 `map.constructor.name!=='ShaderChunkMap'`（**依赖类名文本**）⇒ mangle 后四层**静默失效不报错**。A/B/A：`0.350`→压缩 `off`→还原 `0.350`。⇒**只允许 `minifyWhitespace`+`charset:'utf8'`**（否则中文转义 `\uXXXX` 反而变大），**禁 identifiers/syntax**；3.13→2.43MB(-22.3%)。已加 `class ShaderChunkMap` 守卫（阴性对照已验）。
 - ★ 清 `www/index.js.map`（6.12MB，行号错位＝指错行的误导且进 APK/IPA）。
 - 相机/海报优先级：URL > 后端 snapshot > SQLite > localStorage。`#loadPoster` 是自研封面（引擎原生 `#poster` 被 !important 隐藏）。runtime：`__wbPerfQ`、`__wbBundleMods`、`__wbDiag`。
-- 取证脚本（**一律 managed node**，Playwright 起 http server，**禁 file://**）：`_check-viewer-syntax.mjs`（内联 JS 语法兜底）/ `_verify-poster-l0.mjs` / `_verify-mobile-path.mjs` / `_verify-mobile-guard.mjs`（**含阴性对照**，A 关模块维持 540，D 组真实 `loseContext()`）/ `_probe-perfmode.mjs` / `_bench-mobile.mjs`（分全画质1080/半档540/非预期）。
+- 取证脚本（**一律 managed node**，Playwright 起 http server，**禁 file://**）：`_check-viewer-syntax.mjs`（内联 JS 语法兜底）/ `_verify-poster-l0.mjs` / `_verify-mobile-path.mjs` / `_verify-mobile-guard.mjs`（**含阴性对照**，A 关模块维持 540，D 组真实 `loseContext()`）/ `_probe-perfmode.mjs` / `_bench-mobile.mjs`（分全画质1080/半档540/非预期）/ **`_verify-fx-mobile.mjs`**（fx 面板与 19 模板全链路：渲染路径/形态/触控/像素/终态/`?wbperf=full` 1080）。
+- ★★★★ **UI 浮层在手机端必须按 coarse pointer 分叉形态，且 pop 要挂 body**：① 触屏**没有 hover** ⇒ 靠 `:hover` 的标签/气泡要么常显、要么 `display:none`（tap 还会让 `:hover` **粘住**，气泡长期挂屏中间）；② 触摸目标 ≥48（Apple HIG 44）；③ 竖排长列表贴底部会压模型中心 ⇒ 改 `grid-auto-flow:column` **2 行 × N 列横向滑**；④ **pop 留在带 `transform` 的父节点里，`position:fixed` 会退化成相对父节点定位**（CSS 规范 containing block）⇒ 手机端必须 append 到 body；⑤ 换父节点会让 `parent.querySelectorAll` 类判据全部 0 命中（高亮失效/点中即关），**所有查找与"点击在外"判定都要改成含 pop**。媒体查询选择器必须写 `#id.class` 才压得过 `#id`。
+- ★★★★ **判据必须锚"行为"不能锚"名词"**：sync 守卫曾写 `re: /wb-fx-pop-mob/`，而 CSS 里同名选择器**永远在** ⇒ 阴性对照（删掉 `classList.add`）照样绿。改锚运行时 `classList.add\(\s*['"]wb-fx-pop-mob['"]\s*\)` 后 A/B/A 才红→绿。
+- ★★★★ **手机端判"有演出"别踩 m15 阶段 hold**：L1 有 `l1≈1330ms` 的"骨架先立住"（软渲染 ~10FPS 拉到 ~3.2s），此段 `revealK` **恒等于** skelK(35%) 本来就不涨；且 `replay()` 在 click 里同步归零水位而 `__wbPhase.phase` 每帧才回写 ⇒ 同帧采样必然是"水位已归零 + 旧相位"。⇒ 判据只认 `revealK ≤ 36%`（起点）+ 数秒后真上涨。**画质治理 `?wbperf=full` 也要等 `reachedTerminal()`（连 full 档都不例外，先 `phase==='L4'` 再断言 1080）；底距类断言要留 `env(safe-area-inset-bottom)` 余量**（真机比 headless 多 ~34px）。
+
+## 1.5 手机端 H5 链（浏览器直访 `/showcase`，2026-10-05）
+- 链路：`/showcase` → iframe `/app/supersplat-viewer26/index.html?content=&noui=true&webgl=1&wb=1`（3DGS 族默认选 iframe；`wb=1` 是四层/m23/m24 总开关）。
+- ★★★★ **两条链治理不通用**：`__wbPerfQ` 只活在 Capacitor 壳 `viewer.html` ⇒ H5 链原先零治理、canvas 恒锁半档 540（全档 1080 的开关藏在 `noui` 隐藏的引擎 UI 里，用户点不到）。已补 `mods/m26-mobile-guard.js`（终态静置升全画质／连续 2 次 FPS<阈值回落／上下文丢失恢复），**在壳内必须让位**（`window.__wbPerfQ || /viewer\.html/`），否则双治理互拉 ⇒ 画质周期抖动。取证替身阈值 `window.__WB_MOBILE_GUARD_MIN_FPS`（软渲染 ~10FPS 会"正确地"触发回落，别当 bug）。
+- ★★★★ `IframeCameraProxy` 手势层（`pe:auto` + `clip-path polygon(evenodd,…)`）给 m24 面板挖洞：**洞外归手势层（相机可拖）／洞内穿透 iframe（面板可点）**。判据必须成对出现，单判"某点被手势层拦"是假红。
+- ★★★★★ **读 WebGL canvas 像素必须走 `page.screenshot` 合成结果**；页内 `drawImage`+`getImageData` 恒全 0（无 `preserveDrawingBuffer`）。截图 buffer 解码回页面即可（禁拿 PNG 字节做 diff——那是比压缩字节）。
+- ★★★★ iframe 的 src 会被父页异步重写 ⇒ 文档重建 ⇒ 旧 frame 句柄 evaluate 读到空对象（时有时无）⇒ 关键节点 `refind()` 重取句柄，并等**字段就绪**（如 `__wbDiag.deviceType`）而非等对象存在。
+- 判"按钮可见"必须带 `rect.width>8 && height>8`（弹层收起时 rect 全 0 仍满足 left>=0）；判"回落"阈值要对准真实档位（半档长边 1036 / 全档 2072，取 1400）。
+- 取证脚本 `scripts/_verify-mobile-h5.mjs`（55 项：iPhone 视口 + 真触摸 tap/拖拽 + 洞内外 + m26 升降档含阴性对照）。
 
 ## 2. 手机端（2026-10-03 G 段深化，逐日细节见 `2026-10-03.md`）
 - ★★★★ **#poster 透明墙 = 此前手机端根本无法用手指操作模型**（本轮最严重）：引擎原生 `#poster` 全屏平铺（`display:block/opacity:1/pointer-events:auto`）压在 canvas 上，触摸 `target` 全是它 ⇒ 相机控制器零事件。**取证用 `elementsFromPoint` 看命中栈，别猜**（`#loadPoster` 已 hidden 极易误认）。已修（`?wbposter=0` 可退 + MutationObserver 兜底），`__wbPerfQ.posterGuard`；阴性对照：关掉后 centerHit 立刻回 poster。

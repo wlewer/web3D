@@ -2,6 +2,8 @@
 <html lang="en">
     <head>
         <title>SuperSplat Viewer</title>
+        <!-- ★ 抑制 favicon.ico 404（手机端每次打开都报一条 Failed to load resource，污染日志） -->
+        <link rel="icon" href="data:,">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
@@ -1286,9 +1288,16 @@
               }
               if (posterSrc) {
                 if (posterImg) {
-                  posterImg.src = posterSrc;
-                  posterImg.style.display = 'block';
                   posterImg.onerror = function() { this.style.display = 'none'; };
+                  // ★ 2026-10-06 占位图判定（真机反馈「海报又糊又久」）：画廊 URL 传来的
+                  //   缩略图可能是 <256px 的占位 PNG（1~4KB），object-fit:cover 拉满全屏
+                  //   只会糊成一块色斑。⇒ 小图不显示，回落到深色渐变 + 模型名 + 进度条。
+                  //   真海报（用户拍照保存 / 后端高清缩略图）尺寸大，不受影响。
+                  posterImg.onload = function() {
+                    if (this.naturalWidth && this.naturalWidth < 256) { this.style.display = 'none'; return; }
+                    this.style.display = 'block';
+                  };
+                  posterImg.src = posterSrc;
                 }
                 posterEl.classList.remove('hidden');
                 if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';

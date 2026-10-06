@@ -35,13 +35,18 @@ const server = http.createServer(async (req, res) => {
     const info = await stat(filePath).catch(() => null);
     if (!info || !info.isFile()) { res.writeHead(404); res.end('Not found'); return; }
     const body = await readFile(filePath);
+    // ★ 2026-10-06 缓存分流（真机实测反馈修复）：模型/纹理类资源内容不可变（更新=换文件），
+    //   放行长缓存 —— 此前全局 no-cache 导致手机浏览器「退出再进」每次全量重下
+    //   webp/sog（6MB~140MB），表现为加载遮罩长时间盖着、二次进入仍黑屏干等。
+    //   HTML/JS/CSS/JSON 保持 no-cache，保住「改代码页面不会旧」的开发期防伪故障特性。
+    const ext = extname(filePath).toLowerCase();
+    const immutableRes = new Set(['.webp', '.sog', '.spz', '.splat', '.ply', '.glb', '.gltf',
+      '.stl', '.obj', '.png', '.jpg', '.jpeg', '.ktx2', '.basis', '.bin']);
     res.writeHead(200, {
-      'Content-Type': MIME[extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Length': body.length,
       'Access-Control-Allow-Origin': '*',
-      // ★ 开发期静态服务器：禁用缓存，避免浏览器端着旧版 index.html/JS（无 ?v 戳的文件）
-      //   导致「改了代码但页面还是旧的错误状态、看起来没加载出来」的伪故障。
-      'Cache-Control': 'no-cache',
+      'Cache-Control': immutableRes.has(ext) ? 'public, max-age=604800, immutable' : 'no-cache',
     });
     res.end(body);
   } catch (e) {

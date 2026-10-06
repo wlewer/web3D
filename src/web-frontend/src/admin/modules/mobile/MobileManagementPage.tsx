@@ -301,6 +301,12 @@ export const MobileManagementPage: React.FC = () => {
    *
    * 参数对齐 PC 后台：ministats=true（去掉旧的 noui/noanim/webgl）
    * 新增：frame 命令自动居中镜头（与 ModelPreviewModal 对齐）
+   *
+   * ★★ 2026-10-05 补 wb=1 / webgl=1（此前后台手机预览**看不到**四层与模板面板）：
+   *   viewer26 入口只有 ?wb=1（或 localStorage wb:m14='1'）才打开 m14 四层 + m24 特效面板，
+   *   且默认渲染路径一旦被 navigator.gpu 影响就可能掉进 WGSL ⇒ m13~m18 的 GLSL 注入零接管。
+   *   这里显式写死，让后台预览**与用户实际看到的手机端观感一致**（否则预览只会显示原生长出的
+   *   大光斑 + 无渐进，运维会误判"模型在手机上坏了"）。
    */
   const { base: viewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
   const previewSrc = useMemo(() => {
@@ -316,6 +322,8 @@ export const MobileManagementPage: React.FC = () => {
     const params = new URLSearchParams({
       content,
       ministats: 'true',
+      wb: '1',        // 四层渐进 + m24 模板面板总开关（对齐用户端 showcase 观感）
+      webgl: '1',     // 显式锁 WebGL：navigator.gpu 存在也不掉 WGSL（GLSL 注入才接管）
     });
     return `${base}?${params.toString()}`;
   }, [previewTarget, viewerBase]);
