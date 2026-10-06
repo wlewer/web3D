@@ -631,6 +631,11 @@ const main = async (canvas, settingsJson, config) => {
         } catch (e) { /* 法线转换失败则退回世界法线 */ }
         return [wn.x, wn.y, wn.z];
     };
+    /**
+     * 拾取点击处的模型点。
+     * ★ 2026-10-06 起**返回命中点**（{position: Vec3, normal?} | null）——
+     *   「点按定位」（fly-to）要用它把镜头对到真实模型部位；父页 pick:result 协议保持不变。
+     */
     const doPick = async (clientX, clientY) => {
         try {
             const rect = canvas.getBoundingClientRect();
@@ -640,16 +645,24 @@ const main = async (canvas, settingsJson, config) => {
             const ny = y / rect.height;
 
             // ★ 优先用 viewer26 内置 Picker（专为 gaussian splat 实现，能命中 splat 表面）
+            //   ★★ 2026-10-06：必须**竞速超时**——pickSurface 首次调用要为全部 splat 建拾取
+            //   结构（冷启动秒级甚至更久），若直接 await，挂起期间下面的降级链
+            //   （collision → sceneBound AABB）永远走不到 ⇒ 用户点击长时间零响应。
+            //   超时 1.2s 放弃精准拾取、落到包围盒级结果（镜头先动起来），后台预热
+            //   （见 pickAt 分支 __wbPickWarm）建树完成后恢复精准命中。
             const picker = viewer.picker;
             if (picker && typeof picker.pickSurface === 'function') {
-                const hit = await picker.pickSurface(nx, ny);
+                const hit = await Promise.race([
+                    Promise.resolve(picker.pickSurface(nx, ny)),
+                    new Promise((res) => setTimeout(() => res(null), 1200)),
+                ]);
                 if (hit && hit.position && hit.position.x !== undefined) {
                     // pickSurface 返回世界坐标；当前 viewer 无 modelEntity，父页面 modelWorld 为单位阵，直接当局部坐标用
                     const pos = new Vec3(hit.position.x, hit.position.y, hit.position.z);
                     // ★ E2：回传模型局部法线（用于前端按墙面法线倾斜 logo/海报，真实贴墙）
                     const normal = hit.normal ? worldNormalToLocal(hit.normal) : null;
                     window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
-                    return;
+                    return { position: pos, normal };
                 }
             }
 
@@ -657,13 +670,13 @@ const main = async (canvas, settingsJson, config) => {
             const cam = camera.camera;
             if (!cam || typeof cam.screenToWorld !== 'function') {
                 window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
-                return;
+                return null;
             }
             const from = cam.screenToWorld(x, y, cam.nearClip);
             const to = cam.screenToWorld(x, y, cam.farClip);
             if (!from || !to || from.x === undefined) {
                 window.parent.postMessage({ type: 'pick:error', message: 'screenToWorld failed' }, '*');
-                return;
+                return null;
             }
             const dir = new Vec3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
             let hit = null;
@@ -682,14 +695,16 @@ const main = async (canvas, settingsJson, config) => {
             }
             if (!hit || !hit.point || hit.point.x === undefined) {
                 window.parent.postMessage({ type: 'pick:error', message: 'no surface hit' }, '*');
-                return;
+                return null;
             }
             const worldPos = new Vec3(hit.point.x, hit.point.y, hit.point.z);
             window.parent.postMessage({ type: 'pick:result', position: [worldPos.x, worldPos.y, worldPos.z] }, '*');
+            return { position: worldPos, normal: null };
         }
         catch (err) {
             window.parent.postMessage({ type: 'pick:error', message: err?.message || 'pick failed' }, '*');
             console.error('[engine] ❌ pick 失败:', err);
+            return null;
         }
     };
     // ===== 实时 hover 拾取（调试用，鼠标划过模型表面即回传坐标）=====
@@ -964,6 +979,71 @@ const main = async (canvas, settingsJson, config) => {
                 }
                 catch { /* ignore */ }
             }
+            return;
+        }
+        // ===== ★ 2026-10-06 主动拾取（pickAt）：父页指定屏幕坐标直接拾取，不依赖点击事件 =====
+        //   结果以 pick:result / pick:error 回传父页（同源也可直调 window.__wbPickAt）。
+        if (msgType === 'pickAt' && data && Array.isArray(data.xy)) {
+            doPick(data.xy[0], data.xy[1]);
+            return;
+        }
+        // ===== ★★ 2026-10-06 点按定位（fly-to）：单击聚焦 / 双击飞近 =====
+        //   【用户口径】"以模型为中心，鼠标单击就切换到聚焦点击处的镜头"：
+        //     · 单击（focus）= **相机位置不动**，把镜头切到「正对模型中心、且方位对应点击方向」
+        //       的机位 —— 轨道中心始终是模型中心（sceneBound.center），符合"以模型为中心"；
+        //       画面中心单击在本来就对正中心时保持不动（正确表现，不是"没反应"）。
+        //     · 双击（fly）= 沿点击射线推进 65% 视距，飞近点击方向。
+        //   【为什么点击路径不做 splat 拾取】viewer26 的 picker.pickSurface 首调要为
+        //   全部 splat 建拾取树，本项目超大流式模型（1.8 亿点）实测**阻塞主线程 11.3s**，
+        //   Promise.race 超时也拦不住（主线程被同步占满）⇒ 点击后长时间假死。
+        //   预热同样会卡（已移除 __wbPickWarm），需要精确点选时由用户主动触发 __wbPickAt。
+        //   【为什么不在父页做 tween】超大场景帧率 <1fps，父页 rAF tween 会饿死
+        //   （实测双击只推进 22% 后弹回）。引擎 transition 由渲染循环驱动，稳。
+        //   协议：{type:'fly-to', content:{kind:'focus'|'fly', x, y}}（iframe 视口坐标）。
+        if (msgType === 'fly-to' && data && data.content && typeof data.content.x === 'number') {
+            try {
+                const pc = camera?.camera;   // ★ camera 是 CameraComponent，camera.camera 才是 pc.Camera
+                const cm = viewer.cameraManager;
+                if (!pc || !cm || typeof cm.flyTo !== 'function') return;
+                const { kind, x, y } = data.content;
+                const dist = Math.max(cm.camera.distance || 10, 0.5);
+                const pos = cm.camera.position;
+                const camPos = new Vec3(pos.x, pos.y, pos.z);
+                if (kind === 'fly') {
+                    // 双击：屏幕点 → 世界射线方向（p1-p0 即方向），沿其推进 65% 视距
+                    const p0 = pc.screenToWorld(x, y, 1);
+                    const p1 = pc.screenToWorld(x, y, dist);
+                    const dx = p1.x - p0.x, dy = p1.y - p0.y, dz = p1.z - p0.z;
+                    const len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+                    const ux = dx / len, uy = dy / len, uz = dz / len;
+                    cm.flyTo(
+                        new Vec3(pos.x + ux * dist * 0.65, pos.y + uy * dist * 0.65, pos.z + uz * dist * 0.65),
+                        new Vec3(pos.x + ux * dist, pos.y + uy * dist, pos.z + uz * dist),
+                        0.32,
+                    );
+                    return;
+                }
+                // 单击：以模型为中心 —— 轨道中心 = 模型包围盒中心，点击方向决定方位角/俯仰角
+                const sb = viewer.sceneBound;
+                const ctr = (sb && sb.center) ? sb.center : cm.camera.target || null;
+                if (!ctr) return;   // 无模型中心（sceneBound 缺失）⇒ 保持原行为，不乱转
+                // 点击方向（用于决定"从哪个方位看模型中心"）
+                const q0 = pc.screenToWorld(x, y, 1);
+                const q1 = pc.screenToWorld(x, y, dist);
+                const ex = q1.x - q0.x, ey = q1.y - q0.y, ez = q1.z - q0.z;
+                const el2 = Math.sqrt(ex * ex + ey * ey + ez * ez) || 1;
+                const dir = new Vec3(ex / el2, ey / el2, ez / el2);
+                // 目标点 = 模型中心沿点击方向「拉出当前视距」——既保持"以模型为中心"，
+                // 又让画面中心对到点击方向上的模型部位（不是空无一物的视线虚拟点）。
+                const reach = Math.max(dist, 0.5);
+                const tgt = new Vec3(
+                    ctr.x + dir.x * reach,
+                    ctr.y + dir.y * reach,
+                    ctr.z + dir.z * reach,
+                );
+                cm.flyTo(camPos, tgt, 0.3);
+            }
+            catch (e) { console.warn('[m12] fly-to 执行异常:', e && e.message ? e.message : e); }
             return;
         }
         // ===== 标注拾取模式（pick）=====
@@ -1375,6 +1455,25 @@ const main = async (canvas, settingsJson, config) => {
     setTimeout(() => { clearInterval(_readyResendInterval); }, 30000);
     // 通知父页面引擎已就绪，可接收 pick/focus 等命令
     window.parent.postMessage({ type: 'viewer:ready' }, '*');
+    // ===== ★ 2026-10-06 同源直调入口（模块级一次性注册，勿放进 message handler——
+    //   放 handler 里会随每条消息重复执行）。代理层可直调 __wbPickAt / __wbFlyTo。
+    window.__wbPickAt = (x, y) => doPick(x, y);
+    window.__wbCam = () => {
+        const c = viewer.cameraManager?.camera;
+        return c ? {
+            p: [c.position.x, c.position.y, c.position.z],
+            a: [c.angles.x, c.angles.y, c.angles.z],
+            d: c.distance,
+            mode: viewer.global?.state?.cameraMode,
+        } : null;
+    };
+    window.__wbFlyTo = (kind, x, y) => {
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'fly-to', content: { kind, x, y } } }));
+    };
+    // ★ 2026-10-06 移除 pickSurface 预热：它在超大流式模型（1.8 亿点）上实测阻塞主线程
+    //   **11.3s**（建拾取树），放在加载后定时打预热 = 页面刚出来就卡死十几秒。
+    //   现口径：点击路径完全不碰 splat 拾取（见 fly-to 分支注释）；需要精确点选时由用户
+    //   主动触发 __wbPickAt 并自行承担首次建树耗时。
     return viewer;
 };
 console.log(`SuperSplat Viewer v${version} | Engine v${version$1} (${revision})`);

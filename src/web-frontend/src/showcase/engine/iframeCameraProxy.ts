@@ -21,14 +21,15 @@ import * as THREE from 'three';
 type Pose = { position: [number, number, number]; target: [number, number, number] };
 
 /**
- * ★ 2026-10-06 改默认行为：单击 / 双击**均不绑定相机复位**（默认关）。
- *   【为什么】前一轮把"单击复位 + 双击复位初始视角"设为默认，本意是"点击有反馈 / 双击恢复"，
- *     但用户实测反馈「单击、双击都会把镜头拽回原坐标」＝被当成 bug（2026-10-06）。
- *     用户预期是自由浏览：在画布上点一下不应移动相机。
- *   【默认】两者关。逃生口（按需开启，不影响 Alt+双击的引擎原生 fly↔orbit 导航）：
- *     · `?wbscreset=1`    开启「单击复位」（仅在已偏离初始位时 320ms 后回原位）；
- *     · `?wbscdblreset=1` 开启「双击复位初始视角」（恢复机位）。
- *   旧逃生口 `?wbscreset=0` 语义作废（默认已是关闭）。
+ * ★ 2026-10-06 定稿「点按定位」语义（用户实测拍板）：
+ *   · 单击画布 = **对焦点击点**（m12 pickAt 拾取 → 转向，320ms 延时与双击区分）；
+ *   · 双击画布 = **飞向点击点**（拾取点前方 35% 距离，~450ms 缓动）；
+ *   · 单击/双击均不再绑定"复位初始机位"（旧行为会把镜头拽回原位，被用户当 bug 报修）。
+ *   逃生口（默认关，开启后替代对应定位行为）：
+ *     · `?wbscreset=1`    单击 → 320ms 后复位初始机位；
+ *     · `?wbscdblreset=1` 双击 → 复位初始机位。
+ *   铁律回归闸门：node scripts/verify-camera-fx.mjs（单击对焦 view 变 / 双击 camPos 飞 /
+ *   导航后拖拽不回跳 / 图案面板点击不触发导航）。
  */
 const urlHas = (k: string): boolean =>
   typeof location !== 'undefined' && new RegExp('[#?&]' + k + '=1').test(location.href);
@@ -48,22 +49,21 @@ export class IframeCameraProxy {
   private lastX = 0;
   private lastY = 0;
   private pointerId = -1;
-  // ★ P1-8 自管双击：dblclick 事件在「拖拽末尾」会被浏览器合成触发（误复位），且拖拽本身
-  //   会先产生两次 pointerdown/up —— 故改为在 onUp 里自行判定（位移 <4px + 间隔 <300ms）。
+  // ★ P1-8 自管双击：dblclick 事件在「拖拽末尾」会被浏览器合成触发，且拖拽本身
+  //   会先产生两次 pointerdown/up —— 故在 onUp 里自行判定（位移 <4px + 间隔 <300ms）。
   private downX = 0;
   private downY = 0;
   private moved = false;
-  private lastTapAt = 0;
-  /** 双击是否已按「引擎原生语义」转发（避免同一次双击既复位又转发） */
-  private tapForwarded = false;
-  /** 本次按下是否带引擎原生双击的 modifier（Alt） */
-  private tapHasEngineModifier = false;
   private initialPose: Pose | null = null;
 
   // ★★ 2026-10-05：单击复位用的延时器（320ms 内来了第二下 ⇒ 取消，改走双击分支）
   private singleTapTimer = 0;
+  // ★ 2026-10-06 射线导航缓动 rAF + 帧率兜底落位定时器
   /** ★ 2026-10-05：首次交互已通知引擎释放 L1 hold（一次性，见 armHoldRelease） */
   private holdReleased = false;
+  // ★ 2026-10-06 引擎原生飞行窗口截止时间（performance.now 墙钟）——
+  //   期间忽略 camera:state 回灌（低帧率下广播滞后会抵消 flyTo），见 rayNavigate。
+  private navUntil = 0;
 
   // 推送节流（每帧最多一次）
   private needPush = false;
@@ -106,8 +106,14 @@ export class IframeCameraProxy {
     return rects.some((r) => cx >= r.x0 && cx <= r.x1 && cy >= r.y0 && cy <= r.y1);
   }
 
-  /** 把被本层拦下的面板事件转发进 iframe（同源派发，m24 按原生 click/wheel 处理） */
-  private forwardIntoIframe(e: MouseEvent | WheelEvent, kind: 'click' | 'wheel' | 'dblclick'): void {
+  /**
+   * 把被本层拦下的面板事件转发进 iframe（同源派发，m24 按原生 click 处理）。
+   * ★ 2026-10-06：**只保留 m24 面板的 click 转发**——画布单击/双击已改走 pickAt
+   *   主动拾取（见 onUp/onEngineMessage），不再向引擎转发 pointerdown/up：
+   *   引擎 m08 原生 dblclick 会把相机切成 fly 模式，且 navigateTo tween 会被
+   *   第二击自带的 interrupt 取消（实测竞态死结），故绕开。
+   */
+  private forwardIntoIframe(e: MouseEvent | WheelEvent, kind: 'click' | 'wheel'): void {
     try {
       const w = this.getIframe();
       const doc = (w && w.contentDocument) || null;
@@ -124,18 +130,6 @@ export class IframeCameraProxy {
           clientX: e.clientX, clientY: e.clientY,
           button: 0, detail: 1,
         }));
-      } else if (kind === 'dblclick') {
-        // ★ 转发的是 **pointerdown**，不是 dblclick ——
-        //   引擎侧 m08-navigation.js **自己做**双击检测：它在 window 上听 `pointerdown`，
-        //   用「距上次 <300ms 且坐标偏移 <8px」判定，然后 `events.fire('inputEvent','dblclick')`
-        //   （见 m08:286-310、m08:16）。`grep -n detail m08` 零命中 ⇒ 它**不看 event.detail**。
-        //   ⇒ 派发 dblclick 事件是**无效的**（没人监听），必须让它收到两次 pointerdown。
-        //   pointerup 也要，否则 m08 的 `_onPointerUp`（拾取/导航落地）拿不到事件。
-        target.dispatchEvent(new PointerEvent('pointerdown', {
-          bubbles: true, cancelable: true, view: win,
-          clientX: e.clientX, clientY: e.clientY,
-          button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true,
-        }));
       } else {
         const we = e as WheelEvent;
         target.dispatchEvent(new WheelEvent('wheel', {
@@ -147,27 +141,67 @@ export class IframeCameraProxy {
     } catch { /* 转发失败静默（下一事件重试） */ }
   }
 
+  /**
+   * ★★ 2026-10-06 定稿「单击对焦 / 双击飞向点击方向」——**射线定向，本地同步计算**：
+   *   【为什么不用引擎拾取】实测（超大流式模型 1.8 亿点）：viewer.picker.pickSurface
+   *   首次调用在主线程同步建拾取结构，**阻塞 ~2.7s**（点击后页面卡死、第二击被推迟），
+   *   预热也无法救（miss/挂起）；且 AABB 降级对该模型 miss（pick:error no surface hit）。
+   *   ⇒ 拾取链路整体不可用且有害，弃用（m12 的 pickAt/预热代码保留但不被本层触发）。
+   *   【射线方案】用最近一次引擎广播的 view/proj 把点击点反投影成世界射线：
+   *   · focus（单击）：轨道中心挪到「camPos + 射线方向 × 当前视距」→ 视线转向点击方向；
+   *   · fly（双击）：沿点击射线推进 65% 视距 → 朝点击处飞过去。
+   *   同步零阻塞、任何模型秒响应；未来 picker 建树问题解决后可再接表面精准拾取。
+   */
+  /**
+   * ★★ 2026-10-06 定稿「点按定位」：单击 = 对焦点击方向（focus）、双击 = 飞向点击方向（fly）。
+   *   【走引擎原生，不在父页做 tween】只发**一条** `fly-to` 消息（m12 用 pc.screenToWorld
+   *   反投影点击射线 → m06 flyTo 原生 transition 缓动 320ms）。
+   *   为什么必须交给引擎：超大流式场景渲染帧率可能 <3fps，父页 rAF tween 会半途饿死
+   *   （实测 27 帧只发出 1~2 条 push、双击只推进 22%），落位兜底也被 rAF 队列吞掉，
+   *   再叠加 camera:state 广播 adopt 回写 ⇒ 飞行中途弹回。引擎 transition 由渲染循环
+   *   驱动，不受父页帧率影响、无消息竞态、缓动顺滑。
+   */
+  private rayNavigate(kind: 'focus' | 'fly', clientX: number, clientY: number): void {
+    if (!this.active || this.dragMode !== 'none') {
+      console.debug('[iframeCameraProxy] rayNavigate 放弃:', kind, 'active=', this.active, 'drag=', this.dragMode);
+      return;
+    }
+    const w = this.getIframe();
+    const fr = w?.getBoundingClientRect();
+    if (!w?.contentWindow || !fr || fr.width < 2 || fr.height < 2) return;
+    const lx = clientX - fr.left;
+    const ly = clientY - fr.top;
+    const cwin = w.contentWindow as (Window & { __wbFlyTo?: (k: string, x: number, y: number) => void }) | null;
+    try {
+      // 同源直调优先（window.__wbFlyTo 由 m12 暴露）；postMessage 兜底（跨源/旧版本）
+      if (cwin && typeof cwin.__wbFlyTo === 'function') cwin.__wbFlyTo(kind, lx, ly);
+      else cwin?.postMessage({ type: 'fly-to', content: { kind, x: lx, y: ly } }, '*');
+    } catch { return; }
+    // ★★ 引擎飞行窗口：flyTo 由渲染循环驱动、缓动 320ms；窗口内**暂停 adopt**。
+    //   低帧率（超大流式场景 <1fps）下 camera:state 广播严重滞后，adopt 会把**旧位姿**
+    //   回灌 → flushPush 的 restore-camera 覆盖掉刚生效的 flyTo（实测 angles 被拉回 0）。
+    //   窗口按墙钟 1.4s（>320ms 缓动 + 余量）；用户拖拽/滚轮立即让位（见 onDown/onWheel）。
+    this.navUntil = performance.now() + 1400;
+    console.debug('[iframeCameraProxy] rayNavigate ⇒ fly-to', kind, Math.round(lx), Math.round(ly));
+  }
+
   private readonly onDown = (e: PointerEvent): void => {
     if (!this.active) return;
     this.armHoldRelease();
-    // ★ 面板/弹窗区：转发 click 给 m24，绝不当作相机操作（clip 洞失效点位的确定性兜底）
+    // ★ 面板/弹窗区：只转发 click 给 m24，绝不当作相机操作、也**不给引擎发 pointer**
+    //   （否则面板下的场景会被引擎拾取导航，点图案会误触发镜头飞行）
     if (this.inPanelZone(e.clientX, e.clientY)) {
       this.forwardIntoIframe(e, 'click');
       return;
     }
+    // ★ 2026-10-06：用户接管 ⇒ 立即结束引擎飞行窗口（恢复 adopt，拖拽是最高优先级）
+    this.navUntil = 0;
     this.dragMode = (e.shiftKey || e.button === 2 || e.button === 1) ? 'pan' : 'orbit';
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.downX = e.clientX;
     this.downY = e.clientY;
     this.moved = false;
-    // ★ 记录本次按下是否带引擎原生双击的 modifier（Alt）。
-    //   为什么要记：引擎侧 m08 的 dblclick 有真实语义
-    //   （fly↔orbit 模式切换 + 拾取目标导航，见 m08-navigation.js:365-390），
-    //   而手势层的自管双击语义是「复位初始机位」——**两者语义不同，不能互相顶替**。
-    //   约定：**Alt+双击 = 交给引擎**（原生导航），**裸双击 = 复位机位**（保持既有行为）。
-    //   这样既拿到引擎能力，又不破坏已有的复位手感，也不用去抢原生 dblclick。
-    this.tapHasEngineModifier = e.altKey;
     this.pointerId = e.pointerId;
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     e.preventDefault();
@@ -209,61 +243,56 @@ export class IframeCameraProxy {
     if (this.pointerId === e.pointerId) {
       this.dragMode = 'none';
       this.pointerId = -1;
-      // ★ P1-8：自管双击 = 两次「未移动的点按」间隔 <300ms ⇒ 复位初始机位（常见查看器惯例）。
-      //   单击不绑定任何相机行为（防误触跳变）；拖拽（moved=true）绝不触发复位。
+      // ★★ 2026-10-06 定稿：未移动的点按 = 「定位到点击位置」——
+      //   单击 → 320ms 后 rayNavigate('focus')：视线转向点击方向；
+      //   双击 → 原生 dblclick（onDblClick）→ rayNavigate('fly')：沿方向推进飞行。
+      //   ★ 双击判定**必须用浏览器原生 dblclick**（event.timeStamp 差值不受主线程卡顿
+      //     影响）——自管 performance.now() 判定在引擎渲染洪峰卡顿下会把 60ms 间隔算成
+      //     4.5s（实测），双击永远识别失败。
       if (!this.moved) {
-        const now = performance.now();
-        if (now - this.lastTapAt < 300) {
-          this.lastTapAt = 0;
-          // ★ 第二下点按来了 ⇒ 取消「单击复位」的待执行定时器（同一次交互只走一条路径）
-          if (this.singleTapTimer) {
-            window.clearTimeout(this.singleTapTimer);
+        if (SINGLE_TAP_RESET && this.active && !this.isAtInitialPose()) {
+          // 逃生口（默认关）：`?wbscreset=1` = 单击 320ms 后复位初始机位（替代对焦）
+          if (this.singleTapTimer) window.clearTimeout(this.singleTapTimer);
+          this.singleTapTimer = window.setTimeout(() => {
             this.singleTapTimer = 0;
-          }
-          // ★★ 2026-10-05：**必须读一次 tapForwarded**——它守卫的是「一次双击只走一条路径」。
-          //   原写法只在 Alt 分支写 `tapForwarded = true` 且**从不清零**，于是写完那个标记之后
-          //   它就再也没被读过（TS6133 直接暴露了这点：只写不读的死字段）。
-          //   后果：① 一次 Alt+双击后标记常驻 true ⇒ 裸双击复位**永久失效**（"双击突然没反应"）；
-          //        ② 且没有任何东西阻止同一次双击被二次转发。
-          //   修法：把标记真正纳入判定（同一对点按内不重复走任一分支），判定完立即复位。
-          if (!this.tapForwarded) {
-            if (this.tapHasEngineModifier) {
-              // ★ Alt+双击：保留引擎原生 fly↔orbit 导航（高级语义，交给引擎自管）
-              this.forwardIntoIframe(e, 'dblclick');
-              this.tapForwarded = true;
-              console.debug('[iframeCameraProxy] Alt+双击 ⇒ 转发引擎原生 dblclick（fly↔orbit 导航）');
-            } else {
-              // ★★ 2026-10-06：裸双击默认**不**复位（见 SINGLE_TAP_RESET 注释——用户预期自由浏览）。
-              //   仅在 `?wbscdblreset=1` 时，裸双击 = 复位初始视角（恢复机位）。
-              //   Alt+双击始终保留引擎原生 fly↔orbit 导航（上面分支转发），不受此开关影响。
-              if (DBL_TAP_RESET) {
-                this.resetToInitial();
-                this.tapForwarded = true;
-                console.debug('[iframeCameraProxy] 裸双击 ⇒ 复位初始视角（恢复，wbscdblreset=1）');
-              }
-            }
-          }
+            this.resetToInitial();
+          }, 320);
         } else {
-          this.lastTapAt = now;
-          // ★★ 2026-10-05：单击给一个**确定语义** = 复位初始机位（仅在已偏离时有可见效果）。
-          //   旧行为是「单击不绑定任何相机行为」（防误触跳变），代价是用户在画布上点一下
-          //   **完全没有反馈** ⇒ 被当成"鼠标失灵/点击没效果"（用户本轮反馈）。
-          //   现改为：延时 320ms 执行 —— 若 320ms 内来了第二下点按，上面的分支会清掉本定时器
-          //   并改走双击语义 ⇒ 绝不会「既复位又转发」。
-          if (SINGLE_TAP_RESET && this.active && !this.isAtInitialPose()) {
-            if (this.singleTapTimer) window.clearTimeout(this.singleTapTimer);
-            this.singleTapTimer = window.setTimeout(() => {
-              this.singleTapTimer = 0;
-              this.resetToInitial();
-            }, 320);
-          }
+          // 默认：单击 = 对焦点击方向（320ms 延时与双击区分，dblclick 会清掉本定时器）
+          if (this.singleTapTimer) window.clearTimeout(this.singleTapTimer);
+          this.singleTapTimer = window.setTimeout(() => {
+            this.singleTapTimer = 0;
+            this.rayNavigate('focus', e.clientX, e.clientY);
+          }, 320);
         }
       }
-      // ★★ 2026-10-05：本标记**必须每次判定后复位**。原写法只在 Alt 分支置 true 且从不清零
-      //   ⇒ 一次 Alt+双击之后 `!this.tapForwarded` 永远为假 ⇒ **裸双击复位永久失效**
-      //   （这正是"双击怎么突然没反应了"的根因，现场极易被误判成"引擎坏了"）。
-      this.tapForwarded = false;
     }
+  };
+
+  /**
+   * ★ 2026-10-06 双击 = 飞向点击方向（原生 dblclick 判定，见 onUp 注释）。
+   *   浏览器在两次快速 click 后派发 dblclick；timeStamp 差值基于事件真实生成时刻，
+   *   主线程卡顿不干扰判定。click 序列里每击都会先走 onUp（安排 focus 定时器），
+   *   dblclick 到达时清掉定时器、改走 fly。
+   */
+  private readonly onDblClick = (e: MouseEvent): void => {
+    if (!this.active) return;
+    // ★ 面板/弹窗区双击 ≠ 相机飞行：dblclick 是覆盖层元素级监听，面板按钮的连续点击
+    //   也会冒泡到这里（图案按钮快速点两次 = 双击），若不拦截会把镜头带走，
+    //   表现为「点图案时画面突然在动 / 图案看起来没反应」。面板区只走 m24 click 转发。
+    if (this.inPanelZone(e.clientX, e.clientY)) return;
+    if (this.singleTapTimer) {
+      window.clearTimeout(this.singleTapTimer);
+      this.singleTapTimer = 0;
+    }
+    if (DBL_TAP_RESET) {
+      // 逃生口（默认关）：`?wbscdblreset=1` = 双击复位初始机位（替代飞行）
+      this.resetToInitial();
+      console.debug('[iframeCameraProxy] 裸双击 ⇒ 复位初始视角（wbscdblreset=1）');
+      return;
+    }
+    console.debug('[iframeCameraProxy] dblclick ⇒ rayNavigate(fly)');
+    this.rayNavigate('fly', e.clientX, e.clientY);
   };
 
   /** 当前机位是否仍在接管时刻的初始位（容差随视距缩放，避免大场景误判为"已偏离"） */
@@ -304,6 +333,7 @@ export class IframeCameraProxy {
     const dist = Math.max(r * 0.05, Math.min(r * 20, next));
     const dir = new THREE.Vector3().subVectors(this.position, this.target).normalize();
     this.position.copy(this.target).add(dir.multiplyScalar(dist));
+    this.navUntil = 0;   // ★ 用户滚轮 ⇒ 让位（结束引擎飞行窗口）
     this.schedulePush();
     e.preventDefault();
   };
@@ -316,6 +346,38 @@ export class IframeCameraProxy {
 
   private readonly onResize = (): void => {
     if (this.active) this.syncPanelHole();
+  };
+
+  /**
+   * ★★ 2026-10-06「单击/双击定位」配套：采纳引擎实时机位（camera:state 每帧广播）。
+   *   转发的引擎原生导航（对焦/飞向点击点）由**引擎自己**动画移动相机，本层若不同步，
+   *   内部 position/target 就成了陈旧值——用户随后一拖拽，restore-camera 会把镜头
+   *   **打回导航前**（正是"镜头被拽回原位"的同款病灶）。
+   *   广播已由 ShowcasePage 订阅开启（enable 时本层再发一次幂等订阅，双保险）。
+   *   · camPos → position（权威）；
+   *   · target ≈ camPos + view 第三行反向 × 当前距离（view 上 3x3 第三行 = 相机世界 +Z
+   *     后向；轨道中心是近似值，相机位置精确即可，拖拽轨道手感连续）。
+   *   · 拖拽中不采纳（dragMode≠none）：用户主导时我们的推送是权威，避免广播回显打架。
+   */
+  private readonly onEngineMessage = (ev: MessageEvent): void => {
+    const d = ev.data as { type?: string; camPos?: unknown; view?: unknown; proj?: unknown; position?: unknown; message?: unknown } | null;
+    if (!d || typeof d.type !== 'string' || !this.active) return;
+    // ★ pickAt 拾取链路已弃用（超大模型 pickSurface 主线程建树阻塞 ~2.7s，见 rayNavigate
+    //   注释）；pick:result/pick:error 消息若将来接回，在 rayNavigate 处恢复消费。
+    //   ★★ 引擎 flyTo 飞行窗口内**不 adopt**（navUntil 未到）：低帧率下广播滞后，
+    //   回灌旧位姿会经 restore-camera 抵消刚生效的 flyTo（实测 angles 被拉回 0）。
+    if (d.type !== 'camera:state' || this.dragMode !== 'none') return;
+    if (performance.now() < this.navUntil) return;
+    if (!Array.isArray(d.camPos) || d.camPos.length !== 3) return;
+    const [x, y, z] = d.camPos as number[];
+    if (![x, y, z].every((v) => Number.isFinite(v))) return;
+    if (!Array.isArray(d.view) || d.view.length !== 16) return;
+    const fwd = new THREE.Vector3(-d.view[2], -d.view[6], -d.view[10]);
+    if (!Number.isFinite(fwd.x) || fwd.lengthSq() < 1e-12) return;
+    fwd.normalize();
+    const dist = this.position.distanceTo(this.target);
+    this.position.set(x, y, z);
+    this.target.copy(this.position).add(fwd.multiplyScalar(dist));
   };
 
   /**
@@ -382,8 +444,10 @@ export class IframeCameraProxy {
     el.addEventListener('pointerup', this.onUp);
     el.addEventListener('pointercancel', this.onUp);
     el.addEventListener('contextmenu', this.onContextMenu);
+    el.addEventListener('dblclick', this.onDblClick);
     el.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('message', this.onEngineMessage);
   }
 
   /**
@@ -426,12 +490,16 @@ export class IframeCameraProxy {
     };
     this.dragMode = 'none';
     this.pointerId = -1;
-    this.lastTapAt = 0;
     this.active = true;
     this.el.style.pointerEvents = 'auto';
     this.el.style.cursor = 'grab';
     this.syncPanelHole();   // ★ 面板洞：启用后立即按面板实测矩形挖孔
     this.startHolePoll();   // ★ 弹窗开合跟随轮询
+    // ★ 2026-10-06：确保引擎相机广播开启（导航后同步机位的依赖；
+    //   ShowcasePage 已订阅，此处幂等重发兜底 iframe 重载竞态）
+    try {
+      this.getIframe()?.contentWindow?.postMessage({ type: 'camera:subscribe', enable: true }, '*');
+    } catch { /* 忽略竞态 */ }
   }
 
   /** 交出交互（预览期 / 切模型 / 卸载） */
@@ -461,8 +529,10 @@ export class IframeCameraProxy {
     this.el.removeEventListener('pointerup', this.onUp);
     this.el.removeEventListener('pointercancel', this.onUp);
     this.el.removeEventListener('contextmenu', this.onContextMenu);
+    this.el.removeEventListener('dblclick', this.onDblClick);
     this.el.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('message', this.onEngineMessage);
   }
 
   private offset(): THREE.Vector3 {

@@ -37,7 +37,28 @@
 
 ---
 
-## 改动清单（共 7 处，全部带 `★` 标记）
+## 改动清单（共 9 处，全部带 `★` 标记）
+
+### 改动 9：程序化飞行 `flyTo` + 父页点按定位协议 fly-to（★ 2026-10-06）
+
+**文件**：`mods/m06-camera-mgr.js`（`flyTo` 方法）+ `mods/m12-entry.js`（`fly-to` 消息 + `__wbFlyTo`/`__wbCam` 直调入口）
+**原因**：showcase 预览窗的相机被父页手势层接管，父页需要「单击切换聚焦 / 双击飞近」两种镜头操作。最初实现在**父页**用 `requestAnimationFrame` 做 tween + 逐帧 `restore-camera` 推送，结果在超大流式场景（1.8 亿点、渲染帧率 <1fps）下彻底失效：27 帧 tween 只发出 1~2 条推送（双击只推进 22%），落位兜底定时器同样被 rAF 队列吞掉，再叠加 `camera:state` 广播回灌旧位姿 ⇒ 飞行中途弹回。
+**改动**：
+1. `m06` 新增 `cameraManager.flyTo(pos, tgt, durSec)`：`camera.look()` → 切/保 orbit → `controllers.orbit.goto()` → `startTransition()`，由**渲染循环**驱动缓动（不受父页帧率影响）；`transitionSpeed` 改为 `let`，transition 结束后自动恢复默认（`update()` 内一行）。
+2. `m12` 新增 `fly-to` 消息 `{type:'fly-to', content:{kind:'focus'|'fly', x, y}}`：
+   - `focus`（单击）= **相机位置不动**，轨道中心 = 模型包围盒中心 `sceneBound.center`，点击射线方向决定方位/俯仰 —— 用户口径「以模型为中心，单击切换聚焦到点击的镜头」；
+   - `fly`（双击）= 沿点击射线推进 65% 视距。
+3. 暴露 `window.__wbFlyTo(kind,x,y)`（同源直调，父页优先走它）与 `window.__wbCam()`（只读位姿探针，回归闸门与排障用）。
+4. `doPick()` 改为**返回**命中点 `{position, normal}`（父页 `pick:result` 协议不变），供将来精确点选复用。
+
+**铁律（勿回退）**：
+- **点击路径禁止调用 `viewer.picker.pickSurface`** —— 首调要为全部 splat 建拾取树，本项目超大模型实测**阻塞主线程 11.3s**，`Promise.race` 超时也拦不住（主线程被同步占满）。原先的 `__wbPickWarm` 预热同样造成「页面刚加载就卡十几秒」，已移除。
+- **父页不得用 rAF tween 做相机动画** —— 低帧率下必被饿死；一律走 `flyTo` / 引擎原生 transition。
+- 父页 `iframeCameraProxy` 在发 fly-to 后有 1.4s「引擎飞行窗口」，期间**忽略 `camera:state` 回灌**（广播滞后会经 `restore-camera` 抵消 flyTo），用户拖拽/滚轮立即让位。
+
+**re-apply 提示**：升级 bundle 后若点按无反应 → 先查 `m06` 内 `this.flyTo =` 与 `m12` 内 `msgType === 'fly-to'` 是否存在，再查 `index.html` 的 `_cb` 缓存戳。
+
+---
 
 ### 改动 7：四层渐进渲染的 splat 显形水位闸门（★ 2026-09-28）
 

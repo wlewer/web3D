@@ -110,7 +110,7 @@ class CameraManager {
         // enter the initial controller
         getController(state.cameraMode).onEnter(this.camera);
         // transition state
-        const transitionSpeed = 1.0;
+        let transitionSpeed = 1.0;
         let transitionTimer = 1;
         let clearOrbitTargetOnTransitionEnd = false;
         // start a new camera transition from the current pose
@@ -124,6 +124,28 @@ class CameraManager {
             transitionTimer = 1;
             global.app.renderNextFrame = true;
         };
+        // ★ 2026-10-06 flyTo：程序化「飞向指定机位」，走引擎原生 transition 缓动。
+        //   【为什么不用父页 tween+restore-camera 推帧】超大流式场景渲染帧率可能 <3fps，
+        //   父页 rAF tween 会饿死（推 27 帧只发出 1~2 帧），且落位兜底也被 rAF 队列吞掉
+        //   （实测双击飞行只推进 22% 后被回弹）。引擎 transition 由渲染循环驱动，
+        //   不受父页帧率影响、无消息竞态、缓动曲线原生顺滑。
+        //   @param durSec 缓动时长（秒），0 = 瞬移（等价 snap）。
+        this.flyTo = (pos, tgt, durSec = 0.32) => {
+            this.camera.look(pos, tgt);
+            if (state.cameraMode !== 'orbit') {
+                state.cameraMode = 'orbit';
+                controllers.orbit.onEnter(this.camera);
+            }
+            controllers.orbit.goto(this.camera);
+            if (durSec > 0) {
+                transitionSpeed = 1 / durSec;   // 一次性速率，本次 transition 完成后自动恢复 1.0（见 update）
+                startTransition();
+            }
+            else {
+                this.snap();
+            }
+            global.app.renderNextFrame = true;
+        };
         // application update
         this.update = (deltaTime, frame) => {
             // use dt of 0 if animation is paused
@@ -131,6 +153,9 @@ class CameraManager {
             // update transition timer
             const prevTransitionTimer = transitionTimer;
             transitionTimer = Math.min(1, transitionTimer + deltaTime * transitionSpeed);
+            if (transitionTimer >= 1 && transitionSpeed !== 1.0) {
+                transitionSpeed = 1.0;   // ★ flyTo 的一次性速率在 transition 结束后恢复默认
+            }
             const controller = getController(state.cameraMode);
             sourcesByMode[state.cameraMode]?.update(dt, this.camera, frame);
             controller.update(dt, frame, target);
