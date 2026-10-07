@@ -843,6 +843,13 @@
   pointer-events: none;
 }
 
+/* ★★ 2026-10-07 压暗过渡态（流式/大模型）：数据开始下载即压到 32% 透明，
+   四层微尘长出时透过海报可见（无缝衔接）；opacity transition 由合成线程驱动，
+   主线程被引擎解码/上传阻塞时也能平滑过渡。完全淡出仍由 L1/L2 信号触发。 */
+.sg-modal-poster--dimmed {
+  opacity: 0.32;
+}
+
 .sg-modal-poster-img {
   position: absolute;
   inset: 0;

@@ -573,6 +573,12 @@ function ModelPreviewModal({
   // ★ 海报/加载层拆分：first-frame 先藏 spinner，ready/settle 后再淡出海报纸，避免 first-frame 与真正可见帧之间的黑屏
   const [posterVisible, setPosterVisible] = useState(true);
   const [posterFading, setPosterFading] = useState(false);
+  // ★★ 2026-10-07 海报「压暗过渡」态（用户诉求：动态效果一出现，海报就该无缝让位）：
+  //   数据开始下载（viewer:progress 首报）时海报先压到 32% 透明（缩略图转为氛围底图），
+  //   四层微尘长出时**透过半透明海报可见**；L1/L2 信号到达再完全淡出。
+  //   为什么不等 L1 才动海报：超大流式模型的解码/上传会独占主线程十几秒，L1 广播
+  //   被冻结在队列里（实测 4.5s 起跑、19.6s 才送达）⇒ 等 L1 = 白白多挡 15s。
+  const [posterDimmed, setPosterDimmed] = useState(false);
   const [spinnerVisible, setSpinnerVisible] = useState(true);
   const [, setFirstFrameArrived] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
@@ -613,6 +619,8 @@ function ModelPreviewModal({
     setIs3DReady(false);
     setPosterVisible(true);
     setPosterFading(false);
+    setPosterDimmed(false);
+    posterDimmedRef.current = false;
     setSpinnerVisible(true);
     setFirstFrameArrived(false);
     setLoadProgress(0);
@@ -622,6 +630,7 @@ function ModelPreviewModal({
   // ★ 用 ref 同步 poster 状态，避免消息监听 effect 因 state 变化反复订阅/清理
   const posterVisibleRef = useRef(true);
   const posterFadingRef = useRef(false);
+  const posterDimmedRef = useRef(false);
   // ★ 2026-10-07：流式海报「同源直查」轮询的停止钩子（在下一次 effect 重挂载/卸载时调用，
   //   防止旧模型的轮询定时器跨模型残留、对已销毁的 iframe 反复读状态）
   const pollStopRef = useRef<(() => void) | null>(null);
@@ -1340,6 +1349,15 @@ function ModelPreviewModal({
         lastRealProgress = p;
         // ★ viewer 进度显示 0~100%（cap 防止展示 >100% bug）
         setLoadProgress((prev) => Math.max(prev, Math.min(100, p * 100)));
+        // ★★ 2026-10-07 海报「压暗过渡」：数据开始下载/解析（进度首报）即把海报压到
+        //   32% 透明 —— 四层微尘长出时透过半透明海报**已经可见**，不再被不透明缩略图
+        //   挡到 L1 广播穿透阻塞队列才揭幕（实测扎尕那 110MB：4.5s L1 起跑、19.6s 才揭，
+        //   中间 15s 演出被主线程阻塞冻结在海报底下）。压暗由 CSS opacity transition
+        //   驱动（合成线程），主线程被阻塞时也能平滑过渡。完全淡出仍由 L1/L2 信号触发。
+        if (!posterDimmedRef.current && p > 0 && posterVisibleRef.current) {
+          posterDimmedRef.current = true;
+          setPosterDimmed(true);
+        }
       }
       if (msg.type === 'viewer:ready' || msg.type === 'viewer:loaded') {
         // 仅作兜底：海报已揭开时确保进度条收起，不提前打断加载态
@@ -1640,6 +1658,8 @@ function ModelPreviewModal({
     setIs3DReady(false);
     setPosterVisible(true);
     setPosterFading(false);
+    setPosterDimmed(false);
+    posterDimmedRef.current = false;
     setSpinnerVisible(true);
     setLoadProgress(0);
     setEngineError(null);
@@ -1729,7 +1749,7 @@ function ModelPreviewModal({
               我们这里再叠一层外层海报 + 加载遮罩，双重保险。
           */}
           {posterVisible && !engineError && (
-            <div className={`sg-modal-poster ${posterFading ? 'sg-modal-poster--fading' : ''}`}>
+            <div className={`sg-modal-poster ${posterDimmed ? 'sg-modal-poster--dimmed' : ''} ${posterFading ? 'sg-modal-poster--fading' : ''}`}>
               {item.thumbnailUrl ? (
                 <img src={item.thumbnailUrl} alt={item.name} className="sg-modal-poster-img" />
               ) : (
