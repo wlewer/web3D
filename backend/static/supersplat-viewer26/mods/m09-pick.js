@@ -547,7 +547,9 @@ class NavCursor {
     }
     setTarget(pos, normal, mode) {
         this.targetPos = pos.clone();
-        this.targetNormal = normal.clone();
+        // ★ 2026-10-07 防御：normal 可能为 null（m12 AABB 降级命中），clone 会抛错并
+        //   中断同一次 fire 的后续 handler（原生「单击对焦」静默失效）。取向上兜底。
+        this.targetNormal = normal ? normal.clone() : pos.clone().normalize();
         this.targetMode = mode;
         this.hoverRing.hide();
         this.targetRing.hide();

@@ -254,6 +254,22 @@ class NavInteraction {
         if (collisionTarget) {
             return collisionTarget;
         }
+        // ★★ 2026-10-07 改走 m12 的统一拾取链（__wbPickAt = doPick）：
+        //   三级降级 splat 表面(1.2s 竞速) → collision → sceneBound AABB。
+        //   【为什么必须竞速】超大模型（1.8 亿点）的 picker.pickSurface 首调要为全部
+        //   splat 建拾取树，实测阻塞主线程 11.3s ⇒ 原生「单击对焦/双击飞」会卡死十几秒。
+        //   竞速超时后落 AABB 级结果（镜头先动起来）；建树在后台完成，后续点击恢复精准。
+        //   doPick(clientX, clientY) 内部自减 rect ⇒ 这里把 canvas 局部偏移还原成视口坐标。
+        if (typeof window !== 'undefined' && typeof window.__wbPickAt === 'function') {
+            try {
+                const rect = canvas.getBoundingClientRect();
+                const hit = await window.__wbPickAt(rect.left + offsetX, rect.top + offsetY);
+                if (hit && hit.position) {
+                    return hit;
+                }
+            }
+            catch (e) { /* m12 未就绪/异常 ⇒ 落回原生直调 */ }
+        }
         const result = await this._picker.pickSurface(offsetX / canvas.clientWidth, offsetY / canvas.clientHeight);
         if (result) {
             return result;
@@ -273,14 +289,19 @@ class NavInteraction {
     }
     async _focusPickedPosition(offsetX, offsetY) {
         const global = this._global;
-        if (!global || global.state.cameraMode !== 'orbit')
+        if (!global || global.state.cameraMode !== 'orbit') {
+            console.debug('[m08] focus 跳过（mode!=orbit）', global?.state?.cameraMode);
             return;
+        }
+        console.debug('[m08] focus 拾取中', offsetX, offsetY);
         const request = ++this._targetPickRequest;
         const target = await this._pickSceneTarget(offsetX, offsetY);
+        console.debug('[m08] focus 拾取结果', target ? ('命中 normal=' + (target.normal ? '有' : 'null')) : '未命中', 'req有效=', request === this._targetPickRequest);
         if (target && request === this._targetPickRequest && this._global?.state.cameraMode === 'orbit') {
             const { events } = this._global;
             events.fire('orbitTarget:set', target.position, target.normal);
             events.fire('pick', target.position);
+            console.debug('[m08] 已 fire orbitTarget:set + pick ⇒', target.position.x.toFixed(2), target.position.y.toFixed(2), target.position.z.toFixed(2));
         }
     }
     _onPointerDown = (event) => {
@@ -334,6 +355,7 @@ class NavInteraction {
         if (!global)
             return;
         const { state, events } = global;
+        console.debug('[m08] pointerup button=', event.button, 'tracking=', this._mouseClickTracking, 'suppress=', this._suppressClick, 'delta=', Math.round(this._mouseClickDelta), 'mode=', state.cameraMode);
         if (this._mouseClickTracking && event.pointerType !== 'touch' && event.button === 0) {
             this._mouseClickTracking = false;
             this._updateCursor();
@@ -365,6 +387,7 @@ class NavInteraction {
             return;
         if (eventName !== 'dblclick')
             return;
+        console.debug('[m08] dblclick 事件到达 mode=', global.state.cameraMode);
         if (!(event instanceof MouseEvent))
             return;
         const { events, state } = global;

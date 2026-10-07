@@ -698,8 +698,16 @@ const main = async (canvas, settingsJson, config) => {
                 return null;
             }
             const worldPos = new Vec3(hit.point.x, hit.point.y, hit.point.z);
+            // ★ 2026-10-07：AABB 降级**必须给出非空 normal**（取「命中点指向相机」的近似法线）。
+            //   下游 m09.setTarget 会 normal.clone()，null 会在 events.fire('orbitTarget:set')
+            //   的 handler 里抛错 ⇒ 后续 fire('pick') 被中断 ⇒ 原生「单击对焦」静默失效
+            //   （实测：对焦链路一切正常唯独 angles 纹丝不动，就是这里炸的）。
+            let approxNormal = null;
+            try {
+                approxNormal = new Vec3().sub2(from, worldPos).normalize();
+            } catch (e2) { /* 罕见：相机与命中点重合 ⇒ 留空由下游兜底 */ }
             window.parent.postMessage({ type: 'pick:result', position: [worldPos.x, worldPos.y, worldPos.z] }, '*');
-            return { position: worldPos, normal: null };
+            return { position: worldPos, normal: approxNormal };
         }
         catch (err) {
             window.parent.postMessage({ type: 'pick:error', message: err?.message || 'pick failed' }, '*');
@@ -1458,6 +1466,8 @@ const main = async (canvas, settingsJson, config) => {
     // ===== ★ 2026-10-06 同源直调入口（模块级一次性注册，勿放进 message handler——
     //   放 handler 里会随每条消息重复执行）。代理层可直调 __wbPickAt / __wbFlyTo。
     window.__wbPickAt = (x, y) => doPick(x, y);
+    // ★ __wbGlobal：只读引擎句柄（排障/验收用：events/state 直查，勿在生产逻辑依赖）
+    window.__wbGlobal = () => viewer.global;
     window.__wbCam = () => {
         const c = viewer.cameraManager?.camera;
         return c ? {

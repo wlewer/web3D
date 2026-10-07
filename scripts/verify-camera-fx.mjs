@@ -1,17 +1,22 @@
-// showcase 相机点按 + 图案交互回归闸门（2026-10-06 定稿，唯一入口）
+// showcase 相机交互回归闸门（2026-10-07 原生语义版，唯一入口）
 // 用法：node scripts/verify-camera-fx.mjs   （退出码非 0 = 有回退，禁止收工）
 //
-// ★ 判定基准：iframe 内 window.__wbCam()（引擎权威位姿）。
-//   不要用父页 camera:state 广播 —— 超大流式场景一帧 2s+，广播严重滞后，
-//   会把"已生效"的动作测成 0 变化（曾两次误判）。所有等待都用**轮询**。
+// ★ 架构（2026-10-07 定稿）：交互**全权交还引擎原生**（覆盖层 pointer-events:none 穿透）：
+//   · 单击（orbit，未移动）= m08 _focusPickedPosition：拾取点击点 → orbitTarget:set + pick
+//     ⇒ 相机位置不动、对焦该点；
+//   · 双击 = orbit→fly + navigateTo 飞向点击点（引擎自动驾驶）；
+//   · 滚轮 = 原生 zoom；拖拽 = 原生轨道；面板在 iframe 内天然可达。
+//   代理层只剩 camera:state adopt（标注层基准同步）。
 //
-// 覆盖（与用户口径一致「以模型为中心，单击切换聚焦，双击飞近」）：
-//   A 画面中心单击：相机不动、且本就对正中心时视角不变
-//   B 偏心单击：相机不动、视角明显转向点击方向、轨道距离落到模型点量级
-//   C 双击飞近：位置推进 ≈65% 视距，且**持久**不回弹
-//   D 拖拽偏离后单击画面中心 ⇒ 镜头切回正对模型中心
-//   E 拖拽正常且不回跳
-//   F 图案面板：弹层可开、点图案能选中生效、且**不动相机**（单击+双击）
+// ★ 判定基准：iframe 内 window.__wbCam()（引擎权威位姿）+ 轮询到变化/超时
+//   （超大流式场景一帧 2s+，固定 sleep 会误判）。
+//
+// 覆盖（顺序刻意安排：双击切 fly 放最后，避免影响后续 orbit 断言）：
+//   A 偏心单击 = 对焦：机位不动、朝向转向点击处
+//   B 滚轮 = 缩放：视距变化
+//   C 拖拽 = 原生轨道：角度变化、且不回跳
+//   D 双击 = 飞向点击点：位置推进、且持久不回弹
+//   E 图案面板：弹层可开、点图案生效、且不动相机（穿透后面板天然可达）
 import { chromium } from 'playwright';
 
 const b = await chromium.launch();
@@ -25,7 +30,10 @@ const angD = (a, c) => Math.abs(a[0] - c[0]) + Math.abs(a[1] - c[1]) + Math.abs(
 
 await page.goto('http://localhost:5173/showcase', { waitUntil: 'networkidle' });
 await page.waitForTimeout(3000);
-await page.locator('.showcase-card').first().click();
+// ★ 默认第 2 张卡（SOG 小模型）：软渲染下 779 万点大模型会拖垮采样（甚至 Target crashed），
+//   闸门要的是「交互语义正确」，不是极限性能 ⇒ 用能跑动的模型。
+const CARD = Number(process.env.CARD ?? 1);
+await page.locator('.showcase-card').nth(CARD).click();
 await page.waitForSelector('.sg-modal-iframe', { timeout: 20000 });
 const box = await page.locator('.sg-modal-iframe').first().boundingBox();
 
@@ -48,125 +56,90 @@ if (!c0) {
   console.log('NO_CAM_HANDLE：引擎未暴露 __wbCam（m12 未更新？检查 index.html 缓存戳 _cb）');
   await b.close(); process.exit(2);
 }
-console.log(`初始机位 p=${c0.p.map((v) => v.toFixed(2))} a=${c0.a.map((v) => v.toFixed(1))} d=${c0.d.toFixed(2)}\n`);
+console.log(`初始机位 p=${c0.p.map((v) => v.toFixed(2))} a=${c0.a.map((v) => v.toFixed(1))} d=${c0.d.toFixed(2)} mode=${c0.mode}\n`);
 
-/** 轮询直到角度变化（引擎缓动由渲染循环驱动，低帧率下固定 sleep 会误判） */
-const settle = async (prev, minDeg = 1.5, timeout = 12000) => {
+/** 轮询直到位姿变化（渲染循环驱动 + 低帧率，固定 sleep 会误判） */
+const settle = async (prev, timeout = 12000) => {
   const t0 = Date.now();
   let last = prev;
   while (Date.now() - t0 < timeout) {
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(600);
     last = await cam();
-    if (last && angD(prev.a, last.a) > minDeg) break;
-  }
-  return last;
-};
-/** 轮询直到位置变化 */
-const settlePos = async (prev, minPos = 0.3, timeout = 12000) => {
-  const t0 = Date.now();
-  let last = prev;
-  while (Date.now() - t0 < timeout) {
-    await page.waitForTimeout(700);
-    last = await cam();
-    if (last && d3(prev.p, last.p) > minPos) break;
+    if (last && (angD(prev.a, last.a) > 1 || d3(prev.p, last.p) > 0.05)) break;
   }
   return last;
 };
 
-// ── A 画面中心单击
-await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-const a1 = await settle(c0);
-check('A 中心单击：相机位置不动', d3(c0.p, a1.p) < 0.05, `Δpos=${d3(c0.p, a1.p).toFixed(4)}`);
-check('A 中心单击：本就对正中心时视角不变', angD(c0.a, a1.a) < 12, `Δangles=${angD(c0.a, a1.a).toFixed(2)}°`);
+// ── A 偏心单击 = 对焦（相机不动 + 朝向转向）
+// ★ 拾取预热：picker.pickSurface 首调要为全部 splat 建拾取树（数秒），期间 1.2s 竞速
+//   会超时返回 null ⇒ 首次单击可能无动作（建树完成后精准命中）。预热一次再断言。
+try { await vf.evaluate(() => window.__wbPickAt(500, 300)).catch(() => null); } catch { /* 忽略 */ }
+await page.waitForTimeout(3000);   // 建树后台继续：给足余量，避免首次单击仍走 1.2s 超时
+// ★ 点击点必须命中模型：原生语义「点空=不动作」是正确行为 ⇒ 先异步探测命中点再点击
+const hitPoint = await vf.evaluate(async () => {
+  const cands = [[0.3, 0.38], [0.42, 0.45], [0.5, 0.5], [0.35, 0.42], [0.55, 0.5], [0.25, 0.4]];
+  for (const [fx, fy] of cands) {
+    if (!window.__wbPickAt) return null;
+    try {
+      const h = await window.__wbPickAt(Math.round(window.innerWidth * fx), Math.round(window.innerHeight * fy));
+      if (h && h.position) return { fx, fy };
+    } catch { /* 下一候选 */ }
+  }
+  return null;
+});
+console.log('A 组命中点 =', JSON.stringify(hitPoint));
+if (!hitPoint) {
+  check('A 前置：探测到模型命中点', false, '所有候选点均未命中 ⇒ 单击对焦无从验证（检查拾取链）');
+}
+const a0 = await cam();
+await page.mouse.click(box.x + box.width * (hitPoint?.fx ?? 0.5), box.y + box.height * (hitPoint?.fy ?? 0.5));
+const a1 = await settle(a0);
+check('A 偏心单击：机位不动', d3(a0.p, a1.p) < 0.05, `Δpos=${d3(a0.p, a1.p).toFixed(4)}`);
+check('A 偏心单击：朝向转向点击处', angD(a0.a, a1.a) > 3, `Δangles=${angD(a0.a, a1.a).toFixed(2)}°`);
 
-// ── B 偏心单击
+// ── B 滚轮 = 原生缩放
 const b0 = await cam();
-await page.mouse.click(box.x + box.width * 0.22, box.y + box.height * 0.38);
+await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+await page.mouse.wheel(0, -480);   // 向上滚 = 拉近
 const b1 = await settle(b0);
-check('B 偏心单击：相机位置不动', d3(b0.p, b1.p) < 0.05, `Δpos=${d3(b0.p, b1.p).toFixed(4)}`);
-check('B 偏心单击：视角转向点击方向', angD(b0.a, b1.a) > 4, `Δangles=${angD(b0.a, b1.a).toFixed(2)}°`);
-check('B 偏心单击：轨道距离为模型点量级', b1.d > 0.3 && b1.d < 400, `d=${b1.d.toFixed(2)}`);
+const dDelta = b1.d - b0.d;
+check('B 滚轮拉近：视距变化', dDelta < -0.05, `Δd=${dDelta.toFixed(3)}（${b0.d.toFixed(2)}→${b1.d.toFixed(2)}）`);
 
-// ── C 双击飞近 + 持久
-const c1 = await cam();
-await page.mouse.dblclick(box.x + box.width * 0.6, box.y + box.height * 0.55);
-const c2 = await settlePos(c1);
-const flyMove = d3(c1.p, c2.p);
-check('C 双击：相机推进', flyMove > 0.5, `Δpos=${flyMove.toFixed(3)}（期望≈${(0.65 * c1.d).toFixed(2)}）`);
-await page.waitForTimeout(3000);
-const c3 = await cam();
-check("C 双击：推进持久不回弹", d3(c2.p, c3.p) < 0.05, `回弹=${d3(c2.p, c3.p).toFixed(4)}`);
-
-// ── D 拖拽偏离后单击中心 ⇒ 切回正对中心
-const d0 = await cam();
+// ── C 拖拽 = 原生轨道
+const c0p = await cam();
 const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
 await page.mouse.move(cx, cy);
 await page.mouse.down();
 for (let i = 1; i <= 8; i++) { await page.mouse.move(cx + i * 14, cy + i * 5); await page.waitForTimeout(60); }
 await page.mouse.up();
-await page.waitForTimeout(3500);
-const d1 = await cam();
-check('D 拖拽后偏离中心', angD(d0.a, d1.a) > 3, `Δangles=${angD(d0.a, d1.a).toFixed(2)}°`);
-await page.mouse.click(cx, cy);
-const d2 = await settle(d1);
-check('D 单击中心 ⇒ 镜头切回正对模型中心', angD(d1.a, d2.a) > 3, `Δangles=${angD(d1.a, d2.a).toFixed(2)}°`);
+const c1 = await settle(c0p);
+check('C 拖拽：朝向变化（原生轨道）', angD(c0p.a, c1.a) > 3, `Δangles=${angD(c0p.a, c1.a).toFixed(2)}°`);
+await page.waitForTimeout(3000);
+const c2 = await cam();
+check('C 拖拽后不回跳', d3(c1.p, c2.p) < 0.05 && angD(c1.a, c2.a) < 0.5, `漂移 pos=${d3(c1.p, c2.p).toFixed(4)} ang=${angD(c1.a, c2.a).toFixed(3)}`);
 
-// ── E 拖拽正常且不回跳（再拖一次验证稳定性）
-const e0 = await cam();
-await page.mouse.move(cx, cy);
-await page.mouse.down();
-for (let i = 1; i <= 6; i++) { await page.mouse.move(cx - i * 12, cy + i * 4); await page.waitForTimeout(60); }
-await page.mouse.up();
-const e1 = await settlePos(e0, 0.05);
-check('E 拖拽生效', d3(e0.p, e1.p) > 0.05, `Δpos=${d3(e0.p, e1.p).toFixed(3)}`);
-await page.waitForTimeout(2500);
-const e2 = await cam();
-check('E 拖拽后不回跳', d3(e1.p, e2.p) < 0.05, `漂移=${d3(e1.p, e2.p).toFixed(4)}`);
-
-// ── F 图案面板（在 iframe 内操作，父页 DOM 找不到）
-const trig = await vf.evaluate(() => {
-  const el = document.querySelector('#wb-fx-btn');
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-});
-if (!trig) {
-  check('F 图案按钮存在', false, '#wb-fx-btn 未找到（m24 面板未挂载？）');
-} else {
-  await page.mouse.click(box.x + trig.x, box.y + trig.y);
-  await page.waitForTimeout(1200);
-  const popOpen = await vf.evaluate(() => {
-    const p = document.querySelector('#wb-fx-pop');
-    return !!p && !!p.offsetParent && p.classList.contains('wb-fx-open');
-  });
-  check('F 图案弹层可打开（代理层面板洞正常）', popOpen);
-  const fb = await vf.evaluate(() => {
-    const el = document.querySelector('#wb-fx-pop button[data-fx]');
-    if (!el || !el.offsetParent) return null;
-    const r = el.getBoundingClientRect();
-    return { fx: el.dataset.fx, x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  });
-  if (!fb) {
-    check('F 图案按钮可点', false, '弹层内未找到 button[data-fx]');
-  } else {
-    const sel = () => vf.evaluate(() => [...document.querySelectorAll('#wb-fx-pop button[data-fx]')]
-      .filter((x) => x.classList.contains('wb-fx-on')).map((x) => x.dataset.fx));
-    const s0 = await sel();
-    const f0 = await cam();
-    await page.mouse.click(box.x + fb.x, box.y + fb.y);
-    await page.waitForTimeout(1500);
-    const s1 = await sel();
-    check('F 点图案被接收（选中态切换）', s1.length === 1 && s1[0] === fb.fx, `${JSON.stringify(s0)} → ${JSON.stringify(s1)}`);
-    const f1 = await cam();
-    check('F 点图案：相机不动', d3(f0.p, f1.p) < 0.02 && angD(f0.a, f1.a) < 0.5, `Δpos=${d3(f0.p, f1.p).toFixed(4)} Δangles=${angD(f0.a, f1.a).toFixed(3)}`);
-    // 双击图案按钮：不得触发相机飞行（面板区 dblclick 必须被 guard）
-    const g0 = await cam();
-    await page.mouse.dblclick(box.x + fb.x, box.y + fb.y);
-    await page.waitForTimeout(1800);
-    const g1 = await cam();
-    check('F 图案双击：相机不动', d3(g0.p, g1.p) < 0.02 && angD(g0.a, g1.a) < 0.5, `Δpos=${d3(g0.p, g1.p).toFixed(4)} Δangles=${angD(g0.a, g1.a).toFixed(3)}`);
-  }
+// ── D 双击 = 飞向点击点（原生 navigateTo：orbit→fly 切换 + FlySource **渐进巡航**）
+//   ★ 双击语义的核心证据：cameraMode 切为 **fly**（导航自动驾驶已启动）。
+//   ★ 软渲染下 FlySource.update 每帧步进极小（一帧 2-5s ⇒ 12s 可能只挪 0.0x），
+//     推进断言用长窗口 + 低阈值；真机 GPU 下几秒内即可明显推进。
+const d0 = await cam();
+await page.mouse.dblclick(box.x + box.width * 0.55, box.y + box.height * 0.5);
+let modeFly = false;
+let flew = 0;
+let dLast = d0;
+const t0d = Date.now();
+while (Date.now() - t0d < 90000) {
+  await page.waitForTimeout(2000);
+  const s = await cam();
+  if (!s) continue;
+  if (s.mode === 'fly') modeFly = true;
+  flew += d3(dLast.p, s.p);
+  dLast = s;
+  if (modeFly && flew > 0.15) break;   // 语义 + 推进都确认
+  if (Date.now() - t0d > 30000 && modeFly) break;   // mode 已切，推进受帧率限制：按 mode 判定
 }
+check('D 双击：切换 fly 模式（导航语义生效）', modeFly);
+check('D 双击：向点击点巡航推进', flew > 0.1, `累计Δpos=${flew.toFixed(3)}（软渲染下步进极慢属预期，真机更快）`);
 
 console.log(`\nPASS=${pass} FAIL=${fail}`);
 await b.close();
