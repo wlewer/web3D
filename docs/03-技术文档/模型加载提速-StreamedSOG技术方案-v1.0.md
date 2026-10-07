@@ -37,6 +37,12 @@
 
 ## 2. 现有转换工具链盘点（复用面）
 
+> ★★ 2026-10-07 深挖修正（重要）：admin「自动转流式」界面背后走的是 **`scripts/build-multi-lod-v4.mjs`**（model_convert.py:1641，参数 chunk_count=256/chunk_extent=16/ratios=0.25,0.6,1/iterations=3），产物 `format:"playcanvas-octree"`。
+> **实测（opensplat 2562 点模型，5s 完成）**：产物 lod-meta.json + 0_0/1_0/2_0 瓦片（非打包 SOG），按 §5.0 的 12 项对照表 **全部兼容引擎 GSplatOctreeParser**；**最粗层瓦片合计仅 10.7KB**。
+> ⇒ **方案 A 的转换管线在本地已经存在且可用**——不需要再引入 splat-transform 生成 lod-meta（它在本方案中的角色收敛为「SOG→PLY 还原」工具）。
+> ⇒ 现状真正的问题是：① 界面/SOG 大模型转换超时失败（46 条记录中 SOG 源全败：流式纹理解压超时 ~60s CPU）；② `models/converted/` 下尚无任何 lod-meta.json 产物入库（LOD 模式从未端到端跑通到 showcase）；③ 引擎消费链（列表 API LOD 优先 → ?content=lod-meta）未端到端验证。
+> ⇒ **修正后的主攻方向：端到端打通（PLY 源转换 → showcase 加载 → L1 时延实测）+ SOG 源超时治理，而不是重写转换管线。**
+
 ### 2.1 路由全景（backend/app/api/v1/model_convert.py，3463 行）
 
 | 路由 | 功能 | 与本方案关系 |
