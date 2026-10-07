@@ -578,6 +578,13 @@ function ModelPreviewModal({
   //   四层微尘长出时**透过半透明海报可见**；L1/L2 信号到达再完全淡出。
   //   为什么不等 L1 才动海报：超大流式模型的解码/上传会独占主线程十几秒，L1 广播
   //   被冻结在队列里（实测 4.5s 起跑、19.6s 才送达）⇒ 等 L1 = 白白多挡 15s。
+  //   ★ 2026-10-07 用户定稿：**默认不压暗**（海报完整展示，L1 信号到达即无缝淡出
+  //     替换——淡出时底下已是点云，不跳变）；压暗仅在 `?posterdim=1` 时启用
+  //     （想提前透过海报看微尘生长的场景用）。
+  const POSTER_DIM_ENABLED = (() => {
+    try { return new URLSearchParams(window.location.search).get('posterdim') === '1'; }
+    catch { return false; }
+  })();
   const [posterDimmed, setPosterDimmed] = useState(false);
   const [spinnerVisible, setSpinnerVisible] = useState(true);
   const [, setFirstFrameArrived] = useState(false);
@@ -1354,7 +1361,7 @@ function ModelPreviewModal({
         //   挡到 L1 广播穿透阻塞队列才揭幕（实测扎尕那 110MB：4.5s L1 起跑、19.6s 才揭，
         //   中间 15s 演出被主线程阻塞冻结在海报底下）。压暗由 CSS opacity transition
         //   驱动（合成线程），主线程被阻塞时也能平滑过渡。完全淡出仍由 L1/L2 信号触发。
-        if (!posterDimmedRef.current && p > 0 && posterVisibleRef.current) {
+        if (POSTER_DIM_ENABLED && !posterDimmedRef.current && p > 0 && posterVisibleRef.current) {
           posterDimmedRef.current = true;
           setPosterDimmed(true);
         }
