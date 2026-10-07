@@ -89,8 +89,9 @@ class StaticModelsGuardMiddleware(BaseHTTPMiddleware):
                 )
                 if in_allowed_prefix:
                     fname = os.path.basename(path).lower()
-                    # 放行 meta.json（流式索引）与 .webp（SOG 纹理分片）
-                    if ext == '.json' and fname == 'meta.json':
+                    # 放行 meta.json（流式索引）、lod-meta.json（多 LOD 流式索引，
+                    #   2026-10-07 StreamedSOG 方案）与 .webp（SOG 纹理分片）
+                    if ext == '.json' and fname in ('meta.json', 'lod-meta.json'):
                         pass  # 放行
                     elif ext == '.webp':
                         pass  # 放行流式纹理分片

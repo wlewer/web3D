@@ -2788,8 +2788,14 @@ async def build_lod_streaming(
         raise HTTPException(status_code=404, detail=f"文件不存在: {file_path_str}")
 
     ext = fp.suffix.lower()
-    if ext not in ('.ply', '.splat', '.sog', '.spz') and '.compressed.ply' not in ''.join(fp.suffixes):
-        raise HTTPException(status_code=400, detail=f"不支持的分层流式格式: .{ext}")
+    # ★ 2026-10-07：lod-meta 输出只接受本地 .ply 输入（splat-transform 3.10.0 对
+    #   .sog/.spz/meta.json 一律拒绝，见方案文档 §5.0 修正表 #2）
+    if ext != '.ply' and '.compressed.ply' not in ''.join(fp.suffixes):
+        raise HTTPException(
+            status_code=400,
+            detail=f"流式 LOD 生成仅支持 .ply 输入（当前 .{ext.lstrip('.')}）。"
+                   f"请先将源文件还原/转换为 PLY（splat-transform x.sog x.ply），再生成分层流式数据。",
+        )
 
     tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
     if not tool:
@@ -2801,74 +2807,66 @@ async def build_lod_streaming(
 
     def q(s): return f'"{s}"'
 
-    # 三级 LOD：统一使用 1 次迭代避免 GPU 超时
-    lod_levels = [
-        ("lod0-low.sog", 1),
-        ("lod1-mid.sog", 1),
-        ("lod2-high.sog", 1),
-    ]
+    # ★★ 2026-10-07 重写：真流式 LOD（PlayCanvas splat-transform 3.10.0 lod-meta 输出）。
+    #   旧实现（-i 1 三次"伪 LOD" + 不存在的 build-lod 子命令 + 手写 meta fallback）产出的
+    #   格式与引擎 GSplatOctreeParser 不兼容，已整体废弃（见 docs/03-技术文档
+    #   /模型加载提速-StreamedSOG技术方案-v1.0.md §1.3/§5.0）。
+    #   新流程（PoC 实测通过，见文档 §5.0）：
+    #     ① 粗档抽稀：splat-transform input -d 75000 _coarse.ply
+    #     ② 两档组装：splat-transform input --tag-lod 0 _coarse.ply --tag-lod 1 \
+    #                  lod-meta.json --lod-chunk-count 256   (单位是 K，256=26 万点/块)
+    #   注意：lod-meta 输出只接受本地 .ply 输入（.sog/.spz 一律被拒）；-F 已改名 --filter-floaters。
+    COARSE_SPLATS = 75000          # 粗档点数（可按模型规模调优；目标粗层合计 ≤1MB）
+    LOD_CHUNK_COUNT = 256          # 单位是 K ⇒ 26 万点/块
 
-    _write_status(task_id, "running", 5, f"生成 LOD 分层流式... ({len(lod_levels)} 级)")
+    _write_status(task_id, "running", 5, "生成流式 LOD（粗档抽稀 + 两档组装）...")
 
     try:
         loop = asyncio.get_running_loop()
-        for idx, (fname, iters) in enumerate(lod_levels):
-            pct = 10 + int(idx / len(lod_levels) * 70)
-            _write_status(task_id, "running", pct, f"生成 LOD{idx} ({iters}次迭代)...")
-            out_path = lod_dir / fname
-            cmd = f'{q(tool)} {q(str(fp))} {q(str(out_path))} -i {iters} -w'
-            logger.info(f"[{task_id}] LOD{idx}: {cmd}")
-            result = await loop.run_in_executor(
+
+        def _run(cmd: str, timeout_s: int = 1800):
+            return loop.run_in_executor(
                 _conversion_pool,
-                lambda c=cmd: subprocess.run(c, capture_output=True, text=True, timeout=1800, shell=True, encoding='utf-8', errors='ignore')
+                lambda c=cmd: subprocess.run(c, capture_output=True, text=True,
+                                             timeout=timeout_s, shell=True,
+                                             encoding='utf-8', errors='ignore'),
             )
-            if result.returncode != 0 or not out_path.exists():
-                err_msg = (result.stderr or result.stdout or "")[:2000]
-                _write_status(task_id, "failed", 0, f"LOD{idx} 生成失败: {err_msg}")
-                return {"task_id": task_id, "status": "failed", "message": f"LOD{idx} 生成失败"}
 
-        _write_status(task_id, "running", 85, "合并分层流式数据...")
+        coarse_path = lod_dir / "_coarse.ply"
+        meta_path = lod_dir / "lod-meta.json"
 
-        # 用 splat-transform build-lod 合并
-        meta_path = lod_dir / "output.lod-meta.json"
-        input_files = [str(lod_dir / f) for f, _ in lod_levels if (lod_dir / f).exists()]
-        build_cmd = f'{q(tool)} build-lod {" ".join(q(f) for f in input_files)} {q(str(meta_path))}'
-        logger.info(f"[{task_id}] Build LOD: {build_cmd}")
+        # ① 粗档抽稀
+        _write_status(task_id, "running", 15, f"抽稀粗档（{COARSE_SPLATS} 点）...")
+        cmd1 = f'{q(tool)} {q(str(fp))} -d {COARSE_SPLATS} {q(str(coarse_path))}'
+        logger.info(f"[{task_id}] coarse: {cmd1}")
+        r1 = await _run(cmd1)
+        if r1.returncode != 0 or not coarse_path.exists():
+            err_msg = (r1.stderr or r1.stdout or "")[:2000]
+            _write_status(task_id, "failed", 0, f"粗档抽稀失败: {err_msg}")
+            return {"task_id": task_id, "status": "failed", "message": f"粗档抽稀失败: {err_msg[:200]}"}
 
-        try:
-            build_result = await loop.run_in_executor(
-                _conversion_pool,
-                lambda: subprocess.run(build_cmd, capture_output=True, text=True, timeout=600, shell=True, encoding='utf-8', errors='ignore')
-            )
-        except Exception:
-            build_result = None
-
-        # 如果 build-lod 失败或 meta_path 不存在，手动创建 lod-meta.json
-        if build_result is None or build_result.returncode != 0 or not meta_path.exists():
-            meta = {
-                "version": 1,
-                "levels": [
-                    {"url": f"/static-models/converted/{task_id}/{fname}", "quality": iters}
-                    for fname, iters in lod_levels if (lod_dir / fname).exists()
-                ]
-            }
-            meta_path.write_text(json_mod.dumps(meta, indent=2), encoding='utf-8')
-
-        if not meta_path.exists():
-            _write_status(task_id, "failed", 0, "lod-meta.json 生成失败")
-            return {"task_id": task_id, "status": "failed", "message": "lod-meta.json 生成失败"}
+        # ② 两档组装 lod-meta（tag0=最细全量、tag1=粗档）
+        _write_status(task_id, "running", 55, "组装两档 lod-meta...")
+        cmd2 = (f'{q(tool)} {q(str(fp))} --tag-lod 0 {q(str(coarse_path))} --tag-lod 1 '
+                f'{q(str(meta_path))} --lod-chunk-count {LOD_CHUNK_COUNT}')
+        logger.info(f"[{task_id}] build: {cmd2}")
+        r2 = await _run(cmd2, 600)
+        if r2.returncode != 0 or not meta_path.exists():
+            err_msg = (r2.stderr or r2.stdout or "")[:2000]
+            _write_status(task_id, "failed", 0, f"lod-meta 组装失败: {err_msg}")
+            return {"task_id": task_id, "status": "failed", "message": f"lod-meta 组装失败"}
 
         _write_status(task_id, "completed", 100,
-                      f"LOD 分层流式生成完成 ({len(lod_levels)}级)",
+                      "流式 LOD 生成完成（两档：全量 + 粗档剪影）",
                       output_path=str(meta_path))
 
         return {
             "task_id": task_id,
             "status": "completed",
             "lod_meta_path": str(meta_path),
-            "lod_url": f"/static-models/converted/{task_id}/output.lod-meta.json",
-            "levels": len(lod_levels),
-            "message": f"分层流式数据已生成，使用 ?content=/static-models/converted/{task_id}/output.lod-meta.json 加载",
+            "lod_url": f"/static-models/converted/{task_id}/lod-meta.json",
+            "levels": 2,
+            "message": f"流式 LOD 已生成，使用 ?content=/static-models/converted/{task_id}/lod-meta.json 加载",
         }
 
     except Exception as e:
