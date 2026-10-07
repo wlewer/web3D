@@ -118,28 +118,34 @@ await page.waitForTimeout(3000);
 const c2 = await cam();
 check('C 拖拽后不回跳', d3(c1.p, c2.p) < 0.05 && angD(c1.a, c2.a) < 0.5, `漂移 pos=${d3(c1.p, c2.p).toFixed(4)} ang=${angD(c1.a, c2.a).toFixed(3)}`);
 
-// ── D 双击 = 飞向点击点（原生 navigateTo：orbit→fly 切换 + FlySource **渐进巡航**）
-//   ★ 双击语义的核心证据：cameraMode 切为 **fly**（导航自动驾驶已启动）。
-//   ★ 软渲染下 FlySource.update 每帧步进极小（一帧 2-5s ⇒ 12s 可能只挪 0.0x），
-//     推进断言用长窗口 + 低阈值；真机 GPU 下几秒内即可明显推进。
+// ── D 双击 = orbit 内飞近（2026-10-07 定稿：**不切 fly**，位置推进 + 中心=命中点）
+//   ★ 语义证据：双击后 mode 仍为 orbit（手感无漂移）、位置向命中点推进、
+//     且**后续拖拽仍是轨道语义**（围绕新中心转，不再是 fly 转头）。
 const d0 = await cam();
 await page.mouse.dblclick(box.x + box.width * 0.55, box.y + box.height * 0.5);
-let modeFly = false;
 let flew = 0;
 let dLast = d0;
 const t0d = Date.now();
-while (Date.now() - t0d < 90000) {
+let dEnd = d0;
+while (Date.now() - t0d < 40000) {
   await page.waitForTimeout(2000);
   const s = await cam();
   if (!s) continue;
-  if (s.mode === 'fly') modeFly = true;
   flew += d3(dLast.p, s.p);
   dLast = s;
-  if (modeFly && flew > 0.15) break;   // 语义 + 推进都确认
-  if (Date.now() - t0d > 30000 && modeFly) break;   // mode 已切，推进受帧率限制：按 mode 判定
+  dEnd = s;
+  if (flew > 0.3) break;
 }
-check('D 双击：切换 fly 模式（导航语义生效）', modeFly);
-check('D 双击：向点击点巡航推进', flew > 0.1, `累计Δpos=${flew.toFixed(3)}（软渲染下步进极慢属预期，真机更快）`);
+check('D 双击：相机向点击点飞近', flew > 0.3, `累计Δpos=${flew.toFixed(3)}`);
+check('D 双击：模式保持 orbit（无漂移）', dEnd.mode === 'orbit', `mode=${dEnd.mode}`);
+// 双击后拖拽：必须仍是轨道语义（围绕中心转：角度大变、位置沿球面移动而非 fly 转头）
+const e0 = await cam();
+await page.mouse.move(cx, cy);
+await page.mouse.down();
+for (let i = 1; i <= 6; i++) { await page.mouse.move(cx - i * 12, cy + i * 6); await page.waitForTimeout(60); }
+await page.mouse.up();
+const e1 = await settle(e0);
+check('D 双击后拖拽：仍是轨道语义（手感连续）', angD(e0.a, e1.a) > 3, `Δangles=${angD(e0.a, e1.a).toFixed(2)}°`);
 
 console.log(`\nPASS=${pass} FAIL=${fail}`);
 await b.close();

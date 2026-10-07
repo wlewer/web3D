@@ -406,6 +406,22 @@ class NavInteraction {
             events.fire('orbitTarget:set', target.position, target.normal);
         }
         else if (currentMode === 'orbit' || currentMode === 'walk') {
+            // ★★ 2026-10-07 双击改为「orbit 模式内飞近」，**不再切 fly**（用户实测"怪"）：
+            //   原生切 fly 后拖拽=转头、滚轮=前进、单击=飞过去 —— 手感全变且模式漂移；
+            //   双击未命中（点空）时又什么都不做。改为：位置沿视线推进到命中点前方 35%
+            //   视距、轨道中心=命中点 ⇒ 双击=「飞近看这个部位」，后续拖拽仍是围绕该部位
+            //   的轨道旋转，手感连续；模式始终 orbit，无漂移。
+            const cm = (typeof window !== 'undefined' && window.__wbCamMgr) ? window.__wbCamMgr() : null;
+            if (cm && typeof cm.flyTo === 'function' && cm.camera) {
+                const pos = cm.camera.position;
+                const hit = target.position;
+                const dist = Math.max(pos.distance(hit), 0.5);
+                const dir = new Vec3().sub2(hit, pos).normalize();
+                const np = new Vec3().copy(hit).sub(dir.mulScalar(dist * 0.35));
+                cm.flyTo(np, hit, 0.45);
+                return;
+            }
+            // 兜底：桥接不可用时走原生（切 fly + navigateTo 自动巡航）
             state.cameraMode = 'fly';
             // Modifiers apply against the destination mode (fly), not the source.
             const speedMul = computeClickSpeedMul(event, 'fly');

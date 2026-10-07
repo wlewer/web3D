@@ -1468,6 +1468,8 @@ const main = async (canvas, settingsJson, config) => {
     window.__wbPickAt = (x, y) => doPick(x, y);
     // ★ __wbGlobal：只读引擎句柄（排障/验收用：events/state 直查，勿在生产逻辑依赖）
     window.__wbGlobal = () => viewer.global;
+    // ★ __wbCamMgr：CameraManager 句柄（m08 双击「orbit 内飞近」走 flyTo；只读转发）
+    window.__wbCamMgr = () => viewer.cameraManager;
     window.__wbCam = () => {
         const c = viewer.cameraManager?.camera;
         return c ? {
