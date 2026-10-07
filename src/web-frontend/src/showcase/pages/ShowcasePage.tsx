@@ -1110,6 +1110,47 @@ function ModelPreviewModal({
     // ★ 流式的兜底上限：不能无限等 L1 信号（万一四层没起来要有出路）
     const POSTER_SETTLE_MAX_MS = posterCanRevealFast ? 0 : 12000;
 
+    /**
+     * ★★ 2026-10-07「四层出画面即揭幕」同源直查通道（覆盖**所有**模型，不再只给流式）。
+     *
+     * 【为什么必须有它】揭幕原先只依赖 `viewer:first-frame`（引擎 `frame:ready` 事件）。
+     *   实测（SOG 小模型「纳玛象」，300ms 抽帧取证）：四层 phase 已经完整走完
+     *   L1 → L2 → **L4**，而 `first-frame` **始终没到** ⇒ 海报从头盖到尾（74s 未揭），
+     *   用户眼里就是「海报挡着、L1-L4 一层都看不见」——正是本次要解决的观感问题。
+     *
+     * 【为什么它比消息可靠】postMessage 是即发即忘（首个 L1 广播常早于父页监听器挂好，
+     *   或被首帧渲染阻塞 ⇒ 永久丢失）；而同源 iframe 可以**直接读**引擎权威状态
+     *   `window.__wbSkeleton.state().phase`，不依赖任何时序。
+     *
+     * 【安全性】phase 到达 L1/L2/L4 意味着引擎**已经在出画面**（微尘/填充/终态），
+     *   揭开必有内容，不会触发 2026-08-16 修过的「early reveal 黑屏/萎缩团状」回归
+     *   （那条的前提是四层未接管时掀开空屏）。
+     */
+    const startPhasePoll = () => {
+      if (pollStopRef.current) return;    // 幂等：已启动
+      let stopPoll = false;
+      pollStopRef.current = () => { stopPoll = true; };
+      const readPhase = () => {
+        const w = iframeRef.current?.contentWindow as unknown as
+          { __wbSkeleton?: { state?: () => { phase?: string; done?: boolean } } } | null;
+        return w?.__wbSkeleton?.state?.() ?? null;
+      };
+      const poll = () => {
+        if (stopPoll || posterFadingRef.current || !posterVisibleRef.current) return;
+        let st: { phase?: string; done?: boolean } | null = null;
+        try { st = readPhase(); } catch { /* iframe 尚未就绪：下一拍再试 */ }
+        const ph = st?.phase;
+        if (ph === 'L1' || ph === 'L2' || ph === 'L4') {
+          if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+          console.log(`[Showcase] 四层 ${ph} 起跑（同源直查通道，画面已可看）→ 立即揭开海报纸`);
+          revealPoster();
+          return;
+        }
+        window.setTimeout(poll, 400);
+      };
+      poll();
+    };
+
     const revealPoster = () => {
       // ★★ 2026-10-05 分层诊断（排障用）：海报"一直盖着、事件全被吃掉"曾静默无日志，
       //   加日志后一眼能看出是「早退」还是「提交失败」。
@@ -1176,6 +1217,9 @@ function ModelPreviewModal({
         if (e.data === 'viewer-loaded') {
           setLoadProgress((p) => Math.max(p, 40));
           subscribeCam();   // ★ 引擎已上车 → 补发订阅（防 load 竞态丢消息）
+          // ★ 2026-10-07：四层接管模式下，从这一刻就开始盯引擎的四层 phase ——
+          //   非流式模型（SOG）实测拿不到 first-frame（frame:ready 未触发）⇒ 海报会永盖不揭。
+          if (wbNative) startPhasePoll();
           return;
         }
         if (e.data === 'viewer:ready') {
@@ -1209,33 +1253,7 @@ function ModelPreviewModal({
                 console.log('[Showcase] ⚠ 未等到 wb:stage=L1，按兜底上限揭开海报纸');
                 revealPoster();
               }, POSTER_SETTLE_MAX_MS);
-              // ★★ 2026-10-07 双通道之二的「同源直查」（解决海报久不揭的真实根因）：
-              //   `postMessage` 是**即发即忘**——我们已把 L1 起跑提前到 first-frame 之前
-              //   （流式早期播种，m13/m15），而那一刻父页要么还在等 first-frame 挂载回执、
-              //   要么消息被后来的载荷淹没 ⇒ **L1 广播永久丢失**，只能苦等 12s 兜底。
-              //   实测：引擎内 L1 起跑 @6s，海报却 @65s 才揭（走的正是兜底）。
-              //   同源 iframe 可直接读引擎状态 ⇒ 这条不打消息、不依赖时序，可靠性高。
-              //   两条通道并存：先到先揭（revealPoster 内部有守卫，重复调用安全）。
-              let stopPoll = false;
-              pollStopRef.current = () => { stopPoll = true; };
-              const wbStatusReader = () => {
-                const w = iframeRef.current?.contentWindow as unknown as
-                  { __wbSkeleton?: { state?: () => { phase?: string; done?: boolean } } } | null;
-                return w?.__wbSkeleton?.state?.() ?? null;
-              };
-              const poll = () => {
-                if (stopPoll || posterFadingRef.current || !posterVisibleRef.current) return;
-                let ph: string | undefined;
-                try { ph = wbStatusReader()?.phase; } catch { /* iframe 未就绪：下一拍再试 */ }
-                if (ph === 'L1' || ph === 'L2' || ph === 'L4') {
-                  if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
-                  console.log(`[Showcase] 四层 ${ph} 起跑（同源直查通道，画面已可看）→ 立即揭开海报纸`);
-                  revealPoster();
-                  return;
-                }
-                window.setTimeout(poll, 400);
-              };
-              poll();
+              startPhasePoll();
             } else {
               settleTimer = window.setTimeout(() => {
                 console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);

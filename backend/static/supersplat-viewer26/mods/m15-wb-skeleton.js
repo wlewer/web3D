@@ -263,11 +263,46 @@
         return (now - _lastCountAt) >= 800;
     }
 
+    /**
+     * ★★ 2026-10-07 卡顿补偿（用户实测「点开后干等几十秒，L1-L4 一层都没看到」）：
+     *   超大模型的「策略置换 + 序纹理构建」是同步 CPU 工作，实测**独占主线程 ~47s**
+     *   （300ms 抽帧取证：t=3.0s 的下一帧直接跳到 t=50.7s）。这期间渲染停摆，
+     *   但时间轴按**墙钟**照常流逝 ⇒ 卡顿结束的第一帧 elapsed 已跨过 l1Ms+spanMs
+     *   ⇒ 直接落 L4，四层演出**一帧都没让用户看见**（L1/L2 被整段跳过）。
+     *   ⇒ 判据：单帧间隔超过 STALL_GAP_MS 视为「主线程被独占」，把多出来的时间
+     *     **还给时间轴**（t0 顺延），使演出时长只由"用户真正在看的帧"消耗。
+     *   ★ 这样卡顿期间不吃 L1 观赏期（不会因卡顿而"一晃而过"），
+     *     也不违背 L1_MIN_WATCH_MS=3000 的用户需求（该值语义仍是 3 秒可见时长）。
+     */
+    // ★★ 阈值口径（2026-10-07 修正，第一版写错导致四层永久停在 L1）：
+    //   第一版用 STALL_GAP_MS=300 / KEEP=33，把**持续低帧率**（软渲染常见 0.3~1s/帧）
+    //   也当成卡顿 ⇒ 每帧都退还 ⇒ 时间轴几乎不推进 ⇒ heldMs 恒 <3s ⇒ **永远停在 L1**
+    //   （实测：纳玛象卡片从 1.4s 起 73s 仍在 L1，海报一次都没揭开）。
+    //   ⇒ 只有「明显异常的长阻塞」（默认 >3s，量级=引擎准备/解码）才补偿；
+    //     且每次仍保留 1s 推进，保证低帧率下演出也能**走完**，不会冻死。
+    var STALL_GAP_MS = 3000;       // >3s 单帧间隔 ⇒ 认定为异常阻塞
+    var STALL_KEEP_MS = 1000;      // 阻塞帧里保留"应消耗"的时长，其余退还
+    var _lastFrameAt = 0;
+    /** 卡顿补偿：把异常阻塞的时间从时间轴里扣掉（见上方注释） */
+    function compensateStall(now) {
+        if (!_lastFrameAt) { _lastFrameAt = now; return; }
+        var gap = now - _lastFrameAt;
+        _lastFrameAt = now;
+        if (gap > STALL_GAP_MS) {
+            var refund = gap - STALL_KEEP_MS;
+            if (st.t0) st.t0 += refund;               // 时间轴顺延 ⇒ elapsed 不因卡顿暴涨
+            st.stalls = (st.stalls || 0) + 1;
+            st.stalledMs = (st.stalledMs || 0) + Math.round(refund);
+        }
+    }
+
     function driver() {
         if (!st.count) return 0;
         if (!st.t0) st.t0 = performance.now();
+        var _now0 = performance.now();
+        compensateStall(_now0);
         // ★ hold：数据未到齐（或 L1 平台期未满最短观赏时长）⇒ 钳在 L1 plateau，不放行 L2
-        var heldMs = performance.now() - (st.t0 || performance.now());
+        var heldMs = _now0 - (st.t0 || _now0);
         // ★ 注意：dataSettled 带副作用（更新 _lastCount/_lastCountAt）⇒ 放在短路条件里
         //   是**有意的**：只要 hold 条件已由第一个子句成立（heldMs>=3s 就走 else），
         //   就不需要更新沉降状态。放在 if 之前会让它每帧都写模块级变量，无谓且难推理。
@@ -465,6 +500,8 @@
                 skelScale: st.skelScale, colorMix: st.colorMix,
                 el: Math.round(st.el), l1Ms: Math.round(st.l1Ms), spanMs: Math.round(st.spanMs),
                 frames: st.frames, phases: { L1: st.phases.L1, L2: st.phases.L2 },
+                // ★ 2026-10-07 卡顿补偿观测（验收「演出是否被主线程卡顿吃掉」）
+                stalls: st.stalls || 0, stalledMs: st.stalledMs || 0,
                 fillSpeed: +(_fillSpeed > 0 ? _fillSpeed : 0).toFixed(3)   // ★ 验收用：进 L4 必须归 0
             };
         },
