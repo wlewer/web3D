@@ -98,8 +98,14 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /
 |---|---|---|
 | 19:17 / 21:03 / 21:04 | TDR 默认 2s | 组装 ~2m07s 处 k-means DEVICE_HUNG，两轮全灭 |
 | **21:19 重试** | **TdrDelay/TdrDdiDelay=20 + 重启** | **13m13s exit=0，10/10 分块，48.64MB，4 档 LOD** |
+| **22:11 第二例**（batch-lod-ff5b829d-1 → supersplat/30269d18） | 同上 | **22m32s exit=0，13/13 分块，16 叶子，GPU(auto)** |
 
 分块落盘节奏全程平稳（~1.7min/块：1_0→1_1→1_2→0_0..0_3→2_0..3_0），无一次设备复位——TDR 判定实锤闭环。
+
+**第二例的额外意义（源选择策略生效实证）**：该模型入库展示格式为 SOG，但转换日志显示
+`源:原始PLY直转`——"LOD 建源优先原始 PLY"策略自动规避了 SOG→PLY 二次量化，且批量 LOD
+入口（batch-lod）与单条转换走的是同一条稳定 GPU 通道。当日两例（264MB/13m13s 与
+22m32s/13 分块）全绿，GPU 通道稳定性从"单例"升级为"可复现"。
 
 ---
 
@@ -117,6 +123,8 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /
 ## 七、遗留与后续
 
 - [ ] GPU 遥测改用 typeperf/PDH 实现（本机 Get-Counter 计数器读不到）；
+- [ ] 回写 stream_url 观察项：第二例回写落了单级 `meta.json`（非 lod-meta.json），当前靠 models API
+      的 has_lod 动态改写与前端 stream_format 路由双兜底，无实际影响；后续统一回写 lod-meta 优先；
 - [ ] 967MB 级大模型上量化 morton 预排序的抽稀提速收益（预期分钟级→秒级 IO）；
 - [ ] 批量转换存量 STREAMING 模型时按「有原始 PLY 优先」原则走本闭环（方案见《模型加载提速-StreamedSOG技术方案-v1.0》）；
 - [ ] 若未来换独立显卡机器，TDR 修正可保留（无害），组装耗时应大幅缩短。
