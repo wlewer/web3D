@@ -2,11 +2,14 @@
  * ★ 2026-09-01：LOD / Streamed SOG 转换参数面板
  *   - 后端唯一数据源：/api/v1/settings/lod-convert-defaults（GET 读 / PUT 写）
  *   - 保存后「下次转换任务」生效，不影响已生成的产物
- *   - 默认值 == 改造前脚本硬编码行为（256 / 16 / 0.25,0.6,1 / 3），不开开关即零影响
+ *   - 字段与后端 BUILTIN_LOD_CONVERT_DEFAULTS + 官方 splat-transform CLI 严格对齐：
+ *       chunk_count→--lod-chunk-count / chunk_extent→--lod-chunk-extent /
+ *       lod_chunk_min→--lod-chunk-min / iterations→-i / lod_ratios→抽稀比例 /
+ *       gpu_mode→-g（auto 翻译为自适应探测，绝不传非法值）
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Input, InputNumber, Switch, Tooltip } from 'antd';
+import { Alert, App, Button, Card, Input, InputNumber, Select, Switch, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
@@ -40,18 +43,34 @@ interface LodConvertDefaults {
   lod_ratios: number[];
   iterations: number;
   timeout_sec: number;
+  /** 官方 --lod-chunk-min：单块低于该高斯数(K)即不再按尺寸切分（默认 8） */
+  lod_chunk_min: number;
+  /**
+   * 设备选择：'auto'（默认，自适应探测硬件 GPU，无则干净回退 CPU）/ 'cpu'（强制 CPU）/
+   * 或数字适配器索引（如 '0'）。注意：'auto' 是配置语义，后端会翻译为自适应探测，绝不原样传给官方 CLI。
+   */
+  gpu_mode: 'auto' | 'cpu' | string;
 }
 
-/** 与后端 BUILTIN_LOD_CONVERT_DEFAULTS 保持一致的前端兜底 */
+/** 与后端 BUILTIN_LOD_CONVERT_DEFAULTS 保持一致的前端兜底（★ 2026-10-11 与 GPU 稳定实录对齐） */
 const DEFAULTS: LodConvertDefaults = {
   scale_split_enabled: false,
   min_lod_splats: 1_000_000,
   chunk_count: 256,
   chunk_extent: 16,
-  lod_ratios: [0.25, 0.6, 1.0],
-  iterations: 3,
-  timeout_sec: 1800,
+  lod_ratios: [0.05, 0.25, 0.6, 1.0],
+  iterations: 1,
+  timeout_sec: 7200,
+  lod_chunk_min: 8,
+  gpu_mode: 'auto',
 };
+
+/** 设备模式下拉选项（★ 2026-10-11 实录：本机 Iris Xe 核显 GPU(auto) 组装 13m13s 一次通过） */
+const GPU_MODE_OPTIONS = [
+  { value: 'auto', label: '自动（探测硬件 GPU，无则回退 CPU）【推荐 · 本机已实测稳定】', desc: '2026-10-11 生产实录：Iris Xe 核显走 GPU 组装 13m13s 一次通过（10 分块/48.64MB）。前提：注册表 TdrDelay/TdrDdiDelay=20 已固化（见闭环复盘文档）。保持「自动」即可获得 GPU 快转。' },
+  { value: '0', label: '指定 GPU 适配器 0', desc: '显式指定官方 --list-gpus 中的第一块硬件适配器（本机即 Iris Xe 核显）。与「自动」等效，用于探测异常时手动锁定。' },
+  { value: 'cpu', label: '强制 CPU（WARP 软渲染，仅排障用）', desc: '大模型小时级（约 40min/20万点），仅用于排查 GPU 故障时对照，勿作日常通道。' },
+];
 
 const LodConvertPanel: React.FC = () => {
   const { message } = App.useApp();
@@ -76,6 +95,10 @@ const LodConvertPanel: React.FC = () => {
             : DEFAULTS.lod_ratios,
         iterations: Number(v.iterations ?? DEFAULTS.iterations),
         timeout_sec: Number(v.timeout_sec ?? DEFAULTS.timeout_sec),
+        lod_chunk_min: Number(v.lod_chunk_min ?? DEFAULTS.lod_chunk_min),
+        gpu_mode: (typeof v.gpu_mode === 'string' && /^(auto|cpu|\d+)$/.test(v.gpu_mode))
+          ? v.gpu_mode
+          : DEFAULTS.gpu_mode,
       };
       setValue(merged);
       setRatiosText(merged.lod_ratios.join(','));
@@ -172,17 +195,18 @@ const LodConvertPanel: React.FC = () => {
               <Tooltip
                 title={
                   <div style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
-                    <b>不支持直接读 SOG / SPZ 等已压缩格式</b>作为 LOD 转换输入 —— 脚本与后端均只读 output.ply。
+                    <b>优先原始 PLY 直转</b>（一次量化零损失，本机已验证的主通道）。
+                    无原始 PLY 的存量模型，后端自动走 SOG/SPZ 降级归一化——会触发<b>二次量化</b>，
+                    色彩与位置精度<b>再降一档</b>，仅在无源可用时接受。
 
-                    <b>为什么：</b>从 SOG 还原再压会触发<b>二次量化</b>，色彩与位置精度<b>再降一档</b>。
-                    sog-lod 的设计意图是「<b>原始高斯 → 一次量化 → 结束</b>」，
+                    <b>为什么：</b>sog-lod 的设计意图是「<b>原始高斯 → 一次量化 → 结束</b>」，
                     <b>不要走「量化 → 再量化」</b>。
 
                     <b>运维建议：</b>模型入库时<b>保留 PLY 源文件</b> —— SOG 供前端展示（体积小、加载快），
                     PLY 作为再加工源（供 LOD 转换 / 重新压缩）。
 
-                    注：耗时与源格式无关，瓶颈是 SH k-means（iterations 控制）；
-                    CPU 模式实测约 0.011 秒/点，100 万点约 3 小时。
+                    注：耗时瓶颈 = 抽稀 merge priorities（纯 CPU 计算）+ 组装 k-means（GPU）。
+                    GPU(auto) 通道实录：264MB/117万点全链路约 18 分钟（抽稀 ~4 分钟 + 组装 13 分钟）。
                   </div>
                 }
               >
@@ -261,11 +285,26 @@ const LodConvertPanel: React.FC = () => {
           />
         </div>
 
+        {/* 4b. 最小分块阈值（官方 --lod-chunk-min）*/}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
+          <FieldLabel
+            title="最小分块阈值 lod_chunk_min（K）"
+            desc="单块高斯数低于该值(千)即不再按尺寸切分，避免产生过多微小块。官方默认 8。调小→块更细更多，调大→块更粗更少。"
+          />
+          <InputNumber
+            min={1}
+            max={1024}
+            value={value.lod_chunk_min}
+            onChange={(n) => setValue((v) => ({ ...v, lod_chunk_min: Number(n ?? DEFAULTS.lod_chunk_min) }))}
+            style={{ width: '100%' }}
+          />
+        </div>
+
         {/* 5. LOD 各级比例 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="LOD 各级比例"
-            desc="逗号分隔，每级为 0~1 的小数，对应源点数的抽取比例。默认 0.25,0.6,1 = 轮廓 25% → 中等 60% → 完整 100%。"
+            desc="逗号分隔，每级为 0~1 的小数，对应源点数的抽取比例（由细到粗）。默认 0.05,0.25,0.6,1 = 最粗 5% 作 L1 剪影（首帧≤1.5s）→ 25% → 60% → 100% 全量。★ 此为 2026-10-11 GPU 稳定实录的验证组合，改动需重跑转换验证。"
           />
           <Input
             value={ratiosText}
@@ -279,7 +318,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="SH 迭代次数"
-            desc="写入 SOG 时的球谐压缩迭代次数，越大越慢、压缩越好。默认 3。"
+            desc="官方 CLI -i：SH 压缩迭代次数，越大越慢。默认 1（官方 10；实测 1 快一个量级且观感无损）。"
           />
           <InputNumber
             min={1}
@@ -294,15 +333,41 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="转换超时（秒）"
-            desc="单次转换任务的超时上限。超大场景（数千万点）可适当调高。默认 1800（30 分钟）。"
+            desc="单次 CLI 步骤（抽稀/组装）的超时上限。默认 7200（2 小时）：GPU(auto) 通道 264MB/117万点组装实测 795s，967MB 级线性推算约 50 分钟，7200 留足余量；极端场景上限 86400（24h）。"
           />
           <InputNumber
             min={60}
-            max={7200}
+            max={86400}
             value={value.timeout_sec}
             onChange={(n) => setValue((v) => ({ ...v, timeout_sec: Number(n ?? DEFAULTS.timeout_sec) }))}
             style={{ width: '100%' }}
           />
+        </div>
+      </div>
+
+      {/* ★ 设备模式（全宽，官方 -g 适配）：自动探测 / 强制 CPU / 指定索引。
+          与后端 _resolve_gpu_mode() 策略一致；'auto' 不会原样传给 CLI，而是翻译为自适应探测。 */}
+      <div style={{ marginTop: 14, padding: '12px 14px', background: '#fafafa', borderRadius: 8, border: '1px solid #f0f0f0' }}>
+        <FieldLabel
+          title="设备模式 gpu_mode（编码加速）"
+          desc="转换编码用 GPU 还是 CPU。『自动』有硬件卡走 GPU（快一个量级），无则干净回退 CPU；『强制 CPU』用于无 GPU 服务器或排查 GPU 崩溃；『指定索引』对应官方 --list-gpus 的适配器序号。"
+        />
+        <Select
+          value={value.gpu_mode}
+          onChange={(val: string) => setValue((v) => ({ ...v, gpu_mode: val }))}
+          style={{ width: '100%', marginTop: 6 }}
+        >
+          {GPU_MODE_OPTIONS.map((o) => (
+            <Select.Option key={o.value} value={o.value}>
+              <Tooltip title={o.desc}>{o.label}</Tooltip>
+            </Select.Option>
+          ))}
+        </Select>
+        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, lineHeight: 1.6 }}>
+          当前生效：保存后下次转换按此选择。★ 2026-10-11 实录：本机 Intel Iris Xe 核显走「自动」
+          组装 13m13s 一次通过（4 档 LOD / 10 分块 / 48.64MB）——GPU 通道已是本机稳定快车道，
+          <b>保持「自动」即可，勿选「强制 CPU」</b>（WARP 软渲染大模型小时级，仅排障用）。
+          GPU 稳定前提 = 注册表 TdrDelay/TdrDdiDelay=20 + 重启（已固化，详见闭环复盘文档第八章）。
         </div>
       </div>
 

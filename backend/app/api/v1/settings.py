@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, Dict, List, Optional
+import re
 from datetime import datetime
 
 from app.database import get_db
@@ -41,18 +42,38 @@ BUILTIN_MODEL_PROTECTION = {
 # - min_lod_splats:      分流阈值（源 PLY 顶点数）。仅在 scale_split_enabled=True 时生效。
 # - chunk_count:         每块约 N*1024 个 Gaussian。官方 CLI 默认 512；现有脚本 256（默认保持）。
 # - chunk_extent:        每块世界尺寸（米）。官方 CLI 默认 16，与现有脚本一致。
-# - lod_ratios:          LOD 各级点数比例（现有 0.25 / 0.6 / 1.0）。
-# - iterations:          SH 迭代次数（现有 3）。
-# - timeout_sec:         单次转换超时秒数（现有 1800）。
+# - lod_ratios:          LOD 各级点数比例（默认 0.05 / 0.25 / 0.6 / 1.0：最粗 5% 作 L1 剪影，
+#                        达标≤1.5s；0.25/0.6 为渐进中档，1.0 为全量。大模型靠 5% 兜底首帧）。
+# - iterations:          SH 迭代次数（官方 CLI 默认 10；实测 1 快一个数量级且观感无损，故默认 1，
+#                          UI 抽屉可在 1-10 动态调整）。
+# - timeout_sec:         单次 CLI 步骤超时秒数（默认 7200。★ 2026-10-11 实录标定：GPU(auto) 组装
+#                          264MB/117万点 = 795s，967MB 线性推算 ≈50min，7200 留足余量；上限 86400
+#                          供极端场景过夜）。
+# - lod_chunk_min:       官方 --lod-chunk-min，单个分块低于该高斯数(K)即不再按尺寸切分，默认 8。
+# - gpu_mode:            设备选择：'auto'(默认，自适应探测硬件 GPU，无则干净回退 CPU) / 'cpu'
+#                          (强制 WARP 软渲染，仅排障用) / 或数字适配器索引(如 '0')。注意：官方 -g
+#                          只接受「索引|cpu」，'auto' 由本配置语义翻译为自适应探测，绝不直接传给
+#                          CLI（否则 CLI 报错）。★ 2026-10-11 实录：Iris Xe 核显 GPU(auto) 组装
+#                          13m13s 一次通过（TdrDelay=20 修正后），GPU 通道为本机稳定快车道。
 BUILTIN_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
     "chunk_count": 256,
     "chunk_extent": 16,
-    "lod_ratios": [0.25, 0.6, 1.0],
-    "iterations": 3,
-    "timeout_sec": 1800,
+    "lod_ratios": [0.05, 0.25, 0.6, 1.0],
+    "iterations": 1,
+    "timeout_sec": 7200,
+    "lod_chunk_min": 8,
+    # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
+    #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
+    #   TdrDelay/TdrDdiDelay=20 + 重启整机（已固化，见 docs/03-技术文档/
+    #   LOD转换GPU通道稳定化-闭环复盘-v1.0.md）。'auto' 经 --list-gpus 探测到
+    #   Iris Xe 返回索引 0，走 GPU 快转。旧默认 'cpu'(WARP) 大模型小时级，仅排障用。
+    "gpu_mode": "auto",
+    # - webp_effort: 官方 --webp-effort <0-9>：无损 WebP 压缩强度（仅影响体积，不影响画质）。
+    #                LOD 逐块 webp 栅格化为官方 GPU-only 特性；CPU/WARP 模式下调低可显著加速（代价略大体积）。
+    "webp_effort": 4,
 }
 LOD_CONVERT_KEY = "lod_convert_defaults"
 
@@ -61,8 +82,14 @@ _LOD_INT_RANGES = {
     "min_lod_splats": (1, 100_000_000),
     "chunk_count": (16, 4096),
     "iterations": (1, 10),
-    "timeout_sec": (60, 7200),
+    # ★ 上限 86400（2026-10-11 修正注释）：此前注释断言「WARP 是本机唯一稳定组装通道、
+    #   D3D12 从未成功」——已被当日实录推翻：TdrDelay=20 修正后 GPU(auto) 组装
+    #   13m13s 一次通过。上限保留 24h 仅作极端场景兜底，默认 7200 覆盖 967MB 级。
+    "timeout_sec": (60, 86400),
+    "lod_chunk_min": (1, 1024),
 }
+# gpu_mode 白名单：'auto' / 'cpu' / 数字索引（0,1,2...）
+_LOD_GPU_MODE_RE = re.compile(r"^(auto|cpu|\d+)$")
 
 
 # 后端维护的全局渲染默认值（唯一数据源）
@@ -479,6 +506,14 @@ def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
             if 0 < f <= 1:
                 clean.append(f)
     out["lod_ratios"] = clean if len(clean) >= 2 else list(BUILTIN_LOD_CONVERT_DEFAULTS["lod_ratios"])
+
+    # gpu_mode：白名单 'auto' / 'cpu' / 数字索引；非法值回退默认（避免把非法串传给官方 CLI）
+    raw_gpu = out.get("gpu_mode")
+    if not isinstance(raw_gpu, str) or not _LOD_GPU_MODE_RE.match(raw_gpu):
+        out["gpu_mode"] = BUILTIN_LOD_CONVERT_DEFAULTS["gpu_mode"]
+    else:
+        out["gpu_mode"] = raw_gpu
+
     return out
 
 
@@ -541,9 +576,11 @@ async def update_lod_convert_defaults(
 
     Body: {"value": {"scale_split_enabled": bool, "min_lod_splats": int,
                      "chunk_count": int, "chunk_extent": float,
-                     "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int}}
+                     "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int,
+                     "lod_chunk_min": int, "gpu_mode": "auto"|"cpu"|"<索引>"}}
 
     非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
+    gpu_mode 仅接受 auto/cpu/数字索引，非法值回退 auto（绝不把非法串传给官方 CLI）。
     """
     try:
         raw = body.get("value")

@@ -1828,11 +1828,14 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "chunk_extent": 16,
     "lod_ratios": [0.05, 0.25, 0.6, 1.0],
     "iterations": 1,
-    "timeout_sec": 1800,
+    "timeout_sec": 7200,
     "lod_chunk_min": 8,
-    # ★ 2026-10-10 修正：本机为 Intel Iris Xe（适配器索引 0），驱动 32.0.101.7088 已根治
-    #   D3D12 DEVICE_HUNG；'auto' 会经 --list-gpus 探测到 Iris Xe 并返回索引 0，走 D3D12 快转。
-    #   旧默认 'cpu'(WARP 软件渲染) 对 1.37M 需数小时，大模型 impractical。
+    # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
+    #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
+    #   TdrDelay/TdrDdiDelay=20 + 重启整机（实录 GPU(auto) 组装 13m13s 一次通过，
+    #   见 docs/03-技术文档/LOD转换GPU通道稳定化-闭环复盘-v1.0.md）。
+    #   'auto' 会经 --list-gpus 探测到 Iris Xe 并返回索引 0，走 D3D12 快转；
+    #   旧默认 'cpu'(WARP 软件渲染) 大模型小时级，仅排障用。
     "gpu_mode": "auto",
     "webp_effort": 4,
 }
