@@ -684,6 +684,13 @@
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
              不依赖相机）+ 提升拉取并发（细化自动推进）。必须排在 m12-entry 之后。 -->
         <script src="./mods/m16-wb-octree.js?_cb=20261006a"></script>
+        <!-- ★ 自研：LOD/octree 路线「显形特效/图案切换」（2026-10-11，方案规划 m17 落地，
+             编号顺延为 m27）。octree+WGSL hybrid 材质没有 quad/GLSL 注入点 ⇒ m24 图案面板
+             此前在这条路线静默失效。m27 = gsplatHybridVS WGSL 源串注入（8 个 uniform + 显形
+             闸门，pass 宏守卫）+ setHybridSortedRendering 每帧推参 + 包装 __wbOrderTexRebuild
+             接管 m24（quad/GLSL 路线原样回落 m22）。fail-soft：任一步失败回退引擎原生。
+             必须排在 m22/m24（桥接目标）与 m16（octree 预取）之后。 -->
+        <script src="./mods/m27-wb-octree-fx.js?_cb=20261011a"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
