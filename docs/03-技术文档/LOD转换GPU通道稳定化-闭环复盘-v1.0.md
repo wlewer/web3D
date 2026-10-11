@@ -120,3 +120,62 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /
 - [ ] 967MB 级大模型上量化 morton 预排序的抽稀提速收益（预期分钟级→秒级 IO）；
 - [ ] 批量转换存量 STREAMING 模型时按「有原始 PLY 优先」原则走本闭环（方案见《模型加载提速-StreamedSOG技术方案-v1.0》）；
 - [ ] 若未来换独立显卡机器，TDR 修正可保留（无害），组装耗时应大幅缩短。
+
+---
+
+## 八、防破坏指南（变更守则：每个环节的不变量）
+
+> 本节是给未来改代码的人（包括 AI）看的：**改之前先对照"破坏方式"，改完必须跑"验证方法"**。
+> 任何一环被破坏，症状都会是"转换失败"或"真因被掩盖"——届时回到本表逐项排查。
+
+| # | 环节 | 关键位置 | 不变量（破坏即出事） | 典型破坏方式 | 改完如何验证 |
+|---|---|---|---|---|---|
+| 1 | DB 记账 | `_upsert_db_record()`（:738） | 启动/进度/完成/失败**四条路径全部 upsert**，`convert_tasks` 对同 `task_id` 只允许一行 | 新增任何路径时顺手写 `ConvertTask(...)` + `db.add()` 裸 INSERT → UNIQUE 撞车 → 真因被「建造异常: sqlite」掩盖（本次事故起点） | 转一次模型，查表无重复 task_id；故意失败一次，status.json 显示真实 GPU 原因而非 sqlite |
+| 2 | CLI 执行器 | `_run_cli_capture()`（:2070） | ① 阻塞执行必须在 `run_in_executor` 线程池；② stdout 泵持续喂 `_last_act`；③ stall 看门狗只对 GPU 路径生效；④ 组装 `cpu_fallback=False` | 有人图省事改回 `subprocess.run` 同步等待 → 事件循环冻结、状态轮询 8s 超时；或给 CPU 步骤开 stall → 合法长抽稀被误杀 | run.log 出现 "CLI 启动/CLI 结束" 成对行；CPU 抽稀 >600s 不被 kill |
+| 3 | morton 预排序 | `:2405-2422` | ① 复用检测在先（存在即跳过）；② `-g cpu`（纯 CPU 确定性）；③ 产物固定落 `_lod_tmp` | 把 morton 产物写到共享目录/被任务清理逻辑误删 → 复用失效，大模型每次多花预排序+抽稀时间 | 连跑两次，第二次日志出现 "morton 预排序: 复用已存在 output_morton.ply" |
+| 4 | 粗档复用 | `_lod_tmp/_coarse_*.ply` | **只复用 CPU 确定性产物**（morton+粗档）；GPU 中断产物（分块目录/半截 lod-meta.json）必须清除且永不复用 | "好心"把分块目录也纳入复用 → 半成品被发布，前端加载坏数据；或失败清理误删 ply 缓存 → 重试白跑 4 分钟抽稀 | 制造一次失败后 `ls _lod_tmp/`：只有 ply 文件，无 `数字_数字` 目录；重试日志出现三行 "粗档复用已存在" |
+| 5 | 校验+原子发布 | `_publish_lod_product()`（:2036） | 校验（lodLevels/声明分块全落盘/叶子数）**先于**发布；发布是原子搬移非渐进写入 | 跳过校验直接发布 / 改成边转边写目标目录 → 半成品可被前端消费 | 成功日志必须同时有 "产物校验通过" 和 "原子发布完成" 两行 |
+| 6 | GPU 遥测 | `:2131-2216` | 纯观察者：fail-soft，任何异常只记提示、**绝不影响主流程**；CPU 步骤跳过 | 遥测异常向上抛 / 采样阻塞主线程 → 转换被观测代码搞挂 | Get-Counter 不可用时日志出现一行 "GPU 遥测不可用" 且转换照常完成 |
+| 7 | TDR 注册表（系统级） | `HKLM\...\GraphicsDrivers` | `TdrDelay=0x14`、`TdrDdiDelay=0x14`，**改后必须重启整机** | 重装系统/换机后遗忘 → 组装回到 ~2min 必死；误以为要回滚驱动（无效方向） | `reg query` 两值均为 0x14；跑一次 GPU 组装活过 2m07s 历史死亡窗口 |
+| 8 | 引擎消费契约 | lod-meta.json + stream_format | 引擎按 `GSplatOctreeParser` 对 basename=lod-meta.json 自动路由；models 接口 has_lod/stream_format 动态改写 stream_url | 改产物目录结构/改名 meta 文件/动 `_getParser` 路由 → 前端静默回退慢速 SOG 通道 | showcase 打开该模型，Network 面板确认加载的是 lod-meta.json + 分块瓦片而非整包 SOG |
+
+**总原则：这条链路的每个"看起来多余的检测/校验/清理"都是用真实事故换来的——删除前先在本文档找到它对应的那次事故。**
+
+---
+
+## 九、快速恢复手册（3 步回到今天的成功状态）
+
+适用场景：后续代码更迭把转换搞坏了、换了新机器、或重装系统后要重建稳定转换能力。
+
+### 第 1 步：代码回到锚点
+
+```bash
+git tag lod-gpu-stable-20261011        # = 提交 5d5b388，本里程碑全部代码
+git diff lod-gpu-stable-20261011 -- backend/app/api/v1/model_convert.py   # 审查后续改动动了哪些环节
+git checkout lod-gpu-stable-20261011   # 需要时整体回退（或按上表只修破坏点）
+```
+
+### 第 2 步：系统层核对（新机/重装必做）
+
+```cmd
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDelay
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay
+:: 两值均须 0x14（20）。不对就按本文第三章命令重打，然后重启电脑。
+```
+
+### 第 3 步：重跑转换并按"日志核对清单"验收
+
+转换记录点重试（有 `_lod_tmp` 缓存则 1 秒复用粗档），run.log 依次核对：
+
+```
+[✓] morton 预排序: 复用已存在 output_morton.ply     （或首次: exit=0 预排序完成）
+[✓] 抽稀 LOD1/2/3 粗档复用已存在（或首次 exit=0 ×3）
+[✓] 45% 组装官方 lod-meta（流式分块）... → CLI 启动 -g 0
+[✓] 活过 2m07s（历史死亡窗口）且分块目录持续增长
+[✓] CLI 结束: exit=0
+[✓] 产物校验通过: lodLevels=4, N 个声明分块全部落盘
+[✓] 原子发布完成
+[✓] completed 100% 建造完成！4 档流式 LOD
+```
+
+八行全绿 = 与 2026-10-11 里程碑等效的稳定转换。任何一行缺失，回到第八章对照表定位被破坏的环节。
