@@ -12,6 +12,7 @@
 """
 import asyncio
 import json
+import os
 import shutil
 import uuid
 import time
@@ -84,6 +85,30 @@ def _unregister_proc(task_id: str) -> None:
     _PAUSED_TASKS.discard(task_id)
 
 
+def _kill_tree(proc: "subprocess.Popen") -> None:
+    """跨平台杀掉进程及其子进程树（Windows 用 taskkill /T，Unix 用 killpg）。
+
+    ★ 2026-10-11 新增：GPU 转换时 node 主进程被杀，但若它 fork 出 GPU 辅助子进程
+      （dawn/驱动 helper），单纯 proc.kill() 只杀主进程，子进程残留会继续占用 D3D12
+      适配器 → 适配器长期处于坏状态、后续转换立即重挂。tree-kill 一次性清干净。
+    """
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+            _sp.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, timeout=10,
+            )
+        else:
+            import signal as _sig
+            os.killpg(os.getpgid(proc.pid), _sig.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 def _is_paused(task_id: str) -> bool:
     return task_id in _PAUSED_TASKS
 
@@ -120,12 +145,16 @@ async def cancel_task(task_id: str):
         return {"success": True, "message": "任务已标记为取消（进程已结束）"}
     try:
         if proc.poll() is None:  # 进程还活着
-            proc.terminate()  # 先 SIGTERM
-            try:
-                proc.wait(timeout=5)  # 等待 5 秒优雅退出
-            except sp.TimeoutExpired:
-                proc.kill()  # 强制 SIGKILL
-                proc.wait(timeout=3)
+            # ★ 阻塞等待放线程池：proc.wait/taskkill 在协程里直接调用会卡事件循环
+            #   （取消瞬间所有接口包括状态轮询都会 8s 超时报「网络错误」）
+            def _term() -> None:
+                proc.terminate()  # 先 SIGTERM
+                try:
+                    proc.wait(timeout=5)  # 等待 5 秒优雅退出
+                except sp.TimeoutExpired:
+                    _kill_tree(proc)  # 强制杀掉进程树（含 GPU 辅助子进程）
+                    proc.wait(timeout=3)
+            await asyncio.to_thread(_term)
         logger.info(f"[{task_id}] 任务已被用户手动取消")
         _write_status(task_id, "failed", 0, "已由用户手动取消")
         asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已由用户手动取消"))
@@ -205,7 +234,10 @@ async def force_start_task(task_id: str):
 
 
 @router.post("/model-convert/retry/{task_id}")
-async def retry_partial_task(task_id: str):
+async def retry_partial_task(
+    task_id: str,
+    current_user: User = Depends(require_role("admin")),
+):
     """续传补全：对 partial 状态（webp 已生成但缺 meta.json / 或解码阶段 OOM）的任务，
     复用任务目录中已保留的 input.* 源文件重新转换。
     
@@ -256,24 +288,117 @@ async def retry_partial_task(task_id: str):
     return {"success": True, "message": "续传已启动（串行低内存模式，复用原有源文件）"}
 
 
+@router.get("/model-convert/task-log/{task_id}", summary="查看转换任务的持久过程日志")
+async def get_task_log(task_id: str, current_user: User = Depends(require_role("admin"))):
+    """返回任务 run.log 全文（text/plain）。
+
+    ★ run.log（2026-10-11）：追加式记录任务全程——每次状态变迁 + 每轮 CLI 的
+    完整命令行/退出码/耗时。排查"走了哪条通道（WARP/GPU）、归一化还是直转、
+    哪一步慢/失败"以此文件为准（uvicorn.log 会被重启轮转覆盖，status.json 是
+    覆盖式快照，均不可靠）。随任务目录生命周期管理（删除转换记录时一并清理）。
+    """
+    from fastapi.responses import PlainTextResponse
+    log_file = OUTPUT_DIR / task_id / "run.log"
+    if not log_file.exists():
+        raise HTTPException(status_code=404, detail=f"任务 {task_id} 无 run.log（旧任务或日志未生成）")
+    try:
+        content = log_file.read_text(encoding="utf-8", errors="replace")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"读取日志失败: {e}")
+    return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
+
+
 @router.get("/model-convert/open-dir/{task_id}")
 async def open_task_dir(task_id: str):
-    """打开转换任务的输出目录（系统文件管理器）。"""
-    task_dir = OUTPUT_DIR / task_id
-    if not task_dir.exists():
-        raise HTTPException(status_code=404, detail=f"任务目录不存在: {task_id}")
+    """打开转换任务的真实产物目录（系统文件管理器）。
+
+    ★ 2026-10-11 修复：此前固定打开 OUTPUT_DIR/<task_id>（任务档案目录，仅 status.json），
+    用户看到的"没有文件"其实是查错目录。优先读 status.json.output_path 的父目录
+    （真实产物，如 models/supersplat/<id>/），不存在才回退任务目录。
+    """
     import subprocess, platform
+    task_dir = OUTPUT_DIR / task_id
+    target = task_dir
+    status_file = task_dir / "status.json"
+    if status_file.exists():
+        try:
+            out_path = (json.loads(status_file.read_text(encoding="utf-8")) or {}).get("output_path")
+            if out_path:
+                real_dir = Path(str(out_path)).parent
+                if real_dir.exists():
+                    target = real_dir
+        except Exception:  # noqa: BLE001 — 状态文件损坏时回退任务目录
+            pass
+    if target == task_dir:
+        # ★ DB 回退（2026-10-11）：_write_status 是覆盖式重写，批量/单模型 LOD 建造的
+        #   中间进度步骤会把 status.json 的 output_path 抹掉，导致运行中打开目录
+        #   回退到仅含 status.json 的任务标记目录。DB 记录在任务开始时即写入真实
+        #   产物路径，且进度更新分支仅在传入新值时才覆盖——运行中最可靠。
+        try:
+            from sqlalchemy import select as _sel
+            from app.database import async_session_maker
+            from app.models.convert_task import ConvertTask
+            async with async_session_maker() as db:
+                _rec = (await db.execute(
+                    _sel(ConvertTask).where(ConvertTask.task_id == task_id)
+                )).scalar_one_or_none()
+            if _rec and _rec.output_path:
+                real_dir = Path(str(_rec.output_path)).parent
+                if real_dir.exists():
+                    target = real_dir
+        except Exception:  # noqa: BLE001 — DB 不可用时保持原回退
+            pass
+    if not target.exists():
+        # ★ 目录名直开兜底：完成记录的「路径/消息」点击可能传来模型目录名
+        #   （如 converted/4aa7e495-...，从 output_path 提取）而非任务 ID，
+        #   OUTPUT_DIR 下查不到时尝试 converted/ 下的同名真实目录。
+        cand = PROJECT_ROOT / "models" / "converted" / task_id
+        if cand.is_dir():
+            target = cand
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"任务目录不存在: {task_id}")
     try:
         if platform.system() == "Windows":
             # Windows: explorer.exe 打开并选中目录
-            subprocess.Popen(["explorer", str(task_dir)], close_fds=True)
+            subprocess.Popen(["explorer", str(target)], close_fds=True)
         elif platform.system() == "Darwin":
             # macOS: Finder 打开
-            subprocess.Popen(["open", str(task_dir)], close_fds=True)
+            subprocess.Popen(["open", str(target)], close_fds=True)
         else:
             # Linux: xdg-open
-            subprocess.Popen(["xdg-open", str(task_dir)], close_fds=True)
-        return {"success": True, "message": f"已打开文件夹: {task_dir}"}
+            subprocess.Popen(["xdg-open", str(target)], close_fds=True)
+        return {"success": True, "message": f"已打开文件夹: {target}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"打开文件夹失败: {e}")
+
+
+@router.get("/model-convert/open-static-dir")
+async def open_static_dir(path: str, current_user: User = Depends(require_role("admin"))):
+    """打开 /static-models/ 下模型文件所在目录（系统文件管理器）。
+
+    安全：仅接受 /static-models/ 前缀，resolve 后必须仍位于 models 目录内（防穿越）。
+    传文件路径则打开其父目录，传目录则直接打开。
+    """
+    from urllib.parse import unquote as _uq
+    import subprocess, platform
+    if not path or "/static-models/" not in _uq(path):
+        raise HTTPException(status_code=400, detail="仅支持 /static-models/ 下的路径")
+    rel = _uq(path).split("/static-models/", 1)[1].split("?")[0]
+    base = (PROJECT_ROOT / "models").resolve()
+    target_in = (base / rel).resolve()
+    if base not in target_in.parents and target_in != base:
+        raise HTTPException(status_code=400, detail="路径越界")
+    target = target_in if target_in.is_dir() else target_in.parent
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"目录不存在: {target}")
+    try:
+        if platform.system() == "Windows":
+            subprocess.Popen(["explorer", str(target)], close_fds=True)
+        elif platform.system() == "Darwin":
+            subprocess.Popen(["open", str(target)], close_fds=True)
+        else:
+            subprocess.Popen(["xdg-open", str(target)], close_fds=True)
+        return {"success": True, "message": f"已打开文件夹: {target}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"打开文件夹失败: {e}")
 
@@ -338,31 +463,6 @@ logger.info(f"Convert OUTPUT_DIR: {OUTPUT_DIR}")
 
 # CPU 转换线程池（最多 2 个并发转换任务）
 _conversion_pool = ThreadPoolExecutor(max_workers=2)
-
-# ==================== GPU 预检缓存 ====================
-# splat-transform 默认先试 GPU(WebGPU) 再降级 CPU。在「无 GPU 的机器」上，
-# 每次转换都会白白尝试一次 GPU 再失败降级，浪费数秒。这里用一次性 nvidia-smi
-# 探测结果做缓存：探测不到 CUDA GPU 时，CLI 回退路径直接走 CPU，跳过无效 GPU 尝试。
-# 注意：若机器有 AMD/Intel 核显（WebGPU 可用但无 nvidia-smi），本预检不会误伤——
-# 仅当明确探测不到任何 CUDA GPU 时才跳过 GPU 尝试。
-_GPU_AVAILABLE_CACHE: bool | None = None
-
-def _check_gpu_available() -> bool:
-    """探测本机是否存在可用的 CUDA GPU（结果缓存，仅首次执行探测）。"""
-    global _GPU_AVAILABLE_CACHE
-    if _GPU_AVAILABLE_CACHE is not None:
-        return _GPU_AVAILABLE_CACHE
-    try:
-        import shutil as _shutil
-        if _shutil.which("nvidia-smi"):
-            _GPU_AVAILABLE_CACHE = True
-            logger.info("GPU 预检: 检测到 nvidia-smi，存在 CUDA GPU")
-        else:
-            _GPU_AVAILABLE_CACHE = False
-            logger.info("GPU 预检: 未检测到 nvidia-smi，CLI 回退将直接走 CPU")
-    except Exception:
-        _GPU_AVAILABLE_CACHE = False
-    return _GPU_AVAILABLE_CACHE
 
 # ==================== 大文件串行锁 ====================
 # 大体积 GSplat 文件（如 78MB .sog）解码需数 GB 内存，并发两个即可能 OOM 崩溃
@@ -472,18 +572,19 @@ def _scan_output_files(task_id: str) -> dict:
         return {"output_path": "", "output_files": [], "generated_count": 0, "expected_count": len(_EXPECTED_STREAMING_FILES), "progress_by_files": 0.0}
     
     files = []
-    for f in task_dir.iterdir():
+    # ★ 递归扫描（rglob）：LOD 产物在 0_0/ 等分块子目录里，只列顶层会漏计进度
+    for f in task_dir.rglob("*"):
         if not f.is_file():
             continue
-        # 排除状态文件本身和输入源文件（如 input.sog），源文件不计入进度
-        if f.name == "status.json":
-            continue
-        if f.name.startswith("input."):
+        # 排除状态文件本身和输入源文件（如 input.ply），源文件不计入进度；
+        # 子目录文件用相对路径展示（如 0_0/means_l.webp）
+        rel = f.relative_to(task_dir).as_posix()
+        if rel == "status.json" or rel.startswith("input."):
             continue
         try:
             st = f.stat()
             files.append({
-                "name": f.name,
+                "name": rel,
                 "size": st.st_size,
                 "size_mb": round(st.st_size / (1024*1024), 2),
                 "path": str(f.absolute()),
@@ -501,9 +602,10 @@ def _scan_output_files(task_id: str) -> dict:
     
     # ★ 期望数优先取 meta.json 真实声明；meta.json 未生成时回退默认常量
     expected = _expected_file_count_from_meta(task_dir) or len(_EXPECTED_STREAMING_FILES)
-    # 已生成 = 目录内「非状态/非输入」的全部文件（含 meta.json 本身）
+    # 已生成 = 目录内「非状态/非输入」的全部文件（含 meta.json 本身与分块子目录文件）
     generated = len(files)
-    progress = round(generated / expected * 100, 1) if expected else 0.0
+    # ★ LOD 分块文件数可能远超 meta.json 流式格式的 expected，钳制到 100 防止进度倒挂
+    progress = round(min(generated / expected, 1.0) * 100, 1) if expected else 0.0
     
     return {
         "output_path": str(task_dir.absolute()),
@@ -574,6 +676,47 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
         logger.debug(f"[{task_id}] status={status} progress={progress} msg={message}")
     except Exception as e:
         logger.warning(f"[{task_id}] 写状态文件失败: {e}")
+    # ★ 任务级持久日志（2026-10-11）：status.json 是覆盖式快照、uvicorn.log 会被重启
+    #   轮转覆盖——本次排查"成功案例走哪条通道"时两者都断档，只能靠 DB 时间戳反推。
+    #   run.log 追加式记录任务全程（含每次状态变迁），随任务目录生命周期管理。
+    try:
+        with open(p.parent / "run.log", "a", encoding="utf-8") as _lf:
+            _lf.write(f"[{data['updated_at']}] {status:>9} {min(progress,100):>3}% {message}\n")
+    except Exception:  # noqa: BLE001 — 日志失败绝不影响主流程
+        pass
+
+
+def _channel_label(cfg: dict, src_ply: Path) -> str:
+    """转换通道摘要（落转换记录 message 与任务 run.log，事后取证用）：
+    渲染设备（WARP/GPU 索引）+ 源链路（PLY直转/归一化）+ 档位比例。
+    2026-10-11 排查实录：历史成功案例因无通道记录，只能靠 DB 时长+文件 mtime 反推
+    WARP 通道——此函数让每次转换完成后通道信息一目了然。"""
+    _gm = str(cfg.get("gpu_mode") or "auto")
+    _dev = "WARP" if _gm == "cpu" else f"GPU({_gm})"
+    _sfx = src_ply.suffix.lower().lstrip(".") or "ply"
+    _src = "原始PLY直转" if _sfx == "ply" else f"归一化({_sfx})"
+    _ratios = "/".join(f"{r:g}" for r in (cfg.get("lod_ratios") or []))
+    return f"通道:{_dev}|源:{_src}|比例:{_ratios}"
+
+
+def _task_log(task_id: str, msg: str) -> None:
+    """任务级持久日志统一写入口（run.log，追加式）。
+
+    ★ 完整闭环轨迹的载体（2026-10-11）：任务头/状态变迁/CLI 命令与耗时/CLI 输出
+      尾部/产物校验/原子发布/模型回写——全部经此落 run.log。run.log 随任务目录
+      生命周期管理，不受 uvicorn 重启轮转影响，是排查"走了哪条通道、哪步慢/失败"
+      的第一手证据（本次排查历史成功案例通道时，正因当年无此日志只能反推）。
+      日志失败绝不影响主流程。
+    """
+    if not task_id:
+        return
+    try:
+        _d = OUTPUT_DIR / task_id
+        _d.mkdir(parents=True, exist_ok=True)
+        with open(_d / "run.log", "a", encoding="utf-8") as _lf:
+            _lf.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _read_status(task_id: str) -> dict:
@@ -626,6 +769,16 @@ async def _upsert_db_record(
                 existing.message = message
                 if output_path:
                     existing.output_path = output_path
+                # ★ 2026-10-11：完成/失败路径经 upsert 更新时同步元数据字段，
+                #   否则 file_size/source_format/target_format 只在首次 INSERT 落值
+                if file_name:
+                    existing.file_name = file_name
+                if source_format:
+                    existing.source_format = source_format
+                if target_format:
+                    existing.target_format = target_format
+                if file_size:
+                    existing.file_size = file_size
                 # SQLAlchemy onupdate 会自动更新 updated_at
             else:
                 # 创建新记录（上传时首次调用）
@@ -689,6 +842,10 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
     splat-transform 转换
     优先通过 Node.js 服务（http://localhost:3001，使用GPU加速）调用，失败后回退到 CLI
     CLI 回退时优先使用 GPU 模式（去掉 -g cpu 让 splat-transform 自动检测），仅 GPU 失败时最后尝试 CPU
+
+    ⚠ 代码质量红线：本函数是【同步+阻塞】的（内部 asyncio.new_event_loop() + proc.wait()），
+      若被 async handler 直接调用会把事件循环冻死。如要恢复使用，必须经由
+      loop.run_in_executor(_conversion_pool, _convert_splat, ...) 派发，禁止 await 直调。
     """
     import subprocess
     import threading
@@ -735,25 +892,31 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
 
     _write_status(task_id, "running", 5, "正在启动 splat-transform (CLI)...")
     # ★ GPU 预检：无 CUDA 时直接跳过 GPU 尝试，避免每次白等数秒再降级
-    _force_cpu = not _check_gpu_available()
+    # ★ 2026-10-08 修正：不再因 _check_gpu_available 仅认 CUDA 而误判 Intel 核显「无 GPU」强制 CPU。
+    #   默认尝试 GPU（省略 -g 自动选核显），仅 GPU 真报错时由下方分支降级 CPU；SPLAT_FORCE_CPU=1 可强制跳过。
+    _force_cpu = os.environ.get("SPLAT_FORCE_CPU") == "1"
     if _force_cpu:
-        logger.info(f"[{task_id}] _convert_splat: GPU 预检未通过，直接走 CPU 模式")
+        logger.info(f"[{task_id}] _convert_splat: SPLAT_FORCE_CPU=1，直接走 CPU 模式")
 
     def q(s):
         return f'"{s}"'
 
-    # 优先使用 GPU 模式（不指定 -g，让 splat-transform 自动检测 WebGPU）
-    # CPU 模式比 GPU 慢 5-10 倍（根据官方文档）
-    # 若预检无 CUDA 则直接加 -g cpu 跳过 GPU 尝试
+    # 优先使用 GPU 模式（显式 -g 0 = 本机 Intel Iris Xe，官方 --list-gpus 索引 0）。
+    #   实测省略 -g 让官方自动选卡在本机会误选失败→回退 CPU 慢路径，故显式指定索引 0。
+    #   CPU 模式比 GPU 慢 5-10 倍（根据官方文档）。SPLAT_FORCE_CPU=1 时强制 -g cpu 跳过 GPU。
     parts = [q(tool)]
     if _force_cpu:
         parts += ['-g', 'cpu']
+    else:
+        parts += ['-g', _resolve_gpu_mode()]
     parts += [q(str(input_path)), q(str(output_path))]
 
     _mode_label = "CPU" if _force_cpu else "GPU"
     if ".sog" in dst_ext:
-        parts += ["-i", "1"]
-        _write_status(task_id, "running", 5, f"SOG转换 ({_mode_label}, 1次迭代)...")
+        # ★ SH 迭代走动态配置（UI 抽屉「SH 迭代次数」，默认 1=实测最优），不再硬编码
+        _it = int(_lod_convert_cfg_sync().get("iterations") or 1)
+        parts += ["-i", str(_it)]
+        _write_status(task_id, "running", 5, f"SOG转换 ({_mode_label}, {_it}次迭代)...")
 
     if ".compressed.ply" in dst_ext:
         n = {"standard": 512, "high": 1024, "ultra": 2048}.get(quality, 512)
@@ -860,7 +1023,7 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
                 _write_status(task_id, "running", 5, "GPU不可用，降级到CPU模式重试...")
                 cpu_parts = [q(tool), '-g', 'cpu', q(str(input_path)), q(str(output_path))]
                 if ".sog" in dst_ext:
-                    cpu_parts += ["-i", "1"]
+                    cpu_parts += ["-i", str(int(_lod_convert_cfg_sync().get("iterations") or 1))]
                 cpu_parts.append("-w")
                 cpu_cmd = ' '.join(cpu_parts)
                 logger.info(f"[{task_id}] Retry (CPU): {cpu_cmd}")
@@ -889,7 +1052,7 @@ def _convert_splat(input_path: Path, output_path: Path, quality: str = "standard
         return ""
     except Exception as e:
         try:
-            proc.kill()
+            _kill_tree(proc)
         except Exception:
             pass
         return f"异常: {e}"
@@ -1037,6 +1200,7 @@ async def _run_background_auto_convert(
     file_size_mb: float,
     model_id: str = "",
     keep_input: bool = False,  # ★ 续传场景：保留 input.* 以便再次重试
+    auto_lod: bool = True,    # ★ 单传=True 自建 LOD；批量=False 跳过（留待按钮触发，避免占通道）
 ):
     """后台自动转换：源文件 → meta.json + .webp 纹理（流式格式）
     
@@ -1112,6 +1276,40 @@ async def _run_background_auto_convert(
                     continue
             _CANCELLED_TASKS.discard(task_id)
             _write_status(task_id, "running", 30, "已获得执行权限，开始转换...")
+
+        # ★ 官方一致性路由：大模型自动改走分级 LOD（lod-meta.json）而非单文件 SOG。
+        #   单文件须整包下载+解码才首帧（大模型冻结数秒~数十秒），LOD 让引擎先取最粗层
+        #   (≤1MB)即首帧，根治 L1 时延痛点。
+        #   - PLY/SPZ/compressed.ply：探测点数 ≥ 阈值才建 LOD（小模型不浪费）；
+        #   - SOG/splat/ksplat/lcc：已压缩源无法先探点数且本质需流式，单传(auto_lod=True)
+        #     直接建 LOD（两步归一化 sog→PLY→lod-meta）；批量(auto_lod=False)跳过，留待按钮触发。
+        _lod_cfg = await _load_lod_convert_config()
+        _enable_lod = bool(_lod_cfg.get("scale_split_enabled")) and auto_lod
+        if _enable_lod and src_ext in (".ply", ".spz", ".compressed.ply"):
+            _splats = _probe_ply_splats(input_path)
+            _min_lod = int(_lod_cfg.get("min_lod_splats") or 1_000_000)
+            if _splats is not None and _splats >= _min_lod:
+                _write_status(
+                    task_id, "running", 10,
+                    f"源 {_splats:,} 点 ≥ 分级阈值 {_min_lod:,}，按官方一致性改走分级 LOD ...",
+                )
+                await _auto_convert_to_lod(
+                    task_id, input_path, temp_dir, file_name, src_ext, model_id or "", _lod_cfg,
+                    # 大文件串行开启时调用方已持有 _LARGE_FILE_LOCK，跳过重复加锁防死锁
+                    _skip_global_lock=bool(_is_large and _LARGE_FILE_SERIALIZE),
+                )
+                return
+        elif _enable_lod and src_ext in (".sog", ".splat", ".ksplat", ".lcc"):
+            # ★ 单传自检：已压缩源直接建造分级 LOD（两步归一化），批量上传(auto_lod=False)不进此路
+            _write_status(
+                task_id, "running", 10,
+                "已压缩源(SOG/SPZ系)，单传自检直接建造分级 LOD（两步：解码→tag-lod 组装）...",
+            )
+            await _auto_convert_to_lod(
+                task_id, input_path, temp_dir, file_name, src_ext, model_id or "", _lod_cfg,
+                _skip_global_lock=bool(_is_large and _LARGE_FILE_SERIALIZE),
+            )
+            return
 
         meta_path = temp_dir / "meta.json"
         _write_status(task_id, "running", 30, "正在生成流式渲染纹理 (meta.json + .webp)...")
@@ -1308,14 +1506,21 @@ async def _run_cli_fallback(
     """本地 splat-transform CLI 回退（含看门狗/超时/GPU降级）。返回 True=成功。"""
     for cli_attempt in range(2):
         is_gpu = (cli_attempt == 0)
-        if is_gpu and not _check_gpu_available():
-            logger.info(f"[{task_id}] GPU 预检未通过，跳过 GPU 尝试直接走 CPU")
+        # ★ 2026-10-08 修正：_check_gpu_available 仅认 CUDA(nvidia-smi)，会误判 Intel/AMD 核显机器
+        #   「无 GPU」→ 强制 CPU → 撞本机病态慢的 CPU SOG 编码（cat-new 206K 点 5min+ 零输出被看门狗杀）。
+        #   改为默认尝试 GPU（省略 -g 让官方 CLI 自动选核显），仅 GPU 真报错时由下方 except/returncode 分支降级 CPU。
+        if is_gpu and os.environ.get("SPLAT_FORCE_CPU") == "1":
+            logger.info(f"[{task_id}] SPLAT_FORCE_CPU=1，跳过 GPU 尝试直接走 CPU")
             continue
         mode_label = "GPU" if is_gpu else "CPU"
         _write_status(task_id, "running", 30, f"正在生成流式渲染纹理 ({mode_label}模式)...")
 
         args = [tool]
-        if not is_gpu:
+        if is_gpu:
+            # ★ 显式指定适配器 0（本机 Intel Iris Xe，官方 --list-gpus 索引 0）。
+            #   省略 -g 让官方自动选卡在本机会误选失败→回退 CPU 慢路径，故显式指定。
+            args += ['-g', _resolve_gpu_mode()]
+        else:
             args += ['-g', 'cpu']
         args += [str(source_for_meta), str(meta_path), '-w', '-i', '1']
 
@@ -1338,11 +1543,21 @@ async def _run_cli_fallback(
         stalled = {"flag": False}
 
         def _total_output_size():
+            # ★ 递归统计全部产物（含 0_0/ 等 LOD 分块子目录）。
+            #   教训 2026-10-07：只统计顶层文件时，splat-transform 写入 0_0/ 子目录的
+            #   webp 瓦片对监控不可见 → 顶层大小恒定 → 被误判"卡死"杀掉健康任务。
+            # ★ 排除 input.* 源文件：源文件是静态输入，计入体积会让 vol_pct 一开局就≈85%
+            #   （用户看到的"80%"假象），且会让 stall 基线失真。
             total = 0
             try:
-                for f in temp_dir.iterdir():
-                    if f.is_file():
-                        total += f.stat().st_size
+                for root, _dirs, files in os.walk(temp_dir):
+                    for name in files:
+                        if name.startswith("input."):
+                            continue
+                        try:
+                            total += os.stat(os.path.join(root, name)).st_size
+                        except OSError:
+                            pass
             except Exception:
                 pass
             return total
@@ -1372,14 +1587,20 @@ async def _run_cli_fallback(
                         stop_monitor.wait(5)
                         continue
                     idle = int(now - last_growth_time)
-                    if idle >= STALL_TIMEOUT:
+                    # ★ CPU 模式不会增量落盘（官方 CPU 编码在【末尾】一次性写出全部产物），
+                    #   用「文件体积增长」判定卡死会误杀正在正常计算的健康任务
+                    #   （1b84873b 死因：跑满 STALL_TIMEOUT 被判无进展杀掉）。
+                    #   故 CPU 模式改用总超时作为卡死上限；GPU 模式会渐进写盘，
+                    #   保留原 STALL_TIMEOUT 的灵敏判定。
+                    stall_limit = STALL_TIMEOUT if is_gpu else TOTAL_TIMEOUT
+                    if idle >= stall_limit:
                         stalled["flag"] = True
                         _write_status(task_id, "running", 30,
                                       f"转换疑似卡死(已 {idle//60} 分钟无输出进展)，正在终止 ({mode_label})...")
                         p = proc_holder.get("proc")
                         if p and p.poll() is None:
                             try:
-                                p.kill()
+                                _kill_tree(p)
                             except Exception:
                                 pass
                         stop_monitor.set()
@@ -1392,6 +1613,12 @@ async def _run_cli_fallback(
                                       f"正在生成流式渲染纹理 ({mode_label})... [{elapsed_str}]")
                 stop_monitor.wait(5)
 
+        # ★ 总超时动态化：大文件 CPU 转换（80MB PLY 可达 30-60min）不应被 60min 硬顶误杀；
+        #   小文件维持 60min；大文件给 120min。
+        # ⚠ 必须在 monitor_thread 启动【之前】赋值：监控线程的 stall_limit 闭包会引用它，
+        #   若在线程已运行后才赋值，可能出现 UnboundLocalError 致守护线程静默死亡（再无 keep-alive）。
+        TOTAL_TIMEOUT = 3600 if input_size_mb <= _LARGE_FILE_THRESHOLD_MB else 7200
+
         monitor_thread = threading.Thread(target=monitor_progress, daemon=True)
         monitor_thread.start()
 
@@ -1400,9 +1627,9 @@ async def _run_cli_fallback(
             proc_holder["proc"] = p
             _register_proc(task_id, p)  # ★ 注册到全局表，供前端「停止」按钮使用
             try:
-                stdout_b, stderr_b = p.communicate(timeout=3600)
+                stdout_b, stderr_b = p.communicate(timeout=TOTAL_TIMEOUT)
             except sp.TimeoutExpired:
-                p.kill()
+                _kill_tree(p)
                 stdout_b, stderr_b = p.communicate()
                 raise
             return p, stdout_b, stderr_b
@@ -1411,12 +1638,13 @@ async def _run_cli_fallback(
             loop = asyncio.get_running_loop()
             proc, stdout, stderr = await asyncio.wait_for(
                 loop.run_in_executor(_conversion_pool, run_cli),
-                timeout=3700,
+                timeout=TOTAL_TIMEOUT + 100,
             )
         except asyncio.TimeoutError:
             stop_monitor.set()
             monitor_thread.join(timeout=3)
-            _write_status(task_id, "failed", 30, f"流式纹理生成超时（>60分钟）({mode_label})")
+            _write_status(task_id, "failed", 30,
+                          f"流式纹理生成超时（>{TOTAL_TIMEOUT // 60}分钟）({mode_label})")
             return False
         except Exception as e:
             stop_monitor.set()
@@ -1433,8 +1661,9 @@ async def _run_cli_fallback(
             monitor_thread.join(timeout=3)
 
         if stalled["flag"]:
+            _stall_min = (STALL_TIMEOUT if is_gpu else TOTAL_TIMEOUT) // 60
             _write_status(task_id, "failed", 0,
-                          f"转换卡死已终止（超过 {STALL_TIMEOUT//60} 分钟无进展），请尝试更小文件或检查源文件完整性")
+                          f"转换卡死已终止（超过 {_stall_min} 分钟无进展），请尝试更小文件或检查源文件完整性")
             return False
 
         if proc.returncode == 0:
@@ -1473,18 +1702,119 @@ def _probe_ply_splats(ply_path: Path):
         return None
 
 
+# 探测一次后缓存，避免每次转换都 spawn --version
+_SPLAT_CLI_CACHE: dict = {}
+
+
+def _parse_cli_version(text: str) -> tuple:
+    """从 `splat-transform --version` 输出中提取版本号元组，用于按版本选优。"""
+    import re as _re
+    m = _re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
 def _splat_transform_cmd() -> list:
     """
-    splat-transform 调用命令：
-    优先仓库内 CLI（根 package.json 锁定 3.2.0，具备完整 LOD 能力），
-    回退 PATH 全局命令（实测为 2.4.0，仅够生成单文件 .sog）。
+    splat-transform 调用命令（★ 2026-10-07 修订：只用官方最新版，按版本号自动选优）
+
+    候选来源：
+      ① PATH 全局 CLI（本项目已升级为 **官方 3.10.0**）
+      ② 仓库根 node_modules 内的 CLI（保留作兜底）
+
+    取两者中**版本号更高**者，保证 LOD(lod-meta.json) 输出走的是最新官方实现。
+
+    ⚠ 教训：旧实现写死「优先仓库内 3.2.0、回退全局」，并注释称全局是 2.4.0
+    ——该注释早已过期（全局现已升级为官方 3.10.0）。写死优先级 + 过期注释 = 实际跑在
+    旧版本上却不自知。改为按实际版本号比较，后续升级依赖无需再改代码。
     """
+    if _SPLAT_CLI_CACHE.get("cmd"):
+        return list(_SPLAT_CLI_CACHE["cmd"])
+
+    import subprocess as _sp
     local_cli = (
         PROJECT_ROOT / "node_modules" / "@playcanvas" / "splat-transform" / "bin" / "cli.mjs"
     )
+    candidates = []
+
+    # ① 仓库内 CLI：直接读 package.json，免起进程
     if local_cli.exists():
-        return ["node", str(local_cli)]
-    return ["splat-transform"]
+        try:
+            pkg = json.loads(
+                (local_cli.parent.parent / "package.json").read_text(encoding="utf-8")
+            )
+            candidates.append((_parse_cli_version(pkg.get("version", "")), ["node", str(local_cli)]))
+        except Exception:
+            candidates.append(((0, 0, 0), ["node", str(local_cli)]))
+
+    # ② 全局 CLI：首次调用时探测版本
+    global_tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
+    if global_tool:
+        try:
+            r = _sp.run([global_tool, "--version"], capture_output=True, text=True, timeout=30)
+            candidates.append((_parse_cli_version(r.stdout or r.stderr), [global_tool]))
+        except Exception:
+            candidates.append(((0, 0, 0), [global_tool]))
+
+    if not candidates:
+        return ["splat-transform"]  # 原行为：交给系统 PATH 解析
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    ver, cmd = candidates[0]
+    _SPLAT_CLI_CACHE["cmd"] = cmd
+    logger.info(f"[splat-transform] 选用官方 v{'.'.join(map(str, ver))} → {cmd}")
+    return cmd
+
+
+# ==================== 设备选择（GPU/CPU）唯一真源 ====================
+# 与 Node 服务 services/splat-convert-service/src/services/splat-service.js:resolveGpuAdapter
+# 保持同一策略，避免 Python 侧与 Node 侧各自为政。
+_SPLAT_GPU_CACHE: str | None = None
+
+
+def _resolve_gpu_mode() -> str:
+    """返回官方 -g 的取值：「适配器索引」或 'cpu'。
+
+    严格按官方：CLI 的 -g 签名限定为「适配器索引 | 'cpu'」，**不存在 'auto'**；且本机实测
+    省略 -g 让官方自动选卡会失败。故自行调用官方 --list-gpus 枚举适配器，跳过软件渲染器
+    （Microsoft Basic Render Driver / WARP / SwiftShader / llvmpipe——比 CPU 还慢），
+    返回第一块硬件卡的索引；无硬件卡或探测失败 → 'cpu'。
+
+    ⚠ LOD 与 SOG 均【不是】官方 GPU-only 特性（官方 GPU-only 仅 --filter-cluster /
+      --filter-floaters / .voxel.json 三类），因此 CPU 始终是一条官方支持的可用路径。
+    """
+    global _SPLAT_GPU_CACHE
+    if _SPLAT_GPU_CACHE:
+        return _SPLAT_GPU_CACHE
+    if os.environ.get("SPLAT_FORCE_CPU") == "1":
+        _SPLAT_GPU_CACHE = "cpu"
+        return _SPLAT_GPU_CACHE
+    env_gpu = os.environ.get("SPLAT_GPU")
+    if env_gpu:
+        _SPLAT_GPU_CACHE = env_gpu
+        return _SPLAT_GPU_CACHE
+
+    _sw_re = re.compile(
+        r"microsoft basic render|warp|swiftshader|llvmpipe|softwarerasterizer|软件", re.I
+    )
+    try:
+        import subprocess as _sp
+        args = _splat_transform_cmd() + ["--list-gpus"]
+        r = _sp.run(args, capture_output=True, text=True, timeout=30)
+        for line in (r.stdout or "").splitlines():
+            m = re.match(r"\[(\d+)\]\s*(.+)", line)
+            if m and not _sw_re.search(m.group(2)):
+                _SPLAT_GPU_CACHE = m.group(1)
+                logger.info(
+                    f"[splat-transform] 探测到硬件 GPU 适配器 [{m.group(1)}] "
+                    f"{m.group(2).strip()} → 使用 GPU 编码"
+                )
+                return _SPLAT_GPU_CACHE
+        _SPLAT_GPU_CACHE = "cpu"
+        logger.info("[splat-transform] 未探测到硬件 GPU 适配器（仅软件渲染器）→ 走 CPU")
+    except Exception as e:  # noqa: BLE001  探测失败必须降级而非中断转换
+        _SPLAT_GPU_CACHE = "cpu"
+        logger.warning(f"[splat-transform] GPU 探测失败 → 走 CPU: {e}")
+    return _SPLAT_GPU_CACHE
 
 
 # 配置读取失败时的兜底值（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 保持一致）
@@ -1496,23 +1826,44 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "min_lod_splats": 1_000_000,
     "chunk_count": 256,
     "chunk_extent": 16,
-    "lod_ratios": [0.25, 0.6, 1.0],
-    "iterations": 3,
+    "lod_ratios": [0.05, 0.25, 0.6, 1.0],
+    "iterations": 1,
     "timeout_sec": 1800,
+    "lod_chunk_min": 8,
+    # ★ 2026-10-10 修正：本机为 Intel Iris Xe（适配器索引 0），驱动 32.0.101.7088 已根治
+    #   D3D12 DEVICE_HUNG；'auto' 会经 --list-gpus 探测到 Iris Xe 并返回索引 0，走 D3D12 快转。
+    #   旧默认 'cpu'(WARP 软件渲染) 对 1.37M 需数小时，大模型 impractical。
+    "gpu_mode": "auto",
+    "webp_effort": 4,
 }
+
+
+# 最近一次成功加载的动态配置快照：线程池里的同步 CLI 拼装（无事件循环）从这里读，
+# 保证「单条转换/CPU 重试/单文件 SOG」与 UI 抽屉的动态参数同源，而不是各自硬编码。
+_LOD_CONVERT_CFG_CACHE: dict = {}
+
+
+def _lod_convert_cfg_sync() -> dict:
+    """同步路径读取动态 LOD 配置：优先最近一次 DB 快照，无则内置默认。"""
+    return _LOD_CONVERT_CFG_CACHE or dict(_FALLBACK_LOD_CONVERT_DEFAULTS)
 
 
 async def _load_lod_convert_config() -> dict:
     """读取后台 LOD 转换配置；任何异常都回退内置默认，绝不因配置问题阻断转换"""
+    global _LOD_CONVERT_CFG_CACHE
     from app.database import async_session_maker
     try:
         from app.api.v1.settings import _load_lod_convert_defaults
 
         async with async_session_maker() as db:
-            return await _load_lod_convert_defaults(db)
+            cfg = await _load_lod_convert_defaults(db)
+        _LOD_CONVERT_CFG_CACHE = cfg
+        return cfg
     except Exception as e:
         logger.warning(f"读取 LOD 转换配置失败，回退内置默认: {e}")
-        return dict(_FALLBACK_LOD_CONVERT_DEFAULTS)
+        cfg = dict(_FALLBACK_LOD_CONVERT_DEFAULTS)
+        _LOD_CONVERT_CFG_CACHE = cfg
+        return cfg
 
 
 async def _build_single_sog(
@@ -1533,9 +1884,12 @@ async def _build_single_sog(
     import subprocess
 
     out_sog = Path(model_dir) / "model.sog"
-    # ★ 必须带 -g cpu：实测本机 WebGPU 不可用（CLI 默认走 GPU，会抛
-    #   "no overload matched for copyBufferToBuffer" 而失败），'cpu' 可禁用 GPU 走纯 CPU 路径。
-    cmd = _splat_transform_cmd() + ["-g", "cpu", str(ply_path), str(out_sog), "-i", "1"]
+    # ★ SH 迭代走动态配置（UI 抽屉「SH 迭代次数」），不再硬编码 1
+    lod_cfg = await _load_lod_convert_config()
+    sh_iterations = int(lod_cfg.get("iterations") or 1)
+    # ★ 设备选择同样走唯一真源 _resolve_gpu_mode()（旧代码此处写死 'cpu'，注释基于
+    #   已过时的「本机 WebGPU 不可用」结论）。无硬件 GPU 时会干净回落到 cpu。
+    cmd = _splat_transform_cmd() + ["-g", _resolve_gpu_mode(), str(ply_path), str(out_sog), "-i", str(sh_iterations)]
     try:
         _write_status(task_id, "running", 30, "正在生成单文件 SOG ...")
         loop = asyncio.get_running_loop()
@@ -1562,7 +1916,7 @@ async def _build_single_sog(
         async with async_session_maker() as db:
             db.add(ConvertTask(
                 file_name=file_name,
-                source_format="ply",
+                source_format=(ply_path.suffix.lower().lstrip('.') or 'ply'),
                 target_format="sog",
                 file_size=f"{size_mb}MB",
                 status="completed",
@@ -1579,20 +1933,615 @@ async def _build_single_sog(
         _write_status(task_id, "failed", 0, f"单文件 SOG 异常: {e}")
 
 
+def _verify_lod_product(meta_path: Path, task_id: str = "") -> list:
+    """校验官方 lod-meta 产物是否达到【引擎消费标准】（而非仅"文件都在"）。
+
+    ★ 教训（2026-10-08 实测）：只检查「有没有任一分块目录存在」是不够的 ——
+      转换被打断时会写出 0_0/ 与 2_0/ 而缺 1_0/，残缺产物照样能通过校验，
+      前端加载却必然白屏/报错。必须按官方声明的 filenames 逐个核对。
+
+    ★ 进一步（2026-10-09）：即使文件齐全，tree/lods 结构损坏仍会让引擎加载失败
+      （bound 缺失→包围盒非法；file 索引越界→越界访问）。故按 viewer26 引擎
+      GSplatOctree/GSplatOctreeResource 的实际读取路径逐字段校验。
+    """
+    meta_path = Path(meta_path)
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise RuntimeError(f"lod-meta.json 不可解析: {e}")
+
+    import math as _math
+
+    lod_levels = data.get("lodLevels")
+    if not isinstance(lod_levels, int) or lod_levels <= 0:
+        raise RuntimeError(f"lod-meta.lodLevels 非法: {lod_levels!r}（引擎据此遍历层级）")
+
+    declared = list(data.get("filenames") or [])
+    if not declared:
+        raise RuntimeError("lod-meta.json 未声明任何分块文件（filenames 为空）")
+
+    tree = data.get("tree")
+    if not isinstance(tree, dict):
+        raise RuntimeError("lod-meta.tree 缺失或非法（引擎用它构造 octree 与包围盒）")
+
+    # ② 包围盒：缺失或 NaN 会让 aabb.setMinMax 得到非法值，后续裁剪/排序全崩
+    bound = tree.get("bound") or {}
+    for key in ("min", "max"):
+        vals = bound.get(key)
+        if not isinstance(vals, (list, tuple)) or len(vals) != 3:
+            raise RuntimeError(f"lod-meta.tree.bound.{key} 缺失或非长度 3 数组: {vals!r}")
+        try:
+            nums = [float(v) for v in vals]
+        except (TypeError, ValueError) as e:
+            raise RuntimeError(f"lod-meta.tree.bound.{key} 含非数值: {vals!r} ({e})")
+        if not all(_math.isfinite(v) for v in nums):
+            raise RuntimeError(f"lod-meta.tree.bound.{key} 含非有限值(NaN/Inf): {vals!r}")
+
+    # ③ 与官方 _extractLeafNodes 同构抽叶子（有 lods 即叶子，否则递归 children）
+    leaves: list = []
+
+    def _walk(node) -> None:
+        if not isinstance(node, dict):
+            return
+        if node.get("lods"):
+            leaves.append(node)
+        elif node.get("children"):
+            for child in node["children"]:
+                _walk(child)
+        # 既无 lods 也无 children：官方同样静默跳过
+
+    _walk(tree)
+    if not leaves:
+        raise RuntimeError("lod-meta.tree 未抽取出任何叶子节点（无 lods）→ 引擎将渲染空场景")
+
+    problems: list[str] = []
+    referenced = set()
+    for idx, leaf in enumerate(leaves):
+        if not isinstance(leaf.get("bound"), dict):
+            problems.append(f"叶子#{idx} 缺少 bound")
+        lods = leaf.get("lods") or {}
+        for level in range(lod_levels):
+            lod = lods.get(str(level))
+            if not lod:
+                problems.append(f"叶子#{idx} 缺 LOD{level}")
+                continue
+            f_idx = lod.get("file")
+            if not isinstance(f_idx, int) or not (0 <= f_idx < len(declared)):
+                problems.append(f"叶子#{idx}·LOD{level} 的 file 索引越界: {f_idx!r}")
+                continue
+            referenced.add(f_idx)
+            cnt = lod.get("count") or 0
+            if not isinstance(cnt, int) or cnt <= 0:
+                problems.append(f"叶子#{idx}·LOD{level} 的 count 非法: {cnt!r}")
+    if problems:
+        detail = "；".join(problems[:8]) + ("…" if len(problems) > 8 else "")
+        raise RuntimeError(f"lod-meta 结构不符合引擎消费标准（{len(problems)} 处）: {detail}")
+
+    # ④ 被引用的文件必须真实落盘且非空（旧教训：缺某层目录也必须判失败）
+    missing = []
+    for i, f in enumerate(declared):
+        p = meta_path.parent / f
+        if not p.exists() or p.stat().st_size <= 0:
+            missing.append(f"{f}(索引{i})" + ("【被引用】" if i in referenced else ""))
+    if missing:
+        raise RuntimeError(
+            f"lod-meta 声明 {len(declared)} 个分块，缺失/为空 {len(missing)} 个: {missing}"
+            f" —— 产物不完整（转换可能被打断），已按失败处理"
+        )
+    _task_log(task_id, f"产物校验通过: lodLevels={lod_levels}, {len(declared)} 个声明分块全部落盘, "
+                       f"{len(leaves)} 个叶子节点")
+    return declared
+
+
+def _publish_lod_product(stage_meta: Path, out_dir: Path, task_id: str = "") -> None:
+    """把 _lod_tmp 内验证通过的 LOD 产物搬移进模型目录（2026-10-11 原子化）。
+
+    ★ 背景：官方 CLI 渐进写出——组装一开始就会在输出目录写 lod-meta.json 与
+      分块目录。此前直接指向模型目录，GPU hang/超时被杀时留下**残缺 lod-meta.json
+      覆盖旧可用产物**（实测 13:26 残缺覆盖）。现改为：组装输出到 _lod_tmp →
+      _verify_lod_product 逐文件校验 → 本函数搬移。任一时刻失败，模型目录零污染。
+
+    顺序：先搬分块目录（同名整体替换，防新旧混装），最后覆盖 lod-meta.json——
+    meta 始终最后落位，指向的永远是已就位的完整分块。
+    """
+    data = json.loads(stage_meta.read_text(encoding="utf-8"))
+    tops: set[str] = set()
+    for rel in data.get("filenames") or []:
+        top = str(rel).replace("\\", "/").split("/")[0]
+        if top and top not in (".", ".."):
+            tops.add(top)
+    for top in sorted(tops):
+        src = stage_meta.parent / top
+        dst = out_dir / top
+        if src.is_dir():
+            if dst.exists():
+                shutil.rmtree(dst, ignore_errors=True)
+            shutil.move(str(src), str(dst))
+        elif src.is_file():
+            # 防御：filenames 若出现顶层为文件的形式（当前官方均为目录），同样搬移
+            if dst.exists():
+                dst.unlink()
+            shutil.move(str(src), str(dst))
+    shutil.move(str(stage_meta), str(out_dir / "lod-meta.json"))
+    _task_log(task_id, f"原子发布完成: {len(tops)} 个分块目录 + lod-meta.json → {out_dir.name}/")
+    logger.info(f"[publish] LOD 产物已原子搬移: {len(tops)} 个分块目录 + lod-meta.json → {out_dir.name}")
+
+
+async def _run_cli_capture(
+    args: list, timeout_sec: int, cpu_fallback: bool = True,
+    task_id: str = "", stall_sec: int | None = 600,
+) -> str:
+    """执行官方 splat-transform CLI，返回合并输出；非 0 退出码抛 RuntimeError。
+
+    设计约束（闭环正确性 · 2026-10-11 复盘）：
+    ★ 统一入口：所有官方 CLI 调用都经过这里，保证错误处理/超时/编码一致。
+    ★ 阻塞调用必须在线程池：proc 等待/读写全在 _once_sync 里，由 _once 用
+      loop.run_in_executor(_conversion_pool, ...) 派发。严禁在协程直接 proc.wait()——
+      否则事件循环被冻、状态轮询 8s 超时（本会话已踩坑一次，已修）。
+    ★ 看门狗（stall）只用于捕获 GPU 卡死（device-hung：进程活着却 0 输出 0 CPU 永不动）：
+      仅当本次为 GPU 运行（args 非 -g cpu）且 stall_sec 非 None 时生效。CPU 步骤是
+      确定性静默计算（2.5GB PLY 抽稀常 >600s 无日志），不能用「无输出」判卡死，否则会
+      误杀合法长任务——这正是上一版的隐藏缺陷。args 显式 -g cpu → stall 自动置 None，
+      只受 timeout_sec 兜底；调用方也可显式 stall_sec=None 关闭看门狗。
+    ★ 看门狗独立线程：_watchdog 只负责「判定并 tree-kill」并打标记；_once_sync 主体
+      只 proc.wait() 阻塞到结束（被 kill 后 wait 返回）。二者解耦，消除 5s 轮询重入竞态。
+    ★ 看门狗 kill 不抛异常、改为返回哨兵 returncode（-999=stall / -998=timeout），
+      与下方「GPU 重试 → CPU 兜底」逻辑自然串联：GPU 真卡死时也能走兜底，而非直接失败。
+    ★ GPU 兜底：本机 Intel 核显偶发 DEVICE_HUNG，适配器约 20-30s 自恢复 → 等后重试
+      一次 GPU，仍失败才把 -g 替换为 cpu 重试。LOD/SOG 均非官方 GPU-only 特性，CPU 始终可用。
+    ★ cpu_fallback=False：LOD 组装专用——WARP 软渲染对大 PLY 是小时级（实测 206K 点≈40min，
+      1.93M 点需数小时），timeout 内必死，等于 GPU 失败后再白跑一整轮 CPU。组装失败直接
+      抛错让用户重跑（偶发 hang 等 30s 自恢复后重试通常可过）。
+    """
+    import subprocess as _sp
+    import threading
+
+    # ★ GPU 运行才需要看门狗：args 显式 -g cpu 视为静默计算，关闭 stall 误杀
+    _forced_cpu = any(args[i] == "-g" and i + 1 < len(args) and args[i + 1] == "cpu"
+                      for i in range(len(args)))
+    _stall = stall_sec if (stall_sec is not None and not _forced_cpu) else None
+
+    _cli_log = lambda m: _task_log(task_id, m)  # noqa: E731 — 本函数内历史别名的薄封装
+
+    def _once_sync(a: list) -> object:
+        """同步执行 CLI（必须运行在线程池中，严禁直接在事件循环里调用）。"""
+        _t0 = time.time()
+        _cli_log(f"CLI 启动: {' '.join(a)}")
+        # ★ Popen + stdout 活动监控（替代 subprocess.run）：既能完整捕获输出，
+        #   又能在卡死/超时第一时间 tree-kill，不等满 timeout_sec。
+        proc = _sp.Popen(
+            a, stdout=_sp.PIPE, stderr=_sp.STDOUT,
+            bufsize=1, text=True, encoding="utf-8", errors="ignore",
+        )
+        _last_act = {"t": _t0}
+        _out: list = []
+
+        def _pump() -> None:
+            try:
+                for _line in proc.stdout:
+                    if _line:
+                        _out.append(_line)
+                        _last_act["t"] = time.time()
+            except Exception:
+                pass
+
+        _pump_t = threading.Thread(target=_pump, daemon=True)
+        _pump_t.start()
+
+        # ★ GPU 遥测（2026-10-11）：GPU 运行期间每 5s 采样「3D 引擎利用率 + 进程显存」，
+        #   目的 = DEVICE_HUNG 归因——hang 前最后几个采样点就是卡死瞬间的 GPU 负载画像
+        #   （利用率 100%→hang = TDR 超时；利用率低位就 hang = 设备级故障）。
+        #   fail-soft：计数器不可读（本地化差异/非 Windows）只记一次提示，绝不影响转换。
+        _gpu_stop = threading.Event()
+        _gpu_stat = {"n": 0, "peak_util": 0.0, "peak_mem": 0.0, "last": None, "dead": False}
+
+        def _gpu_sample_once():
+            try:
+                r = _sp.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "$c=(Get-Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction Stop)"
+                     ".CounterSamples|Measure-Object CookedValue -Sum;"
+                     "$m=(Get-Counter '\\GPU Process Memory(*)\\Local Usage' -ErrorAction Stop)"
+                     ".CounterSamples|Measure-Object CookedValue -Sum;"
+                     "'{0:N0}|{1:N0}' -f $c.Sum,($m.Sum/1MB)"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                parts = r.stdout.strip().split("|")
+                if len(parts) == 2:
+                    return float(parts[0] or 0), float(parts[1] or 0)
+            except Exception:
+                pass
+            return None
+
+        def _gpu_telemetry():
+            if _forced_cpu:
+                return  # CPU 步骤（抽稀/morton）不占 GPU，无需采样
+            _s = _gpu_sample_once()
+            if _s is None:
+                _gpu_stat["dead"] = True
+                _cli_log("GPU 遥测不可用（Get-Counter 计数器不可读，不影响转换主流程）")
+                return
+            _gpu_stat["last"] = _s
+            _cli_log(f"GPU 遥测起步: 3D利用率={_s[0]:.0f}% 显存={_s[1]:.0f}MB")
+            while not _gpu_stop.wait(5.0):
+                _s = _gpu_sample_once()
+                if _s is None:
+                    continue
+                _gpu_stat["n"] += 1
+                _gpu_stat["last"] = _s
+                _gpu_stat["peak_util"] = max(_gpu_stat["peak_util"], _s[0])
+                _gpu_stat["peak_mem"] = max(_gpu_stat["peak_mem"], _s[1])
+                if _gpu_stat["n"] % 6 == 0:  # 每 ~30s 落一条过程采样
+                    _cli_log(f"GPU 遥测: 3D={_s[0]:.0f}% 显存={_s[1]:.0f}MB "
+                             f"(峰值 {_gpu_stat['peak_util']:.0f}%/{_gpu_stat['peak_mem']:.0f}MB)")
+
+        _gpu_t = threading.Thread(target=_gpu_telemetry, daemon=True)
+        _gpu_t.start()
+
+        # 看门狗结果标记：normal / stall / timeout；_once_sync 据此决定返回值
+        _kill_reason = {"reason": None}
+
+        def _watchdog() -> None:
+            # ★ timeout_sec 始终生效（CPU/GPU 通用硬上限）；stall 仅 GPU 路径
+            while proc.poll() is None:
+                _idle = time.time() - _last_act["t"]
+                if _stall is not None and _idle >= _stall:
+                    _cli_log(f"CLI 卡死(> {_stall}s 无输出)，tree-kill: {' '.join(a)}")
+                    _kill_tree(proc)
+                    _kill_reason["reason"] = "stall"
+                    return
+                if time.time() - _t0 >= timeout_sec:
+                    _cli_log(f"CLI 超时被杀: 超过 {timeout_sec}s（进程已终止）")
+                    _kill_tree(proc)
+                    _kill_reason["reason"] = "timeout"
+                    return
+                time.sleep(2)
+
+        _wd_t = threading.Thread(target=_watchdog, daemon=True)
+        _wd_t.start()
+
+        _rc = proc.wait()  # 阻塞到结束或被看门狗 kill（位于线程池，不冻事件循环）
+        _wd_t.join(timeout=1)
+        _pump_t.join(timeout=2)
+
+        # ★ 停止 GPU 遥测并落汇总（hang/成功都有一条完整负载画像）
+        _gpu_stop.set()
+        _gpu_t.join(timeout=3)
+        if not _forced_cpu and not _gpu_stat["dead"] and _gpu_stat["n"] > 0:
+            _last = _gpu_stat["last"]
+            _cli_log(
+                f"GPU 遥测汇总: 采样{_gpu_stat['n']}次 峰值3D={_gpu_stat['peak_util']:.0f}% "
+                f"峰值显存={_gpu_stat['peak_mem']:.0f}MB "
+                f"末次={_last[0]:.0f}%/{_last[1]:.0f}MB"
+            )
+
+        _full = "".join(_out)
+        if _kill_reason["reason"] == "stall":
+            _cli_log("CLI 因看门狗(stall)终止，交 GPU 兜底逻辑处理")
+            _cp = type("CompletedProcess", (), {})()
+            _cp.returncode = -999
+            _cp.stdout = _full + "\n[WATCHDOG] CLI 卡死被 tree-kill(stall)"
+            _cp.stderr = ""
+            return _cp
+        if _kill_reason["reason"] == "timeout":
+            _cp = type("CompletedProcess", (), {})()
+            _cp.returncode = -998
+            _cp.stdout = _full + f"\n[WATCHDOG] CLI 超过 {timeout_sec}s 被终止(timeout)"
+            _cp.stderr = ""
+            return _cp
+
+        _tail = _full[-500:].replace("\n", " | ")
+        _cli_log(f"CLI 结束: exit={_rc} 耗时={time.time()-_t0:.1f}s 输出尾: {_tail}")
+        # 兼容下层对 CompletedProcess 的字段访问（returncode/stdout/stderr）
+        _cp = type("CompletedProcess", (), {})()
+        _cp.returncode = _rc
+        _cp.stdout = _full
+        _cp.stderr = ""
+        return _cp
+
+    async def _once(a: list) -> object:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_conversion_pool, _once_sync, a)
+
+    proc = await _once(args)
+    out = f"{proc.stdout or ''}{proc.stderr or ''}"
+    if proc.returncode == 0:
+        return out
+
+    err = out.lower()
+    # ★ 看门狗哨兵（-999=stall 卡死 / -998=timeout 被杀）视为 GPU 失败，走下方兜底
+    gpu_err = (proc.returncode in (-999, -998)) or any(k in err for k in (
+        "gpu", "webgpu", "adapter", "dawn", "vulkan", "device removed", "device hung",
+    ))
+    # 已显式 -g cpu 的调用不再兜底（本来就是 CPU，失败即真失败）
+    forced_cpu = any(args[i] == "-g" and i + 1 < len(args) and args[i + 1] == "cpu"
+                     for i in range(len(args)))
+    if not gpu_err or forced_cpu:
+        raise RuntimeError(f"splat-transform 失败(exit={proc.returncode}): {out[-1500:]}")
+
+    logger.warning(f"[splat-transform] GPU 失败(疑似 DEVICE_HUNG)，等 30s 自恢复后重试一次: {out[-200:]}")
+    await asyncio.sleep(30)
+    proc2 = await _once(args)
+    out2 = f"{proc2.stdout or ''}{proc2.stderr or ''}"
+    if proc2.returncode == 0:
+        logger.info("[splat-transform] GPU 重试成功")
+        return out2
+
+    cpu_args: list = []
+    i = 0
+    while i < len(args):
+        if args[i] == "-g" and i + 1 < len(args):
+            cpu_args += ["-g", "cpu"]
+            i += 2
+            continue
+        cpu_args.append(args[i])
+        i += 1
+    logger.warning("[splat-transform] GPU 重试仍失败，回退 CPU 重试")
+    if not cpu_fallback:
+        raise RuntimeError(
+            f"splat-transform GPU 两轮均失败（LOD 组装禁用 CPU 兜底，WARP 小时级必超时）: {out2[-1200:]}"
+        )
+    proc3 = await _once(cpu_args)
+    out3 = f"{proc3.stdout or ''}{proc3.stderr or ''}"
+    if proc3.returncode == 0:
+        logger.info("[splat-transform] CPU 兜底成功")
+        return out3
+    raise RuntimeError(f"splat-transform 失败(exit={proc3.returncode}): {out3[-1500:]}")
+
+
+async def _build_lod_official(
+    task_id: str,
+    src_ply: Path,
+    out_dir: Path,
+    cfg: dict | None = None,
+    timeout_sec: int = 1800,
+    _skip_global_lock: bool = False,
+) -> Path:
+    """★ LOD 唯一入口（全局串行包装）：与大文件转换共用 _LARGE_FILE_LOCK。
+
+    2026-10-11：LOD 建造（CLI 抽稀+分块编码）与 meta.json 转换同为分钟级重计算，
+    并发会抢 GPU/CPU/内存。统一在大文件串行锁上排队；调用方已持锁时传
+    _skip_global_lock=True（_auto_convert_to_lod 在大文件串行区内），防自锁死锁。
+    """
+    if _skip_global_lock:
+        return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
+    async with _LARGE_FILE_LOCK:
+        return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
+
+
+async def _build_lod_official_impl(
+    task_id: str,
+    src_ply: Path,
+    out_dir: Path,
+    cfg: dict | None = None,
+    timeout_sec: int = 1800,
+) -> Path:
+    """★ LOD 唯一实现（2026-10-07 统一）：100% 走官方 splat-transform 流式 LOD 流程。
+
+    废弃并替代原自研脚本 scripts/build-multi-lod-v4.mjs（decimate→stackLods→
+    writeLodSource）。自研脚本的问题是：产出格式对引擎 GSplatOctreeParser 的兼容性
+    不可控，且依赖未锁定版本（scripts/ 下无 package.json，可能解析到旧包）。
+
+    官方流程（两步，全部原生能力）：
+      ① 抽稀各粗档：  tool src.ply -d <n> _coarse_i.ply
+      ② 组装 lod-meta：tool src.ply --tag-lod 0 _coarse_1.ply --tag-lod 1 ... \
+                       <out_dir>/lod-meta.json --lod-chunk-count <nK>
+    tag 序号越小 = 越精细（tag0 为原始全量），与官方 --tag-lod 语义一致。
+    产物：lod-meta.json + 0_0/ 等官方分块目录（各级 meta.json + webp）。
+    """
+    cfg = cfg or {}
+    tool = _splat_transform_cmd()
+    # ★ 路径防御：统一转绝对路径，避免不同 cwd（uvicorn / 脚本）下相对路径失效
+    src_ply = Path(src_ply).resolve()
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = out_dir / "lod-meta.json"
+
+    ratios = [float(r) for r in (cfg.get("lod_ratios") or [0.05, 0.25, 0.6, 1.0])
+              if isinstance(r, (int, float))]
+    # 粗档：<1.0 的比例；由细到粗排列，使 tag 递增 = 精度递减
+    coarse_ratios = sorted({r for r in ratios if 0 < r < 1.0}, reverse=True)
+    chunk_count = int(cfg.get("chunk_count") or 256)
+    # ★ 分块世界尺寸（官方 --lod-chunk-extent，单位米）：UI 抽屉/设置接口的动态参数。
+    #   此前该键从未被消费（UI 填了也没用），现按官方参数真实下发。
+    chunk_extent = int(cfg.get("chunk_extent") or 16)
+    # ★ 官方 --lod-chunk-min：单块低于该高斯数(K)即不再按尺寸切分（默认 8）。
+    #   体积与层数微调旋钮，UI 抽屉/设置接口可动态下发。
+    lod_chunk_min = int(cfg.get("lod_chunk_min") or 8)
+    # ★ -i(SH 迭代) 动态控制唯一真源 = 设置键 "iterations"（UI 抽屉/设置接口/DB 同名）。
+    #   旧键 "sh_iterations" 仅作历史数据兼容回退——此前键错位导致 UI 的迭代次数被
+    #   无视、永远硬回退 1（动态控制失效实锤，2026-10-09 修复）。
+    sh_iterations = int(cfg.get("iterations") or cfg.get("sh_iterations") or 1)
+    # ★ 设备选择：gpu_mode='auto'(默认) → 自适应探测硬件 GPU（无则干净回退 CPU）；
+    #   'cpu' → 强制 CPU；数字索引 → 指定适配器。注意『auto』是配置语义，绝不能原样传给
+    #   官方 CLI（其 -g 只接受「索引|cpu」，传 auto 会直接报错），故此处翻译。
+    raw_gpu = str(cfg.get("gpu_mode") or "auto")
+    gpu_mode = _resolve_gpu_mode() if (raw_gpu == "auto" or not raw_gpu) else raw_gpu
+
+    tmp_dir = out_dir / "_lod_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    _assembled_ok = False
+    try:
+        # ★ 输入归一化（2026-10-11 二次修复，实测 CLI 源码 cli.mjs:39407/52278）：
+        #   getInputFormat 把 meta.json 与打包 .sog 都分类为 'sog'，而 lod-meta.json
+        #   输出仅接受 single ∈ {'lod','lcc','lcc2'}（'lod'=已有 lod-meta.json）或本地
+        #   PLY——「单 streamed-SOG 直转 lod-meta」该路径官方根本不存在（此前实测复现
+        #   报错 lod-meta.json output requires...）。故统一归一化：
+        #   - .sog（打包单文件）/ meta.json / .spz / .splat / .ksplat → CLI 直接读入
+        #     转临时 PLY（实测 1.93M 点 1.4s），再走下方 PLY 粗档+tag-lod 组装管线
+        #   - 已有 lod-meta.json（真 LOD 容器，single='lod'）→ 官方原生 lod→lod 重建
+        _ext = src_ply.suffix.lower()
+        if _ext == ".json" and src_ply.name.lower().endswith("lod-meta.json"):
+            _write_status(task_id, "running", 30, "已有 lod-meta 输入 → 官方原生重分组...")
+            args = tool + ["-g", gpu_mode, "-w", str(src_ply), str(meta_path),
+                           "--lod-chunk-count", str(chunk_count),
+                           "--lod-chunk-extent", str(chunk_extent),
+                           "--lod-chunk-min", str(lod_chunk_min),
+                           "--webp-effort", str(int(cfg.get("webp_effort") or 4))]
+            logger.info(f"[{task_id}] 官方 LOD(lod→lod) 命令: {' '.join(args)}")
+            # ★ 同组装：WARP 对 lod→lod 重组也是小时级，GPU 失败直接报错（禁 CPU 兜底）
+            out = await _run_cli_capture(args, max(int(timeout_sec), 3600), cpu_fallback=False, task_id=task_id)
+            logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
+            _verify_lod_product(meta_path, task_id=task_id)
+            return meta_path
+        if _ext in (".sog", ".json", ".spz", ".splat", ".ksplat"):
+            tmp_ply = tmp_dir / (src_ply.stem + ".ply")
+            _write_status(task_id, "running", 15,
+                          f"{_ext.lstrip('.')} → 临时 PLY（输入归一化）...")
+            # ★ 强制 -g cpu（2026-10-11）：归一化=webp解码+写点，纯 CPU 操作，实测 CPU
+            #   1.3~2.3s 反而快于 GPU 模式；不依赖 GPU 通道 → 与 GPU hang 完全解耦。
+            await _run_cli_capture(
+                tool + ["-g", "cpu", "-w", str(src_ply), str(tmp_ply)],
+                max(int(timeout_sec), 3600),
+                task_id=task_id,
+            )
+            if not tmp_ply.exists():
+                raise RuntimeError(f"{_ext} 转临时 PLY 失败")
+            logger.info(f"[{task_id}] {_ext} → 临时 PLY 归一化: {tmp_ply.name} "
+                        f"({tmp_ply.stat().st_size / (1024 * 1024):.0f}MB)")
+            src_ply = tmp_ply
+
+        # ★ 2026-10-11：一次性 Morton(Z-order) 预排序（官方 --morton-order / -m）。
+        #   官方抽稀在「空间不连贯」输入上会因 gather 读取碎成数百万短 run 而极慢
+        #   （本会话 967MB PLY 抽稀 computing merge priorities 卡 2m22s 并触发官方
+        #   incoherent 警告）。Morton 重排让空间相邻点在文件里物理相邻 → 抽稀
+        #   IO/解码局部性大幅改善（官方源码 23347/34665 行以 runs-per-block 自检）。
+        #   仅重排点序，不改几何/画质；结果落 tmp_dir 可缓存复用（同一源只排一次，
+        #   3 档抽稀共享）。fail-soft：任一异常 → 回退读原 PLY（现状），不影响建造。
+        _morton_ply = tmp_dir / f"{src_ply.stem}_morton.ply"
+        _decimate_src = src_ply
+        try:
+            if _morton_ply.exists() and _morton_ply.stat().st_size > 0:
+                _task_log(task_id, f"morton 预排序: 复用已存在 {_morton_ply.name}")
+                _decimate_src = _morton_ply
+            else:
+                _write_status(task_id, "running", 8,
+                              "一次性 Morton 预排序（官方 --morton-order，提速抽稀 IO）...")
+                await _run_cli_capture(
+                    tool + ["-g", "cpu", "-w", str(src_ply), "-m", str(_morton_ply)],
+                    timeout_sec,
+                    task_id=task_id,
+                )
+                if _morton_ply.exists() and _morton_ply.stat().st_size > 0:
+                    _decimate_src = _morton_ply
+                    _task_log(task_id, f"morton 预排序完成: {_morton_ply.name} "
+                              f"({_morton_ply.stat().st_size / (1024 * 1024):.0f}MB)")
+                else:
+                    logger.warning(f"[{task_id}] morton 预排序未产出文件，回退原 PLY")
+        except Exception as _me:
+            logger.warning(f"[{task_id}] morton 预排序失败，回退原 PLY: {_me}")
+        # 抽稀与组装统一消费 _decimate_src（含 tag0 基准层，保证整棵 LOD 树同序）
+
+        total = _probe_ply_splats(src_ply) or 0
+        coarse_lvls: list[Path] = []
+        if total and coarse_ratios:
+            n_lv = len(coarse_ratios)
+            for i, r in enumerate(coarse_ratios):
+                # ★ 钳制：抽稀目标不得超过源点数 —— 探测数若有偏差，绝不允许出现
+                #   「粗档比全量还多」的层级倒挂（官方 -d 对超额目标不截断）
+                n = min(total, max(1, round(total * r)))
+                dst = tmp_dir / f"_coarse_{i}.ply"
+                # ★ 重试复用：上轮若已抽稀成功（点数==目标且非空）则跳过，避免重跑 10+ 分钟
+                if dst.exists() and dst.stat().st_size > 0 and _probe_ply_splats(dst) == n:
+                    _task_log(task_id, f"抽稀 LOD{i + 1} 粗档复用已存在 {dst.name}（{n:,} 点）")
+                    _write_status(
+                        task_id, "running", 10 + int(i * 25 / n_lv),
+                        f"复用 LOD{i + 1} 粗档（{n:,} 点 / {r:.0%}）...",
+                    )
+                    coarse_lvls.append(dst)
+                    continue
+                _write_status(
+                    task_id, "running", 10 + int(i * 25 / n_lv),
+                    f"抽稀 LOD{i + 1} 粗档（{n:,} 点 / {r:.0%}）...",
+                )
+                # ★ 强制 -g cpu（2026-10-11）：-d 是纯 CPU 随机采样（读 PLY 写 PLY），
+                #   GPU 参数无意义且在驱动不稳时会引入 hang。实测 CPU 抽稀稳定完成。
+                await _run_cli_capture(
+                    tool + ["-g", "cpu", "-w", str(_decimate_src), "-d", str(n), str(dst)],
+                    timeout_sec,
+                    task_id=task_id,
+                )
+                coarse_lvls.append(dst)
+
+        # 组装：tag0 = 原始全量，其后按「由细到粗」依次 +1
+        _write_status(task_id, "running", 45, "组装官方 lod-meta（流式分块）...")
+        # ★ LOD 逐块 webp 栅格化为官方 GPU-only 特性（CLI 帮助明示 "via GPU rasterizer"）。
+        #   本机三条路径实测（2026-10-11 复测）：
+        #     -g cpu               → WARP 软渲染，产出合规但极慢（96K 点>5min，1.93M 点小时级），不可行；
+        #     -g 0 (Iris Xe D3D12) → 间歇 DXGI_ERROR_DEVICE_HUNG：大负载跑 25min 挂、96K 小块也挂
+        #                            （3 连挂，与负载无关）→ 驱动通道不稳，需升级/重装 Intel 显卡驱动；
+        #     --gpu-backend vulkan → 缺 vulkan-1.dll（Error 87），dawn 回退 d3d12，无独立价值。
+        #   归一化/抽稀已强制 CPU（与 GPU 解耦），GPU 依赖仅剩本步。GPU 两轮失败立即报错
+        #   （禁 WARP 兜底），修复驱动后重试即可。
+        webp_effort = int(cfg.get("webp_effort") or 4)
+        # ★ 原子产物（2026-10-11）：CLI 渐进写出，直接指向模型目录时 GPU hang/超时
+        #   被杀会留下残缺 lod-meta.json 覆盖旧可用产物（实测两轮 30 分钟白跑且残缺
+        #   覆盖）。改为先写 _lod_tmp，逐文件校验通过后原子搬移进模型目录。
+        stage_meta = tmp_dir / "lod-meta.json"
+        args = tool + ["-g", gpu_mode, "-w", "-i", str(sh_iterations),
+                       str(_decimate_src), "--tag-lod", "0"]
+        for i, p in enumerate(coarse_lvls):
+            args += [str(p), "--tag-lod", str(i + 1)]
+        args += [str(stage_meta), "--lod-chunk-count", str(chunk_count),
+                 "--lod-chunk-extent", str(chunk_extent),
+                 "--lod-chunk-min", str(lod_chunk_min),
+                 "--webp-effort", str(webp_effort)]
+        logger.info(f"[{task_id}] 官方 LOD 命令: {' '.join(args)}")
+        # ★ CPU/WARP 组装极慢，单独上调超时下限，避免合规产物被默认 1800s 误杀
+        assemble_timeout = int(timeout_sec)
+        if gpu_mode == "cpu":
+            assemble_timeout = max(assemble_timeout, 3600)
+            logger.warning(
+                f"[{task_id}] LOD 组装走 -g cpu(WARP 软件渲染)，极慢；assemble 超时下限上调至 {assemble_timeout}s"
+            )
+        out = await _run_cli_capture(args, assemble_timeout, cpu_fallback=False, task_id=task_id)
+        logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
+
+        # ★ 收尾校验：官方声明的分块必须全部落盘，否则视为失败（禁止产出半成品）。
+        #   校验对象是 _lod_tmp 里的 staged 产物，通过后才搬移进模型目录。
+        _verify_lod_product(stage_meta, task_id=task_id)
+        _publish_lod_product(stage_meta, out_dir, task_id=task_id)
+        _assembled_ok = True
+    finally:
+        if _assembled_ok:
+            # 成功：整目录清理（粗档已并入产物，不再需要）
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        else:
+            # ★ 失败（典型 GLI 组装挂）：保留抽稀粗档 _coarse_*.ply 与 _morton.ply，
+            #   仅清掉组装半产物（lod-meta.json + 0_0/ 等分块目录），供重试秒级复用，
+            #   避免重跑 10+ 分钟抽稀白白烧（2026-10-11 塞尔维亚 967MB 实测：抽稀
+            #   14 分钟全成功，仅 GPU 组装两轮挂，重试却要从头抽稀）。
+            try:
+                for _item in tmp_dir.iterdir():
+                    if _item.is_file():
+                        # 保留粗档与预排序结果，删其余（含半成品 lod-meta.json）
+                        if not (_item.name.startswith("_coarse_")
+                                or _item.name.endswith("_morton.ply")):
+                            _item.unlink()
+                    elif _item.is_dir():
+                        shutil.rmtree(_item, ignore_errors=True)  # 0_0/ 等组装分块目录
+            except Exception as _ce:
+                logger.warning(f"[{task_id}] 失败保留粗档时清理半产物异常（忽略）: {_ce}")
+
+    return meta_path
+
+
 async def _run_background_lod_build(
     task_id: str,
     model_dir: str,
     file_name: str,
     model_id: str = "",
+    src_ply_path: str | None = None,
 ):
     """
     后台执行建造过程：生成多层级 PlayCanvas octree LOD（lod-meta.json）
-    调用 scripts/build-multi-lod-v4.mjs（decimate → stackLods → writeLodSource）
-    在模型源目录原地生成标准 octree 格式:
-      - lod-meta.json (PlayCanvas octree 索引，含 tree.bound/tree.children/tree.lods)
-      - 0_0/meta.json (LOD0 轮廓 ~25%)
-      - 1_0/meta.json (LOD1 中等 ~60%)
-      - 2_0/meta.json (LOD2 完整 ~100%)
+    ★ 2026-10-07：改为调用官方实现 _build_lod_official()（100% splat-transform 官方 CLI），
+      自研脚本 scripts/build-multi-lod-v4.mjs 已下线。
+    在模型源目录原地生成标准官方 octree 格式:
+      - lod-meta.json (PlayCanvas octree 索引，含 tree.bound / tree.lods)
+      - 0_0/ 等官方分块目录（各级 meta.json + .webp 纹理）
+    档位由后台「LOD 转换参数」的 lod_ratios 控制（默认 0.05/0.25/0.6/1.0 四档，最粗 5% 作 L1 剪影）。
     """
     from app.database import async_session_maker
     from app.models.convert_task import ConvertTask
@@ -1609,142 +2558,68 @@ async def _run_background_lod_build(
         cfg = await _load_lod_convert_config()
         timeout_sec = int(cfg.get("timeout_sec") or 1800)
 
-        # 定位源 PLY（与前端入口一致：优先 output.ply，其次目录内第一个 ply）
-        src_ply = Path(model_dir) / "output.ply"
-        if not src_ply.exists():
-            plies = sorted(Path(model_dir).glob("*.ply"))
-            if not plies:
-                _write_status(task_id, "failed", 0, f"源 PLY 不存在: {model_dir}")
-                return
-            src_ply = plies[0]
-
-        # ★ 规模分流（开关默认关闭 = 行为与今天完全一致；开启后按官方阈值走单文件 SOG）
-        if cfg.get("scale_split_enabled"):
-            splats = _probe_ply_splats(src_ply)
-            min_lod = int(cfg.get("min_lod_splats") or 1_000_000)
-            # ★ 已有分级产物时不改走单文件：列表 API 按 LOD 优先仍会指向 lod-meta.json，
-            #   此时生成 model.sog 属于「操作了但看不到效果」，故保持重建分级 LOD。
-            has_lod_product = (Path(model_dir) / "lod-meta.json").exists()
-            if splats is not None and splats < min_lod and not has_lod_product:
-                _write_status(
-                    task_id, "running", 10,
-                    f"源 {splats:,} 点 < 分级阈值 {min_lod:,}，按配置改用单文件 SOG ...",
+        # 定位源 PLY。
+        # ★ 优先用调用方显式传入的路径（用户选中的模型文件本身）——
+        #   2026-10-08 修复张冠李戴：旧逻辑无视选中项，"目录里抓 output.ply / 第一个 ply"，
+        #   对 models/ 根目录等平铺场景会转成完全不相干的模型（实测 cat-new 被转成了
+        #   4aa7e495 的 LOD，90 分钟超时）。
+        src_ply = None
+        if src_ply_path:
+            candidate = Path(src_ply_path)
+            # ★ 2026-10-11 放宽：显式源不再限定 .ply——官方 splat-transform 原生支持
+            #   sog/spz/meta.json 输入（无原始 PLY 时压缩源降级建造）。
+            #   存在性校验保留，「目录里随便抓」的防张冠李戴逻辑不变（仍要求显式路径）。
+            if candidate.exists() and candidate.suffix.lower() in (".ply", ".sog", ".spz", ".json"):
+                src_ply = candidate
+            else:
+                logger.warning(
+                    f"[{task_id}] 显式 src_ply_path 无效({src_ply_path})，回退目录解析"
                 )
-                await _build_single_sog(task_id, model_dir, file_name, src_ply, timeout_sec)
-                return
-            if has_lod_product:
-                logger.info(
-                    f"[{task_id}] 源 {splats} 点低于阈值，但目录已存在 lod-meta.json，"
-                    f"按 LOD 优先继续重建分级产物（避免生成前端用不到的 model.sog）"
-                )
+        if src_ply is None:
+            src_ply = Path(model_dir) / "output.ply"
+            if not src_ply.exists():
+                plies = sorted(Path(model_dir).glob("*.ply"))
+                if not plies:
+                    _write_status(task_id, "failed", 0, f"源 PLY 不存在: {model_dir}")
+                    return
+                src_ply = plies[0]
 
-        script = str(PROJECT_ROOT / "scripts" / "build-multi-lod-v4.mjs")
-        if not Path(script).exists():
-            _write_status(task_id, "failed", 0,
-                          f"脚本不存在: {script}")
-            return
+        # ★★ 统一路径：按钮/批量/自动三处均直接建造分级 LOD，不再因 scale_split 退化单文件 SOG。
+        #   小模型虽不必须 LOD，但保持「任意入口都产出 lod-meta.json」的一致语义，避免记录被
+        #   来回改写（2026-10-11 去除 <1M 点单文件退化分支）。
 
-        loop = asyncio.get_running_loop()
+        # ★ 开始时即把真实产物路径写入 DB（幂等 upsert）：转换记录路径列与 open-dir
+        #   的 DB 回退依赖它，全程指向模型自身目录而非任务标记目录（2026-10-11，
+        #   与批量 runner 行为对齐；status.json 会被中间进度覆盖式重写，DB 不会）
+        asyncio.create_task(_upsert_db_record(
+            task_id, "running", 5, "读取源 PLY，准备生成分级 LOD ...",
+            file_name=file_name, target_format="lod-sog",
+            output_path=str((Path(model_dir) / "lod-meta.json").resolve()),
+        ))
 
-        # 实时解析脚本 JSON 进度输出
-        def _run():
-            import json
-            # ★ 后台可调参数下发（缺省即历史行为：chunk=256/extent=16/ratios=0.25,0.6,1/iterations=3）
-            args = ["node", "--max-old-space-size=8192", script, model_dir]
-            args.append(f"--chunk-count={int(cfg.get('chunk_count') or 256)}")
-            args.append(f"--chunk-extent={cfg.get('chunk_extent') or 16}")
-            ratios = cfg.get("lod_ratios") or [0.25, 0.6, 1.0]
-            if isinstance(ratios, (list, tuple)) and len(ratios) >= 2:
-                args.append("--ratios=" + ",".join(str(float(r)) for r in ratios))
-            args.append(f"--iterations={int(cfg.get('iterations') or 3)}")
-            logger.info(f"[{task_id}] LOD 转换参数: {args[3:]}")
-            proc = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                cwd=str(PROJECT_ROOT),
-                encoding="utf-8", errors="ignore",
-            )
-            stdout_lines = []
-            last_progress = 10
-            last_message = "正在生成多层级 LOD：轮廓 25% → 中等 60% → 完整 100% ..."
-
-            if proc.stdout:
-                for line in proc.stdout:
-                    stdout_lines.append(line)
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        evt = json.loads(line)
-                        kind = evt.get("kind")
-                        msg = evt.get("message", "")
-                        if kind == "progress" and "level" in evt:
-                            # ★ 用脚本上报的 levels 计算：此前硬编码 /3，LOD 级数一变进度就错
-                            total_lv = max(1, int(evt.get("levels") or 3))
-                            pct = 10 + int((int(evt["level"]) + 1) / total_lv * 70)
-                            last_progress = min(90, pct)
-                            last_message = f"LOD{evt['level']} ({evt.get('ratio', '')}) {msg}"
-                            _write_status(
-                                task_id, "running", last_progress, last_message
-                            )
-                        elif kind == "complete":
-                            levels = evt.get("levels", [])
-                            counts = ", ".join(
-                                # 脚本同时输出 splats / count，兼容两种字段名
-                                f"LOD{l.get('level')}: {int(l.get('splats') or l.get('count') or 0):,}"
-                                for l in levels
-                            )
-                            last_message = f"建造完成: {counts}" if counts else "建造完成"
-                            # ★ 原文只更新了局部变量、从未写状态，导致这条消息被丢弃
-                            _write_status(task_id, "running", 95, last_message)
-                    except json.JSONDecodeError:
-                        pass
-
-            try:
-                return_code = proc.wait(timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                # ★ 超时必须杀掉子进程：否则 node 进程泄漏，继续占用内存/CPU
-                try:
-                    proc.kill()
-                    proc.wait(timeout=30)
-                except Exception:
-                    pass
-                raise
-            full_stdout = "".join(stdout_lines)
-            return subprocess.CompletedProcess(
-                proc.args, return_code,
-                stdout=full_stdout, stderr=""
-            )
-
+        # ★★ 2026-10-07：LOD 唯一实现 —— 100% 官方 splat-transform 流式 LOD。
+        #   原自研脚本 scripts/build-multi-lod-v4.mjs 已下线（见 _build_lod_official 说明）：
+        #   其产出对引擎 GSplatOctreeParser 兼容性不可控 + 依赖版本未锁定。
         _write_status(task_id, "running", 10,
-                      "正在生成 octree 多层级 LOD：轮廓 25% → 中等 60% → 完整 100% ...")
-        result = await loop.run_in_executor(_conversion_pool, _run)
+                      "生成官方多层级流式 LOD（抽稀粗档 + tag-lod 组装）...")
+        try:
+            await _build_lod_official(task_id, src_ply, Path(model_dir), cfg, timeout_sec)
+        except Exception as e:
+            error_msg = str(e)[:2000]
+            logger.error(f"[{task_id}] 官方 LOD 生成失败: {error_msg}")
+            _write_status(task_id, "failed", 0, f"LOD 生成失败: {error_msg}")
 
-        # 打印脚本输出到日志
-        # 注：Popen 以 stderr=STDOUT 启动，错误输出已并入 stdout；
-        #     原代码单独取 result.stderr 恒为空，导致失败日志分支成为死代码且脚本名写成 v3。
-        out_text = (result.stdout or "")[:4000]
-        logger.info(f"[{task_id}] build-multi-lod-v4 output:\n{out_text}")
-
-        if result.returncode != 0:
-            error_msg = (out_text or "未知错误")[:2000]
-            _write_status(task_id, "failed", 0,
-                          f"建造失败 (exit={result.returncode}): {error_msg}")
-
-            async with async_session_maker() as db:
-                ct = ConvertTask(
-                    file_name=file_name,
-                    source_format="ply",
-                    target_format="sog-lod",
-                    file_size="-",
-                    status="failed",
-                    progress=0,
-                    message=f"[{result.returncode}] {error_msg[:500]}",
-                    output_path="",
-                    task_id=task_id,
-                )
-                db.add(ct)
-                await db.commit()
+            # ★ 记录失败信息到数据库（2026-10-11 修复 UNIQUE 冲突）：
+            #   任务启动时 _upsert_db_record 已插入同 task_id 记录，此处再 INSERT
+            #   必触发 sqlite3.IntegrityError(UNIQUE) → 异常被外层 except 捕获后
+            #   用「建造异常: sqlite...」覆盖 status.json，把真实 GPU 失败原因
+            #   完全掩盖（房子结构图 5ad1c623 实录）。改用幂等 upsert 对齐启动路径。
+            await _upsert_db_record(
+                task_id, "failed", 0, error_msg[:500],
+                file_name=file_name,
+                source_format=(src_ply.suffix.lower().lstrip('.') or 'ply'),
+                target_format="sog-lod",
+            )
             return
 
         # 验证 lod-meta.json 是否生成
@@ -1754,12 +2629,14 @@ async def _run_background_lod_build(
                           "lod-meta.json 未生成，请检查脚本输出")
             return
 
-        # ★ 校验分块目录：只有索引没有分块，前端打开必然失败（对应文档 §9.4 合格判定）
-        chunk_dirs = [d for d in Path(model_dir).glob("[0-9]_[0-9]*") if d.is_dir()]
-        if not chunk_dirs:
-            _write_status(task_id, "failed", 0,
-                          "LOD 分块目录(如 0_0/1_0/2_0)未生成，产物不完整")
+        # ★ 完整性校验（对应文档 §9.4 合格判定）：逐个核对官方声明的分块文件。
+        #   只查"有没有分块目录"会让残缺产物蒙混过关（2026-10-08 实测 0_0+2_0 存在、1_0 缺失）。
+        try:
+            declared_files = _verify_lod_product(lod_file, task_id=task_id)
+        except Exception as e:
+            _write_status(task_id, "failed", 0, f"LOD 产物不完整: {e}")
             return
+        chunk_dirs = sorted({(Path(model_dir) / f).parent for f in declared_files})
 
         # 计算总输出大小
         total_size = lod_file.stat().st_size
@@ -1769,29 +2646,63 @@ async def _run_background_lod_build(
                     total_size += f.stat().st_size
 
         size_mb = round(total_size / (1024 * 1024), 2)
+        # ★ 档位数从官方产物真实读取（lod-meta.json 的 lodLevels），不再写死 3
+        try:
+            _meta = json.loads(lod_file.read_text(encoding="utf-8"))
+            lv = int(_meta.get("lodLevels") or len(chunk_dirs) or 1)
+        except Exception:
+            lv = len(chunk_dirs) or 1
+        _ch = _channel_label(cfg, src_ply)
         _write_status(
             task_id, "completed", 100,
-            f"建造完成！3层级 LOD 已生成 (总大小 {size_mb}MB)",
+            f"建造完成！{lv} 档流式 LOD 已生成 (总大小 {size_mb}MB) [{_ch}]",
             output_path=str(lod_file),
             file_name=file_name,
             file_size=size_mb,
         )
 
         # 持久化到数据库
-        async with async_session_maker() as db:
-            ct = ConvertTask(
-                file_name=file_name,
-                source_format="ply",
-                target_format="sog-lod",
-                file_size=f"{size_mb}MB",
-                status="completed",
-                progress=100,
-                message=f"3层级LOD建造完成: 轮廓25%→中等60%→完整100%",
-                output_path=str(lod_file),
-                task_id=task_id,
-            )
-            db.add(ct)
-            await db.commit()
+        # ★ 2026-10-11 修复 UNIQUE 冲突：任务启动已插入同 task_id 记录，原裸 INSERT
+        #   在成功路径同样必炸（把成功结果误报成「建造异常: sqlite...」，但产物其实
+        #   已落盘）。改幂等 upsert，与启动/失败路径统一。
+        await _upsert_db_record(
+            task_id, "completed", 100,
+            f"{lv} 档官方流式 LOD 建造完成 [{_ch}]",
+            file_name=file_name,
+            source_format=(src_ply.suffix.lower().lstrip('.') or 'ply'),
+            target_format="sog-lod",
+            file_size=f"{size_mb}MB",
+            output_path=str(lod_file),
+        )
+
+        # ★ 同步回写 Model3D：让模型列表/详情直接携带 LOD 产物 URL 与格式标记。
+        #   即便不回写，models API 也会按 has_lod 动态重写 stream_url(lod-meta 优先)，
+        #   此处写入是双保险 + 给前端显式 stream_format 信号（frontend-route 任务消费）。
+        if model_id:
+            async with async_session_maker() as db:
+                try:
+                    from app.models.model import Model3D as _M3D
+                    from sqlalchemy import select as _select
+                    _mdl = (await db.execute(
+                        _select(_M3D).where(_M3D.id == model_id)
+                    )).scalar_one_or_none()
+                    if _mdl:
+                        _rel = str(lod_file.relative_to(MODELS_DIR)).replace("\\", "/")
+                        _mdl.stream_url = f"/static-models/{_rel}"
+                        # ★ 2026-10-10 修正：同时写 stream_format 列（不只 metadata_json），
+                        #   前端 frontend-route 任务按列路由 octree 渲染器，避免只读列时落空。
+                        _mdl.stream_format = "lod-sog"
+                        _mdl.metadata_json = {
+                            **(_mdl.metadata_json or {}),
+                            "stream_format": "lod-sog",
+                        }
+                        await db.commit()
+                        logger.info(
+                            f"[{task_id}] 已回写模型 {model_id} stream_url={_mdl.stream_url} "
+                            f"stream_format=lod-sog"
+                        )
+                except Exception as _e:
+                    logger.warning(f"[{task_id}] 回写 Model3D LOD 标记失败: {_e}")
 
             # 注意: has_lod 是动态计算的（检查磁盘上 lod-meta.json 是否存在）
             # 脚本已在上方生成 lod-meta.json，下次 API 列表请求会自动返回 has_lod=true
@@ -1806,12 +2717,113 @@ async def _run_background_lod_build(
         _write_status(task_id, "failed", 0, f"建造异常: {e}")
 
 
+@router.get("/model-convert/system-memory", summary="本机内存信息（前端大文件提醒动态决策）")
+async def get_system_memory():
+    """返回本机总内存/可用内存（MB）。
+
+    只读、无敏感信息，供前端把「大文件转换提醒」从写死 50MB 改为按真实内存动态判断：
+    16GB 机器转数百 MB 乃至 1-3GB 模型不应误弹窗，只有估算峰值逼近可用内存时才确认。
+    """
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        return {
+            "total_mb": round(vm.total / 1048576),
+            "available_mb": round(vm.available / 1048576),
+            "used_percent": vm.percent,
+        }
+    except Exception as e:  # noqa: BLE001  psutil 缺失等异常必须显式报错而非静默 0
+        raise HTTPException(status_code=500, detail=f"读取内存信息失败: {e}")
+
+
+async def _auto_convert_to_lod(
+    task_id: str,
+    input_path: Path,
+    out_dir: Path,
+    file_name: str,
+    src_ext: str,
+    model_id: str,
+    cfg: dict,
+    _skip_global_lock: bool = False,
+) -> None:
+    """自动转流式路径的【大模型】分支：官方分级 LOD。
+
+    与 _run_background_lod_build 共用 _build_lod_official（100% 官方 splat-transform 流程），
+    保证与官方代码完全一致。产出 lod-meta.json，并回写 models_3d.stream_url，
+    使 showcase 直接走 octree 最粗层首帧（根治 L1 时延痛点）。
+
+    仅对「自动转流式」中探测到 ≥ 分级阈值的高斯数的 PLY/SPZ 源调用。
+    """
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    from sqlalchemy import select
+
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        lod_meta = await _build_lod_official(
+            task_id, input_path, out_dir, cfg, int(cfg.get("timeout_sec") or 1800),
+            _skip_global_lock=_skip_global_lock,
+        )
+    except Exception as e:
+        _write_status(task_id, "failed", 0, f"自动分级 LOD 生成失败: {str(e)[:2000]}")
+        return
+    if not (lod_meta and lod_meta.exists()):
+        return  # _build_lod_official 内部已写失败状态
+
+    total_bytes = lod_meta.stat().st_size + sum(
+        f.stat().st_size for f in out_dir.rglob("*.webp")
+    )
+    size_mb = round(total_bytes / (1024 * 1024), 2)
+    msg = f"自动转换完成(分级LOD): lod-meta.json + 分块 ({size_mb}MB)"
+    _write_status(
+        task_id, "completed", 100, msg,
+        output_path=str(lod_meta), file_name=file_name,
+        file_size=f"{size_mb}MB", format="lod-sog",
+        output_files=_scan_output_files(task_id)["output_files"],
+        task_dir=str((OUTPUT_DIR / task_id).absolute()),
+    )
+    try:
+        # ★ upsert 而非盲插（2026-10-10 修复「完成后无 output_path → 预览/导入全废」）：
+        #   提交时 _upsert_db_record 已按 task_id 建记录，完成后必须 UPDATE 同一条；
+        #   盲 db.add 撞 task_id 唯一约束 → IntegrityError 被吞 → DB 永远停留在
+        #   「已提交」文案、output_path 为空 → 预览「无法解析路径」/导入无路径可用。
+        await _upsert_db_record(
+            task_id, "completed", 100, msg,
+            file_name=file_name, source_format=src_ext.lstrip("."),
+            target_format="sog-lod", file_size=f"{size_mb}MB",
+            output_path=str(lod_meta),
+        )
+        if model_id:
+            async with async_session_maker() as db:
+                mdl = (await db.execute(
+                    select(Model3D).where(Model3D.id == model_id)
+                )).scalar_one_or_none()
+                if mdl:
+                    rel = str(lod_meta.relative_to(MODELS_DIR)).replace("\\", "/")
+                    mdl.stream_url = f"/static-models/{rel}"
+                    mdl.metadata_json = {**(mdl.metadata_json or {}), "stream_format": "lod-sog"}
+                    await db.commit()
+    except Exception as e:
+        logger.error(f"[{task_id}] LOD 结果回写 DB 失败(转换本身已成功): {e}")
+
+    # ★ 成功后清理任务目录内的源副本（upload 入口的 input.ply 与产物并存属纯冗余；
+    #   失败时不删，保留供续传重试）。防护：仅删任务目录内的 input.*，绝不碰模型库原文件。
+    try:
+        if input_path.exists() and input_path.resolve().parent == out_dir.resolve():
+            input_path.unlink()
+            logger.info(f"[{task_id}] 已清理任务目录内源副本 {input_path.name}（成功后不再保留）")
+    except Exception as e:
+        logger.warning(f"[{task_id}] 清理源副本失败（不影响转换结果）: {e}")
+
+
 @router.post("/model-convert/upload", summary="上传并转换3D模型格式（异步）")
 async def upload_and_convert(
     file: UploadFile = File(...),
     target_format: str = Form("auto"),
     quality: str = Form("standard"),
     model_id: str = Form(""),
+    auto_lod: bool = Form(True),  # ★ 单传=True 入库即自动建 LOD；批量=False 跳过（按钮触发，避免占通道）
     current_user: User = Depends(require_role("admin")),
 ):
     """
@@ -1878,7 +2890,7 @@ async def upload_and_convert(
         # 后台执行自动转换（异步，不阻塞 HTTP 响应）
         asyncio.create_task(_run_background_auto_convert(
             task_id, temp_dir, input_path, src_ext,
-            file.filename, file_size_mb, model_id=model_id,
+            file.filename, file_size_mb, model_id=model_id, auto_lod=auto_lod,
         ))
 
         return {
@@ -1890,12 +2902,50 @@ async def upload_and_convert(
     # ====== 传统单格式转换 ======
     output_path = temp_dir / f"output{dst_ext}"
 
-    # 建造过程仅支持从模型库发起（需要模型目录有 output.ply）
+    # ====== 分级 LOD（官方流式）：上传直转 ======
+    # ★ 2026-10-09：此前上传选 sog-lod 直接 400（"需从模型库发起"），用户在下拉里
+    #   看得到却用不了。现上传源文件已在 temp_dir，直接复用官方建造器即可，与
+    #   模型库「建造过程」走同一 _build_lod_official（100% 官方 splat-transform）。
+    #   注：显式选择 LOD 时不再做 <100万点降级——用户点名要 LOD 就给他 LOD。
     if target_format == "sog-lod":
-        raise HTTPException(
-            status_code=400,
-            detail="建造过程需从模型库中发起。请在左侧选择已入库模型，再选「🏗️ 建造过程」格式。"
+        gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat'}
+        mesh_only = {'.glb', '.gltf', '.obj', '.stl', '.fbx'}
+        if src_ext in mesh_only:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 是传统网格格式（三角形面片），无法建造分级 LOD。"
+                       f"支持的高斯格式: .ply .spz .sog .splat .ksplat"
+            )
+        if src_ext not in gsplat_inputs:
+            raise HTTPException(
+                status_code=400,
+                detail=f".{src_ext.lstrip('.')} 不是支持的高斯泼溅格式。"
+                       f"支持建造分级 LOD 的格式: .ply .spz .sog .splat .ksplat"
+            )
+
+        _write_status(
+            task_id, "running", 0, "分级 LOD 建造已提交，等待处理...",
+            source_format=src_ext.lstrip("."),
+            target_format="sog-lod",
+            file_name=file.filename,
+            file_size_mb=f"{file_size_mb}MB",
         )
+        asyncio.create_task(_upsert_db_record(
+            task_id, "running", 0, "分级 LOD 建造已提交，等待处理...",
+            file_name=file.filename,
+            source_format=src_ext.lstrip("."),
+            target_format="sog-lod",
+            file_size=f"{file_size_mb}MB",
+        ))
+        lod_cfg = await _load_lod_convert_config()
+        asyncio.create_task(_auto_convert_to_lod(
+            task_id, input_path, temp_dir, file.filename, src_ext, model_id or "", lod_cfg,
+        ))
+        return {
+            "task_id": task_id,
+            "message": "分级 LOD 建造任务已提交，请通过状态接口查询进度",
+            "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+        }
 
     converter = SUPPORTED_CONVERSIONS.get((src_ext, dst_ext))
     if not converter:
@@ -2035,31 +3085,44 @@ async def convert_from_library(
 
     # ====== 建造过程 (多层级LOD) ======
     if target_format == "sog-lod":
-        model_dir = model_path.parent  # models/supersplat/{id}/
-        ply_path = model_dir / "output.ply"
-        if not ply_path.exists():
-            # 检查同级目录下的 ply 文件
-            plies = list(model_dir.glob("*.ply"))
-            if plies:
-                ply_path = plies[0]
-            else:
-                raise HTTPException(status_code=400, detail=f"源PLY文件不存在: {ply_path}")
-
+        model_dir = model_path.parent  # models/supersplat/{id}/ 或 converted/{stem}/
+        # ★ 单一权威源解析（与批量 batch-lod 共用 _resolve_lod_source_for_model）：
+        #   优先原始 PLY（model_url_fallback / original_url / 同目录 / models 根），
+        #   无原始 PLY 才降级用压缩源（sog/spz/meta.json）本身建造（二次量化、更慢）。
+        #   避免 from-library 与批量各写一套解析导致行为分叉（用户要求去重）。
+        src_ply, lod_degraded = await _resolve_lod_source_for_model(model, model_dir)
+        if src_ply is None:
+            raise HTTPException(
+                status_code=400,
+                detail="未找到可建造 LOD 的源文件（需原始 PLY / SOG / meta.json 之一存在）",
+            )
         _write_status(
-            task_id, "running", 0, "建造过程已提交，等待处理...",
-            source_format=src_ext.lstrip("."),
+            task_id, "running", 0,
+            "建造过程已提交，等待处理..." + (
+                "（无原始 PLY，使用压缩源降级建造，较慢）" if lod_degraded else ""
+            ),
+            source_format=model_path.suffix.lstrip("."),
             target_format="sog-lod",
             file_name=f"{model.name}_LOD建造",
             file_size_mb=file_size_str,
         )
 
+        # ★ 显式传入已解析的源文件，杜绝后台协程再做一次"目录里随便抓"的解析
+        if lod_degraded:
+            logger.warning(
+                f"[{task_id}] 模型 {model.name} 无原始 PLY，以压缩源 {src_ply.name} 降级建造 LOD"
+                f"（webp 重解码 + 二次量化，建议后续补传原始 PLY）"
+            )
         asyncio.create_task(_run_background_lod_build(
             task_id, str(model_dir), f"{model.name}_LOD建造", model_id=model.id,
+            src_ply_path=str(src_ply),
         ))
 
         return {
             "task_id": task_id,
-            "message": "建造过程任务已提交，请通过状态接口查询进度",
+            "message": "建造过程任务已提交，请通过状态接口查询进度" + (
+                "（无原始 PLY，已用压缩源降级建造）" if lod_degraded else ""
+            ),
             "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
         }
 
@@ -2263,7 +3326,8 @@ async def get_convert_history(
                     actual_webp_count = 0
 
                     # ★ 前置检查：任务是否在活跃队列中（正在运行 → 绝非僵尸）
-                    is_actively_running = r.task_id in _ACTIVE_TASKS or r.task_id in _FORCE_START_TASKS
+                    #   _RUNNING_PROCS 是已注册子进程的运行中任务表（即 _ACTIVE_TASKS 的真源）
+                    is_actively_running = r.task_id in _RUNNING_PROCS or r.task_id in _FORCE_START_TASKS
 
                     if not is_actively_running:
                         # 检查1: status.json 超过 30 分钟未更新（SOG 大文件解码可能需较长时间）
@@ -2665,7 +3729,11 @@ async def anchor_compress(
             else:
                 meta_path = str(fp.parent / f"{fp.stem}_a{quality[:2]}.json")
                 cmd = [tool, str(fp), meta_path, '-w', '-i', '1']
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                # ★ 必须丢进线程池：subprocess.run 是阻塞调用，跑在 async handler 里会
+                #   冻死事件循环（最多 300s 内所有接口/状态轮询全超时）。
+                result = await asyncio.to_thread(
+                    subprocess.run, cmd, capture_output=True, text=True, timeout=300
+                )
                 if result.returncode == 0:
                     rel = fp.relative_to(PROJECT_ROOT / "models")
                     stream_result = {
@@ -2797,67 +3865,21 @@ async def build_lod_streaming(
                    f"请先将源文件还原/转换为 PLY（splat-transform x.sog x.ply），再生成分层流式数据。",
         )
 
-    tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
-    if not tool:
-        raise HTTPException(status_code=500, detail="splat-transform 未安装")
-
+    # ★ CLI 由 _splat_transform_cmd() 按版本号择优（官方最新版优先），不再写死
     task_id = str(uuid.uuid4())
     lod_dir = OUTPUT_DIR / task_id
     lod_dir.mkdir(parents=True, exist_ok=True)
 
-    def q(s): return f'"{s}"'
-
-    # ★★ 2026-10-07 重写：真流式 LOD（PlayCanvas splat-transform 3.10.0 lod-meta 输出）。
-    #   旧实现（-i 1 三次"伪 LOD" + 不存在的 build-lod 子命令 + 手写 meta fallback）产出的
-    #   格式与引擎 GSplatOctreeParser 不兼容，已整体废弃（见 docs/03-技术文档
-    #   /模型加载提速-StreamedSOG技术方案-v1.0.md §1.3/§5.0）。
-    #   新流程（PoC 实测通过，见文档 §5.0）：
-    #     ① 粗档抽稀：splat-transform input -d 75000 _coarse.ply
-    #     ② 两档组装：splat-transform input --tag-lod 0 _coarse.ply --tag-lod 1 \
-    #                  lod-meta.json --lod-chunk-count 256   (单位是 K，256=26 万点/块)
-    #   注意：lod-meta 输出只接受本地 .ply 输入（.sog/.spz 一律被拒）；-F 已改名 --filter-floaters。
-    COARSE_SPLATS = 75000          # 粗档点数（可按模型规模调优；目标粗层合计 ≤1MB）
-    LOD_CHUNK_COUNT = 256          # 单位是 K ⇒ 26 万点/块
-
-    _write_status(task_id, "running", 5, "生成流式 LOD（粗档抽稀 + 两档组装）...")
-
+    # ★★ 2026-10-07：与「建造过程」共用同一套官方实现 _build_lod_official()，
+    #   避免两处各写一份导致逻辑漂移。旧实现（固定 75000 点 + shell=True 拼命令行）
+    #   已废弃；注意 lod-meta 输出只接受本地 .ply 输入（.sog/.spz 一律被拒）。
     try:
-        loop = asyncio.get_running_loop()
-
-        def _run(cmd: str, timeout_s: int = 1800):
-            return loop.run_in_executor(
-                _conversion_pool,
-                lambda c=cmd: subprocess.run(c, capture_output=True, text=True,
-                                             timeout=timeout_s, shell=True,
-                                             encoding='utf-8', errors='ignore'),
-            )
-
-        coarse_path = lod_dir / "_coarse.ply"
-        meta_path = lod_dir / "lod-meta.json"
-
-        # ① 粗档抽稀
-        _write_status(task_id, "running", 15, f"抽稀粗档（{COARSE_SPLATS} 点）...")
-        cmd1 = f'{q(tool)} {q(str(fp))} -d {COARSE_SPLATS} {q(str(coarse_path))}'
-        logger.info(f"[{task_id}] coarse: {cmd1}")
-        r1 = await _run(cmd1)
-        if r1.returncode != 0 or not coarse_path.exists():
-            err_msg = (r1.stderr or r1.stdout or "")[:2000]
-            _write_status(task_id, "failed", 0, f"粗档抽稀失败: {err_msg}")
-            return {"task_id": task_id, "status": "failed", "message": f"粗档抽稀失败: {err_msg[:200]}"}
-
-        # ② 两档组装 lod-meta（tag0=最细全量、tag1=粗档）
-        _write_status(task_id, "running", 55, "组装两档 lod-meta...")
-        cmd2 = (f'{q(tool)} {q(str(fp))} --tag-lod 0 {q(str(coarse_path))} --tag-lod 1 '
-                f'{q(str(meta_path))} --lod-chunk-count {LOD_CHUNK_COUNT}')
-        logger.info(f"[{task_id}] build: {cmd2}")
-        r2 = await _run(cmd2, 600)
-        if r2.returncode != 0 or not meta_path.exists():
-            err_msg = (r2.stderr or r2.stdout or "")[:2000]
-            _write_status(task_id, "failed", 0, f"lod-meta 组装失败: {err_msg}")
-            return {"task_id": task_id, "status": "failed", "message": f"lod-meta 组装失败"}
+        meta_path = await _build_lod_official(
+            task_id, fp, lod_dir, {"lod_ratios": [0.25, 1.0]}, timeout_sec=1800
+        )
 
         _write_status(task_id, "completed", 100,
-                      "流式 LOD 生成完成（两档：全量 + 粗档剪影）",
+                      "流式 LOD 生成完成（官方 octree：全量 + 粗档剪影）",
                       output_path=str(meta_path))
 
         return {
@@ -2873,6 +3895,266 @@ async def build_lod_streaming(
         logger.exception(f"[{task_id}] LOD build error: {e}")
         _write_status(task_id, "failed", 0, str(e)[:300])
         return {"task_id": task_id, "status": "failed", "message": str(e)[:300]}
+
+
+async def _resolve_lod_source_for_model(model, model_dir: Path):
+    """4 级回退定位 LOD 建造源（与 from-library sog-lod 路径一致）：
+    ① model_url_fallback / metadata.original_url / original_sog_url（原始 PLY）
+    ② 同目录 *.ply
+    ③ models 根按 stem 匹配 <stem>.ply
+    ④ 都没有 → 压缩源本身（stream_url/model_url 指向的 meta.json/sog/spz）降级建造
+    返回 (src_ply: Path, degraded: bool)
+    """
+    from urllib.parse import unquote as _uq
+
+    def _static_to_ply(u):
+        if not u:
+            return None
+        s = _uq(str(u))
+        if "/static-models/" in s:
+            rel = s.split("/static-models/", 1)[1].split("?")[0]
+            cand = PROJECT_ROOT / "models" / rel
+            return cand if cand.exists() and cand.suffix.lower() == ".ply" else None
+        return None
+
+    md = model.metadata_json if isinstance(model.metadata_json, dict) else {}
+    ply_path = None
+    for u in (model.model_url_fallback, md.get("original_url"), md.get("original_sog_url")):
+        cand = _static_to_ply(u)
+        if cand:
+            ply_path = cand
+            break
+    if ply_path is None:
+        plies = sorted(model_dir.glob("*.ply"))
+        if plies:
+            ply_path = plies[0]
+    if ply_path is None:
+        # ★ ③ 增强匹配（2026-10-11）：除 <完整目录名>.ply 外，兼容 <uuid前8位>_output.ply
+        #   等历史命名——实测 4aa7e495_output.ply（455MB 原始 PLY）因精确匹配失败被漏掉，
+        #   导致悟空永远走 sog 归一化降级链（慢+二次量化），而 PLY 直转才是黄金通道。
+        cand = PROJECT_ROOT / "models" / f"{model_dir.stem}.ply"
+        if cand.exists():
+            ply_path = cand
+        else:
+            stem8 = model_dir.stem[:8]
+            if len(model_dir.stem) > 8 and stem8:
+                plies8 = sorted(PROJECT_ROOT.glob(f"models/{stem8}*.ply"))
+                if plies8:
+                    ply_path = plies8[0]
+                    logger.info(f"[resolve] ③ 前缀匹配命中原始 PLY: {ply_path.name}")
+    degraded = False
+    if ply_path is None:
+        # ④ 降级：用模型当前流式/单文件源本身（sog/spz/meta.json 官方 CLI 原生支持）
+        # ★ 必须排除 lod-meta.json（2026-10-11 逻辑炸弹修复）：_upsert_model_lod 成功
+        #   后会把 stream_url 改写为 lod-meta.json——不过滤的话下次「转 LOD」重建会把
+        #   旧产物当源走 lod→lod 原生重组分支，新 lod_ratios 永远不生效（实测推演实锤）。
+        #   跳过后自然落到 model_url（converted/<id>/output.sog）→ 走完整重建管线。
+        for u in (model.stream_url, model.model_url):
+            if not u or not str(u).startswith("/static-models/"):
+                continue
+            rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+            if rel.lower().endswith("lod-meta.json"):
+                continue
+            cand = PROJECT_ROOT / "models" / rel
+            if cand.exists():
+                ply_path = cand
+                degraded = True
+                break
+    return ply_path, degraded
+
+
+async def _upsert_model_lod(model_id: str, lod_meta_path: Path, degraded: bool) -> None:
+    """LOD 建造成功后回写 Model3D（与建造过程路径同口径：stream_url + stream_format 列 + metadata）"""
+    from app.database import async_session_maker
+    from app.models.model import Model3D as _M3D
+    from sqlalchemy import select as _select
+    async with async_session_maker() as db:
+        _mdl = (await db.execute(_select(_M3D).where(_M3D.id == model_id))).scalar_one_or_none()
+        if not _mdl:
+            return
+        _rel = str(lod_meta_path.relative_to(MODELS_DIR)).replace("\\", "/")
+        _mdl.stream_url = f"/static-models/{_rel}"
+        _mdl.stream_format = "lod-sog"          # ★ 同步写列，保证前端标签/路由正确
+        _mdl.metadata_json = {
+            **(_mdl.metadata_json or {}),
+            "stream_format": "lod-sog",
+            "lod_degraded": degraded,
+        }
+        await db.commit()
+        logger.info(f"[batch-lod] 已回写模型 {model_id} → {_mdl.stream_url}")
+
+
+# batch-lod 内存状态：batch_id → {status,total,done,skipped,failed,current,last_error,summary,...}
+# 仅进程内可见（重启清空），供 /model-convert/batch-lod/status 查询，前端按钮显示进度用。
+_LOD_BATCH_STATUS: dict[str, dict] = {}
+
+
+async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: bool) -> None:
+    """顺序处理（并发=1）：避免多任务抢 GPU/CPU 把服务器拖垮；单模型失败不影响下一个。
+
+    2026-10-11 增强：① 状态实时写入 _LOD_BATCH_STATUS（/batch-lod/status 可查询，
+    前端按钮可见进度）；② 每个模型同步写 ConvertTask 记录（转换页转换记录可见）；
+    ③ 建造走 _build_lod_official 全局串行锁（与大文件转换排队，防资源争抢）。
+    """
+    from app.database import async_session_maker
+    from app.models.model import Model3D as _M3D
+    from sqlalchemy import select as _select
+
+    def _mark(**kw) -> None:
+        st = _LOD_BATCH_STATUS.setdefault(batch_id, {})
+        st.update(kw, updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+
+    total = len(model_ids)
+    done = skipped = failed = 0
+    _mark(status="running", total=total, done=0, skipped=0, failed=0,
+          current="", last_error="", model_ids=model_ids)
+    for idx, mid in enumerate(model_ids, 1):
+        _mark(current=f"{idx}/{total} {mid}")
+        try:
+            async with async_session_maker() as db:
+                _mdl = (await db.execute(_select(_M3D).where(_M3D.id == mid))).scalar_one_or_none()
+            if not _mdl:
+                logger.warning(f"[batch-lod] 模型不存在: {mid}")
+                failed += 1
+                continue
+            abs_p = None
+            for u in (_mdl.model_url, _mdl.stream_url):
+                if u and str(u).startswith("/static-models/"):
+                    rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+                    cand = PROJECT_ROOT / "models" / rel
+                    if cand.exists():
+                        abs_p = cand
+                        break
+            if abs_p is None:
+                logger.warning(f"[batch-lod] 模型无有效源路径: {mid}")
+                failed += 1
+                continue
+            model_dir = abs_p.parent
+            if only_missing and (model_dir / "lod-meta.json").exists():
+                logger.info(f"[batch-lod] 已有 LOD，跳过: {_mdl.name} ({mid})")
+                skipped += 1
+                _mark(skipped=skipped)
+                continue
+            # ★ await 修复（2026-10-11）：_resolve_lod_source_for_model 是 async def，
+            #   此前漏 await 导致 "cannot unpack non-iterable coroutine object"，
+            #   batch-lod 所有模型全部秒失败（完成=0 失败=N）
+            src_ply, degraded = await _resolve_lod_source_for_model(_mdl, model_dir)
+            if src_ply is None:
+                logger.warning(f"[batch-lod] 找不到建造源: {_mdl.name} ({mid})")
+                failed += 1
+                _mark(failed=failed, last_error=f"{_mdl.name}: 找不到建造源")
+                continue
+            btask = f"batch-lod-{batch_id[:8]}-{idx}"
+            cfg = await _load_lod_convert_config()
+            timeout = int(cfg.get("timeout_sec") or 1800)
+            logger.info(f"[batch-lod] ({idx}/{total}) 开始: {_mdl.name} 源={src_ply.name} degraded={degraded}")
+            _src_mb = src_ply.stat().st_size / (1024 * 1024)
+            asyncio.create_task(_upsert_db_record(
+                btask, "running", 10,
+                f"分级 LOD 建造中（源 {src_ply.name}{'，压缩源降级' if degraded else ''}）",
+                file_name=f"{_mdl.name}_LOD建造",
+                source_format=src_ply.suffix.lstrip(".") or "ply",
+                target_format="lod-sog",
+                file_size=f"{_src_mb:.1f}MB",
+                # ★ 开始时即写真实产物路径：转换记录「路径/消息」列与「打开目录」
+                #   全程指向模型自身目录（converted/<model-id>/），而非 batch 标记目录
+                output_path=str((model_dir / "lod-meta.json").resolve()),
+            ))
+            try:
+                meta = await _build_lod_official(btask, src_ply, model_dir, cfg, timeout)
+                _verify_lod_product(meta, task_id=btask)
+                # ★ 同步写 status.json 的 output_path：批量路径绕过了 _run_background_lod_build 包装器，
+                #   否则「打开目录」按钮读不到产物路径，会回退到仅含 status.json 的批量任务标记目录
+                #   （batch-lod-<id>-<idx>），用户看到空目录（2026-10-11 修复，对齐单模型路径）
+                _ch = _channel_label(cfg, src_ply)
+                _msg = f"分级 LOD 建造完成 [{_ch}]"
+                _write_status(btask, "completed", 100, _msg, output_path=str(meta))
+                await _upsert_model_lod(mid, meta, degraded)
+                _task_log(btask, f"模型回写完成: stream_format='lod-sog', stream_url → {_mdl.stream_url}")
+                done += 1
+                _mark(done=done)
+                asyncio.create_task(_upsert_db_record(
+                    btask, "completed", 100, _msg,
+                    output_path=str(meta),
+                ))
+                logger.info(f"[batch-lod] ({idx}/{total}) 完成: {_mdl.name}")
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                _mark(failed=failed, last_error=f"{_mdl.name}: {str(e)[:300]}")
+                # ★ 补写 status.json（2026-10-11）：此前批量失败分支只写 DB，
+                #   status.json 停在最后一步 running，转换记录页永远显示"组装中"
+                _write_status(btask, "failed", 0, f"LOD 建造失败: {str(e)[:300]}")
+                asyncio.create_task(_upsert_db_record(btask, "failed", 0, f"LOD 建造失败: {str(e)[:500]}"))
+                logger.warning(f"[batch-lod] ({idx}/{total}) 失败: {_mdl.name} — {e}")
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            _mark(failed=failed, last_error=f"{mid}: {str(e)[:300]}")
+            logger.warning(f"[batch-lod] ({idx}/{total}) 异常: {mid} — {e}")
+    _mark(status="done", current="",
+          summary=f"完成={done} 跳过={skipped} 失败={failed} 总计={total}")
+    logger.info(f"[batch-lod] 批次 {batch_id} 结束: 完成={done} 跳过={skipped} 失败={failed} 总计={total}")
+
+
+@router.post("/model-convert/batch-lod", summary="批量将已有模型建造为分级 LOD 流式（服务端顺序后台处理）")
+async def batch_build_lod(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """批量转 LOD：服务端后台顺序执行（并发=1，避免抢 GPU）。
+
+    body: {"model_ids": [...], "only_missing": true}
+      - model_ids 为空 → 自动选取「已 approved 且尚未建 LOD 的大模型」（file_size≥50MB 或有流式源）
+      - only_missing=true → 已存在 lod-meta.json 的模型跳过（幂等）
+    返回 batch_id，处理进度见服务端日志（[batch-lod]）。
+    注意：转换是分钟级重计算，必须在服务端执行，禁止在手机端/浏览器端发起实时批量。
+    """
+    body = await request.json()
+    model_ids = body.get("model_ids") or []
+    only_missing = bool(body.get("only_missing", True))
+    if not model_ids:
+        from app.database import async_session_maker
+        from app.models.model import Model3D as _M3D
+        from sqlalchemy import select as _select
+        async with async_session_maker() as db:
+            rows = (await db.execute(
+                _select(_M3D).where(_M3D.status == "approved")
+            )).scalars().all()
+        picked = []
+        for m in rows:
+            # 已建 LOD 的跳过
+            has_lod = False
+            for u in (m.model_url, m.stream_url):
+                if u and str(u).startswith("/static-models/"):
+                    rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+                    if (PROJECT_ROOT / "models" / rel).parent.joinpath("lod-meta.json").exists():
+                        has_lod = True
+                        break
+            if has_lod:
+                continue
+            big = (m.file_size or 0) >= 50 * 1024 * 1024
+            streaming = bool(m.stream_url) or m.format == "streaming"
+            if big or streaming:
+                picked.append(m.id)
+        model_ids = picked
+    if not model_ids:
+        return {"batch_id": "", "message": "没有符合条件的模型需要转 LOD", "total": 0}
+    batch_id = str(uuid.uuid4())
+    asyncio.create_task(_batch_lod_runner(batch_id, model_ids, only_missing))
+    return {
+        "batch_id": batch_id,
+        "message": f"已提交批量 LOD 建造任务（共 {len(model_ids)} 个，服务端顺序后台执行）",
+        "total": len(model_ids),
+    }
+
+
+@router.get("/model-convert/batch-lod/status", summary="查询 batch-lod 批次实时状态")
+async def batch_lod_status(current_user: User = Depends(require_role("admin"))):
+    """返回最近批次状态列表（最新在前）。前端轮询以显示「建造中/完成/失败」。"""
+    items = sorted(_LOD_BATCH_STATUS.items(), key=lambda kv: kv[1].get("updated_at", ""), reverse=True)
+    # 只保留最近 20 个批次，防内存膨胀
+    for stale_id, _ in items[20:]:
+        _LOD_BATCH_STATUS.pop(stale_id, None)
+    return {"batches": [{"batch_id": bid, **st} for bid, st in items[:20]]}
 
 
 @router.post("/model-convert/analyze", summary="分析模型文件获取包围盒和中心点")
@@ -3235,7 +4517,10 @@ async def prepare_stream(
         mode_label = "GPU" if is_gpu else "CPU"
 
         args = [tool]
-        if not is_gpu:
+        if is_gpu:
+            # ★ 必须显式指定（实测省略 -g 让官方自动选卡在本机会失败→浪费一次 GPU 机会）
+            args += ['-g', _resolve_gpu_mode()]
+        else:
             args += ['-g', 'cpu']
         args += [str(input_path), str(meta_path), '-w', '-i', '1']
 
@@ -3254,7 +4539,7 @@ async def prepare_stream(
             if proc.returncode != 0:
                 # 确保子进程已终止
                 if proc.returncode is None:
-                    proc.kill()
+                    _kill_tree(proc)
 
         if proc.returncode == 0:
             if meta_path.exists() and meta_path.stat().st_size > 0:
@@ -3376,7 +4661,10 @@ async def auto_convert_full(
             _write_status("convert", "running", 20, f"正在生成流式渲染纹理 ({mode_label}, -i 1)...")
 
             args = [tool]
-            if not is_gpu:
+            if is_gpu:
+                # ★ 必须显式指定（实测省略 -g 让官方自动选卡在本机会失败→浪费一次 GPU 机会）
+                args += ['-g', _resolve_gpu_mode()]
+            else:
                 args += ['-g', 'cpu']
             args += [str(input_path), str(meta_path), '-w', '-i', '1']
 
@@ -3393,7 +4681,7 @@ async def auto_convert_full(
                 return {"success": False, "error": "流式纹理生成超时（>60分钟）"}
             finally:
                 if proc.returncode is None:
-                    proc.kill()
+                    _kill_tree(proc)
 
             if proc.returncode == 0:
                 break  # 成功
