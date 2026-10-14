@@ -199,6 +199,12 @@ export const VIDEO_TO_IMGS_CSS = `
 
 /* 结果预览区 */
 .vti-results { margin-top: 6px; }
+/* ★ 无痕滚动容器（2026-10-14）：固定高度内滚动翻图，滚动条隐藏（scrollbar-width + webkit 双覆盖） */
+.vti-grid-scroll {
+  max-height: 432px; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.vti-grid-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .vti-result-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
 .vti-result-item {
   border-radius: 6px; overflow: visible; border: 1px solid #e5e7eb;

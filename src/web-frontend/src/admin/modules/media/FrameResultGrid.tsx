@@ -429,6 +429,16 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
         </div>
         <div className="vti-grid-wrap">
       <div className="vti-results">
+        {/* ★ 无痕滚动容器：滚动近底部自动追加下一页（2026-10-14），滚动条隐藏 */}
+        <div
+          className="vti-grid-scroll"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
+              setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, results.length));
+            }
+          }}
+        >
         <div className="vti-result-grid">
           {(() => {
             const showMatted = resultTab === 'matted' && hasMatted;
@@ -646,6 +656,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
               已显示全部 {results.length} 帧
             </div>
           )}
+        </div>
         </div>
       </div>
       </div>

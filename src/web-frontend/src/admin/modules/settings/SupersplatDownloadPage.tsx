@@ -11,13 +11,12 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import { Card, Input, Button, Space, Tag, Alert, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover, Segmented, Select } from 'antd';
+import { Input, Button, Space, Tag, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Popover, Segmented, Select } from 'antd';
 import { message } from '@/shared/message';
 import {
   DownloadOutlined,
   DeleteOutlined,
   EyeOutlined,
-  ReloadOutlined,
   CloudDownloadOutlined,
   SearchOutlined,
   LinkOutlined,
@@ -676,6 +675,39 @@ const SupersplatDownloadPage: React.FC = () => {
           <Title level={5} style={{ margin: 0 }}>
             <CloudDownloadOutlined /> 3DGS 模型抓取（多平台）
           </Title>
+          <Segmented
+            value={platform}
+            onChange={(v) => setPlatform(v as string)}
+            options={[
+              { label: 'SuperSplat', value: 'supersplat' },
+              { label: '知天下', value: 'explorerglobal' },
+            ]}
+          />
+          <Tooltip title="默认「自动探测」会按页面/HTML 与 CDN 探测真实版本（v1~v8 任意可用），指定版本优先、探测失败再自动回退。知天下平台无需选择版本。">
+            <Select
+              size="middle"
+              value={version}
+              disabled={platform === 'explorerglobal'}
+              onChange={(v) => setVersion(v as number)}
+              style={{ width: 150 }}
+              options={[
+                { label: '版本：自动探测', value: 0 },
+                { label: 'v1', value: 1 },
+                { label: 'v2', value: 2 },
+                { label: 'v3', value: 3 },
+                { label: 'v4', value: 4 },
+                { label: 'v5', value: 5 },
+                { label: 'v6', value: 6 },
+                { label: 'v7', value: 7 },
+                { label: 'v8', value: 8 },
+              ]}
+            />
+          </Tooltip>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {platform === 'explorerglobal'
+              ? '知天下模型为 SOG 单文件，下载后可直接以 SOG 格式入库（无需转码）'
+              : 'SuperSplat CDN 模型（meta.json / webp 流式，支持 LOD 八叉树）'}
+          </Text>
           <Popover
             title="处理逻辑说明"
             trigger="click"
@@ -733,53 +765,40 @@ const SupersplatDownloadPage: React.FC = () => {
             />
           </Popover>
         </Space>
-        <Space size="small">
-          <Button size="small" icon={<ReloadOutlined />} onClick={fetchTasks}>
-            刷新
-          </Button>
-        </Space>
       </div>
 
-      {/* 输入区域 */}
-      <Card size="small" style={{ marginBottom: 16 }}>
-        <Space style={{ marginBottom: 8 }} wrap>
-          <Segmented
-            value={platform}
-            onChange={(v) => setPlatform(v as string)}
-            options={[
-              { label: 'SuperSplat', value: 'supersplat' },
-              { label: '知天下', value: 'explorerglobal' },
-            ]}
-          />
-          <Tooltip title="默认「自动探测」会按页面/HTML 与 CDN 探测真实版本（v1~v8 任意可用），指定版本优先、探测失败再自动回退。知天下平台无需选择版本。">
-            <Select
-              size="middle"
-              value={version}
-              disabled={platform === 'explorerglobal'}
-              onChange={(v) => setVersion(v as number)}
-              style={{ width: 150 }}
-              options={[
-                { label: '版本：自动探测', value: 0 },
-                { label: 'v1', value: 1 },
-                { label: 'v2', value: 2 },
-                { label: 'v3', value: 3 },
-                { label: 'v4', value: 4 },
-                { label: 'v5', value: 5 },
-                { label: 'v6', value: 6 },
-                { label: 'v7', value: 7 },
-                { label: 'v8', value: 8 },
-              ]}
-            />
-          </Tooltip>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {platform === 'explorerglobal'
-              ? '知天下模型为 SOG 单文件，下载后可直接以 SOG 格式入库（无需转码）'
-              : 'SuperSplat CDN 模型（meta.json / webp 流式，支持 LOD 八叉树）'}
-          </Text>
-        </Space>
-        <Row gutter={[8, 8]} align="middle">
-          <Col flex="auto">
-            <Space.Compact style={{ width: '100%' }}>
+      {/* 批量解析结果（输入行已并入下方表格工具条，与「设置列」同一行，省两行空间） */}
+      {batchMode && batchIds.length > 0 && (
+        <div style={{ marginBottom: 8, padding: '4px 8px', background: '#fafafa', borderRadius: 4, maxHeight: 80, overflow: 'auto' }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>{batchIds.length} 个待下载: </Text>
+          {batchIds.map((id, i) => (
+            <Tag key={i} closable onClose={() => setBatchIds(batchIds.filter((_, j) => j !== i))} style={{ marginBottom: 2 }}>
+              {id.length > 20 ? id.slice(0, 20) + '...' : id}
+            </Tag>
+          ))}
+        </div>
+      )}
+
+      {/* 任务列表 */}
+      <UnifiedTable
+        storageKey="admin_supersplat_download"
+        size="small"
+        columns={columns}
+        dataSource={tasks}
+        rowKey="id"
+        scroll={{ x: 1330, y: 'calc(100vh - 330px)' }}
+        pagination={{
+          current: page,
+          total,
+          pageSize,
+          pageSizeOptions: ['10', '20', '50'],
+          showSizeChanger: true,
+          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
+          showTotal: (t) => `共 ${t} 条`,
+        }}
+        toolbar={
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+            <Space.Compact style={{ flex: 1, minWidth: 0 }}>
               <Input
                 size="large"
                 placeholder={batchMode
@@ -835,8 +854,6 @@ const SupersplatDownloadPage: React.FC = () => {
                 </>
               )}
             </Space.Compact>
-          </Col>
-          <Col>
             <Tooltip title={batchMode ? '切换为单任务模式' : '切换为批量下载模式'}>
               <Button
                 size="large"
@@ -846,47 +863,8 @@ const SupersplatDownloadPage: React.FC = () => {
                 {batchMode ? '批量模式' : '单任务'}
               </Button>
             </Tooltip>
-          </Col>
-        </Row>
-        {batchMode && batchIds.length > 0 && (
-          <div style={{ marginTop: 8, padding: '4px 8px', background: '#fafafa', borderRadius: 4, maxHeight: 80, overflow: 'auto' }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>{batchIds.length} 个待下载: </Text>
-            {batchIds.map((id, i) => (
-              <Tag key={i} closable onClose={() => setBatchIds(batchIds.filter((_, j) => j !== i))} style={{ marginBottom: 2 }}>
-                {id.length > 20 ? id.slice(0, 20) + '...' : id}
-              </Tag>
-            ))}
           </div>
-        )}
-      </Card>
-
-      {/* 域名支持提示 */}
-      <Alert
-        message="支持多平台 3DGS 模型抓取：SuperSplat (superspl.at) 与 知天下 (3d.explorerglobal.cn)。知天下模型以 SOG 单文件下载，本引擎原生渲染，无需转码。"
-        type="info"
-        showIcon
-        closable
-        style={{ marginBottom: 12, fontSize: 12 }}
-      />
-
-      {/* 任务列表 */}
-      <UnifiedTable
-        storageKey="admin_supersplat_download"
-        size="small"
-        columns={columns}
-        dataSource={tasks}
-        rowKey="id"
-        scroll={{ x: 1330, y: 'calc(100vh - 420px)' }}
-        pagination={{
-          current: page,
-          total,
-          pageSize,
-          pageSizeOptions: ['10', '20', '50'],
-          showSizeChanger: true,
-          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
-          showTotal: (t) => `共 ${t} 条`,
-        }}
-        toolbar={<Space size={8}><span style={{ fontSize: 13 }}>下载任务</span><span style={{ fontSize: 11, color: 'rgba(0,0,0,0.45)' }}>({tasks.length} 条)</span></Space>}
+        }
         emptyText={<Empty description="暂无下载记录，输入模型ID开始抓取" />}
       />
 
