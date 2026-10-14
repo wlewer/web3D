@@ -115,15 +115,26 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
+    // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
+    if (!resolvedViewerBase) return '';
+    // ★ 2026-10-14 本地预览"半加载"根治（实证 c2b21388）：
+    //   不带 fullload=1 时 m10-renderer 的 applyPerfSettings 根本不执行 ⇒
+    //   ① splatBudget 不设置 ⇒ 引擎默认 100万钳制（285万点模型只渲 35%）；
+    //   ② LOD 流式还把 lodRangeMin=Max=lodLevels-1 锁单层（285万=190万L0+95万L1，
+    //      只出 190万=67%）。两条路径都"半加载"。fullload=1 ⇒ 全层级 + splatBudget 生效；
+    //   ③ budget=16 ⇒ 上限 1600万点，覆盖大模型。
+    //   ④ 已转换 output.ply 的任务直连 PLY（全量点数、与任务行"285.3万点"一致），
+    //     无 PLY（下载中/未转换）才回退 lod-meta/meta 流式渐进加载。
+    const q = 'ministats=true&fullload=1&budget=16';
+    if (hasPly) {
+      return `${resolvedViewerBase}?content=${encodeURIComponent(plyUrl)}&${q}`;
+    }
     // 流式加载：按任务格式选择元数据文件（★ LOD 八叉树模型根目录只有 lod-meta.json，
     // 硬拼 meta.json 会 404；format_kind 由后端 to_dict 下发，旧数据缺省走 meta.json）
     const streamFile = model?.format_kind === 'lod' ? '/lod-meta.json' : '/meta.json';
     const streamUrl = plyUrl.replace('/output.ply', streamFile);
-    // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
-    // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
-    if (!resolvedViewerBase) return '';
-    return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
-  }, [plyUrl, resolvedViewerBase, model?.format_kind]);
+    return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
+  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
