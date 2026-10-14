@@ -669,12 +669,15 @@ const SupersplatDownloadPage: React.FC = () => {
 
   return (
     <div style={{ padding: '0 0 24px 0' }}>
-      {/* 标题栏 - 精简 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <Space size={8} align="center">
-          <Title level={5} style={{ margin: 0 }}>
-            <CloudDownloadOutlined /> 3DGS 模型抓取（多平台）
-          </Title>
+      {/* 标题栏 - 卡片化：立体背景 + 切换按钮置前（2026-10-14 用户反馈） */}
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        marginBottom: 10, padding: '8px 12px',
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: 8,
+        boxShadow: token.boxShadowTertiary,
+      }}>
           <Segmented
             value={platform}
             onChange={(v) => setPlatform(v as string)}
@@ -703,6 +706,9 @@ const SupersplatDownloadPage: React.FC = () => {
               ]}
             />
           </Tooltip>
+          <Title level={5} style={{ margin: 0 }}>
+            <CloudDownloadOutlined /> 3DGS 模型抓取（多平台）
+          </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {platform === 'explorerglobal'
               ? '知天下模型为 SOG 单文件，下载后可直接以 SOG 格式入库（无需转码）'
@@ -761,10 +767,10 @@ const SupersplatDownloadPage: React.FC = () => {
               type="text"
               size="small"
               icon={<QuestionCircleOutlined />}
-              style={{ color: token.colorPrimary, fontSize: 16 }}
+              style={{ color: token.colorPrimary, fontSize: 16, marginLeft: 'auto' }}
             />
           </Popover>
-        </Space>
+        </div>
       </div>
 
       {/* 批量解析结果（输入行已并入下方表格工具条，与「设置列」同一行，省两行空间） */}
