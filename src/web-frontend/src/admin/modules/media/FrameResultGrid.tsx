@@ -3,7 +3,7 @@
  * 阶段 A 纯结构拆分：从 VideoToImgsPage.tsx 抽出，state/函数仍由主文件持有，本组件仅 props 下行 + 回调上行。
  * （matting 逻辑容器 MattingPanel 为独立组件，本组件只承载结果展示与抠图触发回调。）
  */
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Card, Space, Tag, Button, InputNumber, Progress, Divider, message, Tooltip, Modal,
 } from 'antd';
@@ -98,6 +98,22 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
   // 计算原图/抠图数量（基于实际 matted_url 存在，兼容手动批量抠图与后端 auto_matting）
   const mattedResults = results.filter((r: any) => !!r.matted_url);
   const hasMatted = mattedResults.length > 0;
+
+  // ★ 限高滚动容器补页（2026-10-14）：初始 visibleCount 张图可能不足一屏 ⇒ 容器内容
+  //   不溢出 ⇒ 无从滚动 ⇒ onScroll 自动加载永不触发（死锁）。挂载/翻页后检查：
+  //   还有剩余图且容器不可滚 ⇒ 自动追加一页，直到内容溢出可滚或全部显示。
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = gridScrollRef.current;
+    if (!el) return;
+    if (visibleCount < results.length && el.scrollHeight <= el.clientHeight + 4) {
+      const t = setTimeout(
+        () => setVisibleCount((prev: number) => Math.min(prev + PAGE_SIZE, results.length)),
+        60,
+      );
+      return () => clearTimeout(t);
+    }
+  }, [visibleCount, results.length, PAGE_SIZE, setVisibleCount, resultTab]);
 
   // ★ 导入排除状态：用户可点击图片右上角勾选排除有问题的图
   // 逻辑：原图排除 → 抠图同步排除（原图是真实源）；抠图排除 → 原图不受影响
@@ -431,6 +447,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
       <div className="vti-results">
         {/* ★ 无痕滚动容器：滚动近底部自动追加下一页（2026-10-14），滚动条隐藏 */}
         <div
+          ref={gridScrollRef}
           className="vti-grid-scroll"
           onScroll={(e) => {
             const el = e.currentTarget;
