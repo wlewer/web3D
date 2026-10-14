@@ -285,7 +285,9 @@ async def retry_task(
     if not existing:
         raise HTTPException(status_code=404, detail="未找到该模型的下载记录")
 
-    version = existing.version or 1
+    # ★ 保留自动探测版本（0=auto）：旧写法 `or 1` 会把未探测出版本的自动任务强转 v1，
+    #   对仅存在于 v2+ 的模型重试必再 403（版本漂移同类复发点）。
+    version = existing.version if existing.version is not None else 1
 
     # 删除旧任务记录
     from sqlalchemy import delete as sql_delete

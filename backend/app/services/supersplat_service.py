@@ -493,6 +493,21 @@ async def _execute_download_impl(db: AsyncSession, task_id: str):
             else:
                 file_list = _infer_files_from_meta(meta)
 
+            # ★ 约定文件补抓（2026-10-14）：scene.voxel.json/.bin 是 splat-transform --voxel-carve
+            #   产出的碰撞八叉树（viewer26 m02-collision 行走模式用），官方 viewer 按文件名约定
+            #   抓取、不写进任何 meta ⇒ 按 meta 推导的清单会漏掉，导致本地碰撞静默失效。
+            #   实证：3d37bda9 的 lod-meta.json filenames/tree/瓦片 meta 均无 voxel 引用，
+            #   但 /v2/scene.voxel.json(653B)+scene.voxel.bin(73KB) 实际存在。
+            #   探测 .json 存在 ⇒ 同时补 .bin（约定成对产出）；探测失败静默跳过（可能本来就没 carve）。
+            voxel_meta, _, _ = await asyncio.to_thread(
+                _read_json_url, build_url(task.model_id, task.version, "scene.voxel.json", cdn), 15
+            )
+            if voxel_meta is not None:
+                for vf in ("scene.voxel.json", "scene.voxel.bin"):
+                    if vf not in file_list:
+                        file_list.append(vf)
+                logger.info(f"模型 {task.model_id} 含碰撞体 scene.voxel.*，已补入下载清单")
+
             total_files = len(file_list)
             downloaded_ok = 0
             total_size_mb = 0.0
