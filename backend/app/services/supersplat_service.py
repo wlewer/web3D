@@ -783,8 +783,21 @@ async def _execute_download_explorerglobal(db: AsyncSession, task: "SuperSplatTa
 
     sog = eg_pick_sog(detail)
     if sog is None:
-        await _update(db, task, "failed", 0,
-                      "该知天下模型尚未生成 SOG 格式，暂不支持下载（需平台先完成 SOG 转码）")
+        # ★ 区分两种失败（2026-10-14 实证）：知天下 LOD（playcanvas_lod）瓦片文件被
+        #   阿里云 CDN 逐 URI 签名挡死（实测 lod-meta.json 可签名访问 200，但其
+        #   filenames 里 0_0/meta.json 等瓦片带同一 auth_key 仍 403 ⇒ 公开接口
+        #   不下发逐瓦片签名），故"仅 LOD 无 SOG"≠"尚未转码"，文案必须分开。
+        has_lod = any(
+            (rf.get("kind") in ("playcanvas_lod", "lod")) and rf.get("status") == "done"
+            for rf in (detail.get("ready_files") or [])
+        )
+        if has_lod:
+            await _update(db, task, "failed", 0,
+                          "该模型仅提供 LOD 八叉树格式，暂不支持抓取 — 知天下对瓦片文件逐个签名、"
+                          "公开接口不下发逐瓦片签名（实测瓦片 HTTP 403）；提供 SOG 格式的模型可正常下载")
+        else:
+            await _update(db, task, "failed", 0,
+                          "该知天下模型尚未生成 SOG 格式，暂不支持下载（需平台先完成 SOG 转码）")
         return
 
     title = detail.get("name") or task.model_id
