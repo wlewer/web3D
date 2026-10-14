@@ -830,7 +830,7 @@ async def import_to_model_list(
 class GrabRequest(BaseModel):
     model_id: str = Field(..., description="模型ID")
     platform: str = Field("supersplat", description="来源平台: supersplat / explorerglobal")
-    version: int = Field(1, description="版本号")
+    version: int = Field(0, ge=0, description="模型版本号；0=自动探测(推荐)，1/2/3=指定优先（探测失败再回退）")
     title: Optional[str] = Field(None, description="模型标题")
 
 
