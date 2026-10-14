@@ -57,6 +57,21 @@ const isTaskStuck = (task: SuperSplatTask): boolean => {
   return elapsed > 90_000; // 90 秒
 };
 
+// ★ FastAPI 422 的 detail 是校验错误对象数组 [{type,loc,msg,...}]，直接丢给
+//   message.error() 会把对象当 React child 渲染 ⇒ 整个通知组件崩溃白屏。
+//   统一先序列化成可读文案（2026-10-14）。
+function apiErrMsg(err: any, fallback: string): string {
+  const d = err?.response?.data?.detail;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d)) {
+    return d
+      .map((e: any) => (e?.msg ? `${(e.loc || []).join('.')}: ${e.msg}` : JSON.stringify(e)))
+      .join('；');
+  }
+  if (d && typeof d === 'object') return d.msg || JSON.stringify(d);
+  return fallback;
+}
+
 // 从任意模型链接/ID 提取 model_id
 // platform 决定解析规则：supersplat 仅认十六进制ID与 superspl.at；explorerglobal 认知天下模型ID/链接
 function parseModelId(input: string, platform: string = 'supersplat'): { modelId: string; version: number } {
@@ -132,7 +147,7 @@ const SupersplatDownloadPage: React.FC = () => {
       //   连续失败 ≥2 次才弹，成功即清零；单次抖动静默重试。
       fetchFailCount.current += 1;
       if (fetchFailCount.current >= 2) {
-        message.error(err?.response?.data?.detail || '加载任务列表失败');
+        message.error(apiErrMsg(err, '加载任务列表失败'));
       }
     }
   }, [page, pageSize]);
@@ -177,7 +192,7 @@ const SupersplatDownloadPage: React.FC = () => {
       message.success(res.data.message || '重试任务已提交');
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '重试失败');
+      message.error(apiErrMsg(err, '重试失败'));
     }
   };
 
@@ -194,7 +209,7 @@ const SupersplatDownloadPage: React.FC = () => {
       }
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '转换请求失败');
+      message.error(apiErrMsg(err, '转换请求失败'));
     } finally {
       setConvertingId(null);
     }
@@ -211,7 +226,7 @@ const SupersplatDownloadPage: React.FC = () => {
       }
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '导入失败');
+      message.error(apiErrMsg(err, '导入失败'));
     }
   };
 
@@ -250,7 +265,7 @@ const SupersplatDownloadPage: React.FC = () => {
       setEditModalOpen(false);
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '保存失败');
+      message.error(apiErrMsg(err, '保存失败'));
     } finally {
       setEditSaving(false);
     }
@@ -280,7 +295,7 @@ const SupersplatDownloadPage: React.FC = () => {
         previewData: res.data,
       };
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '无法识别此链接，请检查格式');
+      message.error(apiErrMsg(err, '无法识别此链接，请检查格式'));
       return { modelId: '', version: 0 };
     }
   };
@@ -303,7 +318,7 @@ const SupersplatDownloadPage: React.FC = () => {
       setPreview(res.data);
       setPreviewModalOpen(true);
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '无法获取模型信息');
+      message.error(apiErrMsg(err, '无法获取模型信息'));
     } finally {
       setPreviewing(false);
     }
@@ -356,7 +371,7 @@ const SupersplatDownloadPage: React.FC = () => {
       setPreviewModalOpen(false);
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '提交下载任务失败');
+      message.error(apiErrMsg(err, '提交下载任务失败'));
     } finally {
       setLoading(false);
     }
@@ -396,7 +411,7 @@ const SupersplatDownloadPage: React.FC = () => {
       message.success('已删除');
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '删除失败');
+      message.error(apiErrMsg(err, '删除失败'));
     }
   };
 
