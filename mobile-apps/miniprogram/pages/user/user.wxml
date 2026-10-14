@@ -152,4 +152,11 @@
     bind:themechange="onThemeChange"
     bind:langchange="onLangChange"
   />
+
+  <!-- 服务器连接：API 地址可编辑 + 连通性测试 + 渲染引擎逃生开关 -->
+  <connection-panel
+    show="{{showConnection}}"
+    bind:close="onConnectionClose"
+    bind:apichange="onApiChange"
+  />
 </view>

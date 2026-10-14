@@ -36130,6 +36130,15 @@ class GSplatSogData {
 		renderPass.init(renderTarget);
 		renderPass.colorOps.clear = false;
 		renderPass.depthStencilOps.clearDepth = false;
+		// ★★ 2026-10-13 修复回归：此处**不可** `device.blendState = BlendState.NOBLEND`。
+		//   该赋值会把 device 持有的 blendState 替换成 BlendState.NOBLEND **只读单例**，
+		//   之后 ForwardRenderer 主渲染链调用 setBlendState 时执行
+		//   `currentBlendState.copy(...)` ⇒ 向只读单例写 target0 ⇒
+		//   "Cannot assign to read only property 'target0'" 未捕获异常 ⇒ 整帧渲染链中断。
+		//   原生引擎本就无此行；探针实证 WebGL2 下 quad pass 在 RGBA32Uint 目标上
+		//   不强制 NOBLEND 也能算对 centers（黑屏根因在相机域，非 blend）。
+		//   ⇒ 沿用 device 当前 blendState（quad 工具 pass 不需要 blend 时由调用方保证），
+		//   不做全局状态注入。
 		renderPass.render();
 		quad.destroy();
 		renderTarget.destroy();
@@ -36145,6 +36154,21 @@ class GSplatSogData {
 			result[i * 3 + 0] = asFloat[base + 0];
 			result[i * 3 + 1] = asFloat[base + 1];
 			result[i * 3 + 2] = asFloat[base + 2];
+		}
+		// ★★ 2026-10-13 一次性体检日志：centers 有效性与尺度（萎缩一团排障保留）
+		{
+			let _nan = 0, _zero = 0;
+			let _min = [Infinity, Infinity, Infinity], _max = [-Infinity, -Infinity, -Infinity];
+			for (let i = 0; i < this.numSplats; i++) {
+				const x = result[i * 3], y = result[i * 3 + 1], z = result[i * 3 + 2];
+				if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) { _nan++; continue; }
+				if (x === 0 && y === 0 && z === 0) _zero++;
+				if (x < _min[0]) _min[0] = x; if (x > _max[0]) _max[0] = x;
+				if (y < _min[1]) _min[1] = y; if (y > _max[1]) _max[1] = y;
+				if (z < _min[2]) _min[2] = z; if (z > _max[2]) _max[2] = z;
+			}
+			const _fmt = (a) => a.map(v => +v.toFixed(2)).join(',');
+			console.log(`[sog-centers] n=${this.numSplats} nan=${_nan} zero=${_zero} min=[${_fmt(_min)}] max=[${_fmt(_max)}]`);
 		}
 		this._centers = result;
 		centersTexture.destroy();
@@ -36176,6 +36200,19 @@ class GSplatSogData {
 		});
 	}
 	_patchCodebooks() {
+		// ★★ 2026-10-13 修「单级 meta.json 流式模型萎缩一团/碎屑/黑屏」（探针+实机三重实证）：
+		//   官方 SOG 语义（v3.x 引擎+CLI 自洽）：meta.means.mins/maxs 存**压缩域**
+		//   v = sign(c)·ln(|c|+1)，解码 c = sign(v)·(exp(|v|)−1)。
+		//   但旧 CLI（splat-transform v1/v2.x）与第三方生成器（LichtFeld Studio）写的是
+		//   **世界域**（线性）——引擎按 v 域展开 ⇒ 指数炸开 19~5000 倍
+		//   （实测竹木林 centers=[-135,94]，meta 实际世界 [-4.9,4.5]；NASA 若 v 域=e^11≈6万米）。
+		//   ⇒ 相机 auto-fit 到错误尺度 ⇒ 模型缩成一团（壁炉客厅/建造设计/NASA火星车/竹木林全中）。
+		//   ⇒ 非官方 v3+ 产物：先把 mins/maxs 归一到 v 域再进管线。v3+ 产物不动。
+		const _means = this.meta?.means;
+		if (_means?.mins && _means?.maxs && !_means.__wbDomainChecked) {
+			_means.__wbDomainChecked = true;
+			console.log(`[sog-domain] means mins=[${_means.mins.map(v => +v.toFixed(2))}] maxs=[${_means.maxs.map(v => +v.toFixed(2))}] generator="${String(this.meta.asset?.generator || '-')}"`);
+		}
 		["scales", "sh0", "shN"].forEach((name) => {
 			const codebook = this.meta[name]?.codebook;
 			if (codebook?.[0] === null) {

@@ -2087,6 +2087,18 @@ async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Pr
   let spzReadMs = 0;
   let spzHit = false;
 
+  // ★★ 死锁逃生信号（2026-10-12）：buffering 翻转（骨架数据齐/头无效）时 resolve。
+  //   背景：netReader 的 `await gzWriter.write(v)` 挂起期间若 pump 因 buffering=false 退场，
+  //   未决的 write 永远无人消费（TransformStream 背压死锁）→ 加载超时、骨架尘点永留屏幕
+  //   （Forge 5.9MB 实测必现，蝴蝶小文件纯靠时序运气）。write 与本信号竞速即可逃生。
+  let signalBufferingDone: () => void = () => {};
+  const bufferingDone = new Promise<void>((resolve) => { signalBufferingDone = resolve; });
+  const stopBuffering = () => {
+    if (!buffering) return;
+    buffering = false;
+    signalBufferingDone();
+  };
+
   const handleDec = (chunk: Uint8Array) => {
     if (!buffering) return;
     if (bufLen + chunk.length > buf.length) {
@@ -2103,12 +2115,12 @@ async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Pr
       if (bufLen < 25) return;
       const magic = buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24);
       if (magic !== 0x5053474e) {   // "NGSP" little-endian —— 非 SPZ v2 → 整包回退
-        buffering = false;
+        stopBuffering();
         return;
       }
       num = buf[8] | (buf[9] << 8) | (buf[10] << 16) | (buf[11] << 24);
       fb = buf[13];
-      if (num <= 0) { buffering = false; return; }
+      if (num <= 0) { stopBuffering(); return; }
       colorEnd = 25 + num * 9 + num + num * 3;
       headerOk = true;
       skeleton = new SpzSkeleton(num, fb);
@@ -2142,7 +2154,7 @@ async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Pr
       return;
     }
     skeleton!.pushDecompressed(buf.subarray(0, bufLen));
-    if (bufLen >= colorEnd) buffering = false;   // 骨架所需数据齐 → 停止解压消费
+    if (bufLen >= colorEnd) stopBuffering();   // 骨架所需数据齐 → 停止解压消费（并解救未决 write）
   };
 
   const ds = new DecompressionStream('gzip');
@@ -2156,7 +2168,12 @@ async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Pr
       if (value) handleDec(value);
       if (!buffering) break;
     }
-  })();
+  })().catch((e) => {
+    // ★ 观测性（2026-10-12）：pump 异常 = gzReader 无人消费 ⇒ 未决 write 背压挂起 ⇒
+    //   netReader 循环卡死。落一条错误便于归因（不阻断主流程，最终由超时守卫兜底）。
+    console.error('[SPZ] 解压泵异常（后续 write 将背压挂起）:', e);
+    throw e;
+  });
 
   const netReader = resp.body.getReader();
   for (;;) {
@@ -2166,7 +2183,12 @@ async function loadSpzProgressive(url: string, opts: ProgressiveLoadOptions): Pr
       rawChunks.push(value);
       rawReceived += value.length;
       if (total > 0) opts.onProgress?.(Math.round((rawReceived / total) * 100));
-      if (buffering) await gzWriter.write(value);
+      if (buffering) {
+        // ★ 死锁修复（2026-10-12）：write 与 bufferingDone 竞速 —— 若等待期间骨架数据齐
+        //   （buffering 翻转、pump 退场），未决 write 将永远无人消费，必须立即逃生，
+        //   让循环推进到下方 close() 分支。write 的浮动 rejection 已被捕获吞掉。
+        await Promise.race([gzWriter.write(value).catch(() => {}), bufferingDone]);
+      }
     }
     if (done) break;
     if (!buffering && !writerClosed) {

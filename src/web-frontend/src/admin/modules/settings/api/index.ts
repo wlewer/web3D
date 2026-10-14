@@ -151,6 +151,8 @@ export interface SuperSplatTask {
   status: string;
   progress: number;
   message: string | null;
+  /** 元数据格式：standard=meta.json / lod=lod-meta.json（LOD 八叉树） */
+  format_kind?: 'standard' | 'lod' | null;
   gaussian_count: number | null;
   compressed_size: number | null;
   ply_size: number | null;
@@ -160,6 +162,8 @@ export interface SuperSplatTask {
   downloaded_files: number | null;
   imported: boolean;
   imported_model_id: string | null;
+  /** 来源平台：supersplat / explorerglobal */
+  platform?: string;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -174,6 +178,8 @@ export interface SuperSplatTaskListResponse {
 export interface SuperSplatPreview {
   model_id: string;
   version: number;
+  /** 元数据格式：standard=meta.json 标准流式 / lod=lod-meta.json LOD 八叉树流式 / sog=知天下单文件 */
+  format_kind?: 'standard' | 'lod' | 'sog';
   gaussian_count: number;
   generator: string;
   bounds: {
@@ -181,14 +187,19 @@ export interface SuperSplatPreview {
     max: number[];
   };
   preview_url: string;
+  /** 知天下平台扩展字段 */
+  platform?: string;
+  title?: string;
+  formats?: string[];
+  splat_size_mb?: number;
 }
 
 export const supersplatApi = {
   /** 提交下载任务 */
-  startDownload: (modelId: string, version = 1, title?: string) =>
+  startDownload: (modelId: string, version = 1, title?: string, platform = 'supersplat') =>
     rawAxios.post<{ task: SuperSplatTask; message: string }>(
       '/settings/supersplat/download',
-      { model_id: modelId, version, title },
+      { model_id: modelId, version, title, platform },
     ),
 
   /** 获取任务列表 */
@@ -214,10 +225,11 @@ export const supersplatApi = {
     ),
 
   /** 预览模型信息 */
-  previewModel: (modelId: string, version = 1) =>
+  previewModel: (modelId: string, version = 1, platform = 'supersplat') =>
     rawAxios.post<SuperSplatPreview>('/settings/supersplat/preview', {
       model_id: modelId,
       version,
+      platform,
     }),
 
   /** 从任意链接/ID 解析模型（含预览信息） */

@@ -41,6 +41,46 @@ const FS = `
   }
 `;
 
+/**
+ * ============================================================
+ * 点云模式着色器（2026-10-11 新增：web-view 失败时的兼容降级渲染）
+ *
+ * 【为什么要有这条降级】
+ *   主链路是 web-view 里跑 supersplat-viewer26（WebGL2 + 自研四层）。
+ *   但微信 web-view 有三个不可控变量：① 低端机 WebGL2 不可用；② 业务域名未配置被拦截；
+ *   ③ 引擎 3MB+ JS 在弱网下载失败。任一发生 ⇒ 用户看到的就是一片黑。
+ *   这里用小程序原生 <canvas type="webgl">（WebGL1，覆盖面远高于 WebGL2）
+ *   直接画后端 /models/{id}/preview 降采样出来的 50K 点云，保证「至少看得见模型」。
+ *
+ * 【口径】
+ *   这是**降级兜底**，不是竞品级渲染：无高斯泼溅、无四层渐进，只做点云 + 顶点色。
+ * ============================================================
+ */
+const VS_POINTS = `
+  attribute vec3 aPosition;
+  attribute vec3 aColor;
+  attribute float aSize;
+  varying vec3 vColor;
+  uniform mat4 uMVP;
+  uniform float uPointScale;
+  void main() {
+    vColor = aColor;
+    gl_Position = uMVP * vec4(aPosition, 1.0);
+    gl_PointSize = max(1.0, aSize * uPointScale / max(gl_Position.w, 0.001));
+  }
+`;
+
+const FS_POINTS = `
+  precision mediump float;
+  varying vec3 vColor;
+  void main() {
+    // 圆形点精灵：边缘直接丢弃，避免方形马赛克感
+    vec2 d = gl_PointCoord - vec2(0.5);
+    if (dot(d, d) > 0.25) discard;
+    gl_FragColor = vec4(vColor, 1.0);
+  }
+`;
+
 function compileShader(gl, type, src) {
   const s = gl.createShader(type);
   gl.shaderSource(s, src);
@@ -94,6 +134,60 @@ function createIco(gl, colorArr) {
   return { buf, count: faces.length * 3, stride: 9 * 4 };
 }
 
+/**
+ * 由后端降采样点云构建 WebGL1 顶点缓冲（pos3 + color3 + size1）
+ * 顺便做「居中 + 归一化到半径 1.6」，否则不同模型的尺度/原点差异会让画面出框。
+ * @returns {{buf: WebGLBuffer, count: number, stride: number}|null}
+ */
+function createPointGeo(gl, vertices, colors) {
+  const n = Math.floor((vertices || []).length / 3);
+  if (!n) return null;
+
+  // 1) 包围盒 + 中心 + 缩放系数
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const x = vertices[i * 3], y = vertices[i * 3 + 1], z = vertices[i * 3 + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+  const k = 3.2 / span;   // 目标直径 3.2（相机距离 4，fov 45°）
+
+  const all = new Float32Array(n * 7);
+  for (let i = 0; i < n; i++) {
+    all[i * 7 + 0] = (vertices[i * 3] - cx) * k;
+    all[i * 7 + 1] = (vertices[i * 3 + 1] - cy) * k;
+    all[i * 7 + 2] = (vertices[i * 3 + 2] - cz) * k;
+    const r = colors ? colors[i * 3] : 0.6;
+    const g = colors ? colors[i * 3 + 1] : 0.7;
+    const b = colors ? colors[i * 3 + 2] : 0.95;
+    // 后端 PLY 降采样给的可能是 0~255，也可能是 0~1，按最大值域判断一次即可
+    all[i * 7 + 3] = r;
+    all[i * 7 + 4] = g;
+    all[i * 7 + 5] = b;
+    all[i * 7 + 6] = 2.4;   // 基础点径（乘以 uPointScale 后再做透视衰减）
+  }
+
+  // 颜色值域归一（0~255 → 0~1）
+  let maxC = 0;
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 3; c++) { const v = all[i * 7 + 3 + c]; if (v > maxC) maxC = v; }
+  }
+  if (maxC > 1.5) {
+    for (let i = 0; i < n; i++) {
+      all[i * 7 + 3] /= 255; all[i * 7 + 4] /= 255; all[i * 7 + 5] /= 255;
+    }
+  }
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, all, gl.STATIC_DRAW);
+  return { buf, count: n, stride: 7 * 4 };
+}
+
 // mat4 工具
 function mat4Identity() {
   return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
@@ -138,11 +232,17 @@ Page({
     modelName: '',
     loading: true,
     loadingText: '初始化中...',
-    fps: '--'
+    fps: '--',
+    mode: 'mesh',
+    pointCount: 0
   },
   modelId: '',
+  mode: 'mesh',
   gl: null, canvas: null,
   program: null, geo: null,
+  // 点云降级专用
+  uPointScale: null,
+  pointCount: 0,
   rotY: 0, rotX: 0,
   autoRotate: true, dragging: false,
   lastX: 0, lastY: 0,
@@ -150,6 +250,9 @@ Page({
 
   onLoad(opts) {
     this.modelId = opts.id || '';
+    // mode='points' ⇒ 兼容降级：画后端降采样点云；默认 'mesh' 为原有自绘几何体
+    this.mode = opts.mode === 'points' ? 'points' : 'mesh';
+    this.setData({ mode: this.mode, modelName: opts.name || '' });
     if (!this.modelId) { wx.navigateBack(); return; }
     this._initTimer = setTimeout(() => {
       if (this.destroyed) return;
@@ -169,10 +272,15 @@ Page({
 
       const gl = this.gl;
 
-      // Shader
+      // Shader（按模式选程序：points 走 WebGL1 点精灵，mesh 走原有三角面）
       const prog = gl.createProgram();
-      gl.attachShader(prog, compileShader(gl, gl.VERTEX_SHADER, VS));
-      gl.attachShader(prog, compileShader(gl, gl.FRAGMENT_SHADER, FS));
+      if (this.mode === 'points') {
+        gl.attachShader(prog, compileShader(gl, gl.VERTEX_SHADER, VS_POINTS));
+        gl.attachShader(prog, compileShader(gl, gl.FRAGMENT_SHADER, FS_POINTS));
+      } else {
+        gl.attachShader(prog, compileShader(gl, gl.VERTEX_SHADER, VS));
+        gl.attachShader(prog, compileShader(gl, gl.FRAGMENT_SHADER, FS));
+      }
       gl.linkProgram(prog);
       gl.useProgram(prog);
       this.program = prog;
@@ -181,14 +289,25 @@ Page({
       this.aPos = gl.getAttribLocation(prog, 'aPosition');
       this.aNorm = gl.getAttribLocation(prog, 'aNormal');
       this.aColor = gl.getAttribLocation(prog, 'aColor');
+      this.aSize = gl.getAttribLocation(prog, 'aSize');
+      this.uPointScale = gl.getUniformLocation(prog, 'uPointScale');
 
       // 模型
-      this.setData({ loadingText: '创建模型...' });
-      const colorSet = [
-        [0.42,0.23,0.90], [0.25,0.55,0.95], [0.60,0.25,0.85],
-        [0.30,0.45,0.90], [0.50,0.30,0.85], [0.45,0.20,0.88]
-      ];
-      this.geo = createIco(gl, colorSet);
+      if (this.mode === 'points') {
+        this.setData({ loadingText: '获取降采样点云…' });
+        const cloud = await this.loadPreviewCloud();
+        this.geo = createPointGeo(gl, cloud.vertices, cloud.colors);
+        if (!this.geo) throw new Error('该模型没有可用的点云预览数据');
+        this.pointCount = this.geo.count;
+        this.setData({ pointCount: this.pointCount });
+      } else {
+        this.setData({ loadingText: '创建模型...' });
+        const colorSet = [
+          [0.42,0.23,0.90], [0.25,0.55,0.95], [0.60,0.25,0.85],
+          [0.30,0.45,0.90], [0.50,0.30,0.85], [0.45,0.20,0.88]
+        ];
+        this.geo = createIco(gl, colorSet);
+      }
 
       // 模型名
       this.setData({ loadingText: '加载信息...' });
@@ -214,6 +333,19 @@ Page({
         success: () => wx.navigateBack()
       });
     }
+  },
+
+  /**
+   * 取后端降采样点云（GET /models/{id}/preview，最多 50K 点）
+   * 这是兼容模式的数据来源：主链路（web-view + viewer26）不可用时的兜底。
+   */
+  async loadPreviewCloud() {
+    const r = await modelService.getPreview(this.modelId);
+    const d = (r && r.data) || {};
+    if (!d.vertices || !d.vertices.length) {
+      throw new Error(d.message || '该模型暂无点云预览数据');
+    }
+    return { vertices: d.vertices, colors: d.colors || [] };
   },
 
   getCanvas() {
@@ -249,11 +381,25 @@ Page({
       gl.bindBuffer(gl.ARRAY_BUFFER, this.geo.buf);
       gl.enableVertexAttribArray(this.aPos);
       gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, this.geo.stride, 0);
-      gl.enableVertexAttribArray(this.aNorm);
-      gl.vertexAttribPointer(this.aNorm, 3, gl.FLOAT, false, this.geo.stride, 12);
-      gl.enableVertexAttribArray(this.aColor);
-      gl.vertexAttribPointer(this.aColor, 3, gl.FLOAT, false, this.geo.stride, 24);
-      gl.drawArrays(gl.TRIANGLES, 0, this.geo.count);
+
+      if (this.mode === 'points') {
+        // 点云：pos3 + color3 + size1（stride = 28）
+        gl.disable(gl.CULL_FACE);
+        gl.enableVertexAttribArray(this.aColor);
+        gl.vertexAttribPointer(this.aColor, 3, gl.FLOAT, false, this.geo.stride, 12);
+        gl.enableVertexAttribArray(this.aSize);
+        gl.vertexAttribPointer(this.aSize, 1, gl.FLOAT, false, this.geo.stride, 24);
+        // 点径随画布高度缩放，保证不同机型观感一致（透视除以 w 已在着色器里做）
+        if (this.uPointScale) gl.uniform1f(this.uPointScale, Math.max(2, cv.height / 240));
+        gl.drawArrays(gl.POINTS, 0, this.geo.count);
+      } else {
+        // 三角面：pos3 + normal3 + color3（stride = 36）
+        gl.enableVertexAttribArray(this.aNorm);
+        gl.vertexAttribPointer(this.aNorm, 3, gl.FLOAT, false, this.geo.stride, 12);
+        gl.enableVertexAttribArray(this.aColor);
+        gl.vertexAttribPointer(this.aColor, 3, gl.FLOAT, false, this.geo.stride, 24);
+        gl.drawArrays(gl.TRIANGLES, 0, this.geo.count);
+      }
 
       if (this.autoRotate && !this.dragging) {
         this.rotY += 0.01;

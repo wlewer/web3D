@@ -10,6 +10,43 @@ const patchChunk = (source, search, replacement, name) => {
     }
     return source.replace(search, replacement);
 };
+// ★★ 2026-10-13 修「单级 meta.json 流式模型萎缩一团」（离群 floaters 撑爆 bbox）：
+//   实测壁炉客厅 output.ply：99.9% splat 在 ±(6,0.7,25) 紧凑盒内，但离群 floaters
+//   （训练噪点）散布到 ±244 ⇒ meta means bbox 被撑爆 20 倍 ⇒ 引擎 auto-fit/裁剪
+//   按撑爆 bbox 取景 ⇒ 真实内容只占 ~5% 画面 = 用户看到的「模型萎缩一团」。
+//   四合院/绿植园/法拉利等无离群模型 bbox 本就紧凑（百分位≈极值），不受影响。
+//   sog 资源加载后带 CPU centers（GSplatSogResource.generateCenters GPU 回读产物，
+//   流式模型必有）⇒ 按 p0.1%/p99.9% 重算紧凑盒；仅当显著更小（<70%）时采用，
+//   防止误伤「 legit 大范围稀疏场景」（如远景航拍，其内容确实铺满 bbox）。
+const tightSceneBoundFromCenters = (centers, worldTransform) => {
+    try {
+        if (!centers || centers.length < 9000) return null;         // <3000 splat 不处理（百分位不稳）
+        const n = centers.length / 3;
+        if (n < 3000) return null;
+        const xs = new Float32Array(n), ys = new Float32Array(n), zs = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+            xs[i] = centers[i * 3];
+            ys[i] = centers[i * 3 + 1];
+            zs[i] = centers[i * 3 + 2];
+        }
+        const pct = (a, q) => {
+            a.sort();
+            return a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * q)))];
+        };
+        const lo = 0.001, hi = 0.999;
+        const local = new BoundingBox();
+        local.setMinMax(
+            new Vec3(pct(xs, lo), pct(ys, lo), pct(zs, lo)),
+            new Vec3(pct(xs, hi), pct(ys, hi), pct(zs, hi))
+        );
+        const world = new BoundingBox();
+        world.setFromTransformedAabb(local, worldTransform);
+        return world;
+    } catch (e) {
+        console.warn('[wb:fit] tightSceneBoundFromCenters 失败（沿用原 bbox）:', e?.message);
+        return null;
+    }
+};
 const gammaChunkGlsl = `
 vec3 prepareOutputFromGamma(vec3 gammaColor, float depth) {
     return gammaColor;
@@ -265,6 +302,17 @@ class Viewer {
             const gsplatBbox = gsplatComponent.customAabb;
             if (gsplatBbox) {
                 sceneBound.setFromTransformedAabb(gsplatBbox, results[0].getWorldTransform());
+                // ★ 2026-10-13 离群 floaters 撑爆 bbox ⇒ 内容萎缩一团：按 CPU centers
+                //   百分位重算紧凑 sceneBound（仅显著更小时采用），修复 auto-fit 取景与
+                //   near/far 裁剪窗口。无 centers 或差异不大时保持官方行为。
+                const tight = tightSceneBoundFromCenters(
+                    gsplatComponent.resource?._centers,
+                    results[0].getWorldTransform()
+                );
+                if (tight && tight.halfExtents.length() < gsplatBbox.halfExtents.length() * 0.7) {
+                    console.log(`[wb:fit] sceneBound 紧凑化（离群抑制）: halfLen ${gsplatBbox.halfExtents.length().toFixed(1)} → ${tight.halfExtents.length().toFixed(1)}`);
+                    sceneBound.copy(tight);
+                }
             }
             // ★ 标注系统（Annotations）总是初始化：
             //   Annotations 既负责 3D 标注实体（hotspot 圆点）和可选 tooltip，

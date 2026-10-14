@@ -2,9 +2,13 @@
 SuperSplat 模型下载 - API 路由
 """
 import asyncio
+import time
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse, StreamingResponse
+from pathlib import Path as _FilePath
 from pydantic import BaseModel, Field
-from sqlalchemy import select, desc, func
+from sqlalchemy import select, desc, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from loguru import logger
@@ -20,17 +24,47 @@ from app.services.supersplat_service import (
     execute_conversion,
     delete_model_files,
     _pick_cdn,
+    _fetch_root_meta,
     check_splat_transform,
     CDN_MIRRORS,
+    eg_fetch_detail,
+    eg_build_preview,
 )
 
 router = APIRouter()
 
+# ★★★ 后台任务强引用注册表（2026-10-12 下载卡死根治）：
+#  asyncio 事件循环只持有 Task 的弱引用，asyncio.create_task() 返回值若不保存，
+#  任务可能在任意 await 间隙被垃圾回收 ⇒ 下载静默消失（无异常、无日志、事件循环正常）。
+_background_tasks: set = set()
+
+
+def _on_background_done(task: asyncio.Task) -> None:
+    """后台任务结束：移除强引用，并把未捕获异常写进日志（不再静默）。"""
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error(f"SuperSplat 后台任务异常终止: {task.exception()}")
+
+
+def _spawn_background(coro) -> asyncio.Task:
+    """创建后台下载/转换任务并持有强引用，防止被 GC 回收。"""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_on_background_done)
+    return task
+
+
+# 僵尸自愈节流：前端每 2s 轮询任务列表，自愈若每次都跑 UPDATE 写事务，
+# 会与下载进度提交抢 SQLite 写锁 ⇒ 前端"加载任务列表失败"。节流 ≥60s 一次。
+_last_zombie_heal: float = 0.0
+
 
 class DownloadRequest(BaseModel):
-    model_id: str = Field(..., description="SuperSplat 模型ID", min_length=1, max_length=64)
+    model_id: str = Field(..., description="模型ID（SuperSplat 为十六进制ID；知天下为模型ID）", min_length=1, max_length=64)
     version: int = Field(1, ge=1, description="模型版本号")
     title: Optional[str] = Field(None, max_length=256, description="自定义标题")
+    # ★ 来源平台（2026-10-12 多平台下载）：supersplat=原 SuperSplat CDN；explorerglobal=知天下
+    platform: str = Field("supersplat", description="来源平台: supersplat / explorerglobal")
 
 
 class ResolveRequest(BaseModel):
@@ -79,10 +113,10 @@ async def start_download(
     if existing and existing.status in ("pending", "downloading", "converting"):
         return {"task": existing.to_dict(), "message": "该模型已有进行中的任务"}
 
-    task = await create_task(db, body.model_id, body.version, body.title)
+    task = await create_task(db, body.model_id, body.version, body.title, body.platform)
 
-    # 后台执行下载
-    asyncio.create_task(execute_download(db, task.id))
+    # 后台执行下载（★ 强引用防 GC 静默回收）
+    _spawn_background(execute_download(db, task.id))
 
     return {"task": task.to_dict(), "message": "下载任务已提交"}
 
@@ -96,6 +130,41 @@ async def list_tasks(
     page_size: int = Query(20, ge=1, le=100),
 ):
     """获取所有下载任务，支持分页和状态筛选"""
+    # ★★★ 僵尸任务自愈（2026-10-12）：后台下载协程可能因进程重启/被 GC 而静默消失，
+    #  「进行中」状态超过 20 分钟无 updated_at 进展 ⇒ 判定协程已死
+    #  （阈值须大于单文件最坏耗时：300s 超时×重试+退避 ≈ 15 分钟，10 分钟会误杀慢速下载），
+    #  标记失败并给出可执行出路；否则 start_download 会被僵尸永久挡住（"已有进行中的任务"）。
+    #  ★ 性能：节流 ≥60s 一次，且先用只读 SELECT 探测、确有僵尸才跑 UPDATE 写事务
+    #  （此前每次轮询都写 ⇒ 与下载进度提交抢 SQLite 写锁 ⇒ "加载任务列表失败"）。
+    #  ★ 排队豁免：串行队列里等锁的任务 updated_at 长期不刷新，会被误判 ⇒ 不得自愈。
+    global _last_zombie_heal
+    now_mono = time.monotonic()
+    if now_mono - _last_zombie_heal > 60:
+        _last_zombie_heal = now_mono
+        stale_cut = datetime.utcnow() - timedelta(minutes=20)
+        stale_cnt = (
+            await db.execute(
+                select(func.count())
+                .select_from(SuperSplatTask)
+                .where(SuperSplatTask.status.in_(("pending", "downloading", "converting")))
+                .where(SuperSplatTask.updated_at < stale_cut)
+                .where(SuperSplatTask.message.notlike("%排队等待中%"))
+            )
+        ).scalar()
+        if stale_cnt:
+            await db.execute(
+                update(SuperSplatTask)
+                .where(SuperSplatTask.status.in_(("pending", "downloading", "converting")))
+                .where(SuperSplatTask.updated_at < stale_cut)
+                .where(SuperSplatTask.message.notlike("%排队等待中%"))
+                .values(
+                    status="failed",
+                    message="下载中断（服务重启或后台任务停止），请重新下载，已完成的分片会自动跳过",
+                )
+            )
+            await db.commit()
+            logger.info(f"僵尸下载任务自愈: {stale_cnt} 条已标记失败")
+
     # 子查询：每个 model_id 取 latest
     from sqlalchemy import and_
     latest_subq = (
@@ -227,9 +296,9 @@ async def retry_task(
     )
     await db.commit()
 
-    # 创建新任务
-    task = await create_task(db, model_id, version)
-    asyncio.create_task(execute_download(db, task.id))
+    # 创建新任务（保留原平台，避免重试后掉回 supersplat）
+    task = await create_task(db, model_id, version, existing.title, existing.platform or "supersplat")
+    _spawn_background(execute_download(db, task.id))
 
     return {"task": task.to_dict(), "message": f"模型 {model_id} 重试任务已提交"}
 
@@ -278,6 +347,16 @@ async def resolve_url(
     model_id = None
     version = 1
 
+    # 0. 知天下平台（3d.explorerglobal.cn）：提取模型ID并走知天下详情接口
+    #    ★ 仅在此分支拦截，其余 SuperSplat 解析逻辑原样保留。
+    eg_m = _re.search(r'3d\.explorerglobal\.cn/(?:model|models)/([a-zA-Z0-9_-]+)', raw, _re.IGNORECASE)
+    if eg_m:
+        eg_id = eg_m.group(1)
+        detail = eg_fetch_detail(eg_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="知天下模型不存在或未公开")
+        return eg_build_preview(detail, eg_id, resolved_from=raw)
+
     # 1. 纯ID
     if _re.match(r'^[a-f0-9]{6,32}$', raw, _re.IGNORECASE):
         model_id = raw
@@ -325,34 +404,39 @@ async def resolve_url(
     if not model_id:
         raise HTTPException(status_code=400, detail="无法从此链接中提取模型ID，请检查链接格式")
 
-    # --- 提取成功，验证模型是否存在 ---
-    cdn = _pick_cdn(model_id, version)
-    meta_url = f"{cdn}/{model_id}/v{version}/meta.json"
-    try:
-        req = urllib.request.Request(meta_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            meta = json.loads(resp.read().decode("utf-8"))
+    # --- 提取成功，验证模型是否存在（双格式回退：meta.json / lod-meta.json） ---
+    cdn, detected_version = _pick_cdn(model_id, version)
+    meta, meta_kind = _fetch_root_meta(model_id, detected_version, cdn)
+    if meta is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"模型 {model_id} 不存在或未公开（meta.json 与 lod-meta.json 均不可得）",
+        )
 
-        preview_url = f"https://s3-eu-west-1.amazonaws.com/images.playcanvas.com/splat/{model_id}/v{version}/xl.webp"
+    preview_url = f"https://s3-eu-west-1.amazonaws.com/images.playcanvas.com/splat/{model_id}/v{detected_version}/xl.webp"
 
-        return {
-            "success": True,
-            "model_id": model_id,
-            "version": meta.get("version", version),
-            "gaussian_count": meta.get("count"),
-            "generator": meta.get("asset", {}).get("generator"),
-            "bounds": {
-                "min": meta.get("means", {}).get("mins"),
-                "max": meta.get("means", {}).get("maxs"),
-            },
-            "preview_url": preview_url,
-            "resolved_from": raw if raw != model_id else None,
-            "cdn": cdn,
+    # LOD 八叉树格式：包围盒在 tree.bound；标准格式在 means.mins/maxs
+    if meta_kind == "lod":
+        bound = meta.get("tree", {}).get("bound", {})
+        bounds = {"min": bound.get("min"), "max": bound.get("max")}
+    else:
+        bounds = {
+            "min": meta.get("means", {}).get("mins"),
+            "max": meta.get("means", {}).get("maxs"),
         }
-    except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=404, detail=f"模型 {model_id} 不存在 (CDN HTTP {e.code})")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"解析失败: {str(e)}")
+
+    return {
+        "success": True,
+        "model_id": model_id,
+        "version": detected_version,
+        "format_kind": meta_kind,
+        "gaussian_count": meta.get("count"),
+        "generator": meta.get("asset", {}).get("generator"),
+        "bounds": bounds,
+        "preview_url": preview_url,
+        "resolved_from": raw if raw != model_id else None,
+        "cdn": cdn,
+    }
 
 
 @router.post("/supersplat/preview", summary="预览模型信息（不下载）")
@@ -360,36 +444,47 @@ async def preview_model(
     body: DownloadRequest,
     current_user: User = Depends(require_role("admin")),
 ):
-    """获取模型 meta.json 预览信息"""
-    import urllib.request
-    import json
-    import urllib.error
+    """获取模型元数据预览信息（双格式回退：meta.json / lod-meta.json）"""
+    # ★ 知天下平台：走其详情接口（不需要 SuperSplat CDN 探测）
+    if body.platform == "explorerglobal":
+        detail = eg_fetch_detail(body.model_id)
+        if detail is None:
+            raise HTTPException(
+                status_code=404,
+                detail="知天下模型不存在或未公开",
+            )
+        return eg_build_preview(detail, body.model_id)
 
-    cdn = _pick_cdn(body.model_id, body.version)
-    meta_url = f"{cdn}/{body.model_id}/v{body.version}/meta.json"
-    try:
-        req = urllib.request.Request(meta_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            meta = json.loads(resp.read().decode("utf-8"))
+    cdn, detected_version = _pick_cdn(body.model_id, body.version)
+    meta, meta_kind = _fetch_root_meta(body.model_id, detected_version, cdn)
+    if meta is None:
+        raise HTTPException(
+            status_code=404,
+            detail="模型不存在或未公开（meta.json 与 lod-meta.json 均不可得，HTTP 403/404）",
+        )
 
-        preview_url = f"https://s3-eu-west-1.amazonaws.com/images.playcanvas.com/splat/{body.model_id}/v{body.version}/xl.webp"
+    preview_url = f"https://s3-eu-west-1.amazonaws.com/images.playcanvas.com/splat/{body.model_id}/v{detected_version}/xl.webp"
 
-        return {
-            "model_id": body.model_id,
-            "version": meta.get("version"),
-            "gaussian_count": meta.get("count"),
-            "generator": meta.get("asset", {}).get("generator"),
-            "bounds": {
-                "min": meta.get("means", {}).get("mins"),
-                "max": meta.get("means", {}).get("maxs"),
-            },
-            "preview_url": preview_url,
-            "cdn": cdn,
+    # LOD 八叉树格式：包围盒在 tree.bound；标准格式在 means.mins/maxs
+    if meta_kind == "lod":
+        bound = meta.get("tree", {}).get("bound", {})
+        bounds = {"min": bound.get("min"), "max": bound.get("max")}
+    else:
+        bounds = {
+            "min": meta.get("means", {}).get("mins"),
+            "max": meta.get("means", {}).get("maxs"),
         }
-    except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=404, detail=f"模型不存在 (HTTP {e.code})")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+    return {
+        "model_id": body.model_id,
+        "version": detected_version,
+        "format_kind": meta_kind,
+        "gaussian_count": meta.get("count"),
+        "generator": meta.get("asset", {}).get("generator"),
+        "bounds": bounds,
+        "preview_url": preview_url,
+        "cdn": cdn,
+    }
 
 
 @router.get("/supersplat/health", summary="环境健康检查")
@@ -482,6 +577,71 @@ async def import_to_model_list(
     if task.status not in ("completed", "partial"):
         raise HTTPException(status_code=400, detail=f"模型状态为 {task.status}，无法导入")
 
+    # ★ 知天下平台：SOG 单文件，本引擎原生支持，直接以 sog 格式入库。
+    #   不走 PLY/流式转换分支，独立 early-return，原 SuperSplat 逻辑零改动。
+    if task.platform == "explorerglobal":
+        model_dir = _Path(str(task.output_dir)) if task.output_dir else None
+        sog_path = model_dir / "model.sog" if model_dir else None
+        if not sog_path or not sog_path.exists():
+            raise HTTPException(status_code=404, detail="未找到 model.sog，请先下载完成")
+        # 静态 URL 自包含计算（避免依赖函数下方才定义的 _to_static_url）
+        from app.utils.model_path import get_models_root as _gmr
+        _models_root = _gmr()
+        try:
+            _rel = sog_path.resolve().relative_to(_models_root)
+            model_url = f"/static-models/{_rel.as_posix()}"
+        except ValueError:
+            model_url = str(sog_path.resolve())
+        existing = await db.execute(
+            select(Model3D).where(Model3D.name == (task.title or task.model_id)).limit(1)
+        )
+        existing_model = existing.scalar_one_or_none()
+        if existing_model:
+            task.imported = True
+            task.imported_model_id = existing_model.id
+            await db.commit()
+            return {
+                "message": f"该模型已存在于模型管理列表 (ID: {existing_model.id})",
+                "already_imported": True,
+                "model": {
+                    "id": existing_model.id,
+                    "name": existing_model.name,
+                    "format": existing_model.format,
+                    "stream_url": existing_model.stream_url,
+                },
+            }
+        new_model = Model3D(
+            id=str(_uuid.uuid4()),
+            name=task.title or task.model_id,
+            description=f"从知天下导入(SOG): {task.model_id}",
+            category="other",
+            status="pending",
+            model_url=model_url,
+            format="sog",
+            stream_url=model_url,
+            file_size=sog_path.stat().st_size,
+            polygon_count=task.gaussian_count,
+            created_by=current_user.id,
+        )
+        db.add(new_model)
+        await db.commit()
+        await db.refresh(new_model)
+        task.imported = True
+        task.imported_model_id = new_model.id
+        await db.commit()
+        return {
+            "message": f"模型 {new_model.name} 已以【SOG】格式导入模型管理，等待审核",
+            "already_imported": False,
+            "model": {
+                "id": new_model.id,
+                "name": new_model.name,
+                "status": new_model.status,
+                "format": new_model.format,
+                "stream_url": new_model.stream_url,
+                "file_size": new_model.file_size,
+            },
+        }
+
     # 如果已标记导入，直接返回导入信息
     if task.imported:
         return {
@@ -502,7 +662,22 @@ async def import_to_model_list(
             raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
 
     model_dir = _Path(str(task.output_dir)) if task.output_dir else _Path(ply_path).parent
-    has_streaming = model_dir and (model_dir / "meta.json").exists()
+    # 解析原始 PLY 的静态 URL（供 LOD 建造优先使用，避免降级到 meta.json 二次量化）
+    from app.utils.model_path import get_models_root as _gmr
+    _models_root = _gmr()
+
+    def _to_static_url(abs_path: _Path) -> str:
+        try:
+            rel = abs_path.resolve().relative_to(_models_root)
+            return f"/static-models/{rel.as_posix()}"
+        except ValueError:
+            return str(abs_path)
+    ply_static = _to_static_url(_Path(ply_path).resolve()) if ply_path else None
+    # ★ 双格式：标准流式(meta.json) 优先，LOD 八叉树流式(lod-meta.json) 兜底 —— 引擎 GSplatHandler 原生路由 lod-meta.json
+    _std_meta = model_dir / "meta.json" if model_dir else None
+    _lod_meta = model_dir / "lod-meta.json" if model_dir else None
+    has_streaming = bool(model_dir) and (_std_meta.exists() or _lod_meta.exists())
+    _stream_meta = _std_meta if (_std_meta and _std_meta.exists()) else _lod_meta
     if not has_streaming and not ply_path:
         raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
 
@@ -516,7 +691,7 @@ async def import_to_model_list(
         #   解决"历史导入为 PLY，但目录其实有 meta.json"的问题（如飞机引擎 522MB → 7MB 流式）
         upgraded_to_streaming = False
         if has_streaming and (existing_model.format != "streaming" or not existing_model.stream_url):
-            meta_abs = (model_dir / "meta.json").resolve()
+            meta_abs = _stream_meta.resolve()
             new_model_url = _to_static_url(meta_abs)
             existing_model.format = "streaming"
             existing_model.model_url = new_model_url
@@ -524,6 +699,16 @@ async def import_to_model_list(
             total_size = sum(p.stat().st_size for p in model_dir.rglob("*") if p.is_file())
             existing_model.file_size = total_size
             existing_model.description = (existing_model.description or "") + " [已自动升级为流式]"
+            # ★ 记录原始 PLY，供后续一键转 LOD 优先使用（避免降级到 meta.json 二次量化）
+            if ply_static:
+                existing_model.model_url_fallback = ply_static
+                _md = existing_model.metadata_json if isinstance(existing_model.metadata_json, dict) else {}
+                _md.update({
+                    'original_url': ply_static,
+                    'original_format': 'ply',
+                    'original_size': _Path(ply_path).stat().st_size if ply_path else 0,
+                })
+                existing_model.metadata_json = _md
             upgraded_to_streaming = True
         task.imported = True
         task.imported_model_id = existing_model.id
@@ -546,24 +731,26 @@ async def import_to_model_list(
     # ★ 决定入库格式：流式（优先）vs PLY（兜底）
     # ★ 2026-08-24 修复: 此前 _Path×4/models 指向 backend/models（错误），
     #   与 /static-models 挂载的 web3D/models 不一致 → relative_to 抛 ValueError → 绝对路径入库。
-    #   统一走权威入口 get_models_root()。
-    from app.utils.model_path import get_models_root as _gmr
-    models_root = _gmr()
+    #   统一走权威入口 get_models_root()（_to_static_url 已在上文定义，供原始 PLY 记录复用）。
 
-    def _to_static_url(abs_path: _Path) -> str:
-        try:
-            rel = abs_path.resolve().relative_to(models_root)
-            return f"/static-models/{rel.as_posix()}"
-        except ValueError:
-            return str(abs_path)
-
+    # 原始 PLY 静态 URL（PLY 兜底分支里 model_url 即 PLY，无需 fallback）
+    model_url_fallback_value: str | None = None
+    metadata_json_value = None
     if has_streaming:
-        meta_abs = (model_dir / "meta.json").resolve()
+        meta_abs = _stream_meta.resolve()
         model_url = _to_static_url(meta_abs)
         # ★ 流式格式：file_size 统计目录总大小（meta.json + 所有 .webp 分片）
         total_size = sum(p.stat().st_size for p in model_dir.rglob("*") if p.is_file())
         fmt = "streaming"
         stream_url_value = model_url
+        if ply_static:
+            # ★ 记录原始 PLY，供后续一键转 LOD 优先使用（避免降级到 meta.json 二次量化）
+            model_url_fallback_value = ply_static
+            metadata_json_value = {
+                'original_url': ply_static,
+                'original_format': 'ply',
+                'original_size': _Path(ply_path).stat().st_size,
+            }
         description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
     else:
         ply_abs = _Path(ply_path).resolve()
@@ -582,6 +769,8 @@ async def import_to_model_list(
         model_url=model_url,
         format=fmt,
         stream_url=stream_url_value,  # ★ 流式 URL 字段（流式格式时指向 meta.json）
+        model_url_fallback=model_url_fallback_value,  # ★ 原始 PLY，供一键转 LOD 优先使用
+        metadata_json=metadata_json_value,
         file_size=total_size,
         polygon_count=task.gaussian_count,
         created_by=current_user.id,
@@ -607,6 +796,146 @@ async def import_to_model_list(
             "format": new_model.format,
             "stream_url": new_model.stream_url,
             "file_size": total_size,
-            "file_size": file_size,
         },
     }
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 手机端「模型抓取」（2026-10-12）—— 两个**新增**端点，与现有 admin 链路完全隔离
+#
+# 为什么单独做，而不是让手机复用 download + convert：
+#   ① 现有链路是**两步**（download → 手动点 convert），手机要的是"给链接 → 拿到文件"；
+#   ② 现有产物只落服务器磁盘、走后台模型管理列表，手机拿不到**可下载的单文件出口**；
+#   ③ 手机不该拿到服务端绝对路径（Windows 路径），只能由后端给流式出口。
+#
+# 隔离原则：只在**编排层**新增，内部全部复用既有 service 函数
+#   （create_task / execute_download / execute_conversion），
+#   不复制任何业务规则；现有 /download /convert /import 一行未动。
+# ══════════════════════════════════════════════════════════════════════
+
+
+class GrabRequest(BaseModel):
+    model_id: str = Field(..., description="模型ID")
+    platform: str = Field("supersplat", description="来源平台: supersplat / explorerglobal")
+    version: int = Field(1, description="版本号")
+    title: Optional[str] = Field(None, description="模型标题")
+
+
+async def _grab_prepare(task_id: str, platform: str) -> None:
+    """手机抓取的准备流程：下载（SuperSplat 再自动转 PLY），最终产出**单文件**。
+
+    - explorerglobal：.sog 本身就是单文件且引擎原生可渲染，下载完即完成；
+    - supersplat：meta.json + .webp 分片，手机看不了 ⇒ 补一步转 output.ply。
+    """
+    from app.database import async_session_maker
+    try:
+        async with async_session_maker() as session:
+            await execute_download(session, task_id)
+
+        if (platform or "supersplat") != "explorerglobal":
+            async with async_session_maker() as s:
+                t = await s.get(SuperSplatTask, task_id)
+                if t is not None and t.status == "downloaded":
+                    logger.info(f"[grab] {task_id} 分片已下载，自动转 PLY（手机需要单文件）")
+                    async with async_session_maker() as s2:
+                        await execute_conversion(s2, task_id)
+    except Exception as e:  # 后台任务绝不静默：异常必须进日志
+        logger.exception(f"[grab] 准备失败 task={task_id}: {e}")
+
+
+@router.post("/supersplat/grab", summary="手机端抓取模型（提交，产出可下载单文件）")
+async def grab_model(
+    body: GrabRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """提交抓取任务：后端完成"下载(+转码)"后，用 GET /grab/{task_id}/file 取单文件。"""
+    result = await db.execute(
+        select(SuperSplatTask).where(SuperSplatTask.model_id == body.model_id).limit(1)
+    )
+    existing = result.scalar_one_or_none()
+
+    if existing and existing.status in ("pending", "downloading", "converting"):
+        return {"task": existing.to_dict(), "message": "该模型已有进行中的任务"}
+
+    if existing and existing.status == "completed":
+        # 幂等：服务器端已有产物，直接可下载，不再重跑一遍
+        return {"task": existing.to_dict(), "message": "模型已在服务器端就绪，可直接下载"}
+
+    if existing and existing.status == "downloaded":
+        # 分片已下完但没转码 ⇒ 只补转码这一步，不重复下载
+        if (existing.platform or "supersplat") != "explorerglobal":
+            async def _only_convert(tid: str = existing.id) -> None:
+                from app.database import async_session_maker as _m
+                try:
+                    async with _m() as s:
+                        await execute_conversion(s, tid)
+                except Exception as e:
+                    logger.exception(f"[grab] 补转码失败 {tid}: {e}")
+
+            _spawn_background(_only_convert())
+            return {"task": existing.to_dict(), "message": "分片已下载，正在补转码"}
+        return {"task": existing.to_dict(), "message": "模型已在服务器端就绪，可直接下载"}
+
+    task = await create_task(db, body.model_id, body.version, body.title, body.platform)
+    _spawn_background(_grab_prepare(task.id, body.platform))
+    return {"task": task.to_dict(), "message": "抓取任务已提交"}
+
+
+@router.get("/supersplat/grab/{task_id}/file", summary="手机端抓取：下载单文件")
+async def grab_file(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """取抓取产出的单文件（流式）。未就绪返回 202 + 进度，供手机轮询。"""
+    task = await db.get(SuperSplatTask, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    if task.status in ("pending", "downloading", "converting"):
+        return JSONResponse(
+            status_code=202,
+            content={
+                "ready": False,
+                "status": task.status,
+                "progress": task.progress,
+                "message": task.message,
+            },
+        )
+    if task.status == "failed":
+        raise HTTPException(status_code=400, detail=task.message or "抓取失败")
+
+    # 定位单文件：知天下 = model.sog；SuperSplat = output.ply（转换产物）
+    out_dir = _FilePath(task.output_dir) if task.output_dir else None
+    if (task.platform or "supersplat") == "explorerglobal":
+        fpath = (out_dir / "model.sog") if out_dir else None
+    else:
+        fpath = (
+            _FilePath(task.ply_path)
+            if task.ply_path
+            else ((out_dir / "output.ply") if out_dir else None)
+        )
+
+    if not fpath or not fpath.exists():
+        raise HTTPException(status_code=404, detail="模型文件尚未生成，请稍后重试")
+
+    size = fpath.stat().st_size
+    filename = f"{task.model_id}{fpath.suffix}"
+
+    def _iter():
+        with open(fpath, "rb") as fh:
+            while True:
+                chunk = fh.read(1024 * 256)
+                if not chunk:
+                    break
+                yield chunk
+
+    return StreamingResponse(
+        _iter(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Length": str(size),
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )

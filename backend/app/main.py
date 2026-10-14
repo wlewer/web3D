@@ -290,6 +290,16 @@ def create_application() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins,
+        # ★ 2026-10-13：追加「私网/本机来源」正则放行。手机端联调的本质就是从
+        #   局域网 IP 打开页面（如 http://192.168.2.2:8080）再 fetch 电脑上的后端，
+        #   这些 origin 不可能在白名单里穷举 ⇒ 此前一律被 CORS 拦下，前端表现为
+        #   "Failed to fetch"（后端日志里连请求都没有，最难排查的一类）。
+        #   只放行 RFC1918 私网 + loopback + Capacitor 自定义 scheme，生产公网域名
+        #   不受影响（仍走 CORS_ORIGINS / CORS_EXTRA_ORIGINS 白名单）。
+        allow_origin_regex=(
+            r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+"
+            r"|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$"
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

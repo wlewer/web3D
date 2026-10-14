@@ -290,7 +290,19 @@
         _lastFrameAt = now;
         if (gap > STALL_GAP_MS) {
             var refund = gap - STALL_KEEP_MS;
-            if (st.t0) st.t0 += refund;               // 时间轴顺延 ⇒ elapsed 不因卡顿暴涨
+            // ★★ 2026-10-13 修复「切图案后黑屏/永远尘埃」：退款语义是**暂停**，不是**倒带**。
+            //   【根因】切图案 rebuild（策略 rank 重算 + 纹理重建）阻塞主线程数秒 ⇒ 下一帧
+            //   gap>3s ⇒ 大额退款直接加到 st.t0 上。若此时 replay 刚把 t0 设到 L2 起点
+            //   （elapsed 才一两秒），退款 > elapsed ⇒ t0 被推到**未来** ⇒ el 变负 ⇒
+            //   恒走 L1 分支（skelScale=0.05 尘埃、toneP=0）⇒ 用户看到近乎全黑的微尘，
+            //   且后续帧每次退款继续顺延 ⇒ 长时间不恢复（探针实锤 stalledMs=56997/el=-4062）。
+            //   ⇒ 钳制：t0 至多顺延到「现在」（elapsed 恒 ≥0）——卡顿期间暂停、不倒带。
+            if (st.t0) {
+                var room = now - st.t0;
+                if (room <= 0) refund = 0;
+                else if (refund > room) refund = room;
+                st.t0 += refund;
+            }
             st.stalls = (st.stalls || 0) + 1;
             st.stalledMs = (st.stalledMs || 0) + Math.round(refund);
         }
@@ -401,6 +413,16 @@
         if (GSplatQuadRenderer.prototype.__wbSkeletonHooked) return null;
         var origFrame = GSplatQuadRenderer.prototype.frameUpdate;
         GSplatQuadRenderer.prototype.frameUpdate = function (params) {
+            // ★★ 2026-10-13 octree(LOD) 路线守卫（见 m13-progressive.js 同名守卫注释）：
+            //   本钩子的 uniform 推送在 origFrame **之前**，守卫必须置顶——否则 octree
+            //   瓦片按单瓦片 count 标定时间轴并推 skelScale/tone ⇒ 巨矩形/闪烁。
+            //   octree 路线四层观感由 m27(WGSL/WebGPU) 或引擎原生流式接管，此处全直通。
+            try {
+                if (window.__wbIsOctreeRoute && window.__wbIsOctreeRoute(this)) {
+                    origFrame.call(this, params);
+                    return;
+                }
+            } catch (e) { /* 判定失败按非 octree 走原逻辑 */ }
             st.frames += 1;
             // ① 数据就绪 ⇒ 标定本模块的时间轴（l1Ms / spanMs 依赖 count）
             // ★★ 2026-10-07 早期播种：`__wbCount` 只在 world rebuilt 时才写
@@ -611,6 +633,11 @@
          */
         replay: function (opts) {
             if (!st.count) return false;
+            // ★★ 2026-10-13：重置卡顿补偿的帧基准。切图案的调用序是「rebuild（阻塞数秒）
+            //   ⇒ replay（t0 归位）」，下一帧 driver 看到的 frame gap 包含了这段阻塞，
+            //   但时间轴在 replay 才重新起算 ⇒ 该退款纯属倒扣，会把 el 直接打负
+            //   （配合钳制虽不再黑屏，但白吃掉一段演出）。⇒ replay 即刻重基准。
+            _lastFrameAt = performance.now();
             // ★★ 2026-10-05 新增 `fillFrom`：从时间轴**某一比例处**续播（切图案专用）。
             //   【为什么必须有】此前切图案走 fromL2：t0 = now - l1Ms ⇒ 相位被打回 L1/L2 边界，
             //   revealK 立刻掉回 skelRatio(0.35)、skelScale=尘埃(0.05)、colorMix=0.35

@@ -10,8 +10,15 @@ const { getSavedTheme, applyTheme, THEMES } = require('./utils/theme');
 
 App({
   onLaunch(options) {
-    // 清除之前可能错误保存的 localhost 地址
-    try { wx.removeStorageSync('web3d_api_url'); } catch(e) { console.warn('[App] onLaunch removeStorage', e.message); }
+    // 清除"真机上连通不了"的 loopback 地址（历史遗留：曾把 localhost 存进 storage）。
+    // ⚠ 2026-10-11 修正：原来是无条件 removeStorageSync —— 用户在【我的 → 服务器连接】里
+    //   精心填好的局域网 IP 每次冷启动都被抹掉，等于"设置永远不生效"。
+    //   正确口径：只清 loopback，且 devtools 下 loopback 是唯一正确值，不能清。
+    try {
+      const saved = wx.getStorageSync('web3d_api_url');
+      const isLoopback = saved && (saved.indexOf('localhost') >= 0 || saved.indexOf('127.0.0.1') >= 0);
+      if (isLoopback && !config.isDevtools()) wx.removeStorageSync('web3d_api_url');
+    } catch(e) { console.warn('[App] onLaunch cleanStorage', e.message); }
 
     // 初始化国际化
     const currentLang = i18n.init();
@@ -211,6 +218,24 @@ App({
       console.warn('[连接]   原因:', err.message || err);
       this.globalData.serverConnected = false;
     }
+  },
+
+  /**
+   * 运行时切换 API 基地址（【我的 → 服务器连接】面板调用）
+   * 写入 storage 后立刻重测连通性，并把结果广播回面板。
+   * @param {string} rawUrl 用户输入的地址（host 或 host/api/v1 均可）
+   * @returns {string} 规范化后的地址
+   */
+  applyApiBase(rawUrl) {
+    const url = config.normalizeApiBase(rawUrl);
+    if (url) config.setApiBase(url); else config.resetApiBase();
+
+    const effective = config.API_BASE_URL;
+    this.globalData.apiBaseUrl = effective;
+
+    // 立即重测（testConnection 自行 catch，不会抛出）
+    this.testConnection(effective);
+    return effective;
   },
 
   checkLogin() {

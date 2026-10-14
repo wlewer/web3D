@@ -39,10 +39,27 @@ class SuperSplatTask(Base):
     downloaded_files = Column(Integer, nullable=True, comment="成功下载的分片数")
     imported = Column(Integer, default=0, comment="是否已导入模型管理: 0=否, 1=是")
     imported_model_id = Column(String(36), nullable=True, comment="导入后在 Model3D 表中的记录ID")
+    # ★ 来源平台（2026-10-12 多平台下载）：supersplat=原 SuperSplat CDN；explorerglobal=知天下。
+    #   sync_schema 启动时自动补列；存量行 server_default='supersplat' 保持原行为。
+    platform = Column(
+        String(20),
+        nullable=False,
+        default="supersplat",
+        server_default="supersplat",
+        comment="来源平台: supersplat / explorerglobal",
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     def to_dict(self):
+        # ★ 格式类型：meta_json 含 filenames 键 ⇒ LOD 八叉树格式（预览端据此前缀 lod-meta.json，
+        #   否则硬拼 meta.json 会对 LOD 模型 404）
+        if isinstance(self.meta_json, dict) and "filenames" in self.meta_json:
+            format_kind = "lod"
+        elif self.meta_json:
+            format_kind = "standard"
+        else:
+            format_kind = None
         return {
             "id": self.id,
             "model_id": self.model_id,
@@ -52,6 +69,7 @@ class SuperSplatTask(Base):
             "status": self.status,
             "progress": self.progress,
             "message": self.message,
+            "format_kind": format_kind,
             "gaussian_count": self.gaussian_count,
             "compressed_size": self.compressed_size,
             "ply_size": self.ply_size,
@@ -63,6 +81,7 @@ class SuperSplatTask(Base):
             "imported": bool(self.imported) if self.imported else False,
             "imported_model_id": self.imported_model_id,
             "cdn_used": self.cdn_used,
+            "platform": self.platform or "supersplat",
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

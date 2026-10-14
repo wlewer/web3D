@@ -49,6 +49,21 @@ _homepage_version: int = int(datetime.utcnow().timestamp())
 router = APIRouter()
 
 
+def _dir_has_streamable(model_dir, model=None) -> bool:
+    """统一「可流式」判定口径（2026-10-10）：
+    单级 meta.json / 分级 lod-meta.json 磁盘存在，或 format=streaming / stream_url 非空，
+    任一成立即可流式。此前筛选/统计只查 meta.json，与列表徽标（含 LOD）口径不一致，
+    导致「流式模型 43」但点筛选看不到 LOD 模型的矛盾。"""
+    try:
+        if (model_dir / "meta.json").exists() or (model_dir / "lod-meta.json").exists():
+            return True
+    except OSError:
+        pass
+    if model is not None:
+        return getattr(model, "format", None) == "streaming" or bool(getattr(model, "stream_url", None))
+    return False
+
+
 async def _log_action(
     db: AsyncSession,
     user: User,
@@ -109,7 +124,8 @@ async def list_public_models(
                 raw_url = model.model_url or ""
                 if raw_url.startswith("/static-models/"):
                     rel_path = raw_url[len("/static-models/"):]
-                    model_dir = project_root / "models" / rel_path
+                    model_file = project_root / "models" / rel_path
+                    model_dir = model_file.parent
                     resp.has_streaming = (model_dir / "meta.json").exists()
                     resp.has_lod = (model_dir / "lod-meta.json").exists()
                     # ★ LOD 优先：分级流式(lod-meta.json) 优先于单级流式(meta.json)。
@@ -124,11 +140,9 @@ async def list_public_models(
                         else None
                     )
                     if suffix:
-                        try:
-                            meta_rel = model_dir.relative_to(project_root / "models").as_posix()
-                            resp.stream_url = f"/static-models/{meta_rel}/{suffix}"
-                        except Exception:
-                            pass
+                        # ★ 同列表端点：用 rel_path 取父目录，避免 relative_to 在 Windows 下抛 ValueError 被吞
+                        meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                        resp.stream_url = f"/static-models/{meta_rel}/{suffix}"
                 return ModelListResponse(data=[resp], total=1, page=1, page_size=1, total_pages=1)
             return ModelListResponse(data=[], total=0, page=1, page_size=1, total_pages=0)
 
@@ -188,14 +202,14 @@ async def list_public_models(
                     else None
                 )
                 if suffix:
-                    try:
-                        meta_rel = model_dir.relative_to(project_root / "models").as_posix()
-                        meta_url = f"/static-models/{meta_rel}/{suffix}"
-                        current_stream = resp.stream_url or ""
-                        if not current_stream.endswith(f"/{suffix}"):
-                            resp.stream_url = meta_url
-                    except Exception:
-                        pass
+                    # ★ 用 rel_path 直接取父目录，避免 Path.relative_to 在 Windows 大小写/挂载差异下
+                    #   抛 ValueError 被静默吞掉（曾导致 stream_url 不重写 → 前端 isStreaming=False
+                    #   → 不走 octree 分级通道，iframe content 回退裸 .ply）。
+                    meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                    meta_url = f"/static-models/{meta_rel}/{suffix}"
+                    current_stream = resp.stream_url or ""
+                    if not current_stream.endswith(f"/{suffix}"):
+                        resp.stream_url = meta_url
             model_responses.append(resp)
 
         return ModelListResponse(
@@ -365,7 +379,7 @@ async def list_models(
             all_result = await db.execute(query)
             all_models = all_result.scalars().all()
             
-            # 过滤 has_streaming
+            # 过滤 has_streaming（口径统一：meta.json / lod-meta.json / streaming / stream_url）
             filtered_models = []
             for model in all_models:
                 raw_url = model.model_url or ""
@@ -374,7 +388,9 @@ async def list_models(
                     rel_path = raw_url[len("/static-models/"):]
                     model_file = project_root / "models" / rel_path
                     model_dir = model_file.parent
-                    has_stream = (model_dir / "meta.json").exists()
+                    has_stream = _dir_has_streamable(model_dir, model)
+                else:
+                    has_stream = model.format == "streaming" or bool(model.stream_url)
                 
                 if has_streaming == has_stream:
                     filtered_models.append(model)
@@ -410,8 +426,10 @@ async def list_models(
                 rel_path = raw_url[len("/static-models/"):]
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
-                resp.has_streaming = (model_dir / "meta.json").exists()
+                resp.has_streaming = _dir_has_streamable(model_dir, model)
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+            else:
+                resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
             model_responses.append(resp)
 
         return ModelListResponse(
@@ -528,8 +546,10 @@ async def get_model_stats(
             rel_path = raw_url[len("/static-models/"):]
             model_file = project_root / "models" / rel_path
             model_dir = model_file.parent
-            if (model_dir / "meta.json").exists():
+            if _dir_has_streamable(model_dir, model):
                 streaming_count += 1
+        elif model.format == "streaming" or bool(model.stream_url):
+            streaming_count += 1
     
     return {
         "total": total,
@@ -1465,6 +1485,7 @@ async def upload_model(
     show_on_homepage: Optional[bool] = Form(None),
     homepage_added: Optional[bool] = Form(None),
     sort_order: Optional[int] = Form(None),
+    auto_lod: bool = Form(True),  # ★ 单传=True 入库即自动建 LOD；批量=False 跳过（按钮触发，避免占通道）
     metadata_json: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
@@ -1617,7 +1638,7 @@ async def upload_model(
     else:
         _abs = os.path.join(models_dir, safe_filename)
     from app.services.auto_convert import schedule_auto_convert
-    schedule_auto_convert(str(new_model.id), _abs)
+    schedule_auto_convert(str(new_model.id), _abs, auto_lod=auto_lod)
 
     return ModelResponse.model_validate(new_model)
 
@@ -1717,6 +1738,10 @@ async def import_model_by_path(
             "source": "local_conversion",
             "converted_from": original_name,
         }
+        # ★ 分级 LOD 产物（lod-meta.json + 0_0/ 等分块目录）：
+        #   打 stream_format 标记，showcase 前端据此强制走 GSplatOctreeParser 通道路由
+        if model_file.name.lower() == "lod-meta.json":
+            metadata_extra["stream_format"] = "lod-sog"
 
         logger.info(
             f"Importing streaming model: dir={task_dir}, "
@@ -1768,16 +1793,28 @@ async def import_model_by_path(
         )
         existing_model = url_check.scalar_one_or_none()
 
+    # ★ 原地升级（2026-10-10 设计修订）：匹配到原型一律原地升级，不再新建变体条目 ——
+    #   最终形态只保留一个流式（优先 LOD）：单文件流式(meta.json)/PLY 原型 → LOD(lod-meta.json)
+    #   直接替换 stream_url/model_url，避免「多流式并存」造成前端重复卡片与地址漂移。
+    #   - 原始地址保护：仅当 URL 实际变化时才写 fallback（幂等防污染）；
+    #   - 审核状态保持原型原状（不碰 status，符合 2026-08-16 转换产物过审铁律；
+    #     approved 原型即时升级生效，pending 原型审核通过后生效）；
+    #   - 无原型匹配 → 落到下方 new_model 新建（pending 待审核）。
+    _STREAM_FMT_LABEL = {"lod-sog": "LOD", "sog-bundle": "SOG"}
+
     if is_streaming and existing_model:
-        # 更新原型记录：保留原模型文件作为 fallback，优先使用流式
-        existing_model.model_url_fallback = existing_model.model_url
-        existing_model.model_url = model_url
+        new_fmt = final_meta.get("stream_format") if isinstance(final_meta, dict) else None
+        # ★ 幂等防污染：重复导入同一条流式 URL 时不得把流式 URL 存成 fallback
+        if existing_model.model_url != model_url:
+            existing_model.model_url_fallback = existing_model.model_url
+            existing_model.model_url = model_url
         existing_model.stream_url = stream_url
         existing_model.format = "streaming"
+        # ★ 同步写 stream_format 列（不只是 metadata_json）：与建造过程路径保持一致，
+        #   保证前端 getModelBadge 按列显示 LOD/SOG 标签、frontend-route 按列路由 octree。
+        if new_fmt:
+            existing_model.stream_format = new_fmt
         existing_model.file_size = file_size
-        # 仅当原记录已在模型库中（approved 状态）才保持 approved；否则保持原审核状态
-        if existing_model.status != "approved":
-            existing_model.status = "approved" if existing_model.data_source in ("upload", "library") else existing_model.status
         if final_meta:
             existing_meta = existing_model.metadata_json or {}
             if isinstance(existing_meta, dict):
@@ -1789,13 +1826,13 @@ async def import_model_by_path(
         await db.refresh(existing_model)
         logger.info(
             f"Model upserted from conversion: {existing_model.name} "
-            f"({db_format}, {file_size} bytes) by {current_user.username}, "
+            f"({db_format}, {new_fmt}, {file_size} bytes) by {current_user.username}, "
             f"stream_url={stream_url}"
         )
         await _log_action(
             db, current_user, "update", "model", existing_model.id,
             existing_model.name or name, status=existing_model.status,
-            detail=f"格式转换更新为流式，stream_url={stream_url}",
+            detail=f"原地升级为流式({new_fmt})，stream_url={stream_url}",
         )
         return {
             "success": True,
@@ -1809,7 +1846,7 @@ async def import_model_by_path(
             "status": existing_model.status,
             "is_streaming": True,
             "metadata": final_meta,
-            "message": f"模型 {existing_model.name} 已更新为流式格式",
+            "message": f"模型 {existing_model.name} 已原地升级为 {_STREAM_FMT_LABEL.get(new_fmt or 'sog-bundle', '流式')} 流式",
             "upserted": True,
         }
 
@@ -2075,7 +2112,6 @@ async def convert_to_lod(
     db: AsyncSession = Depends(get_db),
 ):
     """将模型转换为 PlayCanvas Streamed SOG LOD 格式（后台异步）"""
-    from subprocess import PIPE
     result = await db.execute(select(Model).where(Model.id == model_id))
     model = result.scalar_one_or_none()
     if not model:
@@ -2087,11 +2123,29 @@ async def convert_to_lod(
         return {"status": "exists", "message": "LOD already generated"}
 
     async def _bg():
-        script = str(Path(project_root) / "scripts" / "build-one-lod.mjs")
-        proc = await asyncio.create_subprocess_exec(
-            "node", "--max-old-space-size=8192", script, str(model_dir),
-            stdout=PIPE, stderr=PIPE)
-        await asyncio.wait_for(proc.communicate(), timeout=600)
+        # ★ 2026-10-10 修复：原调用已删除的自研脚本 scripts/build-one-lod.mjs（断链 404）。
+        #   改用与「建造过程(from-library)」完全一致的官方实现 _build_lod_official
+        #   （100% splat-transform 官方两步法：抽稀粗档 + tag-lod 组装），产物与引擎
+        #   GSplatOctreeParser 兼容。源 PLY 优先取 output.ply，否则目录内首个 .ply。
+        from app.api.v1.model_convert import (
+            _build_lod_official,
+            _load_lod_convert_config,
+        )
+        src = model_dir / "output.ply"
+        if not src.exists():
+            plies = sorted(model_dir.glob("*.ply"))
+            if not plies:
+                logger.error(f"[{model.id}] 源 PLY 不存在，无法建造 LOD: {model_dir}")
+                return
+            src = plies[0]
+        task_id = str(uuid.uuid4())
+        try:
+            cfg = await _load_lod_convert_config()
+            await _build_lod_official(
+                task_id, src, model_dir, cfg, int(cfg.get("timeout_sec") or 1800))
+            logger.info(f"[{model.id}] LOD 建造完成 → {model_dir / 'lod-meta.json'}")
+        except Exception as e:  # noqa: BLE001 建造失败仅记录，不中断请求
+            logger.error(f"[{model.id}] LOD 建造失败: {e}")
 
     asyncio.create_task(_bg())
     return {"status": "started", "message": f"LOD conversion started for {model.name}"}

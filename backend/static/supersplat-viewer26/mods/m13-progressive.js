@@ -68,6 +68,31 @@
     };
 
     /**
+     * ★★ 2026-10-13 octree(LOD) 路线守卫——修「石头绿植园闪烁/巨矩形/稀疏尘点」。
+     *   【根因】LOD 模型（stream_url=lod-meta.json）在 WebGL2 下由引擎回落 quad/GLSL
+     *   逐瓦片渲染，每块瓦片 rebuilt 都调 update(tileCount)——count 是**单瓦片**计数
+     *   （首瓦片 27.8 万），而全模型 925 万点。本模块把它当全局水位写进
+     *   numSplats/instancingCount ⇒ 每瓦片渲染被钳到一小撮 = 稀疏尘点 + 闪烁；
+     *   m14/m15 再按这个错 count 标定时间轴推 reveal/dust/tone uniform ⇒ 巨矩形。
+     *   【语义】octree 路线 = 引擎原生流式（m16 已做最粗层预取渐进），四层/图案调制
+     *   全部直通；WebGPU 下 m27-wb-octree-fx(WGSL) 自行接管，与本守卫互不影响。
+     */
+    const isOctreeRoute = (renderer) => {
+        try {
+            // 权威路径：m16 钩 GSplatManager._createRenderer 挂的 world 引用
+            // （renderer.node 是裸 GraphNode，entity 路径不可用）
+            if (renderer && renderer.__wbWorldRef) {
+                return renderer.__wbWorldRef.hasOctreeInstances === true;
+            }
+            return false;
+        } catch (e) {
+            return false;
+        }
+    };
+    // 供 m14/m15/m17 复用（m13 最先加载，钩子安装时机最早）
+    window.__wbIsOctreeRoute = isOctreeRoute;
+
+    /**
      * 把某个 renderer 的显形水位钳到当前 wbLimit。
      * @returns {number} 实际生效的水位
      */
@@ -98,6 +123,13 @@
     if (typeof RENDERER.prototype.update === 'function') {
         const origUpdate = RENDERER.prototype.update;
         RENDERER.prototype.update = function (count, textureSize) {
+            // ★ octree(LOD) 守卫：count 是单瓦片计数 ⇒ 不写 __wbCount（m14/m15 不得据此标定）、
+            //   不钳 numSplats/instancingCount（否则每瓦片被截成一小撮 = 尘点/闪烁）
+            if (isOctreeRoute(this)) {
+                stats.updates++;
+                stats.lastCount = count || 0;
+                return origUpdate.call(this, count, textureSize);
+            }
             this.__wbCount = count || 0;
             stats.updates++;
             stats.lastCount = count || 0;
@@ -117,6 +149,12 @@
             if (!seenRenderers.has(this)) {
                 seenRenderers.add(this);
                 stats.renderers = seenRenderers.size;
+            }
+            // ★ octree(LOD) 守卫：逐瓦片渲染不走全局水位钳制（原生全量）；
+            //   同步置路由旗供 m17-wb-loop 停用强制出帧（updateLod 时序可能晚于首帧）
+            if (isOctreeRoute(this)) {
+                window.__wbOctreeRouteActive = true;
+                return;
             }
             const applied = applyLimit(this);
             stats.applied = applied;

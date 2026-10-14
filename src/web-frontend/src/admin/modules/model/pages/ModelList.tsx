@@ -9,7 +9,7 @@
  * - 流式渲染状态展示与服务端筛选
  */
 
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, Fragment } from 'react';
 import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge,  } from 'antd';
 import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
@@ -21,7 +21,6 @@ import {
   CloseCircleOutlined,
   ReloadOutlined,
   FolderOutlined,
-  CopyOutlined,
   InboxOutlined,
   EditOutlined,
   UploadOutlined,
@@ -30,6 +29,7 @@ import {
   CameraOutlined,
   AimOutlined,
   EyeOutlined,
+  PartitionOutlined,
 } from '@ant-design/icons';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
@@ -75,10 +75,10 @@ const formatMap: Record<string, string> = {
   fbx: 'FBX',
   obj: 'OBJ',
   ply: 'PLY',
-  splat: 'Splat (3DGS)',
-  spz: '3DGS',
+  splat: 'SPLAT',
+  spz: 'SPZ',
   stl: 'STL',
-  sog: 'SOG (流式)',
+  sog: 'SOG',
 };
 
 /** 格式颜色 */
@@ -93,6 +93,35 @@ const formatColors: Record<string, string> = {
   stl: '#ff4d4f',
   sog: '#2db7f5',
 };
+
+/** 模型类型「单一」徽标（2026-10-10 重构：合并格式与流式子类型，杜绝双标签 / STREAMING 字面量混乱）
+ *
+ *  分类维度只有「是否流式」一维：
+ *  ─ 静态：PLY / SPZ / SPLAT / GLB / GLTF / OBJ / FBX / STL / SOG（灰，纯容器）
+ *  ─ 流式（青/紫）：
+ *       LOD  → 分级分片流式（lod-meta.json，stream_format='lod-sog'）
+ *       SOG  → 打包/单文件流式（meta.json 或 model.sog，stream_format='sog-bundle'）
+ *     meta.json 与 lod-meta.json 只是流式「投递描述文件」，不是独立类型，
+ *     分别归入 SOG / LOD，避免用户面对过多标签。
+ */
+function getModelBadge(record: IModel): { label: string; color: string; streaming: boolean } {
+  const isStream =
+    record.hasStreaming || !!record.streamUrl || (record.format as string) === 'streaming';
+  if (isStream) {
+    // ★ 优先读 stream_format 列；存量行可能列未回填，降级读 metadata_json.stream_format
+    const md = (record as any).metadata_json;
+    const sf = (record as any).streamFormat || (md && md.stream_format);
+    if (sf === 'lod-sog') return { label: 'LOD', color: 'cyan', streaming: true };
+    // 打包 SOG（含无 stream_format 标记的旧式 meta.json / 单文件 model.sog）→ 统一 SOG
+    return { label: 'SOG', color: 'purple', streaming: true };
+  }
+  const fmt = record.format;
+  return {
+    label: formatMap[fmt] || (fmt ? String(fmt).toUpperCase() : '未知'),
+    color: 'default',
+    streaming: false,
+  };
+}
 
 // ==================== 工具函数 ====================
 
@@ -279,6 +308,11 @@ export const ModelList: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replacingModelId = useRef<string | null>(null);
   const [replacing, setReplacing] = useState(false);
+  const [lodLoadingId, setLodLoadingId] = useState<string | null>(null);
+  // 已提交 LOD 建造的模型（防连点重复提交触发并发建造）；刷新列表见到 LOD 标签即自动隐藏
+  const [submittedLodIds, setSubmittedLodIds] = useState<Set<string>>(new Set());
+  // modelId → batchId 映射：轮询 /batch-lod/status 用（批次 done 时弹提示并刷新列表）
+  const lodBatchMapRef = useRef<Map<string, string>>(new Map());
 
   // ----- 批量操作 -----
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -356,7 +390,7 @@ export const ModelList: React.FC = () => {
       if (categoryFilterRef.current) params.category = categoryFilterRef.current;
       if (statusFilterRef.current) params.status = statusFilterRef.current;
       if (formatFilterRef.current) params.format = formatFilterRef.current;
-      if (streamingFilterRef.current !== undefined) params.has_streaming = streamingFilterRef.current; // ★ 后端 API 使用下划线式
+      if (streamingFilterRef.current !== undefined) params.hasStreaming = streamingFilterRef.current; // ★ getList 映射层负责转 has_streaming
 
       const res = await modelApi.getList(params);
       // 确保只应用最新一次的请求结果
@@ -671,6 +705,60 @@ export const ModelList: React.FC = () => {
     }
   }, []);
 
+  // ----- 一键建造分级 LOD 流式 -----
+  // 复用后端 batch-lod 端点（与批量转换同源解析：优先原始 PLY，无则降级压缩源）。
+  // 服务端顺序后台执行（分钟级重计算），前端仅提交 + 提示，不阻塞。
+  const handleBuildLod = useCallback(async (record: IModel) => {
+    if (submittedLodIds.has(record.id)) return; // 防连点重复提交
+    setLodLoadingId(record.id);
+    try {
+      const res = await modelApi.buildLod(record.id);
+      const batchId = res?.data?.batch_id;
+      if (batchId) lodBatchMapRef.current.set(record.id, batchId);
+      message.success(`已提交「${record.name}」LOD 建造（服务端后台执行，完成自动提示）`);
+      // ★ 新标签页打开转换记录页，让用户实时看到建造进度（分钟级重计算，不能让用户盲等）
+      window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
+      setSubmittedLodIds((prev) => new Set(prev).add(record.id));
+      refetchDataRef.current();
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail || e?.message || '未知错误';
+      message.error(`提交 LOD 建造失败：${detail}`);
+    } finally {
+      setLodLoadingId(null);
+    }
+  }, [submittedLodIds]);
+
+  // ----- LOD 建造进度轮询：批次结束时弹提示并刷新列表（状态来自 /batch-lod/status）-----
+  useEffect(() => {
+    if (submittedLodIds.size === 0) return; // 无在建任务不轮询
+    const timer = setInterval(async () => {
+      try {
+        const res = await modelApi.lodStatus();
+        const batches = res?.data?.batches || [];
+        let changed = false;
+        for (const [modelId, batchId] of lodBatchMapRef.current.entries()) {
+          const b = batches.find((x) => x.batch_id === batchId) as any;
+          if (b?.status === 'done') {
+            lodBatchMapRef.current.delete(modelId);
+            changed = true;
+            if (b.failed > 0) {
+              message.warning(`LOD 建造批次结束：${b.summary || ''}${b.last_error ? `（${b.last_error}）` : ''}`, 8);
+            } else {
+              message.success(`LOD 建造完成：${b.summary || `成功 ${b.done} 个，跳过 ${b.skipped} 个`}`);
+            }
+          }
+        }
+        if (changed) {
+          setSubmittedLodIds(new Set(lodBatchMapRef.current.keys()));
+          refetchDataRef.current(); // 完成后回写 stream_format='lod-sog'，刷新出 LOD 标签
+        }
+      } catch {
+        /* 状态查询失败静默（下轮重试） */
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [submittedLodIds]);
+
   // ----- 批量操作 -----
   const handleBatchDelete = useCallback(async () => {
     if (selectedRowKeys.length === 0) return;
@@ -762,6 +850,9 @@ export const ModelList: React.FC = () => {
     setUploading(true);
     let successCount = 0;
     let failCount = 0;
+    // ★ 单文件 → 入库即自动建 LOD(autoLod=true)；多文件批量 → 跳过自动建 LOD，
+    //   走快速单文件 SOG，由「批量转 LOD」按钮统一触发，避免占通道拖慢批量入库。
+    const isBatch = uploadFileList.length > 1;
     for (const file of uploadFileList) {
       try {
         await modelApi.upload(file.originFileObj || file, uploadCategory, {
@@ -770,6 +861,7 @@ export const ModelList: React.FC = () => {
           colorHex: uploadColorHex || undefined,
           showOnHomepage: uploadShowOnHomepage,
           sortOrder: uploadSortOrder || undefined,
+          autoLod: !isBatch,
         });
         successCount++;
       } catch (err) {
@@ -873,9 +965,17 @@ export const ModelList: React.FC = () => {
           <div>
             <div style={{ fontWeight: 500, color: '#1677ff' }}>{record.name}</div>
             <Space size={4}>
-              <Tag style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px' }}>
-                {formatMap[record.format] || record.format}
-              </Tag>
+              {(() => {
+                const b = getModelBadge(record);
+                return (
+                  <Tag
+                    color={b.color}
+                    style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', fontWeight: b.streaming ? 600 : 400 }}
+                  >
+                    {b.label}
+                  </Tag>
+                );
+              })()}
               {record.status === 'pending' && (
                 <Badge status="processing" color="gold" />
               )}
@@ -977,11 +1077,12 @@ export const ModelList: React.FC = () => {
       sorter: true,
       render: (_: any, record: IModel) => {
         const hasStreaming = record.hasStreaming || !!record.streamUrl;
+        const st = getModelBadge(record);
         return hasStreaming ? (
           <Tooltip
             title={
               <div style={{ fontSize: 12 }}>
-                <div>流式渲染已就绪</div>
+                <div>流式渲染已就绪{st ? `（${st.label}）` : ''}</div>
                 {record.streamUrl && (
                   <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>
                     {record.streamUrl}
@@ -995,8 +1096,8 @@ export const ModelList: React.FC = () => {
               </div>
             }
           >
-            <Tag color="purple" style={{ cursor: 'pointer' }}>
-              <CheckCircleOutlined /> 可流式
+            <Tag color={st ? st.color : 'purple'} style={{ cursor: 'pointer' }}>
+              <CheckCircleOutlined /> {st ? st.label : '可流式'}
             </Tag>
           </Tooltip>
         ) : (
@@ -1025,13 +1126,16 @@ export const ModelList: React.FC = () => {
         if (!url) return '-';
         const displayPath = formatModelPath(url);
         return (
-          <Tooltip title={'完整路径: ' + url}>
+          <Tooltip title={<>点击打开所在目录<br />完整路径: {url}</>}>
             <Space
               size={4}
               style={{ cursor: 'pointer', fontSize: 12, color: '#888' }}
-              onClick={() => {
-                navigator.clipboard.writeText(url);
-                message.success('路径已复制');
+              onClick={async () => {
+                try {
+                  await modelApi.openModelDir(url);
+                } catch (e: any) {
+                  message.error(e?.response?.data?.detail || '打开目录失败');
+                }
               }}
             >
               <FolderOutlined style={{ color: '#faad14' }} />
@@ -1046,7 +1150,6 @@ export const ModelList: React.FC = () => {
               >
                 {displayPath}
               </span>
-              <CopyOutlined style={{ fontSize: 10, color: '#bbb' }} />
             </Space>
           </Tooltip>
         );
@@ -1064,7 +1167,7 @@ export const ModelList: React.FC = () => {
       title: '操作',
       key: 'action',
       fixed: 'right' as const,
-      width: 240,
+      width: 150,
       render: (_: any, record: IModel) => (
         <Space size="small" style={{ display: 'flex', flexWrap: 'nowrap' }}>
           <Tooltip title="编辑信息（含镜头坐标）">
@@ -1073,9 +1176,7 @@ export const ModelList: React.FC = () => {
               size="small"
               icon={<EditOutlined />}
               onClick={() => handleOpenEdit(record)}
-            >
-              编辑
-            </Button>
+            />
           </Tooltip>
           <Tooltip title="替换模型文件">
             <Button
@@ -1084,9 +1185,7 @@ export const ModelList: React.FC = () => {
               icon={<UploadOutlined />}
               loading={replacing && replacingModelId.current === record.id}
               onClick={() => handleReplaceFile(record)}
-            >
-              替换
-            </Button>
+            />
           </Tooltip>
           {record.status === 'pending' && (
             <>
@@ -1099,9 +1198,7 @@ export const ModelList: React.FC = () => {
                   size="small"
                   icon={<CheckCircleOutlined />}
                   style={{ color: '#52c41a' }}
-                >
-                  通过
-                </Button>
+                />
               </Popconfirm>
               <Popconfirm
                 title="驳回该模型？"
@@ -1112,26 +1209,42 @@ export const ModelList: React.FC = () => {
                   size="small"
                   icon={<CloseCircleOutlined />}
                   danger
-                >
-                  驳回
-                </Button>
+                />
               </Popconfirm>
             </>
           )}
+          {(() => {
+            const badge = getModelBadge(record);
+            // 已流式（SOG/LOD）或打包 SOG 模型均可一键转 LOD；已建 LOD 的不显示
+            const canLod = (badge.streaming || record.format === 'sog') && badge.label !== 'LOD';
+            if (!canLod) return null;
+            const submitted = submittedLodIds.has(record.id);
+            const loading = lodLoadingId === record.id;
+            return (
+              <Tooltip title={submitted ? 'LOD 建造中（服务端后台）' : '一键建造分级 LOD 流式（服务端后台）'}>
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<PartitionOutlined />}
+                  loading={loading}
+                  disabled={submitted}
+                  onClick={() => handleBuildLod(record)}
+                />
+              </Tooltip>
+            );
+          })()}
           <Popconfirm
             title="确定要删除该模型吗？"
             onConfirm={() => handleDelete(record.id)}
           >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
+            <Button type="link" size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
         </Space>
       ),
     },
   ], [
-    sortField, sortOrder, replacing, replacingModelId.current,
-    handleOpenEdit, handleReplaceFile, handleToggleVisibility, handleToggleHomepage,
+    sortField, sortOrder, replacing, replacingModelId.current, lodLoadingId, submittedLodIds,
+    handleOpenEdit, handleReplaceFile, handleBuildLod, handleToggleVisibility, handleToggleHomepage,
     handleToggleMobile,
     handleReview, handleDelete,
   ]);
@@ -1148,40 +1261,67 @@ export const ModelList: React.FC = () => {
         <Card size="small" styles={{ body: { padding: '8px 16px' } }} style={{ flex: 1, minWidth: 380 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, justifyContent: 'space-between' }}>
             <Space size={20}>
-              <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#1677ff', lineHeight: 1.2 }}>
-                  {statsData?.total ?? total}
-                </div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>总模型</div>
-              </div>
-              <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
-              <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#faad14', lineHeight: 1.2 }}>
-                  {statsData?.pending ?? 0}
-                </div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>待审核</div>
-              </div>
-              <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
-              <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a', lineHeight: 1.2 }}>
-                  {statsData?.approved ?? 0}
-                </div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>已通过</div>
-              </div>
-              <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
-              <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#ff4d4f', lineHeight: 1.2 }}>
-                  {statsData?.rejected ?? 0}
-                </div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>已驳回</div>
-              </div>
-              <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />
-              <div style={{ textAlign: 'center', minWidth: 48 }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#eb2f96', lineHeight: 1.2 }}>
-                  {statsData?.streaming ?? 0}
-                </div>
-                <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>流式模型</div>
-              </div>
+              {/*
+                ★ 统计指标可点击联动筛选（2026-10-10 用户需求）：
+                点击 → 设置对应筛选 + 回到第 1 页；再次点击同一项 = 取消该筛选（toggle）。
+              */}
+              {(() => {
+                const statItems: Array<{
+                  key: string; label: string; color: string; value: number;
+                  active: boolean; apply: () => void;
+                }> = [
+                  {
+                    key: 'total', label: '总模型', color: '#1677ff',
+                    value: statsData?.total ?? total, active: false,
+                    apply: handleResetFilters,
+                  },
+                  {
+                    key: 'pending', label: '待审核', color: '#faad14',
+                    value: statsData?.pending ?? 0, active: statusFilter === 'pending',
+                    apply: () => { setStatusFilter(statusFilter === 'pending' ? undefined : 'pending'); setCurrent(1); },
+                  },
+                  {
+                    key: 'approved', label: '已通过', color: '#52c41a',
+                    value: statsData?.approved ?? 0, active: statusFilter === 'approved',
+                    apply: () => { setStatusFilter(statusFilter === 'approved' ? undefined : 'approved'); setCurrent(1); },
+                  },
+                  {
+                    key: 'rejected', label: '已驳回', color: '#ff4d4f',
+                    value: statsData?.rejected ?? 0, active: statusFilter === 'rejected',
+                    apply: () => { setStatusFilter(statusFilter === 'rejected' ? undefined : 'rejected'); setCurrent(1); },
+                  },
+                  {
+                    key: 'streaming', label: '流式模型', color: '#eb2f96',
+                    value: statsData?.streaming ?? 0, active: streamingFilter === true,
+                    apply: () => { setStreamingFilter(streamingFilter === true ? undefined : true); setCurrent(1); },
+                  },
+                ];
+                return statItems.map((item, idx) => (
+                  <Fragment key={item.key}>
+                    {idx > 0 && <div style={{ width: 1, height: 32, background: '#f0f0f0' }} />}
+                    <Tooltip title={`点击筛选${item.label}`}>
+                      <div
+                        onClick={item.apply}
+                        style={{
+                          textAlign: 'center', minWidth: 48, cursor: 'pointer',
+                          borderRadius: 6, padding: '2px 4px', userSelect: 'none',
+                          background: item.active ? 'rgba(22,119,255,0.08)' : 'transparent',
+                          transition: 'background 0.2s',
+                        }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(22,119,255,0.08)'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = item.active ? 'rgba(22,119,255,0.08)' : 'transparent'; }}
+                      >
+                        <div style={{ fontSize: 22, fontWeight: 700, color: item.color, lineHeight: 1.2 }}>
+                          {item.value}
+                        </div>
+                        <div style={{ fontSize: 11, color: item.active ? '#1677ff' : '#999', marginTop: 2 }}>
+                          {item.active ? `${item.label} ✓` : item.label}
+                        </div>
+                      </div>
+                    </Tooltip>
+                  </Fragment>
+                ));
+              })()}
             </Space>
           </div>
         </Card>

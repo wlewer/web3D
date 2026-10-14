@@ -143,6 +143,7 @@ class ModelResponse(ModelBase):
 
     has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
     has_lod: bool = False         # 是否有 lod-meta.json 渐进式 LOD 格式文件
+    stream_format: Optional[str] = None  # ★ 具体流式/LOD 格式：'lod-sog'(octree 分级流式) 等；前端据此走 octree 渲染通道
 
     class Config:
         from_attributes = True
@@ -212,6 +213,18 @@ class ModelResponse(ModelBase):
                 cur = getattr(data, field, None)
                 if cur is not None and cur not in valid_set:
                     setattr(data, field, default)
+        # ★ 流式子格式派生（2026-10-10）：Model3D 无独立 stream_format 列，
+        #   其值存在 metadata_json.stream_format；在此派生后 from_attributes 即可回填，
+        #   供前端在模型列表明确标识 LOD / SOG 等流式类型，避免混淆「哪个流式模型」。
+        meta = getattr(data, 'metadata_json', None)
+        if isinstance(meta, dict):
+            sf = meta.get('stream_format')
+            if not sf and getattr(data, 'format', None) == 'streaming':
+                sf = 'sog-bundle'  # 旧式 meta.json 打包 SOG 默认归类
+            if sf:
+                data.stream_format = sf
+                if sf == 'lod-sog':
+                    data.has_lod = True
         return data
 
 

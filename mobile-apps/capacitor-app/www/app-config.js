@@ -49,7 +49,7 @@
     .then(function (j) { if (j && typeof j === 'object') { for (var k in j) if (k in cfg) cfg[k] = j[k]; } return cfg; })
     .catch(function () { return cfg; });
 
-  /** 后端 API 根地址；'' 表示未配置（调用方应提示用户去「后端连接设置」填写） */
+  /** 后端 API 根地址；'' 表示未配置（调用方应提示用户去「制作 → 后端连接」填写） */
   function getApiBase() { return trimSlash(lsGet(LS.apiBase) || cfg.apiBase); }
   /** app-config.json 里配置的默认后端地址（供输入框 placeholder 展示） */
   function getDefaultApiBase() { return trimSlash(cfg.apiBase); }

@@ -707,6 +707,25 @@
     });
     window.addEventListener('pagehide', cleanup);
 
+    // ═══ 启动即宣告：后端是否配好 ═══
+    //   ★ 为什么不在上一个页面用 toast 提示：toast 一闪就被本页跳转冲掉，用户根本看不见。
+    //     拍摄是重投入行为（要绕物体走一圈），"拍完才发现传不出去"是最坏的结果，
+    //     所以这条警告必须**常驻在教学页**，而不是闪一下。
+    //   ★ 地址/Token 读写全走 AppConfig（唯一真源），本页不自建第二套键。
+    (function announceBackend() {
+      var hint = els.teachHint;
+      if (!hint) return;
+      function apply() {
+        var has = !!(window.AppConfig && AppConfig.getApiBase && AppConfig.getApiBase());
+        hint.textContent = has
+          ? '点击后将请求相机与方向权限'
+          : '⚠️ 后端未配置：拍摄本身可用，但拍完无法上传抽帧。请先到「制作 → 后端连接」填写地址。';
+        hint.style.color = has ? '' : '#fca5a5';
+      }
+      apply();
+      if (window.AppConfig && AppConfig.ready) AppConfig.ready.then(apply);  // app-config.json 异步
+    })();
+
     console.log('[VideoGuide] v3 指引页已加载 · 判定接后端同标准(blur=100/ssim=0.92，skimage高斯窗对齐)');
   })();
   </script>

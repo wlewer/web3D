@@ -55,7 +55,91 @@
             //   修法：把默认值反过来，让 WebGL 成为唯一权威路径（与项目既有决策一致：
             //     ShowcasePage:778 注释「强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转」）。
             //     需要压测原生 WebGPU 性能时，显式带 ?webgpu=1 开启，属例外而非常态。
-            const renderer = url.searchParams.has('webgpu') ? 'webgpu' : 'webgl';
+            //
+            // ★★ 2026-10-12 唯一例外：LOD 流式模型必须走 WebGPU，否则渲染残缺但不报错。
+            //   实测（scripts/_verify-lod-mobile.mjs，与 App 壳 viewer.html 同一份结论）：
+            //   lod-meta.json 喂给 WebGL2 时引擎照样建 GSplatOctreeResource，却只能用
+            //   quad/GLSL 画 ⇒ 4739 点只出 2562 点、m16 仅预取 2 节点、m27 报 hybrid 不可见，
+            //   而页面一句话不说，用户看到的是"模型缺一块"。
+            //   ⇒ LOD 内容自动切 webgpu；设备不支持时 #wbLodNotice 明确告知。
+            //   判据与引擎 GSplatHandler._getParser() 同口径：basename==='lod-meta.json' 或 .octree。
+            const CONTENT_STR = String(contentUrl || '');
+            const CONTENT_BASE = CONTENT_STR.split('?')[0].split('/').pop() || '';
+            const IS_LOD = /^lod-meta\.json$/i.test(CONTENT_BASE) || /\.octree$/i.test(CONTENT_BASE);
+            const GPU_PRESENT = (typeof navigator !== 'undefined') && !!navigator.gpu;
+            const renderer = url.searchParams.has('webgpu')
+                ? 'webgpu'
+                : (IS_LOD && GPU_PRESENT && !url.searchParams.has('webgl') ? 'webgpu' : 'webgl');
+            window.__wbLodRoute = { isLod: IS_LOD, gpuPresent: GPU_PRESENT, renderer };
+
+            (function ensureLodNotice() {
+                var shown = false;
+                function show(html, kind) {
+                    if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
+                    shown = true;
+                    var d = document.createElement('div');
+                    d.id = 'wbLodNotice';
+                    d.setAttribute('data-wb-lod-notice', kind);
+                    d.style.cssText = 'position:fixed;left:12px;right:12px;top:64px;z-index:9998;' +
+                        'padding:12px 14px;border-radius:12px;pointer-events:none;' +
+                        'background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);' +
+                        'color:#fde68a;font-size:12px;line-height:1.6;backdrop-filter:blur(6px)';
+                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html;
+                    (document.body || document.documentElement).appendChild(d);
+                }
+                // ★★ 2026-10-12 误报修复：原实现只在 2.6s 读一次 m19 的 __wbDiag。
+                //   m19 的 app 实例"拿不到是常态"（其自身注释），拿不到时保守置 isWebGPU=false
+                //   ⇒ 大 LOD 模型（如 438MB 石头绿植园）加载慢于 2.6s 时，WebGPU 明明正常
+                //     （实测 requestAdapter() 成功）也会弹"设备创建失败"横幅 = 误报。
+                //   修法：轮询权威信号——直读 live app 的 graphicsDevice.isWebGPU
+                //   （与 m19.findLiveApp 同口径），确认成功即静默；确认失败才报警。
+                function probeDevice() {
+                    try {
+                        var g = window.global || window.__global || window.pc || window.__pc;
+                        var dev = g && g.app && g.app.graphicsDevice;
+                        if (dev) return { known: true, isWebGPU: !!dev.isWebGPU };
+                    } catch (e) { /* ignore */ }
+                    // ★ 2026-10-12 补充权威信号：m27 已捕获 hybrid renderer ⇒ WebGPU 必然生效
+                    //   （GSplatHybridRenderer 只有 WebGPU 实现），比 graphicsDevice 可达性更可靠，
+                    //   大模型加载慢时也能尽早静默，不再误弹"无法确认"中性横幅。
+                    try {
+                        var fx = window.__wbOctreeFx;
+                        if (fx && typeof fx.state === 'function') {
+                            var st = fx.state();
+                            if (st && st.renderers > 0) return { known: true, isWebGPU: true };
+                        }
+                    } catch (e) { /* ignore */ }
+                    var diag = window.__wbDiag;
+                    if (diag && diag.appReach === 'direct') return { known: true, isWebGPU: !!diag.isWebGPU };
+                    return { known: false, isWebGPU: false };
+                }
+                window.addEventListener('DOMContentLoaded', function () {
+                    if (!window.__wbLodRoute || !window.__wbLodRoute.isLod) return;
+                    if (!window.__wbLodRoute.gpuPresent) {
+                        show('当前设备/浏览器<b>不支持 WebGPU</b>，而 LOD 流式（lod-meta.json）只有 WebGPU 渲染器能完整呈现。' +
+                            '画面可能<b>只显示局部瓦片</b>。<br/>建议在支持 WebGPU 的浏览器中打开，或改用单文件格式（.ply / .spz / .sog）。', 'no-webgpu');
+                        return;
+                    }
+                    var tries = 0;
+                    var timer = setInterval(function () {
+                        tries += 1;
+                        var p = probeDevice();
+                        if (p.known) {
+                            clearInterval(timer);
+                            if (!p.isWebGPU) {
+                                show('已按 LOD 格式切到 WebGPU，但引擎实际回落到 WebGL2 渲染，画面可能不完整。' +
+                                    '<br/>请更换/升级支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'fallback');
+                            }
+                            return;   // isWebGPU=true → 渲染正常，静默
+                        }
+                        if (tries >= 33) {   // ~20s 仍无法确认：不再断言"创建失败"，只给中性提示
+                            clearInterval(timer);
+                            show('暂时无法确认 WebGPU 渲染是否生效（大模型加载中）。若画面<b>缺块/不完整</b>，' +
+                                '请更换支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'unproven');
+                        }
+                    }, 600);
+                });
+            })();
 
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
@@ -65,7 +149,10 @@
                 skyboxUrl,
                 collisionUrl,
                 contentUrl,
-                contents: fetch(contentUrl),
+                // ★ 2026-10-12：lod-meta 不再预取。m12 只在单级 meta.json 时消费 contents；
+                //   octree 路线 GSplatOctreeParser 自己拉 lod-meta ⇒ 原写法白拉一次
+                //   （Network 面板可见 lod-meta.json 双请求）。
+                contents: /lod-meta\.json/i.test(contentUrl) ? undefined : fetch(contentUrl),
                 noui: url.searchParams.has('noui'),
                 noanim: url.searchParams.has('noanim'),
                 nofx: url.searchParams.has('nofx'),
@@ -629,7 +716,16 @@
 
         <!-- Application Script -->
         <!-- 物理拆分：按原 index.js 行号顺序加载 mods/ 下模块，经典 <script> 共享全局作用域 -->
-        <script src="./mods/vendor-engine.js?_cb=20261004"></script>
+        <!-- ★ 自研：LOD 粗瓦片「vendor 前最早预热」（2026-10-14）。几 KB 小脚本，在 2.4MB 引擎
+             下载/求值之前就从 ?content= 直接发起 lod-meta+粗瓦片预热，与引擎 boot 完全并行，
+             压掉 m29 排在 vendor 后的串行等待。只发只读 fetch、异常静默，不碰渲染逻辑。 -->
+        <script src="./mods/m30-wb-early-preload.js?_cb=20261014a"></script>
+        <script src="./mods/vendor-engine.js?_cb=20261013h"></script>
+        <!-- ★ 自研：LOD 粗瓦片「网络预热」（2026-10-14）。在引擎 boot 期间并行把最粗 LOD 瓦片
+             预热进 HTTP 缓存（URL 规则与 vendor:57898 逐字一致），使引擎首帧 updateLod/m16 预取
+             的网络请求命中缓存、跳过等待 ⇒ 揭幕提前。仅发只读 fetch，不碰 octree/queue/材质，
+             失败一律静默降级。必须紧接 vendor-engine 之后（sse.config 已就绪、最早拿到 contentUrl）。 -->
+        <script src="./mods/m29-wb-octree-preload.js?_cb=20261014a"></script>
         <script src="./mods/m01-input.js?_cb=20261004"></script>
         <script src="./mods/m02-collision.js?_cb=20261004"></script>
         <script src="./mods/m03-ui.js?_cb=20261004"></script>
@@ -662,8 +758,14 @@
              m22 在首次 GSplatQuadRenderer.update 时取一次 —— 顺序反了会取到空。
              策略文件自身不依赖任何 wb 模块（只依赖引擎的 getApplication / resource.centers），
              ?wbfx=<策略> 切换；不指定则 m22 用自己的随机置换（零回归）。 -->
-        <script src="./mods/m23-wb-strategies.js?_cb=20261006a"></script>
-        <script src="./mods/m22-wb-ordertex.js?_cb=20261002d"></script>
+        <!-- ★ 自研：通用「图案切换」调度门面（2026-10-12 插件化重构）。
+             必须排在所有 register 调用方(m22/m23/m27/m24)之前：它定义 window.__wbPattern，
+             各渲染路线(quad GLSL / octree WGSL / 未来内核)向它 register 自己的 handler；
+             面板(m24)只调 setStrategy/rebuild，门面按 active 路线分发 ⇒ 新增渲染技术只 register、
+             不重接管线。门面缺失时各 mod 自动回落 legacy 全局，向后兼容。 -->
+        <script src="./mods/m28-wb-pattern-dispatch.js?_cb=20261013g"></script>
+        <script src="./mods/m23-wb-strategies.js?_cb=20261013g"></script>
+        <script src="./mods/m22-wb-ordertex.js?_cb=20261012b"></script>
         <script src="./mods/m14-wb-reveal.js?_cb=20261002d"></script>
         <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
              点开是形状网格（矩形块/同心环/磁盘/扇形/中心扩散/爱心/噪声/随机/文件序），
@@ -672,13 +774,13 @@
              __wbOrderTexRebuild（m22 提供）、__wbReveal.setProgress/auto（m14 提供）。
              面板文案一律英文（零中文硬要求），标签直接用策略英文名。
              升级 bundle 后若面板不出现，先确认本行仍在。 -->
-        <script src="./mods/m24-fx-panel.js?_cb=20261006a"></script>
+        <script src="./mods/m24-fx-panel.js?_cb=20261013g"></script>
         <script src="./mods/m25-fit.js?_cb=20261004"></script>
         <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
              必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
              uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
              升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
-        <script src="./mods/m15-wb-skeleton.js?_cb=20261007d"></script>
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261013g"></script>
         <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
              → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
@@ -686,11 +788,14 @@
         <script src="./mods/m16-wb-octree.js?_cb=20261006a"></script>
         <!-- ★ 自研：LOD/octree 路线「显形特效/图案切换」（2026-10-11，方案规划 m17 落地，
              编号顺延为 m27）。octree+WGSL hybrid 材质没有 quad/GLSL 注入点 ⇒ m24 图案面板
-             此前在这条路线静默失效。m27 = gsplatHybridVS WGSL 源串注入（8 个 uniform + 显形
-             闸门，pass 宏守卫）+ setHybridSortedRendering 每帧推参 + 包装 __wbOrderTexRebuild
-             接管 m24（quad/GLSL 路线原样回落 m22）。fail-soft：任一步失败回退引擎原生。
-             必须排在 m22/m24（桥接目标）与 m16（octree 预取）之后。 -->
-        <script src="./mods/m27-wb-octree-fx.js?_cb=20261011a"></script>
+             此前在这条路线静默失效。m27 = gsplatHybridVS WGSL 源串注入（v2：12 个 uniform +
+             显形闸门 + 尘埃收细 + 色调调制，pass 宏守卫）+ setHybridSortedRendering/updateLod
+             每帧推参 + 四层时间轴（L1 微尘平台 ≥3000ms / 数据沉降 / hold 上限 12s → L2 填充
+             tone 0.4→1 → L4 接管）+ 注入回读校验与编译失败自动回滚 + 向 __wbPattern 门面
+             注册 octree handler（quad/GLSL 路线由 m22 注册的 handler 接管，门面按 active 分发）。
+             fail-soft：门面缺失时回落 hookPanelBridgeLegacy（原全局 wrap）；任一步失败回退引擎原生。
+             必须排在 m28（门面）/m22/m24（register 目标）与 m16（octree 预取）之后。 -->
+        <script src="./mods/m27-wb-octree-fx.js?_cb=20261014d"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
@@ -702,7 +807,7 @@
              与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
              跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。
              m19 只测量不修改：输出 window.__wbDiag / console 汇总，WebGPU+wb 时打醒目 ERROR。 -->
-        <script src="./mods/m19-wb-path.js?_cb=20261002a"></script>
+        <script src="./mods/m19-wb-path.js?_cb=20261012c"></script>
         <!-- ★ 自研：四层「真实环境自检器」（2026-10-01）。URL 带 &wbselftest=1 时运行：
              在 frameend（与渲染同任务，规避 preserveDrawingBuffer 读空）内自采样画布，
              量化 lum/grain/sat/innerCov，按 L1 plateau + L4 终态 + 失步哨兵三组判据出 PASS/FAIL。

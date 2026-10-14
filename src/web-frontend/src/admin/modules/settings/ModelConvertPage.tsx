@@ -3,11 +3,11 @@
  * 聚焦 JSON+WebP 流式格式（SOG 非打包模式），这是所有模型流式加载最可靠的方式
  * 异步后台上传 + 实时进度轮询 + 内联预览 + localStorage 持久化
  *
- * 格式转换核心引擎：@playcanvas/splat-transform@2.4.0
+ * 格式转换核心引擎：@playcanvas/splat-transform@3.10.0（官方最新，根目录统一依赖）
  *   - 开源地址：https://github.com/playcanvas/splat-transform
  *   - 将 GSplat 数据通过 Google libwebp WASM 编码为 WebP 纹理
  *   - libwebp 开源地址：https://github.com/webmproject/libwebp
- *   - 输出格式：SOG 非打包模式 → meta.json + .webp 纹理文件
+ *   - 输出格式：SOG 非打包模式 → meta.json + .webp 纹理文件；LOD 流式 → lod-meta.json + 分块目录
  *
  * 核心设计理念：
  * - 默认目标格式始终为"自动转流式渲染"（JSON+WebP），全局只有一个核心转换方向
@@ -36,6 +36,7 @@ const { Option } = Select;
 /* ========== 仅保留核心目标格式 ========== */
 const FORMAT_OPTIONS = [
   { value: 'auto',    label: '🔄 自动转流式', desc: 'GSplat → meta.json + .webp（推荐，全部模型都用这个）', color: '#52c41a' },
+  { value: 'sog-lod', label: '分级 LOD（流式）', desc: '官方流式分级：粗25% → 中60% → 完整100%，引擎先载最粗层秒出首帧。≥100万点大模型建议选这个', color: '#fa8c16' },
   { value: 'sog',     label: 'SOG',            desc: '超压缩打包格式',                                        color: '#eb2f96' },
   { value: 'ply',     label: 'PLY',            desc: '标准点云',                                              color: '#52c41a' },
   { value: 'compressed.ply', label: 'C-PLY',   desc: '压缩点云',                                              color: '#13c2c2' },
@@ -43,7 +44,6 @@ const FORMAT_OPTIONS = [
   { value: 'glb',     label: 'GLB',            desc: 'glTF 二进制',                                           color: '#1677ff' },
   { value: 'html',    label: '独立查看器',      desc: '生成独立 HTML 页面',                                    color: '#1677ff' },
   { value: 'webp',    label: 'WEBP 截图',       desc: 'GPU 离线渲染为图像',                                    color: '#eb2f96' },
-  { value: 'sog-lod', label: '🏗️ 建造过程',       desc: '多层级渐进式LOD：轮廓25%→中等60%→完整100%',                 color: '#fa8c16' },
 ];
 
 /* ========== 支持的 GSplat 源格式 ========== */
@@ -74,6 +74,20 @@ interface ConvertRecord {
   taskId?: string;
   createdAt: string;
   elapsed?: string;
+}
+
+/**
+ * ★ 时间解析统一入口（修复「刚完成却显示 8 小时前」）：
+ * 后端 DB 的 created_at/updated_at 是 UTC 裸时间（无时区后缀，如 2026-10-10T13:58:51），
+ * JS new Date() 会把无时区 ISO 串当【本地时间】→ 全体偏差时区偏移（UTC+8 下正好 8 小时）。
+ * 规则：形如 YYYY-MM-DDTHH:MM:SS（含毫秒变体）且无 Z/±hh:mm 后缀 → 视为 UTC 补 'Z'；
+ * 其余（含 'Z'、含 ± 偏移、或本地 toLocaleString 格式）原样解析。
+ */
+function parseConvertTs(t: string): Date {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(t.trim())) {
+    return new Date(t.trim() + 'Z');
+  }
+  return new Date(t);
 }
 
 const ModelConvertPage: React.FC = () => {
@@ -312,7 +326,7 @@ const ModelConvertPage: React.FC = () => {
         const oa = order[a.status] ?? 5;
         const ob = order[b.status] ?? 5;
         if (oa !== ob) return oa - ob;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        return parseConvertTs(b.createdAt).getTime() - parseConvertTs(a.createdAt).getTime();
       });
       setRecords(merged);
 
@@ -441,27 +455,46 @@ const ModelConvertPage: React.FC = () => {
   const filteredLibraryModels = showAllInLibrary
     ? allModels.current
     : libraryModels;
+  // ★ 是否已是 LOD 流式（2026-10-10 修订）：只有升级到 lod-sog 才算「已转」不可再选；
+  //   单文件流式（meta.json/SOG 包）允许再转 —— LOD 是最终形态，转换后原地升级原型。
+  const isLodModel = (m: any) =>
+    (m as any).streamFormat === 'lod-sog' || !!m.has_lod || !!m.hasLod ||
+    (m as any).stream_format === 'lod-sog' ||
+    /lod-meta\.json/i.test(m.stream_url || m.streamUrl || '');
   const canConvert = (m: any) => {
     const fmt = (m.format || '').toLowerCase();
     if (!GSPLAT_FORMATS.includes(fmt)) return false; // 不可转换的格式
-    // 已有 stream_url 或 format 已是 streaming → 已转换
-    return !(m.stream_url && m.stream_url.trim()) && fmt !== 'streaming';
+    if (isLodModel(m)) return false;                 // 已是 LOD → 无需再转
+    return true;                                     // 静态源 / 单文件流式 → 均可转 LOD
   };
-  /** 判断模型是否已转换过流式格式 */
-  const isAlreadyConverted = (m: any) => {
-    return !!(m.stream_url && m.stream_url.trim()) || (m.format || '').toLowerCase() === 'streaming';
-  };
+  /** 判断模型是否已转换过流式格式（现口径 = 已是 LOD） */
+  const isAlreadyConverted = (m: any) => isLodModel(m);
 
   // ========== 提交转换 ==========
-  const submitConvert = async (file: File, ext: string) => {
+  const submitConvert = async (file: File, ext: string, autoLod: boolean = true) => {
     const recordId = Date.now().toString() + Math.random().toString(36).slice(2);
     const sizeMB = file.size / (1024 * 1024);
-    // ★ 大文件预提醒：>50MB 在 CPU 模式下可能 OOM
-    if (sizeMB > 50) {
+    // ★ 大文件动态提醒（2026-10-09 重构）：不再写死 50MB——按本机真实内存动态决策。
+    //   估算峰值 = 体积 × 10（CPU 解码保守上界）；仅当峰值可能吃紧（> 可用内存 60%）
+    //   或文件 > 1GB 时才弹确认。16GB 机器转 80MB~1GB 模型不应再误弹窗。
+    const estPeakMB = Math.round(sizeMB * 10);
+    let totalMB = 16 * 1024;   // 接口异常兜底：按 16GB 机器评估
+    let availableMB = 8 * 1024;
+    try {
+      const memRes = await axiosInstance.get('/settings/model-convert/system-memory', { timeout: 3000 });
+      const mem: any = memRes?.data;
+      if (mem?.availableMb > 0) {
+        totalMB = mem.totalMb || totalMB;
+        availableMB = mem.availableMb;
+      }
+    } catch { /* 内存接口异常走兜底值，不阻断提交 */ }
+    const memTight = estPeakMB > availableMB * 0.6;
+    if (sizeMB > 1024 || memTight) {
+      const fmtGB = (mb: number) => `${(mb / 1024).toFixed(1)}GB`;
       const confirmed = await new Promise<boolean>((resolve) => {
         Modal.confirm({
-          title: '大文件转换提醒',
-          content: `文件 "${file.name}" (${sizeMB.toFixed(1)}MB) 超过 50MB，在 CPU 模式下解码可能需要 ${Math.round(sizeMB*4)}-${Math.round(sizeMB*10)}MB 内存。是否继续？`,
+          title: '大文件转换确认',
+          content: `文件 "${file.name}" (${sizeMB.toFixed(1)}MB)，CPU 解码内存峰值约 ${estPeakMB > 1024 ? fmtGB(estPeakMB) : `${estPeakMB}MB`}。本机内存 ${fmtGB(totalMB)}（当前可用 ${fmtGB(availableMB)}）。${memTight ? '峰值可能吃紧，建议关闭其他占用内存的程序后再转。' : '文件较大，转换耗时可能较长（CPU 模式数十分钟级）。'}是否继续？`,
           okText: '继续提交',
           cancelText: '取消',
           onOk: () => resolve(true),
@@ -469,6 +502,18 @@ const ModelConvertPage: React.FC = () => {
         });
       });
       if (!confirmed) return;
+    }
+    // ★ 库内同文件零复制（2026-10-10）：所选文件若与模型库某条记录完全同源
+    //   （文件名一致 + 字节数一致），直接引用库内原路径提交（from-library，
+    //   后端点云复用原文件不落 input.* 副本），也免去浏览器重复上传大文件。
+    const libMatch = (allModels.current as any[]).find((m) => {
+      const url: string = m.modelUrl || m.model_url || '';
+      const base = url.split(/[\\/]/).pop() || '';
+      return base === file.name && Number(m.fileSize) === file.size;
+    });
+    if (libMatch) {
+      await submitLibraryConvert(libMatch);
+      return;
     }
     const pending: ConvertRecord = {
       id: recordId, fileName: file.name,
@@ -486,6 +531,9 @@ const ModelConvertPage: React.FC = () => {
       formData.append('file', file);
       formData.append('target_format', targetFormat);
       formData.append('quality', 'standard');
+      // ★ 单传(autoLod=true)入库即自动建 LOD；批量(autoLod=false)走快速单文件，
+      //   留待「批量转 LOD」按钮触发，避免占用转换通道影响批量入库性能。
+      formData.append('auto_lod', autoLod ? 'true' : 'false');
       const res = await axiosInstance.post('/settings/model-convert/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 300000,
@@ -512,9 +560,12 @@ const ModelConvertPage: React.FC = () => {
   const handleConvert = async () => {
     if (fileList.length === 0) { message.warning('请先上传文件'); return; }
     const files = [...fileList];
+    // ★ 单文件 → 入库即自动建 LOD(auto_lod=true)；多文件批量 → 跳过自动建 LOD，
+    //   走快速单文件 SOG，由「批量转 LOD」按钮统一触发，避免占用通道拖慢批量入库。
+    const isBatch = files.length > 1;
     for (const file of files) {
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      await submitConvert(file, ext);
+      await submitConvert(file, ext, !isBatch);
     }
     setFileList([]);
   };
@@ -570,8 +621,11 @@ const ModelConvertPage: React.FC = () => {
   const handleDownload = (record: ConvertRecord) => {
     const isStreaming = record.targetFormat === 'auto' ||
       record.outputPath?.toLowerCase().endsWith('meta.json');
+    const isLod = record.targetFormat === 'sog-lod' ||
+      record.outputPath?.toLowerCase().endsWith('lod-meta.json');
     const baseName = record.fileName.replace(/\.[^.]+$/, '');
-    const downloadName = isStreaming ? `${baseName}-streaming.zip` : `${baseName}.${record.targetFormat}`;
+    const downloadName = isLod ? `${baseName}-lod.zip`
+      : isStreaming ? `${baseName}-streaming.zip` : `${baseName}.${record.targetFormat}`;
 
     if (record.taskId) {
       const a = document.createElement('a');
@@ -629,11 +683,14 @@ const ModelConvertPage: React.FC = () => {
       const data = res.data;
 
       if (data.is_streaming) {
+        // ★ 提示从简（2026-10-10）：一句话说清结果即可；审核状态由模型列表
+        //   徽标（LOD/SOG）与「待审核」筛选呈现，不堆文字（AntD 自带成功图标，无需 ✅）
+        const label = data.metadata?.stream_format === 'sog-bundle' ? 'SOG' : 'LOD';
         message.success(
           data.upserted
-            ? `✅ ${data.name || record.fileName} 已更新为流式格式，优先加载 json+webp`
-            : `✅ ${data.name || record.fileName} 已作为流式格式导入模型库，自动通过审核`,
-          5
+            ? `${data.name || record.fileName} 已更新为 ${label} 流式`
+            : `${data.name || record.fileName} 已导入（待审核）`,
+          3
         );
       } else {
         message.success(data.message || '已导入模型库');
@@ -831,7 +888,7 @@ const ModelConvertPage: React.FC = () => {
               )}
               <Tooltip title={fullUrl || r.outputPath + '\n(点击打开文件夹)'}>
                 <a
-                  onClick={() => { const op = r.outputPath; const tidMatch = op ? op.match(/converted[/\\]([a-f0-9-]+)/) : null; handleOpenDir((tidMatch?.[1] || r.taskId) ?? ''); }}
+                  onClick={() => { const op = r.outputPath; const tidMatch = op ? op.match(/converted[/\\]([a-f0-9-]+)/) : null; handleOpenDir(r.taskId || tidMatch?.[1] || ''); }}
                   style={{ fontSize: 11, color: token.colorPrimary, cursor: 'pointer' }}
                 >
                   {displayPath}
@@ -865,13 +922,17 @@ const ModelConvertPage: React.FC = () => {
                   {r.message?.slice(0, 40) || '准备中...'}
                 </Text>
               )}
-              {/* ★ 有 taskId 就显示可点击路径 */}
+              {/* ★ 有 taskId 就显示可点击路径：优先真实产物相对路径（converted/<模型目录>/lod-meta.json），
+                  DB 记录在任务开始时即写入 output_path；无 outputPath 的旧记录回退 taskId 展示。
+                  点击统一走 open-dir/{taskId}，端点内部解析真实目录（status.json → DB → converted 直开） */}
               {r.taskId && (
                 <a
                   onClick={() => handleOpenDir(r.taskId || '')}
                   style={{ fontSize: 10, color: token.colorTextSecondary, cursor: 'pointer' }}
                 >
-                  converted/{r.taskId.slice(0, 8)}...
+                  {r.outputPath
+                    ? (r.outputPath.match(/models[\\/](.+)$/)?.[1] ?? r.outputPath).replace(/\\/g, '/')
+                    : `converted/${r.taskId.slice(0, 8)}...`}
                 </a>
               )}
             </Space>
@@ -910,7 +971,7 @@ const ModelConvertPage: React.FC = () => {
     { title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 140,
       render: (t: string) => {
         if (!t) return <Text type="secondary">-</Text>;
-        const d = new Date(t);
+        const d = parseConvertTs(t);
         const now = Date.now();
         const diff = now - d.getTime();
         // 相对时间
@@ -1123,14 +1184,14 @@ const ModelConvertPage: React.FC = () => {
 
         {/* ★ 当前 LOD 转换生效参数（点击标签 → 右侧抽屉显示完整配置表单） */}
         {lodCfg && (
-          <Tooltip title="点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 规模分流）">
+          <Tooltip title="点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 最小分块 / 设备模式 / 规模分流）">
             <Tag
               icon={<ExperimentOutlined />}
               color="processing"
               style={{ cursor: 'pointer', fontSize: 12 }}
               onClick={() => setShowLodDrawer(true)}
             >
-              LOD 参数 分流={lodCfg.scale_split_enabled ? '开' : '关'} · ⚙ 点击编辑
+              LOD 参数 分流={lodCfg.scale_split_enabled ? '开' : '关'} · GPU={lodCfg.gpu_mode || 'auto'} · ⚙ 点击编辑
             </Tag>
           </Tooltip>
         )}
@@ -1188,7 +1249,7 @@ const ModelConvertPage: React.FC = () => {
           <Text style={{ fontSize: 12, color: token.colorTextTertiary }}>
             {showAllInLibrary
               ? `全部 ${allModels.current.length} 个模型（已灰显不可转换格式）`
-              : `共 ${libraryModels.length} 个 GSplat 模型（已转换的标记"已转"不可选）`}
+              : `共 ${libraryModels.length} 个 GSplat 模型（已 LOD 的不可选；单流式可再升级 LOD）`}
           </Text>
           <Button size="small" type={showAllInLibrary ? 'primary' : 'default'}
             onClick={() => setShowAllInLibrary(!showAllInLibrary)}>
@@ -1250,7 +1311,7 @@ const ModelConvertPage: React.FC = () => {
                       position: 'absolute', top: 3, left: 3, zIndex: 2,
                       background: token.colorPrimary, color: '#fff',
                       fontSize: 10, padding: '0 5px', borderRadius: 3, lineHeight: '16px',
-                    }}>✓已转</div>
+                    }}>✓已LOD</div>
                   ) : convertible ? (
                     <div style={{
                       position: 'absolute', top: 3, left: 3, zIndex: 2,
@@ -1269,11 +1330,11 @@ const ModelConvertPage: React.FC = () => {
                     </Tag>
                     {converted ? (
                       <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0, color: '#1890ff' }}>
-                        已流式
+                        LOD 流式
                       </Tag>
                     ) : convertible ? (
                       <Tag style={{ fontSize: 9, lineHeight: '14px', margin: 0, color: token.colorPrimary }}>
-                        →流式
+                        →LOD
                       </Tag>
                     ) : null}
                     <Text style={{ fontSize: 10, color: token.colorTextTertiary }}>

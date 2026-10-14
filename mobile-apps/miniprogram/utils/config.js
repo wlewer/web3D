@@ -8,36 +8,60 @@ const { COLORS } = require('./color-map');
 // 可运行时覆盖的 API 地址 key
 const STORAGE_KEY_API_URL = 'web3d_api_url';
 
-// 自动检测：模拟器用 localhost，真机用局域网IP
-function getDefaultApiBase() {
+// ★ 发布前必须替换的真实生产域名（https + 已备案 + 已在小程序后台登记为「业务域名」）
+//   未替换时 isProdPlaceholder() 会返回 true，「连接」面板会显式告警。
+const PROD_API_BASE = 'https://REPLACE-ME.example.com/api/v1';
+
+// 真机调试默认：电脑在局域网里的 IP（不同网络环境会变，所以面板里可改）
+// ⚠ 这里只是"上一次开发时的值"，不是契约；真机跑不通时请在【我的 → 服务器连接】里改。
+const LAN_API_BASE = 'http://10.18.16.32:8000/api/v1';
+
+const DEVTOOLS_API_BASE = 'http://localhost:8000/api/v1';
+
+/** 小程序运行版本：develop（开发版/开发者工具）| trial（体验版）| release（正式版） */
+function envVersion() {
   try {
-    const sys = wx.getSystemInfoSync();
-    // 开发者工具模拟器
-    if (sys.platform === 'devtools') {
-      return 'http://localhost:8000/api/v1';
-    }
-    // 真机（iOS/Android）用电脑的局域网IP
-    // 从微信开发者工具「真机调试」面板获取正确IP
-    return 'http://10.18.16.32:8000/api/v1';
+    const info = wx.getAccountInfoSync();
+    return (info && info.miniProgram && info.miniProgram.envVersion) || 'release';
   } catch (e) {
-    return 'http://localhost:8000/api/v1';
+    return 'release';
   }
+}
+
+function isDevtools() {
+  try { return wx.getSystemInfoSync().platform === 'devtools'; } catch (e) { return false; }
+}
+
+/** 生产地址是否仍是占位符（未配置就发版 ⇒ 一定连不上） */
+function isProdPlaceholder() {
+  return PROD_API_BASE.indexOf('REPLACE-ME') >= 0;
+}
+
+// 自动检测：开发版用 localhost/局域网，正式版用 https 生产域名
+function getDefaultApiBase() {
+  const v = envVersion();
+  if (v === 'release' || v === 'trial') return PROD_API_BASE;
+  return isDevtools() ? DEVTOOLS_API_BASE : LAN_API_BASE;
 }
 
 const DEFAULT_API_BASE = getDefaultApiBase();
 
 /**
  * 获取当前 API 基地址
- * 优先级：用户手动设置的 storage > 自动检测的默认地址
- * 但 storage 中若存了 localhost 则用 default（避免真机误用）
+ * 优先级：用户手动设置的 storage > 按环境自动检测的默认地址
+ *
+ * ⚠ 2026-10-11 修正：原来"storage 里只要含 localhost 就丢弃"，导致
+ *   **开发者工具里用户手动填的 localhost 也被吞掉**（真机调试想改回 localhost 不可能）。
+ *   正确口径：localhost/127.0.0.1 只在【非 devtools】环境下才有害（真机访问不到电脑），
+ *   在 devtools 下它恰恰是唯一正确值。
  */
 function getApiBase() {
   const saved = storage.get(STORAGE_KEY_API_URL);
-  // 如果用户手动存了有效IP，用它
-  if (saved && !saved.includes('localhost') && !saved.includes('127.0.0.1')) {
-    return saved;
+  if (saved) {
+    const isLoopback = saved.includes('localhost') || saved.includes('127.0.0.1');
+    // 真机上 loopback 永远连不通 ⇒ 忽略；devtools 下允许
+    if (!isLoopback || isDevtools()) return saved;
   }
-  // 否则用自动检测的地址
   return DEFAULT_API_BASE;
 }
 
@@ -60,6 +84,17 @@ const isDev = (() => {
   try { return wx.getSystemInfoSync().platform === 'devtools'; } catch(e) { return false; }
 })();
 
+/** 规范化用户输入的地址：去尾部斜杠、补协议、拒绝空值 */
+function normalizeApiBase(input) {
+  let s = String(input || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  s = s.replace(/\/+$/, '');
+  // 允许填 host 或 host/api/v1，统一成 host/api/v1
+  if (!/\/api\/v1$/i.test(s)) s = s + '/api/v1';
+  return s;
+}
+
 module.exports = {
   isDev,
   get API_BASE_URL() {
@@ -67,6 +102,13 @@ module.exports = {
   },
   STORAGE_KEY_API_URL,
   DEFAULT_API_BASE,
+  DEVTOOLS_API_BASE,
+  LAN_API_BASE,
+  PROD_API_BASE,
+  envVersion,
+  isDevtools,
+  isProdPlaceholder,
+  normalizeApiBase,
   getApiBase,
   setApiBase,
   resetApiBase,

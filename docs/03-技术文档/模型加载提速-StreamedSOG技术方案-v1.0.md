@@ -224,3 +224,30 @@ splat-transform "<input.ply>" --tag-lod 0 "<lod_dir>/_coarse.ply" --tag-lod 1 \
 2. 全部构件已验证存在：官方 CLI 3.10.0（lod-meta 输出）+ 引擎 octree 路线 + m16 预取 + 现有转换服务/路由壳子——**改动集中、影响面可控**（前端面板零改动、SOG 旧链路零改动）；
 3. 方案 C 与 m17 是体验补齐项，可并行推进；
 4. 现有 `build-lod` 伪实现正好是替换位（无回归风险），这是本方案"改动小、影响小"的关键。
+
+---
+
+## 9. 附录：2026-10-07 转换链路故障复盘与修复（实施记录）
+
+### 9.1 看门狗误杀健康转换（P0，已修复）
+
+**现象**：任务 3696fb0e（7b095e088055.ply，79.9MB）CPU 转换 40 分钟进度恒 80%、"已等待 1404 秒"，22:09:38 被判"疑似卡死 24 分钟无输出进展"终止；22:30 又被外层 `wait_for(3700)` 以">60 分钟"二次标记失败。期间 `lod-meta.json`（97KB，规范 octree 树）与 `0_0/` 瓦片 webp 实际在正常产出。
+
+**根因（两个叠加）**：
+1. `_total_output_size()` 只 `iterdir()` 顶层文件——splat-transform 把瓦片写进 `0_0/` 子目录，监控不可见 → 顶层大小恒定 → idle 计时到 STALL_TIMEOUT（79.9MB ⇒ 1497s ≈ 24min）触发误杀；
+2. 外层硬编码总超时 3600/3700s，大文件 CPU 转换（30-60min）会被硬顶截杀（8/26 那批"流式纹理生成超时（>60分钟）"失败同源）。
+
+**修复**（model_convert.py）：`_total_output_size()` 改 `os.walk` 递归；`_scan_output_files()` 改 `rglob` 递归并钳制进度 ≤100；总超时动态化（小文件 60min、大文件 120min）。
+
+### 9.2 Node 转换服务秒级 500（已修复）
+
+**根因**：`services/splat-convert-service` 依赖仍为 2.4.0，但 `splat-service.js` 已按 3.x API 写（且 `extname` 未导入直接 ReferenceError）——3.x 把 FS 抽象重构为 `fileSystem.createSource()/createWriter()`，2.x 的 exists/open/list 接口调用即抛。
+
+**修复**：依赖升级 3.10.0（^3.10.0，npmmirror）；`splat-service.js` 重写为 **spawn 包内 CLI**（`node .../bin/cli.mjs -g cpu -w ...`），不再耦合库内部 FS 抽象；对外接口契约（convert/plyToSog/plyToGlb/buildLod/analyzePly/plyToMetaJson）不变，后端 `splat_client.py` 零改动。analyzePly 改为纯 JS 解析 PLY 头。已冒烟验证：PLY→meta.json+7 webp、analyze 正常，服务重启后 /api/health 与 /api/convert/analyze 实测通过。
+
+### 9.3 源文件冗余（回答"要不要复制源文件"）
+
+- **从模型库转换（from-library）**：点云源**零复制**，直接引用 `models/` 原路径（model_convert.py 已固化铁律）——这是推荐路径；
+- **从"选择文件"上传（upload 接口）**：HTTP 上传字节必须落盘一次（`input.ply`），转换**成功后自动删除**，仅失败/续传场景保留；
+- 当前任务目录的 `input.ply` 副本 = 上传接口落盘 + 模型库原件并存所致（同一文件传了两次）。**规避方法**：模型已在库中时，用"本地模型库"入口转换而非重复上传；若成功转换，input.* 会自动清理，不留永久冗余。
+

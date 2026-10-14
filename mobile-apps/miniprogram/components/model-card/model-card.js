@@ -2,6 +2,8 @@ const modelService = require('../../services/model');
 const config = require('../../utils/config');
 const i18n = require('../../utils/i18n');
 const { COLORS } = require('../../utils/color-map');
+// 2026-10-11：查看器 URL 统一由 utils/viewer 构造（旧引擎 + 缺 wb=1 ⇒ 四层不生效）
+const viewer = require('../../utils/viewer');
 
 const FORMAT_STYLE = {
   spz:   { icon: '✨', bg1: '#1a1035', bg2: '#2d1b69', color: COLORS.format.spz,   label: 'SPZ' },
@@ -129,10 +131,9 @@ Component({
 
       const rMode = this.data.renderMode;
 
-      // 根据主题选择 settings（白天/黑夜模式）
+      // 浅色主题（settings 文件差异由 utils/viewer 按引擎处理：viewer26 只有 settings.json）
       const app = getApp();
       const isLight = app?.globalData?.themeName === 'cosmic-light';
-      const settingsFile = isLight ? 'settings-day.json' : 'settings.json';
 
       // ★ 构建镜头参数和海报
       const cameraStr = this._buildCameraParams(model.camera_params);
@@ -144,7 +145,10 @@ Component({
         const supMatch = modelUrl.match(/supersplat\/([a-f0-9]+)\//);
         if (supMatch) {
           const spId = supMatch[1];
-          const cachedUrl = `/app/supersplat-viewer/index.html?content=/static-models/supersplat/${spId}/meta.json&settings=./${settingsFile}${cameraStr}${poster}`;
+          const cachedUrl = viewer.buildGsplatUrl({
+            content: `/static-models/supersplat/${spId}/meta.json`,
+            camera: cameraStr, poster, isLight,
+          });
           wx.navigateTo({
             url: `/pages/viewer/viewer?id=${model.id}&cachedUrl=${encodeURIComponent(cachedUrl)}&name=${encodeURIComponent(this.data.title)}&renderMode=streaming`
           });
@@ -153,14 +157,15 @@ Component({
       }
 
       if (rMode === 'ply') {
-        // 模式B: 无压缩纹理但有 PLY 源文件 → 使用 supersplat-viewer 原生渲染（支持 3DGS PLY 格式）
+        // 模式B: 无压缩纹理但有 PLY 源文件 → 高斯泼溅原生渲染（支持 3DGS PLY/SPZ 格式）
         const modelUrl = model.model_url || '';
         if (!modelUrl) {
           wx.navigateTo({ url: `/pages/model-detail/model-detail?id=${model.id}` });
           return;
         }
-        // supersplat-viewer 的 PlayCanvas 引擎原生支持直接加载 .ply 文件
-        const cachedUrl = `/app/supersplat-viewer/index.html?content=${encodeURIComponent(modelUrl)}&settings=./${settingsFile}${cameraStr}${poster}`;
+        const cachedUrl = viewer.buildGsplatUrl({
+          content: modelUrl, camera: cameraStr, poster, isLight,
+        });
         wx.navigateTo({
           url: `/pages/viewer/viewer?id=${model.id}&cachedUrl=${encodeURIComponent(cachedUrl)}&name=${encodeURIComponent(this.data.title)}&renderMode=ply`
         });
@@ -168,13 +173,15 @@ Component({
       }
 
       if (rMode === 'mesh') {
-        // 模式C: 网格格式（GLB/GLTF/OBJ/STL）→ 使用 Three.js 通用查看器 + 微粒子效果
+        // 模式C: 网格格式（GLB/GLTF/OBJ/STL）→ 通用网格查看器
         const modelUrl = model.model_url || '';
         if (!modelUrl) {
           wx.navigateTo({ url: `/pages/model-detail/model-detail?id=${model.id}` });
           return;
         }
-        const cachedUrl = `/app/mesh-viewer/index.html?url=${encodeURIComponent(modelUrl)}&name=${encodeURIComponent(this.data.title)}&theme=${isLight ? 'light' : 'dark'}`;
+        const cachedUrl = viewer.buildMeshUrl({
+          url: modelUrl, name: this.data.title, isLight, camera: cameraStr, poster,
+        });
         wx.navigateTo({
           url: `/pages/viewer/viewer?id=${model.id}&cachedUrl=${encodeURIComponent(cachedUrl)}&name=${encodeURIComponent(this.data.title)}&renderMode=mesh`
         });

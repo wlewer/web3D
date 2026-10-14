@@ -681,6 +681,14 @@
             origFrame.call(this, params);
             stats.frames += 1;
 
+            // ★★ 2026-10-13 octree(LOD) 路线守卫（见 m13-progressive.js 同名守卫注释）：
+            //   LOD 在 WebGL2 回落 quad 渲染，每瓦片 splatId 从 0 重排——全局 reveal/
+            //   dust/tone 序列对瓦片毫无意义（首瓦片 count=27.8万 被当全量标定 ⇒ 巨矩形）。
+            //   octree 路线一律原生直通（不标定/不推 uniform/不打 chunk），WebGPU 由 m27 接管。
+            try {
+                if (window.__wbIsOctreeRoute && window.__wbIsOctreeRoute(this)) return;
+            } catch (e) { /* 判定失败按非 octree 走原逻辑 */ }
+
             // ① 数据就绪？ splatId 现在是显形序（ready()=重排成功过）
             if (this.__wbCount && !timeline.count) {
                 timeline.count = this.__wbCount;
@@ -719,6 +727,24 @@
         console.warn(TAG + ' ⚠️ 渲染器钩子失败（降级）: ' + r3);
         stats.installed = false;
     }
+
+    // ★★ 2026-10-13 LOD/octree(WebGL2 quad 回落) 专用出口：m27 在 octree 路线自行打补丁+推值。
+    //   m13~m15 的帧驱动对 octree 守卫直通（见 frameUpdate 顶部守卫——单瓦片 count 标定
+    //   会造成巨矩形/钳制尘点），但 chunk 注入器本身与路线无关（设备/材质级、幂等、
+    //   内部有 __wbMatPatched 守卫）⇒ 开放给 m27 复用，避免第二份注入实现漂移。
+    //   m27 推值契约：uRevealK 保持 1e9（分支③不激活）、uWbOrderReady=0（分支①不激活）、
+    //   uWbHash=1 + uRevealP=progress（分支②哈希闸门对每瓦片 splatId 序无关 ⇒ 均匀显形）。
+    window.__wbRevealChunkFx = {
+        patch: function (device, material) {
+            try {
+                if (device) patchDeviceChunk(device);
+                if (material) patchMaterialChunk(material);
+            } catch (e) { /* fail-soft：补丁失败=原生渲染 */ }
+        },
+        pushStatic: function (material) {
+            try { pushUniform(material); } catch (e) { /* fail-soft */ }
+        }
+    };
 
     window.__wbReveal = {
         installed: stats.installed,

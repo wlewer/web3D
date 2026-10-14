@@ -7,6 +7,8 @@ const config = require('../../utils/config');
 const auth = require('../../utils/auth');
 const i18n = require('../../utils/i18n');
 const pageI18n = require('../../utils/page-i18n');
+// 2026-10-11：查看器 URL 统一由 utils/viewer 构造（指向 supersplat-viewer26）
+const viewer = require('../../utils/viewer');
 
 Page(pageI18n.decorate({
   data: {
@@ -15,6 +17,7 @@ Page(pageI18n.decorate({
     loading: true,
     loadingText: '',
     errorMsg: '',
+    loadSeconds: 0,
     i18n: {}
   },
 
@@ -101,10 +104,10 @@ Page(pageI18n.decorate({
       let authToken = '';
       try { authToken = auth.getToken() || ''; } catch(e) {}
 
-      // 根据主题选择 settings（白天/黑夜模式）
+      // 浅色主题（旧引擎才有 settings-day.json；viewer26 仅 settings.json，差异由
+      // utils/viewer 按引擎处理，此处不再自行拼 settings 文件名）
       const app = getApp();
       const isLight = app?.globalData?.themeName === 'cosmic-light';
-      const settingsFile = isLight ? 'settings-day.json' : 'settings.json';
 
       // ★ 构建镜头参数和海报
       const cameraParams = model.camera_params;
@@ -135,13 +138,11 @@ Page(pageI18n.decorate({
       }
 
       if (metaUrl) {
-        const viewerUrl = apiHost +
-          `/app/supersplat-viewer/index.html` +
-          `?content=${metaUrl}` +
-          `&settings=./${settingsFile}` +
-          (authToken ? `&token=${encodeURIComponent(authToken)}` : '') +
-          cameraStr + poster;
-        this.setData({ viewerUrl, loading: false });
+        // 2026-10-11：改走 utils/viewer 构造器 ⇒ 指向 supersplat-viewer26（四层+m26 治理），
+        // 旧引擎由 storage 'web3d_viewer_engine'='legacy' 逃生。
+        this.applyViewerUrl(viewer.buildGsplatUrl({
+          content: metaUrl, camera: cameraStr, poster, isLight
+        }));
         return;
       }
 
@@ -150,38 +151,43 @@ Page(pageI18n.decorate({
       const fmtLC = (model.format || '').toLowerCase();
       const GS_FORMATS = ['ply', 'spz', 'splat'];
       if (rawModelUrl && (GS_FORMATS.includes(fmtLC) || rawModelUrl.endsWith('.ply'))) {
-        const viewerUrl = apiHost +
-          `/app/supersplat-viewer/index.html` +
-          `?content=${encodeURIComponent(rawModelUrl)}` +
-          `&settings=./${settingsFile}` +
-          (authToken ? `&token=${encodeURIComponent(authToken)}` : '') +
-          cameraStr + poster;
-        this.setData({ viewerUrl, loading: false });
+        this.applyViewerUrl(viewer.buildGsplatUrl({
+          content: rawModelUrl, camera: cameraStr, poster, isLight
+        }));
         return;
       }
 
       // 模式D: 网格格式（GLB/GLTF/OBJ/STL）→ 用 Three.js 通用查看器 + 微粒子效果
       const MESH_FORMATS = ['glb', 'gltf', 'obj', 'stl', 'fbx'];
       if (rawModelUrl && MESH_FORMATS.includes(fmtLC)) {
-        const viewerUrl = apiHost +
-          `/app/mesh-viewer/index.html` +
-          `?url=${encodeURIComponent(rawModelUrl)}` +
-          `&name=${encodeURIComponent(modelName)}` +
-          `&theme=${isLight ? 'light' : 'dark'}` +
-          (authToken ? `&token=${encodeURIComponent(authToken)}` : '') +
-          cameraStr + poster;
-        this.setData({ viewerUrl, loading: false });
+        this.applyViewerUrl(viewer.buildMeshUrl({
+          url: rawModelUrl, name: modelName, isLight, camera: cameraStr, poster
+        }));
         return;
       }
 
       // 模式E: 调 lightweight-viewer API
+      //   后端 preview.py:95/114 至今仍返回**旧引擎**路径且不带 wb=1 ⇒
+      //   这里只取 content/poster/camera，URL 由 utils/viewer 重建（当前引擎 + 四层开关）。
       try {
         console.log('[Detail] 尝试 lightweight-viewer API');
         const lwRes = await modelService.getLightweightViewerUrl(id);
         const viewUrl = lwRes.data?.url;
         if (viewUrl) {
-          const fullUrl = apiHost + viewUrl + (viewUrl.includes('?') ? '&' : '?') + (authToken ? `token=${encodeURIComponent(authToken)}` : '');
-          this.setData({ viewerUrl: fullUrl, loading: false });
+          const content = this.getQuery(viewUrl, 'content');
+          if (content) {
+            const cam = this.getQuery(viewUrl, 'camera');
+            const pw = this.getQuery(viewUrl, 'poster');
+            this.applyViewerUrl(viewer.buildGsplatUrl({
+              content,
+              camera: cam ? 'camera=' + encodeURIComponent(cam) : '',
+              poster: pw ? 'poster=' + encodeURIComponent(pw) : '',
+              isLight,
+            }));
+            return;
+          }
+          // 拿不到 content 就原样补 host + token（行为不劣于现状）
+          this.applyViewerUrl(viewer.absolute(viewUrl));
           return;
         }
       } catch (e2) {
@@ -200,13 +206,79 @@ Page(pageI18n.decorate({
     }
   },
 
+  /** 取 URL 上的 query 值（不依赖 URLSearchParams，兼容低版本基础库） */
+  getQuery(url, key) {
+    const s = String(url || '');
+    const i = s.indexOf('?');
+    if (i < 0) return '';
+    let hit = '';
+    s.slice(i + 1).split('#')[0].split('&').forEach((kv) => {
+      const p = kv.indexOf('=');
+      if (p < 0) return;
+      if (kv.slice(0, p) === key) hit = kv.slice(p + 1);
+    });
+    try { return decodeURIComponent(hit); } catch (e) { return hit; }
+  },
+
+  /** 落库 viewerUrl 并起加载看门狗（web-view 的 bindload 可能永远不来 ⇒ 不能只靠它） */
+  applyViewerUrl(fullUrl) {
+    this.setData({ viewerUrl: fullUrl, loading: false });
+    this.startWatchdog();
+  },
+
+  startWatchdog() {
+    this.stopWatchdog();
+    this._t0 = Date.now();
+    this._loaded = false;
+    this._wd = setInterval(() => {
+      if (this._loaded) { this.stopWatchdog(); return; }
+      const sec = Math.round((Date.now() - this._t0) / 1000);
+      this.setData({ loadSeconds: sec });
+      if (sec >= 30) {
+        this.stopWatchdog();
+        wx.showModal({
+          title: '加载较慢',
+          content: '3D 引擎已加载 30 秒仍未就绪。可改用兼容模式（原生点云）查看。',
+          confirmText: '兼容模式',
+          cancelText: '继续等待',
+          success: (r) => { if (r.confirm) this.openNativeFallback(); else this.startWatchdog(); }
+        });
+      }
+    }, 1000);
+  },
+
+  stopWatchdog() {
+    if (this._wd) { clearInterval(this._wd); this._wd = null; }
+  },
+
+  /** 降级：原生 canvas WebGL1 点云 */
+  openNativeFallback() {
+    this.stopWatchdog();
+    wx.redirectTo({
+      url: `/pages/viewer-native/viewer-native?id=${encodeURIComponent(this.data.modelId)}&mode=points&name=${encodeURIComponent('')}`,
+    });
+  },
+
   onViewerLoad() {
     console.log('[Detail] viewer 加载完成');
+    this._loaded = true;
+    this.stopWatchdog();
   },
 
   onViewerError(e) {
     console.error('[Detail] viewer 加载失败:', e.detail);
-    this.setData({ errorMsg: i18n.t('toast.viewerError') });
+    this.stopWatchdog();
+    const _this = this;
+    wx.showModal({
+      title: i18n.t('toast.viewerError') || '3D 加载失败',
+      content: '可尝试兼容模式（原生点云渲染）查看该模型。',
+      confirmText: '兼容模式',
+      cancelText: '重试',
+      success(r) {
+        if (r.confirm) _this.openNativeFallback();
+        else _this.loadModel();
+      }
+    });
   },
 
   onMessage(e) {
@@ -214,6 +286,7 @@ Page(pageI18n.decorate({
   },
 
   onUnload() {
+    this.stopWatchdog();
     console.log('[Detail] 页面卸载');
   }
 }, 'detail.loading3D'));

@@ -544,6 +544,11 @@ select.text-input { font-family: inherit; appearance: none; -webkit-appearance: 
 .conv-cancel:active { transform: scale(0.92); color: #ff7875; }
 
 .conv-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+/* 抽帧结果缩略图网格（2026-10-11 手机端接通抽帧后新增）：2 行横向滑，与手机 UI 浮层规范一致 */
+.frame-thumb {
+  width: 96px; height: 96px; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card); flex: 0 0 auto;
+}
 .conv-empty { font-size: 12px; color: var(--txt-dim); padding: 8px 2px; }
 .conv-item {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -621,6 +626,15 @@ select.text-input { font-family: inherit; appearance: none; -webkit-appearance: 
   border-radius: 999px; letter-spacing: .3px; text-transform: uppercase;
   flex-shrink: 0;
 }
+/* 制作页卡片标题允许换行：2 列网格 + 「需Token」标签挤压下，
+   「上传到云端」等 5 字标题会被 ellipsis 截成「上传到…」（2026-10-11 实测）。
+   仅作用于制作页网格，画廊列表卡片仍保持单行截断。 */
+.create-grid .mc-title {
+  white-space: normal; overflow: visible; text-overflow: clip;
+  word-break: keep-all; line-height: 1.3;
+}
+.create-grid .mc-title-row { align-items: flex-start; }
+.create-grid .mc-tag { margin-top: 1px; }
 .mc-desc {
   font-size: 11.5px; color: var(--txt-dim); line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
@@ -684,3 +698,132 @@ select.text-input { font-family: inherit; appearance: none; -webkit-appearance: 
 .dark-prev   { background: linear-gradient(135deg, #0d1320, #131c2e); }
 .neon-prev   { background: linear-gradient(135deg, #0a1628, #0f1a2a, #00ff8822); box-shadow: inset 0 0 10px #00ff8822; }
 .aurora-prev { background: linear-gradient(135deg, #0a1020, #1a0a20, #ff00ff11, #00ffff11); }
+
+/* ════════════════════════════════════════════════════════════
+   制作页 v2（2026-10-11）：分组流水线 + AI 生成 / 上传云端面板
+   ════════════════════════════════════════════════════════════ */
+
+/* 分组标题：跨满网格两列 */
+.create-group {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 10px;
+  margin: 6px 0 -2px; padding: 0 2px;
+}
+.create-group:not(:first-child) { margin-top: 14px; }
+.cg-line { flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
+.cg-title {
+  font-size: 12px; font-weight: 700; color: var(--txt-dim);
+  letter-spacing: .5px; white-space: nowrap;
+}
+.cg-ico { font-size: 14px; }
+
+/* 引擎选择：一行 2 个小卡 */
+.engine-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 12px 0 4px;
+}
+.engine-opt {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 12px; border-radius: 12px; cursor: pointer;
+  background: rgba(255,255,255,.04); border: 1.5px solid var(--line);
+  transition: all .16s ease;
+}
+.engine-opt:active { transform: scale(.97); }
+.engine-opt.active {
+  border-color: var(--accent); background: rgba(59,130,246,.12);
+}
+.engine-opt .eo-name { font-size: 13px; font-weight: 700; color: var(--txt); }
+.engine-opt .eo-desc { font-size: 10.5px; color: var(--txt-dim); line-height: 1.4; }
+.engine-opt.active .eo-name { color: var(--accent); }
+
+/* 生成 / 上传结果区 */
+.result-card {
+  margin-top: 12px; padding: 14px; border-radius: 12px;
+  background: rgba(34,197,94,.08); border: 1px solid rgba(34,197,94,.25);
+}
+.result-card .rc-title {
+  font-size: 13px; font-weight: 700; color: #4ade80; margin-bottom: 8px;
+}
+.result-card .rc-meta {
+  font-size: 11px; color: var(--txt-dim); line-height: 1.6; word-break: break-all;
+}
+.result-actions {
+  display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;
+}
+.result-actions .btn-primary,
+.result-actions .btn-ghost { flex: 1; min-width: 110px; text-align: center; }
+
+/* 主/次按钮（制作页内联面板通用） */
+.btn-primary {
+  padding: 11px 16px; border-radius: 10px; border: none; cursor: pointer;
+  background: linear-gradient(135deg, #3b82f6, #06b6d4);
+  color: #fff; font-size: 13px; font-weight: 700;
+  touch-action: manipulation;
+}
+.btn-primary:active { opacity: .82; transform: scale(.98); }
+.btn-primary:disabled { opacity: .45; cursor: not-allowed; }
+.btn-primary.sm { padding: 8px 12px; font-size: 12px; }
+.btn-ghost {
+  padding: 11px 16px; border-radius: 10px; cursor: pointer;
+  background: rgba(255,255,255,.06); border: 1px solid var(--line);
+  color: var(--txt); font-size: 13px; font-weight: 600;
+  touch-action: manipulation;
+}
+.btn-ghost:active { opacity: .8; }
+.btn-ghost.sm { padding: 8px 12px; font-size: 12px; }
+
+/* 下一步引导条（抽帧 → 训练） */
+.next-step {
+  margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+  background: rgba(168,85,247,.1); border: 1px solid rgba(168,85,247,.25);
+  font-size: 12px; color: var(--txt); line-height: 1.6;
+}
+.next-step b { color: #c084fc; }
+
+/* ════════════════════════════════════════════════════════════
+   制作页 v3（2026-10-11）：统一后端连接（页头徽标 + 面板横幅 + 自检）
+   ════════════════════════════════════════════════════════════ */
+
+/* 页头连接状态徽标（替代原来点了没反应的语言按钮） */
+.conn-badge {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 999px; cursor: pointer;
+  background: rgba(255,255,255,.06); border: 1px solid var(--line);
+  color: var(--txt-dim); font-size: 11px; font-weight: 700;
+  touch-action: manipulation;
+}
+.conn-badge:active { opacity: .78; }
+.cb-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  background: #ef4444;                      /* bad：未配置 */
+}
+.cb-dot.warn { background: #f59e0b; }       /* 已配置但未验证 */
+.cb-dot.ok   { background: #22c55e; box-shadow: 0 0 6px #22c55e88; }
+
+/* 面板内连接横幅（此前每个面板各自塞一份 <details> 表单，重复且 AI/抽帧面板压根没有） */
+.conn-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 12px 0 2px; padding: 10px 12px; border-radius: 10px;
+  background: rgba(168,85,247,.08); border: 1px solid rgba(168,85,247,.22);
+}
+.cb-left {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+  font-size: 12px; color: var(--txt);
+}
+.cb-base {
+  font-size: 10.5px; color: var(--txt-dim); word-break: break-all;
+}
+.cb-note {
+  flex: 1 0 100%; padding-top: 8px; margin-top: 2px;
+  border-top: 1px dashed rgba(168,85,247,.22);
+  font-size: 10.5px; color: var(--txt-dim); line-height: 1.5;
+}
+
+/* 连接卡片自检状态条 */
+.svc-status {
+  margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+  font-size: 12px; line-height: 1.5;
+  background: rgba(255,255,255,.05); border: 1px solid var(--line); color: var(--txt-dim);
+}
+.svc-status.wait { border-color: rgba(59,130,246,.4); color: #93c5fd; }
+.svc-status.ok   { border-color: rgba(34,197,94,.4);  color: #4ade80; background: rgba(34,197,94,.08); }
+.svc-status.bad  { border-color: rgba(239,68,68,.4);  color: #fca5a5; background: rgba(239,68,68,.08); }

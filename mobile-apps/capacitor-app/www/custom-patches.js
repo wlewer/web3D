@@ -70,14 +70,48 @@
       return getCached(url).then(function (cached) {
         if (cached) {
           // 命中缓存：用 Blob 构造带可读流的 Response，进度瞬时 100%（秒开）
-          return new Response(cached, { status: 200, headers: { 'content-length': String(cached.size) } });
+          var sz = cached.size;
+          if (window.__wbDlProgress) try { window.__wbDlProgress(url, sz, sz); } catch (e) {}
+          return new Response(cached, { status: 200, headers: { 'content-length': String(sz) } });
         }
         return _orig(input, init).then(function (res) {
           if (!res || !res.ok) return res;
-          return res.arrayBuffer().then(function (buf) {
-            try { putCached(url, new Blob([buf])); } catch (e) {} // 异步写缓存，不阻塞返回
-            return new Response(buf, { status: res.status, headers: new Headers(res.headers) });
-          });
+          var total = Number(res.headers.get('content-length')) || 0;
+          // ★ 2026-10-11 真实下载进度：此前 arrayBuffer() 一次性吞完 ⇒ 页面进度条只能
+          //   播假动画（四段式蠕动），大模型在弱网下"46% 卡很久"就是这么来的。
+          //   改为流式读 body：边收边通过 window.__wbDlProgress(url, loaded, total) 上报，
+          //   viewer 的 L0 加载层据此显示真实百分比。收完后的字节流照原样写 IndexedDB
+          //   ⇒ 缓存行为与改造前完全等价（离线秒开不受影响）。
+          if (!total || !res.body || !res.body.getReader) {
+            // 流不可用（老 WebView）⇒ 原样回退，仅上报"开始/结束"两个点
+            if (window.__wbDlProgress) try { window.__wbDlProgress(url, 0, 0); } catch (e) {}
+            return res.arrayBuffer().then(function (buf) {
+              try { putCached(url, new Blob([buf])); } catch (e) {}
+              if (window.__wbDlProgress) try { window.__wbDlProgress(url, buf.byteLength, buf.byteLength); } catch (e) {}
+              return new Response(buf, { status: res.status, headers: new Headers(res.headers) });
+            });
+          }
+          var reader = res.body.getReader();
+          var chunks = [], loaded = 0;
+          function notify() { if (window.__wbDlProgress) try { window.__wbDlProgress(url, loaded, total); } catch (e) {} }
+          function pump() {
+            return reader.read().then(function (r) {
+              if (r.done) {
+                var buf = new Blob(chunks);
+                chunks.length = 0;
+                try { putCached(url, buf); } catch (e) {}
+                notify();
+                return buf.arrayBuffer().then(function (ab) {
+                  return new Response(ab, { status: res.status, headers: new Headers(res.headers) });
+                });
+              }
+              chunks.push(r.value);
+              loaded += r.value.byteLength;
+              notify();
+              return pump();
+            });
+          }
+          return pump();
         });
       });
     };
@@ -272,7 +306,20 @@
           // ① #poster(pony 引擎封面) 仅在 loaded 时隐藏，卡死时永不兜底，会一直 display:block 盖画面；
           // ② #loadPoster(项目自建全屏封面) 由 viewer.html 28s 兜底，这里提前统一揭开更稳。
           var _p = document.getElementById('poster'); if (_p) _p.style.display = 'none';
-          var _lp = document.getElementById('loadPoster'); if (_lp) _lp.classList.add('hidden');
+          // ★ 2026-10-11：#loadPoster 改 300ms 淡出后再隐藏（此前瞬间 display:none，
+          //   底层 canvas 未出画时会"啪"一下露黑屏）。停滞 30s+ 时引擎大概率已渲染，
+          //   淡出衔接更平滑；真未渲染时 320ms 后 hidden 兜底不变。
+          var _lp = document.getElementById('loadPoster');
+          if (_lp && !_lp.classList.contains('hidden')) {
+            try {
+              _lp.style.transition = 'opacity 300ms ease-out';
+              _lp.style.opacity = '0';
+              setTimeout(function () {
+                _lp.classList.add('hidden');
+                _lp.style.transition = ''; _lp.style.opacity = '';
+              }, 320);
+            } catch (e) { _lp.classList.add('hidden'); }
+          } else if (_lp) { _lp.classList.add('hidden'); }
           return;
         }
         setTimeout(_watch, _TICK);

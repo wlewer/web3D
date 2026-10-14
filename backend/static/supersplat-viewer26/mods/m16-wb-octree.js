@@ -117,7 +117,9 @@
         try {
             var loader = octree.assetLoader;
             if (loader && typeof loader.maxConcurrentLoads === 'number') {
-                loader.maxConcurrentLoads = Math.max(loader.maxConcurrentLoads, 6);
+                // ★ 2026-10-14：6→10。早揭闩锁要「2 个瓦片真完成」才揭海报，首屏并发
+                //   直接决定海报等待时长（headless 实测 2 瓦片≈3.6s，其中下载排队是主因）。
+                loader.maxConcurrentLoads = Math.max(loader.maxConcurrentLoads, 10);
             }
         } catch (e) { /* 并发提升失败不影响主流程 */ }
 
@@ -144,6 +146,27 @@
             + ' 节点（全场散布入队消除扫掠锋面）');
     }
 
+    // ★★ 2026-10-13 octree 路由识别基建：把 GSplatWorld 挂到 renderer 实例上。
+    //   【为什么需要】renderer.node 是 GSplatManager 的裸 GraphNode("GSplatManager")，
+    //   不是 Entity ⇒ 无法 node.gsplat.resource 探测。而 GSplatWorld.hasOctreeInstances
+    //   是引擎自己的权威判定（GSplatManager._onDeviceRestored 同款）。
+    //   m13/m14/m15 的守卫经 window.__wbIsOctreeRoute(renderer) 读它 ⇒ 确定性、无时序竞态。
+    function hookManager() {
+        try {
+            if (typeof GSplatManager === 'undefined' || !GSplatManager.prototype
+                || typeof GSplatManager.prototype._createRenderer !== 'function'
+                || GSplatManager.prototype.__wbWorldRefHooked) return false;
+            var origCreate = GSplatManager.prototype._createRenderer;
+            GSplatManager.prototype._createRenderer = function (mode) {
+                var r = origCreate.apply(this, arguments);
+                try { if (this.renderer && this.world) this.renderer.__wbWorldRef = this.world; } catch (e) { /* 失败仅影响守卫判定 */ }
+                return r;
+            };
+            GSplatManager.prototype.__wbWorldRefHooked = true;
+            return true;
+        } catch (e) { return false; }
+    }
+
     function hookInstance() {
         if (typeof GSplatOctreeInstance === 'undefined' || !GSplatOctreeInstance.prototype) {
             console.warn(TAG + ' ⚠️ GSplatOctreeInstance 不可见，octree 自动预取不启用');
@@ -155,6 +178,10 @@
             return false;
         }
         GSplatOctreeInstance.prototype.updateLod = function () {
+            // ★ 2026-10-13 路由旗：octree 会话标记（每 iframe 单模型，无跨模型泄漏）。
+            //   m17-wb-loop 据此停用「四层未完成强制出帧」——octree 无四层时间轴，
+            //   done 永不为真，不旗标会永久强制渲染空烧 GPU。
+            try { window.__wbOctreeRouteActive = true; } catch (e) { /* 忽略 */ }
             try { prefetchCoarsest(this); } catch (e) {
                 console.warn(TAG + ' ⚠️ 自动预取异常（降级）: ' + (e && e.message));
             }
@@ -164,6 +191,7 @@
     }
 
     STATE.installed = hookInstance();
+    STATE.worldRefHooked = hookManager();
     window.__wbOctree = STATE;
 
     // 外部可手动补预取（排障用）

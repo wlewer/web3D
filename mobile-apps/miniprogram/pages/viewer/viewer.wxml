@@ -1,7 +1,7 @@
 <view class="viewer-page wrap-theme-{{themeClass}}">
   <web-view wx:if="{{viewerUrl}}" src="{{viewerUrl}}" bindmessage="onMessage" bindload="onWebViewLoad" binderror="onError"></web-view>
 
-  <!-- 瞬加载状态 -->
+  <!-- 加载状态 -->
   <view class="viewer-loading flex-center flex-column" wx:if="{{loading}}">
     <view class="load-spinner-wrap">
       <view class="load-spinner-ring"></view>
@@ -14,10 +14,15 @@
       <view class="render-mode-tag flex-center">
         <text class="rmt-icon" wx:if="{{renderMode === 'streaming'}}">🚀</text>
         <text class="rmt-icon" wx:elif="{{renderMode === 'ply'}}">🔷</text>
-        <text class="rmt-text text-xs">{{renderMode === 'streaming' ? '高斯溅射·流式' : (renderMode === 'ply' ? 'Three.js·源文件' : '')}}</text>
+        <text class="rmt-text text-xs">{{renderMode === 'streaming' ? '高斯泼溅·流式' : (renderMode === 'ply' ? 'Three.js·源文件' : '')}}</text>
       </view>
     <view class="loading-tip">
       <text class="text-xs text-muted">{{i18n.detail.firstLoad || '首次加载需下载纹理'}}</text>
+      <text class="text-xs text-muted" wx:if="{{loadSeconds > 3}}">　已加载 {{loadSeconds}}s</text>
+    </view>
+    <!-- 不等看门狗：慢的时候用户可以自己走降级 -->
+    <view class="loading-tip" wx:if="{{loadSeconds > 8}}">
+      <text class="compat-link text-xs" bindtap="openNativeFallback">加载太慢？用兼容模式打开 ›</text>
     </view>
   </view>
 
@@ -27,7 +32,8 @@
       <text class="error-icon-lg">⚠️</text>
     </view>
     <text class="error-title">{{i18n.viewer.notAvailable}}</text>
-    <text class="error-desc text-sm text-muted mt-sm">{{i18n.viewer.devHint}}</text>
-    <button class="retry-btn mt-lg" bindtap="openInBrowser">{{i18n.viewer.openBrowser}}</button>
+    <text class="error-desc text-sm text-muted mt-sm">{{errorMsg || i18n.viewer.devHint}}</text>
+    <button class="retry-btn mt-lg" bindtap="openNativeFallback">兼容模式打开</button>
+    <button class="retry-btn mt-sm" bindtap="openInBrowser">{{i18n.viewer.openBrowser}}</button>
   </view>
 </view>

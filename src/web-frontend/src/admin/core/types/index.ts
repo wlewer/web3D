@@ -49,7 +49,8 @@ export interface IModel {
   status: ModelStatus;
   thumbnailUrl?: string;
   modelUrl: string;
-  format: 'glb' | 'gltf' | 'fbx' | 'obj' | 'ply' | 'splat' | 'spz' | 'stl';
+  // ★ 与后端 ModelFormatEnum 对齐（backend/app/schemas/model.py：sog/streaming 为合法枚举值）
+  format: 'glb' | 'gltf' | 'fbx' | 'obj' | 'ply' | 'splat' | 'spz' | 'stl' | 'sog' | 'streaming';
   fileSize: number; // bytes
   polygonCount?: number;
   textureCount?: number;
@@ -72,6 +73,7 @@ export interface IModel {
   modelUrlFallback?: string;
   streamUrl?: string;        // 流式渲染URL (meta.json)
   hasStreaming?: boolean;    // 是否有流式渲染文件
+  streamFormat?: string;     // ★ 流式子类型：'lod-sog'(分片LOD) / 'sog-bundle'(打包SOG)，列表渲染徽标用
   cameraParams?: string;     // ★ 镜头坐标 JSON: { position: [x,y,z], target: [x,y,z], zoom: n }
 }
 

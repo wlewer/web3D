@@ -1,11 +1,38 @@
 /**
  * 3D 模型查看器 - web-view 嵌入
  * 主题 + i18n 支持
+ *
+ * ★ 2026-10-11 重构（对应任务 #20/#22）：
+ *   1. URL 统一由 utils/viewer 构造 —— 后端 lightweight-viewer 至今仍返回**旧引擎**
+ *      `/app/supersplat-viewer/index.html?content=…&webgl`（preview.py:95/114），
+ *      没有 wb=1 ⇒ 四层不生效。这里拿到后端 URL 后**只取 content 再重建**，
+ *      保证「引擎版本 + 四层总开关」永远以小程序为准，后端滞后也不会带偏观感。
+ *   2. 加载看门狗：web-view 的 bindload 在跨域/被拦截时**可能永远不触发**，
+ *      原来就是一直转圈。30s 未就绪 ⇒ 主动提示「兼容模式 / 重试 / 复制链接」。
+ *   3. 降级链路：web-view 失败 → 原生 canvas WebGL1 点云（pages/viewer-native?mode=points）。
+ *      原来 viewer-native 在 app.json 注册了却**没有任何入口**，等于摆设。
  */
-const config = require('../../utils/config');
-const auth = require('../../utils/auth');
 const i18n = require('../../utils/i18n');
 const pageI18n = require('../../utils/page-i18n');
+const viewer = require('../../utils/viewer');
+
+// 看门狗阈值（秒）：30s 内 web-view 还没 bindload 就认为主链路不可用
+const LOAD_TIMEOUT_SEC = 30;
+
+/** 从小程序的环境里取 query 值（不依赖 URLSearchParams，兼容低版本基础库） */
+function getQuery(url, key) {
+  const s = String(url || '');
+  const i = s.indexOf('?');
+  if (i < 0) return '';
+  const arr = s.slice(i + 1).split('#')[0].split('&');
+  let hit = '';
+  arr.forEach((kv) => {
+    const p = kv.indexOf('=');
+    if (p < 0) return;
+    if (kv.slice(0, p) === key) hit = kv.slice(p + 1);
+  });
+  try { return decodeURIComponent(hit); } catch (e) { return hit; }
+}
 
 Page(pageI18n.decorate({
   data: {
@@ -14,11 +41,16 @@ Page(pageI18n.decorate({
     modelName: '',
     loading: true,
     fallbackUrl: '',
-    i18n: {}
+    loadSeconds: 0,
+    i18n: {},
   },
 
   onLoad(options) {
     this.syncI18n();
+    this._loaded = false;
+    this._wd = null;
+    this._t0 = Date.now();
+
     const { id, cachedUrl, name, renderMode } = options;
     if (!id) {
       wx.showToast({ title: i18n.t('detail.missingId'), icon: 'none' });
@@ -33,25 +65,20 @@ Page(pageI18n.decorate({
     modelService.addView(id).catch(() => {});
 
     if (cachedUrl) {
-      const apiHost = config.API_BASE_URL.replace('/api/v1', '');
-      let authToken = ''; try { authToken = auth.getToken() || ''; } catch(e) {}
-      const sep = cachedUrl.includes('?') ? '&' : '?';
-      const fullUrl = apiHost + cachedUrl + (authToken ? sep + 'token=' + encodeURIComponent(authToken) : '');
-      console.log('[Viewer] 使用缓存URL:', fullUrl);
-      this.setData({ viewerUrl: fullUrl, fallbackUrl: fullUrl, loading: false });
+      // 详情页已经算好的完整 URL：这里只补 host + token，不再二次拼引擎
+      this.applyUrl(viewer.absolute(cachedUrl));
       return;
     }
 
+    // Storage 缓存：★ 必须校验引擎一致性，否则用户切了引擎还一直用旧缓存
     const cacheKey = 'viewer_cache_' + id;
     try {
       const cached = wx.getStorageSync(cacheKey);
-      if (cached) {
-        console.log('[Viewer] 使用Storage缓存:', cached);
-        this.setData({
-          viewerUrl: cached,
-          fallbackUrl: cached,
-          loading: false
-        });
+      if (cached && cached.indexOf(viewer.enginePath()) >= 0) {
+        // ★ 缓存可能跨过一次 token 刷新 ⇒ 复用前先把 token 换成当前的
+        const fresh = viewer.refreshToken(cached);
+        console.log('[Viewer] 使用Storage缓存:', fresh);
+        this.applyUrl(fresh);
         return;
       }
     } catch (e) { /* storage 可能不可用 */ }
@@ -61,6 +88,14 @@ Page(pageI18n.decorate({
 
   onShow() {
     this.syncI18n();
+  },
+
+  onHide() {
+    this.stopWatchdog();
+  },
+
+  onUnload() {
+    this.stopWatchdog();
   },
 
   updateI18n() {
@@ -86,18 +121,43 @@ Page(pageI18n.decorate({
     });
   },
 
+  applyUrl(fullUrl) {
+    const app = getApp();
+    const isLight = app?.globalData?.themeName === 'cosmic-light';
+    void isLight; // 主题由引擎 settings 决定，这里保留以备扩展
+    this.setData({ viewerUrl: fullUrl, fallbackUrl: fullUrl });
+    try { wx.setStorageSync('viewer_cache_' + this.data.modelId, fullUrl); } catch (e) { /* ignore */ }
+    this.startWatchdog();
+  },
+
+  /**
+   * 后端 lightweight-viewer 兜底：只取 content/poster/camera，URL 由本地重建。
+   * 这样即使后端还停在旧引擎，小程序也一定是「当前引擎 + wb=1 + webgl」。
+   */
   fallbackDirectLoad(modelId) {
     const modelService = require('../../services/model');
-    const apiHost = config.API_BASE_URL.replace('/api/v1', '');
 
-    modelService.getLightweightViewerUrl(modelId).then(res => {
-      const viewUrl = res.data?.url;
-      if (viewUrl) {
-        let authToken = ''; try { authToken = auth.getToken() || ''; } catch(e) {}
-        const sep = viewUrl.includes('?') ? '&' : '?';
-        const fullUrl = apiHost + viewUrl + (authToken ? sep + 'token=' + encodeURIComponent(authToken) : '');
-        console.log('[Viewer] 后备通过API获取:', fullUrl);
-        this.setData({ viewerUrl: fullUrl, fallbackUrl: fullUrl, loading: false });
+    modelService.getLightweightViewerUrl(modelId).then((res) => {
+      const raw = res.data?.url;
+      if (raw) {
+        const content = getQuery(raw, 'content');
+        if (!content) {
+          // 拿不到 content 就不猜了，原样补 host + token（至少不比现状差）
+          this.applyUrl(viewer.absolute(raw));
+          return;
+        }
+        const cam = getQuery(raw, 'camera');
+        const poster = getQuery(raw, 'poster');
+        const app = getApp();
+        const isLight = app?.globalData?.themeName === 'cosmic-light';
+        const fullUrl = viewer.buildGsplatUrl({
+          content,
+          camera: cam ? 'camera=' + encodeURIComponent(cam) : '',
+          poster: poster ? 'poster=' + encodeURIComponent(poster) : '',
+          isLight,
+        });
+        console.log('[Viewer] 重建观看地址:', fullUrl);
+        this.applyUrl(fullUrl);
         return;
       }
       this.setData({
@@ -121,6 +181,46 @@ Page(pageI18n.decorate({
     });
   },
 
+  // ===== 加载看门狗 =====
+  startWatchdog() {
+    this.stopWatchdog();
+    this._t0 = Date.now();
+    this._wd = setInterval(() => {
+      if (this._loaded) { this.stopWatchdog(); return; }
+      const sec = Math.round((Date.now() - this._t0) / 1000);
+      this.setData({ loadSeconds: sec });
+      if (sec >= LOAD_TIMEOUT_SEC) {
+        this.stopWatchdog();
+        this.onLoadTimeout();
+      }
+    }, 1000);
+  },
+
+  stopWatchdog() {
+    if (this._wd) { clearInterval(this._wd); this._wd = null; }
+  },
+
+  onLoadTimeout() {
+    const _this = this;
+    wx.showModal({
+      title: '加载较慢',
+      content: `3D 引擎已加载 ${LOAD_TIMEOUT_SEC} 秒仍未就绪。\n可能是网络较慢、或当前设备/域名环境不支持。`,
+      confirmText: '兼容模式',
+      cancelText: '继续等待',
+      success(r) {
+        if (r.confirm) _this.openNativeFallback();
+        else _this.startWatchdog();   // 用户选择继续等：再看一轮
+      }
+    });
+  },
+
+  /** 降级：小程序原生 canvas WebGL1 点云（后端 /models/{id}/preview 降采样数据） */
+  openNativeFallback() {
+    wx.redirectTo({
+      url: `/pages/viewer-native/viewer-native?id=${encodeURIComponent(this.data.modelId)}&mode=points&name=${encodeURIComponent(this.data.modelName || '')}`,
+    });
+  },
+
   openInBrowser() {
     if (this.data.fallbackUrl) {
       wx.setClipboardData({
@@ -137,16 +237,34 @@ Page(pageI18n.decorate({
   },
 
   onMessage(e) {
-    console.log('[Viewer] 消息:', e.detail);
+    // 引擎侧目前未主动 postMessage；保留通道，便于后续 m24 面板回传进度
+    const msg = e.detail && e.detail.data && e.detail.data[0];
+    if (msg && msg.type === 'wb:phase') {
+      console.log('[Viewer] 四层相位:', msg.phase, msg.revealK);
+    }
   },
 
   onWebViewLoad() {
     console.log('[Viewer] 加载完成');
+    this._loaded = true;
+    this.stopWatchdog();
+    this.setData({ loading: false });
   },
 
   onError(e) {
     console.error('[Viewer] 加载失败:', e.detail);
+    this.stopWatchdog();
     if (!this.data.loading) return;
-    this.fallbackDirectLoad(this.data.modelId);
+    const _this = this;
+    wx.showModal({
+      title: i18n.t('viewer.notAvailable'),
+      content: '3D 引擎加载失败。可尝试兼容模式（原生点云渲染）或复制链接到浏览器打开。',
+      confirmText: '兼容模式',
+      cancelText: '复制链接',
+      success(r) {
+        if (r.confirm) _this.openNativeFallback();
+        else { _this.setData({ loading: false }); _this.openInBrowser(); }
+      }
+    });
   }
 }, 'viewer.loadingScene'));

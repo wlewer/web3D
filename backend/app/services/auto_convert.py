@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 MIN_CONVERT_BYTES = 20 * 1024 * 1024
 CONVERT_EXTS = {'.ply', '.splat'}
 MIN_UNPACK_BYTES = 10 * 1024 * 1024          # .sog 解包阈值（解包成本极低，阈值放宽）
+MIN_LOD_BYTES = 50 * 1024 * 1024             # ★ LOD 阈值（2026-10-10）：≥50MB 才自动建分级 LOD，
+                                             #   小模型 LOD 层数少收益低、转换分钟级不划算，避免浪费资源
 
 
 def should_auto_convert(abs_path: str) -> bool:
@@ -52,12 +54,42 @@ def should_unpack_sog(abs_path: str) -> bool:
         return False
 
 
-def schedule_auto_convert(model_id: str, abs_path: str) -> None:
-    """入库后调度后台处理（fire-and-forget；绝不抛出、绝不阻塞响应）"""
+# ★ LOD 自动闭环（2026-10-10，2026-10-11 扩展）：≥50MB 的高斯源后台直出官方分级 LOD。
+#   2026-10-11：纳入 .sog/.ksplat/.lcc —— 实测 splat-transform 3.10.0 源码(sog 归类为 'sog')
+#   不支持 sog 直转 lod-meta，但两步归一化(sog→临时PLY→tag-lod)已验证可行且不额外叠损
+#   (SOG→PLY 是 webp 逆量化无损)，故 SOG 存量也走 LOD 闭环。
+LOD_EXTS = {'.ply', '.splat', '.spz', '.sog', '.ksplat', '.lcc'}
+
+
+def should_build_lod(abs_path: str) -> bool:
+    """入库判定：是否值得后台直出官方分级 LOD（lod-meta.json）"""
+    try:
+        ext = os.path.splitext(abs_path)[1].lower()
+        if ext not in LOD_EXTS:
+            return False
+        return os.path.getsize(abs_path) >= MIN_LOD_BYTES
+    except OSError:
+        return False
+
+
+def schedule_auto_convert(model_id: str, abs_path: str, auto_lod: bool = True) -> None:
+    """入库后调度后台处理（fire-and-forget；绝不抛出、绝不阻塞响应）
+
+    auto_lod=True（单传）：≥50MB 的 SOG/PLY/SPZ 等直接建造分级 LOD（两步归一化）；
+    auto_lod=False（批量）：跳过重型 LOD 建造——SOG 仅做廉价的 zipfile 解包流式，
+    留待「批量转 LOD」按钮统一触发，避免占用转换通道拖慢批量入库。
+    """
     try:
         ext = os.path.splitext(abs_path)[1].lower()
         if ext == '.sog' and should_unpack_sog(abs_path):
-            asyncio.create_task(_unpack_task(model_id, abs_path))
+            # SOG：单传优先建造分级 LOD；批量则只做廉价解包（快速流式，不占重通道）
+            if auto_lod and should_build_lod(abs_path):
+                asyncio.create_task(_lod_task(model_id, abs_path))
+            else:
+                asyncio.create_task(_unpack_task(model_id, abs_path))
+        elif should_build_lod(abs_path) and auto_lod:
+            # ★ ≥50MB 高斯源直出官方分级 LOD（单传自动闭环）
+            asyncio.create_task(_lod_task(model_id, abs_path))
         elif should_auto_convert(abs_path):
             asyncio.create_task(_convert_task(model_id, abs_path))
     except Exception as e:  # noqa: BLE001
@@ -192,3 +224,84 @@ async def _unpack_task(model_id: str, abs_path: str) -> None:
         await _update_model_row(model_id, apply)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[auto-unpack] 解包失败（保持原始 SOG 直连）: {src_name} — {e}")
+
+
+def _dir_size(path: str) -> int:
+    """目录总大小（lod-meta.json + 全部分块 webp/json，与 import 端点同口径）"""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            if name.lower().endswith(('.json', '.webp')):
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+    return total
+
+
+async def _lod_task(model_id: str, abs_path: str) -> None:
+    """后台任务：官方分级 LOD（lod-meta.json + 分块）→ 原地升级记录为 lod-sog 流式
+
+    ★ 2026-10-10 新增（上传自动 LOD 闭环）：
+    - 只对 ≥50MB 的 .ply/.splat/.spz 触发（should_build_lod）；
+    - 复用 model_convert._build_lod_official（100% 官方 splat-transform，国庆xxx 实证跑通）；
+    - 成功后原地升级本记录（不新建条目）：stream_url→lod-meta.json、format=streaming、
+      metadata_json.stream_format='lod-sog'；fallback 仅在 URL 变化时记录（幂等防污染）；
+    - 失败静默降级：保持原 URL/原格式，绝不影响入库状态。
+    """
+    src_name = os.path.basename(abs_path)
+    task_id = f"auto-lod-{model_id[:8]}"
+    try:
+        # ★ 延迟 import：models.py → 本模块，顶层 import model_convert 会形成循环依赖
+        from app.api.v1.model_convert import _build_lod_official, _load_lod_convert_config
+
+        cfg = await _load_lod_convert_config()
+        stem = os.path.splitext(src_name)[0]
+        out_dir = os.path.join(_project_models_dir(), 'converted', stem)
+        meta_path = os.path.join(out_dir, 'lod-meta.json')
+
+        if not os.path.exists(meta_path):
+            logger.info(f"[auto-lod] 开始官方分级 LOD 建造: {src_name} ({os.path.getsize(abs_path)} bytes)")
+            await _build_lod_official(task_id, abs_path, out_dir, cfg)
+
+        if not os.path.exists(meta_path):
+            logger.warning(f"[auto-lod] 产物缺失（lod-meta.json 未生成）: {out_dir}")
+            return
+
+        lod_meta_url = f"/static-models/{urllib.parse.quote('converted/' + stem + '/lod-meta.json')}"
+        lod_size = _dir_size(out_dir)
+
+        def apply(row):
+            if row.format == 'streaming' and row.stream_url == lod_meta_url:
+                logger.info(f"[auto-lod] 已是 lod 流式，跳过: {row.name}")
+                return
+            old_url = row.model_url
+            # ★ 幂等防污染：仅在 URL 实际变化时记录 fallback（对齐 models.py 修复）
+            if old_url != lod_meta_url:
+                row.model_url_fallback = old_url
+            row.model_url = lod_meta_url
+            row.stream_url = lod_meta_url
+            row.format = 'streaming'
+            # ★ 同步写 stream_format 列（不只是 metadata_json）：前端 getModelBadge 按列显示
+            #   LOD/SOG 青紫标签，且 frontend-route 按列路由 octree 渲染器（与建造过程路径
+            #   _run_background_lod_build:2185 保持一致，避免三条 LOD 路径行为漂移）。
+            row.stream_format = 'lod-sog'
+            row.file_size = lod_size
+            meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+            meta.update({
+                'auto_lod': True,
+                'lod_at': datetime.utcnow().isoformat(),
+                'original_url': old_url,
+                'original_format': os.path.splitext(abs_path)[1].lstrip('.'),
+                'original_size': os.path.getsize(abs_path),
+                'stream_format': 'lod-sog',
+            })
+            row.metadata_json = meta
+            logger.info(
+                f"[auto-lod] ✅ {row.name}: {src_name}({os.path.getsize(abs_path)//1048576}MB) "
+                f"→ 官方分级 LOD（{lod_size//1048576}MB），原地升级完成，原始文件保留"
+            )
+
+        await _update_model_row(model_id, apply)
+    except Exception as e:  # noqa: BLE001 —— 静默降级：失败绝不影响入库
+        logger.warning(f"[auto-lod] LOD 建造失败（保持原始格式）: {src_name} — {e}")

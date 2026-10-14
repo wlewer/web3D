@@ -223,10 +223,14 @@ async def mobile_engine_config(
         if policy is not None and not policy.is_enabled:
             continue
         # supported_formats：优先用引擎声明的 formats，回退按 kind 推断
+        # ★ 2026-10-13 修 500：模型字段是 supported_formats（models/render_engine.py:40，
+        #   JSON 列），此前写成 e.formats ⇒ AttributeError ⇒ 整个 /mobile-config 500，
+        #   手机端首页的引擎绑定链路直接断（后端日志可见 192.168.2.2 的请求在打这里）。
         formats = []
-        if e.formats:
+        raw_formats = getattr(e, "supported_formats", None)
+        if raw_formats:
             try:
-                formats = e.formats if isinstance(e.formats, list) else json.loads(e.formats)
+                formats = raw_formats if isinstance(raw_formats, list) else json.loads(raw_formats)
             except Exception:
                 formats = []
         if not formats:

@@ -14,8 +14,10 @@ echo "========================================"
 echo ""
 
 # 停止占用 8000 端口的进程
-echo "[1/3] 正在停止占用 8000 端口的进程..."
-for pid in $(netstat -ano 2>/dev/null | grep -E ":8000 " | awk '{print $5}' | sort -u); do
+# ★ 必须只匹配 LISTENING：netstat 里连着 8000 的还有 ESTABLISHED 的客户端
+#   （前端 dev server / 浏览器 / 手机热更新长连接）。不加这个过滤会把它们一起杀掉。
+echo "[1/3] 正在停止监听 8000 端口的进程..."
+for pid in $(netstat -ano 2>/dev/null | grep -E ":8000\s+.*LISTENING" | awk '{print $NF}' | sort -u); do
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
         echo "  - 停止 PID $pid"
         taskkill //F //PID "$pid" >/dev/null 2>&1 || true
@@ -32,17 +34,38 @@ done
 sleep 2
 
 # 启动后端
-echo "[3/3] 正在用 .venv312 启动后端..."
+echo "[3/4] 正在用 .venv312 启动后端..."
 if [ ! -f "$PYTHON" ]; then
     echo "[错误] 未找到 .venv312，请先运行「启动本地开发.bat」"
     read -n 1 -s -r -p "按任意键退出..."
     exit 1
 fi
 
-cmd //c start "Web3D Backend API" cmd //k "cd /d $ROOT\\backend && $PYTHON -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
+# ★ --reload 是**必需的**，不是可选优化：
+#   不带它时，新增/修改的后端代码在已运行的进程里根本不会加载 —— 表现为
+#   "接口明明写了却一直 404"，排查时极易误判成路由写错（2026-10-12 的
+#   /settings/supersplat/grab 就为此白查了很久：openapi.json 里根本没有该路由）。
+#   注意：这是**开发用**脚本；生产部署不要带 --reload。
+cmd //c start "Web3D Backend API" cmd //k "cd /d $ROOT\\backend && $PYTHON -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+# 启动是异步开新窗口，这里轮询等它真正就绪，避免"脚本说成功了、其实还在导入"
+echo ""
+echo "[4/4] 等待后端就绪..."
+OK=0
+for i in $(seq 1 30); do
+    sleep 2
+    if curl -s -m 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then OK=1; break; fi
+done
 
 echo ""
-echo "✅ 后端正在启动，新窗口会显示日志。"
-echo "   可访问 http://localhost:8000/health 验证。"
+if [ "$OK" = "1" ]; then
+    echo "✅ 后端已就绪（http://localhost:8000/health 返回 200，已启用 --reload）。"
+    echo "   改后端 .py 会自动重载，无需再跑本脚本。"
+else
+    echo "⚠ 60 秒内未探到 /health。请查看新窗口的日志："
+    echo "   · 端口被别的进程占了（换 --port）"
+    echo "   · 依赖缺失 / 导入报错（最常见）"
+    echo "   自查：curl http://127.0.0.1:8000/health"
+fi
 echo ""
 read -n 1 -s -r -p "按任意键退出..."

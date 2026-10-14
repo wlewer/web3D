@@ -51,6 +51,14 @@ const modelService = {
   },
 
   /**
+   * 获取降采样点云预览数据（无认证）
+   * 用于 viewer-native 兼容模式：web-view 主链路不可用时的 WebGL1 点云兜底。
+   */
+  getPreview(modelId) {
+    return http.get(`/models/${modelId}/preview`, {}, { skipErrorToast: true });
+  },
+
+  /**
    * 获取轻量级查看器URL
    * 后端自动降采样 400MB PLY → ~2MB，然后返回 SuperSplat viewer URL
    */

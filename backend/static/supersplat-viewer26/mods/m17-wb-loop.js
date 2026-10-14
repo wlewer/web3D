@@ -88,10 +88,15 @@
     var forced = 0;   // 累计强制帧数（排障）
     function loop() {
         try {
-            var app = getApp();
-            if (app && !fourLayerDone()) {
-                app.renderNextFrame = true;
-                forced++;
+            // ★ 2026-10-13 octree(LOD) 路线：无四层时间轴（m13~m15 已守卫直通），done 永远
+            //   不会为真 ⇒ 不强制出帧，归还引擎按需渲染（瓦片加载/相机变化自带 frame:request）。
+            //   注意只跳过强制、不跳过 rAF 重排（return 会杀死循环，同页切模型后无法恢复）。
+            if (window.__wbOctreeRouteActive !== true) {
+                var app = getApp();
+                if (app && !fourLayerDone()) {
+                    app.renderNextFrame = true;
+                    forced++;
+                }
             }
         } catch (e) { /* 任何异常都不中断循环、不冒泡 */ }
         requestAnimationFrame(loop);

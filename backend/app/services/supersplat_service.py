@@ -16,6 +16,7 @@ import subprocess
 import time
 import urllib.request
 import urllib.error
+import requests
 from pathlib import Path
 from typing import Optional
 
@@ -40,9 +41,37 @@ CDN_HEADERS = {
     "Origin": "https://superspl.at",
 }
 
+# ====== 知天下 (explorerglobal) 平台（2026-10-12 多平台下载）======
+#   数据来自 model-api.explorerglobal.cn（公开详情接口免登录），文件托管在阿里云 OSS
+#   modelres.explorerglobal.cn，每个文件是带 auth_key 的签名 URL（会过期，故下载时再取）。
+#   知天下用 SuperSplat 生态：模型提供 .sog（单文件流式，本引擎原生支持）与
+#   playcanvas_lod（LOD 八叉树，瓦片为逐对象签名、公开 API 不下发逐瓦片签名 ⇒ 暂不可用）。
+#   主路径 = 下载 .sog 单文件，无需 splat-transform 转换，落盘即入库 format='sog'。
+EG_API_BASE = "https://model-api.explorerglobal.cn"      # 公开详情 API
+EG_FILE_HOST = "https://modelres.explorerglobal.cn"      # .sog / LOD 文件 OSS 域名
+EG_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Accept": "application/json, */*",
+}
+
 # 下载重试配置
 MAX_RETRIES = 3
 RETRY_BACKOFF_BASE = 2  # 秒
+# ★ 分片并行下载并发度（2026-10-12）：逐个串行 ~4s/片 × 72 片 ≈ 5 分钟太慢；
+#   有界并发 6 既大幅提速又不打爆 CDN（默认线程池 min(32, cpu+4) ≥ 20，多任务并行也够）。
+DOWNLOAD_CONCURRENCY = 6
+
+# ★ Keep-Alive 连接池（2026-10-12 下载提速）：urllib 每个文件都要新建 TCP+TLS 握手
+#  （约 1-2s/文件的纯开销，56 个分片就白耗 1-2 分钟）；换 requests.Session 连接复用，
+#  同一 CDN 主机的连接跨文件复用；配合分片 4 路并发，整体速度提升 4~8 倍。
+#  requests 与 urllib 一样遵循环境代理设置（http_proxy/https_proxy）。
+_http_session = requests.Session()
+from requests.adapters import HTTPAdapter as _HTTPAdapter
+
+_adapter = _HTTPAdapter(pool_connections=8, pool_maxsize=8)
+_http_session.mount("https://", _adapter)
+_http_session.mount("http://", _adapter)
+_http_session.headers.update(CDN_HEADERS)
 
 # 模型输出根目录 -> 项目根/models/supersplat
 # 统一走 model_path.get_project_root()（禁止再手写层数）。
@@ -56,23 +85,62 @@ OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
 # ====== 工具函数 ======
 
 
-def _pick_cdn(model_id: str, version: int) -> str:
-    """探测可用的 CDN，返回第一个能连通的基础 URL"""
+def _pick_cdn(model_id: str, version: int) -> tuple[str, int]:
+    """探测可用的 CDN 与版本，返回 (cdn_base_url, actual_version)。
+    ★ 2026-10-12: 探测对象兼容 meta.json（标准流式）与 lod-meta.json（LOD 八叉树流式），
+      否则 LOD 模型会被误判为"所有 CDN 不可用"。
+    ★ 2026-10-14: SuperSplat 新模型只托管在 /v2/（如 3d37bda9），旧模型在 /v1/。
+      优先使用调用方传入 version；失败则自动回退 2→1→3，避免前台传默认值 1 时误报 403。"""
+    versions_to_try = [version] + [v for v in (2, 1, 3) if v != version]
     for cdn in CDN_MIRRORS:
-        url = f"{cdn}/{model_id}/v{version}/meta.json"
-        try:
-            req = urllib.request.Request(url, headers=CDN_HEADERS)
-            # 检查实际 HTTP 状态码（非 2xx 视为不可用）
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                if resp.status == 200:
-                    return cdn
-        except urllib.error.HTTPError as e:
-            logger.warning(f"CDN {cdn} 返回 {e.code} 不可用，尝试下一个...")
-            continue
-        except Exception:
-            continue
+        for ver in versions_to_try:
+            for fname in ("meta.json", "lod-meta.json"):
+                url = f"{cdn}/{model_id}/v{ver}/{fname}"
+                try:
+                    req = urllib.request.Request(url, headers=CDN_HEADERS)
+                    # 检查实际 HTTP 状态码（非 2xx 视为不可用）
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        if resp.status == 200:
+                            return cdn, ver
+                except urllib.error.HTTPError as e:
+                    logger.warning(f"CDN {cdn} v{ver} 探测 {fname} 返回 {e.code}，尝试下一个...")
+                    continue
+                except Exception:
+                    continue
     logger.warning(f"所有 CDN 均不可用，返回默认 {CDN_MIRRORS[0]}（下载将失败）")
-    return CDN_MIRRORS[0]
+    return CDN_MIRRORS[0], version
+
+
+def _read_json_url(url: str, timeout: int = 60) -> tuple[Optional[dict], Optional[int], str]:
+    """拉取 URL 内容并解析 JSON。
+    ★ CDN 对 .json 可能带 Content-Encoding: gzip 存储（实测 lod-meta.json 如此），
+    urllib 不会自动解压 → 必须按魔数 1f8b 识别后自行 gunzip。
+    返回 (data, http_code, err)：成功时 data=dict、http_code=None。"""
+    import gzip as _gzip
+    try:
+        req = urllib.request.Request(url, headers=CDN_HEADERS)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        if data[:2] == b"\x1f\x8b":
+            data = _gzip.decompress(data)
+        return json.loads(data.decode("utf-8")), None, ""
+    except urllib.error.HTTPError as e:
+        return None, e.code, f"HTTP {e.code}"
+    except Exception as e:
+        return None, None, str(e)[:120]
+
+
+def _fetch_root_meta(model_id: str, version: int, cdn: str) -> tuple[Optional[dict], Optional[str]]:
+    """下载根元数据，双格式回退：先 meta.json（标准流式），失败再试 lod-meta.json（LOD 八叉树流式）。
+    返回 (meta, kind)，kind ∈ 'standard' | 'lod'；两者皆不可得返回 (None, None)。
+    注意：CloudFront/S3 禁 list 时对不存在的对象返回 403（≠404），故 403 ≈ 对象不存在。"""
+    for fname, kind in (("meta.json", "standard"), ("lod-meta.json", "lod")):
+        url = build_url(model_id, version, fname, cdn)
+        meta, code, err = _read_json_url(url)
+        if meta is not None:
+            return meta, kind
+        logger.info(f"{model_id}: {fname} 不可得 ({err})，尝试下一种格式...")
+    return None, None
 
 
 def build_url(model_id: str, version: int, filename: str, cdn: Optional[str] = None) -> str:
@@ -81,30 +149,39 @@ def build_url(model_id: str, version: int, filename: str, cdn: Optional[str] = N
 
 
 def download_file(url: str, dest: Path, retries: int = MAX_RETRIES) -> tuple[bool, str]:
-    """下载单个文件（带重试），返回 (成功, 大小/错误信息)"""
+    """下载单个文件（带重试、Keep-Alive 连接复用），返回 (成功, 大小/错误信息)"""
     last_error = ""
     for attempt in range(1, retries + 1):
         try:
-            req = urllib.request.Request(url, headers=CDN_HEADERS)
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                data = resp.read()
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            size_mb = len(data) / (1024 * 1024)
-            if attempt > 1:
-                logger.info(f"{dest.name} 第 {attempt} 次重试成功")
-            return True, f"{size_mb:.2f}MB"
-        except urllib.error.HTTPError as e:
-            code = e.code
-            if code == 403:
-                last_error = "HTTP 403 — 模型不存在或CDN禁止访问，请确认模型ID正确且公开"
-            elif code == 404:
-                last_error = "HTTP 404 — 模型文件不存在"
-            else:
-                last_error = f"HTTP {code}"
-            if code in (403, 404):
+            resp = _http_session.get(url, timeout=(10, 300))
+            if resp.status_code in (403, 404):
+                last_error = (
+                    "HTTP 403 — 模型不存在或CDN禁止访问，请确认模型ID正确且公开"
+                    if resp.status_code == 403
+                    else "HTTP 404 — 模型文件不存在"
+                )
                 break  # 404/403 不重试
-        except Exception as e:
+            if resp.status_code >= 400:
+                last_error = f"HTTP {resp.status_code}"
+            else:
+                data = resp.content
+                # ★ .json 可能以 gzip Content-Encoding 传输（requests 通常已自动解压，此处按魔数兜底）
+                if url.endswith(".json") and data[:2] == b"\x1f\x8b":
+                    import gzip as _gzip
+                    try:
+                        data = _gzip.decompress(data)
+                    except OSError:
+                        pass  # 解压失败按原始字节落盘，由下游报错
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                # ★ 原子写：先写 .part 再 rename，进程中断也不会留下"半截文件"被断点续传误判为已完成
+                part = dest.with_suffix(dest.suffix + ".part")
+                part.write_bytes(data)
+                part.replace(dest)
+                size_mb = len(data) / (1024 * 1024)
+                if attempt > 1:
+                    logger.info(f"{dest.name} 第 {attempt} 次重试成功")
+                return True, f"{size_mb:.2f}MB"
+        except requests.exceptions.RequestException as e:
             last_error = str(e)[:100]
 
         if attempt < retries:
@@ -233,11 +310,13 @@ async def create_task(
     model_id: str,
     version: int = 1,
     title: Optional[str] = None,
+    platform: str = "supersplat",
 ) -> SuperSplatTask:
     task = SuperSplatTask(
         model_id=model_id,
         version=version,
         title=title,
+        platform=platform,
         status="pending",
         progress=0,
         message="等待下载...",
@@ -251,7 +330,37 @@ async def create_task(
 # ====== 下载流程 ======
 
 
+# ★★★ 下载串行队列（2026-10-12，用户要求"排队一个个来"）：同一时间只允许一个下载任务执行，
+#  后提交的任务标记 pending + 排队提示，前序完成后自动开始；避免多任务并发抢占带宽与磁盘 IO。
+_download_lock = asyncio.Lock()
+_queue_ahead = 0
+
+
 async def execute_download(db: AsyncSession, task_id: str):
+    """下载串行队列入口：排队等待 → 轮到后执行 _execute_download_impl"""
+    global _queue_ahead
+    from app.database import async_session_maker
+
+    if _download_lock.locked():
+        _queue_ahead += 1
+        try:
+            pos = _queue_ahead
+            async with async_session_maker() as s:
+                t = await s.get(SuperSplatTask, task_id)
+                if t and t.status in ("pending", "downloading"):
+                    t.status = "pending"
+                    t.message = f"排队等待中（第 {pos} 位），前一任务完成后自动开始"
+                    await s.commit()
+        finally:
+            _queue_ahead -= 1
+    await _download_lock.acquire()
+    try:
+        await _execute_download_impl(db, task_id)
+    finally:
+        _download_lock.release()
+
+
+async def _execute_download_impl(db: AsyncSession, task_id: str):
     """执行下载和转换流程"""
     from app.database import async_session_maker
 
@@ -260,61 +369,135 @@ async def execute_download(db: AsyncSession, task_id: str):
         if not task:
             return
 
+        # ★ 平台分流（2026-10-12 多平台下载）：知天下走独立逻辑（SOG 单文件，
+        #   无需 LOD 瓦片展开、无需 splat-transform 转换）；其余（默认 supersplat）
+        #   全部走下方既有逻辑，保持原行为零改动。
+        if task.platform == "explorerglobal":
+            await _execute_download_explorerglobal(session, task)
+            return
+
         try:
             model_dir = OUTPUT_ROOT / task.model_id
             model_dir.mkdir(parents=True, exist_ok=True)
 
             # --- 阶段0: 前置检查 ---
             await _update(session, task, "downloading", 2, "环境检查...")
-            tool_ok, tool_msg = check_splat_transform()
+            tool_ok, tool_msg = await asyncio.to_thread(check_splat_transform)
             if not tool_ok:
                 logger.warning(f"splat-transform 不可用: {tool_msg}")
                 # 不阻断流程，继续下载（用户可以手动转换）
 
-            # --- 阶段1: 选择CDN并下载 meta.json ---
+            # --- 阶段1: 选择CDN并下载根元数据（双格式回退：meta.json / lod-meta.json） ---
             await _update(session, task, "downloading", 5, "探测 CDN...")
-            cdn = _pick_cdn(task.model_id, task.version)
+            # ★ 同步网络调用全部移入线程池：urlopen 阻塞期间不能冻结事件循环（否则所有 API 一起卡死）
+            # ★ 探测加 45s 硬超时：某镜像 TCP/DNS 黑洞时串行探测可能无限挂起（曾出现卡在"探测 CDN"十几分钟）
+            try:
+                cdn, actual_version = await asyncio.wait_for(
+                    asyncio.to_thread(_pick_cdn, task.model_id, task.version), timeout=45
+                )
+                if actual_version != task.version:
+                    logger.info(f"模型 {task.model_id} 版本自动修正: {task.version} -> {actual_version}")
+                    task.version = actual_version
+                    await session.commit()
+            except Exception as e:
+                logger.warning(f"CDN 探测超时/异常({e})，回退默认镜像 {CDN_MIRRORS[0]}")
+                cdn = CDN_MIRRORS[0]
 
-            meta_url = build_url(task.model_id, task.version, "meta.json", cdn)
-            meta_path = model_dir / "meta.json"
-            success, msg = download_file(meta_url, meta_path)
-            if not success:
-                await _update(session, task, "failed", 0, f"下载 meta.json 失败: {msg}")
+            meta, meta_kind = await asyncio.to_thread(
+                _fetch_root_meta, task.model_id, task.version, cdn
+            )
+            if meta is None:
+                await _update(session, task, "failed", 0,
+                              "下载元数据失败: meta.json 与 lod-meta.json 均不可得 (HTTP 403/404) — 模型不存在、未公开或已被删除")
                 return
 
-            # 读取 meta.json
-            meta = json.loads(meta_path.read_text("utf-8"))
+            is_lod = meta_kind == "lod"
+            meta_fname = "lod-meta.json" if is_lod else "meta.json"
+            meta_path = model_dir / meta_fname
+            meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
             gaussian_count = meta.get("count", 0)
-            task.meta_json = meta
+            # LOD 的 tree 结构可能很大，入库前剔除
+            task.meta_json = ({k: v for k, v in meta.items() if k != "tree"} if is_lod else meta)
             task.gaussian_count = gaussian_count
             await session.commit()
 
+            lod_tag = f" | LOD {meta.get('lodLevels', '?')} 级" if is_lod else ""
             await _update(session, task, "downloading", 10,
-                          f"模型 {task.model_id}: {gaussian_count:,} 个高斯点")
+                          f"模型 {task.model_id}: {gaussian_count:,} 个高斯点{lod_tag}")
 
             # --- 阶段2: 动态下载分片文件 ---
-            file_list = _infer_files_from_meta(meta)
+            if is_lod:
+                # ★ LOD 八叉树格式：filenames 是「瓦片目录/meta.json」列表，
+                #   每个瓦片内部又是标准 webp 分片结构（means/quats/scales/sh0/...）。
+                #   展开为扁平文件清单（保留 瓦片/ 前缀，splat-transform 按相对路径读取）。
+                file_list: list[str] = []
+                for tm in meta.get("filenames", []):
+                    if not (isinstance(tm, str) and tm.endswith("meta.json")):
+                        file_list.append(tm)
+                        continue
+                    file_list.append(tm)
+                    tdir = tm.rsplit("/", 1)[0] if "/" in tm else ""
+                    turl = build_url(task.model_id, task.version, tm, cdn)
+                    tmeta, _, _ = await asyncio.to_thread(_read_json_url, turl)
+                    if tmeta:
+                        for chunk in _infer_files_from_meta(tmeta):
+                            rel = f"{tdir}/{chunk}" if tdir else chunk
+                            if rel not in file_list:
+                                file_list.append(rel)
+                    else:
+                        logger.warning(f"瓦片元数据 {tm} 获取失败，仅下载该 meta 文件本身")
+            else:
+                file_list = _infer_files_from_meta(meta)
+
             total_files = len(file_list)
             downloaded_ok = 0
             total_size_mb = 0.0
 
-            for i, fname in enumerate(file_list):
-                progress_base = 10 + int((i / max(total_files, 1)) * 40)
-                await _update(session, task, "downloading", progress_base,
-                              f"下载 {fname} ({i+1}/{total_files})...")
+            # ★ 有界并行下载（2026-10-12 提速）：默认线程池 min(32, cpu+4)≈20，并发 6 安全；
+            #   AsyncSession 不支持并发使用 ⇒ 计数器与 _update（含 commit）必须全部在锁内串行，
+            #   锁外并发 commit 会撞 SQLAlchemy 会话并发使用错误（轻则报错、重则静默损坏事务）。
+            _sem = asyncio.Semaphore(DOWNLOAD_CONCURRENCY)
+            _progress_lock = asyncio.Lock()
+            _done = 0
 
-                url = build_url(task.model_id, task.version, fname, cdn)
+            async def _dl_one(fname: str):
+                nonlocal _done, downloaded_ok, total_size_mb
                 dest = model_dir / fname
-                ok, msg = download_file(url, dest)
+                try:
+                    # 断点续传：文件已存在（原子写保证完整性）⇒ 跳过，中断重下无需从头再来
+                    if dest.exists() and dest.stat().st_size > 0:
+                        async with _progress_lock:
+                            downloaded_ok += 1
+                            _done += 1
+                            total_size_mb += dest.stat().st_size / (1024 * 1024)
+                            progress_base = 10 + int((_done / max(total_files, 1)) * 40)
+                            await _update(session, task, "downloading", progress_base,
+                                          f"下载分片 {_done}/{total_files}（并发 {DOWNLOAD_CONCURRENCY}）...")
+                        return
+                    url = build_url(task.model_id, task.version, fname, cdn)
+                    # 信号量只圈住实际网络下载；线程池跑同步 urlopen，不阻塞事件循环
+                    async with _sem:
+                        ok, msg = await asyncio.to_thread(download_file, url, dest)
+                    async with _progress_lock:
+                        _done += 1
+                        if ok:
+                            downloaded_ok += 1
+                            try:
+                                total_size_mb += float(msg.replace("MB", ""))
+                            except ValueError:
+                                pass
+                        else:
+                            logger.warning(f"分片 {fname} 下载失败: {msg}")
+                        progress_base = 10 + int((_done / max(total_files, 1)) * 40)
+                        await _update(session, task, "downloading", progress_base,
+                                      f"下载分片 {_done}/{total_files}（并发 {DOWNLOAD_CONCURRENCY}）...")
+                except Exception as e:  # 单文件异常不拖垮整体
+                    async with _progress_lock:
+                        _done += 1
+                    logger.warning(f"分片 {fname} 下载异常: {e}")
 
-                if ok:
-                    downloaded_ok += 1
-                    try:
-                        total_size_mb += float(msg.replace("MB", ""))
-                    except ValueError:
-                        pass
-                else:
-                    logger.warning(f"分片 {fname} 下载失败: {msg}")
+            await asyncio.gather(*[_dl_one(f) for f in file_list])
 
             # 计算总大小（包括 meta.json）
             meta_size = meta_path.stat().st_size / (1024 * 1024) if meta_path.exists() else 0
@@ -330,31 +513,44 @@ async def execute_download(db: AsyncSession, task_id: str):
                               f"所有分片下载失败 ({total_files} 个文件)，CDN={cdn}")
                 return
 
-            # --- 转换前清理 meta.json：移除不存在的文件引用 ---
+            # --- 转换前清理元数据：移除不存在的文件引用（shN 404 容错） ---
             try:
                 meta_modified = False
-                def _clean_files_ref(obj, path=""):
+                def _clean_files_ref(obj, base: Path, path=""):
                     nonlocal meta_modified
                     if isinstance(obj, dict):
                         if "files" in obj and isinstance(obj["files"], list):
-                            valid = [f for f in obj["files"] if (model_dir / f).exists()]
+                            valid = [f for f in obj["files"] if (base / f).exists()]
                             if len(valid) != len(obj["files"]):
                                 removed = len(obj["files"]) - len(valid)
                                 logger.warning(f"清理 {path}files: 移除 {removed} 个不存在的文件")
                                 meta_modified = True
                             obj["files"] = valid
                         for k, v in obj.items():
-                            _clean_files_ref(v, f"{path}{k}.")
+                            _clean_files_ref(v, base, f"{path}{k}.")
                     elif isinstance(obj, list):
                         for i, v in enumerate(obj):
-                            _clean_files_ref(v, f"{path}[{i}].")
-                _clean_files_ref(meta, "")
+                            _clean_files_ref(v, base, f"{path}[{i}].")
+                _clean_files_ref(meta, model_dir, "")
                 if meta_modified:
-                    meta_path.write_text(json.dumps(meta, indent=2))
-                    logger.info("meta.json 已清理不存在的文件引用")
-                    meta = json.loads(meta_path.read_text("utf-8"))
+                    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                    logger.info(f"{meta_fname} 已清理不存在的文件引用")
+                # ★ LOD：瓦片 meta.json 各自持有 files 引用（相对瓦片目录），逐瓦片清理
+                if is_lod:
+                    for tm in meta.get("filenames", []):
+                        if not (isinstance(tm, str) and tm.endswith("meta.json")):
+                            continue
+                        tp = model_dir / tm
+                        if not tp.exists():
+                            continue
+                        tile_modified = False
+                        tmeta = json.loads(tp.read_text("utf-8"))
+                        _clean_files_ref(tmeta, tp.parent, f"{tm}:")
+                        if tile_modified:
+                            tp.write_text(json.dumps(tmeta, indent=2), encoding="utf-8")
+                            logger.info(f"瓦片 {tm} 已清理不存在的文件引用")
             except Exception as meta_e:
-                logger.warning(f"清理 meta.json 时出错（不影响流程）: {meta_e}")
+                logger.warning(f"清理元数据时出错（不影响流程）: {meta_e}")
 
             # --- 下载完成，标记为已下载（等待用户手动转换） ---
             await _update(session, task, "downloaded", 100,
@@ -374,6 +570,184 @@ async def execute_download(db: AsyncSession, task_id: str):
             task.message = str(e)[:500]
             task.error_detail = str(e)
             await session.commit()
+
+
+# ====== 知天下 (explorerglobal) 下载逻辑（2026-10-12 多平台下载）======
+#   与 SuperSplat 路径完全隔离：仅下载 .sog 单文件（本引擎原生 SOG 格式），
+#   不做 LOD 展开、不做 splat-transform 转换。复用本模块的 _update 进度上报与
+#   OUTPUT_ROOT 输出约定，不动既有 SuperSplat 任何代码路径。
+
+def eg_fetch_detail(model_id: str) -> Optional[dict]:
+    """拉取知天下公开模型详情（data 段）。失败返回 None。
+
+    返回 dict 含 name / ready_files[]（kind/status/url）/ splat_size 等。
+    签名 URL 由这里实时获取，避免提交时存死导致 auth_key 过期后下载失败。"""
+    import json as _json
+    import urllib.request as _ur
+    import urllib.error as _ue
+    url = f"{EG_API_BASE}/api/public/models/{model_id}"
+    try:
+        req = _ur.Request(url, headers=EG_HEADERS)
+        with _ur.urlopen(req, timeout=20) as resp:
+            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+        if data.get("succ") and data.get("data"):
+            return data["data"]
+        logger.warning(f"知天下详情接口返回异常: {model_id} -> {data}")
+        return None
+    except _ue.HTTPError as e:
+        logger.warning(f"知天下详情接口 HTTP {e.code}: {model_id}")
+        return None
+    except Exception as e:
+        logger.warning(f"知天下详情接口不可达: {model_id} -> {e}")
+        return None
+
+
+def eg_pick_sog(detail: dict) -> Optional[dict]:
+    """从详情里挑选可下载的 SOG 文件（单文件流式，本引擎原生）。
+
+    ready_files[] 中 kind=='sog' 且 status=='done' 且带 url 即命中；
+    兜底：顶层 data.url 以 .sog 结尾也接受。"""
+    ready = detail.get("ready_files") or []
+    for rf in ready:
+        if (
+            rf.get("kind") == "sog"
+            and rf.get("status") == "done"
+            and rf.get("url")
+        ):
+            return rf
+    top = detail.get("url")
+    if isinstance(top, str) and top.endswith(".sog"):
+        return {"url": top, "kind": "sog", "status": "done"}
+    return None
+
+
+def eg_build_preview(detail: dict, model_id: str, resolved_from: Optional[str] = None) -> dict:
+    """把知天下详情转成与 SuperSplat preview 同构的预览字典。"""
+    ready = detail.get("ready_files") or []
+    kinds = sorted({rf.get("kind") for rf in ready if rf.get("kind")})
+    has_sog = any(rf.get("kind") == "sog" and rf.get("status") == "done" for rf in ready)
+    has_lod = any(
+        (rf.get("kind") in ("playcanvas_lod", "lod")) and rf.get("status") == "done"
+        for rf in ready
+    )
+    format_kind = "sog" if has_sog else ("lod" if has_lod else None)
+    title = detail.get("name") or model_id
+    # 高斯点数详情接口不直接给；以 splat_size(MB) 粗略提示，前端「预估大小」可复用
+    splat_size = detail.get("splat_size") or 0
+    return {
+        "success": True,
+        "model_id": model_id,
+        "version": 1,
+        "platform": "explorerglobal",
+        "title": title,
+        "format_kind": format_kind,
+        "gaussian_count": None,
+        "generator": "知天下 AI",
+        "bounds": {},
+        "preview_url": detail.get("cover_image") or detail.get("cover_video") or "",
+        "formats": kinds,
+        "splat_size_mb": splat_size,
+        "resolved_from": resolved_from,
+        "cdn": EG_FILE_HOST,
+    }
+
+
+def _eg_download_file(url: str, dest: Path, task=None) -> tuple[bool, str]:
+    """下载知天下 .sog（带重试 + 原子写 + Range 断点续传）。
+
+    与 SuperSplat download_file 区分：用 EG_HEADERS（无 superspl.at Referer），
+    且支持 Range 续传（签名 URL 过期风险下，中断重下不必从头）。落盘到 .part 再 replace。"""
+    import shutil as _sh
+    import urllib.request as _ur
+    import urllib.error as _ue
+    last_error = ""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            headers = dict(EG_HEADERS)
+            # 断点续传：已有 .part 则带 Range 从断点接着下（OSS 不支持 Range 时回退整文件）
+            start = part.stat().st_size if part.exists() else 0
+            if start > 0:
+                headers["Range"] = f"bytes={start}-"
+            req = _ur.Request(url, headers=headers)
+            with _ur.urlopen(req, timeout=300) as resp:
+                mode = "ab" if resp.status == 206 else "wb"
+                with open(part, mode) as f:
+                    _sh.copyfileobj(resp, f, length=1024 * 1024)
+            part.replace(dest)
+            size_mb = dest.stat().st_size / (1024 * 1024)
+            if attempt > 1:
+                logger.info(f"{dest.name} 第 {attempt} 次重试成功")
+            return True, f"{size_mb:.2f}MB"
+        except _ue.HTTPError as e:
+            if e.code in (403, 404):
+                last_error = (
+                    "HTTP 403 — 签名 URL 已过期或文件不存在（请重试，将重新获取最新签名）"
+                    if e.code == 403 else "HTTP 404 — 文件不存在"
+                )
+                break
+            last_error = f"HTTP {e.code}"
+        except Exception as e:
+            last_error = str(e)[:100]
+        if attempt < MAX_RETRIES:
+            delay = RETRY_BACKOFF_BASE ** attempt
+            logger.warning(f"{dest.name} 知天下下载失败 ({last_error})，{delay}s 后重试 ({attempt}/{MAX_RETRIES})")
+            time.sleep(delay)
+    return False, last_error
+
+
+async def _execute_download_explorerglobal(db: AsyncSession, task: "SuperSplatTask"):
+    """知天下平台下载：实时取签名 URL → 下载 .sog 单文件 → 完成（无 PLY 转换）。"""
+    model_dir = OUTPUT_ROOT / task.model_id
+    model_dir.mkdir(parents=True, exist_ok=True)
+    dest = model_dir / "model.sog"
+
+    # 幂等：已下载完成则跳过（断点续传等价）
+    if dest.exists() and dest.stat().st_size > 0:
+        size_mb = dest.stat().st_size / (1024 * 1024)
+        task.compressed_size = round(size_mb, 2)
+        task.output_dir = str(model_dir)
+        task.cdn_used = EG_FILE_HOST
+        task.gaussian_count = None
+        await db.commit()
+        await _update(db, task, "completed", 100,
+                      f"已完成(知天下 SOG，跳过重复下载): {task.model_id} | {size_mb:.1f}MB")
+        return
+
+    # 阶段1：实时获取详情 + 签名 URL（auth_key 会过期，必须执行时取）
+    await _update(db, task, "downloading", 5, "获取知天下模型详情...")
+    detail = await asyncio.to_thread(eg_fetch_detail, task.model_id)
+    if detail is None:
+        await _update(db, task, "failed", 0,
+                      "获取知天下模型详情失败（API 不可达 / 模型不存在或未公开）")
+        return
+
+    sog = eg_pick_sog(detail)
+    if sog is None:
+        await _update(db, task, "failed", 0,
+                      "该知天下模型尚未生成 SOG 格式，暂不支持下载（需平台先完成 SOG 转码）")
+        return
+
+    title = detail.get("name") or task.model_id
+    splat_size = detail.get("splat_size") or 0
+    await _update(db, task, "downloading", 15,
+                  f"下载知天下 SOG: {title}（约 {splat_size:.0f}MB）")
+
+    # 阶段2：下载 .sog 单文件（带重试 + 原子写 + Range 续传）
+    ok, msg = await asyncio.to_thread(_eg_download_file, sog["url"], dest, task)
+    if not ok:
+        await _update(db, task, "failed", 0, f"知天下 SOG 下载失败: {msg}")
+        return
+
+    size_mb = dest.stat().st_size / (1024 * 1024)
+    task.compressed_size = round(size_mb, 2)
+    task.output_dir = str(model_dir)
+    task.cdn_used = EG_FILE_HOST
+    task.gaussian_count = None
+    await db.commit()
+    await _update(db, task, "completed", 100,
+                  f"下载完成(知天下 SOG): {title} | {size_mb:.1f}MB | 可直接以 SOG 格式入库")
 
 
 async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
@@ -396,7 +770,9 @@ async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
                 await _update(session, task, "failed", 0, f"转换环境异常: {tool_msg}")
                 return {"success": False, "message": tool_msg}
 
-            meta_path = model_dir / "meta.json"
+            # ★ 双格式：LOD 模型用 lod-meta.json（splat-transform ≥3.x 原生支持），标准模型用 meta.json
+            lod_meta_path = model_dir / "lod-meta.json"
+            meta_path = lod_meta_path if lod_meta_path.exists() else model_dir / "meta.json"
             if not meta_path.exists():
                 await _update(session, task, "failed", 0, "meta.json 不存在")
                 return {"success": False, "message": "meta.json 不存在"}

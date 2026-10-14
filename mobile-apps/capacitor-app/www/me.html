@@ -37,6 +37,20 @@
       <div class="empty-box" id="emptyBox" style="display:none">还没有海报。去首页打开任意模型，点右上角「拍照」即可保存海报与镜头。</div>
     </section>
 
+    <!-- ═══ 后端连接 ═══ -->
+    <!-- ★ 入口在这里，但**配置 UI 只有一份**（制作页「后端连接」卡片）。
+         此处只显示状态 + 深链过去，避免在「我的」页再抄一份表单形成第二个事实源。 -->
+    <section class="page-section">
+      <h2>🔌 后端连接</h2>
+      <div class="setting-row">
+        <div>
+          <div class="sr-label">API 地址与 Admin Token</div>
+          <div class="sr-sub" id="connStatusLine">读取中…</div>
+        </div>
+        <a class="btn-primary sm" href="./create.html?panel=service" style="text-decoration:none">去配置</a>
+      </div>
+    </section>
+
     <!-- ═══ 主题 ═══ -->
     <section class="page-section">
       <h2>🎨 主题</h2>
@@ -129,6 +143,26 @@
         var b = e.target.closest('button'); if (b) applyTheme(b.dataset.theme);
       });
       document.querySelector('.nav-item[data-nav="me"]').classList.add('active');
+
+      // ═══ 后端连接状态（配置 UI 在制作页，这里只做状态显示 + 深链）═══
+      //   同一份知识只在一处定义：地址/Token 读写全走 AppConfig 的键，不另抄一份。
+      var connLine = document.getElementById('connStatusLine');
+      function mask(u) {
+        try {
+          var h = String(u).replace(/^https?:\/\//, '').split('/')[0];
+          return h.length <= 12 ? h : h.slice(0, 6) + '…' + h.slice(-4);
+        } catch (e) { return u; }
+      }
+      function refreshConn() {
+        if (!connLine) return;
+        var base = CFG.getApiBase ? CFG.getApiBase() : '';
+        var tok = CFG.getApiToken ? CFG.getApiToken() : '';
+        connLine.textContent = base
+          ? ('已配置 ' + mask(base) + '；Admin Token ' + (tok ? '已填写' : '未填写（转换/上传需要）'))
+          : '未配置：联网功能不可用，点「去配置」填写';
+      }
+      refreshConn();
+      if (CFG.ready) CFG.ready.then(refreshConn);   // app-config.json 是异步的，读完要再刷一次
 
       // ═══ 本地开发入口：打开「启动本地开发.bat」启动的开发环境 ═══
       var webBaseEl = document.getElementById('webBase');

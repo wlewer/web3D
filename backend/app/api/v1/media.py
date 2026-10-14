@@ -63,8 +63,16 @@ VIDEO_EXTS = (
     '.wmv', '.3gp', '.ts', '.mts', '.m2ts', '.vob', '.ogv',
     '.dv', '.gif', '.rm', '.rmvb', '.asf', '.f4v',
 )
-# ★ 抽帧输入大小上限（2026-10-01 安全加固）：与 /note-video 的 200MB 一致，防整文件读内存 OOM DoS
-MAX_EXTRACT_BYTES = 200 * 1024 * 1024
+# ★ 抽帧输入大小上限（2026-10-08 放大至 1GB）：配合下方「分块流式写盘」，
+#   内存峰值恒为单 chunk（1MB），与视频体积无关，不 reintroduce 整读内存的 OOM DoS 风险
+MAX_EXTRACT_BYTES = 1024 * 1024 * 1024
+# 分块写盘的 chunk 大小（上传与 URL 下载共用）
+EXTRACT_CHUNK_BYTES = 1024 * 1024
+
+
+def _extract_limit_msg() -> str:
+    mb = MAX_EXTRACT_BYTES // (1024 * 1024)
+    return f"视频过大（抽帧上限 {mb}MB）"
 # OpenCV VideoCapture 实际支持的格式远超此列表
 # 此列表仅用于前端文件选择器的 accept 提示和快速校验
 # 后端实际解码能力取决于系统安装的 ffmpeg/opencv 编译选项
@@ -1355,28 +1363,49 @@ async def extract_frames(
         if suffix not in VIDEO_EXTS:
             raise HTTPException(status_code=400, detail=f"不支持的视频格式：{suffix}")
         video_path = out_dir / f"input{suffix}"
-        content = await files.read()
-        if len(content) > MAX_EXTRACT_BYTES:
-            raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
-        with open(video_path, 'wb') as f:
-            f.write(content)
+        # ★ 分块流式写盘：内存峰值恒为 EXTRACT_CHUNK_BYTES，不再整文件读入内存
+        received = 0
+        try:
+            with open(video_path, 'wb') as f:
+                while True:
+                    chunk = await files.read(EXTRACT_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    if received > MAX_EXTRACT_BYTES:
+                        raise HTTPException(status_code=413, detail=_extract_limit_msg())
+                    f.write(chunk)
+        except HTTPException:
+            # 超限中止：清掉半成品文件再抛出
+            video_path.unlink(missing_ok=True)
+            raise
     elif url and url.strip():
         try:
             import httpx
             guarded = _ssrf_guard(url.strip())   # ★ 拦私网/保留地址
-            async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-                resp = await client.get(guarded)
-                resp.raise_for_status()
-                _ssrf_guard(str(resp.url))        # ★ 重定向后复查最终地址（防 302 跳内网绕过）
-                cl = resp.headers.get("content-length")
-                if cl and int(cl) > MAX_EXTRACT_BYTES:
-                    raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
-                video_path = out_dir / "input.mp4"
-                data = resp.content
-                if len(data) > MAX_EXTRACT_BYTES:
-                    raise HTTPException(status_code=413, detail="视频过大（抽帧上限 200MB）")
-                with open(video_path, 'wb') as f:
-                    f.write(data)
+            # ★ 流式下载分块写盘：内存峰值恒为 chunk，且支持大文件（读超时放宽到 600s）
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=15, read=600, write=60, pool=15),
+                follow_redirects=True,
+            ) as client:
+                async with client.stream("GET", guarded) as resp:
+                    resp.raise_for_status()
+                    _ssrf_guard(str(resp.url))        # ★ 重定向后复查最终地址（防 302 跳内网绕过）
+                    cl = resp.headers.get("content-length")
+                    if cl and int(cl) > MAX_EXTRACT_BYTES:
+                        raise HTTPException(status_code=413, detail=_extract_limit_msg())
+                    video_path = out_dir / "input.mp4"
+                    received = 0
+                    try:
+                        with open(video_path, 'wb') as f:
+                            async for chunk in resp.aiter_bytes(EXTRACT_CHUNK_BYTES):
+                                received += len(chunk)
+                                if received > MAX_EXTRACT_BYTES:
+                                    raise HTTPException(status_code=413, detail=_extract_limit_msg())
+                                f.write(chunk)
+                    except HTTPException:
+                        video_path.unlink(missing_ok=True)
+                        raise
         except HTTPException:
             raise
         except Exception as e:

@@ -9,6 +9,7 @@ Page(pageI18n.decorate({
     serverConnected: null,
     stats: {},
     showSettings: false,
+    showConnection: false,
     i18n: {}
   },
 
@@ -176,12 +177,22 @@ Page(pageI18n.decorate({
     });
   },
 
+  /**
+   * 2026-10-11：原来只把地址复制到剪贴板 —— 真机上 IP 变了没法改，等于"看得见改不了"。
+   * 改为打开连接面板（可编辑 + 测试 + 重置 + 引擎逃生开关）。
+   */
   onConnection() {
-    wx.setClipboardData({
-      data: getApp().globalData.apiBaseUrl || '未知',
-      success: () => {
-        wx.showToast({ title: 'API地址已复制', icon: 'none' });
-      }
-    });
+    this.setData({ showConnection: true });
+  },
+
+  onConnectionClose() {
+    this.setData({ showConnection: false });
+    this.loadUserState();
+  },
+
+  onApiChange(e) {
+    const appData = getApp().globalData || {};
+    appData.apiBaseUrl = (e.detail && e.detail.apiBase) || appData.apiBaseUrl;
+    this.setData({ serverConnected: appData.serverConnected });
   },
 }, 'tabBar.profile'));

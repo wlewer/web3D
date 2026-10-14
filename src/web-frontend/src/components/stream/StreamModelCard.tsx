@@ -148,12 +148,25 @@ export async function computeFrameCamera(metaUrl: string): Promise<FrameCamera |
     if (!res.ok) return null;
     const json = await res.json();
     let min: number[] | undefined, max: number[] | undefined;
+    let isLogDomain = false;
     if (json?.means?.mins && json?.means?.maxs) {
       min = json.means.mins; max = json.means.maxs;
+      // ★★ 2026-10-13「海报揭开后萎缩一团/碎屑」收口（官方 CLI 源码实锤 cli.mjs:36175）：
+      //   SOG meta.json 的 means.mins/maxs 存的是 **log 域** v=sign(x)·ln(|x|+1)
+      //   （官方 writer 编码 logTransform，引擎解码 invLog=sign(v)(exp|v|−1)）。
+      //   之前直接拿 log 域值当世界 bbox ⇒ 算出的相机距离小 ~50 倍 ⇒ 相机落在
+      //   ±245 米的真实点云**内部** ⇒ 用户看到的就是「内部碎片」= 萎缩一团/碎屑盘。
+      //   ⇒ 先 exp 展开成世界坐标再算 bbox。
+      isLogDomain = true;
     } else if (json?.tree?.bound?.min && json?.tree?.bound?.max) {
       min = json.tree.bound.min; max = json.tree.bound.max;
     }
     if (!min || !max) return null;
+    if (isLogDomain) {
+      const expand = (w: number) => Math.sign(w) * (Math.exp(Math.abs(w)) - 1);
+      min = min.map(expand);
+      max = max.map(expand);
+    }
     const center = [ (min[0]+max[0])/2, (min[1]+max[1])/2, (min[2]+max[2])/2 ];
     const he = [ (max[0]-min[0])/2, (max[1]-min[1])/2, (max[2]-min[2])/2 ];
     const halfLen = Math.hypot(he[0], he[1], he[2]);

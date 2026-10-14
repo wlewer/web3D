@@ -23,7 +23,7 @@
     opts = opts || {};
     return new Promise(function (resolve, reject) {
       var url = mediaUrl('/extract-frames');
-      if (!url) { reject(new Error('未配置后端地址：请到「后端连接设置」填写 API 地址')); return; }
+      if (!url) { reject(new Error('未配置后端地址：请到「制作 → 后端连接」填写 API 地址')); return; }
 
       var ext = (blob.type || '').indexOf('mp4') >= 0 ? 'mp4' : 'webm';
       var fd = new FormData();

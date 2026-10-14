@@ -38,7 +38,59 @@
             //   旧写法 has('webgl')?'webgl':'webgpu' 把未加参的默认情况判给了 webgpu，
             //   等于手机端每一次打开都走失效路径（详见 m19-wb-path.js 头部说明）。
             //   ⇒ 反转：显式加 ?webgpu 才走 WebGPU；默认/排查用 ?webgl 一律走 WebGL2。
-            const renderer = url.searchParams.has('webgpu') ? 'webgpu' : 'webgl';
+            //
+            // ★★ 2026-10-12 补 webgl→webgpu 的唯一例外：LOD 流式模型必须由 GPU 路线渲染。
+            //   实测（scripts/_verify-lod-mobile.mjs）：把 lod-meta.json 喂给默认 WebGL2 路径，
+            //   引擎仍会建 GSplatOctreeResource，但只能用 quad/GLSL 画 ⇒ 结果不是报错而是**残缺**：
+            //     4739 点只出 2562 点（单个最粗瓦片）、m16 只预取到 2 个节点、
+            //     m27 报 "GSPLatHybridRenderer 不可见，octree 特效不启用"，
+            //     页面**一句话都不说**，用户看到的就是"模型缺一块 / 加载完很空"。
+            //   ⇒ LOD 内容自动改用 webgpu；设备不支持时给出明确告知（见 #lodNotice）。
+            //   ⚠ 判据只认 LOD 特征文件名（与引擎 GSplatHandler._getParser() 同口径：
+            //      basename === 'lod-meta.json' 或扩展名 octree），普通模型完全不受影响。
+            const CONTENT_STR = String(contentUrl || '');
+            const CONTENT_BASE = CONTENT_STR.split('?')[0].split('/').pop() || '';
+            const IS_LOD = /^lod-meta\.json$/i.test(CONTENT_BASE) || /\.octree$/i.test(CONTENT_BASE);
+            const GPU_PRESENT = (typeof navigator !== 'undefined') && !!navigator.gpu;
+            const renderer = url.searchParams.has('webgpu')
+                ? 'webgpu'
+                : (IS_LOD && GPU_PRESENT && !url.searchParams.has('webgl') ? 'webgpu' : 'webgl');
+            // 留给后续脚本/取证读取（不要依赖注释里的名词，要运行时锚点）
+            window.__wbLodRoute = { isLod: IS_LOD, gpuPresent: GPU_PRESENT, renderer };
+
+            // 残缺渲染必须**说出来**：WebGL2 跑 LOD 不报错，只是缺一块，用户无从判断。
+            // ★ 只对 LOD 生效；普通模型永远不会看到这层提示。
+            (function ensureLodNotice() {
+                var shown = false;
+                function show(html, kind) {
+                    if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
+                    shown = true;
+                    var d = document.createElement('div');
+                    d.id = 'wbLodNotice';
+                    d.setAttribute('data-wb-lod-notice', kind);   // 取证锚（运行时行为，不是注释）
+                    d.style.cssText = 'position:fixed;left:12px;right:12px;top:64px;z-index:9998;' +
+                        'padding:12px 14px;border-radius:12px;pointer-events:none;' +
+                        'background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);' +
+                        'color:#fde68a;font-size:12px;line-height:1.6;backdrop-filter:blur(6px)';
+                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html;
+                    (document.body || document.documentElement).appendChild(d);
+                }
+                window.addEventListener('DOMContentLoaded', function () {
+                    setTimeout(function () {
+                        var r = window.__wbLodRoute;
+                        if (!r || !r.isLod) return;                 // 非 LOD：永不打扰
+                        var diag = window.__wbDiag || {};
+                        if (r.renderer === 'webgpu' && diag.isWebGPU === true) return;   // 正常走通
+                        if (!r.gpuPresent) {
+                            show('当前设备/浏览器<b>不支持 WebGPU</b>，而 LOD 流式（lod-meta.json）只有 WebGPU 渲染器能完整呈现。' +
+                                '画面可能<b>只显示局部瓦片</b>。<br/>建议在支持 WebGPU 的浏览器中打开，或改用单文件格式（.ply / .spz / .sog）。', 'no-webgpu');
+                        } else {
+                            show('已按 LOD 格式切到 WebGPU，但未能成功创建 WebGPU 设备（已回落 WebGL2），画面可能不完整。' +
+                                '<br/>请更换/升级支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'fallback');
+                        }
+                    }, 2600);
+                });
+            })();
 
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
@@ -947,6 +999,8 @@
             display: flex; flex-direction: column; justify-content: space-between; align-items: center;
             /* ★ 用 visibility 切换而非 opacity 过渡，避免淡出过程中"透底"黑屏 */
             transition: none;
+            /* ★ 小图模糊放大铺底时裁掉溢出（scale(1.25) 会超出视口） */
+            overflow: hidden;
           }
           .load-poster.hidden {
             /* ★ 瞬间隐藏（display:none），不做渐变淡出 — 渐变淡出在半透明状态会露出底层暗色引擎内容=黑屏 */
@@ -955,6 +1009,14 @@
           /* ★ 有海报图片时的容器样式 */
           .load-poster.has-image {
             background: #0a0f18;
+          }
+          /* ★ 小缩略图（<256px）不再丢弃：模糊+放大当"质感底图"铺满（2026-10-11 手机端
+             黑屏修复）。此前 <256px 直接 display:none ⇒ 回落到深色渐变页 = 用户看到的"黑屏"；
+             现在模糊后作为背景反而有电影感，且与::before 渐变暗角天然融合。 */
+          .load-poster #loadPosterImg.thumb-sm {
+            filter: blur(28px) saturate(1.25) brightness(0.78);
+            transform: scale(1.25);
+            transform-origin: center center;
           }
           /* ★ 海报底部渐变暗角 + 加载信息叠加层 */
           .load-poster::before {
@@ -1225,10 +1287,22 @@
           var _MIN_POSTER_SHOW = 1500;   // ★ 最短显示时间(ms)：即使模型已就绪也至少展示1.5s，让用户看清海报/模型名
           var _hideScheduled = false;    // 是否已调度了延迟隐藏（防止重复调度）
 
-          // ★ 进度条百分比文字更新
-          function updateProgressPct(pct) {
+          // ★ 2026-10-11 真实下载进度：由 custom-patches.js 的 fetch 缓存层上报（流式读取）。
+          //   { url, loaded, total }；total=0 表示流不可用（老 WebView），loaded>0 表示下完。
+          var _wbLastDl = { url: '', loaded: 0, total: 0 };
+          window.__wbDlProgress = function (u, loaded, total) {
+            // 只认当前页 content 参数对应的模型请求，避免缓存预热/别的资源串台
+            var want = new URL(location.href).searchParams.get('content') || '';
+            if (want && String(u).indexOf(want.split('/').pop()) < 0) return;
+            _wbLastDl = { url: String(u), loaded: loaded, total: total };
+          };
+
+          // ★ 进度条百分比文字更新（note 可选：覆盖状态行为更具体的阶段文案）
+          function updateProgressPct(pct, note) {
             var pctEl = document.getElementById('loadPosterPct');
             if (pctEl) pctEl.textContent = (pct > 0 && pct < 100) ? pct + '%' : '';
+            var stEl = document.getElementById('loadPosterStatus');
+            if (stEl && note) stEl.textContent = note;   // 如「已下载 3.2 / 25.0 MB」
           }
 
           function showLoadPoster() {
@@ -1294,8 +1368,15 @@
                   //   只会糊成一块色斑。⇒ 小图不显示，回落到深色渐变 + 模型名 + 进度条。
                   //   真海报（用户拍照保存 / 后端高清缩略图）尺寸大，不受影响。
                   posterImg.onload = function() {
-                    if (this.naturalWidth && this.naturalWidth < 256) { this.style.display = 'none'; return; }
+                    // ★ 2026-10-11 修订：小图不再丢弃。此前 <256px 直接隐藏 ⇒ 只剩深色渐变页
+                    //   （用户反馈的"黑屏"）；改为模糊放大铺底，任何有缩略图的模型都能出质感封面。
+                    if (this.naturalWidth && this.naturalWidth < 256) {
+                      this.classList.add('thumb-sm');
+                    } else {
+                      this.classList.remove('thumb-sm');
+                    }
                     this.style.display = 'block';
+                    if (posterEl) posterEl.classList.add('has-image');
                   };
                   posterImg.src = posterSrc;
                 }
@@ -1316,6 +1397,31 @@
               var pct = 0;
               var phase = 1; // 1=快启 2=爬升 3=缓进 4=蠕动
               _posterProgressTimer = setInterval(function () {
+                // ★ 2026-10-11 真实下载进度接管：custom-patches 的 fetch 缓存层流式上报
+                //   __wbDlProgress(url, loaded, total)。有真实数据时直接显示真实百分比，
+                //   假动画只在拿不到 content-length 的兜底场景才可见。
+                //   （此前假动画是"46% 卡很久"观感的根源——它根本不是下载进度。）
+                var dl = _wbLastDl;
+                if (dl && dl.total > 0) {
+                  pct = Math.max(pct, Math.min(99, dl.loaded / dl.total * 100));
+                  var roundedPct = Math.round(pct);
+                  if (progressBar) progressBar.style.width = roundedPct + '%';
+                  // 下载已完成 ⇒ 剩下的是解析/初始化，文案要跟上（否则 25MB 秒下完时
+                  // 用户盯着「已下载 25.0 / 25.0 MB」卡半分钟，像死了）
+                  var dlDone = dl.loaded >= dl.total;
+                  updateProgressPct(roundedPct, dlDone ? '正在初始化渲染…'
+                    : '已下载 ' + (dl.loaded / 1048576).toFixed(1) + ' / ' + (dl.total / 1048576).toFixed(1) + ' MB');
+                  return;
+                }
+                if (dl && dl.total === 0 && dl.loaded > 0) {
+                  // 流不可用但下载已结束 ⇒ 显示"初始化渲染"阶段文案
+                  if (pct > 93) {
+                    var rp = Math.round(pct);
+                    updateProgressPct(rp, '正在初始化渲染…');
+                    if (progressBar) progressBar.style.width = rp + '%';
+                    return;
+                  }
+                }
                 switch (phase) {
                   case 1: pct += Math.random() * 6 + 3; break;  // 0→30%: 每120ms +3~9%
                   case 2: pct += Math.random() * 3 + 1; break;  // 30→70%: 每120ms +1~4%
@@ -1328,7 +1434,7 @@
                 if (pct >= 88 && phase === 3) phase = 4;
                 var roundedPct = Math.round(pct);
                 if (progressBar) progressBar.style.width = roundedPct + '%';
-                updateProgressPct(roundedPct);
+                updateProgressPct(roundedPct, dl && dl.loaded > 0 ? '正在初始化渲染…' : '');
               }, 120);
 
             } catch (e) { console.warn('[showLoadPoster]', e); }
@@ -1847,6 +1953,15 @@
             var target = e.target;
             if (!target || target === window) return; // 只处理元素资源错误，忽略 JS 运行时错误
             var src = (target.src || '').toLowerCase();
+            // ★ 2026-10-11 修复「模型资源加载失败」假警报（华为端黑屏的来源之一）：
+            //   页面 URL 本身是 viewer.html?content=/models/xxx.spz —— 以 .spz 结尾！
+            //   favicon（LINK 元素）等请求失败时 error 事件的 target.src = 页面 URL
+            //   ⇒ 被下面的后缀正则误判成"模型文件加载失败" ⇒ 直接弹失败遮罩。
+            //   取证实锤：headless + 真机（画廊跳转必然带 ?content=…spz）都会命中。
+            //   ⇒ 两道排除：① LINK 元素（favicon/预加载）不是模型载体；
+            //              ② src 是页面自身（含 ?content= 或 viewer.html）必非模型文件。
+            if (target.tagName === 'LINK') return;
+            if (src.indexOf('?content=') >= 0 || src.indexOf('viewer.html') >= 0) return;
             // ★ 精确匹配：只认核心模型数据文件扩展名
             //   不再用 indexOf('content')/indexOf('model') 模糊匹配（曾导致 webp 分片格式误报）
             var isModelFile = /\.(ply|spz|splat|sog|glb|gltf)$/i.test(src);
@@ -2075,16 +2190,37 @@
             var IS_TOUCH_MAC = /Macintosh/i.test(_ua) &&
                                (navigator.maxTouchPoints || 0) > 0 &&
                                !/iPhone|iPad|iPod/i.test(_ua);
-            // 这类设备屏幕大，一旦放开就是数倍像素量 ⇒ 校验必须比手机更严：
+            // ── 华为 / 鸿蒙识别（2026-10-11）────────────────────────────────
+            //   vendor-engine.js:149 的 platformName 只认 android/ios/windows/osx/linux/cros。
+            //   纯血鸿蒙（HarmonyOS Next）ArkWeb 的 UA = "Phone; OpenHarmony ... ArkWeb/..."
+            //   **不含 Android** ⇒ platformName=null ⇒ mobile=false ⇒ maxPixelDim 取桌面档 2160
+            //   且 performanceMode=false 不砍半。实测（scripts/_probe-huawei.mjs）：
+            //     ArkWeb       412×915 dpr3.5 → canvas 1442×3203 = 4.62M（iPhone 的 7.3 倍！）
+            //     HuaweiBrowser（UA 含 Android）→ 540×1200 = 0.65M（正常，命中 android 档）
+            //   ⇒ 只需要救「UA 含鸿蒙特征但不含 Android」这一类；含 Android 的已被引擎正确归档。
+            //   处理与 iPad 同通道：基线保护 halved 一次 + 严一档的帧率校验。
+            var IS_HUAWEI_UNRECOGNIZED = /OpenHarmony|ArkWeb|HarmonyOS/i.test(_ua) &&
+                                         !/Android/i.test(_ua) &&
+                                         (navigator.maxTouchPoints || 0) > 0;
+            // ?wbhuawei=0 逃生开关（A/B 取证对照）：显式停用华为基线保护
+            //   ★ 必须在 NEEDS_BASELINE_GUARD 求值**之前**——曾把开关放在其后，
+    //     结果开关只改了 IS_HUAWEI_UNRECOGNIZED、NEEDS_BASELINE_GUARD 仍为 true，
+    //     阴性对照（wbhuawei=0）照样 halved ⇒ 守卫形同虚设。取证抓出来的真 bug。
+            try {
+              if (new URL(location.href).searchParams.get('wbhuawei') === '0') IS_HUAWEI_UNRECOGNIZED = false;
+            } catch (e) {}
+            var NEEDS_BASELINE_GUARD = IS_TOUCH_MAC || IS_HUAWEI_UNRECOGNIZED;
+            // 这类设备屏幕大/漏判，一旦放开就是数倍像素量 ⇒ 校验必须比手机更严：
             //   · 最低帧率提到 45（手机 24）—— 它们本不该靠"卡着能跑"来达标
             //   · 校验轮次 3 次（手机 2 次）—— 避免单次抖动就被判成扛得住
-            var MIN_FPS_EFF = IS_TOUCH_MAC ? Math.max(MIN_FPS, 45) : MIN_FPS;
-            var VERIFY_ROUNDS = IS_TOUCH_MAC ? 3 : 2;
+            var MIN_FPS_EFF = NEEDS_BASELINE_GUARD ? Math.max(MIN_FPS, 45) : MIN_FPS;
+            var VERIFY_ROUNDS = NEEDS_BASELINE_GUARD ? 3 : 2;
 
             window.__wbPerfQ = {                 // 取证/调试读这里
               mode: MODE, minFps: MIN_FPS, upgraded: false, downgraded: false,
               lossCount: 0, lastReason: 'init',
-              deviceClass: IS_TOUCH_MAC ? 'tablet(macintosh+touch)' : 'phone/desktop',
+              deviceClass: IS_TOUCH_MAC ? 'tablet(macintosh+touch)'
+                        : IS_HUAWEI_UNRECOGNIZED ? 'phone(huawei-unrecognized)' : 'phone/desktop',
               effMinFps: MIN_FPS_EFF, verifyRounds: VERIFY_ROUNDS,
               baselineGuard: 'not-run', baselineWidth: 0,
               touchGuard: 'pending',
@@ -2182,7 +2318,7 @@
             }
 
             async function tabletBaselineGuard() {
-              if (!IS_TOUCH_MAC) { window.__wbPerfQ.baselineGuard = 'n/a(非触屏Macintosh)'; return; }
+              if (!NEEDS_BASELINE_GUARD) { window.__wbPerfQ.baselineGuard = 'n/a'; return; }
               if (window.__wbPerfQ.baselineGuard !== 'not-run') return;   // 幂等：只认​​首次
               if (looksFullRes() === false) {                            // canvas 还没出图时也走这里
                 return;                                                  // 保持 not-run，下一轮再试

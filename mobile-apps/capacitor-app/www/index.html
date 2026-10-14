@@ -10,6 +10,8 @@
   <!-- app-config.js 必须同步加载：内联脚本要同步读取 AppConfig.BUILD_VERSION -->
   <script src="./app-config.js"></script>
   <script src="./db-sqlite.js?v=20260811e"></script>
+  <!-- ★ 本地模型目录（IndexedDB 持久化）：与 create.html 共用同一份真源 -->
+  <script src="./local-models.js"></script>
   <script defer src="./engine-core.js"></script>
   <script defer src="./custom-patches.js"></script>
 </head>
@@ -163,24 +165,10 @@
       }
 
       // ═══ GPU 检测 ═══
-      function renderGpuBadge() {
-        var badge = document.getElementById('gpuBadge');
-        var label = document.getElementById('gpuLabel');
-        // ★ GPU 徽章已从 UI 移除，元素不存在时直接跳过（避免 null.textContent 报错）
-        if (!badge || !label) return;
-        if (window.EngineCore && window.EngineCore.detectGPU) {
-          window.EngineCore.detectGPU().then(function (r) {
-            label.textContent = (r.deviceName || 'Unknown').slice(0, 16) + ' · ' + (window.EngineCore.TIER_LABELS[r.tier] || r.tier);
-            badge.classList.add('ready');
-          }).catch(function () {
-            label.textContent = '设备已就绪';
-            badge.classList.add('ready');
-          });
-        } else {
-          label.textContent = '设备已就绪';
-          badge.classList.add('ready');
-        }
-      }
+      // ★ 2026-10-13：整段删除（GPU 徽章 UI 早已从页面移除，#gpuBadge/#gpuLabel
+      //   两个元素已不存在）。此前函数体靠 `if (!badge || !label) return;` 兜住，
+      //   于是变成了"每次启动白调两次的死代码"——不报错，但会误导后来的人以为
+      //   页面还在显示 GPU 分级。要恢复徽章时，把元素加回 HTML 再一起恢复本函数。
 
       // ═══ 技术标签 ═══
       var TECH_TAGS = {
@@ -251,6 +239,13 @@
 
         var path = CFG.resolveUrl(isStreaming && b.stream_url ? b.stream_url : b.model_url);
         var thumb = CFG.resolveUrl(b.thumbnail_url);
+        // ★ 流式子格式（2026-10-11）：与官网管理台同口径区分 LOD 分片流式 / SOG 打包流式，
+        //   让手机端列表一眼看出哪些模型已升级到 LOD（首屏更快）。
+        var streamFormat = (b.metadata_json && (b.metadata_json.stream_format || b.metadata_json.streamFormat))
+          || b.stream_format || b.streamFormat || '';
+        if (!streamFormat && isStreaming && /lod-meta\.json/i.test(String(b.stream_url || ''))) {
+          streamFormat = 'lod-sog';
+        }
         var camera = null;
         if (b.camera_params) {
           try { camera = JSON.parse(b.camera_params); } catch (e) {}
@@ -274,6 +269,7 @@
           desc: b.description || '',
           techTags: techTags,
           streaming: isStreaming,
+          streamFormat: streamFormat,
           camera: camera
         };
       }
@@ -301,6 +297,12 @@
 
       // ═══ 构建查看器URL ═══
       function buildViewerUrl(model) {
+        // ★ 本地模型（存在手机 IndexedDB，没有服务端 path）2026-10-12：
+        //   blob URL **不能跨页导航** —— 它由当前文档创建，一旦跳走、文档卸载就失效，
+        //   viewer 会拿到一个死链。改成传**稳定 id**，跳到制作页用已跑通的 iframe 本地预览打开。
+        if (model.localId) {
+          return 'create.html?panel=local&open=' + encodeURIComponent(model.localId);
+        }
         var viewer = pickViewer(model);
         // 版本号放最前，确保 viewer.html 本身也强制刷新，不会被旧缓存覆盖
         // ★ 移动端（WebView）统一强制 WebGL 渲染器（&webgl=1）：
@@ -383,6 +385,11 @@
           var savedPoster = getSavedPoster(m.path);
           if (savedPoster || m.thumb) {
             var img = new Image();
+            // ★ 2026-10-11 网格渲染提速：视口外缩略图不加载 + 异步解码。
+            //   此前每张卡都同步加载解码（几十张同时请求），首屏渲染与滑动都卡；
+            //   原生 lazy 让 WebView 只解码可视区，配合已有分页，列表明显更跟手。
+            img.loading = 'lazy';
+            img.decoding = 'async';
             img.src = savedPoster || m.thumb;
             img.alt = m.name;
             img.className = 'thumb-img';
@@ -393,8 +400,15 @@
           }
           if (savedPoster) markPoster(thumb);
 
-          node.querySelector('.card-fmt').textContent = m.streaming ? '流式' : (m.format || '').toUpperCase();
-          node.querySelector('.card-fmt').style.background = m.streaming ? '#22d3ee' : 'rgba(59,130,246,.9)';
+          // ★ 流式徽标细分（2026-10-11）：LOD 分片流式（青） / SOG 打包流式（紫），
+          //   与官网管理台一致，手机端一眼看出哪些已升级到 LOD（加载最快）。
+          var isLod = m.streaming && m.streamFormat === 'lod-sog';
+          node.querySelector('.card-fmt').textContent = m.streaming
+            ? (isLod ? 'LOD' : 'SOG')
+            : (m.format || '').toUpperCase();
+          node.querySelector('.card-fmt').style.background = m.streaming
+            ? (isLod ? '#22d3ee' : '#a855f7')
+            : 'rgba(59,130,246,.9)';
 
           var streamBadge = node.querySelector('.card-stream-badge');
           streamBadge.style.display = m.streaming ? 'block' : 'none';
@@ -737,13 +751,7 @@
 
       // ═══ 启动 ═══
       // ★ engine-core.js 是 defer 加载，而本内联脚本在解析期同步执行：
-      //   此处若直接调用，window.EngineCore 必然为 undefined，GPU 徽章会永远停在"设备已就绪"。
-      //   defer 脚本在 DOMContentLoaded 之前执行完毕，故延到该事件里调用才能拿到真实分级。
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', renderGpuBadge);
-      } else {
-        renderGpuBadge();
-      }
+      // （GPU 徽章及其调用已随 renderGpuBadge 一并移除，见上方注释）
 
       // 内联兜底数据：file:// 直接打开或 WebView 离线时 fetch 可能失败，保证列表必显示
       var FALLBACK_MODELS = [
@@ -868,10 +876,12 @@
       var _cachedBackend = [];
       var _localJson = null;
       var _backendLatest = [];
+      // ★ 源E: 本机模型目录（IndexedDB，local-models.js）——抓取/保存下来的模型，离线可看
+      var _localGrabbed = [];
 
       // 任意源变动都重算合并结果并重绘；已显示卡片只增不减，实现无感
       function renderMerged() {
-        boot(mergeModels([FALLBACK_MODELS, _localJson, _cachedBackend, _backendLatest]));
+        boot(mergeModels([FALLBACK_MODELS, _localJson, _cachedBackend, _backendLatest, _localGrabbed]));
         // ★ 数据渲染完成后尝试恢复滚动位置（从 viewer 返回时）
         setTimeout(tryRestoreScroll, 100);
       }
@@ -885,6 +895,27 @@
           _cachedBackend = list || [];
           if (_cachedBackend.length) renderMerged();
         }).catch(function () { _cachedBackend = []; });
+      }
+
+      // ②-b 本机模型目录（IndexedDB）：抓取下载 / 制作页保存到目录的模型，离线可看。
+      //   卡片点击由 buildViewerUrl 特判 → 跳 create.html?panel=local&open=<id>
+      //   （blob URL 跨页会失效，只能传稳定 id，不能传 objectURL）
+      if (window.LocalModels) {
+        window.LocalModels.list().then(function (items) {
+          _localGrabbed = (items || []).map(function (m) {
+            return {
+              id: m.id,
+              localId: m.id,
+              name: m.name,
+              format: m.format || m.ext || '',
+              size: m.size,
+              category: '本地',
+              thumb: m.cover || '',
+              desc: '本机模型目录（离线可用）',
+            };
+          });
+          if (_localGrabbed.length) renderMerged();
+        }).catch(function () { _localGrabbed = []; });
       }
 
       // ③ 本地 models.json（开发环境全量数据；随包资源）
@@ -917,7 +948,7 @@
           var apiBase = AppConfig.getApiBase ? AppConfig.getApiBase() : '';
           if (!apiBase) { applySiteConfig(null); return; } // 无后端 → 用本地默认
 
-          var configUrl = apiBase.replace(/\/+$/, '') + '/api/v1/public/tenant-config';
+          var configUrl = AppConfig.apiUrl('/public/tenant-config');
           console.log('[Gallery] Fetching site config:', configUrl);
 
           fetch(configUrl, { headers: AppConfig.authHeaders ? AppConfig.authHeaders() : {}, signal: AbortSignal.timeout(5000) })

@@ -43,6 +43,8 @@ export interface SplatModelInfo {
   compressed_size?: number | null; ply_size?: number | null;
   ply_path?: string | null; output_dir?: string | null;
   downloaded_files?: number | null; imported?: boolean;
+  /** 元数据格式：lod ⇒ 预览加载 lod-meta.json；缺省/standard ⇒ meta.json */
+  format_kind?: 'standard' | 'lod' | null;
 }
 interface UnifiedSplatPreviewProps {
   visible: boolean; model: SplatModelInfo | null;
@@ -113,13 +115,15 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
-    // 流式加载：自动切换到 meta.json（如果存在）
-    const streamUrl = plyUrl.replace('/output.ply', '/meta.json');
+    // 流式加载：按任务格式选择元数据文件（★ LOD 八叉树模型根目录只有 lod-meta.json，
+    // 硬拼 meta.json 会 404；format_kind 由后端 to_dict 下发，旧数据缺省走 meta.json）
+    const streamFile = model?.format_kind === 'lod' ? '/lod-meta.json' : '/meta.json';
+    const streamUrl = plyUrl.replace('/output.ply', streamFile);
     // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
     // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
     if (!resolvedViewerBase) return '';
     return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
-  }, [plyUrl, resolvedViewerBase]);
+  }, [plyUrl, resolvedViewerBase, model?.format_kind]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
