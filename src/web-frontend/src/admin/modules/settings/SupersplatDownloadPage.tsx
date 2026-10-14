@@ -771,7 +771,6 @@ const SupersplatDownloadPage: React.FC = () => {
             />
           </Popover>
         </div>
-      </div>
 
       {/* 批量解析结果（输入行已并入下方表格工具条，与「设置列」同一行，省两行空间） */}
       {batchMode && batchIds.length > 0 && (
