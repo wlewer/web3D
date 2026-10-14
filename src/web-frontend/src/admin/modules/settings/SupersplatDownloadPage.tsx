@@ -11,7 +11,7 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import UnifiedTable from '@/admin/components/UnifiedTable';
-import { Card, Input, Button, Space, Tag, Alert, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover, Segmented, } from 'antd';
+import { Card, Input, Button, Space, Tag, Alert, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Row, Col, Popover, Segmented, Select } from 'antd';
 import { message } from '@/shared/message';
 import {
   DownloadOutlined,
@@ -114,6 +114,8 @@ const SupersplatDownloadPage: React.FC = () => {
   const { token } = theme.useToken();
   // ★ 来源平台（2026-10-12 多平台下载）：supersplat=原 SuperSplat CDN；explorerglobal=知天下
   const [platform, setPlatform] = useState<string>('supersplat');
+  // ★ 版本选择器（2026-10-14 多版本灵活回退）：0=自动探测（推荐），1~8=指定优先版本（探测失败再回退）
+  const [version, setVersion] = useState<number>(0);
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
 
   // 加载任务列表
@@ -259,20 +261,27 @@ const SupersplatDownloadPage: React.FC = () => {
     const trimmed = inputValue.trim();
     if (!trimmed) {
       message.warning('请输入模型ID或链接');
-      return { modelId: '', version: 1 };
+      return { modelId: '', version: 0 };
     }
     // 先客户端快速匹配
     const parsed = parseModelId(trimmed, platform);
     if (parsed.modelId) {
-      return parsed;
+      // UI 指定了版本（>0）则优先使用（后端会回退），否则交给后端自动探测
+      return { modelId: parsed.modelId, version: version > 0 ? version : 0 };
     }
     // 客户端匹配失败 → 后端抓取解析
     try {
       const res = await supersplatApi.resolveUrl(trimmed);
-      return { modelId: res.data.model_id, version: res.data.version || 1, previewData: res.data };
+      const detected = res.data.version || 0;
+      // UI 指定版本优先；否则用后端解析到的真实版本（已做页面/HTML 探测）
+      return {
+        modelId: res.data.model_id,
+        version: version > 0 ? version : detected,
+        previewData: res.data,
+      };
     } catch (err: any) {
       message.error(err?.response?.data?.detail || '无法识别此链接，请检查格式');
-      return { modelId: '', version: 1 };
+      return { modelId: '', version: 0 };
     }
   };
 
@@ -321,7 +330,7 @@ const SupersplatDownloadPage: React.FC = () => {
       let fail = 0;
       for (const modelId of ids) {
         try {
-          await supersplatApi.startDownload(modelId, 1, modelId, platform);
+          await supersplatApi.startDownload(modelId, version, modelId, platform);
           success++;
         } catch {
           fail++;
@@ -727,6 +736,26 @@ const SupersplatDownloadPage: React.FC = () => {
               { label: '知天下', value: 'explorerglobal' },
             ]}
           />
+          <Tooltip title="默认「自动探测」会按页面/HTML 与 CDN 探测真实版本（v1~v8 任意可用），指定版本优先、探测失败再自动回退。知天下平台无需选择版本。">
+            <Select
+              size="middle"
+              value={version}
+              disabled={platform === 'explorerglobal'}
+              onChange={(v) => setVersion(v as number)}
+              style={{ width: 150 }}
+              options={[
+                { label: '版本：自动探测', value: 0 },
+                { label: 'v1', value: 1 },
+                { label: 'v2', value: 2 },
+                { label: 'v3', value: 3 },
+                { label: 'v4', value: 4 },
+                { label: 'v5', value: 5 },
+                { label: 'v6', value: 6 },
+                { label: 'v7', value: 7 },
+                { label: 'v8', value: 8 },
+              ]}
+            />
+          </Tooltip>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {platform === 'explorerglobal'
               ? '知天下模型为 SOG 单文件，下载后可直接以 SOG 格式入库（无需转码）'

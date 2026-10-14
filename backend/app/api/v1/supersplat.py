@@ -25,6 +25,7 @@ from app.services.supersplat_service import (
     delete_model_files,
     _pick_cdn,
     _fetch_root_meta,
+    _extract_version_from_page,
     check_splat_transform,
     CDN_MIRRORS,
     eg_fetch_detail,
@@ -61,7 +62,7 @@ _last_zombie_heal: float = 0.0
 
 class DownloadRequest(BaseModel):
     model_id: str = Field(..., description="模型ID（SuperSplat 为十六进制ID；知天下为模型ID）", min_length=1, max_length=64)
-    version: int = Field(1, ge=1, description="模型版本号")
+    version: int = Field(0, ge=0, description="模型版本号；0=自动探测(推荐)，1/2/3=指定版本优先（探测失败再回退）")
     title: Optional[str] = Field(None, max_length=256, description="自定义标题")
     # ★ 来源平台（2026-10-12 多平台下载）：supersplat=原 SuperSplat CDN；explorerglobal=知天下
     platform: str = Field("supersplat", description="来源平台: supersplat / explorerglobal")
@@ -405,7 +406,19 @@ async def resolve_url(
         raise HTTPException(status_code=400, detail="无法从此链接中提取模型ID，请检查链接格式")
 
     # --- 提取成功，验证模型是否存在（双格式回退：meta.json / lod-meta.json） ---
-    cdn, detected_version = _pick_cdn(model_id, version)
+    # ★ 2026-10-14: 优先从场景页 HTML 提取真实 version（og:image 里的 /vN/，最准）；
+    #   提取不到再交给 _pick_cdn 自动探测整个版本序列。
+    preferred_version = 0
+    if raw.startswith("http"):
+        pv = _extract_version_from_page(raw, model_id)
+        if pv:
+            preferred_version = pv
+    if not preferred_version:
+        pv = _extract_version_from_page(f"https://superspl.at/scene/{model_id}", model_id)
+        if pv:
+            preferred_version = pv
+
+    cdn, detected_version = _pick_cdn(model_id, preferred_version)
     meta, meta_kind = _fetch_root_meta(model_id, detected_version, cdn)
     if meta is None:
         raise HTTPException(

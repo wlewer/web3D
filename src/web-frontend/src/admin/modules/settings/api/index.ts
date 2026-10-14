@@ -195,8 +195,8 @@ export interface SuperSplatPreview {
 }
 
 export const supersplatApi = {
-  /** 提交下载任务 */
-  startDownload: (modelId: string, version = 1, title?: string, platform = 'supersplat') =>
+  /** 提交下载任务；version=0 表示自动探测（推荐），1/2/3 指定优先版本 */
+  startDownload: (modelId: string, version = 0, title?: string, platform = 'supersplat') =>
     rawAxios.post<{ task: SuperSplatTask; message: string }>(
       '/settings/supersplat/download',
       { model_id: modelId, version, title, platform },
@@ -224,8 +224,8 @@ export const supersplatApi = {
       `/settings/supersplat/retry/${modelId}`,
     ),
 
-  /** 预览模型信息 */
-  previewModel: (modelId: string, version = 1, platform = 'supersplat') =>
+  /** 预览模型信息；version=0 表示自动探测（推荐），1/2/3 指定优先版本 */
+  previewModel: (modelId: string, version = 0, platform = 'supersplat') =>
     rawAxios.post<SuperSplatPreview>('/settings/supersplat/preview', {
       model_id: modelId,
       version,

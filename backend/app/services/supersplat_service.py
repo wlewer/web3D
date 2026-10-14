@@ -85,15 +85,28 @@ OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
 # ====== 工具函数 ======
 
 
-def _pick_cdn(model_id: str, version: int) -> tuple[str, int]:
+# ★ 2026-10-14: SuperSplat 模型托管在 /vN/ 路径（v1 旧、v2 主流，未来 v3+）。
+#   探测顺序：优先调用方传入 version；失败再按此序列回退。
+#   新版本优先排列（v2 是当前主流；未来 v3/v4 出现时无需改代码即可被自动探测到）。
+#   新增版本只需改这一处元组。
+SUPERSPLAT_PROBE_VERSIONS = (3, 2, 1, 4, 5, 6, 7, 8)
+
+
+def _pick_cdn(model_id: str, version: int = 0) -> tuple[str, int]:
     """探测可用的 CDN 与版本，返回 (cdn_base_url, actual_version)。
     ★ 2026-10-12: 探测对象兼容 meta.json（标准流式）与 lod-meta.json（LOD 八叉树流式），
       否则 LOD 模型会被误判为"所有 CDN 不可用"。
-    ★ 2026-10-14: SuperSplat 新模型只托管在 /v2/（如 3d37bda9），旧模型在 /v1/。
-      优先使用调用方传入 version；失败则自动回退 2→1→3，避免前台传默认值 1 时误报 403。"""
-    versions_to_try = [version] + [v for v in (2, 1, 3) if v != version]
-    for cdn in CDN_MIRRORS:
-        for ver in versions_to_try:
+    ★ 2026-10-14: 版本回退改为"版本外循环、CDN 内循环"，无论模型挂在哪个 CDN、
+       哪个版本，都能在最小请求数内命中（不再硬编码 2→1→3）。
+       version<=0 表示"自动"：跳过优先版本，直接走探测序列。"""
+    # version 优先：调用方指定有效版本时排在最前；否则直接走探测序列
+    if version and version >= 1:
+        versions_to_try = [version] + [v for v in SUPERSPLAT_PROBE_VERSIONS if v != version]
+    else:
+        versions_to_try = list(SUPERSPLAT_PROBE_VERSIONS)
+
+    for ver in versions_to_try:
+        for cdn in CDN_MIRRORS:
             for fname in ("meta.json", "lod-meta.json"):
                 url = f"{cdn}/{model_id}/v{ver}/{fname}"
                 try:
@@ -102,13 +115,12 @@ def _pick_cdn(model_id: str, version: int) -> tuple[str, int]:
                     with urllib.request.urlopen(req, timeout=8) as resp:
                         if resp.status == 200:
                             return cdn, ver
-                except urllib.error.HTTPError as e:
-                    logger.warning(f"CDN {cdn} v{ver} 探测 {fname} 返回 {e.code}，尝试下一个...")
+                except urllib.error.HTTPError:
                     continue
                 except Exception:
                     continue
-    logger.warning(f"所有 CDN 均不可用，返回默认 {CDN_MIRRORS[0]}（下载将失败）")
-    return CDN_MIRRORS[0], version
+    logger.warning(f"所有版本/ CDN 均不可用，返回默认 {CDN_MIRRORS[0]}（下载将失败）")
+    return CDN_MIRRORS[0], version or 1
 
 
 def _read_json_url(url: str, timeout: int = 60) -> tuple[Optional[dict], Optional[int], str]:
@@ -146,6 +158,37 @@ def _fetch_root_meta(model_id: str, version: int, cdn: str) -> tuple[Optional[di
 def build_url(model_id: str, version: int, filename: str, cdn: Optional[str] = None) -> str:
     base = cdn or CDN_MIRRORS[0]
     return f"{base}/{model_id}/v{version}/{filename}"
+
+
+def _extract_version_from_page(raw_url: str, model_id: str) -> Optional[int]:
+    """从 SuperSplat 场景页 HTML 提取真实版本号（最可靠来源）。
+    优先读 og:image 里的 /vN/ 路径（服务端按模型真实版本渲染）；兜底读页面
+    dehydrated JSON 中的 version 字段。失败返回 None（交由 _pick_cdn 探测）。"""
+    import re as _re
+    try:
+        req = urllib.request.Request(
+            raw_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/html,*/*",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+        # 1) og:image 里的 /vN/ 路径（最准）
+        m = _re.search(rf"images\.playcanvas\.com/splat/{_re.escape(model_id)}/v(\d+)/", html)
+        if m:
+            return int(m.group(1))
+        # 2) 页面 dehydrated JSON 中的 "version",N（位于 splat/experience 数据块）
+        m = _re.search(
+            rf'"hash"\s*,\s*"{_re.escape(model_id)}"\s*,\s*"splat"\s*,\s*{{[^}}]*?"version"\s*,\s*(\d+)',
+            html,
+        )
+        if m:
+            return int(m.group(1))
+    except Exception as e:
+        logger.warning(f"提取页面版本失败({e})，回退 CDN 探测")
+    return None
 
 
 def download_file(url: str, dest: Path, retries: int = MAX_RETRIES) -> tuple[bool, str]:

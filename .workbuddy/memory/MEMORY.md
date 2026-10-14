@@ -2,6 +2,7 @@
 # 纪律：只留「结论 + 识别信号 + 修法」。
 
 ## 0. 红线（动手前先看）
+0. ★★★★★ **任何走服务端 `supersplat-viewer26/index.html` 的 H5 链（小程序 web-view、iframe），URL 必须带 `wb=1`**。该页 `window.__wbM14` **默认 false**（index.html:46），false ⇒ m14 三件套全 `installed=false`，四层观感＝旧引擎。App 壳 viewer.html:715 是写死开启的，所以「App 有、H5 链没有」。**不带 wb=1 的"引擎升级"＝只换壳。**
 1. 终态必须全量原画质，禁以"平滑/提速"降像素降步数。
 2. 库机位原样采用，禁重拟合。
 3. 观感必须近景截图验收——「机制生效 ≠ 体验达标」。
@@ -21,49 +22,55 @@
 
 ## 1. 手机端（Capacitor：`www/viewer.html` + 打包 `www/index.js`）
 链路：`index.html`(卡片) → `viewer.html?content=&poster=&camera=` → `import {main} from './index.js'`。
-- ★ **同步坑一（已修）**：`sync-viewer.mjs` 清单曾写死 m15（源端已 m24）⇒ 缺 9 模块，且 mtime 只查清单内 ⇒ **新模块改动永不触发重同步**。已改**从源端 index.html 解析**（唯一真源）+ 扫全目录 + **产物模块命中校验**（缺则 exit 1）。
-- ★ **同步坑二（已修）**：viewer.html 是 mobile-only 不参与拼接⇒天然漂移，曾因默认渲染器未跟随反转长期走 WGSL。已加 `checkViewerHtmlDrift()` + `_verify-mobile-path.mjs`（三组 URL 对照；headless 无 navigator.gpu，不能只看 deviceType）。
+- ★ **同步双坑（已修）**：sync-viewer.mjs 清单曾写死 m15（缺 9 模块）+ mtime 只查清单内 ⇒ 新模块改动永不触发重同步。已改**从源端 index.html 解析**（唯一真源）+扫全目录+产物缺模块 exit 1；checkViewerHtmlDrift 防 viewer.html 漂移。
 - ★ **海报 L0 层**：退场不挂 `viewer:first-frame`（那刻画面才 L1 起点、极稀疏⇒一刀切断崖），改 `__wbPhase.revealK≥0.30` + 900ms 平滑（fastForward 压到 260ms）+ 15s 兜底。重入守卫：`_posterHidden||_posterDissolving` 拒绝再次显示（否则封面复辟且无人揭）。验证 `_verify-poster-l0.mjs`。
 - ★ 看门狗判据曾 `canvas.width>1`（只证明画布创建）⇒ 形同虚设。已改派发 `web3d:model-rendered`，且**仅显式 ?webgpu 时启用**。
-- ★★★★★ **手机端出厂即半分辨率**（"四层看不见"的最大障碍）：`m12-entry.js:357` `performanceMode` 默认=`platform.mobile`⇒手机 true，经 `apply()` 的 0.5 系数把 `deviceSize=1080` 砍到 **canvas 540×1169**（满吃 1170）。三途径实测：①覆写 dpr **无效**（被 maxPixelDim=1080 封顶）；②点 `#performanceModeRow`（`m03-ui.js:1258`，视觉隐藏但 click 生效）✅⇒**540→1080，像素 4×**；③localStorage+reload 兜底。已落地自适应：终态+静置 1.2s 才升，连两次 FPS<`?wbperfmin`=24 才回落且不再升。开关 `?wbguard=0|?wbperf=full|fast`。
+- ★★★★★ **手机端出厂即半分辨率**：m12-entry.js:357 performanceMode 默认=platform.mobile ⇒ canvas 540（满吃 1080）。修：点 #performanceModeRow（视觉隐藏但 click 生效）⇒ 540→1080 4×。已落地自适应：终态+静置 1.2s 才升，连两次 FPS<24 才回落。开关 ?wbguard=0|?wbperf=full|fast。
 - ★★★★ **WebGL 上下文丢失**（移动端高频，原零处理＝永久黑屏）：`webglcontextlost` **必 preventDefault**（否则不发 restored）；restored 后 reload（补丁是 init 期一次性钩挂），sessionStorage **≥3 次停重载防死循环**。
 - ★★★ **可见性坑**：后台 rAF 节流⇒FPS 近 0，拿去判"卡"会**把切后台误判成设备跑不动而永久降画质**；须在 `document.hidden` 时中止采样。
-- ★★★★ **bundle 压缩红线**：`m14-wb-reveal.js:473` 用 `map.constructor.name!=='ShaderChunkMap'`（**依赖类名文本**）⇒ mangle 后四层**静默失效不报错**。A/B/A：`0.350`→压缩 `off`→还原 `0.350`。⇒**只允许 `minifyWhitespace`+`charset:'utf8'`**（否则中文转义 `\uXXXX` 反而变大），**禁 identifiers/syntax**；3.13→2.43MB(-22.3%)。已加 `class ShaderChunkMap` 守卫（阴性对照已验）。
+- ★★★★ **bundle 压缩红线**：m14-wb-reveal:473 依赖 constructor.name==="ShaderChunkMap" ⇒ mangle 后四层静默失效（A/B/A 实证）。只许 minifyWhitespace+charset utf8，禁 identifiers/syntax；sync-viewer.mjs 已加类名守卫。
 - ★ 清 `www/index.js.map`（6.12MB，行号错位＝指错行的误导且进 APK/IPA）。
 - 相机/海报优先级：URL > 后端 snapshot > SQLite > localStorage。`#loadPoster` 是自研封面（引擎原生 `#poster` 被 !important 隐藏）。runtime：`__wbPerfQ`、`__wbBundleMods`、`__wbDiag`。
 - 取证脚本（**一律 managed node**，Playwright 起 http server，**禁 file://**）：`_check-viewer-syntax.mjs`（内联 JS 语法兜底）/ `_verify-poster-l0.mjs` / `_verify-mobile-path.mjs` / `_verify-mobile-guard.mjs`（**含阴性对照**，A 关模块维持 540，D 组真实 `loseContext()`）/ `_probe-perfmode.mjs` / `_bench-mobile.mjs`（分全画质1080/半档540/非预期）/ **`_verify-fx-mobile.mjs`**（fx 面板与 19 模板全链路：渲染路径/形态/触控/像素/终态/`?wbperf=full` 1080）。
-- ★★★★ **UI 浮层在手机端必须按 coarse pointer 分叉形态，且 pop 要挂 body**：① 触屏**没有 hover** ⇒ 靠 `:hover` 的标签/气泡要么常显、要么 `display:none`（tap 还会让 `:hover` **粘住**，气泡长期挂屏中间）；② 触摸目标 ≥48（Apple HIG 44）；③ 竖排长列表贴底部会压模型中心 ⇒ 改 `grid-auto-flow:column` **2 行 × N 列横向滑**；④ **pop 留在带 `transform` 的父节点里，`position:fixed` 会退化成相对父节点定位**（CSS 规范 containing block）⇒ 手机端必须 append 到 body；⑤ 换父节点会让 `parent.querySelectorAll` 类判据全部 0 命中（高亮失效/点中即关），**所有查找与"点击在外"判定都要改成含 pop**。媒体查询选择器必须写 `#id.class` 才压得过 `#id`。
+- ★★★★ **手机 UI 浮层按 coarse pointer 分叉，pop 必须 append 到 body**（带 transform 父节点里 position:fixed 退化）；触摸目标 ≥44；长列表横向滑；换父节点后 querySelectorAll 判据要含 pop。
 - ★★★★ **判据必须锚"行为"不能锚"名词"**：sync 守卫曾写 `re: /wb-fx-pop-mob/`，而 CSS 里同名选择器**永远在** ⇒ 阴性对照（删掉 `classList.add`）照样绿。改锚运行时 `classList.add\(\s*['"]wb-fx-pop-mob['"]\s*\)` 后 A/B/A 才红→绿。
-- ★★★★ **手机端判"有演出"别踩 m15 阶段 hold**：L1 有 `l1≈1330ms` 的"骨架先立住"（软渲染 ~10FPS 拉到 ~3.2s），此段 `revealK` **恒等于** skelK(35%) 本来就不涨；且 `replay()` 在 click 里同步归零水位而 `__wbPhase.phase` 每帧才回写 ⇒ 同帧采样必然是"水位已归零 + 旧相位"。⇒ 判据只认 `revealK ≤ 36%`（起点）+ 数秒后真上涨。**画质治理 `?wbperf=full` 也要等 `reachedTerminal()`（连 full 档都不例外，先 `phase==='L4'` 再断言 1080）；底距类断言要留 `env(safe-area-inset-bottom)` 余量**（真机比 headless 多 ~34px）。
+- ★★★★ **判「有演出」别踩 m15 hold**：L1 骨架期 revealK 恒=skelK(35%) 本就不涨；replay() 同帧采样必然旧相位 ⇒ 判据只认起点+数秒后真涨；画质断言等 reachedTerminal。
 
-## 1.5 手机端 H5 链（浏览器直访 `/showcase`，2026-10-05）
-- 链路：`/showcase` → iframe `/app/supersplat-viewer26/index.html?content=&noui=true&webgl=1&wb=1`（3DGS 族默认选 iframe；`wb=1` 是四层/m23/m24 总开关）。
-- ★★★★ **两条链治理不通用**：`__wbPerfQ` 只活在 Capacitor 壳 `viewer.html` ⇒ H5 链原先零治理、canvas 恒锁半档 540（全档 1080 的开关藏在 `noui` 隐藏的引擎 UI 里，用户点不到）。已补 `mods/m26-mobile-guard.js`（终态静置升全画质／连续 2 次 FPS<阈值回落／上下文丢失恢复），**在壳内必须让位**（`window.__wbPerfQ || /viewer\.html/`），否则双治理互拉 ⇒ 画质周期抖动。取证替身阈值 `window.__WB_MOBILE_GUARD_MIN_FPS`（软渲染 ~10FPS 会"正确地"触发回落，别当 bug）。
-- ★★★★ `IframeCameraProxy` 手势层（`pe:auto` + `clip-path polygon(evenodd,…)`）给 m24 面板挖洞：**洞外归手势层（相机可拖）／洞内穿透 iframe（面板可点）**。判据必须成对出现，单判"某点被手势层拦"是假红。
-- ★★★★★ **读 WebGL canvas 像素必须走 `page.screenshot` 合成结果**；页内 `drawImage`+`getImageData` 恒全 0（无 `preserveDrawingBuffer`）。截图 buffer 解码回页面即可（禁拿 PNG 字节做 diff——那是比压缩字节）。
-- ★★★★ iframe 的 src 会被父页异步重写 ⇒ 文档重建 ⇒ 旧 frame 句柄 evaluate 读到空对象（时有时无）⇒ 关键节点 `refind()` 重取句柄，并等**字段就绪**（如 `__wbDiag.deviceType`）而非等对象存在。
-- 判"按钮可见"必须带 `rect.width>8 && height>8`（弹层收起时 rect 全 0 仍满足 left>=0）；判"回落"阈值要对准真实档位（半档长边 1036 / 全档 2072，取 1400）。
-- 取证脚本 `scripts/_verify-mobile-h5.mjs`（55 项：iPhone 视口 + 真触摸 tap/拖拽 + 洞内外 + m26 升降档含阴性对照）。
+## 1.5 手机端 H5 链（/showcase → iframe viewer26，2026-10-05）
+- 链路：/showcase → iframe index.html?content=&noui=true&webgl=1&wb=1。**H5 链治理独立**：m26-mobile-guard（终态升全画质/FPS 回落/上下文丢失），壳内必须让位（window.__wbPerfQ||viewer.html 判定）否则双治理互拉。
+- IframeCameraProxy 手势层给 m24 面板挖洞（洞外拖相机/洞内点面板），判据须成对；读 WebGL 像素必须 page.screenshot（页内 drawImage 恒全 0）；iframe src 被父页异步重写 ⇒ 关键节点 refind 且等字段就绪而非对象存在；「按钮可见」须 rect.width>8。
+## 1.6 微信小程序（2026-10-11，逐日细节见 `2026-10-11.md`；文档 `docs/04-开发文档/微信小程序引擎升级与体验修复-v1.0.md`）
+- 链路：卡片/详情页 → `utils/viewer.js` 构造 URL → `<web-view>` 打开 `/app/supersplat-viewer26/index.html?content=&settings=&token=&webgl&wb=1`；失败/超时 30s → `pages/viewer-native?mode=points`（原生 canvas WebGL1 点云，数据 `GET /models/{id}/preview`）。
+- ★★★★★ **旧病根**：三处业务代码 + 后端 `preview.py` 全硬编码旧引擎 `/app/supersplat-viewer/`，且**都不带 `wb=1`** ⇒ 四层从未生效（B 组阴性对照实测 `__wbM14=false`、`__wbPhase=null`）。已全部收敛到 `utils/viewer.js`；小程序对后端 URL **只取 content 再重建**，引擎版本/开关永远以小程序为准。逃生：`storage web3d_viewer_engine='legacy'`。
+- ★★★ **viewer26 只有 settings.json**（旧引擎才有 settings-day.json）⇒ 浅色主题必须按引擎分别处理，否则 404。
+- ★★★ `app.js` 曾**无条件清 `web3d_api_url`** ⇒ 用户填的地址每次冷启动被抹。已改只清 loopback 且非 devtools；配置按 `getAccountInfoSync().miniProgram.envVersion`（develop/trial/release）分层，`PROD_API_BASE` 仍是占位符要替换。面板：`components/connection-panel`（改地址/测 /system/ping/恢复默认/切引擎）。
+- ★★★ **web-view 的 bindload 跨域被拦截时可能永远不触发** ⇒ 原实现无限转圈。加 30s 看门狗（viewer 页 + 详情页）。`viewer-native` 曾在 app.json 注册却**零入口**、且只画二十面体 ⇒ 已接成真降级（点精灵 + 居中归一化 + 颜色值域自动归一）。
+- ★★ 缓存 URL 复用前必须 `refreshToken()` 换 token（跨刷新会 401）；缓存还要校验引擎一致性。调用方传的 camera/poster 片段**自带前导 `&`** ⇒ 构造器里 `seg()` 归一化，否则拼出 `&&`。
+- ★★★ **取证脚本**：`scripts/_verify-miniprogram.mjs`（41 项静态+行为，真 require 模块跑契约）/ `scripts/_verify-viewer26-e2e.mjs`（8 项：本地静态服务复刻 `/app`→backend/static、`/static-models`→models + Chromium `--use-angle=swiftshader`，读 `__wbM14/__wbPhase/__wbDiag`，含去掉 wb=1 的阴性对照）。
+- ★★ **Node 取证环境三坑**：① `execFileSync(node,['--check',f])` 本环境一律抛 ⇒ 用 `new vm.Script(src)` 只编译不执行；② `require(pathToFileURL(p).href)` 取不到 ⇒ 直接 `require(path)`；③ 扫描"硬编码残留"必须**先去掉跨行块注释**，否则 JSDoc 里说明旧引擎会被误判。
+- ★★★ **断言别按 JSON 全文正则**：`!/webgpu/i.test(JSON.stringify(diag))` 是假断言（`isWebGPU:false` 这个 key 本身就含 webgpu）⇒ 一律按字段值判。
+- 微信硬约束：web-view src 必须 https + 已登记「业务域名」；开发者工具可勾"不校验合法域名"，真机需开"开发调试"。已知瓶颈：后端未开 gzip，viewer26 是 29 个独立脚本约 3.5MB。
 
-## 2. 手机端（2026-10-03 G 段深化，逐日细节见 `2026-10-03.md`）
+## 2. 手机端（Capacitor + H5，逐日细节见 memory/2026-10-03.md）
 - ★★★★ **#poster 透明墙 = 此前手机端根本无法用手指操作模型**（本轮最严重）：引擎原生 `#poster` 全屏平铺（`display:block/opacity:1/pointer-events:auto`）压在 canvas 上，触摸 `target` 全是它 ⇒ 相机控制器零事件。**取证用 `elementsFromPoint` 看命中栈，别猜**（`#loadPoster` 已 hidden 极易误认）。已修（`?wbposter=0` 可退 + MutationObserver 兜底），`__wbPerfQ.posterGuard`；阴性对照：关掉后 centerHit 立刻回 poster。
 - ★★★★ **iPad/触屏 Macintosh 伪装**（已修）：iPadOS13+ WKWebView UA = `Macintosh + maxTouchPoints>0` ⇒ `platformName='osx'` ⇒ `mobile=false` ⇒ `maxPixelDim` 取 2160（手机 1080）且不砍半 ⇒ canvas **5.60M 像素**（比桌面 Mac 5.18M 还猛）跑在移动 GPU。修：仅命中触屏 Mac 时 `halved(2048→1024)`、minFps 抬 45、校轮 3 ⇒ 改后 **5.60M→1.40M**，iPhone/Mac 保持原值。
 - ★★★ **触摸守卫已存在，勿重复造**：`index.css:5-9` 早有 `* { touch-action:none }`；我另写 canvas 声明＝第二份事实 ⇒ 改成监测已有守卫 `checkTouchGuard()` + `?wbtouch=0` A/B；只留 `html,body{overscroll-behavior:none}`。阴性对照：破坏后 `ok→lost(auto)`。
 - ★★★★ **「模型提前预取并行」实测证伪并撤销**：原假设"contents 在 module 内 ⇒ 串行"。实测（500KB/s+CPU4×）：**关预取的对照组模型 fetch 照样 +643ms 发起**（模型 887ms 起/5.6s 完，index.js 687ms 起/8.2s 完 ⇒ 本就并行），关键路径 8229 vs 8219 ⇒ **提前 0ms**。已移除预取+复用分支+开关，判据改守「撤销等价：不预取也只下一次」（复验仍 1 次）。**教训：加开关前先证伪"原状真是坏的"；带预期方向的断言（"对照组必须串行"）本身就会造假绿或永远红**。
 - ★ 自己挖的坑：`__wbPerfQ.touchGuard='pending'` 写在 `__wbPerfQ` 定义**之前** ⇒ TypeError ⇒ 整个治理模块初始化失败（语法检查看不出），赋值必须在后。
-
+- ★★★★★ **华为黑屏双真因（10-11 已修）**：① ArkWeb UA 无 Android ⇒ platformName=null ⇒ 桌面档 2160 ⇒ canvas 4.62M（iPhone 7.3 倍）⇒ 治理 halved→1.16M（?wbhuawei=0 逃生）；② favicon 失败的 src=页面 URL（.spz 结尾）被误判成模型失败 ⇒ 假警报遮罩（排除 LINK 与页面 URL 已修）。★★★ **「URL 含模型名」判据三度踩坑——必先排除 document**。
+- ★★★★ **L0 进度条原是假动画**（0→93% 蠕动=「46% 卡很久」根源）⇒ 已接 fetch 缓存层流式真实进度（__wbDlProgress），显示「已下载 x/y MB」→「正在初始化渲染…」。L0 15s 兜底早于弱网下载完成，验 IDB 要轮询等 key。
+- ★★★★ **create.html 转换/抽帧曾是空壳** ⇒ 已接通后端（转换需 Admin Token、抽帧免鉴权，轮询任务制）；主题卡移除；本地预览 >150MB 提醒；pollAbort ReferenceError 已修。
 ## 3. 四层（真源 m14-core/order/reveal、m15-skeleton、m22-ordertex、m23-strategies）
-- 管线：四层 → ramp(`e=k^0.9`) → 骨架退场。single-file 走**空间维度**（字节重排+splatId 门控）；SOG 走**属性维度**（means+sh0→quats/scales→shN 分批，天生不可重排）；流式(lod-meta.json)=WGSL Hybrid⇒零接管（红线 9）。
-- 支撑架：**始终一个 SplatMesh**；桌面栈是「THREE.Points→SplatMesh」两类对象交棒 ⇒ 双栈观感差异的本质。SOG 两入口必改 `meta.json` switch 前「提前 return」两处。
-- 微尘观感定案：`mix(vec3(0.45), real, uWbColorMix)` + L1 `DUST_COLOR_TINT=0.35` + α地板0.60 + σ0.0009；**纯乘法 real×0.45 已否决**。
-- 防复犯：L3 双通道(`toneLocked`)、密度自锁 `cellCap`、槽位空洞 `k=floor(si/skStride)`、标定不对称(localStorage 作下限)、drawCap 死代码、stripedIndex 非双射(前缀和分段)、剪影预算(改 `OUTLINE_RATIO` 须同升 `SIL_CACHE_VER`)。
-- P3 策略层：策略=纯函数 `(i,ctx)=>number`；`FxContext` 8 字段**两栈须同时加**；键→秩用计数排序构造性互异+O(n) 双射校验，失败返 null 降级；noise 频率须 12/radius(`?wbfxn=`)；denseBox 用**精确排序分位**（"免排序"过早优化曾致降级）。m22 返 rankBySlot、m23 返 rankBySplat，而 m14 按 splatId ⇒ 口径须配套。
-- ★★★★ **m22 已转正默认开**（2026-10-04）：字节重排只覆盖 `.splat`，其余格式形状策略全靠 uWbOrder 查表通道；`?wfbo=0` 逃生口。验收探针 `src/web-frontend/scripts/_verify-fx-authentic.mjs`（阴性对照 wfbo=0 / 默认开三态 / 编译产物 texelFetch）。
-- ★★ **观赏时长三件套**（2026-10-04）：引擎 `?wbdur=<秒>`≈localStorage `wb:fxdur`（m24 时长圆钮 8/15/30s 循环）→ m15.`setDuration()`（换算 _speed + `durationLocked` 用户锁 ⇒ m18 自动压缩让位；自动压缩下限 5s→12s 上限 45s）；**重播必须走 m15.`replay()`**——只 setProgress(0)+auto 是假重播（m15 done 后下一帧 driver 仍返 1）。桌面 `rampMsFor` 基准 9000/6000/3800 + `?wbdurscale=`。
-- ★★★★ **大 SOG 卡 92% 根因**：配额加密轮与主扫描遍历**同一批 si** 却每轮重 `decodePosColor`（冗余×4 轮）；直接读常驻 `centers[]` 后 173 万点 **>600s→92.8s**。识别信号：渐进拼接日志出现但剪影迟迟不上屏。
-
+- 管线：四层→ramp(k^0.9)→骨架退场。single-file=空间维度（字节重排+splatId 门控）；SOG=属性维度（means+sh0→quats/scales→shN，不可重排）；流式=WGSL Hybrid⇒零接管（红线 9）。支撑架始终一个 SplatMesh；SOG 两入口必改 meta.json switch 前提前 return 两处。
+- 微尘定案：mix(vec3(0.45),real,uWbColorMix)+L1 TINT=0.35+α地板0.60+σ0.0009；纯乘法已否决。P3 策略=纯函数；FxContext 8 字段两栈同加；键→秩计数排序+双射校验，失败返 null 降级；m22 返 rankBySlot/m23 返 rankBySplat 而 m14 按 splatId ⇒ 口径须配套。观赏时长三件套 ?wbdur≈localStorage wb:fxdur→m15.setDuration；重播必须 m15.replay()（只 setProgress(0) 是假重播）。大 SOG 卡 92%：解码轮冗余 ⇒ 直接读常驻 centers[]（173 万点 600s→92.8s）。
 ## 4. 相机 / 画质 / 工具链 / 后端
 → 低频检索条目全文见 **`memory/REFERENCE.md`**。
 - 相机：`DEFAULT_GAUSSIAN_FLIP=[0,0,π]`；viewer26 存的 fov 是**水平**视场；取景一律 `getDenseBBox()` 禁 `Box3().setFromObject`；★★★ **禁 orbit↔target 往返换算**。
 - 画质：three 的 `toneMapping` 对 Spark **无效**⇒ACES 须走 EffectComposer+OutputPass；**跳过 UnrealBloom**（负清晰度）；上下文丢失须重建 composer。
 - 工具链：TS 必须 6.0.x；改完 TS 必重启 Vite；Playwright 起 http server **禁 file://**；截图路径须 Windows 风格 `D:/path`。
+
+## 5. SuperSplat / CDN 抓取（2026-10-14）
+- **模型版本不是常量**：新模型（如 `3d37bda9`）只托管在 `/v2/lod-meta.json`，旧模型在 `/v1/meta.json`。后端默认 `version=1` 会 403。
+- **修法**：`_pick_cdn` 自动回退版本 2→1→3；`resolve`/`preview`/`execute_download` 使用探测到的真实版本；下载任务 DB `version` 同步修正。
+- **识别信号**：官方 viewer 的 Network 里出现 `/v2/0_0/meta.json`、`scene.voxel.json/bin`、`.webp` 属性纹理 ⇒ 该模型是 `splat-transform` SSOG 格式，必须走 LOD 路径。
+- 备份脚本：`scripts/_make_code_backup.py` 可产出前后端源码 zip（排除 node_modules/venv/models/uploads/.env/db/log）。
