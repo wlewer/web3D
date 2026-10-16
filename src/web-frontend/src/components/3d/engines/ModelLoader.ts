@@ -39,7 +39,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { getT } from '../../../i18n';
-import { loadGaussianProgressive, loadSogsFullSplat, type SkeletonLike } from '../utils/pointCloudSkeleton';
+import { loadGaussianProgressive, loadSogsFullSplat, type SkeletonLike, type SplatMeshLike } from '../utils/pointCloudSkeleton';
 
 export type ModelFormat =
   | 'spz' | 'splat' | 'sog' | 'rad' | 'ksplat'   // 高斯族（SplatMesh）
@@ -158,6 +158,14 @@ export class ModelLoader {
     //     （慢但能显示），总比黑屏强。
     const streamEntry = url.split(/[?#]/, 1)[0];
     if (options?.isStreaming && /\.json$/i.test(streamEntry)) {
+      // ★ LOD 八叉树包分流（2026-10-16 狮子/老虎修复）：lod-meta.json 是八叉树清单、
+      //   没有单级 SOG meta 的 means 段，loadStream 直接解析必报「meta.json 缺 means」，
+      //   后备 Spark PCSOGS 又被 2.2.0 wasm 拒绝 ⇒ LOD 商品 100% 加载失败。
+      //   → 走逐最细层瓦片自解码合并（loadLodTiles）。
+      if (/lod-meta\.json$/i.test(streamEntry)) {
+        console.log('🧩 [ModelLoader] isStreaming=true 且为 LOD 八叉树包，按最细层瓦片自解码:', url);
+        return await this.loadLodTiles(url, onProgress, options.onSkeleton, options.onStage, options.outlineFirst, options.signal, options.onWatermark, options.getViewport, options.onMeansBBox, options.previewOnly);
+      }
       console.log('🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载:', url);
       // ★★ 透传 getViewport / onMeansBBox（2026-09-27 修「假立体小盒子 / 稀疏框架」）：
       //   本处与下方 `/meta.json` 的 URL 兜底分支才是**真正**的流式入口（早于 switch 的
@@ -171,6 +179,11 @@ export class ModelLoader {
 
     // ★ [URL 字符串匹配] 降级检测（兼容无 isStreaming 标记的老代码场景）
     if (url.includes('/meta.json') || url.match(/\.json(?:\?.*)?$/i)) {
+      // ★ LOD 八叉树包分流（同上，兼容无 isStreaming 标记的调用方）
+      if (/lod-meta\.json$/i.test(url.split(/[?#]/, 1)[0])) {
+        console.log('🧩 [ModelLoader] 检测到 LOD 八叉树包，按最细层瓦片自解码:', url);
+        return await this.loadLodTiles(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
+      }
       console.log('🌊 检测到流式格式 (meta.json)，使用原生 SplatMesh 流式加载');
       // ★★ 同上：这才是 meta.json 模型（如「其域-沙发 streaming」）的实际入口，
       //   `switch(detectedFormat)` 里的 `case 'sog'` 根本不会到达。
@@ -196,11 +209,18 @@ export class ModelLoader {
         case 'ksplat':
           return await this.loadSplatBinary(url, onProgress, 'ksplat');
         case 'sog':
-          // SOG 有两种形态，必须分开处理：
+          // SOG 有三种形态，必须分开处理：
           // 1. **未解包的 .sog 单文件** —— SuperSplat SOG 包（ZIP：meta.json + webp 纹理）
           // 2. 已解包的 PCSOGS 流式目录（URL 指向 meta.json）→ 走流式加载
+          // 3. ★ LOD 八叉树包（URL 指向 lod-meta.json）→ 逐最细层瓦片自解码合并（2026-10-16）
+          //    旧路径把 lod-meta 当单级 SOG meta 解析 → 必报「meta.json 缺 means」，
+          //    后备 Spark PCSOGS 又被 2.2.0 wasm 白名单拒绝 ⇒ 场景编辑器里 LOD 商品必然加载失败
+          //    （实测：狮子 c31f2335 / 老虎 38aaca57 两实例全挂，同为 supersplat/ LOD 包）。
           // ★ 两种形态统一先走自解码管线（loadSogsFullSplat，含骨架先行），
           //   失败回退 Spark 原生路径（PCSOGSZIP 魔数识别 / PCSOGS 显式 fileType）
+          if (/lod-meta\.json(\?|$)/i.test(url)) {
+            return await this.loadLodTiles(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
+          }
           if (this.isSogBundle(url)) {
             return await this.loadSog(url, onProgress, options?.onSkeleton, options?.onStage, options?.outlineFirst, options?.signal, options?.onWatermark, options?.getViewport, options?.onMeansBBox, options?.previewOnly);
           }
@@ -487,6 +507,149 @@ export class ModelLoader {
     } catch (err) {
       throw new Error(`SOG自解码失败(${firstError || '未知'})；后备PCSOGSZIP：${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * ★ 加载 LOD 八叉树包（lod-meta.json）—— 场景编辑器商品实例的 LOD 支持（2026-10-16）
+   *
+   * 背景：底模走 viewer26 引擎（GSplatOctreeParser，vendor-engine 内）LOD 一直正常；
+   * 但**商品实例**走本 ModelLoader，旧路径把 lod-meta.json 当单级 SOG meta 交给
+   * loadSogsFullSplat 解析 → LOD 树清单没有 means 段 → 必报「meta.json 缺 means」，
+   * 后备 Spark PCSOGS 又被 2.2.0 wasm 白名单拒绝（"Invalid file type: pcsogs"）
+   * ⇒ LOD 商品在编辑器里 100% 加载失败（狮子/老虎实测）。
+   *
+   * 方案（零侵入既有管线）：lod-meta 的**每个瓦片 meta.json 结构与单级 SOG meta 完全一致**
+   * （asset/count/means/quats/scales/sh0/shN）——按「节点_lod」命名取**每个节点的最细层**
+   * （lod0）瓦片，逐瓦片复用 loadSogsFullSplat 解码，结果合并进一个 THREE.Group 返回。
+   * 已实证（狮子/老虎/悟空三包）：每节点 lod0 的 count 合计 === meta.counts[0]（最细层全量），
+   * 即终态点数与 viewer26 引擎最细层完全一致（终态全量原画质红线 ✓）。
+   *
+   * 取舍：
+   * · 放弃跨瓦片渐进（各瓦片内部仍有轮廓先行）；骨架只随最后一个瓦片走一次，避免多次重建闪烁。
+   * · 单瓦片失败不整体失败（尽力而为 + console.warn），全部失败才抛——与引擎按 filenames
+   *   逐瓦片拉取的容错语义一致。
+   * · Group 上补 dispose()（遍历子 SplatMesh）：useSceneInstances 对 splat 族只调
+   *   obj.dispose?.()，不补会泄漏瓦片显存。
+   *
+   * @param url lod-meta.json 的 URL
+   */
+  private static async loadLodTiles(
+    url: string,
+    onProgress?: (progress: LoadProgress) => void,
+    onSkeleton?: (skeleton: SkeletonLike | null) => void,
+    onStage?: (msg: string) => void,
+    outlineFirst?: boolean,
+    signal?: AbortSignal,
+    onWatermark?: (n: number) => void,
+    getViewport?: () => { camera: unknown; width: number; height: number } | null,
+    onMeansBBox?: (mins: number[], maxs: number[]) => void,
+    previewOnly?: boolean,
+  ): Promise<LoadResult> {
+    // ★ 并发语义下骨架（onSkeleton/outlineFirst 的剪影先行通道）无法归属单一瓦片，
+    //   全部不透传（各瓦片内部渐现动画保留）；参数保留以维持与 loadStream 相同的调用约定。
+    void onSkeleton; void outlineFirst;
+    onProgress?.({ progress: 0, stage: 'initializing' });
+    onStage?.(`检测到 LOD 八叉树包 (lod-meta.json)，按最细层瓦片自解码: ${url}`);
+    const baseUrl = url.substring(0, url.lastIndexOf('/') + 1);
+    const resp = await fetch(url, signal ? { signal } : undefined);
+    if (!resp.ok) throw new Error(`lod-meta.json 下载失败: HTTP ${resp.status}`);
+    const meta = await resp.json();
+    const all: string[] = Array.isArray(meta?.filenames) ? meta.filenames : [];
+    const tiles = all.filter((f) => /meta\.json$/i.test(f));
+    if (!tiles.length) throw new Error('lod-meta.json 缺少瓦片清单 (filenames)');
+
+    // ★ 按第一段(lod)分组 → 取最细层（lod0）。已实证各节点 lod0 count 合计 === counts[0]。
+    const byLod = new Map<number, string[]>();
+    for (const t of tiles) {
+      const lod = parseInt(t.split('/')[0].split('_')[0], 10) || 0;
+      (byLod.get(lod) ?? byLod.set(lod, []).get(lod)!).push(t);
+    }
+    const finestLod = Math.min(...byLod.keys());
+    const finest = (byLod.get(finestLod) ?? []).sort();
+    console.log(`🧩 [ModelLoader] LOD 最细层 lod=${finestLod}，${finest.length} 瓦片:`, finest);
+
+    const group = new THREE.Group();
+    group.name = 'LodTilesGroup';
+    // ★★★ 2026-10-16「老虎切一半」修复（用户实测）：v1 的「单瓦片失败尽力而为跳过」
+    //   是**设计错误**——瓦片是空间划分，缺一块 = 模型缺一块（用户看到锐利切面的半只老虎，
+    //   还以为模型本来如此）。改为：失败瓦片重试 1 次 → 仍失败则**整体失败**（清理已建
+    //   mesh + 抛错给 UI 错误横幅），宁可报错也不静默出残缺模型。
+    // ★ 同时瓦片解码并发 2（每瓦片独立渐进管线互不依赖；串行 245 万点×4 太慢，
+    //   拉长「用户等不完以为加载完」的窗口）。
+    // ★ 骨架（onSkeleton 剪影先行通道）在并发语义下无法归属单一瓦片 → 全部不透传；
+    //   各瓦片内部的「渐现」（稀→密）动画保留，观感不受影响。
+    const built: THREE.Object3D[] = [];
+    let done = 0;
+    const loadTile = async (tile: string): Promise<void> => {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const tileUrl = `${baseUrl}${tile}`;
+      let mesh: SplatMeshLike | null = null;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {  // 首次 + 失败重试 1 次
+        try {
+          mesh = await loadSogsFullSplat(tileUrl, {
+            onProgress: (p) => {
+              const settled = done; // 已完成瓦片数（并发下近似进度）
+              onProgress?.({ progress: Math.min(95, ((settled + p / 100) / finest.length) * 90 + 5), stage: 'loading' });
+            },
+            onStage,
+            outlineFirst: false,
+            signal,
+            onWatermark,
+            ...(getViewport ? { getViewport: getViewport as unknown as () => { camera: THREE.Camera; width: number; height: number } | null } : {}),
+            // ★ 起点取景只随首个成功瓦片回调一次（各瓦片 means 域为局部，多次回调会反复飞行）
+            ...(tile === finest[0] && onMeansBBox ? { onMeansBBox } : {}),
+            previewOnly,
+          });
+          lastErr = undefined;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) throw e;
+          if (previewOnly) throw e;
+          if (attempt === 0) console.warn(`⚠️ [ModelLoader] LOD 瓦片 ${tile} 自解码失败，重试 1 次:`, e);
+        }
+      }
+      if (lastErr || !mesh) {
+        // ★ 失败语义收紧：清掉已建 mesh 后整体抛错——禁止静默缺块（残缺模型比报错更糟）
+        for (const m of built) {
+          try { (m as unknown as { dispose?: () => void }).dispose?.(); } catch { /* ignore */ }
+        }
+        built.length = 0;
+        throw new Error(`LOD 瓦片 ${tile} 自解码失败（重试后仍失败）: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
+      }
+      const obj = mesh as unknown as THREE.Object3D;
+      // ★ 防错误视锥剔除：高斯 SplatMesh 的 boundingSphere 可能退化（memory 红线：高斯族
+      //   包围盒退化），three 默认 frustumCulled=true 会在某些角度把整块瓦片错误剔除
+      //   （表现=切面整齐的半只模型）。Spark 自身按 splat 真实位置排序渲染，关掉 three
+      //   层剔除无副作用。
+      obj.frustumCulled = false;
+      group.add(obj);
+      built.push(obj);
+      done++;
+    };
+    // 受控并发 2
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < finest.length) {
+        const idx = cursor++;
+        await loadTile(finest[idx]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, finest.length) }, worker));
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!group.children.length) {
+      throw new Error(`LOD 全部 ${finest.length} 个瓦片自解码失败（${url}）`);
+    }
+    // ★ 释放通道：useSceneInstances 对 splat 族只调 obj.dispose?.() —— Group 补一个
+    //   遍历子 SplatMesh 的 dispose，换实例/删除实例时瓦片显存才有人回收。
+    (group as unknown as { dispose: () => void }).dispose = () => {
+      for (const c of group.children) {
+        try { (c as unknown as { dispose?: () => void }).dispose?.(); } catch { /* ignore */ }
+      }
+    };
+    onProgress?.({ progress: 100, stage: 'rendering' });
+    return { model: group as unknown as SplatMesh, format: 'sog' };
   }
 
   /**

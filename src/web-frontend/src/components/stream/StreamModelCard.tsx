@@ -141,9 +141,42 @@ export function isCameraParamsUsable(raw?: string | null): boolean {
     return false;
   }
 }
-export async function computeFrameCamera(metaUrl: string): Promise<FrameCamera | null> {
+// ★★ meta 探测缓存（2026-10-16 请求风暴收口，对齐 lodPrefetch.ts 的模块级去重标准）：
+//   此前 computeFrameCamera 每次组件挂载都裸 fetch —— 同一模型在首页卡片 / Showcase 双入口
+//   重复拉取，404（DB stream_url 与磁盘产物错位）也在每次挂载重试，Network 面板出现成片
+//   meta.json 404。规则：
+//   · 同 URL 并发共享同一个 Promise（首屏 N 张卡片只发 1 个请求）；
+//   · 成功结果整会话缓存（bbox 相机对同一清单是确定值，无需重算）；
+//   · 404/解析失败记否定缓存，本会话不再重试同一坏地址；
+//   · 404 时对同目录另一份清单（meta.json ↔ lod-meta.json）做一次兜底探测并互为缓存。
+const frameCameraCache = new Map<string, Promise<FrameCamera | null>>();
+const frameCameraNegCache = new Set<string>();
+
+function toAbsoluteMetaUrl(metaUrl: string): string {
+  return metaUrl.startsWith('http')
+    ? metaUrl
+    : `${window.location.origin}${metaUrl.startsWith('/') ? '' : '/'}${metaUrl}`;
+}
+
+/** 同目录另一份流式清单（meta.json ↔ lod-meta.json）；非清单后缀返回 null */
+function siblingMetaUrl(absUrl: string): string | null {
   try {
-    const abs = metaUrl.startsWith('http') ? metaUrl : `${window.location.origin}${metaUrl.startsWith('/') ? '' : '/'}${metaUrl}`;
+    const u = new URL(absUrl);
+    if (/\/meta\.json$/i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/meta\.json$/i, '/lod-meta.json');
+      return u.toString();
+    }
+    if (/\/lod-meta\.json$/i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/lod-meta\.json$/i, '/meta.json');
+      return u.toString();
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+/** 单次探测：fetch 一份清单并解析 bbox 相机；网络失败/404/无 bbox 字段一律返回 null */
+async function fetchFrameCameraFrom(abs: string): Promise<FrameCamera | null> {
+  try {
     const res = await fetch(abs);
     if (!res.ok) return null;
     const json = await res.json();
@@ -182,6 +215,39 @@ export async function computeFrameCamera(metaUrl: string): Promise<FrameCamera |
   } catch { return null; }
 }
 
+export function computeFrameCamera(metaUrl: string): Promise<FrameCamera | null> {
+  if (!metaUrl) return Promise.resolve(null);
+  const abs = toAbsoluteMetaUrl(metaUrl);
+  const cached = frameCameraCache.get(abs);
+  if (cached) return cached;
+
+  const probe = (async () => {
+    let result: FrameCamera | null = null;
+    if (!frameCameraNegCache.has(abs)) {
+      result = await fetchFrameCameraFrom(abs);
+      if (!result) frameCameraNegCache.add(abs); // 404/解析失败：本会话不再重试
+    }
+    // ★ 兜底：DB stream_url 与磁盘产物错位（如 LOD 化后 stream_url 仍指 meta.json）时，
+    //   对同目录另一份清单做一次探测，消除「有 lod-meta 却拿不到 bbox 相机」的静默失效。
+    if (!result) {
+      const sib = siblingMetaUrl(abs);
+      if (sib && !frameCameraNegCache.has(sib)) {
+        const sibKey = sib;
+        const sibProbe = fetchFrameCameraFrom(sib).then((c) => {
+          if (!c) frameCameraNegCache.add(sibKey);
+          return c;
+        });
+        frameCameraCache.set(sibKey, sibProbe); // 兄弟结果同样进缓存，他人命中零请求
+        result = await sibProbe;
+      }
+    }
+    return result;
+  })();
+
+  frameCameraCache.set(abs, probe);
+  return probe;
+}
+
 // 构造 iframe 加载地址：统一通过查询参数把流式 url / 缩略图 / 相机参数传给 viewer
 export function buildViewerSrc(
   streamUrl: string,
@@ -198,6 +264,19 @@ export function buildViewerSrc(
   // ★ 引擎(supersplat-viewer26/index.html)只读 ?content= 参数，之前用 url= 引擎不识别，
   //   会回退到默认 ./scene.compressed.ply 场景。修正为 content=。
   url.searchParams.set('content', streamUrl);
+  // ★★ 2026-10-15 修「PLY 卡片萎缩一团 / 满屏大光斑 + m19 no-patch 警告」：
+  //   本入口此前不传 webgl=1 ⇒ 有 navigator.gpu 的浏览器一律走 WebGPU/WGSL hybrid 路径，
+  //   而 m13~m15 四层链路只注入 GLSL ⇒ 零接管（m19 实锤警告）⇒ 原生大高斯粗层直接铺满
+  //   ⇒「萎缩一团 + 大光斑 + 无四层渐进」，且 m16 相机首波（octree 专用）也不存在。
+  //   对齐 index.html 的唯一判据（与引擎 GSplatHandler._getParser 同口径）：
+  //   LOD 内容（lod-meta.json / .octree）必须走 WebGPU（octree 只有 hybrid 渲染器能完整呈现，
+  //   强传 webgl 反而残缺）；非 LOD（.ply/.spz/.sog 等）强制 webgl=1 ⇒ GLSL 四层接管 + 相机链路生效。
+  //   （与 ShowcasePage 843-846、Gallery buildViewerSrc 180 行、后台预览口径一致。）
+  try {
+    const base = String(streamUrl).split('?')[0].split('/').pop() || '';
+    const isLodContent = /^lod-meta\.json$/i.test(base) || /\.octree$/i.test(base);
+    if (!isLodContent) url.searchParams.set('webgl', '1');
+  } catch { /* fail-soft：解析失败保持原行为 */ }
   // ★ 透传「真实环境自检器」开关（2026-10-01）：父页面 URL 带 ?wbselftest=1 ⇒ 引擎 iframe 内
   //   m20 自检器启动（真机 GPU 量化 L1→L4，页面左上角出报告）。本机浏览器自动化被拦，验证借真机完成。
   try {

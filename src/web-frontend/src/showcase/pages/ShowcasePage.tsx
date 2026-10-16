@@ -79,12 +79,44 @@ const ENGINE_CAN_RENDER: Record<string, string[]> = {
   threepipe: ['glb', 'gltf', 'obj', 'fbx', 'draco', 'zip'],
 };
 
+// ★★ 2026-10-15 徽标格式真源：以「实际传给引擎的内容 URL」为准，而非 DB format 字段。
+//   背景：LOD 转换后 DB format 仍是原始 ply ⇒ 石头绿植园徽标误标 PLY，用户无法区分管线
+//   （用户定案：LOD 转换版必须标 LOD、单层流式标 meta，其余按实际格式区别）。
+//   判定顺序（与 viewer26 index.html 的 LOD 判据同口径，禁止再内联拷贝）：
+//     ① LOD 分级流式：URL 为 lod-meta.json / .octree，或后台 stream_format='lod-sog' /
+//        has_lod 标记 ⇒ 'LOD'；
+//     ② 单层流式：URL 为 meta.json ⇒ 'meta'；
+//     ③ 其余按 URL 实际扩展名（ply/spz/splat/sog/glb/gltf/obj/ksplat…，大写展示）；
+//     ④ URL 不可判时回落 DB format。
+function resolveActualFormat(item: {
+  modelUrl: string; streamUrl?: string; isStreaming: boolean;
+  streamFormat?: string; hasLod?: boolean; format: string;
+}): string {
+  const raw = String(item.isStreaming && item.streamUrl ? item.streamUrl : item.modelUrl || '');
+  const base = raw.split('?')[0].split('/').pop() || '';
+  if (/^lod-meta\.json$/i.test(base) || /\.octree$/i.test(base)
+      || item.streamFormat === 'lod-sog' || item.hasLod === true) return 'LOD';
+  if (/^meta\.json$/i.test(base)) return 'meta';
+  const m = /\.([a-z0-9]+)$/i.exec(base);
+  if (m && m[1].toLowerCase() !== 'json') return m[1].toUpperCase();
+  return (item.format || 'unknown').toUpperCase();
+}
+
+// 徽标配色：LOD=紫（分级流式管线专属识别色）、meta=绿（单层流式），其余沿用 formatDetector 色表
+function badgeFormatColor(f: string): string {
+  if (f === 'LOD') return 'rgba(139,92,246,0.9)';
+  if (f === 'meta') return 'rgba(16,185,129,0.9)';
+  return getFormatColor(f as ModelFormat);
+}
+
 // ★ viewer26 路径（iframe 模式使用）
 //   修复(2026-08-04): 使用相对路径 /app/supersplat-viewer26/index.html（与 SogLabView 实验界面一致），
 //   而非 getEngineBase() 拼接的绝对路径 http://localhost:8000/app/...。
 //   原因：绝对路径在 Docker/WSL2 环境下 localhost 可能解析到虚拟网卡 IP（如 172.18.144.1）导致超时；
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
+// ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
+const VIEWER_VERSION = '20261016l';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -477,12 +509,12 @@ function ModelCard({
             {ENGINE_OPTIONS.find((e) => e.id === item.engineHint)?.icon} {item.engineHint.toUpperCase()}
           </div>
         )}
-        {/* 格式标签 */}
+        {/* 格式标签（★ 以实际引擎内容 URL 为准：LOD 转换版标 LOD、单层流式标 meta） */}
         <div
           className="showcase-card-format-badge"
-          style={{ background: getFormatColor(item.format) }}
+          style={{ background: badgeFormatColor(resolveActualFormat(item)) }}
         >
-          {item.format.toUpperCase()}
+          {resolveActualFormat(item)}
         </div>
         {/* ★ 产品标签（来自后台「编辑产品标签」，点击可过滤） */}
         {item.products && item.products.length > 0 && (
@@ -631,6 +663,9 @@ function ModelPreviewModal({
   //   如壁炉的客厅 camera_params d=121.2 而 |p−center|≈7（自洽性崩坏）⇒ 忠实还原=模型缩成一小团。
   //   fallbackCamera 同时用于：① 下方 iframeSrc 的机位自洽校验；② 保存侧防再污染。
   const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
+  // ★ 保存 handler（deps=[item.id]）闭包会固化旧 state —— 兜底逻辑读 ref 版本
+  const fallbackCameraRef = useRef<FrameCamera | null>(null);
+  useEffect(() => { fallbackCameraRef.current = fallbackCamera; }, [fallbackCamera]);
   useEffect(() => {
     if (!item.isStreaming) { setFallbackCamera(null); return; }
     const contentUrl = item.streamUrl || item.modelUrl;
@@ -798,6 +833,122 @@ function ModelPreviewModal({
     setWbMode(next);   // ⇒ iframeSrc 的 wb 参数变化 ⇒ iframe 重载到新模式
   };
 
+  // ★ 2026-10-16：相机三模式（Orbit/Fly/Walk）切换（对齐官方 supersplat-viewer v1.37 三按钮）。
+  //   引擎本就内置三模式（m06 模式管理 + m08 键盘 1/2/3），仅缺 UI；此处父页按钮经 m12 消息通道
+  //   （wb:set-camera-mode / wb:get-camera-mode / 回传 wb:camera-mode）驱动，与引擎零耦合。
+  //   walk 仅在引擎侧 state.walkAllowed 为真时可用（需模型带碰撞数据 + 场景≥5m，同官方）。
+  const [camMode, setCamMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
+  const [walkAllowed, setWalkAllowed] = useState(false);
+  // ★ v2：三按钮列吸附在 iframe 内 m24 特效面板（#wb-fx-panel）正下方，右侧统一操控。
+  //   每 1s 随轮询同测面板底边（iframe 同源可读 DOM）；面板缺失时回落垂直居中。
+  const [fxColTop, setFxColTop] = useState<number | null>(null);
+  // 水平也跟随面板：桌面面板 right:14、手机 media query 收窄到 right:10，写死会有 4px 错位
+  const [fxColRight, setFxColRight] = useState<number | null>(null);
+  // 按钮尺寸跟随面板（38/44px），让整列与 m24 面板视觉统一
+  const [fxColBtnSize, setFxColBtnSize] = useState<number | null>(null);
+  const colRef = useRef<HTMLDivElement>(null);   // 量列自身实际高度（v3 防遮挡用）
+  const sendCamMode = useCallback((mode: 'orbit' | 'fly' | 'walk'): void => {
+    const w = iframeRef.current?.contentWindow;
+    if (!w) return;
+    w.postMessage({ type: 'wb:set-camera-mode', content: { mode } }, '*');
+  }, []);
+  useEffect((): (() => void) => {
+    // 监听引擎回传的相机模式 / walk 可用性（覆盖键盘 1/2/3 切换的同步）
+    const onMsg = (e: MessageEvent): void => {
+      if (e.source !== iframeRef.current?.contentWindow) return;
+      const d = e.data;
+      if (!d || d.type !== 'wb:camera-mode') return;
+      if (d.mode) setCamMode(d.mode);
+      if (typeof d.walkAllowed === 'boolean') setWalkAllowed(d.walkAllowed);
+    };
+    window.addEventListener('message', onMsg);
+    // 轮询：抓取 walkAllowed（碰撞加载后才就绪）+ 引擎内键盘切换的当前模式
+    const timer = setInterval(() => {
+      const frame = iframeRef.current;
+      if (frame?.contentWindow) frame.contentWindow.postMessage({ type: 'wb:get-camera-mode' }, '*');
+      // ★ v2：同步三按钮列位置 —— 吸附 iframe 内 m24 特效面板（#wb-fx-panel）下方 12px。
+      //   ★ v3：矮 iframe 不再钳制上提；下方放不下就贴底；列高量自身实际高度。
+      //   ★ v5：量面板内最后一个**可见按钮**的底边做锚点（容器 rect 可能不含 dur）。
+      //   ★ v6（用户 DevTools 实证 + 坐标系审计）：**iframe 内元素的 getBoundingClientRect()
+      //   返回的是 iframe 视口坐标，不是父页坐标**！此前拿它直接减 viewer 的 rect（父页
+      //   坐标）= 两套坐标系混用，列恒被抬高「iframe.top」（我 48px / 用户 49px），恰好
+      //   盖住 15s/auto。修正：锚点 rect 先加 frame.top/left 换算成父页坐标，再相对
+      //   offsetParent（CSS top 的真正解析基准）求差——任何 modal 结构差异都免疫。
+      //   ★ v7（用户 DevTools 实证）：m24 桌面端把图案弹出面板 #wb-fx-pop 挂为 panel 的
+      //   **子元素**（m24:701 panel.appendChild(pop)）—— v5/v6 用 panel.querySelectorAll('button')
+      //   会在 pop 打开时把 pop 网格的特效按钮也当成锚点候选 ⇒ 锚到最后一个 pop 按钮
+      //   ⇒ 列跳到右下角（用户截图：操控钮被挤到低处）。修复：
+      //   ① 水平对齐/默认垂直锚只认**直属按钮**（:scope > button，pop 排除在外）；
+      //   ② pop 打开时垂直避让，按其**挂载形态**分两种（m24:700-701 coarse 分支）：
+      //      · 桌面（panel 子级，absolute 右侧网格）→ 列让位到网格**下方**（锚 pop 底边）；
+      //      · 矮窗/触屏（body 子级 #wb-fx-pop-mob，fixed 底部横条 bottom:98px）→
+      //        列避到横条**上方**（锚 pop 顶边）。pop 关闭自动回落，永不重叠。
+      //   ★ v8（用户口径「操控钮应该一直在 auto 旁边」）：桌面 pop 在面板**左侧**展开
+      //      （right:58px），与列**水平错开、根本不冲突**——v7 的无条件垂直避让属于过度
+      //      防御（高 pop 放不下时触发贴底分支，列反而跑到右下角，用户实测老虎模型）。
+      //      改为**水平重叠判定**：只有 pop 右边缘越过面板左边缘（真会盖住列）才避让
+      //      （即 fixed 全宽横条形态）；否则列纹丝不动，永远贴 auto 正下方。
+      try {
+        const panel = frame?.contentDocument?.querySelector('#wb-fx-panel');
+        const colEl = colRef.current;
+        if (panel && frame && colEl) {
+          // 面板**直属**可见按钮（display:none 的 dur 会被过滤，getClientRects 为空）
+          const directBtns = [...panel.querySelectorAll(':scope > button')]
+            .filter((b) => b.getClientRects().length > 0);
+          const hAnchor = directBtns[directBtns.length - 1] ?? panel;
+          let vAnchor: Element = hAnchor;
+          let vMode: 'below' | 'above' = 'below';
+          const pop = panel.querySelector(':scope > #wb-fx-pop')
+            || frame.contentDocument!.querySelector('body > #wb-fx-pop');
+          if (pop && pop.classList.contains('wb-fx-open') && pop.getClientRects().length > 0) {
+            // ★ 水平重叠判定（坐标都换算到父页）：pop 右边缘 ≥ 面板左边缘-4 才算盖住列。
+            //   桌面 pop 向左展开 ⇒ popRight < panelLeft ⇒ 不避让，列稳在 auto 正下方。
+            const frTmp = frame.getBoundingClientRect();
+            const popRightPage = pop.getBoundingClientRect().right + frTmp.left;
+            const panelLeftPage = hAnchor.getBoundingClientRect().left + frTmp.left;
+            if (popRightPage >= panelLeftPage - 4) {
+              vAnchor = pop;
+              const win = pop.ownerDocument.defaultView;
+              if (win && win.getComputedStyle(pop).position === 'fixed') vMode = 'above';
+            }
+          }
+          // ★ 锚点 rect 是【iframe 视口坐标】，必须先换算到父页视口坐标
+          const fr = frame.getBoundingClientRect();
+          const arV = vAnchor.getBoundingClientRect();
+          const arH = hAnchor.getBoundingClientRect();
+          const anchorBottomPage = arV.bottom + fr.top;
+          const anchorTopPage = arV.top + fr.top;
+          const anchorRightPage = arH.right + fr.left;
+          // 列的定位祖先 = offsetParent（sg-modal-viewer）；fallback 到父元素
+          const host = (colEl.offsetParent as HTMLElement | null) ?? colEl.parentElement;
+          const hr = (host ?? colEl).getBoundingClientRect();
+          const colH = colEl.offsetHeight;
+          let top: number;
+          if (vMode === 'above') {
+            // 列底 = pop 顶 - 12；顶上放不下（极端矮窗）→ 回退贴底
+            const above = anchorTopPage - hr.top - 12 - colH;
+            top = above >= 8 ? above : Math.max(8, hr.height - colH - 8);
+          } else {
+            const below = anchorBottomPage - hr.top + 12;
+            top = below + colH <= hr.height - 8 ? below : Math.max(8, hr.height - colH - 8);
+          }
+          setFxColTop(Math.round(top));
+          setFxColRight(Math.round(hr.right - anchorRightPage));   // 水平对齐锚点
+          // 按钮尺寸与面板一致（桌面 38 / 移动端 44），间距 10 同面板 gap。
+          //   注意不能用 instanceof：iframe 是跨 realm 的，其元素 instanceof 父页构造函数恒 false。
+          const w = hAnchor.tagName === 'BUTTON' ? Math.round((hAnchor as HTMLElement).offsetWidth) : 0;
+          setFxColBtnSize(w >= 30 && w <= 60 ? w : null);
+        } else {
+          setFxColTop(null);   // 面板未挂载（非高斯模型/加载中）→ 回落垂直居中
+        }
+      } catch { setFxColTop(null); }
+    }, 1000);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      clearInterval(timer);
+    };
+  }, []);
+
   // ★★ 2026-10-12v：LOD(octree) 判据**唯一真源**。
   //   此前同一判据被内联拷贝 4 处且口径不一（A=含 URL 正则，B=只看 streamFormat/hasLod）
   //   ⇒ 老数据「streamUrl 以 lod-meta.json 结尾但未置标志位」时会自相矛盾：src 构建按
@@ -960,6 +1111,13 @@ function ModelPreviewModal({
     if (cam) {
       params.set('camera', cam);
     }
+    // ★ 2026-10-16 根治「展厅改了 viewer 代码刷新不生效」：modal iframe 加载的是
+    //   index.html?content=...（带参 URL 本身无版本号），部分浏览器对其做了磁盘/memory 缓存，
+    //   导致后端虽是 no-cache、mods 虽带 _cb，用户刷新仍在用旧 iframe 文档（实测控制台 m23 仍
+    //   停留在旧 _cb=g）。此处给 iframe 文档 URL 追加 _wbv 版本戳，每次 bump viewer mods 时
+    //   同步此值 ⇒ 浏览器视其为全新 URL ⇒ 必然重新拉最新 index.html（含最新 mods _cb）。
+    //   ⚠️ 改动 viewer26 任意 mod 后，必须同步 bump 下面这个值！
+    params.set('_wbv', VIEWER_VERSION);
     // ★ 单模型方向/坐标系校正透传给 viewer26，替换其内部硬编码的 180° 翻转
     if (item.modelTransform) {
       params.set('modelTransform', JSON.stringify(item.modelTransform));
@@ -1695,6 +1853,24 @@ function ModelPreviewModal({
               }
             }
           }
+          // ★★ 2026-10-16 兜底「海报保存了但镜头坐标没存」（用户实测参月陶艺 camera_params=NULL，
+          //   下次打开无保存机位，bbox 预取再失败 ⇒ 引擎 auto-fit 飘移 ⇒「萎缩一团」）：
+          //   引擎偶发不回 camera-saved（pendingCameraRef 空）⇒ cameraJson=null ⇒ 只存图。
+          //   此时改用 fallbackCamera（meta.json bbox 世界坐标机位）兜底写入——有坐标总比没有强。
+          //   校验拦截的坏机位（上方 intercepted 路径）**不**兜底：那是防污染，有意不写。
+          if (!cameraJson && !pendingCameraRef.current && fallbackCameraRef.current) {
+            const fb = fallbackCameraRef.current;
+            const p = fb.position, tg = fb.target;
+            const dx = p[0] - tg[0], dy = p[1] - tg[1], dz = p[2] - tg[2];
+            const dist = Math.hypot(dx, dy, dz) || 1;
+            cameraJson = JSON.stringify({
+              position: p,
+              angles: [Math.asin(-dy / dist) * 180 / Math.PI, Math.atan2(dx, dz) * 180 / Math.PI, 0],
+              distance: dist,
+              fov: fb.fov || 55,
+            });
+            console.info('[Showcase] 引擎未回传机位，改存 bbox 世界坐标兜底机位');
+          }
 
           const resp = await fetch(`/api/v1/models/${item.id}/thumbnail`, {
             method: 'POST',
@@ -1923,9 +2099,9 @@ function ModelPreviewModal({
           )}
           <span
             className="sg-modal-format-tag"
-            style={{ background: getFormatColor(item.format) }}
+            style={{ background: badgeFormatColor(resolveActualFormat(item)) }}
           >
-            {item.format.toUpperCase()}
+            {resolveActualFormat(item)}
           </span>
           <span className="sg-modal-meta">{fileSizeText}</span>
           {item.category && <span className="sg-modal-meta">· {labelCategory(item.category, modalLang)}</span>}
@@ -2061,6 +2237,65 @@ function ModelPreviewModal({
               <span>{wbMode === 'direct' ? 'L4' : 'L1→L4'}</span>
             </button>
           )}
+
+          {/* ★ 2026-10-16 相机三模式竖排按钮（Orbit/Fly/Walk）：对齐官方 supersplat-viewer
+              v1.37 三按钮。父页经 m12 消息通道（wb:set-camera-mode）驱动，与引擎零耦合。
+              ★ v2（同日用户反馈）：① 位置从左侧移到右侧，吸附 iframe 内 m24 特效面板底边下方，
+              与面板同列统一操控（面板高度动态测量，见 fxColTop 轮询）；② walk 无碰撞数据时
+              直接不渲染（同官方 sse-hidden），而不是置灰 —— 避免用户点了一个永远无效的按钮。
+              ★ v4：加 is3DReady 门控 —— 海报期（模型未渲染完）不显示相机按钮。
+              修复用户观察的「海报期 2 个钮 → 渲染完变 3 个」的混乱过渡：海报期 m24 面板
+              尚未挂载、列只能回落居中，等渲染完又跳到面板下方。现在海报一撤、列随面板
+              一起出现，位置一次到位（面板在海报期内早已挂载并被轮询量好）。 */}
+          {(effEngine === 'iframe' && is3DReady) && (() => {
+            const MODES = [
+              ['orbit', '环绕 Orbit'] as const,
+              ['fly', '飞行 Fly'] as const,
+              ['walk', '行走 Walk'] as const,
+            ];
+            return (
+              <div
+                ref={colRef}
+                style={{
+                  position: 'absolute', right: fxColRight != null ? fxColRight : 14,
+                  top: fxColTop != null ? fxColTop : '50%',
+                  transform: fxColTop != null ? 'none' : 'translateY(-50%)',
+                  zIndex: 45, display: 'flex', flexDirection: 'column', gap: 10,
+                  alignItems: 'center', pointerEvents: 'auto',
+                }}
+              >
+                {/* walk 无碰撞数据 ⇒ 直接过滤掉（官方行为 sse-hidden），不渲染不可用的按钮 */}
+                {MODES.filter(([mode]) => mode !== 'walk' || walkAllowed).map(([mode, label]) => {
+                  const active = camMode === mode;
+                  const sz = fxColBtnSize ?? 40;   // 与面板按钮同尺寸（38/44）
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => sendCamMode(mode)}
+                      title={`${label}：点击切换`}
+                      aria-label={label}
+                      style={{
+                        width: sz, height: sz, borderRadius: '50%', cursor: 'pointer',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: active ? 'rgba(255,138,0,0.92)' : 'rgba(0,0,0,0.35)',
+                        color: active ? '#fff' : 'rgba(255,255,255,0.85)',
+                        border: '1px solid rgba(255,255,255,0.22)',
+                        backdropFilter: 'blur(6px)', transition: 'all .18s',
+                      }}
+                    >
+                      <svg width="20" height="20" viewBox="-2 -2 20 20" aria-hidden="true"
+                        fill="currentColor" fillRule="evenodd" clipRule="evenodd">
+                        {mode === 'orbit' && <path d="M4.44728 1.7561C6.14077 0.763957 8.53159 1.57857 10.4375 3.58357C12.75 3.02099 14.4585 3.40647 14.6491 4.73071C14.7831 5.66256 14.139 6.87994 12.9942 8.09008C13.7427 10.7586 13.2413 13.2551 11.5527 14.2444C9.85867 15.2369 7.46679 14.4208 5.56056 12.4143C3.34914 12.9521 1.691 12.6254 1.38412 11.4371L1.35092 11.2698C1.21678 10.3379 1.85972 9.11931 3.00457 7.90909C2.28693 5.34963 2.72037 2.94871 4.24741 1.88435L4.44728 1.7561ZM11.9889 9.03995C11.002 9.88136 9.79998 10.6808 8.47918 11.3303L8.13673 11.4937C7.70533 11.6942 7.28148 11.8681 6.8698 12.0172C7.32387 12.4287 7.79226 12.7587 8.25326 12.9983C9.39237 13.5903 10.3231 13.574 10.946 13.2092C11.5745 12.841 12.0613 12.0184 12.1263 10.7086C12.1518 10.1934 12.1065 9.62999 11.9889 9.03995ZM3.46225 9.20206C3.15128 9.5802 2.91825 9.93412 2.76238 10.2489C2.54363 10.6909 2.51958 10.967 2.53842 11.0985C2.54902 11.1721 2.56635 11.2146 2.67058 11.2763C2.81832 11.3636 3.12484 11.4626 3.6478 11.467C3.95641 11.4696 4.3074 11.4373 4.69402 11.3707C4.45655 11.0439 4.23084 10.6971 4.02215 10.3303C3.81017 9.95774 3.62416 9.58004 3.46225 9.20206ZM10.0358 4.9423C9.42018 5.13611 8.75205 5.40184 8.05014 5.74698C6.61265 6.45384 5.33887 7.34291 4.37175 8.24373C4.55213 8.73829 4.78227 9.2401 5.06511 9.73722C5.33995 10.2202 5.64271 10.6614 5.96355 11.0575C6.5793 10.8637 7.24782 10.5987 7.94988 10.2535C9.38732 9.54667 10.6605 8.65688 11.6276 7.7561C11.4473 7.26173 11.2176 6.76019 10.9349 6.26326C10.66 5.78001 10.3568 5.33855 10.0358 4.9423ZM7.74675 3.00219C6.60759 2.41015 5.67698 2.42644 5.05405 2.79126C4.42548 3.15953 3.93866 3.98199 3.87371 5.29191C3.84822 5.80668 3.89236 6.36967 4.00978 6.95922C4.91091 6.19088 5.9923 5.45862 7.17905 4.84269L7.52084 4.67016C8.07056 4.39986 8.6096 4.17089 9.12957 3.98266C8.67568 3.57138 8.20757 3.24172 7.74675 3.00219ZM12.3522 4.53344C12.0433 4.53086 11.6918 4.56177 11.3047 4.6285C11.5425 4.95566 11.7689 5.3029 11.9779 5.67016C12.1897 6.04255 12.3753 6.41999 12.5371 6.79777C12.8481 6.41965 13.0818 6.06635 13.2376 5.75154C13.4564 5.30973 13.4804 5.03352 13.4616 4.90193C13.451 4.82831 13.4337 4.7859 13.3294 4.7242C13.1817 4.63684 12.8753 4.53787 12.3522 4.53344Z" />}
+                        {mode === 'fly' && <path d="M12 1.33337C13.4727 1.33337 14.6666 2.52728 14.6666 4.00004C14.6666 5.4728 13.4727 6.66671 12 6.66671C11.4931 6.66671 11.0194 6.52491 10.6159 6.27934L10.2721 6.62374C10.0345 6.86142 9.90102 7.18411 9.90102 7.52022V8.47986C9.90102 8.81597 10.0345 9.13866 10.2721 9.37634L10.6159 9.72009C11.0193 9.47463 11.4932 9.33337 12 9.33337C13.4727 9.33337 14.6666 10.5273 14.6666 12C14.6666 13.4728 13.4727 14.6667 12 14.6667C10.5272 14.6667 9.33331 13.4728 9.33331 12C9.33331 11.4932 9.47457 11.0194 9.72003 10.6159L9.37628 10.2722C9.1386 10.0345 8.81591 9.90108 8.4798 9.90108H7.52016C7.18405 9.90108 6.86136 10.0345 6.62368 10.2722L6.27928 10.6159C6.52485 11.0195 6.66665 11.4931 6.66665 12C6.66665 13.4728 5.47274 14.6667 3.99998 14.6667C2.52722 14.6667 1.33331 13.4728 1.33331 12C1.33331 10.5273 2.52722 9.33337 3.99998 9.33337C4.50658 9.33337 4.98008 9.47481 5.38344 9.72009L5.72784 9.37634C5.9655 9.13866 6.09894 8.81597 6.09894 8.47986V7.52022C6.09894 7.18411 5.9655 6.86142 5.72784 6.62374L5.38344 6.27934C4.98001 6.52473 4.5067 6.66671 3.99998 6.66671C2.52722 6.66671 1.33331 5.4728 1.33331 4.00004C1.33331 2.52728 2.52722 1.33337 3.99998 1.33337C5.47274 1.33337 6.66665 2.52728 6.66665 4.00004C6.66665 4.50676 6.52467 4.98008 6.27928 5.3835L6.62368 5.72791C6.86136 5.96556 7.18405 6.099 7.52016 6.099H8.4798C8.81591 6.099 9.1386 5.96556 9.37628 5.72791L9.72003 5.3835C9.47475 4.98014 9.33331 4.50664 9.33331 4.00004C9.33331 2.52728 10.5272 1.33337 12 1.33337ZM3.99998 10.3998C3.11632 10.3998 2.39972 11.1164 2.39972 12C2.39972 12.8837 3.11632 13.6003 3.99998 13.6003C4.88364 13.6003 5.60024 12.8837 5.60024 12C5.60024 11.7911 5.55917 11.5919 5.48631 11.4089L4.41469 12.4812C4.16723 12.7284 3.76625 12.7286 3.51886 12.4812C3.27147 12.2338 3.27158 11.8328 3.51886 11.5853L4.59047 10.5131C4.40769 10.4404 4.20862 10.3998 3.99998 10.3998ZM12 10.3998C11.7911 10.3998 11.5918 10.4403 11.4088 10.5131L12.4811 11.5853C12.7284 11.8328 12.7285 12.2338 12.4811 12.4812C12.2337 12.7286 11.8327 12.7284 11.5853 12.4812L10.513 11.4089C10.4402 11.5918 10.3997 11.7912 10.3997 12C10.3997 12.8837 11.1163 13.6003 12 13.6003C12.8836 13.6003 13.6002 12.8837 13.6002 12C13.6002 11.1164 12.8836 10.3998 12 10.3998ZM3.99998 2.39978C3.11632 2.39978 2.39972 3.11639 2.39972 4.00004C2.39972 4.8837 3.11632 5.6003 3.99998 5.6003C4.20871 5.6003 4.40763 5.55909 4.59047 5.48637L3.51886 4.41475C3.27158 4.16729 3.27147 3.76631 3.51886 3.51892C3.76625 3.27153 4.16723 3.27164 4.41469 3.51892L5.48631 4.59054C5.55903 4.40769 5.60024 4.20877 5.60024 4.00004C5.60024 3.11639 4.88364 2.39978 3.99998 2.39978ZM12 2.39978C11.1163 2.39978 10.3997 3.11639 10.3997 4.00004C10.3997 4.20868 10.4403 4.40775 10.513 4.59054L11.5853 3.51892C11.8327 3.27164 12.2337 3.27153 12.4811 3.51892C12.7285 3.76631 12.7284 4.16729 12.4811 4.41475L11.4088 5.48637C11.5918 5.55923 11.791 5.6003 12 5.6003C12.8836 5.6003 13.6002 4.8837 13.6002 4.00004C13.6002 3.11639 12.8836 2.39978 12 2.39978Z" />}
+                        {mode === 'walk' && <path d="M9.75 2a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 0 1 3.5 0zM5.25 4.75h5.5v4.5h-.5v5h-2v-5h-.5v5h-2v-5h-.5z" />}
+                      </svg>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       ) : null /* 静态 canvas 模型的 3D 由父级常驻 static-layer 渲染（单实例复用，零重载） */}
 
@@ -2097,7 +2332,7 @@ function ModelPreviewModal({
       {/* 底部元数据栏 */}
       <div className="sg-modal-footer" onClick={(e) => e.stopPropagation()}>
         <span className="sg-modal-footer-item">
-          📦 {item.format.toUpperCase()} · {fileSizeText}
+          📦 {resolveActualFormat(item)} · {fileSizeText}
         </span>
         {item.isStreaming && (
           <span className="sg-modal-footer-item">
@@ -2375,7 +2610,13 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
             };
         });
 
-        setModels((prev) => (append ? [...prev, ...mapped] : mapped));
+        // ★ 分页合并按 id 去重：后端在翻页间隙有增删/排序变动时，同一模型可能出现在
+        //   相邻两页 ⇒ React 重复 key 警告 + 卡片重复渲染（控制台 "same key" 报错根因）。
+        setModels((prev) => {
+          if (!append) return mapped;
+          const seen = new Set(prev.map((m) => m.id));
+          return [...prev, ...mapped.filter((m) => !seen.has(m.id))];
+        });
         // ★ 真实总数（后端 total）：页面"共 N 个"用真实库内数量，而非本批长度
         const totalN = Number(data?.total || 0);
         if (totalN) setModelsTotal(totalN);
@@ -3028,7 +3269,9 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.isStreamed, (model as any).fileSize]);
 
-  const formatBadge = model.isStreamed ? 'STREAM' : 'SOG';
+  // ★ 2026-10-15：isStreamed=true 的实验模型内容是 lod-meta.json（分级流式）⇒ 标 LOD，
+  //   单层 SOG 保持 SOG（与 resolveActualFormat 口径一致）。
+  const formatBadge = model.isStreamed ? 'LOD' : 'SOG';
   const formatColor = model.isStreamed ? '#10b981' : '#8b5cf6';
 
   return (
