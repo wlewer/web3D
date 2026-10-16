@@ -65,6 +65,11 @@ export function formatLabel(format?: string): string {
  * 无格式信息时按族兜底：高斯族 3DGS / 网格族 MODEL。
  */
 export function formatBadgeOf(model: ModelRef): string {
+  // ★ 2026-10-15 LOD 优先判据：LOD 转换版（lod-meta.json / .octree）必须标 LOD——
+  //   DB format 字段仍是原始 ply ⇒ 只看 format 会误标（与 ShowcasePage resolveActualFormat 同口径，
+  //   以实际传给引擎的内容 URL 为准）。
+  const u = String(model.url || '').split(/[?#]/, 1)[0];
+  if (/lod-meta\.json$/i.test(u) || /\.octree$/i.test(u)) return 'LOD';
   const f = (model.format || '').toLowerCase().replace(/^\./, '').trim();
   if (f) return f.toUpperCase();
   return familyOf(model) === 'splat' ? '3DGS' : 'MODEL';

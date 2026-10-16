@@ -35,14 +35,32 @@ const warnOutOfRangeOnce = () => {
 const anchorWasClamped = (before: [number, number, number], after: [number, number, number]) =>
   before.some((v, i) => Math.abs(v - after[i]) > 1e-9);
 type SceneBounds = { min: [number, number, number]; max: [number, number, number] } | null;
+// ★ D10（2026-10-16）：兜底安全域从 ±30m 放大到 ±SAFE_ANCHOR_FALLBACK_M。
+//   旧值对巨石阵(828m)等「高斯底模包围盒退化(bounds=null)」场景过紧，商品拖到 ±30m 外
+//   即被钳死，表现为"拖到一半拖不动"。兜底域仅当 bounds 退化时生效；微缩/人类尺度 mesh
+//   场景仍走真实 bounds（±(bounds+2)），放大不影响它们。
+const SAFE_ANCHOR_FALLBACK_M = 2000;
 const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [number, number, number] => {
-  const lo = (i: number) => (bounds ? bounds.min[i] - 2 : -30);
-  const hi = (i: number) => (bounds ? bounds.max[i] + 2 : 30);
+  const lo = (i: number) => (bounds ? bounds.min[i] - 2 : -SAFE_ANCHOR_FALLBACK_M);
+  const hi = (i: number) => (bounds ? bounds.max[i] + 2 : SAFE_ANCHOR_FALLBACK_M);
   return [
     Math.max(lo(0), Math.min(hi(0), a[0])),
     Math.max(lo(1), Math.min(hi(1), a[1])),
     Math.max(lo(2), Math.min(hi(2), a[2])),
   ];
+};
+
+// ★ D6（2026-10-16）三套 TC 单一真源：摘除哪些 Gizmo 手柄。
+//   恢复 XY/XZ 平面手柄（一次拖拽到位摆放商品），保留 YZ（侧面竖平面，最不常用）
+//   与万能旋转球 XYZE 摘除。three 内置 raycast 命中顺序「轴优先于平面」，误触成本可控。
+//   ★ 实例(:1688)/面板海报(:571)/标注(:1092)三套 TransformControls 必须同口径——
+//     此前只改了实例侧，面板/标注侧仍是旧全砍集合，三套 Gizmo 手感割裂（第二批复审修复）。
+const GIZMO_PLANE_KILL = new Set(['YZ', 'XYZE']);
+/** 从 TransformControls 的 helper 上摘除被砍手柄（游离对象不渲染、拾取随之失效） */
+const stripGizmoPlaneHandles = (helper: THREE.Object3D): void => {
+  const doomed: THREE.Object3D[] = [];
+  helper.traverse((o) => { if (GIZMO_PLANE_KILL.has(o.name)) doomed.push(o); });
+  doomed.forEach((o) => o.parent?.remove(o));
 };
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
@@ -562,11 +580,8 @@ export function SceneCanvas({
     const helper = typeof (tc as any).getHelper === 'function'
       ? ((tc as any).getHelper() as THREE.Object3D)
       : (tc as unknown as THREE.Object3D);
-    // 与实例 Gizmo 同款精简：摘掉 XY/YZ/XZ 平面手柄与万能球（视觉噪音 + 误触）
-    const planeKill = new Set(['XY', 'YZ', 'XZ', 'XYZE']);
-    const doomed: THREE.Object3D[] = [];
-    helper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
-    doomed.forEach((o) => o.parent?.remove(o));
+    // ★ 与实例 Gizmo 同款精简（单一真源 GIZMO_PLANE_KILL，D6 后保留 XY/XZ 平面手柄）
+    stripGizmoPlaneHandles(helper);
     scene.add(helper);
     panelTcRef.current = tc;
     panelTcHelperRef.current = helper;
@@ -1084,10 +1099,8 @@ export function SceneCanvas({
     const helper = typeof (tc as any).getHelper === 'function'
       ? ((tc as any).getHelper() as THREE.Object3D)
       : (tc as unknown as THREE.Object3D);
-    const planeKill = new Set(['XY', 'YZ', 'XZ', 'XYZE']);
-    const doomed: THREE.Object3D[] = [];
-    helper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
-    doomed.forEach((o) => o.parent?.remove(o));
+    // ★ 与实例 Gizmo 同款精简（单一真源 GIZMO_PLANE_KILL，D6 后保留 XY/XZ 平面手柄）
+    stripGizmoPlaneHandles(helper);
     scene.add(helper);
     noteTcRef.current = tc;
     noteTcHelperRef.current = helper;
@@ -1676,13 +1689,12 @@ export function SceneCanvas({
       };
     }
 
-    // ★ 只保留三根轴箭头（X红/Y绿/Z蓝），砍掉 XY/YZ/XZ 平面手柄与万能旋转球：
-    //   平面手柄视觉噪音大、点击目标重叠易误触——从父节点摘除（渲染器不再绘制，
-    //   updateMatrixWorld 对游离对象仅改属性无副作用），拾取也随之失效，一石二鸟。
-    const planeKill = new Set(['XY', 'YZ', 'XZ', 'XYZE']);
-    const doomed: THREE.Object3D[] = [];
-    tcHelper.traverse((o) => { if (planeKill.has(o.name)) doomed.push(o); });
-    doomed.forEach((o) => o.parent?.remove(o));
+    // ★ D6（2026-10-16）：恢复 XY / XZ 平面手柄——此前为防「点击目标重叠误触」把三块平面全砍，
+    //   导致摆一个商品要分三次拖轴+反复转相机。three 内置 raycast 命中顺序是「轴优先于平面」，
+    //   所以轴箭头天然盖在平面的命中之上，误触成本可控；保留 YZ（侧面竖平面，最不常用）与
+    //   万能旋转球 XYZE 继续摘除，平衡「一次拖拽到位」与「视觉噪音」。
+    //   ★ 第二批复审：单一真源 GIZMO_PLANE_KILL（面板/标注侧同口径）。
+    stripGizmoPlaneHandles(tcHelper);
 
     // ★ 吸附（平移/旋转/缩放按步进与角度对齐）由工具栏「选项栏 · 吸附」持久开关驱动，
     //   不再依赖 Ctrl 临时按住（单一真源，避免与编辑器偏好漂移）。具体数值在下方
@@ -1866,13 +1878,14 @@ export function SceneCanvas({
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 选中实例变化 → 挂载/卸载 TC ──
-  //   ★ 只在「画布点选」（selectSource==='canvas'）时挂 Gizmo——左栏点击只做镜头定位，
-  //     不弹 XYZ 箭头（数值编辑走右栏属性面板，互不干扰）
+  //   ★ 画布点选（'canvas'）与左栏点选（'list'）都挂 Gizmo——左栏选中本就会把镜头飞到
+  //     商品前，直接可拖，编辑入口翻倍；空白点击（'idle'）与未选中（null）保持不挂，
+  //     避免 D7 那种「点空白却弹出悬浮底模箭头」的误触。
   useEffect(() => {
     const tc = tcRef.current;
     if (!tc || !ready) return;
 
-    if (tool !== 'select' || !selectedId || selectSource !== 'canvas') {
+    if (tool !== 'select' || !selectedId || (selectSource !== 'canvas' && selectSource !== 'list')) {
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
@@ -2170,7 +2183,7 @@ export function SceneCanvas({
 
   // ── 选择拾取：与落点共用双路径判定，但用**严格参数**避免「点旁边就选中」──
   //   高斯商品包围盒退化时，"点选中" 靠屏幕距离判定，不再依赖 pickPoint（对 Spark 失效）
-  //   ★ 选中比落点严格：minAllowPx=25（vs 落点 70）、radiusScale=1.0（vs 落点 1.4）
+  //   ★ 选中比落点严格：minAllowPx=40（vs 落点 70）、radiusScale=1.2（vs 落点 1.4）——D11 放宽后
   const pickInstanceAt = useCallback(
     (clientX: number, clientY: number): string | null => {
       const ray = rayFromScreen(clientX, clientY);
@@ -2183,8 +2196,11 @@ export function SceneCanvas({
           px: clientX - ray.rect.left,
           py: clientY - ray.rect.top,
           candidates: buildCandidates(),
-          minAllowPx: 25,    // 选中要求更精确：必须点在模型本体附近（±25px 内）
-          radiusScale: 1.0,  // 不放大命中半径
+          // ★ D11（2026-10-16）：命中圈放宽——旧 ±25px/1.0× 对小商品/远距离商品过紧
+          //   （高斯商品点中本来就难，「切换操作困难」的一部分）。放宽到 40px 下限 + 1.2×：
+          //   落点模式（70px/1.4×）依然更宽，选中仍比落点严格，只是不再「点着了却选不中」。
+          minAllowPx: 40,
+          radiusScale: 1.2,
         });
         if (picked.id) return picked.id;
       }
@@ -2197,7 +2213,7 @@ export function SceneCanvas({
   /** 飞行动画令牌：用户滚轮/按下即抢占相机，动画立即失效（输入永远赢过动画） */
   const flyTokenRef = useRef(0);
 
-  /** 平滑飞到指定位姿：轨道目标 + 相机位置同步 lerp（easeOutCubic 350ms；OrbitControls 自带 min/max 钳制） */
+  /** 平滑飞到指定位姿：轨道目标 + 相机位置同步 lerp（easeOutCubic；时长按距离自适应 clamp 250~1200ms；OrbitControls 自带 min/max 钳制） */
   const animateCameraTo = useCallback(
     (endTarget: THREE.Vector3, endPos: THREE.Vector3) => {
       const oc = viewerRef.current?.getOrbitControls?.();
@@ -2219,7 +2235,14 @@ export function SceneCanvas({
       const startTarget = oc.target.clone();
       const startPos = cam.position.clone();
       const t0 = performance.now();
-      const dur = 350;
+      // ★ D4（2026-10-16）：飞行时长按距离自适应——旧值硬编码 350ms，在 800m 场景
+      //   双击远处冲刺极其突兀，近距离又显拖沓。距离取「target 位移」与「相机位移」
+      //   的较大者（哪个动得多按哪个算），clamp 到 250~1200ms。
+      const flyDist = Math.max(
+        startTarget.distanceTo(endTarget),
+        startPos.distanceTo(endPos),
+      );
+      const dur = Math.min(1200, Math.max(250, flyDist * 2));
       const step = () => {
         if (token !== flyTokenRef.current) { detach(); return; } // 被新动画或用户输入抢占
         const k = Math.min(1, (performance.now() - t0) / dur);
@@ -2919,8 +2942,10 @@ export function SceneCanvas({
         if (pickedId) {
           select(pickedId, 'canvas');
         } else {
-          // 点空白 → 回落到「空间底模」（默认态），右栏始终展示有意义的信息
-          select(ROOM_SELECTION_ID, 'canvas');
+          // ★ D7（2026-10-16）：点空白 → 回落到「空间底模」但用 'idle' 源（非 canvas）→
+          //   既在右栏保留底模信息，又不挂 Gizmo（selectSource!=='canvas' 不挂）、不飞相机
+          //   （仅 'list' 源才飞）。彻底消灭"点空白就选中底模+Gizmo 弹屏中央→底模被拖飞"。
+          select(ROOM_SELECTION_ID, 'idle');
         }
         return;
       }
@@ -3181,6 +3206,13 @@ export function SceneCanvas({
           enableKeyboard={false}
           cameraMode="orbit"
           backgroundColor="#111425"
+          // ★ D1/D2：编辑器开启视野平移(右键/双指) + 滚轮朝光标缩放
+          enablePan={true}
+          zoomToCursor={true}
+          // ★ D3：编辑器放宽相机远裁剪面与缩放距离——大场景(828m+)不被 200m 钳住/远处被裁，小场景仍贴近检视
+          cameraFarOverride={20000}
+          minDistanceOverride={0.05}
+          maxDistanceOverride={10000}
           enableControls={tool === 'select' || tool === 'track'}
           height="100%"
           // ★ 加载期海报垫底（2026-09-25）：流式底模骨架阶段用缩略图/场景封面盖住黑底稀疏点云

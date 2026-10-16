@@ -119,6 +119,19 @@ export interface Base3DViewerProps {
   layout?: LayoutMode;      // 布局模式，默认 'featured'（影响极角限制和CSS）
   autoRotate?: boolean;     // 自动旋转，默认true
   enableControls?: boolean; // 启用控制器，默认true
+  /** ★ 编辑器场景：允许右键/双指平移视野（orbit 模式）。展示卡片保持默认 false，防止把模型拖出画面（D1） */
+  enablePan?: boolean;
+  /** ★ 编辑器场景：滚轮缩放朝光标（zoomToCursor），无需先双击对焦再把 target 移过去（D2） */
+  zoomToCursor?: boolean;
+  /**
+   * ★ 编辑器场景（D3）：相机远裁剪面覆盖值。展示卡片保持默认 1000；
+   *   大场景（如 828m 巨石阵）需放大到 20000，否则远处的底模/商品被裁掉。
+   */
+  cameraFarOverride?: number;
+  /** ★ 编辑器场景（D3）：最近缩放距离覆盖值。默认 0.3；编辑器放宽到 0.05 以便贴近检视小商品 */
+  minDistanceOverride?: number;
+  /** ★ 编辑器场景（D3）：最远缩放距离覆盖值。默认 200；大场景需放大（如 10000）否则拉远即被钳住看不到全貌 */
+  maxDistanceOverride?: number;
   /** 左下角操作提示（拖拽旋转·滚轮缩放…），默认显示；嵌入编辑器等场景可关闭 */
   showControlsHint?: boolean;
   /**
@@ -281,6 +294,11 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   layout = 'featured' as LayoutMode,
   autoRotate = true,
   enableControls = true,
+  enablePan = false,
+  zoomToCursor = false,
+  cameraFarOverride,
+  minDistanceOverride,
+  maxDistanceOverride,
   showControlsHint = true,
   enableClickFocus = true,
   autoRotateSpeed = 1,
@@ -694,6 +712,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   // Spark渲染状态管理
   const sparkReadyRef = useRef(false);
   const sparkFailedRef = useRef(false);
+  // ★ 连续失败计数：spark.update() 偶发内部竞态（排序/读回 worker 竞态、卸载竞态）是
+  //   瞬时错误，一次失败就永久移除 Spark 会让整屏 splat 没人画（黑画布）。
+  //   连续 MAX_SPARK_FAIL_STREAK 次才算真挂，瞬时失败下一帧自动重试。
+  const sparkFailStreakRef = useRef(0);
   const renderingLockRef = useRef(false);
   const renderingLockTimerRef = useRef(0);
 
@@ -874,7 +896,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     console.log('💡 灯光系统已初始化');
 
     // ✅ 修复2：创建相机（完全对齐V2配置）
-    const camera = new THREE.PerspectiveCamera(fov, width / height, 0.01, 1000);
+    // ★ D3：编辑器大场景需放大 far，展示卡片保持 1000 默认（防远处底模/商品被裁掉）
+    const camera = new THREE.PerspectiveCamera(fov, width / height, 0.01, cameraFarOverride ?? 1000);
     camera.position.set(0, 0.6, 4);  // 合理的初始位置，减少加载跳动
     camera.up.set(0, 1, 0);
     cameraRef.current = camera;
@@ -952,11 +975,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       controls.minAzimuthAngle = -Infinity;
       controls.maxAzimuthAngle = Infinity;
       
-      controls.enablePan = false;
+      // ★ 编辑器平移（D1）：默认 false（展示卡片保持），编辑器传 true 开启右键/双指平移
+      controls.enablePan = enablePan;
+      // ★ 编辑器光标缩放（D2）：滚轮朝光标，无需先双击对焦
+      if (zoomToCursor) controls.zoomToCursor = true;
 
       // ★ 距离限制：防止相机贴脸进入 splat 体内部（导致局部剧烈噪点/模糊）
-      controls.minDistance = 0.3;
-      controls.maxDistance = 200;
+      //   D3：编辑器放宽 min/max，大场景（828m+）不被 200m 钳住、可拉远看全貌；小场景仍可贴近检视
+      controls.minDistance = minDistanceOverride ?? 0.3;
+      controls.maxDistance = maxDistanceOverride ?? 200;
       
       controlsRef.current = controls;
       console.log('🎮 OrbitControls已配置完成');
@@ -1865,6 +1892,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (currentScene) {
           spark.update({ scene: currentScene, camera })
             .then(() => {
+              sparkFailStreakRef.current = 0; // 成功即清零连续失败计数
               if (sceneRef.current) {  // ✅ 再次检查
                 const composer = composerRef.current;
                 if (composer) composer.render();
@@ -1872,14 +1900,23 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
               }
               renderingLockRef.current = false;
             })
-            .catch(() => {
+            .catch((sparkErr: unknown) => {
               renderingLockRef.current = false;
-              sparkFailedRef.current = true;
-              // 从场景中移除 Spark 网格，阻止 Three.js 回退渲染时触发 onBeforeRender
-              if (sceneRef.current && spark) {
-                sceneRef.current.remove(spark);
+              sparkFailStreakRef.current += 1;
+              const msg = sparkErr instanceof Error ? sparkErr.message : String(sparkErr);
+              const MAX_SPARK_FAIL_STREAK = 5;
+              if (sparkFailStreakRef.current >= MAX_SPARK_FAIL_STREAK) {
+                // 连续多帧都失败 ⇒ 真挂了：永久降级（等新模型加载时 2634 行重置）
+                sparkFailedRef.current = true;
+                // 从场景中移除 Spark 网格，阻止 Three.js 回退渲染时触发 onBeforeRender
+                if (sceneRef.current && spark) {
+                  sceneRef.current.remove(spark);
+                }
+                console.error('❌ SparkRenderer连续渲染失败，已永久降级到Three.js。最后一次错误:', sparkErr);
+              } else {
+                // 瞬时失败：下一帧重试，不移除 Spark（移除会让 splat 整屏消失）
+                console.warn(`⚠️ spark.update() 瞬时失败(${sparkFailStreakRef.current}/${MAX_SPARK_FAIL_STREAK})，下帧重试:`, msg);
               }
-              console.warn('⚠️ SparkRenderer渲染失败，已从场景移除，降级到Three.js渲染');
             });
         } else {
           renderingLockRef.current = false;
@@ -3090,7 +3127,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (oc && fc) {
           oc.enabled = mode === 'orbit' || mode === 'fly';
           oc.autoRotate = mode === 'orbit' ? autoRotate : false;
-          oc.enablePan = mode === 'orbit';
+          oc.enablePan = (mode === 'orbit') && enablePan;
           (fc as any).enabled = mode === 'fly' || mode === 'walk';
           if ((mode === 'fly' || mode === 'walk') && cameraRef.current) {
             (fc as any).position0?.copy?.(cameraRef.current.position);
@@ -3182,40 +3219,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
           />
-          {/* 轻压暗保证底部进度条可读，同时暗示"下面还有内容在加载" */}
+          {/* 轻压暗保证居中加载指示器可读，同时暗示"下面还有内容在加载" */}
           <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to top, rgba(10,12,20,0.55) 0%, rgba(10,12,20,0.08) 40%)' }} />
         </div>
       )}
 
-      {/* ★ 渐进骨架激活中：进度 UI 挪到底部细条 + 轮廓阶段文案——画面完整让给"点云充实过程"，
-          用户看的是真实加载进度（点云从稀疏到致密），不是干等（2026-09-24 核心诉求） */}
-      {loading && skeletonActive && (
-        <div style={{
-          position: 'absolute', bottom: '28px', left: '50%', transform: 'translateX(-50%)',
-          display: 'flex', alignItems: 'center', gap: '10px',
-          background: 'rgba(10,12,20,0.72)', borderRadius: '999px', padding: '6px 16px',
-          pointerEvents: 'none', zIndex: 15, backdropFilter: 'blur(4px)',
-          color: '#ffffff',
-        }}>
-          <span style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
-            {/* ★ 三段文案（2026-10-01 修「卡 90 的困惑」）：<92 = 还在全模型解码/扫描期
-                （此时"轮廓已就绪"是假话，用户对着海报+冻结进度只能判定卡死）；
-                ≥92 = 剪影已上屏、点云加密中；≥100 = 真高斯渐现过渡。 */}
-            {progress >= 100
-              ? t.viewer.loadingRefine
-              : progress >= 92
-                ? t.viewer.loadingSkeleton
-                : t.viewer.loadingDecode}
-          </span>
-          <div style={{ width: '140px', height: '4px', background: 'rgba(255,255,255,0.18)', borderRadius: 2, overflow: 'hidden' }}>
-            <div style={{ width: `${progress}%`, height: '100%', background: '#5b8cff', transition: 'width .2s ease' }} />
-          </div>
-          <span style={{ fontSize: '11px', opacity: 0.75 }}>{Math.round(progress)}%</span>
-        </div>
-      )}
 
-      {/* ✅ 对齐V2：加载指示器 - 优化版（骨架未激活时保持原居中样式） */}
-      {loading && !skeletonActive && (
+      {/* ✅ 加载指示器（2026-10-16 统一为唯一一份）：此前骨架激活时进度 UI 会切到
+          底部细条——一次加载先后出现两种加载样式（居中卡 ⇄ 底部细条），用户反馈
+          「有两个加载，没必要这么多」。现全程只保留居中指示器，进度条照旧反映
+          真实渐进进度；skeletonActive 仍保留用于海报垫底与骨架生命周期管理。 */}
+      {loading && (
         <div style={{
           ...overlayStyle,
           opacity: isFadingOut ? 0 : 1,
@@ -3343,7 +3357,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
                 if (oc) {
                   oc.enabled = key === 'orbit' || key === 'fly';
                   oc.autoRotate = key === 'orbit' ? autoRotate : false;
-                  oc.enablePan = key === 'orbit';
+                  oc.enablePan = (key === 'orbit') && enablePan; // ★ D1 契约：pan 只在「orbit + 编辑器开启」时可用（与 :3130 setCameraMode 同款，防展示卡片切模式后 pan 被意外打开）
                 }
                 if (fc) (fc as any).enabled = key === 'fly' || key === 'walk';
                 if (key === 'fly' || key === 'walk') {

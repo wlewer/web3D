@@ -26,7 +26,7 @@ interface ComposerState {
   doc: SceneDocument;
   selectedId: string | null;
   /** ★ 选择来源：canvas=画布点选（挂 Gizmo 编辑）；list=左栏点击（镜头定位，不挂 Gizmo） */
-  selectSource: 'canvas' | 'list' | null;
+  selectSource: 'canvas' | 'list' | 'idle' | null;
   /** 每次选择自增——重复点击同一列表项也能再次触发镜头定位 */
   selectSeq: number;
   past: SceneDocument[];
@@ -43,7 +43,7 @@ interface ComposerApi {
   // —— 文档 ——
   doc: SceneDocument;
   selectedId: string | null;
-  selectSource: 'canvas' | 'list' | null;
+  selectSource: 'canvas' | 'list' | 'idle' | null;
   /** 每次选择自增（供「重复点击同一项再次定位镜头」监听） */
   selectSeq: number;
   selected: SceneInstance | null;
@@ -55,7 +55,7 @@ interface ComposerApi {
   undo: () => void;
   redo: () => void;
   /** 选择实例/底模；source 区分画布点选（挂 Gizmo）与左栏点击（镜头定位） */
-  select: (instanceId: string | null, source?: 'canvas' | 'list') => void;
+  select: (instanceId: string | null, source?: 'canvas' | 'list' | 'idle') => void;
   setRoom: (room: RoomRef | null) => void;
   /** 设置场景级模型朝向覆盖（纠正倒立，不修改原模型数据） */
   setRoomOverrideTransform: (override: ModelTransformParams | undefined) => void;
