@@ -10,7 +10,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type * as THREE from 'three';
-import { Button, Image, Input, InputNumber, Radio, Segmented, Switch, Tabs, Tag, Tooltip, message } from 'antd';
+import { Button, Image, InputNumber, Radio, Segmented, Switch, Tabs, Tooltip, message } from 'antd';
+import { UnitNumber } from './UnitNumber';
+import { DraftText } from './DraftText';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -29,7 +31,7 @@ import {
 } from '@ant-design/icons';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useComposer } from '../store';
-import { checkSceneHealth, checkCruiseTrackHealth, sanitizePanelCullM } from '../types';
+import { checkSceneHealth, checkCruiseTrackHealth, sanitizePanelCullM, audioGuideEnabledOf, summarizeHealth } from '../types';
 import type { HealthIssue, SceneInstance, CruiseWaypoint, CruiseMode, Vec3 } from '../types';
 import {
   DEFAULT_CRUISE_SPEED,
@@ -47,6 +49,10 @@ interface Props {
   captureRef?: React.MutableRefObject<(() => string) | null>;
   /** ★ 轨道巡航预览：由 SceneCanvas 注册，点击「预览巡航」沿航点轨迹走一遍 */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /** ★ 机位平滑跳转：由 SceneCanvas 注册，「回到机位」调用（2026-10-24 修「点击镜头很混乱」） */
+  gotoCameraPoseRef?: React.MutableRefObject<
+    ((pos: [number, number, number], target: [number, number, number]) => boolean) | null
+  >;
   /** ★ 巡航航点选中态：画布点选 ↔ 右栏「航点轮播」当前格双向联动（2026-09-17） */
   selectedWaypointId?: string | null;
   onSelectedWaypointIdChange?: (id: string | null) => void;
@@ -55,8 +61,8 @@ interface Props {
   onSensLevelChange?: (v: 'low' | 'mid' | 'high') => void;
 }
 
-export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef, selectedWaypointId = null, onSelectedWaypointIdChange, sensLevel = 'mid', onSensLevelChange }: Props) {
-  const { doc, commit, libraryModelIds } = useComposer();
+export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPathRef, gotoCameraPoseRef, selectedWaypointId = null, onSelectedWaypointIdChange, sensLevel = 'mid', onSensLevelChange }: Props) {
+  const { doc, commit, libraryModelIds, select } = useComposer();
   const [recording, setRecording] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const room = doc.room;
@@ -67,15 +73,27 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
   //   不必等发布体检才发现（用户实测：以为摆的是漫游动线，实际是围着商品原地打转）。
   //   非 path 模式返回空数组，此处无需额外判断。
   const trackHints: HealthIssue[] = checkCruiseTrackHealth(doc);
-  const errors = issues.filter((it) => it.level === 'error');
-  const warns = issues.filter((it) => it.level !== 'error');
+  const healthSummary = summarizeHealth(issues);
 
-  /** 记录当前视角为默认机位 */
-  const recordCamera = () => {
+  /**
+   * 记录当前视角为默认机位
+   * ★ 2026-10-28 闭环实测：顺带截一张「机位快照」同生共死。
+   *   Why：此前记录完只剩一行冷冰冰的坐标（34.44, 14.12, -6.87），作者隔天回来
+   *   根本认不出这一眼拍的是哪儿，只能反复「回到机位」试。缩略图让机位可回看。
+   *   截图失败不影响机位本身（快照是可选增强，不是主流程）。
+   */
+  const recordCamera = async () => {
     const viewer = viewerRef.current;
     if (!viewer) return;
     try {
       const cfg = viewer.saveCameraConfig();
+      let snapshot: string | undefined;
+      try {
+        const raw = captureRef?.current ? captureRef.current() : viewer.screenshot();
+        if (raw) snapshot = await compressDataUrl(raw, 320, 0.6);
+      } catch (e) {
+        console.warn('[RoomPanel] 机位快照截图失败（不影响机位记录）', e);
+      }
       commit((d) =>
         d.room
           ? {
@@ -88,16 +106,69 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   position: cfg.position,
                   target: cfg.target,
                   zoom: cfg.zoom,
+                  ...(snapshot ? { snapshot } : {}),
                 },
               },
             }
           : d,
       );
-      message.success('已记录默认机位（前台将按此视角打开）');
+      message.success(snapshot ? '已记录默认机位（含机位快照）' : '已记录默认机位（前台将按此视角打开）');
     } catch (e) {
       message.error('记录失败：无法读取当前视角');
       console.warn('[RoomPanel] 记录机位失败', e);
     }
+  };
+
+  /**
+   * ★ 快捷视角（2026-10-28 闭环实测新增）：一键把相机摆到标准方位。
+   *   Why：实测「机位」页下半屏全空，而作者摆机位最高频的动作就是「先来个俯视/正视看看」，
+   *   此前只能靠鼠标一点点拖。保持**当前注视点与距离不变、只换方位**——不会把画面甩飞，
+   *   也不需要读底模包围盒（避开高斯包围盒不准的老坑，见 MEMORY §6）。
+   */
+  const VANTAGES: { key: string; label: string; dir: [number, number, number]; tip: string }[] = [
+    { key: 'top', label: '俯视', dir: [0, 1, 0.001], tip: '从正上方看下布局（看商品摆位是否均匀）' },
+    { key: 'front', label: '正视', dir: [0, 0.18, 1], tip: '平视正面（前台观众最常看到的角度）' },
+    { key: 'left', label: '左侧', dir: [-1, 0.18, 0], tip: '从左前方看' },
+    { key: 'right', label: '右侧', dir: [1, 0.18, 0], tip: '从右前方看' },
+  ];
+  const applyVantage = (dir: [number, number, number]) => {
+    const vr = viewerRef.current;
+    if (!vr) {
+      message.warning('3D 视图尚未就绪');
+      return;
+    }
+    try {
+      const cfg = vr.saveCameraConfig();
+      const p = cfg.position as Vec3;
+      const t = cfg.target as Vec3;
+      const d = Math.hypot(p[0] - t[0], p[1] - t[1], p[2] - t[2]) || 10;
+      const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+      const next: Vec3 = [
+        t[0] + (dir[0] / len) * d,
+        t[1] + (dir[1] / len) * d,
+        t[2] + (dir[2] / len) * d,
+      ];
+      // 优先走画布注册的平滑飞行（内部会先退出飞行模式交还相机控制权）
+      if (gotoCameraPoseRef?.current?.(next, t)) return;
+      vr.loadCameraConfig({ position: next, target: t, zoom: cfg.zoom ?? 1 });
+    } catch {
+      message.error('切换视角失败：无法读取当前相机');
+    }
+  };
+
+  /**
+   * ★ 清除默认机位（2026-10-28 编辑器闭环实测补齐）：
+   *   此前只能「覆盖」不能「清除」——记录了一个不满意的机位后，前台永远按它开场，
+   *   想回到「引擎自动取景」没有入口。清除后 defaultCamera 置空，前台回落自动取景。
+   */
+  const clearCamera = () => {
+    if (!room?.defaultCamera) return;
+    commit((d) =>
+      d.room
+        ? { ...d, room: { ...d.room, defaultCamera: null } }
+        : d,
+    );
+    message.success('已清除默认机位（前台将按引擎自动取景打开）');
   };
 
   /** 回到已记录的默认机位（room 可能为 null：本闭包定义在早退守卫之前） */
@@ -105,6 +176,9 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     if (!room) return;
     const c = room.defaultCamera;
     if (!c) return;
+    // ★ 优先走画布注册的平滑飞行（内部若正在飞行会先退出飞行，交还相机控制权）
+    const ok = gotoCameraPoseRef?.current?.(c.position, c.target);
+    if (ok) return;
     viewerRef.current?.loadCameraConfig({ position: c.position, target: c.target, zoom: c.zoom ?? 1 });
   };
 
@@ -272,16 +346,16 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
 
   /** 环绕距离输入：环绕模式独立成节；轨道模式挂在「走完轨道后」开关下（同一控件两处复用）。
    *  ★ 行布局复用全模块统一的 .sc-field（对齐左栏「位置与朝向」X/Y/Z 的观感），
-   *    单位走 InputNumber 的 addonAfter（同「真实尺寸」的 mm），不再自造第二套行布局。 */
+   *    单位走 UnitNumber 组件（InputNumber.addonAfter 在 antd 5.29 已废弃，S1-10），不再自造第二套行布局。 */
   const orbitDistanceField = (
     <div className="sc-field">
       <label>环绕距离</label>
-      <InputNumber
+      <UnitNumber
+        unit="m"
         size="small"
         min={0}
         max={20}
         step={0.2}
-        addonAfter="m"
         value={doc.cruise.orbitDistance ?? 0}
         onChange={(v) => patchCruise({ orbitDistance: typeof v === 'number' && v > 0 ? v : undefined })}
       />
@@ -476,55 +550,104 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
     commit((d) => ({ ...d, coverUrl: null }));
   };
 
-  /** 发布就绪态——一行标签，不展开列表 */
+  /** 发布就绪态——一行状态胶囊，语义严格复用 summarizeHealth / publishGate */
   const renderStatus = () => {
-    if (errors.length > 0) {
-      return (
-        <Tooltip title={`以下 ${errors.length} 项必须处理后才能发布：${errors.map((e) => e.message).join('；')}`}>
-          <Tag color="red" style={{ fontSize: 12, cursor: 'help' }}>
-            {errors.length} 项需处理
-          </Tag>
-        </Tooltip>
-      );
-    }
-    if (warns.length > 0) {
-      return (
-        <Tooltip title={`可发布，但 ${warns.length} 项内容未填写（选中左栏商品后右侧会提示「去填写」）`}>
-          <Tag color="orange" style={{ fontSize: 12, cursor: 'help' }}>
-            {warns.length} 项可补
-          </Tag>
-        </Tooltip>
-      );
-    }
-    return <Tag color="green" style={{ fontSize: 12 }}>可以发布</Tag>;
+    const jumpToHealth = () => select(null, 'idle');
+    return (
+      <Tooltip title={`${healthSummary.hint}（点击查看处理清单）`}>
+        <button
+          type="button"
+          className={`sc-publish-pill is-${healthSummary.tone}`}
+          onClick={jumpToHealth}
+          aria-label={`${healthSummary.label}，点击查看处理清单`}
+        >
+          {healthSummary.label}
+          <span className="sc-publish-pill__arrow" aria-hidden="true">▸</span>
+        </button>
+      </Tooltip>
+    );
   };
 
+  /**
+   * ★ 场景概览（2026-10-28 闭环实测新增）：「展示」页实测只有两项配置，下半屏全空。
+   *   作者装配完场景后需要一个「我这场景到底有多少东西」的总账——底模/商品/标注/航点/封面，
+   *   全部由 doc 现算，不新增状态、不发请求。
+   */
+  const stats = useMemo(() => {
+    const instances = doc.instances ?? [];
+    const noteCount = instances.reduce((n, it) => n + (it.notes?.length ?? 0), 0);
+    const wpCount = doc.cruise?.waypoints?.length ?? 0;
+    return [
+      { k: '空间底模', v: room?.model?.name ?? '未选择', dim: !room?.model?.name },
+      { k: '商品实例', v: `${instances.length} 件`, dim: instances.length === 0 },
+      { k: '细节标注', v: `${noteCount} 条`, dim: noteCount === 0 },
+      { k: '巡航航点', v: `${wpCount} 个`, dim: wpCount === 0 },
+      { k: '场景封面', v: doc.coverUrl ? '已设置' : '未设置', dim: !doc.coverUrl },
+      { k: '默认机位', v: room?.defaultCamera ? '已记录' : '自动取景', dim: !room?.defaultCamera },
+    ];
+  }, [doc.instances, doc.cruise?.waypoints, doc.coverUrl, room?.model?.name, room?.defaultCamera]);
+
   return (
-    <Tabs
-      size="small"
-      className="sc-panel__tabs"
-      defaultActiveKey="camera"
-      items={[
-        {
-          key: 'camera',
-          label: (
-            <span>
-              默认机位
-              {room.defaultCamera ? <Tag color="green">已记录</Tag> : <Tag>未记录</Tag>}
-            </span>
-          ),
-          children: (
-            <>
-              <div className="sc-panel__section">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                  <span style={{ fontSize: 12, color: '#8c8c8c' }}>发布</span>
-                  {renderStatus()}
-                  <Tooltip title="红色=必须处理后才能发布；橙色=不填也能发布，但前台显示会空一些">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
-                  </Tooltip>
+    <>
+      {/* ★ 发布状态常驻在标签页之上（2026-10-25 空间优化）：
+          它原先被塞进「默认机位」页签内 —— 一切到别的页签就看不到「1 项需处理」，
+          属全局状态，必须常驻。 */}
+      <div className="sc-panel__section">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>发布</span>
+          {renderStatus()}
+          <Tooltip title="红色=必须处理后才能发布；橙色=不填也能发布，但前台显示会空一些">
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+          </Tooltip>
+        </div>
+      </div>
+
+      <Tabs
+        size="small"
+        className="sc-panel__tabs"
+        defaultActiveKey="camera"
+        items={[
+          {
+            key: 'camera',
+            label: (
+              <span>
+                机位
+                {/* ★ 2026-10-25 页签规范：状态由 Tag 改为小圆点——原 Tag 把页签撑超宽，
+                    4 个页签被 antd 折叠成「…」（页签展示不出来）。记录状态在页签内容里仍有完整呈现 */}
+                <span
+                  style={{ marginLeft: 4, fontSize: 8, verticalAlign: 2, color: room.defaultCamera ? '#52c41a' : '#d9d9d9' }}
+                  title={room.defaultCamera ? '已记录默认机位' : '未记录默认机位'}
+                >
+                  ●
+                </span>
+              </span>
+            ),
+            children: (
+              <>
+                <div className="sc-panel__section">
+                  {/* ★ 机位快照（2026-10-28 实测新增）：记录的机位到底是哪一眼，看图说话。
+                      此前只有一行坐标，隔天回来认不出来，只能反复「回到机位」试。 */}
+                  <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>机位快照</span>
+                    <Tooltip title="记录机位时自动截取的一眼画面；重新记录会同步更新。只用于编辑器回看，不影响前台">
+                      <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                    </Tooltip>
+                  </div>
+                  {room.defaultCamera?.snapshot ? (
+                    <Image
+                      src={room.defaultCamera.snapshot}
+                      alt="机位快照"
+                      style={{ width: '100%', maxHeight: 120, borderRadius: 6, objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div className="sc-camsnap sc-camsnap--empty">
+                      {room.defaultCamera ? '该机位无快照（记录时截图失败），重新记录一次即可补上' : '尚未记录机位'}
+                    </div>
+                  )}
                 </div>
 
-                {room.defaultCamera ? (
+                <div className="sc-panel__section">
+                  {room.defaultCamera ? (
                   <div className="sc-campose">
                     <div className="sc-campose__row">
                       <span className="sc-campose__label">位置</span>
@@ -540,21 +663,67 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   <Button
                     size="small"
                     type="primary"
+                    className="sc-campose__ops-primary"
                     icon={<VideoCameraAddOutlined />}
                     loading={recording}
-                    onClick={() => {
+                    onClick={async () => {
                       setRecording(true);
-                      recordCamera();
-                      setRecording(false);
+                      try {
+                        // ★ 截图是异步的：必须 await 后再收 loading，否则按钮闪一下就恢复
+                        await recordCamera();
+                      } finally {
+                        setRecording(false);
+                      }
                     }}
                   >
-                    记录当前视角
+                    记录机位
                   </Button>
                   <Tooltip title={room.defaultCamera ? '把相机拉回已记录的机位' : '尚未记录'}>
                     <Button size="small" icon={<VideoCameraOutlined />} disabled={!room.defaultCamera} onClick={gotoCamera}>
                       回到机位
                     </Button>
                   </Tooltip>
+                  {/* ★ 2026-10-28 补齐：此前只能覆盖、不能清除（记录错机位只能重记覆盖，
+                      无法回落到引擎自动取景）；与「回到机位」对称，避免「能力已备、接线未接」。 */}
+                  <Tooltip title="清除已记录的机位，前台改用引擎自动取景">
+                    <Button
+                      size="small"
+                      danger
+                      // ★ antd 默认给「两字中文按钮」插空格（"清 除"），视觉别扭且不利于文案识别
+                      autoInsertSpace={false}
+                      disabled={!room.defaultCamera}
+                      onClick={clearCamera}
+                    >
+                      清除
+                    </Button>
+                  </Tooltip>
+                </div>
+
+                {/* ★ 快捷视角（2026-10-28 实测新增）：摆机位最高频的动作就是「先换个标准方位看看」，
+                    此前只能手动拖。保持注视点与距离不变、只换方位，不会把画面甩飞。 */}
+                <div className="sc-field" style={{ marginTop: 10 }}>
+                  <label>快捷视角</label>
+                  <div className="sc-vantages">
+                    {VANTAGES.map((v) => (
+                      <Tooltip key={v.key} title={v.tip}>
+                        <Button size="small" autoInsertSpace={false} onClick={() => applyVantage(v.dir)}>
+                          {v.label}
+                        </Button>
+                      </Tooltip>
+                    ))}
+                  </div>
+                  <Tooltip title="以当前注视点为圆心、保持观察距离，只把相机挪到该方位。摆好后再点「记录机位」即可存为默认视角">
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
+
+                {/* ★ 2026-10-28 机位页留白治理 + 用途自解释：
+                    实测该页只有「位置/两个按钮/视角速度」，下半屏全空，用户不知道
+                    「机位」到底影响什么。补一段一行说明 + 操作引导，填满留白且降低认知成本。 */}
+                <div className="sc-hint" style={{ marginTop: 10, lineHeight: 1.7 }}>
+                  <b>默认机位</b>决定观众打开展厅时的第一眼视角；不记录则由引擎自动取景。
+                  <br />
+                  摆好画面 → <b>记录机位</b>；想换角度就重新记录一次（覆盖），或<b>清除</b>回到自动取景。
                 </div>
 
                 {/* ★ 视角速度（2026-09-21 用户：底模稍拖就漂移远）——拖拽/平移/滚轮手感，
@@ -573,28 +742,36 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                     onChange={(v) => onSensLevelChange?.(v as 'low' | 'mid' | 'high')}
                   />
                   <Tooltip title="拖拽/平移/滚轮的手感：底模「稍拖就漂移很远」就调「慢」。编辑器偏好，不影响发布。">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                   </Tooltip>
                 </div>
               </div>
-
-              {/* ── 空间介绍（前台右栏空态展示 + SEO 描述）——并入本页签，不再单独占位 ── */}
+            </>
+          ),
+        },
+        {
+          key: 'intro',
+          label: '介绍',
+          children: (
+            <>
+              {/* ── 空间介绍（前台右栏空态展示 + SEO 描述）—— 独立「介绍」页签 ── */}
               <div className="sc-panel__section">
                 <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span>空间介绍</span>
                   <Tooltip title="前台展厅右栏未选中商品时，会显示这段介绍文字（避免右侧空荡荡）">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                   </Tooltip>
                 </div>
-                <Input.TextArea
-                  value={room.description ?? ''}
-                  onChange={(e) => {
-                    commit((d) => (d.room ? { ...d, room: { ...d.room, description: e.target.value } } : d));
-                  }}
-                  placeholder="描述这个空间：比如「大佛寺千年古塔 3D 数字化展厅，还原唐代建筑风貌…」&#10;前台右栏未选中商品时会展示这段文字"
+                <DraftText
+                  multiline
                   autoSize={{ minRows: 3, maxRows: 6 }}
                   count={{ show: true, max: 500 }}
                   style={{ fontSize: 13 }}
+                  value={room.description ?? ''}
+                  onCommit={(v) => {
+                    commit((d) => (d.room ? { ...d, room: { ...d.room, description: v } } : d));
+                  }}
+                  placeholder="描述这个空间：比如「大佛寺千年古塔 3D 数字化展厅，还原唐代建筑风貌…」&#10;前台右栏未选中商品时会展示这段文字"
                 />
               </div>
 
@@ -603,7 +780,7 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                 <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span>场景封面</span>
                   <Tooltip title="场景列表与分享卡展示的缩略图。把画面摆到最合适的角度后点「截取封面」">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                   </Tooltip>
                 </div>
                 {doc.coverUrl ? (
@@ -642,22 +819,29 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   </div>
                 )}
               </div>
-
+            </>
+          ),
+        },
+        {
+          key: 'display',
+          label: '展示',
+          children: (
+            <>
               {/* ── 看板显示（2026-09-22）：距离剔除阈值——场景数据，编辑器预览与发布展厅同源 ── */}
               <div className="sc-panel__section">
                 <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span>看板显示</span>
                   <Tooltip title="相机距看板超过该距离（米）时隐藏看板，避免多看板拖慢渲染。填 0 = 不剔除；海报/视频是物理内容不受此限，始终显示">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                   </Tooltip>
                 </div>
-                <InputNumber
+                <UnitNumber
+                  unit="米（0 = 不剔除）"
+                  grow
                   size="small"
-                  style={{ width: '100%' }}
                   min={0}
                   max={500}
                   step={5}
-                  addonAfter="米（0 = 不剔除）"
                   value={sanitizePanelCullM(doc.panelCullM)}
                   onChange={(v) => {
                     const n = typeof v === 'number' && v > 0 ? Math.min(500, v) : 0;
@@ -668,12 +852,55 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   数据看板（指标/趋势/表格/状态）超过该距离自动隐藏；海报与视频始终显示。
                 </p>
               </div>
+
+              {/* ── 语音导览（P1）场景级总开关：默认开，给不想配语音的作者退路 ── */}
+              <div className="sc-panel__section">
+                <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>语音导览</span>
+                  <Tooltip title="开启后，凡是填了图文正文的商品 / 子标注 / 空间介绍旁边，都会自动出现 🔊 按钮，点击即朗读（音频由文字自动生成，无需录制）。关闭后前台完全不显示该按钮">
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
+                <div className="sc-cruise__sub">
+                  <span>语音导览开关</span>
+                  <Switch
+                    size="small"
+                    checked={audioGuideEnabledOf(doc.data)}
+                    aria-label="语音导览开关"
+                    onChange={(on) => {
+                      // ★ 落库在 scenes.data（预留扩展 JSON 列，零迁移）；发布随快照下发
+                      commit((d) => ({ ...d, data: { ...(d.data || {}), audioGuide: { enabled: on } } }));
+                    }}
+                  />
+                </div>
+                <p className="sc-hint" style={{ marginTop: 6 }}>
+                  音频在发布时自动生成并缓存；改动文字后重新发布会自动重新合成。
+                </p>
+              </div>
+
+              {/* ── 场景概览（2026-10-28 实测补齐留白）：装配总账，一眼看清场景里有什么 ── */}
+              <div className="sc-panel__section">
+                <div className="sc-panel__title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>场景概览</span>
+                  <Tooltip title="当前场景的装配总账（实时统计，无需保存）。灰色=尚未配置">
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
+                <div className="sc-stats">
+                  {stats.map((s) => (
+                    <div key={s.k} className={`sc-stats__cell${s.dim ? ' is-dim' : ''}`}>
+                      <span className="sc-stats__v">{s.v}</span>
+                      <span className="sc-stats__k">{s.k}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </>
           ),
         },
         {
           key: 'cruise',
-          label: '自动巡航',
+          label: '巡航',
           children: (
             <div className="sc-panel__section sc-cruise">
               {/* ① 总开关（说明统一收进 ? 帮助）——两枚开关成组浅底，与下方参数区在视觉上分离；
@@ -694,12 +921,12 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
               </div>
               <div className="sc-cruise__switchbar">
                 <label className="sc-cruise__sw">
-                  <Switch size="small" checked={doc.cruise.enabled} onChange={(v) => patchCruise({ enabled: v })} />
+                  <Switch size="small" checked={doc.cruise.enabled} aria-label="启用巡航" onChange={(v) => patchCruise({ enabled: v })} />
                   启用巡航
                 </label>
                 <span className="sc-cruise__switchbar__sep" />
                 <label className="sc-cruise__sw">
-                  <Switch size="small" checked={doc.cruise.loop ?? true} onChange={(v) => patchCruise({ loop: v })} />
+                  <Switch size="small" checked={doc.cruise.loop ?? true} aria-label="循环播放" onChange={(v) => patchCruise({ loop: v })} />
                   循环播放
                 </label>
               </div>
@@ -738,12 +965,12 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                   {orbitDistanceField}
                   <div className="sc-field">
                     <label>每件停留</label>
-                    <InputNumber
+                    <UnitNumber
+                      unit="ms"
                       size="small"
                       min={200}
                       max={10000}
                       step={100}
-                      addonAfter="ms"
                       value={doc.cruise.intervalMs}
                       onChange={(v) => patchCruise({ intervalMs: typeof v === 'number' ? v : 4000 })}
                     />
@@ -812,12 +1039,12 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                     <>
                       <div className="sc-field">
                         <label>漫游速度</label>
-                        <InputNumber
+                        <UnitNumber
+                          unit="m/s"
                           size="small"
                           min={0.01}
                           max={100}
                           step={0.1}
-                          addonAfter="m/s"
                           value={cruiseSpeed}
                           onChange={(v) => patchCruise({ speed: typeof v === 'number' && v > 0 ? v : DEFAULT_CRUISE_SPEED })}
                         />
@@ -965,13 +1192,14 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                         <div key={wp.id} className={`sc-cruise__slide${wp.id === selectedWaypointId ? ' is-sel' : ''}`}>
                           <div className="sc-note">
                             <span className="sc-note__idx">{String(i + 1).padStart(2, '0')}</span>
-                            <Input
+                            <DraftText
+                              id={wp.id}
                               size="small"
                               variant="borderless"
                               className="sc-note__title-input"
                               placeholder={`航点 ${i + 1}`}
                               value={wp.label}
-                              onChange={(e) => renameWaypoint(wp.id, e.target.value)}
+                              onCommit={(v) => renameWaypoint(wp.id, v)}
                             />
                             {/* 操作组：与「环绕顺序」行同构（统一 .sc-note__ops、统一 22px 图标位） */}
                             <div className="sc-note__ops">
@@ -1015,14 +1243,14 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
                               前台播放、短视频导出、编辑器预览三处同语义（停留不随前台倍速伸缩）。 */}
                           <div className="sc-cruise__row" style={{ padding: '0 6px 6px' }}>
                             <span className="sc-hint">停留</span>
-                            <InputNumber
+                            <UnitNumber
+                              unit="秒"
                               size="small"
                               min={0}
                               max={90}
                               step={1}
                               controls={false}
                               style={{ width: 76 }}
-                              addonAfter="秒"
                               placeholder="不停留"
                               value={wp.dwellMs && wp.dwellMs > 0 ? Math.round(wp.dwellMs / 100) / 10 : undefined}
                               onChange={(v) => setWaypointDwell(wp.id, v)}
@@ -1084,6 +1312,7 @@ export function RoomPanel({ viewerRef, onOpenRoomPicker, captureRef, previewPath
           ),
         },
       ]}
-    ></Tabs>
+      ></Tabs>
+    </>
   );
 }

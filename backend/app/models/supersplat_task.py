@@ -54,10 +54,16 @@ class SuperSplatTask(Base):
     def to_dict(self):
         # ★ 格式类型：meta_json 含 filenames 键 ⇒ LOD 八叉树格式（预览端据此前缀 lod-meta.json，
         #   否则硬拼 meta.json 会对 LOD 模型 404）
+        #   ★ 2026-10-23 知天下 .sog 单文件任务：不写 meta_json/file_list（无分片），
+        #     旧逻辑判 None ⇒ 前端拼 meta.json 404 ⇒ 预览黑屏。落盘探测 model.sog 存在 ⇒ 'sog'，
+        #     前端据此直连 model.sog（引擎 SogBundleParser 原生支持）。
+        from pathlib import Path as _Path
         if isinstance(self.meta_json, dict) and "filenames" in self.meta_json:
             format_kind = "lod"
         elif self.meta_json:
             format_kind = "standard"
+        elif self.output_dir and (_Path(self.output_dir) / "model.sog").exists():
+            format_kind = "sog"
         else:
             format_kind = None
         return {

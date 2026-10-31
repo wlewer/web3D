@@ -24,6 +24,10 @@ class ConvertTask(Base):
     output_path = Column(String(512), nullable=True)
     quality = Column(String(16), nullable=True, default="standard")
     task_id = Column(String(36), nullable=False, unique=True, index=True)  # 对应文件目录 UUID
+    # ★ 2026-10-18：关联 models_3d.id——LOD 三条建造路径（上传自动/行内单模型/批量）全部
+    #   落此列，模型列表 API 据此聚合「转换中/失败」状态（此前 auto-lod 只写 status.json
+    #   磁盘文件，三处 UI 均不可见，用户看不到 31MB 上传后的 LOD 转换进度）。
+    model_id = Column(String(36), nullable=True, index=True)
 
     created_by = Column(String(36), ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -48,6 +52,8 @@ class ConvertTask(Base):
             "quality": self.quality or "standard",
             "task_id": self.task_id,
             "taskId": self.task_id,
+            "model_id": self.model_id or "",
+            "modelId": self.model_id or "",
             "created_at": self.created_at.isoformat() if self.created_at else "",
             "createdAt": self.created_at.isoformat() if self.created_at else "",
             "updated_at": self.updated_at.isoformat() if self.updated_at else "",

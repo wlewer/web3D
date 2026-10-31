@@ -236,7 +236,9 @@ const VideoToImgsPage: React.FC = () => {
 
   // 处理状态
   const [processing, setProcessing] = useState(false);
-  const [keepVideoLocal, setKeepVideoLocal] = useState<boolean>(_cachedParams?.keepVideoLocal ?? true); // 是否保存视频文件到本地（从当天缓存恢复）
+  // ★ 默认不保存视频到本地（避免大视频占用磁盘）；刻意不从缓存恢复——
+  //   历史缓存里存的多为 true（旧默认值），若恢复会让新默认永远失效
+  const [keepVideoLocal, setKeepVideoLocal] = useState<boolean>(false);
   const [progressSteps, setProgressSteps] = useState<{ label: string; percent: number; status: 'waiting' | 'active' | 'done'; current?: number; total?: number; left?: string }[]>([
     { label: '提取帧', percent: 0, status: 'waiting', current: 0, total: 0 },
     { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: 0 },
@@ -417,7 +419,13 @@ const VideoToImgsPage: React.FC = () => {
 
   // 处理文件选择
   const handleFileSelect = useCallback((file: File) => {
-    if (!file.type.startsWith('video/')) {
+    // ★ 健壮性修复（2026-10-15）：从操作系统拖入的视频文件（.mov/.mkv/.avi/.flv/.wmv 等）
+    // 在 Chrome/Firefox 中常报告 file.type === '' 或不可靠 MIME，仅用 video/* 前缀判断会误拒，
+    // 表现为「拖拽没有反应」（drop 区不消失、仅闪一下 toast）。改为「type 前缀 OR 扩展名」双判据。
+    const VIDEO_EXT = ['mp4', 'mov', 'avi', 'mkv', 'flv', 'wmv', 'm4v', 'webm', 'mpeg', 'mpg', '3gp', 'ts', 'ogv'];
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const isVideo = (file.type && file.type.startsWith('video/')) || VIDEO_EXT.includes(ext);
+    if (!isVideo) {
       message.error('请选择视频文件（MP4/MOV/AVI/MKV/WebM 等）');
       return;
     }
@@ -469,6 +477,20 @@ const VideoToImgsPage: React.FC = () => {
         size: formatFileSize(file.size),
       });
       setTimeEnd(formatDuration(duration));
+      video.remove();
+    };
+    // ★ 降级修复（2026-10-19）：AVI/WMV 等容器浏览器（Chrome/Firefox）不能解码，
+    // loadedmetadata 永不触发 ⇒ videoInfo 恒 null ⇒「开始转换」按钮永久禁用、预览黑屏。
+    // 后端 ffmpeg 仍可正常抽帧（VIDEO_EXTS 含 .avi/.wmv），故此处给降级 videoInfo 放行主流程。
+    video.onerror = () => {
+      setVideoInfo({
+        duration: '',
+        durationSec: 0,
+        resolution: '未知',
+        fps: 25,
+        size: formatFileSize(file.size),
+      });
+      message.warning('浏览器无法解码预览该格式（如 AVI/WMV），预览黑屏属正常；后端仍可正常抽帧，直接点「开始转换」即可');
       video.remove();
     };
     video.src = url;

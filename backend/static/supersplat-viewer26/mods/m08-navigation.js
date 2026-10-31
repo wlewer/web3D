@@ -3,6 +3,13 @@
  * 原始范围: index.js 第 85297~86470 行  (源: index - 副本.js)
  * 加载方式: 经典 <script> 顺序加载，与相邻模块共享全局作用域
  * 改动约定: 可直接编辑本文件；自研改动标 ★ 并同步 CUSTOM_PATCHES.md
+ *
+ * ██████ ⚠️ 高危区：本文件承载【单击聚焦 / 双击飞近】的事件检测层 ⚠️ ██████
+ * 单击=两次 click<300ms（~396 行 dblclick 手动检测）；双击行为随 cameraMode 翻转：
+ *   orbit → 切 fly 飞行导航（用户预期）；fly → 只挪环绕中心（观感"没反应"）。
+ * 拾取走 m12 doPick（__wbPickAt）——若拾取返回 null，这里会静默返回＝"点击失效"。
+ * 排查顺序：先看本文件 [m08] 日志确认事件到达 → 再查 m12 拾取（见 m12 头部横幅）。
+ * 改完必须 bump index.html 的 ?_cb= 并同步 ShowcasePage.tsx 的 VIEWER_VERSION。
  */
 class InputModeTracker {
     _global = null;
@@ -86,7 +93,14 @@ class ModeShortcuts {
                     if (!isCaptureMode$1(state.cameraMode)) {
                         state.cameraMode = 'fly';
                     }
-                    if (!state.gamingControls) {
+                    // ★ 2026-10-31 嵌入（iframe）时不抢 gaming 开关。官方语义是「按 WASD ⇒ 进入
+                    //   游戏操控（指针锁转向）」，但本项目的父页按钮 + 指针锁禁用补丁（见本文件
+                    //   PointerLockManager._activate 的 2026-10-29 早退）让锁式转向永远拿不到；
+                    //   而 gamingControls=true 又会关掉 m08 的单击走动/单击对焦门禁，于是用户
+                    //   「走两步 WASD 之后再点地面就再也不走」。嵌入时保持非游戏操控：拖拽转向
+                    //   （KeyboardMouseDevice.update 的 mouse→rotate 通道不受 gaming 影响）+
+                    //   单击走动 + WASD 全可用。独立打开本页仍走官方自动进 gaming。
+                    if (!state.gamingControls && window.parent === window) {
                         state.gamingControls = true;
                     }
                 }
@@ -245,7 +259,10 @@ class NavInteraction {
             normal: new Vec3(sn.nx, sn.ny, sn.nz)
         };
     }
-    async _pickSceneTarget(offsetX, offsetY) {
+    async _pickSceneTarget(offsetX, offsetY, fast) {
+        // ★ 2026-10-16 fast 通道：单击 focus / 双击 fly 是镜头导航，AABB 级目标点足够，
+        //   跳过 splat 拾取（pickSurface 首调建树秒级阻塞 + 1.2s 竞速等待 ⇒ 点击迟缓）。
+        //   传 fast=true 时 __wbPickAt 内部直达降级链，且不再回退原生 pickSurface。
         const global = this._global;
         const canvas = this._canvas;
         if (!global || !canvas)
@@ -263,13 +280,16 @@ class NavInteraction {
         if (typeof window !== 'undefined' && typeof window.__wbPickAt === 'function') {
             try {
                 const rect = canvas.getBoundingClientRect();
-                const hit = await window.__wbPickAt(rect.left + offsetX, rect.top + offsetY);
+                const hit = await window.__wbPickAt(rect.left + offsetX, rect.top + offsetY, fast);
                 if (hit && hit.position) {
                     return hit;
                 }
             }
             catch (e) { /* m12 未就绪/异常 ⇒ 落回原生直调 */ }
         }
+        // ★ fast 模式到此为止（绝不回退原生 pickSurface——那会触发建拾取树阻塞）
+        if (fast)
+            return null;
         const result = await this._picker.pickSurface(offsetX / canvas.clientWidth, offsetY / canvas.clientHeight);
         if (result) {
             return result;
@@ -281,7 +301,7 @@ class NavInteraction {
         if (!global || !canTargetFly(global))
             return;
         const request = ++this._targetPickRequest;
-        const target = await this._pickSceneTarget(offsetX, offsetY);
+        const target = await this._pickSceneTarget(offsetX, offsetY, true); // ★ 双击=镜头导航 ⇒ fast
         if (target && request === this._targetPickRequest && this._global && canTargetFly(this._global)) {
             const speedMul = computeClickSpeedMul(event, this._global.state.cameraMode);
             this._global.events.fire('navigateTo', target.position, target.normal, speedMul);
@@ -295,7 +315,7 @@ class NavInteraction {
         }
         console.debug('[m08] focus 拾取中', offsetX, offsetY);
         const request = ++this._targetPickRequest;
-        const target = await this._pickSceneTarget(offsetX, offsetY);
+        const target = await this._pickSceneTarget(offsetX, offsetY, true); // ★ 单击聚焦=镜头导航 ⇒ fast
         console.debug('[m08] focus 拾取结果', target ? ('命中 normal=' + (target.normal ? '有' : 'null')) : '未命中', 'req有效=', request === this._targetPickRequest);
         if (target && request === this._targetPickRequest && this._global?.state.cameraMode === 'orbit') {
             const { events } = this._global;
@@ -395,7 +415,7 @@ class NavInteraction {
         //   fly          → orbit, focus orbit at point
         //   orbit / walk → fly, navigate fly toward point
         const request = ++this._targetPickRequest;
-        const target = await this._pickSceneTarget(event.offsetX, event.offsetY);
+        const target = await this._pickSceneTarget(event.offsetX, event.offsetY, true); // ★ 双击=镜头导航 ⇒ fast
         if (!target || request !== this._targetPickRequest)
             return;
         const currentMode = this._global?.state.cameraMode;
@@ -579,6 +599,14 @@ class PointerLockManager {
         }
     };
     _activate() {
+        // ★ 2026-10-29 嵌入（iframe）模式禁止夺指针锁：本项目 Showcase 的模式按钮/特效面板
+        //   在父页、画布在 iframe 内 —— 一旦画布 requestPointerLock，浏览器把后续所有点击
+        //   都投递给锁定的画布，父页按钮彻底点不动（实测：按 W 切 fly 后点「环绕」零响应，
+        //   用户被困在飞行模式）。嵌入时 fly/walk 的鼠标观察改走拖拽（非锁路径，m01
+        //   movementState），键盘/滚轮/按钮全部照常；独立打开本页（无父窗口）仍走官方锁。
+        if (window.parent !== window) {
+            return;
+        }
         if (this._keyboardMouse) {
             this._keyboardMouse.source._pointerLock = true;
         }

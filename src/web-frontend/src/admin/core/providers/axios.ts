@@ -180,7 +180,15 @@ axiosInstance.interceptors.response.use(
     const startTime = response.config.metadata?.startTime || endTime;
     const duration = endTime.getTime() - startTime.getTime();
     // 全局转换 snake_case → camelCase（后端返回 snake_case，前端 IModel 等用 camelCase）
-    if (response.data && typeof response.data === 'object') {
+    // ★ 2026-10-25 排除 Blob：Blob 也是 object，transformKeys 会把它转成 {size,type}
+    //   普通对象、二进制本体被丢弃 ⇒ LOD 离线包等 blob 下载拿到的是损坏假文件
+    //   （实测「压缩包打不开」真因）。凡二进制响应一律原样透传。
+    if (
+      response.data &&
+      typeof response.data === 'object' &&
+      !(response.data instanceof Blob) &&
+      !(response.data instanceof ArrayBuffer)
+    ) {
       response.data = transformKeys(response.data);
     }
     console.log(`[API Success] ${response.config.method?.toUpperCase()} ${response.config.url} - ${duration}ms`);

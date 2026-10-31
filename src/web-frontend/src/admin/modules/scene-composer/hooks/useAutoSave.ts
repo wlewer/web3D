@@ -26,14 +26,28 @@ export const AUTOSAVE_DELAY = 900;
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'offline' | 'conflict' | 'error';
 
+/**
+ * ★ S2-1：flush 的落地结果。`ok=false` = 本次等待期内**没有成功落库到服务端**
+ *   （conflict / error / 离线降级——数据只救到了 localStorage），调用方（发布/切换/新建）
+ *   必须中止后续破坏性动作，否则操作的是缺了最后几次编辑的旧快照。
+ */
+export interface FlushOutcome {
+  ok: boolean;
+  state: SaveState;
+  message: string | null;
+}
+
 export interface AutoSaveApi {
   state: SaveState;
   message: string | null;
   savedAt: Date | null;
   /** 有未落地的本地改动 */
   dirty: boolean;
-  /** 立即保存（发布前、切换场景前必须调） */
-  flush: () => Promise<void>;
+  /**
+   * ★ S2-1：等待所有未落地改动保存完成并返回**落地结果**（旧契约只保证"发起"）。
+   *   `ok=false` 时调用方必须中止发布/切换/新建等后续动作。
+   */
+  flush: () => Promise<FlushOutcome>;
   /** 载入/切换文档后调用：跳过紧随其后的那次自动保存 */
   skipNext: () => void;
   /** 设定 CAS 基线（切换场景 / 发布后校正） */
@@ -63,16 +77,21 @@ export function useAutoSave(
   sceneIdRef.current = sceneId;
 
   /** 自引用：pending 落地后需要再跑一次 */
-  const runRef = useRef<() => Promise<void>>(async () => {});
+  const runRef = useRef<() => Promise<FlushOutcome>>(async () => ({ ok: true, state: 'idle', message: null }));
 
-  const run = useCallback(async () => {
+  /** ★ S2-1：当前在飞的 PUT 的 promise——flush 必须能 await 它，而不是只拿 inFlight 布尔 */
+  const inFlightPromiseRef = useRef<Promise<FlushOutcome> | null>(null);
+
+  const run = useCallback(async (): Promise<FlushOutcome> => {
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     if (inFlightRef.current) {
       pendingRef.current = true; // 串行化：等这次落地再补
-      return;
+      // 该返回值只会被 fire-and-forget 调用（防抖定时器 / pending 补跑）忽略；
+      // flush 走 inFlightPromiseRef 等待真实结果，不走这里。
+      return { ok: true, state: 'saving', message: null };
     }
     const id = sceneIdRef.current;
     const current = docRef.current;
@@ -83,41 +102,57 @@ export function useAutoSave(
       setState('offline');
       setMessage('当前为本地草稿（未连接服务端），已暂存浏览器');
       setDirty(false);
-      return;
+      return { ok: true, state: 'offline', message: '当前为本地草稿（未连接服务端），已暂存浏览器' };
     }
 
     inFlightRef.current = true;
     setState('saving');
-    try {
-      const res = await sceneApi.saveScene(current, versionRef.current);
-      if (res.ok) {
-        if (res.version != null) versionRef.current = res.version;
-        if (res.offline) {
-          setState('offline');
-          setMessage(res.message ?? null);
-        } else {
+    const p = (async (): Promise<FlushOutcome> => {
+      try {
+        const res = await sceneApi.saveScene(current, versionRef.current);
+        if (res.ok) {
+          if (res.version != null) versionRef.current = res.version;
+          setDirty(false);
+          if (res.offline) {
+            // ★ 网络层失败已降级 localStorage：本地没丢，但服务端没有 ⇒ 对 flush 方算"未落库"
+            const msg = res.message ?? null;
+            setState('offline');
+            setMessage(msg);
+            return { ok: false, state: 'offline', message: msg };
+          }
           setState('saved');
           setMessage(null);
           setSavedAt(new Date());
+          return { ok: true, state: 'saved', message: null };
         }
-        setDirty(false);
-      } else if (res.conflict) {
-        setState('conflict');
-        setMessage(res.message ?? null);
-      } else {
+        if (res.conflict) {
+          const msg = res.message ?? null;
+          setState('conflict');
+          setMessage(msg);
+          return { ok: false, state: 'conflict', message: msg };
+        }
+        {
+          const msg = res.message ?? null;
+          setState('error');
+          setMessage(msg);
+          return { ok: false, state: 'error', message: msg };
+        }
+      } catch (e: any) {
+        const msg = e?.message || '保存异常';
         setState('error');
-        setMessage(res.message ?? null);
+        setMessage(msg);
+        return { ok: false, state: 'error', message: msg };
+      } finally {
+        inFlightRef.current = false;
+        inFlightPromiseRef.current = null;
+        if (pendingRef.current) {
+          pendingRef.current = false;
+          void runRef.current();
+        }
       }
-    } catch (e: any) {
-      setState('error');
-      setMessage(e?.message || '保存异常');
-    } finally {
-      inFlightRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        void runRef.current();
-      }
-    }
+    })();
+    inFlightPromiseRef.current = p;
+    return p;
   }, []);
   runRef.current = run;
 
@@ -145,8 +180,28 @@ export function useAutoSave(
     };
   }, [doc, disabled]);
 
-  const flush = useCallback(async () => {
-    await runRef.current();
+  /**
+   * ★ S2-1：flush 语义升级「发起 → 等待落地」。
+   *   旧实现 = `await run()`：飞行中只置 pending 即 return、链式补跑 fire-and-forget、
+   *   结果永不上报 ⇒ 发布/切换可能带着未落库的旧快照继续走（多条丢数据路径的共同根因）。
+   *   现实现：循环等待「在飞 PUT → pending 补跑 → 防抖定时器」全部收敛，返回最终落地结果。
+   *   迭代上限是防御性的：flush 期间用户持续编辑不应把发布卡成活循环（到上限按最后一次结果返回）。
+   */
+  const flush = useCallback(async (): Promise<FlushOutcome> => {
+    let last: FlushOutcome = { ok: true, state: 'idle', message: null };
+    for (let i = 0; i < 20; i += 1) {
+      const p = inFlightPromiseRef.current;
+      if (p) {
+        last = await p; // p 永不 reject（run 内部已把异常折算成结果）
+        continue;
+      }
+      if (timerRef.current !== null) {
+        last = await runRef.current();
+        continue;
+      }
+      return last;
+    }
+    return last;
   }, []);
 
   const skipNext = useCallback(() => {

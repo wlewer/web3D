@@ -22,26 +22,36 @@ export const modelApi = {
    *
    * ★ 修复 2026-10-08：前端参数是 camelCase（pageSize/createdBy/sortBy），
    *   后端 FastAPI 只认 snake_case（page_size/created_by/sort_by）。
-   *   此前原样下发被后端静默忽略 → 分页恒为默认 10 条，
-   *   「模型库选择」弹窗只能看到最新 10 个模型 —— 155 个模型里第 11 名
-   *   以后的永远选不到（含新导入模型），转换 LOD 时只能被迫走文件上传。
+   *   此前原样下发被后端静默忽略 → 分页恒为默认 10 条。
+   *
+   * ★ 修复 2026-10-15：映射层改为【双向兼容】pick(camel, snake)。
+   *   背景：2026-09-14 scene-composer 曾按当时契约传 snake_case `page_size`
+   *   （有注释为证），2026-10-08 映射层改为只认 camelCase 后，
+   *   snake 键被下方 filter 静默丢弃 → scene-composer 回归「永远只拿 10 条」。
+   *   两种命名在库里并存（ModelList 传 page_size、ModelConvertPage 传 pageSize），
+   *   与其逐个改调用方不如让映射层兼容双写，杜绝同类断链再次复发。
    */
-  getList: (params?: IModelListParams) => {
+  getList: (params?: IModelListParams & Record<string, unknown>) => {
+    const pick = (a: unknown, b: unknown) => (a !== undefined ? a : b);
+    const p = (params ?? {}) as Record<string, unknown>;
     const mapped: Record<string, unknown> | undefined = params
       ? Object.fromEntries(
           Object.entries({
-            page: params.page,
-            page_size: params.pageSize,
-            name: params.name,
-            category: params.category,
-            status: params.status,
-            format: params.format,
-            created_by: params.createdBy,
-            sort_by: params.sortBy,
-            sort_order: params.sortOrder,
-            // ★ 修复 2026-10-10：漏传 has_streaming → 「可流式」筛选被后端静默忽略，
-            //   列表恒为全量（与 2026-10-08 漏 page_size 同类断链）
-            has_streaming: params.hasStreaming,
+            page: p.page,
+            page_size: pick(p.pageSize, p.page_size),
+            name: p.name,
+            category: p.category,
+            status: p.status,
+            format: p.format,
+            created_by: pick(p.createdBy, p.created_by),
+            sort_by: pick(p.sortBy, p.sort_by),
+            sort_order: pick(p.sortOrder, p.sort_order),
+            // ★ 修复 2026-10-10：漏传 has_streaming → 「可流式」筛选被后端静默忽略
+            has_streaming: pick(p.hasStreaming, p.has_streaming),
+            // ★ 2026-10-29：碰撞体筛选（行走模式产物），同 has_streaming 为后端动态列
+            has_collision: pick(p.hasCollision, p.has_collision),
+            // ★ 2026-10-30：「转换中」筛选（有进行中任务的模型）
+            converting: p.converting,
           }).filter(([, v]) => v !== undefined && v !== ''),
         )
       : undefined;
@@ -53,6 +63,16 @@ export const modelApi = {
    */
   getById: (id: string) => {
     return axiosInstance.get<IModel>(`/models/${id}`);
+  },
+
+  /**
+   * LOD 离线包下载（2026-10-25）：后端把该模型分级流式目录（lod-meta.json + 瓦片，
+   * 不含 SOG/PLY）打成 store zip 流式返回；blob 交给调用方触发保存（手机端「导入 LOD 包」用）。
+   * ★ timeout:0 —— 打包+传输大 LOD 包可能远超 axios 默认 30s（实测 30s 超时报错），
+   *   本请求单独解除时限；进度由 message.loading 提示。
+   */
+  downloadLodZip: (id: string) => {
+    return axiosInstance.get(`/models/${id}/lod-zip`, { responseType: 'blob', timeout: 0 });
   },
 
   /**
@@ -168,10 +188,22 @@ export const modelApi = {
    *    （转换记录已删但产物还在）时必须强制重建，否则 only_missing=true 会静默跳过，
    *    出现"已提交却没有任何转换记录"的假死（2026-10-11 实锤）。批量转换仍传 true 保持幂等。
    */
-  buildLod: (id: string) => {
+  buildLod: (id: string, opts?: { webp_effort?: number }) => {
     return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
       '/settings/model-convert/batch-lod',
-      { model_ids: [id], only_missing: false },
+      { model_ids: [id], only_missing: false, webp_effort: opts?.webp_effort },
+    );
+  },
+
+  /**
+   * 批量建造 LOD（模型列表勾选多行 → 一次提交一个服务端批次）。
+   * only_missing=true 幂等：已建 LOD 的自动跳过，与「批量转 LOD」按钮的批量语义一致
+   * （单模型 buildLod 用 false 是显式重建，语义不同，见其注释）。
+   */
+  buildLodBatch: (ids: string[], opts?: { webp_effort?: number }) => {
+    return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
+      '/settings/model-convert/batch-lod',
+      { model_ids: ids, only_missing: true, webp_effort: opts?.webp_effort },
     );
   },
 
@@ -191,6 +223,154 @@ export const modelApi = {
       '/settings/model-convert/open-static-dir',
       { params: { path } },
     );
+  },
+
+  // ==================== 碰撞体（行走模式 walk 前置产物）2026-10-29 ====================
+  /**
+   * 生成/重建碰撞体（scene.voxel.json + .bin），服务端后台串行执行
+   * （与 LOD 建造共用全机机器级锁排队，绝不并发抢 GPU）。
+   * force=false 时已就绪的自动跳过（幂等）；水平 <5m 或无源文件的跳过并回报原因。
+   * opts（P1 可调）：voxel_size 0.02~0.2 / carve_h ≥1.7 / carve_r ≥0.2 /
+   *   fill_size 0.5~4 / fill_mode auto|room|outdoor|none（服务端还会再夹紧一次）
+   */
+  buildCollision: (
+    ids: string[] | string,
+    opts?: {
+      force?: boolean;
+      opts?: {
+        voxel_size?: number;
+        voxel_opacity?: number;
+        carve_h?: number;
+        carve_r?: number;
+        fill_size?: number;
+        fill_mode?: 'auto' | 'room' | 'outdoor' | 'none';
+      };
+    },
+  ) => {
+    const modelIds = Array.isArray(ids) ? ids : [ids];
+    return axiosInstance.post<{
+      batch_id: string;
+      total: number;
+      skipped: Array<{ id: string; name: string; reason: string }>;
+      message: string;
+      /** 队列是否处于暂停（true 时任务不会开跑，需先「继续队列」） */
+      queue_paused?: boolean;
+      /** 共用目录模型已自动先转流式/LOD 的数量（转换完成后自动生成碰撞体） */
+      streaming_scheduled?: number;
+    }>('/settings/model-convert/build-collision', {
+      model_ids: modelIds, force: opts?.force, opts: opts?.opts,
+    });
+  },
+
+  /**
+   * 碰撞体任务诊断日志（提交参数 / 每档尝试的 CLI 命令与统计 / 判定原因 / 失败原因）。
+   * taskId 传任务 id（auto-col-xxxx）或 `_submit` 看提交入口汇总。
+   */
+  collisionLog: (taskId: string, lines = 300) =>
+    axiosInstance.get<{ task_id: string; path: string; lines: string[]; message: string }>(
+      `/settings/model-convert/build-collision/log/${encodeURIComponent(taskId)}`,
+      { params: { lines } },
+    ),
+
+  /** 查询碰撞体生成批次状态（前端轮询显示生成中/排队中/完成/失败） */
+  collisionStatus: () => {
+    return axiosInstance.get<{ batches: Array<Record<string, any>> }>(
+      '/settings/model-convert/build-collision/status',
+    );
+  },
+
+  /**
+   * 【批量 B】自动挑选全库「可生成碰撞体」的模型排队生成（无需手工勾选）
+   * 服务端串行 + 项间空档，绝不影响前台；limit 默认 50。
+   */
+  buildCollisionAuto: (opts?: {
+    limit?: number;
+    opts?: {
+      voxel_size?: number; carve_h?: number; carve_r?: number;
+      fill_size?: number; fill_mode?: 'auto' | 'room' | 'outdoor' | 'none';
+    };
+  }) => {
+    return axiosInstance.post<{
+      batch_id: string; total: number; candidates: number; truncated: number;
+      skipped: Array<{ id: string; name: string; reason: string }>;
+      skipped_reasons?: Record<string, number>;
+      message: string;
+    }>('/settings/model-convert/build-collision/auto-batch', {
+      limit: opts?.limit ?? 50, opts: opts?.opts,
+    });
+  },
+
+  /** 碰撞体队列状态（暂停/自动生成开关） */
+  collisionQueue: () => {
+    return axiosInstance.get<{ paused: boolean; paused_at: string; reason: string; gap_sec: number; auto_build: boolean; auto_delay_sec: number }>(
+      '/settings/model-convert/build-collision/queue',
+    );
+  },
+
+  /**
+   * 正在转换/生成的任务列表（模型名 + 类型 + 实时进度）。
+   * 说明：列表页「转换中」已改为统计数字 + 筛选（更轻），本接口保留给转换记录/排障页使用。
+   */
+  activeConvertTasks: (limit = 30) => {
+    return axiosInstance.get<{
+      total: number;
+      tasks: Array<{
+        task_id: string; model_id: string | null; model_name: string;
+        target_format: string; kind: 'collision' | 'lod' | 'streaming';
+        status: string; progress: number; message: string;
+        updated_at: string; file_name: string;
+      }>;
+    }>('/settings/model-convert/active-tasks', { params: { limit } });
+  },
+
+  /**
+   * 生成任务总览：碰撞体（可生成/已就绪/不合格/未分析/进行中）+ LOD 待建数。
+   * 列表页「执行生成」抽屉用它显示"还能生成多少、正在跑多少"。
+   */
+  generationOverview: () => {
+    return axiosInstance.get<{
+      total: number; ready: number; eligible: number; ineligible: number;
+      unanalyzed: number; lod_pending: number; no_source: number;
+      collision_running: number; lod_running: number;
+      queue: { paused: boolean; gap_sec: number; auto_build: boolean };
+    }>('/settings/model-convert/generation-overview');
+  },
+
+  /** LOD 批量建造（自动挑选：model_ids 传空 → 后端挑 approved 且未建 LOD 的大模型） */
+  buildLodAuto: () => {
+    return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
+      '/settings/model-convert/batch-lod',
+      { model_ids: [], only_missing: true },
+    );
+  },
+
+  /** 暂停/继续碰撞体生成队列（在「两个模型之间」生效，不打断已在跑的体素化） */
+  collisionPause: (paused: boolean, reason?: string) => {
+    return axiosInstance.post(
+      paused ? '/settings/model-convert/build-collision/pause'
+        : '/settings/model-convert/build-collision/resume',
+      paused ? { reason } : {},
+    );
+  },
+
+  /**
+   * 批量探针：分析模型是否可生成碰撞体（结果写入 metadata_json.collision 供列表打标记）。
+   * @param ids 指定模型；不传=全库 approved
+   * @param onlyMissing true=只补未分析过的（增量）；false=全部重新分析（覆盖旧标记，口径变更后必用）
+   */
+  probeCollision: (ids?: string[], opts?: { onlyMissing?: boolean }) => {
+    const body: Record<string, unknown> = {};
+    if (ids && ids.length) body.model_ids = ids;
+    body.only_missing = opts?.onlyMissing !== false;
+    return axiosInstance.post<{
+      probed: number;
+      ready: number;
+      eligible: number;
+      skipped: number;
+      truncated: number;
+      message: string;
+      results: Array<Record<string, any>>;
+    }>('/settings/model-convert/probe-collision', body);
   },
 };
 

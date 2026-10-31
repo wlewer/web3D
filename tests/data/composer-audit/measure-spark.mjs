@@ -1,0 +1,6 @@
+import { chromium } from 'playwright';
+const URL='http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73';
+const login=await fetch('http://localhost:8000/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password:'Admin123456'})}).then(r=>r.json());
+const browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu','--ignore-gpu-blocklist','--enable-unsafe-swiftshader','--use-angle=d3d11']});
+const ctx=await browser.newContext({viewport:{width:1680,height:950}});await ctx.addInitScript(t=>localStorage.setItem('access_token',t),login.data.access_token);const p=await ctx.newPage();await p.goto(URL,{waitUntil:'domcontentloaded',timeout:120000});await p.waitForSelector('.sc-root',{timeout:60000});await p.locator('.sc-institem__main').first().click();await p.waitForSelector('.sc-transform-panel',{timeout:120000});await p.waitForTimeout(700);
+console.log(await p.evaluate(()=>{const s=window.__editorSpark;const keys=['minSortIntervalMs','readPause','sortPause','sortDelay','flushAfterGenerate','sortDirty','lastSortTime','sorting'];const o={};for(const k of keys)o[k]=s?.[k];return o}));await browser.close();

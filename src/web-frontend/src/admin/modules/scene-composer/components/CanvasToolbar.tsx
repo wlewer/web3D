@@ -31,7 +31,7 @@ import { SettingsDrawer } from './toolbar/SettingsDrawer';
 import { TOOL_DEFINITIONS, toolDefinitionOf, type CanvasTool, type TransformMode, type ViewPresetName } from './toolbar/toolRegistry';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { EditorPrefs } from '../editorPrefs';
-import type { Vec3 } from '../types';
+import { checkSceneHealth, summarizeHealth, type Vec3 } from '../types';
 
 export type { ViewPresetName } from './toolbar/toolRegistry';
 
@@ -53,6 +53,8 @@ interface Props {
   waypointCount: number;
   /** ★ 当前选中的航点 id（受控，页面层持有）——「删除选中航点」的可用性由它决定 */
   selectedWaypointId: string | null;
+  /** ★ 选中航点回写（S1-12：删除后复位选中） */
+  onSelectedWaypointIdChange?: (id: string | null) => void;
   /** ★ 编辑器偏好（选项栏控件 + ⚙️ 设置的单一真源） */
   editor: EditorPrefs;
   onEditorChange: (patch: Partial<EditorPrefs>) => void;
@@ -62,6 +64,12 @@ interface Props {
   onToggleOptions?: () => void;
   /** ★ 视角预设执行点：SceneCanvas 注册的 frameContentView */
   viewPresetRef: React.MutableRefObject<((p: ViewPresetName) => boolean) | null>;
+  /** ★ 机位平滑跳转执行点：SceneCanvas 注册的 smoothGotoCameraPose（2026-10-24 修「点击镜头很混乱」） */
+  gotoCameraPoseRef?: React.MutableRefObject<
+    ((pos: [number, number, number], target: [number, number, number]) => boolean) | null
+  >;
+  /** ★ 退出飞行执行点：SceneCanvas 注册的 exitFly（外部相机操作前先交还控制权） */
+  exitFlyRef?: React.MutableRefObject<(() => void) | null>;
   /** ★ 草稿落点（落点选项栏读数 chip） */
   pendingDropPoint?: Vec3 | null;
   /** ★ 清除草稿落点 */
@@ -85,16 +93,45 @@ export function CanvasToolbar({
   onToggleTopView,
   waypointCount,
   selectedWaypointId,
+  onSelectedWaypointIdChange,
   editor,
   onEditorChange,
   optionsOpen,
 
   viewPresetRef,
+  gotoCameraPoseRef,
+  exitFlyRef,
   pendingDropPoint,
   onClearPlacement,
   onCaptureCover,
 }: Props) {
-  const { doc, commit, setRoom, updateTransform, selectedId, canUndo, canRedo, undo, redo } = useComposer();
+  const {
+    doc, commit, setRoom, updateTransform, selectedId, canUndo, canRedo, undo, redo,
+    dirty, saveState, savedAt, libraryModelIds, reload,
+  } = useComposer();
+  const publishHealth = summarizeHealth(checkSceneHealth(doc, libraryModelIds));
+  const saveLabel = saveState === 'conflict'
+    ? '版本冲突'
+    : saveState === 'saving'
+      ? '保存中…'
+      : saveState === 'error'
+        ? '保存失败'
+        : saveState === 'offline'
+          ? '本地暂存'
+          : dirty
+            ? '未保存'
+            : '已保存';
+  const saveTitle = saveState === 'conflict'
+    ? '版本冲突：点击载入服务端最新版本'
+    : savedAt && !dirty
+      ? `最近保存于 ${savedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}（自动保存）`
+      : '编辑后 900ms 自动保存；Ctrl+Z 可撤销';
+  const saveTone = saveState === 'conflict' || saveState === 'error' || saveState === 'offline'
+    ? 'error'
+    : dirty || saveState === 'saving'
+      ? 'warn'
+      : 'ok';
+  const conflict = saveState === 'conflict';
   const room = doc.room;
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -126,15 +163,25 @@ export function CanvasToolbar({
       message.info('先调好视角，再点「记录机位」');
       return;
     }
+    // ★ 优先走画布注册的平滑飞行（内部若正在飞行会先退出飞行，交还相机控制权）；
+    //   旧实现 loadCameraConfig 瞬移在大场景跨几百米切画面 = 用户报的「点击镜头很混乱」
+    const ok = gotoCameraPoseRef?.current?.(cam.position, cam.target);
+    if (ok) return;
     viewerRef.current?.loadCameraConfig({ position: cam.position, target: cam.target, zoom: cam.zoom ?? 1 });
   };
 
   const cameraMenu = {
     items: [
-      { key: 'goto', label: '回到默认机位', icon: <VideoCameraOutlined />, disabled: !room?.defaultCamera, onClick: handleGotoCamera },
-      { key: 'save', label: '记录当前机位', icon: <CameraOutlined />, onClick: handleSaveCamera },
+      { key: 'goto', label: '回到机位', icon: <VideoCameraOutlined />, disabled: !room?.defaultCamera, onClick: handleGotoCamera },
+      { key: 'save', label: '记录机位', icon: <CameraOutlined />, onClick: handleSaveCamera },
       { type: 'divider' as const },
-      { key: 'reset', label: '重置视角', icon: <ReloadOutlined />, onClick: () => viewerRef.current?.resetCamera() },
+      {
+        key: 'reset',
+        label: '重置视角',
+        icon: <ReloadOutlined />,
+        // ★ 飞行中先退出再重置：否则自管 rAF 会逐帧覆盖 resetCamera 的结果
+        onClick: () => { exitFlyRef?.current?.(); viewerRef.current?.resetCamera(); },
+      },
     ],
   };
 
@@ -155,6 +202,7 @@ export function CanvasToolbar({
     onToggleTopView,
     waypointCount,
     selectedWaypointId,
+    onSelectedWaypointIdChange,
     viewerRef,
     viewPresetRef,
     pendingDropPoint: pendingDropPoint ?? null,
@@ -173,10 +221,10 @@ export function CanvasToolbar({
         <span className="sc-toolbar__sep" />
         <Space size={2}>
           <Tooltip title="撤销（Ctrl+Z）">
-            <Button size="small" type="text" icon={<UndoOutlined />} disabled={!canUndo} onClick={undo} />
+            <Button size="small" type="text" icon={<UndoOutlined />} aria-label="撤销" disabled={!canUndo} onClick={undo} />
           </Tooltip>
           <Tooltip title="重做（Ctrl+Shift+Z）">
-            <Button size="small" type="text" icon={<RedoOutlined />} disabled={!canRedo} onClick={redo} />
+            <Button size="small" type="text" icon={<RedoOutlined />} aria-label="重做" disabled={!canRedo} onClick={redo} />
           </Tooltip>
         </Space>
 
@@ -185,31 +233,70 @@ export function CanvasToolbar({
         <Segmented
           size="small"
           className="sc-toolbar__tools"
+          aria-label="场景编辑工具"
           value={tool}
           onChange={(v) => onToolChange(v as CanvasTool)}
-          options={TOOL_DEFINITIONS.map((t) => ({
+          options={TOOL_DEFINITIONS.filter((t) => !t.hidden).map((t) => ({
             value: t.id,
-            icon: <Tooltip title={`${t.label}（${t.hotkey}）：${t.description}`}>{t.icon}</Tooltip>,
+            icon: (
+              <Tooltip title={`${t.label}（${t.hotkey}）：${t.description}`}>
+                <span aria-hidden="true">{t.icon}</span>
+              </Tooltip>
+            ),
+            label: <span className="sc-sr-only">{t.label}</span>,
           }))}
         />
 
         {/* ── 机位 ▾（三合一：回到已记录 / 记录当前 / 重置视角）── */}
         <span className="sc-toolbar__sep" />
         <Dropdown menu={cameraMenu} trigger={['click']}>
-          <Button size="small" icon={<CameraOutlined />} title="机位：回到已记录机位 / 记录当前机位 / 重置视角">
+          <Button size="small" icon={<CameraOutlined />} title="机位：回到机位 / 记录机位 / 重置视角">
             机位
           </Button>
         </Dropdown>
 
         <div className="sc-toolbar__spacer" />
 
+        <Tooltip title={saveTitle}>
+          {conflict ? (
+            <button
+              type="button"
+              className={`sc-save-state sc-save-state--button is-${saveTone}`}
+              aria-label={saveTitle}
+              onClick={() => void reload()}
+            >
+              <span className="sc-save-state__dot" aria-hidden="true" />
+              {saveLabel}
+            </button>
+          ) : (
+            <span
+              className={`sc-save-state is-${saveTone}`}
+              role="status"
+              aria-live="polite"
+              aria-label={saveTitle}
+            >
+              <span className="sc-save-state__dot" aria-hidden="true" />
+              {saveLabel}
+            </span>
+          )}
+        </Tooltip>
+
         {/* ── 右：预览 / 发布 ── */}
         <Space size={4}>
           <Tooltip title="前台展厅预览">
             <Button size="small" icon={<EyeOutlined />} onClick={onPreview}>预览</Button>
           </Tooltip>
-          <Tooltip title="发布场景（生成前台快照）">
-            <Button size="small" type="primary" icon={<ExportOutlined />} loading={publishing} disabled={publishing} onClick={onPublish}>
+          <Tooltip title={`发布场景（${publishHealth.label}：${publishHealth.hint}）`}>
+            <Button
+              size="small"
+              type="primary"
+              icon={<ExportOutlined />}
+              loading={publishing}
+              disabled={publishing}
+              aria-label={`发布场景，${publishHealth.label}`}
+              onClick={onPublish}
+            >
+              <span className={`sc-publish-dot is-${publishHealth.tone}`} aria-hidden="true" />
               发布
             </Button>
           </Tooltip>
@@ -218,7 +305,8 @@ export function CanvasToolbar({
         {/* ── 设置 ── */}
         {/* ★ 2026-09-23 用户定稿：删除「选项」收起按钮——选项栏恒定展示（行高恒定已有保障），
             该开关只占空间。optionsOpen 仍由注册表默认值驱动，不再提供手动收起。 */}
-        <Tooltip title="设置：场景 / 显示与网格 / 偏好 / 质量与帮助">
+        {/* ★ 2026-10-25：随设置抽屉页签化同步文案（场景 / 显示 / 偏好 / 帮助） */}
+        <Tooltip title="设置：场景 / 显示 / 偏好 / 帮助">
           <Button size="small" icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)}>
             设置
           </Button>

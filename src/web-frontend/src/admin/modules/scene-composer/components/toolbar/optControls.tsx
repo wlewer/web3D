@@ -10,16 +10,24 @@ import { Segmented, Switch, Tooltip } from 'antd';
 
 /** 选项栏分段控件（紧凑小号：组标签 + Segmented） */
 export function OptSeg<T extends string>({
-  label, value, options, onChange,
+  label, value, options, onChange, tip,
 }: {
   label: string;
   value: T;
   options: { label: string; value: T }[];
   onChange: (v: T) => void;
+  /** 可选：术语解释（如 Gizmo 坐标系 vs 相机模式） */
+  tip?: string;
 }) {
   return (
     <span className="sc-toolbar__optgroup">
-      <span className="sc-toolbar__optlabel">{label}</span>
+      {tip ? (
+        <Tooltip title={tip}>
+          <span className="sc-toolbar__optlabel" style={{ cursor: 'help' }}>{label}</span>
+        </Tooltip>
+      ) : (
+        <span className="sc-toolbar__optlabel">{label}</span>
+      )}
       <Segmented
         size="small"
         value={value}
@@ -43,7 +51,7 @@ export function OptToggle({
     <Tooltip title={tip}>
       <span className="sc-toolbar__optgroup">
         <span className="sc-toolbar__optlabel">{label}</span>
-        <Switch size="small" checked={checked} onChange={onChange} />
+        <Switch size="small" checked={checked} onChange={onChange} aria-label={label} />
       </span>
     </Tooltip>
   );

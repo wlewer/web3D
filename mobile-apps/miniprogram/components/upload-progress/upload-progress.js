@@ -1,3 +1,4 @@
+const i18n = require('../../utils/i18n');
 Component({
   properties: {
     visible: {
@@ -6,7 +7,7 @@ Component({
     },
     title: {
       type: String,
-      value: '上传中...'
+      value: i18n.t('uploadProgress.idle')
     },
     progress: {
       type: Number,
@@ -35,19 +36,19 @@ Component({
       let statusText = '';
       switch (status) {
         case 'uploading':
-          statusText = '正在上传文件...';
+          statusText = i18n.t('uploadProgress.uploadingFile');
           break;
         case 'processing':
-          statusText = 'AI正在生成3D模型...';
+          statusText = i18n.t('uploadProgress.aiGenerating');
           break;
         case 'completed':
-          statusText = '生成完成！';
+          statusText = i18n.t('uploadProgress.completed');
           break;
         case 'error':
-          statusText = '上传失败，请重试';
+          statusText = i18n.t('uploadProgress.failed');
           break;
         default:
-          statusText = '处理中...';
+          statusText = i18n.t('uploadProgress.processing');
       }
       this.setData({ statusText });
     }

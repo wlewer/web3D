@@ -3,6 +3,15 @@
  * 原始范围: index.js 第 89876~90976 行  (源: index - 副本.js)
  * 加载方式: 经典 <script> 顺序加载，与相邻模块共享全局作用域
  * 改动约定: 可直接编辑本文件；自研改动标 ★ 并同步 CUSTOM_PATCHES.md
+ *
+ * ██████ ⚠️ 高危区：本文件承载【单击聚焦 / 双击飞近】的拾取全链（doPick）⚠️ ██████
+ * 三处易改失效点（2026-10-16 多轮排查定案，详见 index.html 头部横幅）：
+ *   ① sceneBound 读取必须 `viewer.sceneBound || window.__wbSceneBound`（全局回退）
+ *   ② modal/iframe 嵌套下 screenToWorld 存在但返回无效、AABB 射线打偏
+ *      ⇒ doPick 最终 null 处的 pickSurface 兜底（Promise.race 1.2s）绝不可删
+ *   ③ 改完本文件必须 bump index.html 的 ?_cb= 且同步 ShowcasePage.tsx 的
+ *      VIEWER_VERSION，否则展厅 modal 的 iframe 刷新也不生效
+ * 验证手段：standalone 正常 ≠ modal 正常，必须两者都测（历史踩坑 4 次）。
  */
 const loadGsplat = async (app, config, progressCallback) => {
     const { contents, contentUrl } = config;
@@ -371,7 +380,10 @@ const main = async (canvas, settingsJson, config) => {
         isFullscreen: false,
         controlsHidden: false,
         showAnnotations: localStorage.getItem('showAnnotations') !== 'false',
-        gamingControls: localStorage.getItem('gamingControls') === 'true'
+        // ★ 2026-10-31 嵌入（iframe）时 gaming 恒为 false：指针锁在子帧不可用（m08
+        //   PointerLockManager._activate 的 2026-10-29 早退），而 gamingControls=true 会把
+        //   单击走动/单击对焦的门禁关掉。localStorage 里的历史 true 不能再把用户锁死。
+        gamingControls: window.parent === window && localStorage.getItem('gamingControls') === 'true'
     });
     const global = {
         app,
@@ -521,6 +533,22 @@ const main = async (canvas, settingsJson, config) => {
             }
         }, 5000);
     }
+    // ★ LOD hybrid 路线（GSplatHybridRenderer）不走主 update 的 fireFrameReadyEvent ⇒
+    //   frame:ready 永不触发 ⇒ 父页海报只能挂满 12s 兜底才撤（用户实测"14s 才见 L1 颗粒"）。
+    //   m27-octree-fx 的粗层早揭闩锁（~1.6s，画面已有内容）调用本口提前发 first-frame。
+    //   幂等：与 frame:ready / 5s 兜底先到先得，后到直接跳过。
+    window.__wbNotifyFirstFrame = function () {
+        if (_viewerFirstFrameSent)
+            return;
+        _viewerFirstFrameSent = true;
+        _postToParent('viewer:first-frame');
+        setTimeout(() => {
+            if (_viewerReadySent)
+                return;
+            _viewerReadySent = true;
+            _postToParent('viewer:ready');
+        }, 200);
+    };
     // ★ 关键：引擎之前完全没有任何 postMessage handler，
     //   导致父页面发的 capture-thumbnail / save-camera / restore-camera 全部失效，
     //   进而 DB 里 camera_params 永远是 null，保存镜头功能彻底不可用。
@@ -636,7 +664,14 @@ const main = async (canvas, settingsJson, config) => {
      * ★ 2026-10-06 起**返回命中点**（{position: Vec3, normal?} | null）——
      *   「点按定位」（fly-to）要用它把镜头对到真实模型部位；父页 pick:result 协议保持不变。
      */
-    const doPick = async (clientX, clientY) => {
+    const doPick = async (clientX, clientY, opts) => {
+        // ★ 2026-10-16 fast 通道（修「单击聚焦/双击飞近迟缓 2-3s」）：镜头导航类点击
+        //   （m08 单击 focus / 双击 fly）只需要命中方向上的一个目标点，AABB 射线交点
+        //   （纯数学、微秒级）完全够用，**没必要等 pickSurface**——它首调要为全部 splat
+        //   建拾取树（443 万点秒级阻塞，竞速 1.2s 超时也拦不住主线程同步段），导致
+        //   每次点击先白等 1.2s 超时再落降级链。fast=true 跳过 pickSurface 直达降级链。
+        //   精确拾取（标注 pickAt / doHover）不传 fast，行为不变。
+        const fast = !!(opts && opts.fast);
         try {
             const rect = canvas.getBoundingClientRect();
             const x = clientX - rect.left;
@@ -651,7 +686,7 @@ const main = async (canvas, settingsJson, config) => {
             //   超时 1.2s 放弃精准拾取、落到包围盒级结果（镜头先动起来），后台预热
             //   （见 pickAt 分支 __wbPickWarm）建树完成后恢复精准命中。
             const picker = viewer.picker;
-            if (picker && typeof picker.pickSurface === 'function') {
+            if (!fast && picker && typeof picker.pickSurface === 'function') {
                 const hit = await Promise.race([
                     Promise.resolve(picker.pickSurface(nx, ny)),
                     new Promise((res) => setTimeout(() => res(null), 1200)),
@@ -669,13 +704,48 @@ const main = async (canvas, settingsJson, config) => {
             // 降级：手动射线
             const cam = camera.camera;
             if (!cam || typeof cam.screenToWorld !== 'function') {
-                window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
+                // ★ 修「modal/iframe 环境下单击双击无效」：该环境中 camera.camera.screenToWorld
+                //   不可用（camera 引用失效），导致 fast 降级链直接 return null。
+                //   回退到 pickSurface（短超时，避免首次建树长阻塞；树建好后同步返回即快）。
+                if (picker && typeof picker.pickSurface === 'function') {
+                    try {
+                        const h = await Promise.race([
+                            Promise.resolve(picker.pickSurface(nx, ny)),
+                            new Promise((res) => setTimeout(() => res(null), 1200)),
+                        ]);
+                        if (h && h.position && h.position.x !== undefined) {
+                            const pos = new Vec3(h.position.x, h.position.y, h.position.z);
+                            const normal = h.normal ? worldNormalToLocal(h.normal) : null;
+                            if (!fast)
+                                window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
+                            return { position: pos, normal };
+                        }
+                    } catch (e) { /* 回退失败继续 */ }
+                }
+                if (!fast) window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
                 return null;
             }
             const from = cam.screenToWorld(x, y, cam.nearClip);
             const to = cam.screenToWorld(x, y, cam.farClip);
             if (!from || !to || from.x === undefined) {
-                window.parent.postMessage({ type: 'pick:error', message: 'screenToWorld failed' }, '*');
+                // ★ modal/iframe 下 screenToWorld 虽为 function 但返回无效（camera 引用失效）：
+                //   回退 pickSurface 同步命中（短超时避免首次建树长阻塞）。
+                if (picker && typeof picker.pickSurface === 'function') {
+                    try {
+                        const h = await Promise.race([
+                            Promise.resolve(picker.pickSurface(nx, ny)),
+                            new Promise((res) => setTimeout(() => res(null), 1200)),
+                        ]);
+                        if (h && h.position && h.position.x !== undefined) {
+                            const pos = new Vec3(h.position.x, h.position.y, h.position.z);
+                            const normal = h.normal ? worldNormalToLocal(h.normal) : null;
+                            if (!fast)
+                                window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
+                            return { position: pos, normal };
+                        }
+                    } catch (e) { /* 回退失败继续 */ }
+                }
+                if (!fast) window.parent.postMessage({ type: 'pick:error', message: 'screenToWorld failed' }, '*');
                 return null;
             }
             const dir = new Vec3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
@@ -686,15 +756,45 @@ const main = async (canvas, settingsJson, config) => {
                 hit = collision.queryRay(from.x, from.y, from.z, dir.x, dir.y, dir.z, maxDist);
             }
             if (!hit) {
-                const sb = viewer.sceneBound;
+                // ★ 修「部分模型(巨石阵等)单击/双击无效」：m10 仅给全局 window.__wbSceneBound
+                //   赋值，某些模型/路径下 viewer.sceneBound 为 undefined ⇒ 降级链被跳过 ⇒ 命中恒 null。
+                //   优先 viewer.sceneBound，缺失时回退全局（m10 在 octree 路径捕获，必有效）。
+                const sb = viewer.sceneBound || window.__wbSceneBound;
                 if (sb && typeof sb.intersectsRay === 'function') {
-                    const result = sb.intersectsRay(new Ray(from, dir), new Vec3());
+                    // ★ 2026-10-16 修复存量 bug：BoundingBox.intersectsRay 返回**布尔**，
+                    //   交点写入第二参数；原代码把布尔当交点（hit.point=true ⇒ .x undefined
+                    //   ⇒ 恒 null）⇒ 降级链形同虚设，每次点击都只能等 pickSurface 建树/
+                    //   1.2s 超时 ⇒ 单击聚焦/双击飞近迟缓 2-3s 的真凶。
+                    const _hitPoint = new Vec3();
+                    const result = sb.intersectsRay(new Ray(from, dir), _hitPoint);
                     if (result)
-                        hit = { point: result };
+                        hit = { point: _hitPoint };
                 }
             }
             if (!hit || !hit.point || hit.point.x === undefined) {
-                window.parent.postMessage({ type: 'pick:error', message: 'no surface hit' }, '*');
+                // ★ 修「modal/iframe 下单击双击未命中」（真机日志：focus 拾取结果 未命中）：
+                //   该环境下 screenToWorld 正常但 AABB 射线不中（相机视口与 canvas rect 失配）
+                //   ⇒ fast 通道恒 null ⇒ 单击聚焦/双击飞近全部无声。
+                //   实证 picker.pickSurface 在同一环境能命中 ⇒ 在此兜底再试一次：
+                //   树已预热（后台 __wbPickWarm 建完）时立即返回；未预热最多竞时 1.2s。
+                if (picker && typeof picker.pickSurface === 'function') {
+                    try {
+                        const h2 = await Promise.race([
+                            Promise.resolve(picker.pickSurface(nx, ny)),
+                            new Promise((res) => setTimeout(() => res(null), 1200)),
+                        ]);
+                        if (h2 && h2.position && h2.position.x !== undefined) {
+                            const pos2 = new Vec3(h2.position.x, h2.position.y, h2.position.z);
+                            const normal2 = h2.normal ? worldNormalToLocal(h2.normal) : null;
+                            if (!fast)
+                                window.parent.postMessage({ type: 'pick:result', position: [pos2.x, pos2.y, pos2.z], normal: normal2 }, '*');
+                            return { position: pos2, normal: normal2 };
+                        }
+                    } catch (e) { /* fail-soft 落回 null */ }
+                }
+                // fast 为纯内部导航用途，不对外广播（父页标注链路只应消费精准 pickAt 结果，
+                //   否则放置标注时会误用 AABB 不精确点）
+                if (!fast) window.parent.postMessage({ type: 'pick:error', message: 'no surface hit' }, '*');
                 return null;
             }
             const worldPos = new Vec3(hit.point.x, hit.point.y, hit.point.z);
@@ -706,7 +806,8 @@ const main = async (canvas, settingsJson, config) => {
             try {
                 approxNormal = new Vec3().sub2(from, worldPos).normalize();
             } catch (e2) { /* 罕见：相机与命中点重合 ⇒ 留空由下游兜底 */ }
-            window.parent.postMessage({ type: 'pick:result', position: [worldPos.x, worldPos.y, worldPos.z] }, '*');
+            // ★ 同上：fast（镜头导航内部调用）不广播 pick:result，避免污染父页标注拾取链路
+            if (!fast) window.parent.postMessage({ type: 'pick:result', position: [worldPos.x, worldPos.y, worldPos.z] }, '*');
             return { position: worldPos, normal: approxNormal };
         }
         catch (err) {
@@ -900,6 +1001,20 @@ const main = async (canvas, settingsJson, config) => {
         }
     });
 
+    // ★ 2026-10-29 相机模式真值主动广播（父页三按钮高亮实时跟随）：
+    //   任何来源切换 cameraMode（WASD 自动切 fly / 键盘 1·2·3 / 父页按钮 / 双击）都从这里
+    //   统一回传父页，父页不再靠 1s 轮询「猜」当前模式；进场也主动推一次，
+    //   避免父页初始高亮硬编码成「环绕」而引擎实际是 fly/walk（相机在包围盒内的场景）。
+    const _pushCameraMode = () => {
+        const m = state.cameraMode;
+        if (m !== 'orbit' && m !== 'fly' && m !== 'walk') {
+            return;
+        }
+        window.parent.postMessage({ type: 'wb:camera-mode', mode: m, walkAllowed: state.walkAllowed }, '*');
+    };
+    global.events.on('cameraMode:changed', _pushCameraMode);
+    _pushCameraMode();
+
     window.addEventListener('message', (e) => {
         const data = e.data;
         let msgType = null;
@@ -946,6 +1061,40 @@ const main = async (canvas, settingsJson, config) => {
             } catch (e) { /* m15 未安装：静默，不影响主流程 */ }
             return;
         }
+        // ===== ★ 2026-10-16：相机三模式切换（Orbit/Fly/Walk）父页按钮通道 =====
+        //   引擎本就内置三模式（m06 模式管理 + m08 键盘 1/2/3），只是缺 UI 按钮。
+        //   父页竖排三按钮 → postMessage 调本 case；state.cameraMode 赋值会触发
+        //   m06 的 cameraMode:changed ⇒ 新控制器 onEnter（walk 自动找出生点），完整切换。
+        //   walk 按钮仅在 state.walkAllowed 为真时可用（无碰撞数据/场景过小则禁用，同官方）。
+        if (msgType === 'wb:get-camera-mode') {
+            window.parent.postMessage({
+                type: 'wb:camera-mode',
+                mode: state.cameraMode,
+                walkAllowed: state.walkAllowed
+            }, '*');
+            return;
+        }
+        if (msgType === 'wb:set-camera-mode') {
+            try {
+                var _m = (msgContent && msgContent.mode) || (typeof msgContent === 'string' ? msgContent : null);
+                if (_m === 'orbit' || _m === 'fly') {
+                    state.cameraMode = _m;            // 直接赋值 ⇒ m06 自动 onEnter 切换
+                    window.parent.postMessage({ type: 'wb:camera-mode', mode: _m, walkAllowed: state.walkAllowed }, '*');
+                } else if (_m === 'walk') {
+                    if (!state.walkAllowed) {
+                        window.parent.postMessage({ type: 'wb:camera-mode', error: 'walk-not-allowed' }, '*');
+                    } else if (state.cameraMode !== 'walk') {
+                        state.cameraMode = 'walk';
+                        window.parent.postMessage({ type: 'wb:camera-mode', mode: 'walk', walkAllowed: true }, '*');
+                    }
+                } else {
+                    window.parent.postMessage({ type: 'wb:camera-mode', error: 'unknown-mode:' + _m }, '*');
+                }
+            } catch (e) {
+                window.parent.postMessage({ type: 'wb:camera-mode', error: String(e && e.message) }, '*');
+            }
+            return;
+        }
         // ===== 截图 + 相机捕获（capture-thumbnail / save-camera）=====
         //   响应：'camera-saved:<json>'（前端监听）+ 'thumbnail-data:<dataURL>'（前端监听，非 thumbnail-captured）
         const doCapture = async () => {
@@ -978,12 +1127,29 @@ const main = async (canvas, settingsJson, config) => {
         }
         // ===== 还原相机（load-camera / restore-camera）=====
         if (msgType === 'load-camera' || msgType === 'viewer:load-camera' || msgType === 'restore-camera') {
+            // ★★ 2026-10-19 实测否决「在本入口加机位闸门」的方案（勿再回退到此思路）：
+            //   曾在此处加「按 r=d/halfLen 判坏则拒绝回灌」的守卫，并用阴性对照做了
+            //   同模型 A/B（tests/out/196-fix.png vs 196-neg.png）：
+            //     · 拒绝回灌 ⇒ 退回 sceneBound auto-fit，d=281.2（halLen 171.2 的 1.64 倍）
+            //       ⇒ **画面整块糊成一团**（远处取景 ⇒ LOD 只给粗层）；
+            //     · 放行保存机位 d=15.55（r=0.09）⇒ **陶艺工作室内景清晰、构图完整**
+            //       （货架/镜子/摆件全部可辨）。
+            //   结论：`r<0.35 ⇒ 只见碎片` 这条判据对**内景模型**是假阳性 —— 相机在室内
+            //   恰恰是对的，r 小只说明「离取景盒中心近」，不说明「贴脸」。
+            //   ⇒ 本入口保持「父页推什么就应用什么」（父页已做自洽校验：pitch/朝向/position
+            //     != target）；坏机位的收口应交由 m10 的 pitch/退化守卫与父页 saneSavedCam，
+            //     不要再用 r 值在这里二次拦截。
             if (msgContent) {
                 try {
                     const pos = new Vec3(msgContent.position?.[0] ?? 0, msgContent.position?.[1] ?? 0, msgContent.position?.[2] ?? 0);
                     const target = new Vec3(msgContent.target?.[0] ?? 0, msgContent.target?.[1] ?? 0, msgContent.target?.[2] ?? 0);
                     viewer.cameraManager.camera.look(pos, target);
                     viewer.cameraManager.snap();
+                    // ★ 2026-10-29 枢纽对齐模型中心：父页 target 来自 overlay 机位（可能就是
+                    //   保存的旧枢纽），不纠正则「环绕像飞行」在此复现。只改 distance，构图不动。
+                    if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
+                        alignOrbitPivotToScene(viewer.cameraManager, viewer.sceneBound || window.__wbSceneBound);
+                    }
                 }
                 catch { /* ignore */ }
             }
@@ -1465,7 +1631,7 @@ const main = async (canvas, settingsJson, config) => {
     window.parent.postMessage({ type: 'viewer:ready' }, '*');
     // ===== ★ 2026-10-06 同源直调入口（模块级一次性注册，勿放进 message handler——
     //   放 handler 里会随每条消息重复执行）。代理层可直调 __wbPickAt / __wbFlyTo。
-    window.__wbPickAt = (x, y) => doPick(x, y);
+    window.__wbPickAt = (x, y, fast) => doPick(x, y, { fast: !!fast });
     // ★ __wbGlobal：只读引擎句柄（排障/验收用：events/state 直查，勿在生产逻辑依赖）
     window.__wbGlobal = () => viewer.global;
     // ★ __wbCamMgr：CameraManager 句柄（m08 双击「orbit 内飞近」走 flyTo；只读转发）

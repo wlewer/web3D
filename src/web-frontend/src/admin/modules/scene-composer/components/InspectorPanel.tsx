@@ -6,9 +6,10 @@
  *
  * @date 2026-09-11
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Collapse, Input, InputNumber, Popconfirm, Segmented, Space, Switch, Tabs, Tag, Tooltip, Upload, message } from 'antd';
+import { Alert, Button, Collapse, InputNumber, Segmented, Space, Switch, Tabs, Tag, Tooltip, Upload, message } from 'antd';
+import { UnitNumber } from './UnitNumber';
 import { AimOutlined, CameraOutlined, DeleteOutlined, FormOutlined, PictureOutlined, PlayCircleOutlined, QuestionCircleOutlined, VerticalAlignBottomOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { checkSceneHealth, groundSnapY, normalizePanelYaw, panelNormalOfYaw, panelWorldAnchor, ROOM_SELECTION_ID, type InstanceParticles, type InstanceSpin, type NoteSignStyle, type Vec3 } from '../types';
@@ -16,9 +17,16 @@ import { BADGE_D_MAX_M, BADGE_D_MIN_M, normalizeNoteSignStyle } from '@/showroom
 import { uploadNoteImage } from '../api';
 import { compressImageFile } from '../imageCompress';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { SmartCenteringEngine } from '@/components/3d';
+import type { SplatMesh } from '@sparkjsdev/spark';
+import { isGaussianObject } from '@/components/3d/engines/ModelLoader';
+import { isUsableBox } from '../dropTargeting';
 import type { CanvasTool } from './SceneCanvas';
 import { InstanceInfoFields } from './InstanceInfoFields';
 import { RoomPanel } from './RoomPanel';
+import { HealthIssues } from './HealthIssues';
+import { DraftText } from './DraftText';
+import { NumericField } from './NumericField';
 
 const AXES = [
   { key: 0, label: 'X', color: '#f5222d' },
@@ -27,37 +35,9 @@ const AXES = [
 ] as const;
 
 /**
- * 标注正文编辑器：本地草稿 + 失焦提交。
- * 为什么不用 defaultValue：非受控输入在外部更新（撤销、自愈、切换商品）后 DOM 不刷新，
- * 显示旧文案且下次失焦会把旧值写回 → 撤销失效。受控草稿 + useEffect 同步解决。
+ * 标注正文编辑器已提成公共组件 DraftText（见 ./DraftText.tsx，multiline 模式），
+ * 下方正文编辑改用 <DraftText multiline>。本文件不再保留重复实现。
  */
-function NoteDescEditor({
-  noteId,
-  value,
-  onCommit,
-}: {
-  noteId: string;
-  value: string;
-  onCommit: (v: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => {
-    setDraft(value);
-  }, [noteId, value]);
-  return (
-    <Input.TextArea
-      rows={3}
-      maxLength={500}
-      showCount
-      value={draft}
-      placeholder="标注正文：讲解这处细节的看点（前台内容卡展示，支持换行）"
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => {
-        if (draft !== value) onCommit(draft);
-      }}
-    />
-  );
-}
 
 /**
  * 海报压缩已收口到 imageCompress.compressDataUrl（B2）：
@@ -72,9 +52,11 @@ export function InspectorPanel({
   onOpenRoomPicker,
   captureRef,
   previewPathRef,
+  gotoCameraPoseRef,
   selectedWaypointId,
   onSelectedWaypointIdChange,
   selectedPanelId,
+  onLocatePanel,
   sensLevel,
   onSensLevelChange,
   onPreviewMotion,
@@ -86,18 +68,24 @@ export function InspectorPanel({
   captureRef?: React.MutableRefObject<(() => string) | null>;
   /** ★ 轨道巡航预览——由 SceneCanvas 注册，RoomPanel「预览巡航」调用 */
   previewPathRef?: React.MutableRefObject<(() => void) | null>;
+  /** ★ 机位平滑跳转——由 SceneCanvas 注册，RoomPanel「回到机位」调用（2026-10-24 修「点击镜头很混乱」） */
+  gotoCameraPoseRef?: React.MutableRefObject<
+    ((pos: [number, number, number], target: [number, number, number]) => boolean) | null
+  >;
   /** ★ 巡航航点选中态——右栏「航点轮播」与画布标记双向联动（2026-09-17） */
   selectedWaypointId?: string | null;
   onSelectedWaypointIdChange?: (id: string | null) => void;
   /** ★ 选中数据面板 id（S2，受控提升）：命中即优先展示面板检查器（先于底模/实例分支） */
   selectedPanelId?: string | null;
+  /** 体检「定位面板」：选中并平滑聚焦到该面板 */
+  onLocatePanel?: (panelId: string) => void;
   /** ★ 视角速度（编辑器偏好，透传 RoomPanel「默认机位」；2026-09-21 用户要入口在默认机位） */
   sensLevel?: 'low' | 'mid' | 'high';
   onSensLevelChange?: (v: 'low' | 'mid' | 'high') => void;
   /** ★ 动效试播（2026-09-24）：click 触发模式的实例，点一下在编辑器里预演一次 */
   onPreviewMotion?: (instanceId: string) => void;
 }) {
-  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, updateMotion, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel } = useComposer();
+  const { doc, selected, selectedId, updateTransform, updateFit, updateAlias, updateInfo, updateMotion, setHotspot, setPoster, removeNote, updateNote, libraryModelIds, updatePanel, removePanel, select } = useComposer();
   /** ★ 展开编辑的子标注 id（正文 + 配图）；同一时刻只展开一条 */
   const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
   /** ★ 正在上传配图的标注 id（防重复点击竞态 + 按钮 loading 态） */
@@ -117,6 +105,22 @@ export function InspectorPanel({
     setExpandedNoteId(null);
   }, [selectedId]);
 
+  // ★ S1-4（B1）：体检「去修复 / 去填写」一键直达——选中商品 + 保住目标页签 + 切到对应页签。
+  //   与上方 effect 的 skipTabResetRef 配合：先置位、再 select（selectedId 变化触发 effect）、
+  //   effect 见到 skipTabResetRef 即早退、不把 tabKey 重置回 'props'，从而停在目标页签。
+  const aliasOf = useCallback(
+    (id: string) => doc.instances.find((it) => it.instanceId === id)?.alias ?? id,
+    [doc.instances],
+  );
+  const handleHealthFix = useCallback(
+    (instanceId: string, target: 'fit' | 'info') => {
+      skipTabResetRef.current = true; // 保住目标页签，避免 selectedId 变化后 effect 重置回 'props'
+      select(instanceId, 'list');     // 选中该商品 → 进入实例分支
+      setTabKey(target);              // 直达「真实尺寸」或「运营信息」页签
+    },
+    [select],
+  );
+
   // ★ 数据面板优先（S2）：选中面板 → 直接进面板检查器（先于底模/实例分支；互斥由画布侧维护）
   const panel = selectedPanelId ? (doc.panels ?? []).find((p) => p.id === selectedPanelId) : undefined;
   if (panel) {
@@ -135,10 +139,26 @@ export function InspectorPanel({
           // 水平法线退化为 0（rotationY 异常）时兜底朝 +Z，保证仍能飞到面板跟前
           const nl = Math.hypot(nx, nz) < 1e-4 ? [0, 1] : [nx, nz];
           const dist = Math.max(1.8, (panel.size?.w ?? 2) * 1.2);
+          // ★★ 2026-10-25 防钻地（用户实测「对准面板镜头拉到底下」）：面板可能被放到地板下方
+          //   （Y=−0.385），旧实现相机/目标直接用面板 Y ⇒ 镜头钻进地里（满屏 3DGS 背面）。
+          //   取底模**可靠**地板下限钳制：高斯=分位数采样盒（毫秒级）/ 网格=setFromObject+isUsableBox；
+          //   取不到地板则不钳制（行为不变）。目标 ≥ 地板+0.35，相机 ≥ 地板+0.6。
+          let floorY: number | null = null;
+          try {
+            const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+            if (m) {
+              const box = isGaussianObject(m)
+                ? SmartCenteringEngine.sampleSplatBounds(m as unknown as SplatMesh)
+                : (() => { const b = new THREE.Box3().setFromObject(m); return isUsableBox(b) ? b : null; })();
+              if (box && Number.isFinite(box.min.y)) floorY = box.min.y;
+            }
+          } catch { /* 取不到地板 → 不钳制 */ }
+          const tgtY = floorY != null ? Math.max(ay, floorY + 0.35) : ay;
+          const posY = floorY != null ? Math.max(ay + 0.2, floorY + 0.6) : ay + 0.2;
           try {
             viewerRef.current?.loadCameraConfig({
-              position: [ax + nl[0] * dist, ay + 0.2, az + nl[1] * dist],
-              target: [ax, ay, az],
+              position: [ax + nl[0] * dist, posY, az + nl[1] * dist],
+              target: [ax, tgtY, az],
               zoom: 1,
             });
           } catch { /* 相机未就绪时静默 */ }
@@ -155,6 +175,7 @@ export function InspectorPanel({
         onOpenRoomPicker={onOpenRoomPicker}
         captureRef={captureRef}
         previewPathRef={previewPathRef}
+        gotoCameraPoseRef={gotoCameraPoseRef}
         selectedWaypointId={selectedWaypointId}
         onSelectedWaypointIdChange={onSelectedWaypointIdChange}
         sensLevel={sensLevel}
@@ -164,26 +185,21 @@ export function InspectorPanel({
   }
 
   if (!selected) {
-    // 未选中任何实例：只显示一行发布状态 + 操作引导，不铺体检列表
+    // ★ S1-4（B1）：未选中任何实例 → 右栏即「场景体检」清单（M6）。
+    //   渲染 HealthIssues：阻断项逐条列出 + 内容缺口按商品聚合，每条带「去修复 / 去填写」
+    //   按钮，点击经 handleHealthFix 直达对应商品的「真实尺寸 / 运营信息」页签——与发布弹窗
+    //   "已切到右栏场景体检、每条都能一键跳到对应设置" 的承诺闭环。
     // ★ 带上模型库已知 id，才能识别「软引用已删模型」（T-16）
     const issues = checkSceneHealth(doc, libraryModelIds);
-    const errors = issues.filter((it) => it.level === 'error');
-    const warns = issues.filter((it) => it.level !== 'error');
     return (
       <div className="sc-panel">
-        <div className="sc-panel__section sc-panel__section--grow" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: 200 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-            <span style={{ fontSize: 13, color: '#8c8c8c' }}>发布</span>
-            {errors.length > 0 ? (
-              <Tag color="red">{errors.length} 项需处理</Tag>
-            ) : warns.length > 0 ? (
-              <Tooltip title={`选中左栏商品后右侧会提示「去填写」`}>
-                <Tag color="orange" style={{ cursor: 'help' }}>{warns.length} 项可补</Tag>
-              </Tooltip>
-            ) : (
-              <Tag color="green">可以发布</Tag>
-            )}
-          </div>
+        <div className="sc-panel__section sc-panel__section--grow" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 12 }}>
+          <HealthIssues
+            issues={issues}
+            aliasOf={aliasOf}
+            onFix={handleHealthFix}
+            onLocatePanel={onLocatePanel}
+          />
           <p className="sc-hint" style={{ textAlign: 'center' }}>
             选中左栏底模或商品实例<br />在此编辑属性与运营信息
           </p>
@@ -281,33 +297,8 @@ export function InspectorPanel({
 
   return (
     <div className="sc-panel">
-      {/* ★ 拍照海报区（Tabs 上方，始终可见） */}
-      <div className="sc-panel__section" style={{ borderBottom: '1px solid #f0f0f0', paddingBottom: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: selected?.posterImage ? 8 : 0 }}>
-          <Button
-            size="small"
-            icon={<CameraOutlined />}
-            onClick={handleTakePhoto}
-          >
-            拍照
-          </Button>
-          <Tooltip title="截取当前 3D 画布作为左栏卡片海报，同时记录镜头位置（预览点击可跳转）">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
-          </Tooltip>
-        </div>
-        {selected?.posterImage && (
-          <div style={{ position: 'relative', width: '100%', borderRadius: 6, overflow: 'hidden', border: '1px solid #e8e8e8' }}>
-            <img
-              src={selected.posterImage}
-              alt={`${selected.alias} 拍摄海报`}
-              style={{ width: '100%', height: 'auto', display: 'block' }}
-            />
-            <Tag color="blue" style={{ position: 'absolute', top: 6, right: 6, fontSize: 11 }}>已拍照</Tag>
-          </div>
-        )}
-      </div>
-
-      {/* ★ v2 布局：顶部页签「实例属性 / 运营信息」——运营信息不再压在长列表底部需要滚动找 */}
+      {/* ★ 2026-10-25 页签规范：「拍照」从 Tabs 上方收进页签（与设置抽屉同款规范，层级不再混乱）。
+          captureRef 是 SceneCanvas 注册的**截图函数**（非本块 DOM），移入页签不影响拍照功能。 */}
       <Tabs
         size="small"
         className="sc-panel__tabs"
@@ -323,9 +314,9 @@ export function InspectorPanel({
                   {/* ★ 2026-09-21 用户定稿：标题 + 编号状态 + 源模型格式**并一行**——
                       此前分两行且折行成三行，太占空间。格式 chip 悬停看完整源模型名 */}
                   <div className="sc-inst-head">
-                    <Input
+                    <DraftText
                       value={selected.alias}
-                      onChange={(e) => updateAlias(selected.instanceId, e.target.value)}
+                      onCommit={(v) => updateAlias(selected.instanceId, v)}
                       placeholder="左栏卡片标题 / 场景内别名"
                     />
                     <Tooltip title={selected.hotspot ? `前台编号 ${String(selected.hotspot.seq).padStart(2, '0')}` : '未落编号：前台中栏不会有该商品的编号胶囊'}>
@@ -343,7 +334,7 @@ export function InspectorPanel({
                 <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span>摆放流程</span>
                   <Tooltip title="依次决定：摆在哪 → 多大 → 前台编号 → 细节标注">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', cursor: 'help' }} />
                   </Tooltip>
                 </div>
 
@@ -359,7 +350,7 @@ export function InspectorPanel({
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 位置与朝向
                 <Tooltip title="前台：商品摆在哪、朝哪边">
-                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                 </Tooltip>
               </span>
             ),
@@ -367,6 +358,14 @@ export function InspectorPanel({
               <>
                 {/* ★ 2026-09-21 用户定稿：X/Y/Z 改「表头行 + 三格输入」网格——
                     三行全宽输入框太浪费空间；表头上色与轴一致，一眼对位 */}
+                {/* ★ P2-4 可发现性提示 → 2026-10-25 收敛为 ⓘ 气泡（用户反馈"提示框太不好"：
+                    长句占两行挤压输入区，改成 Hint 不占正文） */}
+                <span className="sc-set__lb" style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4 }}>
+                  <span className="sc-set__label" style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>摆放</span>
+                  <Tooltip title="快捷移动：按住 Alt 拖动模型本体即可直接移动（普通左键拖动仍是旋转视角）">
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                  </Tooltip>
+                </span>
                 <div className="sc-xyz">
                   {AXES.map((ax) => (
                     <span className="sc-xyz__h" key={ax.label} style={{ color: ax.color }}>{ax.label}</span>
@@ -374,16 +373,17 @@ export function InspectorPanel({
                   {AXES.map((ax) => {
                     const v = t.position[ax.key];
                     return (
-                      <InputNumber
+                      <NumericField
                         key={ax.label}
                         size="small"
                         controls={false}
                         step={0.1}
                         style={{ width: '100%' }}
+                        ariaLabel={`位置 ${ax.label}`}
                         value={v}
-                        onChange={(nv) => {
+                        onCommit={(nv) => {
                           const next = [...t.position] as [number, number, number];
-                          next[ax.key] = Number(nv ?? 0);
+                          next[ax.key] = nv;
                           updateTransform(selected.instanceId, { position: next });
                         }}
                       />
@@ -397,14 +397,15 @@ export function InspectorPanel({
                     {AXES.map((ax) => (
                       <div className="sc-rot3__cell" key={`rot-${ax.label}`}>
                         <span className="sc-rot3__axis" style={{ color: ax.color }}>{ax.label}</span>
-                        <InputNumber
+                        <NumericField
                           size="small"
                           controls={false}
                           step={5}
+                          ariaLabel={`旋转 ${ax.label}`}
                           value={t.rotation[ax.key]}
-                          onChange={(v) => {
+                          onCommit={(v) => {
                             const next = [...t.rotation] as [number, number, number];
-                            next[ax.key] = Number(v ?? 0);
+                            next[ax.key] = v;
                             updateTransform(selected.instanceId, { rotation: next });
                           }}
                         />
@@ -432,26 +433,27 @@ export function InspectorPanel({
                     面向镜头
                   </Button>
                   <Tooltip title="把商品正面转到面对当前镜头（模型正面按 +Z 估算）；面板/海报/视频在各自的检查器里也有此按钮">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                   </Tooltip>
                 </div>
                 <div className="sc-field">
                   <label>缩放</label>
-                  <InputNumber
+                  <NumericField
                     size="small"
                     className="sc-field__grow"
                     controls={false}
                     step={0.05}
                     min={0.01}
+                    ariaLabel="缩放"
                     value={t.scale}
-                    onChange={(v) => updateTransform(selected.instanceId, { scale: Number(v ?? 1) })}
+                    onCommit={(v) => updateTransform(selected.instanceId, { scale: v })}
                   />
                 </div>
                 <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                   <Tooltip title="想按实物大小摆放？展开下面的「真实尺寸」，填高度自动算缩放，比手调准。">
-                    <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)' }} />
                   </Tooltip>
-                  <span style={{ color: '#8c8c8c' }}>按实高摆放更准</span>
+                  <span style={{ color: 'var(--sc-text-sub)' }}>按实高摆放更准</span>
                 </div>
                 <Space wrap>
                   <Tooltip title="按模型包围盒底部贴合「接触面」（落点处表面；未指定落点则贴世界地面）。不假定原点在几何中心，对不同导出工具都算得对。">
@@ -482,6 +484,7 @@ export function InspectorPanel({
                   <Space size={6}>
                     <Switch
                       size="small"
+                      aria-label="自转"
                       checked={selected.motion?.spin?.enabled === true}
                       onChange={(on) =>
                         on
@@ -489,9 +492,9 @@ export function InspectorPanel({
                           : updateMotion(selected.instanceId, undefined)
                       }
                     />
-                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>自转</span>
+                    <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>自转</span>
                     <Tooltip title="开启后商品在编辑器与展厅里持续绕自身中轴旋转（展品转台效果）。参数随场景保存、发布后同样生效；不写进摆放角度，撤销/Gizmo 不受影响。">
-                      <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                      <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                     </Tooltip>
                   </Space>
                 </div>
@@ -499,19 +502,18 @@ export function InspectorPanel({
                   <>
                     <div className="sc-field">
                       <label>速度</label>
-                      <InputNumber
+                      <UnitNumber
+                        unit="°/秒"
                         size="small"
                         controls={false}
-                        className="sc-field__grow"
                         min={-360}
                         max={360}
                         step={5}
                         value={selected.motion.spin.speedDegPerSec ?? 30}
                         onChange={(v) => patchSpin({ speedDegPerSec: Number(v ?? 30) })}
-                        addonAfter="°/秒"
                       />
                       <Tooltip title="正=俯视逆时针，负=反向。30°/秒 ≈ 12 秒一圈（展品转台常见速度）；快过 90°/秒 会看不清细节。">
-                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                        <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                       </Tooltip>
                     </div>
                     <div className="sc-field">
@@ -539,7 +541,7 @@ export function InspectorPanel({
                         onChange={(v) => patchSpin({ trigger: v as InstanceSpin['trigger'] })}
                       />
                       <Tooltip title="常转 = 进入展厅一直转；点击播放 = 默认静止，观众点这件商品（左栏卡片/画布商品/热点）才开始转。">
-                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                        <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                       </Tooltip>
                     </div>
                     {(selected.motion.spin.trigger ?? 'always') === 'click' && (
@@ -549,10 +551,11 @@ export function InspectorPanel({
                           <Space size={6}>
                             <Switch
                               size="small"
+                              aria-label="自转循环"
                               checked={selected.motion.spin.loop === true}
                               onChange={(on) => patchSpin({ loop: on })}
                             />
-                            <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                            <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                               {selected.motion.spin.loop === true ? '触发后持续转' : '播完一轮停住'}
                             </span>
                           </Space>
@@ -560,19 +563,18 @@ export function InspectorPanel({
                         {selected.motion.spin.loop !== true && (
                           <div className="sc-field">
                             <label>时长</label>
-                            <InputNumber
+                            <UnitNumber
+                              unit="毫秒"
                               size="small"
                               controls={false}
-                              className="sc-field__grow"
                               min={0}
                               max={60000}
                               step={500}
                               value={selected.motion.spin.durationMs ?? 0}
                               onChange={(v) => patchSpin({ durationMs: Number(v ?? 0) })}
-                              addonAfter="毫秒"
                             />
                             <Tooltip title="单次播放多久；填 0 = 恰好转一整圈（终态与初始朝向一致，不会停在奇怪角度）。">
-                              <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                              <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                             </Tooltip>
                           </div>
                         )}
@@ -590,19 +592,18 @@ export function InspectorPanel({
                     )}
                     <div className="sc-field">
                       <label>延迟</label>
-                      <InputNumber
+                      <UnitNumber
+                        unit="毫秒"
                         size="small"
                         controls={false}
-                        className="sc-field__grow"
                         min={0}
                         max={60000}
                         step={500}
                         value={selected.motion.spin.startDelayMs ?? 0}
                         onChange={(v) => patchSpin({ startDelayMs: Number(v ?? 0) })}
-                        addonAfter="毫秒"
                       />
                       <Tooltip title="开始转之前等多久（0 = 立即）。点击播放模式下 = 点下去到开始转的间隔；有颗粒特效时 = 特效播完到开始转的间隔。">
-                        <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                        <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                       </Tooltip>
                     </div>
 
@@ -612,12 +613,13 @@ export function InspectorPanel({
                       <Space size={6}>
                         <Switch
                           size="small"
+                          aria-label="颗粒分解整合"
                           checked={selected.motion.particles?.enabled === true}
                           onChange={(on) => patchParticles({ enabled: on })}
                         />
-                        <span style={{ fontSize: 12, color: '#8c8c8c' }}>分解→整合</span>
+                        <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>分解→整合</span>
                         <Tooltip title="把模型表面采样成粒子：播放时模型散成点云再聚合复原，播完自动接力自转。mesh 类模型（GLB/GLTF/STL/OBJ）支持；高斯模型（SOG/SPZ/PLY）暂不支持。">
-                          <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                          <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                         </Tooltip>
                       </Space>
                     </div>
@@ -638,61 +640,58 @@ export function InspectorPanel({
                         </div>
                         <div className="sc-field">
                           <label>周期</label>
-                          <InputNumber
+                          <UnitNumber
+                            unit="毫秒"
                             size="small"
                             controls={false}
-                            className="sc-field__grow"
                             min={800}
                             max={20000}
                             step={200}
                             value={selected.motion.particles.durationMs ?? 2400}
                             onChange={(v) => patchParticles({ durationMs: Number(v ?? 2400) })}
-                            addonAfter="毫秒"
                           />
                           <Tooltip title="分解→整合一个来回的总时长。">
-                            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                           </Tooltip>
                         </div>
                         <div className="sc-field">
                           <label>粒子</label>
-                          <InputNumber
+                          <UnitNumber
+                            unit="颗"
                             size="small"
                             controls={false}
-                            className="sc-field__grow"
                             min={1000}
                             max={60000}
                             step={1000}
                             value={selected.motion.particles.particleCount ?? 12000}
                             onChange={(v) => patchParticles({ particleCount: Number(v ?? 12000) })}
-                            addonAfter="颗"
                           />
                           <Tooltip title="粒子数量（按表面积加权采样）。越多越细腻、越吃性能；手机端自动减半。">
-                            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                           </Tooltip>
                         </div>
                         <div className="sc-field">
                           <label>散开</label>
-                          <InputNumber
+                          <UnitNumber
+                            unit="× 高度"
                             size="small"
                             controls={false}
-                            className="sc-field__grow"
                             min={0.2}
                             max={4}
                             step={0.1}
                             value={selected.motion.particles.scatterScale ?? 1.2}
                             onChange={(v) => patchParticles({ scatterScale: Number(v ?? 1.2) })}
-                            addonAfter="× 高度"
                           />
                         </div>
                         {(selected.motion.particles.trigger ?? 'load') === 'click' && (
-                          <div className="sc-hint" style={{ fontSize: 12, color: '#8c8c8c' }}>
+                          <div className="sc-hint" style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                             点击触发：用上面的「试播」预演（展厅里观众点这件商品时播放）。
                           </div>
                         )}
                       </>
                     )}
 
-                    <div className="sc-hint" style={{ fontSize: 12, color: '#8c8c8c' }}>
+                    <div className="sc-hint" style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                       绕自身中轴自转（展品转台效果）。发布后展厅同样生效；手机端自动降到 30fps，页面切后台或画布滚出视口会自动暂停。
                     </div>
                   </>
@@ -706,7 +705,7 @@ export function InspectorPanel({
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 真实尺寸
                 <Tooltip title="按实物高度自动定缩放">
-                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                 </Tooltip>
               </span>
             ),
@@ -716,11 +715,11 @@ export function InspectorPanel({
                     长说明进页签 Tooltip；状态行精简为「原始高度 x.xxx m」 */}
                 <div className="sc-field">
                   <label>实体高度</label>
-                  <InputNumber
+                  <UnitNumber
+                    unit="mm"
                     size="small"
                     min={1}
                     max={10000}
-                    addonAfter="mm"
                     value={selected.fit.realHeightMm}
                     onChange={(v) => updateFit(selected.instanceId, { realHeightMm: v ? Number(v) : undefined })}
                   />
@@ -745,7 +744,7 @@ export function InspectorPanel({
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 前台编号
                 <Tooltip title="前台中栏的编号胶囊落点">
-                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                 </Tooltip>
               </span>
             ),
@@ -761,9 +760,9 @@ export function InspectorPanel({
                     </div>
                     <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                       <Tooltip title="存实例局部坐标，移动/旋转/缩放实例都会自动跟随">
-                        <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                        <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)' }} />
                       </Tooltip>
-                      <span style={{ color: '#8c8c8c' }}>坐标随实例自动跟随</span>
+                      <span style={{ color: 'var(--sc-text-sub)' }}>坐标随实例自动跟随</span>
                     </div>
                   </>
                 ) : (
@@ -775,7 +774,7 @@ export function InspectorPanel({
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                         未落编号
                         <Tooltip title="前台中栏不会有该商品的编号胶囊；不处理将无法通过发布体检">
-                          <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12, cursor: 'help' }} />
+                          <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12, cursor: 'help' }} />
                         </Tooltip>
                       </span>
                     }
@@ -786,17 +785,11 @@ export function InspectorPanel({
                     {selected.hotspot ? '重新落点' : '去中栏落点'}
                   </Button>
                   {selected.hotspot && (
-                    <Popconfirm
-                      title="清除该编号热点？"
-                      okText="清除"
-                      cancelText="取消"
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => setHotspot(selected.instanceId, null)}
-                    >
-                      <Button size="small" danger icon={<DeleteOutlined />}>
+                    <Tooltip title="清除该编号热点（可通过「撤销」恢复）">
+                      <Button size="small" danger icon={<DeleteOutlined />} onClick={() => setHotspot(selected.instanceId, null)}>
                         清除
                       </Button>
-                    </Popconfirm>
+                    </Tooltip>
                   )}
                 </Space>
               </>
@@ -809,7 +802,7 @@ export function InspectorPanel({
                 细节标注
                 {selected.notes.length > 0 && <Tag color="blue" style={{ marginLeft: 0 }}>{selected.notes.length}</Tag>}
                 <Tooltip title="前台右栏「场景标注 N 处」">
-                  <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+                  <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
                 </Tooltip>
               </span>
             ),
@@ -818,9 +811,9 @@ export function InspectorPanel({
                 {selected.notes.length === 0 ? (
                   <div className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                     <Tooltip title="切到「落子标注」工具后，在中栏点模型表面添加子标注">
-                      <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+                      <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)' }} />
                     </Tooltip>
-                    <span style={{ color: '#8c8c8c' }}>暂无子标注</span>
+                    <span style={{ color: 'var(--sc-text-sub)' }}>暂无子标注</span>
                   </div>
                 ) : (
                   selected.notes.map((n, ni) => (
@@ -828,18 +821,17 @@ export function InspectorPanel({
                       {/* ★ 行1：标题 + 操作。锚点挪到下行小字（2026-09-21 用户反馈：窄栏里坐标
                           挤成三行跨行难看）—— 单行省略，悬停看全值 */}
                       <div className="sc-note">
-                        <Input
+                        <DraftText
+                          id={n.id}
                           size="small"
                           variant="borderless"
                           className="sc-note__title-input"
-                          key={`${n.id}:${n.title}`}
-                          defaultValue={n.title}
                           maxLength={24}
+                          value={n.title}
                           placeholder={`标注名称（如：细节 ${ni + 1}）`}
-                          onPressEnter={(e) => e.currentTarget.blur()}
-                          onBlur={(e) => {
-                            const v = e.currentTarget.value.trim();
-                            if (v && v !== n.title) updateNote(selected.instanceId, n.id, { title: v });
+                          onCommit={(v) => {
+                            const t = v.trim();
+                            if (t && t !== n.title) updateNote(selected.instanceId, n.id, { title: t });
                           }}
                         />
                         <Tooltip title={expandedNoteId === n.id ? '收起内容' : '填写正文/配图（前台点击标注可见）'}>
@@ -851,15 +843,9 @@ export function InspectorPanel({
                             onClick={() => setExpandedNoteId(expandedNoteId === n.id ? null : n.id)}
                           />
                         </Tooltip>
-                        <Popconfirm
-                          title={`删除子标注「${n.title}」？`}
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => removeNote(selected.instanceId, n.id)}
-                        >
-                          <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                        </Popconfirm>
+                        <Tooltip title={`删除子标注「${n.title}」（可通过「撤销」恢复）`}>
+                          <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={() => removeNote(selected.instanceId, n.id)} />
+                        </Tooltip>
                       </div>
                       <div
                         className="sc-note__meta"
@@ -917,7 +903,9 @@ export function InspectorPanel({
                           <div className="sc-note-editor__row">
                             <span className="sc-note-editor__label">大小</span>
                             <div className="sc-note-editor__grow" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                              <InputNumber
+                              <UnitNumber
+                                unit="m"
+                                grow
                                 size="small"
                                 key={`${n.id}:${n.badgeSize ?? ''}`}
                                 min={BADGE_D_MIN_M}
@@ -925,9 +913,7 @@ export function InspectorPanel({
                                 step={0.005}
                                 placeholder="自动（随商品）"
                                 defaultValue={n.badgeSize ?? undefined}
-                                addonAfter="m"
                                 controls={false}
-                                style={{ width: '100%' }}
                                 onPressEnter={(e) => e.currentTarget.blur()}
                                 onBlur={(e) => {
                                   const v = Number((e.target as HTMLInputElement).value);
@@ -955,8 +941,11 @@ export function InspectorPanel({
                           <div className="sc-note-editor__row">
                             <span className="sc-note-editor__label">正文</span>
                             <div className="sc-note-editor__grow">
-                              <NoteDescEditor
-                                noteId={n.id}
+                              <DraftText
+                                multiline
+                                rows={3}
+                                maxLength={500}
+                                showCount
                                 value={n.description ?? ''}
                                 onCommit={(v) => updateNote(selected.instanceId, n.id, { description: v })}
                               />
@@ -968,17 +957,14 @@ export function InspectorPanel({
                               {n.imageUrl ? (
                                 <div className="sc-note-editor__thumb">
                                   <img src={n.imageUrl} alt={n.title} />
-                                  <Popconfirm
-                                    title="移除配图？（不影响标注本身）"
-                                    okText="移除"
-                                    cancelText="取消"
-                                    okButtonProps={{ danger: true }}
-                                    onConfirm={() => updateNote(selected.instanceId, n.id, { imageUrl: null })}
+                                  <button
+                                    type="button"
+                                    className="sc-note-editor__rm"
+                                    title="移除配图（可通过「撤销」恢复）"
+                                    onClick={() => updateNote(selected.instanceId, n.id, { imageUrl: null })}
                                   >
-                                    <button type="button" className="sc-note-editor__rm" title="移除配图">
-                                      <DeleteOutlined />
-                                    </button>
-                                  </Popconfirm>
+                                    <DeleteOutlined />
+                                  </button>
                                 </div>
                               ) : (
                                 <Upload
@@ -1036,6 +1022,35 @@ export function InspectorPanel({
         ]}
       />
               </>
+            ),
+          },
+          {
+            key: 'photo',
+            label: '拍照',
+            children: (
+              <div className="sc-panel__section">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: selected?.posterImage ? 8 : 0 }}>
+                  <Button size="small" icon={<CameraOutlined />} onClick={handleTakePhoto}>
+                    拍照
+                  </Button>
+                  <Tooltip title="截取当前 3D 画布作为左栏卡片海报，同时记录镜头位置（预览点击可跳转）">
+                    <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
+                  </Tooltip>
+                </div>
+                {selected?.posterImage && (
+                  <div style={{ position: 'relative', width: '100%', borderRadius: 6, overflow: 'hidden', border: '1px solid #e8e8e8' }}>
+                    <img
+                      src={selected.posterImage}
+                      alt={`${selected.alias} 拍摄海报`}
+                      style={{ width: '100%', height: 'auto', display: 'block' }}
+                    />
+                    <Tag color="blue" style={{ position: 'absolute', top: 6, right: 6, fontSize: 11 }}>已拍照</Tag>
+                  </div>
+                )}
+                <p className="sc-hint" style={{ marginTop: 8 }}>
+                  截取当前 3D 画布作为左栏卡片海报；前台预览点击海报可跳回拍摄视角。
+                </p>
+              </div>
             ),
           },
           {

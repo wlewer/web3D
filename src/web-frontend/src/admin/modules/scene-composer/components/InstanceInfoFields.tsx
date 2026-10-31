@@ -11,12 +11,11 @@
  *
  * @date 2026-09-11
  */
-import { AutoComplete, Button, Input, InputNumber, Select, Space, Tag, Tooltip } from 'antd';
+import { AutoComplete, Button, InputNumber, Select, Space, Tag, Tooltip } from 'antd';
 import { MinusCircleOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { isSafeEntityId } from '../types';
 import type { SceneDimension, SceneInfo, ScenePrice } from '../types';
-
-const { TextArea } = Input;
+import { DraftText } from './DraftText';
 
 /** 规格行数上限（防前台网格失控） */
 const MAX_SPECS = 12;
@@ -114,7 +113,7 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           分类
           <Tooltip title="用于顶栏筛选 + 卡片胶囊；可直接输入自定义分类">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
         <AutoComplete
@@ -142,14 +141,14 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           实体 ID
           <Tooltip title={ENTITY_ID_TIP}>
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
-        <Input
+        <DraftText
           size="small"
           value={value.entityId ?? ''}
           status={value.entityId && !isSafeEntityId(value.entityId) ? 'error' : undefined}
-          onChange={(e) => onChange({ entityId: e.target.value || undefined })}
+          onCommit={(v) => onChange({ entityId: v || undefined })}
           placeholder="选填，如 dev-42 / sensor:01"
         />
       </div>
@@ -158,13 +157,13 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           副标题
           <Tooltip title="卡片第二行：简称 · 位置 · 材质">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
-        <Input
+        <DraftText
           size="small"
           value={value.tagline}
-          onChange={(e) => onChange({ tagline: e.target.value })}
+          onCommit={(v) => onChange({ tagline: v })}
           placeholder="沙发 · 客厅 · 布艺软包"
         />
       </div>
@@ -175,7 +174,7 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           价格
           <Tooltip title="金额可排序/筛价；区间或「面议」请只填备注">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
         <Space.Compact style={{ width: '100%' }}>
@@ -195,11 +194,11 @@ export function InstanceInfoFields({
             placeholder="金额"
           />
         </Space.Compact>
-        <Input
+        <DraftText
           size="small"
           style={{ marginTop: 4 }}
           value={value.price?.note ?? ''}
-          onChange={(e) => patchPrice({ note: e.target.value.trim() || undefined })}
+          onCommit={(v) => patchPrice({ note: v.trim() || undefined })}
           placeholder="备注（如：含安装 / 面议）"
         />
       </div>
@@ -210,7 +209,7 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           尺寸
           <Tooltip title="长 × 宽 × 高 + 单位；填任意一项即生效，前台规格网格由它派生">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
         <Space.Compact style={{ width: '100%' }}>
@@ -232,22 +231,22 @@ export function InstanceInfoFields({
           规格
           <Tag color="blue" style={{ marginInlineEnd: 0 }}>{value.specs.length}</Tag>
           <Tooltip title="标题与内容完全自定义：每件模型的特性不同，按需增删。前台右栏以 2 列网格展示（最多 12 项）">
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
         {value.specs.map(([k, v], i) => (
           <Space.Compact key={i} style={{ width: '100%', marginBottom: 4 }}>
-            <Input
+            <DraftText
               size="small"
               style={{ width: '38%' }}
               value={k}
-              onChange={(e) => setSpec(i, e.target.value, v)}
+              onCommit={(draft) => setSpec(i, draft, v)}
               placeholder={specPresetOf(value.category)[i] ?? '标题'}
             />
-            <Input
+            <DraftText
               size="small"
               value={v}
-              onChange={(e) => setSpec(i, k, e.target.value)}
+              onCommit={(draft) => setSpec(i, k, draft)}
               placeholder="内容"
             />
             <Tooltip title="删除这一项">
@@ -285,10 +284,11 @@ export function InstanceInfoFields({
             }} />
           </Tooltip>
         </label>
-        <TextArea
+        <DraftText
+          multiline
           rows={5}
           value={value.summary}
-          onChange={(e) => onChange({ summary: e.target.value })}
+          onCommit={(v) => onChange({ summary: v })}
           placeholder="整厅视觉重心。3D 高斯扫描完整还原织物经纬纹理与软包塌陷感……"
         />
       </div>

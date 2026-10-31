@@ -1,0 +1,3421 @@
+"""碰撞体生成服务（行走模式 walk 的前置产物）— 2026-10-29
+
+背景（先说清"为什么不是训练出来的"）：
+    引擎的行走模式有两条硬门槛（camera-manager.ts:isWalkAllowed）：
+      ① 碰撞体存在（?collision= 能加载到 scene.voxel.json + .bin 或 .collision.glb）
+      ② 场景水平占地 X、Z 各 ≥ 5m（WALK_MIN_HORIZONTAL_RANGE）
+    碰撞体是 splat-transform 的后处理产物（--voxel-carve 挖出可通行胶囊空间），
+    训练（OpenSplat/COLMAP）完全不产出它。本服务负责三件事：
+      A. 探针：判断某个模型"能不能生成/生成了没有"，结果缓存进 metadata_json.collision
+         （列表页据此打「可生成 / 已就绪 / 不适用」标记，零迁移、零额外列）
+      B. 生成任务：复用官方 CLI + 全机机器级锁（与 LOD 建造共用，天然排队）
+      C. 批次：批量提交、串行执行、状态可查（复用 ConvertTask 表，target_format='collision'）
+
+铁律（对齐 auto_convert.py，绝不破坏现有逻辑）：
+    - 只写 metadata_json.collision，**不改 model_url / format / status**（碰撞体是附加产物）
+    - 失败静默降级：原始产物/渲染链路不受任何影响；**失败不删除已有可用碰撞体**（先备份再回滚）
+    - 不阻塞上传/响应：探针与生成全部后台 fire-and-forget
+    - 与 LOD 建造共用 _global_build_lock ⇒ 同一时间全机只跑一个 splat-transform 重活
+
+存放位置（闭环关键，2026-10-29 二次修正）：
+    ｜ model_url 形态                    ｜ 碰撞体目录（/static-models/ 之后）        ｜
+    ｜ /static-models/supersplat/<id>/…   ｜ supersplat/<id>/                         ｜（同目录）
+    ｜ /static-models/converted/<stem>/…  ｜ converted/<stem>/                        ｜（同目录）
+    ｜ /static-models/xxx.ply（上传扁平）  ｜ supersplat/<model_id>/（专用目录，自动创建）｜
+    理由：① 扁平上传在 models 根目录，直接写会污染根目录、且与其它模型混淆；
+         ② supersplat/ 前缀在 /static-models 的 .json 白名单里（scene.voxel.json 必须可访问）；
+         ③ model_url 被 LOD 升级改写时由 migrate_collision() 跟着搬家（见 auto_convert）。
+"""
+import asyncio
+import json
+import logging
+import os
+import shutil
+import tempfile
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+# ==================== 常量（与引擎侧口径严格对齐） ====================
+# 引擎门槛：camera-manager.ts WALK_MIN_HORIZONTAL_RANGE = 5（只看水平，不看高度）
+MIN_WALK_HORIZONTAL = 5.0
+# splat-transform 官方默认（CLI 3.10.0 --help 实测真值）
+VOXEL_SIZE = "0.05"          # --voxel-size：体素边长（米）
+VOXEL_OPACITY = "0.1"        # --voxel-opacity：判实心的最低不透明度
+FILL_SIZE = "1.6"            # --voxel-external-fill / --voxel-floor-fill 膨胀距离
+# 引擎运行时胶囊（walk-controller.ts）：capsuleHeight 1.5 / radius 0.2 / eye 1.3 / hover 0.2
+SEED_GROUND_OFFSET = 1.0     # 种子点离地面高度（米）：必须在可通行空间内、且胶囊放得下
+# 可作为体素化输入的源格式
+COLLISION_EXTS = {'.ply', '.splat', '.spz', '.sog', '.ksplat', '.lcc'}
+# 任务标识前缀：转换记录/孤儿清理按前缀识别（batch-col-* 供批次入口）
+TASK_PREFIX = "auto-col-"
+BATCH_PREFIX = "batch-col-"
+TARGET_FORMAT = "collision"
+
+# ==================== 自动生成开关（2026-10-30 P2：上传/训练入库即闭环）====================
+# AUTO_COLLISION_ON_UPLOAD=1（默认开）：入库探针判定「可生成」（有源 + 水平≥5m）时，
+#   自动排进生成队列。永远走机器级锁串行 ⇒ 与 LOD 建造互斥，绝不同时跑两个重活。
+# AUTO_COLLISION_DELAY_SEC：入库后延迟多久再排队（默认 45s）——先让自动转码/建 LOD 抢到锁，
+#   避免「刚上传就抢 GPU」把首帧/入库流程拖慢。设 0 = 立即。
+# COLLISION_TASK_GAP_SEC：批次内两个模型之间强制空档（默认 3s），给前台渲染/其它任务让路。
+AUTO_BUILD_ENV = "AUTO_COLLISION_ON_UPLOAD"
+AUTO_BUILD_DELAY_SEC = float(os.environ.get("AUTO_COLLISION_DELAY_SEC", "45") or 0)
+TASK_GAP_SEC = float(os.environ.get("COLLISION_TASK_GAP_SEC", "3") or 0)
+# ★ 2026-10-30 速度关键参数：CLI 的 ▸ Building BVH 阶段全程静默且随点数非线性变慢
+#   （本机实测：17 万点 5s / 30 万点 >5min / 100 万点 >10min / 400 万点没跑完）。
+#   碰撞体是 5cm 体素（+1.7m 胶囊挖掘），200 万点和 20 万点结果几乎一致，
+#   因此大模型先 --decimate 到 20 万点再体素化：实测 1.2M SOG → 30 万点 PLY 只要 17.6s，
+#   并且这一步有进度输出（不会触发看门狗）。
+DECIMATE_TARGET = int(os.environ.get("COLLISION_DECIMATE_TARGET", "200000") or 200000)
+# 长单跳（体素化常 10~30 分钟）期间的状态心跳间隔：保证 status.json 与 DB updated_at 连续更新，
+# 既让列表/转换记录页的"更新于 N 秒前"可信，也避免被「>50 分钟无更新 = 僵尸」误判。
+HEARTBEAT_SEC = float(os.environ.get("COLLISION_HEARTBEAT_SEC", "60") or 60)
+
+# 补全策略（默认 auto = 三跳全自动，用户零选择；P1 起可在前端/接口显式指定）：
+#   ① 裸 carve：室内/封闭场景能直接出可通行空间
+#   ② + external-fill：墙体有洞/漏填的房间，先封壳再挖
+#   ③ + floor-fill：户外/地形只有表面壳，补出地面再挖
+#   实现见下方的 _fill_plan()（受 opts.fill_mode 控制）
+
+# 批次状态（内存，最新在前；与 model_convert._LOD_BATCH_STATUS 同构，只保留最近 20 个）
+COLLISION_BATCHES: dict = {}
+# ★ 进程内「在途模型」集合：同一模型同一时刻只允许一个碰撞体任务在排队/执行
+#   （防连点、防编辑弹窗 + 批量按钮两个入口同时提交同一模型；DB 的 _busy 判定有微小竞态窗口）
+_INFLIGHT: set = set()
+
+# 探针 reason → 中文结论（前端/接口提示统一口径，避免各处自造文案）
+COLLISION_REASON_CN = {
+    "ready": "已就绪",
+    "ready_to_generate": "可生成（水平 ≥5m）",
+    "ready_but_small": "已生成，但水平 <5m（引擎不显示行走按钮）",
+    "horizontal_too_small": "水平占地 <5m，达不到引擎行走门槛",
+    "no_source": "没有可体素化的源文件",
+    "no_bounds": "读不出包围盒",
+    "bounds_unknown": "有源但读不出尺寸（可生成）",
+    "shared_dir": "该模型与其它模型共用文件目录，无法写入碰撞体（建议先转 LOD/流式获得独立目录）",
+    "probe_error": "分析异常",
+    "unknown": "未知",
+}
+
+
+# ==================== 0. 路径解析（单一真源） ====================
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ==================== 诊断日志（每任务一份，UI 可直接查看）====================
+# ★ 2026-10-30 用户要求："提交的时候做好日志检测，避免不知道错误问题"。
+#   碰撞体任务是 DB-only（模型目录只留产物），过去详细过程只打在 uvicorn 控制台，
+#   出问题时用户无从下手。现在每个任务写 logs/collision/<task_id>.log：
+#   · 提交参数 / 源文件 / 场景类型 / 包围盒 / seed 候选
+#   · 每一档尝试的完整 CLI 命令、CLI 统计（mixed leaves / depth / seed 越界）、判定结论
+#   · 最终结果（产物指标/自检）或失败原因 + 建议
+#   接口 GET /model-convert/build-collision/log/{task_id} 可直接取回，前端弹窗展示。
+DIAG_MAX_BYTES = 2 * 1024 * 1024
+
+
+def diag_path(task_id: str) -> Path:
+    """任务诊断日志路径：<项目>/logs/collision/<task_id>.log（不污染模型目录）。
+
+    逐级降级（某些环境不允许建子目录/写项目目录）：
+      ① logs/collision/<task_id>.log  ② logs/collision_<task_id>.log  ③ 系统临时目录
+    """
+    try:
+        from app.utils.model_path import get_project_root
+        logs = get_project_root() / "logs"
+        # ① 子目录
+        try:
+            d = logs / "collision"
+            d.mkdir(parents=True, exist_ok=True)
+            return d / f"{task_id}.log"
+        except OSError:
+            pass
+        # ② 平铺在 logs/ 下（仍不污染模型目录）
+        try:
+            logs.mkdir(parents=True, exist_ok=True)
+            return logs / f"collision_{task_id}.log"
+        except OSError:
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+    return Path(tempfile.gettempdir()) / f"collision_{task_id}.log"
+
+
+def _diag(task_id: str, msg: str, level: str = "info") -> None:
+    """写一行诊断日志（失败静默：日志绝不影响生成主流程）。
+
+    level: info / warn / error —— 页面可按级别过滤（只看问题）。
+    """
+    if not task_id:
+        return
+    try:
+        from app.services.debug_log import dbg
+        dbg("collision", f"{task_id}｜{msg}", level=level)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        p = diag_path(task_id)
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+        try:
+            if p.stat().st_size > DIAG_MAX_BYTES:
+                tail = p.read_text(encoding='utf-8', errors='ignore')[-int(DIAG_MAX_BYTES * 0.75):]
+                p.write_text("…（更早日志已截断）\n" + tail, encoding='utf-8')
+        except OSError:
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def read_diag(task_id: str, lines: int = 300) -> list:
+    """读取任务诊断日志尾部若干行。"""
+    try:
+        p = diag_path(task_id)
+        if not p.exists():
+            return []
+        rows = p.read_text(encoding='utf-8', errors='ignore').splitlines()
+        return rows[-max(1, min(2000, int(lines or 300))):]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _read_json(path: Path) -> Optional[dict]:
+    try:
+        if path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[collision] 读取失败 {path}: {e}")
+    return None
+
+
+def url_rel(model_url: str) -> Optional[str]:
+    """/static-models/a/b/c.ply → a/b/c.ply ；非本域 URL → None"""
+    if not model_url or "/static-models/" not in str(model_url):
+        return None
+    return urllib.parse.unquote(str(model_url).split("/static-models/", 1)[1].split("?")[0])
+
+
+def home_rel(model_id: str, model_url: str) -> Optional[str]:
+    """碰撞体所在目录（/static-models/ 之后的相对目录）——与 utils.model_path 同口径。"""
+    from app.utils.model_path import resolve_collision_dir
+    return resolve_collision_dir(model_id, model_url)
+
+
+def home_dir(model_id: str, model_url: str) -> Optional[Path]:
+    from app.utils.model_path import get_models_root
+    rel = home_rel(model_id, model_url)
+    if rel is None:
+        return None
+    return get_models_root() / rel if rel else get_models_root()
+
+
+def _model_file(model_url: str) -> Optional[Path]:
+    """model_url 指向的实际文件（扁平上传时就是体素化的源）。"""
+    from app.utils.model_path import get_models_root
+    rel = url_rel(model_url)
+    if not rel:
+        return None
+    p = get_models_root() / rel
+    try:
+        return p if p.is_file() else None
+    except OSError:
+        return None
+
+
+# ==================== A. 探针 ====================
+def _voxel_horizontal(voxel_json: Path) -> Optional[list]:
+    """从已有 .voxel.json 的 sceneBounds 取水平尺寸（米）。"""
+    meta = _read_json(voxel_json)
+    if not meta:
+        return None
+    sb = meta.get("sceneBounds") or meta.get("gaussianBounds") or {}
+    lo, hi = sb.get("min"), sb.get("max")
+    if not (isinstance(lo, list) and isinstance(hi, list) and len(lo) == 3 and len(hi) == 3):
+        return None
+    try:
+        return [round(abs(float(hi[0]) - float(lo[0])), 2), round(abs(float(hi[2]) - float(lo[2])), 2)]
+    except (TypeError, ValueError):
+        return None
+
+
+def _bounds_from_meta_or_lod(model_dir: Path) -> tuple:
+    """从流式索引读包围盒（毫秒级）：meta.json(means.min/max) → lod-meta.json(tree.bound)。
+
+    ★ LOD 目录常常只有 lod-meta.json + 分块（无 PLY），不读它会误判"无源文件"。
+    """
+    from app.services.model_analyzer import analyze_meta_json
+
+    meta = model_dir / "meta.json"
+    if meta.exists():
+        try:
+            r = analyze_meta_json(meta)
+            lo, hi = r.get("bounds_min"), r.get("bounds_max")
+            if lo and hi and any(v != 0 for v in hi):
+                return list(lo), list(hi), "meta.json"
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[collision] meta.json 分析失败: {e}")
+
+    lod = model_dir / "lod-meta.json"
+    if lod.exists():
+        try:
+            j = _read_json(lod) or {}
+            b = (j.get("tree") or {}).get("bound") or {}
+            lo, hi = b.get("min"), b.get("max")
+            if isinstance(lo, list) and isinstance(hi, list) and len(lo) == 3 and len(hi) == 3:
+                return [float(v) for v in lo], [float(v) for v in hi], "lod-meta.json"
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[collision] lod-meta.json 分析失败: {e}")
+    return None, None, "none"
+
+
+def _bounds_from_ply(ply: Path) -> tuple:
+    from app.services.model_analyzer import analyze_ply_bounds
+    try:
+        r = analyze_ply_bounds(ply)
+        lo, hi = r.get("bounds_min"), r.get("bounds_max")
+        if lo and hi and any(v != 0 for v in hi):
+            return list(lo), list(hi), ply.name
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[collision] PLY 分析失败 {ply}: {e}")
+    return None, None, "none"
+
+
+def _bounds_for(model_id: str, model_url: str) -> tuple:
+    """包围盒三级取法：流式索引（同目录） → 同目录 PLY → model_url 指向的文件本身。
+
+    返回 (min[3], max[3], source)。source='none' 表示无可用信息。
+    ★ 第三级是「上传刚完成」的必经路径：此时 model_url 是 models 根目录下的扁平 .ply，
+      专用碰撞体目录还不存在，必须直接分析该文件本身（否则永远显示"未分析"）。
+    """
+    d = home_dir(model_id, model_url)
+    if d is not None and d.is_dir():
+        lo, hi, src = _bounds_from_meta_or_lod(d)
+        if lo is not None:
+            return lo, hi, src
+        for ply in ([d / "output.ply"] + sorted(d.glob("*.ply"))):
+            if ply.exists():
+                lo, hi, src = _bounds_from_ply(ply)
+                if lo is not None:
+                    return lo, hi, src
+
+    src_file = _model_file(model_url)
+    if src_file is not None and src_file.suffix.lower() == '.ply':
+        lo, hi, src = _bounds_from_ply(src_file)
+        if lo is not None:
+            return lo, hi, src
+    return None, None, "none"
+
+
+def probe_collision(model_id: str, model_url: str) -> dict:
+    """单模型碰撞体探针（**同步阻塞**：可能读 PLY 头 + 1% 采样，异步侧务必 asyncio.to_thread）。
+
+    返回：
+      { has_collision, eligible, reason, horizontal:[x,z], size:[x,y,z],
+        suggest_fill, source, seed:[x,y,z], probed_at, url? }
+    reason ∈ ready / ready_but_small / ready_to_generate / horizontal_too_small /
+             no_source / no_bounds / probe_error
+    """
+    from app.utils.model_path import detect_collision_url
+
+    out = {
+        "has_collision": False,
+        "eligible": False,
+        "reason": "unknown",
+        "horizontal": None,
+        "size": None,
+        "suggest_fill": "auto",
+        "source": "none",
+        "seed": None,
+        "probed_at": _now_iso(),
+    }
+    try:
+        rel = home_rel(model_id, model_url)
+        if rel is None:
+            # 与其它模型共用目录 / 文件直挂 models 根目录 ⇒ 不能安全落盘（也不建独立目录）
+            out["reason"] = "shared_dir"
+            return out
+
+        url = detect_collision_url(rel)
+        if url:
+            out["has_collision"] = True
+            out["url"] = url
+            d = home_dir(model_id, model_url)
+            hz = _voxel_horizontal(_voxel_paths(d)[0]) if d else None
+            if hz:
+                # 有产物但仍要过引擎的 5m 门槛：小于门槛时行走按钮不会出现，单独标注
+                out["horizontal"] = hz
+                out["eligible"] = hz[0] >= MIN_WALK_HORIZONTAL and hz[1] >= MIN_WALK_HORIZONTAL
+                out["reason"] = "ready" if out["eligible"] else "ready_but_small"
+            else:
+                out["eligible"] = True
+                out["reason"] = "ready"
+            # ★ 行走质量自检（对已有产物也立即生效，不必重建就能看出"规模超标、操控不了"）
+            if d is not None:
+                try:
+                    wc = check_walk_quality(d)
+                    out["walk_ok"] = wc.get("ok", True)
+                    out["walk_issues"] = wc.get("issues") or []
+                    out["walk_metrics"] = wc.get("metrics") or {}
+                except Exception:  # noqa: BLE001
+                    pass
+            return out
+
+        lo, hi, src = _bounds_for(model_id, model_url)
+        out["source"] = src
+        if lo is None:
+            # 拿不到包围盒：区分「压根没有可体素化源」与「有源但读不出包围盒」
+            #   （扁平上传的 .sog/.splat/.spz 属于后者：CLI 自己能按场景包围盒体素化，
+            #     只是我们无法预判 5m 门槛 ⇒ 允许生成，交给引擎侧最终判定）
+            d = home_dir(model_id, model_url)
+            has_src = _pick_source(d, model_url) is not None if d is not None else False
+            if has_src:
+                out["source"] = "model_url"
+                out["reason"] = "bounds_unknown"
+                out["eligible"] = True   # 可生成；5m 门槛由引擎在运行时判定
+            else:
+                out["reason"] = "no_source"
+            return out
+
+        try:
+            size = [round(abs(float(hi[i]) - float(lo[i])), 2) for i in range(3)]
+        except (TypeError, ValueError, IndexError):
+            out["reason"] = "no_bounds"
+            return out
+        out["size"] = size
+        out["horizontal"] = [size[0], size[2]]
+        out["eligible"] = size[0] >= MIN_WALK_HORIZONTAL and size[2] >= MIN_WALK_HORIZONTAL
+        out["reason"] = "ready_to_generate" if out["eligible"] else "horizontal_too_small"
+        # 种子点：包围盒中心 xz + 地面以上 1.0m（必须在可通行空间内且胶囊放得下）
+        out["seed"] = [
+            round((float(lo[0]) + float(hi[0])) / 2, 3),
+            round(float(lo[1]) + SEED_GROUND_OFFSET, 3),
+            round((float(lo[2]) + float(hi[2])) / 2, 3),
+        ]
+        # fill 策略提示（仅给人看；生成端是三跳自动重试，不依赖它）
+        out["suggest_fill"] = "outdoor" if (size[1] < 6 and size[0] > 30 and size[2] > 30) else "room"
+        return out
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 探针异常 {model_id}: {e}")
+        out["reason"] = "probe_error"
+        return out
+
+
+# ==================== 探针落库（metadata_json.collision） ====================
+async def _store_probe(model_id: str, probe: dict) -> None:
+    from app.services.auto_convert import _update_model_row
+
+    def apply(row):
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        prev = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        merged = {**prev, **{k: v for k, v in probe.items() if v is not None}}
+        meta["collision"] = merged
+        row.metadata_json = meta
+
+    try:
+        await _update_model_row(model_id, apply)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 探针落库失败 {model_id}: {e}")
+
+
+async def probe_and_store(model_id: str, model_url: str, auto_build: bool = False) -> dict:
+    """异步探针 + 落库（PLY 采样走线程池，不阻塞事件循环）。
+
+    auto_build=True（仅入库链路 schedule_collision_probe 用）：探针判定「可生成」且
+    开关打开时，延迟排队自动生成碰撞体 —— 即「上传/训练入库 → 自动分析 → 合格即自动生成」。
+    ★ 批量分析（probe_models）永远传 False：否则一次「分析碰撞体」会把全库都塞进 GPU 队列。
+    """
+    probe = await asyncio.to_thread(probe_collision, model_id, model_url)
+    await _store_probe(model_id, probe)
+    if auto_build:
+        _maybe_auto_build(model_id, model_url, probe)
+    return probe
+
+
+def _auto_build_enabled() -> bool:
+    return os.environ.get(AUTO_BUILD_ENV, "1") not in ("0", "false", "False", "no", "off")
+
+
+async def _auto_build_later(model_id: str, model_url: str) -> None:
+    """延迟排队（让 LOD/转码先拿到锁），再走统一的串行批次入口（幂等：已就绪/不合格会跳过）。"""
+    try:
+        if AUTO_BUILD_DELAY_SEC > 0:
+            await asyncio.sleep(AUTO_BUILD_DELAY_SEC)
+        res = await submit_collision_batch([model_id], force=False)
+        logger.info(f"[collision] 自动生成调度结果 {model_id}: {res.get('message')}")
+    except Exception as e:  # noqa: BLE001 —— 自动链路失败绝不外抛
+        logger.warning(f"[collision] 自动生成调度失败（忽略）: {e}")
+
+
+def _maybe_auto_build(model_id: str, model_url: str, probe: dict) -> None:
+    """探针结果 → 是否自动排队生成（可生成 & 尚无产物 & 开关开）。"""
+    try:
+        if not _auto_build_enabled():
+            return
+        if not probe.get("eligible") or probe.get("has_collision"):
+            return
+        from app.services.auto_convert import _spawn
+        _spawn(_auto_build_later(model_id, model_url))
+        logger.info(
+            f"[collision] 检测到可生成（水平 {probe.get('horizontal')}，源 {probe.get('source')}）"
+            f"→ 已排队自动生成: {model_id}"
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 自动排队失败（忽略）: {e}")
+
+
+def schedule_collision_probe(model_id: str, model_url: str) -> None:
+    """入库后调度探针（fire-and-forget，绝不抛出、绝不阻塞响应）。
+
+    覆盖三条入库链路：/models/upload、/models/import、/models/{id}/file 替换，
+    以及 OpenSplat 训练产物导入（/experimental/opensplat/models/import）。
+    开关：COLLISION_PROBE_ON_UPLOAD=0 关闭探针；AUTO_COLLISION_ON_UPLOAD=0 只标记不自动生成。
+    """
+    try:
+        if os.environ.get("COLLISION_PROBE_ON_UPLOAD", "1") in ("0", "false", "False"):
+            return
+        from app.services.auto_convert import _spawn
+        _spawn(probe_and_store(model_id, model_url, auto_build=True))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 探针调度失败（忽略）: {e}")
+
+
+# ==================== B. 生成任务 ====================
+def _voxel_dir(model_dir: Path) -> Path:
+    """碰撞体产物目录 = **模型文件所在目录本身**（不建子目录）。
+
+    ★ 2026-10-30 用户定稿：转换需要的文件就放在「模型列表里那个文件路径」下面，
+      与 meta.json / lod-meta.json / 分片同级；不产生 auto-col-* 或 collision/ 目录。
+      任务状态与日志不落文件（只写 DB + 服务日志），模型目录只多出 2 个产物文件。
+    """
+    return model_dir
+
+
+def _voxel_paths(model_dir: Path) -> tuple:
+    d = _voxel_dir(model_dir)
+    return d / "scene.voxel.json", d / "scene.voxel.bin"
+
+
+def _cleanup_voxel(model_dir: Path) -> None:
+    for p in _voxel_paths(model_dir):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+def _backup_voxel(model_dir: Path) -> list:
+    """把已有产物改名备份（.colbak）。返回 [(bak, orig), ...] 供失败回滚。"""
+    saved = []
+    for p in _voxel_paths(model_dir):
+        try:
+            if p.exists():
+                bak = p.with_suffix(p.suffix + ".colbak")
+                if bak.exists():
+                    bak.unlink()
+                p.rename(bak)
+                saved.append((bak, p))
+        except OSError as e:
+            logger.debug(f"[collision] 备份失败 {p}: {e}")
+    return saved
+
+
+def _restore_voxel(saved: list) -> None:
+    for bak, orig in saved:
+        try:
+            if bak.exists():
+                orig.unlink(missing_ok=True)
+                bak.rename(orig)
+        except OSError as e:
+            logger.warning(f"[collision] 回滚失败 {orig}: {e}")
+
+
+def _drop_backup(saved: list) -> None:
+    for bak, _orig in saved:
+        try:
+            bak.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _recover_stale_backup(model_dir: Path) -> bool:
+    """进程被杀/断电后可能残留 .colbak（正式文件已被备份走）→ 启动任务前先恢复。
+
+    ★ 2026-10-29 审计补充：没有这步时，一次中断的重建会让模型「碰撞体凭空消失」，
+      而用户看到的是「已生成过但列表显示不适用」，极难排查。
+    """
+    recovered = False
+    for p in _voxel_paths(model_dir):
+        bak = p.with_suffix(p.suffix + ".colbak")
+        try:
+            if bak.exists() and not p.exists():
+                bak.rename(p)
+                recovered = True
+            elif bak.exists() and p.exists():
+                bak.unlink()          # 两个都在：产物完好，备份是垃圾
+        except OSError as e:
+            logger.debug(f"[collision] 恢复备份失败 {p}: {e}")
+    if recovered:
+        logger.info(f"[collision] 已恢复上一次中断留下的碰撞体备份: {model_dir}")
+    return recovered
+
+
+def _validate_voxel(model_dir: Path) -> tuple:
+    """产物校验 → (ok, 说明)。空八叉树（carve 空转）视为失败，触发下一跳策略。"""
+    js, bn = _voxel_paths(model_dir)
+    if not js.exists():
+        return False, "scene.voxel.json 未生成"
+    if not bn.exists():
+        return False, "scene.voxel.bin 未生成"
+    meta = _read_json(js)
+    if not meta:
+        return False, "scene.voxel.json 解析失败"
+    try:
+        node_count = int(meta.get("nodeCount") or 0)
+    except (TypeError, ValueError):
+        node_count = 0
+    if node_count <= 0:
+        return False, "体素八叉树为空（carve 未挖出可通行空间）"
+    try:
+        if bn.stat().st_size <= 0:
+            return False, "scene.voxel.bin 为空"
+    except OSError:
+        return False, "scene.voxel.bin 不可读"
+    return True, f"节点 {node_count}"
+
+
+def _pick_source(home: Path, model_url: str, extra_urls: tuple = (),
+                 model_id: str = "") -> Optional[Path]:
+    """选体素化源文件 —— **只挑磁盘上已存在的文件，绝不新建任何缓存/中间文件**。
+
+    性能口径（2026-10-30 实测本库 263 个模型后定稿）：
+      · PLY 直读最快（无需 webp 反量化）：例如 output.ply 237MB 直接读点；
+      · 单级 SOG / SOG 索引（meta.json）次之：webp 反量化，数据量与原始 .sog 等价
+        （实测「大佛寺」.sog 31MB = converted 目录 webp 合计 31MB）；
+      · **lod-meta.json 最慢**：它是分级索引，CLI 会把整棵 LOD 树（全级别）解码，
+        同模型实测其分块合计 ≈ 单级的 3 倍 ⇒ 只要能拿到单级源就不走它。
+
+    优先级（从快到慢；实测依据见下）：
+      ① 同目录 output.ply → *.ply（input.ply 优先）—— 免 webp 反量化
+      ② 同目录压缩源 .sog/.splat/.spz/...（单级、单文件、与当前版本一致）
+      ③ 同目录 meta.json（单级 SOG 索引，与 ② 解码量相同）
+      ④ supersplat/<model_id>/output.ply（原始上传目录，很多 LOD 模型的源就在这）
+      ⑤ models 根目录 <model_id 前 8 位>*.ply（历史约定，如 4aa7e495_output.ply）
+      ⑥ DB 记录的原始源（model_url_fallback / metadata_json.original_url）—— .ply 优先
+      ⑦ model_url 指向的文件本身（扁平上传：上传的 xxx.ply 就在 models 根目录）
+      ⑧ 同目录 lod-meta.json（分级索引，最后才用）
+    ★ ①②③ 都在「模型自己的目录」里 ⇒ 与前台当前展示的版本严格一致；
+      ⑥ 是历史原始地址，仅用于兜底（同目录确实没有单级源时），避免版本漂移导致碰撞体错位。
+    ★ 不使用 converted/<stem>/_lod_tmp/_coarse_*.ply：那是 LOD 建造的抽稀中间产物，
+      质量低于原始源，用它会生成偏小的碰撞体（宁可多解码也不降质）。
+    """
+    from app.utils.model_path import get_models_root
+
+    root = get_models_root()
+
+    if home.is_dir():
+        # ① 同目录 PLY（最快，且与前台展示版本一致）
+        ply = home / "output.ply"
+        if ply.exists():
+            return ply
+        plies = sorted(home.glob("*.ply"))
+        if plies:
+            for p in plies:
+                if p.name.lower() == "input.ply":
+                    return p
+            return plies[0]
+
+    if home.is_dir():
+        # ② 同目录单级压缩源
+        for ext in (".sog", ".splat", ".spz", ".ksplat", ".lcc"):
+            hits = sorted(home.glob(f"*{ext}"))
+            if hits:
+                return hits[0]
+        # ③ 同目录 meta.json（单级索引；与 ② 解码量相同，但在目录里 ⇒ 版本与前台一致）
+        meta = home / "meta.json"
+        if meta.exists():
+            return meta
+
+    # ④ 原始上传目录 supersplat/<model_id>/output.ply
+    if model_id:
+        try:
+            sp_ply = root / "supersplat" / model_id / "output.ply"
+            if sp_ply.is_file():
+                return sp_ply
+        except OSError:
+            pass
+        # ⑤ models 根目录短码 PLY（历史约定：<uuid 前 8 位>_output.ply / <短码>.ply）
+        try:
+            short = model_id.split("-")[0][:8].lower()
+            if len(short) >= 6:
+                for p in sorted(root.glob(f"{short}*.ply")):
+                    if p.is_file():
+                        return p
+        except OSError:
+            pass
+
+    # ⑥ DB 记录的原始源：.ply 优先，再压缩源，最后才 json 索引（仅兜底，防版本漂移）
+    cands = []
+    for u in extra_urls or ():
+        if not u or "/static-models/" not in str(u):
+            continue
+        rel = urllib.parse.unquote(str(u).split("/static-models/", 1)[1].split("?")[0])
+        cand = root / rel
+        try:
+            if cand.is_file() and cand.suffix.lower() in (COLLISION_EXTS | {'.json'}):
+                cands.append(cand)
+        except OSError:
+            continue
+    for ext_group in ((".ply",), (".sog", ".splat", ".spz", ".ksplat", ".lcc"), (".json",)):
+        for c in cands:
+            if c.suffix.lower() in ext_group:
+                return c
+
+    # ⑦ model_url 指向的文件本身（扁平上传）
+    src_file = _model_file(model_url)
+    if src_file is not None and src_file.suffix.lower() in COLLISION_EXTS:
+        return src_file
+    if src_file is not None and src_file.name.lower() == "meta.json":
+        return src_file
+
+    if home.is_dir():
+        # ⑧ 最后才是分级索引（最慢：CLI 要把整棵 LOD 树解码）
+        lod = home / "lod-meta.json"
+        if lod.exists():
+            return lod
+    return None
+
+
+def _source_kind(p: Optional[Path]) -> str:
+    """给源文件打一个"格式/快慢"标签，写进 metadata 与状态消息，便于排查耗时。"""
+    if p is None:
+        return "none"
+    ext = p.suffix.lower()
+    if ext == ".ply":
+        return "ply(最快)"
+    if ext == ".splat":
+        return "splat(裸数组)"
+    if ext == ".sog":
+        return "sog(WebP压缩包)"
+    if ext == ".spz":
+        return "spz(压缩)"
+    if ext in (".ksplat", ".lcc"):
+        return f"{ext.lstrip('.')}(压缩)"
+    if p.name.lower() == "meta.json":
+        return "单级索引(meta.json)"
+    if p.name.lower() == "lod-meta.json":
+        return "分级索引(lod-meta,最慢)"
+    # 宽容识别：非标准命名的索引 json（如 xxx-meta.json / lod_meta.json）也给正确标签
+    _low = p.name.lower()
+    if ext == ".json":
+        if "lod" in _low and "meta" in _low:
+            return "分级索引(lod-meta,最慢)"
+        if "meta" in _low or "index" in _low:
+            return "单级索引(meta.json)"
+        return "json(索引)"
+    return ext.lstrip(".") or "unknown"
+
+
+def _estimate_splats(p: Optional[Path]) -> Optional[int]:
+    """估算源的 splat 数量（决定"直连体素化"还是"先降采样"）。
+
+    逐格式读取，成本都极低（只读文件头/索引，不加载全部数据）：
+      · .ply      → 文件头 `element vertex N`
+      · .splat    → 32 字节/点 ⇒ N = 文件大小 / 32
+      · .spz      → 头 magic('NGSP') + version + pointCount（offset 8，u32）
+      · meta.json → count 字段（单级流式索引）
+      · lod-meta.json → 取最细层的 count
+      · .sog/.ksplat/.lcc → 读不到（返回 None ⇒ 按"偏大"处理，走降采样快路径）
+    """
+    if p is None:
+        return None
+    try:
+        low = p.name.lower()
+        ext = p.suffix.lower()
+        if ext == ".splat":
+            sz = p.stat().st_size
+            return max(1, sz // 32) if sz > 0 else None
+        if ext == ".spz":
+            with open(p, 'rb') as f:
+                head = f.read(12)
+            if len(head) >= 12 and head[:4] == b'NGSP':
+                import struct as _st
+                return _st.unpack('<I', head[8:12])[0]
+            return None
+        if low.endswith('.json'):
+            d = _read_json(p) or {}
+            if not isinstance(d, dict):
+                return None
+            for k in ("count", "numSplats", "splatCount", "numPoints"):
+                v = d.get(k)
+                if isinstance(v, (int, float)) and v > 0:
+                    return int(v)
+            levels = d.get("levels") or d.get("lodLevels")
+            if isinstance(levels, list) and levels:
+                for lv in levels:
+                    if isinstance(lv, dict):
+                        for k in ("count", "numSplats", "splatCount", "numPoints"):
+                            v = lv.get(k)
+                            if isinstance(v, (int, float)) and v > 0:
+                                return int(v)
+            return None
+        if low.endswith('.ply'):
+            with open(p, 'rb') as f:
+                for _ in range(60):
+                    line = f.readline()
+                    if not line:
+                        break
+                    if line.startswith(b'element vertex'):
+                        return int(line.split()[-1])
+                    if line.strip() == b'end_header':
+                        break
+            return None
+    except Exception:  # noqa: BLE001 —— 估算失败不影响主流程
+        return None
+    return None
+
+
+def plan_source(src: Optional[Path], est: Optional[int] = None) -> dict:
+    """★ 2026-10-30【按源格式定策略】碰撞体生成路径规划器（纯函数，可单测）。
+
+    实测依据（本机真实 CLI）：
+      · CLI 的 ▸ Building BVH 阶段**完全静默**，且随点数非线性变慢
+        （17 万点 5s / 30 万点 >5min / 100 万点 >10min）；
+      · `--decimate N` 受 CLI 限制：必须是最后动作且输出 .ply，
+        实测 1.2M SOG → 30 万点 PLY 仅 17.6s，且全程有进度输出。
+
+    策略矩阵（目标：最快 + 不失败）
+    ────────────────────────────────────────────────────────────────
+      源格式              点数可读     点数 ≤ 阈值   → 策略
+      .ply                是          是           direct（单次体素化，最快）
+      .ply                是          否           decimate→PLY → 体素化
+      .splat              是(/32)     是           direct
+      .splat              是          否           decimate→PLY → 体素化
+      .spz                是(文件头)   是           direct
+      .spz                是          否           decimate→PLY → 体素化
+      .sog                否          —            decimate→PLY → 体素化（强制预处理）
+      meta.json(单级)      是          是           direct
+      meta.json(单级)      是          否           decimate→PLY → 体素化
+      lod-meta.json(分级)  是          —            decimate→PLY → 体素化（多级解码最慢）
+      .ksplat/.lcc/其它    否          —            decimate→PLY → 体素化（保守）
+
+    失败兜底：预处理失败 → 直接用原始源再试一轮；两轮都失败才报失败，
+    失败信息带「格式 + 点数 + 建议」，避免"不知道为什么失败"。
+    """
+    est = est if est is not None else _estimate_splats(src)
+    kind = _source_kind(src)
+    if src is None:
+        return {"mode": "none", "decimate": None, "kind": kind, "est": None,
+                "why": "没有可用源文件"}
+    low = src.name.lower()
+    multi_level = (low == "lod-meta.json") or kind.startswith("分级索引")
+
+    if est is None or multi_level:
+        why = ("分级索引需解码所有层级，直连会被 BVH 拖死" if multi_level
+               else f"{kind} 读不出点数，按偏大处理")
+        return {"mode": "preprocess", "decimate": DECIMATE_TARGET, "kind": kind,
+                "est": est, "why": f"{why} → 先降采样到 {DECIMATE_TARGET:,} 点"}
+
+    if est <= DECIMATE_TARGET:
+        return {"mode": "direct", "decimate": None, "kind": kind, "est": est,
+                "why": f"{kind} {est:,} 点（≤{DECIMATE_TARGET:,}）→ 直连体素化"}
+
+    return {"mode": "preprocess", "decimate": DECIMATE_TARGET, "kind": kind, "est": est,
+            "why": f"{kind} {est:,} 点偏大 → 先降采样到 {DECIMATE_TARGET:,} 点再体素化"}
+
+
+# ==================== 行走可用性标准（引擎门槛 + 碰撞体质量）====================
+# ★ 2026-10-30 依据实测对比（欧式客厅 297 万格/1.5 万节点/0.11MB 可用；
+#   丽水世界摄影 62.5 亿格/178 万节点/13MB 进得去但操控不了）固化下来，
+#   生成完自动体检，不达标在 metadata 里标 walk_ok=False 并在界面提示重建。
+WALK_LIMITS = {
+    "max_voxels": 24_000_000,   # 网格体素总数上限（可用案例 297 万~6841 万）
+    "max_nodes": 250_000,       # octree 节点数上限（可用案例 1.5 万~13.8 万）
+    "max_bin_mb": 4.0,          # scene.voxel.bin 体积上限（可用案例 0.01~1.25MB）
+    "max_res": 0.30,            # 体素边长上限（太粗会墙洞/地面断层）
+    # ★ 2026-10-30 新增（本轮审查的核心判据）：节点密度 = 节点数 / 体素数。
+    #   实测可用样本 0.20%~0.55%；走不动的那两台只有 0.03%（网格被空域/离群点撑爆）。
+    #   低于 0.05% 基本可判"引擎在稀疏巨型网格里找不到立足点"。
+    "min_node_density": 0.0005,
+}
+
+
+def check_walk_quality(model_dir: Path) -> dict:
+    """体检碰撞体产物是否满足「行走可控」标准：返回 {ok, issues[], metrics{}}。
+
+    只读产物文件（voxel.json 的 gridBounds/voxelResolution/nodeCount + bin 大小），
+    无副作用、秒级，失败不影响生成结果。
+    """
+    out: dict = {"ok": True, "issues": [], "metrics": {}}
+    js, bn = _voxel_paths(model_dir)
+    try:
+        d = _read_json(js) or {}
+        if not isinstance(d, dict) or not d:
+            return {"ok": False, "issues": ["碰撞体 json 读取失败"], "metrics": {}}
+        res = float(d.get("voxelResolution") or 0)
+        gb = d.get("gridBounds") or {}
+        dims: list = []
+        if res > 0 and gb.get("min") and gb.get("max"):
+            dims = [int(round((gb["max"][i] - gb["min"][i]) / res)) for i in range(3)]
+        total = dims[0] * dims[1] * dims[2] if len(dims) == 3 else 0
+        nodes = int(d.get("nodeCount") or 0)
+        try:
+            bin_mb = round(bn.stat().st_size / 1048576, 2) if bn.exists() else 0.0
+        except OSError:
+            bin_mb = 0.0
+        out["metrics"] = {"voxel_size": res, "grid": dims, "voxels": total,
+                          "nodes": nodes, "bin_mb": bin_mb,
+                          "node_density": round(nodes / total, 6) if total else None}
+        if total > WALK_LIMITS["max_voxels"]:
+            out["issues"].append(
+                f"网格 {total / 1e6:.1f}M 体素 > 上限 {WALK_LIMITS['max_voxels'] / 1e6:.0f}M")
+        if nodes > WALK_LIMITS["max_nodes"]:
+            out["issues"].append(f"octree 节点 {nodes / 1e4:.1f}万 > 上限 {WALK_LIMITS['max_nodes'] / 1e4:.0f}万")
+        if bin_mb > WALK_LIMITS["max_bin_mb"]:
+            out["issues"].append(f"体积 {bin_mb}MB > 上限 {WALK_LIMITS['max_bin_mb']}MB")
+        if res > WALK_LIMITS["max_res"]:
+            out["issues"].append(f"体素边长 {res}m > 上限 {WALK_LIMITS['max_res']}m")
+        # ★ 节点密度（核心判据）：可用样本 0.20%~0.55%，低于 0.05% = 网格被空域撑爆
+        if total >= 1_000_000:
+            _dens = nodes / total
+            if _dens < WALK_LIMITS["min_node_density"]:
+                out["issues"].append(
+                    f"节点密度 {_dens * 100:.3f}%（{nodes} 节点 / {total / 1e6:.1f}M 体素）"
+                    f"低于 {WALK_LIMITS['min_node_density'] * 100:.2f}%，网格过于稀疏 ⇒ 引擎难找立足点")
+    except Exception as e:  # noqa: BLE001 —— 体检异常不阻塞生成
+        return {"ok": False, "issues": [f"体检异常: {str(e)[:80]}"], "metrics": {}}
+    out["ok"] = not out["issues"]
+    return out
+
+
+def suggest_voxel_for(size: Optional[list], budget: int = WALK_LIMITS["max_voxels"]) -> Optional[float]:
+    """按包围盒给出"落在体素预算内"的建议体素边长（界面/失败提示用）。"""
+    try:
+        if not size or len(size) < 3:
+            return None
+        prod = 1.0
+        for s in size[:3]:
+            prod *= max(0.001, float(s))
+        vs = (prod / max(1, budget)) ** (1.0 / 3.0)
+        return round(min(0.5, max(0.02, vs)), 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ==================== 官方推荐流程（2026-10-30 对齐 PlayCanvas 文档）====================
+# 文档：splat-transform/guides/COLLISION.md + SuperSplat Studio → Collision
+#   input ─► filter-cluster（隔离主体）─► voxelize ─► fill（indoor/outdoor/object）─► carve
+# 三条铁律（官方原文）：
+#   ① filter-cluster 用 seed-pos 选"包含该点的连通簇"，专门去掉 floaters/远离主体的几何；
+#   ② fill 与 carve 分两步：室内用 --voxel-external-fill 封壳，户外用 --voxel-floor-fill 补地面，
+#      单体对象两者都不加；carve 再从 seed 泛洪出**可站立空间**；
+#   ③ **seed 必须落在人站得住的位置**（Studio 里默认取视口相机位置）——
+#      "Carve produces nothing" = seed 在实体内或胶囊放不下 ⇒ 必须换 seed 重试。
+# 官方默认值：voxel-size 0.05 / opacity 0.1 / carve 1.6,0.2 / fill 1.6
+SCENE_PRESETS = {
+    # 场景类型 → 补全策略（对应官方 Studio 的 Indoor / Outdoor / Object 三选）
+    "indoor": {"fill_mode": "room", "fill_size": 1.6},     # --voxel-external-fill
+    "outdoor": {"fill_mode": "outdoor", "fill_size": 2.0},  # --voxel-floor-fill
+    "object": {"fill_mode": "none", "fill_size": None},     # 两者都不加
+}
+
+
+def detect_scene_type(probe: dict, size: Optional[list]) -> str:
+    """粗判场景类型（仅用于决定"先试哪种补全"，失败会自动换另一种，不影响成功率）。
+
+    判据（都很轻量，基于探针已有的信息）：
+      · 高度/水平比：室内层高通常 < 5m 且水平较大；户外地形高差大或天空噪点多；
+      · 探针 suggest_fill（历史由包围盒形状推断）；
+      · 单体对象：水平 < 8m 且高度 ≈ 水平（小摆件）。
+    """
+    try:
+        if probe.get("suggest_fill") in ("room", "outdoor"):
+            return "room" == probe["suggest_fill"] and "indoor" or "outdoor"
+        if not size or len(size) < 3:
+            return "outdoor"
+        x, y, z = (float(size[0]), float(size[1]), float(size[2]))
+        horiz = max(x, z)
+        if horiz < 8.0 and y < max(3.0, horiz * 0.8):
+            return "object"     # 小摆件/单体：不补全也够
+        if y <= max(6.0, horiz * 0.6):
+            return "indoor"     # 高度相对水平不高 ⇒ 更像室内
+        return "outdoor"        # 高差大 / 有天空噪点 ⇒ 户外或地形
+    except Exception:  # noqa: BLE001
+        return "outdoor"
+
+
+# ==================== 按模型尺度推导阶梯（2026-10-30 重写，替换单机标定值） ====================
+# 为什么旧的必须换掉：旧阶梯里 carve/opacity/fill 全是「丽水莲都 200k 源」一台实测出来的
+# 绝对常数，套到 281 台库里必然对相当一部分模型是错的（而且用户调界面参数完全无效）。
+# 下面三条量纲关系取自官方源码 splat-transform dist/index.mjs，是推导依据：
+#   ① 实心判定（:13845）finalOpacity = 1 - exp(-Σσ) ≥ opacityCutoff，而 σ 取的是
+#      「高斯中心到**体素最近点**」的马氏距离（evaluateGaussianForVoxel :13753）
+#      ⇒ 体素越大，一堵墙覆盖的体素越多、Σσ 越大 ⇒ 同阈值下墙会被判厚、路会被堵死。
+#      官方默认配对 0.05m 体素 ↔ 0.2m 胶囊半径 = 4 体素/半径；体素被预算放宽到 0.27m
+#      还按 0.2m 半径 carve，胶囊比一个体素还小，泛洪根本表达不出来。
+#   ② 地面补全（writers/write-voxel.d.ts floorFillDilation）语义 = 「距任何实心柱
+#      > 2×size 的空 XZ 柱被判为外部、不补地面」⇒ 可补的开放跨度 = 2×fill。
+#      写死 2.0 只覆盖 4m：213×108m 的街区街道中间根本不补地面 ⇒ carve 无路可走，
+#      这就是户外大场景失败的机制级原因。
+#   ③ 胶囊 h/r 是**人的物理尺寸，不随场景大小变**；随场景变的是体素边长（①）与
+#      开放跨度（②）。旧阶梯把胶囊缩到 1.2,0.15 低于运行时 walk-controller 的
+#      1.5+0.2（m05-camera.js:1197/1238），生成时"挖得开"但引擎里必然穿模卡住。
+OFFICIAL_VOXEL = 0.05          # 官方 --voxel-size 默认
+OFFICIAL_CARVE_R = 0.2         # 官方 --voxel-carve 默认半径
+CARVE_VOXEL_MIN = 3.0          # 胶囊半径至少覆盖的体素数，低于它泛洪表达不出来
+FILL_SPAN_FACTOR = 2.0         # 官方语义：可补开放跨度 = 2×fill
+FILL_MAX = 20.0                # 与 sanitize_opts 的上限一致
+CHESSBOARD_MARGIN = 1.15       # 切比雪夫距离略低估欧氏距离，补个安全系数
+# scene_type → 官方补全参数（external-fill 封壳=室内 / floor-fill 补地面=户外）
+_SCENE_FILL_FLAG = {"indoor": "--voxel-external-fill", "outdoor": "--voxel-floor-fill"}
+_FLAG_SHORT = {"--voxel-external-fill": "ext-fill", "--voxel-floor-fill": "floor-fill"}
+# 补全策略是"选错就全盘失败"的维度（室内封壳 vs 户外补地面互不通用），所以阶梯末尾
+# 追加对立策略兜底：场景类型只是粗判，判错不该逼用户手动重建一次。
+_FILL_OPPOSITE = {"--voxel-external-fill": "--voxel-floor-fill",
+                  "--voxel-floor-fill": "--voxel-external-fill"}
+
+
+def measure_open_span(pts: Optional[list], b_lo: Optional[list], b_hi: Optional[list],
+                      cell: float = 0.5, max_cells: int = 400_000,
+                      pct: float = 95.0) -> Optional[float]:
+    """量「最大开放跨度」（米）：XZ 平面上离实心柱最远的空地有多远。
+
+    用途见上方依据②：--voxel-floor-fill 的 dilation 决定"多宽的空地还算室内、给补地面"，
+    所以 fill 必须由实测跨度推出来，不能写死。
+    做法：点云 → XZ 占用栅格 → 8 邻域多源 BFS（切比雪夫距离）→ 取空格距离的高分位。
+    返回 None = 点云或包围盒不可用（调用方回退到包围盒估算）。
+    """
+    if not pts or b_lo is None or b_hi is None:
+        return None
+    try:
+        import math
+        from collections import deque
+        x0, x1 = sorted((float(b_lo[0]), float(b_hi[0])))
+        z0, z1 = sorted((float(b_lo[2]), float(b_hi[2])))
+        if x1 - x0 <= 0 or z1 - z0 <= 0:
+            return None
+        # 栅格规模封顶：超预算就按面积放大 cell（用分辨率换内存）
+        cell = max(float(cell), math.sqrt((x1 - x0) * (z1 - z0) / max(1000, max_cells)))
+        nx = max(1, int((x1 - x0) / cell) + 1)
+        nz = max(1, int((z1 - z0) / cell) + 1)
+        if nx * nz > max_cells:
+            return None
+        solid = bytearray(nx * nz)
+        q: deque = deque()
+        for x, _y, z in pts:
+            if not (x0 <= x <= x1 and z0 <= z <= z1):
+                continue
+            k = int((z - z0) / cell) * nx + int((x - x0) / cell)
+            if not solid[k]:
+                solid[k] = 1
+                q.append(k)
+        if not len(q) or len(q) == nx * nz:
+            return None
+        dist = [-1] * (nx * nz)
+        for k in q:
+            dist[k] = 0
+        while q:
+            k = q.popleft()
+            ix, iz = k % nx, k // nx
+            for dz in (-1, 0, 1):
+                jz = iz + dz
+                if jz < 0 or jz >= nz:
+                    continue
+                for dx in (-1, 0, 1):
+                    jx = ix + dx
+                    if dx == 0 and dz == 0 or jx < 0 or jx >= nx:
+                        continue
+                    j = jz * nx + jx
+                    if solid[j] or dist[j] >= 0:
+                        continue
+                    dist[j] = dist[k] + 1
+                    q.append(j)
+        empty = sorted(d * cell for d in dist if d > 0)
+        if not empty:
+            return None
+        return round(empty[min(len(empty) - 1, int(len(empty) * pct / 100))], 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def capsule_floor(opts: dict) -> tuple:
+    """给定参数（含实际下发的体素边长）算胶囊的**物理+可解析**下限 (h, r)。
+
+    只放大不缩小：胶囊小于人体（运行时 1.5+0.2 / 0.2）必然穿模卡住，
+    小于体素分辨率则泛洪表达不出来，两者都取 max。
+    """
+    vs = float(opts.get("voxel_size") or OFFICIAL_VOXEL)
+    h = max(float(opts.get("carve_h") or _CARVE_MIN_H), _CARVE_MIN_H, CARVE_VOXEL_MIN * vs)
+    r = max(float(opts.get("carve_r") or _CARVE_MIN_R), _CARVE_MIN_R, CARVE_VOXEL_MIN * vs)
+    return round(h, 2), round(r, 2)
+
+
+def derive_ladder(opts: dict, scene_type: str,
+                  open_span: Optional[float] = None) -> list:
+    """生成尝试阶梯：第 1 档 = 用户填的参数原样生效，后续档按官方方向单调放宽。
+
+    每一档放宽什么都有依据（见上方 ①②③）：
+      · fill    ← 实测开放跨度 / 2，不够再乘 1.6；
+      · opacity ← 体素变粗后同阈值会把墙判厚，堵路时往**高**调削薄墙
+                  （旧阶梯往低调，方向是反的）；
+      · seed dy ← 至少胶囊半高，否则胶囊放不下；
+      · 胶囊    ← 全程固定在 capsule_floor() 的结果上，不参与放宽（人的尺寸不是旋钮）。
+    末尾追加"另一种补全策略"兜底：场景类型只是粗判，判错时不必让用户手动重建一次。
+    """
+    h, r = capsule_floor(opts)
+    op0 = float(opts.get("voxel_opacity") or VOXEL_OPACITY)
+    dy0 = max(SEED_GROUND_OFFSET, h * 0.5)
+    fill0 = float(opts.get("fill_size") or FILL_SIZE)
+    need = 0.0 if not open_span else open_span / FILL_SPAN_FACTOR * CHESSBOARD_MARGIN
+    fill1 = round(min(FILL_MAX, max(fill0, need)), 2)
+    fill2 = round(min(FILL_MAX, fill1 * 1.6), 2)
+    op1 = round(min(0.6, max(op0 * 3.0, op0 + 0.15)), 3)
+    carve = f"{h},{r}"
+    flag = _SCENE_FILL_FLAG.get(scene_type)
+    plans: list = []
+    if flag:
+        # 档位名会直接出现在进度条和诊断日志里，必须看得出"用的哪种补全"
+        short = _FLAG_SHORT[flag]
+        plans += [
+            {"label": f"{scene_type}/{short}{fill1}", "fill": (flag, str(fill1)),
+             "carve": carve, "opacity": str(op0), "dy": round(dy0, 2)},
+            {"label": f"{scene_type}/{short}{fill2}", "fill": (flag, str(fill2)),
+             "carve": carve, "opacity": str(op0), "dy": round(dy0 + 1.0, 2)},
+            {"label": f"{scene_type}/{short}{fill2}/削薄墙", "fill": (flag, str(fill2)),
+             "carve": carve, "opacity": str(op1), "dy": round(dy0 + 1.0, 2)},
+        ]
+    else:
+        plans += [
+            {"label": "object/裸carve", "fill": None, "carve": carve,
+             "opacity": str(op0), "dy": round(dy0, 2)},
+            {"label": "object/裸carve/削薄墙", "fill": None, "carve": carve,
+             "opacity": str(op1), "dy": round(dy0 + 1.0, 2)},
+        ]
+    other = _FILL_OPPOSITE.get(flag or "")
+    if other:
+        plans.append({"label": f"兜底-{_FLAG_SHORT[other]}{fill1}",
+                      "fill": (other, str(fill1)),
+                      "carve": carve, "opacity": str(op0), "dy": round(dy0 + 1.0, 2)})
+    if flag:
+        # ★★ 2026-10-30（2026年丽水世界摄影 实测）：开放场景里"补全"恰恰会把可走空间填死 ——
+        #    external-fill 把整片街区空中封壳灌满 ⇒ CLI 报 "blocked after dilation, no free
+        #    cell"，换 floor-fill 也一样。这种场景唯一挖得出路的是**不补全的裸 carve**。
+        #    同一条实测：--filter-cluster 只留下 31.9K/200K 点的一个碎簇，seed 直接被裁到
+        #    网格外（"outside grid"）⇒ 这一档同时关掉聚类。
+        plans.append({"label": "兜底-裸carve(不聚类)", "fill": None, "carve": carve,
+                      "opacity": str(op0), "dy": round(dy0, 2), "cluster": False})
+    return plans
+
+
+def _parse_voxel_stats(out: str) -> dict:
+    """从 CLI 输出里解析体素化统计（官方关键判据：mixed leaves / interior nodes / seed 越界）。
+
+    官方排障原文：Carve 无输出 = seed 在实体内或胶囊放不下；本函数把这些信号抓出来，
+    让上层能"换 seed 重试"而不是把空产物当成功。
+    """
+    import re as _re
+    txt = out or ""
+    stats = {"mixed_leaves": None, "interior_nodes": None, "depth": None,
+             "seed_outside": ("outside grid" in txt) or ("skipping carve" in txt),
+             "carve_skipped": ("skipping carve" in txt)}
+    def _num(pattern):
+        m = _re.search(pattern, txt)
+        if not m:
+            return None
+        try:
+            v = float(m.group(1))
+            unit = (m.group(2) or "").upper()
+            return int(v * (1000 if unit == "K" else 1000000 if unit == "M" else 1))
+        except Exception:  # noqa: BLE001
+            return None
+    stats["mixed_leaves"] = _num(r"mixed leaves:\s*([\d.]+)\s*([KM]?)")
+    stats["interior_nodes"] = _num(r"interior nodes:\s*([\d.]+)\s*([KM]?)")
+    m = _re.search(r"octree depth:\s*(\d+)", txt)
+    stats["depth"] = int(m.group(1)) if m else None
+    return stats
+
+
+def _read_ply_points(ply: Path, max_samples: int = 200_000) -> Optional[list]:
+    """从 PLY 里抽样读 x/y/z（仅支持常见的 binary_little_endian float 布局）。
+
+    用途：① 算 **P1/P99 稳健包围盒**（比 min/max 抗离群点）；② 算 XZ 密度直方图挑 seed。
+    失败返回 None（调用方回退到 meta.json 包围盒）。
+    """
+    import struct as _struct
+    try:
+        with open(ply, 'rb') as f:
+            header = b''
+            while b'end_header' not in header:
+                chunk = f.readline()
+                if not chunk:
+                    return None
+                header += chunk
+            txt = header.decode('ascii', 'ignore')
+            if 'format binary_little_endian' not in txt:
+                return None
+            count = 0
+            props: list[str] = []
+            for line in txt.splitlines():
+                line = line.strip()
+                if line.startswith('element vertex'):
+                    count = int(line.split()[-1])
+                elif line.startswith('property'):
+                    parts = line.split()
+                    if parts[1] not in ('list',):
+                        props.append(parts[-1])
+            if not count or not props:
+                return None
+            idx = {name: props.index(name) for name in ('x', 'y', 'z') if name in props}
+            if len(idx) < 3:
+                return None
+            stride = len(props) * 4          # 假定全 float32（3DGS 输出常见）
+            step = max(1, count // max_samples)
+            pts = []
+            base = f.tell()
+            for i in range(0, count, step):
+                f.seek(base + i * stride)
+                rec = f.read(stride)
+                if len(rec) < stride:
+                    break
+                vals = _struct.unpack(f'<{len(props)}f', rec)
+                pts.append((vals[idx['x']], vals[idx['y']], vals[idx['z']]))
+            return pts or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def robust_bounds_from_points(pts: list, lo_pct: float = 1.0, hi_pct: float = 99.0) -> tuple:
+    """按分位数算稳健包围盒（丢弃 1% 最远的离群点）。"""
+    out_lo, out_hi = [], []
+    for axis in range(3):
+        col = sorted(p[axis] for p in pts)
+        n = len(col)
+        lo = col[min(n - 1, int(n * lo_pct / 100))]
+        hi = col[min(n - 1, int(n * hi_pct / 100))]
+        if hi <= lo:
+            lo, hi = col[0], col[-1]
+        out_lo.append(round(float(lo), 3))
+        out_hi.append(round(float(hi), 3))
+    return out_lo, out_hi
+
+
+MIN_BBOX_COVERAGE = 0.8      # 索引包围盒至少要框住这么比例的实测点，否则它不代表场景范围
+# meta.json 的 means.mins/maxs 是**编码用的量化范围**，不保证等于场景真实范围。
+# 真机教训（2026年丽水世界摄影）：meta 只 8.3×5.7×8.5m，实际高斯 124×39×137m、
+# P1/P99 是 32.7×11×70.8m ⇒ 按 meta 裁剪后产物只覆盖 5% 场景，人落在真空里走不了。
+
+
+def _bbox_coverage(b_lo: Optional[list], b_hi: Optional[list], pts: list) -> float:
+    """实测点云中落在包围盒内的比例（判"索引声明的范围"是否可信）。
+
+    无包围盒/无点 → 0.0（不可信，交给点云范围）；计算异常 → 1.0（保守，不推翻索引值）。
+    """
+    try:
+        if b_lo is None or b_hi is None or not pts:
+            return 0.0
+        lo = [float(v) for v in b_lo]
+        hi = [float(v) for v in b_hi]
+        n = len(pts)
+        c = sum(1 for p in pts
+                if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1] and lo[2] <= p[2] <= hi[2])
+        return c / n
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
+# ==================== 世界系烘焙（网格必须落在引擎采样的坐标系） ====================
+# 三条都是 2026-10-31 用合成点云 + splat-transform 3.10.0 **实测标定**的，不是推断：
+#   ① 引擎：世界坐标 = E(euler)·缩放·文件坐标 + 位移，E(e)=Rz(ez)·Ry(ey)·Rx(ex)
+#      （与 PlayCanvas Quat.setFromEulerAngles 逐点核对；没有 modelTransform 时兜底 Rz(180°)，
+#       见 supersplat-viewer26/mods/m12-entry.js）。
+#   ② CLI：体素化网格 = E(r)·Rz(180°)·缩放·文件坐标 + 位移（-s/-r/-t 按命令行先后作用）。
+#   ③ --filter-box 与 --seed-pos 都在**网格系**里解释：单点 (5,0,0) 落在网格 (-5,0,0)，
+#      seed 给 (5,0,0) 直接报 "seed outside grid"，给 (-5,0,0) 才挖得动。
+# ⇒ 令 E(r)·Rz180 = E(e) ⇒ r = euler_of(E(e)·Rz180)：无 modelTransform 时 r=(0,0,0)
+#   （等于现状，历史产物口径不变），只有用户在「模型朝向」里改过才真的烘。
+# ⇒ 但 ③ 意味着：filter-box / seed / 包围盒**一直**得在世界系里算。过去拿文件系坐标当
+#   网格系用 ⇒ X/Y 镜像 ⇒ 刘祠堂背 20/20 次 seed_outside、裁剪盒裁错边的真因之一。
+def _rot_mat(euler_deg: list) -> list:
+    """欧拉角（度）→ 旋转矩阵，口径 = PlayCanvas setLocalEulerAngles：Rz·Ry·Rx。"""
+    import math
+
+    def _rx(t):
+        s, c = math.sin(t), math.cos(t)
+        return [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+
+    def _ry(t):
+        s, c = math.sin(t), math.cos(t)
+        return [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+
+    def _rz(t):
+        s, c = math.sin(t), math.cos(t)
+        return [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+
+    ex, ey, ez = (math.radians(float(v)) for v in euler_deg)
+
+    def _mul(a, b):
+        return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+    return _mul(_rz(ez), _mul(_ry(ey), _rx(ex)))
+
+
+def _euler_of(m: list) -> list:
+    """_rot_mat 的逆：矩阵 → 欧拉角（度）。m = Rz(c)·Ry(b)·Rx(a) ⇒ m20=-sin b。"""
+    import math
+
+    b = math.asin(max(-1.0, min(1.0, -float(m[2][0]))))
+    if abs(math.cos(b)) > 1e-9:
+        a = math.atan2(float(m[2][1]), float(m[2][2]))
+        c = math.atan2(float(m[1][0]), float(m[0][0]))
+    else:   # 万向锁：把自由度并到 a 上（结果等价，只是分解不唯一）
+        a = math.atan2(-float(m[1][2]), float(m[1][1]))
+        c = 0.0
+    return [round(math.degrees(v), 4) for v in (a, b, c)]
+
+
+async def _display_transform(model_id: str) -> dict:
+    """读模型的「模型朝向」（metadata_json.renderConfig.modelTransform）→ 烘焙参数。
+
+    返回 {"mat": 3×3 世界旋转, "pos":[..], "scale":k, "cli":[参数...], "euler":[度...],
+          "source": "modelTransform"|"默认Rz180"}；任何读取失败都退回默认 Rz180（与引擎一致）。
+    单位契约：rotation 存**弧度**（后台 toRad / 引擎 RAD2DEG 已定稿），这里换成度。
+    """
+    mt: dict = {}
+    custom = False
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            meta = row.metadata_json if row is not None and isinstance(row.metadata_json, dict) else {}
+            rc = meta.get("renderConfig") if isinstance(meta.get("renderConfig"), dict) else {}
+            cand = rc.get("modelTransform")
+            # 引擎判据完全照搬 m12：`modelTransform && modelTransform.rotation` 为真才用自定义值，
+            # 否则整套（含 position/scale）忽略并兜底 Rz180。
+            if isinstance(cand, dict) and cand.get("rotation"):
+                mt = cand
+                custom = True
+    except Exception as e:  # noqa: BLE001 —— 读不到就按引擎默认，不影响生成
+        logger.warning(f"[collision] 读 modelTransform 失败（按默认 Rz180 处理）: {e}")
+    _def = {"mat": _rot_mat([0, 0, 180]), "pos": [0.0, 0.0, 0.0], "scale": 1.0,
+            "cli": [], "euler": [0.0, 0.0, 180.0], "source": "默认Rz180"}
+    if not custom:
+        # 没设过「模型朝向」⇒ 引擎兜底 Rz(180°)，而 CLI 的网格系本来就 = Rz(180°)·文件系，
+        # 两者已经重合：不烘任何参数（历史产物口径不变）。
+        return _def
+    try:
+        rad = [float(v) for v in (mt.get("rotation") or [0, 0, 0])[:3]]
+        if len(rad) < 3:
+            rad = [0.0, 0.0, 0.0]
+        import math as _m
+        euler = [round(_m.degrees(v), 4) for v in rad]
+        pos = [float(v) for v in (mt.get("position") or [0, 0, 0])[:3]]
+        if len(pos) < 3:
+            pos = [0.0, 0.0, 0.0]
+        sc = mt.get("scale", 1)
+        scale = float(sc[0] if isinstance(sc, (list, tuple)) else sc)
+        mat = _rot_mat(euler)
+        # CLI 的 -r 参数：E(r)·Rz180 = E(e) ⇒ r = euler_of(E(e)·Rz180)
+        c180 = _rot_mat([0, 0, 180])
+        prod = [[sum(mat[i][k] * c180[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+        r = _euler_of(prod)
+        cli: list = []
+        if abs(scale - 1.0) > 1e-6:
+            cli += ["-s", f"{scale:g}"]
+        if any(abs(v) > 1e-4 for v in r):
+            cli += ["-r", ",".join(f"{v:.4f}" for v in r)]
+        if any(abs(v) > 1e-6 for v in pos):
+            cli += ["-t", ",".join(f"{v:g}" for v in pos)]
+        return {"mat": mat, "pos": pos, "scale": scale, "cli": cli,
+                "euler": euler, "source": "modelTransform"}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] modelTransform 解析失败（按默认 Rz180 处理）: {e}")
+        return _def
+
+
+def _to_world(pts: Optional[list], tf: dict) -> Optional[list]:
+    """把文件系采样点搬到世界/网格系：w = R·(k·p) + t（与引擎实体变换同式）。"""
+    if not pts:
+        return pts
+    m, t, k = tf["mat"], tf["pos"], tf["scale"]
+    out = []
+    for p in pts:
+        x, y, z = p[0] * k, p[1] * k, p[2] * k
+        out.append((round(m[0][0] * x + m[0][1] * y + m[0][2] * z + t[0], 4),
+                    round(m[1][0] * x + m[1][1] * y + m[1][2] * z + t[1], 4),
+                    round(m[2][0] * x + m[2][1] * y + m[2][2] * z + t[2], 4)))
+    return out
+
+
+def _aabb_to_world(lo: Optional[list], hi: Optional[list], tf: dict) -> tuple:
+    """包围盒搬到世界系：旋转会把 AABB 变成 OBB ⇒ 取 8 角点的新 AABB（偏大但安全）。"""
+    if lo is None or hi is None:
+        return lo, hi
+    corners = [(lo[0], lo[1], lo[2]), (lo[0], lo[1], hi[2]), (lo[0], hi[1], lo[2]),
+               (lo[0], hi[1], hi[2]), (hi[0], lo[1], lo[2]), (hi[0], lo[1], hi[2]),
+               (hi[0], hi[1], lo[2]), (hi[0], hi[1], hi[2])]
+    pts = _to_world(corners, tf)
+    nlo = [round(min(p[i] for p in pts), 3) for i in range(3)]
+    nhi = [round(max(p[i] for p in pts), 3) for i in range(3)]
+    return nlo, nhi
+
+
+def detect_up_axis(pts: Optional[list], cell: float = 1.0, max_pts: int = 60_000) -> Optional[dict]:
+    """按"地面最平的那根轴就是竖直轴"判场景朝向（纯 python，20 万点约 0.2s）。
+
+    做法：对每个候选轴 A，把另外两轴切成 cell 米见方的柱，取每柱在 A 上的最低点，
+    量这批"柱底"的 IQR——真正的竖直轴 ⇒ 所有柱底几乎同高（IQR 小）；侧躺/倒立的场景
+    在别的轴上才平。实测：刘祠堂背（源 Z-up）Z=3.0 ≪ X=12.3 / Y=73.6；
+    正立的 2026年丽水世界摄影 Y=5.1 为三者最小。
+    返回 {"best": 轴号, "iqr": [x,y,z], "tilt_ok": 竖直轴是否就是 Y}；点数不足返回 None。
+    """
+    if not pts or len(pts) < 300:
+        return None
+    step = max(1, len(pts) // max_pts)
+    sample = pts[::step]
+    iqrs: list = []
+    for axis in range(3):
+        u, v = [i for i in range(3) if i != axis]
+        cols: dict = {}
+        for p in sample:
+            key = (int(p[u] // cell), int(p[v] // cell))
+            cur = cols.get(key)
+            val = p[axis]
+            if cur is None or val < cur:
+                cols[key] = val
+        if len(cols) < 30:
+            return None
+        bottoms = sorted(cols.values())
+        n = len(bottoms)
+        q1 = bottoms[int(0.25 * (n - 1))]
+        q3 = bottoms[int(0.75 * (n - 1))]
+        iqrs.append(round(q3 - q1, 3))
+    best = min(range(3), key=lambda i: iqrs[i])
+    return {"best": best, "iqr": iqrs, "tilt_ok": best == 1 or iqrs[1] <= 1.5 * min(iqrs)}
+
+
+def _seed_candidates(b_lo: Optional[list], b_hi: Optional[list], pts: Optional[list]) -> list:
+    """生成候选 seed（官方要求：必须落在"人站得住"的位置）。
+
+    ★ 2026-10-30 真机教训：必须**先用模型包围盒把点云过滤一遍**再用密度——
+      丽水莲都的 200k 源里 96.5% 的点在包围盒之外（远尾噪声），直接用密度会选到 y=-159
+      的噪声柱上，CLI 报 "seed outside grid"、carve 什么都不挖。
+    顺序：① 盒内点云最密柱中心（≈地面/房间中心）；② bbox 中心 + 1.0m；③ +0.5m；④ +1.5m。
+    """
+    cands: list = []
+    try:
+        if pts and b_lo is not None and b_hi is not None:
+            inside = [p for p in pts
+                      if b_lo[0] <= p[0] <= b_hi[0] and b_lo[1] - 2 <= p[1] <= b_hi[1]
+                      and b_lo[2] <= p[2] <= b_hi[2]]
+            if inside:
+                cell = 1.0
+                buckets: dict = {}
+                for x, y, z in inside:
+                    key = (int(x // cell), int(z // cell))
+                    b = buckets.get(key)
+                    if b is None:
+                        buckets[key] = [1, y, y, x, x, z, z]
+                    else:
+                        b[0] += 1
+                        b[1] = min(b[1], y); b[2] = max(b[2], y)
+                        b[3] = min(b[3], x); b[4] = max(b[4], x)
+                        b[5] = min(b[5], z); b[6] = max(b[6], z)
+                for b in sorted(buckets.values(), key=lambda v: -v[0])[:2]:
+                    cands.append([round((b[3] + b[4]) / 2, 3),
+                                  round(float(b[1]) + SEED_GROUND_OFFSET, 3),
+                                  round((b[5] + b[6]) / 2, 3)])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if b_lo is not None and b_hi is not None:
+            cx = round((float(b_lo[0]) + float(b_hi[0])) / 2, 3)
+            cz = round((float(b_lo[2]) + float(b_hi[2])) / 2, 3)
+            gy = float(b_lo[1])
+            for dy in (SEED_GROUND_OFFSET, 0.5, 1.5):
+                cands.append([cx, round(gy + dy, 3), cz])
+    except Exception:  # noqa: BLE001
+        pass
+    uniq, seen = [], set()
+    for c in cands:
+        key = tuple(round(float(v), 2) for v in c)
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(c)
+    return uniq[:5] or [[0, SEED_GROUND_OFFSET, 0]]
+
+
+def _gpu_hint(err: str) -> str:
+    low = (err or "").lower()
+    if any(k in low for k in ("gpu", "adapter", "device", "webgpu", "dawn")):
+        return "（疑似 GPU/WebGPU 不可用或驱动挂起：splat-transform 体素化依赖 GPU，可稍后重试或检查显卡驱动）"
+    return ""
+
+
+# ==================== 生成参数（P1：可调，且有硬边界） ====================
+# 默认值 == splat-transform 官方默认，与运行时胶囊（1.5m/0.2m）配套
+DEFAULT_OPTS = {
+    "voxel_size": float(VOXEL_SIZE),      # 0.01~0.5 m：越小越精细、文件越大、越慢（界面可自由设置）
+    "voxel_opacity": float(VOXEL_OPACITY),  # 0.01~0.99：判实心的最低不透明度
+    # ★ 2026-10-30：默认值对齐运行时胶囊（1.5 高 + 0.2 悬空 = 1.7），避免"默认 1.6 却被夹到 1.7"
+    #   导致前后端口径不一致（实测日志里 carve 一直显示 1.7，界面却写 1.6）。
+    "carve_h": 1.7,                       # 1.7~6.0 m：必须 ≥ 运行时胶囊 1.5+悬空 0.2
+    "carve_r": 0.2,                       # 0.2~3.0 m：必须 ≥ 运行时半径 0.2
+    "fill_size": float(FILL_SIZE),        # 0.2~20 m：补全膨胀距离
+    "fill_mode": "auto",                  # auto（三跳）/ room（只补外墙）/ outdoor（只补地面）/ none（不补）
+    # ★ 2026-10-30 对齐官方 Studio 的 Scene type：auto=自动判定；indoor/outdoor/object 强制指定
+    #   （决定补全阶梯的起点：indoor→external-fill、outdoor→floor-fill、object→不补全）
+    "scene_type": "auto",
+    # ★ 速度/资源相关（全部可在界面调，不写死）：
+    "auto_voxel": True,                   # 超大场景按体素预算自动放宽体素边长
+    # ★ 2026-10-30：默认预算与「行走自检上限」对齐（WALK_LIMITS.max_voxels=2400 万），
+    #   否则自动放宽后的结果永远踩到自检红线（实测丽水莲都 213×108m 场景：
+    #   预算 1200 万 → 体素 0.34m（>0.30 超标）；预算 2400 万 → 0.27m（合规））。
+    "max_voxels": 24_000_000,
+    "decimate_target": 0,                 # 0 = 用默认 DECIMATE_TARGET(20 万点)；>0 覆盖
+    # ★ 2026-10-30 P0：离群点裁剪（CLI `--filter-box`）——解决"碰撞体被天空噪点撑到 300m 高、
+    #   91 亿格、引擎找不到立足点 ⇒ 行走不可用"。按模型自身包围盒 + 边距裁剪，默认开启。
+    "filter_box": True,
+    "filter_box_margin": 1.0,             # 边距（米）；实际生效 = max(该值, 包围盒边长 15%)
+    "filter_cluster": True,               # ★ 官方第一步：用 seed 选连通簇，去掉远离主体的 floaters
+}
+# 运行时胶囊下限（walk-controller.ts）：carve 小于它 ⇒ 出生点找不到、贴墙就卡
+_CARVE_MIN_H, _CARVE_MIN_R = 1.5 + 0.2, 0.2
+
+
+def sanitize_opts(opts: Optional[dict]) -> dict:
+    """参数白名单 + 安全边界（**不再偷偷夹到很窄的区间**，边界只保护"跑不坏"的最低要求）。
+
+    ★ 2026-10-30 用户口径：参数要在界面里自由设置，不要硬编码。
+      因此这里只保留两类边界：
+        ① 运行时可走路的下限（胶囊必须 ≥ 1.5+0.2 高、≥0.2 半径）——低于它必然卡住，必须挡；
+        ② 防爆边界（体素边长 ≥0.01、补全距离 ≤20m）——再极端也还能跑完，不会把机器打挂。
+      其余全部按用户填的原样下发，并在 metadata.opts 里记录**实际生效值**便于复盘。
+    """
+    o = dict(DEFAULT_OPTS)
+    src = opts if isinstance(opts, dict) else {}
+
+    def _num(key, lo, hi):
+        try:
+            v = float(src[key])
+        except (KeyError, TypeError, ValueError):
+            return
+        if v != v:  # NaN
+            return
+        o[key] = round(min(max(v, lo), hi), 4)
+
+    _num("voxel_size", 0.01, 0.5)          # 1cm~50cm：自由设置（0.01 很慢但可用）
+    _num("voxel_opacity", 0.01, 0.99)      # 判实心阈值：越低越"实"、越容易堵路
+    _num("carve_h", max(_CARVE_MIN_H, 1.7), 6.0)   # 下限=运行时胶囊 1.7，上限 6m
+    _num("carve_r", max(_CARVE_MIN_R, 0.2), 3.0)   # 下限=运行时半径 0.2，上限 3m
+    _num("fill_size", 0.2, 20.0)           # 补全膨胀距离：0.2m~20m
+    _num("max_voxels", 1_000_000, 120_000_000)     # 体素预算（自动放宽体素边长的依据）
+    _num("decimate_target", 0, 8_000_000)  # 0 = 用默认（DECIMATE_TARGET）；>0 按用户指定
+    _num("filter_box_margin", 0.0, 20.0)   # 离群点裁剪的额外边距（米）
+    for bkey in ("auto_voxel", "filter_box", "filter_cluster"):
+        if bkey in src:
+            o[bkey] = bool(src[bkey])
+    mode = str(src.get("fill_mode") or "auto").lower()
+    if mode in ("auto", "room", "outdoor", "none"):
+        o["fill_mode"] = mode
+    st = str(src.get("scene_type") or "auto").lower()
+    if st in ("auto", "indoor", "outdoor", "object"):
+        o["scene_type"] = st
+    return o
+
+
+def apply_auto_voxel(opts: dict, size: Optional[list],
+                     hard_cap: int = 120_000_000) -> tuple:
+    """按包围盒 + 体素预算自动放宽体素边长（可关；用户显式设的值只会被"变大"不会变小）。
+
+    Why：大场景用 0.05 会产生上亿体素，体素化/雕刻阶段直接把机器拖死；
+      一般 1200~2400 万体素已足够表达 5cm~10cm 级碰撞细节。
+    ★ 2026-10-30 补充：即使用户关掉"自动放宽"，也保留一条**安全上限保护**——
+      预估体素超过 hard_cap（默认 1.2 亿）时仍强制放宽并说明原因，
+      否则会产出像丽水莲都那样 91.6 亿体素 / 17MB / 完全无法操控的产物。
+    返回 (opts_effective, note)：
+      · opts_effective["voxel_size"] 是最终实际下发值；
+      · note 是给状态/日志的一行说明（None = 无需调整）。
+    """
+    o = dict(opts)
+    if not size or len(size) < 3:
+        return o, None
+    try:
+        vs = float(o.get("voxel_size") or VOXEL_SIZE)
+        dims = [max(1.0, float(s)) / vs for s in size[:3]]
+        total = dims[0] * dims[1] * dims[2]
+        auto_on = bool(o.get("auto_voxel", True))
+        budget = float(o.get("max_voxels") or 24_000_000) if auto_on else float(hard_cap)
+        if total <= budget:
+            return o, None
+        import math
+        scale = (total / budget) ** (1.0 / 3.0)
+        new_vs = min(0.5, max(vs, math.ceil(vs * scale * 100) / 100))
+        if new_vs <= vs:
+            return o, None
+        o["voxel_size"] = round(new_vs, 4)
+        _why = ("" if auto_on else "（安全上限保护：自动放宽已关闭，但预估体素数过大）")
+        note = (f"体素边长自动放宽 {vs}→{o['voxel_size']}m{_why}"
+                f"（包围盒 {size[0]:.1f}×{size[1]:.1f}×{size[2]:.1f}m，"
+                f"原体素数约 {int(total):,} > 预算 {int(budget):,}）")
+        return o, note
+    except Exception:  # noqa: BLE001 —— 任何计算异常都退回用户设置，不影响生成
+        return o, None
+
+
+def _fill_plan(opts: dict, suggest: Optional[str] = None) -> tuple:
+    """按 fill_mode 生成「跳数计划」；auto = 三跳兜底（默认）。
+
+    ★ 2026-10-30：auto 模式按探针建议（probe.suggest_fill）调整尝试顺序 ——
+      户外/地形先试 floor-fill、室内先试 external-fill，**少跑一跳就少一次全量 GPU 体素化**，
+      直接对应「批量处理不影响电脑性能」。
+    """
+    fill = str(opts.get("fill_size") or FILL_SIZE)
+    mode = opts.get("fill_mode") or "auto"
+    if mode == "room":
+        return (("room", ("--voxel-external-fill", fill)),)
+    if mode == "outdoor":
+        return (("outdoor", ("--voxel-floor-fill", fill)),)
+    if mode == "none":
+        return (("carve", ()),)
+    room = ("room", ("--voxel-external-fill", fill))
+    outdoor = ("outdoor", ("--voxel-floor-fill", fill))
+    ordered = (outdoor, room) if suggest == "outdoor" else (room, outdoor)
+    return (("carve", ()), *ordered)
+
+
+def _norm_workdir(task_id: str, home: Path) -> Optional[Path]:
+    """归一化临时目录（只在首轮失败后才会真的往里写几百 MB 的临时 PLY）。
+
+    候选顺序（2026-10-30 定稿：产物必须落在模型目录，因此临时区优先放系统临时区）：
+      ① 系统临时区 collision_norm/<task_id>（默认，跑完即删）；
+      ② 兜底：模型目录下 .norm_<task_id>（目录名带 task 后缀，用完连目录一起删）。
+    ★ 2026-10-29 审计：硬编码 OUTPUT_DIR 在只读/权限受限环境下会让归一化兜底整体失效
+      （实测 WinError 5），必须逐级降级，否则「源格式读不动」的模型永远救不回来。
+    """
+    candidate: list[Path] = []
+    try:
+        candidate.append(Path(tempfile.gettempdir()) / "collision_norm" / task_id)
+    except Exception:  # noqa: BLE001
+        pass
+    # 兜底：模型目录下用带 task 后缀的临时目录（用完即删，不会长期留目录）
+    candidate.append(home / f".norm_{task_id}")
+    for c in candidate:
+        try:
+            c.mkdir(parents=True, exist_ok=True)
+            probe = c / ".w"
+            probe.write_bytes(b"x")
+            probe.unlink()
+            return c
+        except OSError:
+            continue
+    return None
+
+
+async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
+                            timeout_sec: int, decimate: Optional[int] = None) -> Optional[Path]:
+    """预处理：源 → 临时 PLY（可选**同时降采样**），供体素化使用。
+
+    ★ 为什么需要（两条原因，都有实测）：
+      ① 兼容：体素化对输入点属性要求严格，部分压缩源/分片索引直接喂 CLI 会在 voxelize 失败；
+      ② **速度**（2026-10-30）：CLI 的 BVH 构建阶段全程静默且随点数非线性变慢
+         （17 万点 5s / 30 万点 >5min / 100 万点 >10min）。碰撞体是 5cm 体素 + 1.7m 胶囊，
+         20 万点与 400 万点结果几乎无差，所以先用 `--decimate 200000` 降采样：
+         实测 1.2M SOG → 30 万点 PLY 仅 17.6s，且这一步**有进度输出**。
+      注意：CLI 要求 `--decimate` 必须是最后动作且输出 .ply，所以必须先落 PLY 再体素化。
+    """
+    from app.api.v1.model_convert import _run_cli_capture, _splat_transform_cmd
+
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        logger.warning(f"[collision] {task_id} 预处理目录不可用: {e}")
+        return None
+    out_ply = work_dir / "collision_src.ply"
+    try:
+        out_ply.unlink(missing_ok=True)
+    except OSError:
+        pass
+    # ★ 预处理结果缓存（系统临时区，7 天）：重试/重建同一模型时秒开，不必重复解码。
+    #   键 = 源路径 + 大小 + mtime + 目标点数 ⇒ 源一变就自动失效。
+    cache_file = None
+    try:
+        import hashlib as _hl
+        _st = src.stat()
+        _key = f"{src.resolve()}|{_st.st_size}|{int(_st.st_mtime)}|{decimate or 0}"
+        _h = _hl.md5(_key.encode('utf-8')).hexdigest()[:16]
+        _cdir = Path(tempfile.gettempdir()) / "collision_dec"
+        _cdir.mkdir(parents=True, exist_ok=True)
+        cache_file = _cdir / f"{_h}.ply"
+        # 顺手清理超过 7 天的旧缓存
+        _cut = time.time() - 7 * 86400
+        for _old in _cdir.glob("*.ply"):
+            try:
+                if _old.stat().st_mtime < _cut:
+                    _old.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if cache_file.exists() and cache_file.stat().st_size > 0:
+            logger.info(f"[collision] {task_id} 命中预处理缓存: {cache_file.name}（跳过解码/降采样）")
+            return cache_file
+    except Exception:  # noqa: BLE001 —— 缓存不可用不影响主流程
+        cache_file = None
+    # ★ 不再强制 -g cpu：降采样/合并走 GPU 更快（实测 1.2M→30 万 17.6s），
+    #   且输出有进度，看门狗已改为 CPU 活性判定，不会误杀静默阶段。
+    # ★★ SOG/压缩源失败兜底（2026-10-30）：GPU 解码偶发 DEVICE_HUNG 时，
+    #   同一命令换 `-g cpu` 再试一次（CPU 解码慢但稳）——SOG 库批量生成不能因为一次 GPU 抖动就失败。
+    base = _splat_transform_cmd() + [str(src), str(out_ply)]
+    tail = ["--decimate", str(int(decimate))] if decimate else []
+    is_ply = src.suffix.lower() == ".ply"
+
+    async def _attempt(extra: list, tag: str) -> bool:
+        args = base[:]
+        # `-g cpu` 是设备选项，放在 decimate（必须是最后动作）之前
+        if extra:
+            args += extra
+        args += tail
+        logger.info(f"[collision] {task_id} 预处理[{tag}]({'降采样至 ' + str(decimate) if decimate else '转 PLY'}): {' '.join(args)}")
+        try:
+            await _run_cli_capture(args, min(timeout_sec, 1800), cpu_fallback=False,
+                                   task_id=task_id, stall_sec=300)
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[collision] {task_id} 预处理[{tag}]失败: {str(e)[:300]}")
+            return False
+
+    ok = await _attempt([], "GPU")
+    if not ok and not is_ply:
+        # 非 PLY 源再给一次 CPU 解码机会（PLY 源解码是纯 CPU，重试无益）
+        try:
+            out_ply.unlink(missing_ok=True)
+        except OSError:
+            pass
+        ok = await _attempt(["-g", "cpu"], "CPU兜底")
+    if not ok:
+        return None
+    try:
+        if out_ply.exists() and out_ply.stat().st_size > 0:
+            if cache_file is not None:
+                try:
+                    shutil.copy2(out_ply, cache_file)   # 留缓存，下次秒开
+                except OSError:
+                    pass
+            return out_ply
+    except OSError:
+        pass
+    logger.warning(f"[collision] {task_id} 归一化未产出 PLY")
+    return None
+
+
+async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, probe: dict,
+                          timeout_sec: int = 1800, extra_urls: tuple = (),
+                          opts: Optional[dict] = None, model_name: str = "") -> bool:
+    """后台任务：体素化（可调参数 + fill 策略）→ 校验 → 回写 metadata_json.collision。
+
+    全程持 _global_build_lock（与 LOD 建造互斥/排队），进度**双写** ConvertTask + status.json。
+    产物写到「碰撞体目录」（与 model_url 同目录；扁平上传则 supersplat/<id>/）。
+    ★ 先备份已有可用产物：全部失败时回滚，绝不因为一次失败重建把已能行走的模型弄坏。
+    ★ P1：非 PLY 源在首轮失败后自动走「归一化成临时 PLY → 再来一轮」，即最多两轮。
+    ★ 2026-10-30：原实现只写 DB，而「转换记录」页轮询的是 /model-convert/status/<task_id>
+      （读 status.json）⇒ 页面永远停在锁写下的 5%。现每个阶段都同时写 status.json，
+      并把任务名改成「碰撞体 · <模型名>」（此前显示 src.name=meta.json / 格式 JSON，极易误读）。
+    """
+    from app.api.v1.model_convert import (
+        _global_build_lock,
+        _run_cli_capture,
+        _splat_transform_cmd,
+        _upsert_db_record,
+        _write_status,
+    )
+
+    o = sanitize_opts(opts)
+    task_id = f"{TASK_PREFIX}{model_id[:8]}"
+    # ★ 2026-10-30 第一步就注册「只进 DB」：碰撞体任务不落任何状态/日志文件，
+    #   否则 _state/_task_log 会在 models/converted 下重新长出 auto-col-* 目录。
+    try:
+        from app.api.v1.model_convert import _register_collision_status_dir as _reg
+        _reg(task_id, None)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[collision] 状态注册失败: {e}")
+
+    def _is_cancelled() -> bool:
+        """用户在转换页点了「停止」⇒ 立刻收手（含排队/体素化中途）。"""
+        try:
+            from app.api.v1.model_convert import _CANCELLED_TASKS
+            return task_id in _CANCELLED_TASKS
+        except Exception:  # noqa: BLE001
+            return False
+    t0 = time.time()                      # ★ 耗时统计（P1：体积/耗时一并回写到 metadata）
+    src = _pick_source(home, model_url, extra_urls, model_id)
+    src_ext = src.suffix.lstrip(".") if src else "unknown"
+    src_kind = _source_kind(src)
+    # 「转换记录」页展示名：明确是碰撞体任务，而不是某个 meta.json 转换
+    display_name = f"碰撞体 · {model_name}" if model_name else f"碰撞体 · {model_id[:8]}"
+
+    async def _state(status: str, pct: int, msg: str, output_path: str = "",
+                     file_size: str = "") -> None:
+        """状态双写：status.json（DB-only 任务跳过）+ ConvertTask（列表/历史持久化）。
+
+        ★ 2026-10-30：任务一开跑就把**真实产物路径**写进 DB 的 output_path
+          （「转换记录」页的「路径/消息」列与「打开目录」都用它）。此前只有完成时才写，
+          运行中被前端回退成 `converted/auto-col-<id>` 这类**并不存在**的推算路径。
+        """
+        try:
+            _write_status(task_id, status, pct, msg)
+        except Exception:  # noqa: BLE001 —— 写盘失败不影响任务
+            pass
+        try:
+            await _upsert_db_record(
+                task_id, status, pct, msg,
+                file_name=display_name,
+                source_format=src_ext if src else "",
+                target_format=TARGET_FORMAT,
+                model_id=model_id,
+                output_path=output_path or str(_voxel_paths(home)[0]),
+                file_size=file_size or "",
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[collision] {task_id} 任务状态落库失败（继续执行）: {e}")
+
+    if src is None:
+        await _state("failed", 0,
+                     "找不到可体素化的源文件（需 output.ply/meta.json/lod-meta.json/.ply/.sog/.spz 等）")
+        return False
+
+    try:
+        # ★ 2026-10-30 定稿：产物直接写在模型文件所在目录（home 本身），**不建任何子目录**
+        if not home.is_dir():
+            await _state("failed", 0, f"模型目录不存在（{home}），无法写入碰撞体")
+            return False
+    except OSError as e:
+        await _state("failed", 0, f"模型目录不可用（{home}）：{e}")
+        return False
+    # ★ 生成前记录目录清单：成功后核对"只多了 2 个产物文件"，保证模型目录不被污染
+    try:
+        _before_files = {p.name for p in home.iterdir()}
+    except OSError:
+        _before_files = set()
+
+    # 种子点：探针给的优先；没有（已就绪重建 / 探针只读到 voxel 产物）就从源重新算
+    # ★ 同时把「模型包围盒」读出来给 --filter-box 用（裁掉离群点/天空噪点，2026-10-30 P0）
+    b_lo = b_hi = None
+    try:
+        b_lo, b_hi, _bsrc = _bounds_for(model_id, model_url)
+    except Exception:  # noqa: BLE001
+        b_lo = b_hi = None
+    # ★★ 2026-10-31 世界系烘焙（实测依据见 _rot_mat 上方的三条结论）：
+    #   CLI 的 --filter-box / --seed-pos 都在**网格系**里解释，而网格系 = 引擎世界系；
+    #   过去直接拿文件系坐标当网格系用 ⇒ 被 Rz180 镜像过的 X/Y 全部错位
+    #   （刘祠堂背 20/20 次 seed_outside 有一半是这么来的）。
+    #   所以「包围盒 / 探针 seed / 采样点」一律先搬到世界系再参与计算。
+    tf = await _display_transform(model_id)
+    b_lo, b_hi = _aabb_to_world(b_lo, b_hi, tf)
+    _ps = probe.get("seed")
+    seed = None
+    if isinstance(_ps, (list, tuple)) and len(_ps) == 3:
+        try:
+            seed = list(_to_world([(float(_ps[0]), float(_ps[1]), float(_ps[2]))], tf)[0])
+        except (TypeError, ValueError):
+            seed = None
+    if not seed:
+        if b_lo is not None:
+            seed = [
+                round((float(b_lo[0]) + float(b_hi[0])) / 2, 3),
+                round(float(b_lo[1]) + SEED_GROUND_OFFSET, 3),
+                round((float(b_lo[2]) + float(b_hi[2])) / 2, 3),
+            ]
+    seed = seed or [0, SEED_GROUND_OFFSET, 0]
+    seed_str = ",".join(str(v) for v in seed)
+
+    # ★★ 2026-10-30 P0（行走不可用的真凶）：实测丽水莲都/丽水世界摄影的**源里有大量离群点**
+    #   （天空噪点），CLI 体素化把它们全算进去 ⇒ 产物 213×300×108m、91 亿格、17.7MB、240 万节点，
+    #   引擎在稀疏巨型网格里找不到立足点 ⇒「进得去走不了」。
+    #   实测对策：`--filter-box <min,max>`（按模型自身包围盒 + 边距裁剪）后
+    #   → 0.66s、223KB、2.8 万节点、12M 格（正好落在"欧式客厅级可用"区间）。
+    filter_box_arg: list = []
+    if o.get("filter_box", True) and b_lo is not None and b_hi is not None:
+        try:
+            _mg = float(o.get("filter_box_margin") or 1.0)
+            _ext = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
+            _pad = [max(_mg, 0.15 * e) for e in _ext]
+            _box = [round(float(b_lo[i]) - _pad[i], 3) for i in range(3)] + \
+                   [round(float(b_hi[i]) + _pad[i], 3) for i in range(3)]
+            filter_box_arg = ["--filter-box", ",".join(str(v) for v in _box)]
+            logger.info(f"[collision] {task_id} 离群点裁剪 --filter-box {filter_box_arg[1]}"
+                        f"（模型 bbox {[round(e, 2) for e in _ext]}m + 边距 {[round(p, 2) for p in _pad]}m）")
+        except Exception:  # noqa: BLE001
+            filter_box_arg = []
+    elif o.get("filter_box", True):
+        logger.warning(f"[collision] {task_id} 读不到模型包围盒 ⇒ 无法裁剪离群点，"
+                       f"产物体素范围可能被撑大（行走可能不可控）")
+
+    # ★ 2026-10-30 修复（P0）：体素边长自动放宽必须在**任何引用 auto_voxel_note 之前**完成，
+    #   否则排队消息那行会抛 UnboundLocalError（实测：每次生成都 "执行异常" 失败）。
+    #   ★ 2026-10-31：尺度必须按**世界系包围盒**算——探针给的 size 是文件系轴向尺寸，
+    #     场景旋转 90°（Z-up 未转正）时两者会互换，按文件系算预算就会算错。
+    if b_lo is not None and b_hi is not None:
+        _auto_size = [round(abs(float(b_hi[i]) - float(b_lo[i])), 2) for i in range(3)]
+    else:
+        _auto_size = probe.get("size") or probe.get("bounds")
+    o, auto_voxel_note = apply_auto_voxel(o, _auto_size)
+    # ★ 体素被预算放宽到"胶囊表达不出来"的程度必须说清楚，否则会产出"生成了但走不动"：
+    #   官方配对是 0.05m 体素 ↔ 0.2m 胶囊半径（4 体素/半径），体素边长 vs 一旦超过
+    #   0.2/3≈0.067m，半径就得按 ≥3 体素往上抬，走廊窄于 2r 会走不通（依据见 derive_ladder）。
+    _ch, _cr = capsule_floor(o)
+    if _cr > _CARVE_MIN_R * 1.01:
+        _cap_note = (f"体素 {o['voxel_size']}m 下胶囊被抬到 {_ch}×{_cr}m"
+                     f"（半径需 ≥{CARVE_VOXEL_MIN:.0f} 个体素才可解析，人体默认仅 {_CARVE_MIN_R}m）"
+                     f"⇒ 窄于 {round(_cr * 2, 2)}m 的走廊会走不通；"
+                     f"要更细的碰撞体请调大「百万体素上限」或缩小场景")
+        auto_voxel_note = f"{auto_voxel_note}；{_cap_note}" if auto_voxel_note else _cap_note
+    if auto_voxel_note:
+        logger.info(f"[collision] {task_id} {auto_voxel_note}")
+
+    await _state(
+        "queued", 0,
+        f"碰撞体已提交（源：{src.name}［{src_kind}］，体素 {o['voxel_size']}m"
+        + (f"（{auto_voxel_note}）" if auto_voxel_note else "")
+        + "，全机串行，前一个完成后自动开始）...",
+    )
+
+    last_err = ""
+    up_axis_abort = ""      # ★ 竖直轴不平整时的可执行提示；非空 ⇒ 不再换参数重试
+    ok = False
+    via = ""
+    cancelled_by_user = False
+    saved: list = []
+    carve = "{},{}".format(*capsule_floor(o))
+    # ★ 官方 Studio 的"场景类型"三选（Indoor/Outdoor/Object）：决定先试哪种补全策略，
+    #   失败会自动换另一种（_scene_plans），所以粗判不影响成功率。
+    scene_type = detect_scene_type(probe, _auto_size)
+    _forced_type = str(o.get("scene_type") or "auto").lower()
+    if _forced_type in ("indoor", "outdoor", "object"):
+        scene_type = _forced_type      # 用户显式指定（官方 Studio 同款选择）优先于自动判定
+    logger.info(f"[collision] {task_id} 场景类型: {scene_type}"
+                f"（{'用户指定' if _forced_type != 'auto' else '自动判定'}；"
+                f"size={_auto_size}，suggest_fill={probe.get('suggest_fill')}）")
+    # ★★ 2026-10-30【按源格式定策略】见 plan_source 的策略矩阵：
+    #   PLY/小点数 → 直连体素化；大点数 / 压缩源 / 分级索引 → 先降采样成 PLY 再体素化。
+    #   必须排在下面任何引用 plan/est/dec_target 的诊断日志**之前**：它们曾排在后面，
+    #   导致 _diag 一取 est 就 UnboundLocalError，每次任务秒失败（batch-col-b10e8a43 实证）。
+    _user_dec = int(o.get("decimate_target") or 0)
+    plan = plan_source(src)
+    if _user_dec > 0 and plan["mode"] != "none":
+        # 用户显式指定降采样目标 ⇒ 一律先降采样（界面参数自由设置，覆盖自动判定）
+        plan = {"mode": "preprocess", "decimate": _user_dec, "kind": plan["kind"],
+                "est": plan["est"],
+                "why": f"{plan['kind']} 按设置先降采样到 {_user_dec:,} 点再体素化"}
+    est = plan["est"]
+    direct = plan["mode"] == "direct"
+    dec_target = plan["decimate"]
+    # ★ 诊断日志：把"我打算怎么生成"一次写清（源/通道/参数/包围盒/裁剪盒/场景类型）
+    _diag(task_id, f"=== 任务开始 {model_name or model_id} ===")
+    _diag(task_id, f"源文件: {src} ｜ 类型: {src_kind} ｜ 点数: {est} ｜ 通道: {plan['mode']}"
+                   f"（{plan.get('why')}）")
+    _diag(task_id, f"参数: voxel={o['voxel_size']}m opacity={o['voxel_opacity']} "
+                   f"carve={carve} fill_mode={o.get('fill_mode')} fill={o.get('fill_size')} "
+                   f"decimate={dec_target} auto_voxel={o.get('auto_voxel')} "
+                   f"filter_box={o.get('filter_box')} filter_cluster={o.get('filter_cluster')}")
+    _diag(task_id, f"场景类型: {scene_type} ｜ 模型 bbox: {b_lo} ~ {b_hi} ｜ 初始 seed: {seed_str}")
+    _diag(task_id, f"世界系烘焙: 模型朝向 euler={tf['euler']}°（来源 {tf['source']}）"
+                   f" scale={tf['scale']} pos={tf['pos']} ⇒ CLI {' '.join(tf['cli']) or '（无需额外参数）'}"
+                   f"（bbox/seed 均已按世界系计算）")
+    if auto_voxel_note:
+        _diag(task_id, f"体素边长调整: {auto_voxel_note}")
+
+    if direct:
+        rounds = [("原始源", src)]
+    else:
+        rounds = [("预处理PLY", None), ("原始源", src)]   # 预处理失败 → 退回直连原始源
+    logger.info(f"[collision] {task_id} 策略: {plan['why']}（源={src.name if src else '-'}）")
+    # ★ 临时目录改为「需要时才建」：只有走预处理时才创建，模型目录更干净。
+    norm_dir = None
+
+    try:
+        async with _global_build_lock(task_id):
+            # ★★ 审查修复（并发）：备份/恢复必须在机器级锁**内**做。
+            #   锁外备份时，同一模型的两个先后任务会互相搬走对方的产物（A 备份→B 又备份
+            #   到空→A 失败回滚把 B 的工作区覆盖），实测会让"能行走"的产物丢失。
+            _recover_stale_backup(home)
+            saved = _backup_voxel(home)
+
+            # ★★ 2026-10-30 心跳：单跳（体素化）常跑 10~30 分钟，期间 DB updated_at 不动，
+            #   会被「>50 分钟无更新 = 僵尸」的判定误杀、也会让顶部「转换中」看起来不新鲜。
+            #   这里每 60s 复写一次状态（status.json + DB），保证存活信号连续。
+            last_state = {"pct": 5, "msg": "已获全机执行权限，准备体素化"}
+            gpu_hung = False      # 一旦判定 GPU 卡死 → 跳过后续跳数与归一化重试
+
+            async def _beat():
+                _t0b = time.time()
+                while True:
+                    await asyncio.sleep(max(1.0, HEARTBEAT_SEC))
+                    try:
+                        _el = int(time.time() - _t0b)
+                        # 带上已运行时长：既让用户看到"还活着"，也让 DB 记录真的有变化
+                        await _state("running", last_state["pct"],
+                                     f"{last_state['msg']}（已运行 {_el // 60} 分 {_el % 60} 秒）")
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            beat_task = asyncio.create_task(_beat())
+            total_attempts = 0        # 全任务累计尝试次数（用于失败汇报）
+            # 全任务封顶：≈ 轮数 × 单轮预算，只为极端 pathological 输入兜底，
+            # 不能小于单轮预算，否则又会把阶梯最后一档截掉（见上方 _budget）。
+            MAX_TOTAL_ATTEMPTS = 45
+            try:
+                for r_idx, (round_label, round_src) in enumerate(rounds):
+                    if round_src is None:
+                        if norm_dir is None:
+                            norm_dir = _norm_workdir(task_id, home)
+                        if norm_dir is None:
+                            logger.warning(f"[collision] {task_id} 无可写临时目录 → 跳过预处理，直连原始源")
+                            continue
+                        _msg = (f"预处理中（{plan['why']}）...")
+                        await _state("running", 12, _msg)
+                        last_state.update(pct=12, msg=_msg)
+                        round_src = await _normalize_to_ply(
+                            src, norm_dir, task_id, timeout_sec, decimate=dec_target,
+                        )
+                        if round_src is None:
+                            last_err = last_err or "预处理（转 PLY/降采样）失败"
+                            continue
+                    # ★★ 官方流程的 seed 候选：必须"人站得住"。真机教训（丽水莲都）：
+                    #    点云里 96.5% 的点在模型 bbox 之外（远尾噪声）⇒ 必须**先用 bbox 过滤**再算密度，
+                    #    否则会选到 y=-159 的噪声柱，CLI 报 "seed outside grid"、carve 挖不出东西。
+                    _pts = await asyncio.to_thread(_read_ply_points, round_src) \
+                        if round_src.suffix.lower() == '.ply' else None
+                    # ★ 采样点搬到世界系：CLI 的 filter-box/seed 在网格系（=世界系）里解释，
+                    #   而 -r/-s/-t 是把源旋进网格系的，所以点、盒、seed 必须在同一个帧里算。
+                    _pts = _to_world(_pts, tf)
+                    # ★★ 2026-10-31 快速失败：世界系里竖直轴不是 Y ⇒ 场景还是躺着的，
+                    #   再怎么换 seed / 换 fill 都挖不出可走空间（实测刘祠堂背烧了 20 次×11 分钟）。
+                    #   直接停下并把"改哪个角度"说清楚，比盲目重试有用得多。
+                    _up = detect_up_axis(_pts)
+                    if _up is not None and not _up["tilt_ok"]:
+                        _ax_name = "X（左右）" if _up["best"] == 0 else "Z（前后）"
+                        last_err = (f"场景在世界系里没正立：按地面平整度判出的竖直轴是 {_ax_name}"
+                                    f"（列底 IQR：X {_up['iqr'][0]} / Y {_up['iqr'][1]} / "
+                                    f"Z {_up['iqr'][2]} m，越小越平=越像地面）。"
+                                    f"当前「模型朝向」= {tf['euler']}°（来源：{tf['source']}）。"
+                                    f"请在后台把该模型的「模型朝向」调到地面水平（Z-up 源常见 X=-90°），"
+                                    f"保存后再重新生成碰撞体")
+                        _diag(task_id, f"⛔ 快速失败：竖直轴={_ax_name} "
+                                       f"IQR={_up['iqr']} euler={tf['euler']} ({tf['source']})",
+                              level="error")
+                        up_axis_abort = last_err
+                        break
+                    # ★ 裁剪盒 / seed 用的包围盒：先取索引声明值，但必须用**实测点云覆盖率**验真。
+                    #   覆盖率不达标 ⇒ 声明的范围不代表场景（SOG 的 means.mins/maxs 是量化范围），
+                    #   改用点云 P1/P99，并按真实尺度重算体素预算（否则大场景会按小包围盒
+                    #   跑出上亿体素，或裁掉 95% 场景只剩一个走不通的核心）。
+                    _r_lo, _r_hi = (b_lo, b_hi)
+                    if _pts:
+                        try:
+                            _cov = _bbox_coverage(b_lo, b_hi, _pts)
+                            if _cov < MIN_BBOX_COVERAGE:
+                                _m_lo, _m_hi = robust_bounds_from_points(_pts)
+                                _sz = [round(abs(_m_hi[i] - _m_lo[i]), 2) for i in range(3)]
+                                _diag(task_id, f"包围盒校正: 索引 bbox {b_lo} ~ {b_hi} 只框住 "
+                                               f"{round(_cov * 100, 1)}% 实测点 ⇒ 改用点云 P1/P99 "
+                                               f"{_m_lo} ~ {_m_hi}（尺度 {_sz}m）")
+                                b_lo, b_hi = _m_lo, _m_hi
+                                _r_lo, _r_hi = (b_lo, b_hi)
+                                if _sz != _auto_size:
+                                    _auto_size = _sz
+                                    o, _note2 = apply_auto_voxel(o, _sz)
+                                    if _note2:
+                                        _diag(task_id, f"按真实尺度重算体素预算: {_note2}")
+                        except Exception as _e:  # noqa: BLE001
+                            logger.warning(f"[collision] {task_id} 包围盒验真失败（沿用索引 bbox）: {_e}")
+                    _seeds = _seed_candidates(_r_lo, _r_hi, _pts)
+                    _extra_box = filter_box_arg
+                    if _r_lo is not None and _r_hi is not None:
+                        try:
+                            _mg = float(o.get("filter_box_margin") or 1.0)
+                            _ext = [abs(float(_r_hi[i]) - float(_r_lo[i])) for i in range(3)]
+                            _pad = [max(_mg, 0.15 * e) for e in _ext]
+                            _box = [round(float(_r_lo[i]) - _pad[i], 3) for i in range(3)] + \
+                                   [round(float(_r_hi[i]) + _pad[i], 3) for i in range(3)]
+                            _extra_box = ["--filter-box", ",".join(str(v) for v in _box)]
+                        except Exception:  # noqa: BLE001
+                            _extra_box = filter_box_arg
+                    attempts = 0
+                    # ★★ 阶梯参数按**这台模型的尺度**推导（不再套用某一台标定出来的常数）：
+                    #   实测开放跨度 → fill 至少要能盖住一半；胶囊锁在人体/体素可解析下限；
+                    #   opacity 只往"削薄墙"的单调方向放宽。第 1 档 = 界面填的值，
+                    #   用户参数到这里才真正下发到 CLI。
+                    _open_span = measure_open_span(_pts, _r_lo, _r_hi)
+                    _ladder = derive_ladder(o, scene_type, _open_span)
+                    _diag(task_id, f"尺度推导: 开放跨度={_open_span}m ⇒ 阶梯 "
+                                   + " | ".join(f"{p['label']} carve={p['carve']} "
+                                                f"op={p['opacity']} dy={p['dy']}"
+                                                for p in _ladder))
+                    # ★ 官方阶梯：plan（fill/胶囊/opacity/seed 高度）× seed 候选；
+                    #   每步都便宜（真机 1~3s），命中"密度优秀"即停，否则保留**最优**产物。
+                    _best = {"dens": -1.0, "files": None, "label": ""}
+                    _cx = round((float(_r_lo[0]) + float(_r_hi[0])) / 2, 3) if _r_lo else None
+                    _cz = round((float(_r_lo[2]) + float(_r_hi[2])) / 2, 3) if _r_lo else None
+                    _gy = float(_r_lo[1]) if _r_lo else 0.0
+                    _variant_seeds = []
+                    if _cx is not None:
+                        _variant_seeds.append([_cx, 0.0, _cz])          # (x, dy, z) 占位，按 plan.dy 填 y
+                    for _sd in _seeds[:2]:                              # 再补一个"点云密度柱"seed
+                        if _cx is None or abs(_sd[0] - _cx) > 0.05:
+                            _variant_seeds.append([_sd[0], None, _sd[2]])
+                    # ★ 一轮的预算 = 阶梯档数 × seed 候选数（必须能让阶梯走到最后一档）。
+                    #   真机教训（2026-10-30 丽水世界摄影）：写死的 12/15 次上限在"兜底-裸carve
+                    #   (不聚类)"这一档之前就把循环截断，而那一档恰恰是唯一挖得出可走空间的一档。
+                    _budget = max(1, len(_ladder)) * max(1, len(_variant_seeds))
+                    for _pi, _pl in enumerate(_ladder):
+                        _passed_validation = False
+                        if gpu_hung or cancelled_by_user or attempts > _budget:
+                            break
+                        for _vi, _vs in enumerate(_variant_seeds):
+                            if gpu_hung or cancelled_by_user or attempts > _budget or _passed_validation:
+                                break
+                            attempts += 1
+                            total_attempts += 1
+                            if total_attempts > MAX_TOTAL_ATTEMPTS:
+                                break
+                            if _vs[1] is None:      # 用点云柱自带的高度
+                                _sy = _vs[0], None
+                                _seed_use = next((s for s in _seeds if abs(s[0] - _vs[0]) < 0.05), _seeds[0])
+                            else:
+                                _seed_use = [_vs[0], round(_gy + float(_pl["dy"]), 3), _vs[2]]
+                            seed_str_use = ",".join(str(v) for v in _seed_use)
+                            _cleanup_voxel(home)
+                            js, _bn = _voxel_paths(home)
+                            _extra = list(_extra_box)
+                            if _pl.get("cluster", o.get("filter_cluster", True)):
+                                _extra += ["--filter-cluster"]      # ★ 官方第一步：隔离主体
+                            if _pl.get("fill"):
+                                _extra += list(_pl["fill"])
+                            _opacity = _pl.get("opacity") or str(o["voxel_opacity"])
+                            args = _splat_transform_cmd() + [
+                                str(round_src), str(js),
+                                # ★ 先烘焙「模型朝向」再谈 filter-box / seed：CLI 在**网格系**
+                                #   里解释这两个参数，烘焙后网格系 == 引擎世界系（见 _display_transform）。
+                                *tf["cli"],
+                                "--seed-pos", seed_str_use,
+                                "--voxel-size", str(o["voxel_size"]),
+                                "--voxel-opacity", str(_opacity),
+                                "--voxel-carve", str(_pl.get("carve") or carve),
+                                *_extra,
+                            ]
+                            pct = min(92, 20 + int(60 * attempts / max(1, _budget)))
+                            _label = f"{_pl['label']}"
+                            msg = (f"体素化中（{round_label} · 第 {attempts} 次：{_label}，"
+                                   f"seed={seed_str_use}）...")
+                            await _state("running", pct, msg)
+                            last_state.update(pct=pct, msg=msg)
+                            if _is_cancelled():
+                                last_err = "任务已取消（用户手动停止）"
+                                cancelled_by_user = True
+                                break
+                            logger.info(f"[collision] {task_id} 尝试#{attempts}({_label}) "
+                                        f"seed={seed_str_use}: {' '.join(args)}")
+                            _diag(task_id, f"尝试#{attempts} [{_label}] seed={seed_str_use} :: {' '.join(args)}")
+                            try:
+                                out = await _run_cli_capture(
+                                    args, timeout_sec, cpu_fallback=False, task_id=task_id, stall_sec=300,
+                                )
+                            except Exception as e:  # noqa: BLE001
+                                last_err = str(e)[:300]
+                                logger.warning(f"[collision] {task_id} 尝试#{attempts}失败: {last_err}")
+                                _diag(task_id, f"尝试#{attempts} 失败: {last_err}")
+                                if ("卡死" in last_err or "stall" in last_err.lower()
+                                        or "-999" in last_err or "DEVICE_HUNG" in last_err.upper()):
+                                    gpu_hung = True
+                                    break
+                                continue
+                            _stats = _parse_voxel_stats(out)
+                            _ok2, _why = await asyncio.to_thread(_validate_voxel, home)
+                            _wq: dict = {}      # 放这里显式初始化，避免引用上一次迭代的旧值
+                            # ★ 官方判据：carve 必须真的挖出空间（mixed leaves > 0 且 seed 未越界）
+                            if _ok2 and (_stats.get("seed_outside") or _stats.get("carve_skipped")):
+                                _ok2 = False
+                                _why = "seed 落在实体/网格外，carve 未挖出可走空间（换 seed/方案重试）"
+                            elif _ok2 and _stats.get("mixed_leaves") == 0:
+                                _ok2 = False
+                                _why = "carve 输出为空（mixed leaves=0）"
+                            # ★ 密度判据（本轮审查核心）：网格被空域撑爆时密度会掉到 0.03%，
+                            #   可用样本是 0.20%~0.55%。不达标就换下一个方案（fill 策略/seed）。
+                            if _ok2:
+                                _wq = await asyncio.to_thread(check_walk_quality, home)
+                                _dens = (_wq.get("metrics") or {}).get("node_density")
+                                if _dens is not None and _dens < WALK_LIMITS["min_node_density"]:
+                                    _ok2 = False
+                                    _why = (f"节点密度 {_dens * 100:.3f}% 过低"
+                                            f"（可用区间 0.20%~0.55%）⇒ 网格稀疏、难立足")
+                                    logger.info(f"[collision] {task_id} 尝试#{attempts} 因密度不足放弃，"
+                                                f"换下一方案")
+                            if _ok2:
+                                # ★ 保留"最优产物"：密度优先。达到"优秀线"(0.20%)立即收工；
+                                #   否则先暂存，继续试下一个方案，最后用最好的那份。
+                                _dens_now = float((_wq.get("metrics") or {}).get("node_density") or 0)
+                                _via_now = f"{_label}" + ("" if round_label == "原始源" else "(预处理)")
+                                if _dens_now > _best["dens"]:
+                                    try:
+                                        _stash = (norm_dir or (home / '.stash'))
+                                        _stash.mkdir(parents=True, exist_ok=True)
+                                        for _f2 in _voxel_paths(home):
+                                            if _f2.exists():
+                                                shutil.copy2(_f2, _stash / _f2.name)
+                                        _best.update(dens=_dens_now, files=_stash, label=_via_now,
+                                                     seed=seed_str_use)
+                                    except Exception:  # noqa: BLE001
+                                        _best.update(dens=_dens_now, files=None, label=_via_now,
+                                                     seed=seed_str_use)
+                                if _dens_now >= 0.002:      # ≥0.20% = 优秀，直接定稿
+                                    via = _via_now
+                                    seed_str = seed_str_use
+                                    ok = True
+                                    logger.info(f"[collision] {task_id} ✅ 定稿（{via}，seed={seed_str_use}，"
+                                                f"密度 {_dens_now * 100:.2f}%，"
+                                                f"mixed leaves={_stats.get('mixed_leaves')}）")
+                                    _diag(task_id, f"✅ 定稿：{via} seed={seed_str_use} "
+                                                   f"密度={_dens_now * 100:.2f}% "
+                                                   f"mixed_leaves={_stats.get('mixed_leaves')} "
+                                                   f"depth={_stats.get('depth')}")
+                                    break
+                                logger.info(f"[collision] {task_id} 尝试#{attempts}({_label}) 合格但密度 "
+                                            f"{_dens_now * 100:.2f}% 未达优秀线，暂存后换下一档方案")
+                                last_err = _why
+                                _passed_validation = True     # 合格 ⇒ 本方案不必再换 seed，直接换方案
+                                break
+                            last_err = _why
+                            logger.warning(f"[collision] {task_id} 尝试#{attempts}({_label})不合格: {_why}")
+                            _diag(task_id, f"尝试#{attempts} 不合格: {_why}"
+                                           f"（CLI: mixed_leaves={_stats.get('mixed_leaves')} "
+                                           f"depth={_stats.get('depth')} seed_outside={_stats.get('seed_outside')}）",
+                                  level="warn")
+                        if ok or cancelled_by_user:
+                            break
+                    if ok or cancelled_by_user:
+                        break
+                    # 本轮（预处理/原始源）走完仍无"优秀"方案：若有暂存的最优产物就直接用
+                    if _best["files"] is not None and not cancelled_by_user:
+                        try:
+                            for _f2 in _voxel_paths(home):
+                                _src2 = _best["files"] / _f2.name
+                                if _src2.exists():
+                                    _f2.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(_src2, _f2)
+                            via = _best["label"]
+                            seed_str = _best.get("seed") or seed_str
+                            ok = True
+                            logger.info(f"[collision] {task_id} ✅ 采用最优暂存产物（{via}，"
+                                        f"密度 {_best['dens'] * 100:.2f}%）")
+                            _diag(task_id, f"✅ 采用最优暂存产物：{via} 密度={_best['dens'] * 100:.2f}%")
+                        except Exception as _e2:  # noqa: BLE001
+                            logger.warning(f"[collision] {task_id} 暂存产物恢复失败: {_e2}")
+                    if ok or gpu_hung:
+                        break
+            finally:
+                beat_task.cancel()      # 心跳任务与主流程同生共死
+    except Exception as e:  # noqa: BLE001
+        last_err = str(e)[:300]
+        logger.warning(f"[collision] {task_id} 执行异常: {last_err}")
+    finally:
+        # 「最优暂存产物」的落点在 norm_dir 为 None 时是模型目录里的 .stash/（home/.stash）。
+        # 此前用完不删 ⇒ 每个跑过多方案重试的模型目录里永久留一份 scene.voxel.* 副本（≤4MB/个，
+        # 用户在文件管理器里看到的就是"模型目录里多出个 .stash"）。此处无论成败都清掉。
+        try:
+            _stash_dir = home / '.stash'
+            if _stash_dir.is_dir():
+                shutil.rmtree(_stash_dir, ignore_errors=True)
+        except OSError:
+            pass
+        # 临时 PLY 可能几百 MB，成功/失败都清掉；若兜底用了模型内 .norm_<task> 目录，连目录一起删
+        try:
+            if norm_dir is not None and norm_dir.exists():
+                shutil.rmtree(norm_dir, ignore_errors=True)
+                if norm_dir.parent.name.startswith("collision_norm"):
+                    try:
+                        norm_dir.parent.rmdir()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    if not ok:
+        # 清理残次产物，并把备份回滚（已有可用碰撞体不能因为一次失败重建而丢失）
+        _cleanup_voxel(home)
+        _restore_voxel(saved)
+        if cancelled_by_user or "已取消" in (last_err or ""):
+            try:
+                from app.api.v1.model_convert import _CANCELLED_TASKS
+                _CANCELLED_TASKS.discard(task_id)     # 取消标记用掉即清
+            except Exception:  # noqa: BLE001
+                pass
+            await _state("failed", 0, "碰撞体生成已取消（用户手动停止）；已有产物已回滚")
+            logger.info(f"[collision] {task_id} 已按用户取消结束")
+            _diag(task_id, "⛔ 用户取消（已回滚产物）", level="warn")
+            return False
+        _hint = ("（GPU 卡死：体素化 5 分钟无输出已被看门狗终止，剩余跳数与归一化重试已跳过。"
+                 "建议先重启显卡驱动/释放显存后重试，或把体素边长调大（如 0.08）降低负载）"
+                 if gpu_hung else
+                 # 竖直轴判定失败是"模型朝向没调正"，不是算力/显存问题 ⇒ 不给 GPU 提示
+                 "" if up_axis_abort else _gpu_hint(last_err))
+        # ★ 失败也要留痕：错误 + 尝试次数 + 建议 + 日志路径（用户能自助排查）
+        _diag(task_id, f"❌ 失败（尝试 {total_attempts} 次）：{last_err or '未知原因'}{_hint}",
+              level="error")
+        try:
+            _diag(task_id, f"诊断日志: {diag_path(task_id)}")
+        except Exception:  # noqa: BLE001
+            pass
+        await _state(
+            "failed", 0,
+            f"碰撞体生成失败【源 {plan['kind']}｜{('约 %s 点' % format(est, ',')) if est else '点数未知'}"
+            f"｜通道 {plan['mode']}】：{last_err or '未知原因'}{_hint}",
+        )
+        return False
+
+    _drop_backup(saved)
+
+    # 成功：回写探针结果（url/尺寸/生成时间），不改 model_url/format
+    from app.utils.model_path import detect_collision_url
+    from app.services.auto_convert import _update_model_row
+
+    url = detect_collision_url(rel)
+    hz = _voxel_horizontal(_voxel_paths(home)[0])
+    js, bn = _voxel_paths(home)
+    try:
+        size_bytes = js.stat().st_size + bn.stat().st_size
+    except OSError:
+        size_bytes = 0
+    duration_sec = round(time.time() - t0, 1)
+    # ★ 行走可用性自检（不达标 → metadata.walk_ok=False，界面提示重建）
+    walk_check = await asyncio.to_thread(check_walk_quality, home)
+    # ★ 范围自检：碰撞体 sceneBounds 不该远大于模型自身包围盒（大到 2.5 倍以上说明离群点没裁掉，
+    #   引擎会在稀疏巨型网格里找不到立足点 ⇒ 进得去走不了，实测丽水莲都 300m 高即为此）
+    try:
+        if b_lo is not None and b_hi is not None:
+            _vj = _read_json(js) or {}
+            _sb = _vj.get("sceneBounds") or {}
+            if _sb.get("min") and _sb.get("max"):
+                _vsz = [abs(float(_sb["max"][i]) - float(_sb["min"][i])) for i in range(3)]
+                _msz = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
+                _ratio = max(_vsz[i] / max(0.05, _msz[i]) for i in range(3))
+                if _ratio > 2.5:
+                    walk_check.setdefault("issues", []).append(
+                        f"碰撞体范围是模型的 {_ratio:.1f} 倍"
+                        f"（{_vsz[0]:.0f}×{_vsz[1]:.0f}×{_vsz[2]:.0f}m vs "
+                        f"{_msz[0]:.1f}×{_msz[1]:.1f}×{_msz[2]:.1f}m），疑似离群点未裁掉 ⇒ 行走可能不可控")
+                    walk_check["ok"] = False
+    except Exception:  # noqa: BLE001
+        pass
+    # ★ 目录整洁自检：生成后核对只新增了 2 个产物文件（不删除、只告警 + 记录，防"模型目录被污染"）
+    stray_files: list = []
+    try:
+        _after_files = {p.name for p in home.iterdir()}
+        _expected_new = {"scene.voxel.json", "scene.voxel.bin",
+                         "scene.voxel.json.colbak", "scene.voxel.bin.colbak"}
+        stray_files = sorted(_after_files - _before_files - _expected_new)
+        if stray_files:
+            logger.warning(f"[collision] {task_id} 生成后模型目录出现意外文件: {stray_files}")
+    except OSError:
+        pass
+
+    # 源文件相对路径（便于排障：确认走的是「PLY 快路径」还是「索引慢路径」）
+    try:
+        from app.utils.model_path import get_models_root as _gmr
+        src_used = str(src.relative_to(_gmr())).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        src_used = str(src)
+
+    def apply(row):
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        prev = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        walk_ok = bool(hz is None or (hz[0] >= MIN_WALK_HORIZONTAL and hz[1] >= MIN_WALK_HORIZONTAL))
+        meta["collision"] = {
+            **prev,
+            "has_collision": True,
+            "eligible": walk_ok,
+            "reason": "ready" if walk_ok else "ready_but_small",
+            "url": url,
+            "horizontal": hz or prev.get("horizontal"),
+            "size_bytes": size_bytes,
+            "duration_sec": duration_sec,
+            "fill_strategy": via,
+            "source_used": src_used,        # ★ 实际用的源（+ 快/慢类别见 source_kind）
+            "source_kind": src_kind,
+            "splats_in": est,               # ★ 源点数估算（None=读不出）
+            "decimated_to": (dec_target if not direct else None),   # ★ 为提速降采样到的目标点数
+            "path_mode": "direct" if direct else "preprocess",      # ★ 走的哪条通道
+            "path_reason": plan.get("why", ""),                     # ★ 为什么选这条通道（可复盘）
+            "opts": o,                      # ★ 本次**实际生效**的参数（自由设置 + 安全夹紧后的值）
+            # ★ 本次把源烘进网格系（=引擎世界系）用的变换；改了「模型朝向」后这个值会变，
+            #   界面据此判断产物是否还和当前朝向一致
+            "bake": {"euler": tf["euler"], "scale": tf["scale"], "pos": tf["pos"],
+                     "cli": tf["cli"], "source": tf["source"]},
+            "auto_voxel_note": auto_voxel_note,   # ★ 体素边长被自动放宽时的一句话说明（None=未调整）
+            "auto_retries": 0,              # ★ 生成成功 ⇒ 自动重试计数清零（下次中断还能自动重排）
+            # ★ 行走可用性自检（引擎门槛 + 碰撞体质量），不达标时界面提示重建
+            "walk_ok": walk_check.get("ok", True),
+            "walk_issues": walk_check.get("issues") or [],
+            "walk_metrics": walk_check.get("metrics") or {},
+            "products": ["scene.voxel.json", "scene.voxel.bin"],   # ★ 产物清单（模型目录只该多这两个）
+            "stray_files": stray_files,                            # ★ 意外新增文件（应为空，非空即告警）
+            "generated_at": _now_iso(),
+        }
+        row.metadata_json = meta
+
+    await _update_model_row(model_id, apply)
+    _walk_bad = walk_check.get("issues") or []
+    await _state(
+        "completed", 100,
+        f"碰撞体生成完成（源 {src.name}［{src_kind}］，{via} 策略，体素 {o['voxel_size']}m，"
+        f"{'水平 ' + '×'.join(str(v) for v in hz) + 'm，' if hz else ''}"
+        f"{size_bytes // 1024}KB，耗时 {duration_sec}s）"
+        + (f"｜⚠ 行走自检不达标：{'；'.join(_walk_bad)}" if _walk_bad else "｜行走自检通过"),
+        output_path=str(js),
+        file_size=f"{max(1, size_bytes // 1024)}KB",
+    )
+    if _walk_bad:
+        logger.warning(f"[collision] {task_id} 行走自检不达标: {'；'.join(_walk_bad)}"
+                       f"（建议体素边长 {suggest_voxel_for(probe.get('size'))}m 或提高体素预算后重建）")
+    # ★ 完成也留痕：产物路径/体积/自检指标（便于事后核对"目录里该有的文件"）
+    try:
+        _m = walk_check.get("metrics") or {}
+        _dens_pct = round(float(_m.get("node_density") or 0) * 100, 3)
+        _diag(task_id,
+              f"完成：产物={js.name}+{bn.name} 体积={size_bytes / 1024:.0f}KB 耗时={duration_sec}s "
+              f"体素={o['voxel_size']}m 策略={via} 网格体素={_m.get('voxels')} 节点={_m.get('nodes')} "
+              f"密度={_dens_pct}% 自检={'通过' if not _walk_bad else '不达标：' + '；'.join(_walk_bad)}")
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+# ==================== C. 批次 ====================
+# 队列闸门（2026-10-30 P2）：让管理员随时「暂停/继续」碰撞体批量，进一步保证不影响电脑性能。
+#   生效点是「两个模型之间」——已在跑的 splat-transform 不会被腰斩（中途杀掉=白烧 GPU）。
+_QUEUE = {"paused": False, "paused_at": "", "reason": ""}
+
+
+def set_queue_paused(paused: bool, reason: str = "") -> dict:
+    _QUEUE["paused"] = bool(paused)
+    _QUEUE["paused_at"] = _now_iso() if paused else ""
+    _QUEUE["reason"] = reason if paused else ""
+    logger.info(f"[collision] 队列{'暂停' if paused else '继续'}（{reason or '手动'}）")
+    return queue_state()
+
+
+def queue_state() -> dict:
+    return {
+        "paused": _QUEUE["paused"],
+        "paused_at": _QUEUE["paused_at"],
+        "reason": _QUEUE["reason"],
+        "gap_sec": TASK_GAP_SEC,
+        "auto_build": _auto_build_enabled(),
+        "auto_delay_sec": AUTO_BUILD_DELAY_SEC,
+    }
+
+
+async def _await_queue_resume(batch_id: str, current: str) -> None:
+    """队列暂停期间原地等待（不占 CPU、不碰 GPU），每 3s 回写一次 paused 状态。"""
+    if not _QUEUE["paused"]:
+        return
+    _mark(batch_id, status="paused", current=current)
+    while _QUEUE["paused"]:
+        await asyncio.sleep(3)
+    _mark(batch_id, status="running")
+
+
+_BATCH_PERSIST_WARNED = False
+
+
+def _batch_state_file() -> Optional[Path]:
+    """批次状态落盘：**单个** JSON 文件（不建目录，也不放在 models/converted 里）。
+
+    ★ 2026-10-30 用户口径：模型目录/转换目录都不要多出东西。批次进度只是 UI 状态，
+      放到项目根的 logs/ 下（与运行日志同处），跨重启可见、不污染模型库。
+    """
+    try:
+        from app.utils.model_path import get_project_root
+        d = get_project_root() / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / ".collision-batches.json"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _read_batches_disk() -> dict:
+    p = _batch_state_file()
+    if p is None:
+        return {}
+    data = _read_json(p)
+    return data if isinstance(data, dict) else {}
+
+
+def _mark(batch_id: str, **kw) -> None:
+    global _BATCH_PERSIST_WARNED
+    st = COLLISION_BATCHES.setdefault(batch_id, {
+        "batch_id": batch_id, "status": "running", "total": 0, "done": 0,
+        "skipped": 0, "failed": 0, "current": "", "last_error": "", "summary": "",
+    })
+    st.update(kw)
+    st["updated_at"] = _now_iso()
+    p = _batch_state_file()
+    if p is None:
+        return
+    try:
+        disk = _read_batches_disk()
+        disk[batch_id] = st
+        # 只保留最近 20 条，防文件无限增长
+        if len(disk) > 20:
+            keep = sorted(disk.items(), key=lambda kv: kv[1].get("updated_at", ""), reverse=True)[:20]
+            disk = dict(keep)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(disk, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        if not _BATCH_PERSIST_WARNED:
+            _BATCH_PERSIST_WARNED = True
+            logger.warning(f"[collision] 批次状态落盘失败（将退化为仅内存态）: {e}")
+
+
+async def _read_model_url(model_id: str) -> Optional[str]:
+    """读模型当前的 model_url（排队期间可能被 LOD/流式转换改写，开跑前需复核）。"""
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            return (row.model_url or "") if row is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def run_collision_batch(batch_id: str, items: list) -> None:
+    """串行跑一批（每个内部仍抢 _global_build_lock，与 LOD 建造排队）。
+
+    ★ 2026-10-30 P2「不影响电脑性能」三道闸：
+      ① 并发恒为 1（机器级锁）② 队列暂停在「两项之间」生效 ③ 项间强制空档 TASK_GAP_SEC。
+    """
+    total = len(items)
+    done = failed = 0
+    _mark(batch_id, status="running", total=total, done=0, failed=0, summary="")
+    try:
+        for idx, item in enumerate(items, start=1):
+            model_id, home, rel, model_url, probe, name, extra_urls, opts = item
+            current = f"[{idx}/{total}] {name}"
+            _mark(batch_id, current=current)
+            _diag(f"{TASK_PREFIX}{model_id[:8]}",
+                  f"批次 {batch_id} 开始执行第 {idx}/{total} 项（{name}）")
+            await _await_queue_resume(batch_id, current)   # ② 暂停点
+            # ★ 2026-10-30：转换页「停止」要能真的跳过该项（原来只在锁里感知，排队的项还会跑）
+            try:
+                from app.api.v1.model_convert import _CANCELLED_TASKS
+                _tid_now = f"{TASK_PREFIX}{model_id[:8]}"
+                if _tid_now in _CANCELLED_TASKS:
+                    _CANCELLED_TASKS.discard(_tid_now)
+                    _INFLIGHT.discard(model_id)
+                    failed += 1
+                    logger.info(f"[collision] 批次 {batch_id} 跳过已取消任务: {name}")
+                    _mark(batch_id, done=done, failed=failed)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            if idx > 1 and TASK_GAP_SEC > 0:
+                await asyncio.sleep(TASK_GAP_SEC)          # ③ 让路空档
+            try:
+                # ★ 2026-10-30 复核：排队期间 model_url 可能被 LOD/流式转换改写
+                #   （尤其"共用目录 → 先转流式"的接力场景）。开跑前重新解析目录，
+                #   否则产物会写到旧目录、前端 ?collision= 找不到。
+                _home, _rel, _url = home, rel, model_url
+                try:
+                    _new_url = await _read_model_url(model_id)
+                    if _new_url and _new_url != model_url:
+                        _d2 = home_dir(model_id, _new_url)
+                        _r2 = home_rel(model_id, _new_url)
+                        if _d2 is not None and _r2 is not None:
+                            _home, _rel, _url = _d2, _r2, _new_url
+                            logger.info(f"[collision] {model_id} model_url 已变更，改用新目录: {_r2}")
+                except Exception:  # noqa: BLE001
+                    pass
+                if await _collision_task(model_id, _home, _rel, _url, probe,
+                                         extra_urls=extra_urls, opts=opts, model_name=name):
+                    done += 1
+                else:
+                    failed += 1
+            except Exception as e:  # noqa: BLE001 —— 单个失败不影响批次
+                failed += 1
+                _mark(batch_id, last_error=str(e)[:200])
+                logger.warning(f"[collision] 批次 {batch_id} 单项失败 {name}: {e}")
+                # ★ 2026-10-30 闭环修复：异常退出也必须落 DB 状态，
+                #   否则该行永远停在 queued（转换记录页显示"排队中"但实际没在跑）。
+                try:
+                    from app.api.v1.model_convert import _upsert_db_record as _upsert2
+                    await _upsert2(
+                        f"{TASK_PREFIX}{model_id[:8]}", "failed", 0,
+                        f"执行异常：{str(e)[:150]}",
+                        file_name=f"碰撞体 · {name}" if name else f"碰撞体 · {model_id[:8]}",
+                        target_format=TARGET_FORMAT, model_id=model_id,
+                        output_path=str(_voxel_paths(_home)[0]) if _home else "",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                _INFLIGHT.discard(model_id)      # 解除在途标记（无论成败）
+            _mark(batch_id, done=done, failed=failed)
+    except asyncio.CancelledError:  # 服务关闭等
+        for _it in items:
+            try:
+                _INFLIGHT.discard(_it[0])      # 清空在途标记，避免重启后无法再提交
+            except Exception:  # noqa: BLE001
+                pass
+        _mark(batch_id, status="paused", summary=f"已中断：完成={done} 失败={failed} 总计={total}")
+        raise
+    _mark(
+        batch_id, status="done", current="", done=done, failed=failed,
+        summary=f"完成={done} 失败={failed} 总计={total}",
+    )
+    # ★ 2026-10-30 兜底：批量结束仍有人在 DB 里停 queued（极端异常）⇒ 标失败，避免"永远排队中"
+    try:
+        from app.api.v1.model_convert import _upsert_db_record as _upsert3
+        for _it in items:
+            _mid = _it[0]
+            _tid = f"{TASK_PREFIX}{_mid[:8]}"
+            if _mid in _INFLIGHT:      # 该项没被处理过（异常/取消）
+                _INFLIGHT.discard(_mid)
+                await _upsert3(
+                    _tid, "failed", 0, "批次已结束但该项未执行（可重新提交）",
+                    file_name=f"碰撞体 · {_it[5]}" if _it[5] else f"碰撞体 · {_mid[:8]}",
+                    target_format=TARGET_FORMAT, model_id=_mid,
+                )
+    except Exception:  # noqa: BLE001
+        pass
+    logger.info(f"[collision] 批次 {batch_id} 结束: 完成={done} 失败={failed} 总计={total}")
+
+
+async def _mark_collision_pending(model_id: str, pending: bool) -> None:
+    """给模型打「待生成碰撞体」标记（metadata.collision.pending）。
+
+    用途：共用目录的模型无法直接写碰撞体，先转流式/LOD 生成独立目录；
+    该标记让 auto_convert._lod_task 在转换完成后自动接力提交碰撞体生成。
+    """
+    from app.services.auto_convert import _update_model_row
+
+    def apply(row) -> None:
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        col = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        col["pending"] = bool(pending)
+        meta["collision"] = col
+        row.metadata_json = meta
+
+    await _update_model_row(model_id, apply)
+
+
+async def _converted_meta_owners() -> dict:
+    """已占用 `converted/<主名>/lod-meta.json` 的模型：{相对路径: model_id}。
+
+    接力前做同名占用预检用：converted/<源文件主名>/ 是「上传自动 LOD」的既有目录约定，
+    两个不同共享目录里的同名源（实测本库 6 对：penguin / dessert / cat-new …）会撞进
+    同一个 converted/<主名>/ ⇒ 第二个直接复用第一个的产物 = 张冠李戴（碰撞体错位比没有更危险）。
+    ★ 必须同时看 stream_url：「转 LOD」按钮（batch-lod）成功只回写 stream_url、不改 model_url，
+      只查 model_url 会把「本模型自己建的产物」误判成别人的 ⇒ 永远解不开。
+    """
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    owners: dict = {}
+    try:
+        async with async_session_maker() as db:
+            rows = (await db.execute(select(Model3D.id, Model3D.model_url, Model3D.stream_url))).all()
+        for _rid, _model_url, _stream_url in rows:
+            for _url in (_model_url, _stream_url):
+                rel = url_rel(_url or "")
+                if rel and rel.startswith("converted/") and rel.endswith("/lod-meta.json"):
+                    owners.setdefault(rel, str(_rid))
+    except Exception as e:  # noqa: BLE001 —— 预检不可用则视为无占用（不阻断主流程）
+        logger.warning(f"[collision] converted 产物占用预检失败（忽略）: {e}")
+    return owners
+
+
+async def _stream_then_collision(relay: list) -> None:
+    """共用目录模型的接力：逐个转流式/LOD 生成独立目录 ⇒ 完成后自动生成碰撞体。
+
+    ★★ 2026-10-31 审查修复（P0，闭环断裂点）：此前这里调 `model_convert._batch_lod_runner`，
+      而它 ① 把 LOD 发布进「源文件所在目录」= 所有兄弟模型共享的库目录（覆盖别人的
+      lod-meta.json、rmtree 同名分块目录）；② 成功只回写 stream_url、**不改 model_url**，
+      而碰撞体落点 `resolve_collision_dir` 读的正是 model_url ⇒ 目录依旧判「共用、无落点」；
+      ③ `collision.pending` 接力只存在于 `auto_convert._lod_task` 里 ⇒ 用户点过一次「生成碰撞体」
+      后永远等不到碰撞体（实测本库 91/281 个模型落在这条断链上）。
+      现统一走 `_lod_task`——与「上传自动 LOD」同一条已验证链路：独立目录 + 回写 model_url
+      + 完成后自动接力碰撞体，转换记录页也能看到每个模型的实时进度。
+    """
+    from app.services.auto_convert import _lod_task
+    for _mid, _abs, _expect, _name in relay:
+        try:
+            await _lod_task(_mid, _abs, _expect)
+        except Exception as e:  # noqa: BLE001 —— 单个模型失败不影响后续模型
+            logger.warning(f"[collision] 接力转流式异常（{_name}）: {e}")
+
+
+async def submit_collision_batch(model_ids: list, force: bool = False,
+                                 timeout_sec: int = 1800,
+                                 opts: Optional[dict] = None) -> dict:
+    """批量/单个提交入口（给 API 用）。
+
+    - 已就绪且 force=False → 跳过（幂等，避免白跑分钟级重计算）
+    - 水平 < 5m / 无源文件 → 跳过并回报原因（不浪费 GPU）
+    - opts：P1 生成参数（voxel_size / carve_h / carve_r / fill_size / fill_mode），
+      会经 sanitize_opts 夹紧到安全区间后整批生效
+    - 返回 {batch_id, total, skipped:[{id,name,reason}], message}
+    """
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    from app.services.auto_convert import _spawn
+
+    if not model_ids:
+        return {"batch_id": "", "total": 0, "skipped": [], "message": "未指定模型"}
+    # ★ 审查修复：允许传单个字符串（旧调用/手写 curl 常见），并去重防同一模型入队两次
+    if isinstance(model_ids, str):
+        model_ids = [model_ids]
+    seen_ids, uniq = set(), []
+    for mid in model_ids:
+        if mid and mid not in seen_ids:
+            seen_ids.add(mid)
+            uniq.append(mid)
+    model_ids = uniq
+
+    o = sanitize_opts(opts)
+    # ★ 提交请求即写诊断日志：出问题第一时间能对上"点了什么 / 系统收到什么参数"
+    _diag("_submit", f"收到提交：ids={len(model_ids)} force={force} "
+                     f"opts={json.dumps(o, ensure_ascii=False)}")
+
+    async with async_session_maker() as db:
+        rows = (await db.execute(
+            select(Model3D).where(Model3D.id.in_(list(model_ids)))
+        )).scalars().all()
+        # ★ 2026-10-30 闭环控制（防重复入队）：已在跑/排队的模型直接跳过，
+        #   否则连点两次会白烧一遍 GPU。
+        #   ★ 关键细节：只认「新鲜」的任务（≤15 分钟有更新）——否则一次崩溃/暂停留下的
+        #     陈旧 queued 行会让该模型永远被判"已有任务"而无法重新提交。
+        try:
+            from app.models.convert_task import ConvertTask as _CTq
+            from datetime import datetime as _dtq, timezone as _tzq, timedelta as _tdq
+            _busy_cut = _dtq.now(_tzq.utc) - _tdq(minutes=15)
+            _busy = {
+                str(mid) for (mid,) in (await db.execute(
+                    select(_CTq.model_id).where(
+                        _CTq.target_format == TARGET_FORMAT,
+                        _CTq.status.in_(("running", "queued", "partial", "paused")),
+                        _CTq.model_id.in_(list(model_ids)),
+                        _CTq.updated_at >= _busy_cut.replace(tzinfo=None),   # SQLite 存 naive UTC
+                    )
+                )).all() if mid
+            }
+        except Exception:  # noqa: BLE001
+            _busy = set()
+
+    items, skipped = [], []
+    streaming_ids: list = []      # 共用目录模型：先转流式/LOD，完成后再接力生成碰撞体
+    # ★ 审查修复（性能）：PLY 头采样是同步 IO，逐个 await 会让 50 个模型串行 ~秒级。
+    #   有界并发（6）既提速又不把磁盘打满；探针只读、互不依赖，顺序无关。
+    sem = asyncio.Semaphore(6)
+
+    async def _probe_one(r):
+        async with sem:
+            return await asyncio.to_thread(probe_collision, r.id, r.model_url or "")
+
+    probes = list(await asyncio.gather(*[_probe_one(r) for r in rows])) if rows else []
+    for row, probe in zip(rows, probes):
+        model_url = row.model_url or ""
+        d = home_dir(row.id, model_url)
+        rel = home_rel(row.id, model_url)
+        if d is None or rel is None:
+            # ★ 2026-10-30 用户口径：这类模型「上传后应先转流式/LOD 形成独立目录，再生成碰撞体」。
+            #   这里自动先排队做流式/LOD，并在 metadata 打 collision.pending 标记 ⇒ 转换完成后
+            #   由 auto_convert._lod_task 自动接力提交碰撞体生成（用户只需点一次）。
+            streaming_ids.append(row.id)
+            _diag(f"{TASK_PREFIX}{row.id[:8]}", "跳过：模型与其它模型共用目录 → 待判定能否自动转流式")
+            # ★ 2026-10-31：这里不再预先写「已自动转流式」的承诺。真正的结论在下面 relay
+            #   判定完成后按逐个模型给出（网格源 / 产物目录被占用 都会是不同原因），
+            #   否则列表会同时出现"已自动先转流式"和"网格模型无法生成"两条互相矛盾的提示。
+            continue
+        if probe.get("has_collision") and not force:
+            skipped.append({"id": row.id, "name": row.name,
+                            "reason": "碰撞体已就绪（需重建请勾选强制重建）"})
+            continue
+        if row.id in _busy:
+            _diag(f"{TASK_PREFIX}{row.id[:8]}", "跳过：已有进行中的碰撞体任务（排队/生成中）")
+            skipped.append({"id": row.id, "name": row.name,
+                            "reason": "已有进行中的碰撞体任务（排队/生成中），不重复入队"})
+            continue
+        if row.id in _INFLIGHT:
+            _diag(f"{TASK_PREFIX}{row.id[:8]}", "跳过：刚刚已提交过，正在排队")
+            skipped.append({"id": row.id, "name": row.name,
+                            "reason": "刚刚已提交过该模型，正在排队（不重复入队）"})
+            continue
+        if not probe.get("eligible") and not probe.get("has_collision"):
+            reason = probe.get("reason") or "unknown"
+            hint = {
+                "horizontal_too_small": f"水平占地 {probe.get('horizontal')} m < {MIN_WALK_HORIZONTAL}m（引擎行走门槛）",
+                "no_source": "无源文件（需 output.ply / meta.json / lod-meta.json / .ply / .sog / .spz）",
+                "no_bounds": "读不到包围盒",
+                "shared_dir": "该模型与其它模型共用文件目录，无法写入碰撞体（先转 LOD/流式获得独立目录再生成）",
+            }.get(reason, COLLISION_REASON_CN.get(reason, reason))
+            _diag(f"{TASK_PREFIX}{row.id[:8]}", f"跳过：{reason}（{hint}）探针={json.dumps(probe, ensure_ascii=False)[:400]}")
+            skipped.append({"id": row.id, "name": row.name, "reason": hint})
+            continue
+        _INFLIGHT.add(row.id)          # 标记在途（run_collision_batch 每项结束后移除）
+        items.append((
+            row.id, d, rel, model_url, probe, row.name,
+            (row.model_url_fallback or "",
+             (row.metadata_json or {}).get("original_url") if isinstance(row.metadata_json, dict) else ""),
+            o,
+        ))
+        # ★ 2026-10-30：提交即落库探针结果 —— 让列表/弹窗在「生成中」就能看到
+        #   水平占地等关键指标（此前要等生成完成写 metadata 才有值，用户只能看到"待分析"）。
+        try:
+            _spawn(_store_probe(row.id, probe))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ★ 共用目录模型：打 pending 标记 + 立刻排队做流式/LOD（完成后 _lod_task 自动接力碰撞体）
+    if streaming_ids:
+        try:
+            from app.services.auto_convert import model_url_to_abs, LOD_EXTS
+            from app.utils.model_path import get_models_root
+            _rows_by_id = {str(r.id): r for r in rows}
+            _conv_root = get_models_root() / "converted"
+            _owners = await _converted_meta_owners()
+            taken: set = set()   # 本批次内已占用的 converted/<主名>/（同批同名源）
+            relay: list = []
+            for _mid in list(streaming_ids):
+                _r = _rows_by_id.get(_mid)
+                _name = _r.name if _r is not None else _mid[:8]
+                _url = (_r.model_url if _r is not None else "") or ""
+                _abs = model_url_to_abs(_url)
+                if not _abs or not os.path.isfile(_abs):
+                    skipped.append({"id": _mid, "name": _name,
+                                    "reason": "源文件不在磁盘上，无法转流式（请重新上传模型文件）"})
+                    streaming_ids.remove(_mid)
+                    continue
+                # ★ 2026-10-31 审查修复（实测本库 91 个"共用目录"模型里 42 个是 .glb/.gltf/.stl）：
+                #   网格模型既不能喂 splat-transform 建 LOD，也就永远拿不到独立目录。此前一律
+                #   进「自动转流式」队列 ⇒ 白跑一遍分钟级重活、留一条失败记录，用户看不到原因。
+                _ext = os.path.splitext(_abs)[1].lower()
+                if _ext not in LOD_EXTS:
+                    skipped.append({"id": _mid, "name": _name,
+                                    "reason": f"{_ext} 是网格模型，不是高斯泼溅点云源 ⇒ 无法生成体素碰撞体"
+                                              f"（行走模式需要 .ply/.sog/.spz/.splat/.ksplat/.lcc）"})
+                    streaming_ids.remove(_mid)
+                    continue
+                # 同名占用预检：converted/<源主名>/ 是「上传自动 LOD」的既有目录约定。
+                # 磁盘上已有 lod-meta.json 且它不属于本模型 ⇒ 是另一个同名源（或已删模型的孤儿）
+                # 的产物；直接复用 = 张冠李戴，碰撞体错位比没有碰撞体更危险 ⇒ 跳过并给出可执行方案。
+                # 属于本模型（此前点过「转 LOD」只回写了 stream_url）⇒ 放行接力：_lod_task 见产物
+                # 已在会跳过重算、只把 model_url 指过去，碰撞体立刻有落点（分钟级重活零开销）。
+                _stem = os.path.splitext(os.path.basename(_abs))[0]
+                _key = f"converted/{_stem}/lod-meta.json"
+                if _stem in taken or ((_conv_root / _stem / "lod-meta.json").exists()
+                                      and _owners.get(_key) != _mid):
+                    skipped.append({"id": _mid, "name": _name,
+                                    "reason": f"流式产物目录 {_key} 已存在且属于另一个模型 ⇒ 不复用别人的产物。"
+                                              f"请把源文件改成唯一文件名后重新上传再提交"})
+                    streaming_ids.remove(_mid)
+                    continue
+                taken.add(_stem)
+                relay.append((_mid, _abs, _url, _name))
+                skipped.append({"id": _mid, "name": _name,
+                                "reason": "该模型与其它模型共用文件目录 → 已自动先转流式（生成独立目录），"
+                                          "完成后自动生成碰撞体"})
+            for _mid, _abs, _expect, _name in relay:
+                try:
+                    await _mark_collision_pending(_mid, True)
+                except Exception:  # noqa: BLE001
+                    pass
+            if relay:
+                _spawn(_stream_then_collision(relay))
+                logger.info(f"[collision] {len(relay)} 个共用目录模型已自动排队转流式，完成后自动生成碰撞体")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[collision] 自动转流式排队失败（忽略）: {e}")
+
+    if not items:
+        resp = {
+            "batch_id": "", "total": 0, "skipped": skipped,
+            "queue_paused": False,
+            # ★ 2026-10-31 审查修复：全批都是「共用目录」时这里曾漏掉 streaming_scheduled，
+            #   前端「N 个模型已自动先转流式」的提示线永远不出现（用户点了没反应，以为坏了）。
+            "streaming_scheduled": len(streaming_ids),
+            "message": f"没有可生成的模型（跳过 {len(skipped)} 个）",
+        }
+        if skipped:
+            resp["message"] += "：" + "；".join(sorted({s["reason"] for s in skipped}))[:200]
+        if streaming_ids:
+            resp["message"] += (f"；另有 {len(streaming_ids)} 个共用目录的模型已自动先转流式，"
+                                f"完成后再生成碰撞体")
+        return resp
+
+    # ★★ 2026-10-30 用户反馈修复：提交后「转换记录」页看不到任务。
+    #   原因：原来只有等后台真正开跑（拿到机器级锁）才写 DB 行，排队/暂停期间页面是空的。
+    #   现在提交即写一条「排队中」行，页面/列表立刻可见。
+    try:
+        from app.api.v1.model_convert import _upsert_db_record as _upsert
+        # ★ 2026-10-30 闭环修复：重新提交时清掉历史遗留的「取消/强制启动」标记，
+        #   否则一次「停止」会让该模型之后每次提交都立刻被中止（DB 行永远停在排队中）。
+        try:
+            from app.api.v1.model_convert import _CANCELLED_TASKS as _CAN, _FORCE_START_TASKS as _FRC
+            for (mid0, *_rest) in items:
+                _tid0 = f"{TASK_PREFIX}{mid0[:8]}"
+                _CAN.discard(_tid0)
+                _FRC.discard(_tid0)
+        except Exception:  # noqa: BLE001
+            pass
+        for (mid, home_i, rel_i, url_i, probe_i, name_i, _extra, _o) in items:
+            tid = f"{TASK_PREFIX}{mid[:8]}"
+            try:
+                await _upsert(
+                    tid, "queued", 0,
+                    "碰撞体已排队（全机串行，前一个完成后自动开始）",
+                    file_name=f"碰撞体 · {name_i}" if name_i else f"碰撞体 · {mid[:8]}",
+                    target_format=TARGET_FORMAT,
+                    model_id=mid,
+                    output_path=str(_voxel_paths(home_i)[0]),
+                )
+            except Exception:  # noqa: BLE001 —— 落库失败不影响任务
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    import uuid as _uuid
+    batch_id = f"{BATCH_PREFIX}{str(_uuid.uuid4())[:8]}"
+    _mark(batch_id, status="running", total=len(items))
+    _spawn(run_collision_batch(batch_id, items))
+    _paused = False
+    try:
+        _paused = bool(queue_state().get("paused"))
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "batch_id": batch_id,
+        "total": len(items),
+        "skipped": skipped,
+        "queue_paused": _paused,
+        # ★ 共用目录的模型：自动先转流式/LOD（生成独立目录），完成后自动接力生成碰撞体
+        "streaming_scheduled": len(streaming_ids),
+        "message": (
+            f"已提交 {len(items)} 个模型的碰撞体生成（服务端全机串行，与 LOD 建造排队互斥）"
+            + (f"；跳过 {len(skipped)} 个" if skipped else "")
+            + (f"；另有 {len(streaming_ids)} 个共用目录的模型已自动先转流式，完成后再生成碰撞体"
+               if streaming_ids else "")
+            + ("；⚠ 队列当前处于暂停状态，点「继续队列」才会开始跑" if _paused else "")
+        ),
+    }
+
+
+async def submit_auto_batch(limit: int = 50, opts: Optional[dict] = None,
+                           examine: int = 800) -> dict:
+    """【B】自动挑选全库候选并排队生成（服务端串行，绝不影响前台性能）。
+
+    挑选口径（与列表「碰撞体」列完全同源，避免第三套判定）：
+      ① 已 approved；② 尚无碰撞体产物；③ 探针缓存未被判死（尺寸不足/无源的不再重复分析）；
+      ④ 其余交给 submit_collision_batch 逐个探针+二次筛选（它是唯一真源）。
+    排序：file_size 升序 —— 小模型先出结果，长批次也能尽快看到「已就绪」，失败早发现。
+    返回里带 candidates/truncated/skipped_reasons 便于前端解释「为什么只有 N 个」。
+    """
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    from app.utils.model_path import detect_collision_url
+
+    async with async_session_maker() as db:
+        rows = (await db.execute(
+            select(Model3D).where(Model3D.status == "approved").limit(examine)
+        )).scalars().all()
+
+    cands, reasons = [], {}
+    for row in rows:
+        model_url = row.model_url or ""
+        rel = home_rel(row.id, model_url)
+        if rel is None:
+            # ★ 这类模型不能直接写碰撞体（会与同目录其它模型互相覆盖）；
+            #   自动批量里不纳入（避免一次点出几十个流式重活），但提示用户单独点即可自动先转流式。
+            reasons["共用目录（需先转流式，单独点生成即可自动转）"] = \
+                reasons.get("共用目录（需先转流式，单独点生成即可自动转）", 0) + 1
+            continue
+        if detect_collision_url(rel):
+            reasons["已就绪"] = reasons.get("已就绪", 0) + 1
+            continue
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        cm = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        why = cm.get("reason") if cm else None
+        if why in ("horizontal_too_small", "no_source", "no_bounds", "ready_but_small", "shared_dir"):
+            label = {
+                "horizontal_too_small": "尺寸 <5m（引擎行走门槛）",
+                "no_source": "无可体素化源文件",
+                "no_bounds": "读不到包围盒",
+                "ready_but_small": "已有产物但 <5m",
+                "shared_dir": "与其它模型共用目录（无法落碰撞体）",
+            }[why]
+            reasons[label] = reasons.get(label, 0) + 1
+            continue
+        cands.append(row)
+
+    cands.sort(key=lambda r: (r.file_size or 0))
+    picked = cands[:max(1, limit)]
+    truncated = max(0, len(cands) - len(picked))
+    if not picked:
+        return {
+            "batch_id": "", "total": 0, "candidates": 0, "truncated": 0,
+            "skipped": [], "skipped_reasons": reasons,
+            "message": f"没有可生成的模型（已就绪/不合格 {sum(reasons.values())} 个）",
+        }
+
+    res = await submit_collision_batch([r.id for r in picked], force=False, opts=opts)
+    res["candidates"] = len(cands)
+    res["truncated"] = truncated
+    res["skipped_reasons"] = reasons
+    if truncated:
+        res["message"] = (res.get("message") or "") + f"；另有 {truncated} 个候选未纳入本批（可再点一次）"
+    return res
+
+
+def cleanup_legacy_collision_dirs() -> int:
+    """清理历史遗留的独立任务目录（converted/auto-col-* 与 converted/batch-col-*）。
+
+    ★ 2026-10-30 布局统一后不再产生这类目录（状态改写到「模型目录/collision/」，
+      批次状态写单个 .collision-batches.json）。这里把旧版本留下的删掉，恢复整洁。
+      只删任务状态目录（status.json / run.log / batch.json），**不碰任何产物**。
+    """
+    removed = 0
+    try:
+        from app.api.v1.model_convert import OUTPUT_DIR
+        if not OUTPUT_DIR.is_dir():
+            return 0
+        for pattern in (f"{TASK_PREFIX}*", f"{BATCH_PREFIX}*"):
+            for d in OUTPUT_DIR.glob(pattern):
+                try:
+                    if not d.is_dir():
+                        continue
+                    # 只删"看起来是任务状态目录"的（不含任何产物文件），保守起见
+                    names = {p.name for p in d.iterdir()}
+                    if names & {"scene.voxel.json", "scene.voxel.bin", "meta.json", "lod-meta.json"}:
+                        continue
+                    if names <= {"status.json", "run.log", "batch.json", "norm"} or "status.json" in names or "batch.json" in names:
+                        shutil.rmtree(d, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    continue
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[collision] 旧任务目录清理跳过: {e}")
+    if removed:
+        logger.info(f"[collision] 已清理 {removed} 个历史遗留的碰撞体任务目录（converted/auto-col-* 等）")
+    return removed
+
+
+def migrate_legacy_collision_layout() -> int:
+    """整理历史布局 → 统一定稿布局（产物直接放模型目录，不建任何子目录）。
+
+    处理三类历史痕迹（幂等，只动碰撞体自己的文件）：
+      ① <模型目录>/collision/scene.voxel.*  → 上移到 <模型目录>/，并删除空的 collision/；
+      ② <模型目录>/collision/status.json|run.log|.norm → 直接删除（状态现在只进 DB）；
+      ③ <模型目录>/.norm_* 残留 → 删除。
+    """
+    moved = 0
+    try:
+        from app.utils.model_path import get_models_root, COLLISION_SUBDIR
+        root = get_models_root()
+        if not root.is_dir():
+            return 0
+        for cdir in root.glob(f"**/{COLLISION_SUBDIR}"):
+            try:
+                if not cdir.is_dir():
+                    continue
+                model_dir = cdir.parent
+                for name in ("scene.voxel.json", "scene.voxel.bin",
+                             "scene.voxel.json.colbak", "scene.voxel.bin.colbak",
+                             "scene.collision.glb", "scene.collision.gltf"):
+                    src = cdir / name
+                    if not src.exists():
+                        continue
+                    dst = model_dir / name
+                    if dst.exists():
+                        continue
+                    shutil.move(str(src), str(dst))
+                    moved += 1
+                # 状态/日志/临时：直接清掉
+                for junk in ("status.json", "run.log"):
+                    try:
+                        (cdir / junk).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                try:
+                    shutil.rmtree(cdir / ".norm", ignore_errors=True)
+                    cdir.rmdir()      # 仅当为空
+                except OSError:
+                    pass
+            except OSError as e:
+                logger.debug(f"[collision] 旧 collision/ 目录整理跳过 {cdir}: {e}")
+        # 模型目录里可能残留 .norm_*（归一化兜底用）
+        for junk in root.glob("**/.norm_*"):
+            try:
+                if junk.is_dir():
+                    shutil.rmtree(junk, ignore_errors=True)
+            except OSError:
+                pass
+        # 批次状态文件旧位置（models/converted/.collision-batches.json）→ 新位置 logs/
+        try:
+            from app.api.v1.model_convert import OUTPUT_DIR as _OD
+            _old = _OD / ".collision-batches.json"
+            if _old.exists():
+                _new = _batch_state_file()
+                if _new is not None and not _new.exists():
+                    _new.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(_old), str(_new))
+                    logger.info("[collision] 批次状态文件已迁移到 logs/.collision-batches.json")
+                else:
+                    _old.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 旧布局迁移失败（忽略）: {e}")
+    if moved:
+        logger.info(f"[collision] 已把 {moved} 个碰撞体文件上移到模型目录（取消 collision/ 子目录）")
+    return moved
+
+
+async def overview() -> dict:
+    """【全局入口】生成任务总览：碰撞体候选/已就绪/进行中 + LOD 待建数（一次遍历算出）。
+
+    给「执行生成」抽屉用：让管理员在任何页面都能看到"还能生成多少 / 正在跑多少"，
+    不必先点开某个模型。全部口径与列表列一致（detect_collision_url + metadata 缓存）。
+    """
+    from sqlalchemy import select, func
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    from app.models.convert_task import ConvertTask
+    from app.utils.model_path import detect_collision_url, resolve_collision_dir, get_models_root
+
+    async with async_session_maker() as db:
+        rows = (await db.execute(
+            select(Model3D).where(Model3D.status == "approved")
+        )).scalars().all()
+        # 进行中的转换任务（碰撞体 / LOD）计数
+        active = (await db.execute(
+            select(ConvertTask.target_format, func.count(ConvertTask.id))
+            .where(ConvertTask.status.in_(("running", "queued", "partial", "paused")))
+            .group_by(ConvertTask.target_format)
+        )).all()
+
+    stat = {
+        "total": len(rows), "ready": 0, "eligible": 0, "ineligible": 0,
+        "unanalyzed": 0, "lod_pending": 0, "no_source": 0,
+    }
+    root = get_models_root()
+    for row in rows:
+        mu = row.model_url or ""
+        rel = resolve_collision_dir(row.id, mu) or ""
+        ready = bool(detect_collision_url(rel))
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        cm = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        if ready:
+            stat["ready"] += 1
+        elif cm.get("eligible"):
+            stat["eligible"] += 1
+        elif cm.get("reason") in ("horizontal_too_small", "no_source", "no_bounds", "ready_but_small"):
+            stat["ineligible"] += 1
+            if cm.get("reason") == "no_source":
+                stat["no_source"] += 1
+        else:
+            stat["unanalyzed"] += 1
+        # LOD 待建：高斯格式 + ≥30MB + 目录里没有 lod-meta.json（与 should_build_lod 同口径）
+        try:
+            fmt = (row.format or "").lower()
+            if fmt in ("ply", "splat", "spz", "sog", "ksplat", "lcc", "streaming") and (row.file_size or 0) >= 30 * 1024 * 1024:
+                if rel and not (root / rel / "lod-meta.json").exists():
+                    stat["lod_pending"] += 1
+        except OSError:
+            pass
+
+    busy = {str(t): int(n) for t, n in active}
+    stat["collision_running"] = busy.get(TARGET_FORMAT, 0)
+    stat["lod_running"] = sum(v for k, v in busy.items() if k in ("lod-sog", "sog-lod"))
+    stat["queue"] = queue_state()
+    return stat
+
+
+async def reap_stale_collision_tasks(
+    max_age_ms: int = 15 * 60 * 1000,
+    max_auto_retries: Optional[int] = None,
+) -> int:
+    """回收「僵尸」碰撞体任务，并**自动重新排队**（不用人工点重试）。
+
+    ★ 2026-10-30 实测：苏州第一丝厂 / 丽水莲都 两台都因为"服务重启"被打断，DB 停在 running，
+      重启后变成 failed，用户得一个个手点「重试生成」——这与"避免出现生成失败"的诉求相悖。
+      现在的闭环：
+        ① >15 分钟无心跳且不在存活进程表 ⇒ 判为中断（碰撞体任务每 60s 心跳写 DB，不会误杀）；
+        ② 若该模型还没有产物，且自动重试次数 < 2（记录在 metadata.collision.auto_retries，
+           成功后清零）⇒ **自动重新入队**，服务重启后任务自己接着跑；
+        ③ 已有产物 / 已重试 2 次 / 命中崩溃循环 ⇒ 只标失败，避免反复烧机器。
+    只在启动时（或显式调用）执行，不会误杀活着的任务。
+    返回被回收的任务数。
+    """
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+    from sqlalchemy import select as _sel
+    from app.database import async_session_maker
+    from app.models.convert_task import ConvertTask
+    from app.models.model import Model3D
+
+    if max_auto_retries is None:
+        try:
+            max_auto_retries = max(0, int(os.environ.get("COLLISION_MAX_AUTO_RETRIES", "2")))
+        except Exception:  # noqa: BLE001
+            max_auto_retries = 2
+    reaped = 0
+    retry_ids: list[str] = []
+    try:
+        # 存活进程表（CLI 正在跑就不动它）
+        try:
+            from app.api.v1.model_convert import _RUNNING_PROCS
+            alive = set(_RUNNING_PROCS.keys())
+        except Exception:  # noqa: BLE001
+            alive = set()
+
+        cutoff = _dt.now(_tz.utc) - _td(milliseconds=max_age_ms)
+        async with async_session_maker() as db:
+            rows = (await db.execute(
+                _sel(ConvertTask).where(
+                    ConvertTask.target_format == TARGET_FORMAT,
+                    ConvertTask.status.in_(("running", "queued", "partial", "paused")),
+                )
+            )).scalars().all()
+            for r in rows:
+                # 防御：只处理碰撞体任务（避免误伤 LOD/流式任务）
+                if (getattr(r, "target_format", None) or "") != TARGET_FORMAT:
+                    continue
+                if r.task_id in alive:
+                    continue
+                ua = getattr(r, "updated_at", None)
+                if ua is not None and ua.tzinfo is None:
+                    ua = ua.replace(tzinfo=_tz.utc)
+                if ua is not None and ua >= cutoff:
+                    continue
+                r.status = "failed"
+                r.progress = 0
+                _base = "任务已中断（服务重启/进程退出，状态未收尾）"
+                # —— 判断能否自动重试（没产物 + 次数没用完）——
+                will_retry = False
+                tries = 0
+                if r.model_id:
+                    try:
+                        mrow = (await db.execute(
+                            _sel(Model3D).where(Model3D.id == r.model_id)
+                        )).scalar_one_or_none()
+                        if mrow is not None:
+                            meta = dict(mrow.metadata_json or {}) if isinstance(mrow.metadata_json, dict) else {}
+                            col = dict(meta.get("collision") or {}) if isinstance(meta.get("collision"), dict) else {}
+                            tries = int(col.get("auto_retries") or 0)
+                            # 已有产物就不用重跑
+                            try:
+                                from app.utils.model_path import detect_collision_url, resolve_collision_dir
+                                _has = bool(detect_collision_url(
+                                    resolve_collision_dir(mrow.id, mrow.model_url or "")))
+                            except Exception:  # noqa: BLE001
+                                _has = False
+                            if not _has and tries < max_auto_retries:
+                                col["auto_retries"] = tries + 1
+                                meta["collision"] = col
+                                mrow.metadata_json = meta
+                                will_retry = True
+                                retry_ids.append(mrow.id)
+                    except Exception as e:  # noqa: BLE001 —— 重试判定失败就只标失败
+                        logger.debug(f"[collision] 自动重试判定失败 {r.task_id}: {e}")
+                r.message = (_base + f"，已自动重新排队（第 {tries + 1} 次自动重试）" if will_retry
+                             else _base + "，已标记失败（可手动点「重试生成」）")
+                reaped += 1
+            if reaped:
+                await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 僵尸任务回收失败（忽略）: {e}")
+        return reaped
+    if reaped:
+        logger.warning(f"[collision] 回收 {reaped} 个中断的碰撞体任务"
+                       f"（其中自动重排 {len(retry_ids)} 个）")
+    # —— 重排必须在 session 关闭后做（submit 会自己开事务）——
+    for mid in retry_ids:
+        try:
+            await submit_collision_batch([mid], force=False)
+            logger.info(f"[collision] 已自动重新排队: {mid}")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[collision] 自动重排失败 {mid}: {e}")
+    return reaped
+
+
+def collision_batch_status(limit: int = 20) -> dict:
+    """返回最近批次状态（最新在前）：磁盘持久态（单个 JSON）+ 内存实时态合并（内存优先）。"""
+    merged: dict = {}
+    # ① 磁盘：跨重启 / 跨进程可见（单个 .collision-batches.json，不建目录）
+    try:
+        for bid, st in _read_batches_disk().items():
+            if isinstance(st, dict) and st.get("batch_id"):
+                merged[st["batch_id"]] = st
+    except Exception as e:  # noqa: BLE001 —— 读不到就只用内存态
+        logger.debug(f"[collision] 读批次归档失败: {e}")
+    # ② 内存：最新（含刚创建还没落盘的）
+    merged.update(COLLISION_BATCHES)
+
+    items = sorted(merged.items(), key=lambda kv: kv[1].get("updated_at", ""), reverse=True)
+    for stale_id, _ in items[limit:]:
+        COLLISION_BATCHES.pop(stale_id, None)      # 内存只保留最近 N，磁盘归档自然留存
+    return {"batches": [{"batch_id": bid, **st} for bid, st in items[:limit]]}
+
+
+async def probe_models(model_ids: Optional[list] = None, only_missing: bool = True,
+                       max_models: int = 300) -> dict:
+    """批量探针（补历史模型标记）。缺省扫全部 approved 模型（上限 max_models，防接口超时）。
+
+    ★ 审查修复：原来是「逐个 await + 全表扫」，263 个模型时会把 HTTP 请求拖到数十秒
+      （前端 axios 30s 就断）。现改为有界并发（4：probe 内有 DB 写，SQLite 并发写要克制），
+      并加上限与 truncated 标记 —— 超限分批再点一次即可（默认只补未分析的，天然续跑）。
+    """
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+
+    async with async_session_maker() as db:
+        q = select(Model3D)
+        if model_ids:
+            q = q.where(Model3D.id.in_(list(model_ids)))
+        else:
+            q = q.where(Model3D.status == "approved")
+        rows = list((await db.execute(q)).scalars().all())
+
+    skipped_probed = 0
+    todo = []
+    for row in rows:
+        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
+        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        prev = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        if only_missing and not model_ids and prev.get("probed_at"):
+            skipped_probed += 1
+            continue
+        todo.append(row)
+    truncated = max(0, len(todo) - max_models)
+    todo = todo[:max_models]
+
+    probed = eligible = ready = 0
+    results = []
+    sem = asyncio.Semaphore(4)
+    lock = asyncio.Lock()
+
+    async def _one(row):
+        nonlocal probed, eligible, ready
+        async with sem:
+            p = await probe_and_store(row.id, row.model_url or "")
+        async with lock:
+            probed += 1
+            if p.get("has_collision"):
+                ready += 1
+            elif p.get("eligible"):
+                eligible += 1
+            results.append({
+                "id": row.id, "name": row.name,
+                "has_collision": p.get("has_collision", False),
+                "eligible": p.get("eligible", False),
+                "reason": p.get("reason"),
+                "reason_text": COLLISION_REASON_CN.get(p.get("reason"), p.get("reason")),
+                "horizontal": p.get("horizontal"),
+            })
+
+    if todo:
+        await asyncio.gather(*[_one(r) for r in todo], return_exceptions=True)
+
+    msg = f"已分析 {probed} 个模型：已就绪 {ready} 个，可生成 {eligible} 个"
+    # ★ 2026-10-30：单模型「仅分析」要给出**结论式**反馈（用户点了按钮必须立刻知道满不满足）
+    if model_ids and len(results) == 1:
+        r = results[0]
+        hz = r.get("horizontal")
+        hz_text = f"{hz[0]}×{hz[1]}m" if isinstance(hz, list) and len(hz) == 2 else "尺寸待定"
+        if r["has_collision"]:
+            msg = f"分析完成：已就绪（水平 {hz_text}），前台会显示「行走 Walk」"
+        elif r["eligible"]:
+            msg = f"分析完成：满足行走条件（水平 {hz_text} ≥ 5m），可生成碰撞体"
+        else:
+            msg = f"分析完成：不满足行走 —— {COLLISION_REASON_CN.get(r.get('reason'), r.get('reason') or '未知')}"
+    if skipped_probed:
+        msg += f"（{skipped_probed} 个此前已分析过，已跳过）"
+    if truncated:
+        msg += f"；本次上限 {max_models} 个，还有 {truncated} 个未分析，请再点一次"
+    return {
+        "probed": probed, "ready": ready, "eligible": eligible,
+        "skipped": skipped_probed, "truncated": truncated,
+        "message": msg,
+        "results": results[:200],
+    }
+
+
+# ==================== D. 与其它流水线的协同 ====================
+def migrate_collision(old_url: str, new_url: str, model_id: str) -> bool:
+    """model_url 被改写（LOD 升级 / 换目录）时，把碰撞体跟着搬家。
+
+    ★ 闭环缺口（2026-10-29 审计修复）：上传时生成的碰撞体在上传目录，若随后自动升级为
+      分级 LOD（model_url → converted/<stem>/lod-meta.json），前端 ?collision= 会指向旧目录，
+      列表探测也找不到 ⇒ 行走按钮消失。这里用同卷 rename（O(1)）跟着搬，失败仅告警。
+    """
+    try:
+        if not old_url or not new_url or old_url == new_url:
+            return False
+        old_rel, new_rel = home_rel(model_id, old_url), home_rel(model_id, new_url)
+        if not old_rel or not new_rel or old_rel == new_rel:
+            return False
+        from app.utils.model_path import get_models_root, COLLISION_SUBDIR
+        root = get_models_root()
+        old_d, new_d = root / old_rel, root / new_rel
+        moved = False
+        # ★ 2026-10-30 定稿布局：产物直接在模型目录根部；同时兼容旧的 collision/ 子目录
+        for old_sub in (COLLISION_SUBDIR, ""):
+            src_dir = old_d / old_sub if old_sub else old_d
+            for name in ("scene.voxel.json", "scene.voxel.bin",
+                         "scene.voxel.json.colbak", "scene.voxel.bin.colbak"):
+                src = src_dir / name
+                try:
+                    if not src.exists():
+                        continue
+                    dst = new_d / name          # 一律搬到新模型目录根部
+                    if dst.exists():
+                        continue
+                    new_d.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(src), str(dst))
+                    moved = True
+                except OSError as e:
+                    logger.warning(f"[collision] 迁移失败 {src} → {new_d / name}: {e}")
+        # 旧目录内的状态/日志不再需要（状态只进 DB），清掉避免残留
+        for junk in ("status.json", "run.log"):
+            for old_sub in (COLLISION_SUBDIR, ""):
+                try:
+                    (old_d / old_sub / junk if old_sub else old_d / junk).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if moved:
+            logger.info(f"[collision] 碰撞体已随 model_url 迁移: {old_rel} → {new_rel}")
+        return moved
+    except Exception as e:  # noqa: BLE001 —— 绝不影响 LOD 主流程
+        logger.warning(f"[collision] 迁移异常（忽略）: {e}")
+        return False

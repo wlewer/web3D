@@ -193,6 +193,30 @@ let pulseGeo: THREE.RingGeometry | null = null;
 let collarGeo: THREE.CylinderGeometry | null = null;
 let baseGeo: THREE.CylinderGeometry | null = null;
 let dotGeo: THREE.SphereGeometry | null = null;
+
+/**
+ * ★ 2026-10-25 引线虚线纹理（参考展馆说明牌的 dashed 指引线）：
+ *   竖向 4 段「实-空」交替，wrapT=Repeat 按实际长度铺 repeat ⇒ 任意长度虚线密度一致。
+ *   每段引线 clone 一份（repeat 独立）。
+ */
+const leaderDashTexCache = new Map<AccentKey, THREE.CanvasTexture>();
+function getLeaderDashTexture(accent: AccentKey): THREE.CanvasTexture {
+  const hit = leaderDashTexCache.get(accent);
+  if (hit) return hit;
+  const cv = document.createElement('canvas');
+  cv.width = 8;
+  cv.height = 64;
+  const g = cv.getContext('2d')!;
+  g.clearRect(0, 0, 8, 64);
+  g.fillStyle = ACCENTS[accent].mid;
+  for (let y = 0; y < 64; y += 16) g.fillRect(0, y, 8, 9); // 实 9px / 空 7px
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  leaderDashTexCache.set(accent, tex);
+  return tex;
+}
+
 function getSharedGeo() {
   if (!pulseGeo) pulseGeo = new THREE.RingGeometry(0.85, 1.0, 40);
   if (!collarGeo) collarGeo = new THREE.CylinderGeometry(POLE_RADIUS_M * 1.9, POLE_RADIUS_M * 1.9, 0.016, 12);
@@ -235,7 +259,7 @@ interface NoteSignEntry {
   collar: THREE.Mesh | null;
   base: THREE.Mesh | null;
   /** 引线 + 两端光珠（设计定稿：端点光珠让"锚点→卡片"的从属关系一眼可读） */
-  leader: { line: THREE.Mesh; d1: THREE.Mesh; d2: THREE.Mesh } | null;
+  leader: { segH: THREE.Mesh; segV: THREE.Mesh; d1: THREE.Mesh; d2: THREE.Mesh } | null;
   /** 立柱落地软影（仅立柱态：地面接触点给一点「站得住」的观感） */
   shadow: THREE.Mesh | null;
 
@@ -528,7 +552,8 @@ export class NoteSignRenderer {
       if (e.collar) (e.collar.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.22 : 1) * fade;
       if (e.base) (e.base.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 1) * fade;
       if (e.leader) {
-        (e.leader.line.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 0.85) * fade;
+        (e.leader.segH.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.15 : 0.85) * fade;
+        (e.leader.segV.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.25 : 1) * fade;
         (e.leader.d1.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.25 : 1) * fade;
         (e.leader.d2.material as THREE.MeshBasicMaterial).opacity = (occluded ? 0.25 : 1) * fade;
       }
@@ -622,35 +647,61 @@ export class NoteSignRenderer {
       e.pole.visible = false;
     }
 
-    // 引线（两态都有：立柱态也画一条细接点线，明确「这张卡属于哪个锚点」）+ 端点光珠
+    // 引线（两态都有：立柱态也画一条细接点线）+ 端点光珠
+    // ★★ 2026-10-25 升级为「L 型折线 + 虚线」（参考展馆说明牌）：
+    //   卡片边缘 → 横向段 → 竖直段落到锚点（elbow = 锚点 xz + 卡片高度 y）；
+    //   立柱态横向段长度≈0 自动隐藏 = 优雅退化为竖直虚线。虚线密度按实际长度铺 repeat。
     const from = localPos(e.group, L.leader.from);
     const to = localPos(e.group, L.leader.to);
-    const delta = to.clone().sub(from);
-    const len = delta.length();
-    if (len > 0.03) {
+    const elbow = new THREE.Vector3(to.x, from.y, to.z);
+    const pathLen = from.distanceTo(elbow) + elbow.distanceTo(to);
+    if (pathLen > 0.03) {
       if (!e.leader) {
         const { dotGeo } = getSharedGeo();
         const A = ACCENTS[this.accent];
-        const line = new THREE.Mesh(
-          getUnitCylinder(),
-          new THREE.MeshBasicMaterial({ color: A.mid, transparent: true, opacity: 0.85 }),
-        );
-        line.renderOrder = 991;
-        e.group.add(line);
+        const mkSeg = () => {
+          const tex = getLeaderDashTexture(this.accent).clone();
+          tex.needsUpdate = true;
+          const m = new THREE.Mesh(
+            getUnitCylinder(),
+            new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.85 }),
+          );
+          m.renderOrder = 991;
+          e.group.add(m);
+          return m;
+        };
+        const segH = mkSeg();
+        const segV = mkSeg();
         const d1 = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: A.dot, transparent: true }));
         const d2 = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: A.dot, transparent: true }));
         e.group.add(d1);
         e.group.add(d2);
-        e.leader = { line, d1, d2 };
+        e.leader = { segH, segV, d1, d2 };
       }
-      e.leader.line.visible = true;
-      e.leader.line.position.copy(from).addScaledVector(delta, 0.5);
-      e.leader.line.scale.set(LEADER_RADIUS_M, len, LEADER_RADIUS_M);
-      e.leader.line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+      const placeSeg = (mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) => {
+        const d = b.clone().sub(a);
+        const len = Math.max(d.length(), 1e-4);
+        mesh.visible = len > 0.02;
+        if (!mesh.visible) return;
+        mesh.position.copy(a).addScaledVector(d, 0.5);
+        mesh.scale.set(LEADER_RADIUS_M, len, LEADER_RADIUS_M);
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+        // 虚线密度随长度铺 repeat（变化超 15% 才改，避免每帧重设）
+        const tex = (mesh.material as THREE.MeshBasicMaterial).map as THREE.Texture | null;
+        if (tex) {
+          const want = Math.max(2, Math.round(len / 0.14));
+          if (Math.abs(tex.repeat.y - want) / want > 0.15) tex.repeat.set(1, want);
+        }
+      };
+      placeSeg(e.leader.segH, from, elbow);
+      placeSeg(e.leader.segV, elbow, to);
+      e.leader.d1.visible = true;
+      e.leader.d2.visible = true;
       e.leader.d1.position.copy(from);
       e.leader.d2.position.copy(to);
     } else if (e.leader) {
-      e.leader.line.visible = false;
+      e.leader.segH.visible = false;
+      e.leader.segV.visible = false;
       e.leader.d1.visible = false;
       e.leader.d2.visible = false;
     }
@@ -683,7 +734,8 @@ export class NoteSignRenderer {
     if (e.collar) e.collar.visible = e.expanded && e.mode === 'pole';
     if (e.base) e.base.visible = e.expanded && e.mode === 'pole';
     if (e.leader) {
-      e.leader.line.visible = e.expanded;
+      e.leader.segH.visible = e.expanded;
+      e.leader.segV.visible = e.expanded;
       e.leader.d1.visible = e.expanded;
       e.leader.d2.visible = e.expanded;
     }
@@ -955,7 +1007,11 @@ export class NoteSignRenderer {
     if (e.collar) (e.collar.material as THREE.Material).dispose();
     if (e.base) (e.base.material as THREE.Material).dispose();
     if (e.leader) {
-      (e.leader.line.material as THREE.Material).dispose();
+      for (const seg of [e.leader.segH, e.leader.segV]) {
+        const m = seg.material as THREE.MeshBasicMaterial;
+        (m.map as THREE.Texture | null)?.dispose(); // 每段独立的虚线纹理 clone 也要释放
+        m.dispose();
+      }
       (e.leader.d1.material as THREE.Material).dispose();
       (e.leader.d2.material as THREE.Material).dispose();
     }

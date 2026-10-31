@@ -20,7 +20,8 @@
  */
 import type { ReactNode, RefObject, MutableRefObject } from 'react';
 import { useEffect, useState } from 'react';
-import { Button, InputNumber, Segmented, Space, Tooltip, Modal, message } from 'antd';
+import { Button, Segmented, Space, Tooltip, Modal, message } from 'antd';
+import { UnitNumber } from '../UnitNumber';
 import {
   AimOutlined,
   DashboardOutlined,
@@ -33,7 +34,7 @@ import {
   PlusOutlined,
   DeleteOutlined,
 } from '@ant-design/icons';
-import { createWaypointFromCamera } from '../../types';
+import { createWaypointFromCamera, ROOM_SELECTION_ID } from '../../types';
 import type { InstanceTransform, SceneDocument, SceneInstance, Vec3 } from '../../types';
 import { BADGE_D_MAX_M, BADGE_D_MIN_M } from '@/showroom/noteSignLayout';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -47,7 +48,7 @@ import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
  * 排查「改了但没生效」类问题的闭环工具——用户截图里能看到当前实际运行的版本，
  * 避免把「旧页面 + 新代码」误判为「修复无效」（本次 S3.14~S3.16 连续踩过）。
  */
-export const COMPOSER_BUILD = 'v3.25';
+export const COMPOSER_BUILD = 'v3.39';
 
 /* ══ S3.26b 面板子工具（落数据面板的「类型入口」单一真源）══
  * ★ 2026-09-21 用户定稿四选一：**看板 / 展签 / 海报 / 视频**（大屏模板走「模板库」，不占子工具位）。
@@ -121,6 +122,8 @@ export interface ToolOptionsContext {
   /** 航点数量与选中航点（track 工具） */
   waypointCount: number;
   selectedWaypointId: string | null;
+  /** ★ 选中航点回写（S1-12：删除后复位选中，防「删了还选中」的幽灵态——按钮仍可点、再点静默空删） */
+  onSelectedWaypointIdChange?: (id: string | null) => void;
   /** 相机访问（轨道「添加当前视角」）与视角预设执行点 */
   viewerRef: RefObject<Base3DViewerRef>;
   viewPresetRef: MutableRefObject<((p: ViewPresetName) => boolean) | null>;
@@ -144,6 +147,8 @@ export interface ToolDefinition {
   optionsOpenDefault: boolean;
   /** 选项栏内容；返回 null = 该工具无选项（选项栏仅留恒定行槽） */
   renderOptions: (ctx: ToolOptionsContext) => ReactNode;
+  /** ★ 2026-10-27：从顶部主工具组隐藏（功能仍在，由右键快捷 / 右栏按钮 / 快捷键驱动） */
+  hidden?: boolean;
 }
 
 /** ★ 俯瞰图标（自上方俯视平面 + 向下箭头） */
@@ -161,9 +166,15 @@ const OverlookIcon = () => (
 
 function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
   const { editor, onEditorChange, transformMode, onTransformModeChange, selectedId, updateTransform } = ctx;
+  // ★ 底模锁定为世界基准（2026-10-25）：选中底模时「重置该变换」也必须拦下，否则它是绕过锁的写入口
+  const roomLocked = selectedId === ROOM_SELECTION_ID && !!editor.roomAsWorldAnchor;
   const handleTfReset = () => {
     if (!selectedId) {
       message.info('先在画布选中一个商品');
+      return;
+    }
+    if (roomLocked) {
+      message.info('底模已锁定为世界基准——可在 ⚙️ 设置 → 场景 中关闭「底模锁定为世界坐标系」后再改');
       return;
     }
     if (transformMode === 'translate') updateTransform(selectedId, { position: [0, 0, 0] });
@@ -185,8 +196,9 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
       />
       <OptDivider />
       <OptSeg
-        label="坐标系"
+        label="Gizmo 坐标系"
         value={editor.coordSpace}
+        tip="控制 TransformControls 的轴空间：世界 = 场景全局轴；局部 = 物体自身轴。环绕/飞行是相机模式，和这个坐标系无关。"
         options={[
           { label: '世界', value: 'world' as const },
           { label: '局部', value: 'local' as const },
@@ -221,8 +233,10 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
         ]}
         onChange={(v) => onEditorChange({ step: v })}
       />
-      <Tooltip title={`按当前模式归位：位置归零 / 旋转清零 / 缩放归 1（= 模型资产原位；可 Ctrl+Z 撤销）`}>
-        <Button size="small" icon={<ReloadOutlined />} disabled={!selectedId} onClick={handleTfReset}>
+      <Tooltip title={roomLocked
+        ? '底模已锁定为世界基准，不可重置（在 ⚙️ 设置 → 场景 中关闭「底模锁定为世界坐标系」后可改）'
+        : `按当前模式归位：位置归零 / 旋转清零 / 缩放归 1（= 模型资产原位；可 Ctrl+Z 撤销）`}>
+        <Button size="small" icon={<ReloadOutlined />} disabled={!selectedId || roomLocked} onClick={handleTfReset}>
           重置该变换
         </Button>
       </Tooltip>
@@ -262,13 +276,14 @@ function renderDropInstanceOptions(ctx: ToolOptionsContext): ReactNode {
         onChange={(v) => onEditorChange({ returnAfterDrop: v })}
         tip="落完自动切回「选择」工具，避免连续误落"
       />
-      <OptHint text="点画布确定落点 → 左栏「添加商品」" />
+      <OptHint text="左键 / 右键点画布确定落点 → 左栏「添加商品」（右键亦可，省去切换往返）" />
     </>
   );
 }
 
 function renderDropHotspotOptions(ctx: ToolOptionsContext): ReactNode {
-  const { editor, onEditorChange, instances, commit } = ctx;
+  // 仅需 instances / commit：编号恒为左栏顺序，「起始编号 / 自动递增」两个死控件已移除
+  const { instances, commit } = ctx;
   const handleHsClear = () => {
     if (!instances.some((it) => it.hotspot)) {
       message.info('还没有热点可清除');
@@ -288,27 +303,15 @@ function renderDropHotspotOptions(ctx: ToolOptionsContext): ReactNode {
   };
   return (
     <>
-      {/* ★ 2026-09-23 审计修复：删除「两位」死档——它从未被任何代码消费，
-          而编号在所有出口恒补零（padStart(2,'0')），该档位纯属误导。 */}
-      <OptSeg
-        label="起始编号"
-        value={editor.hsStart}
-        options={[
-          { label: '1', value: '1' as const },
-          { label: '续号', value: 'auto' as const },
-        ]}
-        onChange={(v) => onEditorChange({ hsStart: v })}
-      />
-      <OptToggle
-        label="自动递增"
-        checked={editor.hsAuto}
-        onChange={(v) => onEditorChange({ hsAuto: v })}
-        tip="每落一个热点编号自动 +1"
-      />
+      {/* ★ 2026-10-25 移除「起始编号 / 自动递增」两个死控件：
+          resequence（store.tsx:160-168）在**每次 commit** 无条件把 seq 重写为列表序 i+1，
+          即编号 ≡ 左栏顺序。这两个选项设了也会在下一次任何编辑时被覆盖回 1..N，纯属误导。
+          （继 2026-09-23 删除「两位」死档后的同一类清理。）
+          改号请直接用左栏实例的「上移 / 下移」——拖到第几位就是几号。 */}
       <Button size="small" danger icon={<DeleteOutlined />} onClick={handleHsClear}>
         清除全部热点
       </Button>
-      <OptHint text="点画布上的商品即可锚定编号热点" />
+      <OptHint text="编号已自动跟随左栏顺序（上下移即改号）；此工具仅用于把编号气泡锚定到商品上的合适位置——左键/右键点商品即可重落" />
     </>
   );
 }
@@ -348,13 +351,13 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
           卡片宽按设计比例联动（0.12↔0.40）。 */}
       <div className="sc-opt-size">
         <span className="sc-opt-size__label">大小</span>
-        <InputNumber
+        <UnitNumber
+          unit="m"
           size="small"
           min={BADGE_D_MIN_M}
           max={BADGE_D_MAX_M}
           step={0.005}
           value={editor.noteSize}
-          addonAfter="m"
           controls={false}
           style={{ width: 96 }}
           onChange={(v) => {
@@ -377,7 +380,7 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
 }
 
 function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
-  const { topView, onToggleTopView, waypointCount, selectedWaypointId, viewerRef, viewPresetRef, commit } = ctx;
+  const { topView, onToggleTopView, waypointCount, selectedWaypointId, onSelectedWaypointIdChange, viewerRef, viewPresetRef, commit } = ctx;
   const handleWpAdd = () => {
     const viewer = viewerRef.current;
     if (!viewer) {
@@ -403,6 +406,9 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
       return;
     }
     commit((d) => ({ ...d, cruise: { ...d.cruise, waypoints: (d.cruise.waypoints ?? []).filter((w) => w.id !== selectedWaypointId) } }));
+    // ★ S1-12：删完复位选中——旧实现留着已删 id：按钮仍可点、tooltip「移除高亮的航点」失真、
+    //   再点一次走 filter 空删却又弹「已删除」（二次谎报）。与 RoomPanel.removeWaypointAt 的复位同口径。
+    onSelectedWaypointIdChange?.(null);
     message.success('已删除选中航点');
   };
   return (
@@ -478,22 +484,28 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     id: 'drop-instance',
     label: '落点',
     hotkey: 'I',
-    description: '点画布指定新商品落点（点桌面就站桌面）',
+    description: '点画布指定新商品落点（左键/右键均可，点桌面就站桌面）',
     icon: <EnvironmentOutlined />,
     optionsOpenDefault: true,
     renderOptions: renderDropInstanceOptions,
+    // ★ 2026-10-27：主工具组隐藏——落点已由「右键点底模」快捷代替（详见 SceneCanvas onPointerDown），
+    //   无需再占用顶部图标；功能（pendingDrop → 添加商品消费）完全保留。
+    hidden: true,
   },
   {
     id: 'drop-hotspot',
     label: '落编号热点',
     hotkey: 'H',
-    description: '点商品锚定它的编号',
+    description: '编号已自动跟随左栏顺序；点商品可微调编号气泡的 3D 锚点位置',
     icon: <AimOutlined />,
     // ★ 2026-10-02 修复「选项永久不可达」P0：选项栏的收起/展开按钮已按 09-23 定稿删除，
     //   optionsOpen 只由本默认值驱动；false 会让该工具的选项（起始编号/自动递增/清除热点）
     //   渲染不出来、且无手动入口 → 功能等于消失。与 drop-panel 同款坑，统一恒 true。
     optionsOpenDefault: true,
     renderOptions: renderDropHotspotOptions,
+    // ★ 2026-10-27：主工具组隐藏——编号已自动跟随左栏顺序，锚点微调走右栏「重新落点」按钮
+    //   （InspectorPanel.tsx:770，仍可切到本工具）；不占用顶部图标。
+    hidden: true,
   },
   {
     id: 'drop-note',

@@ -20,6 +20,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Tabs,
+  Table,
   Tag,
   Button,
   Space,
@@ -77,6 +78,18 @@ interface MobileModelItem {
   show_on_homepage: boolean;
   created_at: string;
   file_size?: number;
+}
+
+// ★ 2026-10-25：手机端插件组件（registered_components，category=debug）—— 后台总开关管控手机端插件
+interface MobileComponentItem {
+  id: string;
+  component_type: string;
+  display_name: string;
+  description?: string | null;
+  icon?: string | null;
+  category: string;
+  is_active: boolean;
+  updated_at?: string | null;
 }
 
 interface MobileNavMenu {
@@ -216,6 +229,33 @@ export const MobileManagementPage: React.FC = () => {
       setMenusLoading(false);
     }
   }, []);
+
+  // ===== Tab「手机端组件」：手机端插件总开关（2026-10-25）=====
+  // PUT /components/{id} { is_active } → 手机端 debug-panel.js 每 30s 轮询 /api/v1/components 自动跟随
+  const [mobileComponents, setMobileComponents] = useState<MobileComponentItem[]>([]);
+  const [componentsLoading, setComponentsLoading] = useState(false);
+
+  const fetchMobileComponents = useCallback(async () => {
+    setComponentsLoading(true);
+    try {
+      const resp = await axiosInstance.get(`${API_BASE}/components`, { params: { category: 'debug' } });
+      setMobileComponents(resp.data?.data || []);
+    } catch (err: any) {
+      message.error('获取手机端组件失败: ' + (err?.message || ''));
+    } finally {
+      setComponentsLoading(false);
+    }
+  }, []);
+
+  const toggleMobileComponent = useCallback(async (record: MobileComponentItem, checked: boolean) => {
+    try {
+      await axiosInstance.put(`${API_BASE}/components/${record.id}`, { is_active: checked });
+      message.success(`组件「${record.display_name}」已${checked ? '激活' : '停用'}，手机端 30 秒内跟随生效`);
+      fetchMobileComponents();
+    } catch (err: any) {
+      message.error('更新组件状态失败: ' + (err?.response?.data?.detail || err?.message || ''));
+    }
+  }, [fetchMobileComponents]);
 
   // ===== 拉取概览统计 =====
   const fetchStats = useCallback(async () => {
@@ -436,6 +476,33 @@ export const MobileManagementPage: React.FC = () => {
   ];
 
   // ===== Tab 定义 =====
+  // ── 打包配置 Tab（2026-10-26，用户定稿）：运维在此维护 APK 打包环境（env/apiBase/
+  //    webBase/版本号），打包脚本 build-apk.mjs 打包前拉取写入 www/app-config.json——
+  //    手机端环境由打包固化，App 内零配置调整。后端契约：GET/PUT /api/v1/settings/mobile-build-config
+  const [buildCfg, setBuildCfg] = useState<any>({ env: 'dev', apiBase: '', webBase: '', buildVersion: '', note: '' });
+  const [buildSaving, setBuildSaving] = useState(false);
+  const fetchBuildCfg = useCallback(async () => {
+    try {
+      // ★ axiosInstance baseURL 已含 '/api/v1'（axios.ts:66）——路径必须写 '/settings/...'，
+      //   不能再带 /api/v1 前缀（否则拼成 /api/v1/api/v1/... 404，catch 静默回落默认值）。
+      const { data } = await axiosInstance.get(`${API_BASE}/settings/mobile-build-config`);
+      if (data?.value) setBuildCfg((p: any) => ({ ...p, ...data.value }));
+    } catch { /* 401/网络：保持默认，保存时后端会给出明确错误 */ }
+  }, []);
+  useEffect(() => { fetchBuildCfg(); }, [fetchBuildCfg]);
+  const saveBuildCfg = async () => {
+    setBuildSaving(true);
+    try {
+      const { data } = await axiosInstance.put(`${API_BASE}/settings/mobile-build-config`, { value: buildCfg });
+      setBuildCfg(data.value);
+      message.success('打包配置已保存（打包脚本打 APK 时自动拉取）');
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || '保存失败');
+    } finally {
+      setBuildSaving(false);
+    }
+  };
+
   const tabItems: TabsProps['items'] = [
     {
       key: 'models',
@@ -516,6 +583,54 @@ export const MobileManagementPage: React.FC = () => {
       ),
     },
     {
+      // ★ 2026-10-25：手机端插件组件总开关（category=debug 的 registered_components）
+      //   激活/停用 → 手机端 debug-panel.js 每 30s 轮询 /api/v1/components 自动跟随
+      key: 'components',
+      label: (<span><BugOutlined /> 手机端组件 <Tag color="geekblue" style={{ marginLeft: 4 }}>{mobileComponents.filter((c) => c.is_active).length}</Tag></span>),
+      children: (
+        <Card>
+          <Space style={{ marginBottom: 16 }} wrap>
+            <Button icon={<ReloadOutlined />} onClick={fetchMobileComponents}>刷新</Button>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginLeft: 8 }}
+              message="手机端插件组件总开关：激活后手机端 App 30 秒内自动启用（如 🐞 真机调试面板），停用即远程收起，无需重启 App"
+            />
+          </Space>
+          <Table
+            rowKey="id"
+            columns={[
+              {
+                title: '组件', dataIndex: 'component_type', key: 'component_type',
+                render: (t: string, r: MobileComponentItem) => (
+                  <Space><span style={{ fontSize: 16 }}>{r.icon || '🧩'}</span><code>{t}</code></Space>
+                ),
+              },
+              { title: '显示名', dataIndex: 'display_name', key: 'display_name', width: 150 },
+              { title: '说明', dataIndex: 'description', key: 'description', ellipsis: true },
+              { title: '分类', dataIndex: 'category', key: 'category', width: 90, render: (c: string) => <Tag color="geekblue">{c}</Tag> },
+              {
+                title: '激活', dataIndex: 'is_active', key: 'is_active', width: 100,
+                render: (v: boolean, r: MobileComponentItem) => (
+                  <Switch
+                    checked={v}
+                    checkedChildren="激活"
+                    unCheckedChildren="停用"
+                    onChange={(ck) => toggleMobileComponent(r, ck)}
+                  />
+                ),
+              },
+            ]}
+            dataSource={mobileComponents}
+            loading={componentsLoading}
+            pagination={false}
+            size="middle"
+          />
+        </Card>
+      ),
+    },
+    {
       key: 'sync',
       label: (<span><CloudSyncOutlined /> 同步概览</span>),
       children: (
@@ -548,6 +663,51 @@ export const MobileManagementPage: React.FC = () => {
             }
           />
         </div>
+      ),
+    },
+    {
+      key: 'buildConfig',
+      label: (<span>⚙️ 打包配置</span>),
+      children: (
+        <Card styles={{ body: { padding: 12 } }}>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 14, fontSize: 12 }}
+            message="这里维护 APK 打包时内置的手机端环境信息。保存后由打包脚本（mobile-apps/build-apk.mjs）打 APK 前自动拉取并写入 www/app-config.json——手机端环境由打包固化，App 内零配置调整。"
+          />
+          <div style={{ maxWidth: 560 }}>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>运行环境（env）</div>
+              <Select
+                style={{ width: 260 }}
+                value={buildCfg.env}
+                onChange={(v) => setBuildCfg({ ...buildCfg, env: v })}
+                options={[
+                  { value: 'dev', label: 'dev — 开发（本地后端）' },
+                  { value: 'prod', label: 'prod — 生产（客户服务器域名）' },
+                ]}
+              />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>后端根地址 apiBase{buildCfg.env === 'prod' ? '（生产必填）' : ''}</div>
+              <Input value={buildCfg.apiBase} onChange={(e) => setBuildCfg({ ...buildCfg, apiBase: e.target.value })} placeholder="https://api.example.com" />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>网页端根地址 webBase（可选）</div>
+              <Input value={buildCfg.webBase} onChange={(e) => setBuildCfg({ ...buildCfg, webBase: e.target.value })} placeholder="https://www.example.com" />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>SW 版本串 BUILD_VERSION（留空则打包自动用日期）</div>
+              <Input value={buildCfg.buildVersion} onChange={(e) => setBuildCfg({ ...buildCfg, buildVersion: e.target.value })} placeholder="如 20261026a" />
+            </div>
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>备注</div>
+              <Input.TextArea rows={2} value={buildCfg.note} onChange={(e) => setBuildCfg({ ...buildCfg, note: e.target.value })} />
+            </div>
+            <Button type="primary" loading={buildSaving} onClick={saveBuildCfg}>保存打包配置</Button>
+          </div>
+        </Card>
       ),
     },
   ];

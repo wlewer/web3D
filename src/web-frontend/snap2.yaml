@@ -1,0 +1,869 @@
+- generic [ref=e3]:
+  - navigation [ref=e4]:
+    - generic [ref=e5]:
+      - img "logo" [ref=e6]
+      - generic [ref=e7]: Web3D
+    - generic [ref=e8]:
+      - button "首页" [ref=e9] [cursor=pointer]
+      - button "模型画廊" [ref=e10] [cursor=pointer]
+      - button "3D 展厅" [ref=e11] [cursor=pointer]
+      - button "官网模型" [ref=e12] [cursor=pointer]
+      - button "3D-SOG" [ref=e13] [cursor=pointer]
+      - button "空间展厅" [ref=e14] [cursor=pointer]
+      - button "调控模型组件" [ref=e15] [cursor=pointer]
+      - button "编辑器" [ref=e16] [cursor=pointer]
+      - button "标注编辑器" [ref=e17] [cursor=pointer]
+      - button "切换到英文" [ref=e18] [cursor=pointer]:
+        - generic [ref=e19]: 🌐
+        - text: EN
+  - main [ref=e20]:
+    - generic [ref=e22]:
+      - generic [ref=e23]:
+        - heading "Spark 2.x 渐进加载验证 Demo" [level=2] [ref=e24]
+        - paragraph [ref=e25]: 「骨架轮廓 → 点云写实 → 无缝衔接」：Range 采样先出全模型剪影，顺序流持续充实写实； 泼溅就绪后长过渡融合（无切换模型感）。PLY/.splat/.spz/meta.json(SOG) 全格式骨架先行。
+        - generic [ref=e26]:
+          - generic [ref=e27]: 渐进模式（PLY/.splat/.spz/SOG/meta.json 全格式生效）
+          - generic [ref=e28]:
+            - button "轮廓骨架" [ref=e29] [cursor=pointer]
+            - button "逐渐写实" [ref=e30] [cursor=pointer]
+        - generic [ref=e31]:
+          - generic [ref=e32]: 预设素材（/models 代理）
+          - button "小猫 47M (47M)" [ref=e33] [cursor=pointer]:
+            - text: 小猫 47M
+            - generic [ref=e34]: (47M)
+          - button "场景 76M (76M)" [ref=e35] [cursor=pointer]:
+            - text: 场景 76M
+            - generic [ref=e36]: (76M)
+          - button "大场景 435M (435M)" [ref=e37] [cursor=pointer]:
+            - text: 大场景 435M
+            - generic [ref=e38]: (435M)
+          - button "SOG包 西红柿首富 (86M)" [ref=e39] [cursor=pointer]:
+            - text: SOG包 西红柿首富
+            - generic [ref=e40]: (86M)
+          - textbox "或输入任意 /models/xxx.ply" [ref=e41]: /static-models/converted/%E9%A6%99%E6%B8%AF%E7%A7%91%E6%8A%80%E5%A4%A7%E5%AD%A6/meta.json
+        - generic [ref=e42]:
+          - button "重新加载" [ref=e990] [cursor=pointer]
+          - button "↻ 翻转180°(仅调试)" [ref=e44] [cursor=pointer]
+        - generic [ref=e45]:
+          - generic [ref=e46]:
+            - generic [ref=e47]: FPS
+            - generic [ref=e48]: "5"
+          - generic [ref=e49]:
+            - generic [ref=e50]: Splats
+            - generic [ref=e51]: 139.5万
+        - generic [ref=e52]:
+          - generic [ref=e53]:
+            - generic [ref=e54]: "[0.00s]"
+            - text: 开始加载 /static-models/converted/%E9%A6%99%E6%B8%AF%E7%A7%91%E6%8A%80%E5%A4%A7%E5%AD%A6/meta.json
+          - generic [ref=e55]:
+            - generic [ref=e56]: "[0.00s]"
+            - text: 渐进模式：轮廓骨架（全模型剪影先呈现，再写实充实）
+          - generic [ref=e57]:
+            - generic [ref=e58]: "[0.00s]"
+            - text: 🎯 已采用模型库镜头参数（跳过自动取景；机位/注视点/fov 原样还原）
+          - generic [ref=e988]:
+            - generic [ref=e989]: "[2.73s]"
+            - text: ⏳ 目录文件拉取完成：means_l.webp, means_u.webp, quats.webp, scales.webp, sh0.webp
+          - generic [ref=e991]:
+            - generic [ref=e992]: "[7.59s]"
+            - text: ⚡ 骨架先行：总 150.0 万点（轮廓模式：全模型剪影先呈现）
+          - generic [ref=e993]:
+            - generic [ref=e994]: "[7.60s]"
+            - text: ⏳ 开始渐进解码 11162514 点（v2，means 图 3344×3340）
+          - generic [ref=e995]:
+            - generic [ref=e996]: "[9.10s]"
+            - text: ⏳ 轮廓先行：稀疏抽样 109789 点全模型剪影已上屏，开始全量加密写实…
+          - generic [ref=e997]:
+            - generic [ref=e998]: "[35.18s]"
+            - text: ⏳ 全部点解码完成，构建泼溅本体…
+          - generic [ref=e999]:
+            - generic [ref=e1000]: "[35.18s]"
+            - text: ⏳ 🎬 真高斯渐现：泼溅本体在骨架上逐渐填充…
+          - generic [ref=e1001]:
+            - generic [ref=e1002]: "[35.18s]"
+            - text: ✅ 泼溅接管（全程 35.18s，骨架无缝衔接）（未走骨架：原生解码路径）
+      - generic [ref=e69]:
+        - generic [ref=e70]: 模型库 （点击加载测试）
+        - generic [ref=e71]:
+          - button "西红柿首富 streaming 83M" [ref=e72] [cursor=pointer]:
+            - generic [ref=e74]:
+              - generic "西红柿首富" [ref=e75]
+              - generic [ref=e76]:
+                - generic [ref=e77]: streaming
+                - generic [ref=e78]: 83M
+          - button "演播室 streaming 38M" [ref=e79] [cursor=pointer]:
+            - generic [ref=e81]:
+              - generic "演播室" [ref=e82]
+              - generic [ref=e83]:
+                - generic [ref=e84]: streaming
+                - generic [ref=e85]: 38M
+          - button "伊娃 streaming 41M" [ref=e86] [cursor=pointer]:
+            - generic [ref=e88]:
+              - generic "伊娃" [ref=e89]
+              - generic [ref=e90]:
+                - generic [ref=e91]: streaming
+                - generic [ref=e92]: 41M
+          - button "茶馆 streaming 41M" [ref=e93] [cursor=pointer]:
+            - generic [ref=e95]:
+              - generic "茶馆" [ref=e96]
+              - generic [ref=e97]:
+                - generic [ref=e98]: streaming
+                - generic [ref=e99]: 41M
+          - button "混元3D生成_标准版_hunyuan_ glb 12M" [ref=e100] [cursor=pointer]:
+            - generic [ref=e102]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e103]
+              - generic [ref=e104]:
+                - generic [ref=e105]: glb
+                - generic [ref=e106]: 12M
+          - button "混元3D生成_专业版_hunyuan_ glb 51M" [ref=e107] [cursor=pointer]:
+            - generic [ref=e109]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e110]
+              - generic [ref=e111]:
+                - generic [ref=e112]: glb
+                - generic [ref=e113]: 51M
+          - button "其域-沙发 streaming 20M" [ref=e114] [cursor=pointer]:
+            - generic [ref=e116]:
+              - generic "其域-沙发" [ref=e117]
+              - generic [ref=e118]:
+                - generic [ref=e119]: streaming
+                - generic [ref=e120]: 20M
+          - button "郴州别墅 streaming 79M" [ref=e121] [cursor=pointer]:
+            - generic [ref=e123]:
+              - generic "郴州别墅" [ref=e124]
+              - generic [ref=e125]:
+                - generic [ref=e126]: streaming
+                - generic [ref=e127]: 79M
+          - button "其域 沙发 splat 55M" [ref=e128] [cursor=pointer]:
+            - generic [ref=e130]:
+              - generic "其域 沙发" [ref=e131]
+              - generic [ref=e132]:
+                - generic [ref=e133]: splat
+                - generic [ref=e134]: 55M
+          - button "房间 streaming 60M" [ref=e135] [cursor=pointer]:
+            - generic [ref=e137]:
+              - generic "房间" [ref=e138]
+              - generic [ref=e139]:
+                - generic [ref=e140]: streaming
+                - generic [ref=e141]: 60M
+          - button "民宿 streaming 14M" [ref=e142] [cursor=pointer]:
+            - generic [ref=e144]:
+              - generic "民宿" [ref=e145]
+              - generic [ref=e146]:
+                - generic [ref=e147]: streaming
+                - generic [ref=e148]: 14M
+          - button "村落 streaming 63M" [ref=e149] [cursor=pointer]:
+            - generic [ref=e151]:
+              - generic "村落" [ref=e152]
+              - generic [ref=e153]:
+                - generic [ref=e154]: streaming
+                - generic [ref=e155]: 63M
+          - button "千岛湖 streaming 32M" [ref=e156] [cursor=pointer]:
+            - generic [ref=e158]:
+              - generic "千岛湖" [ref=e159]
+              - generic [ref=e160]:
+                - generic [ref=e161]: streaming
+                - generic [ref=e162]: 32M
+          - button "苏州人工智能产业园 streaming 41M" [ref=e163] [cursor=pointer]:
+            - generic [ref=e165]:
+              - generic "苏州人工智能产业园" [ref=e166]
+              - generic [ref=e167]:
+                - generic [ref=e168]: streaming
+                - generic [ref=e169]: 41M
+          - button "香港科技大学 streaming 150M" [active] [ref=e170] [cursor=pointer]:
+            - generic [ref=e172]:
+              - generic "香港科技大学" [ref=e173]
+              - generic [ref=e174]:
+                - generic [ref=e175]: streaming
+                - generic [ref=e176]: 150M
+          - button "E2E测试-splat streaming 2M" [ref=e177] [cursor=pointer]:
+            - generic [ref=e179]:
+              - generic "E2E测试-splat" [ref=e180]
+              - generic [ref=e181]:
+                - generic [ref=e182]: streaming
+                - generic [ref=e183]: 2M
+          - button "大佛寺 streaming 31M" [ref=e184] [cursor=pointer]:
+            - generic [ref=e186]:
+              - generic "大佛寺" [ref=e187]
+              - generic [ref=e188]:
+                - generic [ref=e189]: streaming
+                - generic [ref=e190]: 31M
+          - button "上海贵州路 streaming 26M" [ref=e191] [cursor=pointer]:
+            - generic [ref=e193]:
+              - generic "上海贵州路" [ref=e194]
+              - generic [ref=e195]:
+                - generic [ref=e196]: streaming
+                - generic [ref=e197]: 26M
+          - button "中央红军长征革命纪念碑 streaming 40M" [ref=e198] [cursor=pointer]:
+            - generic [ref=e200]:
+              - generic "中央红军长征革命纪念碑" [ref=e201]
+              - generic [ref=e202]:
+                - generic [ref=e203]: streaming
+                - generic [ref=e204]: 40M
+          - button "混元3D生成_专业版_hunyuan_ glb 60M" [ref=e205] [cursor=pointer]:
+            - generic [ref=e207]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e208]
+              - generic [ref=e209]:
+                - generic [ref=e210]: glb
+                - generic [ref=e211]: 60M
+          - button "飞机引擎 streaming 30M" [ref=e212] [cursor=pointer]:
+            - generic [ref=e214]:
+              - generic "飞机引擎" [ref=e215]
+              - generic [ref=e216]:
+                - generic [ref=e217]: streaming
+                - generic [ref=e218]: 30M
+          - button "banana_real.ply streaming 0.4M" [ref=e219] [cursor=pointer]:
+            - generic [ref=e221]:
+              - generic "banana_real.ply" [ref=e222]
+              - generic [ref=e223]:
+                - generic [ref=e224]: streaming
+                - generic [ref=e225]: 0.4M
+          - button "混元3D生成_专业版_hunyuan_ glb 60M" [ref=e226] [cursor=pointer]:
+            - generic [ref=e228]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e229]
+              - generic [ref=e230]:
+                - generic [ref=e231]: glb
+                - generic [ref=e232]: 60M
+          - button "混元3D生成_专业版_hunyuan_ glb 60M" [ref=e233] [cursor=pointer]:
+            - generic [ref=e235]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e236]
+              - generic [ref=e237]:
+                - generic [ref=e238]: glb
+                - generic [ref=e239]: 60M
+          - button "混元3D生成_专业版_hunyuan_ glb 58M" [ref=e240] [cursor=pointer]:
+            - generic [ref=e242]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e243]
+              - generic [ref=e244]:
+                - generic [ref=e245]: glb
+                - generic [ref=e246]: 58M
+          - button "混元3D生成_标准版_hunyuan_ glb 17M" [ref=e247] [cursor=pointer]:
+            - generic [ref=e249]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e250]
+              - generic [ref=e251]:
+                - generic [ref=e252]: glb
+                - generic [ref=e253]: 17M
+          - button "混元3D生成_标准版_hunyuan_ glb 13M" [ref=e254] [cursor=pointer]:
+            - generic [ref=e256]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e257]
+              - generic [ref=e258]:
+                - generic [ref=e259]: glb
+                - generic [ref=e260]: 13M
+          - button "混元3D生成_标准版_hunyuan_ glb 13M" [ref=e261] [cursor=pointer]:
+            - generic [ref=e263]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e264]
+              - generic [ref=e265]:
+                - generic [ref=e266]: glb
+                - generic [ref=e267]: 13M
+          - button "混元3D生成_专业版_hunyuan_ glb 52M" [ref=e268] [cursor=pointer]:
+            - generic [ref=e270]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e271]
+              - generic [ref=e272]:
+                - generic [ref=e273]: glb
+                - generic [ref=e274]: 52M
+          - button "混元3D生成_标准版_hunyuan_ glb 15M" [ref=e275] [cursor=pointer]:
+            - generic [ref=e277]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e278]
+              - generic [ref=e279]:
+                - generic [ref=e280]: glb
+                - generic [ref=e281]: 15M
+          - button "混元3D生成_标准版_hunyuan_ glb 18M" [ref=e282] [cursor=pointer]:
+            - generic [ref=e284]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e285]
+              - generic [ref=e286]:
+                - generic [ref=e287]: glb
+                - generic [ref=e288]: 18M
+          - button "混元3D生成_标准版_hunyuan_ glb 16M" [ref=e289] [cursor=pointer]:
+            - generic [ref=e291]:
+              - generic "混元3D生成_标准版_hunyuan_" [ref=e292]
+              - generic [ref=e293]:
+                - generic [ref=e294]: glb
+                - generic [ref=e295]: 16M
+          - button "混元3D生成_专业版_hunyuan_ glb 46M" [ref=e296] [cursor=pointer]:
+            - generic [ref=e298]:
+              - generic "混元3D生成_专业版_hunyuan_" [ref=e299]
+              - generic [ref=e300]:
+                - generic [ref=e301]: glb
+                - generic [ref=e302]: 46M
+          - button "石头绿植园 ply 439M" [ref=e303] [cursor=pointer]:
+            - generic [ref=e305]:
+              - generic "石头绿植园" [ref=e306]
+              - generic [ref=e307]:
+                - generic [ref=e308]: ply
+                - generic [ref=e309]: 439M
+          - button "建造设计 ply 1800M" [ref=e310] [cursor=pointer]:
+            - generic [ref=e312]:
+              - generic "建造设计" [ref=e313]
+              - generic [ref=e314]:
+                - generic [ref=e315]: ply
+                - generic [ref=e316]: 1800M
+          - button "海景-艺术博物馆 ply 1123M" [ref=e317] [cursor=pointer]:
+            - generic [ref=e319]:
+              - generic "海景-艺术博物馆" [ref=e320]
+              - generic [ref=e321]:
+                - generic [ref=e322]: ply
+                - generic [ref=e323]: 1123M
+          - button "NASA 的火星车 ply 1352M" [ref=e324] [cursor=pointer]:
+            - generic [ref=e326]:
+              - generic "NASA 的火星车" [ref=e327]
+              - generic [ref=e328]:
+                - generic [ref=e329]: ply
+                - generic [ref=e330]: 1352M
+          - button "派拉蒙之家 ply 645M" [ref=e331] [cursor=pointer]:
+            - generic [ref=e333]:
+              - generic "派拉蒙之家" [ref=e334]
+              - generic [ref=e335]:
+                - generic [ref=e336]: ply
+                - generic [ref=e337]: 645M
+          - button "室内环境 ply 306M" [ref=e338] [cursor=pointer]:
+            - generic [ref=e340]:
+              - generic "室内环境" [ref=e341]
+              - generic [ref=e342]:
+                - generic [ref=e343]: ply
+                - generic [ref=e344]: 306M
+          - button "壁炉的客厅 ply 139M" [ref=e345] [cursor=pointer]:
+            - generic [ref=e347]:
+              - generic "壁炉的客厅" [ref=e348]
+              - generic [ref=e349]:
+                - generic [ref=e350]: ply
+                - generic [ref=e351]: 139M
+          - button "希尔顿酒店-茶厅 ply 1692M" [ref=e352] [cursor=pointer]:
+            - generic [ref=e354]:
+              - generic "希尔顿酒店-茶厅" [ref=e355]
+              - generic [ref=e356]:
+                - generic [ref=e357]: ply
+                - generic [ref=e358]: 1692M
+          - button "房屋后院景色 ply 2251M" [ref=e359] [cursor=pointer]:
+            - generic [ref=e361]:
+              - generic "房屋后院景色" [ref=e362]
+              - generic [ref=e363]:
+                - generic [ref=e364]: ply
+                - generic [ref=e365]: 2251M
+          - button "房子结构图 ply 264M" [ref=e366] [cursor=pointer]:
+            - generic [ref=e368]:
+              - generic "房子结构图" [ref=e369]
+              - generic [ref=e370]:
+                - generic [ref=e371]: ply
+                - generic [ref=e372]: 264M
+          - button "塞尔维亚-展览馆 ply 968M" [ref=e373] [cursor=pointer]:
+            - generic [ref=e375]:
+              - generic "塞尔维亚-展览馆" [ref=e376]
+              - generic [ref=e377]:
+                - generic [ref=e378]: ply
+                - generic [ref=e379]: 968M
+          - button "鲲鹏展翅-博物馆 ply 1989M" [ref=e380] [cursor=pointer]:
+            - generic [ref=e382]:
+              - generic "鲲鹏展翅-博物馆" [ref=e383]
+              - generic [ref=e384]:
+                - generic [ref=e385]: ply
+                - generic [ref=e386]: 1989M
+          - button "体育馆 ply 584M" [ref=e387] [cursor=pointer]:
+            - generic [ref=e389]:
+              - generic "体育馆" [ref=e390]
+              - generic [ref=e391]:
+                - generic [ref=e392]: ply
+                - generic [ref=e393]: 584M
+          - button "室内器械 ply 480M" [ref=e394] [cursor=pointer]:
+            - generic [ref=e396]:
+              - generic "室内器械" [ref=e397]
+              - generic [ref=e398]:
+                - generic [ref=e399]: ply
+                - generic [ref=e400]: 480M
+          - button "敞篷跑车 ply 248M" [ref=e401] [cursor=pointer]:
+            - generic [ref=e403]:
+              - generic "敞篷跑车" [ref=e404]
+              - generic [ref=e405]:
+                - generic [ref=e406]: ply
+                - generic [ref=e407]: 248M
+          - button "兰博基尼-紫色 ply 583M" [ref=e408] [cursor=pointer]:
+            - generic [ref=e410]:
+              - generic "兰博基尼-紫色" [ref=e411]
+              - generic [ref=e412]:
+                - generic [ref=e413]: ply
+                - generic [ref=e414]: 583M
+          - button "奥迪车 ply 172M" [ref=e415] [cursor=pointer]:
+            - generic [ref=e417]:
+              - generic "奥迪车" [ref=e418]
+              - generic [ref=e419]:
+                - generic [ref=e420]: ply
+                - generic [ref=e421]: 172M
+          - button "飙车 ply 420M" [ref=e422] [cursor=pointer]:
+            - generic [ref=e424]:
+              - generic "飙车" [ref=e425]
+              - generic [ref=e426]:
+                - generic [ref=e427]: ply
+                - generic [ref=e428]: 420M
+          - button "法拉利赛车 ply 118M" [ref=e429] [cursor=pointer]:
+            - generic [ref=e431]:
+              - generic "法拉利赛车" [ref=e432]
+              - generic [ref=e433]:
+                - generic [ref=e434]: ply
+                - generic [ref=e435]: 118M
+          - button "法拉利车展 ply 225M" [ref=e436] [cursor=pointer]:
+            - generic [ref=e438]:
+              - generic "法拉利车展" [ref=e439]
+              - generic [ref=e440]:
+                - generic [ref=e441]: ply
+                - generic [ref=e442]: 225M
+          - button "客厅 ply 191M" [ref=e443] [cursor=pointer]:
+            - generic [ref=e445]:
+              - generic "客厅" [ref=e446]
+              - generic [ref=e447]:
+                - generic [ref=e448]: ply
+                - generic [ref=e449]: 191M
+          - button "厨房 ply 158M" [ref=e450] [cursor=pointer]:
+            - generic [ref=e452]:
+              - generic "厨房" [ref=e453]
+              - generic [ref=e454]:
+                - generic [ref=e455]: ply
+                - generic [ref=e456]: 158M
+          - button "餐厅 ply 431M" [ref=e457] [cursor=pointer]:
+            - generic [ref=e459]:
+              - generic "餐厅" [ref=e460]
+              - generic [ref=e461]:
+                - generic [ref=e462]: ply
+                - generic [ref=e463]: 431M
+          - button "草莓 ply 337M" [ref=e464] [cursor=pointer]:
+            - generic [ref=e466]:
+              - generic "草莓" [ref=e467]
+              - generic [ref=e468]:
+                - generic [ref=e469]: ply
+                - generic [ref=e470]: 337M
+          - button "钢琴展览 ply 898M" [ref=e471] [cursor=pointer]:
+            - generic [ref=e473]:
+              - generic "钢琴展览" [ref=e474]
+              - generic [ref=e475]:
+                - generic [ref=e476]: ply
+                - generic [ref=e477]: 898M
+          - button "coffee ply 330M" [ref=e478] [cursor=pointer]:
+            - generic [ref=e480]:
+              - generic "coffee" [ref=e481]
+              - generic [ref=e482]:
+                - generic [ref=e483]: ply
+                - generic [ref=e484]: 330M
+          - button "教堂 ply 675M" [ref=e485] [cursor=pointer]:
+            - generic [ref=e487]:
+              - generic "教堂" [ref=e488]
+              - generic [ref=e489]:
+                - generic [ref=e490]: ply
+                - generic [ref=e491]: 675M
+          - button "蜜蜂 ply 1755M" [ref=e492] [cursor=pointer]:
+            - generic [ref=e494]:
+              - generic "蜜蜂" [ref=e495]
+              - generic [ref=e496]:
+                - generic [ref=e497]: ply
+                - generic [ref=e498]: 1755M
+          - button "小苍蝇 ply 217M" [ref=e499] [cursor=pointer]:
+            - generic [ref=e501]:
+              - generic "小苍蝇" [ref=e502]
+              - generic [ref=e503]:
+                - generic [ref=e504]: ply
+                - generic [ref=e505]: 217M
+          - button "小浣熊 ply 77M" [ref=e506] [cursor=pointer]:
+            - generic [ref=e508]:
+              - generic "小浣熊" [ref=e509]
+              - generic [ref=e510]:
+                - generic [ref=e511]: ply
+                - generic [ref=e512]: 77M
+          - button "狮头狗 ply 1080M" [ref=e513] [cursor=pointer]:
+            - generic [ref=e515]:
+              - generic "狮头狗" [ref=e516]
+              - generic [ref=e517]:
+                - generic [ref=e518]: ply
+                - generic [ref=e519]: 1080M
+          - button "恐龙骨架 ply 26M" [ref=e520] [cursor=pointer]:
+            - generic [ref=e522]:
+              - generic "恐龙骨架" [ref=e523]
+              - generic [ref=e524]:
+                - generic [ref=e525]: ply
+                - generic [ref=e526]: 26M
+          - button "蝴蝶苍 ply 1491M" [ref=e527] [cursor=pointer]:
+            - generic [ref=e529]:
+              - generic "蝴蝶苍" [ref=e530]
+              - generic [ref=e531]:
+                - generic [ref=e532]: ply
+                - generic [ref=e533]: 1491M
+          - button "4-models.ply ply 22M" [ref=e534] [cursor=pointer]:
+            - generic [ref=e536]:
+              - generic "4-models.ply" [ref=e537]
+              - generic [ref=e538]:
+                - generic [ref=e539]: ply
+                - generic [ref=e540]: 22M
+          - button "城堡庄园 ply 448M" [ref=e541] [cursor=pointer]:
+            - generic [ref=e543]:
+              - generic "城堡庄园" [ref=e544]
+              - generic [ref=e545]:
+                - generic [ref=e546]: ply
+                - generic [ref=e547]: 448M
+          - button "庭院花树林 ply 2705M" [ref=e548] [cursor=pointer]:
+            - generic [ref=e550]:
+              - generic "庭院花树林" [ref=e551]
+              - generic [ref=e552]:
+                - generic [ref=e553]: ply
+                - generic [ref=e554]: 2705M
+          - button "竹木林 ply 320M" [ref=e555] [cursor=pointer]:
+            - generic [ref=e557]:
+              - generic "竹木林" [ref=e558]
+              - generic [ref=e559]:
+                - generic [ref=e560]: ply
+                - generic [ref=e561]: 320M
+          - button "悟空 sog 434M" [ref=e562] [cursor=pointer]:
+            - generic [ref=e564]:
+              - generic "悟空" [ref=e565]
+              - generic [ref=e566]:
+                - generic [ref=e567]: sog
+                - generic [ref=e568]: 434M
+          - button "4 Models ply 17M" [ref=e569] [cursor=pointer]:
+            - generic [ref=e571]:
+              - generic "4 Models" [ref=e572]
+              - generic [ref=e573]:
+                - generic [ref=e574]: ply
+                - generic [ref=e575]: 17M
+          - button "Scene ply 76M" [ref=e576] [cursor=pointer]:
+            - generic [ref=e578]:
+              - generic "Scene" [ref=e579]
+              - generic [ref=e580]:
+                - generic [ref=e581]: ply
+                - generic [ref=e582]: 76M
+          - button "Hunyuan 01 glb 34M" [ref=e583] [cursor=pointer]:
+            - generic [ref=e585]:
+              - generic "Hunyuan 01" [ref=e586]
+              - generic [ref=e587]:
+                - generic [ref=e588]: glb
+                - generic [ref=e589]: 34M
+          - button "SPZ Penguin spz 2M" [ref=e590] [cursor=pointer]:
+            - generic [ref=e591]: SPZ
+            - generic [ref=e593]:
+              - generic "Penguin" [ref=e594]
+              - generic [ref=e595]:
+                - generic [ref=e596]: spz
+                - generic [ref=e597]: 2M
+          - button "SPZ Robot Head spz 1M" [ref=e598] [cursor=pointer]:
+            - generic [ref=e599]: SPZ
+            - generic [ref=e601]:
+              - generic "Robot Head" [ref=e602]
+              - generic [ref=e603]:
+                - generic [ref=e604]: spz
+                - generic [ref=e605]: 1M
+          - button "PLY Sample Dragon2 ply 53M" [ref=e606] [cursor=pointer]:
+            - generic [ref=e607]: PLY
+            - generic [ref=e609]:
+              - generic "Sample Dragon2" [ref=e610]
+              - generic [ref=e611]:
+                - generic [ref=e612]: ply
+                - generic [ref=e613]: 53M
+          - button "GLB 1 glb 76M" [ref=e614] [cursor=pointer]:
+            - generic [ref=e615]: GLB
+            - generic [ref=e617]:
+              - generic "1" [ref=e618]
+              - generic [ref=e619]:
+                - generic [ref=e620]: glb
+                - generic [ref=e621]: 76M
+          - button "SPZ Butterfly spz 4M" [ref=e622] [cursor=pointer]:
+            - generic [ref=e623]: SPZ
+            - generic [ref=e625]:
+              - generic "Butterfly" [ref=e626]
+              - generic [ref=e627]:
+                - generic [ref=e628]: spz
+                - generic [ref=e629]: 4M
+          - button "SPZ Butterfly Ai spz 2M" [ref=e630] [cursor=pointer]:
+            - generic [ref=e631]: SPZ
+            - generic [ref=e633]:
+              - generic "Butterfly Ai" [ref=e634]
+              - generic [ref=e635]:
+                - generic [ref=e636]: spz
+                - generic [ref=e637]: 2M
+          - button "SPZ Cat spz 5M" [ref=e638] [cursor=pointer]:
+            - generic [ref=e639]: SPZ
+            - generic [ref=e641]:
+              - generic "Cat" [ref=e642]
+              - generic [ref=e643]:
+                - generic [ref=e644]: spz
+                - generic [ref=e645]: 5M
+          - button "Dessert spz 4M" [ref=e646] [cursor=pointer]:
+            - generic [ref=e648]:
+              - generic "Dessert" [ref=e649]
+              - generic [ref=e650]:
+                - generic [ref=e651]: spz
+                - generic [ref=e652]: 4M
+          - button "GLB Example glb 0.0M" [ref=e653] [cursor=pointer]:
+            - generic [ref=e654]: GLB
+            - generic [ref=e656]:
+              - generic "Example" [ref=e657]
+              - generic [ref=e658]:
+                - generic [ref=e659]: glb
+                - generic [ref=e660]: 0.0M
+          - button "GLB Model glb 76M" [ref=e661] [cursor=pointer]:
+            - generic [ref=e662]: GLB
+            - generic [ref=e664]:
+              - generic "Model" [ref=e665]
+              - generic [ref=e666]:
+                - generic [ref=e667]: glb
+                - generic [ref=e668]: 76M
+          - button "Hunyuan Cloud 6c6b3457 glb 22M" [ref=e669] [cursor=pointer]:
+            - generic [ref=e671]:
+              - generic "Hunyuan Cloud 6c6b3457" [ref=e672]
+              - generic [ref=e673]:
+                - generic [ref=e674]: glb
+                - generic [ref=e675]: 22M
+          - button "Hunyuan Cloud 6c6b3457 glb 22M" [ref=e676] [cursor=pointer]:
+            - generic [ref=e678]:
+              - generic "Hunyuan Cloud 6c6b3457" [ref=e679]
+              - generic [ref=e680]:
+                - generic [ref=e681]: glb
+                - generic [ref=e682]: 22M
+          - button "GLB Hunyuan Cloud Hunyuan glb 17M" [ref=e683] [cursor=pointer]:
+            - generic [ref=e684]: GLB
+            - generic [ref=e686]:
+              - generic "Hunyuan Cloud Hunyuan" [ref=e687]
+              - generic [ref=e688]:
+                - generic [ref=e689]: glb
+                - generic [ref=e690]: 17M
+          - button ".glb glb 18M" [ref=e691] [cursor=pointer]:
+            - generic [ref=e693]:
+              - generic ".glb" [ref=e694]
+              - generic [ref=e695]:
+                - generic [ref=e696]: glb
+                - generic [ref=e697]: 18M
+          - button ".glb glb 27M" [ref=e698] [cursor=pointer]:
+            - generic [ref=e700]:
+              - generic ".glb" [ref=e701]
+              - generic [ref=e702]:
+                - generic [ref=e703]: glb
+                - generic [ref=e704]: 27M
+          - button ".glb glb 11M" [ref=e705] [cursor=pointer]:
+            - generic [ref=e707]:
+              - generic ".glb" [ref=e708]
+              - generic [ref=e709]:
+                - generic [ref=e710]: glb
+                - generic [ref=e711]: 11M
+          - button "Furry Logo Pedestal spz 8M" [ref=e712] [cursor=pointer]:
+            - generic [ref=e714]:
+              - generic "Furry Logo Pedestal" [ref=e715]
+              - generic [ref=e716]:
+                - generic [ref=e717]: spz
+                - generic [ref=e718]: 8M
+          - button "SPZ Penguin spz 2M" [ref=e719] [cursor=pointer]:
+            - generic [ref=e720]: SPZ
+            - generic [ref=e722]:
+              - generic "Penguin" [ref=e723]
+              - generic [ref=e724]:
+                - generic [ref=e725]: spz
+                - generic [ref=e726]: 2M
+          - button "Robot Head spz 1M" [ref=e727] [cursor=pointer]:
+            - generic [ref=e729]:
+              - generic "Robot Head" [ref=e730]
+              - generic [ref=e731]:
+                - generic [ref=e732]: spz
+                - generic [ref=e733]: 1M
+          - button "Woobles spz 11M" [ref=e734] [cursor=pointer]:
+            - generic [ref=e736]:
+              - generic "Woobles" [ref=e737]
+              - generic [ref=e738]:
+                - generic [ref=e739]: spz
+                - generic [ref=e740]: 11M
+          - button "SPZ Distant Igloo spz 5M" [ref=e741] [cursor=pointer]:
+            - generic [ref=e742]: SPZ
+            - generic [ref=e744]:
+              - generic "Distant Igloo" [ref=e745]
+              - generic [ref=e746]:
+                - generic [ref=e747]: spz
+                - generic [ref=e748]: 5M
+          - button "Fireplace spz 4M" [ref=e749] [cursor=pointer]:
+            - generic [ref=e751]:
+              - generic "Fireplace" [ref=e752]
+              - generic [ref=e753]:
+                - generic [ref=e754]: spz
+                - generic [ref=e755]: 4M
+          - button "SPZ Forge spz 6M" [ref=e756] [cursor=pointer]:
+            - generic [ref=e757]: SPZ
+            - generic [ref=e759]:
+              - generic "Forge" [ref=e760]
+              - generic [ref=e761]:
+                - generic [ref=e762]: spz
+                - generic [ref=e763]: 6M
+          - button "Snow Street spz 9M" [ref=e764] [cursor=pointer]:
+            - generic [ref=e766]:
+              - generic "Snow Street" [ref=e767]
+              - generic [ref=e768]:
+                - generic [ref=e769]: spz
+                - generic [ref=e770]: 9M
+          - button "Valley spz 6M" [ref=e771] [cursor=pointer]:
+            - generic [ref=e773]:
+              - generic "Valley" [ref=e774]
+              - generic [ref=e775]:
+                - generic [ref=e776]: spz
+                - generic [ref=e777]: 6M
+          - button "混元海马 glb 33M" [ref=e778] [cursor=pointer]:
+            - generic [ref=e780]:
+              - generic "混元海马" [ref=e781]
+              - generic [ref=e782]:
+                - generic [ref=e783]: glb
+                - generic [ref=e784]: 33M
+          - button "GLTF 厨具模型 gltf 14M" [ref=e785] [cursor=pointer]:
+            - generic [ref=e786]: GLTF
+            - generic [ref=e788]:
+              - generic "厨具模型" [ref=e789]
+              - generic [ref=e790]:
+                - generic [ref=e791]: gltf
+                - generic [ref=e792]: 14M
+          - button "厨具2 glb 8M" [ref=e793] [cursor=pointer]:
+            - generic [ref=e795]:
+              - generic "厨具2" [ref=e796]
+              - generic [ref=e797]:
+                - generic [ref=e798]: glb
+                - generic [ref=e799]: 8M
+          - button "GLTF 古塔模型 gltf 14M" [ref=e800] [cursor=pointer]:
+            - generic [ref=e801]: GLTF
+            - generic [ref=e803]:
+              - generic "古塔模型" [ref=e804]
+              - generic [ref=e805]:
+                - generic [ref=e806]: gltf
+                - generic [ref=e807]: 14M
+          - button "塔2 glb 8M" [ref=e808] [cursor=pointer]:
+            - generic [ref=e810]:
+              - generic "塔2" [ref=e811]
+              - generic [ref=e812]:
+                - generic [ref=e813]: glb
+                - generic [ref=e814]: 8M
+          - button "塔3 glb 8M" [ref=e815] [cursor=pointer]:
+            - generic [ref=e817]:
+              - generic "塔3" [ref=e818]
+              - generic [ref=e819]:
+                - generic [ref=e820]: glb
+                - generic [ref=e821]: 8M
+          - button "石屋模型 glb 7M" [ref=e822] [cursor=pointer]:
+            - generic [ref=e824]:
+              - generic "石屋模型" [ref=e825]
+              - generic [ref=e826]:
+                - generic [ref=e827]: glb
+                - generic [ref=e828]: 7M
+          - button "羊兽2 glb 6M" [ref=e829] [cursor=pointer]:
+            - generic [ref=e831]:
+              - generic "羊兽2" [ref=e832]
+              - generic [ref=e833]:
+                - generic [ref=e834]: glb
+                - generic [ref=e835]: 6M
+          - button "龙头 模型 glb 9M" [ref=e836] [cursor=pointer]:
+            - generic [ref=e838]:
+              - generic "龙头 模型" [ref=e839]
+              - generic [ref=e840]:
+                - generic [ref=e841]: glb
+                - generic [ref=e842]: 9M
+          - button "GLB 龙头2 glb 7M" [ref=e843] [cursor=pointer]:
+            - generic [ref=e844]: GLB
+            - generic [ref=e846]:
+              - generic "龙头2" [ref=e847]
+              - generic [ref=e848]:
+                - generic [ref=e849]: glb
+                - generic [ref=e850]: 7M
+          - button "GLB 正业模型LOGO glb 8M" [ref=e851] [cursor=pointer]:
+            - generic [ref=e852]: GLB
+            - generic [ref=e854]:
+              - generic "正业模型LOGO" [ref=e855]
+              - generic [ref=e856]:
+                - generic [ref=e857]: glb
+                - generic [ref=e858]: 8M
+          - button "GLB 混元胶印机 glb 31M" [ref=e859] [cursor=pointer]:
+            - generic [ref=e860]: GLB
+            - generic [ref=e862]:
+              - generic "混元胶印机" [ref=e863]
+              - generic [ref=e864]:
+                - generic [ref=e865]: glb
+                - generic [ref=e866]: 31M
+          - button "GLB 混元车间全景 glb 34M" [ref=e867] [cursor=pointer]:
+            - generic [ref=e868]: GLB
+            - generic [ref=e870]:
+              - generic "混元车间全景" [ref=e871]
+              - generic [ref=e872]:
+                - generic [ref=e873]: glb
+                - generic [ref=e874]: 34M
+          - button "GLB 胶印机2 glb 32M" [ref=e875] [cursor=pointer]:
+            - generic [ref=e876]: GLB
+            - generic [ref=e878]:
+              - generic "胶印机2" [ref=e879]
+              - generic [ref=e880]:
+                - generic [ref=e881]: glb
+                - generic [ref=e882]: 32M
+          - button "胶印机3 glb 34M" [ref=e883] [cursor=pointer]:
+            - generic [ref=e885]:
+              - generic "胶印机3" [ref=e886]
+              - generic [ref=e887]:
+                - generic [ref=e888]: glb
+                - generic [ref=e889]: 34M
+          - button "Branzino Amarin spz 7M" [ref=e890] [cursor=pointer]:
+            - generic [ref=e892]:
+              - generic "Branzino Amarin" [ref=e893]
+              - generic [ref=e894]:
+                - generic [ref=e895]: spz
+                - generic [ref=e896]: 7M
+          - button "Burger From Amboy spz 1M" [ref=e897] [cursor=pointer]:
+            - generic [ref=e899]:
+              - generic "Burger From Amboy" [ref=e900]
+              - generic [ref=e901]:
+                - generic [ref=e902]: spz
+                - generic [ref=e903]: 1M
+          - button "Clams And Caviar By Ikoyi spz 2M" [ref=e904] [cursor=pointer]:
+            - generic [ref=e906]:
+              - generic "Clams And Caviar By Ikoyi" [ref=e907]
+              - generic [ref=e908]:
+                - generic [ref=e909]: spz
+                - generic [ref=e910]: 2M
+          - button "Coral Caviar spz 9M" [ref=e911] [cursor=pointer]:
+            - generic [ref=e913]:
+              - generic "Coral Caviar" [ref=e914]
+              - generic [ref=e915]:
+                - generic [ref=e916]: spz
+                - generic [ref=e917]: 9M
+          - button "SPZ Dessert 3DGS spz 4M" [ref=e918] [cursor=pointer]:
+            - generic [ref=e919]: SPZ
+            - generic [ref=e921]:
+              - generic "Dessert 3DGS" [ref=e922]
+              - generic [ref=e923]:
+                - generic [ref=e924]: spz
+                - generic [ref=e925]: 4M
+          - button "SPZ Double Double From Innout spz 2M" [ref=e926] [cursor=pointer]:
+            - generic [ref=e927]: SPZ
+            - generic [ref=e929]:
+              - generic "Double Double From Innout" [ref=e930]
+              - generic [ref=e931]:
+                - generic [ref=e932]: spz
+                - generic [ref=e933]: 2M
+          - button "SPZ Gyro spz 3M" [ref=e934] [cursor=pointer]:
+            - generic [ref=e935]: SPZ
+            - generic [ref=e937]:
+              - generic "Gyro" [ref=e938]
+              - generic [ref=e939]:
+                - generic [ref=e940]: spz
+                - generic [ref=e941]: 3M
+          - button "SPZ Iberico Sandwich By Reserve spz 1M" [ref=e942] [cursor=pointer]:
+            - generic [ref=e943]: SPZ
+            - generic [ref=e945]:
+              - generic "Iberico Sandwich By Reserve" [ref=e946]
+              - generic [ref=e947]:
+                - generic [ref=e948]: spz
+                - generic [ref=e949]: 1M
+          - button "SPZ Pad Thai spz 1M" [ref=e950] [cursor=pointer]:
+            - generic [ref=e951]: SPZ
+            - generic [ref=e953]:
+              - generic "Pad Thai" [ref=e954]
+              - generic [ref=e955]:
+                - generic [ref=e956]: spz
+                - generic [ref=e957]: 1M
+          - button "Primerib Tamos spz 9M" [ref=e958] [cursor=pointer]:
+            - generic [ref=e960]:
+              - generic "Primerib Tamos" [ref=e961]
+              - generic [ref=e962]:
+                - generic [ref=e963]: spz
+                - generic [ref=e964]: 9M
+          - button "SPZ Steaksandwich Mels spz 12M" [ref=e965] [cursor=pointer]:
+            - generic [ref=e966]: SPZ
+            - generic [ref=e968]:
+              - generic "Steaksandwich Mels" [ref=e969]
+              - generic [ref=e970]:
+                - generic [ref=e971]: spz
+                - generic [ref=e972]: 12M
+          - button "Tomahawk Niku spz 7M" [ref=e973] [cursor=pointer]:
+            - generic [ref=e975]:
+              - generic "Tomahawk Niku" [ref=e976]
+              - generic [ref=e977]:
+                - generic [ref=e978]: spz
+                - generic [ref=e979]: 7M

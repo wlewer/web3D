@@ -1,0 +1,120 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/HBuilderProjects/web3D/src/web-frontend[39m
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m扩展名白名单仍拦截脏 URL（如 .zip / .txt），无扩展名放行
+[22m[39m[scene-composer] 模型「脏数据」不可渲染(url=.zip, format=ply)，跳过
+
+[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m★ 白名单必须与 format.ts 单一真源一致：rad / ksplat 放行（旧实现自建白名单漏了这两个）
+[22m[39m[scene-composer] 模型「fbx模型」不可渲染(url=.fbx, format=fbx)，跳过
+
+[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m无扩展名 URL 退回看库声明格式：format 不可渲染则剔除
+[22m[39m[scene-composer] 模型「无扩展+不可渲染」不可渲染(url=.(无), format=fbx)，跳过
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 新增并选中标注
+[22m[39m[action] 2026-09-25 22:28:53.466 [action:business] annotation:place { pos: [ [33m1[39m, [33m2[39m, [33m3[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · updateAnnotationUndo[2m > [22m[2m属性修改可被 Ctrl+Z 回退（B4 核心诉求）
+[22m[39m[action] 2026-09-25 22:28:53.455 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mdeleteAnnotation 删除标注
+[22m[39m[action] 2026-09-25 22:28:53.489 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · selectAll（Ctrl+A）[2m > [22m[2m全选后 selectedIds 覆盖全部标注
+[22m[39m[action] 2026-09-25 22:28:53.461 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.488 [action:business] annotation:place { pos: [ [33m1[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.490 [action:business] annotation:place { pos: [ [33m2[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mundo 恢复被删标注
+[22m[39m[action] 2026-09-25 22:28:53.492 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · updateAnnotationUndo[2m > [22m[2m★ 时间窗内连续修改同字段只压一条 undo（避免每敲一个字符一条）
+[22m[39m[action] 2026-09-25 22:28:53.496 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.496 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mpin 默认值：类型/标题/序号/schema 默认 size 生效
+[22m[39m[action] 2026-09-25 22:28:53.499 [action:business] annotation:place { pos: [ [33m1[39m, [33m2[39m, [33m3[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m无 viewer 时安全降级并返回 false（不移动、不报错）
+[22m[39m[action] 2026-09-25 22:28:53.503 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 走 schema.onCreate：measure 自动算距离（3-4-5）
+[22m[39m[action] 2026-09-25 22:28:53.503 [action:business] annotation:place { pos: [ [33m1.5[39m, [33m2[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'measure'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m无选中时返回 false
+[22m[39m[action] 2026-09-25 22:28:53.507 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m★ 沿屏幕平面平移：右移 → x 增大，y/z 不变（相机为单位矩阵）
+[22m[39m[action] 2026-09-25 22:28:53.511 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 走 schema.onCreate：rect 生成 4 角 corners
+[22m[39m[action] 2026-09-25 22:28:53.507 [action:business] annotation:place { pos: [ [33m1[39m, [33m0.5[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'rect'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · updateAnnotationUndo[2m > [22m[2m★ 超过时间窗（700ms）的修改各自成条
+[22m[39m[action] 2026-09-25 22:28:53.504 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.504 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 走 schema.onCreate：text 补富文本与背景
+[22m[39m[action] 2026-09-25 22:28:53.514 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'text'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m★ 锁定标注不参与微移（与拖拽口径一致）
+[22m[39m[action] 2026-09-25 22:28:53.517 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2m工具默认值(toolDefaults) 覆盖 schema 默认值
+[22m[39m[action] 2026-09-25 22:28:53.518 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · updateAnnotationUndo[2m > [22m[2m★ 不同字段的修改各自成条（合并键含字段名）
+[22m[39m[action] 2026-09-25 22:28:53.515 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.515 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m★ rect 的 corners 与 position 同步平移（否则"点动了框没动"）
+[22m[39m[action] 2026-09-25 22:28:53.521 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · updateAnnotationUndo[2m > [22m[2m★ 不同标注的修改各自成条（合并键含标注 id）
+[22m[39m[action] 2026-09-25 22:28:53.522 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.522 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m★ measure/shape 的 points 同步平移
+[22m[39m[action] 2026-09-25 22:28:53.525 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · batchUpdateAnnotations[2m > [22m[2m★ 多选批量只压一条 undo，一次撤销全部回退
+[22m[39m[action] 2026-09-25 22:28:53.533 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.534 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m只移动选中的标注，不误伤其它
+[22m[39m[action] 2026-09-25 22:28:53.531 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · batchUpdateAnnotations[2m > [22m[2m空 id 列表不压栈、不抛异常
+[22m[39m[action] 2026-09-25 22:28:53.537 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.538 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore · nudgeSelected（方向键微移）[2m > [22m[2m只移动选中的标注，不误伤其它
+[22m[39m[action] 2026-09-25 22:28:53.533 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.534 [action:business] annotation:place { pos: [ [33m1[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.535 [action:business] annotation:place { pos: [ [33m2[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · batchUpdateAnnotations[2m > [22m[2m只改选中项，不误伤其它标注
+[22m[39m[action] 2026-09-25 22:28:53.543 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-25 22:28:53.543 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · 拖拽路径不污染撤销栈[2m > [22m[2m★ 普通 updateAnnotation（拖拽逐帧调用）不入 undo 栈
+[22m[39m[action] 2026-09-25 22:28:53.548 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore · 拖拽路径不污染撤销栈[2m > [22m[2m几何平移（corners/points）写入后数据正确（B2/B3 数据层契约）
+[22m[39m[action] 2026-09-25 22:28:53.565 [action:business] annotation:place { pos: [ [33m1[39m, [33m0.5[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/__tests__/viewerParamsRoundTrip.test.ts[2m > [22m[2mviewer26 引擎参数全链路往返[2m > [22m[2m操控参数从 ViewerParams 经 URL 解析后原值还原
+[22m[39m[Axios] baseURL: /api/v1 (from: default )
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[90mstdout[2m | src/__tests__/App.test.tsx[2m > [22m[2mApp Component[2m > [22m[2mshould be importable without errors
+[22m[39m[Axios] baseURL: /api/v1 (from: default )
+
+[90mstderr[2m | src/__tests__/App.test.tsx[2m > [22m[2mApp Component[2m > [22m[2mshould be importable without errors
+[22m[39mWARNING: Multiple instances of Three.js being imported.
+
+[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m[33m[39m[32m·[39m
+
+[2m Test Files [22m [1m[32m46 passed[39m[22m[90m (46)[39m
+[2m      Tests [22m [1m[32m437 passed[39m[22m[90m (437)[39m
+[2m   Start at [22m 22:28:22
+[2m   Duration [22m 122.25s[2m (transform 42.02s, setup 0ms, collect 148.32s, tests 142.12s, environment 172.28s, prepare 51.78s)[22m
+

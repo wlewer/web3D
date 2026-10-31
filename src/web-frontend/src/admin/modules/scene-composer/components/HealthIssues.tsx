@@ -13,7 +13,7 @@
  * @date 2026-09-13
  */
 import { Alert, Button, Empty, Tag } from 'antd';
-import { EditOutlined } from '@ant-design/icons';
+import { AimOutlined, EditOutlined } from '@ant-design/icons';
 import type { HealthIssue } from '../types';
 
 /** 修复去向：真实高度在「实例属性→真实尺寸」，其余内容都在「运营信息」页签 */
@@ -34,10 +34,13 @@ interface Props {
   aliasOf: (instanceId: string) => string;
   /** 点击「去填写」：选中该商品并切到对应页签 */
   onFix?: (instanceId: string, target: FixTarget) => void;
+  /** 点击「定位面板」：选中面板并平滑聚焦（面板错误没有 instanceId） */
+  onLocatePanel?: (panelId: string) => void;
 }
 
-export function HealthIssues({ issues, aliasOf, onFix }: Props) {
+export function HealthIssues({ issues, aliasOf, onFix, onLocatePanel }: Props) {
   const errors = issues.filter((it) => it.level === 'error');
+  const blockingErrors = errors.filter((it) => it.publishBlocking);
   const warns = issues.filter((it) => it.level !== 'error');
 
   // 按商品聚合内容缺口
@@ -51,33 +54,48 @@ export function HealthIssues({ issues, aliasOf, onFix }: Props) {
 
   return (
     <>
-      {errors.length === 0 ? (
-        <Alert type="success" showIcon message="阻断项检查通过，可发布到前台" />
-      ) : (
-        errors.map((it, i) => (
-          <Alert
-            key={i}
-            type="error"
-            showIcon
-            message={
-              <span className="sc-health__row">
-                <span>{it.message}</span>
-                {onFix && it.instanceId && (
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<EditOutlined />}
-                    onClick={() => onFix(it.instanceId!, fixTargetOf(it))}
-                  >
-                    去修复
-                  </Button>
-                )}
-              </span>
-            }
-            style={{ marginBottom: 8 }}
-          />
-        ))
+      {blockingErrors.length === 0 && (
+        <Alert
+          type={errors.length ? 'warning' : 'success'}
+          showIcon
+          message={errors.length ? '阻断项检查通过，可发布；以下风险建议先处理' : '阻断项检查通过，可发布到前台'}
+        />
       )}
+      {errors.map((it, i) => (
+        <Alert
+          key={i}
+          // 只有服务端同口径阻断才是红色 error；前端独有风险用橙 warning，
+          // 与发布弹窗“仍要发布”及状态胶囊“风险”保持同一种语义。
+          type={it.publishBlocking ? 'error' : 'warning'}
+          showIcon
+          message={
+            <span className="sc-health__row">
+              <span>{it.message}</span>
+              {onFix && it.instanceId && (
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => onFix(it.instanceId!, fixTargetOf(it))}
+                >
+                  去修复
+                </Button>
+              )}
+              {!it.instanceId && it.panelId && onLocatePanel && (
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<AimOutlined />}
+                  onClick={() => onLocatePanel(it.panelId!)}
+                >
+                  定位面板
+                </Button>
+              )}
+            </span>
+          }
+          style={{ marginBottom: 8 }}
+        />
+      ))}
 
       {warns.length > 0 && (
         <div className="sc-health">

@@ -51,7 +51,8 @@ vi.mock('../api', () => ({
 /** 构造会话依赖（记录 hydrate 调用） */
 function makeDeps(sceneId: string | null = null) {
   const hydrate = vi.fn();
-  const flush = vi.fn(async () => {});
+  // ★ S2-1：flush 契约升级为返回落地结果（默认按"已落库"成功）
+  const flush = vi.fn(async () => ({ ok: true, state: 'saved' as const, message: null }));
   const deps: SceneSessionDeps = {
     sceneId,
     hydrate,
@@ -136,6 +137,7 @@ describe('useSceneSession · 画板切换（§14.3/§14.4）', () => {
     const { deps, hydrate, flush } = makeDeps();
     flush.mockImplementation(async () => {
       order.push('flush');
+      return { ok: true, state: 'saved' as const, message: null };
     });
 
     const { result } = renderHook(() => useSceneSession(deps));

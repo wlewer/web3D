@@ -17,6 +17,8 @@ import {
   type SilCacheEntry,
 } from '../silhouetteCache';
 import { StructureIndex, VoxelSet } from './structureIndex';
+// ★ S2-2：SOG ZIP 解包移入 Web Worker（29MB 包实测主线程阻塞 110.5s）；worker 不可用自动回落主线程
+import { unzipSogZip } from './sogUnzip';
 import { computeDenseBBox, denseBBoxWork } from './denseBBox';
 // ★ 2026-10-01 可插拔特效（方案 docs/04-开发文档/L1-L4可插拔特效架构设计方案-v1.0.md）：
 //   填充序不再写死，改由**策略表**提供（默认 stripe = demo 口径）。
@@ -680,6 +682,15 @@ export class SogSkeleton implements SkeletonLike {
 
   /** 单点纳入显示（seen 去重 + 增量 bbox） */
   private admit(i: number): void {
+    // ★★ 槽位下标必须夹在 [0,_count)（2026-10-28 抓栈定位）：buildBitReversePerm 的长度是
+    //   2^⌈log2(skCount)⌉，溢出槽位填 -1；渐进拼接档 `revealIndices(perm.subarray(0,end))`
+    //   直接把它们喂进来（填充期的 advanceBitRevReveal 有 k>=0 卫兵，这条没有）。
+    //   `seen` 是 Uint8Array ⇒ seen[-1] 恒 undefined、写回也丢 ⇒ 去重完全失效：每个 -1 每轮
+    //   都再 admit 一次，`revealed` 无上限虚增越过 skCount，且 idxArr 里落下 0xFFFFFFFF。
+    //   后果三连：① 索引缓冲上传越界（WebGL: bufferSubData srcOffset+length too large，
+    //   实测 45 次/加载）② aPtSize 脏区上界被 0xFFFFFFFF 撑成 2^32 长度上传 ③ 这些下标
+    //   越界取顶点 ⇒ 全部画在原点（即历史「补显的点堆成一小坨」现象）。
+    if (i < 0 || i >= this._count) return;
     if (this.seen[i]) return;
     this.seen[i] = 1;
     const x = this.positions[i * 3];
@@ -1204,8 +1215,10 @@ export async function loadSogsFullSplat(
     const zipBytes = concatU8All(chunks);
     reportPct(89);
     stage(`ZIP 下载完成 ${Math.round(zipBytes.length / 1048576)}MB，开始解包…`);
-    const { unzipSync } = await import('fflate');
-    const unzipped = unzipSync(zipBytes);
+    // ★ S2-2：解包移入 Web Worker——fflate unzipSync 对 29MB 包实测主线程阻塞 110.5s
+    //   （进度条冻结、画布输入卡死）。worker 路径 zip 字节/解包产物全部 transfer 零拷贝；
+    //   worker 不可用（CSP/file://）或崩溃时自动回落主线程 unzipSync（与旧实现逐字节等价）。
+    const unzipped = await unzipSogZip(zipBytes, opts.signal);
     files = {};
     meta = null;
     for (const [name, data] of Object.entries(unzipped)) {

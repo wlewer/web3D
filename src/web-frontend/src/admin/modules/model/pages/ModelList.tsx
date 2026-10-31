@@ -10,7 +10,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback, Fragment } from 'react';
-import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge,  } from 'antd';
+import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown,  } from 'antd';
 import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
@@ -30,9 +30,17 @@ import {
   AimOutlined,
   EyeOutlined,
   PartitionOutlined,
+  LoadingOutlined,
+  ClockCircleOutlined,
+  DeploymentUnitOutlined,
+  ExperimentOutlined,
+  InfoCircleOutlined,
+  CheckOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
+import { debugPush } from '../../../core/utils/debugLog';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
 
 const { Option } = Select;
@@ -41,6 +49,19 @@ const { Option } = Select;
 
 /** 防抖延迟（ms） */
 const SEARCH_DEBOUNCE_MS = 400;
+
+/** 前端列 key → 后端排序字段（snake_case）
+ * ★ 2026-10-15 排序修复：初始状态、fetchData、handleSortChange 三处共用同一映射，
+ *   避免初始默认 'createdAt' 直发后端（后端白名单只认 created_at）→ 被静默回退默认序 */
+const SORT_FIELD_MAP: Record<string, string> = {
+  name: 'name',
+  category: 'category',
+  status: 'status',
+  fileSize: 'file_size',
+  hasStreaming: 'has_streaming',
+  polygonCount: 'polygon_count',
+  createdAt: 'created_at',
+};
 
 /** 状态映射 */
 const statusMap: Record<ModelStatus, { color: string; text: string }> = {
@@ -93,6 +114,102 @@ const formatColors: Record<string, string> = {
   stl: '#ff4d4f',
   sog: '#2db7f5',
 };
+
+/** 高斯族格式（3DGS / .sog / PLY 等）：原生 Y-down，引擎无 modelTransform 时默认套 Z 轴 180° 转正才正立 */
+const GAUSSIAN_FORMATS = new Set(['sog', 'ply', 'splat', 'spz', 'ksplat', 'rad', 'lod-sog', 'streaming']);
+const isGaussianFamily = (fmt: unknown): boolean =>
+  GAUSSIAN_FORMATS.has(((fmt as string) || '').toLowerCase());
+
+/** 解析模型来源生成器（如 "splat-transform v3.0.0"）：
+ *  ★ 根因（2026-10-27）：splat-transform 生成的外部帧（知天下等）比原生帧多一个 X 轴翻转，
+ *    引擎默认 [0,0,π] 套上去会上下颠倒+左右镜像，需基线 [180,0,180] 才正立。
+ *  ★ 后端 unpack/import 不强制把 asset 块写进 metadata_json，故优先读 metadata_json.asset.generator，
+ *    缺失时回退到从流式 meta.json（streamUrl / modelUrl 的 .json）抓取，确保「新开启变换」能自动扶正。 */
+/** 编辑弹窗「外部来源元信息」：generator（来源生成器，标注外部帧）+ 原始包围盒（供人工判断朝向） */
+interface ExternalSourceMeta {
+  generator: string;
+  bbox: { min: number[]; max: number[] } | null;
+}
+
+/** 抓取模型外部元信息（2026-10-28 重构，原 resolveModelGenerator）：
+ *  ① generator：metadata_json.asset.generator → 流式清单 asset.generator（lod-meta.json 无
+ *     asset 块时兜底同目录 meta.json）。
+ *  ② bbox（原始 xyz 包围盒，供人工判断是否上下颠倒）：
+ *     - 标准 meta.json：means.mins/maxs（真 SOG 有 means.files 时做 log 域展开，口径与
+ *       引擎 GSplatSogData calcAabb / StreamModelCard.computeFrameCamera 一致）；
+ *     - lod-meta.json：tree.bound.min/max（世界坐标，不展开）。
+ *  ★ 2026-10-28 用户决策（「有些正常的都被翻转了」）：**不再自动叠加 X 180°**——知天下等
+ *    外部帧朝向不统一，自动扶正会误翻正立模型。改为：把原始 xyz 包围盒展示给管理员，
+ *    预览若上下颠倒，用快捷「X+180°(上下颠倒)」手动扶正。 */
+async function resolveExternalMeta(fullModel: any): Promise<ExternalSourceMeta> {
+  const fetchJson = async (url: string): Promise<any | null> => {
+    try {
+      const abs = url.startsWith('http')
+        ? url
+        : `${window.location.origin}${url.startsWith('/') ? '' : '/'}${url}`;
+      const res = await fetch(abs);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
+  /** bbox 解析（与 StreamModelCard 同口径）：meta.json means / lod-meta tree.bound */
+  const parseBbox = (j: any): ExternalSourceMeta['bbox'] => {
+    try {
+      if (j?.means?.mins && j?.means?.maxs) {
+        // ★ 仅真 SOG bundle（means.files 量化分片清单）做 log 域展开；普通流式 meta 的
+        //   means.mins/maxs 本就是世界坐标，展开会错误膨胀（见 StreamModelCard 2026-10-18 注）
+        const isLogDomain = Array.isArray(j.means.files);
+        const expand = (w: number) => Math.sign(w) * (Math.exp(Math.abs(w)) - 1);
+        const cvt = isLogDomain ? (a: number[]) => a.map(expand) : (a: number[]) => a.slice();
+        return { min: cvt(j.means.mins), max: cvt(j.means.maxs) };
+      }
+      if (j?.tree?.bound?.min && j?.tree?.bound?.max) {
+        return { min: j.tree.bound.min.slice(), max: j.tree.bound.max.slice() };
+      }
+    } catch {
+      /* 静默 */
+    }
+    return null;
+  };
+  try {
+    const md = fullModel?.metadataJson || fullModel?.metadata_json;
+    const fromGen = md?.asset?.generator;
+    const generator = typeof fromGen === 'string' ? fromGen : '';
+    const base: string | undefined =
+      fullModel?.streamUrl || fullModel?.stream_url || fullModel?.modelUrl || fullModel?.model_url;
+    if (base) {
+      let j: any = null;
+      if (/\.json$/i.test(base)) {
+        j = await fetchJson(base);
+        // lod-meta.json 可能缺 generator（无 asset 块）或缺 bbox → 合并同目录 meta.json 补全
+        if (
+          j &&
+          /\/lod-meta\.json$/i.test(base) &&
+          (!j?.asset?.generator || (!j?.means?.mins && !j?.tree?.bound))
+        ) {
+          const sib = await fetchJson(base.replace(/\/lod-meta\.json$/i, '/meta.json'));
+          if (sib) j = { ...j, ...sib, asset: j.asset || sib.asset };
+        }
+      } else {
+        // .sog 单文件：试同目录约定清单 meta.json（404 静默，不影响编辑）
+        j = await fetchJson(base.replace(/[^/]+$/, 'meta.json'));
+      }
+      if (j) {
+        return {
+          generator:
+            generator || (typeof j?.asset?.generator === 'string' ? j.asset.generator : ''),
+          bbox: parseBbox(j),
+        };
+      }
+    }
+    return { generator, bbox: null };
+  } catch {
+    /* 静默：拿不到外部信息不影响编辑 */
+  }
+  return { generator: '', bbox: null };
+}
 
 /** 模型类型「单一」徽标（2026-10-10 重构：合并格式与流式子类型，杜绝双标签 / STREAMING 字面量混乱）
  *
@@ -219,6 +336,506 @@ const FormatPlaceholder: React.FC<{ format: string; fileSize: number }> = ({ for
   );
 };
 
+// ==================== 碰撞体生成参数（全部可自由设置；服务端只做"跑不坏"的安全夹紧）====================
+export interface CollisionOpts {
+  voxel_size: number;      // 0.01~0.5 m：体素边长（越小越精细/越慢/文件越大）
+  voxel_opacity: number;   // 0.01~0.99：判实心的不透明度阈值（越小越"实"，越容易堵路）
+  carve_h: number;         // ≥1.7 m：胶囊高（运行时 1.5 + 悬空 0.2）
+  carve_r: number;         // ≥0.2 m：胶囊半径（运行时半径）
+  fill_size: number;       // 0.2~20 m：补全膨胀距离
+  fill_mode: 'auto' | 'room' | 'outdoor' | 'none';
+  /** 场景类型（对齐官方 Studio 的 Indoor / Outdoor / Object）；auto = 服务端自动判定 */
+  scene_type: 'auto' | 'indoor' | 'outdoor' | 'object';
+  auto_voxel: boolean;     // 超大场景按体素预算自动放宽体素边长
+  max_voxels: number;      // 体素预算（百万）：超过就自动放大体素边长
+  decimate_target: number; // 0=自动按源格式决定；>0 强制先降采样到该点数
+  filter_box: boolean;     // 按模型包围盒裁掉离群点（防碰撞体被天空噪点撑爆 ⇒ 走不动）
+  filter_box_margin: number; // 裁剪边距（米）
+  filter_cluster: boolean; // 官方第一步：按 seed 只保留连通簇（去掉远离主体的 floaters）
+}
+const DEFAULT_COLLISION_OPTS: CollisionOpts = {
+  // 默认与后端 DEFAULT_OPTS 一致（carve_h 1.7 = 1.5 胶囊 + 0.2 悬空；预算是 2400 万，与行走自检上限对齐）
+  voxel_size: 0.05, voxel_opacity: 0.1, carve_h: 1.7, carve_r: 0.2, fill_size: 1.6,
+  fill_mode: 'auto', scene_type: 'auto',
+  auto_voxel: true, max_voxels: 24, decimate_target: 0,
+  filter_box: true, filter_box_margin: 1.0, filter_cluster: true,
+};
+// ★ 参数记忆：改过一次就记住（避免每次重新填）；读不到/损坏则回默认。
+const COLLISION_OPTS_KEY = 'admin_collision_opts_v2';
+function loadCollisionOpts(): CollisionOpts {
+  try {
+    const raw = localStorage.getItem(COLLISION_OPTS_KEY);
+    if (!raw) return { ...DEFAULT_COLLISION_OPTS };
+    const parsed = JSON.parse(raw);
+    const merged: CollisionOpts = { ...DEFAULT_COLLISION_OPTS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+    // ★ 兜底清洗：老版本存过的值可能是空/非法（否则下拉框会显示空白）
+    if (!['auto', 'room', 'outdoor', 'none'].includes(String(merged.fill_mode))) merged.fill_mode = 'auto';
+    if (!['auto', 'indoor', 'outdoor', 'object'].includes(String(merged.scene_type))) merged.scene_type = 'auto';
+    if (!Number.isFinite(Number(merged.max_voxels)) || Number(merged.max_voxels) <= 0) merged.max_voxels = 24;
+    return merged;
+  } catch {
+    return { ...DEFAULT_COLLISION_OPTS };
+  }
+}
+
+// ★ 界面参数 → 接口参数：max_voxels 在界面里用"百万"便于填写，下发时换算成绝对数量
+function optsForApi(o: CollisionOpts): Record<string, unknown> {
+  return {
+    ...o,
+    max_voxels: Math.round(Number(o.max_voxels || 12) * 1_000_000),
+  };
+}
+
+const CollisionOptsForm: React.FC<{
+  value: CollisionOpts;
+  onChange: (v: CollisionOpts) => void;
+}> = ({ value, onChange }) => (
+  <>
+    <Row gutter={8} style={{ marginBottom: 6 }}>
+      <Col span={6}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>体素边长 (m)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={0.01} max={0.5} step={0.01}
+          value={value.voxel_size}
+          onChange={(v) => onChange({ ...value, voxel_size: v ?? 0.05 })}
+        />
+      </Col>
+      <Col span={6}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>实体阈值（不透明度）</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={0.01} max={0.99} step={0.01}
+          value={value.voxel_opacity}
+          onChange={(v) => onChange({ ...value, voxel_opacity: v ?? 0.1 })}
+        />
+      </Col>
+      <Col span={6}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>胶囊高 (m)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={1.7} max={6} step={0.1}
+          value={value.carve_h}
+          onChange={(v) => onChange({ ...value, carve_h: v ?? 1.7 })}
+        />
+      </Col>
+      <Col span={6}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>胶囊半径 (m)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={0.2} max={3} step={0.05}
+          value={value.carve_r}
+          onChange={(v) => onChange({ ...value, carve_r: v ?? 0.2 })}
+        />
+      </Col>
+    </Row>
+    <Row gutter={8} align="bottom">
+      <Col span={8}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>补全距离 (m)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={0.2} max={20} step={0.1}
+          value={value.fill_size}
+          onChange={(v) => onChange({ ...value, fill_size: v ?? 1.6 })}
+        />
+      </Col>
+      <Col span={8}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>场景类型</div>
+        <Select
+          size="small" style={{ width: '100%' }}
+          value={value.scene_type || 'auto'}
+          onChange={(v) => onChange({ ...value, scene_type: v })}
+        >
+          <Option value="auto">自动判定（推荐）</Option>
+          <Option value="indoor">室内 Indoor（补外墙封壳）</Option>
+          <Option value="outdoor">户外 Outdoor（补地面）</Option>
+          <Option value="object">单体 Object（不补全）</Option>
+        </Select>
+      </Col>
+      <Col span={8}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>降采样点数</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={0} max={8000000} step={50000}
+          placeholder="0=自动"
+          value={value.decimate_target}
+          onChange={(v) => onChange({ ...value, decimate_target: v ?? 0 })}
+        />
+      </Col>
+    </Row>
+    {/* 说明压成一行 + tooltip（原来占 3 行） */}
+    <div style={{ marginTop: 6, fontSize: 11, color: '#bfbfbf', display: 'flex', alignItems: 'center', gap: 4 }}>
+      <Tooltip
+        title={(
+          <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+            <div>胶囊必须 ≥ 运行时（1.5m 高 / 0.2m 半径 / 眼高 1.3m），低于此值服务端会夹紧；其余参数按填写值执行，并在生成记录里保存实际生效值。</div>
+            <div style={{ marginTop: 4 }}>降采样：0 = 按源格式自动（PLY 小点直连；SOG / 大模型先降到 20 万点，避免 BVH 阶段静默卡住）。</div>
+            <div style={{ marginTop: 4 }}>体素预算：网格体素数超预算会自动放大体素边长；行走可控性建议网格 ≤ 2400 万格。</div>
+          </div>
+        )}
+      >
+        <InfoCircleOutlined style={{ cursor: 'help' }} />
+      </Tooltip>
+      参数说明：胶囊下限 / 降采样规则 / 体素预算
+    </div>
+  </>
+);
+
+// ==================== 碰撞体 UI 原子组件（P3 可读性重构）====================// 设计目标（2026-10-30 用户反馈「看不太明白 / 不够显著 / 长说明占空间」）：
+//   ① 长解释全部收进 ⓘ Popover，界面只留「状态 + 三个指标 + 判定清单 + 操作」；
+//   ② 判定清单三条直接对应引擎门槛（有产物 / 水平≥5m / 有源），最后一行给结论
+//      「前台会不会出现行走按钮」—— 用户不需要理解体素也能判断结果；
+//   ③ 主操作按钮随状态变化（生成 / 重建 / 重试），生成中显示进度条 + 当前步骤；
+//   ④ 高级参数默认折叠，不占版面。
+
+const COLLISION_REASON_TEXT: Record<string, string> = {
+  horizontal_too_small: '水平占地 < 5m，达不到引擎行走门槛',
+  no_source: '没有可体素化的源文件（需 output.ply / meta.json / lod-meta.json / .ply / .sog）',
+  no_bounds: '读不出包围盒，算不出种子点',
+  bounds_unknown: '有源文件但读不出尺寸（可生成，5m 门槛由引擎运行时判定）',
+  shared_dir: '该模型与其它模型共用文件目录（如扁平库），无法安全写入碰撞体；先转 LOD/流式获得独立目录',
+  ready: '已生成',
+  ready_but_small: '已生成，但水平占地 < 5m，引擎不会显示行走按钮',
+  ready_to_generate: '可生成，尚未开始',
+  probe_error: '分析异常，可点「仅分析」重试',
+};
+
+/** ★ 统一解析后端时间：SQLite 存的是 **naive UTC**（如 "2026-10-30 06:21:36"），
+ *  直接 `Date.parse` 会按本地时区理解 ⇒ 东八区平白多出 8 小时（"26 分钟前"显示成"8 小时前"，
+ *  进而把正在跑的任务误判成「已中断」）。这里对无时区的时间串补 'Z' 按 UTC 解析。 */
+function parseServerTime(v?: string): number {
+  if (!v) return NaN;
+  const s = String(v).trim();
+  if (!s) return NaN;
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(s)) {
+    return Date.parse(s.replace(' ', 'T') + 'Z');
+  }
+  return Date.parse(s);
+}
+
+/** 「N 秒前」文本 */
+function agoText(iso?: string): string {
+  const t = parseServerTime(iso);
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
+  return `${Math.round(s / 86400)} 天前`;
+}
+
+/** ⓘ 碰撞体说明弹框（替代原来占 6 行的说明段落） */
+const CollisionInfoTip: React.FC<{ placement?: 'top' | 'right' | 'bottom' }> = ({ placement = 'right' }) => (
+  <Popover
+    placement={placement}
+    title="碰撞体是什么？为什么需要它？"
+    overlayStyle={{ maxWidth: 360 }}
+    content={(
+      <div style={{ fontSize: 12, lineHeight: 1.85 }}>
+        <div>
+          碰撞体（<code>scene.voxel.json</code> + <code>.bin</code>）是引擎<b>行走模式 Walk</b> 的前置产物，
+          由 <code>splat-transform</code> 体素化 + 胶囊挖空后处理生成（<b>与训练无关</b>，训练只产高斯点）。
+        </div>
+        <div style={{ marginTop: 6 }}>
+          <b>三跳自动策略</b>：裸 carve → 补外墙（室内）→ 补地面（户外），任一成功即停；
+          户外/地形会按探针建议优先补地面，少跑一跳。
+        </div>
+        <div style={{ marginTop: 6 }}>
+          服务端<b>全机串行排队</b>（与 LOD 建造共用一把机器级锁），进度见「转换记录」，
+          期间不影响模型正常渲染。
+        </div>
+        <div style={{ marginTop: 6, color: '#389e0d' }}>
+          <b>不重建 LOD、也不新建任何目录</b>：产物就写在<b>该模型自己的文件目录</b>里
+          （<code>scene.voxel.json</code> + <code>.bin</code>，与 meta.json / lod-meta.json 同级），
+          打开模型目录即可看到有没有生成碰撞体；不改动 lod-meta.json / 分块 / webp，也不改 model_url。
+          取源优先级：PLY（最快、免解码）→ 同目录单级 SOG/meta.json → 原始上传地址兜底 →
+          最后才用分级 lod-meta。共用目录（一个目录放多个模型）的模型无法安全写入 → 会提示先转 LOD。
+        </div>
+        <div style={{ marginTop: 6 }}>失败会<b>自动回滚</b>，不会破坏已有可用碰撞体。</div>
+        <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px dashed #eee', opacity: 0.8 }}>
+          引擎另有一条硬门槛：场景水平占地 X、Z <b>各 ≥5m</b>，否则即使有碰撞体也不会显示行走按钮。
+        </div>
+      </div>
+    )}
+  >
+    <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help', fontSize: 13 }} />
+  </Popover>
+);
+
+/** 单个指标（灰标签 + 黑值），用于水平占地/产物大小/耗时 */
+/** 失败消息是否属于"被服务重启打断"（服务端自动标记，且多半已自动重新排队） */
+function isInterruptedMsg(msg?: string): boolean {
+  return /任务已中断|进程退出后未更新状态/.test(String(msg || ''));
+}
+
+/** 碰撞体任务是否「僵尸」：状态是**运行中**但 15 分钟没更新（心跳 60s，正常一定会动）。
+ *  ★ 关键细节：
+ *    ① 时间必须按 UTC 解析（后端 SQLite 是 naive UTC），否则东八区会平白老 8 小时；
+ *    ② **排队中（queued）不判中断**——排队等机器级锁可能几十分钟且期间不写状态，
+ *       只有真正 running/partial/paused 才用心跳判断。 */
+const ACTIVE_TASK_STALE_MS = 15 * 60 * 1000;
+function isCollisionTaskStale(ct: any): boolean {
+  const st = String(ct?.status || '');
+  if (!['running', 'partial', 'paused'].includes(st)) return false;
+  const t = parseServerTime(ct?.updated_at);
+  if (!Number.isFinite(t)) return false;
+  return Date.now() - t > ACTIVE_TASK_STALE_MS;
+}
+
+/** 判定清单一行：✅ / ❌ / ❔（固定等宽列，保证三项始终在同一行不换行） */
+const CollisionCheckRow: React.FC<{ ok?: boolean; text: string; extra?: string }> = ({ ok, text, extra }) => (
+  <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, lineHeight: '18px' }}>
+    {ok === true
+      ? <CheckOutlined style={{ color: '#52c41a', fontSize: 12, flex: '0 0 auto' }} />
+      : ok === false
+        ? <CloseOutlined style={{ color: '#ff4d4f', fontSize: 12, flex: '0 0 auto' }} />
+        : <ClockCircleOutlined style={{ color: '#bfbfbf', fontSize: 12, flex: '0 0 auto' }} />}
+    <span style={{ color: ok === false ? '#595959' : '#262626', flex: '0 0 auto', whiteSpace: 'nowrap' }}>{text}</span>
+    {extra && (
+      <span
+        title={extra}
+        style={{
+          color: '#8c8c8c', minWidth: 0, flex: '1 1 auto', overflow: 'hidden',
+          whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+        }}
+      >
+        · {extra}
+      </span>
+    )}
+  </div>
+);
+
+/** 「自动放宽 + 体素预算」独立小控件：放在操作按钮右侧，避免参数区多占一行 */
+const CollisionAutoVoxel: React.FC<{
+  value: CollisionOpts;
+  onChange: (v: CollisionOpts) => void;
+}> = ({ value, onChange }) => (
+  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap', flexWrap: 'wrap' }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <Checkbox
+        checked={value.auto_voxel}
+        onChange={(e) => onChange({ ...value, auto_voxel: e.target.checked })}
+      >
+        <span style={{ fontSize: 12 }}>自动放宽</span>
+      </Checkbox>
+      <InputNumber
+        size="small" style={{ width: 60 }} min={1} max={120} step={1}
+        disabled={!value.auto_voxel}
+        value={value.max_voxels}
+        onChange={(v) => onChange({ ...value, max_voxels: v ?? 24 })}
+      />
+      <span style={{ fontSize: 11, color: '#999' }}>百万体素上限</span>
+    </span>
+    <Tooltip title="按模型自身包围盒裁掉离群点（天空噪点等）。不裁会把碰撞体撑到几百米、上亿格 —— 引擎里进得去但走不动（实测丽水莲都 300m 高 / 91 亿格）。">
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <Checkbox
+          checked={value.filter_box}
+          onChange={(e) => onChange({ ...value, filter_box: e.target.checked })}
+        >
+          <span style={{ fontSize: 12 }}>裁掉离群点</span>
+        </Checkbox>
+        <InputNumber
+          size="small" style={{ width: 60 }} min={0} max={20} step={0.5}
+          disabled={!value.filter_box}
+          value={value.filter_box_margin}
+          onChange={(v) => onChange({ ...value, filter_box_margin: v ?? 1.0 })}
+        />
+        <span style={{ fontSize: 11, color: '#999' }}>m 边距</span>
+      </span>
+    </Tooltip>
+    <Tooltip title="官方流程第一步：用种子点选「连通簇」，只保留主体、丢掉远离主体的碎片与飞点（PlayCanvas 文档 recommended）。">
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <Checkbox
+          checked={value.filter_cluster}
+          onChange={(e) => onChange({ ...value, filter_cluster: e.target.checked })}
+        >
+          <span style={{ fontSize: 12 }}>隔离主体</span>
+        </Checkbox>
+      </span>
+    </Tooltip>
+  </span>
+);
+
+/** ★ 统一的「碰撞体结论」判定（列表徽标 + 编辑面板结论标签共用一套词表，避免"不可启用 / 不适用"两套说法）
+ *
+ *  词表（从"能不能用"到"还没做"）：
+ *    可行走              产物就绪 + 通过行走自检          （青色）
+ *    可行走·需优化        产物就绪但自检不达标（规模过大）    （橙色）
+ *    不可行走·尺寸<5m     产物就绪但水平占地 <5m（引擎不出按钮）（橙色）
+ *    生成中 x% / 排队中    任务进行中                        （蓝色/灰色）
+ *    已中断              被服务重启打断（可重试/已自动重排队）  （橙色）
+ *    生成失败            真的报错了                          （红色）
+ *    可生成              探针判定能生成，还没生成             （橙色）
+ *    不适用              永远做不了：无源文件 / 共用目录 / 尺寸本来就 <5m（灰色）
+ *    未分析              还没跑过探针                        （灰色）
+ */
+function collisionVerdict(record: IModel): { text: string; color: string; tip?: string; walk: boolean } {
+  const cm: any = (record as any).collisionMeta || (record as any).collision_meta;
+  const ct: any = (record as any).collisionTask || (record as any).collision_task;
+  const hz: number[] | undefined = cm?.horizontal;
+  const tooSmall = !!hz && (hz[0] < 5 || hz[1] < 5);
+  const ready = !!(record.hasCollision || record.collisionUrl);
+  const st = String(ct?.status || '');
+  const stale = isCollisionTaskStale(ct);
+  const active = ['running', 'partial', 'paused'].includes(st) && !stale;
+
+  if (ready) {
+    if (tooSmall) {
+      return { text: '不可行走·尺寸<5m', color: 'warning', walk: false,
+        tip: `场景水平 ${hz![0]}×${hz![1]}m，小于引擎门槛 5m，前台不会出现行走按钮` };
+    }
+    if (cm?.walk_ok === false) {
+      return { text: '可行走·需优化', color: 'warning', walk: true,
+        tip: `产物能用但自检不达标：${(cm?.walk_issues || []).join('；') || '规模过大'}（建议调大体素边长或提高体素预算后重建）` };
+    }
+    return { text: '可行走', color: 'cyan', walk: true, tip: '前台会出现「行走 Walk」按钮（可按 F 进入）' };
+  }
+  if (active) {
+    return { text: `生成中 ${ct?.progress ?? 0}%`, color: 'processing', walk: false };
+  }
+  if (st === 'queued') return { text: '排队中', color: 'default', walk: false, tip: '与 LOD 建造共用机器级锁，前一个完成后自动开始' };
+  if (stale) return { text: '已中断', color: 'warning', walk: false, tip: '服务重启/进程退出导致状态未收尾，可重试（多数会自动重排）' };
+  if (st === 'failed') {
+    return isInterruptedMsg(ct?.message)
+      ? { text: '已中断', color: 'warning', walk: false, tip: String(ct?.message || '') }
+      : { text: '生成失败', color: 'error', walk: false, tip: String(ct?.message || '') };
+  }
+  if (cm?.reason === 'shared_dir') {
+    // 共用目录：不能直接写碰撞体，但"点一下"会自动先转流式再生成 ⇒ 给可执行结论，而不是"不适用"
+    return { text: '需先转流式', color: 'orange', walk: false,
+      tip: '该模型与其它模型共用文件目录，不能直接写碰撞体；点「一键生成碰撞体」会自动先转流式/LOD（生成独立目录），完成后再自动生成碰撞体' };
+  }
+  if (cm?.eligible) {
+    return { text: '可生成', color: 'orange', walk: false,
+      tip: cm?.reason === 'bounds_unknown' ? '有源文件但读不出尺寸，可生成（5m 门槛由引擎运行时判定）' : '探针判定可生成，尚未生成' };
+  }
+  if (cm?.reason) {
+    return { text: '不适用', color: 'default', walk: false,
+      tip: COLLISION_REASON_TEXT[cm.reason] || String(cm.reason) };
+  }
+  return { text: '未分析', color: 'default', walk: false, tip: '点「仅分析」判断能否支持行走（只读包围盒，不生成文件）' };
+}
+
+// （列表列用的是带浮层细节的自定义渲染；面板/弹窗的结论统一走 collisionVerdict + 判定结果右侧标签）
+
+/** 生成中/排队中：一行进度 + 消息 + 更新时间（说明文字收进 tooltip，不再占多行） */
+const CollisionProgress: React.FC<{ ct: any }> = ({ ct }) => {
+  const queued = String(ct?.status) === 'queued';
+  const paused = String(ct?.status) === 'paused';
+  return (
+    <div style={{ background: '#f0f7ff', border: '1px solid #d6e8ff', borderRadius: 6, padding: '6px 10px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ fontSize: 12, color: '#1677ff', flex: '0 0 auto' }}>
+          {queued ? '排队中' : paused ? '已暂停' : `生成中 ${ct?.progress ?? 0}%`}
+        </span>
+        <Progress
+          percent={queued || paused ? 0 : (ct?.progress ?? 0)}
+          size="small"
+          showInfo={false}
+          status={queued || paused ? 'normal' : 'active'}
+          style={{ flex: '1 1 auto', margin: 0, minWidth: 60 }}
+        />
+        <Tooltip title="体素化不输出细粒度进度，按「跳」推进：约 15% → 20% → 55% → 85% → 100%；只要「更新于」在变就不是卡死">
+          <span style={{ fontSize: 11, color: '#8c8c8c', flex: '0 0 auto' }}>
+            {agoText(ct?.updated_at) ? `更新于 ${agoText(ct?.updated_at)}` : ''}
+          </span>
+        </Tooltip>
+      </div>
+      <div
+        title={ct?.message}
+        style={{ fontSize: 11, color: '#8c8c8c', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+      >
+        {ct?.message || (queued ? '排队中：与 LOD 建造共用一把机器级锁，前一个完成后自动开始' : '正在体素化…')}
+      </div>
+    </div>
+  );
+};
+
+/** 判定清单 + 结论（编辑弹窗与生成弹窗共用）
+ *  ★ 2026-10-30 P8 重排版（用户反馈"布局不合理、指标与清单重复、参数被藏起来"）：
+ *    · 去掉与清单重复的「三张指标卡」，数值直接跟在同一行右侧；
+ *    · 未分析时只留一行提示；生成中只留一行进度（说明收进 tooltip）；
+ *    · 结论行直接回答「前台会不会出现行走按钮」。
+ */
+const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
+  const cm: any = (record as any).collisionMeta || (record as any).collision_meta;
+  const ct: any = (record as any).collisionTask || (record as any).collision_task;
+  const hz: number[] | undefined = cm?.horizontal;
+  const ready = !!(record.hasCollision || record.collisionUrl);
+  const tooSmall = !!hz && (hz[0] < 5 || hz[1] < 5);
+  const src = cm?.source_used || (cm?.source && cm.source !== 'none' ? String(cm.source) : undefined);
+  const srcKind = cm?.source_kind ? `（${cm.source_kind}）` : '';
+  // ★ 还没分析时用 DB 里的格式给个可读落点，避免整列都是"待分析"
+  const fmtHint = (record as any).format
+    ? `${String((record as any).format).toUpperCase()} · 点「仅分析」确认源文件`
+    : '待分析';
+
+  // 未分析、无任务：一行提示即可
+  if (!ready && !cm && !ct) {
+    return (
+      <div style={{
+        background: '#fafafa', border: '1px dashed #e8e8e8', borderRadius: 6,
+        padding: '6px 10px', fontSize: 12, color: '#8c8c8c', lineHeight: 1.6,
+      }}>
+        <ClockCircleOutlined style={{ marginRight: 6 }} />
+        尚未分析。点「仅分析」判断该模型能否支持行走（读包围盒，秒级，不生成任何文件）。
+      </div>
+    );
+  }
+
+  const prodExtra = ready
+    ? [
+      cm?.size_bytes ? `${Math.round(Number(cm.size_bytes) / 1024)}KB` : '',
+      cm?.duration_sec ? `耗时 ${cm.duration_sec}s` : '',
+      cm?.opts?.voxel_size ? `体素 ${cm.opts.voxel_size}m` : '',
+      cm?.decimated_to ? `降采样 ${(Number(cm.decimated_to) / 10000).toFixed(0)}万点` : '',
+      cm?.fill_strategy ? String(cm.fill_strategy) : '',
+    ].filter(Boolean).join(' · ')
+    : '未生成';
+  // ★ 行走质量自检（后端出的 walk_ok / walk_issues）：不达标 ⇒ 进得去但操控不了
+  const walkBad = ready && cm?.walk_ok === false;
+  const walkIssues: string[] = Array.isArray(cm?.walk_issues) ? cm.walk_issues : [];
+  const verdict = collisionVerdict(record);   // 与列表徽标同一套结论词表
+
+  return (
+    <div style={{
+      background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6,
+      padding: '8px 10px', fontSize: 12,
+    }}>
+      {/* ★ 一栏到底：标题 + 右侧统一结论标签（措辞与列表徽标同一套词表，不再出现"不可启用"这种两套说法） */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, whiteSpace: 'nowrap', minWidth: 0 }}>
+        <span style={{ color: '#595959', fontWeight: 500, flex: '0 0 auto' }}>判定结果</span>
+        <div style={{ flex: '1 1 auto' }} />
+        <Tooltip title={verdict.tip}>
+          <Tag color={verdict.color} style={{ margin: 0, flex: '0 0 auto' }}>{verdict.text}</Tag>
+        </Tooltip>
+      </div>
+      {/* 三条判定项：等宽三列，永远同一行（内容过长省略，不跨行） */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0 14px', lineHeight: 1.6 }}>
+        <CollisionCheckRow ok={ready} text="有碰撞体产物" extra={prodExtra} />
+        <CollisionCheckRow
+          ok={hz ? !tooSmall : undefined}
+          text="场景水平 ≥5m"
+          extra={hz ? `${hz[0]}×${hz[1]}m` : '待分析'}
+        />
+        <CollisionCheckRow
+          ok={ready ? true : (src ? true : undefined)}
+          text="可体素化源文件"
+          extra={src ? `${src}${srcKind}` : (ready ? '已生成' : fmtHint)}
+        />
+      </div>
+      {/* ★ 2026-10-31 用户要求删掉「原因：…」独立行：结论标签的 tooltip 已给出同一句原因 */}
+      {/* 体素边长被自动放宽时给一句说明（用户可在参数里关掉或改预算） */}
+      {ready && cm?.auto_voxel_note && (
+        <div style={{ marginTop: 4, fontSize: 11, color: '#fa8c16' }}>ⓘ {cm.auto_voxel_note}</div>
+      )}
+      {/* ★ 行走质量不达标：这是"进得去但操控不了"的直接原因（规模过大/体素过粗） */}
+      {walkBad && (
+        <div style={{ marginTop: 4, fontSize: 11, color: '#d46b08', lineHeight: 1.6 }}>
+          ⚠ 行走自检不达标：{walkIssues.join('；') || '碰撞体规模过大'}
+          <span style={{ color: '#bfbfbf' }}>
+            （点「重建碰撞体」并调大体素边长或提高体素预算即可；欧式客厅级案例是 300 万格 / 1.5 万节点 / 0.1MB）
+          </span>
+        </div>
+      )}
+    </div>
+  );;
+};
+
 // ==================== 主组件 ====================
 
 export const ModelList: React.FC = () => {
@@ -238,15 +855,10 @@ export const ModelList: React.FC = () => {
       const raw = localStorage.getItem('unified_table_sort_admin_model_list');
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed?.order) {
-        const map: Record<string, string> = {
-          name: 'name', category: 'category', status: 'status',
-          fileSize: 'file_size', hasStreaming: 'has_streaming',
-          polygonCount: 'polygon_count', createdAt: 'created_at',
-        };
-        return map[parsed.field] || parsed.field;
+        return SORT_FIELD_MAP[parsed.field] || parsed.field;
       }
     } catch {}
-    return 'createdAt';
+    return 'created_at';
   });
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(() => {
     try {
@@ -300,6 +912,8 @@ export const ModelList: React.FC = () => {
   const [editPosY, setEditPosY] = useState(0);
   const [editPosZ, setEditPosZ] = useState(0);
   const [editScale, setEditScale] = useState(1);
+  // ★ 外部来源元信息（generator + 原始 xyz 包围盒）：仅供人工判断朝向，不自动改旋转（2026-10-28）
+  const [editSourceMeta, setEditSourceMeta] = useState<ExternalSourceMeta | null>(null);
   const [editTransformEnabled, setEditTransformEnabled] = useState(false);
   // ★ 保存编辑时从 API 获取的完整 metadataJson（列表页不包含该字段）
   const editMetadataRef = useRef<Record<string, any>>({});
@@ -313,6 +927,37 @@ export const ModelList: React.FC = () => {
   const [submittedLodIds, setSubmittedLodIds] = useState<Set<string>>(new Set());
   // modelId → batchId 映射：轮询 /batch-lod/status 用（批次 done 时弹提示并刷新列表）
   const lodBatchMapRef = useRef<Map<string, string>>(new Map());
+  // LOD 批次在服务端丢失（进程重启 / _LOD_BATCH_STATUS 只保留最近 20 个）时的连续未命中计数
+  const lodMissRef = useRef<Map<string, number>>(new Map());
+  // ★ 重导 LOD 质量选择弹窗：默认「高质量(effort 8)」修复近景涂抹；已建 LOD 的模型也能重导
+  const [lodModal, setLodModal] = useState<IModel | null>(null);
+  const [lodEffort, setLodEffort] = useState<number>(8);
+
+  // ----- 碰撞体（行走模式 walk 前置产物）2026-10-29 -----
+  //   产物 = <模型目录>/scene.voxel.json + .bin（splat-transform --voxel-carve）；
+  //   引擎侧门槛：有碰撞体 + 场景水平 ≥5m（WALK_MIN_HORIZONTAL_RANGE）。
+  const [collisionFilter, setCollisionFilter] = useState<boolean | undefined>();
+  const [collisionModal, setCollisionModal] = useState<IModel | null>(null);
+  const [collisionForce, setCollisionForce] = useState(false);
+  const [collisionLoadingId, setCollisionLoadingId] = useState<string | null>(null);
+  const [batchCollisionLoading, setBatchCollisionLoading] = useState(false);
+  const [autoBatchCollisionLoading, setAutoBatchCollisionLoading] = useState(false);
+  const [collisionQueuePaused, setCollisionQueuePaused] = useState(false);
+  // ★ 2026-10-30 P6：「转换中」改为统计数字（点它筛选出正在转换的模型列表），不再内联展开
+  const [convertingFilter, setConvertingFilter] = useState<boolean | undefined>();
+  const [lodAutoLoading, setLodAutoLoading] = useState(false);
+  const [probingCollision, setProbingCollision] = useState(false);
+  const [submittedCollisionIds, setSubmittedCollisionIds] = useState<Set<string>>(new Set());
+  const collisionBatchMapRef = useRef<Map<string, string>>(new Map());
+  // 编辑弹窗内「一键生成碰撞体」的提交中态（按钮 loading，避免连点）
+  const [editCollisionSubmitting, setEditCollisionSubmitting] = useState(false);
+  // P1 生成参数（体素精度 / 胶囊尺寸 / 补全策略）：生成弹窗与编辑弹窗共用同一份状态
+  // ★ 参数记忆（用户可自由设置，刷新后保持）
+  const [collisionOpts, setCollisionOpts] = useState<CollisionOpts>(() => loadCollisionOpts());
+  const updateCollisionOpts = useCallback((v: CollisionOpts) => {
+    setCollisionOpts(v);
+    try { localStorage.setItem(COLLISION_OPTS_KEY, JSON.stringify(v)); } catch { /* 忽略配额错误 */ }
+  }, []);
 
   // ----- 批量操作 -----
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -342,6 +987,8 @@ export const ModelList: React.FC = () => {
   const statusFilterRef = useRef(statusFilter);
   const formatFilterRef = useRef(formatFilter);
   const streamingFilterRef = useRef(streamingFilter);
+  const collisionFilterRef = useRef(collisionFilter);
+  const convertingFilterRef = useRef(convertingFilter);
   currentRef.current = current;
   pageSizeRef.current = pageSize;
   totalRef.current = total;
@@ -353,11 +1000,15 @@ export const ModelList: React.FC = () => {
   statusFilterRef.current = statusFilter;
   formatFilterRef.current = formatFilter;
   streamingFilterRef.current = streamingFilter;
+  collisionFilterRef.current = collisionFilter;
+  convertingFilterRef.current = convertingFilter;
 
   // ----- 检测是否有活跃筛选 -----
   useEffect(() => {
-    setHasActiveFilter(!!(searchInput || categoryFilter || statusFilter || formatFilter || streamingFilter !== undefined));
-  }, [searchInput, categoryFilter, statusFilter, formatFilter, streamingFilter]);
+    setHasActiveFilter(!!(searchInput || categoryFilter || statusFilter || formatFilter
+      || streamingFilter !== undefined || collisionFilter !== undefined
+      || convertingFilter !== undefined));
+  }, [searchInput, categoryFilter, statusFilter, formatFilter, streamingFilter, collisionFilter, convertingFilter]);
 
   // ----- 获取列表数据 -----
   const fetchData = useCallback(async (overrides?: { current?: number; pageSize?: number }) => {
@@ -371,8 +1022,12 @@ export const ModelList: React.FC = () => {
       const params: Record<string, any> = {
         page,
         page_size: size,
-        sort_by: sortFieldRef.current,
-        sort_order: sortOrderRef.current,
+        // ★ 2026-10-15 修复「点排序三角形无效果」：
+        //   ① 键名 camelCase（getList 映射层已双向兼容，snake 亦可）
+        //   ② 值必须经 SORT_FIELD_MAP 归一为 snake_case（created_at），
+        //      此前初始默认 'createdAt' 直发后端 → 白名单外 → 静默回退默认序
+        sortBy: SORT_FIELD_MAP[sortFieldRef.current] || sortFieldRef.current,
+        sortOrder: sortOrderRef.current,
       };
 
       // 防抖后的搜索文本
@@ -391,6 +1046,8 @@ export const ModelList: React.FC = () => {
       if (statusFilterRef.current) params.status = statusFilterRef.current;
       if (formatFilterRef.current) params.format = formatFilterRef.current;
       if (streamingFilterRef.current !== undefined) params.hasStreaming = streamingFilterRef.current; // ★ getList 映射层负责转 has_streaming
+      if (collisionFilterRef.current !== undefined) params.hasCollision = collisionFilterRef.current; // ★ 映射层负责转 has_collision
+      if (convertingFilterRef.current !== undefined) params.converting = convertingFilterRef.current; // ★ 转换中筛选（有进行中任务）
 
       const res = await modelApi.getList(params);
       // 确保只应用最新一次的请求结果
@@ -421,7 +1078,7 @@ export const ModelList: React.FC = () => {
   useEffect(() => {
     fetchData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current, pageSize, searchText, searchMode, categoryFilter, statusFilter, formatFilter, streamingFilter, sortField, sortOrder]);
+  }, [current, pageSize, searchText, searchMode, categoryFilter, statusFilter, formatFilter, streamingFilter, collisionFilter, convertingFilter, sortField, sortOrder]);
 
   // ----- 获取统计信息 -----
   useEffect(() => {
@@ -452,12 +1109,47 @@ export const ModelList: React.FC = () => {
   // ==================== 事件处理 ====================
 
   // 重置所有筛选
+  // ★ 2026-10-25 LOD 离线包下载（「流式渲染」列 LOD 徽章左上角 ZIP 圆按钮）：
+  //   后端 /models/{id}/lod-zip 把分级流式目录打成 store zip → 浏览器保存，
+  //   微信等传手机后用 APP 首页「导入 LOD 包」导入，离线渲染（见 lod-import.js）。
+  const handleLodZip = useCallback(async (record: IModel) => {
+    const key = 'lodzip';
+    message.loading({ content: `「${record.name}」LOD 离线包打包中…`, key, duration: 0 });
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- axios blob 响应经拦截器后形状不定，运行时兼容 data/直接 Blob 两种
+      const resp: any = await modelApi.downloadLodZip(record.id);
+      const raw: BlobPart = resp?.data instanceof Blob ? resp.data : (resp?.data ?? resp);
+      const blob = raw instanceof Blob ? raw : new Blob([raw], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(record.name || 'lod').replace(/[\\/:*?"<>|]/g, '_')}-lod.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      message.success({ content: 'LOD 离线包已下载。传到手机后，在 APP 首页「导入 LOD 包」导入即可离线渲染', key });
+    } catch (e: any) {
+      // 后端 4xx/5xx 的 detail 藏在 blob 里（HTTPException 返回 JSON），解析出来给管理员看
+      let detail = e?.message || '未知错误';
+      const rd = e?.response?.data;
+      if (rd instanceof Blob) {
+        try { detail = JSON.parse(await rd.text()).detail || detail; } catch { /* 非 JSON 保持原样 */ }
+      } else if (typeof rd === 'string') {
+        try { detail = JSON.parse(rd).detail || detail; } catch { /* 非 JSON 保持原样 */ }
+      }
+      message.error({ content: `LOD 打包失败：${detail}`, key, duration: 6 });
+    }
+  }, []);
+
   const handleResetFilters = useCallback(() => {
     setSearchInput('');
     setCategoryFilter(undefined);
     setStatusFilter(undefined);
     setFormatFilter(undefined);
     setStreamingFilter(undefined);
+    setCollisionFilter(undefined);
+    setConvertingFilter(undefined);
     setCurrent(1);
     // fetchData 会由 useEffect 自动触发（依赖变化导致 useCallback 重建）
   }, []);
@@ -598,11 +1290,24 @@ export const ModelList: React.FC = () => {
         setEditScale(typeof transform.scale === 'number' ? transform.scale : (transform.scale?.[0] ?? 1));
         setEditTransformEnabled(true);
       } else {
-        // 无自定义变换，复位到默认
-        setEditRotX(0); setEditRotY(0); setEditRotZ(0);
+        // 无自定义变换：按模型族播种基线旋转，避免开启变换后静默丢失引擎默认转正
+        // ★ 根因（2026-10-27）：高斯族原生 Y-down，引擎无 modelTransform 时套 DEFAULT_GAUSSIAN_FLIP=[0,0,π]
+        //   才正立；若从 [0,0,0] 起步开启变换，会整体替换默认翻转 → 模型翻车、X 单独调无效。
+        //   故基线：网格族 [0,0,0]；高斯族 [0,0,180]。
+        // ★ 2026-10-28 用户决策（「有些正常的都被翻转了」）：**撤销 splat-transform 外部帧
+        //   自动叠加 X 180°**——知天下等外部帧朝向不统一，部分本就正立，自动扶正会误翻。
+        //   改为：异步抓取原始 xyz 包围盒（editSourceMeta）展示给管理员人工判断；
+        //   预览上下颠倒时用快捷「X+180°(上下颠倒)」手动扶正。
+        let baseRotZ = 0;
+        if (isGaussianFamily(record.format)) {
+          baseRotZ = 180;
+        }
+        setEditRotX(0); setEditRotY(0); setEditRotZ(baseRotZ);
         setEditPosX(0); setEditPosY(0); setEditPosZ(0);
         setEditScale(1);
         setEditTransformEnabled(false);
+        setEditSourceMeta(null);
+        void resolveExternalMeta(fullModel).then((m) => setEditSourceMeta(m)).catch(() => {});
       }
       // ★ 读取镜头坐标（camera_params）
       setEditCameraParams((fullModel as any).camera_params || (fullModel as any).cameraParams || null);
@@ -613,6 +1318,7 @@ export const ModelList: React.FC = () => {
       setEditScale(1);
       setEditTransformEnabled(false);
       setEditCameraParams(null);
+      setEditSourceMeta(null);
     }
     setEditModalVisible(true);
   }, []);
@@ -705,28 +1411,38 @@ export const ModelList: React.FC = () => {
     }
   }, []);
 
-  // ----- 一键建造分级 LOD 流式 -----
-  // 复用后端 batch-lod 端点（与批量转换同源解析：优先原始 PLY，无则降级压缩源）。
+  // ----- 重导/建造分级 LOD 流式 -----
+  // 复用后端 batch-lod 端点（与批量转换同源解析：优先本地已解码 output.ply，无则降级压缩源）。
   // 服务端顺序后台执行（分钟级重计算），前端仅提交 + 提示，不阻塞。
-  const handleBuildLod = useCallback(async (record: IModel) => {
+  // ★ 已建 LOD 的模型也能「重导」（only_missing:false 强制重建），用于 effort 覆盖修复近景涂抹。
+  const handleBuildLod = useCallback(async (record: IModel, effort?: number) => {
     if (submittedLodIds.has(record.id)) return; // 防连点重复提交
     setLodLoadingId(record.id);
     try {
-      const res = await modelApi.buildLod(record.id);
+      const res = await modelApi.buildLod(record.id, effort != null ? { webp_effort: effort } : undefined);
       const batchId = res?.data?.batch_id;
       if (batchId) lodBatchMapRef.current.set(record.id, batchId);
-      message.success(`已提交「${record.name}」LOD 建造（服务端后台执行，完成自动提示）`);
+      const fromLocal = getModelBadge(record).label === 'LOD' || !!record.modelUrl;
+      message.success(
+        `已提交「${record.name}」LOD 重导（effort=${effort ?? '默认'}${fromLocal ? '，将用本地 output.ply 重建、无需重新下载' : ''}，服务端后台执行），完成自动提示`,
+      );
       // ★ 新标签页打开转换记录页，让用户实时看到建造进度（分钟级重计算，不能让用户盲等）
       window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
       setSubmittedLodIds((prev) => new Set(prev).add(record.id));
       refetchDataRef.current();
     } catch (e: any) {
       const detail = e?.response?.data?.detail || e?.message || '未知错误';
-      message.error(`提交 LOD 建造失败：${detail}`);
+      message.error(`提交 LOD 重导失败：${detail}`);
     } finally {
       setLodLoadingId(null);
     }
   }, [submittedLodIds]);
+
+  // ★ 打开「重导 LOD」质量选择弹窗（标准/高质量/自定义），确认后提交 effort 覆盖
+  const openLodModal = useCallback((record: IModel) => {
+    setLodEffort(8); // 默认高质量，针对近景涂抹修复
+    setLodModal(record);
+  }, []);
 
   // ----- LOD 建造进度轮询：批次结束时弹提示并刷新列表（状态来自 /batch-lod/status）-----
   useEffect(() => {
@@ -738,6 +1454,22 @@ export const ModelList: React.FC = () => {
         let changed = false;
         for (const [modelId, batchId] of lodBatchMapRef.current.entries()) {
           const b = batches.find((x) => x.batch_id === batchId) as any;
+          if (!b) {
+            // ★ 2026-10-31 审查修复（按钮永久失效）：批次查不到时原实现一直挂着该项，
+            //   而 submittedLodIds 既是轮询条件、又是行内「重导 LOD」按钮的 disabled 依据
+            //   ⇒ 后端重启/批次被剪枝后，该模型的重导入口在这页永远点不动（刷新前无解）。
+            //   与碰撞体侧同口径：连续 3 次未命中即放弃跟踪并提示。
+            const n = (lodMissRef.current.get(modelId) || 0) + 1;
+            lodMissRef.current.set(modelId, n);
+            if (n >= 3) {
+              lodBatchMapRef.current.delete(modelId);
+              lodMissRef.current.delete(modelId);
+              changed = true;
+              message.warning('LOD 批次状态已丢失（服务可能重启过），请刷新列表查看结果', 6);
+            }
+            continue;
+          }
+          lodMissRef.current.delete(modelId);
           if (b?.status === 'done') {
             lodBatchMapRef.current.delete(modelId);
             changed = true;
@@ -758,6 +1490,365 @@ export const ModelList: React.FC = () => {
     }, 5000);
     return () => clearInterval(timer);
   }, [submittedLodIds]);
+
+  // ==================== 碰撞体（行走模式 walk 前置产物）2026-10-29 ====================
+  //   产物 = <模型目录>/scene.voxel.json + .bin（splat-transform --voxel-carve 挖可通行胶囊空间）。
+  //   引擎门槛：有碰撞体 + 场景水平 ≥5m ⇒ 才放开 walk；没有时「行走 Walk」按钮根本不渲染。
+  //   服务端全机串行（与 LOD 建造共用一把机器级锁）⇒ 批量提交后逐个排队执行，不抢 GPU。
+
+  /** 提交生成（单个或批量）。返回 true 表示至少提交了一个。 */
+  const submitCollision = useCallback(async (ids: string[], force = false): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    // ★ 前端动作打点 → 后端 Debug 时间线（[UI] 前缀），排查时"点了什么"与"后端做了什么"对齐
+    debugPush('collision', '点击生成/重建碰撞体', {
+      models: ids.length, force, voxel: collisionOpts.voxel_size,
+      scene_type: collisionOpts.scene_type, filter_box: collisionOpts.filter_box,
+      filter_cluster: collisionOpts.filter_cluster,
+    });
+    try {
+      const res = await modelApi.buildCollision(ids, { force, opts: optsForApi(collisionOpts) });
+      const d = res?.data;
+      const batchId = d?.batch_id;
+      const skipped: Array<{ name: string; reason: string }> = d?.skipped || [];
+      if (batchId) {
+        ids.forEach((id) => collisionBatchMapRef.current.set(id, batchId));
+        setSubmittedCollisionIds(new Set(collisionBatchMapRef.current.keys()));
+      }
+      if (d?.total) {
+        message.success({
+          content: `${d.message || `已提交 ${d.total} 个碰撞体生成`}（失败可在模型编辑里点「查看日志」看每档尝试原因）`,
+          duration: 8,
+        });
+      } else {
+        message.warning(d?.message || '没有可生成的模型', 8);
+      }
+      // ★ 队列暂停时任务不会开跑：明确提示，避免"提交了但转换记录页没动静"的误解
+      if (d?.queue_paused) {
+        message.warning('碰撞体队列当前处于暂停状态：点顶部「生成操作 → 继续碰撞体队列」后才会开始执行', 10);
+      }
+      // ★ 共用目录模型已自动先转流式：告诉用户接下来会自动生成碰撞体
+      if (d?.streaming_scheduled) {
+        message.info(`${d.streaming_scheduled} 个模型与其它模型共用目录，已自动先转流式/LOD；转换完成后会自动生成碰撞体`, 8);
+      }
+      // ★ 跳过原因必须可见：水平 <5m / 无源文件 / 已就绪，否则用户会以为按钮没生效
+      if (skipped.length) {
+        Modal.info({
+          title: `已跳过 ${skipped.length} 个模型`,
+          width: 520,
+          content: (
+            <div style={{ maxHeight: 320, overflow: 'auto', fontSize: 12 }}>
+              {skipped.map((s, i) => (
+                <div key={i} style={{ marginBottom: 4 }}>
+                  <b>{s.name}</b>：{s.reason}
+                </div>
+              ))}
+            </div>
+          ),
+        });
+      }
+      refetchDataRef.current();
+      return !!batchId;
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail || e?.message || '未知错误';
+      message.error(`提交碰撞体生成失败：${detail}`);
+      return false;
+    }
+  }, [collisionOpts]);
+
+  /** 单模型按钮：防连点 → 提交 → 打开转换记录页看进度（分钟级重计算，不让用户盲等） */
+  const handleBuildCollision = useCallback(async (record: IModel, force = false) => {
+    if (collisionLoadingId === record.id) return;
+    setCollisionLoadingId(record.id);
+    try {
+      const ok = await submitCollision([record.id], force);
+      if (ok) {
+        window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
+      }
+    } finally {
+      setCollisionLoadingId(null);
+    }
+  }, [collisionLoadingId, submitCollision]);
+
+  /** 打开生成确认弹窗（已就绪时默认 force=true = 重建） */
+  const openCollisionModal = useCallback((record: IModel) => {
+    setCollisionForce(!!record.hasCollision);
+    setCollisionModal(record);
+  }, []);
+
+  /** 批量生成：只提交选中项，服务端再按「已就绪/尺寸不足/无源文件」二次筛选 */
+  const handleBatchBuildCollision = useCallback(async () => {
+    if (selectedRowKeys.length === 0) return;
+    setBatchCollisionLoading(true);
+    try {
+      await submitCollision(selectedRowKeys as string[], false);
+    } finally {
+      setBatchCollisionLoading(false);
+    }
+  }, [selectedRowKeys, submitCollision]);
+
+  /**
+   * 【批量 B】自动挑选全库「可生成碰撞体」的模型排队生成（无需手工勾选）。
+   * 服务端恒为串行（与 LOD 建造共用机器级锁）+ 项间空档 ⇒ 不影响前台渲染；
+   * 提交后可用「暂停队列」随时叫停（在两项之间生效，不打断已在跑的体素化）。
+   */
+  const handleAutoBatchCollision = useCallback(async () => {
+    setAutoBatchCollisionLoading(true);
+    try {
+      const res = await modelApi.buildCollisionAuto({ limit: 50, opts: optsForApi(collisionOpts) });
+      const d = res?.data;
+      if (d?.batch_id) {
+        collisionBatchMapRef.current.set('__auto__', d.batch_id);
+        setSubmittedCollisionIds(new Set([...collisionBatchMapRef.current.keys()]));
+      }
+      message.success({ content: d?.message || '已提交自动批量生成', duration: 8 });
+      const reasons = d?.skipped_reasons || {};
+      const reasonText = Object.entries(reasons).map(([k, v]) => `${k}: ${v}`).join('；');
+      if (d?.total) {
+        Modal.info({
+          title: `自动批量已提交（${d.total} 个，服务端串行执行）`,
+          width: 560,
+          content: (
+            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+              <div>候选 {d.candidates ?? d.total} 个，本批纳入 {d.total} 个
+                {d.truncated ? `，另有 ${d.truncated} 个留待下次` : ''}</div>
+              {reasonText && <div style={{ marginTop: 6, color: '#8c8c8c' }}>已跳过：{reasonText}</div>}
+              <div style={{ marginTop: 6, color: '#8c8c8c' }}>
+                队列串行、每项之间留空档，可随时在列表上方点「暂停队列」叫停。
+              </div>
+            </div>
+          ),
+        });
+      }
+      refetchDataRef.current();
+    } catch (e: any) {
+      message.error(`自动批量提交失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+    } finally {
+      setAutoBatchCollisionLoading(false);
+    }
+  }, [collisionOpts]);
+
+  /** 暂停 / 继续碰撞体生成队列（批量跑太久想先让出机器时用） */
+  const handleToggleCollisionQueue = useCallback(async () => {
+    try {
+      const st = await modelApi.collisionQueue();
+      const paused = !!st?.data?.paused;
+      await modelApi.collisionPause(!paused, !paused ? '管理员手动暂停' : undefined);
+      setCollisionQueuePaused(!paused);
+      message.success(paused ? '已继续碰撞体生成队列' : '已暂停（当前模型跑完后生效）');
+    } catch (e: any) {
+      message.error(`队列操作失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+    }
+  }, []);
+
+  // ==================== 生成/转换操作（顶部「生成操作 ▾」下拉）====================
+  /** LOD 批量建造（自动挑选：无需勾选模型） */
+  const handleLodAuto = useCallback(async () => {
+    setLodAutoLoading(true);
+    try {
+      const res = await modelApi.buildLodAuto();
+      const d = res?.data;
+      if (d?.total) {
+        message.success({ content: d.message || `已提交 ${d.total} 个 LOD 建造`, duration: 8 });
+      } else {
+        message.info(d?.message || '没有需要建造 LOD 的模型');
+      }
+      void refetchDataRef.current();   // 刷新列表 + 统计（含「转换中」数字）
+    } catch (e: any) {
+      message.error(`LOD 批量提交失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+    } finally {
+      setLodAutoLoading(false);
+    }
+  }, []);
+
+  /** 编辑弹窗内的模型实时刷新（只更新展示字段，不动用户在编辑的表单状态） */
+  const refreshEditingModel = useCallback(async (id: string) => {
+    try {
+      const res = await modelApi.getById(id);
+      const fresh: any = res?.data;
+      if (fresh?.id) {
+        setEditingModel((prev: any) => (prev && prev.id === fresh.id ? { ...prev, ...fresh } : prev));
+      }
+    } catch {
+      /* 静默：下一轮再试 */
+    }
+  }, []);
+
+  // ★ 2026-10-30：编辑弹窗打开期间每 3s 拉一次该模型 —— 否则「生成中进度 / 仅分析结论 /
+  //   生成完成后的产物大小与耗时」都不会刷新（editingModel 是快照，列表刷新不回流到弹窗）。
+  useEffect(() => {
+    if (!editModalVisible) return;
+    const id = editingModel?.id;
+    if (!id) return;
+    const timer = setInterval(() => { void refreshEditingModel(id); }, 3000);
+    return () => clearInterval(timer);
+  }, [editModalVisible, editingModel?.id, refreshEditingModel]);
+
+  // ★ 2026-10-30 P4（刷新不丢进度）：只要当前页还有「生成中/排队中」的碰撞体任务，就每 10s
+  //   自动刷新列表。原来只靠内存里的批次映射轮询 ⇒ 刷新后映射为空、进度条"消失"且不再更新。
+  const hasActiveCollisionOnPage = useMemo(
+    () => (data || []).some((m: any) => {
+      const ct = m.collisionTask || m.collision_task;
+      return !!ct && ['running', 'queued', 'partial', 'paused'].includes(String(ct.status));
+    }),
+    [data],
+  );
+  useEffect(() => {
+    if (!hasActiveCollisionOnPage) return;
+    const timer = setInterval(() => { refetchDataRef.current(); }, 10000);
+    return () => clearInterval(timer);
+  }, [hasActiveCollisionOnPage]);
+
+  // ★ 「转换中」筛选视图要保持新鲜：每 10s 重取一次（列表 + 统计），任务跑完会自动消失
+  useEffect(() => {
+    if (convertingFilter !== true) return;
+    const timer = setInterval(() => { refetchDataRef.current(); }, 10000);
+    return () => clearInterval(timer);
+  }, [convertingFilter]);
+
+  /**
+   * 批量探针（只分析不生成）。
+   * ★ 2026-10-30 修复：原来「分析全库」在有勾选时只分析选中行（行为与标签不符），
+   *   且 always only_missing=true ⇒ 口径变化（如新增 shared_dir 判定）后旧标记永不刷新。
+   *   现拆成三种明确语义：全库增量 / 全库覆盖 / 仅分析选中。
+   */
+  const runProbe = useCallback(async (
+    mode: 'all-missing' | 'all-refresh' | 'selected',
+  ) => {
+    const ids = mode === 'selected' ? (selectedRowKeys as string[]) : undefined;
+    if (mode === 'selected' && (!ids || ids.length === 0)) {
+      message.info('请先在列表勾选要分析的模型');
+      return;
+    }
+    setProbingCollision(true);
+    try {
+      const res = await modelApi.probeCollision(ids, {
+        onlyMissing: mode === 'all-missing',
+      });
+      const d = res?.data;
+      message.success(d?.message || '碰撞体分析完成', 8);
+      refetchDataRef.current();
+    } catch (e: any) {
+      message.error(`碰撞体分析失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+    } finally {
+      setProbingCollision(false);
+    }
+  }, [selectedRowKeys]);
+
+  /** 兼容旧入口（批量工具条上的「分析碰撞体」）：全库增量 */
+  const handleProbeCollision = useCallback(async () => {
+    await runProbe('all-missing');
+  }, [runProbe]);
+
+  // ★ 2026-10-30 修复：队列暂停状态原来只在本地 toggle，刷新后与服务端不一致
+  //   （已暂停却显示"暂停队列"⇒ 点一下反而继续）。挂载时同步一次真实状态。
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const st = await modelApi.collisionQueue();
+        if (!cancelled) setCollisionQueuePaused(!!st?.data?.paused);
+      } catch {
+        /* 旧后端无此接口：静默，按未暂停展示 */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /** 自动批量生成碰撞体（二次确认：分钟级、串行、会占 GPU） */
+  const confirmAutoCollision = useCallback(() => {
+    Modal.confirm({
+      title: '自动批量生成碰撞体？',
+      width: 480,
+      content: (
+        <div style={{ fontSize: 13, lineHeight: 1.8 }}>
+          口径：已通过审核 + 尚无碰撞体 + 有可体素化源 + 水平占地 ≥5m，
+          且该模型必须<b>独占一个文件目录</b>（共用目录的模型会跳过）。
+          服务端<b>逐个串行</b>执行（与 LOD 建造排队），单批最多 50 个，可随时「暂停队列」。
+        </div>
+      ),
+      okText: '开始生成',
+      cancelText: '取消',
+      onOk: () => handleAutoBatchCollision(),
+    });
+  }, [handleAutoBatchCollision]);
+
+  /** 自动批量转 LOD（二次确认） */
+  const confirmAutoLod = useCallback(() => {
+    Modal.confirm({
+      title: '自动批量转 LOD？',
+      width: 460,
+      content: (
+        <div style={{ fontSize: 13, lineHeight: 1.8 }}>
+          会自动挑选「已通过审核 + ≥30MB 高斯格式 + 目录内还没有 lod-meta.json」的模型，
+          服务端顺序后台执行（分钟级重计算，与碰撞体任务互斥排队）。
+        </div>
+      ),
+      okText: '开始转换',
+      cancelText: '取消',
+      onOk: () => handleLodAuto(),
+    });
+  }, [handleLodAuto]);
+
+  // ★ 2026-10-30：诊断日志统一到 /admin/ai/logs 的「Debug 日志」面板（scope=collision），
+  //   本页面不再提供局部日志入口（后端 _diag 同时写文件 + 全局 debug 日志）。
+
+  // ----- 碰撞体批次进度轮询：批次结束时弹提示并刷新列表（与 LOD 轮询同构）-----
+  //   ★ 审查修复：批次在服务端丢失（进程重启/异常）时，原实现会每 5s 永久轮询。
+  //     现记录「连续查不到」次数，3 次即放弃该项并提示，避免页面常驻定时器。
+  const collisionMissRef = useRef<Map<string, number>>(new Map());
+  // 批次运行中也要让列表「生成中 x%」动起来：节流刷新（12s 一次，避免打爆接口）
+  const lastCollisionProgressRefetchRef = useRef<number>(0);
+  useEffect(() => {
+    if (submittedCollisionIds.size === 0) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await modelApi.collisionStatus();
+        const batches = res?.data?.batches || [];
+        let changed = false;
+        // 有批次仍在跑/暂停 → 节流刷新列表，让行内进度与「最近更新」持续变化
+        // ★ 2026-10-31 审查修复：collisionBatchMapRef 的 **key 是模型 id、value 是批次 id**，
+        //   原实现拿 batch_id 去 has(key) ⇒ 恒为 false ⇒ 这里承诺的「行内进度 12s 动一次」从未生效。
+        const watching = new Set(collisionBatchMapRef.current.values());
+        const running = batches.some((b: any) =>
+          watching.has(b?.batch_id)
+          && ['running', 'paused', 'queued'].includes(String(b?.status)));
+        if (running && Date.now() - lastCollisionProgressRefetchRef.current > 12000) {
+          lastCollisionProgressRefetchRef.current = Date.now();
+          refetchDataRef.current();
+        }
+        for (const [modelId, batchId] of collisionBatchMapRef.current.entries()) {
+          const b = batches.find((x: any) => x.batch_id === batchId) as any;
+          if (!b) {
+            const n = (collisionMissRef.current.get(modelId) || 0) + 1;
+            collisionMissRef.current.set(modelId, n);
+            if (n >= 3) {
+              collisionBatchMapRef.current.delete(modelId);
+              collisionMissRef.current.delete(modelId);
+              changed = true;
+              message.warning('碰撞体批次状态已丢失（服务可能重启过），请刷新列表查看结果', 6);
+            }
+            continue;
+          }
+          collisionMissRef.current.delete(modelId);
+          if (b?.status === 'done') {
+            collisionBatchMapRef.current.delete(modelId);
+            collisionMissRef.current.delete(modelId);
+            changed = true;
+            const text = `碰撞体生成：${b.summary || `成功 ${b.done} 个`}`;
+            if (b.failed > 0) message.warning(text + (b.last_error ? `（${b.last_error}）` : ''), 8);
+            else message.success(text);
+          }
+        }
+        if (changed) {
+          setSubmittedCollisionIds(new Set(collisionBatchMapRef.current.keys()));
+          refetchDataRef.current(); // 完成后刷新出「已就绪」徽标
+        }
+      } catch {
+        /* 状态查询失败静默（下轮重试） */
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [submittedCollisionIds]);
 
   // ----- 批量操作 -----
   const handleBatchDelete = useCallback(async () => {
@@ -803,6 +1894,37 @@ export const ModelList: React.FC = () => {
     setSelectedRowKeys([]);
     refetchData();
   };
+
+  // ----- 批量建造 LOD（2026-10-23：补齐批量上传链路缺失的触发入口）-----
+  //   批量上传设计上跳过 auto_lod（避免占转换通道拖慢入库），注释承诺由「批量转 LOD」按钮
+  //   统一触发——但该按钮从未实现，导致批量上传的模型全部卡在「待转换」、一直是 SOG。
+  //   此处补齐：勾选多行 → 一次提交一个服务端批次（only_missing 幂等，已建 LOD 自动跳过）。
+  const [batchLodLoading, setBatchLodLoading] = useState(false);
+  const handleBatchBuildLod = useCallback(async () => {
+    if (selectedRowKeys.length === 0) return;
+    setBatchLodLoading(true);
+    try {
+      const res = await modelApi.buildLodBatch(selectedRowKeys as string[]);
+      const batchId = res?.data?.batch_id;
+      // 复用单模型轮询机制：特殊 key 承载批次，done 时统一弹提示
+      if (batchId) {
+        lodBatchMapRef.current.set('__batch__', batchId);
+        setSubmittedLodIds((prev) => new Set(prev).add('__batch__'));
+      }
+      message.success(
+        `已提交 ${selectedRowKeys.length} 个模型的 LOD 建造（服务端后台顺序执行，已建的会自动跳过，完成自动提示）`,
+      );
+      // 新标签页打开转换记录页，实时看批次进度（分钟级，不让用户盲等）
+      window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
+      setSelectedRowKeys([]);
+      refetchDataRef.current();
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail || e?.message || '未知错误';
+      message.error(`批量提交 LOD 失败：${detail}`);
+    } finally {
+      setBatchLodLoading(false);
+    }
+  }, [selectedRowKeys]);
 
   // ----- 拖拽排序 -----
   const handleDragSort = async (fromIndex: number, toIndex: number) => {
@@ -894,17 +2016,7 @@ export const ModelList: React.FC = () => {
   };
 
   // ==================== 表格列定义 ====================
-
-  // 排序字段映射（前端列 key → 后端 API 字段）
-  const sortFieldMap = useMemo<Record<string, string>>(() => ({
-    name: 'name',
-    category: 'category',
-    status: 'status',
-    fileSize: 'file_size',
-    hasStreaming: 'has_streaming',
-    polygonCount: 'polygon_count',
-    createdAt: 'created_at',
-  }), []);
+  // （排序字段映射统一用模块级 SORT_FIELD_MAP，见文件头注释）
 
   const handleTableChange = useCallback(
     (pagination: any) => {
@@ -917,9 +2029,10 @@ export const ModelList: React.FC = () => {
   );
 
   const handleSortChange = useCallback((field: string, order: 'asc' | 'desc' | null) => {
-    setSortField(order ? (sortFieldMap[field] || field) : 'createdAt');
+    // 取消排序 → 回默认 created_at 降序（snake_case，与后端白名单一致）
+    setSortField(order ? (SORT_FIELD_MAP[field] || field) : 'created_at');
     setSortOrder(order || 'desc');
-  }, [sortFieldMap]);
+  }, []);
 
   const columns: any = useMemo(() => [
     {
@@ -927,6 +2040,7 @@ export const ModelList: React.FC = () => {
       key: 'drag',
       width: 40,
       fixed: 'left' as const,
+      resizable: false, // ★ 功能性拖拽柄列：固定宽，不参与列宽拖拽/持久化（防误拖撑大浪费空间）
       render: () => (
         <span
           style={{
@@ -1074,36 +2188,321 @@ export const ModelList: React.FC = () => {
       key: 'hasStreaming',
       dataIndex: 'hasStreaming',
       width: 110,
-      sorter: true,
+      sorter: false, // has_streaming 是后端动态计算列（扫目录），SQL 无法排序；显式关闭避免出现点击无效果的假三角形
       render: (_: any, record: IModel) => {
         const hasStreaming = record.hasStreaming || !!record.streamUrl;
         const st = getModelBadge(record);
-        return hasStreaming ? (
-          <Tooltip
-            title={
-              <div style={{ fontSize: 12 }}>
-                <div>流式渲染已就绪{st ? `（${st.label}）` : ''}</div>
-                {record.streamUrl && (
-                  <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>
-                    {record.streamUrl}
+        const lt = record.lodTask;
+        const ltActive = !!lt && ['running', 'queued', 'partial', 'paused'].includes(lt.status);
+        const ltFailed = !!lt && lt.status === 'failed';
+        // ① LOD 转换中（最高优先：上传自动/行内/批量三路进度对用户可见；
+        //   转换期间前端仍用原 SOG 源渲染，完成后自动切换分级 LOD——已闭环，见 auto_convert._lod_task）
+        if (lt && ltActive) {
+          // ★ 2026-10-18：queued（排队等机器级串行锁）与 running 区分显示——
+          //   此前 queued 也渲染「转换中 X%」，用户误以为多模型同时转换（截图实证）。
+          //   后端已改为全机同一时间只执行一个 LOD 建造（_global_build_lock），排队任务
+          //   显示「排队中」，前一个完成自动开始。
+          const ltQueued = lt.status === 'queued';
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>{ltQueued ? 'LOD 排队等待中（同一时间全机只执行一个建造，前一个完成后自动开始）' : `LOD 转换中（服务端后台，分钟级重计算）${lt.progress ? ` ${lt.progress}%` : ''}`}</div>
+                  <div style={{ marginTop: 4, opacity: 0.8 }}>{lt.message || ''}</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>转换期间前端仍用原 SOG 源渲染，完成后自动切换分级 LOD</div>
+                </div>
+              }
+            >
+              <Tag color={ltQueued ? 'default' : 'processing'} style={{ cursor: 'pointer' }}>
+                {ltQueued
+                  ? <><ClockCircleOutlined /> 排队中</>
+                  : <><LoadingOutlined /> 转换中{lt.progress ? ` ${lt.progress}%` : ''}</>}
+              </Tag>
+            </Tooltip>
+          );
+        }
+        // ② 产物已就绪（LOD 徽标优先于单级流式）
+        if (hasStreaming) {
+          // ★ 2026-10-18 审查 P1-6：已有产物但上次重导失败——不互斥吞掉失败信息，
+          //   主徽标旁挂红色「重导失败」副标（可点行内「重导 LOD」按钮重试）
+          const retryFailTag = lt && ltFailed ? (
+            <Tooltip title={<div style={{ fontSize: 12 }}>上次重导失败：{lt.message || ''}<br />可点行内「重导 LOD」按钮重试</div>}>
+              <Tag color="error" style={{ marginInlineStart: 4, cursor: 'pointer' }}>重导失败</Tag>
+            </Tooltip>
+          ) : null;
+          return (
+            <div
+              style={{
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                // ★ 负 margin 抵消 AntD 单元格内边距，使容器铺满整个 td ⇒ ZIP 按钮能贴到
+                //   「单元格左上角落」（2026-10-25 用户定稿位置，勿改回贴徽章）。
+                margin: '-10px -8px',
+                padding: '10px 8px',
+              }}
+            >
+              {/* ★ 2026-10-25 LOD 离线包打包入口：单元格左上角蓝色 ZIP 圆按钮（仅 LOD 分级流式显示；
+                  SOG 单文件/单级流式不显示）。点击→后端 /models/{id}/lod-zip 打包下载，
+                  传手机后用 APP「导入 LOD 包」离线渲染（handleLodZip 见组件内注释）。 */}
+              {st?.label === 'LOD' && (
+                <Tooltip title={<div style={{ fontSize: 12 }}>打包 LOD 离线包（zip）<br />微信等传手机 → APP「导入 LOD 包」→ 离线渲染</div>}>
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); void handleLodZip(record); }}
+                    style={{
+                      position: 'absolute', top: 0, left: 0, width: 22, height: 22,
+                      borderRadius: '50%', background: '#1677ff', color: '#fff', border: 'none',
+                      fontSize: 10, fontWeight: 700, lineHeight: '22px', padding: 0,
+                      cursor: 'pointer', boxShadow: '0 1px 4px rgba(22,119,255,.45)', zIndex: 1,
+                    }}
+                  >
+                    ZIP
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip
+                title={
+                  <div style={{ fontSize: 12 }}>
+                    <div>流式渲染已就绪{st ? `（${st.label}）` : ''}</div>
+                    {record.streamUrl && (
+                      <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>
+                        {record.streamUrl}
+                      </div>
+                    )}
+                    {record.hasStreaming && (
+                      <div style={{ marginTop: 4, opacity: 0.6 }}>
+                        目录下包含流式文件
+                      </div>
+                    )}
+                    {lt && ltFailed && (
+                      <div style={{ marginTop: 4, color: '#ff7875' }}>
+                        上次重导失败：{lt.message || ''}
+                      </div>
+                    )}
                   </div>
-                )}
-                {record.hasStreaming && (
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>
-                    目录下包含流式文件
-                  </div>
-                )}
-              </div>
-            }
-          >
-            <Tag color={st ? st.color : 'purple'} style={{ cursor: 'pointer' }}>
-              <CheckCircleOutlined /> {st ? st.label : '可流式'}
-            </Tag>
-          </Tooltip>
-        ) : (
+                }
+              >
+                <Tag color={st ? st.color : 'purple'} style={{ cursor: 'pointer', marginLeft: 26 }}>
+                  <CheckCircleOutlined /> {st ? st.label : '可流式'}
+                </Tag>
+              </Tooltip>
+              {retryFailTag}
+            </div>
+          );
+        }
+        // ③ 转换失败（不影响使用；点行内「建造/重导 LOD」按钮重试）
+        if (lt && ltFailed) {
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>LOD 转换失败（不影响使用，仍可继续用原文件渲染）</div>
+                  <div style={{ marginTop: 4, opacity: 0.8 }}>{lt.message || ''}</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>可点行内「建造 LOD」按钮重试</div>
+                </div>
+              }
+            >
+              <Tag color="error" style={{ cursor: 'pointer' }} onClick={() => openLodModal(record)}>
+                <CloseCircleOutlined /> 转换失败
+              </Tag>
+            </Tooltip>
+          );
+        }
+        // ④ 待转换建议：高斯格式 + ≥30MB + 无流式产物（与后端 should_build_lod 同口径）
+        //   ★ 2026-10-23：Tag 有 cursor:pointer 却无 onClick——用户点了没反应（「批量上传后
+        //     单个转换没凑效」的真因）。补 onClick → 直接打开 LOD 建造弹窗，与操作列图标按钮同功能。
+        const fmt = (record.format || '').toLowerCase();
+        if (['ply', 'splat', 'spz', 'sog', 'ksplat', 'lcc'].includes(fmt)
+          && (record.fileSize || 0) >= 30 * 1024 * 1024) {
+          return (
+            <Tooltip title={<div style={{ fontSize: 12 }}>≥30MB 高斯模型，建议建造分级 LOD 流式（首帧更快、渐进加载）<br />点击本标签或行内建造图标一键转换</div>}>
+              <Tag
+                onClick={() => openLodModal(record)}
+                style={{ color: '#fa8c16', borderColor: '#ffd591', cursor: 'pointer' }}
+              >
+                <ClockCircleOutlined /> 待转换
+              </Tag>
+            </Tooltip>
+          );
+        }
+        // ⑤ 无
+        return (
           <Tag style={{ color: '#999', borderColor: '#eee' }}>
             <CloseCircleOutlined /> 无
           </Tag>
+        );
+      },
+    },
+    {
+      // ★ 2026-10-29 碰撞体列（行走模式 walk 的前置产物）——状态机与「流式渲染」列同构：
+      //   生成中/排队中 → 已就绪 → 生成失败 → 可生成（探针判定合格）→ 不适用（给出原因）
+      title: '碰撞体',
+      key: 'hasCollision',
+      dataIndex: 'hasCollision',
+      width: 110,
+      sorter: false, // 后端动态计算列（扫目录），SQL 无法排序，关闭假三角
+      render: (_: any, record: IModel) => {
+        const ct: any = (record as any).collisionTask || (record as any).collision_task;
+        const cm: any = (record as any).collisionMeta || (record as any).collision_meta;
+        // ★ 2026-10-30：僵尸任务（>15 分钟没更新）不再显示「生成中」，改「已中断」可重试
+        const stale = isCollisionTaskStale(ct);
+        const active = !!ct && ['running', 'queued', 'partial', 'paused'].includes(String(ct.status)) && !stale;
+        const queued = ct?.status === 'queued';
+        const failed = String(ct?.status) === 'failed' || stale;
+        const hz: [number, number] | undefined = cm?.horizontal;
+        const hzText = hz ? `${hz[0]}×${hz[1]}m` : '待分析';
+
+        // ① 生成中 / 排队中
+        if (active) {
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>{queued
+                    ? '碰撞体排队等待中（全机同一时间只执行一个 splat-transform 重活，与 LOD 建造互斥）'
+                    : `碰撞体生成中（服务端后台，分钟级重计算）${ct.progress ? ` ${ct.progress}%` : ''}`}</div>
+                  <div style={{ marginTop: 4, opacity: 0.8 }}>{ct.message || ''}</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>期间不影响模型正常渲染</div>
+                </div>
+              }
+            >
+              <Tag color={queued ? 'default' : 'processing'} style={{ cursor: 'pointer' }}>
+                {queued
+                  ? <><ClockCircleOutlined /> 排队中</>
+                  : <><LoadingOutlined /> 生成中{ct.progress ? ` ${ct.progress}%` : ''}</>}
+              </Tag>
+            </Tooltip>
+          );
+        }
+
+        // ② 已就绪（产物在磁盘上）；★ 自检不达标时显示「需优化」，与面板结论一致
+        if (record.hasCollision || record.collisionUrl) {
+          const tooSmall = cm?.reason === 'ready_but_small' || (!!hz && (hz[0] < 5 || hz[1] < 5));
+          const walkBad = cm?.walk_ok === false;
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>{tooSmall
+                    ? '碰撞体已生成，但场景水平占地 < 5m ⇒ 引擎不会显示「行走 Walk」按钮'
+                    : walkBad
+                      ? '碰撞体已生成，但行走自检不达标（规模过大）⇒ 能进去但难以操控，建议重建'
+                      : '碰撞体已就绪 ⇒ 该模型可启用「行走模式 Walk」'}</div>
+                  <div style={{ marginTop: 4 }}>水平占地：{hzText}{hz && (hz[0] < 5 || hz[1] < 5) ? '（<5m）' : '（≥5m ✔）'}</div>
+                  {(cm?.size_bytes || cm?.duration_sec) ? (
+                    <div style={{ marginTop: 4, opacity: 0.85 }}>
+                      产物 {cm?.size_bytes ? `${Math.round(Number(cm.size_bytes) / 1024)}KB` : '—'}
+                      {cm?.duration_sec ? ` · 生成耗时 ${cm.duration_sec}s` : ''}
+                      {cm?.fill_strategy ? ` · 策略 ${cm.fill_strategy}` : ''}
+                    </div>
+                  ) : null}
+                  {walkBad && (
+                    <div style={{ marginTop: 4, color: '#fa8c16' }}>
+                      自检：{(cm?.walk_issues || []).join('；') || '规模过大'}
+                      {cm?.walk_metrics?.voxels ? `（体素 ${(cm.walk_metrics.voxels / 1e6).toFixed(1)}M / 节点 ${cm.walk_metrics.nodes || '?'} / ${cm.walk_metrics.bin_mb || '?'}MB）` : ''}
+                    </div>
+                  )}
+                  {cm?.source_used ? (
+                    <div style={{ marginTop: 2, opacity: 0.7, wordBreak: 'break-all' }}>
+                      源 {cm.source_used}{cm?.source_kind ? `（${cm.source_kind}）` : ''}
+                    </div>
+                  ) : null}
+                  {record.collisionUrl && (
+                    <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>{record.collisionUrl}</div>
+                  )}
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击可重建（换源文件 / 调精度后需重建）</div>
+                </div>
+              }
+            >
+              <Tag
+                color={tooSmall || walkBad ? 'warning' : 'cyan'}
+                style={{ cursor: 'pointer' }}
+                onClick={() => openCollisionModal(record)}
+              >
+                <CheckCircleOutlined /> {tooSmall ? '已生成·<5m' : walkBad ? '已生成·需优化' : '已就绪'}
+              </Tag>
+            </Tooltip>
+          );
+        }
+
+        // ③ 失败 / 中断（点徽标重试；"服务重启打断"这类显示为已中断）
+        if (failed) {
+          const interrupted = stale || isInterruptedMsg(ct?.message);
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>{interrupted
+                    ? '任务被服务重启/进程退出打断，服务端已自动标记（并尽量自动重新排队）'
+                    : '碰撞体生成失败（不影响模型渲染，可重试）'}</div>
+                  <div style={{ marginTop: 4, opacity: 0.8 }}>{ct.message || ''}</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击可重试</div>
+                </div>
+              }
+            >
+              <Tag
+                color={interrupted ? 'warning' : 'error'}
+                style={{ cursor: 'pointer' }}
+                onClick={() => openCollisionModal(record)}
+              >
+                {interrupted ? <ClockCircleOutlined /> : <CloseCircleOutlined />} {interrupted ? '已中断' : '生成失败'}
+              </Tag>
+            </Tooltip>
+          );
+        }
+
+        // ④ 可生成（探针判定合格：水平 ≥5m 且源文件可用；bounds_unknown=有源但读不出尺寸）
+        if (cm?.eligible) {
+          const sizeUnknown = !hz;
+          return (
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>{sizeUnknown
+                    ? `可生成碰撞体（尺寸待定：源为 ${cm.source || 'model_url'}，5m 门槛交由引擎运行时判定）`
+                    : `可生成碰撞体（水平 ${hzText} ≥ 5m，可用源：${cm.source || 'output.ply'}）`}</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击提交服务端生成（分钟级，全机串行排队）</div>
+                </div>
+              }
+            >
+              <Tag
+                color="orange"
+                style={{ cursor: 'pointer' }}
+                onClick={() => openCollisionModal(record)}
+              >
+                <ClockCircleOutlined /> {sizeUnknown ? '可生成·尺寸待定' : '可生成'}
+              </Tag>
+            </Tooltip>
+          );
+        }
+
+        // ⑤ 不适用 / 需先转流式 / 未分析（给出确切原因，避免「点了没反应」的错觉）
+        //    共用目录 ≠ 不适用：点一下会自动先转流式再生成，所以单独给一个可执行结论
+        if (cm?.reason === 'shared_dir') {
+          return (
+            <Tooltip title="与其它模型共用文件目录，直接写会互相覆盖；点「一键生成碰撞体」会自动先转流式/LOD 生成独立目录，完成后再自动生成碰撞体">
+              <Tag color="orange" style={{ cursor: 'pointer' }} onClick={() => openCollisionModal(record)}>
+                <ClockCircleOutlined /> 需先转流式
+              </Tag>
+            </Tooltip>
+          );
+        }
+        const reasonMap: Record<string, string> = {
+          horizontal_too_small: `水平占地 ${hzText} < 5m（引擎行走门槛）`,
+          no_source: '无可体素化源文件（需 output.ply / meta.json / lod-meta.json / .ply / .sog / .spz）',
+          no_bounds: '读不到包围盒，无法确定种子点',
+          bounds_unknown: '有源文件但读不出尺寸（可生成，5m 门槛由引擎运行时判定）',
+          probe_error: '分析异常，可点「分析碰撞体」重试',
+        };
+        const reason = cm?.reason ? (reasonMap[cm.reason] || cm.reason) : '尚未分析（点列表上方「分析碰撞体」打标记）';
+        return (
+          <Tooltip title={<div style={{ fontSize: 12 }}>{reason}</div>}>
+            <Tag style={{ color: '#999', borderColor: '#eee', cursor: 'pointer' }}
+              onClick={() => openCollisionModal(record)}>
+              <CloseCircleOutlined /> 不适用
+            </Tag>
+          </Tooltip>
         );
       },
     },
@@ -1215,20 +2614,22 @@ export const ModelList: React.FC = () => {
           )}
           {(() => {
             const badge = getModelBadge(record);
-            // 已流式（SOG/LOD）或打包 SOG 模型均可一键转 LOD；已建 LOD 的不显示
-            const canLod = (badge.streaming || record.format === 'sog') && badge.label !== 'LOD';
+            // ★ 流式（SOG/LOD）或打包 SOG 模型均可重导 LOD；已建 LOD 的模型也能「重导」
+            //   （only_missing:false 强制重建），用于 effort 覆盖修复近景涂抹。
+            const canLod = badge.streaming || record.format === 'sog';
             if (!canLod) return null;
+            const isLod = badge.label === 'LOD';
             const submitted = submittedLodIds.has(record.id);
             const loading = lodLoadingId === record.id;
             return (
-              <Tooltip title={submitted ? 'LOD 建造中（服务端后台）' : '一键建造分级 LOD 流式（服务端后台）'}>
+              <Tooltip title={submitted ? 'LOD 重导中（服务端后台）' : (isLod ? '重导分级 LOD 流式（用本地 output.ply 重建，支持选质量）' : '一键建造分级 LOD 流式（服务端后台）')}>
                 <Button
                   type="link"
                   size="small"
                   icon={<PartitionOutlined />}
                   loading={loading}
                   disabled={submitted}
-                  onClick={() => handleBuildLod(record)}
+                  onClick={() => openLodModal(record)}
                 />
               </Tooltip>
             );
@@ -1244,8 +2645,9 @@ export const ModelList: React.FC = () => {
     },
   ], [
     sortField, sortOrder, replacing, replacingModelId.current, lodLoadingId, submittedLodIds,
-    handleOpenEdit, handleReplaceFile, handleBuildLod, handleToggleVisibility, handleToggleHomepage,
-    handleToggleMobile,
+    collisionLoadingId, submittedCollisionIds,
+    handleOpenEdit, handleReplaceFile, handleBuildLod, openLodModal, handleToggleVisibility, handleToggleHomepage,
+    handleToggleMobile, openCollisionModal,
     handleReview, handleDelete,
   ]);
 
@@ -1294,6 +2696,20 @@ export const ModelList: React.FC = () => {
                     key: 'streaming', label: '流式模型', color: '#eb2f96',
                     value: statsData?.streaming ?? 0, active: streamingFilter === true,
                     apply: () => { setStreamingFilter(streamingFilter === true ? undefined : true); setCurrent(1); },
+                  },
+                  {
+                    // ★ 2026-10-29：碰撞体已就绪模型数（= 可直接启用行走模式 Walk 的模型数）
+                    //   与「流式模型」同构：点击联动筛选，再点取消（toggle）。
+                    key: 'collision', label: '碰撞体模型', color: '#13c2c2',
+                    value: statsData?.collision ?? 0, active: collisionFilter === true,
+                    apply: () => { setCollisionFilter(collisionFilter === true ? undefined : true); setCurrent(1); },
+                  },
+                  {
+                    // ★ 2026-10-30 P6：转换中（有 running/queued/paused 任务的模型，去重）
+                    //   点击 → 列表只显示正在转换的模型（碰撞体 / LOD / 流式一并算），再点取消。
+                    key: 'converting', label: '转换中', color: '#1677ff',
+                    value: statsData?.converting ?? 0, active: convertingFilter === true,
+                    apply: () => { setConvertingFilter(convertingFilter === true ? undefined : true); setCurrent(1); },
                   },
                 ];
                 return statItems.map((item, idx) => (
@@ -1487,6 +2903,19 @@ export const ModelList: React.FC = () => {
                   <Option value={true as any}>可流式</Option>
                   <Option value={false as any}>无可流式</Option>
                 </Select>
+
+                {/* ★ 碰撞体筛选（行走模式 walk 的前置产物；与「流式渲染」筛选同构） */}
+                <Select
+                  placeholder="碰撞体"
+                  allowClear
+                  size="small"
+                  value={collisionFilter}
+                  onChange={(v) => { setCollisionFilter(v); setCurrent(1); }}
+                  style={{ width: 110 }}
+                >
+                  <Option value={true as any}>已就绪</Option>
+                  <Option value={false as any}>无碰撞体</Option>
+                </Select>
               </div>
             )}
             actions={(
@@ -1499,6 +2928,85 @@ export const ModelList: React.FC = () => {
                 >
                   上传模型
                 </Button>
+                {/* ★ 2026-10-30：生成/转换的统一入口（常驻可见，不依赖选中行）
+                    P7 审查修复：① 每个动作语义唯一（不再"勾选后全库变选中"）
+                                ② 会跑分钟级/占 GPU 的动作一律二次确认
+                                ③ 队列暂停状态与服务端同步 + 可查看"转换中"模型 */}
+                <Dropdown
+                  menu={{
+                    items: [
+                      {
+                        key: 'col_auto',
+                        icon: <DeploymentUnitOutlined />,
+                        label: '自动批量生成碰撞体（最多 50 个）',
+                      },
+                      {
+                        key: 'col_probe_missing',
+                        icon: <ExperimentOutlined />,
+                        label: '分析碰撞体 · 只补未标记的',
+                      },
+                      {
+                        key: 'col_probe_all',
+                        icon: <ExperimentOutlined />,
+                        label: '分析碰撞体 · 全部重新分析（覆盖旧标记）',
+                      },
+                      {
+                        key: 'col_probe_sel',
+                        icon: <ExperimentOutlined />,
+                        label: `分析碰撞体 · 仅选中 ${selectedRowKeys.length || 0} 行`,
+                        disabled: selectedRowKeys.length === 0,
+                      },
+                      { type: 'divider' as const },
+                      {
+                        key: 'lod_auto',
+                        icon: <PartitionOutlined />,
+                        label: '自动批量转 LOD',
+                      },
+                      { type: 'divider' as const },
+                      {
+                        key: 'col_queue',
+                        icon: collisionQueuePaused ? <LoadingOutlined /> : <ClockCircleOutlined />,
+                        label: collisionQueuePaused ? '继续碰撞体队列（当前已暂停）' : '暂停碰撞体队列',
+                      },
+                      {
+                        key: 'view_converting',
+                        icon: <AimOutlined />,
+                        label: convertingFilter === true ? '取消「转换中」筛选' : '只看转换中的模型',
+                      },
+                      { type: 'divider' as const },
+                      { key: 'records', icon: <FolderOutlined />, label: '打开转换记录页' },
+                    ],
+                    onClick: ({ key }) => {
+                      if (key === 'col_auto') confirmAutoCollision();
+                      else if (key === 'col_probe_missing') void runProbe('all-missing');
+                      else if (key === 'col_probe_all') {
+                        Modal.confirm({
+                          title: '重新分析全部模型？',
+                          content: '会逐条重算所有已通过模型的可生成标记（上限 300 个/次），用于口径变更后刷新旧标记。',
+                          okText: '开始分析',
+                          cancelText: '取消',
+                          onOk: () => runProbe('all-refresh'),
+                        });
+                      } else if (key === 'col_probe_sel') void runProbe('selected');
+                      else if (key === 'lod_auto') confirmAutoLod();
+                      else if (key === 'col_queue') void handleToggleCollisionQueue();
+                      else if (key === 'view_converting') {
+                        setConvertingFilter(convertingFilter === true ? undefined : true);
+                        setCurrent(1);
+                      } else if (key === 'records') {
+                        window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
+                      }
+                    },
+                  }}
+                >
+                  <Button
+                    size="small"
+                    icon={<DeploymentUnitOutlined />}
+                    loading={lodAutoLoading || autoBatchCollisionLoading || probingCollision}
+                  >
+                    生成操作 ▾
+                  </Button>
+                </Dropdown>
                 <Button
                   size="small"
                   icon={<ReloadOutlined />}
@@ -1511,6 +3019,66 @@ export const ModelList: React.FC = () => {
             )}
             batchRender={() => (
               <>
+                {/* ★ 2026-10-23：补齐批量上传链路缺失的「批量转 LOD」入口（此前只有注释承诺、
+                    无实现——批量上传的模型全部卡在「待转换」）。放首位：这是批量上传后的主路径。 */}
+                <Button
+                  type="primary"
+                  icon={<PartitionOutlined />}
+                  size="small"
+                  loading={batchLodLoading}
+                  onClick={handleBatchBuildLod}
+                >
+                  批量转 LOD
+                </Button>
+                {/* ★ 2026-10-29 碰撞体（行走模式前置产物）：批量生成 + 批量分析打标记 */}
+                <Button
+                  icon={<DeploymentUnitOutlined />}
+                  size="small"
+                  loading={batchCollisionLoading}
+                  onClick={handleBatchBuildCollision}
+                  title="为选中模型生成碰撞体（scene.voxel.json），服务端全机串行执行，与 LOD 建造排队互斥"
+                >
+                  批量生成碰撞体
+                </Button>
+                {/* ★ 2026-10-30【批量 B】：自动挑选全库合格者排队（无需勾选），服务端串行不影响前台 */}
+                <Popconfirm
+                  title="自动挑选全库可生成碰撞体的模型？"
+                  description={<span style={{ fontSize: 12 }}>
+                    口径：已通过审核 + 尚无碰撞体 + 有可体素化源 + 水平占地 ≥5m。<br />
+                    服务端<b>逐个串行</b>执行（与 LOD 建造排队），项间留空档；<br />
+                    可随时点「暂停队列」叫停。单批最多 50 个。
+                  </span>}
+                  okText="开始"
+                  cancelText="取消"
+                  onConfirm={handleAutoBatchCollision}
+                >
+                  <Button
+                    icon={<DeploymentUnitOutlined />}
+                    size="small"
+                    loading={autoBatchCollisionLoading}
+                    title="自动挑选全库「无碰撞体 + 尺寸≥5m + 有源文件」的模型，串行生成（室内/户外自动选补全策略）"
+                  >
+                    自动批量生成
+                  </Button>
+                </Popconfirm>
+                <Button
+                  size="small"
+                  danger={!collisionQueuePaused}
+                  icon={collisionQueuePaused ? <ClockCircleOutlined /> : <LoadingOutlined />}
+                  onClick={handleToggleCollisionQueue}
+                  title="暂停/继续碰撞体生成队列（在「两个模型之间」生效，不打断已在跑的体素化）"
+                >
+                  {collisionQueuePaused ? '继续队列' : '暂停队列'}
+                </Button>
+                <Button
+                  icon={<ExperimentOutlined />}
+                  size="small"
+                  loading={probingCollision}
+                  onClick={handleProbeCollision}
+                  title="分析模型是否可生成碰撞体（水平占地是否 ≥5m、有无可体素化源文件），结果写入 metadata 供列表打标记"
+                >
+                  分析碰撞体
+                </Button>
                 <Popconfirm
                   title="确定批量删除所选模型？（关联文件将被一并删除）"
                   onConfirm={handleBatchDelete}
@@ -1803,6 +3371,17 @@ export const ModelList: React.FC = () => {
               label: <span><ToolOutlined /> 变换参数</span>,
               children: (
                 <>
+                  {/* ★ 原始 xyz 包围盒（2026-10-28）：供人工判断朝向——预览上下颠倒时手动 X+180 */}
+                  {editSourceMeta?.bbox && (
+                    <div style={{ marginBottom: 10, fontSize: 11, color: '#888', background: '#f6f6f6', padding: '6px 8px', borderRadius: 4 }}>
+                      📐 原始坐标包围盒：
+                      min=[{editSourceMeta.bbox.min.map((v) => Math.round(v * 100) / 100).join(', ')}]
+                      {' 　max=['}
+                      {editSourceMeta.bbox.max.map((v) => Math.round(v * 100) / 100).join(', ')}]
+                      {editSourceMeta.generator ? ` 　｜　来源：${editSourceMeta.generator}` : ''}
+                      {' 　（预览若上下颠倒，开启变换后点「X+180°」扶正）'}
+                    </div>
+                  )}
                   {/* 顶部：开关 + 快捷按钮 */}
                   <Row align="middle" style={{ marginBottom: 10 }}>
                     <Col span={12}>
@@ -1820,6 +3399,11 @@ export const ModelList: React.FC = () => {
                     <div style={{ background: '#fafafa', padding: 10, borderRadius: 4 }}>
                       <div style={{ marginBottom: 8, fontSize: 11, color: '#999' }}>
                         💡 旋转以<strong>角度</strong>为单位，自动转弧度存储
+                        {isGaussianFamily(editingModel?.format) && (
+                          <span style={{ color: '#d48806' }}>
+                            ｜高斯族默认已含 <strong>Z 轴 180°</strong> 转正。知天下等外部帧朝向<strong>不统一</strong>，系统<strong>不再自动叠加 X 180°</strong>（2026-10-28：部分外部帧本就正立，自动扶正会误翻）；保存后预览若上下颠倒，回到此处点快捷「X+180°(上下颠倒)」扶正即可
+                          </span>
+                        )}
                       </div>
                       {/* 旋转 (3列紧凑) */}
                       <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>旋转 (°)</div>
@@ -1937,6 +3521,138 @@ export const ModelList: React.FC = () => {
                 </>
               ),
             },
+            {
+              // ★ 2026-10-30 P8 重排（用户反馈"布局不合理 / 参数被藏起来 / 僵尸任务永远生成中"）：
+              //   标题(名称+ⓘ+状态) → 进度(仅真在跑) → 判定清单(含数值) → 失败/中断提示 →
+              //   操作 → **参数直接铺开**（不再折叠）。
+              key: 'collision',
+              label: <span><DeploymentUnitOutlined /> 碰撞体（行走）</span>,
+              children: (() => {
+                const rec: any = editingModel;
+                if (!rec) return null;
+                const ct: any = rec.collisionTask || (rec as any).collision_task;
+                const ready = !!(rec.hasCollision || rec.collisionUrl);
+                const cm: any = rec.collisionMeta || (rec as any).collision_meta;
+                const walkBad = ready && cm?.walk_ok === false;
+                const stale = isCollisionTaskStale(ct);
+                const active = !!ct && ['running', 'queued', 'partial', 'paused'].includes(String(ct.status)) && !stale;
+                const failed = String(ct?.status) === 'failed' || stale;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {/* ① 标题 + 操作（★ 2026-10-31 用户要求：两个按钮上移到本行右侧，不再单占一行） */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>行走模式前置产物</span>
+                      <CollisionInfoTip />
+                      <div style={{ flex: 1 }} />
+                      {walkBad && <Tag color="warning" style={{ margin: 0 }}>自检不达标</Tag>}
+                      <Tooltip
+                        title={active
+                          ? '任务进行中，完成后自动刷新（也可在「转换记录」页看进度）'
+                          : stale
+                            ? '上次任务因服务重启/进程退出中断，点击重新生成'
+                            : failed
+                              ? '上次生成失败，点击重新生成'
+                              : ready
+                                ? '已就绪；点击按当前参数覆盖重建'
+                                : '生成后前台会出现「行走 Walk」按钮'}
+                      >
+                        <Button
+                          type={ready && !failed && !active ? 'default' : 'primary'}
+                          danger={false}
+                          size="small"
+                          icon={active ? <LoadingOutlined /> : <DeploymentUnitOutlined />}
+                          loading={editCollisionSubmitting}
+                          disabled={active}
+                          onClick={async () => {
+                            setEditCollisionSubmitting(true);
+                            try {
+                              // 已就绪 ⇒ 点击即重建（force=true）；首次生成 force=false
+                              await submitCollision([rec.id], ready);
+                              await refreshEditingModel(rec.id);   // 立刻带上「生成中」状态
+                              refetchDataRef.current();
+                            } finally {
+                              setEditCollisionSubmitting(false);
+                            }
+                          }}
+                        >
+                          {active
+                            ? (String(ct?.status) === 'queued' ? '已排队…' : '生成中…')
+                            : failed ? '重试生成'
+                              : ready ? '重建碰撞体' : '一键生成碰撞体'}
+                        </Button>
+                      </Tooltip>
+                      <Button
+                        size="small"
+                        icon={<ExperimentOutlined />}
+                        loading={probingCollision}
+                        disabled={active}
+                        onClick={async () => {
+                          setProbingCollision(true);
+                          debugPush('collision', '点击仅分析', { model_id: rec.id });
+                          try {
+                            const res = await modelApi.probeCollision([rec.id]);
+                            // ★ 后端对单模型返回结论式文案（可生成 / 不满足 + 原因）
+                            message.success(res?.data?.message || '分析完成', 8);
+                            await refreshEditingModel(rec.id);   // 判定结果立即更新
+                            refetchDataRef.current();
+                          } catch (e: any) {
+                            message.error(`分析失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+                          } finally {
+                            setProbingCollision(false);
+                          }
+                        }}
+                      >
+                        仅分析
+                      </Button>
+                      {/* 诊断日志统一在 /admin/ai/logs 的「Debug 日志」面板查看（不在本界面做局部日志） */}
+                    </div>
+
+                    {/* ② 进度：只在真的在跑时显示（僵尸任务由徽标+失败提示接管） */}
+                    {active && <CollisionProgress ct={ct} />}
+
+                    {/* ③ 判定清单（数值直接跟在行尾，结论一行说清"前台会不会有行走按钮"） */}
+                    <CollisionDiagnosis record={rec} />
+
+                    {/* ④ 失败 / 中断：只给一行紧凑提示（详细原因在徽标 tooltip 里）
+                        服务端因"重启打断"自动标失败的那种，会说明"已自动重新排队"，不让你白点重试 */}
+                    {failed && (() => {
+                      const interrupted = stale || isInterruptedMsg(ct?.message);
+                      const autoRequeued = /自动重新排队/.test(String(ct?.message || ''));
+                      return (
+                        <Tooltip title={!interrupted && ct?.message ? String(ct.message) : undefined}>
+                          <div style={{
+                            fontSize: 12,
+                            color: interrupted ? '#d46b08' : '#cf1322',
+                            background: interrupted ? '#fffbe6' : '#fff1f0',
+                            border: `1px solid ${interrupted ? '#ffe58f' : '#ffccc7'}`,
+                            borderRadius: 6,
+                            padding: '4px 10px',
+                          }}>
+                            {interrupted
+                              ? (autoRequeued
+                                ? '上次任务被服务重启打断 · 已自动重新排队，无需操作'
+                                : `上次任务被服务重启打断${agoText(ct?.updated_at) ? `（${agoText(ct?.updated_at)}）` : ''} · 点「重试生成」即可`)
+                              : `上次生成失败 · ${String(ct?.message || '未知原因').slice(0, 46)}${String(ct?.message || '').length > 46 ? '…' : ''} · 可重试`}
+                          </div>
+                        </Tooltip>
+                      );
+                    })()}
+
+                    {/* ⑤ 参数：直接铺开（不再折叠隐藏），「自动放宽/裁剪离群点」跟在参数卡末尾 */}
+                    <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 10px' }}>
+                      <div style={{ fontSize: 12, color: '#595959', marginBottom: 6, fontWeight: 500 }}>
+                        生成参数
+                        <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
+                      </div>
+                      <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #e8e8e8' }}>
+                        <CollisionAutoVoxel value={collisionOpts} onChange={updateCollisionOpts} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })(),
+            },
           ]}
         />
       </Modal>
@@ -1961,6 +3677,87 @@ export const ModelList: React.FC = () => {
             <Option key={value} value={value}>{label}</Option>
           ))}
         </Select>
+      </Modal>
+
+      {/* ===== 重导 LOD 质量选择弹窗（默认高质量 effort8，修复近景涂抹） ===== */}
+      <Modal
+        title={`重导 LOD 流式 — ${lodModal?.name ?? ''}`}
+        open={!!lodModal}
+        onCancel={() => setLodModal(null)}
+        onOk={() => { if (lodModal) handleBuildLod(lodModal, lodEffort); setLodModal(null); }}
+        okText="提交重导"
+        cancelText="取消"
+        width={460}
+      >
+        <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
+          将用本地已解码的 <code>output.ply</code> 重建 LOD（无需重新下载官方包）。
+          高质量可大幅提升近景清晰度（实测近景清晰度约 10×），但产物体积会增大。
+        </Typography.Paragraph>
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>WebP 压缩质量（effort 预设）</div>
+        <Select
+          value={lodEffort}
+          onChange={(v: number) => setLodEffort(v)}
+          style={{ width: '100%', marginBottom: 12 }}
+        >
+          <Option value={4}>标准 (effort 4)</Option>
+          <Option value={6}>较高 (effort 6)</Option>
+          <Option value={8}>高质量 (effort 8，推荐修复近景涂抹)</Option>
+        </Select>
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>自定义 effort（0-9）</div>
+        <InputNumber
+          min={0}
+          max={9}
+          value={lodEffort}
+          onChange={(v: number | null) => setLodEffort(v ?? 0)}
+          style={{ width: '100%' }}
+        />
+      </Modal>
+
+      {/* ===== 碰撞体生成弹窗（行走模式 walk 前置产物）2026-10-29 · P3 瘦身 ===== */}
+      <Modal
+        title={(
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            生成碰撞体 — {collisionModal?.name ?? ''}
+            <CollisionInfoTip placement="bottom" />
+          </span>
+        )}
+        open={!!collisionModal}
+        onCancel={() => setCollisionModal(null)}
+        onOk={async () => {
+          const rec = collisionModal;
+          setCollisionModal(null);
+          if (rec) await handleBuildCollision(rec, collisionForce);
+        }}
+        okText="提交生成"
+        cancelText="取消"
+        width={560}
+      >
+        {collisionModal && (() => {
+          const ct: any = (collisionModal as any).collisionTask || (collisionModal as any).collision_task;
+          const running = !!ct && ['running', 'queued', 'partial', 'paused'].includes(String(ct.status))
+            && !isCollisionTaskStale(ct);
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* 结论只在「判定结果」右侧显示一次；进度条只在真在跑时出现 */}
+              {running && <CollisionProgress ct={ct} />}
+              <CollisionDiagnosis record={collisionModal} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <Checkbox checked={collisionForce} onChange={(e) => setCollisionForce(e.target.checked)}>
+                  <span style={{ fontSize: 12 }}>强制重建（已就绪时也重新生成）</span>
+                </Checkbox>
+                <CollisionAutoVoxel value={collisionOpts} onChange={updateCollisionOpts} />
+              </div>
+              {/* 参数直接铺开，不再折叠隐藏 */}
+              <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 10px' }}>
+                <div style={{ fontSize: 12, color: '#595959', marginBottom: 6, fontWeight: 500 }}>
+                  生成参数
+                  <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
+                </div>
+                <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* ===== 隐藏的文件选择器 ===== */}

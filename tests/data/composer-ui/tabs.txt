@@ -1,0 +1,10 @@
+[1] 选中底模 = true 
+[2] 标签页 = ["机位已记录","介绍","展示","自动巡航"]
+[3] 发布状态在标签栏上方 = {"publishTop":103,"tabsTop":138,"above":true}
+[4] 展示页签·语音导览 = {"found":true,"inViewport":true,"top":329,"panelBottom":942}
+shot FAIL tabs-display page.screenshot: Timeout 15000ms exceeded.
+[5] 介绍页签·空间介绍 = {"found":true,"inViewport":true,"top":188,"panelBottom":942}
+[6] 介绍页签·场景封面 = {"found":true,"inViewport":true,"top":351,"panelBottom":942}
+shot FAIL tabs-intro page.screenshot: Timeout 15000ms exceeded.
+shot FAIL tabs-camera page.screenshot: Timeout 15000ms exceeded.
+=== VERDICT === PASS 标签页分组生效，内容全部可见

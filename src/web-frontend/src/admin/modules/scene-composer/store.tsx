@@ -12,10 +12,10 @@
  *
  * @date 2026-09-11
  */
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceMotion, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel } from './types';
-import { cameraPoseFromModel, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
-import { useAutoSave, type SaveState } from './hooks/useAutoSave';
+import { attachDefaultHotspot, cameraPoseFromModel, copySceneInstance, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
+import { useAutoSave, type FlushOutcome, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
 import { useCanvasWorkspace, readSceneIdFromUrl } from './hooks/useCanvasWorkspace';
 import type { PublishResult, SceneSummary } from './api';
@@ -49,17 +49,23 @@ interface ComposerApi {
   selected: SceneInstance | null;
   canUndo: boolean;
   canRedo: boolean;
-  commit: (updater: (doc: SceneDocument) => SceneDocument) => void;
+  /** 记一步撤销。`baseline`＝拖拽类编辑的起点快照：拖拽中 silent() 已把 live doc 改成中途态，
+   *  松手若用当前态入栈＝撤销等于没撤（取证见 tests/_gizmo_undo_probe.mjs） */
+  commit: (updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null) => void;
   /** 不做历史记录的静默变更（如渲染器回填模型原高） */
   silent: (updater: (doc: SceneDocument) => SceneDocument) => void;
   undo: () => void;
   redo: () => void;
   /** 选择实例/底模；source 区分画布点选（挂 Gizmo）与左栏点击（镜头定位） */
   select: (instanceId: string | null, source?: 'canvas' | 'list' | 'idle') => void;
+  /** 清空实例/底模选中，但**不递增 selectSeq**（供面板选择使用，避免清掉 panel 选中） */
+  clearSelection: () => void;
   setRoom: (room: RoomRef | null) => void;
   /** 设置场景级模型朝向覆盖（纠正倒立，不修改原模型数据） */
   setRoomOverrideTransform: (override: ModelTransformParams | undefined) => void;
   addInstance: (inst: SceneInstance) => void;
+  /** 复制实例（新 id / 新 note id / 位置轻移），并自动选中副本 */
+  duplicateInstance: (instanceId: string) => void;
   removeInstance: (instanceId: string) => void;
   /** ★ 实例模型引用自愈：按 modelId 对账模型库最新资产（silent），返回修复的实例数 */
   syncModelRefs: (assets: ModelRef[]) => number;
@@ -137,7 +143,8 @@ interface ComposerApi {
   saveMessage: string | null;
   savedAt: Date | null;
   dirty: boolean;
-  saveNow: () => Promise<void>;
+  /** ★ S2-1：等待落地并返回结果（ok=false = 未落库，调用方须中止后续动作） */
+  saveNow: () => Promise<FlushOutcome>;
 }
 
 const Ctx = createContext<ComposerApi | null>(null);
@@ -183,6 +190,16 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
     flush, skipNext, setVersion, markClean,
   } = useAutoSave(state.doc, sceneId);
 
+  // ★ 仅 DEV：Provider 重渲染计数（拖拽「不丝滑」的第一嫌疑就是它——api 的 useMemo 依赖
+  //   state，任何 silent() 写文档都会换掉 api 引用 ⇒ 所有 useComposer() 消费者同步重渲染）。
+  //   见 tests/_drag_perf_probe.mjs。
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __scPerf?: { storeRenders: number } };
+    if (w.__scPerf) w.__scPerf.storeRenders += 1;
+    else w.__scPerf = { storeRenders: 1 };
+  });
+
   /** 把文档灌入编辑器。serverBacked=false 表示本地草稿（不写服务端） */
   const hydrate = useCallback(
     (doc: SceneDocument, version?: number, serverBacked = true) => {
@@ -217,13 +234,14 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
     [skipNext, setVersion],
   );
 
-  const commit = useCallback((updater: (doc: SceneDocument) => SceneDocument) => {
+  const commit = useCallback((updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null) => {
     setState((s) => {
       const next = resequence(updater(s.doc));
+      const pastDoc = baseline ?? s.doc;   // 起点快照入栈；没有就沿用当前态（非拖拽编辑的原语义）
       return {
         ...s,
         doc: next,
-        past: [...s.past.slice(-(HISTORY_LIMIT - 1)), s.doc],
+        past: [...s.past.slice(-(HISTORY_LIMIT - 1)), pastDoc],
         future: [],
       };
     });
@@ -306,6 +324,12 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
           selectSource: instanceId ? (source ?? 'canvas') : null,
           selectSeq: s.selectSeq + 1,
         })),
+      clearSelection: () =>
+        setState((s) => ({
+          ...s,
+          selectedId: null,
+          selectSource: null,
+        })),
       setRoom: (room) => commit((d) => ({ ...d, room })),
       setRoomOverrideTransform: (override) =>
         commit((d) => {
@@ -313,9 +337,24 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
           return { ...d, room: { ...d.room, overrideTransform: override } };
         }),
       addInstance: (inst) => {
-        commit((d) => ({ ...d, instances: [...d.instances, inst] }));
+        // ★ 编号自动落（编号逻辑闭环，2026-10-23）：新建商品即挂默认热点，消除「未落热点」发布阻断弹框。
+        //   已带 hotspot 的实例（测试/将来手动指定）原样保留；seq 由下方 commit→resequence 重写为列表序。
+        const seeded = attachDefaultHotspot(inst);
+        commit((d) => ({ ...d, instances: [...d.instances, seeded] }));
         // ★ 新增商品视同「左栏选择」：镜头飞过去看位置（不直接挂 Gizmo，画布点选后再编辑）
         setState((s) => ({ ...s, selectedId: inst.instanceId, selectSource: 'list', selectSeq: s.selectSeq + 1 }));
+      },
+      duplicateInstance: (instanceId) => {
+        const source = state.doc.instances.find((it) => it.instanceId === instanceId);
+        if (!source) return;
+        const copy = copySceneInstance(source);
+        commit((d) => ({ ...d, instances: [...d.instances, copy] }));
+        setState((s) => ({
+          ...s,
+          selectedId: copy.instanceId,
+          selectSource: 'list',
+          selectSeq: s.selectSeq + 1,
+        }));
       },
       removeInstance: (instanceId) =>
         commit((d) => ({ ...d, instances: d.instances.filter((it) => it.instanceId !== instanceId) })),
@@ -390,7 +429,17 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         return fixed;
       },
       updateTransform: (instanceId, patch) =>
-        commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, transform: { ...it.transform, ...patch } }))),
+        commit((d) => {
+          // ★ S1-11：底模（__room__）也有 transform——拖拽 / transform 回写链路（SceneCanvas）都在写
+          //   room.transform。旧实现只 map instances ⇒ 选中底模点「重置该变换」零变化却 push 撤销记录
+          //   + 弹「已重置」（谎报成功，用户以为 Ctrl+Z 坏了）。此处补 room 分支，与实例同语义按模式重置。
+          if (instanceId === ROOM_SELECTION_ID) {
+            return d.room
+              ? { ...d, room: { ...d.room, transform: { ...d.room.transform, ...patch } } }
+              : d; // 无底模（空新建场景）：无可重置对象，原样返回（commit 仍会记一次撤销——与实例 stale id 的旧行为一致，不另行扩散改动）
+          }
+          return mapInstance(d, instanceId, (it) => ({ ...it, transform: { ...it.transform, ...patch } }));
+        }),
       updateFit: (instanceId, patch) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, fit: { ...it.fit, ...patch } }))),
       updateInfo: (instanceId, patch) =>
@@ -480,7 +529,12 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       // ★ 发布前先把防抖中的编辑落库：发布快照由后端从数据库实时构建，
       //   若 900ms 防抖未到就点「发布」，最后几次编辑（如空间介绍）会漏出快照
       publish: async () => {
-        await flush();
+        // ★ S2-1：flush 返回落地结果——未成功落库（冲突/错误/离线降级）必须中止发布，
+        //   否则后端从数据库构建的快照缺最后几次编辑（旧实现 flush 只保证"发起"）。
+        const saved = await flush();
+        if (!saved.ok) {
+          return { ok: false as const, message: saved.message || `保存未完成（${saved.state}），发布已取消` };
+        }
         return session.publish();
       },
       reload: session.reload,

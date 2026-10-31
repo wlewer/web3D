@@ -1,0 +1,150 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/HBuilderProjects/web3D[39m
+
+ [32m鉁?[39m src/web-frontend/src/utils/cruisePath.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 96[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/types.info.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 271[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/effects/instanceParticleBurst.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 1814[2mms[22m[39m
+   [33m[2m鉁?[22m[39m sampleSurface锛圔oxGeometry 闈㈢Н鍔犳潈锛?[2m > [22m鍏ㄩ儴钀藉湪鍖呭洿鐩掑唴锛埪?e-6 瀹瑰樊锛?[33m 1292[2mms[22m[39m
+   [33m[2m鉁?[22m[39m sampleSurface锛圔oxGeometry 闈㈢Н鍔犳潈锛?[2m > [22m娉曠嚎鏄崟浣嶅悜閲?[33m 380[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/editor/annotationListQuery.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/types.panels.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/types.cruiseHealth.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/types.motion.test.ts [2m([22m[2m26 tests[22m[2m)[22m[32m 59[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/annotationVisual.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 40[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/dropTargeting.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/showroom/panelFrameUtils.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 44[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/transformMath.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+stderr | src/web-frontend/src/admin/modules/scene-composer/api.test.ts > fetchModels 鈥斺€?杩斿洖鍊煎綊涓€锛坱oModelRef锛?[2m > 鎵╁睍鍚嶇櫧鍚嶅崟浠嶆嫤鎴剰 URL锛堝 .zip / .txt锛夛紝鏃犳墿灞曞悕鏀捐
+[scene-composer] 妯″瀷銆岃剰鏁版嵁銆嶄笉鍙覆鏌?url=.zip, format=ply)锛岃烦杩?
+stderr | src/web-frontend/src/admin/modules/scene-composer/api.test.ts > fetchModels 鈥斺€?杩斿洖鍊煎綊涓€锛坱oModelRef锛?[2m > 鈽?鐧藉悕鍗曞繀椤讳笌 format.ts 鍗曚竴鐪熸簮涓€鑷达細rad / ksplat 鏀捐锛堟棫瀹炵幇鑷缓鐧藉悕鍗曟紡浜嗚繖涓や釜锛?[scene-composer] 妯″瀷銆宖bx妯″瀷銆嶄笉鍙覆鏌?url=.fbx, format=fbx)锛岃烦杩?
+stderr | src/web-frontend/src/admin/modules/scene-composer/api.test.ts > fetchModels 鈥斺€?杩斿洖鍊煎綊涓€锛坱oModelRef锛?[2m > 鏃犳墿灞曞悕 URL 閫€鍥炵湅搴撳０鏄庢牸寮忥細format 涓嶅彲娓叉煋鍒欏墧闄?[scene-composer] 妯″瀷銆屾棤鎵╁睍+涓嶅彲娓叉煋銆嶄笉鍙覆鏌?url=.(鏃?, format=fbx)锛岃烦杩?
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/api.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/publishGate.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/transformMath.anchor.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/panelTemplates.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/hooks/useCanvasWorkspace.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 241[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/types.camera.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/format.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/hooks/useInstanceMotion.test.tsx [2m([22m[2m8 tests[22m[2m)[22m[32m 229[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/hooks/useSceneInstances.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 407[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/hooks/useSceneSession.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 167[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/showroom/noteSignLayout.test.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/core/events/twinEventBus.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/binding/resolveBinding.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/utils/cruisePath.smooth.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 19[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/agent/__tests__/toolcalls.standard.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/agent/__tests__/phase1.smoke.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/api/annotationAdapter.conflict.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 updateAnnotationUndo[2m > [22m[2m灞炴€т慨鏀瑰彲琚?Ctrl+Z 鍥為€€锛圔4 鏍稿績璇夋眰锛?[22m[39m[action] 2026-09-24 16:13:51.960 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 updateAnnotationUndo[2m > [22m[2m鈽?鏃堕棿绐楀唴杩炵画淇敼鍚屽瓧娈靛彧鍘嬩竴鏉?undo锛堥伩鍏嶆瘡鏁蹭竴涓瓧绗︿竴鏉★級
+[22m[39m[action] 2026-09-24 16:13:51.994 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:51.994 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 updateAnnotationUndo[2m > [22m[2m鈽?瓒呰繃鏃堕棿绐楋紙700ms锛夌殑淇敼鍚勮嚜鎴愭潯
+[22m[39m[action] 2026-09-24 16:13:52.000 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.000 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 updateAnnotationUndo[2m > [22m[2m鈽?涓嶅悓瀛楁鐨勪慨鏀瑰悇鑷垚鏉★紙鍚堝苟閿惈瀛楁鍚嶏級
+[22m[39m[action] 2026-09-24 16:13:52.006 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.006 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 updateAnnotationUndo[2m > [22m[2m鈽?涓嶅悓鏍囨敞鐨勪慨鏀瑰悇鑷垚鏉★紙鍚堝苟閿惈鏍囨敞 id锛?[22m[39m[action] 2026-09-24 16:13:52.011 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.011 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 batchUpdateAnnotations[2m > [22m[2m鈽?澶氶€夋壒閲忓彧鍘嬩竴鏉?undo锛屼竴娆℃挙閿€鍏ㄩ儴鍥為€€
+[22m[39m[action] 2026-09-24 16:13:52.018 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.020 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 batchUpdateAnnotations[2m > [22m[2m绌?id 鍒楄〃涓嶅帇鏍堛€佷笉鎶涘紓甯?[22m[39m[action] 2026-09-24 16:13:52.022 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.023 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 batchUpdateAnnotations[2m > [22m[2m鍙敼閫変腑椤癸紝涓嶈浼ゅ叾瀹冩爣娉?[22m[39m[action] 2026-09-24 16:13:52.026 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.027 [action:business] annotation:place { pos: [ [33m1[39m, [33m1[39m, [33m1[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 鎷栨嫿璺緞涓嶆薄鏌撴挙閿€鏍?[2m > [22m[2m鈽?鏅€?updateAnnotation锛堟嫋鎷介€愬抚璋冪敤锛変笉鍏?undo 鏍?[22m[39m[action] 2026-09-24 16:13:52.029 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts[2m > [22m[2meditorStore 路 鎷栨嫿璺緞涓嶆薄鏌撴挙閿€鏍?[2m > [22m[2m鍑犱綍骞崇Щ锛坈orners/points锛夊啓鍏ュ悗鏁版嵁姝ｇ‘锛圔2/B3 鏁版嵁灞傚绾︼級
+[22m[39m[action] 2026-09-24 16:13:52.038 [action:business] annotation:place { pos: [ [33m1[39m, [33m0.5[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/editor/editorUndo.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 86[2mms[22m[39m
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 selectAll锛圕trl+A锛?[2m > [22m[2m鍏ㄩ€夊悗 selectedIds 瑕嗙洊鍏ㄩ儴鏍囨敞
+[22m[39m[action] 2026-09-24 16:13:52.191 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.200 [action:business] annotation:place { pos: [ [33m1[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.202 [action:business] annotation:place { pos: [ [33m2[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鏃?viewer 鏃跺畨鍏ㄩ檷绾у苟杩斿洖 false锛堜笉绉诲姩銆佷笉鎶ラ敊锛?[22m[39m[action] 2026-09-24 16:13:52.217 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鏃犻€変腑鏃惰繑鍥?false
+[22m[39m[action] 2026-09-24 16:13:52.222 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鈽?娌垮睆骞曞钩闈㈠钩绉伙細鍙崇Щ 鈫?x 澧炲ぇ锛寉/z 涓嶅彉锛堢浉鏈轰负鍗曚綅鐭╅樀锛?[22m[39m[action] 2026-09-24 16:13:52.226 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鈽?閿佸畾鏍囨敞涓嶅弬涓庡井绉伙紙涓庢嫋鎷藉彛寰勪竴鑷达級
+[22m[39m[action] 2026-09-24 16:13:52.231 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鈽?rect 鐨?corners 涓?position 鍚屾骞崇Щ锛堝惁鍒?鐐瑰姩浜嗘娌″姩"锛?[22m[39m[action] 2026-09-24 16:13:52.237 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鈽?measure/shape 鐨?points 鍚屾骞崇Щ
+[22m[39m[action] 2026-09-24 16:13:52.240 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鍙Щ鍔ㄩ€変腑鐨勬爣娉紝涓嶈浼ゅ叾瀹?[22m[39m[action] 2026-09-24 16:13:52.244 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts[2m > [22m[2meditorStore 路 nudgeSelected锛堟柟鍚戦敭寰Щ锛?[2m > [22m[2m鍙Щ鍔ㄩ€変腑鐨勬爣娉紝涓嶈浼ゅ叾瀹?[22m[39m[action] 2026-09-24 16:13:52.246 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.247 [action:business] annotation:place { pos: [ [33m1[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+[action] 2026-09-24 16:13:52.248 [action:business] annotation:place { pos: [ [33m2[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/editor/editorShortcut.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 75[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/panelRegistry.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/__tests__/components/ComponentRegistry.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/utils/pointCloudSkeleton.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 鏂板骞堕€変腑鏍囨敞
+[22m[39m[action] 2026-09-24 16:13:53.576 [action:business] annotation:place { pos: [ [33m1[39m, [33m2[39m, [33m3[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mdeleteAnnotation 鍒犻櫎鏍囨敞
+[22m[39m[action] 2026-09-24 16:13:53.591 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mundo 鎭㈠琚垹鏍囨敞
+[22m[39m[action] 2026-09-24 16:13:53.595 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mpin 榛樿鍊硷細绫诲瀷/鏍囬/搴忓彿/schema 榛樿 size 鐢熸晥
+[22m[39m[action] 2026-09-24 16:13:53.600 [action:business] annotation:place { pos: [ [33m1[39m, [33m2[39m, [33m3[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 璧?schema.onCreate锛歮easure 鑷姩绠楄窛绂伙紙3-4-5锛?[22m[39m[action] 2026-09-24 16:13:53.603 [action:business] annotation:place { pos: [ [33m1.5[39m, [33m2[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'measure'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 璧?schema.onCreate锛歳ect 鐢熸垚 4 瑙?corners
+[22m[39m[action] 2026-09-24 16:13:53.606 [action:business] annotation:place { pos: [ [33m1[39m, [33m0.5[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'rect'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2mplaceAnnotationAt 璧?schema.onCreate锛歵ext 琛ュ瘜鏂囨湰涓庤儗鏅?[22m[39m[action] 2026-09-24 16:13:53.611 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'text'[39m } 
+
+[90mstdout[2m | src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts[2m > [22m[2meditorStore[2m > [22m[2m宸ュ叿榛樿鍊?toolDefaults) 瑕嗙洊 schema 榛樿鍊?[22m[39m[action] 2026-09-24 16:13:53.614 [action:business] annotation:place { pos: [ [33m0[39m, [33m0[39m, [33m0[39m ], hasMedia: [33mfalse[39m, type: [32m'pin'[39m } 
+
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/editor/editorStore.test.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 58[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/__tests__/stores/app.store.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/dataset/datasetRegistry.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/perfCulling.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/utils/cameraParams.test.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/agent/__tests__/deepseek.provider.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 14[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/showroom/panelSurfaceRenderer.aspect.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+[90mstdout[2m | src/web-frontend/src/__tests__/viewerParamsRoundTrip.test.ts[2m > [22m[2mviewer26 寮曟搸鍙傛暟鍏ㄩ摼璺線杩?[2m > [22m[2m鎿嶆帶鍙傛暟浠?ViewerParams 缁?URL 瑙ｆ瀽鍚庡師鍊艰繕鍘?[22m[39m[Axios] baseURL: /api/v1 (from: default )
+
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/editor/editorLoadModels.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/annotationTypeSchema.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/__tests__/viewerParamsRoundTrip.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 45204[2mms[22m[39m
+   [33m[2m鉁?[22m[39m viewer26 寮曟搸鍙傛暟鍏ㄩ摼璺線杩?[2m > [22m鎿嶆帶鍙傛暟浠?ViewerParams 缁?URL 瑙ｆ瀽鍚庡師鍊艰繕鍘?[33m 45194[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/components/3d/annotations/annotationTypeFields.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+[90mstdout[2m | src/web-frontend/src/__tests__/App.test.tsx[2m > [22m[2mApp Component[2m > [22m[2mshould be importable without errors
+[22m[39m[Axios] baseURL: /api/v1 (from: default )
+
+stderr | src/web-frontend/src/__tests__/App.test.tsx > App Component > should be importable without errors
+WARNING: Multiple instances of Three.js being imported.
+
+ [32m鉁?[39m src/web-frontend/src/admin/modules/scene-composer/components/HealthIssues.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 468[2mms[22m[39m
+ [32m鉁?[39m src/web-frontend/src/__tests__/App.test.tsx [2m([22m[2m1 test[22m[2m)[22m[33m 33435[2mms[22m[39m
+   [33m[2m鉁?[22m[39m App Component[2m > [22mshould be importable without errors [33m 33432[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m46 passed[39m[22m[90m (46)[39m
+[2m      Tests [22m [1m[32m411 passed[39m[22m[90m (411)[39m
+[2m   Start at [22m 16:13:08
+[2m   Duration [22m 67.35s[2m (transform 15.09s, setup 0ms, collect 150.54s, tests 83.45s, environment 347.47s, prepare 43.82s)[22m
+

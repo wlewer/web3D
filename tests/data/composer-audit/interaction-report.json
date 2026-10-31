@@ -1,0 +1,1015 @@
+{
+  "load": {
+    "tLoadingGone": 28892
+  },
+  "fps": {
+    "fps": 35,
+    "p50": 16.700000000000728,
+    "p95": 83.10000000000218,
+    "max": 266.59999999999854,
+    "samples": 139
+  },
+  "resources": [
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/antd.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 438,
+      "transfer": 10053302,
+      "decoded": 10053002
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/echarts.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 636,
+      "transfer": 8761293,
+      "decoded": 8760993
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/@sparkjsdev_spark.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 747,
+      "transfer": 7033216,
+      "decoded": 7032916
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/@ant-design_icons.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 398,
+      "transfer": 5298324,
+      "decoded": 5298024
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/react-dom-BMH33wRE.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 112,
+      "transfer": 2201554,
+      "decoded": 2201254
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/@refinedev_core.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 386,
+      "transfer": 1417908,
+      "decoded": 1417608
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/react-router-dom.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 80,
+      "transfer": 1289017,
+      "decoded": 1288717
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/Base3DViewer.tsx",
+      "type": "script",
+      "dur": 44,
+      "transfer": 451928,
+      "decoded": 451628
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/utils/skeleton/loadSogs.ts",
+      "type": "script",
+      "dur": 179,
+      "transfer": 436017,
+      "decoded": 435717
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/utils/pointCloudSkeleton.ts",
+      "type": "script",
+      "dur": 663,
+      "transfer": 420672,
+      "decoded": 420372
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/ref-TSFflokv.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 328,
+      "transfer": 400556,
+      "decoded": 400256
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/lib-nC6-bCTs.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 411,
+      "transfer": 308249,
+      "decoded": 307949
+    },
+    {
+      "name": "http://localhost:5173/src/pages/Gallery/GalleryPage.tsx",
+      "type": "script",
+      "dur": 335,
+      "transfer": 237518,
+      "decoded": 237218
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/UniversalGaussianCardV2.tsx",
+      "type": "script",
+      "dur": 128,
+      "transfer": 220073,
+      "decoded": 219773
+    },
+    {
+      "name": "http://localhost:5173/@vite/client",
+      "type": "script",
+      "dur": 14,
+      "transfer": 204801,
+      "decoded": 204501
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/react.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 6,
+      "transfer": 188692,
+      "decoded": 188392
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/annotations/editor/editorStore.tsx",
+      "type": "script",
+      "dur": 24,
+      "transfer": 183428,
+      "decoded": 183128
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/engines/ModelLoader.ts",
+      "type": "script",
+      "dur": 655,
+      "transfer": 171001,
+      "decoded": 170701
+    },
+    {
+      "name": "http://localhost:5173/src/components/3d/annotations/AnnotationLayer.tsx",
+      "type": "script",
+      "dur": 547,
+      "transfer": 152404,
+      "decoded": 152104
+    },
+    {
+      "name": "http://localhost:5173/src/pages/Test/Week2ComponentsTest.tsx",
+      "type": "script",
+      "dur": 7,
+      "transfer": 122140,
+      "decoded": 121840
+    },
+    {
+      "name": "http://localhost:5173/@react-refresh",
+      "type": "script",
+      "dur": 14,
+      "transfer": 112194,
+      "decoded": 111894
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/three_addons_controls_OrbitControls__js.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 263,
+      "transfer": 108912,
+      "decoded": 108612
+    },
+    {
+      "name": "http://localhost:5173/src/pages/SuperSplat/SuperSplatGalleryPage.tsx",
+      "type": "script",
+      "dur": 335,
+      "transfer": 99601,
+      "decoded": 99301
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/react_jsx-dev-runtime.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 9,
+      "transfer": 90393,
+      "decoded": 90093
+    },
+    {
+      "name": "http://localhost:5173/.vite-cache/deps/@tweenjs_tween__js.js?v=1e04e4ca",
+      "type": "script",
+      "dur": 649,
+      "transfer": 88785,
+      "decoded": 88485
+    }
+  ],
+  "keyResults": {
+    "before": [
+      {
+        "group": "移动 旋转 缩放",
+        "selected": "移动"
+      },
+      {
+        "group": "世界 局部",
+        "selected": "世界"
+      },
+      {
+        "group": "15° 45° 关",
+        "selected": "15°"
+      },
+      {
+        "group": "0.1 0.5 1m 5m",
+        "selected": "0.5"
+      }
+    ],
+    "steps": [
+      {
+        "key": "2",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": ""
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "g",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": "移动"
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "r",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": ""
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "s",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": ""
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "3",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": "缩放"
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "1",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": ""
+          },
+          {
+            "group": "世界 局部",
+            "selected": "世界"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "x",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": "移动"
+          },
+          {
+            "group": "世界 局部",
+            "selected": ""
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "v",
+        "groups": [
+          {
+            "group": "移动 旋转 缩放",
+            "selected": "移动"
+          },
+          {
+            "group": "世界 局部",
+            "selected": "局部"
+          },
+          {
+            "group": "15° 45° 关",
+            "selected": "15°"
+          },
+          {
+            "group": "0.1 0.5 1m 5m",
+            "selected": "0.5"
+          }
+        ],
+        "options": "变换 移动 旋转 缩放 坐标系 世界 局部 吸附 角度 15° 45° 关 步进 0.1 0.5 1m 5m 重置该变换 拖 Gizmo 手柄即可变换 v3.39",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "n",
+        "groups": [
+          {
+            "group": "自动 立柱 引线",
+            "selected": "自动"
+          }
+        ],
+        "options": "样式 自动 立柱 引线 大小 m 连续落点 清除本商品标注 点画布上的商品添加说明标注",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "p",
+        "groups": [
+          {
+            "group": "看板 展签 海报 视频",
+            "selected": "看板"
+          }
+        ],
+        "options": "类型 看板 展签 海报 视频 点击场景放置（无数据源 = 展厅显示演示帧，永不白屏）；放置后自动选中，右栏配置",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "t",
+        "groups": [],
+        "options": "俯瞰 视角 顶 前 左 右 航点 1 添加当前视角 删除选中航点 拖编号标记调水平 · Shift+拖调高度 · 单击选中",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "i",
+        "groups": [
+          {
+            "group": "表面 地面",
+            "selected": "表面"
+          }
+        ],
+        "options": "未选落点 清除落点 落到 表面 地面 落完回到选择 左键 / 右键点画布确定落点 → 左栏「添加商品」（右键亦可，省去切换往返）",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "h",
+        "groups": [],
+        "options": "清除全部热点 编号已自动跟随左栏顺序（上下移即改号）；此工具仅用于把编号气泡锚定到商品上的合适位置——左键/右键点商品即可重落",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      },
+      {
+        "key": "Escape",
+        "groups": [],
+        "options": "清除全部热点 编号已自动跟随左栏顺序（上下移即改号）；此工具仅用于把编号气泡锚定到商品上的合适位置——左键/右键点商品即可重落",
+        "activeElement": {
+          "tag": "BODY",
+          "cls": ""
+        }
+      }
+    ]
+  },
+  "delete": {
+    "before": {
+      "count": 1,
+      "right": "实例属性\n拍照\n运营信息\n编号 01\nspz\n摆放流程\n位置与朝向\n摆放\nX\nY\nZ\n旋转\nX\nY\nZ\n朝向\n面向镜头\n缩放\n按实高摆放更准\n贴地吸附\n重置变换"
+    },
+    "after": {
+      "count": 1,
+      "right": "实例属性\n拍照\n运营信息\n编号 01\nspz\n摆放流程\n位置与朝向\n摆放\nX\nY\nZ\n旋转\nX\nY\nZ\n朝向\n面向镜头\n缩放\n按实高摆放更准\n贴地吸附\n重置变换"
+    }
+  },
+  "unnamed": [
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r7:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":rb:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": "switch",
+      "cls": "ant-switch ant-switch-small css-dev-only-do-not-override-8tqs31",
+      "w": 30,
+      "h": 17,
+      "describedby": null,
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r25:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r33:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-dangerous ant-btn-color-d",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r3b:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r3f:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default ant-btn-var",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r3j:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-dangerous ant-btn-color-d",
+      "w": 28,
+      "h": 28,
+      "describedby": ":r3n:",
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": null,
+      "cls": "ant-tabs-nav-more",
+      "w": 45,
+      "h": 31,
+      "describedby": null,
+      "tabIndex": 0
+    },
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "role": "switch",
+      "cls": "ant-switch ant-switch-small css-dev-only-do-not-override-8tqs31",
+      "w": 30,
+      "h": 17,
+      "describedby": null,
+      "tabIndex": 0
+    }
+  ],
+  "controls": [
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "role": "switch",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "",
+      "box": {
+        "x": 608,
+        "y": 52,
+        "w": 30,
+        "h": 17
+      },
+      "parentText": "吸附"
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "14.5958",
+      "box": {
+        "x": 669,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "1.0908",
+      "box": {
+        "x": 738,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "-11.5612",
+      "box": {
+        "x": 807,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 921,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 990,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 1059,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "1.00",
+      "box": {
+        "x": 1174,
+        "y": 899,
+        "w": 52,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": "text",
+      "role": null,
+      "aria": null,
+      "labelledby": null,
+      "placeholder": "左栏卡片标题 / 场景内别名",
+      "value": "彩虹蝴蝶",
+      "box": {
+        "x": 1439,
+        "y": 143,
+        "w": 104,
+        "h": 34
+      },
+      "parentText": "编号 01 spz"
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "14.5958",
+      "box": {
+        "x": 1428,
+        "y": 309,
+        "w": 70,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "1.0908",
+      "box": {
+        "x": 1506,
+        "y": 309,
+        "w": 70,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "-11.5612",
+      "box": {
+        "x": 1584,
+        "y": 309,
+        "w": 70,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 1501,
+        "y": 345,
+        "w": 36,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 1558,
+        "y": 345,
+        "w": 36,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "0",
+      "box": {
+        "x": 1615,
+        "y": 345,
+        "w": 36,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": null,
+      "role": "spinbutton",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "1.00",
+      "box": {
+        "x": 1488,
+        "y": 417,
+        "w": 166,
+        "h": 26
+      },
+      "parentText": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "role": "switch",
+      "aria": null,
+      "labelledby": null,
+      "placeholder": null,
+      "value": "",
+      "box": {
+        "x": 1487,
+        "y": 508,
+        "w": 30,
+        "h": 17
+      },
+      "parentText": ""
+    }
+  ],
+  "statusTag": null,
+  "health": "HEALTH CLICK FAIL locator.click: Timeout 10000ms exceeded.",
+  "publishModal": "存在风险项，仍要发布？\n海报面板「海报 5」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 8」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 9」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 10」还没上传素材，前台会显示空白块——请选中面板后补传资源\n这类问题服务端不拦截，但前台访客可能看到缺件或加载失败。\n先去修复\n仍要发布",
+  "clipping": {
+    "panel": {
+      "left": 1392,
+      "right": 1672
+    },
+    "body": {
+      "left": 1411,
+      "right": 1671
+    },
+    "buttons": []
+  },
+  "widths": {
+    "1366x768": {
+      "center": {
+        "x": 506,
+        "w": 564,
+        "h": 670
+      },
+      "optionsH": 41,
+      "mainOverflow": false
+    },
+    "1280x800": {
+      "center": {
+        "x": 506,
+        "w": 478,
+        "h": 702
+      },
+      "optionsH": 41,
+      "mainOverflow": false
+    },
+    "1180x800": {
+      "center": {
+        "x": 506,
+        "w": 378,
+        "h": 675
+      },
+      "optionsH": 68,
+      "mainOverflow": false
+    }
+  },
+  "toolbarAria": "- button \"巨石阵 实例 1\"\n- button \"▾\"\n- button \"新建画板\":\n  - img \"plus\"\n- button \"undo\" [disabled]:\n  - img \"undo\"\n- button \"redo\" [disabled]:\n  - img \"redo\"\n- radiogroup \"segmented control\":\n  - radio \"drag\" [checked]\n  - img \"drag\"\n  - radio \"tag\"\n  - img \"tag\"\n  - radio \"dashboard\"\n  - img \"dashboard\"\n  - radio \"node-index\"\n  - img \"node-index\"\n- button \"camera 机位\":\n  - img \"camera\"\n  - text: 机位\n- button \"eye 预览\":\n  - img \"eye\"\n  - text: 预览\n- button \"export 发布\":\n  - img \"export\"\n  - text: 发布\n- button \"setting 设置\":\n  - img \"setting\"\n  - text: 设置\n- text: 变换\n- radiogroup \"segmented control\":\n  - radio \"移动\" [checked]\n  - text: 移动\n  - radio \"旋转\"\n  - text: 旋转\n  - radio \"缩放\"\n  - text: 缩放\n- text: 坐标系\n- radiogroup \"segmented control\":\n  - radio \"世界\"\n  - text: 世界\n  - radio \"局部\" [checked]\n  - text: 局部\n- text: 吸附\n- switch\n- text: 角度\n- radiogroup \"segmented control\":\n  - radio \"15°\" [checked]\n  - text: 15°\n  - radio \"45°\"\n  - text: 45°\n  - radio \"关\"\n  - text: 关\n- text: 步进\n- radiogroup \"segmented control\":\n  - radio \"0.1\"\n  - text: \"0.1\"\n  - radio \"0.5\" [checked]\n  - text: \"0.5\"\n  - radio \"1m\"\n  - text: 1m\n  - radio \"5m\"\n  - text: 5m\n- button \"reload 重置该变换\":\n  - img \"reload\"\n  - text: 重置该变换\n- text: 拖 Gizmo 手柄即可变换 v3.39",
+  "rightAria": "- complementary:\n  - button \"right\":\n    - img \"right\"\n  - tablist:\n    - tab \"实例属性\" [selected]\n    - tab \"拍照\"\n    - tab \"运营信息\"\n  - tabpanel \"实例属性\":\n    - textbox \"左栏卡片标题 / 场景内别名\": 彩虹蝴蝶\n    - text: 编号 01 spz 摆放流程\n    - img \"question-circle\"\n    - button \"expanded 位置与朝向 question-circle\" [expanded]:\n      - img \"expanded\"\n      - text: 位置与朝向\n      - img \"question-circle\"\n    - text: 摆放\n    - img \"question-circle\"\n    - text: X Y Z\n    - spinbutton: \"14.5958\"\n    - spinbutton: \"1.0908\"\n    - spinbutton: \"-11.5612\"\n    - text: 旋转 X\n    - spinbutton: \"0\"\n    - text: \"Y\"\n    - spinbutton: \"0\"\n    - text: Z\n    - spinbutton: \"0\"\n    - text: 朝向\n    - button \"aim 面向镜头\":\n      - img \"aim\"\n      - text: 面向镜头\n    - img \"question-circle\"\n    - text: 缩放\n    - spinbutton: \"1.00\"\n    - img \"question-circle\"\n    - text: 按实高摆放更准\n    - button \"vertical-align-bottom 贴地吸附\":\n      - img \"vertical-align-bottom\"\n      - text: 贴地吸附\n    - button \"重置变换\"\n    - text: 动效\n    - switch\n    - text: 自转\n    - img \"question-circle\"\n    - button \"collapsed 真实尺寸 question-circle\":\n      - img \"collapsed\"\n      - text: 真实尺寸\n      - img \"question-circle\"\n    - button \"expanded 前台编号 question-circle\" [expanded]:\n      - img \"expanded\"\n      - text: 前台编号\n      - img \"question-circle\"\n    - text: 坐标：0.000, 0.000, 0.000\n    - img \"question-circle\"\n    - text: 坐标随实例自动跟随\n    - button \"aim 重新落点\":\n      - img \"aim\"\n      - text: 重新落点\n    - button \"delete 清除\":\n      - img \"delete\"\n      - text: 清除\n    - button \"collapsed 细节标注 3 question-circle\":\n      - img \"collapsed\"\n      - text: 细节标注 3\n      - img \"question-circle\"",
+  "leftAria": "- complementary:\n  - text: 空间底模\n  - button \"swap\":\n    - img \"swap\"\n  - text: 建造设计 PLY\n  - button \"tool\":\n    - img \"tool\"\n  - button \"delete\":\n    - img \"delete\"\n  - text: 商品实例 1\n  - button \"plus 添加商品\":\n    - img \"plus\"\n    - text: 添加商品\n  - text: 01 彩虹蝴蝶 3 处标注\n  - button \"arrow-up\" [disabled]:\n    - img \"arrow-up\"\n  - button \"arrow-down\" [disabled]:\n    - img \"arrow-down\"\n  - button \"delete\":\n    - img \"delete\"\n  - button \"left\":\n    - img \"left\"",
+  "errors": [
+    "Warning: [antd: Modal] Static function can not consume context like dynamic theme. Please use 'App' component instead."
+  ],
+  "logsTail": [
+    "[warning] WebGL: INVALID_VALUE: bufferSubData: srcOffset + length too large",
+    "[warning] WebGL: INVALID_VALUE: bufferSubData: srcOffset + length too large",
+    "[warning] WebGL: INVALID_VALUE: bufferSubData: srcOffset + length too large",
+    "[log] [SogsSplat] ✅ 写实填充完成：134 步 × 60000 点（速度 ×1）· 真高斯预载 80.0 万/799.6 万（+23.69s）",
+    "[log] [SogsSplat] 🎨 纹理已随填充收细浮现 → 真高斯接续（+23.69s）",
+    "[log] [SogsSplat] 📐 彩色填充实测：完整度 39.5% · 像素覆盖 62.9% · 放大点径重测（+23.71s）",
+    "[log] [SogsSplat] 📐 彩色填充实测：完整度 39.5% · 像素覆盖 82.7% · 放大点径重测（+23.73s）",
+    "[log] [SogsSplat] ⚠️ 轮廓骨架完整度 39.5% < 80%（SOG 骨架池已限，无更多点可补 · 像素覆盖 94.8%）（+23.75s）",
+    "[log] [SogsSplat] 全部点解码完成，构建泼溅本体…（+23.75s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现：泼溅本体在骨架上逐渐填充…（+23.79s）",
+    "[log] 🌊 SOGS 目录自解码加载成功（含骨架先行）",
+    "[log] 🎯 开始执行智能居中...",
+    "[log] 📦 SplatMesh：计算真实包围盒",
+    "[log] ✅ SplatMesh包围盒（splat 采样）: [564, 79.59375, 462.9375]",
+    "[log] 📐 模型包围盒: {size: Array(3), center: Array(3)}",
+    "[log] ⏭️ SplatMesh：跳过裁剪",
+    "[log] 🖼️ 画布尺寸: {canvasWidth: 876, canvasHeight: 850, aspect: 1.0305882352941176, fov: 50}",
+    "[log] 🎯 SplatMesh目标距离: 987.00",
+    "[log] 🎯 盘状模型：使用俯视角度",
+    "[log] 📷 相机偏移: [0, 986.9999999999999, 49.349999999999994]",
+    "[log] 📷 相机目标位置: [-5.25, 148.87812499999998, 1122.28125]",
+    "[log] 🎯 观察目标（模型中心）: [-5.25, 0.828125, 135.28125]",
+    "[log] ✅ 智能居中完成",
+    "[log] 🎯 控制器已启用",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=3% · 显示 1039444/7995728（13%）（+24.05s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=3% · 显示 1099412/7995728（14%）（+24.06s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=4% · 显示 1219348/7995728（15%）（+24.20s）",
+    "[log] [Orbit/Restore] 🔍 检测恢复条件: savedOrbitActiveRef=false, ctrlExists=true, ctrlActive=false",
+    "[log] 📦 SplatMesh：计算真实包围盒",
+    "[log] ✅ SplatMesh包围盒（splat 采样）: [588.25, 82.6875, 475.75]",
+    "[log] 📐 模型包围盒: {size: Array(3), center: Array(3)}",
+    "[log] ⏭️ SplatMesh：跳过裁剪",
+    "[log] 🖼️ 画布尺寸: {canvasWidth: 876, canvasHeight: 850, aspect: 1.0305882352941176, fov: 50}",
+    "[log] 🎯 SplatMesh目标距离: 1029.44",
+    "[log] 🎯 盘状模型：使用俯视角度",
+    "[log] 📷 相机偏移: [0, 1029.4375, 51.471875000000004]",
+    "[log] 📷 相机目标位置: [34.125, 152.071875, 1169.8125]",
+    "[log] 🎯 观察目标（模型中心）: [34.125, -2.34375, 140.375]",
+    "[log] 📹 [相机配置] customCameraConfig: null modelLoaded: true cameraReady: true",
+    "[log] 📹 [相机配置] prevConfigRef: null",
+    "[log] ⚠️ [相机配置] 跳过：配置、模型或相机未就绪",
+    "[log] 🔄 modelUrl变化: {newUrl: http://localhost:8000/static-models/supersplat/96fe38b6/meta.json, currentState: LOADED, currentModelUrl: http://localhost:8000/static-models/supersplat/96fe38b6/meta.json, modelLoaded: true}",
+    "[log] ✅ 模型已加载且URL未变化，跳过重新加载",
+    "[log] 📹 [相机配置] 开始执行平滑过渡动画",
+    "[log] 📹 [相机配置] 目标配置: {\"position\":[34.44056448136446,14.117388022219501,-6.865311727980448],\"target\":[13.47513696904582,1.0171134279643823,-2.8123871043522968],\"zoom\":1}",
+    "[log] 📹 [相机配置] 已停止旧的Tween动画",
+    "[log] 📹 [相机配置] 当前相机位置: {position: [-9.06, 57.44, 348.39], distanceFromOrigin: 353.21}",
+    "[log] 📹 [相机配置] 开始相机过渡动画： {起点: [-9.06, 57.44, 348.39], 终点: [34.44, 14.12, -6.87], 距离: 360.52, 时长: 2500ms}",
+    "[info] [SceneCanvas] 已应用默认机位 {position: Array(3), target: Array(3)}",
+    "[debug] [SceneCanvas] ✅ TransformControls 已创建 {mode: translate}",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=15% · 显示 2058900/7995728（26%）（+25.11s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=17% · 显示 2238804/7995728（28%）（+25.30s）",
+    "[log] 📹 [相机配置] 开始执行平滑过渡动画",
+    "[log] 📹 [相机配置] 目标配置: {\"position\":[34.44056448136446,14.117388022219501,-6.865311727980448],\"target\":[13.47513696904582,1.0171134279643823,-2.8123871043522968],\"zoom\":1}",
+    "[log] 📹 [相机配置] 已停止旧的Tween动画",
+    "[log] 📹 [相机配置] 当前相机位置: {position: [1.23, 47.20, 264.37], distanceFromOrigin: 268.55}",
+    "[log] 📹 [相机配置] 开始相机过渡动画： {起点: [1.23, 47.20, 264.37], 终点: [34.44, 14.12, -6.87], 距离: 275.26, 时长: 2500ms}",
+    "[info] [SceneCanvas] 已应用默认机位 {position: Array(3), target: Array(3)}",
+    "[warning] [.WebGL-0x4cfc001e6800] GL_INVALID_VALUE: glCopySubTextureCHROMIUM: Offset overflows texture dimensions.",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=19% · 显示 2418707/7995728（30%）（+25.51s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=25% · 显示 2898451/7995728（36%）（+26.09s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=32% · 显示 3318227/7995728（41%）（+26.63s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=36% · 显示 3618067/7995728（45%）（+27.00s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=43% · 显示 4157778/7995728（52%）（+27.68s）",
+    "[log] ✅ [相机配置] 自定义相机配置平滑过渡完成: {position: Array(3), target: Array(3), zoom: 1}",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=47% · 显示 4457618/7995728（56%）（+28.05s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=52% · 显示 4817426/7995728（60%）（+28.51s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=59% · 显示 5237201/7995728（65%）（+29.06s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=66% · 显示 5716945/7995728（71%）（+29.72s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=71% · 显示 6016785/7995728（75%）（+30.15s）",
+    "[debug] [SceneCanvas] 🎯 TC 已挂载到 \"inst-mvqtymoa-36g\" {mode: translate}",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=83% · 显示 6856336/7995728（86%）（+31.28s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=86% · 显示 7036240/7995728（88%）（+31.53s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=91% · 显示 7336080/7995728（92%）（+31.96s）",
+    "[log] [SogsSplat] 🎬 真高斯渐现 k=94% · 显示 7635920/7995728（95%）（+32.30s）",
+    "[log] [SogsSplat] ✅ 真高斯渐现完成 7995728/7995728（100%）· 骨架退场（+32.95s）",
+    "[debug] [SceneCanvas] 🎯 TC 已挂载到 \"inst-mvqtymoa-36g\" {mode: translate}",
+    "[error] Warning: [antd: Modal] Static function can not consume context like dynamic theme. Please use 'App' component instead.",
+    "[log] [Axios Request] {url: /api/v1/scenes/7e461ffb-c992-4e8c-8c59-30e98dadfc73/audio-guide/warm, hasToken: true, tokenPreview: eyJhbGciOiJIUzI1NiIs...}",
+    "[log] [API Success] POST /scenes/7e461ffb-c992-4e8c-8c59-30e98dadfc73/audio-guide/warm - 59ms"
+  ]
+}

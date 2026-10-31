@@ -275,6 +275,12 @@ export interface CameraPose {
   target: Vec3;
   /** 缩放级别（对齐 Base3DViewer 的 CameraConfig，便于直接 loadCameraConfig） */
   zoom?: number;
+  /**
+   * ★ 机位快照（2026-10-28 编辑器闭环实测新增）：记录机位时同帧截取的缩略图（dataURL，~320px/jpeg0.6）。
+   *   仅用于编辑器右栏「这个机位拍的是哪一眼」的可视化回看，前台播放不消费此字段；
+   *   缺省（老数据 / 截图失败）时右栏回落到占位提示，不影响任何既有流程。
+   */
+  snapshot?: string;
 }
 
 /** 商品实例 */
@@ -942,6 +948,16 @@ export function panelNormalOfYaw(deg: number): [number, number, number] {
   return [fix(Math.sin(r)), 0, fix(Math.cos(r))];
 }
 
+/**
+ * 媒体面板是否缺素材（体检与左栏对象清单共用，禁止两处分别写条件）。
+ * 只对 image/video 生效；sign/kpi/line/table/status 不要求 resource。
+ */
+export function panelHasMissingMedia(
+  panel: Pick<ScenePanel, 'component' | 'binding'>,
+): boolean {
+  return (panel.component === 'image' || panel.component === 'video') && !panel.binding?.resource?.trim();
+}
+
 /** `panelNormalOfYaw` 的逆变换：世界法向（取水平分量）→ 朝向角（度，[0,360)）。 */
 export function panelYawOfNormal(n: Vec3): number {
   return normalizePanelYaw((Math.atan2(n[0], n[2]) * 180) / Math.PI);
@@ -1149,6 +1165,13 @@ export interface SceneDocument {
    *   只作用于看板族（海报/视频是物理内容永不剔除）。进场景数据 → 编辑器与发布展厅同源。
    */
   panelCullM?: number;
+  /**
+   * ★ 语音导览总开关（P1，2026-10-17）：落库在 `scenes.data` —— 既有「预留扩展」JSON 列，
+   *   **零 DB 迁移**。语义与后端 `audio_guide.audio_guide_enabled` 严格同口径：
+   *   **缺省 / undefined / 非法 = 开启**；作者显式关闭后，前台不渲染任何 🔊
+   *   （含 P0 实时朗读通道），且发布快照下发 `audioGuide.enabled=false`。
+   */
+  data?: { audioGuide?: { enabled?: boolean } } | null;
 }
 
 /** 新建空白场景 */
@@ -1165,6 +1188,15 @@ export function createEmptyScene(name = '未命名展厅'): SceneDocument {
     panelCullM: 30,
     cruise: { enabled: false, intervalMs: 4000, loop: true, mode: 'orbit', waypoints: [], speed: DEFAULT_CRUISE_SPEED },
   };
+}
+
+/**
+ * 语音导览总开关归一（消费端兜底，与后端 audio_guide.audio_guide_enabled 同口径）：
+ * 缺省 / undefined / 非布尔 ⇒ **true（开启）**。
+ */
+export function audioGuideEnabledOf(raw: unknown): boolean {
+  const flag = (raw as { audioGuide?: { enabled?: unknown } } | null | undefined)?.audioGuide?.enabled;
+  return typeof flag === 'boolean' ? flag : true;
 }
 
 /** 看板剔除阈值归一（消费端兜底）：非法/缺省 → 30；0 = 不剔除；域 [0, 500] */
@@ -1210,10 +1242,80 @@ export function createInstance(
   };
 }
 
+/**
+ * ★ 编号自动落（编号逻辑闭环，2026-10-23）：新建实例挂默认热点，消除「未落热点」发布阻断弹框。
+ *
+ * - 已带 `hotspot` 的实例**原样返回**（测试构造 / 将来手动指定场景），不覆盖；
+ * - 否则补 `{ seq: 0, anchor: [0, 0, 0], offsetAlong: 0.03 }`：
+ *     · `seq:0` 为占位，最终由 store 的 `commit → resequence` 重写为列表序 i+1（与手动落点同源单一真源）；
+ *     · `anchor:[0,0,0]` = 实例局部原点 = 枢轴 = 视觉底面中心，是确定且合理的起始锚（作者可继续用「落编号热点」工具微调）；
+ *     · `offsetAlong:0.03` 沿用手动落点默认值，防陷面。
+ *
+ * 单测锁死：无 hotspot → 产出非 null；已有 hotspot → 字段完全不变（手动落点覆盖写兼容）。
+ */
+export function attachDefaultHotspot(inst: SceneInstance): SceneInstance {
+  if (inst.hotspot) return inst;
+  return {
+    ...inst,
+    hotspot: { seq: 0, anchor: [0, 0, 0], offsetAlong: 0.03 },
+  };
+}
+
+let copySeq = 0;
+
+/**
+ * 复制商品实例（Ctrl+D / 左栏「创建副本」单一实现）。
+ *
+ * 语义：
+ * - 新 instanceId、新 note id，绝不与源对象共用可变引用；
+ * - 位置轻移 0.35m，避免与原件完全重叠；旋转/缩放/运营信息/贴地数据全部继承；
+ * - hotspot 继承锚点但 seq 归 0，交给 store 的 resequence 按列表序重排；
+ * - 面板不复制（面板可能绑定数据源/实例，复制会产生隐式双份取数），需要时由用户显式添加。
+ */
+export function copySceneInstance(
+  inst: SceneInstance,
+  offset: Vec3 = [0.35, 0, 0.35],
+): SceneInstance {
+  copySeq = (copySeq + 1) % 46656;
+  const stamp = `${Date.now().toString(36)}-${copySeq.toString(36)}`;
+  const next: SceneInstance = {
+    ...inst,
+    instanceId: `inst-${stamp}-${Math.floor(Math.random() * 1e4).toString(36)}`,
+    alias: `${inst.alias} 副本`,
+    transform: {
+      ...inst.transform,
+      position: [
+        inst.transform.position[0] + offset[0],
+        inst.transform.position[1] + offset[1],
+        inst.transform.position[2] + offset[2],
+      ],
+    },
+    hotspot: inst.hotspot ? { ...inst.hotspot, seq: 0 } : null,
+    notes: inst.notes.map((n, i) => ({
+      ...n,
+      id: `note-${stamp}-${i}-${Math.floor(Math.random() * 1e4).toString(36)}`,
+    })),
+    fit: { ...inst.fit },
+    info: {
+      ...inst.info,
+      specs: inst.info.specs.map(([k, v]) => [k, v]),
+    },
+  };
+  if (inst.motion) {
+    next.motion = JSON.parse(JSON.stringify(inst.motion)) as SceneInstance['motion'];
+  } else {
+    delete next.motion;
+  }
+  return next;
+}
+
 /** 体检清单（规格 §4 M6）——返回阻断级问题列表，空数组=可发布 */
 export interface HealthIssue {
   level: 'error' | 'warn';
+  /** 商品实例级问题：用于「去修复」直达实例 */
   instanceId?: string;
+  /** 内容面板级问题：用于「定位面板」直达面板检查器 */
+  panelId?: string;
   message: string;
   /**
    * ★ 与服务端 `validate_for_publish` 的**阻断级判据同口径**（S2.7）。
@@ -1297,6 +1399,17 @@ export function checkSceneHealth(
         });
       }
       seqSet.add(inst.hotspot.seq);
+      // ★ S2-3 口径对齐：此前 checkSceneHealth 完全不查热点锚点，而后端旧实现裸 float()
+      //   ⇒「体检全绿但保存 500」。后端已容错（非法回退世界原点）后，保存/发布链路都能通，
+      //   故 error 不阻断（风险确认制）——前台编号会落到空间原点，作者必须知情。
+      const hAnchor = inst.hotspot.anchor;
+      if (!Array.isArray(hAnchor) || hAnchor.length !== 3 || hAnchor.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        issues.push({
+          level: 'error',
+          instanceId: inst.instanceId,
+          message: `「${inst.alias}」热点锚点非法（需三个有限数），前台编号 ${inst.hotspot.seq} 会落到空间原点`,
+        });
+      }
     }
     if (!inst.fit.realHeightMm) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」未录入实体真实高度，尺度只能靠目测` });
@@ -1325,11 +1438,13 @@ export function checkSceneHealth(
       }
       const a = n.anchor;
       if (!Array.isArray(a) || a.length !== 3 || a.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        // ★ S2-3 口径对齐：后端已容错（非法锚点派生索引回退原点，保存/发布均能通），
+        //   故去掉 publishBlocking 改风险确认——此前前端硬拦而后端不拦，两侧口径不一致；
+        //   前台标注飞出商品的问题仍在，作者必须知情后自行决定。
         issues.push({
           level: 'error',
           instanceId: inst.instanceId,
-          message: `「${inst.alias}」的${nLabel}锚点非法（需三个有限数），前台会飞出商品`,
-          publishBlocking: true,
+          message: `「${inst.alias}」的${nLabel}锚点非法（需三个有限数），前台标注会飞出商品`,
         });
       }
     });
@@ -1351,13 +1466,15 @@ export function checkSceneHealth(
     if (p.instanceId && !panelIds.has(p.instanceId)) {
       issues.push({
         level: 'error',
-        message: `内容面板「${label}」挂载的商品已不存在，前台会漂移或消失——请在画布选中该面板重新指定位置或删除`,
+        panelId: p.id,
+        message: `内容面板「${label}」挂载的商品已不存在，前台会漂移或消失——请选中该面板重新指定位置或删除`,
       });
     }
     // ② 媒体面板缺素材：海报/视频没有 resource → 前台显示空白块
-    if ((p.component === 'image' || p.component === 'video') && !p.binding?.resource?.trim()) {
+    if (panelHasMissingMedia(p)) {
       issues.push({
         level: 'error',
+        panelId: p.id,
         message: `${p.component === 'image' ? '海报' : '视频'}面板「${label}」还没上传素材，前台会显示空白块——请选中面板后补传资源`,
       });
     }
@@ -1390,6 +1507,59 @@ export function publishGate(issues: HealthIssue[]): PublishGate {
   return {
     blocking: errors.filter((it) => it.publishBlocking).map((it) => it.message),
     risks: errors.filter((it) => !it.publishBlocking).map((it) => it.message),
+  };
+}
+
+export type HealthTone = 'blocked' | 'risk' | 'todo' | 'ok';
+
+export interface HealthSummary {
+  tone: HealthTone;
+  count: number;
+  label: string;
+  hint: string;
+}
+
+/**
+ * 发布状态标签的唯一派生逻辑：**必须复用 publishGate**，禁止 UI 再按
+ * `errors.length` 自行解释“需处理/可发布”两种口径。
+ *
+ * - blocked：服务端同口径阻断，不能发布
+ * - risk：前端独有错误，可发布但建议先处理
+ * - todo：内容缺口（warn），不阻断发布
+ * - ok：全部通过
+ */
+export function summarizeHealth(issues: HealthIssue[]): HealthSummary {
+  const gate = publishGate(issues);
+  if (gate.blocking.length > 0) {
+    return {
+      tone: 'blocked',
+      count: gate.blocking.length,
+      label: `${gate.blocking.length} 项阻断`,
+      hint: '必须处理后才能发布',
+    };
+  }
+  if (gate.risks.length > 0) {
+    return {
+      tone: 'risk',
+      count: gate.risks.length,
+      label: `${gate.risks.length} 项风险`,
+      hint: '可以发布，但建议先处理',
+    };
+  }
+  const warns = issues.filter((it) => it.level === 'warn').length;
+  if (warns > 0) {
+    return {
+      tone: 'todo',
+      count: warns,
+      label: `${warns} 项可补`,
+      hint: '不阻断发布，补全后前台更完整',
+    };
+  }
+  return {
+    tone: 'ok',
+    count: 0,
+    label: '可以发布',
+    hint: '阻断项与风险项均已通过',
   };
 }
 

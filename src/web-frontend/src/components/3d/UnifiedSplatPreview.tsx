@@ -43,8 +43,8 @@ export interface SplatModelInfo {
   compressed_size?: number | null; ply_size?: number | null;
   ply_path?: string | null; output_dir?: string | null;
   downloaded_files?: number | null; imported?: boolean;
-  /** 元数据格式：lod ⇒ 预览加载 lod-meta.json；缺省/standard ⇒ meta.json */
-  format_kind?: 'standard' | 'lod' | null;
+  /** 元数据格式：lod ⇒ lod-meta.json；sog ⇒ model.sog 单文件（引擎 SogBundleParser 原生支持）；splat ⇒ model.splat；缺省/standard ⇒ meta.json */
+  format_kind?: 'standard' | 'lod' | 'sog' | 'splat' | null;
 }
 interface UnifiedSplatPreviewProps {
   visible: boolean; model: SplatModelInfo | null;
@@ -101,8 +101,10 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   const [showRipple, setShowRipple] = useState(false);
   const [clickPos, setClickPos] = useState<{ x: number; y: number } | null>(null);
   const [cameraMode, setCameraMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
+  const [loadFailed, setLoadFailed] = useState(false);   // ★ 引擎 25s 未就绪 ⇒ 加载失败兜底
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rippleTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const loadTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // 注入 CSS 动画
   useEffect(() => { injectCSS(); }, []);
@@ -129,9 +131,17 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     if (hasPly) {
       return `${resolvedViewerBase}?content=${encodeURIComponent(plyUrl)}&${q}`;
     }
-    // 流式加载：按任务格式选择元数据文件（★ LOD 八叉树模型根目录只有 lod-meta.json，
-    // 硬拼 meta.json 会 404；format_kind 由后端 to_dict 下发，旧数据缺省走 meta.json）
-    const streamFile = model?.format_kind === 'lod' ? '/lod-meta.json' : '/meta.json';
+    // 流式加载：按任务格式选择入口文件
+    //   ★ LOD 八叉树模型根目录只有 lod-meta.json，硬拼 meta.json 会 404；
+    //   ★ 知天下 .sog 单文件（format_kind='sog'，如 6l77zegl/model.sog 68MB）由引擎
+    //     SogBundleParser 原生解析，直连即可，无需转换 PLY；
+    //   ★ .splat（format_kind='splat'）由引擎 SplatParser 原生支持；
+    //   format_kind 由后端 to_dict 下发，旧数据缺省走 meta.json。
+    //   ⚠️ .spz 不在此列：viewer26 的 GSplatHandler 无 spz parser，会兜底进 PlyParser 报错。
+    const streamFile = model?.format_kind === 'lod' ? '/lod-meta.json'
+      : model?.format_kind === 'sog' ? '/model.sog'
+      : model?.format_kind === 'splat' ? '/model.splat'
+      : '/meta.json';
     const streamUrl = plyUrl.replace('/output.ply', streamFile);
     return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
   }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly]);
@@ -179,8 +189,10 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     const handler = (event: MessageEvent) => {
       const data = event.data;
       if (typeof data !== 'string') return;
-      // viewer-loaded → 自动居中
+      // viewer-loaded → 自动居中 + 清除加载失败计时（引擎已就绪）
       if (data === 'viewer-loaded') {
+        if (loadTimerRef.current) { clearTimeout(loadTimerRef.current); loadTimerRef.current = null; }
+        setLoadFailed(false);
         frameAttempts = 0;
         const sendFrame = () => {
           frameAttempts++;
@@ -231,6 +243,18 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       if (frameTimeout) clearTimeout(frameTimeout);
     };
   }, [triggerRipple, showRippleAtNormalized, postMsg]);
+
+  // ★ 加载失败兜底（2026-10-23）：iframe 挂载且引擎 base 解析完成后 25s 内未收到
+  //   'viewer-loaded'（引擎就绪）⇒ 入口文件 404/不完整/格式不受支持（如 .spz 兜底 ply
+  //   解析失败、partial 下载缺分片），显示明确失败 UI + 重试/官网入口，杜绝无限黑屏。
+  //   依赖 refreshKey：重试 → key 变 → iframe 重挂载 → 本 effect 重跑重新计时。
+  useEffect(() => {
+    if (!viewerUrl || viewerLoading) return;
+    setLoadFailed(false);
+    if (loadTimerRef.current) clearTimeout(loadTimerRef.current);
+    loadTimerRef.current = setTimeout(() => setLoadFailed(true), 25000);
+    return () => { if (loadTimerRef.current) clearTimeout(loadTimerRef.current); };
+  }, [viewerUrl, viewerLoading, refreshKey]);
 
   // 全屏
   const handleFullscreen = useCallback(() => {
@@ -328,7 +352,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       destroyOnHidden maskClosable={false}
     >
       <div ref={containerRef} style={{ width: '100%', height: '100%', background: '#000', borderRadius: '0 0 8px 8px', overflow: 'hidden', position: 'relative' }}>
-        {viewerLoading && hasPly ? (
+        {viewerLoading && viewerUrl ? (
           /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
           <div style={{
             position: 'absolute', inset: 0, zIndex: 10,
@@ -338,7 +362,24 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
             <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
             <span style={{ fontSize: 13 }}>渲染引擎解析中...</span>
           </div>
-        ) : hasPly && viewerUrl ? (
+        ) : loadFailed ? (
+          /* ★ 加载失败兜底：入口文件不可达/不完整/格式不支持（.spz 等）——明确告知 + 重试，不黑屏 */
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
+            <div style={{ fontSize: 48 }}>⚠️</div>
+            <div style={{ fontSize: 16, color: '#fbbf24' }}>{t.viewer.loadFailed}</div>
+            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>{t.viewer.loadFailedHint}</div>
+            <Space>
+              <Button type="primary" icon={<ReloadOutlined />}
+                onClick={() => { setLoadFailed(false); setRefreshKey(k => k + 1); }}>
+                {t.viewer.retry}
+              </Button>
+              <Button icon={<InfoCircleOutlined />}
+                onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
+                {t.viewer.viewOfficial}
+              </Button>
+            </Space>
+          </div>
+        ) : viewerUrl ? (
           <>
             {/* ===== PlayCanvas Viewer iframe ===== */}
             <iframe

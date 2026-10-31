@@ -164,6 +164,8 @@ backenduvicorn.log
 docs/key.md
 outputs/.admin_token
 outputs/.qa_token
+# 探针登录现场（2026-10-29）：login.json/tok.txt 里是 JWT，scene.json/meta.json 是随之导出的场景快照
+outputs/_probe/
 *.jwt
 *.token
 
@@ -241,3 +243,22 @@ docs/media/*.mp4
 # npm workspaces monorepo：工具链的权威入口在根目录
 # （依赖 hoist 到 /node_modules，在子目录查 node_modules 会误判「依赖缺失」）
 
+# 探针/诊断临时产物（2026-10-28：tests/out 实测 848M，严禁入库撑爆仓库）
+tests/out/
+tests/tmp-sog-check/
+.workbuddy/tmp-probe/
+.workbuddy/shots/
+
+# ==== 2026-10-31 推送配额防护 ====
+# Gitee 免费仓容量 1GB（本仓实测 1797MB）、单文件上限 100MB：以下大文件/运行数据一律不入库，
+# 只上传代码。已在仓库里的历史文件不受影响（ignore 只作用于未跟踪文件）。
+*.apk
+*.aab
+backend/web3d.db.bak*
+backend/static/scene-notes/*.mp4
+tests/_pw/
+test-artifacts/
+src/web-frontend/test-artifacts/
+shots/
+oldfile/
+.workbuddy/tmp/

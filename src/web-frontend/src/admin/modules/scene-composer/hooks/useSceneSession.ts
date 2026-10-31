@@ -11,6 +11,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadLocalDoc, sceneApi, type PublishResult, type SceneSummary } from '../api';
+import type { FlushOutcome } from './useAutoSave';
 import { createEmptyScene, type SceneDocument } from '../types';
 
 export interface SceneSessionDeps {
@@ -21,8 +22,8 @@ export interface SceneSessionDeps {
    *        否则编辑器会拿一个不存在的 id 去 PUT（404），并把草稿误标成已同步。
    */
   hydrate: (doc: SceneDocument, version?: number, serverBacked?: boolean) => void;
-  /** 立即落盘当前文档 */
-  flush: () => Promise<void>;
+  /** 立即落盘当前文档（S2-1：返回落地结果，ok=false 时必须中止破坏性动作） */
+  flush: () => Promise<FlushOutcome>;
   /** 校正 CAS 基线 */
   setVersion: (version?: number) => void;
   /** 标记服务端已最新 */
@@ -164,7 +165,13 @@ export function useSceneSession(deps: SceneSessionDeps): SceneSessionApi {
     if (!id || id === depsRef.current.sceneId) return true; // 已是当前画板：视为成功（幂等）
     // ★ 先抢占序号：使所有在途载入立即过期（含 flush 期间并发发起的新切换）
     const seq = ++loadSeqRef.current;
-    await depsRef.current.flush();
+    // ★ S2-1：切换会替换内存文档——上一步编辑未成功落库（冲突/错误/离线降级）就切走 = 丢数据，
+    //   必须中止（旧实现 flush 只保证"发起"，失败照样切，这正是"flush 派生丢数据路径"之一）。
+    const saved = await depsRef.current.flush();
+    if (!saved.ok) {
+      if (seq === loadSeqRef.current) setNotice(`保存未完成，已取消切换：${saved.message || '请先处理保存错误'}`);
+      return false;
+    }
     // flush 期间用户可能又切了别的画板 → 本请求已过期，安静退出（由新请求负责收尾）
     if (seq !== loadSeqRef.current) return false;
     setLoading(true);
@@ -186,7 +193,12 @@ export function useSceneSession(deps: SceneSessionDeps): SceneSessionApi {
    * ★ 返回 id 供工作区层把新画板纳入槽位（§14.2）；旧调用点忽略返回值不受影响。
    */
   const newScene = useCallback(async (name = '未命名展厅'): Promise<string | null> => {
-    await depsRef.current.flush();
+    // ★ S2-1：新建会 hydrate 新文档——当前画板编辑未落库就切走 = 丢数据，中止并如实提示。
+    const saved = await depsRef.current.flush();
+    if (!saved.ok) {
+      setNotice(`保存未完成，已取消新建：${saved.message || '请先处理保存错误'}`);
+      return null;
+    }
     setLoading(true);
     try {
       const created = await sceneApi.createScene(name);
@@ -235,7 +247,11 @@ export function useSceneSession(deps: SceneSessionDeps): SceneSessionApi {
   const publish = useCallback(async (): Promise<PublishResult> => {
     const id = depsRef.current.sceneId;
     if (!id) return { ok: false, message: '当前是本地草稿（未连接服务端），无法发布' };
-    await depsRef.current.flush(); // 服务端必须等于前端最新态，否则发布的是旧版本
+    // ★ S2-1：服务端必须等于前端最新态，否则发布的是旧版本——未落库（冲突/错误/离线）直接中止。
+    const saved = await depsRef.current.flush();
+    if (!saved.ok) {
+      return { ok: false, message: saved.message || `保存未完成（${saved.state}），发布已取消` };
+    }
     const res = await sceneApi.publishScene(id);
     if (res.ok) {
       // ★ 发布会使服务端 version+1，必须校正 CAS 基线，否则下一次保存必 409

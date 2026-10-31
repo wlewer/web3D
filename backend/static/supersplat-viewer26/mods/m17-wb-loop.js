@@ -78,6 +78,14 @@
             var sk = window.__wbSkeleton;
             if (sk && typeof sk.state === 'function') {
                 var k = sk.state();
+                // ★★ 2026-10-19 #199 残余缺口：切图案 hold 钉期间绝不停帧。
+                //   【为什么】四层演完（done+L4）后本 mod 停止强制出帧归还按需渲染；
+                //   而 m24 切图案新序是 holdAt（钉尘态）→ 等上屏 → 阻塞重建 → replay。
+                //   若此时停帧，hold 钉的尘态**永远不会被渲染** ⇒ 阻塞重建期间屏幕定格
+                //   在停帧前的最后一帧 = 100% 写实满模 = 用户实锤的
+                //   「写实大半的模型闪烁一秒，再按图案逐渐点云重来」。
+                //   ⇒ hold 期间视为「未完成」持续 renderNextFrame，钉定尘态才能上屏。
+                if (k && k.hold === true) { doneStreak = 0; return false; }
                 if (k && k.phase && k.phase !== 'L4') { doneStreak = 0; return false; }
             }
         } catch (e) { /* 读取失败按未完成（继续渲染，安全侧） */ }

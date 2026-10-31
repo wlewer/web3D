@@ -270,6 +270,9 @@ def to_document(scene: Scene, rows: List[SceneInstance]) -> Dict[str, Any]:
         "instances": instances,
         # 数据面板（场景级权威载荷；None 归一为 []，前端 types.ts 同口径）
         "panels": scene.panels or [],
+        # ★ 语音导览总开关（P1）：scenes.data 是既有「预留扩展」JSON 列（零迁移），
+        #   必须随文档**回读**，否则编辑器里的开关刷新即被重置。缺省 None = 开启。
+        "data": scene.data or None,
     }
 
 
@@ -301,6 +304,20 @@ async def create_scene(db: AsyncSession, user: User, payload: SceneCreate) -> Di
     return to_document(scene, [])
 
 
+def _safe_anchor(anchor) -> tuple:
+    """锚点解析容错（S2-3 前后端口径对齐）：非法值一律回退世界原点并告警，绝不让保存 500。
+
+    旧实现裸 float()，锚点脏值（非数字串/长度不足）直接 ValueError ⇒ 保存整单 500，
+    而前端体检不查 hotspot.anchor ⇒「体检全绿但保存失败」。
+    权威数据在 instance.data（原样透传），这里只是派生索引——索引可回退重建，保存链路不能中断。
+    判据 _is_coord_triple 与前端 checkSceneHealth 同口径（三个有限数）。
+    """
+    if _is_coord_triple(anchor):
+        return float(anchor[0]), float(anchor[1]), float(anchor[2])
+    logger.warning(f"[ScenesAPI] 锚点非法，派生索引回退世界原点: {anchor!r}")
+    return 0.0, 0.0, 0.0
+
+
 def _derive_annotations(scene_id: str, instances: List[Dict[str, Any]]) -> List[SceneAnnotation]:
     """从实例载荷派生标注索引行（hotspot + note）。★ 派生索引，权威在 instance.data。"""
     rows: List[SceneAnnotation] = []
@@ -310,7 +327,7 @@ def _derive_annotations(scene_id: str, instances: List[Dict[str, Any]]) -> List[
         model_id = model.get("modelId")
         hotspot = item.get("hotspot")
         if hotspot:
-            anchor = hotspot.get("anchor") or [0, 0, 0]
+            anchor_x, anchor_y, anchor_z = _safe_anchor(hotspot.get("anchor"))
             rows.append(SceneAnnotation(
                 annotation_id=f"hotspot:{instance_id}",
                 scene_id=scene_id,
@@ -318,11 +335,11 @@ def _derive_annotations(scene_id: str, instances: List[Dict[str, Any]]) -> List[
                 model_id=model_id,
                 kind="hotspot",
                 seq=int(hotspot.get("seq") or order + 1),
-                anchor_x=float(anchor[0]), anchor_y=float(anchor[1]), anchor_z=float(anchor[2]),
+                anchor_x=anchor_x, anchor_y=anchor_y, anchor_z=anchor_z,
                 offset_along=hotspot.get("offsetAlong"),
             ))
         for note in item.get("notes") or []:
-            anchor = note.get("anchor") or [0, 0, 0]
+            anchor_x, anchor_y, anchor_z = _safe_anchor(note.get("anchor"))
             rows.append(SceneAnnotation(
                 annotation_id=str(note.get("id") or f"note:{instance_id}:{len(rows)}"),
                 scene_id=scene_id,
@@ -331,7 +348,7 @@ def _derive_annotations(scene_id: str, instances: List[Dict[str, Any]]) -> List[
                 kind="note",
                 seq=order + 1,
                 title=(note.get("title") or "标注")[:128],
-                anchor_x=float(anchor[0]), anchor_y=float(anchor[1]), anchor_z=float(anchor[2]),
+                anchor_x=anchor_x, anchor_y=anchor_y, anchor_z=anchor_z,
             ))
     return rows
 

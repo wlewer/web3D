@@ -1,0 +1,59 @@
+goto http://127.0.0.1:5173/app/supersplat-viewer26/index.html?wb=1&wfbo=1&content=%2Fstatic-models%2Fbutterfly.spz
+[console.log] [engine] ❌ URL 无 camera 参数
+[console.log] SuperSplat Viewer v1.28.0 | Engine v2.20.6 (9a2a8ef)
+[console.log] [wb:progressive] ✅ 已激活（instanceSize=128，rebuilt 钩子 + 每帧兜底双通道）
+[console.log] [wb:core] ✅ 已启用（显形序纯算法核心，port from bitReverse.ts @ 2026-09-28）
+[console.log] [wb:order] ✅ 已激活（模型字节级显形序重排）
+[console.log] [wb:ordertex] ✅ 已激活（?wfbo=1：新增 uWbOrder 独立显形序纹理通道）seed=2654435769
+[console.log] [wb:reveal] ✅ 已激活（shader 注入 + 每帧驱动）
+[console.log] [wb:skeleton] ✅ 已激活（L1 骨架 35% → L2 填充 + L3 色调「0.4→1.0」→ L4 接管）
+[console.log] [wb:octree] ✅ 已激活（lod-meta.json → 首帧自动预取全树最粗 LOD + 并发提升）
+[console.log] [wb:loop] ✅ 已激活（四层未完成期间强制持续出帧；done 后自动归还按需渲染）
+[console.log] [wb:adaptive] ✅ 已激活（流式数据到齐 → 快进 L4；SOG 一次到位模型不触发）
+[console.log] Renderer: webgl2
+[console.log] [M12 PATCH] SPZ format support registered (.spz → inflate → SplatParser)
+[console.log] XrNavigation: Enabled methods - teleportation, smooth movement, snap vertical
+[console.log] [InputControl] ✅ 操控参数已应用: {moveSpeed: 4, walkMoveSpeed: 4, mouseRotateSensitivity: 0.5, wheelSpeed: 0.06, enableKeyboard: true}
+[console.log] [wb:reveal] uWbOrder 未绑定 ⇒ 不声明 sampler，闸门保持原路径
+[console.warning] [wb:reveal] ⚠️ 显形闸门补丁未匹配（chunk 文本可能已变）
+[console.log] [wb:reveal] ✅ shader 已注入 2 处（显形闸门 + 骨架色调 + 微尘收细，ShaderChunks.get(device)）
+[console.warning] [wb:ordertex] ⚠️ uWbOrder 参数写入失败，降级: Cannot read properties of undefined (reading 'setParameter')
+[console.warning] [wb:ordertex] ⚠️ uWbOrder 参数写入失败，降级: Cannot read properties of undefined (reading 'setParameter')
+[console.log] [engine] 🌊 不锁 LOD（流式/未请求 locklod），自然流式到终态
+[console.warning] [engine] ⚠️ config.camera 为 null，用默认相机
+[console.log] [wb:skeleton] 📐 时间轴标定 count=177132 skelK=61996(35%) l1=1330ms span=14841ms
+INFO {
+  "canvas": {
+    "w": 900,
+    "h": 700,
+    "cssW": 900,
+    "cssH": 700
+  },
+  "webgl": true,
+  "appRunning": false,
+  "reveal": {
+    "installed": true,
+    "shaderPatched": true,
+    "dataReady": false,
+    "count": 177132,
+    "revealK": 177132,
+    "ms": 3800,
+    "done": true,
+    "frames": 72,
+    "orderTexReady": false,
+    "manual": null,
+    "timelineEnabled": true
+  },
+  "orderTex": {
+    "installed": true,
+    "ready": false,
+    "samplerBound": false,
+    "count": 0,
+    "texW": 1,
+    "bytes": 0,
+    "seed": 2654435769,
+    "reason": "placeholder-failed"
+  },
+  "camFov": null,
+  "bodyText": "SuperSplat"
+}

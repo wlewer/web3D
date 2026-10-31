@@ -1,0 +1,49 @@
+{
+  "version": "4.0",
+  "format": "playcanvas-octree",
+  "generatedAt": "2026-10-07T13:23:39.882Z",
+  "source": {
+    "path": "D:\\HBuilderProjects\\web3D\\.workbuddy\\tmp\\lodtest\\src.ply",
+    "sizeMB": 0.61
+  },
+  "levels": [
+    {
+      "level": 0,
+      "desc": "轮廓 25%",
+      "ratio": "25%",
+      "splats": 640,
+      "count": 640
+    },
+    {
+      "level": 1,
+      "desc": "中等 60%",
+      "ratio": "60%",
+      "splats": 1537,
+      "count": 1537
+    },
+    {
+      "level": 2,
+      "desc": "完整 100%",
+      "ratio": "100%",
+      "splats": 2562,
+      "count": 2562
+    }
+  ],
+  "params": {
+    "iterations": 1,
+    "chunkCount": 256,
+    "chunkExtent": 16,
+    "ratios": [
+      0.25,
+      0.6,
+      1
+    ]
+  },
+  "totalSizeMB": 0.08,
+  "subdirs": [
+    "0_0",
+    "1_0",
+    "2_0"
+  ],
+  "durationSec": 5
+}

@@ -127,8 +127,16 @@ Page(pageI18n.decorate({
       const supMatch = modelUrl.match(/supersplat\/([a-f0-9]+)\//);
       if (supMatch) {
         const spId = supMatch[1];
-        metaUrl = `/static-models/supersplat/${spId}/meta.json`;
-        console.log('[Detail] supersplat 流式渲染, spId:', spId);
+        // ★ LOD 模型的清单是 lod-meta.json（如 70d702d0 等 9 个模型）；
+        //   旧写法无条件拼 meta.json ⇒ 该路径 404 ⇒ web-view 开了却一片空白（"点开没效果"）。
+        //   若 model_url 本身已指向清单（meta.json / lod-meta.json），直接用；
+        //   否则按 spId 回退到 meta.json（兼容目录型 model_url）。
+        if (/lod-meta\.json$|meta\.json$/.test(modelUrl)) {
+          metaUrl = modelUrl;
+        } else {
+          metaUrl = `/static-models/supersplat/${spId}/meta.json`;
+        }
+        console.log('[Detail] supersplat 流式渲染, spId:', spId, 'metaUrl:', metaUrl);
       }
 
       // 模式B: 有 stream_url 字段（后端标记的流式路径）
@@ -237,10 +245,10 @@ Page(pageI18n.decorate({
       if (sec >= 30) {
         this.stopWatchdog();
         wx.showModal({
-          title: '加载较慢',
-          content: '3D 引擎已加载 30 秒仍未就绪。可改用兼容模式（原生点云）查看。',
-          confirmText: '兼容模式',
-          cancelText: '继续等待',
+          title: i18n.t('watchdog.slowTitle'),
+          content: i18n.t('watchdog.slowContent', { sec: 30 }),
+          confirmText: i18n.t('watchdog.compatMode'),
+          cancelText: i18n.t('watchdog.keepWaiting'),
           success: (r) => { if (r.confirm) this.openNativeFallback(); else this.startWatchdog(); }
         });
       }
@@ -270,10 +278,10 @@ Page(pageI18n.decorate({
     this.stopWatchdog();
     const _this = this;
     wx.showModal({
-      title: i18n.t('toast.viewerError') || '3D 加载失败',
-      content: '可尝试兼容模式（原生点云渲染）查看该模型。',
-      confirmText: '兼容模式',
-      cancelText: '重试',
+      title: i18n.t('toast.viewerError'),
+      content: i18n.t('watchdog.detailFailContent'),
+      confirmText: i18n.t('watchdog.compatMode'),
+      cancelText: i18n.t('watchdog.retry'),
       success(r) {
         if (r.confirm) _this.openNativeFallback();
         else _this.loadModel();

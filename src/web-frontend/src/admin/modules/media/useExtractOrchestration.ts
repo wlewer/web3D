@@ -113,16 +113,20 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
     setEtaLeft('0:01');
 
     // 根据前端参数预估总帧数（与后端 _extract_core 对齐）
+    // ★ 时长未知兜底（2026-10-19）：浏览器不可解码容器（AVI 等）videoInfo.durationSec=0，
+    //   若直接 parseTimeToSec('') 会得 0 ⇒ 估算垃圾值；此处按 1 分钟估（仅影响进度条估算，不影响真实抽帧）
+    const knownDuration = !!(videoInfo && videoInfo.durationSec > 0);
+    const estEndRaw = timeEnd || (knownDuration ? videoInfo!.duration : '01:00.00');
     let estimatedTotal: number;
     if (extractMode === 'angle') {
       const startSec = parseTimeToSec(timeStart);
-      const endSec = parseTimeToSec(timeEnd || (videoInfo ? videoInfo.duration : '55.98'));
+      const endSec = parseTimeToSec(estEndRaw);
       const rangeSec = Math.max(0.1, endSec - startSec);
       const intervalSec = (angleStep / 360.0) * rotationPeriod;
       estimatedTotal = Math.max(1, Math.floor(rangeSec / Math.max(1e-6, intervalSec)));
     } else {
       const startSec = parseTimeToSec(timeStart);
-      const endSec = parseTimeToSec(timeEnd || (videoInfo ? videoInfo.duration : '55.98'));
+      const endSec = parseTimeToSec(estEndRaw);
       const rangeSec = Math.max(0.1, endSec - startSec);
       estimatedTotal = Math.max(1, Math.floor(frameRate * rangeSec));
     }

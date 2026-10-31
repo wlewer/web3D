@@ -13,7 +13,9 @@
   "scripts": {
     "dev": "npm run dev -w src/web-frontend",
     "build": "npm run build -w src/web-frontend",
-    "test": "npm run test -w src/web-frontend"
+    "test": "npm run test -w src/web-frontend",
+    "probe": "node tests/probe.mjs",
+    "probe:list": "node tests/probe.mjs --list"
   },
   "repository": {
     "type": "git",

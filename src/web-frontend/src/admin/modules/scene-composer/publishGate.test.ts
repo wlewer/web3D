@@ -12,7 +12,7 @@
  * 若后端判据变更，本文件应同步 —— 它是"前端预检不会说谎"的唯一守门测试。
  */
 import { describe, it, expect } from 'vitest';
-import { checkSceneHealth, createEmptyScene, createInstance, publishGate } from './types';
+import { checkSceneHealth, createEmptyScene, createInstance, publishGate, summarizeHealth } from './types';
 import type { CameraPose, ModelRef, RoomRef, SceneDocument, SceneHotspot, ScenePanel } from './types';
 
 const roomModel: ModelRef = { modelId: 'room-1', name: '茶馆底模', url: 'http://x/room.sog', format: 'sog' };
@@ -82,6 +82,38 @@ describe('publishGate（发布前闸门）', () => {
   });
 });
 
+describe('summarizeHealth（发布状态胶囊唯一派生）', () => {
+  it('阻断优先：有 blocking 时绝不降级成“可补/风险”', () => {
+    const doc = createEmptyScene();
+    const s = summarizeHealth(checkSceneHealth(doc));
+    expect(s.tone).toBe('blocked');
+    expect(s.label).toBe('2 项阻断');
+  });
+
+  it('只有前端风险时显示“风险”，与“仍要发布”一致', () => {
+    const doc = readyDoc();
+    doc.panels = [{
+      id: 'pnl-risk',
+      title: '入口海报',
+      instanceId: null,
+      anchor: [0, 1.5, 0],
+      size: { w: 0.66, h: 0.4 },
+      component: 'image',
+      binding: { datasourceId: '', fields: [], refreshMs: 5000 },
+    }];
+    const s = summarizeHealth(checkSceneHealth(doc));
+    expect(s.tone).toBe('risk');
+    expect(s.label).toBe('1 项风险');
+  });
+
+  it('只有内容建议时显示“可补”，不阻断发布', () => {
+    const doc = readyDoc();
+    const s = summarizeHealth(checkSceneHealth(doc));
+    expect(s.tone).toBe('todo');
+    expect(s.label).toContain('项可补');
+  });
+});
+
 /**
  * 内容面板体检（2026-09-24）——面板是编排器标注体系的一等公民，
  * 这两类问题前台表现为「白块 / 面板漂移消失」。★ 均为**前端独有判据**（服务端
@@ -100,12 +132,13 @@ describe('内容面板体检（checkSceneHealth）', () => {
   });
   const emptyBinding = { datasourceId: '', fields: [], refreshMs: 5000 };
 
-  it('海报面板缺素材 → error 进 risks（前台白块）', () => {
+  it('海报面板缺素材 → error 进 risks（前台白块），并带 panelId 供定位', () => {
     const doc = readyDoc();
     doc.panels = [panel({ title: '入口海报', binding: emptyBinding })];
     const g = gateOf(doc);
     expect(g.blocking).toEqual([]);
     expect(g.risks.join()).toContain('还没上传素材');
+    expect(checkSceneHealth(doc).find((it) => /还没上传素材/.test(it.message))?.panelId).toBe('pnl-1');
   });
 
   it('视频面板缺素材 → error 进 risks（前台黑块）', () => {

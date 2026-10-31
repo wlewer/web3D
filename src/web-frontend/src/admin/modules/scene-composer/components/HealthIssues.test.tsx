@@ -96,4 +96,17 @@ describe('HealthIssues', () => {
     fireEvent.click(btn);
     expect(onFix).toHaveBeenCalledWith('inst-1', 'info');
   });
+
+  it('面板错误没有 instanceId 时，提供「定位面板」而不是死告警', () => {
+    const onLocatePanel = vi.fn();
+    render(
+      <HealthIssues
+        issues={[{ level: 'error', panelId: 'pnl-5', message: '海报面板「海报 5」还没上传素材' }]}
+        aliasOf={aliasOf}
+        onLocatePanel={onLocatePanel}
+      />,
+    );
+    fireEvent.click(screen.getByText('定位面板'));
+    expect(onLocatePanel).toHaveBeenCalledWith('pnl-5');
+  });
 });

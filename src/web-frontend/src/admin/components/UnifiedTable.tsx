@@ -99,6 +99,9 @@ const RESIZE_HANDLE_CSS = `
 /** 扩展列类型：支持默认隐藏 */
 export type UnifiedTableColumn<T> = (TableColumnType<T> | TableColumnGroupType<T>) & {
   defaultHidden?: boolean;
+  /** 设为 false：禁用该列的列宽拖拽，且忽略持久化的坏宽度，宽度恒为声明值。
+   *  用于功能性窄列（如行拖拽柄），防止被历史坏数据/误拖撑大浪费空间。 */
+  resizable?: boolean;
 };
 
 export interface UnifiedTableProps<T> extends Omit<TableProps<T>, 'columns'> {
@@ -133,6 +136,7 @@ interface ColumnSetting {
   title: string;
   visible: boolean;
   width?: number;
+  resizable?: boolean;
 }
 
 interface SortState {
@@ -246,7 +250,8 @@ function mergeColumnSettings(
       merged.push({
         ...def,
         visible: savedItem.visible,
-        ...(savedItem.width != null ? { width: savedItem.width } : {}),
+        // ★ resizable:false 的列忽略持久化宽度（防坏数据/误拖撑大功能性窄列）
+        ...(savedItem.width != null && def.resizable !== false ? { width: savedItem.width } : {}),
       });
     }
   }
@@ -363,6 +368,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
         title: getColumnDisplayTitle(col),
         visible: col.defaultHidden === true ? false : true,
         width: typeof col.width === 'number' ? col.width : undefined,
+        resizable: col.resizable === false ? false : undefined,
       }));
 
     // === 双源加载：localStorage（即时） + 数据库（权威） ===
@@ -445,7 +451,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
 
     // 列宽拖拽：原生 col-resize 实现（零依赖），仅 resizableColumns 开启时注入
     const attachResize = (colKey: string, colDef: any) => {
-      if (!resizableColumns) return colDef;
+      if (!resizableColumns || colDef.resizable === false) return colDef;
       const baseOnHeaderCell = typeof colDef.onHeaderCell === 'function' ? colDef.onHeaderCell() : {};
       return {
         ...colDef,
@@ -511,8 +517,8 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
         // 去除内部属性 defaultHidden，避免传给 antd Table 触发 TS 校验
         const colWithoutDefault = { ...col };
         delete colWithoutDefault.defaultHidden;
-        // 列宽记忆：持久化的 width 优先于声明 width
-        if (setting.width != null) colWithoutDefault.width = setting.width;
+        // 列宽记忆：持久化的 width 优先于声明 width（resizable:false 列除外，恒用声明值）
+        if (setting.width != null && col.resizable !== false) colWithoutDefault.width = setting.width;
         result.push(attachResize(setting.key, applySortState(colWithoutDefault, setting.key)));
         existingKeys.add(setting.key);
       }
@@ -581,7 +587,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
             min={40}
             max={800}
             value={col.width}
-            disabled={!col.visible}
+            disabled={!col.visible || col.resizable === false}
             onChange={(v) => {
               const nextWidth = typeof v === 'number' ? v : undefined;
               setColumnSettings(prev => {

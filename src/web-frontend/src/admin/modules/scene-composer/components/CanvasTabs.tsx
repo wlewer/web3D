@@ -8,13 +8,13 @@
  *   · tab ▾ 菜单：关闭（仅移出工作区）/ 删除画板（走「删除决策表」）
  *   · 上限 3：满时「＋」禁用并提示
  *
- * ★ 删除决策表（§14.3，用户规则：只对"有未保存劳动"的删除做提示）：
- *   | 有未落库改动 dirty | 草稿 draft → 强提示 Modal |
- *   | 已发布且干净（!dirty 且 saveState ∈ {idle,saved} 且 status=published）→ 直接删 + 信息 toast |
+ * ★ 删除一律二次确认（S1-5 / P0-2）：无论画板处于何种状态（含"已发布且干净"），
+ *   点「删除画板…」都先弹 Modal.confirm 才执行 removeCanvas——避免误点即永久软删
+ *   （后端无 restore 端点，不可一键恢复）且前台链接失效。仅按是否 dirty 调整提示文案。
  *
- * ★ 为什么"可撤销"降级为信息 toast：后端无 restore 端点（仅有软删），
- *   做真实撤销需新增接口 + 回收站（二期）。此处如实告知"前台链接失效、数据软删保留"，
- *   不做假承诺（不折腾原则）。
+ * ★ 为什么不做"零确认快速删除"：原 design 对"已发布且干净"画板跳过确认，导致
+ *   "越健康（已发布+无未保存）护栏越少"的反直觉风险——误删最干净的画板反而最无提醒。
+ *   后端仅有软删、无回收站（二期补），故删除前必须明确询问。
  *
  * ★ 关闭语义（工作区不变量）：关闭 ≠ 删除，仅移出工作区；但若库中已无其它画板可换入，
  *   则**拒绝关闭**并提示——否则标签栏会空掉而文档仍在编辑（§14 审查修复）。
@@ -37,7 +37,7 @@ function dotClass(opts: { isActive: boolean; dirty: boolean; status?: string }):
 export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
   const {
     canvasSlots, canvasFull, sceneId, doc,
-    openCanvas, closeCanvas, removeCanvas, dirty, saveState, renameScene,
+    openCanvas, closeCanvas, removeCanvas, dirty, renameScene,
   } = useComposer();
 
   /** ★ 就地改名的画板 id（仅允许改激活画板：文档只有一份在编辑，改其它画板无数据可写） */
@@ -58,17 +58,11 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
   const handleDelete = (target: SceneSummary) => {
     const isActive = target.id === sceneId;
     const isDirty = isActive && dirty;
-    const isCleanSaved =
-      isActive && !dirty && (saveState === 'idle' || saveState === 'saved') && doc.status === 'published';
 
-    if (isCleanSaved) {
-      // 已发布 + 无未落库改动 → 无"未保存劳动"可丢，直接删（不打断操作）
-      void removeCanvas(target.id).then((ok) => {
-        if (ok) message.info('画板已删除：前台链接将失效；数据为软删，可在库中恢复', 4);
-      });
-      return;
-    }
-
+    // ★ S1-5（P0-2）：画板删除一律二次确认——含原「已发布且干净」画板。
+    //   原 isCleanSaved 快速删除路径零确认，违背"越是干净画板护栏越少"的反直觉风险：
+    //   误点「删除画板…」即永久软删（后端无 restore 端点不可一键恢复）、前台链接失效。
+    //   现统一走 Modal.confirm，仅按是否 dirty 调整提示文案，绝不跳过确认。
     Modal.confirm({
       title: `删除画板「${isActive ? doc.name : target.name}」？`,
       // 注意：antd Modal 的 content 不渲染 Markdown，粗体必须用 JSX（写 **x** 会原样显示星号）
@@ -113,9 +107,10 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
                 onDoubleClick={() => {
                   if (isActive) setEditingId(s.id);
                 }}
-                title={isActive ? '当前画板（双击改名）' : `切换到「${s.name}」`}
+                title={isActive ? `当前画板（双击改名）${dirty ? '，有未保存修改' : ''}` : `切换到「${s.name}」`}
+                aria-label={isActive ? `当前画板 ${doc.name}${dirty ? '，有未保存修改' : ''}` : `切换到画板 ${s.name}`}
               >
-                <span className={`sc-canvas-tab__dot ${dotClass({ isActive, dirty, status })}`} />
+                <span className={`sc-canvas-tab__dot ${dotClass({ isActive, dirty, status })}`} aria-hidden="true" />
                 <span className="sc-canvas-tab__name">{isActive ? doc.name : s.name}</span>
                 {isActive && <Tag color="blue" className="sc-canvas-tab__badge">实例 {doc.instances.length}</Tag>}
               </button>
@@ -141,7 +136,7 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
                 },
               }}
             >
-              <button type="button" className="sc-canvas-tab__more" title="更多操作">
+              <button type="button" className="sc-canvas-tab__more" title="更多操作" aria-label={`画板 ${s.name} 的更多操作`}>
                 ▾
               </button>
             </Dropdown>

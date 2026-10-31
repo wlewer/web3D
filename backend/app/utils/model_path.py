@@ -13,6 +13,7 @@
 import os
 import urllib.parse
 from pathlib import Path
+from typing import Optional
 
 from sqlalchemy import select
 
@@ -47,6 +48,120 @@ def get_project_root() -> Path:
 def get_models_root() -> Path:
     """项目 models/ 绝对路径（/static-models/ 挂载目录的权威映射）。"""
     return get_project_root() / "models"
+
+
+# ★ 2026-10-29 行走模式（walk）碰撞体侦查：
+#   引擎只认「碰撞体 + 场景水平 ≥5m」两个门槛，碰撞体由 splat-transform 额外产出，
+#   与模型同目录。此处按优先级探测，命中的 URL 直接作为 supersplat-viewer 的 ?collision=。
+COLLISION_FILENAMES = ("scene.voxel.json", "scene.collision.glb", "scene.collision.gltf")
+
+# ★ 2026-10-30（用户定稿口径）：碰撞体产物**直接放在模型文件所在目录**，
+#   与 meta.json / lod-meta.json / 分片同级，不额外建任何子目录：
+#     models/converted/<模型>/scene.voxel.json + .bin
+#     models/supersplat/<id>/scene.voxel.json + .bin
+#   好处：① 不产生 auto-col-* / collision/ 之类独立目录；② 打开模型目录即可判断有没有碰撞体；
+#        ③ 任务状态/日志不落文件（只进 DB + 服务日志），模型目录保持干净。
+#   兼容：历史版本的 collision/ 子目录仍可被识别（含启动时自动上移）。
+COLLISION_SUBDIR = "collision"     # 旧布局（仅用于识别与迁移）
+
+# 「每个模型独占目录」的约定索引名（出现这些才算专用目录，碰撞体可写在其父目录）
+_PER_MODEL_INDEX_NAMES = {
+    "meta.json", "lod-meta.json",                       # 流式索引
+    "output.ply", "output.sog", "output.spz", "output.splat",
+    "output.compressed.ply", "input.ply", "model.sog",  # 单模型产物命名
+}
+
+
+def _is_per_model_dir(rel_file: str) -> bool:
+    """rel_file 是否位于「一个模型独占的目录」里。
+
+    ★ 2026-10-29 审查修复（严重）：原实现一律取 model_url 的父目录。对**扁平库目录**
+      （models/opensplat/*.ply、models/ztx/*.sog 等一个目录放几十个模型）来说，父目录
+      是所有模型共用的 ⇒ 会把各自的 scene.voxel.json 写进同一个目录、互相覆盖，
+      引擎就会把 A 的碰撞体套到 B 身上（走路穿墙/掉出场景，且极难排查）。
+      判定：文件名是单模型约定名（output.* / input.ply / meta.json / lod-meta.json …）
+      才算专用目录；否则（如 可爱玩偶/xxx.spz 这种扁平库目录）**没有安全落点** ⇒ 返回 None
+      （由探针提示「先转 LOD/流式获得独立目录」），绝不再另建 supersplat/<id>/ 这类独立目录。
+    """
+    base = rel_file.rsplit("/", 1)[-1].lower()
+    return (base in _PER_MODEL_INDEX_NAMES
+            or base.startswith("scene.")
+            or base.startswith("output."))
+
+
+def resolve_collision_dir(model_id: str, model_url: str) -> Optional[str]:
+    """碰撞体存放目录（/static-models/ 之后的相对目录）—— 单一真源，前后端/生成端同口径。
+
+    ｜ model_url 形态                          ｜ 碰撞体目录                              ｜
+    ｜ /static-models/supersplat/<id>/meta.json ｜ supersplat/<id>/（同目录）               ｜
+    ｜ /static-models/converted/<stem>/lod-meta ｜ converted/<stem>/（同目录）              ｜
+    ｜ /static-models/opensplat/xxx.ply（扁平库）｜ supersplat/<model_id>/（专用目录，自动建）｜
+    ｜ /static-models/ztx/xxx.sog（扁平库）      ｜ supersplat/<model_id>/（专用目录）        ｜
+
+    ★ 扁平库目录必须用专用子目录：① 一个目录放多个模型，共用会互相覆盖（见 _is_per_model_dir）；
+      ② /static-models/ 的 .json 白名单只放行 converted/ 与 supersplat/ 两个前缀。
+    ★ 兼容：非约定名但**该目录下已有** scene.voxel.json（历史产物）时继续沿用，避免产物凭空搬家。
+    """
+    rel = (model_url or "").strip()
+    if "/static-models/" not in rel:
+        return None
+    rel = urllib.parse.unquote(rel.split("/static-models/", 1)[1].split("?")[0]).strip("/")
+    if not rel:
+        return None
+    if "/" not in rel:
+        # 文件直接放在 models 根目录：与其它模型共用目录，**不建子目录** ⇒ 无法安全放置碰撞体
+        return None
+    parent = rel.rsplit("/", 1)[0]
+    if _is_per_model_dir(rel):
+        return parent
+    # 非约定名（扁平库目录，一个目录放多个模型）：目录里若已有历史碰撞体则沿用，否则不放
+    try:
+        cur = get_models_root() / parent
+        if (cur / "scene.voxel.json").exists() or (cur / COLLISION_SUBDIR / "scene.voxel.json").exists():
+            return parent
+    except OSError:
+        pass
+    return None
+
+
+def detect_collision_url(rel_dir: str) -> Optional[str]:
+    """探测 rel_dir（/static-models/ 之后的相对目录，如 supersplat/40c67340）下的碰撞体。
+
+    返回可直接给 supersplat-viewer `?collision=` 用的 URL；无碰撞体返回 None。
+    引擎按扩展名分流：`.json` → VoxelCollision（必须配套同名 .bin），`.glb/.gltf` → MeshCollision。
+    体素文件缺 .bin 时视为不完整（加载必失败）→ 跳过，宁可不出行走按钮也不报 404。
+    """
+    rel = (rel_dir or "").strip("/")
+    if not rel:
+        return None
+    dir_path = get_models_root() / rel
+    try:
+        if not dir_path.is_dir():
+            return None
+    except OSError:
+        return None
+    # ★ 2026-10-30：URL 里做百分号编码（中文目录实测可用，但编码后与 model_url 存储形式一致，
+    #   也避免空格 / # / ? 之类字符让引擎 ?collision= 取错路径）。
+    quoted = urllib.parse.quote(rel, safe="/")
+    # ★ 2026-10-30：主布局 = 模型目录根部（与 meta.json 同级）；旧的 collision/ 子目录兜底识别。
+    for sub in ("", COLLISION_SUBDIR):
+        d = dir_path / sub if sub else dir_path
+        try:
+            if sub and not d.is_dir():
+                continue
+        except OSError:
+            continue
+        for fname in COLLISION_FILENAMES:
+            try:
+                if not (d / fname).exists():
+                    continue
+                if fname == "scene.voxel.json" and not (d / "scene.voxel.bin").exists():
+                    continue
+            except OSError:
+                continue
+            prefix = f"/static-models/{quoted}/" + (f"{sub}/" if sub else "")
+            return f"{prefix}{fname}"
+    return None
 
 
 def resolve_static_model_url(stored_url: str) -> str:

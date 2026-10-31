@@ -4,8 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node ../../scripts/clear-port.mjs 5173",
     "dev": "vite",
-    "dev:admin": "vite --open /admin/login",
+    "dev:admin": "node ../../scripts/clear-port.mjs 5173 && vite --open /admin/login",
     "build": "vite build",
     "build:admin": "vite build --mode production",
     "typecheck": "tsc -b",

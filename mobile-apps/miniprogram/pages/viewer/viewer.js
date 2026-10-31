@@ -116,6 +116,11 @@ Page(pageI18n.decorate({
         common: {
           loading: i18n.t('common.loading'),
           retry: i18n.t('common.retry'),
+        },
+        // ★ 2026-10-15：WXML 绑定了 i18n.detail.firstLoad，但这里原本没赋值 ⇒
+        //   英文模式下会漏出 WXML 里的中文兜底文案（"首次加载需下载纹理"）。补齐。
+        detail: {
+          firstLoad: i18n.t('detail.firstLoad'),
         }
       }
     });
@@ -203,10 +208,10 @@ Page(pageI18n.decorate({
   onLoadTimeout() {
     const _this = this;
     wx.showModal({
-      title: '加载较慢',
-      content: `3D 引擎已加载 ${LOAD_TIMEOUT_SEC} 秒仍未就绪。\n可能是网络较慢、或当前设备/域名环境不支持。`,
-      confirmText: '兼容模式',
-      cancelText: '继续等待',
+      title: i18n.t('watchdog.slowTitle'),
+      content: i18n.t('watchdog.slowContent', { sec: LOAD_TIMEOUT_SEC }),
+      confirmText: i18n.t('watchdog.compatMode'),
+      cancelText: i18n.t('watchdog.keepWaiting'),
       success(r) {
         if (r.confirm) _this.openNativeFallback();
         else _this.startWatchdog();   // 用户选择继续等：再看一轮
@@ -258,9 +263,9 @@ Page(pageI18n.decorate({
     const _this = this;
     wx.showModal({
       title: i18n.t('viewer.notAvailable'),
-      content: '3D 引擎加载失败。可尝试兼容模式（原生点云渲染）或复制链接到浏览器打开。',
-      confirmText: '兼容模式',
-      cancelText: '复制链接',
+      content: i18n.t('watchdog.failContent'),
+      confirmText: i18n.t('watchdog.compatMode'),
+      cancelText: i18n.t('watchdog.copyLink'),
       success(r) {
         if (r.confirm) _this.openNativeFallback();
         else { _this.setData({ loading: false }); _this.openInBrowser(); }

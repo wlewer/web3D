@@ -1,0 +1,60 @@
+{
+  "before": {
+    "target": [
+      13.47513696904582,
+      1.0171134279643823,
+      -2.8123871043522968
+    ],
+    "camera": [
+      34.44056448136446,
+      14.117388022219501,
+      -6.865311727980448
+    ]
+  },
+  "after": {
+    "target": [
+      14.595800000000002,
+      1.0908,
+      -11.561200000000001
+    ],
+    "camera": [
+      35.56122751231864,
+      14.191074594255117,
+      -15.61412462362815
+    ],
+    "selectedPin": "01"
+  },
+  "targetShift": [
+    1.1207,
+    0.0737,
+    -8.7488
+  ],
+  "cameraShift": [
+    1.1207,
+    0.0737,
+    -8.7488
+  ],
+  "lockBefore": {
+    "label": "解锁底模调整",
+    "pref": true
+  },
+  "lockAfter": {
+    "label": "锁定底模为世界基准",
+    "pref": false,
+    "hud": true,
+    "hudLock": "🔓 已解锁（点击锁定）"
+  },
+  "lockRestored": {
+    "label": "解锁底模调整",
+    "pref": true
+  },
+  "flyOn": {
+    "active": "飞行",
+    "hint": true
+  },
+  "flyOff": "环绕",
+  "focusButton": 1,
+  "errors": [
+    "Warning: [antd: message] Static function can not consume context like dynamic theme. Please use 'App' component instead."
+  ]
+}

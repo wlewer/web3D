@@ -1,0 +1,392 @@
+[
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-dangerous ant-b",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 432,
+      "y": 279,
+      "w": 28,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "sc-col__tab",
+    "text": "",
+    "aria": null,
+    "title": "收起空间面板（画布加宽）",
+    "box": {
+      "x": 479,
+      "y": 91,
+      "w": 18,
+      "h": 850
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "sc-cammode__btn is-active",
+    "text": "环绕",
+    "aria": null,
+    "title": "环绕模式（默认）：左键拖拽围绕目标旋转、滚轮缩放、右键平移",
+    "box": {
+      "x": 1261,
+      "y": 899,
+      "w": 52,
+      "h": 30
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "sc-cammode__btn",
+    "text": "飞行",
+    "aria": null,
+    "title": "飞行模式：WASD 自由飞入场景、右键拖拽看向、Shift 加速、Q 降 / E 升、滚轮调速、Esc 退出",
+    "box": {
+      "x": 1319,
+      "y": 899,
+      "w": 52,
+      "h": 30
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "sc-pin sc-pin--seq is-active",
+    "text": "01",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 932,
+      "y": 506,
+      "w": 27,
+      "h": 20
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "sc-col__tab",
+    "text": "",
+    "aria": null,
+    "title": "收起属性面板（画布加宽）",
+    "box": {
+      "x": 1393,
+      "y": 91,
+      "w": 18,
+      "h": 850
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-tabs-tab-btn",
+    "text": "Tab 1 of 3 实例属性",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1417,
+      "y": 101,
+      "w": 53,
+      "h": 20
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-tabs-tabpane ant-tabs-tabpane-active",
+    "text": "编号 01 spz 摆放流程 位置与朝向 摆放 X Y Z 旋转 X Y Z 朝向 面向镜头 缩放 按实高摆放更准 贴地",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 133,
+      "w": 228,
+      "h": 656
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input css-dev-only-do-not-override-8tqs31 ant-input-outlined",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1439,
+      "y": 143,
+      "w": 104,
+      "h": 34
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-collapse-header",
+    "text": "位置与朝向",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 208,
+      "w": 228,
+      "h": 46
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1428,
+      "y": 309,
+      "w": 70,
+      "h": 26
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1506,
+      "y": 309,
+      "w": 70,
+      "h": 26
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1584,
+      "y": 309,
+      "w": 70,
+      "h": 26
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1501,
+      "y": 345,
+      "w": 36,
+      "h": 26
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1558,
+      "y": 345,
+      "w": 36,
+      "h": 26
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1615,
+      "y": 345,
+      "w": 36,
+      "h": 26
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-color-defaul",
+    "text": "面向镜头",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1487,
+      "y": 380,
+      "w": 94,
+      "h": 28
+    }
+  },
+  {
+    "tag": "INPUT",
+    "cls": "ant-input-number-input",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1488,
+      "y": 417,
+      "w": 166,
+      "h": 26
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-color-defaul",
+    "text": "贴地吸附",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 472,
+      "w": 94,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-color-defaul",
+    "text": "重置变换",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1529,
+      "y": 472,
+      "w": 72,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-switch ant-switch-small css-dev-only-do-not-override-8tqs31",
+    "text": "",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1487,
+      "y": 508,
+      "w": 30,
+      "h": 17
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-collapse-header",
+    "text": "真实尺寸",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 546,
+      "w": 228,
+      "h": 46
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-collapse-header",
+    "text": "前台编号",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 592,
+      "w": 228,
+      "h": 46
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-color-defaul",
+    "text": "重新落点",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 704,
+      "w": 94,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-dangerous an",
+    "text": "清除",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1529,
+      "y": 704,
+      "w": 66,
+      "h": 28
+    }
+  },
+  {
+    "tag": "DIV",
+    "cls": "ant-collapse-header",
+    "text": "细节标注 3",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 1427,
+      "y": 744,
+      "w": 228,
+      "h": 46
+    }
+  },
+  {
+    "tag": "BODY",
+    "cls": "",
+    "text": "Web 3D 仪表盘 模型管理 引擎管理 生成网格模型 3D高斯生成 模型工具 手机端 AI管理 系统管理 巨石阵 实例",
+    "aria": null,
+    "title": null,
+    "box": {
+      "x": 0,
+      "y": 0,
+      "w": 1680,
+      "h": 950
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default a",
+    "text": "",
+    "aria": "刷新菜单",
+    "title": "刷新菜单",
+    "box": {
+      "x": 132,
+      "y": 18,
+      "w": 28,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default a",
+    "text": "",
+    "aria": "清缓存重载",
+    "title": "清缓存重载（解决 8根/10根 不一致）",
+    "box": {
+      "x": 164,
+      "y": 18,
+      "w": 28,
+      "h": 28
+    }
+  },
+  {
+    "tag": "BUTTON",
+    "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-text ant-btn-color-default a",
+    "text": "",
+    "aria": "收起菜单",
+    "title": "收起菜单",
+    "box": {
+      "x": 196,
+      "y": 18,
+      "w": 28,
+      "h": 28
+    }
+  }
+]

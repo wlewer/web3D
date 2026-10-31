@@ -836,11 +836,20 @@
   justify-content: center;
   background: radial-gradient(circle at 50% 35%, #1a1f3a 0%, #0b0d17 100%);
   color: #fff;
-  transition: opacity 0.5s ease-out;
+  /* ★ 2026-10-17 提速：0.5s → 0.3s。必须与父页 POSTER_FADE_DURATION_MS=300 同源
+     （ShowcasePage.tsx:1302）——父页在该计时结束才摘掉海报层并发 'wb:poster-lifted'
+     通知引擎恢复并发解码；两者不同步会在淡出中途 abrupt 移除，出现"啪"一下的跳变。 */
+  transition: opacity 0.3s ease-out;
 }
 .sg-modal-poster--fading {
   opacity: 0;
   pointer-events: none;
+  /* ★ 2026-10-18 无缝收尾（饥饿免疫）：淡出跑完（300ms，与父页 POSTER_FADE_DURATION_MS 同源）后
+     延迟切 visibility:hidden——纯 CSS transition delay 实现，不依赖父页 JS 定时器（实测卸载
+     定时器被引擎解码饿死 2.5s+，期间 opacity:0 的全屏海报层白挂 DOM 参与合成/命中测试）。
+     class 由 React posterFading 受控 ⇒ 模型切换重置时随 class 移除立即恢复可见，零残留。 */
+  visibility: hidden;
+  transition: opacity 0.3s ease-out, visibility 0s linear 0.3s;
 }
 
 /* ★★ 2026-10-07 压暗过渡态（流式/大模型）：数据开始下载即压到 32% 透明，

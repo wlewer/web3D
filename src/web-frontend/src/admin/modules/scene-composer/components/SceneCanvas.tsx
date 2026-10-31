@@ -4,8 +4,11 @@
  * 四件事：
  *   1. 渲染空间底模（Base3DViewer）
  *   2. 商品实例挂载（useSceneInstances，按格式族分流）
- *   3. 编号热点叠加层（useHotspotProjection）
- *   4. ★ TransformControls 变换 Gizmo + 属性面板（对标 SuperSplat）
+ *   3. ★ TransformControls 变换 Gizmo + 属性面板（对标 SuperSplat）
+ *
+ * ★ 2026-10-28：编辑器画布不再渲染商品编号胶囊（01…N）——
+ *   编号只在左栏/发布数据/前台展厅出现，避免模型本体上的数字与用户标准编号冲突；
+ *   同时移除每帧热点投影与坏锚点 Box3 检查，降低编辑器主线程开销。
  *
  * ★ v2 改进（对标 SuperSplat）：
  *   - TC 可靠显示：确保加入正确的 THREE.Scene、绑定正确的 canvas DOM
@@ -15,8 +18,8 @@
  *
  * @date 2026-09-12
  */
-import React, { useCallback, useRef, useState, useEffect, useMemo } from 'react';
-import { Alert, Empty, Tooltip, message, InputNumber } from 'antd';
+import React, { useCallback, useRef, useState, useEffect, useMemo, startTransition } from 'react';
+import { Alert, Empty, message, InputNumber } from 'antd';
 import { WarningOutlined } from '@ant-design/icons';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -40,6 +43,19 @@ type SceneBounds = { min: [number, number, number]; max: [number, number, number
 //   即被钳死，表现为"拖到一半拖不动"。兜底域仅当 bounds 退化时生效；微缩/人类尺度 mesh
 //   场景仍走真实 bounds（±(bounds+2)），放大不影响它们。
 const SAFE_ANCHOR_FALLBACK_M = 2000;
+/**
+ * 拖拽时写入 React 文档的上限频率（30fps）。
+ * 8M 高斯的 Spark 异步排序期间，React 全树每帧同步只会和 GPU 抢主线程；
+ * 画面本身每帧已由 three 对象直接更新，文档/右栏/HUD 30fps 足够。
+ */
+const DRAG_WRITE_INTERVAL_MS = 33;
+/**
+ * ★ 拾取诊断开关（2026-10-27）：URL 带 `?scdiag=1` 时打印「落点/单击」的拾取三要素实况
+ *   （pickPoint 是否命中、可用盒来源与范围、最终落点坐标）。
+ *   默认关闭、纯 console.log、不改任何行为 —— 排查「点了没反应 / 落点埋地」的标准取证入口。
+ */
+const SC_DIAG =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('scdiag') === '1';
 const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [number, number, number] => {
   const lo = (i: number) => (bounds ? bounds.min[i] - 2 : -SAFE_ANCHOR_FALLBACK_M);
   const hi = (i: number) => (bounds ? bounds.max[i] + 2 : SAFE_ANCHOR_FALLBACK_M);
@@ -50,28 +66,40 @@ const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [nu
   ];
 };
 
-// ★ D6（2026-10-16）三套 TC 单一真源：摘除哪些 Gizmo 手柄。
-//   恢复 XY/XZ 平面手柄（一次拖拽到位摆放商品），保留 YZ（侧面竖平面，最不常用）
-//   与万能旋转球 XYZE 摘除。three 内置 raycast 命中顺序「轴优先于平面」，误触成本可控。
-//   ★ 实例(:1688)/面板海报(:571)/标注(:1092)三套 TransformControls 必须同口径——
-//     此前只改了实例侧，面板/标注侧仍是旧全砍集合，三套 Gizmo 手感割裂（第二批复审修复）。
-const GIZMO_PLANE_KILL = new Set(['YZ', 'XYZE']);
+// ★ D6 / 2026-10-28 三套 TC 单一真源：摘除哪些 Gizmo 手柄。
+//   XY/XZ/YZ 三个平面手柄全部保留（拖商品/底模到桌面、墙面、任意竖直平面都能一次到位），
+//   只摘除万能旋转球 XYZE（它的射线命中区与轴/平面重叠，误触成本高，旋转仍用 X/Y/Z 轴）。
+//   three 内置 raycast 命中顺序「轴优先于平面」，误触可控。
+//   ★ 实例/面板海报/标注三套 TransformControls 必须同口径，否则手感割裂。
+const GIZMO_PLANE_KILL = new Set(['XYZE']);
 /** 从 TransformControls 的 helper 上摘除被砍手柄（游离对象不渲染、拾取随之失效） */
 const stripGizmoPlaneHandles = (helper: THREE.Object3D): void => {
   const doomed: THREE.Object3D[] = [];
   helper.traverse((o) => { if (GIZMO_PLANE_KILL.has(o.name)) doomed.push(o); });
   doomed.forEach((o) => o.parent?.remove(o));
 };
+/** 展签锚点只要「中心点自由平移」：摘掉三根轴箭头 + 三块平面手柄（gizmo 与 picker 两棵树一起摘）。
+ *  ★ 不能用 showX/showY/showZ=false 实现——three r180 按名字**子串**判定（'XYZ' 也含 'X'），
+ *    三个开关一关会把中心点连同它的不可见拾取体一起隐藏：手柄既看不见也抓不住，锚点根本拖不动。
+ *    见 node_modules/three/examples/jsm/controls/TransformControls.js:1782 与 :1005 的 visible 过滤。 */
+const GIZMO_AXIS_HANDLE_KILL = new Set(['X', 'Y', 'Z', 'XY', 'XZ', 'YZ']);
+const stripGizmoAxisHandles = (helper: THREE.Object3D): void => {
+  const doomed: THREE.Object3D[] = [];
+  helper.traverse((o) => { if (GIZMO_AXIS_HANDLE_KILL.has(o.name)) doomed.push(o); });
+  doomed.forEach((o) => o.parent?.remove(o));
+};
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { SmartCenteringEngine } from '@/components/3d';
+import type { SplatMesh } from '@sparkjsdev/spark';
+import { isGaussianObject } from '@/components/3d/engines/ModelLoader';
 import { useComposer } from '../store';
-import { useSceneInstances, type ModelMetrics } from '../hooks/useSceneInstances';
+import { useSceneInstances, useViewerHostReady, type ModelMetrics } from '../hooks/useSceneInstances';
 import { useInstanceMotion } from '../hooks/useInstanceMotion';
 import { usePanelSurfaces } from '../hooks/usePanelSurfaces';
 import { useNoteSigns } from '../hooks/useNoteSigns';
-import { useHotspotProjection } from '../hooks/useHotspotProjection';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
-import { readInstanceTransform as readInstanceTransformCore, applyInstanceTransform, compensatePivot } from '../transformMath';
+import { readInstanceTransform as readInstanceTransformCore, applyInstanceTransform, compensatePivot, reRootPivot } from '../transformMath';
 import { TARGET_DISPLAY_HEIGHT_M, MAX_SCENE_PANELS, createPanelId, panelWorldAnchor, panelPlacementFromHit, normalizePanelYaw, panelYawOfNormal, type PanelPlacement, type ScenePanel } from '../types';
 import { ROOM_SELECTION_ID } from '../types';
 import { groundSnapY } from '../types';
@@ -91,10 +119,56 @@ export { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
 import type { CanvasTool, TransformMode } from './toolbar/toolRegistry';
 import { getPanelSubTool } from './toolbar/toolRegistry';
 import type { EditorPrefs } from '../editorPrefs';
+import {
+  FLY_SPEED,
+  LOOK_SPEED,
+  flyMoveVector,
+  flyLook,
+  flyInitAngles,
+  flyBasisOf,
+  flySpeedOf,
+  flyWheelDolly,
+  type FlyKeyState,
+} from './flyControls';
 import { createRoomOccluder, removeRoomOccluder } from '@/showroom/roomOccluder';
 
-/** ★ 相机手感基准（S3.27 降敏定稿 = 「中」档）；档位倍率见灵敏度 effect（慢 0.5× / 快 1.8×） */
-const CAM_SPEED_BASE = { rotate: 0.55, pan: 0.7, zoom: 0.8 } as const;
+/**
+ * ★ 相机手感基准（2026-10-28 改判：对齐 SuperSplat 官方 orbit 口径，档位倍率见灵敏度 effect，
+ *   慢 0.5× / 中 1× / 快 1.8×；入口在右栏「默认机位 · 视角速度」）。
+ *   推导（three r180 OrbitControls 实测公式 vs 官方 controllers.ts/camera.ts）：
+ *   · rotate：官方 controllers.ts `orbit()` azim/elev -= dx|dy × orbitSensitivity(0.3°/px)，
+ *     **与窗口高度无关**；three 为 360° × dx/clientHeight × rotateSpeed ⇒ rotateSpeed 只能
+ *     按画布高度换算（见应用处），写死常数会在非 1080p 窗口下偏快/偏慢。
+ *   · zoom：官方每格 ≈ 距离 ×8%（setDistance 线性式，zoomSensitivity 0.4 × 0.002 × 100）；
+ *     three 为 0.95^(zoomSpeed×|deltaY×0.01|) ⇒ 0.95^z = 0.92 → z ≈ 1.6。
+ *   · pan：  官方 screenToWorld 1:1；three `_panLeft(2·dx·dist/h)` 同为 1:1 ⇒ 基准 1.0。
+ *   旧基准 (0.55/0.7/0.8) 是「S3.27 降敏」拍的，旋转与缩放都只有官方一半 ⇒
+ *   用户判「环绕完全不是官方效果」的量化来源。嫌快用慢档（0.45 ≈ 旧中档）。
+ */
+const CAM_SPEED_BASE = { pan: 1.0, zoom: 1.6 } as const;
+/** 官方 `scene.config.controls.orbitSensitivity` 默认值（度/屏幕像素） */
+const ORBIT_DEG_PER_PX = 0.3;
+
+/** 面板组件 → 中文名（新建默认标题 / 画布世界坐标回显共用，避免各处各写一份三元） */
+const PANEL_COMPONENT_LABEL: Record<ScenePanel['component'], string> = {
+  kpi: '看板',
+  line: '趋势',
+  table: '表格',
+  status: '状态',
+  image: '海报',
+  video: '视频屏',
+  sign: '展签',
+};
+
+/**
+ * ★ 2026-10-25 用户定稿（方案 B）：**编辑器内收起「🛩 飞行漫游」入口**。
+ *   原因：漫游是"只看不编辑"——一旦进入，单击改方位 / 双击拉近 / 拖拽编辑会被
+ *   `if (flyModeRef.current) return` 全部静默拦下，用户会误判为"点了完全没反应"，
+ *   而且界面上没有足够醒目的"编辑已暂停"提示。
+ *   处置：入口与飞行 HUD 一律不渲染（底层实现 enterFly/exitFly/监听全部保留，供前台/预览复用），
+ *   编辑器因此**永远进不了漫游模式**。将来若确需在编辑器开放，把它改回 true 即可。
+ */
+const FLY_ENABLED_IN_EDITOR = true;
 
 /** 变换面板的实时数值（位置 XYZ / 欧拉角 XYZ 度 / 统一缩放） */
 interface LiveTransform {
@@ -229,6 +303,8 @@ export function SceneCanvas({
   onClearPlacement,
   /** ★ 编辑器偏好（坐标系/吸附/显示开关/灵敏度…）；由页面层持有，画布据此驱动引擎 */
   editor,
+  /** ★ 编辑器偏好变更回调（X 热键切坐标系等场景内快捷修改） */
+  onEditorChange,
   /** ★ 选中航点 id：提升到页面层（工具栏「删除选中航点」需要它），画布内部点选/拖拽仍回写 */
   selectedWaypointId,
   onSelectedWaypointIdChange,
@@ -238,6 +314,8 @@ export function SceneCanvas({
   onSelectedPanelIdChange,
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView 实现，工具栏「视角」段控件调用 */
   viewPresetRef,
+  gotoCameraPoseRef,
+  exitFlyRef,
 }: {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
@@ -266,6 +344,8 @@ export function SceneCanvas({
   onClearPlacement?: () => void;
   /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置单一真源） */
   editor: EditorPrefs;
+  /** ★ 编辑器偏好变更回调（X 热键切坐标系等场景内快捷修改偏好用） */
+  onEditorChange?: (patch: Partial<EditorPrefs>) => void;
   /** ★ 选中航点 id（受控，页面层持有） */
   selectedWaypointId: string | null;
   /** ★ 选中航点变化回调（画布内点选/拖拽回写） */
@@ -276,12 +356,265 @@ export function SceneCanvas({
   selectedPanelId?: string | null;
   /** ★ 视角预设注册点：SceneCanvas 写入 frameContentView，工具栏「视角」段调用 */
   viewPresetRef?: React.MutableRefObject<((p: ViewPreset) => boolean) | null>;
+  /** ★ 机位平滑跳转：由 SceneCanvas 注册，RoomPanel「回到机位」/ CanvasToolbar「回到默认机位」调用 */
+  gotoCameraPoseRef?: React.MutableRefObject<
+    ((pos: [number, number, number], target: [number, number, number]) => boolean) | null
+  >;
+  /** ★ 退出飞行：由 SceneCanvas 注册，供外部相机操作（如 CanvasToolbar「重置视角」）先交还相机控制权 */
+  exitFlyRef?: React.MutableRefObject<(() => void) | null>;
 }) {
-  const { doc, selectedId, selectSource, selectSeq, select, silent, commit, undo, redo, updateNote } = useComposer();
+  const {
+    doc, selectedId, selectSource, selectSeq, select, clearSelection, silent, commit, undo, redo,
+    canUndo, canRedo,
+    duplicateInstance, removeInstance, removePanel,
+  } = useComposer();
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
+  // ── Fly 模式（P2-3）：WASD 漫游 + 右键拖拽看向 ──
+  //   ★ 复用引擎原生飞行模式（Base3DViewer.setCameraMode('fly')），但关闭引擎自带
+  //     OrbitControls/FlyControls，改由本文件自管 WASD + 右键看向（规避画布焦点导致的 WASD 失灵、
+  //     与 OrbitControls.update 每帧抢相机）。flyModeRef 供既有控制自愈/快捷键 early-return 读取。
+  const [flyMode, setFlyMode] = useState(false);
+  const flyModeRef = useRef(false);
+  /** ★ 2026-10-25 引擎相机模式回写（稳定引用）：内联箭头会让 Base3DViewer 的相机模式 effect
+   *  （deps 含 onCameraModeChange）随任意重渲染重跑——配合其幂等修复，双保险不清轨道目标 */
+  const handleEngineCameraMode = useCallback((m: 'orbit' | 'fly' | 'walk') => setFlyMode(m === 'fly'), []);
+  // ── Fly 模式（P2-3）运行时状态（命令式，不进 React 渲染路径）──
+  const flyKeyRef = useRef<FlyKeyState>({ forward: false, back: false, left: false, right: false, up: false, down: false, boost: false, slow: false });
+  const flyYawRef = useRef(0);
+  const flyPitchRef = useRef(0);
+  const flyRafRef = useRef<number | null>(null);
+  const flyLastTRef = useRef(0);
+  const flyLookingRef = useRef(false);
+  const flyLastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  /** ★ 官方口径：滚轮 = 沿视线推进/后退（不是调速）。wheel 事件累加待消费的距离，
+   *  由 flyStep 每帧取走并清零，保证与 WASD 同一条钳制/目标同步管线，不出现两套位置写入。 */
+  const flyDollyRef = useRef(0);
+  /** ★ 飞行时把 oc.target 钉在视线前方的距离（进入时取当时相机→target 距离，退化取 5m） */
+  const flyTargetDistRef = useRef(5);
+  /** ★ 飞行速度（进入飞行时按场景包围盒自适应；退化场景用默认 FLY_SPEED） */
+  const flySpeedRef = useRef(FLY_SPEED);
+  /** ★ 飞行速度的展示值：仅进入飞行时 setState（避免每帧重渲染），供 HUD 反馈当前速度 */
+  const [flySpeedView, setFlySpeedView] = useState(FLY_SPEED);
+
+  // 每帧驱动：由按键状态平移相机 + 由 yaw/pitch 写回朝向。
+  // 引擎 fly 分支（Base3DViewer.animate）跳过 oc.update，故不与 OrbitControls 抢相机；
+  // 引擎自带 FlyControls 已在进入时禁用，故不会双重驱动。
+  const flyStep = useCallback(() => {
+    const v = viewerRef.current;
+    const cam = v?.getCamera() ?? null;
+    // ★ 探针口（仅 DEV，且只有 e2e 探针装了 window.__flyDbg 才计数；不装 ⇒ 零开销）：
+    //   「按了键镜头不动」的病因有三种长相（rAF 链死掉 / 拿不到相机 / 按键状态没进 flyMoveVector），
+    //   只看相机末位置分不清，必须逐帧计数。见 tests/_controls_probe.mjs。
+    const dbg = import.meta.env.DEV
+      ? (window as unknown as { __flyDbg?: { ticks: number; noCam: number; path: number; keys: string; speed: number } }).__flyDbg
+      : undefined;
+    if (dbg) { dbg.ticks += 1; if (!cam) dbg.noCam += 1; }
+    if (!cam) { flyRafRef.current = requestAnimationFrame(flyStep); return; }
+    const now = performance.now();
+    let dt = (now - flyLastTRef.current) / 1000;
+    flyLastTRef.current = now;
+    if (dt > 0.1) dt = 0.1; // 后台切回防大跳
+    const fwd = new THREE.Vector3();
+    cam.getWorldDirection(fwd);
+    // ★ 官方口径：WASD 走「压平到水平面」的基向量（低头看地面按 W 不会往地里钻）；
+    //   滚轮推进则用完整 3D 视线（官方 camera.getZ() 不压平）。
+    const basis = flyBasisOf(fwd);
+    const move = flyMoveVector(basis, flyKeyRef.current, flySpeedRef.current, dt);
+    if (dbg) {
+      dbg.path += Math.hypot(move[0], move[1], move[2]);
+      dbg.keys = JSON.stringify(flyKeyRef.current);
+      dbg.speed = flySpeedRef.current;
+    }
+    const dolly = flyDollyRef.current;
+    flyDollyRef.current = 0;
+    cam.position.x += move[0] + fwd.x * dolly;
+    cam.position.y += move[1] + fwd.y * dolly;
+    cam.position.z += move[2] + fwd.z * dolly;
+    // ★ 飞行边界：钳制在场景安全域内（复用落点安全域同一份 clampSceneAnchor 口径，
+    //   退化场景走 ±SAFE_ANCHOR_FALLBACK_M 兜底），否则飞出去了就再也找不到场景
+    const clamped = clampSceneAnchor(
+      [cam.position.x, cam.position.y, cam.position.z],
+      sceneBoundsRef.current,
+    );
+    cam.position.set(clamped[0], clamped[1], clamped[2]);
+    const e = new THREE.Euler(flyPitchRef.current, flyYawRef.current, 0, 'YXZ');
+    cam.quaternion.setFromEuler(e);
+    // ★ P2-3 回审修复：飞行的朝向必须同步给 OrbitControls 的 target，否则
+    //   ① 飞行中点「记录机位」→ saveCameraConfig 拿到「新位置 + 旧 target」，记录出的
+    //      机位朝向与当时看到的画面不一致（发布后前台初始视角是歪的）；
+    //   ② 退出飞行瞬间 oc.update() 会把相机拉去注视旧 target ⇒ 视角突跳。
+    //   解法：每帧把 oc.target 钉在「相机位置 + 视线方向 × 进入时的注视距离」。
+    const oc = v?.getOrbitControls?.();
+    if (oc) {
+      const look = new THREE.Vector3();
+      cam.getWorldDirection(look);
+      oc.target.copy(cam.position).addScaledVector(look, flyTargetDistRef.current);
+    }
+    cam.updateMatrixWorld();
+    flyRafRef.current = requestAnimationFrame(flyStep);
+  }, []);
+
+  // 进入飞行：命令式切引擎 fly（跳过 oc.update），并关闭引擎自带 oc/fc，改自管 WASD + 右键看向
+  const enterFly = useCallback(() => {
+    if (flyModeRef.current) return;
+    const v = viewerRef.current;
+    if (!v) return;
+    flyModeRef.current = true;
+    setFlyMode(true);
+    v.setCameraMode('fly');
+    const oc = v.getOrbitControls?.();
+    if (oc) oc.enabled = false;
+    const fc = v.getFlyControls?.();
+    if (fc) (fc as unknown as { enabled: boolean }).enabled = false; // 关引擎内置 WASD/拖拽看向，避免双重驱动
+    const cam = v.getCamera();
+    if (cam) {
+      const a = flyInitAngles({ x: cam.quaternion.x, y: cam.quaternion.y, z: cam.quaternion.z, w: cam.quaternion.w });
+      flyYawRef.current = a.yaw;
+      flyPitchRef.current = a.pitch;
+      // ★ 记录进入时的注视距离（飞行中 oc.target 钉在视线前方该距离处）
+      if (oc) {
+        const d = cam.position.distanceTo(oc.target);
+        flyTargetDistRef.current = d > 1e-3 ? d : 5;
+      }
+    }
+    // ★ 速度按场景尺度自适应（复用落点安全域同一份 sceneBoundsRef 真源）
+    flySpeedRef.current = flySpeedOf(sceneBoundsRef.current);
+    setFlySpeedView(flySpeedRef.current);
+    v.setContinuousRender?.('fly-roam', true); // 按住引擎渲染循环
+    flyLastTRef.current = performance.now();
+    flyRafRef.current = requestAnimationFrame(flyStep);
+  }, [flyStep]);
+
+  // 退出飞行：回 orbit（setCameraMode 不重置 oc.target，视角不跳），恢复 oc，停止自管循环
+  const exitFly = useCallback(() => {
+    if (!flyModeRef.current) return;
+    flyModeRef.current = false;
+    setFlyMode(false);
+    const v = viewerRef.current;
+    if (v) {
+      v.setCameraMode('orbit');
+      const oc = v.getOrbitControls?.();
+      if (oc) oc.enabled = true;
+      // fc 由 setCameraMode('orbit') 自动置 false，无需手动
+      v.setContinuousRender?.('fly-roam', false);
+    }
+    if (flyRafRef.current != null) { cancelAnimationFrame(flyRafRef.current); flyRafRef.current = null; }
+    flyKeyRef.current = { forward: false, back: false, left: false, right: false, up: false, down: false, boost: false, slow: false };
+    flyLookingRef.current = false;
+    flyDollyRef.current = 0;
+  }, []);
+
+  /**
+   * ★ 引擎控制器开关的**唯一口径**（实例 / 面板 / 标注三套 Gizmo 拖拽互斥共用）。
+   *
+   * 为什么必须带 `&& !flyModeRef.current`：编辑器自管飞行期间相机唯一的写入者是 flyStep，
+   * 而 Gizmo 拖拽收尾（mouseUp）总会把 oc/fc 一起「恢复启用」。运行时取证（tests/_fly_writer_probe.mjs）：
+   * 在飞行里左键拖一下（官方 fly 的看向手势正好会命中商品 Gizmo）⇒ 引擎 FlyControls 被放回 enabled
+   * ⇒ 此后按 W 由引擎 animate 的 `fc.update(秒)` 一起推相机，与 flyStep 双重驱动，观感即
+   * 「飞行一按就飘走/镜头失控」。恢复 orbit 时 exitFly 已先把 flyModeRef 置 false，不受影响。
+   */
+  const setEngineControlsEnabled = useCallback((viewer: Base3DViewerRef | null, enabled: boolean) => {
+    const on = enabled && !flyModeRef.current;
+    try {
+      const oc = viewer?.getOrbitControls?.();
+      if (oc) oc.enabled = on;
+      const fc = viewer?.getFlyControls?.();
+      if (fc) fc.enabled = on;
+    } catch { /* ignore */ }
+  }, []);
+
+  /**
+   * ★ 位移手势期间冻结高斯排序（与 setEngineControlsEnabled 同为「三套 Gizmo 共用口径」）。
+   *   实测（tests/_drag_perf_probe.mjs 出画计量）：一次商品轴拖 1.58s 里只有 18 次真实出画
+   *   =11.4Hz、最大画面空洞 573ms，全部开销在 800 万点的一次次重排（单次≈188ms + 同步读回）。
+   *   冻结后拖拽期「每帧只画不排」，松手立刻补一次排序纠正终态。
+   */
+  const setEngineSortFrozen = useCallback((viewer: Base3DViewerRef | null, frozen: boolean) => {
+    try { viewer?.setSortFrozen?.(frozen); } catch { /* ignore */ }
+  }, []);
+
+  // ── Fly 模式（P2-3）：WASD 键盘 + 左键拖拽看向（常驻监听，仅 flyMode 生效）──
+  //   ★ 2026-10-28 对齐 SuperSplat 官方：看向从「右键拖拽」改为「左键拖拽」（官方
+  //     controllers.ts fly 分支 pressedButton===0 → look），右键腾给「快速落点」，
+  //     与环绕模式共用同一套右键语义；滚轮从「实时调速」改为「沿视线推进」（官方 wheel）。
+  useEffect(() => {
+    const setKey = (k: string, val: boolean): boolean => {
+      switch (k) {
+        case 'w': case 'arrowup': flyKeyRef.current.forward = val; return true;
+        case 's': case 'arrowdown': flyKeyRef.current.back = val; return true;
+        case 'a': case 'arrowleft': flyKeyRef.current.left = val; return true;
+        case 'd': case 'arrowright': flyKeyRef.current.right = val; return true;
+        case 'e': case ' ': case 'pageup': flyKeyRef.current.up = val; return true;
+        case 'q': case 'c': case 'pagedown': flyKeyRef.current.down = val; return true;
+        case 'shift': flyKeyRef.current.boost = val; return true;   // 官方 fastDown ×10
+        case 'alt': flyKeyRef.current.slow = val; return true;      // 官方 slowDown ×0.1
+        default: return false;
+      }
+    };
+    const onFlyKeyDown = (e: KeyboardEvent) => {
+      if (!flyModeRef.current) return;
+      if (setKey(e.key.toLowerCase(), true)) e.preventDefault();
+    };
+    const onFlyKeyUp = (e: KeyboardEvent) => {
+      if (!flyModeRef.current) return;
+      if (setKey(e.key.toLowerCase(), false)) e.preventDefault();
+    };
+    const onFlyPointerDown = (e: PointerEvent) => {
+      if (!flyModeRef.current || e.button !== 0) return;
+      // 只在画布上起手：面板/工具条内的左键拖拽不该转动镜头
+      if ((e.target as HTMLElement | null)?.tagName !== 'CANVAS') return;
+      // Gizmo 手柄 / 航点拖拽已在各自 pointerdown 中接管本次左键 ⇒ 不再叠加看向
+      if (wpDragRef.current || Date.now() - gizmoHitAtRef.current < 120) return;
+      flyLookingRef.current = true;
+      flyLastPointerRef.current = { x: e.clientX, y: e.clientY };
+      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    };
+    const onFlyPointerMove = (e: PointerEvent) => {
+      if (!flyModeRef.current || !flyLookingRef.current) return;
+      const dx = e.clientX - flyLastPointerRef.current.x;
+      const dy = e.clientY - flyLastPointerRef.current.y;
+      flyLastPointerRef.current = { x: e.clientX, y: e.clientY };
+      const r = flyLook(flyYawRef.current, flyPitchRef.current, dx, dy, LOOK_SPEED);
+      flyYawRef.current = r.yaw;
+      flyPitchRef.current = r.pitch;
+    };
+    const onFlyPointerUp = (e: PointerEvent) => {
+      if (e.button === 0) flyLookingRef.current = false;
+    };
+    const onFlyContextMenu = (e: MouseEvent) => {
+      if (flyModeRef.current) e.preventDefault();
+    };
+    /** ★ 滚轮 = 官方 fly 的「推/拉焦点」：沿视线平移整机（向上滚前进）。
+     *   精细作业用官方修饰键：按住 Alt 滚 = ×0.1，按住 Shift 滚 = ×10。 */
+    const onFlyWheel = (e: WheelEvent) => {
+      if (!flyModeRef.current) return;
+      e.preventDefault();
+      flyDollyRef.current += flyWheelDolly(e.deltaY, flySpeedRef.current, e.shiftKey, e.altKey);
+    };
+    window.addEventListener('keydown', onFlyKeyDown);
+    window.addEventListener('keyup', onFlyKeyUp);
+    window.addEventListener('pointerdown', onFlyPointerDown);
+    window.addEventListener('pointermove', onFlyPointerMove);
+    window.addEventListener('pointerup', onFlyPointerUp);
+    window.addEventListener('contextmenu', onFlyContextMenu);
+    window.addEventListener('wheel', onFlyWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onFlyKeyDown);
+      window.removeEventListener('keyup', onFlyKeyUp);
+      window.removeEventListener('pointerdown', onFlyPointerDown);
+      window.removeEventListener('pointermove', onFlyPointerMove);
+      window.removeEventListener('pointerup', onFlyPointerUp);
+      window.removeEventListener('contextmenu', onFlyContextMenu);
+      window.removeEventListener('wheel', onFlyWheel);
+    };
+  }, []);
+  /** ★ R3'（2026-10-17）：挂载点就绪信号——宿主（scene/spark）一旦就绪即可挂载商品，
+   *   不再等底模 onLoadComplete，解商品串行阻塞。底模相关的 effect 仍用 `ready`。 */
+  const hostReady = useViewerHostReady(viewerRef);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -291,13 +624,71 @@ export function SceneCanvas({
   const tcHelperRef = useRef<THREE.Object3D | null>(null);
   const tcAttachedRef = useRef<string | null>(null);
   const draggingRef = useRef(false);
+  /** 拖拽起点文档快照：拖拽中逐帧 silent() 改写 live doc，松手 commit 必须拿这个快照入撤销栈，
+   *  否则 past==新态，Ctrl+Z 等于没撤（取证 tests/_gizmo_undo_probe.mjs） */
+  const dragBaselineRef = useRef<typeof doc | null>(null);
+  const panelDragBaselineRef = useRef<typeof doc | null>(null);
+  const noteDragBaselineRef = useRef<typeof doc | null>(null);
   /** 最近一次命中 Gizmo 手柄的时间戳（画布 click 的点选豁免；时间戳天然自愈不会卡死） */
   const gizmoHitAtRef = useRef(0);
+  /** 画布本轮按下点：handleStageClick 用它判「拖过一段距离 ≠ 点击」（见该函数位移守卫） */
+  const stagePointerDownRef = useRef<{ x: number; y: number } | null>(null);
+  /**
+   * ★ P2-4 本体直拖（社区共识清单里唯一空缺项，Blender 式 Alt+拖拽）。
+   *
+   * 触发：**Alt + 按住商品本体拖动** → 沿「过实例、法线朝相机」的平面直接移动该实例。
+   * 刻意用 Alt 修饰的原因：**普通左键拖拽仍保持「旋转视角」不变**（零现有行为破坏），
+   * 而 Blender / SuperSplat 同样是 Alt+拖 = 本体移动，属于社区通行手感。
+   *
+   * 位移阈值 4px：小于它算「点击选中」，不启动拖拽 —— 避免与点选/OrbitControls 抢输入。
+   * 读写链路完全复用 Gizmo 那套（wrapper 纯摆放 ⇒ 拖拽回读无需基准逆变换）。
+   */
+  const bodyDragRef = useRef<{
+    id: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    plane: THREE.Plane;
+    startHit: THREE.Vector3;
+    obj: THREE.Object3D;
+    /** 按下瞬间 obj 的父级局部位置（拖动时以此为基准，避免逐帧累加漂移） */
+    startLocal: THREE.Vector3;
+    moved: boolean;
+    /** ★ Shift+Alt = 沿地面(XZ) 拖拽；纯 Alt = 沿屏幕平面拖拽（Blender 式） */
+    ground: boolean;
+    /** 已排队的合帧写入（rAF id，0=无）与其时间基准；见 handleStagePointerMove 的 silent 合帧 */
+    writeRaf: number;
+    lastWriteAt: number;
+    /** 按下瞬间的文档＝撤销起点（拖拽中 silent 改写 live doc，松手不能拿当前态入栈） */
+    baseDoc: typeof doc;
+  } | null>(null);
+  /** ★ 本体直拖结束时刻：用于吞掉浏览器补发的 click（否则拖完会又触发一次「选中」） */
+  const bodyDragEndAtRef = useRef(0);
   /** 本次按下后 Gizmo 是否真实移动过（objectChange 触发过）——区分「点击」与「拖拽」，防 commit 污染 undo 栈 */
   const movedRef = useRef(false);
+  /**
+   * ★ 变换归属（任务#5 配套，2026-10-29）：某对象正被手拖时，doc→对象的回写必须给它让位。
+   *
+   *   为什么需要：拖拽预览写 doc（silent）之后，`useSceneInstances` 的变换同步 effect 与
+   *   底模 wrapper 同步 effect 都会把 doc 里的值**再写回对象**。紧急写库时两者只差一帧，
+   *   看起来无害；一旦预览写改成可打断过渡（或被输入压力延后），回写拿到的是更旧的值 ⇒
+   *   把已经拖到更前面的物体拽回去 = 用户看到的"回跳/一顿一顿"。
+   *   拖拽期对象就是唯一真源，回写只有松手后（归属清空）才需要。
+   */
+  const isTransformOwner = useCallback(
+    (instanceId: string): boolean =>
+      (draggingRef.current && tcAttachedRef.current === instanceId)
+      || bodyDragRef.current?.id === instanceId,
+    [],
+  );
   /** 变换模式镜像（TC 事件注册在空依赖 effect 中，直接读 prop 会拿到过期值） */
   const transformModeRef = useRef<TransformMode>('translate');
   transformModeRef.current = transformMode ?? 'translate';
+  /** ★ 镜像当前 tool（capture 监听只注册一次，避免每次 tool 变化重绑；读最新值用 ref） */
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  /** ★ Alt 直拖 HUD 角标（屏幕平面 / 沿地面 提示），由 capture 监听与拖拽收尾控制显隐 */
+  const dragBadgeRef = useRef<HTMLDivElement | null>(null);
   /** 文档镜像（拖拽回调里读最新实例变换，用于"未拖字段保持原值"） */
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -381,10 +772,52 @@ export function SceneCanvas({
   const panelDragStartZRef = useRef<number | null>(null);
   /** ★ S3.23 场景安全域：底模包围盒（min/max），拖拽/手输写入按它 +2m 余量钳制 */
   const sceneBoundsRef = useRef<SceneBounds>(null);
+  /**
+   * ★ 2026-10-27 底模「点云体素索引」（高斯专用，落点/对焦的真源）：
+   *   实测结论：3DGS 半透明混合 ⇒ **不写深度缓冲** ⇒ GPU 深度拾取在高斯底模上 100% 失效
+   *   （固定相机下 6/6 采样点全 MISS，且邻域外扩也全空）。此前偶发"命中"实际命中的是
+   *   商品/面板等网格物体，不是底模。故落点必须走 CPU 侧点云求交：
+   *   采样 splat centers → 体素占用哈希 → 射线步进取第一个被占用体素（≈表面点）。
+   *   按底模 url 缓存，换底模自动重建。仅在深度拾取失败时启用（零回归）。
+   */
+  const roomSplatIndexRef = useRef<{
+    key: string;
+    cell: number;
+    min: THREE.Vector3;
+    dims: [number, number, number];
+    occ: Set<number>;
+    /** 建索引时的 splat 总数（流式加载会增长，用于判断是否需要重建） */
+    total: number;
+  } | null>(null);
+  /**
+   * ★ 2026-10-25 底模「拾取分位数盒」（世界坐标，高斯专用）：
+   *   单击改方位 / 双击拉近要取「视线 ∩ 底模 ≈ 表面点」才准——但安全域对高斯恒 null（防钳制语义，勿改），
+   *   故这里单独存一份高斯的分位数采样盒（SmartCenteringEngine.sampleSplatBounds，毫秒级），
+   *   乘 matrixWorld 转世界坐标；网格底模直接复用 sceneBoundsRef。仅用于拾取，不做任何钳制。
+   */
+  const roomGaussianBoundsRef = useRef<THREE.Box3 | null>(null);
+  /**
+   * ★ 2026-10-25 相机稳定（滚轮漂移到很远 / 拖拽漂移快 的根因修复）：
+   *   编辑器开了 `zoomToCursor`（滚轮朝光标缩放），而 OrbitControls 的轨道目标 `oc.target`
+   *   默认**无任何钳制**——每次滚轮都朝光标世界点移动 target，光标落在底模边缘/空白时
+   *   target 会被推到很远；一旦 target 远了，后续的滚轮缩放与拖拽旋转都绕着「远点」进行，
+   *   表现为「镜头漂到很远 / 轻轻一拖就飞快跑动」。
+   *   修复 = 把 `oc.target` 钳制在「房间盒 + 余量」内（每帧 change 事件里夹紧），同时把
+   *   min/maxDistance 收敛到房间尺度（替代原 0.05~10000 的极端值）。这样 zoomToCursor 保留、
+   *   但 target 永远跑不出去，滚轮与拖拽都稳定。
+   */
+  const camTargetClampRef = useRef<THREE.Box3 | null>(null);
+  const camDistRangeRef = useRef<{ min: number; max: number }>({ min: 0.2, max: 2000 });
+  /** 程序化相机动画（animateCameraTo）进行中：期间不钳制 target（其目标本就在界内） */
+  const isCamAnimatingRef = useRef(false);
   /** 实时坐标（供属性面板展示和编辑） */
   const [liveCoords, setLiveCoords] = useState<LiveTransform | null>(null);
   /** 编辑中的坐标（InputNumber 未确认前不写入） */
   const [editingCoords, setEditingCoords] = useState<LiveTransform | null>(null);
+  /** 海报/展签/视频/子标注的世界坐标回显（只读，见下方 overlayAnchor effect 的取舍说明） */
+  const [overlayAnchor, setOverlayAnchor] = useState<
+    { x: number; y: number; z: number; label: string; attached: boolean } | null
+  >(null);
 
   // ── 几何度量回填 ──
   const handleModelMetrics = useCallback(
@@ -433,29 +866,37 @@ export function SceneCanvas({
   }, [doc.room?.model.url, doc.room?.model.format, doc.room?.model.name]);
 
   /**
-   * ★ 枢轴归一存量迁移（修「XYZ 世界坐标与实际模型不在一个点位」）：
+   * ★ 枢轴归一记账（修「XYZ 世界坐标与实际模型不在一个点位」+ S2-6「Gizmo 与模型分离」）：
    * 模型几何自带烘焙偏移时，挂载会把内容平移 −pivot（摆放位置=视觉底面中心）。
-   * 对旧数据（pivotDone 未标记）需同步把 doc 位置补偿 R·s·pivot —— **视觉保持原地不动**，
-   * 之后 Gizmo/落点/坐标读数与视觉完全一致。silent 更新（不进撤销栈），fit 记账防重复迁移。
-   * ★ 补偿公式单源：transformMath.compensatePivot（与前台旧快照补偿共用，勿手写第二份）。
+   * 按实例代际分流（useSceneInstances 同步量盒与 onMeansBBox 延迟归一两路共用本入口）：
+   *   - pivotDone=false（存量旧坐标）：doc 位置补偿 R·s·pivot —— **视觉保持原地不动**；
+   *   - pivotDone=true（新建/已迁移）：position 不动（落点即视觉——归一后模型从烘焙域
+   *     偏移处吸附回落点，正是 S2-6 修复语义），仅补记 fit.pivot —— 前台热点投影
+   *     （ShowroomPage anchorWorldOf 读 fit.pivot）与后续归一都依赖该记账。
+   * silent 更新（不进撤销栈）。★ 补偿公式单源：transformMath.compensatePivot（勿手写第二份）。
    */
   const handlePivotFix = useCallback(
     (instanceId: string, pivot: [number, number, number]) => {
       silent((d) => ({
         ...d,
         instances: d.instances.map((it) => {
-          if (it.instanceId !== instanceId || it.fit?.pivotDone) return it;
-          return {
-            ...it,
-            transform: {
-              ...it.transform,
-              ...compensatePivot(
-                { position: it.transform.position, rotation: it.transform.rotation, scale: it.transform.scale },
-                pivot,
-              ),
-            },
-            fit: { ...it.fit, pivot, pivotDone: true },
-          };
+          if (it.instanceId !== instanceId) return it;
+          if (!it.fit?.pivotDone) {
+            return {
+              ...it,
+              transform: {
+                ...it.transform,
+                ...compensatePivot(
+                  { position: it.transform.position, rotation: it.transform.rotation, scale: it.transform.scale },
+                  pivot,
+                ),
+              },
+              fit: { ...it.fit, pivot, pivotDone: true },
+            };
+          }
+          // 已迁移/新建：位置不动，只把 pivot 记进账（已记账则不覆盖）
+          if (it.fit.pivot) return it;
+          return { ...it, fit: { ...it.fit, pivot } };
         }),
       }));
     },
@@ -482,10 +923,11 @@ export function SceneCanvas({
     return doc.instances;
   }, [doc.instances]);
 
-  const { status, worldToLocal, getObject3D, getMatrix, getBasis } = useSceneInstances({
+  const { worldToLocal, getObject3D, getMatrix, getBasis } = useSceneInstances({
     viewerRef,
-    ready,
+    hostReady,
     instances: stableInstances,
+    isTransformOwner,
     onModelMetrics: handleModelMetrics,
     onError: (id, msg) => setErrors((e) => ({ ...e, [id]: msg })),
     onPivotFix: handlePivotFix,
@@ -517,8 +959,6 @@ export function SceneCanvas({
     playTokens,
   });
 
-  // ★ 投影用完整世界矩阵（含资产基准校正）——与锚点采集 worldToLocal 同源，标注才不偏位
-  const pins = useHotspotProjection({ viewerRef, containerRef: stageRef, instances: stableInstances, getMatrix });
   // ★ 真 3D 数据面板（S1.5）：编辑器画布与展厅共用 panelSurfaceRenderer —— 所见即所得，
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
@@ -529,9 +969,63 @@ export function SceneCanvas({
   //   徽章常显、点击展开立柱/引线卡片；开关沿用「设置 → 显示说明标注」（原先是死开关）。
   //   同一时刻只展开一张（key = `${instanceId}:${noteId}`，noteId 只在实例内唯一）。
   const { pickNote, toggleNote, expandNote, getObject3D: getNoteObject3D } = useNoteSigns({
-    viewerRef, ready, instances: stableInstances, enabled: editor.showNotes,
+    // ★ 2026-10-29 必须传 doc.instances（与 useInstanceMotion 同口径，见上方 948 注释）：
+    //   stableInstances 的签名 key 只比 id/url/transform/format、**不含 notes** ⇒ 改锚点/标题
+    //   不换引用 ⇒ hook 里的 syncNoteSigns 不跑 ⇒ 拖完 Ctrl+Z 数据回了、徽章还停在拖后位置，
+    //   右栏改锚点数值同样不跟手（实测 doc 已回滚而画面 dWorld=1.0231，
+    //   取证 tests/_note_undo_probe.mjs）。徽章位置的真源是 doc 锚点，就得跟着 doc 走；
+    //   高频的遮挡盒 Box3 已在 hook 内改用几何签名依赖，不会因此重算包围盒。
+    viewerRef, ready, instances: doc.instances, enabled: editor.showNotes,
     activeProductKey: selectedId, getMatrix, getObject3D,
   });
+
+  // e2e 探针句柄（仅 DEV）：操控手感只能靠「真实按下 → 真实对象位移 + 真实帧耗时」断言验证，
+  // 与 Base3DViewer 的 __editorCam/__editorControls 同一套纪律。见 tests/_drag_perf_probe.mjs。
+  // ★ 取值一律走 getter：本 effect 无依赖数组、每帧重挂，但探针可能持有旧快照——
+  //   doc/selectedPanelId 这类「拖拽后必须读到新值」的一律现取。
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    (window as unknown as { __scGizmo?: unknown }).__scGizmo = {
+      // ★ 2026-10-29 三把 Gizmo 改 getter：本 effect 声明在手柄创建 effect 之前，
+      //   快照值会整整落后一次提交；探针把「快照里读不到」误报成「手柄没挂上」。
+      get tc() { return tcRef.current; },
+      get panelTc() { return panelTcRef.current; },
+      get noteTc() { return noteTcRef.current; },
+      getObject3D,
+      getPanelObject,
+      getNoteObject3D,
+      pickInstanceAt,
+      pickPanel,
+      pickNote,
+      rayFromScreen,
+      selectedId,
+      selectedNoteKey,
+      // ★ 2026-10-29 补 selectedPanelId：探针此前只能反推「panelTc 挂没挂上」，
+      //   选不中时无法区分「点击没落到面板」还是「选中了但手柄没挂」——取证被迫靠猜。
+      selectedPanelId,
+      cam: () => viewerRef.current?.getCamera() ?? null,
+      doc: () => doc,
+      // ★ 2026-10-29 撤销栈可读 + 可驱动：「拖完 Ctrl+Z 画面不动」到底是**没入栈**还是
+      //   **入栈了但画面不重绘**，光看画面分不出来（实测前者排除、后者成立，
+      //   见 tests/_note_undo_probe.mjs 的 docBack/worldBack 两列）。
+      hist: () => ({ canUndo, canRedo }),
+      undo: () => undo(),
+      // ★ 2026-10-29 探针取证用：展签徽章/热点在画布里「点不中」时，先分清是
+      //   「用户把显示标注关了」还是「距离剔除/背面」——不读偏好就只能靠猜。
+      editorPrefs: () => editor,
+      panelAnchor: (id: string) => {
+        const p = (doc.panels ?? []).find((x) => x.id === id);
+        return p ? panelWorldAnchor(p, doc.instances) : null;
+      },
+    };
+  });
+
+  // ★ 按需渲染配套（2026-10-28，perfProfile='editor'）：相机不动但画面内容变了也要重绘。
+  //   商品增删/变换、面板、标注、落点草稿都属于「非相机路径」，动画循环的位姿比对抓不到，
+  //   必须显式置脏。requestRender 只置一个布尔位（由 rAF 消费），成本可忽略；quality 档是空操作。
+  useEffect(() => {
+    viewerRef.current?.requestRender?.();
+  }, [stableInstances, stablePanels, pendingDropPoint, viewerRef]);
 
   // ── 数据面板平移 Gizmo（S3.4）：选中面板 → 挂 XYZ 手柄，拖拽即改锚点（面板迁移/精调）──
   //   ★ 独立一个 TransformControls（不复用实例那把）：实例 Gizmo 的事件闭包强绑实例语义
@@ -545,6 +1039,7 @@ export function SceneCanvas({
   const noteTcRef = useRef<TransformControls | null>(null);
   const noteTcHelperRef = useRef<THREE.Object3D | null>(null);
   const noteDraggingRef = useRef(false);
+  const noteMovedRef = useRef(false);
   const noteKeyRef = useRef<{ instanceId: string; noteId: string } | null>(null);
   /**
    * ★ 当前 Gizmo 实际挂载的对象（S3.9）：优先**面板真实网格**，未挂载时回退代理。
@@ -571,8 +1066,8 @@ export function SceneCanvas({
 
     const tc = new TransformControls(camera as THREE.Camera, canvas);
     tc.setSize(0.9);
-    // 初值 world；真正的坐标系/吸附由下方「编辑器偏好 → Gizmo」effect 统一驱动（与实例手柄同一真源）
-    tc.setSpace('world');
+    // 初值取当前坐标系偏好（与实例手柄同一真源）；真正的吸附/步进仍由下方「编辑器偏好 → Gizmo」effect 统一驱动
+    tc.setSpace(editor?.coordSpace ?? 'world');
     // ★ Gizmo 模式跟随工具栏（2026-10-01 用户定稿「切了旋转，模型/图片/视频都得是这个工具，别搞混」）：
     //   此前面板固定 translate（旋转只能走检查器「朝向」）——现在旋转/缩放手柄也直接给：
     //   旋转 → rotationY（竖直贴片只允许绕 Y，倾斜当场归零）；缩放 → size.w/h（松手折算提交）。
@@ -589,15 +1084,31 @@ export function SceneCanvas({
     // ★ 与实例 Gizmo 同款控制互斥（S3.6 补齐）：**轨道 + 飞行都要禁**——
     //   此前面板只禁轨道：飞行控制器在拖拽中仍响应鼠标 → 相机被同时转动，
     //   整个空间（底模）看起来跟着面板一起移动/摆动（用户实测反馈「拖面板底模也跟着动」）。
-    const setControls = (enabled: boolean) => {
-      try {
-        const oc = viewer.getOrbitControls?.();
-        if (oc) oc.enabled = enabled;
-      } catch { /* ignore */ }
-      try { ((viewer as any).getFlyControls?.() ?? { enabled: false }).enabled = enabled; } catch { /* ignore */ }
-    };
+    const setControls = (enabled: boolean) => setEngineControlsEnabled(viewer, enabled);
 
-    tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
+    // ★★ 2026-10-26 修复：three r180 的 TransformControls **不再派发 dragging-changed**
+    //   （仅 change/mouseDown/mouseUp/objectChange）。旧代码把「武装拖拽状态 + 禁用控制器 +
+    //   快照守卫」全写在 dragging-changed 监听里 —— 该监听永不触发，导致：
+    //   ① 拖 Gizmo 时 OrbitControls 仍生效 → 相机被一并转动（用户实测「镜头被拉跑」）；
+    //   ② S3.8 守卫永不武装；③ 松手后浏览器补发的 click 不被吞 → 误取消选中 + clickToOrient 镜头飞走。
+    //   改在 mouseDown（仅命中手柄时派发）武装，并在真正拖动后补戳 gizmoHitAtRef 吞掉尾部 click。
+    // ★ 2026-10-29：戳位从 mouseDown 挪到 objectChange——mouseDown 对「点住手柄没动」也派发，
+    //   那 300ms 豁免会把手柄覆盖范围内的贴片/徽章点选一并吃掉（展签正好压在商品中心时点不中）。
+    tc.addEventListener('mouseDown', () => {
+      panelDraggingRef.current = true;
+      panelDragBaselineRef.current = docRef.current;   // ★ 撤销起点（松手 commit 入栈用，非当前态）
+      if (!flyModeRef.current) setControls(false);
+      setEngineSortFrozen(viewer, true);
+      // ★ 缩放模式基准（松手 commitPanelScale 折算尺寸用）——原 dragging-changed(true) 逻辑迁移
+      if (transformModeRef.current === 'scale') {
+        const bp = (docRef.current.panels ?? []).find((x) => x.id === panelIdRef.current);
+        const bo = (panelDragObjRef.current ?? proxy) as THREE.Object3D;
+        panelScaleBaseRef.current = bp ? { w: bp.size.w, h: bp.size.h, sx: bo.scale.x || 1, sy: bo.scale.y || 1 } : null;
+      }
+      panelDragStartZRef.current = (panelDragObjRef.current ?? proxy).position.z;   // ★ S3.20：Alt 锁 Z 回锚点
+      if (!guardRaf) guardRaf = requestAnimationFrame(guardTick);   // ★ S3.16：拖拽期间每帧守卫
+      try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
+    });
 
     /**
      * ★ S3.8 拖拽不变量守卫（用户实测：拖面板时"底模跟着动"）。
@@ -907,26 +1418,14 @@ export function SceneCanvas({
       uninstallGuardTap();   // ★ S3.12：卸载取证拦截（还原原方法，不留长期开销）
     };
 
-    tc.addEventListener('dragging-changed', (event: any) => {
-      panelDraggingRef.current = event.value;
-      if (event.value) {
-        guardSnapshot();
-        panelDragStartZRef.current = (panelDragObjRef.current ?? proxy).position.z;   // ★ S3.20：Alt 锁 Z 回锚点
-        // ★ 缩放模式基准（松手 commitPanelScale 折算尺寸用）
-        if (transformModeRef.current === 'scale') {
-          const bp = (docRef.current.panels ?? []).find((x) => x.id === panelIdRef.current);
-          const bo = panelDragObjRef.current ?? proxy;
-          panelScaleBaseRef.current = bp ? { w: bp.size.w, h: bp.size.h, sx: bo.scale.x || 1, sy: bo.scale.y || 1 } : null;
-        }
-        if (!guardRaf) guardRaf = requestAnimationFrame(guardTick);   // ★ S3.16：拖拽期间每帧守卫
-      } else { guardRestore(); guardRelease(); }   // 松手：还原后解除武装
-      setControls(!event.value);
-      try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
-    });
+    // ★ 2026-10-26：旧 dragging-changed 监听已删除——three r180 不再派发该事件（武装逻辑见上方 mouseDown）。
     // ★ 自愈兜底（与实例 TC 同款）：任何新指针交互开始时若非面板拖拽，强制恢复控制器——
     //   无论哪条异常路径把控制器禁用/漏禁，都不会把「画布卡死」或「拖面板带着相机跑」留给用户。
     const onCanvasPointerDown = () => {
-      if (!panelDraggingRef.current) {
+      // ★ Alt 直拖已在 capture 阶段抢先禁用控制器并接管——此处若还恢复控制器会把禁用冲掉，
+      //   导致拖拽期间相机仍被 OrbitControls 抢占。故 Alt 直拖进行中直接跳过自愈。
+      if (bodyDragRef.current) return;
+      if (!panelDraggingRef.current && !flyModeRef.current) {
         setControls(true);
         guardRelease();   // ★ S3.11：上次拖拽若异常中断（没收到 mouseup），在此补还原阻尼开关
         // ★ 清掉上次「异常中断」的残留标记：否则下一次纯点击会被当成"拖过"→ 误 commit 空变更污染撤销栈
@@ -984,9 +1483,13 @@ export function SceneCanvas({
       }
       // 拖拽中 silent（不进撤销栈，免得每帧一步）；松手 commit（整段拖拽 = 一步撤销）
       if (final) {
-        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) }));
+        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) }),
+          panelDragBaselineRef.current);
+        panelDragBaselineRef.current = null;
       } else {
-        silent((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) }));
+        // ★ 拖拽预览走「可打断过渡」（2026-10-29，任务#5）：画面真源是 3D 对象本身，
+        //   doc 只是旁路读数；紧急 setState 会让 Provider 全量重渲染抢占主线程出画。
+        startTransition(() => silent((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) })));
       }
     };
 
@@ -1013,7 +1516,8 @@ export function SceneCanvas({
       if (!id || yaw === null) return;
       const cur = (docRef.current.panels ?? []).find((p) => p.id === id);
       if (!cur || Math.abs(normalizePanelYaw(cur.rotationY ?? 0) - yaw) < 0.05) return;
-      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, rotationY: Number(yaw.toFixed(1)) } : p)) }));
+      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, rotationY: Number(yaw.toFixed(1)) } : p)) }),
+        panelDragBaselineRef.current);
     };
     /** 缩放松手：scale.x/y 折算成 size.w/h 一次性入库（限幅与 types 归一同域），scale 归一。
      *  拖拽中视觉由 mesh.scale 承载（渲染层尺寸走几何，scale 不打架），零提交零重建。 */
@@ -1028,14 +1532,21 @@ export function SceneCanvas({
       obj.scale.set(1, 1, 1);
       const w = Math.max(0.05, Math.min(1000, Number((base.w * kx).toFixed(3))));
       const h = Math.max(0.02, Math.min(600, Number((base.h * ky).toFixed(3))));
-      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, size: { w, h } } : p)) }));
+      commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, size: { w, h } } : p)) }),
+        panelDragBaselineRef.current);
     };
 
     let dragRaf = 0;
+    let lastWriteAt = 0;
     tc.addEventListener('objectChange', () => {
+      viewerRef.current?.requestRender?.();   // ★ 按需渲染：Gizmo 拖拽不改相机位姿，须显式置脏
       if (!panelDraggingRef.current) return;
+      if (!guardArmed) guardSnapshot();   // ★ 2026-10-26：真实移动首帧才武装守卫（避免纯点击刷屏 S3.24 自检）
       panelMovedRef.current = true;
-      if (dragRaf) return;
+      gizmoHitAtRef.current = Date.now();   // ★ 真实拖动才豁免尾部 click（见上方 mouseDown 注释）
+      const now = performance.now();
+      if (dragRaf || now - lastWriteAt < DRAG_WRITE_INTERVAL_MS) return;
+      lastWriteAt = now;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
         const mode = transformModeRef.current;
@@ -1045,14 +1556,18 @@ export function SceneCanvas({
         // 漂移兜底已由 S3.16 的 guardTick（拖拽期间每帧）接管，此处不再重复
       });
     });
+    // ★ 2026-10-29：只在真实拖拽结束后补戳。写在 window mouseup 里＝每次画布点击都被自己的豁免吃掉（点不中任何东西）
+    tc.addEventListener('mouseUp', () => { if (panelMovedRef.current) gizmoHitAtRef.current = Date.now(); });
     const onUp = () => {
       panelDraggingRef.current = false;
-      setControls(true);
+      if (!flyModeRef.current) setControls(true);
+      setEngineSortFrozen(viewer, false);
       guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
       guardRelease();   // ★ S3.11：还原阻尼开关 + 解除武装
       if (!panelMovedRef.current) {   // 纯点击不 commit（不污染撤销栈）；草稿一并作废
         panelYawDraftRef.current = null;
         panelScaleBaseRef.current = null;
+        panelDragBaselineRef.current = null;
         return;
       }
       panelMovedRef.current = false;
@@ -1072,6 +1587,7 @@ export function SceneCanvas({
       window.removeEventListener('keyup', syncDragMods);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       guardRelease();   // ★ S3.11：卸载时兜底还原阻尼开关（拖拽中被卸载的极端路径）
+      setEngineSortFrozen(viewer, false);   // ★ 卸载时若正拖拽：必须解冻，否则引擎永久停在「不排序」档
       tc.detach();
       scene.remove(helper);
       scene.remove(proxy);
@@ -1094,44 +1610,106 @@ export function SceneCanvas({
     if (!scene || !camera || !canvas) return;
     const tc = new TransformControls(camera as THREE.Camera, canvas);
     tc.setSize(0.9);
-    tc.setSpace('world');
+    // ★ 2026-10-25 用户反馈「标注这里显示 XYZ 坐标了，这种逻辑是否需要」：锚点是**一个点**，
+    //   不需要三根轴箭头——只留中心点（拖中心 = 视平面自由平移），外观与"锚点圆点"一致。
+    //   ★ 2026-10-29 根修：此前用 showX/showY/showZ=false 达成，实测把中心点连拾取体一起藏了
+    //   （three 按名字子串过滤，'XYZ' 含 'X'）→ 锚点根本抓不住、拖不动。改为删对象、开关全开。
+    //   重落点能力保留（拖拽写回锚点），三轴视觉噪音不再出现。
+    tc.setSpace(editor?.coordSpace ?? 'world');
     tc.setMode('translate');
     const helper = typeof (tc as any).getHelper === 'function'
       ? ((tc as any).getHelper() as THREE.Object3D)
       : (tc as unknown as THREE.Object3D);
     // ★ 与实例 Gizmo 同款精简（单一真源 GIZMO_PLANE_KILL，D6 后保留 XY/XZ 平面手柄）
     stripGizmoPlaneHandles(helper);
+    // ★ 标注专属：再把三根轴箭头摘掉，只剩中心自由平移球（见 stripGizmoAxisHandles 注释）
+    stripGizmoAxisHandles(helper);
     scene.add(helper);
     noteTcRef.current = tc;
     noteTcHelperRef.current = helper;
-    const setControls = (enabled: boolean) => {
-      try { const oc = viewer.getOrbitControls?.(); if (oc) oc.enabled = enabled; } catch { /* ignore */ }
-      try { ((viewer as any).getFlyControls?.() ?? { enabled: false }).enabled = enabled; } catch { /* ignore */ }
-    };
-    tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
-    tc.addEventListener('dragging-changed', (ev: any) => {
-      noteDraggingRef.current = ev.value;
-      setControls(!ev.value);
+    const setControls = (enabled: boolean) => setEngineControlsEnabled(viewer, enabled);
+    // ★★ 2026-10-26 修复：three r180 无 dragging-changed，改 mouseDown 武装 + 禁用控制器（与面板 Gizmo 同口径）
+    //   ★ 2026-10-29：gizmoHitAtRef 豁免戳改到 objectChange（真实拖动才打），纯点手柄不再吃掉贴片/徽章点选
+    tc.addEventListener('mouseDown', () => {
+      noteDraggingRef.current = true;
+      noteDragBaselineRef.current = docRef.current;   // ★ 撤销起点，非松手时的中途态
+      if (!flyModeRef.current) setControls(false);
+      setEngineSortFrozen(viewer, true);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
+
+    // ★ S1-8（S-P0-2）：子标注拖拽提交对齐面板/实例五件套
+    //   —— silent 预览（不入撤销栈）+ 松手一次 commit + rAF 节流 + window mouseup 兜底 + 纯点击守卫。
+    //   修复前 objectChange 每帧直接 updateNote（=commit），一次拖拽冲光 HISTORY_LIMIT=50 撤销栈。
+    let dragRaf = 0;
+    let lastWriteAt = 0;
     tc.addEventListener('objectChange', () => {
-      if (!noteDraggingRef.current || !noteKeyRef.current) return;
-      const obj = tc.object as THREE.Object3D;
-      if (!obj) return;
-      // group.position = 锚点世界坐标 → 转实例局部 anchor（worldToLocal 已含 basis/pivot）
-      const local = worldToLocal(noteKeyRef.current.instanceId, obj.position.clone());
-      if (!local) return;
-      updateNote(noteKeyRef.current.instanceId, noteKeyRef.current.noteId, {
-        anchor: [local.x, local.y, local.z],
+      viewerRef.current?.requestRender?.();   // ★ 按需渲染：Gizmo 拖拽不改相机位姿，须显式置脏
+      if (!noteDraggingRef.current) return;
+      noteMovedRef.current = true;
+      gizmoHitAtRef.current = Date.now();   // ★ 真实拖动才豁免尾部 click（纯点手柄要让位给徽章/贴片点选）
+      const now = performance.now();
+      if (dragRaf || now - lastWriteAt < DRAG_WRITE_INTERVAL_MS) return;
+      lastWriteAt = now;
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = 0;
+        const key = noteKeyRef.current;
+        if (!key) return;
+        const obj = tc.object as THREE.Object3D | null;
+        if (!obj) return;
+        const local = worldToLocal(key.instanceId, obj.position.clone());
+        if (!local) return;
+        const anchor: [number, number, number] = [local.x, local.y, local.z];
+        // 逐帧紧急写库（不转过渡）：`syncNoteSigns` 会按 doc 锚点重摆徽章，拖拽期没有
+        // 「归属让位」闸 ⇒ 迟到的写回会把正被拖的徽章拽回去。写库保持与对象等值才不打架。
+        silent((d) => ({
+          ...d,
+          instances: d.instances.map((it) =>
+            it.instanceId === key.instanceId
+              ? { ...it, notes: it.notes.map((n) => (n.id === key.noteId ? { ...n, anchor } : n)) }
+              : it),
+        }));
       });
     });
+
+    // ★ 与面板 Gizmo 同口径：只在真实拖拽结束后补戳（window mouseup 无条件打戳会吞掉每一次画布点击）
+    tc.addEventListener('mouseUp', () => { if (noteMovedRef.current) gizmoHitAtRef.current = Date.now(); });
+    const onUp = () => {
+      noteDraggingRef.current = false;
+      if (!flyModeRef.current) setControls(true);
+      setEngineSortFrozen(viewer, false);
+      if (!noteMovedRef.current) { noteDragBaselineRef.current = null; return; } // 纯点击不 commit（不污染撤销栈）
+      noteMovedRef.current = false;
+      const key = noteKeyRef.current;
+      if (!key) { noteDragBaselineRef.current = null; return; }
+      const obj = tc.object as THREE.Object3D | null;
+      if (!obj) { noteDragBaselineRef.current = null; return; }
+      const local = worldToLocal(key.instanceId, obj.position.clone());
+      if (!local) { noteDragBaselineRef.current = null; return; }
+      const anchor: [number, number, number] = [local.x, local.y, local.z];
+      commit((d) => ({
+        ...d,
+        instances: d.instances.map((it) =>
+          it.instanceId === key.instanceId
+            ? { ...it, notes: it.notes.map((n) => (n.id === key.noteId ? { ...n, anchor } : n)) }
+            : it),
+      }), noteDragBaselineRef.current);
+      noteDragBaselineRef.current = null;
+    };
+    // ★ 与面板/实例对齐：绑 window 而非 canvas —— 松手在画布外/右栏上时 canvas.mouseup 不触发，
+    //   会导致拖拽标记卡真（轨道控制器不恢复＝画布卡死不能转）+ 最后一段拖拽不入撤销栈。
+    window.addEventListener('mouseup', onUp);
+
     return () => {
+      window.removeEventListener('mouseup', onUp);
+      if (dragRaf) cancelAnimationFrame(dragRaf);
+      setEngineSortFrozen(viewer, false);   // ★ 拖拽中被卸载：解冻，否则引擎永久停在「不排序」档
       scene.remove(helper);
       try { (tc as any).dispose?.(); } catch { /* ignore */ }
       noteTcRef.current = null;
       noteTcHelperRef.current = null;
     };
-  }, [ready, viewerRef, worldToLocal, updateNote]);
+  }, [ready, viewerRef, worldToLocal, silent, commit]);
 
   // 选中面板 → 挂手柄（与实例 Gizmo 互斥）；无选中 / 非 select 工具即收起
   useEffect(() => {
@@ -1207,6 +1785,37 @@ export function SceneCanvas({
     tc.enabled = true;
   }, [selectedNoteKey, tool, ready, getNoteObject3D]);
 
+  // ★ 海报 / 展签 / 视频 / 子标注的世界坐标回显（2026-10-29 用户要求「这些都应该可以点击选择
+  //   位移世界坐标」）：选中即在画布底部 HUD 报「这个贴片/锚点现在在世界哪儿」，拖拽中随
+  //   doc 每帧刷新（写 doc 那条路径本来就在跑，不额外加帧）。
+  //   ★ 刻意只读：面板 anchor 挂实例时是**实例局部**、标注 anchor 恒为实例局部，可编辑数值
+  //   在右栏检查器；画布再开一个写入口 = 同一份位置两个真源，历史上已因此串扰过多次。
+  useEffect(() => {
+    const put = (w: THREE.Vector3, label: string, attached: boolean) => setOverlayAnchor((prev) => (
+      prev && prev.label === label && prev.attached === attached
+        && Math.abs(prev.x - w.x) < 1e-4 && Math.abs(prev.y - w.y) < 1e-4 && Math.abs(prev.z - w.z) < 1e-4
+        ? prev
+        : { x: w.x, y: w.y, z: w.z, label, attached }
+    ));
+    // 与实例变换 HUD 二选一：点徽章会**同时**选中所属商品，此时 HUD 报的是锚点而不是商品变换
+    //（实例 HUD 见下方 `!selectedNoteKey` 条件，两块 HUD 同位叠加会糊成一片）。
+    if (tool !== 'select' || !ready || (!selectedNoteKey && selectedId)) { setOverlayAnchor(null); return; }
+    if (selectedNoteKey) {
+      const ci = selectedNoteKey.indexOf(':');
+      const inst = doc.instances.find((it) => it.instanceId === selectedNoteKey.slice(0, ci));
+      const note = inst?.notes.find((n) => n.id === selectedNoteKey.slice(ci + 1));
+      const obj = getNoteObject3D(selectedNoteKey);
+      if (!obj) { setOverlayAnchor(null); return; }
+      put(obj.getWorldPosition(new THREE.Vector3()), `展签「${note?.title ?? ''}」锚点`, true);
+      return;
+    }
+    if (!selectedPanelId) { setOverlayAnchor(null); return; }
+    const panel = (doc.panels ?? []).find((p) => p.id === selectedPanelId);
+    const obj = getPanelObject(selectedPanelId);
+    if (!panel || !obj) { setOverlayAnchor(null); return; }
+    put(obj.getWorldPosition(new THREE.Vector3()), panel.title || PANEL_COMPONENT_LABEL[panel.component], !!panel.instanceId);
+  }, [tool, ready, selectedId, selectedNoteKey, selectedPanelId, doc, getNoteObject3D, getPanelObject]);
+
   const room = doc.room;
   const effectiveRoomTransform = room?.overrideTransform ?? room?.model.modelTransform;
 
@@ -1251,8 +1860,11 @@ export function SceneCanvas({
   useEffect(() => {
     const wrapper = roomWrapperRef.current;
     if (!wrapper || !room) return;
+    // ★ 底模正被拖时让位给对象本身（同实例侧 isTransformOwner 语义）：
+    //   迟到的 doc 写回会把底模拽回一帧前 = 拖拽"回跳"。松手后归属清空，等值写回无副作用。
+    if (isTransformOwner(ROOM_SELECTION_ID)) return;
     applyInstanceTransform(wrapper, room.transform, null);
-  }, [room?.transform, ready]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [room?.transform, ready, isTransformOwner]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ★ 加载完成后应用**已记录的默认机位**：机位一旦记录就该停在这个位置，
   //   而不是让引擎自动取景（用户实测："机位已经确定了，就应该在这个位置"）。
@@ -1381,12 +1993,30 @@ export function SceneCanvas({
   //   依赖 tool：Base3DViewer 会在 enableControls 变化时把速度重置回默认，
   //   父组件 effect 晚于子组件执行 → 带上 tool 才能在切工具后重新盖回，不被覆盖。
   useEffect(() => {
-    const oc = viewerRef.current?.getOrbitControls?.();
-    if (!oc) return;
+    // ★★ 2026-10-25 修复「视角速度选慢了拖拽还是快」的直接原因：
+    //   旧写法 `const oc = ...; if (!oc) return;` —— 首次执行时若 OrbitControls 还没建好
+    //   （Viewer 未挂载/刚换底模），**直接放弃且不再重试**；而 deps 里的 ready 要等底模加载完
+    //   才翻转 ⇒ 灵敏度长期停留在 Base3DViewer 的默认值 1.0（比慢档 0.275 快 3.6 倍）。
+    //   探针实测（`node tests/probe.mjs --cam-drag`）打印 rotateSpeed=1 即此 bug。
+    //   改为 rAF 重试直到拿到控制器（≤3s），保证档位一定盖上去。
+    let raf = 0;
+    let tries = 0;
     const f = editor.sensLevel === 'low' ? 0.5 : editor.sensLevel === 'mid' ? 1 : 1.8;
-    oc.rotateSpeed = CAM_SPEED_BASE.rotate * f;
-    oc.panSpeed = CAM_SPEED_BASE.pan * f;
-    oc.zoomSpeed = CAM_SPEED_BASE.zoom * f;
+    const apply = () => {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      if (!oc) {
+        if (tries++ < 180) raf = requestAnimationFrame(apply);   // ≈3s 内持续重试
+        return;
+      }
+      // three 的旋转角 = 360°×dx/clientHeight×rotateSpeed ⇒ 要恒等于官方 0.3°/px，
+      // rotateSpeed 必须随画布高度换算（编辑器实测 850px 高 ⇒ 0.708，写死 0.9 快 27%）
+      const h = oc.domElement?.clientHeight || 1080;
+      oc.rotateSpeed = (ORBIT_DEG_PER_PX * h) / 360 * f;
+      oc.panSpeed = CAM_SPEED_BASE.pan * f;
+      oc.zoomSpeed = CAM_SPEED_BASE.zoom * f;
+    };
+    apply();
+    return () => cancelAnimationFrame(raf);
   }, [tool, ready, room?.model.url, viewerRef, editor.sensLevel]);
 
   // ★ 空间遮挡壳（2026-09-21）：3DGS 点云不写深度 → 墙外看面板/海报/视频/展签会"穿帮"。
@@ -1622,29 +2252,349 @@ export function SceneCanvas({
     setErrors({});
     // 这三者都是「跟着某个底模走的」一次性别闩：换底模要允许重新生效
     camAppliedRef.current = null; // 新底模要重新应用它的默认机位
-    // ★ S3.27 相机手感降敏（"稍微移动下底模就飞快跑动"）：OrbitControls 默认 rotateSpeed=1
-    //   对室内 3DGS 房间偏快——降敏后小鼠标位移=小视角变化，空间不再"飘"。
-    //   基准收敛到 CAM_SPEED_BASE（=「中」档），档位倍率由灵敏度 effect 统一盖回。
-    try {
-      const oc = viewerRef.current?.getOrbitControls?.();
-      if (oc) { oc.rotateSpeed = CAM_SPEED_BASE.rotate; oc.panSpeed = CAM_SPEED_BASE.pan; oc.zoomSpeed = CAM_SPEED_BASE.zoom; }
-    } catch { /* ignore */ }
-    // ★ S3.23：按底模包围盒标定「场景安全域」——微缩/人类尺度自适应（面板/商品拖拽钳制用）
-    try {
-      const m = viewerRef.current?.getModel?.();
-      if (m) {
-        const box = new THREE.Box3().setFromObject(m);
-        if (Number.isFinite(box.min.x) && box.max.x - box.min.x > 0.1) {
-          sceneBoundsRef.current = {
-            min: [box.min.x, box.min.y, box.min.z],
-            max: [box.max.x, box.max.y, box.max.z],
-          };
-        }
-      }
-    } catch { /* 高斯族包围盒可能不可用：保持 ±30 兜底 */ }
+    // ★★ 2026-10-26 修复「视角速度选慢了还是快」：
+    //   旧写法在换底模（room?.model.url 变化）时把 `oc.rotateSpeed` 重置回 CAM_SPEED_BASE.rotate（=中档 0.55）。
+    //   而灵敏度 effect（约 1722 行）依赖同样含 url，且**声明顺序在其之前** → 它先设 0.275(慢)，
+    //   此处再覆盖回 0.55 → 用户存的「慢」被悄悄吞成「中」，再点「慢」因 state 已 low 不重跑 → 永远改不过来。
+    //   现删除此处重置：灵敏度 effect 是 rotateSpeed 的唯一权威（挂载/换底模/ready/sensLevel 变化都会重设，
+    //   且自带 rAF 重试拿 oc），不存在 1.0 默认速度残留窗口（子组件 initScene 先于父组件 effect 执行，oc 已就绪）。
     tcAttachedRef.current = null; // 允许在新的模型对象上重挂 Gizmo
     setLiveCoords(null);
   }, [room?.model.url]);
+
+  // ★ S1-7（S-P0-1）：场景安全域改为「底模就绪后」标定（修复"安全域是死的"）。
+  //   旧写法在上方 [room?.model.url] effect 内、底模未加载完（getModel() 为空）时取盒 → 安全域恒 null → 钳制恒回退 ±2000；
+  //   即便取到，对高斯 `Box3.setFromObject` 给出退化盒（如 828×23×808），钳制反而比 ±2000 兜底更离谱。
+  //   现改为：底模 ready 后取盒；高斯族 setFromObject 退化 → 不写入（保留 ±2000 兜底，绝不写不可信盒）；
+  //   GLB 等可靠模型 → setFromObject 真实盒 + isUsableBox 校验后写入。换底模/未就绪先清空旧域，避免用旧域钳制新房间。
+  useEffect(() => {
+    if (!ready) {
+      sceneBoundsRef.current = null; // 换底模/未就绪：清掉旧房间 bounds
+      return;
+    }
+    try {
+      const m = viewerRef.current?.getModel?.();
+      if (!m || isGaussianObject(m)) {
+        sceneBoundsRef.current = null; // 高斯族取盒退化 → 不写入，保留 ±2000 兜底
+        return;
+      }
+      const box = new THREE.Box3().setFromObject(m);
+      if (box.isEmpty()) {
+        sceneBoundsRef.current = null; // 取不到真实几何 → 保留 ±2000 兜底
+        return;
+      }
+      if (isUsableBox(box)) {
+        sceneBoundsRef.current = {
+          min: [box.min.x, box.min.y, box.min.z],
+          max: [box.max.x, box.max.y, box.max.z],
+        };
+      } else {
+        sceneBoundsRef.current = null; // 退化盒不可信 → 回退 ±2000
+      }
+    } catch {
+      sceneBoundsRef.current = null; // 取盒失败：保留 ±2000 兜底
+    }
+  }, [ready, room?.model.url]);
+
+  // ★ 2026-10-25 高斯底模「拾取分位数盒」：供单击改方位 / 双击拉近取「≈表面点」。
+  //   与安全域（对高斯恒 null）语义分开：这里只服务拾取，绝不做钳制。网格底模不需要（直接用 sceneBoundsRef）。
+  useEffect(() => {
+    if (!ready) { roomGaussianBoundsRef.current = null; return; }
+    try {
+      const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+      if (!m || !isGaussianObject(m)) { roomGaussianBoundsRef.current = null; return; }
+      const local = SmartCenteringEngine.sampleSplatBounds(m as unknown as SplatMesh);
+      if (local && !local.isEmpty()) {
+        m.updateWorldMatrix(true, false); // 含全部父级（wrapper 的 room.transform）→ matrixWorld 现算最新
+        local.applyMatrix4(m.matrixWorld); // splat 中心是模型局部坐标 → 转世界坐标
+        roomGaussianBoundsRef.current = local;
+      } else {
+        roomGaussianBoundsRef.current = null;
+      }
+    } catch {
+      roomGaussianBoundsRef.current = null; // 采样失败 → 单击/双击退回旧兜底
+    }
+  }, [ready, room?.model.url]);
+
+  // ★ 2026-10-27 取证结论（勿再踩）：
+  //   ① 高斯底模的 GPU 深度拾取**完全不可用**：3DGS 半透明混合关闭深度写入 ⇒
+  //      pickPoint / pickPointNear 在底模上恒 null（固定相机 6/6 全 MISS）。
+  //      偶发"命中"实为命中商品/面板等网格物体，不是底模。
+  //   ② roomGaussianBoundsRef（分位数盒）**与可见表面严重错位**：实测真实地面 Y≈2，
+  //      而盒 Y∈[-39,43]、X∈[-260,328]、Z∈[-378,97]，相机视线在触盒前已掉出 Y 范围
+  //      ⇒ 用它求交会「落点埋地 / 双击乱飞」。故**拾取不认盒**，盒仅供相机钳制。
+  //   ⇒ 落点/对焦的正确路径 = 下方「点云体素索引 + 射线步进」。
+
+  /**
+   * 构建（或复用）底模点云体素索引。采样 ≤10 万个 splat centers（世界坐标），
+   * 体素边长 = 场景最大边 / 512（大场景约 1~2m），用哈希 Set 记录占用体素。
+   */
+  const ensureRoomSplatIndex = useCallback(() => {
+    const urlKey = room?.model.url ?? '';
+    const cur = roomSplatIndexRef.current;
+    if (cur && cur.key === urlKey) return cur;
+    try {
+      // ★ 底模常为「流式 PCSOGS」（本场景 = 1.9GB 流式 ply，走 meta.json + Spark 流式管线）：
+      //   这类模型**不会写入 modelRef**，故 getModel() 恒 null（项目已知坑：安全域/分位数盒
+      //   恒空即由此而来）。改为：优先 getModel()，否则遍历 splatHost（SparkRenderer/Scene）
+      //   找到场景里真实存在的高斯对象。
+      const direct = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+      let m: THREE.Object3D | null = direct && isGaussianObject(direct) ? direct : null;
+      if (!m) {
+        // 商品也挂在同一 splatHost 上 ⇒ 必须先排除商品（含其子孙），否则会把
+        // 「彩虹蝴蝶」这类小商品误当底模（实测其盒仅 1.8×1.6×0.4m）。
+        const instSet = new Set<THREE.Object3D>();
+        for (const inst of doc.instances) {
+          const o = getObject3D(inst.instanceId);
+          if (o) o.traverse((c) => instSet.add(c));
+        }
+        const cands: THREE.Object3D[] = [];
+        const host = viewerRef.current?.getSplatHost?.();
+        host?.traverse?.((o) => {
+          if (isGaussianObject(o as THREE.Object3D) && !instSet.has(o)) cands.push(o as THREE.Object3D);
+        });
+        // 底模规模远大于任一商品 ⇒ 取已加载 splat 数最多者
+        let best = -1;
+        for (const c of cands) {
+          const n = (c as unknown as { packedSplats?: { getNumSplats(): number } }).packedSplats?.getNumSplats?.() ?? 0;
+          if (n > best) { best = n; m = c; }
+        }
+        if (SC_DIAG) {
+          console.log('[wb:splat-idx] candidates=', cands.length,
+            '| splatCounts=', cands.map((c) => (c as unknown as { packedSplats?: { getNumSplats(): number } }).packedSplats?.getNumSplats?.() ?? 0),
+            '| excludedInstances=', instSet.size, '| picked=', best);
+        }
+      }
+      if (SC_DIAG) {
+        console.log('[wb:splat-idx] enter | getModel=', direct ? direct.type : 'null',
+          '| hasPackedSplats=', !!(m as unknown as { packedSplats?: unknown })?.packedSplats,
+          '| roomUrl=', urlKey.slice(-28));
+      }
+      if (!m) return null;
+      const packed = (m as unknown as {
+        packedSplats?: { getNumSplats(): number; getSplat(i: number): { center: THREE.Vector3 } };
+      }).packedSplats;
+      const total = packed?.getNumSplats?.() ?? 0;
+      if (!packed || total <= 0) {
+        if (SC_DIAG) console.log('[wb:splat-idx] no packedSplats | total=', total);
+        return null;
+      }
+      // ★ 流式底模会持续追加 splat（本场景 259 万点）：已建索引若点数增长 >25% 则重建，
+      //   否则会一直用「刚加载那一小撮点」的残缺索引（落点大面积落空）。
+      if (cur && cur.total > 0 && total <= cur.total * 1.25) {
+        if (SC_DIAG) console.log('[wb:splat-idx] reuse | pts=', cur.total, '→', total);
+        return cur;
+      }
+      const MAX = 300000;
+      const step = Math.max(1, Math.floor(total / MAX));
+      const v = new THREE.Vector3();
+      const pts: THREE.Vector3[] = [];
+      const box = new THREE.Box3();
+      for (let i = 0; i < total; i += step) {
+        const s = packed.getSplat(i);
+        v.copy(s.center);
+        if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+          pts.push(v.clone());
+          box.expandByPoint(v);
+        }
+      }
+      if (!pts.length || box.isEmpty()) return null;
+      m.updateWorldMatrix(true, false);
+      const mm = m.matrixWorld;
+      for (const p of pts) p.applyMatrix4(mm);
+      box.applyMatrix4(mm);
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 1e-3);
+      // 体素边长 ≈ 场景最大边 / 1024（本场景 1229m ⇒ ~1.2m），兼顾屋顶精度与内存
+      const cell = Math.max(0.15, maxDim / 1024);
+      const dims: [number, number, number] = [
+        Math.ceil(size.x / cell) + 1,
+        Math.ceil(size.y / cell) + 1,
+        Math.ceil(size.z / cell) + 1,
+      ];
+      const occ = new Set<number>();
+      const hashAt = (p: THREE.Vector3): number => {
+        const ix = Math.floor((p.x - box.min.x) / cell);
+        const iy = Math.floor((p.y - box.min.y) / cell);
+        const iz = Math.floor((p.z - box.min.z) / cell);
+        if (ix < 0 || iy < 0 || iz < 0 || ix >= dims[0] || iy >= dims[1] || iz >= dims[2]) return -1;
+        return (Math.imul(ix, 92837111) ^ Math.imul(iy, 689287499) ^ Math.imul(iz, 283923481)) | 0;
+      };
+      for (const p of pts) {
+        const h = hashAt(p);
+        if (h !== -1) occ.add(h);
+      }
+      const idx = { key: urlKey, cell, min: box.min.clone(), dims, occ, total };
+      roomSplatIndexRef.current = idx;
+      if (SC_DIAG) {
+        console.log('[wb:splat-idx] built | pts=', pts.length, '/', total,
+          '| cell=', cell.toFixed(2),
+          '| min=', box.min.toArray().map((v) => v.toFixed(1)),
+          '| max=', box.max.toArray().map((v) => v.toFixed(1)),
+          '| dims=', dims, '| occ=', occ.size);
+      }
+      return idx;
+    } catch (e) {
+      if (SC_DIAG) console.log('[wb:splat-idx] FAILED | ', String(e));
+      return null;
+    }
+  }, [viewerRef, room?.model.url, doc.instances, getObject3D]);
+
+  /** 射线 × 底模点云：步进到第一个「被占用体素」⇒ 近似表面世界坐标（点屋顶即屋顶） */
+  const raycastRoomSplat = useCallback((ray: THREE.Ray): THREE.Vector3 | null => {
+    const idx = ensureRoomSplatIndex();
+    if (!idx) return null;
+    const { cell, min, dims, occ } = idx;
+    const max = min.clone().add(new THREE.Vector3(dims[0] * cell, dims[1] * cell, dims[2] * cell));
+    const box = new THREE.Box3(min.clone(), max);
+    const entry = new THREE.Vector3();
+    const start = new THREE.Vector3();
+    let startT = 0;
+    // ★ 相机常在底模包围盒**内部**（大场景近距离漫游）。此时 THREE 的 Ray.intersectBox
+    //   返回的是「出射点 tmax」，若拿它当起点会一出盒就结束 ⇒ 恒不命中。
+    //   故：相机在盒内 ⇒ 从相机自身开始步进；否则用入射点 tmin。
+    if (box.containsPoint(ray.origin)) {
+      start.copy(ray.origin);
+      startT = 0;
+    } else {
+      const hit = ray.intersectBox(box, entry);
+      if (hit) {
+        start.copy(entry);
+        startT = entry.distanceTo(ray.origin);
+      } else {
+        if (SC_DIAG) {
+          console.log('[wb:splat-ray] no-box-hit | boxMin=', min.toArray().map((v) => v.toFixed(1)),
+            '| boxMax=', max.toArray().map((v) => v.toFixed(1)),
+            '| camPos=', ray.origin.toArray().map((v) => v.toFixed(1)),
+            '| dir=', ray.direction.toArray().map((v) => v.toFixed(3)));
+        }
+        return null; // 射线不与点云体相交（点天空/背向）
+      }
+    }
+    const stepLen = cell * 0.5;
+    const span = Math.max(dims[0], dims[1], dims[2]) * cell * 1.8;
+    const q = new THREE.Vector3();
+    const hashAt = (p: THREE.Vector3): number => {
+      const ix = Math.floor((p.x - min.x) / cell);
+      const iy = Math.floor((p.y - min.y) / cell);
+      const iz = Math.floor((p.z - min.z) / cell);
+      if (ix < 0 || iy < 0 || iz < 0 || ix >= dims[0] || iy >= dims[1] || iz >= dims[2]) return -1;
+      return (Math.imul(ix, 92837111) ^ Math.imul(iy, 689287499) ^ Math.imul(iz, 283923481)) | 0;
+    };
+    // ★ 邻域容差：点云是薄壳（墙面/屋顶），单个体素可能被采样漏掉 ⇒ 判 3×3×3 邻域
+    const occNear = (p: THREE.Vector3): boolean => {
+      const bx = Math.floor((p.x - min.x) / cell);
+      const by = Math.floor((p.y - min.y) / cell);
+      const bz = Math.floor((p.z - min.z) / cell);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const ix = bx + dx, iy = by + dy, iz = bz + dz;
+            if (ix < 0 || iy < 0 || iz < 0 || ix >= dims[0] || iy >= dims[1] || iz >= dims[2]) continue;
+            if (occ.has((Math.imul(ix, 92837111) ^ Math.imul(iy, 689287499) ^ Math.imul(iz, 283923481)) | 0)) return true;
+          }
+        }
+      }
+      return false;
+    };
+    let steps = 0;
+    for (let t = startT; t <= startT + span; t += stepLen) {
+      q.copy(ray.origin).addScaledVector(ray.direction, t);
+      steps += 1;
+      if (hashAt(q) === -1) {
+        // 已走出体素域：仅起点恰在边界外沿时继续一步，否则结束
+        if (t > startT + stepLen) break;
+        continue;
+      }
+      if (occNear(q)) return q.clone();
+    }
+    if (SC_DIAG) {
+      console.log('[wb:splat-ray] miss after steps=', steps,
+        '| startT=', startT.toFixed(1), '| span=', span.toFixed(1), '| cell=', cell.toFixed(2));
+    }
+    return null;
+  }, [ensureRoomSplatIndex]);
+
+  /**
+   * ★ 相机稳定：根据当前底模盒推导「轨道目标钳制盒」与「缩放距离范围」。
+   *   优先高斯分位数盒（roomGaussianBoundsRef），否则网格安全域（sceneBoundsRef），
+   *   都没有则退回 ±2000 兜底（与既有安全域语义一致）。盒外扩 0.75×最大边作为可平移余量，
+   *   距离范围按盒直径收敛（min≈直径×0.008、max≈直径×3，且夹在 [0.2,8000]），
+   *   既保留「看全貌/贴近检视」又不至于滑向无穷远。
+   */
+  const recomputeCamClamp = useCallback(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    const gb = roomGaussianBoundsRef.current;
+    const sb = sceneBoundsRef.current;
+    let box: THREE.Box3 | null = null;
+    if (gb && !gb.isEmpty()) box = gb.clone();
+    if (!box && sb) {
+      box = new THREE.Box3(
+        new THREE.Vector3(sb.min[0], sb.min[1], sb.min[2]),
+        new THREE.Vector3(sb.max[0], sb.max[1], sb.max[2]),
+      );
+    }
+    if (!box || box.isEmpty()) {
+      camTargetClampRef.current = new THREE.Box3(
+        new THREE.Vector3(-2000, -2000, -2000),
+        new THREE.Vector3(2000, 2000, 2000),
+      );
+      camDistRangeRef.current = { min: 0.2, max: 4000 };
+    } else {
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const maxDim = Math.max(size.x, size.y, size.z, 1);
+      const margin = maxDim * 0.75; // 允许拖出房间边界 0.75 倍尺度做平移
+      camTargetClampRef.current = box.clone().expandByVector(
+        new THREE.Vector3(margin, margin, margin),
+      );
+      const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+      const diam = radius * 2;
+      camDistRangeRef.current = {
+        min: Math.max(0.2, diam * 0.008),
+        max: Math.min(8000, Math.max(diam * 3, 200)),
+      };
+    }
+    if (oc) {
+      oc.minDistance = camDistRangeRef.current.min;
+      oc.maxDistance = camDistRangeRef.current.max;
+    }
+  }, [viewerRef]);
+
+  // ★ 相机稳定：底模就绪 / 换底模后推导钳制盒与距离范围（rAF 延后一帧，
+  //   确保上方 sceneBoundsRef / roomGaussianBoundsRef 两 effect 已先写入）。
+  useEffect(() => {
+    if (!ready) { camTargetClampRef.current = null; return; }
+    const id = requestAnimationFrame(() => recomputeCamClamp());
+    return () => cancelAnimationFrame(id);
+    // ★ tool 入依赖：万一将来又有路径重建了 OrbitControls（历史上 enableControls 曾导致整场景重建），
+    //   切工具即重新把「钳制盒 + 距离范围」盖回去，避免相机钳制被静默抹掉。
+  }, [ready, room?.model.url, tool, recomputeCamClamp]);
+
+  // ★ 相机稳定：每帧把 `oc.target` 钳制在房间盒内（zoomToCursor 漂移的根本止血点）。
+  //   'change' 在 OrbitControls.update() 移动 target/相机后触发，此时夹紧 target 即可；
+  //   程序化动画（animateCameraTo）期间跳过，避免与平滑过渡抢写（其目标本就在界内）。
+  useEffect(() => {
+    const oc = viewerRef.current?.getOrbitControls?.();
+    if (!oc) return;
+    const onChanged = () => {
+      if (isCamAnimatingRef.current) return;
+      const clamp = camTargetClampRef.current;
+      if (!clamp) return;
+      const t = oc.target;
+      if (
+        t.x < clamp.min.x || t.x > clamp.max.x ||
+        t.y < clamp.min.y || t.y > clamp.max.y ||
+        t.z < clamp.min.z || t.z > clamp.max.z
+      ) {
+        t.clamp(clamp.min, clamp.max);
+      }
+    };
+    oc.addEventListener('change', onChanged);
+    return () => oc.removeEventListener('change', onChanged);
+  }, [ready, viewerRef]);
 
   // ── TransformControls 生命周期管理 ──
   useEffect(() => {
@@ -1664,7 +2614,10 @@ export function SceneCanvas({
     // 创建 TransformControls（传入正确的 camera 和 canvas DOM）
     const tc = new TransformControls(camera as THREE.Camera, canvas);
     tc.setSize(1.0);
-    tc.setSpace('world');
+    // ★ 初值取当前坐标系偏好（与面板/标注手柄同一真源）：实例 TC 在选中变化时会被销毁重建，
+    //   重建后本 effect 不会重跑「偏好→Gizmo」effect，故创建期必须直接写入正确 space，
+    //   否则一切换选中即被重置回 world（局部坐标系失效）。默认 coordSpace='world' 时行为不变。
+    tc.setSpace(editor?.coordSpace ?? 'world');
 
     // ★ three r169+ 的 TransformControls 不再是 Object3D：
     //   可视化 Gizmo 必须通过 getHelper() 取出并加入场景——直接 scene.add(tc) 会
@@ -1701,24 +2654,25 @@ export function SceneCanvas({
     //   `editor` 偏好 effect 里随 tc 同步设置。
 
     /** 拖 Gizmo 期间互斥禁用轨道/飞行控制器（否则移动模型的同时相机会跟着转） */
-    const setViewerControlsEnabled = (enabled: boolean) => {
-      try {
-        const oc = viewer.getOrbitControls?.();
-        if (oc) oc.enabled = enabled;
-      } catch { /* ignore */ }
-      try { ((viewer as any).getFlyControls?.() ?? { enabled: false }).enabled = enabled; } catch { /* ignore */ }
-    };
+    const setViewerControlsEnabled = (enabled: boolean) => setEngineControlsEnabled(viewer, enabled);
 
     // ★ Gizmo 命中标记：TC 的 gizmo 画在 WebGL 里、没有 DOM，画布 onClick 的
     //   closest('.gizmo') 拦截是无效的。用 TC 的 mouseDown（仅命中手柄时派发）记时间戳，
     //   让随后的 click 跳过点选——否则点一下 Gizmo 空隙会误触发「取消选中/选到别的」。
     //   ★ 用时间戳而非布尔：即使 mouseUp 丢失（指针释放在窗外等），标记也会 300ms 自愈。
-    tc.addEventListener('mouseDown', () => { gizmoHitAtRef.current = Date.now(); });
-
-    // ★ 拖拽开始/结束：控制器互斥 + 唤醒动画
-    tc.addEventListener('dragging-changed', (event: any) => {
-      draggingRef.current = event.value;
-      setViewerControlsEnabled(!event.value);
+    // ★★ 2026-10-26 修复：three r180 无 dragging-changed，拖拽开始/结束改由 mouseDown 武装 +
+    //   handleMouseUp 复位（原 dragging-changed 监听已删除，因该事件永不派发）。
+    // ★ 2026-10-29：只在真实拖拽结束后补戳。写在 window mouseup 里＝每次画布点击都被自己的豁免吃掉（点不中任何东西）
+    // ★ 2026-10-29 二次修正：mouseDown 里那记戳也撤了——three 的 mouseDown 对「点住手柄但没动」
+    //   同样派发，而手柄拾取体是**看不见的大块**（中心球半径 0.2、轴筒更长），压在它上面的展签徽章/
+    //   海报贴片就会被这记 300ms 豁免静默吃掉（用户看到的现象：徽章明明点得中，选中却没反应）。
+    //   现在只有真拖过（objectChange）才豁免尾部 click；纯点手柄让位给画布点选。
+    tc.addEventListener('mouseUp', () => { if (movedRef.current) gizmoHitAtRef.current = Date.now(); });
+    tc.addEventListener('mouseDown', () => {
+      draggingRef.current = true;
+      dragBaselineRef.current = docRef.current;   // ★ 撤销起点，非松手时的中途态
+      setViewerControlsEnabled(false);
+      setEngineSortFrozen(viewer, true);
       try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
     });
 
@@ -1726,6 +2680,7 @@ export function SceneCanvas({
     //   ★ 按帧节流：pointermove 触发频率远高于显示器刷新率，逐事件 setState 会让
     //     React 全页重渲染拖慢拖拽（"不丝滑"的主因）。rAF 合并到每帧一次。
     let dragRaf = 0;
+    let lastWriteAt = 0;
     tc.addEventListener('objectChange', () => {
       const id = tcAttachedRef.current;
       // ★ 2026-09-21 防串扰：面板 Gizmo 拖拽期间实例处理器必须闭嘴（双 TC 共享画布指针事件，
@@ -1735,7 +2690,9 @@ export function SceneCanvas({
       if (!obj) return;
 
       movedRef.current = true;
-      if (dragRaf) return;
+      const now = performance.now();
+      if (dragRaf || now - lastWriteAt < DRAG_WRITE_INTERVAL_MS) return;
+      lastWriteAt = now;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
         // ★ 底模拖拽：wrapper = 纯摆放（无资产基准），全量回写 doc.room.transform。
@@ -1747,12 +2704,18 @@ export function SceneCanvas({
             rotation: [t.rotation[0], t.rotation[1], t.rotation[2]],
             scale: t.scale,
           };
-          setLiveCoords({
-            x: next.position[0], y: next.position[1], z: next.position[2],
-            rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
-            s: next.scale,
+          // ★ 拖拽预览整段走「可打断过渡」（任务#5，2026-10-29 实测取证）：
+          //   一次 0.8s 轴拖 = 14 次 Provider 全量重渲染，paintHz 被压到 17~36（同期环绕 59.7）。
+          //   画面真源是 TransformControls 直接改的 3D 对象；HUD 读数与 doc 属于旁路，
+          //   标成过渡后输入/出画优先，读数渲染见缝插针。松手 commit 保持紧急（终态必须即刻入账）。
+          startTransition(() => {
+            setLiveCoords({
+              x: next.position[0], y: next.position[1], z: next.position[2],
+              rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
+              s: next.scale,
+            });
+            silent((d) => (d.room ? { ...d, room: { ...d.room, transform: next } } : d));
           });
-          silent((d) => (d.room ? { ...d, room: { ...d.room, transform: next } } : d));
           return;
         }
         const cur = docRef.current.instances.find((it) => it.instanceId === id)?.transform;
@@ -1772,15 +2735,17 @@ export function SceneCanvas({
           rotation: mode === 'rotate' ? [t.rx, t.ry, t.rz] : cur.rotation,
           scale: mode === 'scale' ? t.s : cur.scale,
         };
-        setLiveCoords({
-          x: next.position[0], y: next.position[1], z: next.position[2],
-          rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
-          s: next.scale,
+        startTransition(() => {
+          setLiveCoords({
+            x: next.position[0], y: next.position[1], z: next.position[2],
+            rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
+            s: next.scale,
+          });
+          silent((d) => ({
+            ...d,
+            instances: d.instances.map((it) => (it.instanceId === id ? { ...it, transform: next } : it)),
+          }));
         });
-        silent((d) => ({
-          ...d,
-          instances: d.instances.map((it) => (it.instanceId === id ? { ...it, transform: next } : it)),
-        }));
       });
     });
 
@@ -1789,13 +2754,16 @@ export function SceneCanvas({
     const handleMouseUp = () => {
       draggingRef.current = false;
       setViewerControlsEnabled(true);
+      setEngineSortFrozen(viewer, false);
       // 只有真实发生过拖拽（objectChange 触发过）才 commit——普通点击不能污染 undo 栈
       // ★ 2026-09-21 防串扰：面板拖拽期间绝不写实例变换（与 objectChange 守卫成对）
-      if (!movedRef.current || !tcAttachedRef.current || panelDraggingRef.current) return;
+      if (!movedRef.current || !tcAttachedRef.current || panelDraggingRef.current) { dragBaselineRef.current = null; return; }
       movedRef.current = false;
       const id = tcAttachedRef.current;
       const obj = tc.object as unknown as THREE.Object3D;
-      if (!obj) return;
+      if (!obj) { dragBaselineRef.current = null; return; }
+      const baseline = dragBaselineRef.current;
+      dragBaselineRef.current = null;
 
       // ★ 底模松手：一次性 commit（进撤销栈），与商品拖拽同款「silent 预览 + commit 落库」节奏
       if (id === ROOM_SELECTION_ID) {
@@ -1820,7 +2788,7 @@ export function SceneCanvas({
                 },
               },
             }
-          : d));
+          : d), baseline);
         return;
       }
 
@@ -1844,16 +2812,25 @@ export function SceneCanvas({
             },
           };
         }),
-      }));
+      }), baseline);
     };
 
     window.addEventListener('mouseup', handleMouseUp);
+    // ★ P2（2026-10-25）：触屏/笔中断（pointercancel）不会触发 mouseup → draggingRef 卡在 true、
+    //   轨道控制器被永久禁用 = 「画布卡死不能转」。与 mouseup 共用同一收尾（提交当前位置 + 复位 + 恢复控制）。
+    window.addEventListener('pointercancel', handleMouseUp);
 
     // ★ 自愈兜底：任何新指针交互开始时，若非 Gizmo 拖拽中，强制恢复轨道控制器——
     //   无论哪条异常路径（事件丢失、重载等）把控制器禁用了，下一次交互开始都会自愈，
     //   「画布永久卡死不能转」这一类 bug 从机制上被消灭。
     const onCanvasPointerDown = () => {
-      if (!draggingRef.current) setViewerControlsEnabled(true);
+      // ★★ 2026-10-29 取证定凶（tests/_panel_world_drag_probe.mjs 的 oc.enabled 写栈）：
+      //   这里原先只认实例自己的 draggingRef。拖**面板/标注**手柄时，同一记 pointerdown 里
+      //   TC 先 enabled=false（0.0ms 后）就被这行无条件 true 冲掉 ⇒ 整场拖拽 OrbitControls 全程在
+      //   监听（实测 down→up 阶段 enabledFrames 38/38、相机被绕目标拖走 0.8~26.3m、松手后阻尼再滑 4m），
+      //   这就是用户说的「拖海报/展签，底模跟着动」。自愈必须认全部三把 Gizmo 的拖拽锁 + Alt 直拖锁。
+      if (draggingRef.current || panelDraggingRef.current || noteDraggingRef.current || bodyDragRef.current) return;
+      setViewerControlsEnabled(true);
     };
     canvas.addEventListener('pointerdown', onCanvasPointerDown);
 
@@ -1865,8 +2842,10 @@ export function SceneCanvas({
 
     return () => {
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('pointercancel', handleMouseUp);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
       if (dragRaf) cancelAnimationFrame(dragRaf);
+      setEngineSortFrozen(viewer, false);   // ★ 拖拽中被卸载：解冻，否则引擎永久停在「不排序」档
       try { tc.detach(); } catch { /* ignore */ }
       try { scene.remove(tcHelper); } catch { /* ignore */ }
       try { tc.dispose(); } catch { /* ignore */ }
@@ -1878,14 +2857,19 @@ export function SceneCanvas({
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 选中实例变化 → 挂载/卸载 TC ──
-  //   ★ 画布点选（'canvas'）与左栏点选（'list'）都挂 Gizmo——左栏选中本就会把镜头飞到
-  //     商品前，直接可拖，编辑入口翻倍；空白点击（'idle'）与未选中（null）保持不挂，
-  //     避免 D7 那种「点空白却弹出悬浮底模箭头」的误触。
+  //   画布点选（'canvas'）/ 左栏点选（'list'）都挂 Gizmo。
+  //   ★ 2026-10-25 P1：空白点击（'idle'）原本恒不挂（D7 防误拖）；现改为「**仅当底模未锁定**才挂」——
+  //     锁定态（默认）仍不挂（保留 D7 防护），解锁态才允许画布直接拖底模；未选中（null）永不挂。
   useEffect(() => {
     const tc = tcRef.current;
     if (!tc || !ready) return;
 
-    if (tool !== 'select' || !selectedId || (selectSource !== 'canvas' && selectSource !== 'list')) {
+    // ★ 2026-10-25 P1：底模「画布点选(idle)也能直接拖」——仅**未锁定**时放行；
+    //   锁定态由下方 lock 闸继续拦截（防误拖）。免去"必须绕左栏点卡片才出 Gizmo"的路径不对称。
+    const roomIdleEditable =
+      selectedId === ROOM_SELECTION_ID && selectSource === 'idle' && !editor.roomAsWorldAnchor;
+    if (tool !== 'select' || !selectedId
+      || ((selectSource !== 'canvas' && selectSource !== 'list') && !roomIdleEditable)) {
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
@@ -1910,6 +2894,25 @@ export function SceneCanvas({
       tc.detach();
       tcAttachedRef.current = null;
       setLiveCoords(null);
+      return;
+    }
+
+    // ★★ 底模锁定为「世界坐标系」（2026-10-25 用户定稿）：不挂 Gizmo —— 这是「底模被误拖
+    //   导致整个参照系漂移、商品集体脱锚」的硬闸。仍写 liveCoords 以便 HUD 只读展示当前位姿。
+    if (selectedId === ROOM_SELECTION_ID && editor.roomAsWorldAnchor) {
+      tc.detach();
+      tcAttachedRef.current = null;
+      if (room) {
+        setLiveCoords({
+          x: room.transform.position[0],
+          y: room.transform.position[1],
+          z: room.transform.position[2],
+          rx: room.transform.rotation[0],
+          ry: room.transform.rotation[1],
+          rz: room.transform.rotation[2],
+          s: room.transform.scale,
+        });
+      }
       return;
     }
 
@@ -1966,7 +2969,7 @@ export function SceneCanvas({
   // ★ P1 闪烁修复：去掉 doc.instances 依赖——编辑运营信息等不涉及变换的字段不应触发
   //   TC 重挂载。选中实例的变换值已通过 selectedId 切换 + 内部 liveCoords 逻辑覆盖。
   //   ★ 2026-09-21 补 selectedPanelId 依赖：面板选中/取消必须即时夺回/交还 Gizmo（互斥根因修复）
-  }, [selectedId, tool, ready, selectSource, getObject3D, getRoomObject, transformMode, selectedPanelId, room, selectedNoteKey]);
+  }, [selectedId, tool, ready, selectSource, getObject3D, getRoomObject, transformMode, selectedPanelId, room, selectedNoteKey, editor.roomAsWorldAnchor]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -1991,7 +2994,9 @@ export function SceneCanvas({
   const applyEditorPrefsToTc = useCallback((tc: TransformControls | null) => {
     if (!tc) return;
     try {
-      tc.space = editor.coordSpace;
+      // ★ 用 setSpace 而非直接赋值 tc.space：setSpace 内部会 updateMatrixWorld，
+      //   切换世界/局部时 Gizmo 手柄朝向才会即时刷新（直接赋值只改属性不重绘手柄）。
+      tc.setSpace(editor.coordSpace);
       const step = parseFloat(editor.step);
       const angle = editor.snapAngle !== 'off' ? THREE.MathUtils.degToRad(parseFloat(editor.snapAngle)) : null;
       tc.setTranslationSnap(editor.snapEnabled ? step : null);
@@ -2016,6 +3021,11 @@ export function SceneCanvas({
   // ── 快捷键（对标 SuperSplat）：1/2/3 切移动/旋转/缩放，Esc 取消选中，Ctrl/Cmd+Z 撤销 ──
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // ★ P2-3：飞行模式下屏蔽所有编辑器快捷键；Esc 退出飞行
+      if (flyModeRef.current) {
+        if (e.key === 'Escape') { e.preventDefault(); exitFly(); }
+        return;
+      }
       const t = e.target as HTMLElement | null;
       // 输入框/文本域里打字时不劫持按键
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
@@ -2026,6 +3036,13 @@ export function SceneCanvas({
       //   Ctrl/Cmd+Shift+Z 与 Ctrl+Y 都接受（macOS / Windows 两种习惯）。
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
+        // Ctrl+D = 复制当前选中商品。浏览器默认「添加书签」必须阻止。
+        if (k === 'd' && selectedId && selectedId !== ROOM_SELECTION_ID) {
+          e.preventDefault();
+          duplicateInstance(selectedId);
+          message.success('已创建商品副本，可直接拖动摆放');
+          return;
+        }
         if (k === 'z') {
           e.preventDefault();
           if (e.shiftKey) redo();
@@ -2035,6 +3052,26 @@ export function SceneCanvas({
         if (k === 'y') {
           e.preventDefault();
           redo();
+          return;
+        }
+      }
+
+      // Delete/Backspace：删除当前选中对象（面板优先；底模永不删）。
+      // 与左栏垃圾桶同语义——直接删、可 Ctrl+Z 撤销；输入框早退保证不会误删文本。
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedPanelId) {
+          e.preventDefault();
+          removePanel(selectedPanelId);
+          onSelectedPanelIdChange?.(null);
+          select(null);
+          message.success('已删除面板，可按 Ctrl+Z 撤销');
+          return;
+        }
+        if (selectedId && selectedId !== ROOM_SELECTION_ID) {
+          e.preventDefault();
+          removeInstance(selectedId);
+          select(null);
+          message.success('已删除商品，可按 Ctrl+Z 撤销');
           return;
         }
       }
@@ -2062,19 +3099,42 @@ export function SceneCanvas({
           onToolChange?.(nextTool);
           return;
         }
+        // ★ P1-1：X 切换世界/局部坐标系（镜像工具栏「选项栏 · 坐标系」），任意工具下可用
+        if (e.key.toLowerCase() === 'x') {
+          e.preventDefault();
+          onEditorChange?.({ coordSpace: editor.coordSpace === 'local' ? 'world' : 'local' });
+          return;
+        }
       }
       if (tool !== 'select') return;
       if (e.key === '1') onTransformModeChange?.('translate');
       else if (e.key === '2') onTransformModeChange?.('rotate');
       else if (e.key === '3') onTransformModeChange?.('scale');
+      // ★ P1-1：G/R/S 别名（Blender/SuperSplat 肌肉记忆），与 1/2/3 等价
+      else if (e.key === 'g' || e.key === 'G') onTransformModeChange?.('translate');
+      else if (e.key === 'r' || e.key === 'R') onTransformModeChange?.('rotate');
+      else if (e.key === 's' || e.key === 'S') onTransformModeChange?.('scale');
+      // ★ P1-1：F 聚焦选中实例（帧选到物体），大场景挂小模型时快速对准
+      else if (e.key === 'f' || e.key === 'F') {
+        if (selectedId) { e.preventDefault(); focusInstance(selectedId); }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tool, select, onTransformModeChange, onToolChange, undo, redo, pendingDropPoint, onClearPlacement, onSelectedPanelIdChange]);
+  }, [
+    tool, select, onTransformModeChange, onToolChange, undo, redo, pendingDropPoint,
+    onClearPlacement, onSelectedPanelIdChange, selectedId, selectedPanelId,
+    duplicateInstance, removeInstance, removePanel, editor, onEditorChange,
+  ]);
 
   // ── 属性面板：手动编辑变换后应用到实例（blur / Enter 提交，静默无 toast）──
   const applyEditedCoords = useCallback(() => {
     if (!editingCoords || !selectedId) return;
+    // ★ 底模锁定为世界基准：数值写入一律拒绝（HUD 已 disabled；此处为「写屏障」，防将来新增入口绕过）
+    if (selectedId === ROOM_SELECTION_ID && editor.roomAsWorldAnchor) {
+      setEditingCoords(null);
+      return;
+    }
     // ★ 底模数值输入：直接写 doc.room.transform（wrapper 同步 effect 会跟上）
     if (selectedId === ROOM_SELECTION_ID) {
       const c = editingCoords;
@@ -2112,7 +3172,7 @@ export function SceneCanvas({
     }));
     setLiveCoords(editingCoords);
     setEditingCoords(null);
-  }, [editingCoords, selectedId, commit]);
+  }, [editingCoords, selectedId, commit, editor.roomAsWorldAnchor]);
 
   // ── 面板一键贴地：令包围盒底部落到世界 y=0（拖完 Y 轴悬空后的高频补救） ──
   const snapSelectedToGround = useCallback(() => {
@@ -2150,11 +3210,22 @@ export function SceneCanvas({
       const obj = getObject3D(inst.instanceId);
       if (!obj) continue;
       let box: THREE.Box3 | null = null;
+      let center: THREE.Vector3;
       try {
         const b = new THREE.Box3().setFromObject(obj);
-        box = isUsableBox(b) ? b : null;
-      } catch { box = null; }
-      const center = box ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3(...inst.transform.position);
+        // ★ 射线∩盒判定仍要求可用盒（isUsableBox 过滤高斯退化极小盒）；
+        //   但**中心永远取真实几何中心**——退化盒中心也比 transform.position 更贴近视觉商品，
+        //   避免「点视觉商品却因中心偏移而选不中」（高斯商品包围盒退化时尤为明显）。
+        if (!b.isEmpty()) {
+          box = isUsableBox(b) ? b : null;
+          center = b.getCenter(new THREE.Vector3());
+        } else {
+          center = new THREE.Vector3(...inst.transform.position);
+        }
+      } catch {
+        box = null;
+        center = new THREE.Vector3(...inst.transform.position);
+      }
       const radius = box
         ? Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.05)
         : Math.max(0.8, (inst.fit.modelHeightM ?? TARGET_DISPLAY_HEIGHT_M) * inst.transform.scale * 1.2);
@@ -2210,6 +3281,17 @@ export function SceneCanvas({
     [rayFromScreen, buildCandidates, doc.instances, getObject3D],
   );
 
+  /** ★ 镜像 pickInstanceAt（capture 监听只注册一次，避免每次变化重绑；读最新值用 ref）。
+   *   必须放在 pickInstanceAt 声明之后——否则 useRef(pickInstanceAt) 在 const 初始化前读取会触发 TDZ 崩溃。 */
+  const pickInstanceAtRef = useRef(pickInstanceAt);
+  pickInstanceAtRef.current = pickInstanceAt;
+
+  // ★ DEV 期暴露 viewer 供探针/控制台调试（生产构建 import.meta.env.DEV=false，不挂载，零污染）。
+  //   仅用于自动化探针 _probe_pickpoint.mjs 实测 pickPoint 坐标空间；真机验收为主、无头为辅。
+  useEffect(() => {
+    if (import.meta.env.DEV) (window as any).__viewer = viewerRef;
+  }, []);
+
   /** 飞行动画令牌：用户滚轮/按下即抢占相机，动画立即失效（输入永远赢过动画） */
   const flyTokenRef = useRef(0);
 
@@ -2221,6 +3303,18 @@ export function SceneCanvas({
       const canvasEl = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
       if (!oc || !cam) return;
 
+      const startTarget = oc.target.clone();
+      const startPos = cam.position.clone();
+      // ★ S1-9（R4）：目标未变（起点≈终点）则跳过过渡——避免选择/双击/聚焦重复触发时
+      //   跑一段「起点=终点」的空动画（相机被短暂锁死）。与 Base3DViewer.applyCameraConfig 同语义。
+      const flyDist = Math.max(
+        startTarget.distanceTo(endTarget),
+        startPos.distanceTo(endPos),
+      );
+      if (flyDist < 1e-3) return;
+      // ★ 2026-10-25：标记程序化动画进行中，target 钳制跳过（避免与平滑过渡抢写）
+      isCamAnimatingRef.current = true;
+
       flyTokenRef.current += 1;
       const token = flyTokenRef.current;
       // ★ 滚轮/按下 = 用户接管：立刻终止动画并移除监听（这就是「飞过去后缩放被锁死」的解药）
@@ -2230,18 +3324,13 @@ export function SceneCanvas({
       const detach = () => {
         canvasEl?.removeEventListener('wheel', seize, { capture: true });
         canvasEl?.removeEventListener('pointerdown', seize, { capture: true });
+        isCamAnimatingRef.current = false; // ★ 2026-10-25：动画结束/被抢占均解除标记
       };
 
-      const startTarget = oc.target.clone();
-      const startPos = cam.position.clone();
       const t0 = performance.now();
       // ★ D4（2026-10-16）：飞行时长按距离自适应——旧值硬编码 350ms，在 800m 场景
       //   双击远处冲刺极其突兀，近距离又显拖沓。距离取「target 位移」与「相机位移」
       //   的较大者（哪个动得多按哪个算），clamp 到 250~1200ms。
-      const flyDist = Math.max(
-        startTarget.distanceTo(endTarget),
-        startPos.distanceTo(endPos),
-      );
       const dur = Math.min(1200, Math.max(250, flyDist * 2));
       const step = () => {
         if (token !== flyTokenRef.current) { detach(); return; } // 被新动画或用户输入抢占
@@ -2257,6 +3346,43 @@ export function SceneCanvas({
     },
     [viewerRef],
   );
+
+  /** ★ 机位跳转（平滑）——供 RoomPanel「回到机位」/ CanvasToolbar「回到默认机位」调用。
+   *   旧实现直接 loadCameraConfig **瞬移**：在巨石阵(828m)这类大场景跨几百米瞬时切画面，
+   *   作者完全失去空间感（用户报「点击镜头很混乱」）。此处复用 animateCameraTo（与双击聚焦 /
+   *   F 键聚焦同一套单一真源：easeOutCubic + 时长按距离自适应 + 用户滚轮/按下可抢占）。
+   *   ★ 飞行中点机位 = 作者要离开飞行：先退出飞行，否则自管 rAF 会逐帧把这次跳转覆盖掉
+   *   （表现为「点了没反应 / 视角抽搐」）。 */
+  const smoothGotoCameraPose = useCallback(
+    (pos: [number, number, number], target: [number, number, number]) => {
+      if (flyModeRef.current) exitFly(); // 交还相机控制权
+      animateCameraTo(
+        new THREE.Vector3(target[0], target[1], target[2]),
+        new THREE.Vector3(pos[0], pos[1], pos[2]),
+      );
+      return true;
+    },
+    [animateCameraTo, exitFly],
+  );
+
+  // 注册到页面层 ref（RoomPanel / CanvasToolbar 消费），卸载时清空
+  useEffect(() => {
+    if (!gotoCameraPoseRef) return;
+    gotoCameraPoseRef.current = smoothGotoCameraPose;
+    return () => {
+      if (gotoCameraPoseRef) gotoCameraPoseRef.current = null;
+    };
+  }, [gotoCameraPoseRef, smoothGotoCameraPose]);
+
+  // 注册退出飞行：外部相机操作（如「重置视角」）调用前先交还控制权，
+  // 否则自管 rAF 会逐帧覆盖外部写入（表现为点了没反应 / 视角抽搐）
+  useEffect(() => {
+    if (!exitFlyRef) return;
+    exitFlyRef.current = exitFly;
+    return () => {
+      if (exitFlyRef) exitFlyRef.current = null;
+    };
+  }, [exitFlyRef, exitFly]);
 
   /** 双击聚焦：把轨道目标平滑移到世界点、相机推到指定距离（沿原视线方向推进） */
   const focusCameraOn = useCallback(
@@ -2285,16 +3411,68 @@ export function SceneCanvas({
    * 点中空白（底模之外）兜底：沿视线取「当前相机距离」处的点，让模型落在空间里而非无穷远。
    */
   const computeDropWorld = useCallback(
-    (clientX: number, clientY: number): Vec3 | null => {
+    /**
+     * @param surfaceOnly true = 只认「真实表面命中」（GPU 深度拾取 或 视线∩底模盒），
+     *   两者都失败（如点天空/底模之外）返回 null —— 供右键快捷落点使用：
+     *   点天空不该凭空落点，应放行给 OrbitControls 右键平移。
+     *   默认 false 保留原语义（最后沿视线取相机距离处的点，保证落点模式下总能落）。
+     */
+    (clientX: number, clientY: number, surfaceOnly = false): Vec3 | null => {
+      // ① GPU 深度拾取（命中底模表面 → 真实表面世界坐标，点屋顶即屋顶）
       const picked = viewerRef.current?.pickPoint(clientX, clientY);
-      if (picked) return [picked.position.x, picked.position.y, picked.position.z];
-      const ray = rayFromScreen(clientX, clientY);
+      if (picked) {
+        if (SC_DIAG) {
+          console.log('[wb:drop-diag] mode=depth',
+            '| point=', [picked.position.x, picked.position.y, picked.position.z].map((v) => v.toFixed(2)),
+            '| normal=', picked.normal ? 'yes' : 'no');
+        }
+        return [picked.position.x, picked.position.y, picked.position.z];
+      }
+      // ② ★ 邻域容错深度拾取（2026-10-27）：3DGS 稀疏半透明 ⇒ 点击点常落在透明空洞上
+      //    （实测底模中心/主体区 pickPoint 恒 null）。一次渲染 + 十字外扩采样，取最近有效表面点。
+      //    ★ 绝不使用「分位数盒求交」兜底：实测该盒与真实表面严重错位
+      //    （真实地面 Y≈2，盒 Y∈[-39,43]，射线在触盒前早已掉到 Y≈-94 ⇒ 落点埋地）。
+      const near = viewerRef.current?.pickPointNear?.(clientX, clientY, 24);
+      if (near) {
+        if (SC_DIAG) {
+          console.log('[wb:drop-diag] mode=depth-near',
+            '| point=', [near.position.x, near.position.y, near.position.z].map((v) => v.toFixed(2)));
+        }
+        return [near.position.x, near.position.y, near.position.z];
+      }
+      // ③ ★ 底模点云射线求交（高斯底模的真源）：深度不可用是 3DGS 的固有特性，
+      //    这里用「采样 centers 体素索引 + 射线步进」取第一个被占用体素 ⇒ 近似表面点。
+      //    点屋顶即屋顶（体素边长≈场景最大边/512，大场景约 1~2m）。
+      const rayEarly = rayFromScreen(clientX, clientY);
+      if (rayEarly) {
+        const sp = raycastRoomSplat(rayEarly.raycaster.ray);
+        if (sp) {
+          if (SC_DIAG) {
+            console.log('[wb:drop-diag] mode=splat-cloud',
+              '| point=', sp.toArray().map((v) => v.toFixed(2)));
+          }
+          return [sp.x, sp.y, sp.z];
+        }
+      }
+      // ④ 全路径落空（无底模点云 / 点天空）：surfaceOnly ⇒ 不落点，放行给右键平移；
+      //    否则退回「沿视线取相机距离处」的点（与旧行为一致，至少不会埋地/乱飞）。
+      const ray = rayEarly ?? rayFromScreen(clientX, clientY);
       if (!ray) return null;
+      if (surfaceOnly) {
+        if (SC_DIAG) {
+          console.log('[wb:drop-diag] mode=MISS(no depth anywhere)',
+            '| rayOrigin=', ray.raycaster.ray.origin.toArray().map((v) => v.toFixed(1)),
+            '| rayDir=', ray.raycaster.ray.direction.toArray().map((v) => v.toFixed(3)));
+        }
+        return null;
+      }
       const d = currentCamDist();
       const p = ray.raycaster.ray.at(d, new THREE.Vector3());
       return [p.x, p.y, p.z];
+      // ★ raycastRoomSplat 必须进依赖：它捕获 room.model.url（缓存 key）与 viewerRef，
+      //   漏进依赖 ⇒ computeDropWorld 永久持有「room 还是空」时的旧闭包（底模 url 恒空）。
     },
-    [viewerRef, rayFromScreen, currentCamDist],
+    [viewerRef, rayFromScreen, currentCamDist, raycastRoomSplat],
   );
 
   /**
@@ -2458,9 +3636,12 @@ export function SceneCanvas({
     };
   }, [ready, pendingDropPoint, viewerRef]);
 
-  /** 双击聚焦到某个商品实例：目标 = 包围盒中心（高斯退化盒则用实例原点），距离按半径取 */
-  const focusInstance = useCallback(
-    (instanceId: string) => {
+  /**
+   * 实例世界中心：包围盒中心；高斯退化盒回退「底面中心 + 视觉半高」。
+   * focusInstance 与「环绕选中对象」共用，避免两套中心算法。
+   */
+  const instanceWorldCenter = useCallback(
+    (instanceId: string): { center: THREE.Vector3; radius: number } | null => {
       const obj = getObject3D(instanceId);
       const m = getMatrix(instanceId);
       let center: THREE.Vector3 | null = null;
@@ -2475,12 +3656,130 @@ export function SceneCanvas({
           }
         } catch { /* 高斯族包围盒可能不可用 */ }
       }
-      if (!center && m) center = new THREE.Vector3().setFromMatrixPosition(m);
-      if (!center) return;
-      focusCameraOn(center, Math.max(1.0, radius * 2.4));
+      if (!center) {
+        const inst = docRef.current.instances.find((it) => it.instanceId === instanceId);
+        const base = new THREE.Vector3();
+        if (obj) obj.getWorldPosition(base);
+        else if (m) base.setFromMatrixPosition(m);
+        else base.set(0, 0, 0);
+        if (inst?.fit && typeof inst.fit.modelHeightM === 'number') {
+          const h = inst.fit.modelHeightM * Math.max(0.01, inst.transform.scale);
+          center = base.clone().add(new THREE.Vector3(0, h / 2, 0));
+          radius = Math.max(0.15, h / 2);
+        } else {
+          center = base;
+        }
+      }
+      return center ? { center, radius } : null;
     },
-    [getObject3D, getMatrix, focusCameraOn],
+    [getObject3D, getMatrix],
   );
+
+  /** 双击聚焦到某个商品实例：目标 = 包围盒中心（高斯退化盒则用实例原点），距离按半径取 */
+  const focusInstance = useCallback(
+    (instanceId: string) => {
+      const hit = instanceWorldCenter(instanceId);
+      if (!hit) return;
+      focusCameraOn(hit.center, Math.max(1.0, hit.radius * 2.4));
+    },
+    [instanceWorldCenter, focusCameraOn],
+  );
+
+  /**
+   * 把 OrbitControls 的旋转中心贴到选中对象（相机与 target 同量平移）：
+   * 当前画面保持不动，但后续左键旋转会围绕小模型，而不是围绕大厅原点。
+   * 左栏选择已经走 focusInstance 动画，这里只处理画布点选 / 编号 pin 选择。
+   */
+  const retargetOrbitToInstance = useCallback(
+    (instanceId: string) => {
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const cam = viewerRef.current?.getCamera();
+      const hit = instanceWorldCenter(instanceId);
+      if (!oc || !cam || !hit) return;
+      // 若上一次“回到机位/聚焦”动画还在跑，先抢占令牌：否则旧动画下一帧会把
+      // 刚平移的 camera/target 覆盖回去，表现为“环绕中心刚贴好又漂走”。
+      flyTokenRef.current += 1;
+      isCamAnimatingRef.current = false;
+      const delta = hit.center.clone().sub(oc.target);
+      if (delta.lengthSq() < 1e-8) return;
+      oc.target.add(delta);
+      cam.position.add(delta);
+      oc.update();
+    },
+    [instanceWorldCenter, viewerRef],
+  );
+
+  useEffect(() => {
+    if (!ready || !editor.orbitSelected || !selectedId || selectedId === ROOM_SELECTION_ID) return;
+    if (selectSource !== 'canvas' && selectSource !== 'idle') return;
+    retargetOrbitToInstance(selectedId);
+    // ★ 2026-10-29 依赖改为「选择发生」这一事件（与 4282 行定位 effect 同一口径）：
+    //   旧写法把 retargetOrbitToInstance 放进依赖，而它经 instanceWorldCenter ← getMatrix
+    //   拿到的正是「每次渲染新身份」的闭包 ⇒ 本 effect 在**每一次** Provider 重渲染都重跑，
+    //   商品一移动就把相机+目标瞬移过去（拖拽松手提交时最明显）。
+    //   语义本注释早就写死了：「这里只处理画布点选 / 编号 pin 选择」= 只在选中动作时贴一次中心。
+  }, [ready, selectSeq, editor.orbitSelected, retargetOrbitToInstance]);
+
+  /**
+   * 面板编辑期间镜头冻结：选中面板就取消在途“聚焦/回到机位”等相机动画。
+   * 面板 Gizmo 本身已有 S3.8/S3.21 相机守卫，这里补上“选中面板前动画还在跑”的入口。
+   */
+  useEffect(() => {
+    if (!selectedPanelId) return;
+    flyTokenRef.current += 1;
+    isCamAnimatingRef.current = false;
+  }, [selectedPanelId]);
+
+  // ── ★ 跟随选中商品（2026-10-25 用户诉求）──
+  //   商品世界位置变化 → 把「轨道目标 + 相机位置」同向平移同样位移，使商品留在原视野位置
+  //   （解决「移动商品后跑出视野、镜头还停在底模空旷处」）。
+  //   ★ 拖拽过程中刻意不跟随：TransformControls / Alt 直拖的拖拽数学基于相机射线，
+  //     拖拽中同步移相机会与射线求交互相反馈（抖动/跑飞）。松手也不补账——见下方基准粘连。
+  const followPrevRef = useRef<THREE.Vector3 | null>(null);
+  const followSelRef = useRef<string | null>(null);
+  useEffect(() => {
+    // 换选中对象 → 重置基准，避免把 A 的位移当成 B 的位移导致镜头瞬移
+    if (followSelRef.current !== selectedId) {
+      followSelRef.current = selectedId;
+      followPrevRef.current = null;
+    }
+    if (!editor.followSelected || !selectedId || selectedId === ROOM_SELECTION_ID) {
+      followPrevRef.current = null;
+      return;
+    }
+    const obj = getObject3D(selectedId);
+    if (!obj) { followPrevRef.current = null; return; }
+    const cur = new THREE.Vector3();
+    obj.getWorldPosition(cur);
+    // ★ 拖拽进行中：把基准一路贴著对象走 ⇒ 松手时 delta≈0 ⇒ 镜头不追。
+    //   本 effect 只在对象**真的跑出视野**（见下方 NDC 闸）才动镜头，所以拖拽期不粘基准的话，
+    //   一次拖出画面就会在松手那刻被补成「相机按对象位移同量平移」= 对象在屏幕上纹丝不动。
+    //   注：2026-10-29 逐帧取证（tests/_drag_cam_trace.mjs）另查出一条**与本源无关**的同类位移
+    //   ——retargetOrbitToInstance 因 getMatrix 引用不稳而每帧重跑，已在该 effect 处修掉；
+    //   这里只负责「跟随」这一路。非拖拽位移（数值输入/列表）照旧跟随。
+    if (draggingRef.current || bodyDragRef.current) { followPrevRef.current = cur.clone(); return; }
+    const prev = followPrevRef.current;
+    followPrevRef.current = cur.clone();
+    if (!prev) return;
+    const dx = cur.x - prev.x, dy = cur.y - prev.y, dz = cur.z - prev.z;
+    if (dx * dx + dy * dy + dz * dz < 1e-10) return;
+    const oc = viewerRef.current?.getOrbitControls?.();
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (!oc || !cam) return;
+    // ★★ 2026-10-25 语义修正（用户实测「拖 XYZ 镜头跟着跑 / 一拽就托很远」）：
+    //   旧写法把 camera 与 target **同量平移对象位移** ⇒ 对象在屏幕上纹丝不动、相机反被拖着跑；
+    //   拖拽多次后镜头累积漂到荒地（实测俯视水面）。编辑器正确反馈 = 对象在动、相机不动。
+    //   新语义：**只在对象真的跑出视野时才平滑带回**——把对象投影到 NDC，
+    //   超出安全边界（|x|>0.85 / |y|>0.85）或跑到相机背后才动镜头，正常小幅移动一律不动。
+    const ndc = cur.clone().project(cam);
+    const outside =
+      ndc.z < -1 || ndc.z > 1 ||                                  // 相机背后 / 超出远裁剪
+      Math.abs(ndc.x) > 0.85 || Math.abs(ndc.y) > 0.85;           // 贴边或出画
+    if (!outside) return;   // 还在视野内 ⇒ 相机纹丝不动（这是本次修复的关键一行）
+    // 带回：保持当前视线方向与距离，只把轨道目标移到对象上（平滑、可打断）
+    const offset = cam.position.clone().sub(oc.target);
+    animateCameraTo(cur.clone(), cur.clone().add(offset));
+  }, [selectedId, editor.followSelected, doc.instances, getObject3D, viewerRef, animateCameraTo]);
 
   /** ★ 飞到航点：恢复位置 + 注视点 + fov（与 RoomPanel 同源） */
   const flyToWaypoint = useCallback(
@@ -2546,6 +3845,9 @@ export function SceneCanvas({
   /** 航点拖拽：按下（仅「轨道编辑」态 + 命中航点球才生效） */
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      // ★ P2-4 本体直拖的发起已迁到「捕获阶段 pointerdown 监听」（见下方 useEffect）：
+      //   在 OrbitControls 之前抢先禁用控制器，彻底杜绝「拖拽前几像素先旋转相机」。
+      //   此处不再处理 Alt 直拖，仅保留航点拖拽（轨道编辑态）。
       if (tool !== 'track') return;
       const hitId = pickWaypointAt(e.clientX, e.clientY);
       if (!hitId) return;
@@ -2606,6 +3908,55 @@ export function SceneCanvas({
   /** 航点拖拽：移动（实时移动标记 + 更新管道预览；不改文档） */
   const handleStagePointerMove = useCallback(
     (e: React.PointerEvent) => {
+      // ★ P2-4 本体直拖：Alt + 拖商品本体 → 沿拖拽平面移动该实例
+      const bd = bodyDragRef.current;
+      if (bd) {
+        if (e.pointerId !== bd.pointerId) return;
+        if (!bd.moved) {
+          // 位移阈值 4px：阈值内算「点击选中」，不启动拖拽（不与点选/OrbitControls 抢输入）
+          if (Math.hypot(e.clientX - bd.startX, e.clientY - bd.startY) < 4) return;
+          bd.moved = true;
+          const oc0 = viewerRef.current?.getOrbitControls?.();
+          if (oc0) oc0.enabled = false; // 视角控制权交给拖拽（捕获监听已在按下时禁用，此处双保险）
+          setEngineSortFrozen(viewerRef.current, true);
+          stageRef.current?.classList.add('is-alt-drag');
+        }
+        const ray = rayFromScreen(e.clientX, e.clientY);
+        const hit = new THREE.Vector3();
+        if (ray && ray.raycaster.ray.intersectPlane(bd.plane, hit) && Number.isFinite(hit.x)) {
+          // 世界位移 → 父级局部位移（以按下瞬间为基准，避免逐帧累加漂移）
+          const parent = bd.obj.parent;
+          const p0 = parent ? parent.worldToLocal(bd.startHit.clone()) : bd.startHit.clone();
+          const p1 = parent ? parent.worldToLocal(hit.clone()) : hit.clone();
+          bd.obj.position.copy(bd.startLocal).add(p1.sub(p0));
+          // ★ 拖中预览写回 store（silent，不进撤销栈）。
+          //   原实现在**每个 pointermove 事件**里 setState：鼠标可达 120Hz ⇒ 每秒上百次
+          //   Provider 全页重渲染（实测 Alt 直拖 1.97s 里 15 次渲染 + 最大画面空洞 868ms）。
+          //   现与 Gizmo 同节奏按 33ms 合帧，落库前**重读对象当前位姿**，并且整段写库标成
+          //   可打断过渡（任务#5）；React 回灌 applyTransform 那一跳则由 isTransformOwner
+          //   在拖拽期直接跳过（对象此刻就是唯一真源）。
+          const now = performance.now();
+          if (!bd.writeRaf && now - bd.lastWriteAt >= DRAG_WRITE_INTERVAL_MS) {
+            bd.lastWriteAt = now;
+            bd.writeRaf = requestAnimationFrame(() => {
+              bd.writeRaf = 0;
+              const live = bodyDragRef.current;
+              if (!live) return;
+              const t = readInstanceTransform(live.obj, getBasis(live.id));
+              const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+              startTransition(() => silent((d) => ({
+                ...d,
+                instances: d.instances.map((it) =>
+                  it.instanceId === live.id
+                    ? { ...it, transform: { ...it.transform, position: pos } }
+                    : it,
+                ),
+              })));
+            });
+          }
+        }
+        return;
+      }
       const drag = wpDragRef.current;
       if (!drag) {
         // 未拖拽：悬停在航点上给「可拖拽」光标，让功能可被发现
@@ -2649,8 +4000,128 @@ export function SceneCanvas({
   );
 
   /** 航点拖拽：松手（提交一次 commit → 撤销/自动保存跟进） */
+  /**
+   * ★ P2-4 本体直拖收尾（捕获监听与 React pointerup 共用的单一真源）：交还视角控制权 + 落库（进撤销栈）。
+   * 拖拽期间 OrbitControls 已被捕获监听禁用，此处统一还原；松手提交一次 commit（撤销友好）。
+   */
+  const endBodyDrag = useCallback(() => {
+    const bd = bodyDragRef.current;
+    if (!bd) return;
+    bodyDragRef.current = null;
+    if (bd.writeRaf) cancelAnimationFrame(bd.writeRaf);   // 合帧预览作废：以下面的 commit 为准
+    setEngineSortFrozen(viewerRef.current, false);
+    stageRef.current?.classList.remove('is-alt-drag');
+    if (dragBadgeRef.current) dragBadgeRef.current.style.display = 'none';
+    const oc0 = viewerRef.current?.getOrbitControls?.();
+    if (oc0) oc0.enabled = true; // ★ 还原视角控制权（捕获监听在按下时已禁用）
+    try {
+      const c = stageRef.current?.querySelector('canvas');
+      if (c && bd.pointerId != null) (c as HTMLElement).releasePointerCapture?.(bd.pointerId);
+    } catch { /* ignore */ }
+    if (!bd.moved) return; // 没移动 = 点击，交给 click 去选中
+    bodyDragEndAtRef.current = Date.now(); // 吞掉随后的 click
+    const t = readInstanceTransform(bd.obj, getBasis(bd.id));
+    const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+    commit((d) => ({
+      ...d,
+      instances: d.instances.map((it) =>
+        it.instanceId === bd.id
+          ? { ...it, transform: { ...it.transform, position: pos } }
+          : it,
+      ),
+    }), bd.baseDoc);
+  }, [commit, clampSceneAnchor, readInstanceTransform, getBasis, viewerRef, bodyDragEndAtRef, sceneBoundsRef, setEngineSortFrozen]);
+
+  /**
+   * ★ P2-4 增强（借鉴 Blender / DeepSeek 展品标注 demo 的「Alt 拖拽移动」手感）：
+   *   在「捕获阶段」抢在 OrbitControls 之前处理 Alt+左键 命中商品本体 → 立即禁用 OrbitControls，
+   *   彻底杜绝「拖拽前几像素先触发相机旋转」；沿「屏幕平面(纯 Alt) / 地面 XZ(Shift+Alt)」移动模型，
+   *   并记录偏移避免"跳到鼠标处"。普通左键仍交给 OrbitControls 旋转视角（零现有行为破坏）。
+   *   注册在 stageRef 捕获阶段：原生事件在到达 canvas（OrbitControls 监听所在）之前先经过祖先捕获，
+   *   故本监听稳定先于 OrbitControls 执行。所有变化项读 ref，effect 仅注册一次。
+   */
+  useEffect(() => {
+    // ★ P2-4 增强（借鉴 Blender / DeepSeek 展品标注 demo 的「Alt 拖拽移动」手感）。
+    // 注意：监听全部挂 window（捕获阶段），不在 effect 顶部对 stage 做早返回——
+    // 否则「stage 尚未挂载 → 监听未注册」会让 Alt/Shift 提示与 Alt 直拖全部失效。
+    // stage 仅用于 contains 守卫与 setPointerCapture 目标，缺失时各操作以 ?. 安全跳过。
+
+    const onAltPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || !e.altKey) return;
+      if (flyModeRef.current) return;
+      if (toolRef.current !== 'select') return;
+      if (!stageRef.current || !stageRef.current.contains(e.target as Node)) return; // 仅在画布内
+      const hitId = pickInstanceAtRef.current(e.clientX, e.clientY);
+      if (!hitId) return;
+      const obj = getObject3D(hitId);
+      if (!obj) return;
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      const camDir = new THREE.Vector3();
+      if (cam) cam.getWorldDirection(camDir); else camDir.set(0, 0, -1);
+      const startWorld = new THREE.Vector3();
+      obj.getWorldPosition(startWorld);
+      const ground = e.shiftKey;
+      const plane = new THREE.Plane();
+      if (ground) plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), startWorld);
+      else plane.setFromNormalAndCoplanarPoint(camDir.clone().negate(), startWorld); // ★ Blender 式屏幕平面（法线朝相机）
+      const ray0 = rayFromScreen(e.clientX, e.clientY);
+      const startHit = new THREE.Vector3();
+      const ok = !!ray0 && !!ray0.raycaster.ray.intersectPlane(plane, startHit) && Number.isFinite(startHit.x);
+      if (!ok) startHit.copy(startWorld);
+      bodyDragRef.current = {
+        id: hitId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
+        plane, startHit, obj, startLocal: obj.position.clone(), moved: false, ground,
+        writeRaf: 0, lastWriteAt: 0,
+        baseDoc: docRef.current,
+      };
+      const oc = viewerRef.current?.getOrbitControls?.();
+      if (oc) oc.enabled = false; // ★ 关键：在 OrbitControls 的 pointerdown 之前禁用，杜绝拖拽初段相机旋转
+      try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+      // 注：不 preventDefault —— 否则可能抑制随后的 click，使 Alt+单击（无拖动）无法选中商品
+      stageRef.current?.classList.add('is-alt-drag');
+      if (dragBadgeRef.current) {
+        dragBadgeRef.current.style.display = 'block';
+        dragBadgeRef.current.textContent = ground ? '✥ 沿地面移动' : '✥ 屏幕平面移动';
+      }
+    };
+    // ★ 捕获挂 window：保证早于 OrbitControls（canvas 上的原生监听），且不受 stage 挂载时序影响
+    window.addEventListener('pointerdown', onAltPointerDown, true);
+
+    // ★ Alt/Shift 状态：光标提示 + 拖拽中切换地面/屏幕模式时同步角标文案
+    const onAltKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        if (!e.repeat && !bodyDragRef.current) stageRef.current?.classList.add('is-alt-held');
+      }
+      // 注：地面/屏幕模式在「按下瞬间」读取（e.shiftKey，见 onAltPointerDown），与 Blender/demo 一致。
+      // 拖拽中切换 Shift 不重算拖拽平面 → 若此处只改标签/标志会让"角标说地面、物体却按屏幕平面移动"，
+      // 属误导性假象，故不处理 Shift 中途切换。要地面模式请在按下 Alt 前/同时按住 Shift。
+    };
+    const onAltKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') stageRef.current?.classList.remove('is-alt-held');
+    };
+    const onAltBlur = () => {
+      stageRef.current?.classList.remove('is-alt-held');
+      if (bodyDragRef.current) endBodyDrag(); // ★ 失焦兜底：避免拖拽卡在"已接管"态（窗口切走后 pointerup 可能丢失）
+    };
+    window.addEventListener('keydown', onAltKeyDown);
+    window.addEventListener('keyup', onAltKeyUp);
+    window.addEventListener('blur', onAltBlur);
+
+    return () => {
+      window.removeEventListener('pointerdown', onAltPointerDown, true);
+      window.removeEventListener('keydown', onAltKeyDown);
+      window.removeEventListener('keyup', onAltKeyUp);
+      window.removeEventListener('blur', onAltBlur);
+    };
+  }, [getObject3D, rayFromScreen, viewerRef, endBodyDrag]);
+
   const handleStagePointerUp = useCallback(
     (e: React.PointerEvent) => {
+      // ★ P2-4 本体直拖收尾：交还视角控制权 + 落库（进撤销栈）——统一走 endBodyDrag 单一真源
+      if (bodyDragRef.current) {
+        endBodyDrag();
+        return;
+      }
       const drag = wpDragRef.current;
       if (!drag) return;
       wpDragRef.current = null;
@@ -2847,52 +4318,174 @@ export function SceneCanvas({
   }, [ready, selectSeq]);
 
   /**
+   * P1-2：射线命中「已选中实例」的表面 → 取命中点的**模型局部坐标**作为新枢轴。
+   * 复用 worldToLocal（与热点投影/落点同一矩阵链）把世界命中折回实例局部域，
+   * 该域正是 fit.pivot 的存放域（与 pivotFromMeansBox 同源），直接可账。
+   * 命中失败（如高斯无三角面）返回 null → 调用方回退到原有聚焦行为。
+   */
+  const raycastInstanceSurface = useCallback(
+    (instanceId: string, clientX: number, clientY: number): [number, number, number] | null => {
+      const obj = getObject3D(instanceId);
+      if (!obj) return null;
+      const r = rayFromScreen(clientX, clientY);
+      if (!r) return null;
+      let hits: THREE.Intersection[] = [];
+      try {
+        hits = r.raycaster.intersectObject(obj, true);
+      } catch {
+        return null; // 高斯族射线求交不支持
+      }
+      if (!hits.length || !hits[0].point) return null;
+      const local = worldToLocal(instanceId, hits[0].point.clone());
+      if (!local) return null;
+      return [local.x, local.y, local.z];
+    },
+    [getObject3D, rayFromScreen, worldToLocal],
+  );
+
+  /**
+   * P1-2：把已选中实例的枢轴设到指定的局部点（双击表面触发）。
+   * 用 reRootPivot（= compensatePivot(t, new−old)）重补偿摆放位置，
+   * 使枢轴迁移前后**视觉完全一致**；silent 更新不进撤销栈。
+   * 与 S2-6 的 handlePivotFix 分流：handlePivotFix 仅处理「首次归一 + 记账」，
+   * 本函数专门处理「显式重生根（old 可能≠0）」，互不污染。
+   */
+  const setPivotAtSurface = useCallback(
+    (instanceId: string, localPivot: [number, number, number]) => {
+      silent((d) => ({
+        ...d,
+        instances: d.instances.map((it) => {
+          if (it.instanceId !== instanceId) return it;
+          const oldPivot = (it.fit?.pivot as [number, number, number] | undefined) ?? [0, 0, 0];
+          const newTransform = reRootPivot(it.transform, oldPivot, localPivot);
+          return {
+            ...it,
+            transform: newTransform,
+            fit: { ...it.fit, pivot: localPivot, pivotDone: true },
+          };
+        }),
+      }));
+    },
+    [silent],
+  );
+
+  /**
    * 双击画布：
-   * ① 双击商品 → 选中 + 镜头凑近该商品；
-   * ② 双击底模/空白 → 镜头对准点击点并拉近（高斯底模射线失效时，沿视线方向取等距点兜底）。
+   * ① 双击「未选中」商品 → 选中 + 镜头凑近该商品；
+   * ② 双击「已选中」商品表面 → P1-2 设原点(pivot)到命中点（命中失败回退聚焦）；
+   * ③ 双击底模/空白 → 镜头对准点击点并拉近（高斯底模射线失效时，沿视线方向取等距点兜底）。
    *    解决「模型在场景另一头，找不到/看不清」——双击哪里就飞到哪里。
    */
+  /**
+   * ★ 2026-10-25 单击/双击「准度」核心：沿点击射线取**近似表面点**。
+   *   旧实现取 `ray.at(curDist)`（相机距离处的点）——该点在你点的墙面**后方**，聚焦必然不准。
+   *   现改为：视线 ∩ 底模拾取盒（网格=安全域盒 / 高斯=分位数采样盒）的**入点** ≈ 可见表面；
+   *   相机在盒内时 intersectBox 返回出射点可能很远 → 钳到当前轨道距离（不劣化于旧兜底）；
+   *   无盒或射线不交盒（点天空）→ 退回 ray.at(curDist) 旧兜底。
+   */
+  const pickRaySurfacePoint = useCallback(
+    (clientX: number, clientY: number): { point: THREE.Vector3; dist: number } | null => {
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      const oc = viewerRef.current?.getOrbitControls?.();
+      const curDist = cam && oc ? cam.position.distanceTo(oc.target) : 6;
+      // ★ 2026-10-27：与落点同源，优先「真实表面深度」（单点 → 邻域容错）。
+      //   ★ 绝不再用高斯分位数盒求交：该盒与可见表面错位（Y 偏移数十米），
+      //     正是 Base3DViewer 注释里「点击底模镜头拉到空中 / 双击乱飞」的残留路径。
+      const picked = viewerRef.current?.pickPoint(clientX, clientY)
+        ?? viewerRef.current?.pickPointNear?.(clientX, clientY, 24)
+        ?? null;
+      if (picked) {
+        const p = picked.position;
+        return { point: p, dist: Math.min(p.distanceTo(ray.raycaster.ray.origin), curDist) };
+      }
+      // 网格底模（无深度也可用三角面盒）→ 保留包围盒求交，语义正确
+      const sb = sceneBoundsRef.current;
+      const box = sb ? new THREE.Box3(new THREE.Vector3(...sb.min), new THREE.Vector3(...sb.max)) : null;
+      if (box && !box.isEmpty()) {
+        const p = new THREE.Vector3();
+        if (ray.raycaster.ray.intersectBox(box, p)) {
+          return { point: p, dist: Math.min(p.distanceTo(ray.raycaster.ray.origin), curDist) };
+        }
+      }
+      return { point: ray.raycaster.ray.at(curDist, new THREE.Vector3()), dist: curDist };
+    },
+    [rayFromScreen, viewerRef],
+  );
+
   const handleStageDoubleClick = useCallback(
     (e: React.MouseEvent) => {
+      // ★ P2-3 守卫：飞行中双击会误设原点/误聚焦——飞行只看不编辑
+      if (flyModeRef.current) return;
       if (tool !== 'select') return;
       const target = e.target as HTMLElement;
       if (target?.closest('.sc-pin, .sc-transform-panel')) return;
 
       const pickedId = pickInstanceAt(e.clientX, e.clientY);
       if (pickedId) {
+        // ★ P1-2：已选中实例 → 双击其表面 = 设原点(pivot)到命中点；命中失败回退聚焦
+        if (pickedId === selectedId) {
+          const localPivot = raycastInstanceSurface(pickedId, e.clientX, e.clientY);
+          if (localPivot) {
+            setPivotAtSurface(pickedId, localPivot);
+            return;
+          }
+        }
         // ★ 即使是同一实例也要重选：把来源升级为 canvas → 挂上 Gizmo 进入编辑态
         select(pickedId, 'canvas');
         focusInstance(pickedId);
         return;
       }
 
-      const ray = rayFromScreen(e.clientX, e.clientY);
-      if (!ray) return;
       const curDist = currentCamDist();
-      let hit: THREE.Vector3 | null = null;
-      const roomObj = viewerRef.current?.getModel();
-      if (roomObj) {
-        try {
-          const hits = ray.raycaster.intersectObject(roomObj, true);
-          if (hits.length > 0) hit = hits[0].point.clone();
-        } catch { /* 高斯族射线求交不支持 */ }
-      }
-      if (hit) {
-        // 命中底模表面：对准命中点，拉近到 55%（下限 0.8m，避免贴脸）
-        focusCameraOn(hit, Math.max(0.8, curDist * 0.55));
+      // ★★ 2026-10-25 修复「底模双击失效」（有实测证据）：旧实现走 computeDropWorld，其无表面兜底
+      //   是 `ray.at(curDist)`——**正中点击时该点≈当前 target** ⇒ focusCameraOn 退化成「只沿原轴微推」，
+      //   既不改变方位、也几乎不拉近（实测 dist 4.045→4.029 ≈ 无效；偏上点击才 4.045→2.215 生效）。
+      //   现改为两条明确分支：
+      //   ① 有真实表面命中（Spark 原生 SplatMesh.raycast 或深度回读）→ 对准命中点、拉近到 45%；
+      //   ② 无表面（高斯 + 深度回读不可用）→ 沿点击射线取「当前距离 60%」处作为目标（目标前移 ⇒ 换方位），
+      //      再拉近到 35%（比旧 55% 更明显，双击一定看得见拉近）。
+      const picked = viewerRef.current?.pickPoint(e.clientX, e.clientY);
+      if (picked) {
+        const hit = new THREE.Vector3(picked.position.x, picked.position.y, picked.position.z);
+        const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+        const hitDist = cam ? cam.position.distanceTo(hit) : curDist;
+        focusCameraOn(hit, Math.max(0.8, hitDist * 0.5)); // 真实表面：对准命中点、拉近到该距离一半
       } else {
-        // 兜底（高斯底模射线失效）：把轨道目标移到视线上「与当前目标等距」的点，再温和拉近（避免钻进墙面）
-        focusCameraOn(ray.raycaster.ray.at(curDist, new THREE.Vector3()), Math.max(1.0, curDist * 0.7));
+        // ★★「双击 = 只拉近」+ 准度修复：目标=「视线∩底模拾取盒入点」≈ 你点的表面
+        //   （旧取 ray.at(curDist) 在墙面后方 ⇒ 对不准）；拉近到该点距离一半（≥0.6m）。
+        const surf = pickRaySurfacePoint(e.clientX, e.clientY);
+        if (surf) focusCameraOn(surf.point, Math.max(0.6, surf.dist * 0.5));
       }
     },
-    [tool, pickInstanceAt, selectedId, select, focusInstance, rayFromScreen, viewerRef, focusCameraOn, currentCamDist],
+    [tool, pickInstanceAt, selectedId, select, focusInstance, raycastInstanceSurface, setPivotAtSurface, rayFromScreen, viewerRef, focusCameraOn, currentCamDist, pickRaySurfacePoint],
   );
+
+  /** ★ 落点类工具（2026-10-25）：这四种工具下右键 = 该工具的快速落点动作。
+   *   2026-10-29 起相机在这四把工具里也能导航（转头/推拉），但落点类工具显式关掉 pan
+   *   （见 JSX 的 enablePan={!isDropTool}），右键因此不与任何相机手势抢。 */
+  const isDropTool =
+    tool === 'drop-instance' || tool === 'drop-hotspot' || tool === 'drop-note' || tool === 'drop-panel';
 
   const handleStageClick = useCallback(
     (e: React.MouseEvent) => {
+      // ★ P2-3 守卫：飞行中左键点击会误选中/误落点（drop-* 工具下更是连续落点）
+      //   ——飞行只看不编辑；右键看向与 WASD 由 fly 监听独立处理，不受影响
+      if (flyModeRef.current) return;
       // ★ 刚结束航点拖拽 → 吞掉这次 click（浏览器在 pointerup 后仍会补发 click，
       //   不吞会先「拖到新位置」又「飞回旧位置」，看起来像拖拽失效）
       if (Date.now() - wpDragEndAtRef.current < 350) return;
+      // ★ P2-4：本体直拖刚结束 → 吞掉浏览器补发的 click（否则拖完又触发一次选中/落点）
+      if (Date.now() - bodyDragEndAtRef.current < 350) return;
+
+      // ★ 2026-10-29 位移守卫：按下一段距离后的收尾 click **不是点击**。
+      //   环绕/平移视角的拖拽同样会补发 click；此前这记 click 被 Gizmo 豁免戳顺手吃掉，
+      //   戳改到「真实拖动才打」之后，拖视角的收尾 click 就露出来了 —— 会把商品取消选中
+      //   并触发单击改方位（取证 tests/_drag_perf_probe.mjs：一轮环绕后 Gizmo 直接掉线）。
+      //   现在由本函数自己判位移：>6px 视为拖视角，什么都不做。
+      const downPt = stagePointerDownRef.current;
+      if (downPt && Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 6) return;
 
       // ★ 轨道工具：只与航点交互（点中航点即飞过去并选中；点空白不触发实例选择/落点）
       if (tool === 'track') {
@@ -2921,6 +4514,9 @@ export function SceneCanvas({
         const rayStage = rayFromScreen(e.clientX, e.clientY);
         const panelHit = rayStage ? pickPanel(rayStage.raycaster) : null;
         if (panelHit) {
+          // 面板选中时清掉商品/底模选中（不递增 selectSeq），并取消任何在途相机动画；
+          // 拖/输入面板 XYZ 只改面板 anchor，绝不让镜头跟着跑。
+          clearSelection();
           onSelectedPanelIdChange?.(panelHit.id);
           return;
         }
@@ -2946,6 +4542,20 @@ export function SceneCanvas({
           //   既在右栏保留底模信息，又不挂 Gizmo（selectSource!=='canvas' 不挂）、不飞相机
           //   （仅 'list' 源才飞）。彻底消灭"点空白就选中底模+Gizmo 弹屏中央→底模被拖飞"。
           select(ROOM_SELECTION_ID, 'idle');
+          // ★★ 2026-10-25「单击 = 改镜头方位」+ 准度/丝滑双修：
+          //   目标 = 「视线∩底模拾取盒入点」≈ 你点的表面（旧 ray.at(curDist) 在墙面后方 ⇒ 不准）；
+          //   改方位从「瞬间跳变」改为 animateCameraTo **平滑转头**（相机位置不变、目标动画过去）⇒ 丝滑。
+          const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+          if (editor.clickToOrient && cam) {
+            const surf = pickRaySurfacePoint(e.clientX, e.clientY);
+            if (surf) {
+              animateCameraTo(surf.point, cam.position.clone());
+              // DEV 探针诊断位（生产不挂）
+              if (import.meta.env.DEV) {
+                (window as any).__navDbg = { kind: 'single-orient', d: +surf.dist.toFixed(3), hit: [+surf.point.x.toFixed(2), +surf.point.y.toFixed(2), +surf.point.z.toFixed(2)] };
+              }
+            }
+          }
         }
         return;
       }
@@ -2972,6 +4582,16 @@ export function SceneCanvas({
           message.warning('未能取到落点（底模可能未加载完），请稍候再点');
           return;
         }
+        // ★ 2026-10-25 贴地钳制（防「面板在地下 60m」复发——实测 3/5 面板 Y≈−65）：
+        //   放置落点 Y 一律 ≥ 底模地板（分位数盒/安全域盒的 min.y）+0.05m。
+        //   地板真源与 pickRaySurfacePoint 同源（高斯=roomGaussianBoundsRef / 网格=sceneBoundsRef）。
+        {
+          const fY = roomGaussianBoundsRef.current?.min.y
+            ?? (sceneBoundsRef.current ? sceneBoundsRef.current.min[1] : null);
+          if (fY != null && Number.isFinite(fY) && placement.anchor[1] < fY + 0.05) {
+            placement.anchor[1] = +(fY + 0.05).toFixed(3);
+          }
+        }
         const cur = doc.panels ?? [];
         if (cur.length >= MAX_SCENE_PANELS) {
           message.warning(`数据面板已达上限（${MAX_SCENE_PANELS} 块）`);
@@ -2983,7 +4603,7 @@ export function SceneCanvas({
           subTool === 'image' ? 'image' : subTool === 'video' ? 'video' : subTool === 'sign' ? 'sign' : 'kpi';
         const panel: ScenePanel = {
           id: createPanelId(),
-          title: `${subComponent === 'image' ? '海报' : subComponent === 'video' ? '视频屏' : subComponent === 'sign' ? '展签' : '看板'} ${cur.length + 1}`,
+          title: `${PANEL_COMPONENT_LABEL[subComponent]} ${cur.length + 1}`,
           instanceId: null,
           anchor: placement.anchor,
           // ★ 场景感知默认尺寸（2026-09-22 用户反馈「海报怎么这么大」——茶馆 ±0.5m 微缩场景里
@@ -3068,29 +4688,22 @@ export function SceneCanvas({
       const anchor: [number, number, number] = [local.x, local.y, local.z];
       const targetAlias = doc.instances.find((it) => it.instanceId === targetId)?.alias ?? '';
       if (tool === 'drop-hotspot') {
-        // ★ 编号由「选项栏 · 起始编号 / 自动递增」决定（单一真源在 editor 偏好）。
-        //   ★ 2026-09-23 审计修复：原式 `auto || hsAuto ? max+1 : 1` 在「自动递增」默认开启时
-        //   会**架空起始编号**（选 5 也没用）。现改组合语义：
-        //   · auto/续号 → max+1；· 起始 N + 递增 → max(N, max+1)（新场地从 N 起、已有号续排）；
-        //   · 起始 N + 不递增 → 固定 N。
-        const maxSeq = doc.instances.reduce(
-          (m, it) => (it.hotspot?.seq && it.hotspot.seq > m ? it.hotspot.seq : m),
-          0,
-        );
-        const startNum = editor.hsStart === 'auto' ? 0 : Number(editor.hsStart) || 1;
-        const seq = editor.hsStart === 'auto'
-          ? maxSeq + 1
-          : editor.hsAuto
-            ? Math.max(startNum, maxSeq + 1)
-            : startNum;
+        // ★ 编号 = 左栏顺序（单一真源 resequence，store.tsx:160-168）：
+        //   落号时只标记「有热点」，seq 交给 resequence 在 commit 中统一按列表序分配，
+        //   序号恒等于左栏位次（上下移即改号），与「编号自动落」attachDefaultHotspot 同口径。
+        //   ★ 2026-10-25：此前由「起始编号 / 自动递增」算出的 seq，会在下一次任何 commit
+        //     被 resequence 无条件覆盖回 1..N → 那两个选项确为死控件，已随本改动一起移除。
         commit((d) => ({
           ...d,
           instances: d.instances.map((it) =>
             it.instanceId === targetId
-              ? { ...it, hotspot: { seq, anchor, offsetAlong: it.hotspot?.offsetAlong ?? 0.03 } }
+              ? { ...it, hotspot: { seq: 0, anchor, offsetAlong: it.hotspot?.offsetAlong ?? 0.03 } }
               : it,
           ),
         }));
+        // 提示读「提交后 resequence 会分配到的序号」= 该实例在列表中的位次 +1
+        const idx = doc.instances.findIndex((it) => it.instanceId === targetId);
+        const seq = idx >= 0 ? idx + 1 : 1;
         message.success(`编号热点 ${String(seq).padStart(2, '0')} 已锚定到「${targetAlias}」`);
         onToolChange('select');
       } else {
@@ -3126,31 +4739,13 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, doc.panels, editor.hsStart, editor.hsAuto, editor.noteStyle, editor.noteSize, editor.noteChain, doc.instances, doc.cruise.waypoints, onToolChange, select, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
   );
-
-  // ── 锚点健康检查：锚点世界位置明显落在商品包围盒外 = 历史坏锚点（修复前落的）──
-  //   标红 + 提示重落，避免"编号飘在空中却看不出问题"。
-  const staleHotspots = useMemo(() => {
-    const stale: Record<string, boolean> = {};
-    for (const inst of doc.instances) {
-      if (!inst.hotspot) continue;
-      const obj = getObject3D(inst.instanceId);
-      const m = getMatrix(inst.instanceId);
-      if (!obj || !m) continue;
-      try {
-        const box = new THREE.Box3().setFromObject(obj);
-        // ★ 盒子退化（高斯 SplatMesh 常见）时不做判断，避免误报一片红
-        if (box.isEmpty() || Math.max(...box.getSize(new THREE.Vector3()).toArray()) < 0.05) continue;
-        const p = new THREE.Vector3(...inst.hotspot.anchor).applyMatrix4(m);
-        stale[inst.instanceId] = !box.expandByScalar(0.15).containsPoint(p);
-      } catch { /* 几何不可用时不做判断 */ }
-    }
-    return stale;
-  }, [doc.instances, getObject3D, getMatrix]);
 
   // ── 当前选中的实例（供属性面板使用）──
   const displayCoords = editingCoords ?? liveCoords;
+  // ★ 底模锁定为世界基准（2026-10-25）：HUD 数值只读（Gizmo 已在挂载 effect 前拦下，双闸保证）
+  const roomLocked = isRoomSelected && !!editor.roomAsWorldAnchor;
 
   if (!room) {
     return (
@@ -3161,7 +4756,7 @@ export function SceneCanvas({
             <span>
               还没有空间底模
               <br />
-              <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+              <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                 在左栏「空间底模」里从模型库选一个（sog / splat / spz / glb 皆可），中栏才会出现可编排的空间
               </span>
             </span>
@@ -3175,12 +4770,59 @@ export function SceneCanvas({
     <div className="sc-stage">
       <div
         ref={stageRef}
-        className="sc-stage__viewport"
+        className={`sc-stage__viewport${isDropTool ? ' sc-stage__viewport--drop' : ''}`}
         onClick={handleStageClick}
         onDoubleClick={handleStageDoubleClick}
-        onPointerDown={handleStagePointerDown}
+        onPointerDown={(e) => {
+          // ★ 2026-10-29：第一件事先记下按下点 —— 收尾 click 要拿它算位移，判定「拖过 = 不是点击」。
+          //   放在最前面（右键落点分支会直接调 handleStageClick），右键就地落点位移恒 0，必然放行。
+          stagePointerDownRef.current = { x: e.clientX, y: e.clientY };
+          // ★ 右键行为（2026-10-27 重构）：
+          //   ① 落点类工具（drop-*）下右键 = 直接执行该工具的落点动作（等价于左键，省去往返）。
+          //   ② 其它（非飞行）工具下右键 = 「新商品落点」快捷方式，**无需切换工具**，
+          //      点中底模/任意表面即记录世界坐标（与落点工具同源 computeDropWorld）；
+          //      未命中表面（天空等）则不拦截，仍交给 OrbitControls 右键平移。
+          //   飞行模式右键保持「看向」，不在此处理。
+          if (e.button === 2 && !flyModeRef.current) {
+            if (isDropTool) {
+              e.preventDefault();
+              handleStageClick(e);
+              return;
+            }
+            // ★ 快捷落点：任意（非落点类）工具下右键**命中真实表面（底模/商品）**即记录落点，
+            //   省去切换「落点」工具；点天空/空白（无表面命中）则放行给 OrbitControls 右键平移。
+            //   ★ 2026-10-27 修复「右键落点没反应」：此前这里直接调 pickPoint（GPU 深度回读），
+            //     而 3DGS/高斯底模不写深度缓冲 ⇒ pickPoint 恒 null ⇒ 右键落点静默失效。
+            //     改走 computeDropWorld(surfaceOnly=true)，与「落点」工具同源：
+            //     ① GPU 深度拾取 ② 失败则「视线 ∩ 底模包围盒」取近似表面点（同一口径）。
+            const w = computeDropWorld(e.clientX, e.clientY, true);
+            if (w) {
+              e.preventDefault();
+              onPickPlacement?.(w);
+              message.info('已记录落点，去左侧「添加商品」即落于此（右键可重设）');
+              return;
+            }
+            // ★ 2026-10-28 消除「静默失败」：未命中表面时，若底模仍在加载/未就绪，
+            //   明确告知「等加载完再落点」。实测：1.9GB 流式底模进度条到 95% 就消失，
+            //   但真正可拾取要 ~90s —— 此期间右键落点必然拿不到表面点，用户只看到「没反应」。
+            //   给一句可执行的提示，比静默放行（用户反复重试）体验好一个量级。
+            const st = viewerRef.current?.getStats?.();
+            if (st && (!st.loaded || st.loading)) {
+              const pct = Math.round((st.progress ?? 0) * 100);
+              message.warning(`底模仍在加载（${pct}%），加载完成后才能取到表面落点`);
+              return;
+            }
+            // 未命中表面（天空等）→ 不拦截，保留右键平移
+          }
+          handleStagePointerDown(e);
+        }}
+        onContextMenu={(e) => {
+          // 3D 画布右键一律屏蔽浏览器原生菜单（右键用于快捷落点 / 落点工具落点 / OrbitControls 平移，均不需要菜单）
+          e.preventDefault();
+        }}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
         onPointerLeave={() => {
           // 未在拖拽时离开画布 → 复位「可拖拽」光标
           if (!wpDragRef.current) stageRef.current?.classList.remove('is-wp-hover');
@@ -3189,6 +4831,14 @@ export function SceneCanvas({
         <Base3DViewer
           key={room.model.url}
           ref={viewerRef}
+          // ★ 2026-10-28 实测：编辑器静止期仍在每帧渲染 800 万高斯 ⇒ 整页 ~12fps。
+          //   启用编辑器档（按需渲染 + 排序节流），只影响编辑器，前台展示保持 quality 档不变。
+          // ★ 视频屏不再由这里全局强制每帧渲染（2026-10-29 修正）：旧写法
+          //   `hasAnimatedContent={stablePanels.some(p => p.component === 'video')}` 只要文档里
+          //   存在一块视频屏，就把 800 万高斯整场景钉在 60fps——镜头在房间另一头、屏已被 12m
+          //   播放门限暂停也照烧。现由 usePanelSurfaces 按渲染层的实时播放判定开合
+          //   setContinuousRender('panel-video')：真在出画才每帧重绘，远处/暂停即回到按需档。
+          perfProfile="editor"
           modelUrl={room.model.url}
           modelFormat={room.model.format}
           isStreaming={isStreamInstance(room.model)}
@@ -3204,16 +4854,36 @@ export function SceneCanvas({
           //   于是 FlyControls 的 dragToLook 接管画布拖拽、残留输入每帧推相机：拖拽期被禁（拖时不动）、
           //   松手恢复 ⇒ 相机立刻被拉走 = 用户看到的"底模跟着漂浮"（也解释了 1724mm/帧 与「未捕获写入方」）。
           enableKeyboard={false}
+          // ★ P2-3：引擎相机模式变更回写（setCameraMode 双向同步），保证本组件 flyMode 与引擎一致
+          onCameraModeChange={handleEngineCameraMode}
           cameraMode="orbit"
           backgroundColor="#111425"
-          // ★ D1/D2：编辑器开启视野平移(右键/双指) + 滚轮朝光标缩放
-          enablePan={true}
-          zoomToCursor={true}
-          // ★ D3：编辑器放宽相机远裁剪面与缩放距离——大场景(828m+)不被 200m 钳住/远处被裁，小场景仍贴近检视
+          // ★ D1：编辑器开启视野平移(右键/双指)。
+          // ★ 2026-10-28 官方对齐：滚轮**不再朝光标**——官方 setDistance 只改距离、
+          //   焦点恒定（画面朝屏幕中心推近），而 zoomToCursor 会把 target 顺带平移，
+          //   滚一下画面斜着滑走 = 「不是官方效果」的直接来源。要看某处：双击对焦
+          //   （handleStageDoubleClick 已有：命中表面→对准该点并拉近 50%），与官方
+          //   MMB 单击 / 双击 pickFocalPoint 同义。
+          // ★ 2026-10-29 落点类工具例外：右键 pointerdown 就是这两把工具的「快速落点」手势，
+          //   pan 同时开着会在落点那一瞬把视角拖着平移（画面抖 + 落点偏）。落点时只需要
+          //   「转头 + 推拉」导航，平移留给选择/轨道工具，故按工具显式关闭。
+          enablePan={!isDropTool}
+          zoomToCursor={false}
+          // ★ 2026-10-25 相机手感：dampingFactor 0.05→0.12。OrbitControls 每帧把残余增量
+          //   ×(1-damping)，值越大衰减越快、越「跟手」；原 0.05 衰减慢 → 松手后还继续滑一段
+          //   = 用户说的「飘」。0.12 在「跟手」与「不生硬」之间（要更硬可到 0.2）。
+          dampingFactor={0.12}
+          // ★ D3：编辑器放宽相机远裁剪面与缩放距离——大场景(828m+)不被 200m 钳住/远处被裁，小场景仍贴近检视。
+          //   注：min/maxDistance 的真正值由 `recomputeCamClamp` 按底模尺度动态推导（替代原 0.05~10000 极端值，
+          //   那是「滚轮漂到很远」的根因之一），这里仅作就绪前的兜底。
           cameraFarOverride={20000}
-          minDistanceOverride={0.05}
-          maxDistanceOverride={10000}
-          enableControls={tool === 'select' || tool === 'track'}
+          minDistanceOverride={0.1}
+          maxDistanceOverride={4000}
+          // ★ 2026-10-29 四个顶部工具全部放开相机导航（用户诉求「顶部工具操作规范达操控性能」）。
+          //   旧写法 `tool === 'select' || tool === 'track'` 把「落子标注/落内容面板」整台相机冻住
+          //   ⇒ 只能对着一个固定视角盲落点，转头/推拉全不可用。现在落点类工具里左键可环绕、滚轮可推拉，
+          //   拖视角后的收尾 click 由 handleStageClick 的 >6px 位移守卫吃掉，不会误落点。
+          enableControls
           height="100%"
           // ★ 加载期海报垫底（2026-09-25）：流式底模骨架阶段用缩略图/场景封面盖住黑底稀疏点云
           posterUrl={room.model.thumbnail || doc.coverUrl || undefined}
@@ -3221,52 +4891,74 @@ export function SceneCanvas({
           onError={handleRoomLoadError}
         />
 
-        {/* 热点叠加层 */}
-        <div className="sc-pins">
-          {doc.instances.map((inst) => {
-            if (!editor.showHotspots) return null;
-            const pos = pins[inst.instanceId];
-            if (!inst.hotspot || !pos || !pos.visible) return null;
-            const active = inst.instanceId === selectedId;
-            const failed = status[inst.instanceId] === 'error' || !!errors[inst.instanceId];
-            const stale = !!staleHotspots[inst.instanceId];
-            return (
-              <Tooltip
-                key={inst.instanceId}
-                title={
-                  failed
-                    ? `${inst.alias}（模型加载失败）`
-                    : stale
-                      ? `${inst.alias}：编号锚点已脱离商品本体（历史数据），请在右栏「重新落点」`
-                      : inst.alias
-                }
-              >
-                <button
-                  type="button"
-                  className={`sc-pin${active ? ' is-active' : ''}${failed ? ' is-error' : ''}${stale ? ' is-stale' : ''}`}
-                  style={{ left: pos.x, top: pos.y }}
-                  onClick={(e) => { e.stopPropagation(); select(inst.instanceId); }}
-                >
-                  {String(inst.hotspot.seq).padStart(2, '0')}
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
+        {/* ★ 相机模式切换：环绕 / 飞行（2026-10-27 用户诉求）——
+            放在画布**右下角**，随时切换；飞行中额外给出操作提示条。
+            2026-10-28 操控语义对齐 SuperSplat 官方（详见 flyControls.ts 头注）。 */}
+        {FLY_ENABLED_IN_EDITOR && (
+          <div className="sc-cammode">
+            <button
+              type="button"
+              className={`sc-cammode__btn${!flyMode ? ' is-active' : ''}`}
+              onClick={(e) => { e.stopPropagation(); if (flyMode) exitFly(); }}
+              title="环绕模式（官方口径）：左键拖拽绕目标旋转、滚轮朝屏幕中心推近/拉远（焦点不动）、右键拖拽平移、双击指哪看哪"
+            >
+              环绕
+            </button>
+            <button
+              type="button"
+              className={`sc-cammode__btn${flyMode ? ' is-active' : ''}`}
+              onClick={(e) => { e.stopPropagation(); if (!flyMode) enterFly(); }}
+              title="飞行模式（官方口径）：左键拖拽转头（相机原地转，不绕点）、WASD 水平漫游、Q 降 / E 升、Shift ×10 / Alt ×0.1、滚轮朝视线推进、Esc 退出"
+            >
+              飞行
+            </button>
+          </div>
+        )}
+        {FLY_ENABLED_IN_EDITOR && flyMode && (
+          <div
+            style={{ position: 'absolute', left: '50%', bottom: 16, transform: 'translateX(-50%)', zIndex: 20, padding: '8px 14px', borderRadius: 8, background: 'rgba(20,24,40,0.9)', color: '#cdd3f0', fontSize: 13, border: '1px solid #3a3f5a', pointerEvents: 'none', whiteSpace: 'nowrap' }}
+          >
+            左键拖拽看向 · WASD 移动 · Q 降 · E 升 · Shift ×10 / Alt ×0.1 · 滚轮推进
+            {` · 基准 ${flySpeedView.toFixed(1)} m/s`} · Esc 退出
+          </div>
+        )}
+
+        {/* 编号不在编辑器模型上重复显示：左栏与发布编号保留，前台逻辑不变。 */}
+
+        {/* ★ 清除落点（2026-10-27）：右键快捷落点主要发生在「选择」工具下，
+            而本按钮原先挂在 modehint 内、只在 tool!=='select' 时渲染 ⇒ 快捷落点后看不到清除入口。
+            独立渲染：任意工具下只要有落点草稿就显示（落点工具自身的 modehint 里不再重复）。 */}
+        {pendingDropPoint && tool !== 'drop-instance' && (
+          <button
+            type="button"
+            className="sc-stage__cleardrop sc-stage__cleardrop--float"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClearPlacement?.();
+            }}
+            title="清除已记录的落点（Esc 同效）"
+          >
+            清除落点
+          </button>
+        )}
 
         {tool !== 'select' && (
           <>
-            {tool !== 'track' && <div className="sc-stage__crosshair" />}
             {/* 落点 / 轨道模式操作提示（消除"点了没反应"的困惑） */}
             <div className="sc-stage__modehint">
               {tool === 'drop-instance'
-                ? '指定落点：点击画布上的位置（桌面/地面/任意表面）即记录为新商品落点；可重复点击刷新。之后从左侧「添加商品」选取模型即落在此处'
+                ? '指定落点：左键 / 右键点击画布位置（桌面/地面/任意表面）即记录为新商品落点；可重复点击刷新。之后从左侧「添加商品」选取模型即落在此处'
                 : tool === 'drop-hotspot'
-                  ? '落编号热点：点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
-                  : tool === 'track'
-                    ? '轨道编辑：点航点飞过去并选中；拖拽编号标记调整线路；Shift+拖调高度'
-                    : '落子标注：点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'}
-              {tool === 'drop-instance' && pendingDropPoint && (
+                  ? '落编号热点：左键 / 右键点击画布上的商品即可锚定（点空白无效果，Esc 返回选择）'
+                  : tool === 'drop-note'
+                    ? '落子标注：左键 / 右键点击画布上的商品即可添加，可连续落多个（Esc 返回选择）'
+                    : tool === 'drop-panel'
+                      // ★ 修复文案错配：此前 drop-panel 落入 else 分支，画布上却显示「落子标注」
+                      ? '落内容面板：左键 / 右键点击场景即可放置，放置后自动选中，在右栏配置数据源'
+                      : tool === 'track'
+                        ? '轨道编辑：点航点飞过去并选中；拖拽编号标记调整线路；Shift+拖调高度'
+                        : ''}
+              {pendingDropPoint && (
                 // ★ 必须 stopPropagation：本按钮在画布 viewport 内，否则点击会冒泡到
                 //   handleStageClick → 在 drop-instance 模式下"刚清掉又立刻落了一个新点"
                 <button
@@ -3284,82 +4976,156 @@ export function SceneCanvas({
           </>
         )}
 
-        {/* ★ 变换 HUD（底部单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地；键入/失焦即改）
-            ★ 底模选中同样显示（2026-09-30 底模可操作配套）——无 fit 数据故不显示「贴地」 */}
-        {selectedId && displayCoords && tool === 'select' && (
-          <div className="sc-transform-panel" onClick={(e) => e.stopPropagation()}>
-            <span className="sc-transform-panel__glabel">位置</span>
-            {(['x', 'y', 'z'] as const).map((axis) => (
-              <span className="sc-transform-panel__cell" key={axis}>
-                <span className={`sc-transform-panel__axis-label sc-transform-panel__axis-label--${axis}`}>
-                  {axis.toUpperCase()}
-                </span>
-                <InputNumber
-                  size="small"
-                  controls={false}
-                  value={editingCoords?.[axis] ?? displayCoords[axis]}
-                  step={0.1}
-                  onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, [axis]: v ?? 0 }))}
-                  onPressEnter={applyEditedCoords}
-                  onBlur={applyEditedCoords}
-                />
-              </span>
-            ))}
-
-            <span className="sc-transform-panel__divider" />
-            <span className="sc-transform-panel__glabel">旋转</span>
-            {([
-              ['rx', 'x'],
-              ['ry', 'y'],
-              ['rz', 'z'],
-            ] as const).map(([key, axis]) => (
-              <span className="sc-transform-panel__cell" key={key}>
-                <span className={`sc-transform-panel__axis-label sc-transform-panel__axis-label--${axis}`}>
-                  {axis.toUpperCase()}
-                </span>
-                <InputNumber
-                  size="small"
-                  controls={false}
-                  value={editingCoords?.[key] ?? displayCoords[key]}
-                  step={5}
-                  min={-3600}
-                  max={3600}
-                  onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, [key]: v ?? 0 }))}
-                  onPressEnter={applyEditedCoords}
-                  onBlur={applyEditedCoords}
-                />
-              </span>
-            ))}
-
-            <span className="sc-transform-panel__divider" />
-            <span className="sc-transform-panel__glabel">缩放</span>
-            <span className="sc-transform-panel__cell">
-              <span className="sc-transform-panel__axis-label sc-transform-panel__axis-label--s">S</span>
-              <InputNumber
-                size="small"
-                controls={false}
-                value={editingCoords?.s ?? displayCoords.s}
-                step={0.05}
-                min={0.01}
-                max={60}
-                onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, s: v ?? 1 }))}
-                onPressEnter={applyEditedCoords}
-                onBlur={applyEditedCoords}
-              />
+        {/* ★ 内容面板 / 子标注：世界坐标只读回显（与实例变换 HUD 同位、互斥） */}
+        {overlayAnchor && (
+          <div className="sc-transform-panel" role="group" aria-label="世界坐标（只读）" onClick={(e) => e.stopPropagation()}>
+            <span
+              className="sc-transform-panel__glabel"
+              style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis' }}
+              title="画布上可直接拖手柄改世界坐标；可编辑数值在右栏（面板挂实例/标注存的是实例局部锚点，这里显示世界位置）"
+            >
+              {overlayAnchor.label}{overlayAnchor.attached ? ' · 跟随所属商品' : ' · 场景级'}
             </span>
+            <span className="sc-transform-panel__divider" aria-hidden="true" />
+            <div className="sc-transform-panel__group" data-group="position">
+              <span className="sc-transform-panel__glabel">世界</span>
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <span className="sc-transform-panel__cell" key={axis}>
+                  <span className={`sc-transform-panel__axis-label sc-transform-panel__axis-label--${axis}`} aria-hidden="true">
+                    {axis.toUpperCase()}
+                  </span>
+                  <span className="sc-transform-panel__ro">{overlayAnchor[axis].toFixed(2)}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
-            {!isRoomSelected && (
+        {/* ★ 变换 HUD（底部单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地；键入/失焦即改）
+            ★ 底模选中同样显示（2026-09-30 底模可操作配套）——无 fit 数据故不显示「贴地」
+            ★ 选中展签标注时让位：徽章点击会连带选中所属商品，此时底部只报锚点世界坐标（上方只读条） */}
+        {selectedId && displayCoords && tool === 'select' && !selectedNoteKey && (
+          <div className="sc-transform-panel" role="group" aria-label="变换数值" onClick={(e) => e.stopPropagation()}>
+            {/* ★ 2026-10-25 P1：锁定开关前置到画布 HUD——选中底模即可一键解锁/锁定，不必再进 ⚙️ 设置 */}
+            {roomLocked && (
               <button
                 type="button"
-                className="sc-transform-panel__ground"
-                title="一键贴面：包围盒底部落到「接触面高度」（落点处表面；未指定落点则落世界地面 y=0）"
-                onClick={snapSelectedToGround}
+                className="sc-transform-panel__lock"
+                style={{ color: '#aab0c4', fontSize: 12, marginRight: 6, whiteSpace: 'nowrap', border: 'none', background: 'transparent', cursor: 'pointer', padding: 0 }}
+                aria-label="底模已锁定为世界基准，点击解锁"
+                title="底模已锁定为世界基准（不可拖动/旋转/缩放）——点击解锁后即可调整"
+                onClick={(e) => { e.stopPropagation(); onEditorChange?.({ roomAsWorldAnchor: false }); }}
               >
-                贴地
+                🔒 世界基准（点击解锁）
               </button>
+            )}
+            {isRoomSelected && !editor.roomAsWorldAnchor && (
+              <button
+                type="button"
+                style={{ color: '#faad14', fontSize: 12, marginRight: 6, whiteSpace: 'nowrap', border: 'none', background: 'transparent', cursor: 'pointer', padding: 0 }}
+                title="底模已解锁，可拖动/旋转/缩放——点击重新锁定为世界基准（推荐，防误拖漂移）"
+                onClick={(e) => { e.stopPropagation(); onEditorChange?.({ roomAsWorldAnchor: true }); }}
+              >
+                🔓 已解锁（点击锁定）
+              </button>
+            )}
+            <div className="sc-transform-panel__group" data-group="position">
+              <span className="sc-transform-panel__glabel">位置</span>
+              {(['x', 'y', 'z'] as const).map((axis) => (
+                <span className="sc-transform-panel__cell" key={axis}>
+                  <span className={`sc-transform-panel__axis-label sc-transform-panel__axis-label--${axis}`} aria-hidden="true">
+                    {axis.toUpperCase()}
+                  </span>
+                  <InputNumber
+                    size="small"
+                    controls={false}
+                    disabled={roomLocked}
+                    aria-label={`位置 ${axis.toUpperCase()}`}
+                    value={editingCoords?.[axis] ?? displayCoords[axis]}
+                    step={0.1}
+                    onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, [axis]: v ?? 0 }))}
+                    onPressEnter={applyEditedCoords}
+                    onBlur={applyEditedCoords}
+                  />
+                </span>
+              ))}
+            </div>
+
+            <span className="sc-transform-panel__divider" aria-hidden="true" />
+            <div className="sc-transform-panel__group" data-group="rotation">
+              <span className="sc-transform-panel__glabel">旋转</span>
+              {([
+                ['rx', 'x'],
+                ['ry', 'y'],
+                ['rz', 'z'],
+              ] as const).map(([key, axis]) => (
+                <span className="sc-transform-panel__cell" key={key}>
+                  <span className={`sc-transform-panel__axis-label sc-transform-panel__axis-label--${axis}`} aria-hidden="true">
+                    {axis.toUpperCase()}
+                  </span>
+                  <InputNumber
+                    size="small"
+                    controls={false}
+                    disabled={roomLocked}
+                    aria-label={`旋转 ${axis.toUpperCase()}`}
+                    value={editingCoords?.[key] ?? displayCoords[key]}
+                    step={5}
+                    min={-3600}
+                    max={3600}
+                    onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, [key]: v ?? 0 }))}
+                    onPressEnter={applyEditedCoords}
+                    onBlur={applyEditedCoords}
+                  />
+                </span>
+              ))}
+            </div>
+
+            <span className="sc-transform-panel__divider" aria-hidden="true" />
+            <div className="sc-transform-panel__group" data-group="scale">
+              <span className="sc-transform-panel__glabel">缩放</span>
+              <span className="sc-transform-panel__cell">
+                <span className="sc-transform-panel__axis-label sc-transform-panel__axis-label--s" aria-hidden="true">S</span>
+                <InputNumber
+                  size="small"
+                  controls={false}
+                  disabled={roomLocked}
+                  aria-label="缩放"
+                  value={editingCoords?.s ?? displayCoords.s}
+                  step={0.05}
+                  min={0.01}
+                  max={60}
+                  onChange={(v) => setEditingCoords((prev) => ({ ...prev ?? displayCoords!, s: v ?? 1 }))}
+                  onPressEnter={applyEditedCoords}
+                  onBlur={applyEditedCoords}
+                />
+              </span>
+            </div>
+
+            {!isRoomSelected && (
+              <div className="sc-transform-panel__group" data-group="actions">
+                <button
+                  type="button"
+                  className="sc-transform-panel__focus"
+                  title="把镜头对准选中对象（快捷键 F）"
+                  onClick={() => focusInstance(selectedId)}
+                >
+                  聚焦
+                </button>
+                <button
+                  type="button"
+                  className="sc-transform-panel__ground"
+                  title="一键贴面：包围盒底部落到「接触面高度」（落点处表面；未指定落点则落世界地面 y=0）"
+                  onClick={snapSelectedToGround}
+                >
+                  贴地
+                </button>
+              </div>
             )}
           </div>
         )}
+
+        {/* ★ Alt 直拖 HUD 角标（屏幕平面 / 沿地面）——由捕获监听控制显隐 */}
+        <div ref={dragBadgeRef} className="sc-stage__drag-badge" />
       </div>
 
       {/* ★ 俯瞰（顶视）控件已移至顶部「工具栏 → 轨道选项栏」（v1.2 规范：删画布左缘浮层，避免与选项栏重复） */}

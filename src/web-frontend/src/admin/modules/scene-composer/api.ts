@@ -34,6 +34,41 @@ export function resolveModelUrl(url: string): string {
   return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
+/**
+ * 语音导览音频地址解析（与 `resolveModelUrl` **严格同构**）
+ *
+ * ★ 跨平台通用性的根因（设计 v1.1 §9.2）：manifest 里存**相对路径**（如
+ *   `/audio-guide/{hash}.mp3`），经本函数拼 `getEngineBase()` origin。
+ *   因为小程序 web-view 能加载展厅的前提就是该 origin 已是**已登记业务域名**
+ *   （模型资源也走这），音频同源 ⇒ 自动继承白名单，无需为音频单独登记。
+ *   禁止存绝对 URL —— 历史教训：URL 域写死导致换环境全挂。
+ */
+export function resolveAudioUrl(url: string): string {
+  return resolveModelUrl(url);
+}
+
+/**
+ * 语音导览音频**预热**（P1）：POST /scenes/{id}/audio-guide/warm
+ *
+ * ★ fire-and-forget 语义：只是「趁用户看确认弹窗这几秒，尽量提前把 MP3 合成好」，
+ *   **失败 / 超时一律静默返回 0** —— 发布绝不依赖它（未命中 ⇒ 该条不出 audioUrl，
+ *   前台自动降级为「不显示 🔊」，发布本身照常成功）。
+ *   调用方**不应 await 它阻塞交互**。
+ *
+ * @returns 本次提交预热的文本条数（0 = 无需预热或提交失败，两者都不影响发布）
+ */
+export async function warmAudioGuide(sceneId: string): Promise<number> {
+  if (!sceneId) return 0;
+  try {
+    const resp = await axiosInstance.post(`/scenes/${encodeURIComponent(sceneId)}/audio-guide/warm`);
+    const payload = resp?.data as { warming?: number } | undefined;
+    return Number(payload?.warming ?? 0);
+  } catch {
+    // 预热失败是**预期内**的降级路径，不打扰用户（发布时自然无该条语音）
+    return 0;
+  }
+}
+
 /** 模型库记录 → 编排器用的引用（含 URL 解析）
  *
  * ★ URL 选择遵循**项目既有约定**（StreamModelCard / StreamingTestPage / AnnotationLayer 同款）：
@@ -302,6 +337,9 @@ export const sceneApi = {
       panels: doc.panels ?? [],
       // ★ B2：场景封面随整集保存落库（scenes.cover_url）；null = 未设置/已移除
       coverUrl: doc.coverUrl ?? null,
+      // ★ 语音导览总开关（P1）：随整集保存落库（scenes.data JSON 列，零迁移）
+      //   null = 未设置（后端按「开启」处理）；后端 SceneUpdate.data 已支持该字段
+      data: doc.data ?? null,
     };
     try {
       const resp = await axiosInstance.put(`/scenes/${doc.id}`, body);

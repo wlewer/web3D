@@ -3,18 +3,22 @@ Web3D Backend - 3D模型API路由
 3D Model API endpoints with full CRUD operations
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy import or_, func, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import NoSuchTableError, OperationalError, ProgrammingError, DataError
 from typing import Optional, Dict, Any
 import math
 import os
+import json
 import uuid
 import base64
 import hashlib
 import time
 import secrets
+import shutil
+import tempfile
+import zipfile
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone
@@ -37,6 +41,7 @@ from app.schemas.model import (
 )
 from app.dependencies import get_current_user, require_role
 from app.core.quota_guard import require_model_quota
+from app.utils.model_path import get_models_root, detect_collision_url, resolve_collision_dir
 from app.api.v1.settings import _load_model_protection
 from app.config import settings
 from loguru import logger
@@ -62,6 +67,193 @@ def _dir_has_streamable(model_dir, model=None) -> bool:
     if model is not None:
         return getattr(model, "format", None) == "streaming" or bool(getattr(model, "stream_url", None))
     return False
+
+
+# ★ 2026-10-18：LOD 转换任务状态聚合（convert_tasks.model_id → models_3d.id）
+#   覆盖四条建造路径：上传自动(auto-lod-*)/上传显式 sog-lod/行内单模型/批量(batch-lod-*)。
+_LOD_TASK_ACTIVE = ("running", "queued", "partial", "paused")
+_LOD_TASK_VISIBLE = _LOD_TASK_ACTIVE + ("failed",)
+_LOD_TASK_FORMATS = ("lod-sog", "sog-lod")  # 排除单级流式(streaming)任务，防语义串味
+# ★ 2026-10-29 碰撞体生成任务（行走模式 walk 前置产物）：ConvertTask.target_format='collision'
+#   —— 与 LOD 任务共用同一张表与同一把机器级锁，只是 target_format 不同，语义互不串味。
+_COL_TASK_FORMATS = ("collision",)
+_LOD_STALE_MS = 50 * 60 * 1000  # running 陈旧线：timeout_sec(默认1800s)+20min 余量；
+#   配合 CLI 进程存活表双重判定，防后端崩溃/OOM 后 DB 停 running ⇒ 列表永久「转换中」
+_COL_STALE_MIN = 15  # 碰撞体任务专属陈旧线（生成端每 60s 写一次心跳，15 分钟无更新即判死）
+
+
+def _fresh_task_cutoff():
+    """「转换中」统计/筛选的新鲜度下界（与 _LOD_STALE_MS 同口径，SQLite 存的是 naive UTC）。"""
+    from datetime import datetime as _dt, timedelta as _td
+    return _dt.utcnow() - _td(milliseconds=_LOD_STALE_MS)
+
+
+def _fresh_task_cond():
+    """活跃任务「新鲜」条件：碰撞体任务有心跳（每 60s 写 DB）⇒ 15 分钟未更新即视为死任务；
+    LOD/流式任务可能有长时间静默计算步 ⇒ 保持 50 分钟口径（各自不误判）。"""
+    from datetime import datetime as _dt, timedelta as _td
+    from sqlalchemy import case
+    from app.models.convert_task import ConvertTask as _CT
+    now = _dt.utcnow()
+    return _CT.updated_at >= case(
+        (_CT.target_format == "collision", now - _td(minutes=_COL_STALE_MIN)),
+        else_=now - _td(milliseconds=_LOD_STALE_MS),
+    )
+
+
+def _read_live_progress(task_id: str):
+    """读任务 status.json 的实时进度。
+
+    DB 记录只在首/末态写，构建中间进度（抽稀/组装/体素化各跳）只刷 status.json
+    ⇒ 列表「转换中 xx%」以它为准，避免分钟级建造全程只显示 5%（审查 P1-5）。
+    ★ 2026-10-30：碰撞体任务的状态文件已随产物移入 <模型目录>/collision/，
+      这里统一走 model_convert._status_path()（它会查碰撞体任务的状态目录注册表）。
+    """
+    try:
+        import json as _json
+        from app.api.v1.model_convert import _status_path as _sp
+        p = _sp(task_id)
+        if not p.exists():
+            return None
+        sd = _json.loads(p.read_text(encoding="utf-8")) or {}
+        if sd.get("status") in _LOD_TASK_ACTIVE:
+            return {"progress": int(sd.get("progress") or 0), "message": sd.get("message") or ""}
+    except Exception:
+        return None
+    return None
+
+
+def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
+    """把「磁盘上真实的碰撞体指标」补进 collision_meta（只读，不写库）。
+
+    ★ 2026-10-30 用户反馈：产物明明已生成，面板却显示「场景水平 ≥5m · 待分析」。
+      原因是 metadata_json.collision 是**生成时**的快照，老产物/老版本写入时没有 horizontal；
+      列表/详情只读快照 ⇒ 永远"待分析"。这里按需现场读一次 voxel.json 补齐：
+        · horizontal（水平占地，判定 5m 门槛用）
+        · walk_ok / walk_issues / walk_metrics（行走自检，老产物也能显示「需优化」）
+    """
+    try:
+        if not getattr(resp, "collision_url", None):
+            return
+        col = dict(resp.collision_meta) if isinstance(resp.collision_meta, dict) else {}
+        need_h = col.get("horizontal") in (None, [], 0)
+        need_w = "walk_ok" not in col
+        if not (need_h or need_w):
+            return
+        from app.services.collision_convert import (
+            home_dir, _voxel_paths, _voxel_horizontal, check_walk_quality,
+        )
+        d = home_dir(model.id, raw_url)
+        if d is None or not d.is_dir():
+            return
+        if need_h:
+            hz = _voxel_horizontal(_voxel_paths(d)[0])
+            if hz:
+                col["horizontal"] = hz
+        if need_w:
+            wc = check_walk_quality(d)
+            col.setdefault("walk_ok", wc.get("ok"))
+            col.setdefault("walk_issues", wc.get("issues") or [])
+            col.setdefault("walk_metrics", wc.get("metrics") or {})
+        resp.collision_meta = col
+    except Exception as e:  # noqa: BLE001 —— 只读补全失败不影响响应
+        logger.debug(f"[models] 碰撞体指标补全失败（忽略）: {e}")
+
+
+async def _attach_lod_tasks(db, responses) -> None:
+    """把每个模型的最新 LOD 转换任务状态挂到 resp.lod_task（非致命：异常仅告警降级）。
+
+    ★ 2026-10-18 审查修复（P0-3）：取「最新一条」时**不预过滤 status**——
+      预过滤会把 completed 排除，「最新」从而落在旧的 failed 行上 ⇒ 失败后重转
+      成功，列表仍永久显示「转换失败」（与初衷正好相反）。现取全量最新后判断：
+      completed 不挂（产物就绪由 has_lod 徽标反映）；active 需过存活/陈旧判定。
+
+    ★ 2026-10-29：抽取为通用实现 `_attach_convert_tasks`，LOD 与碰撞体共用（口径单一）。
+    """
+    await _attach_convert_tasks(db, responses, _LOD_TASK_FORMATS, "lod_task")
+
+
+async def _attach_collision_tasks(db, responses) -> None:
+    """碰撞体生成任务状态 → resp.collision_task（与 LOD 列同构，独立字段互不覆盖）。"""
+    await _attach_convert_tasks(db, responses, _COL_TASK_FORMATS, "collision_task")
+
+
+async def _attach_convert_tasks(db, responses, task_formats, attr: str) -> None:
+    """通用实现：把每个模型的最新 ConvertTask（限定 target_format 集合）挂到 resp.<attr>。"""
+    ids = [r.id for r in responses if getattr(r, "id", None)]
+    if not ids:
+        return
+    try:
+        from datetime import datetime, timezone, timedelta
+        from sqlalchemy import select
+        from app.models.convert_task import ConvertTask
+
+        # 存活判定：CLI 子进程注册表（run_cli 线程注册）+ 强启表。
+        # 任务刚启动时进程可能尚未注册 ⇒ 不能单靠内存表，必须配合陈旧阈值兜底。
+        alive_ids: set = set()
+        try:
+            from app.api.v1.model_convert import _RUNNING_PROCS, _FORCE_START_TASKS
+            alive_ids = set(_RUNNING_PROCS.keys()) | set(_FORCE_START_TASKS)
+        except Exception:
+            alive_ids = set()
+
+        latest: dict = {}
+        # SQLite 变量上限 999：按 400 分片（page_size 上限 500 + 过滤条件余量，审查 P2-1）
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            result = await db.execute(
+                select(ConvertTask)
+                .where(ConvertTask.model_id.in_(chunk),
+                       ConvertTask.target_format.in_(task_formats))
+                # 二级/三级排序保证确定性：SQLite CURRENT_TIMESTAMP 秒级精度，
+                # 同秒多条记录（running→failed 秒切）顺序不定（审查 P1-3）
+                .order_by(ConvertTask.updated_at.desc(),
+                          ConvertTask.created_at.desc(),
+                          ConvertTask.id.desc())
+            )
+            for t in result.scalars():
+                if t.model_id and t.model_id not in latest:
+                    latest[t.model_id] = t
+
+        stale_cutoff = datetime.now(timezone.utc) - timedelta(milliseconds=_LOD_STALE_MS)
+        # ★ 2026-10-31 审查修复：与 _fresh_task_cond() 同口径 —— 碰撞体任务每 60s 写一次心跳，
+        #   15 分钟不更新即死；此前这里对两种任务统一用 50 分钟 ⇒ 后端崩溃后残留的
+        #   collision「running」行会在列表上挂 35 分钟的「生成中」，用户以为还在跑。
+        col_stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=_COL_STALE_MIN)
+        for r in responses:
+            t = latest.get(getattr(r, "id", None))
+            if not t or t.status == "completed":
+                continue  # 无任务 / 最新是完成态 ⇒ 不挂（has_lod 徽标已反映就绪）
+            if t.status in _LOD_TASK_ACTIVE:
+                # 僵尸判定：不在存活表 且 更新时间早于陈旧线 ⇒ 崩溃残留，不当「转换中」展示
+                if t.task_id not in alive_ids:
+                    ua = getattr(t, "updated_at", None)
+                    if ua is not None and ua.tzinfo is None:
+                        ua = ua.replace(tzinfo=timezone.utc)  # SQLite 回读为 naive
+                    cutoff = col_stale_cutoff if t.target_format == "collision" else stale_cutoff
+                    if ua is None or ua < cutoff:
+                        continue
+            payload = {
+                "task_id": t.task_id,
+                "status": t.status,
+                "progress": t.progress,
+                "message": t.message or "",
+                # ★ 2026-10-30：带时间戳，前端可显示「最近更新 N 秒前」，区分
+                #   「在跑但没细粒度进度」与「真卡住/真排队」——CLI 只在跳与跳之间回写状态。
+                "updated_at": t.updated_at.isoformat() if getattr(t, "updated_at", None) else "",
+                "created_at": t.created_at.isoformat() if getattr(t, "created_at", None) else "",
+            }
+            if t.status in _LOD_TASK_ACTIVE:
+                live = _read_live_progress(t.task_id)
+                if live:
+                    payload["progress"] = live.get("progress", payload["progress"])
+                    if live.get("message"):
+                        payload["message"] = live["message"]
+            setattr(r, attr, payload)
+    except Exception as e:
+        # error 级：迁移未执行（缺 model_id 列）时整个功能会静默失效，
+        # 必须留明确告警信号而非 warning 淹没在日常日志里（审查 P1-4）
+        logger.error(f"[models] {attr} 任务状态聚合失败（非致命，列降级为无状态）: {type(e).__name__}: {e}")
 
 
 async def _log_action(
@@ -128,6 +320,15 @@ async def list_public_models(
                     model_dir = model_file.parent
                     resp.has_streaming = (model_dir / "meta.json").exists()
                     resp.has_lod = (model_dir / "lod-meta.json").exists()
+                    # ★ 2026-10-29 行走模式：碰撞体（scene.voxel.json/.bin 或 .collision.glb）
+                    #   就绪则下发 collision_url ⇒ 前端透传 ?collision= ⇒ 引擎 walkAllowed 可为真
+                    #   （另有场景水平 ≥5m 门槛，由引擎侧自行判定）。
+                    #   目录口径见 utils.model_path.resolve_collision_dir（与生成端同源）
+                    meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                    resp.collision_url = detect_collision_url(
+                        resolve_collision_dir(model.id, raw_url)
+                    )
+                    resp.has_collision = bool(resp.collision_url)
                     # ★ LOD 优先：分级流式(lod-meta.json) 优先于单级流式(meta.json)。
                     #   纯 sog-lod 产物（无单级 meta.json）此前 stream_url 保持 DB 旧值(.ply/空)，
                     #   前端 isStreaming=!!stream_url → 不会走分级；此处对称补全。
@@ -141,7 +342,6 @@ async def list_public_models(
                     )
                     if suffix:
                         # ★ 同列表端点：用 rel_path 取父目录，避免 relative_to 在 Windows 下抛 ValueError 被吞
-                        meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
                         resp.stream_url = f"/static-models/{meta_rel}/{suffix}"
                 return ModelListResponse(data=[resp], total=1, page=1, page_size=1, total_pages=1)
             return ModelListResponse(data=[], total=0, page=1, page_size=1, total_pages=0)
@@ -189,6 +389,13 @@ async def list_public_models(
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ 2026-10-29 行走模式：碰撞体就绪则下发 collision_url（前端透传 ?collision=）。
+                #   与 /public?id= 单条分支同源；目录口径见 resolve_collision_dir（扁平上传走专用目录）
+                _meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                resp.collision_url = detect_collision_url(
+                    resolve_collision_dir(model.id, raw_url)
+                )
+                resp.has_collision = bool(resp.collision_url)
                 # ★ LOD 优先：分级流式(lod-meta.json) > 单级流式(meta.json)。
                 #   纯 sog-lod 产物（只有 lod-meta.json + 分块、无单级 meta.json）此前不会改写
                 #   stream_url → 前端仍走 DB 旧值(.ply)、不加载分级（文档 §9.6 未闭环项）。
@@ -328,15 +535,24 @@ async def list_models(
     status_filter: Optional[str] = Query(None, alias="status"),
     format_filter: Optional[str] = Query(None, alias="format"),
     has_streaming: Optional[bool] = None,  # ★ 流式渲染筛选
+    has_collision: Optional[bool] = None,  # ★ 碰撞体筛选（行走模式 walk 前置产物）
+    converting: Optional[bool] = None,     # ★ 转换中筛选（有 running/queued/paused 任务：碰撞体/LOD/流式）
     created_by: Optional[str] = None,
     homepage_added: Optional[bool] = Query(None, description="仅返回已加入首页配置的模型（后台官网套件管理用）"),
     show_in_gallery: Optional[bool] = Query(None, description="仅返回已加入画廊展示的模型"),
     show_in_mobile: Optional[bool] = Query(None, description="仅返回已同步到手机端 App 的模型（L1 准入）"),
     mobile_visible: Optional[bool] = Query(None, description="仅返回手机端 App 可见的模型（L2 显示）"),
+    sort_by: Optional[str] = Query(None, description="排序字段（白名单）：name/category/status/file_size/polygon_count/created_at"),
+    sort_order: Optional[str] = Query(None, pattern="^(asc|desc)$", description="排序方向 asc/desc"),
 ):
     """
     获取模型列表（分页+筛选）
     Get model list with pagination and filters
+
+    ★ 2026-10-15 修复「点击表头排序三角形无效果」：
+      此前后端完全不接受 sort 参数（写死 sort_order+created_at 降序），
+      前端排序三角形是摆设。现新增白名单排序（防注入/防 500），
+      has_streaming 为动态计算列不入白名单（前端已关闭该列排序）。
     """
     try:
         # 构建查询
@@ -345,6 +561,21 @@ async def list_models(
         # 应用筛选条件
         if name:
             query = query.where(Model3D.name.ilike(f"%{name}%"))
+        # ★ 2026-10-30：「转换中」统计点击后筛选 —— 有 running/queued/partial/paused 任务的模型
+        #   （碰撞体 / LOD / 流式 一并算）。用子查询，支持正常分页与总页数。
+        if converting is not None:
+            from app.models.convert_task import ConvertTask as _CTf
+            # ★ 只认「新鲜」的进行中任务（>50 分钟未更新=僵尸，不计入/不筛出），
+            #   与 _attach_convert_tasks 的陈旧线一致，避免死任务永久占着「转换中」。
+            _busy_ids = (
+                select(_CTf.model_id)
+                .where(
+                    _CTf.status.in_(_LOD_TASK_ACTIVE),
+                    _CTf.model_id.isnot(None),
+                    _fresh_task_cond(),
+                )
+            )
+            query = query.where(Model3D.id.in_(_busy_ids) if converting else Model3D.id.notin_(_busy_ids))
         if category:
             query = query.where(Model3D.category == category)
         if status_filter:
@@ -365,6 +596,27 @@ async def list_models(
         # 非管理员只能看到已审核通过的模型
         if current_user.role not in ["admin", "editor"]:
             query = query.where(Model3D.status == "approved")
+
+        # ★ 服务端排序（白名单校验，非法字段静默回退默认序）
+        #   默认：sort_order 降序（支持拖拽持久化），同权重按 created_at 降序
+        sortable_columns = {
+            "name": Model3D.name,
+            "category": Model3D.category,
+            "status": Model3D.status,
+            "file_size": Model3D.file_size,
+            "polygon_count": Model3D.polygon_count,
+            "created_at": Model3D.created_at,
+        }
+        if sort_by and sort_by in sortable_columns:
+            col = sortable_columns[sort_by]
+            query = query.order_by(
+                col.asc() if sort_order == "asc" else col.desc(),
+                Model3D.created_at.desc(),  # 同值稳定序
+            )
+        else:
+            query = query.order_by(Model3D.sort_order.desc(), Model3D.created_at.desc())
+        # 注：排序必须挂在 query 上再进 has_streaming 内存过滤分支，
+        #     否则该分支（无 SQL 分页）会丢失排序（内存切片沿用 SQL 顺序）
         
         # ★ 提前定义 project_root（has_streaming 筛选需要）
         from pathlib import Path
@@ -372,28 +624,38 @@ async def list_models(
         # backend/app/api/v1/models.py -> backend/app/api/v1 -> backend/app/api -> backend/app -> backend -> project_root
         project_root = current_file.parent.parent.parent.parent.parent
         
-        # ★ has_streaming 筛选需要在内存中过滤（因为动态计算）
+        # ★ has_streaming / has_collision 筛选需要在内存中过滤（因为动态计算）
         # 先执行基础查询，再过滤
-        if has_streaming is not None:
+        # ★ 2026-10-29：把两个动态列合并进同一分支（谓词可独立/同时生效），
+        #   默认路径（两个参数都不传）行为与改造前完全一致。
+        if has_streaming is not None or has_collision is not None:
             # 获取所有模型（不分页）
             all_result = await db.execute(query)
             all_models = all_result.scalars().all()
-            
-            # 过滤 has_streaming（口径统一：meta.json / lod-meta.json / streaming / stream_url）
+
+            # 过滤（口径统一：streaming=meta.json/lod-meta.json/streaming/stream_url；
+            #       collision=磁盘上 scene.voxel.json(+.bin) 或 .collision.glb 存在）
             filtered_models = []
             for model in all_models:
                 raw_url = model.model_url or ""
                 has_stream = False
+                coll_url = None
                 if raw_url.startswith("/static-models/"):
                     rel_path = raw_url[len("/static-models/"):]
                     model_file = project_root / "models" / rel_path
                     model_dir = model_file.parent
                     has_stream = _dir_has_streamable(model_dir, model)
+                    coll_url = detect_collision_url(
+                        resolve_collision_dir(model.id, raw_url) or ""
+                    )
                 else:
                     has_stream = model.format == "streaming" or bool(model.stream_url)
-                
-                if has_streaming == has_stream:
-                    filtered_models.append(model)
+
+                if has_streaming is not None and has_streaming != has_stream:
+                    continue
+                if has_collision is not None and has_collision != bool(coll_url):
+                    continue
+                filtered_models.append(model)
             
             models = filtered_models
             total = len(filtered_models)
@@ -428,9 +690,27 @@ async def list_models(
                 model_dir = model_file.parent
                 resp.has_streaming = _dir_has_streamable(model_dir, model)
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ 2026-10-29 碰撞体（行走模式）：产物存在即「已就绪」；候选标记读上传时
+                #   探针缓存（metadata_json.collision），列表不做 PLY 采样 ⇒ 不拖慢接口。
+                meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                resp.collision_url = detect_collision_url(
+                    resolve_collision_dir(model.id, raw_url)
+                )
+                resp.has_collision = bool(resp.collision_url)
+                _meta = model.metadata_json if isinstance(model.metadata_json, dict) else {}
+                _col = _meta.get("collision") if isinstance(_meta.get("collision"), dict) else None
+                if _col:
+                    resp.collision_meta = _col
+                # ★ 现场补齐真实指标（水平占地 / 行走自检），老产物也不会显示"待分析"
+                _merge_live_collision_meta(resp, model, raw_url)
             else:
                 resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
             model_responses.append(resp)
+
+        # ★ 2026-10-18：聚合 LOD 转换状态（上传自动/行内/批量三路单一真源，见 _attach_lod_tasks）
+        await _attach_lod_tasks(db, model_responses)
+        # ★ 2026-10-29：聚合碰撞体生成任务状态（ConvertTask.target_format='collision'）
+        await _attach_collision_tasks(db, model_responses)
 
         return ModelListResponse(
             data=model_responses,
@@ -540,6 +820,7 @@ async def get_model_stats(
     )
     all_models = all_models_result.scalars().all()
     streaming_count = 0
+    collision_count = 0
     for model in all_models:
         raw_url = model.model_url or ""
         if raw_url.startswith("/static-models/"):
@@ -548,9 +829,27 @@ async def get_model_stats(
             model_dir = model_file.parent
             if _dir_has_streamable(model_dir, model):
                 streaming_count += 1
+            # ★ 2026-10-29 碰撞体模型统计（行走模式）：顺手在同一次遍历里算，零额外查询
+            if detect_collision_url(resolve_collision_dir(model.id, raw_url)):
+                collision_count += 1
         elif model.format == "streaming" or bool(model.stream_url):
             streaming_count += 1
     
+    # ★ 2026-10-30：转换中模型数（有 running/queued/partial/paused 任务的模型，去重）——顶部统计卡
+    try:
+        from app.models.convert_task import ConvertTask as _CTc
+        converting_result = await db.execute(
+            select(func.count(sa_func.distinct(_CTc.model_id))).where(
+                _CTc.status.in_(_LOD_TASK_ACTIVE),
+                _CTc.model_id.isnot(None),
+                _fresh_task_cond(),
+            )
+        )
+        converting = converting_result.scalar() or 0
+    except Exception as _e:  # noqa: BLE001 —— 迁移未执行等情况下不影响其它统计
+        logger.warning(f"[models] 转换中统计失败: {_e}")
+        converting = 0
+
     return {
         "total": total,
         "pending": pending,
@@ -559,6 +858,8 @@ async def get_model_stats(
         "archived": archived,
         "disabled": disabled,
         "streaming": streaming_count,  # ★ 流式模型数量
+        "collision": collision_count,  # ★ 碰撞体模型数量（已就绪，可直接走行走模式）
+        "converting": converting,      # ★ 转换中模型数量（碰撞体/LOD/流式用户可见）
         "byCategory": by_category,
         "totalSize": total_size,
     }
@@ -591,8 +892,32 @@ async def get_model(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Insufficient permissions to view this model"
         )
-    
-    return ModelResponse.model_validate(model)
+
+    # ★ 2026-10-30：详情接口补齐与列表同一套动态字段（流式 / LOD / 碰撞体 + 任务状态）。
+    #   原因：编辑弹窗打开后会每 3s 轮询本接口让「生成中进度 / 产物大小耗时 / 判定清单」实时刷新；
+    #   若这里只返回裸 ModelResponse，碰撞字段会是默认值 False ⇒ 每轮都把面板刷回「未生成」。
+    resp = ModelResponse.model_validate(model)
+    raw_url = model.model_url or ""
+    if raw_url.startswith("/static-models/"):
+        from pathlib import Path as _Path
+        _project_root = _Path(__file__).resolve().parent.parent.parent.parent.parent
+        rel_path = raw_url[len("/static-models/"):]
+        model_dir = (_project_root / "models" / rel_path).parent
+        resp.has_streaming = _dir_has_streamable(model_dir, model)
+        resp.has_lod = (model_dir / "lod-meta.json").exists()
+        resp.collision_url = detect_collision_url(resolve_collision_dir(model.id, raw_url))
+        resp.has_collision = bool(resp.collision_url)
+        _meta = model.metadata_json if isinstance(model.metadata_json, dict) else {}
+        _col = _meta.get("collision") if isinstance(_meta.get("collision"), dict) else None
+        if _col:
+            resp.collision_meta = _col
+        _merge_live_collision_meta(resp, model, raw_url)   # ★ 现场补齐水平占地 / 行走自检
+    else:
+        resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
+
+    await _attach_collision_tasks(db, [resp])
+    await _attach_lod_tasks(db, [resp])
+    return resp
 
 
 @router.get("/{model_id}/viewer-settings")
@@ -1340,6 +1665,31 @@ async def toggle_model_visibility(
     return {"message": "可见性已切换", "status": model.status}
 
 
+async def _converted_dir_used_by_others(db: AsyncSession, model_id: str, dirname: str) -> bool:
+    """`converted/<dirname>/` 是否还被**其它**模型行引用（model_url / stream_url / fallback）。
+
+    ★ 2026-10-31 审查修复：converted 产物目录按「源文件主名」命名，本库实测存在 6 对
+      分处不同目录的同名源（penguin / dessert / cat-new / butterfly-ai …）。替换文件时
+      无条件 rmtree 会连带删掉**另一个模型**的 lod-meta.json + 分块目录 ⇒ 它的流式渲染
+      当场 404（产物不可再生，只能重转，分钟级 GPU 重计算）。
+      同目录下的单文件共享另有 `_find_existing_model_file` 去重机制造成，两种情况都要判。
+    """
+    needle = f"converted/{dirname}/"
+    try:
+        rows = (await db.execute(
+            select(Model3D.id, Model3D.model_url, Model3D.stream_url, Model3D.model_url_fallback)
+            .where(Model3D.id != model_id)
+        )).all()
+        for _rid, *_urls in rows:
+            for u in _urls:
+                if u and needle in urllib.parse.unquote(str(u)):
+                    return True
+    except Exception as e:  # noqa: BLE001 —— 判不出来就不删（宁可留孤儿文件，不误删别人产物）
+        logger.warning(f"[models] converted 目录引用检查失败（按被引用处理）: {e}")
+        return True
+    return False
+
+
 @router.post("/{model_id}/file", response_model=ModelResponse)
 async def replace_model_file(
     model_id: str,
@@ -1383,10 +1733,14 @@ async def replace_model_file(
     models_dir = os.path.join(project_root, "models")
     os.makedirs(models_dir, exist_ok=True)
 
-    # 沿用原模型所在的子目录（如 ztx/），避免把子目录模型覆盖到根目录导致 URL 错位
+    # ★ 2026-10-16 修复「替换后 meta.json 还是旧的 / 404」：
+    #   流式模型的 model_url 指向 converted/<stem>/xxx.json，其「子目录」是旧转换产物目录
+    #   —— 新源文件绝不能存进去（随后的整目录清理会连新文件一起删）。落回 models/ 根。
     old_url = model.model_url or ''
     old_rel = urllib.parse.unquote(old_url[len('/static-models/'):]) if old_url.startswith('/static-models/') else ''
-    old_subdir = os.path.dirname(old_rel)  # 例如 'ztx' 或 ''
+    old_subdir = os.path.dirname(old_rel)  # 例如 'ztx' / 'converted/<stem>' / ''
+    if old_subdir.startswith('converted'):
+        old_subdir = ''
     target_dir = os.path.join(models_dir, old_subdir) if old_subdir else models_dir
     os.makedirs(target_dir, exist_ok=True)
 
@@ -1407,26 +1761,82 @@ async def replace_model_file(
             detail=f"文件保存失败: {str(e)}"
         )
 
-    # 6. 删除旧文件（如果是 models/ 目录下的）
-    old_url = model.model_url or ''
+    # 6. 清理旧产物（★ 2026-10-16 重写）
+    #    旧文件在 converted/<stem>/ 下 ⇒ 它是流式转换产物目录的一员，只删单文件会留下
+    #    孤儿 webp + 旧的单级 meta.json（用户实测「meta.json 还是原来的」+ meta.json 404），
+    #    必须整目录移除；普通单文件照旧删除。同名重复替换时 old_path==file_path，跳过。
     if old_url.startswith('/static-models/'):
-        old_filename = urllib.parse.unquote(old_url[len('/static-models/'):])
-        old_path = os.path.join(models_dir, old_filename)
-        if os.path.exists(old_path):
-            try:
-                os.remove(old_path)
-                logger.info(f"Old file removed: {old_path}")
-            except Exception as e:
-                logger.warning(f"Failed to remove old file {old_path}: {e}")
+        old_rel = urllib.parse.unquote(old_url[len('/static-models/'):])
+        old_path = os.path.join(models_dir, old_rel)
+        old_parts = old_rel.replace("\\", "/").split('/')
+        if len(old_parts) >= 2 and old_parts[0] == 'converted':
+            old_conv_dir = os.path.join(models_dir, 'converted', old_parts[1])
+            if os.path.isdir(old_conv_dir) and not os.path.samefile(old_conv_dir, target_dir):
+                # ★ 2026-10-31：目录被其它模型行引用时不删（见 _converted_dir_used_by_others）
+                if await _converted_dir_used_by_others(db, model_id, old_parts[1]):
+                    logger.info(f"Old converted dir shared by other models, kept: {old_conv_dir}")
+                else:
+                    shutil.rmtree(old_conv_dir, ignore_errors=True)
+                    logger.info(f"Old converted dir removed: {old_conv_dir}")
+        elif os.path.exists(old_path) and os.path.abspath(old_path) != os.path.abspath(file_path):
+            # ★ 上传去重（_find_existing_model_file）会让多个模型行共享同一磁盘文件
+            #   —— 删除前确认无其他行引用（model_url / fallback），防弄坏别的模型。
+            shared = await db.execute(
+                select(Model3D.id).where(
+                    Model3D.id != model.id,
+                    or_(Model3D.model_url == old_url, Model3D.model_url_fallback == old_url),
+                ).limit(1)
+            )
+            if shared.scalars().first():
+                logger.info(f"Old file shared by other model rows, kept on disk: {old_path}")
+            else:
+                try:
+                    os.remove(old_path)
+                    logger.info(f"Old file removed: {old_path}")
+                except Exception as e:
+                    logger.warning(f"Failed to remove old file {old_path}: {e}")
 
     # 7. 更新模型记录（保持子目录，与磁盘位置一致）
     new_rel = os.path.relpath(file_path, models_dir).replace("\\", "/")
     model.model_url = f"/static-models/{urllib.parse.quote(new_rel)}"
     model.file_size = len(content)
     model.format = ext.lstrip('.')
+    # ★ 旧流式引用全部作废：stream_url 仍指向已删除的旧 converted 目录，不清空则列表
+    #   接口沿用 DB 旧值 → 前端按旧 meta.json 加载 → 404/旧内容。新 stream_url 由下方
+    #   调度的转换任务完成后写入。（stream_format 暂无 DB 列，无需处理）
+    model.stream_url = None
+    model.model_url_fallback = None
+    # ★ 2026-10-31 审查修复：`stream_format` **不是 DB 列**，而是从
+    #   metadata_json.stream_format 派生的（schemas/model.py:231 的 model_validator）。
+    #   上面只清了 stream_url，旧元数据里的 stream_format='lod-sog'（以及 auto_lod/auto_unpacked/
+    #   auto_converted 这些"已转换"标记）还在 ⇒ 列表徽标继续显示 LOD、前端按 octree 通道
+    #   去加载刚刚被删掉的 lod-meta.json（404 或旧内容）。与新产物一起作废，
+    #   等下面 schedule_auto_convert 完成后重新写回。
+    _meta = dict(model.metadata_json) if isinstance(model.metadata_json, dict) else {}
+    for _stale_key in ("stream_format", "auto_lod", "auto_unpacked", "auto_converted"):
+        _meta.pop(_stale_key, None)
+    model.metadata_json = _meta
 
     await db.flush()
     await db.refresh(model)
+
+    # 7.5 ★ 与上传同源：调度后台自动转换/解包/LOD（此前替换缺这一步 —— 新文件从不
+    #     转换，meta.json/webp 产物从不生成，前端只能吃旧产物或 404，即本次用户报障根因）。
+    #     同名重复替换时 converted/<新stem> 可能残留上一次的产物 —— 先删再调度，强制重建。
+    new_stem = os.path.splitext(os.path.basename(file_path))[0]
+    new_conv_dir = os.path.join(models_dir, 'converted', new_stem)
+    if os.path.isdir(new_conv_dir) and not await _converted_dir_used_by_others(db, model_id, new_stem):
+        shutil.rmtree(new_conv_dir, ignore_errors=True)
+        logger.info(f"Stale converted dir of replaced file removed: {new_conv_dir}")
+    from app.services.auto_convert import schedule_auto_convert
+    # expect_url = 刚写入的新文件 URL：后台任务落库前校验，防并发替换竞态覆盖
+    schedule_auto_convert(str(model.id), file_path, auto_lod=True, expect_url=model.model_url)
+    # ★ 2026-10-29 碰撞体候选探针（只分析打标记，不自动生成；异常全吞不影响替换）
+    try:
+        from app.services.collision_convert import schedule_collision_probe
+        schedule_collision_probe(str(model.id), model.model_url or "")
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[collision] 替换后探针调度跳过: {_e}")
 
     logger.info(f"Model file replaced: {model.name} by {current_user.username}")
 
@@ -1486,6 +1896,7 @@ async def upload_model(
     homepage_added: Optional[bool] = Form(None),
     sort_order: Optional[int] = Form(None),
     auto_lod: bool = Form(True),  # ★ 单传=True 入库即自动建 LOD；批量=False 跳过（按钮触发，避免占通道）
+    approve: bool = Form(True),  # ★ 2026-10-26：手机端传 False → 入库为 pending 待审核，admin 后台审核放行；网页端不传维持 approved
     metadata_json: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
@@ -1596,7 +2007,7 @@ async def upload_model(
         name=display_name or name_fallback,
         description=f"管理员上传: {original_filename}" + ("（引用已有文件，未复制）" if existing_rel else ""),
         category=cat,
-        status="approved",
+        status="approved" if approve else "pending",
         model_url=model_url,
         format=fmt,
         file_size=len(content),
@@ -1638,7 +2049,14 @@ async def upload_model(
     else:
         _abs = os.path.join(models_dir, safe_filename)
     from app.services.auto_convert import schedule_auto_convert
-    schedule_auto_convert(str(new_model.id), _abs, auto_lod=auto_lod)
+    # expect_url：新建行无并发替换，但统一口径传快照，行为一致便于排查
+    schedule_auto_convert(str(new_model.id), _abs, auto_lod=auto_lod, expect_url=model_url)
+    # ★ 2026-10-29 碰撞体候选探针（上传即分析：列表直接显示「可生成 / 不适用」标记）
+    try:
+        from app.services.collision_convert import schedule_collision_probe
+        schedule_collision_probe(str(new_model.id), model_url)
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[collision] 上传探针调度跳过: {_e}")
 
     return ModelResponse.model_validate(new_model)
 
@@ -1886,6 +2304,12 @@ async def import_model_by_path(
         _abs = model_url_to_abs(model_url)
         if _abs and os.path.exists(_abs):
             schedule_auto_convert(str(new_model.id), _abs)
+            # ★ 2026-10-29 碰撞体候选探针（导入即分析，列表打标记）
+            try:
+                from app.services.collision_convert import schedule_collision_probe
+                schedule_collision_probe(str(new_model.id), model_url)
+            except Exception as _ce:  # noqa: BLE001
+                logger.debug(f"[collision] 导入探针调度跳过: {_ce}")
 
     status_msg = "已自动通过审核" if is_streaming else "等待审核"
     logger.info(
@@ -2177,4 +2601,108 @@ async def download_model_file(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在")
     # 重定向到实际文件（由 nginx / 静态服务返回），避免后端代理大文件
     return RedirectResponse(url=target, status_code=302)
+
+
+@router.get("/{model_id}/lod-zip")
+async def download_model_lod_zip(
+    model_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    LOD 离线包下载（后台「ZIP」按钮 → 手机端「导入 LOD 包」离线渲染用）。
+    把该模型的分级流式目录（lod-meta.json + 全部瓦片）打成 zip 流式返回。
+
+    打包铁律（与 scripts/pack_lod_zip.py / 手机端 lod-import.js + convert-sw.js 约定一致）：
+      1) ZIP_STORED 不压缩——webp/json 已是压缩格式，store 无体积损失；手机端读取走
+         Blob.slice 纯切片（零解压依赖，旧内核 WebView 兼容），deflate 打包会在旧内核 503。
+      2) zip 根目录即 lod-meta.json + 瓦片子目录（不做外层嵌套）。
+      3) lod-meta 引用的瓦片缺失直接 400（缺瓦片=手机端打开黑屏，必须早失败）。
+    """
+    result = await db.execute(select(Model3D).where(Model3D.id == model_id))
+    model = result.scalar_one_or_none()
+    if not model:
+        raise HTTPException(status_code=404, detail="模型不存在")
+
+    # ── 定位 lod-meta.json：优先 stream_url，兜底 model_url（同列表端点 /static-models/ 映射口径）──
+    lod_file: Path | None = None
+    for u in (model.stream_url, model.model_url):
+        if not u or not u.startswith("/static-models/"):
+            continue
+        rel = urllib.parse.unquote(u[len("/static-models/"):])
+        f = get_models_root() / rel
+        if f.is_file():
+            lod_file = f if f.name == "lod-meta.json" else (f.parent / "lod-meta.json")
+            if lod_file.exists():
+                break
+            lod_file = None
+    if not lod_file:
+        raise HTTPException(status_code=404, detail="该模型没有 LOD 分级流式产物（缺 lod-meta.json），无法打包离线包")
+    model_dir = lod_file.parent
+
+    # ── 引用完整性校验（缺瓦片=手机端黑屏，早失败）──
+    try:
+        meta = json.loads(lod_file.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"lod-meta.json 解析失败: {e}")
+
+    disk_names: set[str] = set()
+    for root, _dirs, files in os.walk(model_dir):
+        for n in files:
+            disk_names.add(Path(root, n).relative_to(model_dir).as_posix())
+    referenced: set[str] = set()
+
+    def _walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k in ("file", "filename", "path") and isinstance(v, str):
+                    referenced.add(v.replace("\\", "/"))
+                _walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                _walk(v)
+
+    _walk(meta)
+    missing = sorted(x for x in referenced if x not in disk_names and not x.startswith("http"))
+    if missing:
+        raise HTTPException(status_code=400, detail=f"LOD 产物不完整，缺 {len(missing)} 个瓦片（前3: {', '.join(missing[:3])}），请重新转换后再打包")
+
+    # ── store 打包（SpooledTemporaryFile：≤64MB 留内存，超出自动落盘，不占常驻内存）──
+    # ★ 2026-10-25 只打 LOD 产物（lod-meta.json + 瓦片），目录里混放的 model.sog /
+    #   output.ply / meta.json（单级流式）/ status.json 一律不入包——用户定稿「只要 LOD
+    #   文件格式，避免 SOG 把包撑爆」（同目录混放是两步法转换的常态）。
+    #   防呆：写完后复核 lod-meta 引用 ⊆ 包内，防排除规则误伤（如将来瓦片出现 .sog 形态）。
+    skip_suffixes = (".sog", ".ply")
+    skip_names = {"status.json", "input.ply", "output.ply", "meta.json"}
+    packed: set[str] = {"lod-meta.json"}
+    spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
+    with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
+        z.write(lod_file, "lod-meta.json")
+        for root, _dirs, files in os.walk(model_dir):
+            for n in files:
+                full = Path(root) / n
+                rel_name = full.relative_to(model_dir).as_posix()
+                if rel_name == "lod-meta.json":
+                    continue
+                if rel_name in skip_names or rel_name.endswith(skip_suffixes):
+                    continue
+                z.write(full, rel_name)
+                packed.add(rel_name)
+    lost = sorted(x for x in referenced if x not in packed and not x.startswith("http"))
+    if lost:
+        spool.close()
+        raise HTTPException(status_code=400, detail=f"打包校验失败：引用文件被排除规则误伤 {len(lost)} 个（前3: {', '.join(lost[:3])}），请反馈排查")
+    size = spool.tell()
+    spool.seek(0)
+
+    safe_name = "".join(c for c in (model.name or "lod") if c not in '\\/:*?"<>|').strip() or "lod"
+    quoted = urllib.parse.quote(f"{safe_name}-lod.zip")
+    return StreamingResponse(
+        spool,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quoted}",
+            "Content-Length": str(size),
+        },
+    )
 

@@ -95,7 +95,7 @@ describe('useSceneInstances · 嵌入挂载', () => {
     const onModelMetrics = vi.fn();
     const { rerender } = renderHook(
       ({ instances }) =>
-        useSceneInstances({ viewerRef: viewerRef as never, ready: true, instances, onModelMetrics }),
+        useSceneInstances({ viewerRef: viewerRef as never, hostReady: true, instances, onModelMetrics }),
       { initialProps: { instances: [inst] } },
     );
 
@@ -132,7 +132,7 @@ describe('useSceneInstances · 嵌入挂载', () => {
     });
 
     renderHook(
-      ({ instances }) => useSceneInstances({ viewerRef: viewerRef as never, ready: true, instances }),
+      ({ instances }) => useSceneInstances({ viewerRef: viewerRef as never, hostReady: true, instances }),
       { initialProps: { instances: [inst] } },
     );
 
@@ -153,7 +153,7 @@ describe('useSceneInstances · 嵌入挂载', () => {
     const onError = vi.fn();
 
     renderHook(
-      ({ instances }) => useSceneInstances({ viewerRef: viewerRef as never, ready: true, instances, onError }),
+      ({ instances }) => useSceneInstances({ viewerRef: viewerRef as never, hostReady: true, instances, onError }),
       { initialProps: { instances: [inst] } },
     );
 
@@ -182,7 +182,7 @@ describe('useSceneInstances · 嵌入挂载', () => {
 
     const { rerender } = renderHook(
       ({ instances }) =>
-        useSceneInstances({ viewerRef: viewerRef as never, ready: true, instances, onModelMetrics }),
+        useSceneInstances({ viewerRef: viewerRef as never, hostReady: true, instances, onModelMetrics }),
       { initialProps: { instances: [inst] } },
     );
 

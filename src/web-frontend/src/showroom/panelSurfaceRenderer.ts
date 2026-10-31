@@ -200,6 +200,12 @@ export class PanelSurfaceRenderer {
   /** ★ 全局音量（0~1）与全局静音（2026-09-23 用户定稿：前台右上角音量控制） */
   private masterVolume = 1;
   private masterMuted = false;
+  /**
+   * 本帧是否有视频屏的画面在推进（update() 内随播放门限/拖拽态刷新）。
+   * 宿主用它决定「按需渲染要不要转到每帧出画」：过去编辑器只要文档里存在 video 面板
+   * 就全局强制每帧渲染整场景（800 万高斯），哪怕镜头在房间另一头、屏早被门限暂停。
+   */
+  private videoNeedsPaint = false;
 
   constructor(opts: { scene: THREE.Scene; renderer?: THREE.WebGLRenderer | null }) {
     this.scene = opts.scene;
@@ -553,9 +559,19 @@ export class PanelSurfaceRenderer {
     this.redraw(e);
   }
 
+  /**
+   * 本帧是否需要「相机不动也得重绘」——仅当确有视频屏在播放/被拖拽时为 true。
+   * 宿主（编辑器按需渲染门 / 展厅主循环）据此开合每帧出画，取代「文档里存在 video
+   * 面板就无条件每帧渲染整场景」。必须在 update() 之后读取（值由 update 刷新）。
+   */
+  needsVideoPaint(): boolean {
+    return this.videoNeedsPaint;
+  }
+
   /** 每帧调用：billboard 朝向 + LOD 档位 + 离屏剔除 + 视频播停/上屏 */
   update(camera: THREE.Camera): void {
     if (this.disposed) return;
+    this.videoNeedsPaint = false;
     this.entries.forEach((e) => {
       const dist = camera.position.distanceTo(e.mesh.position);
       // ★ 媒体面板（海报/视频）不受距离剔除（2026-09-22 用户反馈「拉远了海报会消失」）：
@@ -593,6 +609,10 @@ export class PanelSurfaceRenderer {
             //   但 webgl 纹理永远定格。重连须在同一帧排上新 rVFC，视频呈现首帧即重绘（stop 幂等无双链）。
             this.startVideoFrameSync(e);
           }
+          // ★ 本帧画面在推进（播放中，或用户正拖着进度条 seek）⇒ 宿主必须每帧出画，
+          //   否则纹理换了、场景却没重绘（见 needsVideoPaint 契约）。远处已暂停的屏不计入，
+          //   这正是「文档里有视频面板就全局 60fps 渲染整场景」的收窄点。
+          if ((e.video.ready && !e.video.el.paused) || e.scrubbing) this.videoNeedsPaint = true;
           // ★ 画面刷新：支持 requestVideoFrameCallback 时由 rVFC 锁帧（与音频对齐），
           //   这里不再每帧硬画——否则 rAF 节奏与视频呈现帧错位 ⇒ 声画不同频/卡顿。
           //   旧浏览器（无 rVFC）退化为每帧重画（下方条件）。hover/拖拽等交互态由

@@ -60,6 +60,12 @@ Page(pageI18n.decorate({
           loading: i18n.t('common.loading'),
           aiGen: 'AI生成',
           unnamed: '未命名任务',
+        },
+        // ★ 2026-10-15：WXML 底部"上拉加载更多/加载中"绑定的是 i18n.gallery.*，
+        //   原本没赋值 ⇒ 英文模式下只会显示 WXML 里的中文兜底。补齐。
+        gallery: {
+          loadMore: i18n.t('gallery.loadMore'),
+          loading: i18n.t('gallery.loading'),
         }
       }
     });
@@ -173,7 +179,7 @@ Page(pageI18n.decorate({
   onRetryTask(e) {
     wx.showModal({
       title: i18n.t('common.retry'),
-      content: i18n.t('tasks.retryConfirm') || '是否重新提交此生成任务？',
+      content: i18n.t('tasks.retryConfirm'),
       success: (res) => {
         if (res.confirm) {
           wx.switchTab({ url: '/pages/generate/generate' });

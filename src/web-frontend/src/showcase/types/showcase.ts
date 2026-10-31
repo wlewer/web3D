@@ -88,6 +88,11 @@ export interface ModelItem {
   engineHint?: EngineType;  // 建议使用的引擎
   /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
   modelTransform?: ModelTransformParams;
+  /**
+   * ★ 2026-10-29 碰撞体 URL（后端探测 scene.voxel.json/.bin 或 .collision.glb 后下发）。
+   *   有值时 iframe 需透传 `?collision=`：引擎据此放开行走模式（另有场景水平 ≥5m 门槛）。
+   */
+  collisionUrl?: string;
 }
 
 // ─── 相机 ───

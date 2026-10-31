@@ -70,8 +70,17 @@
     // ==================================================================
     /** 骨架占全量的比例（桌面 :2176 `OUTLINE_RATIO`）。★ 语义变更必须同步 `silhouetteCache` 的 SIL_CACHE_VER */
     var SKEL_RATIO = 0.35;
-    /** 骨架点数硬顶（桌面 :2177 `OUTLINE_MAX_POINTS`） */
-    var SKEL_MAX = 1e6;
+    /**
+     * 骨架点数硬顶（桌面 :2177 `OUTLINE_MAX_POINTS` 原值 1e6）。
+     * ★★ 2026-10-19 #200 修复「一坨一坨实心幽灵」：微尘校准（grain 0.545 / K 值扫描）全部在
+     *    48k demo 规模完成（35%≈1.7万点＝颗粒剪影）。但库内模型动辄 1.9M~3M 点，同比例
+     *    35% 在 L1 plateau 产出 67万~100万颗尘埃点，约 3~8× overdraw ⇒ 融合成实心幽灵，
+     *    完全丢失「轮廓颗粒点云」的观赏性。L1 要的是「稀疏颗粒剪影」而非「按比例的满屏尘」，
+     *    所以硬顶必须落在 demo 规模量级（≈5万），使大模型的 L1 颗粒点数与校准时的 overdraw
+     *    匹配——小模型（48k×0.35=1.68万 < 5万）不受影响，L4 终态 skelScale=1 全量原画质。
+     *    ★ 本参数只约束「显形序前缀（骨架）点数」，不约束终态，故红线「终态全量原画质」不受影响。
+     */
+    var SKEL_MAX = 5e4;
     /** 填充展示期色调起点的暗度（桌面 :517 `FILL_TONE_MIN`） */
     var TONE_MIN = core.FILL_TONE_MIN;
     /** 色调窗时长基数（桌面 :529 `FILL_TONE_MS`） */
@@ -88,14 +97,55 @@
      *  ★ 2026-09-30 三次校准 0.35→0.05（出帧量化取证定案）：shader 侧尘埃/真实尺度
      *    用 smoothstep(0.05,0.7,wbD) 混合，0.35 落在混合中段 ⇒ L1 实际渲染 ~56% 真实
      *    高斯尺寸 + 48k 点 2.3× 叠层 ⇒ 实测膜帧 grain=0.03 / 均亮 158.8 = 平涂亮面
-     *    （对照 demo 膜 grain 0.545 / 均亮 115.4）。0.05 ⇒ blend≈0 ⇒ L1 纯尘埃点
-     *    （wbDepth×0.0009 屏幕恒定点径，σ≈0.9px 留暗隙出颗粒感），与 demo「全点都是 1.3~2.5px 尘点」语义一致。
-     *    亮度/alpha 校准见 m14 注入注释（alpha 地板 0.50 对齐 demo DUST_OPACITY=0.5）。 */
+     *    （对照 demo 膜 grain 0.545 / 均亮 115.4）。0.05 ⇒ blend≈0 ⇒ L1 纯尘埃点。
+     *    ★★ 点径常量不在本文件——在 m14 `DUST_K_BASE`（2026-10-19 #195 复审 GPU 实测
+     *    重标定为 0.0027；旧注释「wbDepth×0.0009」是 48k demo 规模的结论，对库内
+     *    百万点模型会亚像素丢失，已废弃。本条更正历史注释与实现的脱节）。 */
     var SKEL_DUST_SCALE = 0.05;
     /** L1 微尘暖调掺色比（2026-09-30 三点出帧标定）：demo 微尘带场景暖色（sat 31.6/彩%28.2）。
      *  0=纯灰（实测 sat 2.3 冷灰）、1=纯真实色（配 ×0.45 暗化实测过暗 lum51/sat42.5）；
      *  0.35 插值 ⇒ 预测 sat≈32/均亮≈114 对齐 demo。L2→L4 colorMix 随 toneP 回升 1。 */
     var DUST_COLOR_TINT = 0.35;
+    /** ★★ 尘埃→写实「交接时刻」（2026-10-19 #颗粒膜，用户实锤「一坨一坨模糊、没有轮廓颗粒点云」）。
+     *  【病灶量化（真 GPU ANGLE D3D11，tests/_diag_dust.mjs 苏州狮子山广场公园）】
+     *    旧曲线 sk = 0.05 + 0.95×revealEase(p)（p^0.9 近线性）⇒ sk 用填充期 **~35% 的时间**
+     *    匀速穿过 shader 交接窗 smoothstep(0.60,0.95,sk)（m14 注入，尺寸+alpha 同窗）⇒
+     *    这段=「半大不小团块」：实测 L2 中段 grain=0.076，**比 L4 终态 0.091 还平**——
+     *    「膜」成了全流程最糊的阶段，用户截图（狮子山/曾侯乙）的模糊团即此窗口。
+     *  【demo 权威做法】pointCloudSkeleton.ts `startTexturePhase(ms=1400)`：薄膜**全程保持
+     *    均匀尘埃**（水位照常长满 ⇒ 密集颗粒膜，实测 demo 膜 grain 0.545/均亮 115.4），
+     *    只在**末期很短一段**收细转写实。2026-10-01 裁决（shader 窗口 0.05→0.7 ⇒ 0.60→0.95）
+     *    只是必要条件——本常量把**时间轴**也压到末段，二者合成完整语义。
+     *  【语义】p < 0.60 ⇒ sk 钉在 SKEL_DUST_SCALE（纯尘埃，轮廓以颗粒点云形式长满）；
+     *    p ≥ 0.60 ⇒ 填充**后段 40%** 内 ease 走完 0.05→1（shader 窗口 smoothstep 连续 ⇒ 无跳变，
+     *    尺寸与 alpha 同窗交还，不产生「尺寸已写实但仍半透」的割裂态）。
+     *  ★★ 2026-10-21 用户定稿：起点 **0.85 → 0.60**（抽帧实测 L3 凝结波 2.8s ⇒ **~5s**，
+     *    更有「逐渐凝结」的观赏余韵）。只挪尺寸交接时刻，L1 3s / spanMs 总时长不变。
+     *  【红线（勿回退）】L4 终态 sk=1/tone=1/colorMix=1 不变；L1 时长 3s 用户定稿不变；
+     *    spanMs 填充节奏不变（只重排尺寸交接时刻，不改演出总时长）。
+     *  ★ 同步修改点：m27-wb-octree-fx.js setPhaseFromProgress（LOD/WGSL 路线同一条病曲线，
+     *    两处常量必须同值同改，否则两条路线观感分叉）。
+     * ★★★ 2026-10-21 契约锚点（改本常量前必读**规范 §6.5**）：
+     *   本常量 + revealEase(skp) 就是 **L3 凝结进度的唯一真源**——m31 用
+     *   `e = (skelScale-0.05)/0.95` 反解它，驱动「splat 揭示前 e 段 + 颗粒画未凝结尾段」。
+     *   ⇒ 改本值 = 同时改交接窗口与凝结波时长（L3 观赏余韵）；改完必须跑规范 §6.5.7 全部
+     *     验收命令，否则极易复现「变暗黑屏 / 突然切写实 / 凝结跳变」。
+     *     现值 0.60 是 2026-10-21 用户定稿（L3 ≈5s），旋钮可覆盖。 */
+    // ★★ 2026-10-21 用户定稿：**默认 0.60**（凝结波 ≈5s）。
+    //   抽帧实测对比：0.85 ⇒ L3 仅 2.8s（L1 4s/L2 8s/L4）一晃而过；
+    //   0.60 ⇒ L3 ≈5s，前景先凝、颗粒向远处收拢，观赏余韵足（对照 film026.png）。
+    //   真机微调旋钮：sessionStorage.setItem('__wbHandover','0.7') 后刷新
+    //   （[0.3,0.95]，越界回默认 0.60）。★ 只挪"尺寸交接时刻"，总时长与 L1 3s 不变。
+    var SKEL_HANDOVER_P = (function () {
+        try {
+            var hv = parseFloat(sessionStorage.getItem('__wbHandover'));
+            if (Number.isFinite(hv) && hv > 0.3 && hv < 0.95) {
+                console.log('[wb:skel] ⏱ 交接窗起点（旋钮）= ' + hv + '（默认 0.60）');
+                return hv;
+            }
+        } catch (e) { /* noop */ }
+        return 0.60;                 // ★ 2026-10-21 定稿（原 0.85）
+    })();
     var _speed = 1;               // ★ 节奏压缩因子（>1 = 快进）。附加 API：不改 demo 曲线，只缩放时间轴
     var _durLocked = false;       // ★ 用户显式定过时长（setDuration）⇒ m18 自动压缩让位
     var _fillSpeed = 0;           // ★★ 2026-10-05：切图案用的**一次性**回填压缩（0=不压缩）。
@@ -118,10 +168,17 @@
     // 2. 状态
     // ==================================================================
     var st = {
-        count: 0, skelK: 0, skelRatio: SKEL_RATIO,
+        count: 0, skelK: 0, skelRatio: SKEL_RATIO, skelFrac: SKEL_RATIO,
         phase: 'idle', tone: 1, toneP: 0, el: 0,
         l1Ms: 0, spanMs: 0, t0: 0, ready: false, done: false,
-        frames: 0, phases: { L1: 0, L2: 0 }, skelScale: 1, colorMix: 1
+        frames: 0, phases: { L1: 0, L2: 0 }, skelScale: 1, colorMix: 1,
+        // ★ 2026-10-18：首帧内容已提交标志（fast-reveal 与该标志同时置位）——
+        //   父页同源直查轮询必须等它才揭幕，否则轮询会在「数据就绪但未渲染」时提前揭（黑屏空隙）
+        contentFrame: false,
+        // ★★ 2026-10-18 #199 修复：切图案时钉住相位用。holdAt 置 true 期间，driver 不前进、
+        //   不回写，使阻塞重建纹理期间的冻结帧 = fillFrom 时间点的 L2 中段（尘态半显），
+        //   而非 100% 写实满模（消除"写实大半的模型闪烁一秒"）。replay()/endHold() 会清掉 hold。
+        hold: false, holdEl: 0
     };
     // ★ 共享相位真源：m15 每帧把 skelScale/tone 等写入，供 m14-wb-reveal 的 pushUniform 读取；
     //   安全默认 skelScale=1.0（不收细），即便 m15 未就绪也无副作用。
@@ -150,6 +207,13 @@
     function recalcSkelK() {
         if (!st.count) { st.skelK = 0; return; }
         st.skelK = Math.max(1, Math.min(SKEL_MAX, Math.round(st.count * st.skelRatio)));
+        // ★★ 2026-10-19 #200「一坨一坨」接线修复：显形时间轴的骨架边界 = skelK ÷ count
+        //   （cap 后的真实占比），而非原始 skelRatio。此前 driver 的全部骨架边界
+        //   （L1 plateau/ramp、L2 起点、续播）都读 st.skelRatio(0.35 比例)，skelK
+        //   只进了 state()/日志/色调通道(uWbSkelK) ⇒ SKEL_MAX 硬顶对显形完全无效：
+        //   百万级模型 L1 plateau 仍显形 35%≈67 万颗尘点 ⇒ overdraw 糊成实心幽灵。
+        //   （文档 m15:21-22 本就写「L1 显形 0→skelK / L2 skelK→count」，此处兑现。）
+        st.skelFrac = st.skelK / st.count;
     }
 
     /**
@@ -167,6 +231,12 @@
         st.l1Ms = l1MsFor(c);
         st.spanMs = spanMsFor(c);
         recalcSkelK();
+        // ★★ 2026-10-20 质量审查（自我否决项，勿再加回 applyDurationScale）：
+        //   这里**绝不能**改 `_speed`。driver 的 elapsed 是 `(now - t0) * _speed`，
+        //   t0 在演出中固定 ⇒ 中途改 _speed 会让已演出的进度**跳变**（流式分批到位时
+        //   每次 growCount 都改 ⇒ 观众看到画面一卡一跳，甚至在 L2 里"倒带"）。
+        //   定档精度改由「setDuration 时一次算准 + span 增长只影响下一次重播」保证：
+        //   面板点档位 → setDuration → 重播（m24:879），已是用户可见的口径闭环。
         return true;
     }
 
@@ -186,17 +256,27 @@
     var _lastWbStage = null;
     function postStage() {
         if (st.phase !== _lastWbStage) {
-            _lastWbStage = st.phase;
-            postStageRaw();
+            // ★ postStageRaw 被闸门拦下时【不推进】_lastWbStage——否则 phase 未变，
+            //   contentFrame 置位后 postStage 永远不再发，L1 消息/父页揭幕永久丢失。
+            if (postStageRaw()) _lastWbStage = st.phase;
         }
     }
-    /** 立即发一条 wb:stage（父页幂等消费，重复调用无害） */
+    /** 立即发一条 wb:stage（父页幂等消费，重复调用无害）。
+     *  ★★ 2026-10-18 黑屏空隙修复（用户 67.7MB SOG 截图实锤）：L1 广播必须等
+     *  st.contentFrame（首帧内容已光栅化上屏）。此前 count>0（数据分配）当刻即广播 L1
+     *  （driver 首跑 + maybeRepostStage 每600ms 补发），父页消息通道收到即揭幕
+     *  ⇒ 封面撤了画布还没渲出来 = 纯黑空隙（同源轮询通道 20261018c 已加闸，消息通道漏网）。
+     *  frameend 揭幕时 contentFrame 置位，L1 随之放行（最迟 1500ms 安全网）；仅拦 L1，
+     *  L2/L4 天然晚于揭幕不受影响。返回是否真的发出（供 postStage 推进 _lastWbStage）。 */
     function postStageRaw() {
         try {
             if (window.parent && window.parent !== window) {
+                if (st.phase === 'L1' && !st.contentFrame) return false;
                 window.parent.postMessage({ type: 'wb:stage', phase: st.phase, done: st.done, tone: +st.tone.toFixed(3) }, '*');
+                return true;
             }
         } catch (e) { /* 跨域/父窗口不可达：忽略 */ }
+        return false;
     }
     /**
      * ★★ 2026-10-07 周期性重发（海报久不揭的消息侧根因）：
@@ -257,6 +337,33 @@
      *   （`_capture-l1l4-full.mjs`）确认 8 帧里 L1 阶段仍可辨认。
      */
     var L1_MIN_WATCH_MS = 3000;
+    /**
+     * ★★ 2026-10-20 面板档位联动（8s/15s/30s）：**只收窄已定档时的 L1 平台**，auto 档恒 3s。
+     *   【为什么必须有】旧 setDuration 只压 L2（_speed = base/v），而 L1 平台用的是墙钟
+     *   `heldMs < L1_MIN_WATCH_MS`（不受 _speed 影响）⇒ 面板显示 8s、实际演 3s + span/_speed
+     *   ≈ 9s 起；流式模型还会等到 HOLD_MAX_MS(12s) ⇒ 20s+，UI 与体感对不上。
+     *   【口径】与 m27 的 l1WatchMs() 完全同值同式（≤30% 档位时长、≤3s、下限 800ms），
+     *   两条路线（quad / LOD）从此同一套时长语义。
+     *   ★ 红线：本函数**不修改** L1_MIN_WATCH_MS 常量；auto 档（未定档）仍是用户定稿的 3s。
+     */
+    var _durTotalMs = 0;          // 0 = auto（未定档，走 m18 自动节奏 + 3s 平台）
+    function l1WatchCapMs() {
+        return (_durTotalMs > 0)
+            ? Math.max(800, Math.min(L1_MIN_WATCH_MS, _durTotalMs * 0.3))
+            : L1_MIN_WATCH_MS;
+    }
+    function holdCapMs() {
+        // 定档时不能再让「等数据沉降」把总时长拖爆（m27 l1HoldMaxMs 同口径）
+        return (_durTotalMs > 0) ? l1WatchCapMs() : HOLD_MAX_MS;
+    }
+    /** 按当前档位 + 当前标定 span 反解 _speed（未定档 ⇒ no-op，绝不动 m18 的自动节奏）。 */
+    function applyDurationScale() {
+        if (!_durLocked || !(_durTotalMs > 0)) return _speed;
+        var spanWanted = Math.max(800, _durTotalMs - l1WatchCapMs());
+        var spanBase = st.spanMs || Math.min(SPAN_MAX_MS, TONE_BASE_MS + (st.count || 0) / 18);
+        _speed = Math.max(0.1, Math.min(50, spanBase / spanWanted));
+        return _speed;
+    }
     function dataSettled(c) {
         var now = performance.now();
         if (c !== _lastCount) { _lastCount = c; _lastCountAt = now; }
@@ -313,13 +420,51 @@
         if (!st.t0) st.t0 = performance.now();
         var _now0 = performance.now();
         compensateStall(_now0);
+        // ★★ 2026-10-18 #199 修复：切图案「冻结帧写实闪烁」保底。
+        //   m24 先 sk.holdAt(fillFrom) 把相位钉在 fillFrom 时间点的 L2 中段（尘态半显），
+        //   再阻塞重建纹理；此期间主线程冻结，本 driver **不前进、不回写**，
+        //   使冻结帧 = 尘态半显而非 100% 写实满模。replay() 会清掉 st.hold 并从 fillFrom
+        //   续播（t0 在 rebuild 之后才设，故冻结时间不被计入时间轴，无跳变）。
+        if (st.hold) {
+            var _hel = st.holdEl || 0;
+            var _hef = _hel - st.l1Ms;
+            var _hp = st.l1Ms > 0 ? clamp01(_hef / st.spanMs) : 0;
+            if (_hel < st.l1Ms) {
+                st.phase = 'L1';
+                st.toneP = 0; st.tone = (toneOverride === null) ? 1 : toneOverride;
+                st.skelScale = SKEL_DUST_SCALE; st.colorMix = DUST_COLOR_TINT;
+            } else {
+                st.phase = 'L2';
+                if (toneOverride === null) {
+                    st.toneP = Math.pow(_hp, TONE_GAMMA);
+                    st.tone = TONE_MIN + (1 - TONE_MIN) * st.toneP;
+                } else {
+                    st.toneP = clamp01((toneOverride - TONE_MIN) / (1 - TONE_MIN));
+                    st.tone = toneOverride;
+                }
+                st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(_hp);
+                st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * st.toneP;
+            }
+            var _hrk = (_hel < st.l1Ms)
+                ? core.revealEase(1) * st.skelFrac
+                : st.skelFrac + (1 - st.skelFrac) * core.revealEase(_hp);
+            window.__wbPhase = { revealK: _hrk, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
+            // ★★ 2026-10-19 #199 残余缺口：标记「hold 相位已被真实渲染帧应用」。
+            //   m24 切图案时序是 holdAt → 等上屏 → 阻塞重建；此前 m24 用 blind double rAF
+            //   判断「上屏」，但四层演完后 m17 已归还按需渲染（done+L4 停帧）⇒ rAF 期间
+            //   没有真实渲染 ⇒ 尘态从未上屏 ⇒ 阻塞重建定格的仍是 100% 写实满模
+            //   = 用户实锤的「写实大半的模型闪烁一秒」。本标志=唯一可信的「已上屏」证据
+            //   （driver 只在渲染帧里跑），m24 轮询它再进重建。
+            st.holdPainted = true;
+            return _hrk;
+        }
         // ★ hold：数据未到齐（或 L1 平台期未满最短观赏时长）⇒ 钳在 L1 plateau，不放行 L2
         var heldMs = _now0 - (st.t0 || _now0);
         // ★ 注意：dataSettled 带副作用（更新 _lastCount/_lastCountAt）⇒ 放在短路条件里
         //   是**有意的**：只要 hold 条件已由第一个子句成立（heldMs>=3s 就走 else），
         //   就不需要更新沉降状态。放在 if 之前会让它每帧都写模块级变量，无谓且难推理。
-        if (!_released && (heldMs < L1_MIN_WATCH_MS
-            || (!dataSettled(st.count) && heldMs < HOLD_MAX_MS))) {
+        if (!_released && (heldMs < l1WatchCapMs()
+            || (!dataSettled(st.count) && heldMs < holdCapMs()))) {
             st.phase = 'L1';
             st.phases.L1 += 1;
             st.toneP = 0;
@@ -327,7 +472,7 @@
             st.skelScale = SKEL_DUST_SCALE;
             st.colorMix = DUST_COLOR_TINT;
             postStage();
-            var rh = core.revealEase(1) * st.skelRatio;   // 骨架边界（plateau）
+            var rh = core.revealEase(1) * st.skelFrac;   // 骨架边界（plateau，cap 后占比）
             window.__wbPhase = { revealK: rh, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
             return rh;
         }
@@ -349,7 +494,7 @@
             st.skelScale = SKEL_DUST_SCALE;
             st.colorMix = DUST_COLOR_TINT;   // ★ 暖调掺色（纯灰 sat2.3 与 demo 31.6 差距大，见常量注释）
             postStage();
-            var r1 = core.revealEase(el / st.l1Ms) * st.skelRatio;
+            var r1 = core.revealEase(el / st.l1Ms) * st.skelFrac;
             window.__wbPhase = { revealK: r1, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
             return r1;
         }
@@ -367,14 +512,17 @@
             st.toneP = clamp01((toneOverride - TONE_MIN) / (1 - TONE_MIN));
             st.tone = toneOverride;
         }
-        // ★ 微尘→写实：尘埃尺寸随填充进度回升（L2 起始=尘埃，L2 末=满尺寸）
-        st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(p);
+        // ★ 微尘→写实：交接时刻重排（2026-10-19 #颗粒膜，常量 SKEL_HANDOVER_P 处有完整病灶
+        //   量化与 demo 权威依据）：填充前 85% 钉纯尘埃（水位照常长满 ⇒ 密集颗粒膜），
+        //   末段 15% 快速交接，消除「半大不小团块」的长窗口（旧曲线要穿 ~35% 填充时长）。
+        var skp = p < SKEL_HANDOVER_P ? 0 : (p - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
+        st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(skp);
         // ★ 微尘暖调→真实色：colorMix 从 TINT(0.35) 随 toneP 回升 1（L1 已带 35% 真实色相，
         //   对应 demo 填充期把薄膜基色逐点改写成真实色 liftColor(c)）
         st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * st.toneP;
         if (p < 1) {
             postStage();
-            var r2 = st.skelRatio + (1 - st.skelRatio) * core.revealEase(p);
+            var r2 = st.skelFrac + (1 - st.skelFrac) * core.revealEase(p);
             window.__wbPhase = { revealK: r2, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
             return r2;
         }
@@ -408,6 +556,83 @@
         } catch (e) { /* shader 未注入时 setParameter 被忽略 ⇒ 静默 */ }
     }
 
+    // ★ 2026-10-18 无缝衔接修复（用户实锤「海报退出有黑屏空隙」）：
+    //   fast-reveal 从「count>0 当帧」推迟到「首帧内容提交之后」再执行。
+    //   原因链：① st.ready(count>0) 只表示点云数据已分配，GPU 上传/排序/渲染滞后 1~N 帧；
+    //   ② noui=1 把引擎内部海报整体隐藏（m03: dom.ui.hidden）⇒ 父页海报是弹窗唯一封面；
+    //   ③ 在数据当帧揭幕 = 封面已撤、画布未渲染 = 纯黑空隙。现等本帧 origFrame 提交
+    //   （含新分配点云）后再揭，300ms 淡出期间内容已在屏；600ms 安全网防渲染停摆海报永挂。
+    var _revealPending = false;
+    var _revealWaitFrame = false;
+    // ★ 2026-10-19 #195：待揭起始时刻 + 相位闸门等待上限（见 _firePendingReveal）
+    var _pendingAt = 0;
+    var REVEAL_PHASE_WAIT_MS = 12000;
+    // ── 2026-10-19 #195 第一次尝试「等 phase 离开 idle 再揭」曾撤回，**本轮已定案重启** ──
+    //   当时撤回的理由是「闸门生效了但画面更暗」：
+    //     · 旧：+2.8s 撤（phase=idle，原始点云）litRatio 0.0916 / meanLuma 7.7
+    //     · 新：+7.8s 撤（phase=L1，四层微尘）litRatio 0.0137 / meanLuma 1.0
+    //   ⇒ 结论「黑屏真因是 L1 微尘不可见，不是揭幕时机」——**这个结论只对了一半**：
+    //     L1 不可见确实是问题（已由 m14 的 DUST_K_BASE 0.0009→0.0027 修掉，
+    //     L1 meanLuma 21.4 可辨轮廓+保留颗粒），但揭幕时机**同样是**问题：
+    //     idle 期画面是引擎原生全量点云（litRatio 0.9999 / meanLuma **93.2**），
+    //     四层一接管就压成微尘（21.4）⇒ 在 idle 揭 = 用户看到「亮 → 骤暗 → 慢慢亮回来」。
+    //     两个问题都得修，只修一个都会留下可见缺陷（这正是当时误判为"更暗"的原因：
+    //     只补了闸门没补可见度）。
+    //   ⇒ 现在：K 已标定（L1 可见）+ 闸门（等 L1 再揭）＝ 曲线单调上升，无跳变。
+    // ★ 2026-10-18：捕获 app 实例（与 m27/m19 同手法：包 App.prototype.start）——
+    //   揭幕必须等 frameend（帧光栅化完成=内容真正上屏），不能只等 origFrame 返回
+    //   （那只是渲染指令提交，软件渲染下光栅化还要数百 ms ⇒ 纯黑空隙，用户实锤）。
+    var _skelApp = null;
+    (function hookSkelApp() {
+        try {
+            if (typeof App !== 'undefined' && App && App.prototype && typeof App.prototype.start === 'function'
+                && !App.prototype.__wbSkelAppHooked) {
+                App.prototype.__wbSkelAppHooked = true;
+                var origStart = App.prototype.start;
+                App.prototype.start = function () {
+                    try { _skelApp = this; } catch (e) { /* ignore */ }
+                    return origStart.apply(this, arguments);
+                };
+            }
+        } catch (e) { /* ignore */ }
+    })();
+    function _firePendingReveal() {
+        if (!_revealPending) return;
+        // ★★ 2026-10-19 #195 定案：**等四层相位离开 idle（L1 微尘已上屏）再揭**。
+        //   为什么：idle 期渲染的是引擎原生全量点云（实测 litRatio 0.9999 / meanLuma 93.2），
+        //   四层一接管立刻压成微尘（0.267 / 21.4）⇒ 在 idle 揭 = 用户看到「亮 → 骤暗」，
+        //   再花 ~10s 渐亮回 125.6。等 L1 揭则第一眼就是微尘，之后单调渐亮，无跳变。
+        //   （前提：L1 必须可见 —— 由 m14 的 DUST_K_BASE=0.0027 保证，见该处标定表。）
+        //   兜底：等满 REVEAL_PHASE_WAIT_MS 仍为 idle（四层没起来 / driver 未推进）
+        //        ⇒ 照揭，绝不把用户永久锁在海报上。
+        if (st.phase === 'idle' && (performance.now() - _pendingAt) < REVEAL_PHASE_WAIT_MS) return;
+        _revealPending = false;
+        _revealWaitFrame = false;
+        st.contentFrame = true;   // 父页同源直查轮询的闸门字段（见 state()）
+        _fastRevealPoster();
+    }
+    function _fastRevealPoster() {
+        try {
+            var _pd = window.parent.document;
+            var _pel = _pd.querySelector('.sg-modal-poster');
+            // ★ 用内联 style 而非 class：class 由 React 的 `posterFading` 受控，父页 progress rAF
+            //   重渲染会用虚拟 DOM className 冲掉引擎加的 class（非 LOD 主线程被饿期间更频繁）
+            //   ⇒ 海报闪回/久盖。内联 style 不被 React className 重写 ⇒ 淡出稳定、CSS transition
+            //   由合成器驱动（不依赖被饿的父页 JS 调度）。postMessage 仍发，让父页走 setState
+            //   正式接管（淡出走完 + 相机交棒）。
+            if (_pel && _pel.style.opacity !== '0') {
+                _pel.style.opacity = '0';
+                _pel.style.pointerEvents = 'none';
+                // ★ 2026-10-18：同时挂 --fading class（CSS 淡出完后延迟 300ms 切 visibility:hidden，
+                //   纯合成器行为、饥饿免疫收尾）；class 若被父页 re-render 冲掉无害——父页
+                //   revealPoster 收到 wb:fast-reveal 后会重加，最坏情况等于改前。
+                try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
+                console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（首帧内容已光栅化上屏，合成器即时）+ 通知 setState 接管');
+            }
+            window.parent.postMessage('wb:fast-reveal', '*');
+        } catch (_fre) { /* 跨域/异常忽略 */ }
+    }
+
     function hookRenderer() {
         if (typeof GSplatQuadRenderer === 'undefined') return 'GSplatQuadRenderer 不可见';
         if (GSplatQuadRenderer.prototype.__wbSkeletonHooked) return null;
@@ -439,7 +664,7 @@
                 if (!_released && st.phase === 'L1' && live > st.count * 1.05) {
                     growCount(live);
                 }
-                }
+            }
             if (c > 0 && !st.ready) {
                 st.count = c;
                 st.l1Ms = l1MsFor(c);
@@ -458,10 +683,34 @@
                     if (Number.isFinite(sd) && sd > 0) _speed = Math.max(0.1, Math.min(50, sd));
                 } catch (e) { /* 非浏览器/解析失败 ⇒ 用默认节奏 */ }
                 recalcSkelK();
+                // ★★ 2026-10-20 质量审查补口：m18 可能在**标定之前**就调用 setDuration
+                //   （它按 firstCountAt 触发，与本标定同帧竞态）。那时 st.spanMs 还是 0，
+                //   applyDurationScale 只能用估算 span ⇒ _speed 算偏、定档 8s 演成别的值。
+                //   此处 span 已标定、且 t0 尚未起跑（无已演出进度）⇒ 重算是**零跳变**的，
+                //   之后 growCount 不再动 _speed（见 growCount 注释）。
+                if (_durLocked) applyDurationScale();
                 st.ready = true;
                 st.done = false;
                 st.t0 = 0;
                 _released = false;                            // ★ 新模型 ⇒ hold 重新武装（等数据到齐再放行 L2）
+                // ★★ 2026-10-18 无缝衔接修复（用户实锤「海报退出有黑屏空隙」）：
+                //   不再在 count>0 当帧揭幕——数据分配≠已渲染（上传/排序/渲染滞后 1~N 帧），
+                //   且 noui=1 下引擎内部海报被隐藏、父页海报是唯一封面 ⇒ 当帧揭=纯黑空隙。
+                //   置待揭标志，等本帧 origFrame 提交（含新点云）后由 hookRenderer 尾部执行；
+                //   600ms 安全网：on-demand 渲染停摆（autoRender=false 后无新帧）也照样揭。
+                _revealPending = true;
+                _pendingAt = performance.now();
+                // 终极安全网：frameUpdate 不再跑且 frameend 不来（渲染彻底停摆）也照样揭。
+                // ★ 2026-10-19 #195：相位闸门启用后本安全网必须**可重试** —— 首个 1500ms
+                //   很可能仍在 idle（四层尚未起跑，实测 idle 持续到 +2.2s），直接揭就绕过闸门。
+                //   改为「调一次 _firePendingReveal；若被闸门拦下（pending 仍为 true）就再排」，
+                //   由 _firePendingReveal 内的 REVEAL_PHASE_WAIT_MS 硬顶保证最终必揭，不会锁死。
+                var _sn = function () {
+                    if (!_revealPending) return;
+                    _firePendingReveal();
+                    if (_revealPending) setTimeout(_sn, 1500);
+                };
+                setTimeout(_sn, 1500);
                 // ★ 2026-10-06 审计修复：与 reset() 同理 —— 新模型标定时必须一并清空沉降观测，
                 //   否则「上一个模型的 count 恰好等于新模型」（同名模型重开/不同模型同点数）时
                 //   `dataSettled` 会立刻返 true，配合上面的 _released=false 又变成
@@ -484,6 +733,31 @@
             // ★ 每帧检查、≥600ms 补发一次当前 phase（见 maybeRepostStage 注释）
             maybeRepostStage();
             origFrame.call(this, params);
+            // ★★ 2026-10-18 无缝衔接 v2（用户实锤「海报退出有黑屏空隙」）：
+            //   必须等【本帧 frameend】（帧光栅化完成=内容真正上屏）才揭幕。
+            //   origFrame 返回只代表渲染指令已提交，软件渲染下光栅化还要数百 ms；
+            //   此前在 count>0 当帧（甚至 origFrame 后同步）揭 = 封面淡出时画布还没
+            //   光栅化完 = 纯黑空隙。frameend 是帧渲染后事件 ⇒ 此刻揭幕，300ms 淡出
+            //   期间内容必在屏。600ms 安全网防 frameend 不再来。
+            if (_revealPending && !_revealWaitFrame) {
+                _revealWaitFrame = true;
+                var _feFired = false;
+                try {
+                    if (_skelApp) {
+                        // ★ 2026-10-19 #195：once → on。首个 frameend 时相位常仍为 idle
+                        //   （被 _firePendingReveal 的相位闸门拦下）⇒ 必须等后续帧推进到 L1 再揭。
+                        //   成功揭幕即解绑，不留常驻监听（未解绑时每帧只是判两个布尔，代价可忽略）。
+                        var _feH = function () {
+                            if (!_revealPending || st.phase === 'idle') return;
+                            _feFired = true;
+                            try { if (_skelApp.off) _skelApp.off('frameend', _feH); } catch (e2) { /* ignore */ }
+                            _firePendingReveal();
+                        };
+                        _skelApp.on('frameend', _feH);
+                    }
+                } catch (e) { /* ignore：走安全网 */ }
+                setTimeout(function () { if (!_feFired) _firePendingReveal(); }, 600);
+            }
         };
         GSplatQuadRenderer.prototype.__wbSkeletonHooked = true;
         return null;
@@ -515,6 +789,10 @@
             return {
                 installed: true, ready: st.ready, done: st.done,
                 phase: st.phase, count: st.count, skelK: st.skelK,
+                contentFrame: st.contentFrame,
+                // ★★ 2026-10-19 #199 残余缺口：切图案 hold 钉状态 + 「钉定相位已被真实
+                //   渲染帧应用」上屏证据（m24 重建前轮询它；blind rAF 在按需渲染停帧下不可信）
+                hold: !!st.hold, holdPainted: !!st.holdPainted,
                 skelRatio: st.skelRatio, tone: st.tone, toneP: st.toneP,
                 // ★★ 2026-10-05：暴露 skelScale/colorMix —— 二者被 replay/full-replay **同步写入**
                 //   （不依赖渲染帧）⇒ 验收可以断言「点击瞬间是不是又变回尘埃」，
@@ -540,8 +818,15 @@
         /** 复位时间轴（验收脚本多次采样用；等价「重新加载一次加载流程」） */
         reset: function () {
             st.ready = false; st.done = false; st.t0 = 0;
+            st.hold = false; st.holdEl = 0;
             st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1;
             st.count = 0; st.skelK = 0; st.skelScale = 1;
+            st.skelFrac = SKEL_RATIO;   // ★ #200：骨架占比边界一并复位（下个模型 recalcSkelK 重算）
+            // ★ 2026-10-18：待揭标志与 contentFrame 一并复位——否则切模型时父页轮询
+            //   的闸门残留 true，下一个模型会在「数据就绪但未渲染」时被提前揭（黑屏空隙）
+            st.contentFrame = false;
+            _revealPending = false;
+            _revealWaitFrame = false;
             // ★★ 2026-10-06 审计修复（**与本轮撤回的 hold 改动无关，是既有隐患**）：
             //   reset 原本只重置 st.*，漏了三个 hold 相关的模块级变量 ⇒ 切模型时可能
             //   「L1 一闪而过」。两个具体故障：
@@ -572,12 +857,29 @@
         setDuration: function (sec) {
             var v = Number(sec);
             if (!Number.isFinite(v)) return _speed;
+            // ★★ 2026-10-20（审查 P1）：`v <= 0` ⇒ **回到 auto**（释放定档锁）。
+            //   面板的档位循环是 8 → 15 → 30 → auto，旧实现切回 auto 时根本不调本函数
+            //   （m24 侧有 `next > 0` 闸）⇒ _durLocked 残留 true、_durTotalMs 残留 8000
+            //   ⇒ L1 平台被永久收窄到 2.4s，**与「auto 档 L1 恒 3s」的用户定稿直接冲突**；
+            //   m18 的 durationLocked() 让位判断也会永久误判（不再按加载时长自适应）。
+            //   现在 m24 无条件调用，本函数负责「0 = 撤销定档」的语义闭环。
+            if (!(v > 0)) {
+                _durLocked = false;
+                _durTotalMs = 0;
+                _speed = 1;
+                console.log(TAG + ' ⏱ 观赏时长 → auto（已释放定档；L1 平台回到 '
+                    + L1_MIN_WATCH_MS + 'ms，填充回到内置标定）');
+                return _speed;
+            }
             v = Math.max(3, Math.min(120, v));
             _durLocked = true;            // ★ 用户显式定时长 ⇒ m18 自动压缩让位（见 durationLocked）
-            // 基准总时长 = 当前标定的 l1Ms + spanMs（未标定时用常量近似，count 就绪后会重设）
-            var base = ((st.l1Ms || 2100) + (st.spanMs || 34000));
-            _speed = Math.max(0.1, Math.min(50, base / (v * 1000)));
-            console.log(TAG + ' ⏱ 观赏时长 → ' + v + 's（_speed=' + _speed.toFixed(3) + '）');
+            // ★★ 2026-10-20：档位真源落库 + L1 平台 / L2 填充**一起**参与压缩，
+            //   墙钟总时长才等于面板数字（旧实现只压 L2、L1 恒 3s ⇒ 8s 档实演 ~9s+）。
+            _durTotalMs = v * 1000;
+            applyDurationScale();
+            console.log(TAG + ' ⏱ 观赏时长 → ' + v + 's（L1 平台 ' + Math.round(l1WatchCapMs())
+                + 'ms + 填充 ' + Math.round((st.spanMs || 0) / (_speed > 0 ? _speed : 1))
+                + 'ms，_speed=' + _speed.toFixed(3) + '）');
             return _speed;
         },
         /** m18 据此让位：用户已手动定时长 ⇒ 不再做加载时长自动压缩 */
@@ -631,8 +933,37 @@
          *         这么久（内部换算成 _fillSpeed，>1 才生效，绝不比原时长更慢），**进 L4 自动清 0**。
          *          不传 = 保持原完整观赏时长（首次加载/时长圆钮路径行为完全不变）。
          */
+        /**
+         * ★★ 2026-10-18 #199 修复：切图案时把相位钉在 fillFrom 时间点的 L2 中段（尘态半显）。
+         *   【为什么必须有】旧序 m24 先 __wbPatternRebuild()（阻塞重建纹理）再 sk.replay()（降水位重播），
+         *   阻塞期间主线程冻结，定格在 100% 写实满模 ⇒ "写实大半的模型闪烁一秒"。
+         *   本方法只置 st.hold=true + st.holdEl=fillFrom 时间点，**不重置 t0 / 不武装 fill**；
+         *   m24 在调用本方法并让出一帧（rAF）后再阻塞重建，冻结帧即尘态半显而非写实。
+         *   replay()/endHold() 会清掉 hold：replay 续播，endHold 回到切前状态（fail-soft）。
+         * @param {number} fillFrom 0~1，续播起点时间比例（与 m24/replay 同口径）
+         * @returns {boolean}
+         */
+        holdAt: function (fillFrom) {
+            if (!st.count || !st.ready) return false;
+            var f = Number(fillFrom);
+            if (!Number.isFinite(f)) return false;
+            var total = st.l1Ms + st.spanMs;
+            if (!(total > 0)) return false;
+            st.hold = true;
+            st.holdEl = clamp01(f) * total;
+            st.holdPainted = false;   // ★ 重钉 ⇒ 上屏证据作废，等新渲染帧重新置位
+            return true;
+        },
+        /** #199 保底：重建失败时解除 hold 钉，使相位回到切图案前的状态（fail-soft）。 */
+        endHold: function () { st.hold = false; st.holdEl = 0; st.holdPainted = false; return true; },
         replay: function (opts) {
             if (!st.count) return false;
+            // ★★ 2026-10-18 #199：清掉切图案 hold 钉（若有），恢复时间轴推进
+            st.hold = false; st.holdEl = 0; st.holdPainted = false;
+            // ★ 2026-10-20（审查 P2）：重播会把 t0 重设 ⇒ 此刻按最新 span 重解 _speed
+            //   是**零跳变**的（没有"已演出进度"要保），顺带覆盖「标定后又大涨/切模型」的漂移。
+            //   注意：这与 growCount 里**禁止**改 _speed 不冲突 —— 那条说的是演出中。
+            if (_durLocked) applyDurationScale();
             // ★★ 2026-10-13：重置卡顿补偿的帧基准。切图案的调用序是「rebuild（阻塞数秒）
             //   ⇒ replay（t0 归位）」，下一帧 driver 看到的 frame gap 包含了这段阻塞，
             //   但时间轴在 replay 才重新起算 ⇒ 该退款纯属倒扣，会把 el 直接打负
@@ -703,8 +1034,8 @@
                 st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * toneP;
                 st.tone = TONE_MIN + (1 - TONE_MIN) * toneP;
                 var rk = startEl < st.l1Ms
-                    ? core.revealEase(clamp01(startEl / (st.l1Ms || 1))) * st.skelRatio
-                    : st.skelRatio + (1 - st.skelRatio) * eased;
+                    ? core.revealEase(clamp01(startEl / (st.l1Ms || 1))) * st.skelFrac
+                    : st.skelFrac + (1 - st.skelFrac) * eased;
                 try { reveal.setProgress(rk); } catch (e) { /* m14 未就绪 ⇒ 忽略 */ }
                 try { reveal.auto(); } catch (e) { /* 同上 */ }
                 console.log(TAG + ' ▶ 四层续播（从 ' + Math.round(clamp01(fillFrom) * 100)

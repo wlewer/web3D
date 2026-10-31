@@ -2119,6 +2119,24 @@ async def import_opensplat_model(
     except Exception as db_err:
         logger.warning(f"[EXPERIMENTAL] 导入时写数据库失败（不影响文件复制）: {db_err}", exc_info=True)
 
+    # ★★ 2026-10-30 闭环修复（视频/图片训练 → 入库）：OpenSplat 导入此前只复制文件 + 写库，
+    #   不触发自动转码与碰撞体分析 ⇒ 训练出来的模型在模型列表里永远「未分析」，行走模式用不上。
+    #   此处与 /models/upload、/models/import 完全对齐：
+    #   ① 自动转码/建 LOD（≥20MB 转 SOG；≥30MB 建分级 LOD）
+    #   ② 碰撞体探针（判定「可生成」且开关打开时，延迟排队自动生成，见 AUTO_COLLISION_ON_UPLOAD）
+    if db_model_id:
+        try:
+            from app.services.auto_convert import schedule_auto_convert as _sac
+            _sac(db_model_id, str(target_path), auto_lod=True,
+                 expect_url=f"/static-models/opensplat/{target_name}")
+        except Exception as _e:  # noqa: BLE001
+            logger.debug(f"[EXPERIMENTAL] 自动转码调度跳过: {_e}")
+        try:
+            from app.services.collision_convert import schedule_collision_probe as _scp
+            _scp(db_model_id, f"/static-models/opensplat/{target_name}")
+        except Exception as _e:  # noqa: BLE001
+            logger.debug(f"[EXPERIMENTAL] 碰撞体探针调度跳过: {_e}")
+
     # ★ v2.13 修复：导入精修时自动生成 meta.json（否则后续精修找不到源工作目录）
     #    尝试匹配已有的 _work_opensplat_* 初训目录作为 source_work_dir
     _import_meta = None

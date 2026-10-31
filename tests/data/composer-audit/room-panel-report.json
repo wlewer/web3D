@@ -1,0 +1,167 @@
+{
+  "before": {
+    "tabs": [
+      {
+        "text": "机位●",
+        "rect": {
+          "x": 1415,
+          "y": 138,
+          "w": 39,
+          "h": 32,
+          "right": 1454,
+          "bottom": 170
+        },
+        "selected": true
+      },
+      {
+        "text": "介绍",
+        "rect": {
+          "x": 1478,
+          "y": 138,
+          "w": 30,
+          "h": 32,
+          "right": 1509,
+          "bottom": 170
+        },
+        "selected": false
+      },
+      {
+        "text": "展示",
+        "rect": {
+          "x": 1533,
+          "y": 138,
+          "w": 30,
+          "h": 32,
+          "right": 1563,
+          "bottom": 170
+        },
+        "selected": false
+      },
+      {
+        "text": "巡航",
+        "rect": {
+          "x": 1587,
+          "y": 138,
+          "w": 30,
+          "h": 32,
+          "right": 1618,
+          "bottom": 170
+        },
+        "selected": false
+      }
+    ],
+    "more": {
+      "rect": {
+        "x": 1415,
+        "y": 138,
+        "w": 45,
+        "h": 31,
+        "right": 1460,
+        "bottom": 169
+      },
+      "display": "block",
+      "visibility": "hidden",
+      "opacity": "1"
+    },
+    "nav": {
+      "rect": {
+        "x": 1415,
+        "y": 138,
+        "w": 252,
+        "h": 32,
+        "right": 1667,
+        "bottom": 170
+      },
+      "sw": 252,
+      "cw": 252
+    },
+    "navWrap": {
+      "rect": {
+        "x": 1415,
+        "y": 138,
+        "w": 252,
+        "h": 32,
+        "right": 1667,
+        "bottom": 170
+      },
+      "sw": 252,
+      "cw": 252
+    },
+    "ops": [
+      {
+        "text": "记录机位",
+        "rect": {
+          "x": 1439,
+          "y": 384,
+          "w": 94,
+          "h": 28,
+          "right": 1533,
+          "bottom": 412
+        }
+      },
+      {
+        "text": "回到机位",
+        "rect": {
+          "x": 1539,
+          "y": 384,
+          "w": 94,
+          "h": 28,
+          "right": 1633,
+          "bottom": 412
+        }
+      },
+      {
+        "text": "清除",
+        "rect": {
+          "x": 1639,
+          "y": 384,
+          "w": 44,
+          "h": 28,
+          "right": 1683,
+          "bottom": 412
+        }
+      }
+    ],
+    "body": {
+      "rect": {
+        "x": 1411,
+        "y": 91,
+        "w": 260,
+        "h": 850,
+        "right": 1671,
+        "bottom": 941
+      },
+      "sw": 272,
+      "cw": 260
+    },
+    "tag": {
+      "text": "4 项需处理 ▸",
+      "rect": {
+        "x": 1455,
+        "y": 101,
+        "w": 89,
+        "h": 22,
+        "right": 1544,
+        "bottom": 123
+      },
+      "role": null,
+      "tabIndex": -1
+    },
+    "text": "发布\n4 项需处理 ▸\n机位●\n介绍\n展示\n巡航\n机位快照\nPreview\n位置\n34.44, 14.12, -6.87\n记录机位\n回到机位\n清除\n快捷视角\n俯视\n正视\n左侧\n右侧\n默认机位决定观众打开展厅时的第一眼视角；不记录则由引擎自动取景。\n摆好画面 → 记录机位；想换角度就重新记录一次（覆盖），或清除回到自动取景。\n视角速度\n慢\n中\n快"
+  },
+  "aria": "- complementary:\n  - button \"right\":\n    - img \"right\"\n  - text: 发布 4 项需处理 ▸\n  - img \"question-circle\"\n  - tablist:\n    - tab \"机位●\" [selected]\n    - tab \"介绍\"\n    - tab \"展示\"\n    - tab \"巡航\"\n  - tabpanel \"机位●\":\n    - text: 机位快照\n    - img \"question-circle\"\n    - img \"机位快照\"\n    - img \"eye\"\n    - text: Preview 位置 34.44, 14.12, -6.87\n    - button \"video-camera-add 记录机位\":\n      - img \"video-camera-add\"\n      - text: 记录机位\n    - button \"video-camera 回到机位\":\n      - img \"video-camera\"\n      - text: 回到机位\n    - button \"清除\"\n    - text: 快捷视角\n    - button \"俯视\"\n    - button \"正视\"\n    - button \"左侧\"\n    - button \"右侧\"\n    - img \"question-circle\"\n    - text: 默认机位决定观众打开展厅时的第一眼视角；不记录则由引擎自动取景。 摆好画面 → 记录机位；想换角度就重新记录一次（覆盖），或清除回到自动取景。 视角速度\n    - radiogroup \"segmented control\":\n      - radio \"慢\"\n      - text: 慢\n      - radio \"中\" [checked]\n      - text: 中\n      - radio \"快\"\n      - text: 快\n    - img \"question-circle\"",
+  "health": "海报面板「海报 5」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 8」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 9」还没上传素材，前台会显示空白块——请选中面板后补传资源\n海报面板「海报 10」还没上传素材，前台会显示空白块——请选中面板后补传资源\n内容完整度\n4 处待补\n只影响前台呈现是否饱满，不阻断发布\n彩虹蝴蝶\n4 项\n未录入实体真实高度，尺度只能靠目测\n去填写\n缺左栏副标题（简称 · 位置 · 材质）\n去填写\n缺商品介绍正文\n去填写\n规格未填写，右栏信息网格会空着\n去填写\n\n选中左栏底模或商品实例\n在此编辑属性与运营信息",
+  "healthButtons": [
+    "",
+    "去填写",
+    "去填写",
+    "去填写",
+    "去填写"
+  ],
+  "tabTexts": {
+    "介绍": "FAIL locator.click: Timeout 5000ms exceeded.",
+    "展示": "FAIL locator.click: Timeout 5000ms exceeded.",
+    "巡航": "FAIL locator.click: Timeout 5000ms exceeded."
+  },
+  "errors": []
+}

@@ -63,6 +63,9 @@ _STATIC_MODELS_ALLOWED_EXTS = {
 # ★ 流式渲染必需：这些子目录下的 meta.json 是合法的流式索引（描述 webp 分片布局），
 #   不含敏感信息，必须放行，否则 SuperSplat 引擎拉到空响应 → 黑屏。
 #   其余 _work_*/原图/其它 .json 仍按白名单拦截。
+# ★ 行走模式必需（2026-10-29）：scene.voxel.json 是碰撞体元数据（splat-transform
+#   --voxel-carve 产物，只描述体素网格尺寸/边界，无任何用户原始素材），也必须放行，
+#   否则引擎 VoxelCollision 加载失败 ⇒ walkAllowed 恒 false ⇒ 行走按钮永不出现。
 _STATIC_MODELS_JSON_ALLOWED_PREFIXES = (
     '/static-models/converted/',
     '/static-models/supersplat/',
@@ -91,7 +94,12 @@ class StaticModelsGuardMiddleware(BaseHTTPMiddleware):
                     fname = os.path.basename(path).lower()
                     # 放行 meta.json（流式索引）、lod-meta.json（多 LOD 流式索引，
                     #   2026-10-07 StreamedSOG 方案）与 .webp（SOG 纹理分片）
-                    if ext == '.json' and fname in ('meta.json', 'lod-meta.json'):
+                    # ★ 2026-10-29：放行 scene.voxel.json（碰撞体元数据，splat-transform
+                    #   --voxel-carve 产物）。引擎行走模式 = 碰撞体(?collision=) + 场景水平
+                    #   ≥5m 两个门槛；此前该 json 被此白名单拦成 404 ⇒ VoxelCollision 加载
+                    #   失败 ⇒ walkAllowed 恒 false ⇒ 行走按钮永不出现。只放行这一个固定文件名，
+                    #   其它 .json（含原图目录产物）仍 404，泄露面不变。
+                    if ext == '.json' and fname in ('meta.json', 'lod-meta.json', 'scene.voxel.json'):
                         pass  # 放行
                     elif ext == '.webp':
                         pass  # 放行流式纹理分片
@@ -101,6 +109,114 @@ class StaticModelsGuardMiddleware(BaseHTTPMiddleware):
                     # 非模型文件（含 _work_* 原始图片、其它 .json、目录浏览）→ 拒绝
                     return Response(status_code=404)
         return await call_next(request)
+
+
+class SelectiveGZipMiddleware:
+    """只为【文本型静态资源】开 gzip（★ 小程序 web-view 首屏 3.5MB 脚本的瓶颈）。
+
+    为什么不用原生 GZipMiddleware：
+      它对所有响应一视同仁，会把 .ply/.spz/.sog/.glb/.webp 这类【已经是压缩格式或
+      二进制大型模型】也拿去压一遍 —— 几百 MB 文件白烧 CPU 且内存翻倍，得不偿失。
+    因此这里做三重门禁：
+      1) 路径必须在 _GZIP_PATH_PREFIXES 内（目前只有 /app：前端 dist + viewer26 引擎）
+      2) 扩展名必须在 _GZIP_EXTS 内（js/css/html/json/svg/txt…）
+      3) 响应必须是 200、无 Content-Range（206 不压）、无既有 Content-Encoding
+    另外：压缩后若反而更大（极小文件），则原样透传。
+    """
+
+    _GZIP_PATH_PREFIXES = ('/app/',)
+    _GZIP_EXTS = {'.js', '.mjs', '.css', '.html', '.htm', '.json', '.svg', '.txt', '.xml', '.md'}
+
+    def __init__(self, app, minimum_size: int = 1024, compresslevel: int = 6):
+        self.app = app
+        self.minimum_size = minimum_size
+        self.compresslevel = compresslevel
+
+    @classmethod
+    def _worth_trying(cls, scope) -> bool:
+        path = scope.get('path') or ''
+        if not any(path.startswith(p) for p in cls._GZIP_PATH_PREFIXES):
+            return False
+        if os.path.splitext(path)[1].lower() not in cls._GZIP_EXTS:
+            return False
+        try:
+            from starlette.datastructures import Headers as _H
+            ae = _H(scope=scope).get('accept-encoding', '') or ''
+        except Exception:  # noqa: BLE001
+            return False
+        return 'gzip' in ae.lower()
+
+    async def __call__(self, scope, receive, send):
+        if scope.get('type') != 'http' or not self._worth_trying(scope):
+            await self.app(scope, receive, send)
+            return
+
+        from starlette.datastructures import Headers as _Headers
+        import gzip as _gzip
+
+        pending_start = {}
+        chunks = []
+        active = False
+
+        async def wrapped_send(message):
+            nonlocal active
+            mtype = message.get('type')
+
+            if mtype == 'http.response.start':
+                hdrs = _Headers(raw=message.get('headers') or [])
+                if (
+                    message.get('status', 200) == 200
+                    and not hdrs.get('content-encoding')
+                    and not hdrs.get('content-range')
+                ):
+                    active = True
+                    pending_start.clear()
+                    pending_start.update(message)
+                    return  # 先扣住，等 body 收完再决定压不压
+                active = False
+                await send(message)
+                return
+
+            if mtype == 'http.response.body':
+                if not active:
+                    await send(message)
+                    return
+                body = message.get('body') or b''
+                if body:
+                    chunks.append(body)
+                if message.get('more_body'):
+                    return  # 继续攒
+
+                raw = b''.join(chunks)
+                out = None
+                if len(raw) >= self.minimum_size:
+                    try:
+                        out = _gzip.compress(raw, self.compresslevel)
+                    except Exception:  # noqa: BLE001
+                        out = None
+                if out is not None and len(out) < len(raw):
+                    new_headers = [
+                        (k, v) for k, v in (_Headers(raw=pending_start.get('headers') or [])).items()
+                        if k.lower() not in ('content-length', 'content-encoding')
+                    ]
+                    new_headers.append(('content-encoding', 'gzip'))
+                    new_headers.append(('vary', 'Accept-Encoding'))
+                    new_headers.append(('content-length', str(len(out))))
+                    await send({
+                        'type': 'http.response.start',
+                        'status': pending_start.get('status', 200),
+                        'headers': _Headers(headers={k: v for k, v in new_headers}).raw,
+                    })
+                    await send({'type': 'http.response.body', 'body': out, 'more_body': False})
+                else:
+                    # 不划算（太小 / 压完更大）→ 原样透传
+                    await send(pending_start)
+                    await send({'type': 'http.response.body', 'body': raw, 'more_body': False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, wrapped_send)
 
 
 async def _ensure_streaming_format_constraint(session) -> None:
@@ -310,6 +426,10 @@ def create_application() -> FastAPI:
 
     # ★ 商业级安全：/static-models 扩展名白名单（防 _work_* 原图泄露）
     application.add_middleware(StaticModelsGuardMiddleware)
+
+    # ★ 文本型静态资源 gzip（小程序 web-view 首屏瓶颈：viewer26 = 29 个脚本约 3.5MB）
+    #   只压 /app 下的 js/css/html/json…；模型二进制（ply/spz/sog/glb/webp）一律不压。
+    application.add_middleware(SelectiveGZipMiddleware, minimum_size=1024, compresslevel=6)
     
     # 配置限流中间件
     setup_rate_limiting(application)
@@ -352,25 +472,13 @@ def create_application() -> FastAPI:
                 resp.headers['content-type'] = cls._guess_mime(fp)
                 resp.headers['Accept-Ranges'] = 'bytes'   # ★ 声明支持 Range（渐进采样探测用）
                 ext = os.path.splitext(fp)[1].lower()
-                if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp'):
-                    resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
-                elif ext in ('.json',):
-                    # ★ 分级缓存（文档 §9.5 建议的安全修正版）：
-                    #   分块目录 N_N/meta.json 内容不可变 → immutable（重复打开免校验）；
-                    #   根索引 lod-meta.json / meta.json 会被「重新转换」原地覆盖（build-multi-lod-v4
-                    #   先 cleanOld 再生成）→ 内容变而 URL 不变，若设 immutable 客户端会持旧索引
-                    #   指向已删除的分块，故保持短缓存。
-                    _segs = str(fp).replace('\\', '/').split('/')
-                    _chunk = (
-                        len(_segs) >= 2
-                        and _segs[-1] == 'meta.json'
-                        and len(_segs[-2]) >= 3
-                        and _segs[-2].replace('_', '').isdigit()
-                    )
-                    if _chunk:
-                        resp.headers['Cache-Control'] = 'public, max-age=86400, immutable'
-                    else:
-                        resp.headers['Cache-Control'] = 'public, max-age=300'
+                if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp', '.json'):
+                    # ★ 2026-10-16 修正（实测踩坑）：模型资产（瓦片 webp / 分块 meta.json / 根索引
+                    #   lod-meta.json）都会被「重导 LOD」**原地覆盖**（同名文件内容全变）。此前
+                    #   webp/分块 meta 设 immutable 24h 强缓存，导致客户端拿旧纹理配新索引 →
+                    #   彩虹噪点 + 反复校验失败闪烁（无痕模式正常实锤）。改协商缓存：
+                    #   带 ETag/Last-Modified，命中即 304，正确性优先且开销极小。
+                    resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
                 elif ext in ('.html', '.js', '.css'):
                     # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
                     #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效

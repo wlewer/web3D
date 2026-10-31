@@ -8,24 +8,30 @@
  *   卡片主图 ← model.thumbnail / 别名 ← alias / 「N 处标注」← notes.length
  *   序号 ← hotspot.seq（本组件顺序即序号，改动后自动重排）
  *
- * 删除类动作一律二次确认（项目 L0 防护原则：防误删）。
+ * 删除策略（2026-10-25 用户定稿）：条目级删除（商品实例）**直接删**、撤销栈兜底，不再弹确认框
+ * （「可通过撤销恢复」→ 弹框没意义）；结构性删除（移除空间底模）保留二次确认（L0 防误删）。
  *
  * @date 2026-09-11
  */
-import { Button, Empty, Popconfirm, Space, Tag, Tooltip } from 'antd';
+import { Button, Dropdown, Empty, Popconfirm, Tag, Tooltip } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
+  CopyOutlined,
   DeleteOutlined,
   HomeOutlined,
+  LockOutlined,
+  MoreOutlined,
   PictureOutlined,
   PlusOutlined,
   SwapOutlined,
   ToolOutlined,
+  UnlockOutlined,
 } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { formatBadgeOf } from '../format';
 import { ROOM_SELECTION_ID } from '../types';
+import { SceneObjectList } from './SceneObjectList';
 
 interface Props {
   onOpenRoomPicker: () => void;
@@ -35,9 +41,30 @@ interface Props {
    *   让用户知道下一个商品会落到那个点，而不是又"随便乱跑"。
    */
   hasPendingDrop?: boolean;
+  /** 底模是否锁定为世界基准；左栏常驻锁/解锁入口，避免只能进 HUD 才发现 */
+  roomLocked?: boolean;
+  onToggleRoomLock?: () => void;
+  selectedPanelId?: string | null;
+  onSelectPanel?: (panelId: string) => void;
+  onLocatePanel?: (panelId: string) => void;
+  onDeletePanel?: (panelId: string) => void;
+  selectedWaypointId?: string | null;
+  onSelectWaypoint?: (waypointId: string) => void;
 }
 
-export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDrop = false }: Props) {
+export function InstanceList({
+  onOpenRoomPicker,
+  onOpenModelPicker,
+  hasPendingDrop = false,
+  roomLocked = true,
+  onToggleRoomLock,
+  selectedPanelId = null,
+  onSelectPanel,
+  onLocatePanel,
+  onDeletePanel,
+  selectedWaypointId = null,
+  onSelectWaypoint,
+}: Props) {
   const {
     doc,
     selectedId,
@@ -45,6 +72,8 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDr
     setRoom,
     setRoomOverrideTransform,
     removeInstance,
+    duplicateInstance,
+    removePanel,
     reorderInstance,
   } = useComposer();
 
@@ -55,37 +84,71 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDr
         <div className="sc-panel__title">
           空间底模
           <Tooltip title={doc.room ? '更换空间底模' : '从模型库选择空间底模'}>
-            <Button type="text" size="small" icon={<SwapOutlined />} onClick={onOpenRoomPicker} />
+            <Button
+              type="text"
+              size="small"
+              icon={<SwapOutlined />}
+              aria-label={doc.room ? '更换空间底模' : '选择空间底模'}
+              onClick={onOpenRoomPicker}
+            />
           </Tooltip>
         </div>
         {doc.room ? (
           <div
             className={`sc-roomcard${selectedId === ROOM_SELECTION_ID ? ' is-active' : ''}`}
-            onClick={() => select(ROOM_SELECTION_ID, 'list')}
           >
-            <div className="sc-roomcard__thumb">
-              {doc.room.model.thumbnail ? (
-                <img src={doc.room.model.thumbnail} alt="" />
-              ) : (
-                <HomeOutlined />
-              )}
-            </div>
-            <div className="sc-roomcard__meta">
-              <div className="sc-roomcard__name" title={doc.room.model.name}>
-                {doc.room.model.name}
-              </div>
-              <span className="sc-roomcard__badge">{formatBadgeOf(doc.room.model)}</span>
-            </div>
+            <button
+              type="button"
+              className="sc-roomcard__main"
+              onClick={() => select(ROOM_SELECTION_ID, 'list')}
+              aria-current={selectedId === ROOM_SELECTION_ID ? 'true' : undefined}
+              aria-label={`选择空间底模 ${doc.room.model.name}`}
+            >
+              <span className="sc-roomcard__thumb">
+                {doc.room.model.thumbnail ? (
+                  <img src={doc.room.model.thumbnail} alt="" />
+                ) : (
+                  <HomeOutlined aria-hidden="true" />
+                )}
+              </span>
+              <span className="sc-roomcard__meta">
+                <span className="sc-roomcard__name" title={doc.room.model.name}>
+                  {doc.room.model.name}
+                </span>
+                <span className="sc-roomcard__badge">{formatBadgeOf(doc.room.model)}</span>
+              </span>
+            </button>
             <div className="sc-roomcard__ops">
+              {onToggleRoomLock && (
+                <Tooltip title={roomLocked ? '底模已锁定为世界基准（点击解锁调整）' : '底模已解锁（点击重新锁定）'}>
+                  <Button
+                    type="text"
+                    size="small"
+                    className={roomLocked ? 'sc-btn--room-locked' : 'sc-btn--room-unlocked'}
+                    icon={roomLocked ? <LockOutlined /> : <UnlockOutlined />}
+                    aria-label={roomLocked ? '解锁底模调整' : '锁定底模为世界基准'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleRoomLock();
+                    }}
+                  />
+                </Tooltip>
+              )}
               {(() => {
                 const r = doc.room;
                 if (!r) return null;
                 return (
                   <Tooltip title={r.overrideTransform ? '已纠正朝向（点击撤销）' : '模型倒立？点击纠正（绕 X 翻转 180°，仅本场景生效）'}>
+                    {/* ★ 2026-10-25 蓝色按钮去魅（用户："这个蓝色按钮没啥用代表不了啥"）：
+                        原 overrideTransform 为真时 type="primary" ⇒ 卡片上恒显一个蓝底主色按钮，
+                        与旁边的删除图标并列、无文字，读者无法判断它是什么。功能保留（倒立纠正仍需可达），
+                        但一律降级为 text 态："已纠正"状态改由 tooltip 与图标下的小勾表达。 */}
                     <Button
-                      type={r.overrideTransform ? 'primary' : 'text'}
+                      type="text"
                       size="small"
+                      className={r.overrideTransform ? 'sc-btn--fixed-orient' : undefined}
                       icon={<ToolOutlined />}
+                      aria-label={r.overrideTransform ? '撤销底模朝向纠正' : '纠正底模倒立朝向'}
                       onClick={() => {
                         if (r.overrideTransform) {
                           setRoomOverrideTransform(undefined);
@@ -107,20 +170,30 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDr
                 onConfirm={() => setRoom(null)}
               >
                 <Tooltip title="移除空间底模">
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    aria-label="移除空间底模"
+                  />
                 </Tooltip>
               </Popconfirm>
             </div>
           </div>
         ) : (
-          <div className="sc-roomcard sc-roomcard--empty" onClick={onOpenRoomPicker}>
-            <HomeOutlined /> 从模型库选一个空间底模（sog / splat / spz / glb 均可）
-          </div>
+          <button
+            type="button"
+            className="sc-roomcard sc-roomcard--empty"
+            onClick={onOpenRoomPicker}
+          >
+            <HomeOutlined aria-hidden="true" /> 从模型库选一个空间底模（sog / splat / spz / glb 均可）
+          </button>
         )}
       </div>
 
       {/* ── 商品实例 ── */}
-      <div className="sc-panel__section sc-panel__section--grow">
+      <div className="sc-panel__section">
         <div className="sc-panel__title">
           商品实例
           <Tag>{doc.instances.length}</Tag>
@@ -156,79 +229,84 @@ export function InstanceList({ onOpenRoomPicker, onOpenModelPicker, hasPendingDr
                 <div
                   key={inst.instanceId}
                   className={`sc-institem${active ? ' is-active' : ''}`}
-                  onClick={() => select(inst.instanceId, 'list')}
                 >
-                  <div className="sc-institem__seq">{String(idx + 1).padStart(2, '0')}</div>
-                  <div className="sc-institem__thumb">
-                    {inst.model.thumbnail ? (
-                      <img src={inst.model.thumbnail} alt="" />
-                    ) : (
-                      <PictureOutlined />
-                    )}
-                  </div>
-                  <div className="sc-institem__body">
-                    <div className="sc-institem__name" title={inst.alias}>
-                      {inst.alias}
-                    </div>
-                    {/* 状态行只留补充信息（编号已由左侧徽标表达，不再重复文字） */}
-                    <div className="sc-institem__meta">
-                      <span>{inst.notes.length} 处标注</span>
-                      {inst.fit.autoScaled && (
-                        <>
-                          <span className="sc-institem__meta-dot">·</span>
-                          <span>实高已校</span>
-                        </>
+                  <button
+                    type="button"
+                    className="sc-institem__main"
+                    onClick={() => select(inst.instanceId, 'list')}
+                    aria-current={active ? 'true' : undefined}
+                    aria-label={`选择商品 ${inst.alias}，编号 ${idx + 1}，${inst.notes.length} 处标注`}
+                  >
+                    <span className="sc-institem__seq" aria-hidden="true">{String(idx + 1).padStart(2, '0')}</span>
+                    <span className="sc-institem__thumb">
+                      {inst.model.thumbnail ? (
+                        <img src={inst.model.thumbnail} alt="" />
+                      ) : (
+                        <PictureOutlined aria-hidden="true" />
                       )}
-                    </div>
-                  </div>
-                  <Space size={0} className="sc-institem__ops">
-                    <Tooltip title="上移（影响编号顺序）">
-                      <Button
-                        type="text"
-                        size="small"
-                        disabled={idx === 0}
-                        icon={<ArrowUpOutlined />}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          reorderInstance(inst.instanceId, -1);
-                        }}
-                      />
-                    </Tooltip>
-                    <Tooltip title="下移（影响编号顺序）">
-                      <Button
-                        type="text"
-                        size="small"
-                        disabled={idx === doc.instances.length - 1}
-                        icon={<ArrowDownOutlined />}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          reorderInstance(inst.instanceId, 1);
-                        }}
-                      />
-                    </Tooltip>
-                    <Popconfirm
-                      title={`删除「${inst.alias}」？`}
-                      description="该实例的摆放与全部热点/子标注会一并删除，可通过「撤销」恢复。"
-                      okText="删除"
-                      cancelText="取消"
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => removeInstance(inst.instanceId)}
+                    </span>
+                    <span className="sc-institem__body">
+                      <span className="sc-institem__name" title={inst.alias}>
+                        {inst.alias}
+                      </span>
+                      {/* 状态行只留补充信息（编号已由左侧徽标表达，不再重复文字） */}
+                      <span className="sc-institem__meta">
+                        <span>{inst.notes.length} 处标注</span>
+                        {inst.fit.autoScaled && (
+                          <>
+                            <span className="sc-institem__meta-dot">·</span>
+                            <span>实高已校</span>
+                          </>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                  <span className="sc-institem__ops">
+                    <Dropdown
+                      trigger={['click']}
+                      menu={{
+                        items: [
+                          { key: 'up', label: '上移（影响编号顺序）', icon: <ArrowUpOutlined />, disabled: idx === 0 },
+                          { key: 'down', label: '下移（影响编号顺序）', icon: <ArrowDownOutlined />, disabled: idx === doc.instances.length - 1 },
+                          { type: 'divider' as const },
+                          { key: 'duplicate', label: '创建副本（Ctrl+D）', icon: <CopyOutlined /> },
+                          { key: 'delete', label: '删除（可撤销）', icon: <DeleteOutlined />, danger: true },
+                        ],
+                        onClick: ({ key, domEvent }) => {
+                          domEvent.stopPropagation();
+                          if (key === 'up') reorderInstance(inst.instanceId, -1);
+                          else if (key === 'down') reorderInstance(inst.instanceId, 1);
+                          else if (key === 'duplicate') duplicateInstance(inst.instanceId);
+                          else if (key === 'delete') removeInstance(inst.instanceId);
+                        },
+                      }}
                     >
                       <Button
                         type="text"
                         size="small"
-                        danger
-                        icon={<DeleteOutlined />}
+                        icon={<MoreOutlined />}
+                        aria-label={`${inst.alias} 的更多操作`}
                         onClick={(e) => e.stopPropagation()}
                       />
-                    </Popconfirm>
-                  </Space>
+                    </Dropdown>
+                  </span>
                 </div>
               );
             })}
           </div>
         )}
       </div>
+
+      <SceneObjectList
+        panels={doc.panels ?? []}
+        selectedPanelId={selectedPanelId}
+        onSelectPanel={onSelectPanel}
+        onLocatePanel={onLocatePanel}
+        onDeletePanel={onDeletePanel ?? removePanel}
+        waypoints={doc.cruise.waypoints ?? []}
+        selectedWaypointId={selectedWaypointId}
+        onSelectWaypoint={onSelectWaypoint}
+      />
     </div>
   );
 }

@@ -439,6 +439,8 @@ export const zhCN = {
     enterFullscreen: '全屏',
     plyUnavailable: 'PLY 文件暂不可用',
     plyUnavailableHint: '需要先下载并转换模型为 PLY 格式。',
+    loadFailed: '模型加载失败',
+    loadFailedHint: '文件可能不完整、缺失或格式不受支持。可重试，或重新下载/转换模型。',
     startDownload: '开始下载 PLY 文件',
     downloadFailed: '下载失败',
     gaussianPoints: '高斯点',

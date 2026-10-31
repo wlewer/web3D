@@ -117,6 +117,24 @@ def _is_paused(task_id: str) -> bool:
 async def cancel_task(task_id: str):
     """取消/停止转换任务：排队中的任务直接出队，运行中的任务终止子进程。"""
     import subprocess as sp
+    # ★ 2026-10-30：碰撞体任务是 DB-only 队列（无 status.json、排队期不在 _RUNNING_PROCS 里），
+    #   原来点「停止」只被加进 _CANCELLED_TASKS 却没人检查 ⇒ 静默无效。这里显式收口。
+    if task_id.startswith("auto-col-"):
+        _CANCELLED_TASKS.add(task_id)
+        killed = False
+        _p = _RUNNING_PROCS.get(task_id)
+        if _p is not None:
+            try:
+                _kill_tree(_p)
+                killed = True
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 终止碰撞体 CLI 失败: {e}")
+        try:
+            await _upsert_db_record(task_id, "failed", 0, "已取消（用户手动停止）")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": True,
+                "message": "碰撞体任务已取消" + ("（已终止体素化进程）" if killed else "（排队中，不会再开始）")}
     # 场景1：任务正在排队等串行锁（进程尚未启动）
     if task_id in _CANCELLED_TASKS:
         return {"success": True, "message": "任务已取消排队"}
@@ -219,18 +237,49 @@ async def resume_task(task_id: str):
 
 
 @router.post("/model-convert/force-start/{task_id}")
+@router.post("/model-convert/force-start/{task_id}")
 async def force_start_task(task_id: str):
     """强制启动排队中的任务（跳过串行锁，立即开始转换）。
-    
+
     适用场景：用户不想等前一个大文件转完，愿意承担 OOM 风险直接启动。
+    ★ 2026-10-30：碰撞体任务是「DB-only」任务（不写 status.json），原来读不到状态就直接
+      400「不处于排队状态（当前: not_found）」。现在改为：先读 status.json，读不到回退查 DB。
     """
-    # 检查任务是否处于 queued 状态
     status = _read_status(task_id)
-    if status.get("status") != "queued":
-        raise HTTPException(status_code=400, detail=f"任务 {task_id} 不处于排队状态（当前: {status.get('status', 'unknown')}）")
-    _FORCE_START_TASKS.add(task_id)
-    logger.info(f"[{task_id}] 用户请求强制启动，已标记")
-    return {"success": True, "message": "任务将立即启动（跳过串行队列）"}
+    st = status.get("status")
+    if st == "not_found":
+        # ★ 回退查 DB（碰撞体任务 / 状态文件被清理的历史任务）
+        try:
+            from sqlalchemy import select as _sel
+            from app.database import async_session_maker as _asm
+            from app.models.convert_task import ConvertTask as _CT
+            async with _asm() as db:
+                row = (await db.execute(_sel(_CT).where(_CT.task_id == task_id))).scalar_one_or_none()
+            if row is not None:
+                st = row.status
+                status = {"status": st, "progress": row.progress or 0, "message": row.message or ""}
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{task_id}] force-start 查 DB 失败: {e}")
+
+    if st == "queued":
+        _FORCE_START_TASKS.add(task_id)
+        logger.info(f"[{task_id}] 用户请求强制启动，已标记")
+        return {"success": True, "message": "已请求跳过串行队列，任务将立即开始（请稍候刷新看进度）"}
+    if st in ("running", "partial"):
+        return {"success": True, "message": "任务正在执行中，无需强制启动"}
+    if st == "paused":
+        _FORCE_START_TASKS.add(task_id)
+        return {"success": True, "message": "已请求继续并跳过排队"}
+    if st == "completed":
+        return {"success": False, "message": "任务已完成，无需强制启动"}
+    if st == "failed":
+        return {"success": False,
+                "message": "任务已失败/已取消，请到模型列表点「重试生成」重新提交（碰撞体任务不支持强制启动）"}
+    if task_id.startswith("auto-col-"):
+        # 碰撞体任务读不到任何状态：多半是记录已被清理
+        return {"success": False,
+                "message": "找不到该碰撞体任务记录（可能已被清理），请到模型列表重新提交生成"}
+    raise HTTPException(status_code=400, detail=f"任务 {task_id} 不处于排队状态（当前: {st or 'unknown'}）")
 
 
 @router.post("/model-convert/retry/{task_id}")
@@ -469,6 +518,8 @@ _conversion_pool = ThreadPoolExecutor(max_workers=2)
 # (exit=0xC0000006)。此处用 asyncio.Lock 对「大文件」串行化：大文件一次只跑一个，
 # 小文件仍并发（受 _conversion_pool 限制）。阈值 50MB（大于该体积视为大文件）。
 _LARGE_FILE_LOCK = asyncio.Lock()
+# 进程内大文件锁的属主记录（用于泄漏自愈：属主任务已无存活 CLI 且持有过久 ⇒ 强制重置）
+_ALOCK_OWNER: dict = {"task_id": None, "since": 0.0}
 _LARGE_FILE_THRESHOLD_MB = 50.0
 # ★ 大文件串行开关（由前端「暂停串行」按钮控制）：
 #   True  = 默认开启串行（>阈值的大文件一次只跑一个，防止 OOM）
@@ -478,10 +529,151 @@ _LARGE_FILE_SERIALIZE = True
 _FORCE_START_TASKS: set[str] = set()
 
 
+# ==================== 跨进程建造串行锁（P0，2026-10-18）====================
+# 🔴 根因：uvicorn 生产模式 workers=settings.WORKERS（默认 4）⇒ 每个进程独立事件循环，
+#   上方 _LARGE_FILE_LOCK(asyncio.Lock) 仅进程内有效 ⇒ 4 个 worker 可同时各跑一个
+#   splat-transform 建造 ⇒ GPU/CPU/内存争抢 ⇒ DEVICE_HUNG/OOM「卡死」
+#   （2026-10-18 用户截图实证：两个 SOG 同时「转换中 5%/10%」）。
+#   此锁用 O_CREAT|O_EXCL 原子建锁文件实现【机器级】互斥：所有 LOD 建造
+#   （上传自动/单模型/批量 batch-lod/转换页）统一经 _build_lod_official → 此锁排队，
+#   同一时间全机只跑一个建造；其余任务 DB 落「queued 排队等待中」，前一个完成自动开始。
+#   陈锁（持有进程已死 / 同进程孤儿 / 超 65min）自动抢占，防 worker 崩溃后死锁。
+import tempfile
+from contextlib import asynccontextmanager
+
+_BUILD_LOCK_DIR = Path(tempfile.gettempdir()) / "web3d-convert-lock"
+_BUILD_LOCK_FILE = _BUILD_LOCK_DIR / "lod-build.lock"
+_BUILD_LOCK_STALE_SEC = 3900        # 65min > 建造超时上限(60min)：超龄锁视为陈锁抢占
+_BUILD_LOCK_POLL_SEC = 1.0
+_BUILD_LOCK_HELD: set[str] = set()  # 本进程当前持有者 task_id（防同进程孤儿锁误判 + 属主校验释放）
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        import psutil
+        return psutil.pid_exists(pid)
+    except Exception:  # noqa: BLE001
+        return True  # 探测失败保守视为存活（宁排队不抢活锁）
+
+
+def _try_acquire_build_lock_file(task_id: str) -> bool:
+    """单次非阻塞试探获取机器级建造锁；陈锁自动抢占。
+    锁文件不可用时降级返回 True（视为已获取，不因锁故障中断建造）。"""
+    try:
+        _BUILD_LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return True
+    try:
+        fd = os.open(str(_BUILD_LOCK_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, f"{os.getpid()}|{task_id}|{time.time()}".encode())
+        os.close(fd)
+        _BUILD_LOCK_HELD.add(task_id)
+        return True
+    except FileExistsError:
+        pass
+    except OSError:
+        return True  # 降级
+    # 锁被占：判定是否陈锁（持有进程已死 / 同进程孤儿 / 超龄）
+    holder_pid, holder_task, mtime = 0, "", 0.0
+    try:
+        raw = _BUILD_LOCK_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        parts = raw.split("|")
+        if len(parts) >= 3:
+            holder_task = parts[1]
+            try:
+                mtime = float(parts[2])
+            except ValueError:
+                mtime = 0.0
+        if parts and parts[0].isdigit():
+            holder_pid = int(parts[0])
+    except (OSError, ValueError):
+        pass
+    stale_by_age = mtime > 0 and (time.time() - mtime > _BUILD_LOCK_STALE_SEC)
+    stale_by_death = holder_pid > 0 and holder_pid != os.getpid() and not _pid_alive(holder_pid)
+    stale_orphan = holder_pid == os.getpid() and holder_task not in _BUILD_LOCK_HELD
+    if stale_by_age or stale_by_death or stale_orphan:
+        try:
+            _BUILD_LOCK_FILE.unlink()
+            logger.warning(f"[{task_id}] 建造锁陈旧已抢占（holder_pid={holder_pid} task={holder_task[:24]}）")
+        except OSError:
+            pass
+    return False
+
+
+async def _acquire_build_lock_file(task_id: str) -> bool:
+    """机器级互斥获取建造锁（协程内每秒轮询，不阻塞事件循环）。
+    返回是否发生过排队等待（供调用方做 DB queued→running 翻转）。"""
+    try:
+        _BUILD_LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        logger.warning(f"[{task_id}] 建造锁目录创建失败（降级无跨进程锁）: {e}")
+        return False
+    waited = False
+    while True:
+        # ★ 2026-10-30：排队期间的两类用户意图必须生效
+        #   ① 取消（转换页「停止」）——碰撞体任务是 DB-only 队列，原来根本感知不到；
+        #   ② 强制启动（转换页「强制启动」）——跳过机器级串行锁立即开跑（承担 OOM 风险）。
+        if task_id in _CANCELLED_TASKS:
+            raise RuntimeError("任务已取消（排队中被用户停止）")
+        if task_id in _FORCE_START_TASKS:
+            logger.info(f"[{task_id}] 强制启动：跳过机器级串行锁，立即开始")
+            _write_status(task_id, "running", 5, "强制启动（已跳过串行锁）...")
+            asyncio.create_task(_upsert_db_record(task_id, "running", 5, "强制启动（已跳过串行锁）..."))
+            return True
+        if _try_acquire_build_lock_file(task_id):
+            return waited
+        if not waited:
+            waited = True
+            logger.info(f"[{task_id}] 全机已有 LOD 建造在执行，排队等待（一个一个来）...")
+            _write_status(task_id, "queued", 0, "排队等待中（另一模型正在建造 LOD，完成后自动开始）")
+            asyncio.create_task(_upsert_db_record(
+                task_id, "queued", 0, "排队等待中（同一时间全机只执行一个 LOD 建造）"))
+        await asyncio.sleep(_BUILD_LOCK_POLL_SEC)
+
+
+def _release_build_lock_file(task_id: str) -> None:
+    """仅当锁文件记录的持有者=自己(PID+task_id)时才删除（防误删他人锁/
+    转换页端点复用常量 task_id="convert" 导致两个并发请求互相误释放对方锁）"""
+    _BUILD_LOCK_HELD.discard(task_id)
+    try:
+        raw = _BUILD_LOCK_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        parts = raw.split("|")
+        if len(parts) >= 2 and parts[1] == task_id and parts[0] == str(os.getpid()):
+            _BUILD_LOCK_FILE.unlink()
+    except OSError:
+        pass
+
+
+@asynccontextmanager
+async def _global_build_lock(task_id: str):
+    """机器级建造锁上下文（P0）：全机同一时间只跑一个 LOD/大文件建造。
+    锁故障降级放行——绝不因锁本身中断建造。"""
+    acquired = False
+    try:
+        waited = await _acquire_build_lock_file(task_id)
+        acquired = task_id in _BUILD_LOCK_HELD
+        if acquired:
+            _msg = "排队结束，已获得全机执行权限，开始建造..." if waited else "建造中（已获全机执行权限）..."
+            _write_status(task_id, "running", 5, _msg)
+            asyncio.create_task(_upsert_db_record(task_id, "running", 5, _msg))
+    except Exception as e:  # noqa: BLE001
+        # ★ 取消要真的中断：不能让流程"降级继续"跑下去
+        if task_id in _CANCELLED_TASKS:
+            raise
+        logger.warning(f"[{task_id}] 建造锁获取异常（降级继续）: {e}")
+    try:
+        yield
+    finally:
+        if acquired:
+            _release_build_lock_file(task_id)
+
+
 # ==================== 启动时孤儿扫描 ====================
 # 后端重启后，之前标记为 running/queued/paused 的任务可能进程已死。
 # 此函数在启动时扫描所有 status.json，若进程不存在则标记 failed，
 # 避免前端显示永远卡住的"运行中"任务。
+# ★ 2026-10-18：重启中断 LOD 任务的重排队后台协程强引用（防 GC 中途消失，同 auto_convert._BG_TASKS）
+_REQUEUE_BG_TASKS: set = set()
 async def _cleanup_orphan_tasks():
     """扫描 OUTPUT_DIR 下所有 running/queued/paused 任务，进程不存在则标记 failed。"""
     import psutil
@@ -519,11 +711,130 @@ async def _cleanup_orphan_tasks():
             _FORCE_START_TASKS.discard(tid)
             orphan_count += 1
             logger.info(f"[{tid}] 孤儿任务已清理（原状态={status}）")
+            # ★★ 2026-10-18：LOD 建造任务重启中断 → 自动重新排队（用户实锤「转换失败」：
+            #   上传自动 LOD 被服务重启杀掉，模型列表停留「转换失败」且无人重试。
+            #   诊断 tests/diag_lod_fail_1018.py：扬州/好八连 message=进程已结束（服务重启后清理），
+            #   非转换逻辑错误）。重建幂等（lod-meta 存在即跳过），重排队安全：
+            #   · auto-lod-*  → auto_convert._lod_task（保持原地升级 model_url 原语义）
+            #   · batch-lod-* → _batch_lod_runner([model_id], only_missing=True)
+            #   重排队仍经 _global_build_lock 机器级锁串行执行（一个个转换，不并发争抢）。
+            if tid.startswith(("auto-lod-", "batch-lod-")):
+                try:
+                    from sqlalchemy import select as _sel
+                    from app.database import async_session_maker
+                    from app.models.convert_task import ConvertTask
+                    from app.models.model import Model3D as _M3D
+                    _mid = None
+                    _mdl = None
+                    async with async_session_maker() as db:
+                        _rec = (await db.execute(
+                            _sel(ConvertTask).where(ConvertTask.task_id == tid)
+                        )).scalar_one_or_none()
+                        _mid = _rec.model_id if _rec else None
+                        if _mid:
+                            _mdl = (await db.execute(
+                                _sel(_M3D).where(_M3D.id == _mid)
+                            )).scalar_one_or_none()
+                    _requeued = False
+                    if _mdl is not None:
+                        from app.services import auto_convert as _ac
+                        if tid.startswith("auto-lod-"):
+                            _src_url = _mdl.model_url or _mdl.model_url_fallback
+                            # 源已被升级为 lod-meta（转换其实已完成）时不重排（幂等保险）
+                            if _src_url and not str(_src_url).split('?')[0].endswith('lod-meta.json'):
+                                _abs = _ac.model_url_to_abs(_src_url)
+                                if _abs and os.path.exists(_abs):
+                                    _ac._spawn(_ac._lod_task(_mid, _abs, _src_url))
+                                    _requeued = True
+                                else:
+                                    logger.warning(f"[{tid}] 重排队跳过：源文件不存在 {_abs}")
+                        else:
+                            _t = asyncio.create_task(
+                                _batch_lod_runner(f"restart-rq-{tid[-8:]}", [_mid], True))
+                            _REQUEUE_BG_TASKS.add(_t)
+                            _t.add_done_callback(_REQUEUE_BG_TASKS.discard)
+                            _requeued = True
+                    if _requeued:
+                        _write_status(tid, "queued", 0, "服务重启中断 → 已自动重新排队")
+                        await _upsert_db_record(tid, "queued", 0, "服务重启中断 → 已自动重新排队")
+                        logger.info(f"[{tid}] LOD 任务重启中断，已自动重新排队 (model_id={_mid})")
+                except Exception as _rqe:  # noqa: BLE001
+                    logger.warning(f"[{tid}] 重排队失败（保持 failed）: {_rqe}")
+
+            # ★ 2026-10-29（P1）：碰撞体生成任务重启中断 → 自动重新排队。
+            #   与 LOD 同理：进程被杀后 DB 停在 running，列表永久「生成中」且无人重试。
+            #   重排队安全（幂等）：submit_collision_batch 会跳过「已就绪且非强制」与
+            #   「尺寸不足/无源」的模型，绝不会白跑，也不会覆盖可用产物（任务内有备份回滚）。
+            if tid.startswith(("auto-col-", "batch-col-")):
+                try:
+                    from sqlalchemy import select as _sel2
+                    from app.database import async_session_maker as _asm2
+                    from app.models.convert_task import ConvertTask as _CT2
+                    _mid2 = None
+                    async with _asm2() as db:
+                        _rec2 = (await db.execute(
+                            _sel2(_CT2).where(_CT2.task_id == tid)
+                        )).scalar_one_or_none()
+                        _mid2 = _rec2.model_id if _rec2 else None
+                    _rq2 = False
+                    if _mid2:
+                        from app.services.collision_convert import submit_collision_batch as _scb
+                        _res2 = await _scb([_mid2], force=False)
+                        _rq2 = bool(_res2.get("batch_id"))
+                        if not _rq2:
+                            logger.info(f"[{tid}] 碰撞体重排队跳过：{_res2.get('message')}")
+                    if _rq2:
+                        _write_status(tid, "queued", 0, "服务重启中断 → 已自动重新排队")
+                        await _upsert_db_record(tid, "queued", 0, "服务重启中断 → 已自动重新排队")
+                        logger.info(f"[{tid}] 碰撞体任务重启中断，已自动重新排队 (model_id={_mid2})")
+                except Exception as _rqe2:  # noqa: BLE001
+                    logger.warning(f"[{tid}] 碰撞体重排队失败（保持 failed）: {_rqe2}")
 
     if orphan_count > 0:
         logger.warning(f"[Startup] 清理了 {orphan_count} 个孤儿转换任务")
     else:
         logger.info("[Startup] 无孤儿转换任务")
+
+    # ★ 2026-10-30：碰撞体布局统一后，清理历史遗留的独立任务目录（converted/auto-col-*、
+    #   converted/batch-col-*），并把旧布局（模型目录根部的 scene.voxel.*）搬进
+    #   <模型目录>/collision/。两者都只动任务状态/碰撞体自身文件，不碰模型与 LOD 产物。
+    try:
+        from app.services.collision_convert import (
+            cleanup_legacy_collision_dirs,
+            migrate_legacy_collision_layout,
+            reap_stale_collision_tasks,
+        )
+        cleanup_legacy_collision_dirs()
+        migrate_legacy_collision_layout()
+        # ★ 僵尸任务回收：布局统一后碰撞体任务没有 OUTPUT_DIR/<task_id>/ 目录，
+        #   上面的孤儿扫描看不到它，必须按 DB updated_at 单独回收（否则「转换中」永久 +1）。
+        await reap_stale_collision_tasks()
+        # ★ Debug 日志保留期清理（默认 7 天，防 logs/debug 无限增长）
+        try:
+            from app.services.debug_log import cleanup_old
+            cleanup_old(7)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as _ce:  # noqa: BLE001
+        logger.debug(f"[Startup] 碰撞体目录整理跳过: {_ce}")
+
+    # ★ 2026-10-18：启动期清理跨进程建造锁的陈旧残留——worker 转换中途崩溃会留下
+    #   lod-build.lock（持有 PID 已死）。此前只能靠 65min 超龄才被抢，期间新转换被永久排队。
+    #   启动即清理「持有 PID 不存在 / 等于本进程(被复用) / 探测失败」的锁文件，恢复即时可用。
+    try:
+        if _BUILD_LOCK_FILE.exists():
+            holder_pid = 0
+            try:
+                raw = _BUILD_LOCK_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+                parts = raw.split("|")
+                holder_pid = int(parts[0]) if parts and parts[0].isdigit() else 0
+            except (OSError, ValueError):
+                holder_pid = 0
+            if holder_pid == 0 or holder_pid == os.getpid() or not _pid_alive(holder_pid):
+                _BUILD_LOCK_FILE.unlink()
+                logger.info(f"[Startup] 已清理陈旧的跨进程建造锁（holder_pid={holder_pid}）")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[Startup] 跨进程建造锁清理跳过: {e}")
 
 # ==================== 输出文件扫描 ====================
 # 流式纹理转换的预期产物（用于真实进度计算兜底默认值）。
@@ -656,11 +967,58 @@ SUPPORTED_CONVERSIONS = {
 
 
 def _status_path(task_id: str) -> Path:
+    """任务状态文件路径（仅非「仅DB」的碰撞体任务会用到）。
+
+    ★ 2026-10-30：碰撞体任务不落任何文件（产物直接写模型目录，状态只进 DB），
+      由 _collision_task 注册 None；这类任务 status.json / run.log 全部跳过写盘。
+    """
+    d = _COLLISION_STATUS_DIRS.get(task_id, _MISSING)
+    if d is not _MISSING and d is not None:
+        return Path(d) / "status.json"
     return OUTPUT_DIR / task_id / "status.json"
 
 
+_MISSING = object()
+# 碰撞体任务的状态目录注册表（task_id → Path 表示落盘目录；None 表示"只进 DB，不落文件"）
+_COLLISION_STATUS_DIRS: dict = {}
+
+
+def _status_disabled(task_id: str) -> bool:
+    """该任务是否「不落状态/日志文件」（碰撞体任务：产物在模型目录，状态只进 DB）。"""
+    return _COLLISION_STATUS_DIRS.get(task_id, _MISSING) is None
+
+
+def _register_collision_status_dir(task_id: str, dirpath) -> None:
+    """注册碰撞体任务的状态目录：传 None = 只进 DB，不写 status.json/run.log。"""
+    try:
+        _COLLISION_STATUS_DIRS[task_id] = None if dirpath is None else Path(dirpath)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[{task_id}] 注册状态目录失败: {e}")
+
+
+# ★ 最近一次状态缓存（task_id → 数据）：CLI 心跳线程复写 status.json 用（见 _run_cli_capture）
+_LAST_STATUS: dict[str, dict] = {}
+
+
+def _reset_stale_camera(mdl) -> None:
+    """★ 重新生成单级流式内容（meta.json）后清过期保存镜头（2026-10-17）。
+
+    Why: 保存镜头绑定转换时的坐标系。重转换/重上传后坐标常变（实测诚品生活童装店：
+    旧镜头 distance=1.29 vs 新 bbox 适配 9.99，差 7.8 倍，相机落进点云内部
+    ⇒ showcase「萎缩一团」）。showcase 会自动走 bbox 兜底取景，用户可重新「保存镜头」。
+    注意：LOD 重建（lod-meta.json）坐标不变，调用方不得走此函数。
+    日志失败绝不影响转换主流程。
+    """
+    try:
+        if getattr(mdl, "camera_params", None):
+            mdl.camera_params = None
+            logger.info(f"[convert] 模型 {getattr(mdl, 'id', '?')} 重新生成流式内容，已清除过期保存镜头")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[convert] 清除过期镜头失败(忽略): {e}")
+
+
 def _write_status(task_id: str, status: str, progress: int, message: str, **extra):
-    """写入转换状态到 status.json（前端轮询读取）"""
+    """写入转换状态（status.json；碰撞体任务只更新内存 + DB，不落文件）。"""
     data = {
         "task_id": task_id,
         "status": status,
@@ -669,6 +1027,12 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         **extra,
     }
+    _LAST_STATUS[task_id] = {"status": status, "progress": min(progress, 100),
+                             "message": message, "extra": dict(extra)}
+    # ★ 碰撞体任务：状态只进 DB（_upsert_db_record）+ 内存，不落模型目录（保持目录干净）
+    if _status_disabled(task_id):
+        logger.debug(f"[{task_id}] status={status} progress={progress}（DB-only 任务）")
+        return
     p = _status_path(task_id)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -710,8 +1074,12 @@ def _task_log(task_id: str, msg: str) -> None:
     """
     if not task_id:
         return
+    # ★ 碰撞体任务不落 run.log（模型目录只保留产物）；日志走服务端 logger（uvicorn.log）
+    if _status_disabled(task_id):
+        logger.info(f"[{task_id}] {msg}")
+        return
     try:
-        _d = OUTPUT_DIR / task_id
+        _d = _status_path(task_id).parent
         _d.mkdir(parents=True, exist_ok=True)
         with open(_d / "run.log", "a", encoding="utf-8") as _lf:
             _lf.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
@@ -720,7 +1088,7 @@ def _task_log(task_id: str, msg: str) -> None:
 
 
 def _read_status(task_id: str) -> dict:
-    """读取 status.json，文件不存在时返回 not_found"""
+    """读取 status.json，文件不存在时返回 not_found（DB-only 任务恒为 not_found，由调用方回退查 DB）"""
     p = _status_path(task_id)
     if not p.exists():
         return {"task_id": task_id, "status": "not_found", "progress": 0, "message": "任务不存在"}
@@ -745,12 +1113,15 @@ async def _upsert_db_record(
     target_format: str = "",
     file_size: str = "",
     output_path: str = "",
+    model_id: str | None = None,
 ):
     """创建或更新 ConvertTask 数据库记录（幂等 upsert）。
-    
+
     - 首次调用（上传时）：INSERT 新记录，status='running'
     - 后续调用（进度更新/完成/失败）：UPDATE 已有记录
     - 无论成功失败都保证 DB 里有记录，history 接口能查到
+    - model_id（2026-10-18）：关联 models_3d.id，模型列表据此聚合 LOD 转换状态；
+      老记录无此值不影响（列表只展示有进行中/失败任务的模型）。
     """
     from sqlalchemy import select
     from app.models.convert_task import ConvertTask
@@ -769,6 +1140,8 @@ async def _upsert_db_record(
                 existing.message = message
                 if output_path:
                     existing.output_path = output_path
+                if model_id and not existing.model_id:
+                    existing.model_id = model_id
                 # ★ 2026-10-11：完成/失败路径经 upsert 更新时同步元数据字段，
                 #   否则 file_size/source_format/target_format 只在首次 INSERT 落值
                 if file_name:
@@ -779,7 +1152,15 @@ async def _upsert_db_record(
                     existing.target_format = target_format
                 if file_size:
                     existing.file_size = file_size
-                # SQLAlchemy onupdate 会自动更新 updated_at
+                # ★ 2026-10-30 P0 修复：SQLAlchemy 只在**属性有变化**时才发 UPDATE，
+                #   而 60s 心跳写的是完全相同的 status/progress/message ⇒ 一个 UPDATE 都不发
+                #   ⇒ updated_at 永远不涨 ⇒ 前端 15 分钟"僵尸判定"会把正常运行的任务误标已中断。
+                #   这里显式刷新 updated_at，保证心跳真的刷新时间戳。
+                try:
+                    from sqlalchemy import func as _func
+                    existing.updated_at = _func.now()
+                except Exception:  # noqa: BLE001
+                    pass
             else:
                 # 创建新记录（上传时首次调用）
                 ct = ConvertTask(
@@ -794,6 +1175,7 @@ async def _upsert_db_record(
                     output_path=output_path or None,
                     quality="standard",
                     task_id=task_id,
+                    model_id=model_id,
                 )
                 db.add(ct)
             await db.commit()
@@ -1200,7 +1582,7 @@ async def _run_background_auto_convert(
     file_size_mb: float,
     model_id: str = "",
     keep_input: bool = False,  # ★ 续传场景：保留 input.* 以便再次重试
-    auto_lod: bool = True,    # ★ 单传=True 自建 LOD；批量=False 跳过（留待按钮触发，避免占通道）
+    auto_lod: bool = True,    # ★ 单传/批量统一为 True；LOD 改由「文件大小≥30MB 强制」决定（见下方路由），此开关不再用于跳过
 ):
     """后台自动转换：源文件 → meta.json + .webp 纹理（流式格式）
     
@@ -1215,8 +1597,14 @@ async def _run_background_auto_convert(
     from app.database import async_session_maker
     from app.models.convert_task import ConvertTask
 
+    # ★ 锁属主标志（2026-10-18）：放在 try 外防早退 NameError；finally 只释放
+    #   自己确实持有过的锁（旧代码 `if locked(): release()` 无属主校验，排队中取消/
+    #   强制启动的任务会误释放**他人**持有的锁 ⇒ 两个任务真并发 → 资源争抢卡死）。
+    _is_large = False
+    _alock_held = False   # 进程内大文件锁（_LARGE_FILE_LOCK）
+    _xlock_held = False   # 跨进程机器级建造锁（_BUILD_LOCK_FILE）
+
     try:
-        _is_large = False
         # splat-transform v2.4.0 可直接读取的 GSplat 格式
         gsplat_inputs = {'.ply', '.compressed.ply', '.sog', '.spz', '.splat', '.ksplat', '.lcc'}
         # 传统网格格式（不支持 GSplat 转换）
@@ -1252,46 +1640,101 @@ async def _run_background_auto_convert(
                 file_size=f"{file_size_mb:.1f}MB",
             ))
             # 等待锁的过程中，检查取消/强制启动标记
+            # ★ 2026-10-18 P0 锁序统一：先跨进程机器级锁 → 再进程内 asyncio 锁
+            #   （与 _build_lod_official 同序，防倒序死锁；asyncio.Lock 在 workers=4 下
+            #   仅进程内有效，跨进程锁才真正保证全机一次一个转换，防多 worker 争抢卡死）
             queue_start = time.time()
+            _x_announced = False
             while True:
                 if task_id in _CANCELLED_TASKS:
                     _write_status(task_id, "failed", 0, "已取消排队")
                     asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已取消排队"))
                     _CANCELLED_TASKS.discard(task_id)
                     return
-                # ★ 强制启动：用户点击"立即启动"，跳过串行锁直接执行
+                # ★ 强制启动：跳过进程内排队，但跨进程机器级锁仍生效（全机仍一次一个）
                 if task_id in _FORCE_START_TASKS:
                     _FORCE_START_TASKS.discard(task_id)
-                    logger.info(f"[{task_id}] 用户强制启动，跳过串行锁")
+                    logger.info(f"[{task_id}] 用户强制启动（跳过进程内排队，跨进程锁仍生效）")
+                    while not _try_acquire_build_lock_file(task_id):
+                        if task_id in _CANCELLED_TASKS:
+                            _write_status(task_id, "failed", 0, "已取消排队")
+                            asyncio.create_task(_upsert_db_record(task_id, "failed", 0, "已取消排队"))
+                            _CANCELLED_TASKS.discard(task_id)
+                            return
+                        await asyncio.sleep(1.0)
+                    _xlock_held = task_id in _BUILD_LOCK_HELD
                     break
-                try:
-                    await asyncio.wait_for(_LARGE_FILE_LOCK.acquire(), timeout=1.0)
-                    break
-                except asyncio.TimeoutError:
-                    # 每 5 秒更新一次排队等待时间
-                    waited = int(time.time() - queue_start)
-                    if waited % 5 == 0 and waited > 0:
-                        _write_status(task_id, "queued", 0,
-                            f"排队等待中... 已等待 {waited}s（大文件 {file_size_mb:.1f}MB）")
-                    continue
+                # 先取跨进程锁（单次试探一拍，保持取消响应），再取进程内锁
+                if _try_acquire_build_lock_file(task_id):
+                    _xlock_held = task_id in _BUILD_LOCK_HELD
+                    try:
+                        await asyncio.wait_for(_LARGE_FILE_LOCK.acquire(), timeout=1.0)
+                        _alock_held = True
+                        _ALOCK_OWNER.update(task_id=task_id, since=time.time())
+                        break
+                    except asyncio.TimeoutError:
+                        # ★★ 2026-10-30 P0 修复：进程内大文件锁「泄漏自愈」。
+                        #   旧代码只在锁释放时判断 `_is_large`，而**加锁是无条件的** ⇒ 任何
+                        #   非大文件 CLI（例如碰撞体用 10KB 的 meta.json 做预处理）跑完都不会释放，
+                        #   之后所有 CLI 调用都卡死在这 1 秒超时循环里（无子进程、无日志、无进度，
+                        #   实测丽水莲都碰撞体就卡在这）。这里按"属主 + 存活进程"判定并强制重置。
+                        _own = _ALOCK_OWNER.get("task_id")
+                        _held_for = time.time() - float(_ALOCK_OWNER.get("since") or 0)
+                        _owner_alive = bool(_own) and (_own in _RUNNING_PROCS)
+                        if _LARGE_FILE_LOCK.locked() and not _owner_alive and _held_for > 900:
+                            logger.warning(
+                                f"[{task_id}] 进程内大文件锁疑似泄漏（属主={_own or '未知'}，已持有 "
+                                f"{int(_held_for)}s 且无存活 CLI 进程）→ 强制重置后继续")
+                            try:
+                                _LARGE_FILE_LOCK.release()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            _ALOCK_OWNER.update(task_id=None, since=0)
+                            continue
+                        # 等锁期间把跨进程锁还回去，别占着别人的路
+                        if _xlock_held:
+                            _release_build_lock_file(task_id)
+                            _xlock_held = False
+                        waited = int(time.time() - queue_start)
+                        if waited % 5 == 0 and waited > 0:
+                            _wmsg = (f"排队等待执行权限... 已等待 {waited}s"
+                                     f"（大文件 {file_size_mb:.1f}MB）")
+                            _write_status(task_id, "queued", 0, _wmsg)
+                            # ★ 碰撞体任务 _write_status 是 no-op（DB-only）⇒ 这里必须同步落库，
+                            #   否则用户在转换记录页看不到"在等锁"。
+                            asyncio.create_task(_upsert_db_record(task_id, "queued", 0, _wmsg))
+                        continue
+                else:
+                    if not _x_announced:
+                        _x_announced = True
+                        _write_status(task_id, "queued", 0, "排队等待中（另一模型正在转换，全机同一时间只执行一个）")
+                        asyncio.create_task(_upsert_db_record(
+                            task_id, "queued", 0, "排队等待中（全机同一时间只执行一个转换）"))
+                    await asyncio.sleep(1.0)
             _CANCELLED_TASKS.discard(task_id)
             _write_status(task_id, "running", 30, "已获得执行权限，开始转换...")
 
-        # ★ 官方一致性路由：大模型自动改走分级 LOD（lod-meta.json）而非单文件 SOG。
-        #   单文件须整包下载+解码才首帧（大模型冻结数秒~数十秒），LOD 让引擎先取最粗层
-        #   (≤1MB)即首帧，根治 L1 时延痛点。
-        #   - PLY/SPZ/compressed.ply：探测点数 ≥ 阈值才建 LOD（小模型不浪费）；
-        #   - SOG/splat/ksplat/lcc：已压缩源无法先探点数且本质需流式，单传(auto_lod=True)
-        #     直接建 LOD（两步归一化 sog→PLY→lod-meta）；批量(auto_lod=False)跳过，留待按钮触发。
+        # ★ 官方一致性路由 + 用户决策(2026-10-17)：
+        #   单文件须整包下载+解码才首帧（大模型冻结数秒~数十秒），LOD 让引擎先取最粗层(≤1MB)即首帧。
+        #   —— 统一规则（单传/批量/转换页所有入口一致）：
+        #     · 文件 ≥ 30MB：一律建造分级 LOD（不受 scale_split_enabled 开关影响，强制）；
+        #     · 文件 < 30MB：维持单级流式（仅当 scale_split_enabled 开 且 点数≥阈值 才 LOD，默认关→单级）。
+        #   注：历史注释「批量(auto_lod=False)跳过 LOD」已过时——当前所有调用点 auto_lod 均为 True。
         _lod_cfg = await _load_lod_convert_config()
-        _enable_lod = bool(_lod_cfg.get("scale_split_enabled")) and auto_lod
+        _file_mb = input_path.stat().st_size / (1024 * 1024)
+        _force_lod_by_size = _file_mb >= 30  # 与 auto_convert.MIN_LOD_BYTES(30MB) 保持一致
+        # ≥30MB 强制 LOD（不受 auto_lod 开关影响）；<30MB 才看 scale_split_enabled+auto_lod
+        _enable_lod = _force_lod_by_size or (bool(_lod_cfg.get("scale_split_enabled")) and auto_lod)
         if _enable_lod and src_ext in (".ply", ".spz", ".compressed.ply"):
             _splats = _probe_ply_splats(input_path)
             _min_lod = int(_lod_cfg.get("min_lod_splats") or 1_000_000)
-            if _splats is not None and _splats >= _min_lod:
+            _splats_disp = f"{_splats:,}" if _splats is not None else "未知"
+            if _force_lod_by_size or (_splats is not None and _splats >= _min_lod):
                 _write_status(
                     task_id, "running", 10,
-                    f"源 {_splats:,} 点 ≥ 分级阈值 {_min_lod:,}，按官方一致性改走分级 LOD ...",
+                    f"源 {_splats_disp} 点 / {_file_mb:.1f}MB"
+                    + (" ≥30MB 强制" if _force_lod_by_size else f" ≥ 分级阈值 {_min_lod:,}")
+                    + "，改走分级 LOD ...",
                 )
                 await _auto_convert_to_lod(
                     task_id, input_path, temp_dir, file_name, src_ext, model_id or "", _lod_cfg,
@@ -1300,10 +1743,12 @@ async def _run_background_auto_convert(
                 )
                 return
         elif _enable_lod and src_ext in (".sog", ".splat", ".ksplat", ".lcc"):
-            # ★ 单传自检：已压缩源直接建造分级 LOD（两步归一化），批量上传(auto_lod=False)不进此路
+            # ★ 已压缩源直接建造分级 LOD（两步归一化）；≥30MB 强制，<30MB 仅 scale_split_enabled 开时
             _write_status(
                 task_id, "running", 10,
-                "已压缩源(SOG/SPZ系)，单传自检直接建造分级 LOD（两步：解码→tag-lod 组装）...",
+                f"已压缩源(SOG/SPZ系) {_file_mb:.1f}MB"
+                + (" ≥30MB 强制" if _force_lod_by_size else "，单传自检")
+                + " 直接建造分级 LOD（两步：解码→tag-lod 组装）...",
             )
             await _auto_convert_to_lod(
                 task_id, input_path, temp_dir, file_name, src_ext, model_id or "", _lod_cfg,
@@ -1403,6 +1848,7 @@ async def _run_background_auto_convert(
                                 relative = str(meta_path.relative_to(MODELS_DIR)).replace("\\", "/")
                                 stream_url = f"/static-models/{relative}"
                                 mdl.stream_url = stream_url
+                                _reset_stale_camera(mdl)  # ★ 重生成单级流式内容 → 清过期镜头
                                 # ★ 方案A：转换完成后用 json+webp 流式包真实大小覆盖 file_size，
                                 # 源文件大小（如原始 PLY 的 2.2GB）存入 metadata_json.source_file_size，
                                 # 避免前端/列表把源格式大小误当成流式包大小显示。
@@ -1467,8 +1913,18 @@ async def _run_background_auto_convert(
             await db.commit()
     finally:
         # 大文件串行锁释放（所有退出路径都要释放，避免死锁后续转换）
-        if _is_large and _LARGE_FILE_LOCK.locked():
-            _LARGE_FILE_LOCK.release()
+        # ★ 2026-10-18 属主校验：只释放自己确实持有过的锁（防误释放他人锁 ⇒ 真并发）。
+        # ★ 2026-10-30 P0 修复：原来这里还要求 `_is_large`，但**加锁是无条件的** ⇒
+        #   非大文件 CLI 跑完不释放 ⇒ 后续所有 CLI 调用永久卡在等锁循环（本次丽水莲都实锤）。
+        #   现在只按「自己是否真的持有过」判断。
+        if _alock_held and _LARGE_FILE_LOCK.locked():
+            try:
+                _LARGE_FILE_LOCK.release()
+                _ALOCK_OWNER.update(task_id=None, since=0)
+            except Exception:  # noqa: BLE001
+                pass
+        if _xlock_held:
+            _release_build_lock_file(task_id)
         # 进程句柄注销 + 取消标记清理（无论成功/失败/超时/取消，都清理注册表）
         _unregister_proc(task_id)
         _CANCELLED_TASKS.discard(task_id)
@@ -2131,6 +2587,23 @@ async def _run_cli_capture(
         _pump_t = threading.Thread(target=_pump, daemon=True)
         _pump_t.start()
 
+        # ★ 状态心跳（2026-10-17）：CLI 单步静默可 >1h（归一化/抽稀/组装），期间 status.json
+        #   不更新会被 history 僵尸检测（>30min 未更新）误判为失败（叁月陶艺 LOD 实锤：
+        #   建造实际在跑，转换页却显示"转换异常终止(68分钟未更新)"）。
+        #   每 60s 重写最后已知 running 状态刷新 mtime；仅 task_id 存在且状态为 running 时生效。
+        _hb_stop = threading.Event()
+
+        def _hb_loop() -> None:
+            while not _hb_stop.wait(60.0):
+                _last = _LAST_STATUS.get(task_id)
+                if _last and _last.get("status") == "running":
+                    _write_status(task_id, "running", _last.get("progress", 0),
+                                  _last.get("message", ""), **(_last.get("extra") or {}))
+
+        _hb_t = threading.Thread(target=_hb_loop, daemon=True)
+        if task_id:
+            _hb_t.start()
+
         # ★ GPU 遥测（2026-10-11）：GPU 运行期间每 5s 采样「3D 引擎利用率 + 进程显存」，
         #   目的 = DEVICE_HUNG 归因——hang 前最后几个采样点就是卡死瞬间的 GPU 负载画像
         #   （利用率 100%→hang = TDR 超时；利用率低位就 hang = 设备级故障）。
@@ -2186,10 +2659,36 @@ async def _run_cli_capture(
 
         def _watchdog() -> None:
             # ★ timeout_sec 始终生效（CPU/GPU 通用硬上限）；stall 仅 GPU 路径
+            import psutil as _ps  # noqa: PLC0415
+            _cpu_last = 0.0
+            _cpu_t_last = time.time()
+            try:
+                _proc = _ps.Process(proc.pid)
+                _ct = _proc.cpu_times()
+                _cpu_last = _ct.user + _ct.system
+            except Exception:  # noqa: BLE001
+                _proc = None
             while proc.poll() is None:
+                # ★★ 2026-10-30 关键修复：「无输出」≠「卡死」。
+                #   实测 splat-transform 的 ▸ Building BVH 阶段全程静默：
+                #   17 万点 5 秒、30 万点 >5 分钟、100 万点 >10 分钟（CPU 一直在涨）。
+                #   只看 stdout 会把合法长任务当 GPU 卡死杀掉（碰撞体反复"失败"的真因）。
+                #   现在每 5 秒采一次进程 CPU 时间，只要 CPU 在推进就刷新活跃时间，
+                #   真正的 DEVICE_HUNG 是"进程活着但 CPU 完全不涨"。
+                now = time.time()
+                if _proc is not None and now - _cpu_t_last >= 5:
+                    try:
+                        _ct = _proc.cpu_times()
+                        _cpu_now = _ct.user + _ct.system
+                        if _cpu_now - _cpu_last >= 0.2:      # 5 秒涨 ≥0.2s CPU ⇒ 在干活
+                            _last_act["t"] = now
+                        _cpu_last = _cpu_now
+                    except Exception:  # noqa: BLE001
+                        _proc = None
+                    _cpu_t_last = now
                 _idle = time.time() - _last_act["t"]
                 if _stall is not None and _idle >= _stall:
-                    _cli_log(f"CLI 卡死(> {_stall}s 无输出)，tree-kill: {' '.join(a)}")
+                    _cli_log(f"CLI 卡死(> {_stall}s 无输出且 CPU 无推进)，tree-kill: {' '.join(a)}")
                     _kill_tree(proc)
                     _kill_reason["reason"] = "stall"
                     return
@@ -2209,6 +2708,7 @@ async def _run_cli_capture(
 
         # ★ 停止 GPU 遥测并落汇总（hang/成功都有一条完整负载画像）
         _gpu_stop.set()
+        _hb_stop.set()
         _gpu_t.join(timeout=3)
         if not _forced_cpu and not _gpu_stat["dead"] and _gpu_stat["n"] > 0:
             _last = _gpu_stat["last"]
@@ -2300,16 +2800,22 @@ async def _build_lod_official(
     timeout_sec: int = 1800,
     _skip_global_lock: bool = False,
 ) -> Path:
-    """★ LOD 唯一入口（全局串行包装）：与大文件转换共用 _LARGE_FILE_LOCK。
+    """★ LOD 唯一入口（全局串行包装）：机器级跨进程锁 + 进程内大文件锁。
 
     2026-10-11：LOD 建造（CLI 抽稀+分块编码）与 meta.json 转换同为分钟级重计算，
     并发会抢 GPU/CPU/内存。统一在大文件串行锁上排队；调用方已持锁时传
     _skip_global_lock=True（_auto_convert_to_lod 在大文件串行区内），防自锁死锁。
+    ★ 2026-10-18 P0：uvicorn workers=4 下 asyncio.Lock 仅进程内有效 ⇒ 升级为
+    机器级文件锁（_global_build_lock）：全机同一时间只跑一个 LOD 建造，其余任务
+    DB 落「queued 排队等待中」，前一个完成自动开始（用户要求一个一个来）。
+    锁序铁律：跨进程锁 → 进程内锁（_run_background_auto_convert 大文件区同序），
+    _skip_global_lock=True 仅当调用方已按同序持有两把锁。
     """
     if _skip_global_lock:
         return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
-    async with _LARGE_FILE_LOCK:
-        return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
+    async with _global_build_lock(task_id):
+        async with _LARGE_FILE_LOCK:
+            return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
 
 
 async def _build_lod_official_impl(
@@ -2584,6 +3090,12 @@ async def _run_background_lod_build(
                 plies = sorted(Path(model_dir).glob("*.ply"))
                 if not plies:
                     _write_status(task_id, "failed", 0, f"源 PLY 不存在: {model_dir}")
+                    # ★ 2026-10-18：早退也落 DB 终态（带 model_id）——否则列表聚合不到，
+                    #   用户看不到这条路径的失败（审查 P0-4）
+                    await _upsert_db_record(
+                        task_id, "failed", 0, f"源 PLY 不存在: {model_dir}",
+                        file_name=file_name, target_format="lod-sog", model_id=model_id,
+                    )
                     return
                 src_ply = plies[0]
 
@@ -2594,11 +3106,15 @@ async def _run_background_lod_build(
         # ★ 开始时即把真实产物路径写入 DB（幂等 upsert）：转换记录路径列与 open-dir
         #   的 DB 回退依赖它，全程指向模型自身目录而非任务标记目录（2026-10-11，
         #   与批量 runner 行为对齐；status.json 会被中间进度覆盖式重写，DB 不会）
-        asyncio.create_task(_upsert_db_record(
+        # ★ 2026-10-18：改 await（原 create_task 与失败分支竞争写序，快速失败时终态可能
+        #   被 running 覆盖成僵尸「转换中」；审查 P1-1）+ 补 model_id（审查 P0-1：
+        #   该路径此前 model_id 恒 NULL，列表永远看不到它的转换状态）
+        await _upsert_db_record(
             task_id, "running", 5, "读取源 PLY，准备生成分级 LOD ...",
             file_name=file_name, target_format="lod-sog",
             output_path=str((Path(model_dir) / "lod-meta.json").resolve()),
-        ))
+            model_id=model_id,
+        )
 
         # ★★ 2026-10-07：LOD 唯一实现 —— 100% 官方 splat-transform 流式 LOD。
         #   原自研脚本 scripts/build-multi-lod-v4.mjs 已下线（见 _build_lod_official 说明）：
@@ -2622,6 +3138,7 @@ async def _run_background_lod_build(
                 file_name=file_name,
                 source_format=(src_ply.suffix.lower().lstrip('.') or 'ply'),
                 target_format="sog-lod",
+                model_id=model_id,
             )
             return
 
@@ -2630,6 +3147,11 @@ async def _run_background_lod_build(
         if not lod_file.exists():
             _write_status(task_id, "failed", 0,
                           "lod-meta.json 未生成，请检查脚本输出")
+            # ★ 2026-10-18：早退落 DB 终态（审查 P0-4：否则 DB 停 running 成僵尸）
+            await _upsert_db_record(
+                task_id, "failed", 0, "lod-meta.json 未生成，请检查脚本输出",
+                file_name=file_name, target_format="lod-sog", model_id=model_id,
+            )
             return
 
         # ★ 完整性校验（对应文档 §9.4 合格判定）：逐个核对官方声明的分块文件。
@@ -2638,6 +3160,10 @@ async def _run_background_lod_build(
             declared_files = _verify_lod_product(lod_file, task_id=task_id)
         except Exception as e:
             _write_status(task_id, "failed", 0, f"LOD 产物不完整: {e}")
+            await _upsert_db_record(
+                task_id, "failed", 0, f"LOD 产物不完整: {str(e)[:500]}",
+                file_name=file_name, target_format="lod-sog", model_id=model_id,
+            )
             return
         chunk_dirs = sorted({(Path(model_dir) / f).parent for f in declared_files})
 
@@ -2676,6 +3202,7 @@ async def _run_background_lod_build(
             target_format="sog-lod",
             file_size=f"{size_mb}MB",
             output_path=str(lod_file),
+            model_id=model_id,
         )
 
         # ★ 同步回写 Model3D：让模型列表/详情直接携带 LOD 产物 URL 与格式标记。
@@ -2715,9 +3242,19 @@ async def _run_background_lod_build(
     except subprocess.TimeoutExpired:
         # 实际超时由后台配置 timeout_sec 控制（默认 1800s = 30 分钟），文案与实现保持一致
         _write_status(task_id, "failed", 0, f"建造过程超时 (> {timeout_sec // 60} 分钟)")
+        # ★ 2026-10-18：外层异常也落 DB 终态（审查 P0-4：超时/未知异常曾只写 status.json，
+        #   DB 停 running ⇒ 列表永久「转换中」僵尸）
+        await _upsert_db_record(
+            task_id, "failed", 0, f"建造过程超时 (> {timeout_sec // 60} 分钟)",
+            file_name=file_name, target_format="lod-sog", model_id=model_id,
+        )
     except Exception as e:
         logger.exception(f"[{task_id}] 建造过程异常")
         _write_status(task_id, "failed", 0, f"建造异常: {e}")
+        await _upsert_db_record(
+            task_id, "failed", 0, f"建造异常: {str(e)[:500]}",
+            file_name=file_name, target_format="lod-sog", model_id=model_id,
+        )
 
 
 @router.get("/model-convert/system-memory", summary="本机内存信息（前端大文件提醒动态决策）")
@@ -2763,6 +3300,14 @@ async def _auto_convert_to_lod(
 
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    # ★ 2026-10-18：入口即把 DB 记录的 target_format 修正为 sog-lod 并落 5% 进度——
+    #   上传 auto 模式的初始记录 target 是 "streaming"（路由未定），列表聚合按
+    #   target_format 识别 LOD 任务；同时补 model_id（审查 P0-2：该路径此前恒 NULL）。
+    await _upsert_db_record(
+        task_id, "running", 5, "分级 LOD 建造中（自动路由）...",
+        file_name=file_name, source_format=src_ext.lstrip("."),
+        target_format="sog-lod", model_id=model_id,
+    )
     try:
         lod_meta = await _build_lod_official(
             task_id, input_path, out_dir, cfg, int(cfg.get("timeout_sec") or 1800),
@@ -2770,9 +3315,21 @@ async def _auto_convert_to_lod(
         )
     except Exception as e:
         _write_status(task_id, "failed", 0, f"自动分级 LOD 生成失败: {str(e)[:2000]}")
+        # ★ 2026-10-18：失败落 DB 终态（审查 P0-2/P0-4）
+        await _upsert_db_record(
+            task_id, "failed", 0, f"自动分级 LOD 生成失败: {str(e)[:500]}",
+            file_name=file_name, source_format=src_ext.lstrip("."),
+            target_format="sog-lod", model_id=model_id,
+        )
         return
     if not (lod_meta and lod_meta.exists()):
-        return  # _build_lod_official 内部已写失败状态
+        # _build_lod_official 内部已写失败状态（status.json）；此处补 DB 终态防僵尸
+        await _upsert_db_record(
+            task_id, "failed", 0, "LOD 产物缺失（lod-meta.json 未生成）",
+            file_name=file_name, source_format=src_ext.lstrip("."),
+            target_format="sog-lod", model_id=model_id,
+        )
+        return
 
     total_bytes = lod_meta.stat().st_size + sum(
         f.stat().st_size for f in out_dir.rglob("*.webp")
@@ -2796,6 +3353,7 @@ async def _auto_convert_to_lod(
             file_name=file_name, source_format=src_ext.lstrip("."),
             target_format="sog-lod", file_size=f"{size_mb}MB",
             output_path=str(lod_meta),
+            model_id=model_id,
         )
         if model_id:
             async with async_session_maker() as db:
@@ -2826,7 +3384,7 @@ async def upload_and_convert(
     target_format: str = Form("auto"),
     quality: str = Form("standard"),
     model_id: str = Form(""),
-    auto_lod: bool = Form(True),  # ★ 单传=True 入库即自动建 LOD；批量=False 跳过（按钮触发，避免占通道）
+    auto_lod: bool = Form(True),  # ★ 单传/批量统一；≥30MB 由「文件大小」强制 LOD（见 _auto_convert 路由），此开关不再用于跳过
     current_user: User = Depends(require_role("admin")),
 ):
     """
@@ -2882,12 +3440,14 @@ async def upload_and_convert(
             file_size_mb=f"{file_size_mb}MB",
         )
         # ★ 立即写 DB 记录（history 接口能查到运行中的任务）
+        # ★ 2026-10-18：补 model_id（审查 P0-2：上传路径的任务此前无归属，列表看不到进度）
         asyncio.create_task(_upsert_db_record(
             task_id, "running", 0, "任务已提交，等待处理...",
             file_name=file.filename,
             source_format=src_ext.lstrip("."),
             target_format="streaming",
             file_size=f"{file_size_mb}MB",
+            model_id=model_id,
         ))
 
         # 后台执行自动转换（异步，不阻塞 HTTP 响应）
@@ -2939,6 +3499,7 @@ async def upload_and_convert(
             source_format=src_ext.lstrip("."),
             target_format="sog-lod",
             file_size=f"{file_size_mb}MB",
+            model_id=model_id,
         ))
         lod_cfg = await _load_lod_convert_config()
         asyncio.create_task(_auto_convert_to_lod(
@@ -3088,7 +3649,7 @@ async def convert_from_library(
 
     # ====== 建造过程 (多层级LOD) ======
     if target_format == "sog-lod":
-        model_dir = model_path.parent  # models/supersplat/{id}/ 或 converted/{stem}/
+        model_dir = _lod_publish_dir(model_path, model_path.parent)  # models/supersplat/{id}/ 或 converted/{stem}/
         # ★ 单一权威源解析（与批量 batch-lod 共用 _resolve_lod_source_for_model）：
         #   优先原始 PLY（model_url_fallback / original_url / 同目录 / models 根），
         #   无原始 PLY 才降级用压缩源（sog/spz/meta.json）本身建造（二次量化、更慢）。
@@ -3191,6 +3752,32 @@ async def get_convert_status(task_id: str, request: Request):
             return {"task_id": task_id, "status": "completed", "progress": 100, "message": "转换已完成"}
 
     if status["status"] == "not_found":
+        # ★ 2026-10-30：碰撞体任务的状态文件已随产物移入「模型目录/collision/」，
+        #   进程重启后注册表为空 → 这里先回退查 DB（ConvertTask 是持久真源），
+        #   避免「转换记录」页把已完成的历史任务误标成 failed/状态丢失。
+        try:
+            from sqlalchemy import select as _sel0
+            from app.database import async_session_maker as _asm0
+            from app.models.convert_task import ConvertTask as _CT0
+            async with _asm0() as _db0:
+                _row = (await _db0.execute(
+                    _sel0(_CT0).where(_CT0.task_id == task_id)
+                )).scalar_one_or_none()
+            if _row is not None:
+                return {
+                    "task_id": task_id,
+                    "status": _row.status,
+                    "progress": _row.progress or 0,
+                    "message": _row.message or "",
+                    "output_path": _row.output_path or "",
+                    "outputPath": _row.output_path or "",
+                    "target_format": _row.target_format,
+                    "targetFormat": _row.target_format,
+                    "from_db": True,
+                }
+        except Exception as _e0:  # noqa: BLE001 — DB 不可用则继续走旧回退
+            logger.debug(f"[{task_id}] 状态 DB 回退失败: {_e0}")
+
         # 回退：检查是否有已完成文件的遗留任务目录
         task_dir = OUTPUT_DIR / task_id
         if task_dir.exists():
@@ -3800,25 +4387,42 @@ async def auto_optimize(
             "message": f".{ext.lstrip('.')} 为传统网格格式，不支持高斯泼溅渲染。请使用模型画廊的 WebGL 预览。",
         }
 
-    # PLY / SPLAT / compressed.ply → 自动转换为 SOG
+    # PLY / SPLAT / compressed.ply → 自动转换为流式格式
     task_id = str(uuid.uuid4())
     temp_dir = OUTPUT_DIR / task_id
     temp_dir.mkdir(parents=True, exist_ok=True)
-    output_path = temp_dir / "output.sog"
 
-    # 写入初始状态
+    _file_mb_ao = fp.stat().st_size / (1024 * 1024)
+    _gsplat = ext in ('.ply', '.splat', '.compressed.ply', '.sog', '.spz', '.ksplat', '.lcc')
+    # ★ 用户决策(2026-10-17)：≥30MB 强制分级 LOD，<30MB 维持单级 SOG
+    if _file_mb_ao >= 30 and _gsplat:
+        cfg = await _load_lod_convert_config()
+        asyncio.create_task(_auto_convert_to_lod(
+            task_id, fp, temp_dir, fp.name, ext, "", cfg
+        ))
+        return {
+            "optimized": False,
+            "optimizing": True,
+            "task_id": task_id,
+            "output_path": str(temp_dir / "lod-meta.json"),
+            "source_format": ext.lstrip("."),
+            "target_format": "lod-sog",
+            "message": f"正在自动优化(分级LOD) .{ext.lstrip('.')} → lod-meta.json，请轮询状态",
+            "status_url": f"/api/v1/settings/model-convert/status/{task_id}",
+        }
+
+    # <30MB：后台执行 SOG 转换（标准质量，快速）
+    output_path = temp_dir / "output.sog"
     _write_status(task_id, "running", 0, "自动优化中...",
                   source_format=ext.lstrip("."),
                   target_format="sog",
                   file_name=fp.name,
-                  file_size_mb=f"{fp.stat().st_size / (1024 * 1024):.1f}MB")
-
-    # 后台执行 SOG 转换（标准质量，快速）
+                  file_size_mb=f"{_file_mb_ao:.1f}MB")
     asyncio.create_task(_run_background_conversion(
         task_id, fp, output_path, "splat_transform", "standard", ".sog",
         f"{fp.stem}.sog",
         source_format=ext.lstrip("."),
-        file_size_str=f"{fp.stat().st_size / (1024 * 1024):.1f}MB",
+        file_size_str=f"{_file_mb_ao:.1f}MB",
     ))
 
     return {
@@ -3876,6 +4480,12 @@ async def build_lod_streaming(
     # ★★ 2026-10-07：与「建造过程」共用同一套官方实现 _build_lod_official()，
     #   避免两处各写一份导致逻辑漂移。旧实现（固定 75000 点 + shell=True 拼命令行）
     #   已废弃；注意 lod-meta 输出只接受本地 .ply 输入（.sog/.spz 一律被拒）。
+    # ★ 2026-10-18：先落 DB 记录（带 file_name），避免争用时由跨进程锁的 upsert
+    #   创建「未知文件」垃圾行（审查 P1-5）
+    await _upsert_db_record(
+        task_id, "queued", 0, "流式 LOD 生成排队中...",
+        file_name=fp.name, target_format="lod-sog",
+    )
     try:
         meta_path = await _build_lod_official(
             task_id, fp, lod_dir, {"lod_ratios": [0.25, 1.0]}, timeout_sec=1800
@@ -3898,6 +4508,33 @@ async def build_lod_streaming(
         logger.exception(f"[{task_id}] LOD build error: {e}")
         _write_status(task_id, "failed", 0, str(e)[:300])
         return {"task_id": task_id, "status": "failed", "message": str(e)[:300]}
+
+
+def _lod_publish_dir(src: Path, prefer: Path) -> Path:
+    """LOD 发布目录：只有「模型独占目录」才原地发布，否则落到 converted/<源主名>/。
+
+    ★★ 2026-10-31 审查修复（P0）：批量/单模型「转 LOD」用 `源文件.parent` 当发布目录，
+      对**扁平上传**（models/xxx.spz → parent=models 根）和**共用库目录**
+      （models/可爱玩偶/penguin.spz、models/ztx/... → parent 里放着几十个模型）来说，
+      会把 lod-meta.json + `0_0/` 分块目录发布进所有模型共享的目录：
+        ① 兄弟模型的 lod-meta.json 被互相覆盖；
+        ② _publish_lod_product 对同名分块目录是先 `shutil.rmtree` 再 move
+           ⇒ 直接把别人的分块删掉（不可恢复）；
+        ③ 碰撞体侧 resolve_collision_dir 仍判该目录「非独占」⇒ 拿不到落点。
+      现存产物实测：models 根与共享目录里均无 lod-meta.json ⇒ 属**尚未引爆**的隐患，
+      此处收口不影响任何一个已发布好的模型（独占目录分支与原来完全一致）。
+    """
+    from app.utils.model_path import _is_per_model_dir
+    try:
+        rel_parent = prefer.resolve().relative_to(MODELS_DIR.resolve())
+    except (OSError, ValueError):
+        return prefer
+    top = rel_parent.parts[0] if rel_parent.parts else ""
+    if top in ("converted", "supersplat"):     # 天然一模型（或一任务）一目录
+        return prefer
+    if _is_per_model_dir(src.name):            # output.ply / input.ply / model.sog …
+        return prefer
+    return OUTPUT_DIR / src.stem               # 共享目录 ⇒ 另立门户（与上传自动 LOD 同约定）
 
 
 async def _resolve_lod_source_for_model(model, model_dir: Path):
@@ -3955,7 +4592,8 @@ async def _resolve_lod_source_for_model(model, model_dir: Path):
         for u in (model.stream_url, model.model_url):
             if not u or not str(u).startswith("/static-models/"):
                 continue
-            rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+            # ★ 2026-10-17：URL 解码——中文目录名被百分号编码，不解码 exists() 恒 False
+            rel = _uq(str(u)).split("/static-models/", 1)[1].split("?")[0]
             if rel.lower().endswith("lod-meta.json"):
                 continue
             cand = PROJECT_ROOT / "models" / rel
@@ -3992,13 +4630,14 @@ async def _upsert_model_lod(model_id: str, lod_meta_path: Path, degraded: bool) 
 _LOD_BATCH_STATUS: dict[str, dict] = {}
 
 
-async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: bool) -> None:
+async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: bool, lod_quality: int | None = None) -> None:
     """顺序处理（并发=1）：避免多任务抢 GPU/CPU 把服务器拖垮；单模型失败不影响下一个。
 
     2026-10-11 增强：① 状态实时写入 _LOD_BATCH_STATUS（/batch-lod/status 可查询，
     前端按钮可见进度）；② 每个模型同步写 ConvertTask 记录（转换页转换记录可见）；
-    ③ 建造走 _build_lod_official 全局串行锁（与大文件转换排队，防资源争抢）。
+    ③     建造走 _build_lod_official 全局串行锁（与大文件转换排队，防资源争抢）。
     """
+    from urllib.parse import unquote as _uq
     from app.database import async_session_maker
     from app.models.model import Model3D as _M3D
     from sqlalchemy import select as _select
@@ -4013,26 +4652,43 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
           current="", last_error="", model_ids=model_ids)
     for idx, mid in enumerate(model_ids, 1):
         _mark(current=f"{idx}/{total} {mid}")
+        btask = f"batch-lod-{batch_id[:8]}-{idx}"
         try:
             async with async_session_maker() as db:
                 _mdl = (await db.execute(_select(_M3D).where(_M3D.id == mid))).scalar_one_or_none()
             if not _mdl:
                 logger.warning(f"[batch-lod] 模型不存在: {mid}")
                 failed += 1
+                # ★ 2026-10-17：失败也写转换记录（转换页可见），不再静默消失
+                await _upsert_db_record(
+                    btask, "failed", 0, f"模型不存在: {mid}",
+                    file_name=f"{mid}_LOD建造", target_format="lod-sog", model_id=mid,
+                )
                 continue
             abs_p = None
             for u in (_mdl.model_url, _mdl.stream_url):
                 if u and str(u).startswith("/static-models/"):
-                    rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+                    # ★ 2026-10-17：URL 解码——中文目录名被百分号编码，
+                    #   不解码 exists() 恒 False（叁月陶艺等中文目录模型秒失败根因）
+                    rel = _uq(str(u)).split("/static-models/", 1)[1].split("?")[0]
                     cand = PROJECT_ROOT / "models" / rel
                     if cand.exists():
                         abs_p = cand
                         break
             if abs_p is None:
-                logger.warning(f"[batch-lod] 模型无有效源路径: {mid}")
+                _msg = f"模型无有效源路径（model_url/stream_url 均无法定位本地文件）: {_mdl.name}"
+                logger.warning(f"[batch-lod] {_msg}")
                 failed += 1
+                _mark(failed=failed, last_error=f"{_mdl.name}: 无有效源路径")
+                await _upsert_db_record(
+                    btask, "failed", 0, _msg,
+                    file_name=f"{_mdl.name}_LOD建造", target_format="lod-sog", model_id=mid,
+                )
                 continue
-            model_dir = abs_p.parent
+            # ★ 2026-10-31 P0：发布目录收口（理由见 _lod_publish_dir）——共享库目录 / 扁平
+            #   上传不再原地发布 LOD（否则覆盖兄弟模型的 lod-meta.json、并 rmtree 同名分块），
+            #   独占目录（converted/*、supersplat/*、output.* 等）行为与原来完全一致。
+            model_dir = _lod_publish_dir(abs_p, abs_p.parent)
             if only_missing and (model_dir / "lod-meta.json").exists():
                 logger.info(f"[batch-lod] 已有 LOD，跳过: {_mdl.name} ({mid})")
                 skipped += 1
@@ -4046,13 +4702,26 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                 logger.warning(f"[batch-lod] 找不到建造源: {_mdl.name} ({mid})")
                 failed += 1
                 _mark(failed=failed, last_error=f"{_mdl.name}: 找不到建造源")
+                await _upsert_db_record(
+                    btask, "failed", 0, f"找不到 LOD 建造源（无原始 PLY 且压缩源不可用）: {_mdl.name}",
+                    file_name=f"{_mdl.name}_LOD建造", target_format="lod-sog", model_id=mid,
+                )
                 continue
-            btask = f"batch-lod-{batch_id[:8]}-{idx}"
             cfg = await _load_lod_convert_config()
+            # ★ 单批次质量覆盖：前端「重导 LOD」可选 effort（0-9），不写全局设置，
+            #   向后兼容（缺省 lod_quality=None → 用后台 LOD 转换参数默认 effort）。
+            #   典型用途：现网近景涂抹模型用 effort=8 重导修复（实证清晰度高 10×）。
+            if lod_quality is not None:
+                try:
+                    cfg = {**cfg, "webp_effort": max(0, min(9, int(lod_quality)))}
+                except (TypeError, ValueError):
+                    logger.warning(f"[batch-lod] webp_effort 非法({lod_quality})，忽略覆盖，回落全局默认")
             timeout = int(cfg.get("timeout_sec") or 1800)
             logger.info(f"[batch-lod] ({idx}/{total}) 开始: {_mdl.name} 源={src_ply.name} degraded={degraded}")
             _src_mb = src_ply.stat().st_size / (1024 * 1024)
-            asyncio.create_task(_upsert_db_record(
+            # ★ 2026-10-18：改 await（审查 P1-1/P1-2：create_task 与终态记录竞争写序，
+            #   快速失败时 running 可能后于 failed 落库 ⇒ 僵尸「转换中」；裸 Task 还有 GC 风险）
+            await _upsert_db_record(
                 btask, "running", 10,
                 f"分级 LOD 建造中（源 {src_ply.name}{'，压缩源降级' if degraded else ''}）",
                 file_name=f"{_mdl.name}_LOD建造",
@@ -4062,7 +4731,8 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                 # ★ 开始时即写真实产物路径：转换记录「路径/消息」列与「打开目录」
                 #   全程指向模型自身目录（converted/<model-id>/），而非 batch 标记目录
                 output_path=str((model_dir / "lod-meta.json").resolve()),
-            ))
+                model_id=mid,
+            )
             try:
                 meta = await _build_lod_official(btask, src_ply, model_dir, cfg, timeout)
                 _verify_lod_product(meta, task_id=btask)
@@ -4076,10 +4746,11 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                 _task_log(btask, f"模型回写完成: stream_format='lod-sog', stream_url → {_mdl.stream_url}")
                 done += 1
                 _mark(done=done)
-                asyncio.create_task(_upsert_db_record(
+                await _upsert_db_record(
                     btask, "completed", 100, _msg,
                     output_path=str(meta),
-                ))
+                    model_id=mid,
+                )
                 logger.info(f"[batch-lod] ({idx}/{total}) 完成: {_mdl.name}")
             except Exception as e:  # noqa: BLE001
                 failed += 1
@@ -4087,12 +4758,19 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                 # ★ 补写 status.json（2026-10-11）：此前批量失败分支只写 DB，
                 #   status.json 停在最后一步 running，转换记录页永远显示"组装中"
                 _write_status(btask, "failed", 0, f"LOD 建造失败: {str(e)[:300]}")
-                asyncio.create_task(_upsert_db_record(btask, "failed", 0, f"LOD 建造失败: {str(e)[:500]}"))
+                await _upsert_db_record(btask, "failed", 0, f"LOD 建造失败: {str(e)[:500]}", model_id=mid)
                 logger.warning(f"[batch-lod] ({idx}/{total}) 失败: {_mdl.name} — {e}")
         except Exception as e:  # noqa: BLE001
             failed += 1
             _mark(failed=failed, last_error=f"{mid}: {str(e)[:300]}")
             logger.warning(f"[batch-lod] ({idx}/{total}) 异常: {mid} — {e}")
+            try:
+                await _upsert_db_record(
+                    btask, "failed", 0, f"LOD 批次异常: {str(e)[:300]}",
+                    file_name=f"{mid}_LOD建造", target_format="lod-sog", model_id=mid,
+                )
+            except Exception:
+                pass
     _mark(status="done", current="",
           summary=f"完成={done} 跳过={skipped} 失败={failed} 总计={total}")
     logger.info(f"[batch-lod] 批次 {batch_id} 结束: 完成={done} 跳过={skipped} 失败={failed} 总计={total}")
@@ -4105,8 +4783,9 @@ async def batch_build_lod(
 ):
     """批量转 LOD：服务端后台顺序执行（并发=1，避免抢 GPU）。
 
-    body: {"model_ids": [...], "only_missing": true}
-      - model_ids 为空 → 自动选取「已 approved 且尚未建 LOD 的大模型」（file_size≥50MB 或有流式源）
+    body: {"model_ids": [...], "only_missing": true, "webp_effort": 8}
+      - webp_effort 可选（0-9）：本批次覆盖全局 webp 质量，用于「重导 LOD」修复近景涂抹；缺省回落后台默认
+      - model_ids 为空 → 自动选取「已 approved 且尚未建 LOD 的大模型」（file_size≥30MB 或有流式源）
       - only_missing=true → 已存在 lod-meta.json 的模型跳过（幂等）
     返回 batch_id，处理进度见服务端日志（[batch-lod]）。
     注意：转换是分钟级重计算，必须在服务端执行，禁止在手机端/浏览器端发起实时批量。
@@ -4114,6 +4793,8 @@ async def batch_build_lod(
     body = await request.json()
     model_ids = body.get("model_ids") or []
     only_missing = bool(body.get("only_missing", True))
+    # ★ 可选：本批次覆盖 webp 质量（0-9），用于「重导 LOD」修复近景涂抹；缺省回落全局默认
+    lod_quality = body.get("webp_effort")
     if not model_ids:
         from app.database import async_session_maker
         from app.models.model import Model3D as _M3D
@@ -4126,15 +4807,16 @@ async def batch_build_lod(
         for m in rows:
             # 已建 LOD 的跳过
             has_lod = False
+            from urllib.parse import unquote as _uq2
             for u in (m.model_url, m.stream_url):
                 if u and str(u).startswith("/static-models/"):
-                    rel = str(u).split("/static-models/", 1)[1].split("?")[0]
+                    rel = _uq2(str(u)).split("/static-models/", 1)[1].split("?")[0]
                     if (PROJECT_ROOT / "models" / rel).parent.joinpath("lod-meta.json").exists():
                         has_lod = True
                         break
             if has_lod:
                 continue
-            big = (m.file_size or 0) >= 50 * 1024 * 1024
+            big = (m.file_size or 0) >= 30 * 1024 * 1024
             streaming = bool(m.stream_url) or m.format == "streaming"
             if big or streaming:
                 picked.append(m.id)
@@ -4142,7 +4824,7 @@ async def batch_build_lod(
     if not model_ids:
         return {"batch_id": "", "message": "没有符合条件的模型需要转 LOD", "total": 0}
     batch_id = str(uuid.uuid4())
-    asyncio.create_task(_batch_lod_runner(batch_id, model_ids, only_missing))
+    asyncio.create_task(_batch_lod_runner(batch_id, model_ids, only_missing, lod_quality))
     return {
         "batch_id": batch_id,
         "message": f"已提交批量 LOD 建造任务（共 {len(model_ids)} 个，服务端顺序后台执行）",
@@ -4158,6 +4840,262 @@ async def batch_lod_status(current_user: User = Depends(require_role("admin"))):
     for stale_id, _ in items[20:]:
         _LOD_BATCH_STATUS.pop(stale_id, None)
     return {"batches": [{"batch_id": bid, **st} for bid, st in items[:20]]}
+
+
+@router.post("/model-convert/build-collision", summary="生成碰撞体（体素碰撞，供引擎行走模式 walk 使用）")
+async def build_collision(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """生成/重建碰撞体（服务端后台串行执行，与 LOD 建造共用全机机器级锁排队）。
+
+    body: {"model_ids": [...]} 或 {"model_id": "..."}；可选 {"force": true} 强制重建。
+      - 已就绪且 force=false → 自动跳过（幂等，避免白跑分钟级重计算）
+      - 水平占地 < 5m（引擎 WALK_MIN_HORIZONTAL_RANGE）或无源文件 → 跳过并回报原因
+    产物：<模型目录>/scene.voxel.json + scene.voxel.bin（引擎 ?collision= 直接消费）
+    说明：碰撞体是 splat-transform 后处理产物，与训练无关；本接口不改 model_url/format。
+    """
+    body = await request.json()
+    ids = body.get("model_ids") or []
+    if not ids and body.get("model_id"):
+        ids = [body["model_id"]]
+    force = bool(body.get("force", False))
+    # ★ P1 生成参数（可选）：voxel_size / voxel_opacity / carve_h / carve_r / fill_size / fill_mode
+    #   服务端会用 sanitize_opts 夹紧到安全区间（carve 不得小于运行时胶囊 1.5m/0.2m 等）
+    opts = body.get("opts") if isinstance(body.get("opts"), dict) else None
+    from app.services.collision_convert import submit_collision_batch
+    return await submit_collision_batch(ids, force=force, opts=opts)
+
+
+@router.get("/model-convert/build-collision/status", summary="查询碰撞体生成批次状态")
+async def build_collision_status(current_user: User = Depends(require_role("admin"))):
+    """返回最近批次状态列表（最新在前），前端轮询显示「生成中/排队中/完成/失败」。"""
+    from app.services.collision_convert import collision_batch_status
+    return collision_batch_status()
+
+
+@router.post("/model-convert/build-collision/auto-batch",
+             summary="自动挑选全库「可生成碰撞体」的模型并排队（服务端串行，不影响前台）")
+async def build_collision_auto_batch(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """【批量 B】不必手工勾选：自动挑 approved + 无产物 + 探针未判死的模型，按体积升序排队。
+
+    body（全部可选）：{"limit": 50, "opts": {...同 build-collision...}}
+      - limit 默认 50：一批最多 50 个（分钟级 × N，靠「队列暂停/继续」随时叫停）
+      - 返回 candidates / truncated / skipped_reasons，前端据此解释「为什么只有 N 个」
+    ★ 并发恒为 1（与 LOD 建造共用机器级锁），项间还有空档，前台渲染不受影响。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    limit = int(body.get("limit") or 50)
+    limit = max(1, min(limit, 500))
+    opts = body.get("opts") if isinstance(body.get("opts"), dict) else None
+    from app.services.collision_convert import submit_auto_batch
+    return await submit_auto_batch(limit=limit, opts=opts)
+
+
+@router.get("/model-convert/active-tasks",
+            summary="正在转换/生成的任务列表（模型名 + 类型 + 进度），列表页「转换中」条展示")
+async def active_convert_tasks(
+    limit: int = 30,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """返回 running/queued/paused 的转换任务（碰撞体 / LOD / 流式），带模型名。
+
+    列表页顶部「转换中 N」点开后就是这份数据：不用点进某个模型也能看到"谁在转、转到哪了"。
+    进度优先取 status.json 的实时值（DB 只在跳与跳之间写）。
+    """
+    from sqlalchemy import select as _sel
+    from app.models.convert_task import ConvertTask as _CT
+    from app.models.model import Model3D as _M3D
+    # 实时进度取自 models.py 的 _read_live_progress（读 status.json）；
+    # 用延迟 import 避免模块级循环依赖，取不到就退回 DB 值。
+    try:
+        from app.api.v1.models import _read_live_progress as _live_prog
+    except Exception:  # noqa: BLE001
+        _live_prog = None
+
+    limit = max(1, min(int(limit or 30), 100))
+    rows = (await db.execute(
+        _sel(_CT)
+        .where(_CT.status.in_(("running", "queued", "partial", "paused")))
+        .order_by(_CT.updated_at.desc())
+        .limit(limit)
+    )).scalars().all()
+
+    names = {}
+    ids = [r.model_id for r in rows if r.model_id]
+    if ids:
+        for mid, name in (await db.execute(
+            _sel(_M3D.id, _M3D.name).where(_M3D.id.in_(ids))
+        )).all():
+            names[mid] = name
+
+    out = []
+    for r in rows:
+        prog = r.progress or 0
+        msg = r.message or ""
+        live = _live_prog(r.task_id) if _live_prog else None
+        if live:
+            prog = live.get("progress", prog)
+            msg = live.get("message") or msg
+        out.append({
+            "task_id": r.task_id,
+            "model_id": r.model_id,
+            "model_name": names.get(r.model_id) or r.file_name or "未知模型",
+            "target_format": r.target_format,
+            "kind": ("collision" if r.target_format == "collision"
+                     else "lod" if r.target_format in ("lod-sog", "sog-lod")
+                     else "streaming"),
+            "status": r.status,
+            "progress": prog,
+            "message": msg,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else "",
+            "file_name": r.file_name or "",
+        })
+    return {"total": len(out), "tasks": out}
+
+
+@router.get("/debug/logs", summary="全局 Debug 日志查询（按功能域 / 级别 / 关键字过滤）")
+async def debug_logs(
+    scope: str = "",
+    q: str = "",
+    level: str = "",
+    lines: int = 300,
+    current_user: User = Depends(require_role("admin")),
+):
+    """统一调试日志入口（admin/ai/logs →「Debug 日志」页签）。
+
+    scope 见 services/debug_log.SCOPES（collision=碰撞调试 …）；
+    level 传 debug/info/warn/error 表示"只看该级别及以上"；
+    未开启的 scope 不产生任何日志（`dbg()` 直接返回）⇒ 没测到就没有输出。
+    """
+    from app.services.debug_log import query
+    return query(scope=scope, keyword=q, lines=lines, level=level)
+
+
+@router.post("/debug/push", summary="前端动作打点（进入同一条 Debug 时间线，前缀 [UI]）")
+async def debug_push(request: Request, current_user: User = Depends(require_role("admin"))):
+    """让"界面动作"与"后端处理"落在同一条时间线上，便于对照排查。
+
+    body: {"scope": "collision", "message": "点了重建碰撞体", "fields": {"model_id": "..."}}
+    受同一套开关控制：scope 未开启则不记录。
+    """
+    body = await request.json()
+    from app.services.debug_log import push
+    fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
+    push(str(body.get("scope") or "collision"), str(body.get("message") or ""),
+         level=str(body.get("level") or "info"), **(fields or {}))
+    return {"ok": True}
+
+
+@router.get("/debug/flags", summary="Debug 日志开关状态（全局 + 各功能域）")
+async def debug_flags(current_user: User = Depends(require_role("admin"))):
+    from app.services.debug_log import flags
+    return flags()
+
+
+@router.post("/debug/flags", summary="设置 Debug 日志开关（scope 为空 = 全局总闸）")
+async def debug_set_flags(request: Request, current_user: User = Depends(require_role("admin"))):
+    body = await request.json()
+    from app.services.debug_log import set_flags
+    return set_flags(scope=str(body.get("scope") or ""), enabled=bool(body.get("enabled", True)))
+
+
+@router.post("/debug/clear", summary="清空调试日志（scope 为空 = 全部）")
+async def debug_clear(request: Request, current_user: User = Depends(require_role("admin"))):
+    body = await request.json()
+    from app.services.debug_log import clear
+    return clear(scope=str(body.get("scope") or ""))
+
+
+@router.get("/model-convert/build-collision/log/{task_id}",
+            summary="查看碰撞体任务的诊断日志（提交参数 / 每档尝试 / 判定原因）")
+async def collision_task_log(
+    task_id: str,
+    lines: int = 300,
+    current_user: User = Depends(require_role("admin")),
+):
+    """★ 2026-10-30：碰撞体任务出问题时，用户不必翻服务器控制台。
+
+    返回该任务的诊断日志尾部（logs/collision/<task_id>.log）：
+      · 提交参数、源文件、场景类型、包围盒、seed 候选；
+      · 每档尝试的完整 CLI 命令 + CLI 统计（mixed leaves / seed 是否越界）；
+      · 每档判定结论、最终产物指标或失败原因。
+    另外 task_id 传 `_submit` 可看提交入口汇总（含被跳过的模型及原因）。
+    """
+    from app.services.collision_convert import diag_path, read_diag
+    try:
+        path = str(diag_path(task_id))
+    except Exception:  # noqa: BLE001
+        path = ""
+    rows = read_diag(task_id, lines)
+    return {
+        "task_id": task_id,
+        "path": path,
+        "lines": rows,
+        "message": ("暂无日志（任务可能还没开始，或由旧版本代码创建）" if not rows else f"{len(rows)} 行"),
+    }
+
+
+@router.get("/model-convert/generation-overview",
+            summary="生成任务总览（碰撞体候选/已就绪/进行中 + LOD 待建）——列表页「执行生成」抽屉用")
+async def generation_overview(current_user: User = Depends(require_role("admin"))):
+    from app.services.collision_convert import overview
+    return await overview()
+
+
+@router.get("/model-convert/build-collision/queue", summary="碰撞体队列状态（暂停/自动生成开关）")
+async def build_collision_queue(current_user: User = Depends(require_role("admin"))):
+    from app.services.collision_convert import queue_state
+    return queue_state()
+
+
+@router.post("/model-convert/build-collision/pause",
+             summary="暂停碰撞体生成队列（在「两个模型之间」生效，不中断已在跑的体素化）")
+async def build_collision_pause(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    from app.services.collision_convert import set_queue_paused
+    return set_queue_paused(True, str(body.get("reason") or "手动暂停"))
+
+
+@router.post("/model-convert/build-collision/resume",
+             summary="继续碰撞体生成队列")
+async def build_collision_resume(current_user: User = Depends(require_role("admin"))):
+    from app.services.collision_convert import set_queue_paused
+    return set_queue_paused(False)
+
+
+@router.post("/model-convert/probe-collision", summary="批量分析模型是否可生成碰撞体（打标记）")
+async def probe_collision_models(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """批量探针：把「能不能生成碰撞体 / 已就绪没有」写进 metadata_json.collision。
+
+    body: {"model_ids": [...]}（可选；缺省扫描全部 approved 且尚未分析过的模型）
+    返回 {probed, ready, eligible, message, results}。
+    只分析不生成 —— 生成由 /build-collision 触发（用户手动决定，符合"打标记方便后续手动生成"）。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 允许空 body
+        body = {}
+    ids = body.get("model_ids") or None
+    only_missing = bool(body.get("only_missing", True))
+    from app.services.collision_convert import probe_models
+    return await probe_models(ids, only_missing=only_missing)
 
 
 @router.post("/model-convert/analyze", summary="分析模型文件获取包围盒和中心点")
@@ -4496,7 +5434,9 @@ async def prepare_stream(
 
     if stream_url:
         # 已有流式数据，直接更新数据库
-        model.stream_url = stream_url
+        if model.stream_url != stream_url:
+            model.stream_url = stream_url
+            _reset_stale_camera(model)  # ★ 重新指向不同流式内容 → 清过期镜头
         await db.commit()
         return {"success": True, "stream_url": stream_url, "note": "已有流式数据"}
 
@@ -4573,6 +5513,7 @@ async def prepare_stream(
     # 更新数据库
     model.stream_url = stream_url
     model.format = "streaming"
+    _reset_stale_camera(model)  # ★ 重生成单级流式内容 → 清过期镜头
     # ★ 方案A：流式转换完成后用 meta.json + .webp 真实包大小覆盖 file_size，
     # 源文件大小存入 metadata_json.source_file_size，避免前端显示虚高的源格式大小。
     try:
@@ -4601,7 +5542,7 @@ async def auto_convert_full(
     一键全自动转换：输入任意源文件路径或 model_id
     自动完成所有流程：
     1. 非GSplat格式(.glb/.obj) → 跳过
-    2. 直接生成 meta.json + .webp 纹理（流式LOD，-i 1 单次迭代）
+    2. ≥30MB 强制生成分级 LOD（lod-meta.json 多档流式）；<30MB 生成单级 meta.json + .webp 纹理
     3. GPU 模式优先，失败自动降级 CPU（消除 GPU 超时 bug）
     4. 更新数据库 stream_url 指向 meta.json
     5. 清理临时中间文件
@@ -4652,6 +5593,56 @@ async def auto_convert_full(
     tool = shutil.which("splat-transform.cmd") or shutil.which("splat-transform")
     if not tool:
         raise HTTPException(status_code=500, detail="splat-transform 未安装")
+
+    # ★ 用户决策(2026-10-17)：≥30MB 强制走分级 LOD，<30MB 维持单级流式
+    #   （与 schedule_auto_convert / _auto_convert 的 30MB 门槛保持一致，所有入口统一）
+    _file_mb_acf = input_path.stat().st_size / (1024 * 1024)
+    if _file_mb_acf >= 30:
+        cfg = await _load_lod_convert_config()
+        _write_status("convert", "running", 20, f"源 {_file_mb_acf:.1f}MB ≥30MB，强制建造分级 LOD ...")
+        # ★ 2026-10-18：先落 DB 记录（带 file_name），避免争用时由跨进程锁的 upsert
+        #   创建「未知文件」垃圾行（审查 P1-5）
+        await _upsert_db_record(
+            "convert", "queued", 0, f"源 {_file_mb_acf:.1f}MB ≥30MB，强制建造分级 LOD ...",
+            file_name=input_path.name, target_format="lod-sog",
+        )
+        try:
+            lod_meta = await _build_lod_official(
+                "convert", input_path, model_dir, cfg, int(cfg.get("timeout_sec") or 1800)
+            )
+        except Exception as e:
+            _write_status("convert", "failed", 0, f"分级 LOD 生成失败: {str(e)[:2000]}")
+            return {"success": False, "error": f"分级 LOD 生成失败: {str(e)[:2000]}"}
+        if not (lod_meta and lod_meta.exists()):
+            _write_status("convert", "failed", 0, "分级 LOD 生成失败：lod-meta.json 未生成")
+            return {"success": False, "error": "分级 LOD 生成失败：lod-meta.json 未生成"}
+        _write_status("convert", "running", 60, "正在更新数据库...")
+        webp_files = list(model_dir.rglob("*.webp"))
+        pkg_bytes = lod_meta.stat().st_size + sum(f.stat().st_size for f in webp_files)
+        stream_url = None
+        if lod_meta.is_relative_to(MODELS_DIR):
+            stream_url = f"/static-models/{str(lod_meta.relative_to(MODELS_DIR)).replace('\\', '/')}"
+        elif lod_meta.is_relative_to(PROJECT_ROOT / 'models'):
+            stream_url = f"/static-models/{str(lod_meta.relative_to(PROJECT_ROOT / 'models')).replace('\\', '/')}"
+        if model:
+            model.stream_url = stream_url or model.stream_url
+            model.format = "lod-sog"
+            src_meta = model.metadata_json or {}
+            if not src_meta.get("source_file_size"):
+                src_meta["source_file_size"] = model.file_size
+            src_meta["streaming_package_size"] = pkg_bytes
+            src_meta["stream_format"] = "lod-sog"
+            model.metadata_json = src_meta
+            model.file_size = pkg_bytes
+            await db.commit()
+        return {
+            "success": True,
+            "message": "全自动转换完成(分级LOD)",
+            "stream_url": stream_url,
+            "format": "lod-sog",
+            "has_meta_json": True,
+            "splat_transform": "v2.4.0",
+        }
 
     # 直接使用源文件生成 meta.json + .webp（跳过冗余的 PLY 中间步骤）
     # ★ GPU→CPU 降级循环：消除 GPU 超时 bug
@@ -4723,6 +5714,7 @@ async def auto_convert_full(
     if model:
         if stream_url:
             model.stream_url = stream_url
+            _reset_stale_camera(model)  # ★ 重生成单级流式内容 → 清过期镜头
         if has_meta:
             model.format = "streaming"
             # ★ 方案A：流式转换完成后用 meta.json + .webp 真实包大小覆盖 file_size，

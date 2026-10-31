@@ -121,7 +121,7 @@ Page(pageI18n.decorate({
       appData.globalData.userInfo = userInfo;
       this.loadUserState();
     }).catch(err => {
-      wx.showToast({ title: '登录失败', icon: 'none' });
+      wx.showToast({ title: i18n.t('user.loginFailed'), icon: 'none' });
     });
   },
 
@@ -140,7 +140,7 @@ Page(pageI18n.decorate({
           appData.globalData.isLoggedIn = false;
           appData.globalData.userInfo = {};
           _this.loadUserState();
-          wx.showToast({ title: '已退出', icon: 'success' });
+          wx.showToast({ title: i18n.t('user.loggedOut'), icon: 'success' });
         }
       }
     });
@@ -155,18 +155,18 @@ Page(pageI18n.decorate({
   },
 
   goQuota() {
-    wx.showToast({ title: '功能开发中', icon: 'none' });
+    wx.showToast({ title: i18n.t('user.comingSoon'), icon: 'none' });
   },
 
   onShare() {
     wx.shareAppMessage({
-      title: 'Web3D - 让每个创意都拥有3D灵魂',
+      title: i18n.t('appName') + ' - ' + i18n.t('appSlogan'),
       path: '/pages/index/index'
     });
   },
 
   onFeedback() {
-    wx.showToast({ title: '功能开发中', icon: 'none' });
+    wx.showToast({ title: i18n.t('user.comingSoon'), icon: 'none' });
   },
 
   onAbout() {

@@ -10,6 +10,8 @@ import type { NavEngineConfig } from '../../types/template';
 import { resolveViewer } from '../../core/template/resolveViewer';
 import { usePageContext } from '../../core/template/PageContext';
 import { getT } from '../../i18n';
+// ★ 2026-10-18：camera_params 宽容解析单一真源（DB 存量有无引号键脏数据）
+import { parseCameraParamsLoose } from '@/utils/cameraParams';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -131,15 +133,12 @@ const DEFAULT_FOV = 55;
  */
 export function isCameraParamsUsable(raw?: string | null): boolean {
   if (!raw) return false;
-  try {
-    const o: any = JSON.parse(raw);
-    if (!o || typeof o !== 'object') return false;
-    const hasPos = Array.isArray(o.position) || Array.isArray(o.p);
-    const hasDir = Array.isArray(o.angles) || Array.isArray(o.a) || Array.isArray(o.target);
-    return hasPos && hasDir;
-  } catch {
-    return false;
-  }
+  // ★ 2026-10-18：宽容解析（DB 存在无引号键脏数据，严格 parse 抛错会被误判为「无相机」）
+  const o: any = parseCameraParamsLoose(raw);
+  if (!o || typeof o !== 'object') return false;
+  const hasPos = Array.isArray(o.position) || Array.isArray(o.p);
+  const hasDir = Array.isArray(o.angles) || Array.isArray(o.a) || Array.isArray(o.target);
+  return hasPos && hasDir;
 }
 // ★★ meta 探测缓存（2026-10-16 请求风暴收口，对齐 lodPrefetch.ts 的模块级去重标准）：
 //   此前 computeFrameCamera 每次组件挂载都裸 fetch —— 同一模型在首页卡片 / Showcase 双入口
@@ -184,15 +183,18 @@ async function fetchFrameCameraFrom(abs: string): Promise<FrameCamera | null> {
     let isLogDomain = false;
     if (json?.means?.mins && json?.means?.maxs) {
       min = json.means.mins; max = json.means.maxs;
-      // ★★ 2026-10-13「海报揭开后萎缩一团/碎屑」收口（官方 CLI 源码实锤 cli.mjs:36175）：
-      //   SOG meta.json 的 means.mins/maxs 存的是 **log 域** v=sign(x)·ln(|x|+1)
-      //   （官方 writer 编码 logTransform，引擎解码 invLog=sign(v)(exp|v|−1)）。
-      //   之前直接拿 log 域值当世界 bbox ⇒ 算出的相机距离小 ~50 倍 ⇒ 相机落在
-      //   ±245 米的真实点云**内部** ⇒ 用户看到的就是「内部碎片」= 萎缩一团/碎屑盘。
-      //   ⇒ 先 exp 展开成世界坐标再算 bbox。
-      isLogDomain = true;
+      // ★★ 2026-10-13「海报揭开后萎缩一团/碎屑」收口 + 2026-10-18 误判修正：
+      //   **仅当是真正的 SOG bundle（means.files 存在，量化分片清单）才做 log 域展开**——
+      //   引擎 GSplatSogData（vendor-engine.js:35980 calcAabb）只对 SOG 做
+      //   v=sign(x)·ln(|x|+1) 编码、invLog=sign(v)(exp|v|−1) 解码，且 loadSogs.ts:1331
+      //   要求 SOG meta 必须有 means.files 才认作 SOG。
+      //   部分流式/非 SOG 的 meta 的 means.mins/maxs **本就是世界坐标**（如诚品 ±4.7），
+      //   若一律按 log 域展开会被错误膨胀到 ±124m ⇒ fbDist≈268 ⇒ 把合法近景机位
+      //   误判为「深入模型内部」而拒收。故：有 means.files ⇒ 真 SOG ⇒ 展开；否则
+      //   按世界坐标裸算 bbox（与引擎实际渲染口径一致）。
+      isLogDomain = Array.isArray((json.means as any)?.files);
     } else if (json?.tree?.bound?.min && json?.tree?.bound?.max) {
-      min = json.tree.bound.min; max = json.tree.bound.max;
+      min = json.tree.bound.min; max = json.tree.bound.max;   // LOD lod-meta.json：世界坐标，不展开
     }
     if (!min || !max) return null;
     if (isLogDomain) {
@@ -257,7 +259,6 @@ export function buildViewerSrc(
   autoRotate?: boolean,
   autoRotateSpeed?: number,
   renderConfig?: RenderConfig,
-  fallbackCamera?: FrameCamera | null,
   viewerBase: string = getViewerBase()
 ): string {
   const url = new URL(viewerBase, window.location.origin);
@@ -287,13 +288,12 @@ export function buildViewerSrc(
   if (thumbnailUrl) {
     url.searchParams.set('poster', thumbnailUrl);
   }
-  // 优先用用户已保存镜头(cameraParams)，否则用 bbox 固化兜底相机(fallbackCamera)
-  // ★★ 2026-10-01：cameraParams 必须过**有效性**判定，不能只看字符串真值——
-  //   否则脏/短键数据会占位却传不出可用相机，同时把兜底相机也挡掉（→ 萎缩一团）。
-  const cam = (isCameraParamsUsable(cameraParams) ? cameraParams : undefined)
-    || (fallbackCamera ? JSON.stringify(fallbackCamera) : undefined);
-  if (cam) {
-    url.searchParams.set('camera', cam);
+  // ★★ 2026-10-17 修复「萎缩成一团」：仅当用户已保存且**可用**的镜头才传 ?camera=。
+  //   不再传 bbox 兜底相机（其按 means.min/max 算，被飞点撑爆→相机推到 268 远→模型缩成小簇）。
+  //   不传 camera 时引擎用 sceneBound 紧凑盒（m10-renderer 离群抑制 124→16.5）自动取景，
+  //   实测艺术展 d=24.86、模型填满画面（正确）。用户保存镜头仍最高优先保留。
+  if (cameraParams && isCameraParamsUsable(cameraParams)) {
+    url.searchParams.set('camera', cameraParams);
   }
   // ★ 叠加"编辑渲染"配置（单模型覆盖）：仅当管理员显式设置时才覆盖，避免影响 Showcase 已保存镜头
   if (renderConfig?.camera?.fov != null) {
@@ -388,22 +388,6 @@ export function StreamModelCard({
   }, [model.streamUrl, model.modelUrl]);
 
   const shouldMount = autoPlay && !!streamUrl;
-
-  // ★ 方案 A：流式模型无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底，
-  //   避免引擎按增量 bbox 自动 fit 触发 figure-8 飘移 -> 末帧跳到萎缩一团。
-  // ★★ 2026-10-01 与 ShowcasePage 同型缺陷（全面排查）：旧条件用**字符串真值** model.cameraParams
-  //   ⇒ 短键/脏数据也算"有相机" ⇒ 永不预取 bbox 兜底 ⇒ 引擎 auto-fit → 末帧「萎缩一团」。
-  //   改为按**有效性**判定（同一真源 isCameraParamsUsable）。
-  const camParamsValid = useMemo(() => isCameraParamsUsable(model.cameraParams), [model.cameraParams]);
-  const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
-  useEffect(() => {
-    if (!streamUrl || camParamsValid) { setFallbackCamera(null); return; }
-    let alive = true;
-    computeFrameCamera(streamUrl).then(c => { if (alive) setFallbackCamera(c); }).catch(() => {});
-    return () => { alive = false; };
-  }, [streamUrl, camParamsValid]);
-  // ★ 兜底相机迟到时，iframe 的 src 必须**重建**一次（否则挂了 iframe 才算出 bbox ⇒ 相机永远进不去）。
-  //   纳入下面的 src 依赖：用 state 触发一次重渲染即可（fallbackCamera 已是 state）。
 
   const posterUrl = model.thumbnailUrl || '/images/placeholder-3d.png';
   const categoryIcon = model.categoryIcon || '📦';
@@ -603,7 +587,7 @@ export function StreamModelCard({
         <iframe
           ref={iframeRef}
           className="stream-model-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig, fallbackCamera, viewerBase)}
+          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig, viewerBase)}
           title={model.name}
           allow="autoplay; fullscreen"
           referrerPolicy="no-referrer"

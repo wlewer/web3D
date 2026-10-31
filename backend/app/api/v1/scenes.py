@@ -27,8 +27,8 @@ import uuid
 import asyncio
 from typing import Any, Dict, Optional
 
-from fastapi import (APIRouter, Depends, File, HTTPException, Query, Request,
-                     Response, UploadFile, WebSocket, WebSocketDisconnect, status)
+from fastapi import (APIRouter, BackgroundTasks, Depends, File, HTTPException, Query,
+                     Request, Response, UploadFile, WebSocket, WebSocketDisconnect, status)
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from loguru import logger
@@ -49,7 +49,8 @@ from app.schemas.scene import (
 )
 from app.services import scene_service as svc
 from app.services.media_faststart import ensure_web_codec
-from app.services.rate_limit import PANEL_RATE_LIMITER
+from app.services.rate_limit import AUDIO_WARM_LIMITER, PANEL_RATE_LIMITER
+from app.services.audio_guide import collect_speech_texts, warm_texts
 
 router = APIRouter(prefix="/scenes", tags=["展厅场景"])
 
@@ -499,3 +500,38 @@ async def get_live_manifest(
 ):
     result = await svc.get_live_manifest(db, current_user, scene_id)
     return {"success": True, **result}
+
+
+@router.post(
+    "/{scene_id}/audio-guide/warm",
+    summary="语音导览音频预热（编辑器打开发布弹窗时调用）",
+)
+async def warm_audio_guide(
+    scene_id: str,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    后台异步合成语音导览音频（edge-tts），**立即返回，绝不阻塞发布弹窗**。
+
+    ★ 语义（设计 §4.1 两段式）：
+      1. 编辑器打开发布弹窗时调用本端点 → 后台预热合成；
+      2. 用户确认发布时 `publish` 只做**缓存命中检查**，命中即出 `audioUrl`。
+
+    未命中 ⇒ 该条**不出键**（前台自动降级为「无按钮」），**发布绝不 await 合成、绝不失败**。
+    预热只是「尽量提前备好」：失败、超时、未调用本端点，都不影响发布成功。
+    """
+    # ★ 出网节流（每用户 30 次/分钟）：本端点每次未命中都要调 TTS，必须自我保护。
+    #   超限 429 会被前端 warmAudioGuide 静默吞掉 ⇒ **发布流程完全不受影响**。
+    if not AUDIO_WARM_LIMITER.hit(f"aw:{getattr(current_user, 'id', 'anon')}"):
+        raise HTTPException(status_code=429, detail="语音预热过于频繁，请稍后再试（不影响发布）")
+    result = await svc.get_live_manifest(db, current_user, scene_id)
+    texts = collect_speech_texts(result.get("data") or {})
+    if texts:
+        background_tasks.add_task(warm_texts, texts)
+    return {
+        "success": True,
+        "warming": len(texts),
+        "message": "语音导览预热已提交（异步执行，不阻塞发布）",
+    }

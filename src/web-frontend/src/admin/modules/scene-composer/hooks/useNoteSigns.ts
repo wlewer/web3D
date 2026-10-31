@@ -11,7 +11,7 @@
  *
  * @date 2026-09-21
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -179,6 +179,19 @@ export function useNoteSigns({
   }, [instances, ready, enabled, sceneEpoch]);
 
   // 遮挡盒：商品包围盒（高斯族包围盒退化时自动跳过 → 该件不参与遮挡淡化）
+  // ★ 2026-10-29 通道拆分：本 hook 现在吃**原始 doc.instances**（见 SceneCanvas 调用处注释：
+  //   stableInstances 的 key 不含 notes，改锚点/撤销后 syncNoteSigns 不跑 ⇒ 徽章停在拖后位置，
+  //   实测 doc 已回滚而画面没回，取证 tests/_note_undo_probe.mjs）。
+  //   但遮挡盒只随「挂载集合 + 摆放变换」变，与标注内容/锚点无关 ⇒ 不能再依赖 instances 引用，
+  //   否则每次改标注文案都把全部商品 Box3.setFromObject 重算一遍（重模型很贵，同 _dimCache 教训）。
+  const instancesRef = useRef(instances);
+  instancesRef.current = instances;
+  const geometryKey = useMemo(
+    () => instances
+      .map((it) => `${it.instanceId}|${it.transform.position.join(',')}|${it.transform.rotation.join(',')}|${it.transform.scale}`)
+      .join(';'),
+    [instances],
+  );
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !ready || !enabled) {
@@ -186,7 +199,7 @@ export function useNoteSigns({
       return;
     }
     const boxes: { box: THREE.Box3; id: string }[] = [];
-    for (const inst of instances) {
+    for (const inst of instancesRef.current) {
       if (!getMatrixRef.current?.(inst.instanceId)) continue;   // 未挂载：跳过
       const obj = getObject3D?.(inst.instanceId);
       if (!obj) continue;
@@ -200,7 +213,8 @@ export function useNoteSigns({
       } catch { /* 忽略该实例 */ }
     }
     renderer.setOccluders(boxes);
-  }, [instances, ready, enabled, getObject3D, sceneEpoch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geometryKey, ready, enabled, getObject3D, sceneEpoch]);
 
   // 每帧：yaw-billboard + 剔除 + 遮挡淡化；并自愈「场景已重建」
   useEffect(() => {

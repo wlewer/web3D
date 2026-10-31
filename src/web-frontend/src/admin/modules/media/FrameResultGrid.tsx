@@ -464,12 +464,12 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                 <div style={{ gridColumn: '1/-1', textAlign: 'center', padding: '40px 0', color: '#999' }}>
                   <FileImageOutlined style={{ fontSize: 32, marginBottom: 8, display: 'block', opacity: 0.3 }} />
                   暂无抽帧结果
-                  {activeVideoId && (
+                  {activeVideoId && sessionTaskMeta?.task_id && (
                     <div style={{ marginTop: 12 }}>
                       <Button size="small" icon={<ReloadOutlined />} onClick={async () => {
-                        const tid = sessionTaskMeta?.task_id;
+                        const tid = sessionTaskMeta.task_id;
                         try {
-                          const res = await fetch(`${window.location.origin}/api/v1/media/frames/${tid}/list`);
+                          const res = await fetch(buildApiUrl(`/api/v1/media/frames/${tid}/list`));
                           if (res.ok) {
                             const data = await res.json();
                             const fl = data.frames || data.files || [];
@@ -496,7 +496,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                               message.info('API 返回空列表，文件可能尚未生成');
                             }
                           } else {
-                            message.error(`加载失败 (HTTP ${res.status})，请确认后端服务已重启到最新版本`);
+                            message.error(`加载失败 (HTTP ${res.status})，请稍后重试或检查抽帧任务状态`);
                           }
                         } catch (e) {
                           message.error('网络请求失败');

@@ -56,6 +56,32 @@ function targetFromOrbit(
 }
 
 /**
+ * 宽容解析 camera_params 字符串（2026-10-18 修「保存了镜头却永不生效」实锤）：
+ * DB 存量 197 条中 196 条是合法 JSON，但存在**无引号键的 JS 对象字面量**脏数据
+ * （诚品生活艺术展实证：`{position:[...],angles:[...],mode:orbit}`——历史上引擎回传
+ * 未加引号的串、前端 parse 失败后原样存库）⇒ 严格 JSON.parse 抛错 ⇒
+ * isCameraParamsUsable/savedCam/parseCameraConfig 全部判 false ⇒ 保存的镜头
+ * **永不还原**（用户实锤「坐标镜头没有准确获取到保存镜头坐标」）。
+ * 策略：先标准 parse；失败则给裸标识符键与裸字符串值补双引号后重试；仍失败返回 null。
+ */
+export function parseCameraParamsLoose(raw?: string | null): any | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    try {
+      const fixed = raw
+        .replace(/([{,]\s*)([A-Za-z_$][A-Za-z0-9_$]*)\s*:/g, '$1"$2":')          // 裸键补引号
+        .replace(/:\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*([,}\]])/g, (m, v, tail) =>   // 裸字符串值补引号
+          (/^(true|false|null)$/.test(v) ? m : `:"${v}"${tail}`));
+      return JSON.parse(fixed);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
  * 解析模型保存的镜头参数。
  * @returns 归一后的 `CameraConfig`；无法识别（空串 / 非法 JSON / 缺关键字段）时返回 `null`，
  *          调用方应回退到引擎自动取景。
@@ -65,7 +91,7 @@ export function parseCameraConfig(raw?: string | null): CameraConfig | null {
 
   let obj: any;
   try {
-    obj = JSON.parse(raw);
+    obj = parseCameraParamsLoose(raw);
   } catch {
     return null;
   }

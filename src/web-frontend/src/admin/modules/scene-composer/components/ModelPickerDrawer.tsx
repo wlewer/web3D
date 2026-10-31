@@ -51,6 +51,13 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState('');
+  /**
+   * ★ 格式筛选（2026-10-28 编辑器闭环实测新增）：
+   *   实测模型库 200+ 条，双列网格一屏只见 6 张，选一个商品要在长列表里盲翻或先想好名字再搜。
+   *   补一排格式筹码（带计数），「我要挑个 GLB 小模型」这类意图一键可达。
+   *   'all' = 不过滤（保持既有行为，默认态与改动前完全一致）。
+   */
+  const [fmt, setFmt] = useState<string>('all');
 
   useEffect(() => {
     if (!open) return;
@@ -94,11 +101,29 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
 
   const kw = keyword.trim().toLowerCase();
   const matchKw = (m: ModelRef) => !kw || m.name.toLowerCase().includes(kw) || m.format.includes(kw);
-  const filtered = useMemo(() => list.filter(matchKw), [list, kw]);   // eslint-disable-line react-hooks/exhaustive-deps
+  /** 格式筹码：按当前候选集实际出现的格式动态生成（带计数），不写死格式清单 */
+  const badges = useMemo(() => {
+    const map = new Map<string, number>();
+    list.forEach((m) => {
+      const b = formatBadgeOf(m);
+      map.set(b, (map.get(b) ?? 0) + 1);
+    });
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  }, [list]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const filtered = useMemo(
+    () => list.filter((m) => matchKw(m) && (fmt === 'all' || formatBadgeOf(m) === fmt)),
+    [list, kw, fmt],
+  );
   const restFiltered = useMemo(
     () => (spaceOnly && kw ? rest.filter(matchKw) : []),
     [rest, kw, spaceOnly],   // eslint-disable-line react-hooks/exhaustive-deps
   );
+
+  /** 每次打开抽屉重置筛选（避免上次挑 GLB 的筛选状态残留，下次打开「怎么只剩几个」） */
+  useEffect(() => {
+    if (open) setFmt('all');
+  }, [open]);
 
   /** 非空间模型强制用作底模：明确告知代价后再放行（软护栏，不是硬禁） */
   const confirmPickNonSpace = (m: ModelRef) => {
@@ -161,6 +186,28 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
         onChange={(e) => setKeyword(e.target.value)}
         style={{ marginBottom: 12 }}
       />
+      {/* 格式筹码：模型库 200+ 条时「按格式缩小范围」比盲翻有效得多 */}
+      {badges.length > 1 && (
+        <div className="sc-picker__chips">
+          <button
+            type="button"
+            className={`sc-picker__chip${fmt === 'all' ? ' is-on' : ''}`}
+            onClick={() => setFmt('all')}
+          >
+            全部 <span className="sc-picker__chipn">{list.length}</span>
+          </button>
+          {badges.map(([b, n]) => (
+            <button
+              key={b}
+              type="button"
+              className={`sc-picker__chip${fmt === b ? ' is-on' : ''}`}
+              onClick={() => setFmt(b)}
+            >
+              {b} <span className="sc-picker__chipn">{n}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {error && <Alert type="info" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Spin spinning={loading}>
         {restFiltered.length > 0 && (

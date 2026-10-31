@@ -11,6 +11,7 @@
 
 import * as THREE from 'three';
 import { SplatMesh } from '@sparkjsdev/spark';
+import { isGaussianObject } from './ModelLoader';
 
 export interface FitConfig {
   margin: number;           // 相机距离倍数（默认2.5）
@@ -62,7 +63,7 @@ export class SmartCenteringEngine {
         size = boundingBox.getSize(new THREE.Vector3());
         center = boundingBox.getCenter(new THREE.Vector3());
         console.log('✅ 使用调用方提供的包围盒:', size.toArray());
-      } else if (object instanceof SplatMesh) {
+      } else if (isGaussianObject(object)) {
         // SplatMesh：动态计算真实包围盒
         console.log('📦 SplatMesh：计算真实包围盒');
         boundingBox = new THREE.Box3().setFromObject(object);
@@ -121,7 +122,7 @@ export class SmartCenteringEngine {
 
     // Step 2: 智能裁剪空白区域（仅GLB模型）
     let trimmedSize: THREE.Vector3;
-    if (object instanceof SplatMesh) {
+    if (isGaussianObject(object)) {
       // SplatMesh：跳过裁剪，直接使用包围盒
       console.log('⏭️ SplatMesh：跳过裁剪');
       trimmedSize = size;
@@ -146,7 +147,7 @@ export class SmartCenteringEngine {
     
     // 计算相机距离（完全对齐V2的关键优化）
     let distance;
-    if (object instanceof SplatMesh) {
+    if (isGaussianObject(object)) {
       // SplatMesh: 使用0.7的系数降低距离，让模型显示更大
       distance = Math.max(2.0, dominantSize * config.margin * 0.7);
       console.log('🎯 SplatMesh目标距离:', distance.toFixed(2));
@@ -198,7 +199,7 @@ export class SmartCenteringEngine {
    * 计算包围盒（区分SplatMesh和普通Object3D）
    */
   static calculateBoundingBox(object: THREE.Object3D | SplatMesh): THREE.Box3 {
-    if (object instanceof SplatMesh) {
+    if (isGaussianObject(object)) {
       return this.calculateSplatBoundingBox(object);
     }
     

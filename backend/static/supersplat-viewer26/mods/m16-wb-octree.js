@@ -101,8 +101,43 @@
         return order;
     }
 
+    // ★★ 2026-10-14「相机优先首波」（抽帧实证：海报刚撤时画面 69% 像素近黑——探针
+    //   tests/probe-reveal-content.mjs 量化：meanLum 24 / 非黑像素 25% / 暗像素 69%）。
+    //   根因：纯空间交错序让 430 片「全场散布」入队 ⇒ 第一个真完成的瓦片常在相机背后或视锥外
+    //   ⇒ m27 的「≥1 片真完成」闩锁满足并揭幕，画面却没内容（=用户看到的"揭完还是黑"）。
+    //   修法：先入队相机正前方最近的 FIRST_WAVE_N 片（闩锁即被"有意义的瓦片"满足），
+    //   其余仍按空间交错序（保留消除扫掠锋面的收益）。
+    var FIRST_WAVE_N = 8;
+    function cameraFirstWave(octree, camNode, bf) {
+        try {
+            if (!camNode || !bf || typeof camNode.getPosition !== 'function') return null;
+            var p = camNode.getPosition();
+            var f = camNode.forward;
+            if (!f) return null;
+            var fx = f.x, fy = f.y, fz = f.z;
+            var fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
+            fx /= fl; fy /= fl; fz /= fl;
+            var nodes = octree.nodes, n = nodes.length, scored = [];
+            for (var i = 0; i < n; i++) {
+                var fi = coarsestFileIndex(octree, nodes[i]);
+                if (fi === -1) continue;
+                var bb = i * 6;
+                var vx = (bf[bb] + bf[bb + 3]) * 0.5 - p.x;
+                var vy = (bf[bb + 1] + bf[bb + 4]) * 0.5 - p.y;
+                var vz = (bf[bb + 2] + bf[bb + 5]) * 0.5 - p.z;
+                var d = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+                var ang = (vx * fx + vy * fy + vz * fz) / d;     // 1=正前方
+                scored.push({ i: i, s: d * (1.0 - 0.55 * ang) }); // 近且正前 ⇒ 分低
+            }
+            scored.sort(function (a, b2) { return a.s - b2.s; });
+            var out = [];
+            for (var k = 0; k < Math.min(FIRST_WAVE_N, scored.length); k++) out.push(scored[k].i);
+            return out;
+        } catch (e) { return null; }
+    }
+
     // 首帧自动预取全树最粗 LOD（复刻引擎自身两步；只跑一次）
-    function prefetchCoarsest(inst) {
+    function prefetchCoarsest(inst, camNode) {
         if (inst.__wbPrefetched) return;
         inst.__wbPrefetched = true;
         var octree = inst.octree;
@@ -127,9 +162,18 @@
         // ★ 按空间交错序入队（修扫掠锋面）：原数组序=DFS 邻接 ⇒ 并发下载成块浮现；
         //   交错序让并发请求分散全场 ⇒ 画面同步变密。详见 buildSpatialInterleaveOrder。
         var order = buildSpatialInterleaveOrder(octree) || nodes.map(function (_, i) { return i; });
+
+        // ★★ 相机优先首波插到队首（揭幕瞬间画面无内容的根治，见 cameraFirstWave 注释）
+        var wave = cameraFirstWave(octree, camNode, octree.nodeBoundsMinMax) || [];
+        var seen = {}, full = [];
+        if (wave.length) {
+            for (var w = 0; w < wave.length; w++) { seen[wave[w]] = 1; full.push(wave[w]); }
+        }
+        for (var oi = 0; oi < order.length; oi++) { if (!seen[order[oi]]) full.push(order[oi]); }
+
         var queued = 0;
-        for (var oi = 0; oi < order.length; oi++) {
-            var i = order[oi];
+        for (var q = 0; q < full.length; q++) {
+            var i = full[q];
             var fi = coarsestFileIndex(octree, nodes[i]);
             if (fi === -1) continue;
             try {
@@ -142,8 +186,9 @@
         }
         STATE.prefetched = queued;
         STATE.totalNodes = nodes.length;
-        console.log(TAG + ' ✅ 首帧自动预取最粗 LOD（空间交错序）：' + queued + '/' + nodes.length
-            + ' 节点（全场散布入队消除扫掠锋面）');
+        STATE.firstWave = wave.length;
+        console.log(TAG + ' ✅ 首帧自动预取最粗 LOD（相机优先 ' + wave.length + ' 片 + 空间交错序）：'
+            + queued + '/' + nodes.length + ' 节点（首波=相机正前方最近 ⇒ 揭幕即有内容）');
     }
 
     // ★★ 2026-10-13 octree 路由识别基建：把 GSplatWorld 挂到 renderer 实例上。
@@ -182,7 +227,7 @@
             //   m17-wb-loop 据此停用「四层未完成强制出帧」——octree 无四层时间轴，
             //   done 永不为真，不旗标会永久强制渲染空烧 GPU。
             try { window.__wbOctreeRouteActive = true; } catch (e) { /* 忽略 */ }
-            try { prefetchCoarsest(this); } catch (e) {
+            try { prefetchCoarsest(this, arguments[0]); } catch (e) {   // ★ 传入相机节点（首波优先用）
                 console.warn(TAG + ' ⚠️ 自动预取异常（降级）: ' + (e && e.message));
             }
             return origUpdateLod.apply(this, arguments);

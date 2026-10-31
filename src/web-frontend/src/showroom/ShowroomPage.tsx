@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Spin, message } from 'antd';
 import * as THREE from 'three';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
-import { useSceneInstances } from '@/admin/modules/scene-composer/hooks/useSceneInstances';
+import { useSceneInstances, useViewerHostReady } from '@/admin/modules/scene-composer/hooks/useSceneInstances';
 // ★ 实例动效（2026-09-24 P1 自转）：与编辑器画布共用同一驱动，保证「编辑所见 = 发布所得」
 import { useInstanceMotion } from '@/admin/modules/scene-composer/hooks/useInstanceMotion';
 import { useHotspotProjection } from '@/admin/modules/scene-composer/hooks/useHotspotProjection';
@@ -228,6 +228,52 @@ function flyToProduct(
   });
 }
 
+/**
+ * ★ 2026-10-25 SuperSplat 同款「点击标注 → 镜头飞到对准该标注的可视范围」（平滑动画版）。
+ *   终点即时计算：目标 = 标注锚点；相机 = 锚点 + 当前视线方向 × (当前距离 × 0.5)（≥1.2m）——
+ *   保持观察方位不变、只推近一半，观众不迷失方向。rAF tween（easeOutCubic，250~800ms 按距离自适应）；
+ *   滚轮/按下即接管终止（与编辑器 animateCameraTo 同款让位语义）。
+ */
+function flyToNoteAnchor(
+  viewer: Base3DViewerRef | null,
+  cam: THREE.Camera | null,
+  anchor: [number, number, number],
+  canvasEl: HTMLElement | null,
+) {
+  const oc = viewer?.getOrbitControls?.();
+  if (!viewer || !cam || !oc) return;
+  const startPos = cam.position.clone();
+  const startTarget = oc.target.clone();
+  const endTarget = new THREE.Vector3(...anchor);
+  const dir = startPos.clone().sub(endTarget);
+  const dist = Math.max(dir.length(), 1e-3);
+  const endPos = endTarget.clone().add(dir.normalize().multiplyScalar(Math.max(1.2, dist * 0.5)));
+  const travel = Math.max(startTarget.distanceTo(endTarget), startPos.distanceTo(endPos));
+  if (travel < 1e-3) return;
+
+  let cancelled = false;
+  const seize = () => { cancelled = true; };
+  canvasEl?.addEventListener('wheel', seize, { capture: true, once: true });
+  canvasEl?.addEventListener('pointerdown', seize, { capture: true, once: true });
+  const detach = () => {
+    canvasEl?.removeEventListener('wheel', seize, { capture: true });
+    canvasEl?.removeEventListener('pointerdown', seize, { capture: true });
+  };
+  const t0 = performance.now();
+  const dur = Math.min(800, Math.max(250, travel * 1.2));
+  const step = () => {
+    if (cancelled) { detach(); return; }
+    const k = Math.min(1, (performance.now() - t0) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    oc.target.lerpVectors(startTarget, endTarget, e);
+    cam.position.lerpVectors(startPos, endPos, e);
+    oc.update();
+    if (k < 1) requestAnimationFrame(step);
+    else detach();
+  };
+  requestAnimationFrame(step);
+}
+
 export function ShowroomPage() {
   const sceneId = sceneIdFromUrl();
 
@@ -273,6 +319,10 @@ export function ShowroomPage() {
   const exportRef = useRef<{ token: number; stop: (() => void) | null }>({ token: 0, stop: null });
 
   const viewerRef = useRef<Base3DViewerRef>(null);
+  // ★ 2026-10-25 DEV 诊断位（与编辑器 SceneCanvas 同款约定）：全局探针 --sc-diag 取证用，生产不挂
+  if (import.meta.env.DEV) (window as any).__viewer = viewerRef;
+  /** ★ R3'（2026-10-17）：挂载点就绪即可挂载商品，不再等底模 onLoadComplete（同编辑器，解串行） */
+  const hostReady = useViewerHostReady(viewerRef);
   const camRef = useRef<THREE.Camera | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
@@ -414,7 +464,7 @@ export function ShowroomPage() {
   // getObject3D：标注展签的**遮挡盒**来源（商品挡在展签前 → 展签降到 25% 透明提示；高斯族退化则跳过）
   const { getMatrix, getObject3D } = useSceneInstances({
     viewerRef,
-    ready,
+    hostReady,
     instances,
     onError: (instanceId, msg) => setFailedModels((m) => ({ ...m, [instanceId]: msg })),
   });
@@ -1066,6 +1116,74 @@ export function ShowroomPage() {
   /** 3D 展签展开键（key 口径 = `${productKey}:${noteId}`，与 noteSignRenderer 同源） */
   const expandedNoteKey = selected && activeNoteId ? `${selected.productKey}:${activeNoteId}` : null;
 
+  // ── ★ 2026-10-25 SuperSplat 同款标注交互（③）：导航胶囊 + 点击徽标飞镜 + 走近自动弹卡 ──
+  const noteEntries = (products ?? []).flatMap((p) =>
+    (p.notes ?? []).map((n) => ({
+      key: `${p.productKey}:${n.id}`,
+      productKey: p.productKey,
+      noteId: n.id,
+      title: n.title,
+      alias: p.alias,
+      anchor: n.worldAnchor,
+    })),
+  );
+  const noteKeySig = noteEntries.map((e) => e.key).join('|');
+  /** 当前展开的标注序号（导航胶囊用；-1 = 未展开） */
+  const noteIdx = noteEntries.findIndex((e) => e.key === expandedNoteKey);
+  // 循环体内读「最新值」用 ref 镜像（effect 不随展开/选中重建 rAF）
+  const noteEntriesRef = useRef(noteEntries);
+  noteEntriesRef.current = noteEntries;
+  const expandedNoteRef = useRef(expandedNoteKey);
+  expandedNoteRef.current = expandedNoteKey;
+  const selectedKeyRef = useRef(selectedKey);
+  selectedKeyRef.current = selectedKey;
+
+  /** 导航胶囊 / 徽标点击共用的「飞到第 i 条标注」：选中商品 + 展开卡片 + 平滑飞镜对准 */
+  const gotoNote = useCallback((i: number) => {
+    const e = noteEntriesRef.current[i];
+    if (!e) return;
+    if (e.productKey !== selectedKeyRef.current) select(e.productKey, false);
+    setActiveNoteId(e.noteId);
+    // ★ 巡航中切换标注 = 用户要停下来看：先停巡航再飞——否则飞镜 tween 与巡航每帧写相机
+    //   互相打架（画面抖动/飞不到位）。与编辑器 smoothGotoCameraPose「要离开先退出」同语义。
+    if (cruisePhase !== 'idle') stopCruise();
+    flyToNoteAnchor(
+      viewerRef.current,
+      camRef.current,
+      e.anchor,
+      stageRef.current?.querySelector('canvas') ?? null,
+    );
+  }, [select, viewerRef, camRef, stageRef, cruisePhase, stopCruise]);
+
+  // 走近自动弹卡：相机进入锚点 4m 内 → 自动展开（每条 60s 冷却；已有展开时不抢；纯弹卡不动相机）
+  useEffect(() => {
+    if (noteKeySig === '') return;
+    let raf = 0;
+    let last = 0;
+    const cooldown = new Map<string, number>();
+    const loop = (t: number) => {
+      raf = requestAnimationFrame(loop);
+      if (t - last < 500) return; // 500ms 节流
+      last = t;
+      const cam = viewerRef.current?.getCamera();
+      if (!cam) return;
+      if (expandedNoteRef.current) return;            // 已有展开卡：用户手动优先，不抢
+      for (const e of noteEntriesRef.current) {
+        if (t - (cooldown.get(e.key) ?? 0) < 60000) continue; // 每条 60s 冷却
+        const d = cam.position.distanceTo(new THREE.Vector3(...e.anchor));
+        if (d < 4) {
+          cooldown.set(e.key, t);
+          if (e.productKey !== selectedKeyRef.current) select(e.productKey, false);
+          setActiveNoteId(e.noteId);
+          break;
+        }
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [noteKeySig, select, viewerRef]);
+
+
   /** ★ 场景是否有「会出声的视频屏」（audioMode != muted）——决定右下角是否出现音量按键（2026-09-23） */
   const hasVideoAudio = useMemo(
     () => (manifest?.panels ?? []).some((p) => p.component === 'video' && (p.audioMode ?? 'near') !== 'muted'),
@@ -1468,9 +1586,47 @@ export function ShowroomPage() {
                 onPick={(hit) => {
                   if (hit.productKey && hit.productKey !== selectedKey) select(hit.productKey, false);
                   const noteId = hit.id.slice(hit.id.indexOf(':') + 1);
+                  const willExpand = activeNoteId !== noteId;
                   setActiveNoteId((cur) => (cur === noteId ? null : noteId));
+                  // ★ 2026-10-25 SuperSplat 同款（反转 2026-09-21 旧决策）：点徽章 → 镜头飞到对准该标注
+                  //   （飞向=靠近而非推离；点已展开卡片收起时不飞，免得把人推走）。
+                  //   ★ 巡航中点击 = 先停巡航再飞（否则飞镜 tween 与巡航每帧写相机互相打架）。
+                  if (willExpand && hit.target === 'badge') {
+                    const p = products.find((pp) => pp.productKey === (hit.productKey ?? ''));
+                    const n = p?.notes?.find((nn) => nn.id === noteId);
+                    if (n) {
+                      if (cruisePhase !== 'idle') stopCruise();
+                      flyToNoteAnchor(viewerRef.current, camRef.current, n.worldAnchor, stageRef.current?.querySelector('canvas') ?? null);
+                    }
+                  }
                 }}
               />
+
+              {/* ★ 2026-10-25 标注导航胶囊（SuperSplat 同款）：‹ ② 名称 › 上/下一条循环切换（点击飞镜+弹卡） */}
+              {noteEntries.length > 0 && (
+                <div className="sr-notepill">
+                  <button
+                    type="button"
+                    className="sr-notepill__nav"
+                    onClick={() => gotoNote(((noteIdx >= 0 ? noteIdx : 0) - 1 + noteEntries.length) % noteEntries.length)}
+                    aria-label="上一个标注"
+                  >
+                    ‹
+                  </button>
+                  <span className="sr-notepill__title">
+                    <b>{String((noteIdx >= 0 ? noteIdx : 0) + 1).padStart(2, '0')}</b>
+                    {noteEntries[noteIdx >= 0 ? noteIdx : 0]?.title || noteEntries[noteIdx >= 0 ? noteIdx : 0]?.alias || '标注'}
+                  </span>
+                  <button
+                    type="button"
+                    className="sr-notepill__nav"
+                    onClick={() => gotoNote((noteIdx + 1) % noteEntries.length)}
+                    aria-label="下一个标注"
+                  >
+                    ›
+                  </button>
+                </div>
+              )}
 
               {/* 底部标题浮层 */}
               {selected && (
@@ -1640,11 +1796,13 @@ export function ShowroomPage() {
           {rightOpen ? '›' : '‹'}
         </button>
 
-        {/* 右栏：商品详情（可收缩） */}
+        {/* 右栏：商品详情（可收缩）
+            ★ audioGuideEnabled：语音导览总开关，后端**缺省不下发 = 开启**（仅显式关闭才下发 false） */}
         <ProductPanel
           product={selected}
           seqLabel={selected ? String(selected.seq).padStart(2, '0') : undefined}
-          room={room ? { name: manifest.name, description: room.description } : null}
+          room={room ? { name: manifest.name, description: room.description, audioUrl: room.audioUrl } : null}
+          audioGuideEnabled={manifest.audioGuide?.enabled !== false}
           collapsed={!rightOpen}
           onLocateNote={locateNote}
           // ★ 标注展开态上提（2026-09-21）：右栏胶囊 ⇄ 中栏 3D 展签联动

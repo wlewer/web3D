@@ -22,6 +22,9 @@ import { panelNormalOfYaw, panelWorldAnchor, type SceneInstance, type ScenePanel
 /** 编辑器缺省面板宽度（米）：size.w 非法时的兜底（≈24 寸屏，与原型 0.66m 同档） */
 const DEFAULT_PANEL_W_M = 0.66;
 
+/** 「视频屏正在出画」的持续渲染事件键（与实例自转键 useInstanceMotion 同一机制，互不覆盖） */
+const VIDEO_CONTINUOUS_KEY = 'panel-video';
+
 /**
  * size.w 合法性判定：接受 [0.05, 1000] 米。
  * 下限防历史/脏数据把像素值（如 320）当米用；上限 1000m（2026-09-22 用户定稿
@@ -178,10 +181,18 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
     let raf = 0;
     const loop = () => {
       raf = requestAnimationFrame(loop);
-      const cam = viewerRef.current?.getCamera();
+      const viewer = viewerRef.current;
+      const cam = viewer?.getCamera();
       if (cam) rendererRef.current?.update(cam);
-      const sceneNow = viewerRef.current?.getScene();
+      // ★ 2026-10-29 按需渲染门修正：视频屏只有「本帧真在出画」时才要每帧重绘整场景。
+      //   旧口径是宿主写死 hasAnimatedContent =「文档里存在 video 面板」⇒ 哪怕镜头在房间另一头、
+      //   那块屏早被 12m 播放门限暂停，800 万高斯仍然 60fps 全量重绘（白烧）。
+      //   现在交给 setContinuousRender 事件键：随 update() 内的播放判定开合（幂等，开启即唤醒主循环）。
       const renderer = rendererRef.current;
+      if (renderer && viewer?.setContinuousRender) {
+        viewer.setContinuousRender(VIDEO_CONTINUOUS_KEY, renderer.needsVideoPaint());
+      }
+      const sceneNow = viewerRef.current?.getScene();
       if (renderer && sceneNow && sceneNow !== renderer.mountedScene) {
         renderer.dispose();
         rendererRef.current = null;
@@ -190,7 +201,11 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
       }
     };
     raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      // 卸载/换底模必须把键还回去，否则主循环被一个已经不存在的视频屏永久按住（永不 idle）
+      viewerRef.current?.setContinuousRender?.(VIDEO_CONTINUOUS_KEY, false);
+    };
   }, [ready, viewerRef]);
 
   // ★ 视频屏 hover 进度条 + 拖拽 seek（2026-10-01 抽离到 useVideoScrub，编辑器/展厅共用）：

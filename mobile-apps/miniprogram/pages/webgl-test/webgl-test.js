@@ -2,9 +2,11 @@
  * WebGL 原生测试 — 验证小程序 Canvas WebGL 可用性
  * 画一个旋转的彩色三角形
  */
+const i18n = require('../../utils/i18n');
+
 Page({
   data: {
-    webglStatus: '初始化中...',
+    webglStatus: i18n.t('webglTest.init'),
     fps: '--'
   },
 
@@ -18,7 +20,7 @@ Page({
       .node()
       .exec((res) => {
         if (!res || !res[0] || !res[0].node) {
-          this.setData({ webglStatus: '❌ Canvas 节点获取失败' });
+          this.setData({ webglStatus: i18n.t('webglTest.canvasFailed') });
           return;
         }
 
@@ -26,11 +28,11 @@ Page({
         const gl = canvas.getContext('webgl');
 
         if (!gl) {
-          this.setData({ webglStatus: '❌ WebGL 上下文不可用' });
+          this.setData({ webglStatus: i18n.t('webglTest.ctxFailed') });
           return;
         }
 
-        this.setData({ webglStatus: '✅ WebGL 可用' });
+        this.setData({ webglStatus: i18n.t('webglTest.ok') });
         this.gl = gl;
         this.canvas = canvas;
 

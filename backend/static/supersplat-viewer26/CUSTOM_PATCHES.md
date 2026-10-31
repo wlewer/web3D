@@ -37,7 +37,7 @@
 
 ---
 
-## 改动清单（共 9 处，全部带 `★` 标记）
+## 改动清单（共 12 处，全部带 `★` 标记）
 
 ### 改动 9：程序化飞行 `flyTo` + 父页点按定位协议 fly-to（★ 2026-10-06）
 
@@ -57,6 +57,115 @@
 - 父页 `iframeCameraProxy` 在发 fly-to 后有 1.4s「引擎飞行窗口」，期间**忽略 `camera:state` 回灌**（广播滞后会经 `restore-camera` 抵消 flyTo），用户拖拽/滚轮立即让位。
 
 **re-apply 提示**：升级 bundle 后若点按无反应 → 先查 `m06` 内 `this.flyTo =` 与 `m12` 内 `msgType === 'fly-to'` 是否存在，再查 `index.html` 的 `_cb` 缓存戳。
+
+---
+
+### 改动 10：环绕/飞行「模式按钮点到无效」根修（★ 2026-10-29）
+
+**文件**：`mods/m08-navigation.js`（`PointerLockManager._activate`）、`mods/m12-entry.js`（模式广播）、`mods/m06-camera-mgr.js`（首人称/walk 回退）、父页 `ShowcasePage.tsx`（挂载即问一次）
+
+**现象（用户实测 + 探针取证）**：在 Showcase 里按一下 WASD，模式被静默切成飞行且鼠标被夺；此后点右侧「环绕」按钮**完全没有反应**，看上去「两个按钮操控都变成飞行」。
+
+**取证**（`scripts/_probe-orbit-wasd.mjs`，Chrome + 同卡片）：
+- 环绕下按 1 次 W ⇒ `cameraMode: orbit→fly`、`gamingControls=false→true`、`pointerLockElement=CANVAS`；
+- 锁定期点「环绕」⇒ 模式仍 fly，`cameraMode:changed` 日志为空（点击被指针锁吞掉，引擎根本没收到报文）；
+- 解锁后点同一按钮 ⇒ `fly→orbit` 立即生效。
+
+**根因**：官方的模式 UI 与画布同文挡；本项目三按钮在**父页**，画布在 iframe。`_onCameraModeChanged/_onGamingControlsChanged` 会立刻 `requestPointerLock()`，浏览器随即把后续所有点击投递给锁定的画布 ⇒ 父页按钮永久失联。
+
+**改动**：
+1. `m08` `_activate()`：`window.parent !== window`（嵌入 iframe）时**不夺指针锁**，只保留拖拽观察（m01 非锁路径）；独立打开本页仍走官方锁。
+2. `m12` 新增 `_pushCameraMode`：监听 `cameraMode:changed` 主动广播 `wb:camera-mode`（含 `walkAllowed`），进场也推一次；父页高亮实时跟随，不再靠 1s 轮询猜。
+3. `m06` `requestFirstPerson` 由写死 `'fly'` 改 `walkAllowed ? 'walk' : 'fly'`；`cameraMode:changed` 补记 `preWalkMode = prev`（外部切 walk 后回退正确）。
+4. 父页 ShowcasePage 挂载即发一次 `wb:get-camera-mode`（原先只等 1s 轮询，进场高亮错 1s）。
+
+**未改（有意保留）**：双击「飞近」（改动 9）保留 —— 它始终停在 orbit、不造成模式漂移，且是当时按用户反馈定下的产品行为。
+
+**re-apply 提示**：升级 bundle 后若「按 W 后按钮失灵」复发 → 先查 `m08` `_activate()` 首行 `window.parent !== window` 守卫、`m12` `_pushCameraMode`。
+
+---
+
+### 改动 11：恢复保存机位时「环绕枢纽」对齐模型中心（★ 2026-10-29）
+
+**文件**：`mods/m06-camera-mgr.js`（新增 `alignOrbitPivotToScene`）、`mods/m10-renderer.js`（`?camera=` 恢复后调用）、`mods/m12-entry.js`（`restore-camera` 后调用）
+
+**现象（用户实测，宁夏大学）**：Showcase 里「环绕」一拖就整屏扫动、像飞行；同一模型在编辑器里环绕很稳。
+
+**取证**（`scripts/_probe-orbit-pivot.mjs` / `_probe-ab-pivot-drift.mjs`，Chrome + 真实引擎）：
+- 保存机位 `distance=1.249`，但相机到模型中心 2.718、包围盒半长 4.03 ⇒ 枢纽距模型中心 **1.624（0.40×半长）**，
+  绕一个远离模型的半空点旋转 ⇒ 模型大幅扫屏。
+- 同一 120px 拖拽下模型代表点的屏幕漂移：**中心 94px → 35px**、+x 半幅 169→120、+z 半幅 77→43（对齐后明显更接近转盘式）。
+- 对照官方逻辑质量：把同一机位注入官方 viewer 后做同一拖拽，**角度增量逐位一致**（-28.01→-32.51 / 0.65→-17.33），
+  相机位移 0.36 vs 0.71 恰与轨道半径 1.249 vs 2.527 成正比 ⇒ 控制数学与官方一致，差异只在「枢纽距离」这一个输入。
+
+**改动**：`alignOrbitPivotToScene(cm, sceneBound)` —— 只把 `distance` 改成「模型中心在视轴上的投影」
+（`t = dot(center - pos, fwd)`），`position / angles / fov` 一律不动 ⇒ 画面构图零变化，旋转中心落到模型上
+（即官方 `frameScene` 的轨道语义）。模型中心在相机背后（内景/朝外取景）时 `t ≤ 0` ⇒ 保持原值，不强行翻转轨道。
+只在 orbit/fly 模式下调用；`pick`（点击聚焦，官方语义：枢纽=点击点）与 `annotation.activate` 不走此路径。
+
+**铁律（勿回退）**：
+- **不要在恢复路径上改 `position/angles/fov`** —— 保存构图与海报缩略图必须逐像素一致（本改动只动 `distance`）。
+- **不要把这个对齐塞进 `pick`/`annotation.activate`** —— 那两处「枢纽=点击点/标注目标」是官方交互语义。
+
+**re-apply 提示**：升级 bundle 后若「环绕像飞行」复发 → 先查 `m06` 的 `alignOrbitPivotToScene`，再查 `m10` 两处 `restoreCameraState` 之后、`m12` `restore-camera` 分支是否仍在调用，最后核对 `index.html` 的 `_cb` 与父页 `VIEWER_VERSION`。
+
+**配套改动（父页 ShowcasePage，★ 2026-10-29）**：`?camera=` 不再透传保存机位的交互模式 `mode` / 短键 `cm`。
+库内实测（`/api/v1/models/public` 全量）：246 条有保存机位中 **30 条是 fly 时刻存的**（`cm:fly` 18 + `mode:fly` 12，室内场景居多）。
+透传时 `restoreCameraState` 会直接 `state.cameraMode = 'fly'`：
+
+| 症状 | 机制 |
+|------|------|
+| 打开就在飞行、环绕钮不亮 | 起始模式由保存时刻决定，而非 showcase 默认 orbit |
+| 点过环绕后「又变回飞行」 | 切 L1↔L4 会重载 iframe ⇒ 重新按 `?camera=` 恢复 ⇒ 模式被打回 fly |
+| 回到环绕时半径失真 | fly 下的 `distance` 是上一段轨道残留，绕它转仍像飞行 |
+
+模式属**交互态**而非构图（构图 = `position/angles/fov`，仍原样透传）⇒ 父页删掉这两个键，引擎缺省即 orbit 并对齐枢纽。
+取证（`scripts/_probe-cam-mode-passthrough.mjs` A/B 同一负载）：带 `mode:"fly"` ⇒ 引擎恢复后 `mode=fly, d=3.877`；去掉 ⇒ `orbit`。
+`scripts/_probe-mode-flip.mjs` 全手势序列（拖拽/滚轮/单击/双击/空闲/`restore-camera`）引擎侧**零模式变化**，UI 高亮与真值恒一致。
+
+**取证口径（★ 2026-10-29，勿再踩）**：判父页按钮高亮要读 `el.style.background`（React 写入的 inline 真值），
+**不要读 `getComputedStyle().backgroundColor`** —— SwiftShader/重负载下 CSS 过渡会冻结在 `t=0`，
+计算值长期停在旧色，会被误判成「引擎已 fly、UI 仍高亮环绕」。截图真值见
+`src/web-frontend/tests/out/ui-zoom-before.png`（环绕橙）/ `ui-zoom-after-fly.png`（点飞行后橙圈移到飞行钮）。
+相应探针（`_probe-uihighlight-sync.mjs` / `_probe-wbmode-reload.mjs`）已改为读 inline 样式。
+
+**配套改动②（已实测否决，勿再尝试）**：曾把 `alignOrbitPivotToScene` 放进 `wb:set-camera-mode` 的 orbit 分支
+（理由：双击飞近后枢纽落在命中点、半径 0.78 ⇒ 再点「环绕」仍像飞行）。实测否决，两条原因：
+1. **违反项目不变量**：`_probe-two-buttons.mjs` 的「模式切换零跳变 / 重复点环绕无扰动 / 5 次往返 distance 不漂移」
+   都以 Δdistance<0.01 为判据；按钮对齐会把 209.92→188.11（浙江科技），三项直接挂（7/10）。
+   `distance` 还决定海报 overlay 的 target 与后续 `restore-camera`，跨会话漂移会污染揭幕构图。
+2. **覆盖用户意图**：双击飞近＝「绕着这块看」，枢纽=命中点是 2026-10-07 用户实测认可的行为；
+   按钮只应切模式，不应替用户重设焦点（官方 `src/ui/camera-controls.ts` 亦只赋值 `state.cameraMode`）。
+
+---
+
+### 改动 12：嵌入模式不夺 gamingControls，保住「单击走动」（★ 2026-10-31）
+
+**文件**：`mods/m08-navigation.js`（`ModeShortcuts._onKeyDown` 的 WASD 分支）+ `mods/m12-entry.js`（`state` 初始化的 `gamingControls`）
+**症状**：showcase 行走模式「点了地面不走」，且用户主观感受是「鼠标失灵，只有 WASD 能用」。
+**机制（两处叠加，缺一不可）**：
+1. 官方语义「按 WASD ⇒ 自动进入游戏操控」：`m08` WASD 分支会强制 `state.gamingControls = true`，并写进 `localStorage`。
+2. `gamingControls = true` 后，单击走动的门禁 `walk && !gamingControls`（`m08` `_onPointerUp`/`canClickTarget`）被关掉；
+   而嵌入 iframe 里指针锁已被 ★2026-10-29 早退（`PointerLockManager._activate`），锁式转向永远拿不到
+   ⇒ 用户「走两步 W」就永久失去单击，且转向只剩父页不可见语义下的拖拽。
+   官方 UI 也印证：`desktopClickToWalk` 帮助项在 `gamingControls` 为真时直接 `hidden`（`m03-ui`）。
+
+**修复**：嵌入上下文（`window.parent !== window`）里 gamingControls 恒假 —— 初始化不被历史 `localStorage` 值锁死，
+WASD 也不再自动置真。独立打开本页仍走官方行为。
+gaming=false 不影响其余操控：拖拽转向走 `KeyboardMouseDevice.update` 的 mouse→rotate 通道（不受该开关门禁），
+WASD/滚轮/空格照常。
+
+**取证（同源探针 + 可信输入，2026-10-31 丽水世界摄影）**：
+- 载入后 `localStorage.gamingControls='true'`（历史脏值）但 `state.gamingControls=false` ⇒ 初始化修复生效。
+- 可信按 `W` 后 `gamingControls` 仍为 `false` ⇒ 自动夺开关被切断；同帧 `navigateCancel` 正常触发 ⇒ WASD 未坏。
+- 切 walk ⇒ `canvas.style.cursor='pointer'`（单击目标可点态），相机 y 稳定 2.16（碰撞体地面托住，不再下坠）。
+- 可信单击地面 ⇒ 事件总线出 `navigateTo target=(-14.68, 0.79, -32.45) normal=(0,0,1)`，相机由基线
+  `(-14.39, 2.16, -29.53)` 实际走到 `(-14.66, 2.07, -32.25)`（位移 2.73m，y 随地面下降），随后 `navigateComplete`。
+- 未实测项（量不到，不作达标结论）：本 MCP 无可信「同元素内按住左键拖」通道（`drag` 需两个 uid），
+  拖拽转向仅由代码路径 + 早前多次拖拽后 angles 变化佐证，需用户手测一次。
+
+**re-apply 提示**：升级 bundle 后若「单击不走」复发 → 先读 `state.gamingControls`（不是读 cursor），再查上述两处
+`window.parent === window` 判据是否被覆盖，最后核对 `index.html` 的 `m08/m12` `_cb` 与父页 `VIEWER_VERSION`。
 
 ---
 

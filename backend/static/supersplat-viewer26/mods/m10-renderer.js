@@ -23,21 +23,46 @@ const tightSceneBoundFromCenters = (centers, worldTransform) => {
         if (!centers || centers.length < 9000) return null;         // <3000 splat 不处理（百分位不稳）
         const n = centers.length / 3;
         if (n < 3000) return null;
-        const xs = new Float32Array(n), ys = new Float32Array(n), zs = new Float32Array(n);
-        for (let i = 0; i < n; i++) {
-            xs[i] = centers[i * 3];
-            ys[i] = centers[i * 3 + 1];
-            zs[i] = centers[i * 3 + 2];
+        // ★ 子采样上限 120 万（m25-fit 同款 O(n) 策略）：300 万点三轴排序成本高，
+        //   分位统计对 40% 子采样已足够稳。
+        const stride = Math.max(1, Math.floor(n / 1200000));
+        const m = Math.floor((n - 1) / stride) + 1;
+        const xs = new Float32Array(m), ys = new Float32Array(m), zs = new Float32Array(m);
+        for (let i = 0, j = 0; i < n; i += stride, j++) {
+            xs[j] = centers[i * 3]; ys[j] = centers[i * 3 + 1]; zs[j] = centers[i * 3 + 2];
         }
-        const pct = (a, q) => {
+        const pct = (a, p) => {
             a.sort();
-            return a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * q)))];
+            return a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * p)))];
         };
-        const lo = 0.001, hi = 0.999;
+        // ★★ 2026-10-19 两级稳健化（用户实锤「青岛菩提寺雪景 渲染镜头不是保存海报时镜头」）：
+        //   旧算法 p0.1%/p99.9% 分位对**飞点占比 >2%** 的模型完全失效——实测雪景 306 万点：
+        //   q0.1% 盒=30400m / q0.5%=17848m / q1%=3682m / q2%=1167m / q5%=464m
+        //   （内容本体 ~200-400m）⇒ sceneBound 仍 33537m = auto-fit 框到 33 公里外。
+        //   【两级算法】
+        //   ① 逐轴 [2%,98%] 分位求**密集中心 c0**（与 m25-fit/m23 denseBox 同一套数学）；
+        //   ② 全体（子采样）点到 c0 的欧氏距离取 **p70×1.15 = 稳健半径 r**——
+        //     半径不再吃轴向极值，盒内残余飞点只要 <30% 就被压掉；
+        //     盒 = c0 ± r（等半径立方）。
+        //   【为何安全】对均匀分布（球/立方）距离 CDF≈(d/R)³ ⇒ p70≈0.87R ⇒ ×1.15≈1.0R
+        //     ⇒ 配合调用点 <70% 采纳守卫**必然不采纳** ⇒ legit 场景官方行为不变；
+        //     只有飞点占比 >30% 的撑爆型（雪景实测 >15% 在 km 级）才大幅收缩。
+        xs.sort(); ys.sort(); zs.sort();
+        const q = (a, p) => a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * p)))];
+        const c0x = (q(xs, 0.02) + q(xs, 0.98)) / 2;
+        const c0y = (q(ys, 0.02) + q(ys, 0.98)) / 2;
+        const c0z = (q(zs, 0.02) + q(zs, 0.98)) / 2;
+        const ds = new Float32Array(m);
+        for (let i = 0; i < m; i++) {
+            const dx = xs[i] - c0x, dy = ys[i] - c0y, dz = zs[i] - c0z;
+            ds[i] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        ds.sort();
+        const r = Math.max(q(ds, 0.70) * 1.15, 0.001);
         const local = new BoundingBox();
         local.setMinMax(
-            new Vec3(pct(xs, lo), pct(ys, lo), pct(zs, lo)),
-            new Vec3(pct(xs, hi), pct(ys, hi), pct(zs, hi))
+            new Vec3(c0x - r, c0y - r, c0z - r),
+            new Vec3(c0x + r, c0y + r, c0z + r)
         );
         const world = new BoundingBox();
         world.setFromTransformedAabb(local, worldTransform);
@@ -142,6 +167,38 @@ class Viewer {
         this.global = global;
         const { app, settings, config, events, state, camera, renderer } = global;
         const { graphicsDevice } = app;
+        // ★★ 2026-10-15 captureFrame 早期兜底（真机实锤：LOD 模型拍照必挂）：
+        //   真实实现定义在下方 Promise.all(三路 load).then 里——LOD 场景任一路 load 失败
+        //   （如 skybox 404）会让 then 整体不执行 ⇒ captureFrame 永不定义 ⇒
+        //   m12 的 window.captureFrame(...) 抛 undefined ⇒ 父页面回落读 canvas ⇒ 1x1 报
+        //   canvas-not-sized。先挂 shim：8s 内真实实现就绪则转发；超时用 canvas drawImage
+        //   直拍兜底（WebGL/WebGPU canvas 均可快照，WebGPU 在 Chrome 下保留最后呈现帧）。
+        const captureShim = async (opts = {}) => {
+            const deadline = Date.now() + 8000;
+            while (Date.now() < deadline) {
+                if (typeof window.captureFrame === 'function' && window.captureFrame !== captureShim) break;
+                await new Promise((r) => setTimeout(r, 120));
+            }
+            if (typeof window.captureFrame === 'function' && window.captureFrame !== captureShim) {
+                return window.captureFrame(opts);
+            }
+            const w = opts.width || 768, h = opts.height || opts.width || 768;
+            const src = graphicsDevice && graphicsDevice.canvas;
+            if (!src || !src.width || src.width <= 1) throw new Error('canvas-not-sized（尚未渲染）');
+            app.renderNextFrame = true;
+            await new Promise((r) => requestAnimationFrame(() => r()));
+            const cv = document.createElement('canvas');
+            cv.width = w; cv.height = h;
+            const ctx = cv.getContext('2d');
+            if (!ctx) throw new Error('2d-context-missing');
+            ctx.drawImage(src, 0, 0, w, h);
+            const img = ctx.getImageData(0, 0, w, h);
+            let bin = '';
+            const bytes = img.data;
+            for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            return { width: w, height: h, data: btoa(bin) };
+        };
+        if (typeof window.captureFrame !== 'function') window.captureFrame = captureShim;
         // render skybox as plain equirect
         const glsl = ShaderChunks.get(graphicsDevice, 'glsl');
         glsl.set('skyboxPS', patchChunk(glsl.get('skyboxPS'), 'mapRoughnessUv(uv, mipLevel)', 'uv', 'glsl skyboxPS'));
@@ -305,6 +362,24 @@ class Viewer {
                 // ★ 2026-10-13 离群 floaters 撑爆 bbox ⇒ 内容萎缩一团：按 CPU centers
                 //   百分位重算紧凑 sceneBound（仅显著更小时采用），修复 auto-fit 取景与
                 //   near/far 裁剪窗口。无 centers 或差异不大时保持官方行为。
+                // ★★ 2026-10-19：把 CPU centers 暴露给 m31（微尘 POINTS 层的唯一数据源）。
+                //   为什么必须在 m10 出口：**iframe 内 `getApplication()` 不可达**（[wb:path] 已实证
+                //   「app 实例不可达（不在全局）」）⇒ m31 自己找 app 拿不到数据。
+                //   m10 此处手里正好有 resource._centers 与模型实体，零额外开销、零重复解析。
+                try {
+                    const _raw = gsplatComponent.resource?._centers || gsplatComponent.resource?.centers;
+                    const _cnt = gsplatComponent.numSplats || (_raw ? Math.floor(_raw.length / 3) : 0);
+                    if (_raw && _cnt > 0) {
+                        // ★ device 一并带上：m31 建 Buffer 需要它，且 iframe 内取 app 不可达
+                        // ★ 2026-10-20 彩色颗粒：补透传 gsplatData（sh0/codebookTexture/meta 都在里面，
+                        //   m31 的 shader 直采引擎 sh0 纹理复用权威解码公式，零 CPU 拷贝）
+                        window.__wbCenters = {
+                            raw: _raw, count: _cnt, entity: results[0], device: app.graphicsDevice,
+                            gsplatData: gsplatComponent.resource?.gsplatData || null
+                        };
+                        console.log(`[wb:centers] 已暴露 CPU 中心点 count=${_cnt}（供 m31 微尘层使用）`);
+                    }
+                } catch (e) { /* fail-soft：取不到就不暴露，m31 自行停用 */ }
                 const tight = tightSceneBoundFromCenters(
                     gsplatComponent.resource?._centers,
                     results[0].getWorldTransform()
@@ -312,8 +387,84 @@ class Viewer {
                 if (tight && tight.halfExtents.length() < gsplatBbox.halfExtents.length() * 0.7) {
                     console.log(`[wb:fit] sceneBound 紧凑化（离群抑制）: halfLen ${gsplatBbox.halfExtents.length().toFixed(1)} → ${tight.halfExtents.length().toFixed(1)}`);
                     sceneBound.copy(tight);
+                } else if (tight) {
+                    // ★ 2026-10-19 留痕纪律（取证盲区教训）：跳过也必须能从日志看到数字，
+                    //   否则「为什么没紧凑化」只能靠猜（青岛菩提寺雪景 排障实锤）。
+                    console.log(`[wb:fit] sceneBound 紧凑化跳过（未显著更小）: halfLen ${gsplatBbox.halfExtents.length().toFixed(1)} tight=${tight.halfExtents.length().toFixed(1)}`);
+                }
+            } else {
+                // ★ 2026-10-16 修复：分级 LOD（octree）路径无 customAabb ⇒ sceneBound 永远
+                //   undefined → 连锁断三处：① doPick 降级链 AABB 命中（点击/双击零响应或
+                //   白等 pickSurface 超时）；② m12 父页 fly-to 单击 focus（无模型中心不动作）；
+                //   ③ 任何依赖 sceneBound 的功能。octree 的包围盒在 GSplatOctreeResource.aabb
+                //   （= lod-meta tree.bound），直接取用。
+                const _octAabb = gsplatComponent.resource?.aabb;
+                if (_octAabb && _octAabb.halfExtents) {
+                    sceneBound.setFromTransformedAabb(_octAabb, results[0].getWorldTransform());
+                    // ★ 基线：octree 路径先按 tree.bound 兜底补全 sceneBound（防 undefined 连锁断链）；
+                    //   真正的「离群剪除紧凑化」统一交由下方 nodeBoundsMinMax 逻辑（无论 customAabb 是否存在都执行）。
+                    console.log(`[wb:fit] octree sceneBound 基线(tree.bound): halfLen ${_octAabb.halfExtents.length().toFixed(1)}`);
+                } else {
+                    console.log(`[wb:fit] octree sceneBound 补全跳过: aabb=${!!_octAabb} res=${gsplatComponent.resource ? Object.keys(gsplatComponent.resource).slice(0, 12).join(',') : 'null'}`);
                 }
             }
+            // ★★ 2026-10-18 统一 LOD 取景紧凑化（修「LOD 萎缩一团」· 证据驱动）：
+            //   真源 = octree.nodeBoundsMinMax（所有节点 bound 的扁平数组 [minx..maxz]*N，局部空间），
+            //   与 m27 captureOctreeBounds 同源。实测叁月陶艺：内容中心(-20.8,-28,-54.9) 与
+            //   sceneBound 中心一致，但内容稳健半径仅 ~98.84，而 sceneBound.halfExtents.length=258.83
+            //   （= tree.bound 虚胖盒，2.6 倍）⇒ auto-fit 框空盒、模型缩成中央小球。
+            //   算法：对全部节点 bound 求 AABB 得内容中心；用节点中心到该中心的欧氏距离取 p85×1.15
+            //   作为稳健半径（剔除 root/离群远端瓦片）；以「中心+等半径球」构造紧凑盒，
+            //   setFromTransformedAabb 应用世界变换（含缩放）。仅显著更小(<70%)才采用，防误伤
+            //   legit 大范围稀疏场景。此处在 CameraManager 构造前执行 ⇒ 引擎原生 auto-fit 直接对
+            //   内容盒取景，无 re-fit 竞态。无论 customAabb 是否存在都执行（覆盖两条分支）。
+            try {
+                const _oct = gsplatComponent.octree
+                    || (gsplatComponent.resource && gsplatComponent.resource.octree)
+                    || null;
+                const _bf = _oct && _oct.nodeBoundsMinMax;
+                if (_bf && _bf.length >= 6 && _bf.length % 6 === 0) {
+                    let mnx = Infinity, mny = Infinity, mnz = Infinity, mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
+                    for (let i = 0; i * 6 + 5 < _bf.length; i++) {
+                        const b = i * 6;
+                        if (_bf[b] < mnx) mnx = _bf[b]; if (_bf[b + 1] < mny) mny = _bf[b + 1]; if (_bf[b + 2] < mnz) mnz = _bf[b + 2];
+                        if (_bf[b + 3] > mxx) mxx = _bf[b + 3]; if (_bf[b + 4] > mxy) mxy = _bf[b + 4]; if (_bf[b + 5] > mxz) mxz = _bf[b + 5];
+                    }
+                    const lcx = (mnx + mxx) / 2, lcy = (mny + mxy) / 2, lcz = (mnz + mxz) / 2;
+                    const _ds = [];
+                    for (let i = 0; i * 6 + 5 < _bf.length; i++) {
+                        const b = i * 6;
+                        const dx = ((_bf[b] + _bf[b + 3]) / 2) - lcx;
+                        const dy = ((_bf[b + 1] + _bf[b + 4]) / 2) - lcy;
+                        const dz = ((_bf[b + 2] + _bf[b + 5]) / 2) - lcz;
+                        _ds.push(Math.sqrt(dx * dx + dy * dy + dz * dz));
+                    }
+                    _ds.sort((a, b) => a - b);
+                    const _p85 = _ds.length ? _ds[Math.min(_ds.length - 1, Math.floor(_ds.length * 0.85))] : 0;
+                    const localRadius = Math.max(_p85 * 1.15, 0.001);
+                    const _lb = new BoundingBox();
+                    _lb.setMinMax(
+                        new Vec3(lcx - localRadius, lcy - localRadius, lcz - localRadius),
+                        new Vec3(lcx + localRadius, lcy + localRadius, lcz + localRadius)
+                    );
+                    const _tight = new BoundingBox();
+                    _tight.setFromTransformedAabb(_lb, results[0].getWorldTransform());
+                    if (_tight.halfExtents.length() < sceneBound.halfExtents.length() * 0.7) {
+                        const _before = sceneBound.halfExtents.length();
+                        sceneBound.copy(_tight);
+                        console.log(`[wb:fit] LOD 紧凑化（nodeBoundsMinMax 稳健半径）: halfLen ${_before.toFixed(1)} → ${_tight.halfExtents.length().toFixed(1)}（节点 ${_ds.length} localR=${localRadius.toFixed(1)}）`);
+                    } else {
+                        console.log(`[wb:fit] LOD 紧凑化跳过（半径未显著更小）: halfLen ${sceneBound.halfExtents.length().toFixed(1)} tight=${_tight.halfExtents.length().toFixed(1)}（节点 ${_ds.length}）`);
+                    }
+                } else {
+                    console.warn('[wb:fit] LOD 紧凑化跳过: 无 nodeBoundsMinMax（octree 未就绪）');
+                }
+            } catch (e) {
+                console.warn('[wb:fit] LOD 统一紧凑化失败（沿用原 bound）:', e?.message);
+            }
+            // ★ 诊断口（永久保留，零开销）：m12 pick 降级链 / fly-to focus 依赖本字段，
+            //   octree 路径历史缺失导致点击链路静默失效，此引用供探针/回归闸门取证。
+            window.__wbSceneBound = sceneBound;
             // ★ 标注系统（Annotations）总是初始化：
             //   Annotations 既负责 3D 标注实体（hotspot 圆点）和可选 tooltip，
             //   hotspot 是核心 3D 可视化（与 noui 状态无关），因此不能被 noui 拦截。
@@ -449,8 +600,65 @@ class Viewer {
                     //   c) 前端 CameraConfig → {position:[x,y,z], target:[x,y,z], zoom:num}
                     //   之前只识别 a) 和 c)：b) 格式因 position 存在被误判成 c)，target 缺失时用 (0,0,0)
                     //   导致相机看向原点 → 模型"萎缩一团"。必须优先用 restoreCameraState 精确还原位姿。
+                    // ★★ 2026-10-18 防御性机位闸门（萎缩一团收口·引擎侧最后一道）：
+                    //   父页 savedCam 自洽校验之外，直达 URL / 分享链接 / 历史坏库位可能带
+                    //   camera= 绕过父页直接进来。近垂直俯仰(±80°)的轨道机位在模型展示中
+                    //   无合法构图（日晷实证 pitch=-86.4° ⇒ target 被反推到模型上方高空=
+                    //   背对模型 ⇒ 画面空/萎缩）；格式 c) 的退化 target（position==target
+                    //   或非有限值）同理（2026-09-30「看向原点」同型事故）。
+                    //   ⇒ 中和 config.camera，保留 CameraManager 构造时的 sceneBound 紧凑自动取景。
                     if (config.camera) {
-                        console.log('[engine] 🎯 readyHandler 开始应用 camera:', config.camera);
+                        const _cam = config.camera;
+                        const _pit = (_cam.angles && _cam.angles[0]) ?? (_cam.a && _cam.a[0]);
+                        const _t = _cam.target;
+                        const _degenerate = Array.isArray(_t) && (!_t.every(Number.isFinite)
+                            || Math.hypot((_cam.position?.[0] ?? 0) - _t[0], (_cam.position?.[1] ?? 0) - _t[1], (_cam.position?.[2] ?? 0) - _t[2]) < 1e-6);
+                        // ★★★ 2026-10-19 r 闸**收窄为只拦「太远」**（原「r<0.35 也拦」已被实测否决）：
+                        //   【旧判据（2026-10-18 引入）】r<0.35 ⇒ 相机在模型内部/贴脸 ⇒ 只见边缘碎片，
+                        //     依据是「好八连揭幕只见右缘碎片/整屏黑」。当时只看了**揭幕瞬间**的像素
+                        //     （fadeEnd），把「加载中的暗窗（#195）」错记成了「机位坏」。
+                        //   【2026-10-19 同模型 A/B 实锤（探针 + 截图，两模型全一致）】
+                        //     | 模型 | 放行保存机位 | 退回 auto-fit |
+                        //     | 叁月陶艺 r=0.09 d=15.55 | litRatio 0.973 meanLuma 111.8 **内景清晰** | 0.364 / 34.9 灰糊 |
+                        //     | 好八连   r=0.26 d=3.55  | litRatio 0.998 meanLuma 150.4 **展板文字可读** | 0.477 / 38.7 拉丝碎片 |
+                        //     ⇒ r 小只说明「轨道距离相对取景盒小」（内景/展馆/室内场景天然如此），
+                        //       **不等于贴脸**；把它当坏位会系统性地把「策展人精心摆好的机位」换成
+                        //       远处 auto-fit（LOD 只给粗层 ⇒ 糊成一团），观感反而更差。
+                        //   【保留】r>8 ⇒ 太远/萎缩一团（模型占比极小），仍拦；
+                        //           pitch>±80° 与退化 target 由下方既有守卫拦（才是真退化）。
+                        //   【逃生口】`?wbrgate=0` 可整体关闭本闸（A/B 与线上回退用）。
+                        let _rBad = false, _r = null;
+                        try {
+                            const _half = sceneBound.halfExtents.length();
+                            const _p = _cam.p || _cam.position;
+                            if (_half > 0 && Number.isFinite(_half) && Array.isArray(_p) && _p.every(Number.isFinite)) {
+                                // ★ r 口径必须与探针 C2 严格同源：r = 轨道距离 d / halfLen
+                                //   （首版用「位置到盒心距离」，扬州实证 target 偏离盒心时放行了
+                                //   d=2.86/halfLen=36 的内部坏位 r=0.08 ⇒ 必须用轨道距离）。
+                                let _dOrbit = null;
+                                if (typeof _cam.d === 'number' && _cam.d > 0) _dOrbit = _cam.d;
+                                else if (typeof _cam.distance === 'number' && _cam.distance > 0) _dOrbit = _cam.distance;
+                                else if (Array.isArray(_t) && _t.every(Number.isFinite)) {
+                                    _dOrbit = Math.hypot(_p[0] - _t[0], _p[1] - _t[1], _p[2] - _t[2]);
+                                }
+                                if (_dOrbit == null) {
+                                    // 无轨道距离（无 target）：退化为位置到盒心距离
+                                    _dOrbit = Math.hypot(_p[0] - sceneBound.center.x, _p[1] - sceneBound.center.y, _p[2] - sceneBound.center.z);
+                                }
+                                _r = _dOrbit / _half;
+                                // ★ 只拦「太远」；r<0.35 一律放行（2026-10-19 内景 A/B 否决，见上）。
+                                _rBad = !/[?&]wbrgate=0\b/.test(location.search) && _r > 8;
+                            }
+                        } catch (e) { /* sceneBound 未就绪：跳过 r 闸，交原有守卫 */ }
+                        if ((typeof _pit === 'number' && Math.abs(_pit) > 80) || _degenerate || _rBad) {
+                            console.warn('[engine] ⚠️ camera 为瞬态坏位（pitch='
+                                + (typeof _pit === 'number' ? _pit.toFixed(1) : '?')
+                                + '°/退化 target/r=' + (_r != null ? _r.toFixed(2) : '?')
+                                + '）⇒ 跳过应用，保留 sceneBound 自动取景（模型居中）');
+                            config.camera = null;
+                        }
+                    }
+                    if (config.camera) {
                         try {
                             if (config.camera.p) {
                                 // a) 简写 snapshot：{p,a,d,f,cm}
@@ -462,6 +670,9 @@ class Viewer {
                                     mode: config.camera.cm ?? 'orbit'
                                 });
                                 console.log('[engine] ✅ restoreCameraState 完成 (简写 snapshot)');
+                                if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
+                                    alignOrbitPivotToScene(this.cameraManager, sceneBound);
+                                }
                             }
                             else if (config.camera.position && config.camera.angles && config.camera.distance) {
                                 // b) 完整 captureCameraState 输出（DB 实际存储格式！）
@@ -474,6 +685,9 @@ class Viewer {
                                     mode: config.camera.mode ?? 'orbit'
                                 });
                                 console.log('[engine] ✅ restoreCameraState 完成 (captureCameraState 完整格式)');
+                                if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
+                                    alignOrbitPivotToScene(this.cameraManager, sceneBound);
+                                }
                             }
                             else if (config.camera.position && config.camera.target) {
                                 // c) 前端 CameraConfig：{position, target, zoom}

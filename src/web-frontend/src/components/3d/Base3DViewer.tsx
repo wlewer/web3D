@@ -34,12 +34,12 @@ import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';  // ✅ 对
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';  // ✅ 对齐V2：平滑过渡动画
 import { SmartCenteringEngine, type FitConfig } from './engines/SmartCenteringEngine';
-import { ModelLoader, isSplatFormat } from './engines/ModelLoader';
-import { animateCameraTo, boxesSimilar, loadGaussianProgressive, type SkeletonLike } from './utils/pointCloudSkeleton';
+import { ModelLoader, isSplatFormat, isGaussianObject } from './engines/ModelLoader';
+import { animateCameraTo, boxesSimilar, getProgressiveSpeed, getRevealDurationScale, loadGaussianProgressive, setProgressiveSpeed, setRevealDurationScale, type SkeletonLike } from './utils/pointCloudSkeleton';
 import type { ModelTransformParams } from '../../types/render-config';
 import { CameraManager, type CameraConfig } from './engines/CameraManager';
 import { SceneDecoration, type DecorationConfig } from './engines/SceneDecoration';
-import { globalModelCache } from './engines/GlobalModelCache';
+import { globalModelCache, isCachedModelAlive } from './engines/GlobalModelCache';
 import { type DecorationControlProps, buildDecorationConfig } from './types/decorations';
 import { OrbitController, findPresetById } from './orbits';
 // ★ 2026-09-30：变换（旋转/朝向纠正）后需广播点径重标定，否则包围盒变化会让点径失标⇒巨泡
@@ -102,6 +102,27 @@ export type LayoutMode =
   | 'custom';     // 自定义
 
 export interface Base3DViewerProps {
+  /**
+   * ★ 性能档位（2026-10-28 编辑器闭环实测引入，见 tests/_pw/21-perf-attribution.mjs）
+   *   - 'quality'（默认）：现状行为，每帧渲染 + 每帧允许排序，画质优先。
+   *   - 'editor'：编辑器长时间静止（用户填右栏表单/看面板），持续渲染毫无意义
+   *     却把整页拖到 ~12fps。此档启用：① 按需渲染（画面无变化跳过 GPU 渲染，
+   *     兜底 1s 一次防漏置脏）；② 排序节流：静止 120ms、拖拽/滚轮后 260ms 窗口内
+   *     放宽到 240ms（先保手势跟手，松手自动恢复精度）；③ 编辑器提交帧率约 30fps，
+   *     避免 React 全树更新与 Spark 异步排序互相挤压；④ **官方画质对齐**：ACES +
+   *     sharpness 0.3（viewer26 默认），但 Spark 用默认 maxStdDev/minAlpha、
+   *     blurAmount=0，不做降清晰度裁剪；展示端 quality 档保留原有增强。
+   *   实测依据：缩容到 1/4 面积 FPS 不变（12.7→12.3）⇒ 非填充率瓶颈；
+   *   主线程 73.8% idle ⇒ 在等 GPU；drawCall 仅 351/s ⇒ 非 draw call 瓶颈。
+   *   ⇒ 静止期纯属浪费，停渲染是最安全也最直接的收益。
+   */
+  perfProfile?: 'quality' | 'editor';
+  /**
+   * ★ 场景含「持续变化内容」（视频面板 / 动图等）——仅 perfProfile='editor' 时消费。
+   *   这类内容即使相机不动画面也在变，按需渲染会把它们冻住（视频停在某一帧）。
+   *   置为 true 时退化为「每帧渲染」，保正确性优先于省电。
+   */
+  hasAnimatedContent?: boolean;
   // ========== 核心必选 ==========
   modelUrl: string;  // 模型URL
   /** 模型格式（来自数据库，如 'spz'/'glb'/'ply'/'stl'/'obj'，优先于URL检测） */
@@ -221,6 +242,11 @@ export interface Base3DViewerProps {
 }
 
 export interface Base3DViewerRef {
+  /**
+   * ★ 主动请求下一帧重绘（模型增删/标注变化/Gizmo 拖拽等非相机路径）。
+   *   仅在 perfProfile='editor' 下有意义；默认档本就每帧渲染，调用它是无害空操作。
+   */
+  requestRender?: () => void;
   getModel: () => THREE.Object3D | SplatMesh | null;
   /**
    * ★ 获取 THREE 场景根（供多模型组合挂载网格族模型：GLB/GLTF/STL/OBJ）
@@ -237,6 +263,14 @@ export interface Base3DViewerRef {
   getModelScale: () => number;
   /** ★ 世界坐标拾取：给定屏幕 clientX/clientY，返回模型表面世界坐标 + 可选表面法线（供热点标注系统复用） */
   pickPoint: (clientX: number, clientY: number) => PickResult | null;
+  /**
+   * ★ 邻域容错拾取（2026-10-27）：3DGS 是稀疏半透明点云，**单点深度常为清屏值**
+   *   （实测底模中心/主体区 pickPoint 恒 null，而邻域点可命中）。
+   *   本方法只渲染一次，随后在点击点周围按 十字+对角 逐级外扩采样深度（≤maxRadiusPx），
+   *   返回第一个有效表面点（不估算法线，成本考虑）。全部落空才返回 null。
+   *   用途：落点 / 单击对焦 等「必须拿到大致表面」的场景；返回点可能偏移 ≤maxRadiusPx 屏幕距离。
+   */
+  pickPointNear?: (clientX: number, clientY: number, maxRadiusPx?: number) => PickResult | null;
   getStats: () => {
     pointCount: number;
     loaded: boolean;
@@ -260,6 +294,8 @@ export interface Base3DViewerRef {
   setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => void;
   /** ★ 获取当前相机模式 */
   getCameraMode: () => 'orbit' | 'fly' | 'walk';
+  /** ★ P2-3（scene-composer 飞行漫游）：获取引擎 FlyControls 实例，供外部进入自管飞行时禁用其内置 WASD/鼠标看向，避免双重驱动相机 */
+  getFlyControls?: () => FlyControls | null;
   /**
    * ★ 外部动画驱动（2026-09-24）：注册「持续渲染请求」。
    *
@@ -270,6 +306,11 @@ export interface Base3DViewerRef {
    *      全部 key 置 false 后主循环恢复空闲自停。调用方必须在卸载/暂停时置 false。
    */
   setContinuousRender?: (key: string, active: boolean) => void;
+  /**
+   * ★ 位移手势期冻结高斯排序（编辑器 Gizmo 拖拽专用，契约见实现处 sortFrozenRef）。
+   *   true=按下手柄起「每帧只画不排」；false=松手，立刻补一次排序+重画纠正终态。
+   */
+  setSortFrozen?: (frozen: boolean) => void;
 }
 
 /**
@@ -284,6 +325,8 @@ export interface Base3DViewerRef {
  *   - TC 挂载 effect 去掉 doc.instances 依赖
  */
 export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
+  perfProfile = 'quality',  // ★ 默认与改动前完全一致，只有编辑器显式传 'editor' 才启用降载
+  hasAnimatedContent = false,
   modelUrl,
   modelFormat,
   isStreaming = false,    // ★ 数据驱动流式标识：默认 false（源文件加载）
@@ -377,7 +420,38 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const enableClickFocusRef = useRef(enableClickFocus);
   enableClickFocusRef.current = enableClickFocus;
   const flyControlsRef = useRef<FlyControls | null>(null);
+  /** FlyControls 帧间隔基准（毫秒时间戳）——见 animate 的 fc.update(秒) 注释 */
+  const flyFramePrevMsRef = useRef(0);
+  /**
+   * ★ 2026-10-25 P0 修复（用户实测「拖看板/海报 XYZ，相机就变动」+「切工具后卡/漂」）：
+   *   `enableControls` 原先是**场景初始化 effect 的依赖**（见文末 deps），而编辑器把它绑在
+   *   `tool === 'select' || tool === 'track'` 上 ⇒ **每切一次工具，整个 scene/camera/renderer +
+   *   OrbitControls 全量重建**：① 新的 OrbitControls 把 target 打回 (0,0,0)、min/maxDistance
+   *   打回 props 覆盖值（把调用方的动态相机钳制一并抹掉）；② 底模要重新解码 ⇒ 卡顿；
+   *   ③ 房间不在原点时绕原点转 = 观感「漂到很远」。
+   *   修法：初始化只读它的**当前值**（经本 ref，不再进 deps ⇒ 不再重建），
+   *   真正的「启用/禁用」改由 `oc.enabled` 响应式同步（见下方独立 effect）。
+   */
+  const enableControlsRef = useRef(enableControls);
+  enableControlsRef.current = enableControls;
+  /**
+   * ★ 2026-10-25：控制器「已创建」信号。相机模式 effect 原先若早于初始化 effect 执行
+   *   （声明顺序/首次挂载时序），会因 `controlsRef.current` 还是 null 而**直接 return 且永不重跑**
+   *   ⇒ OrbitControls 永远停在初始化时的 `enabled=false`（探针实测 oc.enabled=false）。
+   *   用这个 state 把它重新拉起来。
+   */
+  const [controlsReady, setControlsReady] = useState(false);
   const cameraModeRef = useRef<'orbit' | 'fly' | 'walk'>('orbit');
+  /** ★ 按需渲染状态（仅 perfProfile='editor' 生效，默认档恒为「每帧渲染」，行为零变化） */
+  const perfProfileRef = useRef(perfProfile);
+  perfProfileRef.current = perfProfile;
+  const hasAnimatedContentRef = useRef(hasAnimatedContent);
+  hasAnimatedContentRef.current = hasAnimatedContent;
+  const loadingRef = useRef(false);
+  const lastRenderAtRef = useRef(0);
+  const lastCamPoseRef = useRef<Float64Array | null>(null);
+  /** 外部（编辑器）主动请求重绘：模型增删/标注变化/Gizmo 拖拽等非相机路径 */
+  const forceRenderRef = useRef(false);
   const sparkRef = useRef<SparkRenderer | null>(null);
   const composerRef = useRef<EffectComposer | null>(null);
   const unsharpPassRef = useRef<ShaderPass | null>(null);
@@ -397,8 +471,31 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
    *   用途：实例自转等「外部逐帧改对象」的动效（见 setContinuousRender 契约）。
    */
   const continuousRenderKeysRef = useRef<Set<string>>(new Set());
+  /**
+   * ★ 拖拽冻结排序（2026-10-29）：编辑器 Gizmo 位移期间置 true。
+   *   为什么需要：800 万高斯的深度排序是「拖一下画面才动一下」的唯一大头——
+   *   实测一次出画 sortMs≈188ms、getBufferSubData 同步读回≈57ms，一次商品拖拽
+   *   只有 18 次真实出画（11.4Hz）、最大空洞 573ms ⇒ 手在动、画面在跳。
+   *   冻结 = 把手柄/物体所在帧的排序请求压到「松手后再排」，期间用上一帧的排序结果
+   *   连续出画（16ms 档，≈60Hz）。视觉代价只有一处：拖拽途中被拖物件与底模的
+   *   前后混合顺序短暂不准（小面积、瞬态），松手立刻被一次排序纠正。
+   */
+  const sortFrozenRef = useRef(false);
+  /** 渲染锁世代号：每次上锁 +1；迟到的 spark.update 回调只对得上号的那次负责（防误放他人锁） */
+  const lockSeqRef = useRef(0);
   // ★ 指针按下状态：拖拽期间保持动画循环运行（OrbitControls 需要每帧 update）
   const pointerDownRef = useRef(false);
+  // ★ 编辑器交互窗口：滚轮/拖拽后短时降排序频率（3DGS 排序是拖拽卡顿主因）
+  const interactionUntilRef = useRef(0);
+  /**
+   * ★ 「手势期先出画」欠下的那次精确补画（editor 档）。
+   *   stalePaint 直接提交旧次序 ⇒ 画面跟手，但呈现的帧次序是过期的；这些帧本应由
+   *   手势结束后的一次「排序完再画」收尾（见 sortFrozenRef 上方注释的承诺）。
+   *   标记为真时循环不得自停，直到真的走了一次非 stale 出画才清 —— 否则相机一停、
+   *   needsNext 转假，循环当场冻结在过期次序那一帧（真机实测：PAIR 像素差 13.7→32.4，
+   *   松手后 1.2~2.3s 不再出画）。
+   */
+  const pendingPrecisePaintRef = useRef(false);
   // ★ 环绕未运行警告只提示一次（避免每 60 帧刷屏）
   const orbitWarnedRef = useRef(false);
   // ★ 交互唤醒监听的清理函数（组件卸载时调用）
@@ -423,14 +520,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
   // State
   const [loading, setLoading] = useState(true);
+  loadingRef.current = loading;   // ★ 供 animate 的按需渲染判定读取（避免闭包过期）
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [modelLoaded, setModelLoaded] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);  // ✅ 对齐V2：相机就绪状态
   const [loadingStage, setLoadingStage] = useState<'initializing' | 'loading' | 'processing' | 'rendering'>('initializing');  // ✅ 对齐V2：加载阶段
   const [isFadingOut, setIsFadingOut] = useState(false);  // ✅ 对齐V2：加载完成淡出状态
-  /** ★ 渐进骨架激活中（2026-09-24）：加载 UI 切到底部细条，把画面让给"点云充实过程" */
-  const [skeletonActive, setSkeletonActive] = useState(false);
+  // ★ 2026-10-26：skeletonActive 值已不再被读取（海报改为「整个模型加载期」兜底，见下方 poster 渲染），
+  //   仅保留 setter 作为骨架生命周期内部记账，值绑定以下划线前缀规避未使用告警。
+  const [_skeletonActive, setSkeletonActive] = useState(false);
 
   // ★ 关键修复：之前 Base3DViewer 只在内部 setProgress，onProgress prop 从未被调用过
   //   导致 UniversalGaussianCardV3 → GalleryPage 的 detailProgress 永远是 0，弹框进度条没数字。
@@ -634,22 +733,33 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   // ★ 相机模式切换（orbit ↔ fly ↔ walk）
   // 切换时启用目标控制器，禁用另一个
   useEffect(() => {
+    const prevMode = cameraModeRef.current; // ★ 先取旧值（2026-10-25 幂等修复）
     cameraModeRef.current = cameraModeProp;
     setCameraUIMode(cameraModeProp);
     const oc = controlsRef.current;
     const fc = flyControlsRef.current;
-    if (!oc || !fc) return;
+    // ★ 2026-10-25：只要求 oc——FlyControls 缺失（未创建/已销毁）不该阻塞轨道控制器启用，
+    //   否则 oc 会永远停在初始化时的 enabled=false（探针实测 oc.enabled=false 即此因）。
+    if (!oc) return;
 
     // ★ 停止所有控制器
     oc.enabled = false;
-    (fc as any).enabled = false;
+    if (fc) (fc as any).enabled = false;
     if (orbitControllerRef.current?.isActive) orbitControllerRef.current.stop();
 
     if (cameraModeProp === 'orbit') {
       // 轨道模式：标准 OrbitControls
-      oc.enabled = true;
+      // ★ 2026-10-25 P0：`oc.enabled` 必须尊重 `enableControls`（编辑器在落点类工具下传 false）。
+      //   旧写法恒 true ⇒ 调用方刚禁用、本 effect 一跑又把它打开，拖面板 Gizmo 的手势一旦漏过
+      //   就变成「转相机」（用户实测「拖看板/海报 XYZ，相机就变动」的真正开关）。
+      oc.enabled = enableControls;
       oc.autoRotate = autoRotate;
-      oc.target.set(0, 0, 0);
+      // ★★ 2026-10-25 幂等修复：target 归零只在**模式真正切换**时做。
+      //   此前本 effect 每次重跑都把轨道目标砸回原点——deps 里的 onCameraModeChange 若不稳定
+      //   （父组件内联箭头）⇒ 父组件任意重渲染都会清掉用户的轨道目标，
+      //   单击改方位/双击聚焦/平移视角全部 ~200ms 内被打回原点（运行时栈取证 served:398）。
+      //   首挂 prev='orbit' 不归零：新 controls 的 target 本就是原点，行为不变。
+      if (prevMode !== 'orbit') oc.target.set(0, 0, 0);
       oc.update();
     } else if (cameraModeProp === 'fly') {
       // 飞行模式：点击即飞 + 轻量 WASD
@@ -664,15 +774,31 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       }
     } else if (cameraModeProp === 'walk') {
       // 步行模式：FlyControls WASD 漫游 —— 第 22 轮：速度从 props 读取
-      (fc as any).enabled = true;
-      fc.movementSpeed = walkSpeed;
-      fc.rollSpeed = rollSpeed;
-      if (cameraRef.current) {
-        (fc as any).position0?.copy?.(cameraRef.current.position);
+      if (fc) {
+        (fc as any).enabled = true;
+        fc.movementSpeed = walkSpeed;
+        fc.rollSpeed = rollSpeed;
+        if (cameraRef.current) {
+          (fc as any).position0?.copy?.(cameraRef.current.position);
+        }
       }
     }
     onCameraModeChange?.(cameraModeProp);
-  }, [cameraModeProp, autoRotate, onCameraModeChange]);
+    // ★ 2026-10-25：enableControls 入依赖——切工具时本 effect 重新把 oc.enabled 同步到正确值。
+    //   （target 归零仍受 prevMode 幂等保护：编辑器恒 'orbit'，不会误清用户的轨道目标。）
+  }, [cameraModeProp, autoRotate, onCameraModeChange, enableControls, controlsReady]);
+
+  // ★ 2026-10-29：`enablePan` 必须**响应式**。编辑器现在按工具切换它——落点类工具（落子标注/
+  //   落内容面板）右键按下即「快速落点」，pan 若同时开着，落点那一下会把视角拖着平移。
+  //   而旧代码只在初始化 effect 里写过一次 controls.enablePan（见 :1092），切工具不生效，
+  //   于是「工具切过去了、pan 还是开」——探针实测 enablePan 恒 true 即此因。
+  //   飞行/步行的 pan 由上面的模式切换 effect 各自决定，这里不越权。
+  useEffect(() => {
+    const oc = controlsRef.current;
+    if (!oc) return;
+    if (cameraModeRef.current !== 'orbit') return;
+    oc.enablePan = enablePan;
+  }, [enablePan, controlsReady]);
 
   // ★ 键盘快捷键：1=轨道模式，2=飞行模式，3=步行模式（第 22 轮：受 enableKeyboard 控制）
   useEffect(() => {
@@ -757,7 +883,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   /** 从缓存模型派生出一个带当前变换的独立实例，避免全局缓存被污染。
    *  对 GLB/OBJ/PLY 等标准网格执行 clone；对 SplatMesh 直接复用（同一模型通常在各视图使用同一校正）。 */
   const deriveModelFromCache = useCallback((cached: THREE.Object3D | SplatMesh): THREE.Object3D | SplatMesh => {
-    if (cached instanceof SplatMesh) {
+    if (isGaussianObject(cached)) {
       return cached;
     }
     try {
@@ -820,6 +946,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           }
         })
         .onComplete(() => {
+          // ★ 2026-10-28 真 bug 修复：tween 完成后必须清空 currentTweenRef。
+          //   旧代码只更新相机、从不置空 ⇒ 该 ref 恒为真，导致：
+          //   ① 环绕自愈监控（1947 行 `!currentTweenRef.current`）永远判定「有动画在跑」而失效；
+          //   ② 编辑器按需渲染判定恒为「动画中」⇒ 静止期照旧每帧渲染（实测 79/79 帧渲染）。
+          //   用 === tween 判定，避免清掉期间新启动的动画。
+          if (currentTweenRef.current === tween) currentTweenRef.current = null;
           camera.position.copy(endPos);
           camera.lookAt(endTarget);
           camera.updateProjectionMatrix();
@@ -937,13 +1069,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     //   本身无效（Spark 自带 encodeLinear），ACES 真正生效是在后处理 OutputPass 读取本值；
     //   直渲兜底（composer 未就绪）仍为扁平输出。曝光 1.0 配 ACES 为标准 filmic 压缩。
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // ★ 编辑器/展示统一对齐官方 viewer26：ACES + 后处理锐化。
+    //   编辑器不放 blur、不裁剪 Spark 高斯核（见下方 editor 分支），避免“降清晰度”；
+    //   toneMapping 仍用 ACES，保证高光层次与官方引擎观感一致。
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
 
     rendererRef.current = renderer;
 
     // ✅ 修复3：完善OrbitControls配置（完全对齐V2）
-    if (enableControls) {
+    if (enableControlsRef.current) {
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
       controls.dampingFactor = dampingFactor;
@@ -990,7 +1125,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     }
 
     // ★ FlyControls：飞行模式（WASD 漫游）—— 第 22 轮：速度/灵敏度从 props 读取
-    if (enableControls) {
+    if (enableControlsRef.current) {
       const flyControls = new FlyControls(camera, renderer.domElement);
       flyControls.movementSpeed = flySpeed;
       flyControls.rollSpeed = rollSpeed;
@@ -1017,13 +1152,75 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     //   观感的稳妥起点；若仍嫌糊且不介意边缘锯齿可继续下调至 0（但缺失 AA 会出现噪点）。
     const spark = new SparkRenderer({
       renderer,
-      maxStdDev: Math.sqrt(5),
-      minAlpha: 0.008,
-      blurAmount: 0.12,
+      // ★ 编辑器原画：不做去噪式 alpha 裁剪、不加模糊。
+      //   质量档继续保留原先调优值（展示端观感）。
+      // ★★ 2026-10-28 画质实测改判（_sweep_pixelradius.mjs / _sweep_closerange.mjs，
+      //   同 harness 负控 restore==baseline 逐位吻合）：本模型 scales.codebook 顶到
+      //   ln 6.21 ⇒ 存在 500 单位尺度的离群泼溅（15 单位场景），Spark 默认
+      //   maxPixelRadius=512 放任其投影成横穿全屏的白色光针（用户「画质根本不行」）。
+      //   钳到 32px 后梯度清晰度 远 +9.6% / 全貌 +11.2% / 近景 +6.8%，亮度单调下降
+      //   （138.4→131.5 = 奶白雾膜消失）；√8→√3 再收高斯核长尾，叠加后 远 +24.9%。
+      //   16px 更锐但近景地面出现颗粒化「钳孔」，故取 32。
+      maxStdDev: perfProfileRef.current === 'editor' ? Math.sqrt(3) : Math.sqrt(5),
+      minAlpha: perfProfileRef.current === 'editor' ? 0.5 / 255 : 0.008,
+      blurAmount: perfProfileRef.current === 'editor' ? 0 : 0.12,
+      ...(perfProfileRef.current === 'editor' ? { maxPixelRadius: 32 } : {}),
       premultipliedAlpha: true,
+      // ★★ 2026-10-25 回退：depthWrite 必须保持 false（Spark 官方默认）。
+      //   官方 SparkRendererOptions.depthWrite 注释明确警告：开启会「undesirable results because
+      //   most of the Gsplat is transparent」——高斯是半透明叠加，写深度会破坏 alpha 混合/自排序粒度
+      //   → 大面积拉伸条纹、透明度错乱（用户截图「底膜画布很不灵活/乱成一团」的直接原因）。
+      //   早前为「让 GPU 深度回读(pickPoint)对高斯生效」擅自改 true 属误判：牺牲画面换拾取不可接受。
+      //   拾取改由下方 pickPoint 的「高斯防御（失败返回 null）」+ computeDropWorld 视线兜底，保证不埋地；
+      //   要精确表面拾取，后续应走 Spark 原生 SplatMesh.raycast()（raycastable/lodRaycast），勿污染深度缓冲。
       depthWrite: false,
       depthTest: true,
+      // ★ 编辑器档：排序节流。默认 minSortIntervalMs=0 ⇒ 相机一动就每帧对 800 万点
+      //   做 GPU 基数排序 + 深度回读（getBufferSubData/clientWaitSync 会强制 GPU flush）。
+      //   120ms ⇒ 排序 ≤8 次/秒，半透明顺序滞后 ≤120ms（肉眼不可辨），换拖拽跟手度。
+      ...(perfProfileRef.current === 'editor' ? { minSortIntervalMs: 120 } : {}),
     });
+    if (import.meta.env.DEV) {
+      // e2e 探针读相机/控制器实态（操控手感只能靠「拖多少像素→转多少度」断言验证）
+      Object.assign(window, {
+        __editorSpark: spark,
+        __editorCam: camera,
+        __editorControls: controlsRef.current,
+        __editorFlyControls: flyControlsRef.current,
+        __editorMode: () => cameraModeRef.current,
+        // 后处理锐化强度读写（画质 A/B 取证：tests/_sharpness_ab_probe.mjs）。
+        // 传数值即改档并回读，不传只回读；引用惰性读取，故本行早于 composer 建立也无妨。
+        __editorSharpen: (v?: number) => {
+          const p = unsharpPassRef.current;
+          if (!p) return null;
+          if (typeof v === 'number') p.uniforms.amount.value = v;
+          return p.uniforms.amount.value as number;
+        },
+        // e2e 取证：「每帧 60ms 花在哪」只有拿到合成器/渲染器实态才能分档量（关某条 pass 再量
+        // 出画帧率）；顺带回读循环的常驻条件（continuous/tween/lock/pointer）。惰性读取，
+        // 故写在本行（composer 稍后才建立）也无妨。见 tests/_drag_cost_probe.mjs。
+        __editorDbg: () => ({
+          composer: composerRef.current,
+          renderer: rendererRef.current,
+          passes: composerRef.current?.passes?.map((p) => ({
+            name: (p as any).constructor?.name ?? '?',
+            enabled: (p as any).enabled,
+            renderToScreen: !!(p as any).renderToScreen,
+          })) ?? null,
+          pixelRatio: rendererRef.current?.getPixelRatio?.() ?? null,
+          drawingBufferSize: rendererRef.current?.domElement
+            ? [rendererRef.current.domElement.width, rendererRef.current.domElement.height]
+            : null,
+          continuousKeys: [...continuousRenderKeysRef.current],
+          renderingLock: renderingLockRef.current,
+          // 手势期欠的那次精确补画（tests/_loop_chain_probe.mjs 用它验证「松手后确实收尾」）
+          owesPreciseRepaint: pendingPrecisePaintRef.current,
+          pointerDown: pointerDownRef.current,
+          sortFrozen: sortFrozenRef.current,
+          hasTween: !!currentTweenRef.current,
+        }),
+      });
+    }
     sparkRef.current = spark;
     scene.add(spark);
 
@@ -1038,13 +1235,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(width, height);
     composer.addPass(new RenderPass(scene, camera));
+    // OutputPass 保留：负责 ACES 后的 sRGB 输出。
     composer.addPass(new OutputPass());
-    const unsharp = new ShaderPass(UnsharpShader);
-    unsharp.uniforms.amount.value = 0.6;
-    unsharp.uniforms.resolution.value.set(renderer.domElement.width, renderer.domElement.height);
-    composer.addPass(unsharp);
+    // 官方 viewer26 默认 sharpness=0.3；编辑器用同一强度，展示端保留原有 0.6 增强。
+    {
+      const unsharp = new ShaderPass(UnsharpShader);
+      unsharp.uniforms.amount.value = perfProfileRef.current === 'editor' ? 0.3 : 0.6;
+      unsharp.uniforms.resolution.value.set(renderer.domElement.width, renderer.domElement.height);
+      composer.addPass(unsharp);
+      unsharpPassRef.current = unsharp;
+    }
     composerRef.current = composer;
-    unsharpPassRef.current = unsharp;
 
     console.log('✨ SparkRenderer已创建并添加到场景');
     
@@ -1060,9 +1261,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       decorationRef.current.apply(effectiveDecorations);
     }
     
+    // ★ 2026-10-25：通知「控制器已就位」——让相机模式 effect 在 oc 存在时再跑一次，
+    //   把 oc.enabled 同步成正确值（否则永远停在初始化时的 false）。
+    setControlsReady(true);
     console.log('🎨 Base3DViewer场景初始化完成');
     return true;  // ✅ 对齐V2：返回true表示成功
-  }, [backgroundColor, enableControls, autoRotate, effectiveDecorations]);
+    // ★ 2026-10-25：`enableControls` **移出依赖**（原在此 ⇒ 切工具即全量重建场景，见 enableControlsRef 注释）。
+    //   它只在**初始化那一刻**决定要不要建控制器；之后的启用/禁用走 oc.enabled 响应式同步。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backgroundColor, autoRotate, effectiveDecorations]);
 
   /**
    * 加载SPZ模型（高斯泼溅）- 完全对齐V2第857-1006行
@@ -1072,27 +1279,36 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     
     // ★ 先查全局缓存，再查局部缓存
     let cachedModel = globalModelCache.get(modelUrl);
-    if (cachedModel && cachedModel instanceof SplatMesh) {
+    if (cachedModel && isGaussianObject(cachedModel)) {
       console.log('📦 命中全局缓存，复用模型:', modelUrl);
       modelCacheRef.current.set(modelUrl, cachedModel); // 同步到局部缓存
     } else {
       const localCached = modelCacheRef.current.get(modelUrl);
-      if (localCached && localCached instanceof SplatMesh) {
+      if (localCached && isGaussianObject(localCached)) {
         console.log('📦 命中局部缓存，复用模型:', modelUrl);
         cachedModel = localCached;
       }
     }
-    if (cachedModel && cachedModel instanceof SplatMesh) {
+    // ★ 2026-10-25 活体校验：跨挂载复用时，缓存里的对象可能已被释放（旧版本卸载即 dispose、
+    //   LRU 淘汰、或 WebGL 上下文丢失后数据失效）。拿到"死对象"若照旧上屏 = 黑屏/不可见，
+    //   比冷加载还糟。⇒ 以点数可探测性作为最低限度的存活判据，不通过则视为未命中走冷加载。
+    if (cachedModel && isGaussianObject(cachedModel) && !isCachedModelAlive(cachedModel)) {
+      console.warn('⚠️ 缓存模型已失效（数据被释放），改为冷加载:', modelUrl);
+      try { globalModelCache.delete(modelUrl); } catch { /* ignore */ }
+      modelCacheRef.current.delete(modelUrl);
+      cachedModel = undefined;
+    }
+    if (cachedModel && isGaussianObject(cachedModel)) {
       setError(null);
       setLoading(true);
       setModelLoaded(false);
       setProgress(10);
       setLoadingStage('initializing');
-      
+
       if (controlsRef.current) {
         controlsRef.current.enabled = false;
       }
-      
+
       const derivedModel = deriveModelFromCache(cachedModel) as SplatMesh;
       modelRef.current = derivedModel;
       sparkRef.current.add(derivedModel);
@@ -1241,7 +1457,57 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           animateCameraTo(cam, ctl, fit.cameraPosition, fit.modelCenter, 700);
           earlyFitBox = box;
           console.log('🎯 骨架早取景完成（相机动画飞向轮廓）');
+          // ★★ 2026-10-29 编辑器「尽快可操作」：真机实测同一张 7,995,728 splat 底模
+          //   （tests/_load_cache_probe.mjs）+1.98s 骨架已上屏、+4.16s 取景落位，但控制器
+          //   原本要等全量加载完成（+9.6s）才 enabled=true ⇒ 用户对着一个已经看得见、
+          //   也已经取景到位的场景干等 5.4s 不能转。现在落位即交还控制权。
+          //   配套的接管标记：这一段用户真动过相机，末尾那次二次取景就不再把视角拽走
+          //   （skipFinalFit 与「盒相近则跳」同一语义，只是触发原因换成「用户已接管」）。
+          if (perfProfileRef.current === 'editor') {
+            ctl.enabled = true;
+            const takeover = () => {
+              skipFinalFit = true;
+              canvas.removeEventListener('pointerdown', takeover, true);
+              canvas.removeEventListener('wheel', takeover, true);
+            };
+            canvas.addEventListener('pointerdown', takeover, { capture: true });
+            canvas.addEventListener('wheel', takeover, { capture: true });
+          }
         }, 250);
+      };
+
+      // ★★ 编辑器加载提速（2026-10-28 实测 70s 定案）：L1→L4 渐进编排（剪影配额加密
+      //   →轮廓先行→薄膜定标→134 批写实加密→9.1s 真高斯渐现）是为**前台观赏**设计的，
+      //   编辑器要的是「尽快拿到可编辑的全量泼溅」。实测 107.79MB 在 +3.0s 就已全部落地，
+      //   其后 ~55s 全是主线程上的显示调度 choreography：
+      //     · 写实加密 134 批 = 33s（每批 refreshDrawCap/位逆序补显/描边放行等**按批**计费）
+      //     · 真高斯渐现 = 9.1s（纯时间轴，零数据工作）
+      //   两个既有全局旋钮正好各自对上其一，且都只改节奏、终态 numSplats 恒 = count（不降画质）：
+      //     setProgressiveSpeed(4) → BATCH 6万→24万，批数 134→34（按批开销 ÷4）
+      //     setRevealDurationScale(0.25) → 渐现窗口 9.1s→2.3s
+      // ★ 这两个是模块级全局 ⇒ 必须用完还原，否则 SPA 内切到前台展示页会继承粗节奏。
+      const editorFast = perfProfileRef.current === 'editor';
+      const withEditorPace = async <T,>(run: () => Promise<T>): Promise<T> => {
+        if (!editorFast) return run();
+        const pacePrev = getProgressiveSpeed();
+        const durPrev = getRevealDurationScale();
+        setProgressiveSpeed(4);
+        setRevealDurationScale(0.25);
+        try {
+          return await run();
+        } finally {
+          setProgressiveSpeed(pacePrev);
+          setRevealDurationScale(durPrev);
+        }
+      };
+      // ★★ 编辑器不接 getViewport：那是「像素覆盖率门控 / 自适应密度上限」的实测开关源，
+      //   属观赏期逻辑；接了就会在写实加密期每 4 批投影百万点（refreshDrawCap）。
+      const viewportProvider = editorFast ? undefined : () => {
+        const cam = cameraRef.current;
+        const el = rendererRef.current?.domElement;
+        const w = el?.width ?? 0;
+        const h = el?.height ?? 0;
+        return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
       };
 
       // ★ [优先级] isStreaming 优先于 modelFormat 判断
@@ -1254,7 +1520,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         // ★ 刻意不用运行时 lod:true（2026-09-24 实测）：LoD 树建树会阻塞 initialized
         //   ~20s（193 万点），用户要干等；泼溅级渐进细化走 .RAD 离线路线（方案 P2）。
         console.log('🌟 高斯PLY：渐进骨架管线（边下边上屏 → 泼溅接管）');
-        const prog = await loadGaussianProgressive(modelUrl, {
+        const prog = await withEditorPace(() => loadGaussianProgressive(modelUrl, {
           onProgress: (p) => {
             if (loadingTimedOut) return;
             progressReceived = true;
@@ -1265,14 +1531,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           signal,
           // ★★ 视口提供者（2026-09-27 统一轮廓标准）：生产链路必须接，否则覆盖率门控
           //   在生产环境退化为"不测量"（demo 接了、生产没接 = 两个环境判据不同）。
-          getViewport: () => {
-            const cam = cameraRef.current;
-            const el = rendererRef.current?.domElement;
-            const w = el?.width ?? 0;
-            const h = el?.height ?? 0;
-            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
-          },
-        });
+          //   编辑器档除外（见上方 withEditorPace 注：观赏期实测开销，非编辑所需）。
+          getViewport: viewportProvider,
+        }));
         splat = prog.model as SplatMesh;
         // ★ 骨架早取景后：完整盒与早取景盒相近 → 跳过下方二次取景（避免相机跳变）；
         //   相差大（点序空间偏斜的文件）→ 保留修正（必要时的一次校正）
@@ -1289,7 +1550,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         //   （「无视口→不做覆盖率实测」），SOG 分支却正常——同机不同格式判据不同。
         //   补齐 getViewport（与上方 PLY 直连分支同款）；onMeansBBox/onStage/signal
         //   属于更深接线（ModelLoader options 已支持），本波先接门控关键项。
-        const loadResult = await withRetry(() => ModelLoader.load(modelUrl, (progress) => {
+        const loadResult = await withEditorPace(() => withRetry(() => ModelLoader.load(modelUrl, (progress) => {
           if (loadingTimedOut) return;
           setProgress(progress.progress);
           if (progress.stage === 'loading') progressReceived = true;
@@ -1298,14 +1559,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           onSkeleton: handleSkeleton,
           // ★ 中止通道（2026-10-01）：StrictMode 双挂载 / 换模型 / 超时 → 旧管线立即自毁
           signal,
-          getViewport: () => {
-            const cam = cameraRef.current;
-            const el = rendererRef.current?.domElement;
-            const w = el?.width ?? 0;
-            const h = el?.height ?? 0;
-            return cam && w > 0 && h > 0 ? { camera: cam, width: w, height: h } : null;
-          },
-        }));
+          getViewport: viewportProvider,
+        })));
 
         splat = loadResult.model as SplatMesh;
       }
@@ -1412,7 +1667,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     // ★ 先查局部缓存（GLB/OBJ/STL模型）
     const cachedModel = modelCacheRef.current.get(modelUrl);
-    if (cachedModel && !(cachedModel instanceof SplatMesh)) {
+    if (cachedModel && !(isGaussianObject(cachedModel))) {
       console.log('📦 命中局部缓存，复用GLB模型:', modelUrl);
       const derivedModel = deriveModelFromCache(cachedModel);
       modelRef.current = derivedModel;
@@ -1526,7 +1781,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     // ★ 先查局部缓存
     const cachedModel = modelCacheRef.current.get(modelUrl);
-    if (cachedModel && !(cachedModel instanceof SplatMesh)) {
+    if (cachedModel && !(isGaussianObject(cachedModel))) {
       console.log('📦 命中局部缓存，复用PLY模型:', modelUrl);
       const derivedModel = deriveModelFromCache(cachedModel);
       modelRef.current = derivedModel;
@@ -1859,23 +2114,42 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       // 更新控制器：根据当前相机模式切换 OrbitControls / FlyControls
       const currentMode = cameraModeRef.current;
       if (currentMode === 'fly') {
-        // 飞行模式：使用 FlyControls（自带 delta 时间管理）
+        // 飞行模式：使用引擎自带 FlyControls
+        // ★ 2026-10-28 量纲修复（three r180 API 变更）：FlyControls.update(delta) 的入参是
+        //   **本帧时长（秒）**（r180 源码 `moveMult = delta * movementSpeed`）。旧写法传
+        //   performance.now() 是 r15x 之前「update(time) 内部自算差值」时代的用法；升级后差值
+        //   没了、数值却仍是「自导航起点的毫秒」⇒ 单帧位移被放大上万倍。运行时取证：相机一帧
+        //   被 translateZ 推 -30483 单位（栈见 tests/_fly_writer_probe.mjs），即「一进飞行按 W
+        //   就冲到边界/黑屏」= 用户反馈的「完全不是官方效果」。首帧 prev 未播种 ⇒ 位移 0。
         const fc = flyControlsRef.current;
-        if (fc) fc.update(performance.now());
+        if (fc) {
+          const nowMs = performance.now();
+          const prev = flyFramePrevMsRef.current || nowMs;
+          flyFramePrevMsRef.current = nowMs;
+          fc.update(Math.min(0.1, Math.max(0, (nowMs - prev) / 1000)));
+        }
       } else if (controls && !isOrbitRunning) {
         // 轨道模式：使用 OrbitControls（★ 环绕进行中跳过，避免干扰）
         controls.update();
       }
 
-      // ★ 渲染锁超时保护：spark.update() 超过 500ms 未完成时强制释放
-      if (renderingLockRef.current && isOrbitRunning) {
-        const now = performance.now();
+      // ★ 渲染锁看门狗（2026-10-29 全模式化）：spark.update() 的 promise 有不回来的路径
+      //   （排序 worker 竞态 / 上下文丢失）。锁一旦不回，本循环每帧都判「要画但被锁挡」，
+      //   画面从此彻底冻结——运行时取证：一次 Gizmo 拖拽解冻后的那次补排序挂住，
+      //   紧接着的 72 个 tick 全部 reason=locked、出画 0 次，编辑器变成死屏。
+      //   原保护只在「环绕运行中」生效，编辑器/飞行完全没有 ⇒ 改为无条件计时 + 超时强制放锁，
+      //   并用世代号让迟到回调不得释放"别人持有的锁"。
+      if (renderingLockRef.current) {
+        const nowLock = performance.now();
         if (!renderingLockTimerRef.current) {
-          renderingLockTimerRef.current = now;
-        } else if (now - renderingLockTimerRef.current > 500) {
-          console.warn('⚠️ 渲染锁超时，强制释放');
+          renderingLockTimerRef.current = nowLock;
+        } else if (nowLock - renderingLockTimerRef.current > 800) {
+          console.warn('⚠️ 渲染锁超时(800ms)，强制释放（spark.update 未回调）');
           renderingLockRef.current = false;
           renderingLockTimerRef.current = 0;
+          lockSeqRef.current += 1;   // 作废那一次还在飞的回调
+          const stW = (window as any).__scRenderStat;
+          if (stW) stW.lockStuck = (stW.lockStuck || 0) + 1;
         }
       } else {
         renderingLockTimerRef.current = 0;
@@ -1885,10 +2159,179 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       //   ——航拍/俯视机位也能勾出建筑体块，剪影期就能读出结构
       skeletonRef.current?.refreshDepthEdges?.(camera);
 
+      // ★ 按需渲染判定（仅 perfProfile='editor'）：
+      //   编辑器里用户大部分时间在填右侧面板/看列表，画面静止却仍每帧渲染 800 万高斯
+      //   ⇒ 整页被拖到 ~12fps，输入框、下拉、拖拽面板都跟着顿。
+      //   判定顺序：① 非 editor 档恒渲染（默认行为零变化）② 加载中/环绕/Tween/飞行中
+      //   持续渲染 ③ 显式 requestRender ④ 相机位姿变化 ⑤ 兜底 1s 一次（防任何漏置脏死锁）。
+      let needRender = true;
+      let reason = 'always';
+      // 「先动画面、后补次序」窗口（仅 editor 档会置真）：见下方 stalePaint 赋值处
+      let stalePaint = false;
+      // 本帧走「直接提交」通道（不等 spark.update 回调）：手势期 或 排序正在飞
+      let directSubmit = false;
+      // 相机这一帧是否还在真的挪（非 editor 档恒为 false ⇒ 循环自停行为零变化）
+      let camMoved = false;
+      if (perfProfileRef.current === 'editor') {
+        // ★ 2026-10-29 零分配化：旧写法每帧拼一个 `${x.toFixed(3)},...${q.w.toFixed(4)}` 字符串
+        //   （7 次 toFixed + 1 次拼接 = 每帧 ~8 个临时对象，rAF 60Hz 下持续喂 GC，编辑器里
+        //   CDP 采样的 (garbage collector) 分片就是这么来的）。位姿比较不需要字符串，
+        //   按原子段数值比即可；阈值沿用原量化精度（位置 1e-3 米 / 四元数 1e-4）。
+        const cp = camera.position;
+        const cq = camera.quaternion;
+        const lastPose = lastCamPoseRef.current;
+        camMoved = !lastPose
+          || Math.abs(cp.x - lastPose[0]) > 1e-3 || Math.abs(cp.y - lastPose[1]) > 1e-3 || Math.abs(cp.z - lastPose[2]) > 1e-3
+          || Math.abs(cq.x - lastPose[3]) > 1e-4 || Math.abs(cq.y - lastPose[4]) > 1e-4
+          || Math.abs(cq.z - lastPose[5]) > 1e-4 || Math.abs(cq.w - lastPose[6]) > 1e-4;
+        // ★ 2026-10-29 时钟统一（真机取证判定的死代码）：此处原用 Date.now()，而
+        //   interactionUntilRef 写入的是 performance.now() + 260（见交互唤醒监听）。
+        //   两个时钟差了「epoch vs 页面运行时长」≈1.7e12 ⇒ `nowMs < interactionUntil`
+        //   恒为假，松手后的 260ms 交互窗从未生效：排序节流在松手那一刻就从 240ms
+        //   掉回 120ms，尾窗反而多排一倍。tests/_gesture_sort_ab.mjs 的尾窗读数
+        //   （C 臂 120ms：presentedHz 8.1 / 最长空窗 194~214ms，A 臂 240ms：14.8 / 26ms）
+        //   正是这个形状。performance.now() 与本文件其余计时（渲染锁、markInteraction）同源。
+        const nowMs = performance.now();
+        // ★ 拖拽/滚轮后的短窗口 + 指针按下期间：把 800 万高斯的 GPU 排序从 120ms
+        //   放宽到 240ms，先保“手跟得上”；松手 260ms 后自动回到 120ms 精度档。
+        const interacting = pointerDownRef.current || nowMs < interactionUntilRef.current;
+        // ★ 冻结档（Gizmo 位移中）：几乎不再触发排序（松手 setSortFrozen(false) 立刻恢复），
+        //   让每一帧都只画不排 ⇒ 位移手势拿到 60Hz 出画。
+        const frozen = sortFrozenRef.current;
+        // ★★ 2026-10-29 「排队等排序」是环绕/位移最后剩下的那截顿挫：8M 高斯一次排序
+        //   ≈188ms，出画必须等 spark.update() 回调 ⇒ 排序节流期间每隔 1~2 帧就白丢一帧。
+        //   运行时取证：Gizmo 拖 locked 12~16/57 帧、环绕 12~25Hz。手势期改为直接提交
+        //   已有缓冲（排序仍按 240ms 在后台跑，只是不再挡画面）：次序最多旧一个节流周期，
+        //   换镜头/物体满帧跟手。松手后 stalePaint=false ⇒ 回到「排序完再画」精确档。
+        //   指针按住即算（覆盖环绕拖、Gizmo 拖、Alt 本体拖三条路径）。
+        // ★ 2026-10-29 窗口延到「松手后 260ms」：OrbitControls 阻尼在松手后仍要滑十几帧，
+        //   而这一段的出画原本要走「等 spark.update() 回调」的精确档（floor 33ms + 锁），
+        //   真机实测尾窗只剩 6~15Hz、最长空窗 194ms（= 用户说的「一停手画面就卡一下」）。
+        //   与手势期同档处理：先出画，滑停后下一次仍走精确排序补画。
+        stalePaint = frozen || interacting;
+        if (spark) {
+          // DEV 覆盖：仅供 A/B 取证（tests/_orbit_sort_look.mjs 用它量化「手势期完全不排序」
+          // 的画面代价）。生产路径恒为 undefined ⇒ 行为与改动前完全一致。
+          const devForced = import.meta.env.DEV
+            ? (window as unknown as { __scForceSortMs?: number }).__scForceSortMs
+            : undefined;
+          spark.minSortIntervalMs = devForced ?? (frozen ? 600_000 : (interacting ? 240 : 120));
+        }
+        // 编辑器内限制到约 30fps 提交，避免控制器更新/React 状态和 Spark 异步排序互相挤压。
+        // ★ 但「画面每帧都在变」的手势不吃这个 30fps 上限：位移/环绕拖拽/飞行 ⇒ 放到 12ms。
+        //   注意别写 16：60Hz 屏 rAF 实测间隔 15.8ms，`>=16` 会稳定漏掉一半帧
+        //   （出画恰好卡在 34~38Hz 就是这么来的）；12 在 60Hz 全放行，在 120Hz 仍收敛到 60。
+        // ★ 唯一退让：排序在飞（锁被占）时回到 33ms。取证依据是画质 A/B
+        //   （tests/_orbit_sort_look.mjs）：环绕期全速出画会把 GPU 队列堆到 1.5s 空洞
+        //   ——排序收尾的 getBufferSubData 是同步等 GPU 的，队列越深等得越久。
+        //   一次排序最多 240ms，按 30Hz 陪跑 = 队列里最多压 7 帧，够它追上。
+        const paintFloorMs = (stalePaint || currentMode === 'fly')
+          ? (renderingLockRef.current ? 33 : 12)
+          : 33;
+        const frameDue = nowMs - lastRenderAtRef.current >= paintFloorMs;
+        const continuous =
+          hasAnimatedContentRef.current ||
+          loadingRef.current ||
+          isOrbitRunning ||
+          currentMode === 'fly' ||
+          // ★ 外部逐帧改对象的动效（实例自转等，见 setContinuousRender）必须参与判定：
+          //   此前它只保住了「主循环不自停」，却进不了渲染门 ⇒ 动效每帧在跑、画面按相机变化
+          //   与 1s 兜底才刷新，用户看到的就是"自转不生效/一跳一跳"。
+          frozen ||
+          // ★ 2026-10-29 手势期欠的精确补画：相机一停就要走一次「排序完再画」收尾。
+          //   不进这一项，收尾帧永远等不到 needRender（相机不动⇒camMoved 假），
+          //   循环便停在过期次序那一帧上。
+          pendingPrecisePaintRef.current ||
+          continuousRenderKeysRef.current.size > 0;
+        needRender =
+          forceRenderRef.current ||
+          (continuous && frameDue) ||
+          (camMoved && frameDue) ||
+          nowMs - lastRenderAtRef.current > 1000;
+        reason = forceRenderRef.current ? 'force'
+          : hasAnimatedContentRef.current ? 'anim'
+          : loadingRef.current ? 'loading'
+          : isOrbitRunning ? 'orbit'
+          : currentMode === 'fly' ? 'fly'
+          : frozen ? 'drag'
+          : camMoved ? 'cammove'
+          : nowMs - lastRenderAtRef.current > 1000 ? 'fallback1s'
+          // ★ 2026-10-29：持续渲染事件键（视频屏真在出画 / 实例自转）单列一档。放在链尾，
+          //   不抢 force/orbit/fly/drag/cammove 这些更具体的归因——否则探针日志里凡是开动画
+          //   的会话一律显示 'anim'，「谁让这一帧画的」就再也读不出来了。
+          : continuousRenderKeysRef.current.size > 0 ? 'anim' : 'skip';
+        // ★★ 2026-10-29 拖拽 ~7Hz 跳变的根修：脏标记必须「画成了才销账」。
+        //   原写法在判定成立的这一刻就清 forceRender / 更新 lastCamKey·lastRenderAt，
+        //   可下面真正出画还要过 `!renderingLockRef.current` 这道闸——上一帧的
+        //   spark.update() 没回来时这一帧直接不画。于是「判定说要画 + 实际没画 + 账已销」，
+        //   被丢的帧把这次渲染请求吃掉了：拖商品时只有下一个 pointermove 重新置脏才会画，
+        //   画面按输入事件数(≈13) 而非帧数(≈65) 前进 ⇒ 物体一顿一顿。
+        // ★★ 2026-10-29 二次收敛：「不清账、下一帧再要」只解决了一半——下一帧多半还压在
+        //   同一次排序上（8M 高斯一次排序 ≈190ms，33ms 档要连等 5~6 帧），被挡的那几帧
+        //   仍是实打实的空窗。真机 A/B（tests/_gesture_sort_ab.mjs）：松手尾最长空窗 221ms、
+        //   手势期出画 10.9Hz，而把「挡」换成「照画」的对照组是 23.8ms / 12.8Hz。
+        //   现排序在飞时不再整帧作废，改走与手势期同一条直接提交通道（见下方 directSubmit）：
+        //   安全性论证与手势期一致 —— Spark 是 Worker 排完才回主线程上传次序，主线程不可能
+        //   把绘制插进上传中间，最坏只是多提交一帧旧次序；而作废一帧是实打实的画面冻结。
+        //   实测（tests/_gate_block_ab.mjs 同构建交错对照）：这一条在本场景负载里两臂读数全等
+        //   （locked 0/0）——「相机仍在挪 + 精确排序在飞 + 非交互窗」这个交集几乎不出现，
+        //   所以它是**语义正确**的收敛，不是可量化的提速；真正的提速在排序单次成本（见 #21）。
+        directSubmit = stalePaint
+          || (!!spark && !sparkFailedRef.current && !!modelRef.current && renderingLockRef.current);
+        if (needRender) {
+          forceRenderRef.current = false;
+          // ★ 「欠一次、补一次」：stale 出画挂上欠账，非 stale 出画即销账。
+          pendingPrecisePaintRef.current = stalePaint && !!spark && !sparkFailedRef.current;
+          // 复用同一块缓冲（只在首次分配）——「这一帧真的画了」才记为新基准
+          let pose = lastCamPoseRef.current;
+          if (!pose) pose = lastCamPoseRef.current = new Float64Array(7);
+          pose[0] = cp.x; pose[1] = cp.y; pose[2] = cp.z;
+          pose[3] = cq.x; pose[4] = cq.y; pose[5] = cq.z; pose[6] = cq.w;
+          lastRenderAtRef.current = nowMs;
+        }
+        // ★ 诊断：按需渲染是否真的跳过了帧（tests/_pw/23 用）
+        const st = (window as any).__scRenderStat;
+        if (st) {
+          st.total++;
+          if (!needRender) st.skipped++;
+          if (reason === 'locked') st.locked = (st.locked || 0) + 1;
+          st.reasons[reason] = (st.reasons[reason] || 0) + 1;
+          st.sortInterval = spark?.minSortIntervalMs ?? null;
+          const tw = currentTweenRef.current as any;
+          st.tween = tw ? { playing: !!tw.isPlaying, complete: !!tw.isComplete, dur: tw._duration ?? null, t: Math.round(tw._time ?? -1) } : null;
+        }
+      }
+
       // 使用SparkRenderer渲染SplatMesh，降级到普通Three.js渲染GLB
-      if (spark && !sparkFailedRef.current && modelRef.current && !renderingLockRef.current) {
+      // ★★ 手势期「直接出画」通道（stalePaint，见渲染门）：不排队等 spark.update() 的回调。
+      //   为什么安全——Spark 排序是「Worker 排完 → 主线程 texSubImage2D 上传」，主线程不可能
+      //   把绘制插进上传中间，最坏只是多提交一帧旧次序；而排队吞掉的帧是实打实的画面冻结
+      //   （取证：Gizmo 拖 locked 12~16/57 帧 ⇒ 34~38Hz，环绕 locked 6~9 ⇒ 12~25Hz）。
+      const gestureScene = sceneRef.current;
+      if (needRender && directSubmit && spark && !sparkFailedRef.current && modelRef.current && gestureScene) {
+        const startedAt = performance.now();
+        const composer = composerRef.current;
+        if (composer) composer.render();
+        else spark.render(gestureScene, camera);
+        const stF = (window as any).__scRenderStat;
+        if (stF) {
+          const t = performance.now();
+          stF.paints = (stF.paints || 0) + 1;
+          stF.sortMs = Math.round(t - startedAt);
+          if (stF.lastPaint) {
+            const g = Math.round(t - stF.lastPaint);
+            stF.paintGaps = (stF.paintGaps || []).slice(-599);
+            stF.paintGaps.push(g);
+            if (g > (stF.maxPaintGap || 0)) stF.maxPaintGap = g;
+          }
+          stF.lastPaint = t;
+        }
+      } else if (needRender && spark && !sparkFailedRef.current && modelRef.current && !renderingLockRef.current) {
         renderingLockRef.current = true;
+        renderingLockTimerRef.current = performance.now();
+        const lockSeq = ++lockSeqRef.current;
         const currentScene = sceneRef.current;  // ✅ 保存引用，防止异步回调时变成null
+        const sortStartedAt = performance.now();
         if (currentScene) {
           spark.update({ scene: currentScene, camera })
             .then(() => {
@@ -1898,10 +2341,31 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
                 if (composer) composer.render();
                 else spark.render(sceneRef.current, camera);
               }
-              renderingLockRef.current = false;
+              if (lockSeq === lockSeqRef.current) {
+                renderingLockRef.current = false;
+                renderingLockTimerRef.current = 0;
+              }
+              // ★ 诊断：真实「出画」节拍（不是 rAF  tick 数）。拖拽丝滑的唯一硬指标 =
+              //   两次画面更新的最大间隔；sortMs = 这一帧从请求到画完的耗时（含 GPU 排序读回）。
+              const stP = (window as any).__scRenderStat;
+              if (stP) {
+                const t = performance.now();
+                stP.paints = (stP.paints || 0) + 1;
+                stP.sortMs = Math.round(t - sortStartedAt);
+                if (stP.lastPaint) {
+                  const g = Math.round(t - stP.lastPaint);
+                  stP.paintGaps = (stP.paintGaps || []).slice(-599);
+                  stP.paintGaps.push(g);
+                  if (g > (stP.maxPaintGap || 0)) stP.maxPaintGap = g;
+                }
+                stP.lastPaint = t;
+              }
             })
             .catch((sparkErr: unknown) => {
-              renderingLockRef.current = false;
+              if (lockSeq === lockSeqRef.current) {
+                renderingLockRef.current = false;
+                renderingLockTimerRef.current = 0;
+              }
               sparkFailStreakRef.current += 1;
               const msg = sparkErr instanceof Error ? sparkErr.message : String(sparkErr);
               const MAX_SPARK_FAIL_STREAK = 5;
@@ -1922,7 +2386,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           renderingLockRef.current = false;
         }
         sparkReadyRef.current = true;
-      } else if (sceneRef.current && camera && renderer) {
+      } else if (needRender && sceneRef.current && camera && renderer) {
         // 降级到普通Three.js渲染（GLB模型）
         const composer = composerRef.current;
         if (composer) composer.render();
@@ -1946,7 +2410,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       const isFlying = cameraModeRef.current === 'fly';
       // ★ 2026-09-24：外部有持续渲染请求（实例自转等）时不得自停，否则外部改动不会被画出来
       const hasContinuousRender = continuousRenderKeysRef.current.size > 0;
-      const needsNext = !modelRef.current || isOrbitRunning || hasTween || isFlying || pointerDownRef.current || hasContinuousRender;
+      // ★ 2026-10-29 手势期的「欠账补画」必须是保命项，否则循环当场停摆：OrbitControls 阻尼
+      //   在 pointerup 之后仍要滑十几帧，这一段只有循环还在跑才画得出来；滑停后还要再走
+      //   一次「排序完再画」收尾（见 pendingPrecisePaintRef）。此前这条靠 currentTweenRef
+      //   泄漏（hasTween 恒真）意外兜住 —— 泄漏修掉后真机实测尾窗 0.4Hz、最长空窗 1.2~2.3s，
+      //   且停在过期次序那一帧（PAIR 像素差 13.7→32.4）。非 editor 档恒为假 ⇒ 行为零变化。
+      const owesPreciseRepaint = pendingPrecisePaintRef.current;
+      // 相机这一帧仍在真的挪（阻尼未滑停）⇒ 还不能睡：controls.update 就在本循环里，
+      // 循环一停相机连同画面一起定死在半路（editor 档外 camMoved 恒为假）。
+      const needsNext = !modelRef.current || isOrbitRunning || hasTween || isFlying
+        || pointerDownRef.current || hasContinuousRender || owesPreciseRepaint || camMoved;
       if (needsNext) {
         frameIdRef.current = requestAnimationFrame(animate);
       } else {
@@ -2007,7 +2480,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             else mat?.dispose();
           } catch (e) { /* ignore */ }
         }
-        if (modelRef.current instanceof SplatMesh) {
+        if (isGaussianObject(modelRef.current)) {
           try {
             (modelRef.current as any).dispose?.();
           } catch (e) {
@@ -2273,7 +2746,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           .to({ x: point.x, y: point.y, z: point.z }, dur)
           .easing(Easing.Quadratic.InOut)
           .onUpdate(({ x, y, z }) => { controls.target.set(x, y, z); controls.update(); })
-          .onComplete(() => { controls.target.copy(point); controls.update(); if (wasOrbitActive) orbitControllerRef.current?.start(); })
+          .onComplete(() => {
+            if (currentTweenRef.current === tween) currentTweenRef.current = null;   // ★ 同上：完成即置空
+            controls.target.copy(point); controls.update(); if (wasOrbitActive) orbitControllerRef.current?.start();
+          })
           .start();
         currentTweenRef.current = tween;
         TWEEN.add(tween);
@@ -2300,6 +2776,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             controls.update();
           })
           .onComplete(() => {
+            if (currentTweenRef.current === tween) currentTweenRef.current = null;   // ★ 同上：完成即置空
             camera.position.copy(endPos);
             controls.target.copy(point);
             controls.update();
@@ -2392,9 +2869,19 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     const startPosition = camera.position.clone();
     const startTarget = controls.target.clone();
     const startZoom = camera.zoom;
-    
+
+    // ★ S1-9（R4）：目标未变（起点≈终点）则跳过过渡——避免 loadCameraConfig 的「立即 apply + setTimeout(400)」重复触发，
+    //   以及 7 次重试中多余的那几次，在相机已就位时仍跑满 1500ms 下限时长的空动画（相机被短暂锁死 / 重复动画）。
+    //   实测：同一次载入会触发两次完整过渡，第二次「起点=终点 距离 0.00」仍跑 1500ms；此短路把它消成零成本。
+    const posDist = startPosition.distanceTo(targetPosition);
+    const tgtDist = startTarget.distanceTo(targetTarget);
+    if (posDist < 1e-3 && tgtDist < 1e-3 && Math.abs((targetZoom ?? 1) - startZoom) < 1e-3) {
+      console.log('📹 [相机配置] 目标未变，跳过过渡动画');
+      return;
+    }
+
     // 计算动画参数
-    const distance = startPosition.distanceTo(targetPosition);
+    const distance = Math.max(posDist, tgtDist);
     const duration = Math.min(Math.max(distance * 500, 1500), 2500);
     
     console.log(`📹 [相机配置] 开始相机过渡动画：`, {
@@ -2425,6 +2912,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (pointerDownRef.current) {
           tween.stop();
           TWEEN.remove(tween);
+          // stop() 不走 onComplete ⇒ 这条「用户抢占」路径同样要清引用，否则 needsNext 又常驻
+          if (currentTweenRef.current === tween) currentTweenRef.current = null;
           return;
         }
         camera.position.set(pos.x, pos.y, pos.z);
@@ -2436,6 +2925,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       .onComplete(() => {
         console.log('✅ [相机配置] 自定义相机配置平滑过渡完成:', config);
         prevConfigRef.current = config;
+        // ★ 2026-10-29 完成即置空（与 :945 / :2688 / :2717 三处同语义）。此前这条路径漏清，
+        //   currentTweenRef 永久非空 ⇒ ① 动画循环的自停条件 needsNext(:2356 hasTween) 恒真，
+        //   「按需渲染」在静止期也每帧跑 controls.update()/TWEEN.update()/深度边缘回读；
+        //   ② 环绕自愈监控(:2077 `!currentTweenRef.current`) 永远认为「有动画在跑」而失效。
+        //   真机取证：静止 1.2s 连续 6 次回读 hasTween 全为 true（tests/_drag_cost_probe.mjs IDLCK）。
+        if (currentTweenRef.current === tween) currentTweenRef.current = null;
 
         // ★ 恢复环绕动画：优先用持久化ref，再检查prevOrbitEnabled做强制恢复
         const shouldRestart =
@@ -2534,11 +3029,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         //   pointermove 不监听，避免鼠标掠过就持续唤醒；拖拽期间靠 pointerdown/up 保持运行。
         const canvas = canvasRef.current;
         if (canvas) {
-          const onPointerDown = () => { pointerDownRef.current = true; wakeAnimationLoop(); };
-          const onPointerUp = () => { pointerDownRef.current = false; };
-          const onWheel = () => wakeAnimationLoop();
-          const onTouchStart = () => { pointerDownRef.current = true; wakeAnimationLoop(); };
-          const onTouchEnd = () => { pointerDownRef.current = false; };
+          const markInteraction = () => { interactionUntilRef.current = performance.now() + 260; };
+          const onPointerDown = () => { pointerDownRef.current = true; markInteraction(); wakeAnimationLoop(); };
+          const onPointerUp = () => { pointerDownRef.current = false; markInteraction(); };
+          const onWheel = () => { markInteraction(); wakeAnimationLoop(); };
+          const onTouchStart = () => { pointerDownRef.current = true; markInteraction(); wakeAnimationLoop(); };
+          const onTouchEnd = () => { pointerDownRef.current = false; markInteraction(); };
           canvas.addEventListener('pointerdown', onPointerDown);
           canvas.addEventListener('pointerup', onPointerUp);
           canvas.addEventListener('pointercancel', onPointerUp);
@@ -2719,7 +3215,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         } catch (e) { /* ignore */ }
       }
       // ★ 从SparkRenderer移除旧SplatMesh并加入缓存
-      if (modelRef.current instanceof SplatMesh && sparkRef.current) {
+      if (isGaussianObject(modelRef.current) && sparkRef.current) {
         const oldUrl = stateMachine.currentModelUrl;
         sparkRef.current.remove(modelRef.current);
         if (oldUrl) {
@@ -2739,7 +3235,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         }
       }
       // ★ 非SplatMesh → 从场景移除并缓存（保留GPU资源供复用）
-      if (!(modelRef.current instanceof SplatMesh)) {
+      if (!(isGaussianObject(modelRef.current))) {
         const oldUrl = stateMachine.currentModelUrl;
         if (sceneRef.current) {
           sceneRef.current.remove(modelRef.current);
@@ -2752,7 +3248,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             const firstKey = modelCacheRef.current.keys().next().value;
             if (firstKey) {
               const evicted = modelCacheRef.current.get(firstKey);
-              if (evicted && !(evicted instanceof SplatMesh)) {
+              if (evicted && !isGaussianObject(evicted)) {
                 try {
                   (evicted as any).traverse?.((child: any) => {
                     if (child.geometry) child.geometry.dispose();
@@ -2788,8 +3284,37 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     };
   }, []);
 
+  /**
+   * ★ 深度反投影（2026-10-27 抽出）：读单个屏幕点的深度缓冲 → 世界坐标。
+   *   供 pickPoint / pickPointNear 复用；深度为清屏值（背景/透明空洞）时返回 null。
+   *   ⚠️ 调用方需自行保证深度缓冲为最新帧（render 过）。
+   */
+  const readDepthWorld = useCallback((clientX: number, clientY: number): THREE.Vector3 | null => {
+    const canvas = canvasRef.current;
+    const camera = cameraRef.current;
+    const renderer = rendererRef.current;
+    if (!canvas || !camera || !renderer) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const gl = renderer.getContext();
+    const dpr = renderer.getPixelRatio();
+    const px = Math.floor((clientX - rect.left) * dpr);
+    const py = Math.floor((rect.height - (clientY - rect.top)) * dpr); // GL 原点在左下
+    if (px < 0 || py < 0 || px >= renderer.domElement.width || py >= renderer.domElement.height) return null;
+    const buf = new Uint32Array(1);
+    gl.readPixels(px, py, 1, 1, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, buf);
+    const d = buf[0] / 0xffffffff;
+    if (!(d > 0.0001 && d < 0.9999)) return null; // 背景/空洞
+    return new THREE.Vector3(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+      d * 2 - 1,
+    ).unproject(camera);
+  }, []);
+
   // 暴露方法给父组件
   useImperativeHandle(ref, () => {
+    const requestRender = () => { forceRenderRef.current = true; };
     const dispose = () => {
       // ★ 卸载先中止在途加载（2026-10-01）：StrictMode 双挂载下，旧管线若无 abort 通道
       //   会与新一轮管线并发解码百万点级模型（主线程双倍占用 = 「卡」的直接来源）
@@ -2805,19 +3330,34 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         orbitControllerRef.current = null;
       }
       if (modelRef.current) {
-        // ✅ 对齐V2：PLY/GLB Mesh/Points 显式释放 geometry/material
-        if (modelRef.current instanceof THREE.Mesh || modelRef.current instanceof THREE.Points) {
+        // ★★★ 2026-10-25：跨挂载复用底模 —— 卸载时**绝不能 dispose 全局缓存持有的那一份**。
+        //   旧写法无条件 `dispose?.()` ⇒ 缓存里留下一个已释放 GPU 资源的死对象 ⇒
+        //   离开编辑器再回来必然「重新下载 + 重新解码 + 重新上传」（用户反馈：每次加载都
+        //   重新渲染画布等待）。此处只把它从 SparkRenderer 摘下，本体留给全局缓存。
+        //   非缓存持有者（如 Mesh/Points 的 clone 实例）仍按原逻辑释放。
+        const keptAlive = globalModelCache.hasValue(modelRef.current);
+        if (keptAlive) {
           try {
-            (modelRef.current as THREE.Mesh | THREE.Points).geometry.dispose();
-            const mat = (modelRef.current as THREE.Mesh | THREE.Points).material;
-            if (Array.isArray(mat)) mat.forEach(m => m.dispose());
-            else mat?.dispose();
+            if (isGaussianObject(modelRef.current) && sparkRef.current) {
+              sparkRef.current.remove(modelRef.current);
+            }
           } catch (e) { /* ignore */ }
-        }
-        try {
-          (modelRef.current as any).dispose?.();
-        } catch (e) {
-          console.warn('模型清理警告:', e);
+          console.log('♻️ 底模保留在全局缓存（下次进入直接复用，免重新下载/解码）');
+        } else {
+          // ✅ 对齐V2：PLY/GLB Mesh/Points 显式释放 geometry/material
+          if (modelRef.current instanceof THREE.Mesh || modelRef.current instanceof THREE.Points) {
+            try {
+              (modelRef.current as THREE.Mesh | THREE.Points).geometry.dispose();
+              const mat = (modelRef.current as THREE.Mesh | THREE.Points).material;
+              if (Array.isArray(mat)) mat.forEach(m => m.dispose());
+              else mat?.dispose();
+            } catch (e) { /* ignore */ }
+          }
+          try {
+            (modelRef.current as any).dispose?.();
+          } catch (e) {
+            console.warn('模型清理警告:', e);
+          }
         }
       }
       if (sparkRef.current) {
@@ -2842,33 +3382,21 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         decorationRef.current.dispose();
         decorationRef.current = null;
       }
-      // ★ 清理局部缓存中的GPU资源
+      // ★ 2026-10-25：局部缓存**只清引用，不 dispose、不清全局缓存**。
+      //   旧写法在此逐个 dispose 并 `globalModelCache.delete(url)`，等于每次卸载把
+      //   底模彻底销毁 ⇒ 重进编辑器必然冷加载（用户主诉「每次加载都重新渲染画布等待」）。
+      //   现在对象本体统一由全局缓存持有，最终释放交给它的 LRU/点数预算淘汰；
+      //   本实例只放弃对它们的引用（Map 随组件一起消失）。
       if (modelCacheRef.current) {
-        modelCacheRef.current.forEach((model, url) => {
-          if (model instanceof SplatMesh) {
-            try { (model as any).dispose?.(); } catch { /* ignore */ }
-          } else {
-            try {
-              (model as THREE.Object3D).traverse((child: any) => {
-                if (child.geometry) child.geometry.dispose();
-                if (child.material) {
-                  if (Array.isArray(child.material)) child.material.forEach((m: any) => m.dispose());
-                  else child.material.dispose();
-                }
-              });
-            } catch { /* ignore */ }
-          }
-          // ★ 同步清理全局缓存（防止重挂载后使用已释放的GPU资源）
-          globalModelCache.delete(url);
-        });
         modelCacheRef.current.clear();
       }
-      console.log('🗑️ Base3DViewer资源已释放');
+      console.log('🗑️ Base3DViewer资源已释放（底模已保留在全局缓存，供下次进入复用）');
     };
 
     cleanupRef.current = dispose;
 
     return {
+      requestRender,
       getModel: () => modelRef.current,
 
       // ★ 获取场景根 / 高斯挂载点（供多模型组合：网格族挂 Scene，高斯族挂 SparkRenderer）
@@ -2882,6 +3410,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       // ★ 获取标准轨道控制器（供 TransformControls 拖拽互斥：dragging 时 enabled=false）
       getOrbitControls: () => controlsRef.current,
+      // ★ P2-3：暴露 FlyControls 供外部在自管飞行时禁用内置输入（避免与编辑器自管 WASD 双重驱动）
+      getFlyControls: () => flyControlsRef.current,
 
       /**
        * ★ 外部持续渲染请求（2026-09-24）：实例自转等动效必须「按住」主循环，
@@ -2894,6 +3424,21 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         if (active) set.add(key);
         else set.delete(key);
         if (active) wakeAnimationLoop();
+      },
+
+      /**
+       * ★ Gizmo 位移期冻结排序（契约见 sortFrozenRef 注释）：按下手柄 true、松手 false。
+       *   false 时立刻置脏一次，保证松手那一帧必然重排 + 重画（终态永远是对的）。
+       */
+      setSortFrozen: (frozen: boolean) => {
+        if (sortFrozenRef.current === !!frozen) return;
+        sortFrozenRef.current = !!frozen;
+        if (!frozen) {
+          // 解冻无需"强制补排序"：门控下一 tick 回到 120/240ms 档，而上一真实排序已是拖拽
+          // 开始前 ⇒ 下一次 update() 必然重排一次，终态顺序自动纠正。这里只置脏保证立刻出画。
+          forceRenderRef.current = true;
+        }
+        wakeAnimationLoop();
       },
 
       // ★ 获取模型当前世界缩放（供热点标注系统做 Pin 自然缩放）
@@ -2910,6 +3455,34 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         const m = modelRef.current;
         if (!m || !m.scale) return 1;
         return (m.scale.x + m.scale.y + m.scale.z) / 3;
+      },
+
+      // ★ 邻域容错拾取（2026-10-27）：3DGS 稀疏半透明 ⇒ 单点深度常落空。
+      //   只渲染一次后，按「中心 → 十字 → 对角」逐级外扩采样（半径 5/10/16/24/36px），
+      //   取第一个有效表面点。用于落点/对焦等必须拿到大致表面的场景。
+      pickPointNear: (clientX: number, clientY: number, maxRadiusPx = 24): PickResult | null => {
+        const renderer = rendererRef.current;
+        const scene = sceneRef.current;
+        const camera = cameraRef.current;
+        if (!renderer || !scene || !camera) return null;
+        try {
+          renderer.render(scene, camera); // 一次渲染即可，后续 readPixels 复用同一深度缓冲
+        } catch {
+          return null;
+        }
+        const cand: Array<[number, number]> = [[0, 0]];
+        for (const r of [5, 10, 16, 24, 36]) {
+          if (r > maxRadiusPx) break;
+          cand.push(
+            [r, 0], [-r, 0], [0, r], [0, -r],
+            [r, -r], [-r, -r], [r, r], [-r, r],
+          );
+        }
+        for (const [dx, dy] of cand) {
+          const p = readDepthWorld(clientX + dx, clientY + dy);
+          if (p) return { position: p };
+        }
+        return null;
       },
 
       // ★ 世界坐标拾取（复用内部 getClickPoint 逻辑，供热点标注系统使用）
@@ -3014,6 +3587,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           }
           return { position: hit.point.clone(), normal };
         }
+        // ★ 高斯防御（2026-10-25）：方案2/方案3 的包围球/盒对高斯是采集坐标偏移盒
+        //   （盒心常落 Y≈-100 附近）。一旦 S2.1 深度回读失败（透明/稀疏像素、背景、无头 swiftshader），
+        //   若在此返回盒表面点会把落点/对焦拉到埋地/乱飞坐标——即用户「点击底模镜头拉到空中 /
+        //   双击乱飞」的残留路径。高斯必须依赖深度回读；失败时宁可不返回（null），
+        //   交由 computeDropWorld 的视线兜底处理，绝不再吐偏移盒垃圾点。
+        if (isGaussianObject(model)) return null;
         // 方案2：SplatMesh 包围球
         try {
           const box = new THREE.Box3().setFromObject(model);
@@ -3052,7 +3631,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
             modelCacheRef.current.delete(currentUrl);
             globalModelCache.delete(currentUrl);
           }
-          if (modelRef.current instanceof SplatMesh && sparkRef.current) {
+          if (isGaussianObject(modelRef.current) && sparkRef.current) {
             sparkRef.current.remove(modelRef.current);
             try { (modelRef.current as any).dispose?.(); } catch {}
           } else if (sceneRef.current) {
@@ -3125,7 +3704,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         const oc = controlsRef.current;
         const fc = flyControlsRef.current;
         if (oc && fc) {
-          oc.enabled = mode === 'orbit' || mode === 'fly';
+          // ★ 2026-10-25：同 orbit effect——尊重 enableControls，别把调用方禁用的控制器重新打开
+          oc.enabled = enableControls && (mode === 'orbit' || mode === 'fly');
           oc.autoRotate = mode === 'orbit' ? autoRotate : false;
           oc.enablePan = (mode === 'orbit') && enablePan;
           (fc as any).enabled = mode === 'fly' || mode === 'walk';
@@ -3166,6 +3746,31 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     display: 'block'
   };
 
+  const loadingStep = loadingStage === 'initializing'
+    ? 1
+    : loadingStage === 'loading'
+      ? 2
+      : loadingStage === 'processing'
+        ? 3
+        : 4;
+  const loadingStageLabel = loadingStage === 'initializing'
+    ? t.viewer.loadingInit
+    : loadingStage === 'loading'
+      ? t.viewer.loadingLoading
+      : loadingStage === 'processing'
+        ? t.viewer.loadingProcessing
+        : t.viewer.loadingRendering;
+
+  /**
+   * ★ 2026-10-29 编辑器档不再用「海报 + 居中四步卡」盖住画布（真机实测同一张 8M 底模：
+   *   +1.9s 骨架点云已上屏、+4.1s 早取景完成、+10.0s 全量渐现完成）。
+   *   观赏档那套垫图是为「首次亮相」设计的；编辑器要的是尽快拿到可编辑的画面，
+   *   而海报 + 卡片从 +0s 一路盖到 +10s：这 8 秒里真正在加载的场景既看不见也点不动，
+   *   用户只能对着一张静态封面等一个被 Math.min(90) 夹住、后期根本不动的假百分比。
+   *   现编辑器只留顶部一条不拦交互的细进度 + 阶段小胶囊；观赏档保持原样。
+   */
+  const blockingLoader = perfProfile !== 'editor';
+
   const overlayStyle: React.CSSProperties = {
     position: 'absolute',
     top: 0,
@@ -3173,11 +3778,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     right: 0,
     bottom: 0,
     display: 'flex',
+    flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
     color: '#ffffff',
     fontSize: '14px',
-    pointerEvents: 'none'
+    pointerEvents: 'none',
+    // ★ 必须高于海报层（海报 zIndex:10），否则“海报出来、进度条消失”
+    zIndex: 15,
   };
 
   return (
@@ -3205,9 +3813,15 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         </div>
       )}
       
-      {/* ★ 加载期海报垫底（2026-09-25）：骨架阶段用封面图盖住黑底稀疏点云，底部进度条仍可见；
-          加载完成随 isFadingOut 淡出露出真实 3D。海报层 zIndex 10 < 进度条 15，不挡交互（pointerEvents none）。 */}
-      {loading && skeletonActive && posterUrl && (
+      {/* ★ 加载期海报垫底（2026-09-25 起；2026-10-26 修正时序）：封面图作为**整个模型加载期**
+          的兜底背景，从 loading 一开始（与居中进度条同刻）就铺上，而非等到骨架激活才出现。
+          旧写法用 `loading && skeletonActive && posterUrl` 把关：但 skeletonActive 只在
+          解码/骨架真正开始生成点云时才翻 true（实测大底模要晚 ~14s，远落后于下载进度条的
+          90%+），导致「进度条先到顶、海报十几秒后才冒出来、加载模型文字还挂在上面」的错乱观感
+          （用户反馈「底模加载精度条100%怎么出现海报？海报出来就加载模型这里出现进度条」）。
+          修正后海报与进度条同生共退：loading 全程铺封面，isFadingOut 时淡出露真 3D。
+          海报层 zIndex 10 < 进度条 15，不挡交互（pointerEvents none）。 */}
+      {blockingLoader && loading && posterUrl && (
         <div style={{
           position: 'absolute', inset: 0, zIndex: 10, pointerEvents: 'none',
           opacity: isFadingOut ? 0 : 1, transition: 'opacity 0.5s ease-out',
@@ -3228,48 +3842,79 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       {/* ✅ 加载指示器（2026-10-16 统一为唯一一份）：此前骨架激活时进度 UI 会切到
           底部细条——一次加载先后出现两种加载样式（居中卡 ⇄ 底部细条），用户反馈
           「有两个加载，没必要这么多」。现全程只保留居中指示器，进度条照旧反映
-          真实渐进进度；skeletonActive 仍保留用于海报垫底与骨架生命周期管理。 */}
-      {loading && (
+          真实渐进进度；海报自 2026-10-26 起改为随 loading 全程铺底（不再依赖
+          skeletonActive），skeletonActive 现在只作骨架生命周期内部记账。 */}
+      {blockingLoader && loading && (
         <div style={{
           ...overlayStyle,
           opacity: isFadingOut ? 0 : 1,
           transition: 'opacity 0.3s ease-out'
         }}>
-          {/* 加载阶段提示 */}
-          <div style={{ marginBottom: '10px', fontSize: '16px' }}>
-            {loadingStage === 'initializing' && t.viewer.loadingInit}
-            {loadingStage === 'loading' && t.viewer.loadingLoading}
-            {loadingStage === 'processing' && t.viewer.loadingProcessing}
-            {loadingStage === 'rendering' && t.viewer.loadingRendering}
-          </div>
-          
-          {/* 进度条 */}
           <div style={{
-            width: '200px',
-            height: '4px',
-            backgroundColor: 'rgba(255, 255, 255, 0.2)',
-            borderRadius: '2px',
-            overflow: 'hidden',
-            marginBottom: '10px'
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            minWidth: 260,
+            padding: '16px 22px 14px',
+            borderRadius: 12,
+            background: 'rgba(10, 12, 20, 0.68)',
+            border: '1px solid rgba(255, 255, 255, 0.14)',
+            boxShadow: '0 12px 36px rgba(0, 0, 0, 0.36)',
+            backdropFilter: 'blur(8px)',
           }}>
+            {/* 加载阶段提示：明确“第几步/共几步”，避免只看到海报 */}
+            <div style={{ marginBottom: '10px', fontSize: '15px', fontWeight: 600 }}>
+              步骤 {loadingStep}/4 · {loadingStageLabel}
+            </div>
+
+            {/* 进度条 */}
             <div style={{
-              width: `${progress}%`,
-              height: '100%',
-              backgroundColor: '#00ff00',
-              transition: 'width 0.3s ease'
-            }} />
-          </div>
-          
-          {/* 进度百分比 */}
-          <span style={{ fontSize: '14px' }}>{Math.round(progress)}%</span>
-          
-          {/* 加载提示 */}
-          <div style={{ marginTop: '10px', fontSize: '12px', opacity: 0.6 }}>
-            {t.viewer.loadingHint}
+              width: '220px',
+              height: '5px',
+              backgroundColor: 'rgba(255, 255, 255, 0.18)',
+              borderRadius: '3px',
+              overflow: 'hidden',
+              marginBottom: '9px'
+            }}>
+              <div style={{
+                width: `${progress}%`,
+                height: '100%',
+                backgroundColor: '#6ee7b7',
+                transition: 'width 0.3s ease'
+              }} />
+            </div>
+
+            {/* 进度百分比 */}
+            <span style={{ fontSize: '13px', fontVariantNumeric: 'tabular-nums' }}>{Math.round(progress)}%</span>
+
+            {/* 加载提示 */}
+            <div style={{ marginTop: '8px', fontSize: '11.5px', opacity: 0.72 }}>
+              {t.viewer.loadingHint}
+            </div>
           </div>
         </div>
       )}
       
+      {/* ★ 编辑器档的加载指示：顶部 3px 细进度 + 居中阶段胶囊，pointerEvents:none
+          ⇒ 骨架一点云上屏（实测 +1.9s）用户就能看到并操作真正在充实的场景。 */}
+      {!blockingLoader && loading && (
+        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 16, pointerEvents: 'none' }}>
+          <div style={{ height: 3, background: 'rgba(255,255,255,0.14)' }}>
+            <div style={{
+              height: '100%',
+              width: `${Math.max(4, Math.min(100, progress))}%`,
+              backgroundColor: '#6ee7b7',
+              transition: 'width 0.3s ease',
+            }} />
+          </div>
+          <div style={{
+            position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
+            padding: '3px 10px', borderRadius: 999, fontSize: 11.5, whiteSpace: 'nowrap',
+            color: '#fff', background: 'rgba(10,12,20,0.6)', border: '1px solid rgba(255,255,255,0.12)',
+          }}>{loadingStageLabel}</div>
+        </div>
+      )}
+
       {/* 错误状态 */}
       {error && (
         <div style={{ ...overlayStyle, color: '#ff4444' }}>
@@ -3355,7 +4000,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
                 const oc = controlsRef.current;
                 const fc = flyControlsRef.current;
                 if (oc) {
-                  oc.enabled = key === 'orbit' || key === 'fly';
+                  // ★ 2026-10-25：同 orbit effect——尊重 enableControls
+                  oc.enabled = enableControls && (key === 'orbit' || key === 'fly');
                   oc.autoRotate = key === 'orbit' ? autoRotate : false;
                   oc.enablePan = (key === 'orbit') && enablePan; // ★ D1 契约：pan 只在「orbit + 编辑器开启」时可用（与 :3130 setCameraMode 同款，防展示卡片切模式后 pan 被意外打开）
                 }

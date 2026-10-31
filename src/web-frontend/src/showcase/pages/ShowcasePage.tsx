@@ -40,6 +40,7 @@ import { prefetchLodPackage } from '../utils/lodPrefetch';
 //   后端 /api/v1/models/public 的 page_size 上限 100，库内 199 条 ⇒ 必须分页才取得全。
 const GRID_PAGE_SIZE = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 820px)').matches ? 12 : 24;
 import { computeFrameCamera, isCameraParamsUsable, type FrameCamera } from '../../components/stream/StreamModelCard';
+import { parseCameraParamsLoose } from '@/utils/cameraParams';
 import ModelRail from '../../components/ModelRail';
 
 import type { EngineType, ModelFormat, DeviceTier, EngineStatus } from '../types/showcase';
@@ -116,7 +117,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261016l';
+const VIEWER_VERSION = '20261031a';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -167,6 +168,11 @@ interface CardItem {
   thumbnailVersion?: number;
   /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
   modelTransform?: ModelTransformParams;
+  /**
+   * ★ 2026-10-29 碰撞体 URL（后端 /models/public 探测同目录 scene.voxel.json/.bin 或
+   *   .collision.glb 后下发）。有值才向 iframe 透传 ?collision= ⇒ 引擎放开行走模式。
+   */
+  collisionUrl?: string;
   /** ★ 产品标签（来自后端 product_tags / metadata_json.products） */
   products?: Array<{ nameZh: string; nameEn?: string; color: string }>;
 }
@@ -675,6 +681,94 @@ function ModelPreviewModal({
     return () => { alive = false; };
   }, [item.isStreaming, item.streamUrl, item.modelUrl]);
 
+  // ── ★★ 镜头单一真源 savedCam（2026-10-17「海报→模型渲染无缝衔接」收口）────────────
+  //   iframeSrc 的 ?camera=、四层颗粒 overlay 的 cameraHint、IframeCameraProxy 的初始 pose
+  //   三处必须消费**同一个镜头决策**，否则「引擎机位 ≠ overlay/代理机位」⇒ 揭幕/接管瞬间
+  //   跳变（2026-09-30 用户 9 帧抽样实锤的「薄膜镜头与最终不一致」即此类分叉）。
+  //   决策：DB 保存镜头（短键别名归一 + fallbackCamera 自洽校验）通过才用；
+  //   缺失/不通过 ⇒ null ⇒ **三处一致走引擎 sceneBound 自动取景**（实测艺术展 d≈24.86）。
+  //   ⚠️ 铁律：禁止把 computeFrameCamera 的 bbox 兜底相机当机位消费（means.min/max 被飞点
+  //     撑爆：艺术展 halfLen 124 vs 密集 16.5 → d=268 → 模型缩成小簇/黑卡）。本组件里
+  //     fallbackCamera 只允许作 saneSavedCam 的**参照系**，绝不是机位值。
+  type CamLike = { position?: number[]; angles?: number[]; target?: number[]; distance?: number; fov?: number; mode?: string };
+  // ★ 短键别名归一（2026-09-30 修「camera_params 有值却不生效」）：DB 同列混 4 种生产者形状，
+  //   {p,a,d,f,…} 与 {position,angles,distance,fov,mode} 本就是引擎原生 orbit 语义；
+  //   只做键名别名、保留原始数值，**绝不走 orbit↔target 二次换算**（本项目并存两种欧拉约定，
+  //   round-trip 会让视角方向漂移，实测建造设计 yaw206.9° 前向 x 分量符号翻转）。
+  const aliasShortKeys = (o: CamLike | null): CamLike | null => {
+    if (!o) return null;
+    let r: any = o;
+    if (!r.position && Array.isArray((o as any).p)) r = { ...r, position: (o as any).p };
+    if (!r.angles && Array.isArray((o as any).a)) r = { ...r, angles: (o as any).a };
+    if (typeof r.distance !== 'number' && typeof (o as any).d === 'number') r = { ...r, distance: (o as any).d };
+    if (typeof r.fov !== 'number' && typeof (o as any).f === 'number') r = { ...r, fov: (o as any).f };
+    return r as CamLike;
+  };
+  // ★★ 保存机位「自洽性」校验（萎缩一团收口·恢复侧，2026-10-13 建立，2026-10-18 补结构守卫）：
+  //   DB 坏机位实测（壁炉的客厅）：p 在室内而 d=121.2（ratio=0.058，p 与 d 自相矛盾——
+  //   历史上引擎增量 bbox 漂移期 target 飞走后被存下）。判据（fallbackCamera 仅作参照系）：
+  //   ① ratio=|p−center|/d ∈ [0.15,5]；② d < fbDist×8（远超模型尺度=缩成点）。
+  //   ⚠️ 2026-10-18 删除原「③ d > fbDist×0.15（深入模型内部）」尺度下限：
+  //     该检查依赖 fbDist，而 fbDist 由 computeFrameCamera 的 bbox 推导，对非 SOG 的
+  //     世界坐标 means 历史上被 log 域误判虚高（诚品实证）→ 把合法大空间近景机位
+  //     （d=9.65, ratio=0.47, 朝向 OK）误杀 ⇒ 保存镜头永不还原。真正能捕获坏机位的是
+  //     ratio（自洽性）+ 朝向 + 俯仰三项；深入模型内部的坏位由「朝向背离中心」拦截。
+  //   fb=null（非流式/fetch 失败）→ 结构守卫仍然生效（见下），强校验放行
+  //   （trust-until-disproven：坏机位在 fb 迟到时才翻案，翻案发生在海报揭幕前 ⇒ 用户不可见；
+  //   翻案后 src 变化重载也被海报盖住）。
+  // ★★ 2026-10-18 结构守卫（fb 无关，用户实锤「bbox 预取失败+坏机位=萎缩一团」链条收口）：
+  //   日晷实证 camera_params pitch=-86.4°（相机在模型上方 6.9m、orbit 距 6.3m ⇒ target 被反推
+  //   到 13.2m 高空=背对模型）——旧校验 ratio=0.49 在 [0.15,5] 内**放行**，只靠 fbDist 尺度项
+  //   拦截；一旦 computeFrameCamera 失败（fb=null）即还原 ⇒ 模型不在画面=萎缩一团。
+  //   ④ 俯仰钳制：|pitch|>75° 的轨道机位在模型展示中无合法构图，只可能来自瞬态
+  //      （auto-fit 动画中途/首帧默认位/切模式瞬间）被存下 ⇒ 直接弃用（走引擎自动取景）。
+  //   ⑤ 朝向校验（fb 存在时）：相机前向必须指向模型中心（点积>0），背对/侧后=瞬态坏位。
+  // ★★ 2026-10-19 #颗粒膜 第五刀：⑤类 fb 依赖检查**整体废弃**（铜马首像实锤）。
+  //   【病灶链】真 SOG 的 meta means.mins/maxs 是 log 域 ⇒ 飞点 log 值 ±5~6 展开成 ±300m+
+  //     ⇒ fb（bbox 拟合）本身被撑爆：铜马首像实测 halfLen=440m / target 偏离内容 172m
+  //     ⇒ 三项 fb 检查（ratio=5.7>5 拒、d>fbDist×8、朝向 dot=−115≤0 拒）**全部误杀**，
+  //     DB 好镜头（d=30.4 用户看过且满意的视角）被弃 ⇒ 自动取景 d=108 ⇒
+  //     「点开镜头不是保存海报的镜头」（用户实锤多个模型）。
+  //   【为什么不是收紧 fb】fb 的病根=飞点撑爆 bbox（stale_camera 记忆早有结论：
+  //     「静态 min/max 无法判定坏镜头」）——参照系不可靠时，检查越严误杀越多。
+  //     m10 两级稳健紧凑化已让 sceneBound（引擎侧）可信，但它在 iframe 加载后才存在，
+  //     镜头决策发生在构建 src 之时 ⇒ 前端拿不到可靠参照。
+  //   【取舍】保存镜头的语义=用户在真实渲染里看过且点了保存的视角；误杀=批量性伤害
+  //     （每个误杀模型每次打开都错），陈旧镜头=个别数据问题（用户重存一次即修正，且
+  //     2026-10-17 后保存链路已不写坏机位）。两害取其轻：**信任结构合法的保存镜头**。
+  //   【保留】结构检查（无需任何参照系）：俯仰钳制（|pitch|>75°=瞬态坏位实锤）+
+  //     数值自洽（position/angles/distance 齐全且有限）。
+  const saneSavedCam = (c: CamLike | null, _fb: FrameCamera | null): boolean => {
+    if (!c) return false;
+    const pos = c.position as number[] | undefined;
+    const ang = c.angles as number[] | undefined;
+    const d = typeof c.distance === 'number' ? c.distance : null;
+    if (!pos || !ang || !Array.isArray(ang) || d == null || !(d > 0)) return false;
+    // 数值自洽：位置/朝向必须全有限（脏数据兜底）
+    if (!pos.every(Number.isFinite) || !ang.every(Number.isFinite)) return false;
+    if (!(Math.abs(pos[0]) < 1e6 && Math.abs(pos[1]) < 1e6 && Math.abs(pos[2]) < 1e6)) return false;
+    // ④ 结构守卫：俯仰钳制（fb 无关）
+    if (Math.abs(ang[0]) > 75) return false;
+    // ★ 2026-10-19：fb 依赖检查（ratio / d>fbDist×8 / 朝向点积）已废弃——
+    //   fb 是飞点撑爆 bbox（铜马首像 halfLen=440m 实锤），不可作参照系（见上方大注释）。
+    return true;
+  };
+  const savedCam = useMemo<CamLike | null>(() => {
+    // ★ 2026-10-18：宽容解析——DB 存量存在无引号键脏数据（诚品实证），严格 JSON.parse
+    //   抛错会被当成「无保存相机」⇒ 保存的镜头永不还原（用户实锤）。
+    const raw = camParamsValid
+      ? aliasShortKeys(parseCameraParamsLoose(initialCameraParams) as CamLike | null)
+      : null;
+    if (!raw) return null;
+    if (!saneSavedCam(raw, fallbackCamera)) {
+      console.warn('[Showcase] ⚠️ DB 保存机位未通过自洽校验（ratio/尺度崩坏）⇒ 弃用，改走引擎 sceneBound 自动取景',
+        { distance: raw.distance, fallback: !!fallbackCamera });
+      return null;
+    }
+    return raw;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camParamsValid, initialCameraParams, fallbackCamera]);
+
   // ★ 切换模型/引擎时重置海报与加载层，避免旧状态导致新模型无海报或提前揭开
   useEffect(() => {
     setIs3DReady(false);
@@ -848,9 +942,20 @@ function ModelPreviewModal({
   const [fxColBtnSize, setFxColBtnSize] = useState<number | null>(null);
   const colRef = useRef<HTMLDivElement>(null);   // 量列自身实际高度（v3 防遮挡用）
   const sendCamMode = useCallback((mode: 'orbit' | 'fly' | 'walk'): void => {
-    const w = iframeRef.current?.contentWindow;
+    const frame = iframeRef.current;
+    const w = frame?.contentWindow;
     if (!w) return;
     w.postMessage({ type: 'wb:set-camera-mode', content: { mode } }, '*');
+    // ★ 2026-10-30「点了行走却不迈步」根因修复：WASD 由 iframe 内 window 的 keydown 监听
+    //   消费（m01-input.js:399），而模式按钮画在父页 ⇒ 真实点击后焦点留在父页按钮上
+    //   （实测 activeElement=BUTTON、frame.hasFocus()=false），按键永远进不了引擎。
+    //   walk/fly 需要按键，点击后把焦点交给 iframe；orbit 用不到按键，收回到父页，
+    //   父页的 ESC 关弹窗等快捷键照常。
+    if (mode === 'orbit') {
+      if (document.activeElement === frame) frame?.blur();
+    } else {
+      frame?.focus();
+    }
   }, []);
   useEffect((): (() => void) => {
     // 监听引擎回传的相机模式 / walk 可用性（覆盖键盘 1/2/3 切换的同步）
@@ -858,8 +963,18 @@ function ModelPreviewModal({
       if (e.source !== iframeRef.current?.contentWindow) return;
       const d = e.data;
       if (!d || d.type !== 'wb:camera-mode') return;
+      // 引擎拒绝（无碰撞体 / 场景 <5m）：如实收回 walk，不能停在「已切换」的高亮上
+      if (d.error) {
+        setWalkAllowed(false);
+        return;
+      }
       if (d.mode) setCamMode(d.mode);
       if (typeof d.walkAllowed === 'boolean') setWalkAllowed(d.walkAllowed);
+      // 引擎侧自己退出 walk/fly（按 ESC 等）后，把焦点收回父页，恢复父页快捷键
+      const frame = iframeRef.current;
+      if (d.mode && d.mode !== 'walk' && d.mode !== 'fly' && document.activeElement === frame) {
+        frame?.blur();
+      }
     };
     window.addEventListener('message', onMsg);
     // 轮询：抓取 walkAllowed（碰撞加载后才就绪）+ 引擎内键盘切换的当前模式
@@ -943,6 +1058,8 @@ function ModelPreviewModal({
         }
       } catch { setFxColTop(null); }
     }, 1000);
+    // ★ 2026-10-29 挂载即问一次（原先只等 1s 轮询，进场高亮会错 1s）
+    iframeRef.current?.contentWindow?.postMessage({ type: 'wb:get-camera-mode' }, '*');
     return () => {
       window.removeEventListener('message', onMsg);
       clearInterval(timer);
@@ -1007,77 +1124,40 @@ function ModelPreviewModal({
     if (new URLSearchParams(window.location.search).has('wbselftest')) {
       params.set('wbselftest', '1');
     }
+    // ★ 透传「POINTS 微尘层」开关（2026-10-19 #颗粒膜 E0 复验用）：
+    //   父页 URL `?wbpts=1`（接管）/ `?wbpts=2`（排障：画但不让位，用于区分「没出画」与「闸致黑」）
+    //   ⇒ 转发给引擎 iframe 内的 m31-wb-points.js（它读 iframe 自己的 location.search）。
+    //   缺省不传 ⇒ m31 MODE=0（层关闭，走既有四刀观感，上线零回归）。
+    //   ⚠️ 仅供验证/调参，观感达标后由常量固化，不依赖用户手输参数。
+    const _wbpts = new URLSearchParams(window.location.search).get('wbpts');
+    if (_wbpts != null && _wbpts !== '') {
+      params.set('wbpts', _wbpts);
+    }
     // ★ 海报：流式 / 静态都传，只要库里有缩略图就透传；
     //   viewer26 内部 #loadingWrap 背景图就是靠这个参数注入，避免用户看到 1.79GB 加载期的黑屏。
     if (item.thumbnailUrl) {
       const sep = item.thumbnailUrl.includes('?') ? '&' : '?';
       params.set('poster', iframeSrcPath(item.thumbnailUrl) + sep + '_v=' + (item.thumbnailVersion || 0));
     }
-    // ★★ 相机格式统一（2026-09-30 修「薄膜镜头与最终不一致」根因）：
-    //   viewer26 只认原生 {position,angles,distance,fov,mode}；而无 DB 相机时用的是
-    //   computeFrameCamera 的 {position,target,fov} —— **直传引擎会读不懂 → 引擎自行
-    //   auto-fit**，此时父页面 overlay 却按 {position,target} 解析出了另一套机位 ⇒
-    //   两边必然分叉（用户 9 帧抽样实锤：薄膜一个机位、最终跳另一个）。
-    //   转换口径照抄 SogLabView 的 adaptedCamera（2026-08-29 第33轮修复，已验证）。
-    type CamLike = { position?: number[]; angles?: number[]; target?: number[]; distance?: number; fov?: number; mode?: string };
-    // ★ 短键别名归一（2026-09-30 修「camera_params 有值却不生效 / 相机没有获取成功」）：
-    //   DB 同列混 4 种生产者形状，其中 ②{p,a,d,f,ap,at,cm}（28 个）与 ③{position,angles,
-    //   distance,fov,mode}（26 个）本就是引擎原生 orbit 语义；旧代码只认长键 ⇒ ② 静默丢弃
-    //   ⇒ 不传 &camera= ⇒ 引擎 auto-fit ⇒「萎缩一团」。
-    //   ★★ 这里**只做键名别名、保留原始数值**交给下方原生透传分支，**绝不走 orbit↔target
-    //      二次换算**：本项目并存两种欧拉约定（utils/cameraParams.ts 用 forward=
-    //      (-sinY, cosY·sinP, -cosY·cosP)；而 target 反算隐含 (sinY, -sinP, cosY)），
-    //      round-trip 会让视角方向漂移（实测建造设计 yaw206.9°→ 前向 x 分量符号翻转）。
-    const aliasShortKeys = (o: CamLike | null): CamLike | null => {
-      if (!o) return null;
-      let r: any = o;
-      if (!r.position && Array.isArray((o as any).p)) r = { ...r, position: (o as any).p };
-      if (!r.angles && Array.isArray((o as any).a)) r = { ...r, angles: (o as any).a };
-      if (typeof r.distance !== 'number' && typeof (o as any).d === 'number') r = { ...r, distance: (o as any).d };
-      if (typeof r.fov !== 'number' && typeof (o as any).f === 'number') r = { ...r, fov: (o as any).f };
-      return r as CamLike;
-    };
-    // ★★ 2026-10-13 保存机位「自洽性」校验（萎缩一团收口·恢复侧）：
-    //   DB 坏机位实测（壁炉的客厅）：p=[4.50,2.78,3.75]（室内）而 d=121.2 —— 相机距
-    //   bbox 中心仅 ~7 个单位，orbit 距离却是 121（ratio=0.058）⇒ p 与 d 自相矛盾
-    //   （历史上引擎增量 bbox 漂移期 target 飞走后被存下）。忠实还原 ⇒ 模型缩成画面一小团。
-    //   判据（fallbackCamera 提供参照，仅流式模型有）：
-    //     ① ratio = |p−center| / d ∈ [0.15, 5]（自洽：正常 orbit 机位两者同数量级）
-    //     ② d < fbDist × 8（远超模型尺度 = 缩成点）
-    //     ③ d > fbDist × 0.15（**深入模型内部**：巨型点云（SOG 世界坐标可达数百米）
-    //        内部机位只能看到局部碎片 = 用户报障的「萎缩一团/碎屑盘」，NASA d=10.6、
-    //        建造设计 d=40 对 fbDist≈340 均是内部特写实锤）
-    //   任一不满足 ⇒ 视为坏机位，**弃用 DB 相机**走 fallbackCamera（bbox 固化 fit）。
-    const saneSavedCam = (c: CamLike | null, fb: FrameCamera | null): boolean => {
-      if (!c) return false;
-      if (!fb) return true;                                 // 无参照（非流式/fetch 失败）→ 保持旧行为
-      const pos = c.position as number[] | undefined;
-      const d = typeof c.distance === 'number' ? c.distance : null;
-      if (!pos || d == null || !(d > 0)) return false;
-      const dc = Math.hypot(pos[0] - fb.target[0], pos[1] - fb.target[1], pos[2] - fb.target[2]);
-      const ratio = dc / d;
-      if (ratio < 0.15 || ratio > 5) return false;
-      const fbDist = Math.hypot(fb.position[0] - fb.target[0], fb.position[1] - fb.target[1], fb.position[2] - fb.target[2]) || 1;
-      if (d > fbDist * 8) return false;
-      if (d < fbDist * 0.15) return false;   // 深入模型内部（局部碎片）
-      return true;
-    };
-    const dbCamRaw = camParamsValid
-      ? aliasShortKeys((() => { try { return JSON.parse(initialCameraParams as string) as CamLike; } catch { return null; } })())
-      : null;
-    let dbCamSane = true;
-    if (dbCamRaw && !saneSavedCam(dbCamRaw, fallbackCamera)) {
-      dbCamSane = false;
-      console.warn('[Showcase] ⚠️ DB 保存机位未通过自洽校验（ratio/尺度崩坏）⇒ 弃用，改用 bbox 固化机位',
-        { distance: dbCamRaw.distance, fallback: !!fallbackCamera });
-    }
-    const camRaw: CamLike | null = dbCamRaw && dbCamSane
-      ? dbCamRaw
-      : ((fallbackCamera as CamLike | undefined) ?? null);
+    // ★★ 2026-10-17「镜头单一真源」重构：镜头决策（短键归一 + 自洽校验 + 缺失/坏机位时
+    //   改走引擎 sceneBound 自动取景）已提为组件级 `savedCam`（见组件上方），iframeSrc /
+    //   四层 overlay cameraHint / IframeCameraProxy 初始 pose 三处统一消费它 ⇒ 引擎、
+    //   粒子预览、代理层机位恒一致，揭幕/接管零跳变。此处只做原生格式透传。
+    const camRaw: CamLike | null = savedCam;
     let cam: string | undefined;
     if (camRaw && Array.isArray(camRaw.position)) {
+      // ★ 2026-10-29 保存机位的**交互模式**（mode / 短键 cm）不透传给 iframe：
+      //   库里约 30 条是「飞行时刻」存下的（室内场景居多），透传 ⇒ 引擎 restoreCameraState
+      //   直接把 cameraMode 设成 fly：① 用户每次打开都从飞行起步、环绕钮不亮；
+      //   ② 切 L1↔L4 会重载 iframe，把用户刚选的「环绕」再次打回「飞行」；
+      //   ③ fly 下的 distance 是上一段轨道残留，回到环绕时半径失真 ⇒「环绕像飞行」。
+      //   模式属交互态而非构图（构图 = position/angles/fov，一律原样保留）⇒ 让引擎按默认
+      //   orbit 起步（m10 缺 mode 即 orbit，并会对齐轨道枢纽到模型中心）。
+      const camBody: CamLike = { ...camRaw };
+      delete camBody.mode;
+      delete (camBody as { cm?: string }).cm;
       if (Array.isArray(camRaw.angles)) {
-        cam = JSON.stringify(camRaw);                       // 已是原生格式，原样透传
+        cam = JSON.stringify(camBody);                      // 已是原生格式，原样透传
       } else if (Array.isArray(camRaw.target)) {
         const pos = camRaw.position;
         const tgt = camRaw.target;
@@ -1088,26 +1168,10 @@ function ModelPreviewModal({
         cam = JSON.stringify({ position: pos, angles: [pitch, yaw, 0], distance: dist, fov: camRaw.fov || 60 });
       }
     }
-    // ★ 兜底回退（2026-09-30）：上面两条分支都没产出相机（脏 camera_params / 缺 angles+target）
-    //   时，若已预取 meta.json bbox 得到 fallbackCamera 则用它——保证「绝不无相机 auto-fit」。
-    // ★★ 2026-10-01 修「双击聚焦失灵」回归：**不再写死 mode:'fly'**（下面兜底分支同理）。
-    //   根因链（取证 m08-navigation.js + m12-entry.js:360）：
-    //     引擎默认 cameraMode = 'orbit'；m08 的双击行为**随模式翻转**：
-    //       orbit → 切 fly 并 navigateTo（一次看得见的飞行导航直奔点击点）＝ 用户习惯的"双击过去"
-    //       fly   → 只切 orbit 并挪环绕中心（相机位置不动）＝ 观感上"双击没反应"
-    //   此前相机参数缺失时 URL 无 camera ⇒ 引擎默认 orbit ⇒ 双击是可见的飞行导航；
-    //   相机兜底补齐后所有模型都带显式 camera，而这里写死了 fly ⇒ 双击行为被静默改变。
-    //   ⇒ 转换/兜底生成的相机**省略 mode 字段**（交还引擎默认 orbit）；DB 里用户**显式**保存的
-    //     mode（原生格式透传分支 :817）不受影响，依旧尊重用户选择。
-    if (!cam && fallbackCamera && Array.isArray(fallbackCamera.position) && Array.isArray(fallbackCamera.target)) {
-      const pos = fallbackCamera.position;
-      const tgt = fallbackCamera.target;
-      const dx = pos[0] - tgt[0], dy = pos[1] - tgt[1], dz = pos[2] - tgt[2];
-      const dist = Math.hypot(dx, dy, dz) || 1;
-      const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
-      const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
-      cam = JSON.stringify({ position: pos, angles: [pitch, yaw, 0], distance: dist, fov: fallbackCamera.fov || 55 });
-    }
+    // ★★ 2026-10-17 修复「萎缩成一团」：若上面没产出相机（脏/缺 angles+target 或保存镜头未过自洽校验），
+    //   **不再用 bbox 兜底相机**（其按 means.min/max 算，被飞点撑爆→相机推到 268 远→模型缩成小簇）。
+    //   改为不传 ?camera=，交引擎 sceneBound 紧凑盒（m10-renderer 离群抑制 124→16.5）自动取景，
+    //   实测艺术展 d=24.86、模型填满画面。用户保存且自洽的镜头仍最高优先（上方分支已透传）。
     if (cam) {
       params.set('camera', cam);
     }
@@ -1122,10 +1186,19 @@ function ModelPreviewModal({
     if (item.modelTransform) {
       params.set('modelTransform', JSON.stringify(item.modelTransform));
     }
+    // ★★ 2026-10-29 行走模式（walk）打通：碰撞体 URL 透传 ?collision=（引擎亦认 ?voxel=）。
+    //   引擎侧硬门槛（camera-manager isWalkAllowed）：① collision 非空 ② 场景 bbox 水平
+    //   X、Z 均 ≥5m。满足才 state.walkAllowed=true ⇒ 引擎 #fpsCamera 与父页「行走 Walk」
+    //   按钮才会出现（无碰撞体时按钮被 MODES.filter 直接过滤，等于"隐藏"）。
+    //   扩展名分流：.json → VoxelCollision（配套 .bin），.glb/.gltf → MeshCollision。
+    //   加载失败引擎是 catch→null 静默回退，不影响出画，故此处无需再判失败分支。
+    if (item.collisionUrl) {
+      params.set('collision', iframeSrcPath(item.collisionUrl));
+    }
     // ★ 第 22 轮：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
     viewerParamsToSearchParams(resolvedEntryParams, params);
     return `${viewerBase}?${params.toString()}`;
-  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, initialCameraParams, fallbackCamera, item.modelTransform, resolvedEntryParams, wbMode]);
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, savedCam, item.modelTransform, item.collisionUrl, resolvedEntryParams, wbMode]);
 
   // ★ iframe 四层颗粒点云预览（2026-09-29）：与 Spark 同内核（loadProgressiveGaussian previewOnly），
   //   剪影→薄膜→写实填充→纹理浮现 前三层在父页面透明 canvas 上先行；viewer26 首帧
@@ -1147,11 +1220,15 @@ function ModelPreviewModal({
     // 与 iframe content 参数同源 URL（共享 HTTP 缓存/Range 语义）
     const url = iframeSrcPath(previewUrl);
     const fileType = /\.splat$/i.test(previewUrl) ? (SplatFileType.SPLAT as never) : undefined;
-    // ★ 镜头同源（2026-09-29）：overlay 采用与 viewer26 相同的库机位（DB 保存相机 /
-    //   预览计算相机），消除「粒子镜头与引擎渲染不对应 → 交接整块跳变」
+    // ★ 镜头同源（2026-09-29）：overlay 采用与 viewer26 相同的库机位，消除「粒子镜头与
+    //   引擎渲染不对应 → 交接整块跳变」。
+    // ★★ 2026-10-17：hint 改用单一真源 savedCam——**绝不用 fallbackCamera 撑爆盒当机位**：
+    //   旧写法无 DB 相机时 hint=d=268 撑爆机位，而引擎已改走 sceneBound 自动取景 ⇒
+    //   揭幕交接瞬间整块跳变（=「海报退出没有无缝衔接模型渲染」）。savedCam=null ⇒
+    //   hint=null ⇒ overlay 用预览数据自动取景（同为紧凑口径，与引擎机位天然接近）。
     let cameraHint: { position?: number[]; target?: number[]; fov?: number } | null = null;
     try {
-      const parsed = initialCameraParams ? JSON.parse(initialCameraParams) : fallbackCamera;
+      const parsed = savedCam;
       if (parsed && Array.isArray(parsed.position) && Array.isArray(parsed.target)) {
         // 形态 A：{position, target}（预览计算相机）
         cameraHint = { position: parsed.position, target: parsed.target };
@@ -1180,7 +1257,7 @@ function ModelPreviewModal({
       }
     } catch { /* 非法 JSON → 走 overlay 自动取景 */ }
     // ★ 排障留痕：镜头 hint 是否解析成功（控制台一眼可判 overlay 为何取景不对）
-    console.info('[Showcase] overlay 镜头 hint：', cameraHint ? cameraHint : `未解析（源=${initialCameraParams ? 'DB' : 'fallback'}）`);
+    console.info('[Showcase] overlay 镜头 hint：', cameraHint ? cameraHint : '未解析（savedCam=null ⇒ overlay 自动取景）');
     void ov.run(url, {
       modelTransform: item.modelTransform,
       fileType,
@@ -1225,8 +1302,11 @@ function ModelPreviewModal({
     if (!host) return;
     camProxyRef.current?.dispose();
     camProxyRef.current = new IframeCameraProxy(host, () => iframeRef.current);
-    // 初始机位同源（库机位 / 落底相机），与引擎 &camera= 入参一致 ⇒ 接管零跳变
-    const parsed: any = initialCameraParams ? JSON.parse(initialCameraParams) : fallbackCamera;
+    // 初始机位同源（库机位），与引擎 &camera= 入参一致 ⇒ 接管零跳变。
+    // ★★ 2026-10-17：改用单一真源 savedCam（与 iframeSrc 同决策）；savedCam=null ⇒
+    //   pose=null ⇒ enable 不执行 ⇒ 事件落引擎原生链路（引擎此时正自动取景，口径一致）。
+    //   禁止再用 fallbackCamera 撑爆盒当 pose——旧写法与引擎实际机位必然分叉 ⇒ 接管跳变。
+    const parsed: any = savedCam;
     let pose: { position: [number, number, number]; target: [number, number, number] } | null = null;
     // ★★ 2026-10-05：退化机位（position==target）**不能**当轨道枢轴——实测会让
     //   IframeCameraProxy 的轨道半径恒为 0 ⇒ 拖/滚全失效（用户报「鼠标没反应」）。
@@ -1255,7 +1335,7 @@ function ModelPreviewModal({
     };
     // ★ wbMode：切换渲染模式 ⇒ iframe 重载 ⇒ 代理层同步重建（否则旧实例 active 状态跨iframe残留）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGaussianPreview, effEngine, isGaussianModel, item.id, fallbackCamera, wbMode]);
+  }, [isGaussianPreview, effEngine, isGaussianModel, item.id, savedCam, wbMode]);
 
   // ★ 引擎原生四层阶段广播（m15-wb-skeleton → postMessage 'wb:stage'）→ 驱动 chips。
   //   overlay 路径不再运行，故四层进度需改由引擎回传；非高斯模型引擎不会广播，安全忽略。
@@ -1286,6 +1366,17 @@ function ModelPreviewModal({
     let simulatedProgress = 0;
     let lastRealProgress = 0;
     let stalled = false;
+    // ★★ 2026-10-19 黑屏终修（用户实锤「有些模型海报久留后黑屏」）：
+    //   根因 = POSTER_HARD_MAX_MS/60s 超时**无条件强揭**海报。大 .sog 整包（好八连/上海贵州路
+    //   展馆等）真机慢网下载 >25s ⇒ 硬顶把海报揭掉时 count 仍为 0 ⇒ 揭给空画布 = 纯黑。
+    //   引擎对流式下载是**逐 chunk** fire progress（index.bundle-legacy.js 流式 reader），
+    //   m12 转发 viewer:progress ⇒ 「最近 5s 内有进度上报」即下载仍活跃，此时强揭必然黑屏。
+    //   改为：下载活跃 ⇒ 顺延再查（海报+进度条继续，观感=正常加载）；进度停报（出错/卡死/
+    //   下载完成但四层失效）才强揭——保留 2026-10-12v 防死锁初衷。ALIVE 取 5s：覆盖 chunk 间隔
+    //   与进度条平滑窗，又不至于让真死锁多等太久。
+    const PROGRESS_ALIVE_MS = 5000;
+    let lastProgressAt = 0;
+    const loadAlive = () => lastProgressAt > 0 && (Date.now() - lastProgressAt) < PROGRESS_ALIVE_MS;
 
     // ★ 揭屏策略（2026-08-16 修复黑屏 v2）：
     //   经验教训：
@@ -1306,7 +1397,18 @@ function ModelPreviewModal({
     //   ⇒ 两者必须同源：这里取 CSS 的 500ms。
     //   ★ 这不是为了变慢，而是让淡出**跑完整**；且 wbNative 下 settle 已为 0，
     //     总停留 ≈ 0 + 500ms 淡出，比改动前的 350 + 240(截断) 观感更好。
-    const POSTER_FADE_DURATION_MS = 500;
+    // ★★ 2026-10-17 提速（用户诉求「海报少占用停留、L1-L4 尽早出现」）：500ms → 300ms。
+    //   揭幕判定本身已被下面 120ms 轮询压到最短，剩下的纯遮挡就是这段淡出；
+    //   300ms 仍是完整跑完的柔和交叉淡出（CSS .sg-modal-poster transition 已同步为 0.3s，
+    //   两者必须同源，否则会在淡出中途 abrupt 摘掉海报层出现"啪"一下）。
+    //   附带收益：本计时结束才发 'wb:poster-lifted'（通知引擎恢复瓦片并发解码）⇒ 提前 200ms，
+    //   L2/L3 填充期解码更快 ⇒ 点云长满更早。
+    const POSTER_FADE_DURATION_MS = 300;
+    // ★★ 2026-10-17 提速：揭幕判定轮询 400ms → 120ms（四层 phase 轮询 + LOD coarseReady 轮询共用）。
+    //   揭开时刻 = 「四层 L1 起跑/粗层就绪」+ 本间隔，400ms 时最多白等 400ms（平均 200ms）。
+    //   读的是 iframe 内 __wbSkeleton.state() / __wbOctreeFx.state() 两个纯读函数
+    //   （无 DOM 操作、不触发引擎计算），120ms(≈8/s) 开销可忽略，主线程被解码阻塞时自然顺延。
+    const REVEAL_POLL_MS = 120;
     // ★ 2026-09-30 提速：引擎原生四层（wb=1）下，first-frame 即可见帧（四层微尘/薄膜就是加载观感），
     //   海报不再按「流式 1.8s + 体积加成」干等 ⇒ 350ms 快速揭幕，让用户立刻看到模型逐层生长。
     // ★ P1-7：direct 模式无四层观感去掩盖早期帧 ⇒ 不享受 350ms 提速（沿用原口径，
@@ -1363,8 +1465,21 @@ function ModelPreviewModal({
     //   · 流式：等 wb:stage=L1（最迟等到 maxWait 兜底）⇒ 揭开即有画面。
     //   · direct（无四层，无 wb:stage）：沿用旧常量口径，防 2026-08-16 回归。
     // ══════════════════════════════════════════════════════════════════════
-    // ★「可立即让位」= 四层已接管 + 数据一次到位（非流式）
-    const posterCanRevealFast = wbNative && !item.isStreaming;
+    // ★★ 2026-10-19 #195 定案：**撤销「非流式 0ms 快揭」**（原判据见下方 1363 行的三条依据）。
+    //   原判据是「单发（数据一次到位）⇒ first-frame 时下面已是内容 ⇒ 立即淡出」。
+    //   GPU 实测（ANGLE D3D11，扬州博物馆国宝厅 41.4MB SOG）**证伪**：
+    //     +2177ms  first-frame 揭幕时 phase=**idle**（四层尚未起跑）
+    //               画面 = 引擎原生全量点云：litRatio 0.9999 / meanLuma **83.9**
+    //     +4070ms  四层 L1 起跑，把画面压成微尘：0.267 / **21.4**  ← 亮度骤降 74%
+    //     +6.2s~+14s L2 渐亮 0.27→0.99，+17.7s L4
+    //   ⇒ 用户看到的是「海报淡出 → 画面闪一下 → 骤然变暗 → 慢慢亮回来」，
+    //     这就是 #195「海报退出黑屏空隙」的真身（不是"来不及渲染"）。
+    //   ⇒ 非流式与流式统一：**等四层 L1 起跑（微尘已可见）再揭**，演出从第一眼就是连续的。
+    //     微尘可见度由 m14 的 DUST_K_BASE 保证（0.0027 ⇒ L1 meanLuma 21.4，已标定）。
+    //   兜底：① startPhasePoll 的「四层未安装」快速兜底；② POSTER_SETTLE_MAX_MS 硬顶。
+    //     ⇒ 四层没起来时不会死等海报、也不会比旧版慢多少（见 startPhasePoll 内注释）。
+    //   ★ 若要回退：把本行恢复为 `wbNative && !item.isStreaming` 即可（其余分支自动跟随）。
+    const posterCanRevealFast = false;
     const POSTER_SETTLE_BASE_MS = posterCanRevealFast ? 0 : (item.isStreaming ? 700 : 300);
     const sizeMb = (item.fileSize || 0) / (1024 * 1024);
     const sizeExtraMs = posterCanRevealFast ? 0 : Math.min(Math.floor(sizeMb / 500) * 1000, 6000);
@@ -1394,24 +1509,84 @@ function ModelPreviewModal({
     const startPhasePoll = () => {
       if (pollStopRef.current) return;    // 幂等：已启动
       let stopPoll = false;
+      // ★ 2026-10-19 #195：「无四层」快速兜底计数（见 poll 内注释）
+      let noSkelTicks = 0;
       pollStopRef.current = () => { stopPoll = true; };
+      type SkelState = { installed?: boolean; phase?: string; done?: boolean; count?: number; contentFrame?: boolean };
+      /** ★ 逐帧渲染态（m15 在渲染帧里写）：revealK = 当前实时水位 */
+      type PhaseState = { revealK?: number; phase?: string; skelScale?: number; colorMix?: number; tone?: number };
       const readPhase = () => {
         const w = iframeRef.current?.contentWindow as unknown as
-          { __wbSkeleton?: { state?: () => { phase?: string; done?: boolean } } } | null;
-        return w?.__wbSkeleton?.state?.() ?? null;
+          {
+            __wbSkeleton?: { state?: () => SkelState };
+            __wbPhase?: PhaseState;
+          } | null;
+        return {
+          st: w?.__wbSkeleton?.state?.() ?? null,
+          ph: w?.__wbPhase ?? null,
+        };
       };
       const poll = () => {
         if (stopPoll || posterFadingRef.current || !posterVisibleRef.current) return;
-        let st: { phase?: string; done?: boolean } | null = null;
-        try { st = readPhase(); } catch { /* iframe 尚未就绪：下一拍再试 */ }
+        let st: SkelState | null = null;
+        let phLive: PhaseState | null = null;
+        try { const r = readPhase(); st = r.st; phLive = r.ph; } catch { /* iframe 尚未就绪：下一拍再试 */ }
         const ph = st?.phase;
-        if (ph === 'L1' || ph === 'L2' || ph === 'L4') {
+        // ★★ 2026-10-19 #195「无四层」快速兜底。
+        //   非流式并入「等 L1」通道后，若四层压根没安装（旧引擎 / WebGPU 路径 / 安装失败），
+        //   本通道永远等不到 phase ⇒ 只能挂到 POSTER_SETTLE_MAX_MS(12s) 才揭，
+        //   比旧版「首帧即揭」慢 12 秒 —— 这是不可接受的回归。
+        //   ⇒ 连续 10 拍（120ms/拍 ≈ 1.2s）拿不到「已安装」的四层状态 ⇒ 判定无四层 ⇒ 立即揭。
+        //   此时画面是引擎原生渲染（本身就是完整内容），无黑屏风险，等同旧口径。
+        //   ⚠ 只认 `installed === false`（m15 自己上报「安装失败」的桩，见 m15:53-58），
+        //     **不认 st === null** —— null 表示 iframe 还没起来/脚本还没加载，
+        //     此时快速揭幕就是「揭给空画布」，正是要防的黑屏。
+        if (st && st.installed === false) {
+          noSkelTicks += 1;
+          if (noSkelTicks > 10) {
+            if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+            console.log('[Showcase] 四层未安装（m15 installed=false）⇒ 按引擎原生渲染立即揭幕');
+            revealPoster();
+            return;
+          }
+        } else noSkelTicks = 0;
+        // ★★ 2026-10-17「必须有内容」闸门：揭幕=让位给点云，前提是**真的有点云可看**。
+        //   实测（tests/probe-timeline-1017.mjs）：四层会在引擎刚武装、count 还是 0 时
+        //   就上报 phase='L1'（此时数据仍在下载/解码，画面是空的）⇒ 只看 phase 就揭幕
+        //   = 揭开一片空画布 = 用户最反感的「黑屏」（2026-08-16 回归同型）。
+        //   ⇒ 必须 phase ∈ {L1,L2,L4} **且 count>0**（四层手里已有点数）才揭。
+        //   副作用是正面的：驱逐了「空揭」，揭幕时刻反而更准（就是首个点出现的时刻）。
+        //   count 缺失（四层未安装/旧引擎）⇒ 本通道不揭，交给 settle 兜底与硬顶，不回归。
+        // ★★ 2026-10-18「已渲染」闸门（用户实锤「海报退出有黑屏空隙」）：count>0 只表示
+        //   点云数据已分配，GPU 上传/排序/渲染滞后 1~N 帧；noui=1 下引擎内部海报被隐藏、
+        //   父页海报是唯一封面 ⇒ 数据就绪就揭 = 封面撤了画布还没渲出来 = 纯黑空隙。
+        //   m15 在首帧内容提交后置 contentFrame=true（与 fast-reveal 同刻）⇒ 加这道闸门，
+        //   与引擎内联淡出严格同口径；字段缺失（四层未安装）时不阻断，交兜底不回归。
+        const hasContent = typeof st?.count === 'number' && st.count > 0;
+        const frameReady = st ? st.contentFrame === true : false;
+        // ★★★ 2026-10-20「黑屏」真因闸门（用户实锤：网格点开模型→海报进来就黑屏）：
+        //   前两道闸门只证明「数据已分配」+「首帧已提交」，**不证明画面上已经有颗粒**。
+        //   L1 起点 revealK 可能仍为 0（水位尚未推进 / 径向闸门尚未放行任何点）⇒
+        //   海报此时淡出 = 揭开一片**什么都没画**的画布 = 用户看到的纯黑窗口。
+        //   ⇒ 必须再要求「已显形点数 revealK > 0」：海报一直盖到**第一颗颗粒真的出现**，
+        //     这才是「无缝衔接」的字面语义（封面下沿 = 颗粒起始帧）。
+        //   死锁防护：revealK 字段缺失（四层未安装/旧引擎）**不阻断**（交 settle 兜底与
+        //   25s 硬顶，硬顶已有下载活跃顺延逻辑 ⇒ 不会永久卡住）。
+        // ★ 2026-10-20 补注（选型依据）：不能用 `st.skelK` 当「已显形点数」——
+        //   m15 的 skelK 只是 **L1 水位常量**（count × skelRatio，封顶 5 万），
+        //   L2/L4 相位不再重算 ⇒ 它等价于 count>0，证明不了当前帧画面上有点。
+        //   正确真源 = `window.__wbPhase.revealK`：它由 m15 在**渲染帧**里写
+        //   ⇒ revealK>0 同时证明「至少渲染了一帧」+「水位已推进」。
+        const revealedK = typeof phLive?.revealK === 'number' ? phLive.revealK : null;
+        // 字段缺失（四层未安装/旧引擎）⇒ 不阻断，交 settle 兜底与 25s 硬顶（已有活跃顺延）
+        const hasRevealed = revealedK === null ? true : revealedK > 0;
+        if ((ph === 'L1' || ph === 'L2' || ph === 'L4') && hasContent && frameReady && hasRevealed) {
           if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
-          console.log(`[Showcase] 四层 ${ph} 起跑（同源直查通道，画面已可看）→ 立即揭开海报纸`);
+          console.log(`[Showcase] 四层 ${ph} 起跑，实时水位 revealK=${revealedK ?? 'n/a'}/${st?.count}，首帧内容已提交 → 揭开海报纸`);
           revealPoster();
           return;
         }
-        window.setTimeout(poll, 400);
+        window.setTimeout(poll, REVEAL_POLL_MS);
       };
       poll();
     };
@@ -1440,7 +1615,7 @@ function ModelPreviewModal({
           revealPoster();
           return;
         }
-        window.setTimeout(poll, 400);
+        window.setTimeout(poll, REVEAL_POLL_MS);
       };
       poll();
     };
@@ -1492,16 +1667,20 @@ function ModelPreviewModal({
       window.setTimeout(() => {
         camProxyRef.current?.enable(camNow ?? null);
       }, camNow ? 1100 : 0);
+      // ★★ 2026-10-18 提前解关节流（闭环探针实测修「海报撤除被饿 7.3s」）：
+      //   'wb:poster-lifted' 原在 fade 计时**结束**才发——但这个 setTimeout 挂在与 iframe
+      //   同线程的父页主线程上，大模型解码/上传期被饿（实测新鲜水果店 revealPoster
+      //   5438ms → 海报纸移除 12740ms，引擎被节流多 7.3s ⇒ L2/L3 填充变慢、画面长时间稀疏）。
+      //   淡出是合成器 opacity 动画，不受主线程解码抖动影响 ⇒ 淡出**开始**时即可放行引擎并发；
+      //   计时器只负责 DOM 摘除/状态收尾。
+      try {
+        iframeRef.current?.contentWindow?.postMessage('wb:poster-lifted', '*');
+      } catch { /* 忽略竞态 */ }
       readyTimer = window.setTimeout(() => {
         posterVisibleRef.current = false;
         setPosterVisible(false);
         setIs3DReady(true);
         console.info('[Showcase] 海报纸已移除（settle+淡出走完）');
-        // ★ 2026-10-14 应答 m27 的解码节流：海报已彻底撤走 ⇒ 告诉 iframe 可以恢复
-        //   瓦片并发下载/解码（此前盲等 1.2s，大模型下父页仍被饿 ⇒ 海报多挂数秒）。
-        try {
-          iframeRef.current?.contentWindow?.postMessage('wb:poster-lifted', '*');
-        } catch { /* 忽略竞态 */ }
       }, POSTER_FADE_DURATION_MS);
     };
 
@@ -1528,6 +1707,17 @@ function ModelPreviewModal({
           //   状态机，对 octree 零感知，其 phase 不可信（可能误报 L1 提前揭幕→黑屏）。
           //   LOD 走 startOctreeReadyPoll（见 first-frame 分支）。
           if (wbNative && !isLodContent) startPhasePoll();
+          return;
+        }
+        // ★★ 2026-10-16 fast-reveal 收尾通道（引擎侧 m15/m27 在标定/早揭闩锁时发出）：
+        //   引擎直写 `.sg-modal-poster--fading` 只是「即时视觉」（合成器即刻淡出），
+        //   该 class 由 React `posterFading` 受控，父页 re-render 会冲掉它 ⇒ 必须在此走
+        //   setState 正式路径（revealPoster 幂等，会重加 class 并启动 500ms 收尾+交棒）。
+        if (e.data === 'wb:fast-reveal') {
+          if (posterVisibleRef.current && !posterFadingRef.current) {
+            console.log('[Showcase] ⚡ fast-reveal 收到引擎直发信号 → 走 setState 正式揭幕');
+            revealPoster();
+          }
           return;
         }
         if (e.data === 'viewer:ready') {
@@ -1605,18 +1795,33 @@ function ModelPreviewModal({
               startOctreeReadyPoll();
               return;
             }
-            if (item.isStreaming && wbNative && !isLodContent) {
+            // ★ 2026-10-19 #195：流式与非流式**统一**走本分支（等四层 L1 起跑再揭）。
+            //   旧版把非流式排除在外、让它走下方 fixed settle（posterCanRevealFast ⇒ 0ms）
+            //   ⇒ 揭在 phase=idle，随即被 L1 压暗（GPU 实测 meanLuma 83.9 → 21.4）。
+            if (wbNative && !isLodContent) {
               settleTimer = window.setTimeout(() => {
                 if (posterFadingRef.current || !posterVisibleRef.current) return;
-                console.log('[Showcase] ⚠ 未等到 wb:stage=L1，按兜底上限揭开海报纸');
+                console.log('[Showcase] ⚠ 未等到四层 L1 起跑，按兜底上限揭开海报纸');
                 revealPoster();
               }, POSTER_SETTLE_MAX_MS);
               startPhasePoll();
             } else {
+              // ── 2026-10-19 #195 尝试过「四层已安装则改由三闸决定、撤掉 fixed settle」
+              //    并已实测撤回（勿再改回去）：闸门生效（撤封面 2.8s→7.8s）但画面**更暗**
+              //    （litRatio 0.0916→0.0137）⇒ 黑屏真因是 L1 微尘不可见，不是揭幕时机。
+              //    详见 m15-wb-skeleton.js 同名注释。──
               settleTimer = window.setTimeout(() => {
                 console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
                 revealPoster();
               }, Math.min(POSTER_SETTLE_FROM_FIRST_FRAME_MS, POSTER_SETTLE_MAX_MS));
+              // ★★ 2026-10-18 黑屏空隙补口（非流式 wbNative 高斯，#195）：fixed settle 是
+              //   「四层未安装」引擎的正确兜底，但对四层已装的非流式 SOG，first-frame 可能
+              //   早于首帧内容上屏（43MB SOG 实测 settle 通道先揭、点云其后才可见）⇒ 揭给
+              //   黑屏空隙。同源直查轮询带 phase+count+contentFrame 三闸：内容真上屏才抢先
+              //   揭开（早于 settle 更早、晚于 settle 更稳）；四层未安装时轮询静默不揭，
+              //   settle 兜底行为与旧版完全一致（零回归）。幂等：与流式通道共用 pollStopRef，
+              //   切模型/卸载由既有 cleanup 统一停。
+              startPhasePoll();
             }
           }
         }
@@ -1631,6 +1836,18 @@ function ModelPreviewModal({
       //   ⚠ 必须清掉兜底计时器，否则它到点会二次调用 revealPoster（内部有守卫，
       //     但留着会造成"日志出现兜底字样"的误导排障信号）。
       if (msg.type === 'wb:stage' && msg.phase === 'L1' && item.isStreaming && wbNative && !isLodContent) {
+        // ★★ 2026-10-18 黑屏空隙修复（用户 67.7MB SOG 截图实锤）：消息通道也要
+        //   contentFrame 闸门（与同源轮询通道同口径）。m15 在 count>0（数据分配）当刻
+        //   即广播 L1，早于首帧光栅化 ⇒ 收到即揭 = 封面撤了画布还没渲出来 = 纯黑空隙。
+        //   字段缺失（旧引擎）放行不阻断；false 拦截，等 600ms 补发/轮询通道再揭。
+        let frameReady = true;
+        try {
+          const w = iframeRef.current?.contentWindow as unknown as
+            { __wbSkeleton?: { state?: () => { contentFrame?: boolean } } } | null;
+          const cf = w?.__wbSkeleton?.state?.()?.contentFrame;
+          frameReady = cf !== false;   // undefined=旧引擎放行；false=内容未上屏拦截
+        } catch { frameReady = false; }   // iframe 未就绪：拦截，等补发/兜底
+        if (!frameReady) return;
         if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
         if (!posterFadingRef.current && posterVisibleRef.current) {
           console.log('[Showcase] 四层 L1 起跑（流式：画面已可看）→ 立即揭开海报纸');
@@ -1696,6 +1913,7 @@ function ModelPreviewModal({
       if (msg.type === 'viewer:progress' && typeof msg.progress === 'number') {
         const p = msg.progress;
         lastRealProgress = p;
+        lastProgressAt = Date.now();   // ★ 黑屏终修：下载活跃心跳（硬顶/超时揭幕据此顺延）
         // ★ viewer 进度显示 0~100%（cap 防止展示 >100% bug）
         setLoadProgress((prev) => Math.max(prev, Math.min(100, p * 100)));
         // ★★ 2026-10-07 海报「压暗过渡」：数据开始下载/解析（进度首报）即把海报压到
@@ -1742,6 +1960,17 @@ function ModelPreviewModal({
     };
     iframeRef.current?.addEventListener('load', iframeLoadHandler);
 
+    // ★★ 2026-10-17 提速（用户诉求「从网格点开让 L1-L4 动态过程尽早出现」）：
+    //   揭幕轮询**挂载即启动**，不再等 'viewer-loaded'（引擎 boot 完）/ first-frame（LOD）才开。
+    //   旧链路：iframe 创建 → 引擎 boot 3.2s → viewer-loaded → 才开始轮询 → 再等最多 400ms 才揭幕；
+    //   而四层 L1 可能就在这段窗口里起跑（被 viewer-loaded 的到达时机与 400ms 粒度双重推迟）。
+    //   现在轮询从挂载那一刻就在盯引擎状态（readPhase/readReady 均有 try/catch + 未就绪继续下一拍），
+    //   L1/coarseReady 一置位即被 120ms 粒度捕捉 ⇒ 揭幕紧贴在 L1 之后，不再有"信号已到但没人看"。
+    //   ★ 两个 start* 内部都有「已启动则 return / 停止钩子链式合并」的幂等守卫，
+    //     故下方 viewer-loaded / first-frame 分支里的同名调用不会开出第二条轮询。
+    if (isLodContent) startOctreeReadyPoll();
+    else if (wbNative) startPhasePoll();
+
     // 模拟进度：当真实进度长时间未更新时，缓慢递增，防止用户认为卡住
     let prevRealProgress = 0;
     progressTimer = window.setInterval(() => {
@@ -1760,24 +1989,37 @@ function ModelPreviewModal({
     }, 1000);
 
     // 超长时间未加载完成则提示用户（避免空等）
-    timeoutTimer = window.setTimeout(() => {
-      if (!posterVisibleRef.current) return;
-      setEngineError(t.showcase.timeoutError);
-      // ★ 2026-10-12v：原实现只弹横幅**不撤海报** ⇒ 用户被海报永久挡住且无出路。
-      //   这里同步强制揭幕（revealPoster 内部有幂等守卫，重复调用安全）。
-      if (!posterFadingRef.current) revealPoster();
-    }, 60000);
+    // ★★ 2026-10-19 黑屏终修：下载仍活跃（viewer:progress 5s 内有上报）时**顺延**而非
+    //   弹错误+强揭——大 .sog 慢网 >60s 是正常下载，此时揭=黑屏；进度停报才认定真超时。
+    const armTimeoutTimer = () => {
+      timeoutTimer = window.setTimeout(() => {
+        if (!posterVisibleRef.current) return;
+        if (loadAlive()) { armTimeoutTimer(); return; }
+        setEngineError(t.showcase.timeoutError);
+        // ★ 2026-10-12v：原实现只弹横幅**不撤海报** ⇒ 用户被海报永久挡住且无出路。
+        //   这里同步强制揭幕（revealPoster 内部有幂等守卫，重复调用安全）。
+        if (!posterFadingRef.current) revealPoster();
+      }, 60000);
+    };
+    armTimeoutTimer();
 
     // ★★ 2026-10-12v：**绝对兜底上限（无条件武装）**。
     //   此前兜底只挂在 `viewer:first-frame` 分支内 ⇒ 组合故障窗口：m27 未加载/注入
     //   失败 **且** first-frame 未到达（SOG 已有 74s 未到达的实测记录）⇒ 海报
     //   永不揭、60s 超时也只弹横幅。此定时器与内容类型无关，只做"最后出路"，
     //   不与既有揭幕逻辑竞争（revealPoster 幂等）。
-    hardTimer = window.setTimeout(() => {
-      if (!posterVisibleRef.current || posterFadingRef.current) return;
-      console.log('[Showcase] ⚠ 绝对兜底上限到达（' + POSTER_HARD_MAX_MS + 'ms）⇒ 强制揭开海报纸');
-      revealPoster();
-    }, POSTER_HARD_MAX_MS);
+    //   ★★ 2026-10-19 黑屏终修：硬顶不再是「到点必揭」——下载活跃时顺延再查。
+    //     实测（探针 好八连/上海贵州路展馆）：.sog 整包 localhost 都要 ~17s，真机慢网
+    //     >25s ⇒ 旧硬顶把海报揭到空画布上 = 用户实锤的黑屏。活跃判定与 60s 超时同源。
+    const armHardTimer = (delay: number) => {
+      hardTimer = window.setTimeout(() => {
+        if (!posterVisibleRef.current || posterFadingRef.current) return;
+        if (loadAlive()) { armHardTimer(PROGRESS_ALIVE_MS); return; }
+        console.log('[Showcase] ⚠ 绝对兜底上限到达（' + POSTER_HARD_MAX_MS + 'ms）⇒ 强制揭开海报纸');
+        revealPoster();
+      }, delay);
+    };
+    armHardTimer(POSTER_HARD_MAX_MS);
 
     window.addEventListener('message', handler);
 
@@ -1834,44 +2076,32 @@ function ModelPreviewModal({
                 ? pendingCameraRef.current
                 : JSON.stringify(pendingCameraRef.current))
             : null;
-          {
-            let parsed: any = null;
-            try { parsed = typeof pendingCameraRef.current === 'string' ? JSON.parse(pendingCameraRef.current) : pendingCameraRef.current; } catch { /* */ }
-            const pos = parsed?.position ?? parsed?.p;
-            const ang = parsed?.angles ?? parsed?.a;
-            const d = parsed?.distance ?? parsed?.d;
-            if (pos && ang && typeof d === 'number' && d > 0) {
-              const fb = fallbackCamera;
-              if (fb) {
-                const dc = Math.hypot(pos[0] - fb.target[0], pos[1] - fb.target[1], pos[2] - fb.target[2]);
-                const ratio = dc / d;
-                const fbDist = Math.hypot(fb.position[0] - fb.target[0], fb.position[1] - fb.target[1], fb.position[2] - fb.target[2]) || 1;
-                if (ratio < 0.15 || ratio > 5 || d > fbDist * 8 || d < fbDist * 0.15) {
-                  console.warn('[Showcase] ⚠️ 截图机位未通过自洽校验（疑似引擎漂移态/模型内部机位）⇒ 只存缩略图、不写 camera_params', { ratio, d, fbDist });
+          // ★★ 2026-10-18 保存侧防污：近垂直(±78°)机位不写库——日晷实证 pitch=-86.4° 的
+          //   瞬态位（auto-fit 动画中途/首帧默认位/切模式瞬间）被存下后，bbox 预取一旦失败
+          //   即还原出「背对模型」画面=萎缩一团。只存缩略图、保留库里的旧好机位；加载侧
+          //   saneSavedCam 已同步加 ±75° 钳制（双保险，阈值留 3° 带防边界抖动）。
+          try {
+              const _snap = typeof pendingCameraRef.current === 'string'
+                  ? JSON.parse(pendingCameraRef.current)
+                  : pendingCameraRef.current;
+              const _pit = _snap?.angles?.[0] ?? _snap?.a?.[0];
+              if (typeof _pit === 'number' && Math.abs(_pit) > 78) {
+                  console.warn('[Showcase] ⚠️ 待保存机位俯仰近垂直（' + _pit.toFixed(1)
+                      + '°）=瞬态坏位 ⇒ 不写 camera_params（仅存缩略图，保留旧机位）');
                   cameraJson = null;
-                }
               }
-            }
-          }
+          } catch { /* 解析失败维持原逻辑（格式异常由加载侧兜底拦截） */ }
+          // ★★ 2026-10-17 修复「萎缩成一团」：保存侧**信任引擎回传的当前机位**（pendingCameraRef）。
+          //   旧逻辑用 bbox 兜底机位（fallbackCamera，被飞点撑爆→d=268）做自洽校验，会把引擎正确的
+          //   自动取景机位（艺术展 d=24.86）误判为"模型内部/过近"而丢弃，再回退写撑爆盒 → 把 bug 持久化。
+          //   引擎回传的机位恒为有效（auto-fit 到 sceneBound 或用户当前视角），直接采用即可；
+          //   即便偶发存到偏差机位，加载侧 saneSavedCam 仍会拦截并改走引擎自动取景，不会出坏画面。
           // ★★ 2026-10-16 兜底「海报保存了但镜头坐标没存」（用户实测参月陶艺 camera_params=NULL，
           //   下次打开无保存机位，bbox 预取再失败 ⇒ 引擎 auto-fit 飘移 ⇒「萎缩一团」）：
           //   引擎偶发不回 camera-saved（pendingCameraRef 空）⇒ cameraJson=null ⇒ 只存图。
-          //   此时改用 fallbackCamera（meta.json bbox 世界坐标机位）兜底写入——有坐标总比没有强。
-          //   校验拦截的坏机位（上方 intercepted 路径）**不**兜底：那是防污染，有意不写。
-          if (!cameraJson && !pendingCameraRef.current && fallbackCameraRef.current) {
-            const fb = fallbackCameraRef.current;
-            const p = fb.position, tg = fb.target;
-            const dx = p[0] - tg[0], dy = p[1] - tg[1], dz = p[2] - tg[2];
-            const dist = Math.hypot(dx, dy, dz) || 1;
-            cameraJson = JSON.stringify({
-              position: p,
-              angles: [Math.asin(-dy / dist) * 180 / Math.PI, Math.atan2(dx, dz) * 180 / Math.PI, 0],
-              distance: dist,
-              fov: fb.fov || 55,
-            });
-            console.info('[Showcase] 引擎未回传机位，改存 bbox 世界坐标兜底机位');
-          }
-
+          //   引擎偶发不回 camera-saved（pendingCameraRef 空）时**不再写撑爆 bbox 机位**（那会把 bug
+          //   持久化）；改为只存缩略图、不写 camera_params——加载侧现已改为"无保存机位即走引擎
+          //   sceneBound 自动取景"（d≈24.86 正确），不会回到旧的全量盒飘移。
           const resp = await fetch(`/api/v1/models/${item.id}/thumbnail`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1918,7 +2148,11 @@ function ModelPreviewModal({
         try {
           pendingCameraRef.current = JSON.parse(json);
         } catch {
-          pendingCameraRef.current = json;
+          // ★ 2026-10-18：引擎回传了无引号键的非标 JSON（诚品实证的入库源头）⇒ 宽容解析后
+          //   重新 stringify 成合法 JSON 再暂存；若宽容解析也失败才保留原串（加载侧兜底）。
+          const loose = parseCameraParamsLoose(json);
+          pendingCameraRef.current = loose ?? json;
+          if (loose) console.warn('[Showcase] ⚠️ camera-saved 为非标 JSON（无引号键）⇒ 已归一为合法 JSON 再入库');
         }
         // ★ 不要在这里再发 capture-thumbnail！
         //   引擎的 doCapture() 是一次性把 camera-saved: 和 thumbnail-data: 都发完的，
@@ -2514,6 +2748,10 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
   }, []);
 
   // ─── 获取模型数据（★ 2026-10-13：滚动分页，page_size=100 上限会截断库内 199 条）───
+  // ★ 2026-10-30 连续失败计数：失败时 hasMore 保持 true，而补页 effect 的 onScroll()
+  //   在列表不满一屏时**立即**再取下一页 ⇒ 首页一失败就无限自增页码（实测刷到 page=1047
+  //   全 502，页面恒显示「暂无模型」）。连错 3 次收敛，别再自己把自己打死。
+  const gridFailRef = useRef(0);
   const loadModelsPage = useCallback(async (pageNo: number, append: boolean) => {
     (async () => {
       try {
@@ -2522,6 +2760,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         const items: any[] = data?.data || [];
+        gridFailRef.current = 0;
 
         const cats = new Set<string>(['all']);
         items.forEach((m: any) => m.category && cats.add(m.category));
@@ -2606,6 +2845,8 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
               createdAt: m.created_at,
               cameraParams,
               modelTransform,
+              // ★ 碰撞体（行走模式）：后端仅在磁盘上真有 scene.voxel.json/.bin 时才下发
+              collisionUrl: m.collision_url || undefined,
               products,
             };
         });
@@ -2623,6 +2864,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
         setModelsHasMore(!totalN || pageNo * GRID_PAGE_SIZE < totalN);
       } catch (e) {
         console.warn('[Showcase] 获取模型失败:', e);
+        if (++gridFailRef.current >= 3) setModelsHasMore(false);
       } finally {
         setLoading(false);
         setModelsLoadingMore(false);
@@ -3119,25 +3361,22 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meKey, meVer, mePath, tplKey, tplVer]);
 
-  // ★ 方案 A：流式/单级 SOG 无用户保存镜头时，预取 meta.json 算 bbox 固化相机兜底
-  //   （对齐 Showcase ModelPreviewModal :524）：避免 viewer26 按增量 bbox 自动 fit
-  //   触发 figure-8 飘移 → 末帧跳到"萎缩一团"。有 saved camera 时跳过此预取。
-  const [fallbackCamera, setFallbackCamera] = useState<FrameCamera | null>(null);
-  useEffect(() => {
-    if (model.camera) { setFallbackCamera(null); return; }
-    const content = model.content;
-    if (!content) { setFallbackCamera(null); return; }
-    let alive = true;
-    computeFrameCamera(content).then((c) => { if (alive) setFallbackCamera(c); }).catch(() => {});
-    return () => { alive = false; };
-  }, [model.content, model.camera]);
+  // ★★ 2026-10-17 修复「网格卡片黑屏/萎缩一团」（用户截图实锤，同型缺陷第三处）：
+  //   ① **删除 bbox 兜底相机**（旧 computeFrameCamera 预取已移除）：其按 means.min/max 算，
+  //     被飞点撑爆（艺术展 halfLen 124 vs 密集 16.5 → d=268）⇒ 卡片内模型缩成一簇 ≈ 黑卡。
+  //     引擎无 ?camera= 时用 sceneBound 紧凑盒自动取景（d≈24.86 填满卡片，正确）。
+  //   ② **src 稳定性铁律**：旧 fallbackCamera 是异步迟到的 state ⇒ adaptedCamera 变化 ⇒
+  //     src 中途变化 ⇒ iframe 重载，而 viewerReady 仅在「首次激活」时重置（:3156 effect）⇒
+  //     海报层不回盖 ⇒ 重载期整卡纯黑 = 「海报退出后没有无缝衔接模型渲染」。
+  //     现在 adaptedCamera 只依赖 model.camera（随模型数据一次性到位），src 全程稳定不重载。
+  //   ③ 用户保存镜头仍最高优先（model.camera 原样透传，仅做格式适配）。
 
-  // ★ camera 格式适配：computeFrameCamera 返回 {position,target,fov}（FrameCamera 格式），
-  //   但 viewer26 引擎期望 {position,angles,distance,fov,mode}（OrbitControls/FlyControls 原生格式）。
+  // ★ camera 格式适配：model.camera 可能是 {position,target,fov}（FrameCamera 格式），
+  //   而 viewer26 引擎期望 {position,angles,distance,fov,mode}（OrbitControls/FlyControls 原生格式）。
   //   SOG_LAB_CAMERAS 硬编码全部用后者格式，说明 viewer26 只识别 angles/distance 而非 target。
   //   此函数在 src 构建时将 FrameCamera → Viewer26Camera，避免"萎缩一团"。
   const adaptedCamera = useMemo(() => {
-    const raw = model.camera || fallbackCamera;
+    const raw = model.camera;
     if (!raw) return undefined;
     // 已是 viewer26 原生格式（有 angles 字段）→ 直接使用
     if ('angles' in raw && Array.isArray((raw as any).angles)) return raw;
@@ -3154,7 +3393,7 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
       return { position: pos, angles: [pitch, yaw, 0], distance: dist, fov: raw.fov || 60 };
     }
     return raw;
-  }, [model.camera, fallbackCamera]);
+  }, [model.camera]);
 
   // ★ 构建 iframe src（每次模型切换都重建，确保显示正确模型）
   //   ★ 仅前缀来自 resolveViewer，content/webgl/noui/poster/camera 为 SOG 专用参数，保持原格式不变
@@ -3168,7 +3407,8 @@ function SogLabCard({ model, cardConfig, isExpanded, onExpand, lruActive, onHove
     // 海报：优先用数据库 thumbnail_url（流式/单级都支持）；单级 SOG 无 DB 海报时回退原 previews 路径
     const poster = model.thumbnail;
     if (poster) s += `&poster=${encodeURIComponent(poster)}`;
-    // ★ camera：用户保存镜头优先；否则用 fallbackCamera（已适配为 viewer26 原生格式）
+    // ★ camera：仅用户保存镜头（已适配为 viewer26 原生格式）；无保存镜头 ⇒ 不传 ⇒
+    //   引擎 sceneBound 自动取景（禁撑爆 bbox 兜底，见 adaptedCamera 上方铁律注释）
     if (adaptedCamera) s += `&camera=${encodeURIComponent(JSON.stringify(adaptedCamera))}`;
     // ★ modelTransform：坐标系校正透传（Showcase 有但此前 SOG 缺失）
     //   从模型 metadata_json.renderConfig.modelTransform 提取，修正 Y 轴翻转/偏移

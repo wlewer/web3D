@@ -1,0 +1,3 @@
+src/admin/modules/scene-composer/components/HealthIssues.test.tsx(14,18): error TS2305: Module '"@testing-library/react"' has no exported member 'screen'.
+src/admin/modules/scene-composer/components/HealthIssues.test.tsx(14,26): error TS2305: Module '"@testing-library/react"' has no exported member 'fireEvent'.
+src/admin/modules/scene-composer/hooks/useSceneInstances.test.ts(20,22): error TS2305: Module '"@testing-library/react"' has no exported member 'waitFor'.

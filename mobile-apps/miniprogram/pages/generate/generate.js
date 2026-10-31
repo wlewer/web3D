@@ -59,7 +59,7 @@ Page(pageI18n.decorate({
       },
       fail: (err) => {
         if (err.errMsg.includes('cancel')) return;
-        wx.showToast({ title: '拍照失败', icon: 'none' });
+        wx.showToast({ title: i18n.t('generate.captureFailed'), icon: 'none' });
       }
     });
   },
@@ -75,7 +75,7 @@ Page(pageI18n.decorate({
       },
       fail: (err) => {
         if (err.errMsg.includes('cancel')) return;
-        wx.showToast({ title: '选择失败', icon: 'none' });
+        wx.showToast({ title: i18n.t('generate.pickFailed'), icon: 'none' });
       }
     });
   },
@@ -98,7 +98,7 @@ Page(pageI18n.decorate({
 
   async submitGeneration() {
     if (!this.data.selectedImage) {
-      wx.showToast({ title: '请先选择图片', icon: 'none' });
+      wx.showToast({ title: i18n.t('generate.needImage'), icon: 'none' });
       return;
     }
 
@@ -107,7 +107,7 @@ Page(pageI18n.decorate({
     const imagePath = this.data.selectedImage.toLowerCase();
     const isValidExt = allowedExts.some(ext => imagePath.endsWith(ext));
     if (!isValidExt) {
-      wx.showToast({ title: '仅支持 JPG/PNG/WebP 格式', icon: 'none' });
+      wx.showToast({ title: i18n.t('generate.badFormat'), icon: 'none' });
       return;
     }
 
@@ -116,7 +116,7 @@ Page(pageI18n.decorate({
 
     this.setData({
       uploadVisible: true,
-      uploadTitle: '上传中...',
+      uploadTitle: i18n.t('generate.uploading'),
       uploadProgress: 0,
       uploadStatus: 'uploading'
     });
@@ -138,7 +138,7 @@ Page(pageI18n.decorate({
       const uid = res.data?.uid || res.data?.task_id;
       this.setData({
         uploadStatus: 'processing',
-        uploadTitle: 'AI 生成中...',
+        uploadTitle: i18n.t('generate.aiGenerating'),
         uploadProgress: 100
       });
 
@@ -156,7 +156,7 @@ Page(pageI18n.decorate({
 
       this.setData({
         uploadStatus: 'completed',
-        uploadTitle: '生成完成！',
+        uploadTitle: i18n.t('generate.completed'),
         uploading: false,
         submitting: false,
         selectedImage: ''
@@ -166,10 +166,10 @@ Page(pageI18n.decorate({
         this.setData({ uploadVisible: false });
 
         wx.showModal({
-          title: '生成完成',
-          content: '3D模型已经生成，是否立即查看？',
-          confirmText: '查看',
-          cancelText: '稍后',
+          title: i18n.t('generate.doneTitle'),
+          content: i18n.t('generate.doneContent'),
+          confirmText: i18n.t('generate.viewNow'),
+          cancelText: i18n.t('generate.later'),
           success: (modalRes) => {
             if (modalRes.confirm) {
               wx.switchTab({ url: '/pages/tasks/tasks' });
@@ -183,12 +183,13 @@ Page(pageI18n.decorate({
 
       this.setData({
         uploadStatus: 'error',
-        uploadTitle: '生成失败',
+        uploadTitle: i18n.t('generate.failed'),
         submitting: false
       });
 
       wx.showToast({
-        title: err.message || '生成失败，请重试',
+        // ★ err.message 来自后端，可能是中文；i18n 文案只在没有服务端消息时兜底
+        title: err.message || i18n.t('generate.failed'),
         icon: 'none',
         duration: 3000
       });

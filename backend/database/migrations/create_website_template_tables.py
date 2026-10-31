@@ -285,6 +285,24 @@ def get_component_seeds() -> list[dict]:
             "is_builtin": True,
             "is_active": True,
         },
+        # ★ 2026-10-25：手机端全局调试面板插件（debug-panel.js）—— 后台激活后，
+        #   手机端（Android/鸿蒙）拉取 /api/v1/components 自动启用🐞调试面板，实现
+        #   「后台直接挂上 debug、手机端随时可开」的插件化管控闭环。
+        {
+            "id": str(uuid.uuid4()),
+            "component_type": "debug-panel",
+            "display_name": "真机调试面板",
+            "description": "手机端全局日志收集与屏上调试面板（🐞）：捕获 JS 错误/Promise 异常/console.error，支持取数链路探测；后台激活后手机端自动启用",
+            "icon": "🐞",
+            "category": "debug",
+            "prop_schema": {
+                "props": [
+                    {"key": "autoShow", "type": "boolean", "label": "激活后自动弹出面板", "default": False},
+                ]
+            },
+            "is_builtin": True,
+            "is_active": True,
+        },
     ]
 
 

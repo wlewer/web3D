@@ -322,6 +322,65 @@
      *     从 6% → 160% 相机距离扩张 ⇒ 中心球先写实、外围按索引序跟上；JS 侧拿不到相机时
      *     radius=1e9（闸门失效=完全无回归）。
      */
+    /**
+     * ★ 尘埃屏幕点径系数（#195 标定，2026-10-19）
+     *   生效值 = 0.0027 × 因子。因子只从 `?wbk=<数>` / sessionStorage `__wbDustK` 读取，
+     *   **缺省 1.0 ⇒ 生产 = 0.0027**。
+     *
+     *   【为什么从 0.0009 提到 0.0027】2026-10-19 #195「揭幕黑屏」GPU 实测（ANGLE D3D11）：
+     *   L1 微尘期的画面亮度直接由本系数决定，实测严格线性、4 倍仍不饱和：
+     *     K=0.0009 → litRatio 0.094 / meanLuma  8.0   （肉眼近乎全黑 ⇒ 黑屏空隙的来源）
+     *     K=0.0018 → litRatio 0.179 / meanLuma 14.6   （稀疏星点，轮廓勉强可辨）
+     *     K=0.0027 → litRatio 0.267 / meanLuma 21.4   ★ 选定：轮廓清晰且颗粒感保留
+     *     K=0.0036 → litRatio 0.342 / meanLuma 28.1   （地面点云开始糊成片）
+     *   0.0009 那次"48k 点标定"（见下方 2026-09-30 注释）针对的是 demo 点数规模；
+     *   本库模型动辄 300 万点，同样的 σ0.9px 会让每个点都落在亚像素档，光栅化几乎全丢。
+     *   ⇒ 历史注释里「0.0025/0.0016 叠层仍饱和勿回」在当前代码下**已被证伪**
+     *     （0.0036 实测也才 0.342，远未饱和）；那批结论应是软件渲染下的误判。
+     *   ★ 终态 L4 不受影响：wbD=1 ⇒ smoothstep(0.60,0.95,1)=1 ⇒ scale 走原值（实测 125.6 不变）。
+     *
+     *   【为什么是注入期常量替换，而不是 uniform】
+     *   GLSL 的 uniform 在 JS 未下发时取 0 ⇒ `wbDepth * K * 0` = 0 ⇒ scale=0 ⇒
+     *   该高斯不产生任何像素（引擎级隐藏）= **首帧整屏点消失**。而 #195 修的正是
+     *   首帧可见性，绝不能为此引入新的首帧黑屏风险。常量在注入时算好，零运行时依赖。
+     *
+     *   【为什么用 sessionStorage 而不是 localStorage】
+     *   标定残留会污染后续所有会话的观感。sessionStorage 随标签页销毁，且同源同 tab 下
+     *   父页/iframe 共享，便于探针注入。定案值已写死在 DUST_K_BASE，旋钮仅作后续标定用。
+     */
+    var DUST_K_BASE = 0.0027;
+    var DUST_K = (function () {
+        var f = 1;
+        try {
+            var m = /[?&]wbk=([0-9.]+)/.exec(location.search || '');
+            if (m) f = parseFloat(m[1]);
+            else { var ls = sessionStorage.getItem('__wbDustK'); if (ls) f = parseFloat(ls); }
+        } catch (e) { /* file:// 或隐私模式：忽略，用缺省 1.0 */ }
+        if (!isFinite(f) || f <= 0) f = 1;
+        return DUST_K_BASE * Math.max(0.2, Math.min(12, f));
+    })();
+    /** ★★ 尘埃硬化片元裁剪（2026-10-19 #颗粒膜 第三刀，DUST_CLIP）。
+     *  【病灶（真 GPU 实测，tests/_diag_dust.mjs 苏州狮子山 300 万点）】尘埃/薄膜期
+     *    高斯是**软边半透明**叠加：单点 α≈0.6，点距内叠 3 层即 1-(0.4)³≈0.94 ⇒ 白饱和。
+     *    实测钉尘高水位帧 lit=0.28/luma=36、末段交接帧 lit=0.89/luma=108——大面积白膜、
+     *    无颗粒立体感（用户四截图连诉「一坨一坨模糊，没有轮廓颗粒点云立体感」）。
+     *  【demo 的本质差异】demo 是硬点 z-buffer（POINTS 原语，最近者赢，不叠层）；
+     *    引擎是软高斯混合——要复现「粒」就必须**压叠层**。
+     *  【做法】尘埃期抬高片元 alpha 裁剪（引擎自身已有 alphaClipForward 丢弃机制）：
+     *    `alpha < max(alphaClipForward, uWbDustClip) ⇒ discard`——高斯只渲染**核心**，
+     *    软边被裁 ⇒ 点变小变硬 ⇒ 叠层瓦解、暗隙回归、grain 回升。这是引擎原生裁剪
+     *    通道的参数化，**不是改几何伪造圆点**（2026-09-30 裁决红线不破）。
+     *  【曲线】与尺寸/alpha 同窗交还：uWbDustClip = DUST_CLIP × (1 − smoothstep(0.60,0.95,sk))，
+     *    sk→1（L4）时 clip=0 ⇒ 终态逐位等价引擎原生（零回归）。
+     *  【标定起点 0.35】单点核心 α≥0.35 才画 ⇒ 核心半径约 0.3~0.4 全径，叠层从 ~6×
+     *    压到 ~1-2×。偏小=点稀偏暗（再调低）；偏大=残叠层（再调高）。用 _diag_dust 的
+     *    grain/luma 复测定案。安全默认 0（pushUniform 在非四层路径下发 0 ⇒ 逐位原生）。 */
+    var DUST_CLIP = 0.35;
+    /** smoothstep（JS 侧，与 GLSL 同式），供 pushUniform 按 sk 计算 clip 曲线 */
+    function wbSstep(a, b, x) {
+        var t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+    }
     function injectCornerVS(src) {
         if (!src || src.indexOf('uWbRadius') >= 0) return null;        // 已打过补丁
         // ★ P1-2（2026-09-30 审查）：除 scale 锚点外，必须校验 initCorner 签名第二参仍叫
@@ -347,7 +406,7 @@
             + '$1float wbDepth = max(0.1, -center.view.z);\n'
             + '$1float wbD = uWbDust;\n'
             + '$1wbD = min(1.0, wbD * mix(1.0, 1.6, (distance(center.modelCenterModified, uWbFocus) <= uWbRadius) ? 1.0 : 0.0));\n'
-            + '$1scale = mix(vec3(wbDepth * 0.0009), scale, smoothstep(0.60, 0.95, wbD));'
+            + '$1scale = mix(vec3(wbDepth * ' + DUST_K.toFixed(6) + '), scale, smoothstep(0.60, 0.95, wbD));'
             // ★ 0.0009 实测标定（2026-09-30 · 真实出帧量化定案，非推断）：
             //   根因纠正——前几轮把「实心平涂」误判为「深度比例尺寸→远机位巨点」，
             //   但 `screen_px = scale_world×focalPx/wbDepth = 0.0016×focalPx` 与深度
@@ -358,13 +417,43 @@
             //   ⇒ 0.0009≈σ0.9px（足迹~5-8px²）把叠层压到 ~6× ⇒ 暗隙重现、grain 回升。
             //   配合灰基色 0.45（=sRGB~115，对齐 demo 实测膜 115 而非规格 63）+ alpha 0.50
             //   （对齐 demo DUST_OPACITY=0.5）→ 均亮 100~120、grain≥0.4。
-            //   0.0055→肥皂泡铺满（用户截图实证）勿回；0.0025/0.0016 叠层仍饱和勿回。
+            //   ⚠️【2026-10-19 #195 复审】以上"均亮 100~120"是 **48k 点 demo 规模**下的结论。
+            //     本库 300 万点模型实测 K=0.0009 只有均亮 8.0（亚像素点被光栅化丢掉），
+            //     「0.0055→肥皂泡铺满 / 0.0025/0.0016 叠层仍饱和」也在 GPU 上被证伪
+            //     （0.0036 实测 litRatio 仅 0.342）。标定已改为 DUST_K_BASE=0.0027，见上方。
             // ★ 分幕纯粹性（2026-09-30 用户审查：无层级感）：球内不再无条件 1.0（那会让 L1 期
             //   中心写实+外围尘埃三态混一幅=脏糊），改为「球内加速恢复」——dust×1.6 封顶 1.0：
             //   L1 期全场同为尘埃（中心仅 1.6× 微强调，分幕干净）；L2 中段起中心先到写实、
             //   外围仍按幕推进（中心先写实 ✓）；L4 全场 1.0。
         );
         out = out.replace(/^/, 'uniform vec3 uWbFocus;\nuniform float uWbRadius;\nuniform float uWbDust;\n');
+        return out === src ? null : out;
+    }
+
+    /**
+     * ⑤ 尘埃硬化（2026-10-19 #颗粒膜 第三刀，chunk = `gsplatPS`，片元 alpha 裁剪）。
+     *
+     * 【注入点依据】vendor bundle :63856（GLSL）/ :65004（WGSL）注册的 `gsplatPS`
+     *   含 forward 分支 `if (alpha < alphaClipForward) { discard; }`（:63412）——
+     *   引擎自带的片元丢弃通道。只动 forward 分支：SHADOW/PICK/PREPASS 走
+     *   `alpha < alphaClip`（另一变量，不触碰）⇒ 拾取/阴影/预渲染 pass 零影响。
+     * 【为何只打 GLSL 不打 WGSL】showcase iframe 的 quad/meta 路线强制 webgl=1
+     *   （index.html 默认，见闭环规范）；LOD/WGSL 路线的尘埃由 m27 自管（px 钳制），
+     *   且 WGSL 的 uniform 必须进 uniform 块结构、裸声明会编译失败——不冒险。
+     * 【uniform 声明位置】直接 prepend 在 chunk 顶部（片元全局作用域，合法）；
+     *   未下发时 GLSL 默认 0 ⇒ max(alphaClipForward, 0) = alphaClipForward ⇒
+     *   非四层路径**逐位原生**（与 uWbDust 的「默认 1.0」不同——这里是加法中性元 0）。
+     * 【重入幂等】源码含 uWbDustClip 即视为已打（与 uWbRadius 同款守卫）。
+     */
+    function injectDustClipPS(src) {
+        if (!src || src.indexOf('uWbDustClip') >= 0) return null;      // 已打过补丁
+        var anchor = 'if (alpha < alphaClipForward) {';
+        if (src.indexOf(anchor) < 0) {
+            console.warn(TAG + ' ⚠️ gsplatPS alphaClipForward 锚点缺失，跳过尘埃硬化（仅影响颗粒观感）');
+            return null;
+        }
+        var out = 'uniform float uWbDustClip;\n'
+            + src.replace(anchor, 'if (alpha < max(alphaClipForward, uWbDustClip)) {');
         return out === src ? null : out;
     }
 
@@ -427,6 +516,16 @@
                 else console.warn(TAG + ' ⚠️ 中心优先闸门补丁未匹配（initCorner 可能已改）');
             } else if (corner !== undefined) {
                 console.warn(TAG + ' ⚠️ gsplatCornerVS 不是字符串，跳过注入');
+            }
+            // ⑤ 尘埃硬化（gsplatPS / 片元 alpha 裁剪）—— 独立子补丁，fail-soft（见 DUST_CLIP 注释）
+            var psChunk = chunkMap.get('gsplatPS');
+            if (typeof psChunk === 'string') {
+                var m5 = injectDustClipPS(psChunk);
+                if (m5) { chunkMap.set('gsplatPS', m5); hit += 1; }
+                else if (psChunk.indexOf('uWbDustClip') >= 0) hit += 1;  // 已打过（重入）
+                else console.warn(TAG + ' ⚠️ 尘埃硬化补丁未匹配（gsplatPS 可能已改）');
+            } else if (psChunk !== undefined) {
+                console.warn(TAG + ' ⚠️ gsplatPS 不是字符串，跳过注入');
             }
         } catch (e) {
             // ★ 任何注入异常都降级为「不注入」：宁可没四层渐进，也绝不能让 shader 编译失败 / 黑屏。
@@ -562,7 +661,27 @@
     function pushUniform(mat) {
         if (!mat) return;
         try {
-            mat.setParameter('uRevealK', stats.revealK);
+            // ★★ 2026-10-19 #颗粒膜 第五刀：POINTS 微尘层接管期 ⇒ splat 层让位。
+            //   ★★ 2026-10-21 语义更正（旧注释"闸门 0 = 全隐藏"已过时，勿照旧改）：
+            //   现在是**凝结前沿**——L1/L2 返回 0（颗粒独占），L3 返回 `base·e`（splat 揭示前 e 段），
+            //   e≥0.999 返回 null（放行全量）。返回 0 只在**颗粒期**成立，不是整个接管期。
+            //   【设计契约】见规范 §6.5.2-1「并集不变量」：splat 前 e 段 ∪ 颗粒未凝结尾段 = 全模型。
+            //   改这里前必须回读该节——把它改回"恒 0"会立刻复现「变暗黑屏再突然切写实」。
+            //   POINTS 层未接管（未挂载/已退场/非高斯）⇒ null ⇒ 走原逻辑，零回归。
+            // ★★★ 结构性加固（2026-10-19 审查 P0-1 必做）：本段**独立 try/catch**。
+            //   原因：m31 是第三方模块，若它抛异常（如内部状态未声明），异常会冒泡到
+            //   pushUniform 的整体 try ⇒ **该帧其余 11 个 uniform 全部停推**（uWbDust=0
+            //   会让高斯永久钉在微尘尺寸、uWbColorMix=0 永久灰白）= 灾难性静默回归。
+            //   ⇒ 外部模块调用一律在本函数内自吞异常，绝不让它污染既有推值链。
+            var ovr = null;
+            try {
+                var pts = (typeof window !== 'undefined') ? window.__wbPoints : null;
+                // ★★ 2026-10-20 交接修复：**必须把本帧原本要用的 revealK 传进去**。
+                //   颗粒层因此在交接期返回 `base·xfade`（互补淡入），而不是恒定 0——
+                //   旧调用不传参 ⇒ 本层淡出期 splat 仍被隐藏 ⇒ 两边都不画 = 黑屏（用户实测）。
+                if (pts && typeof pts.overrideRevealK === 'function') ovr = pts.overrideRevealK(stats.revealK);
+            } catch (e) { ovr = null; }
+            mat.setParameter('uRevealK', (ovr != null) ? ovr : stats.revealK);
             // ★ P2（m22-wb-ordertex）：独立序纹理通道就绪 ⇒ 闸门改走查表。
             //   未就绪（默认开关关着 / 建纹理失败 / 超内存上限）恒为 0 ⇒ 闸门分支 ②③ 照旧，
             //   与本次改动前**逐帧一致**（零回归）。
@@ -598,6 +717,11 @@
             //   安全默认 1.0 ⇒ 非四层路径（m15 未激活/未就绪）= 真实色，零影响（防全灰白）。
             var cm = ph && typeof ph.colorMix === 'number' ? ph.colorMix : 1.0;
             mat.setParameter('uWbColorMix', cm);
+            // ★ 尘埃硬化片元裁剪（#颗粒膜 第三刀，DUST_CLIP 处有完整依据）：
+            //   sk 越小（越尘）裁剪越高（点越硬）；sk≥0.95（写实）clip=0 ⇒ 引擎原生。
+            //   注意加法中性元是 **0**（不是 1.0）——非四层路径下发 0 = 逐位原生零回归。
+            var skv = (sk && sk > 0.001) ? sk : 1.0;
+            mat.setParameter('uWbDustClip', DUST_CLIP * (1 - wbSstep(0.60, 0.95, skv)));
             // ★ 中心优先径向闸门：radius=1e9 表示「失效=不裁剪任何点」（与 uRevealK 初值同款安全设计）
             mat.setParameter('uWbFocus', radial.focus);
             mat.setParameter('uWbRadius', radial.radius);
@@ -619,7 +743,8 @@
     var radial = { focus: [0, 0, 0], radius: 1e9 };
     var _radCache = { app: null, cam: null, ent: null, tick: -99 };
     var _radMat = null;              // 惰性 scratch（避免每帧分配 Mat4/Vec3）
-    var _radVec = null;
+    var _radVec = null;              // 物体空间相机位置 scratch
+    var _radVec2 = null;             // 镜头视点（世界→物体）scratch（#颗粒膜 第四刀）
     function updateRadial() {
         try {
             if (!timeline.count) { radial.radius = 1e9; return; }       // ★ P0-1：数据未就绪 ⇒ 不裁剪
@@ -641,27 +766,63 @@
             }
             var cam2 = _radCache.cam, ent = _radCache.ent;
             if (!cam2 || !ent) return;
-            var wp = cam2.entity.getPosition();
+            var wpWorld = cam2.entity.getPosition();
             var world = ent.getWorldTransform ? ent.getWorldTransform() : null;
+            var invOK = false;
             if (world) {
-                // 物体空间相机位置：world⁻¹ · camPos —— 只用于推算**物体空间**的 maxR
-                //（与 modelCenterModified 同空间，P0-3 同空间原则）；focus 固定取物体空间原点
-                //（=模型中心，见下方 radial.focus 赋值）。
+                // 物体空间相机位置：world⁻¹ · camPos —— 距离/半径全程与 modelCenterModified
+                // 同空间（P0-3 同空间原则）。
                 if (!_radMat && typeof Mat4 === 'function' && typeof Vec3 === 'function') {
-                    _radMat = new Mat4(); _radVec = new Vec3();
+                    _radMat = new Mat4(); _radVec = new Vec3(); _radVec2 = new Vec3();
                 }
                 if (_radMat && _radVec && typeof _radMat.copy === 'function'
                     && typeof _radMat.invert === 'function' && typeof _radMat.transformPoint === 'function') {
                     _radMat.copy(world);
                     if (!_radMat.invert()) { radial.radius = 1e9; return; }   // 奇异矩阵 ⇒ 闸门失效
-                    _radMat.transformPoint(wp, _radVec);
-                    wp = _radVec;
+                    _radMat.transformPoint(wpWorld, _radVec);
+                    invOK = true;
                 }
             }
+            var wp = invOK ? _radVec : wpWorld;
             // ★★★ 黑屏根因修复（2026-09-30 用户截图实证）：focus 曾取**相机位置**——相机在
             // 模型包围球外，波从相机内部向外扩，半径长到够到模型面（≈36% 进度）前**所有高斯
-            // 被裁 = 长时间黑屏**。focus 必须是**模型中心**（物体空间原点，轨道 pivot≈原点）：
-            // 波从模型中心向外长，首帧即有中心小球（prog=0.06 ⇒ 6% 半径），永不黑屏。
+            // 被裁 = 长时间黑屏**。
+            //
+            // ★★★★ #颗粒膜 第四刀（2026-10-19 用户实锤好八连 + 用户判断「应以镜头坐标优先渲染」）：
+            //   focus 从「固定模型原点」升级为「**镜头视点**」——相机视线与模型 contentBox
+            //   中心的垂点（t=dot(center−camPos, forward)，世界→物体空间逆变换）。
+            //   【为什么原点不够】2026-09-30 的「focus=模型中心」只对**外景+相机看模型中心**
+            //     成立；**内景/偏心原点**模型（好八连 d=3.55m 店内、模型原点在店外）下，显形波
+            //     从原点向外长 ⇒ 视野内的内容要等半径长过「原点→视点」距离才显形 ⇒ L1/L2
+            //     前中期整屏黑（用户图3）→ 半径够到才见墙（图4「从镜头外到中心」）。
+            //   【新语义】波源=眼前内容：外景垂点≈模型中心（与旧语义几乎重合，09-30 修复不回退）；
+            //     内景垂点=视线落点 ⇒ 「从视野中心向外长」= 镜头坐标优先，首帧即见内容。
+            //   【兜底链】视线垂点算不出 ⇒ contentBox 中心（物体空间）⇒ 原点（旧语义）。
+            //     任何异常 ⇒ radius=1e9（闸门失效零回归，与 P0-1 同款安全语义）。
+            var focusObj = null;
+            try {
+                var fwd = cam2.entity.forward;                          // GraphNode.forward（m10 applyCamera 同款用法）
+                var sb = (typeof window !== 'undefined') ? window.__wbSceneBound : null;
+                var scW = sb ? sb.center : null;
+                if (fwd && scW && _radVec2) {
+                    var toCx = scW.x - wpWorld.x, toCy = scW.y - wpWorld.y, toCz = scW.z - wpWorld.z;
+                    var t = toCx * fwd.x + toCy * fwd.y + toCz * fwd.z; // 视线到盒中心的有符号垂距
+                    if (isFinite(t) && t > 0.001) {                     // 盒中心在相机前方才有效
+                        _radVec2.set(wpWorld.x + fwd.x * t, wpWorld.y + fwd.y * t, wpWorld.z + fwd.z * t);
+                        if (invOK) _radMat.transformPoint(_radVec2, _radVec2);   // 世界→物体（同空间原则）
+                        focusObj = _radVec2;
+                    }
+                }
+            } catch (e) { /* focus 兜底链 */ }
+            if (!focusObj) {
+                // 兜底①：contentBox 中心 → 物体空间；兜底②：原点（旧语义）
+                var sb2 = (typeof window !== 'undefined') ? window.__wbSceneBound : null;
+                if (sb2 && sb2.center && _radVec2) {
+                    _radVec2.set(sb2.center.x, sb2.center.y, sb2.center.z);
+                    if (invOK) { try { _radMat.transformPoint(_radVec2, _radVec2); } catch (e) { /* 用原值 */ } }
+                    focusObj = _radVec2;
+                }
+            }
             var dx = wp.x, dy = wp.y, dz = wp.z;
             if (!isFinite(dx) || !isFinite(dy) || !isFinite(dz)) { radial.radius = 1e9; return; }
             var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -669,7 +830,11 @@
             var maxR = d * 1.6;                                         // ≥ 模型包围半径（物体空间）
             var prog = Math.max(0, Math.min(1, stats.revealK / timeline.count));
             radial.radius = maxR * (0.06 + 0.94 * core.revealEase(prog));
-            radial.focus = [0, 0, 0];   // ★ 波源=模型中心（物体空间原点），首帧即有中心小球、不黑屏
+            if (focusObj && isFinite(focusObj.x) && isFinite(focusObj.y) && isFinite(focusObj.z)) {
+                radial.focus = [focusObj.x, focusObj.y, focusObj.z];    // ★ 波源=镜头视点（物体空间）
+            } else {
+                radial.focus = [0, 0, 0];                               // 兜底②：旧语义（模型原点）
+            }
         } catch (e) { radial.radius = 1e9; }                            // 任何异常 ⇒ 闸门失效
     }
 
@@ -716,6 +881,23 @@
             //    而闸门是 `splatId >= uRevealK` ⇒ **全部 splat 被裁 = 全黑**。
             //    ⇒ 注入一旦成功，同帧必须把门开到最大（stats.revealK 初值即 1e9）。
             updateRadial();
+            // ⑥ POINTS 微尘层：每帧同步（接管画面；splat 让位见 pushUniform 的 overrideRevealK）
+            //    ★ 独立 try：外部模块异常不得连带四层既有驱动链（审查 P0-1 同款加固）
+            try {
+                var pts = (typeof window !== 'undefined') ? window.__wbPoints : null;
+                if (pts && typeof pts.sync === 'function') {
+                    // ★★ 2026-10-20 P0-11 修复：**只用 m15 四层真源**，禁止无条件优先 octree state。
+                    //   病灶（实测）：非 LOD 模型下 `__wbOctreeFx.state()` 存在但 `progress` 初值 = 1
+                    //   ⇒ m31 收到 progress=1 ⇒ 一次性推全量 300 万点 ⇒ L1 帧 lit 0.6454/grain 0.132
+                    //   （点墙），而 m15 的 revealK 此刻只有 0.0167（= skelK 5 万/count）。
+                    //   LOD 路线由 m27 tick 自己 sync（传 count/progress/skelScale），不依赖此处。
+                    // ★★ P0-16（同日）：**phase 无效一律不推**。LOD 路线 m15 的 __wbPhase 可能停在
+                    //   reset 值（`{revealK:1, phase:'off'}`，m15:163/818）⇒ 一旦推过去就是"全量点墙"，
+                    //   且与 m27 tick 的 TL.p 交替写同一个 prim.count（双时间轴竞争，点数忽多忽少）。
+                    var _ph14 = window.__wbPhase;
+                    if (_ph14 && _ph14.phase && _ph14.phase !== 'off') pts.sync(_ph14);
+                }
+            } catch (e) { /* fail-soft */ }
             pushUniform(this._material);
         };
         GSplatQuadRenderer.prototype.__wbRevealHooked = true;

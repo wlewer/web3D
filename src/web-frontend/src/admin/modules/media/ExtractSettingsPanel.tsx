@@ -80,6 +80,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
   etaLeft,
   extractMode,
   frameRate,
+  videoFile,
   videoInfo,
   angleStep,
   rotationPeriod,
@@ -647,15 +648,17 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
           </Modal>
 
           {/* 操作按钮 */}
+          {/* ★ disabled 门槛由 !videoInfo 放宽为 !videoFile（2026-10-19）：
+              AVI/WMV 等浏览器不可解码容器 videoInfo 为降级值/元数据缺失，但后端 ffmpeg 可正常抽帧，不应禁用主流程 */}
           <div className="vti-actions" style={{ marginTop: 20, display: 'flex', gap: 12 }}>
-            <Button icon={<ReloadOutlined />} onClick={handleReplace} disabled={!videoInfo}>
+            <Button icon={<ReloadOutlined />} onClick={handleReplace} disabled={!videoFile}>
               替换视频
             </Button>
             <Button
               type="primary"
               icon={<PlayCircleOutlined />}
               onClick={handleStartExtract}
-              disabled={!videoInfo}
+              disabled={!videoFile}
               style={{ flex: 1, height: 44, fontSize: 15 }}
             >
               开始转换 <span>→</span>

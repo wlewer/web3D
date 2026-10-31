@@ -74,7 +74,35 @@ export interface IModel {
   streamUrl?: string;        // 流式渲染URL (meta.json)
   hasStreaming?: boolean;    // 是否有流式渲染文件
   streamFormat?: string;     // ★ 流式子类型：'lod-sog'(分片LOD) / 'sog-bundle'(打包SOG)，列表渲染徽标用
+  // ★ 2026-10-18：LOD 转换任务状态（后端 convert_tasks.model_id 聚合，单一真源）
+  //   覆盖上传自动/行内单模型/批量三条建造路径；列表「流式渲染」列据此展示「转换中/失败」。
+  lodTask?: {
+    taskId?: string;
+    status: string;          // running/queued/partial/paused/failed
+    progress: number;
+    message: string;
+  };
   cameraParams?: string;     // ★ 镜头坐标 JSON: { position: [x,y,z], target: [x,y,z], zoom: n }
+  // ★ 2026-10-29 碰撞体（引擎行走模式 walk 的前置产物，splat-transform --voxel-carve 产出）
+  collisionUrl?: string;     // 已就绪时的 ?collision= URL（scene.voxel.json / .collision.glb）
+  hasCollision?: boolean;    // 磁盘上是否已有碰撞体产物
+  collisionMeta?: {          // 候选探针结果（上传时分析，缓存在 metadata_json.collision）
+    eligible?: boolean;
+    reason?: string;         // ready / ready_to_generate / horizontal_too_small / no_source / no_bounds
+    horizontal?: [number, number];  // 水平占地 [x, z]（米），引擎门槛 ≥5m
+    size?: [number, number, number];
+    suggestFill?: string;
+    generatedAt?: string;
+    probedAt?: string;
+  };
+  // 碰撞体生成任务状态（ConvertTask.target_format='collision'，与 lodTask 同构）
+  collision_task?: {
+    task_id?: string;
+    taskId?: string;
+    status: string;          // running/queued/partial/paused/failed
+    progress: number;
+    message: string;
+  };
 }
 
 export interface IModelCreateDTO {

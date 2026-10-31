@@ -1,0 +1,16 @@
+{
+  "info": {
+    "spark": {
+      "maxStdDev": 2.8284271247461903,
+      "minAlpha": 0.00196078431372549,
+      "blurAmount": 0
+    },
+    "renderer": {
+      "toneMapping": 4,
+      "toneMappingExposure": 1,
+      "outputColorSpace": "srgb"
+    },
+    "post": "环绕\n飞行\n位置\nX\nY\nZ\n旋转\nX\nY\nZ\n缩放\nS\n聚焦\n贴地"
+  },
+  "errs": []
+}

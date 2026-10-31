@@ -470,6 +470,73 @@ async def update_render_defaults(
         )
 
 
+# ══════════════════════════════════════════════════════════════════════
+# 手机端 APK 打包配置（2026-10-26，用户定稿）
+#   运维在 admin「手机端管理 → 打包配置」维护 env/apiBase/webBase/版本号；
+#   打包脚本（mobile-apps/build-apk.mjs）打 APK 前拉取本配置写入
+#   www/app-config.json —— 手机端环境由打包固化（打包即定死），App 内零配置调整。
+#   ★ 复用 HomepageSettings(key-value JSON)，零迁移（与 render-defaults 同模式）。
+MOBILE_BUILD_KEY = "wb_mobile_build_config"
+
+_MOBILE_BUILD_DEFAULT = {
+    "env": "dev",           # dev=开发（连本地后端） / prod=生产（客户服务器域名）
+    "apiBase": "",          # 生产后端根地址，如 https://api.example.com
+    "webBase": "",          # 网页端根地址（可选）
+    "buildVersion": "",     # SW 版本串（如 20261026a），留空则打包脚本自动用日期
+    "note": "",             # 备注
+}
+
+
+@router.get("/mobile-build-config")
+async def get_mobile_build_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """读取手机端 APK 打包配置（admin）。GET /api/v1/settings/mobile-build-config"""
+    result = await db.execute(select(HomepageSettings).where(HomepageSettings.key == MOBILE_BUILD_KEY))
+    setting = result.scalar_one_or_none()
+    value = dict(_MOBILE_BUILD_DEFAULT)
+    if setting and setting.value:
+        value.update({k: v for k, v in setting.value.items() if k in _MOBILE_BUILD_DEFAULT})
+    return {"key": MOBILE_BUILD_KEY, "value": value}
+
+
+@router.put("/mobile-build-config")
+async def update_mobile_build_config(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """写入手机端 APK 打包配置（admin）。Body: {"value": {...}}"""
+    value = dict(_MOBILE_BUILD_DEFAULT)
+    incoming = body.get("value") or {}
+    for k in _MOBILE_BUILD_DEFAULT:
+        if k in incoming:
+            v = incoming[k]
+            # ★ None/空 → 空串（str(None) 会变成字面量 "None" 污染配置）
+            value[k] = ('' if v is None else str(v).strip()) if not isinstance(v, (dict, list)) else v
+    # 校验：env 枚举 / URL 格式 / prod 必填 apiBase
+    if value["env"] not in ("dev", "prod"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="env 只能为 dev / prod")
+    for _k in ("apiBase", "webBase"):
+        if value[_k] and not re.match(r"^https?://", value[_k]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{_k} 必须是 http(s):// 开头的完整地址")
+    if value["env"] == "prod" and not value["apiBase"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="生产环境（prod）必须填写 apiBase（客户服务器域名）")
+    result = await db.execute(select(HomepageSettings).where(HomepageSettings.key == MOBILE_BUILD_KEY))
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(key=MOBILE_BUILD_KEY, value=value)
+        db.add(setting)
+    else:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+    await db.commit()
+    logger.info(f"mobile build config updated by {current_user.username}: env={value['env']}")
+    return {"key": MOBILE_BUILD_KEY, "value": value}
+
+
 def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
     """补齐缺失字段 + 钳制非法值：脏配置只回退默认，绝不让转换任务崩溃"""
     out = dict(BUILTIN_LOD_CONVERT_DEFAULTS)

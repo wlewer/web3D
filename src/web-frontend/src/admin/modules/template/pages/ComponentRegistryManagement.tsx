@@ -46,7 +46,7 @@ interface EngineRef { engine_key: string; version: string; status: string; }
 interface StableEngineMap { [kind: string]: EngineRef | null; }
 const REF_KINDS = ['iframe', 'spark', 'threepipe', 'aholo', 'mkkellogg', 'playcanvas'];
 
-const CATEGORIES = ['layout', 'content', 'media', 'navigation', 'data'];
+const CATEGORIES = ['layout', 'content', 'media', 'navigation', 'data', 'debug'];
 
 interface UsageEntry { label: string; route: string; scope?: string }
 

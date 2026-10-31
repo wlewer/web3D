@@ -1,0 +1,207 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - generic [ref=e3]:
+      - img "logo" [ref=e4]
+      - heading "Web3D" [level=1] [ref=e6]
+    - generic [ref=e7]:
+      - generic: 🔍
+      - textbox "搜索模型..." [ref=e8]
+    - button "中" [ref=e10] [cursor=pointer]
+  - navigation [ref=e11]:
+    - button "全部" [ref=e12] [cursor=pointer]
+    - button "🌊 流式加载" [ref=e13] [cursor=pointer]:
+      - generic [ref=e14]: 🌊
+      - text: 流式加载
+    - button "✨ 3DGS点云" [ref=e15] [cursor=pointer]:
+      - generic [ref=e16]: ✨
+      - text: 3DGS点云
+  - generic [ref=e17]:
+    - generic [ref=e18]:
+      - heading "🌊 流式加载 · 渐进渲染" [level=2] [ref=e19]
+      - generic [ref=e20]: 6个模型
+    - generic [ref=e21]:
+      - link "恐龙骨架 流式 🌊 流式 恐龙骨架 流式加载 25.0 MB" [ref=e22] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fdino-skeleton%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fdino-skeleton.png
+        - generic [ref=e23]:
+          - img "恐龙骨架" [ref=e24]
+          - generic [ref=e25]: 流式
+          - generic [ref=e26]: 🌊 流式
+        - generic [ref=e27]:
+          - generic [ref=e28]: 恐龙骨架
+          - generic [ref=e29]:
+            - generic [ref=e30]: 流式加载
+            - generic [ref=e31]: 25.0 MB
+      - link "小浣熊 流式 🌊 流式 小浣熊 流式加载 75.9 MB" [ref=e32] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fraccoon%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fraccoon.png
+        - generic [ref=e33]:
+          - img "小浣熊" [ref=e34]
+          - generic [ref=e35]: 流式
+          - generic [ref=e36]: 🌊 流式
+        - generic [ref=e37]:
+          - generic [ref=e38]: 小浣熊
+          - generic [ref=e39]:
+            - generic [ref=e40]: 流式加载
+            - generic [ref=e41]: 75.9 MB
+      - link "法拉利赛车 流式 🌊 流式 法拉利赛车 流式加载 116.9 MB" [ref=e42] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fferrari-race%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fferrari-race.png
+        - generic [ref=e43]:
+          - img "法拉利赛车" [ref=e44]
+          - generic [ref=e45]: 流式
+          - generic [ref=e46]: 🌊 流式
+        - generic [ref=e47]:
+          - generic [ref=e48]: 法拉利赛车
+          - generic [ref=e49]:
+            - generic [ref=e50]: 流式加载
+            - generic [ref=e51]: 116.9 MB
+      - link "壁炉的客厅 流式 🌊 流式 壁炉的客厅 流式加载 139.2 MB" [ref=e52] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Ffireplace%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Ffireplace.png
+        - generic [ref=e53]:
+          - img "壁炉的客厅" [ref=e54]
+          - generic [ref=e55]: 流式
+          - generic [ref=e56]: 🌊 流式
+        - generic [ref=e57]:
+          - generic [ref=e58]: 壁炉的客厅
+          - generic [ref=e59]:
+            - generic [ref=e60]: 流式加载
+            - generic [ref=e61]: 139.2 MB
+      - link "AI蝴蝶·流式 流式 🌊 流式 AI蝴蝶·流式 流式加载 1.9 MB" [ref=e62] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fbutterfly-gs%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fbutterfly.webp
+        - generic [ref=e63]:
+          - img "AI蝴蝶·流式" [ref=e64]
+          - generic [ref=e65]: 流式
+          - generic [ref=e66]: 🌊 流式
+        - generic [ref=e67]:
+          - generic [ref=e68]: AI蝴蝶·流式
+          - generic [ref=e69]:
+            - generic [ref=e70]: 流式加载
+            - generic [ref=e71]: 1.9 MB
+      - link "大佛寺 流式 🌊 流式 大佛寺 流式加载 31.0 MB" [ref=e72] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=http%3A%2F%2F192.168.2.2%3A8000%2Fstatic-models%2Fconverted%2F%25E5%25A4%25A7%25E4%25BD%259B%25E5%25AF%25BA%2Fmeta.json&webgl=1&noanim=1&poster=http%3A%2F%2F192.168.2.2%3A8000%2Fapp%2Fcovers%2F204e83c7_thumb.jpg%3Ft%3D1786521478504_3a6d0ae6&modelId=204e83c7-1872-4656-9b50-d482119b987d&camera=%7B%22position%22%3A%5B7.087370879405823%2C19.223998514214166%2C-89.7754712795676%5D%2C%22angles%22%3A%5B-13.62804923843938%2C176.03974908397194%2C0%5D%2C%22distance%22%3A82.39922586082427%2C%22fov%22%3A75%2C%22mode%22%3A%22orbit%22%7D
+        - generic [ref=e73]:
+          - img "大佛寺" [ref=e74]
+          - generic [ref=e75]: 流式
+          - generic [ref=e76]: 🌊 流式
+        - generic [ref=e77]:
+          - generic [ref=e78]: 大佛寺
+          - generic [ref=e79]:
+            - generic [ref=e80]: 流式加载
+            - generic [ref=e81]: 31.0 MB
+  - generic [ref=e82]:
+    - generic [ref=e83]:
+      - heading "全部模型" [level=2] [ref=e84]
+      - generic [ref=e85]: 14个模型
+    - main [ref=e86]:
+      - link "恐龙骨架 流式 流式 恐龙骨架 · Dino Skeleton 25.0 MB" [ref=e87] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fdino-skeleton%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fdino-skeleton.png
+        - generic [ref=e88]:
+          - img "恐龙骨架" [ref=e89]
+          - generic [ref=e90]: 流式
+          - generic [ref=e91]: 流式
+          - generic:
+            - generic: 恐龙骨架 · Dino Skeleton
+            - generic: 25.0 MB
+      - link "小浣熊 流式 流式 小浣熊 · Raccoon 75.9 MB" [ref=e92] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fraccoon%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fraccoon.png
+        - generic [ref=e93]:
+          - img "小浣熊" [ref=e94]
+          - generic [ref=e95]: 流式
+          - generic [ref=e96]: 流式
+          - generic:
+            - generic: 小浣熊 · Raccoon
+            - generic: 75.9 MB
+      - link "法拉利赛车 流式 流式 法拉利赛车 · Ferrari Race 116.9 MB" [ref=e97] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fferrari-race%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fferrari-race.png
+        - generic [ref=e98]:
+          - img "法拉利赛车" [ref=e99]
+          - generic [ref=e100]: 流式
+          - generic [ref=e101]: 流式
+          - generic:
+            - generic: 法拉利赛车 · Ferrari Race
+            - generic: 116.9 MB
+      - link "壁炉的客厅 流式 流式 壁炉的客厅 · Fireplace 139.2 MB" [ref=e102] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Ffireplace%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Ffireplace.png
+        - generic [ref=e103]:
+          - img "壁炉的客厅" [ref=e104]
+          - generic [ref=e105]: 流式
+          - generic [ref=e106]: 流式
+          - generic:
+            - generic: 壁炉的客厅 · Fireplace
+            - generic: 139.2 MB
+      - link "四模型组 PLY 四模型组 · 4-Models 23.3 MB" [ref=e107] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Ffour-models.ply&webgl=1&noanim=1&poster=.%2Fthumbs%2Ffour-models.png
+        - generic [ref=e108]:
+          - img "四模型组" [ref=e109]
+          - generic [ref=e110]: PLY
+          - generic:
+            - generic: 四模型组 · 4-Models
+            - generic: 23.3 MB
+      - link "AI 蝴蝶 PLY AI 蝴蝶 · Butterfly 9.0 MB" [ref=e111] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fbutterfly.ply&webgl=1&noanim=1&poster=.%2Fthumbs%2Fbutterfly.webp
+        - generic [ref=e112]:
+          - img "AI 蝴蝶" [ref=e113]
+          - generic [ref=e114]: PLY
+          - generic:
+            - generic: AI 蝴蝶 · Butterfly
+            - generic: 9.0 MB
+      - link "机器人头 PLY 机器人头 · Robot Head 10.2 MB" [ref=e115] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Frobot-head.ply&webgl=1&noanim=1&poster=.%2Fthumbs%2Frobot-head.webp
+        - generic [ref=e116]:
+          - img "机器人头" [ref=e117]
+          - generic [ref=e118]: PLY
+          - generic:
+            - generic: 机器人头 · Robot Head
+            - generic: 10.2 MB
+      - link "经典汉堡 PLY 经典汉堡 · Burger 17.9 MB" [ref=e119] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fburger.ply&webgl=1&noanim=1&poster=.%2Fthumbs%2Fburger.webp
+        - generic [ref=e120]:
+          - img "经典汉堡" [ref=e121]
+          - generic [ref=e122]: PLY
+          - generic:
+            - generic: 经典汉堡 · Burger
+            - generic: 17.9 MB
+      - link "企鹅 PLY 企鹅 · Penguin 28.8 MB" [ref=e123] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fpenguin.ply&webgl=1&noanim=1&poster=.%2Fthumbs%2Fpenguin.webp
+        - generic [ref=e124]:
+          - img "企鹅" [ref=e125]
+          - generic [ref=e126]: PLY
+          - generic:
+            - generic: 企鹅 · Penguin
+            - generic: 28.8 MB
+      - link "PLY 甜点 · Dessert 46.0 MB ◆" [ref=e127] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fdessert.ply&webgl=1&noanim=1
+        - generic [ref=e128]:
+          - generic [ref=e129]: PLY
+          - generic:
+            - generic: 甜点 · Dessert
+            - generic: 46.0 MB
+          - text: ◆
+      - link "AI蝴蝶·流式 流式 流式 AI蝴蝶·流式 · Butterfly Streaming 1.9 MB" [ref=e130] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=.%2Fmodels%2Fstreaming%2Fbutterfly-gs%2Fmeta.json&webgl=1&noanim=1&poster=.%2Fthumbs%2Fbutterfly.webp
+        - generic [ref=e131]:
+          - img "AI蝴蝶·流式" [ref=e132]
+          - generic [ref=e133]: 流式
+          - generic [ref=e134]: 流式
+          - generic:
+            - generic: AI蝴蝶·流式 · Butterfly Streaming
+            - generic: 1.9 MB
+      - link "其域 沙发 SPLAT 其域 沙发 54.8 MB" [ref=e135] [cursor=pointer]:
+        - /url: viewer.html?v=20260811e&content=http%3A%2F%2F192.168.2.2%3A8000%2Fstatic-models%2Fztx%2F%25E5%2585%25B6%25E5%259F%259F-%25E6%25B2%2599%25E5%258F%2591.splat&webgl=1&noanim=1&poster=http%3A%2F%2F192.168.2.2%3A8000%2Fapp%2Fcovers%2F9ef2e6c1_thumb.jpg%3Ft%3D1787656913891_3457f82b&modelId=9ef2e6c1-99b3-47b0-8304-b333c2f8c3ac&camera=%7B%22position%22%3A%5B0.7170309923695326%2C8.446342362917706%2C5.236370022909225%5D%2C%22angles%22%3A%5B-49.111216972381285%2C9.840005493164053%2C0%5D%2C%22distance%22%3A10.157982423784606%2C%22fov%22%3A75%2C%22mode%22%3A%22orbit%22%7D
+        - generic [ref=e136]:
+          - img "其域 沙发" [ref=e137]
+          - generic [ref=e138]: SPLAT
+          - generic:
+            - generic: 其域 沙发
+            - generic: 54.8 MB
+  - navigation [ref=e140]:
+    - link "🏠 首页" [ref=e141] [cursor=pointer]:
+      - /url: ./index.html
+      - generic [ref=e142]: 🏠
+      - generic [ref=e143]: 首页
+    - link "🛠️ 制作" [ref=e144] [cursor=pointer]:
+      - /url: ./create.html
+      - generic [ref=e145]: 🛠️
+      - generic [ref=e146]: 制作
+    - link "👤 我的" [ref=e147] [cursor=pointer]:
+      - /url: ./me.html
+      - generic [ref=e148]: 👤
+      - generic [ref=e149]: 我的

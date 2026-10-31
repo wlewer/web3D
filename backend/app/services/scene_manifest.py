@@ -23,12 +23,18 @@ SceneManifest v3 装配器（前台展厅消费契约）
 """
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any, Dict, List, Optional
 
 # ★ 实体 ID 字符白名单**单一真源**：商品 entityId / 面板实体作用域 / 取数占位替换
 #   三处共用同一判据（禁各写一份正则——否则「编辑器能填、服务端不认」这类静默不一致）。
 from app.services.dashboard_frame_service import is_safe_entity_id
+# ★ 语音导览（P1）：命中缓存的条目出 audioUrl（audio_guide 内部只做**缓存命中检查**，
+#   绝不合成、绝不阻塞发布；未命中不出键 ⇒ 前台自动降级为「无按钮」）
+from app.services.audio_guide import attach_audio, audio_guide_enabled
+
+logger = logging.getLogger(__name__)
 
 MANIFEST_VERSION = 3
 
@@ -492,6 +498,19 @@ def build_manifest(
                 manifest["panelCullM"] = max(0.0, min(500.0, float(raw_cull)))
             except (TypeError, ValueError):
                 pass   # 非法值不出键 → 前台回退缺省 30
+
+    # ── 语音导览（P1）───────────────────────────────────────────────────
+    # 总开关**缺省开启**：开启时不下发 audioGuide 键（旧清单零破坏，前端按 true 处理），
+    # 只有作者**显式关闭**才下发 {"enabled": False}（与 orbitAfterPath 同款「缺省不下发」约定）。
+    # 装配失败一律降级为「无语音」，绝不让发布中断。
+    try:
+        if audio_guide_enabled(scene):
+            attach_audio(manifest)
+        else:
+            manifest["audioGuide"] = {"enabled": False}
+    except Exception as exc:  # noqa: BLE001 —— 降级是设计，不是掩盖
+        logger.warning("[scene-manifest] 语音导览装配失败，已降级（发布继续）: %s", exc)
+
     return manifest
 
 

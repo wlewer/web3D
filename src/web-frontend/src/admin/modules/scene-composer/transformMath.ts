@@ -84,11 +84,80 @@ export function compensatePivot(t: InstanceTransformValues, pivot: [number, numb
   };
 }
 
+/**
+ * ★ 枢轴重生根（P1-2「双击表面设原点」专用）：把实例枢轴从 oldPivot 改到 newPivot，
+ * 同时补偿摆放位置使**视觉完全一致**（世界锚点不变）。
+ *
+ * 推导（与 anchorWorldOf / contentMatrix 同链）：内容链世界 = 实例摆放 ∘ 内容(基准,枢轴)；
+ * 枢轴变更对世界的贡献仅经外层 R·scale 透传，故改 pivot 引起的世界位移 = −R·scale·(new−old)。
+ * 补偿 = 把该位移加回 position ⇒ position' = position + R·scale·(new−old)
+ *      = compensatePivot(t, new − old)。
+ * 既复用单源公式 `compensatePivot`（项目「同物异名/双实现」铁律），又令：
+ *   - 首次设原点（old=0）⇒ 与 S2-6 `handlePivotFix` 语义一致；
+ *   - 重复设原点（old≠0）⇒ 位置重补偿，原点在命中表面自由迁移，无需重建。
+ * 消费方：SceneCanvas.setPivotAtSurface（双击已选中实例表面 → 命中局部点 → 重生根）。
+ */
+export function reRootPivot(
+  t: InstanceTransformValues,
+  oldPivot: [number, number, number],
+  newPivot: [number, number, number],
+): InstanceTransformValues {
+  const diff: [number, number, number] = [
+    newPivot[0] - oldPivot[0],
+    newPivot[1] - oldPivot[1],
+    newPivot[2] - oldPivot[2],
+  ];
+  return compensatePivot(t, diff);
+}
+
 /** 模型库资产基准参数（modelTransform：rotation 为弧度 / position 米 / scale 统一或逐轴） */
 export interface BasisParams {
   position?: [number, number, number] | null;
   rotation?: [number, number, number] | null;
   scale?: number | [number, number, number] | null;
+}
+
+/** 「盒底面中心」阈值单源：偏移 <1cm（lengthSq≤1e-4）视为几何居中，不做归一（防数值漂移） */
+export const PIVOT_MIN_OFFSET_SQ = 1e-4;
+
+/**
+ * ★ SSOG/means 盒 → 枢轴 pivot（S2-6「Gizmo 与模型分离」修复的纯函数核）。
+ *
+ * means.mins/maxs 是模型局部域的真实几何盒（SSOG meta 直接给出，早于瓦片上屏）。
+ * 流式模型挂载瞬间 content 空壳、Box3.setFromObject 量到空盒 ⇒ 枢轴归一链失效
+ * ⇒ Gizmo/落点在 wrapper 原点、高斯视觉在烘焙域偏移处。本函数把「means 盒 → 盒底面
+ * 中心 pivot」收成单源（挂载同步路径与 onMeansBBox 延迟路径共用）：
+ *   - 先套资产基准（倒立翻转等会改变局部盒朝向）；
+ *   - 取「盒底面中心」（x/z 取中心、y 取 min——与 measureMetrics/贴地吸附同口径）；
+ *   - 偏移 <1cm 或盒退化/含非有限值 ⇒ null（视为几何居中，不折腾）。
+ * 禁止在调用方手写第二份同义计算（项目「同物异名/双实现」铁律）。
+ */
+export function pivotFromMeansBox(
+  mins: [number, number, number],
+  maxs: [number, number, number],
+  basis?: BasisParams | null,
+): [number, number, number] | null {
+  const finite = [...mins, ...maxs].every((v) => typeof v === 'number' && Number.isFinite(v));
+  if (!finite) return null;
+  const box = new THREE.Box3(new THREE.Vector3(...mins), new THREE.Vector3(...maxs));
+  if (basis) {
+    const pos = basis.position ?? [0, 0, 0];
+    const rot = basis.rotation ?? [0, 0, 0];
+    const s = basis.scale ?? 1;
+    const scaleVec = Array.isArray(s) ? new THREE.Vector3(...s) : new THREE.Vector3(s, s, s);
+    box.applyMatrix4(
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(...pos),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2])),
+        scaleVec,
+      ),
+    );
+  }
+  if (box.isEmpty()) return null;
+  const c = box.getCenter(new THREE.Vector3());
+  const p = new THREE.Vector3(c.x, box.min.y, c.z);
+  if (p.lengthSq() <= PIVOT_MIN_OFFSET_SQ) return null;
+  return [p.x, p.y, p.z];
 }
 
 /**

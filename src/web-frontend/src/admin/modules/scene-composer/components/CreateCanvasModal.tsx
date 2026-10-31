@@ -93,13 +93,13 @@ export function CreateCanvasModal({
         <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)} style={{ width: '100%' }}>
           <Radio value="pick" style={{ display: 'block', marginBottom: 10, whiteSpace: 'normal' }}>
             <b>立即选择底模</b>
-            <span style={{ color: '#8c8c8c', marginLeft: 6 }}>
+            <span style={{ color: 'var(--sc-text-sub)', marginLeft: 6 }}>
               — 打开模型库挑 3DGS 底模，创建后直接进入摆放标注
             </span>
           </Radio>
           <Radio value="later" style={{ display: 'block', whiteSpace: 'normal' }}>
             <b>稍后添加底模</b>
-            <span style={{ color: '#8c8c8c', marginLeft: 6 }}>— 先建空画板，进画板后从左栏「添加底模」再选</span>
+            <span style={{ color: 'var(--sc-text-sub)', marginLeft: 6 }}>— 先建空画板，进画板后从左栏「添加底模」再选</span>
           </Radio>
         </Radio.Group>
 

@@ -21,7 +21,7 @@
  * 依赖：pngjs（根 node_modules 已装）+ playwright-core（同 verify-progressive）
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { analyze, METRIC_HEADER, formatMetrics } from './lib/dust-metrics.mjs';
 
@@ -67,11 +67,36 @@ mkdirSync(OUT_DIR, { recursive: true });
 // ★ 纯图片模式（--img=<png|jpg>，可多次）：只算指标、不起浏览器。
 //   用途：把「用户给的观感基准图」与「我们产出的帧」放在同一口径下对比标定阈值。
 const IMGS = process.argv.filter((a) => a.startsWith('--img=')).map((a) => a.split('=').slice(1).join('='));
+/**
+ * ★ 2026-10-20 新增：**固定公式全图均亮**（不依赖自适应阈值）。
+ * 为什么必须有：`analyze()` 用「直方图众数+28」当背景基线（对常规帧是对的，
+ * 见 lib 头部第 1 条），但**点云极暗时会整屏被判成背景** ⇒ 指标只剩 UI
+ * （实测输出过 `sat 72.4 / 彩 47.8%` 这种明显不可能的数值，来自橙色按钮与蓝色标题栏）。
+ * 因此在每行追加一个与阈值无关的量，并对低信号帧显式标注「指标不可信」——
+ * 这是**加严**（不许把无效帧当证据），不是放宽判据。
+ */
+function rawLuma(file) {
+  const { PNG } = require('pngjs');
+  const png = PNG.sync.read(readFileSync(file));
+  const { width, height, data } = png;
+  let sum = 0; let n = 0;
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const i = (y * width + x) * 4;
+      sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      n += 1;
+    }
+  }
+  return n ? sum / n : 0;
+}
 if (IMGS.length) {
-  console.log(`\n■ 图片指标对比（同比口径）\n  图片${' '.repeat(46)}${METRIC_HEADER}`);
+  console.log(`\n■ 图片指标对比（同比口径）\n  图片${' '.repeat(46)}${METRIC_HEADER}  全图均亮  帧质量`);
   for (const f of IMGS) {
     try {
-      console.log(`  ${f.split(/[\\/]/).pop().slice(0, 46).padEnd(50)}${formatMetrics(analyze(f))}`);
+      const m = analyze(f);
+      const rl = rawLuma(f);
+      const low = (m.cov ?? 0) < 2 || rl < 12;
+      console.log(`  ${f.split(/[\\/]/).pop().slice(0, 46).padEnd(50)}${formatMetrics(m)}  ${rl.toFixed(1).padStart(8)}  ${low ? '⚠ 低信号帧（自适应阈值失效，看全图均亮/裁canvas 同公式）' : 'ok'}`);
     } catch (e) {
       console.log(`  ${f}  ✗ ${String(e).slice(0, 80)}`);
     }

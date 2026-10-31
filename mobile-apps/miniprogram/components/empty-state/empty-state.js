@@ -1,3 +1,4 @@
+const i18n = require('../../utils/i18n');
 Component({
   properties: {
     icon: {
@@ -6,7 +7,7 @@ Component({
     },
     title: {
       type: String,
-      value: '暂无内容'
+      value: i18n.t('emptyState.noContent')
     },
     description: {
       type: String,
@@ -18,7 +19,7 @@ Component({
     },
     actionText: {
       type: String,
-      value: '去创建'
+      value: i18n.t('emptyState.goCreate')
     }
   },
 

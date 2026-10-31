@@ -16,22 +16,30 @@
  *
  * @date 2026-09-11
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Alert, Button, Input, Modal, Spin, Tag, Typography, message } from 'antd';
+import { Alert, Button, Input, Modal, Spin, Tag, Typography, message, notification } from 'antd';
 import { CopyOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { SceneComposerProvider, useComposer } from '../store';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
 import { SceneCanvas, type CanvasTool, type TransformMode, type EditorPrefs } from '../components/SceneCanvas';
-import { DEFAULT_EDITOR_PREFS } from '../editorPrefs';
+import { loadEditorPrefs, saveEditorPrefs, PANEL_W_MIN, PANEL_W_MAX } from '../editorPrefs';
 import { TOOL_DEFAULTS } from '../components/toolbar/toolRegistry';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { ModelPickerDrawer } from '../components/ModelPickerDrawer';
 import { CreateCanvasModal } from '../components/CreateCanvasModal';
-import { fetchModels, uploadNoteImage } from '../api';
+import { fetchModels, uploadNoteImage, warmAudioGuide } from '../api';
 import { compressDataUrl, dataUrlToFile } from '../imageCompress';
-import { cameraPoseFromModel, checkSceneHealth, createInstance, publishGate } from '../types';
+import {
+  cameraPoseFromModel,
+  checkSceneHealth,
+  createInstance,
+  panelNormalOfYaw,
+  panelWorldAnchor,
+  publishGate,
+  ROOM_SELECTION_ID,
+} from '../types';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { InstanceTransform, ModelRef } from '../types';
 import { sceneApi } from '../api';
@@ -93,7 +101,7 @@ function readPublishedToken(sceneId: string): string {
 function ComposerShell() {
   const {
     doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId, selectSeq,
-    libraryModelIds, select,
+    libraryModelIds, select, clearSelection, removePanel, dirty,
     publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -107,6 +115,12 @@ function ComposerShell() {
   const previewPathRef = useRef<(() => void) | null>(null);
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView，工具栏「视角」按钮调用 */
   const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
+  /** ★ 机位平滑跳转：SceneCanvas 注册实现，RightPanel「回到机位」/ CanvasToolbar「回到默认机位」调用 */
+  const gotoCameraPoseRef = useRef<
+    ((pos: [number, number, number], target: [number, number, number]) => boolean) | null
+  >(null);
+  /** ★ 退出飞行：SceneCanvas 注册，CanvasToolbar「重置视角」等外部相机操作调用前先交还控制权 */
+  const exitFlyRef = useRef<(() => void) | null>(null);
   /** ★ 动效试播（2026-09-24）：SceneCanvas 注册，右栏「动效 → 试播」调用（click 触发预览） */
   const motionPreviewRef = useRef<((instanceId: string) => void) | null>(null);
   /** ★ 选中航点 id（受控提升）：轨道选项栏「删除选中航点」可用性由它决定 */
@@ -117,22 +131,176 @@ function ComposerShell() {
    *   不进 store：面板选中不是文档状态、无需撤销。
    */
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  /** 场景主体宽度：由 ResizeObserver 驱动，作为「窄屏自动折叠」的唯一依据（含 Admin 侧栏宽度变化） */
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [bodyWidth, setBodyWidth] = useState<number>(() => (
+    typeof window === 'undefined' ? 1400 : Math.max(0, window.innerWidth - 240)
+  ));
+  const [narrowPanels, setNarrowPanels] = useState({ left: false, right: false });
+  const narrowLayout = bodyWidth > 0 && bodyWidth < 1080;
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () => setBodyWidth(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!narrowLayout) setNarrowPanels({ left: false, right: false });
+  }, [narrowLayout]);
   // ★ 实例选中（任意来源，含左栏列表/画布）→ 清空面板选中：保证右栏「一屏只讲一件事」。
   //   画布点面板**不调** store.select（selectSeq 不变）→ 面板选中不会被自己误清。
   useEffect(() => {
     setSelectedPanelId(null);
   }, [selectSeq]);
-  /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置的单一真源；不进场景文档） */
-  const [editor, setEditor] = useState<EditorPrefs>(DEFAULT_EDITOR_PREFS);
+  /** ★ 编辑器偏好（工具栏选项栏 + ⚙️ 设置的单一真源；不进场景文档）
+   *  ★ 2026-10-25：改为**从 localStorage 恢复**（刷新后保持；缺键/脏数据回落默认）。 */
+  const [editor, setEditor] = useState<EditorPrefs>(() => loadEditorPrefs());
   const updateEditor = useCallback((patch: Partial<EditorPrefs>) => setEditor((p) => ({ ...p, ...patch })), []);
+  // 偏好变化即持久化（刷新后保持；含「底模锁定为世界基准 / 跟随选中商品」等开关）
+  useEffect(() => {
+    saveEditorPrefs(editor);
+  }, [editor]);
+  /**
+   * 脏数据离页保护（P0）：
+   *   ① beforeunload：最后 900ms 防抖窗口内关页/刷新，浏览器必须拦一次；
+   *   ② visibilitychange：切后台时主动 flush，降低移动端/笔记本合盖丢最后编辑的概率。
+   * 自定义文案浏览器不会展示，但拦截弹窗由标准协议保证。
+   */
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && dirty) void saveNow();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [dirty, saveNow]);
+
+  /**
+   * 版本冲突：只在状态进入 conflict 时弹一次顶部通知（5 秒自动消失），
+   * 不再用常驻 banner 占画布高度。工具栏“版本冲突”状态仍可点击恢复。
+   */
+  const conflictNoticeRef = useRef<string | null>(null);
+  const conflictTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    const key = saveState === 'conflict' ? (saveMessage || 'conflict') : null;
+    if (!key) {
+      conflictNoticeRef.current = null;
+      if (conflictTimerRef.current) {
+        window.clearTimeout(conflictTimerRef.current);
+        conflictTimerRef.current = null;
+      }
+      return;
+    }
+    if (conflictNoticeRef.current === key) return;
+    conflictNoticeRef.current = key;
+    const noticeKey = 'scene-composer-version-conflict';
+    if (conflictTimerRef.current) window.clearTimeout(conflictTimerRef.current);
+    conflictTimerRef.current = window.setTimeout(() => {
+      notification.destroy(noticeKey);
+      conflictTimerRef.current = null;
+    }, 5000);
+    notification.warning({
+      key: noticeKey,
+      placement: 'top',
+      duration: 5,
+      message: '版本冲突：该场景已被他人更新',
+      description: saveMessage || '自动保存已暂停。点击“载入服务端版本”丢弃本地改动并恢复最新版本。',
+      actions: (
+        <Button
+          key="reload"
+          size="small"
+          danger
+          onClick={() => {
+            notification.destroy(noticeKey);
+            void reload();
+          }}
+        >
+          载入服务端版本
+        </Button>
+      ),
+      onClose: () => {
+        conflictNoticeRef.current = null;
+      },
+    });
+    return () => {
+      if (conflictTimerRef.current) {
+        window.clearTimeout(conflictTimerRef.current);
+        conflictTimerRef.current = null;
+      }
+    };
+  }, [saveState, saveMessage, reload]);
   /** ★ 选项栏展开/收起：切工具时按注册表 TOOL_DEFAULTS 重置（高频展开，低频收起） */
   const [optionsOpen, setOptionsOpen] = useState(true);
   useEffect(() => {
     setOptionsOpen(TOOL_DEFAULTS[tool]);
   }, [tool]);
-  /** ★ 左右面板折叠态：折叠后画布拿满宽度（面板保持挂载，仅隐藏，状态不丢） */
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  /**
+   * ★ 左右面板折叠态：折叠后画布拿满宽度（面板保持挂载，仅隐藏，状态不丢）。
+   *   2026-10-28：改为**持久化到 editorPrefs**（刷新不再被强制展开）；
+   *   宽度也改为可拖拽（draft 走本地 state，松手才落盘，避免拖拽中每帧写 localStorage）。
+   */
+  const leftCollapsed = editor.leftCollapsed;
+  const rightCollapsed = editor.rightCollapsed;
+  const setLeftCollapsed = (v: boolean | ((p: boolean) => boolean)) =>
+    updateEditor({ leftCollapsed: typeof v === 'function' ? v(editor.leftCollapsed) : v });
+  const setRightCollapsed = (v: boolean | ((p: boolean) => boolean)) =>
+    updateEditor({ rightCollapsed: typeof v === 'function' ? v(editor.rightCollapsed) : v });
+  /**
+   * 窄屏自动折叠：主体宽度 < 1080px 时默认只留 18px 栏轨，把画布还给 3D。
+   * 与持久化偏好分开：用户手动展开只在本次窄屏会话生效，不会篡改宽屏下的偏好。
+   */
+  const leftCollapsedEffective = narrowLayout ? !narrowPanels.left : leftCollapsed;
+  const rightCollapsedEffective = narrowLayout ? !narrowPanels.right : rightCollapsed;
+  const toggleLeftPanel = () => {
+    if (narrowLayout) setNarrowPanels((p) => ({ ...p, left: !p.left }));
+    else setLeftCollapsed((v) => !v);
+  };
+  const toggleRightPanel = () => {
+    if (narrowLayout) setNarrowPanels((p) => ({ ...p, right: !p.right }));
+    else setRightCollapsed((v) => !v);
+  };
+  /** 拖拽中的宽度草稿（null = 未拖拽，用持久化宽度） */
+  const [dragW, setDragW] = useState<{ side: 'left' | 'right'; w: number } | null>(null);
+  const leftW = dragW?.side === 'left' ? dragW.w : editor.leftWidth;
+  const rightW = dragW?.side === 'right' ? dragW.w : editor.rightWidth;
+
+  /** 开始拖拽面板边缘：走 window 级 mousemove/mouseup（鼠标移出面板也不丢） */
+  const startResize = useCallback((side: 'left' | 'right') => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const aside = (e.currentTarget as HTMLElement).closest('.sc-col') as HTMLElement | null;
+    if (!aside) return;
+    const rect = aside.getBoundingClientRect();
+    const min = side === 'left' ? PANEL_W_MIN.left : PANEL_W_MIN.right;
+    const max = side === 'left' ? PANEL_W_MAX.left : PANEL_W_MAX.right;
+    const onMove = (ev: MouseEvent) => {
+      const raw = side === 'left' ? ev.clientX - rect.left : rect.right - ev.clientX;
+      setDragW({ side, w: Math.round(Math.min(max, Math.max(min, raw))) });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('is-resizing-panel');
+      setDragW((cur) => {
+        if (cur) updateEditor(cur.side === 'left' ? { leftWidth: cur.w } : { rightWidth: cur.w });  // 松手一次性落盘
+        return null;
+      });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    document.body.classList.add('is-resizing-panel');
+  }, [editor.leftWidth, editor.rightWidth, updateEditor]);
   const [picker, setPicker] = useState<{ open: boolean; kind: 'room' | 'model' }>({
     open: false,
     kind: 'model',
@@ -151,6 +319,61 @@ function ComposerShell() {
   const [pendingDrop, setPendingDrop] = useState<[number, number, number] | null>(null);
   /** 清除草稿落点（稳定引用：SceneCanvas 的 Esc 键位与提示条按钮共用，避免监听反复重挂） */
   const clearDrop = useCallback(() => setPendingDrop(null), []);
+
+  /**
+   * 选中面板：用 clearSelection 清实例/底模（不递增 selectSeq），
+   * 因此不会触发 `useEffect([selectSeq])` 把刚设的 panel 选中清空。
+   */
+  const selectPanel = useCallback((panelId: string) => {
+    setSelectedPanelId(panelId);
+    clearSelection();
+  }, [clearSelection]);
+
+  /**
+   * 定位面板：先选中 → 再沿面板正面法线平滑飞到跟前。
+   * 体检「定位面板」与左栏对象清单共用，不再让用户凭肉眼在 12 块面板里找。
+   */
+  const locatePanel = useCallback((panelId: string) => {
+    const panel = doc.panels?.find((p) => p.id === panelId);
+    if (!panel) return;
+    selectPanel(panelId);
+    const [x, y, z] = panelWorldAnchor(panel, doc.instances);
+    const [nx, , nz] = panelNormalOfYaw(panel.rotationY ?? 0);
+    const len = Math.hypot(nx, nz) || 1;
+    const dist = Math.max(1.8, (panel.size?.w ?? 2) * 1.2);
+    const ok = gotoCameraPoseRef.current?.(
+      [x + (nx / len) * dist, y + 0.2, z + (nz / len) * dist],
+      [x, y, z],
+    );
+    if (!ok) message.info('面板已选中，可在画布中查看或使用「对准」');
+  }, [doc.instances, doc.panels, selectPanel]);
+
+  const deletePanel = useCallback((panelId: string) => {
+    removePanel(panelId);
+    if (selectedPanelId === panelId) setSelectedPanelId(null);
+  }, [removePanel, selectedPanelId]);
+
+  /**
+   * 底模锁定/解锁：解锁时立刻选中底模并挂 Gizmo，且用 'canvas' 来源避免左栏选择触发
+   * “飞回默认机位”打断当前视角；锁定后 Gizmo 立即卸载，防误拖漂移。
+   */
+  const toggleRoomLock = useCallback(() => {
+    const unlocked = !editor.roomAsWorldAnchor;
+    updateEditor({ roomAsWorldAnchor: unlocked });
+    if (!unlocked) {
+      select(ROOM_SELECTION_ID, 'canvas');
+      message.info('底模已解锁：可拖动/旋转/缩放调整；完成后建议重新锁定为世界基准');
+    } else {
+      message.success('底模已锁定为世界基准');
+    }
+  }, [editor.roomAsWorldAnchor, select, updateEditor]);
+
+  // ★ 落点草稿跨工具保留（2026-10-27）：
+  //   右键快捷落点 / 落点工具落点 都持续保留，直到被「添加商品」消费（addInstance 后 setPendingDrop(null)，见下方）
+  //   或用户主动清除（Esc / 清除落点按钮 / 画布提示条「清除落点」）。
+  //   原「切到非落点工具即清草稿」逻辑已移除——右键快捷落点本身就在非落点工具下工作，
+  //   旧逻辑会立即清掉右键刚设的落点（表现「一闪就退」），与「右键代替落点工具」的新交互冲突。
+  //   （历史实现见 git：S1-12 切工具清草稿）
 
   /**
    * ★ 切换画板/场景时丢弃草稿落点：落点是**当前空间的世界坐标**，带到另一个场景必然错位，
@@ -209,7 +432,7 @@ function ComposerShell() {
             <ul style={{ paddingInlineStart: 18, margin: 0 }}>
               {gate.blocking.map((p) => <li key={p}>{p}</li>)}
             </ul>
-            <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+            <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
               已切到右栏「场景体检」——每条都能一键跳到对应设置。
             </span>
           </div>
@@ -219,6 +442,10 @@ function ComposerShell() {
       return;
     }
     const risky = gate.risks.length > 0;
+    // ★ 语音导览预热（P1 两段式第 1 段）：趁用户看确认弹窗这几秒，后台异步合成 MP3。
+    //   fire-and-forget（不 await、不弹错）—— 发布时 publish 只做缓存命中检查，
+    //   未命中则该条不出 audioUrl（前台不显示 🔊），**发布本身照常成功**。
+    void warmAudioGuide(sceneId);
     Modal.confirm({
       title: risky ? '存在风险项，仍要发布？' : '发布到前台展厅？',
       width: risky ? 520 : 416,
@@ -227,7 +454,7 @@ function ComposerShell() {
           <ul style={{ paddingInlineStart: 18, margin: 0 }}>
             {gate.risks.map((p) => <li key={p}>{p}</li>)}
           </ul>
-          <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+          <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
             这类问题服务端不拦截，但前台访客可能看到缺件或加载失败。
           </span>
         </div>
@@ -268,7 +495,7 @@ function ComposerShell() {
                   <span>前台已可访问（编号 {res.hotspotCount ?? 0} 处）。</span>
                   {token ? (
                     <>
-                      <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                      <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                         展厅链接（含匿名取数令牌，可直接分发给观众；每次发布会刷新令牌，旧链接随即失效）
                       </span>
                       <div style={{ display: 'flex', gap: 8 }}>
@@ -279,7 +506,7 @@ function ComposerShell() {
                       </div>
                     </>
                   ) : (
-                    <span style={{ fontSize: 12, color: '#8c8c8c' }}>
+                    <span style={{ fontSize: 12, color: 'var(--sc-text-sub)' }}>
                       本场景未启用取数令牌（灰度兼容），展厅链接无需携带令牌。
                     </span>
                   )}
@@ -323,7 +550,7 @@ function ComposerShell() {
       message.success(
         inheritedCamera
           ? `空间底模已设为「${model.name}」，并继承模型自带机位`
-          : `空间底模已设为「${model.name}」（该模型未保存机位，请用「记录当前视角」补一个）`,
+          : `空间底模已设为「${model.name}」（该模型未保存机位，请用右栏「记录机位」补一个）`,
       );
     } else {
       // ★ 落点优先：用户已点选落点 → 直接落在该世界坐标（点桌面站桌面、点地面站地面），
@@ -397,7 +624,7 @@ function ComposerShell() {
   const manifestData = (serverManifest?.data ?? null) as Record<string, any> | null;
 
   return (
-    <div className="sc-root">
+    <div className={`sc-root${narrowLayout ? ' sc-root--narrow' : ''}`}>
       {/* ★ 单行紧凑工具栏 + 上下文选项栏（v1.2：主栏 8 组，工具参数下沉选项栏） */}
       <CanvasToolbar
         tool={tool}
@@ -411,11 +638,14 @@ function ComposerShell() {
         onToggleTopView={() => setTopView((v) => !v)}
         waypointCount={doc.cruise.waypoints?.length ?? 0}
         selectedWaypointId={selectedWaypointId}
+        onSelectedWaypointIdChange={setSelectedWaypointId}
         editor={editor}
         onEditorChange={updateEditor}
         optionsOpen={optionsOpen}
         onToggleOptions={() => setOptionsOpen((v) => !v)}
         viewPresetRef={viewPresetRef}
+        gotoCameraPoseRef={gotoCameraPoseRef}
+        exitFlyRef={exitFlyRef}
         pendingDropPoint={pendingDrop}
         onClearPlacement={clearDrop}
         onCaptureCover={() => void handleCaptureCover()}
@@ -438,26 +668,8 @@ function ComposerShell() {
         onPublish={handlePublish}
       />
 
-      {/* ★ 乐观锁冲突自救入口：没有它，用户只能刷新页面并丢失本地改动 */}
-      {saveState === 'conflict' && (
-        <Alert
-          type="error"
-          showIcon
-          banner
-          style={{ borderRadius: 0, fontSize: 12 }}
-          message="版本冲突：该场景已被他人更新"
-          description={saveMessage || '为避免覆盖他人改动，自动保存已暂停。载入服务端版本将丢弃本地改动。'}
-          action={
-            <Button size="small" danger onClick={() => void reload()}>
-              载入服务端版本
-            </Button>
-          }
-        />
-      )}
-
-      {/* ★ 保存异常才打扰用户（error/offline）；普通 dirty 由防抖自动保存消化，
-          不弹横条——每次编辑都闪「有未同步的更改」横条（2026-09-14 用户反馈）纯干扰 */}
-      {saveState !== 'conflict' && (saveState === 'error' || saveState === 'offline') && (
+      {/* ★ 保存异常才打扰用户（error/offline）；版本冲突走顶部 5 秒通知，不占布局高度 */}
+      {(saveState === 'error' || saveState === 'offline') && (
         <div className="sc-savebar">
           <Tag color={saveState === 'offline' ? 'orange' : saveState === 'error' ? 'error' : 'gold'} style={{ marginInlineEnd: 8 }}>
             {saveState === 'offline' ? '本地暂存（后端不可达）' : saveState === 'error' ? '保存失败' : '有未同步的改动'}
@@ -482,23 +694,43 @@ function ComposerShell() {
       )}
 
       <Spin spinning={loading} tip="正在载入场景…" wrapperClassName="sc-spinwrap">
-        <div className="sc-body">
-          <aside className={`sc-col sc-col--left${leftCollapsed ? ' is-collapsed' : ''}`}>
+        <div className="sc-body" ref={bodyRef}>
+          <aside
+            className={`sc-col sc-col--left${leftCollapsedEffective ? ' is-collapsed' : ''}`}
+            style={leftCollapsedEffective ? undefined : { flexBasis: leftW, width: leftW }}
+          >
             <div className="sc-col__body">
               <InstanceList
                 onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
                 onOpenModelPicker={() => setPicker({ open: true, kind: 'model' })}
                 hasPendingDrop={pendingDrop !== null}
+                roomLocked={editor.roomAsWorldAnchor}
+                onToggleRoomLock={toggleRoomLock}
+                selectedPanelId={selectedPanelId}
+                onSelectPanel={selectPanel}
+                onLocatePanel={locatePanel}
+                onDeletePanel={deletePanel}
+                selectedWaypointId={selectedWaypointId}
+                onSelectWaypoint={setSelectedWaypointId}
               />
             </div>
             <button
               type="button"
               className="sc-col__tab"
-              title={leftCollapsed ? '展开空间面板' : '收起空间面板（画布加宽）'}
-              onClick={() => setLeftCollapsed((v) => !v)}
+              title={leftCollapsedEffective ? '展开空间面板' : '收起空间面板（画布加宽）'}
+              aria-label={leftCollapsedEffective ? '展开空间和对象面板' : '收起空间和对象面板'}
+              onClick={toggleLeftPanel}
             >
-              {leftCollapsed ? <RightOutlined /> : <LeftOutlined />}
+              {leftCollapsedEffective ? <RightOutlined /> : <LeftOutlined />}
             </button>
+            {!leftCollapsedEffective && (
+              <div
+                className="sc-col__resizer sc-col__resizer--l"
+                title="拖动调整宽度（双击恢复默认）"
+                onMouseDown={startResize('left')}
+                onDoubleClick={() => updateEditor({ leftWidth: 250 })}
+              />
+            )}
           </aside>
 
           <main className="sc-col sc-col--center">
@@ -516,24 +748,38 @@ function ComposerShell() {
               onPickPlacement={setPendingDrop}
               onClearPlacement={clearDrop}
               editor={editor}
+              onEditorChange={updateEditor}
               selectedWaypointId={selectedWaypointId}
               onSelectedWaypointIdChange={setSelectedWaypointId}
               selectedPanelId={selectedPanelId}
               onSelectedPanelIdChange={setSelectedPanelId}
               viewPresetRef={viewPresetRef}
+              gotoCameraPoseRef={gotoCameraPoseRef}
               motionPreviewRef={motionPreviewRef}
             />
           </main>
 
-          <aside className={`sc-col sc-col--right${rightCollapsed ? ' is-collapsed' : ''}`}>
+          <aside
+            className={`sc-col sc-col--right${rightCollapsedEffective ? ' is-collapsed' : ''}`}
+            style={rightCollapsedEffective ? undefined : { flexBasis: rightW, width: rightW }}
+          >
             <button
               type="button"
               className="sc-col__tab"
-              title={rightCollapsed ? '展开属性面板' : '收起属性面板（画布加宽）'}
-              onClick={() => setRightCollapsed((v) => !v)}
+              title={rightCollapsedEffective ? '展开属性面板' : '收起属性面板（画布加宽）'}
+              aria-label={rightCollapsedEffective ? '展开属性检查器' : '收起属性检查器'}
+              onClick={toggleRightPanel}
             >
-              {rightCollapsed ? <LeftOutlined /> : <RightOutlined />}
+              {rightCollapsedEffective ? <LeftOutlined /> : <RightOutlined />}
             </button>
+            {!rightCollapsedEffective && (
+              <div
+                className="sc-col__resizer sc-col__resizer--r"
+                title="拖动调整宽度（双击恢复默认）"
+                onMouseDown={startResize('right')}
+                onDoubleClick={() => updateEditor({ rightWidth: 280 })}
+              />
+            )}
             <div className="sc-col__body">
               <InspectorPanel
                 onToolChange={setTool}
@@ -541,9 +787,11 @@ function ComposerShell() {
                 onOpenRoomPicker={() => setPicker({ open: true, kind: 'room' })}
                 captureRef={captureRef}
                 previewPathRef={previewPathRef}
+                gotoCameraPoseRef={gotoCameraPoseRef}
                 selectedWaypointId={selectedWaypointId}
                 onSelectedWaypointIdChange={setSelectedWaypointId}
                 selectedPanelId={selectedPanelId}
+                onLocatePanel={locatePanel}
                 sensLevel={editor.sensLevel}
                 onSensLevelChange={(v) => updateEditor({ sensLevel: v })}
                 onPreviewMotion={(instanceId) => motionPreviewRef.current?.(instanceId)}

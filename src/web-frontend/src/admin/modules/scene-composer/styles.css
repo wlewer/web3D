@@ -10,7 +10,8 @@
   --sc-line: #e8eaf0;
   --sc-bg: #f5f6fa;
   --sc-text: #1f2333;
-  --sc-text-sub: #8c8c8c;
+  /* WCAG AA：5.68:1 on #fff / 5.26:1 on #f5f6fa（旧 #8c8c8c 仅 3.36/3.11） */
+  --sc-text-sub: #5f6778;
   display: flex;
   flex-direction: column;
   /* ★ 编排器已加入 AdminLayout 全屏路由白名单（FullscreenContent fixed 铺满，无 Header/padding）
@@ -19,6 +20,17 @@
   min-height: 560px;
   background: var(--sc-bg);
   color: var(--sc-text);
+}
+.sc-sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
 }
 
 /* ── 单行紧凑工具栏（合并原顶栏+画布工具条） ── */
@@ -68,7 +80,6 @@
 /* ★ 展签大小（数值直输，2026-09-21）：标签 + 窄 InputNumber，与选项栏其他控件同高 */
 .sc-opt-size { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .sc-opt-size__label { font-size: 11.5px; color: var(--sc-text-sub); }
-.sc-opt-size .ant-input-number-group-addon { font-size: 11px; padding: 0 6px; }
 .sc-toolbar__optdiv {
   width: 1px;
   height: 16px;
@@ -103,6 +114,43 @@
   flex: 1 1 auto;
   min-width: 8px;
 }
+/* 自动保存状态：安静但常驻，编辑后不再靠猜 */
+.sc-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-save-state__dot { width: 6px; height: 6px; border-radius: 50%; background: #52c41a; }
+.sc-save-state.is-warn .sc-save-state__dot { background: #faad14; }
+.sc-save-state.is-error { color: #cf1322; }
+.sc-save-state.is-error .sc-save-state__dot { background: #ff4d4f; }
+.sc-save-state--button {
+  border: 1px solid #ffa39e;
+  border-radius: 999px;
+  background: #fff1f0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+}
+.sc-save-state--button:hover { background: #ffe7e6; }
+.sc-save-state--button:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
+.sc-publish-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #52c41a;
+  vertical-align: 1px;
+}
+.sc-publish-dot.is-blocked { background: #ff4d4f; }
+.sc-publish-dot.is-risk { background: #fa8c16; }
+.sc-publish-dot.is-todo { background: #faad14; }
 .sc-toolbar__meta {
   font-size: 11.5px;
   color: var(--sc-text-sub);
@@ -120,18 +168,20 @@
 }
 /* ⚙️ 设置抽屉分组 */
 .sc-set__hd {
-  margin: 14px 0 6px;
+  margin: 16px 0 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sc-line);
   font-size: 11px;
   color: var(--sc-text-sub);
   font-weight: 700;
   letter-spacing: .5px;
 }
-.sc-set__hd:first-child { margin-top: 2px; }
+.sc-set__hd:first-child { margin-top: 0; padding-top: 0; border-top: none; }
 .sc-set__row {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 6px 0;
+  padding: 5px 0;
   font-size: 12.5px;
 }
 .sc-set__row--col {
@@ -147,13 +197,27 @@
 .sc-set__lb {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   line-height: 1.4;
 }
-.sc-set__lb small {
-  display: block;
-  color: var(--sc-text-sub);
-  font-size: 11px;
+/* 标签单行不换行（超出省略）；说明统一收进 ⓘ 气泡，避免长文案把抽屉撑高（2026-10-25） */
+.sc-set__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.sc-set__hint {
+  flex: 0 0 auto;
+  color: var(--sc-text-sub);
+  font-size: 12px;
+  cursor: help;
+  opacity: .7;
+}
+.sc-set__hint:hover { opacity: 1; color: #1677ff; }
+/* 竖排行（如相机灵敏度）：标签占满一行、不参与 flex 拉伸 */
+.sc-set__row--col .sc-set__lb { flex: 0 0 auto; width: 100%; }
 .sc-set__info {
   margin: 8px 0 0;
   font-size: 11.5px;
@@ -323,12 +387,33 @@
   overflow: hidden;
 }
 
+/* 宽度由 JSX inline style 覆盖（用户可拖拽，持久化在 editorPrefs），此处仅作兜底 */
 .sc-col--left { flex: 0 0 250px; width: 250px; flex-direction: row; }
-.sc-col--center { flex: 1 1 auto; min-width: 0; }
+.sc-col--center { flex: 1 1 auto; min-width: 0; container-type: inline-size; container-name: canvas; }
 .sc-col--right { flex: 0 0 280px; width: 280px; flex-direction: row; }
 
+/* ★ 面板宽度拖拽手柄（2026-10-28）：6px 命中区，常态隐形、悬停显色；
+   拖拽期间 body.is-resizing-panel 全局禁选中 + 光标锁定，避免拖到画布上误选 3D 对象。 */
+.sc-col__resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 6;
+  background: transparent;
+  transition: background .15s;
+}
+.sc-col__resizer--l { right: -3px; }
+.sc-col__resizer--r { left: -3px; }
+.sc-col__resizer:hover,
+.sc-col__resizer:active { background: var(--sc-accent, #4b6bfb); }
+.sc-col { position: relative; }
+body.is-resizing-panel { cursor: col-resize !important; user-select: none !important; }
+body.is-resizing-panel * { cursor: col-resize !important; }
+
 /* ★ 左右面板折叠：面板保持挂载（display:none 不丢状态），宽度让给画布。
-   折叠后只剩 18px 竖条手柄，点手柄展开。Base3DViewer 的 ResizeObserver 会自适应画布尺寸。
+   折叠后只剩 24px 竖条手柄（满足最小点击目标），点手柄展开。Base3DViewer 的 ResizeObserver 会自适应画布尺寸。
    ★ aside 用横向 flex（body | 手柄），手柄 align-items:center → 箭头垂直居中（用户要求）。 */
 .sc-col__body {
   flex: 1 1 auto;
@@ -338,9 +423,26 @@
   display: flex;
   flex-direction: column;
 }
+/* ★ 2026-10-28 闭环实测修复：右栏内容溢出时**被硬截断且无滚动条**——
+   选中商品后「细节标注」整块落在面板下边缘之外，作者看不到、也不知道下面还有内容
+   （实测 note-item 落在 y=894/952/1010，面板底边 892）。
+   左栏自带 .sc-panel（overflow-y:auto）滚动容器，故只放开右栏，避免双滚动条。 */
+.sc-col--right .sc-col__body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 细滚动条：不抢内容宽度（右栏仅 260~280px） */
+  scrollbar-width: thin;
+}
+.sc-col--right .sc-col__body::-webkit-scrollbar { width: 6px; }
+.sc-col--right .sc-col__body::-webkit-scrollbar-thumb {
+  background: #d3d8e6;
+  border-radius: 3px;
+}
+.sc-col--right .sc-col__body::-webkit-scrollbar-thumb:hover { background: #b9c3f0; }
+.sc-col--right .sc-col__body::-webkit-scrollbar-track { background: transparent; }
 .sc-col__tab {
-  flex: 0 0 18px;
-  width: 18px;
+  flex: 0 0 24px;
+  width: 24px;
   align-self: stretch;
   border: none;
   background: #fafbfe;
@@ -356,13 +458,35 @@
 .sc-col__tab:hover { color: var(--sc-primary); background: rgba(102, 126, 234, .10); }
 .sc-col--left .sc-col__tab { border-left: 1px dashed var(--sc-line); }
 .sc-col--right .sc-col__tab { border-right: 1px dashed var(--sc-line); }
-.sc-col--left.is-collapsed { flex: 0 0 18px; width: 18px; }
-.sc-col--right.is-collapsed { flex: 0 0 18px; width: 18px; }
+.sc-col--left.is-collapsed { flex: 0 0 24px; width: 24px; }
+.sc-col--right.is-collapsed { flex: 0 0 24px; width: 24px; }
 .sc-col.is-collapsed .sc-col__body { display: none; }
 .sc-col.is-collapsed .sc-col__tab { border-left-color: transparent; border-right-color: transparent; }
 
 /* ── 面板通用 ── */
 .sc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
+
+/* ★ 2026-10-28 闭环实测：右栏「选中商品 → 细节标注」实测内容高 1334 / 可视 801，
+   超出 533px 却**看不出还能往下滚**（默认滚动条太细、内容到下边缘戛然而止），
+   作者以为标注丢了。补两件事：
+   ① 细滚动条常显（不抢 260px 的栏宽）；
+   ② 底部渐隐阴影提示「下面还有」——纯 CSS（local/scroll 双层背景），滚到底自动消失。 */
+.sc-panel { scrollbar-width: thin; }
+.sc-panel::-webkit-scrollbar { width: 6px; }
+.sc-panel::-webkit-scrollbar-thumb { background: #d0d5e2; border-radius: 3px; }
+.sc-panel::-webkit-scrollbar-thumb:hover { background: #b9c3f0; }
+.sc-panel::-webkit-scrollbar-track { background: transparent; }
+/*   双层背景（Lea Verou 滚动阴影）：local 遮罩随内容滚，滚到底时把 scroll 阴影盖住 → 提示自动消失。
+     遮罩必须用**面板实底色**（#fff）才盖得住阴影。 */
+.sc-col--right .sc-panel {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0), #fff 70%),
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, .14), rgba(0, 0, 0, 0));
+  background-repeat: no-repeat, no-repeat;
+  background-position: bottom, bottom;
+  background-size: 100% 20px, 100% 9px;
+  background-attachment: local, scroll;
+}
 
 /* 右栏顶部页签（实例属性 / 运营信息）：紧凑、贴顶、内容随面板滚动 */
 .sc-panel__tabs { padding: 4px 4px 0; }
@@ -402,7 +526,7 @@
 /* ── 巡航面板（右栏「自动巡航」页签，2026-09-17 布局规范化）──
    规范：① 参数行**一律复用全模块统一的 .sc-field**（label 52px + 控件 + InputNumber 88px），
           与左栏「位置与朝向」X/Y/Z 同一观感；禁止再自造第二套行布局；
-        ② 带单位的参数统一用 InputNumber 的 addonAfter（同「真实尺寸」的 mm）；
+        ② 带单位的参数统一用 UnitNumber 组件（InputNumber.addonAfter 在 antd 5.29 已废弃，S1-10 / R5）；
         ③ 读数（全程约… / 对应速度）下沉为 .sc-hint 提示行，不挤进参数行；
         ④ 列表（航点 / 环绕顺序）复用 .sc-note-item + .sc-note 虚线行，与「细节标注」同构；
         ⑤ 任何长说明一律收进 <Tooltip> + .sc-help「?」，面板内只留读数与警示。 */
@@ -551,13 +675,31 @@
 /* ── 空间底模卡 ── */
 .sc-roomcard {
   display: flex;
-  gap: 10px;
+  align-items: center;
+  gap: 4px;
   padding: 8px;
   border: 1px solid var(--sc-line);
   border-radius: 8px;
   background: #fafbff;
 }
+.sc-roomcard__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-roomcard__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
 .sc-roomcard--empty {
+  width: 100%;
   justify-content: center;
   align-items: center;
   gap: 6px;
@@ -566,8 +708,26 @@
   cursor: pointer;
   padding: 16px;
   font-size: 13px;
+  font-family: inherit;
 }
 .sc-roomcard--empty:hover { background: #f2f4ff; }
+
+/* ★ 2026-10-25「已纠正朝向」低调表态：不再用 primary 蓝底按钮（用户认定"代表不了啥"），
+   改为图标右下角一个小绿勾，既保留状态可读、又不抢视觉。 */
+.sc-btn--fixed-orient {
+  position: relative;
+}
+.sc-btn--fixed-orient::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #52c41a;
+  box-shadow: 0 0 0 1px #fff;
+}
 
 .sc-roomcard__thumb {
   width: 54px;
@@ -594,9 +754,68 @@
 /* 默认机位信息块 */
 .sc-campose { font-size: 12px; color: var(--sc-text-sub); }
 .sc-campose__row { display: flex; gap: 6px; align-items: baseline; }
-.sc-campose__label { color: #8a91a8; }
+.sc-campose__label { color: var(--sc-text-sub); }
 .sc-campose__val { font-family: ui-monospace, Menlo, Consolas, monospace; color: #2b3350; }
-.sc-campose__ops { display: flex; gap: 6px; margin-top: 8px; }
+.sc-campose__ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+}
+/* 默认 280px 右栏：记录机位独占一行，回到/清除各半行；不再把「清除」裁到视口外 */
+.sc-campose__ops .sc-campose__ops-primary { flex: 1 1 100%; }
+.sc-campose__ops .ant-btn:not(.sc-campose__ops-primary) { flex: 1 1 calc(50% - 3px); min-width: 0; }
+
+/* ── 机位快照（2026-10-28 闭环实测新增）─────────────────────────────
+   记录机位时同帧截取的缩略图；未记录/截图失败时给占位，避免右栏塌成一条缝 */
+.sc-camsnap {
+  padding: 10px 12px;
+  border: 1px dashed var(--sc-border, #d9dde8);
+  border-radius: 6px;
+  background: #fafbff;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sc-text-sub);
+  text-align: center;
+}
+.sc-camsnap--empty { min-height: 56px; display: flex; align-items: center; justify-content: center; }
+
+/* 快捷视角按钮组：4 枚等宽，排在 .sc-field 行内不折行 */
+.sc-vantages {
+  display: flex;
+  gap: 4px;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+.sc-vantages .ant-btn { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 12px; }
+
+/* 场景概览统计网格：2 列 × N 行，数值在上、名称在下（数值是主角） */
+.sc-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.sc-stats__cell {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f5f7fd;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.sc-stats__cell.is-dim { background: #fafbfc; }
+.sc-stats__v {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2b3350;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-stats__cell.is-dim .sc-stats__v { color: #b3b9cc; font-weight: 500; }
+.sc-stats__k { font-size: 11px; color: var(--sc-text-sub); }
 
 /* 体检建议列表（折叠内） */
 .sc-issue-list { margin: 0; padding-left: 18px; font-size: 12px; color: #6b7590; line-height: 1.8; }
@@ -606,7 +825,7 @@
   margin-left: 8px;
   font-size: 11px;
   font-weight: 400;
-  color: #99a1b8;
+  color: var(--sc-text-sub);
 }
 .sc-flow-hint {
   margin: 2px 0 6px;
@@ -617,6 +836,28 @@
 }
 
 /* ── 场景体检（HealthIssues）── 内容缺口按商品聚合，每行可一键直达填写 ── */
+/* 发布状态胶囊：真 button（可 Tab/Enter），语义与 publishGate 同源 */
+.sc-publish-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sc-publish-pill__arrow { font-size: 10px; }
+.sc-publish-pill.is-blocked { color: #a8071a; background: #fff1f0; border-color: #ffa39e; }
+.sc-publish-pill.is-risk { color: #ad4e00; background: #fff7e6; border-color: #ffd591; }
+.sc-publish-pill.is-todo { color: #874d00; background: #fffbe6; border-color: #ffe58f; }
+.sc-publish-pill.is-ok { color: #237804; background: #f6ffed; border-color: #b7eb8f; }
+.sc-publish-pill:hover { filter: brightness(.97); }
+.sc-publish-pill:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
+
 .sc-health { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
 .sc-health__title {
   display: flex;
@@ -626,7 +867,7 @@
   font-weight: 600;
   color: var(--sc-text);
 }
-.sc-health__sub { font-size: 11px; font-weight: 400; color: #99a1b8; margin-left: auto; }
+.sc-health__sub { font-size: 11px; font-weight: 400; color: var(--sc-text-sub); margin-left: auto; }
 .sc-health__group {
   border: 1px solid var(--sc-line);
   border-radius: 8px;
@@ -642,7 +883,7 @@
   border-bottom: 1px solid var(--sc-line);
 }
 .sc-health__alias { font-size: 13px; font-weight: 600; color: #2b3350; }
-.sc-health__count { font-size: 11px; color: #99a1b8; }
+.sc-health__count { font-size: 11px; color: var(--sc-text-sub); }
 .sc-health__item {
   display: flex;
   align-items: center;
@@ -668,6 +909,8 @@
   line-height: 16px;
 }
 .sc-roomcard__ops { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.sc-btn--room-locked { color: var(--sc-text-sub); }
+.sc-btn--room-unlocked { color: #d46b08; }
 .sc-roomcard__name {
   font-size: 13px;
   font-weight: 600;
@@ -680,17 +923,31 @@
 .sc-instlist { display: flex; flex-direction: column; gap: 6px; }
 
 .sc-institem {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  align-items: stretch;
   border: 1px solid var(--sc-line);
   border-radius: 8px;
-  cursor: pointer;
   transition: border-color .15s, background .15s;
 }
 .sc-institem:hover { border-color: #b9c3f0; background: #fafbff; }
 .sc-institem.is-active { border-color: var(--sc-primary); background: #f2f4ff; box-shadow: 0 0 0 2px rgba(102, 126, 234, .12); }
+.sc-institem__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-institem__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: -2px; }
 
 .sc-institem__seq {
   width: 20px;
@@ -720,7 +977,7 @@
   justify-content: center;
 }
 .sc-institem__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.sc-institem__body { flex: 1 1 auto; min-width: 0; }
+.sc-institem__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .sc-institem__name {
   font-size: 13px;
   font-weight: 600;
@@ -741,8 +998,113 @@
 .sc-institem__meta .is-ok { color: #52c41a; }
 .sc-institem__meta .is-warn { color: #fa8c16; font-weight: 600; }
 .sc-institem__meta-dot { color: var(--sc-line); }
-.sc-institem__ops { flex: 0 0 auto; opacity: .55; }
-.sc-institem:hover .sc-institem__ops, .sc-institem.is-active .sc-institem__ops { opacity: 1; }
+/* ★ 2026-10-28 闭环实测：左栏 230px 时，4 个操作按钮常驻把商品名挤到只剩 25px
+   （「彩虹蝴蝶」只能显示「彩…」）。改为**悬停/选中才浮出**：平时名称占满整行。 */
+.sc-institem__ops {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  border-radius: 6px;
+  /* 左侧渐隐遮罩，避免按钮直接压在文字上显得脏 */
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), var(--sc-opsbg, #fff) 22%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+.sc-institem:hover { --sc-opsbg: #fafbff; }
+.sc-institem.is-active { --sc-opsbg: #f2f4ff; }
+.sc-institem:hover .sc-institem__ops,
+.sc-institem.is-active .sc-institem__ops { opacity: 1; pointer-events: auto; }
+
+/* ── 左栏场景对象清单（内容面板 / 航点，Outliner v1） ── */
+.sc-objectlist__search { margin-bottom: 6px; }
+.sc-objectlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 224px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.sc-objectlist--waypoints { max-height: 132px; }
+.sc-objectlist__empty {
+  display: block;
+  padding: 6px 2px;
+  color: var(--sc-text-sub);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.sc-objitem {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.sc-objitem:hover { background: #f7f8fd; }
+.sc-objitem.is-active { background: #f2f4ff; border-color: rgba(102, 126, 234, .28); }
+.sc-objitem__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-objitem__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: -2px; }
+.sc-objitem__icon {
+  width: 18px;
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7fd7;
+  font-size: 13px;
+}
+.sc-objitem__body { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.sc-objitem__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-objitem__meta {
+  margin-top: 1px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sc-objitem__missing { color: #cf1322; display: inline-flex; align-items: center; gap: 2px; }
+.sc-objitem__ops { flex: 0 0 auto; display: flex; align-items: center; opacity: .72; }
+.sc-objitem:hover .sc-objitem__ops,
+.sc-objitem.is-active .sc-objitem__ops,
+.sc-objitem:focus-within .sc-objitem__ops { opacity: 1; }
+.sc-objitem__ops .ant-btn { width: 24px; min-width: 24px; height: 24px; padding: 0; }
+.sc-objitem__main--waypoint {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.sc-objitem__main--waypoint.is-active { background: #f2f4ff; border-color: rgba(102, 126, 234, .28); }
 
 /* ── 中栏画布 ── */
 .sc-stage { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -767,6 +1129,16 @@
 }
 .sc-stage__viewport > *:first-child { height: 100%; }
 
+/* ★ 2026-10-29 落点工具「转头/滚轮全死」的根因（取证 tests/_droptool_nav_probe.mjs）：
+   .sc-stage__crosshair 那层 `inset:0` 铺满视口、又没写 pointer-events:none ⇒ 它是 pointerdown/wheel
+   的第一命中，而 OrbitControls 绑在 renderer.domElement（画布）上 —— 手势被它吃掉，相机永远收不到。
+   实测对比：落点工具 elementFromPoint = `div.sc-stage__crosshair`（rotate/zoom 位移恒 0），
+   同一像素在选择工具 = `canvas`（dAzimuth -0.733、dDist -7.01）；而 enabled/enableRotate/enableZoom
+   三个开关在落点工具里全是 true —— 「相机被禁」是假象，「手势被挡」才是真相。
+   那层唯一作用是十字光标（无任何可视内容），故删除，光标改由视口自身承担。 */
+.sc-stage__viewport--drop,
+.sc-stage__viewport--drop canvas { cursor: crosshair; }
+
 /* ★ 航点拖拽光标（轨道编辑态）：悬停航点=可抓取，拖拽中=抓取中。
    必须带上 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
 .sc-stage__viewport.is-wp-hover,
@@ -774,7 +1146,33 @@
 .sc-stage__viewport.is-wp-drag,
 .sc-stage__viewport.is-wp-drag canvas { cursor: grabbing !important; }
 
-.sc-stage__crosshair { position: absolute; inset: 0; cursor: crosshair; }
+/* ★ Alt 直拖光标（Blender 式：按住 Alt = 抓取，拖拽中 = 抓取中）。
+   必须带 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
+.sc-stage__viewport.is-alt-held,
+.sc-stage__viewport.is-alt-held canvas { cursor: grab !important; }
+.sc-stage__viewport.is-alt-drag,
+.sc-stage__viewport.is-alt-drag canvas { cursor: grabbing !important; }
+
+/* ★ Alt 直拖 HUD 角标（屏幕平面 / 沿地面）——反馈当前拖拽模式，避免"拖了却不知道按了什么" */
+.sc-stage__drag-badge {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: none;
+  padding: 6px 16px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  background: rgba(76, 201, 240, .2);
+  border: 1px solid rgba(76, 201, 240, .6);
+  color: #bfeaff;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
 
 /* 落点模式的操作提示条 */
 .sc-stage__modehint {
@@ -786,6 +1184,9 @@
   padding: 4px 12px;
   border-radius: 6px;
   background: rgba(102, 126, 234, .92);
+  /* ★ 提示条只是文字，不该挡住起于它下方的转头/滚轮手势（同 crosshair 一类错误，面积小些）；
+     里面真正要点的是「清除落点」按钮，单独放行。 */
+  pointer-events: none;
   color: #fff;
   font-size: 11px;
   white-space: nowrap;
@@ -803,34 +1204,57 @@
   font-size: 11px;
   cursor: pointer;
   transition: background .15s;
+  /* 提示条整体放行（不挡相机手势），只有这颗按钮重新接管点击 */
+  pointer-events: auto;
 }
 .sc-stage__cleardrop:hover { background: rgba(255, 255, 255, .18); }
-
-/* 锚点脱离商品本体的历史坏数据：橙红警示 */
-.sc-pin.is-stale { background: #d4380d; box-shadow: 0 0 0 3px rgba(212, 56, 13, .25); }
-
-.sc-pins { position: absolute; inset: 0; pointer-events: none; }
-
-.sc-pin {
+/* 独立浮层版（不依赖 modehint，任意工具可见）：底部居中偏上，避开右下角环绕/飞行模式组 */
+.sc-stage__cleardrop--float {
   position: absolute;
-  transform: translate(-50%, -50%);
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1.5px solid #fff;
-  background: var(--sc-primary);
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  margin-left: 0;
+  z-index: 22;
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, .75);
+  border-radius: 6px;
+  background: rgba(20, 24, 40, .85);
   color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  cursor: pointer;
-  pointer-events: auto;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, .35);
-  transition: transform .12s, background .12s;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+  white-space: nowrap;
 }
-.sc-pin:hover { transform: translate(-50%, -50%) scale(1.15); }
-.sc-pin.is-active { background: #ff7a45; box-shadow: 0 0 0 3px rgba(255, 122, 69, .28); }
-.sc-pin.is-error { background: #8c8c8c; }
+
+/* 编号不在编辑器模型上渲染：左栏/发布数据仍保留编号字段。 */
+
+/* ★ 相机模式切换（环绕 / 飞行）——画布右上角常驻，避开底部变换 HUD */
+.sc-cammode {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 21;
+  display: flex;
+  gap: 6px;
+}
+.sc-cammode__btn {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid #3a3f5a;
+  background: rgba(20, 24, 40, .85);
+  color: #cdd3f0;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.4;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.sc-cammode__btn:hover { border-color: #5a6288; background: rgba(32, 38, 60, .9); }
+.sc-cammode__btn.is-active {
+  border-color: #7ea6ff;
+  background: rgba(58, 82, 148, .92);
+  color: #fff;
+  font-weight: 600;
+}
 
 /* 错误浮层出现在画布下方（工具条已移到顶栏，无需再避让悬浮条） */
 .sc-stage__alerts { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
@@ -860,9 +1284,26 @@
   padding: 1px 5px;
   cursor: help;
 }
-/* 带单位后缀（addonAfter）时外层 group wrapper 不参与拉伸：内层输入仍是 88px，
-   与纯数字行宽度一致（巡航「环绕距离 m」「每件停留 ms」「漫游速度 m/s」） */
-.sc-field .ant-input-number-group-wrapper { flex: 0 0 auto; }
+/* ── 「数值 + 单位」统一入口 UnitNumber（S1-10 / R5，替代已废弃的 InputNumber.addonAfter）──
+   观感对齐旧 addonAfter：输入框右圆角削平 + 灰底单位盒贴右；单位盒宽随文案自适应。
+   默认定宽槽位：与纯数字行宽度一致（内层输入仍 88px，巡航「环绕距离 m」「每件停留 ms」「漫游速度 m/s」）；
+   --grow 档：单位框随行拉伸（标注「大小 m」、看板「剔除距离」），替代旧 addonAfter + width:100%。 */
+.sc-unit-num { display: inline-flex; align-items: stretch; flex: 0 0 auto; }
+.sc-unit-num > .ant-input-number { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.sc-unit-num__unit {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--sc-text-sub, rgba(0, 0, 0, 0.65));
+  background: rgba(0, 0, 0, 0.04);
+  border: 1px solid var(--sc-line, #d9d9d9);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+}
+.sc-unit-num--grow { flex: 1 1 auto; min-width: 0; width: 100%; }
+.sc-unit-num--grow > .ant-input-number { flex: 1 1 auto; width: 100%; }
 .sc-field--stack { display: block; }
 .sc-field--stack > label { display: block; margin-bottom: 4px; }
 
@@ -997,7 +1438,6 @@
 .sc-note-editor__grow { flex: 1 1 auto; min-width: 0; }
 .sc-note-editor__row .ant-segmented { flex: 1 1 auto; }
 .sc-note-editor__row .ant-input-number { width: 100%; }
-.sc-note-editor__row .ant-input-number-group-addon { font-size: 11px; padding: 0 6px; }
 .sc-note-editor__form .ant-segmented-item-label { min-height: 22px; line-height: 22px; padding: 0 8px; }
 .sc-note-editor__img { display: flex; align-items: center; gap: 8px; }
 
@@ -1050,13 +1490,24 @@
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
   padding: 3px 8px;
   background: rgba(17, 20, 37, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
   backdrop-filter: blur(8px);
   white-space: nowrap;
+}
+.sc-transform-panel__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
 }
 .sc-transform-panel__glabel {
   font-size: 11px;
@@ -1087,6 +1538,17 @@
   color: #e8ebfa;
 }
 .sc-transform-panel__cell .ant-input-number-input { height: 20px; padding: 0 3px; color: #e8ebfa; }
+/* 只读数值（海报/展签世界坐标回显）：与可编辑档同宽同色，肉眼不觉得是另一种控件 */
+.sc-transform-panel__cell .sc-transform-panel__ro {
+  width: 52px;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 3px;
+  font-size: 11px;
+  color: #e8ebfa;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .sc-transform-panel__axis-label {
   display: inline-flex;
   align-items: center;
@@ -1102,20 +1564,43 @@
 .sc-transform-panel__axis-label--y { background: rgba(81, 207, 102, 0.25); color: #69db7c; }
 .sc-transform-panel__axis-label--z { background: rgba(51, 154, 240, 0.25); color: #74c0fc; }
 .sc-transform-panel__axis-label--s { background: rgba(252, 196, 25, 0.25); color: #fcc419; }
-.sc-transform-panel__ground {
+.sc-transform-panel__ground,
+.sc-transform-panel__focus {
   flex: 0 0 auto;
   height: 18px;
-  margin-left: 4px;
+  margin-left: 2px;
   padding: 0 6px;
   border: none;
   border-radius: 4px;
   background: rgba(102, 126, 234, 0.28);
-  color: #aeb9ff;
+  color: #c3cbff;
   cursor: pointer;
   font-size: 11px;
   line-height: 18px;
 }
-.sc-transform-panel__ground:hover { background: rgba(102, 126, 234, 0.5); color: #fff; }
+.sc-transform-panel__focus { background: rgba(255, 255, 255, 0.13); color: #eef0ff; }
+.sc-transform-panel__ground:hover,
+.sc-transform-panel__focus:hover { background: rgba(102, 126, 234, 0.5); color: #fff; }
+
+/* HUD 以画布为容器自适应：≤760px 自然换成 2~3 行；≤420px 收窄输入，仍不越界。
+   （相机模式按钮已移右上角，不再与 HUD 抢底部空间。） */
+@container canvas (max-width: 760px) {
+  .sc-transform-panel {
+    max-width: calc(100% - 16px);
+    bottom: 8px;
+    padding: 3px 6px;
+  }
+}
+@container canvas (max-width: 420px) {
+  .sc-transform-panel {
+    max-width: calc(100% - 8px);
+    gap: 2px 4px;
+  }
+  .sc-transform-panel__glabel { display: none; }
+  .sc-transform-panel__divider { margin: 0 1px; }
+  .sc-transform-panel__cell .ant-input-number { width: 38px; }
+  .sc-transform-panel__axis-label { width: 10px; }
+}
 
 .sc-issues { max-height: 320px; overflow-y: auto; }
 
@@ -1133,6 +1618,34 @@
 }
 
 /* ── 模型选择：双列海报网格（2026-09-13 用户反馈单列太浪费空间）── */
+
+/* 格式筹码（2026-10-28 实测新增）：模型库 200+ 条时按格式缩小范围 */
+.sc-picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.sc-picker__chip {
+  padding: 2px 9px;
+  border: 1px solid #e6e9f2;
+  border-radius: 999px;
+  background: #fff;
+  color: #6b7590;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.sc-picker__chip:hover { border-color: var(--sc-primary); color: var(--sc-primary); }
+.sc-picker__chip.is-on {
+  border-color: var(--sc-primary);
+  background: var(--sc-primary);
+  color: #fff;
+}
+.sc-picker__chipn { opacity: .65; font-size: 11px; margin-left: 2px; }
+.sc-picker__chip.is-on .sc-picker__chipn { opacity: .85; }
+
 .sc-picker__grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -1313,4 +1826,33 @@
 .sc-canvas-tab__rename {
   width: 116px;
   margin: 2px;
+}
+
+/* 中窄屏优先保证工具/发布入口；保存态仍在 title 与 tab 点中可读 */
+@media (max-width: 1200px) {
+  .sc-save-state { display: none; }
+}
+
+/* 窄桌面/平板：工具栏允许换行，禁止按钮被压出可视区 */
+@media (max-width: 1100px) {
+  .sc-root { min-height: 480px; }
+  .sc-toolbar__main {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 6px 8px;
+  }
+  .sc-toolbar__spacer { flex-basis: 100%; height: 0; }
+  .sc-toolbar__options { padding-inline: 10px; }
+}
+
+/* 尊重系统降低动效偏好（CSS 层；3D 飞行/相机动画仍由用户显式触发） */
+@media (prefers-reduced-motion: reduce) {
+  .sc-root *,
+  .sc-root *::before,
+  .sc-root *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

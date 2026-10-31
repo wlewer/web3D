@@ -1,0 +1,1 @@
+{"version":1,"asset":{"generator":"splat-transform v3.10.0","chunkGaussians":268435456,"chunkExtent":16,"chunkMinGaussians":8192},"count":38731,"counts":[38731],"lodLevels":1,"filenames":["0_0/meta.json"],"tree":{"bound":{"min":[-5.169578,-1.741394,-3.439291],"max":[9.192611,15.6295,7.906177]},"lods":{"0":{"file":0,"offset":0,"count":38731}}}}

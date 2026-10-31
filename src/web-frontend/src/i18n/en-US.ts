@@ -439,6 +439,8 @@ export const enUS = {
     enterFullscreen: 'Fullscreen',
     plyUnavailable: 'PLY file is currently unavailable',
     plyUnavailableHint: 'The model must be downloaded and converted to PLY format first.',
+    loadFailed: 'Failed to load model',
+    loadFailedHint: 'The file may be incomplete, missing, or in an unsupported format. Retry, or re-download/convert the model.',
     startDownload: 'Started downloading PLY file',
     downloadFailed: 'Download failed',
     gaussianPoints: 'Gaussian points',

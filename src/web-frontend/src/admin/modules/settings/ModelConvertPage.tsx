@@ -136,6 +136,10 @@ const ModelConvertPage: React.FC = () => {
   const SERIALIZE_LOCK_KEY = 'web3d-model-convert-serialize-large';
 
   const pollTimers = useRef<Map<string, NodeJS.Timeout>>(new Map());
+  // ★ 2026-10-31 审查修复：startPolling 的 deps 是 []，直接读闭包里的 records 拿到的是
+  //   首帧空数组 ⇒ wasRunning 恒 false ⇒「转换完成」提示从来不弹（用户以为页面卡住）。
+  //   用 ref 镜像最新 records，轮询回调里按 ref 判断本次是不是「从运行中变为终态」。
+  const recordsRef = useRef<ConvertRecord[]>([]);
   const allModels = useRef<any[]>([]);
   const { token } = theme.useToken();
 
@@ -154,7 +158,7 @@ const ModelConvertPage: React.FC = () => {
         const elapsed = Math.floor((Date.now() - startTime) / 1000);
         const elapsedStr = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${elapsed % 60}秒` : `${elapsed}秒`;
 
-        const rec = records.find((x) => x.id === recordId);
+        const rec = recordsRef.current.find((x) => x.id === recordId);
         if (data.status === 'completed') {
           clearInterval(timer);
           pollTimers.current.delete(recordId);
@@ -389,6 +393,7 @@ const ModelConvertPage: React.FC = () => {
   };
 
   useEffect(() => {
+    recordsRef.current = records;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); } catch { /* ignore */ }
   }, [records]);
 
@@ -993,6 +998,7 @@ const ModelConvertPage: React.FC = () => {
       title: '操作', key: 'actions', width: 150, fixed: 'right' as const,
       render: (_: any, record: ConvertRecord) => (
         <Space size="small" wrap>
+          {/* 碰撞体诊断日志统一在 /admin/ai/logs 的「Debug 日志」面板（scope=collision）查看 */}
           {/* ====== 排队中（等待串行锁）：取消 + 立即启动 ====== */}
           {record.status === 'queued' && record.taskId && (
             <>
@@ -1001,11 +1007,16 @@ const ModelConvertPage: React.FC = () => {
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/force-start/${record.taskId}`);
-                      if (r.data?.success) {
-                        message.success('任务已强制启动');
-                        // 状态将由轮询自动更新为 converting
-                      }
-                    } catch (err: any) { message.error(`启动失败: ${err?.response?.data?.detail || err.message}`); }
+                      // ★ 2026-10-30：碰撞体任务是 DB-only 状态，后端可能回 success=false 并给出原因
+                      //   （已完成 / 已失败 / 找不到记录）——按"提示"处理，别再用红色报错吓人
+                      const msg = r.data?.message || (r.data?.success ? '任务已强制启动' : '该任务当前无法强制启动');
+                      if (r.data?.success) message.success(msg, 6);
+                      else message.warning(msg, 8);
+                    } catch (err: any) {
+                      const detail = err?.response?.data?.detail;
+                      if (err?.response?.status === 400) message.warning(detail || '该任务当前无法强制启动', 8);
+                      else message.error(`启动失败: ${detail || err.message}`);
+                    }
                   }}
                 />
               </Tooltip>

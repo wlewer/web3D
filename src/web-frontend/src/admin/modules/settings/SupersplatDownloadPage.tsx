@@ -519,18 +519,18 @@ const SupersplatDownloadPage: React.FC = () => {
         const relPly = toRelative(record.ply_path);
         const relDir = toRelative(record.output_dir);
 
-        // 有 PLY 文件路径 → 显示完整路径
+        // 有 PLY 文件路径 → 显示完整路径（点击进预览 + 可复制）
         if (relPly) {
           return (
             <Tooltip title={record.ply_path || ''}>
-              <Text
-                style={{ fontSize: 12, fontFamily: 'Consolas, monospace' }}
-                copyable={{ text: record.ply_path! }}
-                code
-                ellipsis
+              <a
+                onClick={() => handle3DPreview(record)}
+                style={{ fontSize: 12, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
               >
                 {relPly}
-              </Text>
+              </a>
             </Tooltip>
           );
         }
@@ -539,9 +539,18 @@ const SupersplatDownloadPage: React.FC = () => {
         if (record.status === 'downloaded' && relDir) {
           return (
             <Space direction="vertical" size={2}>
-              <Text style={{ fontSize: 11, fontFamily: 'Consolas, monospace' }} type="secondary" ellipsis>
-                {relDir}
-              </Text>
+              <Tooltip title={record.output_dir || ''}>
+                {/* ★ 点击路径 = 打开 3D 预览（与操作列眼睛同功能；Web 沙箱无法打开服务器本地目录，
+                    直接进预览才是可用入口；复制用 Text.copyable 已提供） */}
+                <a
+                  onClick={() => handle3DPreview(record)}
+                  style={{ fontSize: 11, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                  onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                  onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
+                >
+                  {relDir}
+                </a>
+              </Tooltip>
               <Button
                 type="primary"
                 size="small"
@@ -556,14 +565,19 @@ const SupersplatDownloadPage: React.FC = () => {
           );
         }
 
-        // 没有 PLY，但有输出目录
+        // 没有 PLY，但有输出目录（含知天下 .sog 单文件：点路径直接进预览）
         if (relDir) {
           return (
             <Space direction="vertical" size={0}>
               <Tooltip title={record.output_dir || ''}>
-                <Text style={{ fontSize: 11, fontFamily: 'Consolas, monospace' }} ellipsis>
+                <a
+                  onClick={() => handle3DPreview(record)}
+                  style={{ fontSize: 11, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                  onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                  onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
+                >
                   {relDir}
-                </Text>
+                </a>
               </Tooltip>
               <Text type="secondary" style={{ fontSize: 11 }}>
                 {record.status === 'partial' ? '⚠ 转换失败，可重试' : '分片已下载'}

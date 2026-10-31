@@ -44,3 +44,9 @@ class SlidingWindowLimiter:
 
 #: 匿名面板端点共享限流器：每 IP 60 次/分钟（panel-frame 与 panel-history 合并计数）
 PANEL_RATE_LIMITER = SlidingWindowLimiter(max_events=60, window_seconds=60.0)
+
+#: 语音导览预热（**已鉴权**端点，按 **user id** 计数）：每用户 30 次/分钟。
+#: 该端点每次未命中都会**出网调用 TTS**，必须自行节流；命中缓存时几乎零成本，
+#: 故配额给得宽松，正常编辑（反复开关发布弹窗）远打不到。
+#: 超限被前端 `warmAudioGuide` 静默吸收（返回 0）⇒ **不影响发布**。
+AUDIO_WARM_LIMITER = SlidingWindowLimiter(max_events=30, window_seconds=60.0)

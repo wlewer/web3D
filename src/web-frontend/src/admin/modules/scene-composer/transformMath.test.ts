@@ -13,7 +13,9 @@ import {
   compensatePivot,
   contentMatrix,
   instanceMatrix,
+  pivotFromMeansBox,
   readInstanceTransform,
+  reRootPivot,
   type BasisParams,
   type InstanceTransformValues,
 } from './transformMath';
@@ -161,6 +163,42 @@ describe('transformMath · 枢轴归一链（与后端 local_to_world 契约一�
     expect(m.equals(new THREE.Matrix4())).toBe(true);
   });
 
+  it('★ reRootPivot：首次设原点(old=0) 与 compensatePivot 等价', () => {
+    const t: InstanceTransformValues = { position: [1.2, 0.4, -0.8], rotation: [0, 35, 0], scale: 1.3 };
+    const pivot: [number, number, number] = [0.25, -0.6, 0.15];
+    const a = reRootPivot(t, [0, 0, 0], pivot);
+    const b = compensatePivot(t, pivot);
+    expect(a.position).toEqual(b.position);
+    expect(a.rotation).toEqual(b.rotation);
+    expect(a.scale).toBe(b.scale);
+  });
+
+  it('★ reRootPivot：重设原点后世界锚点不变（视觉一致，old≠0 自由迁移）', () => {
+    const t: InstanceTransformValues = { position: [1.2, 0.4, -0.8], rotation: [0, 35, 0], scale: 1.3 };
+    const basis: BasisParams = { position: [0.1, -0.2, 0.3], rotation: [0.4, 0, 0], scale: 1.1 };
+    const oldPivot: [number, number, number] = [0.25, -0.6, 0.15];
+    const newPivot: [number, number, number] = [-0.4, 0.9, 0.05];
+    const anchor = new THREE.Vector3(0.5, 0.2, -0.1);
+
+    // 旧链：oldPivot 下，先把 t 布到 oldPivot（reRoot 的输入应是已归一的位置）
+    const tOld = compensatePivot(t, oldPivot);
+    const worldOld = anchor.clone().applyMatrix4(
+      instanceMatrix(tOld, null).multiply(contentMatrix(basis, oldPivot)),
+    );
+
+    // 新链：reRoot 把枢轴从 oldPivot 迁到 newPivot，位置自动重补偿
+    const tNew = reRootPivot(tOld, oldPivot, newPivot);
+    const worldNew = anchor.clone().applyMatrix4(
+      instanceMatrix(tNew, null).multiply(contentMatrix(basis, newPivot)),
+    );
+
+    expect(worldNew.x).toBeCloseTo(worldOld.x, 3);
+    expect(worldNew.y).toBeCloseTo(worldOld.y, 3);
+    expect(worldNew.z).toBeCloseTo(worldOld.z, 3);
+    // 且枢轴确实迁移到了新点
+    expect(tNew.position).not.toEqual(tOld.position);
+  });
+
   it('★ compensatePivot：补偿后视觉不变（归一前后世界锚点一致）', () => {
     const t: InstanceTransformValues = { position: [1.2, 0.4, -0.8], rotation: [0, 35, 0], scale: 1.3 };
     // 显式标注为 BasisParams：字面量数组会被推断成 number[]，与 Vec3 元组不兼容
@@ -179,5 +217,44 @@ describe('transformMath · 枢轴归一链（与后端 local_to_world 契约一�
     expect(w2.x).toBeCloseTo(w1.x, 3);
     expect(w2.y).toBeCloseTo(w1.y, 3);
     expect(w2.z).toBeCloseTo(w1.z, 3);
+  });
+});
+
+describe('transformMath · pivotFromMeansBox（S2-6 Gizmo 与模型分离修复核）', () => {
+  // 女武士 SSOG 实测域：几何整体悬在 z≈-1.215（不绕原点）
+  const WARRIOR_MINS: [number, number, number] = [-0.2662920153608065, -0.6404551669522571, -1.2874402421774058];
+  const WARRIOR_MAXS: [number, number, number] = [0.26757278618537933, 0.6011359007923405, -1.1425603428960307];
+
+  it('域偏移模型返回「盒底面中心」pivot（x/z 中心、y 取 min）', () => {
+    const p = pivotFromMeansBox(WARRIOR_MINS, WARRIOR_MAXS);
+    expect(p).not.toBeNull();
+    expect(p![0]).toBeCloseTo((WARRIOR_MINS[0] + WARRIOR_MAXS[0]) / 2, 6);
+    expect(p![1]).toBeCloseTo(WARRIOR_MINS[1], 6);
+    expect(p![2]).toBeCloseTo((WARRIOR_MINS[2] + WARRIOR_MAXS[2]) / 2, 6);
+  });
+
+  it('基准翻转（倒立校正 [π,0,0]）会改变盒朝向 → pivot 随之变换', () => {
+    const basis: BasisParams = { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 };
+    const p = pivotFromMeansBox(WARRIOR_MINS, WARRIOR_MAXS, basis);
+    expect(p).not.toBeNull();
+    // 翻转后 y 上下颠倒：盒底面中心 y = -原盒顶
+    expect(p![1]).toBeCloseTo(-WARRIOR_MAXS[1], 6);
+  });
+
+  it('几何贴原点（<1cm 阈值）返回 null —— 不折腾；底部悬空则是真实偏移要归一', () => {
+    // 三维都贴原点（x/z 居中 + 底面≈0）⇒ pivot≈0 ⇒ null
+    const centered: [number, number, number] = [-0.0005, -0.0005, -0.0005];
+    expect(pivotFromMeansBox(centered, [0.0005, 0.0005, 0.0005])).toBeNull();
+    // 底部悬在 y=-1（x/z 居中）⇒ lengthSq=1 超阈值 ⇒ 需要归一（把底部拉回原点）
+    const floating: [number, number, number] = [-0.0005, -1, -0.0005];
+    const p = pivotFromMeansBox(floating, [0.0005, 1, 0.0005]);
+    expect(p).not.toBeNull();
+    expect(p![1]).toBeCloseTo(-1, 6);
+  });
+
+  it('退化/非有限盒返回 null（流式挂载瞬间空壳路径）', () => {
+    expect(pivotFromMeansBox([NaN, 0, 0], [1, 1, 1])).toBeNull();
+    expect(pivotFromMeansBox([0, 0, 0], [0, 0, 0])).toBeNull();   // 零尺寸盒
+    expect(pivotFromMeansBox([1, 1, 1], [0, 0, 0])).toBeNull();   // min>max
   });
 });

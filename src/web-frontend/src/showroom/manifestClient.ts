@@ -64,6 +64,12 @@ export interface ManifestNote {
    */
   description?: string | null;
   imageUrl?: string | null;
+  /**
+   * ★ 语音导览音频（P1）：后端**仅在缓存命中时出键**，未命中（首次发布/合成失败）
+   *   ⇒ 键不存在 ⇒ 前台自动降级为「不渲染 🔊」（与「空正文不渲染」同一分支）。
+   *   值为**相对路径**（/app/audio-guide/{hash}.mp3），须经 resolveAudioUrl 拼 origin。
+   */
+  audioUrl?: string | null;
 }
 
 /** 编号热点 */
@@ -123,6 +129,8 @@ export interface ManifestProduct {
    *   渲染由 useInstanceMotion 驱动（编辑器/展厅同一 hook）。旧快照无该键 = 无动效。
    */
   motion?: { spin?: { enabled: boolean; speedDegPerSec?: number; axis?: 'x' | 'y' | 'z'; startDelayMs?: number; phaseDeg?: number } };
+  /** ★ 语音导览音频（P1，同 note.audioUrl 语义：命中才出键、相对路径） */
+  audioUrl?: string | null;
   /** ★ 拍照海报（优先于 model.thumbnail 用于左栏卡片） */
   posterImage?: string | null;
   /** ★ 拍摄时的镜头坐标（点击左栏卡片 → 相机 flyTo 到此位置） */
@@ -146,6 +154,8 @@ export interface ManifestRoom {
   } | null;
   /** 空间介绍（前台右栏空态展示） */
   description?: string;
+  /** ★ 语音导览音频（P1，同 note.audioUrl 语义：命中才出键、相对路径） */
+  audioUrl?: string | null;
 }
 
 /**
@@ -196,6 +206,12 @@ export interface SceneManifest {
   panels?: ManifestPanel[];
   /** ★ 看板距离剔除阈值（米；0=不剔除；缺省 30）——场景数据透传，消费端钳制 */
   panelCullM?: number | null;
+  /**
+   * ★ 语音导览总开关（P1）：后端**仅当作者在场景设置里显式关闭**时才下发 `{enabled:false}`
+   *   （scenes.data.audioGuide.enabled，零迁移落点）。**缺省不下发 = 开启**，
+   *   保证旧清单零破坏（与 cruise.orbitAfterPath 同款「缺省不下发」约定）。
+   */
+  audioGuide?: { enabled?: boolean } | null;
   stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number };
   /**
    * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为

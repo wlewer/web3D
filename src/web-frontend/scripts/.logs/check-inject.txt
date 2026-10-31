@@ -1,0 +1,83 @@
+chunk `gsplatSourceVS`(GLSL): 512 字符
+chunk `gsplatVS`(GLSL 主 VS): 2554 字符
+
+── ① 显形闸门：对真实 `gsplatSourceVS` 执行注入 ──
+[wb:reveal] uWbOrder 未绑定 ⇒ 不声明 sampler，闸门保持原路径
+  ✅ ★ 未绑定 sampler 时**一个字都不注入**（对照组零回归的机器化证明）
+  ✅ 返回注入后的源码（非 null）
+  ✅ 显形闸门 `splatId >= uRevealK → return false` 已注入
+  ✅ `uRevealK` 已声明
+  ✅ 未改动的部分保持原样（no-order 路径不受影响）
+  ✅ ★ 幂等：对已注入源码再跑一次应返回 null
+
+── ①-b P2 uWbOrder 独立序通道（injectSource 产物）──
+  ✅ 查表闸门 `texelFetch(uWbOrder, …, source.order …)` 已注入
+  ✅ 查表判据 `float(wbRank) >= uRevealK → return false` 已注入
+  ✅ `uWbOrder` / `uWbOrderSize` / `uWbOrderReady` 均已声明
+  ✅ ★★ 类型红线：`uWbOrderSize` 必须是 uint（int 会让 uint%int 编译失败→黑屏）
+  ✅ ★★ 绑定红线：m22 的 bindTex 成功态会把 samplerBound 置 true 并暴露 __wbOrderTexTex
+  ✅ ★★ 绑定红线：uWbOrderReady 只在 ready 时才置 1（未就绪 ⇒ 走原分支）
+  ✅ ★ 优先级：uWbOrder 分支**先于** uWbHash / splatId 索引分支 — order@626 hash@820 index@1056
+  ✅ ★ 未把 splatOrder 当显形序（闸门里没有 `splatOrder` 参与判据）
+  ✅ 原正文未被改动（`initSource` 骨架完整）
+
+── ② 骨架色调：对真实 `gsplatVS`（主 VS）执行注入 ──
+  ✅ 返回注入后的源码（非 null）
+  ✅ (a) uniform 声明已插入（且只声明一次）
+  ✅ (b) 色调调制挂在 gaussianColor 赋值**之后**
+  ✅ (b-2) alpha 调制（半透明成膜）已注入且在赋值**之后**
+  ✅ (b-3) 灰基 mix（0.45/0.455/0.46 对齐 demo 膜 115）且在色调**之前**；禁纯乘法形态（过暗已实测）
+  ✅ (b-4) alpha 地板 = 0.60 且交接窗后移 0.60→0.95（2026-10-01 用户裁决：L2 保持均匀尘埃到末期快速转写实，L1/L4 两端不受影响）
+  ✅ ★ 幂等：对已注入源码再跑一次应返回 null
+
+── ②.5 微尘收细 + 中心径向（对真实 chunk 执行） ──
+  ✅ injectFormatReadVS / injectCornerVS 函数存在
+  ✅ SCALE_RETURN_PATCHES 常量块存在
+  ✅ ★ 孤儿 chunk `gsplatContainerReadVS` 确认无 #include（原注入点确实无效，勿改回去） — 实际 0 处
+  ✅ ★ `chunks.set("gsplatReadVS"` 存在（格式 read chunk 的唯一入口）
+  ✅ ★ 格式 uncompressed 的 readGLSL 指向 gsplatUncompressedVS（补丁可达）
+  ✅ ★ 格式 compressed 的 readGLSL 指向 gsplatCompressedVS（补丁可达）
+  ✅ ★ 格式 sog 的 readGLSL 指向 gsplatSogVS（补丁可达）
+  ✅ 微尘收细注入成功（uncompressed / uncompressed_default\$1）
+  ✅ ★ 幂等（uncompressed）：再跑一次返回 null
+  ✅ 微尘收细注入成功（compressed / compressed_default\$1）
+  ✅ ★ 幂等（compressed）：再跑一次返回 null
+  ✅ 微尘收细注入成功（sog / sog_default\$1）
+  ✅ ★ 幂等（sog）：再跑一次返回 null
+  ✅ 至少一个格式命中收细补丁 — 命中 3/3
+  ✅ SCALE_SHRINK_ENABLED 开关存在 — 当前默认 = false（false=不改变已标定行为，推荐）
+  ✅ 中心优先径向闸门（initCorner）注入成功
+  ✅ 尘埃深度补偿尺寸 = 0.0009（σ0.9px 留暗隙出颗粒感）
+  ✅ ★ 幂等（corner）：再跑一次返回 null
+
+── ③ 跨 chunk 一致性（★ 历史坑：同名 uniform 重复声明 ⇒ GLSL 编译失败）──
+  ✅ `uRevealK` 全局只声明 1 次 — 实际 1 次
+  ✅ `uWbSkelK` 全局只声明 1 次 — 实际 1 次
+  ✅ `uWbTone` 全局只声明 1 次 — 实际 1 次
+  ✅ `uWbColorMix` 全局只声明 1 次 — 实际 1 次
+  ✅ `uWbSkelScale` 在 read chunk 只声明 1 次 — （源码级：注入函数只含一次声明）
+
+── ④ m15 参数契约（微尘观感标定链） ──
+  ✅ SKEL_DUST_SCALE = 0.05（L1 纯尘埃：0.35 落 smoothstep 混合中段 ⇒ 56% 真实尺寸叠成平涂）
+  ✅ 色调经 gamma 换算下发（pow(tone, 0.4545)，线性→gamma 空间）
+  ✅ colorMix 三态齐全（L1=0.35 暖调掺色 / L2=TINT+(1-TINT)×toneP 渐染 / L4=1 真实色）
+  ✅ setSpeed API 存在（verify-engine-dust 抓帧依赖）
+
+── 运行期依赖体检 ──
+  ✅ `Splat splat` 全局变量存在（main() 里能读 splat.index）
+  ✅ setSplat 把 idx 写入 splat.index
+  ✅ 显形判据三分支（uWbOrder 查表 / SOG 哈希 uRevealP / 索引水位 uRevealK）挂在 setSplat 之后
+  ✅ gsplatChunk 表键名 `gsplatSourceVS` 存在于 vendor
+  ✅ ShaderChunks.get 是**静态**方法（不是 getter）
+
+── ⑤ 字节重排白名单安全（防 gzip 被 32B 切块损坏）──
+  ✅ OK_EXT 只允许 .splat（.spz/.ksplat 非 32B 定长，务必排除） — 实际 /\.(splat)(\?|#|$)/i
+  ✅ isCompressedContainer 守卫存在
+  ✅ 守卫命中 gzip (1f 8b)
+  ✅ 守卫命中 zlib (78 9c)
+  ✅ 守卫命中 NGSP
+  ✅ 守卫放行 .splat 典型头（float32 小端，非上述任一）
+  ✅ reorderBytes 内**确实调用** isCompressedContainer（防死代码）
+  ✅ 交叉取证：m12-entry 记载 SPZ 是独立量化格式（非 gzip(splat)）
+
+✅ 注入校验全部通过

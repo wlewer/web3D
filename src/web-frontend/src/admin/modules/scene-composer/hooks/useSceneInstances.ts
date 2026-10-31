@@ -33,7 +33,7 @@ import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { ModelLoader } from '@/components/3d/engines/ModelLoader';
 import { familyOf, isStreamInstance, loaderFormatOf, type ModelFamily } from '../format';
-import { contentMatrix } from '../transformMath';
+import { contentMatrix, pivotFromMeansBox } from '../transformMath';
 import type { InstanceTransform, SceneInstance } from '../types';
 
 /** 度 → 弧度 */
@@ -163,21 +163,40 @@ interface MountedEntry {
    * ★ 单源：transformMath.contentMatrix——全链 = 摆放(wrapper) × inner(内容)。
    */
   inner: THREE.Matrix4;
+  /**
+   * ★ S2-6 枢轴归一是否已生效（同步量盒或 onMeansBBox 延迟归一二者其一）。
+   * 流式/异步填充模型挂载瞬间 content 还是空壳 ⇒ 同步量盒得 null ⇒ 等真实 means 盒
+   * 晚到后补做；两路互斥靠本标记，杜绝双次平移（content 会被移动两个 pivot）。
+   */
+  pivotApplied: boolean;
 }
 
 interface Params {
   viewerRef: React.RefObject<Base3DViewerRef>;
-  /** 查看器模型加载完成（onLoadComplete）后才可挂载 */
-  ready: boolean;
+  /**
+   * ★ R3'（2026-10-17）：宿主（scene/spark）就绪即可挂载，与「底模是否下载解码完」无关。
+   *   由 `useViewerHostReady` 供给——比「等底模 onLoadComplete」早 ≈60~80s，解商品串行阻塞。
+   *   注意：这是「挂载点就绪」而非「空间渲染完成」。TC 挂载/热点投影/机位应用等确需底模在场的
+   *   effect 仍应各自依赖调用方的 `ready`（底模 onLoadComplete），不要复用此信号。
+   */
+  hostReady: boolean;
   instances: SceneInstance[];
+  /**
+   * ★ 拖拽归属（任务#5 配套，2026-10-29）：该实例正被手拖（Gizmo / Alt 本体直拖）时，
+   *   本 hook 的 doc→对象变换回写必须跳过它——拖拽期对象是唯一真源，
+   *   否则任何一帧迟到的 doc 写回都会把物体拽回旧位置（用户看到的"回跳/一顿一顿"）。
+   */
+  isTransformOwner?: (instanceId: string) => boolean;
   /** 几何度量回填（米），用于「实高反推缩放」与「贴地吸附」 */
   onModelMetrics?: (instanceId: string, metrics: ModelMetrics) => void;
   /** 挂载失败上报 */
   onError?: (instanceId: string, message: string) => void;
   /**
-   * ★ 枢轴归一存量迁移：模型几何自带烘焙偏移（原点≠视觉中心）时，挂载会把内容平移 −pivot
-   *   使「摆放位置 = 视觉底面中心」。对 pivotDone 未标记的**存量**实例，需同步把 doc 位置
-   *   补偿 R·s·pivot（视觉保持不动）；新建实例 createInstance 已置 pivotDone，不会进这里。
+   * ★ 枢轴归一记账（S2-6 两路共用入口）：模型几何自带烘焙偏移（原点≠视觉中心）时，
+   *   挂载把内容平移 −pivot 使「摆放位置 = 视觉底面中心」。消费方按代际分流：
+   *   pivotDone=false（存量）补偿 doc 位置 R·s·pivot（视觉不动）；pivotDone=true（新建）
+   *   仅记 fit.pivot（位置保持落点，归一后模型从烘焙域偏移处吸附回落点）。
+   *   同步量盒与 onMeansBBox 延迟归一都会调用；由 pivotApplied 互斥防双次。
    */
   onPivotFix?: (instanceId: string, pivot: [number, number, number]) => void;
 }
@@ -200,7 +219,35 @@ export interface SceneInstancesApi {
   getBasis: (instanceId: string) => THREE.Matrix4 | null;
 }
 
-export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics, onError, onPivotFix }: Params): SceneInstancesApi {
+/**
+ * ★ R3' 挂载点就绪信号（2026-10-17）
+ *   商品实例挂载只需要「宿主（scene/spark）就绪」，与「底模数据是否下载解码完」无关。
+ *   但 Base3DViewer 的 initScene 经 `setTimeout` 延迟执行（见 Base3DViewer.tsx 初始化状态机），
+ *   而 ref 变化不触发 React 重渲染，故这里轮询直到 `getSplatHost()` 非空即放行。
+ *   比「等底模 onLoadComplete」早 ≈60~80 秒，直接解掉商品被底模串行阻塞的问题
+ *   （见《场景编辑器画布体验提升设计方案 v4.0》· S1-1）。宿主就绪后只置位一次，无持续开销。
+ */
+export function useViewerHostReady(viewerRef: React.RefObject<Base3DViewerRef>): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const v = viewerRef.current;
+      if (v?.getScene?.() && v?.getSplatHost?.()) {
+        setReady(true);
+        return;
+      }
+      timer = setTimeout(tick, 80);
+    };
+    tick();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [viewerRef]);
+  return ready;
+}
+
+export function useSceneInstances({ viewerRef, hostReady, instances, isTransformOwner, onModelMetrics, onError, onPivotFix }: Params): SceneInstancesApi {
   const entriesRef = useRef<Map<string, MountedEntry>>(new Map());
   /** 在途加载的实例 id（防止 effect 重入导致同一实例被加载两次） */
   const inflightRef = useRef<Set<string>>(new Set());
@@ -242,7 +289,7 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
 
   // ── 增删实例 ──
   useEffect(() => {
-    if (!ready) return;
+    if (!hostReady) return;
     const viewer = viewerRef.current;
     if (!viewer) return;
 
@@ -287,12 +334,62 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
       setStatus((s) => ({ ...s, [instanceId]: 'loading' }));
 
       (async () => {
+        // ★ S2-6（Gizmo 与模型分离修复）：流式/异步填充模型（meta.json/LOD/SOG 渐现）
+        //   在 load 返回、wrapper 挂载的瞬间 content 还是空壳 ⇒ 下方 pivotBox.setFromObject
+        //   量到空盒 ⇒ pivot=null ⇒ 枢轴归一整条链失效。后果（用户实测）：
+        //   Gizmo/落点/坐标读数在 wrapper 原点（=落点），模型高斯视觉却渲染在烘焙域
+        //   偏移处（如 SSOG means 域中心 z≈-1.2，经 R·s 放大甩到几米外），选中 03 女武士
+        //   时「坐标移动工具没法与模型在一起」。修法：loadSogs/loadStream 在 meta 解析后
+        //   会把真实 means 盒经 onMeansBBox 送上来——闭包缓存，挂载后用它补做延迟归一。
+        let pendingMeans: readonly [number[], number[]] | null = null;
+        let mounted: MountedEntry | null = null;
+        /** 取该实例最新定义（回调可能在 doc 更新后触发，禁用过期快照） */
+        const latestInst = () => instancesRef.current.find((it) => it.instanceId === instanceId);
+
+        /** 由真实 means 盒算 pivot（基准校正后取「盒底面中心」，单源 transformMath） */
+        const pivotFromMeans = (): THREE.Vector3 | null => {
+          const inst = latestInst();
+          if (!pendingMeans || !inst) return null;
+          const p = pivotFromMeansBox(pendingMeans[0] as [number, number, number], pendingMeans[1] as [number, number, number], inst.model.modelTransform ?? null);
+          return p ? new THREE.Vector3(...p) : null;
+        };
+
+        /** 延迟枢轴归一：content 平移 −pivot + inner 重算 + fit.pivot 记账 + 贴地度量回填 */
+        const tryDeferredPivot = () => {
+          if (!mounted || mounted.pivotApplied) return;
+          const inst = latestInst();
+          if (!inst) return;
+          const pivot = pivotFromMeans();
+          if (!pivot || !pendingMeans) return;
+          mounted.pivotApplied = true;
+          mounted.content.position.sub(pivot);
+          // inner 与同步路径单源同构（contentMatrix），热点投影/世界↔局部经 getMatrix 自动生效
+          mounted.inner = contentMatrix(inst.model.modelTransform, [pivot.x, pivot.y, pivot.z]);
+          // 记账（SceneCanvas.handlePivotFix 分流：pivotDone=false 补偿 doc 位置；true 仅记账）
+          cbRef.current.onPivotFix?.(instanceId, [pivot.x, pivot.y, pivot.z]);
+          // 贴地吸附度量：以 wrapper 参照系重算（挂载时量到的是空盒，当时不会回填）
+          const box = new THREE.Box3(new THREE.Vector3(...pendingMeans[0]), new THREE.Vector3(...pendingMeans[1]));
+          const basis = assetBasisMatrix(inst.model);
+          if (basis) box.applyMatrix4(basis);
+          box.translate(new THREE.Vector3(-pivot.x, -pivot.y, -pivot.z));
+          const size = box.getSize(new THREE.Vector3());
+          if (size.y > 0) cbRef.current.onModelMetrics?.(instanceId, { heightM: size.y, bottomM: box.min.y });
+        };
+
         try {
           const result = await ModelLoader.load(
             inst.model.url,
             undefined,
             loaderFormatOf(inst.model),
-            { isStreaming: isStreamInstance(inst.model) },
+            {
+              isStreaming: isStreamInstance(inst.model),
+              onMeansBBox: (mn, mx) => {
+                pendingMeans = [mn, mx] as const;
+                // 回调可能早于 load 返回（meta 先解析）——此时 mounted 尚空，仅缓存；
+                // 晚于挂载（SOG 解包路径）则当场补做归一。
+                tryDeferredPivot();
+              },
+            },
           );
 
           // ★ 判活用「最新存活集」而非本次 effect 的快照
@@ -339,19 +436,24 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
           //   三方同构——任何一处改动必须同步其余两处，禁止手写第二份矩阵公式）
           const inner = contentMatrix(useInst.model.modelTransform, pivot ? [pivot.x, pivot.y, pivot.z] : null);
 
-          // ★ 存量实例迁移：pivotDone 未标记 = 旧坐标没算过烘焙偏移 → doc 位置补偿 R·s·pivot，
-          //   视觉保持原地不动；新建实例（createInstance 已置 pivotDone）跳过，落点即视觉。
-          if (pivot && !useInst.fit?.pivotDone) {
-            cbRef.current.onPivotFix?.(instanceId, [pivot.x, pivot.y, pivot.z]);
-          }
-
           host.add(wrapper);
-          entriesRef.current.set(instanceId, { obj: wrapper, content, family, inner });
+          entriesRef.current.set(instanceId, { obj: wrapper, content, family, inner, pivotApplied: false });
+          mounted = entriesRef.current.get(instanceId) ?? null;
           // 摆放写到 wrapper（无基准复合——基准已在内层内容节点上）
           const placed = instancesRef.current.find((it) => it.instanceId === instanceId) ?? useInst;
           applyTransform(wrapper, placed.transform, null);
 
+          // ★ 枢轴归一（同步路径）：量到有效盒时当场生效；量不到（流式空壳）留给
+          //   onMeansBBox 延迟补做（tryDeferredPivot，pivotApplied 互斥防双次平移）。
+          if (pivot && mounted) {
+            mounted.pivotApplied = true;
+            // 记账走同一分流入口：pivotDone=false 存量补偿 doc 位置（视觉不动）；
+            // pivotDone=true 新建仅记 fit.pivot（前台热点投影读它），position 保持落点。
+            cbRef.current.onPivotFix?.(instanceId, [pivot.x, pivot.y, pivot.z]);
+          }
           setStatus((s) => ({ ...s, [instanceId]: 'ready' }));
+          // 挂载早于 meta 解析（罕见时序）时 onMeansBBox 已缓存了盒——补一次延迟归一
+          tryDeferredPivot();
 
           // ★ 传 content（保留模型自带 boundingBox 快捷路径）+ 基准矩阵 + 枢轴平移，
           //   三者合成即「wrapper 参照系下的包围盒」，与挂载变换严格同构。
@@ -367,17 +469,20 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
         }
       })();
     }
-  }, [ready, instances, viewerRef]);
+  }, [hostReady, instances, viewerRef]);
 
   // ── 变换同步（拖动/输入即时生效，不重载模型） ──
   //   ★ 只把"摆放"写到 wrapper（无基准复合——基准/枢轴平移都在内层 content 上）
+  //   ★ 拖拽中的实例跳过（任务#5 配套）：那一刻**对象才是真源**，doc 值可能来自一帧之前，
+  //     写回去就是把已经拖到更前面的物体拽回旧位置（松手后归属清空，等值写回无副作用）。
   useEffect(() => {
     for (const inst of instances) {
       const entry = entriesRef.current.get(inst.instanceId);
       if (!entry) continue;
+      if (isTransformOwner?.(inst.instanceId)) continue;
       applyTransform(entry.obj, inst.transform, null);
     }
-  }, [instances]);
+  }, [instances, isTransformOwner]);
 
   // ── 卸载清理 ──
   useEffect(
@@ -399,14 +504,20 @@ export function useSceneInstances({ viewerRef, ready, instances, onModelMetrics,
 
   return {
     status,
-    getMatrix: (instanceId) => {
-      const inst = instances.find((it) => it.instanceId === instanceId);
+    // ★ 2026-10-29 与下方三个同权处理：必须 useCallback（见 P0 闪烁修复注释）。
+    //   它是**唯一漏掉的**一个 ⇒ 每次渲染都是新身份 → instanceWorldCenter → retargetOrbitToInstance
+    //   身份连锁变 → 「把轨道中心贴到选中商品」的 effect 每帧重跑。拖拽期预览写库走 startTransition
+    //   后，这次重跑被推迟到松手提交的那一刻 ⇒ 相机+目标**整体瞬移到商品包围盒中心**，
+    //   位移量恰等于刚才拖了多少（取证 tests/_drag_cam_trace.mjs：camDelta 与对象位移同量、
+    //   环绕半径 5.492→5.492 恒定 = 纯平移，正是该 effect 的手法，而非 followSelected）。
+    getMatrix: useCallback((instanceId) => {
+      const inst = instancesRef.current.find((it) => it.instanceId === instanceId);
       if (!inst) return null;
       const entry = entriesRef.current.get(instanceId);
       if (!entry) return null;
       // ★ 全链 = 摆放(wrapper) ∘ 内容(inner = 基准 ∘ 枢轴平移)——热点投影必须走完整链
       return buildMatrix(inst.transform, null).multiply(entry.inner);
-    },
+    }, []), // eslint-disable-line react-hooks/exhaustive-deps
     /**
      * ★ P0 闪烁修复（2026-09-14）：这三个函数必须用 useCallback 包裹且 deps=[]。
      * 它们只从 entriesRef / instancesRef（ref）读取数据，不依赖任何 state/props，

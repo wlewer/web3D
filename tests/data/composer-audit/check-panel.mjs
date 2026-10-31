@@ -1,0 +1,15 @@
+import { chromium } from 'playwright';
+const URL='http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73';
+const login=await fetch('http://localhost:8000/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password:'Admin123456'})}).then(r=>r.json());
+const b=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu','--ignore-gpu-blocklist','--enable-unsafe-swiftshader','--use-angle=d3d11']});
+const c=await b.newContext({viewport:{width:1680,height:950}});await c.addInitScript(t=>localStorage.setItem('access_token',t),login.data.access_token);
+const p=await c.newPage();const errs=[];p.on('console',m=>{if(m.type()==='error')errs.push(m.text())});p.on('pageerror',e=>errs.push(e.message));
+await p.goto(URL,{waitUntil:'domcontentloaded',timeout:120000});await p.waitForSelector('.sc-root',{timeout:60000});await p.waitForTimeout(2000);
+console.log('panel rows',await p.locator('.sc-objitem__main').count());
+await p.locator('.sc-objitem__main').first().click({timeout:10000});await p.waitForTimeout(700);
+console.log('active',await p.locator('.sc-objitem.is-active').count());
+console.log('right',(await p.locator('.sc-col--right').innerText()).slice(0,700));
+console.log('unnamed',await p.evaluate(()=>Array.from(document.querySelectorAll('button,[role=button],[role=switch]')).filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0}).map(el=>({t:el.innerText?.trim(),a:el.getAttribute('aria-label'),title:el.getAttribute('title')})).filter(x=>!x.t&&!x.a&&!x.title)));
+console.log('errs',errs.filter(e=>!/warning|useAdminMenu|WebGLProgram|OrbitController/i.test(e)).slice(0,10));
+await p.screenshot({path:'tests/data/composer-audit/improved-panel.png',timeout:60000}).catch(e=>console.log('shot',e.message));
+await b.close();

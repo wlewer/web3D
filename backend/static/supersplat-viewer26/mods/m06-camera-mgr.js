@@ -215,7 +215,9 @@ class CameraManager {
                     }
                     break;
                 case 'requestFirstPerson':
-                    state.cameraMode = 'fly';
+                    // ★ 2026-10-29 对齐官方：碰撞可用且场景够大时优先 walk，否则 fly
+                    //   （原先写死 'fly'，与官方 camera-manager 的 walkAllowed ? 'walk' : 'fly' 不一致）
+                    state.cameraMode = walkAllowed ? 'walk' : 'fly';
                     break;
                 case 'toggleWalk':
                     if (walkAllowed) {
@@ -247,6 +249,11 @@ class CameraManager {
         });
         // handle camera mode switching
         events.on('cameraMode:changed', (value, prev) => {
+            // ★ 2026-10-29 对齐官方：任何来源进入 walk（键盘 3 / 父页按钮 / 自动）都要记住
+            //   回退模式，原先只有 toggleWalk 分支记录 ⇒ 外部切 walk 后 exitWalk 回不到原模式
+            if (value === 'walk') {
+                preWalkMode = prev;
+            }
             sourcesByMode[prev]?.cancel();
             // snapshot the current pose before any controller mutation
             startTransition();
@@ -531,6 +538,30 @@ const restoreCameraState = (cm, state, snapshot) => {
         state.cameraMode = snapshot.mode;
     }
     cm.snap();
+};
+// ★ 2026-10-29 环绕枢纽对齐模型中心（showcase「环绕不稳定/像飞行」根因）：
+//   保存机位的 distance 是「相机 → 当时的轨道枢纽」距离，枢纽可能落在模型前方半空
+//   （宁夏大学实测枢纽距模型中心 1.62，模型半长 3.09）⇒ 绕它旋转时模型大幅扫屏。
+//   这里只把 distance 改成「模型中心在视轴上的投影」，position/angles/fov 一律不动
+//   ⇒ 画面构图零变化，仅旋转中心落到模型上（即官方 frameScene 的轨道语义）。
+//   中心在相机背后（内景/朝外取景）时投影 ≤ 0 ⇒ 保持原值，不强行翻转轨道。
+const alignOrbitPivotToScene = (cm, sceneBound) => {
+    const ctr = sceneBound && sceneBound.center;
+    const cam = cm.camera;
+    if (!ctr || !cam) return false;
+    const fwd = new Vec3();
+    cam.calcFocusPoint(fwd);
+    fwd.sub(cam.position);
+    if (fwd.lengthSq() < 1e-12) return false;
+    fwd.normalize();
+    const t = (ctr.x - cam.position.x) * fwd.x
+        + (ctr.y - cam.position.y) * fwd.y
+        + (ctr.z - cam.position.z) * fwd.z;
+    if (!Number.isFinite(t) || t <= 1e-3 || Math.abs(t - cam.distance) < 1e-3) return false;
+    console.log('[engine] 🎯 环绕枢纽对齐模型中心：distance', cam.distance.toFixed(3), '→', t.toFixed(3));
+    cam.distance = t;
+    cm.snap();
+    return true;
 };
 
 // Developer / debug panel. Hidden by default; surfaced via `?debug` URL

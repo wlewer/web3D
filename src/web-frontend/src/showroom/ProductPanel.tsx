@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { Empty, Tabs } from 'antd';
 import type { ManifestProduct, ManifestNote } from './manifestClient';
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
+import { AudioGuideButton } from './AudioGuideButton';
 import { formatPriceDisplay, formatDimensionDisplay } from '@/admin/modules/scene-composer/types';
 import { ProductViewer } from './ProductViewer';
 import './showroom.css';
@@ -28,7 +29,15 @@ interface Props {
   room?: {
     name?: string;
     description?: string;
+    /** ★ P1 语音导览音频（命中才出键） */
+    audioUrl?: string | null;
   } | null;
+  /**
+   * ★ 语音导览总开关（P1）：缺省 true。
+   *   后端**仅当作者显式关闭**才下发 `audioGuide.enabled=false`（缺省不下发 = 开启，旧清单零破坏）。
+   *   关闭后前台不渲染任何 🔊（含 P0 实时朗读通道）。
+   */
+  audioGuideEnabled?: boolean;
   /** ★ 右栏收缩态（收起后滑出视野，中间画布占满整行） */
   collapsed?: boolean;
   /** ★ 点击标注卡「在空间中定位」→ 主画布镜头飞到该标注点 */
@@ -42,7 +51,18 @@ interface Props {
   onActiveNoteChange?: (id: string | null) => void;
 }
 
-export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote, activeNoteId, onActiveNoteChange }: Props) {
+export function ProductPanel({
+  product,
+  seqLabel,
+  room,
+  collapsed,
+  onLocateNote,
+  activeNoteId,
+  onActiveNoteChange,
+  audioGuideEnabled,
+}: Props) {
+  // ★ 语音导览总开关：缺省开启（undefined 不等于 false）
+  const audioOn = audioGuideEnabled !== false;
   // ★ hooks 一律置于早退分支之前（React 规则）
   // ★ 受控 / 非受控双态（2026-09-21）：宿主传入 activeNoteId 时由宿主持有——
   //   展厅要让「右栏标注卡」与「3D 展签展开」联动，状态必须上提，否则两处各存一半。
@@ -70,6 +90,12 @@ export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote,
             </div>
           </header>
           <section className="sr-right__summary" style={{ padding: '12px 0' }}>
+            {/* ★ 语音导览（设计 §3.1）：有空间介绍即自动出现 🔊，零录入 */}
+            {audioOn && (
+              <div className="sr-right__audio">
+                <AudioGuideButton text={desc} audioUrl={room?.audioUrl ?? null} label="空间讲解" />
+              </div>
+            )}
             <p style={{ whiteSpace: 'pre-wrap', lineHeight: 1.8, color: '#555' }}>{desc}</p>
           </section>
           <p className="sr-right__hint" style={{ textAlign: 'center', paddingTop: 20 }}>
@@ -171,6 +197,16 @@ export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote,
                           <span className="sr-note-card__no">{String(notes.indexOf(activeNote) + 1).padStart(2, '0')}</span>
                           <h5>{activeNote.title}</h5>
                         </header>
+                        {/* ★ 语音导览（设计 §3.1）：标注有正文即自动出现 🔊 */}
+                        {audioOn && activeNote.description && (
+                          <div className="sr-note-card__audio">
+                            <AudioGuideButton
+                              text={[activeNote.title, activeNote.description]}
+                              audioUrl={activeNote.audioUrl ?? null}
+                              label="讲解"
+                            />
+                          </div>
+                        )}
                         <div className="sr-note-card__media">
                           {activeNote.imageUrl ? (
                             <img src={resolveModelUrl(activeNote.imageUrl)} alt={activeNote.title} loading="lazy" />
@@ -203,6 +239,17 @@ export function ProductPanel({ product, seqLabel, room, collapsed, onLocateNote,
             label: '商品介绍',
             children: (
               <section className="sr-right__summary">
+                {/* ★ 语音导览（设计 §3.1）：有介绍/tagline 即自动出现 🔊，零录入。
+                    朗读内容 = 「别名。tagline。介绍」；P1 后端下发 audioUrl 后自动改走文件播放。 */}
+                {(audioOn && (info.summary || info.tagline)) && (
+                  <div className="sr-right__audio">
+                    <AudioGuideButton
+                      text={[product.alias, info.tagline, info.summary]}
+                      audioUrl={product.audioUrl ?? null}
+                      label="讲解"
+                    />
+                  </div>
+                )}
                 {info.summary ? (
                   <p>{info.summary}</p>
                 ) : (

@@ -1,0 +1,29 @@
+
+════ P2 uWbOrder 验收（开启）════
+  页面: http://127.0.0.1:5173/app/supersplat-viewer26/index.html?wb=1&wfbo=1&content=%2Fstatic-models%2Fopensplat%2Ffinal_opensplat_84755ded_498_1.ply
+
+── ① 通道状态 ──
+  __wbOrderTex = {"installed":true,"ready":false,"count":0,"texW":0,"texH":0,"bytes":0,"seed":2654435769,"reason":"bad-texture-size"}
+  ❌ m22 已激活且 uWbOrder 纹理就绪 — reason=bad-texture-size
+  ❌ 通道点数 = 模型真·点数（>0 且有限） — count=0
+
+── ② 显形时间轴 ──
+  __wbReveal = {"installed":true,"shaderPatched":true,"dataReady":false,"count":2562,"revealK":2562,"ms":3800,"done":true,"frames":1317,"manual":null,"timelineEnabled":true}
+  ✅ reveal 已推进（count > 0） — count=2562
+  ✅ ★ 终态全量：revealK 到达 count（双射置换 ⇒ 一点不漏） — revealK=2562 / count=2562 / done=true
+
+── ③ 编译产物取证（shaderSource 抓到 8 段 GLSL）──
+  uWbOrderReady 出现 2 次；texelFetch(uWbOrder) 1 次；texelFetch(splatOrder) 1 次
+  ✅ ★ uWbOrderReady 真的进了**编译产物**（不是只打上补丁） — 2 处
+  ✅ ★ texelFetch(uWbOrder) 真的进了编译产物（闸门在运行） — 1 处
+  ✅ splatOrder 仍在被使用（排序/alpha 混合链路没被碰掉） — 1 处
+
+── ④ 画面采样 ──
+  {"lum":0,"coverage":0}
+  ❌ 画面非全黑（闸门方向正确、有可见像素） — {"lum":0,"coverage":0}
+  ✅ 页面无 pageerror（除 favicon）
+
+════ 判定 ════
+  ❌ 3 项未通过
+
+日志: D:\HBuilderProjects\web3D\src\web-frontend\scripts\.logs\wb-ordertex.log

@@ -61,6 +61,39 @@ export function isSplatFormat(format?: string): boolean {
   return (SPLAT_FAMILY as readonly string[]).includes(f);
 }
 
+/**
+ * ★ 单一「是否高斯泼溅」判据（2026-10-17，S1-2 / R1）：
+ * 旧代码在 16 处（SmartCenteringEngine 4 + Base3DViewer 12）用 `object instanceof SplatMesh` 判断「是否为高斯」，
+ * 但自解码管线历史上曾返回 THREE.Points（非 Spark SplatMesh）→ 判据恒 false →
+ * 高斯被当网格走错分支（取景距离 / 裁剪 / 俯视误判，见 SmartCenteringEngine / Base3DViewer）。
+ * 现以 ModelLoader 出口打的 `userData.kind` 为权威标记，instanceof 仅作兜底。
+ * 注：当前各高斯加载器均已改为返回真实 SplatMesh，instanceof 多数情况下已等同；
+ * 此处统一判据是为消除「依赖 instanceof」这一潜在陷阱并明确单一真源。
+ *
+ * ★ 用 `obj is SplatMesh` 类型守卫：保留原 `instanceof` 的**类型收窄**语义
+ * （调用方在 if 分支内可直接当 SplatMesh 使用，无需再 as 断言），同时兼容
+ * `userData.kind` 判定路径。不变量：所有被标 `kind:'gaussian'` 的对象均为 SplatMesh
+ * （ModelLoader 全部 gaussian 出口 = SplatMesh），故该守卫对任意合法出口均成立。
+ */
+export function isGaussianObject(obj: THREE.Object3D | SplatMesh | null | undefined): obj is SplatMesh {
+  const o = obj as (THREE.Object3D | SplatMesh) | null | undefined;
+  if (!o) return false;
+  const ud = (o as THREE.Object3D).userData;
+  if (ud && ud.kind === 'gaussian') return true;
+  if (ud && ud.kind === 'mesh') return false;
+  return o instanceof SplatMesh;
+}
+
+/** 在 LoadResult 出口统一打 `userData.kind`（单一真源，供 isGaussianObject 判定） */
+function markKind(result: LoadResult, kind: 'gaussian' | 'mesh'): LoadResult {
+  try {
+    const model = result.model as THREE.Object3D;
+    const ud = model.userData ?? (model.userData = {});
+    ud.kind = kind;
+  } catch { /* 极少数无 userData 的对象，忽略标记 */ }
+  return result;
+}
+
 export interface LoadProgress {
   progress: number;      // 进度百分比（0-100）
   stage: 'initializing' | 'loading' | 'processing' | 'rendering';  // 加载阶段
@@ -259,7 +292,7 @@ export class ModelLoader {
             });
             onProgress?.({ progress: 100, stage: 'rendering' });
             console.log('✅ PLY 高斯渐进加载完成（骨架已无缝衔接退场）');
-            return { model: r.model as unknown as SplatMesh, format: 'ply' };
+            return markKind({ model: r.model as unknown as SplatMesh, format: 'ply' }, 'gaussian');
           } catch (e) {
             // ★ abort 不回退（「切换即消掉」）：切换模型的中止直接向上抛
             if (options?.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) throw e;
@@ -272,7 +305,7 @@ export class ModelLoader {
               (r.model as unknown as { dispose?: () => void })?.dispose?.();
               throw new Error('加载已中止（切换模型）');
             }
-            return r;
+            return markKind(r, 'mesh');
           }
         }
         case 'stl':
@@ -422,7 +455,7 @@ export class ModelLoader {
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log(`✅ .${format} 渐进加载完成（骨架已无缝衔接退场）`);
-      return { model: result.model as unknown as SplatMesh, format };
+      return markKind({ model: result.model as unknown as SplatMesh, format }, 'gaussian');
     } catch (e) {
       // ★ abort 不回退（「切换即消掉」）：切换模型的中止直接向上抛，后备路径只会白费带宽/显存
       if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
@@ -479,7 +512,7 @@ export class ModelLoader {
         previewOnly,
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
-      return { model: model as unknown as SplatMesh, format: 'sog' };
+      return markKind({ model: model as unknown as SplatMesh, format: 'sog' }, 'gaussian');
     } catch (e) {
       // ★ abort 不回退（2026-09-24「切换即消掉」）：切换模型的中止直接向上抛，
       //   后备路径只会白费带宽/显存——清骨架后 rethrow
@@ -649,7 +682,7 @@ export class ModelLoader {
       }
     };
     onProgress?.({ progress: 100, stage: 'rendering' });
-    return { model: group as unknown as SplatMesh, format: 'sog' };
+    return markKind({ model: group as unknown as SplatMesh, format: 'sog' }, 'gaussian');
   }
 
   /**
@@ -707,7 +740,7 @@ export class ModelLoader {
       });
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log('🌊 SOGS 目录自解码加载成功（含骨架先行）');
-      return { model: model as unknown as SplatMesh, format: 'sog' };
+      return markKind({ model: model as unknown as SplatMesh, format: 'sog' }, 'gaussian');
     } catch (e) {
       // ★ abort 不回退（2026-09-24「切换即消掉」）：切换模型的中止直接向上抛
       if (signal?.aborted || (e instanceof Error && e.name === 'AbortError')) {
@@ -745,7 +778,7 @@ export class ModelLoader {
             localSkeleton = null;
             onSkeleton?.(null);
           }
-          resolve({ model: splat, format: 'sog' });
+          resolve(markKind({ model: splat, format: 'sog' }, 'gaussian'));
         }).catch((err) => {
           // 后备路径也失败：清掉已挂出的骨架，避免点云永远叠屏
           localSkeleton?.disposeNow();
@@ -787,7 +820,7 @@ export class ModelLoader {
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
           console.log(`✅ ${format} 模型加载成功（URL 直连 / fileType=${fileType}）`);
-          resolve({ model: splat, format });
+          resolve(markKind({ model: splat, format }, 'gaussian'));
         }).catch(reject);
       } catch (error) {
         reject(error);
@@ -858,7 +891,7 @@ export class ModelLoader {
         splat.initialized.then(() => {
           onProgress?.({ progress: 100, stage: 'rendering' });
           console.log(`✅ ${format} 模型加载成功（字节 / fileType=${fileType}）`);
-          resolve({ model: splat, format });
+          resolve(markKind({ model: splat, format }, 'gaussian'));
         }).catch((err) => {
           console.error(`❌ ${format} 字节加载失败:`, err);
           reject(err);
@@ -895,10 +928,10 @@ export class ModelLoader {
           
           console.log(`✅ ${format.toUpperCase()}模型加载成功`);
           
-          resolve({
+          resolve(markKind({
             model,
             format: format as ModelFormat
-          });
+          }, 'mesh'));
         },
         (xhr) => {
           // 加载进度
@@ -949,10 +982,10 @@ export class ModelLoader {
           
           console.log(`✅ PLY模型加载成功`);
           
-          resolve({
+          resolve(markKind({
             model: points,
             format: 'ply'
-          });
+          }, 'mesh'));
         },
         (xhr) => {
           // 加载进度
@@ -1015,10 +1048,10 @@ export class ModelLoader {
           
           console.log(`✅ STL模型加载成功`);
           
-          resolve({
+          resolve(markKind({
             model: mesh,
             format: 'stl'
-          });
+          }, 'mesh'));
         },
         (xhr) => {
           if (xhr.total > 0) {
@@ -1059,7 +1092,7 @@ export class ModelLoader {
         (object) => {
           onProgress?.({ progress: 100, stage: 'rendering' });
           console.log('✅ OBJ模型加载成功');
-          resolve({ model: object, format: 'obj' });
+          resolve(markKind({ model: object, format: 'obj' }, 'mesh'));
         },
         (xhr) => {
           if (xhr.total > 0) {
@@ -1204,7 +1237,7 @@ export class ModelLoader {
 
       onProgress?.({ progress: 100, stage: 'rendering' });
       console.log(`✅ ZIP/OBJ模型加载成功 (${entries.length} 个文件)`);
-      return { model: object, format: 'obj' };
+      return markKind({ model: object, format: 'obj' }, 'mesh');
     } finally {
       // 清理blob URL
       for (const url of fileBlobUrls.values()) {

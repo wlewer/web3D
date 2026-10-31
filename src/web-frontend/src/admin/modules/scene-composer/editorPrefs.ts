@@ -44,7 +44,7 @@ export interface EditorPrefs {
   showGrid: boolean;
   /** 坐标轴显示（X红/Y绿/Z蓝） */
   showAxes: boolean;
-  /** 编号热点显示 */
+  /** 兼容旧偏好字段；编辑器画布编号已永久关闭，前台编号不受影响 */
   showHotspots: boolean;
   /** 说明标注显示 */
   showNotes: boolean;
@@ -55,9 +55,51 @@ export interface EditorPrefs {
    *   墙外看面板/海报/视频/展签会"穿帮"；开启后墙外视角被墙挡住。底模外观异常时可关。
    */
   roomOccluder: boolean;
+  /**
+   * ★ 底模锁定为「世界坐标系」（2026-10-25 用户定稿，可开关便于扩展）：
+   *   true  = 底模作为**稳定世界基准**——不挂 Gizmo、HUD 数值只读，不可拖动/旋转/缩放
+   *           （防误拖导致整个参照系漂移、商品集体脱锚的「飘逸」根因）；
+   *   false = 底模是普通可摆放对象（旧行为，可自由调位）。
+   * 纯编辑器交互语义，**不进场景文档**：渲染结果始终由 doc.room.transform 决定，编辑/前台一致。
+   * 扩展位：将来若需场景级语义（如前台也禁止改），再迁到 doc.room 字段，此处保持默认值即可。
+   */
+  roomAsWorldAnchor: boolean;
+  /**
+   * ★ 跟随选中商品（2026-10-25 用户诉求）：编辑某商品位置时，镜头与轨道目标同步平移，
+   *   使商品始终留在原视野位置（解决「移动商品后跑出视野、镜头仍停在底模空旷处」）。
+   *   拖拽过程中刻意不跟随（避免与 TransformControls / Alt 直拖的相机射线求交互相反馈），
+   *   松手 commit 后一次性补齐位移。
+   */
+  followSelected: boolean;
+  /**
+   * ★ 单击改镜头方位（2026-10-25）：true = 单击底模/空白时镜头朝向点击处（SuperSplat 同款）；
+   *   false = 单击只选中、不移动镜头（避免"想取消选中却被镜头带走"）。默认 true。
+   */
+  clickToOrient: boolean;
+  /**
+   * ★ 环绕选中对象（2026-10-28）：选中商品/面板后，OrbitControls 的旋转中心自动贴到
+   * 该对象的世界中心（相机与目标同量平移，不改变当前画面）。解决小模型远离场景原点时
+   * “一动鼠标就绕着大厅转、模型从眼前甩走”的问题。
+   */
+  orbitSelected: boolean;
   /** 编辑态（轨道）相机灵敏度：慢/中/快 */
   sensLevel: 'low' | 'mid' | 'high';
+  /**
+   * ★ 左栏宽度（px，2026-10-28 实测新增）：面板内容多时 250px 挤成一行半、
+   *   内容少时又大片留白，固定宽度两头不讨好 ⇒ 改为可拖拽调宽 + 持久化。
+   */
+  leftWidth: number;
+  /** ★ 右栏宽度（px）：同上，默认 280（机位页实测填充率仅 41%，放宽后可容纳两列控件） */
+  rightWidth: number;
+  /** ★ 左栏折叠态记忆：刷新后不再被强制展开 */
+  leftCollapsed: boolean;
+  /** ★ 右栏折叠态记忆 */
+  rightCollapsed: boolean;
 }
+
+/** 面板宽度拖拽范围（px）：下限保证控件不换行崩坏，上限防止把画布挤没 */
+export const PANEL_W_MIN = { left: 180, right: 220 };
+export const PANEL_W_MAX = { left: 460, right: 560 };
 
 /** 编辑器偏好默认值（与 v1.2 原型 S 初始态一致） */
 export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
@@ -74,9 +116,63 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   noteChain: false,
   showGrid: false,
   showAxes: false,
-  showHotspots: true,
+  showHotspots: false,
   showNotes: true,
   showTrack: false,
   roomOccluder: true,
-  sensLevel: 'low',
+  roomAsWorldAnchor: true,
+  /**
+   * ★ 2026-10-25 默认值 true → false（用户实测「拖 XYZ 镜头跟着跑 / 一拽就托很远」）：
+   *   旧语义是「对象动多少，相机+轨道目标就同量平移多少」⇒ 对象在屏幕上**纹丝不动**，
+   *   反倒是相机被拖着跑，多次拖拽后镜头累积漂到荒地（实测出现俯视水面的怪视角）。
+   *   编辑器的正确反馈是「看得见对象在动、相机不动」。故默认关闭；
+   *   开启时语义也已改为「**只在对象跑出视野时才带回**」（见 SceneCanvas 跟随 effect），不再刚性平移。
+   */
+  followSelected: false,
+  clickToOrient: true,
+  orbitSelected: true,
+  sensLevel: 'mid',
+  leftWidth: 250,
+  rightWidth: 280,
+  leftCollapsed: false,
+  rightCollapsed: false,
 };
+
+// ── 持久化（2026-10-25）：编辑器偏好落 localStorage，刷新不再全丢（含「底模锁定 / 跟随商品」等开关）──
+//   键带版本 v1：将来字段增删时改 vN，旧键自然失效并回落默认值，避免脏结构。
+const EDITOR_PREFS_KEY = 'web3d:scene-composer:editorPrefs:v1';
+
+/** 读取持久化偏好：与默认值**浅合并**（缺键 / 旧版本 / 损坏 JSON 一律回落默认，绝不因脏数据崩） */
+export function loadEditorPrefs(): EditorPrefs {
+  try {
+    const raw = localStorage.getItem(EDITOR_PREFS_KEY);
+    if (!raw) return DEFAULT_EDITOR_PREFS;
+    const parsed = JSON.parse(raw) as Partial<EditorPrefs> | null;
+    const merged = parsed && typeof parsed === 'object'
+      ? { ...DEFAULT_EDITOR_PREFS, ...parsed }
+      : DEFAULT_EDITOR_PREFS;
+    // ★ 2026-10-27 彻底下线「跟随选中商品」：该功能导致拖 XYZ 镜头被拖着跑（漂移），
+    //   经用户定稿「全站都不要、彻底像商品模型那样只动对象不动相机」。无论历史持久化值如何，
+    //   强制作废，避免旧浏览器残留的 true 复活漂移。对应开关 UI 已从设置抽屉移除（见 SettingsDrawer）。
+    // ★ 面板宽度一律钳进合法区间：脏数据/手改 localStorage 出现 0 或 9999 会把画布挤没或面板不可读。
+    const clampW = (v: unknown, min: number, max: number, dflt: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : dflt;
+    return {
+      ...merged,
+      followSelected: false,
+      leftWidth: clampW(merged.leftWidth, PANEL_W_MIN.left, PANEL_W_MAX.left, DEFAULT_EDITOR_PREFS.leftWidth),
+      rightWidth: clampW(merged.rightWidth, PANEL_W_MIN.right, PANEL_W_MAX.right, DEFAULT_EDITOR_PREFS.rightWidth),
+      leftCollapsed: !!merged.leftCollapsed,
+      rightCollapsed: !!merged.rightCollapsed,
+    };
+  } catch {
+    return DEFAULT_EDITOR_PREFS;
+  }
+}
+
+/** 写入偏好（隐私模式 / 配额满等异常静默忽略，不影响编辑） */
+export function saveEditorPrefs(prefs: EditorPrefs): void {
+  try {
+    localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(prefs));
+  } catch { /* localStorage 不可用 → 仅本会话生效 */ }
+}

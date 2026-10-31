@@ -4,6 +4,7 @@
  * 可靠的 3D 渲染 + 触控交互 + 自动环绕
  */
 const modelService = require('../../services/model');
+const i18n = require('../../utils/i18n');
 
 // 顶点着色器
 const VS = `
@@ -231,7 +232,7 @@ Page({
   data: {
     modelName: '',
     loading: true,
-    loadingText: '初始化中...',
+    loadingText: i18n.t('native.init'),
     fps: '--',
     mode: 'mesh',
     pointCount: 0
@@ -262,13 +263,13 @@ Page({
 
   async init() {
     try {
-      this.setData({ loadingText: '获取画布...' });
+      this.setData({ loadingText: i18n.t('native.getCanvas') });
       this.canvas = await this.getCanvas();
-      if (!this.canvas) throw new Error('Canvas不可用');
+      if (!this.canvas) throw new Error(i18n.t('native.canvasUnavailable'));
 
-      this.setData({ loadingText: '初始化渲染器...' });
+      this.setData({ loadingText: i18n.t('native.initRenderer') });
       this.gl = this.canvas.getContext('webgl');
-      if (!this.gl) throw new Error('WebGL不可用');
+      if (!this.gl) throw new Error(i18n.t('native.webglUnavailable'));
 
       const gl = this.gl;
 
@@ -294,14 +295,14 @@ Page({
 
       // 模型
       if (this.mode === 'points') {
-        this.setData({ loadingText: '获取降采样点云…' });
+        this.setData({ loadingText: i18n.t('native.fetchPoints') });
         const cloud = await this.loadPreviewCloud();
         this.geo = createPointGeo(gl, cloud.vertices, cloud.colors);
-        if (!this.geo) throw new Error('该模型没有可用的点云预览数据');
+        if (!this.geo) throw new Error(i18n.t('native.noPoints'));
         this.pointCount = this.geo.count;
         this.setData({ pointCount: this.pointCount });
       } else {
-        this.setData({ loadingText: '创建模型...' });
+        this.setData({ loadingText: i18n.t('native.createModel') });
         const colorSet = [
           [0.42,0.23,0.90], [0.25,0.55,0.95], [0.60,0.25,0.85],
           [0.30,0.45,0.90], [0.50,0.30,0.85], [0.45,0.20,0.88]
@@ -310,7 +311,7 @@ Page({
       }
 
       // 模型名
-      this.setData({ loadingText: '加载信息...' });
+      this.setData({ loadingText: i18n.t('native.loadInfo') });
       try {
         const r = await modelService.getPublicModels({ pageSize: 100 });
         const m = (r.data?.data || []).find(x => x.id === this.modelId);
@@ -326,9 +327,9 @@ Page({
       console.error('[Viewer]', e);
       this.setData({ loading: false });
       wx.showModal({
-        title: '3D渲染初始化失败',
-        content: e.message + '\n\n可能是此设备不支持 WebGL',
-        confirmText: '返回',
+        title: i18n.t('native.initFailed'),
+        content: e.message + '\n\n' + i18n.t('native.maybeNoWebGL'),
+        confirmText: i18n.t('native.back'),
         showCancel: false,
         success: () => wx.navigateBack()
       });
@@ -343,7 +344,7 @@ Page({
     const r = await modelService.getPreview(this.modelId);
     const d = (r && r.data) || {};
     if (!d.vertices || !d.vertices.length) {
-      throw new Error(d.message || '该模型暂无点云预览数据');
+      throw new Error(d.message || i18n.t('native.noPreview'));
     }
     return { vertices: d.vertices, colors: d.colors || [] };
   },

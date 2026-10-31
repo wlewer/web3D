@@ -143,7 +143,22 @@ class ModelResponse(ModelBase):
 
     has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
     has_lod: bool = False         # 是否有 lod-meta.json 渐进式 LOD 格式文件
+    # ★ 2026-10-29 行走模式：与模型同目录的碰撞体 URL（scene.voxel.json / scene.collision.glb）。
+    #   引擎侧要求「有碰撞体 + 场景水平 ≥5m」才放开 walk；无碰撞体时该字段为 null，
+    #   前端不传 ?collision= ⇒ 引擎 walkAllowed=false ⇒ 行走按钮不渲染。
+    collision_url: Optional[str] = None
+    has_collision: bool = False   # 是否带碰撞体（= collision_url 非空，供列表徽标/调试用）
+    # ★ 2026-10-29：碰撞体候选信息（上传时探针结果，缓存在 metadata_json.collision）
+    #   {eligible, reason, horizontal:[x,z], size:[x,y,z], suggest_fill, probed_at, ...}
+    #   eligible=false 且 reason=horizontal_too_small 时，列表显示「不适用 · 水平 <5m」
+    collision_meta: Optional[dict] = None
+    # 碰撞体生成任务状态（ConvertTask.target_format='collision' 聚合，供列表显示生成中/排队中/失败）
+    collision_task: Optional[dict] = None
     stream_format: Optional[str] = None  # ★ 具体流式/LOD 格式：'lod-sog'(octree 分级流式) 等；前端据此走 octree 渲染通道
+    # ★ 2026-10-18：LOD 转换任务状态（convert_tasks.model_id 聚合，单一真源）
+    #   {task_id, status, progress, message}；status ∈ running/queued/partial/paused/failed。
+    #   列表「流式渲染」列据此展示「转换中 xx% / 转换失败」，覆盖上传自动/行内/批量三条路径。
+    lod_task: Optional[dict] = None
 
     class Config:
         from_attributes = True

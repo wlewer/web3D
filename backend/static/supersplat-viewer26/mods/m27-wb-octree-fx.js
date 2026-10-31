@@ -94,13 +94,26 @@
     // ★ v3.1 排障导出：最近一帧**真写进材质**的 GLSL 回落值（证明通道不是死代码）
     var _lastGlsl = { p: null, dust: null, cmix: null, tone: null, running: false, mats: 0 };
     var _lastRenderer = null;   // 最近一次 updateLod 的 renderer（tick 补推时用）
+    var _lastPush = null;       // ★ v5.3 最近一帧推到 GPU 材质的 uniform 回读（排障「图案不对应」）
     window.__wbOctreeFxGlsl = function () { return JSON.parse(JSON.stringify(_lastGlsl)); };
+    window.__wbOctreeFxLastPush = function () { return _lastPush ? JSON.parse(JSON.stringify(_lastPush)) : null; };
+    window.__wbOctreeFxLastRenderer = function () { return _lastRenderer || null; };   // ★ v5.3 排障：渲染器对象直查
+    window.__wbOctreeFxMaterials = function () { return _fxMats.slice(); };             // ★ v5.3 排障：已注册材质列表
     /** 骨架/微尘段占全量的比例（m15 `SKEL_RATIO` ← 桌面 OUTLINE_RATIO） */
     var SKEL_RATIO = 0.35;
     /** L1 微尘收细系数（m15 `SKEL_DUST_SCALE`，三次出帧标定） */
     var SKEL_DUST_SCALE = 0.05;
     /** L1 微尘灰基掺真实色的比例（m15 `DUST_COLOR_TINT`） */
     var DUST_COLOR_TINT = 0.35;
+    /** ★★ 尘埃→写实「交接时刻」（2026-10-19 #颗粒膜；完整病灶量化与 demo 依据见 m15
+     *  同名常量注释——两处常量必须同值同改，否则 quad/LOD 两条路线观感分叉）：
+     *  旧曲线 sk 匀速穿过交接窗 ⇒ 填充后 1/3 是「半大不小团块」（实测 L2 中段 grain=0.076
+     *  < L4 终态 0.091）；现改为填充前段钉纯尘埃、后段快速交接（对齐 demo
+     *  startTexturePhase 的「薄膜全程均匀尘埃、末期快速转写实」）。L4 终态全 1 红线不变。
+     *  ★★ 2026-10-21 用户定稿：**0.85 → 0.60**（填充后段 40% 交接，凝结波 ≈5s，更有
+     *  「逐渐凝结」的观赏余韵）。★ 本常量必须与 m15-wb-skeleton.js 的 SKEL_HANDOVER_P
+     *  **同值同改**，否则 quad 与 LOD 两条路线观感分叉（详见规范 §6.5.6）。 */
+    var SKEL_HANDOVER_P = 0.60;
     /** L2 填充期色调起点（m14 `uWbTone` ← 桌面 FILL_TONE_MIN） */
     var TONE_MIN = 0.4;
     /** 色调窗时长基数（桌面 FILL_TONE_MS） */
@@ -142,10 +155,41 @@
         } catch (e) { return def; }
     }
     DUST_PX = Math.max(0.5, Math.min(12, numParam('wbdustpx', DUST_PX)));
+    // ★ 2026-10-21 路径 A：尘埃期硬颗粒圆盘阈值。gaussianUV 为片段局部坐标，A=gaussianUV²=1 即高斯
+    //   自然边；>阈值即 discard ⇒ 把软高斯裁成硬圆（m31 同款 1.3px 硬点质感）。零坐标依赖、复用同一 splat。
+    var WB_DUST_DISC2 = 0.78;
+    WB_DUST_DISC2 = Math.max(0.4, Math.min(0.98, numParam('wbdustdisc', WB_DUST_DISC2)));
     var _speed = Math.max(0.1, Math.min(50, numParam('wbspeed', 1)));   // 观赏节奏压缩（m18 同通道）
     var _spanOverrideSec = numParam('wbspan', 0);                        // >0 ⇒ 直接指定 L2 时长(秒)
 
+    // ★★ v5.2 总观赏时长联动（2026-10-14 抽帧+面板代码实锤）：
+    //   m24 的「时长圆钮」（8s/15s/30s/auto）写 localStorage['wb:fxdur']、URL `?wbdur=` 同源，
+    //   但此前**只对 quad 路线生效**（sk=__wbSkeleton.setDuration），octree 路线的 m27 完全无视
+    //   ⇒ 面板显示 8s、实际 L1(3~12s 等数据沉降) + L2(上限 12s) 能演到 20s+，UI 与实际对不上。
+    //   这里让 m27 认同一份真源：在总时长内分完 L1 与 L2（L1≤30% 且≤3s，其余给填充）。
+    function resolveDurMs() {
+        var s = 0;
+        var m = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec(location.search);
+        if (m) s = Number(m[1]);
+        if (!(s > 0)) {
+            try { var ls = localStorage.getItem('wb:fxdur'); if (ls && Number(ls) > 0) s = Number(ls); } catch (e) { /* ignore */ }
+        }
+        return (s > 0) ? s * 1000 : 0;
+    }
+    var DUR_TOTAL_MS = resolveDurMs();
+    function l1WatchMs() {
+        // L1 平台最短观赏时长：定时长时取 min(30% 总时长, 3s)，下限 800ms
+        if (DUR_TOTAL_MS > 0) return Math.max(800, Math.min(L1_MIN_WATCH_MS, DUR_TOTAL_MS * 0.3));
+        return L1_MIN_WATCH_MS;
+    }
+    function l1HoldMaxMs() {
+        // 等数据沉降的 hold 上限：定时长时不再拖到 12s（否则总时长必然爆表）
+        if (DUR_TOTAL_MS > 0) return l1WatchMs();
+        return HOLD_MAX_MS;
+    }
+
     function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+    function wbSmooth(x, a, b) { var t = (x - a) / (b - a); t = t < 0 ? 0 : (t > 1 ? 1 : t); return t * t * (3 - 2 * t); }
 
     /** 与 m14-wb-core 同口径；core 不可达时用同值兜底（★ 数值不可漂移） */
     function coreApi() { return (typeof window !== 'undefined' && window.__wbCore) ? window.__wbCore : null; }
@@ -166,7 +210,8 @@
 
     function l1MsFor(c) { return Math.max(L1_MIN_MS, Math.min(L1_MAX_MS, rampMsFor(c) * SKEL_RATIO)); }
     function spanMsFor(c) {
-        if (_spanOverrideSec > 0) return _spanOverrideSec * 1000;
+        if (_spanOverrideSec > 0) return _spanOverrideSec * 1000;                  // 手动 wbspan 优先
+        if (DUR_TOTAL_MS > 0) return Math.max(1500, DUR_TOTAL_MS - l1WatchMs());    // ★ v5.2 总时长联动
         return Math.max(SPAN_MIN_MS, Math.min(SPAN_MAX_MS, toneBaseMs() + c / 18));
     }
 
@@ -203,6 +248,7 @@
         released: false,         // hold 是否已放行（L1 平台期结束）
         elapsed: 0, l1Ms: 0, spanMs: 0,
         dustPx: DUST_PX,
+        dustDisc: WB_DUST_DISC2,   // ★ 路径 A：硬颗粒圆盘阈值（?wbdustdisc 覆盖）
         compiledWithFx: 0,       // 编译产物里含 wbFxOn 的 hybrid 模块数（注入真的编进去了）
         compiledWithoutFx: 0,    // hybrid 模块却不含 wbFxOn（注入丢失）
         compileErrors: 0,        // 捕获到的 WGSL 编译错误（源自本注入）
@@ -237,27 +283,149 @@
     //   - 四层播放中（TL.running）：只换模式/种子，水位原样 ⇒ 动画无感换图案；
     //   - 已终态（progress≥0.99）：钉到 0.55 观察窗——模型保持半显、图案纹理立现；
     //     观察 PATTERN_HOLD_MS 后自动补完到终态全量（终态全量红线不破，只是延后到达）。
+    // ★★ 2026-10-20 #199-b 修「切图案先闪写实大轮廓 1s 再回到 L1 重来」（历史存档）：
+    //   0.55/8000ms 已弃用；改用 0.93/1.2s（只回退 7% 显形量，肉眼几乎不可见）。
+    //   ★★ 2026-10-21 再更正：quad 路线切图案已改为 **fillFrom=0（从 L1 整段重演）**
+    //   （用户定稿「按图案从 L1-L4 渲染」），因此本处的"回退水位"语义对 quad 不再适用；
+    //   LOD 路线仍按本窗口（0.93/1.2s）自管水位，两条路线互不插手（见 m24 的 _octreeRoute 分支）。
+    // ★★ 2026-10-21 修复（WebGPU 探针实锤「切图案无效果」）：旧值 0.93/1200ms 是
+    //   2026-10-21 为避「回弹」把观察窗抬到 0.93（仅隐藏 7%）+ 压到 1.2s——副作用是图案
+    //   几乎不可见且一闪即逝。用户明确要图案在 LOD 上生效 ⇒ 恢复 v5 验收值：0.55（隐藏 45%，
+    //   ring/grid/wave/radial/block 宏观可见）+ 8000ms（足够看清）。0.55 的回退是看图案的
+    //   必要代价（模型短暂降到 55% 显形），8s 后由 completePatternPreview 平滑补满到终态全量。
     var PATTERN_HOLD_MS = 8000;
     var PATTERN_PREVIEW_K = 0.55;
+    // ★ 观察窗背景：隐藏比例够大（0.55 ⇒ 隐藏 45% >> MIN_HIDE 0.15）才切淡天空色避免黑洞；
+    //   切背景本身是全屏亮变，故阈值门控（本值恒过阈 ⇒ 恒切，与 v5.1 一致）。
+    var PATTERN_BG_MIN_HIDE = 0.15;
     var _patternHoldTimer = 0;
+
+    // ★★ v5.1 观察窗背景（2026-10-14 用户抽帧实锤：settings.json background=[0,0,0] 纯黑，
+    //   图案隐藏区透出纯黑 =「黑色条纹撕裂画面/黑洞」。观察窗期间把背景切淡天空色，
+    //   隐藏区读作「天空/雾」而非黑洞；补完/重播恢复原背景。_fxApp 在 App.start 后才就绪。）
+    var PATTERN_BG_RGB = [0.78, 0.84, 0.90];
+    var _savedBg = null;
+    function setPatternBg(on) {
+        try {
+            if (!_fxApp || !_fxApp.scene) return;
+            if (on) {
+                if (!_savedBg) { try { _savedBg = _fxApp.scene.background; } catch (e0) { _savedBg = null; } }
+                if (typeof Color === 'function') {
+                    _fxApp.scene.background = new Color(PATTERN_BG_RGB[0], PATTERN_BG_RGB[1], PATTERN_BG_RGB[2]);
+                }
+            } else if (_savedBg) {
+                try { _fxApp.scene.background = _savedBg; } catch (e1) { /* fail-soft */ }
+                _savedBg = null;
+            }
+        } catch (e) { /* fail-soft：背景切换绝不影响显形主链 */ }
+    }
+
+    // ★★ 2026-10-16 修「观察窗期间再切图案 ⇒ 永久冻结在预览水位」（用户真机截图实锤：radial 环
+    //   钉死半显不动）：旧逻辑入口无条件 clearTimeout 补完定时器，但只在 p≥0.99 时重新武装
+    //   ——观察窗内 p 已被钉成预览水位(<0.99) ⇒ 定时器被清后不再重挂 ⇒ 补完永不发生。
+    //   修复：加 _inPatternHold 闩锁，观察窗内再切图案仍走 hold 分支并重新武装补完定时器。
+    var _inPatternHold = false;
+    // ════════════════════════════════════════════════════════════════════════
+    // ★★ 2026-10-20 观赏性闭环：观察窗结束的「补满」由**瞬跳**改为**短 tween 渐变**
+    //   【病灶】旧实现到点直接 `API.setProgress(1)` ⇒ 水位 0.93 → 1.00 一帧跳完，
+    //   屏幕上是「啪一下整颗突然变实」的廉价跳变（比切图案本身的闪更破坏观感）。
+    //   【新语义】1.2s 图案波纹（0.93 半实，图案可辨）→ 400ms easeOut 柔和补满，
+    //   全程连续、无跳变；终态仍是 100% 全量（红线不变，只是到达方式更平滑）。
+    //   【为什么不改 PATTERN_PREVIEW_K】那是「回退幅度」的审美旋钮，与到达方式解耦；
+    //   二者分开后，将来调回退幅度不会连带破坏补满的顺滑度。
+    // ════════════════════════════════════════════════════════════════════════
+    var PATTERN_COMPLETE_MS = 400;
+    // ★ 代次闸：tween 期间（400ms）用户又切图案 ⇒ 旧 tween 必须立刻让位，
+    //   否则两条 rAF 会互相 set 水位（后者被前者覆盖 = 图案"回弹"）。
+    var _patternGen = 0;
+    // ★★ 2026-10-20 质量审查 P0 修复：**「补满 tween 进行中」闩锁**。
+    //   【不做会怎样（审查实锤的真实死锁）】观察窗结束回调里先清 `_inPatternHold` 再启动 tween；
+    //   于是 tween 期间水位 p∈[0.93, 0.99) 且 `_inPatternHold=false` ⇒ 若此时再点图案：
+    //     hold = (_inPatternHold=false) || (p>=0.99=false) = false
+    //     ⇒ seamlessSwitch 走 `API.setProgress(p)` 把水位**钉在中间值**，
+    //       既不武装 1.2s 观察窗定时器、也没有别的路径把它推到 1；
+    //     ⇒ 旧 tween 又已被 `_patternGen` 代次闸自杀 ⇒ **画面永久停在半实不全态**（只能刷新）。
+    //   【本闩锁的语义】"当前有一条通往终态 1 的活动链"，seamlessSwitch 见到它就不许重钉水位，
+    //   改为**从当前 p 续补到 1**（零回退，契合「全程连续」的设计意图）。
+    //   ★ 不变量（后来者务必守）：**任何把水位钉在非 1 值的路径，都必须同时拥有一条通往 1 的
+    //     活动路径（观察窗定时器 / 补满 tween）**。改 `PATTERN_HOLD_MS` 或 `PATTERN_PREVIEW_K`
+    //     时必须回看 seamlessSwitch 的 hold 判据是否仍能覆盖新的预览区间。
+    var _patternComplete = false;
+    /**
+     * 直接把显形水位写到 k 并推 uniform。
+     * ★ 刻意**不走** `API.setProgress`：后者会 `TL.running=false` + 每次 `wakeTick(4000)`，
+     *   每帧调用等于反复重置时间轴与出帧窗口。本函数只做「手动钉水位」的动画化。
+     * @param {number} k 0~1
+     * @returns {number} 实际生效水位
+     */
+    function applyWaterLevel(k) {
+        var v = clamp01(k);
+        setPhaseFromProgress(v);
+        STATE.progress = v;
+        STATE.playing = false;
+        try { pushUniforms(_lastRenderer); } catch (e) { /* fail-soft：推值失败不影响水位 */ }
+        wakeTick(160);                       // 保证 tween 期间真的出帧（按需渲染下）
+        return v;
+    }
+    /**
+     * 从当前水位平滑补到 1（easeOutQuad），结束后恢复背景。
+     * ★ 三条硬约束：① 异常必须落到终态 1（终态全量红线）；② 被新切换接管时**只退出、不碰**
+     *   `_patternComplete`（该标志归最新一条链所有，旧链碰它会把新链误标为已结束）；
+     *   ③ 末帧用 `API.setProgress(1)` 而不是 applyWaterLevel —— 前者自带 4000ms 强制出帧窗口，
+     *   低帧率（真机后台/软渲染）下才能保证终态帧真的上屏。
+     */
+    function completePatternPreview() {
+        var from = clamp01(typeof STATE.progress === 'number' ? STATE.progress : 1);
+        if (!(from < 0.999)) { _patternComplete = false; API.setProgress(1); setPatternBg(false); return; }
+        var gen = _patternGen;                 // ★ 代次快照：期间若有新切换则本链自杀
+        _patternComplete = true;
+        var t0 = 0;
+        var step = function (ts) {
+            if (gen !== _patternGen) return;   // 已被新一次切换接管 ⇒ 立刻让位（不改 _patternComplete）
+            try {
+                if (!t0) t0 = ts;
+                var k = clamp01((ts - t0) / PATTERN_COMPLETE_MS);
+                var eased = 1 - Math.pow(1 - k, 2);
+                applyWaterLevel(from + (1 - from) * eased);
+                if (k < 1) { requestAnimationFrame(step); return; }
+                _patternComplete = false;
+                API.setProgress(1);            // 终态：钉 1 + 4000ms 出帧窗口（保证上屏）
+                setPatternBg(false);
+                console.log(TAG + ' 图案观察窗结束 → 平滑补完到终态全量（' + PATTERN_COMPLETE_MS + 'ms easeOut）');
+            } catch (e) {
+                // fail-soft：动画链异常也绝不把画面停在预览水位（终态全量红线）
+                _patternComplete = false;
+                try { API.setProgress(1); setPatternBg(false); } catch (e2) { /* ignore */ }
+            }
+        };
+        requestAnimationFrame(step);
+    }
     function seamlessSwitch() {
         try {
+            _patternGen += 1;      // ★ 新一次切换：作废进行中的补满 tween（见 completePatternPreview）
             if (_patternHoldTimer) { clearTimeout(_patternHoldTimer); _patternHoldTimer = 0; }
-            if (TL.running) { wakeTick(3000); return; }   // 播放中：水位不动，仅换图案
-            var p = (typeof STATE.progress === 'number') ? STATE.progress : 1;
-            API.setProgress(p >= 0.99 ? PATTERN_PREVIEW_K : p);
-            if (p >= 0.99) {
-                _patternHoldTimer = setTimeout(function () {
-                    _patternHoldTimer = 0;
-                    try {
-                        API.setProgress(1);
-                        console.log(TAG + ' 图案观察窗结束 → 自动补完到终态全量');
-                    } catch (e) { /* fail-soft */ }
-                }, PATTERN_HOLD_MS);
-            }
+            // ★★ 2026-10-21 修复（WebGPU 探针实锤「切图案无效果」）：旧实现在
+            //   `TL.running`（播放中 12~35s，用户几乎总在此时切）与 `_patternComplete`
+            //   （补满 tween 进行中）两个分支直接 return ⇒ apply 静默无操作。后果：LOD 模型
+            //   播放期内切图案永远看不到效果——reveal 已≈1 全显，擦除类图案不可见。
+            //   修复：任何一次切换都**钉 PATTERN_PREVIEW_K 观察窗**——API.setProgress 会置
+            //   TL.running=false（暂停时间轴，**不触发重播**），window 内 reveal=0.55 图案立现，
+            //   8s 后由 completePatternPreview 平滑补满到终态全量（红线不破）。
+            //   _patternGen 已在首行自增 ⇒ 进行中的补满 tween 在 step 里因 gen 不匹配自废，
+            //   此处显式清 _patternComplete 干净接管，避免残留标志干扰。
+            _patternComplete = false;
+            API.setProgress(PATTERN_PREVIEW_K);
+            _inPatternHold = true;
+            setPatternBg((1 - PATTERN_PREVIEW_K) >= PATTERN_BG_MIN_HIDE);
+            _patternHoldTimer = setTimeout(function () {
+                _patternHoldTimer = 0;
+                _inPatternHold = false;
+                // ★ 平滑补满（原为 API.setProgress(1) 瞬跳 ⇒ 观感「啪一下」）
+                try { completePatternPreview(); } catch (e) { /* fail-soft */ }
+            }, PATTERN_HOLD_MS);
         } catch (e) {
             // 钉水位异常 ⇒ 回落旧重播（绝不让切换失败卡死）
-            try { replay(); } catch (e2) { /* ignore */ }
+            try { _inPatternHold = false; _patternComplete = false; setPatternBg(false); replay(); } catch (e2) { /* ignore */ }
         }
     }
 
@@ -275,6 +443,7 @@
     var _mat4a = null, _mat4b = null, _mat4vp = null;   // 懒初始化（依赖引擎全局 Mat4）
     var _centerArr = new Float32Array(3);
     var _zero3 = new Float32Array(3);
+    var _focusArr = new Float32Array(3);   // ★ v3.2 观察焦点（radial/ring/wave 的 reveal 中心）
 
     // ════════════════════════════════════════════════════════════════════════
     // 2. WGSL 源串补丁
@@ -285,21 +454,140 @@
      *   依据（2026-10-12u 实证）：WebGPU 下 JS number → u32 的 uniform 反射写入是最脆的
      *   一环（值可能按 f32 位型写入 ⇒ 恒不等于 1u/2u/3u ⇒ 所有模式都落进 else=random）。
      */
+    // ═══ 2026-10-15 重写：统一 uniform 命名 + 双块注入（gsplatVS 渲染块 / gsplatHybridVS）═══
+    // 关键教训：渲染 LOD 的材质 vertexWGSL = '#include "gsplatVS"'（= gsplat_default），
+    // 旧实现补在 gsplatHybridVS（不渲染的块）⇒ gate 静默失效，k=0 实验画面照常即实锤。
+    // 全部 f32 / vec3f / mat4x4f；u32 禁用（JS number→u32 反射写入最脆，模式全落 random）。
     var UNIFORM_DECL = [
-        'uniform wbInvVP: mat4x4f;',
-        'uniform wbFxCenter: vec3f;',
         'uniform wbFxOn: f32;',
-        'uniform wbRevealK: f32;',
-        'uniform wbFxRadius: f32;',
-        'uniform wbFxSeed: f32;',
-        'uniform wbFxCount: f32;',
         'uniform wbFxMode: f32;',
-        // ── v2 新增：尺寸 / 色调通道 ──
-        'uniform wbSkelScale: f32;',
+        'uniform wbFxSeed: f32;',
+        'uniform wbRevealK: f32;',
+        'uniform wbFocusR: f32;',
         'uniform wbTone: f32;',
         'uniform wbColorMix: f32;',
-        'uniform wbDustPx: f32;'
+        'uniform wbCenter: vec3f;',
+        'uniform wbRadius: f32;',
+        'uniform wbInvVP: mat4x4f;',
+        'uniform wbSkeleton: f32;'
     ].join('\n');
+
+    // 显形闸门体（wbKey=该点显形序位∈[0,1]；reveal=水位；wbKey>reveal⇒丢弃）。
+    // WBPOS / SPLATIDX 由外层（gsplatVS / hybrid）声明，此处复用。各模式 wbKey 终态均 <1
+    // ⇒ reveal→1 时全量显示（不黑屏）。pass 宏守卫：拾取/阴影/prepass 不做闸门。
+    var GATE_BODY = [
+        '\t\tvar wbKey: f32 = 0.0;',
+        '\t\tif (uniform.wbFxMode < 0.5) {',
+        '\t\t\twbKey = fract(sin(dot(WBPOS, vec3f(12.9898, 78.233, 37.719)) + uniform.wbFxSeed) * 43758.5453);',
+        '\t\t} else if (uniform.wbFxMode < 1.5) {',
+        '\t\t\twbKey = fract(f32(SPLATIDX) * 0.0001373 + uniform.wbFxSeed * 0.2973);',
+        '\t\t} else if (uniform.wbFxMode < 2.5) {',
+        '\t\t\tlet wbQ = WBPOS - uniform.wbCenter;',
+        '\t\t\twbKey = min(length(wbQ) / max(uniform.wbFocusR, 0.0001), 0.999);',
+        '\t\t} else if (uniform.wbFxMode < 3.5) {',
+        '\t\t\tlet wbCell = floor(WBPOS / max(uniform.wbFocusR * 0.24, 0.001));',
+        '\t\t\twbKey = fract(sin(dot(wbCell, vec3f(12.9898, 78.233, 37.719)) + uniform.wbFxSeed) * 43758.5453);',
+        '\t\t} else if (uniform.wbFxMode < 4.5) {',
+        '\t\t\tlet wbD = length(WBPOS - uniform.wbCenter);',
+        '\t\t\twbKey = fract(wbD / max(uniform.wbFocusR * 0.22, 0.0001) + fract(uniform.wbFxSeed * 0.1731));',
+        '\t\t} else if (uniform.wbFxMode < 5.5) {',
+        '\t\t\tlet wbCell = floor(WBPOS / max(uniform.wbFocusR * 0.2, 0.001));',
+        '\t\t\tlet wbPar = fract((wbCell.x + wbCell.y + wbCell.z) * 0.5) * 2.0;',
+        '\t\t\twbKey = min(wbPar * 0.55 + fract(sin(dot(wbCell, vec3f(12.9898, 78.233, 37.719)) + uniform.wbFxSeed) * 43758.5453) * 0.4, 0.999);',
+        '\t\t} else if (uniform.wbFxMode < 6.5) {',
+        '\t\t\tlet wbD = length(WBPOS - uniform.wbCenter);',
+        '\t\t\twbKey = 0.5 + 0.5 * sin(wbD * (6.2831 / max(uniform.wbFocusR, 0.0001)) - uniform.wbFxSeed * 6.2831);',
+        '\t\t} else {',
+        '\t\t\tlet wbAng = atan2(WBPOS.z - uniform.wbCenter.z, WBPOS.x - uniform.wbCenter.x);',
+        '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
+        '\t\t}',
+        '\t\tlet wbReveal = clamp(uniform.wbRevealK, 0.0, 1.0);',
+        '\t\tif (wbKey > wbReveal) {',
+        '\t\t\toutput.position = discardVec;',
+        '\t\t\treturn output;',
+        '\t\t}'
+    ].join('\n');
+
+    // gsplatVS（= gsplat_default，渲染 LOD 的材质）：世界坐标由 wbInvVP × center.proj 反投影。
+    // （center.modelCenterModified 在 gsplatVS 路径不可靠 ⇒ 改用与 hybrid 同款的裁剪坐标反投影）
+    var GATE_WORLD = [
+        '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+        '\tif (uniform.wbFxOn > 0.5) {',
+        '\t\tlet wbClip = center.proj;',
+        '\t\tlet wbWP = uniform.wbInvVP * wbClip;',
+        '\t\tlet WBPOS = wbWP.xyz / max(wbWP.w, 0.0001);',
+        '\t\tlet SPLATIDX = splat.index;',
+        GATE_BODY,
+        '\t}',
+        '#endif'
+    ].join('\n');
+
+    // gsplatHybridVS：世界坐标由 wbInvVP × proj 反推（proj 为裁剪坐标）
+    var GATE_HYBRID = [
+        '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+        '\tif (uniform.wbFxOn > 0.5) {',
+        '\t\tlet wbWP = uniform.wbInvVP * vec4f(proj.x, proj.y, proj.z, proj.w);',
+        '\t\tlet WBPOS = wbWP.xyz / max(wbWP.w, 0.0001);',
+        '\t\tlet SPLATIDX = cacheIdx;',
+        GATE_BODY,
+        '\t}',
+        '#endif'
+    ].join('\n');
+
+    // 尘埃收细（L1 微尘⇒L4 写实）。★ v3.3 恢复「只收细大的」设计语义（2026-10-15 用户判定
+    //   L1-L4 未达标的最大残差）：LOD 粗层大高斯在等比缩放下「缩完还是大」⇒ 微尘期读作
+    //   大团糊斑。改为按 **NDC 屏幕尺寸封顶**（深度无关）：尺寸超过尘埃上限的大点收到上限、
+    //   小点不动 ⇒ L1 呈空间均匀细尘；L4（wbSkeleton=1）逐像素等价引擎原生。
+    //   gsplatVS 缩放 corner.offset（xy/clip.w=NDC 尺寸）；gsplatHybridVS 同理缩 cornerClipped。
+    var DUST_WORLD = [
+        '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+        '\tif (uniform.wbFxOn > 0.5) {',
+        '\t\tlet wbDustAmt = 1.0 - smoothstep(0.60, 0.95, clamp(uniform.wbSkeleton, 0.0, 1.0));',
+        '\t\tif (wbDustAmt > 0.001) {',
+        '\t\t\tlet wbSzNdc = length(corner.offset.xy) / max(abs(center.proj.w), 0.0001);',
+        '\t\t\tlet wbCapNdc = 0.0045;',
+        '\t\t\tlet wbK = clamp(wbCapNdc / max(wbSzNdc, 0.000001), 0.0, 1.0);',
+        '\t\t\tcorner.offset = corner.offset * mix(1.0, wbK, wbDustAmt);',
+        '\t\t}',
+        '\t}',
+        '#endif'
+    ].join('\n');
+
+    // ★ v3.3 hybrid 版尘埃：注入点改在 `pixelOffset`（屏幕像素单位）之后——LOD 的
+    //   巨型天空/粗层高斯走 hybrid 材质，等比缩放对它们无效（缩完仍占屏）⇒ 必须
+    //   同样按像素尺寸封顶。viewport_size.y = 屏高 ⇒ 上限 = 屏高 × 0.12%。
+    //   cornerClipped 保持引擎原生（±1 UV 与尺寸无关，改它会破坏纹理映射）。
+    var DUST_HYBRID = [
+        '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+        '\tif (uniform.wbFxOn > 0.5) {',
+        '\t\tlet wbDustAmt = 1.0 - smoothstep(0.60, 0.95, clamp(uniform.wbSkeleton, 0.0, 1.0));',
+        '\t\tif (wbDustAmt > 0.001) {',
+        '\t\t\tlet wbPxLen = length(pixelOffset);',
+        '\t\t\tlet wbCapPx = 0.0012 * max(uniform.viewport_size.y, 1.0);',
+        '\t\t\tlet wbK = clamp(wbCapPx / max(wbPxLen, 0.0001), 0.0, 1.0);',
+        '\t\t\tpixelOffset = pixelOffset * mix(1.0, wbK, wbDustAmt);',
+        '\t\t}',
+        '\t}',
+        '#endif'
+    ].join('\n');
+
+    // 色调调制：wbColorMix=写实色占比（0=全灰基·微尘期，1=全写实·终态，与 m15 DUST_COLOR_TINT
+    // 同语义）；wbTone=填充期 gamma 提亮。改 clr（gaussianColor 取自 clr）。
+    // ★ 2026-10-15 修「整屏灰白雾层」：第二段 mix 权重原写成 `1.0 - wbColorMix*0.6`
+    //   ⇒ 终态 colorMix=1 反而掺 60% 灰基（方向反了）；正确语义=wbColorMix 直接作写实权重。
+    var COLOR_WORLD = [
+        '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+        '\tif (uniform.wbFxOn > 0.5) {',
+        '\t\tvar wbRgbF = vec3f(clr.rgb);',
+        '\t\tvar wbToned = pow(wbRgbF, vec3f(1.0 / max(uniform.wbTone, 0.001)));',
+        '\t\tvar wbGradF = mix(wbRgbF, wbToned, uniform.wbColorMix);',
+        '\t\twbGradF = mix(vec3f(0.45, 0.455, 0.46), wbGradF, clamp(uniform.wbColorMix, 0.0, 1.0));',
+        '\t\tclr = half4(half3(wbGradF), clr.a);',
+        '\t}',
+        '#endif'
+    ].join('\n');
+
+    var MARK_GATE = 'wbFxOn';
 
     /**
      * ① 显形闸门：插在两个 proj 分支合流之后（cornerUV 之前），proj/cacheIdx 均已在作用域。
@@ -423,6 +711,7 @@
     // 注入标记（回读校验用）
     var MARK_GATE = 'wbFxOn';
     var MARK_DUST = 'wbDustPx';
+    var MARK_DISC = 'wbDustHard';   // ★ 路径 A：片段圆盘 mask 标记（编译错误检测 + 防重入）
 
     /** 候选注册表探测：命中含 vertexMain 的 gsplatHybridVS 那个 */
     function findWgslSource(mat, device) {
@@ -452,16 +741,20 @@
      */
     function revertPatch() {
         try {
-            if (STATE._origReg && typeof STATE._origSrc === 'string') {
-                if (typeof STATE._origReg.set === 'function') STATE._origReg.set('gsplatHybridVS', STATE._origSrc);
-                else STATE._origReg['gsplatHybridVS'] = STATE._origSrc;
+            var oc = STATE._origChunks || [];
+            for (var i = 0; i < oc.length; i++) {
+                try {
+                    var set = ShaderChunks.get(oc[i].dev, oc[i].lang);
+                    if (!set) continue;
+                    if (typeof set.set === 'function') set.set(oc[i].name, oc[i].src); else set[oc[i].name] = oc[i].src;
+                } catch (e) { /* ignore */ }
             }
         } catch (e) { /* ignore */ }
         STATE.patched = false;
         STATE.reverted = true;
         try {
-            for (var i = 0; i < _fxMats.length; i++) {
-                try { _fxMats[i].setParameter('wbFxOn', 0); } catch (e2) { /* ignore */ }
+            for (var j = 0; j < _fxMats.length; j++) {
+                try { _fxMats[j].setParameter('wbFxOn', 0); } catch (e2) { /* ignore */ }
             }
         } catch (e3) { /* ignore */ }
         _fxMats.length = 0;
@@ -471,7 +764,7 @@
     /** 编译错误回调：仅当错误代码里带本 mod 的符号时才回滚（避免误伤引擎自身告警） */
     function onShaderCompileError(code, msg) {
         try {
-            var ours = !!code && (code.indexOf(MARK_GATE) !== -1 || code.indexOf(MARK_DUST) !== -1);
+            var ours = !!code && (code.indexOf(MARK_GATE) !== -1 || code.indexOf(MARK_DUST) !== -1 || code.indexOf(MARK_DISC) !== -1);
             if (!ours) return;
             STATE.compileErrors = (STATE.compileErrors || 0) + 1;
             STATE.lastCompileError = String(msg || '').slice(0, 300);
@@ -533,66 +826,171 @@
      * 打补丁（幂等）。成功写入后**回读校验**：源串里必须同时出现闸门与收细标记，
      * 否则视为注入未落盘（注册表只读 / 被覆盖）⇒ 返回 false（fail-soft，走引擎原生）。
      */
+    /** ★ v5.5：对单份 hybrid VS 源串做完整注入（注册表与 _shaderDesc 共用同一替换管线） */
+    /** gsplatVS（= gsplat_default，渲染 LOD 的材质）：世界坐标取 center.modelCenterModified。
+     *   锚点：alphaClipForward 声明 / clipCorner 调用（其后注入 GATE+DUST）/ clr=half4(clrF32)（其后注入 COLOR）。 */
+    function injectGsplatVS(src) {
+        // ★ WGSL gsplatVS 的 uniform 声明格式不定，且必须声明在模块作用域（函数外），
+        //   故 UNIFORM_DECL 锚在 vertexMain 签名之前注入。
+        //   ★★ GATE/DUST 都锚在 clipCorner 调用后——此处位于 `#if GSPLAT_2DGS` 之前，
+        //   无论 2DGS 宏是否定义都必编译（教训：锚进 #else 分支会被预处理器整支剥掉，
+        //   gate 静默失效）；initCenter(64468) 已赋好 center.proj 可安全反投影。
+        //   COLOR 锚在 clr=half4(clrF32) 后。
+        var aU = 'fn vertexMain(input: VertexInput) -> VertexOutput {';
+        var aG = 'clipCorner(&corner, clr.w);';
+        var aC = 'clr = half4(clrF32);';
+        if (typeof src !== 'string' || src.indexOf(MARK_GATE) !== -1) return null;   // 已打标/非串
+        if (src.indexOf(aU) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aU(vertexMain)'); return null; }
+        if (src.indexOf(aG) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aG(clipCorner)'); return null; }
+        if (src.indexOf(aC) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aC(clr=half4)'); return null; }
+        return src.replace(aU, UNIFORM_DECL + '\n\n' + aU)
+                  .replace(aG, aG + '\n' + GATE_WORLD + '\n' + DUST_WORLD)
+                  .replace(aC, aC + '\n' + COLOR_WORLD);
+    }
+
+    /** gsplatHybridVS：世界坐标由 wbInvVP × proj 反推。锚点：clipToViewZ / cornerUV /
+     *  cornerClipped（存在性校验）/ pixelOffset（尘埃注入点，改 var 后封顶）/ gaussianUV。 */
+    function injectHybridVS(src) {
+        var aU = 'uniform clipToViewZ: vec4f;';
+        var aG = 'let cornerUV = vec2f(vertex_position.xy);';
+        var aD = 'let cornerClipped = cornerUV * f32(clip);';       // 存在性校验（不改写）
+        var aPx = 'let pixelOffset = cornerClipped.x * v1 + cornerClipped.y * v2;';
+        var aC = 'output.gaussianUV = half2(cornerClipped);';
+        if (typeof src !== 'string' || src.indexOf(MARK_GATE) !== -1) return null;   // 已打标/非串
+        if (src.indexOf(aU) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aU(clipToViewZ)'); return null; }
+        if (src.indexOf(aG) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aG(cornerUV)'); return null; }
+        if (src.indexOf(aD) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aD(cornerClipped)'); return null; }
+        if (src.indexOf(aPx) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aPx(pixelOffset)'); return null; }
+        if (src.indexOf(aC) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aC(gaussianUV)'); return null; }
+        return src.replace(aU, aU + '\n' + UNIFORM_DECL)
+                  .replace(aG, aG + '\n' + GATE_HYBRID)
+                  .replace(aPx, 'var pixelOffset = cornerClipped.x * v1 + cornerClipped.y * v2;' + '\n' + DUST_HYBRID)
+                  .replace(aC, aC + '\n' + COLOR_WORLD);
+    }
+
+    // ── gsplatPS（渲染片段，GLSL/WGSL 共用）：硬颗粒圆盘 mask（路径 A，2026-10-21）──
+    // ★ 设计：复用 LOD 已有的完整四层闭环（时间轴/图案/凝结全在 m27），只把尘埃期软高斯
+    //   裁成硬圆——与 m31 的 1.3px 硬点同质感，且**零坐标依赖、零第二几何**（同一 splat）。
+    //   锚点：片段内 `X = dot(gaussianUV, gaussianUV);`（A=局部半径²；gaussianUV 即局部坐标）。
+    //   fail-soft：缺锚 ⇒ 返回 null（不动原 shader，保持软尘现状，零回归）。
+    //   ★ 设计契约：`docs/04-开发文档/LOD路线微尘颗粒闭环设计-v1.0.md` §6（改本函数/阈值前必读）：
+    //     ① 只影响 LOD（quad 不激活 m27 ⇒ wbDustHard 恒 0）；② 拾取通道已守卫（pass 宏+独立 pick 着色器）；
+    //     ③ skelScale≥0.95 ⇒ wbDustHard=0 ⇒ 写实逐位不变；④ 阈值 WB_DUST_DISC2 默认 0.78（?wbdustdisc 覆盖）。
+    function injectGsplatPS(src) {
+        // ★★ 2026-10-21 真机修复 v3（8522 黑屏**真根因**，本地 WebGPU 复现实锤）：
+        //   patchWgslMaterial 调用注入器只传 src 不传 lang（本文件 targets 循环 `var p = inj(src);`）
+        //   ⇒ 此处 lang 恒 undefined ⇒ isWgsl 恒 false ⇒ WGSL 的 gsplatPS 块被按 GLSL 处理：
+        //   前缀加了 GLSL 声明 `uniform float wbDustHard;`。WGSL 解析器按 `uniform 名: 类型;` 拆行，
+        //   该行无冒号 ⇒ name='float'、type=undefined ⇒ uniformTypeToNameWGSL[undefined][0]
+        //   ⇒ 8522 连刷崩、LOD 黑屏（真机 + 本地 WebGPU 复现一致；此前 Node 复现因显式传 'wgsl'
+        //   而失真）。改为**按内容判语言**：WGSL 块必有 `fn x(` / `@fragment`，GLSL 块必无——
+        //   与 VS 注入器靠 WGSL 锚点自然跳过 GLSL 块的机制同构。
+        var isWgsl = /@fragment|fn\s+[A-Za-z_]/.test(src);
+        var langName = isWgsl ? 'wgsl' : 'glsl';
+        var marker = isWgsl ? 'wbDustAmt' : 'wbDustHard';   // 各语言块的防重入标记（WGSL 块不含 wbDustHard）
+        if (typeof src !== 'string' || src.indexOf(marker) !== -1) return null;   // 非串/已注入
+        // 锚点：高斯覆盖量 `X = dot(gaussianUV, gaussianUV);`（A=局部半径²；gaussianUV 即局部坐标）。
+        // ★ 双写法兼容：GLSL `mediump float A = dot(...)` 与 WGSL `let A: half = dot(...)`（变量名与
+        //   = 间夹 `: half` 类型注解）——旧正则要求「两词后直接 =」匹配不了 WGSL ⇒ WebGPU/LOD 走
+        //   fail-soft（圆盘未注入）。故用 `(?::\s*\w+)?` 吞掉类型注解。
+        var reAssign = /([a-zA-Z_$][\w$]*\s*(?::\s*[\w]+)?\s*=\s*dot\(\s*gaussianUV\s*,\s*gaussianUV\s*\)\s*;)/;
+        if (!reAssign.test(src)) {
+            console.log(TAG + ' ⚠️ PS(' + langName + ') 缺锚 dot(gaussianUV) ⇒ 跳过硬颗粒（fail-soft）');
+            return null;
+        }
+        // pass 守卫（拾取/阴影/prepass 不做圆盘 —— 否则拾取 ID 漏读）
+        var guard = '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)';
+        var blockGL = guard + '\n' +
+            '\tif (wbDustHard > 0.001) {\n' +
+            '\t\tfloat wbA = dot(gaussianUV, gaussianUV);\n' +
+            '\t\tif (wbA > wbDustHard) discard;\n' +
+            '\t}\n' + '#endif';
+        var blockWG = guard + '\n' +
+            // ★★ 2026-10-21 真机修复 v2：WGSL 块【零新增 uniform】——上一版给 PS 新增
+            //   `uniform wbDustHard: f32;` 声明，真机 WebGPU 上 WebgpuShaderProcessorWGSL
+            //   .getUniformShaderDeclaration 崩（uniformTypeToNameWGSL[type][0] 读 undefined，
+            //   连刷 67+ 错、LOD 黑屏；无头 --disable-webgpu 走 GLSL 验不到）。现改为复用
+            //   VS 侧 UNIFORM_DECL 已声明、pushUniforms 每帧推送（真机生产验证过）的
+            //   wbSkeleton 现算尘埃量（与 DUST_WORLD 同式同阈值），阈值烘焙为字面量
+            //   （?wbdustdisc 旋钮值打进源码）。WGSL 处理器解析链上无任何新增符号。
+            '\tlet wbDustAmt = 1.0 - smoothstep(0.60, 0.95, clamp(uniform.wbSkeleton, 0.0, 1.0));\n' +
+            '\tif (wbDustAmt > 0.001) {\n' +
+            '\t\tlet wbA = dot(gaussianUV, gaussianUV);\n' +
+            '\t\tif (f32(wbA) > f32(' + WB_DUST_DISC2 + ')) { discard; }\n' +
+            '\t}\n' + '#endif';
+        var body = (isWgsl ? blockWG : blockGL);
+        var out = src.replace(reAssign, function (m) { return m + '\n' + body; });
+        if (!isWgsl) out = 'uniform float wbDustHard;\n' + out;   // 仅 GLSL 需显式声明（wbDustHard uniform 只给 GLSL 用）
+        if (out.indexOf(marker) === -1) return null;             // 注入未落地 ⇒ 跳过
+        return out;
+    }
+
     function patchWgslMaterial(mat, device) {
         if (STATE.patched) return true;
         // ★★ 2026-10-13：编译失败回滚后**永不再注入**。旧版只清 STATE.patched ⇒ 回滚后
-        //   下一个材质创建时这里原样重注入同一份坏 WGSL ⇒ 再次编译失败（真机日志实锤：
-        //   回滚后又打「✅ 注入完成 v2」）⇒ invalid pipeline 持续刷屏、画面持续黑。
+        //   下一个材质创建时这里原样重注入同一份坏 WGSL ⇒ 再次编译失败 ⇒ invalid pipeline
+        //   持续刷屏、画面持续黑。
         if (STATE.reverted) return false;
-        try {
-            var found = findWgslSource(mat, device);
-            if (!found) { STATE.reason = 'hybrid-source-not-found'; return false; }
-            var reg = found.reg;
-            var src = found.src;
-            if (src.indexOf(MARK_GATE) !== -1) { STATE.patched = true; return true; }   // 已打过（幂等）
-
-            var anchorU = 'uniform clipToViewZ: vec4f;';
-            var anchorG = 'let cornerUV = vec2f(vertex_position.xy);';
-            if (src.indexOf(anchorU) === -1) { STATE.reason = 'anchor-missing:clipToViewZ'; return false; }
-            if (src.indexOf(anchorG) === -1) { STATE.reason = 'anchor-missing:cornerUV'; return false; }
-            if (src.indexOf(DUST_ANCHOR) === -1) { STATE.reason = 'anchor-missing:cornerClipped'; return false; }
-            // ★ 锚点唯一性校验（防引擎升级后出现多处同名片段 ⇒ 半截注入 / 重复声明）
-            if (src.split(anchorU).length - 1 !== 1) { STATE.reason = 'anchor-ambiguous:clipToViewZ'; return false; }
-            if (src.split(anchorG).length - 1 !== 1) { STATE.reason = 'anchor-ambiguous:cornerUV'; return false; }
-            if (src.split(DUST_ANCHOR).length - 1 !== 1) { STATE.reason = 'anchor-ambiguous:cornerClipped'; return false; }
-            var mColor = src.match(COLOR_ANCHOR_RE);
-            if (!mColor) { STATE.reason = 'anchor-missing:ditherNone'; return false; }
-            if (src.split(mColor[0]).length - 1 !== 1) { STATE.reason = 'anchor-ambiguous:ditherNone'; return false; }
-
-            var patched = src.replace(anchorU, anchorU + '\n' + UNIFORM_DECL)
-                             .replace(anchorG, GATE_SRC + '\n\t' + anchorG)
-                             .replace(DUST_ANCHOR, DUST_REPL)
-                             .replace(COLOR_ANCHOR_RE, '\n\t#endif\n' + COLOR_SRC + '\n\t$1');
-
-            if (typeof reg.set === 'function') reg.set('gsplatHybridVS', patched);
-            else reg['gsplatHybridVS'] = patched;
-
-            // ★★ 回读校验（验收 C）：写入未生效 / 源串不含闸门或收细 ⇒ 如实报 false
-            var verify = null;
+        // ★★ 2026-10-15 根因修正：渲染 LOD 的材质 vertexWGSL = '#include "gsplatVS"'
+        //   （= gsplat_default），旧实现却补在 gsplatHybridVS（不渲染的块）⇒ gate 静默失效，
+        //   k=0 实验画面照常即实锤。现直接补正表 ShaderChunks.get(device, lang) 的
+        //   gsplatVS 与 gsplatHybridVS 两份（wgsl+glsl），并失效同名 shader 缓存强制重建。
+        var dev = device || (window.pc && window.pc.app && window.pc.app.graphicsDevice);
+        if (!dev || typeof ShaderChunks === 'undefined') { STATE.reason = 'no-device-or-shaderchunks'; return false; }
+        if (!STATE._origChunks) STATE._origChunks = [];
+        var ok = false, reason = null;
+        // ★ 路径 A 逃生阀（2026-10-21）：?wbdiscwgsl=0 ⇒ 跳过 WGSL PS 圆盘注入，
+        //   LOD(WebGPU) 回退 m27 原有软尘（真机万一仍有问题的秒级回退通道，无需重新发版）。
+        var _discWgslOn = numParam('wbdiscwgsl', 1) !== 0;
+        var targets = [
+            [dev, 'wgsl', 'gsplatVS', injectGsplatVS],
+            [dev, 'wgsl', 'gsplatHybridVS', injectHybridVS],
+            [dev, 'glsl', 'gsplatVS', injectGsplatVS],
+            [dev, 'glsl', 'gsplatHybridVS', injectHybridVS]
+        ];
+        if (_discWgslOn) targets.push([dev, 'wgsl', 'gsplatPS', injectGsplatPS]);   // WGSL 圆盘（零新增 uniform 版）
+        targets.push([dev, 'glsl', 'gsplatPS', injectGsplatPS]);                    // GLSL 圆盘（无头已验证）
+        for (var ti = 0; ti < targets.length; ti++) {
+            var lang = targets[ti][1], name = targets[ti][2], inj = targets[ti][3];
             try {
-                verify = (typeof reg.get === 'function') ? reg.get('gsplatHybridVS') : reg['gsplatHybridVS'];
-            } catch (e5) { verify = null; }
-            if (typeof verify !== 'string' || verify.indexOf(MARK_GATE) === -1) {
-                STATE.reason = 'patch-not-persisted';
-                console.warn(TAG + ' ⚠️ WGSL 注入未落盘（回退引擎原生）');
-                return false;
-            }
-            if (verify.indexOf(MARK_DUST) === -1) {
-                STATE.reason = 'patch-partial(no-dust)';
-                console.warn(TAG + ' ⚠️ WGSL 注入缺收细通道（回退引擎原生）');
-                return false;
-            }
-            // 保存原始串，供编译失败时回滚
-            STATE._origReg = reg;
-            STATE._origSrc = src;
-            STATE.patched = true;
-            console.log(TAG + ' ✅ gsplatHybridVS WGSL 注入完成 v2（uniform ×12 + 闸门 + 尘埃收细 + 色调，pass 宏守卫）');
-            return true;
-        } catch (e) {
-            STATE.reason = 'patch-exception:' + (e && e.message);
-            console.warn(TAG + ' ⚠️ WGSL 注入失败（回退引擎原生）: ' + (e && e.message));
+                var set = ShaderChunks.get(dev, lang);
+                if (!set) continue;
+                var src = (typeof set.get === 'function') ? set.get(name) : set[name];
+                if (typeof src !== 'string') continue;
+                if (src.indexOf(MARK_GATE) !== -1) { ok = true; continue; }   // 已打过（幂等）
+                var p = inj(src);
+                if (!p) continue;
+                // 保存原始串，供编译失败时回滚（每个块只存一次）
+                var saved = false;
+                for (var si = 0; si < STATE._origChunks.length; si++) {
+                    if (STATE._origChunks[si].lang === lang && STATE._origChunks[si].name === name) { saved = true; break; }
+                }
+                if (!saved) STATE._origChunks.push({ dev: dev, lang: lang, name: name, src: src });
+                if (typeof set.set === 'function') set.set(name, p); else set[name] = p;
+                ok = true;
+                console.log(TAG + ' ✅ 注入 ' + lang + ':' + name + '（' + p.length + ' 字符）');
+            } catch (e) { reason = reason || ('exc:' + name + ':' + (e && e.message)); }
+        }
+        if (!ok) {
+            STATE.reason = reason || 'anchors-missing-in-all-targets';
+            console.warn(TAG + ' ⚠️ WGSL 注入失败（回退引擎原生）: ' + STATE.reason);
             return false;
         }
+        // 失效同名 shader 缓存 + 清已注册材质变体，确保从补丁源重建
+        try {
+            var pl = (typeof getProgramLibrary === 'function') ? getProgramLibrary(dev) : (dev && dev.programLibrary);
+            if (pl && pl.processedCache && typeof pl.processedCache.delete === 'function') {
+                pl.processedCache.delete('UnifiedSplatMaterial');
+                pl.processedCache.delete('UnifiedSplatHybridMaterial');
+            }
+        } catch (e) { /* best-effort */ }
+        for (var mi = 0; mi < _fxMats.length; mi++) {
+            try { if (typeof _fxMats[mi].clearVariants === 'function') _fxMats[mi].clearVariants(); } catch (e) {}
+        }
+        if (mat && typeof mat.clearVariants === 'function') { try { mat.clearVariants(); } catch (e) {} }
+        STATE.patched = true;
+        console.log(TAG + ' ✅ gsplatVS/gsplatHybridVS WGSL 注入完成 v3（双块 + 闸门 + 尘埃收细 + 色调，pass 宏守卫）');
+        return true;
     }
 
     function patchWgsl(renderer) {
@@ -605,7 +1003,7 @@
         if (!mat || _fxMats.indexOf(mat) !== -1) return;
         _fxMats.push(mat);
         STATE.renderers = _fxMats.length;
-        console.log(TAG + ' ✅ octree 特效已激活：材质 #' + _fxMats.length + '（WGSL v2 注入 + 每帧 uniform 推送就绪）');
+        console.log(TAG + ' ✅ octree 特效已激活：材质 #' + _fxMats.length + '（WGSL v3 双块注入 + 每帧 uniform 推送就绪）');
     }
 
     // ★ 相机节点多源探测（2026-10-13）：radial/block 依赖 `wbInvVP` 做世界坐标
@@ -778,23 +1176,83 @@
                 try {
                     m.setParameter('wbFxOn', 1);
                     m.setParameter('wbRevealK', STATE.progress);
-                    // ★★ 2026-10-14 防错：位置类模式(2~8) 依赖 wbInvVP 反投影世界坐标。
-                    //   若相机矩阵取不到（m4=null ⇒ wbInvVP 为 0 矩阵 ⇒ 世界坐标全 0 ⇒
-                    //   revealKey 集体算错 ⇒ 整屏全隐/全显错乱），就地退化成 hash(0)。
-                    //   hash 模式不吃世界坐标，零回归。
+                    // ★★ 2026-10-14 防错：位置类模式(2~8) 依赖世界坐标（gsplatVS 直接取
+                    //   center.modelCenterModified；hybrid 用 wbInvVP 反投影）。若相机矩阵取不到
+                    //   （m4=null ⇒ wbInvVP 为 0 矩阵 ⇒ 反投影世界坐标全 0 ⇒ revealKey 集体错乱
+                    //   ⇒ 整屏全隐/全显），就地退化成 hash 模式（不吃世界坐标，零回归）。
                     var effMode = STATE.mode;
                     if (!m4 && effMode >= 2) effMode = 0;
                     m.setParameter('wbFxMode', effMode);
-                    m.setParameter('wbFxCenter', STATE.center || _zero3);
-                    m.setParameter('wbFxRadius', STATE.radius || 1);
+                    // ★ v3.2 观察焦点（2026-10-15 真机截图实锤）：radial/ring/wave 的 reveal
+                    //   中心若用模型包围盒中心，LOD 近景机位下该中心在视野外/身后 ⇒ radial 呈
+                    //   「全黑只剩边缘一撮」的失败语义。改为「相机视线与模型包围球的交点」——
+                    //   用户看向哪，图案从哪绽放（远眺整机时≈包围盒中心，语义平滑退化）。
+                    //   取向：viewMatrix 第三行（data[2]/[6]/[10]，列主序）= 相机世界系 Z 基
+                    //   （指向背后）⇒ forward = 取负。grid/block 不读 wbCenter，不受影响。
+                    var focusArr = STATE.center || _zero3;
+                    var focusR = (STATE.radius > 0.001) ? STATE.radius : 1;
+                    try {
+                        var cnFx = findCameraNode();
+                        var ccFx = cnFx && cnFx.camera && cnFx.camera.camera;
+                        if (cnFx && ccFx && ccFx.viewMatrix && STATE.center && STATE.radius > 0.001) {
+                            var vdFx = ccFx.viewMatrix.data;
+                            var ffx = -vdFx[2], ffy = -vdFx[6], ffz = -vdFx[10];
+                            var ffl = Math.sqrt(ffx * ffx + ffy * ffy + ffz * ffz) || 1;
+                            ffx /= ffl; ffy /= ffl; ffz /= ffl;
+                            var px = cnFx.getPosition();
+                            var tFocus = (STATE.center[0] - px.x) * ffx + (STATE.center[1] - px.y) * ffy + (STATE.center[2] - px.z) * ffz;
+                            if (tFocus < STATE.radius * 0.15) tFocus = STATE.radius * 0.15;
+                            if (tFocus > STATE.radius * 2) tFocus = STATE.radius * 2;
+                            _focusArr[0] = px.x + ffx * tFocus;
+                            _focusArr[1] = px.y + ffy * tFocus;
+                            _focusArr[2] = px.z + ffz * tFocus;
+                            focusArr = _focusArr;
+                            // 观察尺度：相机到焦点距离 ×1.2（实测标定：1.0=气泡过小仅中心一撮、
+                            // 1.6=盖满视场无梯度，1.2 时 k=0.55 的边界恰在视场中部，绽放可读），
+                            // 钳制到 [0.12R, R]。近景看局部绽放、远眺自然退化为整机扩散。
+                            focusR = Math.min(Math.max(tFocus * 1.2, STATE.radius * 0.12), STATE.radius);
+                        }
+                    } catch (eFocus) { focusArr = STATE.center || _zero3; }
+                    m.setParameter('wbCenter', focusArr);
+                    m.setParameter('wbFocusR', focusR);
+                    m.setParameter('wbRadius', STATE.radius || 1);
                     m.setParameter('wbFxSeed', STATE.seed);
-                    m.setParameter('wbFxCount', STATE.count || 1);
-                    // ── v2：尺寸 / 色调通道（★ 与 m14 注入式同参）──
-                    m.setParameter('wbSkelScale', TL.skelScale);
-                    m.setParameter('wbTone', Math.pow(clamp01(TL.tone), 0.4545));   // 线性→gamma 空间
+                    // ── 尺寸 / 色调通道 ──
+                    // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
+                    //   CPU 侧预转 pow(0.4545)；新 COLOR_WORLD 在线性空间（clr）做 pow(rgb,1/tone)，
+                    //   应直接收线性值——应用后经引擎 prepareOutputFromGamma 输出转换，明度过渡物理正确。
+                    m.setParameter('wbSkeleton', TL.skelScale);
+                    m.setParameter('wbTone', clamp01(TL.tone));
                     m.setParameter('wbColorMix', clamp01(TL.colorMix));
-                    m.setParameter('wbDustPx', DUST_PX);
+                    // ★ 2026-10-21 路径 A：尘埃期硬颗粒（圆盘 mask）。复用 DUST_WORLD 同款尘埃相位
+                    //   skelScale<0.95 ⇒ wbDustHard=阈值（硬边）；≥0.95 ⇒ 0（写实无 disc）。
+                    //   与 DUST_WORLD 的 wbDustAmt 同口径（1 - smoothstep(0.60,0.95,skelScale)）。
+                    var wbDustAmt = 1.0 - wbSmooth(TL.skelScale, 0.60, 0.95);
+                    m.setParameter('wbDustHard', wbDustAmt > 0.001 ? WB_DUST_DISC2 : 0.0);
                     if (m4) m.setParameter('wbInvVP', m4.data);
+                    // ★ v5.3 推送回读（排障「切图案不对应」）：记录本帧真正推到 GPU 材质的值，
+                    //   并从材质 getParameter 读回比对——CPU 侧 STATE 对 ≠ GPU 侧材质持有对。
+                    //   ★ v5.6：readback 取 .data[0]（getParameter 返回 Float32Array 类对象，
+                    //     Number(对象)=NaN ⇒ JSON 序列化成 null 的假信号）；并采样 invVP 矩阵
+                    //     对角元——零矩阵即「世界坐标全 0 ⇒ 图案 key 恒定」的实锤。
+                    try {
+                        var rbK = null, rbMode = null;
+                        if (typeof m.getParameter === 'function') {
+                            var rv = m.getParameter('wbRevealK');
+                            if (rv && rv.data && rv.data.length) rbK = +Number(rv.data[0]).toFixed(3);
+                            else if (typeof rv === 'number') rbK = +rv.toFixed(3);
+                            var rm = m.getParameter('wbFxMode');
+                            if (rm && rm.data && rm.data.length) rbMode = +Number(rm.data[0]).toFixed(1);
+                            else if (typeof rm === 'number') rbMode = +rm.toFixed(1);
+                        }
+                        var invSample = m4 ? [m4.data[0], m4.data[5], m4.data[10], m4.data[15], m4.data[12], m4.data[13], m4.data[14]].map(function (x) { return +Number(x).toFixed(2); }) : null;
+                        _lastPush = {
+                            mode: effMode, modeKey: STATE.modeKey, k: +STATE.progress.toFixed(3),
+                            seed: +Number(STATE.seed).toFixed(3), mats: mats.length, invVP: !!m4,
+                            invSample: invSample,
+                            readbackMode: rbMode, readbackK: rbK
+                        };
+                    } catch (e5) { /* ignore */ }
                 } catch (e2) {
                     var idx = _fxMats.indexOf(m);
                     if (idx !== -1) _fxMats.splice(idx, 1);
@@ -889,6 +1347,11 @@
         try {
             var res = inst && inst.placement && inst.placement.resource;
             var n = res && res.numSplats;
+            // ★ LOD 流式路线兜底：hybrid 实例的 placement.resource 无 numSplats ⇒ count 恒 0
+            //   ⇒ active 判据（count>0）恒 false ⇒ octree 图案 handler 永不激活，点击全被吞
+            //   （用户实测"很多图案点击没有渲染效果"根因）。m12 流式出口（totalActiveSplats）
+            //   是可靠真值（流式推进时持续增长）。
+            if (!n) n = (window.__wbLiveSplats | 0) || 0;
             if (n > STATE.count) STATE.count = n;
         } catch (e) { /* 拿不到只影响 sequential 归一化 */ }
     }
@@ -983,7 +1446,10 @@
         TL.phase = 'L2';
         TL.toneP = Math.pow(f, TONE_GAMMA);
         TL.tone = toneMinVal() + (1 - toneMinVal()) * TL.toneP;
-        TL.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * revealEase(f);
+        // ★ 尘埃→写实交接时刻重排（2026-10-19 #颗粒膜，见 SKEL_HANDOVER_P 注释）：
+        //   填充前 85% 钉纯尘埃、末段 15% 快速交接，与 m15 同口径。
+        var skp = f < SKEL_HANDOVER_P ? 0 : (f - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
+        TL.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * revealEase(skp);
         TL.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * TL.toneP;
     }
 
@@ -997,11 +1463,17 @@
             var l1 = l1MsFor(c);
             var span = spanMsFor(c);
             var el = (ts - TL.t0) * _speed;
+            // ★★ 2026-10-20（审查 P1）：时长真源**先于各分支回写**，与 m15「标定即写 state」
+            //   同口径。旧实现只在 L2 末尾赋值 ⇒ hold 期 / L1 期的 state().l1Ms/spanMs 恒 0，
+            //   取证时无法区分「档位没生效」与「还没演到 L2」——本轮 8s 口径排查就被它误导过。
+            STATE.l1Ms = Math.round(l1);
+            STATE.spanMs = Math.round(span);
+            STATE.elapsed = Math.round(el);
 
             if (!TL.released) {
                 // ── L1 微尘平台：钳在 revealK=0.35，直到「最短观赏时长已满足」
                 //    且（数据已沉降 或 触到 hold 上限）⇒ 才放行 L2
-                if (el < L1_MIN_WATCH_MS || (!dataSettled(ts, c) && el < HOLD_MAX_MS)) {
+                if (el < l1WatchMs() || (!dataSettled(ts, c) && el < l1HoldMaxMs())) {
                     var holdK = revealEase(1) * SKEL_RATIO;   // = 0.35
                     setPhaseFromProgress(holdK);
                     STATE.progress = holdK;
@@ -1033,9 +1505,7 @@
             } else {
                 STATE.playing = true;
             }
-            STATE.elapsed = Math.round(el);
-            STATE.l1Ms = Math.round(l1);
-            STATE.spanMs = Math.round(span);
+            // ★ 时长字段已在 advance 开头统一回写（见该处注释），此处不再重复
         } catch (e) {
             if (!STATE.error) STATE.error = 'advance-exception:' + (e && e.message);
         }
@@ -1063,6 +1533,19 @@
         if (need || TL.running) {
             try { pushUniforms(_lastRenderer); } catch (e4) { /* fail-soft */ }
         }
+        // ★ POINTS 微尘层（LOD 路线同口径驱动，2026-10-19 #颗粒膜）：
+        //   m31 只提供「已显形的点长什么样」，本路线只给水位于相位（progress / skelScale）。
+        //   ★ MODE=0（默认）时 m31 的 sync 立即返回 ⇒ 零开销、零回归；启用后与 quad 同语义。
+        try {
+            var _pts = (typeof window !== 'undefined') ? window.__wbPoints : null;
+            if (_pts && typeof _pts.sync === 'function') {
+                _pts.sync({
+                    count: STATE.count,
+                    progress: TL.p,
+                    skelScale: TL.skelScale
+                });
+            }
+        } catch (e5) { /* fail-soft */ }
         if (need) _rafId = requestAnimationFrame(tick);
         else _rafId = 0;
     }
@@ -1073,6 +1556,13 @@
     }
 
     function replay() {
+        setPatternBg(false);   // ★ v5.1：手动重播离开观察窗 ⇒ 恢复原背景
+        _inPatternHold = false; // ★ 2026-10-16：重播离开观察窗 ⇒ 清闩锁（防下次切换误钉预览水位）
+        // ★ 2026-10-20：重播会从 0 起跑，进行中的补满 tween 必须立刻作废
+        //   （否则它每帧把水位写回 0.93→1，把重播的 L1 覆盖掉 = 四层"演不起来"）。
+        _patternGen += 1;
+        _patternComplete = false;   // ★ 2026-10-20：重播从 0 起跑 ⇒ 补满链一并作废
+        if (_patternHoldTimer) { clearTimeout(_patternHoldTimer); _patternHoldTimer = 0; }
         TL.running = true;
         TL.t0 = 0;
         TL.released = false;
@@ -1083,6 +1573,8 @@
         STATE.playing = true;
         STATE.phase = 'L1';
         STATE.released = false;
+        // ★ 2026-10-20（审查 P2）：重播清掉上一轮的时长观测值，避免 state() 短暂吐出旧值
+        STATE.elapsed = 0; STATE.l1Ms = 0; STATE.spanMs = 0;
         wakeTick(4000);     // 静止后唤醒 + 强制出帧窗口（软渲染下也要把切换画上去）
     }
 
@@ -1139,6 +1631,24 @@
             + ' 粗层=' + (STATE.coarseReady ? 'ok' : '兜底放行')
             + ' 等待=' + ((Date.now() - _takeoverT0) / 1000).toFixed(1) + 's）→ 四层起播');
     }
+    // ★ 2026-10-18 无缝衔接修复（用户实锤「海报退出有黑屏空隙」）：
+    //   闩锁只代表「瓦片已解析」，上屏还要经本帧渲染管线（updateLod 运行在渲染前）。
+    //   统一推迟到 frameend（本帧渲染即含新瓦片）再执行揭幕动作；coarseReady 置位
+    //   也一并推迟——父页同源直查轮询读它，提前置位=轮询提前揭=黑屏空隙。
+    //   600ms 安全网：on-demand 渲染停摆（autoRender=false 后无新帧）也照样揭。
+    function revealOnNextFrame(fn) {
+        if (STATE._revealPending) return;
+        STATE._revealPending = true;
+        var run = function () {
+            if (!STATE._revealPending) return;
+            STATE._revealPending = false;
+            try { fn(); } catch (e) { /* fail-soft */ }
+        };
+        try {
+            _fxApp.once('frameend', run);
+            setTimeout(run, 600);
+        } catch (e) { run(); }
+    }
     (function posterTakeover() {
         if (!_hasPoster || !_isLodContent) return;
         var iv = setInterval(function () {
@@ -1156,22 +1666,47 @@
         }, 150);
     })();
 
-    // ── 一次性诊断（8s 后打印注入/渲染状态）─────────────────────────────────
-    setTimeout(function () {
+    // ── 流式诊断（每 2s 轮询，coarseReady 后停；排障「LOD 揭幕为何走兜底」）──
+    //   doneN=真完成瓦片数 / expect=全树粗节点数 / sawQ=是否见入队 / streamT=入队起毫秒数 /
+    //   pending=在途瓦片数。早揭闩锁条件：!coarseReady && sawQ && renderers>0 && doneN>=1 && late。
+    // ★★ 2026-10-20 修「非 LOD 模型上刷屏 30s」：
+    //   · 病灶（真机日志）：非 LOD 模型上这段每 2s 一行、连打 15 次，且 `_streamStartAt=0` 时
+    //     `Date.now() - 0` 打印成 1792482282820 这种垃圾值，既刷屏又让人误判「LOD 坏了」。
+    //   · ⚠️ 踩过的坑：先想用 `window.__wbLodRoute.isLod` 判定 —— **该全局从未被任何模块赋值**
+    //     （grep 全库 0 处赋值），用它会把 LOD 模型的诊断也一起关掉（实测叁月陶艺 0 行）。
+    //   · 改用不依赖外部开关的**空闲自停**：连续 2 次「无入队 + 无 renderer + count=0」
+    //     ⇒ 判定本模型不走 octree，打一行说明后停（噪音 15 行 → 1 行）；LOD 模型一旦
+    //     sawQ/renderers 出现即照常诊断。
+    var _diagIdleSince = 0;
+    var _diagIv = setInterval(function () {
         try {
-            console.log(TAG + ' [诊断] patched=' + STATE.patched + ' renderers=' + STATE.renderers
-                + ' count=' + STATE.count + ' coarseReady=' + STATE.coarseReady
-                + ' center=' + (STATE.center ? 'ok' : 'null') + ' mode=' + STATE.modeKey
-                + ' phase=' + TL.phase + ' progress=' + Number(STATE.progress).toFixed(3)
-                + ' compiledWithFx=' + STATE.compiledWithFx + ' compiledWithoutFx=' + STATE.compiledWithoutFx
-                + ' compileErrors=' + STATE.compileErrors
-                + ' dir=' + (STATE.directorHooked ? 'ok' : ('no:' + (STATE.directorMiss || '?')))
-                + ' app=' + (_fxApp ? 'ok' : 'null')
-                + ' gpu=' + (typeof navigator !== 'undefined' && navigator.gpu ? 'yes' : 'no')
-                + ' invVP=' + (STATE.invVPOk || 0) + '/' + ((STATE.invVPOk || 0) + (STATE.invVPNull || 0))
-                + ' reason=' + (STATE.reason || '-') + ' err=' + (STATE.error || '-'));
-        } catch (e) { /* ignore */ }
-    }, 8000);
+            var _idle = (!STATE._sawQueue && STATE.renderers === 0 && STATE.count === 0);
+            if (!_idle) {
+                _diagIdleSince = 0;
+                console.log(TAG + ' [诊断] patched=' + STATE.patched + ' renderers=' + STATE.renderers
+                    + ' count=' + STATE.count + ' coarseReady=' + STATE.coarseReady
+                    + ' doneN=' + (STATE._doneN || 0) + ' expect=' + (STATE._coarseExpect || 0)
+                    + ' sawQ=' + STATE._sawQueue
+                    + ' streamT=' + (STATE._streamStartAt ? (Date.now() - STATE._streamStartAt) + 'ms' : '未开始')
+                    + ' pending=' + (STATE.pendingNow || 0) + ' center=' + (STATE.center ? 'ok' : 'null')
+                    + ' mode=' + STATE.modeKey + ' reason=' + (STATE.reason || '-'));
+            } else {
+                // ★★ 2026-10-20 审查 P1-5：改用「**连续空闲起始时刻**」判据。
+                //   旧 `_diagIdle>=2 && elapsed>=8000` 组合在始终空闲时必然同时成立
+                //   （_diagIdle ≈ elapsed/2）⇒ 实际判据只有 8s ⇒ **8s 后才开始入队的大模型
+                //   会被误判为非 LOD 并永久停诊断**（同文件 _fxDeadlineMs=20000、看门狗 45s
+                //   正是为此而设）。现在：从第一次空闲起算，**连续 15s** 仍无入队/renderer 才停。
+                if (!_diagIdleSince) _diagIdleSince = Date.now();
+                if (Date.now() - _diagIdleSince >= 15000) {
+                    console.log(TAG + ' ℹ️ 连续 15s 未见入队/renderer（按非 LOD 停止诊断；'
+                        + '此模型走 quad 四层，见 m19 状态行。如需继续观察可刷新或调本阈值）');
+                    clearInterval(_diagIv);
+                }
+            }
+            if (STATE.coarseReady) clearInterval(_diagIv);
+        } catch (e) { clearInterval(_diagIv); }
+    }, 2000);
+    setTimeout(function () { clearInterval(_diagIv); }, 45000);
 
     // ════════════════════════════════════════════════════════════════════════
     // 7. 对外 API
@@ -1191,7 +1726,19 @@
         },
         apply: function (key) {
             try {
-                if (!this.active) { STATE.error = 'octree-not-active'; return false; }
+                if (!this.active) {
+                    // ★ v3.2 首击自愈：load 完成瞬间 renderers/patched 可能尚未就绪（tick 空窗）
+                    //   ⇒ 首次点击图案会静默失败。记录 key + 唤醒 tick（pushUniforms ⇒ 注册/补丁）
+                    //   + 600ms 后用记录的 key 自愈重试（幂等，面板随后 rebuild 亦无害）。
+                    STATE.error = 'octree-not-active';
+                    if (key && KEY2MODE[key] !== undefined) STATE.lastKey = key;
+                    wakeTick(2000);
+                    var apiSelf = this;
+                    setTimeout(function () {
+                        try { if (apiSelf.active && STATE.lastKey) apiSelf.apply(STATE.lastKey); } catch (eRetry) { /* fail-soft */ }
+                    }, 600);
+                    return false;
+                }
                 // ★ WebGL2 GLSL 回落——无 WGSL per-splat 通道，但 m14 的 GLSL 注入
                 //   真支持两种图案：random(hash) 与 radial(中心优先, uWbFocus/uWbRadius)。
                 //   ★★ 修（2026-10-14）：旧实现强制 STATE.mode=0 ⇒ 即便面板按 supports()
@@ -1239,6 +1786,15 @@
                 var s = JSON.parse(JSON.stringify(STATE));
                 s.phase = TL.phase;
                 s.progress = STATE.progress;
+                // ★ 2026-10-20 可观测性补口（面板档位口径排障必读）：把「本路线的时长真源」
+                //   一起暴露。此前只能看到 phase/progress，无法判断「8s 档到底有没有生效」，
+                //   排查时只能在代码里猜 DUR_TOTAL_MS/l1WatchMs —— 这正是本项反复返工的原因。
+                s.durTotalMs = DUR_TOTAL_MS;      // 0 = auto（内置标定）
+                s.l1WatchMs = Math.round(l1WatchMs());
+                s.l1Ms = STATE.l1Ms || 0;
+                s.spanMs = STATE.spanMs || 0;
+                s.elapsed = STATE.elapsed || 0;
+                s.speed = _speed;
                 s.released = TL.released;
                 s.tone = TL.tone;
                 s.toneP = TL.toneP;
@@ -1246,7 +1802,6 @@
                 s.colorMix = TL.colorMix;
                 s.stalls = TL.stalls;
                 s.stalledMs = TL.stalledMs;
-                s.speed = _speed;
                 return s;
             } catch (e) { return { error: String(e && e.message) }; }
         },
@@ -1264,6 +1819,15 @@
             wakeTick(4000);
             return true;
         },
+        /** ★ v5.2：面板「时长圆钮」真源同步——定时长(秒)后下一次起播即按此时长走完 L1→L4。
+         *  0 / auto ⇒ 交还内置标定（L1 3~12s + 填充 ≤12s）。 */
+        setDuration: function (sec) {
+            var v = Number(sec);
+            DUR_TOTAL_MS = (v > 0) ? v * 1000 : 0;
+            console.log(TAG + ' ⏱ 四层总时长 → ' + (DUR_TOTAL_MS ? (DUR_TOTAL_MS / 1000) + 's（L1 ' + l1WatchMs()
+                + 'ms + 填充 ' + spanMsFor(STATE.count || 0) + 'ms）' : 'auto（内置标定）'));
+            return true;
+        },
         /** 释放手动锁，四层从头重播 */
         auto: function () { replay(); return true; },
         /** 观赏节奏压缩（与 m18/m15 的 setSpeed 同通道；>1 快进） */
@@ -1276,6 +1840,7 @@
             return {
                 patched: STATE.patched,
                 reverted: STATE.reverted,
+                dustDisc: STATE.dustDisc,
                 compiledWithFx: STATE.compiledWithFx,
                 compiledWithoutFx: STATE.compiledWithoutFx,
                 compileErrors: STATE.compileErrors,
@@ -1355,15 +1920,19 @@
                     // ── 粗层就绪闩锁（三重闸）─────────────────────────────
                     if (!STATE.coarseReady) {
                         try {
+                            // ★★ 2026-10-17 修早揭失效：优先用 fileResources.size（引擎已注册入队的瓦片数）
+                            //   作为「在途」可靠信号；_fxN（pending/prefetchPending）在 octree 实例上读不到，
+                            //   旧代码只认 _fxN ⇒ _sawQueue 恒 false ⇒ 早揭闩锁条件永不满足 ⇒ 只能走
+                            //   父页 POSTER_SETTLE_MAX_MS 兜底（国际帆船实测 13.6s 才揭）。
+                            var _fxLoaded = 0;
+                            try { _fxLoaded = (this.octree && this.octree.fileResources && this.octree.fileResources.size) || 0; } catch (e2) { /* ignore */ }
                             var _fxSrc = (this.prefetchPending !== undefined) ? this : this.octree;
                             var _fxN = ((_fxSrc.pending && _fxSrc.pending.size) || 0)
                                      + ((_fxSrc.prefetchPending && _fxSrc.prefetchPending.size) || 0);
-                            if (_fxN > 0) {
+                            if (_fxN > 0 || _fxLoaded > 0) {
                                 if (!STATE._sawQueue) STATE._streamStartAt = Date.now();
                                 STATE._sawQueue = true;
                             }
-                            var _fxLoaded = 0;
-                            try { _fxLoaded = (this.octree && this.octree.fileResources && this.octree.fileResources.size) || 0; } catch (e2) { /* ignore */ }
                             // ★ 2026-10-13：把「引擎还在排队加载瓦片」暴露给 rAF，
                             //   使流式期间**持续出帧**（否则引擎停渲 ⇒ 画面冻结）。
                             STATE.pendingNow = _fxN;
@@ -1413,11 +1982,41 @@
                                 : (Date.now() - (STATE._streamStartAt || Date.now()) >= 300);
                             if (!STATE.coarseReady && STATE._sawQueue && STATE.renderers > 0
                                 && _doneN >= _need && _late) {
-                                STATE.coarseReady = true;
                                 console.log(TAG + ' ✅ 粗层早揭闩锁（真完成 ' + _doneN + ' 瓦片 ≥' + _need
                                     + (_exOk ? '，全树 ' + STATE._coarseExpect + ' 节点' : '')
-                                    + '，renderers=' + STATE.renderers + '）→ 提前揭幕');
-                                if (_hasPoster && _isLodContent) revealNow('早揭');
+                                    + '，renderers=' + STATE.renderers + '）→ 待本帧渲染后揭幕');
+                                // ★ 2026-10-18 LOD 取景紧凑化改在 m10 引擎 boot 路径处理（CameraManager
+                                //   构造前）：对 octree 路径用叶子瓦片中心百分位重算紧凑 sceneBound ⇒ 引擎
+                                //   原生 auto-fit 直接对着「内容盒」取景，无 re-fit 竞态（hybrid 构造后
+                                //   会按 tree.bound 重拟合，此处再动相机也白动，故不在此处改相机）。
+                                // ★ 2026-10-18 无缝衔接：coarseReady 置位 + 通知 + 父页海报淡出 +
+                                //   revealNow 全部推迟到 frameend——瓦片已解析≠已渲染，noui=1 下
+                                //   父页海报是唯一封面，提前揭=纯黑空隙（用户实锤）。
+                                revealOnNextFrame(function () {
+                                    STATE.coarseReady = true;
+                                    // ★ 桥接 m12：LOD hybrid 路线 frame:ready 不触发，海报会挂满父页 12s
+                                    //   兜底才撤 ⇒ 本帧渲染已完成（含粗瓦片），通知父页收 first-frame（幂等）。
+                                    try { window.__wbNotifyFirstFrame && window.__wbNotifyFirstFrame(); } catch (e) { /* fail-soft */ }
+                                    // ★★ 2026-10-16 fast-reveal：同 m15——直写父页海报（合成器即时）+ 同步
+                                    //   postMessage 让父页 setState 接管（防 React re-render 冲掉直加的样式）。
+                                    try {
+                                        var _pd = window.parent.document;
+                                        var _pel = _pd.querySelector('.sg-modal-poster');
+                                        // ★ 用内联 style 而非 class：class 由 React `posterFading` 受控，父页 re-render
+                                        //   会冲掉 ⇒ 海报闪回/久盖。内联 style 不被 React className 重写 ⇒ 淡出稳定。
+                                        if (_pel && _pel.style.opacity !== '0') {
+                                            _pel.style.opacity = '0';
+                                            _pel.style.pointerEvents = 'none';
+                                            // ★ 2026-10-18：同 m15——挂 --fading class 让 CSS 在淡出完后延迟
+                                            //   300ms 切 visibility:hidden（饥饿免疫收尾，父页卸载定时器被解码
+                                            //   饿死时这层不再白挂）；class 被冲掉无害，revealPoster 会重加。
+                                            try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
+                                            console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（粗层已渲染，合成器即时）+ 通知 setState 接管');
+                                        }
+                                        window.parent.postMessage('wb:fast-reveal', '*');
+                                    } catch (_fre) { /* ignore */ }
+                                    if (_hasPoster && _isLodContent) revealNow('早揭');
+                                });
                             }
                             if (STATE._sawQueue && _fxN === 0 && _fxLoaded > 0) {
                                 var _fxOk = false;
@@ -1425,13 +2024,17 @@
                                 else if (!STATE._drainedSince) STATE._drainedSince = Date.now();
                                 else if (Date.now() - STATE._drainedSince > 3000) _fxOk = true;
                                 if (_fxOk) {
-                                    STATE.coarseReady = true;
                                     console.log(TAG + ' ✅ 粗层就绪闩锁（已解析瓦片=' + _fxLoaded
                                         + '，renderers=' + STATE.renderers
                                         + '，耗时=' + ((Date.now() - (STATE._t0 || Date.now())) / 1000).toFixed(1) + 's）');
                                     // ★ 2026-10-13 事件驱动揭幕：闩锁点直呼 revealNow（引擎 update
                                     //   钩子内执行，不等被饥饿的 interval）——粗层一就绪立刻衔接。
-                                    if (_hasPoster && _isLodContent) revealNow('闩锁直揭');
+                                    // ★ 2026-10-18 无缝衔接：推迟到 frameend（粗瓦片本帧已渲染）再揭，
+                                    //   coarseReady 置位一并推迟（父页轮询闸门，见 revealOnNextFrame）。
+                                    revealOnNextFrame(function () {
+                                        STATE.coarseReady = true;
+                                        if (_hasPoster && _isLodContent) revealNow('闩锁直揭');
+                                    });
                                 }
                             } else {
                                 STATE._drainedSince = 0;
@@ -1440,9 +2043,12 @@
                             //   放行（同样的"兜底放行"语义，但从 update 钩子走，免疫 interval 饥饿）。
                             if (!STATE.coarseReady && STATE._sawQueue && STATE._streamStartAt
                                 && Date.now() - STATE._streamStartAt > 20000) {
-                                STATE.coarseReady = true;   // 放行闩锁（数据闸判定失败，时序兜底）
-                                console.warn(TAG + ' ⚠ 流式 20s 未闩锁 ⇒ 钩子内兜底放行');
-                                if (_hasPoster && _isLodContent) revealNow('钩子兜底放行');
+                                console.warn(TAG + ' ⚠ 流式 20s 未闩锁 ⇒ 钩子内兜底放行（推迟到本帧渲染后）');
+                                // ★ 2026-10-18 无缝衔接：兜底也走 frameend 推迟（含 coarseReady 置位）
+                                revealOnNextFrame(function () {
+                                    STATE.coarseReady = true;   // 放行闩锁（数据闸判定失败，时序兜底）
+                                    if (_hasPoster && _isLodContent) revealNow('钩子兜底放行');
+                                });
                             }
                         } catch (e3) { /* ignore：等兜底 */ }
                     }
@@ -1492,7 +2098,13 @@
                 isActive: function () { return API.active; },
                 setStrategy: function (key) {
                     if (typeof key === 'string' && key) STATE.lastKey = key;
-                    return { ok: true, strategy: STATE.lastKey };
+                    // ★ 修「图案点击无反应」：面板(m24)只调 setStrategy、不调 rebuild ——
+                    //   旧实现只记 lastKey 就返回 ⇒ octree 路线点任何图案都不应用
+                    //   （modeKey 恒 random，与 quad 路线 m22 handler「setStrategy 即应用」不对齐）。
+                    //   此处立即应用；未激活时 apply 内部有 600ms 自愈重试（fail-soft）。
+                    var ok = API.apply(STATE.lastKey);
+                    return ok ? { ok: true, strategy: STATE.modeKey || STATE.lastKey }
+                              : { ok: false, reason: STATE.error || 'octree-apply-failed' };
                 },
                 rebuild: function () {
                     var ok = API.apply(STATE.lastKey || 'random');

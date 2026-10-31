@@ -98,6 +98,9 @@ module.exports = {
     logoutConfirm: '确定要退出登录吗？',
     cancel: '取消',
     confirm: '确定',
+    loginFailed: '登录失败',
+    loggedOut: '已退出',
+    comingSoon: '功能开发中',
   },
 
   // 设置面板
@@ -120,6 +123,18 @@ module.exports = {
   generate: {
     title: 'AI 生成',
     selectEngine: '选择生成引擎',
+    captureFailed: '拍照失败',
+    pickFailed: '选择失败',
+    needImage: '请先选择图片',
+    badFormat: '仅支持 JPG/PNG/WebP 格式',
+    uploading: '上传中...',
+    aiGenerating: 'AI 生成中...',
+    completed: '生成完成！',
+    failed: '生成失败，请重试',
+    doneTitle: '生成完成',
+    doneContent: '3D模型已经生成，是否立即查看？',
+    viewNow: '查看',
+    later: '稍后',
   },
 
   // 任务页
@@ -194,6 +209,91 @@ module.exports = {
     gltf: 'GLTF 模型',
     stl: 'STL 模型',
     obj: 'OBJ 模型',
+  },
+
+  // 上传/生成进度浮层
+  uploadProgress: {
+    idle: '上传中...',
+    uploadingFile: '正在上传文件...',
+    aiGenerating: 'AI正在生成3D模型...',
+    completed: '生成完成！',
+    failed: '上传失败，请重试',
+    processing: '处理中...',
+  },
+
+  // 兼容模式（原生点云 viewer-native）
+  native: {
+    init: '初始化中...',
+    getCanvas: '获取画布...',
+    initRenderer: '初始化渲染器...',
+    fetchPoints: '获取降采样点云…',
+    createModel: '创建模型...',
+    loadInfo: '加载信息...',
+    initFailed: '3D渲染初始化失败',
+    maybeNoWebGL: '可能是此设备不支持 WebGL',
+    canvasUnavailable: 'Canvas不可用',
+    webglUnavailable: 'WebGL不可用',
+    noPoints: '该模型没有可用的点云预览数据',
+    noPreview: '该模型暂无点云预览数据',
+    back: '返回',
+  },
+
+  // WebGL 自检页
+  webglTest: {
+    init: '初始化中...',
+    canvasFailed: '❌ Canvas 节点获取失败',
+    ctxFailed: '❌ WebGL 上下文不可用',
+    ok: '✅ WebGL 可用',
+  },
+
+  // 服务器连接面板
+  connection: {
+    title: '服务器连接',
+    envLabel: '运行环境',
+    warnPlaceholder: '⚠️ 生产地址仍是占位符（REPLACE-ME），发布前必须在 utils/config.js 改成真实 https 域名',
+    warnDomain: '⚠️ 非开发版：web-view 的域名必须已在小程序后台登记为「业务域名」，且必须是 https',
+    apiLabel: 'API 地址',
+    placeholder: '例如 http://192.168.1.10:8000',
+    reset: '恢复默认',
+    test: '测试连接',
+    save: '保存',
+    hintLan: '真机调试：填电脑局域网 IP（开发者工具「真机调试」面板可查看）',
+    engineLabel: '渲染引擎',
+    v26Name: 'Viewer26（推荐）',
+    v26Desc: '四层微尘渐进 · m26 移动端画质治理',
+    legacyName: '旧版引擎（逃生）',
+    legacyDesc: '仅在 Viewer26 异常时临时回退',
+    engineHint: '引擎切换对下次打开的查看器生效',
+    emptyAddr: '地址不能为空',
+    saved: '已保存',
+    resetTitle: '恢复默认地址',
+    resetContent: '将清除手动设置的服务器地址，恢复为当前环境的默认值。',
+    resetDone: '已恢复默认',
+    testing: '测试中…',
+    okWithIp: '✅ 连通（{ms}ms）服务器 IP：{ip}',
+    fail: '❌ 不通：{msg}',
+    reqFailed: '请求失败',
+    switchedLegacy: '已切到旧引擎',
+    switchedV26: '已切到 Viewer26',
+    envNames: { develop: '开发版', trial: '体验版', release: '正式版' },
+  },
+
+  // 空状态组件默认值
+  emptyState: {
+    noContent: '暂无内容',
+    goCreate: '去创建',
+  },
+
+  // 3D 加载看门狗（viewer 页与详情页共用）
+  watchdog: {
+    slowTitle: '加载较慢',
+    slowContent: '3D 引擎已加载 {sec} 秒仍未就绪。\n可能是网络较慢、或当前设备/域名环境不支持。',
+    compatMode: '兼容模式',
+    keepWaiting: '继续等待',
+    failContent: '3D 引擎加载失败。可尝试兼容模式（原生点云渲染）或复制链接到浏览器打开。',
+    detailFailContent: '可尝试兼容模式（原生点云渲染）查看该模型。',
+    copyLink: '复制链接',
+    retry: '重试',
   },
 
   // 分类翻译

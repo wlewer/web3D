@@ -30,13 +30,14 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
-import { Button, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Switch, Tag, Tooltip, Upload, message } from 'antd';
+import { Button, InputNumber, Modal, Segmented, Select, Switch, Tag, Tooltip, Upload, message } from 'antd';
 import { fetchDatasourceOptions, testPanelBinding, uploadNoteImage, uploadNoteVideo, type DatasourceOption } from '../api';
 import { compressImageFile } from '../imageCompress';
 import { getEngineBase } from '@/utils/apiConfig';
 import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type ScenePanelComponent } from '../types';
 import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
 import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
+import { DraftText } from './DraftText';
 
 /** 指标字段上限：与 sanitizePanels 的 6 条上限一致（超出的会在 hydrate 时被截断） */
 const MAX_FIELDS = 6;
@@ -270,7 +271,7 @@ export function PanelInspector({
                 : '场景级：位置是**世界坐标**（与底模同坐标系，不随商品移动）'
             }
           >
-            <QuestionCircleOutlined style={{ color: '#8c8c8c', fontSize: 12 }} />
+            <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </span>
       </div>
@@ -320,7 +321,7 @@ export function PanelInspector({
               <div key={g.id}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>{g.label}</span>
-                  <span style={{ fontSize: 11, color: '#8c8c8c' }}>{g.hint}</span>
+                  <span style={{ fontSize: 11, color: 'var(--sc-text-sub)' }}>{g.hint}</span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 10 }}>
                   {g.id === 'dashboard'
@@ -340,13 +341,13 @@ export function PanelInspector({
                         >
                           <TemplatePreview component={t.component} />
                           <div style={{ fontSize: 12, marginTop: 6, fontWeight: 600 }}>{t.name}</div>
-                          <div style={{ fontSize: 11, color: '#8c8c8c', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <div style={{ fontSize: 11, color: 'var(--sc-text-sub)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {TEMPLATE_CATEGORY_LABEL[t.category]}｜{t.note}
                           </div>
                         </button>
                       ))
                     : (
-                      <div style={{ gridColumn: '1 / -1', fontSize: 12, color: '#8c8c8c', padding: '10px 2px' }}>
+                      <div style={{ gridColumn: '1 / -1', fontSize: 12, color: 'var(--sc-text-sub)', padding: '10px 2px' }}>
                         {g.id === 'media-img'
                           ? '图片海报：把「组件」切到「图片」并在「图片」区填地址即可（模板套用后自动切换）'
                           : g.id === 'media-video'
@@ -371,10 +372,10 @@ export function PanelInspector({
                   : '展厅现场大屏标题，可留空（面板仍显示数值）'
             }
           />
-          <Input
+          <DraftText
             value={panel.title ?? ''}
             placeholder="可留空"
-            onChange={(e) => onPatch({ title: e.target.value || undefined })}
+            onCommit={(v) => onPatch({ title: v || undefined })}
           />
         </div>
         {/* ★ 组件切换仅看板族可见（2026-09-21 用户定稿）：海报/视频/展签的类型由子工具决定，
@@ -397,11 +398,12 @@ export function PanelInspector({
         {panel.component === 'sign' && (
           <div className="sc-field sc-field--stack">
             <Label text="正文" tip="展签卡上展示的讲解文字（支持换行；空则显示引导占位）" />
-            <Input.TextArea
+            <DraftText
+              multiline
               rows={3}
               maxLength={300}
               value={panel.text ?? ''}
-              onChange={(e) => onPatch({ text: e.target.value || undefined })}
+              onCommit={(v) => onPatch({ text: v || undefined })}
               placeholder="这块展签要讲什么……"
             />
           </div>
@@ -448,7 +450,12 @@ export function PanelInspector({
         {/* ── 摆放：位置 / 朝向 ── */}
         <Group icon={<DragOutlined style={{ fontSize: 11 }} />} text="摆放" />
         <div className="sc-field">
-          <Label text="位置" tip="画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴配色与 Gizmo 一致：X红 / Y绿 / Z蓝" />
+          <Label
+            text="位置"
+            tip={panel.instanceId
+              ? '画布上直接拖彩色箭头最直观；这里用于精调（单位：米，实例局部坐标——随挂载商品移动）。三轴配色与 Gizmo 一致：X红 / Y绿 / Z蓝。移动时镜头保持不动。'
+              : '画布上直接拖彩色箭头最直观；这里用于精调（单位：米，世界坐标）。三轴配色与 Gizmo 一致：X红 / Y绿 / Z蓝。移动时镜头保持不动。'}
+          />
           <div className="sc-rot3">
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
               <div key={axis} style={{ minWidth: 0 }}>
@@ -464,6 +471,7 @@ export function PanelInspector({
                 <InputNumber
                   size="small"
                   style={{ width: '100%' }}
+                  aria-label={`位置 ${axis}`}
                   value={panel.anchor[i]}
                   step={0.05}
                   onChange={(v) =>
@@ -516,11 +524,11 @@ export function PanelInspector({
                 }
               />
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <Input
+                <DraftText
                   style={{ flex: 1, minWidth: 0 }}
                   value={binding.resource ?? ''}
                   placeholder={panel.component === 'video' ? 'https://…/demo.mp4' : '/app/scene-notes/xx.jpg 或 https://…'}
-                  onChange={(e) => patchBinding({ resource: e.target.value || undefined })}
+                  onCommit={(v) => patchBinding({ resource: v || undefined })}
                 />
                 {/* ★ 站内上传（2026-09-21 图片 / 09-22 视频）：与标注配图同管线（→ /app/scene-notes 同域落盘）。
                     外链直链多数不回 CORS 头或带防盗链 → 贴片必然加载失败，上传是唯一可靠路径。
@@ -621,32 +629,33 @@ export function PanelInspector({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {binding.fields.map((f, i) => (
                   <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <Input
+                    <DraftText
                       size="small"
                       style={{ width: 84 }}
                       value={f.label}
                       placeholder="显示名"
-                      onChange={(e) => setField(i, { label: e.target.value })}
+                      onCommit={(draft) => setField(i, { label: draft })}
                     />
-                    <Input
+                    <DraftText
                       size="small"
                       style={{ flex: 1, minWidth: 0 }}
                       value={f.path}
                       placeholder="env.temperature"
-                      onChange={(e) => setField(i, { path: e.target.value })}
+                      onCommit={(draft) => setField(i, { path: draft })}
                     />
-                    <Input
+                    <DraftText
                       size="small"
                       style={{ width: 52 }}
                       value={f.unit ?? ''}
                       placeholder="单位"
-                      onChange={(e) => setField(i, { unit: e.target.value || undefined })}
+                      onCommit={(draft) => setField(i, { unit: draft || undefined })}
                     />
                     <Button
                       size="small"
                       type="text"
                       danger
                       icon={<DeleteOutlined />}
+                      aria-label={`删除字段 ${i + 1}`}
                       onClick={() => patchBinding({ fields: binding.fields.filter((_, idx) => idx !== i) })}
                     />
                   </div>
@@ -668,6 +677,7 @@ export function PanelInspector({
               <Label text="刷新" tip="展厅面板按此间隔轮询取数（最小 2000ms；离屏或过远会自动暂停）" />
               <InputNumber
                 size="small"
+                aria-label="刷新间隔"
                 value={binding.refreshMs}
                 min={2000}
                 step={1000}
@@ -687,6 +697,7 @@ export function PanelInspector({
               />
               <Switch
                 size="small"
+                aria-label="实体下钻"
                 checked={binding.entityScope === 'selected'}
                 onChange={(v) => patchBinding({ entityScope: v ? 'selected' : undefined })}
               />
@@ -719,17 +730,11 @@ export function PanelInspector({
               对准面板
             </Button>
           )}
-          <Popconfirm
-            title="删除该数据面板？"
-            description="可 Ctrl+Z 撤销"
-            okText="删除"
-            cancelText="取消"
-            onConfirm={onDelete}
-          >
-            <Button size="small" danger icon={<DeleteOutlined />}>
+          <Tooltip title="删除该数据面板（可通过「撤销」恢复）">
+            <Button size="small" danger icon={<DeleteOutlined />} onClick={onDelete}>
               删除面板
             </Button>
-          </Popconfirm>
+          </Tooltip>
         </div>
       </div>
     </div>

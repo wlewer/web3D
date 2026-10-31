@@ -317,6 +317,52 @@
   max-width: 70%;
   z-index: 6;
 }
+
+/* ★ 2026-10-25 标注导航胶囊（SuperSplat 同款）：‹ ② 名称 › 顶部居中悬浮 */
+.sr-notepill {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(10, 14, 24, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #eef2fa;
+  font-size: 13px;
+  backdrop-filter: blur(6px);
+  z-index: 30;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.sr-notepill__nav {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: #cfd8ea;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.12s;
+}
+.sr-notepill__nav:hover { background: rgba(255, 255, 255, 0.14); }
+.sr-notepill__title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sr-notepill__title b { color: #ffb057; font-weight: 700; }
 .sr-stage__seq {
   font-family: 'Songti SC', 'Noto Serif SC', serif;
   font-size: 22px;
@@ -989,3 +1035,89 @@
   cursor: pointer;
 }
 .sr-panel-card__locate:hover { background: rgba(102, 126, 234, 0.16); }
+
+/* ============================================================
+   语音导览（图文内容自动生成语音播放）—— 设计方案 §3
+   配色沿用展厅暖纸调（#fffdf9 / #e5dfd5 / #f7f4ef）+ 靛蓝强调（#667eea），
+   与 sr-note-card__no / sr-right__cat 同一强调色，避免新增第三种色系。
+   ============================================================ */
+.sr-right__audio {
+  margin-bottom: 8px;
+}
+.sr-note-card__audio {
+  padding: 8px 12px 0;
+}
+
+.sr-audio {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.sr-audio__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #4a55b0;
+  background: #f7f4ef;
+  border: 1px solid #e5dfd5;
+  border-radius: 999px;
+  padding: 4px 12px 4px 9px;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.sr-audio__btn:hover {
+  background: #eef0fd;
+  border-color: #c7cff5;
+}
+.sr-audio.is-playing .sr-audio__btn {
+  color: #fff;
+  background: #667eea;
+  border-color: #667eea;
+}
+.sr-audio__icon { font-size: 11px; line-height: 1; }
+.sr-audio__label { letter-spacing: 0.5px; }
+
+/* 讲述条：播放/暂停 + 进度 + 关闭（同一时刻全局只播一条） */
+.sr-audio__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 180px;
+}
+.sr-audio__track {
+  position: relative;
+  flex: 1;
+  height: 3px;
+  border-radius: 999px;
+  background: #e5dfd5;
+  overflow: hidden;
+}
+.sr-audio__fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: #667eea;
+  transition: width 0.2s linear;
+}
+/* P0 实时朗读（speechSynthesis）拿不到可靠进度 ⇒ 用流动条表达「正在讲」 */
+.sr-audio__track.is-indeterminate .sr-audio__fill {
+  width: 40%;
+  animation: srAudioFlow 1.4s ease-in-out infinite;
+}
+@keyframes srAudioFlow {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+.sr-audio__close {
+  border: none;
+  background: transparent;
+  color: #8d887d;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.sr-audio__close:hover { color: #4a55b0; }

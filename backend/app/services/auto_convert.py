@@ -31,8 +31,9 @@ logger = logging.getLogger(__name__)
 MIN_CONVERT_BYTES = 20 * 1024 * 1024
 CONVERT_EXTS = {'.ply', '.splat'}
 MIN_UNPACK_BYTES = 10 * 1024 * 1024          # .sog 解包阈值（解包成本极低，阈值放宽）
-MIN_LOD_BYTES = 50 * 1024 * 1024             # ★ LOD 阈值（2026-10-10）：≥50MB 才自动建分级 LOD，
-                                             #   小模型 LOD 层数少收益低、转换分钟级不划算，避免浪费资源
+MIN_LOD_BYTES = 30 * 1024 * 1024             # ★ LOD 阈值（2026-10-10 设 50MB；2026-10-17 下调 30MB）：
+                                             #   ≥30MB 即自动建分级 LOD，避免落单级 meta.json（首帧需整包解码）。
+                                             #   小模型(<30MB) LOD 层数少收益低、转换分钟级不划算，仍走单级流式。
 
 
 def should_auto_convert(abs_path: str) -> bool:
@@ -54,7 +55,7 @@ def should_unpack_sog(abs_path: str) -> bool:
         return False
 
 
-# ★ LOD 自动闭环（2026-10-10，2026-10-11 扩展）：≥50MB 的高斯源后台直出官方分级 LOD。
+# ★ LOD 自动闭环（2026-10-10，2026-10-11 扩展，2026-10-17 阈值 50→30MB）：≥30MB 的高斯源后台直出官方分级 LOD。
 #   2026-10-11：纳入 .sog/.ksplat/.lcc —— 实测 splat-transform 3.10.0 源码(sog 归类为 'sog')
 #   不支持 sog 直转 lod-meta，但两步归一化(sog→临时PLY→tag-lod)已验证可行且不额外叠损
 #   (SOG→PLY 是 webp 逆量化无损)，故 SOG 存量也走 LOD 闭环。
@@ -72,28 +73,68 @@ def should_build_lod(abs_path: str) -> bool:
         return False
 
 
-def schedule_auto_convert(model_id: str, abs_path: str, auto_lod: bool = True) -> None:
+def schedule_auto_convert(
+    model_id: str, abs_path: str, auto_lod: bool = True, expect_url: Optional[str] = None
+) -> None:
     """入库后调度后台处理（fire-and-forget；绝不抛出、绝不阻塞响应）
 
-    auto_lod=True（单传）：≥50MB 的 SOG/PLY/SPZ 等直接建造分级 LOD（两步归一化）；
-    auto_lod=False（批量）：跳过重型 LOD 建造——SOG 仅做廉价的 zipfile 解包流式，
-    留待「批量转 LOD」按钮统一触发，避免占用转换通道拖慢批量入库。
+    auto_lod=True（单传）：≥30MB 的 SOG/PLY/SPZ 等直接建造分级 LOD（两步归一化）；
+    <30MB 则维持单级流式（SOG 廉价解包 / PLY·SPLAT 转 SOG）。
+    auto_lod=False（批量上传，前端 ModelList.handleUploadSubmit 多文件时传 false）：
+    ★★ 2026-10-18 修复回归——本参数曾被整个函数体忽略（下方旧注释误写「已不再使用」，
+      恰好掩盖了回归），导致批量上传每个 ≥30MB 模型仍各自触发 LOD 建造、每个 ≥20MB
+      仍各自并发 SOG 转换 ⇒ 内存被打满 ⇒ admin/models 列表接口 500/页面加载失败
+      （用户实锤「提交的模型都进行了转换导致失败」）。现恢复前端契约：
+      批量不做分钟级 LOD 重通道，仅走廉价单级流式（SOG 解包 / SOG 转换——后者经
+      _CONVERT_GATE 串行）；LOD 由「批量转 LOD」按钮统一触发
+      （batch_build_lod → _batch_lod_runner for 循环天然一个一个来）。
+
+    expect_url：调度时该行 model_url 快照。任务落库前校验行上 model_url 仍是它——
+    不等说明期间发生了再次替换/回滚，本次结果作废（★ 防并发替换竞态：连续替换
+    A→B 时，A 的慢任务若不校验，完成后会把 DB 写回 A 的产物 URL，覆盖 B）。
     """
     try:
         ext = os.path.splitext(abs_path)[1].lower()
         if ext == '.sog' and should_unpack_sog(abs_path):
-            # SOG：单传优先建造分级 LOD；批量则只做廉价解包（快速流式，不占重通道）
-            if auto_lod and should_build_lod(abs_path):
-                asyncio.create_task(_lod_task(model_id, abs_path))
+            # SOG：单传 ≥30MB 建造分级 LOD；批量(auto_lod=False) 降级廉价解包（单级流式，不占重通道）
+            if should_build_lod(abs_path) and auto_lod:
+                _spawn(_lod_task(model_id, abs_path, expect_url))
             else:
-                asyncio.create_task(_unpack_task(model_id, abs_path))
-        elif should_build_lod(abs_path) and auto_lod:
-            # ★ ≥50MB 高斯源直出官方分级 LOD（单传自动闭环）
-            asyncio.create_task(_lod_task(model_id, abs_path))
+                _spawn(_unpack_task(model_id, abs_path, expect_url))
+        elif should_build_lod(abs_path):  # ≥30MB 高斯源
+            if auto_lod:
+                # ★ 单传自动闭环：≥30MB 高斯源直出官方分级 LOD
+                _spawn(_lod_task(model_id, abs_path, expect_url))
+            elif should_auto_convert(abs_path):
+                # ★ 批量：跳过分钟级 LOD 重通道，仍走 SOG 廉价转换（经 _CONVERT_GATE 串行）
+                _spawn(_convert_task(model_id, abs_path, expect_url))
+            # else（如 .spz 无廉价转换通道）：批量不自动处理，等「批量转 LOD」按钮统一触发
         elif should_auto_convert(abs_path):
-            asyncio.create_task(_convert_task(model_id, abs_path))
+            _spawn(_convert_task(model_id, abs_path, expect_url))
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[auto-convert] 调度失败（忽略）: {e}")
+
+
+# ★ 持有后台任务强引用：asyncio.create_task 的结果若无人引用，任务可能在执行中途
+#   被 GC 消失（官方文档明确警告；LOD 建造分钟级，风险真实）。
+_BG_TASKS: set = set()
+
+# ★★ 2026-10-18 批量串行闸门（#198，用户实锤「批量上传满足 LOD 转换应该一个个串联转换，
+#   避免同时转换占用内存影响转换资源速度」）：_convert_task 走 splat-convert-service
+#   子进程做 PLY/SPLAT→SOG，内存/带宽双重；批量上传 N 个 ≥20MB 文件会在调度层同时
+#   派发 N 个转换协程 ⇒ 内存陡增、互相拖慢。本进程内互斥闸门让它们一个一个来，
+#   锁内双检 dst 是否已存在（排队等待期间前一个任务可能已把同一产物转换完成）。
+#   注：LOD 建造已有机器级文件锁（model_convert._global_build_lock，跨 worker 有效），
+#   不复用它的原因：该锁会写任务状态（status.json + ConvertTask DB 行），而自动转换
+#   没有对应任务目录/记录，复用会向任务列表注入假记录；单 uvicorn 部署下进程锁等价串行。
+_CONVERT_GATE = asyncio.Lock()
+
+
+def _spawn(coro) -> None:
+    """create_task + 模块级强引用 + 完成后自动移除"""
+    t = asyncio.create_task(coro)
+    _BG_TASKS.add(t)
+    t.add_done_callback(_BG_TASKS.discard)
 
 
 def model_url_to_abs(model_url: str) -> Optional[str]:
@@ -127,7 +168,7 @@ async def _update_model_row(model_id: str, apply) -> bool:
         return True
 
 
-async def _convert_task(model_id: str, abs_path: str) -> None:
+async def _convert_task(model_id: str, abs_path: str, expect_url: Optional[str] = None) -> None:
     """后台任务：健康检查 → PLY 转 SOG → 更新 model_url/format/metadata"""
     src_name = os.path.basename(abs_path)
     try:
@@ -139,9 +180,13 @@ async def _convert_task(model_id: str, abs_path: str) -> None:
         if os.path.exists(dst):
             logger.info(f"[auto-convert] SOG 已存在，跳过转换: {dst}")
         else:
-            logger.info(f"[auto-convert] 开始 PLY→SOG: {src_name} ({os.path.getsize(abs_path)} bytes)")
-            result = await splat_client.convert_ply_to_sog(abs_path, dst)
-            logger.info(f"[auto-convert] 转换完成: {result}")
+            # ★ #198 串行闸门：批量上传的多个转换一个一个来（见 _CONVERT_GATE 注释）
+            async with _CONVERT_GATE:
+                # 双检：排队等待期间同一产物可能已被前一个任务转换完成
+                if not os.path.exists(dst):
+                    logger.info(f"[auto-convert] 开始 PLY→SOG: {src_name} ({os.path.getsize(abs_path)} bytes)")
+                    result = await splat_client.convert_ply_to_sog(abs_path, dst)
+                    logger.info(f"[auto-convert] 转换完成: {result}")
 
         if not os.path.exists(dst):
             logger.warning(f"[auto-convert] 转换产物缺失: {dst}")
@@ -152,6 +197,9 @@ async def _convert_task(model_id: str, abs_path: str) -> None:
             return
 
         def apply(row):
+            if expect_url and row.model_url != expect_url:
+                logger.info(f"[auto-convert] 行已被后续替换改写（model_url 不匹配），放弃本次写入: {row.name}")
+                return
             if row.format == 'sog':
                 logger.info(f"[auto-convert] 已是 sog，跳过: {row.name}")
                 return
@@ -182,7 +230,7 @@ async def _convert_task(model_id: str, abs_path: str) -> None:
         logger.warning(f"[auto-convert] 转换失败（保持原始格式，渐进骨架已兜底体验）: {src_name} — {e}")
 
 
-async def _unpack_task(model_id: str, abs_path: str) -> None:
+async def _unpack_task(model_id: str, abs_path: str, expect_url: Optional[str] = None) -> None:
     """后台任务：SOG ZIP → 解包成 meta.json+webp 流式目录 → format=streaming（Spark 原生渐进）"""
     src_name = os.path.basename(abs_path)
     try:
@@ -205,6 +253,9 @@ async def _unpack_task(model_id: str, abs_path: str) -> None:
         new_model_url = f"/static-models/{urllib.parse.quote('converted/' + stem + '/meta.json')}"
 
         def apply(row):
+            if expect_url and row.model_url != expect_url:
+                logger.info(f"[auto-unpack] 行已被后续替换改写（model_url 不匹配），放弃本次写入: {row.name}")
+                return
             if row.format == 'streaming' and row.stream_url == stream_url:
                 logger.info(f"[auto-unpack] 已是流式，跳过: {row.name}")
                 return
@@ -239,11 +290,11 @@ def _dir_size(path: str) -> int:
     return total
 
 
-async def _lod_task(model_id: str, abs_path: str) -> None:
+async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = None) -> None:
     """后台任务：官方分级 LOD（lod-meta.json + 分块）→ 原地升级记录为 lod-sog 流式
 
     ★ 2026-10-10 新增（上传自动 LOD 闭环）：
-    - 只对 ≥50MB 的 .ply/.splat/.spz 触发（should_build_lod）；
+    - 只对 ≥30MB 的 .ply/.splat/.spz/.sog/.ksplat/.lcc 触发（should_build_lod，MIN_LOD_BYTES=30MB）；
     - 复用 model_convert._build_lod_official（100% 官方 splat-transform，国庆xxx 实证跑通）；
     - 成功后原地升级本记录（不新建条目）：stream_url→lod-meta.json、format=streaming、
       metadata_json.stream_format='lod-sog'；fallback 仅在 URL 变化时记录（幂等防污染）；
@@ -251,9 +302,28 @@ async def _lod_task(model_id: str, abs_path: str) -> None:
     """
     src_name = os.path.basename(abs_path)
     task_id = f"auto-lod-{model_id[:8]}"
+    # ★ 2026-10-18：提到 try 外——延迟 import 若失败，except 分支引用 _src_ext 会抛
+    #   NameError 被内层吞掉，连失败记录都写不进去（审查 P2-5）
+    _src_ext = os.path.splitext(src_name)[1].lstrip('.') or 'unknown'
     try:
         # ★ 延迟 import：models.py → 本模块，顶层 import model_convert 会形成循环依赖
-        from app.api.v1.model_convert import _build_lod_official, _load_lod_convert_config
+        from app.api.v1.model_convert import (
+            _build_lod_official,
+            _load_lod_convert_config,
+            _upsert_db_record,
+        )
+        # ★ 2026-10-18：auto-lod 全流程落 ConvertTask（带 model_id）——此前只写 status.json
+        #   磁盘文件，模型列表/转换记录/批次状态三处 UI 均不可见（用户看不到上传后 LOD 进度）。
+        # ★ 2026-10-18 P0 串行化：初始落「queued 排队」语义——全机同一时间只执行一个 LOD
+        #   建造（_build_lod_official 内 _global_build_lock 机器级锁排队），获锁后才翻转
+        #   running。此前写 running 5 ⇒ 排队中的任务在模型列表也显示「转换中」，
+        #   用户误以为多模型同时转换（2026-10-18 截图实证）。
+        await _upsert_db_record(
+            task_id, "queued", 0,
+            "分级 LOD 已提交（全机同一时间只执行一个建造，前一个完成后自动开始）...",
+            file_name=src_name, source_format=_src_ext,
+            target_format="lod-sog", model_id=model_id,
+        )
 
         cfg = await _load_lod_convert_config()
         stem = os.path.splitext(src_name)[0]
@@ -266,12 +336,21 @@ async def _lod_task(model_id: str, abs_path: str) -> None:
 
         if not os.path.exists(meta_path):
             logger.warning(f"[auto-lod] 产物缺失（lod-meta.json 未生成）: {out_dir}")
+            await _upsert_db_record(
+                task_id, "failed", 0,
+                "LOD 建造产物缺失（lod-meta.json 未生成）",
+                file_name=src_name, source_format=_src_ext,
+                target_format="lod-sog", model_id=model_id,
+            )
             return
 
         lod_meta_url = f"/static-models/{urllib.parse.quote('converted/' + stem + '/lod-meta.json')}"
         lod_size = _dir_size(out_dir)
 
         def apply(row):
+            if expect_url and row.model_url != expect_url:
+                logger.info(f"[auto-lod] 行已被后续替换改写（model_url 不匹配），放弃本次写入: {row.name}")
+                return
             if row.format == 'streaming' and row.stream_url == lod_meta_url:
                 logger.info(f"[auto-lod] 已是 lod 流式，跳过: {row.name}")
                 return
@@ -297,11 +376,59 @@ async def _lod_task(model_id: str, abs_path: str) -> None:
                 'stream_format': 'lod-sog',
             })
             row.metadata_json = meta
+            # ★ 2026-10-29 闭环修复：model_url 从上传目录改写到 converted/<stem>/ 时，
+            #   把已生成的碰撞体（scene.voxel.json/.bin）一起搬过去——否则前端 ?collision=
+            #   仍指向旧目录、列表探测也找不到 ⇒ 已能行走的模型升级 LOD 后行走按钮凭空消失。
+            #   同卷 rename（O(1)），失败仅告警，绝不影响 LOD 主流程。
+            try:
+                from app.services.collision_convert import migrate_collision
+                migrate_collision(old_url, lod_meta_url, row.id)
+            except Exception as _ce:  # noqa: BLE001
+                logger.warning(f"[auto-lod] 碰撞体迁移跳过（忽略）: {_ce}")
             logger.info(
                 f"[auto-lod] ✅ {row.name}: {src_name}({os.path.getsize(abs_path)//1048576}MB) "
                 f"→ 官方分级 LOD（{lod_size//1048576}MB），原地升级完成，原始文件保留"
             )
 
         await _update_model_row(model_id, apply)
+        # ★ 2026-10-30 接力：共用目录的模型先前被判"无法写碰撞体" ⇒ 已排队转流式（metadata.collision.pending）。
+        #   现在有独立目录了，自动接着生成碰撞体，用户只点过一次「生成碰撞体」。
+        try:
+            _st = {"pending": False}
+
+            def _take_pending(row) -> None:
+                meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+                col = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+                _st["pending"] = bool(col.get("pending"))
+                if _st["pending"]:
+                    col["pending"] = False
+                    meta["collision"] = col
+                    row.metadata_json = meta
+
+            await _update_model_row(model_id, _take_pending)
+            if _st["pending"]:
+                from app.services.collision_convert import submit_collision_batch
+                _spawn(submit_collision_batch([model_id], force=False))
+                logger.info(f"[collision] 流式/LOD 完成 ⇒ 自动接力生成碰撞体: {model_id}")
+        except Exception as _ce:  # noqa: BLE001 —— 绝不影响 LOD 主流程
+            logger.warning(f"[collision] 碰撞体接力提交跳过（忽略）: {_ce}")
+        # ★ 完成态落 DB（带 model_id）：模型列表「转换中」标签随即消失、刷新出 LOD 徽标
+        await _upsert_db_record(
+            task_id, "completed", 100,
+            f"分级 LOD 建造完成（{lod_size // 1048576}MB），已原地升级为 lod-sog 流式",
+            file_name=src_name, source_format=_src_ext,
+            target_format="lod-sog", model_id=model_id,
+            output_path=str(meta_path),
+        )
     except Exception as e:  # noqa: BLE001 —— 静默降级：失败绝不影响入库
         logger.warning(f"[auto-lod] LOD 建造失败（保持原始格式）: {src_name} — {e}")
+        # ★ 失败也落 DB（带 model_id）：列表显示「转换失败」可重试，不再静默消失
+        try:
+            await _upsert_db_record(
+                task_id, "failed", 0,
+                f"LOD 建造失败（保持原始格式可继续用）: {str(e)[:200]}",
+                file_name=src_name, source_format=_src_ext,
+                target_format="lod-sog", model_id=model_id,
+            )
+        except Exception:
+            pass

@@ -65,6 +65,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // ★ 2026-10-27（用户定稿）：5173 是固定端口，禁漂移。冲突时由 predev 钩子
+    //   （scripts/clear-port-5173.mjs，见 package.json "predev"）自动清障——
+    //   杀掉占用 5173 的第三方进程（如 WPS 云服务 wpscloudsvr.exe）后再启动。
+    //   strictPort:true = 占用未清干净时宁可报错也不顺延端口（保证地址恒定）。
+    //   手机端预览固定 8099（start-preview.bat + adb reverse），Capacitor 壳走设备自身
+    //   localhost，与 PC 的 5173/8000 互不相干，无任何冲突。
     strictPort: true,
     // ★ host: true 允许同一局域网手机访问开发服务器（如 http://192.168.1.4:5173）
     host: true,
