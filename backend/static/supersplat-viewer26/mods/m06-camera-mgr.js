@@ -299,7 +299,9 @@ class CameraManager {
         events.on('navigateTo', (position, normal, speedMul = 1) => {
             const source = sourcesByMode[state.cameraMode];
             if (source) {
-                source.navigateTo(position, speedMul);
+                // ★ 把点选法线一并交给目标源：walk 源据此判墙面并按 0.3m 停距到达
+                //   （此前 normal 只用于 navTarget:set 画光标，walk 停距无从判断）。
+                source.navigateTo(position, speedMul, normal);
                 events.fire('navTarget:set', position, normal);
             }
         });

@@ -845,11 +845,16 @@ WALK_LIMITS = {
 }
 
 
-def check_walk_quality(model_dir: Path) -> dict:
+def check_walk_quality(model_dir: Path, max_voxels: Optional[int] = None) -> dict:
     """体检碰撞体产物是否满足「行走可控」标准：返回 {ok, issues[], metrics{}}。
 
     只读产物文件（voxel.json 的 gridBounds/voxelResolution/nodeCount + bin 大小），
     无副作用、秒级，失败不影响生成结果。
+
+    ★ 2026-10-31：体素上限按**这台模型本次实际用的预算**判（`max_voxels`，产物侧持久化）。
+      固定 24M 是"客厅级"标定值，自动放宽已把大场景预算放大到面积相关值，
+      两边不同源就会出现"按预算正常产出、自检却报不达标"的自相矛盾提示。
+      缺省（老产物/没记预算）仍用 24M。
     """
     out: dict = {"ok": True, "issues": [], "metrics": {}}
     js, bn = _voxel_paths(model_dir)
@@ -871,9 +876,15 @@ def check_walk_quality(model_dir: Path) -> dict:
         out["metrics"] = {"voxel_size": res, "grid": dims, "voxels": total,
                           "nodes": nodes, "bin_mb": bin_mb,
                           "node_density": round(nodes / total, 6) if total else None}
-        if total > WALK_LIMITS["max_voxels"]:
+        # 上限与「自动放宽」同口径：24M 是客厅级标定值，按水平占地放大（封顶 4 倍），
+        # 再留 1.4 容差（CLI 网格比 filter-box 略大）。否则大场景会"按预算正常产出、
+        # 自检却回头报不达标"，用户被引导去调一个本来就已经自动调过的参数。
+        _foot = (dims[0] * res) * (dims[2] * res) if len(dims) == 3 and res > 0 else 0.0
+        _scaled = WALK_LIMITS["max_voxels"] * max(1.0, min(4.0, _foot / 4000.0)) * 1.4
+        _vlimit = int(max_voxels) if max_voxels else max(WALK_LIMITS["max_voxels"], int(_scaled))
+        if total > _vlimit:
             out["issues"].append(
-                f"网格 {total / 1e6:.1f}M 体素 > 上限 {WALK_LIMITS['max_voxels'] / 1e6:.0f}M")
+                f"网格 {total / 1e6:.1f}M 体素 > 上限 {_vlimit / 1e6:.0f}M")
         if nodes > WALK_LIMITS["max_nodes"]:
             out["issues"].append(f"octree 节点 {nodes / 1e4:.1f}万 > 上限 {WALK_LIMITS['max_nodes'] / 1e4:.0f}万")
         if bin_mb > WALK_LIMITS["max_bin_mb"]:
@@ -942,8 +953,11 @@ def detect_scene_type(probe: dict, size: Optional[list]) -> str:
         horiz = max(x, z)
         if horiz < 8.0 and y < max(3.0, horiz * 0.8):
             return "object"     # 小摆件/单体：不补全也够
-        if y <= max(6.0, horiz * 0.6):
-            return "indoor"     # 高度相对水平不高 ⇒ 更像室内
+        if y <= max(6.0, horiz * 0.6) and horiz <= 60.0:
+            return "indoor"     # 水平不大 + 层高低 ⇒ 才是"室内房间"
+        # ★ 2026-10-31：光看"高度/水平比"会把 160m 长的**开放街道**判成室内（街面当然比街长短得多），
+        #   于是阶梯首选 ext-fill ⇒ 把天空/街道开放空间灌成实心，中心柱全实心、找不到立足点。
+        #   室内必须有"围合的小空间"这一条硬条件：水平占地 > 60m 一律按户外/地形处理。
         return "outdoor"        # 高差大 / 有天空噪点 ⇒ 户外或地形
     except Exception:  # noqa: BLE001
         return "outdoor"
@@ -1366,6 +1380,93 @@ def _aabb_to_world(lo: Optional[list], hi: Optional[list], tf: dict) -> tuple:
     return nlo, nhi
 
 
+def upright_euler_for(file_best: Optional[int], cur_euler: list) -> Optional[list]:
+    """源系竖直轴 → 引擎欧拉角（度）的建议值：只做"把源的上方向搬到 +Y"这件事。
+
+    Why 需要它：引擎世界 = E(euler)·文件坐标。轴向对齐的源（Z-up 相机/建模软件、
+    X-up 的少数管线）只要绕水平轴转 90° 就正立；用户手填的角度（如 -60°）会把场景
+    斜 30°——碰撞体守卫届时判"没正立"直接失败（刘祠堂背真机）。
+    保留用户在原竖直轴上的偏航（Z-up 源的 ez / X-up 源的 ex），其余归零。
+    返回 None ⇒ 该源不是轴向对齐的（需要人工判断），保持原行为。
+    """
+    try:
+        ez = round(float(cur_euler[2]), 4) if cur_euler and len(cur_euler) > 2 else 0.0
+        ex = round(float(cur_euler[0]), 4) if cur_euler else 0.0
+    except (TypeError, ValueError):
+        ez, ex = 0.0, 0.0
+    if file_best == 2:      # 源 Z-up ⇒ Rx(-90)：+Z → +Y（正立，不是倒立）
+        return [-90.0, 0.0, ez]
+    if file_best == 0:      # 源 X-up ⇒ Rz(+90)：+X → +Y
+        return [ex, 0.0, 90.0]
+    return None
+
+
+async def _write_render_rotation(model_id: str, euler_deg: list) -> bool:
+    """把正立纠正写回 metadata_json.renderConfig.modelTransform.rotation（弧度）。
+
+    ★ 必须回写：碰撞体烘焙用的是同一份 modelTransform，只改烘焙不改显示会得到
+      「碰撞是正的、渲染是斜的」——那比直接失败更难查。position/scale 原样保留。
+    """
+    import math as _m
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            if row is None:
+                return False
+            meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+            rc = dict(meta.get("renderConfig")) if isinstance(meta.get("renderConfig"), dict) else {}
+            mt = dict(rc.get("modelTransform")) if isinstance(rc.get("modelTransform"), dict) else {}
+            mt["rotation"] = [round(_m.radians(float(v)), 6) for v in euler_deg[:3]]
+            mt.setdefault("position", [0, 0, 0])
+            mt.setdefault("scale", 1)
+            rc["modelTransform"] = mt
+            meta["renderConfig"] = rc
+            row.metadata_json = meta
+            await db.commit()
+        logger.warning(f"[collision] 自动正立：模型 {model_id} 朝向已写回 {euler_deg}°（rad 见 metadata）")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[collision] 自动正立写回失败（保持原朝向）: {e}")
+        return False
+
+
+def _world_layout(b_raw_lo: Optional[list], b_raw_hi: Optional[list],
+                  probe_seed, opts: dict, tf: dict) -> dict:
+    """按 tf 把「文件系包围盒 + 探针 seed」搬到世界系并生成 --filter-box。
+
+    ★ 每次 tf 变化都必须重算：CLI 的 --filter-box / --seed-pos 在网格系（=世界系）里解释，
+      tf 一换（自动正立纠正）旧盒/旧 seed 就整体错位 ⇒ seed_outside、裁错边。
+    """
+    b_lo, b_hi = _aabb_to_world(b_raw_lo, b_raw_hi, tf)
+    seed = None
+    if isinstance(probe_seed, (list, tuple)) and len(probe_seed) == 3:
+        try:
+            seed = list(_to_world([(float(probe_seed[0]), float(probe_seed[1]),
+                                    float(probe_seed[2]))], tf)[0])
+        except (TypeError, ValueError):
+            seed = None
+    if not seed and b_lo is not None:
+        seed = [round((float(b_lo[0]) + float(b_hi[0])) / 2, 3),
+                round(float(b_lo[1]) + SEED_GROUND_OFFSET, 3),
+                round((float(b_lo[2]) + float(b_hi[2])) / 2, 3)]
+    seed = seed or [0, SEED_GROUND_OFFSET, 0]
+    fbox: list = []
+    if opts.get("filter_box", True) and b_lo is not None and b_hi is not None:
+        try:
+            _mg = float(opts.get("filter_box_margin") or 1.0)
+            _ext = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
+            _pad = [max(_mg, 0.15 * e) for e in _ext]
+            _box = [round(float(b_lo[i]) - _pad[i], 3) for i in range(3)] +                    [round(float(b_hi[i]) + _pad[i], 3) for i in range(3)]
+            fbox = ["--filter-box", ",".join(str(v) for v in _box)]
+        except Exception:  # noqa: BLE001
+            fbox = []
+    return {"b_lo": b_lo, "b_hi": b_hi, "seed": seed,
+            "seed_str": ",".join(str(v) for v in seed), "filter_box": fbox}
+
+
 def detect_up_axis(pts: Optional[list], cell: float = 1.0, max_pts: int = 60_000) -> Optional[dict]:
     """按"地面最平的那根轴就是竖直轴"判场景朝向（纯 python，20 万点约 0.2s）。
 
@@ -1552,7 +1653,17 @@ def apply_auto_voxel(opts: dict, size: Optional[list],
         dims = [max(1.0, float(s)) / vs for s in size[:3]]
         total = dims[0] * dims[1] * dims[2]
         auto_on = bool(o.get("auto_voxel", True))
+        o["_voxel_budget_src_total"] = int(total)
         budget = float(o.get("max_voxels") or 24_000_000) if auto_on else float(hard_cap)
+        o["_voxel_budget"] = int(budget)      # 放宽前的预算（下面可能按面积放大后再覆盖）
+        # ★ 2026-10-31 预算随占地面积自动放大（封顶 9600 万）：24M 是按「客厅级」场景定的，
+        #   直接套到 4 万 m² 的街区会放宽到 0.25m+、胶囊被抬到 0.7m+，走起来像巨人。
+        #   按「面积每 4000 m² 给 2400 万」线性放大，小场景口径完全不变（丽水 4014 m² → 24.1M）。
+        if auto_on:
+            _area = max(1.0, float(size[0]) * float(size[2]))
+            if _area > 4000.0:
+                budget = min(96_000_000.0, budget * _area / 4000.0)
+        o["_voxel_budget"] = int(budget)
         if total <= budget:
             return o, None
         import math
@@ -1816,42 +1927,23 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     #   （刘祠堂背 20/20 次 seed_outside 有一半是这么来的）。
     #   所以「包围盒 / 探针 seed / 采样点」一律先搬到世界系再参与计算。
     tf = await _display_transform(model_id)
-    b_lo, b_hi = _aabb_to_world(b_lo, b_hi, tf)
-    _ps = probe.get("seed")
-    seed = None
-    if isinstance(_ps, (list, tuple)) and len(_ps) == 3:
-        try:
-            seed = list(_to_world([(float(_ps[0]), float(_ps[1]), float(_ps[2]))], tf)[0])
-        except (TypeError, ValueError):
-            seed = None
-    if not seed:
-        if b_lo is not None:
-            seed = [
-                round((float(b_lo[0]) + float(b_hi[0])) / 2, 3),
-                round(float(b_lo[1]) + SEED_GROUND_OFFSET, 3),
-                round((float(b_lo[2]) + float(b_hi[2])) / 2, 3),
-            ]
-    seed = seed or [0, SEED_GROUND_OFFSET, 0]
-    seed_str = ",".join(str(v) for v in seed)
+    # ★ 文件系原值必须留着：自动正立纠正会换 tf，届时包围盒/seed/裁剪盒要按新 tf 重算。
+    _b_raw_lo, _b_raw_hi = b_lo, b_hi
+    _probe_seed = probe.get("seed")
+    _lay = _world_layout(_b_raw_lo, _b_raw_hi, _probe_seed, o, tf)
+    b_lo, b_hi = _lay["b_lo"], _lay["b_hi"]
+    seed = _lay["seed"]
+    seed_str = _lay["seed_str"]
 
     # ★★ 2026-10-30 P0（行走不可用的真凶）：实测丽水莲都/丽水世界摄影的**源里有大量离群点**
     #   （天空噪点），CLI 体素化把它们全算进去 ⇒ 产物 213×300×108m、91 亿格、17.7MB、240 万节点，
     #   引擎在稀疏巨型网格里找不到立足点 ⇒「进得去走不了」。
     #   实测对策：`--filter-box <min,max>`（按模型自身包围盒 + 边距裁剪）后
     #   → 0.66s、223KB、2.8 万节点、12M 格（正好落在"欧式客厅级可用"区间）。
-    filter_box_arg: list = []
-    if o.get("filter_box", True) and b_lo is not None and b_hi is not None:
-        try:
-            _mg = float(o.get("filter_box_margin") or 1.0)
-            _ext = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
-            _pad = [max(_mg, 0.15 * e) for e in _ext]
-            _box = [round(float(b_lo[i]) - _pad[i], 3) for i in range(3)] + \
-                   [round(float(b_hi[i]) + _pad[i], 3) for i in range(3)]
-            filter_box_arg = ["--filter-box", ",".join(str(v) for v in _box)]
-            logger.info(f"[collision] {task_id} 离群点裁剪 --filter-box {filter_box_arg[1]}"
-                        f"（模型 bbox {[round(e, 2) for e in _ext]}m + 边距 {[round(p, 2) for p in _pad]}m）")
-        except Exception:  # noqa: BLE001
-            filter_box_arg = []
+    filter_box_arg: list = _lay["filter_box"]
+    if filter_box_arg:
+        logger.info(f"[collision] {task_id} 离群点裁剪 --filter-box {filter_box_arg[1]}"
+                    f"（世界系 bbox {[round(abs(float(b_hi[i]) - float(b_lo[i])), 2) for i in range(3)]}m）")
     elif o.get("filter_box", True):
         logger.warning(f"[collision] {task_id} 读不到模型包围盒 ⇒ 无法裁剪离群点，"
                        f"产物体素范围可能被撑大（行走可能不可控）")
@@ -1864,7 +1956,14 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         _auto_size = [round(abs(float(b_hi[i]) - float(b_lo[i])), 2) for i in range(3)]
     else:
         _auto_size = probe.get("size") or probe.get("bounds")
-    o, auto_voxel_note = apply_auto_voxel(o, _auto_size)
+    _o_base = dict(o)                      # 自动正立后按新包围盒重跑 apply_auto_voxel 的基线
+    # ★ 体素预算按「可行走层」算，不按整包高度：远景/树冠/塔尖常把 bbox 撑到几十米，
+    #   算进去会让大场景被迫放宽到 0.3~0.5m，胶囊随之被抬粗 ⇒ 窄走廊走不通
+    #   （2026-10-31 刘祠堂背：138×43×287m 整包 vs 街道层 ~2~7m）。
+    _budget_size = list(_auto_size) if _auto_size else None
+    if _budget_size and len(_budget_size) >= 3:
+        _budget_size[1] = min(float(_budget_size[1]), 10.0)
+    o, auto_voxel_note = apply_auto_voxel(o, _budget_size)
     # ★ 体素被预算放宽到"胶囊表达不出来"的程度必须说清楚，否则会产出"生成了但走不动"：
     #   官方配对是 0.05m 体素 ↔ 0.2m 胶囊半径（4 体素/半径），体素边长 vs 一旦超过
     #   0.2/3≈0.067m，半径就得按 ≥3 体素往上抬，走廊窄于 2r 会走不通（依据见 derive_ladder）。
@@ -1887,8 +1986,10 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
 
     last_err = ""
     up_axis_abort = ""      # ★ 竖直轴不平整时的可执行提示；非空 ⇒ 不再换参数重试
+    _upright_note = ""      # 自动正立执行的说明（写回朝向时填），带进完成消息
     ok = False
     via = ""
+    used_plan: dict = {}     # ★ 最终生效的那一档参数（写进 metadata，界面据此显示"实际生效"）
     cancelled_by_user = False
     saved: list = []
     carve = "{},{}".format(*capsule_floor(o))
@@ -1989,28 +2090,67 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                     # ★★ 官方流程的 seed 候选：必须"人站得住"。真机教训（丽水莲都）：
                     #    点云里 96.5% 的点在模型 bbox 之外（远尾噪声）⇒ 必须**先用 bbox 过滤**再算密度，
                     #    否则会选到 y=-159 的噪声柱，CLI 报 "seed outside grid"、carve 挖不出东西。
-                    _pts = await asyncio.to_thread(_read_ply_points, round_src) \
+                    _pts_raw = await asyncio.to_thread(_read_ply_points, round_src) \
                         if round_src.suffix.lower() == '.ply' else None
                     # ★ 采样点搬到世界系：CLI 的 filter-box/seed 在网格系（=世界系）里解释，
                     #   而 -r/-s/-t 是把源旋进网格系的，所以点、盒、seed 必须在同一个帧里算。
-                    _pts = _to_world(_pts, tf)
+                    _pts = _to_world(_pts_raw, tf)
+                    _up_file = detect_up_axis(_pts_raw)   # 源系竖直轴：自动正立的依据
                     # ★★ 2026-10-31 快速失败：世界系里竖直轴不是 Y ⇒ 场景还是躺着的，
                     #   再怎么换 seed / 换 fill 都挖不出可走空间（实测刘祠堂背烧了 20 次×11 分钟）。
                     #   直接停下并把"改哪个角度"说清楚，比盲目重试有用得多。
                     _up = detect_up_axis(_pts)
                     if _up is not None and not _up["tilt_ok"]:
                         _ax_name = "X（左右）" if _up["best"] == 0 else "Z（前后）"
-                        last_err = (f"场景在世界系里没正立：按地面平整度判出的竖直轴是 {_ax_name}"
-                                    f"（列底 IQR：X {_up['iqr'][0]} / Y {_up['iqr'][1]} / "
-                                    f"Z {_up['iqr'][2]} m，越小越平=越像地面）。"
-                                    f"当前「模型朝向」= {tf['euler']}°（来源：{tf['source']}）。"
-                                    f"请在后台把该模型的「模型朝向」调到地面水平（Z-up 源常见 X=-90°），"
-                                    f"保存后再重新生成碰撞体")
-                        _diag(task_id, f"⛔ 快速失败：竖直轴={_ax_name} "
-                                       f"IQR={_up['iqr']} euler={tf['euler']} ({tf['source']})",
-                              level="error")
-                        up_axis_abort = last_err
-                        break
+                        # ★★ 2026-10-31 自动正立（数据驱动）：源轴向与「模型朝向」不自洽时，
+                        #   不再直接失败——按源系竖直轴算出该转多少度（Z-up ⇒ X=-90°），
+                        #   写回 metadata 的 renderConfig 后再校验一次。
+                        #   必须回写：碰撞烘焙与渲染共用这份 transform，只烘不改显示会变成
+                        #   「碰撞是正的、画面是斜的」。刘祠堂背实测：源 Z-up（IQR Z=3.8），
+                        #   人工填的 -60° 让三个轴全不平（IQR 15.6/44.8/86.2）⇒ 必然失败。
+                        _sug = upright_euler_for(_up_file["best"] if _up_file else None, tf["euler"])
+                        _healed = False
+                        if _sug and model_id and any(
+                                abs(float(_sug[i]) - float(tf["euler"][i])) > 1.0 for i in range(3)):
+                            _diag(task_id, f"🔧 自动正立：源系竖直轴={'XYZ'[_up_file['best']]}，"
+                                           f"建议 euler {_sug}°（当前 {tf['euler']}°，来源 {tf['source']}）"
+                                           f"——写回模型朝向后再校验")
+                            if await _write_render_rotation(model_id, _sug):
+                                tf = await _display_transform(model_id)
+                                _lay = _world_layout(_b_raw_lo, _b_raw_hi, _probe_seed, _o_base, tf)
+                                b_lo, b_hi = _lay["b_lo"], _lay["b_hi"]
+                                seed = _lay["seed"]
+                                seed_str = _lay["seed_str"]
+                                filter_box_arg = _lay["filter_box"]
+                                _pts = _to_world(_pts_raw, tf)
+                                _up2 = detect_up_axis(_pts)
+                                if _up2 is not None and _up2["tilt_ok"]:
+                                    _up = _up2
+                                    _healed = True
+                                    # 尺度随朝向变了（斜放时 AABB 会虚胖）⇒ 体素预算/胶囊重算
+                                    if b_lo is not None and b_hi is not None:
+                                        _auto_size = [round(abs(float(b_hi[i]) - float(b_lo[i])), 2)
+                                                      for i in range(3)]
+                                    _budget2 = list(_auto_size)
+                                    _budget2[1] = min(float(_budget2[1]), 10.0)
+                                    o, auto_voxel_note = apply_auto_voxel(_o_base, _budget2)
+                                    carve = "{},{}".format(*capsule_floor(o))
+                                    _upright_note = (f"自动正立 {tf['euler']}°（源 "
+                                                     f"{'XYZ'[_up_file['best']]}-up）")
+                                    _diag(task_id, f"✅ 自动正立完成：euler={tf['euler']}°，"
+                                                   f"世界系 bbox {_auto_size}m，体素 {o['voxel_size']}m")
+                        if not _healed:
+                            _hint = (f"；按源系竖直轴推算应设为 {_sug}°" if _sug else "")
+                            last_err = (f"场景在世界系里没正立：按地面平整度判出的竖直轴是 {_ax_name}"
+                                        f"（列底 IQR：X {_up['iqr'][0]} / Y {_up['iqr'][1]} / "
+                                        f"Z {_up['iqr'][2]} m，越小越平=越像地面）。"
+                                        f"当前「模型朝向」= {tf['euler']}°（来源：{tf['source']}）{_hint}。"
+                                        f"请在后台把该模型的「模型朝向」调到地面水平后重新生成碰撞体")
+                            _diag(task_id, f"⛔ 快速失败：竖直轴={_ax_name} "
+                                           f"IQR={_up['iqr']} euler={tf['euler']} ({tf['source']})",
+                                  level="error")
+                            up_axis_abort = last_err
+                            break
                     # ★ 裁剪盒 / seed 用的包围盒：先取索引声明值，但必须用**实测点云覆盖率**验真。
                     #   覆盖率不达标 ⇒ 声明的范围不代表场景（SOG 的 means.mins/maxs 是量化范围），
                     #   改用点云 P1/P99，并按真实尺度重算体素预算（否则大场景会按小包围盒
@@ -2031,7 +2171,19 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                     _auto_size = _sz
                                     o, _note2 = apply_auto_voxel(o, _sz)
                                     if _note2:
+                                        # 说明要跟着走：界面/完成消息得能回答"为什么这台用 0.13 而不是 0.05"
+                                        auto_voxel_note = _note2
                                         _diag(task_id, f"按真实尺度重算体素预算: {_note2}")
+                                    # ★★ 场景类型必须跟着真实尺度重判：SOG 索引 bbox 只是量化范围
+                                    #   （实测这台 160m 街道的索引框只有 9m 见方、覆盖率 1.8%），
+                                    #   按它判会把街道判成"室内房间"⇒ 阶梯首选 ext-fill 把开放街道
+                                    #   灌成实心（2026-10-31 刘祠堂背：中心柱全实心、找不到立足点）。
+                                    if _forced_type not in ("indoor", "outdoor", "object"):
+                                        _st2 = detect_scene_type(probe, _auto_size)
+                                        if _st2 != scene_type:
+                                            _diag(task_id, f"场景类型按真实尺度重判: {scene_type} → {_st2}"
+                                                           f"（真实尺度 {_sz}m）")
+                                            scene_type = _st2
                         except Exception as _e:  # noqa: BLE001
                             logger.warning(f"[collision] {task_id} 包围盒验真失败（沿用索引 bbox）: {_e}")
                     _seeds = _seed_candidates(_r_lo, _r_hi, _pts)
@@ -2161,6 +2313,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                 #   否则先暂存，继续试下一个方案，最后用最好的那份。
                                 _dens_now = float((_wq.get("metrics") or {}).get("node_density") or 0)
                                 _via_now = f"{_label}" + ("" if round_label == "原始源" else "(预处理)")
+                                _best.setdefault("plan", {})
                                 if _dens_now > _best["dens"]:
                                     try:
                                         _stash = (norm_dir or (home / '.stash'))
@@ -2169,12 +2322,13 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                             if _f2.exists():
                                                 shutil.copy2(_f2, _stash / _f2.name)
                                         _best.update(dens=_dens_now, files=_stash, label=_via_now,
-                                                     seed=seed_str_use)
+                                                     seed=seed_str_use, plan=dict(_pl))
                                     except Exception:  # noqa: BLE001
                                         _best.update(dens=_dens_now, files=None, label=_via_now,
                                                      seed=seed_str_use)
                                 if _dens_now >= 0.002:      # ≥0.20% = 优秀，直接定稿
                                     via = _via_now
+                                    used_plan = dict(_pl)
                                     seed_str = seed_str_use
                                     ok = True
                                     logger.info(f"[collision] {task_id} ✅ 定稿（{via}，seed={seed_str_use}，"
@@ -2209,6 +2363,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                     _f2.parent.mkdir(parents=True, exist_ok=True)
                                     shutil.copy2(_src2, _f2)
                             via = _best["label"]
+                            used_plan = dict(_best.get("plan") or {})
                             seed_str = _best.get("seed") or seed_str
                             ok = True
                             logger.info(f"[collision] {task_id} ✅ 采用最优暂存产物（{via}，"
@@ -2354,7 +2509,21 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             "decimated_to": (dec_target if not direct else None),   # ★ 为提速降采样到的目标点数
             "path_mode": "direct" if direct else "preprocess",      # ★ 走的哪条通道
             "path_reason": plan.get("why", ""),                     # ★ 为什么选这条通道（可复盘）
-            "opts": o,                      # ★ 本次**实际生效**的参数（自由设置 + 安全夹紧后的值）
+            "opts": {k: v for k, v in o.items() if not k.startswith("_")},
+            # ★ 本次**实际生效**的参数：界面用它区分「我填的」和「系统按这台模型算的」，
+            #   并提供「按实际值锁定」一键把自动结果变成人工基线。
+            "used": {
+                "voxel_size": o.get("voxel_size"),
+                "carve": (used_plan.get("carve") if used_plan else None)
+                         or ",".join(str(v) for v in capsule_floor(o)),
+                "opacity": used_plan.get("opacity") if used_plan else None,
+                "fill": (used_plan.get("fill")[0] + " " + str(used_plan.get("fill")[1]))
+                        if used_plan and used_plan.get("fill") else "none",
+                "scene_type": scene_type,
+                "voxel_budget": o.get("_voxel_budget"),
+                "decimate": dec_target,
+                "why": auto_voxel_note or "",
+            },
             # ★ 本次把源烘进网格系（=引擎世界系）用的变换；改了「模型朝向」后这个值会变，
             #   界面据此判断产物是否还和当前朝向一致
             "bake": {"euler": tf["euler"], "scale": tf["scale"], "pos": tf["pos"],
@@ -2378,6 +2547,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         f"碰撞体生成完成（源 {src.name}［{src_kind}］，{via} 策略，体素 {o['voxel_size']}m，"
         f"{'水平 ' + '×'.join(str(v) for v in hz) + 'm，' if hz else ''}"
         f"{size_bytes // 1024}KB，耗时 {duration_sec}s）"
+        + (f"｜{_upright_note}" if _upright_note else "")
         + (f"｜⚠ 行走自检不达标：{'；'.join(_walk_bad)}" if _walk_bad else "｜行走自检通过"),
         output_path=str(js),
         file_size=f"{max(1, size_bytes // 1024)}KB",

@@ -1165,6 +1165,33 @@ class OrbitController {
 
 const FIXED_DT = 1 / 60;
 const MAX_SUBSTEPS = 10;
+/**
+ * 兜底出生点：相机在网格外/高空（showcase 自动取景常在场景外几十米）时，
+ * 从相机位置沿竖直方向找不到落点 ⇒ 玩家会一直自由落体。改为从碰撞网格中心
+ * 及其四周找一块"胶囊放得下"的地面。
+ */
+function findFallbackSpawn(collision, halfHeight, radius, out) {
+    const res = collision.voxelResolution;
+    const gx = collision.gridMinX;
+    const gz = collision.gridMinZ;
+    if (!res || typeof gx !== 'number' || typeof gz !== 'number') {
+        return false;
+    }
+    const w = collision.numVoxelsX * res;
+    const hgt = collision.numVoxelsY * res;
+    const dep = collision.numVoxelsZ * res;
+    const cx = gx + w * 0.5;
+    const cz = gz + dep * 0.5;
+    const topY = collision.gridMinY + hgt - 1;
+    const r = Math.max(2, Math.min(w, dep) * 0.2);
+    const cands = [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]];
+    for (const [ox, oz] of cands) {
+        if (findCylinderSpawn(collision, cx + ox, topY, cz + oz, halfHeight, radius, out)) {
+            return true;
+        }
+    }
+    return false;
+}
 /** Pre-allocated push-out vector for capsule collision */
 const out = { x: 0, y: 0, z: 0 };
 const v = new Vec3();
@@ -1275,7 +1302,10 @@ class WalkController {
             // check accounts for the placed capsule's full vertical envelope:
             // foot sits at `floor + hoverHeight`, head at `floor + hoverHeight
             // + capsuleHeight`.
-            if (findCylinderSpawn(this.collision, camera.position.x, camera.position.y, camera.position.z, (this.capsuleHeight + this.hoverHeight) * 0.5, this.capsuleRadius, spawnProbe)) {
+            const _half = (this.capsuleHeight + this.hoverHeight) * 0.5;
+            const _okDirect = findCylinderSpawn(this.collision, camera.position.x, camera.position.y, camera.position.z, _half, this.capsuleRadius, spawnProbe);
+            const _ok = _okDirect || findFallbackSpawn(this.collision, _half, this.capsuleRadius, spawnProbe);
+            if (_ok) {
                 // spawnProbe is the floor world position the cylinder rests
                 // on. Eye sits hoverHeight + eyeHeight above the floor.
                 this._position.set(spawnProbe.x, spawnProbe.y + this.hoverHeight + this.eyeHeight, spawnProbe.z);
@@ -1483,8 +1513,16 @@ class WalkController {
     }
 }
 
-/** XZ distance below which the walker considers itself arrived */
+/** XZ distance below which the walker considers itself arrived (地面目标) */
 const ARRIVAL_DIST = 0.5;
+/**
+ * 墙面目标的到达半径（米）= 停距。标准取「运行时胶囊半径 0.2 + 10cm 余量」：
+ * 点击墙体表面后停在墙前 0.3m，既不贴脸（贴脸时 0.2 胶囊已顶墙、视线里全是墙面像素），
+ * 也不至于退太远显得「点了没反应」。地面目标维持 ARRIVAL_DIST（走到点附近即可）。
+ */
+const WALL_STANDOFF = 0.3;
+/** 判墙阈值：|n.y| < cos45° ⇒ 坡度 > 45°（不可站立的立面），按墙处理 */
+const WALL_NORMAL_Y = 0.7071067811865476;
 /** Minimum XZ speed (m/s) to not count as blocked */
 const BLOCKED_SPEED = 0.6;
 /** Seconds of continuous low-progress before stopping the walk */
@@ -1518,9 +1556,14 @@ class WalkSource {
      */
     onComplete = null;
     _target = null;
+    _arrivalDist = ARRIVAL_DIST;
     _yawRate = 0;
     _progress = new ProgressTracker();
     _speedMul = 1;
+    /** 上一次 update 到目标的水平距离（米），用于末段限速 */
+    _lastXzDist = null;
+    /** 上一次 update 实测的行进距离（米）——自校准步长，不依赖任何速度常数 */
+    _lastMoved = 0;
     get isActive() {
         return this._target !== null;
     }
@@ -1531,13 +1574,17 @@ class WalkSource {
      * @param speedMul - Forward-speed multiplier (mirrors gaming-controls
      * shift/ctrl: 2 for run, 0.5 for crawl). Defaults to 1.
      */
-    navigateTo(target, speedMul = 1) {
+    navigateTo(target, speedMul = 1, normal = null) {
         if (!this._target) {
             this._target = new Vec3();
         }
         this._target.copy(target);
         this._speedMul = speedMul;
+        // ★ 墙面按停距到达（0.3m），地面仍按 ARRIVAL_DIST（0.5m）。法线由点选射线给出。
+        this._arrivalDist = (normal && Math.abs(normal.y) < WALL_NORMAL_Y) ? WALL_STANDOFF : ARRIVAL_DIST;
         this._progress.reset();
+        this._lastXzDist = null;
+        this._lastMoved = 0;
     }
     /**
      * Cancel any active auto-walk.
@@ -1545,8 +1592,11 @@ class WalkSource {
     cancel() {
         if (this._target) {
             this._target = null;
+            this._arrivalDist = ARRIVAL_DIST;
             this._yawRate = 0;
             this._progress.reset();
+            this._lastXzDist = null;
+            this._lastMoved = 0;
             this.onComplete?.();
         }
     }
@@ -1567,13 +1617,16 @@ class WalkSource {
         const dx = target.x - cameraPosition.x;
         const dz = target.z - cameraPosition.z;
         const xzDist = Math.sqrt(dx * dx + dz * dz);
-        // arrival
-        if (xzDist < ARRIVAL_DIST) {
+        // arrival（墙面目标用 WALL_STANDOFF，地面用 ARRIVAL_DIST）
+        if (xzDist < this._arrivalDist) {
             this.cancel();
             return;
         }
         // blocked detection: compare with previous frame's distance
-        if (this._progress.update(xzDist, dt, BLOCKED_SPEED, BLOCKED_DURATION)) {
+        // ★ 用**模拟步进时间**而非真实帧时间：WalkController 的物理累加器每帧最多推进
+        //   MAX_SUBSTEPS*FIXED_DT（0.167s）。60fps→3fps 时真实 dt=0.33s，会把「每帧最多
+        //   推进 0.67m」的正常行走折算成 <0.6m/s ⇒ 误判受阻、点墙走一半就停（用户实测观感）。
+        if (this._progress.update(xzDist, Math.min(dt, MAX_SUBSTEPS * FIXED_DT), BLOCKED_SPEED, BLOCKED_DURATION)) {
             this.cancel();
             return;
         }
@@ -1586,7 +1639,19 @@ class WalkSource {
         frame.deltas.rotate.append([-yawStep, 0, 0]);
         // scale forward speed by alignment: turn in place first, then accelerate
         const alignment = Math.max(0, Math.cos(yawDiff * Math.PI / 180));
-        frame.deltas.move.append([0, 0, this.walkSpeed * this._speedMul * dt * alignment]);
+        let input = this.walkSpeed * this._speedMul * dt * alignment;
+        // ★ 末段限速（自校准）：重场景一步可跨 0.6~1m，直接冲过到达半径会被胶囊顶在墙上
+        //   ⇒ 实际停距退化成「胶囊半径」，永远拿不到稳定停距。这里用上一帧**实测推进距离**
+        //   反推还要多少步，把最后 1.2m 的输入按剩余距离缩小（不引入速度常数、不改物理）。
+        const remain = xzDist - this._arrivalDist;
+        if (remain < 1.2 && this._lastMoved > 1e-4) {
+            //   0.75 余量：末步略欠一点，宁可停在停距外侧，也不要跨过边界再被胶囊顶回来。
+            const scale = Math.max(0.05, Math.min(1, (remain / this._lastMoved) * 0.75));
+            input *= scale;
+        }
+        frame.deltas.move.append([0, 0, input]);
+        this._lastMoved = this._lastXzDist === null ? 0 : Math.max(0, this._lastXzDist - xzDist);
+        this._lastXzDist = xzDist;
     }
 }
 

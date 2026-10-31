@@ -1636,6 +1636,9 @@ const main = async (canvas, settingsJson, config) => {
     window.__wbGlobal = () => viewer.global;
     // ★ __wbCamMgr：CameraManager 句柄（m08 双击「orbit 内飞近」走 flyTo；只读转发）
     window.__wbCamMgr = () => viewer.cameraManager;
+    // ★ __wbCollision：碰撞体句柄（只读，验收/排障用）。__wbPickAt 未命中时会走 1.2s
+    //   pickSurface 兜底 ⇒ 网格扫描一次几十秒；直查 queryRay/querySurfaceNormal 可同步量停距。
+    window.__wbCollision = () => viewer.collision;
     window.__wbCam = () => {
         const c = viewer.cameraManager?.camera;
         return c ? {

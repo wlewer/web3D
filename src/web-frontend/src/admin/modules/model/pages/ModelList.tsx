@@ -745,6 +745,48 @@ const CollisionProgress: React.FC<{ ct: any }> = ({ ct }) => {
   );
 };
 
+/** 本模型「实际生效」参数：系统按这台模型的尺度/点数/开放跨度算出来的那一份。
+ *  人工输入仍是主控 —— 「按实际值锁定」把自动结果落成人工基线并关掉自动放宽，
+ *  想回自动只要把「自动放宽」重新勾上（值仍留在框里）。 */
+const CollisionUsedParams: React.FC<{
+  record: any; value: CollisionOpts; onChange: (v: CollisionOpts) => void;
+}> = ({ record, value, onChange }) => {
+  const cm: any = record?.collisionMeta || record?.collision_meta;
+  const used: any = cm?.used;
+  if (!used || !used.voxel_size) return null;
+  const [ch, cr] = String(used.carve || '').split(',');
+  const lock = () => onChange({
+    ...value,
+    voxel_size: Number(used.voxel_size) || value.voxel_size,
+    carve_h: Number(ch) || value.carve_h,
+    carve_r: Number(cr) || value.carve_r,
+    auto_voxel: false,
+    scene_type: (['indoor', 'outdoor', 'object'].includes(String(used.scene_type))
+      ? used.scene_type : value.scene_type) as CollisionOpts['scene_type'],
+  });
+  const chips = [
+    `体素 ${used.voxel_size}m`,
+    used.carve ? `胶囊 ${used.carve}` : '',
+    used.fill && used.fill !== 'none' ? `补全 ${used.fill}` : '不补全',
+    used.scene_type ? `场景 ${used.scene_type}` : '',
+    used.voxel_budget ? `预算 ${(Number(used.voxel_budget) / 1e4).toFixed(0)} 万格` : '',
+  ].filter(Boolean);
+  return (
+    <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px dashed #e8e8e8' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 11, color: '#8c8c8c' }}>本模型实际生效：</span>
+        <span style={{ fontSize: 11, color: '#1677ff' }}>{chips.join(' · ')}</span>
+        <Tooltip title="把这些值填进上面的参数框并关闭「自动放宽」＝以这台模型为准；重新勾上「自动放宽」即恢复自动。">
+          <Button size="small" onClick={lock}>按实际值锁定</Button>
+        </Tooltip>
+      </div>
+      {!!used.why && (
+        <div style={{ fontSize: 11, color: '#fa8c16', marginTop: 2, lineHeight: 1.5 }}>{used.why}</div>
+      )}
+    </div>
+  );
+};
+
 /** 判定清单 + 结论（编辑弹窗与生成弹窗共用）
  *  ★ 2026-10-30 P8 重排版（用户反馈"布局不合理、指标与清单重复、参数被藏起来"）：
  *    · 去掉与清单重复的「三张指标卡」，数值直接跟在同一行右侧；
@@ -3645,6 +3687,7 @@ export const ModelList: React.FC = () => {
                         <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
                       </div>
                       <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />
+                      <CollisionUsedParams record={rec} value={collisionOpts} onChange={updateCollisionOpts} />
                       <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #e8e8e8' }}>
                         <CollisionAutoVoxel value={collisionOpts} onChange={updateCollisionOpts} />
                       </div>
@@ -3754,6 +3797,7 @@ export const ModelList: React.FC = () => {
                   <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
                 </div>
                 <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />
+                <CollisionUsedParams record={collisionModal} value={collisionOpts} onChange={updateCollisionOpts} />
               </div>
             </div>
           );
