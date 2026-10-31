@@ -108,6 +108,41 @@ export async function openProbePage({ url, viewport = { width: 1680, height: 950
   return { kind, browser, context, page, logs, ownsBrowser, close };
 }
 
+/**
+ * 等引擎**真正**就绪（2026-10-31 用户要求）：loaded 只是首帧可用，
+ * 186MB 高斯还在流式加载，此刻画面稀、帧率低，测出来的行走/速度结论会被污染。
+ *
+ * 判据：`state.loaded` + 文件进度 100 → 再等 rAF 帧间隔稳定（中位数 ≤ targetDt 秒）
+ * → 最后**停留 settleMs** 让 LOD 补齐。若机器本身跑不到该帧率（大场景真实 5fps），
+ * 等满 maxWaitMs 后照常返回，并把实测帧间隔一并给出（调用方要在结论里标注低帧率）。
+ */
+export async function awaitEngineSettled(frame, { settleMs = 5000, maxWaitMs = 180000, targetDt = 0.12 } = {}) {
+  await frame.waitForFunction(() => {
+    const g = window.__wbGlobal && window.__wbGlobal();
+    return !!(g && g.state && g.state.loaded
+      && (g.state.progress == null || g.state.progress >= 99));
+  }, null, { timeout: maxWaitMs, polling: 1000 });
+  const t0 = Date.now();
+  let median = 1;
+  while (Date.now() - t0 < maxWaitMs) {
+    const dts = await frame.evaluate(() => new Promise((res) => {
+      const ts = [];
+      let n = 0;
+      const tick = (t) => {
+        ts.push(t);
+        if (++n < 40) requestAnimationFrame(tick); else res(ts);
+      };
+      requestAnimationFrame(tick);
+    }));
+    const d = dts.slice(1).map((t, i) => (t - dts[i]) / 1000).sort((a, b) => a - b);
+    median = d[Math.floor(d.length / 2)] || 1;
+    if (median <= targetDt) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  await new Promise((r) => setTimeout(r, settleMs));
+  return { medianFrameDt: +median.toFixed(3), waitedMs: Date.now() - t0 };
+}
+
 /** 编辑器页登录 + 等真高斯渐现完成（三条通道共用同一段判据） */
 export async function gotoComposerAndAwaitSplat({ page, logs, url, timeoutSec = 240 }) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90000 });

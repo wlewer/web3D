@@ -117,7 +117,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261031y';
+const VIEWER_VERSION = '20261031z4';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -957,6 +957,25 @@ function ModelPreviewModal({
       frame?.focus();
     }
   }, []);
+  // ★ 2026-10-31 相机速度（父页滑块 → m12 wb:set-camera-speed）：
+  //   官方 walk-source.walkSpeed / fly-source.flySpeed 都是 4 m/s；orbit 无速度字段，
+  //   引擎侧 m05 缩放输入增量。倍率 0.25~4，默认 1（= 官方手感），记在 localStorage。
+  const [camSpeed, setCamSpeed] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('wb:cam-speed'));
+      return Number.isFinite(v) && v >= 0.25 && v <= 4 ? v : 1;
+    } catch { return 1; }
+  });
+  const sendCamSpeed = useCallback((v: number): void => {
+    const w = iframeRef.current?.contentWindow;
+    if (!w) return;
+    w.postMessage({ type: 'wb:set-camera-speed', content: { value: v } }, '*');
+  }, []);
+  useEffect((): void => {
+    try { localStorage.setItem('wb:cam-speed', String(camSpeed)); } catch { /* 忽略 */ }
+    // 引擎每次重载/渲染就绪后同步一次（iframe 换 src 会丢引擎侧状态）
+    if (is3DReady) sendCamSpeed(camSpeed);
+  }, [camSpeed, is3DReady, sendCamSpeed]);
   useEffect((): (() => void) => {
     // 监听引擎回传的相机模式 / walk 可用性（覆盖键盘 1/2/3 切换的同步）
     const onMsg = (e: MessageEvent): void => {
@@ -2507,7 +2526,7 @@ function ModelPreviewModal({
                       key={mode}
                       type="button"
                       onClick={() => sendCamMode(mode)}
-                      title={`${label}：点击切换`}
+                      title={label}
                       aria-label={label}
                       style={{
                         width: sz, height: sz, borderRadius: '50%', cursor: 'pointer',
@@ -2527,6 +2546,28 @@ function ModelPreviewModal({
                     </button>
                   );
                 })}
+                {/* ★ 2026-10-31 速度控制（三模式共用）：官方 walk/fly 是 4 m/s 定值，
+                    orbit 由输入增量缩放；0.25~4 倍，默认 1。竖排滑条与按钮同列不占宽度。 */}
+                <div style={{
+                  display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                  padding: '6px 0 2px', pointerEvents: 'auto',
+                }}>
+                  <input
+                    type="range" min={0.25} max={4} step={0.25} value={camSpeed}
+                    onChange={(e) => setCamSpeed(Number(e.target.value))}
+                    aria-label="移动速度"
+                    title={`移动速度 ${camSpeed}×`}
+                    style={{
+                      writingMode: 'vertical-lr', direction: 'rtl',
+                      width: 18, height: 92, accentColor: '#ff8a00', cursor: 'pointer',
+                      background: 'transparent',
+                    }}
+                  />
+                  <span style={{
+                    fontSize: 10, lineHeight: 1, color: 'rgba(255,255,255,0.85)',
+                    textShadow: '0 1px 2px rgba(0,0,0,0.6)', userSelect: 'none',
+                  }}>{camSpeed}×</span>
+                </div>
               </div>
             );
           })()}

@@ -1095,6 +1095,26 @@ const main = async (canvas, settingsJson, config) => {
             }
             return;
         }
+        // ===== ★ 2026-10-31：相机速度（父页滑块，orbit/fly/walk 共用）=====
+        //   官方参数：walk-source.walkSpeed / fly-source.flySpeed（m/s）；orbit 无速度字段，
+        //   由 m05 OrbitController 缩放输入增量实现。值域 0.25~4（1 = 官方默认）。
+        if (msgType === 'wb:set-camera-speed') {
+            try {
+                var _v = (msgContent && msgContent.value) != null ? msgContent.value : msgContent;
+                var _applied = viewer.cameraManager.setSpeed(_v);
+                // ★ 回读值挂在 viewer 上：m12 的 state 与 __wbGlobal().state 不一定是同一对象，
+                //   写 state.cameraSpeed 会导致 wb:get-camera-speed 永远回 1（实测）。
+                viewer.cameraSpeed = _applied;
+                window.parent.postMessage({ type: 'wb:camera-speed', value: _applied }, '*');
+            } catch (e) {
+                window.parent.postMessage({ type: 'wb:camera-speed', error: String(e && e.message) }, '*');
+            }
+            return;
+        }
+        if (msgType === 'wb:get-camera-speed') {
+            window.parent.postMessage({ type: 'wb:camera-speed', value: viewer.cameraSpeed || 1 }, '*');
+            return;
+        }
         // ===== 截图 + 相机捕获（capture-thumbnail / save-camera）=====
         //   响应：'camera-saved:<json>'（前端监听）+ 'thumbnail-data:<dataURL>'（前端监听，非 thumbnail-captured）
         const doCapture = async () => {
@@ -1650,6 +1670,18 @@ const main = async (canvas, settingsJson, config) => {
     };
     window.__wbFlyTo = (kind, x, y) => {
         window.dispatchEvent(new MessageEvent('message', { data: { type: 'fly-to', content: { kind, x, y } } }));
+    };
+    // ★ 2026-10-31 取证钩子：程序化「走到 (x,z)」，与点选走同一条 navigateTo 通路
+    //   （camera-manager 的 tap-to-navigate）。探针用它构造"目标在墙后"的受阻场景，
+    //   验证受阻绕行；正常交互不经过这里。
+    window.__wbWalkTo = (x, z, y) => {
+        const g = window.__wbGlobal && window.__wbGlobal();
+        const cam = g && g.camera;
+        if (!cam) return false;
+        const Vec3C = cam.position.constructor;
+        const target = new Vec3C(x, (y != null ? y : cam.position.y), z);
+        g.events.fire('navigateTo', target, null, 1);
+        return true;
     };
     // ★ 2026-10-06 移除 pickSurface 预热：它在超大流式模型（1.8 亿点）上实测阻塞主线程
     //   **11.3s**（建拾取树），放在加载后定时打预热 = 页面刚出来就卡死十几秒。

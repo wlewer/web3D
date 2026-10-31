@@ -124,6 +124,18 @@ class CameraManager {
             transitionTimer = 1;
             global.app.renderNextFrame = true;
         };
+        // ★ 2026-10-31 速度控制（父页滑块，三种模式共用）：
+        //   walk/fly 是官方自带的 m/s 字段（walk-source.ts walkSpeed=4 / fly-source.ts flySpeed=4）；
+        //   orbit 没有速度字段（旋转/缩放由输入增量驱动）⇒ 在 m05 OrbitController 里缩放增量。
+        //   返回值是钳制后的倍率，父页据此回显。
+        this.setSpeed = (k) => {
+            const v = Math.max(0.25, Math.min(4, Number(k) || 1));
+            walkSource.walkSpeed = 4 * v;
+            flySource.flySpeed = 4 * v;
+            flySource.moveAcceleration = 6 * Math.min(v, 2);
+            controllers.orbit.speed = v;
+            return v;
+        };
         // ★ 2026-10-06 flyTo：程序化「飞向指定机位」，走引擎原生 transition 缓动。
         //   【为什么不用父页 tween+restore-camera 推帧】超大流式场景渲染帧率可能 <3fps，
         //   父页 rAF tween 会饿死（推 27 帧只发出 1~2 帧），且落位兜底也被 rAF 队列吞掉

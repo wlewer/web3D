@@ -1155,6 +1155,20 @@ const p = new Pose();
 class OrbitController {
     controller;
     fov = 90;
+    /**
+     * ★ 2026-10-31 速度倍率（父页滑块）：playcanvas OrbitController 没有速度字段，
+     *   旋转/平移/缩放全部由输入增量驱动 ⇒ 在这里把增量乘上倍率（不影响阻尼手感）。
+     *   walk/fly 的速度在各自的 Source 上，由 m06.setSpeed 一并设置。
+     */
+    speed = 1;
+    /** 缩放用的临时 frame 包装（避免改动共享 frame 的原始增量） */
+    _scaledFrame = {
+        read: () => {
+            const { move, rotate } = this._rawFrame.read();
+            const k = this.speed;
+            return { move: [move[0] * k, move[1] * k, move[2] * k], rotate: [rotate[0] * k, rotate[1] * k, rotate[2] * k] };
+        }
+    };
     constructor() {
         this.controller = new OrbitController$1();
         this.controller.zoomRange = new Vec2(0.01, Infinity);
@@ -1167,7 +1181,14 @@ class OrbitController {
         this._attach(camera);
     }
     update(deltaTime, inputFrame, camera) {
-        const pose = this.controller.update(inputFrame, deltaTime);
+        let pose;
+        if (this.speed !== 1 && inputFrame) {
+            this._rawFrame = inputFrame;
+            pose = this.controller.update(this._scaledFrame, deltaTime);
+        }
+        else {
+            pose = this.controller.update(inputFrame, deltaTime);
+        }
         camera.position.copy(pose.position);
         camera.angles.copy(pose.angles);
         camera.distance = pose.distance;
@@ -1639,6 +1660,12 @@ class WalkController {
 
 /** XZ distance below which the walker considers itself arrived (地面目标) */
 const ARRIVAL_DIST = 0.5;
+/** ★ 2026-10-31 受阻自动绕行：每次受阻向一侧偏转的角度 / 持续时间 / 最多尝试次数 */
+const DETOUR_DEG = 35;
+const DETOUR_SEC = 0.8;
+const DETOUR_MAX_TRIES = 3;
+/** 目标近于这个距离时不做绕行（点墙 = 想走到墙边停住，绕过去是错的） */
+const DETOUR_MIN_DIST = 3;
 /**
  * 墙面目标的到达半径（米）= 停距。标准取「运行时胶囊半径 0.2 + 10cm 余量」：
  * 点击墙体表面后停在墙前 0.3m，既不贴脸（贴脸时 0.2 胶囊已顶墙、视线里全是墙面像素），
@@ -1688,6 +1715,11 @@ class WalkSource {
     _lastXzDist = null;
     /** 上一次 update 实测的行进距离（米）——自校准步长，不依赖任何速度常数 */
     _lastMoved = 0;
+    /** 绕行状态：剩余绕行时间 / 偏向（+1 右 / -1 左）/ 已交换次数 */
+    _detour = 0;
+    _detourSide = 1;
+    _detourCount = 0;
+    _detourFromDist = 0;
     get isActive() {
         return this._target !== null;
     }
@@ -1709,6 +1741,9 @@ class WalkSource {
         this._progress.reset();
         this._lastXzDist = null;
         this._lastMoved = 0;
+        this._detour = 0;
+        this._detourSide = 1;
+        this._detourCount = 0;
     }
     /**
      * Cancel any active auto-walk.
@@ -1721,6 +1756,7 @@ class WalkSource {
             this._progress.reset();
             this._lastXzDist = null;
             this._lastMoved = 0;
+            this._detour = 0;
             this.onComplete?.();
         }
     }
@@ -1750,24 +1786,60 @@ class WalkSource {
         // ★ 用**模拟步进时间**而非真实帧时间：WalkController 的物理累加器每帧最多推进
         //   MAX_SUBSTEPS*FIXED_DT（0.167s）。60fps→3fps 时真实 dt=0.33s，会把「每帧最多
         //   推进 0.67m」的正常行走折算成 <0.6m/s ⇒ 误判受阻、点墙走一半就停（用户实测观感）。
-        if (this._progress.update(xzDist, Math.min(dt, MAX_SUBSTEPS * FIXED_DT), BLOCKED_SPEED, BLOCKED_DURATION)) {
-            this.cancel();
-            return;
+        //
+        // ★★ 2026-10-31「走走停停」根因：**输入**也必须用同一个钳制后的时间。
+        //   原先 input 用真实 dt（0.47s 的卡帧 → 输入 1.88m），而物理只推进 0.167s，
+        //   多出来的输入被摊进 10 个步长 ⇒ 速度尖峰，下一帧再被阻尼拉回，周而复始。
+        //   实测（丽水，稳定 60fps 基线）：无偏航、非绕行，速度在 0.3↔1.8 m/s 间抖动；
+        //   统一用 simDt 后输入与物理严格同源。
+        const simDt = Math.min(dt, MAX_SUBSTEPS * FIXED_DT);
+        const remain = xzDist - this._arrivalDist;
+        // ★ 末段（<1.2m）本来就会主动降速，速度低于阈值是设计行为，不能当"受阻"——
+        //   否则最后一步会被判卡住并取消（观感就是"快到点突然停住"）。
+        if (remain >= 1.2 && this._detour <= 0 &&
+            this._progress.update(xzDist, simDt, BLOCKED_SPEED, BLOCKED_DURATION)) {
+            // ★ 2026-10-31 受阻自动绕行（用户实测：前面一根树干挡住就不走了）。
+            //   官方导航只有"直线 + 胶囊推出"，没有寻路；这里在受阻时偏向一侧继续走，
+            //   连续换边 DETOUR_MAX_TRIES 次仍无进展才放弃。树/柱/墙角能绕开，楼梯与死胡同不行。
+            //   ★ 只在"目标还在 3m 开外"时绕行：点墙（目标就在眼前）时用户要的是走到墙边停住，
+            //     绕过去反而是错的。
+            //   ★ 绕行期间**不做受阻判定**：偏转本身就会让 alignment 降低、速度掉到阈值以下，
+            //     否则会"转向→被判受阻→再转向"，实测打转 340°。
+            if (xzDist < DETOUR_MIN_DIST || this._detourCount >= DETOUR_MAX_TRIES) {
+                this.cancel();
+                return;
+            }
+            this._detourCount++;
+            if (this._detour <= 0) {
+                this._detourSide = -this._detourSide;      // 新一轮受阻才换边
+            }
+            this._detour = DETOUR_SEC;
+            this._detourFromDist = xzDist;
+            this._progress.reset();
         }
         // yaw toward target with smoothed turn rate
-        const yawDiff = getYawDiffToTarget(dx, dz, cameraAngles.y);
-        this._yawRate = smoothTurnRate(this._yawRate, yawDiff, this.maxTurnRate, this.turnGain, dt);
-        const yawStep = clampTurnStep(this._yawRate, yawDiff, dt);
-        this._yawRate = dt > 0 ? yawStep / dt : this._yawRate;
+        let yawDiff = getYawDiffToTarget(dx, dz, cameraAngles.y);
+        if (this._detour > 0) {
+            yawDiff += this._detourSide * DETOUR_DEG;     // 绕行：暂时偏开原方向
+            this._detour = Math.max(0, this._detour - dt);
+            // 绕行确实拉近了目标 ⇒ 额度复位（长街上遇到多个障碍时不会用完次数）
+            if (this._detour === 0 && xzDist < this._detourFromDist - 0.4) {
+                this._detourCount = 0;
+            }
+        }
+        // ★ 转向也用钳制后的时间：长帧（实测会出现 200~360ms 的帧）里按真实 dt 转，
+        //   单帧可转 60°+，观感就是一"甩"一"顿"。与位移同源后，单帧转角 ≤ maxTurnRate*0.167。
+        this._yawRate = smoothTurnRate(this._yawRate, yawDiff, this.maxTurnRate, this.turnGain, simDt);
+        const yawStep = clampTurnStep(this._yawRate, yawDiff, simDt);
+        this._yawRate = simDt > 0 ? yawStep / simDt : this._yawRate;
         // WalkController applies: _angles.y += -rotate[0]
         frame.deltas.rotate.append([-yawStep, 0, 0]);
         // scale forward speed by alignment: turn in place first, then accelerate
         const alignment = Math.max(0, Math.cos(yawDiff * Math.PI / 180));
-        let input = this.walkSpeed * this._speedMul * dt * alignment;
+        let input = this.walkSpeed * this._speedMul * simDt * alignment;
         // ★ 末段限速（自校准）：重场景一步可跨 0.6~1m，直接冲过到达半径会被胶囊顶在墙上
         //   ⇒ 实际停距退化成「胶囊半径」，永远拿不到稳定停距。这里用上一帧**实测推进距离**
         //   反推还要多少步，把最后 1.2m 的输入按剩余距离缩小（不引入速度常数、不改物理）。
-        const remain = xzDist - this._arrivalDist;
         if (remain < 1.2 && this._lastMoved > 1e-4) {
             //   0.75 余量：末步略欠一点，宁可停在停距外侧，也不要跨过边界再被胶囊顶回来。
             const scale = Math.max(0.05, Math.min(1, (remain / this._lastMoved) * 0.75));
