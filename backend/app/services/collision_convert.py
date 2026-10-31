@@ -29,8 +29,10 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import shutil
+import struct
 import tempfile
 import time
 import urllib.parse
@@ -47,6 +49,13 @@ MIN_WALK_HORIZONTAL = 5.0
 VOXEL_SIZE = "0.05"          # --voxel-size：体素边长（米）
 VOXEL_OPACITY = "0.1"        # --voxel-opacity：判实心的最低不透明度
 FILL_SIZE = "1.6"            # --voxel-external-fill / --voxel-floor-fill 膨胀距离
+# ★ 2026-10-31 实测定标：floor-fill 的 dilation 是**只在 XZ** 的膨胀半径（见 fill-floor.ts：
+#   `S_xz = gpuDilate3(S, r, 0)` + "dilations operate only in X and Z"）。
+#   ⇒ 每个垂直元素（墙/树干/灯杆/立柱）都会在**所有高度**上横向加粗 r 米：
+#   刘祠堂背按开放跨度派生出 3.45m 后，人眼高度层实心率 89.9%（街道被填死，镜头那列
+#   从 -2m 到 13m 全实心），切行走被引擎搬到 57m 外。所以**自动派生值**必须封顶；
+#   用户显式填写的值仍然照用（阶梯度仍可主动放宽）。
+FILL_DILATE_MAX = 0.6        # floor-fill 自动派生膨胀半径上限（米，远小于 1.7m 净空带）
 # 引擎运行时胶囊（walk-controller.ts）：capsuleHeight 1.5 / radius 0.2 / eye 1.3 / hover 0.2
 SEED_GROUND_OFFSET = 1.0     # 种子点离地面高度（米）：必须在可通行空间内、且胶囊放得下
 # 可作为体素化输入的源格式
@@ -510,7 +519,11 @@ def _cleanup_voxel(model_dir: Path) -> None:
             pass
 
 def _backup_voxel(model_dir: Path) -> list:
-    """把已有产物改名备份（.colbak）。返回 [(bak, orig), ...] 供失败回滚。"""
+    """把已有产物改名备份（.colbak）。返回 [(bak, orig), ...] 供失败回滚。
+
+    ★ 成功后 .colbak 会被保留一代（见 _retain_backup），所以这里覆盖旧 .colbak
+      只会丢弃「上上代」，当前可用产物始终有备份兜底。
+    """
     saved = []
     for p in _voxel_paths(model_dir):
         try:
@@ -535,12 +548,19 @@ def _restore_voxel(saved: list) -> None:
             logger.warning(f"[collision] 回滚失败 {orig}: {e}")
 
 
-def _drop_backup(saved: list) -> None:
-    for bak, _orig in saved:
+def _retain_backup(saved: list) -> None:
+    """重建成功：保留上一代产物为 .colbak（可回退），只做体积兜底清理。
+
+    ★ 2026-10-31 教训：原先成功后立即删除 .colbak，一次参数实验把已验证的
+      丽水产物覆盖掉且无法回退。碰撞体只有 0.1~5MB 量级，留一代的成本远低于丢产物。
+    """
+    for bak, orig in saved:
         try:
-            bak.unlink(missing_ok=True)
-        except OSError:
-            pass
+            if bak.exists() and orig.exists():
+                logger.info(f"[collision] 保留上一代碰撞体备份: {bak.name} "
+                            f"({bak.stat().st_size // 1024}KB)")
+        except OSError as e:
+            logger.debug(f"[collision] 备份留存检查失败 {bak}: {e}")
 
 
 def _recover_stale_backup(model_dir: Path) -> bool:
@@ -557,7 +577,7 @@ def _recover_stale_backup(model_dir: Path) -> bool:
                 bak.rename(p)
                 recovered = True
             elif bak.exists() and p.exists():
-                bak.unlink()          # 两个都在：产物完好，备份是垃圾
+                pass               # 两个都在：新产物 + 保留的上一代备份，正常状态
         except OSError as e:
             logger.debug(f"[collision] 恢复备份失败 {p}: {e}")
     if recovered:
@@ -900,8 +920,309 @@ def check_walk_quality(model_dir: Path, max_voxels: Optional[int] = None) -> dic
                     f"低于 {WALK_LIMITS['min_node_density'] * 100:.2f}%，网格过于稀疏 ⇒ 引擎难找立足点")
     except Exception as e:  # noqa: BLE001 —— 体检异常不阻塞生成
         return {"ok": False, "issues": [f"体检异常: {str(e)[:80]}"], "metrics": {}}
+    # ★ 体素总数是"估计值"（含大量空域），节点数/体积才是引擎真正吃进去的量。
+    #   实测刘祠堂背裸 carve：86M 体素超上限，但 166k 节点 / 1.3MB 在真实前端连点三下
+    #   走了 3.4m、机位 XZ 不偏 ⇒ 只有当节点数或体积本身也超标时，才把体素数当不达标。
+    if len(out["issues"]) == 1 and "体素 > 上限" in out["issues"][0]:
+        out["metrics"]["voxel_note"] = out["issues"].pop()
     out["ok"] = not out["issues"]
     return out
+
+
+# ==================== 产物几何验收门（离线体素查询）====================
+# 体积/节点数达标 ≠ 站得起来（丽水的产物各项指标全过，但镜头那一列根本没有地面）。
+# 这里直接读 scene.voxel.bin（Laine-Karras 八叉树），按引擎同一套语义做体素查询，
+# 验证「海报镜头所在列有可站立地面 + 净空带」以及「地面层在周边是否成片」。
+# 语义出处：playcanvas VoxelCollision.isVoxelSolid / checkLeafByIndex（version 1.1）
+#   节点字 = (childMask<<24) | childStart；childMask==0xff 且 childStart==0 → 整块实心；
+#   childMask==0 → 混合叶子，低 24 位是 leafData 下标（lo/hi 两个 uint32 = 4×4×4 体素掩码）；
+#   八分位 = (bitZ<<2)|(bitY<<1)|bitX，子节点 = childStart + popcount(childMask & 前缀)。
+_SOLID_LEAF_MARKER = 0xFF000000
+_WALK_FREE_BAND = 1.7      # 引擎 hover 0.2 + 胶囊高 1.5：地面顶面之上需要的净空
+_WALK_RADIUS = 0.2         # 与引擎胶囊半径一致，横向取净空样本
+_GRID_COVERAGE_MIN = 0.25  # 产物水平占地至少要覆盖模型占地的 25%（防 filter-cluster 只留孤岛）
+_RELOCATE_MAX = 6.0        # 镜头列站不住时，向外找最近可站点的搜索半径（米）
+_GRID_RANGE_MAX = 2.2      # 产物任一轴超过模型对应尺寸的 2.2 倍 = 离群点没裁掉
+_MIN_WALK_AREA = 30.0      # 从海报落点能走通的面积下限（m²）；实测正常街道几百 m²
+
+
+class _VoxelGrid:
+    """scene.voxel.{json,bin} 的只读体素查询（与引擎 isFreeAt 同语义）。"""
+
+    def __init__(self, meta: dict, nodes, leaf):
+        res = float(meta["voxelResolution"])
+        gmin, gmax = meta["gridBounds"]["min"], meta["gridBounds"]["max"]
+        self.res = res
+        self.min = [float(gmin[i]) for i in range(3)]
+        self.num = [int(round((float(gmax[i]) - float(gmin[i])) / res)) for i in range(3)]
+        self.leaf_size = int(meta.get("leafSize") or 4)
+        self.depth = int(meta.get("treeDepth") or 1)
+        self.nodes = nodes
+        self.leaf = leaf
+
+    @classmethod
+    def load(cls, model_dir: Path) -> Optional["_VoxelGrid"]:
+        js, bn = _voxel_paths(model_dir)
+        meta = _read_json(js) or {}
+        if not isinstance(meta, dict) or not meta.get("gridBounds"):
+            return None
+        if str(meta.get("version") or "") < "1.1":
+            return None                      # legacy v1.0 有 X/Y 翻面，语义不同 ⇒ 不判
+        try:
+            raw = bn.read_bytes()
+            words = len(raw) // 4
+            arr = struct.unpack(f"<{words}I", raw[:words * 4])
+            n_count = int(meta.get("nodeCount") or 0)
+            l_count = int(meta.get("leafDataCount") or 0)
+            if n_count <= 0 or n_count + l_count > words:
+                return None
+            return cls(meta, arr[:n_count], arr[n_count:n_count + l_count])
+        except Exception:  # noqa: BLE001 —— 读不动就是判不了，不影响生成结果
+            return None
+
+    def _leaf_solid(self, node: int, ix: int, iy: int, iz: int) -> bool:
+        bit = (iz & 3) * 16 + (iy & 3) * 4 + (ix & 3)
+        i = node & 0x00FFFFFF
+        if i * 2 >= len(self.leaf):
+            return False
+        word = self.leaf[i * 2] if bit < 32 else self.leaf[i * 2 + 1]
+        return ((word >> (bit if bit < 32 else bit - 32)) & 1) == 1
+
+    def solid_ix(self, ix: int, iy: int, iz: int) -> bool:
+        if not self.nodes or ix < 0 or iy < 0 or iz < 0 or \
+                ix >= self.num[0] or iy >= self.num[1] or iz >= self.num[2]:
+            return False
+        bx, by, bz = ix // 4, iy // 4, iz // 4
+        idx = 0
+        for level in range(self.depth - 1, -1, -1):
+            node = self.nodes[idx]
+            if node == _SOLID_LEAF_MARKER:
+                return True
+            mask = (node >> 24) & 0xFF
+            if mask == 0:
+                return self._leaf_solid(node, ix, iy, iz)
+            oct_ = (((bz >> level) & 1) << 2) | (((by >> level) & 1) << 1) | ((bx >> level) & 1)
+            if not (mask >> oct_) & 1:
+                return False
+            idx = (node & 0x00FFFFFF) + bin(mask & ((1 << oct_) - 1)).count("1")
+        node = self.nodes[idx]
+        return True if node == _SOLID_LEAF_MARKER else self._leaf_solid(node, ix, iy, iz)
+
+    def solid_at(self, x: float, y: float, z: float) -> bool:
+        return self.solid_ix(int(math.floor((x - self.min[0]) / self.res)),
+                             int(math.floor((y - self.min[1]) / self.res)),
+                             int(math.floor((z - self.min[2]) / self.res)))
+
+    def free_at(self, x: float, y: float, z: float) -> bool:
+        """引擎口径：网格外 = 无数据 = 不可用（不是"空"）。"""
+        ix = int(math.floor((x - self.min[0]) / self.res))
+        iy = int(math.floor((y - self.min[1]) / self.res))
+        iz = int(math.floor((z - self.min[2]) / self.res))
+        if ix < 0 or iy < 0 or iz < 0 or ix >= self.num[0] or iy >= self.num[1] or iz >= self.num[2]:
+            return False
+        return not self.solid_ix(ix, iy, iz)
+
+    def body_free(self, x: float, floor_y: float, z: float) -> bool:
+        """站立点 (x, floor_y, z) 能否塞下胶囊：中轴 + 半径 4 点在净空带内都不实心。"""
+        r = _WALK_RADIUS
+        step = max(self.res, _WALK_FREE_BAND / 8.0)
+        pts = ((x, z), (x + r, z), (x - r, z), (x, z + r), (x, z - r))
+        h = self.res * 0.5
+        while h <= _WALK_FREE_BAND:
+            for px, pz in pts:
+                if not self.free_at(px, floor_y + h, pz):
+                    return False
+            h += step
+        return True
+
+    def standable_below(self, x: float, z: float, y_from: float) -> Optional[float]:
+        """自 y_from 向下找第一个「顶面可站立」的地面高度（体素顶），找不到返回 None。"""
+        iy = int(math.floor((y_from - self.min[1]) / self.res))
+        while iy >= 0:
+            fy = self.min[1] + (iy + 1) * self.res
+            if self.solid_ix(int(math.floor((x - self.min[0]) / self.res)), iy,
+                             int(math.floor((z - self.min[2]) / self.res))) and \
+                    self.body_free(x, fy, z):
+                return fy
+            iy -= 1
+        return None
+
+
+async def _saved_camera(model_id: str) -> Optional[list]:
+    """读海报保存的镜头位置（models_3d.camera_params.position）。
+
+    与前端 /showcase 传给引擎的初始相机同源，且同为引擎世界系（= 碰撞网格系），
+    ⇒ 可以直接拿去查碰撞体体素，不需要再做坐标变换。
+    """
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            cp = row.camera_params if row is not None else None
+            if isinstance(cp, str):
+                cp = json.loads(cp)
+            pos = cp.get("position") if isinstance(cp, dict) else None
+            if isinstance(pos, (list, tuple)) and len(pos) >= 3:
+                return [float(pos[0]), float(pos[1]), float(pos[2])]
+    except Exception as e:  # noqa: BLE001 —— 读不到就跳过该判据，不影响生成
+        logger.debug(f"[collision] 读海报镜头失败（跳过几何验收）: {e}")
+    return None
+
+
+def check_walk_geometry(model_dir: Path, cam: Optional[list],
+                        grid: Optional["_VoxelGrid"] = None,
+                        expected_size: Optional[list] = None) -> dict:
+    """几何验收门 → {ok, issues[], metrics{}}。
+
+    ①产物必须覆盖海报机位、且占地不能只剩一个小方块（filter-cluster 选错簇的典型症状：
+      刘祠堂背 2026-10-31 重建出 2.6×3.6×2.1m 的孤岛，密度反而"合格"）；
+    ②镜头列必须站得起来（自镜头上方往下找可站立地面）；站不起来时给出**最近可站点距离**，
+      供阶梯按"偏差最小"挑产物；
+    ③以该地面高度为基准，周边抽样列在该高度有地面且塞得下胶囊的比例必须成片，
+      否则"只有一个坑能站"的产物会一路绿灯到前端才暴露。
+    读不到产物/老格式 → {ok:True, skipped:reason}，不阻塞生成（体积门已经管得住）。
+    """
+    g = grid if grid is not None else _VoxelGrid.load(model_dir)
+    if g is None:
+        return {"ok": True, "issues": [], "metrics": {}, "skipped": "产物不可解析或为 v1.0 老格式"}
+    out: dict = {"ok": True, "issues": [], "metrics": {}}
+    try:
+        span_x = g.num[0] * g.res
+        span_z = g.num[2] * g.res
+        out["metrics"]["grid_span"] = [round(span_x, 2), round(g.num[1] * g.res, 2), round(span_z, 2)]
+        # ① 占地覆盖：网格水平跨度 vs 模型自身水平跨度
+        if expected_size and len(expected_size) >= 3:
+            _ex, _ez = float(expected_size[0]), float(expected_size[2])
+            _cov = min(span_x / max(0.1, _ex), span_z / max(0.1, _ez))
+            out["metrics"]["coverage"] = round(_cov, 3)
+            if _cov < _GRID_COVERAGE_MIN:
+                out["issues"].append(
+                    f"碰撞体只覆盖模型占地的 {_cov * 100:.0f}%"
+                    f"（网格 {span_x:.1f}×{span_z:.1f}m vs 模型 {_ex:.1f}×{_ez:.1f}m）"
+                    f"⇒ filter-cluster 选错了连通簇，产物只是一个小孤岛")
+                out["ok"] = False
+            # ★ 反向：范围远大于模型 = 离群点/天空噪点没裁掉，引擎会在稀疏巨型网格里找不到立足点
+            _rng = max(span_x / max(0.1, _ex), span_z / max(0.1, _ez),
+                       (g.num[1] * g.res) / max(0.1, float(expected_size[1])))
+            out["metrics"]["range_ratio"] = round(_rng, 2)
+            if _rng > _GRID_RANGE_MAX:
+                out["issues"].append(
+                    f"碰撞体范围是模型的 {_rng:.1f} 倍"
+                    f"（网格 {span_x:.0f}×{g.num[1] * g.res:.0f}×{span_z:.0f}m vs 模型 "
+                    f"{_ex:.0f}×{float(expected_size[1]):.0f}×{_ez:.0f}m）⇒ 离群点没裁掉，行走会不可控")
+                out["ok"] = False
+        if not cam:
+            out["skipped"] = "没有镜头坐标（未按海报机位验收）"
+            return out
+        cx, cy, cz = float(cam[0]), float(cam[1]), float(cam[2])
+        in_grid = (g.min[0] <= cx <= g.min[0] + span_x
+                   and g.min[2] <= cz <= g.min[2] + span_z)
+        out["metrics"]["camera_in_grid"] = in_grid
+        if not in_grid:
+            out["issues"].append(
+                f"海报机位 ({cx:.1f}, {cy:.1f}, {cz:.1f}) 不在碰撞体范围内"
+                f"（网格 x {g.min[0]:.1f}~{g.min[0] + span_x:.1f} / "
+                f"z {g.min[2]:.1f}~{g.min[2] + span_z:.1f}）⇒ 切行走必然被搬走")
+            out["ok"] = False
+        floor = g.standable_below(cx, cz, cy + 0.6) if in_grid else None
+        out["metrics"]["camera_column"] = {
+            "cam": [round(cx, 2), round(cy, 2), round(cz, 2)],
+            "floor_y": round(floor, 2) if floor else None,
+            "drop": round(cy - floor, 2) if floor else None,
+        }
+        nearest = None
+        if floor is None:
+            nearest = _nearest_standable(g, cx, cz, cy, _RELOCATE_MAX)
+            out["metrics"]["nearest_standable"] = nearest
+            _d = nearest["dist"] if nearest else None
+            out["issues"].append(
+                f"镜头机位 ({cx:.1f}, {cy:.1f}, {cz:.1f}) 这一列向下找不到可站立地面"
+                f"（需要实心地面 + 上方 {_WALK_FREE_BAND}m 净空），"
+                + (f"最近可站处在 {_d:.1f}m 外 ⇒ 切行走会跳走" if nearest
+                   else f"且 {_RELOCATE_MAX:.0f}m 内没有任何可站点 ⇒ 切行走必然下坠或卡死"))
+            out["ok"] = False
+            return out
+        # ③ 成片性：不看"平面占比"（长条街道的分母是整包底面，正常街道也只有 6%），
+        #    直接算**从海报落点能走通的面积** —— 这才是"进去能不能走"的口径。
+        #    实测依据（2026-10-31 刘祠堂背裸 carve）：平面占比 6%，但真实前端连点三下走了
+        #    0.11/1.24/2.09m，机位 XZ 一点没偏 ⇒ 占比低不等于走不动。
+        step = max(1.0, min(span_x, span_z) / 60.0)
+        nx = int(span_x / step) + 1
+        nz = int(span_z / step) + 1
+        band = 3.0                      # 允许 ±3m 的高差（台阶/缓坡）
+        ok_cols = [[False] * nz for _ in range(nx)]
+        standable = 0
+        for i in range(nx):
+            px = g.min[0] + i * step
+            for j in range(nz):
+                fy = g.standable_below(px, g.min[2] + j * step, floor + band)
+                ok = fy is not None and fy >= floor - band
+                ok_cols[i][j] = ok
+                standable += 1 if ok else 0
+        # 从镜头最近的可站格出发做连通域（4 邻接）
+        si = min(nx - 1, max(0, int(round((cx - g.min[0]) / step))))
+        sj = min(nz - 1, max(0, int(round((cz - g.min[2]) / step))))
+        if not ok_cols[si][sj]:
+            best = None
+            for i in range(nx):
+                for j in range(nz):
+                    if ok_cols[i][j]:
+                        d2 = (i - si) ** 2 + (j - sj) ** 2
+                        if best is None or d2 < best[0]:
+                            best = (d2, i, j)
+            if best is not None:
+                si, sj = best[1], best[2]
+        reached = 0
+        if ok_cols[si][sj]:
+            seen = [[False] * nz for _ in range(nx)]
+            stack = [(si, sj)]
+            seen[si][sj] = True
+            while stack:
+                i, j = stack.pop()
+                reached += 1
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    a, b = i + di, j + dj
+                    if 0 <= a < nx and 0 <= b < nz and not seen[a][b] and ok_cols[a][b]:
+                        seen[a][b] = True
+                        stack.append((a, b))
+        area = round(reached * step * step, 1)
+        total_cols = nx * nz
+        out["metrics"]["plane"] = {"sampled": total_cols, "standable": standable,
+                                   "ratio": round(standable / total_cols, 3) if total_cols else 0.0,
+                                   "sample_step_m": round(step, 2)}
+        out["metrics"]["walk_area_m2"] = area
+        if area < _MIN_WALK_AREA:
+            out["issues"].append(
+                f"从海报落点能走通的面积只有 {area}m²"
+                f"（{reached} 个可站格 × {step:.1f}m，全局可站 {standable}/{total_cols}）"
+                f" ⇒ 只有一个坑能站，进去基本走不动")
+            out["ok"] = False
+    except Exception as e:  # noqa: BLE001 —— 验收异常不阻塞生成
+        return {"ok": True, "issues": [], "metrics": {}, "skipped": f"几何验收异常: {str(e)[:80]}"}
+    return out
+
+
+def _nearest_standable(g: "_VoxelGrid", cx: float, cz: float,
+                       cy: float, max_r: float) -> Optional[dict]:
+    """以海报机位为中心向外找最近的可站立点 → {dist, x, z, floor_y} / None。
+
+    只接受"不高于镜头"的地面（floor_y ≤ cy + 0.5），否则会把屋顶/树冠当成落点。
+    阶梯用这个距离挑产物：距离越小，切行走的镜头偏移越小（用户要求"不要有太大偏差"）。
+    """
+    r = max(g.res * 4, 0.5)
+    while r <= max_r:
+        n = max(8, int(round(2 * math.pi * r / max(g.res * 4, 0.4))))
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            px, pz = cx + r * math.cos(a), cz + r * math.sin(a)
+            fy = g.standable_below(px, pz, cy + 0.6)
+            if fy is not None and fy <= cy + 0.5:
+                return {"dist": round(r, 2), "x": round(px, 2), "z": round(pz, 2),
+                        "floor_y": round(fy, 2)}
+        r += max(g.res * 4, 0.75)
+    return None
 
 
 def suggest_voxel_for(size: Optional[list], budget: int = WALK_LIMITS["max_voxels"]) -> Optional[float]:
@@ -1086,11 +1407,13 @@ def derive_ladder(opts: dict, scene_type: str,
     dy0 = max(SEED_GROUND_OFFSET, h * 0.5)
     fill0 = float(opts.get("fill_size") or FILL_SIZE)
     need = 0.0 if not open_span else open_span / FILL_SPAN_FACTOR * CHESSBOARD_MARGIN
+    flag = _SCENE_FILL_FLAG.get(scene_type)
+    if flag == "--voxel-floor-fill" and need > FILL_DILATE_MAX:
+        need = FILL_DILATE_MAX      # 只封顶自动放宽的那一截，依据见 FILL_DILATE_MAX 注释
     fill1 = round(min(FILL_MAX, max(fill0, need)), 2)
     fill2 = round(min(FILL_MAX, fill1 * 1.6), 2)
     op1 = round(min(0.6, max(op0 * 3.0, op0 + 0.15)), 3)
     carve = f"{h},{r}"
-    flag = _SCENE_FILL_FLAG.get(scene_type)
     plans: list = []
     if flag:
         # 档位名会直接出现在进度条和诊断日志里，必须看得出"用的哪种补全"
@@ -1103,6 +1426,20 @@ def derive_ladder(opts: dict, scene_type: str,
             {"label": f"{scene_type}/{short}{fill2}/削薄墙", "fill": (flag, str(fill2)),
              "carve": carve, "opacity": str(op1), "dy": round(dy0 + 1.0, 2)},
         ]
+        if scene_type == "outdoor":
+            # ★ 2026-10-31 实测（刘祠堂背）：裸 carve 能让海报那一列站住（地面 -1.17，只比
+            #   海报机位低 1.54m），但可站平面只有 6%（splat 地面本身有孔洞）；而 floor-fill
+            #   1.6/2.56 的 XZ 膨胀会把镜头那列连同附近的墙一起填死（最近可站反而被推到 2m 外）。
+            #   ⇒ 补一档"小半径 floor-fill"：补地面孔洞，又不至于吞掉贴墙的机位。
+            plans.insert(0, {"label": f"outdoor/{short}{FILL_DILATE_MAX}",
+                             "fill": (flag, str(FILL_DILATE_MAX)),
+                             "carve": carve, "opacity": str(op0), "dy": round(dy0, 2)})
+            # ★ 再补一档「带聚类的裸 carve」：splat 拍到的地面本身就是实心，补全只会在开阔街道上
+            #   帮倒忙（floor-fill 把贴墙机位填死、ext-fill 只留孤岛）。此前户外阶梯里只有
+            #   "不聚类"的裸 carve ⇒ 关掉聚类后离群点把产物撑到模型的 2.5 倍（86M 体素）。
+            #   聚类 seed 现在优先取海报机位，能保住机位所在的那段街道。
+            plans.insert(1, {"label": "outdoor/裸carve", "fill": None,
+                             "carve": carve, "opacity": str(op0), "dy": round(dy0, 2)})
     else:
         plans += [
             {"label": "object/裸carve", "fill": None, "carve": carve,
@@ -1927,6 +2264,9 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     #   （刘祠堂背 20/20 次 seed_outside 有一半是这么来的）。
     #   所以「包围盒 / 探针 seed / 采样点」一律先搬到世界系再参与计算。
     tf = await _display_transform(model_id)
+    # ★ 几何验收门的基准（海报机位）：在 try 之前取，生成后半段的体检也要用；
+    #   取不到就退化成"只按体积/密度判达标"。
+    _cam = await _saved_camera(model_id)
     # ★ 文件系原值必须留着：自动正立纠正会换 tf，届时包围盒/seed/裁剪盒要按新 tf 重算。
     _b_raw_lo, _b_raw_hi = b_lo, b_hi
     _probe_seed = probe.get("seed")
@@ -2211,12 +2551,18 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                                 for p in _ladder))
                     # ★ 官方阶梯：plan（fill/胶囊/opacity/seed 高度）× seed 候选；
                     #   每步都便宜（真机 1~3s），命中"密度优秀"即停，否则保留**最优**产物。
-                    _best = {"dens": -1.0, "files": None, "label": ""}
+                    _best = {"dens": -1.0, "geo": False, "dist": 999.0, "files": None, "label": ""}
                     _cx = round((float(_r_lo[0]) + float(_r_hi[0])) / 2, 3) if _r_lo else None
                     _cz = round((float(_r_lo[2]) + float(_r_hi[2])) / 2, 3) if _r_lo else None
                     _gy = float(_r_lo[1]) if _r_lo else 0.0
                     _variant_seeds = []
-                    if _cx is not None:
+                    if _cam is not None:
+                        # ★ 官方铁律：seed 取"视口相机位置"（人站的位置）。海报机位就是那个点。
+                        #   不用它而用包围盒中心时，filter-cluster 会按中心选簇：实测刘祠堂背
+                        #   机位 z=-4 与中心 z=70 不在同一簇 ⇒ 海报所在的整段街道被当离群点裁掉
+                        #   （裸 carve 下镜头列直接没有地面）。
+                        _variant_seeds.append([round(float(_cam[0]), 3), 'cam', round(float(_cam[2]), 3)])
+                    elif _cx is not None:
                         _variant_seeds.append([_cx, 0.0, _cz])          # (x, dy, z) 占位，按 plan.dy 填 y
                     for _sd in _seeds[:2]:                              # 再补一个"点云密度柱"seed
                         if _cx is None or abs(_sd[0] - _cx) > 0.05:
@@ -2236,7 +2582,13 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                             total_attempts += 1
                             if total_attempts > MAX_TOTAL_ATTEMPTS:
                                 break
-                            if _vs[1] is None:      # 用点云柱自带的高度
+                            if _vs[1] == 'cam':
+                                # 海报机位柱：相机常贴地（y≈地面），seed 取地面上方 1m，
+                                # 并随档位抬高（官方 dy 策略：胶囊放不下就往上试）
+                                _seed_use = [_vs[0],
+                                             round(float(_cam[1]) + 0.7 + float(_pl["dy"]), 3),
+                                             _vs[2]]
+                            elif _vs[1] is None:      # 用点云柱自带的高度
                                 _sy = _vs[0], None
                                 _seed_use = next((s for s in _seeds if abs(s[0] - _vs[0]) < 0.05), _seeds[0])
                             else:
@@ -2290,6 +2642,8 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                             _stats = _parse_voxel_stats(out)
                             _ok2, _why = await asyncio.to_thread(_validate_voxel, home)
                             _wq: dict = {}      # 放这里显式初始化，避免引用上一次迭代的旧值
+                            _geo: dict = {}
+                            _geo_ok = False
                             # ★ 官方判据：carve 必须真的挖出空间（mixed leaves > 0 且 seed 未越界）
                             if _ok2 and (_stats.get("seed_outside") or _stats.get("carve_skipped")):
                                 _ok2 = False
@@ -2309,24 +2663,49 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                     logger.info(f"[collision] {task_id} 尝试#{attempts} 因密度不足放弃，"
                                                 f"换下一方案")
                             if _ok2:
-                                # ★ 保留"最优产物"：密度优先。达到"优秀线"(0.20%)立即收工；
-                                #   否则先暂存，继续试下一个方案，最后用最好的那份。
+                                # ★ 几何验收门（2026-10-31）：体积/密度全绿 ≠ 站得起来。
+                                #   实测刘祠堂背：密度达标、指标全过，但海报镜头那一列从 -2m 到
+                                #   13m 全实心（floor-fill 3.45 只在 XZ 膨胀，把街道填死），切行走
+                                #   被引擎搬到 57m 外。这里按海报镜头做几何验收，不达标就换下一档。
+                                _geo = await asyncio.to_thread(check_walk_geometry, home, _cam, None,
+                                                               _auto_size)
+                                _geo_ok = bool(_geo.get("ok"))
+                                _gm = _geo.get("metrics") or {}
+                                # 偏差距离：镜头列站得住 = 0（只差平面成片度）；否则取最近可站点距离
+                                _floor_ok = ((_gm.get("camera_column") or {}).get("floor_y")) is not None
+                                _geo_dist = 0.0 if _floor_ok else float(
+                                    (_gm.get("nearest_standable") or {}).get("dist") or 999.0)
+                                if not _gm.get("camera_in_grid", True) \
+                                        or float(_gm.get("range_ratio") or 1.0) > _GRID_RANGE_MAX:
+                                    _geo_dist = 999.0     # 不可信产物不参与"偏差最小"评比
+                                if not _geo_ok:
+                                    _diag(task_id, f"尝试#{attempts}({_label}) 几何验收不达标："
+                                                   + "；".join(_geo.get("issues") or [])
+                                                   + f"｜镜头列={(_geo.get('metrics') or {}).get('camera_column')}",
+                                          level="warn")
+                            if _ok2:
+                                # ★ 保留"最优产物"：几何验收通过优先，其次密度。
+                                #   达到"优秀线"(0.20%)且几何合格立即收工；否则先暂存，
+                                #   继续试下一个方案，最后用最好的那份。
                                 _dens_now = float((_wq.get("metrics") or {}).get("node_density") or 0)
                                 _via_now = f"{_label}" + ("" if round_label == "原始源" else "(预处理)")
                                 _best.setdefault("plan", {})
-                                if _dens_now > _best["dens"]:
+                                if (int(_geo_ok), -round(_geo_dist, 1), _dens_now) > \
+                                        (int(_best.get("geo") or False),
+                                         -round(float(_best.get("dist") or 999.0), 1), _best["dens"]):
                                     try:
                                         _stash = (norm_dir or (home / '.stash'))
                                         _stash.mkdir(parents=True, exist_ok=True)
                                         for _f2 in _voxel_paths(home):
                                             if _f2.exists():
                                                 shutil.copy2(_f2, _stash / _f2.name)
-                                        _best.update(dens=_dens_now, files=_stash, label=_via_now,
+                                        _best.update(dens=_dens_now, geo=_geo_ok, dist=_geo_dist,
+                                                     files=_stash, label=_via_now,
                                                      seed=seed_str_use, plan=dict(_pl))
                                     except Exception:  # noqa: BLE001
-                                        _best.update(dens=_dens_now, files=None, label=_via_now,
-                                                     seed=seed_str_use)
-                                if _dens_now >= 0.002:      # ≥0.20% = 优秀，直接定稿
+                                        _best.update(dens=_dens_now, geo=_geo_ok, dist=_geo_dist,
+                                                     files=None, label=_via_now, seed=seed_str_use)
+                                if _geo_ok and _dens_now >= 0.002:      # ≥0.20% = 优秀，直接定稿
                                     via = _via_now
                                     used_plan = dict(_pl)
                                     seed_str = seed_str_use
@@ -2367,8 +2746,11 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                             seed_str = _best.get("seed") or seed_str
                             ok = True
                             logger.info(f"[collision] {task_id} ✅ 采用最优暂存产物（{via}，"
-                                        f"密度 {_best['dens'] * 100:.2f}%）")
-                            _diag(task_id, f"✅ 采用最优暂存产物：{via} 密度={_best['dens'] * 100:.2f}%")
+                                        f"密度 {_best['dens'] * 100:.2f}%，"
+                                        f"几何验收={'通过' if _best.get('geo') else '未通过'}）")
+                            _diag(task_id, f"✅ 采用最优暂存产物：{via} 密度={_best['dens'] * 100:.2f}%"
+                                           f" 几何验收={'通过' if _best.get('geo') else '未通过（行走会受限）'}",
+                                  level="info" if _best.get("geo") else "warn")
                         except Exception as _e2:  # noqa: BLE001
                             logger.warning(f"[collision] {task_id} 暂存产物恢复失败: {_e2}")
                     if ok or gpu_hung:
@@ -2433,7 +2815,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         )
         return False
 
-    _drop_backup(saved)
+    _retain_backup(saved)
 
     # 成功：回写探针结果（url/尺寸/生成时间），不改 model_url/format
     from app.utils.model_path import detect_collision_url
@@ -2449,12 +2831,23 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     duration_sec = round(time.time() - t0, 1)
     # ★ 行走可用性自检（不达标 → metadata.walk_ok=False，界面提示重建）
     walk_check = await asyncio.to_thread(check_walk_quality, home)
+    # ★ 几何验收门（定稿产物再量一次，结论随 metadata 落库，界面能看到具体原因）
+    _geo_final = await asyncio.to_thread(check_walk_geometry, home, _cam, None, _auto_size)
+    if _geo_final.get("issues"):
+        walk_check.setdefault("issues", []).extend(_geo_final["issues"])
+        walk_check["ok"] = False
+    if _geo_final.get("metrics"):
+        walk_check.setdefault("metrics", {}).update(_geo_final["metrics"])
     # ★ 范围自检：碰撞体 sceneBounds 不该远大于模型自身包围盒（大到 2.5 倍以上说明离群点没裁掉，
     #   引擎会在稀疏巨型网格里找不到立足点 ⇒ 进得去走不了，实测丽水莲都 300m 高即为此）
     try:
         if b_lo is not None and b_hi is not None:
             _vj = _read_json(js) or {}
-            _sb = _vj.get("sceneBounds") or {}
+            # ★ 用 gridBounds（引擎真正吃进去的网格范围），不用 sceneBounds：
+            #   sceneBounds 是**裁剪前**源点云的范围，--filter-box 裁掉离群点后它仍然很大，
+            #   拿它当分子会把正常产物判成"2.5 倍、离群点未裁"（实测刘祠堂背：网格 46×20×201m
+            #   已裁干净，sceneBounds 仍是 55×29×207m）。
+            _sb = _vj.get("gridBounds") or {}
             if _sb.get("min") and _sb.get("max"):
                 _vsz = [abs(float(_sb["max"][i]) - float(_sb["min"][i])) for i in range(3)]
                 _msz = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]

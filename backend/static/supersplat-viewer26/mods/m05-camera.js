@@ -862,6 +862,30 @@ class FlyController {
         }
         this._storeSpawn();
     }
+    /** 相机注视点（环绕 pivot）= position + forward × distance：保存构图的主角在这里。 */
+    _lookTarget(camera) {
+        if (!camera.calcFocusPoint) return null;
+        const t = new Vec3();
+        camera.calcFocusPoint(t);
+        return t;
+    }
+    /** 相机水平视线单位向量（用注视点减眼睛，忽略俯仰）。 */
+    _lookDir(camera) {
+        const t = this._lookTarget(camera);
+        if (!t) return null;
+        const dx = t.x - camera.position.x;
+        const dz = t.z - camera.position.z;
+        const l = Math.hypot(dx, dz);
+        return l > 0.2 ? { x: dx / l, z: dz / l } : null;
+    }
+    /** 运行时胶囊是否真的全在自由空间：轴上取 6 点（脚 → 头顶）问 isFreeAt。
+     *  柱/射线判据与 isFreeAt 会不一致（实测"放得下"的柱子整轴嵌在实体里）。 */
+    _capsuleFree(x, eyeY, z) {
+        for (let t = 0; t <= 5; t++) {
+            if (!this.collision.isFreeAt(x, eyeY - this.eyeHeight + t * 0.32, z)) return false;
+        }
+        return true;
+    }
     update(deltaTime, inputFrame, camera) {
         const { move, rotate } = inputFrame.read();
         applyFrameRotation(this._targetAngles, rotate);
@@ -1166,6 +1190,43 @@ class OrbitController {
 const FIXED_DT = 1 / 60;
 const MAX_SUBSTEPS = 10;
 /**
+ * 沿「保存镜头的视线方向」往前找第一个能站住的柱子。
+ *
+ * Why：海报机位常是贴着店面、甚至站在建筑体块里拍的（实测刘祠堂背：机位 x=-2.14，
+ * 街道中心 x≈7 ⇒ 那一柱从 0.37 到 3m+ 全实心）。这时"原地站"不可能，而横向环搜会
+ * 飘到别处。用户保存的是**一条视线** ⇒ 最合直觉的落点是视线与可站地面的第一个交点。
+ */
+function findSpawnAlongView(collision, cam, dir, halfHeight, out) {
+    if (!dir) return false;
+    const stepY = halfHeight * 2;
+    const eye = stepY - 0.2;                       // hover 0.2 + eye 1.3
+    for (let d = 0; d <= 80; d += 1) {
+        const x = cam.x + dir.x * d;
+        const z = cam.z + dir.z * d;
+        // ★ 逐层往下穿：这台街上空挂着成排装饰（实测从上方打射线先命中的是装饰顶棚，
+        //   于是"同层"判据把整条视线全拒了）。命中面若头顶不够胶囊高 ⇒ 判为遮挡层，
+        //   从它下方 0.25m 续探，直到找到真正站得住的那一层（最多 4 层）。
+        let from = cam.y + 2;
+        for (let layer = 0; layer < 4; layer++) {
+            const h = collision.queryRay(x, from, z, 0, -1, 0, 30);
+            if (!h) break;
+            if (h.y > cam.y + 0.5 || h.y < cam.y - 8) break;      // 天上/过深空腔：这条线放弃
+            const up = collision.queryRay(x, h.y + 0.3, z, 0, 1, 0, stepY + 0.4);
+            const tall = !up || up.y - h.y >= stepY;
+            if (tall) {
+                let free = true;
+                for (let t = 0; t <= 5; t++) {
+                    if (!collision.isFreeAt(x, h.y + eye - 1.3 + t * 0.32, z)) { free = false; break; }
+                }
+                if (free) { out.set(x, h.y, z); return true; }
+            }
+            from = h.y - 0.25;
+        }
+    }
+    return false;
+}
+
+/**
  * 兜底出生点：相机在网格外/高空（showcase 自动取景常在场景外几十米）时，
  * 从相机位置沿竖直方向找不到落点 ⇒ 玩家会一直自由落体。改为从碰撞网格中心
  * 及其四周找一块"胶囊放得下"的地面。
@@ -1210,6 +1271,29 @@ const spawnProbe = new Vec3();
  * collision handles walls and obstacles. When airborne, normal gravity applies.
  */
 class WalkController {
+    /** 相机注视点（环绕 pivot）= position + forward × distance：保存构图的主角在这里。 */
+    _lookTarget(camera) {
+        if (!camera.calcFocusPoint) return null;
+        const t = new Vec3();
+        camera.calcFocusPoint(t);
+        return t;
+    }
+    /** 相机水平视线单位向量（注视点减眼睛，忽略俯仰）。 */
+    _lookDir(camera) {
+        const t = this._lookTarget(camera);
+        if (!t) return null;
+        const dx = t.x - camera.position.x;
+        const dz = t.z - camera.position.z;
+        const l = Math.hypot(dx, dz);
+        return l > 0.2 ? { x: dx / l, z: dz / l } : null;
+    }
+    /** 运行时胶囊是否真的全在自由空间：轴上取 6 点（脚 → 头顶）问 isFreeAt。 */
+    _capsuleFree(x, eyeY, z) {
+        for (let t = 0; t <= 5; t++) {
+            if (!this.collision.isFreeAt(x, eyeY - this.eyeHeight + t * 0.32, z)) return false;
+        }
+        return true;
+    }
     /**
      * Optional collision for capsule collision with sliding
      */
@@ -1303,8 +1387,48 @@ class WalkController {
             // foot sits at `floor + hoverHeight`, head at `floor + hoverHeight
             // + capsuleHeight`.
             const _half = (this.capsuleHeight + this.hoverHeight) * 0.5;
-            const _okDirect = findCylinderSpawn(this.collision, camera.position.x, camera.position.y, camera.position.z, _half, this.capsuleRadius, spawnProbe);
-            const _ok = _okDirect || findFallbackSpawn(this.collision, _half, this.capsuleRadius, spawnProbe);
+            // ★ 落点搜索中心搬到「相机正下方的可见地面」：官方按相机点做 ±5m 三维格点搜索，
+            //   而点云只扫到表面、街面以下是**未观测空腔**（对碰撞体而言是自由空间），
+            //   于是最近的合法落点常在地下 ⇒ 一进行走就沉到地里（用户实测刘祠堂背）。
+            //   以可见地面为中心后：① 落点必然贴着看得见的街面；② 第 0 格即命中，
+            //   把"整个 ±5m 立方 × 每候选 25 列双向射线"的搜索缩掉，切换耗时同步下降。
+            let _ox = camera.position.x;
+            let _oy = camera.position.y;
+            let _oz = camera.position.z;
+            // ★★ 用户定稿口径：**保存过镜头 ⇒ 行走就站在保存机位的 XZ 上**，水平一律不动，
+            //   只把眼睛抬到脚下地面之上；该点胶囊若嵌在实体里，只允许沿**竖直方向**往上
+            //   抬到自由（最多 +2.4m）。旧实现拿"能不能站住"当理由横向搜索，实测把人放到
+            //   77m 外的网格中心（=建筑体块里）⇒ 用户看到"人凭空跑到模型中间"。
+            const _eye = this.hoverHeight + this.eyeHeight;
+            // 起跳点抬到相机上方 2m：机位常正好贴在路面上（实测 y=0.37 而命中也是 0.37），
+            // 从表面处起跳会命中皮肤底面 ⇒ 地面基准取错。
+            const _f0 = this.collision.queryRay(_ox, _oy + 2, _oz, 0, -1, 0, 22);
+            let _ok = false;
+            if (_f0) {
+                for (let i = 0; i <= 8; i++) {
+                    const _ey = _f0.y + _eye + i * 0.3;
+                    if (this._capsuleFree(_ox, _ey, _oz)) {
+                        spawnProbe.set(_ox, _ey - _eye, _oz);
+                        _ok = true;
+                        break;
+                    }
+                }
+            }
+            // ② 机位在墙里/楼里 ⇒ 沿保存镜头的视线往前走，站到"你看的那个东西"上
+            if (!_ok) {
+                const _ld = this._lookDir(camera);
+                const _ft = this._lookTarget(camera);
+                const _ff = _ft ? this.collision.queryRay(_ft.x, _ft.y + 2, _ft.z, 0, -1, 0, 26) : null;
+                _ok = findSpawnAlongView(this.collision, camera.position, _ld, _half, spawnProbe);
+                void _ff;
+            }
+            // ③ 视线上也没有 ⇒ 才退回官方就近搜索
+            if (!_ok) {
+                if (_f0) _oy = _f0.y + _half * 0.9;
+                _ok = findCylinderSpawn(this.collision, _ox, _oy, _oz, _half, this.capsuleRadius, spawnProbe);
+            }
+            if (_ok && _f0 && spawnProbe.y < _f0.y - 0.5) _ok = false;
+            if (!_ok) _ok = findFallbackSpawn(this.collision, _half, this.capsuleRadius, spawnProbe);
             if (_ok) {
                 // spawnProbe is the floor world position the cylinder rests
                 // on. Eye sits hoverHeight + eyeHeight above the floor.
