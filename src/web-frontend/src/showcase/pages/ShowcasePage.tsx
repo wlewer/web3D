@@ -117,7 +117,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261031z11';
+const VIEWER_VERSION = '20261031z12';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1129,7 +1129,12 @@ function ModelPreviewModal({
     });
     if (!isLodContent) {
       // ★ 强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转，与后台预览对齐
-      params.set('webgl', '1');
+      // ★ 2026-10-31 性能 A/B 开关（?gpu=1）：非 LOD 也走 WebGPU（GPU 排序）。
+      //   默认仍关——只有实测确认无 Y 翻转、且帧率明显更好，才会考虑改默认。
+      let forceGpu = false;
+      try { forceGpu = new URLSearchParams(window.location.search).get('gpu') === '1'; } catch { /* 忽略 */ }
+      if (forceGpu) params.set('webgpu', '1');
+      else params.set('webgl', '1');
     }
     // ★ 引擎内建四层渐进（?wb=1，仅高斯族）：四层在引擎场景内渲染，父页面 overlay 停用。
     //   wbMode='direct' ⇒ 传 wb=direct：viewer26 侧 mods 总开关只认 wb=1 ⇒ direct = 引擎

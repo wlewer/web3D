@@ -869,6 +869,18 @@
                 timeline.ms = core.rampMsFor(timeline.count);
                 tick(performance.now());
             }
+            // ★★ 2026-10-31 性能（加载慢的主因之一）：m13 的「绘制数闸门」从来没被驱动
+            //   （limit 恒为 0 ⇒ 显形全程按**全量**绘制）。丽水 1450 万 splat 实测：
+            //   显形 9s 内 6~15fps，显形一结束立刻 60fps。这里把闸门接到显形水位上：
+            //   只画"已经显形的那些 + 15% 余量"，显形结束再放开。
+            try {
+                var _P = (typeof window !== 'undefined') ? window.__wbProgressive : null;
+                if (_P && typeof _P.setLimit === 'function' && timeline.count) {
+                    _P.setLimit(stats.done
+                        ? 0
+                        : Math.min(timeline.count, Math.ceil(stats.revealK * 1.15) + 200000));
+                }
+            } catch (e) { /* fail-soft：闸门失效不影响显形 */ }
             // ③ 设备级 chunk（覆盖尚未编译的材质）
             patchDeviceChunk(this.device);
             // ④ 兜底：>= 第 3 帧再打一次 material 级 —— 那时若 shader 已编译，只能靠它 + update() 重编译。
