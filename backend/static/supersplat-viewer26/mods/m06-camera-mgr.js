@@ -85,6 +85,9 @@ class CameraManager {
         }
         const walkSource = new WalkSource();
         const flySource = new FlySource();
+        // ★ 2026-10-31 预判避障：walkSource 也要能查碰撞体（原先只有控制器有），
+        //   否则只能"撞上了才知道被挡"，做不到提前偏开。
+        walkSource.collision = collision;
         const sourcesByMode = {
             walk: walkSource,
             fly: flySource
@@ -92,6 +95,8 @@ class CameraManager {
         walkSource.onComplete = flySource.onComplete = () => {
             events.fire('navigateComplete');
         };
+        // ★ 只读暴露：探针/调试需要观察路点推进（不参与运行逻辑）
+        this.walkSource = walkSource;
         const getController = (cameraMode) => {
             return controllers[cameraMode];
         };
@@ -314,6 +319,19 @@ class CameraManager {
                 // ★ 把点选法线一并交给目标源：walk 源据此判墙面并按 0.3m 停距到达
                 //   （此前 normal 只用于 navTarget:set 画光标，walk 停距无从判断）。
                 source.navigateTo(position, speedMul, normal);
+                // ★★ 2026-10-31 路径规划（m28-walk-nav）：直线被挡时，用碰撞体素做 A* 绕行。
+                //   规划失败（无路/太远/未加载）就保持直线——局部预判避障仍然生效。
+                if (state.cameraMode === 'walk' && typeof window.__wbPlanWalkPath === 'function') {
+                    try {
+                        const path = window.__wbPlanWalkPath(position);
+                        if (path && path.length > 1) {
+                            source.setPath(path);
+                            events.fire('navPath:set', path);
+                        }
+                    } catch (e) {
+                        console.warn('[nav] 路径规划失败，按直线走', e);
+                    }
+                }
                 events.fire('navTarget:set', position, normal);
             }
         });

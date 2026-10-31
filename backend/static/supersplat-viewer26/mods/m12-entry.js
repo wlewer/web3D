@@ -1674,6 +1674,27 @@ const main = async (canvas, settingsJson, config) => {
     // ★ 2026-10-31 取证钩子：程序化「走到 (x,z)」，与点选走同一条 navigateTo 通路
     //   （camera-manager 的 tap-to-navigate）。探针用它构造"目标在墙后"的受阻场景，
     //   验证受阻绕行；正常交互不经过这里。
+    window.__wbWalkDbg = () => {
+        const m = window.__wbCamMgr && window.__wbCamMgr();
+        const w = m && m.walkSource;
+        const cam = window.__wbCam && window.__wbCam();
+        if (!w || !cam) return null;
+        const t = w._target;
+        return {
+            active: !!t,
+            xzDist: t ? +Math.hypot(t.x - cam.p[0], t.z - cam.p[2]).toFixed(2) : null,
+            pathLen: w._path ? w._path.length : 0,
+            pathIdx: w._pathIndex || 0,
+            waypoint: w._path && w._path[w._pathIndex]
+                ? [w._path[w._pathIndex].x, w._path[w._pathIndex].z].map((v) => +v.toFixed(2)) : null,
+            avoid: +(w._avoid || 0).toFixed(1),
+            detour: +(w._detour || 0).toFixed(2),
+            detourCount: w._detourCount || 0,
+            stall: +(w._stallTime || 0).toFixed(2),
+            lastMoved: +(w._lastMoved || 0).toFixed(3),
+            lastInput: +(w._lastInput || 0).toFixed(3),
+        };
+    };
     window.__wbWalkTo = (x, z, y) => {
         const g = window.__wbGlobal && window.__wbGlobal();
         const cam = g && g.camera;

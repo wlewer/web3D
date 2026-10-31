@@ -1666,6 +1666,11 @@ const DETOUR_SEC = 0.8;
 const DETOUR_MAX_TRIES = 3;
 /** 目标近于这个距离时不做绕行（点墙 = 想走到墙边停住，绕过去是错的） */
 const DETOUR_MIN_DIST = 3;
+/** ★ 预判避障参数（用户规则：提前绕开即将触碰的障碍，不许"撞上才停"） */
+const AVOID_PROBE_DIST = 1.4;     // 前向探测距离（米）
+const AVOID_HALF_WIDTH = 0.3;     // 探测走廊半宽（胶囊半径 0.2 + 余量）
+const AVOID_ANGLES = [18, -18, 36, -36, 54, -54, 72, -72, 90, -90];
+const AVOID_RATE = 220;           // 偏转角平滑速度（度/秒）
 /**
  * 墙面目标的到达半径（米）= 停距。标准取「运行时胶囊半径 0.2 + 10cm 余量」：
  * 点击墙体表面后停在墙前 0.3m，既不贴脸（贴脸时 0.2 胶囊已顶墙、视线里全是墙面像素），
@@ -1720,6 +1725,20 @@ class WalkSource {
     _detourSide = 1;
     _detourCount = 0;
     _detourFromDist = 0;
+    /** 受阻判定：连续"推不动"的累计时间 / 上一帧下发的步长 */
+    _stallTime = 0;
+    _lastInput = 0;
+    /** 预判避障：已应用的偏转角（度，平滑值）/ 目标偏转角 / 上次成功方向 */
+    _avoid = 0;
+    _avoidTarget = 0;
+    _avoidSign = 1;
+    /** 碰撞体引用（m06 在构造后注入；没有就退化成"撞上再绕"） */
+    collision = null;
+    /** A* 路径（m28-walk-nav 规划后注入）：世界坐标路点，逐段推进 */
+    _path = null;
+    _pathIndex = 0;
+    /** true = 部分路径（目标完全封死，走到最近可达处就停） */
+    _pathPartial = false;
     get isActive() {
         return this._target !== null;
     }
@@ -1744,6 +1763,27 @@ class WalkSource {
         this._detour = 0;
         this._detourSide = 1;
         this._detourCount = 0;
+        this._avoid = 0;
+        this._avoidTarget = 0;
+        this._stallTime = 0;
+        this._lastInput = 0;
+        this._path = null;
+        this._pathIndex = 0;
+        this._pathPartial = false;
+    }
+    /**
+     * 注入 A* 规划出的路点（世界坐标数组 [[x,y,z], ...]，含终点）。
+     * 只负责"朝哪一个点走"，到达/受阻/末段限速仍按最终目标算。
+     */
+    setPath(points) {
+        if (!Array.isArray(points) || points.length === 0) {
+            this._path = null;
+            this._pathIndex = 0;
+            return;
+        }
+        this._path = points.map((p) => new Vec3(p[0], p[1], p[2]));
+        this._pathPartial = !!points.partial;
+        this._pathIndex = 0;
     }
     /**
      * Cancel any active auto-walk.
@@ -1757,6 +1797,11 @@ class WalkSource {
             this._lastXzDist = null;
             this._lastMoved = 0;
             this._detour = 0;
+            this._avoid = 0;
+            this._avoidTarget = 0;
+            this._path = null;
+            this._pathIndex = 0;
+            this._pathPartial = false;
             this.onComplete?.();
         }
     }
@@ -1774,9 +1819,33 @@ class WalkSource {
         const target = this._target;
         const cameraPosition = camera.position;
         const cameraAngles = camera.angles;
-        const dx = target.x - cameraPosition.x;
-        const dz = target.z - cameraPosition.z;
-        const xzDist = Math.sqrt(dx * dx + dz * dz);
+        const dxT = target.x - cameraPosition.x;
+        const dzT = target.z - cameraPosition.z;
+        const xzDist = Math.sqrt(dxT * dxT + dzT * dzT);
+        // ★ 路径跟随：朝当前路点走，进入 1m 就推进到下一段；xDist（到终点）仍用于到达/末段限速
+        let dx = dxT;
+        let dz = dzT;
+        if (this._path && this._path.length) {
+            while (this._pathIndex < this._path.length - 1) {
+                const wp = this._path[this._pathIndex];
+                if (Math.hypot(wp.x - cameraPosition.x, wp.z - cameraPosition.z) < 1.0) {
+                    this._pathIndex++;
+                    this._lastXzDist = null;      // 换段：重置测距基线
+                    this._stallTime = 0;
+                }
+                else {
+                    break;
+                }
+            }
+            const wp = this._path[Math.min(this._pathIndex, this._path.length - 1)];
+            dx = wp.x - cameraPosition.x;
+            dz = wp.z - cameraPosition.z;
+            // ★ 部分路径（目标完全封死）：走到最近可达处就停，不再朝墙里顶
+            if (this._pathPartial && this._pathIndex >= this._path.length - 1 && Math.hypot(dx, dz) < 0.8) {
+                this.cancel();
+                return;
+            }
+        }
         // arrival（墙面目标用 WALL_STANDOFF，地面用 ARRIVAL_DIST）
         if (xzDist < this._arrivalDist) {
             this.cancel();
@@ -1794,10 +1863,15 @@ class WalkSource {
         //   统一用 simDt 后输入与物理严格同源。
         const simDt = Math.min(dt, MAX_SUBSTEPS * FIXED_DT);
         const remain = xzDist - this._arrivalDist;
-        // ★ 末段（<1.2m）本来就会主动降速，速度低于阈值是设计行为，不能当"受阻"——
-        //   否则最后一步会被判卡住并取消（观感就是"快到点突然停住"）。
-        if (remain >= 1.2 && this._detour <= 0 &&
-            this._progress.update(xzDist, simDt, BLOCKED_SPEED, BLOCKED_DURATION)) {
+        // ★★ 2026-10-31 受阻判定换成**自校准口径**：上一帧"指令步长 vs 实测推进"。
+        //   旧口径是"速度 < 0.6 m/s 持续 0.2s"——预判避障会主动降速转弯，被它误判成撞墙，
+        //   走两步就取消（实测 30s 位移 24m → 4.4m）。只有"给了输入却推不动"才是真被挡。
+        const expected = this._lastInput;
+        const stalled = expected > 1e-4 && this._lastMoved < expected * 0.25;
+        this._stallTime = stalled ? this._stallTime + simDt : 0;
+        // ★ 末段（<1.2m）本来就会主动降速，不能当"受阻"——否则最后一步会被判卡住并取消。
+        if (remain >= 1.2 && this._detour <= 0 && this._stallTime >= BLOCKED_DURATION) {
+            this._stallTime = 0;
             // ★ 2026-10-31 受阻自动绕行（用户实测：前面一根树干挡住就不走了）。
             //   官方导航只有"直线 + 胶囊推出"，没有寻路；这里在受阻时偏向一侧继续走，
             //   连续换边 DETOUR_MAX_TRIES 次仍无进展才放弃。树/柱/墙角能绕开，楼梯与死胡同不行。
@@ -1817,8 +1891,12 @@ class WalkSource {
             this._detourFromDist = xzDist;
             this._progress.reset();
         }
-        // yaw toward target with smoothed turn rate
-        let yawDiff = getYawDiffToTarget(dx, dz, cameraAngles.y);
+        // ★★ 2026-10-31 预判避障（用户规则）：不是撞上了才停，而是提前 1.4m 探测并提前偏开。
+        //   探测沿"目标方位"做一条走廊（中轴 + 胶囊左右，膝/胸两处高度），不通就按
+        //   ±18/36/54/72/90° 找最小偏转的可行方向，平滑过渡；全不通才交给受阻兜底。
+        const baseYaw = getYawToTarget(dx, dz);
+        const avoid = this._updateAvoid(dx, dz, xzDist, cameraPosition, simDt);
+        let yawDiff = shortestAngle(baseYaw + avoid - cameraAngles.y);
         if (this._detour > 0) {
             yawDiff += this._detourSide * DETOUR_DEG;     // 绕行：暂时偏开原方向
             this._detour = Math.max(0, this._detour - dt);
@@ -1835,7 +1913,10 @@ class WalkSource {
         // WalkController applies: _angles.y += -rotate[0]
         frame.deltas.rotate.append([-yawStep, 0, 0]);
         // scale forward speed by alignment: turn in place first, then accelerate
-        const alignment = Math.max(0, Math.cos(yawDiff * Math.PI / 180));
+        // ★ 2026-10-31 预判避障后必须保底：偏转 40°+ 时 cos 会掉到 0.1 以下 ⇒ 几乎不前进
+        //   ⇒ 被判受阻、整段走不动（实测 30s 位移从 24m 掉到 8.5m）。保留 25% 前进分量，
+        //   剩下的交给胶囊推出（贴墙滑行）。
+        const alignment = Math.max(0.25, Math.cos(yawDiff * Math.PI / 180));
         let input = this.walkSpeed * this._speedMul * simDt * alignment;
         // ★ 末段限速（自校准）：重场景一步可跨 0.6~1m，直接冲过到达半径会被胶囊顶在墙上
         //   ⇒ 实际停距退化成「胶囊半径」，永远拿不到稳定停距。这里用上一帧**实测推进距离**
@@ -1846,8 +1927,75 @@ class WalkSource {
             input *= scale;
         }
         frame.deltas.move.append([0, 0, input]);
-        this._lastMoved = this._lastXzDist === null ? 0 : Math.max(0, this._lastXzDist - xzDist);
-        this._lastXzDist = xzDist;
+        this._lastInput = input;
+        // ★ 2026-10-31：受阻判定与末段限速的"推进距离"必须按**当前瞄准点**（路点）算。
+        //   跟 A* 路径时第一段可能朝后走，距**终点**会暂时变大 ⇒ 旧口径把它判成"卡住"并取消，
+        //   实测 30s 只走了 3.1m（直线场景 24m）。换成瞄准点后，绕行段也是单调逼近的。
+        const aimDist = Math.hypot(dx, dz);
+        this._lastMoved = this._lastXzDist === null ? 0 : Math.max(0, this._lastXzDist - aimDist);
+        this._lastXzDist = aimDist;
+    }
+    /**
+     * 走廊是否可走：沿 yawDeg 方向探 AVOID_PROBE_DIST 米，
+     * 取「中轴 + 胶囊左右各 AVOID_HALF_WIDTH」×「膝高 + 胸高」共 12 个点。
+     */
+    _corridorClear(yawDeg, pos) {
+        const C = this.collision;
+        const rad = yawDeg * Math.PI / 180;
+        const fx = -Math.sin(rad);
+        const fz = -Math.cos(rad);
+        const px = -fz;                       // 右向
+        const pz = fx;
+        for (const d of [AVOID_PROBE_DIST * 0.45, AVOID_PROBE_DIST]) {
+            for (const s of [-AVOID_HALF_WIDTH, 0, AVOID_HALF_WIDTH]) {
+                const x = pos.x + fx * d + px * s;
+                const z = pos.z + fz * d + pz * s;
+                // 膝高（低矮障碍/台阶）+ 胸高（墙体/树干）；眼高 po 减去胶囊的一半身位
+                if (!C.isFreeAt(x, pos.y - 1.0, z) || !C.isFreeAt(x, pos.y - 0.15, z)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    /**
+     * 每帧算出叠加到「目标方位」上的偏转角（度）：直行通畅就回 0；
+     * 否则优先保持当前偏转，仍不通就按 ±18/36/54/72/90° 找最小可行偏转（沿用上次方向）。
+     * 全部不通返回 0 —— 交给受阻兜底逻辑决定放弃。
+     */
+    _updateAvoid(dx, dz, xzDist, pos, dt) {
+        if (!this.collision || xzDist <= this._arrivalDist + 1.0) {
+            this._avoid = this._avoidTarget = 0;
+            return 0;
+        }
+        const base = getYawToTarget(dx, dz);
+        let target = this._avoidTarget;
+        if (this._corridorClear(base, pos)) {
+            target = 0;                                        // 直行通畅
+        } else if (!this._corridorClear(base + this._avoidTarget, pos)) {
+            let found = null;
+            for (const a of AVOID_ANGLES) {
+                const off = a * this._avoidSign;
+                if (this._corridorClear(base + off, pos)) { found = off; break; }
+            }
+            if (found === null) {
+                for (const a of AVOID_ANGLES) {
+                    const off = -a * this._avoidSign;
+                    if (this._corridorClear(base + off, pos)) { found = off; break; }
+                }
+            }
+            if (found === null) {
+                target = 0;                                    // 四周全封死
+            }
+            else {
+                target = found;
+                this._avoidSign = Math.sign(found) || 1;        // 记住哪边能走
+            }
+        }
+        this._avoidTarget = target;
+        const step = AVOID_RATE * Math.max(dt, 0);
+        this._avoid += math.clamp(target - this._avoid, -step, step);
+        return this._avoid;
     }
 }
 
