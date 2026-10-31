@@ -2893,6 +2893,9 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             "reason": "ready" if walk_ok else "ready_but_small",
             "url": url,
             "horizontal": hz or prev.get("horizontal"),
+            # ★ 2026-11-01：把本次用的世界系包围盒尺寸落库。几何验收门的「覆盖/范围」判据
+            #   需要模型自身尺寸；不记下来，事后复审就没法判"产物是不是孤岛/是不是撑到 4 倍"。
+            "size": list(_auto_size) if _auto_size else prev.get("size"),
             "size_bytes": size_bytes,
             "duration_sec": duration_sec,
             "fill_strategy": via,

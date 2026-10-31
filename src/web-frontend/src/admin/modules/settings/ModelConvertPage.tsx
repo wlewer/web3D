@@ -1103,23 +1103,30 @@ const ModelConvertPage: React.FC = () => {
           )}
 
           {/* ====== 已完成：下载/预览/导入 ====== */}
-          {record.status === 'completed' && (
-            <>
-              <Tooltip title="下载"><Button type="link" size="small" icon={<DownloadOutlined />}
-                onClick={() => handleDownload(record)} /></Tooltip>
-              <Tooltip title="预览"><Button type="link" size="small" icon={<EyeOutlined />}
-                onClick={() => handlePreview(record)} /></Tooltip>
-              {record.outputPath && (
-                <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
-                  <Button type="link" size="small"
-                    icon={record.targetFormat === 'auto'
-                      ? <span style={{ fontSize: 12 }}>🎬</span>
-                      : <DatabaseOutlined />}
-                    style={record.targetFormat === 'auto' ? { color: '#fa541c' } : {}}
-                    onClick={() => handleImportToLibrary(record)} /></Tooltip>
-              )}
-            </>
-          )}
+          {record.status === 'completed' && (() => {
+            // ★ 2026-11-01 用户反馈：碰撞体转换的产物是 scene.voxel.json/bin（不是可预览的模型，
+            //   也不该进模型库）——这类行只保留「下载」，否则按钮点了只会报错/误导。
+            const isCollisionTask = String((record as any).targetFormat || '').toLowerCase() === 'collision';
+            return (
+              <>
+                <Tooltip title="下载"><Button type="link" size="small" icon={<DownloadOutlined />}
+                  onClick={() => handleDownload(record)} /></Tooltip>
+                {!isCollisionTask && (
+                  <Tooltip title="预览"><Button type="link" size="small" icon={<EyeOutlined />}
+                    onClick={() => handlePreview(record)} /></Tooltip>
+                )}
+                {!isCollisionTask && record.outputPath && (
+                  <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
+                    <Button type="link" size="small"
+                      icon={record.targetFormat === 'auto'
+                        ? <span style={{ fontSize: 12 }}>🎬</span>
+                        : <DatabaseOutlined />}
+                      style={record.targetFormat === 'auto' ? { color: '#fa541c' } : {}}
+                      onClick={() => handleImportToLibrary(record)} /></Tooltip>
+                )}
+              </>
+            );
+          })()}
           <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
             onClick={async () => {
               if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
