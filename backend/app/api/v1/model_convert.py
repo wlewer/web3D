@@ -5098,6 +5098,30 @@ async def probe_collision_models(
     return await probe_models(ids, only_missing=only_missing)
 
 
+@router.post("/model-convert/reaudit-collision",
+             summary="按现行标准复审已有碰撞体产物（只读判定；apply=true 才回写）")
+async def reaudit_collision_products(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """闭环复审：判据升级后，旧产物的 walk_ok 会过期，这里用**生成时同一套口径**重算。
+
+    body: {"model_ids": [...]}（可选，缺省扫全部 approved 且有碰撞体的）、
+          {"apply": true}（缺省 false = 试运行，只出结论不落库）
+    ★ 缺 metadata.collision.size 的旧产物只出 partial 结论且**不回写**：覆盖/范围判据
+      的分母必须是生成当期同一取法的尺寸，跨口径回填会把正常产物误判成孤岛，
+      还会冲掉生成期的真实结论。这类产物走重建补齐（size 随新产物一起落库）。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 允许空 body
+        body = {}
+    ids = body.get("model_ids") or None
+    apply = bool(body.get("apply", False))
+    from app.services.collision_convert import reaudit
+    return await reaudit(ids, apply=apply)
+
+
 @router.post("/model-convert/analyze", summary="分析模型文件获取包围盒和中心点")
 async def analyze_model(
     request: Request,

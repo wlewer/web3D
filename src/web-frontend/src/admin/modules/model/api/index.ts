@@ -372,6 +372,30 @@ export const modelApi = {
       results: Array<Record<string, any>>;
     }>('/settings/model-convert/probe-collision', body);
   },
+
+  /**
+   * 碰撞体闭环复审：判据升级后，用**生成时同一套口径**重算已有产物的 walk_ok/walk_issues/walk_metrics。
+   * @param ids 指定模型；不传 = 全库 approved 且已有碰撞体的
+   * @param apply false = 试运行（只出结论不落库）；true = 回写变化项
+   * 缺生成期 size 的产物只出 partial 且不会被回写（跨口径回填会把正常产物误判成孤岛），
+   * 这类要走「生成碰撞体」重建，size 随新产物一起落库。
+   */
+  collisionReaudit: (ids?: string[], apply = false) => {
+    const body: Record<string, unknown> = { apply };
+    if (ids && ids.length) body.model_ids = ids;
+    return axiosInstance.post<{
+      audited: number;
+      full: number;
+      partial: number;
+      changed: number;
+      written: number;
+      skipped_no_product: number;
+      truncated: number;
+      applied: boolean;
+      message: string;
+      results: Array<Record<string, any>>;
+    }>('/settings/model-convert/reaudit-collision', body);
+  },
 };
 
 export default modelApi;

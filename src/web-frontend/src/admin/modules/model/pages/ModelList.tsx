@@ -34,6 +34,7 @@ import {
   ClockCircleOutlined,
   DeploymentUnitOutlined,
   ExperimentOutlined,
+  SafetyCertificateOutlined,
   InfoCircleOutlined,
   CheckOutlined,
   CloseOutlined,
@@ -989,6 +990,8 @@ export const ModelList: React.FC = () => {
   const [convertingFilter, setConvertingFilter] = useState<boolean | undefined>();
   const [lodAutoLoading, setLodAutoLoading] = useState(false);
   const [probingCollision, setProbingCollision] = useState(false);
+  // 碰撞体闭环复审（只重判结论，不重算产物）：试运行与回写共用一条通道，用这个标志防重复点
+  const [reauditing, setReauditing] = useState(false);
   const [submittedCollisionIds, setSubmittedCollisionIds] = useState<Set<string>>(new Set());
   const collisionBatchMapRef = useRef<Map<string, string>>(new Map());
   // 编辑弹窗内「一键生成碰撞体」的提交中态（按钮 loading，避免连点）
@@ -1780,6 +1783,37 @@ export const ModelList: React.FC = () => {
   const handleProbeCollision = useCallback(async () => {
     await runProbe('all-missing');
   }, [runProbe]);
+
+  /**
+   * 碰撞体闭环复审：判据升级后，用生成时**同一套口径**重算已有产物的
+   * walk_ok / walk_issues / walk_metrics（服务端复用 walk_verdict，不会两套标准）。
+   * apply=false 只出结论；apply=true 才回写，且**只回写判据齐全（full）的变化项** ——
+   * 缺生成期 size 的产物覆盖/范围无从判定，回写它们等于用另一种口径冲掉生成期的真结论。
+   */
+  const runReaudit = useCallback(async (apply: boolean) => {
+    setReauditing(true);
+    try {
+      const res = await modelApi.collisionReaudit(undefined, apply);
+      const d = res?.data;
+      const changed = (d?.results || []).filter((r) => r.changed);
+      const lines = [d?.message || '复审完成'];
+      if (changed.length) {
+        lines.push('结论变化：' + changed.slice(0, 8)
+          .map((r) => `${r.name}（${r.walk_ok_before ? '达标' : '不达标'}→${r.walk_ok_after ? '达标' : '不达标'}）`)
+          .join('、') + (changed.length > 8 ? ` 等 ${changed.length} 个` : ''));
+      }
+      if (d?.partial) {
+        lines.push(`${d.partial} 个产物缺生成期尺寸（覆盖/范围未判定）⇒ 未回写，需重建碰撞体补齐`);
+      }
+      const detail = lines.join('；');   // antd message 是单行渲染，换行会被吞掉
+      if (apply && d?.written) message.success(detail, 12); else message.info(detail, 12);
+      if (apply && d?.changed) refetchDataRef.current();
+    } catch (e: any) {
+      message.error(`碰撞体复审失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+    } finally {
+      setReauditing(false);
+    }
+  }, []);
 
   // ★ 2026-10-30 修复：队列暂停状态原来只在本地 toggle，刷新后与服务端不一致
   //   （已暂停却显示"暂停队列"⇒ 点一下反而继续）。挂载时同步一次真实状态。
@@ -3000,6 +3034,19 @@ export const ModelList: React.FC = () => {
                       },
                       { type: 'divider' as const },
                       {
+                        key: 'col_reaudit_dry',
+                        icon: <SafetyCertificateOutlined />,
+                        label: '复审碰撞体判定 · 试运行（不落库）',
+                        disabled: reauditing,
+                      },
+                      {
+                        key: 'col_reaudit_apply',
+                        icon: <SafetyCertificateOutlined />,
+                        label: '复审碰撞体判定 · 回写变化项',
+                        disabled: reauditing,
+                      },
+                      { type: 'divider' as const },
+                      {
                         key: 'lod_auto',
                         icon: <PartitionOutlined />,
                         label: '自动批量转 LOD',
@@ -3030,6 +3077,17 @@ export const ModelList: React.FC = () => {
                           onOk: () => runProbe('all-refresh'),
                         });
                       } else if (key === 'col_probe_sel') void runProbe('selected');
+                      else if (key === 'col_reaudit_dry') void runReaudit(false);
+                      else if (key === 'col_reaudit_apply') {
+                        Modal.confirm({
+                          title: '按现行标准回写碰撞体判定？',
+                          content: '只重算结论（是否达标 / 问题清单 / 指标），不重算产物；'
+                            + '缺生成期尺寸的产物不会被回写（那类要走重建补齐）。',
+                          okText: '开始回写',
+                          cancelText: '取消',
+                          onOk: () => runReaudit(true),
+                        });
+                      }
                       else if (key === 'lod_auto') confirmAutoLod();
                       else if (key === 'col_queue') void handleToggleCollisionQueue();
                       else if (key === 'view_converting') {
@@ -3044,7 +3102,7 @@ export const ModelList: React.FC = () => {
                   <Button
                     size="small"
                     icon={<DeploymentUnitOutlined />}
-                    loading={lodAutoLoading || autoBatchCollisionLoading || probingCollision}
+                    loading={lodAutoLoading || autoBatchCollisionLoading || probingCollision || reauditing}
                   >
                     生成操作 ▾
                   </Button>

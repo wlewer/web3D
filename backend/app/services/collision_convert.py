@@ -1204,6 +1204,25 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
     return out
 
 
+def walk_verdict(model_dir: Path, cam: Optional[list],
+                 expected_size: Optional[list] = None) -> dict:
+    """现行标准下的行走判定 = 质量自检 + 几何验收门（**生成定稿与事后复审共用同一口径**）。
+
+    为什么要抽出来：复审若另抄一份组合逻辑，两边判据就会随版本漂移 ——
+    漂移的后果不是报错，而是"同一个产物在界面上一次达标一次不达标"，比 bug 更难查。
+    生成侧原来就是这两步顺序组合（check_walk_quality 后并入 check_walk_geometry 的
+    issues/metrics），这里逐字保持该顺序与合并方式，语义不变。
+    """
+    chk = check_walk_quality(model_dir)
+    geo = check_walk_geometry(model_dir, cam, None, expected_size)
+    if geo.get("issues"):
+        chk.setdefault("issues", []).extend(geo["issues"])
+        chk["ok"] = False
+    if geo.get("metrics"):
+        chk.setdefault("metrics", {}).update(geo["metrics"])
+    return chk
+
+
 def _nearest_standable(g: "_VoxelGrid", cx: float, cz: float,
                        cy: float, max_r: float) -> Optional[dict]:
     """以海报机位为中心向外找最近的可站立点 → {dist, x, z, floor_y} / None。
@@ -2829,15 +2848,9 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     except OSError:
         size_bytes = 0
     duration_sec = round(time.time() - t0, 1)
-    # ★ 行走可用性自检（不达标 → metadata.walk_ok=False，界面提示重建）
-    walk_check = await asyncio.to_thread(check_walk_quality, home)
-    # ★ 几何验收门（定稿产物再量一次，结论随 metadata 落库，界面能看到具体原因）
-    _geo_final = await asyncio.to_thread(check_walk_geometry, home, _cam, None, _auto_size)
-    if _geo_final.get("issues"):
-        walk_check.setdefault("issues", []).extend(_geo_final["issues"])
-        walk_check["ok"] = False
-    if _geo_final.get("metrics"):
-        walk_check.setdefault("metrics", {}).update(_geo_final["metrics"])
+    # ★ 行走可用性自检 + 几何验收门（统一走 walk_verdict，与事后复审 /reaudit-collision 同口径）
+    #   不达标 → metadata.walk_ok=False，界面提示重建；结论随 metadata 落库，界面能看到具体原因
+    walk_check = await asyncio.to_thread(walk_verdict, home, _cam, _auto_size)
     # ★ 范围自检：碰撞体 sceneBounds 不该远大于模型自身包围盒（大到 2.5 倍以上说明离群点没裁掉，
     #   引擎会在稀疏巨型网格里找不到立足点 ⇒ 进得去走不了，实测丽水莲都 300m 高即为此）
     try:
@@ -3933,6 +3946,137 @@ async def probe_models(model_ids: Optional[list] = None, only_missing: bool = Tr
         "probed": probed, "ready": ready, "eligible": eligible,
         "skipped": skipped_probed, "truncated": truncated,
         "message": msg,
+        "results": results[:200],
+    }
+
+
+async def reaudit(model_ids: Optional[list] = None, apply: bool = False,
+                  max_models: int = 200) -> dict:
+    """按现行标准重判已有碰撞体产物（只读判定；apply=True 且判据齐全才回写三键）。
+
+    为什么需要它：判据会升级（体素数改成估计值、新增几何验收门、floor-fill 封顶），
+    旧产物因此存在两种失真——「标着达标其实走不动」和「标着不达标其实能用」。
+    没有可重放的复审，闭环就只在「生成那一刻」成立：产物还在，结论已经过期。
+
+    ★ 口径纪律（本函数最容易改错的地方）：几何门的「覆盖率/范围」判据要拿**模型自身
+      尺寸**当分母，而这个尺寸必须是生成当时用同一套取法（世界系 + 离群点验真）算出的
+      metadata.collision.size。缺 size 的旧产物**不做回填**：lod-meta.json 的 tree.bound、
+      SOG 索引的量化范围、sceneBounds 的裁剪前范围都是**另一种口径**，拿来判会把正常
+      产物误判成孤岛/超范围，还会覆盖掉生成期的真实结论。⇒ 这类产物只出 partial 结论、
+      不回写，并在结果里指向「重建补齐」（走正常生成流程，size 会随新产物一起落库）。
+    """
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+
+    async with async_session_maker() as db:
+        q = select(Model3D)
+        if model_ids:
+            q = q.where(Model3D.id.in_(list(model_ids)))
+        else:
+            q = q.where(Model3D.status == "approved")
+        rows = list((await db.execute(q)).scalars().all())
+
+    todo = []
+    skipped_no_product = 0
+    for row in rows:
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        cm = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        if not cm.get("has_collision"):
+            skipped_no_product += 1
+            continue
+        todo.append((row, meta, cm))
+    truncated = max(0, len(todo) - max_models)
+    todo = todo[:max_models]
+
+    sem = asyncio.Semaphore(4)
+
+    async def _judge(row, cm):
+        async with sem:
+            home = home_dir(row.id, row.model_url or "")
+            if home is None or not home.is_dir():
+                return {"verdict": "error", "ok": False, "issues": ["产物目录不可解析"],
+                        "metrics": {}, "cam": None, "size": None, "brief": {}}
+            size = cm.get("size") if isinstance(cm.get("size"), list) else None
+            cam = await _saved_camera(row.id)
+            chk = await asyncio.to_thread(walk_verdict, home, cam, size)
+            m = chk.get("metrics") or {}
+            return {
+                "verdict": "full" if size else "partial",
+                "ok": bool(chk.get("ok", True)),
+                "issues": chk.get("issues") or [],
+                "metrics": m,
+                "cam": cam, "size": size,
+                "brief": {
+                    "grid_span": m.get("grid_span"), "coverage": m.get("coverage"),
+                    "range_ratio": m.get("range_ratio"),
+                    "camera_in_grid": m.get("camera_in_grid"),
+                    "camera_column": m.get("camera_column"),
+                    "walk_area_m2": m.get("walk_area_m2"),
+                },
+            }
+
+    judged = await asyncio.gather(
+        *[_judge(r, cm) for r, _met, cm in todo], return_exceptions=True)
+
+    audited = full = partial = changed = written = 0
+    results = []
+    for (row, meta, cm), j in zip(todo, judged):
+        if isinstance(j, Exception):
+            results.append({"id": row.id, "name": row.name, "verdict": "error",
+                            "issues": [f"复审异常: {str(j)[:120]}"]})
+            continue
+        audited += 1
+        if j["verdict"] == "full":
+            full += 1
+        else:
+            partial += 1
+        old_ok = cm.get("walk_ok")
+        new_ok = j["ok"]
+        old_issues = list(cm.get("walk_issues") or [])
+        is_changed = (old_ok != new_ok) or (old_issues != list(j["issues"]))
+        changed += 1 if is_changed else 0
+        entry = {
+            "id": row.id, "name": row.name, "verdict": j["verdict"],
+            "walk_ok_before": old_ok, "walk_ok_after": new_ok, "changed": is_changed,
+            "size": j["size"], "camera": j["cam"],
+            "issues": j["issues"], "metrics": j["brief"],
+        }
+        if apply and is_changed and j["verdict"] == "full":
+            # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
+            #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE。
+            new_meta = dict(meta)
+            new_cm = dict(cm)
+            new_cm["walk_ok"] = new_ok
+            new_cm["walk_issues"] = list(j["issues"])
+            new_cm["walk_metrics"] = dict(j["metrics"])
+            new_cm["reaudited_at"] = _now_iso()
+            new_meta["collision"] = new_cm
+            async with async_session_maker() as db:
+                r2 = await db.get(Model3D, row.id)
+                if r2 is not None:
+                    r2.metadata_json = new_meta
+                    await db.commit()
+                    written += 1
+        elif apply and is_changed and j["verdict"] == "partial":
+            entry["not_written"] = "缺生成期 size（覆盖/范围未判定）⇒ 不回写，重建后自动补齐"
+        results.append(entry)
+
+    msg = (f"复审 {audited} 个产物：完整判定 {full} 个，"
+           f"部分判定（缺 size）{partial} 个，结论有变化 {changed} 个")
+    if apply:
+        msg += f"；已回写 {written} 个"
+        if partial:
+            msg += f"（{partial} 个缺 size 未回写，需重建）"
+    else:
+        msg += "；本次为试运行（apply=false 不落库）"
+    if truncated:
+        msg += f"；本次上限 {max_models} 个，还有 {truncated} 个未复审，请再点一次"
+    return {
+        "audited": audited, "full": full, "partial": partial,
+        "changed": changed, "written": written,
+        "skipped_no_product": skipped_no_product, "truncated": truncated,
+        "applied": bool(apply), "message": msg,
         "results": results[:200],
     }
 
