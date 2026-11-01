@@ -452,6 +452,7 @@
     var _boxMinArr = new Float32Array(3);      // ★ #42 世界系包围盒（栅格族切块用）
     var _boxMaxArr = new Float32Array(3);
     var _nodeC = null, _nodeD = null, _nodeCount = 0;   // ★ #42 逐节点世界中心 + 距离暂存
+    var _octreeInst = null;                       // ★ #43 八叉树实例引用（驻留点数每帧现算用）
     var _zero3 = new Float32Array(3);
     var _focusArr = new Float32Array(3);   // ★ v3.2 观察焦点（radial/ring/wave 的 reveal 中心）
 
@@ -1290,7 +1291,8 @@
             //   C=1.25 轻度重叠避免空洞。L3/L4 交接后 wbDustAmt→0，本值不参与 ⇒ 终态画质不变。
             var dustCap = 0;
             try {
-                var liveN = STATE.liveSplats | 0;
+                var liveN = liveSplatsNow();
+                STATE.liveSplats = liveN;
                 var radW = STATE.radius || 0;
                 var camNW = findCameraNode();
                 var camW = camNW && camNW.camera && camNW.camera.camera;
@@ -1586,40 +1588,37 @@
     }
 
     /**
-     * 本帧**实际驻留**在 GPU 缓冲里的 splat 数（≠ STATE.count 全量真值）。
-     * 引擎侧真源：nodeInfos[i].inst.activeSplats（该节点当前资源的活动点数），
-     * 退化路径：nodeInfos[i].currentLod → octree.nodes[i].lods[li].count。
-     * 首次取到真值时打一行来源，避免以后又靠猜字段名排障。
+     * 本帧**分配口径**的 splat 数：`nodeInfos[i].currentLod` → `octree.nodes[i].lods[li].count`
+     * 求和（实测 137/137 节点命中，丽水终值 3,622,594）。
+     * ★ 口径边界（别当成"GPU 里真有这么多"）：这是 LOD 选择后的**应有量**，瓦片仍在解码/
+     *   上传时它会高估实际驻留量。真·已驻留量在 `GSplatWorldState.totalActiveSplats`
+     *   （vendor-engine 58117），但对象图走查实测从八叉树实例 1~2 跳内够不到 ⇒ 要用得另挂
+     *   sorter/worldState 钩子，属后续项（#43 已记）。
+     *
+     * ★★ 2026-11-01 (#43) 两条被证据推翻的旧口径，留字防再踩：
+     *   ① `nodeInfos[i].inst.activeSplats` —— `inst` 是 **GSplatOctreeInstance 自引用**，
+     *      该字段恒 undefined（对象图走查实锤 sumInstActive=0），它不是"每节点一个缓冲"。
+     *   ② 在 updateLod 钩子里算并缓存 —— LOD 一旦收敛，updateLod 就不再每帧调，
+     *      缓存值**冻结在早期粗层的 181,130**（全量的 1/20），尘埃点径自适应因此间歇失效。
+     *      ⇒ 本函数改由 pushUniforms 每帧直读实例，不做缓存。
      */
-    function readLiveSplats(inst) {
+    function liveSplatsNow() {
+        var inst = _octreeInst;
         var infos = inst && inst.nodeInfos;
         var nodes = inst && inst.octree && inst.octree.nodes;
-        if (!infos || !infos.length) return 0;
-        var nInst = 0, nLod = 0, hitInst = 0, hitLod = 0;
+        if (!infos || !infos.length || !nodes) return 0;
+        var n = 0;
         for (var i = 0; i < infos.length; i++) {
             var info = infos[i];
             if (!info) continue;
-            if (info.inst && info.inst.activeSplats > 0) { nInst += info.inst.activeSplats; hitInst++; }
-            var lods = nodes && nodes[i] && nodes[i].lods;
+            var lods = nodes[i] && nodes[i].lods;
             var li = info.currentLod;
-            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) { nLod += lods[li].count; hitLod++; }
+            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) n += lods[li].count;
         }
-        // ★ 2026-11-01 (#43) 两条口径都留痕：`inst.activeSplats` 可能只是**单个共享 hybrid
-        //   缓冲**的活动区间长度（丽水整段显形恒 181,130，与 count=362 万差 20 倍），
-        //   而 `lods[currentLod].count` 是"本帧该显示多少"的分配口径。取两者较大值兜底，
-        //   并把两个数打进日志/STATE —— 尘埃点径自适应的分母必须准，否则要么糊成团、
-        //   要么仍是几粒灰。判清之前不把话说死。
-        if (!STATE._liveSrcLogged && (nInst > 0 || nLod > 0)) {
-            STATE._liveSrcLogged = true;
-            STATE.liveInst = nInst; STATE.liveLod = nLod;
-            console.log(TAG + ' 📏 驻留点数两口径 inst=' + nInst + '(' + hitInst + '/' + infos.length
-                + ' 节点) lodAlloc=' + nLod + '(' + hitLod + '/' + infos.length + ' 节点)'
-                + ' ⇒ 采用 ' + Math.max(nInst, nLod));
-        }
-        STATE.liveInst = nInst; STATE.liveLod = nLod;
-        return Math.max(nInst, nLod) | 0;
+        return n | 0;
     }
 
+    
     function captureCount(inst) {        try {
             var res = inst && inst.placement && inst.placement.resource;
             var n = res && res.numSplats;
@@ -2236,12 +2235,15 @@
                     // ★ v3：记录 assetLoader 引用（revealNow 的解码节流要用）
                     try { if (this.octree && this.octree.assetLoader) _loaderRef = this.octree.assetLoader; } catch (e0l) { /* ignore */ }
                     if (!STATE.center) captureOctreeBounds(this);
+                    // ★ 2026-11-01 (#43) 存实例引用；驻留点数**必须每帧现算**（pushUniforms 里
+                    //   也算一次）：LOD 收敛后 updateLod 不再每帧调，只在这里算会把值冻结在
+                    //   早期粗层的 1/20（实锤：181,130 vs 终值 3,622,594）。
+                    _octreeInst = this;
+                    if (!window.__wbOctreeInst) window.__wbOctreeInst = this;
                     if (STATE.count < 2) captureCount(this);
-                    // ★ 2026-11-01 实时驻留点数（尘埃点径自适应的分母）：这是引擎本帧真正
-                    //   写进 hybrid 缓冲的 splat 数，显形中段远小于 STATE.count（全量真值）。
+                    // 尘埃点径自适应的分母：本帧应驻留的 splat 数
                     try {
-                        var _lv = readLiveSplats(this);
-                        if (_lv > 0) STATE.liveSplats = _lv;
+                        STATE.liveSplats = liveSplatsNow();
                     } catch (e0c) { /* ignore */ }
                     // ★ director 可能晚于本文件出现 ⇒ 每帧重试挂载（内部幂等）
                     try { hookDirectorMaterial(_fxApp); } catch (e0) { /* ignore */ }
