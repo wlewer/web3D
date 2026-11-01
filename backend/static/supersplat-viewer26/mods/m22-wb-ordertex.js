@@ -20,7 +20,7 @@
  *  · 在 `GSplatQuadRenderer.prototype.update(count, textureSize)` 钩子拿到真·点数/纹理尺寸
  *    （m13 已用同一钩子，见 m13-progressive.js:100），避免任何「猜点数的」行为；
  *  · CPU 生成 `rankBySlot`：slot → 显形序水位（**严格双射**，终态全量的唯一保证）；
- *  · 上传为 `PIXELFORMAT_R32U` 纹理（走 `Texture.createDataTexture2D`，与引擎
+ *  · 上传为 `PIXELFORMAT_R16U` 纹理（走 `Texture.createDataTexture2D`，与引擎
  *    `resource.streams.createTexture` 同一条路），`uWbOrderSize` = 纹理宽；
  *  · shader 闸门（由 m14-wb-reveal 注入）改为优先查表：
  *        rank = texelFetch(uWbOrder, ivec2(source.order % uWbOrderSize, …)).r;
@@ -110,18 +110,31 @@
     }
 
     /** 纹理上限：count×4 字节；超过则降级（内存安全，与 m14-wb-order 的 MAX_REORDER_POINTS 同思路） */
-    var MAX_ORDER_POINTS = 8e6;          // 8e6 ⇒ 32MB 显存 + 32MB 内存
+    var MAX_ORDER_POINTS = 24e6;         // 24M × 2B(R16U) ⇒ 显存 48MB（旧 R32U 时代 8M 就顶到 32MB）
 
     /**
-     * 取 `PIXELFORMAT_R32U`（vendor-engine.js:3772 `const PIXELFORMAT_R32U = 37`；
-     * 经典 script 的顶层 const 在全局词法环境里，**跨 script 直接按裸名可见**）。
+     * 取 `PIXELFORMAT_R16U`（vendor-engine.js:3770 `const PIXELFORMAT_R16U = 35`，
+     * 与 :3877 的 `{ name:'R16U', size:2, isUint:true }` 同一条真源；经典 script 的顶层
+     * const 在全局词法环境里，跨 script 直接按裸名可见）。
      * ★ 拿不到就**不猜数字**（本项目铁律：格式能力必须按容器真身判定，禁想当然）⇒ 直接降级。
+     * ★★ 2026-11-01 序纹理由 R32U 改 R16U：rank 存成 0~65535 的**归一化码**，
+     *    每点省 2 字节 ⇒ 同样 48MB 能装 24M 点（旧口径 8M 就到顶，哈美术馆 10.59M、
+     *    刘祠 17.09M 因此整条图案通道被关掉，显形退回哈希序，19 个图案看起来一模一样）。
+     *    量化粒度 = count/65535（17M 点 ⇒ 261 个点同批显形），肉眼不可分辨。
      */
-    var FMT_R32U = (typeof PIXELFORMAT_R32U !== 'undefined') ? PIXELFORMAT_R32U : null;
-    if (FMT_R32U === null) {
-        stats.reason = 'no-r32u-constant';
-        console.warn(TAG + ' ❌ 取不到 PIXELFORMAT_R32U 常量，uWbOrder 通道不启用（宁可没渐进）');
+    var FMT_R16U = (typeof PIXELFORMAT_R16U !== 'undefined') ? PIXELFORMAT_R16U : null;
+    if (FMT_R16U === null) {
+        stats.reason = 'no-r16u-constant';
+        console.warn(TAG + ' ❌ 取不到 PIXELFORMAT_R16U 常量，uWbOrder 通道不启用（宁可没渐进）');
         return;
+    }
+
+    /** rank(0..count-1) → 16 位归一化码；多出来的槽位保持 0（shader 先按 splatId<count 过滤，不会渲染） */
+    function quantize16(rank, count, w, h) {
+        var buf = new Uint16Array(w * h);
+        var scale = count > 1 ? 65535 / (count - 1) : 0;
+        for (var i = 0; i < count; i++) buf[i] = Math.round(rank[i] * scale);
+        return buf;
     }
     /** 默认随机种子（可 ?wfbo=seed=123 覆盖 ⇒ 同种子同序，便于 A/B 复现） */
     var DEFAULT_SEED = 0x9e3779b9;
@@ -299,7 +312,7 @@
         function makeTex(rend, w_, h_, buf_, tag) {
             var tex = null;
             try {
-                tex = Texture.createDataTexture2D(rend.device, tag, w_, h_, FMT_R32U, [buf_]);
+                tex = Texture.createDataTexture2D(rend.device, tag, w_, h_, FMT_R16U, [buf_]);
             } catch (e) {
                 console.warn(TAG + ' ⚠️ uWbOrder 纹理创建失败(' + tag + ')，降级: ' + (e && e.message));
                 return false;
@@ -310,8 +323,7 @@
         }
         // 补零到纹理整幅（引擎可能按 2 的幂/块对齐给出比 count 大的纹理；
         // 多出来的位置 slot ≥ count 永远不会渲染，因为 shader 先判 `source.order >= numSplats`）
-        var buf = new Uint32Array(w * h);
-        buf.set(rank, 0);
+        var buf = quantize16(rank, count, w, h);
         if (!makeTex(renderer, w, h, buf, 'uWbOrder')) {
             stats.reason = 'texture-create-failed';
             return false;
@@ -376,7 +388,7 @@
         if (!rend || stats.samplerBound) return true;
         var ph = null;
         try {
-            ph = Texture.createDataTexture2D(rend.device, 'uWbOrder', 1, 1, FMT_R32U, [new Uint32Array([0])]);
+            ph = Texture.createDataTexture2D(rend.device, 'uWbOrder', 1, 1, FMT_R16U, [new Uint16Array([0])]);
         } catch (e) {
             console.warn(TAG + ' ⚠️ 占位纹理创建失败 ⇒ 不声明 uWbOrder sampler（保持原闸门）: ' + (e && e.message));
             stats.reason = 'placeholder-failed';
@@ -425,11 +437,10 @@
             seen[r] = 1;
         }
         var w = stats.texW, h = stats.texH;
-        var buf = new Uint32Array(w * h);
-        buf.set(rank, 0);
+        var buf = quantize16(rank, count, w, h);
         var tex = null;
         try {
-            tex = Texture.createDataTexture2D(lastRenderer.device, 'uWbOrder', w, h, FMT_R32U, [buf]);
+            tex = Texture.createDataTexture2D(lastRenderer.device, 'uWbOrder', w, h, FMT_R16U, [buf]);
         } catch (e) {
             return { ok: false, reason: 'texture-create-failed', detail: String(e && e.message).slice(0, 120) };
         }

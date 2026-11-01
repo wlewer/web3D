@@ -119,7 +119,7 @@
             //    <arg_value:6124c78e>highp uint，`uint % int` 在 GLSL ES 里**没有合法重载** ⇒ 声明成 int 会直接
             //    「Failed to compile vertex shader」（2026-09-30 实测：整屏全黑，且开关两组一起黑，
             //    极易被误判成「P2  territorial 破坏了画面」）。
-            + 'uniform highp usampler2D uWbOrder;\nuniform highp uint uWbOrderSize;\nuniform float uWbOrderReady;'
+            + 'uniform highp usampler2D uWbOrder;\nuniform highp uint uWbOrderSize;\nuniform highp uint uWbOrderCount;\nuniform float uWbOrderReady;'
         );
         if (out === src) return null;
         // 闸门（插在 setSplat 之后），**三分支按优先级**：
@@ -145,7 +145,10 @@
             //    ⇒ 分支① 与文档 §9.2 原意「查 uWbOrder 得到**该实例**的显形序」对齐。
             //      换到 splatId 后相机仍完全解耦（sorter 只改 slot↔splat 映射，不改 splatId）。
             + '$1\tuint wbRank = texelFetch(uWbOrder, ivec2(splatId % uWbOrderSize, splatId / uWbOrderSize), 0).r;\n'
-            + '$1\tif (float(wbRank) >= uRevealK) { return false; }\n'
+            //   纹理由 R32U 改 R16U 后存的是**归一化码** 0~65535（每点省 2 字节 ⇒ 同样 48MB
+            //   能装 24M 点，见 m22 注释），这里按 count 还原回"第几个显形"再比水位。
+            //   量化粒度 count/65535（17M 点 ⇒ 261 个一批），肉眼不可分辨。
+            + '$1\tif (float(wbRank) * (max(float(uWbOrderCount), 2.0) - 1.0) / 65535.0 >= uRevealK) { return false; }\n'
             + '$1} else if (uWbHash > 0.5) {\n'
             + '$1\tuint wbH = splatId * 747796405u + 2891336453u;\n'
             + '$1\twbH = ((wbH >> ((wbH >> 28u) + 4u)) ^ wbH) * 277803737u;\n'
@@ -695,6 +698,8 @@
                 try { mat.setParameter('uWbOrder', window.__wbOrderTexTex); } catch (e) { /* 静默：setParameter 失败不致命 */ }
             }
             mat.setParameter('uWbOrderSize', (otReady && ot.texW) ? ot.texW : 0);
+            // ★ R16U 归一化码还原用的点数（见闸门分支①的注释）；未就绪给 1，shader 侧有 max() 兜底
+            mat.setParameter('uWbOrderCount', (otReady && ot.count) ? ot.count : 1);
             // ★ 双模式闸门参数：SOG（无字节重排）⇒ 哈希均匀散布模式（uRevealP=进度 0~1）；
             //   已重排模型 ⇒ 索引水位模式（uWbHash=0，原语义不变）。
             //   ★ 注意：uWbOrderReady 高优先级 ⇒ 此时 uWbHash/uRevealP 即使置位也不生效（分支 ① 先走）。
