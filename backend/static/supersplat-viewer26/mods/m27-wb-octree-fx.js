@@ -1515,7 +1515,30 @@
     var _tail = 0;          // 播完后补渲染帧数
     var _rafId = 0;         // rAF 句柄（0 = 已释放/静止）
     var _forceUntil = 0;    // 强制出帧截止时刻（验收脚本手动钉水位时用）
+
+    // ★★ 2026-11-01（#41 修「LOD 模型重开后图案恒为 random」）：
+    //   面板挂载即恢复上次选择 → 门面 setStrategy。但那一刻 updateLod 还没抓到
+    //   count>0 ⇒ isActive=false ⇒ 派发给 legacy(quad 通道)，本路线的 modeKey 停在出厂值，
+    //   用户每次打开 LOD 模型看到的都是同一套随机点（quad 模型不受影响，故只在此认领）。
+    //   门面已记下「调用方要的图案 + 当时去向」，本路线**首次激活**时认领一次。
+    var _strategyAdopted = false;
+    function adoptStrategy() {
+        if (_strategyAdopted) return;
+        if (!API.active) return;      // 等本路线就绪再认领（getter 只读 4 个标志，每帧可忽略）
+        _strategyAdopted = true;
+        var p = window.__wbPattern;
+        if (!p || typeof p.last !== 'function') return;
+        var want = null;
+        try { want = p.last(); } catch (e) { return; }
+        if (!want || !want.key || want.route === 'octree') return;
+        if (KEY2MODE[want.key] === undefined || want.key === STATE.modeKey) return;
+        console.log(TAG + ' ↺ 认领派发时本路线未激活的图案: ' + want.key
+            + '（当时去向=' + want.route + '）');
+        try { API.apply(want.key); } catch (e2) { /* fail-soft：认领失败保持原样 */ }
+    }
+
     function tick(ts) {
+        try { adoptStrategy(); } catch (e6) { /* ignore */ }
         try { advance(ts); } catch (e) { /* ignore */ }
         // ★ 2026-10-13：追加「流式进行中」⇒ 引擎仍在加载瓦片时**持续要帧**，
         //   否则 m10 的按需渲染会让 updateLod 停摆（uniform 停推 ⇒ 图案切换不上屏）。

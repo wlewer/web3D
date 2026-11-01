@@ -38,6 +38,11 @@
 
     // route → handler 注册表（handler 含 priority / isActive / setStrategy / rebuild）
     var handlers = [];
+    // ★ 2026-11-01 (#41)：调用方「要哪个图案」的单一真源。
+    //   面板挂载时恢复上次选择往往早于任何路线激活（octree 的 isActive 要等
+    //   updateLod 抓到 count>0），那一刻派发只能回落 legacy ⇒ 后激活的路线永远
+    //   收不到这个意图（LOD 模型重开后图案恒为出厂 random）。记下意图供路线认领。
+    var lastSet = null;           // { key, route }  route = 实际派发去向
 
     function safeCall(fn, fallback, label) {
         try {
@@ -100,12 +105,19 @@
         /** 通用入口：切换图案。优先走 active handler，否则回落 legacy 全局。 */
         setStrategy: function (key, payload) {
             var h = this._activeHandler();
+            lastSet = { key: key, route: h ? h.route : 'legacy' };
             // ★ 2026-10-13：派发去向必须留痕——「点了没反应」排障第一现场就是这里
             //   （本次 quad 误路由 octree 即靠此定位；无 handler 时也明说回落 legacy）。
             console.log(TAG + ' ⇗ setStrategy「' + key + '」⇒ ' + (h ? ('handler:' + h.route) : 'legacy'));
             if (h) return safeCall(function () { return h.setStrategy(key, payload); }, function () { return legacySet(key, payload); }, 'setStrategy');
             return legacySet(key, payload);
         },
+
+        /**
+         * 最近一次「调用方想要的图案」+ 当时的实际派发去向。
+         * 路线在自身激活后才问得到这个 ⇒ 认领派发时还不归它管的意图（见 m27 adoptStrategy）。
+         */
+        last: function () { return lastSet ? { key: lastSet.key, route: lastSet.route } : null; },
 
         /** 通用入口：重建（纹理/重播）。优先走 active handler，否则回落 legacy 全局。 */
         rebuild: function () {
