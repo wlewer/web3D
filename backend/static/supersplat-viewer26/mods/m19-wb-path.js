@@ -138,6 +138,18 @@
         var device = app && app.graphicsDevice;
         var gsplat = app && app.scene && app.scene.gsplat;
         var d = describe(device, gsplat);
+        // ★★ 2026-11-02 修日志假阴性：原判据 `mode === CPU_SORT` 只认 quad(GLSL) 路线，
+        //   而 LOD 走 m27 的 WGSL 注入 ⇒ 四层明明在跑却报「❌ 否」（本轮排查被它带偏过）。
+        //   判据必须覆盖两条载体，并把载体名一起打出来，否则日志会主动误导读它的人。
+        try {
+            var _ox = window.__wbOctreeFx && window.__wbOctreeFx.state && window.__wbOctreeFx.state();
+            if (_ox && _ox.count > 0 && _ox.patched && !_ox.reverted) {
+                d.fourLayerCanRun = true;
+                d.fourLayerCarrier = 'WGSL(m27 octree)';
+            } else if (d.fourLayerCanRun) {
+                d.fourLayerCarrier = 'GLSL(m13~m15)';
+            }
+        } catch (eC) { /* 读不到就保持原判据，不猜 */ }
         d.wbRequested = !!(window.__wbM14);
         d.m14Installed = !!(window.__wbReveal && window.__wbReveal.installed);
         // ★★ 2026-10-05 补「无 app 时的降级诊断」（app 拿不到是常态，见 hookApp 注释）：
@@ -173,7 +185,9 @@
         console.log(TAG + ' deviceType      = ' + d.deviceType + (d.isWebGPU ? ' (WebGPU)' : ' (WebGL2)'));
         console.log(TAG + ' renderer        = ' + d.rendererName);
         console.log(TAG + ' shader 语言     = ' + d.shaderLang);
-        console.log(TAG + ' 四层链路可生效  = ' + (d.fourLayerCanRun ? '✅ 是（GLSL，m13~m15 注入点命中）' : '❌ 否'));
+        console.log(TAG + ' 四层链路可生效  = ' + (d.fourLayerCanRun
+            ? '✅ 是（载体=' + (d.fourLayerCarrier || '未判定') + '）'
+            : '❌ 否（quad 未注入且 octree 未 patched）'));
         console.log(TAG + ' wb 请求         = ' + (d.wbRequested ? '开' : '关') + ' / m14 installed = ' + d.m14Installed);
         if (d.inferred) {
             console.log(TAG + ' ⚠️ app 实例不可达（不在全局）⇒ deviceType/renderer 由「m14 注入实况」推断，');
@@ -200,11 +214,26 @@
                 // ★★ 渐进复检（1.5s → 3s → 6s）：真机大模型 boot 常 >3s（狮子山首数据 ~2s、
                 //   叁月陶艺 LOD 更久），单次 1.5s 复检仍会误报 ⛔ ⇒ 三次都失败才定性。
                 var _recheck = function (i) {
-                    var _gaps = [1500, 3000, 6000];
+                    // 复检窗口拉长：LOD 路线的 m27 要等首帧 updateLod 抓到材质/点数才注入，
+                    // 大模型 boot 常 >6s ⇒ 只复检到 6s 会把"其实在跑"误判成"真故障"。
+                    var _gaps = [1500, 3000, 6000, 12000, 20000];
                     if (i >= _gaps.length) return;
                     setTimeout(function () {
                         var st2 = null;
                         try { st2 = (window.__wbReveal && window.__wbReveal.state) ? window.__wbReveal.state() : null; } catch (e2) { /* ignore */ }
+                        // ★ LOD(WGSL) 载体复检：quad 的 shaderPatched 在 LOD 路线上恒 false，
+                        //   不看 m27 就永远报「❌ 否」——那是日志在骗人，不是链路故障。
+                        var _ox2 = null;
+                        try { _ox2 = (window.__wbOctreeFx && window.__wbOctreeFx.state) ? window.__wbOctreeFx.state() : null; } catch (eO) { /* ignore */ }
+                        if (_ox2 && _ox2.count > 0 && _ox2.patched && !_ox2.reverted) {
+                            try {
+                                var _dgo = window.__wbDiag;
+                                if (_dgo) { _dgo.fourLayerCanRun = true; _dgo.fourLayerCarrier = 'WGSL(m27 octree)'; }
+                            } catch (eO2) { /* ignore */ }
+                            console.log(TAG + ' ✅ 复检通过：四层链路可生效（载体=WGSL(m27 octree)，'
+                                + 'count=' + _ox2.count + '，第 ' + (i + 1) + ' 次复检）');
+                            return;
+                        }
                         if (st2 && st2.shaderPatched) {
                             // ★★ 审查 P2-2：复检结果必须**回写 __wbDiag**——否则面板/探针读
                             //   `__wbDiag.fourLayerCanRun` 仍是 false ⇒ 假红只是从日志挪进了状态对象。
