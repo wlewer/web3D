@@ -576,7 +576,9 @@
         '\t\t\t\tif (!(spV > 0.0)) { nV = nU; }',
         '\t\t\t\tlet cu = min(u32(max(0.0, floor((wbAxisF(WBPOS, bax.x) - loU) * f32(nU) / spU))), nU - 1u);',
         '\t\t\t\tlet cv = min(u32(max(0.0, floor((wbAxisF(WBPOS, bax.y) - loV) * f32(nV) / spV))), nV - 1u);',
-        '\t\t\t\tlet rowMajor = wbKnobOr(uniform.wbKnob.w, 1.0) >= 0.5;',
+        // br 编码：0=未设置(默认先行后列) 1=行主序 2=列主序。
+        //   不能拿 0 既当"未设置"又当 br 的合法值 —— 那样"显式列主序"永远调不动（自查发现）。
+        '\t\t\t\tlet rowMajor = uniform.wbKnob.w < 1.5;',
         '\t\t\t\tlet raster = select(cu * nV + cv, cv * nU + cu, rowMajor);',
         '\t\t\t\twbKey = wbRasterKey(raster, nU * nV, 0x85ebca6bu, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
         '\t\t\t} else {',
@@ -1561,7 +1563,10 @@
             var name = slots[s];
             if (!name) continue;
             var v = pr[name];
-            if (typeof v === 'number' && isFinite(v) && v > 0) _knobArr[s] = v;
+            if (typeof v !== 'number' || !isFinite(v)) continue;
+            // br 是 0/1 两态且 0 合法 ⇒ 另编码（1=行主序 2=列主序），不能与"未设置=0"撞车
+            if (name === 'br') { _knobArr[s] = v >= 0.5 ? 1 : 2; continue; }
+            if (v > 0) _knobArr[s] = v;
         }
         return _knobArr;
     }
