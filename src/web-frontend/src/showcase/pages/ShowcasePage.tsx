@@ -627,6 +627,13 @@ function ModelPreviewModal({
   // ★ 海报/加载层拆分：first-frame 先藏 spinner，ready/settle 后再淡出海报纸，避免 first-frame 与真正可见帧之间的黑屏
   const [posterVisible, setPosterVisible] = useState(true);
   const [posterFading, setPosterFading] = useState(false);
+  /**
+   * 引擎侧的 LOD 渲染后端判定（index.html 写 window.__wbLodRoute.notice）。
+   * 分级流式本该走 WebGPU；回落 WebGL2 时只能吃 CPU 排序（本机真窗口实测移动 ~33fps，
+   * 且 m27 的 WGSL 特效链整条不可用）。这个事实以前只有一张压在画面上的横幅能说明，
+   * 而嵌入态不该被横幅挡画面 ⇒ 改成父页脚标一处轻提示。
+   */
+  const [lodNotice, setLodNotice] = useState<string | null>(null);
   // ★★ 2026-10-07 海报「压暗过渡」态（用户诉求：动态效果一出现，海报就该无缝让位）：
   //   数据开始下载（viewer:progress 首报）时海报先压到 32% 透明（缩略图转为氛围底图），
   //   四层微尘长出时**透过半透明海报可见**；L1/L2 信号到达再完全淡出。
@@ -782,6 +789,7 @@ function ModelPreviewModal({
     setFirstFrameArrived(false);
     setLoadProgress(0);
     setEngineError(null);
+    setLodNotice(null);
   }, [item.id, engine]);
 
   // ★ 用 ref 同步 poster 状态，避免消息监听 effect 因 state 变化反复订阅/清理
@@ -1656,6 +1664,16 @@ function ModelPreviewModal({
       }
       console.info('[Showcase] revealPoster 开始揭幕（camNow=' + (overlayRef.current?.getCameraState ? '有' : '无') + '）');
       posterFadingRef.current = true;
+      // ★ 揭幕后再问引擎要一次"渲染后端"结论：index.html 的 probeDevice 每 600ms 轮询，
+      //   最迟约 20s 内定论；这里 4s 读一次已能覆盖绝大多数情况，读不到就不显示标记。
+      window.setTimeout(() => {
+        try {
+          const w = iframeRef.current?.contentWindow as
+            { __wbLodRoute?: { notice?: string } } | null;
+          const n = w?.__wbLodRoute?.notice;
+          if (n) setLodNotice(String(n));
+        } catch { /* iframe 已卸载/跨域：不标记 */ }
+      }, 4000);
       // ★ 2026-08-21 修复：进度条必须与海报同步收尾——海报纸淡出（模型真正可见）的同一刻
       //   才隐藏进度条遮罩，避免「进度条一闪消失、海报还盖着模型慢慢出来」的断层感。
       setSpinnerVisible(false);
@@ -2631,6 +2649,16 @@ function ModelPreviewModal({
         {item.isStreaming && (
           <span className="sg-modal-footer-item">
             <span className="showcase-stream-dot" /> {t.showcase.streamPlayback}
+          </span>
+        )}
+        {lodNotice && (
+          <span
+            className="sg-modal-footer-item"
+            title={lodNotice === 'no-webgpu'
+              ? '当前设备/浏览器没有可用的 WebGPU：分级流式（LOD）本应走 WebGPU，画面可能只显示局部瓦片。'
+              : '已按 LOD 格式请求 WebGPU，但引擎实际回落到 WebGL2（本机实测：Dawn 的 D3D12 后端起不来，dxil.dll 打不开）。分级流式在 WebGL2 上只能吃 CPU 排序，移动帧率约 30–40fps，且图案/特效类 WGSL 注入不可用。'}
+          >
+            ⚠️ {lodNotice === 'no-webgpu' ? '无 WebGPU' : 'WebGL2 兼容渲染'}
           </span>
         )}
         {item.category && <span className="sg-modal-footer-item">🏷️ {labelCategory(item.category, modalLang)}</span>}
