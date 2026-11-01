@@ -624,10 +624,14 @@
         '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
         '\t\t}',
         '\t\tlet wbReveal = clamp(uniform.wbRevealK, 0.0, 1.0);',
-        // ★ 反相闸：交换「放过 / 挡下」两个集合。与正相图各截一张，覆盖率相加≈全量
-        //   ⇒ 一次实验分清是闸门没放过，还是放过了但画不出来（尘埃尺寸/亮度）。
-        '\t\tif (uniform.wbTint > 0.5) { wbKey = 1.0 - wbKey; wbReveal = 1.0 - wbReveal; }',
-        '\t\tif (wbKey > wbReveal) {',
+        // ★ 反相闸（?wbtint=1）：交换「放过/挡下」两集合。
+        //   ★★ 2026-11-02 修复：WGSL 的 let 是**不可变**绑定，上一版直接 `wbReveal = ...`
+        //     触发 "cannot assign to 'let wbReveal'" 编译失败 → m27 回滚注入 → 已建材质成
+        //     invalid pipeline → 整屏持续黑（海报撤后 0% 覆盖的真根因）。改用独立 var 承接。
+        '\t\tvar wbKeyEff = wbKey;',
+        '\t\tvar wbRevEff = wbReveal;',
+        '\t\tif (uniform.wbTint > 0.5) { wbKeyEff = 1.0 - wbKey; wbRevEff = 1.0 - wbReveal; }',
+        '\t\tif (wbKeyEff > wbRevEff) {',
         '\t\t\toutput.position = discardVec;',
         '\t\t\treturn output;',
         '\t\t}'
