@@ -42,7 +42,8 @@ from app.schemas.model import (
 from app.dependencies import get_current_user, require_role
 from app.core.quota_guard import require_model_quota
 from app.utils.model_path import (
-    get_models_root, detect_collision_url, resolve_collision_dir, lod_bundle_bytes,
+    get_models_root, detect_collision_url, resolve_collision_dir,
+    lod_bundle_bytes, static_model_dir,
 )
 from app.api.v1.settings import _load_model_protection
 from app.config import settings
@@ -320,8 +321,13 @@ async def list_public_models(
                     rel_path = raw_url[len("/static-models/"):]
                     model_file = project_root / "models" / rel_path
                     model_dir = model_file.parent
-                    resp.has_streaming = (model_dir / "meta.json").exists()
-                    resp.has_lod = (model_dir / "lod-meta.json").exists()
+                    # ★ 探盘必须用解码后的路径：model_url 存的是百分号编码串，中文/空格目录
+                    #   直接拼必然不命中 ⇒ has_streaming/has_lod 大面积假 false。
+                    #   URL 仍按原始编码串构造，只有"文件在不在"这一步走解码。
+                    _fs_dir = static_model_dir(raw_url) or model_dir
+                    resp.has_streaming = (_fs_dir / "meta.json").exists()
+                    resp.has_lod = (_fs_dir / "lod-meta.json").exists()
+                    resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
                     # ★ 2026-10-29 行走模式：碰撞体（scene.voxel.json/.bin 或 .collision.glb）
                     #   就绪则下发 collision_url ⇒ 前端透传 ?collision= ⇒ 引擎 walkAllowed 可为真
                     #   （另有场景水平 ≥5m 门槛，由引擎侧自行判定）。
@@ -389,21 +395,17 @@ async def list_public_models(
                 rel_path = raw_url[len("/static-models/"):]
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
-                resp.has_streaming = (model_dir / "meta.json").exists()
-                resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ 探盘必须用解码后的路径（同上：model_url 是百分号编码，中文目录直接拼
+                #   必然不命中）。实测本分支在 266 条 approved 里造成 102 条 has_streaming
+                #   假 false、4 条 has_lod 假 false；翻正后前端行为变化面（另测）：
+                #   isStreaming 变化 0 条、内容 URL 改写 1 条（该条本就该走 LOD）。
+                _fs_dir = static_model_dir(raw_url) or model_dir
+                resp.has_streaming = (_fs_dir / "meta.json").exists()
+                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
                 # ★ 前台徽标要用「LOD 包」体积：file_size 是源包（实测丽水 162.3MB = SOG 束本体），
                 #   而 LOD 通道真正下载的是 lod-meta.json + 按需取的分块（同目录实测 80.5MB）。
                 #   两个口径共用一个数字，用户就会拿源体积去预估 LOD 的加载时长。
-                # ★ 这里**必须自己解码**：model_url 存的是百分号编码路径，直接拼文件系统对
-                #   中文目录永远不命中（实测本页 100 条里 has_streaming 假 false 61 条、
-                #   has_lod 假 false 3 条）。上面两个标记的解码缺陷另立任务修（翻转会改变
-                #   61 个模型的引擎选择，不能顺手带在这个只读展示字段上）。
-                try:
-                    _dec = urllib.parse.unquote(rel_path).replace("\\", "/")
-                    _dir = project_root / "models" / os.path.dirname(_dec)
-                    resp.lod_size_bytes = lod_bundle_bytes(_dir) or None
-                except Exception:  # noqa: BLE001 —— 展示信息，取不到就回退源体积
-                    resp.lod_size_bytes = None
+                resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
                 # ★ 2026-10-29 行走模式：碰撞体就绪则下发 collision_url（前端透传 ?collision=）。
                 #   与 /public?id= 单条分支同源；目录口径见 resolve_collision_dir（扁平上传走专用目录）
                 _meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
@@ -484,8 +486,11 @@ async def list_homepage_models(
                 rel_path = raw_url[len("/static-models/"):]
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
-                resp.has_streaming = (model_dir / "meta.json").exists()
-                resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ 探盘走解码路径（model_url 是百分号编码，中文目录直接拼必然不命中）；
+                #   下面构造 stream_url 仍用原始 model_dir，保持入库 URL 形态不变。
+                _fs_dir = static_model_dir(raw_url) or model_dir
+                resp.has_streaming = (_fs_dir / "meta.json").exists()
+                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
                 if resp.has_streaming:
                     try:
                         meta_rel = model_dir.relative_to(project_root / "models").as_posix()
@@ -704,7 +709,11 @@ async def list_models(
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
                 resp.has_streaming = _dir_has_streamable(model_dir, model)
-                resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ has_lod 必须用解码后的目录探：model_url 是百分号编码串，中文目录
+                #   直接拼必然不命中（与 /public 同一修正口径；has_streaming 由
+                #   _dir_has_streamable 自带兜底，所以只有这个标记在后台一直显示"未生成"）
+                _fs_dir = static_model_dir(raw_url) or model_dir
+                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
                 # ★ 2026-10-29 碰撞体（行走模式）：产物存在即「已就绪」；候选标记读上传时
                 #   探针缓存（metadata_json.collision），列表不做 PLY 采样 ⇒ 不拖慢接口。
                 meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
@@ -919,7 +928,10 @@ async def get_model(
         rel_path = raw_url[len("/static-models/"):]
         model_dir = (_project_root / "models" / rel_path).parent
         resp.has_streaming = _dir_has_streamable(model_dir, model)
-        resp.has_lod = (model_dir / "lod-meta.json").exists()
+        # ★ 同 /public：探盘必须解码（中文目录用编码路径拼必然不命中）
+        _fs_dir = static_model_dir(raw_url) or model_dir
+        resp.has_lod = (_fs_dir / "lod-meta.json").exists()
+        resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
         resp.collision_url = detect_collision_url(resolve_collision_dir(model.id, raw_url))
         resp.has_collision = bool(resp.collision_url)
         _meta = model.metadata_json if isinstance(model.metadata_json, dict) else {}

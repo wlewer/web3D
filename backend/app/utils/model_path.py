@@ -170,6 +170,25 @@ def detect_collision_url(rel_dir: str) -> Optional[str]:
 _LOD_BYTES_CACHE: dict = {}
 
 
+def static_model_dir(stored_url: str) -> Optional[Path]:
+    """把 model_url（百分号编码）解析成磁盘上的父目录；不是 /static-models/ 资源返回 None。
+
+    ★ 为什么必须有它：model_url 存的是 `/static-models/<百分号编码路径>`，直接拼文件系统
+      对中文/空格目录**永远不命中** ⇒ 探测产物是否存在的 has_streaming / has_lod 大面积
+      假 false（实测 /public 一页 100 条里 102/266 条假 false）。同时收掉"各处手工数
+      parent 层数求 project_root"的老问题（本模块 get_project_root 的注释里就记过一次
+      因为数错层把文件写到项目外）。
+    ★ 只用于**探盘**；对外 URL 仍用原始编码串构造，避免把已入库的 URL 形态改掉。
+    """
+    u = (stored_url or "").strip()
+    if not u.startswith("/static-models/"):
+        return None
+    rel = urllib.parse.unquote(u[len("/static-models/"):]).replace("\\", "/").strip("/")
+    if not rel:
+        return None
+    return get_models_root() / os.path.dirname(rel)
+
+
 def lod_bundle_bytes(model_dir) -> int:
     """分级流式（LOD）包的总字节数：lod-meta.json + 它自己声明的分块文件。
 
