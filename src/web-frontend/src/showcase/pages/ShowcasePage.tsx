@@ -50,6 +50,7 @@ import { ShareModal } from '../../components/ShareModal';
 import { viewerParamsToSearchParams, type ViewerParams } from '../../core/template/viewerParams';
 import './ShowcasePage.css';
 import { useTranslation, formatMessage } from '../../i18n';
+import { debugPush } from '../../admin/core/utils/debugLog';
 
 // ─── 引擎选项配置 ───
 type EngineOptionUI = {
@@ -117,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102e';
+const VIEWER_VERSION = '20261102f';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1995,8 +1996,35 @@ function ModelPreviewModal({
     }, 1500);
 
     // iframe 加载完成时至少给 30% 反馈，避免 0% 卡死
+    // ★ viewer 的 [wb:*] 诊断转发进服务端 Debug 时间线（scope=showcase）。
+    //   此前这些证据只活在浏览器 console 里：着色器编译失败/注入回滚/揭幕闩锁/驻留点数
+    //   在「全局执行日志」上完全看不见 ⇒ 渲染类问题事后无从分析（本轮 invalid pipeline
+    //   黑屏就是靠探针现场抓才定位到的）。同源 iframe ⇒ 直接包一层 console 即可，
+    //   只白名单转发关键信号、限长、失败静默，绝不干扰渲染。
+    const WB_LOG_RE = /\[wb:(octree-fx|pattern|fx-panel|reveal|points|path)\]|Invalid (RenderPipeline|CommandBuffer)|编译失败|回滚|早揭闩锁|认领|图案切换|无损对账|驻留点数/;
+    const fwdOnce = new WeakSet<object>();
+    const forwardViewerLogs = () => {
+      try {
+        const wv = iframeRef.current?.contentWindow as (Window & { console: Console }) | undefined;
+        if (!wv || fwdOnce.has(wv)) return;
+        fwdOnce.add(wv);
+        const raw = { log: wv.console.log, warn: wv.console.warn, error: wv.console.error };
+        const emit = (level: 'info' | 'warn' | 'error', args: unknown[]) => {
+          try {
+            const txt = args.map((x) => (typeof x === 'string' ? x : '')).join(' ').trim();
+            if (!txt || !WB_LOG_RE.test(txt)) return;
+            debugPush('showcase', txt.slice(0, 400), { model: item?.name }, level);
+          } catch { /* 转发失败不影响渲染 */ }
+        };
+        wv.console.log = (...a2: unknown[]) => { emit('info', a2); raw.log.apply(wv.console, a2); };
+        wv.console.warn = (...a2: unknown[]) => { emit('warn', a2); raw.warn.apply(wv.console, a2); };
+        wv.console.error = (...a2: unknown[]) => { emit('error', a2); raw.error.apply(wv.console, a2); };
+      } catch { /* 跨域/未就绪 ⇒ 静默 */ }
+    };
+
     const iframeLoadHandler = () => {
       setLoadProgress((p) => Math.max(p, 30));
+      forwardViewerLogs();
       subscribeCam();
       // ★ 竞态兜底：400ms / 1.5s 各补发一次（引擎自报事件也会补发）
       window.setTimeout(subscribeCam, 400);
