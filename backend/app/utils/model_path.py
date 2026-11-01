@@ -10,6 +10,7 @@
     - resolve_static_model_url() 自愈：URL 命中不到文件时，按文件名在 models/ 递归查找并修正
     - repair_model_urls()        启动时扫描全表，把所有错位的 model_url 写回正确路径（持久自愈）
 """
+import json
 import os
 import urllib.parse
 from pathlib import Path
@@ -162,6 +163,59 @@ def detect_collision_url(rel_dir: str) -> Optional[str]:
             prefix = f"/static-models/{quoted}/" + (f"{sub}/" if sub else "")
             return f"{prefix}{fname}"
     return None
+
+
+# lod-meta.json 路径 → (索引 mtime_ns, 总字节)。列表接口每次最多 100 个模型，
+# 不缓存就是每请求 100 次「解析 JSON + 数百次 stat」。
+_LOD_BYTES_CACHE: dict = {}
+
+
+def lod_bundle_bytes(model_dir) -> int:
+    """分级流式（LOD）包的总字节数：lod-meta.json + 它自己声明的分块文件。
+
+    为什么要单独一个数：DB 的 file_size 是**源包**体积（实测丽水 162.3MB = SOG 束本体），
+    而 LOD 通道真正会下载的是 lod-meta.json + 按需取的分块（同目录实测 80.5MB，其中还
+    留着源 SOG 的 webp）。两个口径共用一个徽标，用户就会拿源体积去预估 LOD 的加载时长。
+
+    ★ 只统计 filenames 声明的分块（顶层名去重后整目录求和）：filenames 只列各分块的
+      meta.json，真正的体量在同级 .webp 纹理里；而模型目录里还混着上一代源产物
+      （丽水目录 243.5MB，其中 LOD 包 80.5MB），整目录求和会把包虚高三倍。
+      返回 0 表示读不到/解析失败（调用方按"无 LOD 体积"处理，回退显示源体积）。
+    """
+    try:
+        meta = Path(model_dir) / "lod-meta.json"
+        if not meta.is_file():
+            return 0
+        stamp = meta.stat().st_mtime_ns
+        key = str(meta)
+        hit = _LOD_BYTES_CACHE.get(key)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        root = Path(model_dir)
+        tops: set = set()
+        for rel in data.get("filenames") or []:
+            top = str(rel).replace("\\", "/").split("/")[0]
+            if top and top not in (".", ".."):
+                tops.add(top)
+        total = meta.stat().st_size
+        for top in sorted(tops):
+            p = root / top
+            try:
+                if p.is_file():
+                    total += p.stat().st_size
+                elif p.is_dir():
+                    for sub in p.rglob("*"):
+                        if sub.is_file():
+                            total += sub.stat().st_size
+            except OSError:
+                continue
+        if len(_LOD_BYTES_CACHE) > 512:
+            _LOD_BYTES_CACHE.clear()
+        _LOD_BYTES_CACHE[key] = (stamp, total)
+        return total
+    except Exception:  # noqa: BLE001 —— 体积只是展示信息，读不到不该影响列表接口
+        return 0
 
 
 def resolve_static_model_url(stored_url: str) -> str:

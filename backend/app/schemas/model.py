@@ -143,6 +143,9 @@ class ModelResponse(ModelBase):
 
     has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
     has_lod: bool = False         # 是否有 lod-meta.json 渐进式 LOD 格式文件
+    # ★ LOD 包总字节（lod-meta.json + 其声明的分块）。与 file_size（源包体积）是两个口径：
+    #   走 LOD 通道时客户端下载的是这个包，不是源包。缺省 None = 未取到（前端回退显示源体积）。
+    lod_size_bytes: Optional[int] = None
     # ★ 2026-10-29 行走模式：与模型同目录的碰撞体 URL（scene.voxel.json / scene.collision.glb）。
     #   引擎侧要求「有碰撞体 + 场景水平 ≥5m」才放开 walk；无碰撞体时该字段为 null，
     #   前端不传 ?collision= ⇒ 引擎 walkAllowed=false ⇒ 行走按钮不渲染。

@@ -155,6 +155,8 @@ interface CardItem {
   thumbnailUrl?: string;
   category?: string;
   fileSize?: number;
+  /** ★ 分级流式包（lod-meta.json + 分块）总字节；与 fileSize（源包）两个口径，徽标用这个 */
+  lodSizeBytes?: number;
   engineHint?: EngineType;
   isStreaming: boolean;        // ★ 是否有流式 URL（meta.json + 分片 .ply）
   hasStreamingFlag?: boolean;  // ★ 后端 has_streaming 标记
@@ -2341,6 +2343,18 @@ function ModelPreviewModal({
       : `${(item.fileSize / 1024).toFixed(0)}KB`
     : '—';
 
+  /**
+   * 体积徽标口径（2026-11-01）：走 LOD 通道时客户端下载的是**分级包**（lod_size_bytes），
+   * 不是 DB 里的源包体积（实测丽水源 SOG 束 162.3MB / LOD 包 80.5MB）。以前两者共用一个
+   * 数字，用户拿源体积去预估 LOD 的加载时长，结论必然偏。取不到分级包体积时回退源体积。
+   */
+  const lodSizeText = item.lodSizeBytes && item.lodSizeBytes > 0
+    ? `${(item.lodSizeBytes / (1024 * 1024)).toFixed(1)}MB` : '';
+  const sizeBadgeText = lodSizeText || fileSizeText;
+  const sizeBadgeTitle = lodSizeText
+    ? `分级流式包 ${lodSizeText}（按需取块，首屏只下载近处瓦片）；源包 ${fileSizeText}`
+    : `模型文件体积 ${fileSizeText}`;
+
   return (
     <>
       {/* 遮罩层（点击关闭） */}
@@ -2361,7 +2375,7 @@ function ModelPreviewModal({
           >
             {resolveActualFormat(item)}
           </span>
-          <span className="sg-modal-meta">{fileSizeText}</span>
+          <span className="sg-modal-meta" title={sizeBadgeTitle}>{sizeBadgeText}</span>
           {item.category && <span className="sg-modal-meta">· {labelCategory(item.category, modalLang)}</span>}
         </div>
         <div className="sg-modal-actions">
@@ -2612,7 +2626,7 @@ function ModelPreviewModal({
       {/* 底部元数据栏 */}
       <div className="sg-modal-footer" onClick={(e) => e.stopPropagation()}>
         <span className="sg-modal-footer-item">
-          📦 {resolveActualFormat(item)} · {fileSizeText}
+          📦 {resolveActualFormat(item)} · {sizeBadgeText}
         </span>
         {item.isStreaming && (
           <span className="sg-modal-footer-item">
@@ -2876,6 +2890,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
               thumbnailUrl: m.thumbnail_url,
               category: m.category,
               fileSize: size,
+              lodSizeBytes: m.lod_size_bytes || undefined,
               engineHint: selectShowcaseEngine(
                 { id: m.id, isStreaming, streamUrl, format: fmt, fileSize: size, streamFormat, hasLod } as CardItem,
                 preferredEngine,

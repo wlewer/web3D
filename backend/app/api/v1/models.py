@@ -41,7 +41,9 @@ from app.schemas.model import (
 )
 from app.dependencies import get_current_user, require_role
 from app.core.quota_guard import require_model_quota
-from app.utils.model_path import get_models_root, detect_collision_url, resolve_collision_dir
+from app.utils.model_path import (
+    get_models_root, detect_collision_url, resolve_collision_dir, lod_bundle_bytes,
+)
 from app.api.v1.settings import _load_model_protection
 from app.config import settings
 from loguru import logger
@@ -389,6 +391,19 @@ async def list_public_models(
                 model_dir = model_file.parent
                 resp.has_streaming = (model_dir / "meta.json").exists()
                 resp.has_lod = (model_dir / "lod-meta.json").exists()
+                # ★ 前台徽标要用「LOD 包」体积：file_size 是源包（实测丽水 162.3MB = SOG 束本体），
+                #   而 LOD 通道真正下载的是 lod-meta.json + 按需取的分块（同目录实测 80.5MB）。
+                #   两个口径共用一个数字，用户就会拿源体积去预估 LOD 的加载时长。
+                # ★ 这里**必须自己解码**：model_url 存的是百分号编码路径，直接拼文件系统对
+                #   中文目录永远不命中（实测本页 100 条里 has_streaming 假 false 61 条、
+                #   has_lod 假 false 3 条）。上面两个标记的解码缺陷另立任务修（翻转会改变
+                #   61 个模型的引擎选择，不能顺手带在这个只读展示字段上）。
+                try:
+                    _dec = urllib.parse.unquote(rel_path).replace("\\", "/")
+                    _dir = project_root / "models" / os.path.dirname(_dec)
+                    resp.lod_size_bytes = lod_bundle_bytes(_dir) or None
+                except Exception:  # noqa: BLE001 —— 展示信息，取不到就回退源体积
+                    resp.lod_size_bytes = None
                 # ★ 2026-10-29 行走模式：碰撞体就绪则下发 collision_url（前端透传 ?collision=）。
                 #   与 /public?id= 单条分支同源；目录口径见 resolve_collision_dir（扁平上传走专用目录）
                 _meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
