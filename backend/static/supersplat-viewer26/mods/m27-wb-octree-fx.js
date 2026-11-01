@@ -1595,21 +1595,29 @@
         var infos = inst && inst.nodeInfos;
         var nodes = inst && inst.octree && inst.octree.nodes;
         if (!infos || !infos.length) return 0;
-        var n = 0, viaInst = 0, viaLod = 0;
+        var nInst = 0, nLod = 0, hitInst = 0, hitLod = 0;
         for (var i = 0; i < infos.length; i++) {
             var info = infos[i];
             if (!info) continue;
-            if (info.inst && info.inst.activeSplats > 0) { n += info.inst.activeSplats; viaInst++; continue; }
+            if (info.inst && info.inst.activeSplats > 0) { nInst += info.inst.activeSplats; hitInst++; }
             var lods = nodes && nodes[i] && nodes[i].lods;
             var li = info.currentLod;
-            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) { n += lods[li].count; viaLod++; }
+            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) { nLod += lods[li].count; hitLod++; }
         }
-        if (n > 0 && !STATE._liveSrcLogged) {
+        // ★ 2026-11-01 (#43) 两条口径都留痕：`inst.activeSplats` 可能只是**单个共享 hybrid
+        //   缓冲**的活动区间长度（丽水整段显形恒 181,130，与 count=362 万差 20 倍），
+        //   而 `lods[currentLod].count` 是"本帧该显示多少"的分配口径。取两者较大值兜底，
+        //   并把两个数打进日志/STATE —— 尘埃点径自适应的分母必须准，否则要么糊成团、
+        //   要么仍是几粒灰。判清之前不把话说死。
+        if (!STATE._liveSrcLogged && (nInst > 0 || nLod > 0)) {
             STATE._liveSrcLogged = true;
-            console.log(TAG + ' 📏 实时驻留点数真源=' + (viaInst ? 'nodeInfos[].inst.activeSplats' : 'currentLod.count')
-                + '（' + (viaInst || viaLod) + '/' + infos.length + ' 节点，合计 ' + n + '）');
+            STATE.liveInst = nInst; STATE.liveLod = nLod;
+            console.log(TAG + ' 📏 驻留点数两口径 inst=' + nInst + '(' + hitInst + '/' + infos.length
+                + ' 节点) lodAlloc=' + nLod + '(' + hitLod + '/' + infos.length + ' 节点)'
+                + ' ⇒ 采用 ' + Math.max(nInst, nLod));
         }
-        return n | 0;
+        STATE.liveInst = nInst; STATE.liveLod = nLod;
+        return Math.max(nInst, nLod) | 0;
     }
 
     function captureCount(inst) {        try {
