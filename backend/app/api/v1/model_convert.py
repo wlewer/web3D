@@ -2856,7 +2856,18 @@ async def _build_lod_official(
     async with _global_build_lock(task_id):
         async with _LARGE_FILE_LOCK:
             if skip_if_exists:
-                ready = _existing_valid_lod(out_dir)
+                # ★ 判"是否已就绪"必须拿源点数当尺子，否则薄档会被永久当作有效产物
+                _exp_full = None
+                try:
+                    _sp = Path(src_ply)
+                    if _sp.suffix.lower() == '.json':
+                        _exp_full = int(json.loads(_sp.read_text(encoding='utf-8')).get('count') or 0) or None
+                    elif _sp.suffix.lower() == '.ply':
+                        _exp_full = _probe_ply_splats(_sp)
+                except Exception as _se:  # noqa: BLE001 —— 探不到就不硬判，退化为旧行为
+                    logger.warning(f"[{task_id}] 跳过复查时探测源点数失败（不硬判）: {_se}")
+                    _exp_full = None
+                ready = _existing_valid_lod(out_dir, expect_full=_exp_full)
                 if ready is not None:
                     _task_log(task_id, f"排队期间已存在可用 LOD 产物，跳过重跑: {ready.name}")
                     logger.info(f"[{task_id}] 已有通过引擎消费标准的 LOD，跳过重跑: {out_dir}")
@@ -2864,17 +2875,21 @@ async def _build_lod_official(
             return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
 
 
-def _existing_valid_lod(out_dir: Path) -> Path | None:
+def _existing_valid_lod(out_dir: Path, expect_full: int | None = None) -> Path | None:
     """out_dir/lod-meta.json 存在**且通过引擎消费标准校验**才算就绪，返回其路径。
 
     必须用 _verify_lod_product 而不是 exists()：转换被打断会留下"文件齐全但
     tree/lods 结构损坏"或"缺中间档分块"的残缺产物，exists() 一律放行（历史实锤）。
+
+    ★ 2026-11-02 补 expect_full：本函数是 `skip_if_exists`（排队后复查）的判据，
+      原先不带源点数 ⇒ **一份被砍过清晰度的薄档只要结构合法就会被认成"已就绪"并跳过重建**，
+      降级产物因此永久潜伏、再也无人重导。传了源点数就与建造路径同一把尺子。
     """
     meta = Path(out_dir) / "lod-meta.json"
     if not meta.is_file():
         return None
     try:
-        _verify_lod_product(meta)
+        _verify_lod_product(meta, expect_full=expect_full)
         return meta
     except Exception as e:  # noqa: BLE001 —— 残缺/损坏 ⇒ 不算就绪，照常重建
         logger.info(f"[lod-skip] {meta} 校验未通过（视为未就绪，重建）: {str(e)[:120]}")
