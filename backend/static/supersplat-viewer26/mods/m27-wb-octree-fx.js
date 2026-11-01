@@ -250,6 +250,9 @@
         dustPx: DUST_PX,
         liveSplats: 0,         // ★ 本帧引擎实际驻留的 splat 数（尘埃点径自适应分母）
         dustCap: 0,            // ★ 本帧推给 shader 的尘埃封顶尺寸（NDC；0=出厂字面量）
+        knobs: null,           // ★ #42 面板传来的旋钮参数（null ⇒ shader 用 m23 出厂默认）
+        boxMin: null, boxMax: null,   // ★ #42 世界系包围盒（栅格族切块）
+        shapeGap: [],          // ★ #42 CPU 真源有、本路线无映射的键（能力缺口，可观测）
         dustDisc: WB_DUST_DISC2,   // ★ 路径 A：硬颗粒圆盘阈值（?wbdustdisc 覆盖）
         compiledWithFx: 0,       // 编译产物里含 wbFxOn 的 hybrid 模块数（注入真的编进去了）
         compiledWithoutFx: 0,    // hybrid 模块却不含 wbFxOn（注入丢失）
@@ -272,12 +275,14 @@
         random: 0, noise: 0, soft: 0,
         heart: 0, 'shape:heart': 0, 'shape:star': 0,   // 真·形状无基元可近似 ⇒ random
         sequential: 1, file: 1, order: 1, hilbert: 1, helix: 1,
-        radial: 2, disc: 2, wedge: 2, spiral: 2, scan: 2,
+        radial: 2, spiral: 2, scan: 2,
         torus: 2, shell: 2, mobius: 2, pinwheel: 2,
         ring: 4,                                        // ★ v4：同心环带（等值线显形）
         block: 3, tile: 3, gyroid: 3,
         grid: 5,                                        // ★ v4：世界网格棋盘交替显形
-        wave: 6                                         // ★ v4：水平层面扫
+        wave: 6,
+        disc: 7,                                        // ★ #42：栅格族真式（与 m23 同式）
+        wedge: 8                                        // ★ #42：角度扇区栅格（与 m23 同式）
     };
 
     // ★★ v5 无缝图案切换（2026-10-14 用户真机实锤：旧 replay() 整段重播从 L1 微尘开始
@@ -444,6 +449,8 @@
 
     var _mat4a = null, _mat4b = null, _mat4vp = null;   // 懒初始化（依赖引擎全局 Mat4）
     var _centerArr = new Float32Array(3);
+    var _boxMinArr = new Float32Array(3);      // ★ #42 世界系包围盒（栅格族切块用）
+    var _boxMaxArr = new Float32Array(3);
     var _zero3 = new Float32Array(3);
     var _focusArr = new Float32Array(3);   // ★ v3.2 观察焦点（radial/ring/wave 的 reveal 中心）
 
@@ -476,7 +483,64 @@
         //   为什么必须有：尘埃期点径被钉死 0.0045NDC(≈2.2px)，quad 有千万点铺得出轮廓，
         //   LOD 显形中段只驻留粗层稀疏点 ⇒ 同点径下画面读作"黑屏+几粒灰"（实测 k=0.55
         //   非黑像素仅 0.4%）。点少了就必须把点画大才能保住同一份屏幕覆盖（覆盖守恒）。
-        'uniform wbDustCap: f32;'
+        'uniform wbDustCap: f32;',
+        // ★ 2026-11-01 (#42) 栅格族图案需要世界包围盒 + 每形状旋钮
+        'uniform wbBoxMin: vec3f;',
+        'uniform wbBoxMax: vec3f;',
+        'uniform wbKnob: vec4f;'
+    ].join('\n');
+
+    /**
+     * ★★ 栅格族图案核（与 m23 CPU 策略**同式**，2026-11-01 #42）
+     * ─────────────────────────────────────────────────────────────────────
+     * 【为什么是这一族先落地】m23 的 rank 之所以恒 <1 且"点亮比例≈水位"，靠的是
+     *   `buildRankFromKeys` 的全量 min-max + 65536 桶计数排序（C 类，逐点着色器做不了）。
+     *   而栅格族 `(cellIndex + hash·soft) / total` 天生有界且**自身就近似均匀分布**
+     *   ⇒ 无需归一化即可直接移植，是第一批零风险形状。
+     *   其余（spiral/torus/shell/heart/star/noise/hilbert/gyroid…）键无界，
+     *   必须先有 keyMin/keyMax 契约才能上 shader —— 见文件末「形状移植台账」。
+     * 【真源纪律】面板可点键由 m23 注册表决定；本表 `SHAPES_EXACT` 声明 shader 侧
+     *   真正实现了哪些。加载时做一次对账（见 verifyShapesSync），新增图案只写了 CPU
+     *   没写 shader ⇒ 控制台红字 + verify().shapeGap 可见，杜绝"点了静默退化成随机"。
+     */
+    var SHAPE_FNS = [
+        '// ── wb shapes: raster family (mirrors m23-wb-strategies.js) ──',
+        'fn wbHash01(i: u32, salt: u32) -> f32 {',
+        '\tvar h: u32 = (i * 0x27d4eb2du) ^ salt;',
+        '\th = h ^ (h >> 15u); h = h * 0x2c1b3c6du;',
+        '\th = h ^ (h >> 13u); h = h * 0x297a2d39u;',
+        '\th = h ^ (h >> 16u);',
+        // 用 >>8 / 2^24：直接 f32(h)/2^32 在 h 接近 2^32 时会舍入成 1.0 ⇒ 破「key<1」红线
+        '\treturn f32(h >> 8u) * 5.9604645e-8;',
+        '}',
+        '// JS Math.round 是半数向上，WGSL round 是半数向偶 ⇒ 一律 floor(x+0.5)',
+        'fn wbJRound(x: f32) -> u32 { return u32(max(0.0, floor(x + 0.5))); }',
+        'fn wbAxisF(v: vec3f, k: u32) -> f32 { return select(select(v.x, v.y, k == 1u), v.z, k == 2u); }',
+        '// 跨度最小的轴作法向 n，其余两轴当栅格面 (u=列, v=行) —— 与 m23 blockAxes 同式',
+        'fn wbBlockAxes(bmin: vec3f, bmax: vec3f) -> vec3u {',
+        '\tlet e = bmax - bmin;',
+        '\tif (e.x <= e.y && e.x <= e.z) { return vec3u(2u, 1u, 0u); }',
+        '\tif (e.y <= e.x && e.y <= e.z) { return vec3u(0u, 2u, 1u); }',
+        '\treturn vec3u(0u, 1u, 2u);',
+        '}',
+        'struct WBPol { r: f32, a: f32 };',
+        'fn wbPolar(p: vec3f, c: vec3f, R: f32, ax: vec3u) -> WBPol {',
+        '\tlet du = wbAxisF(p, ax.x) - wbAxisF(c, ax.x);',
+        '\tlet dv = wbAxisF(p, ax.y) - wbAxisF(c, ax.y);',
+        '\tvar ang = atan2(dv, du) * 0.15915494;',
+        '\tang = select(ang, ang + 1.0, ang < 0.0);',
+        '\treturn WBPol(sqrt(du * du + dv * dv) / max(R, 1e-9), ang);',
+        '}',
+        'fn wbRingIdx(r: f32, n: u32) -> u32 { return min(max(u32(max(0.0, floor(r * f32(n)))), 0u), n - 1u); }',
+        'fn wbWedgeIdx(a: f32, n: u32, rot: f32) -> u32 {',
+        '\tlet aa = fract(a - rot);',
+        '\treturn min(max(u32(max(0.0, floor(aa * f32(n)))), 0u), n - 1u);',
+        '}',
+        '// 旋钮：0 ⇒ 用 m23 出厂默认（面板尚未接参数时也能出正确形状）',
+        'fn wbKnobOr(v: f32, dflt: f32) -> f32 { return select(dflt, v, v > 0.0001); }',
+        'fn wbRasterKey(cell: u32, total: u32, salt: u32, soft: f32, i: u32) -> f32 {',
+        '\treturn (f32(cell) + wbHash01(i, salt) * clamp(soft, 0.0, 1.0)) / max(f32(total), 1.0);',
+        '}'
     ].join('\n');
 
     // 显形闸门体（wbKey=该点显形序位∈[0,1]；reveal=水位；wbKey>reveal⇒丢弃）。
@@ -492,11 +556,33 @@
         '\t\t\tlet wbQ = WBPOS - uniform.wbCenter;',
         '\t\t\twbKey = min(length(wbQ) / max(uniform.wbFocusR, 0.0001), 0.999);',
         '\t\t} else if (uniform.wbFxMode < 3.5) {',
-        '\t\t\tlet wbCell = floor(WBPOS / max(uniform.wbFocusR * 0.24, 0.001));',
-        '\t\t\twbKey = fract(sin(dot(wbCell, vec3f(12.9898, 78.233, 37.719)) + uniform.wbFxSeed) * 43758.5453);',
+        // block（3）：世界包围盒切矩形块 + 栅格序整块推进 —— 与 m23 registerStrategy('block') 同式
+        //   旋钮约定（全栅格族统一）：x=第一计数 y=第二计数 z=块内柔化 w=主序/起始角；0 ⇒ 出厂默认
+        '\t\t\tlet bax = wbBlockAxes(uniform.wbBoxMin, uniform.wbBoxMax);',
+        '\t\t\tlet loU = wbAxisF(uniform.wbBoxMin, bax.x);',
+        '\t\t\tlet spU = wbAxisF(uniform.wbBoxMax, bax.x) - loU;',
+        '\t\t\tlet loV = wbAxisF(uniform.wbBoxMin, bax.y);',
+        '\t\t\tlet spV = wbAxisF(uniform.wbBoxMax, bax.y) - loV;',
+        '\t\t\tif (spU > 0.0 && spV > 0.0) {',
+        '\t\t\t\tlet nU = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.x, 12.0)));',
+        '\t\t\t\tvar nV = max(1u, wbJRound(f32(nU) * (spV / spU)));',
+        '\t\t\t\tif (!(spV > 0.0)) { nV = nU; }',
+        '\t\t\t\tlet cu = min(u32(max(0.0, floor((wbAxisF(WBPOS, bax.x) - loU) * f32(nU) / spU))), nU - 1u);',
+        '\t\t\t\tlet cv = min(u32(max(0.0, floor((wbAxisF(WBPOS, bax.y) - loV) * f32(nV) / spV))), nV - 1u);',
+        '\t\t\t\tlet rowMajor = wbKnobOr(uniform.wbKnob.w, 1.0) >= 0.5;',
+        '\t\t\t\tlet raster = select(cu * nV + cv, cv * nU + cu, rowMajor);',
+        '\t\t\t\twbKey = wbRasterKey(raster, nU * nV, 0x85ebca6bu, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
+        '\t\t\t} else {',
+        '\t\t\t\twbKey = wbHash01(SPLATIDX, 0x9e3779b9u);',
+        '\t\t\t}',
         '\t\t} else if (uniform.wbFxMode < 4.5) {',
-        '\t\t\tlet wbD = length(WBPOS - uniform.wbCenter);',
-        '\t\t\twbKey = fract(wbD / max(uniform.wbFocusR * 0.22, 0.0001) + fract(uniform.wbFxSeed * 0.1731));',
+        // ring（4）：同心环 × 扇区 栅格序 —— 与 m23 registerStrategy('ring') 同式
+        '\t\t\tlet rax = wbBlockAxes(uniform.wbBoxMin, uniform.wbBoxMax);',
+        '\t\t\tlet rpol = wbPolar(WBPOS, uniform.wbCenter, uniform.wbRadius, rax);',
+        '\t\t\tlet nr = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.x, 6.0)));',
+        '\t\t\tlet na = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.y, 12.0)));',
+        '\t\t\tlet ridx = min(wbRingIdx(rpol.r, nr) * na + wbWedgeIdx(rpol.a, na, 0.0), nr * na - 1u);',
+        '\t\t\twbKey = wbRasterKey(ridx, nr * na, 0x27d4eb2fu, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
         '\t\t} else if (uniform.wbFxMode < 5.5) {',
         '\t\t\tlet wbCell = floor(WBPOS / max(uniform.wbFocusR * 0.2, 0.001));',
         '\t\t\tlet wbPar = fract((wbCell.x + wbCell.y + wbCell.z) * 0.5) * 2.0;',
@@ -504,6 +590,21 @@
         '\t\t} else if (uniform.wbFxMode < 6.5) {',
         '\t\t\tlet wbD = length(WBPOS - uniform.wbCenter);',
         '\t\t\twbKey = 0.5 + 0.5 * sin(wbD * (6.2831 / max(uniform.wbFocusR, 0.0001)) - uniform.wbFxSeed * 6.2831);',
+        '\t\t} else if (uniform.wbFxMode < 7.5) {',
+        // disc（7）：仅同心环（不分扇区）由内向外逐圈点亮 —— m23 registerStrategy('disc')
+        '\t\t\tlet dax = wbBlockAxes(uniform.wbBoxMin, uniform.wbBoxMax);',
+        '\t\t\tlet dpol = wbPolar(WBPOS, uniform.wbCenter, uniform.wbRadius, dax);',
+        '\t\t\tlet nd = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.x, 8.0)));',
+        '\t\t\twbKey = wbRasterKey(min(wbRingIdx(dpol.r, nd), nd - 1u), nd, 0x165667b1u, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
+        '\t\t} else if (uniform.wbFxMode < 8.5) {',
+        // wedge（8）：按角度切扇区、扇区内再分层 —— m23 registerStrategy('wedge')（列主序）
+        '\t\t\tlet wax = wbBlockAxes(uniform.wbBoxMin, uniform.wbBoxMax);',
+        '\t\t\tlet wpol = wbPolar(WBPOS, uniform.wbCenter, uniform.wbRadius, wax);',
+        '\t\t\tlet nw = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.x, 8.0)));',
+        '\t\t\tlet nl = max(1u, wbJRound(wbKnobOr(uniform.wbKnob.y, 2.0)));',
+        '\t\t\tlet rot = clamp(uniform.wbKnob.w, 0.0, 1.0);',
+        '\t\t\tlet widx = min(wbWedgeIdx(wpol.a, nw, rot) * nl + wbRingIdx(wpol.r, nl), nw * nl - 1u);',
+        '\t\t\twbKey = wbRasterKey(widx, nw * nl, 0xc2b2ae35u, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
         '\t\t} else {',
         '\t\t\tlet wbAng = atan2(WBPOS.z - uniform.wbCenter.z, WBPOS.x - uniform.wbCenter.x);',
         '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
@@ -851,7 +952,7 @@
         if (src.indexOf(aU) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aU(vertexMain)'); return null; }
         if (src.indexOf(aG) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aG(clipCorner)'); return null; }
         if (src.indexOf(aC) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aC(clr=half4)'); return null; }
-        return src.replace(aU, UNIFORM_DECL + '\n\n' + aU)
+        return src.replace(aU, UNIFORM_DECL + '\n' + SHAPE_FNS + '\n\n' + aU)
                   .replace(aG, aG + '\n' + GATE_WORLD + '\n' + DUST_WORLD)
                   .replace(aC, aC + '\n' + COLOR_WORLD);
     }
@@ -870,7 +971,7 @@
         if (src.indexOf(aD) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aD(cornerClipped)'); return null; }
         if (src.indexOf(aPx) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aPx(pixelOffset)'); return null; }
         if (src.indexOf(aC) === -1) { console.log(TAG + ' ⚠️ hybrid 缺锚 aC(gaussianUV)'); return null; }
-        return src.replace(aU, aU + '\n' + UNIFORM_DECL)
+        return src.replace(aU, aU + '\n' + UNIFORM_DECL + '\n' + SHAPE_FNS)
                   .replace(aG, aG + '\n' + GATE_HYBRID)
                   .replace(aPx, 'var pixelOffset = cornerClipped.x * v1 + cornerClipped.y * v2;' + '\n' + DUST_HYBRID)
                   .replace(aC, aC + '\n' + COLOR_WORLD);
@@ -1250,6 +1351,10 @@
                     m.setParameter('wbCenter', focusArr);
                     m.setParameter('wbFocusR', focusR);
                     m.setParameter('wbRadius', STATE.radius || 1);
+                    // ★ #42 栅格族需要世界包围盒 + 旋钮（未推 ⇒ 全 0 ⇒ shader 走出厂默认）
+                    m.setParameter('wbBoxMin', STATE.boxMin || _boxMinArr);
+                    m.setParameter('wbBoxMax', STATE.boxMax || _boxMaxArr);
+                    m.setParameter('wbKnob', knobVec4(STATE.mode));
                     m.setParameter('wbFxSeed', STATE.seed);
                     // ── 尺寸 / 色调通道 ──
                     // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
@@ -1357,8 +1462,10 @@
             // ★ 坐标空间对齐：nodeBoundsMinMax 是八叉树**局部(模型)空间**，而 shader 里
             //   `wbInvVP * proj` 反投影出的是**世界坐标** ⇒ 必须变换到世界空间。
             var wc = _centerArr;
+            var _wt = null;
             try {
                 var wt = inst.placement && inst.placement.node && inst.placement.node.getWorldTransform();
+                _wt = wt || null;
                 if (wt) {
                     if (ensureVec3()) {
                         _localV3.set(lcx, lcy, lcz);
@@ -1373,10 +1480,53 @@
                 wc[0] = lcx; wc[1] = lcy; wc[2] = lcz; STATE.radius = localRadius;
             }
             STATE.center = wc;
+            // ★ #42 栅格族（block/ring/disc/wedge）需要世界系包围盒：局部盒 8 角点过同一
+            //   世界变换取 AABB。取不到变换 ⇒ 退回局部盒（与 center 同口径，不会更差）。
+            try {
+                STATE.boxMin = _boxMinArr; STATE.boxMax = _boxMaxArr;
+                if (ensureVec3()) {
+                    var bmnx = Infinity, bmny = Infinity, bmnz = Infinity, bmxx = -Infinity, bmxy = -Infinity, bmxz = -Infinity;
+                    for (var _ci = 0; _ci < 8; _ci++) {
+                        _localV3.set((_ci & 1) ? maxx : minx, (_ci & 2) ? maxy : miny, (_ci & 4) ? maxz : minz);
+                        var _cp = _wt ? _wt.transformPoint(_localV3, _tmpV3) : _localV3;
+                        if (_cp.x < bmnx) bmnx = _cp.x; if (_cp.y < bmny) bmny = _cp.y; if (_cp.z < bmnz) bmnz = _cp.z;
+                        if (_cp.x > bmxx) bmxx = _cp.x; if (_cp.y > bmxy) bmxy = _cp.y; if (_cp.z > bmxz) bmxz = _cp.z;
+                    }
+                    _boxMinArr[0] = bmnx; _boxMinArr[1] = bmny; _boxMinArr[2] = bmnz;
+                    _boxMaxArr[0] = bmxx; _boxMaxArr[1] = bmxy; _boxMaxArr[2] = bmxz;
+                } else {
+                    _boxMinArr[0] = minx; _boxMinArr[1] = miny; _boxMinArr[2] = minz;
+                    _boxMaxArr[0] = maxx; _boxMaxArr[1] = maxy; _boxMaxArr[2] = maxz;
+                }
+            } catch (eBox) { /* 包围盒失败 ⇒ 栅格族在 shader 内落 hash 早退分支，不致命 */ }
             console.log(TAG + ' ✅ octree 包围盒已捕获(世界空间) center=('
                 + wc[0].toFixed(2) + ',' + wc[1].toFixed(2) + ',' + wc[2].toFixed(2)
                 + ') radius=' + STATE.radius.toFixed(2));
         } catch (e) { /* 包围盒失败只影响 radial/block 精度，不致命 */ }
+    }
+
+    // ★ #42 旋钮槽位约定（全栅格族统一）：x=第一计数 y=第二计数 z=块内柔化 w=主序/起始角。
+    //   名字对齐 m23 的 pnum 键；面板未传参数 ⇒ 槽位 0 ⇒ shader 用 m23 出厂默认，
+    //   于是"面板还没接线"与"接线了"两种情况下形状都正确，不会退化成随机。
+    var KNOB_SLOTS = {
+        3: ['bc', null, 'bs', 'br'],        // block
+        4: ['wr', 'ws', 'wf', null],        // ring
+        7: ['wd', null, 'wf', null],        // disc
+        8: ['ww', 'wl', 'wf', 'wr0']        // wedge
+    };
+    var _knobArr = new Float32Array(4);
+    function knobVec4(mode) {
+        _knobArr[0] = _knobArr[1] = _knobArr[2] = _knobArr[3] = 0;
+        var slots = KNOB_SLOTS[mode];
+        var pr = STATE.knobs;
+        if (!slots || !pr) return _knobArr;
+        for (var s = 0; s < 4; s++) {
+            var name = slots[s];
+            if (!name) continue;
+            var v = pr[name];
+            if (typeof v === 'number' && isFinite(v) && v > 0) _knobArr[s] = v;
+        }
+        return _knobArr;
     }
 
     /**
@@ -1809,8 +1959,10 @@
             return !!(STATE.installed && STATE.renderers > 0 && STATE.count > 0
                 && (STATE.patched || !!_loaderRef));
         },
-        apply: function (key) {
+        apply: function (key, payload) {
             try {
+                // ★ #42 面板参数（knobs）随图案一起落地；无 payload ⇒ 清成默认，避免沿用上个图案的旋钮
+                STATE.knobs = (payload && payload.params && typeof payload.params === 'object') ? payload.params : null;
                 if (!this.active) {
                     // ★ v3.2 首击自愈：load 完成瞬间 renderers/patched 可能尚未就绪（tick 空窗）
                     //   ⇒ 首次点击图案会静默失败。记录 key + 唤醒 tick（pushUniforms ⇒ 注册/补丁）
@@ -1820,7 +1972,7 @@
                     wakeTick(2000);
                     var apiSelf = this;
                     setTimeout(function () {
-                        try { if (apiSelf.active && STATE.lastKey) apiSelf.apply(STATE.lastKey); } catch (eRetry) { /* fail-soft */ }
+                        try { if (apiSelf.active && STATE.lastKey) apiSelf.apply(STATE.lastKey, { params: STATE.knobs }); } catch (eRetry) { /* fail-soft */ }
                     }, 600);
                     return false;
                 }
@@ -1936,11 +2088,39 @@
                 count: STATE.count,
                 coarseReady: STATE.coarseReady,
                 hasCenter: !!STATE.center,
-                radius: STATE.radius
+                radius: STATE.radius,
+                shapeGap: STATE.shapeGap || [],
+                liveSplats: STATE.liveSplats || 0
             };
         }
     };
     window.__wbOctreeFx = API;
+
+    /**
+     * ★★ #42 形状能力对账（防漂移契约）——「换渲染引擎/加图案就不会失效」的机制保障。
+     *   CPU 真源是 m23 的注册表（`__wbStrategiesList()`），本路线的映射表是 KEY2MODE。
+     *   任何人新增一个策略却忘了给本路线补 wbKey 分支 ⇒ 以前会**静默退化成随机点**
+     *   （用户表现为"图案没效果"，排障要重走一遍今天的取证链）。现在：
+     *     · 控制台红字点名缺哪些键 + 给出补法位置；
+     *     · verify().shapeGap 可被面板/探针/后台直接读，能力缺口变成**可观测指标**。
+     */
+    function verifyShapesSync() {
+        try {
+            var list = (typeof window.__wbStrategiesList === 'function') ? window.__wbStrategiesList() : [];
+            if (!list.length) return null;
+            var missing = list.filter(function (k) { return KEY2MODE[k] === undefined; });
+            STATE.shapeGap = missing;
+            if (missing.length) {
+                console.warn(TAG + ' ❗ 形状漂移：m23 有 ' + missing.length + ' 个策略本路线无映射 '
+                    + JSON.stringify(missing) + ' ⇒ 在 LOD 上会退化成 random。'
+                    + '补法：KEY2MODE 加映射 + GATE_BODY 加 wbKey 分支'
+                    + '（栅格族可直接复用 SHAPE_FNS 的 wbRasterKey/wbPolar，零新 uniform 之外的改动）。');
+            }
+            return missing;
+        } catch (e) { return null; }
+    }
+    window.__wbOctreeFxShapeGap = verifyShapesSync;
+    setTimeout(verifyShapesSync, 1500);      // 等 m23 注册完再对账
 
     // ════════════════════════════════════════════════════════════════════════
     // 8. 钩子 ①：hybrid renderer（构造 + setHybridSortedRendering）
@@ -2187,13 +2367,13 @@
             window.__wbPattern.register('octree', {
                 priority: 20,   // 高于 quad：同模型两路线不会共存，仅作确定性保险
                 isActive: function () { return API.active; },
-                setStrategy: function (key) {
+                setStrategy: function (key, payload) {
                     if (typeof key === 'string' && key) STATE.lastKey = key;
                     // ★ 修「图案点击无反应」：面板(m24)只调 setStrategy、不调 rebuild ——
                     //   旧实现只记 lastKey 就返回 ⇒ octree 路线点任何图案都不应用
                     //   （modeKey 恒 random，与 quad 路线 m22 handler「setStrategy 即应用」不对齐）。
-                    //   此处立即应用；未激活时 apply 内部有 600ms 自愈重试（fail-soft）。
-                    var ok = API.apply(STATE.lastKey);
+                    //   此处立即应用（含面板旋钮 payload.params）；未激活时 apply 内部有自愈重试。
+                    var ok = API.apply(STATE.lastKey, payload);
                     return ok ? { ok: true, strategy: STATE.modeKey || STATE.lastKey }
                               : { ok: false, reason: STATE.error || 'octree-apply-failed' };
                 },
