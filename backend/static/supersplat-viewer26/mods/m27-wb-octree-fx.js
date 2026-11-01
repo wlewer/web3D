@@ -451,6 +451,7 @@
     var _centerArr = new Float32Array(3);
     var _boxMinArr = new Float32Array(3);      // ★ #42 世界系包围盒（栅格族切块用）
     var _boxMaxArr = new Float32Array(3);
+    var _nodeC = null, _nodeD = null, _nodeCount = 0;   // ★ #42 逐节点世界中心 + 距离暂存
     var _zero3 = new Float32Array(3);
     var _focusArr = new Float32Array(3);   // ★ v3.2 观察焦点（radial/ring/wave 的 reveal 中心）
 
@@ -487,7 +488,11 @@
         // ★ 2026-11-01 (#42) 栅格族图案需要世界包围盒 + 每形状旋钮
         'uniform wbBoxMin: vec3f;',
         'uniform wbBoxMax: vec3f;',
-        'uniform wbKnob: vec4f;'
+        'uniform wbKnob: vec4f;',
+        // ★ #42 无界键的稳健尺度：radial 一类「距离场」键原来除以拍脑袋的 focusR=视距×1.2，
+        //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
+        //   现按八叉树节点中心到焦点距离的 p95 实算 ⇒ 点亮比例重新≈水位。0 ⇒ 回落 wbFocusR。
+        'uniform wbKeyScale: f32;'
     ].join('\n');
 
     /**
@@ -554,7 +559,8 @@
         '\t\t\twbKey = fract(f32(SPLATIDX) * 0.0001373 + uniform.wbFxSeed * 0.2973);',
         '\t\t} else if (uniform.wbFxMode < 2.5) {',
         '\t\t\tlet wbQ = WBPOS - uniform.wbCenter;',
-        '\t\t\twbKey = min(length(wbQ) / max(uniform.wbFocusR, 0.0001), 0.999);',
+        '\t\t\tlet wbRadScale = select(uniform.wbFocusR, uniform.wbKeyScale, uniform.wbKeyScale > 0.0001);',
+        '\t\t\twbKey = min(length(wbQ) / max(wbRadScale, 0.0001), 0.999);',
         '\t\t} else if (uniform.wbFxMode < 3.5) {',
         // block（3）：世界包围盒切矩形块 + 栅格序整块推进 —— 与 m23 registerStrategy('block') 同式
         //   旋钮约定（全栅格族统一）：x=第一计数 y=第二计数 z=块内柔化 w=主序/起始角；0 ⇒ 出厂默认
@@ -1355,6 +1361,10 @@
                     m.setParameter('wbBoxMin', STATE.boxMin || _boxMinArr);
                     m.setParameter('wbBoxMax', STATE.boxMax || _boxMaxArr);
                     m.setParameter('wbKnob', knobVec4(STATE.mode));
+                    var _ks = 0;
+                    try { _ks = focusKeyScale(focusArr[0], focusArr[1], focusArr[2]); } catch (eKs) { _ks = 0; }
+                    STATE.keyScale = _ks;
+                    m.setParameter('wbKeyScale', _ks);
                     m.setParameter('wbFxSeed', STATE.seed);
                     // ── 尺寸 / 色调通道 ──
                     // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
@@ -1499,6 +1509,32 @@
                     _boxMaxArr[0] = maxx; _boxMaxArr[1] = maxy; _boxMaxArr[2] = maxz;
                 }
             } catch (eBox) { /* 包围盒失败 ⇒ 栅格族在 shader 内落 hash 早退分支，不致命 */ }
+            // ★ #42 逐节点世界中心：无界键（radial 这类距离场）的稳健尺度要从真实分布取分位，
+            //   不能再用"视距×1.2"猜。存模块级变量而非 STATE —— STATE 会被 state() 整体 JSON 化。
+            try {
+                _nodeCount = Math.floor(bf.length / 6);
+                if (!_nodeC || _nodeC.length < _nodeCount * 3) {
+                    _nodeC = new Float32Array(_nodeCount * 3);
+                    _nodeD = new Float32Array(_nodeCount);
+                }
+                if (ensureVec3()) {
+                    for (var _ni = 0; _ni < _nodeCount; _ni++) {
+                        var _nb = _ni * 6;
+                        _localV3.set((bf[_nb] + bf[_nb + 3]) * 0.5,
+                            (bf[_nb + 1] + bf[_nb + 4]) * 0.5,
+                            (bf[_nb + 2] + bf[_nb + 5]) * 0.5);
+                        var _np = _wt ? _wt.transformPoint(_localV3, _tmpV3) : _localV3;
+                        _nodeC[_ni * 3] = _np.x; _nodeC[_ni * 3 + 1] = _np.y; _nodeC[_ni * 3 + 2] = _np.z;
+                    }
+                } else {
+                    for (var _nj = 0; _nj < _nodeCount; _nj++) {
+                        var _nc = _nj * 6;
+                        _nodeC[_nj * 3] = (bf[_nc] + bf[_nc + 3]) * 0.5;
+                        _nodeC[_nj * 3 + 1] = (bf[_nc + 1] + bf[_nc + 4]) * 0.5;
+                        _nodeC[_nj * 3 + 2] = (bf[_nc + 2] + bf[_nc + 5]) * 0.5;
+                    }
+                }
+            } catch (eNode) { _nodeCount = 0; }
             console.log(TAG + ' ✅ octree 包围盒已捕获(世界空间) center=('
                 + wc[0].toFixed(2) + ',' + wc[1].toFixed(2) + ',' + wc[2].toFixed(2)
                 + ') radius=' + STATE.radius.toFixed(2));
@@ -1514,8 +1550,7 @@
         7: ['wd', null, 'wf', null],        // disc
         8: ['ww', 'wl', 'wf', 'wr0']        // wedge
     };
-    var _knobArr = new Float32Array(4);
-    function knobVec4(mode) {
+    var _knobArr = new Float32Array(4);    function knobVec4(mode) {
         _knobArr[0] = _knobArr[1] = _knobArr[2] = _knobArr[3] = 0;
         var slots = KNOB_SLOTS[mode];
         var pr = STATE.knobs;
@@ -1527,6 +1562,27 @@
             if (typeof v === 'number' && isFinite(v) && v > 0) _knobArr[s] = v;
         }
         return _knobArr;
+    }
+
+    /**
+     * ★ #42 无界键的稳健尺度：焦点到各八叉树节点中心距离的 p95。
+     *   为什么用分位而不是最大/平均：floater 离群节点会把最大值撑到几百米（正是当年
+     *   radial「全黑只剩一撮」的病灶），平均值又会被主体质量拉偏。p95 既盖住几乎全部
+     *   主体、又不被尾巴绑架 ⇒ 点亮比例重新≈水位。
+     *   节点数量级 ~10²，每帧一次排序开销可忽略；焦点随相机变 ⇒ 尺度实时跟随。
+     */
+    function focusKeyScale(fx, fy, fz) {
+        if (!_nodeC || !_nodeCount || !_nodeD) return 0;
+        var m = 0;
+        for (var i = 0; i < _nodeCount; i++) {
+            var dx = _nodeC[i * 3] - fx, dy = _nodeC[i * 3 + 1] - fy, dz = _nodeC[i * 3 + 2] - fz;
+            _nodeD[m++] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        if (m < 4) return 0;
+        var view = _nodeD.subarray(0, m);
+        view.sort();                       // TypedArray.sort 默认数值序（Array.sort 不是！）
+        var p95 = view[Math.min(m - 1, Math.floor(m * 0.95))];
+        return (p95 > 0.001) ? p95 : 0;
     }
 
     /**
