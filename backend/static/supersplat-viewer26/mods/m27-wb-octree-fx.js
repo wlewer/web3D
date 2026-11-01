@@ -248,6 +248,8 @@
         released: false,         // hold 是否已放行（L1 平台期结束）
         elapsed: 0, l1Ms: 0, spanMs: 0,
         dustPx: DUST_PX,
+        liveSplats: 0,         // ★ 本帧引擎实际驻留的 splat 数（尘埃点径自适应分母）
+        dustCap: 0,            // ★ 本帧推给 shader 的尘埃封顶尺寸（NDC；0=出厂字面量）
         dustDisc: WB_DUST_DISC2,   // ★ 路径 A：硬颗粒圆盘阈值（?wbdustdisc 覆盖）
         compiledWithFx: 0,       // 编译产物里含 wbFxOn 的 hybrid 模块数（注入真的编进去了）
         compiledWithoutFx: 0,    // hybrid 模块却不含 wbFxOn（注入丢失）
@@ -469,7 +471,12 @@
         'uniform wbCenter: vec3f;',
         'uniform wbRadius: f32;',
         'uniform wbInvVP: mat4x4f;',
-        'uniform wbSkeleton: f32;'
+        'uniform wbSkeleton: f32;',
+        // ★ 2026-11-01 尘埃封顶尺寸（NDC 长度，0 = 用块内出厂字面量 ⇒ 零回归）。
+        //   为什么必须有：尘埃期点径被钉死 0.0045NDC(≈2.2px)，quad 有千万点铺得出轮廓，
+        //   LOD 显形中段只驻留粗层稀疏点 ⇒ 同点径下画面读作"黑屏+几粒灰"（实测 k=0.55
+        //   非黑像素仅 0.4%）。点少了就必须把点画大才能保住同一份屏幕覆盖（覆盖守恒）。
+        'uniform wbDustCap: f32;'
     ].join('\n');
 
     // 显形闸门体（wbKey=该点显形序位∈[0,1]；reveal=水位；wbKey>reveal⇒丢弃）。
@@ -545,7 +552,7 @@
         '\t\tlet wbDustAmt = 1.0 - smoothstep(0.60, 0.95, clamp(uniform.wbSkeleton, 0.0, 1.0));',
         '\t\tif (wbDustAmt > 0.001) {',
         '\t\t\tlet wbSzNdc = length(corner.offset.xy) / max(abs(center.proj.w), 0.0001);',
-        '\t\t\tlet wbCapNdc = 0.0045;',
+        '\t\t\tlet wbCapNdc = select(0.0045, uniform.wbDustCap, uniform.wbDustCap > 0.0001);',
         '\t\t\tlet wbK = clamp(wbCapNdc / max(wbSzNdc, 0.000001), 0.0, 1.0);',
         '\t\t\tcorner.offset = corner.offset * mix(1.0, wbK, wbDustAmt);',
         '\t\t}',
@@ -563,7 +570,8 @@
         '\t\tlet wbDustAmt = 1.0 - smoothstep(0.60, 0.95, clamp(uniform.wbSkeleton, 0.0, 1.0));',
         '\t\tif (wbDustAmt > 0.001) {',
         '\t\t\tlet wbPxLen = length(pixelOffset);',
-        '\t\t\tlet wbCapPx = 0.0012 * max(uniform.viewport_size.y, 1.0);',
+        // NDC 半屏=1 ⇒ 像素 = ndc × 屏高/2；未推值(0) ⇒ 保持出厂 0.0012×屏高
+        '\t\t\tlet wbCapPx = select(0.0012, uniform.wbDustCap * 0.5, uniform.wbDustCap > 0.0001) * max(uniform.viewport_size.y, 1.0);',
         '\t\t\tlet wbK = clamp(wbCapPx / max(wbPxLen, 0.0001), 0.0, 1.0);',
         '\t\t\tpixelOffset = pixelOffset * mix(1.0, wbK, wbDustAmt);',
         '\t\t}',
@@ -1167,6 +1175,32 @@
             var mats = mat ? [mat] : _fxMats;
             if (!mats.length) return;
             var m4 = (renderer && computeInvVP(renderer)) || computeInvVPFromApp();
+            // ★★ 2026-11-01 尘埃点径自适应（覆盖守恒）：
+            //   尘埃期把每个 splat 封顶到固定屏幕尺寸是 quad 路线的标定（千万点铺轮廓）。
+            //   LOD 显形中段只驻留粗层稀疏点（实测 live≪count），同尺寸下轮廓密度掉一个
+            //   量级 ⇒ 用户看到的是"黑屏+几粒灰"，图案水位全程无观感。
+            //   点少了就把点画大：N 个点盖住投影面积 A ⇒ 半径 r = √(C·A/(π·N))，
+            //   C=1.25 轻度重叠避免空洞。L3/L4 交接后 wbDustAmt→0，本值不参与 ⇒ 终态画质不变。
+            var dustCap = 0;
+            try {
+                var liveN = STATE.liveSplats | 0;
+                var radW = STATE.radius || 0;
+                var camNW = findCameraNode();
+                var camW = camNW && camNW.camera && camNW.camera.camera;
+                var devH = (renderer && renderer.device && renderer.device.height)
+                    || (_fxApp && _fxApp.graphicsDevice && _fxApp.graphicsDevice.height) || 0;
+                if (liveN > 0 && radW > 0.001 && camW && camW.projectionMatrix && devH > 0) {
+                    var cpW = camNW.getPosition();
+                    var ddx = cpW.x - STATE.center[0], ddy = cpW.y - STATE.center[1], ddz = cpW.z - STATE.center[2];
+                    var distW = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                    var cotHalf = Math.abs(camW.projectionMatrix.data[5]) || 1;      // = 1/tan(fovY/2)
+                    var projR = radW * (devH * 0.5) * cotHalf / Math.max(distW, 0.001);
+                    var revealed = Math.max(1, liveN * Math.max(0.05, clamp01(STATE.progress)));
+                    var rPx = Math.sqrt(1.25) * projR / Math.sqrt(revealed);
+                    dustCap = Math.min(0.05, Math.max(0.0045, 2 * rPx / devH));
+                }
+            } catch (eCap) { dustCap = 0; }
+            STATE.dustCap = dustCap;
             // ★ 2026-10-13 探针：统计 invVP 推送成功率（radial/block 图案依赖它）
             if (m4) STATE.invVPOk = (STATE.invVPOk || 0) + 1;
             else STATE.invVPNull = (STATE.invVPNull || 0) + 1;
@@ -1229,6 +1263,8 @@
                     //   与 DUST_WORLD 的 wbDustAmt 同口径（1 - smoothstep(0.60,0.95,skelScale)）。
                     var wbDustAmt = 1.0 - wbSmooth(TL.skelScale, 0.60, 0.95);
                     m.setParameter('wbDustHard', wbDustAmt > 0.001 ? WB_DUST_DISC2 : 0.0);
+                    // ★ 尘埃封顶尺寸（0 ⇒ shader 走出厂字面量，零回归）
+                    m.setParameter('wbDustCap', dustCap);
                     if (m4) m.setParameter('wbInvVP', m4.data);
                     // ★ v5.3 推送回读（排障「切图案不对应」）：记录本帧真正推到 GPU 材质的值，
                     //   并从材质 getParameter 读回比对——CPU 侧 STATE 对 ≠ GPU 侧材质持有对。
@@ -1343,8 +1379,34 @@
         } catch (e) { /* 包围盒失败只影响 radial/block 精度，不致命 */ }
     }
 
-    function captureCount(inst) {
-        try {
+    /**
+     * 本帧**实际驻留**在 GPU 缓冲里的 splat 数（≠ STATE.count 全量真值）。
+     * 引擎侧真源：nodeInfos[i].inst.activeSplats（该节点当前资源的活动点数），
+     * 退化路径：nodeInfos[i].currentLod → octree.nodes[i].lods[li].count。
+     * 首次取到真值时打一行来源，避免以后又靠猜字段名排障。
+     */
+    function readLiveSplats(inst) {
+        var infos = inst && inst.nodeInfos;
+        var nodes = inst && inst.octree && inst.octree.nodes;
+        if (!infos || !infos.length) return 0;
+        var n = 0, viaInst = 0, viaLod = 0;
+        for (var i = 0; i < infos.length; i++) {
+            var info = infos[i];
+            if (!info) continue;
+            if (info.inst && info.inst.activeSplats > 0) { n += info.inst.activeSplats; viaInst++; continue; }
+            var lods = nodes && nodes[i] && nodes[i].lods;
+            var li = info.currentLod;
+            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) { n += lods[li].count; viaLod++; }
+        }
+        if (n > 0 && !STATE._liveSrcLogged) {
+            STATE._liveSrcLogged = true;
+            console.log(TAG + ' 📏 实时驻留点数真源=' + (viaInst ? 'nodeInfos[].inst.activeSplats' : 'currentLod.count')
+                + '（' + (viaInst || viaLod) + '/' + infos.length + ' 节点，合计 ' + n + '）');
+        }
+        return n | 0;
+    }
+
+    function captureCount(inst) {        try {
             var res = inst && inst.placement && inst.placement.resource;
             var n = res && res.numSplats;
             // ★ LOD 流式路线兜底：hybrid 实例的 placement.resource 无 numSplats ⇒ count 恒 0
@@ -1931,6 +1993,12 @@
                     try { if (this.octree && this.octree.assetLoader) _loaderRef = this.octree.assetLoader; } catch (e0l) { /* ignore */ }
                     if (!STATE.center) captureOctreeBounds(this);
                     if (STATE.count < 2) captureCount(this);
+                    // ★ 2026-11-01 实时驻留点数（尘埃点径自适应的分母）：这是引擎本帧真正
+                    //   写进 hybrid 缓冲的 splat 数，显形中段远小于 STATE.count（全量真值）。
+                    try {
+                        var _lv = readLiveSplats(this);
+                        if (_lv > 0) STATE.liveSplats = _lv;
+                    } catch (e0c) { /* ignore */ }
                     // ★ director 可能晚于本文件出现 ⇒ 每帧重试挂载（内部幂等）
                     try { hookDirectorMaterial(_fxApp); } catch (e0) { /* ignore */ }
                     _lastRenderer = this.renderer || null;
