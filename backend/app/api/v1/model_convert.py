@@ -2543,6 +2543,43 @@ def _publish_lod_product(stage_meta: Path, out_dir: Path, task_id: str = "") -> 
         top = str(rel).replace("\\", "/").split("/")[0]
         if top and top not in (".", ".."):
             tops.add(top)
+
+    # ★★ 发布前自动留一份可回退的旧产物（2026-11-02，做成机制而非人工快照）
+    #   旧实现是 rmtree(旧分块) + 覆盖 lod-meta.json ⇒ 一旦新产物"校验全过但观感/
+    #   清晰度反而退化"（本轮丽水的真实情形：结构合法、counts 却是源的 25%），现场
+    #   就没有任何退路，只能拿源重烧一轮。现在把上一份整体挪进 _lod_prev/ 并留
+    #   RESTORE.txt（含旧 counts 与恢复命令）。只保最近一份，避免盘上越堆越多。
+    #   _lod_prev 不在 filenames 声明里 ⇒ 不进体积统计、不被引擎请求，纯运维目录。
+    prev_dir = out_dir / "_lod_prev"
+    old_meta = out_dir / "lod-meta.json"
+    olds = [t for t in sorted(tops) if (out_dir / t).exists()]
+    if old_meta.is_file():
+        olds.append("lod-meta.json")
+    if olds:
+        try:
+            if prev_dir.exists():
+                shutil.rmtree(prev_dir, ignore_errors=True)
+            prev_dir.mkdir(parents=True, exist_ok=True)
+            _old_counts = None
+            try:
+                _old_counts = (json.loads(old_meta.read_text(encoding="utf-8")) if old_meta.is_file() else {}).get("counts")
+            except Exception:  # noqa: BLE001
+                _old_counts = None
+            for _nm in olds:
+                shutil.move(str(out_dir / _nm), str(prev_dir / _nm))
+            (prev_dir / "RESTORE.txt").write_text(
+                "发布前自动留档（上一版 LOD 产物）\n"
+                f"旧 counts = {_old_counts}\n"
+                f"新 counts = {data.get('counts')}\n"
+                f"分块 {len([x for x in olds if x != 'lod-meta.json'])} 个 + lod-meta.json\n\n"
+                "回退命令（在本模型目录内执行）：\n"
+                "  把 _lod_prev/ 下的同名目录与 lod-meta.json 移回本目录覆盖即可。\n",
+                encoding="utf-8")
+            _task_log(task_id, f"旧产物已留档 _lod_prev/（旧 counts={_old_counts}），"
+                               f"新版 counts={data.get('counts')}")
+        except Exception as _be:  # noqa: BLE001 —— 留档失败绝不阻断发布，只告警
+            logger.warning(f"[publish] 旧产物留档失败（不阻断发布）: {_be}")
+
     for top in sorted(tops):
         src = stage_meta.parent / top
         dst = out_dir / top
