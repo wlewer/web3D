@@ -160,6 +160,7 @@
     var WB_DUST_DISC2 = 0.78;
     WB_DUST_DISC2 = Math.max(0.4, Math.min(0.98, numParam('wbdustdisc', WB_DUST_DISC2)));
     var _speed = Math.max(0.1, Math.min(50, numParam('wbspeed', 1)));   // 观赏节奏压缩（m18 同通道）
+    var WB_TINT = numParam('wbtint', 0) >= 0.5 ? 1 : 0;   // ★ 排障反相闸（默认 0=关，零回归）
     var _spanOverrideSec = numParam('wbspan', 0);                        // >0 ⇒ 直接指定 L2 时长(秒)
 
     // ★★ v5.2 总观赏时长联动（2026-10-14 抽帧+面板代码实锤）：
@@ -493,7 +494,11 @@
         // ★ #42 无界键的稳健尺度：radial 一类「距离场」键原来除以拍脑袋的 focusR=视距×1.2，
         //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
         //   现按八叉树节点中心到焦点距离的 p95 实算 ⇒ 点亮比例重新≈水位。0 ⇒ 回落 wbFocusR。
-        'uniform wbKeyScale: f32;'
+        'uniform wbKeyScale: f32;',
+        // ★ 排障反相闸（?wbtint=1，默认关）：>0.5 时把「放过」与「挡下」两个集合互换
+        //   ⇒ 同水位两张截图的覆盖率相加≈全量覆盖率，一次实验就分清是「闸门没放过」
+        //   还是「放过了但画不出来（尘埃尺寸/亮度）」。#46 的判据分歧就靠它收口。
+        'uniform wbTint: f32;'
     ].join('\n');
 
     /**
@@ -619,6 +624,9 @@
         '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
         '\t\t}',
         '\t\tlet wbReveal = clamp(uniform.wbRevealK, 0.0, 1.0);',
+        // ★ 反相闸：交换「放过 / 挡下」两个集合。与正相图各截一张，覆盖率相加≈全量
+        //   ⇒ 一次实验分清是闸门没放过，还是放过了但画不出来（尘埃尺寸/亮度）。
+        '\t\tif (uniform.wbTint > 0.5) { wbKey = 1.0 - wbKey; wbReveal = 1.0 - wbReveal; }',
         '\t\tif (wbKey > wbReveal) {',
         '\t\t\toutput.position = discardVec;',
         '\t\t\treturn output;',
@@ -1369,6 +1377,7 @@
                     try { _ks = focusKeyScale(focusArr[0], focusArr[1], focusArr[2]); } catch (eKs) { _ks = 0; }
                     STATE.keyScale = _ks;
                     m.setParameter('wbKeyScale', _ks);
+                    m.setParameter('wbTint', WB_TINT);
                     m.setParameter('wbFxSeed', STATE.seed);
                     // ── 尺寸 / 色调通道 ──
                     // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
