@@ -1825,7 +1825,8 @@
         if (KEY2MODE[want.key] === undefined || want.key === STATE.modeKey) return;
         console.log(TAG + ' ↺ 认领派发时本路线未激活的图案: ' + want.key
             + '（当时去向=' + want.route + '）');
-        try { API.apply(want.key); } catch (e2) { /* fail-soft：认领失败保持原样 */ }
+        // payload.params 一起认领：否则"重开模型"这条路径上面板旋钮全丢，LOD 只拿出厂默认
+        try { API.apply(want.key, want.params ? { params: want.params } : null); } catch (e2) { /* fail-soft */ }
     }
 
     function tick(ts) {

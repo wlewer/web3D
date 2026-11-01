@@ -105,7 +105,7 @@
         /** 通用入口：切换图案。优先走 active handler，否则回落 legacy 全局。 */
         setStrategy: function (key, payload) {
             var h = this._activeHandler();
-            lastSet = { key: key, route: h ? h.route : 'legacy' };
+            lastSet = { key: key, route: h ? h.route : 'legacy', params: (payload && payload.params) || null };
             // ★ 2026-10-13：派发去向必须留痕——「点了没反应」排障第一现场就是这里
             //   （本次 quad 误路由 octree 即靠此定位；无 handler 时也明说回落 legacy）。
             console.log(TAG + ' ⇗ setStrategy「' + key + '」⇒ ' + (h ? ('handler:' + h.route) : 'legacy'));
@@ -117,7 +117,7 @@
          * 最近一次「调用方想要的图案」+ 当时的实际派发去向。
          * 路线在自身激活后才问得到这个 ⇒ 认领派发时还不归它管的意图（见 m27 adoptStrategy）。
          */
-        last: function () { return lastSet ? { key: lastSet.key, route: lastSet.route } : null; },
+        last: function () { return lastSet ? { key: lastSet.key, route: lastSet.route, params: lastSet.params } : null; },
 
         /** 通用入口：重建（纹理/重播）。优先走 active handler，否则回落 legacy 全局。 */
         rebuild: function () {
