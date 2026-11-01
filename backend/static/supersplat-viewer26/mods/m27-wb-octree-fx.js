@@ -1590,10 +1590,11 @@
     /**
      * 本帧**分配口径**的 splat 数：`nodeInfos[i].currentLod` → `octree.nodes[i].lods[li].count`
      * 求和（实测 137/137 节点命中，丽水终值 3,622,594）。
-     * ★ 口径边界（别当成"GPU 里真有这么多"）：这是 LOD 选择后的**应有量**，瓦片仍在解码/
-     *   上传时它会高估实际驻留量。真·已驻留量在 `GSplatWorldState.totalActiveSplats`
-     *   （vendor-engine 58117），但对象图走查实测从八叉树实例 1~2 跳内够不到 ⇒ 要用得另挂
-     *   sorter/worldState 钩子，属后续项（#43 已记）。
+     * ★ 口径修正（实证）：纯 currentLod 求和是 LOD 选择后的**应有量**，实测拿它当分母时
+     *   k=0.7 覆盖仅 2.9%，而用早期粗层的 181k 反而 14.4% ⇒ 它高估真实驻留量一个量级
+     *   （瓦片还在解码）。故再叠一道"文件真已到位"闸门（fileResources 值非 null 才算完成，
+     *   与早揭闩锁的 doneN 同一判据）。更精确的 GPU 侧真值在 GSplatWorldState
+     *   .totalActiveSplats（vendor-engine 58117），实例 1~2 跳内够不到，留作后续。
      *
      * ★★ 2026-11-01 (#43) 两条被证据推翻的旧口径，留字防再踩：
      *   ① `nodeInfos[i].inst.activeSplats` —— `inst` 是 **GSplatOctreeInstance 自引用**，
@@ -1607,13 +1608,23 @@
         var infos = inst && inst.nodeInfos;
         var nodes = inst && inst.octree && inst.octree.nodes;
         if (!infos || !infos.length || !nodes) return 0;
+        // ★ 只算"文件真已到位"的节点：fileResources 是入队即占位的 Map，值非 null 才是完成
+        //   （同一判据在早揭闩锁里用过，见 doneN 注释）。拿不到 Map ⇒ 退回分配口径，不恶化。
+        var frs = inst.octree && inst.octree.fileResources;
+        var canCheck = !!(frs && typeof frs.get === 'function' && frs.size > 0);
         var n = 0;
         for (var i = 0; i < infos.length; i++) {
             var info = infos[i];
             if (!info) continue;
             var lods = nodes[i] && nodes[i].lods;
             var li = info.currentLod;
-            if (lods && typeof li === 'number' && lods[li] && lods[li].count > 0) n += lods[li].count;
+            if (!lods || typeof li !== 'number' || !lods[li] || !(lods[li].count > 0)) continue;
+            if (canCheck) {
+                var lod = lods[li];
+                var ok = (lod.fileIndex !== undefined && frs.get(lod.fileIndex)) || (lod.file && frs.get(lod.file));
+                if (!ok) continue;
+            }
+            n += lods[li].count;
         }
         return n | 0;
     }
