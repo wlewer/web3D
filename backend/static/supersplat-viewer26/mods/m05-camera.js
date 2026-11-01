@@ -1870,7 +1870,16 @@ class WalkSource {
         const stalled = expected > 1e-4 && this._lastMoved < expected * 0.25;
         this._stallTime = stalled ? this._stallTime + simDt : 0;
         // ★ 末段（<1.2m）本来就会主动降速，不能当"受阻"——否则最后一步会被判卡住并取消。
-        if (remain >= 1.2 && this._detour <= 0 && this._stallTime >= BLOCKED_DURATION) {
+        // ★★ 2026-11-01 #39：受阻还必须"前方走廊确实不通"。丽水实测（logs/_logic_ls.json）
+        //   直线走廊按体素判定通畅、avoid 占比 0%，detour 却占了 11.2% 时长：碰撞体把胶囊
+        //   往侧向推时"到目标的距离"几乎不降甚至回升，自校准口径就把它当成撞墙，于是空地上
+        //   白拐一下（用户观感＝没有障碍也自动转圈）。刘祠是薄碰撞体（裸 carve），同条件
+        //   detour 占比 0%，佐证差异来自推挤而非阻挡。
+        //   保留硬兜底：卡住超过 BLOCKED_DURATION*6（≈1.2s）即使走廊读数通畅也照原逻辑处理，
+        //   防止"探针说通、身体过不去"时彻底没出路。
+        const stallTripped = remain >= 1.2 && this._detour <= 0 && this._stallTime >= BLOCKED_DURATION;
+        if (stallTripped && (this._stallTime >= BLOCKED_DURATION * 6
+            || !this._corridorClear(getYawToTarget(dx, dz), cameraPosition))) {
             this._stallTime = 0;
             // ★ 2026-10-31 受阻自动绕行（用户实测：前面一根树干挡住就不走了）。
             //   官方导航只有"直线 + 胶囊推出"，没有寻路；这里在受阻时偏向一侧继续走，
