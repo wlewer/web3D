@@ -25,6 +25,8 @@
     const BAND_DOWN = 3.0;         // 起点地面以下（米）
     const CAP_H = 1.7;             // 胶囊净空（hover 0.2 + 1.5）
     const CAP_R = 0.2;             // 胶囊半径
+    // 胶囊净空采样高度（与 standable / 引擎 VoxelCollision 口径一致，只留一份真源）
+    const CAP_HEIGHTS = [0.15, 0.5, 0.85, 1.2, 1.55];
     const STEP_UP = 0.45;          // 一格允许的上台阶
     const STEP_DOWN = 1.2;         // 一格允许的下落
     const CLEAR_PENALTY = 0.6;     // 贴边惩罚（每侧）：让路径尽量走中间
@@ -43,7 +45,7 @@
         const hit = C.queryRay(x, yFrom, z, 0, -1, 0, yFrom - yTo);
         if (!hit) return null;
         const fy = hit.y;
-        const heights = [0.15, 0.5, 0.85, 1.2, 1.55];
+        const heights = CAP_HEIGHTS;
         for (let i = 0; i < heights.length; i++) {
             const y = fy + heights[i];
             if (!C.isFreeAt(x, y, z)) return null;
@@ -242,7 +244,49 @@
     };
 
     /** 拉直：先贪心往后连 LOS，把格子路径压成拐点 */
+    let _planDeadline = Infinity;
+
+    /**
+     * 世界系连续走廊：沿 a→b 每 ~0.15m 跑一次与引擎同口径的胶囊净空（半径 CAP_R、5 个高度，
+     * 侧向按垂线偏移）。lineOfSight 只看 0.3m 格子的中心，"中心通"不等于"身体沿直线通"
+     * （贴角会蹭），拉直结果因此可能引入蹭墙段或回头腿。
+     * 超时返回 false ⇒ 该拉直作废、保守沿用格子路径（宁可多一个拐点，不可给一条过不去的直线）。
+     */
+    const worldCorridorClear = (C, grid, ka, kb, deadline) => {
+        if (!C) return true;
+        const wx = (k) => [grid.minX + ((k % grid.nx) + 0.5) * grid.cell,
+            grid.minZ + (((k / grid.nx) | 0) + 0.5) * grid.cell];
+        const [ax, az] = wx(ka);
+        const [bx, bz] = wx(kb);
+        const dx = bx - ax;
+        const dz = bz - az;
+        const L = Math.hypot(dx, dz);
+        if (L < 1e-3) return true;
+        const px = -dz / L;
+        const pz = dx / L;
+        const steps = Math.max(2, Math.ceil(L / 0.15));
+        for (let s = 1; s < steps; s++) {
+            if (performance.now() > deadline) return false;
+            const t = s / steps;
+            const x = ax + dx * t;
+            const z = az + dz * t;
+            const ci = Math.floor((x - grid.minX) / grid.cell);
+            const cj = Math.floor((z - grid.minZ) / grid.cell);
+            if (ci < 0 || cj < 0 || ci >= grid.nx || cj >= grid.nz) return false;
+            const fy = grid.floor[cj * grid.nx + ci];
+            if (!isFinite(fy)) return false;
+            for (let h = 0; h < CAP_HEIGHTS.length; h++) {
+                const y = fy + CAP_HEIGHTS[h];
+                if (!C.isFreeAt(x, y, z)) return false;
+                if (!C.isFreeAt(x + px * CAP_R, y, z + pz * CAP_R)) return false;
+                if (!C.isFreeAt(x - px * CAP_R, y, z - pz * CAP_R)) return false;
+            }
+        }
+        return true;
+    };
+
     const smooth = (grid, cells) => {
+        const C = coll();
         const toIJ = (k) => [k % grid.nx, (k / grid.nx) | 0];
         const out = [];
         let a = 0;
@@ -251,7 +295,11 @@
             for (; b > a + 1; b--) {
                 const [ai, aj] = toIJ(cells[a]);
                 const [bi, bj] = toIJ(cells[b]);
-                if (lineOfSight(grid, ai, aj, bi, bj)) break;
+                // ★ 格子 LOS 只是"便宜预筛"：它看的是 0.3m 格子的**中心**可走，而身体沿
+                //   直线走时贴角就会蹭到（胶囊半径 0.2）。所以再用世界系连续走廊验一次，
+                //   验不过就退回更近的拐点 —— 否则拉直结果反而把"回头腿/蹭墙"引进来。
+                if (lineOfSight(grid, ai, aj, bi, bj)
+                    && worldCorridorClear(C, grid, cells[a], cells[b], _planDeadline)) break;
             }
             out.push(cells[b]);
             a = b;
@@ -262,6 +310,7 @@
 
     const planOnce = (target, margin, cell0) => {
         const t0 = performance.now();
+        _planDeadline = t0 + MAX_PLAN_MS;          // 拉直阶段的预算：超时只放弃"拉直"，不丢路径
         const C = coll();
         const cp = camPos();
         if (!C || !cp || !target) return null;
