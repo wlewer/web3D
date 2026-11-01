@@ -506,9 +506,12 @@ class Viewer {
             this.collision = collision ?? null;
             this.sceneBound = sceneBound;
             applyCamera(this.cameraManager.camera);
-            if (!config.noui) {
-                this.navCursor = new NavCursor(app, camera, collision ?? null, events, state);
-            }
+            // ★ 点击落点光圈（官方 NavCursor：贴地椭圆环 + 跟随目标法线）。
+            //   上游用 `!config.noui` 整段关掉，而 showcase/后台预览都是 noui 嵌入 ⇒ 用户
+            //   从来没见它画出来过，"点了到底走哪个点"完全无从判断（实测 DOM 里连
+            //   CursorRing 的两个 path 都不存在）。它本身是 pointer-events:none 的 SVG 覆盖层，
+            //   不是界面控件，嵌入态没有理由不显示 ⇒ 无条件创建。
+            this.navCursor = new NavCursor(app, camera, collision ?? null, events, state);
             this.debugPanel = new DebugPanel(global, this.cameraManager);
             const { gsplat } = app.scene;
             // quality budget

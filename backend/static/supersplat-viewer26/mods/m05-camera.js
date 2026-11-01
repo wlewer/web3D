@@ -1879,7 +1879,17 @@ class WalkSource {
             //     绕过去反而是错的。
             //   ★ 绕行期间**不做受阻判定**：偏转本身就会让 alignment 降低、速度掉到阈值以下，
             //     否则会"转向→被判受阻→再转向"，实测打转 340°。
-            if (xzDist < DETOUR_MIN_DIST || this._detourCount >= DETOUR_MAX_TRIES) {
+            // ★ 2026-10-31 只在"目标就在眼前"时不绕行：点墙（目标 0.3~1m）用户要的是
+            //   走到墙边停住，绕过去反而是错的。
+            // ★★ 2026-11-01 修「A* 绕环路走一半就放弃」（刘祠实测）：这条判据原先一律用
+            //   到**最终目标**的距离。走直线时没问题，但 A* 的路径会绕着街区转圈，
+            //   此时"离终点 1.93m"和"眼前就是墙"是两件完全不同的事 —— 实测路点
+            //   [-8.39,-6.48]→[-5.09,-6.78]→终点 这一段被挡时，因 xzDist(终点)=1.93 < 3m
+            //   直接 cancel，剩下两腿根本没走（停在 1.93m，而规划是完整路径 partial=false、
+            //   终点那一列可站）。⇒ 有路径时按**当前这一腿**判；最后一腿路点就是终点，
+            //   自然退化回原口径（点墙仍然走到墙边停，不绕）。
+            const legDist = (this._path && this._path.length) ? Math.hypot(dx, dz) : xzDist;
+            if (legDist < DETOUR_MIN_DIST || this._detourCount >= DETOUR_MAX_TRIES) {
                 this.cancel();
                 return;
             }
