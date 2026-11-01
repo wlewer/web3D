@@ -2392,7 +2392,8 @@ async def _build_single_sog(
         _write_status(task_id, "failed", 0, f"单文件 SOG 异常: {e}")
 
 
-def _verify_lod_product(meta_path: Path, task_id: str = "") -> list:
+def _verify_lod_product(meta_path: Path, task_id: str = "", expect_full: int | None = None,
+                        ratios: list[float] | None = None) -> list:
     """校验官方 lod-meta 产物是否达到【引擎消费标准】（而非仅"文件都在"）。
 
     ★ 教训（2026-10-08 实测）：只检查「有没有任一分块目录存在」是不够的 ——
@@ -2402,6 +2403,12 @@ def _verify_lod_product(meta_path: Path, task_id: str = "") -> list:
     ★ 进一步（2026-10-09）：即使文件齐全，tree/lods 结构损坏仍会让引擎加载失败
       （bound 缺失→包围盒非法；file 索引越界→越界访问）。故按 viewer26 引擎
       GSplatOctree/GSplatOctreeResource 的实际读取路径逐字段校验。
+
+    ★ 点数闸门（2026-11-01，expect_full/ratios 非空时生效）：结构合法 ≠ 清晰度没被砍。
+      实锤案例「2026年丽水世界摄影」：组装那次被 1800s 看门狗 kill 后原地重试，发布出来的
+      四档点数恰好全是应有值的 25%（14,490,378 → 3,622,594），lodLevels/filenames/tree 全部
+      合规、引擎照常加载，但最细档只剩 1/4 高斯 ⇒ 小字/密排细节直接糊掉，且当时无任何校验
+      能发现（用户误判为「模型本身采得差」）。故细档必须≈源全量、其余档必须≈细档×比例。
     """
     meta_path = Path(meta_path)
     try:
@@ -2487,8 +2494,35 @@ def _verify_lod_product(meta_path: Path, task_id: str = "") -> list:
             f"lod-meta 声明 {len(declared)} 个分块，缺失/为空 {len(missing)} 个: {missing}"
             f" —— 产物不完整（转换可能被打断），已按失败处理"
         )
+
+    # ⑤ 点数闸门：逐叶子累加各档实际点数（引擎真正消费的就是这份数）
+    per_level = [0] * lod_levels
+    for leaf in leaves:
+        for level in range(lod_levels):
+            lod = (leaf.get("lods") or {}).get(str(level))
+            if lod:
+                per_level[level] += int(lod.get("count") or 0)
+
+    if expect_full:
+        got_full = per_level[0]
+        if got_full < int(expect_full * 0.99):
+            raise RuntimeError(
+                f"LOD 细档点数不足：产物 {got_full:,} < 源全量 {expect_full:,} 的 99%"
+                f"（只有 {got_full / max(1, expect_full):.1%}）—— 清晰度被砍，已按失败处理，"
+                f"禁止发布（各档实际={per_level}）"
+            )
+        if ratios:
+            for i, r in enumerate(ratios[:lod_levels]):
+                want = round(got_full * float(r))
+                tol = max(1, int(want * 0.02))
+                if abs(per_level[i] - want) > tol:
+                    raise RuntimeError(
+                        f"LOD 第 {i} 档点数异常：实际 {per_level[i]:,}，应为细档的 {r:g}"
+                        f"≈{want:,}（容差 {tol:,}）—— 档位配比被破坏，已按失败处理"
+                    )
     _task_log(task_id, f"产物校验通过: lodLevels={lod_levels}, {len(declared)} 个声明分块全部落盘, "
-                       f"{len(leaves)} 个叶子节点")
+                       f"{len(leaves)} 个叶子节点, 各档点数={per_level}"
+                       + (f"（源全量 {expect_full:,}）" if expect_full else ""))
     return declared
 
 
@@ -2921,7 +2955,14 @@ async def _build_lod_official_impl(
             # ★ 同组装：WARP 对 lod→lod 重组也是小时级，GPU 失败直接报错（禁 CPU 兜底）
             out = await _run_cli_capture(args, max(int(timeout_sec), 3600), cpu_fallback=False, task_id=task_id)
             logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
-            _verify_lod_product(meta_path, task_id=task_id)
+            # 重分组只改分块切法，不该动点数 ⇒ 以输入的细档点数为基准钉死（2026-11-01 点数闸门）
+            _in_full: int | None = None
+            try:
+                _in_counts = json.loads(src_ply.read_text(encoding="utf-8")).get("counts") or []
+                _in_full = int(_in_counts[0]) if _in_counts else None
+            except Exception as _ie:
+                logger.warning(f"[{task_id}] 读取输入 lod-meta.counts 失败，跳过点数闸门: {_ie}")
+            _verify_lod_product(meta_path, task_id=task_id, expect_full=_in_full)
             return meta_path
         if _ext in (".sog", ".json", ".spz", ".splat", ".ksplat"):
             tmp_ply = tmp_dir / (src_ply.stem + ".ply")
@@ -2936,6 +2977,29 @@ async def _build_lod_official_impl(
             )
             if not tmp_ply.exists():
                 raise RuntimeError(f"{_ext} 转临时 PLY 失败")
+            # ★★ 归一化丢点硬闸门（#21 根因防护，2026-11-01）
+            #   旧代码只判 exists() ⇒ CLI 被超时/看门狗 kill 在半截时，残缺 PLY 依然存在且
+            #   头部可解析，于是拿这份"薄档"继续抽稀+组装整棵 LOD 树：产物结构完全合法、
+            #   _verify_lod_product 全绿、任务日志"建造完成"，只有最终清晰度降级且**无人知晓**。
+            #   实锤：丽水 源 14,490,378 点 → LOD counts[0]=3,622,594（正好 25%），
+            #   其余三档 0.6/0.25/0.05 全是相对这个薄基准算的 ⇒ 比例配置没错，基准被砍。
+            #   ⇒ 归一化必须逐点无损，源点数是唯一真值，差千分之五即失败重跑。
+            _src_pts: int | None = None
+            try:
+                if _ext == ".json":
+                    _src_pts = int(json.loads(src_ply.read_text(encoding="utf-8")).get("count") or 0) or None
+            except Exception as _ce:
+                logger.warning(f"[{task_id}] 源点数探测失败（跳过丢点闸门）: {_ce}")
+            _norm_pts = _probe_ply_splats(tmp_ply)
+            if _src_pts and _norm_pts and _norm_pts < int(_src_pts * 0.995):
+                try:
+                    tmp_ply.unlink()      # 删掉残缺件，重试时不会被任何复用逻辑捡走
+                except OSError:
+                    pass
+                raise RuntimeError(
+                    f"输入归一化丢点：源 {_src_pts:,} 点 → 临时 PLY 仅 {_norm_pts:,} 点"
+                    f"（{_norm_pts / _src_pts:.1%}）。已拒绝用薄档建 LOD，请重跑本任务。")
+            _task_log(task_id, f"归一化无损对账通过：源 {_src_pts or '未知'} 点 → PLY {_norm_pts or '未知'} 点")
             logger.info(f"[{task_id}] {_ext} → 临时 PLY 归一化: {tmp_ply.name} "
                         f"({tmp_ply.stat().st_size / (1024 * 1024):.0f}MB)")
             src_ply = tmp_ply
@@ -3016,6 +3080,16 @@ async def _build_lod_official_impl(
         # ★ 原子产物（2026-10-11）：CLI 渐进写出，直接指向模型目录时 GPU hang/超时
         #   被杀会留下残缺 lod-meta.json 覆盖旧可用产物（实测两轮 30 分钟白跑且残缺
         #   覆盖）。改为先写 _lod_tmp，逐文件校验通过后原子搬移进模型目录。
+        # ★ 每次组装前清空 staging（2026-11-01）：_run_cli_capture 在 GPU 失败/看门狗 kill
+        #   后会把**同一条命令原地再跑一遍**，而 CLI 是增量写出 —— 上一趟的残缺 lod-meta.json
+        #   与分块目录会留在原地。「2026年丽水世界摄影」四档恰好全被写成应有值的 25% 就是
+        #   这一趟（22:58 DEVICE_HUNG + 1800s 超时被 kill → 30s 后原地重试）的产物。
+        for _stale in [tmp_dir / "lod-meta.json",
+                       *[p for p in tmp_dir.iterdir() if re.fullmatch(r"\d+_\d+", p.name)]]:
+            try:
+                shutil.rmtree(_stale) if _stale.is_dir() else _stale.unlink(missing_ok=True)
+            except OSError as _se:
+                logger.warning(f"[{task_id}] 清理 staging 残缺产物 {_stale.name} 失败: {_se}")
         stage_meta = tmp_dir / "lod-meta.json"
         args = tool + ["-g", gpu_mode, "-w", "-i", str(sh_iterations),
                        str(_decimate_src), "--tag-lod", "0"]
@@ -3033,18 +3107,34 @@ async def _build_lod_official_impl(
             logger.warning(
                 f"[{task_id}] LOD 组装走 -g cpu(WARP 软件渲染)，极慢；assemble 超时下限上调至 {assemble_timeout}s"
             )
+        else:
+            # ★ 2026-11-01：GPU 组装同样必须给足时长。默认 1800s 会把**合法但慢**的大场景
+            #   组装中途 kill 掉（丽水世界摄影 1449 万点实测第二趟跑了 94 分钟）；被 kill 的
+            #   那一趟正是留下残缺 staging、随后重试产出 25% 薄档的起点。真卡死由上面的
+            #   CPU-推进 stall 哨兵负责（2026-10-30 已改成「无输出≠卡死」），故这里放宽硬上限。
+            assemble_timeout = max(assemble_timeout, 14400)
         out = await _run_cli_capture(args, assemble_timeout, cpu_fallback=False, task_id=task_id)
         logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
 
         # ★ 收尾校验：官方声明的分块必须全部落盘，否则视为失败（禁止产出半成品）。
         #   校验对象是 _lod_tmp 里的 staged 产物，通过后才搬移进模型目录。
-        _verify_lod_product(stage_meta, task_id=task_id)
+        #   expect_full/ratios 同时把「细档=源全量、各档=细档×比例」钉死（2026-11-01 点数闸门）。
+        _verify_lod_product(stage_meta, task_id=task_id, expect_full=(total or None),
+                            ratios=([1.0] + coarse_ratios) if total else None)
         _publish_lod_product(stage_meta, out_dir, task_id=task_id)
         _assembled_ok = True
     finally:
         if _assembled_ok:
-            # 成功：整目录清理（粗档已并入产物，不再需要）
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            # ★ keep_intermediates（2026-11-01 后台参数）：成功后也保留中间 PLY
+            #   （归一化 + Morton 预排序 + 各粗档），下次重建秒级复用、只重跑 GPU 组装。
+            #   分块与 lod-meta 已被 _publish_lod_product 搬走，这里只剩中间 PLY，不涉及产物污染。
+            if cfg.get("keep_intermediates"):
+                _kept = [p.name for p in tmp_dir.glob("*.ply") if p.is_file()] if tmp_dir.exists() else []
+                _task_log(task_id, f"keep_intermediates=开：保留 {len(_kept)} 个中间 PLY 供下次复用 "
+                                   f"({', '.join(_kept[:4])}{'…' if len(_kept) > 4 else ''})")
+            else:
+                # 成功：整目录清理（粗档已并入产物，不再需要）
+                shutil.rmtree(tmp_dir, ignore_errors=True)
         else:
             # ★ 失败（典型 GLI 组装挂）：保留抽稀粗档 _coarse_*.ply 与 _morton.ply，
             #   仅清掉组装半产物（lod-meta.json + 0_0/ 等分块目录），供重试秒级复用，
@@ -4659,7 +4749,8 @@ async def _upsert_model_lod(model_id: str, lod_meta_path: Path, degraded: bool) 
 _LOD_BATCH_STATUS: dict[str, dict] = {}
 
 
-async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: bool, lod_quality: int | None = None) -> None:
+async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: bool, lod_quality: int | None = None,
+                            keep_intermediates: bool | None = None) -> None:
     """顺序处理（并发=1）：避免多任务抢 GPU/CPU 把服务器拖垮；单模型失败不影响下一个。
 
     2026-10-11 增强：① 状态实时写入 _LOD_BATCH_STATUS（/batch-lod/status 可查询，
@@ -4745,6 +4836,9 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                     cfg = {**cfg, "webp_effort": max(0, min(9, int(lod_quality)))}
                 except (TypeError, ValueError):
                     logger.warning(f"[batch-lod] webp_effort 非法({lod_quality})，忽略覆盖，回落全局默认")
+            # ★ 单批次开关覆盖：保留中间 PLY（下次重建只重跑组装），同样不写全局设置
+            if keep_intermediates is not None:
+                cfg = {**cfg, "keep_intermediates": bool(keep_intermediates)}
             timeout = int(cfg.get("timeout_sec") or 1800)
             logger.info(f"[batch-lod] ({idx}/{total}) 开始: {_mdl.name} 源={src_ply.name} degraded={degraded}")
             _src_mb = src_ply.stat().st_size / (1024 * 1024)
@@ -4816,6 +4910,9 @@ async def batch_build_lod(
 
     body: {"model_ids": [...], "only_missing": true, "webp_effort": 8}
       - webp_effort 可选（0-9）：本批次覆盖全局 webp 质量，用于「重导 LOD」修复近景涂抹；缺省回落后台默认
+      - keep_intermediates 可选（true/false）：本批次覆盖「成功后保留 _lod_tmp 中间 PLY」，
+        开启后下次重建跳过 归一化/Morton/抽稀 三步（约省 35 分钟/1449 万点），代价是磁盘按规模占用；
+        不传 = 用后台 LOD 转换参数默认值
       - model_ids 为空 → 自动选取「已 approved 且尚未建 LOD 的大模型」（file_size≥30MB 或有流式源）
       - only_missing=true → 已存在 lod-meta.json 的模型跳过（幂等）
     返回 batch_id，处理进度见服务端日志（[batch-lod]）。
@@ -4826,6 +4923,9 @@ async def batch_build_lod(
     only_missing = bool(body.get("only_missing", True))
     # ★ 可选：本批次覆盖 webp 质量（0-9），用于「重导 LOD」修复近景涂抹；缺省回落全局默认
     lod_quality = body.get("webp_effort")
+    # ★ 可选：本批次覆盖「保留中间 PLY」（true/false）；缺省（不传）回落后台 LOD 转换参数
+    keep_inter = body.get("keep_intermediates")
+    keep_intermediates = None if keep_inter is None else bool(keep_inter)
     if not model_ids:
         from app.database import async_session_maker
         from app.models.model import Model3D as _M3D
@@ -4855,7 +4955,8 @@ async def batch_build_lod(
     if not model_ids:
         return {"batch_id": "", "message": "没有符合条件的模型需要转 LOD", "total": 0}
     batch_id = str(uuid.uuid4())
-    asyncio.create_task(_batch_lod_runner(batch_id, model_ids, only_missing, lod_quality))
+    asyncio.create_task(_batch_lod_runner(batch_id, model_ids, only_missing, lod_quality,
+                                          keep_intermediates))
     return {
         "batch_id": batch_id,
         "message": f"已提交批量 LOD 建造任务（共 {len(model_ids)} 个，服务端顺序后台执行）",
