@@ -94,9 +94,17 @@
 
             (function ensureLodNotice() {
                 var shown = false;
+                // 嵌入态（showcase/后台预览都带 noui=true）由父页面负责呈现提示，
+                // 这里只落数据信号 window.__wbLodRoute.notice，不再往画面上压一条横幅。
+                var EMBEDDED = url.searchParams.has('noui') && url.searchParams.get('noui') !== 'false';
                 function show(html, kind) {
                     if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
                     shown = true;
+                    window.__wbLodRoute.notice = kind;
+                    if (EMBEDDED) {
+                        console.warn('[wbLod] LOD 渲染受限（嵌入态只报信号，不弹横幅）：' + kind);
+                        return;
+                    }
                     var d = document.createElement('div');
                     d.id = 'wbLodNotice';
                     d.setAttribute('data-wb-lod-notice', kind);
@@ -117,6 +125,15 @@
                     try {
                         var g = window.global || window.__global || window.pc || window.__pc;
                         var dev = g && g.app && g.app.graphicsDevice;
+                        // ★ 2026-11-01：上面那四个把手在本构建里**全都拿不到** app（真机实测：
+                        //   LOD 模型实际跑在 WebglGraphicsDevice 上，却因为读不到设备而落到
+                        //   下面的 m27 renderers>0 启发式 ⇒ 判定"WebGPU 必然生效"⇒ 静默，
+                        //   用户看不到"已回落 WebGL2、画面可能不完整"的横幅 = 假健康。
+                        //   viewer26 的权威把手是 m12-entry 挂的 window.__wbGlobal()（→ .app）。
+                        if (!dev && typeof window.__wbGlobal === 'function') {
+                            var g2 = window.__wbGlobal();
+                            dev = (g2 && g2.app && g2.app.graphicsDevice) || (g2 && g2.graphicsDevice) || null;
+                        }
                         if (dev) return { known: true, isWebGPU: !!dev.isWebGPU };
                     } catch (e) { /* ignore */ }
                     // ★ 2026-10-12 补充权威信号：m27 已捕获 hybrid renderer ⇒ WebGPU 必然生效
