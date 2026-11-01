@@ -2799,6 +2799,7 @@ async def _build_lod_official(
     cfg: dict | None = None,
     timeout_sec: int = 1800,
     _skip_global_lock: bool = False,
+    skip_if_exists: bool = False,
 ) -> Path:
     """★ LOD 唯一入口（全局串行包装）：机器级跨进程锁 + 进程内大文件锁。
 
@@ -2810,12 +2811,40 @@ async def _build_lod_official(
     DB 落「queued 排队等待中」，前一个完成自动开始（用户要求一个一个来）。
     锁序铁律：跨进程锁 → 进程内锁（_run_background_auto_convert 大文件区同序），
     _skip_global_lock=True 仅当调用方已按同序持有两把锁。
+    ★ skip_if_exists=True（补建/续跑语义）：**拿到锁之后**再复查一次产物是否已就绪。
+      调用方的 only_missing 是在排队前判的，等待期间前一个任务可能已经把同一模型
+      建完——实测两次服务重启各续跑一条刘祠 LOD，第一条 11:25 建完发布，第二条
+      11:29 拿到锁后不再复查就从头重跑，白烧一整轮抽稀+组装（~30 分钟全机独占）。
+      手动「重导 LOD」不传这个参数，语义不变（该重导照样重导）。
     """
     if _skip_global_lock:
         return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
     async with _global_build_lock(task_id):
         async with _LARGE_FILE_LOCK:
+            if skip_if_exists:
+                ready = _existing_valid_lod(out_dir)
+                if ready is not None:
+                    _task_log(task_id, f"排队期间已存在可用 LOD 产物，跳过重跑: {ready.name}")
+                    logger.info(f"[{task_id}] 已有通过引擎消费标准的 LOD，跳过重跑: {out_dir}")
+                    return ready
             return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
+
+
+def _existing_valid_lod(out_dir: Path) -> Path | None:
+    """out_dir/lod-meta.json 存在**且通过引擎消费标准校验**才算就绪，返回其路径。
+
+    必须用 _verify_lod_product 而不是 exists()：转换被打断会留下"文件齐全但
+    tree/lods 结构损坏"或"缺中间档分块"的残缺产物，exists() 一律放行（历史实锤）。
+    """
+    meta = Path(out_dir) / "lod-meta.json"
+    if not meta.is_file():
+        return None
+    try:
+        _verify_lod_product(meta)
+        return meta
+    except Exception as e:  # noqa: BLE001 —— 残缺/损坏 ⇒ 不算就绪，照常重建
+        logger.info(f"[lod-skip] {meta} 校验未通过（视为未就绪，重建）: {str(e)[:120]}")
+        return None
 
 
 async def _build_lod_official_impl(
@@ -4734,7 +4763,9 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                 model_id=mid,
             )
             try:
-                meta = await _build_lod_official(btask, src_ply, model_dir, cfg, timeout)
+                meta = await _build_lod_official(
+                    btask, src_ply, model_dir, cfg, timeout,
+                    skip_if_exists=only_missing)
                 _verify_lod_product(meta, task_id=btask)
                 # ★ 同步写 status.json 的 output_path：批量路径绕过了 _run_background_lod_build 包装器，
                 #   否则「打开目录」按钮读不到产物路径，会回退到仅含 status.json 的批量任务标记目录
