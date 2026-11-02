@@ -1387,13 +1387,24 @@
     var DUAL_SOURCE_WAIT_MS = 15000;
     function pushUniforms(renderer) {
         // ★★ 双真源分叉探测器（#52，2026-11-02）——只报一次、不改任何行为（零回归）。
-        //   背景：quad 路线的显形序真源是 m22 建的 `uWbOrder`（按 splatId 索引，全格式通用），
-        //   而 octree 路线在 pushGlslFallback / GATE_BODY 里把 `uWbOrderReady` 钉成 0、
-        //   改由本 mod 自算 wbKey（本 mod 内 KEY2MODE / SHAPE_FNS / wbKey 共 54 处引用）。
-        //   ⇒ **同名图案 = 两套数学**。
-        //   今天为这个付的代价：在 LOD 侧连调幂指数、尘埃尺寸、尺寸交接时刻都追不平 quad，
-        //   因为一直在优化一份重复实现，比的根本不是同一份 rank。
-        //   分叉必须开机即见，不能等人肉读代码才发现——这条 WARN 会进全局 Debug 时间线。
+        //   背景：quad 路线的显形序真源是 m22 建的 `uWbOrder`（m14 三分支：索引纹理 /
+        //   哈希 / 索引水位），而 octree 路线在 GATE_BODY 里自算 wbKey（位置键）。
+        //   ⇒ **同名图案，一边按 splatId 索引、一边按世界位置** = 两个不同数学对象。
+        //
+        //   ★★ 2026-11-02 结构勘察结论（推翻了先前给 #52 定的第一步，别再按旧结论动手）：
+        //   · LOD **没有"全局 splatId 空间"**：八叉树每级是独立文件，节点数据是该级文件内的
+        //     区间 `placement.intervals = [lod.offset, lod.offset+lod.count-1]`
+        //     （index.bundle-legacy.js:1865013）。同一块表面在不同级的文件里是**不同下标**。
+        //     ⇒ "把 rank 纹理按全局 splatId 重建，再让 LOD 采样"**结构上不成立**。
+        //   · quad 与 LOD 还是**两种图形 API**：showcase 的 quad/meta 路线强制 webgl=1
+        //     （m14 注释 :445），走 GLSL；LOD 走 WebGPU/WGSL。本 mod 的 WGSL 里没有任何
+        //     textureLoad ⇒ 纹理通路只在 WebGL 分支。
+        //   · 但两边其实**都在算空间序**：m23 的策略本来就吃 positions 算 rank。所以统一的
+        //     正确形态不是"共用一张纹理"，而是**逐族公式对齐**——同一个位置函数在两侧同式。
+        //     已核对：ring 两侧逐字相同（m23:846 与 GATE_BODY mode 4 同 salt/soft/默认值）。
+        //     已知残差：radial 在 LOD 侧是 pow(d/R, p) 面积加权 + p50 自适应幂（#51 的修复），
+        //     quad 侧（m23）仍是线性 d/R ⇒ 这是**目前唯一确知的公式漂移**，也是下一步该做的。
+        //   分叉必须开机即见：下列日志会进全局 Debug 时间线。
         //   ⚠ 为什么是"轮询到盖棺"而不是首帧一次性：纹理边流式边长（实测同一模型两次采样
         //     189,194 / 458,482），首帧读到的覆盖率是半成品，拿它下 #52 的结论会指错第一步。
         if (!_dualSourceChecked) {
@@ -1416,7 +1427,8 @@
                     console.log(TAG + ' ⓘ 双真源现状（' + DUAL_SOURCE_WAIT_MS + 'ms 盖棺）：uWbOrder 覆盖 '
                         + (cover * 100).toFixed(1) + '%（' + ((ot && ot.count) | 0) + ' / ' + src
                         + '，ready=' + (ot && ot.ready ? 'y' : 'n') + ' bound=' + (ot && ot.samplerBound ? 'y' : 'n')
-                        + '）⇒ #52 统一前需按 LOD 全局 splatId 空间重建 rank 纹理，本路线继续自算 wbKey。');
+                        + '）⇒ 这张纹理只在 WebGL(quad) 分支被读，本路线按位置算键；'
+                        + '#52 的正确形态是**逐族公式对齐**（不是共用纹理：LOD 无全局 splatId 空间）。');
                 }
             } catch (eDual) { /* 探测器本身绝不影响渲染 */ }
         }
