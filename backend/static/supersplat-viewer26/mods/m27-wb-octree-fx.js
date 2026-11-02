@@ -1375,7 +1375,8 @@
         // ★★ 双真源分叉探测器（#52，2026-11-02）——只报一次、不改任何行为（零回归）。
         //   背景：quad 路线的显形序真源是 m22 建的 `uWbOrder`（按 splatId 索引，全格式通用），
         //   而 octree 路线在 pushGlslFallback / GATE_BODY 里把 `uWbOrderReady` 钉成 0、
-        //   改由本 mod 自算 wbKey（KEY2MODE + SHAPE_FNS 共 27 处）。⇒ **同名图案 = 两套数学**。
+        //   改由本 mod 自算 wbKey（本 mod 内 KEY2MODE / SHAPE_FNS / wbKey 共 54 处引用）。
+        //   ⇒ **同名图案 = 两套数学**。
         //   今天为这个付的代价：在 LOD 侧连调幂指数、尘埃尺寸、尺寸交接时刻都追不平 quad，
         //   因为一直在优化一份重复实现，比的根本不是同一份 rank。
         //   分叉必须开机即见，不能等人肉读代码才发现——这条 WARN 会进全局 Debug 时间线。
