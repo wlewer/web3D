@@ -1734,6 +1734,50 @@
     }
 
     /**
+     * ★★ #20/#44/#46「L4 凭什么算写实」的定量结论与修复（2026-11-02 遥测时序第一次给出）。
+     *   现象：LOD 路线进 L4 后画面仍比非 LOD 路线糊，图案观赏性上不去。
+     *   证据（同页同镜头同水位 k=1，只改 scene.gsplat.splatBudget 一个变量）：
+     *     · 预算 4,000,000（引擎默认，见 m10 applyPerfSettings：desktop high=4M）
+     *         ⇒ 驻留 live=3,961,979 = 源点数 14,490,378 的 **27%**；
+     *           268 个节点的选中层直方图 {L0:9, L1:53, L2:39, L3:167} ⇒ 62% 停在**最粗档**
+     *     · 预算 8M ⇒ live=7,929,384（55%），{L0:69, L1:62, L2:7, L3:130}
+     *     · 预算 15M ⇒ live=14,490,378（100%），{L0:268} 全最细
+     *   ⇒ 把点数钉住的不是着色器、不是归一化、不是"点不够"，而是**引擎的泼溅预算闸门**：
+     *     预算驱动的 balancer 在超预算时强制节点退回粗层（vendor-engine.js evaluateOptimalLods
+     *     的 budgetScale / _budgetBalancer.balance）。所以「L4＝满量原色原尺寸」在 LOD 路线上
+     *     只是**系数**到位，几何细节从来没到位。
+     *   代价（同一轮实测，headless 通道，绝对值不外推）：三档的 rAF 帧间隔中位数都是
+     *     16.5~16.8ms（=60fps 封顶，本机不吃紧）；但抬预算会让最细层瓦片**现场流式到位**，
+     *     实测出现单次 0.8s(4M)/1.7s(8M)/2.6s(15M) 的主线程尖刺 ⇒ 只在真正进 L4 时抬一次，
+     *     不在揭幕前抬（否则把流式压力压进动画期间）。
+     *   规则：桌面端进 L4 ⇒ 预算抬到本模型源点数（封顶 L4_BUDGET_CAP）；移动端不动
+     *     （那是 m10/m26 自己的分级预算，不在此项范围）。幂等：只动一次，且引擎已给的更宽就不动。
+     */
+    var L4_BUDGET_CAP = 16000000;
+    var _l4DetailArmed = false;
+    function armL4Detail() {
+        if (_l4DetailArmed) return;
+        _l4DetailArmed = true;
+        try {
+            var mg = window.__wbMobileGuard;
+            if (mg && mg.reason && mg.reason !== 'desktop') return;   // 移动端保持其既有预算
+            var gaf = (typeof window.getApplication === 'function') ? window.getApplication : null;
+            var app = gaf ? gaf() : null;
+            var g = app && app.scene && app.scene.gsplat;
+            if (!g || typeof g.splatBudget !== 'number') return;
+            var src = STATE.count | 0;
+            if (src <= 0) { _l4DetailArmed = false; return; }   // 点数还没拿到 ⇒ 下帧再试，别把闸门误关掉
+            var want = Math.min(src, L4_BUDGET_CAP);
+            var before = g.splatBudget;
+            if (before >= want) { STATE.l4Budget = before; return; }
+            g.splatBudget = want;
+            STATE.l4Budget = want;
+            console.log(TAG + ' ⇧ L4 细节预算 ' + before + ' → ' + want +
+                '（此前引擎把驻留钉在源点数的 ' + Math.round(before / src * 100) + '%，"写实接管"名不副实）');
+        } catch (e) { /* 预算闸门失败不拖累渲染 */ }
+    }
+
+    /**
      * 由**整体显形水位** k（0~1）反解出四层相位与三个观感系数。
      *   k ≤ SKEL_RATIO ⇒ L1（微尘：收细 + 灰暖染色，tone=1）
      *   k < 1         ⇒ L2（填充：随水位变密 + tone 0.4→1）
@@ -1744,6 +1788,7 @@
         TL.p = p;
         if (p >= 1) {
             TL.phase = 'L4'; TL.toneP = 1; TL.tone = 1; TL.skelScale = 1; TL.colorMix = 1;
+            armL4Detail();
             return;
         }
         if (p <= SKEL_RATIO) {
@@ -2188,7 +2233,8 @@
                 hasCenter: !!STATE.center,
                 radius: STATE.radius,
                 shapeGap: STATE.shapeGap || [],
-                liveSplats: STATE.liveSplats || 0
+                liveSplats: STATE.liveSplats || 0,
+                l4Budget: STATE.l4Budget || 0
             };
         }
     };
