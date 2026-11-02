@@ -5163,17 +5163,33 @@ async def debug_logs(
     return query(scope=scope, keyword=q, lines=lines, level=level)
 
 
-@router.post("/debug/push", summary="前端动作打点（进入同一条 Debug 时间线，前缀 [UI]）")
-async def debug_push(request: Request, current_user: User = Depends(require_role("admin"))):
+@router.post("/debug/push", summary="前端/公开页动作打点（进入同一条 Debug 时间线，前缀 [UI]）")
+async def debug_push(request: Request):
     """让"界面动作"与"后端处理"落在同一条时间线上，便于对照排查。
 
     body: {"scope": "collision", "message": "点了重建碰撞体", "fields": {"model_id": "..."}}
     受同一套开关控制：scope 未开启则不记录。
+
+    ★ 2026-11-02 去掉 require_role("admin")（本轮探针实测出来的因果链，不写下来一定会再踩）：
+      带 admin 闸门时，公开入口（showcase 等）的访客没有 token ⇒ 每条 viewer 诊断都吃 401，
+      而 admin axios 实例的响应拦截器把 401 一律当"登录过期"，清 token 并 `location.href =
+      /admin/login` ⇒ 用户"点开 3D 模型"几秒后被踢到后台登录页，日志一条没进、交互还被打断。
+      这也解释了 #48 两轮"遥测一条不出"：页面已经不在 showcase 上了。
+      公开可达之后的边界都在 debug_log.push 里把：scope 白名单（兼防 `"../"` 拼进日志文件名）、
+      换行压平（防日志注入）、60s 窗口限流、未开启的 scope 仍然一条不写。
     """
-    body = await request.json()
-    from app.services.debug_log import push
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 观测通道不该因畸形请求报错
+        return {"ok": False, "reason": "bad-json"}
+    if not isinstance(body, dict):
+        return {"ok": False, "reason": "bad-body"}
+    from app.services.debug_log import SCOPES, push
+    scope = str(body.get("scope") or "collision")
+    if scope not in SCOPES:
+        return {"ok": False, "reason": "unknown-scope"}
     fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
-    push(str(body.get("scope") or "collision"), str(body.get("message") or ""),
+    push(scope, str(body.get("message") or ""),
          level=str(body.get("level") or "info"), **(fields or {}))
     return {"ok": True}
 

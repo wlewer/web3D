@@ -50,6 +50,10 @@ _LOCK = threading.Lock()
 _FILE_MAX_BYTES = 2 * 1024 * 1024
 _MAX_MSG = 2000                       # 单条消息上限（防超大对象把日志刷爆）
 _KEEP_DAYS = 7
+# 对外打点（/debug/push，免登录）的限流闸门
+_PUSH_WINDOW_SEC = 60.0
+_PUSH_LIMIT = 900
+_PUSH_STATE: dict = {"start": 0.0, "count": 0, "dropped": 0}
 _FLAGS: dict = {"global": True, "scopes": {"collision": True}}
 _FLAGS_LOADED = False
 _PATH_CACHE: dict[str, Optional[Path]] = {}
@@ -161,6 +165,13 @@ def _prefix(scope: str, level: str) -> str:
     return f"[{base}{mark}]"
 
 
+def _flatten(v: object, limit: int = _MAX_MSG) -> str:
+    """把外部文本压成一行并截长 —— 换行会被用来伪造整行日志，必须在这里消灭。"""
+    s = str(v if v is not None else "")
+    s = s.replace("\r", " ").replace("\n", "↵")
+    return s[:limit] + "…" if len(s) > limit else s
+
+
 def dbg(scope: str, msg: str, level: str = "info", **fields) -> None:
     """写一条调试日志（未开启则立即返回；任何异常静默）。"""
     try:
@@ -206,8 +217,29 @@ def dbg(scope: str, msg: str, level: str = "info", **fields) -> None:
 
 
 def push(scope: str, msg: str, level: str = "info", **fields) -> None:
-    """前端/外部动作打点（如"点了重建按钮"），进同一时间线，前缀加 [UI]。"""
-    dbg(scope, f"[UI] {msg}", level=level, **fields)
+    """前端/公开页动作打点（如"点了重建按钮"），进同一时间线，前缀加 [UI]。
+
+    ★ 2026-11-02：这个函数现在是**唯一的对外输入边界** —— /debug/push 端点改成免登录
+      （公开页访客没有 admin token，详见该端点注释），所以此处必须自己把住三道门：
+        · scope 白名单：不在 SCOPES 里直接丢。既防止伪造未知功能域，也因为
+          `_log_path()` 把 scope 直接拼成文件名（`"../../x"` 会被当路径写出去）；
+        · 消息压平：\\r\\n 换成可见符，否则客户端能用换行伪造整行日志（日志注入）；
+        · 限流：60s 窗口内超过 _PUSH_LIMIT 条就丢弃并计数，防刷爆 ring/文件。
+    """
+    if scope not in SCOPES:
+        return
+    now = time.time()
+    with _LOCK:
+        if now - _PUSH_STATE["start"] >= _PUSH_WINDOW_SEC:
+            _PUSH_STATE["start"] = now
+            _PUSH_STATE["count"] = 0
+        _PUSH_STATE["count"] += 1
+        if _PUSH_STATE["count"] > _PUSH_LIMIT:
+            _PUSH_STATE["dropped"] += 1
+            return
+    text = _flatten(msg)
+    safe_fields = {str(k)[:40]: _flatten(v, 200) for k, v in list(fields.items())[:20]}
+    dbg(scope, f"[UI] {text}", level=level, **safe_fields)
 
 
 @contextmanager

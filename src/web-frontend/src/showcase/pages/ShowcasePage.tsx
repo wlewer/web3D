@@ -2040,9 +2040,58 @@ function ModelPreviewModal({
       } catch { /* 跨域/未就绪 ⇒ 静默 */ }
     };
 
+    // ★ #48 显形遥测时序：把「水位 / 驻留点 / 编译失败 / 档位」按固定间隔送进 Debug 时间线。
+    //   为什么必须存在：L1→L4 观感问题（前段偏黑、高水位拍平）只有「现场此刻的数值」能定性，
+    //   而此前这些数只活在 viewer 内存里，探针一关就没了 ⇒ 每轮都要重开一次 90s 窗口取证。
+    //   前两轮失败的教训都写进代码里：
+    //     ① 每拍比较 contentWindow 身份 ⇒ 首次就自终止（现在每拍重新取，绝不比较身份）；
+    //     ② 静默 return ⇒ 「定时器没跑」和「跑了但读不到」分不清。现在**首拍无条件上报**，
+    //        读不到就上报 na，让这条链路本身可观测。
+    const TELEMETRY_EVERY_MS = 3000;
+    const TELEMETRY_MAX_TICKS = 30;   // ≈90s，覆盖整段揭幕；到量自停，不长期占带宽
+    let teleTicks = 0;
+    let teleTimer = 0;
+    const telemetryTick = () => {
+      teleTicks += 1;
+      try {
+        const wv = iframeRef.current?.contentWindow as
+          (Window & {
+            __wbOctreeFx?: { state: () => Record<string, unknown> };
+            __wbReveal?: { state: () => Record<string, unknown> };
+            __wbDiag?: { rendererMode?: number };
+          }) | undefined;
+        if (!wv) { debugPush('showcase', '[wb:telemetry] t=' + teleTicks + ' win=absent', { model: item?.name }); return; }
+        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 'na');
+        const bo = (v: unknown) => (v === undefined ? 'na' : v ? '1' : '0');
+        let fx = null as Record<string, unknown> | null;
+        let rq = null as Record<string, unknown> | null;
+        try { fx = wv.__wbOctreeFx ? wv.__wbOctreeFx.state() : null; } catch { fx = { err: 1 }; }
+        try { rq = wv.__wbReveal ? wv.__wbReveal.state() : null; } catch { rq = { err: 1 }; }
+        // LOD 路线以 octree 计数为准；quad 路线看 m14（revealK/总数）
+        const lod = !!fx && typeof fx.count === 'number' && fx.count > 0;
+        const body = lod
+          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)}`
+          : (rq
+            ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)}`
+            : 'r=na fx=absent reveal=absent');
+        debugPush('showcase', `[wb:telemetry] t=${Math.round(teleTicks * TELEMETRY_EVERY_MS / 1000)}s ${body}`, { model: item?.name });
+      } catch (e) {
+        debugPush('showcase', '[wb:telemetry] 采样异常 ' + String((e as Error)?.message ?? e), { model: item?.name }, 'warn');
+      }
+    };
+    const startTelemetry = () => {
+      if (teleTimer) return;
+      window.setTimeout(telemetryTick, 4000);   // 首拍：boot 完成后立刻有一个点
+      teleTimer = window.setInterval(() => {
+        if (teleTicks >= TELEMETRY_MAX_TICKS) { window.clearInterval(teleTimer); teleTimer = 0; return; }
+        telemetryTick();
+      }, TELEMETRY_EVERY_MS);
+    };
+
     const iframeLoadHandler = () => {
       setLoadProgress((p) => Math.max(p, 30));
       forwardViewerLogs();
+      startTelemetry();
       subscribeCam();
       // ★ 竞态兜底：400ms / 1.5s 各补发一次（引擎自报事件也会补发）
       window.setTimeout(subscribeCam, 400);
@@ -2121,6 +2170,7 @@ function ModelPreviewModal({
       } catch { /* 忽略 */ }
       window.removeEventListener('message', handler);
       iframeRef.current?.removeEventListener('load', iframeLoadHandler);
+      if (teleTimer) window.clearInterval(teleTimer);
       if (progressTimer) window.clearInterval(progressTimer);
       if (timeoutTimer) window.clearTimeout(timeoutTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
