@@ -1368,7 +1368,43 @@
     }
 
     // ── 每帧 uniform 推送（setHybridSortedRendering 与 updateLod 双入口共用）──
+    var _dualSourceChecked = false;
+    var _dualSourceT0 = 0;
+    var DUAL_SOURCE_WAIT_MS = 15000;
     function pushUniforms(renderer) {
+        // ★★ 双真源分叉探测器（#52，2026-11-02）——只报一次、不改任何行为（零回归）。
+        //   背景：quad 路线的显形序真源是 m22 建的 `uWbOrder`（按 splatId 索引，全格式通用），
+        //   而 octree 路线在 pushGlslFallback / GATE_BODY 里把 `uWbOrderReady` 钉成 0、
+        //   改由本 mod 自算 wbKey（KEY2MODE + SHAPE_FNS 共 27 处）。⇒ **同名图案 = 两套数学**。
+        //   今天为这个付的代价：在 LOD 侧连调幂指数、尘埃尺寸、尺寸交接时刻都追不平 quad，
+        //   因为一直在优化一份重复实现，比的根本不是同一份 rank。
+        //   分叉必须开机即见，不能等人肉读代码才发现——这条 WARN 会进全局 Debug 时间线。
+        //   ⚠ 为什么是"轮询到盖棺"而不是首帧一次性：纹理边流式边长（实测同一模型两次采样
+        //     189,194 / 458,482），首帧读到的覆盖率是半成品，拿它下 #52 的结论会指错第一步。
+        if (!_dualSourceChecked) {
+            try {
+                var otApi = (typeof window !== 'undefined') ? window.__wbOrderTex : null;
+                var ot = (otApi && typeof otApi.state === 'function') ? otApi.state() : null;
+                var src = STATE.count | 0;
+                if (!_dualSourceT0 && src > 0) _dualSourceT0 = Date.now();
+                var cover = (ot && ot.count > 0 && src > 0) ? ot.count / src : 0;
+                var covered = ot && ot.ready && ot.samplerBound && cover >= 0.98;
+                var waited = _dualSourceT0 > 0 && (Date.now() - _dualSourceT0) > DUAL_SOURCE_WAIT_MS;
+                if (covered) {
+                    _dualSourceChecked = true;
+                    console.warn(TAG + ' ⚠ 双真源分叉：quad 侧 uWbOrder 已覆盖全量（count=' + ot.count
+                        + '，按 splatId 索引），本路线仍在自算 wbKey（uWbOrderReady=0）'
+                        + ' ⇒ 同名图案在两条路线上是两套数学。统一方案见任务 #52，'
+                        + '不要再靠调常数追平（今天已验证：调不动，因为比的是两份 rank）。');
+                } else if (waited) {
+                    _dualSourceChecked = true;
+                    console.log(TAG + ' ⓘ 双真源现状（' + DUAL_SOURCE_WAIT_MS + 'ms 盖棺）：uWbOrder 覆盖 '
+                        + (cover * 100).toFixed(1) + '%（' + ((ot && ot.count) | 0) + ' / ' + src
+                        + '，ready=' + (ot && ot.ready ? 'y' : 'n') + ' bound=' + (ot && ot.samplerBound ? 'y' : 'n')
+                        + '）⇒ #52 统一前需按 LOD 全局 splatId 空间重建 rank 纹理，本路线继续自算 wbKey。');
+                }
+            } catch (eDual) { /* 探测器本身绝不影响渲染 */ }
+        }
         // ★ v3（2026-10-13）：WGSL 未注入（WebGL2 quad 回落）不再整体早退——
         //   改走 GLSL 四层通道（见 pushGlslFallback），两条路线互斥且各自完整。
         if (!STATE.patched) { pushGlslFallback(renderer); return; }

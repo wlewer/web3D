@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102az';
+const VIEWER_VERSION = '20261102bb';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1554,6 +1554,60 @@ function ModelPreviewModal({
      *   揭开必有内容，不会触发 2026-08-16 修过的「early reveal 黑屏/萎缩团状」回归
      *   （那条的前提是四层未接管时掀开空屏）。
      */
+    /**
+     * ══ 海报→模型 交接触发点清单（#20/#18 收口，2026-11-02）══
+     *
+     * 「无缝衔接」的唯一判据：**封面撤掉的这一刻，画面里必须已经有看得见的点**。
+     * 两条渲染路线的权威信号不同，所以闸门分两套，但都收敛进 revealPoster(trigger)：
+     *
+     *   quad/GLSL 路线（四层 m15）  → phase ∈ {L1,L2,L4} ∧ count>0 ∧ contentFrame ∧ revealK>0
+     *   LOD/octree 路线（m27）      → coarseReady（入队过→队列排空→瓦片已解析）
+     *
+     * rank 越小越可信（内容信号）；rank 越大越是兜底（时间信号）。排障口径：
+     * 时间线上出现 rank≥8 的「揭」＝内容信号没兑现，要查的是引擎侧闸门，不是揭幕逻辑。
+     *
+     *  1 fast-reveal      引擎在早揭闩锁时直发；两条路线共用，最快也最权威。
+     *  2 octree-coarse    m27 coarseReady 同源直查（LOD 主通道，不依赖 postMessage 时序）。
+     *  3 octree-ready     同一信号的 postMessage 版（与 2 互兜：消息丢→轮询补，轮询慢→消息抢先）。
+     *  4 skel-phase       四层三闸齐全（quad 主通道）。
+     *  5 stage-L1         四层 L1 广播 + contentFrame 复核（quad 流式）。
+     *  6 skel-uninstalled m15 自报 installed=false ×10 拍 ⇒ 引擎原生渲染，本身就是完整画面。
+     *  7 settle-max-octree 未等到 2/3 ⇒ 时长兜底。
+     *  8 settle-max-quad   未等到 4/5 ⇒ 时长兜底。
+     *  9 settle-fixed      非四层引擎的固定 settle（旧口径，保留）。
+     * 10 timeout-60s      60s 未加载且下载已停 ⇒ 报错并要求用户有出路（不能永久被海报挡住）。
+     * 11 hard-max         绝对上限（与内容类型无关的最后出路，下载活跃则顺延）。
+     */
+    type PosterTrigger =
+      | 'fast-reveal' | 'octree-coarse' | 'octree-ready' | 'skel-phase' | 'stage-L1'
+      | 'skel-uninstalled' | 'settle-max-octree' | 'settle-max-quad' | 'settle-fixed'
+      | 'timeout-60s' | 'hard-max';
+
+    /** 交接时刻的闸门快照（只读、fail-soft）：把"为什么这一刻敢揭/不敢揭"钉在同一行日志里。
+     *  cam 维度一并记录：2026-10-05 的「点开模型后鼠标全无反应」就是从 camNow=无 这条证据定性的
+     *  （camNow 为空 ⇒ restore-camera 整段跳过 ⇒ 只剩无条件 enable() 兜底），别把它删掉。 */
+    const posterGateSnapshot = (): string => {
+      let s = 'gates=n/a';
+      try {
+        const w = iframeRef.current?.contentWindow as unknown as {
+          __wbSkeleton?: { state?: () => { phase?: string; count?: number; contentFrame?: boolean; installed?: boolean } };
+          __wbPhase?: { revealK?: number };
+          __wbOctreeFx?: { state?: () => { coarseReady?: boolean } };
+        } | null;
+        const sk = w?.__wbSkeleton?.state?.();
+        const ox = w?.__wbOctreeFx?.state?.();
+        const cam = overlayRef.current?.getCameraState?.() ?? camPoseRef.current;
+        s = 'phase=' + (sk?.phase ?? '-')
+          + ' count=' + (sk?.count ?? -1)
+          + ' frame=' + (sk?.contentFrame === true ? 'y' : 'n')
+          + ' revealK=' + (typeof w?.__wbPhase?.revealK === 'number' ? w.__wbPhase.revealK : '-')
+          + ' coarse=' + (ox?.coarseReady === true ? 'y' : 'n')
+          + ' lod=' + (isLodModel(item) ? 'y' : 'n')
+          + ' cam=' + (cam ? 'y' : 'n');
+      } catch { /* iframe 未就绪：快照缺失不影响揭幕判定 */ }
+      return s;
+    };
+
     const startPhasePoll = () => {
       if (pollStopRef.current) return;    // 幂等：已启动
       let stopPoll = false;
@@ -1594,7 +1648,7 @@ function ModelPreviewModal({
           if (noSkelTicks > 10) {
             if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
             console.log('[Showcase] 四层未安装（m15 installed=false）⇒ 按引擎原生渲染立即揭幕');
-            revealPoster();
+            revealPoster('skel-uninstalled');
             return;
           }
         } else noSkelTicks = 0;
@@ -1631,7 +1685,7 @@ function ModelPreviewModal({
         if ((ph === 'L1' || ph === 'L2' || ph === 'L4') && hasContent && frameReady && hasRevealed) {
           if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
           console.log(`[Showcase] 四层 ${ph} 起跑，实时水位 revealK=${revealedK ?? 'n/a'}/${st?.count}，首帧内容已提交 → 揭开海报纸`);
-          revealPoster();
+          revealPoster('skel-phase');
           return;
         }
         window.setTimeout(poll, REVEAL_POLL_MS);
@@ -1660,7 +1714,7 @@ function ModelPreviewModal({
         if (readReady()) {
           if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
           console.log('[Showcase] octree coarseReady（同源直查：粗层瓦片已解析+队列排空）→ 揭开海报纸');
-          revealPoster();
+          revealPoster('octree-coarse');
           return;
         }
         window.setTimeout(poll, REVEAL_POLL_MS);
@@ -1668,15 +1722,21 @@ function ModelPreviewModal({
       poll();
     };
 
-    const revealPoster = () => {
-      // ★★ 2026-10-05 分层诊断（排障用）：海报"一直盖着、事件全被吃掉"曾静默无日志，
-      //   加日志后一眼能看出是「早退」还是「提交失败」。
+    const revealPoster = (trigger: PosterTrigger) => {
+      // ══ 海报→模型 唯一交接口（2026-11-02 收口，见 POSTER_TRIGGERS 表）══
+      //   揭不揭只由这里的两个 ref 决定（幂等闸门，11 个触发点共用，语义不变）；
+      //   本次改动只把"谁触发的、当时内容闸门是什么"变成一条可检索的定版日志——
+      //   此前 11 处各打各的话、抑制也报 WARN，时间线里看不出交接是正常还是错乱，
+      //   这正是"调试错乱"的来源。日志走 debugPush 直发（父页 console 不在 iframe 挂钩范围内）。
+      const gates = posterGateSnapshot();
       if (posterFadingRef.current || !posterVisibleRef.current) {
-        console.warn('[Showcase] ⚠️ revealPoster 早退（posterFadingRef='
-          + `${!!posterFadingRef.current}/posterVisibleRef=${!!posterVisibleRef.current}）⇒ 海报纸不会揭`);
+        // 抑制＝常态（兜底计时器到点时海报早已揭），不是故障 ⇒ info，不再刷 WARN。
+        console.info('[Showcase] 海报交接·抑制 trigger=' + trigger + ' 状态=' + gates);
+        debugPush('showcase', `[wb:poster] 抑制 trigger=${trigger} ${gates}`, { model: item?.name });
         return;
       }
-      console.info('[Showcase] revealPoster 开始揭幕（camNow=' + (overlayRef.current?.getCameraState ? '有' : '无') + '）');
+      console.info('[Showcase] 海报交接·揭 trigger=' + trigger + ' ' + gates);
+      debugPush('showcase', `[wb:poster] 揭 trigger=${trigger} ${gates}`, { model: item?.name });
       posterFadingRef.current = true;
       // ★ 揭幕后再问引擎要一次"渲染后端"结论：index.html 的 probeDevice 每 600ms 轮询，
       //   最迟约 20s 内定论；这里 4s 读一次已能覆盖绝大多数情况，读不到就不显示标记。
@@ -1700,10 +1760,11 @@ function ModelPreviewModal({
       //   交棒原本写成 `if (camNow) { postMessage; setTimeout(enable, 1100) }` —— camNow 一为空，
       //   **整段跳过** ⇒ 代理层 `active` 恒 false、`pe` 恒 none ⇒ 事件只能落引擎原生
       //   （既定结论：m08 自管链路不可靠）。实测无 DB 相机 + overlay 未挂载的流式 PLY 包
-      //   就走这条路径（探针日志：`revealPoster 开始揭幕（camNow=无）`）。
+      //   就走这条路径（探针证据：交接日志行 cam=n，见 posterGateSnapshot）。
       //   ⇒ 拆成两半：`restore-camera` 仍只在**有效机位**下发（退化机位会把引擎机位写成
       //     position==target，反而毁掉构图），但 `enable()` **无条件调用**——它对缺失/退化
       //     机位会自动 disable() 退让，正好把"事件落引擎原生"这条兜底路径保住。
+      //     （机位有无现记在交接日志的 cam= 字段里，见 posterGateSnapshot。）
       const poseValid = (p?: { position?: unknown; target?: unknown }): boolean => {
         const pos = p?.position as number[] | undefined;
         const tgt = p?.target as number[] | undefined;
@@ -1774,7 +1835,7 @@ function ModelPreviewModal({
         if (e.data === 'wb:fast-reveal') {
           if (posterVisibleRef.current && !posterFadingRef.current) {
             console.log('[Showcase] ⚡ fast-reveal 收到引擎直发信号 → 走 setState 正式揭幕');
-            revealPoster();
+            revealPoster('fast-reveal');
           }
           return;
         }
@@ -1792,7 +1853,7 @@ function ModelPreviewModal({
               && posterVisibleRef.current && !posterFadingRef.current) {
             if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
             console.log('[Showcase] wb:octree-ready（m27 粗层就绪）→ 揭开海报纸');
-            revealPoster();
+            revealPoster('octree-ready');
             // ★★ 2026-10-14 LOD 机位交棒（实测缺陷修复）：LOD 模型揭幕时 camNow 常为空
             //   （overlay 未挂载 + camPoseRef 无值）⇒ restore-camera 整段跳过 ⇒ 引擎停留在
             //   自己的 auto-fit（按 tree.bound，大场景常达千米级）⇒ 画面只占 5%，观感=没渲染。
@@ -1848,7 +1909,7 @@ function ModelPreviewModal({
               settleTimer = window.setTimeout(() => {
                 if (posterFadingRef.current || !posterVisibleRef.current) return;
                 console.log('[Showcase] ⚠ 未等到 octree coarseReady，按兜底上限揭开海报纸');
-                revealPoster();
+                revealPoster('settle-max-octree');
               }, POSTER_SETTLE_MAX_MS);
               startOctreeReadyPoll();
               return;
@@ -1860,7 +1921,7 @@ function ModelPreviewModal({
               settleTimer = window.setTimeout(() => {
                 if (posterFadingRef.current || !posterVisibleRef.current) return;
                 console.log('[Showcase] ⚠ 未等到四层 L1 起跑，按兜底上限揭开海报纸');
-                revealPoster();
+                revealPoster('settle-max-quad');
               }, POSTER_SETTLE_MAX_MS);
               startPhasePoll();
             } else {
@@ -1870,7 +1931,7 @@ function ModelPreviewModal({
               //    详见 m15-wb-skeleton.js 同名注释。──
               settleTimer = window.setTimeout(() => {
                 console.log(`[Showcase] first-frame settle 完成（isStreaming=${item.isStreaming}, sizeMb=${sizeMb.toFixed(1)}），揭开海报纸`);
-                revealPoster();
+                revealPoster('settle-fixed');
               }, Math.min(POSTER_SETTLE_FROM_FIRST_FRAME_MS, POSTER_SETTLE_MAX_MS));
               // ★★ 2026-10-18 黑屏空隙补口（非流式 wbNative 高斯，#195）：fixed settle 是
               //   「四层未安装」引擎的正确兜底，但对四层已装的非流式 SOG，first-frame 可能
@@ -1909,7 +1970,7 @@ function ModelPreviewModal({
         if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
         if (!posterFadingRef.current && posterVisibleRef.current) {
           console.log('[Showcase] 四层 L1 起跑（流式：画面已可看）→ 立即揭开海报纸');
-          revealPoster();
+          revealPoster('stage-L1');
         }
         return;
       }
@@ -2284,7 +2345,7 @@ function ModelPreviewModal({
         setEngineError(t.showcase.timeoutError);
         // ★ 2026-10-12v：原实现只弹横幅**不撤海报** ⇒ 用户被海报永久挡住且无出路。
         //   这里同步强制揭幕（revealPoster 内部有幂等守卫，重复调用安全）。
-        if (!posterFadingRef.current) revealPoster();
+        if (!posterFadingRef.current) revealPoster('timeout-60s');
       }, 60000);
     };
     armTimeoutTimer();
@@ -2302,7 +2363,7 @@ function ModelPreviewModal({
         if (!posterVisibleRef.current || posterFadingRef.current) return;
         if (loadAlive()) { armHardTimer(PROGRESS_ALIVE_MS); return; }
         console.log('[Showcase] ⚠ 绝对兜底上限到达（' + POSTER_HARD_MAX_MS + 'ms）⇒ 强制揭开海报纸');
-        revealPoster();
+        revealPoster('hard-max');
       }, delay);
     };
     armHardTimer(POSTER_HARD_MAX_MS);
