@@ -1065,9 +1065,25 @@
         var aG = 'clipCorner(&corner, clr.w);';
         var aC = 'clr = half4(clrF32);';
         if (typeof src !== 'string' || src.indexOf(MARK_GATE) !== -1) return null;   // 已打标/非串
-        if (src.indexOf(aU) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aU(vertexMain)'); return null; }
-        if (src.indexOf(aG) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aG(clipCorner)'); return null; }
-        if (src.indexOf(aC) === -1) { console.log(TAG + ' ⚠️ gsplatVS 缺锚 aC(clr=half4)'); return null; }
+        // ★ #50（2026-11-03）：锚缺失先看设备。quad 路线强制 webgl=1（m14:445）⇒ 该设备用的是
+        //   GLSL chunk 表，这份 **WGSL** gsplatVS 根本不会被编译 ⇒ 缺锚属正常，打成 ⚠ 会让人
+        //   以为注入失败（实测累积 128 条）。WebGPU 上仍缺锚才是真缺口，继续 ⚠。
+        function _anchorMiss(what) {
+            var kind = 'unknown';
+            try {
+                var d = _fxApp && _fxApp.graphicsDevice;
+                kind = d ? (d.isWebGPU ? 'WebGPU' : 'WebGL2') : 'unknown';
+            } catch (e) { /* 设备不可达 ⇒ 按未知处理 */ }
+            if (kind === 'WebGL2') {
+                console.log(TAG + ' ⓘ gsplatVS 缺锚 ' + what + '（device=WebGL2 走 GLSL chunk，WGSL 这份不参与编译，属正常）');
+            } else {
+                console.warn(TAG + ' ⚠️ gsplatVS 缺锚 ' + what + '（device=' + kind + '）');
+            }
+            return null;
+        }
+        if (src.indexOf(aU) === -1) return _anchorMiss('aU(vertexMain)');
+        if (src.indexOf(aG) === -1) return _anchorMiss('aG(clipCorner)');
+        if (src.indexOf(aC) === -1) return _anchorMiss('aC(clr=half4)');
         return src.replace(aU, UNIFORM_DECL + '\n' + SHAPE_FNS + '\n\n' + aU)
                   .replace(aG, aG + '\n' + GATE_WORLD + '\n' + DUST_WORLD)
                   .replace(aC, aC + '\n' + COLOR_WORLD);

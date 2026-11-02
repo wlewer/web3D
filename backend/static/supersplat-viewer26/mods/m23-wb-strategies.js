@@ -62,6 +62,29 @@
     var TAG = '[wb:strategies]';
     if (!window.__wbStrategiesProbe) window.__wbStrategiesProbe = true;
 
+    /**
+     * ★ 路线判定（#50，2026-11-03）：本模块的 CPU 排名只服务 **quad(WebGL)** 路线。
+     *   LOD/octree 路线整份逐点坐标不在内存（分片流式）⇒ "取不到位置"是路线属性，
+     *   不是故障；该路线的图案真源是 m27 的位置键。判定与 m19 同源，避免两处口径漂移。
+     */
+    function isLodRoute() {
+        try {
+            if (window.__wbOctreeRouteActive || window.__wbOctreeInst) return true;
+            // ★ 早期兜底（boot 阶段 m27 还没置上面两个标志）：m27 的 state() 已能报出
+            //   有没有 octree 资产/是否已 patch。缺这一步时，首次 generate 仍会打 ⚠
+            //   （实测每轮还残留 ~21 条假警报）。
+            var fx = window.__wbOctreeFx;
+            if (fx && typeof fx.state === 'function') {
+                var s = fx.state();
+                // ★ 只能用**路线专属**字段：count(coarse/全量点数) 与 coarseReady 只在 octree 资产上成立。
+                //   别用 s.patched —— m27 在 quad 上也会 patch（patch 不是路线专属），
+                //   用它判会把 quad 误标成 LOD（实测：quad 模型上冒出 5 条 LOD ⓘ）。
+                if (s && (s.count > 0 || s.coarseReady === true)) return true;
+            }
+        } catch (e) { /* 判定失败按非 LOD 处理（保守：宁可多报一条，也不吞真故障） */ }
+        return false;
+    }
+
     // ── 策略注册表（§3.4 registerStrategy 的落点，纯净无副作用）──────────────
     var registry = window.__wbStrategies = window.__wbStrategies || {};
 
@@ -397,8 +420,18 @@
             // ★ 2026-10-13：自愈轮询会每 2.5s 重试一次 ⇒ 同一条告警别刷屏（10s 一条足够定位）
             if (performance.now() - (_lastPosWarnAt || 0) > 10000) {
                 _lastPosWarnAt = performance.now();
-                console.warn(TAG + ' ⚠️ 取不到逐点位置（' + failure +
-                    '）⇒ 位置类策略暂不可用，本轮回退 random（就绪后自动重试原策略）');
+                // ★★ #50（2026-11-03）：先分路线再定级别。LOD 路线的数据是**分片流式**的，
+                //   逐点坐标整份不在内存 ⇒ 位置拿不到是**路线属性**，不是故障。
+                //   实测累积：这条 WARN 在时间线里刷了 377 次、"退回 random" 再 114 次，
+                //   是"看起来到处出错"的最大噪声源；而 LOD 的图案真源是 m27 的位置键，
+                //   根本不经过这里的 CPU 排名 ⇒ 降为 ⓘ。
+                if (isLodRoute()) {
+                    console.log(TAG + ' ⓘ LOD 路线无逐点坐标（' + failure
+                        + '）⇒ 位置类策略不参与本路线排名（图案由 m27 位置键负责），属路线属性而非故障');
+                } else {
+                    console.warn(TAG + ' ⚠️ 取不到逐点位置（' + failure +
+                        '）⇒ 位置类策略暂不可用，本轮回退 random（就绪后自动重试原策略）');
+                }
             }
             return null;
         }
@@ -1374,7 +1407,16 @@
         if (!pos) {
             // 位置拿不到 ⇒ 位置类策略一律不可用，退回不依赖位置的策略
             if (pName !== 'random' && pName !== 'sequential') {
-                console.warn(TAG + ' ⚠️ 「' + pName + '」需要逐点位置但取不到 ⇒ 退回 random');
+                // ★ #50：同上，LOD 路线不经过本模块排名 ⇒ 只报一次 ⓘ，不刷 WARN（实测曾刷 114 次）
+                if (isLodRoute()) {
+                    if (!window.__wbStrategiesLodNoPosLogged) {
+                        window.__wbStrategiesLodNoPosLogged = true;
+                        console.log(TAG + ' ⓘ 「' + pName + '」在 LOD 路线不走本模块 CPU 排名（图案由 m27 位置键负责）'
+                            + '，此处退回 random 不影响画面，属路线属性');
+                    }
+                } else {
+                    console.warn(TAG + ' ⚠️ 「' + pName + '」需要逐点位置但取不到 ⇒ 退回 random');
+                }
                 // ★★ 2026-10-13 自愈钩子：记录原诉求。流式模型（SOG 分片渐进解码）加载早期
                 //   centers 长度不足是常态 ⇒ 首次 generate 必然降级 random；看门狗修复后
                 //   不再有高频重建兜底 ⇒ 若不自愈，用户看到的永远是 random（=「没有图案效果」）。
