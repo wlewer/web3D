@@ -1694,6 +1694,17 @@
      *   解法：让曲线穿过实测中位数 ⇒ p = ln(0.5)/ln(d50/d95)，于是"键<k"≈"放过 k 分位的点"。
      */
     var _radP = 1;
+    // ★ 同构建 A/B 闸门：`?wbradp=2` 强制幂指数（只用于取证，缺省不传=按实测分布自动反解）。
+    //   为什么必须有：上一轮我拿 8.89% 与 27.58% 比较，得出"分位键让前段过满"——那是**两个变量
+    //   一起变**（尘埃下限同时从 0.0045 抬到 0.0135），结论不成立。留一个单变量闸门，
+    //   同一构建、同一机位、一次只改指数，才配说"是它造成的"。
+    var RAD_P_OVERRIDE = (function () {
+        try {
+            var m = /[#&?]wbradp=([0-9]*\.?[0-9]+)/.exec((typeof location !== 'undefined' && location.search) || '');
+            var v = m ? parseFloat(m[1]) : 0;
+            return (v >= 0.2 && v <= 8) ? v : 0;
+        } catch (e) { return 0; }
+    })();
     function focusKeyScale(fx, fy, fz) {
         if (!_nodeC || !_nodeCount || !_nodeD) return 0;
         var m = 0;
@@ -1709,6 +1720,7 @@
         var d50 = view[Math.min(m - 1, Math.floor(m * 0.50))];
         var ratio = (p95 > 0.001 && d50 > 0.001 && d50 < p95) ? (d50 / p95) : 0;
         _radP = ratio > 0 ? Math.min(6, Math.max(0.6, Math.log(0.5) / Math.log(ratio))) : 1;
+        if (RAD_P_OVERRIDE) _radP = RAD_P_OVERRIDE;   // 取证用：同构建单变量对照
         return (p95 > 0.001) ? p95 : 0;
     }
 
