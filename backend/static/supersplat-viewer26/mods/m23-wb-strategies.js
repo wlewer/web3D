@@ -688,7 +688,18 @@
         return ctx.count > 0 ? i / ctx.count : 0;
     });
 
-    /** radial：到 center 的归一化距离；中心 0（最先），最远 1（最后） */
+    /**
+     * radial：到 center 的归一化距离；中心 0（最先），最远 1（最后）
+     *
+     * ★★ 2026-11-02 红线（别在这里加 pow/面积加权，会白改）：本策略的返回值经
+     *   `buildRankFromKeys` 先 min/max 归一化、再**计数排序**，最终只取**序位**。
+     *   任何**单调变换**（pow/exp/log/乘常数）经排序后得到**完全相同的 rank 数组**
+     *   ⇒ 在 quad 路线上写 `pow(d/R, p)` 是**空操作**，测出来必然 Δ=0，
+     *   极易被误读成"已经对齐"。LOD 侧之所以能用 pow 生效，是因为它把 key 与水位
+     *   **直接比值**（不走排序）。两条路线的显形语义因此不同：quad=按序位精确份数，
+     *   LOD=按键值近似份数（#51 用 p 把后者校准成前者）。要对齐只能在"语义层"对齐，
+     *   不能靠搬公式 —— 见任务 #52 的说明。
+     */
     registerStrategy('radial', function (i, ctx) {
         var p = ctx.positions;
         if (!p) return hash01(i, 0x9e3779b9);
