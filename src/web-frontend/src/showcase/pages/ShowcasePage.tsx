@@ -2076,8 +2076,91 @@ function ModelPreviewModal({
     const TELEMETRY_MAX_TICKS = 30;   // ≈90s，覆盖整段揭幕；到量自停，不长期占带宽
     let teleTicks = 0;
     let teleTimer = 0;
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // ★★ 2026-11-02 fps 口径重做（真窗口实测否定了两条旧假设，写在这里免得下轮又猜）
+    // 取证脚本：logs/_probe_fpsbase.mjs / logs/_probe_fpsrest.mjs（PROBE_HEADED=1 真窗口，
+    // 静止 + 揭幕 + 切图案 + 轨道拖拽 + 滚轮，共 30 个采样窗，逐窗四路对照）：
+    //   父页 rAF 次数/s ≡ iframe rAF 次数/s ≡ 引擎 app.frame tick/s ≡ 引擎 postrender/s
+    //   ——四路逐窗**完全相等**（实测真值 4.3 / 9.6 / 13.6 / 22.9 / 37.9 / 56.2fps）。
+    //   ⇒ ①「静止时引擎不出帧所以自报 0」这个归因不成立：本应用静止段照样每 tick 出帧
+    //      （流式/排序持续 frame:request），旧字段那轮恒 0/1 的现场是**rAF 被饿**——
+    //      同一条时间线里 t=45s/48s/51s 精确 3s 递增（setInterval 正常）而 fps≈1，
+    //      是窗口被遮挡/最小化时 Chrome 把 rAF 节流到 ~1Hz 的签名，不是渲染慢。
+    //      ⇒ 单把采样器从引擎搬到父页**救不了它**（父页 rAF 与引擎 tick 是同一次
+    //        rendering step，会一起读到 1）。所以这次同时补 gap=（本窗最大 rAF 空档），
+    //        让「被饿」与「真掉帧」一眼可分，不再靠事后猜。
+    //   ⇒ ②「取 rAF 间隔中位数」也实测否定：帧间隔是双峰的（16.7ms 众数 + 秒级空档），
+    //      实测某拍真值 7.5fps，而 160 个间隔的中位数给 16.8ms ⇒ 换算 59.5fps，高估 8 倍。
+    //      故速率一律用「本窗计数 / 本窗秒数」，中位数不再参与。
+    //   ⇒ ③ 真正必须换掉旧字段的理由是**语义**：stats.frame.fps 数的是 tick
+    //      （vendor-engine.js:50219 updateBasic 在 50228 的 autoRender 闸门**之前**调用），
+    //      它永远不知道「这一秒有没有真的画」。一旦进入真按需静止（无人请求帧），它会报 60
+    //      而屏幕是定格 0 帧。⇒ fps 只认引擎**真实出帧**计数（postrender 由 App.render()
+    //      在渲染分支里 fire，见 vendor-engine.js:50623），本窗 0 帧就标 na，绝不用 0 冒充帧率。
+    //   ★ 实现约束：只加只读事件监听 + 连续采样，不动任何渲染路径、不改 autoRender/
+    //     renderNextFrame 语义；rAF 与监听器随本 effect 启停（见 return 里的清理）。
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    // ① 父页 rAF 连续采样：计数用于均值口径节拍，顺带记本窗最大空档
+    let rafCount = 0;
+    let rafLastTs = 0;
+    let rafWinGap = 0;
+    let rafWinCount = 0;
+    let rafId = 0;
+    const rafSampler = (ts: number) => {
+      const gap = rafLastTs ? ts - rafLastTs : 0;
+      if (gap > rafWinGap) rafWinGap = gap;
+      rafLastTs = ts;
+      rafCount += 1;
+      rafId = requestAnimationFrame(rafSampler);
+    };
+    rafId = requestAnimationFrame(rafSampler);
+
+    // ② 引擎真实出帧计数：postrender 只在真渲染分支触发 ⇒ 它才是「画了几帧」。
+    //   app 实例会随同页切模型/重建而换人 ⇒ 每拍核对身份，换人就重挂；
+    //   挂不上（未就绪/结构变）本拍 eng=-1、fps=na，不拿旧字段顶替。
+    type WbAppLike = {
+      on?: (ev: string, cb: () => void) => void;
+      off?: (ev: string, cb: () => void) => void;
+      stats?: { frame?: Record<string, unknown> };
+    };
+    let engApp: WbAppLike | null = null;
+    let engDrawCb: (() => void) | null = null;
+    let engWinDraws = 0;
+    let engAttachedAt = 0;
+    const detachEngCounter = () => {
+      try { if (engApp?.off && engDrawCb) engApp.off('postrender', engDrawCb); } catch { /* 静默 */ }
+      engApp = null; engDrawCb = null; engAttachedAt = 0;
+    };
+    const attachEngCounter = (app: WbAppLike | null | undefined) => {
+      if (!app || app === engApp) return;
+      detachEngCounter();
+      // 注意**不**清空 engWinDraws：换人前后同属这一拍窗口，此前画过的帧是真画了的，
+      // 清掉会凭空造一个 fps=na 的假静止。
+      engApp = app;
+      engDrawCb = () => { engWinDraws += 1; };
+      try {
+        if (typeof app.on !== 'function') { detachEngCounter(); return; }
+        app.on('postrender', engDrawCb);
+        engAttachedAt = performance.now();
+      } catch { detachEngCounter(); }
+    };
+
+    // 相邻两拍的真实窗长（首拍用 startTelemetry 打的锚点，避免把 boot 时间算进速率）
+    let teleWinAt = 0;
+    const r1 = (v: number) => Math.round(v * 10) / 10;
+
     const telemetryTick = () => {
       teleTicks += 1;
+      const now = performance.now();
+      const winStart = teleWinAt;
+      const winSec = Math.max(0.5, (now - teleWinAt) / 1000);
+      teleWinAt = now;
+      const rafFps = r1((rafCount - rafWinCount) / winSec);
+      rafWinCount = rafCount;
+      const maxGap = Math.round(rafWinGap);
+      rafWinGap = 0;
       try {
         const wv = iframeRef.current?.contentWindow as
           (Window & {
@@ -2085,7 +2168,7 @@ function ModelPreviewModal({
             __wbReveal?: { state: () => Record<string, unknown> };
             __wbDiag?: { rendererMode?: number };
             __wbCam?: () => { d?: number; mode?: string } | null;
-            getApplication?: () => { stats?: { frame?: Record<string, unknown> } } | null;
+            getApplication?: () => WbAppLike | null;
           }) | undefined;
         if (!wv) { debugPush('showcase', '[wb:telemetry] t=' + teleTicks + ' win=absent', { model: item?.name }); return; }
         const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 'na');
@@ -2101,19 +2184,33 @@ function ModelPreviewModal({
         //     · 只看 live 会以为"点都在"（实测 gsplats 恒 14,379,011，点确实全提交）；
         //     · 只看像素覆盖率又会把"面板开着导致的亮底"当成画面内容（#51 前提就是这么作废的）。
         //   fps/drawn/dist 与 k/live 同一条时间线之后，"掉帧"还是"没内容"还是"机位太远"一眼可分。
-        let fps: unknown = undefined, drawn: unknown = undefined, dist: unknown = undefined, camMode: unknown = undefined;
+        // ★ 帧率四件套（口径见上面那段实测）：
+        //   fps=  本窗引擎真实出帧速率（0 帧 ⇒ na，绝不用 0 冒充帧率；计数器没挂上 ⇒ eng=-1）
+        //   raf=  父页 rAF 均值节拍（证明采样环活着，并给出节拍上界）
+        //   eng=  本窗引擎出帧只数（配合 fps 可自查窗长；-1 ⇒ 计数器未覆盖整窗，见下）
+        //   gap=  本窗最大 rAF 空档 ms（大空档 + raf 低 ⇒ rAF 被饿，不是渲染慢）
+        //   efs=  引擎自报 stats.frame.fps（旧口径，保留一轮做对照，确认后再摘）
+        let efs: unknown = undefined, drawn: unknown = undefined, dist: unknown = undefined, camMode: unknown = undefined;
+        let app: WbAppLike | null = null;
         try {
-          const app = wv.getApplication ? wv.getApplication() : null;
+          app = wv.getApplication ? wv.getApplication() : null;
           const f = app && app.stats && app.stats.frame;
-          if (f) { fps = f.fps; drawn = f.gsplats; }
+          if (f) { efs = f.fps; drawn = f.gsplats; }
           const cam = wv.__wbCam ? wv.__wbCam() : null;
           if (cam) { dist = cam.d; camMode = cam.mode; }
         } catch { /* 引擎未就绪 ⇒ 该拍留 na，不影响其余字段 */ }
+        attachEngCounter(app);
+        // eng=-1 ⇒ 出帧计数器没能覆盖这一整拍（还没挂上 / 本拍才挂上），
+        //   此时 fps=na 的意思是"没观测"，不是"画面静止"，两者必须分得开。
+        const engDraws = (engApp && engAttachedAt <= winStart) ? engWinDraws : -1;
+        engWinDraws = 0;
+        const fpsTxt = engDraws > 0 ? r1(engDraws / winSec) : 'na';
+        const fpsTail = `fps=${fpsTxt} raf=${rafFps} eng=${engDraws} gap=${maxGap} efs=${num(efs)} drawn=${num(drawn)} dist=${num(dist)}`;
         const body = lod
-          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} rp=${num(fx!.radP)} mov=${bo(fx!.camMoving)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
+          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} rp=${num(fx!.radP)} mov=${bo(fx!.camMoving)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)} ${fpsTail} cam=${camMode ?? 'na'}`
           : (rq
-            ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
-            : `r=na fx=absent reveal=absent fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)}`);
+            ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)} ${fpsTail} cam=${camMode ?? 'na'}`
+            : `r=na fx=absent reveal=absent ${fpsTail}`);
         debugPush('showcase', `[wb:telemetry] t=${Math.round(teleTicks * TELEMETRY_EVERY_MS / 1000)}s ${body}`, { model: item?.name });
       } catch (e) {
         debugPush('showcase', '[wb:telemetry] 采样异常 ' + String((e as Error)?.message ?? e), { model: item?.name }, 'warn');
@@ -2121,9 +2218,19 @@ function ModelPreviewModal({
     };
     const startTelemetry = () => {
       if (teleTimer) return;
+      // 速率窗锚点：从"开始遥测"这一刻算窗长，别把 boot 时间算进第一拍的速率里
+      teleWinAt = performance.now();
+      rafWinCount = rafCount;
       window.setTimeout(telemetryTick, 4000);   // 首拍：boot 完成后立刻有一个点
       teleTimer = window.setInterval(() => {
-        if (teleTicks >= TELEMETRY_MAX_TICKS) { window.clearInterval(teleTimer); teleTimer = 0; return; }
+        if (teleTicks >= TELEMETRY_MAX_TICKS) {
+          window.clearInterval(teleTimer); teleTimer = 0;
+          // 遥测到量自停时，采样环与出帧监听一起收掉：不让一个只用于观测的 rAF
+          // 在揭幕结束后继续空转（那会把本来可以按需停帧的页面钉成持续出帧）。
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          detachEngCounter();
+          return;
+        }
         telemetryTick();
       }, TELEMETRY_EVERY_MS);
     };
@@ -2211,6 +2318,10 @@ function ModelPreviewModal({
       window.removeEventListener('message', handler);
       iframeRef.current?.removeEventListener('load', iframeLoadHandler);
       if (teleTimer) window.clearInterval(teleTimer);
+      // ★ fps 采样环的收尾：父页 rAF 与引擎 postrender 监听都是本次为遥测加的只读观察者，
+      //   离开这个模型必须一起摘掉，否则采样循环与监听器跨模型残留（残留监听还拿着旧 app）。
+      if (rafId) cancelAnimationFrame(rafId);
+      detachEngCounter();
       if (progressTimer) window.clearInterval(progressTimer);
       if (timeoutTimer) window.clearTimeout(timeoutTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
