@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102l';
+const VIEWER_VERSION = '20261102m';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -2019,6 +2019,24 @@ function ModelPreviewModal({
         wv.console.log = (...a2: unknown[]) => { emit('info', a2); raw.log.apply(wv.console, a2); };
         wv.console.warn = (...a2: unknown[]) => { emit('warn', a2); raw.warn.apply(wv.console, a2); };
         wv.console.error = (...a2: unknown[]) => { emit('error', a2); raw.error.apply(wv.console, a2); };
+      // ★ 回取 boot 期缓冲（#49）：父页挂钩前打出的 [wb:*] 行只活在 viewer 内存里，
+      //   分三次取（挂钩即刻 / 1.5s / 6s）覆盖 m27 注入与早揭闩锁的完成时刻。
+      const drain = () => {
+        try {
+          const b = (wv as unknown as { __wbLogBuf?: Array<{ level: string; text: string }> }).__wbLogBuf;
+          if (!Array.isArray(b) || !b.length) return;
+          while (b.length) {
+            const e2 = b.shift();
+            if (e2 && e2.text) {
+              debugPush('showcase', '[boot] ' + e2.text, { model: item?.name },
+                (e2.level === 'error' ? 'error' : e2.level === 'warn' ? 'warn' : 'info') as 'info' | 'warn' | 'error');
+            }
+          }
+        } catch { /* 静默 */ }
+      };
+      drain();
+      window.setTimeout(drain, 1500);
+      window.setTimeout(drain, 6000);
       } catch { /* 跨域/未就绪 ⇒ 静默 */ }
     };
 

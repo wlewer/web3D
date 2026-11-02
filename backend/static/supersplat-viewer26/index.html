@@ -761,6 +761,29 @@
                `no-cache, must-revalidate`（不许改 immutable：同名文件重转换会永久吃旧模型）
                ⇒ 预热对 no-cache 资源只会双倍下载。本杠杆只对 immutable 的 LOD 瓦片有效。
                详见 m30 文件头 2026-10-17 撤销记录，勿重犯。 -->
+        <!-- ★ boot 期日志自缓冲（#49）：父页的 console 转发器只能在 iframe load 之后挂上，
+             而各 mod 的注入结果/编译错误/揭幕闩锁都在 load 前就打完了 ⇒ 服务端 Debug 时间线
+             里一条都看不到（90s 实测：只有 [wb:path] 8 条，[wb:octree-fx] 0 条）。
+             这里在任何 mod 之前把 [wb:*] 行缓存下来，父页挂钩后回取一次即可。 -->
+        <script>
+        (function () {
+            try {
+                var buf = []; window.__wbLogBuf = buf;
+                var orig = { log: console.log, warn: console.warn, error: console.error };
+                var fmt = function (a) { var s = ''; for (var i = 0; i < a.length; i++) { if (typeof a[i] === 'string') s += (s ? ' ' : '') + a[i]; } return s; };
+                var wrap = function (k, lv) {
+                    console[k] = function () {
+                        try {
+                            var t = fmt(arguments);
+                            if (t && t.indexOf('[wb:') >= 0 && buf.length < 400) buf.push({ level: lv, text: t.slice(0, 400) });
+                        } catch (e2) { /* 缓冲失败绝不影响渲染 */ }
+                        return orig[k].apply(console, arguments);
+                    };
+                };
+                wrap('log', 'info'); wrap('warn', 'warn'); wrap('error', 'error');
+            } catch (e) { /* 老浏览器/被冻结 ⇒ 静默 */ }
+        })();
+        </script>
         <script src="./mods/m30-wb-early-preload.js?_cb=20261018b"></script>
         <script src="./mods/vendor-engine.js?_cb=20261021g"></script>
         <!-- ★ 自研：LOD 粗瓦片「网络预热」（2026-10-14）。在引擎 boot 期间并行把最粗 LOD 瓦片
