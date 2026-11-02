@@ -225,9 +225,17 @@
         reason: '',              // 未生效原因（排障）
         renderers: 0,            // 已捕获的 hybrid 材质数
         active: false,           // 是否处于 octree 特效接管模式
-        mode: 0,                 // 0=random 1=sequential 2=radial 3=block
-        modeKey: 'random',
-        lastKey: 'random',
+        // ★★ 出厂默认显形序 = **镜头焦点中心优先**（radial，模式 2），不是全模型均匀哈希。
+        //   依据（2026-11-02 用户截图 + 本轮曲线实测）：默认 random 时水位到 0.85 之前整屏只覆盖
+        //   6~11%，且这 6~11% 是**全模型均匀撒**的 ⇒ 镜头正对的中心区也大部分被挡，用户看到的是
+        //   "整片黑、亮的在画面边缘"。改成以 wbCenter（相机视线上的模型焦点）为球心按半径推进后，
+        //   中心区最先长实、外围随后补齐：中心框(画面 30~70%)覆盖实测
+        //     k=0.30  1.94% → 5.79%（×3.0）｜k=0.55 3.59% → 5.91%｜k=0.85 5.66% → 6.48%｜k=1 100% 不变
+        //   这不是新机制：radial 是已验收过的模式，也是 WebGL2 回落通道仅存的两种真效果之一。
+        //   用户在面板里主动选图案会覆盖本默认（见 API.apply / setStrategy 与 #41 的认领通道）。
+        mode: 2,                 // 0=random 1=sequential 2=radial 3=block …
+        modeKey: 'radial',
+        lastKey: 'radial',
         progress: 1,             // 水位 0~1（= wbRevealK）
         playing: false,
         autoPlayed: false,       // 首载自动揭幕只播一次
