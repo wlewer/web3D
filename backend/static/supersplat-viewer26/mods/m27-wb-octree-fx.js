@@ -242,6 +242,9 @@
         duration: 2400,          // ★ 仅兼容旧字段；v2 实际节奏由 L1/L2 常量决定
         seed: 0,
         center: null,            // Float32Array(3)
+        domainDense: false,      // 归一化域是否为密集盒（#54）
+        centerMode: '',          // 图案中心口径：'dense'(对齐 m23) | 'viewfocus'(旧)
+        centerLogged: false,     // 中心口径定版日志只报一次（#56）
         coarseReady: false,      // 粗层数据就绪（updateLod 三重闸）
         _sawQueue: false,        // 曾见到引擎入队（防第一帧竞态闩锁）
         _streamStartAt: 0,       // 流式真正开始时刻（兜底时钟锚点）
@@ -1499,7 +1502,7 @@
                             focusR = Math.min(Math.max(tFocus * 1.2, STATE.radius * 0.12), STATE.radius);
                         }
                     } catch (eFocus) { focusArr = STATE.center || _zero3; }
-                    m.setParameter('wbCenter', focusArr);
+                    m.setParameter('wbCenter', WB_USE_DENSE_CENTER ? (STATE.center || _zero3) : focusArr);
                     m.setParameter('wbFocusR', focusR);
                     m.setParameter('wbRadius', STATE.radius || 1);
                     // ★ #42 栅格族需要世界包围盒 + 旋钮（未推 ⇒ 全 0 ⇒ shader 走出厂默认）
@@ -1518,9 +1521,24 @@
                     } catch (eBasis) { /* 拿不到相机 ⇒ 留世界 XY 面默认，形状仍可读 */ }
                     m.setParameter('wbCamRight', _camRightArr);
                     m.setParameter('wbCamUp', _camUpArr);
+                    // ★ 中心口径定版日志（#56）：只报一次，把"两条路线绕哪个点画图案"钉进时间线。
+                    //   Δ 就是以前的错位量——相机正对模型中心时接近 0，偏看时可达数十米。
+                    if (!STATE.centerLogged && STATE.center && focusArr !== STATE.center) {
+                        STATE.centerLogged = true;
+                        var _dc = Math.hypot(focusArr[0] - STATE.center[0], focusArr[1] - STATE.center[1], focusArr[2] - STATE.center[2]);
+                        console.log(TAG + ' ⚙ 图案中心 = ' + (WB_USE_DENSE_CENTER ? '模型密集中心(对齐m23)' : '相机视线焦点(旧口径)')
+                            + ' ｜ 焦点vs密集中心 Δ=' + _dc.toFixed(2)
+                            + (WB_USE_DENSE_CENTER ? '' : '（?wbcenter=0 已关对齐）'));
+                    }
+                    STATE.centerMode = WB_USE_DENSE_CENTER ? 'dense' : 'viewfocus';
                     m.setParameter('wbKnob', knobVec4(STATE.mode));
                     var _ks = 0;
-                    try { _ks = focusKeyScale(focusArr[0], focusArr[1], focusArr[2]); } catch (eKs) { _ks = 0; }
+                    // ★ #56：无界键的稳健尺度**必须与中心同源**，否则又是"中心一个点、尺度另一个点"
+                    //   的半拉子（#54 已经吃过这个亏：半径鲁棒、中心不鲁棒）。中心既然是模型密集中心
+                    //   （wbCenter 同款），这里的分位也必须从模型中心量。p50/p95 的自适应幂指数
+                    //   由同一批距离现算 ⇒ "key<k ≈ 放过 k 分位"的口径不受锚点迁移影响。
+                    var _anchor = WB_USE_DENSE_CENTER ? (STATE.center || focusArr) : focusArr;
+                    try { _ks = focusKeyScale(_anchor[0], _anchor[1], _anchor[2]); } catch (eKs) { _ks = 0; }
                     STATE.keyScale = _ks;
                     STATE.radP = _radP;
                     m.setParameter('wbKeyScale', _ks);
@@ -1635,6 +1653,21 @@
      *     ③ 判据用亮像素质心偏移（logs/_probe_imgstat56.mjs 已能算，ORBIT=0 即静态条件）。
      */
     var DOMAIN_DENSE = !/[?&]wbdomain=0\b/.test(location.search);   // ?wbdomain=0 ⇒ 同构建 A/B 回旧 AABB 域
+    /**
+     * ★★ #56（2026-11-02）：图案**中心**对齐 m23 契约 —— 用模型密集中心，不是相机视线焦点。
+     *
+     * 之前的状态是"一名两义"：`wbCenter` 推的是相机视线上的焦点点（focusArr），
+     * 而 m23 的 `computeViewFrame(pos, center)` 拿的是**模型密集盒中心**（pos.center），
+     * 只从相机取旋转基（right/up/fwd）。于是同一张 heart 在两条路线上绕不同的点画：
+     * quad 绕模型中心、LOD 绕视线焦点。相机正对模型中心时两者几乎重合（所以一直没人发现），
+     * 一旦侧看/偏看，LOD 的图案就顺着视线滑走。
+     *
+     * 尺度不用改：`tFocus` 本来就是"把 STATE.center 投影到视线"得到的距离，
+     * 再 ×1.2 并钳到 [0.12R, R]，语义与 m23 的 `ss × |center − camPos|` 同源。
+     * 也就是说这次只有**中心**这半截错位，尺度那一半早就对齐了。
+     * ?wbcenter=0 ⇒ 退回视线焦点口径，用于同构建 A/B。
+     */
+    var WB_USE_DENSE_CENTER = !/[?&]wbcenter=0\b/.test(location.search);
     var _nodeLocal = null;    // 八叉树**局部空间**节点中心（密集盒的样本）
     function denseNodeBox(src, n) {
         if (!(n >= 8) || !src || src.length < n * 3) return null;
