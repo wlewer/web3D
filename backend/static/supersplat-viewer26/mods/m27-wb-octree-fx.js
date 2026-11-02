@@ -274,7 +274,8 @@
     //   全部遵守既有红线：f32 uniform、fract 钳制 key<1（终态全量）、pass 宏守卫。
     var KEY2MODE = {
         random: 0, noise: 0, soft: 0,
-        heart: 0, 'shape:heart': 0, 'shape:star': 0,   // 真·形状无基元可近似 ⇒ random
+        'shape:star': 0,                          // 真·形状尚无基元可近似 ⇒ random（heart 已在 #42 落地）
+        heart: 9, 'shape:heart': 9,               // ★ #42：视线平面心形隐函数（不再退 random）
         sequential: 1, file: 1, order: 1, hilbert: 1, helix: 1,
         radial: 2, spiral: 2, scan: 2,
         torus: 2, shell: 2, mobius: 2, pinwheel: 2,
@@ -438,14 +439,15 @@
     }
 
     // ★「本族键」白名单：面板按 supports() 决定是否置灰。
-    //   真·形状（heart/shape:heart/shape:star）shader 内只能退化成 hash ⇒ 置灰防误导；
-    //   其余键映射到模式 0~6 之一（各有确切视觉）⇒ 不置灰。
+    //   真·形状里 heart/'shape:heart' 自 #42 起有确切视觉（视线平面心形隐函数，模式 9）⇒ 不置灰；
+    //   shape:star 尚无基元 ⇒ 仍置灰防误导；其余键映射到模式 0~6 之一 ⇒ 不置灰。
     //   （WebGL2 回落路线 supports() 另有窄判据：仅 random(0)/radial(2) 两种真效果。）
     var EXACT_KEYS = {
         random: true, noise: true, soft: true,
         sequential: true, file: true, order: true,
         radial: true, ring: true, disc: true, wedge: true, spiral: true, scan: true,
-        block: true, grid: true, tile: true, wave: true
+        block: true, grid: true, tile: true, wave: true,
+        heart: true, 'shape:heart': true
     };
 
     var _mat4a = null, _mat4b = null, _mat4vp = null;   // 懒初始化（依赖引擎全局 Mat4）
@@ -456,6 +458,10 @@
     var _octreeInst = null;                       // ★ #43 八叉树实例引用（驻留点数每帧现算用）
     var _zero3 = new Float32Array(3);
     var _focusArr = new Float32Array(3);   // ★ v3.2 观察焦点（radial/ring/wave 的 reveal 中心）
+    // ★ #42 真·形状族的视线平面基（right/up）。默认落在世界 XY 面：拿不到相机时形状照样
+    //   是"正面一个心"，不会退化成随机点。
+    var _camRightArr = new Float32Array([1, 0, 0]);
+    var _camUpArr = new Float32Array([0, 1, 0]);
 
     // ════════════════════════════════════════════════════════════════════════
     // 2. WGSL 源串补丁
@@ -491,6 +497,11 @@
         'uniform wbBoxMin: vec3f;',
         'uniform wbBoxMax: vec3f;',
         'uniform wbKnob: vec4f;',
+        // ★ #42 真·形状族（heart/star…）需要「相机平面」坐标系：SDF 是二维的，而世界 XYZ 里
+        //   没有一张固定表面对着观众。用相机 right/up 把点投到视线平面 ⇒ 无论从哪个机位看，
+        //   形状都以本来的样子显形（quad 路线的 m23 也是拿 fr.right/up 做同一件事）。
+        'uniform wbCamRight: vec3f;',
+        'uniform wbCamUp: vec3f;',
         // ★ #42 无界键的稳健尺度：radial 一类「距离场」键原来除以拍脑袋的 focusR=视距×1.2，
         //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
         //   现按八叉树节点中心到焦点距离的 p95 实算 ⇒ 点亮比例重新≈水位。0 ⇒ 回落 wbFocusR。
@@ -619,6 +630,22 @@
         '\t\t\tlet rot = clamp(uniform.wbKnob.w, 0.0, 1.0);',
         '\t\t\tlet widx = min(wbWedgeIdx(wpol.a, nw, rot) * nl + wbRingIdx(wpol.r, nl), nw * nl - 1u);',
         '\t\t\twbKey = wbRasterKey(widx, nw * nl, 0xc2b2ae35u, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
+        '\t\t} else if (uniform.wbFxMode < 9.5) {',
+        // heart（9）：视线平面上的心形隐函数 —— #42 的真·形状，不再退化成 random。
+        //   方程 (x²+y²−1)³ − x²y³ ≤ 0 是经典心形（x∈≈±1.2、y∈≈[−1.15,1.05]，尖在下、
+        //   双瓣在上）。世界 up 为正 ⇒ y 取反，屏幕看到的才是"尖朝下"的心。
+        //   显形序 = 两段带宽：心内按到中心的半径先长出来（0~0.46），心外再按半径补外围
+        //   （0.52~0.99）；每段掺一点 splatId 哈希抖动，避免同半径拉成硬环。
+        '\t\t\tlet hcen = (uniform.wbBoxMin + uniform.wbBoxMax) * 0.5;',
+        '\t\t\tlet hR = max(uniform.wbRadius * 0.62, 0.0001);',
+        '\t\t\tlet hq = WBPOS - hcen;',
+        '\t\t\tlet hsx = dot(hq, uniform.wbCamRight) / hR;',
+        '\t\t\tlet hsy = -dot(hq, uniform.wbCamUp) / hR;',
+        '\t\t\tlet hc2 = hsx * hsx + hsy * hsy - 1.0;',
+        '\t\t\tlet hf = hc2 * hc2 * hc2 - hsx * hsx * hsy * hsy * hsy;',
+        '\t\t\tlet hrad = clamp(length(vec2(hsx, hsy)) / 1.75, 0.0, 1.0);',
+        '\t\t\tlet hjit = wbHash01(SPLATIDX, 0x9e3779b9u);',
+        '\t\t\twbKey = select(0.52 + hrad * 0.46 + hjit * 0.01, hrad * 0.40 + hjit * 0.06, hf <= 0.0);',
         '\t\t} else {',
         '\t\t\tlet wbAng = atan2(WBPOS.z - uniform.wbCenter.z, WBPOS.x - uniform.wbCenter.x);',
         '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
@@ -1381,6 +1408,19 @@
                     // ★ #42 栅格族需要世界包围盒 + 旋钮（未推 ⇒ 全 0 ⇒ shader 走出厂默认）
                     m.setParameter('wbBoxMin', STATE.boxMin || _boxMinArr);
                     m.setParameter('wbBoxMax', STATE.boxMax || _boxMaxArr);
+                    // ★ #42 视线平面基：viewMatrix 旋转部分的**行**（列主序存储 ⇒ 行是 [0,4,8]/[1,5,9]），
+                    //   与本文件 forward 的取法同一条口径（forward = −[2,6,10]，见上方焦点块）。
+                    try {
+                        var cnH = findCameraNode();
+                        var ccH = cnH && cnH.camera && cnH.camera.camera;
+                        if (ccH && ccH.viewMatrix) {
+                            var vh = ccH.viewMatrix.data;
+                            _camRightArr[0] = vh[0]; _camRightArr[1] = vh[4]; _camRightArr[2] = vh[8];
+                            _camUpArr[0] = vh[1]; _camUpArr[1] = vh[5]; _camUpArr[2] = vh[9];
+                        }
+                    } catch (eBasis) { /* 拿不到相机 ⇒ 留世界 XY 面默认，形状仍可读 */ }
+                    m.setParameter('wbCamRight', _camRightArr);
+                    m.setParameter('wbCamUp', _camUpArr);
                     m.setParameter('wbKnob', knobVec4(STATE.mode));
                     var _ks = 0;
                     try { _ks = focusKeyScale(focusArr[0], focusArr[1], focusArr[2]); } catch (eKs) { _ks = 0; }
