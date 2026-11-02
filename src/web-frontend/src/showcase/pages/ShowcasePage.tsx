@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102bf';
+const VIEWER_VERSION = '20261102bg';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1187,6 +1187,14 @@ function ModelPreviewModal({
     const _wbdomain = new URLSearchParams(window.location.search).get('wbdomain');
     if (_wbdomain != null && _wbdomain !== '') {
       params.set('wbdomain', _wbdomain);
+    }
+    // ★ 透传「splat 预算」以便把 LOD 档位钉死（#57 噪声底标定用）。
+    //   为什么需要：亮区 meanLuma/litFrac 的 run-to-run 离散主要来自引擎按预算自选 LOD 档位
+    //   （同构建两次实测 meanLuma 104.571 vs 103.987），门槛被抬到 Δ 的 5~7 倍，
+    //   任何形状/域差异都判不出来。`?budget=20`（百万单位）> 源点数 ⇒ 恒取最细档 ⇒ 噪声塌下去。
+    const _budget = new URLSearchParams(window.location.search).get('budget');
+    if (_budget != null && _budget !== '') {
+      params.set('budget', _budget);
     }
     // ★ 海报：流式 / 静态都传，只要库里有缩略图就透传；
     //   viewer26 内部 #loadingWrap 背景图就是靠这个参数注入，避免用户看到 1.79GB 加载期的黑屏。
