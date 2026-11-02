@@ -711,6 +711,14 @@
         '#endif'
     ].join('\n');
 
+    /// ★★ 尘埃尺寸下限（NDC 半屏=1）。2026-11-02 由 0.0045 抬到 0.0135（3×）：
+    //   实读材质 uniform 发现 LOD 的点**本来就比 0.0045 大**（被这条上限收细到 ~2.1px），
+    //   所以"把过小的点撑起"是空转（改 clamp 上限 3× 后读数逐位不变），真正卡住中段观感的是
+    //   这个尺寸本身太小：k=0.3 时 14.4M 驻留点只铺出 10.44% 屏幕，用户实拍"中心区一片黑"。
+    //   金丝雀实锤：把尘埃尺寸整体 ×3 ⇒ k=0.3 覆盖 10.44% → 36.02%、平均亮度 8.1 → 33.3。
+    //   故按同一量级抬下限，而不是留一个永远不触发的"撑起"分支。
+    var DUST_CAP_FLOOR = 0.0135;
+
     // 尘埃收细（L1 微尘⇒L4 写实）。★ v3.3 恢复「只收细大的」设计语义（2026-10-15 用户判定
     //   L1-L4 未达标的最大残差）：LOD 粗层大高斯在等比缩放下「缩完还是大」⇒ 微尘期读作
     //   大团糊斑。改为按 **NDC 屏幕尺寸封顶**（深度无关）：尺寸超过尘埃上限的大点收到上限、
@@ -1368,7 +1376,7 @@
                     var projR = radW * (devH * 0.5) * cotHalf / Math.max(distW, 0.001);
                     var revealed = Math.max(1, liveN * Math.max(0.05, clamp01(STATE.progress)));
                     var rPx = Math.sqrt(1.25) * projR / Math.sqrt(revealed);
-                    dustCap = Math.min(0.05, Math.max(0.0045, 2 * rPx / devH));
+                    dustCap = Math.min(0.05, Math.max(DUST_CAP_FLOOR, 2 * rPx / devH));
                 }
             } catch (eCap) { dustCap = 0; }
             STATE.dustCap = dustCap;
