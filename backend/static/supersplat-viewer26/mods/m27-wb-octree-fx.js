@@ -282,7 +282,7 @@
     //   全部遵守既有红线：f32 uniform、fract 钳制 key<1（终态全量）、pass 宏守卫。
     var KEY2MODE = {
         random: 0, noise: 0, soft: 0,
-        'shape:star': 0,                          // 真·形状尚无基元可近似 ⇒ random（heart 已在 #42 落地）
+        star: 11, 'shape:star': 11,               // ★ #42：视线平面星形边界（不再退 random）
         heart: 9, 'shape:heart': 9,               // ★ #42：视线平面心形隐函数（不再退 random）
         sequential: 1, file: 1, order: 1, hilbert: 1, helix: 1,
         radial: 2, spiral: 2, scan: 2,
@@ -455,7 +455,7 @@
         sequential: true, file: true, order: true,
         radial: true, ring: true, disc: true, wedge: true, spiral: true, scan: true,
         block: true, grid: true, tile: true, wave: true,
-        heart: true, 'shape:heart': true
+        heart: true, 'shape:heart': true, star: true, 'shape:star': true
     };
 
     var _mat4a = null, _mat4b = null, _mat4vp = null;   // 懒初始化（依赖引擎全局 Mat4）
@@ -657,8 +657,12 @@
         //   双瓣在上）。世界 up 为正 ⇒ y 取反，屏幕看到的才是"尖朝下"的心。
         //   显形序 = 两段带宽：心内按到中心的半径先长出来（0~0.46），心外再按半径补外围
         //   （0.52~0.99）；每段掺一点 splatId 哈希抖动，避免同半径拉成硬环。
-        '\t\t\tlet hcen = (uniform.wbBoxMin + uniform.wbBoxMax) * 0.5;',
-        '\t\t\tlet hR = max(uniform.wbRadius * 0.62, 0.0001);',
+        //   形状中心用**观看焦点 wbCenter**（相机视线上的模型焦点），不是包围盒中心：
+        //   实拍教训——用盒心时星/心形长在视野外，用户看到的仍是一面墙（本帧截图实锤）。
+        '\t\t\tlet hcen = uniform.wbCenter;',
+        //   尺度用**观看尺度 wbFocusR**（相机前向焦点半径），不是模型包围半径：69.57 的星比
+        //   画面还大，截图实锤——选中后整屏仍是均匀尘、看不出轮廓。
+        '\t\t\tlet hR = max(uniform.wbFocusR, 0.0001);',
         '\t\t\tlet hq = WBPOS - hcen;',
         '\t\t\tlet hsx = dot(hq, uniform.wbCamRight) / hR;',
         '\t\t\tlet hsy = -dot(hq, uniform.wbCamUp) / hR;',
@@ -667,6 +671,22 @@
         '\t\t\tlet hrad = clamp(length(vec2(hsx, hsy)) / 1.75, 0.0, 1.0);',
         '\t\t\tlet hjit = wbHash01(SPLATIDX, 0x9e3779b9u);',
         '\t\t\twbKey = select(0.52 + hrad * 0.46 + hjit * 0.01, hrad * 0.40 + hjit * 0.06, hf <= 0.0);',
+        '\t\t} else if (uniform.wbFxMode < 11.5) {',
+        // star（11）：视线平面上的星形边界 r_b(θ)=0.5+0.35·cos(n·θ)（#42 真·形状第二格）。
+        //   以前 star/'shape:star' 在 KEY2MODE 里是 0 ⇒ 点它等于点 random，面板上那颗星是假的。
+        //   与 heart 共用平面基（wbCamRight/wbCamUp）⇒ 任何机位都是正面一颗星；
+        //   显形序同样"星内先长(0~0.40)、星外后补(0.52~0.99)"，角数 n 由旋钮 x 控制（默认 5）。
+        '\t\t\tlet scen = uniform.wbCenter;   // 同 heart：以观看焦点为心，形状才落在用户正看的位置',
+        '\t\t\tlet sR = max(uniform.wbFocusR, 0.0001);   // 同 heart：跟随观看尺度，形状才落在可见范围内',
+        '\t\t\tlet sq = WBPOS - scen;',
+        '\t\t\tlet sx = dot(sq, uniform.wbCamRight) / sR;',
+        '\t\t\tlet sy = dot(sq, uniform.wbCamUp) / sR;',
+        '\t\t\tlet sAng = atan2(sy, sx);',
+        '\t\t\tlet sn = max(3u, wbJRound(wbKnobOr(uniform.wbKnob.x, 5.0)));',
+        '\t\t\tlet sRb = max(0.5 + 0.35 * cos(f32(sn) * sAng), 0.05);',
+        '\t\t\tlet sRel = length(vec2f(sx, sy)) / sRb;',
+        '\t\t\tlet sJit = wbHash01(SPLATIDX, 0x85ebca6bu);',
+        '\t\t\twbKey = select(0.52 + clamp(sRel - 1.0, 0.0, 1.0) * 0.46 + sJit * 0.01, min(sRel, 1.0) * 0.40 + sJit * 0.06, sRel <= 1.0);',
         '\t\t} else {',
         '\t\t\tlet wbAng = atan2(WBPOS.z - uniform.wbCenter.z, WBPOS.x - uniform.wbCenter.x);',
         '\t\t\twbKey = (wbAng + 3.14159265) / 6.2831853;',
