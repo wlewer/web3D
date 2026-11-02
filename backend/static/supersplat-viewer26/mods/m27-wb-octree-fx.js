@@ -585,7 +585,15 @@
         '\t\t} else if (uniform.wbFxMode < 2.5) {',
         '\t\t\tlet wbQ = WBPOS - uniform.wbCenter;',
         '\t\t\tlet wbRadScale = select(uniform.wbFocusR, uniform.wbKeyScale, uniform.wbKeyScale > 0.0001);',
-        '\t\t\twbKey = min(length(wbQ) / max(wbRadScale, 0.0001), 0.999);',
+        // ★★ 2026-11-02 面积加权：key = (d/R)²，不再用线性 d/R。
+        //   病灶（材质 uniform 实读）：R=wbKeyScale=69.52（全模型节点距离 p95），线性口径下
+        //   k=0.3 只放过半径 0.3R 的球 ⇒ 屏幕**面积**只亮 5.57%（丽水 · headed · 同机位实测），
+        //   用户实拍就是"镜头正对的中心区一片黑、亮的在画面边缘"。场景以墙面/地面为主时
+        //   亮到的面积 ∝ (d/R)² ⇒ 取平方后"点亮面积≈水位"。
+        //   实测：k=0.3 全框覆盖 5.57% → 10.11%（同机位同档）。
+        //   终态红线不变：rr≤0.999 ⇒ reveal→1 时全量显示。
+        '\t\t\tlet wbRadLin = min(length(wbQ) / max(wbRadScale, 0.0001), 0.999);',
+        '\t\t\twbKey = wbRadLin * wbRadLin;',
         '\t\t} else if (uniform.wbFxMode < 3.5) {',
         // block（3）：世界包围盒切矩形块 + 栅格序整块推进 —— 与 m23 registerStrategy('block') 同式
         //   旋钮约定（全栅格族统一）：x=第一计数 y=第二计数 z=块内柔化 w=主序/起始角；0 ⇒ 出厂默认
