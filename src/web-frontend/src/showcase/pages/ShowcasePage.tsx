@@ -2001,8 +2001,14 @@ function ModelPreviewModal({
     //   在「全局执行日志」上完全看不见 ⇒ 渲染类问题事后无从分析（本轮 invalid pipeline
     //   黑屏就是靠探针现场抓才定位到的）。同源 iframe ⇒ 直接包一层 console 即可，
     //   只白名单转发关键信号、限长、失败静默，绝不干扰渲染。
-    const WB_LOG_RE = /\[wb:(octree-fx|pattern|fx-panel|reveal|points|path)\]|Invalid (RenderPipeline|CommandBuffer)|编译失败|回滚|早揭闩锁|认领|图案切换|无损对账|驻留点数/;
+    // ★ 2026-11-02 口径统一（同类通道同一把尺子）：boot 缓冲用的是宽松的 `[wb:` 前缀，
+    //   而这里原先只认 6 个 tag ⇒ `[wb:octree]`/`[wb:skeleton]`/`[wb:adaptive]` 这些
+    //   运行期新打的行会**实时丢掉、只在 boot 回取那一刻有过**，时间线后半段全是空白。
+    //   放宽代价由两道闸门兜住：同文去重（10s 内同一行只发一次）+ 单次打开上限 240 条。
+    const WB_LOG_RE = /\[wb:[a-z-]+\]|Invalid (RenderPipeline|CommandBuffer)|编译失败|回滚|早揭闩锁|认领|图案切换|无损对账|驻留点数/;
     const fwdOnce = new WeakSet<object>();
+    const lastFwd = new Map<string, number>();
+    let fwdCount = 0;
     const forwardViewerLogs = () => {
       try {
         const wv = iframeRef.current?.contentWindow as (Window & { console: Console }) | undefined;
@@ -2011,8 +2017,14 @@ function ModelPreviewModal({
         const raw = { log: wv.console.log, warn: wv.console.warn, error: wv.console.error };
         const emit = (level: 'info' | 'warn' | 'error', args: unknown[]) => {
           try {
+            if (fwdCount >= 240) return;
             const txt = args.map((x) => (typeof x === 'string' ? x : '')).join(' ').trim();
             if (!txt || !WB_LOG_RE.test(txt)) return;
+            const now = Date.now();
+            const prev = lastFwd.get(txt);
+            if (prev !== undefined && now - prev < 10000) return;   // 同一行 10s 内不重发
+            lastFwd.set(txt, now);
+            fwdCount += 1;
             debugPush('showcase', txt.slice(0, 400), { model: item?.name }, level);
           } catch { /* 转发失败不影响渲染 */ }
         };
