@@ -63,6 +63,9 @@ class NavMenuCreate(BaseModel):
     keep_alive: bool = False
     show_badge: bool = False
     route_params: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    # #47 菜单 ↔ Debug 日志关联：创建/更新菜单即把该 scope 的开关同步过去（单一真源仍在 debug_log）
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -133,6 +136,8 @@ class NavMenuResponse(BaseModel):
     keep_alive: bool = False
     show_badge: bool = False
     route_params: Optional[Dict[str, Any]] = None
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -170,6 +175,8 @@ class NavMenuFlatResponse(BaseModel):
     keep_alive: bool = False
     show_badge: bool = False
     route_params: Optional[Dict[str, Any]] = None
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False

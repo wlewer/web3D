@@ -132,6 +132,14 @@ class NavMenu(Base):
     # route_params: 路由参数 JSON，如 {"id": "123"}
     route_params = Column(JSON, nullable=True, default=dict, comment="路由参数")
 
+    # ===== #47 菜单 ↔ Debug 日志关联控制（2026-11-02 新增）=====
+    # 需求原话："每个官网入口创建就应该默认有个日志是否开启开关…做好关联控制设计"。
+    # debug_scope：本入口绑定的功能域（见 services/debug_log.SCOPES）；空=不绑定。
+    # debug_enabled：该入口的日志开关。**创建/更新菜单即同步到 debug_log 的 scope 开关**，
+    #   所以这里不是"第二套开关"，而是同一个开关的菜单侧入口（单一真源仍在 debug_log）。
+    debug_scope = Column(String(30), nullable=True, comment="绑定的 Debug 功能域（collision/lod/convert/walk/showcase…）")
+    debug_enabled = Column(Boolean, nullable=False, default=False, comment="该入口是否开启 Debug 日志（同步到 scope 开关）")
+
     # 租户关联 / Tenant association (nullable for backward compatibility)
     tenant_id = Column(String(36), ForeignKey("tenants.id"), nullable=True, index=True)
 

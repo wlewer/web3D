@@ -164,6 +164,28 @@ async def get_nav_menu(menu_id: str, db: AsyncSession = Depends(get_db)):
     return NavMenuResponse.model_validate(menu)
 
 
+def _sync_menu_debug_flag(debug_scope: Optional[str], debug_enabled: bool, menu_route: str = '') -> None:
+    """#47 菜单 ↔ Debug 日志关联控制：菜单上勾了哪个功能域，就把那个 scope 的开关同步过去。
+
+    单一真源仍是 `services/debug_log` 的开关表——本函数只是给它加一个**菜单侧的入口**，
+    不新建第二套开关（否则两处状态迟早分叉，就是本轮 /debug/push 401 那类"看起来对、
+    实际没生效"的老路）。未知 scope 直接忽略并留一行日志：菜单可以比代码先建，
+    但绝不能因为建了个不存在的功能域就把全局日志关掉。
+    """
+    try:
+        from app.services.debug_log import SCOPES, set_flags
+        if not debug_scope:
+            return
+        if debug_scope not in SCOPES:
+            logger.warning(f"[nav-menu] debug_scope='{debug_scope}' 不在功能域注册表 {sorted(SCOPES)} 内，"
+                           f"跳过同步（route={menu_route}）；先在 debug_log.SCOPES 登记该功能域")
+            return
+        set_flags(scope=debug_scope, enabled=bool(debug_enabled))
+        logger.info(f"[nav-menu] Debug 开关已同步：scope={debug_scope} enabled={bool(debug_enabled)} route={menu_route}")
+    except Exception as e:  # noqa: BLE001 —— 关联控制失败不影响菜单本身落库
+        logger.warning(f"[nav-menu] Debug 开关同步失败（不影响菜单保存）: {e}")
+
+
 @nav_router.post("", response_model=NavMenuFlatResponse, status_code=status.HTTP_201_CREATED)
 async def create_nav_menu(
     menu_data: NavMenuCreate,
@@ -220,6 +242,8 @@ async def create_nav_menu(
             keep_alive=menu_data.keep_alive,
             show_badge=menu_data.show_badge,
             route_params=menu_data.route_params or {},
+            debug_scope=menu_data.debug_scope,
+            debug_enabled=bool(menu_data.debug_enabled),
             sort_order=menu_data.sort_order,
             is_visible=menu_data.is_visible,
             auth_required=menu_data.auth_required,
@@ -231,6 +255,8 @@ async def create_nav_menu(
         # "Could not refresh instance" 异常（SQLAlchemy 已知问题），
         # 直接以内存对象构造响应即可，默认值由响应序列化兜底。
         logger.info(f"NavMenu created: {menu.id} by {current_user.username}")
+        # ★ #47：新建入口即可自带日志开关（官网/后台任一菜单都一样，不必再改代码加 scope）
+        _sync_menu_debug_flag(menu.debug_scope, menu.debug_enabled, menu.route)
         # ★ 用 Flat 响应：NavMenuResponse 含 children (relationship)，
         # 在 async session 外 model_validate 会触发懒加载 -> MissingGreenlet 500。
         # Flat 响应不含 children，且前端只关心 success，无需树结构。
@@ -324,6 +350,8 @@ async def update_nav_menu(
             # refresh 失败不应阻断返回；updated_at 兜底用 datetime.now()
             menu.updated_at = datetime.utcnow()
         logger.info(f"NavMenu updated: {menu_id} by {current_user.username}")
+        # ★ #47：改菜单上的日志开关 = 改该功能域的 Debug 开关（同一真源，不另建一套）
+        _sync_menu_debug_flag(getattr(menu, 'debug_scope', None), getattr(menu, 'debug_enabled', False), menu.route)
         # ★ 2026-08-11 修复：用 FlatResponse 避免访问 children relationship 触发 lazy load（async 上下文崩溃）
         return NavMenuFlatResponse.model_validate(menu)
     except HTTPException:

@@ -127,6 +127,8 @@ interface MenuRow {
   keepAlive: boolean;
   showBadge: boolean;
   routeParams: any;
+  debugScope?: string | null;
+  debugEnabled?: boolean;
   sortOrder: number;
   isVisible: boolean;
   children?: MenuRow[];
@@ -163,6 +165,21 @@ const AdminMenuManagement: React.FC = () => {
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [engineKey, setEngineKey] = useState<string>('');
   const [galleryLayoutOptions, setGalleryLayoutOptions] = useState<Array<{ key: string; name: string }>>([]);
+
+  // ★ #47 菜单 ↔ Debug 日志关联：功能域列表**从后端取**，不在前端硬编码。
+  //   硬编码的后果很具体：以后在 debug_log.SCOPES 加一个功能域，这里看不到，
+  //   用户就会去建一个"绑不上"的菜单开关——正是本轮 /debug/push 那类"看起来有、其实没生效"。
+  const [debugScopes, setDebugScopes] = useState<Array<{ value: string; label: string; enabled: boolean }>>([]);
+  useEffect(() => {
+    axiosInstance.get('/settings/debug/flags')
+      .then(({ data }) => {
+        const sc = data?.scopes || {};
+        setDebugScopes(Object.keys(sc).map((k) => ({
+          value: k, label: sc[k]?.name || k, enabled: !!sc[k]?.enabled,
+        })));
+      })
+      .catch(() => { /* 取不到就不显示可选项，不影响菜单保存 */ });
+  }, []);
 
   // ★ 修复 antd useForm warning: openCreate/openEdit 设置 form 值时 Form 还未挂载，
   //   改为先把值暂存 ref，等 Modal 挂载后再 setFieldsValue
@@ -279,6 +296,8 @@ const AdminMenuManagement: React.FC = () => {
       keepAlive: false,
       showBadge: false,
       routeParams: '',
+      debugScope: undefined,
+      debugEnabled: false,
       showPoster: true,
       hoverLoad: true,
       lazyLoad: false,  // false = 用自动判断（≥3 列开启）
@@ -317,6 +336,9 @@ const AdminMenuManagement: React.FC = () => {
       routeParams: typeof row.routeParams === 'string'
         ? row.routeParams
         : (row.routeParams ? JSON.stringify(row.routeParams, null, 2) : ''),
+      // #47 Debug 关联（响应拦截器已把 debug_scope → debugScope）
+      debugScope: row.debugScope || undefined,
+      debugEnabled: !!row.debugEnabled,
       // 布局属性（★ 2026-08-06：读 camelCase，因为响应拦截器 transformKeys 已转 JSONB 内 snake→camel）
       galleryLayout: cfg.galleryLayout,
       externalUrl: cfg.externalUrl,
@@ -453,6 +475,10 @@ const AdminMenuManagement: React.FC = () => {
       route_params: values.routeParams && values.routeParams.trim()
         ? (() => { try { return JSON.parse(values.routeParams); } catch { return null; } })()
         : null,
+      // ★ #47 菜单 ↔ Debug 日志关联：官网/后台/手机任一入口都能自带日志开关，
+      //   后端会把该功能域的开关同步到 debug_log（唯一真源），不是第二套开关。
+      debug_scope: values.debugScope || null,
+      debug_enabled: !!values.debugEnabled,
     };
     if (Object.keys(configDraft).length > 0) payload.config = configDraft;
     return payload;
@@ -1263,6 +1289,35 @@ const AdminMenuManagement: React.FC = () => {
                     <Form.Item name="routeParams" tooltip="数据库字段 route_params：JSON 对象，预留给后续动态路由参数">
                       <Input.TextArea rows={3} placeholder='如：{"id":"123"}' />
                     </Form.Item>
+
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>Debug 日志关联 (#47)</Divider>
+
+                    <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
+                      给这个入口绑一个功能域并决定是否记日志：保存后后端会把该功能域的 Debug 开关同步过去
+                      （开关唯一真源仍是 <code>debug_log</code>，这里只是菜单侧入口）。
+                      之后排查这个页面就直接在「全局执行日志 → Debug 日志」按该功能域筛，
+                      不必再改代码加日志域。
+                    </div>
+                    <Row gutter={12}>
+                      <Col span={14}>
+                        <Form.Item name="debugScope" label="功能域 (debug_scope)" tooltip="数据库字段 debug_scope：绑定的 Debug 功能域；列表来自后端 /settings/debug/flags，不硬编码">
+                          <Select
+                            allowClear
+                            showSearch
+                            placeholder={debugScopes.length ? '选择要绑定的功能域' : '后端未返回功能域列表'}
+                            options={debugScopes.map((s) => ({
+                              value: s.value,
+                              label: `${s.label}（${s.value}）${s.enabled ? ' · 当前已开' : ''}`,
+                            }))}
+                          />
+                        </Form.Item>
+                      </Col>
+                      <Col span={10}>
+                        <Form.Item name="debugEnabled" label="开启日志" valuePropName="checked" tooltip="数据库字段 debug_enabled：保存即同步到该功能域的 Debug 开关">
+                          <Switch checkedChildren="开" unCheckedChildren="关" />
+                        </Form.Item>
+                      </Col>
+                    </Row>
                   </>
                 ),
               },
