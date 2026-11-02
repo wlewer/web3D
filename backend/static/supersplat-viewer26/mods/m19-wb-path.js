@@ -323,11 +323,22 @@
             try { os = ord.state(); } catch (e) { }
             try { rs = rev.state ? rev.state() : null; } catch (e) { }
             if (!os) { return; }
-            window.__wbDiag.fourLayer = { order: os, reveal: rs, mode: os.dataReady ? 'index-watermark(uWbHash=0)' : 'spatial-hash(uWbHash=1)' };
+            // ★★ 2026-11-02 修「显形模式」误报（#52/#50 的排障噪声源）：
+            //   m14 的闸门是**按优先级三分支**：① uWbOrderReady（查表）> ② uWbHash > ③ 索引水位。
+            //   旧实现只看 os.dataReady（=是否做过字节重排）⇒ SOG 模型即使分支①（纹理）真的生效，
+            //   也照样打印 "spatial-hash"，把"图案正在用"误报成"退回哈希"。
+            //   实测（三彩载乐骆驼俑，quad 路线）：uWbOrder ready/bound=true、count=1,150,648（全量），
+            //   但状态行一直写 spatial-hash ⇒ 与真相反。判据改用 rs.orderTexReady ——
+            //   m14 记录的是"本次真正写进材质的那个值"，不是"纹理建没建出来"。
+            var _effMode = (rs && rs.orderTexReady)
+                ? 'order-tex(uWbOrderReady=1 查表)'
+                : (os.dataReady ? 'index-watermark(uWbHash=0)' : 'spatial-hash(uWbHash=1)');
+            window.__wbDiag.fourLayer = { order: os, reveal: rs, mode: _effMode, hashRequested: !os.dataReady };
             console.log(TAG + ' 显形模式 = ' + window.__wbDiag.fourLayer.mode
                 + ' | dataReady=' + os.dataReady + ' reordered=' + os.reordered + ' skipped=' + os.skipped
                 + ' | revealK=' + (rs && rs.revealK) + ' count=' + (rs && rs.count) + ' done=' + (rs && rs.done));
-            if (!os.dataReady && !_reorderWarned) {
+            // ★ 同理：只有在**没有**走查表分支时，"dataReady=false"才是真的退回哈希，才值得告警。
+            if (!os.dataReady && !(rs && rs.orderTexReady) && !_reorderWarned) {
                 _reorderWarned = true;
                 // ★ 先分路线再定性（#50）：octree/LOD 路线的数据是分片流式到位的，整份字节序
                 //   本来就不在内存里 ⇒ dataReady=false 是**路线属性**，不是故障。以前它无条件
