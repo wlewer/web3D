@@ -329,11 +329,22 @@
                 + ' | revealK=' + (rs && rs.revealK) + ' count=' + (rs && rs.count) + ' done=' + (rs && rs.done));
             if (!os.dataReady && !_reorderWarned) {
                 _reorderWarned = true;
-                console.warn(TAG + ' ⚠️ 字节重排未生效（dataReady=false）⇒ 显形退回「哈希模式」。'
-                    + ' **影响范围仅限「哪些点先显形」**（图案/波纹的序）；'
-                    + '**不影响** POINTS 微尘层（它用固定种子洗牌索引自管生长）、也不影响 L4 终态画质。'
-                    + ' 若画面仍出现块状/棋盘马赛克，说明马赛克**不是**显形序造成的，'
-                    + ' 应查解码/纹理页（gsplatCompressedVS 的 atlas 页或 work-buffer 子绘制分块）。');
+                // ★ 先分路线再定性（#50）：octree/LOD 路线的数据是分片流式到位的，整份字节序
+                //   本来就不在内存里 ⇒ dataReady=false 是**路线属性**，不是故障。以前它无条件
+                //   报 WARN，于是每条 LOD 链路开机必留一条假警报，排障得先把假信号证伪一遍。
+                //   本路线的显形序另有真源：m22 的 uWbOrder 纹理 + m27 的栅格键（#41 已实测生效）。
+                var _isOct = false;
+                try { _isOct = !!(window.__wbOctreeRouteActive || window.__wbOctreeInst); } catch (e) { }
+                if (_isOct) {
+                    console.log(TAG + ' ⓘ 本路线不做字节重排（LOD 分片流式，整份数据不在内存）'
+                        + ' ⇒ 显形序真源是 uWbOrder 纹理 / m27 栅格键，dataReady=false 属路线属性而非故障。');
+                } else {
+                    console.warn(TAG + ' ⚠️ 字节重排未生效（dataReady=false）⇒ 显形退回「哈希模式」。'
+                        + ' **影响范围仅限「哪些点先显形」**（图案/波纹的序）；'
+                        + '**不影响** POINTS 微尘层（它用固定种子洗牌索引自管生长）、也不影响 L4 终态画质。'
+                        + ' 若画面仍出现块状/棋盘马赛克，说明马赛克**不是**显形序造成的，'
+                        + ' 应查解码/纹理页（gsplatCompressedVS 的 atlas 页或 work-buffer 子绘制分块）。');
+                }
             }
             // ★★ 2026-10-01：由「只报一次」改为**持续状态行**（每 ~1s 一行，相位变化时立即一行）。
             //   起因：用户实测「悟空（434MB SOG）整体灰白」，而引擎日志在 first-frame settle 后**再无输出**

@@ -85,6 +85,8 @@
      *      （`changed=false`），却因为 uniform 声明注入成功而显得「打上了」。
      *      ⇒ chunk 边界必须先用真实源码文本验证，不能凭经验猜（见 `_check-inject.mjs`）。
      */
+    /** 「有意保持原路径」的返回值哨兵（与 null=锚点失配 区分开）。 */
+    var SRC_SKIP = -1;
     /**
      * ① 显形闸门（chunk = `gsplatSourceVS`）。
      *   ⚠ 此 chunk 仅声明 vertex_position/numSplats/splatOrder，**不含 splatScale**（splatScale 是主 VS
@@ -103,7 +105,7 @@
         var otBind = !!(ot && ot.samplerBound);
         if (!otBind) {                                                  // 未绑定 ⇒ 完全走原路径（零回归）
             console.log('[wb:reveal] uWbOrder 未绑定 ⇒ 不声明 sampler，闸门保持原路径');
-            return null;
+            return SRC_SKIP;   // ★ 有意跳过 ≠ 锚点失配：调用方据此**不报 WARN**
         }
         var out = src.replace(
             /uniform\s+highp\s+usampler2D\s+splatOrder\s*;/,
@@ -474,9 +476,14 @@
             var src = chunkMap.get('gsplatSourceVS');
             if (typeof src === 'string') {
                 var p = injectSource(src);
-                if (p) { chunkMap.set('gsplatSourceVS', p); hit += 1; }
+                if (p === SRC_SKIP) {
+                    // 有意走原路径（m22 没绑 sampler ⇒ 声明了就会整屏黑，见 injectSource 注释）——
+                    // 这不是失配。以前它被并报成「补丁未匹配（chunk 文本可能已变）」，
+                    // 于是**每条正常链路都会留一条假 WARN**，排障时要把假信号先证伪一遍才敢往下走。
+                }
+                else if (p) { chunkMap.set('gsplatSourceVS', p); hit += 1; }
                 else if (src.indexOf('uRevealK') >= 0) hit += 1;           // 已打过（重入）
-                else console.warn(TAG + ' ⚠️ 显形闸门补丁未匹配（chunk 文本可能已变）');
+                else console.warn(TAG + ' ⚠️ gsplatSourceVS 显形闸门锚点未匹配（chunk 文本可能已变）');
             } else if (src !== undefined) {
                 // ★ 只在「键存在」时告警；`undefined` = 该材质压根不是 gsplat（正常情况），
                 //   否则每个非高斯材质都会刷一条警告，日志噪音会把真信号盖掉（2026-09-28 实测刷了 20 条）。

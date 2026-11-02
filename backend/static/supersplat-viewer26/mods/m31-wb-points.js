@@ -649,6 +649,23 @@
                 if (_layer.dead) return;
                 var src = readSources();
                 if (!src) {
+                    // ★ 先认路线（#50）：octree/LOD 路线的数据是分片流式到位的，CPU 侧从来没有
+                    //   整份 centers ⇒ 本层在该路线必然起不来，尘埃由 m27 的像素尺寸钳制承担
+                    //   （文件头注释第 19 行早已记为「有据，非缺陷」）。既然结论已知，就不该
+                    //   再空等 30s、也不该留两条 WARN —— 每次打开 LOD 模型都刷一遍假警报，
+                    //   真故障就会被淹掉。这里直接定性收摊，换成一条 ⓘ。
+                    var _isOct = false;
+                    // ⚠ 不能用 __wbIsOctreeRoute()：它要 renderer 实参，无参调用恒 false
+                    //    （第一版就踩在这 ⇒ 三条新分支一条都没进）。路线级真源用全局标记 +
+                    //    已创建的 octree 实例（m13/m16 挂 __wbOctreeRouteActive，m27 挂 __wbOctreeInst）。
+                    try { _isOct = !!(window.__wbOctreeRouteActive || window.__wbOctreeInst); } catch (e) { }
+                    if (_isOct) {
+                        _layer.dead = true;
+                        _layer.reason = 'no-centers(octree-route)';
+                        console.log(TAG + ' ⓘ 本路线（LOD/octree）无 CPU centers 可取：数据分片流式到位，'
+                            + '微尘观感由 m27 的像素尺寸钳制承担 ⇒ POINTS 层不启用，属路线属性而非故障。');
+                        return;
+                    }
                     var _nowMs = (typeof performance !== 'undefined' && performance.now)
                         ? performance.now() : Date.now();
                     if (!_waitT0) {

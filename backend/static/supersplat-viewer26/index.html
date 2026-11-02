@@ -833,7 +833,7 @@
         <script src="./mods/m28-wb-pattern-dispatch.js?_cb=20261101za"></script>
         <script src="./mods/m23-wb-strategies.js?_cb=20261021g"></script>
         <script src="./mods/m22-wb-ordertex.js?_cb=20261101z1"></script>
-        <script src="./mods/m14-wb-reveal.js?_cb=20261101z1"></script>
+        <script src="./mods/m14-wb-reveal.js?_cb=20261102a"></script>
         <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
              点开是形状网格（矩形块/同心环/磁盘/扇形/中心扩散/爱心/噪声/随机/文件序），
              选中即重建 uWbOrder 纹理并把水位打回 0 重播。
@@ -869,7 +869,7 @@
              ⚠️ 不动图案系统（m22 序纹理 / m23 策略 / m28 门面）：图案决定「哪些点先显形」，
              两层正交、互不覆盖（分支①=序，分支④=尘化尺寸）。
              ★ 必须排在 m14（让位钩在 pushUniform 里读 __wbPoints）与 m15（时间轴真源）之后。 -->
-        <script src="./mods/m31-wb-points.js?_cb=20261021b"></script>
+        <script src="./mods/m31-wb-points.js?_cb=20261102b"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
@@ -881,7 +881,7 @@
              与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
              跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。
              m19 只测量不修改：输出 window.__wbDiag / console 汇总，WebGPU+wb 时打醒目 ERROR。 -->
-        <script src="./mods/m19-wb-path.js?_cb=20261102e"></script>
+        <script src="./mods/m19-wb-path.js?_cb=20261102g"></script>
         <!-- ★ 自研：四层「真实环境自检器」（2026-10-01）。URL 带 &wbselftest=1 时运行：
              在 frameend（与渲染同任务，规避 preserveDrawingBuffer 读空）内自采样画布，
              量化 lum/grain/sat/innerCov，按 L1 plateau + L4 终态 + 失步哨兵三组判据出 PASS/FAIL。
