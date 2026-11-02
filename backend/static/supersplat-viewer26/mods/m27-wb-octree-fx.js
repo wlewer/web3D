@@ -1589,6 +1589,56 @@
         return !!_mat4a;
     }
 
+    /**
+     * ★★ 归一化域与 m23 同契约（#52/#42，2026-11-02）：密集盒 = 逐轴 2%/98% 分位。
+     *   规则逐条照抄 m23 的 denseBox/axisQuantilePair（center=(lo+hi)/2、radius=盒内点到
+     *   center 的最远、分位用升序线性插值），**唯一差别是样本**：quad 侧喂逐 splat 坐标，
+     *   LOD 侧整份数据不在内存（m19 路线说明），拿得到的是八叉树节点中心 ⇒ 用节点中心
+     *   作空间分布代理。同一规则、同一语义，两条路线的同名图案才落在同一个域里。
+     *   为什么这是"图案不协调"的真因而非又一个常数：中心取全量 AABB 中点时，
+     *   一侧的 floater 离群点会把圆心/栅格平面从可见主体上推开——半径早就用 P85 规避了
+     *   离群（2026-10-14 v4），但**中心和盒**没同步规避，等于"半径鲁棒、中心不鲁棒"。
+     *   返回 null ⇒ 退化（节点太少/半径非正），调用方沿用旧口径，不做第二次猜测。
+     *
+     *   ⚠ 已知口径差（别把这条当"已完全等价 m23"）：m23 的分位样本是**逐 splat 坐标**，
+     *     这里只能是**节点中心**，且未按各节点承载的点数加权 —— 稀疏区若被切成很多小节点，
+     *     它在分位里的话语权会被放大。丽水实测域修正量 Δ中心=33.89 / Δ半径=-19.67（局部尺度），
+     *     方向正确（AABB 中心确实被离群点拖走），真实前端已复现：?wbdomain=0 对照下
+     *     radius 69.57 vs 默认 49.91、domain true/false 成对出现在同一份 state() 里。
+     *     ⚠ **画面收益未量**（两次同构建 A/B 自判 INVALID —— 不是"量出没差别"）：截图时刻
+     *     __wbPhase.revealK 已经 =1.0，即揭幕在图案 hold 可被观察之前就跑到终态，测的是满画面。
+     *     这同时是观感侧的独立发现：图案只在揭幕前段可见，水位到 1 后点图案看不见形状。
+     *     下一步（按优先级）：① A/B 点击时刻压进揭幕早段，或让 hold 在 k=1 时重新起播；
+     *     ② 分位改按节点承载点数加权；③ 判据用亮像素质心偏移（logs/_probe_imgstat56.mjs 已能算）。
+     */
+    var DOMAIN_DENSE = !/[?&]wbdomain=0\b/.test(location.search);   // ?wbdomain=0 ⇒ 同构建 A/B 回旧 AABB 域
+    var _nodeLocal = null;    // 八叉树**局部空间**节点中心（密集盒的样本）
+    function denseNodeBox(src, n) {
+        if (!(n >= 8) || !src || src.length < n * 3) return null;
+        var k, i, scratch = new Float32Array(n);
+        var lo = [0, 0, 0], hi = [0, 0, 0];
+        for (k = 0; k < 3; k += 1) {
+            for (i = 0; i < n; i += 1) scratch[i] = src[i * 3 + k];
+            scratch.sort();                                  // TypedArray.sort = 数值升序
+            var pos0 = 0.02 * (n - 1), l0 = Math.floor(pos0), h0 = Math.min(n - 1, l0 + 1);
+            var pos1 = 0.98 * (n - 1), l1 = Math.floor(pos1), h1 = Math.min(n - 1, l1 + 1);
+            lo[k] = scratch[l0] + (scratch[h0] - scratch[l0]) * (pos0 - l0);
+            hi[k] = scratch[l1] + (scratch[h1] - scratch[l1]) * (pos1 - l1);
+        }
+        var c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+        var rmax = 0, inside = 0;
+        for (i = 0; i < n; i += 1) {
+            var x = src[i * 3], y = src[i * 3 + 1], z = src[i * 3 + 2];
+            if (x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) continue;
+            inside += 1;
+            var ddx = x - c[0], ddy = y - c[1], ddz = z - c[2];
+            var d = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+            if (d > rmax) rmax = d;
+        }
+        if (inside < 2 || !(rmax > 0.001)) return null;
+        return { lo: lo, hi: hi, center: c, radius: rmax, inside: inside };
+    }
+
     function captureOctreeBounds(inst) {
         try {
             var octree = inst && inst.octree;
@@ -1610,15 +1660,32 @@
             //   修法：取节点中心到聚合中心距离的 **85 分位**作主场景半径 ×1.15——
             //   floater 节点（距离>P85）自然落 key≈1 区（最后显形），不污染主场景节奏。
             var _ds = [];
-            for (var _i2 = 0; _i2 * 6 + 5 < bf.length; _i2++) {
-                var _b2 = _i2 * 6;
+            var _nlN = 0;
+            for (var _i2 = 0; _i2 * 6 + 5 < bf.length; _i2++) _nlN++;
+            if (!_nodeLocal || _nodeLocal.length < _nlN * 3) _nodeLocal = new Float32Array(_nlN * 3);
+            for (var _i3 = 0; _i3 * 6 + 5 < bf.length; _i3++) {
+                var _b2 = _i3 * 6;
                 var _cx2 = (bf[_b2] + bf[_b2 + 3]) * 0.5, _cy2 = (bf[_b2 + 1] + bf[_b2 + 4]) * 0.5, _cz2 = (bf[_b2 + 2] + bf[_b2 + 5]) * 0.5;
+                _nodeLocal[_i3 * 3] = _cx2; _nodeLocal[_i3 * 3 + 1] = _cy2; _nodeLocal[_i3 * 3 + 2] = _cz2;
                 var _ddx = _cx2 - lcx, _ddy = _cy2 - lcy, _ddz = _cz2 - lcz;
                 _ds.push(Math.sqrt(_ddx * _ddx + _ddy * _ddy + _ddz * _ddz));
             }
             _ds.sort(function (a, b) { return a - b; });
             var _p85 = _ds.length ? _ds[Math.min(_ds.length - 1, Math.floor(_ds.length * 0.85))] : 0;
             var localRadius = Math.max(_p85 * 1.15, 0.001);
+            // ★ 归一化域：默认走与 m23 同规则的密集盒（中心+盒+半径一起换，不留"半径鲁棒、
+            //   中心不鲁棒"的半拉子）；节点太少 ⇒ denseNodeBox 返回 null ⇒ 原样沿用上面的
+            //   AABB 中心 + P85 半径（旧口径），不做第二次猜测。?wbdomain=0 可整块关掉做同构建 A/B。
+            var domMin = [minx, miny, minz], domMax = [maxx, maxy, maxz];
+            var _abCx = lcx, _abCy = lcy, _abCz = lcz, _abR = localRadius;
+            if (DOMAIN_DENSE) {
+                var _db = denseNodeBox(_nodeLocal, _nlN);
+                if (_db) {
+                    lcx = _db.center[0]; lcy = _db.center[1]; lcz = _db.center[2];
+                    localRadius = _db.radius;
+                    domMin = _db.lo; domMax = _db.hi;
+                }
+            }
 
             // ★ 坐标空间对齐：nodeBoundsMinMax 是八叉树**局部(模型)空间**，而 shader 里
             //   `wbInvVP * proj` 反投影出的是**世界坐标** ⇒ 必须变换到世界空间。
@@ -1643,12 +1710,15 @@
             STATE.center = wc;
             // ★ #42 栅格族（block/ring/disc/wedge）需要世界系包围盒：局部盒 8 角点过同一
             //   世界变换取 AABB。取不到变换 ⇒ 退回局部盒（与 center 同口径，不会更差）。
+            //   ★ 2026-11-02：盒源从"全量 AABB"换成 domMin/domMax（与 center/radius 同域）。
+            //     m23 的契约写得很死：center/radius/bbox 三件套必须**同源**，否则形状类 SDF
+            //     的归一化基准自相矛盾（bbox 全量而 center 密集 ⇒ 同一个点算出两个 r）。
             try {
                 STATE.boxMin = _boxMinArr; STATE.boxMax = _boxMaxArr;
                 if (ensureVec3()) {
                     var bmnx = Infinity, bmny = Infinity, bmnz = Infinity, bmxx = -Infinity, bmxy = -Infinity, bmxz = -Infinity;
                     for (var _ci = 0; _ci < 8; _ci++) {
-                        _localV3.set((_ci & 1) ? maxx : minx, (_ci & 2) ? maxy : miny, (_ci & 4) ? maxz : minz);
+                        _localV3.set((_ci & 1) ? domMax[0] : domMin[0], (_ci & 2) ? domMax[1] : domMin[1], (_ci & 4) ? domMax[2] : domMin[2]);
                         var _cp = _wt ? _wt.transformPoint(_localV3, _tmpV3) : _localV3;
                         if (_cp.x < bmnx) bmnx = _cp.x; if (_cp.y < bmny) bmny = _cp.y; if (_cp.z < bmnz) bmnz = _cp.z;
                         if (_cp.x > bmxx) bmxx = _cp.x; if (_cp.y > bmxy) bmxy = _cp.y; if (_cp.z > bmxz) bmxz = _cp.z;
@@ -1656,8 +1726,8 @@
                     _boxMinArr[0] = bmnx; _boxMinArr[1] = bmny; _boxMinArr[2] = bmnz;
                     _boxMaxArr[0] = bmxx; _boxMaxArr[1] = bmxy; _boxMaxArr[2] = bmxz;
                 } else {
-                    _boxMinArr[0] = minx; _boxMinArr[1] = miny; _boxMinArr[2] = minz;
-                    _boxMaxArr[0] = maxx; _boxMaxArr[1] = maxy; _boxMaxArr[2] = maxz;
+                    _boxMinArr[0] = domMin[0]; _boxMinArr[1] = domMin[1]; _boxMinArr[2] = domMin[2];
+                    _boxMaxArr[0] = domMax[0]; _boxMaxArr[1] = domMax[1]; _boxMaxArr[2] = domMax[2];
                 }
             } catch (eBox) { /* 包围盒失败 ⇒ 栅格族在 shader 内落 hash 早退分支，不致命 */ }
             // ★ #42 逐节点世界中心：无界键（radial 这类距离场）的稳健尺度要从真实分布取分位，
@@ -1686,9 +1756,16 @@
                     }
                 }
             } catch (eNode) { _nodeCount = 0; }
+            // ★ 归一化域定版日志：把"这次用的哪个域、和旧口径差多少"钉进全局 Debug 时间线。
+            //   中心偏移 (wc - AABB中心) 就是 ring/disc/wedge 的错位量——以前只能靠肉眼
+            //   比较两条路线的图案猜到这里，现在开机即见，且 ?wbdomain=0 可同构建 A/B。
+            STATE.domainDense = DOMAIN_DENSE && (lcx !== _abCx || lcy !== _abCy || lcz !== _abCz);
             console.log(TAG + ' ✅ octree 包围盒已捕获(世界空间) center=('
                 + wc[0].toFixed(2) + ',' + wc[1].toFixed(2) + ',' + wc[2].toFixed(2)
-                + ') radius=' + STATE.radius.toFixed(2));
+                + ') radius=' + STATE.radius.toFixed(2)
+                + ' 域=' + (STATE.domainDense ? '密集盒(与m23同契约,节点中心2%/98%)' : 'AABB(旧口径)')
+                + ' Δ中心=' + Math.hypot(lcx - _abCx, lcy - _abCy, lcz - _abCz).toFixed(2)
+                + ' Δ半径=' + (localRadius - _abR).toFixed(2) + '(均局部尺度)');
         } catch (e) { /* 包围盒失败只影响 radial/block 精度，不致命 */ }
     }
 

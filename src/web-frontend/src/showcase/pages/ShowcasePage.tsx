@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102bc';
+const VIEWER_VERSION = '20261102be';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1180,6 +1180,13 @@ function ModelPreviewModal({
     const _wbradp = new URLSearchParams(window.location.search).get('wbradp');
     if (_wbradp != null && _wbradp !== '') {
       params.set('wbradp', _wbradp);
+    }
+    // ★ 透传「归一化域」开关（#52 双真源的域侧收口）：父页 `?wbdomain=0` ⇒ 引擎内 m27 退回
+    //   全量 AABB 域（旧口径）。密集盒改的是**所有** LOD 图案的落位与尺度，必须留一个
+    //   同构建单变量闸门，达标与否对着曲线量，不靠肉眼点头。
+    const _wbdomain = new URLSearchParams(window.location.search).get('wbdomain');
+    if (_wbdomain != null && _wbdomain !== '') {
+      params.set('wbdomain', _wbdomain);
     }
     // ★ 海报：流式 / 静态都传，只要库里有缩略图就透传；
     //   viewer26 内部 #loadingWrap 背景图就是靠这个参数注入，避免用户看到 1.79GB 加载期的黑屏。
