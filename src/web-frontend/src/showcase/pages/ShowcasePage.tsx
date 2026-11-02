@@ -2104,7 +2104,7 @@ function ModelPreviewModal({
           if (cam) { dist = cam.d; camMode = cam.mode; }
         } catch { /* 引擎未就绪 ⇒ 该拍留 na，不影响其余字段 */ }
         const body = lod
-          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} mov=${bo(fx!.camMoving)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
+          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} rp=${num(fx!.radP)} mov=${bo(fx!.camMoving)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
           : (rq
             ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
             : `r=na fx=absent reveal=absent fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)}`);

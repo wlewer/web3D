@@ -514,6 +514,10 @@
         //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
         //   现按八叉树节点中心到焦点距离的 p95 实算 ⇒ 点亮比例重新≈水位。0 ⇒ 回落 wbFocusR。
         'uniform wbKeyScale: f32;',
+        // ★ radial 的幂指数（CPU 侧按节点距离分布实时反解，见 focusKeyScale）：
+        //   固定幂实测会让"放过比例"脱离水位（k=0.15→0.85 只涨 2pp），换成按点数分位后
+        //   键<k ≈ 放过 k 分位的点 ⇒ 揭幕才真的"随水位长密"。
+        'uniform wbRadP: f32;',
         // ★ 排障反相闸（?wbtint=1，默认关）：>0.5 时把「放过」与「挡下」两个集合互换
         //   ⇒ 同水位两张截图的覆盖率相加≈全量覆盖率，一次实验就分清是「闸门没放过」
         //   还是「放过了但画不出来（尘埃尺寸/亮度）」。#46 的判据分歧就靠它收口。
@@ -593,7 +597,8 @@
         //   实测：k=0.3 全框覆盖 5.57% → 10.11%（同机位同档）。
         //   终态红线不变：rr≤0.999 ⇒ reveal→1 时全量显示。
         '\t\t\tlet wbRadLin = min(length(wbQ) / max(wbRadScale, 0.0001), 0.999);',
-        '\t\t\twbKey = wbRadLin * wbRadLin;',
+        // 幂指数由 CPU 按实际点分布反解（wbRadP），使"键 < 水位"≈"放过同分位以内的点"。
+        '\t\t\twbKey = pow(wbRadLin, max(uniform.wbRadP, 0.5));',
         '\t\t} else if (uniform.wbFxMode < 3.5) {',
         // block（3）：世界包围盒切矩形块 + 栅格序整块推进 —— 与 m23 registerStrategy('block') 同式
         //   旋钮约定（全栅格族统一）：x=第一计数 y=第二计数 z=块内柔化 w=主序/起始角；0 ⇒ 出厂默认
@@ -1449,7 +1454,10 @@
                     var _ks = 0;
                     try { _ks = focusKeyScale(focusArr[0], focusArr[1], focusArr[2]); } catch (eKs) { _ks = 0; }
                     STATE.keyScale = _ks;
+                    STATE.radP = _radP;
                     m.setParameter('wbKeyScale', _ks);
+                    // radial 幂指数（focusKeyScale 内按节点距离分布实时算出）
+                    m.setParameter('wbRadP', _radP);
                     m.setParameter('wbTint', WB_TINT);
                     m.setParameter('wbFxSeed', STATE.seed);
                     // ── 尺寸 / 色调通道 ──
@@ -1659,7 +1667,13 @@
      *   radial「全黑只剩一撮」的病灶），平均值又会被主体质量拉偏。p95 既盖住几乎全部
      *   主体、又不被尾巴绑架 ⇒ 点亮比例重新≈水位。
      *   节点数量级 ~10²，每帧一次排序开销可忽略；焦点随相机变 ⇒ 尺度实时跟随。
+     *
+     * ★★ 2026-11-02 顺带算出**幂指数 p**（写进 _radP → uniform wbRadP），把 radial 的键从
+     *   固定幂换成"按点数分位"：实测固定 p=1 与 p=2 的揭幕曲线都只涨 ~2pp（k=0.15→0.85
+     *   分别 8.89→10.81、21.85→24.09）⇒ 键在低水位就饱和，"放过比例"根本不跟水位走。
+     *   解法：让曲线穿过实测中位数 ⇒ p = ln(0.5)/ln(d50/d95)，于是"键<k"≈"放过 k 分位的点"。
      */
+    var _radP = 1;
     function focusKeyScale(fx, fy, fz) {
         if (!_nodeC || !_nodeCount || !_nodeD) return 0;
         var m = 0;
@@ -1671,6 +1685,10 @@
         var view = _nodeD.subarray(0, m);
         view.sort();                       // TypedArray.sort 默认数值序（Array.sort 不是！）
         var p95 = view[Math.min(m - 1, Math.floor(m * 0.95))];
+        // 幂指数：让 (d/d95)^p 在 d=d50 处正好等于 0.5 ⇒ 键≈"点到 d95 内的分位排名"
+        var d50 = view[Math.min(m - 1, Math.floor(m * 0.50))];
+        var ratio = (p95 > 0.001 && d50 > 0.001 && d50 < p95) ? (d50 / p95) : 0;
+        _radP = ratio > 0 ? Math.min(6, Math.max(0.6, Math.log(0.5) / Math.log(ratio))) : 1;
         return (p95 > 0.001) ? p95 : 0;
     }
 
