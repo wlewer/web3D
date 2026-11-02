@@ -432,6 +432,17 @@
             //   此处显式清 _patternComplete 干净接管，避免残留标志干扰。
             _patternComplete = false;
             API.setProgress(PATTERN_PREVIEW_K);
+            // ★★ 2026-11-02 修「点了图案画面不动」（#55/#28 的真实机制，与水位无关）：
+            //   按需渲染下 setProgress 只自带 ~4000ms 出帧窗口（见 completePatternPreview
+            //   注释③），而观察窗是 PATTERN_HOLD_MS=8000ms ⇒ **相机静止时后半段不再出帧**，
+            //   材质上的 wbFxMode 已经是被点的图案（_probe_modeparity58 实测 modeKey=ring /
+            //   wbFxMode=4 / progress 钉 0.55），画面上却还是切换前那一帧。
+            //   实测口径：同构建 A/B 在"点击后 5.5s 截图"拿到 **md5 完全相同**的两张图
+            //   （radius 49.91 vs 69.57 都没能区分它们）；补一次轻微轨道位移后立刻变成
+            //   可测差异（Δ质心 0.0043 / Δ覆盖 0.66pp）⇒ 不是"改了没效果"，是"没重绘"。
+            //   这里复用 replay() 同一件机器（wakeTick），把出帧窗口覆盖到整个观察窗，
+            //   用户不必为了"看见图案"而先动一下鼠标。
+            wakeTick(PATTERN_HOLD_MS + 1200);
             _inPatternHold = true;
             setPatternBg((1 - PATTERN_PREVIEW_K) >= PATTERN_BG_MIN_HIDE);
             _patternHoldTimer = setTimeout(function () {
@@ -1602,14 +1613,26 @@
      *
      *   ⚠ 已知口径差（别把这条当"已完全等价 m23"）：m23 的分位样本是**逐 splat 坐标**，
      *     这里只能是**节点中心**，且未按各节点承载的点数加权 —— 稀疏区若被切成很多小节点，
-     *     它在分位里的话语权会被放大。丽水实测域修正量 Δ中心=33.89 / Δ半径=-19.67（局部尺度），
-     *     方向正确（AABB 中心确实被离群点拖走），真实前端已复现：?wbdomain=0 对照下
-     *     radius 69.57 vs 默认 49.91、domain true/false 成对出现在同一份 state() 里。
-     *     ⚠ **画面收益未量**（两次同构建 A/B 自判 INVALID —— 不是"量出没差别"）：截图时刻
-     *     __wbPhase.revealK 已经 =1.0，即揭幕在图案 hold 可被观察之前就跑到终态，测的是满画面。
-     *     这同时是观感侧的独立发现：图案只在揭幕前段可见，水位到 1 后点图案看不见形状。
-     *     下一步（按优先级）：① A/B 点击时刻压进揭幕早段，或让 hold 在 k=1 时重新起播；
-     *     ② 分位改按节点承载点数加权；③ 判据用亮像素质心偏移（logs/_probe_imgstat56.mjs 已能算）。
+     *     它在分位里的话语权会被放大。丽水实测域修正量 Δ中心=33.89 / Δ半径=-19.67（局部尺度）。
+     *     ★★ 但 **Δ中心对 shader 无效**（2026-11-02 材质 uniform 实值实测，_probe_domainuniform57）：
+     *     pushUniforms 里 `wbCenter` 推的是**相机焦点 focusArr**（m27:1491），不是 STATE.center
+     *     ⇒ 密集域真正进画面的只有 `wbRadius`（49.91 vs 69.57）与 `wbBoxMin/Max`
+     *     （boxMin.x −27.92 vs −98.53，离群节点确被拒掉）。也就是说"中心错位"这一半其实
+     *     从来没有以 STATE.center 的形式参与渲染，改它只统一了 CPU 侧口径，没改 GPU 侧中心。
+     *     这条是本轮自己推翻自己 commit 结论的部分，写在这里防止下一次再拿 Δ中心当观感收益。
+     *     ⚠ **画面收益仍未量**（两条仪器教训，都比结论重要）：
+     *       ① 水位必须读 __wbOctreeFx.state().progress（LOD 权威、与父页遥测 k= 同源）。
+     *          读 m15 的 __wbPhase.revealK 会拿到 quad 字段初值 1，把有效的 hold 误判成
+     *          "画面已满无从测量"——假阴性差点立成产品缺陷（#55 已据此作废）。
+     *       ② ring 的同构建 A/B 一度给出 **md5 完全相同**的两张截图（radius 49.91 vs 69.57
+     *          都区分不出来）⇒ 那不是"无影响"，是**没重绘**：setProgress 的强制出帧窗口
+     *          ~4000ms < 观察窗 8000ms，相机静止时后半段不出帧（已由 seamlessSwitch 里
+     *          补 wakeTick 修掉，修后同条件两张图 md5 不同）。
+     *       修后重测：亮区 meanLuma / litFrac / 质心仍相同到小数 4 位，而 md5 不同
+     *       ⇒ 残余像素差可由两次运行的 LOD 档位/尘埃抖动解释。**要判"域修正对 ring 有无
+     *       可见收益，必须先量同域重复运行的噪声底"**，否则 0.0043 这种数既不能说有效也不能说没有。
+     *     下一步：① 噪声底（同 domain 连跑两次取 Δ 分布）；② 分位改按节点承载点数加权；
+     *     ③ 判据用亮像素质心偏移（logs/_probe_imgstat56.mjs 已能算，ORBIT=0 即静态条件）。
      */
     var DOMAIN_DENSE = !/[?&]wbdomain=0\b/.test(location.search);   // ?wbdomain=0 ⇒ 同构建 A/B 回旧 AABB 域
     var _nodeLocal = null;    // 八叉树**局部空间**节点中心（密集盒的样本）
