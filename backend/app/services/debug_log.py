@@ -140,6 +140,10 @@ def flags() -> dict:
     return {
         "global": bool(_FLAGS.get("global", True)),
         "scopes": {k: {"name": SCOPES.get(k, k), "enabled": bool(sc.get(k, False))} for k in SCOPES},
+        # 对外打点是免登录可达的，限流必须在页面上看得见 —— 否则"日志怎么变少了"永远只能猜。
+        "pushRate": {"windowSec": _PUSH_WINDOW_SEC, "limit": _PUSH_LIMIT,
+                     "inWindow": int(_PUSH_STATE.get("count", 0)),
+                     "dropped": int(_PUSH_STATE.get("dropped", 0))},
     }
 
 

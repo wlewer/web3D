@@ -38,7 +38,11 @@ export const ExecLogPage: React.FC = () => {
   // ==================== Debug 日志（全局统一入口，按功能域 scope 开关）====================
   // ★ 2026-10-30 设计：任何功能（如碰撞体生成）只调用后端 dbg('scope', ...)，
   //   日志统一在这里查看/开关，不在各自的界面里再做局部日志面板。
-  const [cfg, setCfg] = useState<{ global: boolean; scopes: Record<string, { name: string; enabled: boolean }> }>(
+  const [cfg, setCfg] = useState<{
+    global: boolean;
+    scopes: Record<string, { name: string; enabled: boolean }>;
+    pushRate?: { windowSec: number; limit: number; inWindow: number; dropped: number };
+  }>(
     { global: true, scopes: {} },
   );
   const [scope, setScope] = useState<string>('collision');
@@ -56,7 +60,7 @@ export const ExecLogPage: React.FC = () => {
   const loadFlags = useCallback(async () => {
     try {
       const { data } = await axiosInstance.get('/settings/debug/flags');
-      setCfg({ global: !!data?.global, scopes: data?.scopes || {} });
+      setCfg({ global: !!data?.global, scopes: data?.scopes || {}, pushRate: data?.pushRate });
     } catch { /* 拦截器已提示 */ }
   }, []);
 
@@ -69,7 +73,7 @@ export const ExecLogPage: React.FC = () => {
       setLogs(data?.lines || []);
       setCounts(data?.counts || {});
       if (data?.scopes) setScopeNames(data.scopes);
-      if (data?.flags) setCfg({ global: !!data.flags.global, scopes: data.flags.scopes || {} });
+      if (data?.flags) setCfg({ global: !!data.flags.global, scopes: data.flags.scopes || {}, pushRate: data.flags.pushRate });
     } catch { /* 拦截器已提示 */ } finally {
       setLogLoading(false);
     }
@@ -263,6 +267,16 @@ export const ExecLogPage: React.FC = () => {
                       <span style={{ fontSize: 12 }}>
                         <Tag color="orange" style={{ marginRight: 4 }}>告警 {counts.warn || 0}</Tag>
                         <Tag color="red">错误 {counts.error || 0}</Tag>
+                      </span>
+                    ) : null}
+                    {cfg.pushRate ? (
+                      // 对外打点（/debug/push）免登录可达 ⇒ 有 60s 限流。窗口内的条数与被丢弃的
+                      // 条数必须显示出来，否则"日志变少"永远只能猜是客户端没发还是服务端在丢。
+                      <span style={{ fontSize: 12 }}>
+                        <Tag color={cfg.pushRate.dropped ? 'volcano' : 'default'}>
+                          打点 {cfg.pushRate.inWindow}/{cfg.pushRate.limit}·{Math.round(cfg.pushRate.windowSec)}s
+                          {cfg.pushRate.dropped ? `·丢弃 ${cfg.pushRate.dropped}` : ''}
+                        </Tag>
                       </span>
                     ) : null}
                     <Button

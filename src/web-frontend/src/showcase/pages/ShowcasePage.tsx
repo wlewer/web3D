@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102n';
+const VIEWER_VERSION = '20261102q';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -2082,7 +2082,7 @@ function ModelPreviewModal({
         // LOD 路线以 octree 计数为准；quad 路线看 m14（revealK/总数）
         const lod = !!fx && typeof fx.count === 'number' && fx.count > 0;
         const body = lod
-          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} bud=${num(fx!.l4Budget)}`
+          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)}`
           : (rq
             ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)}`
             : 'r=na fx=absent reveal=absent');

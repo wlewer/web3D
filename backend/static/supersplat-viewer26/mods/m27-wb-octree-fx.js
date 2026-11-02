@@ -1746,34 +1746,54 @@
      *     预算驱动的 balancer 在超预算时强制节点退回粗层（vendor-engine.js evaluateOptimalLods
      *     的 budgetScale / _budgetBalancer.balance）。所以「L4＝满量原色原尺寸」在 LOD 路线上
      *     只是**系数**到位，几何细节从来没到位。
-     *   代价（同一轮实测，headless 通道，绝对值不外推）：三档的 rAF 帧间隔中位数都是
-     *     16.5~16.8ms（=60fps 封顶，本机不吃紧）；但抬预算会让最细层瓦片**现场流式到位**，
-     *     实测出现单次 0.8s(4M)/1.7s(8M)/2.6s(15M) 的主线程尖刺 ⇒ 只在真正进 L4 时抬一次，
-     *     不在揭幕前抬（否则把流式压力压进动画期间）。
-     *   规则：桌面端进 L4 ⇒ 预算抬到本模型源点数（封顶 L4_BUDGET_CAP）；移动端不动
-     *     （那是 m10/m26 自己的分级预算，不在此项范围）。幂等：只动一次，且引擎已给的更宽就不动。
+     *   帧率代价（headless 同机位相对 A/B，绝对值不外推）：4M/8M/15M 三档 rAF 间隔中位数都
+     *     16.5~16.8ms（60fps 封顶，本机不吃紧）；真实成本是细层现场流式到位的一次性主线程尖刺
+     *     0.76s / 1.66s / 2.59s。
+     *   修复规则：**预算跟着显形水位走**（点亮多少就驻留多少），而不是一次拉满，也不只在 L4 抬：
+     *     只抬 L4 等于让 L1–L3 整个前段继续在 27% 细节上表演（就是"中段偏黑"的另一半成因）；
+     *     而一次拉满会把 2.6s 尖刺堆在终态那一刻 ⇒ 按水位上台阶、带 20% 迟滞，一次揭幕只迈 3~4 步。
+     *     终态（p≥1）不受迟滞限制，必须迈最后一级 —— 否则 0.88→1.00 只差 13% 会被迟滞吃掉，
+     *     L4 停在 88% 细节（上一轮实测正是 bud=12,776,730 ≠ n=14,490,378，自查发现后修）。
+     *   边界：出厂值只当**下限**（永不压到引擎给的值以下）；封顶 L4_BUDGET_CAP；
+     *     移动端与非桌面 shell 一律让位（m10/m26 自己的分级预算不在本项范围）。
      */
     var L4_BUDGET_CAP = 16000000;
-    var _l4DetailArmed = false;
-    function armL4Detail() {
-        if (_l4DetailArmed) return;
-        _l4DetailArmed = true;
+    var BUDGET_HYSTERESIS = 0.2;   // 需求比现值高出 20% 才动 ⇒ 整个揭幕只迈几步，避免每帧抖动
+    var _budgetYielded = false;    // 移动端/引擎自管 ⇒ 彻底不再插手
+    var _budgetLog = false;
+    function armRevealBudget() {
+        if (_budgetYielded) return;
         try {
             var mg = window.__wbMobileGuard;
-            if (mg && mg.reason && mg.reason !== 'desktop') return;   // 移动端保持其既有预算
+            if (mg && mg.reason && mg.reason !== 'desktop') { _budgetYielded = true; return; }
             var gaf = (typeof window.getApplication === 'function') ? window.getApplication : null;
             var app = gaf ? gaf() : null;
             var g = app && app.scene && app.scene.gsplat;
-            if (!g || typeof g.splatBudget !== 'number') return;
+            if (!g || typeof g.splatBudget !== 'number') { _budgetYielded = true; return; }
             var src = STATE.count | 0;
-            if (src <= 0) { _l4DetailArmed = false; return; }   // 点数还没拿到 ⇒ 下帧再试，别把闸门误关掉
-            var want = Math.min(src, L4_BUDGET_CAP);
-            var before = g.splatBudget;
-            if (before >= want) { STATE.l4Budget = before; return; }
+            if (src <= 0) return;                       // 点数还没拿到 ⇒ 下帧再看（不算失败）
+            // 出厂值只认「**我们一次都没抬过**时读到的第一个非零值」：m10 的 applyPerfSettings
+            // 要到 ready 才写 4M，而本函数逐帧都在跑 ⇒ 抬过之后再读到的非零值是我们自己写的
+            // （上一轮 ebd 就误记成 5,071,632）。抬过之后读不到出厂值就如实留 0（未知），不猜。
+            var factory = STATE.engineBudget | 0;
+            if (!factory && !_budgetLog && g.splatBudget > 0) {
+                factory = g.splatBudget | 0;
+                STATE.engineBudget = factory;
+            }
+            var cur = g.splatBudget | 0;
+            var want = Math.min(Math.max(Math.round(clamp01(TL.p) * src), factory), L4_BUDGET_CAP);
+            // 终态必满量：迟滞只适用于途中。否则最后一级台阶（0.88→1.00 只差 13%）会被迟滞
+            // 吃掉，L4 就停在 88% 细节 —— 上一轮实测正是这样（bud=12,776,730 ≠ n=14,490,378）。
+            var needStep = (TL.p >= 1) ? (want > cur) : (want > cur * (1 + BUDGET_HYSTERESIS));
+            if (!needStep) return;
             g.splatBudget = want;
-            STATE.l4Budget = want;
-            console.log(TAG + ' ⇧ L4 细节预算 ' + before + ' → ' + want +
-                '（此前引擎把驻留钉在源点数的 ' + Math.round(before / src * 100) + '%，"写实接管"名不副实）');
+            STATE.revealBudget = want;
+            if (!_budgetLog) {
+                _budgetLog = true;
+                console.log(TAG + ' ⇧ 显形预算随水位上台阶 ' + cur + ' → ' + want +
+                    '（点亮多少就驻留多少' + (factory ? '；引擎出厂 ' + factory + '＝源点数 ' +
+                        Math.round(factory / src * 100) + '%' : '') + '）');
+            }
         } catch (e) { /* 预算闸门失败不拖累渲染 */ }
     }
 
@@ -1786,9 +1806,9 @@
     function setPhaseFromProgress(k) {
         var p = clamp01(k);
         TL.p = p;
+        armRevealBudget();
         if (p >= 1) {
             TL.phase = 'L4'; TL.toneP = 1; TL.tone = 1; TL.skelScale = 1; TL.colorMix = 1;
-            armL4Detail();
             return;
         }
         if (p <= SKEL_RATIO) {
@@ -2234,7 +2254,8 @@
                 radius: STATE.radius,
                 shapeGap: STATE.shapeGap || [],
                 liveSplats: STATE.liveSplats || 0,
-                l4Budget: STATE.l4Budget || 0
+                revealBudget: STATE.revealBudget || 0,
+                engineBudget: STATE.engineBudget || 0
             };
         }
     };
