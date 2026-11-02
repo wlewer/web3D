@@ -628,10 +628,15 @@
         //   ★★ 2026-11-02 修复：WGSL 的 let 是**不可变**绑定，上一版直接 `wbReveal = ...`
         //     触发 "cannot assign to 'let wbReveal'" 编译失败 → m27 回滚注入 → 已建材质成
         //     invalid pipeline → 整屏持续黑（海报撤后 0% 覆盖的真根因）。改用独立 var 承接。
-        '\t\tvar wbKeyEff = wbKey;',
-        '\t\tvar wbRevEff = wbReveal;',
-        '\t\tif (uniform.wbTint > 0.5) { wbKeyEff = 1.0 - wbKey; wbRevEff = 1.0 - wbReveal; }',
-        '\t\tif (wbKeyEff > wbRevEff) {',
+        // ★ 反相调试通道：**只在 ?wbtint=1 时才把这几行注入 shader**。
+        //   教训（cecfde3 之前的黑屏）：调试代码常驻生产着色器路径，一个 `let` 赋值
+        //   就足以让变体编译失败 → invalid pipeline → 整屏黑，并污染随后所有测量读数。
+        //   默认构建因此与"没有这个特性时"逐字节一致。
+        (WB_TINT ? [
+            '\t\tvar wbKeyEff = 1.0 - wbKey;',
+            '\t\tvar wbRevEff = 1.0 - wbReveal;',
+        ].join('\n') + '\n' : '') +
+        '\t\tif (' + (WB_TINT ? 'wbKeyEff' : 'wbKey') + ' > ' + (WB_TINT ? 'wbRevEff' : 'wbReveal') + ') {',
         '\t\t\toutput.position = discardVec;',
         '\t\t\treturn output;',
         '\t\t}'
