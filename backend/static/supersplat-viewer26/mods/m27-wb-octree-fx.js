@@ -1761,8 +1761,11 @@
     var BUDGET_HYSTERESIS = 0.2;   // 需求比现值高出 20% 才动 ⇒ 整个揭幕只迈几步，避免每帧抖动
     var _budgetYielded = false;    // 移动端/引擎自管 ⇒ 彻底不再插手
     var _budgetLog = false;
+    // 观感 A/B 用闸门：?wbladbud=0 ⇒ 完全按引擎出厂预算跑（修前语义）。同一构建内做双臂
+    // 对照，绝不拿"改前那一次"和"改后那一次"的绝对值比（跨小时漂移能把结论抹平）。
+    var BUDGET_LADDER_OFF = /[?&]wbladbud=0\b/.test((typeof location !== 'undefined' && location.search) || '');
     function armRevealBudget() {
-        if (_budgetYielded) return;
+        if (_budgetYielded || BUDGET_LADDER_OFF) return;
         try {
             var mg = window.__wbMobileGuard;
             if (mg && mg.reason && mg.reason !== 'desktop') { _budgetYielded = true; return; }
@@ -1772,15 +1775,15 @@
             if (!g || typeof g.splatBudget !== 'number') { _budgetYielded = true; return; }
             var src = STATE.count | 0;
             if (src <= 0) return;                       // 点数还没拿到 ⇒ 下帧再看（不算失败）
-            // 出厂值只认「**我们一次都没抬过**时读到的第一个非零值」：m10 的 applyPerfSettings
-            // 要到 ready 才写 4M，而本函数逐帧都在跑 ⇒ 抬过之后再读到的非零值是我们自己写的
-            // （上一轮 ebd 就误记成 5,071,632）。抬过之后读不到出厂值就如实留 0（未知），不猜。
-            var factory = STATE.engineBudget | 0;
-            if (!factory && !_budgetLog && g.splatBudget > 0) {
-                factory = g.splatBudget | 0;
-                STATE.engineBudget = factory;
-            }
+            // 等引擎先把它的出厂预算写上再动手：m10 的 applyPerfSettings 要到 ready 才写 4M，
+            // 而本函数逐帧都在跑。抢在它前面抬会有两个后果（A/B 实测抓到的）：
+            //   · 出厂值读成 0 ⇒ 下限失效，k 小的时候 want=k·n 反而**低于** 4M；
+            //   · 于是揭幕中段驻留比修前更稀（?wbladbud=0 对照臂：k=0.6 时 3,961,979 vs 台阶臂 2,113,189）
+            // ⇒ 这一步让台阶**只抬不降**：下限永远 ≥ 引擎自己的预算。
             var cur = g.splatBudget | 0;
+            if (cur <= 0) return;
+            var factory = STATE.engineBudget | 0;
+            if (!factory) { factory = cur; STATE.engineBudget = factory; }
             var want = Math.min(Math.max(Math.round(clamp01(TL.p) * src), factory), L4_BUDGET_CAP);
             // 终态必满量：迟滞只适用于途中。否则最后一级台阶（0.88→1.00 只差 13%）会被迟滞
             // 吃掉，L4 就停在 88% 细节 —— 上一轮实测正是这样（bud=12,776,730 ≠ n=14,490,378）。

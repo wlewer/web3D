@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102q';
+const VIEWER_VERSION = '20261102s';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -1167,6 +1167,13 @@ function ModelPreviewModal({
     const _wbpts = new URLSearchParams(window.location.search).get('wbpts');
     if (_wbpts != null && _wbpts !== '') {
       params.set('wbpts', _wbpts);
+    }
+    // ★ 透传「显形预算台阶」开关（#46 观感 A/B 用）：父页 `?wbladbud=0` ⇒ 引擎内 m27 完全按
+    //   出厂 splatBudget 跑（= 修前语义），与默认臂同一构建、同一机位、按进度对齐取样。
+    //   ⚠️ 仅供验证，默认不带 ⇒ 台阶生效。
+    const _wbladbud = new URLSearchParams(window.location.search).get('wbladbud');
+    if (_wbladbud != null && _wbladbud !== '') {
+      params.set('wbladbud', _wbladbud);
     }
     // ★ 海报：流式 / 静态都传，只要库里有缩略图就透传；
     //   viewer26 内部 #loadingWrap 背景图就是靠这个参数注入，避免用户看到 1.79GB 加载期的黑屏。
