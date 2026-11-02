@@ -113,7 +113,7 @@
      *  ★★ 2026-10-21 用户定稿：**0.85 → 0.60**（填充后段 40% 交接，凝结波 ≈5s，更有
      *  「逐渐凝结」的观赏余韵）。★ 本常量必须与 m15-wb-skeleton.js 的 SKEL_HANDOVER_P
      *  **同值同改**，否则 quad 与 LOD 两条路线观感分叉（详见规范 §6.5.6）。 */
-    var SKEL_HANDOVER_P = 0.60;
+    var SKEL_HANDOVER_P = 0.30;
     /** L2 填充期色调起点（m14 `uWbTone` ← 桌面 FILL_TONE_MIN） */
     var TONE_MIN = 0.4;
     /** 色调窗时长基数（桌面 FILL_TONE_MS） */
