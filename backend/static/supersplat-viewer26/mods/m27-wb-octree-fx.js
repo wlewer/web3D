@@ -1786,9 +1786,16 @@
      *     预算驱动的 balancer 在超预算时强制节点退回粗层（vendor-engine.js evaluateOptimalLods
      *     的 budgetScale / _budgetBalancer.balance）。所以「L4＝满量原色原尺寸」在 LOD 路线上
      *     只是**系数**到位，几何细节从来没到位。
-     *   帧率代价（headless 同机位相对 A/B，绝对值不外推）：4M/8M/15M 三档 rAF 间隔中位数都
-     *     16.5~16.8ms（60fps 封顶，本机不吃紧）；真实成本是细层现场流式到位的一次性主线程尖刺
-     *     0.76s / 1.66s / 2.59s。
+     *   帧率代价（★ 2026-11-02 真实操控复测**推翻**了本注释早先"三档都 60fps"的读数——那是
+     *   静置按需渲染下的 vsync 假象；45s 拖拽/滚轮/换图案期间引擎自报 fps 随驻留点数崩）：
+     *       drawn 724,519 → 60/52fps ｜ 3,808,661 → 29 ｜ 6,354,587 → 17
+     *       drawn 8,573,260 → 12 ｜ 14,376,899 → 9/8/10
+     *   ⇒ 规则补一条硬约束：**台阶只在相机停稳后抬**（IDLE_MS 内无位姿变化才动手）。
+     *     动起来时保持引擎出厂预算 = 用户操作手感（#19「移动掉帧根治」不回退），
+     *     停下来看时给满细节 = L4「写实接管」名副其实。这不是降级：终态画质只延后到
+     *     静止那一刻，而拖拽中的糊与掉帧都是看得见的损失。
+     *   另有一次性成本：细层现场流式到位会造成主线程尖刺（实测 0.76s/1.66s/2.59s 对应
+     *     4M/8M/15M 档），按水位上台阶把它摊开，且只在停稳时发生。
      *   修复规则：**预算跟着显形水位走**（点亮多少就驻留多少），而不是一次拉满，也不只在 L4 抬：
      *     只抬 L4 等于让 L1–L3 整个前段继续在 27% 细节上表演（就是"中段偏黑"的另一半成因）；
      *     而一次拉满会把 2.6s 尖刺堆在终态那一刻 ⇒ 按水位上台阶、带 20% 迟滞，一次揭幕只迈 3~4 步。
@@ -1799,6 +1806,9 @@
      */
     var L4_BUDGET_CAP = 16000000;
     var BUDGET_HYSTERESIS = 0.2;   // 需求比现值高出 20% 才动 ⇒ 整个揭幕只迈几步，避免每帧抖动
+    var CAM_IDLE_MS = 700;         // 相机连续 700ms 无位姿变化才算"停下来看"
+    var CAM_IDLE_EPS = 0.02;       // 世界系位移阈值（小于它视作没动）
+    var _camLast = null, _camIdleAt = 0;
     var _budgetYielded = false;    // 移动端/引擎自管 ⇒ 彻底不再插手
     var _budgetLog = false;
     // 观感 A/B 用闸门：?wbladbud=0 ⇒ 完全按引擎出厂预算跑（修前语义）。同一构建内做双臂
@@ -1824,6 +1834,26 @@
             if (cur <= 0) return;
             var factory = STATE.engineBudget | 0;
             if (!factory) { factory = cur; STATE.engineBudget = factory; }
+            // ★★ 只在**相机停稳**后抬台阶（45s 真实操控复测量出来的硬约束：拖拽期间
+            //   drawn 14.4M ⇒ 引擎自报 8~12fps，而 0.72M ⇒ 52~60fps）。
+            //   动起来保持引擎出厂预算 = 手感不糊不卡（#19「移动掉帧根治」不回退）；
+            //   停下来 700ms 再给满细节 = L4「写实接管」名副其实。
+            //   已抬上去的不回收（降回去会引发重新流式与二次尖刺，且拖拽中降档才是真降级）。
+            var cnCam = findCameraNode();
+            var pCam = (cnCam && typeof cnCam.getPosition === 'function') ? cnCam.getPosition() : null;
+            if (pCam) {
+                var moved = !_camLast
+                    || Math.abs(pCam.x - _camLast[0]) + Math.abs(pCam.y - _camLast[1]) + Math.abs(pCam.z - _camLast[2]) > CAM_IDLE_EPS;
+                if (moved) {
+                    _camLast = [pCam.x, pCam.y, pCam.z];
+                    _camIdleAt = 0;
+                    STATE.camMoving = 1;
+                    return;
+                }
+                if (!_camIdleAt) _camIdleAt = performance.now();
+                STATE.camMoving = 0;
+                if (performance.now() - _camIdleAt < CAM_IDLE_MS) return;
+            }
             var want = Math.min(Math.max(Math.round(clamp01(TL.p) * src), factory), L4_BUDGET_CAP);
             // 终态必满量：迟滞只适用于途中。否则最后一级台阶（0.88→1.00 只差 13%）会被迟滞
             // 吃掉，L4 就停在 88% 细节 —— 上一轮实测正是这样（bud=12,776,730 ≠ n=14,490,378）。

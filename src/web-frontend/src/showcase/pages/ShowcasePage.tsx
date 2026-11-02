@@ -118,7 +118,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261102w';
+const VIEWER_VERSION = '20261102z';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -2078,6 +2078,8 @@ function ModelPreviewModal({
             __wbOctreeFx?: { state: () => Record<string, unknown> };
             __wbReveal?: { state: () => Record<string, unknown> };
             __wbDiag?: { rendererMode?: number };
+            __wbCam?: () => { d?: number; mode?: string } | null;
+            getApplication?: () => { stats?: { frame?: Record<string, unknown> } } | null;
           }) | undefined;
         if (!wv) { debugPush('showcase', '[wb:telemetry] t=' + teleTicks + ' win=absent', { model: item?.name }); return; }
         const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 'na');
@@ -2088,11 +2090,24 @@ function ModelPreviewModal({
         try { rq = wv.__wbReveal ? wv.__wbReveal.state() : null; } catch { rq = { err: 1 }; }
         // LOD 路线以 octree 计数为准；quad 路线看 m14（revealK/总数）
         const lod = !!fx && typeof fx.count === 'number' && fx.count > 0;
+        // ★ 2026-11-02 日志提档：把「引擎自报帧率 / 这一帧真的提交了多少点 / 机位距离」并进来。
+        //   为什么必须一起看：#20 那条"中段偏黑"最早就是被单指标骗了两次——
+        //     · 只看 live 会以为"点都在"（实测 gsplats 恒 14,379,011，点确实全提交）；
+        //     · 只看像素覆盖率又会把"面板开着导致的亮底"当成画面内容（#51 前提就是这么作废的）。
+        //   fps/drawn/dist 与 k/live 同一条时间线之后，"掉帧"还是"没内容"还是"机位太远"一眼可分。
+        let fps: unknown = undefined, drawn: unknown = undefined, dist: unknown = undefined, camMode: unknown = undefined;
+        try {
+          const app = wv.getApplication ? wv.getApplication() : null;
+          const f = app && app.stats && app.stats.frame;
+          if (f) { fps = f.fps; drawn = f.gsplats; }
+          const cam = wv.__wbCam ? wv.__wbCam() : null;
+          if (cam) { dist = cam.d; camMode = cam.mode; }
+        } catch { /* 引擎未就绪 ⇒ 该拍留 na，不影响其余字段 */ }
         const body = lod
-          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)}`
+          ? `r=lod k=${num(fx!.progress)} ph=${fx!.phase ?? 'na'} live=${num(fx!.liveSplats)} n=${num(fx!.count)} coarse=${bo(fx!.coarseReady)} cwfx=${bo(fx!.compiledWithFx)} cerr=${num(fx!.compileErrors)} rev=${bo(fx!.reverted)} patch=${bo(fx!.patched)} mode=${fx!.modeKey ?? 'na'} dust=${num(fx!.dustCap)} ks=${num(fx!.keyScale)} mov=${bo(fx!.camMoving)} bud=${num(fx!.revealBudget)} ebd=${num(fx!.engineBudget)} stall=${num(fx!.stalls)}/${num(fx!.stalledMs)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
           : (rq
-            ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)}`
-            : 'r=na fx=absent reveal=absent');
+            ? `r=quad k=${num(typeof rq.count === 'number' && rq.count ? (rq.revealK as number) / (rq.count as number) : undefined)} n=${num(rq.count)} ready=${bo(rq.dataReady)} otex=${bo(rq.orderTexReady)} frames=${num(rq.frames)} done=${bo(rq.done)} fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)} cam=${camMode ?? 'na'}`
+            : `r=na fx=absent reveal=absent fps=${num(fps)} drawn=${num(drawn)} dist=${num(dist)}`);
         debugPush('showcase', `[wb:telemetry] t=${Math.round(teleTicks * TELEMETRY_EVERY_MS / 1000)}s ${body}`, { model: item?.name });
       } catch (e) {
         debugPush('showcase', '[wb:telemetry] 采样异常 ' + String((e as Error)?.message ?? e), { model: item?.name }, 'warn');
