@@ -185,9 +185,40 @@
         console.log(TAG + ' deviceType      = ' + d.deviceType + (d.isWebGPU ? ' (WebGPU)' : ' (WebGL2)'));
         console.log(TAG + ' renderer        = ' + d.rendererName);
         console.log(TAG + ' shader 语言     = ' + d.shaderLang);
+        // ★★ 2026-11-02 位置修正：octree 载体检查必须放在**降级分支之后**。
+        //   上一笔插在 describe() 之后，而 appReach='unreachable' 分支会用
+        //   `d.fourLayerCanRun = !!(installed && patched)` 重新赋值 ⇒ 把 WGSL 载体的
+        //   升级结果直接覆盖掉 ⇒ 明明四层在跑仍报「❌ 否」（90s 实测复现）。
+        //   未判定状态不该打印成"故障"，所以拿不到证据时也标注待复检时刻。
+        try {
+            if (!d.fourLayerCanRun) {
+                var _ox3 = (window.__wbOctreeFx && window.__wbOctreeFx.state) ? window.__wbOctreeFx.state() : null;
+                if (_ox3 && _ox3.count > 0 && _ox3.patched && !_ox3.reverted) {
+                    d.fourLayerCanRun = true;
+                    d.fourLayerCarrier = 'WGSL(m27 octree)';
+                }
+            }
+        } catch (eC3) { /* 读不到不猜 */ }
+
+        // ★ 三态而非二态：boot 期两条注入点都还没跑，此时报「❌ 否」是把"未知"说成"故障"
+        //   （本轮就被它误导过：LOD 的 m27 要到首帧 updateLod 才 patched）。
+        //   且必须**按当前渲染路线**问对模块：GPU-sort(hybrid) 上 m14 的 GLSL 永不注入是
+        //   正常事实，拿它判 ❌ 就是把正常说成故障；该路线要看 m27 的 WGSL 载体。
+        var _gpuSort = d.rendererMode === 2;
+        var _carrierReady = false;
+        try {
+            if (_gpuSort) {
+                var _o2 = window.__wbOctreeFx && window.__wbOctreeFx.state && window.__wbOctreeFx.state();
+                _carrierReady = !!(_o2 && _o2.installed);
+            } else {
+                _carrierReady = !!d.m14Installed;
+            }
+        } catch (eU) { _carrierReady = false; }
+        var _und = !_carrierReady;   // 该路线的载体模块还没起来 ⇒ 未知，不判故障
         console.log(TAG + ' 四层链路可生效  = ' + (d.fourLayerCanRun
             ? '✅ 是（载体=' + (d.fourLayerCarrier || '未判定') + '）'
-            : '❌ 否（quad 未注入且 octree 未 patched）'));
+            : (_und ? '⏳ 未判定（注入模块尚未就绪，boot 早期属正常，以复检/运行期读数为准）'
+                    : '❌ 否（quad 未注入且 octree 未 patched）')));
         console.log(TAG + ' wb 请求         = ' + (d.wbRequested ? '开' : '关') + ' / m14 installed = ' + d.m14Installed);
         if (d.inferred) {
             console.log(TAG + ' ⚠️ app 实例不可达（不在全局）⇒ deviceType/renderer 由「m14 注入实况」推断，');

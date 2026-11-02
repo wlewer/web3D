@@ -858,7 +858,7 @@
              与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
              跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。
              m19 只测量不修改：输出 window.__wbDiag / console 汇总，WebGPU+wb 时打醒目 ERROR。 -->
-        <script src="./mods/m19-wb-path.js?_cb=20261102b"></script>
+        <script src="./mods/m19-wb-path.js?_cb=20261102e"></script>
         <!-- ★ 自研：四层「真实环境自检器」（2026-10-01）。URL 带 &wbselftest=1 时运行：
              在 frameend（与渲染同任务，规避 preserveDrawingBuffer 读空）内自采样画布，
              量化 lum/grain/sat/innerCov，按 L1 plateau + L4 终态 + 失步哨兵三组判据出 PASS/FAIL。
