@@ -2782,6 +2782,7 @@ async def _run_cli_capture(
         )
         _last_act = {"t": _t0}
         _out: list = []
+        _last_log = {"t": 0.0}
 
         def _pump() -> None:
             try:
@@ -2789,6 +2790,18 @@ async def _run_cli_capture(
                     if _line:
                         _out.append(_line)
                         _last_act["t"] = time.time()
+                        # ★ 2026-11-03（#62「全程日志」）：把 CLI 的进度行**节流**落到 run.log。
+                        #   此前只在 CLI **结束**时记一次"输出尾"⇒ 组装/抽稀跑 20~60 分钟期间
+                        #   run.log 只有 60s 心跳，出了错看不出卡在哪一步。现在每 ≥15s 且行内
+                        #   含进度标记时记一条，既能定位阶段、又不会刷爆日志。
+                        if task_id and (time.time() - _last_log["t"]) >= 15.0:
+                            _s = _line.strip()
+                            if _s and ("▸" in _s or "%" in _s or "Writing" in _s or "Reading" in _s):
+                                _last_log["t"] = time.time()
+                                try:
+                                    _task_log(task_id, "[CLI] " + _s[:200])
+                                except Exception:
+                                    pass
             except Exception:
                 pass
 
