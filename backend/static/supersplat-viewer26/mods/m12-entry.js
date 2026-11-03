@@ -605,7 +605,28 @@ const main = async (canvas, settingsJson, config) => {
                 const ctx = cv.getContext('2d');
                 if (ctx) {
                     ctx.putImageData(new ImageData(rgba, cap.width, cap.height), 0, 0);
-                    dataUrl = cv.toDataURL('image/png');
+                    // ★ 2026-11-03（#66 页面体量）：这里产出的是**卡片海报**，不是用户看到的 3D 渲染。
+                    //   旧写法把 1536² 超采样帧原样编成 PNG（还带着全不透明的 alpha 通道），实测
+                    //   backend/static/covers 260 张里 234 张是「PNG 字节 + .jpg 扩展名」，
+                    //   中位 420KB、最大 2.08MB ⇒ 画廊一页 24 张卡 ≈ 10MB 图片。
+                    //   改为最长边 1024（卡片显示 ≤400px，仍有 2.5x 余量）+ JPEG 0.85；
+                    //   抽样 12 张 alpha 恒为 255（不透明），去掉 alpha 通道不影响画面。
+                    const THUMB_MAX_EDGE = 1024;
+                    const scale = Math.min(1, THUMB_MAX_EDGE / Math.max(cv.width, cv.height));
+                    let outCv = cv;
+                    if (scale < 1) {
+                        const dn = document.createElement('canvas');
+                        dn.width = Math.round(cv.width * scale);
+                        dn.height = Math.round(cv.height * scale);
+                        const dctx = dn.getContext('2d');
+                        if (dctx) {
+                            dctx.imageSmoothingEnabled = true;
+                            dctx.imageSmoothingQuality = 'high';
+                            dctx.drawImage(cv, 0, 0, dn.width, dn.height);
+                            outCv = dn;
+                        }
+                    }
+                    dataUrl = outCv.toDataURL('image/jpeg', 0.85);
                 }
             }
         }

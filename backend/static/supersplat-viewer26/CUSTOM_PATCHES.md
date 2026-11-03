@@ -424,6 +424,14 @@ window.addEventListener('message', (e) => {
 
 **注意**：此协议是**自研扩展**，官方升级后可能需要在新 bundle 中重新定位上报点（`app.on('start')` 附近）和 message handler 注册点。
 
+**海报编码（2026-11-03 · #66）**：`mods/m12-entry.js` 的截图上报原先是
+`cv.toDataURL('image/png')`，把 1536² 超采样帧（带全不透明 alpha）原样编码后 POST 给
+`/models/{id}/thumbnail`，后端按字节存成 `*_thumb.jpg` ⇒ 存量 260 张里 234 张是
+「PNG 流 + .jpg 扩展名」，中位 420KB、最大 2.08MB、合计 162.4MB（画廊一页 24 卡 ≈ 10MB）。
+现改为**最长边 1024 + JPEG 0.85**（卡片显示 ≤400px，仍有 2.5x 余量；抽样 alpha 恒 255，
+去 alpha 不影响画面）。历史存量用 `py backend/scripts/shrink_cover_thumbs.py --dry-run`
+评估、去掉 `--dry-run` 就地重编码（实测 162.4MB → 16.7MB，幂等、不碰模型源文件）。
+
 ---
 
 ## 本地二开即时生效流程（物理拆分后）
