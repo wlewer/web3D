@@ -59,8 +59,9 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
-    "chunk_count": 256,
-    "chunk_extent": 16,
+    # ★ 2026-11-03（#62）定版默认：512/8 + 保留中间 PLY（本机 GPU/TDR 实测稳定组合，画质不变）
+    "chunk_count": 512,
+    "chunk_extent": 8,
     "lod_ratios": [0.05, 0.25, 0.6, 1.0],
     "iterations": 1,
     "timeout_sec": 7200,
@@ -74,6 +75,13 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     # - webp_effort: 官方 --webp-effort <0-9>：无损 WebP 压缩强度（仅影响体积，不影响画质）。
     #                LOD 逐块 webp 栅格化为官方 GPU-only 特性；CPU/WARP 模式下调低可显著加速（代价略大体积）。
     "webp_effort": 4,
+    # - keep_intermediates: 成功后是否保留 _lod_tmp 里的中间 PLY（归一化 + Morton 预排序 + 各粗档）。
+    #                默认 False = 现状（成功即整目录删除）。True 时下次重建直接跳过「SOG→PLY→Morton→抽稀」
+    #                这些 CPU 慢步（1449 万点实测约 35 分钟），只需重跑 GPU 组装那一步；
+    #                代价是磁盘占用按模型规模增长（丽水世界摄影量级约 8GB，中间产物是源点数的 float32 PLY）。
+    #                复用判定本就是按「文件存在 + 头部点数相符」走的（失败路径已在用），本开关只是让
+    #                成功路径也享受同一份复用，不改变任何产物内容。
+    "keep_intermediates": True,
 }
 LOD_CONVERT_KEY = "lod_convert_defaults"
 
@@ -543,6 +551,7 @@ def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
     out.update(value or {})
 
     out["scale_split_enabled"] = bool(out.get("scale_split_enabled", False))
+    out["keep_intermediates"] = bool(out.get("keep_intermediates", False))
 
     for key, (lo, hi) in _LOD_INT_RANGES.items():
         try:
@@ -644,7 +653,8 @@ async def update_lod_convert_defaults(
     Body: {"value": {"scale_split_enabled": bool, "min_lod_splats": int,
                      "chunk_count": int, "chunk_extent": float,
                      "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int,
-                     "lod_chunk_min": int, "gpu_mode": "auto"|"cpu"|"<索引>"}}
+                     "lod_chunk_min": int, "webp_effort": int, "gpu_mode": "auto"|"cpu"|"<索引>",
+                     "keep_intermediates": bool}}
 
     非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
     gpu_mode 仅接受 auto/cpu/数字索引，非法值回退 auto（绝不把非法串传给官方 CLI）。

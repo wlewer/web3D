@@ -2537,12 +2537,17 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
-    "chunk_count": 256,
-    "chunk_extent": 16,
+    # ★ 2026-11-03（#62）默认值定版（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 同步）：
+    #   chunk 512/8 是**本机 Intel 核显 + TdrDelay=20s** 下的稳定组合（单块更小、低于 TDR 阈值）；
+    #   keep_intermediates=True 让"失败重试/重导"只重跑 GPU 组装（代价：每模型多占 ~13GB 磁盘）。
+    #   这些都只影响切片粒度与复用，不改变点集/纹理分辨率 ⇒ 画质不变。
+    "chunk_count": 512,
+    "chunk_extent": 8,
     "lod_ratios": [0.05, 0.25, 0.6, 1.0],
     "iterations": 1,
     "timeout_sec": 7200,
     "lod_chunk_min": 8,
+    "keep_intermediates": True,
     # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
     #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
     #   TdrDelay/TdrDdiDelay=20 + 重启整机（实录 GPU(auto) 组装 13m13s 一次通过，

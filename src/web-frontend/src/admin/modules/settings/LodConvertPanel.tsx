@@ -50,19 +50,26 @@ interface LodConvertDefaults {
    * 或数字适配器索引（如 '0'）。注意：'auto' 是配置语义，后端会翻译为自适应探测，绝不原样传给官方 CLI。
    */
   gpu_mode: 'auto' | 'cpu' | string;
+  /**
+   * 成功后是否保留服务端 _lod_tmp 里的中间 PLY（归一化 + Morton 预排序 + 各粗档）。
+   * 开启后下次重建跳过前三步 CPU 慢步、只重跑 GPU 组装；不影响任何产物画质，代价是磁盘占用。
+   * 模型列表的「重导 LOD」弹框可按单批次覆盖本默认值。
+   */
+  keep_intermediates: boolean;
 }
 
 /** 与后端 BUILTIN_LOD_CONVERT_DEFAULTS 保持一致的前端兜底（★ 2026-10-11 与 GPU 稳定实录对齐） */
 const DEFAULTS: LodConvertDefaults = {
   scale_split_enabled: false,
   min_lod_splats: 1_000_000,
-  chunk_count: 256,
-  chunk_extent: 16,
+  chunk_count: 512,
+  chunk_extent: 8,
   lod_ratios: [0.05, 0.25, 0.6, 1.0],
   iterations: 1,
   timeout_sec: 7200,
   lod_chunk_min: 8,
   gpu_mode: 'auto',
+  keep_intermediates: true,
 };
 
 /** 设备模式下拉选项（★ 2026-10-11 实录：本机 Iris Xe 核显 GPU(auto) 组装 13m13s 一次通过） */
@@ -99,6 +106,7 @@ const LodConvertPanel: React.FC = () => {
         gpu_mode: (typeof v.gpu_mode === 'string' && /^(auto|cpu|\d+)$/.test(v.gpu_mode))
           ? v.gpu_mode
           : DEFAULTS.gpu_mode,
+        keep_intermediates: v.keep_intermediates === true,
       };
       setValue(merged);
       setRatiosText(merged.lod_ratios.join(','));
@@ -368,6 +376,24 @@ const LodConvertPanel: React.FC = () => {
           组装 13m13s 一次通过（4 档 LOD / 10 分块 / 48.64MB）——GPU 通道已是本机稳定快车道，
           <b>保持「自动」即可，勿选「强制 CPU」</b>（WARP 软渲染大模型小时级，仅排障用）。
           GPU 稳定前提 = 注册表 TdrDelay/TdrDdiDelay=20 + 重启（已固化，详见闭环复盘文档第八章）。
+        </div>
+      </div>
+
+      {/* ★ 中间产物保留（全宽，建造策略）：只影响下次重建要重跑几步，不影响产物内容。 */}
+      <div style={{ marginTop: 14, padding: '12px 14px', background: '#fafafa', borderRadius: 8, border: '1px solid #f0f0f0' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <FieldLabel
+            title="保留中间 PLY keep_intermediates（下次重建只重跑组装）"
+            desc="建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → GPU 组装。前三步是 CPU 慢步（1449 万点实测约 35 分钟），只有第四步产出 lod-meta.json。开启后组装成功不再清 _lod_tmp，下次重导直接复用中间 PLY、只重组装；不改任何产物画质，代价是磁盘按源规模占用（1449 万点量级约 8GB：PLY 3.2GB + 三档粗 PLY）。"
+          />
+          <Switch
+            checked={value.keep_intermediates}
+            onChange={(c) => setValue((v) => ({ ...v, keep_intermediates: c }))}
+          />
+        </div>
+        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, lineHeight: 1.6 }}>
+          失败/被杀时中间 PLY <b>本来就保留</b>（供秒级复用），本开关只是把同一份复用带到成功路径。
+          模型列表「重导 LOD」弹框可按单批次临时覆盖此默认值。
         </div>
       </div>
 
