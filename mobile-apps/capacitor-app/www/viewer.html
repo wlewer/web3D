@@ -11,9 +11,60 @@
 
     <!-- 统一配置入口（模型 snapshot 在线同步需要 AppConfig.modelUrl/resolveUrl） -->
     <script src="./app-config.js"></script>
+    <style>
+      /* ★ 本页禁用首屏骨架（2026-10-22）：custom-patches 会注入 #skeleton（圆角卡片+双条占位），
+         它由「引擎 loading 层消失」驱动隐藏 —— 在"正在初始化渲染 99%"阶段模型未显形、
+         骨架卡片就会孤零零浮在加载海报上（用户截图红框）。本页的加载视觉统一由
+         #loadPoster（真封面/深色渐变 + 进度）负责并无缝淡出进模型，骨架纯多余。 */
+      #skeleton { display: none !important; }
+    </style>
     <script src="./db-sqlite.js?v=20260811e"></script>
+    <script src="./local-models.js"></script>
+    <!-- ★ 2026-10-25 fflate（纯 JS raw-deflate，UMD 挂 window.fflate）——custom-patches 的
+         __wbInflateRaw 旧内核回退依赖它。15:39 包曾漏引本文件 ⇒ 回退时 window.fflate 为
+         undefined ⇒ 兜底失效仍黑屏（18:19 真机实证）。必须在 defer 的 custom-patches 之前。 -->
+    <script src="./vendor/fflate.min.js"></script>
+    <!-- 确保本页（及引擎 Worker）的 fetch 受 Service Worker 管控：本地模型经 /__local__/<id>.<ext>
+         从 IndexedDB 读取，等价于「文件 URL 直载」的成功路径。已在 create.html 注册，这里兜底（深链直开）。 -->
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js?v=20261027b').catch(function () {});
+        // ★ 2026-10-25 LOD 离线包取数：/converted/{key}/... 由 sw.js 经 importScripts('./convert-sw.js')
+        //   接管（根 SW 才能拦根页面 fetch；子 scope SW 对根页面无效，2026-10-25 电脑端实证后回退）。
+        //   ⚠ 勿再注册独立 convert-sw SW——无效且误导。
+      }
+    </script>
+    <!-- ★ 2026-10-25 调试面板已插件化：debug-panel.js（全局错误收集 + 🐞 屏上面板 + 跨页面共享日志）。
+         启动方式：引入即生效；URL 加 ?debug=1 自动弹出；前端任意处 DebugPanel.show()；
+         原生端 evaluateJavascript("window.DebugPanel&&DebugPanel.show()") 可从后台随时拉起。 -->
+    <script src="./debug-panel.js"></script>
+    <script>
+    /* ★ WebGL 上下文补丁（2026-10-22 封面闭环的前置条件）
+       【为什么】引擎以默认属性创建 WebGL2 上下文（preserveDrawingBuffer=false）⇒
+       合成后 backbuffer 即被清空，canvas.toDataURL() 只能拿到黑图。
+       而引擎的截图管线（超采样离屏 target）只存在于**导出模板**的内嵌源码里，
+       运行时没有注册任何 'capture-thumbnail' 消息 handler —— viewer.html 原拍照按钮
+       postMessage 后 5s 必超时，是死代码（已实测取证：index.js 全文 0 处 capture-thumbnail）。
+       【修法】包一层 getContext，为 webgl/webgl2 补 preserveDrawingBuffer:true ——
+       toDataURL 随时可用，「首帧自动封面」与「拍照存海报」共用这一能力。
+       【代价】手机 GPU 每个 backbuffer 不再即弃，理论上有合成开销；viewer 本就半分辨率渲染，
+       实测可接受。逃生开关：?wbdbuf=0（对照取证用）。 */
+    (function () {
+      if (/[?&]wbdbuf=0\b/.test(location.search)) { console.log('[wb:buf] ⏸ ?wbdbuf=0 ⇒ 保持引擎默认'); return; }
+      var _orig = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type) {
+        var args = Array.prototype.slice.call(arguments);
+        if (/^webgl2?$/i.test(String(type || ''))) {
+          args[1] = Object.assign({}, args[1] || {}, { preserveDrawingBuffer: true });
+        }
+        return _orig.apply(this, args);
+      };
+    })();
+    </script>
     <!-- 首屏骨架 / 移动端体验补丁：defer 保证 DOM 解析后、模块执行前插入占位，避免白屏 -->
     <script defer src="./custom-patches.js?v=20261003b"></script>
+    <!-- ★ 2026-10-26：SOG meta 自适应规范化（第三方转码 .sog 键名差异 ⇒ 静默 0 点黑屏的通用解） -->
+    <script defer src="./sog-meta-fix.js"></script>
         <script type="module">
             const createImage = (url) => {
                 const img = new Image();
@@ -27,7 +78,38 @@
             const skyboxUrl = url.searchParams.get('skybox');
             const collisionUrl = url.searchParams.get('collision') ?? url.searchParams.get('voxel');
             const settingsUrl = url.searchParams.has('settings') ? url.searchParams.get('settings') : './settings.json';
-            const contentUrl = url.searchParams.has('content') ? url.searchParams.get('content') : './models/burger.ply';
+            const RAW_CONTENT_URL = url.searchParams.has('content') ? url.searchParams.get('content') : './models/burger.ply';
+            // ★ 本地模型（IndexedDB → blob URL）格式判定修复（2026-10-22）：
+            //   引擎按 contentUrl 的 basename 推格式（getExtension: split('.').pop()），
+            //   blob: URL 只有 uuid、无扩展名 ⇒ .sog 的 ZIP 字节被误喂给 ply 解析器
+            //   （报 "Invalid ply header"，模型永远打不开）。
+            //   修法：content 为 blob 且显式带 ?fmt= 时，contentUrl 改用「带扩展名的假名」
+            //   仅供引擎判定格式与命名；字节仍从真实 blob fetch（引擎 memFs 按
+            //   filename+contents 成对建立，假名不参与任何网络请求）。
+            const FMT_PARAM = (url.searchParams.get('fmt') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const IS_BLOB_CONTENT = /^blob:/i.test(RAW_CONTENT_URL);
+            // ★ 本地模型通道（2026-10-23）：转换产物存 IndexedDB，openLocalModelById 把 content 设为
+            //   「/__local__/<id>.<ext>」，由 sw.js（Service Worker）从 IndexedDB 读 blob 返回。
+            //   引擎按 URL basename 判定格式，并在 Worker 内 fetch —— blob: URL 既无扩展名又绕不过
+            //   Worker fetch，统一走 SW 真实路径即等价于「文件 URL 直载」的成功路径。
+            const IS_LOCAL_SW = /^\/__local__\//.test(RAW_CONTENT_URL);
+            const contentUrl = RAW_CONTENT_URL;
+            const FETCH_CONTENT_URL = RAW_CONTENT_URL;
+
+            // ★ 等 Service Worker 接管本页再发起 fetch（2026-10-23 关键）：
+            //   本地模型字节全靠 SW 从 IndexedDB 取；若 SW 尚未控制本页，引擎的 fetch
+            //   会落到普通网络（404）⇒ dataReady 永远 false ⇒ 黑屏。SW 必由 create.html
+            //   （parent）或本页注册并激活（sw.js 含 skipWaiting + clients.claim）。
+            if (IS_LOCAL_SW && 'serviceWorker' in navigator) {
+              try {
+                await navigator.serviceWorker.ready;
+                if (!navigator.serviceWorker.controller) {
+                  await new Promise(function (res) {
+                    navigator.serviceWorker.addEventListener('controllerchange', res, { once: true });
+                  });
+                }
+              } catch (e) { /* 无 SW 则按普通网络走，失败由引擎报错 */ }
+            }
 
             // ★★ 默认值必须是 webgl（2026-10-02 对齐源端 backend/static/supersplat-viewer26/index.html:58）
             //   本引擎有两条互不相通的 gsplat 渲染路径：
@@ -64,6 +146,11 @@
                 var shown = false;
                 function show(html, kind) {
                     if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
+                    // ★ 用户定稿（2026-10-26）：同种提示每台设备只弹一次——用户已知晓
+                    //   WebGL2 局限，每次打开 LOD 都弹很扰人；点「我知道了」后 localStorage
+                    //   记忆（key 含 kind：no-webgpu / fallback 分别记忆）。重新导入不会
+                    //   也不再触发——它检测的是设备能力，与导入次数无关。
+                    try { if (localStorage.getItem('wb:lodwarn:' + kind)) return; } catch (_) {}
                     shown = true;
                     var d = document.createElement('div');
                     d.id = 'wbLodNotice';
@@ -72,8 +159,17 @@
                         'padding:12px 14px;border-radius:12px;pointer-events:none;' +
                         'background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);' +
                         'color:#fde68a;font-size:12px;line-height:1.6;backdrop-filter:blur(6px)';
-                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html;
+                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html +
+                        '<div style="text-align:right;margin-top:8px">' +
+                        '<button id="wbLodNoticeOk" style="pointer-events:auto;background:rgba(245,158,11,.22);' +
+                        'border:1px solid rgba(245,158,11,.6);color:#fde68a;border-radius:8px;' +
+                        'padding:6px 16px;font-size:12px;font-family:inherit">我知道了</button></div>';
                     (document.body || document.documentElement).appendChild(d);
+                    var okBtn = document.getElementById('wbLodNoticeOk');
+                    if (okBtn) okBtn.addEventListener('click', function () {
+                        try { localStorage.setItem('wb:lodwarn:' + kind, '1'); } catch (_) {}
+                        if (d.parentNode) d.parentNode.removeChild(d);
+                    });
                 }
                 window.addEventListener('DOMContentLoaded', function () {
                     setTimeout(function () {
@@ -95,15 +191,77 @@
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
 
+            // ════════════════════════════════════════════════════════════════════════════════
+            // ★★★ 本地/抓取模型加载「铁律」(2026-10-25，读引擎源码 SogBundleParser/downloadArrayBuffer 后确立) ★★★
+            // 改下方 sseConfig 的 contents / filename / contentUrl 接线前，务必重测渲染，否则极易回到 count=0 黑屏。
+            // 1. 知天下/本地 .sog 必须是「含【根】meta.json 的 zip」（后端 supersplat_service 已证实；
+            //    本引擎 SogBundleParser.load 强制 files.find(f=>f.filename==='meta.json')，否则回调
+            //    "Error: meta.json not found"——是【字符串回调而非 throw】，console.error 收不到 ⇒ 黑屏零报错）。
+            // 2. 取数通道：SogBundleParser.load → downloadArrayBuffer(url,asset) =
+            //       asset.file?.contents ?? fetch(url.load)
+            //    ⇒ 优先用 contents。本段对 .sog 恒传 contents = fetch(FETCH_CONTENT_URL)（经 SW/IndexedDB
+            //    返回的完整 zip 字节）。🐞「取数探测」会报 HTTP=200 + 头=PK + zip含meta.json，改动后必看。
+            // 3. ⚠ 不要把 contents 改成 undefined 去逼引擎走 fetch(url.load)：iframe+SW 下该 fetch 不受 SW
+            //    控制 → 404 → 解析失败（已踩坑，见下方 line 189 段注释）。contents 才是唯一可靠通道。
+            // 4. 诊断三件套（统一入口，勿重复造）：
+            //    · viewer.html installDiagProbe「取数探测」：fetch 模型 URL，报格式/是否含 meta.json（唯一 fetch 入口）
+            //    · custom-patches installAssetErrorProbe「模型加载错误」：暴露引擎隐藏的解析失败（含 meta.json not found）
+            //    · debug-panel：收集 console.error / console.warn / [wb 前缀日志
+            // ════════════════════════════════════════════════════════════════════════════════
             const sseConfig = {
                 poster: posterUrl && createImage(posterUrl),
                 skyboxUrl,
                 collisionUrl,
                 contentUrl,
+                // ★ filename 携带正确扩展名供引擎判定格式（2026-10-23）：contentUrl 已是 blob: 真实
+                //   可 fetch 地址（主文件 fetch 成功、派生 -gsplat 非法 URL 自然回退），但 blob URL
+                //   无 basename 扩展名 ⇒ 引擎会误判成 ply（报 "Invalid ply header"）。用假名
+                //   'local-model.<ext>' 仅作格式判定，不参与任何网络请求（字节仍来自 contentUrl）。
+                filename: (IS_BLOB_CONTENT && FMT_PARAM) ? ('local-model.' + FMT_PARAM) : contentUrl,
                 // 2026-10-03：曾改为复用 __wbModelPrefetch 预取 Promise；实测证伪（模型本就与 JS
                 //   并行并行，预取零收益反增复杂度）已回退原样。主体下载无论何时发起，都会经过
                 //   custom-patches.js 的 fetch 覆写写 IndexedDB ⇒ 全程仅 1 次网络请求。
-                contents: fetch(contentUrl),
+                // ★ 本地内容通道按格式分流（2026-10-23，实测结论）：
+                //   · sog：引擎走 createSource(contents) —— 给 Response 就能解析（1.9M 点验证）
+                //   · ply/spz：引擎的读取器**不接受** contents（给 Response/ArrayBuffer 都解析出
+                //     0 个高斯），它按 filename 自己去 fetch ⇒ 这里不传 contents，
+                //     由上方「假名 → 真 blob」fetch 门面提供字节（文件名仍带正确扩展名）。
+                // ★ 2026-10-25（代码逻辑分析后修正）：.sog 实际由 SogBundleParser 加载，它优先取
+                //   asset.file.contents（完整 zip blob/Response）走 parseZipArchive 解开 meta.json + 各 webp，
+                //   完全在本地完成、不依赖任何「.sog/子文件」子路径请求（已读 SogBundleParser.load 源码确认）。
+                //   此前误改成 undefined，逼引擎改走 fetch(url.load) 取 zip，在 iframe+SW 下该 fetch 常未受
+                //   SW 控制（返回 404）→ parseZipArchive 抛错 → 黑屏 99%。故还原为：把完整 zip 作为
+                //   contents 传给引擎（与上方 line 216 注释「sog：给 Response 就能解析」一致，1.9M 点已验证）。
+                // ★★ 2026-10-25 真机取数健壮化（黑屏收口修复 A，配套 custom-patches.js 的 fetch 取证探针）：
+                //   页面求值时此 fetch 立即发出；真机 SW/IndexedDB 就绪慢于它 → 首取 404/失败 →
+                //   引擎 downloadArrayBuffer await(asset.file.contents) 抛错 → 资产静默死亡 →
+                //   renderers=0 / count=0 黑屏（真机 app 不可达 ⇒ 所有依赖 app.assets 的错误探针挂不上）。
+                //   故包一层退避重试（共 6 次尝试），全部失败才拒绝——与原行为一致但多 5 次机会。
+                //   ⚠ 改回「直接 fetch(FETCH_CONTENT_URL)」会重新引入真机时序黑屏，删前必读上方历史。
+                contents: (IS_BLOB_CONTENT && FMT_PARAM && FMT_PARAM !== 'sog')
+                    ? undefined
+                    : (function __wbRetryContents(u, n) {
+                        return fetch(u).then(function (r) {
+                            if (!r.ok) throw new Error('HTTP ' + r.status);
+                            // ★ 2026-10-26 SOG meta 自适应规范化：仅 .sog 介入；合规 SOG 直接透传（零开销）。
+                            //   Response body 只能读一次 ⇒ 先 clone 一份作失败回退。
+                            var isSog = (FMT_PARAM === 'sog') || /\.sog($|[?#])/i.test(String(FETCH_CONTENT_URL));
+                            if (!isSog || !window.__wbSogFix) return r;
+                            var backup = null;
+                            try { backup = r.clone(); } catch (e) {}
+                            return r.arrayBuffer().then(function (ab) {
+                              return window.__wbSogFix.normalize(new Uint8Array(ab)).then(function (fixed) {
+                                return fixed ? new Response(fixed, { status: 200 }) : new Response(ab, { status: 200 });
+                              });
+                            }).catch(function () { return backup || r; });
+                        }).catch(function (e) {
+                            if (n > 0) {
+                                console.warn('[wb:contents] 取数失败(' + (e && e.message) + ')，' + n + ' 次重试剩余，800ms 后再试');
+                                return new Promise(function (res) { setTimeout(res, 800); }).then(function () { return __wbRetryContents(u, n - 1); });
+                            }
+                            throw e;
+                        });
+                    })(FETCH_CONTENT_URL, 5),
                 noui: url.searchParams.has('noui'),
                 noanim: url.searchParams.has('noanim'),
                 nofx: url.searchParams.has('nofx'),
@@ -117,6 +275,118 @@
                 fullload: url.searchParams.has('fullload'),
                 debug: url.searchParams.has('debug'),
             };
+
+            // ═══ 2026-10-25 真机诊断（已插件化 → debug-panel.js，此处只负责页面专属探测）═══
+            // ① 记录关键环境（content/fmt/renderer/SW 状态）；② 2.5s 后主动 fetch 模型 URL 验证
+            //    取数链路（SW 是否真返回字节、头 8 字节是否 PK 魔数）。UI/收集/开关均在插件内。
+            // ════════════════════════════════════════════════════════════════════════════
+            // ★ 模型取数诊断（唯一 fetch 入口，勿与 custom-patches 看门狗里的旧「0点诊断」重复造）
+            //   抓模型 URL → 报 HTTP/大小/Content-Type/魔数 + 是否为「含根 meta.json 的 zip」。
+            //   这直接对应本引擎 SogBundleParser.load 的判定：file.find(f=>f.filename==='meta.json')，
+            //   缺它则回调 "Error: meta.json not found"（字符串回调，console.error 收不到 → 黑屏零报错）。
+            // ════════════════════════════════════════════════════════════════════════════
+            (function installDiagProbe() {
+              function zipNames(u8) { // 极简 zip 中央目录文件名解析（只读名，不解压）
+                try {
+                  for (var i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65536); i--) {
+                    if (u8[i] === 0x50 && u8[i + 1] === 0x4b && u8[i + 2] === 0x05 && u8[i + 3] === 0x06) {
+                      var n = u8[i + 10] | (u8[i + 11] << 8);
+                      var off = (u8[i + 16] | (u8[i + 17] << 8) | (u8[i + 18] << 16) | (u8[i + 19] << 24)) >>> 0;
+                      var names = [];
+                      for (var k = 0; k < n && k < 40; k++) {
+                        if (off + 46 > u8.length || u8[off] !== 0x50 || u8[off + 1] !== 0x4b || u8[off + 2] !== 0x01 || u8[off + 3] !== 0x02) break;
+                        var nl = u8[off + 28] | (u8[off + 29] << 8);
+                        var nm = '';
+                        for (var j = 0; j < nl; j++) nm += String.fromCharCode(u8[off + 46 + j]);
+                        names.push(nm);
+                        var el = u8[off + 30] | (u8[off + 31] << 8);
+                        var cl = u8[off + 32] | (u8[off + 33] << 8);
+                        off += 46 + nl + el + cl;
+                      }
+                      return names;
+                    }
+                  }
+                } catch (e) {}
+                return null;
+              }
+              async function zipEntryText(u8, wantName) { // 读指定 zip 条目文本（STORE 直取；DEFLATE 走 DecompressionStream）
+                try {
+                  for (var i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65536); i--) {
+                    if (!(u8[i] === 0x50 && u8[i + 1] === 0x4b && u8[i + 2] === 0x05 && u8[i + 3] === 0x06)) continue;
+                    var n = u8[i + 10] | (u8[i + 11] << 8);
+                    var off = (u8[i + 16] | (u8[i + 17] << 8) | (u8[i + 18] << 16) | (u8[i + 19] << 24)) >>> 0;
+                    for (var k = 0; k < n; k++) {
+                      if (off + 46 > u8.length) return null;
+                      var nl = u8[off + 28] | (u8[off + 29] << 8);
+                      var nm = ''; for (var j = 0; j < nl; j++) nm += String.fromCharCode(u8[off + 46 + j]);
+                      var el = u8[off + 30] | (u8[off + 31] << 8), cl = u8[off + 32] | (u8[off + 33] << 8);
+                      var method = u8[off + 10] | (u8[off + 11] << 8);
+                      var csize = (u8[off + 20] | (u8[off + 21] << 8) | (u8[off + 22] << 16) | (u8[off + 23] << 24)) >>> 0;
+                      if (nm === wantName) {
+                        var lho = (u8[off + 42] | (u8[off + 43] << 8) | (u8[off + 44] << 16) | (u8[off + 45] << 24)) >>> 0;
+                        var lnl = u8[lho + 26] | (u8[lho + 27] << 8), lel = u8[lho + 28] | (u8[lho + 29] << 8);
+                        var data = u8.slice(lho + 30 + lnl + lel, lho + 30 + lnl + lel + csize);
+                        if (method === 0) return new TextDecoder().decode(data);
+                        if (typeof DecompressionStream === 'undefined') return '(deflate 且 DecompressionStream 不可用，size=' + csize + ')';
+                        var ds = new DecompressionStream('deflate-raw');
+                        var ab = await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer();
+                        return new TextDecoder().decode(ab);
+                      }
+                      off += 46 + nl + el + cl;
+                    }
+                    return null;
+                  }
+                } catch (e) { return '(读取失败: ' + e.message + ')'; }
+                return null;
+              }
+              var add = (window.DebugPanel && DebugPanel.log) || window.__wbAddDiag;
+              if (!add) return;
+              add('环境', 'content=' + RAW_CONTENT_URL +
+                ' | fmt=' + (FMT_PARAM || '-') + ' | renderer=' + renderer +
+                ' | blob=' + IS_BLOB_CONTENT + ' | localSW=' + IS_LOCAL_SW +
+                ' | SW控制=' + ((navigator.serviceWorker && navigator.serviceWorker.controller) ? '是' : '否') +
+                ' | UA=' + navigator.userAgent.slice(0, 90));
+              setTimeout(async function () {
+                try {
+                  var t0 = performance.now();
+                  var r = await fetch(FETCH_CONTENT_URL);
+                  var ct = r.headers.get('content-type') || '';
+                  var buf = await r.arrayBuffer();
+                  var u8 = new Uint8Array(buf);
+                  var head = String.fromCharCode.apply(null, Array.prototype.slice.call(u8, 0, 8));
+                  var hex = Array.prototype.map.call(u8.slice(0, 8), function (b) { return ('0' + b.toString(16)).slice(-2); }).join(' ');
+                  var names = zipNames(u8), fmtNote;
+                  if (names) {
+                    var hasMeta = names.some(function (nm) { return /(^|\/)meta\.json$/.test(nm); });
+                    fmtNote = 'zip 包 ' + names.length + ' 项' + (hasMeta ? '（✓含 meta.json，SogBundleParser 可解析）' : '（✗无 meta.json！SogBundleParser 必失败）') +
+                      (names.length <= 8 ? '：' + names.join(', ') : '');
+                  } else if (/^\s*</.test(head)) {
+                    fmtNote = 'HTML 错误页 ✗（SW/存储异常，未返回模型字节）';
+                  } else if (head.indexOf('ply') === 0 || /^format/.test(head)) {
+                    fmtNote = 'PLY ✗（本模型按 .sog 解析，格式不匹配）';
+                  } else if (head.indexOf('SOG') === 0) {
+                    fmtNote = '单文件 SOG ✗（非 zip，SogBundleParser 必失败）';
+                  } else {
+                    fmtNote = '非 zip/未知 ✗（SogBundleParser 必失败，魔数=' + JSON.stringify(head.slice(0, 6)) + '）';
+                  }
+                  add('取数探测', 'fetch(' + FETCH_CONTENT_URL + ') → HTTP ' + r.status +
+                    '，' + buf.byteLength + ' B，' + Math.round(performance.now() - t0) + 'ms，Content-Type=' + ct +
+                    '，头8字节=' + hex + ' ⇒ ' + fmtNote);
+                  if (names && hasMeta) {
+                    var metaTxt = await zipEntryText(u8, 'meta.json');
+                    if (metaTxt && metaTxt.charAt(0) !== '(') {
+                      try {
+                        var m = JSON.parse(metaTxt);
+                        var ks = Object.keys(m);
+                        add('SOG meta', 'version=' + m.version + ' · keys=' + ks.slice(0, 14).join(',') +
+                          (m.version === undefined ? ' · ⚠️缺version字段' : '') +
+                          (ks.indexOf('counts') < 0 && ks.indexOf('count') < 0 && ks.indexOf('numSplats') < 0 ? ' · ⚠️未见点数字段' : ''));
+                      } catch (e2) { add('SOG meta', 'meta.json 非法 JSON：' + metaTxt.slice(0, 140)); }
+                    } else if (metaTxt) { add('SOG meta', metaTxt.slice(0, 140)); }
+                  }
+                } catch (e) { add('取数探测', 'fetch 失败: ' + ((e && e.message) || e)); }
+              }, 2500);
+            })();
 
             window.sse = {
                 config: sseConfig,
@@ -1135,8 +1405,13 @@
           // 提前把 SQLite/localStorage 已有海报/镜头载入内存，保证后续 getStore 立即可用
           try { if (window.DB) window.DB.init().then(hydrateStore).catch(function () {}); } catch (e) {}
           function getModelKey() {
-            const p = urlParams.get('content') || 'default';
-            return p;
+            // ★ 本地模型（?lmid=<本地目录 id>）用稳定 id 做 key（2026-10-22 修复）
+            //   此前用 content 参数，而本地模型 content 是 blob: URL —— **每次打开都不同**
+            //   ⇒ 拍照存的海报/镜头坐标下次打开永远查不到（用户反馈"保存新坐标没真保存"）。
+            //   改为 'local:<id>' 后，拍照、tryRestore、autoSaveCameraOnce 全部立即可用。
+            const lmid = urlParams.get('lmid');
+            if (lmid) return 'local:' + lmid;
+            return urlParams.get('content') || 'default';
           }
 
           // ═══ 在线同步：从后端拉取持久化海报/镜头，回写 localStorage ═══
@@ -1298,9 +1573,16 @@
           };
 
           // ★ 进度条百分比文字更新（note 可选：覆盖状态行为更具体的阶段文案）
+          // ★ 2026-10-25（用户反馈：百分比乱跳）：引擎 loading 事件会重复/乱序上报（如 99→20→99），
+          //   导致数字来回跳。改为**单调递增、封顶 99%**；100% 才清空（出图节点）。
+          var _pctMax = 0;
           function updateProgressPct(pct, note) {
             var pctEl = document.getElementById('loadPosterPct');
-            if (pctEl) pctEl.textContent = (pct > 0 && pct < 100) ? pct + '%' : '';
+            if (typeof pct === 'number') {
+              if (pct >= 100) _pctMax = 100;
+              else if (pct > _pctMax) _pctMax = Math.min(99, pct);
+            }
+            if (pctEl) pctEl.textContent = (_pctMax > 0 && _pctMax < 100) ? _pctMax + '%' : '';
             var stEl = document.getElementById('loadPosterStatus');
             if (stEl && note) stEl.textContent = note;   // 如「已下载 3.2 / 25.0 MB」
           }
@@ -1315,13 +1597,12 @@
               const progressBar = document.getElementById('loadPosterProgress');
               if (!posterEl) return;
 
-              // ★ L0 守卫：模型已出图之后（海报层已收尾，或正在淡出），
+              // ★ L0 守卫：模型已出图之后（海报层已收尾），
               //   不允许再被"迟到的数据"重新拉回来 —— 本函数会被 SQLite 水合 / 后端快照
               //   两处异步重调来补海报图，若不拦，封面会在已渲染好的画面上复辟，
               //   而此时 L0 watcher 已经退出 ⇒ **再也没有人揭盖子**。这是个硬性回归点。
-              if (_posterHidden || _posterDissolving) {
-                console.log('[showLoadPoster] 已过出图节点(_posterHidden=' + !!_posterHidden +
-                            ', dissolving=' + !!_posterDissolving + ')，忽略本次重入');
+              if (_posterHidden) {
+                console.log('[showLoadPoster] 已过出图节点(_posterHidden=true)，忽略本次重入');
                 return;
               }
 
@@ -1387,6 +1668,20 @@
                 if (posterImg) { posterImg.src = ''; posterImg.style.display = 'none'; }
                 posterEl.classList.remove('hidden');
                 if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';
+                // ★ 本地模型封面（2026-10-22）：深链带 ?lmid=<本地模型id> 时，从 LocalModels
+                //   异步取上次自动截图的封面作海报背景，第二次打开起告别"黑屏轮廓"兜底。
+                //   ⚠ 封面绝不能经 URL 传大 dataURL（15KB 就会撞 Node 16KB 头上限 ⇒ 431 空 iframe）。
+                var lmId = new URLSearchParams(location.search).get('lmid');
+                if (lmId && window.LocalModels && window.LocalModels.get) {
+                  window.LocalModels.get(lmId).then(function (rec) {
+                    if (!rec || !rec.cover || !posterImg) return;
+                    posterImg.onload = function () {
+                      posterImg.style.display = 'block';
+                      if (posterEl) posterEl.classList.add('has-image');
+                    };
+                    posterImg.src = rec.cover;
+                  }).catch(function () { /* 无封面静默：保持深色兜底 */ });
+                }
               }
 
               // ★ 进度条动画：四段式 — 快启动(0→30%) → 稳定爬升(30→70%) → 缓慢趋近(70→88%) → 蠕动等待(88→93%)
@@ -1482,73 +1777,54 @@
           //   revealK 可能**跳变**（例如从 0.2 一下冲到 1.0）。若 opacity 跟着它跳，淡出依旧是硬切。
           //   ⇒ 采用「水位触发 + 固定时长平滑」：到达阈值才起跑，起跑后按固定时长匀速蚕食，
           //     与实际水位解耦，保证观感一定连续。
-          var _posterDissolving = false;   // 已进入淡出流程（此后不再重复调度）
-          var _L0_START = 0.30;            // 显形水位到此才让位：约"骨架铺出轮廓"的密度
-          var _L0_DUR_MS = 900;            // 固定平滑时长
-          var _L0_TIMEOUT_MS = 15000;      // ★ 绝对兜底：水位迟迟不到也要揭封面
+          // ★ 2026-10-22 修正「海报→模型 断崖」：原逻辑在 revealK>=0.30 即跑固定 900ms 淡出，
+          //   但四层是按**渲染帧**推进的（手机帧率低 ⇒ revealK 爬得极慢，实测 1971ms 时 revealK 仍仅 0.35、
+          //   模型还只是稀疏轮廓），海报却已淡到 0 ⇒ 用户看到「完整海报 → 稀疏微尘」的断层。
+          //   ⇒ 改为**海报透明度与四层显形水位做限速交叉淡入淡出**：
+          //     opacity = 1 - revealK（revealK 越高海报越淡），且每 tick 最多降 POSTER_FADE_STEP，
+          //     即便 m18/mobile-pace 的 fastForward 让 revealK 跳变，也只会平滑淡出、绝不硬切；
+          //     revealK>=POSTER_HIDE_K 且 opacity≈0 才真正揭掉占位层。⇒ 海报淡出与模型显形同步，全程无缝。
+          var POSTER_FADE_STEP = 0.08;        // 每 100ms 最多降这么多（≈1.2s 走完，且与 revealK 跳变解耦）
+          var POSTER_HIDE_K = 0.9;            // 模型显形到此才允许揭封面
+          var _L0_TIMEOUT_MS = 15000;         // ★ 绝对兜底：水位迟迟不到也要揭封面
 
-          function runPosterDissolve(hitK) {
-            if (_posterHidden || _posterDissolving) return;
-            _posterDissolving = true;
+          function drivePosterOpacity() {
+            if (_posterHidden) return;
             var p = document.getElementById('loadPoster');
-            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
-            var bar = document.getElementById('loadPosterProgress');
-            if (bar) try { bar.style.setProperty('width', '100%', 'important'); } catch (e) { bar.style.width = '100%'; }
-            updateProgressPct(100);
             if (!p) { _posterHidden = true; return; }
-
-            // 起跑时水位已远超阈值 ⇒ 被 fastForward 压缩过，缩短淡出，免得海报"赖着不走"
-            var dur = (hitK >= 0.75) ? 260 : _L0_DUR_MS;
-
-            try {
-              // inline transition 覆盖 .load-poster 的 transition:none；本阶段只动 opacity，
-              // **绝不加 .hidden**（它是 display:none !important，会瞬间掐掉淡出）。
-              p.style.transition = 'opacity ' + dur + 'ms ease-out';
-              p.style.opacity = '1';
-              void p.offsetWidth;            // 强制 reflow，让起始值真正生效，否则可能一次跳到 0
-              p.style.opacity = '0';
-            } catch (e) { /* 老 WebView 不支持亦无害，下面的兜底会把盖子揭开 */ }
-
-            setTimeout(function () {
-              try {
-                p.classList.add('hidden');   // 淡出结束才移除占位层，避免透明层挡触摸
-                p.style.transition = '';
-                p.style.opacity = '';
-              } catch (e) {}
+            var ph = window.__wbPhase;
+            // 四层不在场/未启动 ⇒ 不动海报，交给 onModelActuallyRendered（首帧）旧逻辑
+            if (!ph || ph.phase === 'off' || typeof ph.revealK !== 'number') return;
+            var target = Math.max(0, Math.min(1, 1 - ph.revealK));   // revealK 越高，海报越淡
+            var cur = parseFloat(p.style.opacity || getComputedStyle(p).opacity) || 1;
+            var next = Math.max(target, cur - POSTER_FADE_STEP);    // 限速：跳变也不会硬切
+            p.style.transition = 'none';            // 透明度逐帧驱动，不交给 CSS（避免双重动画）
+            p.style.opacity = String(next);
+            if (next <= 0.02 && ph.revealK >= POSTER_HIDE_K) {
+              p.classList.add('hidden');            // 淡出结束才移除占位层，避免透明层挡触摸
+              p.style.opacity = '';
               _posterHidden = true;
-            }, dur + 60);
+              console.log('[Viewer] ★ 海报随四层显形同步退场（revealK=' + ph.revealK.toFixed(2) + '）');
+            }
           }
 
           function startPosterDissolveWatcher() {
             var waited = 0, TICK = 100;
             var iv = setInterval(function () {
               waited += TICK;
-              if (_posterHidden || _posterDissolving) { clearInterval(iv); return; }
-
+              if (_posterHidden) { clearInterval(iv); return; }
               // ★ 兜底优先：永远不允许封面把画面堵死（历史上出过"卡 93% 且封面不揭"的事故）
               if (waited >= _L0_TIMEOUT_MS) {
                 clearInterval(iv);
                 console.warn('[Viewer] L0 兜底：显形水位未达标（waited=' + waited + 'ms）→ 强制揭封面');
-                runPosterDissolve(1);
+                var p = document.getElementById('loadPoster');
+                if (p) { p.style.transition = 'opacity 600ms ease-out'; p.style.opacity = '0'; }
+                setTimeout(function () { if (p) p.classList.add('hidden'); _posterHidden = true; }, 660);
                 return;
               }
-
-              // ★ 降级：连 __wbPhase 都没有 ⇒ 四层模块不在场（挂载失败 / __wbM14 关闭），
-              //   此处完全不介入，交给原有的 first-frame / 停滞检测 / 28s 兜底那套逻辑。
-              var ph = window.__wbPhase;
-              // ★★ 关键陷阱：__wbPhase **一旦存在就带着 revealK=1 的初值**（m15 模块加载即刻
-              //   写入 { revealK:1, phase:'off' }，见 m15-wb-skeleton.js 初始化行），
-              //   而那会儿 driver 根本还没跑。若只看 revealK>=阈值，就会在四层尚未启动时
-              //   误判成"显形已满" ⇒ 海报立刻快淡出 ⇒ **断崖原封不动地重现**。
-              //   ⇒ 必须以 phase !== 'off' 作为"四层真的在推进"的前提，和 revalK 才算数。
-              if (!ph || ph.phase === 'off' || typeof ph.revealK !== 'number') return;
-
-              if (ph.revealK >= _L0_START) {
-                clearInterval(iv);
-                console.log('[Viewer] ★ 海报 L0 淡出：revealK=' + ph.revealK.toFixed(3) +
-                            '（phase=' + ph.phase + '）');
-                runPosterDissolve(ph.revealK);
-              }
+              // 四层在场时，逐帧把海报透明度推向「1 - revealK」（限速），与模型显形同步。
+              // 四层不在场（phase==='off'）⇒ 此处不介入，交给 onModelActuallyRendered 首帧逻辑。
+              drivePosterOpacity();
             }, TICK);
           }
 
@@ -1590,12 +1866,14 @@
             //   不会重蹈当年「poster 永远盖着画面」那次事故。
             //   ★ 判定必须与 startPosterDissolveWatcher 里的完全一致：
             //     __wbPhase 存在就带 revealK=1 的初值（phase='off'，driver 未跑），
-            //     只判 __wbPhase 存在会把「四层根本没启动」也当成「渐进已在进行」，
-            //     于此处 return 之后 watcher 又因 phase='off' 不动 ⇒ **两边都撒手**，
-            //     海报再也无人揭。⇒ 同样要求 phase !== 'off'。
+            //   ★ 2026-10-22 修正首帧竞态：原判定要求 phase!=='off'，但 __wbPhase 初值为
+            //     {revealK:1, phase:'off'}（driver 尚未启动），若首帧恰在 phase 翻成 L1 之前触发，
+            //     ⇒ 不命中提前 return，会走下面兜底 hideLoadPoster ⇒ **海报被 display:none，L0 溶解被架空**（实测）。
+            //     ⇒ 改为「__wbPhase 存在即委托 watcher 接管」。四层不在场（__wbPhase 缺失）才走旧式即时隐藏。
+            //     退化情形（phase 永远 'off'）由 watcher 的 15s 兜底强制揭盖，行为与旧设计一致，不回归。
             var _ph = window.__wbPhase;
-            if (_ph && _ph.phase !== 'off' && !_posterDissolving) {
-              console.log('[Viewer] 首帧已出但四层渐进在场（phase=' + _ph.phase +
+            if (_ph) {
+              console.log('[Viewer] 首帧已出且四层模块在场（phase=' + _ph.phase +
                           ', revealK=' + (_ph.revealK || 0) + '）→ 海报退场交 L0 时间轴');
               return;
             }
@@ -2020,57 +2298,49 @@
               const viewer = getViewer();
               if (!viewer) { showToast('相机未就绪，请稍后再试'); return; }
 
-              // ★ 关键：SuperSplat/PlayCanvas 默认 preserveDrawingBuffer=false，
-              //   直接用 canvas.toDataURL 会得到黑图。必须走引擎原生 Capture（GPU 回读）。
-              //   触发 index.js 里注册的 'capture-thumbnail' handler，它会 postMessage 把海报发回来。
-              let answered = false;
-              function onCapture(e) {
-                if (answered) return;
-                const data = e.data;
-                if (typeof data !== 'string') return;
-                if (data.indexOf('thumbnail-data:') === 0) {
-                  answered = true;
-                  window.removeEventListener('message', onCapture);
-                  const pngUrl = data.slice('thumbnail-data:'.length);
-                  console.log('[snapshot] compressing poster, png length', pngUrl.length);
-                  compressPoster(pngUrl, 480, 0.85).then((posterUrl) => {
-                    if (!posterUrl) { showToast('海报压缩失败'); return; }
+              // ★ 2026-10-22 直截 canvas（依赖本页 getContext 补丁的 preserveDrawingBuffer:true）。
+              //   旧实现 postMessage('capture-thumbnail') 给引擎——但 index.js 运行时从未注册
+              //   该 handler（全文 0 处），拍照永远走 5s 超时"截图超时"⇒ 死代码，已删除。
+              const cv = document.getElementById('application-canvas');
+              if (!cv || !cv.width) { showToast('画面未就绪，请稍后再试'); return; }
+              let pngUrl = '';
+              try { pngUrl = cv.toDataURL('image/png'); } catch (e) { showToast('截图失败：' + e.message); return; }
+              compressPoster(pngUrl, 480, 0.85).then((posterUrl) => {
+                if (!posterUrl) { showToast('海报压缩失败'); return; }
 
-                    isNearlyBlack(posterUrl).then((black) => {
-                      if (black) { showToast('海报过暗，请等模型加载完成后再拍'); return; }
+                isNearlyBlack(posterUrl).then((black) => {
+                  if (black) { showToast('海报过暗，请等模型加载完成后再拍'); return; }
 
-                      const cam = readCameraState(viewer);
-                      if (!cam) { showToast('读取镜头坐标失败'); return; }
+                  const cam = readCameraState(viewer);
+                  if (!cam) { showToast('读取镜头坐标失败'); return; }
 
-                      const store = getStore();
-                      const key = getModelKey();
-                      store[key] = { poster: posterUrl, camera: cam, savedAt: Date.now() };
-                      try { setStore(store); }
-                      catch (e) { showToast('保存失败：' + e.message); return; }
+                  const store = getStore();
+                  const key = getModelKey();
+                  store[key] = { poster: posterUrl, camera: cam, savedAt: Date.now() };
+                  try { setStore(store); }
+                  catch (e) { showToast('保存失败：' + e.message); return; }
+                  // ★ 双源一致（2026-10-26）：同步更新 localStorage 快照 —— 否则 LS 里旧海报永驻，
+                  //   首页首屏（同步读 LS）闪旧图，要等 DB 异步覆盖才换新（“海报没及时替换”观感）。
+                  //   序列化全量快照可能超 LS 5MB 配额 → 失败静默降级（DB 仍是权威源）。
+                  try { localStorage.setItem('web3d_viewer_snapshots', JSON.stringify(store)); } catch (e2) {}
 
-                      // 同步到后端数据库（在线时持久化，离线静默失败仍保留本地）
-                      saveBackendThumbnail(posterUrl, cam);
+                  // 同步到后端数据库（在线时持久化，离线静默失败仍保留本地）
+                  saveBackendThumbnail(posterUrl, cam);
 
-                      // 立即把刚拍的海报设为封面，并通知父页（嵌套场景）已保存镜头
-                      if (posterEl) posterEl.style.backgroundImage = 'url(' + posterUrl + ')';
-                      try { window.parent.postMessage('camera-saved:' + JSON.stringify(cam), '*'); } catch (e) {}
-                      showToast('已保存海报与镜头坐标');
-                    });
-                  });
-                } else if (data.indexOf('thumbnail-error:') === 0) {
-                  answered = true;
-                  window.removeEventListener('message', onCapture);
-                  showToast('截图失败：' + data.slice('thumbnail-error:'.length));
-                }
-              }
-              window.addEventListener('message', onCapture);
-              // 5s 超时兜底
-              setTimeout(() => {
-                if (!answered) { answered = true; window.removeEventListener('message', onCapture); showToast('截图超时，请重试'); }
-              }, 5000);
+                  // ★ 本地模型：把这张海报同步为网格卡片封面（一份真源，2026-10-22）
+                  //   否则网格仍显示自动截图那张，用户会疑惑"拍的海报去哪了、是不是被替换了"。
+                  var lmIdForShot = urlParams.get('lmid');
+                  if (lmIdForShot && window.LocalModels && window.LocalModels.setCover) {
+                    window.LocalModels.setCover(lmIdForShot, posterUrl)
+                      .catch(function (e) { console.warn('[snapshot] setCover 失败（非致命）:', e.message); });
+                  }
 
-              try { window.parent.postMessage('capture-thumbnail', '*'); }
-              catch (e) { answered = true; window.removeEventListener('message', onCapture); showToast('截图指令发送失败'); }
+                  // 立即把刚拍的海报设为封面，并通知父页（嵌套场景）已保存镜头
+                  if (posterEl) posterEl.style.backgroundImage = 'url(' + posterUrl + ')';
+                  try { window.parent.postMessage('camera-saved:' + JSON.stringify(cam), '*'); } catch (e) {}
+                  showToast('已保存海报与镜头坐标');
+                });
+              });
             });
           }
 
@@ -2083,6 +2353,166 @@
             applyCameraState(viewer, rec.camera);
           }
           setTimeout(tryRestore, 2000);
+        })();
+        </script>
+
+        <!-- ═══════════════════════════════════════════════════════════════════════
+             首帧自动封面（Auto Cover）· 2026-10-22
+             ─────────────────────────────────────────────────────────────────────
+             【解决什么】海报系统一直在等一张永远不会被生产的封面图：
+               · 抓取保存不写 cover（平台真封面只有知天下有，SuperSplat meta 无）；
+               · 拍照存海报的 postMessage 路径是死代码（见上方拍照模块注释）；
+               · 本地模型的快照 key=content URL，而 blob URL 每次打开都不同 ⇒ 存了也查不到。
+             ⇒ 网格卡片与加载海报永远落到"深色渐变兜底"（用户反馈的"黑屏轮廓图片"）。
+
+             【触发时机】监听 #loadPoster 被加 .hidden（= L0 揭盖，revealK≥0.9 模型已显形）
+               ——复用现有 DOM 信号，不与引擎内部耦合；揭盖后 1.2s 等 L4 终态更完整。
+             【黑图防御】preserveDrawingBuffer 已由页首 getContext 补丁兜住，但仍保留
+               isNearlyBlack 式检测 + 最多 8 次重试（500ms 间隔），防止极端时序截到空帧。
+             【写回两个去处】
+               1) ?lmid=<本地模型id> → LocalModels.setCover（首页网格卡片 + 下次打开海报）
+               2) 快照库 poster（key=content URL）——画廊等稳定 URL 模型下次打开即有真封面；
+                  仅在**无已存海报**时写入，绝不覆盖用户手动拍的海报。
+             【开关】?autocover=0 关闭（取证对照用）。
+             ═══════════════════════════════════════════════════════════════════════ -->
+        <script>
+        (function () {
+          'use strict';
+          if (/[?&]autocover=0\b/.test(location.search)) return;
+          var TAG = '[wb:autocover]';
+          var Q = new URLSearchParams(location.search);
+          var lmid = Q.get('lmid') || '';
+          var modelKey = Q.get('content') || 'default';
+
+          function snapOnce() {
+            var cv = document.getElementById('application-canvas');
+            if (!cv || !cv.width || !cv.height) return Promise.resolve('');
+            try {
+              // ★ 2026-10-27 关键修复（浏览器自测实锤）：原实现把 **WebGPU canvas 直接
+              //   drawImage 到 2D 画布**做降采样 —— WebGPU backbuffer 合成后即被清空，
+              //   drawImage 拿到的是空白 ⇒ 缩略图全黑 ⇒ 自动封面永远失败（真机日志
+              //   「重试耗尽仍黑图」同因）。路径实测对比：cv.toDataURL 能拿到 65KB 正常图，
+              //   而 drawImage(webgpuCanvas) 得到黑图 —— 差异即在此。
+              //   改法：先 toDataURL 取全尺寸图，再用普通 Image 中转降采样（Image 无此限制）。
+              var full = cv.toDataURL('image/jpeg', 0.85);
+              if (!full) return Promise.resolve('');
+              var scale = Math.min(1, 512 / Math.max(cv.width, cv.height));
+              if (scale >= 1) return Promise.resolve(full);
+              return new Promise(function (res) {
+                var img = new Image();
+                img.onload = function () {
+                  try {
+                    var off = document.createElement('canvas');
+                    off.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                    off.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                    var octx = off.getContext('2d');
+                    if (!octx) { res(full); return; }
+                    octx.drawImage(img, 0, 0, off.width, off.height);
+                    res(off.toDataURL('image/jpeg', 0.8) || full);
+                  } catch (e) { res(full); }
+                };
+                img.onerror = function () { res(full); };
+                img.src = full;
+              });
+            } catch (e) { return Promise.resolve(''); }
+          }
+          function isBlack(dataUrl) {
+            return new Promise(function (resolve) {
+              if (!dataUrl) { resolve(true); return; }
+              var img = new Image();
+              img.onload = function () {
+                var w = Math.min(img.naturalWidth || 64, 96);
+                var h = Math.min(img.naturalHeight || 64, 96);
+                var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+                var ctx = cv.getContext('2d');
+                if (!ctx) { resolve(true); return; }
+                ctx.drawImage(img, 0, 0, w, h);
+                try {
+                  var d = ctx.getImageData(0, 0, w, h).data, bright = 0, total = d.length / 4;
+                  for (var i = 0; i < d.length; i += 4) { if ((d[i] + d[i+1] + d[i+2]) / 3 > 30) bright++; }
+                  resolve(total > 0 && (bright / total) < 0.005);
+                } catch (e) { resolve(true); }
+              };
+              img.onerror = function () { resolve(true); };
+              img.src = dataUrl;
+            });
+          }
+
+          // ★ 等引擎真的把 splat 数据装上再截图（2026-10-27）：LOD/octree 路线首帧只预取最粗档，
+          //   立刻截图拿到的是稀疏暗画面；先等活跃点数 > 0，再交给 captureWithRetry 挑非黑帧。
+          function waitForSplats(timeoutMs) {
+            var t0 = Date.now();
+            return new Promise(function (res) {
+              (function tick() {
+                var n = window.__wbLiveSplats;
+                if (typeof n === 'number' && n > 0) { res(true); return; }
+                if (Date.now() - t0 > timeoutMs) { res(false); return; }
+                setTimeout(tick, 400);
+              })();
+            });
+          }
+          function captureWithRetry(triesLeft) {
+            // 返回成功截图的 dataURL；''=重试耗尽仍黑图（放弃）
+            return snapOnce().then(function (dataUrl) {
+              return isBlack(dataUrl).then(function (black) {
+                if (!black) return dataUrl;
+                if (triesLeft <= 0) { console.warn(TAG + ' 重试耗尽仍黑图，放弃本次'); return ''; }
+                return new Promise(function (res) {
+                  // ★ 2026-10-27 修复（浏览器自测实锤）：原间隔 500ms ⇒ 8 次重试全落在
+                  //   「模型尚未显形」的窗口内，画面仍暗 ⇒ 全部判黑 ⇒ 自动封面永远失败
+                  //   （真机日志「重试耗尽仍黑图，放弃本次」同因）。改为 2s 间隔，覆盖显形过程。
+                  setTimeout(function () { captureWithRetry(triesLeft - 1).then(res); }, 2000);
+                });
+              });
+            });
+          }
+
+          function persist(dataUrl) {
+            // 1) 本地模型：写回 LocalModels（网格卡片 + 下次打开海报即时生效）
+            //    ★ 但不覆盖用户手动拍的海报（拍照会显式 setCover，那是更高优先级的选择）
+            if (lmid && window.LocalModels && window.LocalModels.setCover && window.LocalModels.get) {
+              window.LocalModels.get(lmid).then(function (rec) {
+                if (rec && rec.cover) { console.log(TAG + ' 已有封面（含手动拍照），跳过自动封面'); return; }
+                return window.LocalModels.setCover(lmid, dataUrl)
+                  .then(function () { console.log(TAG + ' ✔ 封面已写回本地目录：' + lmid); });
+              }).catch(function (e) { console.warn(TAG + ' setCover 失败（非致命）:', e.message); });
+            }
+            // 2) 快照库 poster（稳定 URL 模型；绝不覆盖已有/用户拍照的海报）
+            try {
+              var store = JSON.parse(localStorage.getItem('web3d_viewer_snapshots') || '{}');
+              var rec = store[modelKey];
+              if (rec && rec.poster) { console.log(TAG + ' 已有海报，跳过快照写入'); return; }
+              store[modelKey] = Object.assign({}, rec || {}, { poster: dataUrl, savedAt: Date.now() });
+              localStorage.setItem('web3d_viewer_snapshots', JSON.stringify(store));
+              console.log(TAG + ' ✔ 封面已写入快照库（' + Math.round(dataUrl.length / 1024) + 'KB）');
+            } catch (e) { console.warn(TAG + ' 快照写入失败（非致命）:', e.message); }
+          }
+
+          // 轮询检测 L0 揭盖（模型显形 ≥90% 的既有信号）。
+          // ★ 不用 MutationObserver：海报元素可能被重建（custom-patches/引擎 UI），
+          //   监听固定节点会在节点游离后永远收不到事件 —— 每次都 getElementById 取当前节点。
+          var armed = false;
+          var waited = 0;
+          var poll = setInterval(function () {
+            if (armed) { clearInterval(poll); return; }
+            waited += 800;
+            if (waited > 180000) { clearInterval(poll); return; }   // 3min 上限：永不揭盖的异常场景不再轮询
+            var el = document.getElementById('loadPoster');
+            var revealed = !el || el.classList.contains('hidden') ||
+                           (parseFloat(el.style.opacity || '1') <= 0.02);
+            if (!revealed) return;
+            armed = true;
+            clearInterval(poll);
+            console.log(TAG + ' L0 已揭盖 → 1.2s 后自动截图存封面' + (lmid ? '（lmid=' + lmid + '）' : ''));
+            setTimeout(function () {
+              // 先等活跃点数到位（最多 15s），再开始挑非黑帧截图
+              waitForSplats(15000).then(function () {
+                return captureWithRetry(6);
+              }).then(function (url) {
+                if (url) persist(url);
+              });
+            }, 1200);
+          }, 800);
         })();
         </script>
 
@@ -2215,6 +2645,12 @@
             //   · 校验轮次 3 次（手机 2 次）—— 避免单次抖动就被判成扛得住
             var MIN_FPS_EFF = NEEDS_BASELINE_GUARD ? Math.max(MIN_FPS, 45) : MIN_FPS;
             var VERIFY_ROUNDS = NEEDS_BASELINE_GUARD ? 3 : 2;
+            // ★ 2026-10-21 手机端加固：升档 = 分辨率翻倍（像素量 ×4）。原逻辑是「先升后验」
+            //   （反应式）——真机 GPU 已被压爆（上下文丢失 ⇒ 黑屏/卡死）才回落，损失已发生。
+            //   ⇒ 新增**升档前余量门禁**：半档基线 FPS 低于此值即判定无余量，直接不升。
+            //   （半分辨率流畅可用 ≫ 全分辨率黑屏。可用 window.__wbPerfQ.upHeadroom 覆盖取证。）
+            var UP_HEADROOM_FPS = (typeof window.__WB_PERF_UP_HEADROOM === 'number' && window.__WB_PERF_UP_HEADROOM > 0)
+              ? window.__WB_PERF_UP_HEADROOM : 45;
 
             window.__wbPerfQ = {                 // 取证/调试读这里
               mode: MODE, minFps: MIN_FPS, upgraded: false, downgraded: false,
@@ -2391,6 +2827,27 @@
 
               busy = true;
               try {
+                // ★ 升档前余量门禁（2026-10-21）：先测当前（半档）基线 FPS，没余量就绝不升档。
+                //   仅在 MODE=auto 生效（用户显式 wbperf=full 时不干预其选择）。
+                if (MODE === 'auto') {
+                  if (window.__wbPerfQ.baselineFps == null) {
+                    var bf = await sampleFps();
+                    if (bf >= 0) {
+                      window.__wbPerfQ.baselineFps = Math.round(bf);
+                      console.log(TAG + ' · 半档基线 FPS=' + window.__wbPerfQ.baselineFps + '（升档门槛 ' + UP_HEADROOM_FPS + '）');
+                    }
+                  }
+                  if (window.__wbPerfQ.baselineFps != null && window.__wbPerfQ.baselineFps < UP_HEADROOM_FPS) {
+                    if (!window.__wbPerfQ.noHeadroomLogged) {
+                      window.__wbPerfQ.noHeadroomLogged = true;
+                      window.__wbPerfQ.lastReason =
+                        '半档基线仅 ' + window.__wbPerfQ.baselineFps + 'fps（< ' + UP_HEADROOM_FPS + '）⇒ 无余量，保持性能模式不升档（避免升档压爆 GPU ⇒ 黑屏/卡死）';
+                      console.log(TAG + ' ⓘ ' + window.__wbPerfQ.lastReason);
+                    }
+                    return;
+                  }
+                }
+
                 if (!wantFull()) {
                   if (!flip()) { window.__wbPerfQ.lastReason = '未找到 performanceModeRow（UI 未挂载）'; return; }
                   await new Promise(function (r) { setTimeout(r, 260); });
@@ -2437,9 +2894,26 @@
                   'text-align:center;padding:24px;';
                 document.body.appendChild(el);
               }
-              el.innerHTML = '<div style="width:26px;height:26px;border:2px solid #4a5570;' +
+              // ★ 2026-10-22：遮罩不再是一块死深色——若已有海报图，直接拿它做背板（轻模糊 + 压暗），
+              //   让「上下文丢失/恢复」看起来是同一次加载的延续，而不是「海报退出 → 灰屏 → 模型」的断层。
+              var posterSrc = '';
+              try {
+                var pi = document.getElementById('loadPosterImg');
+                posterSrc = (pi && pi.src) || '';
+                if (!posterSrc) {
+                  var q = new URLSearchParams(location.search).get('poster');
+                  if (q) posterSrc = new URL(q, location.href).href;
+                }
+              } catch (_) {}
+              var bgHtml = posterSrc
+                ? '<img src="' + posterSrc.replace(/"/g, '&quot;') + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;' +
+                  'object-fit:cover;filter:blur(10px) brightness(0.62) saturate(1.05);transform:scale(1.06);z-index:0;">'
+                : '';
+              el.innerHTML = bgHtml +
+                '<div style="position:relative;z-index:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;">' +
+                '<div style="width:26px;height:26px;border:2px solid #4a5570;' +
                 'border-top-color:#7aa2f7;border-radius:50%;animation:wbspin 0.9s linear infinite"></div>' +
-                '<div>' + text + '</div>';
+                '<div>' + text + '</div></div>';
               if (!document.getElementById('wbspin')) {
                 var st = document.createElement('style');
                 st.id = 'wbspin';
@@ -2461,10 +2935,30 @@
               c.addEventListener('webglcontextrestored', function () {
                 // 四层注入、序纹理、算子补丁都是在 init 期一次性钩上去的；
                 // restored 不等于这些补丁还在 ⇒ 唯一的诚实做法是重载并从 localStorage 里的相机/海报状态重建。
-                try { sessionStorage.setItem('wbGuardReloads', String(reloadCount)); } catch (_) {}
+                // ★ 2026-10-22 提速：原逻辑「restored ⇒ 立刻整页 reload」会让用户把整个模型再等一遍
+                //   （海报 → 加载 → 模型 全流程重来），这正是「海报退出后出现灰蒙画面再出模型」的体感来源。
+                //   改为**先给引擎自恢复一次机会**：PlayCanvas 在上下文恢复后会重建资源；只要还能出帧，
+                //   就不必重载（补丁虽是一次性钩挂，但已注入的 chunk 表仍在内存里，实测可继续出帧）。
+                //   兜底：1.5s 内帧数不前进 ⇒ 仍按原策略重载（行为不退化）。
                 var ov = document.getElementById('wbGuardOverlay');
-                if (ov) ov.innerHTML = '<div>渲染上下文已恢复，正在重新载入…</div>';
-                location.reload();
+                if (ov) ov.innerHTML = '<div>渲染上下文已恢复，正在重建…</div>';
+                var frames0 = 0;
+                try { frames0 = window.__wbReveal && window.__wbReveal.state ? (window.__wbReveal.state().frames || 0) : 0; } catch (_) {}
+                setTimeout(function () {
+                  var frames1 = frames0;
+                  try { frames1 = window.__wbReveal && window.__wbReveal.state ? (window.__wbReveal.state().frames || 0) : 0; } catch (_) {}
+                  if (frames1 > frames0 + 3) {
+                    var ov2 = document.getElementById('wbGuardOverlay');
+                    if (ov2 && ov2.parentNode) ov2.parentNode.removeChild(ov2);
+                    console.log(TAG + ' ✅ 上下文自恢复成功（帧数 ' + frames0 + '→' + frames1 + '），无需重载');
+                    return;
+                  }
+                  try { sessionStorage.setItem('wbGuardReloads', String(reloadCount)); } catch (_) {}
+                  var ov3 = document.getElementById('wbGuardOverlay');
+                  if (ov3) ov3.innerHTML = '<div>渲染上下文已恢复，正在重新载入…</div>';
+                  console.warn(TAG + ' ⚠ 自恢复未出帧（' + frames0 + '→' + frames1 + '）⇒ 按兜底策略重载');
+                  location.reload();
+                }, 1500);
               }, false);
               return true;
             }
@@ -2497,6 +2991,77 @@
             // 治理模块的任何异常都不允许影响主流程 —— 最坏情况就是不治理。
             console.warn(TAG + ' ⚠ 初始化失败，已放弃运行时治理：' + (e && e.message));
           }
+        })();
+        </script>
+
+        <!-- ★ 手机端「四层节奏快路径」（2026-10-21）：只调已暴露的 __wbSkeleton.setSpeed，
+             不重打包、不碰渲染逻辑。
+             背景（移动端模拟实测）：8 万点小模型四层跑了 ~16s（L1 2s / L2 到 7s / L4 完成 16s），
+             手机用户体感「加载太久」。根因是四层时间线按桌面口径（L1 2.1s + 最长 34s span），
+             m18 的压缩下限仍是 5s 起步且偏保守。⇒ 手机端按**实际加载时长**更激进地压缩：
+             总时长 D = clamp(加载时长×1.2 + 1.5s, 3s, 8s)（桌面仍走 m18 原口径）。 -->
+        <script>
+        (function () {
+          'use strict';
+          var TAG = '[wb:mobile-pace]';
+          try {
+            var isMobile = (window.matchMedia && (matchMedia('(pointer:coarse)').matches || matchMedia('(hover:none)').matches))
+              || Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 640;
+            if (!isMobile) { console.log(TAG + ' ⓘ 非移动端，沿用 m18 节奏'); return; }
+            // 取证/调优：window.__WB_MOBILE_PACE_MAX_MS 覆盖总时长上限；=0 关闭本模块
+            var MAX_MS = (typeof window.__WB_MOBILE_PACE_MAX_MS === 'number') ? window.__WB_MOBILE_PACE_MAX_MS : 8000;
+            if (MAX_MS === 0) { console.log(TAG + ' ⓘ 已关闭'); return; }
+
+            // ★ 实测校准（2026-10-21，移动端模拟）：
+            //   ① 时间线是**按渲染帧推进**（state.phases 记的是帧数）⇒ 手机低帧率会把 wall-clock
+            //      拉长，这正是「同样模型手机比桌面久得多」的根因（8 万点小模型跑 11s）。
+            //   ② `setSpeed` / `setDuration` 在打包版上**实测无效**（el 不按倍率走）。
+            //   ③ `fastForward()` 实测有效（调用后 1.0s 完成）。
+            //   ⇒ 方案：数据到齐后**保底观赏窗**（默认 1.6s，确保尘埃→薄膜的观赏性看得见），
+            //     到点即 fastForward 收尾 —— 既保留观赏价值，又把总时长封顶。
+            // ★ 观赏窗按模型规模自适应（2026-10-22）：点数越多，尘埃→薄膜→写实的层次越值得看，
+            //   窗口相应加长（但封顶，绝不拖沓）；小模型保持短窗口，快进到可用状态。
+            //   ⚠ 必须在「数据到齐那一刻」按实际点数计算——初始化时 lastCount 还是 0（var 提升陷阱）。
+            function ornamentMs(c) {
+              if (typeof window.__WB_MOBILE_ORNAMENT_MS === 'number') return window.__WB_MOBILE_ORNAMENT_MS;
+              return c > 2e6 ? 2800 : (c > 5e5 ? 2200 : 1600);
+            }
+            var STILL_MS = 800;          // 点数静止多久判定「数据到齐」
+            var lastCount = 0;
+            var grewAt = Date.now();
+            var armedAt = 0;
+            var armedMs = 1600;
+            var applied = false;
+
+            var iv = setInterval(function () {
+              try {
+                if (applied) { clearInterval(iv); return; }
+                var sk = window.__wbSkeleton;
+                var rv = window.__wbReveal;
+                if (!sk || typeof sk.fastForward !== 'function' || !rv || typeof rv.state !== 'function') return;
+                var s = rv.state();
+                var c = s.count;
+                if (!c) return;
+                if (c > lastCount * 1.0001) { grewAt = Date.now(); armedAt = 0; }
+                lastCount = c;
+                if (s.done) { applied = true; clearInterval(iv); return; }
+                // 数据到齐（静止 STILL_MS）⇒ 起保底观赏窗
+                if (Date.now() - grewAt < STILL_MS) return;
+                if (!armedAt) {
+                  armedAt = Date.now();
+                  armedMs = ornamentMs(c);
+                  console.log(TAG + ' · 数据已到齐（count=' + c + '）⇒ 保底观赏窗 ' + armedMs + 'ms 后收尾');
+                  return;
+                }
+                if (Date.now() - armedAt >= armedMs) {
+                  sk.fastForward();
+                  applied = true;
+                  console.log(TAG + ' ✅ 观赏窗结束 ⇒ 收尾到 L4（手机端总时长封顶，实测 11s→~3.5s 量级）');
+                  clearInterval(iv);
+                }
+              } catch (e) { /* 不抛错，失败即沿用原节奏 */ }
+            }, 200);
+          } catch (e) { /* ignore */ }
         })();
         </script>
     </body>

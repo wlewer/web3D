@@ -449,15 +449,21 @@ body[data-page="create"] .page {
 
 /* ═══ 本地模型内联预览层（iframe 保活 blob）═══ */
 .local-viewer {
-  position: fixed; inset: 0; z-index: 200;
+  position: fixed; inset: 0; z-index: 950;  /* ★ 必须压过 .sub-page(z-index:900)：深链打开本地模型时 viewer 若被面板盖住，就会"看起来跳到了本地模型功能页" */
   background: #05080f;
   display: flex; flex-direction: column;
 }
 .local-viewer.hidden { display: none; }
 .local-frame { flex: 1; width: 100%; border: 0; background: #05080f; }
+/* ★ 本地模型预览：父页「✕ 关闭」隐藏（2026-10-22）
+   它会盖住 viewer 自带的「‹ 模型库」返回键，且旧逻辑点它只是掀起 viewer 露出
+   "本地模型预览"面板 ⇒ 用户要多按一次返回，与在线模型（一键回网格）不一致。
+   现统一由 viewer 的「‹ 模型库」返回：postMessage('local-close') → 深链场景
+   history.back() 直接回首页网格。此按钮仅作故障兜底，正常情况下不显示。 */
 .local-close {
+  display: none;
   position: fixed; top: calc(12px + var(--safe-t)); left: calc(12px + var(--safe-l));
-  z-index: 210; padding: 8px 14px; border-radius: 999px; text-decoration: none;
+  z-index: 960; padding: 8px 14px; border-radius: 999px; text-decoration: none;
   font: 600 13px/1 -apple-system, "PingFang SC", sans-serif; color: #e8eefc;
   background: rgba(12,20,38,0.72); border: 1px solid rgba(120,160,255,0.3);
   backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,0.4); cursor: pointer;
@@ -650,6 +656,90 @@ select.text-input { font-family: inherit; appearance: none; -webkit-appearance: 
 }
 .sub-page.hidden { display: none !important; }
 @keyframes subIn { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
+/* ★ 退场动画（与打开 subIn 对称）：关闭时先滑出再 display:none，避免生硬消失 */
+.sub-page.closing { animation: subOut .2s ease forwards; }
+@keyframes subOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(30px); } }
+
+/* ===== 抽帧结果：右侧浮动操作按钮 + 网格缩略图 + 全屏图片预览（2026-10-24） ===== */
+/* ★ 2026-10-27（用户反馈「底部两个悬浮按钮太大、遮挡缩略图」）：
+   原实现 fixed 右下角竖排 + min-width 108px，还叠加 .fab-round 的 66px 圆形 ⇒ 两个大宽药丸
+   悬在缩略图最后一行上。现改为：文档流内居中并排的小药丸（不悬浮、不遮挡、尺寸收敛）。 */
+.frame-actions.hidden { display: none !important; }
+.frame-actions {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 6px;
+}
+.frame-actions button,
+.frame-actions button.fab-round {
+  /* .fab-round（create.html 内联）的 66×66 宽度取消，避免叠加成大圆块 */
+  width: auto;
+  height: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  padding: 9px 22px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6d5df6, #9333ea);
+  color: #fff;
+  font: 600 12.5px/1.25 inherit;
+  letter-spacing: .3px;
+  box-shadow: 0 3px 10px rgba(109, 93, 246, .3);
+  cursor: pointer;
+}
+.frame-actions button:active { transform: translateY(1px) scale(.98); }
+.frame-actions button:disabled { opacity: .6; }
+
+/* ★ 抽帧结果网格：三列方形缩略图（替代原 54px 内联小图） */
+.frame-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.frame-grid img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 8px;
+  cursor: pointer;
+  background: #111;
+}
+
+/* ★ 应用内全屏图片预览：替代 window.open('_blank')——WebView 新开窗口无返回键，用户被迫杀 App */
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 990;
+  background: rgba(0, 0, 0, .93);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.img-lightbox img { max-width: 100%; max-height: 88%; object-fit: contain; }
+.img-lightbox .lb-close {
+  position: absolute;
+  top: calc(14px + env(safe-area-inset-top));
+  right: 14px;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-size: 18px;
+}
+
+/* ===== 折叠提示 + 本地库/最近记录条目（2026-10-24） ===== */
+/* ★ 说明文案收进一行 ⓘ（用户反馈：没必要占首屏地方） */
+.hint-fold { margin-top: 8px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; background: rgba(255,255,255,.03); }
+.hint-fold summary { cursor: pointer; padding: 9px 12px; font-size: 12px; color: #9db2d8; list-style: none; }
+.hint-fold summary::-webkit-details-marker { display: none; }
+.hint-fold[open] summary { border-bottom: 1px solid rgba(255,255,255,.06); }
+/* ★ 本地模型库 / 最近抽帧 列表条目（点选即用） */
+.lib-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 8px; cursor: pointer; }
+.lib-item:active { background: rgba(255,255,255,.06); }
+.lib-item .li-ico { font-size: 16px; }
+.lib-item .li-name { flex: 1; font-size: 12px; color: #dbe4ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-item .li-size { font-size: 11px; color: #8792ad; white-space: nowrap; }
 
 .sub-page-head {
   display: flex; align-items: center; gap: 12px; padding: 12px 16px;

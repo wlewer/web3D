@@ -9,9 +9,32 @@
   <link rel="stylesheet" href="./gallery.css" />
   <!-- app-config.js 必须同步加载：内联脚本要同步读取 AppConfig.BUILD_VERSION -->
   <script src="./app-config.js"></script>
+  <script src="./debug-panel.js"></script>
   <script src="./db-sqlite.js?v=20260811e"></script>
   <!-- ★ 本地模型目录（IndexedDB 持久化）：与 create.html 共用同一份真源 -->
   <script src="./local-models.js"></script>
+  <!-- ★ 2026-10-25 引擎兼容 polyfill 依赖（旧内核 WebView 专项，勿删）：
+       fflate（纯 JS raw-deflate，UMD 挂 window.fflate）——custom-patches.js 的
+       __wbInflateRaw 在 DecompressionStream("deflate-raw") 不可用时回退到它。
+       必须先于 engine-core/custom-patches 加载（同步 script 天然满足）。 -->
+  <script src="./vendor/fflate.min.js"></script>
+  <!-- ★ 2026-10-25 LOD 离线包：本页引 lod-import 仅为读清单（__wbLodImport.list()）把
+       导入的 LOD 包并入网格；本页无 #wbLodHost 宿主 ⇒ 不注入任何 UI（入口在
+       create.html「制作 → 本地模型预览」，用户定稿勿在首页加浮动按钮）。 -->
+  <script src="./lod-import.js"></script>
+  <!-- ★ 2026-10-26 首页也要注册根 SW（此前只有 create/viewer 注册）：
+       首页是用户最先停留的页面，在此装好 sw.js（含 importScripts convert-sw.js 的
+       /converted/ 取数）⇒ 从网格点 LOD 卡片进 viewer 时 SW 已激活，首开即能取数。
+       否则依赖 viewer 页自己 register：首次导航 SW 尚未接管，引擎首轮 fetch 落网络
+       404（要刷新才好）——真机"第一次点开白/黑、刷新才行"的根因。 -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('./sw.js?v=20261027b').catch(function () {});
+      });
+    }
+  </script>
+
   <script defer src="./engine-core.js"></script>
   <script defer src="./custom-patches.js"></script>
 </head>
@@ -145,6 +168,16 @@
         }
         return _snapCache;
       }
+      // ★ 2026-10-26 bfcache 返回兜底（用户反馈"拍照了海报没有及时显示出来替换"）：
+      //   从 viewer 拍照后按「模型库」返回本页，页面可能由往返缓存恢复（pageshow
+      //   persisted=true）——脚本不会重跑，海报/封面缓存还是旧的 ⇒ 强制重读快照
+      //   并重渲染网格，拍的海报立即替换显示。
+      window.addEventListener('pageshow', function (e) {
+        if (!e.persisted) return; // 正常导航本来就会重新初始化
+        _snapPrimed = false; _snapCache = null;
+        getSnapshotStore();                             // 重读 localStorage + SQLite（回调里会刷新分类视图）
+        try { refreshLocalGrabbed(); } catch (_) {}     // 本地/LOD 条目重渲染（海报走 getSavedPoster）
+      });
       function getSavedPoster(path) {
         var store = getSnapshotStore();
         var rec = store[path];
@@ -297,11 +330,24 @@
 
       // ═══ 构建查看器URL ═══
       function buildViewerUrl(model) {
+        // ★ 2026-10-25 LOD 离线包（网格卡片）：导入时已解包逐条目入库，
+        //   直进 viewer 的 octree 路线（不经 create 中转 ⇒ 无闪现、少一跳）。
+        if (model.lodPkg) {
+          // ★ 2026-10-26 管线一致性：补 v= 版本号（另两条打开路径都有）——否则 LOD 打开
+                  //   可能被 WebView 缓存的旧 viewer.html 服务（新探针/SW 修复全在新版里）。
+          // ★ 2026-10-27：root 按包类型（LOD=lod-meta.json / 原生 SOG 松散集=meta.json）判定。
+          var root = model.lodRoot || 'lod-meta.json';
+          return 'viewer.html?v=' + BUILD_VERSION + '&content=' + encodeURIComponent('/converted/' + model.lodPkg + '/' + root);
+        }
         // ★ 本地模型（存在手机 IndexedDB，没有服务端 path）2026-10-12：
         //   blob URL **不能跨页导航** —— 它由当前文档创建，一旦跳走、文档卸载就失效，
-        //   viewer 会拿到一个死链。改成传**稳定 id**，跳到制作页用已跑通的 iframe 本地预览打开。
+        //   viewer 会拿到一个死链。改成传**稳定 id**，跳到制作页已跑通的 iframe 本地预览打开。
         if (model.localId) {
-          return 'create.html?panel=local&open=' + encodeURIComponent(model.localId);
+          // ★ ret=：告诉制作页"从哪来回哪去"（2026-10-23）。返回目标由调用方指定，
+          //   不在 viewer/制作页里写死 → 网格进来的回网格，面板进来的就留在面板。
+          var ret = (location.pathname.split('/').pop() || 'index.html');
+          return 'create.html?panel=local&open=' + encodeURIComponent(model.localId) +
+                 '&ret=' + encodeURIComponent(ret);
         }
         var viewer = pickViewer(model);
         // 版本号放最前，确保 viewer.html 本身也强制刷新，不会被旧缓存覆盖
@@ -701,13 +747,28 @@
           if (strip && state.stripLeft) { strip.scrollLeft = state.stripLeft; }
 
           // ★ 高亮并定位到之前点击的模型
+          //   ⚠ 不能只试一次：此刻网格往往还没渲染完（本机 IndexedDB / models.json / 后端
+          //     多源异步 merge，本地卡片会在随后的重绘里才出现），试一次会被后续重绘换掉
+          //     ⇒ 用户返回后"找不到刚才那个模型在哪"。改为持续重试直到命中（2026-10-23）。
           if (state.clickedId) {
-            highlightClickedModel(state.clickedId);
+            _PENDING_FOCUS = state.clickedId;
+            focusPendingModel(40);   // 40 × 250ms ≈ 10s 内必定命中
           }
         }, 300);
       }
 
+      // ★ 待定位模型：渲染是异步多源合并的，命中前持续重试
+      var _PENDING_FOCUS = null;
+      function focusPendingModel(retriesLeft) {
+        if (!_PENDING_FOCUS) return;
+        var hit = highlightClickedModel(_PENDING_FOCUS);
+        if (hit) { _PENDING_FOCUS = null; return; }
+        if (retriesLeft <= 0) { _PENDING_FOCUS = null; return; }
+        setTimeout(function () { focusPendingModel(retriesLeft - 1); }, 250);
+      }
+
       // ★ 高亮点击过的模型卡片（脉冲动画 + 滚动到可视区域）
+      //   返回 true=已找到并定位；false=该卡片尚未渲染（调用方可据此重试）
       function highlightClickedModel(modelId) {
         // 先在横滑区找
         var stripCards = document.querySelectorAll('.strip-card');
@@ -715,7 +776,7 @@
           if (stripCards[i]._model && (stripCards[i]._model.id === modelId || stripCards[i]._model.name === modelId)) {
             pulseCard(stripCards[i]);
             scrollIntoViewSmooth(stripCards[i]);
-            return;
+            return true;
           }
         }
         // 再在网格区找
@@ -724,9 +785,13 @@
           if (gridCards[j]._model && (gridCards[j]._model.id === modelId || gridCards[j]._model.name === modelId)) {
             pulseCard(gridCards[j]);
             scrollIntoViewSmooth(gridCards[j]);
-            return;
+            return true;
           }
         }
+        // ★ 兜底：按 href 里的本地模型 id 匹配（异步重绘后 _model 可能尚未绑定时也能命中）
+        var link = document.querySelector('.card[href*="open=' + encodeURIComponent(modelId) + '"]');
+        if (link) { pulseCard(link); scrollIntoViewSmooth(link); return true; }
+        return false;
       }
       function pulseCard(el) {
         el.style.transition = 'box-shadow .4s ease';
@@ -844,8 +909,13 @@
       }
 
       // 从查看器返回（bfcache 还原 / 历史回退）时，重新读取 localStorage 海报与镜头并重绘列表
+      // ★ 同时重读本机模型目录（IndexedDB）：在「模型抓取」页新下载的模型，返回首页立即出现在网格。
       window.addEventListener('pageshow', function () {
+        try { refreshLocalGrabbed(); } catch (_) {}
         try { filterByCategory(currentCat); } catch (_) {}
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { try { refreshLocalGrabbed(); } catch (_) {} }
       });
 
       // ═══ 启动：三源合并 + 无感加载 ═══
@@ -880,8 +950,10 @@
       var _localGrabbed = [];
 
       // 任意源变动都重算合并结果并重绘；已显示卡片只增不减，实现无感
+      // ★ _localGrabbed 置于合并首位：用户自己抓取/保存的模型永远置顶显示，
+      //   否则会沉到 124+ 模型列表末尾，被网格懒加载（每页 12 张）挡住「看不见」。
       function renderMerged() {
-        boot(mergeModels([FALLBACK_MODELS, _localJson, _cachedBackend, _backendLatest, _localGrabbed]));
+        boot(mergeModels([_localGrabbed, FALLBACK_MODELS, _localJson, _cachedBackend, _backendLatest]));
         // ★ 数据渲染完成后尝试恢复滚动位置（从 viewer 返回时）
         setTimeout(tryRestoreScroll, 100);
       }
@@ -900,8 +972,42 @@
       // ②-b 本机模型目录（IndexedDB）：抓取下载 / 制作页保存到目录的模型，离线可看。
       //   卡片点击由 buildViewerUrl 特判 → 跳 create.html?panel=local&open=<id>
       //   （blob URL 跨页会失效，只能传稳定 id，不能传 objectURL）
-      if (window.LocalModels) {
-        window.LocalModels.list().then(function (items) {
+      // ★ refreshLocalGrabbed()：bfcache/回退恢复时 IndexedDB 是持久层，必须重读——
+      //   否则在「模型抓取」页新下载的模型，返回首页不会出现在网格里。
+      // LOD 离线包条目（2026-10-26 自查修）：独立计算并始终并入——
+      //   曾写在 LocalModels.list() 的 then 里，若 local-models.js 缺失/异常则整段跳过，
+      //   LOD 包在网格里凭空消失。现在无论本地目录是否可用都合并。
+      var _lodItems = [];
+      function refreshLodItems() {
+        try {
+          var lods = (window.__wbLodImport && window.__wbLodImport.list()) || [];
+          _lodItems = lods.map(function (p) {
+            return {
+              id: 'lod:' + p.key,
+              lodPkg: p.key,
+              lodRoot: p.root || 'lod-meta.json',   // ★ 2026-10-27：LOD=lod-meta.json；原生 SOG 松散集=meta.json
+              name: p.name || 'LOD 包',
+              format: p.kind === 'sog-raw' ? 'SOG' : 'LOD',
+              size: p.size,
+              category: '本地',
+              thumb: '',
+              // ★ 2026-10-26 补 path（=viewer 打开时的 content）：拍照存海报用的键是
+              //   getModelKey()=content 参数，网格卡片经 getSavedPoster(m.path) 匹配——
+              //   此前 LOD 条目没有 path ⇒ 给 LOD 包拍的海报永远对不上号、网格不显示。
+              path: '/converted/' + p.key + '/' + (p.root || 'lod-meta.json'),
+              desc: (p.kind === 'sog-raw' ? 'SuperSplat 原生分片（原格式）' : 'LOD 离线包') + '（离线可用）'
+            };
+          });
+        } catch (_) { _lodItems = []; }
+      }
+      function refreshLocalGrabbed() {
+        refreshLodItems();
+        if (!window.LocalModels) {
+          _localGrabbed = _lodItems.slice();
+          if (_lodItems.length) renderMerged();
+          return Promise.resolve();
+        }
+        return window.LocalModels.list().then(function (items) {
           _localGrabbed = (items || []).map(function (m) {
             return {
               id: m.id,
@@ -914,9 +1020,16 @@
               desc: '本机模型目录（离线可用）',
             };
           });
+          // ★ 2026-10-25 LOD 离线包并入网格（用户定稿：导入后必须在网格体现）。
+          //   清单来自 lod-import 的 localStorage；卡片点击由 buildViewerUrl 的
+          //   lodPkg 分支直进 viewer（无 create 中转）。条目见 refreshLodItems()。
+          //   ⚠ 顺序必须是【LOD 在前】（2026-10-26 自查修）：曾 concat 到本地模型之后，
+          //     网格每页只渲染 12 张 ⇒ 导入的包沉在几十个本地模型后面，用户"看不见"。
+          _localGrabbed = _lodItems.concat(_localGrabbed);
           if (_localGrabbed.length) renderMerged();
         }).catch(function () { _localGrabbed = []; });
       }
+      refreshLocalGrabbed();
 
       // ③ 本地 models.json（开发环境全量数据；随包资源）
       fetch('./models.json')

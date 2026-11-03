@@ -18,7 +18,7 @@
   // ── 构建版本号（页面一律引用 AppConfig.BUILD_VERSION，不再各自写死）──
   //   ⚠️ 升版本时另需同步 viewer.html 里 index.css / custom-patches.js 的 ?v= 静态串
   //      （HTML 静态标签无法读 JS 变量，是唯一允许并存的第二处）。
-  var BUILD_VERSION = '20260811e';
+  var BUILD_VERSION = '20261027d';
 
   // ── API 前缀（OpenSplat 规范：业务请求必须显式带 /api/v1）──
   var API_PREFIX = '/api/v1';
@@ -37,7 +37,7 @@
     frameList: 'web3d_frame_list'
   };
 
-  var cfg = { apiBase: '', webBase: '', useBackend: true, fallbackToLocal: true };
+  var cfg = { apiBase: '', webBase: '', useBackend: true, fallbackToLocal: true, env: 'dev' };
 
   function trimSlash(s) { return String(s == null ? '' : s).trim().replace(/\/+$/, ''); }
   function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
@@ -49,8 +49,11 @@
     .then(function (j) { if (j && typeof j === 'object') { for (var k in j) if (k in cfg) cfg[k] = j[k]; } return cfg; })
     .catch(function () { return cfg; });
 
-  /** 后端 API 根地址；'' 表示未配置（调用方应提示用户去「制作 → 后端连接」填写） */
-  function getApiBase() { return trimSlash(lsGet(LS.apiBase) || cfg.apiBase); }
+  /** 后端 API 根地址；'' 表示未配置（调用方应提示用户去「制作 → 后端连接」填写）
+   *  ★ 2026-10-26（用户定稿）：环境由打包时的 app-config.json 唯一决定——dev 连本地
+   *  开发后端、prod 打包内置客户域名；**不再读 localStorage 覆盖**（lsGet(LS.apiBase)
+   *  遗留数据作废），手机端零配置调整。setApiBase 保留签名但写入不再被读取。 */
+  function getApiBase() { return trimSlash(cfg.apiBase); }
   /** app-config.json 里配置的默认后端地址（供输入框 placeholder 展示） */
   function getDefaultApiBase() { return trimSlash(cfg.apiBase); }
   /** 网页端（官网/本地开发前端）根地址；localStorage 用户覆盖 > app-config.json > 空 */
@@ -134,4 +137,22 @@
     resolveUrl: resolveUrl,
     webUrl: webUrl
   };
+
+  // ── 防缓存导航（2026-10-26 新增）：内页跳转一律带 ?v=BUILD_VERSION ──
+  //   背景：APK 覆盖安装后 WebView 磁盘缓存仍命中旧 create.html（界面"没更新"实锤）。
+  //   版本号随 APK 构建递增，跳转 URL 变化，旧缓存自动失效。
+  function bustNavLinks() {
+    var patch = function () {
+      var links = document.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        var h = links[i].getAttribute('href') || '';
+        if (/\.html(\?|$)/i.test(h) && h.indexOf('v=') < 0 && h.indexOf('//') < 0) {
+          links[i].setAttribute('href', h + (h.indexOf('?') < 0 ? '?' : '&') + 'v=' + BUILD_VERSION);
+        }
+      }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', patch);
+    else patch();
+  }
+  bustNavLinks();
 })(typeof window !== 'undefined' ? window : globalThis);

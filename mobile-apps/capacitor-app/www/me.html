@@ -72,8 +72,8 @@
       <h2>🧹 缓存管理</h2>
       <div class="setting-row">
         <div>
-          <div class="sr-label">清除拍照海报与镜头</div>
-          <div class="sr-sub">仅清除本地保存，不影响模型文件</div>
+          <div class="sr-label">清除镜头设置（保留海报）</div>
+          <div class="sr-sub">仅重置相机参数；海报与模型文件均不受影响</div>
         </div>
         <button class="btn-danger" id="clearBtn" style="width:auto;margin:0;padding:10px 16px">清除</button>
       </div>
@@ -105,6 +105,7 @@
         <div>
           <div class="sr-label">web3D Viewer</div>
           <div class="sr-sub">Capacitor · SuperSplat · Spark · Three.js</div>
+          <div class="sr-sub" id="buildVer"></div>
         </div>
       </div>
     </section>
@@ -126,9 +127,11 @@
   <script>
     (function () {
       var CFG = window.AppConfig || {};
+      try { var _bv = document.getElementById('buildVer'); if (_bv) _bv.textContent = '构建版本 ' + (CFG.BUILD_VERSION || '未知'); } catch (e) {}
       var KEYS = CFG.LS || {};
       var THEME_KEY = KEYS.theme || 'web3d_theme';
       var SNAP_KEY = KEYS.snapshots || 'web3d_viewer_snapshots';
+      var wallExpanded = false; // 海报墙展开状态（默认只显 4 张，「查看全部」展开）
       var BUILD_VERSION = CFG.BUILD_VERSION || '0';
       function applyTheme(t) {
         document.body.setAttribute('data-theme', t);
@@ -276,13 +279,36 @@
         document.getElementById('statPoster').textContent = posterCount;
         document.getElementById('statCam').textContent = camCount;
 
+        // ★ 2026-10-26（用户定稿）海报墙三规则：
+        //   ① 排序：有海报的在前，同组按保存时间最新在前（savedAt 降序）；
+        //   ② 去重：同一模型（显示名相同）只留最新一条——不同 key 指向同一模型
+        //      （如 LOD 包 meta.json 与原始路径）会造成海报重复堆叠；key 乱码先解码；
+        //   ③ 分页：默认只渲染最新 4 张，底部「查看全部」按钮展开/收起，避免墙无限拉长。
+        function dispName(k) {
+          var base = k.split('/').pop() || k;
+          try { base = decodeURIComponent(base); } catch (e) {}
+          return base;
+        }
+        keys.forEach(function (k) { store[k].__name = (modelIndex[k] && modelIndex[k].name) || dispName(k); });
+        keys.sort(function (a, b) {
+          var pa = store[a].poster ? 1 : 0, pb = store[b].poster ? 1 : 0;
+          if (pa !== pb) return pb - pa;
+          return (store[b].savedAt || 0) - (store[a].savedAt || 0);
+        });
+        var seen = {};
+        keys = keys.filter(function (k) {
+          if (seen[store[k].__name]) return false;
+          seen[store[k].__name] = 1; return true;
+        });
+
         var wall = document.getElementById('posterWall');
         var empty = document.getElementById('emptyBox');
         wall.innerHTML = '';
         if (keys.length === 0) { empty.style.display = 'block'; return; }
         empty.style.display = 'none';
 
-        keys.forEach(function (k) {
+        var shown = wallExpanded ? keys : keys.slice(0, 4);
+        shown.forEach(function (k) {
           var r = store[k];
           var label = (modelIndex[k] && modelIndex[k].name) || '';
           var a = document.createElement('a');
@@ -308,6 +334,17 @@
           }
           wall.appendChild(a);
         });
+        // 分页按钮：超过 4 张时才出现（me.html 无内嵌 style，样式内联）
+        if (keys.length > 4) {
+          var more = document.createElement('button');
+          more.type = 'button';
+          more.style.cssText = 'display:block;width:100%;margin-top:10px;padding:11px 0;border-radius:12px;' +
+            'background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.35);color:#7db4ff;' +
+            'font-size:13px;cursor:pointer;font-family:inherit';
+          more.textContent = wallExpanded ? '收起' : '查看全部（共 ' + keys.length + ' 张）';
+          more.addEventListener('click', function () { wallExpanded = !wallExpanded; render(); });
+          wall.appendChild(more);
+        }
         });
       }
 
@@ -320,10 +357,25 @@
       });
 
       document.getElementById('clearBtn').addEventListener('click', function () {
-        try { localStorage.removeItem(SNAP_KEY); } catch (e) {}
+        // ★ 2026-10-26（用户反馈"缓存不应该把海报清理"）：原实现删整个快照键 ⇒ 海报全没。
+        //   改为只清「镜头设置」（camera 字段），海报图（poster）完整保留。
+        try {
+          var ls = JSON.parse(localStorage.getItem(SNAP_KEY) || '{}');
+          Object.keys(ls).forEach(function (k) {
+            if (ls[k] && typeof ls[k] === 'object') delete ls[k].camera;
+          });
+          localStorage.setItem(SNAP_KEY, JSON.stringify(ls));
+        } catch (e) {}
+        // ★ SQLite 同步清 camera（2026-10-26）：只清 LS 的话 viewer 水合（hydrateStore 从 DB 读）
+        //   会把镜头设置复活。海报 poster 字段两源都完整保留。
+        if (window.DB && window.DB.posters) {
+          window.DB.posters.getAll().then(function (list) {
+            (list || []).forEach(function (r) {
+              if (r && r.key && r.camera) window.DB.posters.set(r.key, { poster: r.poster, camera: null, savedAt: r.savedAt, backendId: r.backendId });
+            });
+          }).catch(function () {});
+        }
         render();
-        // 通知首页（若在同一会话）重绘
-        try { window.localStorage.removeItem(SNAP_KEY); } catch (e) {}
       });
     })();
   </script>

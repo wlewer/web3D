@@ -91,6 +91,10 @@
       <h2 id="doneTitle">覆盖度达标 🎉</h2>
       <p id="doneDesc" class="vg-done-desc"></p>
 
+      <!-- ★ 问题清单（2026-10-23）：把"尚未达标"翻译成可执行动作。
+           此前「完成」按钮未达标即禁用 ⇒ 用户永远看不到复盘卡，只能盲目重拍。 -->
+      <ul id="issueList" class="vg-issues"></ul>
+
       <div class="vg-review">
         <div id="azGrid" class="vg-azgrid"></div>
         <ul class="vg-revlist">
@@ -176,6 +180,12 @@
     .vg-done-pct { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:26px; font-weight:800; }
     .vg-done h2 { font-size:19px; margin:6px 0; }
     .vg-done-desc { font-size:13.5px; color:#9fb0d0; margin:0 0 18px; }
+    /* ★ 问题清单（qualityVerdict 输出）：bad=缺角度/缺合格帧；warn=质量复盘项（过快/光线/中心纹理） */
+    .vg-issues { list-style:none; margin:0 0 16px; padding:0; text-align:left; }
+    .vg-issue { font-size:13px; line-height:1.5; padding:9px 12px; border-radius:10px; margin-bottom:8px;
+      background:rgba(239,68,68,.12); color:#fca5a5; border:1px solid rgba(239,68,68,.3); }
+    .vg-issue.warn { background:rgba(245,158,11,.12); color:#fcd34d; border-color:rgba(245,158,11,.3); }
+    .vg-issue.ok { background:rgba(34,197,94,.12); color:#86efac; border-color:rgba(34,197,94,.3); }
 
     .vg-review { display:flex; gap:16px; align-items:center; justify-content:center; margin-bottom:18px; }
     .vg-azgrid { position:relative; width:160px; height:160px; flex-shrink:0; border-radius:50%;
@@ -194,6 +204,14 @@
     .vg-done-note { font-size:12px; color:#7e8db0; margin-top:14px; min-height:16px; }
     .vg-progress { height:8px; background:rgba(255,255,255,.12); border-radius:999px; overflow:hidden; margin-top:8px; }
     .vg-progress-bar { height:100%; width:0%; background:linear-gradient(135deg,#3b82f6,#22d3ee); transition:width .2s; }
+
+    /* ★ 2026-10-26（用户反馈"返回按钮太不美观"）：原 <a class="back-fab"> 无样式定义，
+       裸链接默认蓝紫下划线很丑 → 统一为深色胶囊按钮（与顶栏/查看器返回键一致）。 */
+    .back-fab { position: fixed; top: calc(14px + var(--safe-t, 0px)); left: calc(14px + var(--safe-l, 0px)); z-index: 50;
+      display: inline-flex; align-items: center; gap: 5px; padding: 9px 18px; border-radius: 999px;
+      background: rgba(10, 14, 26, .72); border: 1px solid rgba(255,255,255,.16); color: #e8eefc;
+      font-size: 13px; font-weight: 500; text-decoration: none; backdrop-filter: blur(8px); }
+    .back-fab:active { background: rgba(59,130,246,.28); border-color: rgba(59,130,246,.5); }
   </style>
 
   <script>
@@ -214,11 +232,16 @@
       sharpOk: { t: '清晰 OK', k: 'ok' },
       moving:  { t: '在移动 ✓', k: 'ok' },
       still:   { t: '画面几乎没动', k: 'warn' },
-      pureRot: { t: '在转但画面没动 → 边走边拍', k: 'warn' },
+      pureRot: { t: '原地转圈拍不到立体 → 绕着物体走动拍', k: 'warn' },
+      turntable: { t: '镜头没绕行：请手持手机绕物体缓慢移动', k: 'warn' },
       stall:   { t: '别来回转，匀速绕一圈', k: 'warn' },
       pause:   { t: '继续移动，别停下', k: 'warn' },
       noSensor:{ t: '未检测到方向传感器，请手动绕拍', k: 'warn' },
       lowTex:  { t: '画面变化小，匀速绕拍即可', k: 'ok' },
+      // ★ 3DGS 质量三闸（2026-10-23）：过快(重叠<60%/糊) / 曝光突变(特征匹配失败) / 中心缺纹理
+      tooFast:   { t: '转太快，放慢——重叠不足会重建失败', k: 'warn' },
+      expJump:   { t: '光线突变，尽量保持光照稳定', k: 'warn' },
+      lowCenter: { t: '让物体占满画面中央（中心缺纹理）', k: 'warn' },
       // 走到了但画面不合格（模糊/纯旋转）→ 后端会剔除，必须明确告知，否则用户以为在推进
       needQuality: { t: '走到了但画面不合格：走慢一点、手要稳', k: 'warn' }
     };
@@ -256,6 +279,7 @@
       revSize: document.getElementById('revSize'),
       revBackendRow: document.getElementById('revBackendRow'),
       revBackend: document.getElementById('revBackend'),
+      issueList: document.getElementById('issueList'),
       btnRetake: document.getElementById('btnRetake'),
       btnUpload: document.getElementById('btnUpload'),
       btnFill: document.getElementById('btnFill'),
@@ -393,28 +417,16 @@
       lastAzDist = azDist;
       if (recording && !engine.fillMode && Date.now() - lastProgressAt > 3000) flashHint(HINTS.pause.t, HINTS.pause.k);
 
-      // 防纯旋转 + 视觉融合（优化④）：区分"真纯旋转/停顿"与"低纹理物体小幅位移"
-      // 关键：引擎里 moved 已含 weakMoved（moved = fullMoved || weakMoved），故 !moved 时 weakMoved 必为 false，
-      //   不可写 `!moved && weakMoved`（死分支）。正确分流：
-      //     · 视觉有位移(moved) → 正常绕拍，清零误报累频
-      //     · 视觉不动 但 陀螺仪有位移 → 低纹理/对称物体绕拍 或 原地转圈，温和提示(ok 色)，勿硬判纯旋转
-      //     · 视觉不动 且 陀螺仪也不动 → 真停顿/原地转圈，提示纯旋转
-      var azNow = engine.lastAlpha;
-      if (azNow != null && lastTickAlpha != null) {
-        var dAz = Math.abs(circDelta(azNow, lastTickAlpha));
-        if (dAz > 12) {
-          if (r.moved) {
-            pureRotStreak = Math.max(0, pureRotStreak - 1);                     // 视觉确认有位移 → 正常绕拍
-          } else if (r.gyroMoved) {                                             // 视觉几乎没动但陀螺仪在动：低纹理物体绕拍 或 原地转圈
-            pureRotStreak = Math.max(0, pureRotStreak - 1);                     // 不累频误报
-            if (Date.now() - lastProgressAt > 3000) flashHint(HINTS.lowTex.t, HINTS.lowTex.k);
-          } else {                                                              // 视觉和陀螺仪都没动 → 真停顿/原地转圈
-            pureRotStreak++;
-            if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
-          }
-        } else pureRotStreak = Math.max(0, pureRotStreak - 1);
-        lastTickAlpha = azNow;
-      }
+      // 防纯旋转（2026-10-23 第三轮：引擎块匹配视差逐帧判定，替代旧 dAz>12 视觉近似）：
+      //   pureRot   = 陀螺仪在转 但 全画面等速扫过（中心/边缘块位移一致→无平移视差）
+      //               纯旋转无平移基线，SfM 无法三角化深度——引擎已拦截不计分，这里把原因讲给用户
+      //   turntable = 相机没转 但 画面在变（物体转/镜头未绕行）→ 方位分箱失义，引擎已拦截
+      if (r.pureRot) {
+        pureRotStreak++;
+        if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
+      } else pureRotStreak = Math.max(0, pureRotStreak - 1);
+      if (r.turntable) flashHint(HINTS.turntable.t, HINTS.turntable.k);
+      else if (r.moved && r.weakMoved) flashHint(HINTS.lowTex.t, HINTS.lowTex.k);  // 低纹理：陀螺仪兜底确认，安抚
 
       // 质量提示（复用后端阈值）
       if (r.lum != null) {
@@ -423,7 +435,13 @@
         else setHint(HINTS.lightOk.t, HINTS.lightOk.k);
       }
       if (!r.sharp) flashHint(HINTS.blur.t, HINTS.blur.k); else setHint(HINTS.sharpOk.t, HINTS.sharpOk.k);
-      if (r.moved) setHint(HINTS.moving.t, HINTS.moving.k); else flashHint(HINTS.still.t, HINTS.still.k);
+      // ★ 过快时用「转太快」替代「在移动✓」——过快帧不计覆盖分，必须让用户知道为什么没进度
+      if (r.tooFast) flashHint(HINTS.tooFast.t, HINTS.tooFast.k);
+      else if (r.moved) setHint(HINTS.moving.t, HINTS.moving.k);
+      else flashHint(HINTS.still.t, HINTS.still.k);
+      // ★ 曝光突变 / 中心缺纹理：瞬态质量事件，持续出现则反复点亮（flashHint 1.6s 自动消散）
+      if (r.expJump) flashHint(HINTS.expJump.t, HINTS.expJump.k);
+      if (r.lowCenterTex) flashHint(HINTS.lowCenter.t, HINTS.lowCenter.k);
       if (engine.stalling) flashHint(HINTS.stall.t, HINTS.stall.k);
       if (orientFrames === 0) flashHint(HINTS.noSensor.t, HINTS.noSensor.k);
       // 走到了却始终不合格 → 后端会剔除这些帧，必须点破
@@ -478,7 +496,69 @@
               ? ('还差 ' + (TARGET_AZ - seen) + ' 个角度')
               : ('合格角度 ' + valid + '/' + TARGET_VALID + '：走慢一点让画面清晰'));
       }
-      els.btnDone.disabled = !done;
+      // ★ 不再用 disabled 卡死：未达标也要让用户知道"差什么"，
+      //   按钮文案随达标状态切换，点击后进入复盘卡。
+      els.btnDone.disabled = false;
+      els.btnDone.textContent = done ? '完成取材' : '查看问题';
+    }
+
+    // ═══ 取材是否"拍好"的判定（2026-10-23）═══
+    // 三道门槛全部满足才算拍好，任一不满足给出**具体可执行**的整改项：
+    //   ① 覆盖：12 个方位至少走到 11 个（≥TARGET_AZ）
+    //   ② 合格：其中清晰且有位移的角度 ≥ 8（≥TARGET_VALID，与后端 min_frames 一致）
+    //   ③ 视角：上下三带至少覆盖 2 带（避免只拍到一个高度 ⇒ 重建易塌）
+    function qualityVerdict() {
+      var valid = engine.azimuthCount(), seen = engine.azimuthSeenCount();
+      var el = engine.elevationSpanned();
+      var items = [];
+      if (seen < TARGET_AZ) {
+        items.push({
+          k: 'bad', t: '还差 ' + (TARGET_AZ - seen) + ' 个角度：' +
+            azNames(engine.missingAzimuths()).join('、') + ' 方向还没拍到'
+        });
+      }
+      if (valid < TARGET_VALID) {
+        items.push({
+          k: 'bad', t: '合格角度仅 ' + valid + '/' + TARGET_VALID +
+            '：走慢一点、手要稳，避免模糊和原地转圈'
+        });
+      }
+      if (el < 2) {
+        items.push({
+          k: 'bad', t: '只覆盖了一个高度：再补一圈'
+            + (el === 0 ? '高机位（俯拍）' : '低机位（仰拍）')
+        });
+      }
+      // ★ 3DGS 质量复盘（2026-10-23）：过快 / 曝光突变 / 中心缺纹理 —— 从引擎计数器读取真实发生次数
+      var tooFastN = engine.tooFastCount(), expN = engine.expJumpCount(), lowC = engine.lowCenterCount();
+      if (tooFastN >= 6) {
+        items.push({ k: 'warn', t: '检测到 ' + tooFastN + ' 次转动过快：相邻帧重叠不足易重建失败，绕拍请放慢（约 90°/秒以内）' });
+      }
+      if (expN >= 3) {
+        items.push({ k: 'warn', t: '光线突变 ' + expN + ' 次：曝光抖动会让特征匹配失败，尽量保持光照稳定、避免跨明暗区拍摄' });
+      }
+      if (lowC >= 5) {
+        items.push({ k: 'warn', t: '有 ' + lowC + ' 帧中心缺纹理：让物体占满画面中央、对准有细节的面，别只拍纯色墙面' });
+      }
+      // ★ 原地转圈 / 物体转（2026-10-23 第三轮）：块匹配视差检测出的「无平移基线」帧
+      var prN = engine.pureRotCount(), ttN = engine.turntableCount();
+      if (prN >= 8) {
+        items.push({ k: 'warn', t: '检测到 ' + prN + ' 帧原地转圈：纯旋转拍不到立体结构，请绕着物体走动拍摄（每 30° 换一个站位）' });
+      }
+      if (ttN >= 8) {
+        items.push({ k: 'warn', t: '有 ' + ttN + ' 帧镜头未绕行：转动物体无法计算方位覆盖，请手持手机绕物体缓慢移动' });
+      }
+      return {
+        ok: !items.length, valid: valid, seen: seen, el: el,
+        items: items.length ? items : [{ k: 'ok', t: '覆盖 / 清晰度 / 视角 全部达标，可以训练了' }]
+      };
+    }
+
+    // 方位 → 中文方位名（用于问题清单，用户不用换算角度）
+    function azNames(idxs) {
+      var NAMES = ['正前', '右前', '右侧', '右后', '正后', '左后', '左侧', '左前',
+                 '正前', '右前', '右侧', '右后', '正后'];
+      return (idxs || []).map(function (i) { return NAMES[i] || (i * 30 + '°'); });
     }
 
     // ═══ 提示条 ═══
@@ -554,19 +634,32 @@
       var pct = engine.azimuthPct();          // 合格角度占比 = 真实质量
       els.donePct.textContent = pct;
       els.doneRing.style.strokeDashoffset = DONE_LEN * (1 - pct / 100);
-      if (seen >= TARGET_AZ && valid >= TARGET_VALID) {
-        els.doneTitle.textContent = '覆盖度达标 🎉';
-        els.doneDesc.textContent = '走过 ' + seen + '/12 方位，其中 ' + valid + ' 个画面合格（≥' + TARGET_VALID + '），可上传后台重建 3D 模型。';
+      // ★ 明确回答用户"拍好没有"：达标 / 未达标 + 逐条可执行的整改项
+      var v = qualityVerdict();
+      if (v.ok) {
+        els.doneTitle.textContent = '取材达标 🎉';
+        els.doneDesc.textContent = '覆盖 ' + v.seen + '/12 方位，合格角度 ' + v.valid + '/' +
+          TARGET_VALID + '，可进入抽帧与训练。';
       } else {
-        els.doneTitle.textContent = '尚未达标';
-        els.doneDesc.textContent = '走过 ' + seen + '/12 方位，但合格角度仅 ' + valid + '/' + TARGET_VALID + '，建议按提示重拍或补拍。';
+        els.doneTitle.textContent = '还没拍好';
+        els.doneDesc.textContent = '覆盖 ' + v.seen + '/12 方位、合格角度 ' + v.valid + '/' +
+          TARGET_VALID + '，按下面的清单补一下就行：';
       }
+      els.issueList.innerHTML = '';
+      v.items.forEach(function (it) {
+        var li = document.createElement('li');
+        li.className = 'vg-issue ' + (it.k || '');
+        li.textContent = (it.k === 'ok' ? '✅ ' : '• ') + it.t;
+        els.issueList.appendChild(li);
+      });
       buildAzGrid();
       els.revAz.textContent = valid + '/12';
       els.revSeenAz.textContent = seen + '/12';
       els.revEl.textContent = el + '/3';
-      els.revSharp.textContent = Math.round(engine.last.laplacian);
-      els.revMove.textContent = engine.last.ssim.toFixed(3);
+      // 防御：无有效帧时 engine.last 可能未初始化，避免抛错中断复盘卡渲染
+      var last = engine.last || {};
+      els.revSharp.textContent = (typeof last.laplacian === 'number') ? Math.round(last.laplacian) : '-';
+      els.revMove.textContent = (typeof last.ssim === 'number') ? last.ssim.toFixed(3) : '-';
       els.revBackendRow.classList.add('hidden');
       els.upProg.classList.add('hidden');
       els.btnFill.classList.toggle('hidden', engine.fillMode || engine.missingAzimuths().length === 0);

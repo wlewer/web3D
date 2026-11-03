@@ -1,3 +1,62 @@
+
+// ★ 2026-10-26 诊断可达性修复：真机日志实锤「app 实例不可达（不在全局）」⇒ gsplat 探针/
+//   path 诊断全部挂不上 → _shouldAbort 静默中断（知天下 SOG 黑屏头号嫌疑）无法观测。
+//   引擎 app 可能藏在同源 iframe（viewer.global.app）——统一获取：主文档全局 → 逐层 iframe。
+function __wbGetApp() {
+  if (window.App) return window.App;
+  if (window.pc && window.pc.app) return window.pc.app;
+  try {
+    for (var i = 0; i < window.frames.length; i++) {
+      var w = null;
+      try { w = window.frames[i]; } catch (e) { continue; }
+      if (!w) continue;
+      try { if (w.App) return w.App; } catch (e) {}
+      try { if (w.pc && w.pc.app) return w.pc.app; } catch (e) {}
+      try { if (w.viewer && w.viewer.global && w.viewer.global.app) return w.viewer.global.app; } catch (e) {}
+    }
+  } catch (e) {}
+  return null;
+}
+window.__wbGetApp = __wbGetApp;
+/* ══════════════════════════════════════════════════════════════════════════
+ * ★★★ 引擎兼容 polyfill（2026-10-25 真机实证，勿删/勿改名：index.js 已文本替换转调）★★★
+ * 真机：荣耀 LLY-AN00（Android 14，WebView 内核 <Chrome103，铁证=AbortSignal.timeout 缺失）
+ * 症状：本地 .sog 黑屏、进度条卡 99%、count=0 全程零报错（SogBundleParser 静默吞 TypeError）。
+ * 根因：引擎两处新 API 旧内核缺失——
+ *   ① Blob.prototype.arrayBuffer()（Chrome76+）：downloadArrayBuffer 返回前必经；
+ *   ② DecompressionStream("deflate-raw")（Chrome103+）：SOG zip 内 deflate 瓦片解压。
+ * 电脑端 Chrome 新内核全通过 ⇒ H5 复现不出（曾误判为取数时序，已修正认知）。
+ * 接线：index.js 已文本替换为转调 window.__wbInflateRaw / window.__wbBlobToBuf
+ *   （备份 mobile-apps/index.js.pre-inflate-patch.bak；重打引擎 bundle 后需重做替换，
+ *     锚点唯一性已验证）。vendor/fflate.min.js（UMD，纯 JS）提供全内核 raw-deflate 兜底。
+ * ══════════════════════════════════════════════════════════════════════════ */
+window.__wbBlobToBuf = function (b) {
+  if (b && typeof b.arrayBuffer === 'function') return b.arrayBuffer();
+  // FileReader 兜底：全内核可用的 Blob→ArrayBuffer 通道
+  return new Promise(function (res, rej) {
+    try {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = function () { rej(fr.error); };
+      fr.readAsArrayBuffer(b);
+    } catch (e) { rej(e); }
+  });
+};
+window.__wbInflateRaw = async function (compressed) {
+  try {
+    if (typeof DecompressionStream === 'undefined') throw new Error('no-decompressionstream');
+    var ds = new DecompressionStream('deflate-raw');
+    var out = new Blob([compressed]).stream().pipeThrough(ds);
+    return new Uint8Array(await new Response(out).arrayBuffer());
+  } catch (e) {
+    // 旧内核回退：fflate 纯 JS raw-deflate 解压（全内核兼容，node_modules/fflate 同源）
+    if (window.fflate && typeof fflate.inflateSync === 'function') {
+      return fflate.inflateSync(compressed); // 返回 Uint8Array，与引擎期望一致
+    }
+    throw e;
+  }
+};
+
 /*
  * custom-patches.js —— 手机端体验优化补丁（P0）
  * 目标：首屏骨架占位 / 工具栏保持在底部 / 首屏快开 / 阻尼调优 / 滑动安全区 / 错误兜底
@@ -22,9 +81,13 @@
     // ★ 分块索引：octree 分块 0_0/1_0/2_0/meta.json + 单级流式 meta.json（§9.5 缺口补全：
     //   此前仅 lod-meta.json 索引进缓存，分块 meta.json 未命中 → 二次打开分块仍走网络）
     var META_RE = /(?:^|\/)meta\.json(\?[^#]*)?$/i;
-    // ★ 流式纹理：分块 .webp（means_/quats/scales/sh0/shN_）。限定模型静态目录前缀，
-    //   避免把站点 UI 图片一并塞进 IndexedDB 撑大缓存
+    // ★ 流式纹理缓存判定（2026-10-22 二次拓宽）：旧白名单只认 supersplat-models/static-models/models
+    //   三个目录前缀下的 .webp —— 知天下 CDN（modelres.explorerglobal.cn/.../lod/means_0.webp）
+    //   不在其中 ⇒ 纹理每次打开都整批重下（用户反馈"每个模型每次进来都加载一遍"的主因）。
+    //   现按「流式纹理文件名特征」全域名匹配（means/quats/scales/sh0/shN 前缀是 SOG/SPZ
+    //   流式分片的固定命名），站点 UI 图片（一般无这些前缀）不会误入缓存。
     var TEXTURE_RE = /\/(?:supersplat-models|static-models|models)\/.*\.webp(\?[^#]*)?$/i;
+    var TEXTURE_STREAM_RE = /\/(?:means|quats|scales|sh0|shN)[^\/]*\.webp(\?[^#]*)?$/i;
     var DB_NAME = 'web3d_model_cache', STORE = 'models', VERSION = 1, _dbp = null;
     function openDB() {
       if (_dbp) return _dbp;
@@ -42,7 +105,11 @@
         return new Promise(function (res) {
           try {
             var tx = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
-            tx.onsuccess = function () { res(tx.result || null); };
+            tx.onsuccess = function () {
+              var v = tx.result || null;
+              // 兼容两种历史格式：裸 Blob（旧缓存）/ {b,at} 记录（2026-10-22 起带时间戳供容量清理）
+              res(v ? (v.b ? v : { b: v, at: 0 }) : null);
+            };
             tx.onerror = function () { res(null); };
           } catch (e) { res(null); }
         });
@@ -53,26 +120,59 @@
         if (!db) return false;
         return new Promise(function (res) {
           try {
-            var tx = db.transaction(STORE, 'readwrite').objectStore(STORE).put(blob, key);
-            tx.onsuccess = function () { res(true); };
+            var tx = db.transaction(STORE, 'readwrite');
+            tx.objectStore(STORE).put({ b: blob, at: Date.now() }, key);
+            tx.oncomplete = function () { res(true); try { maybeEvict(db); } catch (e) {} };
             tx.onerror = function () { res(false); };
           } catch (e) { res(false); }
         });
       }).catch(function () { return false; });
+    }
+    // ★ 容量护栏（2026-10-22）：缓存此前无上限，重度使用会把 IndexedDB 撑爆（手机配额报错后
+    //   静默退化为"每次全量重下"）。低频触发（5% 概率 + 60s 节流）：总量 > 900MB 时按
+    //   最旧优先（at 升序）清到 700MB。旧裸 Blob 条目无时间戳按最旧处理。
+    var CACHE_LIMIT = 900 * 1048576, CACHE_TARGET = 700 * 1048576, _lastEvict = 0;
+    function maybeEvict(db) {
+      var now = Date.now();
+      if (now - _lastEvict < 60000 || Math.random() > 0.05) return;
+      _lastEvict = now;
+      var tx = db.transaction(STORE, 'readonly');
+      var req = tx.objectStore(STORE).openCursor();
+      var items = [], total = 0;
+      req.onsuccess = function () {
+        var c = req.result;
+        if (!c) {
+          if (total <= CACHE_LIMIT) return;
+          items.sort(function (a, b) { return a.at - b.at; });
+          var tx2 = db.transaction(STORE, 'readwrite');
+          var st = tx2.objectStore(STORE), i = 0;
+          (function next() {
+            while (total > CACHE_TARGET && i < items.length) {
+              total -= items[i].size; st.delete(items[i].key); i++;
+            }
+          })();
+          console.log('[wb:cache] 容量清理：超 900MB，已清最旧 ' + i + ' 条');
+          return;
+        }
+        var v = c.value, size = (v && v.b && v.b.size) || (v && v.size) || 0;
+        items.push({ key: c.key, at: (v && v.at) || 0, size: size });
+        total += size;
+        c.continue();
+      };
     }
     var _orig = window.fetch ? window.fetch.bind(window) : null;
     if (!_orig) return;
     window.fetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && input.url) || '';
       // 模型主体 + 分块索引(meta.json) + 流式纹理(.webp) 才进 IndexedDB
-      var isModelAsset = MODEL_RE.test(url) || META_RE.test(url) || TEXTURE_RE.test(url);
+      var isModelAsset = MODEL_RE.test(url) || META_RE.test(url) || TEXTURE_RE.test(url) || TEXTURE_STREAM_RE.test(url);
       if (!isModelAsset) return _orig(input, init); // 非模型请求透传
       return getCached(url).then(function (cached) {
         if (cached) {
           // 命中缓存：用 Blob 构造带可读流的 Response，进度瞬时 100%（秒开）
-          var sz = cached.size;
+          var sz = cached.b.size;
           if (window.__wbDlProgress) try { window.__wbDlProgress(url, sz, sz); } catch (e) {}
-          return new Response(cached, { status: 200, headers: { 'content-length': String(sz) } });
+          return new Response(cached.b, { status: 200, headers: { 'content-length': String(sz) } });
         }
         return _orig(input, init).then(function (res) {
           if (!res || !res.ok) return res;
@@ -345,4 +445,179 @@
     revealPoster: revealPoster,
     showHint: showHint
   };
+})();
+
+// ★ 2026-10-25 黑屏看门狗 v2（限次显形兜底）
+// 仅处理「数据已解析出点、但 reveal 显形动画没收口」的兜底。解析失败（count 恒为 0、
+// meta.json not found 等）由下方 installAssetErrorProbe 单独暴露，不要在此盲猜格式。
+(function installRevealWatchdog() {
+  var TAG = '[wb:reveal-watchdog]';
+  var attempts = 0, lastAt = 0, doneFor = null;
+  function getDevice() {
+    try {
+      var app = __wbGetApp() || null;
+      if (app && app.graphicsDevice) return app.graphicsDevice;
+    } catch (e) {}
+    return null;
+  }
+  var iv = setInterval(function () {
+    try {
+      var rev = window.__wbReveal;
+      if (!rev || !rev.state) return;
+      var st = rev.state();
+      if (!st || !st.installed) return;
+      if (st.count <= 0) return; // 解析失败（count 恒 0）由 installAssetErrorProbe 暴露，看门狗不处理
+      var key = String(st.count);
+      if (doneFor === key) return;
+      if (st.revealK >= st.count && st.done) { doneFor = key; return; }
+      var now = Date.now();
+      if (attempts >= 3 || now - lastAt < 5000) return;
+      attempts++; lastAt = now;
+      // ① shader 补丁未打上 → 引擎手动补丁 API 兜底（每帧钩子失败时的静默路径）
+      if (!st.shaderPatched) {
+        var fx = window.__wbRevealChunkFx, dev = getDevice();
+        if (fx && typeof fx.patch === 'function' && dev) {
+          try { fx.patch(dev); } catch (e) {}
+        }
+      }
+      // ② 强制显形：fastForward 仅第 1 次调用；setProgress(1) 直接拉满 reveal
+      var sk = window.__wbSkeleton, ffed = false;
+      if (attempts === 1 && sk && typeof sk.fastForward === 'function') {
+        try { sk.fastForward(); ffed = true; } catch (e) {}
+      }
+      var prog = false;
+      if (typeof rev.setProgress === 'function') { try { prog = rev.setProgress(1); } catch (e) {} }
+      if (sk && typeof sk.setToneOverride === 'function') { try { sk.setToneOverride(1); } catch (e) {} }
+      console.log(TAG + ' 兜底#' + attempts + ' fastForward=' + ffed + ' setProgress=' + prog +
+        ' shaderPatched=' + st.shaderPatched + ' count=' + st.count + ' revealK=' + st.revealK +
+        ' done=' + st.done);
+      if (attempts >= 3) {
+        console.log(TAG + ' 3 次兜底用尽，停止轮询（若仍黑屏，请看上方 [wb] 补丁警告定位注入失败原因）');
+        clearInterval(iv);
+      }
+    } catch (e) {}
+  }, 1500);
+  setTimeout(function () { clearInterval(iv); }, 120000); // 绝对上限 2 分钟
+  console.log(TAG + ' 已挂载 v2（限次显形兜底，解析失败由 installAssetErrorProbe 暴露）');
+})();
+
+// ★ 2026-10-25 模型加载错误探针（破解「黑屏零报错」）
+// SogBundleParser 解析失败走 callback("Error: meta.json not found") —— 是【字符串回调而非 throw】，
+//   引擎只把它转成 asset 'error' 事件，console.error 收不到 ⇒ 黑屏全程零报错、只能盲猜。
+// 这里监听 app.assets 的 error 事件，把真实失败原因打到 debug-panel，一锤定音（见 viewer.html 铁律注释）。
+(function installAssetErrorProbe() {
+  var TAG = '[wb:asset-error]';
+  function attach(app) {
+    if (!app || !app.assets || app.__wbAssetErrAttached) return;
+    app.__wbAssetErrAttached = true;
+    app.assets.on('error', function (a, b) {
+      // pc AssetRegistry 触发签名为 (err, asset)，但不同版本可能顺序相反，兼容处理
+      var err = (a && (a.message !== undefined || typeof a === 'string')) ? a : b;
+      var asset = (a && a.file) ? a : (b && b.file ? b : null);
+      var msg = (err && (err.message || err)) || String(err);
+      var fn = asset && asset.file && (asset.file.filename || asset.file.url) || (asset && asset.name) || '';
+      console.error(TAG + ' ' + fn + ' ⇒ ' + msg);
+      var add = (window.DebugPanel && DebugPanel.log);
+      if (add) add('模型加载错误', fn + ' ⇒ ' + msg);
+    });
+  }
+  var tries = 0;
+  var iv = setInterval(function () {
+    tries++;
+    var app = __wbGetApp();
+    if (app && app.assets) { attach(app); clearInterval(iv); return; }
+    if (tries > 60) clearInterval(iv); // ~18s 内未就绪则放弃，不阻塞
+  }, 300);
+})();
+
+// ★★★ 2026-10-25 SOG 模型取数健壮化 + fetch 取证探针（真机黑屏排查收口）★★★
+// 【已实证】电脑端无头复现链路（tests/probe_mobile_viewer.mjs）证明：同一份 www 引擎代码
+//   在桌面浏览器加载同一 .sog 完美渲染（194 万点，CDP 截图出画面）——引擎/补丁/解析/阀门全好。
+//   真机差异只剩「取数时序竞争」类：viewer.html 求值时 contents=fetch(/__local__/…) 立即发出，
+//   而真机 SW/IndexedDB 就绪慢于它 → 首取失败 → downloadArrayBuffer await 失败 → 资产死 →
+//   renderers=0/count=0，且真机 app 不可达（所有依赖 app.assets 的错误探针挂不上）→ 全静默。
+// 【修法 A】viewer.html：contents 改为带重试的健壮 fetch（见其源码注释）。
+// 【修法 B】下方 installFetchProbe：包一层 window.fetch，把 .sog/__local__ 请求的
+//   最终结果（状态/耗时/失败原因）写进 DebugPanel —— 不依赖 app，真机必有可见证据。
+// 【勿删】探针是黑屏排查的唯一真机可见通道；确认真机恢复正常后再考虑收编。
+(function installFetchProbe() {
+  var TAG = '[wb:fetch]';
+  if (window.__wbFetchProbed) return;
+  window.__wbFetchProbed = true;
+  var origFetch = window.fetch.bind(window);
+  var thr = {};
+  window.fetch = function (input, init) {
+    var url = '';
+    try { url = (input && input.url) ? input.url : String(input); } catch (e) {}
+    var t0 = Date.now();
+    var p = origFetch(input, init);
+    if (/__local__|\.sog|local-model|converted\//.test(url)) {
+      return p.then(function (r) {
+        var key = url.split('?')[0] + '|' + r.status;
+        if (!thr[key] || Date.now() - thr[key] > 8000) {
+          thr[key] = Date.now();
+          console.log(TAG + ' ' + r.status + ' ' + url.slice(0, 100) + ' ' + (Date.now() - t0) + 'ms');
+          var add = (window.DebugPanel && DebugPanel.log);
+          if (add) add('取数fetch', r.status + ' ' + url.slice(0, 80) + ' ' + (Date.now() - t0) + 'ms');
+        }
+        return r;
+      }, function (e) {
+        console.error(TAG + ' FAIL ' + url.slice(0, 100) + ' :: ' + (e && (e.message || e)));
+        var add = (window.DebugPanel && DebugPanel.log);
+        if (add) add('取数fetch失败', url.slice(0, 80) + ' :: ' + (e && (e.message || e)));
+        throw e;
+      });
+    }
+    return p;
+  };
+})();
+
+// ★ 2026-10-25 gsplat 资源加载决定性探针（一锤定音：资源是建出来了还是被静默 abort）
+// 背景：知天下 .sog 黑屏，[取数探测]证明 zip 合法含 meta.json、[模型加载错误]探针零触发 ⇒ 解析没报错。
+//   但 count=0 / 着色器 0 编译。SogBundleParser.load 中途有多处 `if(this._shouldAbort(...)) callback(null,null)`
+//   —— 这是「loaded 但 resource=null」的静默成功：注册表视为成功、错误探针永不响。本探针监听
+//   gsplat 资产 load 完成，打印 resource 类型 / numSplats / 是否加载后立刻被 unload，直接区分：
+//     · resource=GSplatSogResource, numSplats>0 ⇒ 资源 OK，问题在 reveal/渲染链路（非解析）
+//     · resource=null ⇒ 被 _shouldAbort 静默 abort（资产被 unload / 移出注册表）→ 查 unload 来源
+(function installGsplatProbe() {
+  var TAG = '[wb:gsplat]';
+  function attach(app) {
+    if (!app || !app.assets || app.__wbGsplatProbe) return;
+    app.__wbGsplatProbe = true;
+    app.assets.on('load', function (asset) {
+      if (!asset || asset.type !== 'gsplat') return;
+      var res = asset.resource;
+      var n = res ? (res.numSplats != null ? res.numSplats : (res.count != null ? res.count : '?')) : 'null';
+      var info = 'loaded=' + asset.loaded + ' resource=' + (res ? res.constructor.name : 'null') +
+        ' numSplats=' + n + ' sceneEntities=' + (app.root && app.root.children ? app.root.children.length : '?');
+      console.log(TAG + ' load ' + info);
+      var add = (window.DebugPanel && DebugPanel.log);
+      if (add) add('gsplat加载', info);
+      // 若静默 abort 走了 callback(null,null)，asset 会是 loaded=true 但 resource=null
+      if (!res) {
+        console.warn(TAG + ' ⚠️ 资源为 null（疑似 _shouldAbort 静默 callback(null,null)）');
+        if (add) add('gsplat空资源', '⚠️ resource=null → 解析被静默中断，查 unload/remove 来源');
+      }
+      asset.once('unload', function () {
+        console.log(TAG + ' UNLOADED（资源加载后遭卸载）');
+        if (add) add('gsplat卸载', '加载后资产被 unload → 这是 _shouldAbort 的触发源');
+      });
+    });
+    app.assets.on('error', function (a, b) {
+      var asset = (a && a.type) ? a : (b && b.type ? b : null);
+      if (asset && asset.type === 'gsplat') {
+        var err = (a && (a.message !== undefined || typeof a === 'string')) ? a : b;
+        console.error(TAG + ' ERROR ' + (err && (err.message || err)));
+        var add = (window.DebugPanel && DebugPanel.log);
+        if (add) add('gsplat错误', String(err && (err.message || err)));
+      }
+    });
+  }
+  var tries = 0;
+  var iv = setInterval(function () {
+    tries++;
+    var app = __wbGetApp();
+    if (app && app.assets) { attach(app); clearInterval(iv); return; }
+    if (tries > 60) clearInterval(iv);
+  }, 300);
 })();

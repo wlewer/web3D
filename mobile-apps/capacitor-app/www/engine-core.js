@@ -156,7 +156,9 @@
     if (!url) return false;
     const lower = url.toLowerCase();
     if (lower.includes('meta.json') || lower.endsWith('.json')) return false;
-    return /\.(ply|spz|splat|ksplat|rad|glb|gltf|obj|stl)(\?.*)?$/i.test(lower);
+    // ★ 2026-10-25：原正则漏了 .sog —— SOG 是标准高斯格式，也是本项目抓取/转换的主用格式，
+    //   漏掉会让含 .sog 的模型被判为"不可用"而遭过滤（等同被黑名单排除）。补上，确保高斯格式齐全。
+    return /\.(ply|spz|splat|ksplat|rad|sog|glb|gltf|obj|stl)(\?.*)?$/i.test(lower);
   }
 
   function resolveModelUrl(streamUrl, modelUrl) {
