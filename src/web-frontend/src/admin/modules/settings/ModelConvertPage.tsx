@@ -119,6 +119,28 @@ function fmtElapsedSince(iso?: string, status?: ConvertRecord['status']): string
   return `${prefix} ${s}秒`;
 }
 
+/** 真实转换链路（不是「源格式 ⇒ 目标格式」两截）。
+ *  后端 LOD 管线：SOG/SPZ/JSON →（归一化）**PLY** →（逐档抽稀 + GPU 栅格化）**LOD-SOG**；
+ *  碰撞：lod-meta/meta.json →（体素化）**碰撞体**；流式：SOG → **meta.json 纹理**。
+ *  之前直接拿 source_format ⇒ target_format 拼，SOG 直接跳到 LOD-SOG、JSON 变成"碰撞体"，
+ *  中间的 PLY 完全看不见，所以看起来"格式对不上"。 */
+function formatChain(r: ConvertRecord): string[] {
+  const src = String(r.sourceFormat || '').toLowerCase();
+  const tf = String(r.targetFormat || '').toLowerCase();
+  const tid = String(r.taskId || '');
+  const srcLabel = src && src !== 'unknown' ? src.toUpperCase() : '';
+  if (tf.includes('collision') || tid.startsWith('auto-col-')) {
+    return ['meta.json', '碰撞体'];
+  }
+  if (tf.includes('lod') || tid.startsWith('auto-lod-') || tid.startsWith('batch-lod-')) {
+    return [srcLabel || '未知', 'PLY', 'LOD-SOG'];
+  }
+  if (tf === 'streaming' || tf === 'auto') {
+    return [srcLabel || '未知', '流式 SOG'];
+  }
+  return [srcLabel || '未知'];
+}
+
 /** 高斯点数人类可读：≥1亿→X.XX亿；≥1万→X.X万；否则原样（千分位）。 */
 function fmtGauss(n?: number): string {
   if (!n || n <= 0) return '—';
@@ -877,16 +899,25 @@ const ModelConvertPage: React.FC = () => {
       ),
     },
     {
-      title: '格式', key: 'format', width: 110,
-      render: (_: any, r: ConvertRecord) => (
-        <Space size={4}>
-          <Tag color="blue">{r.sourceFormat.toUpperCase()}</Tag>
-          <SwapOutlined style={{ fontSize: 11, color: token.colorTextTertiary }} />
-          <Tag color={r.targetFormat === 'auto' ? 'volcano' : 'green'}>
-            {r.targetFormat === 'auto' ? '🎬 流式' : r.targetFormat.toUpperCase()}
-          </Tag>
-        </Space>
-      ),
+      title: '格式', key: 'format', width: 190,
+      render: (_: any, r: ConvertRecord) => {
+        const steps = formatChain(r);
+        return (
+          <Space size={3} wrap>
+            {steps.map((s, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <SwapOutlined style={{ fontSize: 10, color: token.colorTextTertiary }} />}
+                <Tag
+                  color={i === 0 ? 'blue' : (i === steps.length - 1 ? (s === '碰撞体' ? 'cyan' : 'green') : 'default')}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {s}
+                </Tag>
+              </React.Fragment>
+            ))}
+          </Space>
+        );
+      },
     },
     { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 75 },
     {
