@@ -78,6 +78,15 @@ interface ConvertRecord {
   taskId?: string;
   createdAt: string;
   elapsed?: string;
+  // ★ 2026-11-04（用户诉求）：高斯点数 / 档位 / 分块碎片数（后端按产物 lod-meta.json 反算）
+  gaussians?: number;
+  lodLevels?: number;
+  lodLevelCounts?: number[];
+  lodChunkCounts?: number[];
+  lodChunkTotal?: number;
+  chunkTier?: string;
+  lodChunkK?: number;
+  lodChunkExtent?: number;
 }
 
 /**
@@ -108,6 +117,14 @@ function fmtElapsedSince(iso?: string, status?: ConvertRecord['status']): string
   if (s >= 3600) return `${prefix} ${Math.floor(s / 3600)}小时${Math.floor((s % 3600) / 60)}分`;
   if (s >= 60) return `${prefix} ${Math.floor(s / 60)}分${s % 60}秒`;
   return `${prefix} ${s}秒`;
+}
+
+/** 高斯点数人类可读：≥1亿→X.XX亿；≥1万→X.X万；否则原样（千分位）。 */
+function fmtGauss(n?: number): string {
+  if (!n || n <= 0) return '—';
+  if (n >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
+  if (n >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+  return n.toLocaleString();
 }
 
 const ModelConvertPage: React.FC = () => {
@@ -307,6 +324,15 @@ const ModelConvertPage: React.FC = () => {
         createdAt: r.createdAt || r.created_at || '',
         generatedCount: r.generated_count ?? r.generatedCount,
         expectedCount: r.expected_count ?? r.expectedCount,
+        // ★ 2026-11-04：高斯点数 / 档位 / 分块碎片（后端按产物 lod-meta.json 反算，可能缺省）
+        gaussians: r.gaussians ?? undefined,
+        lodLevels: r.lodLevels ?? r.lod_levels ?? undefined,
+        lodLevelCounts: r.lodLevelCounts ?? r.lod_level_counts ?? undefined,
+        lodChunkCounts: r.lodChunkCounts ?? r.lod_chunk_counts ?? undefined,
+        lodChunkTotal: r.lodChunkTotal ?? r.lod_chunk_total ?? undefined,
+        chunkTier: r.chunkTier ?? r.chunk_tier ?? undefined,
+        lodChunkK: r.lodChunkK ?? r.lod_chunk_k ?? undefined,
+        lodChunkExtent: r.lodChunkExtent ?? r.lod_chunk_extent ?? undefined,
       }));
 
       const localRecords: ConvertRecord[] = [];
@@ -863,6 +889,46 @@ const ModelConvertPage: React.FC = () => {
       ),
     },
     { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 75 },
+    {
+      // ★ 2026-11-04（用户诉求）：一列看全「高斯点数 / 点数档位 / 层级与文件碎片数」，
+      //   数据全部来自产物 lod-meta.json（counts + filenames 前缀 + asset.chunkGaussians），
+      //   可与实际落盘目录逐档对数，判断分块是否切对了。鼠标悬停看逐档明细。
+      title: '高斯点数/分块', key: 'gaussCol', width: 190,
+      render: (_: any, r: ConvertRecord) => {
+        if (!r.gaussians) return <Text type="secondary" style={{ fontSize: 10 }}>—</Text>;
+        const total = r.lodChunkTotal ?? 0;
+        const lvCounts = r.lodLevelCounts || [];
+        const chCounts = r.lodChunkCounts || [];
+        const k = r.lodChunkK || 0;
+        const actual = k ? `${k}K${r.lodChunkExtent ? '/' + r.lodChunkExtent + 'm' : ''}` : '';
+        const expect = k ? lvCounts.map((n) => Math.ceil(n / (k * 1024))).join(' / ') : '—';
+        const tip = [
+          `最细层(源全量)：${r.gaussians.toLocaleString()} 点`,
+          `各档点数：${lvCounts.map((n) => n.toLocaleString()).join(' / ') || '—'}`,
+          `各档分块：${chCounts.join(' / ') || '—'}（合计 ${total}）`,
+          `自动档位：${r.chunkTier || '—'}`,
+          `实际分块：${actual || '—'}`,
+          `期望块数(按实际 K)：${expect}`,
+        ].join('\n');
+        return (
+          <Tooltip title={<pre style={{ margin: 0, fontSize: 11, whiteSpace: 'pre-wrap' }}>{tip}</pre>}>
+            <div>
+              <Space size={4} wrap>
+                <Text strong style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{fmtGauss(r.gaussians)}</Text>
+                {r.chunkTier && (
+                  <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 10 }}>
+                    {r.chunkTier.split(' · ')[0]}
+                  </Tag>
+                )}
+              </Space>
+              <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>
+                {r.lodLevels ?? 0} 档 · {total} 块{actual ? ` · ${actual}` : ''}
+              </Text>
+            </div>
+          </Tooltip>
+        );
+      },
+    },
     {
       title: '进度/状态', key: 'progressCol', width: 155,
       render: (_: any, r: ConvertRecord) => (

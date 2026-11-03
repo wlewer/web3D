@@ -2572,6 +2572,28 @@ def auto_chunk_k(total_splats: int) -> int:
     return 256            # >1 亿点兜底
 
 
+def gauss_tier_label(total_splats: int) -> str:
+    """点数 → 「档位 · 每块 K」文案（与 auto_chunk_k 同源，供转换记录页自证分块是否对得上）。
+
+    只描述**切块粒度**，与画质无关。档位表见 AUTO_LOD_CHUNK_TIERS（100万~1亿，>1亿兜底 256K）。
+    """
+    try:
+        n = int(total_splats)
+    except Exception:
+        return ""
+    if n <= 0:
+        return ""
+    _names = [
+        (1_000_000, "100万档"), (3_000_000, "300万档"), (5_000_000, "500万档"),
+        (8_000_000, "800万档"), (10_000_000, "1000万档"), (50_000_000, "5000万档"),
+        (80_000_000, "8000万档"), (100_000_000, "1亿档"),
+    ]
+    for limit, name in _names:
+        if n <= limit:
+            return f"{name} · {auto_chunk_k(n)}K/块"
+    return f"超大档(>1亿) · {auto_chunk_k(n)}K/块"
+
+
 _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
@@ -4689,6 +4711,39 @@ async def get_convert_history(
                 _sz = _lookup_source_size(r.file_name)
                 if _sz:
                     item["file_size"] = item["fileSize"] = _fmt_bytes(_sz)
+        except Exception:  # noqa: BLE001
+            pass
+        # ★★ 2026-11-04（用户诉求）：转换记录要能**自证**「高斯点数 / 点数档位 / 分块碎片数」是否对得上。
+        #   点数取 LOD 产物 lod-meta.json 的 counts（最细层=源全量，其余为各档抽稀目标）；
+        #   分块数按 filenames 里的 `<档位>_<序号>/` 前缀统计（= 实际落盘的碎片目录数）。
+        #   只对存在 converted/<stem>/lod-meta.json 的记录做；读不到就留空，绝不拖慢列表。
+        try:
+            _stem = os.path.splitext(r.file_name or "")[0]
+            _lm = MODELS_DIR / "converted" / _stem / "lod-meta.json"
+            if _stem and _lm.is_file() and _lm.stat().st_size <= 4 * 1024 * 1024:
+                _md = json.loads(_lm.read_text(encoding="utf-8"))
+                _counts = [int(x) for x in (_md.get("counts") or []) if str(x).isdigit()]
+                if _counts:
+                    _per: dict = {}
+                    for _f in (_md.get("filenames") or []):
+                        _lv = str(_f).split("/")[0].split("_")[0]
+                        if _lv.isdigit():
+                            _per[_lv] = _per.get(_lv, 0) + 1
+                    _chunks = [int(_per.get(str(i), 0)) for i in range(len(_counts))]
+                    item["gaussians"] = _counts[0]
+                    item["lodLevels"] = len(_counts)
+                    item["lodLevelCounts"] = _counts
+                    item["lodChunkCounts"] = _chunks
+                    item["lodChunkTotal"] = sum(_chunks)
+                    item["chunkTier"] = gauss_tier_label(_counts[0])
+                    # ★ 实际每块 K/范围（来自产物 asset.chunkGaussians/chunkExtent）——
+                    #   与"源点数自动档"可能不同（组装撞 TDR 会自动降档到更小 K），列出来才可自证。
+                    _asset = _md.get("asset") or {}
+                    try:
+                        item["lodChunkK"] = int(_asset.get("chunkGaussians") or 0) // 1024
+                        item["lodChunkExtent"] = _asset.get("chunkExtent")
+                    except Exception:  # noqa: BLE001
+                        pass
         except Exception:  # noqa: BLE001
             pass
         # ★ 对 running/partial 状态的任务，扫描实际生成的 webp 文件数
