@@ -762,8 +762,14 @@ async def _acquire_build_lock_file(task_id: str) -> bool:
             raise RuntimeError("任务已取消（排队中被用户停止）")
         if task_id in _FORCE_START_TASKS:
             logger.info(f"[{task_id}] 强制启动：跳过机器级串行锁，立即开始")
-            _write_status(task_id, "running", 5, "强制启动（已跳过串行锁）...")
-            asyncio.create_task(_upsert_db_record(task_id, "running", 5, "强制启动（已跳过串行锁）..."))
+            # ★ 2026-11-03（#63 展示准确性）：这里跳过的是**跨进程文件锁**，而调用方随后还要
+            #   等进程内 `_LARGE_FILE_LOCK`。实测冰河期 auto-lod-47b814a5 在 15:53:42 被写成
+            #   running/5%「已跳过串行锁」，而全机只有 batch 那一个 splat-transform 进程 ⇒
+            #   它其实卡在进程内锁上 1h18m，页面却显示"正在转换"。排队语义必须如实：
+            #   拿到执行权（_build_lod_official 里两把锁都过手）才翻 running。
+            _write_status(task_id, "queued", 0, "强制启动：已跳过全机串行锁，等待本机建造槽位...")
+            asyncio.create_task(_upsert_db_record(
+                task_id, "queued", 0, "强制启动：已跳过全机串行锁，等待本机建造槽位..."))
             return True
         if _try_acquire_build_lock_file(task_id):
             return waited
@@ -3230,6 +3236,12 @@ async def _build_lod_official(
         return await _build_lod_official_impl(task_id, src_ply, out_dir, cfg, timeout_sec)
     async with _global_build_lock(task_id):
         async with _LARGE_FILE_LOCK:
+            # ★ 2026-11-03（#63/#64）：走到这里才是**两把锁都过手**（跨进程文件锁 + 进程内建造槽位）。
+            #   ① 消费 force-start 标记：它若残留，history 的僵尸判定会被永久豁免，
+            #      死记录可以无限期挂着 running 且前端「已运行」一直累加（实测 1h18m 仍在涨）。
+            #   ② 在这里翻 running：排队/等槽位期间保持 queued，页面不再把"等待"演成"在转换"。
+            _FORCE_START_TASKS.discard(task_id)
+            _write_status(task_id, "running", 5, "已获得本机建造槽位，开始 LOD 建造...")
             if skip_if_exists:
                 # ★ 判"是否已就绪"必须拿源点数当尺子，否则薄档会被永久当作有效产物
                 _exp_full = None
@@ -4596,7 +4608,20 @@ async def get_convert_history(
 
                     # ★ 前置检查：任务是否在活跃队列中（正在运行 → 绝非僵尸）
                     #   _RUNNING_PROCS 是已注册子进程的运行中任务表（即 _ACTIVE_TASKS 的真源）
-                    is_actively_running = r.task_id in _RUNNING_PROCS or r.task_id in _FORCE_START_TASKS
+                    # ★ 2026-11-03（#64）：force-start 标记只说明"用户要求跳过排队"，**不证明进程还活着**。
+                    #   旧写法把该标记直接当活跃 ⇒ 标记泄漏的记录永久豁免僵尸检测，页面挂着 running
+                    #   且「已运行」按 started_at 一直涨（冰河期实测 1h18m 无一次状态刷新）。
+                    #   现在只有「子进程在册」算硬活跃；仅有 force 标记时还要求 status.json 近 10 分钟有更新。
+                    _force_live = False
+                    if r.task_id in _FORCE_START_TASKS and status_path.exists():
+                        try:
+                            _force_live = (time.time() - status_path.stat().st_mtime) < 600
+                        except OSError:
+                            _force_live = False
+                    is_actively_running = (
+                        r.task_id in _RUNNING_PROCS
+                        or (r.task_id in _FORCE_START_TASKS and _force_live)
+                    )
 
                     if not is_actively_running:
                         # 检查1: status.json 超过 30 分钟未更新（SOG 大文件解码可能需较长时间）
@@ -4786,8 +4811,15 @@ async def delete_convert_history(
             file_name = rec.file_name
             rec_status = rec.status
             rec_model_id = rec.model_id
-            if delete_artifacts and rec.status == "running":
-                raise HTTPException(status_code=409, detail="该任务仍在运行，请先停止/等待结束再删除产物")
+            # ★ 2026-11-03（#65）：删除 DB 行**不会**终止已在跑的进程。实测用户 15:53:33 删掉
+            #   batch-lod-c4ab996b-1 的行后，splat-transform 照跑（PID 6528 至今仍在组装），
+            #   但转换记录页再也看不到它 ⇒ 真进度失踪、机器白烧且无人知晓。
+            #   因此运行中任务的记录一律先「停止」再删，与产物删除同一条尺子。
+            if rec.status == "running":
+                raise HTTPException(
+                    status_code=409,
+                    detail="该任务仍在运行：删除记录并不会终止进程，会变成「页面看不到、机器还在烧」的"
+                           "隐形建造。请先点「停止」，或等它结束再删。")
             await db.delete(rec)
             await db.commit()
             deleted_db = True

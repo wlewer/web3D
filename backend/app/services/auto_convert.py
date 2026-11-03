@@ -336,7 +336,10 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
 
         if not os.path.exists(meta_path):
             logger.info(f"[auto-lod] 开始官方分级 LOD 建造: {src_name} ({os.path.getsize(abs_path)} bytes)")
-            await _build_lod_official(task_id, abs_path, out_dir, cfg)
+            # ★ 2026-11-03（#65 现场）：入队前的 exists 判定**不等于**开工时的判定——本协程会在
+            #   机器级锁/进程内建造槽位上排队数小时，期间同一模型可能被批量任务建完并发布。
+            #   不传 skip_if_exists 就会在拿到锁后从头重跑（实测会白烧 5 小时并覆盖刚发布的产物）。
+            await _build_lod_official(task_id, abs_path, out_dir, cfg, skip_if_exists=True)
 
         if not os.path.exists(meta_path):
             logger.warning(f"[auto-lod] 产物缺失（lod-meta.json 未生成）: {out_dir}")

@@ -92,15 +92,20 @@ function parseConvertTs(t: string): Date {
   return new Date(t);
 }
 
-/** ★ 2026-11-03：按**服务端真实起点**算“已运行”。此前用页面打开时刻计时（刷新即归零）。 */
-function fmtElapsedSince(iso?: string): string {
+/** ★ 2026-11-03：按**服务端真实起点**算“已运行”。此前用页面打开时刻计时（刷新即归零）。
+ *  ★ 2026-11-03（#62 展示准确性）：等待执行的任务（queued/waiting/paused）并没有在干活，
+ *    再叫「已运行」会把排队 1 小时演成转换 1 小时（实测冰河期等建造槽位即此情形）。 */
+function fmtElapsedSince(iso?: string, status?: ConvertRecord['status']): string {
   if (!iso) return '';
   const t = parseConvertTs(iso).getTime();
   if (!Number.isFinite(t)) return '';
   const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
-  if (s >= 3600) return `已运行 ${Math.floor(s / 3600)}小时${Math.floor((s % 3600) / 60)}分`;
-  if (s >= 60) return `已运行 ${Math.floor(s / 60)}分${s % 60}秒`;
-  return `已运行 ${s}秒`;
+  const prefix = status === 'paused' ? '已暂停'
+    : (status === 'queued' || status === 'waiting' || status === 'pending') ? '已等待'
+      : '已运行';
+  if (s >= 3600) return `${prefix} ${Math.floor(s / 3600)}小时${Math.floor((s % 3600) / 60)}分`;
+  if (s >= 60) return `${prefix} ${Math.floor(s / 60)}分${s % 60}秒`;
+  return `${prefix} ${s}秒`;
 }
 
 const ModelConvertPage: React.FC = () => {
@@ -864,9 +869,9 @@ const ModelConvertPage: React.FC = () => {
               strokeColor={{ '0%': token.colorPrimary, '100%': token.colorSuccess }} />
             <div>
               <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', display: 'block' }}>{r.progress}%</Text>
-              {(r.startedAt ? fmtElapsedSince(r.startedAt) : r.elapsed) && (
+              {(r.startedAt ? fmtElapsedSince(r.startedAt, r.status) : r.elapsed) && (
                 <Text type="secondary" style={{ fontSize: 10 }}>
-                  {r.startedAt ? fmtElapsedSince(r.startedAt) : r.elapsed}
+                  {r.startedAt ? fmtElapsedSince(r.startedAt, r.status) : r.elapsed}
                 </Text>
               )}
             </div>
