@@ -2533,6 +2533,39 @@ def _resolve_gpu_mode() -> str:
 # 配置读取失败时的兜底值（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 保持一致）
 # ⚠ 注意：except 分支内不要再 import settings —— 若该模块本身不可用会二次抛错，
 #    反而把本可正常进行的转换任务中断掉，兜底就失去意义了。
+# ══════════ 高斯规模档位表（#62，2026-11-03）══════════
+# 依据官方实现：
+#   binSize = chunkCount*1024（每块高斯数）；split 条件 = count>binSize 或 (最大边>extent 且 count>binMin)；
+#   每块纹理尺寸 = calcTextureSize(该块点数)（ceil√n × ceil(n/width)）**随块内点数自适应**。
+# ⇒ 分块只影响「块数 / 每块 GPU 工作量 / 文件数 / 流式粒度」，**不改变点集与纹理精度（画质不变）**。
+# 因此按「每块 ≤ ~10~22 万点」定档，目标是：单次 GPU 栅格化足够短（本机 TdrDelay=20s），
+# 块数控制在 ~10~460 之间（文件数可控）。超过 1 亿点走兜底档。
+AUTO_LOD_CHUNK_TIERS = [
+    (1_000_000, 96),      # ≤100 万  → 96K/块（约 10 块）
+    (3_000_000, 96),      # ≤300 万  → 96K/块（约 31 块）
+    (5_000_000, 112),     # ≤500 万  → 112K/块
+    (8_000_000, 128),     # ≤800 万  → 128K/块
+    (10_000_000, 128),    # ≤1000 万 → 128K/块
+    (50_000_000, 192),    # ≤5000 万 → 192K/块
+    (80_000_000, 220),    # ≤8000 万 → 220K/块
+    (100_000_000, 220),   # ≤1 亿    → 220K/块
+]
+
+
+def auto_chunk_k(total_splats: int) -> int:
+    """按源点数选「每块 K 高斯」；未知/异常返回 128。仅性能与稳定相关，不影响画质。"""
+    try:
+        n = int(total_splats)
+    except Exception:
+        return 128
+    if n <= 0:
+        return 128
+    for limit, k in AUTO_LOD_CHUNK_TIERS:
+        if n <= limit:
+            return k
+    return 256            # >1 亿点兜底
+
+
 _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
@@ -3424,19 +3457,23 @@ async def _build_lod_official_impl(
 
         total = _probe_ply_splats(src_ply) or 0
 
-        # ★★ 2026-11-03（#62「尺寸特殊通道」）：官方 `--lod-chunk-count` 的语义是
-        #   **每块约多少 K 个高斯**（不是"块数上限"）⇒ 值越大单块越重、单次 GPU 栅格化越久，
-        #   越容易撞 TDR（本机 TdrDelay=20s）。对**超大模型**（≥1200 万点）自动收紧到
-        #   "每块 ≤ 约 20 万点"，并设下限 96K（避免切得过碎）；中小模型**保持面板原值**，
-        #   行为不变。只改切块粒度：点集/SH/纹理分辨率/webp 无损强度全部不变 ⇒ 画质不变。
-        if total >= 12_000_000:
-            _cc_eff = int(max(96, min(int(chunk_count), round(total / 200000))))
-            if _cc_eff != int(chunk_count):
-                _task_log(task_id,
-                          f"分块自适应（超大模型通道）：源 {total:,} 点 ⇒ chunk_count "
-                          f"{int(chunk_count)}K → {_cc_eff}K/块（减小单块 = 减小单次 GPU 提交，"
-                          f"降低 TDR 风险；画质不变）")
-                chunk_count = _cc_eff
+        # ★★ 2026-11-03（#62 档位表自动选择，用户要求"不要人工填参数"）：
+        #   面板 chunk_count 默认值 512 视为"自动"，按源点数查 AUTO_LOD_CHUNK_TIERS 决定
+        #   「每块 K 高斯」；若面板被显式改成别的值，则尊重人工覆盖（高级通道）。
+        #   选档只影响块数与 GPU 单次负载，**不影响点集/纹理精度**（见档位表上方官方依据）。
+        try:
+            _tier_k = auto_chunk_k(total)
+            if total and int(chunk_count) == 512:      # 512 = 出厂默认 = 自动
+                if _tier_k != int(chunk_count):
+                    _task_log(task_id,
+                              f"分块自动选档：源 {total:,} 点 ⇒ 每块 {_tier_k}K（约 "
+                              f"{max(1, round(total / max(_tier_k * 1024, 1)))} 块）；"
+                              f"面板值 512K 作'自动'标记，如需人工指定请改成其它值（不影响画质）")
+                    chunk_count = int(_tier_k)
+            elif total:
+                _task_log(task_id, f"分块人工指定：{int(chunk_count)}K/块（源 {total:,} 点）")
+        except Exception as _ce:
+            logger.warning(f"[{task_id}] 分块自动选档失败（沿用面板值）: {_ce}")
 
         coarse_lvls: list[Path] = []
         # ★★ 2026-11-03（#62，真因）：深抽稀的**中间代**若超出内存预算，CLI 必须有落盘位置，
