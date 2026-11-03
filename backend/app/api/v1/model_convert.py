@@ -2594,6 +2594,59 @@ def gauss_tier_label(total_splats: int) -> str:
     return f"超大档(>1亿) · {auto_chunk_k(n)}K/块"
 
 
+# lod-meta.json 解析缓存：path_str → (mtime, info)。转换记录页每几秒轮询 history，
+# 不缓存的话每次都要重读 1MB JSON（冰河期 lod-meta.json 764KB）。
+_LOD_META_INFO_CACHE: dict = {}
+
+
+def _lod_meta_info(path) -> dict | None:
+    """解析产物 lod-meta.json → 点数/档位/各档分块/实际 K 范围（按 mtime 缓存）。
+
+    只描述产物事实，读不到/异常一律返回 None（调用方留空，不影响列表）。
+    """
+    try:
+        _st = path.stat()
+    except OSError:
+        return None
+    if _st.st_size > 4 * 1024 * 1024:
+        return None
+    _key = str(path)
+    _hit = _LOD_META_INFO_CACHE.get(_key)
+    if _hit and _hit[0] == _st.st_mtime:
+        return _hit[1]
+    try:
+        _md = json.loads(path.read_text(encoding="utf-8"))
+        _counts = [int(x) for x in (_md.get("counts") or []) if str(x).isdigit()]
+        if not _counts:
+            return None
+        _per: dict = {}
+        for _f in (_md.get("filenames") or []):
+            _lv = str(_f).split("/")[0].split("_")[0]
+            if _lv.isdigit():
+                _per[_lv] = _per.get(_lv, 0) + 1
+        _chunks = [int(_per.get(str(i), 0)) for i in range(len(_counts))]
+        _info = {
+            "gaussians": _counts[0],           # 最细层 = 源全量
+            "lodLevels": len(_counts),
+            "lodLevelCounts": _counts,
+            "lodChunkCounts": _chunks,         # 各档实际碎片目录数
+            "lodChunkTotal": sum(_chunks),
+            "chunkTier": gauss_tier_label(_counts[0]),
+        }
+        _asset = _md.get("asset") or {}
+        try:
+            # ★ K 按 1024 计（CLI 的 --lod-chunk-count 64 ⇒ chunkGaussians=65536）；
+            #   与"源点数自动档"可能不同（组装撞 TDR 会自动降档），列出来才对得上账。
+            _info["lodChunkK"] = int(_asset.get("chunkGaussians") or 0) // 1024
+            _info["lodChunkExtent"] = _asset.get("chunkExtent")
+        except Exception:  # noqa: BLE001
+            pass
+        _LOD_META_INFO_CACHE[_key] = (_st.st_mtime, _info)
+        return _info
+    except Exception:  # noqa: BLE001
+        return None
+
+
 _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
@@ -4593,6 +4646,25 @@ async def get_convert_history(
     )
     db_records = result.scalars().all()
     seen_task_ids = set()
+    # ★ 2026-11-04（「高斯点数/分块」列）：model_id → converted 目录名，一次性建索引。
+    #   批量/碰撞记录的 file_name 带后缀（_LOD生成 / 碰撞体 · x），直接拿 stem 对不上目录，
+    #   而 models_3d 的 stream_url/model_url 里一定有 converted/<name>/，以此为准。
+    _mid2dir: dict = {}
+    try:
+        from sqlalchemy import select as _sel3
+        for _mr in (await db.execute(_sel3(Model3D.id, Model3D.model_url, Model3D.stream_url))).all():
+            for _u in (_mr[2], _mr[1]):
+                _uu = str(_u or "")
+                if "/static-models/" not in _uu:
+                    continue
+                import urllib.parse as _up
+                _rel = _up.unquote(_uu.split("/static-models/", 1)[1].split("?")[0]).strip("/")
+                _parts = _rel.split("/")
+                if len(_parts) >= 2 and _parts[0] == "converted":
+                    _mid2dir[_mr[0]] = _parts[1]
+                    break
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[history] 建立 model→converted 目录索引失败（忽略）: {_e}")
     for r in db_records:
         seen_task_ids.add(r.task_id)
         # ★ 自动修正：DB 里 status 仍为 running 但实际已完成的任务（进程退出后未更新 DB）
@@ -4714,36 +4786,21 @@ async def get_convert_history(
         except Exception:  # noqa: BLE001
             pass
         # ★★ 2026-11-04（用户诉求）：转换记录要能**自证**「高斯点数 / 点数档位 / 分块碎片数」是否对得上。
-        #   点数取 LOD 产物 lod-meta.json 的 counts（最细层=源全量，其余为各档抽稀目标）；
-        #   分块数按 filenames 里的 `<档位>_<序号>/` 前缀统计（= 实际落盘的碎片目录数）。
-        #   只对存在 converted/<stem>/lod-meta.json 的记录做；读不到就留空，绝不拖慢列表。
+        #   目录解析：优先按 model_id 从 models_3d 的 URL 反推 converted/<name>/（批量/碰撞记录
+        #   的 file_name 带「_LOD生成」「碰撞体 · x」后缀，直接拿 stem 对不上）；退回用 stem。
+        #   解析结果按 lod-meta.json 的 mtime 缓存，history 每几秒轮询不会重复读 1MB JSON。
         try:
-            _stem = os.path.splitext(r.file_name or "")[0]
-            _lm = MODELS_DIR / "converted" / _stem / "lod-meta.json"
-            if _stem and _lm.is_file() and _lm.stat().st_size <= 4 * 1024 * 1024:
-                _md = json.loads(_lm.read_text(encoding="utf-8"))
-                _counts = [int(x) for x in (_md.get("counts") or []) if str(x).isdigit()]
-                if _counts:
-                    _per: dict = {}
-                    for _f in (_md.get("filenames") or []):
-                        _lv = str(_f).split("/")[0].split("_")[0]
-                        if _lv.isdigit():
-                            _per[_lv] = _per.get(_lv, 0) + 1
-                    _chunks = [int(_per.get(str(i), 0)) for i in range(len(_counts))]
-                    item["gaussians"] = _counts[0]
-                    item["lodLevels"] = len(_counts)
-                    item["lodLevelCounts"] = _counts
-                    item["lodChunkCounts"] = _chunks
-                    item["lodChunkTotal"] = sum(_chunks)
-                    item["chunkTier"] = gauss_tier_label(_counts[0])
-                    # ★ 实际每块 K/范围（来自产物 asset.chunkGaussians/chunkExtent）——
-                    #   与"源点数自动档"可能不同（组装撞 TDR 会自动降档到更小 K），列出来才可自证。
-                    _asset = _md.get("asset") or {}
-                    try:
-                        item["lodChunkK"] = int(_asset.get("chunkGaussians") or 0) // 1024
-                        item["lodChunkExtent"] = _asset.get("chunkExtent")
-                    except Exception:  # noqa: BLE001
-                        pass
+            # ★ 只给「LOD 类且已出产物」的记录挂点数/分块：碰撞体记录、失败记录不挂，
+            #   否则会把模型的当前 LOD 产物张冠李戴到一条碰撞/失败记录上（例：「未知文件」）。
+            _is_lod_rec = (
+                str(item.get("targetFormat") or "").lower().find("lod") >= 0
+                or str(r.task_id or "").startswith(("auto-lod-", "batch-lod-"))
+            )
+            _dir = _mid2dir.get(r.model_id) or os.path.splitext(r.file_name or "")[0]
+            if _is_lod_rec and item.get("status") in ("completed", "partial") and _dir:
+                _info = _lod_meta_info(MODELS_DIR / "converted" / _dir / "lod-meta.json")
+                if _info:
+                    item.update(_info)
         except Exception:  # noqa: BLE001
             pass
         # ★ 对 running/partial 状态的任务，扫描实际生成的 webp 文件数
