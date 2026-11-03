@@ -59,7 +59,9 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
-    # ★ 2026-11-03（#62）定版默认：512/8 + 保留中间 PLY（本机 GPU/TDR 实测稳定组合，画质不变）
+    # ★ 2026-11-03（#62）定版默认：chunk_count=512K 为**每块点数上限**（≥1200 万点的超大模型
+    #   会在构建时自适应收紧到约 20 万点/块，见"尺寸特殊通道"）；extent=8m 切得更细；
+    #   keep_intermediates=True 让重试只重跑组装。仅影响切块粒度/复用，画质不变。
     "chunk_count": 512,
     "chunk_extent": 8,
     "lod_ratios": [0.05, 0.25, 0.6, 1.0],

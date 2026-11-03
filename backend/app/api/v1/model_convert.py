@@ -2538,9 +2538,12 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
     # ★ 2026-11-03（#62）默认值定版（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 同步）：
-    #   chunk 512/8 是**本机 Intel 核显 + TdrDelay=20s** 下的稳定组合（单块更小、低于 TDR 阈值）；
-    #   keep_intermediates=True 让"失败重试/重导"只重跑 GPU 组装（代价：每模型多占 ~13GB 磁盘）。
-    #   这些都只影响切片粒度与复用，不改变点集/纹理分辨率 ⇒ 画质不变。
+    #   · chunk_count=512K 是**每块点数上限**；构建时对 ≥1200 万点的超大模型会自适应收紧到
+    #     "每块 ≤ 约 20 万点"（见 _build_lod_official_impl 的"尺寸特殊通道"），
+    #     因为官方语义是"每块 K 高斯"——值越大单块越重、越易撞 TDR（本机 TdrDelay=20s）。
+    #   · chunk_extent=8m：切得更细 ⇒ 每块更轻。
+    #   · keep_intermediates=True：重试/重导只重跑 GPU 组装（代价：每模型多占数 GB~13GB）。
+    #   全部只影响切块粒度与复用，不改变点集/纹理分辨率 ⇒ 画质不变。
     "chunk_count": 512,
     "chunk_extent": 8,
     "lod_ratios": [0.05, 0.25, 0.6, 1.0],
@@ -3420,6 +3423,21 @@ async def _build_lod_official_impl(
         # 抽稀与组装统一消费 _decimate_src（含 tag0 基准层，保证整棵 LOD 树同序）
 
         total = _probe_ply_splats(src_ply) or 0
+
+        # ★★ 2026-11-03（#62「尺寸特殊通道」）：官方 `--lod-chunk-count` 的语义是
+        #   **每块约多少 K 个高斯**（不是"块数上限"）⇒ 值越大单块越重、单次 GPU 栅格化越久，
+        #   越容易撞 TDR（本机 TdrDelay=20s）。对**超大模型**（≥1200 万点）自动收紧到
+        #   "每块 ≤ 约 20 万点"，并设下限 96K（避免切得过碎）；中小模型**保持面板原值**，
+        #   行为不变。只改切块粒度：点集/SH/纹理分辨率/webp 无损强度全部不变 ⇒ 画质不变。
+        if total >= 12_000_000:
+            _cc_eff = int(max(96, min(int(chunk_count), round(total / 200000))))
+            if _cc_eff != int(chunk_count):
+                _task_log(task_id,
+                          f"分块自适应（超大模型通道）：源 {total:,} 点 ⇒ chunk_count "
+                          f"{int(chunk_count)}K → {_cc_eff}K/块（减小单块 = 减小单次 GPU 提交，"
+                          f"降低 TDR 风险；画质不变）")
+                chunk_count = _cc_eff
+
         coarse_lvls: list[Path] = []
         # ★★ 2026-11-03（#62，真因）：深抽稀的**中间代**若超出内存预算，CLI 必须有落盘位置，
         #   否则直接抛 `decimation intermediate generation needs X, over the in-memory budget
@@ -3523,7 +3541,9 @@ async def _build_lod_official_impl(
         #     让每次 GPU 栅格化更短、低于 TDR 阈值。产物内容与分辨率不变，只是分块更细。
         _grid_attempts = [(chunk_count, chunk_extent)]
         if gpu_mode != "cpu":
-            _grid_attempts.append((max(int(chunk_count), 256) * 2, max(4, int(chunk_extent) // 2)))
+            # ★ 修正（2026-11-03）：`--lod-chunk-count` 是"每块 K 点数"，**调小才变轻**。
+            #   旧写法 *2 反而加重单块，方向错了。现在两块都减半（下限 64K / 4m）。
+            _grid_attempts.append((max(64, int(chunk_count) // 2), max(4, int(chunk_extent) // 2)))
         out = None
         for _ai, (_cc, _ce) in enumerate(_grid_attempts):
             if _ai:
