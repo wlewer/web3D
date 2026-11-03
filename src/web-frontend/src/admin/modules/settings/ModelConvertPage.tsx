@@ -63,7 +63,9 @@ interface ConvertRecord {
   sourceFormat: string;
   targetFormat: string;
   fileSize: string;
-  status: 'pending' | 'queued' | 'converting' | 'running' | 'paused' | 'completed' | 'partial' | 'failed' | 'waiting';
+  // 'error' 是早期落库的失败态字面值，后端现写 'failed'；保留在联合里，
+  // 否则下面的 `status === 'error'` 判据会被 tsc 判成永不成立（TS2367）而成为死代码。
+  status: 'pending' | 'queued' | 'converting' | 'running' | 'paused' | 'completed' | 'partial' | 'failed' | 'error' | 'waiting';
   progress: number;
   message: string;
   outputPath?: string;
@@ -838,6 +840,7 @@ const ModelConvertPage: React.FC = () => {
     completed: { color: 'success', icon: <CheckCircleOutlined />, label: '已完成' },
     partial: { color: 'warning', icon: <WarningOutlined />, label: '部分完成' },
     failed: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
+    error: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
   };
 
   const columns = [
