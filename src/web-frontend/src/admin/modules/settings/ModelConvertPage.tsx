@@ -883,11 +883,21 @@ const ModelConvertPage: React.FC = () => {
           const pathMatch = r.outputPath.match(/models[\\/](.+)$/);
           const displayPath = pathMatch ? pathMatch[1] : r.outputPath.split(/[\\/]/).pop();
           const fullUrl = pathMatch ? `/static-models/${pathMatch[1].replace(/\\/g, '/')}` : '';
-          const isStreamingOutput = r.targetFormat === 'auto' ||
+          // ★ 2026-11-03：碰撞体任务要显示「碰撞体」而不是「流式」。
+          //   旧判据用 outputPath 是否含 'converted' ⇒ 碰撞体的 scene.voxel.json 也在
+          //   converted/ 下，于是被误标成 🎬流式（用户截图实锤）。
+          const isCollisionOutput = r.targetFormat === 'collision'
+            || /scene\.voxel\.json$/i.test(r.outputPath || '')
+            || /^碰撞体/.test(r.fileName || '');
+          const isStreamingOutput = !isCollisionOutput && (
+            r.targetFormat === 'auto' ||
             r.outputPath.toLowerCase().endsWith('meta.json') ||
-            r.outputPath.toLowerCase().includes('converted');
+            r.outputPath.toLowerCase().includes('converted'));
           return (
             <Space size={4}>
+              {isCollisionOutput && (
+                <Tag color="geekblue" style={{ fontSize: 10, padding: '0 4px', flexShrink: 0 }}>🧱碰撞体</Tag>
+              )}
               {isStreamingOutput && (
                 <Tag color="volcano" style={{ fontSize: 10, padding: '0 4px', flexShrink: 0 }}>🎬流式</Tag>
               )}
