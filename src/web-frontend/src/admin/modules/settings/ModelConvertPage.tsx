@@ -67,6 +67,7 @@ interface ConvertRecord {
   progress: number;
   message: string;
   outputPath?: string;
+  modelId?: string;
   outputFiles?: OutputFile[];
   taskDir?: string;
   generatedCount?: number;
@@ -266,6 +267,9 @@ const ModelConvertPage: React.FC = () => {
         fileName: r.fileName || r.file_name || '',
         sourceFormat: r.sourceFormat || r.source_format || '',
         targetFormat: r.targetFormat || r.target_format || (r.outputPath?.toLowerCase()?.includes('meta.json') ? 'auto' : ''),
+        // ★ 2026-11-03：关联的模型 id（auto-lod/批量路径有）。有它说明**已完成原地入库**，
+        //   前台会自动按新 URL 加载 LOD，无需再点「导入模型库」。
+        modelId: r.modelId || r.model_id || '',
         fileSize: r.fileSize || r.file_size || '',
         // ★ 修复：完整映射所有后端状态，不再把 queued/converting/running/paused 误映射为 completed
         status: (
@@ -1126,13 +1130,22 @@ const ModelConvertPage: React.FC = () => {
                     onClick={() => handlePreview(record)} /></Tooltip>
                 )}
                 {!isCollisionTask && record.outputPath && (
-                  <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
-                    <Button type="link" size="small"
-                      icon={record.targetFormat === 'auto'
-                        ? <span style={{ fontSize: 12 }}>🎬</span>
-                        : <DatabaseOutlined />}
-                      style={record.targetFormat === 'auto' ? { color: '#fa541c' } : {}}
-                      onClick={() => handleImportToLibrary(record)} /></Tooltip>
+                  record.modelId ? (
+                    // ★ 2026-11-03：该记录已关联模型且转换成功即**原地入库**（LOD/流式会改写
+                    //   模型的 model_url/stream_format），前台 showcase 自动按新地址加载
+                    //   ⇒ 不再提供「导入模型库」，避免误导出重复记录。
+                    <Tooltip title="已自动入库：转换完成后会直接改写该模型的地址与格式，前台自动使用，无需再导入">
+                      <Tag color="success" style={{ fontSize: 10, padding: '0 4px', cursor: 'help' }}>已入库</Tag>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
+                      <Button type="link" size="small"
+                        icon={record.targetFormat === 'auto'
+                          ? <span style={{ fontSize: 12 }}>🎬</span>
+                          : <DatabaseOutlined />}
+                        style={record.targetFormat === 'auto' ? { color: '#fa541c' } : {}}
+                        onClick={() => handleImportToLibrary(record)} /></Tooltip>
+                  )
                 )}
               </>
             );
