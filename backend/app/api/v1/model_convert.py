@@ -302,8 +302,39 @@ async def retry_partial_task(
     # 查找保留的源文件（input.sog / input.ply / input.spz 等）
     input_files = list(task_dir.glob("input.*"))
     if not input_files:
-        raise HTTPException(status_code=400, detail="任务目录无保留的源文件，无法续传（需重新上传）")
-    input_path = input_files[0]
+        # ★★ 2026-11-03（#62 用户诉求"遇到问题能修"）：auto-lod 任务的源文件**不在任务目录**
+        #   （在 models/ztx 或 uploads 下），旧逻辑直接 400 ⇒ 失败后界面上根本无法重试，
+        #   只能看着"转换失败"。这里按记录里的 file_name 找回源文件，并用 **_lod_task 断点续做**
+        #   （已完成的粗档会被 `_coarse_i.ply` 复用逻辑跳过，只补跑未完成层级）。
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.convert_task import ConvertTask as _CT
+        _row = None
+        try:
+            async with _asm() as _db:
+                _row = (await _db.execute(_sel(_CT).where(_CT.task_id == task_id))).scalar_one_or_none()
+        except Exception:  # noqa: BLE001
+            _row = None
+        if _row is None:
+            raise HTTPException(status_code=404, detail=f"转换记录不存在: {task_id}")
+        _src = _find_source_path(_row.file_name)
+        if _src is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"任务目录无保留的源文件，且 models/ztx、uploads 下找不到 {_row.file_name}（需重新上传）")
+        if task_id.startswith("auto-lod-") and _row.model_id:
+            from app.services.auto_convert import _lod_task
+            _write_status(task_id, "queued", 0, "重新排队（断点续做：复用已完成粗档，只补未完成层级）...")
+            await _upsert_db_record(task_id, "queued", 0, "重新排队（断点续做）")
+            asyncio.create_task(_lod_task(_row.model_id, str(_src)))
+            return {
+                "success": True, "mode": "auto-lod-resume",
+                "source": str(_src),
+                "message": "已重新排队：断点续做（复用已完成粗档）",
+            }
+        input_path = _src
+    if input_files:
+        input_path = input_files[0]
     src_ext = input_path.suffix.lower()
     # 从 status.json 还原真实文件名（input.* 是续传占位名，避免历史/DB 显示 "input.sog"）
     orig_file_name = input_path.name
@@ -559,14 +590,31 @@ def _lookup_source_size(name: str) -> int:
                     ds[:] = [d for d in ds if d != "converted"]
                     for f in fs:
                         try:
-                            m.setdefault(f, os.path.getsize(os.path.join(r, f)))
+                            _fp = os.path.join(r, f)
+                            m.setdefault(f, (os.path.getsize(_fp), _fp))
                         except OSError:
                             pass
             except Exception:
                 continue
         _SIZE_IDX["map"] = m
         _SIZE_IDX["t"] = now
-    return _SIZE_IDX["map"].get(os.path.basename(name), 0)
+    _hit = _SIZE_IDX["map"].get(os.path.basename(name))
+    return _hit[0] if _hit else 0
+
+
+def _find_source_path(name: str):
+    """按文件名在 models/ztx、uploads 下找**源文件绝对路径**（复用同一索引）。
+    ★ 2026-11-03（#62）：auto-lod 失败重试需要它——源文件不在任务目录，不能靠 input.* 续传。"""
+    if not name:
+        return None
+    _lookup_source_size(name)          # 触发/复用索引构建
+    _hit = _SIZE_IDX["map"].get(os.path.basename(name))
+    if not _hit:
+        return None
+    try:
+        return Path(_hit[1])
+    except Exception:
+        return None
 
 
 def _safe_under(target: Path, roots: list) -> tuple:
@@ -2846,6 +2894,13 @@ async def _run_cli_capture(
         """同步执行 CLI（必须运行在线程池中，严禁直接在事件循环里调用）。"""
         _t0 = time.time()
         _cli_log(f"CLI 启动: {' '.join(a)}")
+        # ★ 2026-11-03（#62）：把本次的上限一并写进 run.log，长任务能预估"还要等多久 / 会不会被截断"
+        try:
+            _cli_log("CLI 上限: 超时 %ds%s" % (
+                int(timeout_sec),
+                ("，卡死判定 %ds" % int(_stall)) if _stall else "，无卡死看门狗（CPU 静默计算）"))
+        except Exception:
+            pass
         # ★ Popen + stdout 活动监控（替代 subprocess.run）：既能完整捕获输出，
         #   又能在卡死/超时第一时间 tree-kill，不等满 timeout_sec。
         # ★ 2026-11-03（#62）：splat-transform 是 Node 进程，其默认 old-space 上限约 4GB；

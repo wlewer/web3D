@@ -23,7 +23,7 @@ import {
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, FileTextOutlined, DeleteOutlined, WarningOutlined,
   DatabaseOutlined, EyeOutlined, FolderOpenOutlined, StopOutlined,
-  PauseCircleOutlined, PlayCircleOutlined, ExperimentOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ExperimentOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '@/admin/modules/model/api';
@@ -1167,6 +1167,22 @@ const ModelConvertPage: React.FC = () => {
               </>
             );
           })()}
+          {r.status === 'failed' && r.taskId && (
+            <Tooltip title="重试（断点续做：复用已完成的粗档，只补未完成层级）">
+              <Button type="link" size="small" icon={<ReloadOutlined />}
+                loading={retryLoading === r.taskId}
+                onClick={async () => {
+                  setRetryLoading(r.taskId!);
+                  try {
+                    const res = await axiosInstance.post(`/settings/model-convert/retry/${r.taskId}`);
+                    message.success(res?.data?.message || '已重新排队');
+                    loadHistory();
+                  } catch (err: any) {
+                    message.error(`重试失败: ${err?.response?.data?.detail || err.message}`);
+                  } finally { setRetryLoading(null); }
+                }} />
+            </Tooltip>
+          )}
           <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
             onClick={() => {
               // ★ 2026-11-03（用户硬约束）：源文件（上传的 sog/ply…）**永不删除**；
