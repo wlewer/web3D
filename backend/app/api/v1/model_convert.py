@@ -2546,52 +2546,72 @@ def _resolve_gpu_mode() -> str:
 # ⇒ 分块只影响「块数 / 每块 GPU 工作量 / 文件数 / 流式粒度」，**不改变点集与纹理精度（画质不变）**。
 # 因此按「每块 ≤ ~10~22 万点」定档，目标是：单次 GPU 栅格化足够短（本机 TdrDelay=20s），
 # 块数控制在 ~10~460 之间（文件数可控）。超过 1 亿点走兜底档。
-AUTO_LOD_CHUNK_TIERS = [
-    (1_000_000, 96),      # ≤100 万  → 96K/块（约 10 块）
-    (3_000_000, 96),      # ≤300 万  → 96K/块（约 31 块）
-    (5_000_000, 112),     # ≤500 万  → 112K/块
-    (8_000_000, 128),     # ≤800 万  → 128K/块
-    (10_000_000, 128),    # ≤1000 万 → 128K/块
-    (50_000_000, 192),    # ≤5000 万 → 192K/块
-    (80_000_000, 220),    # ≤8000 万 → 220K/块
-    (100_000_000, 220),   # ≤1 亿    → 220K/块
+# ==================== LOD 规模档位（2026-11-04 按实测重校） ====================
+# ★ 标定样本（冰河期哺乳动物展厅：源 30,000,000 点 / 4 档 / 64K / 2m）：
+#     760 块 · 组装 11391s（3.16h）· 产物 1639 MiB；总 LOD 点数 57.0M（各档 1.0+0.6+0.25+0.05）
+#   ⇒ 单块 ≈ 15.0 s、≈ 2.16 MiB。
+#   由此得到本机（Intel Iris Xe）成本模型：
+#     · 耗时 ≈ 总LOD点数 × 2.0e-4 s/点 ≈ **每百万总点数 3.3 分钟**；
+#       注意它**与切块大小几乎无关**（块大→单块慢，总账不变）。省时间只能减档位或换 GPU。
+#     · 体积 ≈ 块数 × 2.16 MiB；其中 54% 是**每块各一份**的 SH 调色板
+#       (shN_centroids ≈1.17MB/块)，所以块数越多产物越大 —— 调大 K 减块数能显著瘦身。
+#     · 但 TDR 边界实测：192K/8m 跑 80 分钟挂、96K/4m 跑 40 分钟挂（第 56/522 块）、
+#       64K/2m 跑完 ⇒ **本机安全每块 K = 64**。
+#   结论：本机调大 K 只减体积、不减时间，却会撞 TDR 白烧一轮 ⇒ auto 档钉 64K；
+#         需要更大 K 的机器用环境变量 LOD_CHUNK_K 覆盖（或面板手动填 chunk_count）。
+LOD_SAFE_CHUNK_K = 64
+LOD_RATIO_SUM = 1.9        # [1.0, 0.6, 0.25, 0.05] 之和；改 lod_ratios 需同步
+LOD_SEC_PER_POINT = 2.0e-4  # 本机实测：总LOD点数 → 组装秒（57.0M 点 → 11391s）
+LOD_MIB_PER_CHUNK = 2.16    # 本机实测：每块产物 MiB（含每块 SH 调色板）
+
+# 点数 → 档位名（仅用于展示/预估文案；K 由 LOD_SAFE_CHUNK_K 决定）
+LOD_SCALE_TIERS = [
+    (1_000_000, "100万"), (3_000_000, "300万"), (5_000_000, "500万"),
+    (8_000_000, "800万"), (10_000_000, "1000万"), (20_000_000, "2000万"),
+    (30_000_000, "3000万"), (50_000_000, "5000万"), (80_000_000, "8000万"),
+    (100_000_000, "1亿"), (300_000_000, "3亿"), (1_000_000_000, "10亿"),
 ]
 
 
 def auto_chunk_k(total_splats: int) -> int:
-    """按源点数选「每块 K 高斯」；未知/异常返回 128。仅性能与稳定相关，不影响画质。"""
+    """自动档「每块 K 高斯」= 本机实测安全值（默认 64），可用 LOD_CHUNK_K 覆盖。
+
+    只影响切块粒度（GPU 单次负载 / 块数 / 产物体积），**不影响点集与纹理精度（画质不变）**。
+    """
     try:
-        n = int(total_splats)
-    except Exception:
-        return 128
-    if n <= 0:
-        return 128
-    for limit, k in AUTO_LOD_CHUNK_TIERS:
-        if n <= limit:
-            return k
-    return 256            # >1 亿点兜底
+        _ov = int(os.environ.get("LOD_CHUNK_K", "0") or 0)
+    except Exception:  # noqa: BLE001
+        _ov = 0
+    return _ov if _ov > 0 else LOD_SAFE_CHUNK_K
+
+
+def lod_plan(total_splats: int, chunk_k: int | None = None) -> dict:
+    """按实测成本模型估算「块数 / 耗时 / 体积」，开工前就能跟用户对账。"""
+    k = int(chunk_k or auto_chunk_k(total_splats))
+    n = max(0, int(total_splats or 0))
+    total_pts = n * LOD_RATIO_SUM
+    chunks = max(1, int(round(total_pts / max(1, k * 1024))))
+    return {
+        "chunk_k": k,
+        "total_lod_points": int(total_pts),
+        "est_chunks": chunks,
+        "est_minutes": round(total_pts * LOD_SEC_PER_POINT / 60, 2),
+        "est_mib": round(chunks * LOD_MIB_PER_CHUNK, 0),
+    }
 
 
 def gauss_tier_label(total_splats: int) -> str:
-    """点数 → 「档位 · 每块 K」文案（与 auto_chunk_k 同源，供转换记录页自证分块是否对得上）。
-
-    只描述**切块粒度**，与画质无关。档位表见 AUTO_LOD_CHUNK_TIERS（100万~1亿，>1亿兜底 256K）。
-    """
+    """点数 → 「档位 · 每块 K」短文案（转换记录页自证用；预估块数/耗时见 run.log）。"""
     try:
         n = int(total_splats)
     except Exception:
         return ""
     if n <= 0:
         return ""
-    _names = [
-        (1_000_000, "100万档"), (3_000_000, "300万档"), (5_000_000, "500万档"),
-        (8_000_000, "800万档"), (10_000_000, "1000万档"), (50_000_000, "5000万档"),
-        (80_000_000, "8000万档"), (100_000_000, "1亿档"),
-    ]
-    for limit, name in _names:
+    for limit, name in LOD_SCALE_TIERS:
         if n <= limit:
-            return f"{name} · {auto_chunk_k(n)}K/块"
-    return f"超大档(>1亿) · {auto_chunk_k(n)}K/块"
+            return f"{name}档 · {auto_chunk_k(n)}K/块"
+    return f"超大档 · {auto_chunk_k(n)}K/块"
 
 
 # lod-meta.json 解析缓存：path_str → (mtime, info)。转换记录页每几秒轮询 history，
@@ -2652,8 +2672,8 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "scale_split_enabled": False,
     "min_lod_splats": 1_000_000,
     # ★ 2026-11-03（#62）默认值定版（与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 同步）：
-    #   · chunk_count=512K 是**每块点数上限**；构建时对 ≥1200 万点的超大模型会自适应收紧到
-    #     "每块 ≤ 约 20 万点"（见 _build_lod_official_impl 的"尺寸特殊通道"），
+    #   · chunk_count=512K 是**每块点数上限**占位；实际 auto 档由 auto_chunk_k() 钉 64K
+    #     （2026-11-04 实测：本机 96K/192K 均 TDR，64K 稳；K 只影响块数/体积，不影响耗时），
     #     因为官方语义是"每块 K 高斯"——值越大单块越重、越易撞 TDR（本机 TdrDelay=20s）。
     #   · chunk_extent=8m：切得更细 ⇒ 每块更轻。
     #   · keep_intermediates=True：重试/重导只重跑 GPU 组装（代价：每模型多占数 GB~13GB）。
@@ -3567,18 +3587,23 @@ async def _build_lod_official_impl(
             except OSError as _de:
                 logger.warning(f"[{task_id}] 清理冗余中间 PLY 失败（不影响建造）: {_de}")
 
-        # ★★ 2026-11-03（#62 档位表自动选择，用户要求"不要人工填参数"）：
-        #   面板 chunk_count 默认值 512 视为"自动"，按源点数查 AUTO_LOD_CHUNK_TIERS 决定
-        #   「每块 K 高斯」；若面板被显式改成别的值，则尊重人工覆盖（高级通道）。
-        #   选档只影响块数与 GPU 单次负载，**不影响点集/纹理精度**（见档位表上方官方依据）。
+        # ★★ 2026-11-03（#62 档位表自动选择，用户要求"不要人工填参数"）；
+        #   ★ 2026-11-04 按实测重校：auto 档钉 LOD_SAFE_CHUNK_K（本机 64K，实测 96K/192K 都会 TDR），
+        #   面板 chunk_count 默认值 512 视为"自动"；显式改成别的值则尊重人工覆盖（高级通道）。
+        #   选档只影响块数与 GPU 单次负载，**不影响点集/纹理精度**；并顺带打印预估块数/耗时/体积。
         try:
             _tier_k = auto_chunk_k(total)
             if total and int(chunk_count) == 512:      # 512 = 出厂默认 = 自动
                 if _tier_k != int(chunk_count):
-                    _task_log(task_id,
-                              f"分块自动选档：源 {total:,} 点 ⇒ 每块 {_tier_k}K（约 "
-                              f"{max(1, round(total / max(_tier_k * 1024, 1)))} 块）；"
-                              f"面板值 512K 作'自动'标记，如需人工指定请改成其它值（不影响画质）")
+                    _plan = lod_plan(total, _tier_k)
+                    _task_log(
+                        task_id,
+                        f"分块自动选档：源 {total:,} 点 ⇒ 每块 {_tier_k}K（本机安全值）；"
+                        f"预计 {_plan['est_chunks']} 块 / 组装约 {_plan['est_minutes']:.0f} 分钟 / "
+                        f"产物约 {_plan['est_mib'] / 1024:.1f} GiB"
+                        f"（实测 15s·2.16MiB/块；耗时只与总点数有关，与块大小无关。"
+                        f"要更大 K 请设环境变量 LOD_CHUNK_K 或面板手动填）"
+                    )
                     chunk_count = int(_tier_k)
             elif total:
                 _task_log(task_id, f"分块人工指定：{int(chunk_count)}K/块（源 {total:,} 点）")
