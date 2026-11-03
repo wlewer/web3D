@@ -3616,6 +3616,10 @@ async def _build_lod_official_impl(
             # ★ 修正（2026-11-03）：`--lod-chunk-count` 是"每块 K 点数"，**调小才变轻**。
             #   旧写法 *2 反而加重单块，方向错了。现在两块都减半（下限 64K / 4m）。
             _grid_attempts.append((max(64, int(chunk_count) // 2), max(4, int(chunk_extent) // 2)))
+            # ★ 第三档（#68，2026-11-03 冰河期实测）：192K/8m 跑 80 分钟挂、96K/4m 跑 40 分钟
+            #   挂在第 56/522 块——两档都还不够轻仍会 TDR。再补一档 1/4 粒度（下限 64K / 2m），
+            #   同样只动流式切片粒度，画质要素（点集/SH/webp-effort/chunk-min）一律不变。
+            _grid_attempts.append((max(64, int(chunk_count) // 4), max(2, int(chunk_extent) // 4)))
         # ★ 2026-11-03（#62 用户诉求「转换进度条与进程是否匹配准确」）：组装阶段此前钉死 45%，
         #   大模型跑 1~2 小时界面纹丝不动，既看不出在推进、也看不出已卡死。
         #   进度源改用 staging 里**真实产出的分块目录**（官方 CLI 每完成一块建一个 `<lod>_<idx>/`）。
