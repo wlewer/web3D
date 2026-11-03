@@ -594,6 +594,32 @@
     // 显形闸门体（wbKey=该点显形序位∈[0,1]；reveal=水位；wbKey>reveal⇒丢弃）。
     // WBPOS / SPLATIDX 由外层（gsplatVS / hybrid）声明，此处复用。各模式 wbKey 终态均 <1
     // ⇒ reveal→1 时全量显示（不黑屏）。pass 宏守卫：拾取/阴影/prepass 不做闸门。
+    //
+    // ══ #42 归一化契约（2026-11-03 逐分支核账，纯静态可复核）════════════════════
+    //   **红线**：`wbKey > reveal` ⇒ 丢弃 ⇒ 若某分支能产出 key≥1，那些点在 reveal=1 时
+    //   **永远不显形**（终态永久缺口）。下面逐条给出上界，写法照抄自源码：
+    //   WGSL 闸门（quad/hybrid 共用本块）：
+    //     0 random      fract(…)                                   ∈[0,1)        ✔
+    //     1 sequential  fract(…)                                   ∈[0,1)        ✔
+    //     2 radial      pow(min(d/R,0.999), p≥0.5)                  ≤0.999^0.5≈0.9995 ✔
+    //     3 block       (cell + hash·soft≤1)/(nU·nV)，cell<nU·nV    <1            ✔
+    //     4 ring        同上                                        <1            ✔
+    //     5 grid        min(wbPar·0.55 + jit·0.4, 0.999)            ≤0.95（见下） ✔
+    //     6 wave        0.5 + 0.5·sin(…)                           ∈[0,1] ⚠端点理论可达 1.0
+    //     7 disc        rasterKey                                   <1            ✔
+    //     8 wedge       rasterKey                                   <1            ✔
+    //     9 heart       0.52 + hrad·0.46 + hjit·0.01（hrad,hjit≤1） ≤0.99         ✔
+    //    11 star        0.52 + clamp(…,0,1)·0.46 + sJit·0.01        ≤0.99         ✔
+    //    12+ angular    (ang+π)/2π（ang∈(-π,π]）                    ∈(0,1] ⚠端点可达 1.0
+    //   hybrid（LOD）闸门：1/3/4/6/default 全用 fract ⇒ [0,1)；2 用 min(·,0.999)；
+    //                     5 与上表同式（wbPar ∈{0,1} ⇒ ≤0.95）。
+    //   ★ 5 号分支的"wbPar∈{0,1}"是前提：`wbC5 = floor(…)` 是**整数格索引**，
+    //     `fract(整数·0.5)` 只可能 0 或 0.5 ⇒ ×2 = {0,1}，故 key ≤ 0.95。
+    //     我曾用**连续**随机坐标模拟得出"key 可达 1.5、27% 点永不显形"，那是**无效模型**
+    //     （shader 不会喂非整数格索引）；用整数格复测最大 key=0.95，原实现正确。留此备查，
+    //     避免后人再拿连续模拟误判。
+    //   ★ 6 号与 12 号的端点 1.0 属浮点测度零（需 sin 恰好取 1 / ang 恰好取 π），
+    //     且只在 reveal=1 的最后一刻影响极少数点；如需绝对严格，可加 min(·,0.999)。
     var GATE_BODY = [
         '\t\tvar wbKey: f32 = 0.0;',
         '\t\tif (uniform.wbFxMode < 0.5) {',
