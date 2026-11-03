@@ -3364,6 +3364,10 @@ async def _build_lod_official_impl(
         #     转临时 PLY（实测 1.93M 点 1.4s），再走下方 PLY 粗档+tag-lod 组装管线
         #   - 已有 lod-meta.json（真 LOD 容器，single='lod'）→ 官方原生 lod→lod 重建
         _ext = src_ply.suffix.lower()
+        # ★ 2026-11-03（用户诉求：避免 `_lod_tmp` 里「归一化临时 PLY」与「morton PLY」双份
+        #   全量各 6.9GB 冗余）：只有本函数为外部源（sog/json/spz/splat/ksplat）解码出的
+        #   **临时件**才允许在 morton 就绪后删除；外部直接传入的源 PLY / 模型源文件永不删除。
+        _tmp_norm_ply: Path | None = None
         if _ext == ".json" and src_ply.name.lower().endswith("lod-meta.json"):
             _write_status(task_id, "running", 30, "已有 lod-meta 输入 → 官方原生重分组...")
             args = tool + ["-g", gpu_mode, "-w", str(src_ply), str(meta_path),
@@ -3423,6 +3427,7 @@ async def _build_lod_official_impl(
             logger.info(f"[{task_id}] {_ext} → 临时 PLY 归一化: {tmp_ply.name} "
                         f"({tmp_ply.stat().st_size / (1024 * 1024):.0f}MB)")
             src_ply = tmp_ply
+            _tmp_norm_ply = tmp_ply
 
         # ★ 2026-10-11：一次性 Morton(Z-order) 预排序（官方 --morton-order / -m）。
         #   官方抽稀在「空间不连贯」输入上会因 gather 读取碎成数百万短 run 而极慢
@@ -3456,6 +3461,24 @@ async def _build_lod_official_impl(
         # 抽稀与组装统一消费 _decimate_src（含 tag0 基准层，保证整棵 LOD 树同序）
 
         total = _probe_ply_splats(src_ply) or 0
+
+        # ★★ 2026-11-03（用户诉求：`_lod_tmp` 里源 PLY 与 morton PLY 双份 6.9GB 冗余）：
+        #   归一化临时 PLY 到此已用完——其唯一剩余用途是上面这次点数探测(total)；而抽稀与
+        #   组装全部消费 `_decimate_src`（morton 成功时即 `_morton.ply`，未重排的那份就成
+        #   纯冗余）。满足以下三条即当场删除，省出约一份全量体积（本模型 ~6.9GB）：
+        #     ① 它是本次归一化出来的临时件（`_tmp_norm_ply` 非空 ⇒ 绝不误删外部源 PLY）；
+        #     ② morton 成功且被选为抽稀/组装源（`_decimate_src != src_ply`）；
+        #     ③ 文件确实还在。
+        #   不伤复用：下次重试会重新解码 SOG 生成临时 PLY(约 25s)，morton 与各粗档仍缓存复用。
+        if _tmp_norm_ply is not None and _decimate_src != src_ply and src_ply.exists():
+            try:
+                _freed_mb = src_ply.stat().st_size / (1024 * 1024)
+                src_ply.unlink()
+                _task_log(task_id,
+                          f"清理冗余中间 PLY：{src_ply.name}（已被 morton 预排序版本替代，"
+                          f"释放 {_freed_mb:.0f}MB）")
+            except OSError as _de:
+                logger.warning(f"[{task_id}] 清理冗余中间 PLY 失败（不影响建造）: {_de}")
 
         # ★★ 2026-11-03（#62 档位表自动选择，用户要求"不要人工填参数"）：
         #   面板 chunk_count 默认值 512 视为"自动"，按源点数查 AUTO_LOD_CHUNK_TIERS 决定

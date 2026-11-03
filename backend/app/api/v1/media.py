@@ -8,10 +8,12 @@ Media processing API - Video frame extraction (polling mode)
 比 SSE 更稳定，不受代理/防火墙/CORS 影响。
 """
 import json
+import math
 import os
 import re
 import shutil
 import time
+import uuid
 import logging
 from pathlib import Path
 from typing import Dict, Any
@@ -68,6 +70,36 @@ VIDEO_EXTS = (
 MAX_EXTRACT_BYTES = 1024 * 1024 * 1024
 # 分块写盘的 chunk 大小（上传与 URL 下载共用）
 EXTRACT_CHUNK_BYTES = 1024 * 1024
+
+# 抽帧帧数硬上限（磁盘/内存保护）。
+# ★ 2026-10-31：旧实现是 `max(1, min(200, int(max_frames)))` —— 会**静默截断**用户请求的帧数
+#   （5fps × 60s = 300 帧，实际只给 200 帧），这是「预估 ≠ 实抽」的第二个隐藏来源。
+#   现放宽到 5000 并作为**钳制上限**（不做 400 拒绝，避免长视频直接不可用），见 _normalize_max_frames。
+MAX_EXTRACT_FRAMES = 5000
+
+
+def _normalize_max_frames(raw) -> int:
+    """把前端 max_frames 归一化为「上限」语义：<=0 ⇒ 0（不限制，由 _extract_core 按采样点决定）。
+
+    ★ 超出 MAX_EXTRACT_FRAMES 时**钳制 + WARNING，不报错**：
+      旧实现是 `min(200, ...)` 静默截断（5fps×60s 只要到 200 帧），本版先把上限放宽到 5000；
+      但若改成 400 拒绝，则「30fps × 3 分钟 = 5400 帧」这类合法诉求会**完全不可用**
+      （抽帧是长耗时操作用户已选定参数，直接失败比少抽更伤）。
+      钳制后进度分母由后端 total_frames 决定，current/total 仍自洽，不会越界。
+    """
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    if v <= 0:
+        return 0
+    if v > MAX_EXTRACT_FRAMES:
+        logger.warning(
+            f"[抽帧] 请求帧数 {v} 超过单次上限 {MAX_EXTRACT_FRAMES}，已钳制到上限"
+            f"（如需更多帧请降低帧率或分时间段抽取）"
+        )
+        return MAX_EXTRACT_FRAMES
+    return v
 
 
 def _extract_limit_msg() -> str:
@@ -196,7 +228,11 @@ def _extract_core(
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         _tasks[task_id]['status'] = 'error'
-        _tasks[task_id]['error'] = f"无法打开视频：{video_path.name}"
+        _tasks[task_id]['error'] = (
+            "无法解码该视频：可能是编码格式（如 H.265/HEVC、AV1、VP9）未被后端 OpenCV 解码器支持，"
+            "或文件已损坏/不完整。请转换为 MP4(H.264) 后重试。"
+        )
+        cap.release()
         return
 
     # ── 第一步：获取视频元信息 ──
@@ -210,6 +246,18 @@ def _extract_core(
     # ── 第二步：计算时间范围和采样参数 ──
     start_sec = max(0.0, time_start)
     end_sec = min(time_end if (time_end and time_end > start_sec) else (video_duration or 3600), video_duration or 3600)
+
+    # ★ P3-3：时间范围无效（起始超出视频时长 / 区间为空）前置报错，
+    #   避免落到下方 0 帧检测被误报成「编码不支持或文件损坏」。
+    if end_sec <= start_sec + 1e-6:
+        _tasks[task_id]['status'] = 'error'
+        _tasks[task_id]['error'] = (
+            f"时间范围无效：起始 {start_sec:.2f}s 已超出视频时长 {video_duration:.2f}s（或区间为空），"
+            f"请缩小或重置时间范围后重试。"
+        )
+        logger.warning(f"[抽帧] {video_path.name} 时间范围无效 start={start_sec:.2f} end={end_sec:.2f}")
+        cap.release()
+        return
 
     # 目标抽帧率（每秒抽多少帧）
     target_fps = max(0.1, frame_rate) if frame_rate and frame_rate > 0 else 5.0
@@ -233,11 +281,27 @@ def _extract_core(
         sample_interval_sec = 1.0 / target_fps  # 例如 5fps → 每 0.2 秒一帧
         mode = "time"
 
-    total_estimate = min(max_frames, int((end_sec - start_sec) / max(1e-6, sample_interval_sec)))
-    if total_estimate <= 0:
-        total_estimate = 1
+    # ── 采样点数：唯一公式（与前端 extractUtils.estimateSampleCount 完全一致）──
+    #   n_total = ceil((end - start) / interval - 1e-9) = 「满足 t_i = start + i*interval < end 的 i 个数」
+    #   · 末帧 t 恰好等于 end 时不采样（seek/读帧会越界，旧实现靠 read 失败 break 兜住）
+    #   · 整数倍时长不多算：30s@4fps = 120（旧 int(range/interval) 在边界上少 1 帧，
+    #     与实存帧数不一致，导致进度条分母 114 vs 实抽 115）
+    n_total = int(math.ceil((end_sec - start_sec) / max(1e-6, sample_interval_sec) - 1e-9))
+    if n_total <= 0:
+        n_total = 1
+    # 磁盘/内存硬上限：即使 max_frames<=0（前端「不限」）也不能突破 MAX_EXTRACT_FRAMES
+    hard_cap = min(n_total, MAX_EXTRACT_FRAMES)
+    if max_frames and max_frames > 0:
+        hard_cap = min(hard_cap, int(max_frames))
+    total_estimate = max(1, min(hard_cap, n_total))
+    if n_total > total_estimate:
+        logger.warning(
+            f"[抽帧] 采样点 {n_total} 超过本次上限 {total_estimate}，只抽前 {total_estimate} 帧"
+            f"（降低帧率或分段抽取可得完整帧集）"
+        )
 
-    logger.info(f"[抽帧] 时间范围: {start_sec:.2f}s ~ {end_sec:.2f}s, 模式={mode}, 预估帧数={total_estimate}")
+    logger.info(f"[抽帧] 时间范围: {start_sec:.3f}s ~ {end_sec:.3f}s, 模式={mode}, "
+                f"间隔={sample_interval_sec:.4f}s, 采样点={n_total}, 上限={hard_cap}, 预估帧数={total_estimate}")
 
     # ⭐ 关键修复：在开始抽帧前就设置 total_frames，这样前端能立即显示总帧数
     _update_progress(task_id, 'extract', 1, 0, total_estimate)
@@ -268,42 +332,45 @@ def _extract_core(
             suffix = f"_{seq:05d}"
         return f"{name_prefix}{suffix}{ext}"
 
-    # ── 第三步：按时间戳逐帧采样（最可靠的方式） ──
-    current_time = start_sec
+    # ── 第三步：按采样点定位取帧（保留 1 次 seek/帧，改用乘法定位消除浮点累加漂移）──
+    #   ★ 2026-10-31 P1 结论：曾尝试改为「顺序解码一次遍历」，实测收益完全依赖源视频 GOP：
+    #     · ffmpeg 造的 H.264（默认 GOP 250）1080p 抽 4fps：22.2s → 6.8s（3.3×）
+    #     · cv2 写的 mp4v（GOP 小）1080p：11.5s → 17.7s（0.65×，反而更慢）
+    #   由于无法在不引入 ffprobe 的前提下探测关键帧间隔，顺序解码不能作为无条件默认 ⇒
+    #   本期只做精度修复（乘法定位 + round 毫秒 + 显式 n_total 边界，语义与旧实现逐帧一致），
+    #   性能提升留待 P2 引入 imageio-ffmpeg 后用 fps 滤镜实现（实测 18×，且与 GOP 无关）。
     saved_count = 0
-    frame_angle = 0.0  # 角度模式下的累计角度
-
-    while current_time <= end_sec and saved_count < max_frames:
-        # 方式：直接用 CAP_PROP_POS_MSEC 定位到毫秒时间戳（比按帧号定位更可靠）
-        msec = int(current_time * 1000)
-        cap.set(int(_cv('CAP_PROP_POS_MSEC')), msec)
+    for i in range(n_total):
+        if saved_count >= total_estimate:
+            break
+        target = start_sec + i * sample_interval_sec   # ★ 乘法定位，无浮点累加漂移
+        cap.set(int(_cv('CAP_PROP_POS_MSEC')), int(round(target * 1000)))
         ok, frame = cap.read()
-
         if not ok:
-            # 读不到帧了，可能到了视频末尾
-            logger.info(f"[抽帧] 在 t={current_time:.2f}s 处无法读取帧，停止")
+            logger.info(f"[抽帧] 在 t={target:.3f}s 处无法读取帧，停止（已存 {saved_count}）")
             break
 
         # 保存当前帧（使用命名规范）
-        angle_for_name = None
-        if mode == "angle":
-            angle_for_name = frame_angle % 360.0
-        out_path = out_dir / _make_filename(saved_count, current_time, angle_for_name)
+        angle_for_name = (i * angle_step) % 360.0 if mode == "angle" else None
+        out_path = out_dir / _make_filename(saved_count, target, angle_for_name)
         if _save_frame(frame, out_path, fmt):
             saved.append(out_path)
-            saved_angles.append(frame_angle % 360.0 if mode == "angle" else -1.0)
+            saved_angles.append(angle_for_name if angle_for_name is not None else -1.0)
             saved_count += 1
-
-            # 每帧都更新进度（190帧的更新开销可忽略不计）
             pct = int((saved_count / max(1, total_estimate)) * 100)
             _update_progress(task_id, 'extract', min(pct, 99), saved_count, total_estimate)
 
-        # 推进到下一个采样时间点
-        current_time += sample_interval_sec
-        if mode == "angle":
-            frame_angle += angle_step
-
     cap.release()
+    if len(saved) == 0:
+        # 容器能打开但读不出任何有效帧：编码不被支持或文件损坏（区别于用户参数问题）。
+        # 旧实现会静默返回 status=done、count=0，用户看到 0 张图却无报错，极难排查。
+        _tasks[task_id]['status'] = 'error'
+        _tasks[task_id]['error'] = (
+            "解码后未得到任何有效帧：可能是视频编码（如 H.265/HEVC、AV1、VP9）"
+            "未被后端解码器支持，或文件已损坏/不完整。请转换为 MP4(H.264) 后重试。"
+        )
+        logger.warning(f"[抽帧] {video_path.name} 解码得到 0 帧，判定为编码不支持或文件损坏")
+        return
     logger.info(f"[抽帧] 完成，共保存 {len(saved)} 帧")
 
     # 清晰度分析
@@ -1347,8 +1414,14 @@ async def extract_frames(
         fmt = "jpg"
     ts = _parse_time(time_start)
     te = _parse_time(time_end)
+    # 帧数上限校验前置（在创建目录/注册任务之前报错，不留半成品）
+    mf = _normalize_max_frames(max_frames)
 
-    task_id = f"{int(time.time()*1000)}-{os.getpid()}"
+    # ★ 2026-10-31：原为 `{毫秒}-{pid}` —— 同一毫秒内的并发请求会**撞同一个 task_id**
+    #   ⇒ 共用同一 out_dir、互相覆盖 _tasks 状态（多用户同时抽帧会串档；
+    #   实测连续 5 次生成结果完全相同，e2e 里表现为「28s 视频只抽到 2 帧」）。
+    #   加 6 位随机后缀：字符集为 [0-9a-f]，不含 `/` 与 `..`，不影响前端 URL 拼接与路径校验。
+    task_id = f"{int(time.time()*1000)}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     out_dir = FRAMES_ROOT / task_id
 
     try:
@@ -1361,7 +1434,15 @@ async def extract_frames(
     if files is not None and files.filename:
         suffix = Path(files.filename).suffix.lower()
         if suffix not in VIDEO_EXTS:
-            raise HTTPException(status_code=400, detail=f"不支持的视频格式：{suffix}")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"不支持的容器格式：{suffix or '(无扩展名)'}。"
+                    f"当前引擎仅支持 MP4/MOV/MKV/AVI/FLV/WebM/M4V/WMV/3GP/TS/MTS/M2TS/"
+                    f"VOB/OGV/DV/GIF/ASF/F4V 等 18 类常见容器；RM/RMVB 等需额外安装 ffmpeg 引擎。"
+                    f"请转换为 MP4(H.264) 后重试。"
+                ),
+            )
         video_path = out_dir / f"input{suffix}"
         # ★ 分块流式写盘：内存峰值恒为 EXTRACT_CHUNK_BYTES，不再整文件读入内存
         received = 0
@@ -1435,7 +1516,7 @@ async def extract_frames(
         _extract_core,
         task_id, video_path, out_dir,
         fmt=fmt, frame_rate=frame_rate, time_start=ts,
-        time_end=te, max_frames=max(1, min(200, int(max_frames))),
+        time_end=te, max_frames=mf,
         name_prefix=name_prefix or "img",
         name_suffix_mode=name_suffix_mode or "_00001",
         mode=mode, angle_step=angle_step, rotation_period=rotation_period,

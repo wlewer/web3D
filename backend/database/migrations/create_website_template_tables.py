@@ -122,6 +122,28 @@ def get_nav_menus_seeds() -> list[dict]:
             "auth_required": False,
             "template_id": None,
         },
+        {
+            # ★ 可视范围渲染实验台（2026-10-30）：入口由**后台菜单**决定，前端不写死路由。
+            #   前端契约：src/web-frontend/src/labs/registry.ts 里 id='vr-lab' 的注册项。
+            #   已建库环境用 backend/scripts/seed_nav_menu_vr_lab.py 幂等补行。
+            "id": str(uuid.uuid4()),
+            "label": {"zh": "可视范围实验台", "en": "View Range Lab"},
+            "icon": "\U0001f9ff",  # 🧿
+            "route": "/vr-lab",
+            "page_title": "可视范围渲染实验台",
+            "page_component": "vr-lab",
+            "sort_order": 90,
+            "is_visible": True,
+            "auth_required": False,
+            "template_id": None,
+            "config": {
+                "enabled": True,
+                "model": "/models/butterfly-ai.spz",
+                "preset": "mobileMid",
+                "budget_m": 0.8,
+                "sort_ms": 33,
+            },
+        },
     ]
 
 
@@ -487,7 +509,7 @@ async def seed_nav_menus(template_map: dict):
                         "sort_order": item["sort_order"],
                         "is_visible": item["is_visible"],
                         "auth_required": item.get("auth_required", False),
-                        "config": "{}",
+                        "config": json.dumps(item.get("config") or {}, ensure_ascii=False),
                     }
                 )
             await session.commit()
