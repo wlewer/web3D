@@ -704,7 +704,8 @@ def create_application() -> FastAPI:
 
         # 3.6 启动时孤儿任务清理：扫描 running/queued/paused 但进程已死的任务，标记 failed
         try:
-            from app.api.v1.model_convert import _cleanup_orphan_tasks
+            from app.api.v1.model_convert import _cleanup_orphan_tasks, capture_main_loop
+            capture_main_loop()   # ★ 记下主事件循环：心跳线程写 DB 进度时回投用
             await _cleanup_orphan_tasks()
         except Exception as e:
             logger.warning(f"Orphan task cleanup skipped: {e}")

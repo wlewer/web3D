@@ -1034,6 +1034,19 @@ def _register_collision_status_dir(task_id: str, dirpath) -> None:
 _LAST_STATUS: dict[str, dict] = {}
 # ★ 2026-11-03（#62）：进度单调记忆（仅 running/queued 期间生效，终态清除）
 _LAST_PROGRESS: dict[str, int] = {}
+# ★ 2026-11-03（#62）：主事件循环引用。心跳线程（_hb_loop）里没有 running loop，
+#   需要用它把 DB 进度更新 coroutine 投回主循环执行，否则线程写心跳时 DB 永远不刷新。
+_MAIN_LOOP = None
+
+
+def capture_main_loop() -> None:
+    """在 FastAPI 启动期（事件循环内）调用一次，供工作线程安全回投 coroutine。"""
+    global _MAIN_LOOP
+    try:
+        import asyncio as _aio
+        _MAIN_LOOP = _aio.get_running_loop()
+    except Exception:  # noqa: BLE001
+        _MAIN_LOOP = None
 
 
 def _reset_stale_camera(mdl) -> None:
@@ -1086,13 +1099,19 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
     _LAST_STATUS[task_id] = {"status": status, "progress": prog,
                              "message": message, "extra": dict(extra)}
 
-    # ② DB 实时同步（只 UPDATE 已存在行，绝不新建脏记录；无事件循环时静默跳过）
+    # ② DB 实时同步（只 UPDATE 已存在行，绝不新建脏记录）
     try:
         import asyncio as _aio
-        _loop = _aio.get_running_loop()
-        _aio.ensure_future(_touch_db_progress(task_id, status, prog, message))
-    except RuntimeError:
-        pass                    # 线程/同步上下文：仅写 status.json
+        _coro = _touch_db_progress(task_id, status, prog, message)
+        try:
+            _loop = _aio.get_running_loop()
+            _aio.ensure_future(_coro)          # 事件循环内：直接调度
+        except RuntimeError:
+            # 心跳线程等无 loop 上下文：回投到主循环（否则 DB 永远不刷新 updated_at）
+            if _MAIN_LOOP is not None and not _MAIN_LOOP.is_closed():
+                _aio.run_coroutine_threadsafe(_coro, _MAIN_LOOP)
+            else:
+                _coro.close()
     except Exception as e:      # noqa: BLE001
         logger.debug(f"[{task_id}] 调度进度写 DB 失败（不影响转换）: {e}")
 
@@ -3237,6 +3256,16 @@ async def _build_lod_official_impl(
 
         total = _probe_ply_splats(src_ply) or 0
         coarse_lvls: list[Path] = []
+        # ★★ 2026-11-03（#62，真因）：深抽稀的**中间代**若超出内存预算，CLI 必须有落盘位置，
+        #   否则直接抛 `decimation intermediate generation needs X, over the in-memory budget
+        #   — a spill location is required (opts.spill / --scratch-dir)`
+        #   （cli.mjs:23718，帮助里也写明 "Nothing is written without it"）。
+        #   我们此前从未传 --scratch-dir ⇒ 30M 点模型 LOD2 连续两次 exit=1（7m25s，非 OOM）。
+        _scratch = tmp_dir / "_scratch"
+        try:
+            _scratch.mkdir(parents=True, exist_ok=True)
+        except Exception as _sce:  # noqa: BLE001
+            logger.warning(f"[{task_id}] 创建 scratch 目录失败（继续尝试）: {_sce}")
         if total and coarse_ratios:
             n_lv = len(coarse_ratios)
             for i, r in enumerate(coarse_ratios):
@@ -3260,7 +3289,8 @@ async def _build_lod_official_impl(
                 # ★ 强制 -g cpu（2026-10-11）：-d 是纯 CPU 随机采样（读 PLY 写 PLY），
                 #   GPU 参数无意义且在驱动不稳时会引入 hang。实测 CPU 抽稀稳定完成。
                 await _run_cli_capture(
-                    tool + ["-g", "cpu", "-w", str(_decimate_src), "-d", str(n), str(dst)],
+                    tool + ["-g", "cpu", "-w", str(_decimate_src), "-d", str(n),
+                            "--scratch-dir", str(_scratch), str(dst)],
                     timeout_sec,
                     task_id=task_id,
                 )
@@ -3298,7 +3328,9 @@ async def _build_lod_official_impl(
         args += [str(stage_meta), "--lod-chunk-count", str(chunk_count),
                  "--lod-chunk-extent", str(chunk_extent),
                  "--lod-chunk-min", str(lod_chunk_min),
-                 "--webp-effort", str(webp_effort)]
+                 "--webp-effort", str(webp_effort),
+                 # ★ 组装同样可能深合并 → 必须给落盘位置（同 #62 真因）
+                 "--scratch-dir", str(_scratch)]
         logger.info(f"[{task_id}] 官方 LOD 命令: {' '.join(args)}")
         # ★ CPU/WARP 组装极慢，单独上调超时下限，避免合规产物被默认 1800s 误杀
         assemble_timeout = int(timeout_sec)
