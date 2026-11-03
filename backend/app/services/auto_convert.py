@@ -398,6 +398,19 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             )
 
         await _update_model_row(model_id, apply)
+        # ★★ 2026-11-04（用户诉求「上传时就该做好判定，没必要手动点分析」）：
+        #   LOD 一发布，模型目录就从「共用目录/上传目录」变成 converted/<name>/ 独立目录，
+        #   上传时的碰撞探针**必然过期**（冰河期实测：上传时 shared_dir，LOD 完成后实际
+        #   ready_to_generate 43.7×43.9m，但列表标签一直显示不可生成、一键生成还会被旧缓存跳过）。
+        #   这里自动重探一次并落库，列表/编辑弹窗的「可生成」判定即刻正确，用户无需点「仅分析」。
+        #   auto_build=False：只分析不生成 —— 碰撞仍按用户口径「LOD 后再手动触发」。
+        try:
+            from app.services.collision_convert import probe_and_store
+            _p = await probe_and_store(model_id, lod_meta_url, auto_build=False)
+            logger.info(f"[auto-lod] 碰撞体判定已刷新: {model_id} → {_p.get('reason')} "
+                        f"eligible={_p.get('eligible')}")
+        except Exception as _pe:  # noqa: BLE001 —— 只刷新判定，绝不影响 LOD 主流程
+            logger.warning(f"[auto-lod] 碰撞体判定刷新跳过（忽略）: {_pe}")
         # ★ 2026-10-30 接力：共用目录的模型先前被判"无法写碰撞体" ⇒ 已排队转流式（metadata.collision.pending）。
         #   现在有独立目录了，自动接着生成碰撞体，用户只点过一次「生成碰撞体」。
         try:

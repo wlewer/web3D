@@ -5535,7 +5535,18 @@ async def _upsert_model_lod(model_id: str, lod_meta_path: Path, degraded: bool) 
             "lod_degraded": degraded,
         }
         await db.commit()
+        _lod_url_local = _mdl.stream_url
         logger.info(f"[batch-lod] 已回写模型 {model_id} → {_mdl.stream_url}")
+    # ★★ 2026-11-04（与 auto-lod 同一条尺子）：批量 LOD 发布后也自动重探碰撞体判定，
+    #   否则上传时写的探针（可能 shared_dir）一直挂着，列表「可生成」标签是错的。
+    #   只分析不生成（auto_build=False），碰撞仍由用户手动触发。
+    try:
+        from app.services.collision_convert import probe_and_store
+        _p = await probe_and_store(model_id, _lod_url_local, auto_build=False)
+        logger.info(f"[batch-lod] 碰撞体判定已刷新: {model_id} → {_p.get('reason')} "
+                    f"eligible={_p.get('eligible')}")
+    except Exception as _pe:  # noqa: BLE001
+        logger.warning(f"[batch-lod] 碰撞体判定刷新跳过（忽略）: {_pe}")
 
 
 # batch-lod 内存状态：batch_id → {status,total,done,skipped,failed,current,last_error,summary,...}

@@ -3522,6 +3522,12 @@ async def submit_auto_batch(limit: int = 50, opts: Optional[dict] = None,
         )).scalars().all()
 
     cands, reasons = [], {}
+    # ★★ 2026-11-04（用户诉求「触发前是否做好了分析条件」）：**不再拿缓存 reason 判死**。
+    #   模型转完 LOD 后目录/源文件都变了，上传时的旧探针（如 shared_dir）会把已合格的模型
+    #   在一键生成里静默跳过（冰河期实测：LOD 已完成、探针早已 ready_to_generate，却因缓存
+    #   仍显示"共用目录"被排除）。这里就地重新探针并顺手刷新缓存（列表标签也随之变新鲜）。
+    #   成本控制：便宜的目录/已有产物判定先做；剩下的按体积升序探测，最多 200 个/批 20 并发。
+    _todo = []
     for row in rows:
         model_url = row.model_url or ""
         rel = home_rel(row.id, model_url)
@@ -3534,23 +3540,34 @@ async def submit_auto_batch(limit: int = 50, opts: Optional[dict] = None,
         if detect_collision_url(rel):
             reasons["已就绪"] = reasons.get("已就绪", 0) + 1
             continue
-        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
-        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
-        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
-        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
-        cm = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
-        why = cm.get("reason") if cm else None
-        if why in ("horizontal_too_small", "no_source", "no_bounds", "ready_but_small", "shared_dir"):
-            label = {
-                "horizontal_too_small": "尺寸 <5m（引擎行走门槛）",
-                "no_source": "无可体素化源文件",
-                "no_bounds": "读不到包围盒",
-                "ready_but_small": "已有产物但 <5m",
-                "shared_dir": "与其它模型共用目录（无法落碰撞体）",
-            }[why]
-            reasons[label] = reasons.get(label, 0) + 1
-            continue
-        cands.append(row)
+        _todo.append(row)
+
+    _LBL = {
+        "horizontal_too_small": "尺寸 <5m（引擎行走门槛）",
+        "no_source": "无可体素化源文件",
+        "no_bounds": "读不到包围盒",
+        "ready_but_small": "已有产物但 <5m",
+        "shared_dir": "与其它模型共用目录（无法落碰撞体）",
+    }
+    _todo.sort(key=lambda r: (r.file_size or 0))
+    _want = max(1, int(limit))
+    _probe_budget = 200
+    for _i in range(0, min(len(_todo), _probe_budget), 20):
+        _chunk = _todo[_i:_i + 20]
+        _pres = await asyncio.gather(*[
+            probe_and_store(r.id, r.model_url or "", auto_build=False) for r in _chunk
+        ])
+        for row, p in zip(_chunk, _pres):
+            if not p.get("eligible"):
+                _why = str(p.get("reason") or "不合格")
+                _lbl = _LBL.get(_why, _why)
+                reasons[_lbl] = reasons.get(_lbl, 0) + 1
+                continue
+            cands.append(row)
+            if len(cands) >= _want:
+                break
+        if len(cands) >= _want:
+            break
 
     cands.sort(key=lambda r: (r.file_size or 0))
     picked = cands[:max(1, limit)]
