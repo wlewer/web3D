@@ -3604,6 +3604,43 @@ async def _build_lod_official_impl(
             # ★ 修正（2026-11-03）：`--lod-chunk-count` 是"每块 K 点数"，**调小才变轻**。
             #   旧写法 *2 反而加重单块，方向错了。现在两块都减半（下限 64K / 4m）。
             _grid_attempts.append((max(64, int(chunk_count) // 2), max(4, int(chunk_extent) // 2)))
+        # ★ 2026-11-03（#62 用户诉求「转换进度条与进程是否匹配准确」）：组装阶段此前钉死 45%，
+        #   大模型跑 1~2 小时界面纹丝不动，既看不出在推进、也看不出已卡死。
+        #   进度源改用 staging 里**真实产出的分块目录**（官方 CLI 每完成一块建一个 `<lod>_<idx>/`）。
+        #   分母优先取 staged `lod-meta.json` 声明的分块数 —— 官方在 chunking 一结束就把全表写完
+        #   （冰河期 3000 万点实测：17:06 已声明 522 块，实际产出 20 块），比均分估算准；
+        #   读不到再退回 Σ各档点数/每块点数（实测偏高 ~14%，因分块按空间聚类切分）。
+        #   进度只映射到 45→90，收尾仍由校验/发布给 95→100，绝不虚报完成。
+        _lvl_pts = [total or 0] + [max(1, round((total or 0) * r)) for r in (coarse_ratios or [])]
+
+        def _declared_chunks() -> int:
+            try:
+                _d = json.loads((tmp_dir / "lod-meta.json").read_text(encoding="utf-8"))
+                return len({str(f).split("/")[0] for f in _d.get("filenames") or []})
+            except Exception:  # noqa: BLE001 — 表尚未写出/正在增量写盘，读不到就用估算
+                return 0
+
+        def _start_chunk_watch(_cc: int):
+            import threading as _th
+            _stop = _th.Event()
+            _per = max(1, int(_cc) * 1000)
+            _est0 = max(1, sum((n + _per - 1) // _per for n in _lvl_pts))
+
+            def _loop():
+                while not _stop.wait(10.0):
+                    try:
+                        _done = sum(1 for p in tmp_dir.iterdir()
+                                    if p.is_dir() and re.fullmatch(r"\d+_\d+", p.name))
+                    except OSError:
+                        continue
+                    _n = _declared_chunks() or _est0
+                    _write_status(
+                        task_id, "running", 45 + min(45, int(_done * 45 / _n)),
+                        f"组装官方 lod-meta（流式分块）：已产出 {_done} / {_n} 块...")
+            _t = _th.Thread(target=_loop, daemon=True)
+            _t.start()
+            return _stop
+
         out = None
         for _ai, (_cc, _ce) in enumerate(_grid_attempts):
             if _ai:
@@ -3612,9 +3649,9 @@ async def _build_lod_official_impl(
                           f"count={_cc} extent={_ce}；画质点集/SH/webp-effort(4 无损) 均不变")
             args = _build_lod_args(_cc, _ce)
             logger.info(f"[{task_id}] 官方 LOD 命令: {' '.join(args)}")
+            _watch_stop = _start_chunk_watch(_cc)
             try:
                 out = await _run_cli_capture(args, assemble_timeout, cpu_fallback=False, task_id=task_id)
-                break
             except Exception as _ae:
                 _msg = str(_ae)
                 _hung = ("DEVICE_HUNG" in _msg) or ("DXGI_ERROR" in _msg) or ("createDevice" in _msg)
@@ -3631,6 +3668,10 @@ async def _build_lod_official_impl(
                     await asyncio.sleep(20)
                     continue
                 raise
+            finally:
+                _watch_stop.set()
+            _write_status(task_id, "running", 90, "官方 lod-meta 分块组装完成，开始逐档校验...")
+            break
         if out is None:
             raise RuntimeError("LOD 组装失败（GPU TDR 重试用尽；产物画质未降，可直接重试）")
         logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
