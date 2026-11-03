@@ -525,6 +525,50 @@ def _dir_bytes(p: Path) -> int:
     return total
 
 
+def _fmt_bytes(n: int) -> str:
+    """人类可读体积（<1MB 用 KB，避免把小文件显示成 0.0MB）。"""
+    try:
+        n = int(n)
+    except Exception:
+        return ""
+    if n <= 0:
+        return ""
+    if n >= 1024**3:
+        return f"{n / 1024**3:.2f}GB"
+    if n >= 1024**2:
+        return f"{n / 1024**2:.1f}MB"
+    return f"{max(1, round(n / 1024))}KB"
+
+
+# 源文件大小索引缓存（按文件名→字节）。源文件基本不变，60s TTL 足够；
+# 只扫 models/ztx（上传源）与 uploads，**跳过 converted 产物树**，避免遍历几十万分块文件。
+_SIZE_IDX = {"t": 0.0, "map": {}}
+
+
+def _lookup_source_size(name: str) -> int:
+    if not name:
+        return 0
+    now = time.time()
+    if now - _SIZE_IDX["t"] > 60 or not _SIZE_IDX["map"]:
+        m = {}
+        for root in (MODELS_DIR / "ztx", PROJECT_ROOT / "uploads"):
+            try:
+                if not root.exists():
+                    continue
+                for r, ds, fs in os.walk(root):
+                    ds[:] = [d for d in ds if d != "converted"]
+                    for f in fs:
+                        try:
+                            m.setdefault(f, os.path.getsize(os.path.join(r, f)))
+                        except OSError:
+                            pass
+            except Exception:
+                continue
+        _SIZE_IDX["map"] = m
+        _SIZE_IDX["t"] = now
+    return _SIZE_IDX["map"].get(os.path.basename(name), 0)
+
+
 def _safe_under(target: Path, roots: list) -> tuple:
     """realpath 校验：目标必须位于某个允许根之下，且不是根本身。防 `../` 穿越。"""
     try:
@@ -1034,6 +1078,9 @@ def _register_collision_status_dir(task_id: str, dirpath) -> None:
 _LAST_STATUS: dict[str, dict] = {}
 # ★ 2026-11-03（#62）：进度单调记忆（仅 running/queued 期间生效，终态清除）
 _LAST_PROGRESS: dict[str, int] = {}
+# ★ 2026-11-03（#62）：本次运行的真实起点（epoch 秒）。用于修正前端"已运行 X"——
+#   前端此前是从**页面打开时刻**开始计时的（刷新即归零，实测页显 12 分而真实 65 分）。
+_START_AT: dict[str, float] = {}
 # ★ 2026-11-03（#62）：主事件循环引用。心跳线程（_hb_loop）里没有 running loop，
 #   需要用它把 DB 进度更新 coroutine 投回主循环执行，否则线程写心跳时 DB 永远不刷新。
 _MAIN_LOOP = None
@@ -1088,12 +1135,24 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
     else:
         _LAST_PROGRESS.pop(task_id, None)
 
+    # ★ 真实起点：仅在「本次运行第一次进入 running/queued」或「进度被打回 <=5（新一轮）」时重置。
+    #   这样重跑/重试会重新计时，而 60s 心跳不会把起点一直往后推。
+    _prev_status = (_LAST_STATUS.get(task_id) or {}).get("status")
+    _prev_prog = (_LAST_STATUS.get(task_id) or {}).get("progress")
+    if status in ("running", "queued"):
+        if task_id not in _START_AT or (_prev_status not in ("running", "queued")) \
+                or (_prev_prog is not None and _prev_prog > 5 and prog <= 5):
+            _START_AT[task_id] = time.time()
+    _started = _START_AT.get(task_id)
+
     data = {
         "task_id": task_id,
         "status": status,
         "progress": prog,
         "message": message,
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_started)) if _started else "",
+        "elapsed_sec": int(time.time() - _started) if _started else 0,
         **extra,
     }
     _LAST_STATUS[task_id] = {"status": status, "progress": prog,
@@ -4325,6 +4384,28 @@ async def get_convert_history(
                         except Exception as e:
                             logger.warning(f"[history] 僵尸任务 DB 更新失败: {e}")
         item = r.to_dict()
+        # ★ 2026-11-03（#62 展示准确性）：
+        #   ① 真实耗时：合并 status.json 的 started_at/elapsed_sec（前端此前从"页面打开"计时）；
+        #   ② 大小补全：auto-lod 记录创建时未写 file_size ⇒ 页面显示空/0.0MB。
+        #      这里按源文件名在 models/ztx、uploads 下找真实源文件大小并格式化（<1MB 用 KB）。
+        try:
+            _sp = OUTPUT_DIR / r.task_id / "status.json"
+            if _sp.exists():
+                _st = json.loads(_sp.read_text(encoding="utf-8"))
+                if _st.get("started_at"):
+                    item["started_at"] = _st["started_at"]
+                if isinstance(_st.get("elapsed_sec"), int) and _st["elapsed_sec"] >= 0:
+                    item["elapsed_sec"] = _st["elapsed_sec"]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            _fs = (item.get("file_size") or "").strip()
+            if (not _fs) or _fs.startswith("0.0"):
+                _sz = _lookup_source_size(r.file_name)
+                if _sz:
+                    item["file_size"] = item["fileSize"] = _fmt_bytes(_sz)
+        except Exception:  # noqa: BLE001
+            pass
         # ★ 对 running/partial 状态的任务，扫描实际生成的 webp 文件数
         if item.get("status") in ("running", "partial", "converting"):
             scan_dir = OUTPUT_DIR / r.task_id

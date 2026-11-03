@@ -309,6 +309,7 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
         # ★ 延迟 import：models.py → 本模块，顶层 import model_convert 会形成循环依赖
         from app.api.v1.model_convert import (
             _build_lod_official,
+            _fmt_bytes,
             _load_lod_convert_config,
             _upsert_db_record,
             _write_status,
@@ -324,6 +325,8 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             "分级 LOD 已提交（全机同一时间只执行一个建造，前一个完成后自动开始）...",
             file_name=src_name, source_format=_src_ext,
             target_format="lod-sog", model_id=model_id,
+            # ★ 2026-11-03（#62 展示准确性）：创建时就写源文件大小，避免列表显示空/0.0MB
+            file_size=_fmt_bytes(os.path.getsize(abs_path)),
         )
 
         cfg = await _load_lod_convert_config()

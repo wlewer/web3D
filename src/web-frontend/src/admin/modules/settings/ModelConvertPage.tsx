@@ -68,6 +68,7 @@ interface ConvertRecord {
   message: string;
   outputPath?: string;
   modelId?: string;
+  startedAt?: string;
   outputFiles?: OutputFile[];
   taskDir?: string;
   generatedCount?: number;
@@ -89,6 +90,17 @@ function parseConvertTs(t: string): Date {
     return new Date(t.trim() + 'Z');
   }
   return new Date(t);
+}
+
+/** ★ 2026-11-03：按**服务端真实起点**算“已运行”。此前用页面打开时刻计时（刷新即归零）。 */
+function fmtElapsedSince(iso?: string): string {
+  if (!iso) return '';
+  const t = parseConvertTs(iso).getTime();
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (s >= 3600) return `已运行 ${Math.floor(s / 3600)}小时${Math.floor((s % 3600) / 60)}分`;
+  if (s >= 60) return `已运行 ${Math.floor(s / 60)}分${s % 60}秒`;
+  return `已运行 ${s}秒`;
 }
 
 const ModelConvertPage: React.FC = () => {
@@ -270,6 +282,7 @@ const ModelConvertPage: React.FC = () => {
         // ★ 2026-11-03：关联的模型 id（auto-lod/批量路径有）。有它说明**已完成原地入库**，
         //   前台会自动按新 URL 加载 LOD，无需再点「导入模型库」。
         modelId: r.modelId || r.model_id || '',
+        startedAt: r.started_at || r.startedAt || '',
         fileSize: r.fileSize || r.file_size || '',
         // ★ 修复：完整映射所有后端状态，不再把 queued/converting/running/paused 误映射为 completed
         status: (
@@ -851,7 +864,11 @@ const ModelConvertPage: React.FC = () => {
               strokeColor={{ '0%': token.colorPrimary, '100%': token.colorSuccess }} />
             <div>
               <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', display: 'block' }}>{r.progress}%</Text>
-              {r.elapsed && <Text type="secondary" style={{ fontSize: 10 }}>{r.elapsed}</Text>}
+              {(r.startedAt ? fmtElapsedSince(r.startedAt) : r.elapsed) && (
+                <Text type="secondary" style={{ fontSize: 10 }}>
+                  {r.startedAt ? fmtElapsedSince(r.startedAt) : r.elapsed}
+                </Text>
+              )}
             </div>
           </Space>
         ) : (
