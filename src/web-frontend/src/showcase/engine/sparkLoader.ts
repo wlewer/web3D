@@ -15,6 +15,8 @@
  */
 
 import { SplatMesh, SplatLoader, PagedSplats } from '@sparkjsdev/spark';
+// ★ 可视范围渲染（P1）：只有 ?vr=1 时才建 LoD 树，默认行为不变
+import { resolveVrRuntime } from '../../vrlab/runtimeFlag';
 
 // ─── 类型 ───
 
@@ -31,10 +33,14 @@ const noopProgress = () => {};
 
 // ─── 加载函数 ───
 
-/** 小模型直接加载（< 50MB）：SplatMesh 内部使用 SplatLoader 加载并包装 */
-export async function loadSmallSplat(url: string, signal?: AbortSignal): Promise<SplatMesh> {
+/** 小模型直接加载（< 50MB）：SplatMesh 内部使用 SplatLoader 加载并包装
+ *  ★ lod=true 时在加载期构建 LoD 树（Worker 内 tiny-lod），供 SparkRenderer.enableLod 做预算选取。
+ *    仅在 ?vr=1（可视范围渲染实验）时由 loadSplatModel 传 true，默认 false = 行为不变。
+ */
+export async function loadSmallSplat(url: string, signal?: AbortSignal, lod = false): Promise<SplatMesh> {
   const mesh = new SplatMesh({
     url,
+    lod,
     onProgress: noopProgress,
   });
   await mesh.initialized;
@@ -139,14 +145,22 @@ export async function loadSplatModel(
 ): Promise<LoadResult> {
   const strategy = getLoaderType(url, options?.fileSize);
   const signal = options?.signal;
+  // ★ ?vr=1 / window.__wbVr=1 时要求建 LoD 树（视觉镜头范围预算的前提）；默认 false
+  const wantLod = !!(resolveVrRuntime()?.enableLod);
 
   try {
     switch (strategy) {
       case 'small': {
-        const mesh = await loadSmallSplat(url, signal);
+        const mesh = await loadSmallSplat(url, signal, wantLod);
         return { type: 'mesh', mesh };
       }
       case 'lod': {
+        // ★ wantLod：SplatLoader.loadAsync 不支持 lod 参数（其内部 loadInternalAsync 才支持），
+        //   所以 LoD 场景直接走 SplatMesh({ url, lod: true })，不再经过 loadWithLod 的 parse 路径。
+        if (wantLod) {
+          const mesh = await loadSmallSplat(url, signal, true);
+          return { type: 'mesh', mesh };
+        }
         const mesh = await loadWithLod(url, { lod: true, signal });
         return { type: 'mesh', mesh };
       }
@@ -159,12 +173,12 @@ export async function loadSplatModel(
     // ★ 降级重试：流式失败 → lod 重试 → small 重试
     if (strategy === 'paged') {
       console.warn('[sparkLoader] PagedSplats 失败，降级到 loadWithLod:', url);
-      const mesh = await loadWithLod(url, { lod: true, signal });
+      const mesh = await loadSmallSplat(url, signal, wantLod);
       return { type: 'mesh', mesh };
     }
     if (strategy === 'lod') {
       console.warn('[sparkLoader] loadWithLod 失败，降级到 loadSmallSplat:', url);
-      const mesh = await loadSmallSplat(url, signal);
+      const mesh = await loadSmallSplat(url, signal, wantLod);
       return { type: 'mesh', mesh };
     }
     throw e;

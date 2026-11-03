@@ -14,6 +14,7 @@ import type { NavMenuItem, PageContext } from './types/template';
 import { LegacyPage } from './core/template/LegacyPage';
 import { readMenuEngine } from './core/template/resolveViewer';
 import { TemplateRenderer } from './core/template/TemplateRenderer';
+import { findLabPage } from './labs/registry';
 import './App.css';
 
 // 搭建器编辑器 - 懒加载（代码量大，独立路由入口）
@@ -33,6 +34,9 @@ const LazySparkLodDemo = lazy(() =>
   import('./pages/Test/SparkLodDemo').then((mod) => ({ default: mod.default })),
 );
 
+// ★ VRLab 等实验台：**不再写死路由**。统一走 `labs/registry.ts` 注册表 +
+//   后台 nav_menus（route=/app/vr-lab，page_component=vr-lab）配置入口。
+//   新增实验台 = 注册表加一条 + 后台加一条菜单，App.tsx 无需再改。
 const LazyShowroomPage = lazy(() =>
   import('./showroom/ShowroomPage').then((mod) => ({ default: mod.ShowroomPage })),
 );
@@ -215,6 +219,9 @@ function AppContent() {
     }
     // 回退硬编码路径
     if (path === '/' || path === '') return 'home';
+    // ★ 实验台（VRLab 等）：由 labs/registry 统一识别，新增实验台不必改这里
+    const labByPath = findLabPage(path);
+    if (labByPath) return labByPath.id;
     if (path === '/test/week2-components-test') return 'week2-components-test';
     if (path === '/test/annotation-editor-demo') return 'annotation-editor-demo';
     if (path === '/test/spark-lod-demo') return 'spark-lod-demo';
@@ -413,6 +420,20 @@ function AppContent() {
       );
     }
 
+    // ★ 实验台统一拦截（VRLab 等）：后台 page_component 或 URL 命中注册表即渲染。
+    //   必须在 LegacyPage / "页面未找到" 之前，否则刷新会走错分支（历史踩坑，见上方注释）。
+    //   ★ 这样新增实验台 = labs/registry 加一条 + 后台加一条菜单，本文件无需再改。
+    const labEntry = findLabPage(currentPage) ?? findLabPage(currentNavMenuItem?.page_component);
+    if (labEntry) {
+      const LabComponent = labEntry.component;
+      const labConfig = (currentNavMenuItem?.config as Record<string, unknown>) || {};
+      return (
+        <Suspense fallback={<div className="showcase-loading">Loading {labEntry.title}...</div>}>
+          <LabComponent config={labConfig} />
+        </Suspense>
+      );
+    }
+
     // 安全模式：只要 nav_menu 有 page_component，优先使用 LegacyPage
     // 这样可以安全地在 admin 中绑定 template_id 而不会影响前端渲染
     // 现在传 navItem 下去，LegacyPage 会提取 config.gallery_layout
@@ -524,7 +545,7 @@ export default function App() {
             }
           />
           
-          {/* 前台应用 */}
+          {/* 前台应用（含实验台：由 labs/registry 与后台 nav_menus 共同决定，不写死路由） */}
           <Route path="/*" element={<AppContent />} />
         </Routes>
       </BrowserRouter>

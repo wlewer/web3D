@@ -18,6 +18,14 @@ import ExtractSettingsPanel from './ExtractSettingsPanel';
 import FrameResultGrid from './FrameResultGrid';
 import { VIDEO_TO_IMGS_CSS } from './videoToImgs.style';
 import { useExtractOrchestration } from './useExtractOrchestration';
+// ★ 帧数公式与时间解析唯一真源（extractUtils），本文件不再保留第二套实现
+import {
+  parseTimeToSec as parseTimeToSecUtil,
+  estimateSampleCount,
+  safeStartSec,
+  resolveVideoDurationSec as resolveVideoDurationSecUtil,
+  resolveSampleEndSec,
+} from './extractUtils';
 
 /** 视频基本信息类型（阶段 A 拆分后供子组件共享） */
 export type VideoInfoType = {
@@ -198,41 +206,44 @@ const VideoToImgsPage: React.FC = () => {
   const [timeEnd, setTimeEnd] = useState<string>('');
 
   // 解析时间字符串为秒（支持 m:ss.ms 格式）— 必须在 calcEstimatedFrames 之前定义
-  const parseTimeToSec = (str: string): number => {
-    if (!str) return -1;
-    const parts = str.trim().split(':');
-    if (parts.length === 2) {
-      const min = parseFloat(parts[0]) || 0;
-      const sec = parseFloat(parts[1]) || 0;
-      return min * 60 + sec;
-    }
-    const parsed = parseFloat(str);
-    return isNaN(parsed) ? -1 : parsed;
-  };
+  // ★ 2026-10-31：实现下沉到 extractUtils（全项目唯一），语义不变：空串/非法返回 -1 哨兵；
+  //   计算帧数时由 safeStartSec 归一化为 0，避免 -1 参与运算导致 range 凭空 +1 秒。
+  const parseTimeToSec = parseTimeToSecUtil;
 
-  /** 预估帧数：根据模式使用不同公式 */
+  /** 视频时长（秒）：委托 extractUtils 唯一口径（优先 durationSec 浮点，兜底 55.98） */
+  const resolveVideoDurationSec = useCallback(
+    (): number => resolveVideoDurationSecUtil(videoInfo),
+    [videoInfo],
+  );
+
+  /** 采样终点（秒）：委托 extractUtils 唯一口径（无效/<=起点 ⇒ 回退整段时长，与后端同语义） */
+  const resolveEndSec = useCallback(
+    (startSec: number): number => resolveSampleEndSec(videoInfo, timeEnd, startSec),
+    [videoInfo, timeEnd],
+  );
+
+  /** 预估帧数：根据模式使用不同公式（★ 唯一公式 = estimateSampleCount，与后端逐帧对齐） */
   const calcEstimatedFrames = useCallback((): number => {
+    // 未加载视频时保持旧降级（仅影响显示，不参与真实抽帧）
+    if (!videoInfo && extractMode === 'angle') return Math.max(1, Math.ceil(360 / Math.max(1, angleStep)));
+    const startSec = safeStartSec(parseTimeToSec(timeStart));
+    const endSec = resolveEndSec(startSec);
     if (extractMode === 'angle') {
-      // 角度模式：与后端对齐
-      // sample_interval_sec = (angle_step / 360) * rotation_period
-      // total = video_duration / sample_interval_sec
-      if (!videoInfo) return Math.ceil(360 / angleStep); // 无视频时降级为简单估算
-      const startSec = parseTimeToSec(timeStart);
-      const endSec = parseTimeToSec(timeEnd || videoInfo.duration);
-      const rangeSec = Math.max(0.1, endSec - startSec);
-      const intervalSec = (angleStep / 360.0) * rotationPeriod;
-      return Math.max(1, Math.floor(rangeSec / Math.max(1e-6, intervalSec)));
+      // 角度模式：与后端一致，sample_interval_sec = (angle_step / 360) * rotation_period
+      const intervalSec = (Math.max(1, angleStep) / 360.0) * Math.max(0.5, rotationPeriod);
+      return estimateSampleCount(startSec, endSec, intervalSec);
     }
-    // 时间模式
-    if (!videoInfo) return frameRate * 55.98;
-    const startSec = parseTimeToSec(timeStart);
-    const endSec = parseTimeToSec(timeEnd || videoInfo.duration);
-    const rangeSec = Math.max(0.1, endSec - startSec);
-    return Math.max(1, Math.floor(frameRate * rangeSec));
-  }, [videoInfo, frameRate, timeStart, timeEnd, extractMode, angleStep, rotationPeriod]);
+    // 时间模式：interval = 1 / fps
+    return estimateSampleCount(startSec, endSec, 1 / Math.max(0.1, frameRate));
+  }, [videoInfo, timeStart, timeEnd, extractMode, angleStep, rotationPeriod, frameRate, resolveEndSec]);
 
   // maxFrames 动态计算，不再硬编码
   const maxFrames = calcEstimatedFrames();
+
+  /** 预估不可靠的两种情形（此时显示 ≈，避免"预估 240 实抽 720"被当成 bug）：
+   *  ① 角度模式开启 autoPeriod —— 旋转周期由后端分析画面估算，前端无从得知；
+   *  ② 浏览器读不到时长（AVI/WMV 等不可解码容器）—— 前端只能按兜底时长猜。 */
+  const estimateApprox = (extractMode === 'angle' && autoPeriod) || !(videoInfo && videoInfo.durationSec > 0);
 
   // 处理状态
   const [processing, setProcessing] = useState(false);
@@ -250,7 +261,9 @@ const VideoToImgsPage: React.FC = () => {
   });
   const [timeRangeModalOpen, setTimeRangeModalOpen] = useState(false);
   // 时间范围选择器内部状态
-  const videoDurationSec = videoInfo ? parseTimeToSec(videoInfo.duration) || 55.98 : 55.98;
+  // ★ 2026-10-31：原 `parseTimeToSec(videoInfo.duration) || 55.98` 在 duration='' 时返回 -1 哨兵，
+  //   而 -1 是 truthy ⇒ videoDurationSec 会变成 -1；改用 resolveVideoDurationSec 统一兜底。
+  const videoDurationSec = resolveVideoDurationSec();
   const [tempStart, setTempStart] = useState(0);
   const [tempEnd, setTempEnd] = useState(0);
   const [startFramePreview, setStartFramePreview] = useState<string | null>(null);
@@ -476,6 +489,7 @@ const VideoToImgsPage: React.FC = () => {
         fps: 25, // 默认值，实际需后端分析
         size: formatFileSize(file.size),
       });
+      setTimeStart('0:00.00');   // ★ 2026-10-31：显式写入起点，避免 timeStart='' 被解析成 -1 哨兵参与运算
       setTimeEnd(formatDuration(duration));
       video.remove();
     };
@@ -613,7 +627,9 @@ const VideoToImgsPage: React.FC = () => {
     outputFormat,
     timeStart,
     timeEnd,
-    maxFrames,
+    // ★ 预估值可靠时作为上限传后端（几乎不会截断）；不可靠时传 0（= 不限），
+    //   让后端按解码器真实时长算采样点，避免「猜出来的上限」把真实抽帧截断（受 MAX_EXTRACT_FRAMES 兜底）
+    maxFrames: estimateApprox ? 0 : maxFrames,
     namePrefix,
     nameSuffixMode,
     blurThreshold,
@@ -999,6 +1015,7 @@ const VideoToImgsPage: React.FC = () => {
           fps: 25,
           size: '未知',
         });
+        setTimeStart('0:00.00');   // ★ 同上：URL 模式也显式写入起点
         setTimeEnd(formatDuration(video.duration));
       };
       video.onerror = () => {
@@ -1030,6 +1047,7 @@ const VideoToImgsPage: React.FC = () => {
           fileInputRef={fileInputRef}
           videoRef={videoRef}
           calcEstimatedFrames={calcEstimatedFrames}
+          estimateApprox={estimateApprox}
           onSourceTypeChange={setSourceType}
           onKeepVideoLocalChange={setKeepVideoLocal}
           onVideoUrlChange={setVideoUrl}

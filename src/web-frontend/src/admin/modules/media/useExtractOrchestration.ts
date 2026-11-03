@@ -1,6 +1,6 @@
 import { message } from 'antd';
 import { getApiBase, buildApiUrl } from '../../../utils/apiConfig';
-import { sleep, mapFrameItem, buildZipUrl, parseTimeToSec } from './extractUtils';
+import { sleep, mapFrameItem, buildZipUrl, parseTimeToSec, estimateSampleCount, safeStartSec, resolveSampleEndSec } from './extractUtils';
 import type { VideoSession, FrameItem } from '@/admin/modules/media/types';
 
 /**
@@ -112,28 +112,22 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
     }
     setEtaLeft('0:01');
 
-    // 根据前端参数预估总帧数（与后端 _extract_core 对齐）
+    // 根据前端参数预估总帧数（★ 2026-10-31 起唯一公式 = estimateSampleCount，与后端逐帧一致）
+    //   历史三套算法曾同时存在：前端 floor(fps*range)=118 / 后端 int(range/interval)=114 / 实抽 115。
     // ★ 时长未知兜底（2026-10-19）：浏览器不可解码容器（AVI 等）videoInfo.durationSec=0，
-    //   若直接 parseTimeToSec('') 会得 0 ⇒ 估算垃圾值；此处按 1 分钟估（仅影响进度条估算，不影响真实抽帧）
-    const knownDuration = !!(videoInfo && videoInfo.durationSec > 0);
-    const estEndRaw = timeEnd || (knownDuration ? videoInfo!.duration : '01:00.00');
-    let estimatedTotal: number;
-    if (extractMode === 'angle') {
-      const startSec = parseTimeToSec(timeStart);
-      const endSec = parseTimeToSec(estEndRaw);
-      const rangeSec = Math.max(0.1, endSec - startSec);
-      const intervalSec = (angleStep / 360.0) * rotationPeriod;
-      estimatedTotal = Math.max(1, Math.floor(rangeSec / Math.max(1e-6, intervalSec)));
-    } else {
-      const startSec = parseTimeToSec(timeStart);
-      const endSec = parseTimeToSec(estEndRaw);
-      const rangeSec = Math.max(0.1, endSec - startSec);
-      estimatedTotal = Math.max(1, Math.floor(frameRate * rangeSec));
-    }
+    //   若直接 parseTimeToSec('') 会得 -1 哨兵 ⇒ 估算垃圾值；此处按 60s 估（仅影响进度条分母占位）
+    const startSec = safeStartSec(parseTimeToSec(timeStart));
+    const endSec = resolveSampleEndSec(videoInfo, timeEnd, startSec, 60);
+    const sampleIntervalSec = extractMode === 'angle'
+      ? (Math.max(1, angleStep) / 360.0) * Math.max(0.5, rotationPeriod)
+      : 1 / Math.max(0.1, frameRate);
+    const estimatedTotal = estimateSampleCount(startSec, endSec, sampleIntervalSec);
+    // 后端 total_frames 为权威分母（其 duration 来自解码器，比浏览器元数据更准）：extract 阶段首次拿到即覆盖
+    let totalFrames = estimatedTotal;
 
     setProgressSteps([
-      { label: '提取帧', percent: 0, status: 'active', current: 0, total: estimatedTotal },
-      { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: estimatedTotal },
+      { label: '提取帧', percent: 0, status: 'active', current: 0, total: totalFrames },
+      { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: totalFrames },
     ]);
 
     try {
@@ -145,7 +139,10 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
       formData.append('frame_rate', String(frameRate));
       formData.append('time_start', timeStart);
       formData.append('time_end', timeEnd || '');
-      formData.append('max_frames', String(maxFrames));
+      // ★ timeEnd 为空 ⇒ 前端时长只是猜测（AVI/URL 模式下浏览器读不到时长），
+      //   此时把上限交给后端（0 = 不限，后端按解码器真实时长算采样点，并受 MAX_EXTRACT_FRAMES 兜底），
+      //   否则「猜出来的上限」会反过来截断真实抽帧（实测 720 帧的片子只抽到 224 帧）。
+      formData.append('max_frames', timeEnd ? String(maxFrames) : '0');
       formData.append('name_prefix', namePrefix);
       formData.append('name_suffix_mode', nameSuffixMode);
       formData.append('mode', extractMode);
@@ -184,6 +181,13 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
           if (!pollResp.ok) return;
           const task = await pollResp.json();
 
+          // ★ 后端 total_frames 为权威分母，但**只在 extract 阶段可信**：
+          //   filter/matting 阶段后端把 total_frames 改写成「过滤后帧数 total_saved / len(kept)」
+          //   （media.py:361/375），无条件覆盖会让分母变小，进度出现 150/120 这类越界。
+          if (task.phase === 'extract' && typeof task.total_frames === 'number' && task.total_frames > 0) {
+            totalFrames = task.total_frames;
+          }
+
           const currentFrame = task.current_frame ?? 0;
           const isDone = task.status === 'done';
           const percent = task.percent ?? 0;
@@ -203,13 +207,13 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
           const isPhasePastExtract = task.phase === 'filter' || task.phase === 'matting' || isPhaseDone;
           if (isPhasePastExtract) {
             setProgressSteps([
-              { label: '提取帧', percent: 100, status: 'done', current: isDone ? currentFrame : estimatedTotal, total: estimatedTotal },
+              { label: '提取帧', percent: 100, status: 'done', current: isDone ? currentFrame : totalFrames, total: totalFrames },
               {
                 label: task.phase === 'matting' ? '抠图中...' : '分析清晰度',
                 percent: isPhaseDone ? 100 : task.phase === 'matting' ? task.percent || 50 : 100,
                 status: isPhaseDone ? 'done' : 'active',
-                current: estimatedTotal,
-                total: estimatedTotal,
+                current: totalFrames,
+                total: totalFrames,
               },
             ]);
 
@@ -281,13 +285,13 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                 });
 
                 setProgressSteps([
-                  { label: '提取帧', percent: 100, status: 'done', current: actualSaved, total: estimatedTotal },
+                  { label: '提取帧', percent: 100, status: 'done', current: actualSaved, total: totalFrames },
                   {
                     label: isPhaseDone ? '分析清晰度' : task.phase === 'matting' ? '抠图中...' : '分析清晰度',
                     percent: isPhaseDone ? 100 : task.phase === 'matting' ? task.percent || 50 : 100,
                     status: isPhaseDone ? 'done' : 'active',
                     current: actualSaved,
-                    total: estimatedTotal,
+                    total: totalFrames,
                   },
                 ]);
 
@@ -351,8 +355,8 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
                                 return copy;
                               });
                               setProgressSteps([
-                                { label: '提取帧', percent: 100, status: 'done', current: finalTask.count || finalFrames.length, total: estimatedTotal },
-                                { label: '分析清晰度', percent: 100, status: 'done', current: finalTask.count || finalFrames.length, total: estimatedTotal },
+                                { label: '提取帧', percent: 100, status: 'done', current: finalTask.count || finalFrames.length, total: totalFrames },
+                                { label: '分析清晰度', percent: 100, status: 'done', current: finalTask.count || finalFrames.length, total: totalFrames },
                               ]);
                               message.success(`抠图完成！共 ${finalTask.total_matted || 0} 张`);
                             }
@@ -370,7 +374,7 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
             }
           } else {
             setProgressSteps((prev) => [
-              { label: '提取帧', percent: (_extractPercentPeak = Math.max(_extractPercentPeak, percent || 0)), status: 'active', current: currentFrame, total: estimatedTotal },
+              { label: '提取帧', percent: (_extractPercentPeak = Math.max(_extractPercentPeak, percent || 0)), status: 'active', current: currentFrame, total: totalFrames },
               prev[1],
             ]);
           }
@@ -425,8 +429,8 @@ export function useExtractOrchestration(args: ExtractOrchestrationArgs) {
               return copy;
             });
             setProgressSteps([
-              { label: '提取帧', percent: 100, status: 'done', current: actualSaved, total: estimatedTotal },
-              { label: '分析清晰度', percent: 100, status: 'done', current: actualSaved, total: estimatedTotal },
+              { label: '提取帧', percent: 100, status: 'done', current: actualSaved, total: totalFrames },
+              { label: '分析清晰度', percent: 100, status: 'done', current: actualSaved, total: totalFrames },
             ]);
             const m = task.total_matted || 0;
             message.success(`成功抽取 ${actualSaved} 帧${m > 0 ? `，抠图 ${m} 张` : ''}`);

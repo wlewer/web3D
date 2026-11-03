@@ -16,6 +16,7 @@ import {
 } from '@ant-design/icons';
 import type { VideoInfoType } from './VideoToImgsPage';
 import type { ProgressStep } from './types';
+import { estimateSampleCount, safeStartSec, resolveSampleEndSec } from './extractUtils';
 
 export interface ExtractSettingsPanelProps {
   videoFile: File | null;
@@ -129,14 +130,14 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
   handleStartExtract,
 }) => {
 
-  // ── 辅助：计算角度模式预估帧数 ──
+  // ── 辅助：计算角度模式预估帧数（★ 2026-10-31 统一到 extractUtils.estimateSampleCount，
+  //    与主页面 calcEstimatedFrames / 后端 _extract_core 同一公式，避免三套算法给出三个数）──
   const calcEstimatedFrames = React.useCallback(() => {
-    if (!videoInfo) return Math.ceil(360 / angleStep);
-    const s = parseTimeToSec(timeStart);
-    const e = parseTimeToSec(timeEnd || videoInfo.duration);
-    const r = Math.max(0.1, e - s);
-    const iv = (angleStep / 360.0) * rotationPeriod;
-    return Math.floor(r / Math.max(1e-6, iv));
+    if (!videoInfo) return Math.max(1, Math.ceil(360 / Math.max(1, angleStep)));
+    const s = safeStartSec(parseTimeToSec(timeStart));
+    const e = resolveSampleEndSec(videoInfo, timeEnd, s);
+    const iv = (Math.max(1, angleStep) / 360.0) * Math.max(0.5, rotationPeriod);
+    return estimateSampleCount(s, e, iv);
   }, [videoInfo, angleStep, rotationPeriod, timeStart, timeEnd, parseTimeToSec]);
 
   return (

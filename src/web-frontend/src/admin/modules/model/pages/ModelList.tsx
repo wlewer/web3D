@@ -975,6 +975,8 @@ export const ModelList: React.FC = () => {
   // ★ 重导 LOD 质量选择弹窗：默认「高质量(effort 8)」修复近景涂抹；已建 LOD 的模型也能重导
   const [lodModal, setLodModal] = useState<IModel | null>(null);
   const [lodEffort, setLodEffort] = useState<number>(8);
+  // ★ 本批次是否保留服务端中间 PLY（归一化/Morton/粗档）：开着下次重建只重跑组装
+  const [lodKeepInter, setLodKeepInter] = useState<boolean>(false);
 
   // ----- 碰撞体（行走模式 walk 前置产物）2026-10-29 -----
   //   产物 = <模型目录>/scene.voxel.json + .bin（splat-transform --voxel-carve）；
@@ -1460,16 +1462,20 @@ export const ModelList: React.FC = () => {
   // 复用后端 batch-lod 端点（与批量转换同源解析：优先本地已解码 output.ply，无则降级压缩源）。
   // 服务端顺序后台执行（分钟级重计算），前端仅提交 + 提示，不阻塞。
   // ★ 已建 LOD 的模型也能「重导」（only_missing:false 强制重建），用于 effort 覆盖修复近景涂抹。
-  const handleBuildLod = useCallback(async (record: IModel, effort?: number) => {
+  const handleBuildLod = useCallback(async (record: IModel, effort?: number, keepIntermediates?: boolean) => {
     if (submittedLodIds.has(record.id)) return; // 防连点重复提交
     setLodLoadingId(record.id);
     try {
-      const res = await modelApi.buildLod(record.id, effort != null ? { webp_effort: effort } : undefined);
+      const opts: { webp_effort?: number; keep_intermediates?: boolean } = {};
+      if (effort != null) opts.webp_effort = effort;
+      if (keepIntermediates != null) opts.keep_intermediates = keepIntermediates;
+      const res = await modelApi.buildLod(record.id, Object.keys(opts).length ? opts : undefined);
       const batchId = res?.data?.batch_id;
       if (batchId) lodBatchMapRef.current.set(record.id, batchId);
       const fromLocal = getModelBadge(record).label === 'LOD' || !!record.modelUrl;
       message.success(
-        `已提交「${record.name}」LOD 重导（effort=${effort ?? '默认'}${fromLocal ? '，将用本地 output.ply 重建、无需重新下载' : ''}，服务端后台执行），完成自动提示`,
+        `已提交「${record.name}」LOD 重导（effort=${effort ?? '默认'}${keepIntermediates ? '，保留中间 PLY' : ''}`
+        + `${fromLocal ? '，将用本地 output.ply 重建、无需重新下载' : ''}，服务端后台执行），完成自动提示`,
       );
       // ★ 新标签页打开转换记录页，让用户实时看到建造进度（分钟级重计算，不能让用户盲等）
       window.open('/admin/settings/model-convert', '_blank', 'noopener,noreferrer');
@@ -3785,7 +3791,7 @@ export const ModelList: React.FC = () => {
         title={`重导 LOD 流式 — ${lodModal?.name ?? ''}`}
         open={!!lodModal}
         onCancel={() => setLodModal(null)}
-        onOk={() => { if (lodModal) handleBuildLod(lodModal, lodEffort); setLodModal(null); }}
+        onOk={() => { if (lodModal) handleBuildLod(lodModal, lodEffort, lodKeepInter); setLodModal(null); }}
         okText="提交重导"
         cancelText="取消"
         width={460}
@@ -3810,8 +3816,19 @@ export const ModelList: React.FC = () => {
           max={9}
           value={lodEffort}
           onChange={(v: number | null) => setLodEffort(v ?? 0)}
-          style={{ width: '100%' }}
+          style={{ width: '100%', marginBottom: 12 }}
         />
+        {/* ★ 中间产物复用开关：LOD 组装是唯一慢且易被打断的一步，中间 PLY 留着即可跳过前三步 */}
+        <div style={{ marginBottom: 6, fontWeight: 500 }}>保留服务端中间 PLY（下次重建只重跑组装）</div>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+          <Switch checked={lodKeepInter} onChange={(v: boolean) => setLodKeepInter(v)} />
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: 0, flex: 1 }}>
+            建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → <b>GPU 组装</b>。前三步是分钟到几十分钟的
+            CPU 慢步（1449 万点实测约 35 分钟），第四步才产出 <code>lod-meta.json</code>。
+            开启后成功后不清 <code>_lod_tmp</code>，下次重导直接复用中间 PLY、只重组装；
+            代价是磁盘按源规模占用（该量级约 8GB）。<b>不影响任何产物画质</b>。
+          </Typography.Paragraph>
+        </div>
       </Modal>
 
       {/* ===== 碰撞体生成弹窗（行走模式 walk 前置产物）2026-10-29 · P3 瘦身 ===== */}

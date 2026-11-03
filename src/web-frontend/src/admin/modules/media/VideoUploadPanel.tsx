@@ -26,6 +26,8 @@ export interface VideoUploadPanelProps {
   fileInputRef: React.RefObject<HTMLInputElement>;
   videoRef: React.RefObject<HTMLVideoElement>;
   calcEstimatedFrames: () => number;
+  /** 预估值不可靠时（autoPeriod 由后端估算旋转周期 / 浏览器读不到时长）显示 ≈ 前缀 */
+  estimateApprox?: boolean;
   onSourceTypeChange: (v: 'file' | 'url') => void;
   onKeepVideoLocalChange: (v: boolean) => void;
   onVideoUrlChange: (v: string) => void;
@@ -46,6 +48,7 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
   fileInputRef,
   videoRef,
   calcEstimatedFrames,
+  estimateApprox = false,
   onSourceTypeChange,
   onKeepVideoLocalChange,
   onVideoUrlChange,
@@ -122,7 +125,7 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
                   <div className="vti-upload-icon"><InboxOutlined /></div>
                   <div className="vti-upload-title">在这里上传你的视频</div>
                   <div className="vti-upload-hint">或点击从您的设备浏览</div>
-                  <div className="vti-upload-formats">支持 MP4、MOV、AVI、MKV、FLV、WebM 等 50 多种格式。</div>
+                  <div className="vti-upload-formats">支持 MP4 / MOV / MKV / AVI / FLV / WebM / M4V / WMV / 3GP / TS / MTS / M2TS / VOB / OGV / DV / GIF / ASF / F4V 等 18 类容器（RM / RMVB 需额外安装 ffmpeg 引擎）。</div>
                   <Button type="primary" icon={<CloudUploadOutlined />} className="vti-upload-btn" size="large">
                     选择视频文件
                   </Button>
@@ -179,7 +182,7 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
                   <span style={{ color: '#cbd5e1' }}>|</span>
                   <span>大小 <strong>{videoInfo.size}</strong></span>
                   <span style={{ color: '#cbd5e1' }}>|</span>
-                  <span>预估帧数 <strong>{calcEstimatedFrames().toLocaleString()}</strong>
+                  <span>预估帧数 <strong>{estimateApprox ? '≈ ' : ''}{calcEstimatedFrames().toLocaleString()}</strong>
                     <span style={{ fontSize: 11, fontWeight: 400, color: '#94a3b8', marginLeft: 4 }}>
                       {extractMode === 'angle' ? `(${angleStep}°/帧)` : `(${frameRate} fps)`}
                     </span>

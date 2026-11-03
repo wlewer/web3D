@@ -188,10 +188,15 @@ export const modelApi = {
    *    （转换记录已删但产物还在）时必须强制重建，否则 only_missing=true 会静默跳过，
    *    出现"已提交却没有任何转换记录"的假死（2026-10-11 实锤）。批量转换仍传 true 保持幂等。
    */
-  buildLod: (id: string, opts?: { webp_effort?: number }) => {
+  buildLod: (id: string, opts?: { webp_effort?: number; keep_intermediates?: boolean }) => {
     return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
       '/settings/model-convert/batch-lod',
-      { model_ids: [id], only_missing: false, webp_effort: opts?.webp_effort },
+      {
+        model_ids: [id],
+        only_missing: false,
+        webp_effort: opts?.webp_effort,
+        keep_intermediates: opts?.keep_intermediates,
+      },
     );
   },
 
@@ -200,10 +205,15 @@ export const modelApi = {
    * only_missing=true 幂等：已建 LOD 的自动跳过，与「批量转 LOD」按钮的批量语义一致
    * （单模型 buildLod 用 false 是显式重建，语义不同，见其注释）。
    */
-  buildLodBatch: (ids: string[], opts?: { webp_effort?: number }) => {
+  buildLodBatch: (ids: string[], opts?: { webp_effort?: number; keep_intermediates?: boolean }) => {
     return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
       '/settings/model-convert/batch-lod',
-      { model_ids: ids, only_missing: true, webp_effort: opts?.webp_effort },
+      {
+        model_ids: ids,
+        only_missing: true,
+        webp_effort: opts?.webp_effort,
+        keep_intermediates: opts?.keep_intermediates,
+      },
     );
   },
 

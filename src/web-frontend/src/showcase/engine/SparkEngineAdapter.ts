@@ -21,12 +21,17 @@ import { createPostPipeline, shouldEnablePostProcessing } from './postProcessing
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
 import type { ModelTransformParams } from '../../types/render-config';
 import { armSparkTeardownGuard, readSparkTeardownStats } from './sparkTeardownGuard';
+// ★ 可视范围渲染预算（P1）：默认关闭，?vr=1 才启用；见 src/vrlab/runtimeFlag.ts
+import { resolveVrRuntime, sparkVrOptions, budgetForTier } from '../../vrlab/runtimeFlag';
 
-const LOD_BUDGETS: Record<DeviceTier, number> = {
-  high: 6_000_000,
-  medium: 3_000_000,
-  low: 1_000_000,
-};
+/**
+ * ⚠️ 2026-10-30 审计：此表已删除。
+ *   原 `LOD_BUDGETS = { high: 6M, medium: 3M, low: 1M }` 与 deviceBudget 的预设
+ *   （desktop 2.5M / mobileHigh 1.2M / …）是**两套预算真源**，违反方案 §12.1；
+ *   且 `setPerformanceTier` 里调用的是 `spark.setLoDBudget()` —— Spark 2.2 **没有这个方法**，
+ *   该分支自始空转（预算是死代码）。现统一走 `deviceBudget.budgetForTier()`，且仅在
+ *   `?vr=1` 时生效（默认关 ⇒ 行为与改造前一致）。
+ */
 
 /** 高斯族无库配置时的兜底朝向（demo DEFAULT_GAUSSIAN_FLIP 同源，2026-09-25 实证定稿）：
  *  原始 3DGS 数据 Y-down；viewer26 无 modelTransform 时内部 Z 轴 180° 兜底，库机位
@@ -99,6 +104,11 @@ export class SparkEngineAdapter implements EngineAdapter {
     //   此前 maxStdDev √3 / minAlpha 0.02 / 未传 blurAmount（=Spark 默认 0.3 最糊档）
     //   → 薄膜过渡层呈大片糊状颗粒（用户实测沙发地板 bokeh 斑块）。
     //   定稿：blur 0.12（+17% 清晰度，保留 AA）/ maxStdDev √5 防颗粒 / minAlpha 0.008 防斑秃。
+    //
+    // ★ 可视范围渲染预算（P1 接线，2026-10-30）：**默认不启用**，只有 ?vr=1（或控制台
+    //   window.__wbVr=1）才套用 deviceBudget 的预设。默认路径与改动前逐字段一致，
+    //   保证"没开开关 = 零行为变化"。方案见 docs/03-技术文档/3DGS按需可视范围渲染-技术方案-v1.0.md
+    const vrRuntime = resolveVrRuntime();
     this.spark = new SparkRenderer({
       renderer: this.renderer!,
       maxStdDev: Math.sqrt(5),
@@ -107,8 +117,16 @@ export class SparkEngineAdapter implements EngineAdapter {
       premultipliedAlpha: true,
       depthWrite: false,
       depthTest: true,
+      ...sparkVrOptions(vrRuntime),
     });
     this.scene.add(this.spark);
+    // 探针/HUD/验证脚本回显（只在启用时挂，避免污染未启用时的全局命名空间）
+    if (vrRuntime) {
+      const w = window as unknown as Record<string, unknown>;
+      w.__wbVrRuntime = { ...vrRuntime };
+      // ★ 只读诊断句柄：让 A/B 脚本能核对"预算是否真的写进了 Spark"（默认关时不存在）
+      w.__wbVrSpark = this.spark;
+    }
 
     // 灯光系统
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
@@ -373,7 +391,6 @@ export class SparkEngineAdapter implements EngineAdapter {
   }
 
   setPerformanceTier(tier: DeviceTier): void {
-    const budget = LOD_BUDGETS[tier];
     if (this.pipeline) {
       const enabled = tier !== 'low';
       this.pipeline.enabled = enabled;
@@ -382,10 +399,23 @@ export class SparkEngineAdapter implements EngineAdapter {
         this.pipeline.setStrength(strength);
       }
     }
-    // LoD 预算通过 SparkRenderer 设置
-    if (this.spark && typeof (this.spark as SparkRenderer & { setLoDBudget?: (n: number) => void }).setLoDBudget === 'function') {
-      (this.spark as unknown as { setLoDBudget: (n: number) => void }).setLoDBudget(budget);
+    // ★ 预算：真源在 deviceBudget；**仅在 ?vr=1 时**写入 Spark（默认关 ⇒ 不碰渲染参数）
+    const vr = resolveVrRuntime();
+    if (!vr || !this.spark) return;
+    const b = budgetForTier(tier);
+    const sp = this.spark as unknown as {
+      enableLod?: boolean;
+      lodSplatCount?: number;
+      lodSplatScale?: number;
+      lodRenderScale?: number;
+      minSortIntervalMs?: number;
+    };
+    if (sp.enableLod) {
+      sp.lodSplatCount = b.lodSplatCount;
+      sp.lodSplatScale = b.lodSplatScale;
+      sp.lodRenderScale = b.lodRenderScale;
     }
+    sp.minSortIntervalMs = b.minSortIntervalMs;
   }
 
   startLoop(): void {
