@@ -634,6 +634,25 @@ def _pid_alive(pid: int) -> bool:
         return True  # 探测失败保守视为存活（宁排队不抢活锁）
 
 
+def _refresh_build_lock(task_id: str) -> None:
+    """★ 2026-11-03（#62）：刷新本任务持有的建造锁时间戳。
+
+    为什么必须：陈锁判定之一是「锁写入时间超过 65 分钟」（_BUILD_LOCK_STALE_SEC）。
+    但原实现**只在获取时写一次**，而大模型组装实测可跑 90~120 分钟 ⇒ 锁会被下一个任务
+    误判为"陈旧"并抢占，于是**两个建造并行**、互相抢 CPU/磁盘（正是用户反馈的多进程争资源）。
+    由 60s 心跳调用，保持锁"活着"。
+    """
+    if task_id not in _BUILD_LOCK_HELD:
+        return
+    try:
+        raw = _BUILD_LOCK_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        parts = raw.split("|")
+        if len(parts) >= 2 and parts[1] == task_id:
+            _BUILD_LOCK_FILE.write_text(f"{os.getpid()}|{task_id}|{time.time()}", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _try_acquire_build_lock_file(task_id: str) -> bool:
     """单次非阻塞试探获取机器级建造锁；陈锁自动抢占。
     锁文件不可用时降级返回 True（视为已获取，不因锁故障中断建造）。"""
@@ -753,7 +772,16 @@ async def _global_build_lock(task_id: str):
 # ★ 2026-10-18：重启中断 LOD 任务的重排队后台协程强引用（防 GC 中途消失，同 auto_convert._BG_TASKS）
 _REQUEUE_BG_TASKS: set = set()
 async def _cleanup_orphan_tasks():
-    """扫描 OUTPUT_DIR 下所有 running/queued/paused 任务，进程不存在则标记 failed。"""
+    """扫描 OUTPUT_DIR 下所有 running/queued/paused 任务，进程不存在则标记 failed。
+
+    ★ 2026-11-03（#62）：支持 `WB_SKIP_ORPHAN_CLEANUP=1` 跳过本清理。
+      场景：转换进程是**独立于服务**的外部脚本（如排障用的重跑），服务重启时
+      `_RUNNING_PROCS` 里自然没有它 ⇒ 会被误判"中断"并**自动重排**，等于同时起两个建造、
+      互相抢 CPU/磁盘（正是用户要求避免的"多进程抢资源"）。带该环境变量启动一次即可。
+    """
+    if os.environ.get("WB_SKIP_ORPHAN_CLEANUP") == "1":
+        logger.warning("[orphan] 已跳过孤儿清理（WB_SKIP_ORPHAN_CLEANUP=1，外部转换可能仍在跑）")
+        return
     import psutil
     orphan_count = 0
     for task_dir in OUTPUT_DIR.iterdir():
@@ -2875,6 +2903,11 @@ async def _run_cli_capture(
 
         def _hb_loop() -> None:
             while not _hb_stop.wait(60.0):
+                # ★ 2026-11-03（#62）：心跳同时续命建造锁，防止 65 分钟"超龄"被抢占后并行建造
+                try:
+                    _refresh_build_lock(task_id)
+                except Exception:
+                    pass
                 _last = _LAST_STATUS.get(task_id)
                 if _last and _last.get("status") == "running":
                     _write_status(task_id, "running", _last.get("progress", 0),
