@@ -4647,6 +4647,7 @@ async def delete_convert_history(
     deleted_db = False
     file_name = None
     rec_status = None
+    rec_model_id = None
 
     try:
         result = await db.execute(select(ConvertTask).where(ConvertTask.id == record_id))
@@ -4658,6 +4659,7 @@ async def delete_convert_history(
             task_id_for_cleanup = rec.task_id
             file_name = rec.file_name
             rec_status = rec.status
+            rec_model_id = rec.model_id
             if delete_artifacts and rec.status == "running":
                 raise HTTPException(status_code=409, detail="该任务仍在运行，请先停止/等待结束再删除产物")
             await db.delete(rec)
@@ -4690,10 +4692,30 @@ async def delete_convert_history(
         elif rec_status == "completed":
             info["skipped"].append("产物：该记录已完成，产物正被模型引用；如需释放空间请先删除对应模型")
         else:
+            # ★★ 2026-11-03 安全闸（防误删线上产物）：
+            #   同目录可能已被"重导/重试"重新建好并被 models_3d.model_url 引用；
+            #   此时若按"失败记录"把整个 converted/<stem>/ 删掉，会直接打断线上模型。
+            #   判据：该记录关联模型的 model_url/stream_url 是否指向 converted/<stem>/。
+            _used_by_model = False
+            try:
+                if rec_model_id:
+                    from app.database import async_session_maker as _asm2
+                    from app.models.model import Model3D as _M3b
+                    from sqlalchemy import select as _sel2
+                    async with _asm2() as _db2:
+                        _mr = (await _db2.execute(_sel2(_M3b).where(_M3b.id == rec_model_id))).scalar_one_or_none()
+                    if _mr is not None:
+                        _u = ((getattr(_mr, "model_url", "") or "") + " " + (getattr(_mr, "stream_url", "") or ""))
+                        if (f"converted/{stem}" in _u) or (f"converted%2F{stem}" in _u) or (f"converted/{stem}/" in _u):
+                            _used_by_model = True
+            except Exception:  # noqa: BLE001
+                _used_by_model = True      # 查不到就保守拒绝，宁可不删
             art = OUTPUT_DIR / stem
             ok, why = _safe_under(art, [OUTPUT_DIR])
             if not ok:
                 info["skipped"].append(f"产物：{why}")
+            elif _used_by_model:
+                info["skipped"].append("产物：该目录正被模型引用（model_url 指向它），已拒绝删除，避免打断线上展示")
             elif not art.exists():
                 info["skipped"].append(f"产物：目录不存在（{art.name}）")
             else:
