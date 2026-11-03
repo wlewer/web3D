@@ -408,9 +408,25 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
 
             await _update_model_row(model_id, _take_pending)
             if _st["pending"]:
-                from app.services.collision_convert import submit_collision_batch
-                _spawn(submit_collision_batch([model_id], force=False))
-                logger.info(f"[collision] 流式/LOD 完成 ⇒ 自动接力生成碰撞体: {model_id}")
+                # ★ 2026-11-03（#62 用户诉求）：空间紧张时碰撞可以**等 LOD 完成后再做**。
+                #   LOD 刚结束往往还留着 _lod_tmp 大文件（实测单模型 10~17GB）；
+                #   这里加磁盘余量闸门：不足则跳过本次接力（留待空间释放后由人工/后续触发），
+                #   绝不让碰撞把磁盘彻底写满、进而连累 LOD 产物。
+                _free_gb = None
+                try:
+                    import shutil as _sh
+                    _free_gb = _sh.disk_usage(str(_project_models_dir())).free / 2**30
+                except Exception:  # noqa: BLE001
+                    _free_gb = None
+                if _free_gb is not None and _free_gb < 10.0:
+                    logger.warning(
+                        f"[collision] 磁盘仅剩 {_free_gb:.1f}GB（<10GB）⇒ 暂缓碰撞接力，"
+                        f"待清理 LOD 中间产物（_lod_tmp）后再触发: {model_id}")
+                else:
+                    from app.services.collision_convert import submit_collision_batch
+                    _spawn(submit_collision_batch([model_id], force=False))
+                    _suffix = (f"（磁盘余量 {_free_gb:.1f}GB）" if _free_gb is not None else "")
+                    logger.info(f"[collision] LOD 完成 ⇒ 自动接力生成碰撞体: {model_id}{_suffix}")
         except Exception as _ce:  # noqa: BLE001 —— 绝不影响 LOD 主流程
             logger.warning(f"[collision] 碰撞体接力提交跳过（忽略）: {_ce}")
         # ★ 完成态落 DB（带 model_id）：模型列表「转换中」标签随即消失、刷新出 LOD 徽标
